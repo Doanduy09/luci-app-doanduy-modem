@@ -129,6 +129,7 @@ jobs:
           sh scenarios/01-dialer-watchdog/check-wwan.sh
           sh scenarios/01-dialer-watchdog/check-watchdog.sh
           sh scenarios/03-rf-band-imei/check-band-policy.sh
+          sh scenarios/01-dialer-watchdog/check-ip-loss.sh
 
       - name: Extract Package Metadata
         run: |

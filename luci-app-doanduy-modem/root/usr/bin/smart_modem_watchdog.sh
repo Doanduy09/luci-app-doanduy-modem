@@ -414,49 +414,160 @@ EOF_DNS
     return 1
 }
 
-warm_reset_wwan_baseband() {
-    local reason="${1:-Proactive WWAN Memory Clean}"
-    local iface="${2:-$(get_smart_iface)}"
-    local port=$(get_at_port)
-    local l3_dev=$(get_smart_device)
-    echo "$(date): [KHỞI ĐỘNG LẠI CARD WWAN] Kích hoạt Warm Reset Baseband (Lý do: $reason) để xả sạch rác DMA PCIe/USB & PDP context..." >> "$LOG_FILE"
-    
-    # 1. Hạ interface mạng an toàn
-    ubus call network.interface."$iface" down 2>/dev/null || ifdown "$iface" 2>/dev/null
-    sleep 1
-
-    # 2. Khóa cổng AT và phát lệnh Warm Reset tương thích mọi module
-    if [ -c "$port" ]; then
-        local m_type=$(cat /tmp/master_m_type 2>/dev/null || lsusb 2>/dev/null)
-        if echo "$m_type" | grep -iqE "sierra|1199:"; then
-            wd_at_cmd "$port" "AT!RESET" 3 >/dev/null 2>&1 || wd_at_cmd "$port" "AT+CFUN=1,1" 3 >/dev/null 2>&1 || true
-        elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
-            wd_at_cmd "$port" "AT+CFUN=15" 3 >/dev/null 2>&1 || wd_at_cmd "$port" "AT+CFUN=1,1" 3 >/dev/null 2>&1 || true
-        else
-            wd_at_cmd "$port" "AT+CFUN=1,1" 3 >/dev/null 2>&1 || true
+# Record a physical endpoint only while this netifd interface owns an address.
+wwan_physical_node() {
+    local p parent
+    p=$(readlink -f "$1" 2>/dev/null) || return 1
+    while [ -n "$p" ] && [ "$p" != / ]; do
+        case "$p" in /sys/devices/*) ;; *) return 1 ;; esac
+        if [ -r "$p/idVendor" ] && [ -r "$p/idProduct" ]; then
+            [ "$(cat "$p/bDeviceClass" 2>/dev/null)" != 09 ] || return 1
+            printf '%s\n' "$p"
+            return 0
         fi
-    fi
-
-    # 3. Chờ chip Baseband modem reboot sạch phần cứng (12-14s)
-    sleep 12
-    for w in $(seq 1 12); do
-        [ -e "/dev/cdc-wdm0" ] || [ -e "/dev/wwan0mbim0" ] || [ -e "/dev/wwan0qmi0" ] || [ -e "/dev/mhi_QMI0" ] || [ -e "/dev/mhi_MBIM" ] || [ -e "/dev/ttyUSB0" ] || [ -e "/dev/ttyUSB1" ] || [ -e "/dev/ttyUSB2" ] && break
-        sleep 1
+        if [ -r "$p/vendor" ] && [ -r "$p/device" ]; then
+            case "${p##*/}" in ????:??:??.?) printf '%s\n' "$p"; return 0 ;; esac
+        fi
+        parent=${p%/*}
+        [ "$parent" != "$p" ] || break
+        p=$parent
     done
+    return 1
+}
 
-    # 4. Tái kích hoạt interface qua netifd
-    ubus call network.interface."$iface" up 2>/dev/null || ifup "$iface" 2>/dev/null
-    sleep 5
-
-    # 5. Thăm dò và kiểm chứng lấy IP mới
-    if wait_recovery_online 30; then
-        local new_ip=$(ip -4 addr show "$l3_dev" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
-        echo "$(date): [KHỞI ĐỘNG LẠI CARD WWAN] Tái sinh thành công (${RECOVERY_ELAPSED}s)! IP mới: ${new_ip:-OK}. 100% rác bộ đệm đã được giải phóng sạch sẽ." >> "$LOG_FILE"
-        return 0
+wwan_card_identity() {
+    local node="$1"
+    if [ -r "$node/idVendor" ] && [ -r "$node/devnum" ]; then
+        printf 'usb:%s:%s:%s:%s\n' "$(cat "$node/idVendor")" "$(cat "$node/idProduct")" "$(cat "$node/busnum")" "$(cat "$node/devnum")"
+    elif [ -r "$node/vendor" ] && [ -r "$node/device" ]; then
+        printf 'pci:%s:%s\n' "$(cat "$node/vendor")" "$(cat "$node/device")"
     else
-        echo "$(date): [KHỞI ĐỘNG LẠI CARD WWAN] Đang tiếp tục đàm phán kết nối với trạm BTS..." >> "$LOG_FILE"
         return 1
     fi
+}
+
+wwan_bound_port() {
+    local iface="$1" node="$2" meta port source
+    meta="/tmp/duydoan5g_modem_meta_$iface"
+    port=$(sed -n "s/^META_AT_PORT='\(\/dev\/[A-Za-z0-9_.-]*\)'$/\1/p" "$meta" 2>/dev/null)
+    [ -c "$port" ] || return 1
+    for source in "/sys/class/tty/${port##*/}/device" "/sys/class/wwan/${port##*/}/device" "/sys/class/mhi_uci/${port##*/}/device"; do
+        [ -e "$source" ] || continue
+        if [ "$(wwan_physical_node "$source")" = "$node" ]; then
+            printf '%s\n' "$port"
+            return 0
+        fi
+    done
+    return 1
+}
+
+watchdog_interface_enabled() {
+    local iface="$1" status="$2"
+    [ "$(uci -q get "network.$iface.auto")" != 0 ] && \
+    [ "$(uci -q get "network.$iface.disabled")" != 1 ] && \
+    [ "$(printf '%s' "$status" | jsonfilter -e '@.autostart' 2>/dev/null)" = true ]
+}
+
+reset_wwan_after_ip_loss() {
+    local iface="$1" node="$2" identity="$3" port model method='' bus addr reply result
+    [ "$(wwan_card_identity "$node")" = "$identity" ] || return 1
+    port=$(wwan_bound_port "$iface" "$node") || port=''
+    if [ -n "$port" ] && [ "${identity%%:*}" = usb ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+        model=$(wd_at_cmd "$port" 'AT+CGMM' 4 | tr -d '\r')
+        if printf '%s\n' "$model" | grep -Eq '^RM50[025][Q][A-Z0-9_-]*$|^RM510Q[A-Z0-9_-]*$|^RG50[012]Q[A-Z0-9_-]*$'; then
+            method=quectel-modem-reboot
+        fi
+    fi
+    if [ -z "$method" ]; then
+        case "$identity" in
+            usb:*) command -v usbreset >/dev/null 2>&1 && method=usb-device-reset ;;
+            pci:*) [ -w "$node/reset" ] && method=pci-function-reset ;;
+        esac
+    fi
+    [ -n "$method" ] || return 1
+    logger -t doanduy-watchdog "iface=$iface reason=lost-ip recovery=$method"
+    if ! ubus call "network.interface.$iface" down >/dev/null 2>&1 && ! ifdown "$iface" >/dev/null 2>&1; then
+        return 1
+    fi
+    sleep 2
+    if [ "$(wwan_card_identity "$node")" = "$identity" ]; then
+        case "$method" in
+            quectel-modem-reboot)
+                if [ "$(wwan_bound_port "$iface" "$node" 2>/dev/null)" = "$port" ]; then
+                    # A reboot may close the AT port before an OK can be read. Send once.
+                    reply=$(timeout 6 /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+CFUN=1,1' 2>/dev/null | tr -d '\r')
+                    if printf '%s\n' "$reply" | grep -qx OK; then result=acknowledged; else result=unconfirmed; fi
+                    logger -t doanduy-watchdog "iface=$iface modem_reboot=$result"
+                    sleep 15
+                fi ;;
+            usb-device-reset)
+                bus=$(cat "$node/busnum"); addr=$(cat "$node/devnum")
+                usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1 || true
+                sleep 5 ;;
+            pci-function-reset) printf '1\n' > "$node/reset" 2>/dev/null || true; sleep 5 ;;
+        esac
+    fi
+    ubus call "network.interface.$iface" up >/dev/null 2>&1 || ifup "$iface" >/dev/null 2>&1 || true
+    LAST_RECOVER_TS=$(date +%s)
+    if wait_recovery_online 35; then
+        logger -t doanduy-watchdog "iface=$iface recovery=$method result=online"
+    else
+        logger -t doanduy-watchdog "iface=$iface recovery=$method result=waiting"
+    fi
+    return 0
+}
+
+monitor_wwan_lease() {
+    local iface="$1" status dev now cooldown last node
+    WWAN_IP_LOSS_PENDING=0
+    WWAN_INTERFACE_PAUSED=0
+    [ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || return 1
+    status=$(ubus call "network.interface.$iface" status 2>/dev/null) || return 1
+    if ! watchdog_interface_enabled "$iface" "$status"; then
+        LEASE_CARD_IFACE=''
+        WWAN_INTERFACE_PAUSED=1
+        return 1
+    fi
+    dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    case "$dev" in ''|*[!A-Za-z0-9_.-]*) dev='' ;; esac
+    if [ -n "$dev" ] && { ip -4 addr show dev "$dev" scope global | grep -q 'inet ' ||
+        ip -6 addr show dev "$dev" scope global | grep -q 'inet6 '; }; then
+        if grep -qx "META_MODE='phone_dhcp'" "/tmp/duydoan5g_modem_meta_$iface" 2>/dev/null; then
+            LEASE_CARD_IFACE=''
+            return 1
+        fi
+        node=$(wwan_physical_node "/sys/class/net/$dev/device") || { LEASE_CARD_IFACE=''; return 1; }
+        LEASE_CARD_NODE=$node
+        LEASE_CARD_ID=$(wwan_card_identity "$node") || { LEASE_CARD_IFACE=''; return 1; }
+        LEASE_CARD_IFACE=$iface
+        LEASE_LOST_AT=''
+        LEASE_RESET_ATTEMPTED=0
+        return 1
+    fi
+    [ "${LEASE_CARD_IFACE:-}" = "$iface" ] && [ "${LEASE_RESET_ATTEMPTED:-0}" = 0 ] || return 1
+    [ "$(wwan_card_identity "$LEASE_CARD_NODE")" = "$LEASE_CARD_ID" ] || { LEASE_CARD_IFACE=''; return 1; }
+    now=$(mono_sec)
+    : "${LEASE_LOST_AT:=$now}"
+    WWAN_IP_LOSS_PENDING=1
+    [ "$((now - LEASE_LOST_AT))" -ge 30 ] || return 1
+    [ ! -f /tmp/sms_sending.lock ] || return 1
+    if [ "$(printf '%s' "$status" | jsonfilter -e '@.pending' 2>/dev/null)" = true ]; then
+        [ "$((now - LEASE_LOST_AT))" -ge 180 ] || return 1
+    fi
+    cooldown="/tmp/doanduy-lease-reset-$iface"
+    last=$(cat "$cooldown" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last='' ;; esac
+    if [ -n "$last" ] && [ "$((now - last))" -lt 900 ]; then
+        WWAN_IP_LOSS_PENDING=0
+        return 1
+    fi
+    LEASE_RESET_ATTEMPTED=1
+    if ! ( umask 077; printf '%s\n' "$now" > "$cooldown" ); then
+        WWAN_IP_LOSS_PENDING=0
+        return 1
+    fi
+    WWAN_IP_LOSS_PENDING=0
+    reset_wwan_after_ip_loss "$iface" "$LEASE_CARD_NODE" "$LEASE_CARD_ID"
 }
 
 heal_tier2_wwan_session() {
@@ -596,22 +707,6 @@ heal_tier3_cfun_cell_failover() {
     if wait_recovery_online 22; then
         rm -f /tmp/modem_healing.lock
         return 0
-    fi
-
-    # Chỉ cho phép Hard Reset khi thất bại nghiêm trọng (FAIL_STREAK >= 12)
-    if [ "${FAIL_STREAK:-0}" -ge 12 ] && [ -c "$port" ]; then
-        echo "$(date): [Tầng 3 Cấp Cứu] Soft RF Reset không đủ. Kích hoạt Hard Modem Reset qua AT port..."
-        local m_type=""
-        [ -f /tmp/master_m_type ] && m_type=$(cat /tmp/master_m_type 2>/dev/null)
-        [ -z "$m_type" ] && command -v lsusb >/dev/null 2>&1 && m_type=$(lsusb 2>/dev/null)
-        if echo "$m_type" | grep -iqE "sierra|1199:"; then
-            wd_at_cmd "$port" "AT!RESET" 3 >/dev/null 2>&1 || wd_at_cmd "$port" "AT+CFUN=1,1" 3 >/dev/null 2>&1
-        elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
-            wd_at_cmd "$port" "AT+CFUN=15" 3 >/dev/null 2>&1 || wd_at_cmd "$port" "AT+CFUN=1,1" 3 >/dev/null 2>&1
-        else
-            wd_at_cmd "$port" "AT+CFUN=1,1" 3 >/dev/null 2>&1
-        fi
-        sleep 15
     fi
 
     ubus call network.interface."$iface" up 2>/dev/null || ifup "$iface" 2>/dev/null
@@ -939,6 +1034,20 @@ while true; do
         continue
     fi
     ACT_IFACE=$(get_smart_iface)
+    if monitor_wwan_lease "$ACT_IFACE"; then
+        FAIL_STREAK=0
+        SILENT_FREEZE_CNT=0
+        continue
+    fi
+    if [ "$WWAN_INTERFACE_PAUSED" = 1 ]; then
+        FAIL_STREAK=0
+        sleep 20
+        continue
+    fi
+    if [ "$WWAN_IP_LOSS_PENDING" = 1 ]; then
+        sleep 5
+        continue
+    fi
 
     # [ZERO-DELAY INTERFACE GUARD] Tự động bật lại khi interface rớt bất ngờ (chờ xong boot grace 90s và không cắt ngang quá trình quay số)
     if command -v ubus >/dev/null 2>&1; then
@@ -946,7 +1055,7 @@ while true; do
         if_json=$(ubus call network.interface."$ACT_IFACE" status 2>/dev/null)
         if_state=$(echo "$if_json" | jsonfilter -e '@.up' 2>/dev/null)
         if_pending=$(echo "$if_json" | jsonfilter -e '@.pending' 2>/dev/null)
-        if [ "$up_sec" -ge 90 ] && [ "$if_state" != "true" ] && [ "$if_pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && [ ! -f /tmp/sms_sending.lock ]; then
+        if watchdog_interface_enabled "$ACT_IFACE" "$if_json" && [ "$up_sec" -ge 90 ] && [ "$if_state" != "true" ] && [ "$if_pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && [ ! -f /tmp/sms_sending.lock ]; then
             echo "$(date): [Interface Guard] ⚠️ Phát hiện giao diện $ACT_IFACE đang TẮT/DỪNG! Tự động bật lại ngay lập tức (ifup $ACT_IFACE)..." >> "$LOG_FILE"
             ubus call network.interface."$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
             sleep 2
