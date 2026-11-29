@@ -110,6 +110,7 @@ jobs:
           find build_staging/base -type f -exec chmod 644 {} +
           chmod 755 build_staging/base/usr/bin/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/rpcd/* 2>/dev/null || true
+          chmod 755 build_staging/base/usr/libexec/*.sh build_staging/base/usr/libexec/*.lua build_staging/base/etc/rc.button/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/hotplug.d/iface/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/init.d/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/uci-defaults/* 2>/dev/null || true
