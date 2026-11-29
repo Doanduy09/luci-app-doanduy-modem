@@ -1,2 +1,5 @@
 #!/bin/sh
-exec /usr/libexec/doanduy_mesh_button.sh
+if grep -qs "mesh" /proc/device-tree/gpio-keys/*/label /sys/firmware/devicetree/base/gpio-keys/*/label /proc/device-tree/keys/*/label /sys/firmware/devicetree/base/keys/*/label 2>/dev/null; then
+	exec /usr/libexec/doanduy_mesh_button.sh
+fi
+exit 0
