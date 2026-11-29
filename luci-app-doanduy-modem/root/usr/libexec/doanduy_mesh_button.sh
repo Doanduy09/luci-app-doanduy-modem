@@ -1,7 +1,7 @@
 #!/bin/sh
 # DOANDUY Universal Mesh/WPS Hardware Button Handler
-# - Short press (< 3s): Toggle Auto-Mesh 10-minute pairing (or extend if already paired)
-# - Long press (>= 3s): Force Unmesh (return to standalone 192.168.1.1)
+# - Short press (< 10s): Toggle Auto-Mesh 10-minute pairing (or extend if already paired)
+# - Long press (>= 10s): Force Unmesh (return to standalone 192.168.1.1)
 
 TIMEOUT_FLAG="/tmp/doanduy_mesh_btn_timeout"
 DEBOUNCE_FILE="/tmp/doanduy_mesh_btn_ts"
@@ -11,7 +11,7 @@ DEBOUNCE_FILE="/tmp/doanduy_mesh_btn_ts"
 case "$ACTION" in
 	pressed)
 		rm -f "$TIMEOUT_FLAG"
-		return 3
+		return 10
 		;;
 	timeout)
 		touch "$TIMEOUT_FLAG"
@@ -29,7 +29,7 @@ case "$ACTION" in
 			return 0
 		fi
 		echo "$now_s" > "$DEBOUNCE_FILE"
-		if [ "${SEEN:-0}" -ge 3 ]; then
+		if [ "${SEEN:-0}" -ge 10 ]; then
 			( /usr/bin/auto_mesh button_unmesh ) >/dev/null 2>&1 &
 		else
 			( /usr/bin/auto_mesh button_toggle ) >/dev/null 2>&1 &

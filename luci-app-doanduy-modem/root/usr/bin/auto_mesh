@@ -2780,7 +2780,7 @@ handle_button_toggle_cmd() {
 }
 
 handle_button_unmesh_cmd() {
-	log_mesh "Giữ nút cứng MESH/WPS >=3s -> Gỡ Mesh về Router Độc Lập!"
+	log_mesh "Giữ nút cứng MESH/WPS >=10s -> Gỡ Mesh về Router Độc Lập!"
 	flash_unmesh_led
 	handle_unmesh_cmd
 }
