@@ -367,9 +367,21 @@ local function group_and_save(raw_messages)
     return write_inbox_json(final_list)
 end
 
-local function read_qmi_sms()
-    local dev = "/dev/wwan0qmi0"
-    if not nixio.fs.stat(dev) then dev = "/dev/cdc-wdm0" end
+local function selected_qmi_device()
+    if nixio.fs.access("/usr/bin/doanduy-modem-port") then
+        local handle = io.popen("/usr/bin/doanduy-modem-port qmi 2>/dev/null")
+        if not handle then return nil end
+        local device = handle:read("*l")
+        handle:close()
+        if device and nixio.fs.stat(device, "type") == "chr" then return device end
+        return nil
+    end
+    for _, device in ipairs({ "/dev/wwan0qmi0", "/dev/cdc-wdm0" }) do
+        if nixio.fs.stat(device, "type") == "chr" then return device end
+    end
+end
+
+local function read_qmi_sms(dev)
     local raw_messages = {}
     local ok, err = pcall(function()
         for _, st in ipairs({"me", "sim"}) do
@@ -712,7 +724,8 @@ while i <= #arg do
 end
 
 local at_port = nil
-if mode ~= "read" or (nixio.fs.stat("/dev/wwan0qmi0", "type") ~= "chr" and nixio.fs.stat("/dev/cdc-wdm0", "type") ~= "chr") then
+local qmi_device = mode == "read" and selected_qmi_device() or nil
+if mode ~= "read" or not qmi_device then
     at_port = find_at_port(port_arg)
 end
 
@@ -758,8 +771,8 @@ elseif mode == "delete_all" then
     write_inbox_json({})
     os.exit(0)
 else
-    if nixio.fs.stat("/dev/wwan0qmi0", "type") == "chr" or nixio.fs.stat("/dev/cdc-wdm0", "type") == "chr" then
-        read_qmi_sms()
+    if qmi_device then
+        read_qmi_sms(qmi_device)
     elseif at_port then
         read_at_sms(at_port)
     else

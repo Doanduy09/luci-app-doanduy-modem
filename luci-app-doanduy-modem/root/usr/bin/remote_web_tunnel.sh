@@ -8,22 +8,32 @@ PID_FILE="/tmp/remote_web.pid"
 STATE_FILE="/tmp/remote_web.state"
 WD_PID_FILE="/tmp/remote_web_wd.pid"
 
+owned_pid() {
+    local pid="$1" expected="$2" cmd
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$pid" -gt 1 ] && [ -r "/proc/$pid/cmdline" ] || return 1
+    cmd=$(tr '\000' ' ' < "/proc/$pid/cmdline" 2>/dev/null)
+    case "$expected:$cmd" in
+        tunnel:*'tailscale funnel --https=443 80 '*|tunnel:*'cloudflared tunnel --url http://127.0.0.1:80 '*|watchdog:*'remote_web_tunnel.sh start '*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 stop_tunnel() {
-    local silent="$1"
+    local silent="$1" called_by="${2:-}"
     if [ -f "$PID_FILE" ]; then
         local t_pid=$(cat "$PID_FILE" 2>/dev/null)
-        [ -n "$t_pid" ] && kill -9 "$t_pid" 2>/dev/null
+        owned_pid "$t_pid" tunnel && kill -TERM "$t_pid" 2>/dev/null
         rm -f "$PID_FILE"
     fi
     if [ -f "$WD_PID_FILE" ]; then
         local wd_pid=$(cat "$WD_PID_FILE" 2>/dev/null)
-        [ -n "$wd_pid" ] && kill -9 "$wd_pid" 2>/dev/null
+        if [ "$called_by" != expiry ] && owned_pid "$wd_pid" watchdog; then
+            kill -TERM "$wd_pid" 2>/dev/null
+        fi
         rm -f "$WD_PID_FILE"
     fi
-    # Quét dọn tiến trình hầm mạng của riêng Web Remote (không đụng tới NAS)
-    for p in $(pgrep -f "cloudflared.*127\.0\.0\.1:80$" 2>/dev/null); do
-        kill -9 "$p" 2>/dev/null
-    done
+    # Never kill other tunnels by name.
     
     local old_url=""
     [ -f "$STATE_FILE" ] && old_url=$(grep "^URL=" "$STATE_FILE" | cut -d'=' -f2-)
@@ -70,20 +80,25 @@ start_tunnel() {
     local ts_dns=""
     if command -v tailscale >/dev/null 2>&1; then
         ts_dns=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
-        if [ -n "$ts_dns" ]; then
-            if ! tailscale serve status 2>/dev/null | grep -qi "127.0.0.1:80"; then
-                tailscale serve reset >/dev/null 2>&1
-                tailscale serve --bg 80 >/dev/null 2>&1
-                tailscale funnel --bg 80 >/dev/null 2>&1
-                sleep 1
-            fi
-        fi
     fi
 
-    if [ -n "$ts_dns" ] && command -v tailscale >/dev/null 2>&1 && tailscale serve status 2>/dev/null | grep -qi "Funnel on"; then
-        public_url="https://${ts_dns}/cgi-bin/luci"
-        tunnel_type="TAILSCALE_FUNNEL"
-    elif [ -x /usr/bin/cloudflared ]; then
+    if [ -n "$ts_dns" ]; then
+        # Foreground Funnel is tied to this process and does not persist across reboots.
+        tailscale funnel --https=443 80 > "$LOG_FILE" 2>&1 < /dev/null &
+        t_pid=$!
+        echo "$t_pid" > "$PID_FILE"
+        local ts_wait
+        for ts_wait in 1 2 3 4 5; do
+            sleep 1
+            owned_pid "$t_pid" tunnel || break
+            if grep -Fq "https://${ts_dns}" "$LOG_FILE"; then
+                public_url="https://${ts_dns}/cgi-bin/luci"
+                break
+            fi
+        done
+    fi
+    if [ -z "$public_url" ] && [ -x /usr/bin/cloudflared ]; then
+        [ -z "$t_pid" ] || stop_tunnel silent >/dev/null 2>&1
         tunnel_type="CLOUDFLARE"
         /usr/bin/cloudflared tunnel --url http://127.0.0.1:80 --no-autoupdate > "$LOG_FILE" 2>&1 < /dev/null &
         t_pid=$!
@@ -125,16 +140,9 @@ EOF
     # Khởi tạo Watchdog tự hủy khi hết thời gian, ngắt hoàn toàn I/O descriptors
     (
         sleep $((dur * 60))
-        if [ "$tunnel_type" != "TAILSCALE_FUNNEL" ]; then
-            if [ -f "$PID_FILE" ]; then
-                local cur_pid=$(cat "$PID_FILE" 2>/dev/null)
-                if [ "$cur_pid" = "$t_pid" ]; then
-                    stop_tunnel >/dev/null 2>&1
-                fi
-            fi
-        else
-            rm -f "$STATE_FILE"
-        fi
+        local cur_pid
+        cur_pid=$(cat "$PID_FILE" 2>/dev/null)
+        [ "$cur_pid" != "$t_pid" ] || stop_tunnel silent expiry >/dev/null 2>&1
     ) >/dev/null 2>&1 < /dev/null &
     echo $! > "$WD_PID_FILE"
 
@@ -156,7 +164,7 @@ status_tunnel() {
         local remain_sec=$((exp_ts - now_ts))
         local remain_min=$((remain_sec / 60))
         [ $remain_min -lt 1 ] && remain_min=1
-        if [ "$t_type" = "TAILSCALE_FUNNEL" ] || [ -f "$PID_FILE" ]; then
+        if [ "$remain_sec" -gt 0 ] && owned_pid "$(cat "$PID_FILE" 2>/dev/null)" tunnel; then
             echo "{\"status\":\"RUNNING\",\"url\":\"$url\",\"remaining\":$remain_min,\"duration\":$dur,\"type\":\"$t_type\"}"
             return 0
         fi

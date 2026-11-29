@@ -82,6 +82,12 @@ probe_at_device() {
 }
 
 get_active_modem_port() {
+    if [ -x /usr/bin/doanduy-modem-port ]; then
+        local selected="" lookup_status
+        selected=$(/usr/bin/doanduy-modem-port at)
+        lookup_status=$?
+        case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
+    fi
     local custom_p=$(cat /tmp/custom_at_port 2>/dev/null || cat /etc/custom_at_port 2>/dev/null)
     if [ -n "$custom_p" ] && [ -c "$custom_p" ]; then
         echo "$custom_p"
@@ -270,13 +276,17 @@ do_send_sms() {
 
     printf '%s' "$msg" | LC_ALL=C grep -q '[^ -~	]' && is_utf8=1
 
-    if [ "$is_utf8" -eq 0 ] && [ "${#msg}" -le 160 ] && [ -c "/dev/wwan0qmi0" ] && command -v uqmi >/dev/null 2>&1; then
-        out=$(uqmi -s -t 3500 -d /dev/wwan0qmi0 --send-message "$msg" --send-message-target "$target" 2>&1)
+    local qmi_port=''
+    [ ! -x /usr/bin/doanduy-modem-port ] || qmi_port=$(/usr/bin/doanduy-modem-port qmi)
+    if [ "$is_utf8" -eq 0 ] && [ "${#msg}" -le 160 ] && [ -c "$qmi_port" ] && command -v uqmi >/dev/null 2>&1; then
+        out=$(uqmi -s -t 3500 -d "$qmi_port" --send-message "$msg" --send-message-target "$target" 2>&1)
         rc=$?
         if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -qiE 'error|failed'; then
-            SMS_SENT_PORT="/dev/wwan0qmi0"
+            SMS_SENT_PORT="$qmi_port"
             return 0
         fi
+        SMS_SEND_ERR='Không xác nhận được kết quả gửi QMI. Kiểm tra hộp thư trước khi gửi lại.'
+        return 1
     fi
 
     if [ -n "$port" ] && [ -c "$port" ]; then
@@ -389,8 +399,12 @@ case "$1" in
                 fi
                 ;;
             fetchSMSNow)
-                if { [ -c "/dev/wwan0qmi0" ] || [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x "/usr/bin/read_pcie_sms.lua" ]; then
-                    /usr/bin/read_pcie_sms.lua >/dev/null 2>&1
+                qmi_port=$(/usr/bin/doanduy-modem-port qmi 2>/dev/null)
+                if [ -c "$qmi_port" ] && [ -x "/usr/bin/read_pcie_sms.lua" ]; then
+                    if ! /usr/bin/read_pcie_sms.lua >/dev/null 2>&1; then
+                        echo '{"success":false,"message":"Không đọc được hộp thư QMI của card đang chọn."}'
+                        exit 0
+                    fi
                     inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
                     [ -f /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json)
                     printf '{"success":true,"inbox":%s}\n' "$inbox"

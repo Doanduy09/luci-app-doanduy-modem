@@ -506,17 +506,28 @@ EOF_SAFESEARCH_HOSTS
     fi
 
     chmod 644 "$tmp_conf" "$tmp_hosts" 2>/dev/null
-    mv -f "$tmp_conf" "$CONF_FILE"
-    mv -f "$tmp_hosts" "$BLOCK_FILE"
+    if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test --conf-file="$tmp_conf" >/dev/null 2>&1; then
+        rm -f "$tmp_conf" "$tmp_hosts" "$raw_domains"
+        return 1
+    fi
+    mv -f "$tmp_conf" "$CONF_FILE" && mv -f "$tmp_hosts" "$BLOCK_FILE" || return 1
     chmod 644 "$CONF_FILE" "$BLOCK_FILE" 2>/dev/null
     rm -f "$raw_domains" 2>/dev/null
 }
 
 reload_dns() {
-    if pidof dnsmasq >/dev/null 2>&1; then
-        killall -SIGHUP dnsmasq 2>/dev/null
+    if [ "${1:-}" = full ]; then
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+        local attempt
+        for attempt in 1 2 3; do
+            timeout 3 nslookup localhost 127.0.0.1 >/dev/null 2>&1 && break
+            [ "$attempt" -lt 3 ] || return 1
+            sleep 1
+        done
+    elif pidof dnsmasq >/dev/null 2>&1; then
+        killall -SIGHUP dnsmasq 2>/dev/null || return 1
     else
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
     fi
     # DNS Cache Warm-up: Nạp sẵn tên miền phổ biến vào RAM Cache để mở app tức thì 0ms
     if [ -x /usr/bin/clean_dns.sh ]; then
@@ -615,14 +626,28 @@ do_update() {
         rm -f "$fb_tmp"
     fi
 
-    generate_blocklist
+    local backup
+    backup=$(mktemp -d /tmp/doanduy-adshield.XXXXXX) || return 1
+    if { [ -e "$CONF_FILE" ] && ! cp -p "$CONF_FILE" "$backup/conf"; } || \
+       { [ -e "$BLOCK_FILE" ] && ! cp -p "$BLOCK_FILE" "$backup/hosts"; }; then
+        rm -rf "$backup"
+        return 1
+    fi
+    if ! generate_blocklist || ! reload_dns full; then
+        if [ -f "$backup/conf" ]; then mv -f "$backup/conf" "$CONF_FILE"; else rm -f "$CONF_FILE"; fi
+        if [ -f "$backup/hosts" ]; then mv -f "$backup/hosts" "$BLOCK_FILE"; else rm -f "$BLOCK_FILE"; fi
+        reload_dns full || true
+        rm -rf "$backup"
+        echo '{"success":false,"message":"Không nạp được bộ lọc mới. Đã khôi phục bộ lọc trước đó."}'
+        return 1
+    fi
+    rm -rf "$backup"
 
     # Zero Flash Wear: Không ghi 40K dòng cache xuống Flash; dọn cache cũ nếu Flash nhỏ (<15MB)
     local ov_avail
     ov_avail=$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')
     [ "${ov_avail:-0}" -lt 15000 ] && rm -f /etc/config/adshield_cached.list 2>/dev/null
 
-    reload_dns
     apply_firewall_rules
     local cnt=$(count_rules)
     echo "$(date '+%Y-%m-%d %H:%M:%S')|$cnt" > /tmp/adshield_last_update.txt

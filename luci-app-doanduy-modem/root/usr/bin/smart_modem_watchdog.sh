@@ -229,102 +229,60 @@ get_smart_iface() {
 }
 
 get_smart_device() {
-    local act_iface dev cand
-    act_iface=$(get_smart_iface)
-    if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
-        dev=$(ubus call network.interface."$act_iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-        if [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ]; then
-            echo "$dev"
-            return
-        fi
+    local iface dev
+    iface=$(get_smart_iface)
+    dev=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+    case "$dev" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+    [ -d "/sys/class/net/$dev" ] || return 1
+    printf '%s\n' "$dev"
+}
+
+record_probe_state() {
+    local state="$1" iface="$2" dev="$3"
+    if [ "${WATCHDOG_PROBE_STATE:-}:$iface:$dev" != "$state:${WATCHDOG_PROBE_IFACE:-}:${WATCHDOG_PROBE_DEVICE:-}" ]; then
+        logger -t doanduy-watchdog "iface=$iface device=${dev:-none} state=$state"
     fi
-    dev=$(cat /tmp/wd_device 2>/dev/null)
-    if [ -n "$dev" ] && [ "$dev" != "wan" ] && [ "$dev" != "lan" ] && [ -d "/sys/class/net/$dev" ]; then
-        echo "$dev"
-        return
-    fi
-    for cand in mhi_hwip0 wwan0 rmnet_mhi0.1 eth2 usb0; do
-        if [ -d "/sys/class/net/$cand" ]; then
-            echo "$cand"
-            return
-        fi
-    done
-    echo "wwan0"
+    WATCHDOG_PROBE_STATE=$state
+    WATCHDOG_PROBE_IFACE=$iface
+    WATCHDOG_PROBE_DEVICE=$dev
 }
 
 check_internet_status() {
-    local act_iface=$(get_smart_iface)
-    local l3_dev=$(get_smart_device)
-
-    # Kiểm tra trạng thái Netifd interface - Nếu bị DỪNG/TẮT trên LuCI thì báo rớt mạng ngay lập tức
-    if command -v ubus >/dev/null 2>&1; then
-        local if_up=$(ubus call network.interface."$act_iface" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)
-        if [ "$if_up" != "true" ]; then
-            LAST_RX_BYTES=0
-            RX_SKIP_STREAK=0
-            return 1
-        fi
+    local iface dev status family address code targets target captive=0
+    iface=$(get_smart_iface)
+    status=$(ubus call "network.interface.$iface" status 2>/dev/null) || status=''
+    dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    case "$dev" in ''|*[!A-Za-z0-9_.-]*) dev='' ;; esac
+    if [ -z "$dev" ] || [ ! -d "/sys/class/net/$dev" ] || \
+       [ "$(printf '%s' "$status" | jsonfilter -e '@.up' 2>/dev/null)" != true ]; then
+        record_probe_state link_down "$iface" "$dev"
+        return 1
     fi
 
-    if [ -r "/sys/class/net/$l3_dev/statistics/rx_bytes" ]; then
-        local cur_rx
-        cur_rx=$(cat "/sys/class/net/$l3_dev/statistics/rx_bytes" 2>/dev/null || echo 0)
-        case "$cur_rx" in
-            ''|*[!0-9]*) cur_rx=0 ;;
+    for family in 4 6; do
+        address=$(ip "-$family" addr show dev "$dev" scope global 2>/dev/null)
+        [ -n "$address" ] || continue
+        case "$family" in
+            4) targets='1.1.1.1 9.9.9.9' ;;
+            6) targets='2606:4700:4700::1111 2620:fe::fe' ;;
         esac
-        if [ "${FAIL_STREAK:-0}" -eq 0 ] && [ "${LAST_RX_BYTES:-0}" -gt 0 ] && [ "$((cur_rx - LAST_RX_BYTES))" -ge 8192 ] && [ "${RX_SKIP_STREAK:-0}" -lt 2 ]; then
-            LAST_RX_BYTES="$cur_rx"
-            RX_SKIP_STREAK=$(( ${RX_SKIP_STREAK:-0} + 1 ))
-            return 0
-        fi
-        LAST_RX_BYTES="$cur_rx"
-        RX_SKIP_STREAK=0
-    fi
-
-    local real_curl=0
-    if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-        real_curl=1
-    fi
-
-    # 0. ĐẶC TRỊ PHÁT HIỆN TRANG CHẶN CƯỚC data.viettel.vn (CAPTIVE PORTAL / WALLED GARDEN)
-    if [ "$real_curl" -eq 1 ]; then
-        local probe_hdr
-        if [ -d "/sys/class/net/$l3_dev" ]; then
-            probe_hdr=$(curl --interface "$l3_dev" -4 -s -I -m 3 "http://connectivitycheck.gstatic.com/generate_204" 2>/dev/null)
-        else
-            probe_hdr=$(curl -4 -s -I -m 3 "http://connectivitycheck.gstatic.com/generate_204" 2>/dev/null)
-        fi
-        local probe_loc=$(echo "$probe_hdr" | grep -i "^location:" | head -n1)
-        local probe_code=$(echo "$probe_hdr" | awk '/HTTP/ {print $2}' | tail -n1)
-        if echo "$probe_loc" | grep -qiE "viettel\.vn|data\.viettel" || [ "$probe_code" = "302" ] || [ "$probe_code" = "301" ]; then
-            echo "$(date '+%Y-%m-%d %H:%M:%S') [CAPTIVE_PORTAL] Phát hiện bị giam phiên cước data.viettel.vn! Kích hoạt cứu hộ mạng..." >> "$LOG_FILE"
-            return 1
-        fi
-    fi
-
-    # 1. Fast Anycast Ping check (Ràng buộc qua l3_dev nếu có để kiểm tra thực tế trên đường truyền 4G/5G)
-    if [ -d "/sys/class/net/$l3_dev" ]; then
-        if ping -4 -I "$l3_dev" -c 2 -W 3 1.1.1.1 >/dev/null 2>&1 || ping -4 -I "$l3_dev" -c 2 -W 3 8.8.8.8 >/dev/null 2>&1 || ping -4 -I "$l3_dev" -c 2 -W 3 9.9.9.9 >/dev/null 2>&1; then
-            return 0
-        fi
+        code=$(curl --interface "$dev" "-$family" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+            http://connectivitycheck.gstatic.com/generate_204 2>/dev/null) || code=''
+        case "$code" in
+            204) record_probe_state "online_ipv$family" "$iface" "$dev"; return 0 ;;
+            200|301|302|303|307|308|511) captive=1; continue ;;
+        esac
+        for target in $targets; do
+            if ping "-$family" -I "$dev" -c 1 -W 1 "$target" >/dev/null 2>&1; then
+                record_probe_state "reachable_ipv${family}_http_unverified" "$iface" "$dev"
+                return 0
+            fi
+        done
+    done
+    if [ "$captive" = 1 ]; then
+        record_probe_state captive_portal "$iface" "$dev"
     else
-        if ping -4 -c 2 -W 3 1.1.1.1 >/dev/null 2>&1 || ping -4 -c 2 -W 3 8.8.8.8 >/dev/null 2>&1 || ping -4 -c 2 -W 3 9.9.9.9 >/dev/null 2>&1; then
-            return 0
-        fi
-    fi
-    # 2. Probe HTTP 204 qua Google & Cloudflare
-    if [ "$real_curl" -eq 1 ]; then
-        local c1=$(curl -4 -s -o /dev/null -w "%{http_code}" -m 3 "http://connectivitycheck.gstatic.com/generate_204" 2>/dev/null)
-        [ "$c1" = "204" ] && return 0
-        local c2=$(curl -4 -s -o /dev/null -w "%{http_code}" -m 3 "http://cp.cloudflare.com/generate_204" 2>/dev/null)
-        [ "$c2" = "204" ] && return 0
-    fi
-    # 3. Dự phòng uclient-fetch HTTP probe nếu curl không hỗ trợ -w
-    if command -v uclient-fetch >/dev/null 2>&1; then
-        if uclient-fetch -q -O /dev/null --timeout=3 "http://connectivitycheck.gstatic.com/generate_204" >/dev/null 2>&1 || \
-           uclient-fetch -q -O /dev/null --timeout=3 "http://cp.cloudflare.com/generate_204" >/dev/null 2>&1; then
-            return 0
-        fi
+        record_probe_state offline "$iface" "$dev"
     fi
     return 1
 }
@@ -344,15 +302,7 @@ get_pdp_type_str() {
 }
 
 fast_probe_online() {
-    local act_iface="$(get_smart_iface)" l3_dev="$(get_smart_device)"
-    if command -v ubus >/dev/null 2>&1; then
-        [ "$(ubus call network.interface."$act_iface" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" = "true" ] || return 1
-    fi
-    if [ -d "/sys/class/net/$l3_dev" ]; then
-        ping -4 -I "$l3_dev" -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -4 -I "$l3_dev" -c 1 -W 1 8.8.8.8 >/dev/null 2>&1
-    else
-        ping -4 -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -4 -c 1 -W 1 8.8.8.8 >/dev/null 2>&1
-    fi
+    check_internet_status
 }
 
 wait_recovery_online() {
@@ -364,7 +314,7 @@ wait_recovery_online() {
     RECOVERY_ELAPSED=0
     while [ "$(mono_sec)" -lt "$deadline" ]; do
         sleep 1
-        if fast_probe_online && check_internet_status; then
+        if check_internet_status; then
             RECOVERY_ELAPSED=$(( $(mono_sec) - now_s ))
             [ "$RECOVERY_ELAPSED" -lt 1 ] && RECOVERY_ELAPSED=1
             return 0
@@ -1036,6 +986,13 @@ while true; do
         continue
     fi
 
+    if [ "$WATCHDOG_PROBE_STATE" = captive_portal ]; then
+        FAIL_STREAK=0
+        SILENT_FREEZE_CNT=0
+        SLEEP_INTERVAL=45
+        continue
+    fi
+
     HEALTHY_STREAK=0
     SLEEP_INTERVAL=5
 
@@ -1156,77 +1113,38 @@ while true; do
     # TẦNG 4: HARDWARE USB/PCIE BUS RESET & PHYSICAL RE-ENUMERATION
     # KÍCH HOẠT KHI MẤT MẠNG KÉO DÀI >= 12 LẦN
     if [ "$FAIL_STREAK" -ge 12 ]; then
-        echo "$(date): [Tầng 4 Cứu Hộ Cứng] Cả 3 tầng trước chưa khôi phục. Kích hoạt Hardware Bus Reset toàn diện..." >> "$LOG_FILE"
+        echo "$(date): [Tầng 4 Cứu Hộ Cứng] Cả 3 tầng trước chưa khôi phục. Khởi động lại giao diện WWAN đã chọn..." >> "$LOG_FILE"
         rotate_log_if_needed
 
-        local pcie_healed=0 dev slot
-        for dev in /sys/bus/pci/drivers/mhi-pci-generic/0000:*; do
-            [ -d "$dev" ] || continue
-            slot="${dev##*/}"
-            pcie_healed=1
-            echo "$(date): [Tầng 4] Rescan PCIe MHI slot $slot..." >> "$LOG_FILE"
-            sleep 1
-            rm -f /tmp/.mhi_pcie_healed_* 2>/dev/null
-            echo "$slot" > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>/dev/null || true
-            echo 1 > "/sys/bus/pci/devices/$slot/remove" 2>/dev/null || true
-            sleep 1
-            echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
-            sleep 6
-        done
-
-        if [ "$pcie_healed" -eq 0 ]; then
-            # 1. usbreset nếu có nhị phân
-            local usb_id=$(lsusb 2>/dev/null | grep -iE "1199:|2c7c:|2cb7:|0e8d:|05c6:" | awk '{print $6}' | head -n 1)
-            [ -z "$usb_id" ] && usb_id="1199:90d3"
-            if command -v usbreset >/dev/null 2>&1; then
-                usbreset "$usb_id" >/dev/null 2>&1
-            fi
-
-            # 2. Tái cấp quyền USB sysfs CHỈ CHO MODEM 4G/5G (bảo vệ tuyệt đối ổ cứng USB & USB LAN)
-            for auth_f in /sys/bus/usb/devices/*/authorized; do
-                [ -f "$auth_f" ] || continue
-                u_dir="${auth_f%/authorized}"
-                [ -r "$u_dir/idVendor" ] || continue
-                u_vid=$(tr 'A-F' 'a-f' < "$u_dir/idVendor" 2>/dev/null)
-                case "$u_vid" in
-                    1199|2c7c|2cb7|0e8d|05c6|12d1|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508)
-                        echo 0 > "$auth_f" 2>/dev/null
-                        sleep 2
-                        echo 1 > "$auth_f" 2>/dev/null
-                        ;;
-                esac
-            done
-
-            # 3. Dọn dẹp triệt để tiến trình treo
-            killall -9 umbim atinout sms_tool 2>/dev/null
-            sleep 10
-        fi
-
-        # 4. Kích hoạt lại interface
-        ubus call network.interface."$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
+        # Restart only the monitored netifd interface. A bus-wide reset can detach other cards.
+        logger -t doanduy-watchdog "iface=$ACT_IFACE recovery=netifd-restart"
+        ubus call "network.interface.$ACT_IFACE" down 2>/dev/null || ifdown "$ACT_IFACE" 2>/dev/null
+        sleep 2
+        ubus call "network.interface.$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
+        LAST_RECOVER_TS=$(date +%s)
 
         # 5. Thăm dò phục hồi
         if wait_recovery_online 30; then
             LAST_RECOVER_TS=$(date +%s)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
-            echo "$(date): [Tầng 4 Thành Công] Hardware USB Bus Reset đã khôi phục kết nối thành công sau ${DUR}s!" >> "$LOG_FILE"
+            echo "$(date): [Tầng 4 Thành Công] Khởi động lại giao diện WWAN đã khôi phục kết nối thành công sau ${DUR}s!" >> "$LOG_FILE"
             rotate_log_if_needed
             FAIL_STREAK=0
             send_tg_alert "🚀 <b>BÁC SĨ 5G: TỰ CHỮA LÀNH CỨNG THÀNH CÔNG! (Tầng 4)</b>
 ━━━━━━━━━━━━━━━━━━━
 ⚡ <b>Thời gian xử lý:</b> ~${DUR} giây
-🛡️ <b>Phương thức:</b> Hardware USB Bus Reset & Re-enumeration
+🛡️ <b>Phương thức:</b> Khởi động lại giao diện WWAN & Re-enumeration
 🌐 <b>Trạng thái:</b> Đã kết nối Internet thành công, không cần khởi động lại Router!"
             continue
         fi
 
         DUR=$(( $(date +%s) - START_HEAL_S ))
-        echo "$(date): [Tầng 4 Báo Cáo] Toàn bộ các tầng tự chữa (kể cả Hardware Reset) chưa kết nối được sau ${DUR}s." >> "$LOG_FILE"
+        echo "$(date): [Tầng 4 Báo Cáo] Toàn bộ các tầng tự chữa (kể cả khởi động lại giao diện WWAN) chưa kết nối được sau ${DUR}s." >> "$LOG_FILE"
         rotate_log_if_needed
         send_tg_alert "⚠️ <b>BÁC SĨ 5G CẢNH BÁO: MẠNG CHƯA KHÔI PHỤC!</b>
 ━━━━━━━━━━━━━━━━━━━
 ⏱️ <b>Thời gian chẩn đoán:</b> ${DUR} giây
-🔍 <b>Kết quả:</b> Đã thử Tầng 1 (DNS/MSS), Tầng 2 (Làm mới WWAN), Tầng 3 (AT!RESET), Tầng 4 (Hardware USB Reset).
+🔍 <b>Kết quả:</b> Đã thử Tầng 1 (DNS/MSS), Tầng 2 (Làm mới WWAN), Tầng 3 (AT!RESET), Tầng 4 (khởi động lại giao diện WWAN).
 💡 <b>Nguyên nhân có thể:</b> Trạm phát BTS khu vực đang mất sóng hoặc SIM hết hạn gói cước."
     fi
 done

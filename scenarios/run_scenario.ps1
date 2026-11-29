@@ -9,6 +9,15 @@ param(
 $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 
+function Invoke-RouterCommand {
+    param([string]$Executable, [string[]]$CommandArgs)
+    & $Executable @CommandArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "$Executable failed with exit code $LASTEXITCODE. Check the router connection before continuing."
+    }
+}
+
+$SshOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=6')
 $GroupDirs = if ($Group -eq "all") {
     Get-ChildItem -Path $PSScriptRoot -Directory | Where-Object { $_.Name -match '^0[1-9]-' } | Sort-Object Name
 } else {
@@ -48,14 +57,15 @@ foreach ($gd in $GroupDirs) {
 
         if ($Action -eq "deploy") {
             $remoteDir = ($f.router -replace '/[^/]+$', '')
-            & ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o ConnectTimeout=6 "root@$Router" "mkdir -p '$remoteDir'"
-            & scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o ConnectTimeout=6 $full "root@${Router}:$($f.router)"
-            & ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o ConnectTimeout=6 "root@$Router" "chmod $($f.mode) '$($f.router)'"
+            $temp = "$($f.router).doanduy-stage"
+            Invoke-RouterCommand ssh ($SshOptions + @("root@$Router", "mkdir -p '$remoteDir'"))
+            Invoke-RouterCommand scp (@('-O') + $SshOptions + @($full, "root@${Router}:$temp"))
+            Invoke-RouterCommand ssh ($SshOptions + @("root@$Router", "chmod $($f.mode) '$temp' && mv -f '$temp' '$($f.router)'"))
             Write-Host ("   [DEPLOYED] -> root@" + $Router + ":" + $f.router) -ForegroundColor Yellow
         }
     }
     if ($Action -eq "deploy") {
-        & ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o ConnectTimeout=6 "root@$Router" "rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache* && /etc/init.d/rpcd restart"
+        Invoke-RouterCommand ssh ($SshOptions + @("root@$Router", "rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache* && /etc/init.d/rpcd restart"))
         Write-Host ("   [DONE] Đã làm mới RPCD & cache LuCI cho nhóm " + $m.id) -ForegroundColor Cyan
     }
 }

@@ -127,6 +127,7 @@ jobs:
           echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..07)..."
           sh scenarios/run_scenario.sh check all
           sh scenarios/01-dialer-watchdog/check-wwan.sh
+          sh scenarios/01-dialer-watchdog/check-watchdog.sh
 
       - name: Extract Package Metadata
         run: |

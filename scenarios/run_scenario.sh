@@ -56,10 +56,14 @@ fi
 
 if [ "$ACTION" = "check" ]; then
   if [ "$TARGET_GROUP" = "all" ]; then
+    count=0
     for d in "$SCRIPT_DIR"/0*; do
-      [ -d "$d" ] && check_one_group "$d"
+      if [ -d "$d" ]; then
+        check_one_group "$d"
+        count=$((count + 1))
+      fi
     done
-    echo "ALL 6 SCENARIO GROUPS PASSED 100%."
+    echo "Static checks passed for $count scenario groups."
   else
     check_one_group "$SCRIPT_DIR/$TARGET_GROUP"
   fi

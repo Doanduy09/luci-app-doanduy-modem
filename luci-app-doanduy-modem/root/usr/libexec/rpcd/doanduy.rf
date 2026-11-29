@@ -24,6 +24,12 @@ acquire_at_lock() {
 }
 
 find_at_port() {
+	if [ -x /usr/bin/doanduy-modem-port ]; then
+		local selected="" lookup_status
+		selected=$(/usr/bin/doanduy-modem-port at)
+		lookup_status=$?
+		case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
+	fi
 	local p="" iface="" dev="" base="" usb_root="" tpath="" cand=""
 	if [ -f /tmp/duydoan5g_modem_meta ]; then
 		. /tmp/duydoan5g_modem_meta 2>/dev/null

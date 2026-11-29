@@ -1,0 +1,34 @@
+#!/bin/sh
+# Read the per-interface endpoint published by the DoanDuy dialer.
+kind="$1"
+iface="${2:-}"
+if [ -z "$iface" ]; then
+    iface=$(cat /tmp/wd_interface 2>/dev/null)
+    if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
+        iface=duydoan_5g
+    fi
+    if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
+        set -- $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p")
+        case $# in 0) exit 2 ;; 1) iface=$1 ;; *) exit 1 ;; esac
+    fi
+fi
+case "$iface" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
+[ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || exit 1
+
+file="/tmp/duydoan5g_modem_meta_$iface"
+[ -r "$file" ] || exit 1
+field() { sed -n "s/^$1='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$file"; }
+device=$(field META_IFNAME)
+[ -n "$device" ] && [ -d "/sys/class/net/$device" ] || exit 1
+active=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+[ -n "$active" ] && [ "$active" = "$device" ] || exit 1
+case "$kind" in
+    at) port=$(field META_AT_PORT) ;;
+    qmi)
+        case "$(field META_MODE):$(field META_DRV)" in
+            cm_qmi:*|cm_usb:qmi_wwan*|cm_usb:GobiNet) port=$(field META_CTRL_DEV) ;;
+            *) exit 1 ;;
+        esac ;;
+    *) exit 1 ;;
+esac
+case "$port" in /dev/*) [ -c "$port" ] && printf '%s\n' "$port" ;; *) exit 1 ;; esac

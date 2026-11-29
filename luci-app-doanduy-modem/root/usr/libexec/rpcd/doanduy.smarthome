@@ -101,6 +101,17 @@ end
 
 if cmd == "call" then
   local method = arg[2]
+  local mutations = {
+    saveHubConfig = true, saveController = true, removeController = true,
+    addDevice = true, removeDevice = true, saveDeviceAction = true,
+    removeDeviceAction = true, learnButton = true,
+  }
+  if mutations[method] and os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
+    local rc = os.execute("DOANDUY_SMARTHOME_LOCKED=1 flock -x -w 8 /var/lock/doanduy-smarthome.lock " ..
+      "/usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call " .. method)
+    if rc ~= 0 then out_json({ ok = false, message = "SmartHome đang bận hoặc không lưu được cấu hình" }) end
+    return
+  end
   local params = read_stdin_json()
   local cfg = store.load_s06_cfg()
   local lan_hosts = store.read_lan_hosts()

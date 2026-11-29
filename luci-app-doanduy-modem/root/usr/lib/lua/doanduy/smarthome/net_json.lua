@@ -159,12 +159,25 @@ end
 local function write_atomic(path, content, mode)
   local dir = path:match("^(.+)/[^/]+$")
   if dir then os.execute("mkdir -p '" .. dir:gsub("'", "'\\''") .. "' >/dev/null 2>&1") end
-  local tmp = path .. ".tmp"
-  local f = assert(io.open(tmp, "wb"))
-  f:write(content)
-  f:close()
-  os.rename(tmp, path)
-  if mode then os.execute("chmod " .. mode .. " '" .. path:gsub("'", "'\\''") .. "' >/dev/null 2>&1") end
+  local quoted = "'" .. path:gsub("'", "'\\''") .. ".tmp.XXXXXX'"
+  local maker = assert(io.popen("umask 077; mktemp " .. quoted .. " 2>/dev/null"))
+  local tmp = maker:read("*l")
+  maker:close()
+  assert(tmp and tmp ~= "", "Cannot create temporary state file")
+  local f, open_error = io.open(tmp, "wb")
+  if not f then os.remove(tmp); error(open_error) end
+  local written, write_error = f:write(content)
+  local closed, close_error = f:close()
+  if not written or not closed then os.remove(tmp); error(write_error or close_error) end
+  if mode then
+    local tmp_quote = "'" .. tmp:gsub("'", "'\\''") .. "'"
+    if os.execute("chmod " .. mode .. " " .. tmp_quote) ~= 0 then
+      os.remove(tmp)
+      error("Cannot set temporary state permissions")
+    end
+  end
+  local renamed, rename_error = os.rename(tmp, path)
+  if not renamed then os.remove(tmp); error(rename_error) end
 end
 
 local function trim(s)
