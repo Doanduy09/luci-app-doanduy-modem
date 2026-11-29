@@ -89,7 +89,7 @@ netdev_bus_info() {
 }
 
 find_at_port_for_dev() {
-	local dev="$1" cand="" tpath
+	local cand="" tpath path
 	if [ -n "$USB_ROOT" ] && [ -d "$USB_ROOT" ]; then
 		for tpath in $(find "$USB_ROOT" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
 			cand="/dev/${tpath##*/}"
@@ -101,8 +101,12 @@ find_at_port_for_dev() {
 		done
 		return 1
 	fi
-	for cand in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0; do
-		[ -c "$cand" ] && { echo "$cand"; return 0; }
+	[ -n "$PCIE_SLOT" ] || return 1
+	for tpath in /sys/class/wwan/wwan*at* /sys/class/wwan/*DUN* /sys/class/tty/ttyFMI*; do
+		cand="/dev/${tpath##*/}"
+		[ -c "$cand" ] || continue
+		path=$(readlink -f "$tpath" 2>/dev/null) || continue
+		case "$path/" in *"/$PCIE_SLOT/"*) printf '%s\n' "$cand"; return 0 ;; esac
 	done
 	return 1
 }
@@ -134,9 +138,65 @@ safe_at_query() {
 	return 1
 }
 
+read_carrier_bands() {
+	awk -v vendor="$1" '
+		function emit(role, band) {
+			if (band ~ /^(B|n)[1-9][0-9]*$/)
+				print role, band
+		}
+		function fibocom_band(code, band) {
+			if (code ~ /^1[0-9][0-9]$/ && code+0 > 100)
+				return "B" (code-100)
+			if (code ~ /^50[1-9][0-9]*$/) {
+				band=substr(code,3)+0
+				if (band <= 512) return "n" band
+			}
+			return ""
+		}
+		{ sub(/\r$/, "") }
+		vendor == "quectel" && /^[[:space:]]*\+QCAINFO:/ {
+			split($0, row, ",")
+			for (i=1; i<=5; i++) gsub(/[[:space:]"]/, "", row[i])
+			if (row[4] !~ /^(LTE|NR5G)BAND[1-9][0-9]*$/) next
+			band=row[4]
+			sub(/^LTEBAND/, "B", band)
+			sub(/^NR5GBAND/, "n", band)
+			if (row[1] ~ /:PCC$/ && (band ~ /^n/ || row[5]=="1"))
+				emit("primary", band)
+			if (row[1] ~ /:SCC$/ && row[5]=="2")
+				emit("secondary", band)
+		}
+		vendor == "fibocom" && /^[[:space:]]*(PCC|SCC[[:space:]]*[0-9]+)[[:space:]]*:/ {
+			role=$0
+			sub(/:.*/, "", role)
+			sub(/^[^:]*:/, "")
+			gsub(/[[:space:]]/, "")
+			split($0, row, ",")
+			if (role ~ /PCC/) emit("primary", fibocom_band(row[1]))
+			else if (row[1]=="2") emit("secondary", fibocom_band(row[3]))
+		}
+		vendor == "sierra" {
+			if (sub(/^[[:space:]]*LTE band:[[:space:]]*/, "")) {
+				sub(/[[:space:]].*/, "")
+				emit("primary", $0)
+			} else if (sub(/^[[:space:]]*LTE S(CC|SC)[0-9]+ state:[[:space:]]*ACTIVE[[:space:]]+LTE S(CC|SC)[0-9]+ band:[[:space:]]*/, "")) {
+				sub(/[[:space:]].*/, "")
+				emit("secondary", $0)
+			} else if (sub(/^[[:space:]]*(SCC[0-9]+[[:space:]]+)?NR5G band:[[:space:]]*/, "")) {
+				sub(/[[:space:]].*/, "")
+				if ($0 ~ /^[Nn]?[1-9][0-9]*$/) {
+					sub(/^[Nn]/, "")
+					emit("nr-serving", "n" $0)
+				}
+			}
+		}
+	'
+}
+
 read_rf_telemetry_cached() {
-	local key="$1" port="$2" vendor="$3" mode="$4" drv="$5" need_id="$6"
+	local key="$1" port="$2" vendor="$3" mode="$4" drv="$5" need_id="$6" iface="${7:-}"
 	C_OP="" C_RAT="" C_BAND="" C_RSRP="" C_RSRQ="" C_SINR="" C_CSQ="" C_TEMP="" C_PCT="" C_MODEL="" C_REV="" C_IMEI="" C_EXTRA=""
+	C_LTE_PRIMARY="" C_LTE_SECONDARY="" C_NR="" C_NR_SECONDARY=""
 	[ "$mode" = "phone_dhcp" ] || [ "$drv" = "ipheth" ] && return 0
 
 	local safe_key cache_file now mtime=0
@@ -162,6 +222,9 @@ read_rf_telemetry_cached() {
 		export _MODEM_AT_LOCKED=1
 		local cops_out act_num cgmm_out cgsn_out rf_out lte_line nr_line temp_out max_t
 		local rsrp="" rsrq="" sinr="" band="" rat="" csq="" pct="" op="" model="" imei="" extra=""
+		local lte_band="" nr_band="" nr_pci="" lte_rsrp="" lte_rsrq="" lte_sinr=""
+		local nr_rsrp="" nr_rsrq="" nr_sinr="" ca_rows="" carrier_role carrier_band
+		local lte_primary="" lte_secondary="" nr_primary="" nr_secondary=""
 
 		cops_out=$(safe_at_query "$port" "AT+COPS?")
 		op=$(printf '%s\n' "$cops_out" | sed -n 's/.*+COPS:[[:space:]]*[0-9]*,[0-9]*,"\([^"]*\)".*/\1/p' | head -n 1)
@@ -224,7 +287,6 @@ read_rf_telemetry_cached() {
 						rsrp="${nr_rsrp:-$lte_rsrp}"
 						rsrq="${nr_rsrq:-$lte_rsrq}"
 						sinr="${nr_sinr:-$lte_sinr}"
-						[ -n "$nr_band" ] && [ "$nr_band" != "-" ] && band="n${nr_band}"
 						;;
 					*)
 						rat="5G NSA"
@@ -236,19 +298,13 @@ read_rf_telemetry_cached() {
 								printf "nr_pci=%s nr_rsrp=%s nr_sinr=%s nr_rsrq=%s nr_band=%s", $(k+3), $(k+4), $(k+5), $(k+6), $(k+8)
 							}
 						}')"
-						if [ "$nr_pci" = "65535" ]; then
+						case "$nr_pci" in ''|*[!0-9]*) nr_pci=65535 ;; esac
+						if [ "$nr_pci" -gt 1007 ] || [ "$nr_rsrp" = "-32768" ]; then
 							nr_rsrp=""; nr_rsrq=""; nr_sinr=""; nr_band=""
 						else
 							case "$nr_rsrp" in -32768|32767|255|'-'|'') nr_rsrp="" ;; esac
 							case "$nr_rsrq" in -32768|32767|255|'-'|'') nr_rsrq="" ;; esac
 							case "$nr_sinr" in -32768|-255|32767|255|'-'|'') nr_sinr="" ;; esac
-						fi
-						if [ -n "$lte_band" ] && [ -n "$nr_band" ] && [ "$nr_band" != "-" ]; then
-							band="B${lte_band} + n${nr_band}"
-						elif [ -n "$nr_band" ] && [ "$nr_band" != "-" ]; then
-							band="n${nr_band}"
-						elif [ -n "$lte_band" ] && [ "$lte_band" != "-" ]; then
-							band="B${lte_band}"
 						fi
 						rsrp="${nr_rsrp:-$lte_rsrp}"
 						rsrq="${nr_rsrq:-$lte_rsrq}"
@@ -257,17 +313,14 @@ read_rf_telemetry_cached() {
 				esac
 			elif [ -n "$lte_line" ]; then
 				rat="${rat:-4G LTE}"
-				[ -n "$lte_band" ] && [ "$lte_band" != "-" ] && band="B${lte_band}"
 				rsrp="$lte_rsrp"; rsrq="$lte_rsrq"; sinr="$lte_sinr"
 			fi
 			temp_out=$(safe_at_query "$port" "AT+QTEMP")
 			max_t=$(printf '%s\n' "$temp_out" | grep -oE '"-?[0-9]+"' | tr -d '"' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
-			local ca_out scc_cnt
-			ca_out=$(safe_at_query "$port" "AT+QCAINFO")
-			scc_cnt=$(printf '%s\n' "$ca_out" | grep -c '"SCC"' 2>/dev/null || echo 0)
-			[ -n "$band" ] && [ "${scc_cnt:-0}" -gt 0 ] 2>/dev/null && band="${band} (+${scc_cnt}CA)"
+			ca_rows=$(safe_at_query "$port" "AT+QCAINFO" | read_carrier_bands quectel)
 		elif [ "$vendor" = "sierra" ] || [ "$USB_VID" = "1199" ]; then
 			rf_out=$(safe_at_query "$port" "AT!GSTATUS?")
+			ca_rows=$(printf '%s\n' "$rf_out" | read_carrier_bands sierra)
 			[ -n "$rf_out" ] && {
 				rat=$(printf '%s\n' "$rf_out" | sed -n 's/.*System mode:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)
 				rsrp=$(printf '%s\n' "$rf_out" | sed -n 's/.*RSRP (dBm):[[:space:]]*\(-[0-9.]*\).*/\1/p' | head -n 1 | cut -d'.' -f1)
@@ -275,19 +328,20 @@ read_rf_telemetry_cached() {
 				sinr=$(printf '%s\n' "$rf_out" | sed -n 's/.*SINR (dB):[[:space:]]*\([-0-9.]*\).*/\1/p' | head -n 1)
 				max_t=$(printf '%s\n' "$rf_out" | sed -n 's/.*Temperature:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
 			}
-		elif [ "$vendor" = "fibocom" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ]; then
-			local lte_band="" lte_rsrp="" nr_band="" cesq_out="" ss_rsrq="" ss_rsrp="" ss_sinr="" rsrq_l="" rsrp_l=""
+		elif [ "$vendor" = "fibocom" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ] || [ "$USB_VID" = "1508" ]; then
+			local cesq_out="" ss_rsrq="" ss_rsrp="" ss_sinr="" rsrq_l="" rsrp_l=""
 			rf_out=$(safe_at_query "$port" "AT+GTCCINFO?" | tr -d '\r')
 			if [ -n "$rf_out" ]; then
 				eval "$(printf '%s\n' "$rf_out" | awk -F',' '
 					/^1,4,/ {
 						b=$9+0; if (b >= 100 && b < 500) b -= 100;
-						r=$12; gsub(/[^0-9]/,"",r);
+						r=$13; gsub(/[^0-9]/,"",r);
 						if (b > 0) lb=b;
 						if (r != "" && (r+0) <= 97) lr=(r+0)-140;
 					}
 					/^1,9,/ {
-						nb=$9+0; if (nb >= 5000 && nb < 6000) nb -= 5000;
+						nb=$9; if (nb ~ /^50[1-9][0-9]*$/) nb=substr(nb,3);
+						if (nb !~ /^[1-9][0-9]*$/ || nb+0 > 512) next;
 						if (nb > 0) nr=nb;
 					}
 					END {
@@ -295,16 +349,6 @@ read_rf_telemetry_cached() {
 						if (lr != "") printf "lte_rsrp=%s ", lr;
 						if (nr != "") printf "nr_band=%s ", nr;
 					}')"
-				if [ -n "$lte_band" ] && [ -n "$nr_band" ]; then
-					rat="5G NSA"
-					band="B${lte_band} + n${nr_band}"
-				elif [ -n "$nr_band" ]; then
-					rat="5G SA"
-					band="n${nr_band}"
-				elif [ -n "$lte_band" ]; then
-					rat="${rat:-4G LTE}"
-					band="B${lte_band}"
-				fi
 			fi
 			cesq_out=$(safe_at_query "$port" "AT+CESQ" | tr -d '\r')
 			if [ -n "$cesq_out" ]; then
@@ -334,10 +378,7 @@ read_rf_telemetry_cached() {
 			elif [ -n "$lte_rsrp" ]; then
 				rsrp="$lte_rsrp"
 			fi
-			local ca_out scc_cnt
-			ca_out=$(safe_at_query "$port" "AT+GTCAINFO?")
-			scc_cnt=$(printf '%s\n' "$ca_out" | grep -ic 'SCC' 2>/dev/null || echo 0)
-			[ -n "$band" ] && [ "${scc_cnt:-0}" -gt 0 ] 2>/dev/null && band="${band} (+${scc_cnt}CA)"
+			ca_rows=$(safe_at_query "$port" "AT+GTCAINFO?" | read_carrier_bands fibocom)
 			temp_out=$(safe_at_query "$port" "AT+GTSENRDTEMP=1")
 			max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+GTSENRDTEMP:[[:space:]]*\(.*\)/\1/p' | awk -F',' '{for(i=1;i<=NF;i++){gsub(/[^0-9.-]/,"",$i); if($i!=""){v=$i+0; if(v>=1000) v=int(v/1000); if(v>=10 && v<=120 && v>m) m=v}}} END{if(m>0) printf "%.0f", m}')
 			if [ -z "$max_t" ]; then
@@ -345,6 +386,39 @@ read_rf_telemetry_cached() {
 				max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+MTSM:[[:space:]]*\([0-9]*\).*/\1/p' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
 			fi
 		fi
+
+		case "$lte_band" in ''|0*|*[!0-9]*) ;; *) lte_primary="B$lte_band" ;; esac
+		case "$nr_band" in ''|0*|*[!0-9]*) ;; *) nr_primary="n$nr_band" ;; esac
+		while read -r carrier_role carrier_band; do
+			case "$carrier_role:$carrier_band" in
+				primary:B*) lte_primary="$carrier_band" ;;
+				primary:n*) nr_primary="$carrier_band" ;;
+				nr-serving:n*)
+					case ", $nr_primary, " in
+						*", $carrier_band, "*) ;;
+						*) nr_primary="${nr_primary:+$nr_primary, }$carrier_band" ;;
+					esac ;;
+				secondary:B*) lte_secondary="${lte_secondary:+$lte_secondary + }$carrier_band" ;;
+				secondary:n*) nr_secondary="${nr_secondary:+$nr_secondary + }$carrier_band" ;;
+			esac
+		done <<EOF
+$ca_rows
+EOF
+		if [ -n "$lte_primary" ] && [ -n "$nr_primary$nr_secondary" ]; then
+			rat="5G NSA"
+		elif [ -n "$nr_primary" ]; then
+			rat="5G SA"
+		elif [ -n "$lte_primary" ]; then
+			case "$rat" in
+				*NSA*|ENDC) rat="LTE · NR chưa xác nhận" ;;
+				*) rat="4G LTE" ;;
+			esac
+		elif [ -z "$nr_secondary" ]; then
+			case "$rat" in
+				5G*|ENDC|NR5G) rat="NR chưa xác nhận" ;;
+			esac
+		fi
+		band="${lte_primary}${nr_primary:+${lte_primary:+ + }${nr_primary}}"
 
 		if [ -z "$rsrp" ]; then
 			rf_out=$(safe_at_query "$port" "AT+CSQ")
@@ -380,6 +454,10 @@ read_rf_telemetry_cached() {
 C_OP='$(san "$op")'
 C_RAT='$(san "$rat")'
 C_BAND='$(san "$band")'
+C_LTE_PRIMARY='$(san "$lte_primary")'
+C_LTE_SECONDARY='$(san "$lte_secondary")'
+C_NR='$(san "$nr_primary")'
+C_NR_SECONDARY='$(san "$nr_secondary")'
 C_RSRP='$(san "$rsrp")'
 C_RSRQ='$(san "$rsrq")'
 C_SINR='$(san "$sinr")'
@@ -392,9 +470,20 @@ C_IMEI='$(san "$imei")'
 C_EXTRA='$(san "$extra")'
 EOF
 		mv -f "${cache_file}.tmp" "$cache_file"
-		printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","score":%s}\n' \
-			"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "${pct:-100}" > /tmp/duydoan5g_signal_cache_json.tmp
-		mv -f /tmp/duydoan5g_signal_cache_json.tmp /tmp/duydoan5g_signal_cache_json 2>/dev/null || true
+		local watch_iface
+		watch_iface=$(cat /tmp/wd_interface 2>/dev/null) || watch_iface=""
+		case "$watch_iface" in
+			''|wan|lan)
+				watch_iface=duydoan_5g
+				if [ "$iface" = modem ] && ! ubus list network.interface.duydoan_5g 2>/dev/null | grep -qx 'network.interface.duydoan_5g'; then
+					watch_iface=modem
+				fi ;;
+		esac
+		if [ "$iface" = "$watch_iface" ]; then
+			printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","score":%s}\n' \
+				"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "${pct:-100}" > /tmp/duydoan5g_signal_cache_json.tmp
+			mv -f /tmp/duydoan5g_signal_cache_json.tmp /tmp/duydoan5g_signal_cache_json 2>/dev/null || true
+		fi
 		exit 0
 	) 9>"$AT_LOCK" 2>/dev/null
 
@@ -410,9 +499,9 @@ append_modem_entry() {
 
 	if [ -n "$iface" ] && [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then
 		. "/tmp/duydoan5g_modem_meta_${iface}" 2>/dev/null
-	elif [ -f /tmp/duydoan5g_modem_meta ]; then
+	elif [ -n "$iface" ] && [ -f /tmp/duydoan5g_modem_meta ]; then
 		. /tmp/duydoan5g_modem_meta 2>/dev/null
-		if [ -n "$iface" ] && [ -n "$META_IFACE" ] && [ "$META_IFACE" != "$iface" ]; then
+		if [ "$META_IFACE" != "$iface" ]; then
 			META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM="" META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_MODEL="" META_REV="" META_IMEI=""
 		fi
 	fi
@@ -437,6 +526,7 @@ append_modem_entry() {
 		[ -n "$cand" ] && [ -d "/sys/class/net/$cand" ] && { dev="$cand"; break; }
 	done
 	[ -n "$dev" ] || [ "$if_up" = "true" ] || return 1
+	MODEM_ENTRY_DEV="$dev"
 
 	if [ -z "$v6" ] && [ -n "$iface" ]; then
 		local st6
@@ -466,7 +556,7 @@ append_modem_entry() {
 	[ -n "$META_USB_PID" ] && [ -z "$USB_PID" ] && USB_PID="$META_USB_PID"
 
 	local at_port="$META_AT_PORT"
-	[ -c "$at_port" ] || at_port=$(find_at_port_for_dev "$dev" 2>/dev/null || true)
+	[ -c "$at_port" ] || at_port=$(find_at_port_for_dev 2>/dev/null || true)
 
 	local mode="$META_MODE" vendor="$META_VENDOR"
 	if [ -z "$mode" ]; then
@@ -482,7 +572,7 @@ append_modem_entry() {
 
 	local need_id=0
 	[ -z "$META_MODEL" ] || [ -z "$META_IMEI" ] && need_id=1
-	read_rf_telemetry_cached "${iface:-$dev}" "$at_port" "$vendor" "$mode" "$drv" "$need_id"
+	read_rf_telemetry_cached "${iface:-$dev}_${dev}_${at_port##*/}" "$at_port" "$vendor" "$mode" "$drv" "$need_id" "$iface"
 
 	local model="${META_MODEL:-$C_MODEL}"
 	[ -z "$model" ] && model="${SYS_PROD}"
@@ -530,7 +620,6 @@ append_modem_entry() {
 	local net_str=""
 	[ -n "$C_OP" ] && net_str="$C_OP"
 	[ -n "$C_RAT" ] && net_str="${net_str:+${net_str} • }${C_RAT}"
-	[ -n "$C_BAND" ] && net_str="${net_str:+${net_str} • }${C_BAND}"
 
 	json_add_object
 		json_add_array "modem_info"
@@ -549,6 +638,13 @@ append_modem_entry() {
 			[ -n "$C_TEMP" ] && add_item "Base Information" "Nhiệt độ Modem" "${C_TEMP}°C"
 			[ -n "$traffic_str" ] && add_item "Base Information" "Lưu lượng phiên" "$traffic_str"
 			[ -n "$net_str" ] && add_item "SIM Information" "Nhà mạng & Sóng" "$net_str"
+			add_item "Cell Information" "LTE chính" "$C_LTE_PRIMARY"
+			add_item "Cell Information" "Sóng mang LTE phụ đang hoạt động" "$C_LTE_SECONDARY"
+			add_item "Cell Information" "Băng 5G NR" "$C_NR"
+			add_item "Cell Information" "Sóng mang 5G NR phụ đang hoạt động" "$C_NR_SECONDARY"
+			if [ -z "$C_LTE_PRIMARY$C_LTE_SECONDARY$C_NR$C_NR_SECONDARY$sim_str" ]; then
+				add_item "Cell Information" "Băng tần" "${C_BAND:-Chưa có dữ liệu từ modem}"
+			fi
 			add_item "SIM Information" "Chế độ kết nối" "$sim_str"
 			[ -n "$v4" ] && add_item "SIM Information" "Địa chỉ IPv4 WAN" "${v4}/${m4:-30}"
 			[ -n "$v6" ] && add_item "SIM Information" "Địa chỉ IPv6 WAN" "${v6}/${m6:-64}"
@@ -570,26 +666,24 @@ append_modem_entry() {
 }
 
 build_info_json() {
-	local ifaces seen_devs="" iface_list="" count=0
+	local seen_devs="" iface_list="" count=0 MODEM_ENTRY_DEV=""
 	json_init
 	json_add_array "info"
 
-	iface_list=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p")
-	if [ -z "$iface_list" ]; then
-		iface_list=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(qmi\|mbim\|ncm\|modemmanager\|3g\)'$/\1/p")
-	fi
+	iface_list=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(duydoan5g\|qmi\|mbim\|ncm\|modemmanager\|3g\)'$/\1/p")
 	for iface in $iface_list; do
 		if append_modem_entry "$iface" ""; then
 			count=$((count + 1))
-			local d=$(ubus call "network.interface.${iface}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-			[ -n "$d" ] && seen_devs="$seen_devs $d"
+			[ -n "$MODEM_ENTRY_DEV" ] && seen_devs="$seen_devs $MODEM_ENTRY_DEV"
 		fi
 	done
 
 	if [ "$count" -eq 0 ] && [ -f /tmp/duydoan5g_modem_meta ]; then
 		local meta_if=""
 		meta_if=$(sed -n "s/^META_IFACE='\([^']*\)'.*/\1/p" /tmp/duydoan5g_modem_meta 2>/dev/null)
-		append_modem_entry "$meta_if" "" && count=$((count + 1))
+		if append_modem_entry "$meta_if" ""; then
+			seen_devs="$seen_devs $MODEM_ENTRY_DEV"
+		fi
 	fi
 
 	for entry in /sys/class/net/*; do
@@ -597,10 +691,7 @@ build_info_json() {
 		local net="${entry##*/}"
 		is_wwan_netdev "$net" || continue
 		case " $seen_devs " in *" $net "*) continue ;; esac
-		if [ "$count" -eq 0 ]; then
-			append_modem_entry "" "$net" && count=$((count + 1))
-			seen_devs="$seen_devs $net"
-		fi
+		append_modem_entry "" "$net" || continue
 	done
 
 	json_close_array

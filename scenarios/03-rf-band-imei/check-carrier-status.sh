@@ -1,0 +1,71 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+rpc="$root/luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl"
+test_dir=$(mktemp -d)
+trap 'rm -rf "$test_dir"' EXIT
+sed -e '/^\. \/usr\/share\/libubox\/jshn.sh$/d' \
+    -e '/^case "\$1" in$/,$d' \
+    -e 's|/tmp/|$test_dir/|g' "$rpc" > "$test_dir/rpc"
+. "$test_dir/rpc"
+AT_LOCK="$test_dir/at.lock"
+USB_VID=''
+flock() { return 0; }
+safe_at_query() {
+	case "$2" in
+		'AT+COPS?') printf '+COPS: 0,0,"Viettel",13\n' ;;
+		'AT+QENG="servingcell"') printf '%s\n' "$qeng" ;;
+		'AT+QCAINFO') printf '%s\n' "$qca" ;;
+		'AT!GSTATUS?') printf '%s\n' "$sierra" ;;
+		'AT+GTCAINFO?') printf '%s\n' "$fibocom" ;;
+		'AT+GTCCINFO?') printf '%s\n' "$fibocom_serving" ;;
+		*) : ;;
+	esac
+}
+
+assert_equal() {
+	[ "$1" = "$2" ] || { printf 'Expected [%s], got [%s]\n' "$2" "$1" >&2; exit 1; }
+}
+
+qeng='+QENG: "LTE","FDD",452,04,ABCD,220,1700,3,3,3,11,-99,-10,-66,15
++QENG: "NR5G-NSA",452,04,65535,-32768,-32768,-32768,0,41'
+qca='+QCAINFO: "PCC",1700,100,"LTE BAND 3",1,220
++QCAINFO: "SCC",3000,100,"LTE BAND 7",2,230
++QCAINFO: "SCC",100,100,"LTE BAND 1",1,231'
+read_rf_telemetry_cached quec1 /dev/null quectel "" "" 0
+assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" 'LTE · NR chưa xác nhận|B3|B7|'
+
+qeng='+QENG: "LTE","FDD",452,04,ABCD,220,1700,3,3,3,11,-99,-10,-66,15
++QENG: "NR5G-NSA",452,04,121,-105,15,-11,518400,41,12,1'
+qca="$qca
++QCAINFO: \"SCC\",629000,12,\"NR5G BAND 78\",2,222"
+read_rf_telemetry_cached quec2 /dev/null quectel "" "" 0
+assert_equal "$C_RAT|$C_NR|$C_NR_SECONDARY" '5G NSA|n41|n78'
+read_rf_telemetry_cached quec1 /dev/null quectel "" "" 0
+assert_equal "$C_LTE_PRIMARY|$C_NR|$C_NR_SECONDARY" 'B3||'
+
+sierra='System mode: ENDC            PS state: Attached
+LTE band: B7                  LTE bw: 20 MHz
+LTE SCC1 state:ACTIVE         LTE SCC1 band: B3
+LTE SSC2 state: ACTIVE        LTE SSC2 band: B3
+LTE SCC3 state:INACTIVE       LTE SCC3 band: B1
+SCC1 NR5G band: n78           SCC1 NR5G bw: 50 MHz'
+read_rf_telemetry_cached sier1 /dev/null sierra "" "" 0
+assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" '5G NSA|B7|B3 + B3|n78'
+
+fibocom_serving='1,9,452,04,1,10,518400,20,501,25,86,45,55,50
+2,9,452,04,1,11,629000,21,5078,25,86,45,55,50'
+fibocom='+GTCAINFO:
+1.LTE
+PCC: 103,220,1700,100
+SCC 1: 2,0,107,230,3000,100
+SCC2: 1,0,101,231,100,100
+2.NR
+SCC1: 2,0,5078,233,629000,250'
+read_rf_telemetry_cached fib1 /dev/null fibocom "" "" 0
+assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR|$C_NR_SECONDARY" '5G NSA|B3|B7|n1|n78'
+
+read_rf_telemetry_cached other /dev/null generic "" "" 0
+assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" 'NR chưa xác nhận|||'
+printf 'Carrier status passed (Quectel, Sierra, Fibocom, generic, independent caches).\n'
