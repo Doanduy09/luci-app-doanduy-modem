@@ -4,6 +4,11 @@
   "description": "Điều khiển sóng 4G/5G (Band Lock tự động theo nhà mạng hoặc chọn tay từng band, Cell Lock), kiểm định Luhn 15 số trước khi đổi IMEI, đổi TTL=65 chống bóp băng thông và trạng thái tổng quan LuCI.",
   "files": [
     {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port",
+      "router": "/usr/bin/doanduy-modem-port",
+      "mode": "755"
+    },
+    {
       "repo": "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf",
       "router": "/usr/libexec/rpcd/doanduy.rf",
       "mode": "755"
