@@ -123,6 +123,55 @@ get_node_ip() {
 	uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || echo "192.168.1.1"
 }
 
+update_mesh_led() {
+	local want_blink="$1"
+	local led="/sys/class/leds/green:status"
+	local stamp="/tmp/doanduy_mesh_led_state"
+	local cur
+	[ -d "$led" ] || return 0
+	cur=$(cat "$stamp" 2>/dev/null || echo "")
+	if [ "$want_blink" = "true" ] || [ "$want_blink" = "1" ]; then
+		[ "$cur" = "searching" ] && [ -f "$led/delay_on" ] && return 0
+		echo timer > "$led/trigger" 2>/dev/null || true
+		echo 250 > "$led/delay_on" 2>/dev/null || true
+		echo 250 > "$led/delay_off" 2>/dev/null || true
+		echo "searching" > "$stamp"
+	else
+		[ "$cur" = "solid" ] && return 0
+		if [ "$(uci -q get system.led_green.trigger 2>/dev/null)" = "none" ]; then
+			echo none > "$led/trigger" 2>/dev/null || true
+			echo 0 > "$led/brightness" 2>/dev/null || true
+		else
+			echo default-on > "$led/trigger" 2>/dev/null || true
+			echo 1 > "$led/brightness" 2>/dev/null || true
+		fi
+		echo "solid" > "$stamp"
+	fi
+}
+
+flash_unmesh_led() {
+	local rled="/sys/class/leds/red:status"
+	local gled="/sys/class/leds/green:status"
+	rm -f /tmp/doanduy_mesh_led_state
+	if [ -d "$rled" ]; then
+		(
+			echo timer > "$rled/trigger" 2>/dev/null || true
+			echo 100 > "$rled/delay_on" 2>/dev/null || true
+			echo 100 > "$rled/delay_off" 2>/dev/null || true
+			sleep 2
+			echo none > "$rled/trigger" 2>/dev/null || true
+			echo 0 > "$rled/brightness" 2>/dev/null || true
+			if [ -d "$gled" ]; then
+				if [ "$(uci -q get system.led_green.trigger 2>/dev/null)" = "none" ]; then
+					echo none > "$gled/trigger" 2>/dev/null || true; echo 0 > "$gled/brightness" 2>/dev/null || true
+				else
+					echo default-on > "$gled/trigger" 2>/dev/null || true; echo 1 > "$gled/brightness" 2>/dev/null || true
+				fi
+			fi
+		) >/dev/null 2>&1 &
+	fi
+}
+
 write_instant_status_cache() {
 	get_mesh_cfg
 	local role pair_rem radio chan htmode lip lmac lname bmodel searching=false has_dir=false wifi_js up_gw
@@ -175,6 +224,7 @@ EOF
 	chmod 644 "${CACHE_FILE}.tmp" 2>/dev/null || true
 	mv -f "${CACHE_FILE}.tmp" "$CACHE_FILE" 2>/dev/null
 	[ -L /www/mesh_topology.json ] || ln -sf "$CACHE_FILE" /www/mesh_topology.json 2>/dev/null || true
+	update_mesh_led "$searching"
 }
 
 ensure_mesh_uci() {
@@ -2505,6 +2555,7 @@ EOF
 	chmod 644 "${CACHE_FILE}.tmp" 2>/dev/null || true
 	mv -f "${CACHE_FILE}.tmp" "$CACHE_FILE" 2>/dev/null
 	[ -L /www/mesh_topology.json ] || ln -sf "$CACHE_FILE" /www/mesh_topology.json 2>/dev/null || true
+	update_mesh_led "$searching"
 }
 
 enter_auto_idle() {
@@ -2723,6 +2774,30 @@ handle_unmesh_cmd() {
 	refresh_status_cache
 }
 
+handle_button_toggle_cmd() {
+	get_mesh_cfg
+	if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ] || [ -f "$IDLE_FLAG_FILE" ]; then
+		log_mesh "Nút cứng MESH/WPS -> Bật Auto-Mesh (cửa sổ dò 10 phút)!"
+		handle_pair_cmd
+		return 0
+	fi
+	local role pcnt=0
+	role=$(get_active_role)
+	[ -s "$CACHE_FILE" ] && pcnt=$(jsonfilter -i "$CACHE_FILE" -e '@.peer_count' 2>/dev/null || echo 0)
+	if [ "$role" = "searching_node" ] || { [ "$role" = "controller" ] && [ "${pcnt:-0}" -eq 0 ] 2>/dev/null; }; then
+		enter_auto_idle "Nút cứng MESH/WPS -> Tắt dò Auto-Mesh!"
+	else
+		log_mesh "Nút cứng MESH/WPS -> Gia hạn cửa sổ ghép thêm node (10 phút)!"
+		handle_pair_cmd
+	fi
+}
+
+handle_button_unmesh_cmd() {
+	log_mesh "Giữ nút cứng MESH/WPS >=3s -> Gỡ Mesh về Router Độc Lập!"
+	flash_unmesh_led
+	handle_unmesh_cmd
+}
+
 handle_wifi_applied_cmd() {
 	get_mesh_cfg
 	local role up_gw
@@ -2794,6 +2869,16 @@ case "$1" in
 	unmesh|off|stop|reset)
 		bump_action_epoch
 		run_locked handle_unmesh_cmd
+		cat "$CACHE_FILE" 2>/dev/null
+		;;
+	button_toggle)
+		bump_action_epoch
+		run_locked handle_button_toggle_cmd
+		cat "$CACHE_FILE" 2>/dev/null
+		;;
+	button_unmesh)
+		bump_action_epoch
+		run_locked handle_button_unmesh_cmd
 		cat "$CACHE_FILE" 2>/dev/null
 		;;
 	wifi_applied)

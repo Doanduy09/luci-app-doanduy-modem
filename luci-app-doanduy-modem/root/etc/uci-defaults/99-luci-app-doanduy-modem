@@ -15,6 +15,7 @@ chmod +x /usr/libexec/rpcd/modem_ctrl 2>/dev/null
 chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.smarthome 2>/dev/null
 chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_mesh /etc/init.d/smart_modem_watchdog 2>/dev/null
 chmod +x /lib/netifd/proto/duydoan5g.sh 2>/dev/null
+chmod +x /usr/libexec/doanduy_mesh_button.sh /etc/rc.button/BTN_9 /etc/rc.button/BTN_0 2>/dev/null
 
 # Go bo menu Script ALL cu, menu modem cu, CGI cu khong xac thuc & code chet
 rm -f /usr/share/luci/menu.d/luci-app-all-control.json /usr/share/luci/menu.d/luci-app-modem-control.json /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh 2>/dev/null
@@ -159,6 +160,36 @@ case "$INTERFACE" in
 esac
 HP_EOF
 chmod +x /etc/hotplug.d/net/99_wwan_net.sh
+
+# Dong bo nut cung WPS & RFKILL (neu board dung KEY_RFKILL cho button-mesh) sang Auto-Mesh (tranh xung dot file goi base-files/wifi-scripts)
+mkdir -p /etc/rc.button
+cat << 'BTN_WPS_EOF' > /etc/rc.button/wps
+#!/bin/sh
+exec /usr/libexec/doanduy_mesh_button.sh
+BTN_WPS_EOF
+chmod +x /etc/rc.button/wps
+
+cat << 'BTN_RFKILL_EOF' > /etc/rc.button/rfkill
+#!/bin/sh
+if [ -d /proc/device-tree/gpio-keys/button-mesh ] || [ -d /sys/firmware/devicetree/base/gpio-keys/button-mesh ]; then
+	exec /usr/libexec/doanduy_mesh_button.sh
+fi
+[ "${ACTION}" = "released" -o -n "${TYPE}" ] || exit 0
+. /lib/functions.sh
+rfkill_state=0
+wifi_rfkill_set() { uci set wireless.$1.disabled=$rfkill_state; }
+wifi_rfkill_check() { local disabled; config_get disabled $1 disabled; [ "$disabled" = "1" ] || rfkill_state=1; }
+config_load wireless
+case "${TYPE}" in
+"switch") [ "${ACTION}" = "released" ] && rfkill_state=1 ;;
+*) config_foreach wifi_rfkill_check wifi-device ;;
+esac
+config_foreach wifi_rfkill_set wifi-device
+uci commit wireless
+wifi up
+return 0
+BTN_RFKILL_EOF
+chmod +x /etc/rc.button/rfkill
 
 # 5. Kich hoat service smart_modem_watchdog, doanduy_mesh & doanduy_auto (tu dong Mesh, toi uu & AdShield)
 /etc/init.d/smart_modem_watchdog enable 2>/dev/null

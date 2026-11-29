@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/libexec/doanduy_mesh_button.sh
