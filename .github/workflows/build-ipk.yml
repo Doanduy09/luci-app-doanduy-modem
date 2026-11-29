@@ -52,7 +52,7 @@ jobs:
             echo '::error::OpenWrt dropped the modem package from .config'
             grep -A 30 -E '^[[:space:]]*(menu)?config PACKAGE_luci-app-doanduy-modem$' tmp/.config-package.in || true
             grep -A 24 '^Package: luci-app-doanduy-modem$' tmp/.packageinfo || true
-            grep -E '^(CONFIG_|# CONFIG_)(TARGET_x86|PACKAGE_(luci|rpcd|lua|curl|flock|usb|kmod-input|quectel|atinout|sms-tool|iw|uqmi|umbim|comgt|coreutils|ca-bundle)|USB_SUPPORT)' .config || true
+            grep -E '^(CONFIG_|# CONFIG_)(TARGET_x86_64|PACKAGE_(luci-app-doanduy-modem|coreutils)([ =-])|USB_SUPPORT)' .config || true
             exit 1
           fi
 
