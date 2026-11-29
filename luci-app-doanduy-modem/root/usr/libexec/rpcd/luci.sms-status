@@ -81,6 +81,58 @@ probe_at_device() {
     probe_at_tier "$1" "strong"
 }
 
+# The Auto profile restores the band mask advertised by this exact modem.
+read_quectel_band_mask() {
+    printf '%s\n' "$1" | tr -d '\r' | awk -F, -v field="\"$2\"" '
+        $1 == "+QNWPREFCFG: " field && NF == 2 && $2 ~ /^[0-9]+(:[0-9]+)*$/ {print $2; exit}
+    ' | tr ':' '\n' | sort -nu | awk 'NF {printf "%s%s", sep, $0; sep=":"} END {if (sep != "") print ""}'
+}
+
+set_quectel_verified() {
+    local port="$1" field="$2" desired="$3" reply current
+    reply=$(send_at_direct "$port" "AT+QNWPREFCFG=\"$field\",$desired" | tr -d '\r')
+    printf '%s\n' "$reply" | grep -qx 'OK' || return 1
+    current=$(send_at_direct "$port" "AT+QNWPREFCFG=\"$field\"")
+    case "$field" in
+        mode_pref) printf '%s\n' "$current" | tr -d '\r' | grep -Fqx "+QNWPREFCFG: \"mode_pref\",$desired" ;;
+        *) [ "$(read_quectel_band_mask "$current" "$field")" = "$desired" ] ;;
+    esac
+}
+
+restore_quectel_policy() (
+    local port="$1" policy field desired current mode before done_fields='' row key old status=0
+    exec 9>/var/lock/modem_at.lock
+    flock -x -w 6 9 || return 1
+    export _MODEM_AT_LOCKED=1
+    policy=$(send_at_direct "$port" 'AT+QNWPREFCFG="policy_band"')
+    mode=$(send_at_direct "$port" 'AT+QNWPREFCFG="mode_pref"' | tr -d '\r' |
+        sed -n 's/^+QNWPREFCFG: "mode_pref",\([A-Z0-9:]*\)$/\1/p')
+    [ -n "$mode" ] || return 1
+    set --
+    for field in lte_band nr5g_band nsa_nr5g_band; do
+        desired=$(read_quectel_band_mask "$policy" "$field")
+        current=$(read_quectel_band_mask "$(send_at_direct "$port" "AT+QNWPREFCFG=\"$field\"")" "$field")
+        [ -n "$desired" ] && [ -n "$current" ] || return 1
+        [ "$desired" = "$current" ] || set -- "$@" "$field/$current/$desired"
+    done
+    [ "$mode" = AUTO ] || set -- "$@" "mode_pref/$mode/AUTO"
+    for row in "$@"; do
+        field=${row%%/*}; before=${row#*/}; before=${before%/*}; desired=${row##*/}
+        done_fields="$field/$before $done_fields"
+        if ! set_quectel_verified "$port" "$field" "$desired"; then
+            status=1
+            break
+        fi
+    done
+    if [ "$status" = 1 ]; then
+        for row in $done_fields; do
+            key=${row%%/*}; old=${row#*/}
+            set_quectel_verified "$port" "$key" "$old" || status=2
+        done
+    fi
+    return "$status"
+)
+
 get_active_modem_port() {
     if [ -x /usr/bin/doanduy-modem-port ]; then
         local selected="" lookup_status
@@ -181,7 +233,7 @@ send_at_direct() {
             ;;
         *)
             if command -v sms_tool >/dev/null 2>&1; then
-                out=$(modem_lock_run sms_tool -d "$p" -D at "$cmd" 2>/dev/null)
+                out=$(modem_lock_run timeout 4 sms_tool -d "$p" -D at "$cmd" 2>/dev/null)
             fi
             if [ -z "$out" ] && command -v atinout >/dev/null 2>&1; then
                 out=$(printf '%s\r\n' "$cmd" | modem_lock_run timeout 3 atinout - "$p" - 2>/dev/null)
@@ -793,13 +845,19 @@ EOF
                         echo "$save_mode" > /tmp/band_lock_mode
                         msg="Đã khóa 4G CA (B1+B3+B7+B8+B28+B40+B41) gộp sóng đa tầng siêu ổn định!"
                     else
-                        send_at_direct "$port" 'AT+QNWPREFCFG="mode_pref",AUTO' >/dev/null 2>&1
-                        send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_band",1:2:3:5:7:8:12:20:25:28:38:40:41:48:66:71:77:78:79' >/dev/null 2>&1
-                        send_at_direct "$port" 'AT+QNWPREFCFG="nsa_nr5g_band",1:2:3:5:7:8:12:20:25:28:38:40:41:48:66:71:77:78:79' >/dev/null 2>&1
-                        send_at_direct "$port" 'AT+QNWPREFCFG="lte_band",1:2:3:4:5:7:8:12:13:14:17:18:19:20:25:26:28:29:30:32:34:38:39:40:41:42:43:46:48:66:71' >/dev/null 2>&1
+                        restore_quectel_policy "$port"
+                        band_rc=$?
+                        if [ "$band_rc" -ne 0 ]; then
+                            if [ "$band_rc" -eq 2 ]; then
+                                echo '{"success":false,"message":"Không xác nhận được việc hoàn tác băng tần. Kiểm tra trạng thái modem."}'
+                            else
+                                echo '{"success":false,"message":"Modem chưa xác nhận policy băng tần. Cấu hình Auto chưa được lưu."}'
+                            fi
+                            exit 0
+                        fi
                         echo "auto" > /etc/config/band_lock_mode
                         rm -f /tmp/band_lock_mode 2>/dev/null
-                        msg="Đã khôi phục chế độ Băng Tần Tự Động (Auto) mở rộng toàn bộ!"
+                        msg="Đã khôi phục các band theo policy modem và xác nhận bằng đọc lại."
                     fi
                 fi
                 printf '{"success":true,"message":"%s","mode":"%s"}\n' "$msg" "$save_mode"

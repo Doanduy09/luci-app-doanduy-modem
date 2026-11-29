@@ -867,52 +867,37 @@ LAST_PROACTIVE_RENEW_DATE=""
 echo "$(date): Bác Sĩ Mạng 5G AI (Smart Self-Healing Watchdog) đã kích hoạt thành công." >> "$LOG_FILE"
 rotate_log_if_needed
 
-proactive_rf_health_guard() {
-    [ -f /tmp/sms_sending.lock ] && return 0
-    local now_ts=$(date +%s)
-    local last_check=$(cat /tmp/last_proactive_check 2>/dev/null || echo 0)
-    [ $((now_ts - last_check)) -lt 45 ] && return 0
-    echo "$now_ts" > /tmp/last_proactive_check
-
-    local nr_rsrp=""
-    local nr_sinr=""
-
-    # 1. Đọc dữ liệu RF từ Sierra EM9190 nếu có
-    if [ -x /usr/bin/sierra_cell_radar.lua ]; then
-        local raw=$(/usr/bin/sierra_cell_radar.lua --json 2>/dev/null)
-        nr_rsrp=$(echo "$raw" | jsonfilter -e '$.nr5g.rsrp' 2>/dev/null)
-        nr_sinr=$(echo "$raw" | jsonfilter -e '$.nr5g.sinr' 2>/dev/null)
+sample_wwan_health() {
+    local tick iface dev base ram disk counters previous delta log_dir=/tmp/doanduy-wwan-health
+    tick=$(mono_sec)
+    [ "$((tick - ${LAST_WWAN_SAMPLE:-0}))" -ge 300 ] || [ -z "${LAST_WWAN_SAMPLE:-}" ] || return 0
+    LAST_WWAN_SAMPLE=$tick
+    iface=$(get_smart_iface)
+    dev=$(get_smart_device) || return 0
+    base="/sys/class/net/$dev/statistics"
+    ram=$(awk '/^MemAvailable:/{a=$2} /^SUnreclaim:/{s=$2} /^Shmem:/{h=$2} END {print a+0,s+0,h+0}' /proc/meminfo)
+    disk=$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $3+0}')
+    counters=$(awk 'FNR==1 {printf "%s%s",sep,$1;sep=" "} END {print ""}' \
+        "$base/rx_bytes" "$base/tx_bytes" "$base/rx_dropped" "$base/tx_dropped" "$base/tx_errors" 2>/dev/null) || return 0
+    previous=${LAST_WWAN_ERRORS:-}
+    LAST_WWAN_ERRORS=${counters##* }
+    if [ "$dev" = "${LAST_WWAN_SAMPLE_DEVICE:-}" ] && [ -n "$previous" ] && [ "$LAST_WWAN_ERRORS" -gt "$previous" ]; then
+        delta=$((LAST_WWAN_ERRORS - previous))
+        logger -t doanduy-watchdog "iface=$iface device=$dev delta_tx_errors=$delta"
     fi
-
-    # 2. Dự phòng đọc AT+QRSRP chỉ cho Quectel (Bỏ qua trên Fibocom/PCIe Sierra để tránh spam AT)
-    local at_port=$(get_at_port)
-    if [ -z "$nr_rsrp" ] && [ -c "$at_port" ] && [ "${at_port#/dev/tty}" != "$at_port" ] && is_quectel_modem; then
-        local rf_out
-        rf_out=$(wd_at_cmd "$at_port" "AT+QRSRP" 3 2>/dev/null)
-        nr_rsrp=$(echo "$rf_out" | grep -i "\+QRSRP:" | cut -d':' -f2 | cut -d',' -f1 | tr -d ' \r\n')
-    fi
-    case "$nr_rsrp" in ''|*[!0-9-]*) return 0 ;; esac
-
-    if [ -n "$nr_rsrp" ] && [ "$nr_rsrp" -lt 0 ] && [ "$nr_rsrp" -lt -115 ]; then
-        local low_rsrp_cnt=$(cat /tmp/low_rsrp_streak 2>/dev/null || echo 0)
-        low_rsrp_cnt=$((low_rsrp_cnt + 1))
-        echo "$low_rsrp_cnt" > /tmp/low_rsrp_streak
-        
-        if [ "$low_rsrp_cnt" -ge 2 ]; then
-            echo "0" > /tmp/low_rsrp_streak
-            echo "$(date): [PROACTIVE RF GUARD] Sóng 5G suy hao sâu (${nr_rsrp} dBm < -115 dBm). Chủ động tối ưu trạm sóng..." >> "$LOG_FILE"
-            mkdir -p /mnt/storage/.blackbox /tmp/.blackbox 2>/dev/null
-            echo "$(date '+%Y-%m-%d %H:%M:%S') [PREDICTIVE_RF_HOP] RSRP=${nr_rsrp}dBm, triggering proactive cell optimization" >> /mnt/storage/.blackbox/flight_recorder.log 2>/dev/null
-            
-            if [ -x /usr/bin/modem_cell_lock.sh ]; then
-                /usr/bin/modem_cell_lock.sh lock >/dev/null 2>&1
-            elif [ -c "$at_port" ] && is_quectel_modem; then
-                wd_at_cmd "$at_port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' 3 >/dev/null 2>&1
-            fi
+    LAST_WWAN_SAMPLE_DEVICE=$dev
+    (
+        umask 077
+        mkdir -p "$log_dir" || exit 1
+        if [ ! -s "$log_dir/samples.tsv" ]; then
+            printf '%s\n' 'epoch uptime interface device state MemAvailable_kB SUnreclaim_kB Shmem_kB tmpUsed_kB rx_bytes tx_bytes rx_dropped tx_dropped tx_errors' > "$log_dir/samples.tsv"
         fi
-    else
-        echo "0" > /tmp/low_rsrp_streak
-    fi
+        printf '%s %s %s %s %s %s %s %s\n' "$(date +%s)" "$tick" "$iface" "$dev" "${WATCHDOG_PROBE_STATE:-unknown}" "$ram" "${disk:-0}" "$counters" >> "$log_dir/samples.tsv"
+        if [ "$(wc -l < "$log_dir/samples.tsv")" -gt 610 ]; then
+            { head -n 1 "$log_dir/samples.tsv"; tail -n 600 "$log_dir/samples.tsv"; } > "$log_dir/samples.tmp" && \
+                mv -f "$log_dir/samples.tmp" "$log_dir/samples.tsv"
+        fi
+    )
 }
 
 check_silent_pdp_freeze() {
@@ -982,10 +967,11 @@ while true; do
         else
             SLEEP_INTERVAL=20
         fi
-        proactive_rf_health_guard
+        sample_wwan_health
         continue
     fi
 
+    sample_wwan_health
     if [ "$WATCHDOG_PROBE_STATE" = captive_portal ]; then
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
