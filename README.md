@@ -1,10 +1,16 @@
-# 🚀 LuCI App DoanDuy Modem & 5G Sentinel Suite (`v2.6.0` — Ultra-Fast Dialer & Universal Auto-Mesh)
+# LuCI App DoanDuy Modem & 5G Sentinel Suite
 
 Ứng dụng quản trị chuyên sâu dành cho Modem 5G PCIe & USB (Sierra Wireless EM9190 / Snapdragon SDX55, Quectel RM500Q/RM520N, Fibocom, MediaTek T-Series) + Auto-Mesh Đa Chip & Nhà Thông Minh Đa Năng trên nền tảng **ImmortalWrt / OpenWrt** (Qualcomm IPQ807x, IPQ60xx, MediaTek Filogic, x86).
 
 ---
 
-## 🗂️ Cấu Trúc Tách Kịch Bản Độc Lập (`v2.6.0` — 7 Nhóm Độc Lập)
+## Phiên bản 2.9.0-r16
+
+- LuCI hiển thị theo từng modem: băng LTE chính, sóng mang phụ đang hoạt động và băng 5G NR có dữ liệu xác nhận.
+- Trình quay số ghi bước thất bại của MBIM và mã thoát trong log `duydoan5g`. Nó thử lại khi modem chưa sẵn sàng hoặc chưa trả địa chỉ.
+- Trên ASUS TUF-AX6000 với Quectel RM502Q-GL, r15 đã chạy watchdog và phần hiển thị. Trình quay số MBIM r15 chưa lấy lại được IP trong lần thử, nên router đang sử dụng trình quay số trước đó. Cần kiểm tra lại r16 trên phần cứng trước khi triển khai rộng.
+
+## 🗂️ Cấu Trúc Tách Kịch Bản Độc Lập
 
 Toàn bộ mã nguồn được **tách thành 7 nhóm kịch bản độc lập** (xem bản đồ chi tiết tại [`SCENARIO_INDEX.md`](./SCENARIO_INDEX.md) và thư mục [`scenarios/`](./scenarios/)):
 
@@ -43,10 +49,11 @@ Toàn bộ mã nguồn được **tách thành 7 nhóm kịch bản độc lập
 * Chỉnh sửa **TTL (Time to Live)** chống bóp băng thông khi phát hotspot.
 * Thiết bị đầu cuối lệnh AT (AT Terminal) tương tác trực tiếp với modem.
 
-### 🛡️ Kịch Bản 3: Tự Động Nhận Biết Nhà Mạng Thu Hồi IP & Warm Reset Khôi Phục Tức Thì
-* **Tự nhận biết khi mất IP WAN:** Khi mạng di động thay đổi trạng thái hoặc thu hồi IP, Watchdog nhận biết ngay trong 15-20 giây.
-* **Warm Baseband Reset (`AT+CFUN=1,1` / `AT!RESET`):** Tự động ra lệnh khởi động lại chip baseband của modem, giải phóng bộ nhớ đệm PCIe MHI và cấp lại IP WAN mới tức thì.
-* **Không Tự Ý Ngắt Mạng Định Kỳ:** Tuyệt đối không chủ động ngắt phiên mạng đang hoạt động; chỉ can thiệp leo thang 4 cấp (Nudge DHCP -> Redial -> Warm Reset -> Cellular USB Re-enumerate) khi thực sự rớt kết nối.
+### Watchdog phục hồi khi mất IP WAN
+
+- Watchdog theo dõi giao diện WWAN đã chọn. Nếu giao diện từng có IP rồi mất cả IPv4 lẫn IPv6, watchdog xác nhận khoảng 30 giây. Khi netifd đang kết nối lại, nó chờ tối đa 180 giây từ lúc phát hiện mất IP.
+- Sau khi nhận diện đúng thiết bị, watchdog thử khởi động lại modem Quectel USB được hỗ trợ hoặc dùng cơ chế reset USB/PCIe mà driver cung cấp. Mỗi đợt thử một lần và cách đợt thử trước ít nhất 15 phút.
+- Reset giúp thiết lập lại phiên dữ liệu. Số liệu theo dõi trên router gồm trạng thái kết nối và bộ đếm mạng. RAM nội bộ modem chưa có số đo từ cơ chế này.
 
 ### 🤖 Kịch Bản 4: Quản Lý Không Giới Hạn Camera IP & Đa Bot Telegram
 * Quản lý động danh sách Camera IP RTSP không giới hạn số lượng.

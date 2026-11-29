@@ -96,7 +96,6 @@ ODHCP6C_PID=""
 ODHCP6C_START=""
 UMBIM_ACTIVE=0
 UMBIM_TID=""
-UMBIM_LAST_SIG=""
 UMBIM_LAST_V4=""
 UMBIM_LAST_V6=""
 AT_DIAL_ACTIVE=0
@@ -1139,10 +1138,11 @@ publish_netifd_up() {
         proto_add_ipv6_route "::" 0 "$gw6" "$metric"
         [ "$has_v6_dns" = 1 ] || proto_add_dns_server "2001:4860:4860::8888"
     fi
-    proto_send_update "$interface"
+    proto_send_update "$interface" || return 1
     if [ -n "$v6" ] || [ -n "$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
         apply_carrier_ipv6_route_mtu "$gw6"
     fi
+    return 0
 }
 
 native_qmi_stop() {
@@ -1320,32 +1320,16 @@ publish_umbim_config() {
     fi
     gw6=$(echo "$mbimconfig" | awk '/ipv6gateway:/{print $2; exit}')
     [ -n "$v4" ] || [ -n "$v6" ] || return 1
+    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns" || return 1
     rm -f "$DIALING_FLAG"
-    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns"
-    UMBIM_LAST_SIG="${v4:+${v4}/${m4}}|${gw4}|${v6:+${v6}/${m6}}"
     UMBIM_LAST_V4="$v4"
     UMBIM_LAST_V6="$v6"
     return 0
 }
 
-usb_soft_reset_ctrl() {
-    local real_dev udev="" p=""
-    real_dev=$(readlink -f "/sys/class/net/${IFNAME}/device" 2>/dev/null || readlink -f "/sys/class/usbmisc/${CTRL_DEV##*/}/device" 2>/dev/null)
-    [ -n "$real_dev" ] || return 1
-    p="$real_dev"
-    while [ "$p" != "/" ] && [ -n "$p" ]; do
-        if [ -f "$p/authorized" ] && [ -f "$p/idVendor" ]; then
-            udev="$p"; break
-        fi
-        p="${p%/*}"
-    done
-    [ -n "$udev" ] || return 1
-    logger -t duydoan5g "USB MBIM stalled; toggling $udev/authorized for fast recovery"
-    echo 0 > "$udev/authorized" 2>/dev/null || return 1
-    sleep 1
-    echo 1 > "$udev/authorized" 2>/dev/null || return 1
-    sleep 2
-    return 0
+mbim_setup_failed() {
+    [ "$STOP_REQ" = "0" ] && logger -t duydoan5g "iface=$interface device=$IFNAME MBIM stage=$1 result=${2:-failed}"
+    return 1
 }
 
 run_native_mbim() {
@@ -1354,24 +1338,19 @@ run_native_mbim() {
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true
 
-    local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig auth_modes m_auth
+    local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig auth_modes m_auth rc=1
     UMBIM_ACTIVE=0
     while [ "$tries" -lt 2 ] && [ "$STOP_REQ" = "0" ]; do
         # First command MUST NOT pass -t so umbim sends MBIM_OPEN_MSG (tid=1) then caps (tid=2)
-        if timeout 4 umbim -n -d "$CTRL_DEV" caps >/dev/null 2>&1; then
+        if timeout 8 umbim -n -d "$CTRL_DEV" caps >/dev/null 2>&1; then
             ok=1; tid=3; break
+        else
+            rc=$?
         fi
-        timeout 2 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
         tries=$((tries + 1))
         [ "$tries" -eq 1 ] && sleep 1
     done
-    if [ "$ok" != "1" ] && [ "$STOP_REQ" = "0" ]; then
-        usb_soft_reset_ctrl >/dev/null 2>&1 || true
-        if timeout 4 umbim -n -d "$CTRL_DEV" caps >/dev/null 2>&1; then
-            ok=1; tid=3
-        fi
-    fi
-    [ "$ok" = "1" ] || { UMBIM_ACTIVE=0; return 1; }
+    [ "$ok" = "1" ] || { mbim_setup_failed caps "$rc"; return 1; }
 
     local pin_info pin_rc pin_tries
     pin_info=$(timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" pinstate 2>&1)
@@ -1385,9 +1364,16 @@ run_native_mbim() {
             tid=$((tid + 1))
         fi
     fi
-    [ "$pin_rc" -eq 0 ] || return 1
-    timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" subscriber >/dev/null 2>&1 || { UMBIM_ACTIVE=0; return 1; }
-    tid=$((tid + 1))
+    [ "$pin_rc" -eq 0 ] || { mbim_setup_failed pin "$pin_rc"; return 1; }
+    tries=0; ok=0
+    while [ "$tries" -lt 3 ] && [ "$STOP_REQ" = "0" ]; do
+        timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" subscriber >/dev/null 2>&1
+        rc=$?
+        tid=$((tid + 1))
+        [ "$rc" -ne 0 ] || { ok=1; break; }
+        tries=$((tries + 1)); sleep 1
+    done
+    [ "$ok" = "1" ] || { mbim_setup_failed subscriber "$rc"; return 1; }
     tries=0; ok=0
     while [ "$tries" -lt 10 ] && [ "$STOP_REQ" = "0" ]; do
         timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" registration >/dev/null 2>&1
@@ -1396,7 +1382,7 @@ run_native_mbim() {
         [ "$rc" = "0" ] || [ "$rc" = "4" ] || [ "$rc" = "5" ] && { ok=1; break; }
         tries=$((tries + 1)); sleep 1
     done
-    [ "$ok" = "1" ] || { UMBIM_ACTIVE=0; return 1; }
+    [ "$ok" = "1" ] || { mbim_setup_failed registration "$rc"; return 1; }
     timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" attach >/dev/null 2>&1 || true
     tid=$((tid + 1))
 
@@ -1415,22 +1401,34 @@ run_native_mbim() {
         [ "$STOP_REQ" = "0" ] || break
         set -- -n -t "$tid" -d "$CTRL_DEV" connect "$pdp_req$apn"
         [ "$m_auth" = "none" ] || set -- "$@" "$m_auth" "$username" "$password"
-        timeout 8 umbim "$@" >/dev/null 2>&1 && ok=1
+        timeout 8 umbim "$@" >/dev/null 2>&1
+        rc=$?
+        [ "$rc" -ne 0 ] || ok=1
         tid=$((tid + 1))
         [ "$ok" = "0" ] || break
     done
-    [ "$ok" = "1" ] || { UMBIM_ACTIVE=0; return 1; }
+    [ "$ok" = "1" ] || { mbim_setup_failed connect "$rc"; return 1; }
     UMBIM_ACTIVE=1
     UMBIM_TID="$tid"
-    mbimconfig=$(timeout 5 umbim -n -t "$tid" -d "$CTRL_DEV" config 2>/dev/null)
-    UMBIM_TID=$((tid + 1))
-
-    publish_umbim_config "$mbimconfig" || {
+    tries=0; ok=0
+    while [ "$tries" -lt 3 ] && [ "$STOP_REQ" = "0" ]; do
+        mbimconfig=$(timeout 5 umbim -n -t "$tid" -d "$CTRL_DEV" config 2>/dev/null)
+        rc=$?
+        tid=$((tid + 1))
+        UMBIM_TID="$tid"
+        if [ "$rc" -eq 0 ] && publish_umbim_config "$mbimconfig"; then
+            ok=1; break
+        fi
+        tries=$((tries + 1)); sleep 1
+    done
+    [ "$ok" = "1" ] || {
         timeout 4 umbim -n -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
         UMBIM_ACTIVE=0
+        [ "$rc" -ne 0 ] || rc=no-usable-address
+        mbim_setup_failed ip-config "$rc"
         return 1
     }
-    logger -t duydoan5g "Connected via MBIM ($MODEM_VENDOR/$MODEM_PLATFORM)! Sig: $UMBIM_LAST_SIG"
+    logger -t duydoan5g "Connected via MBIM ($MODEM_VENDOR/$MODEM_PLATFORM) on $IFNAME"
 
     local missed_addresses=0
     while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
