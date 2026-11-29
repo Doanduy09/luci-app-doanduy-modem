@@ -70,11 +70,11 @@ pkg_install() {
 			if [ -f "$target" ]; then
 				apk add --force-overwrite --no-network --allow-untrusted "$target" || apk add --force-overwrite --allow-untrusted "$target"
 			else
-				apk update >/dev/null 2>&1 || apk update --allow-untrusted >/dev/null 2>&1 || true
+				apk update >/dev/null 2>&1 || return 1
 				if [ "$nodeps" = "1" ]; then
-					apk add --allow-untrusted --no-scripts "$target" 2>/dev/null || apk add --allow-untrusted "$target"
+					apk add --no-scripts "$target"
 				else
-					apk add "$target" 2>/dev/null || apk add --allow-untrusted "$target"
+					apk add "$target"
 				fi
 			fi
 			;;

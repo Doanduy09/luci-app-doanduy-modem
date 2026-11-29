@@ -550,13 +550,7 @@ fetch_ad_url() {
     local url="$1" out="$2" tm="${3:-25}"
     rm -f "$out" 2>/dev/null
     if command -v curl >/dev/null 2>&1; then
-        curl -4 -fsSL --connect-timeout 5 -m "$tm" "$url" -o "$out" 2>/dev/null && [ -s "$out" ] && return 0
-    fi
-    if command -v uclient-fetch >/dev/null 2>&1; then
-        timeout $((tm + 3)) uclient-fetch -q -T "$tm" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
-    fi
-    if command -v wget >/dev/null 2>&1; then
-        timeout $((tm + 3)) wget -q -T "$tm" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+        curl -4 -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 5 -m "$tm" "$url" -o "$out" 2>/dev/null && [ -s "$out" ] && return 0
     fi
     rm -f "$out" 2>/dev/null
     return 1

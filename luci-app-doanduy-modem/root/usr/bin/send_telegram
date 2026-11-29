@@ -110,9 +110,6 @@ if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'u
 elif command -v uclient-fetch >/dev/null 2>&1; then
     post_body=$(url_encode_post "$ADMIN_CHAT_ID" "HTML" "$clean_msg" "$markup")
     res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
-elif command -v wget >/dev/null 2>&1; then
-    post_body=$(url_encode_post "$ADMIN_CHAT_ID" "HTML" "$clean_msg" "$markup")
-    res=$(timeout 10 wget -q -O - -T 8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
 fi
 record_rate_limit "$res"
 
