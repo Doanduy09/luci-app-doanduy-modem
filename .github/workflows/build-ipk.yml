@@ -20,7 +20,8 @@ permissions:
 jobs:
   feed-check:
     name: OpenWrt ${{ matrix.openwrt }} feed configuration
-    runs-on: ubuntu-latest
+    # OpenWrt 24.10.0 expects GNU install on the build host.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     timeout-minutes: 15
