@@ -432,11 +432,19 @@ apply_mss_clamping() {
 }
 
 # --- THỰC HIỆN TỪNG TẦNG CỨU MẠNG ---
+firewall_enabled() {
+    local link
+    for link in /etc/rc.d/S*firewall; do
+        [ -L "$link" ] && [ -e "$link" ] && return 0
+    done
+    return 1
+}
+
 heal_tier1_dns_mss() {
     echo "$(date): [Tầng 1] Sửa lỗi DNS & TCP MSS PMTU Clamping..."
     # 0. Bảo vệ tường lửa Firewall & NAT Masquerade (Chống rớt mạng LAN/Wi-Fi)
     if command -v nft >/dev/null 2>&1; then
-        if ! nft list table inet fw4 >/dev/null 2>&1 || [ ! -e /etc/rc.d/*firewall* ]; then
+        if ! nft list table inet fw4 >/dev/null 2>&1 || ! firewall_enabled; then
             echo "$(date): [Tầng 1] Phát hiện Firewall/NAT bị ngắt hoặc thiếu symlink S19. Kích hoạt lại Firewall..."
             /etc/init.d/firewall enable >/dev/null 2>&1
             /etc/init.d/firewall restart >/dev/null 2>&1

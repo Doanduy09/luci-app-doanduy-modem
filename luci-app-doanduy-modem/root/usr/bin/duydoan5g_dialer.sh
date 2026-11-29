@@ -1446,50 +1446,95 @@ publish_netifd_up() {
     fi
 }
 
-run_uqmi_fallback() {
-    logger -t duydoan5g "Switching to native uqmi fallback on $CTRL_DEV ($IFNAME)"
-    stop_competing_dialers
-    ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
-    ip link set dev "$IFNAME" up 2>/dev/null || true
+native_qmi_stop() {
+    local cid="$1" handle="$2"
+    [ -n "$cid" ] || return 0
+    set -- -s -d "$CTRL_DEV" -t 1000 --set-client-id "wds,$cid"
+    [ -z "$handle" ] || set -- "$@" --stop-network "$handle"
+    uqmi "$@" --release-client-id wds >/dev/null 2>&1 || true
+}
 
-    uqmi -s -d "$CTRL_DEV" -t 1000 --wda-set-data-format raw-ip >/dev/null 2>&1 || true
-    local cid4 settings4 v4 m4 gw4 d1 d2 u_auth=""
-    cid4=$(uqmi -s -d "$CTRL_DEV" -t 2000 --get-client-id wds 2>/dev/null)
-    case "$cid4" in ''|*[!0-9]*) return 1 ;; esac
-
-    set -- -s -d "$CTRL_DEV" -t 5000 --set-client-id "wds,$cid4" --set-ip-family ipv4 --start-network --apn "$apn"
-    if [ -n "$username" ] && [ -n "$password" ]; then
+native_qmi_start() {
+    local family="$1" cid handle u_auth
+    cid=$(uqmi -s -d "$CTRL_DEV" -t 2000 --get-client-id wds 2>/dev/null)
+    case "$cid" in ''|*[!0-9]*) return 1 ;; esac
+    set -- -s -d "$CTRL_DEV" -t 5000 --set-client-id "wds,$cid"
+    uqmi "$@" --set-ip-family "$family" >/dev/null 2>&1 || {
+        native_qmi_stop "$cid" ""
+        return 1
+    }
+    set -- "$@" --start-network
+    [ -z "$apn" ] || set -- "$@" --apn "$apn"
+    if [ -n "$username" ] && [ -n "$password" ] && [ "$auth" != "none" ]; then
         case "$auth" in
             pap|chap|both) u_auth="$auth" ;;
             *) u_auth="both" ;;
         esac
         set -- "$@" --auth-type "$u_auth" --username "$username" --password "$password"
     fi
-    uqmi "$@" --keep-client-id wds >/dev/null 2>&1 || {
-        uqmi -s -d "$CTRL_DEV" -t 1000 --set-client-id "wds,$cid4" --release-client-id wds >/dev/null 2>&1 || true
-        return 1
-    }
-    settings4=$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$cid4" --get-current-settings 2>/dev/null)
-    v4=$(echo "$settings4" | jsonfilter -e '@.ipv4.ip' 2>/dev/null)
-    m4=$(echo "$settings4" | jsonfilter -e '@.ipv4.subnet' 2>/dev/null)
-    gw4=$(echo "$settings4" | jsonfilter -e '@.ipv4.gateway' 2>/dev/null)
-    d1=$(echo "$settings4" | jsonfilter -e '@.ipv4.dns1' 2>/dev/null)
-    d2=$(echo "$settings4" | jsonfilter -e '@.ipv4.dns2' 2>/dev/null)
-    if [ -z "$v4" ]; then
-        uqmi -s -d "$CTRL_DEV" -t 1000 --set-client-id "wds,$cid4" --release-client-id wds >/dev/null 2>&1 || true
-        return 1
+    handle=$(uqmi "$@" --keep-client-id wds 2>/dev/null)
+    case "$handle" in
+        ''|*[!0-9]*) native_qmi_stop "$cid" ""; return 1 ;;
+    esac
+    printf '%s %s\n' "$cid" "$handle"
+}
+
+run_uqmi_fallback() {
+    logger -t duydoan5g "Switching to native uqmi fallback on $CTRL_DEV ($IFNAME)"
+    stop_competing_dialers
+    ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
+    ip link set dev "$IFNAME" up 2>/dev/null || true
+    uqmi -s -d "$CTRL_DEV" -t 1000 --wda-set-data-format raw-ip >/dev/null 2>&1 || true
+
+    local session cid4="" cid6="" handle4="" handle6="" settings4 settings6
+    local v4="" v6="" m4="" m6="" gw4="" gw6="" dns=""
+    if [ "$pdptype" != "ipv6" ] && session=$(native_qmi_start ipv4); then
+        cid4=${session% *}
+        handle4=${session#* }
+        settings4=$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$cid4" --get-current-settings 2>/dev/null)
+        v4=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.ip' 2>/dev/null)
+        m4=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.subnet' 2>/dev/null)
+        gw4=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.gateway' 2>/dev/null)
+        dns=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.dns1' -e '@.ipv4.dns2' 2>/dev/null)
+        if [ -z "$v4" ]; then
+            native_qmi_stop "$cid4" "$handle4"
+            cid4=""; m4=""; gw4=""; dns=""
+        fi
     fi
+    case "$pdptype" in
+        ip|ipv4) ;;
+        *)
+            if session=$(native_qmi_start ipv6); then
+                cid6=${session% *}
+                handle6=${session#* }
+                settings6=$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$cid6" --get-current-settings 2>/dev/null)
+                v6=$(printf '%s' "$settings6" | jsonfilter -e '@.ipv6.ip' 2>/dev/null)
+                m6=$(printf '%s' "$settings6" | jsonfilter -e '@.ipv6["ip-prefix-length"]' 2>/dev/null)
+                gw6=$(printf '%s' "$settings6" | jsonfilter -e '@.ipv6.gateway' 2>/dev/null)
+                if [ -n "$v6" ]; then
+                    dns="$dns $(printf '%s' "$settings6" | jsonfilter -e '@.ipv6.dns1' -e '@.ipv6.dns2' 2>/dev/null)"
+                else
+                    native_qmi_stop "$cid6" "$handle6"
+                    cid6=""; m6=""; gw6=""
+                fi
+            fi
+            ;;
+    esac
+    [ -n "$v4$v6" ] || return 1
 
     rm -f "$DIALING_FLAG"
-    publish_netifd_up "$v4" "${m4:-255.255.255.252}" "$gw4" "" "" "" "$d1 $d2"
-    logger -t duydoan5g "Connected via uqmi fallback! IP: $v4, GW: $gw4"
+    publish_netifd_up "$v4" "${m4:-255.255.255.252}" "$gw4" "$v6" "${m6:-64}" "$gw6" "$dns"
+    logger -t duydoan5g "Connected via uqmi fallback! IPv4: $v4, IPv6: $v6"
 
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         clamp_mtu
-        [ "$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$cid4" --get-data-status 2>/dev/null)" = '"connected"' ] || break
+        for session in "$cid4" "$cid6"; do
+            [ -z "$session" ] || [ "$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$session" --get-data-status 2>/dev/null)" = '"connected"' ] || break 2
+        done
         sleep 5
     done
-    uqmi -s -d "$CTRL_DEV" -t 1000 --set-client-id "wds,$cid4" --stop-network 0xffffffff --release-client-id wds >/dev/null 2>&1 || true
+    native_qmi_stop "$cid4" "$handle4"
+    native_qmi_stop "$cid6" "$handle6"
     if [ "$STOP_REQ" = "0" ]; then
         proto_init_update "$IFNAME" 0
         proto_send_update "$interface"
@@ -1547,7 +1592,7 @@ run_umbim_fallback() {
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true
 
-    local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig m_auth="none"
+    local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig auth_modes m_auth
     UMBIM_ACTIVE=1
     while [ "$tries" -lt 2 ] && [ "$STOP_REQ" = "0" ]; do
         # First command MUST NOT pass -t so umbim sends MBIM_OPEN_MSG (tid=1) then caps (tid=2)
@@ -1585,14 +1630,23 @@ run_umbim_fallback() {
     tid=$((tid + 1))
 
     case "$pdptype" in ip|ipv4) pdp_req="ipv4:" ;; ipv6) pdp_req="ipv6:" ;; *) pdp_req="ipv4v6:" ;; esac
-    case "$auth" in pap|chap|both) m_auth="$auth" ;; *) [ -n "$username$password" ] && m_auth="pap" || m_auth="none" ;; esac
-    set -- -n -t "$tid" -d "$CTRL_DEV" connect "$pdp_req$apn"
-    [ "$m_auth" != "none" ] && [ -n "$username$password" ] && set -- "$@" "$m_auth" "$username" "$password"
-    timeout 8 umbim "$@" >/dev/null 2>&1 || {
+    auth_modes="none"
+    if [ -n "$username$password" ]; then
+        case "$auth" in
+            pap|chap|mschapv2|none) auth_modes="$auth" ;;
+            *) auth_modes="pap chap" ;;
+        esac
+    fi
+    ok=0
+    for m_auth in $auth_modes; do
+        [ "$STOP_REQ" = "0" ] || break
+        set -- -n -t "$tid" -d "$CTRL_DEV" connect "$pdp_req$apn"
+        [ "$m_auth" = "none" ] || set -- "$@" "$m_auth" "$username" "$password"
+        timeout 8 umbim "$@" >/dev/null 2>&1 && ok=1
         tid=$((tid + 1))
-        timeout 8 umbim -n -t "$tid" -d "$CTRL_DEV" connect "$apn" "none" >/dev/null 2>&1 || { UMBIM_ACTIVE=0; return 1; }
-    }
-    tid=$((tid + 1))
+        [ "$ok" = "0" ] || break
+    done
+    [ "$ok" = "1" ] || { UMBIM_ACTIVE=0; return 1; }
     UMBIM_TID="$tid"
     mbimconfig=$(timeout 5 umbim -n -t "$tid" -d "$CTRL_DEV" config 2>/dev/null)
     UMBIM_TID=$((tid + 1))
@@ -1641,48 +1695,12 @@ run_mtk_pcie_dial() {
         return 1
     fi
     logger -t duydoan5g "Starting MTK PCIe MBIM dialer on $IFNAME (Ctrl: $CTRL_DEV, APN: $apn)"
+    local rf_state
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         detach_bridge_master
-        ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
-        ip link set dev "$IFNAME" up 2>/dev/null || true
-        local rf_state mbimconfig prev_sig="" ok_cfg=0
         rf_state=$(timeout 5 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
         [ "$rf_state" = "off" ] && timeout 5 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
-        timeout 6 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
-        sleep 1
-
-        if timeout 12 umbim -d "$CTRL_DEV" connect 0 --apn "${apn:-auto}" >/dev/null 2>&1; then
-            mbimconfig=$(timeout 8 umbim -d "$CTRL_DEV" config 2>/dev/null)
-            publish_umbim_config "$mbimconfig" && ok_cfg=1
-        fi
-        if [ "$ok_cfg" = "1" ]; then
-            logger -t duydoan5g "MTK PCIe connected! Sig: $UMBIM_LAST_SIG"
-            prev_sig="$UMBIM_LAST_SIG"
-            while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
-                sleep 15
-                [ "$STOP_REQ" = "0" ] || break
-                mbimconfig=$(timeout 8 umbim -d "$CTRL_DEV" config 2>/dev/null)
-                local c4 g4 c6 cur_sig
-                c4=$(echo "$mbimconfig" | awk '/ipv4address:/{print $2; exit}')
-                g4=$(echo "$mbimconfig" | awk '/ipv4gateway:/{print $2; exit}')
-                c6=$(echo "$mbimconfig" | awk '/ipv6address:/{print $2; exit}')
-                [ -n "$c4" ] || [ -n "$c6" ] || break
-                [ -n "$c4" ] && case "$c4" in */*) ;; *) c4="${c4}/30" ;; esac
-                [ -n "$c6" ] && case "$c6" in */*) ;; *) c6="${c6}/64" ;; esac
-                cur_sig="${c4}|${g4}|${c6}"
-                if [ "$cur_sig" != "$prev_sig" ]; then
-                    publish_umbim_config "$mbimconfig" || break
-                    prev_sig="$UMBIM_LAST_SIG"
-                fi
-            done
-            if [ "$STOP_REQ" = "0" ]; then
-                proto_init_update "$IFNAME" 0
-                proto_send_update "$interface"
-            fi
-        else
-            # Fallback to stock OpenWrt umbim transaction mode
-            run_umbim_fallback || sleep 5
-        fi
+        run_umbim_fallback || sleep 5
     done
     reexec_on_vanish
 }

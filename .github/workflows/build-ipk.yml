@@ -8,6 +8,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the verified packages when running on main'
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -89,11 +94,18 @@ jobs:
           PKG_REL="${PKG_REL:-1}"
           IPK_FILE="luci-app-doanduy-modem_${PKG_VER}-${PKG_REL}_all.ipk"
           APK_FILE="luci-app-doanduy-modem-${PKG_VER}-r${PKG_REL}.apk"
+          # The firmware Makefile owns the hardware-conditional dependencies.
+          PKG_DEPS=$(sed -n 's/^LUCI_DEPENDS:=//p' luci-app-doanduy-modem/Makefile |
+            tr ' ' '\n' | sed -n 's/^+\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' | paste -sd ' ' -)
+          test -n "$PKG_DEPS"
+          IPK_DEPS=$(printf '%s\n' "$PKG_DEPS" | sed 's/ /, /g')
           {
             echo "PKG_VER=$PKG_VER"
             echo "PKG_REL=$PKG_REL"
             echo "IPK_FILE=$IPK_FILE"
             echo "APK_FILE=$APK_FILE"
+            echo "PKG_DEPS=$PKG_DEPS"
+            echo "IPK_DEPS=$IPK_DEPS"
           } >> "$GITHUB_ENV"
 
       - name: Stage Common RootFS Payload & Keepfiles
@@ -151,7 +163,7 @@ jobs:
           cat << EOF > build_staging/ipk/control/control
           Package: luci-app-doanduy-modem
           Version: ${PKG_VER}-${PKG_REL}
-          Depends: luci-base, rpcd, ubus, jsonfilter, curl, ca-bundle, lua, lua-cjson, luci-lib-nixio, coreutils-timeout, flock, atinout
+          Depends: ${IPK_DEPS}
           Section: luci
           Architecture: all
           Maintainer: DOANDUY <doanduy09@gmail.com>
@@ -226,7 +238,7 @@ jobs:
               --script "post-install:build_staging/apk/scripts/post-install" \
               --script "post-upgrade:build_staging/apk/scripts/post-upgrade" \
               --script "pre-deinstall:build_staging/apk/scripts/pre-deinstall" \
-              --info "depends:luci-base rpcd ubus jsonfilter curl ca-bundle lua lua-cjson luci-lib-nixio coreutils-timeout flock atinout" \
+              --info "depends:'"$PKG_DEPS"'" \
               --files "build_staging/apk/data" \
               --output "'"$APK_FILE"'"
             chown "$(stat -c %u:%g .)" "'"$APK_FILE"'"
@@ -276,21 +288,29 @@ jobs:
           if-no-files-found: error
 
       - name: Publish Dual Packages (.ipk + .apk) to GitHub Releases
+        if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG_NAME="v${PKG_VER}"
+          TAG_NAME="v${PKG_VER}-r${PKG_REL}"
+          SOURCE_SHA=$(git rev-parse HEAD)
           NOTES="### LuCI App DoanDuy Modem v${PKG_VER} (Dual Package Standard: OPKG .ipk & OpenWrt 25.12/26+ APK .apk)
           - **OpenWrt / ImmortalWrt <= 24.10 (\`opkg\`)**: \`opkg install ${IPK_FILE}\`
           - **OpenWrt / ImmortalWrt 25.12 / 26+ (\`apk\`)**: \`apk add --allow-untrusted ${APK_FILE}\`
           - Tích hợp QModem-grade USB + PCIe SMS PDU Engine, Ultra-Fast 5G Dialer (~1.5s), Universal Cross-Chip Auto-Mesh (Chính 192.168.1.1 <-> Phụ 192.168.1.10), Dual Package Helper (\`doanduy_pkg_helper.sh\`), Smart Home Hub & AI Sentinel."
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "$IPK_FILE" "$APK_FILE" sha256sums.txt --clobber
-            gh release edit "$TAG_NAME" --title "LuCI App DoanDuy Modem v${PKG_VER} (Dual .ipk + .apk)" --notes "$NOTES"
-          else
-            gh release create "$TAG_NAME" "$IPK_FILE" "$APK_FILE" sha256sums.txt \
-              --title "LuCI App DoanDuy Modem v${PKG_VER} (Dual .ipk + .apk)" \
-              --notes "$NOTES"
+          EXISTING_TAG=$(git ls-remote origin "refs/tags/$TAG_NAME" "refs/tags/$TAG_NAME^{}")
+          if [ -n "$EXISTING_TAG" ]; then
+            TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG_NAME" --jq .sha)
+            [ "$TAG_SHA" = "$SOURCE_SHA" ] || {
+              echo "::error::Tag $TAG_NAME already belongs to $TAG_SHA. Increment PKG_RELEASE."
+              exit 1
+            }
+            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+              echo "Release $TAG_NAME is already published for $SOURCE_SHA."
+              exit 0
+            fi
           fi
+          gh release create "$TAG_NAME" "$IPK_FILE" "$APK_FILE" sha256sums.txt \
+            --target "$SOURCE_SHA" --title "LuCI App DoanDuy Modem $TAG_NAME (Dual .ipk + .apk)" --notes "$NOTES"
 # [/VERIFIED-GOLDEN]

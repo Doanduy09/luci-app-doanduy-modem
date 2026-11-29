@@ -68,12 +68,19 @@ src-git doanduy https://github.com/Doanduy09/luci-app-doanduy-modem.git
 ```
 Sau đó cập nhật và cài đặt feed:
 ```bash
-./scripts/feeds update doanduy
+./scripts/feeds update -a
 ./scripts/feeds install -a -p doanduy
 make menuconfig
 # Chọn: LuCI -> 3. Applications -> <*> luci-app-doanduy-modem
+make defconfig
+grep '^CONFIG_PACKAGE_luci-app-doanduy-modem=y$' .config
 ```
-> **Tự động 100% khi nhúng vào bất kỳ repo OpenWrt / ImmortalWrt / LibWrt nào:** Repo đã đóng gói kèm `atinout` và `quectel-cm-5g`, đồng thời `Makefile` tự kéo đủ `uqmi`, `umbim`, `sms-tool`, `iw`/`iwinfo`, `kmod-input-evdev`, driver USB 5G (`qmi-wwan`, `cdc-mbim`, `option`, `cdc-ncm`, `rndis`) và bộ đọc nút cứng Mesh/WPS/BTN_9/BTN_0 (kể cả fallback `EV_SW` runtime không cần vá DTS repo đích).
+Repo modem là một feed cho OpenWrt, ImmortalWrt và các fork dùng chung hệ thống build. Giữ các feed `luci` và `packages` của đúng nhánh firmware đã chọn. Feed này cung cấp thêm recipe `atinout` và `quectel-cm-5g`. Nếu ROM đã có provider tương đương, kiểm tra tên gói và file trùng trước khi chọn provider.
+
+- **Build lặp lại theo commit.** Thêm hậu tố `^<commit-đã-kiểm-thử>` vào URL của dòng `src-git` để ghim phiên bản feed.
+- **Driver theo thiết bị.** Kiểm tra `/dev/cdc-wdm*`, `/dev/wwan*` hoặc cổng AT tương ứng trên router. Modem PCIe cần driver MHI/WWAN phù hợp với SoC và kernel; bật `input-support` nếu nhánh đích dùng tùy chọn đó và cần nút mesh qua evdev.
+- **ImageBuilder.** Dùng gói đã biên dịch và kho gói khớp bản firmware cùng kiến trúc. Chuẩn bị các gói native như `atinout` và provider Quectel trong kho gói của ImageBuilder nếu firmware cần chúng.
+- **Cài trên ROM khác.** Gói có script khởi tạo Watchdog, Auto-Mesh, Auto-Renew và AdShield. Đọc `99-luci-app-doanduy-modem` trước khi nhúng vào ROM có trình quản lý modem, DNS, nút cứng hoặc mesh riêng. Kiểm thử trên một thiết bị thử nghiệm trước khi triển khai.
 
 ### Cách 2: Cài trực tiếp trên Router đang chạy (Hỗ trợ song song `.ipk` và `.apk`)
 Tải gói tương ứng từ mục [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases):
