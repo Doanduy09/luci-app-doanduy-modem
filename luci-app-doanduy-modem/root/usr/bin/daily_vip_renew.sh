@@ -109,7 +109,7 @@ probe_renew_port() {
 
 port=$(probe_renew_port)
 
-# 1. Xac dinh SIM hien tai (Tu file tam, quectel-cm log hoac modem thuc te; TUYET DOI KHONG gia mao VIP)
+# 1. Xac dinh SIM hien tai (Tu file tam hoac modem thuc te; TUYET DOI KHONG gia mao VIP)
 cur_iccid=""
 for p in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
     if [ -f "$p" ]; then
@@ -120,10 +120,6 @@ for p in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
         fi
     fi
 done
-
-if [ -z "$cur_iccid" ] && [ -s /tmp/quectel_cm/quectel-cm.log ]; then
-    cur_iccid=$(grep -oE 'SimIccId:[[:space:]]*[0-9]{18,22}' /tmp/quectel_cm/quectel-cm.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]{18,22}')
-fi
 
 if [ -z "$cur_iccid" ] && { [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
     cur_iccid=$(/usr/bin/read_pcie_sms.lua --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)

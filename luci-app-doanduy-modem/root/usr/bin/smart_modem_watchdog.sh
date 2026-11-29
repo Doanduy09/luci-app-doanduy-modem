@@ -133,20 +133,12 @@ wd_at_cmd() {
                     out=$(modem_lock_run $to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null)
                     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
                 fi
-                if command -v tom_modem >/dev/null 2>&1; then
-                    out=$(modem_lock_run $to_pfx tom_modem -d "$port" -c "$cmd" 2>/dev/null)
-                    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
-                fi
                 return 1
             else
                 (
                     flock -x 9 2>/dev/null || true
                     if [ -x /usr/bin/read_pcie_sms.lua ]; then
                         out=$($to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null)
-                        [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
-                    fi
-                    if command -v tom_modem >/dev/null 2>&1; then
-                        out=$($to_pfx tom_modem -d "$port" -c "$cmd" 2>/dev/null)
                         [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
                     fi
                     exit 1
@@ -158,10 +150,6 @@ wd_at_cmd() {
             if command -v modem_lock_run >/dev/null 2>&1; then
                 if command -v sms_tool >/dev/null 2>&1; then
                     out=$(modem_lock_run $to_pfx sms_tool -d "$port" at "$cmd" 2>/dev/null)
-                    [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
-                fi
-                if command -v tom_modem >/dev/null 2>&1; then
-                    out=$(modem_lock_run $to_pfx tom_modem -d "$port" -c "$cmd" 2>/dev/null)
                     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
                 fi
                 if command -v atinout >/dev/null 2>&1; then
@@ -591,8 +579,8 @@ heal_tier3_cfun_cell_failover() {
         return 1
     fi
 
-    # 2. Bỏ qua nếu quectel-cm đang quay số hoặc tiến trình SMS gia hạn/tra cước đang giữ cổng
-    if [ -f "/tmp/quectel_dialing_${iface}" ] || [ -f /tmp/quectel_dialing ] || [ -f /tmp/sms_sending.lock ]; then
+    # 2. Bỏ qua nếu DoanDuy đang quay số hoặc tiến trình SMS gia hạn/tra cước đang giữ cổng
+    if [ -f "/tmp/duydoan5g_dialing_${iface}" ] || [ -f /tmp/duydoan5g_dialing ] || [ -f /tmp/sms_sending.lock ]; then
         echo "$(date): [Tầng 3] Modem đang quay số hoặc gửi SMS, tạm hoãn can thiệp..."
         return 1
     fi
@@ -620,7 +608,6 @@ heal_tier3_cfun_cell_failover() {
     if [ "$is_mbim" -eq 1 ]; then
         echo "$(date): [Tầng 3] MBIM Safe RF Reset: Hạ session, gửi CFUN 4/1 an toàn..."
         ubus call network.interface."$iface" down 2>/dev/null || ifdown "$iface" 2>/dev/null
-        killall -INT quectel-CM-M quectel-CM quectel-cm umbim 2>/dev/null || true
         sleep 2
         if [ -c "$port" ]; then
             wd_at_cmd "$port" "AT+CFUN=4" 3 >/dev/null 2>&1
@@ -1024,7 +1011,7 @@ while true; do
         if_json=$(ubus call network.interface."$ACT_IFACE" status 2>/dev/null)
         if_state=$(echo "$if_json" | jsonfilter -e '@.up' 2>/dev/null)
         if_pending=$(echo "$if_json" | jsonfilter -e '@.pending' 2>/dev/null)
-        if [ "$up_sec" -ge 90 ] && [ "$if_state" != "true" ] && [ "$if_pending" != "true" ] && [ ! -f "/tmp/quectel_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/quectel_dialing ] && [ ! -f /tmp/sms_sending.lock ]; then
+        if [ "$up_sec" -ge 90 ] && [ "$if_state" != "true" ] && [ "$if_pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && [ ! -f /tmp/sms_sending.lock ]; then
             echo "$(date): [Interface Guard] ⚠️ Phát hiện giao diện $ACT_IFACE đang TẮT/DỪNG! Tự động bật lại ngay lập tức (ifup $ACT_IFACE)..." >> "$LOG_FILE"
             ubus call network.interface."$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
             sleep 2
@@ -1046,7 +1033,6 @@ while true; do
             SLEEP_INTERVAL=20
         fi
         proactive_rf_health_guard
-        killall -CONT quectel-CM-M quectel-CM 2>/dev/null # Heartbeat safety to prevent orphan SIGSTOP
         continue
     fi
 
@@ -1179,7 +1165,6 @@ while true; do
             slot="${dev##*/}"
             pcie_healed=1
             echo "$(date): [Tầng 4] Rescan PCIe MHI slot $slot..." >> "$LOG_FILE"
-            killall -9 quectel-CM-M quectel-CM quectel-cm umbim atinout sms_tool 2>/dev/null
             sleep 1
             rm -f /tmp/.mhi_pcie_healed_* 2>/dev/null
             echo "$slot" > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>/dev/null || true

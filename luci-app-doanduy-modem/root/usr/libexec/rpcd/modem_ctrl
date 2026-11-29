@@ -115,9 +115,6 @@ safe_at_query() {
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
 				timeout 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null && return 0
 			fi
-			if command -v tom_modem >/dev/null 2>&1; then
-				timeout 3 tom_modem -d "$port" -c "$cmd" 2>/dev/null && return 0
-			fi
 			if command -v sms_tool >/dev/null 2>&1; then
 				timeout 3 sms_tool -d "$port" at "$cmd" 2>/dev/null && return 0
 			fi
@@ -126,10 +123,6 @@ safe_at_query() {
 			local out=""
 			if command -v sms_tool >/dev/null 2>&1; then
 				out=$(timeout 3 sms_tool -d "$port" at "$cmd" 2>/dev/null)
-				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
-			fi
-			if command -v tom_modem >/dev/null 2>&1; then
-				out=$(timeout 2 tom_modem -d "$port" -c "$cmd" 2>/dev/null)
 				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
 			fi
 			if command -v atinout >/dev/null 2>&1; then
@@ -159,7 +152,7 @@ read_rf_telemetry_cached() {
 		fi
 	fi
 
-	if [ ! -c "$port" ] || [ -e /tmp/sms_sending.lock ] || ls /tmp/quectel_dialing* >/dev/null 2>&1; then
+	if [ ! -c "$port" ] || [ -e /tmp/sms_sending.lock ] || ls /tmp/duydoan5g_dialing* >/dev/null 2>&1; then
 		[ -f "$cache_file" ] && . "$cache_file" 2>/dev/null
 		return 0
 	fi

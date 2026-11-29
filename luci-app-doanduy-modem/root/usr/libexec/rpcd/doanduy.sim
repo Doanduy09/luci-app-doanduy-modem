@@ -55,14 +55,6 @@ write_if_changed() {
 probe_live_iccid() {
 	local iccid="" wp port resp=""
 	EXPLICIT_ABSENT=0
-	if [ -s /tmp/quectel_cm/quectel-cm.log ]; then
-		iccid=$(grep -oE 'SimIccId:[[:space:]]*[0-9]{18,22}' /tmp/quectel_cm/quectel-cm.log 2>/dev/null | tail -n 1 | grep -oE '[0-9]{18,22}')
-		if [ ${#iccid} -ge 18 ]; then
-			printf '%s' "$iccid"
-			return 0
-		fi
-		grep -q "SimNotInserted" /tmp/quectel_cm/quectel-cm.log 2>/dev/null && EXPLICIT_ABSENT=1
-	fi
 
 	for wp in /dev/wwan0at0 /dev/mhi_DUN; do
 		if [ -c "$wp" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then

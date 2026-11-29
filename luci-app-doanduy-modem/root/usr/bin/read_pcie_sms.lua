@@ -370,7 +370,6 @@ end
 local function read_qmi_sms()
     local dev = "/dev/wwan0qmi0"
     if not nixio.fs.stat(dev) then dev = "/dev/cdc-wdm0" end
-    os.execute("killall -STOP quectel-CM-M quectel-CM 2>/dev/null")
     local raw_messages = {}
     local ok, err = pcall(function()
         for _, st in ipairs({"me", "sim"}) do
@@ -407,7 +406,6 @@ local function read_qmi_sms()
             end
         end
     end)
-    os.execute("killall -CONT quectel-CM-M quectel-CM 2>/dev/null")
     if ok then group_and_save(raw_messages) end
 end
 

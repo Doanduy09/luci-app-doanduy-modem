@@ -1,6 +1,6 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part3-supervised-5g-dialer | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
-# DOANDUY 5G Supervised Netifd Dialer (QModem-Grade Lifecycle & MBIM/QMI/DHCP)
+# DOANDUY 5G Supervised Netifd Dialer (MBIM/QMI/DHCP)
 . /lib/functions.sh
 . /lib/netifd/netifd-proto.sh
 
@@ -40,7 +40,7 @@ case "$delay" in ''|*[!0-9]*) delay=0 ;; esac
 case "$user_pdp_index" in ''|*[!0-9]*) user_pdp_index="" ;; esac
 [ "$force_apn" = "1" ] || force_apn=0
 
-mkdir -p /var/lock /var/run /tmp/quectel_cm
+mkdir -p /var/lock /var/run
 run_to() {
     local secs="$1"
     shift
@@ -65,16 +65,9 @@ run_to() {
     rc=$?
     return "$rc"
 }
-SUP_PID_FILE="/var/run/duydoan5g_super_${interface}.pid"
-old_sup=$(cat "$SUP_PID_FILE" 2>/dev/null)
-if [ -n "$old_sup" ] && [ "$old_sup" != "$$" ] && kill -0 "$old_sup" 2>/dev/null; then
-    kill -TERM "$old_sup" 2>/dev/null || true
-    sleep 1
-fi
-echo "$$" > "$SUP_PID_FILE"
 acquire_fd_lock() {
     local fd="$1" secs="${2:-10}" w=0
-    command -v flock >/dev/null 2>&1 || return 0
+    command -v flock >/dev/null 2>&1 || return 1
     while [ "$w" -lt "$secs" ]; do
         flock -x -n "$fd" 2>/dev/null && return 0
         sleep 1
@@ -83,23 +76,19 @@ acquire_fd_lock() {
     return 1
 }
 exec 8>"/var/lock/duydoan5g_${interface}.lock"
-acquire_fd_lock 8 5 || {
-    rm -f "/var/lock/duydoan5g_${interface}.lock" 2>/dev/null || true
-    exec 8>"/var/lock/duydoan5g_${interface}.lock"
-    acquire_fd_lock 8 3 || exit 1
+acquire_fd_lock 8 10 || {
+    logger -t duydoan5g "A dialer already owns $interface"
+    exit 1
 }
 
-if [ "$interface" = "duydoan_5g" ]; then
-    LOG_FILE="/tmp/quectel_cm/quectel-cm.log"
-else
-    LOG_FILE="/tmp/quectel_cm/${interface}.log"
-fi
 PID_FILE="/var/run/duydoan5g_${interface}.pid"
-DIALING_FLAG="/tmp/quectel_dialing_${interface}"
+DIALING_FLAG="/tmp/duydoan5g_dialing_${interface}"
 PIN_FLAG="/var/run/duydoan5g_pin_${interface}"
 STOP_REQ=0
-CM_PID=""
-CM_START=""
+QMI_CID4=""
+QMI_HANDLE4=""
+QMI_CID6=""
+QMI_HANDLE6=""
 UDHCPC_PID=""
 UDHCPC_START=""
 ODHCP6C_PID=""
@@ -144,7 +133,7 @@ stop_pid_graceful() {
 cleanup_and_exit() {
     STOP_REQ=1
     rm -f "$DIALING_FLAG"
-    stop_pid_graceful "$CM_PID" "$CM_START"
+    [ -z "$QMI_CID4$QMI_CID6" ] || stop_qmi_sessions
     stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
     stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START"
     if [ "$UMBIM_ACTIVE" = "1" ] && [ -n "$UMBIM_TID" ] && [ -c "$CTRL_DEV" ]; then
@@ -153,7 +142,7 @@ cleanup_and_exit() {
     if [ "$AT_DIAL_ACTIVE" = "1" ]; then
         at_hangup
     fi
-    rm -f "$PID_FILE" "$SUP_PID_FILE"
+    rm -f "$PID_FILE"
     exec 8>&- 2>/dev/null || true
     exit 0
 }
@@ -260,7 +249,6 @@ heal_pcie_mhi_id() {
 
         touch "/tmp/.mhi_pcie_healed_${slot}"
         logger -t duydoan5g "PCIe MHI $slot Mission-Mode ID ($hw_sv:$hw_sd) differs from boot ID ($sys_sv:$sys_sd); rescanning"
-        stop_competing_dialers
         echo "$slot" > /sys/bus/pci/drivers/mhi-pci-generic/unbind 2>/dev/null || true
         echo 1 > "/sys/bus/pci/devices/$slot/remove" 2>/dev/null || true
         sleep 1
@@ -425,9 +413,6 @@ safe_at_once() {
                 if [ -x /usr/bin/read_pcie_sms.lua ]; then
                     run_to 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null && exit 0
                 fi
-                if command -v tom_modem >/dev/null 2>&1; then
-                    run_to 3 tom_modem -d "$port" -c "$cmd" 2>/dev/null && exit 0
-                fi
                 if command -v sms_tool >/dev/null 2>&1; then
                     run_to 3 sms_tool -d "$port" at "$cmd" 2>/dev/null && exit 0
                 fi
@@ -450,11 +435,6 @@ safe_at_once() {
                     # Fast-fail on silent non-AT USB ports (DM/NMEA) instead of stacking 3 tools per dead port
                     exit 1
                 fi
-                if command -v tom_modem >/dev/null 2>&1; then
-                    out=$(run_to 2 tom_modem -d "$port" -c "$cmd" 2>/dev/null)
-                    [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
-                    exit 1
-                fi
                 if command -v atinout >/dev/null 2>&1; then
                     out=$(printf '%s\r\n' "$cmd" | run_to 2 atinout - "$port" - 2>/dev/null)
                     [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
@@ -468,44 +448,6 @@ safe_at_once() {
             return $?
             ;;
     esac
-}
-
-stop_competing_dialers() {
-    local procs="quectel-CM-M quectel-CM quectel-cm umbim"
-    local p cmd match targets="" cm_if_cmp="$IFNAME" i=0 alive
-    if [ -z "$IFNAME" ] && [ -z "$CTRL_DEV" ]; then
-        if pidof $procs >/dev/null 2>&1; then
-            killall -TERM $procs 2>/dev/null || true
-            while [ "$i" -lt 3 ] && pidof $procs >/dev/null 2>&1; do
-                sleep 1
-                i=$((i + 1))
-            done
-            pidof $procs >/dev/null 2>&1 && killall -KILL $procs 2>/dev/null || true
-        fi
-        return 0
-    fi
-    case "$IFNAME" in
-        wwan*_*) cm_if_cmp="${IFNAME%%_*}" ;;
-        rmnet*.*) cm_if_cmp="${IFNAME%%.*}" ;;
-    esac
-    for p in $(pidof $procs 2>/dev/null); do
-        cmd=$(tr '\000' ' ' < "/proc/$p/cmdline" 2>/dev/null)
-        match=0
-        [ -n "$IFNAME" ] && case "$cmd" in *"$IFNAME"*) match=1 ;; esac
-        [ -n "$cm_if_cmp" ] && case "$cmd" in *"$cm_if_cmp"*) match=1 ;; esac
-        [ -n "$CTRL_DEV" ] && case "$cmd" in *"$CTRL_DEV"*) match=1 ;; esac
-        [ "$match" = "1" ] && targets="$targets $p"
-    done
-    [ -n "$targets" ] || return 0
-    for p in $targets; do kill -TERM "$p" 2>/dev/null || true; done
-    while [ "$i" -lt 3 ]; do
-        alive=0
-        for p in $targets; do kill -0 "$p" 2>/dev/null && alive=1; done
-        [ "$alive" = "0" ] && break
-        sleep 1
-        i=$((i + 1))
-    done
-    for p in $targets; do kill -KILL "$p" 2>/dev/null || true; done
 }
 
 extract_cgpaddr_ipv4() {
@@ -1103,20 +1045,18 @@ async_populate_modem_meta() {
         sync_sim_status
         write_modem_meta
         log_ca_aggregation_status
-    ) >/dev/null 2>&1 &
+    ) >/dev/null 2>&1 7>&- 8>&- &
 }
 
 pre_dial_prepare() {
-    stop_competing_dialers
     if [ "$MODE" = "phone_dhcp" ]; then
         MODEM_VENDOR="phone"
         [ "$NET_DRV" = "ipheth" ] && MODEM_PLATFORM="apple_ios" || MODEM_PLATFORM="${NET_DRV:-tether}"
         write_modem_meta
         return 0
     fi
-    # Fast-Path for QMI/MBIM binary control channels (quectel-cm / umbim / uqmi):
-    # Dial immediately in <2s without blocking 30s+ on sequential AT probing; populate AT/IMEI/ICCID in background!
-    if [ -z "$pincode" ] && [ ! -f /etc/config/cell_lock_golden.json ]; then
+    # Start the binary control channel without waiting for the AT metadata probe.
+    if [ -z "$pincode" ] && [ "$force_apn" = "0" ] && [ ! -f /etc/config/cell_lock_golden.json ]; then
         case "$MODE" in
             cm_usb|cm_qmi|cm_mbim|mtk_pcie)
                 detect_modem_profile
@@ -1140,8 +1080,8 @@ pre_dial_prepare() {
     if [ -n "$pincode" ] && [ ! -f "$PIN_FLAG" ]; then
         cpin_res=$(safe_at_once "$AT_PORT" "AT+CPIN?")
         if echo "$cpin_res" | grep -qi "SIM PIN"; then
+            touch "$PIN_FLAG"
             safe_at_once "$AT_PORT" "AT+CPIN=\"$pincode\"" >/dev/null
-            echo "tried" > "$PIN_FLAG"
             sleep 2
         fi
     fi
@@ -1454,6 +1394,14 @@ native_qmi_stop() {
     uqmi "$@" --release-client-id wds >/dev/null 2>&1 || true
 }
 
+stop_qmi_sessions() {
+    [ -c "$CTRL_DEV" ] || return 0
+    native_qmi_stop "$QMI_CID4" "$QMI_HANDLE4"
+    native_qmi_stop "$QMI_CID6" "$QMI_HANDLE6"
+    QMI_CID4=""; QMI_HANDLE4=""
+    QMI_CID6=""; QMI_HANDLE6=""
+}
+
 native_qmi_start() {
     local family="$1" cid handle u_auth
     cid=$(uqmi -s -d "$CTRL_DEV" -t 2000 --get-client-id wds 2>/dev/null)
@@ -1464,10 +1412,13 @@ native_qmi_start() {
         return 1
     }
     set -- "$@" --start-network
+    [ -z "$user_pdp_index" ] || set -- "$@" --profile "$user_pdp_index"
     [ -z "$apn" ] || set -- "$@" --apn "$apn"
     if [ -n "$username" ] && [ -n "$password" ] && [ "$auth" != "none" ]; then
         case "$auth" in
             pap|chap|both) u_auth="$auth" ;;
+            1) u_auth=pap ;;
+            2) u_auth=chap ;;
             *) u_auth="both" ;;
         esac
         set -- "$@" --auth-type "$u_auth" --username "$username" --password "$password"
@@ -1479,18 +1430,55 @@ native_qmi_start() {
     printf '%s %s\n' "$cid" "$handle"
 }
 
-run_uqmi_fallback() {
-    logger -t duydoan5g "Switching to native uqmi fallback on $CTRL_DEV ($IFNAME)"
-    stop_competing_dialers
-    ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
-    ip link set dev "$IFNAME" up 2>/dev/null || true
+check_qmi_pin() {
+    [ -n "$pincode" ] || return 0
+    local state status tries method=--verify-pin1
+    state=$(uqmi -s -d "$CTRL_DEV" -t 1500 --get-pin-status 2>/dev/null)
+    status=$(printf '%s' "$state" | jsonfilter -e '@.pin1_status' 2>/dev/null)
+    if [ -z "$status" ]; then
+        state=$(uqmi -s -d "$CTRL_DEV" -t 1500 --uim-get-sim-state 2>/dev/null)
+        status=$(printf '%s' "$state" | jsonfilter -e '@.pin1_status' 2>/dev/null)
+        method=--uim-verify-pin1
+    fi
+    case "$status" in
+        disabled|verified) return 0 ;;
+        not_verified)
+            [ ! -f "$PIN_FLAG" ] || return 1
+            tries=$(printf '%s' "$state" | jsonfilter -e '@.pin1_verify_tries' 2>/dev/null)
+            case "$tries" in ''|*[!0-9]*) return 1 ;; esac
+            [ "$tries" -ge 2 ] || return 1
+            touch "$PIN_FLAG" || return 1
+            uqmi -s -d "$CTRL_DEV" -t 2500 "$method" "$pincode" >/dev/null 2>&1
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+run_native_qmi() {
+    logger -t duydoan5g "Opening QMI session on $CTRL_DEV ($IFNAME)"
+    detach_bridge_master
+    local raw_ip="/sys/class/net/$IFNAME/qmi/raw_ip"
+    if [ -f "$raw_ip" ] && [ "$(cat "$raw_ip")" != "Y" ]; then
+        ip link set dev "$IFNAME" down || return 1
+        printf 'Y\n' > "$raw_ip" || return 1
+    fi
     uqmi -s -d "$CTRL_DEV" -t 1000 --wda-set-data-format raw-ip >/dev/null 2>&1 || true
+    ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
+    ip link set dev "$IFNAME" up || return 1
+    check_qmi_pin || return 1
+    if [ "$force_apn" = "1" ]; then
+        local family="$pdptype"
+        [ "$family" = "ip" ] && family=ipv4
+        uqmi -s -d "$CTRL_DEV" -t 2000 --modify-profile "3gpp,${user_pdp_index:-1}" \
+            --apn "$apn" --pdp-type "$family" >/dev/null 2>&1 || return 1
+    fi
 
     local session cid4="" cid6="" handle4="" handle6="" settings4 settings6
     local v4="" v6="" m4="" m6="" gw4="" gw6="" dns=""
     if [ "$pdptype" != "ipv6" ] && session=$(native_qmi_start ipv4); then
         cid4=${session% *}
         handle4=${session#* }
+        QMI_CID4="$cid4"; QMI_HANDLE4="$handle4"
         settings4=$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$cid4" --get-current-settings 2>/dev/null)
         v4=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.ip' 2>/dev/null)
         m4=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.subnet' 2>/dev/null)
@@ -1498,6 +1486,7 @@ run_uqmi_fallback() {
         dns=$(printf '%s' "$settings4" | jsonfilter -e '@.ipv4.dns1' -e '@.ipv4.dns2' 2>/dev/null)
         if [ -z "$v4" ]; then
             native_qmi_stop "$cid4" "$handle4"
+            QMI_CID4=""; QMI_HANDLE4=""
             cid4=""; m4=""; gw4=""; dns=""
         fi
     fi
@@ -1507,6 +1496,7 @@ run_uqmi_fallback() {
             if session=$(native_qmi_start ipv6); then
                 cid6=${session% *}
                 handle6=${session#* }
+                QMI_CID6="$cid6"; QMI_HANDLE6="$handle6"
                 settings6=$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$cid6" --get-current-settings 2>/dev/null)
                 v6=$(printf '%s' "$settings6" | jsonfilter -e '@.ipv6.ip' 2>/dev/null)
                 m6=$(printf '%s' "$settings6" | jsonfilter -e '@.ipv6["ip-prefix-length"]' 2>/dev/null)
@@ -1515,6 +1505,7 @@ run_uqmi_fallback() {
                     dns="$dns $(printf '%s' "$settings6" | jsonfilter -e '@.ipv6.dns1' -e '@.ipv6.dns2' 2>/dev/null)"
                 else
                     native_qmi_stop "$cid6" "$handle6"
+                    QMI_CID6=""; QMI_HANDLE6=""
                     cid6=""; m6=""; gw6=""
                 fi
             fi
@@ -1524,17 +1515,16 @@ run_uqmi_fallback() {
 
     rm -f "$DIALING_FLAG"
     publish_netifd_up "$v4" "${m4:-255.255.255.252}" "$gw4" "$v6" "${m6:-64}" "$gw6" "$dns"
-    logger -t duydoan5g "Connected via uqmi fallback! IPv4: $v4, IPv6: $v6"
+    logger -t duydoan5g "Connected via QMI. IPv4: $v4, IPv6: $v6"
 
-    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         clamp_mtu
         for session in "$cid4" "$cid6"; do
             [ -z "$session" ] || [ "$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$session" --get-data-status 2>/dev/null)" = '"connected"' ] || break 2
         done
         sleep 5
     done
-    native_qmi_stop "$cid4" "$handle4"
-    native_qmi_stop "$cid6" "$handle6"
+    stop_qmi_sessions
     if [ "$STOP_REQ" = "0" ]; then
         proto_init_update "$IFNAME" 0
         proto_send_update "$interface"
@@ -1586,14 +1576,14 @@ usb_soft_reset_ctrl() {
     return 0
 }
 
-run_umbim_fallback() {
-    logger -t duydoan5g "Switching to native umbim fallback on $CTRL_DEV ($IFNAME)"
-    stop_competing_dialers
+run_native_mbim() {
+    detach_bridge_master
+    logger -t duydoan5g "Opening MBIM session on $CTRL_DEV ($IFNAME)"
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true
 
     local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig auth_modes m_auth
-    UMBIM_ACTIVE=1
+    UMBIM_ACTIVE=0
     while [ "$tries" -lt 2 ] && [ "$STOP_REQ" = "0" ]; do
         # First command MUST NOT pass -t so umbim sends MBIM_OPEN_MSG (tid=1) then caps (tid=2)
         if timeout 4 umbim -n -d "$CTRL_DEV" caps >/dev/null 2>&1; then
@@ -1611,10 +1601,19 @@ run_umbim_fallback() {
     fi
     [ "$ok" = "1" ] || { UMBIM_ACTIVE=0; return 1; }
 
-    if [ -n "$pincode" ]; then
-        timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" unlock "$pincode" >/dev/null 2>&1 || true
-        tid=$((tid + 1))
+    local pin_info pin_rc pin_tries
+    pin_info=$(timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" pinstate 2>&1)
+    pin_rc=$?
+    tid=$((tid + 1))
+    if [ "$pin_rc" -eq 2 ] && [ -n "$pincode" ] && [ ! -f "$PIN_FLAG" ]; then
+        pin_tries=$(printf '%s\n' "$pin_info" | sed -n 's/.*remaining attempts: \([0-9][0-9]*\).*/\1/p')
+        if [ "${pin_tries:-0}" -ge 2 ] && touch "$PIN_FLAG"; then
+            timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" unlock "$pincode" >/dev/null 2>&1
+            pin_rc=$?
+            tid=$((tid + 1))
+        fi
     fi
+    [ "$pin_rc" -eq 0 ] || return 1
     timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" subscriber >/dev/null 2>&1 || { UMBIM_ACTIVE=0; return 1; }
     tid=$((tid + 1))
     tries=0; ok=0
@@ -1634,6 +1633,8 @@ run_umbim_fallback() {
     if [ -n "$username$password" ]; then
         case "$auth" in
             pap|chap|mschapv2|none) auth_modes="$auth" ;;
+            1) auth_modes=pap ;;
+            2) auth_modes=chap ;;
             *) auth_modes="pap chap" ;;
         esac
     fi
@@ -1647,6 +1648,7 @@ run_umbim_fallback() {
         [ "$ok" = "0" ] || break
     done
     [ "$ok" = "1" ] || { UMBIM_ACTIVE=0; return 1; }
+    UMBIM_ACTIVE=1
     UMBIM_TID="$tid"
     mbimconfig=$(timeout 5 umbim -n -t "$tid" -d "$CTRL_DEV" config 2>/dev/null)
     UMBIM_TID=$((tid + 1))
@@ -1656,15 +1658,20 @@ run_umbim_fallback() {
         UMBIM_ACTIVE=0
         return 1
     }
-    logger -t duydoan5g "Connected via umbim fallback ($MODEM_VENDOR/$MODEM_PLATFORM)! Sig: $UMBIM_LAST_SIG"
+    logger -t duydoan5g "Connected via MBIM ($MODEM_VENDOR/$MODEM_PLATFORM)! Sig: $UMBIM_LAST_SIG"
 
-    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    local missed_addresses=0
+    while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         clamp_mtu
         local live4 live6
         live4=$(ip -4 addr show dev "$IFNAME" 2>/dev/null | awk '/inet /{print $2; exit}')
         live6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{print $2; exit}')
-        [ -n "$UMBIM_LAST_V4" ] && [ -z "$live4" ] && break
-        [ -n "$UMBIM_LAST_V6" ] && [ -z "$live6" ] && break
+        if { [ -n "$UMBIM_LAST_V4" ] && [ -z "$live4" ]; } || { [ -n "$UMBIM_LAST_V6" ] && [ -z "$live6" ]; }; then
+            missed_addresses=$((missed_addresses + 1))
+            [ "$missed_addresses" -lt 3 ] || break
+        else
+            missed_addresses=0
+        fi
         sleep 5
     done
     if [ "$STOP_REQ" = "0" ]; then
@@ -1677,30 +1684,37 @@ run_umbim_fallback() {
 }
 
 reexec_on_vanish() {
-    [ "$STOP_REQ" = "0" ] && [ ! -d "/sys/class/net/$IFNAME" ] || return 0
+    [ "$STOP_REQ" = "0" ] || return 0
+    if [ -d "/sys/class/net/$IFNAME" ] && { [ -z "$CTRL_DEV" ] || [ -c "$CTRL_DEV" ]; }; then
+        return 0
+    fi
     proto_init_update "$IFNAME" 0
     proto_send_update "$interface"
     rm -f /tmp/master_sms_port
-    logger -t duydoan5g "Interface $IFNAME vanished; re-initializing dialer detection"
+    logger -t duydoan5g "Interface $IFNAME or control device disappeared; detecting modem again"
     sleep 2
     [ "$STOP_REQ" = "0" ] || exit 0
+    exec 7>&-
+    # The replacement opens a fresh descriptor for this same lock file.
     exec 8>&-
     exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "$pincode" "$username" "$password" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device"
 }
 
 run_mtk_pcie_dial() {
-    [ -c "$CTRL_DEV" ] || [ -z "$AT_PORT" ] || CTRL_DEV=$(echo "$AT_PORT" | sed 's/at/mbim/g')
     if [ ! -c "$CTRL_DEV" ] || ! command -v umbim >/dev/null 2>&1; then
         logger -t duydoan5g "mtk_pcie missing CTRL_DEV=$CTRL_DEV or umbim; falling back to AT+DHCP"
         return 1
     fi
     logger -t duydoan5g "Starting MTK PCIe MBIM dialer on $IFNAME (Ctrl: $CTRL_DEV, APN: $apn)"
     local rf_state
-    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         detach_bridge_master
         rf_state=$(timeout 5 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
         [ "$rf_state" = "off" ] && timeout 5 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
-        run_umbim_fallback || sleep 5
+        touch "$DIALING_FLAG"
+        run_native_mbim
+        rm -f "$DIALING_FLAG"
+        sleep 2
     done
     reexec_on_vanish
 }
@@ -1840,13 +1854,13 @@ run_at_dhcp_monitor() {
 
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         if [ -z "$UDHCPC_PID" ] || ! kill -0 "$UDHCPC_PID" 2>/dev/null; then
-            INTERFACE="$interface" /sbin/udhcpc -f -p "$PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 8>&- &
+            INTERFACE="$interface" /sbin/udhcpc -f -p "$PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
             UDHCPC_PID=$!
             UDHCPC_START=$(awk '{print $22}' "/proc/$UDHCPC_PID/stat" 2>/dev/null)
         fi
         if [ "$want_v6" = "1" ] && [ -x /lib/netifd/dhcpv6.script ] && command -v odhcp6c >/dev/null 2>&1; then
             if [ -z "$ODHCP6C_PID" ] || ! kill -0 "$ODHCP6C_PID" 2>/dev/null; then
-                INTERFACE="$interface" odhcp6c -s /lib/netifd/dhcpv6.script -Ntry "$IFNAME" >/dev/null 2>&1 8>&- &
+                INTERFACE="$interface" odhcp6c -s /lib/netifd/dhcpv6.script -Ntry "$IFNAME" >/dev/null 2>&1 7>&- 8>&- &
                 ODHCP6C_PID=$!
                 ODHCP6C_START=$(awk '{print $22}' "/proc/$ODHCP6C_PID/stat" 2>/dev/null)
             fi
@@ -1896,15 +1910,6 @@ run_at_dhcp_monitor() {
     reexec_on_vanish
 }
 
-rotate_cm_log() {
-    [ -f "$LOG_FILE" ] || return 0
-    local lines
-    lines=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
-    if [ "$lines" -gt 500 ]; then
-        tail -n 100 "$LOG_FILE" > "${LOG_FILE}.tmp" && mv -f "${LOG_FILE}.tmp" "$LOG_FILE"
-    fi
-}
-
 is_usb_phone_tether() {
     [ "$NET_DRV" = "ipheth" ] && return 0
     [ "$MODE" = "at_dhcp" ] || return 1
@@ -1930,40 +1935,24 @@ run_phone_dhcp_monitor() {
     run_at_dhcp_monitor
 }
 
-async_enrich_modem_meta() {
-    (
-        sleep 2
-        find_working_at_port || true
-        detect_modem_profile
-        auto_unlock_all_bands_ca
-        sync_sim_status
-        if [ "$MODEM_VENDOR" = "quectel" ] && [ -f /etc/config/cell_lock_golden.json ] && command -v jsonfilter >/dev/null 2>&1; then
-            lte_f=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.lte_freq' 2>/dev/null)
-            lte_p=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.lte_pci' 2>/dev/null)
-            nr_f=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.nr_freq' 2>/dev/null)
-            nr_p=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.nr_pci' 2>/dev/null)
-            nr_scs=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.nr_scs' 2>/dev/null)
-            nr_b=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.nr_band' 2>/dev/null)
-            [ -n "$lte_f" ] && [ -n "$lte_p" ] && safe_at_once "$AT_PORT" "AT+QNWLOCK=\"common/4g\",1,${lte_f},${lte_p}" >/dev/null
-            [ -n "$nr_p" ] && [ -n "$nr_f" ] && safe_at_once "$AT_PORT" "AT+QNWLOCK=\"common/5g\",${nr_p},${nr_f},${nr_scs:-1},${nr_b:-41}" >/dev/null
-        fi
-        write_modem_meta
-    ) </dev/null >/dev/null 2>&1 8>&- &
-}
-
 wake_hardware
 detect_endpoint || exit 1
 if is_usb_phone_tether; then
     MODE="phone_dhcp"
 fi
-if [ -z "$pincode" ] && { [ "$MODE" = "cm_qmi" ] || [ "$MODE" = "cm_mbim" ] || [ "$MODE" = "cm_usb" ] || [ "$MODE" = "mtk_pcie" ]; }; then
-    stop_competing_dialers
-    detect_modem_profile
-    write_modem_meta
-    async_enrich_modem_meta
-else
-    pre_dial_prepare
-fi
+# Keep two netifd profiles from opening the same control device concurrently.
+ctrl_lock=$(readlink -f "$CTRL_DEV" 2>/dev/null)
+case "$ctrl_lock" in
+    /dev/*)
+        ctrl_lock=${ctrl_lock##*/}
+        exec 7>"/var/lock/duydoan5g-control_${ctrl_lock}.lock"
+        if ! flock -x -n 7; then
+            logger -t duydoan5g "Control device $CTRL_DEV is already in use"
+            exit 1
+        fi
+        ;;
+esac
+pre_dial_prepare
 logger -t duydoan5g "Starting 5G supervised dialer on $IFNAME (Mode: $MODE, Vendor: $MODEM_VENDOR/$MODEM_PLATFORM, PDP: $MODEM_PDP_IDX, AT: ${AT_PORT:-async}, Driver: ${NET_DRV:-unknown}, Ctrl: ${CTRL_DEV:-none}, APN: $apn)"
 
 if [ "$MODE" = "mtk_pcie" ]; then
@@ -1988,147 +1977,22 @@ fi
 
 fail_streak=0
 while [ "$STOP_REQ" = "0" ]; do
-    if [ ! -d "/sys/class/net/$IFNAME" ]; then
-        proto_init_update "$IFNAME" 0
-        proto_send_update "$interface"
-        logger -t duydoan5g "Interface $IFNAME vanished; re-initializing dialer detection"
-        exec 8>&-
-        exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "$pincode" "$username" "$password" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device"
-    fi
-    local_qcm=""
-    for bin in /usr/bin/quectel-CM-M /usr/bin/quectel-CM /usr/bin/quectel-cm; do
-        [ -x "$bin" ] && { local_qcm="$bin"; break; }
-    done
-
-    if [ -n "$local_qcm" ] && [ "$fail_streak" -lt 3 ]; then
-        cm_if="$IFNAME"
-        case "$IFNAME" in
-            wwan*_*) cm_if="${IFNAME%%_*}" ;;
-            rmnet*.*) cm_if="${IFNAME%%.*}" ;;
-        esac
-        cm_apn="$apn"
-        if [ -z "$cm_apn" ] && { [ "$MODE" = "cm_mbim" ] || [ "$NET_DRV" = "cdc_mbim" ]; }; then
-            cm_apn="auto"
-        fi
-        set -- -i "$cm_if"
-        case "$pdptype" in
-            ip|ipv4) set -- "$@" -4 ;;
-            ipv6) set -- "$@" -6 ;;
-            *) set -- "$@" -4 -6 ;;
-        esac
-        [ -n "$user_pdp_index" ] && set -- "$@" -n "$user_pdp_index"
-        if [ -n "$cm_apn" ]; then
-            set -- "$@" -s "$cm_apn"
-            if [ -n "$username" ] && [ -n "$password" ]; then
-                q_auth=$(at_auth_num)
-                [ "$q_auth" = "0" ] && q_auth="3"
-                set -- "$@" "$username" "$password" "$q_auth"
-            fi
-        fi
-        [ -n "$pincode" ] && set -- "$@" -p "$pincode"
-        case "$local_qcm" in
-            */quectel-CM-M)
-                set -- "$@" -d -D -M "$metric"
-                if [ "$force_apn" = "1" ] || [ "$MODEM_VENDOR" = "telit" ]; then
-                    set -- "$@" -F
-                fi
-                ;;
-            *)
-                if [ "$MODE" != "cm_mbim" ] && [ "$NET_DRV" != "cdc_mbim" ]; then
-                    set -- "$@" -d
-                fi
-                ;;
-        esac
-        set -- "$@" -f "$LOG_FILE"
-
-        detach_bridge_master
-        ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
-        ip link set dev "$IFNAME" up 2>/dev/null || true
-        touch "$DIALING_FLAG"
-        : > "$LOG_FILE"
-        chmod 600 "$LOG_FILE" 2>/dev/null || true
-
-        "$local_qcm" "$@" </dev/null >/dev/null 2>&1 8>&- &
-        CM_PID=$!
-        CM_START=$(awk '{print $22}' "/proc/$CM_PID/stat" 2>/dev/null)
-        echo "$CM_PID" > "$PID_FILE"
-
-        is_up=0
-        last_sig=""
-        connecting_sec=0
-        ticks=0
-
-        while [ "$STOP_REQ" = "0" ] && kill -0 "$CM_PID" 2>/dev/null; do
-            clamp_mtu
-            cidr4=$(ip -4 addr show dev "$IFNAME" 2>/dev/null | awk '/inet /{print $2; exit}')
-            v4="${cidr4%/*}"; m4="${cidr4#*/}"; [ "$m4" = "$cidr4" ] && m4=30
-            gw4=$(ip -4 route show dev "$IFNAME" default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
-            cidr6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{print $2; exit}')
-            v6="${cidr6%/*}"; m6="${cidr6#*/}"; [ "$m6" = "$cidr6" ] && m6=64
-            gw6=$(ip -6 route show dev "$IFNAME" default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
-
-            sig="${v4}/${m4}|${gw4}|${v6}/${m6}"
-            if { [ -n "$v4" ] || [ -n "$v6" ]; } && [ "$sig" != "$last_sig" ]; then
-                rm -f "$DIALING_FLAG"
-                publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" ""
-                logger -t duydoan5g "Connected! IP: $v4, GW: $gw4, IPv6: $v6"
-                last_sig="$sig"
-                is_up=1
-                fail_streak=0
-                connecting_sec=0
-            elif [ "$is_up" = "1" ] && [ -z "$v4" ] && [ -z "$v6" ]; then
-                proto_init_update "$IFNAME" 0
-                proto_send_update "$interface"
-                is_up=0
-                last_sig=""
-                touch "$DIALING_FLAG"
-            elif [ "$is_up" = "0" ]; then
-                connecting_sec=$((connecting_sec + 1))
-                if [ "$connecting_sec" -ge 45 ]; then
-                    logger -t duydoan5g "Dial handshake stalled 45s on $IFNAME; cycling $local_qcm"
-                    stop_pid_graceful "$CM_PID" "$CM_START"
-                    break
-                fi
-            fi
-
-            ticks=$((ticks + 1))
-            [ "$is_up" = "1" ] && apply_carrier_ipv6_route_mtu "$gw6"
-            [ $((ticks % 60)) -eq 0 ] && rotate_cm_log
-            [ "$is_up" = "1" ] && sleep 8 || sleep 1
-        done
-
-        wait "$CM_PID" 2>/dev/null || true
-        CM_PID=""; CM_START=""
-        rm -f "$DIALING_FLAG" "$PID_FILE"
-        [ "$STOP_REQ" = "0" ] || break
-
-        if [ "$is_up" = "1" ]; then
-            proto_init_update "$IFNAME" 0
-            proto_send_update "$interface"
-            fail_streak=0
+    reexec_on_vanish
+    touch "$DIALING_FLAG"
+    connected=1
+    if [ -c "$CTRL_DEV" ]; then
+        if [ "$MODE" = "cm_mbim" ] || [ "$NET_DRV" = "cdc_mbim" ]; then
+            run_native_mbim && connected=0
         else
-            fail_streak=$((fail_streak + 1))
-            [ "$fail_streak" -eq 1 ] && pre_dial_prepare
+            run_native_qmi && connected=0
         fi
     fi
-
-    if { [ -z "$local_qcm" ] || [ "$fail_streak" -ge 3 ]; } && [ -c "$CTRL_DEV" ]; then
-        if [ "$MODE" = "cm_mbim" ] || { [ "$MODE" = "cm_usb" ] && [ "$NET_DRV" = "cdc_mbim" ]; }; then
-            if [ -x /sbin/umbim ]; then
-                run_umbim_fallback
-                fail_streak=0
-            fi
-        elif [ "$MODE" = "cm_qmi" ] || [ "$MODE" = "cm_usb" ]; then
-            if command -v uqmi >/dev/null 2>&1; then
-                run_uqmi_fallback
-                fail_streak=0
-            fi
-        fi
+    rm -f "$DIALING_FLAG"
+    if [ "$connected" = "0" ]; then
+        fail_streak=0
+    elif [ "$fail_streak" -lt 4 ]; then
+        fail_streak=$((fail_streak + 1))
     fi
-
-    [ "$STOP_REQ" = "0" ] || break
-    backoff=$((2 + fail_streak))
-    [ "$backoff" -gt 8 ] && backoff=8
-    sleep "$backoff"
+    sleep "$((2 << fail_streak))"
 done
 # [/VERIFIED-GOLDEN]

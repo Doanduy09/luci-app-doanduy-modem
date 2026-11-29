@@ -74,16 +74,7 @@ uci set network.duydoan_5g.proto='duydoan5g'
 [ -z "$(uci -q get network.duydoan_5g.metric)" ] && uci set network.duydoan_5g.metric='10'
 uci commit network
 
-# Vo hieu hoa ubus-at-daemon, qmodem dialer va modemmanager auto-dial tranh tranh chap /dev/wwan0*
-if [ -f /etc/config/qmodem ]; then
-    uci -q set qmodem.main.enable_dial='0'
-    for qsec in $(uci -q show qmodem 2>/dev/null | sed -n 's/^qmodem\.\([^.=]*\)=modem-device$/\1/p'); do
-        uci -q set "qmodem.${qsec}.enable_dial='0'"
-    done
-    uci commit qmodem
-fi
-/etc/init.d/ubus-at-daemon stop 2>/dev/null
-/etc/init.d/ubus-at-daemon disable 2>/dev/null
+# Tranh ModemManager tranh chap cac cong cua trinh quay so DoanDuy.
 /etc/init.d/modemmanager stop 2>/dev/null
 /etc/init.d/modemmanager disable 2>/dev/null
 

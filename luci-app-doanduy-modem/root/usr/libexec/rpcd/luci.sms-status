@@ -41,13 +41,6 @@ probe_at_tier() {
     [ -n "$dev" ] && [ -c "$dev" ] || return 1
     case "$dev" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-            if command -v tom_modem >/dev/null 2>&1; then
-                if command -v modem_lock_run >/dev/null 2>&1; then
-                    resp=$(modem_lock_run timeout 3 tom_modem -d "$dev" -c ATI 2>/dev/null)
-                else
-                    resp=$(timeout 3 tom_modem -d "$dev" -c ATI 2>/dev/null)
-                fi
-            fi
             if [ -z "$resp" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
                     resp=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" 2>/dev/null)
@@ -278,12 +271,8 @@ do_send_sms() {
     printf '%s' "$msg" | LC_ALL=C grep -q '[^ -~	]' && is_utf8=1
 
     if [ "$is_utf8" -eq 0 ] && [ "${#msg}" -le 160 ] && [ -c "/dev/wwan0qmi0" ] && command -v uqmi >/dev/null 2>&1; then
-        trap 'killall -CONT quectel-CM-M quectel-CM 2>/dev/null' EXIT INT TERM
-        killall -STOP quectel-CM-M quectel-CM 2>/dev/null
         out=$(uqmi -s -t 3500 -d /dev/wwan0qmi0 --send-message "$msg" --send-message-target "$target" 2>&1)
         rc=$?
-        killall -CONT quectel-CM-M quectel-CM 2>/dev/null
-        trap - EXIT INT TERM
         if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -qiE 'error|failed'; then
             SMS_SENT_PORT="/dev/wwan0qmi0"
             return 0

@@ -63,9 +63,6 @@ run_at() {
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
 				timeout 4 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null && return 0
 			fi
-			if command -v tom_modem >/dev/null 2>&1; then
-				timeout 4 tom_modem -d "$port" -c "$cmd" 2>/dev/null && return 0
-			fi
 			if command -v sms_tool >/dev/null 2>&1; then
 				timeout 4 sms_tool -d "$port" at "$cmd" 2>/dev/null && return 0
 			fi
@@ -74,10 +71,6 @@ run_at() {
 			local out=""
 			if command -v sms_tool >/dev/null 2>&1; then
 				out=$(timeout 3 sms_tool -d "$port" at "$cmd" 2>/dev/null)
-				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
-			fi
-			if command -v tom_modem >/dev/null 2>&1; then
-				out=$(timeout 3 tom_modem -d "$port" -c "$cmd" 2>/dev/null)
 				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
 			fi
 			if command -v atinout >/dev/null 2>&1; then

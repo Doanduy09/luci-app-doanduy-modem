@@ -75,11 +75,11 @@ make menuconfig
 make defconfig
 grep '^CONFIG_PACKAGE_luci-app-doanduy-modem=y$' .config
 ```
-Repo modem là một feed cho OpenWrt, ImmortalWrt và các fork dùng chung hệ thống build. Giữ các feed `luci` và `packages` của đúng nhánh firmware đã chọn. Feed này cung cấp thêm recipe `atinout` và `quectel-cm-5g`. Nếu ROM đã có provider tương đương, kiểm tra tên gói và file trùng trước khi chọn provider.
+Repo modem là một feed cho OpenWrt, ImmortalWrt và các fork dùng chung hệ thống build. Giữ các feed `luci` và `packages` của đúng nhánh firmware đã chọn. Feed này cung cấp thêm recipe `atinout`. Trình quay số DoanDuy quản lý phiên QMI, MBIM hoặc AT/DHCP bằng công cụ của OpenWrt. Chọn duy nhất trình quay số DoanDuy cho modem. Nếu router đang có QModem, gỡ trình quay số và dịch vụ QModem trước khi cài r11.
 
 - **Build lặp lại theo commit.** Thêm hậu tố `^<commit-đã-kiểm-thử>` vào URL của dòng `src-git` để ghim phiên bản feed.
 - **Driver theo thiết bị.** Kiểm tra `/dev/cdc-wdm*`, `/dev/wwan*` hoặc cổng AT tương ứng trên router. Modem PCIe cần driver MHI/WWAN phù hợp với SoC và kernel; bật `input-support` nếu nhánh đích dùng tùy chọn đó và cần nút mesh qua evdev.
-- **ImageBuilder.** Dùng gói đã biên dịch và kho gói khớp bản firmware cùng kiến trúc. Chuẩn bị các gói native như `atinout` và provider Quectel trong kho gói của ImageBuilder nếu firmware cần chúng.
+- **ImageBuilder.** Dùng gói đã biên dịch và kho gói khớp bản firmware cùng kiến trúc. Chuẩn bị các gói native như `atinout` trong kho gói của ImageBuilder nếu firmware cần chúng.
 - **Cài trên ROM khác.** Gói có script khởi tạo Watchdog, Auto-Mesh, Auto-Renew và AdShield. Đọc `99-luci-app-doanduy-modem` trước khi nhúng vào ROM có trình quản lý modem, DNS, nút cứng hoặc mesh riêng. Kiểm thử trên một thiết bị thử nghiệm trước khi triển khai.
 - **Telegram và Tailscale.** Đồng bộ giờ hệ thống và cài `ca-bundle` để xác minh HTTPS. Tailscale tự cài từ kho gói đã cấu hình trên router. Với router thiếu dung lượng, có thể chọn sẵn `tailscale` khi tạo ROM nếu ảnh firmware còn đủ chỗ.
 
