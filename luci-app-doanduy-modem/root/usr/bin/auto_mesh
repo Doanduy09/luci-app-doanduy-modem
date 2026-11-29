@@ -2775,21 +2775,8 @@ handle_unmesh_cmd() {
 }
 
 handle_button_toggle_cmd() {
-	get_mesh_cfg
-	if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ] || [ -f "$IDLE_FLAG_FILE" ]; then
-		log_mesh "Nút cứng MESH/WPS -> Bật Auto-Mesh (cửa sổ dò 10 phút)!"
-		handle_pair_cmd
-		return 0
-	fi
-	local role pcnt=0
-	role=$(get_active_role)
-	[ -s "$CACHE_FILE" ] && pcnt=$(jsonfilter -i "$CACHE_FILE" -e '@.peer_count' 2>/dev/null || echo 0)
-	if [ "$role" = "searching_node" ] || { [ "$role" = "controller" ] && [ "${pcnt:-0}" -eq 0 ] 2>/dev/null; }; then
-		enter_auto_idle "Nút cứng MESH/WPS -> Tắt dò Auto-Mesh!"
-	else
-		log_mesh "Nút cứng MESH/WPS -> Gia hạn cửa sổ ghép thêm node (10 phút)!"
-		handle_pair_cmd
-	fi
+	log_mesh "Nút cứng MESH/WPS -> Bật/gia hạn Auto-Mesh (cửa sổ dò 10 phút)!"
+	handle_pair_cmd
 }
 
 handle_button_unmesh_cmd() {
