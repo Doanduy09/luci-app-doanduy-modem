@@ -547,20 +547,16 @@ check_hijack_active() {
 
 # [VERIFIED-GOLDEN: adshield-multi-fetcher | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 fetch_ad_url() {
-    local url="$1" out="$2" tm="${3:-25}" curl_tls="-k" ucl_tls="--no-check-certificate"
-    if [ -s /etc/ssl/certs/ca-certificates.crt ]; then
-        curl_tls=""
-        ucl_tls=""
-    fi
+    local url="$1" out="$2" tm="${3:-25}"
     rm -f "$out" 2>/dev/null
     if command -v curl >/dev/null 2>&1; then
-        curl $curl_tls -4 -fsSL --connect-timeout 5 -m "$tm" "$url" -o "$out" 2>/dev/null && [ -s "$out" ] && return 0
+        curl -4 -fsSL --connect-timeout 5 -m "$tm" "$url" -o "$out" 2>/dev/null && [ -s "$out" ] && return 0
     fi
     if command -v uclient-fetch >/dev/null 2>&1; then
-        timeout $((tm + 3)) uclient-fetch $ucl_tls -q -T "$tm" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+        timeout $((tm + 3)) uclient-fetch -q -T "$tm" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
     fi
     if command -v wget >/dev/null 2>&1; then
-        timeout $((tm + 3)) wget $ucl_tls -q -T "$tm" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+        timeout $((tm + 3)) wget -q -T "$tm" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
     fi
     rm -f "$out" 2>/dev/null
     return 1

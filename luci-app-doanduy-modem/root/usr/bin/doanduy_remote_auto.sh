@@ -75,50 +75,14 @@ ensure_tailscale_binary() {
 	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200 2>/dev/null
 
 	if [ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ]; then
-		local pkg_f="" fetched_tmp=0 avail_kb=0 mem_mb=0
-		mem_mb=$(awk '/MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-		avail_kb=$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')
-		if [ "${avail_kb:-0}" -le 35000 ] && [ "${mem_mb:-0}" -lt 220 ]; then
-			return 1
-		fi
-		pkg_f=$(ls /tmp/tailscale*.apk /rom/tailscale*.apk /etc/tailscale/tailscale*.apk /tmp/tailscale*.ipk /rom/tailscale*.ipk /etc/tailscale/tailscale*.ipk 2>/dev/null | head -n 1)
-		if [ -z "$pkg_f" ] && command -v apk >/dev/null 2>&1; then
-			( apk update >/dev/null 2>&1 && apk fetch -o /tmp tailscale >/dev/null 2>&1 ) || \
-			{ apk update --allow-untrusted >/dev/null 2>&1 && apk fetch --allow-untrusted -o /tmp tailscale >/dev/null 2>&1; }
-			pkg_f=$(ls /tmp/tailscale*.apk 2>/dev/null | head -n 1)
-			[ -n "$pkg_f" ] && fetched_tmp=1
-		fi
-		if [ -n "$pkg_f" ]; then
-			mkdir -p /tmp/ts_ext_tmp
-			if [ -x /usr/bin/doanduy_pkg_helper.sh ]; then
-				/usr/bin/doanduy_pkg_helper.sh extract "$pkg_f" /tmp/ts_ext_tmp >/dev/null 2>&1 || true
-			elif command -v apk >/dev/null 2>&1; then
-				apk extract --destination /tmp/ts_ext_tmp "$pkg_f" >/dev/null 2>&1 || \
-					apk extract --allow-untrusted --destination /tmp/ts_ext_tmp "$pkg_f" >/dev/null 2>&1
-			fi
-			avail_kb=$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')
-			if [ -f /tmp/ts_ext_tmp/usr/sbin/tailscaled ]; then
-				if [ "${avail_kb:-0}" -gt 35000 ]; then
-					cp -f /tmp/ts_ext_tmp/usr/sbin/tailscaled /usr/sbin/tailscaled
-				elif [ "${mem_mb:-0}" -ge 220 ]; then
-					mkdir -p /tmp/tailscaled_ram
-					cp -f /tmp/ts_ext_tmp/usr/sbin/tailscaled /tmp/tailscaled_ram/tailscaled
-					chmod +x /tmp/tailscaled_ram/tailscaled
-					ln -sf /tmp/tailscaled_ram/tailscaled /usr/sbin/tailscaled
-				fi
-			fi
-			if [ -f /tmp/ts_ext_tmp/usr/sbin/tailscale ] && [ ! -L /tmp/ts_ext_tmp/usr/sbin/tailscale ]; then
-				[ "${avail_kb:-0}" -gt 35000 ] && cp -f /tmp/ts_ext_tmp/usr/sbin/tailscale /usr/sbin/tailscale
-			fi
-			[ -f /tmp/ts_ext_tmp/etc/init.d/tailscale ] && [ ! -f /etc/init.d/tailscale ] && cp -f /tmp/ts_ext_tmp/etc/init.d/tailscale /etc/init.d/tailscale
-			rm -rf /tmp/ts_ext_tmp
-			[ "$fetched_tmp" = "1" ] && rm -f /tmp/tailscale*.apk 2>/dev/null
-		elif command -v apk >/dev/null 2>&1; then
-			apk update >/dev/null 2>&1 || apk update --allow-untrusted >/dev/null 2>&1
-			apk add tailscale >/dev/null 2>&1 || apk add --allow-untrusted tailscale >/dev/null 2>&1
+		# The package manager checks the configured repository and installs its dependencies.
+		# Never unpack executable files from a temporary or unverified archive.
+		if command -v apk >/dev/null 2>&1; then
+			apk update >/dev/null 2>&1 && apk add tailscale >/dev/null 2>&1 || return 1
 		elif command -v opkg >/dev/null 2>&1; then
-			opkg update >/dev/null 2>&1
-			opkg install --nodeps tailscale >/dev/null 2>&1
+			opkg update >/dev/null 2>&1 && opkg install tailscale >/dev/null 2>&1 || return 1
+		else
+			return 1
 		fi
 	fi
 
@@ -274,7 +238,7 @@ cmd_up() {
 		[ "$quiet" = "1" ] && return 1
 		json_init
 		json_add_boolean "success" 0
-		json_add_string "message" "Không tự tải được gói Tailscale (kiểm tra kết nối 4G/WAN rồi thử lại)."
+		json_add_string "message" "Không cài được Tailscale từ kho gói OpenWrt. Kiểm tra kết nối, kho gói và dung lượng trống."
 		json_dump
 		return 1
 	fi

@@ -354,10 +354,8 @@ Router: <b>${model}</b>
 Kênh Bot: <b>${b_label}</b>
 Trạng thái: Kết nối Telegram hoạt động bình thường!"
 				res=""
-				curl_tls="-k"
-				[ -s /etc/ssl/certs/ca-certificates.crt ] && curl_tls=""
 				if command -v curl >/dev/null 2>&1; then
-					res=$(curl $curl_tls -s -m 10 -X POST "https://api.telegram.org/bot${t_tok}/sendMessage" \
+					res=$(curl -s -m 10 -X POST "https://api.telegram.org/bot${t_tok}/sendMessage" \
 						-d "chat_id=${t_id}" \
 						-d "parse_mode=HTML" \
 						--data-urlencode "text=${nl_msg}" 2>/dev/null)
@@ -367,7 +365,7 @@ Trạng thái: Kết nối Telegram hoạt động bình thường!"
 				if echo "$res" | grep -q '"ok":true'; then
 					echo '{"success":true,"message":"Đã gửi tin nhắn thử tới Telegram thành công!"}'
 				else
-					echo '{"success":false,"message":"Gửi Telegram thất bại! Kiểm tra lại Bot Token, Chat ID và kết nối mạng."}'
+					echo '{"success":false,"message":"Gửi Telegram thất bại. Kiểm tra Bot Token, Chat ID, kết nối mạng, giờ hệ thống và gói ca-bundle."}'
 				fi
 				;;
 			*)

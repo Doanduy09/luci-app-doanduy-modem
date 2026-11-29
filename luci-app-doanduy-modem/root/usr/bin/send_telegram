@@ -81,12 +81,6 @@ if ! check_rate_limit; then
 fi
 
 clean_msg=$(printf '%s' "$msg" | awk '{gsub(/\\n/,"\n"); printf "%s", $0}' | cut -c1-4000)
-curl_tls="-k"
-uf_tls="--no-check-certificate"
-if [ -s /etc/ssl/certs/ca-certificates.crt ]; then
-    curl_tls=""
-    uf_tls=""
-fi
 
 url_encode_post() {
     local cid="$1" mode="$2" txt="$3" mk="$4"
@@ -108,17 +102,17 @@ LUAENC
 
 res=""
 if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-    set -- $curl_tls -s -m 8 -X POST -d "chat_id=${ADMIN_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode "text=${clean_msg}"
+    set -- -s -m 8 -X POST -d "chat_id=${ADMIN_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode "text=${clean_msg}"
     case "$markup" in
         *{*) set -- "$@" --data-urlencode "reply_markup=${markup}" ;;
     esac
     res=$(curl "$@" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
 elif command -v uclient-fetch >/dev/null 2>&1; then
     post_body=$(url_encode_post "$ADMIN_CHAT_ID" "HTML" "$clean_msg" "$markup")
-    res=$(timeout 10 uclient-fetch -q -O - $uf_tls --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+    res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
 elif command -v wget >/dev/null 2>&1; then
     post_body=$(url_encode_post "$ADMIN_CHAT_ID" "HTML" "$clean_msg" "$markup")
-    res=$(timeout 10 wget -q -O - $uf_tls -T 8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+    res=$(timeout 10 wget -q -O - -T 8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
 fi
 record_rate_limit "$res"
 
@@ -126,14 +120,14 @@ if ! echo "$res" | grep -q '"ok":true'; then
     check_rate_limit || exit 0
     plain_text=$(printf '%s' "$clean_msg" | sed 's/<[^>]*>/ /g' | tr -s ' ' | cut -c 1-4000)
     if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-        set -- $curl_tls -s -m 8 -X POST -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
+        set -- -s -m 8 -X POST -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
         case "$markup" in
             *{*) set -- "$@" --data-urlencode "reply_markup=${markup}" ;;
         esac
         res=$(curl "$@" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
     elif command -v uclient-fetch >/dev/null 2>&1; then
         post_body=$(url_encode_post "$ADMIN_CHAT_ID" "" "$plain_text" "$markup")
-        res=$(timeout 10 uclient-fetch -q -O - $uf_tls --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+        res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
     fi
     record_rate_limit "$res"
 fi
@@ -147,9 +141,9 @@ if [ -n "$autodel" ] && [ "$autodel" -gt 0 ] 2>/dev/null && [ -n "$msg_id" ]; th
         if [ -x /usr/bin/delete_telegram ]; then
             /usr/bin/delete_telegram "$msg_id" "$ADMIN_CHAT_ID" >/dev/null 2>&1
         elif command -v curl >/dev/null 2>&1; then
-            curl $curl_tls -s -m 6 -d "chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" >/dev/null 2>&1
+            curl -s -m 6 -d "chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" >/dev/null 2>&1
         else
-            uclient-fetch -q -O - $uf_tls --timeout=6 --post-data="chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" >/dev/null 2>&1
+            uclient-fetch -q -O - --timeout=6 --post-data="chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" >/dev/null 2>&1
         fi
     ) >/dev/null 2>&1 &
 fi
