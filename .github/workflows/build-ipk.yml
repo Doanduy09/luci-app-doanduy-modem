@@ -48,7 +48,12 @@ jobs:
           printf '%s\n' CONFIG_TARGET_x86=y CONFIG_TARGET_x86_64=y \
             CONFIG_TARGET_x86_64_DEVICE_generic=y CONFIG_PACKAGE_luci-app-doanduy-modem=y > .config
           make defconfig
-          grep -Fx CONFIG_PACKAGE_luci-app-doanduy-modem=y .config
+          if ! grep -Fx CONFIG_PACKAGE_luci-app-doanduy-modem=y .config; then
+            echo '::error::OpenWrt dropped the modem package from .config'
+            grep -A 36 '^config PACKAGE_luci-app-doanduy-modem$' tmp/.config-package.in || true
+            grep -E '^(CONFIG_|# CONFIG_)(TARGET_x86|PACKAGE_(luci|rpcd|lua|curl|flock|usb|kmod-input|quectel|atinout|sms-tool|iw|uqmi|umbim|comgt|coreutils|ca-bundle)|USB_SUPPORT)' .config || true
+            exit 1
+          fi
 
   build:
     name: Validate, Package (.ipk + .apk) & Publish Release
