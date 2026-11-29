@@ -468,8 +468,15 @@ watchdog_interface_enabled() {
     [ "$(printf '%s' "$status" | jsonfilter -e '@.autostart' 2>/dev/null)" = true ]
 }
 
+wwan_has_global_address() {
+    local dev="$1"
+    case "$dev" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
+    ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet ' ||
+        ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 '
+}
+
 reset_wwan_after_ip_loss() {
-    local iface="$1" node="$2" identity="$3" port model method='' bus addr reply result
+    local iface="$1" node="$2" identity="$3" port model method='' bus addr reply result status dev
     [ "$(wwan_card_identity "$node")" = "$identity" ] || return 1
     port=$(wwan_bound_port "$iface" "$node") || port=''
     if [ -n "$port" ] && [ "${identity%%:*}" = usb ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
@@ -485,6 +492,14 @@ reset_wwan_after_ip_loss() {
         esac
     fi
     [ -n "$method" ] || return 1
+    status=$(ubus call "network.interface.$iface" status 2>/dev/null) || return 1
+    watchdog_interface_enabled "$iface" "$status" || return 1
+    dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
+    if wwan_has_global_address "$dev"; then
+        logger -t doanduy-watchdog "iface=$iface reason=ip-restored recovery=cancelled"
+        return 1
+    fi
+    [ ! -f /tmp/sms_sending.lock ] || return 1
     logger -t doanduy-watchdog "iface=$iface reason=lost-ip recovery=$method"
     if ! ubus call "network.interface.$iface" down >/dev/null 2>&1 && ! ifdown "$iface" >/dev/null 2>&1; then
         return 1
@@ -530,8 +545,7 @@ monitor_wwan_lease() {
     fi
     dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
     case "$dev" in ''|*[!A-Za-z0-9_.-]*) dev='' ;; esac
-    if [ -n "$dev" ] && { ip -4 addr show dev "$dev" scope global | grep -q 'inet ' ||
-        ip -6 addr show dev "$dev" scope global | grep -q 'inet6 '; }; then
+    if wwan_has_global_address "$dev"; then
         if grep -qx "META_MODE='phone_dhcp'" "/tmp/duydoan5g_modem_meta_$iface" 2>/dev/null; then
             LEASE_CARD_IFACE=''
             return 1
