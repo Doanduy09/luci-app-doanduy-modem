@@ -104,7 +104,8 @@ return network.registerProtocol('duydoan5g', {
 		o.rmempty = true;
 
 		o = s.taboption('advanced', form.Value, 'device', _('Thiết bị Modem cố định (Tùy chọn đa modem)'));
-		o.placeholder = 'Auto (wwan0 / mhi_hwip0 / eth2 / /dev/cdc-wdm0)';
+		o.placeholder = 'Auto / wwan0 / /dev/cdc-wdm0 / usb:1-2 / pci:0000:01:00.0';
+		o.description = _('Khi cố định thiết bị, trình quay số sẽ đợi đúng card được chọn.');
 		o.rmempty = true;
 	}
 });

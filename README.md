@@ -78,6 +78,7 @@ grep '^CONFIG_PACKAGE_luci-app-doanduy-modem=y$' .config
 Repo modem là một feed cho OpenWrt, ImmortalWrt và các fork dùng chung hệ thống build. Giữ các feed `luci` và `packages` của đúng nhánh firmware đã chọn. Feed này cung cấp thêm recipe `atinout`. Trình quay số DoanDuy quản lý phiên QMI, MBIM hoặc AT/DHCP bằng công cụ của OpenWrt. Chọn duy nhất trình quay số DoanDuy cho modem. Nếu router đang có QModem, gỡ trình quay số và dịch vụ QModem trước khi cài r11.
 
 - **Build lặp lại theo commit.** Thêm hậu tố `^<commit-đã-kiểm-thử>` vào URL của dòng `src-git` để ghim phiên bản feed.
+- **Chọn card WWAN.** Để trống mục Thiết bị Modem để tự dò. Khi dùng nhiều card, có thể chọn cổng điều khiển hoặc khe vật lý như `usb:1-2` hay `pci:0000:01:00.0`. Các mã này lấy từ `/sys/bus/usb/devices` và `/sys/bus/pci/devices`. Khi card đã chọn bị rút, trình quay số đợi đúng card.
 - **Driver theo thiết bị.** Kiểm tra `/dev/cdc-wdm*`, `/dev/wwan*` hoặc cổng AT tương ứng trên router. Modem PCIe cần driver MHI/WWAN phù hợp với SoC và kernel; bật `input-support` nếu nhánh đích dùng tùy chọn đó và cần nút mesh qua evdev.
 - **ImageBuilder.** Dùng gói đã biên dịch và kho gói khớp bản firmware cùng kiến trúc. Chuẩn bị các gói native như `atinout` trong kho gói của ImageBuilder nếu firmware cần chúng.
 - **Cài trên ROM khác.** Gói có script khởi tạo Watchdog, Auto-Mesh, Auto-Renew và AdShield. Đọc `99-luci-app-doanduy-modem` trước khi nhúng vào ROM có trình quản lý modem, DNS, nút cứng hoặc mesh riêng. Kiểm thử trên một thiết bị thử nghiệm trước khi triển khai.

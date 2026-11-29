@@ -30,7 +30,7 @@ apn=$(sanitize_at_val "$apn")
 username=$(sanitize_at_val "$username")
 password=$(sanitize_at_val "$password")
 pincode=$(printf '%s' "$pincode" | tr -cd '0-9')
-user_device=$(printf '%s' "$user_device" | tr -cd 'a-zA-Z0-9._/-')
+user_device=$(printf '%s' "$user_device" | tr -cd 'a-zA-Z0-9._:/-')
 
 case "$mtu" in ''|*[!0-9]*) mtu=1460 ;; esac
 [ "$mtu" -lt 1280 ] && mtu=1280
@@ -40,6 +40,7 @@ case "$delay" in ''|*[!0-9]*) delay=0 ;; esac
 case "$user_pdp_index" in ''|*[!0-9]*) user_pdp_index="" ;; esac
 [ "$force_apn" = "1" ] || force_apn=0
 
+WWAN_SYSFS=/sys
 mkdir -p /var/lock /var/run
 run_to() {
     local secs="$1"
@@ -230,10 +231,18 @@ is_real_wwan_netdev() {
 }
 
 heal_pcie_mhi_id() {
-    local dev slot sys_sv sys_sd hw_ids hw_sv hw_sd w
+    local dev slot sys_sv sys_sd hw_ids hw_sv hw_sd w selected_slot ctrl_path
+    case "$user_device" in
+        ''|auto) selected_slot='' ;;
+        pci:*) selected_slot="$user_device" ;;
+        /dev/*) ctrl_path=$(control_sysfs "$user_device") || return 0
+                selected_slot=$(physical_slot "$ctrl_path") || return 0 ;;
+        *) selected_slot=$(netdev_slot "$user_device") || return 0 ;;
+    esac
     for dev in /sys/bus/pci/drivers/mhi-pci-generic/0000:*; do
         [ -d "$dev" ] && [ -r "$dev/config" ] || continue
         slot="${dev##*/}"
+        [ -z "$selected_slot" ] || [ "$selected_slot" = "pci:$slot" ] || continue
         [ -f "/tmp/.mhi_pcie_healed_${slot}" ] && continue
         sys_sv=$(tr 'A-F' 'a-f' < "$dev/subsystem_vendor" 2>/dev/null)
         sys_sd=$(tr 'A-F' 'a-f' < "$dev/subsystem_device" 2>/dev/null)
@@ -264,111 +273,109 @@ heal_pcie_mhi_id() {
     done
 }
 
-pick_mux_or_netdev() {
-    local entry="$1" name="$2" sub cname
-    for sub in "$entry/net"/* "/sys/class/net/$name/net"/*; do
-        [ -e "$sub" ] || continue
-        cname="${sub##*/}"
-        if is_real_wwan_netdev "$cname"; then
-            echo "$cname"
+physical_slot() {
+    local node parent
+    [ -e "$1" ] || return 1
+    node=$(readlink -f "$1") || return 1
+    while [ -n "$node" ] && [ "$node" != / ]; do
+        if [ -r "$node/idVendor" ] && [ -r "$node/idProduct" ]; then
+            printf 'usb:%s\n' "${node##*/}"
+            return 0
+        fi
+        if [ -r "$node/vendor" ] && [ -r "$node/device" ]; then
+            case "${node##*/}" in
+                ????:??:??.?) printf 'pci:%s\n' "${node##*/}"; return 0 ;;
+            esac
+        fi
+        parent=${node%/*}
+        [ "$parent" != "$node" ] || break
+        node=$parent
+    done
+    return 1
+}
+
+netdev_slot() {
+    physical_slot "$WWAN_SYSFS/class/net/$1" && return 0
+    physical_slot "$WWAN_SYSFS/class/net/$1/device"
+}
+
+control_sysfs() {
+    local dev="$1" name="${1##*/}" class number major minor
+    for class in usbmisc GobiQMI wwan mhi_uci mhi; do
+        if [ -e "$WWAN_SYSFS/class/$class/$name" ]; then
+            printf '%s\n' "$WWAN_SYSFS/class/$class/$name"
             return 0
         fi
     done
-    is_real_wwan_netdev "$name" && { echo "$name"; return 0; }
-    return 1
-}
-
-resolve_netdev_from_ctrl() {
-    local sys_base="$1" fallback_list="$2" real_dir netdir entry name resolved parent_dir cand
-    for netdir in "$sys_base/device/net" "$sys_base/net"; do
-        [ -d "$netdir" ] || continue
-        for entry in "$netdir"/*; do
-            [ -e "$entry" ] || continue
-            name="${entry##*/}"
-            resolved=$(pick_mux_or_netdev "$entry" "$name") && { echo "$resolved"; return 0; }
-        done
-    done
-    real_dir=$(readlink -f "$sys_base" 2>/dev/null)
-    if [ -n "$real_dir" ]; then
-        parent_dir="${real_dir%/*}"
-        for entry in "$parent_dir/net"/*; do
-            [ -e "$entry" ] || continue
-            name="${entry##*/}"
-            resolved=$(pick_mux_or_netdev "$entry" "$name") && { echo "$resolved"; return 0; }
-        done
-    fi
-    for cand in $fallback_list; do
-        is_real_wwan_netdev "$cand" && { echo "$cand"; return 0; }
-    done
-    return 1
+    number=$(stat -c '%t:%T' "$dev" 2>/dev/null) || return 1
+    major=$(printf '%d' "0x${number%:*}" 2>/dev/null) || return 1
+    minor=$(printf '%d' "0x${number#*:}" 2>/dev/null) || return 1
+    [ -e "$WWAN_SYSFS/dev/char/$major:$minor" ] || return 1
+    printf '%s\n' "$WWAN_SYSFS/dev/char/$major:$minor"
 }
 
 matches_user_device() {
-    [ -z "$user_device" ] || [ "$user_device" = "auto" ] && return 0
-    [ "$1" = "$user_device" ] || { [ -n "$2" ] && [ "$2" = "$user_device" ]; } && return 0
-    # Hot-swap auto-fallback: if configured device node/netdev is unplugged, accept any detected WWAN modem
-    if [ ! -d "/sys/class/net/$user_device" ] && [ ! -c "$user_device" ]; then
-        return 0
+    local requested="$user_device"
+    case "$requested" in
+        ''|auto) return 0 ;;
+        usb:*|pci:*) [ "$requested" = "$3" ] ;;
+        /dev/*) [ "$requested" = "$2" ] || {
+            [ -c "$requested" ] && [ -n "$2" ] && [ "$(readlink -f "$requested")" = "$(readlink -f "$2")" ];
+        } ;;
+        *) [ "$requested" = "$1" ] ;;
+    esac
+}
+
+resolve_netdev_from_ctrl() {
+    local dev="$1" sys_base slot entry name sibling_drv candidate="" direct="" ambiguous=0
+    sys_base=$(control_sysfs "$dev") || return 1
+    slot=$(physical_slot "$sys_base") || slot=$(physical_slot "$sys_base/device") || return 1
+    for entry in "$WWAN_SYSFS/class/net"/*; do
+        name=${entry##*/}
+        is_real_wwan_netdev "$name" || continue
+        [ "$(netdev_slot "$name")" = "$slot" ] || continue
+        matches_user_device "$name" "$dev" "$slot" || continue
+        sibling_drv=$(netdev_driver "$name")
+        case "$dev:$sibling_drv" in
+            */cdc-wdm*:cdc_ncm|*/cdc-wdm*:huawei_cdc_ncm|*/cdc-wdm*:cdc_ether|*/cdc-wdm*:rndis_host) continue ;;
+            *mbim*:qmi_wwan*|*MBIM*:qmi_wwan*|*qmi*:cdc_mbim|*QMI*:cdc_mbim) continue ;;
+        esac
+        if [ -e "$sys_base/device/net/$name" ]; then
+            [ -z "$direct" ] || return 1
+            direct=$name
+        fi
+        if [ -z "$candidate" ]; then
+            candidate=$name
+        else
+            ambiguous=1
+        fi
+    done
+    if [ -n "$direct" ]; then
+        printf '%s\n' "$direct"
+    elif [ "$ambiguous" = 0 ] && [ -n "$candidate" ]; then
+        printf '%s\n' "$candidate"
+    else
+        return 1
     fi
-    return 1
 }
 
 detect_endpoint() {
     while [ "$STOP_REQ" = "0" ]; do
-        heal_pcie_mhi_id
         IFNAME=""; CTRL_DEV=""; NET_DRV=""; MODE=""
-        local entry d b net drv cand
+        local entry d net drv
 
-        # 1. PCIe MediaTek T7xx FIRST (Fibocom FM350-GL exposes /dev/wwan*mbim* alongside mtk_t7xx)
-        for entry in /sys/class/net/*; do
-            [ -e "$entry" ] || continue
-            net="${entry##*/}"
-            is_real_wwan_netdev "$net" || continue
+        # Resolve each control endpoint to a data link on the same physical card.
+        for d in /dev/wwan*qmi* /dev/mhi_QMI* /dev/wwan*mbim* /dev/mhi_MBIM* /dev/cdc-wdm* /dev/qcqmi*; do
+            [ -c "$d" ] || continue
+            net=$(resolve_netdev_from_ctrl "$d") || continue
             drv=$(netdev_driver "$net")
-            if [ "$drv" = "mtk_t7xx" ]; then
-                for d in /dev/wwan*mbim*; do
-                    [ -c "$d" ] && { CTRL_DEV="$d"; break; }
-                done
-                matches_user_device "$net" "$CTRL_DEV" || continue
-                IFNAME="$net"; NET_DRV="$drv"; MODE="mtk_pcie"
-                return 0
-            fi
-        done
-
-        # 2. PCIe MHI QMI (Sierra EM919x, Quectel RM5xxQ/RM520N Raw-IP hardware path)
-        for d in /dev/wwan*qmi* /dev/mhi_QMI*; do
-            [ -c "$d" ] || continue
-            b="${d##*/}"
-            net=$(resolve_netdev_from_ctrl "/sys/class/wwan/$b" "mhi_hwip0 rmnet_mhi0.1 rmnet_mhi0 wwan0")
-            if is_real_wwan_netdev "$net" && matches_user_device "$net" "$d"; then
-                CTRL_DEV="$d"; IFNAME="$net"; NET_DRV=$(netdev_driver "$net"); MODE="cm_qmi"
-                return 0
-            fi
-        done
-
-        # 3. PCIe MHI MBIM (Foxconn T99W175/T99W373/T99W640/DW5930e/SDX55, non-MTK)
-        for d in /dev/wwan*mbim* /dev/mhi_MBIM*; do
-            [ -c "$d" ] || continue
-            b="${d##*/}"
-            net=$(resolve_netdev_from_ctrl "/sys/class/wwan/$b" "wwan0 mhi_hwip0")
-            if is_real_wwan_netdev "$net" && matches_user_device "$net" "$d"; then
-                CTRL_DEV="$d"; IFNAME="$net"; NET_DRV=$(netdev_driver "$net"); MODE="cm_mbim"
-                return 0
-            fi
-        done
-
-        # 4. USB QMI / MBIM / GobiNet
-        for d in /dev/cdc-wdm* /dev/qcqmi*; do
-            [ -c "$d" ] || continue
-            b="${d##*/}"
-            case "$d" in
-                /dev/qcqmi*) net=$(resolve_netdev_from_ctrl "/sys/class/GobiQMI/$b" "wwan0 eth2 usb0") ;;
-                *) net=$(resolve_netdev_from_ctrl "/sys/class/usbmisc/$b" "wwan0 usb0 eth2") ;;
+            case "$drv:$d" in
+                mtk_t7xx:*mbim*|mtk_t7xx:*MBIM*) MODE=mtk_pcie ;;
+                cdc_mbim:*|*:*mbim*|*:*MBIM*) MODE=cm_mbim ;;
+                *) MODE=cm_qmi ;;
             esac
-            if is_real_wwan_netdev "$net" && matches_user_device "$net" "$d"; then
-                CTRL_DEV="$d"; IFNAME="$net"; NET_DRV=$(netdev_driver "$net"); MODE="cm_usb"
-                return 0
-            fi
+            CTRL_DEV=$d; IFNAME=$net; NET_DRV=$drv
+            return 0
         done
 
         # 5. USB ECM / NCM / RNDIS / SierraNet / HiLink / iPhone tether
@@ -376,7 +383,7 @@ detect_endpoint() {
             [ -e "$entry" ] || continue
             net="${entry##*/}"
             is_real_wwan_netdev "$net" || continue
-            matches_user_device "$net" "" || continue
+            matches_user_device "$net" "" "$(netdev_slot "$net")" || continue
             drv=$(netdev_driver "$net")
             case "$drv" in
                 cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth)
@@ -385,17 +392,7 @@ detect_endpoint() {
                     ;;
             esac
         done
-        for cand in usb0 rndis0 eth2; do
-            is_real_wwan_netdev "$cand" || continue
-            matches_user_device "$cand" "" || continue
-            drv=$(netdev_driver "$cand")
-            case "$drv" in
-                r8152|ax88179_178a|asix|nss-dp|igc|r8169|e1000e) continue ;;
-            esac
-            IFNAME="$cand"; NET_DRV="$drv"; MODE="at_dhcp"
-            return 0
-        done
-
+        heal_pcie_mhi_id
         sleep 2
     done
     return 1
@@ -592,7 +589,7 @@ find_working_at_port() {
             for wlink in /sys/class/wwan/* /sys/class/tty/ttyFMI*; do
                 [ -e "$wlink" ] || continue
                 case "$(readlink -f "$wlink/device" 2>/dev/null)" in
-                    "$pci_root"*)
+                    "$pci_root"|"$pci_root"/*)
                         case "${wlink##*/}" in
                             *at*|mhi_DUN*|ttyFMI*) append_unique_port "/dev/${wlink##*/}" ;;
                         esac
@@ -603,10 +600,6 @@ find_working_at_port() {
                 append_unique_port "/dev/${tpath##*/}"
             done
         fi
-        # Global fallback only for PCIe / non-USB modems to avoid USB/PCIe AT cross-talk
-        for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/mhi_DUN0 /dev/ttyFMI0 /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB3 /dev/ttyUSB2 /dev/ttyUSB1 /dev/ttyUSB4 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1; do
-            append_unique_port "$p"
-        done
     fi
 
     for p in $CAND_PORTS; do
@@ -1299,53 +1292,14 @@ apply_carrier_ipv6_route_mtu() {
 }
 
 tune_wwan_datapath() {
-    [ -n "$IFNAME" ] && [ -d "/sys/class/net/$IFNAME" ] || return 0
-    ip link set dev "$IFNAME" txqueuelen 2048 2>/dev/null || true
-    if command -v ethtool >/dev/null 2>&1; then
-        ethtool -K "$IFNAME" gro on gso on 2>/dev/null || true
-    fi
-
-    [ -w /sys/module/usbcore/parameters/autosuspend ] && echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
-    local dev_base rel pwr
-    dev_base=$(readlink -f "/sys/class/net/$IFNAME/device" 2>/dev/null)
-    if [ -d "$dev_base" ]; then
-        for rel in "" "/.." "/../.."; do
-            pwr=$(readlink -f "${dev_base}${rel}/power/control" 2>/dev/null)
-            [ -w "$pwr" ] && echo on > "$pwr" 2>/dev/null || true
-        done
-    fi
-
-    local cores mask cur_rfe q irq irq_cpus
-    cores=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
-    if [ "$cores" -ge 2 ] 2>/dev/null; then
-        mask=$(awk -v c="$cores" 'BEGIN{m=1; for(i=0;i<c;i++) m*=2; printf "%x", m-2}')
-        if [ -w /proc/sys/net/core/rps_sock_flow_entries ]; then
-            cur_rfe=$(cat /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || echo 0)
-            [ "${cur_rfe:-0}" -lt 16384 ] 2>/dev/null && echo 16384 > /proc/sys/net/core/rps_sock_flow_entries 2>/dev/null || true
-        fi
-        for q in "/sys/class/net/$IFNAME/queues"/rx-*; do
-            [ -d "$q" ] || continue
-            [ -w "$q/rps_cpus" ] && echo "$mask" > "$q/rps_cpus" 2>/dev/null || true
-            [ -w "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
-        done
-        for q in "/sys/class/net/$IFNAME/queues"/tx-*; do
-            [ -d "$q" ] || continue
-            [ -w "$q/xps_cpus" ] && echo "$mask" > "$q/xps_cpus" 2>/dev/null || true
-        done
-        if [ "$cores" -eq 2 ]; then
-            irq_cpus="1"
-        else
-            irq_cpus="1-$((cores - 1))"
-        fi
-        for irq in $(awk '/mtk_t7xx|t7xx|mhi|xhci/{gsub(":","",$1); if($1 ~ /^[0-9]+$/) print $1}' /proc/interrupts 2>/dev/null); do
-            [ -w "/proc/irq/$irq/smp_affinity_list" ] && echo "$irq_cpus" > "/proc/irq/$irq/smp_affinity_list" 2>/dev/null || true
-        done
-    fi
+    command -v ethtool >/dev/null 2>&1 || return 0
+    ethtool -K "$IFNAME" gro on 2>/dev/null || true
+    ethtool -K "$IFNAME" gso on 2>/dev/null || true
 }
 
 publish_netifd_up() {
     local v4="$1" m4="$2" gw4="$3" v6="$4" m6="$5" gw6="$6" extra_dns="$7"
-    local d added_dns=""
+    local d added_dns="" has_v4_dns=0 has_v6_dns=0
     clamp_mtu
     tune_wwan_datapath
     proto_init_update "$IFNAME" 1
@@ -1357,28 +1311,25 @@ publish_netifd_up() {
             proto_add_ipv4_route 0.0.0.0 0 "" "" "$metric"
         fi
     fi
-    if [ -n "$extra_dns" ]; then
-        for d in $extra_dns; do
-            [ "$d" = "0.0.0.0" ] || [ -z "$d" ] && continue
-            case " $added_dns " in *" $d "*) continue ;; esac
-            proto_add_dns_server "$d"
-            added_dns="$added_dns $d"
-        done
-    elif [ -f "$LOG_FILE" ]; then
-        for d in $(sed -n 's/.*[Dd][Nn][Ss][12][[:space:]]*[=:][[:space:]]*\([0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}\.[0-9]\{1,3\}\).*/\1/p' "$LOG_FILE" 2>/dev/null | tail -n 2); do
-            [ "$d" = "0.0.0.0" ] || [ -z "$d" ] && continue
-            case " $added_dns " in *" $d "*) continue ;; esac
-            proto_add_dns_server "$d"
-            added_dns="$added_dns $d"
-        done
-    fi
-    for d in 8.8.8.8 1.1.1.1; do
-        case " $added_dns " in *" $d "*) ;; *) proto_add_dns_server "$d"; added_dns="$added_dns $d" ;; esac
+    for d in $extra_dns; do
+        case " $added_dns " in *" $d "*) continue ;; esac
+        case "$d" in
+            ::|0.0.0.0) continue ;;
+            *:*) [ -n "$v6" ] || continue; has_v6_dns=1 ;;
+            *.*) [ -n "$v4" ] || continue; has_v4_dns=1 ;;
+            *) continue ;;
+        esac
+        proto_add_dns_server "$d"
+        added_dns="$added_dns $d"
     done
+    if [ -n "$v4" ] && [ "$has_v4_dns" = 0 ]; then
+        proto_add_dns_server 8.8.8.8
+        proto_add_dns_server 1.1.1.1
+    fi
     if [ -n "$v6" ]; then
         proto_add_ipv6_address "$v6" "${m6:-64}"
         proto_add_ipv6_route "::" 0 "$gw6" "$metric"
-        proto_add_dns_server "2001:4860:4860::8888"
+        [ "$has_v6_dns" = 1 ] || proto_add_dns_server "2001:4860:4860::8888"
     fi
     proto_send_update "$interface"
     if [ -n "$v6" ] || [ -n "$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
@@ -1517,11 +1468,24 @@ run_native_qmi() {
     publish_netifd_up "$v4" "${m4:-255.255.255.252}" "$gw4" "$v6" "${m6:-64}" "$gw6" "$dns"
     logger -t duydoan5g "Connected via QMI. IPv4: $v4, IPv6: $v6"
 
+    local failed_checks=0 healthy
     while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
-        clamp_mtu
+        healthy=1
         for session in "$cid4" "$cid6"; do
-            [ -z "$session" ] || [ "$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$session" --get-data-status 2>/dev/null)" = '"connected"' ] || break 2
+            [ -n "$session" ] || continue
+            if [ "$(uqmi -s -d "$CTRL_DEV" -t 2000 --set-client-id "wds,$session" --get-data-status 2>/dev/null)" != '"connected"' ]; then
+                healthy=0
+            fi
         done
+        if [ "$healthy" = 1 ]; then
+            failed_checks=0
+        else
+            failed_checks=$((failed_checks + 1))
+            if [ "$failed_checks" -ge 3 ]; then
+                logger -t duydoan5g "QMI data session on $IFNAME failed three consecutive checks; reconnecting"
+                break
+            fi
+        fi
         sleep 5
     done
     stop_qmi_sessions
@@ -1533,14 +1497,14 @@ run_native_qmi() {
 }
 
 publish_umbim_config() {
-    local mbimconfig="$1" cidr4 m4="" v4 gw4 dns4 cidr6 v6 m6="" gw6
+    local mbimconfig="$1" cidr4 m4="" v4 gw4 dns cidr6 v6 m6="" gw6
     cidr4=$(echo "$mbimconfig" | awk '/ipv4address:/{print $2; exit}')
     v4="${cidr4%/*}"
     if [ -n "$v4" ]; then
         m4="${cidr4#*/}"; [ "$m4" = "$cidr4" ] && m4=30
     fi
     gw4=$(echo "$mbimconfig" | awk '/ipv4gateway:/{print $2; exit}')
-    dns4=$(echo "$mbimconfig" | awk '/ipv4dnsserver:/{printf "%s ", $2}')
+    dns=$(printf '%s\n' "$mbimconfig" | awk '/ipv[46]dnsserver:/{print $2}')
     cidr6=$(echo "$mbimconfig" | awk '/ipv6address:/{print $2; exit}')
     v6="${cidr6%/*}"
     if [ -n "$v6" ]; then
@@ -1549,7 +1513,7 @@ publish_umbim_config() {
     gw6=$(echo "$mbimconfig" | awk '/ipv6gateway:/{print $2; exit}')
     [ -n "$v4" ] || [ -n "$v6" ] || return 1
     rm -f "$DIALING_FLAG"
-    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns4"
+    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns"
     UMBIM_LAST_SIG="${v4:+${v4}/${m4}}|${gw4}|${v6:+${v6}/${m6}}"
     UMBIM_LAST_V4="$v4"
     UMBIM_LAST_V6="$v6"
@@ -1940,18 +1904,13 @@ detect_endpoint || exit 1
 if is_usb_phone_tether; then
     MODE="phone_dhcp"
 fi
-# Keep two netifd profiles from opening the same control device concurrently.
-ctrl_lock=$(readlink -f "$CTRL_DEV" 2>/dev/null)
-case "$ctrl_lock" in
-    /dev/*)
-        ctrl_lock=${ctrl_lock##*/}
-        exec 7>"/var/lock/duydoan5g-control_${ctrl_lock}.lock"
-        if ! flock -x -n 7; then
-            logger -t duydoan5g "Control device $CTRL_DEV is already in use"
-            exit 1
-        fi
-        ;;
-esac
+# All profiles for this card share one lock, even when it exposes QMI and MBIM.
+slot=$(netdev_slot "$IFNAME") || slot="net:$IFNAME"
+exec 7>"/var/lock/duydoan5g-${slot}.lock"
+if ! flock -x -n 7; then
+    logger -t duydoan5g "Modem slot $slot is already in use"
+    exit 1
+fi
 pre_dial_prepare
 logger -t duydoan5g "Starting 5G supervised dialer on $IFNAME (Mode: $MODE, Vendor: $MODEM_VENDOR/$MODEM_PLATFORM, PDP: $MODEM_PDP_IDX, AT: ${AT_PORT:-async}, Driver: ${NET_DRV:-unknown}, Ctrl: ${CTRL_DEV:-none}, APN: $apn)"
 
