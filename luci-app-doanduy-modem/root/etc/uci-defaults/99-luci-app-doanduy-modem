@@ -15,7 +15,7 @@ chmod +x /usr/libexec/rpcd/modem_ctrl 2>/dev/null
 chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.smarthome 2>/dev/null
 chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_mesh /etc/init.d/smart_modem_watchdog 2>/dev/null
 chmod +x /lib/netifd/proto/duydoan5g.sh 2>/dev/null
-chmod +x /usr/libexec/doanduy_mesh_button.sh /etc/rc.button/BTN_9 /etc/rc.button/BTN_0 2>/dev/null
+chmod +x /usr/libexec/doanduy_mesh_button.sh /usr/libexec/doanduy_evsw_watch.lua /etc/rc.button/BTN_9 /etc/rc.button/BTN_0 2>/dev/null
 
 # Go bo menu Script ALL cu, menu modem cu, CGI cu khong xac thuc & code chet
 rm -f /usr/share/luci/menu.d/luci-app-all-control.json /usr/share/luci/menu.d/luci-app-modem-control.json /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh 2>/dev/null

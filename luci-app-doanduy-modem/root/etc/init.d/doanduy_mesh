@@ -13,6 +13,17 @@ start_service() {
 	procd_set_param stdout 0
 	procd_set_param stderr 0
 	procd_close_instance
+	if [ -e /dev/input/event0 ] && [ -x /usr/libexec/doanduy_evsw_watch.lua ]; then
+		for _dt in /proc/device-tree/gpio-keys/* /proc/device-tree/keys/* /sys/firmware/devicetree/base/gpio-keys/* /sys/firmware/devicetree/base/keys/*; do
+			if [ -f "$_dt/linux,input-type" ] && grep -qs "mesh" "$_dt/label" 2>/dev/null; then
+				procd_open_instance evsw_btn
+				procd_set_param command /usr/bin/lua /usr/libexec/doanduy_evsw_watch.lua
+				procd_set_param respawn 3600 10 0
+				procd_close_instance
+				break
+			fi
+		done
+	fi
 }
 
 stop_service() {

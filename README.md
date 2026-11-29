@@ -73,6 +73,7 @@ Sau đó cập nhật và cài đặt feed:
 make menuconfig
 # Chọn: LuCI -> 3. Applications -> <*> luci-app-doanduy-modem
 ```
+> **Tự động 100% khi nhúng vào bất kỳ repo OpenWrt / ImmortalWrt / LibWrt nào:** Repo đã đóng gói kèm `atinout` và `quectel-cm-5g`, đồng thời `Makefile` tự kéo đủ `uqmi`, `umbim`, `sms-tool`, `iw`/`iwinfo`, `kmod-input-evdev`, driver USB 5G (`qmi-wwan`, `cdc-mbim`, `option`, `cdc-ncm`, `rndis`) và bộ đọc nút cứng Mesh/WPS/BTN_9/BTN_0 (kể cả fallback `EV_SW` runtime không cần vá DTS repo đích).
 
 ### Cách 2: Cài trực tiếp trên Router đang chạy (Hỗ trợ song song `.ipk` và `.apk`)
 Tải gói tương ứng từ mục [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases):

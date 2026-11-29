@@ -8,13 +8,13 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=6
+PKG_RELEASE:=7
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
 
 LUCI_TITLE:=Quản Trị Modem 5G PCIe & USB, Auto-Mesh, SMS Engine, AI Sentinel & Điều Khiển Nhà
-LUCI_DEPENDS:=+luci-base +rpcd +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils-timeout +flock
+LUCI_DEPENDS:=+luci-base +rpcd +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils-timeout +flock +iw +iwinfo +uqmi +umbim +comgt +sms-tool +atinout +!PACKAGE_quectel_CM_5G_M:quectel-cm-5g +kmod-input-evdev +@USB_SUPPORT:kmod-usb-net-qmi-wwan +@USB_SUPPORT:kmod-usb-net-cdc-mbim +@USB_SUPPORT:kmod-usb-serial-option +@USB_SUPPORT:kmod-usb-net-cdc-ncm +@USB_SUPPORT:kmod-usb-net-rndis
 LUCI_PKGARCH:=all
 
 define Package/$(PKG_NAME)/conffiles
