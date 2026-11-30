@@ -78,6 +78,13 @@ probe_at_tier() {
 
 probe_renew_port() {
     local p="" custom_p="" tier=""
+    if [ -x /usr/bin/doanduy-modem-port ]; then
+        p=$(/usr/bin/doanduy-modem-port at 2>/dev/null || true)
+        if [ -n "$p" ] && [ -c "$p" ]; then
+            echo "$p"
+            return 0
+        fi
+    fi
     META_AT_PORT=""
     [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
     custom_p=$(cat /tmp/custom_at_port 2>/dev/null || cat /etc/custom_at_port 2>/dev/null)
@@ -255,7 +262,14 @@ fi
 if [ "$is_manual" -ne 1 ]; then
     now_epoch=$(date +%s)
     if [ "$now_epoch" -lt "$target_epoch" ]; then
-        exit 0
+        wait_sec=$((target_epoch - now_epoch))
+        if [ "$wait_sec" -le 120 ]; then
+            log "⏳ Đúng lịch cron (${target_hhmmss}), chờ thêm ${wait_sec}s tới đúng giây hẹn..."
+            sleep "$wait_sec"
+        else
+            log "⏭️ Chưa tới giờ hẹn (${target_hhmmss}, còn ${wait_sec}s) -> Bỏ qua."
+            exit 0
+        fi
     fi
 fi
 
