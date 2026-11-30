@@ -1105,6 +1105,10 @@ EOF
             getCellInfo)
                 port=$(get_active_modem_port)
                 m_meta=$(get_modem_meta_str)
+                if [ ! -c "$port" ]; then
+                    echo '{"success":false,"lte_band":"--","nr_band":"--","message":"Không tìm thấy cổng AT Modem!"}'
+                    exit 0
+                fi
 
                 if is_sierra_modem; then
                     # Sierra Wireless EM9190 / EM9191 / EM7565 Parser

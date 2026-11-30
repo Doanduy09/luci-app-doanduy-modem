@@ -74,7 +74,30 @@ eval "$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A
 +QENG: "NR5G-NSA",452,04,121,-95,18,-10,518400,41,12,1')"
 [ "$nr_band" = '41' ] && [ "$nr_pci" = '121' ] && [ "$nr_rsrp" = '-95' ]
 
-# doanduy-modem-port must exit 2 (allow fallback) instead of 1 when META_AT_PORT is empty on valid device
+# doanduy-modem-port must resolve sibling AT port on matched USB device when META_AT_PORT is empty (and print it to stdout)
 port_bin="$(dirname "$source_file")/../../bin/doanduy-modem-port"
-grep -q 'exit 2' "$port_bin"
+mkdir -p "$fixture/sys/class/net/wwan0" "$fixture/sys/devices/usb2/2-1/2-1:1.2/ttyUSB2" "$fixture/sys/devices/usb2/2-1/2-1:1.4" "$fixture/dev"
+touch "$fixture/sys/devices/usb2/2-1/idVendor" "$fixture/sys/devices/usb2/2-1/idProduct" "$fixture/dev/ttyUSB2"
+printf "02\n" > "$fixture/sys/devices/usb2/2-1/2-1:1.2/bInterfaceNumber"
+ln -s "$fixture/sys/devices/usb2/2-1/2-1:1.4" "$fixture/sys/class/net/wwan0/device"
+cat << 'MPF' > "$fixture/meta_duydoan_5g"
+META_IFACE='duydoan_5g'
+META_IFNAME='wwan0'
+META_DRV='cdc_mbim'
+META_MODE='cm_usb'
+META_AT_PORT=''
+MPF
+sed -e "s|/tmp/duydoan5g_modem_meta_|$fixture/meta_|g" \
+    -e "s|/tmp/wd_interface|$fixture/wd_iface|g" \
+    -e "s|uci |mock_uci |g" \
+    -e "s|ubus |mock_ubus |g" "$port_bin" > "$fixture/port_test.sh"
+chmod +x "$fixture/port_test.sh"
+resolved_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"l3_device\":\"wwan0\"}"; }
+    jsonfilter() { echo "wwan0"; }
+    set -- at
+    . "'"$fixture/port_test.sh"'"
+')
+[ "$resolved_at" = "$fixture/dev/ttyUSB2" ]
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, and missing-policy tests.'

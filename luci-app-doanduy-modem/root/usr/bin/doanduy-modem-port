@@ -19,7 +19,7 @@ file="/tmp/duydoan5g_modem_meta_$iface"
 [ -r "$file" ] || exit 1
 field() { sed -n "s/^$1='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$file"; }
 device=$(field META_IFNAME)
-[ -n "$device" ] && [ -d "/sys/class/net/$device" ] || exit 1
+[ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ] || exit 1
 active=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 [ -n "$active" ] && [ "$active" = "$device" ] || exit 1
 resolve_sibling_at_port() {
@@ -33,18 +33,18 @@ resolve_sibling_at_port() {
                 for d in "$parent"/*; do
                     [ -r "$d/bInterfaceNumber" ] && [ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = "$ifn" ] || continue
                     for t in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
-                        [ -c "/dev/${t##*/}" ] && { printf '%s\n' "/dev/${t##*/}"; return 0; }
+                        [ -e "${WWAN_DEV_ROOT:-/dev}/${t##*/}" ] && { printf '%s\n' "${WWAN_DEV_ROOT:-/dev}/${t##*/}"; return 0; }
                     done
                 done
             done
             for t in $(find "$parent" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
-                [ -c "/dev/${t##*/}" ] && { printf '%s\n' "/dev/${t##*/}"; return 0; }
+                [ -e "${WWAN_DEV_ROOT:-/dev}/${t##*/}" ] && { printf '%s\n' "${WWAN_DEV_ROOT:-/dev}/${t##*/}"; return 0; }
             done
             return 1
         fi
     done
     for t in $(find "$dev_root" "${dev_root%/*}" -maxdepth 4 \( -name 'wwan*at*' -o -name 'mhi_DUN*' -o -name 'ttyFMI*' \) 2>/dev/null | sort); do
-        [ -c "/dev/${t##*/}" ] && { printf '%s\n' "/dev/${t##*/}"; return 0; }
+        [ -e "${WWAN_DEV_ROOT:-/dev}/${t##*/}" ] && { printf '%s\n' "${WWAN_DEV_ROOT:-/dev}/${t##*/}"; return 0; }
     done
     return 1
 }
@@ -53,7 +53,7 @@ case "$kind" in
     at)
         port=$(field META_AT_PORT)
         case "$port" in /dev/*) [ -c "$port" ] && { printf '%s\n' "$port"; exit 0; } ;; esac
-        port=$(resolve_sibling_at_port) && exit 0
+        resolve_sibling_at_port && exit 0
         exit 2
         ;;
     qmi)
