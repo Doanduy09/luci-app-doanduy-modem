@@ -58,7 +58,7 @@ SINR (dB): 8.2
 NR5G RSRP (dBm): ---          NR5G RSRQ (dB): ---'
 sierra_save="$sierra"; sierra="$sierra_dash"
 read_rf_telemetry_cached sier_dash /dev/null sierra "" "" 0
-[ "$C_RSRP" != '-' ] && [ "$C_RSRP" != '---' ]
+assert_equal "$C_RSRP" '-82'
 sierra="$sierra_save"
 read_rf_telemetry_cached sier1 /dev/null sierra "" "" 0
 assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" '5G NSA|B7|B3 + B3|n78'

@@ -323,7 +323,8 @@ read_rf_telemetry_cached() {
 			ca_rows=$(printf '%s\n' "$rf_out" | read_carrier_bands sierra)
 			[ -n "$rf_out" ] && {
 				rat=$(printf '%s\n' "$rf_out" | sed -n 's/.*System mode:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)
-				rsrp=$(printf '%s\n' "$rf_out" | sed -n 's/.*RSRP (dBm):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1 | cut -d'.' -f1)
+				rsrp=$(printf '%s\n' "$rf_out" | sed -n 's/.*NR5G RSRP (dBm):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1 | cut -d'.' -f1)
+				[ -n "$rsrp" ] || rsrp=$(printf '%s\n' "$rf_out" | sed -n 's/.*RSRP[^:]*:[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1 | cut -d'.' -f1)
 				rsrq=$(printf '%s\n' "$rf_out" | sed -n 's/.*RSRQ (dB):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1)
 				sinr=$(printf '%s\n' "$rf_out" | sed -n 's/.*SINR (dB):[[:space:]]*\(-\?[0-9][0-9.]*\).*/\1/p' | head -n 1)
 				max_t=$(printf '%s\n' "$rf_out" | sed -n 's/.*Temperature:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
