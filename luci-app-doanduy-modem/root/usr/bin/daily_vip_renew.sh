@@ -18,19 +18,65 @@ log() {
     echo "$(TZ='<+07>-7' date '+%Y-%m-%d %H:%M:%S') $1" >> /tmp/daily_vip_renew.log
 }
 
+parse_custom_time() {
+    local ct r_h r_m r_s total_sec
+    ct=$(cat /etc/config/sms_custom_time.dat 2>/dev/null | tr -d ' \r\n')
+    [ -z "$ct" ] && ct="01:25:30"
+    r_h=$(echo "$ct" | cut -d':' -f1)
+    r_m=$(echo "$ct" | cut -d':' -f2)
+    r_s=$(echo "$ct" | cut -d':' -f3)
+    t_h=$(dec_num "$r_h")
+    t_m=$(dec_num "$r_m")
+    t_s=$(dec_num "${r_s:-0}")
+    total_sec=$(( t_h*3600 + t_m*60 + t_s ))
+    if [ "$total_sec" -lt 1200 ] || [ "$total_sec" -gt 20400 ]; then
+        t_h=1; t_m=25; t_s=30
+        custom_time="01:25:30"
+    else
+        custom_time=$(printf '%02d:%02d:%02d' "$t_h" "$t_m" "$t_s")
+    fi
+}
+
+sync_renew_cron() {
+    local cron_file="/etc/crontabs/root" verify_min v_h v_m
+    parse_custom_time
+    verify_min=$(( t_h*60 + t_m + ((t_s + 60) / 60) ))
+    v_h=$(( verify_min / 60 ))
+    v_m=$(( verify_min % 60 ))
+    mkdir -p /etc/crontabs
+    if [ -f "$cron_file" ]; then
+        grep -v 'daily_vip_renew.sh' "$cron_file" > "${cron_file}.tmp" 2>/dev/null || : > "${cron_file}.tmp"
+    else
+        : > "${cron_file}.tmp"
+    fi
+    printf '%d %d * * * /usr/bin/daily_vip_renew.sh >/dev/null 2>&1\n' "$t_m" "$t_h" >> "${cron_file}.tmp"
+    printf '%d %d * * * /usr/bin/daily_vip_renew.sh --verify-due >/dev/null 2>&1\n' "$v_m" "$v_h" >> "${cron_file}.tmp"
+    mv -f "${cron_file}.tmp" "$cron_file" 2>/dev/null || true
+    /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+}
+
+ACTION="${1:-}"
+if [ "$ACTION" = "--sync-cron" ]; then
+    sync_renew_cron
+    exit 0
+fi
+
 LOCK_FILE="/tmp/daily_vip_renew.lock"
 exec 201>"$LOCK_FILE"
 if ! flock -n 201; then
     exit 0
 fi
 
-ACTION="$1"
 is_manual=0
+is_verify=0
 no_tg=0
 for arg in "$@"; do
     case "$arg" in
         --manual|quick_send|user_intent|--force|renew|--now|1touch|one_touch|--status|status)
             is_manual=1
+            ;;
+        --verify-due)
+            is_verify=1
             ;;
         --no-tg|--quiet)
             no_tg=1
@@ -224,22 +270,7 @@ if [ "$is_manual" -ne 1 ]; then
 fi
 
 # 4. Tinh toan lich gui cho SIM VIP (POSIX decimal-safe: khong bao gio loi bat phan 08/09 trong BusyBox ash)
-custom_time=$(cat /etc/config/sms_custom_time.dat 2>/dev/null | tr -d ' \r\n')
-[ -z "$custom_time" ] && custom_time="01:25:30"
-t_h_raw=$(echo "$custom_time" | cut -d':' -f1)
-t_m_raw=$(echo "$custom_time" | cut -d':' -f2)
-t_s_raw=$(echo "$custom_time" | cut -d':' -f3)
-t_h=$(dec_num "$t_h_raw")
-t_m=$(dec_num "$t_m_raw")
-t_s=$(dec_num "${t_s_raw:-0}")
-
-total_sec=$(( t_h*3600 + t_m*60 + t_s ))
-if [ "$total_sec" -lt 1200 ] || [ "$total_sec" -gt 20400 ]; then
-    t_h=1; t_m=25; t_s=30
-    custom_time="01:25:30"
-else
-    custom_time=$(printf '%02d:%02d:%02d' "$t_h" "$t_m" "$t_s")
-fi
+parse_custom_time
 
 today_midnight=$(TZ='<+07>-7' date -d "${today} 00:00:00" +%s 2>/dev/null || date +%s)
 target_epoch=$(( today_midnight + t_h*3600 + t_m*60 + t_s ))
@@ -259,18 +290,38 @@ if [ "$ACTION" = "--status" ] || [ "$ACTION" = "status" ]; then
     exit 0
 fi
 
+is_sent_today() {
+    [ -f "/tmp/sms_scheduled_sent_$today" ] && return 0
+    if [ -f "$LAST_SENT_FILE" ]; then
+        last_sent_date=$(cut -d'|' -f1 "$LAST_SENT_FILE" 2>/dev/null | tr -d ' \r\n')
+        [ "$last_sent_date" = "$today" ] && return 0
+    fi
+    return 1
+}
+
 if [ "$is_manual" -ne 1 ]; then
+    check_epoch="$target_epoch"
+    [ "$is_verify" -eq 1 ] && check_epoch=$((target_epoch + 60))
     now_epoch=$(date +%s)
-    if [ "$now_epoch" -lt "$target_epoch" ]; then
-        wait_sec=$((target_epoch - now_epoch))
+    if [ "$now_epoch" -lt "$check_epoch" ]; then
+        wait_sec=$((check_epoch - now_epoch))
         if [ "$wait_sec" -le 120 ]; then
-            log "⏳ Đúng lịch cron (${target_hhmmss}), chờ thêm ${wait_sec}s tới đúng giây hẹn..."
-            sleep "$wait_sec"
+            if [ "$is_verify" -eq 1 ]; then
+                sleep "$wait_sec"
+            else
+                log "⏳ Đúng lịch cron (${target_hhmmss}), chờ thêm ${wait_sec}s tới đúng giây hẹn..."
+                sleep "$wait_sec"
+            fi
         else
             log "⏭️ Chưa tới giờ hẹn (${target_hhmmss}, còn ${wait_sec}s) -> Bỏ qua."
             exit 0
         fi
     fi
+    if is_sent_today; then
+        touch "/tmp/sms_scheduled_sent_$today"
+        exit 0
+    fi
+    [ "$is_verify" -eq 1 ] && log "⏰ [+60s Check] Quá ${target_hhmmss} 60s mà chưa ghi nhận gửi -> Gửi bù đúng 1 bộ SMS [${renew_pkg}]..."
 fi
 
 # ==============================================================================
@@ -328,6 +379,7 @@ run_send_sms() {
     esac
 }
 
+pkg_sent=0
 case "$port" in
     /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
         if [ -x /usr/bin/read_pcie_sms.lua ]; then
@@ -336,6 +388,7 @@ case "$port" in
             modem_lock_run sh -c 'printf "AT+CMGD=1,4\r" > "$1"' _ "$port" 2>/dev/null || true
         fi
         if send_pcie_at_sms "$port" "$renew_dest" "$renew_pkg" 2>/dev/null; then
+            pkg_sent=1
             log "✔️ [Pha 1/4] Đã gửi PCIe AT [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
         else
             log "⚠️ [Pha 1/4] Gửi PCIe AT [${renew_pkg}] thất bại qua [$port]!"
@@ -355,6 +408,7 @@ case "$port" in
         fi
         sleep 3
         if run_send_sms "$renew_dest" "$renew_pkg"; then
+            pkg_sent=1
             log "✔️ [Pha 1/4] Đã gửi [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 2 giây..."
         else
             log "⚠️ [Pha 1/4] Gửi [${renew_pkg}] tới [${renew_dest}] thất bại qua [$port]!"
@@ -367,8 +421,19 @@ case "$port" in
         fi
         ;;
 esac
-sleep 5
 rm -f /tmp/sms_sending.lock
+
+if [ "$pkg_sent" -ne 1 ]; then
+    log "⚠️ Gửi [${renew_pkg}] chưa thành công -> Không chốt Circuit Breaker để kiểm tra +60s gửi bù."
+    exit 1
+fi
+
+# Ghi nhớ Circuit Breaker ngay sau khi gửi 1 bộ SMS thành công (tránh trùng lặp với kiểm tra +60s)
+echo "${today}|${target_epoch}|${renew_pkg}" > "$LAST_SENT_FILE"
+touch "/tmp/sms_scheduled_sent_$today"
+sync
+
+sleep 5
 
 # Pha 3: Tái kích hoạt interface 5G để đổi IP WAN
 log "📶 [Pha 3/4] Tái kích hoạt interface 5G để nhận IP WAN mới sạch sẽ..."
@@ -380,9 +445,6 @@ new_ip=$(ip -4 addr show mhi_hwip0 2>/dev/null | grep -oE 'inet [0-9.]+' | head 
 [ -z "$new_ip" ] && new_ip=$(ip -4 addr show usb0 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
 log "🎯 [Hoàn tất] Modem đã tái kết nối sóng thành công! IP WAN mới: ${new_ip:-Đang đàm phán DHCP...}"
 
-# Ghi nhớ Circuit Breaker
-echo "${today}|${target_epoch}|${renew_pkg}" > "$LAST_SENT_FILE"
-touch "/tmp/sms_scheduled_sent_$today"
 echo "{\"status\":\"sent\",\"package\":\"$renew_pkg\",\"dest\":\"$renew_dest\",\"time\":\"$(TZ='<+07>-7' date '+%H:%M:%S %d/%m/%Y')\",\"target_time\":\"$target_hhmmss\",\"new_ip\":\"${new_ip:-Mới}\"}" > /tmp/last_renew_success.json
 sync
 log "🎯 Chu kỳ gia hạn và đổi IP ngày $today đã hoàn tất xuất sắc."

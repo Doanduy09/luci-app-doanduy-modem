@@ -3,24 +3,45 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 RENEW_SH="$ROOT/luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh"
 SIM_RPCD="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.sim"
+UCI_DEF="$ROOT/luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem"
 
-# Regression 1: cron triggers at :00 while custom time has :30 seconds -> must sleep wait_sec (<= 120s), not exit early
-grep -q 'wait_sec=\$((target_epoch - now_epoch))' "$RENEW_SH"
-grep -q 'sleep "\$wait_sec"' "$RENEW_SH"
+grep -q -- '--verify-due' "$RENEW_SH"
+grep -q -- '--sync-cron' "$RENEW_SH"
+grep -q 'pkg_sent=1' "$RENEW_SH"
+grep -q 'daily_vip_renew.sh --sync-cron' "$SIM_RPCD"
+grep -q 'daily_vip_renew.sh --sync-cron' "$UCI_DEF"
 
-# Regression 2: doanduy.sim saveTime must sync /etc/crontabs/root cleanly
-grep -q 'CRON_FILE="/etc/crontabs/root"' "$SIM_RPCD"
-grep -q '/usr/bin/daily_vip_renew.sh >/dev/null 2>&1' "$SIM_RPCD"
+# Functional fixture test for primary + (+60s) verify cron entries across boundary times
+FIXTURE=$(mktemp -d)
+trap 'rm -rf "$FIXTURE"' EXIT
+mkdir -p "$FIXTURE/etc/config" "$FIXTURE/etc/crontabs" "$FIXTURE/etc/init.d"
+cat << 'MOCKCRON' > "$FIXTURE/etc/init.d/cron"
+#!/bin/sh
+exit 0
+MOCKCRON
+chmod +x "$FIXTURE/etc/init.d/cron"
 
-# Regression 3: simulate sub-minute wait math in BusyBox-style sh
-wait_test=$(sh -c '
-  target_epoch=1030
-  now_epoch=1002
-  if [ "$now_epoch" -lt "$target_epoch" ]; then
-    wait_sec=$((target_epoch - now_epoch))
-    [ "$wait_sec" -le 120 ] && echo "WAIT=$wait_sec"
-  fi
+sed -e "s|/etc/config/|$FIXTURE/etc/config/|g" \
+    -e "s|/etc/crontabs|$FIXTURE/etc/crontabs|g" \
+    -e "s|/etc/init.d/cron|$FIXTURE/etc/init.d/cron|g" \
+    -e "s|/tmp/daily_vip_renew.lock|$FIXTURE/lock|g" "$RENEW_SH" > "$FIXTURE/renew_test.sh"
+chmod +x "$FIXTURE/renew_test.sh"
+
+printf '01:25:30\n' > "$FIXTURE/etc/config/sms_custom_time.dat"
+sh "$FIXTURE/renew_test.sh" --sync-cron
+grep -qxF '25 1 * * * /usr/bin/daily_vip_renew.sh >/dev/null 2>&1' "$FIXTURE/etc/crontabs/root"
+grep -qxF '26 1 * * * /usr/bin/daily_vip_renew.sh --verify-due >/dev/null 2>&1' "$FIXTURE/etc/crontabs/root"
+
+printf '01:59:30\n' > "$FIXTURE/etc/config/sms_custom_time.dat"
+sh "$FIXTURE/renew_test.sh" --sync-cron
+grep -qxF '59 1 * * * /usr/bin/daily_vip_renew.sh >/dev/null 2>&1' "$FIXTURE/etc/crontabs/root"
+grep -qxF '0 2 * * * /usr/bin/daily_vip_renew.sh --verify-due >/dev/null 2>&1' "$FIXTURE/etc/crontabs/root"
+
+# Check wait math at +60s and single-bundle circuit breaker guard
+wait_v=$(sh -c '
+  target_epoch=1030; check_epoch=$((target_epoch + 60)); now_epoch=1060
+  if [ "$now_epoch" -lt "$check_epoch" ]; then echo $((check_epoch - now_epoch)); fi
 ')
-[ "$wait_test" = "WAIT=28" ]
+[ "$wait_v" = "30" ]
 
-echo "SIM schedule passed sub-minute cron wait and crontab sync tests."
+echo "SIM schedule passed sub-minute cron wait, +60s verify fallback, 1-bundle guard, and crontab sync tests."

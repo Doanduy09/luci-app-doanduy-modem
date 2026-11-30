@@ -219,21 +219,11 @@ case "$1" in
 					exit 0
 				fi
 				calc_next_epoch "$new_time"
-				mkdir -p /etc/config /etc/crontabs
+				mkdir -p /etc/config
 				printf '%s\n' "$VALID_TIME" > "$TIME_FILE"
 				printf '%s\n' "$TARGET_EPOCH" > /tmp/sms_custom_send_epoch
 				printf '%s\n' "$TARGET_EPOCH" > /etc/sms_custom_send_epoch
-				c_h=$(printf '%s' "$VALID_TIME" | cut -d: -f1 | sed 's/^0*\([0-9]\)/\1/')
-				c_m=$(printf '%s' "$VALID_TIME" | cut -d: -f2 | sed 's/^0*\([0-9]\)/\1/')
-				CRON_FILE="/etc/crontabs/root"
-				if [ -f "$CRON_FILE" ]; then
-					grep -v 'daily_vip_renew.sh' "$CRON_FILE" > "${CRON_FILE}.tmp" 2>/dev/null || true
-				else
-					: > "${CRON_FILE}.tmp"
-				fi
-				printf '%s %s * * * /usr/bin/daily_vip_renew.sh >/dev/null 2>&1\n' "${c_m:-25}" "${c_h:-1}" >> "${CRON_FILE}.tmp"
-				mv -f "${CRON_FILE}.tmp" "$CRON_FILE" 2>/dev/null || true
-				/etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+				/usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
 				sync_lock_state 1 "$TARGET_EPOCH"
 				json_init
 				json_add_string "status" "success"

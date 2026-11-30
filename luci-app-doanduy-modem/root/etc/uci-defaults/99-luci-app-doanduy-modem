@@ -41,16 +41,7 @@ fi
 CRON_FILE="/etc/crontabs/root"
 mkdir -p /etc/crontabs
 cron_changed=0
-sms_t=$(tr -d ' \r\n' < /etc/config/sms_custom_time.dat 2>/dev/null || true)
-cron_h=$(printf '%s' "${sms_t:-01:25:30}" | cut -d: -f1 | sed 's/^0*\([0-9]\)/\1/')
-cron_m=$(printf '%s' "${sms_t:-01:25:30}" | cut -d: -f2 | sed 's/^0*\([0-9]\)/\1/')
-cron_line="${cron_m:-25} ${cron_h:-1} * * * /usr/bin/daily_vip_renew.sh >/dev/null 2>&1"
-if ! grep -qxF "$cron_line" "$CRON_FILE" 2>/dev/null; then
-    grep -v "daily_vip_renew.sh" "$CRON_FILE" > "${CRON_FILE}.tmp" 2>/dev/null || : > "${CRON_FILE}.tmp"
-    echo "$cron_line" >> "${CRON_FILE}.tmp"
-    mv -f "${CRON_FILE}.tmp" "$CRON_FILE" 2>/dev/null || true
-    cron_changed=1
-fi
+[ -x /usr/bin/daily_vip_renew.sh ] && /usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
 if [ -x /usr/bin/adshield ] && ! grep -q "/usr/bin/adshield update" "$CRON_FILE" 2>/dev/null; then
     echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> "$CRON_FILE"
     cron_changed=1
