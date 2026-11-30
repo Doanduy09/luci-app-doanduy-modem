@@ -956,7 +956,7 @@ EOF
                     fi
                 else
                     mp_out=$(send_at_direct "$port" 'AT+QNWPREFCFG="mode_pref"' | tr -d '\r')
-                    mp_line=$(printf '%s\n' "$mp_out" | grep -i '"mode_pref"' | head -n 1)
+                    mp_line=$(printf '%s\n' "$mp_out" | grep -iE '^\+QNWPREFCFG:[[:space:]]*"mode_pref"' | head -n 1)
                     if printf '%s' "$mp_line" | grep -q 'LTE' && printf '%s' "$mp_line" | grep -q 'NR5G'; then
                         rat="lte_nr"
                     elif printf '%s' "$mp_line" | grep -q 'NR5G'; then
@@ -967,12 +967,12 @@ EOF
                         rat="auto"
                     fi
                     lb_out=$(send_at_direct "$port" 'AT+QNWPREFCFG="lte_band"' | tr -d '\r')
-                    lte_bands=$(printf '%s\n' "$lb_out" | grep -i '"lte_band"' | head -n 1 | cut -d',' -f2- | tr ':,' '\n' | tr -cd '0-9\n' | grep -E '^[0-9]+$' | sort -nu | tr '\n' ',' | sed 's/,$//')
+                    lte_bands=$(printf '%s\n' "$lb_out" | grep -iE '^\+QNWPREFCFG:[[:space:]]*"lte_band"' | head -n 1 | cut -d',' -f2- | tr ':,' '\n' | tr -cd '0-9\n' | grep -E '^[0-9]+$' | sort -nu | tr '\n' ',' | sed 's/,$//')
                     nb_out=$(send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_band"' | tr -d '\r')
-                    nr_raw=$(printf '%s\n' "$nb_out" | grep -i '"nr5g_band"' | head -n 1 | cut -d',' -f2-)
+                    nr_raw=$(printf '%s\n' "$nb_out" | grep -iE '^\+QNWPREFCFG:[[:space:]]*"nr5g_band"' | head -n 1 | cut -d',' -f2-)
                     if ! printf '%s' "$nr_raw" | grep -qE '[0-9]'; then
                         nb_out=$(send_at_direct "$port" 'AT+QNWPREFCFG="nsa_nr5g_band"' | tr -d '\r')
-                        nr_raw=$(printf '%s\n' "$nb_out" | grep -i '"nsa_nr5g_band"' | head -n 1 | cut -d',' -f2-)
+                        nr_raw=$(printf '%s\n' "$nb_out" | grep -iE '^\+QNWPREFCFG:[[:space:]]*"nsa_nr5g_band"' | head -n 1 | cut -d',' -f2-)
                     fi
                     nr_bands=$(printf '%s' "$nr_raw" | tr ':,' '\n' | tr -cd '0-9\n' | grep -E '^[0-9]+$' | sort -nu | tr '\n' ',' | sed 's/,$//')
                 fi

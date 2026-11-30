@@ -100,4 +100,5 @@ resolved_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
     . "'"$fixture/port_test.sh"'"
 ')
 [ "$resolved_at" = "$fixture/dev/ttyUSB2" ]
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, and missing-policy tests.'
+grep -q 'grep -iE.*+QNWPREFCFG:' "$source_file"
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, and missing-policy tests.'
