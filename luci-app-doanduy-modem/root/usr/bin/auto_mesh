@@ -797,7 +797,7 @@ scan_for_master_mesh() {
 	fi
 
 	# Fallback cho ath11k 5G-Low HE160 khi AP chặn/sót scan (-EBUSY): tạm hạ AP tạo STA ảo dd_scan rồi khôi phục
-	if [ "$need_fb" = "1" ] && command -v iw >/dev/null 2>&1; then
+	if [ "$need_fb" = "1" ] && [ "${MESH_SCAN_NO_DDSCAN:-0}" != "1" ] && command -v iw >/dev/null 2>&1; then
 		local now_fb last_fb
 		now_fb=$(date +%s)
 		last_fb=$(cat /tmp/doanduy_mesh_ddscan_ts 2>/dev/null || echo 0)
@@ -1777,12 +1777,23 @@ ensure_node_relay_ap() {
 	fi
 }
 
+get_mesh_sta_ifname() {
+	local wif=""
+	if command -v ubus >/dev/null 2>&1; then
+		wif=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.*.interfaces[@.section='mesh_sta'].ifname" 2>/dev/null | head -n 1)
+	fi
+	if [ -z "$wif" ] || [ ! -d "/sys/class/net/$wif" ]; then
+		if command -v iw >/dev/null 2>&1; then
+			wif=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
+		fi
+	fi
+	echo "$wif"
+}
+
 # Thử dò Gateway tầng trên qua DHCP nếu kết nối L2 đã thông nhưng 192.168.1.1 không phản hồi (hỗ trợ Phụ Mesh Phụ)
 probe_tier2_gateway() {
 	local sta_if="" pfile="/tmp/dd_t2_probe.env" gw="" ip="" oct sub_lan
-	if command -v iw >/dev/null 2>&1; then
-		sta_if=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
-	fi
+	sta_if=$(get_mesh_sta_ifname)
 	[ -n "$sta_if" ] && [ -d "/sys/class/net/$sta_if" ] || return 1
 	cat <<'EOS' > /tmp/dd_t2_probe.sh
 #!/bin/sh
@@ -1975,7 +1986,7 @@ apply_node_role() {
 	if [ "$net_changed" = "1" ]; then
 		flush_brlan_master_subnet
 		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 6; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
-		log_mesh "Thiết lập ROUTER PHỤ 3-Addr Mesh (Uplink ${target_ip}, LAN ${sub_lan_ip}, kênh $target_chan, ưu tiên ${target_bssid:-auto})."
+		log_mesh "Thiết lập ROUTER PHỤ 3-Addr Mesh (Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, kênh $target_chan, ưu tiên ${target_bssid:-auto})."
 	fi
 
 	if [ "$wifi_changed" = "1" ]; then
@@ -2163,7 +2174,7 @@ merge_mesh_signal_label() {
 get_local_uplink_info() {
 	local sta_if ubssid="" usig="" urate="" link_out="" dump_out="" dmetrics="" urate_num=""
 	if command -v iw >/dev/null 2>&1; then
-		sta_if=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
+		sta_if=$(get_mesh_sta_ifname)
 		if [ -n "$sta_if" ]; then
 			link_out=$(iw dev "$sta_if" link 2>/dev/null)
 			dump_out=$(iw dev "$sta_if" station dump 2>/dev/null)
@@ -2654,18 +2665,28 @@ reconcile_once() {
 
 	rm -f "$DIRECT_OK_STREAK_FILE"
 
-	# Chống rớt cụm Mesh khi Router Chính tạm reset modem 5G/WAN ngắn (<90s): giữ nguyên vai trò Controller
+	# Chống rớt cụm Mesh khi Router Chính tạm mất WAN/5G: giữ Controller nếu chưa thấy Router Chính tầng 1 khác (chống bám ngược Relay Tầng 2 gây mất LAN)
 	if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" != "node" ]; then
 		local c_first c_elapsed
 		[ -f "$CTRL_LOST_TS_FILE" ] || echo "$now_s" > "$CTRL_LOST_TS_FILE"
 		c_first=$(cat "$CTRL_LOST_TS_FILE" 2>/dev/null || echo "$now_s")
 		c_elapsed=$((now_s - c_first))
-		if [ "$c_elapsed" -lt 90 ]; then
+		if [ "$c_elapsed" -lt 90 ] || [ "$CFG_MODE" = "controller" ]; then
 			is_epoch_current "$my_epoch" || return 0
 			refresh_status_cache
 			return 0
 		fi
-		rm -f "$CTRL_LOST_TS_FILE"
+		if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$FOUND_MESH_TIER" = "1" ]; then
+			is_epoch_current "$my_epoch" || return 0
+			rm -f "$CTRL_LOST_TS_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
+			log_mesh "Mất WAN >90s & phát hiện Router Chính tầng 1 ($FOUND_MESH_SSID kênh $FOUND_MESH_CHAN BSSID $FOUND_MESH_BSSID) -> Chuyển sang Router Phụ!"
+			apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
+			refresh_status_cache
+			return 0
+		fi
+		is_epoch_current "$my_epoch" || return 0
+		refresh_status_cache
+		return 0
 	fi
 
 	# 2. Thiết bị KHÔNG CÓ MẠNG gốc -> Tự động làm ROUTER PHỤ (192.168.1.10, 11, 12...)
@@ -2763,15 +2784,47 @@ reconcile_once() {
 }
 
 handle_pair_cmd() {
+	local prev_role
 	ensure_mesh_uci
+	prev_role=$(get_active_role)
 	uci set "${MESH_UCI}.mesh.enabled=1"
 	uci set "${MESH_UCI}.mesh.mode=auto"
 	uci commit "$MESH_UCI"
-	rm -f "$IDLE_FLAG_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
+	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
 	start_pairing_window "$PAIR_WINDOW_SEC"
-	write_instant_status_cache
+	if [ "$prev_role" != "controller" ] && [ "$prev_role" != "node" ]; then
+		rm -f "$HAD_PEER_FILE"
+		write_instant_status_cache
+	fi
 	log_mesh "Bật Auto-Mesh (cửa sổ dò 10 phút) -> Phát sóng công suất tối đa & tự động ghép nối!"
 	reconcile_once
+}
+
+handle_controller_cmd() {
+	ensure_mesh_uci
+	uci set "${MESH_UCI}.mesh.enabled=1"
+	uci set "${MESH_UCI}.mesh.mode=controller"
+	uci commit "$MESH_UCI"
+	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE"
+	start_pairing_window "$PAIR_WINDOW_SEC"
+	apply_controller_role
+	refresh_status_cache
+}
+
+handle_node_cmd() {
+	local nip="${1:-}"
+	ensure_mesh_uci
+	uci set "${MESH_UCI}.mesh.enabled=1"
+	uci set "${MESH_UCI}.mesh.mode=node"
+	[ -n "$nip" ] && uci set "${MESH_UCI}.mesh.node_ip=$nip"
+	uci commit "$MESH_UCI"
+	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
+	if scan_for_master_mesh; then
+		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
+	else
+		apply_node_role "$CFG_SSID" "36" "" "" "1"
+	fi
+	refresh_status_cache
 }
 
 handle_unmesh_cmd() {
@@ -2795,14 +2848,14 @@ handle_wifi_applied_cmd() {
 	get_mesh_cfg
 	local role up_gw
 	role=$(get_active_role)
-	safe_wifi_reload 1
 	if [ "$role" = "node" ] && [ "$CFG_WIFI_SYNC_MODE" = "master" ]; then
 		up_gw=$(get_upstream_gateway)
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
-			lua "$WIFI_HELPER" sync "$up_gw" "" >/dev/null 2>&1
-			[ "$?" -eq 2 ] && safe_wifi_reload 1
+			lua "$WIFI_HELPER" sync "$up_gw" "" >/dev/null 2>&1 || true
 		fi
-	elif [ "$role" = "controller" ]; then
+	fi
+	safe_wifi_reload 1
+	if [ "$role" = "controller" ]; then
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
 			lua "$WIFI_HELPER" publish >/dev/null 2>&1 || true
 		fi
@@ -2821,8 +2874,10 @@ run_daemon() {
 	fi
 	get_mesh_cfg
 	if [ "$CFG_ENABLED" = "1" ]; then
-		uci set "${MESH_UCI}.mesh.mode=auto"
-		uci commit "$MESH_UCI"
+		if [ "$CFG_MODE" != "controller" ] && [ "$CFG_MODE" != "node" ]; then
+			uci set "${MESH_UCI}.mesh.mode=auto"
+			uci commit "$MESH_UCI"
+		fi
 		rm -f "$IDLE_FLAG_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE"
 		start_pairing_window "$PAIR_WINDOW_SEC"
 		log_mesh "Khởi động Auto-Mesh (cửa sổ dò 10 phút) -> Tự động điều phối Chính/Phụ!"
@@ -2858,6 +2913,16 @@ case "$1" in
 		bump_action_epoch
 		run_locked handle_pair_cmd
 		cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"searching":true}'
+		;;
+	controller)
+		bump_action_epoch
+		run_locked handle_controller_cmd
+		cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"role":"controller"}'
+		;;
+	node)
+		bump_action_epoch
+		run_locked handle_node_cmd "${2:-}"
+		cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"role":"node"}'
 		;;
 	unmesh|off|stop|reset)
 		bump_action_epoch

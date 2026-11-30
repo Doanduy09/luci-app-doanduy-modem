@@ -1,0 +1,136 @@
+#!/bin/sh
+set -eu
+
+auto_mesh=${1:-luci-app-doanduy-modem/root/usr/bin/auto_mesh}
+btn_sh=${2:-luci-app-doanduy-modem/root/usr/libexec/doanduy_mesh_button.sh}
+init_sh=${3:-luci-app-doanduy-modem/root/etc/init.d/doanduy_mesh}
+mesh_lua=${4:-luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua}
+
+# 1. Syntax & structural checks
+sh -n "$auto_mesh"
+sh -n "$btn_sh"
+sh -n "$init_sh"
+if command -v luac5.1 >/dev/null 2>&1; then
+    luac5.1 -p "$mesh_lua"
+fi
+
+# 2. Verify hardware button script contracts (pressed->10, timeout/SEEN>=10->unmesh, short->toggle)
+fixture=$(mktemp -d)
+trap 'rm -rf "$fixture"' EXIT
+
+sed -e "s|/tmp/doanduy_mesh_btn_timeout|$fixture/timeout|g" \
+    -e "s|/tmp/doanduy_mesh_btn_ts|$fixture/ts|g" \
+    -e "s|/usr/bin/auto_mesh|$fixture/mock_auto_mesh|g" \
+    "$btn_sh" > "$fixture/btn.sh"
+chmod +x "$fixture/btn.sh"
+cat << MOCK > "$fixture/mock_auto_mesh"
+#!/bin/sh
+echo "\$*" >> "$fixture/btn_calls"
+MOCK
+chmod +x "$fixture/mock_auto_mesh"
+
+rc=0
+ACTION=pressed sh "$fixture/btn.sh" || rc=$?
+[ "$rc" -eq 10 ]
+ACTION=released SEEN=2 sh "$fixture/btn.sh"
+sleep 1
+grep -qx 'button_toggle' "$fixture/btn_calls"
+
+rm -f "$fixture/ts" "$fixture/btn_calls"
+ACTION=pressed sh "$fixture/btn.sh" || true
+ACTION=released SEEN=10 sh "$fixture/btn.sh"
+sleep 1
+grep -qx 'button_unmesh' "$fixture/btn_calls"
+
+rm -f "$fixture/ts" "$fixture/btn_calls"
+ACTION=timeout sh "$fixture/btn.sh"
+sleep 1
+grep -qx 'button_unmesh' "$fixture/btn_calls"
+[ -f "$fixture/timeout" ]
+ACTION=released SEEN=11 sh "$fixture/btn.sh"
+[ ! -f "$fixture/timeout" ]
+
+# 3. Verify auto_mesh invariants against actual source functions
+grep -q 'MESH_SCAN_NO_DDSCAN' "$auto_mesh"
+grep -q 'Uplink \${target_ip:-DHCP}' "$auto_mesh"
+grep -q 'ensure_mesh_buttons' "$init_sh"
+grep -q 'handle_controller_cmd' "$auto_mesh"
+grep -q 'handle_node_cmd' "$auto_mesh"
+
+# Extract & run handle_pair_cmd + reconcile_once controller->node guard in isolated harness
+sed -n '/^handle_pair_cmd() {$/,/^handle_controller_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_pair.sh"
+. "$fixture/fn_pair.sh"
+
+IDLE_FLAG_FILE="$fixture/idle"
+HAD_PEER_FILE="$fixture/had_peer"
+SCAN_MISS_FILE="$fixture/miss"
+NUDGE_DONE_FILE="$fixture/nudge"
+LOST_TS_FILE="$fixture/lost"
+PAIR_WINDOW_SEC=600
+MESH_UCI="doanduy_mesh"
+
+# Scenario A: Extending pairing on active Controller preserves HAD_PEER_FILE & does not blank cache
+touch "$HAD_PEER_FILE" "$IDLE_FLAG_FILE"
+ensure_mesh_uci() { :; }
+get_active_role() { echo controller; }
+uci() { echo "$*" >> "$fixture/uci_calls"; }
+start_pairing_window() { echo "$1" > "$fixture/pair_win"; }
+write_instant_status_cache() { echo "CALLED" > "$fixture/instant_wiped"; }
+log_mesh() { echo "$1" >> "$fixture/mesh_log"; }
+reconcile_once() { :; }
+
+handle_pair_cmd
+[ -f "$HAD_PEER_FILE" ]
+[ ! -e "$fixture/instant_wiped" ]
+[ "$(cat "$fixture/pair_win")" = "600" ]
+
+# Scenario B: Starting pairing from standalone clears stale HAD_PEER_FILE and initializes cache
+rm -f "$fixture/instant_wiped"
+get_active_role() { echo standalone; }
+handle_pair_cmd
+[ ! -e "$HAD_PEER_FILE" ]
+[ -f "$fixture/instant_wiped" ]
+
+# Scenario C: reconcile_once Controller->Node guard blocks Tier-2 Relay demotion when WAN drops >90s
+sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_rec.sh"
+. "$fixture/fn_rec.sh"
+ACTION_EPOCH_FILE="$fixture/epoch"
+CTRL_LOST_TS_FILE="$fixture/ctrl_lost"
+PAIR_UNTIL_FILE="$fixture/pair_until"
+DIRECT_OK_STREAK_FILE="$fixture/streak"
+CACHE_FILE="$fixture/cache.json"
+rm -f "$HAD_PEER_FILE" "$IDLE_FLAG_FILE" "$fixture/node_applied" "$fixture/refreshed"
+echo 1 > "$ACTION_EPOCH_FILE"
+cat "$ACTION_EPOCH_FILE" >/dev/null
+touch "$HAD_PEER_FILE"
+echo 1000 > "$CTRL_LOST_TS_FILE"
+is_epoch_current() { [ "${1:-}" = "1" ]; }
+get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=auto; }
+get_active_role() { echo controller; }
+get_pairing_remaining() { echo 300; }
+check_direct_internet() { return 1; }
+date() { echo 1200; }
+scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH_R"; FOUND_MESH_TIER=2; FOUND_MESH_CHAN=36; FOUND_MESH_BSSID="AA:BB:CC:DD:EE:FF"; FOUND_MESH_RADIO=radio1; return 0; }
+apply_node_role() { echo "tier=$5" > "$fixture/node_applied"; }
+refresh_status_cache() { echo "refreshed" > "$fixture/refreshed"; }
+
+reconcile_once
+[ ! -e "$fixture/node_applied" ]
+[ -f "$fixture/refreshed" ]
+
+# Tier-1 primary discovery after >90s WAN outage DOES transition cleanly
+scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH"; FOUND_MESH_TIER=1; FOUND_MESH_CHAN=36; FOUND_MESH_BSSID="11:22:33:44:55:66"; FOUND_MESH_RADIO=radio1; return 0; }
+reconcile_once
+[ "$(cat "$fixture/node_applied")" = "tier=1" ]
+
+# Scenario D: get_mesh_sta_ifname prefers mesh_sta ifname over unrelated managed STA
+sed -n '/^get_mesh_sta_ifname() {$/,/^# Thử dò Gateway/p' "$auto_mesh" | sed '$d' > "$fixture/fn_sta.sh"
+sed -i "s|/sys/class/net/|$fixture/net/|g" "$fixture/fn_sta.sh"
+. "$fixture/fn_sta.sh"
+mkdir -p "$fixture/net/phy1-sta0" "$fixture/net/wlan_other"
+ubus() { echo '{"radio1":{"interfaces":[{"section":"mesh_sta","ifname":"phy1-sta0"}]}}'; }
+jsonfilter() { echo phy1-sta0; }
+iw() { printf 'Interface wlan_other\n\ttype managed\n'; }
+[ "$(get_mesh_sta_ifname)" = "phy1-sta0" ]
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, and Tier-2 relay demotion guard tests."

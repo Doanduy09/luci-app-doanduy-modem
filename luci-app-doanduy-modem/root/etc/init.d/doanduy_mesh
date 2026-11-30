@@ -5,7 +5,23 @@ USE_PROCD=1
 START=99
 STOP=10
 
+ensure_mesh_buttons() {
+	[ -x /usr/libexec/doanduy_mesh_button.sh ] || return 0
+	mkdir -p /etc/rc.button
+	if ! grep -q "doanduy_mesh_button.sh" /etc/rc.button/wps 2>/dev/null; then
+		printf '#!/bin/sh\nexec /usr/libexec/doanduy_mesh_button.sh\n' > /etc/rc.button/wps
+		chmod +x /etc/rc.button/wps
+	fi
+	if [ -d /proc/device-tree/gpio-keys/button-mesh ] || [ -d /sys/firmware/devicetree/base/gpio-keys/button-mesh ]; then
+		if ! grep -q "doanduy_mesh_button.sh" /etc/rc.button/rfkill 2>/dev/null; then
+			printf '#!/bin/sh\nexec /usr/libexec/doanduy_mesh_button.sh\n' > /etc/rc.button/rfkill
+			chmod +x /etc/rc.button/rfkill
+		fi
+	fi
+}
+
 start_service() {
+	ensure_mesh_buttons
 	[ -x /usr/bin/auto_mesh ] || return 0
 	procd_open_instance
 	procd_set_param command /usr/bin/auto_mesh daemon
@@ -16,11 +32,14 @@ start_service() {
 	if [ -e /dev/input/event0 ] && [ -x /usr/libexec/doanduy_evsw_watch.lua ]; then
 		for _dt in /proc/device-tree/gpio-keys/* /proc/device-tree/keys/* /sys/firmware/devicetree/base/gpio-keys/* /sys/firmware/devicetree/base/keys/*; do
 			if [ -f "$_dt/linux,input-type" ] && grep -qs "mesh" "$_dt/label" 2>/dev/null; then
-				procd_open_instance evsw_btn
-				procd_set_param command /usr/bin/lua /usr/libexec/doanduy_evsw_watch.lua
-				procd_set_param respawn 3600 10 0
-				procd_close_instance
-				break
+				# Chỉ bật EV_SW watcher nếu linux,input-type == 5 (EV_SW), tránh chạy thừa khi DTS đã là EV_KEY (1)
+				if lua -e "local f=io.open(arg[1],'rb'); local d=f and f:read(4); if f then f:close() end; os.exit((d and #d==4 and (d:byte(4)==5 or d:byte(1)==5)) and 0 or 1)" "$_dt/linux,input-type" 2>/dev/null; then
+					procd_open_instance evsw_btn
+					procd_set_param command /usr/bin/lua /usr/libexec/doanduy_evsw_watch.lua
+					procd_set_param respawn 3600 10 0
+					procd_close_instance
+					break
+				fi
 			fi
 		done
 	fi
