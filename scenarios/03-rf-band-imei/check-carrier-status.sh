@@ -51,6 +51,15 @@ LTE SCC1 state:ACTIVE         LTE SCC1 band: B3
 LTE SSC2 state: ACTIVE        LTE SSC2 band: B3
 LTE SCC3 state:INACTIVE       LTE SCC3 band: B1
 SCC1 NR5G band: n78           SCC1 NR5G bw: 50 MHz'
+sierra_dash='System mode: LTE            PS state: Attached
+LTE band: B3                  LTE bw: 20 MHz
+PCC RxM RSRP: -82             RSRQ (dB): -10.6
+SINR (dB): 8.2
+NR5G RSRP (dBm): ---          NR5G RSRQ (dB): ---'
+sierra_save="$sierra"; sierra="$sierra_dash"
+read_rf_telemetry_cached sier_dash /dev/null sierra "" "" 0
+[ "$C_RSRP" != '-' ] && [ "$C_RSRP" != '---' ]
+sierra="$sierra_save"
 read_rf_telemetry_cached sier1 /dev/null sierra "" "" 0
 assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" '5G NSA|B7|B3 + B3|n78'
 

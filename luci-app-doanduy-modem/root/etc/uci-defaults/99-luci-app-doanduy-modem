@@ -196,6 +196,13 @@ if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ ! -s /tmp/dnsmasq.d/adbl
     ( sleep 3; /usr/bin/adshield on >/dev/null 2>&1 ) &
 fi
 
+# Go bo DirectInterface='lan' neu co de Dropbear SSH khong bi Connection refused tren OpenWrt 25.12
+if [ "$(uci -q get dropbear.main.DirectInterface)" = "lan" ]; then
+    uci -q delete dropbear.main.DirectInterface
+    uci -q commit dropbear
+    /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+fi
+
 # 6. Xoa cache LuCI va tai lai ubus rpcd de nhan widget Overview + method moi
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null

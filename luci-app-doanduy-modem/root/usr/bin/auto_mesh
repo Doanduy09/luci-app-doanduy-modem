@@ -1424,6 +1424,11 @@ apply_controller_role() {
 		net_changed=1
 	fi
 	[ "$net_changed" = "1" ] && uci commit network
+	if [ "$(uci -q get dropbear.main.DirectInterface 2>/dev/null)" = "lan" ]; then
+		uci -q delete dropbear.main.DirectInterface 2>/dev/null || true
+		uci -q commit dropbear 2>/dev/null || true
+		/etc/init.d/dropbear restart >/dev/null 2>&1 || true
+	fi
 
 	# Giữ dải 192.168.1.10..99 dành riêng cho các Router Phụ, DHCP cấp từ .100 trở lên
 	dhcp_start=$(uci -q get dhcp.lan.start 2>/dev/null || echo 100)
