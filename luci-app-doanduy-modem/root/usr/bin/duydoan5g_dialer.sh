@@ -840,10 +840,15 @@ log_ca_aggregation_status() {
 async_populate_modem_meta() {
     (
         exec 8>&-
+        local _try=0
         sleep 2
-        find_working_at_port || { detect_modem_profile; write_modem_meta; exit 0; }
+        while [ "$_try" -lt 3 ]; do
+            find_working_at_port && break
+            _try=$((_try + 1))
+            [ "$_try" -lt 3 ] && sleep 3
+        done
         detect_modem_profile
-        sync_sim_status
+        [ -c "$AT_PORT" ] && sync_sim_status
         write_modem_meta
         log_ca_aggregation_status
     ) >/dev/null 2>&1 7>&- 8>&- &

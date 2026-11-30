@@ -81,6 +81,45 @@ probe_at_device() {
     probe_at_tier "$1" "strong"
 }
 
+parse_quectel_qeng() {
+    printf '%s\n' "$1" | tr -d '\r' | awk -F',' '
+        function clean(v){ gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); return v }
+        /^\+QENG:[[:space:]]*"LTE"/ {
+            lte_cellid=clean($5); lte_pci=clean($6); lte_earfcn=clean($7); lte_band=clean($8)
+            lte_rsrp=clean($12); lte_sinr=clean($15)
+            if (lte_rsrp=="-32768"||lte_rsrp=="32767"||lte_rsrp=="-") lte_rsrp=""
+            if (lte_sinr=="-32768"||lte_sinr=="32767"||lte_sinr=="-255"||lte_sinr=="-") lte_sinr=""
+        }
+        /^\+QENG:[[:space:]]*"NR5G-NSA"/ {
+            p=clean($4); r=clean($5); s=clean($6); a=clean($8); b=clean($9)
+            if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
+                nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
+                if (nr_sinr=="-32768"||nr_sinr=="32767"||nr_sinr=="-255"||nr_sinr=="-") nr_sinr=""
+            }
+        }
+        /^\+QENG:[[:space:]]*"NR5G-SA"/ {
+            p=clean($5); a=clean($8); b=clean($10); r=clean($11); s=clean($13)
+            if (p == "" || p == "CONNECT" || p == "NOCONN") { p=clean($6); a=clean($9); b=clean($11); r=clean($12); s=clean($14) }
+            if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
+                nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
+            }
+        }
+        END {
+            if(lte_cellid!="") printf "lte_cellid=%s\n", lte_cellid
+            if(lte_pci!="") printf "lte_pci=%s\n", lte_pci
+            if(lte_earfcn!="") printf "lte_earfcn=%s\n", lte_earfcn
+            if(lte_band!="") printf "lte_band=%s\n", lte_band
+            if(lte_rsrp!="") printf "lte_rsrp=%s\n", lte_rsrp
+            if(lte_sinr!="") printf "lte_sinr=%s\n", lte_sinr
+            if(nr_pci!="") printf "nr_pci=%s\n", nr_pci
+            if(nr_rsrp!="") printf "nr_rsrp=%s\n", nr_rsrp
+            if(nr_sinr!="") printf "nr_sinr=%s\n", nr_sinr
+            if(nr_arfcn!="") printf "nr_arfcn=%s\n", nr_arfcn
+            if(nr_band!="") printf "nr_band=%s\n", nr_band
+        }
+    '
+}
+
 # The Auto profile restores the band mask advertised by this exact modem.
 read_quectel_band_mask() {
     printf '%s\n' "$1" | tr -d '\r' | awk -F, -v field="\"$2\"" '
@@ -102,7 +141,12 @@ set_quectel_verified() {
 restore_quectel_policy() (
     local port="$1" policy field desired current mode before done_fields='' row key old status=0
     exec 9>/var/lock/modem_at.lock
-    flock -x -w 6 9 || return 1
+    local _fw=0
+    while ! flock -x -n 9 2>/dev/null; do
+        _fw=$((_fw + 1))
+        [ "$_fw" -ge 30 ] && return 1
+        usleep 200000 2>/dev/null || sleep 1
+    done
     export _MODEM_AT_LOCKED=1
     policy=$(send_at_direct "$port" 'AT+QNWPREFCFG="policy_band"')
     mode=$(send_at_direct "$port" 'AT+QNWPREFCFG="mode_pref"' | tr -d '\r' |
@@ -808,6 +852,10 @@ EOF
                     fi
                 else
                     # Quectel RM502Q / RM520N / EC25 (PCIe MHI & USB TTY — both NSA + SA + mode_pref)
+                    if [ "$eff_mode" = "viettel_5g" ] || [ "$eff_mode" = "vina_5g" ] || [ "$eff_mode" = "wintel_5g" ] || [ "$eff_mode" = "mobi_5g" ]; then
+                        send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' >/dev/null 2>&1
+                        send_at_direct "$port" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE:WCDMA' >/dev/null 2>&1
+                    fi
                     if [ "$eff_mode" = "viettel_5g" ]; then
                         send_at_direct "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' >/dev/null 2>&1
                         send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_band",28:41:78' >/dev/null 2>&1
@@ -1015,10 +1063,10 @@ EOF
                     fi
                 else
                     case "$rat" in
-                        lte_nr)   q_mp="LTE:NR5G" ;;
-                        nr_only)  q_mp="NR5G" ;;
+                        lte_nr)   q_mp="LTE:NR5G"; send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' >/dev/null 2>&1 ;;
+                        nr_only)  q_mp="NR5G"; send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' >/dev/null 2>&1 ;;
                         lte_only) q_mp="LTE" ;;
-                        *)        q_mp="AUTO" ;;
+                        *)        q_mp="AUTO"; send_at_direct "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' >/dev/null 2>&1 ;;
                     esac
                     q_res=$(send_at_direct "$port" "AT+QNWPREFCFG=\"mode_pref\",${q_mp}")
                     if printf '%s' "$q_res" | grep -qi "ERROR"; then
@@ -1145,28 +1193,11 @@ EOF
                 else
                     # Quectel RM502Q / RM520N / EC25 Parser (works on both PCIe MHI & USB TTY)
                     qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
-                    lte_line=$(echo "$qeng_out" | grep -i '+QENG: "LTE"')
-                    nr_line=$(echo "$qeng_out" | grep -i '+QENG:"NR5G-NSA"')
-
-                    if [ -z "$lte_line" ]; then
+                    if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*"(LTE|NR5G-)'; then
                         sleep 1
                         qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
-                        lte_line=$(echo "$qeng_out" | grep -i '+QENG: "LTE"')
-                        nr_line=$(echo "$qeng_out" | grep -i '+QENG:"NR5G-NSA"')
                     fi
-
-                    lte_cellid=$(echo "$lte_line" | cut -d',' -f5)
-                    lte_pci=$(echo "$lte_line" | cut -d',' -f6)
-                    lte_earfcn=$(echo "$lte_line" | cut -d',' -f7)
-                    lte_band=$(echo "$lte_line" | cut -d',' -f8)
-                    lte_rsrp=$(echo "$lte_line" | cut -d',' -f12)
-                    lte_sinr=$(echo "$lte_line" | cut -d',' -f15)
-
-                    nr_pci=$(echo "$nr_line" | cut -d',' -f4)
-                    nr_rsrp=$(echo "$nr_line" | cut -d',' -f5)
-                    nr_sinr=$(echo "$nr_line" | cut -d',' -f6)
-                    nr_arfcn=$(echo "$nr_line" | cut -d',' -f8)
-                    nr_band=$(echo "$nr_line" | cut -d',' -f9)
+                    eval "$(parse_quectel_qeng "$qeng_out")"
                 fi
 
                 is_locked=0
@@ -1205,26 +1236,11 @@ EOF
                     # Quectel Cell Lock
                     if [ "$action" = "lock" ]; then
                         qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
-                        lte_line=$(echo "$qeng_out" | grep -i '+QENG: "LTE"')
-                        nr_line=$(echo "$qeng_out" | grep -i '+QENG:"NR5G-NSA"')
-
-                        if [ -z "$lte_line" ]; then
+                        if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*"(LTE|NR5G-)'; then
                             sleep 1
                             qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
-                            lte_line=$(echo "$qeng_out" | grep -i '+QENG: "LTE"')
-                            nr_line=$(echo "$qeng_out" | grep -i '+QENG:"NR5G-NSA"')
                         fi
-
-                        lte_cellid=$(echo "$lte_line" | cut -d',' -f5)
-                        lte_pci=$(echo "$lte_line" | cut -d',' -f6)
-                        lte_earfcn=$(echo "$lte_line" | cut -d',' -f7)
-                        lte_band=$(echo "$lte_line" | cut -d',' -f8)
-                        lte_rsrp=$(echo "$lte_line" | cut -d',' -f12)
-
-                        nr_pci=$(echo "$nr_line" | cut -d',' -f4)
-                        nr_rsrp=$(echo "$nr_line" | cut -d',' -f5)
-                        nr_arfcn=$(echo "$nr_line" | cut -d',' -f8)
-                        nr_band=$(echo "$nr_line" | cut -d',' -f9)
+                        eval "$(parse_quectel_qeng "$qeng_out")"
 
                         if [ -z "$lte_earfcn" ] || [ "$lte_earfcn" = "-" ]; then
                             nw_out=$(send_at_direct "$port" 'AT+QNWINFO')

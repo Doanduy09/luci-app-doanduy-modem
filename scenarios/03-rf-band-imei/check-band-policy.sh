@@ -58,4 +58,23 @@ seed
 touch "$fixture/empty"
 if restore_quectel_policy /dev/test; then exit 1; fi
 [ ! -s "$fixture/writes" ]
-echo 'Band policy passed readback, idempotence, failed update rollback and missing-policy tests.'
+
+# BusyBox flock must never be called with unsupported -w
+! grep -q 'flock .*-w' "$source_file"
+grep -q 'nr5g_disable_mode",0' "$source_file"
+
+# Quectel QENG parser handles spaced NR5G-NSA and filters 65535/-32768 placeholders
+sed -n '/^parse_quectel_qeng()/,/^}/p' "$source_file" > "$fixture/qeng.sh"
+. "$fixture/qeng.sh"
+lte_band=''; nr_band=''; nr_pci=''
+eval "$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A,-79,-17,-42,19
++QENG: "NR5G-NSA",452,04,65535,-32768,-32768,-32768')"
+[ "$lte_band" = '3' ] && [ "$lte_pci" = '27' ] && [ -z "$nr_pci" ] && [ -z "$nr_band" ]
+eval "$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A,-79,-10,-42,19
++QENG: "NR5G-NSA",452,04,121,-95,18,-10,518400,41,12,1')"
+[ "$nr_band" = '41' ] && [ "$nr_pci" = '121' ] && [ "$nr_rsrp" = '-95' ]
+
+# doanduy-modem-port must exit 2 (allow fallback) instead of 1 when META_AT_PORT is empty on valid device
+port_bin="$(dirname "$source_file")/../../bin/doanduy-modem-port"
+grep -q 'exit 2' "$port_bin"
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, and missing-policy tests.'
