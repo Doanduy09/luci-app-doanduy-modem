@@ -193,7 +193,9 @@ jobs:
           [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          [ -f /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new ] && mv -f /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/uci-defaults/99-luci-app-doanduy-modem
+          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
+              [ -f "$_apkn" ] && mv -f "$_apkn" "${_apkn%.apk-new}" && chmod 755 "${_apkn%.apk-new}"
+          done
           if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then
               /bin/sh /etc/uci-defaults/99-luci-app-doanduy-modem >/dev/null 2>&1 </dev/null && rm -f /etc/uci-defaults/99-luci-app-doanduy-modem
           fi
