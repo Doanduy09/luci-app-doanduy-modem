@@ -107,9 +107,13 @@ if cmd == "call" then
     removeDeviceAction = true, learnButton = true,
   }
   if mutations[method] and os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
-    local rc = os.execute("DOANDUY_SMARTHOME_LOCKED=1 flock -x -w 8 /var/lock/doanduy-smarthome.lock " ..
-      "/usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call " .. method)
-    if rc ~= 0 then out_json({ ok = false, message = "SmartHome đang bận hoặc không lưu được cấu hình" }) end
+    local safe_method = tostring(method):match("^[A-Za-z0-9_]+$") or ""
+    local lock_cmd = string.format(
+      "DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'exec 9>/var/lock/doanduy-smarthome.lock; i=0; while command -v flock >/dev/null 2>&1 && ! flock -x -n 9 2>/dev/null; do i=$((i+1)); [ "$i" -ge 80 ] && exit 1; sleep 0.1; done; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s'",
+      safe_method
+    )
+    local rc = os.execute(lock_cmd)
+    if rc ~= 0 and rc ~= true then out_json({ ok = false, message = "SmartHome đang bận hoặc không lưu được cấu hình" }) end
     return
   end
   local params = read_stdin_json()

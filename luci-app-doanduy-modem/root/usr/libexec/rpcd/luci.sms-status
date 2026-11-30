@@ -1128,7 +1128,7 @@ EOF
                     [ -z "$lte_earfcn" ] && lte_earfcn=$(echo "$lteinfo" | grep -A 1 "Serving:" | tail -n 1 | awk '{print $1}')
 
                     lte_pci=$(echo "$lteinfo" | grep -A 1 "Serving:" | tail -n 1 | awk '{print $10}' | tr -d '\r\n ')
-                    [ -z "$lte_pci" ] && lte_pci="27"
+                    [ -z "$lte_pci" ] && lte_pci="--"
 
                     lte_rsrp=$(echo "$gstatus" | grep -i "PCC RxM RSRP:" | sed 's/.*PCC RxM RSRP:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
@@ -1248,15 +1248,14 @@ EOF
 
                         if [ -z "$lte_earfcn" ] || [ "$lte_earfcn" = "-" ]; then
                             nw_out=$(send_at_direct "$port" 'AT+QNWINFO')
-                            lte_earfcn=$(echo "$nw_out" | grep -i 'LTE' | cut -d',' -f4 | tr -d '\r\n')
-                            [ -z "$lte_pci" ] && lte_pci="27"
-                            [ -z "$lte_band" ] && lte_band="3"
+                            lte_earfcn=$(echo "$nw_out" | grep -i 'LTE' | cut -d',' -f4 | tr -d '\r\n ')
+                            [ -z "$lte_band" ] && lte_band=$(echo "$nw_out" | grep -i 'LTE BAND' | sed -n 's/.*LTE BAND \([0-9][0-9]*\).*/\1/p' | head -n 1)
                         fi
 
                         lock_info=""
                         if [ -n "$lte_earfcn" ] && [ -n "$lte_pci" ] && [ "$lte_pci" != "-" ]; then
                             send_at_direct "$port" "AT+QNWLOCK=\"common/4g\",1,$lte_earfcn,$lte_pci" >/dev/null 2>&1
-                            lock_info="LTE B${lte_band:-3} (EARFCN ${lte_earfcn}, PCI ${lte_pci}, Cell ID ${lte_cellid:---}, RSRP ${lte_rsrp:---}dBm)"
+                            lock_info="LTE B${lte_band:---} (EARFCN ${lte_earfcn}, PCI ${lte_pci}, Cell ID ${lte_cellid:---}, RSRP ${lte_rsrp:---}dBm)"
                         fi
 
                         if [ -n "$nr_band" ] && [ "$nr_band" != "-" ]; then

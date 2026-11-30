@@ -289,6 +289,7 @@ local function search_catalog(params)
   ;(function()
     local q = trim(params.query or ""):lower()
     local cat_filter = trim(params.category or "all"):lower()
+    if cat_filter == "" then cat_filter = "all" end
     local include_online = (params.include_online == true or cat_filter == "irdb")
     local tokens = {}
     for tok in q:gmatch("%S+") do tokens[#tokens + 1] = tok end

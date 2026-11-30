@@ -101,4 +101,5 @@ resolved_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
 ')
 [ "$resolved_at" = "$fixture/dev/ttyUSB2" ]
 grep -q 'grep -iE.*+QNWPREFCFG:' "$source_file"
+! grep -q 'lte_pci="27"' "$source_file"
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, and missing-policy tests.'
