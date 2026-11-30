@@ -2631,6 +2631,7 @@ reconcile_once() {
 			fi
 		fi
 		rm -f "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE"
+		[ "$cur_role" != "controller" ] && start_pairing_window "$PAIR_WINDOW_SEC"
 		apply_controller_role
 		[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
 		if [ ! -f /tmp/doanduy_mesh_2g_opt_done ]; then

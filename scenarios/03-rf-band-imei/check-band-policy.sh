@@ -102,4 +102,19 @@ resolved_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
 [ "$resolved_at" = "$fixture/dev/ttyUSB2" ]
 grep -q 'grep -iE.*+QNWPREFCFG:' "$source_file"
 ! grep -q 'lte_pci="27"' "$source_file"
+pending_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"pending\":true}"; }
+    jsonfilter() { case "$2" in "@.l3_device") ;; "@.pending") echo "true" ;; esac; }
+    set -- at
+    . "'"$fixture/port_test.sh"'"
+')
+[ "$pending_at" = "$fixture/dev/ttyUSB2" ]
+if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"pending\":false}"; }
+    jsonfilter() { case "$2" in "@.l3_device") ;; "@.pending") echo "false" ;; esac; }
+    set -- at
+    . "'"$fixture/port_test.sh"'"
+'; then exit 1; fi
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, and missing-policy tests.'

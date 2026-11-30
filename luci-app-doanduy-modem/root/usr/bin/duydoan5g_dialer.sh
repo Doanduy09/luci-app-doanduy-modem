@@ -98,6 +98,8 @@ UMBIM_ACTIVE=0
 UMBIM_TID=""
 UMBIM_LAST_V4=""
 UMBIM_LAST_V6=""
+MBIM_LAST_FAIL_STAGE=""
+MBIM_LAST_FAIL_RC=""
 AT_DIAL_ACTIVE=0
 CTRL_DEV=""
 IFNAME=""
@@ -1333,11 +1335,69 @@ publish_umbim_config() {
 }
 
 mbim_setup_failed() {
+    MBIM_LAST_FAIL_STAGE="$1"
+    MBIM_LAST_FAIL_RC="${2:-failed}"
     [ "$STOP_REQ" = "0" ] && logger -t duydoan5g "iface=$interface device=$IFNAME MBIM stage=$1 result=${2:-failed}"
     return 1
 }
 
+usb_soft_reset_ctrl() {
+    local udev="" p="" real_dev=""
+    udev=$(find_usb_root_for_netdev 2>/dev/null || true)
+    if [ -z "$udev" ] && [ -n "$CTRL_DEV" ]; then
+        real_dev=$(readlink -f "/sys/class/usbmisc/${CTRL_DEV##*/}/device" 2>/dev/null || true)
+        p="$real_dev"
+        while [ -n "$p" ] && [ "$p" != "/" ]; do
+            if [ -f "$p/authorized" ] && [ -f "$p/idVendor" ]; then
+                udev="$p"; break
+            fi
+            p="${p%/*}"
+        done
+    fi
+    [ -n "$udev" ] && [ -w "$udev/authorized" ] || return 1
+    logger -t duydoan5g "USB MBIM stalled; toggling $udev/authorized for fast recovery"
+    echo 0 > "$udev/authorized" 2>/dev/null || return 1
+    sleep 1
+    echo 1 > "$udev/authorized" 2>/dev/null || return 1
+    sleep 2
+    return 0
+}
+
+recover_stalled_mbim_caps() {
+    local caps_streak="${1:-0}"
+    [ "$STOP_REQ" = "0" ] && [ "$MBIM_LAST_FAIL_STAGE" = "caps" ] || return 1
+    if [ "$caps_streak" -eq 1 ]; then
+        [ -c "$CTRL_DEV" ] && timeout 2 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+        return 0
+    fi
+    if [ "$caps_streak" -eq 2 ]; then
+        usb_soft_reset_ctrl && return 0
+    fi
+    local stamp="/tmp/duydoan5g_caps_reset_${interface}" now last reset_cmd="AT+CFUN=1,1"
+    now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)
+    last=$(cat "$stamp" 2>/dev/null || echo "")
+    case "$last" in ""|*[!0-9]*) last="" ;; esac
+    if [ -n "$last" ] && [ $((now - last)) -lt 180 ]; then
+        usb_soft_reset_ctrl >/dev/null 2>&1 || true
+        return 1
+    fi
+    [ -c "$AT_PORT" ] || find_working_at_port >/dev/null 2>&1 || true
+    if [ -c "$AT_PORT" ]; then
+        detect_modem_profile >/dev/null 2>&1 || true
+        [ "$MODEM_VENDOR" = "sierra" ] && reset_cmd="AT!RESET"
+        printf '%s\n' "$now" > "$stamp" 2>/dev/null || true
+        logger -t duydoan5g "MBIM stalled at caps (${MBIM_LAST_FAIL_RC:-timeout}); resetting baseband via $AT_PORT ($reset_cmd)"
+        safe_at_once "$AT_PORT" "$reset_cmd" >/dev/null 2>&1 || true
+        sleep 15
+        return 0
+    fi
+    usb_soft_reset_ctrl >/dev/null 2>&1 || true
+    return 1
+}
+
 run_native_mbim() {
+    MBIM_LAST_FAIL_STAGE=""
+    MBIM_LAST_FAIL_RC=""
     detach_bridge_master
     logger -t duydoan5g "Opening MBIM session on $CTRL_DEV ($IFNAME)"
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
@@ -1747,6 +1807,7 @@ if [ "$MODE" = "at_dhcp" ]; then
 fi
 
 fail_streak=0
+caps_fail_streak=0
 while [ "$STOP_REQ" = "0" ]; do
     reexec_on_vanish
     touch "$DIALING_FLAG"
@@ -1761,8 +1822,15 @@ while [ "$STOP_REQ" = "0" ]; do
     rm -f "$DIALING_FLAG"
     if [ "$connected" = "0" ]; then
         fail_streak=0
-    elif [ "$fail_streak" -lt 4 ]; then
-        fail_streak=$((fail_streak + 1))
+        caps_fail_streak=0
+    else
+        if [ "$MBIM_LAST_FAIL_STAGE" = "caps" ]; then
+            caps_fail_streak=$((caps_fail_streak + 1))
+            recover_stalled_mbim_caps "$caps_fail_streak" || true
+        else
+            caps_fail_streak=0
+        fi
+        [ "$fail_streak" -lt 4 ] && fail_streak=$((fail_streak + 1))
     fi
     sleep "$((2 << fail_streak))"
 done

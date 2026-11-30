@@ -63,4 +63,25 @@ rm -f "$fixture/subscriber" "$fixture/config"
 mode=pin2
 run_native_mbim || exit 1
 grep -q 'Connected via MBIM' "$fixture/log"
-printf 'MBIM checks passed. Startup caps failure, pin2 tolerance, subscriber retry and delayed IP.\n'
+sed -n '/^usb_soft_reset_ctrl() {$/,/^run_native_mbim() {$/p' "$dialer" | sed '$d;s|/tmp/duydoan5g_caps_reset_|$fixture/caps_reset_|g;s|\[ -c "$CTRL_DEV" \]|[ -e "$CTRL_DEV" ]|g;s|\[ -c "$AT_PORT" \]|[ -e "$AT_PORT" ]|g' > "$fixture/recover.sh"
+touch "$CTRL_DEV"
+. "$fixture/recover.sh"
+: > "$fixture/calls"; usb_resets=0; at_cmds=''
+find_usb_root_for_netdev() { return 1; }
+find_working_at_port() { :; }
+detect_modem_profile() { :; }
+usb_soft_reset_ctrl() { usb_resets=$((usb_resets + 1)); return 0; }
+AT_PORT="$fixture/at0"; touch "$AT_PORT"; MODEM_VENDOR=sierra
+safe_at_once() { at_cmds="${at_cmds}$2|"; return 0; }
+MBIM_LAST_FAIL_STAGE=registration; recover_stalled_mbim_caps 1 && exit 1
+[ ! -s "$fixture/calls" ] && [ "$usb_resets" -eq 0 ] && [ -z "$at_cmds" ]
+MBIM_LAST_FAIL_STAGE=caps; MBIM_LAST_FAIL_RC=124
+recover_stalled_mbim_caps 1
+grep -qx 'disconnect' "$fixture/calls"
+recover_stalled_mbim_caps 2
+[ "$usb_resets" -eq 1 ]
+recover_stalled_mbim_caps 3
+[ "$at_cmds" = 'AT!RESET|' ]
+recover_stalled_mbim_caps 4 || true
+[ "$at_cmds" = 'AT!RESET|' ] && [ "$usb_resets" -eq 2 ]
+printf 'MBIM checks passed. Startup caps failure, disconnect/USB/baseband recovery, pin2 tolerance, subscriber retry and delayed IP.\n'

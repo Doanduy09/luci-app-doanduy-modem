@@ -20,8 +20,16 @@ file="/tmp/duydoan5g_modem_meta_$iface"
 field() { sed -n "s/^$1='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$file"; }
 device=$(field META_IFNAME)
 [ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ] || exit 1
-active=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-[ -n "$active" ] && [ "$active" = "$device" ] || exit 1
+status_json=$(ubus call "network.interface.$iface" status 2>/dev/null || true)
+active=$(printf '%s' "$status_json" | jsonfilter -e '@.l3_device' 2>/dev/null)
+if [ -n "$active" ]; then
+    [ "$active" = "$device" ] || exit 1
+elif [ "$kind" = "at" ]; then
+    pending=$(printf '%s' "$status_json" | jsonfilter -e '@.pending' 2>/dev/null)
+    [ "$pending" = "true" ] || [ -f "/tmp/duydoan5g_dialing_$iface" ] || exit 1
+else
+    exit 1
+fi
 resolve_sibling_at_port() {
     local sys_root="${WWAN_SYSFS:-/sys}" dev_root="" parent="" ifn d t
     dev_root=$(readlink -f "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
