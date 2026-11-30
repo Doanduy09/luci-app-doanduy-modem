@@ -1369,7 +1369,8 @@ run_native_mbim() {
             tid=$((tid + 1))
         fi
     fi
-    [ "$pin_rc" -eq 0 ] || { mbim_setup_failed pin "$pin_rc"; return 1; }
+    # MBIM exit code 3 = PIN2 (FDN only) — SIM is unlocked for cellular data
+    [ "$pin_rc" -eq 0 ] || [ "$pin_rc" -eq 3 ] || { mbim_setup_failed pin "$pin_rc"; return 1; }
     tries=0; ok=0
     while [ "$tries" -lt 3 ] && [ "$STOP_REQ" = "0" ]; do
         timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" subscriber >/dev/null 2>&1

@@ -32,6 +32,7 @@ timeout() {
     printf '%s\n' "$action" >> "$fixture/calls"
     case "$action" in
         caps) [ "$mode" != bad-caps ] || return 124 ;;
+        pinstate) [ "$mode" != pin2 ] || return 3 ;;
         subscriber)
             if [ ! -f "$fixture/subscriber" ]; then
                 touch "$fixture/subscriber"
@@ -56,4 +57,10 @@ run_native_mbim || exit 1
 [ "$(grep -c '^subscriber$' "$fixture/calls")" -eq 2 ]
 [ "$(grep -c '^config$' "$fixture/calls")" -eq 2 ]
 grep -q 'Connected via MBIM' "$fixture/log"
-printf 'MBIM checks passed. Startup caps failure, subscriber retry and delayed IP.\n'
+: > "$fixture/calls"
+rm -f "$fixture/subscriber" "$fixture/config"
+: > "$fixture/log"
+mode=pin2
+run_native_mbim || exit 1
+grep -q 'Connected via MBIM' "$fixture/log"
+printf 'MBIM checks passed. Startup caps failure, pin2 tolerance, subscriber retry and delayed IP.\n'
