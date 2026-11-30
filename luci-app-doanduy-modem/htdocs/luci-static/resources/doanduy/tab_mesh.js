@@ -6,7 +6,7 @@
 
 var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', expect: { } });
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
-var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key'], expect: { } });
+var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key', 'enc_2g', 'enc_5g', 'key_2g', 'key_5g', 'keep_key_2g', 'keep_key_5g'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -220,6 +220,7 @@ return baseclass.extend({
         var latestState = null;
         var formDirty = false;
         var uiSyncMode = null;
+        var wifiHold = null;
 
         var statusPill = E('span', {
             style: 'font-size: 12px; font-weight: 800; padding: 4px 12px; border-radius: 999px; background: #f1f5f9; color: #334155;'
@@ -262,72 +263,89 @@ return baseclass.extend({
             }
         }, '✏️ Tùy chỉnh Wi-Fi riêng');
 
-        var chkSameSsid = E('input', {
-            type: 'checkbox',
-            checked: false,
-            style: 'width: 15px; height: 15px; cursor: pointer;',
-            change: function() {
-                formDirty = true;
-                if (chkSameSsid.checked) {
-                    inSsid5g.value = inSsid2g.value;
-                    inSsid5g.disabled = true;
-                } else {
-                    inSsid5g.disabled = false;
+        function makeEncSelect(onChange) {
+            return E('select', {
+                style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff; color: #0f172a;',
+                change: onChange
+            }, [
+                E('option', { value: 'psk2' }, 'WPA2-PSK (Khuyên dùng)'),
+                E('option', { value: 'psk-mixed' }, 'WPA/WPA2 Hỗn hợp'),
+                E('option', { value: 'sae-mixed' }, 'WPA2/WPA3 Hỗn hợp'),
+                E('option', { value: 'none' }, 'Không mật khẩu (Open)')
+            ]);
+        }
+
+        function makeKeyField(onInput) {
+            var vis = false;
+            var inp = E('input', {
+                type: 'password',
+                maxlength: '63',
+                placeholder: 'Để trống nếu giữ mật khẩu hiện tại',
+                style: 'flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff; color: #0f172a;',
+                input: onInput
+            });
+            var btn = E('button', {
+                type: 'button',
+                class: 'btn cbi-button',
+                style: 'padding: 6px 10px; border-radius: 8px; font-size: 12px;',
+                click: function() {
+                    vis = !vis;
+                    inp.type = vis ? 'text' : 'password';
+                    btn.textContent = vis ? '🙈' : '👁️';
                 }
-            }
-        });
+            }, '👁️');
+            return { input: inp, btn: btn, wrap: E('div', { style: 'display: flex; gap: 6px;' }, [inp, btn]) };
+        }
 
         var inSsid2g = E('input', {
             type: 'text',
             maxlength: '32',
             placeholder: 'Tên Wi-Fi 2.4GHz',
-            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;',
-            input: function() {
-                formDirty = true;
-                if (chkSameSsid.checked) inSsid5g.value = inSsid2g.value;
-            }
+            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff; color: #0f172a;',
+            input: function() { formDirty = true; }
         });
 
         var inSsid5g = E('input', {
             type: 'text',
             maxlength: '32',
             placeholder: 'Tên Wi-Fi 5GHz',
-            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;',
+            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff; color: #0f172a;',
             input: function() { formDirty = true; }
         });
 
-        var selEnc = E('select', {
-            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff;',
-            change: function() {
-                formDirty = true;
-                inKey.disabled = (selEnc.value === 'none');
-            }
-        }, [
-            E('option', { value: 'psk2' }, 'WPA2-PSK (Khuyên dùng)'),
-            E('option', { value: 'psk-mixed' }, 'WPA/WPA2 Hỗn hợp'),
-            E('option', { value: 'sae-mixed' }, 'WPA2/WPA3 Hỗn hợp'),
-            E('option', { value: 'none' }, 'Không mật khẩu (Open)')
-        ]);
+        var key2Field = makeKeyField(function() { formDirty = true; });
+        var key5Field = makeKeyField(function() { formDirty = true; });
+        var inKey2g = key2Field.input;
+        var inKey5g = key5Field.input;
 
-        var keyVisible = false;
-        var inKey = E('input', {
-            type: 'password',
-            maxlength: '63',
-            placeholder: 'Nhập mật khẩu (8-63 ký tự)',
-            style: 'flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;',
-            input: function() { formDirty = true; }
+        var selEnc2g = makeEncSelect(function() {
+            formDirty = true;
+            inKey2g.disabled = (selEnc2g.value === 'none');
+        });
+        var selEnc5g = makeEncSelect(function() {
+            formDirty = true;
+            inKey5g.disabled = (selEnc5g.value === 'none');
         });
 
-        var btnToggleKey = E('button', {
+        var btnCopy2to5 = E('button', {
             type: 'button',
             class: 'btn cbi-button',
-            style: 'padding: 6px 10px; border-radius: 8px; font-size: 12px;',
+            style: 'font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 8px;',
             click: function() {
-                keyVisible = !keyVisible;
-                inKey.type = keyVisible ? 'text' : 'password';
-                btnToggleKey.textContent = keyVisible ? '🙈' : '👁️';
+                formDirty = true;
+                if ((inSsid2g.value || '').trim()) inSsid5g.value = inSsid2g.value;
+                selEnc5g.value = selEnc2g.value;
+                inKey5g.disabled = (selEnc5g.value === 'none');
+                if (inKey2g.value) inKey5g.value = inKey2g.value;
             }
-        }, '👁️');
+        }, '📋 Chép cấu hình 2.4G → 5G');
+
+        var wirelessUrl = (typeof L !== 'undefined' && typeof L.url === 'function') ? L.url('admin/network/wireless') : '/cgi-bin/luci/admin/network/wireless';
+        var btnOpenWireless = E('a', {
+            href: wirelessUrl,
+            class: 'btn cbi-button',
+            style: 'font-weight: 700; padding: 5px 12px; border-radius: 999px; font-size: 12px; background: #fff; color: #334155; border: 1px solid #cbd5e1; text-decoration: none;'
+        }, '⚙️ Mạng → Không dây');
 
         var btnSaveWifi = E('button', {
             type: 'button',
@@ -339,26 +357,40 @@ return baseclass.extend({
         var customFormBox = E('div', {
             style: 'display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1;'
         }, [
-            E('label', { style: 'display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 10px; cursor: pointer;' }, [
-                chkSameSsid,
-                'Dùng chung 1 tên Wi-Fi cho cả 2.4G & 5G'
+            E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' }, [
+                E('span', { style: 'font-size: 12px; color: #475569;' }, 'Chỉnh riêng từng băng tần 2.4GHz / 5GHz hoặc dùng nút Mạng → Không dây để chỉnh sâu từng Radio (không bị ghi đè ngược lại).'),
+                btnCopy2to5
             ]),
-            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;' }, [
-                E('div', {}, [
-                    E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;' }, 'Tên Wi-Fi 2.4G'),
-                    inSsid2g
+            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;' }, [
+                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' }, [
+                    E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0369a1;' }, '📶 Băng tần 2.4GHz'),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Tên Wi-Fi 2.4G'),
+                        inSsid2g
+                    ]),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Chuẩn bảo mật 2.4G'),
+                        selEnc2g
+                    ]),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Mật khẩu 2.4G'),
+                        key2Field.wrap
+                    ])
                 ]),
-                E('div', {}, [
-                    E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;' }, 'Tên Wi-Fi 5G'),
-                    inSsid5g
-                ]),
-                E('div', {}, [
-                    E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;' }, 'Chuẩn bảo mật'),
-                    selEnc
-                ]),
-                E('div', {}, [
-                    E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;' }, 'Mật khẩu Wi-Fi'),
-                    E('div', { style: 'display: flex; gap: 6px;' }, [inKey, btnToggleKey])
+                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' }, [
+                    E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #1d4ed8;' }, '⚡ Băng tần 5GHz'),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Tên Wi-Fi 5G'),
+                        inSsid5g
+                    ]),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Chuẩn bảo mật 5G'),
+                        selEnc5g
+                    ]),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Mật khẩu 5G'),
+                        key5Field.wrap
+                    ])
                 ])
             ]),
             E('div', { style: 'display: flex; justify-content: flex-end; margin-top: 12px;' }, [btnSaveWifi])
@@ -372,7 +404,7 @@ return baseclass.extend({
                     E('div', { style: 'font-weight: 800; font-size: 13.5px; color: #0f172a;' }, '📶 Cấu hình Wi-Fi Mesh'),
                     wifiSummaryEl
                 ]),
-                E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px;' }, [btnModeMaster, btnModeCustom])
+                E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }, [btnModeMaster, btnModeCustom, btnOpenWireless])
             ]),
             customFormBox
         ]);
@@ -389,10 +421,22 @@ return baseclass.extend({
             btnModeCustom.style.border     = isCustom ? '1px solid #0891b2' : '1px solid #cbd5e1';
         }
 
+        function renderWifiSummary(w) {
+            var wMode = (w && w.sync_mode) || 'master';
+            var e2 = (w && w.enc_2g) || (w && w.encryption) || 'psk2';
+            var e5 = (w && w.enc_5g) || (w && w.encryption) || 'psk2';
+            while (wifiSummaryEl.firstChild) wifiSummaryEl.removeChild(wifiSummaryEl.firstChild);
+            wifiSummaryEl.appendChild(E('span', {
+                style: 'padding: 2px 8px; border-radius: 6px; background: ' + (wMode === 'custom' ? '#cffafe; color: #0e7490;' : '#dbeafe; color: #1d4ed8;') + ' font-weight: 800;'
+            }, wMode === 'custom' ? 'Tùy chỉnh riêng' : 'Đồng bộ Chính'));
+            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '2.4G: ' + ((w && w.ssid_2g) || '—') + ' (' + e2 + ')'));
+            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '5G: ' + ((w && w.ssid_5g) || '—') + ' (' + e5 + ')'));
+        }
+
         function applyMasterSync() {
             btnModeMaster.disabled = true;
             btnModeCustom.disabled = true;
-            callMeshSetWifi('master', '', '', '', '', true).then(function(res) {
+            callMeshSetWifi('master', '', '', '', '', true, '', '', '', '', true, true).then(function(res) {
                 btnModeMaster.disabled = false;
                 btnModeCustom.disabled = false;
                 if (res && res.success === false) {
@@ -400,10 +444,16 @@ return baseclass.extend({
                     return;
                 }
                 uiSyncMode = 'master';
+                wifiHold = { mode: 'master', until: Date.now() + 12000 };
                 formDirty = false;
+                if (latestState) {
+                    latestState.wifi = Object.assign({}, latestState.wifi || {}, res || {}, { sync_mode: 'master' });
+                    renderWifiSummary(latestState.wifi);
+                }
                 updateWifiPanelVisibility();
-                ui.addNotification(null, E('p', '✅ ' + (res.message || 'Đã chuyển sang đồng bộ theo Router Chính')), 'info');
-                setTimeout(refreshMesh, 1200);
+                ui.addNotification(null, E('p', '✅ ' + ((res && res.message) || 'Đã chuyển sang đồng bộ theo Router Chính')), 'info');
+                setTimeout(refreshMesh, 1500);
+                setTimeout(refreshMesh, 4500);
             }).catch(function(err) {
                 btnModeMaster.disabled = false;
                 btnModeCustom.disabled = false;
@@ -413,27 +463,41 @@ return baseclass.extend({
 
         function saveCustomWifi() {
             var s2 = (inSsid2g.value || '').trim();
-            var s5 = chkSameSsid.checked ? s2 : (inSsid5g.value || '').trim();
-            var enc = selEnc.value || 'psk2';
-            var ky = inKey.value || '';
-            var hasExistingKey = !!(latestState && latestState.wifi && latestState.wifi.has_key);
+            var s5 = (inSsid5g.value || '').trim();
+            var enc2 = selEnc2g.value || 'psk2';
+            var enc5 = selEnc5g.value || 'psk2';
+            var k2 = inKey2g.value || '';
+            var k5 = inKey5g.value || '';
+            var curW = (latestState && latestState.wifi) || {};
+            var hasK2 = !!(curW.has_key_2g !== undefined ? curW.has_key_2g : curW.has_key);
+            var hasK5 = !!(curW.has_key_5g !== undefined ? curW.has_key_5g : curW.has_key);
 
             if (!s2 && !s5) {
                 ui.addNotification(null, E('p', '❌ Vui lòng nhập tên Wi-Fi!'), 'error');
                 return;
             }
-            if (enc !== 'none' && ky.length > 0 && (ky.length < 8 || ky.length > 63)) {
-                ui.addNotification(null, E('p', '❌ Mật khẩu Wi-Fi phải từ 8 đến 63 ký tự!'), 'error');
+            if (!s2) s2 = s5;
+            if (!s5) s5 = s2;
+            if (enc2 !== 'none' && k2.length > 0 && (k2.length < 8 || k2.length > 63)) {
+                ui.addNotification(null, E('p', '❌ Mật khẩu Wi-Fi 2.4G phải từ 8 đến 63 ký tự!'), 'error');
                 return;
             }
-            if (enc !== 'none' && ky.length === 0 && !hasExistingKey) {
-                ui.addNotification(null, E('p', '❌ Vui lòng nhập mật khẩu Wi-Fi (8-63 ký tự)!'), 'error');
+            if (enc5 !== 'none' && k5.length > 0 && (k5.length < 8 || k5.length > 63)) {
+                ui.addNotification(null, E('p', '❌ Mật khẩu Wi-Fi 5G phải từ 8 đến 63 ký tự!'), 'error');
+                return;
+            }
+            if (enc2 !== 'none' && k2.length === 0 && !hasK2) {
+                ui.addNotification(null, E('p', '❌ Vui lòng nhập mật khẩu Wi-Fi 2.4G (8-63 ký tự)!'), 'error');
+                return;
+            }
+            if (enc5 !== 'none' && k5.length === 0 && !hasK5) {
+                ui.addNotification(null, E('p', '❌ Vui lòng nhập mật khẩu Wi-Fi 5G (8-63 ký tự)!'), 'error');
                 return;
             }
 
             btnSaveWifi.disabled = true;
             btnSaveWifi.textContent = '⏳ Đang lưu...';
-            callMeshSetWifi('custom', s2 || s5, s5 || s2, ky, enc, true).then(function(res) {
+            callMeshSetWifi('custom', s2, s5, k5 || k2, enc5, true, enc2, enc5, k2, k5, true, true).then(function(res) {
                 btnSaveWifi.disabled = false;
                 btnSaveWifi.textContent = '💾 Lưu & Áp dụng Wi-Fi';
                 if (!res || res.success === false) {
@@ -441,11 +505,28 @@ return baseclass.extend({
                     return;
                 }
                 uiSyncMode = 'custom';
+                wifiHold = { mode: 'custom', ssid_2g: s2, ssid_5g: s5, until: Date.now() + 12000 };
                 formDirty = false;
-                inKey.value = '';
+                inKey2g.value = '';
+                inKey5g.value = '';
+                if (latestState) {
+                    latestState.wifi = {
+                        sync_mode: 'custom',
+                        ssid_2g: res.ssid_2g || s2,
+                        ssid_5g: res.ssid_5g || s5,
+                        enc_2g: res.enc_2g || enc2,
+                        enc_5g: res.enc_5g || enc5,
+                        encryption: res.encryption || enc5,
+                        has_key: (enc2 !== 'none' || enc5 !== 'none'),
+                        has_key_2g: (enc2 !== 'none'),
+                        has_key_5g: (enc5 !== 'none')
+                    };
+                    renderWifiSummary(latestState.wifi);
+                }
+                updateWifiPanelVisibility();
                 ui.addNotification(null, E('p', '✅ ' + res.message), 'info');
                 setTimeout(refreshMesh, 1500);
-                setTimeout(refreshMesh, 4000);
+                setTimeout(refreshMesh, 4500);
             }).catch(function(err) {
                 btnSaveWifi.disabled = false;
                 btnSaveWifi.textContent = '💾 Lưu & Áp dụng Wi-Fi';
@@ -537,27 +618,38 @@ return baseclass.extend({
                 statusPill.style.color = '#64748b';
             }
 
-            // Update Wi-Fi summary chips & populate form only if user isn't editing
+            // Update Wi-Fi summary chips & populate form only if user isn't editing or holding optimistic apply
             var w = st.wifi || {};
             var wMode = w.sync_mode || 'master';
-            while (wifiSummaryEl.firstChild) wifiSummaryEl.removeChild(wifiSummaryEl.firstChild);
-            wifiSummaryEl.appendChild(E('span', {
-                style: 'padding: 2px 8px; border-radius: 6px; background: ' + (wMode === 'custom' ? '#cffafe; color: #0e7490;' : '#dbeafe; color: #1d4ed8;') + ' font-weight: 800;'
-            }, wMode === 'custom' ? 'Tùy chỉnh riêng' : 'Đồng bộ Chính'));
-            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '2.4G: ' + (w.ssid_2g || '—')));
-            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '5G: ' + (w.ssid_5g || '—')));
-            wifiSummaryEl.appendChild(E('span', { style: 'color: #64748b;' }, w.has_key ? ('🔒 ' + (w.encryption || 'psk2')) : '🔓 Mở'));
+            if (wifiHold) {
+                var holdMatched = (wMode === wifiHold.mode) && (wMode !== 'custom' || (w.ssid_2g === wifiHold.ssid_2g && w.ssid_5g === wifiHold.ssid_5g));
+                if (holdMatched || Date.now() >= wifiHold.until) {
+                    wifiHold = null;
+                } else {
+                    wMode = wifiHold.mode;
+                    if (wifiHold.mode === 'custom') {
+                        w = Object.assign({}, w, { sync_mode: 'custom', ssid_2g: wifiHold.ssid_2g, ssid_5g: wifiHold.ssid_5g });
+                    } else {
+                        w = Object.assign({}, w, { sync_mode: 'master' });
+                    }
+                }
+            }
+            renderWifiSummary(w);
 
             if (!formDirty) {
                 uiSyncMode = wMode;
                 inSsid2g.value = w.ssid_2g || '';
                 inSsid5g.value = w.ssid_5g || '';
-                var same = !!(w.ssid_2g && w.ssid_2g === w.ssid_5g);
-                chkSameSsid.checked = same;
-                inSsid5g.disabled = same;
-                if (w.encryption) selEnc.value = w.encryption;
-                inKey.disabled = (selEnc.value === 'none');
-                inKey.placeholder = w.has_key ? 'Để trống nếu giữ mật khẩu hiện tại (8-63 ký tự)' : 'Nhập mật khẩu (8-63 ký tự)';
+                var e2 = w.enc_2g || w.encryption || 'psk2';
+                var e5 = w.enc_5g || w.encryption || 'psk2';
+                selEnc2g.value = e2;
+                selEnc5g.value = e5;
+                inKey2g.disabled = (e2 === 'none');
+                inKey5g.disabled = (e5 === 'none');
+                var hk2 = (w.has_key_2g !== undefined) ? w.has_key_2g : w.has_key;
+                var hk5 = (w.has_key_5g !== undefined) ? w.has_key_5g : w.has_key;
+                inKey2g.placeholder = hk2 ? 'Để trống nếu giữ mật khẩu 2.4G hiện tại' : 'Nhập mật khẩu 2.4G (8-63 ký tự)';
+                inKey5g.placeholder = hk5 ? 'Để trống nếu giữ mật khẩu 5G hiện tại' : 'Nhập mật khẩu 5G (8-63 ký tự)';
             }
             updateWifiPanelVisibility();
 

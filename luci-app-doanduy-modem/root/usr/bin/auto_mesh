@@ -265,6 +265,8 @@ get_mesh_cfg() {
 	[ -z "$CFG_WIFI_SYNC_MODE" ] && CFG_WIFI_SYNC_MODE="master"
 	CFG_PREFER_RELAY=$(uci -q get "${MESH_UCI}.mesh.prefer_relay" 2>/dev/null)
 	[ -z "$CFG_PREFER_RELAY" ] && CFG_PREFER_RELAY="0"
+	CFG_RELAY_AP=$(uci -q get "${MESH_UCI}.mesh.relay_ap" 2>/dev/null)
+	[ -z "$CFG_RELAY_AP" ] && CFG_RELAY_AP="0"
 }
 
 # Tìm netdev interface đang chạy của một UCI radio (OpenWrt 25.12 iwinfo cần tên interface thay vì radioX)
@@ -1617,6 +1619,16 @@ verify_unique_node_ip() {
 # Tri-Band tự đẩy Relay AP sang radio 5G riêng khác Uplink để tránh đụng kênh làm giảm nửa băng thông!
 ensure_node_relay_ap() {
 	get_mesh_cfg
+	# Mac dinh tat Relay AP (_R) tren Router Phu de khong phat du them 1 song Mesh; chi bat khi relay_ap=1
+	if [ "$CFG_RELAY_AP" != "1" ]; then
+		if [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ]; then
+			uci -q delete wireless.mesh_backhaul_ap
+			uci commit wireless
+			safe_wifi_reload 0
+			log_mesh "Tắt trạm tiếp sóng phụ (${CFG_SSID}_R) để tránh phát dư thừa thêm 1 sóng Mesh trên Router Phụ."
+		fi
+		return 0
+	fi
 	local uplink_radio radio target_ssid target_key relay_ch changed=0
 	uplink_radio=$(uci -q get wireless.mesh_sta.device)
 	[ -z "$uplink_radio" ] && uplink_radio=$(get_best_mesh_radio)
@@ -2914,15 +2926,18 @@ handle_button_unmesh_cmd() {
 
 handle_wifi_applied_cmd() {
 	get_mesh_cfg
-	local role up_gw
+	local role up_gw need_reload=0 rc=0
 	role=$(get_active_role)
 	if [ "$role" = "node" ] && [ "$CFG_WIFI_SYNC_MODE" = "master" ]; then
 		up_gw=$(get_upstream_gateway)
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
-			lua "$WIFI_HELPER" sync "$up_gw" "" >/dev/null 2>&1 || true
+			lua "$WIFI_HELPER" sync "$up_gw" "" >/dev/null 2>&1 || rc=$?
+			[ "$rc" -eq 2 ] && need_reload=1
 		fi
+	elif [ "$CFG_WIFI_SYNC_MODE" = "custom" ]; then
+		need_reload=1
 	fi
-	safe_wifi_reload 1
+	[ "$need_reload" = "1" ] && safe_wifi_reload 1
 	if [ "$role" = "controller" ]; then
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
 			lua "$WIFI_HELPER" publish >/dev/null 2>&1 || true

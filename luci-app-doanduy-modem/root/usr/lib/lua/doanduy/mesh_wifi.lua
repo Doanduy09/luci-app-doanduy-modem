@@ -14,6 +14,7 @@ local ENC_WWW         = "/www/mesh_wifi_profile.enc"
 local PUB_HASH_FILE   = "/tmp/mesh_wifi_pub_hash"
 local APP_HASH_FILE   = "/tmp/doanduy_mesh_applied_wifi_hash"
 local ORIG_BACKUP     = "/etc/config/doanduy_mesh_orig_wifi.json"
+local SYNCED_HASH_OPT = "synced_wifi_hash"
 
 local band, bxor, bor = bit.band, bit.bxor, bit.bor
 
@@ -285,13 +286,23 @@ local function has_wpa3_support()
 end
 
 local function get_local_profile()
-	local _, aps = parse_wireless()
-	local p2, p5
+	local radios, aps = parse_wireless()
+	local mesh_ap_dev = uci_get("wireless.mesh_backhaul_ap.device")
+	local mesh_sta_dev = uci_get("wireless.mesh_sta.device")
+	local p2, p5, p5_score = nil, nil, -1
 	for _, ap in ipairs(aps) do
 		if ap._group == "2g" and not p2 then
 			p2 = { ssid = ap.ssid or "", enc = normalize_enc(ap.encryption, ap.key), key = ap.key or "" }
-		elseif ap._group == "5g" and not p5 then
-			p5 = { ssid = ap.ssid or "", enc = normalize_enc(ap.encryption, ap.key), key = ap.key or "" }
+		elseif ap._group == "5g" then
+			local r = ap.device and radios[ap.device]
+			local hm = (r and r.htmode) or ""
+			local sc = 0
+			if ap.device and (ap.device == mesh_ap_dev or ap.device == mesh_sta_dev) then sc = sc + 10 end
+			if hm:match("160") or hm:match("320") then sc = sc + 5 end
+			if sc > p5_score then
+				p5_score = sc
+				p5 = { ssid = ap.ssid or "", enc = normalize_enc(ap.encryption, ap.key), key = ap.key or "" }
+			end
 		end
 	end
 	if not p2 and p5 then p2 = { ssid = p5.ssid, enc = p5.enc, key = p5.key } end
@@ -458,20 +469,24 @@ local function cmd_sync(master_ip, expected_hash)
 	local sync_mode = uci_get(MESH_UCI .. ".mesh.wifi_sync_mode")
 	if sync_mode == "" then sync_mode = "master" end
 
+	-- Che do tuy chinh: giu nguyen cau hinh wireless hien tai (bao gom chinh tay trong Mang -> Khong day)
 	if sync_mode == "custom" then
-		local s2 = uci_get(MESH_UCI .. ".mesh.custom_ssid_2g")
-		local s5 = uci_get(MESH_UCI .. ".mesh.custom_ssid_5g")
-		local en = uci_get(MESH_UCI .. ".mesh.custom_encryption")
-		local ky = uci_get(MESH_UCI .. ".mesh.custom_key")
-		if s2 == "" and s5 ~= "" then s2 = s5 end
-		if s5 == "" and s2 ~= "" then s5 = s2 end
-		if s2 ~= "" then
-			local changed = apply_profile_to_local({
-				ssid_2g = s2, enc_2g = en ~= "" and en or "psk2", key_2g = ky,
-				ssid_5g = s5, enc_5g = en ~= "" and en or "psk2", key_5g = ky
-			})
-			os.exit(changed and 2 or 0)
-		end
+		os.exit(0)
+	end
+
+	-- Phat hien nguoi dung tu sua Wi-Fi trong Mang -> Khong day: tu chuyen sang custom de khong bi ghi de nguoc lai
+	local cur_prof = get_local_profile()
+	local cur_h = profile_hash(cur_prof)
+	local synced_h = trim(uci_get(MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT))
+	if synced_h ~= "" and cur_h ~= synced_h then
+		local cmds = {
+			"/sbin/uci -q set " .. MESH_UCI .. ".mesh.wifi_sync_mode=custom",
+			"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_ssid_2g=" .. cur_prof.ssid_2g),
+			"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_ssid_5g=" .. cur_prof.ssid_5g),
+			"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_encryption=" .. cur_prof.enc_5g),
+			"/sbin/uci -q commit " .. MESH_UCI
+		}
+		os.execute(table.concat(cmds, " && "))
 		os.exit(0)
 	end
 
@@ -480,9 +495,7 @@ local function cmd_sync(master_ip, expected_hash)
 	if master_ip == "" then os.exit(1) end
 	expected_hash = trim(expected_hash)
 	local app_hash = trim(read_file(APP_HASH_FILE) or "")
-	local cur_prof = get_local_profile()
-	local cur_h = profile_hash(cur_prof)
-	if expected_hash ~= "" and app_hash == expected_hash and cur_h == expected_hash then
+	if expected_hash ~= "" and app_hash == expected_hash and synced_h ~= "" and cur_h == synced_h then
 		os.exit(0)
 	end
 
@@ -498,7 +511,11 @@ local function cmd_sync(master_ip, expected_hash)
 
 	backup_orig_wifi_once()
 	local changed = apply_profile_to_local(prof)
+	local post_h = profile_hash(get_local_profile())
 	write_atomic(APP_HASH_FILE, h)
+	if synced_h ~= post_h then
+		os.execute("/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT .. "=" .. post_h) .. " && /sbin/uci -q commit " .. MESH_UCI)
+	end
 	os.exit(changed and 2 or 0)
 end
 
@@ -512,14 +529,31 @@ local function cmd_summary()
 	local enc = prof.enc_5g ~= "" and prof.enc_5g or prof.enc_2g
 	local has_key = (prof.key_5g ~= "" or prof.key_2g ~= "")
 	print(cjson.encode({
-		sync_mode = sync_mode,
-		ssid_2g   = prof.ssid_2g,
-		ssid_5g   = prof.ssid_5g,
+		sync_mode  = sync_mode,
+		ssid_2g    = prof.ssid_2g,
+		ssid_5g    = prof.ssid_5g,
 		encryption = enc,
-		has_key   = has_key,
-		wifi_hash = h,
-		synced    = (sync_mode == "master" and (app_h == h or pub_h == h))
+		enc_2g     = prof.enc_2g,
+		enc_5g     = prof.enc_5g,
+		has_key    = has_key,
+		has_key_2g = (prof.key_2g ~= ""),
+		has_key_5g = (prof.key_5g ~= ""),
+		wifi_hash  = h,
+		synced     = (sync_mode == "master" and (app_h == h or pub_h == h))
 	}))
+end
+
+local function resolve_band_security(req_enc, req_key, keep_flag, cur_key, fallback_enc, fallback_key)
+	local raw_enc = trim(req_enc)
+	if raw_enc == "" then raw_enc = trim(fallback_enc) end
+	if raw_enc == "none" then return "none", "" end
+	local k = tostring(req_key or fallback_key or ""):gsub("[\r\n]", "")
+	if k == "" and keep_flag ~= false then
+		k = cur_key or ""
+	end
+	if #k < 8 or #k > 63 then return nil, nil end
+	local enc = normalize_enc(raw_enc ~= "" and raw_enc or "psk2", k)
+	return enc, k
 end
 
 local function cmd_set_wifi()
@@ -537,13 +571,22 @@ local function cmd_set_wifi()
 
 	local mode = trim(req.sync_mode)
 	if mode == "master" then
-		os.execute("/sbin/uci -q set " .. MESH_UCI .. ".mesh.wifi_sync_mode=master && /sbin/uci -q commit " .. MESH_UCI)
+		os.execute("/sbin/uci -q set " .. MESH_UCI .. ".mesh.wifi_sync_mode=master; /sbin/uci -q delete " .. MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT .. " 2>/dev/null; /sbin/uci -q commit " .. MESH_UCI)
 		os.remove(APP_HASH_FILE)
+		local prof = get_local_profile()
 		print(cjson.encode({
-			success   = true,
-			sync_mode = "master",
-			reload    = false,
-			message   = "Đã bật chế độ đồng bộ Wi-Fi tự động theo Router Chính!"
+			success    = true,
+			sync_mode  = "master",
+			ssid_2g    = prof.ssid_2g,
+			ssid_5g    = prof.ssid_5g,
+			enc_2g     = prof.enc_2g,
+			enc_5g     = prof.enc_5g,
+			encryption = prof.enc_5g ~= "" and prof.enc_5g or prof.enc_2g,
+			has_key    = (prof.key_5g ~= "" or prof.key_2g ~= ""),
+			has_key_2g = (prof.key_2g ~= ""),
+			has_key_5g = (prof.key_5g ~= ""),
+			reload     = false,
+			message    = "Đã bật chế độ đồng bộ Wi-Fi tự động theo Router Chính!"
 		}))
 		return
 	end
@@ -562,47 +605,53 @@ local function cmd_set_wifi()
 		return
 	end
 
-	local enc = normalize_enc(req.encryption or "psk2", req.key ~= "" and req.key or "keep")
-	local key = tostring(req.key or ""):gsub("[\r\n]", "")
-	if enc == "none" or trim(req.encryption) == "none" then
-		enc = "none"
-		key = ""
-	else
-		if key == "" and req.keep_key ~= false then
-			key = uci_get(MESH_UCI .. ".mesh.custom_key")
-			if key == "" then
-				local cur = get_local_profile()
-				key = (cur.key_5g ~= "" and cur.key_5g) or cur.key_2g
-			end
-		end
-		if #key < 8 or #key > 63 then
-			print(cjson.encode({ success = false, message = "Mật khẩu Wi-Fi phải từ 8 đến 63 ký tự!" }))
-			return
-		end
+	local cur = get_local_profile()
+	local legacy_key = tostring(req.key or ""):gsub("[\r\n]", "")
+	local keep2 = (req.keep_key_2g ~= nil) and (req.keep_key_2g ~= false) or (req.keep_key ~= false)
+	local keep5 = (req.keep_key_5g ~= nil) and (req.keep_key_5g ~= false) or (req.keep_key ~= false)
+	local cur_k2 = (cur.key_2g ~= "" and cur.key_2g) or uci_get(MESH_UCI .. ".mesh.custom_key_2g")
+	if cur_k2 == "" then cur_k2 = uci_get(MESH_UCI .. ".mesh.custom_key") end
+	local cur_k5 = (cur.key_5g ~= "" and cur.key_5g) or uci_get(MESH_UCI .. ".mesh.custom_key_5g")
+	if cur_k5 == "" then cur_k5 = uci_get(MESH_UCI .. ".mesh.custom_key") end
+
+	local enc2, key2 = resolve_band_security(req.enc_2g, req.key_2g, keep2, cur_k2, req.encryption or "psk2", legacy_key)
+	local enc5, key5 = resolve_band_security(req.enc_5g, req.key_5g, keep5, cur_k5, req.encryption or "psk2", legacy_key)
+	if not enc2 or not enc5 then
+		print(cjson.encode({ success = false, message = "Mật khẩu Wi-Fi phải từ 8 đến 63 ký tự!" }))
+		return
 	end
 
 	local cmds = {
 		"/sbin/uci -q set " .. MESH_UCI .. ".mesh.wifi_sync_mode=custom",
 		"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_ssid_2g=" .. s2),
 		"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_ssid_5g=" .. s5),
-		"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_encryption=" .. enc),
-		"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_key=" .. key),
+		"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_encryption=" .. enc5),
+		"/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh.custom_key=" .. (key5 ~= "" and key5 or key2)),
+		"/sbin/uci -q delete " .. MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT .. " 2>/dev/null; true",
 		"/sbin/uci -q commit " .. MESH_UCI
 	}
-	os.execute(table.concat(cmds, " && "))
+	os.execute(table.concat(cmds, " ; "))
 
 	local changed = apply_profile_to_local({
-		ssid_2g = s2, enc_2g = enc, key_2g = key,
-		ssid_5g = s5, enc_5g = enc, key_5g = key
+		ssid_2g = s2, enc_2g = enc2, key_2g = key2,
+		ssid_5g = s5, enc_5g = enc5, key_5g = key5
 	})
 	os.remove(PUB_HASH_FILE)
 
 	print(cjson.encode({
-		success   = true,
-		sync_mode = "custom",
-		changed   = changed,
-		reload    = changed,
-		message   = "Đã lưu và áp dụng Wi-Fi tùy chỉnh (" .. s2 .. " / " .. s5 .. ")!"
+		success    = true,
+		sync_mode  = "custom",
+		ssid_2g    = s2,
+		ssid_5g    = s5,
+		enc_2g     = enc2,
+		enc_5g     = enc5,
+		encryption = enc5,
+		has_key    = (key5 ~= "" or key2 ~= ""),
+		has_key_2g = (key2 ~= ""),
+		has_key_5g = (key5 ~= ""),
+		changed    = changed,
+		reload     = changed,
+		message    = "Đã lưu và áp dụng Wi-Fi riêng (2.4G: " .. s2 .. " / 5G: " .. s5 .. ")!"
 	}))
 end
 

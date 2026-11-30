@@ -11,7 +11,7 @@ run_bg() {
 
 case "$1" in
 	list)
-		echo '{"status":{},"setMode":{"mode":"string","node_ip":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean"}}'
+		echo '{"status":{},"setMode":{"mode":"string","node_ip":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
 		;;
 	call)
 		input=""
@@ -56,6 +56,7 @@ case "$1" in
 					[ -n "$res" ] || res='{"success":false,"message":"Lỗi xử lý cấu hình Wi-Fi"}'
 					case "$res" in
 						*'"success":true'*)
+							[ -x /usr/bin/auto_mesh ] && /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 || true
 							[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh wifi_applied
 							;;
 					esac

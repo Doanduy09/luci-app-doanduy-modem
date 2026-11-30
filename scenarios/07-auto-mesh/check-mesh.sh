@@ -146,4 +146,39 @@ jsonfilter() { echo phy1-sta0; }
 iw() { printf 'Interface wlan_other\n\ttype managed\n'; }
 [ "$(get_mesh_sta_ifname)" = "phy1-sta0" ]
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, and Tier-2 relay demotion guard tests."
+# Scenario E: Relay AP gated behind relay_ap=1 (clean up leftover mesh_backhaul_ap once, zero reload when absent)
+sed -n '/^ensure_node_relay_ap() {$/,/^get_mesh_sta_ifname() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_relay.sh"
+. "$fixture/fn_relay.sh"
+rm -f "$fixture/uci_del" "$fixture/relay_reload"
+get_mesh_cfg() { CFG_RELAY_AP=0; CFG_SSID=DOANDUY_MESH; }
+uci() {
+  if [ "$1" = "-q" ] && [ "$2" = "get" ] && [ "$3" = "wireless.mesh_backhaul_ap" ]; then
+    [ ! -f "$fixture/uci_del" ] && echo "wifi-iface"
+  elif [ "$1" = "-q" ] && [ "$2" = "delete" ] && [ "$3" = "wireless.mesh_backhaul_ap" ]; then
+    touch "$fixture/uci_del"
+  fi
+}
+safe_wifi_reload() { echo "$1" > "$fixture/relay_reload"; }
+log_mesh() { :; }
+ensure_node_relay_ap
+[ -f "$fixture/uci_del" ]
+[ -f "$fixture/relay_reload" ]
+
+# Calling a second time when mesh_backhaul_ap is already absent does NOT trigger reload
+rm -f "$fixture/relay_reload"
+ensure_node_relay_ap
+[ ! -e "$fixture/relay_reload" ]
+
+# Scenario F: Wi-Fi sync/custom overrides, cache refresh, & per-band RPCD schema
+mod_dir="${auto_mesh%%/root/*}"
+mesh_rpcd="$mod_dir/root/usr/libexec/rpcd/doanduy.mesh"
+mesh_js="$mod_dir/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+grep -q 'refresh_status_cache' "$auto_mesh"
+grep -q 'synced_wifi_hash' "$mesh_lua"
+grep -q 'resolve_band_security' "$mesh_lua"
+grep -q 'enc_2g' "$mesh_rpcd"
+grep -q 'refresh_cache' "$mesh_rpcd"
+grep -q 'wifiHold' "$mesh_js"
+grep -q 'admin/network/wireless' "$mesh_js"
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, and per-band Wi-Fi checks."
