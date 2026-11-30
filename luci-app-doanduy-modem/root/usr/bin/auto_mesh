@@ -37,9 +37,13 @@ LEGACY_MESH_SSID="SysMesh_Athena"
 DEFAULT_NODE_IP="192.168.1.10"
 RESCUE_IP="192.168.1.254"
 
+mono_now() {
+	awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s
+}
+
 safe_wifi_reload() {
 	local force="${1:-0}" now_s last_s
-	now_s=$(date +%s)
+	now_s=$(mono_now)
 	last_s=$(cat "$LAST_RELOAD_FILE" 2>/dev/null || echo 0)
 	if [ "$force" != "1" ] && [ $((now_s - ${last_s:-0})) -lt 8 ]; then
 		return 0
@@ -621,6 +625,27 @@ maximize_all_5g_radios() {
 	echo "$any"
 }
 
+has_local_modem_hw() {
+	local d n drv u vid
+	for d in /dev/cdc-wdm* /dev/wwan* /dev/mhi_* /dev/ttyFMI* /dev/qcqmi*; do
+		[ -c "$d" ] && return 0
+	done
+	for n in /sys/class/net/wwan* /sys/class/net/mhi_hwip* /sys/class/net/rmnet*; do
+		[ -e "$n" ] && return 0
+	done
+	for d in /tmp/duydoan5g_modem_meta /tmp/duydoan5g_modem_meta_*; do
+		[ -s "$d" ] && return 0
+	done
+	for u in /sys/bus/usb/devices/*; do
+		[ -r "$u/idVendor" ] || continue
+		vid=$(tr 'A-F' 'a-f' < "$u/idVendor" 2>/dev/null)
+		case "$vid" in
+			1199|2c7c|2cb7|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508) return 0 ;;
+		esac
+	done
+	return 1
+}
+
 check_direct_internet() {
 	DIRECT_SRC=""
 	local iface st up l3 d
@@ -708,7 +733,7 @@ scan_for_master_mesh() {
 	FOUND_MESH_RADIO=""
 	FOUND_MESH_TIER="1"
 	local cand_ifs="" dev w_if raw my_macs best_line best_score=-9999 best_out="" best_wif="" score
-	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier
+	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier scan_5g_ok=0 w_band
 	my_macs=$(get_all_local_macs)
 
 	for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
@@ -773,8 +798,12 @@ scan_for_master_mesh() {
 			fi
 		fi
 
+		r_ok=$(get_radio_for_ifname "$w_if")
+		[ -n "$r_ok" ] && w_band=$(uci -q get "wireless.${r_ok}.band") || w_band=""
+		if [ -n "$raw" ] && { [ "$w_band" = "5g" ] || [ "$w_band" = "6g" ]; }; then
+			scan_5g_ok=1
+		fi
 		if [ -n "$best_line" ]; then
-			r_ok=$(get_radio_for_ifname "$w_if")
 			[ -n "$r_ok" ] && found_mesh_radios="${found_mesh_radios}${r_ok} "
 			score=$(printf '%s' "$best_line" | cut -d'|' -f6)
 			if [ "${score:--9999}" -gt "$best_score" ] 2>/dev/null; then
@@ -787,11 +816,11 @@ scan_for_master_mesh() {
 
 	need_fb=0
 	if [ -z "$best_out" ]; then
-		need_fb=1
+		[ "$scan_5g_ok" != "1" ] && need_fb=1
 	else
 		b_ch=$(printf '%s' "$best_out" | cut -d'|' -f2)
 		b_tier=$(printf '%s' "$best_out" | cut -d'|' -f5)
-		if [ "${b_ch:-0}" -ge 149 ] 2>/dev/null || { [ "$CFG_PREFER_RELAY" != "1" ] && [ "${b_tier:-2}" != "1" ]; }; then
+		if [ "$scan_5g_ok" != "1" ] && { [ "${b_ch:-0}" -ge 149 ] 2>/dev/null || { [ "$CFG_PREFER_RELAY" != "1" ] && [ "${b_tier:-2}" != "1" ]; }; }; then
 			need_fb=1
 		fi
 	fi
@@ -799,9 +828,9 @@ scan_for_master_mesh() {
 	# Fallback cho ath11k 5G-Low HE160 khi AP chặn/sót scan (-EBUSY): tạm hạ AP tạo STA ảo dd_scan rồi khôi phục
 	if [ "$need_fb" = "1" ] && [ "${MESH_SCAN_NO_DDSCAN:-0}" != "1" ] && command -v iw >/dev/null 2>&1; then
 		local now_fb last_fb
-		now_fb=$(date +%s)
+		now_fb=$(mono_now)
 		last_fb=$(cat /tmp/doanduy_mesh_ddscan_ts 2>/dev/null || echo 0)
-		if [ $((now_fb - ${last_fb:-0})) -ge 20 ]; then
+		if [ $((now_fb - ${last_fb:-0})) -ge 90 ] || [ "$now_fb" -lt "${last_fb:-0}" ]; then
 			echo "$now_fb" > /tmp/doanduy_mesh_ddscan_ts 2>/dev/null || true
 			local phy_dev band
 			for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
@@ -1149,14 +1178,14 @@ EOF
 start_pairing_window() {
 	local dur="${1:-$PAIR_WINDOW_SEC}"
 	rm -f "$IDLE_FLAG_FILE" "$LOST_TS_FILE"
-	echo $(( $(date +%s) + dur )) > "$PAIR_UNTIL_FILE"
+	echo $(( $(mono_now) + dur )) > "$PAIR_UNTIL_FILE"
 }
 
 get_pairing_remaining() {
 	[ -f "$PAIR_UNTIL_FILE" ] || { echo 0; return 0; }
 	local until now_s rem
 	until=$(cat "$PAIR_UNTIL_FILE" 2>/dev/null || echo 0)
-	now_s=$(date +%s)
+	now_s=$(mono_now)
 	rem=$((until - now_s))
 	[ "$rem" -gt 0 ] && echo "$rem" || echo 0
 }
@@ -1430,15 +1459,34 @@ apply_controller_role() {
 		/etc/init.d/dropbear restart >/dev/null 2>&1 || true
 	fi
 
-	# Giữ dải 192.168.1.10..99 dành riêng cho các Router Phụ, DHCP cấp từ .100 trở lên
+	# Giữ dải 192.168.1.10..99 dành riêng cho các Router Phụ, DHCP cấp từ .100 trở lên; đảm bảo ULA + ra_default='2' để dứt spam odhcpd
 	dhcp_start=$(uci -q get dhcp.lan.start 2>/dev/null || echo 100)
-	if [ "$cur_ignore" = "1" ] || [ "${dhcp_start:-100}" -lt 100 ] || [ -n "$(uci -q get dhcp.mesh_uplink)" ]; then
+	local cur_ra_def=$(uci -q get dhcp.lan.ra_default 2>/dev/null) cur_ula=$(uci -q get network.globals.ula_prefix 2>/dev/null) dhcp_fixed=0
+	if [ -z "$cur_ula" ] && [ -n "$(uci -q get network.duydoan_5g)" ]; then
+		local rhex=$(hexdump -vn 5 -e '"%02x"' /dev/urandom 2>/dev/null)
+		if [ ${#rhex} -ge 10 ]; then
+			uci set network.globals=globals
+			uci set network.globals.ula_prefix="fd$(echo "$rhex" | cut -c1-2):$(echo "$rhex" | cut -c3-6):$(echo "$rhex" | cut -c7-10)::/48"
+			uci commit network
+			net_changed=1
+		fi
+	fi
+	if [ "$cur_ignore" = "1" ] || [ "${dhcp_start:-100}" -lt 100 ] || [ -n "$(uci -q get dhcp.mesh_uplink)" ] || { [ "$cur_ra_def" = "1" ] && [ -n "$(uci -q get network.duydoan_5g)" ]; }; then
 		uci set dhcp.lan.ignore='0'
 		[ "${dhcp_start:-100}" -lt 100 ] && uci set dhcp.lan.start='100'
+		[ -n "$(uci -q get network.duydoan_5g)" ] && {
+			uci set dhcp.lan.ra='server'
+			uci set dhcp.lan.dhcpv6='server'
+			uci -q delete dhcp.lan.ra_flags
+			uci set dhcp.lan.ra_default='2'
+		}
 		uci -q delete dhcp.mesh_uplink
 		uci commit dhcp
+		dhcp_fixed=1
 		net_changed=1
 	fi
+	[ "$net_changed" = "1" ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+	[ "$dhcp_fixed" = "1" ] && /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
 
 	for mi in mesh_sta mesh_80211s; do
 		if [ -n "$(uci -q get "wireless.${mi}")" ]; then
@@ -1599,7 +1647,7 @@ ensure_node_relay_ap() {
 	# Auto-pause user APs sharing uplink_radio only after 20s reload grace, uplink_up=1, and 3 consecutive dead checks
 	if [ -f "$HAD_PEER_FILE" ] && [ "$uplink_up" = "1" ]; then
 		local now_ap last_ap uap uap_if op_ap car_ap iwi_ap dead_uap dc_u
-		now_ap=$(date +%s)
+		now_ap=$(mono_now)
 		last_ap=$(cat "$LAST_RELOAD_FILE" 2>/dev/null || echo 0)
 		if [ $((now_ap - ${last_ap:-0})) -ge 20 ]; then
 			for uap in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
@@ -1648,7 +1696,7 @@ ensure_node_relay_ap() {
 	fi
 	if [ "$radio" = "$uplink_radio" ] && [ "$uplink_up" = "1" ] && [ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "$radio" ] && [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" != "1" ]; then
 		local rts now_s rap_if dead_ap=0 op_r car_r dc_r
-		now_s=$(date +%s)
+		now_s=$(mono_now)
 		if [ ! -f /tmp/doanduy_mesh_relay_ts ]; then
 			echo "$now_s" > /tmp/doanduy_mesh_relay_ts 2>/dev/null || true
 		fi
@@ -1721,7 +1769,7 @@ ensure_node_relay_ap() {
 		# Tự phục hồi nếu Relay AP bị treo do DFS (vd kênh 100 Radar detection làm ath11k dead AP)
 		if [ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "$radio" ] && [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" != "1" ]; then
 			local rts_dfs now_dfs rap_dfs_if dfs_dead=0 car_val op_val iwi_out
-			now_dfs=$(date +%s)
+			now_dfs=$(mono_now)
 			rts_dfs=$(cat /tmp/doanduy_mesh_relay_ts 2>/dev/null || echo 0)
 			if [ "${rts_dfs:-0}" -gt 0 ] && [ $((now_dfs - rts_dfs)) -ge 15 ]; then
 				rap_dfs_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${radio}.interfaces[@.section='mesh_backhaul_ap'].ifname" 2>/dev/null | head -n 1)
@@ -1771,7 +1819,7 @@ ensure_node_relay_ap() {
 	fi
 
 	if [ "$changed" = "1" ]; then
-		date +%s > /tmp/doanduy_mesh_relay_ts 2>/dev/null || true
+		mono_now > /tmp/doanduy_mesh_relay_ts 2>/dev/null || true
 		uci commit wireless
 		safe_wifi_reload 0
 		if [ "$radio" != "$uplink_radio" ]; then
@@ -2621,7 +2669,7 @@ reconcile_once() {
 
 	local cur_role now_s lost_first elapsed up_gw mwhash misses streak uinfo ubssid
 	cur_role=$(get_active_role)
-	now_s=$(date +%s)
+	now_s=$(mono_now)
 
 	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (192.168.1.1)
 	if check_direct_internet; then
@@ -2767,8 +2815,22 @@ reconcile_once() {
 		return 0
 	fi
 
+	# Chống Router có Modem 5G bị tụt xuống Router Phụ khi modem đang quay số/reset khi mới boot
+	if [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && has_local_modem_hw; then
+		local modem_pend=""
+		command -v ubus >/dev/null 2>&1 && modem_pend=$(ubus call network.interface.duydoan_5g status 2>/dev/null | jsonfilter -e '@.pending' 2>/dev/null || true)
+		if [ "$now_s" -lt 180 ] 2>/dev/null || [ "$modem_pend" = "true" ] || [ -f /tmp/duydoan5g_dialing ] || [ -f /tmp/duydoan5g_dialing_duydoan_5g ]; then
+			rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE"
+			[ "$cur_role" != "controller" ] && start_pairing_window "$PAIR_WINDOW_SEC"
+			apply_controller_role
+			is_epoch_current "$my_epoch" || return 0
+			refresh_status_cache
+			return 0
+		fi
+	fi
+
 	# Chưa ghép Mesh -> Luôn sẵn sàng dò sóng Router Chính (Always-Ready)
-	if scan_for_master_mesh; then
+	if { [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && has_local_modem_hw && MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$FOUND_MESH_TIER" = "1" ]; } || 	   { { [ "$CFG_MODE" = "node" ] || ! has_local_modem_hw; } && scan_for_master_mesh; }; then
 		is_epoch_current "$my_epoch" || return 0
 		log_mesh "Phát hiện sóng tối ưu ($FOUND_MESH_SSID tầng $FOUND_MESH_TIER kênh $FOUND_MESH_CHAN trên ${FOUND_MESH_RADIO:-auto} BSSID $FOUND_MESH_BSSID) -> Tự động ghép làm Router Phụ!"
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
@@ -2953,7 +3015,7 @@ case "$1" in
 			now_t=$(date +%s)
 			m_t=$(jsonfilter -i "$CACHE_FILE" -e '@.ts' 2>/dev/null || echo 0)
 			cat "$CACHE_FILE"
-			[ $((now_t - ${m_t:-0})) -gt 6 ] && ( /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 & )
+			{ [ $((now_t - ${m_t:-0})) -gt 6 ] || [ "$now_t" -lt "${m_t:-0}" ]; } && ( /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 & )
 		else
 			refresh_status_cache
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"enabled":false}'

@@ -523,7 +523,7 @@ reset_wwan_after_ip_loss() {
         esac
     fi
     ubus call "network.interface.$iface" up >/dev/null 2>&1 || ifup "$iface" >/dev/null 2>&1 || true
-    LAST_RECOVER_TS=$(date +%s)
+    LAST_RECOVER_TS=$(mono_sec)
     if wait_recovery_online 35; then
         logger -t doanduy-watchdog "iface=$iface recovery=$method result=online"
     else
@@ -906,9 +906,9 @@ case "$1" in
         ;;
     tier1|test-tier1)
         echo "=== BẮT ĐẦU TEST KỊCH BẢN TẦNG 1: DNS & TCP MSS CLAMPING ==="
-        t_start=$(date +%s)
+        t_start=$(mono_sec)
         if heal_tier1_dns_mss; then
-            t_dur=$(( $(date +%s) - t_start ))
+            t_dur=$(( $(mono_sec) - t_start ))
             [ "$t_dur" -lt 1 ] && t_dur=1
             echo ">> KẾT QUẢ: TẦNG 1 THÀNH CÔNG! Thời gian: ${t_dur}s. Internet OK!"
             exit 0
@@ -919,10 +919,10 @@ case "$1" in
         ;;
     tier2|test-tier2)
         echo "=== BẮT ĐẦU TEST KỊCH BẢN TẦNG 2: FAST WWAN SESSION RESET ==="
-        t_start=$(date +%s)
+        t_start=$(mono_sec)
         w_if=$(get_smart_iface)
         if heal_tier2_wwan_session "$w_if"; then
-            t_dur=$(( $(date +%s) - t_start ))
+            t_dur=$(( $(mono_sec) - t_start ))
             echo ">> KẾT QUẢ: TẦNG 2 THÀNH CÔNG! Thời gian: ${t_dur}s. Wi-Fi giữ nguyên 100%!"
             exit 0
         else
@@ -932,10 +932,10 @@ case "$1" in
         ;;
     tier3|test-tier3)
         echo "=== BẮT ĐẦU TEST KỊCH BẢN TẦNG 3: BASEBAND CFUN RESET & CELL FAILOVER ==="
-        t_start=$(date +%s)
+        t_start=$(mono_sec)
         w_if=$(get_smart_iface)
         if heal_tier3_cfun_cell_failover "$w_if"; then
-            t_dur=$(( $(date +%s) - t_start ))
+            t_dur=$(( $(mono_sec) - t_start ))
             echo ">> KẾT QUẢ: TẦNG 3 THÀNH CÔNG! Thời gian: ${t_dur}s. Sóng modem đã phục hồi!"
             exit 0
         else
@@ -1069,6 +1069,12 @@ while true; do
         if_json=$(ubus call network.interface."$ACT_IFACE" status 2>/dev/null)
         if_state=$(echo "$if_json" | jsonfilter -e '@.up' 2>/dev/null)
         if_pending=$(echo "$if_json" | jsonfilter -e '@.pending' 2>/dev/null)
+        if [ "$up_sec" -lt 150 ] && { [ "$if_pending" = "true" ] || [ -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] || [ -f /tmp/duydoan5g_dialing ]; }; then
+            FAIL_STREAK=0
+            SILENT_FREEZE_CNT=0
+            sleep 5
+            continue
+        fi
         if watchdog_interface_enabled "$ACT_IFACE" "$if_json" && [ "$up_sec" -ge 90 ] && [ "$if_state" != "true" ] && [ "$if_pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && [ ! -f /tmp/sms_sending.lock ]; then
             echo "$(date): [Interface Guard] ⚠️ Phát hiện giao diện $ACT_IFACE đang TẮT/DỪNG! Tự động bật lại ngay lập tức (ifup $ACT_IFACE)..." >> "$LOG_FILE"
             ubus call network.interface."$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
@@ -1113,7 +1119,7 @@ while true; do
             SILENT_FREEZE_CNT=0
             if heal_tier2_wwan_session "$ACT_IFACE"; then
                 FAIL_STREAK=0
-                LAST_RECOVER_TS=$(date +%s)
+                LAST_RECOVER_TS=$(mono_sec)
             else
                 FAIL_STREAK=8
             fi
@@ -1141,7 +1147,7 @@ while true; do
         continue
     fi
 
-    CUR_TS=$(date +%s)
+    CUR_TS=$(mono_sec)
     if [ $(( CUR_TS - LAST_RECOVER_TS )) -lt 60 ]; then
         echo "$(date): Đang trong thời gian chờ modem ổn định sau lần chữa trước (Cooldown 60s)..." >> "$LOG_FILE"
         sleep 10
@@ -1149,14 +1155,14 @@ while true; do
     fi
 
     echo "$(date): === 🩺 KHỞI ĐỘNG BÁC SĨ 5G TỰ ĐỘNG CHỮA LÀNH MẠNG (FAIL_STREAK=${FAIL_STREAK}) ===" >> "$LOG_FILE"
-    START_HEAL_S=$(date +%s)
+    START_HEAL_S=$(mono_sec)
     ACT_IFACE=$(get_smart_iface)
 
     # TẦNG 1: SỬA DNS & TCP MSS CLAMPING (~1.5s - ZERO DOWNTIME)
     # Kích hoạt khi mất mạng 3-5 lần liên tiếp (~45-75s)
     if [ "$FAIL_STREAK" -ge 3 ] && [ "$FAIL_STREAK" -lt 6 ]; then
         if heal_tier1_dns_mss; then
-            DUR=$(( $(date +%s) - START_HEAL_S ))
+            DUR=$(( $(mono_sec) - START_HEAL_S ))
             [ "$DUR" -lt 1 ] && DUR=1
             echo "$(date): [Tầng 1 Thành Công] Mạng đã thông suốt trở lại sau ${DUR}s!" >> "$LOG_FILE"
             rotate_log_if_needed
@@ -1178,7 +1184,7 @@ while true; do
     # TẦNG 2: LÀM MỚI PHIÊN WWAN (~25s max, thử 2 nhịp rồi leo thang ngay Tầng 3)
     if [ "$FAIL_STREAK" -ge 6 ] && [ "$FAIL_STREAK" -lt 8 ]; then
         if heal_tier2_wwan_session "$ACT_IFACE"; then
-            LAST_RECOVER_TS=$(date +%s)
+            LAST_RECOVER_TS=$(mono_sec)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
             echo "$(date): [Tầng 2 Thành Công] Mạng đã hồi phục sau ${DUR}s!" >> "$LOG_FILE"
             rotate_log_if_needed
@@ -1196,7 +1202,7 @@ while true; do
     # TẦNG 3: TÁI SINH SÓNG MODEM & CELL FAILOVER (CHỈ KÍCH HOẠT KHI TẦNG 1 & 2 CHƯA PHỤC HỒI)
     if [ "$FAIL_STREAK" -ge 8 ]; then
         if heal_tier3_cfun_cell_failover "$ACT_IFACE"; then
-            LAST_RECOVER_TS=$(date +%s)
+            LAST_RECOVER_TS=$(mono_sec)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
             echo "$(date): [Tầng 3 Thành Công] Sóng modem 5G đã hồi sinh sau ${DUR}s!" >> "$LOG_FILE"
             rotate_log_if_needed
@@ -1230,11 +1236,11 @@ while true; do
         ubus call "network.interface.$ACT_IFACE" down 2>/dev/null || ifdown "$ACT_IFACE" 2>/dev/null
         sleep 2
         ubus call "network.interface.$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
-        LAST_RECOVER_TS=$(date +%s)
+        LAST_RECOVER_TS=$(mono_sec)
 
         # 5. Thăm dò phục hồi
         if wait_recovery_online 30; then
-            LAST_RECOVER_TS=$(date +%s)
+            LAST_RECOVER_TS=$(mono_sec)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
             echo "$(date): [Tầng 4 Thành Công] Khởi động lại giao diện WWAN đã khôi phục kết nối thành công sau ${DUR}s!" >> "$LOG_FILE"
             rotate_log_if_needed
@@ -1247,7 +1253,7 @@ while true; do
             continue
         fi
 
-        DUR=$(( $(date +%s) - START_HEAL_S ))
+        DUR=$(( $(mono_sec) - START_HEAL_S ))
         echo "$(date): [Tầng 4 Báo Cáo] Toàn bộ các tầng tự chữa (kể cả khởi động lại giao diện WWAN) chưa kết nối được sau ${DUR}s." >> "$LOG_FILE"
         rotate_log_if_needed
         send_tg_alert "⚠️ <b>BÁC SĨ 5G CẢNH BÁO: MẠNG CHƯA KHÔI PHỤC!</b>

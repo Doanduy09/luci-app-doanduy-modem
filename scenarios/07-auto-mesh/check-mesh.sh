@@ -110,6 +110,10 @@ get_active_role() { echo controller; }
 get_pairing_remaining() { echo 300; }
 check_direct_internet() { return 1; }
 date() { echo 1200; }
+mono_now() { echo 1200; }
+has_local_modem_hw() { return 1; }
+apply_controller_role() { :; }
+ubus() { echo '{}'; }
 scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH_R"; FOUND_MESH_TIER=2; FOUND_MESH_CHAN=36; FOUND_MESH_BSSID="AA:BB:CC:DD:EE:FF"; FOUND_MESH_RADIO=radio1; return 0; }
 apply_node_role() { echo "tier=$5" > "$fixture/node_applied"; }
 refresh_status_cache() { echo "refreshed" > "$fixture/refreshed"; }
@@ -122,6 +126,15 @@ reconcile_once
 scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH"; FOUND_MESH_TIER=1; FOUND_MESH_CHAN=36; FOUND_MESH_BSSID="11:22:33:44:55:66"; FOUND_MESH_RADIO=radio1; return 0; }
 reconcile_once
 [ "$(cat "$fixture/node_applied")" = "tier=1" ]
+
+# Scenario C2: Cold-boot 5G modem router (<180s monotonic uptime, even if NTP wall clock jumped) NEVER flips to node
+rm -f "$fixture/node_applied"
+get_active_role() { echo standalone; }
+has_local_modem_hw() { return 0; }
+mono_now() { echo 45; }
+date() { echo 999999; }
+reconcile_once
+[ ! -e "$fixture/node_applied" ]
 
 # Scenario D: get_mesh_sta_ifname prefers mesh_sta ifname over unrelated managed STA
 sed -n '/^get_mesh_sta_ifname() {$/,/^# Thử dò Gateway/p' "$auto_mesh" | sed '$d' > "$fixture/fn_sta.sh"
