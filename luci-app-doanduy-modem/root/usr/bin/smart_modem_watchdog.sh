@@ -1033,49 +1033,137 @@ check_silent_pdp_freeze() {
 }
 
 probe_modem_rat_state() {
-    local port="$1" vendor="$2" out=""
+    local port="$1" vendor="$2" out="" cops_out="" act_n=""
     case "$vendor" in
         sierra)
             out=$(wd_at_cmd "$port" "AT!GSTATUS?" 3 2>/dev/null)
-            [ -z "$out" ] && { echo "unknown"; return 0; }
-            if printf '%s\n' "$out" | grep -qiE 'System mode:[[:space:]]*(ENDC|NR5G)|NR5G band:[[:space:]]*n[0-9]'; then
-                echo "5g"
-            elif printf '%s\n' "$out" | grep -qiE 'System mode:[[:space:]]*LTE'; then
-                echo "4g"
-            else
-                echo "other"
+            if [ -n "$out" ]; then
+                if printf '%s\n' "$out" | grep -qiE 'System mode:[[:space:]]*(ENDC|NR5G)|NR5G band:[[:space:]]*n[0-9]'; then
+                    echo "5g"; return 0
+                elif printf '%s\n' "$out" | grep -qiE 'System mode:[[:space:]]*LTE'; then
+                    echo "4g"; return 0
+                fi
             fi
             ;;
-        quectel)
+        quectel|meig)
             out=$(wd_at_cmd "$port" 'AT+QENG="servingcell"' 3 2>/dev/null)
-            [ -z "$out" ] && { echo "unknown"; return 0; }
-            if printf '%s\n' "$out" | grep -qiE 'NR5G-NSA|NR5G-SA'; then
-                echo "5g"
-            elif printf '%s\n' "$out" | grep -qi '"LTE"'; then
-                echo "4g"
-            else
-                echo "other"
+            if [ -n "$out" ] && printf '%s\n' "$out" | grep -q '+QENG:'; then
+                if printf '%s\n' "$out" | grep -qiE 'NR5G-NSA|NR5G-SA'; then
+                    echo "5g"; return 0
+                elif printf '%s\n' "$out" | grep -qi '"LTE"'; then
+                    echo "4g"; return 0
+                fi
             fi
             ;;
         fibocom)
             out=$(wd_at_cmd "$port" "AT+C5GREG?" 3 2>/dev/null)
             if printf '%s\n' "$out" | grep -qE '\+C5GREG:[[:space:]]*[0-9]+,[[:space:]]*(1|5)([^0-9]|$)'; then
-                echo "5g"
-                return 0
+                echo "5g"; return 0
             fi
             out=$(wd_at_cmd "$port" "AT+GTCCINFO?" 3 2>/dev/null)
-            if printf '%s\n' "$out" | grep -qiE 'NR5G|,NR'; then
-                echo "5g"
-            elif printf '%s\n' "$out" | grep -qi 'LTE'; then
-                echo "4g"
-            else
-                echo "other"
+            if [ -n "$out" ] && printf '%s\n' "$out" | grep -qE '^1,(4|9),'; then
+                if printf '%s\n' "$out" | grep -qiE '^1,9,|NR5G|,NR'; then
+                    echo "5g"; return 0
+                else
+                    echo "4g"; return 0
+                fi
             fi
             ;;
-        *)
-            echo "unknown"
+        simcom)
+            out=$(wd_at_cmd "$port" "AT+C5GREG?" 3 2>/dev/null)
+            if printf '%s\n' "$out" | grep -qE '\+C5GREG:[[:space:]]*[0-9]+,[[:space:]]*(1|5)([^0-9]|$)'; then
+                echo "5g"; return 0
+            fi
+            out=$(wd_at_cmd "$port" "AT+CPSI?" 3 2>/dev/null)
+            if printf '%s\n' "$out" | grep -qi 'NR5G'; then
+                echo "5g"; return 0
+            elif printf '%s\n' "$out" | grep -qi 'LTE'; then
+                echo "4g"; return 0
+            fi
             ;;
     esac
+    # Universal 3GPP fallback (Foxconn, Telit, Huawei, Thales, Gosuncn, Neoway, & any card missing vendor AT)
+    out=$(wd_at_cmd "$port" "AT+C5GREG?" 3 2>/dev/null)
+    if printf '%s\n' "$out" | grep -qE '\+C5GREG:[[:space:]]*[0-9]+,[[:space:]]*(1|5)([^0-9]|$)'; then
+        echo "5g"; return 0
+    fi
+    cops_out=$(wd_at_cmd "$port" "AT+COPS?" 3 2>/dev/null)
+    act_n=$(printf '%s\n' "$cops_out" | sed -n 's/.*+COPS:[[:space:]]*[0-9]*,[0-9]*,"[^"]*",\([0-9]*\).*/\1/p' | head -n 1)
+    case "$act_n" in
+        11|12) echo "5g"; return 0 ;;
+        7|8|9|10|13) echo "4g"; return 0 ;;
+    esac
+    out=$(wd_at_cmd "$port" "AT+CEREG?" 3 2>/dev/null)
+    if printf '%s\n' "$out" | grep -qE '\+CEREG:[[:space:]]*[0-9]+,[[:space:]]*(1|5)([^0-9]|$)'; then
+        echo "4g"; return 0
+    fi
+    echo "unknown"
+}
+
+enforce_5g_priority_stage_a() {
+    local port="$1" vendor="$2" platform="$3" touched=0
+    case "$vendor" in
+        sierra)
+            local sr
+            sr=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
+            if [ -n "$sr" ] && ! printf '%s' "$sr" | grep -qiE '0F|LTE and NR5G'; then
+                wd_at_cmd "$port" 'AT!SELRAT=0F' 3 >/dev/null 2>&1
+                wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
+                touched=1
+            fi
+            ;;
+        quectel|meig)
+            [ "$platform" = "hisilicon" ] && return 1
+            local mp ndis acq
+            mp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
+            ndis=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="nr5g_disable_mode"' 3 2>/dev/null | tr -d '\r' | grep -i '"nr5g_disable_mode"' | head -n 1)
+            if printf '%s' "$ndis" | grep -qE ',[[:space:]]*[12]([^0-9]|$)'; then
+                wd_at_cmd "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' 3 >/dev/null 2>&1
+                touched=1
+            fi
+            if [ -n "$mp" ] && { printf '%s' "$mp" | grep -q 'AUTO' || ! printf '%s' "$mp" | grep -q 'LTE' || ! printf '%s' "$mp" | grep -q 'NR5G'; }; then
+                wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
+                touched=1
+            fi
+            acq=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order"' 3 2>/dev/null | tr -d '\r' | grep -i '"rat_acq_order"' | head -n 1)
+            if [ -n "$acq" ] && printf '%s' "$acq" | grep -q 'NR5G' && ! printf '%s' "$acq" | grep -qE ',[[:space:]]*"?NR5G'; then
+                wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' 3 >/dev/null 2>&1
+                touched=1
+            fi
+            ;;
+        fibocom)
+            local gt_line rat_num tail_bands
+            gt_line=$(wd_at_cmd "$port" "AT+GTACT?" 3 2>/dev/null | tr -d '\r' | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
+            if [ -n "$gt_line" ]; then
+                rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
+                if [ -n "$rat_num" ] && [ "$rat_num" != "17" ] && [ "$rat_num" != "2" ] && [ "$rat_num" != "14" ]; then
+                    tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
+                    wd_at_cmd "$port" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" 3 >/dev/null 2>&1
+                    touched=1
+                fi
+            else
+                local fmp
+                fmp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
+                if [ -n "$fmp" ] && printf '%s' "$fmp" | grep -q 'AUTO'; then
+                    wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
+                    touched=1
+                fi
+            fi
+            ;;
+        simcom)
+            [ "$platform" = "lte" ] || [ "$platform" = "asrmicro" ] && return 1
+            local cnmp caps
+            cnmp=$(wd_at_cmd "$port" "AT+CNMP?" 3 2>/dev/null | tr -d '\r' | sed -n 's/.*+CNMP:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
+            if [ "$cnmp" = "2" ]; then
+                caps=$(wd_at_cmd "$port" "AT+CNMP=?" 3 2>/dev/null | tr -d '\r')
+                if printf '%s' "$caps" | grep -qE '(^|[^0-9])109([^0-9]|$)'; then
+                    wd_at_cmd "$port" "AT+CNMP=109" 3 >/dev/null 2>&1
+                    touched=1
+                fi
+            fi
+            ;;
+    esac
+    [ "$touched" = "1" ]
 }
 
 modem_link_is_idle() {
@@ -1091,7 +1179,7 @@ modem_link_is_idle() {
 }
 
 monitor_5g_recovery() {
-    local cur_ts up_sec bmode seen_tmp seen_cfg band_cfg band_tmp meta_file iface dev port vendor rat cops_out recovered=0
+    local cur_ts up_sec bmode seen_tmp seen_cfg band_cfg band_tmp meta_file iface dev port vendor platform rat cops_out
     cur_ts=$(mono_sec)
     if [ "${WATCHDOG_5G_FORCE_CHECK:-0}" != "1" ]; then
         [ $(( cur_ts - ${LAST_5G_CHECK_TS:-0} )) -lt 180 ] && return 0
@@ -1105,7 +1193,7 @@ monitor_5g_recovery() {
 
     meta_file="${WATCHDOG_META_FILE:-/tmp/duydoan5g_modem_meta_${iface}}"
     [ -f "$meta_file" ] || meta_file="${WATCHDOG_META_FALLBACK:-/tmp/duydoan5g_modem_meta}"
-    META_MODE=""; META_VENDOR=""; META_USB_VID=""
+    META_MODE=""; META_VENDOR=""; META_PLATFORM=""; META_USB_VID=""
     [ -f "$meta_file" ] && . "$meta_file" 2>/dev/null
     [ "$META_MODE" = "phone_dhcp" ] && return 0
 
@@ -1122,12 +1210,15 @@ monitor_5g_recovery() {
     esac
 
     vendor="${META_VENDOR:-}"
+    platform="${META_PLATFORM:-}"
     if [ -z "$vendor" ]; then
         if is_quectel_modem; then vendor="quectel"; else vendor="generic"; fi
     fi
     case "$vendor" in
-        sierra|quectel|fibocom) ;;
-        *) return 0 ;;
+        openluat) return 0 ;;
+    esac
+    case "$platform" in
+        asrmicro|lte) return 0 ;;
     esac
 
     port=$(get_at_port)
@@ -1173,38 +1264,16 @@ monitor_5g_recovery() {
     [ "$STUCK_4G_STREAK" -lt 2 ] && return 0
     [ "$cur_ts" -lt "${NR_NEXT_TRY_TS:-0}" ] && return 0
 
-    # Stage A: Khong ngat ket noi - ep lai uu tien 5G+4G neu modem dang de Auto/thieu NR5G
-    if [ "$vendor" = "sierra" ]; then
-        local sr
-        sr=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
-        if [ -n "$sr" ] && ! printf '%s' "$sr" | grep -qiE '0F|LTE and NR5G'; then
-            wd_at_cmd "$port" 'AT!SELRAT=0F' 3 >/dev/null 2>&1
-            wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
-            sleep "${WATCHDOG_5G_WAIT:-5}"
-            if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
-                recovered=1
-                echo "$(date): [5G Recovery] Phát hiện kẹt 4G ở SELRAT Auto -> Đặt AT!SELRAT=0F đã bắt lại 5G ngay (0s gián đoạn)!" >> "$LOG_FILE"
-                logger -t doanduy-watchdog "iface=$iface action=5g_stage_a result=5g_restored"
-            fi
+    # Stage A: Khong ngat ket noi - ep lai uu tien 5G+4G cho dung vendor card WWAN
+    if enforce_5g_priority_stage_a "$port" "$vendor" "$platform"; then
+        sleep "${WATCHDOG_5G_WAIT:-5}"
+        if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
+            touch "$seen_tmp" 2>/dev/null || true
+            STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0
+            echo "$(date): [5G Recovery] Ép ưu tiên 5G+4G ($vendor) -> Đã bắt lại sóng 5G ngay (0s gián đoạn)!" >> "$LOG_FILE"
+            logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_a result=5g_restored"
+            return 0
         fi
-    elif [ "$vendor" = "quectel" ]; then
-        local mp
-        mp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r')
-        if [ -n "$mp" ] && { ! printf '%s' "$mp" | grep -q 'LTE' || ! printf '%s' "$mp" | grep -q 'NR5G'; }; then
-            wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
-            sleep "${WATCHDOG_5G_WAIT:-5}"
-            if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
-                recovered=1
-                echo "$(date): [5G Recovery] Quectel mode_pref -> LTE:NR5G đã bắt lại 5G!" >> "$LOG_FILE"
-                logger -t doanduy-watchdog "iface=$iface action=5g_stage_a result=5g_restored"
-            fi
-        fi
-    fi
-
-    if [ "$recovered" = "1" ]; then
-        touch "$seen_tmp" 2>/dev/null || true
-        STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0
-        return 0
     fi
 
     # Stage B: Chi re-attach nhe khi duong truyen ranh (<= 50 KB/s) va theo backoff 20m -> 1h -> 4h
@@ -1216,26 +1285,28 @@ monitor_5g_recovery() {
 
     if [ "$vendor" = "sierra" ] && [ $(( ${NR_RETRY_CNT:-0} % 2 )) -eq 0 ]; then
         echo "$(date): [5G Recovery] Đang rỗi & kẹt 4G trên $vendor -> Kích thích tìm lại sóng 5G (SELRAT 04 -> 0F)..." >> "$LOG_FILE"
-        logger -t doanduy-watchdog "iface=$iface action=5g_stage_b_selrat retry=${NR_RETRY_CNT:-0}"
+        logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_b_selrat retry=${NR_RETRY_CNT:-0}"
         wd_at_cmd "$port" 'AT!SELRAT=04' 3 >/dev/null 2>&1
         sleep 2
         wd_at_cmd "$port" 'AT!SELRAT=0F' 3 >/dev/null 2>&1
         wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
     else
         echo "$(date): [5G Recovery] Đang rỗi & kẹt 4G trên $vendor -> Làm mới sóng RF an toàn (AT+CFUN=4 -> 1)..." >> "$LOG_FILE"
-        logger -t doanduy-watchdog "iface=$iface action=5g_stage_b_cfun retry=${NR_RETRY_CNT:-0}"
+        logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_b_cfun retry=${NR_RETRY_CNT:-0}"
         wd_at_cmd "$port" 'AT+CFUN=4' 3 >/dev/null 2>&1
         sleep 2
         wd_at_cmd "$port" 'AT+CFUN=1' 3 >/dev/null 2>&1
         command -v ubus >/dev/null 2>&1 && ubus call network.interface."$iface" up >/dev/null 2>&1 || true
     fi
 
+    HEALTHY_STREAK=0
+    SLEEP_INTERVAL=20
     sleep "${WATCHDOG_5G_WAIT:-5}"
     if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
         touch "$seen_tmp" 2>/dev/null || true
         STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0
-        echo "$(date): [5G Recovery] Đã tự bắt lại sóng 5G thành công!" >> "$LOG_FILE"
-        logger -t doanduy-watchdog "iface=$iface action=5g_stage_b result=5g_restored"
+        echo "$(date): [5G Recovery] Đã tự bắt lại sóng 5G thành công ($vendor)!" >> "$LOG_FILE"
+        logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_b result=5g_restored"
         return 0
     fi
 

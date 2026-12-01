@@ -846,15 +846,63 @@ ensure_5g_priority_rat() {
     case "$bmode" in
         4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only) return 0 ;;
     esac
-    if [ "$MODEM_VENDOR" = "sierra" ]; then
-        local sr
-        sr=$(safe_at_once "$AT_PORT" "AT!SELRAT?" | tr -d '\r')
-        if printf '%s' "$sr" | grep -qiE '00,[[:space:]]*Automatic'; then
-            safe_at_once "$AT_PORT" 'AT!SELRAT=0F' >/dev/null
-            safe_at_once "$AT_PORT" 'AT!SELACQ=NR5G,LTE' >/dev/null
-            logger -t duydoan5g "Sierra 5G+4G priority enforced (AT!SELRAT=0F on $AT_PORT)"
-        fi
-    fi
+    case "$MODEM_VENDOR" in
+        sierra)
+            local sr
+            sr=$(safe_at_once "$AT_PORT" "AT!SELRAT?" | tr -d '\r')
+            if printf '%s' "$sr" | grep -qiE '00,[[:space:]]*Automatic'; then
+                safe_at_once "$AT_PORT" 'AT!SELRAT=0F' >/dev/null
+                safe_at_once "$AT_PORT" 'AT!SELACQ=NR5G,LTE' >/dev/null
+                logger -t duydoan5g "Sierra 5G+4G priority enforced (AT!SELRAT=0F on $AT_PORT)"
+            fi
+            ;;
+        quectel|meig)
+            [ "$MODEM_PLATFORM" = "hisilicon" ] && return 0
+            local mp acq ndis
+            mp=$(safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="mode_pref"' | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
+            [ -n "$mp" ] || return 0
+            ndis=$(safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="nr5g_disable_mode"' | tr -d '\r' | grep -i '"nr5g_disable_mode"' | head -n 1)
+            printf '%s' "$ndis" | grep -qE ',[[:space:]]*[12]([^0-9]|$)' &&                 safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="nr5g_disable_mode",0' >/dev/null
+            if printf '%s' "$mp" | grep -q 'AUTO' || ! printf '%s' "$mp" | grep -q 'LTE' || ! printf '%s' "$mp" | grep -q 'NR5G'; then
+                safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' >/dev/null
+                logger -t duydoan5g "$MODEM_VENDOR mode_pref -> LTE:NR5G on $AT_PORT"
+            fi
+            acq=$(safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="rat_acq_order"' | tr -d '\r' | grep -i '"rat_acq_order"' | head -n 1)
+            if [ -n "$acq" ] && printf '%s' "$acq" | grep -q 'NR5G' && ! printf '%s' "$acq" | grep -qE ',[[:space:]]*"?NR5G'; then
+                safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' >/dev/null
+            fi
+            ;;
+        fibocom)
+            local gt_line rat_num tail_bands
+            gt_line=$(safe_at_once "$AT_PORT" "AT+GTACT?" | tr -d '\r' | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
+            if [ -n "$gt_line" ]; then
+                rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
+                if [ -n "$rat_num" ] && [ "$rat_num" != "17" ] && [ "$rat_num" != "2" ] && [ "$rat_num" != "14" ]; then
+                    tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
+                    safe_at_once "$AT_PORT" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" >/dev/null
+                    logger -t duydoan5g "Fibocom GTACT -> 17,6,3 on $AT_PORT"
+                fi
+            else
+                local fmp
+                fmp=$(safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="mode_pref"' | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
+                if [ -n "$fmp" ] && printf '%s' "$fmp" | grep -q 'AUTO'; then
+                    safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' >/dev/null
+                fi
+            fi
+            ;;
+        simcom)
+            [ "$MODEM_PLATFORM" = "lte" ] || [ "$MODEM_PLATFORM" = "asrmicro" ] && return 0
+            local cnmp caps
+            cnmp=$(safe_at_once "$AT_PORT" "AT+CNMP?" | tr -d '\r' | sed -n 's/.*+CNMP:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
+            if [ "$cnmp" = "2" ]; then
+                caps=$(safe_at_once "$AT_PORT" "AT+CNMP=?" | tr -d '\r')
+                if printf '%s' "$caps" | grep -qE '(^|[^0-9])109([^0-9]|$)'; then
+                    safe_at_once "$AT_PORT" "AT+CNMP=109" >/dev/null
+                    logger -t duydoan5g "SIMCom 5G+4G priority enforced (AT+CNMP=109 on $AT_PORT)"
+                fi
+            fi
+            ;;
+    esac
 }
 
 async_populate_modem_meta() {

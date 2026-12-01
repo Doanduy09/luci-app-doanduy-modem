@@ -141,4 +141,93 @@ MOCK_NOW=2500
 monitor_5g_recovery
 ! grep -qE 'SELRAT=|CFUN=' "$fixture/at_calls"
 
-echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, and 5G recovery tests.'
+
+# Case E: Quectel stuck in LTE/AUTO restores mode_pref + rat_acq_order in Stage A (0s drop)
+cat > "$fixture/meta" << 'EOF'
+META_MODE='cm_qmi'
+META_VENDOR='quectel'
+META_PLATFORM='qualcomm'
+EOF
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=3000; MOCK_Q_OK=0
+: > "$fixture/at_calls"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        'AT+QENG="servingcell"') [ "$MOCK_Q_OK" = "1" ] && echo '+QENG: "NR5G-NSA",...' || echo '+QENG: "servingcell","NOCONN","LTE","FDD",452,04,...' ;;
+        'AT+QNWPREFCFG="mode_pref"') echo '+QNWPREFCFG: "mode_pref",AUTO' ;;
+        'AT+QNWPREFCFG="nr5g_disable_mode"') echo '+QNWPREFCFG: "nr5g_disable_mode",0' ;;
+        'AT+QNWPREFCFG="rat_acq_order"') echo '+QNWPREFCFG: "rat_acq_order",LTE:NR5G:WCDMA' ;;
+        'AT+QNWPREFCFG="mode_pref",LTE:NR5G') MOCK_Q_OK=1; echo "OK" ;;
+    esac
+}
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' "$fixture/at_calls"
+grep -qx 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' "$fixture/at_calls"
+! grep -q 'AT+CFUN=4' "$fixture/at_calls"
+
+# Case F: Fibocom FM350-GL at GTACT=20 preserves locked bands and switches to 17,6,3,<bands>
+cat > "$fixture/meta" << 'EOF'
+META_MODE='mtk_pcie'
+META_VENDOR='fibocom'
+META_PLATFORM='mediatek'
+EOF
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=4000; MOCK_F_OK=0
+: > "$fixture/at_calls"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT+C5GREG?") [ "$MOCK_F_OK" = "1" ] && echo '+C5GREG: 0,1' || echo '+C5GREG: 0,0' ;;
+        "AT+GTCCINFO?") echo '1,4,452,04,657a,09068303,1700,27,103,76' ;;
+        "AT+GTACT?") echo '+GTACT: 20,6,3,101,103,5041,5078' ;;
+        "AT+GTACT=17,6,3,101,103,5041,5078") MOCK_F_OK=1; echo "OK" ;;
+    esac
+}
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT+GTACT=17,6,3,101,103,5041,5078' "$fixture/at_calls"
+! grep -q 'AT+CFUN=4' "$fixture/at_calls"
+
+# Case G: SIMCom 5G (SIM8200) switches CNMP=2 -> CNMP=109 when supported, Foxconn uses universal Stage B CFUN=4/1
+cat > "$fixture/meta" << 'EOF'
+META_MODE='cm_mbim'
+META_VENDOR='simcom'
+META_PLATFORM='qualcomm'
+EOF
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=5000; MOCK_S_OK=0
+: > "$fixture/at_calls"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT+C5GREG?") [ "$MOCK_S_OK" = "1" ] && echo '+C5GREG: 0,1' || echo '+C5GREG: 0,0' ;;
+        "AT+CPSI?") echo '+CPSI: LTE,Online,...' ;;
+        "AT+CNMP?") echo '+CNMP: 2' ;;
+        "AT+CNMP=?") echo '+CNMP: (2,13,14,38,55,71,109)' ;;
+        "AT+CNMP=109") MOCK_S_OK=1; echo "OK" ;;
+    esac
+}
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT+CNMP=109' "$fixture/at_calls"
+
+cat > "$fixture/meta" << 'EOF'
+META_MODE='cm_mbim'
+META_VENDOR='foxconn'
+META_PLATFORM='qualcomm'
+EOF
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=6000; MOCK_FX_OK=0
+: > "$fixture/at_calls"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT+C5GREG?") [ "$MOCK_FX_OK" = "1" ] && echo '+C5GREG: 0,1' || echo '+C5GREG: 0,0' ;;
+        "AT+COPS?") echo '+COPS: 0,0,"Carrier",13' ;;
+        "AT+CFUN=1") MOCK_FX_OK=1; echo "OK" ;;
+    esac
+}
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT+CFUN=4' "$fixture/at_calls"
+grep -qx 'AT+CFUN=1' "$fixture/at_calls"
+
+echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, and all-WWAN 5G recovery tests.'
