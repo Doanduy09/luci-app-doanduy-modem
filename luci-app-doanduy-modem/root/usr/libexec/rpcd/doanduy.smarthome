@@ -87,6 +87,7 @@ if cmd == "list" then
       actions_json = "string", capabilities_json = "string", meta_json = "string",
     },
     removeDevice = { id = "string" },
+    updateDevice = { id = "string", name = "string", room = "string", category = "string", category_label = "string", aliases = "string" },
     saveDeviceAction = {
       id = "string", action_id = "string", label = "string", icon = "string", kind = "string",
       url = "string", body = "string", ip = "string", port = 0, payload = "string",
@@ -103,7 +104,7 @@ if cmd == "call" then
   local method = arg[2]
   local mutations = {
     saveHubConfig = true, saveController = true, removeController = true,
-    addDevice = true, removeDevice = true, saveDeviceAction = true,
+    addDevice = true, removeDevice = true, updateDevice = true, saveDeviceAction = true,
     removeDeviceAction = true, learnButton = true,
   }
   if mutations[method] and os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
@@ -143,6 +144,8 @@ if cmd == "call" then
     out_json(drivers.add_device(params, reg))
   elseif method == "removeDevice" then
     out_json(drivers.remove_device(params, reg))
+  elseif method == "updateDevice" then
+    out_json(drivers.update_device(params, reg))
   elseif method == "saveDeviceAction" then
     out_json(drivers.save_device_action(params, reg))
   elseif method == "removeDeviceAction" then

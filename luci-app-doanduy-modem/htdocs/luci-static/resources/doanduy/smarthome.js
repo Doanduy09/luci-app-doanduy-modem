@@ -10,6 +10,7 @@ var callSHStatus    = rpc.declare({ object: 'doanduy.smarthome', method: 'status
 var callSHSaveCtrl  = rpc.declare({ object: 'doanduy.smarthome', method: 'saveController', params: ['id', 'kind', 'name', 'room', 'ip', 'mac', 'device_id', 'local_key', 'control_type'], expect: { } });
 var callSHRmCtrl    = rpc.declare({ object: 'doanduy.smarthome', method: 'removeController', params: ['id'], expect: { } });
 var callSHRemove    = rpc.declare({ object: 'doanduy.smarthome', method: 'removeDevice', params: ['id'], expect: { } });
+var callSHUpdate    = rpc.declare({ object: 'doanduy.smarthome', method: 'updateDevice', params: ['id', 'name', 'room', 'category', 'category_label', 'aliases'], expect: { } });
 var callSHSaveAct   = rpc.declare({ object: 'doanduy.smarthome', method: 'saveDeviceAction', params: ['id', 'action_id', 'label', 'icon', 'kind', 'url', 'body', 'ip', 'port', 'payload', 'dp', 'dp_val', 'style'], expect: { } });
 var callSHRmAct     = rpc.declare({ object: 'doanduy.smarthome', method: 'removeDeviceAction', params: ['id', 'action_id'], expect: { } });
 var callSHControl   = rpc.declare({ object: 'doanduy.smarthome', method: 'controlDevice', params: ['id', 'op', 'value', 'button', 'dry_run'], expect: { } });
@@ -35,6 +36,7 @@ return baseclass.extend({
             searchTimer: null,
             learnDevices: {},
             editActionDev: {},
+            editDevId: null,
             showCtrlsPanel: false,
             modalTab: 'auto',
             autoDraft: null,
@@ -139,21 +141,81 @@ return baseclass.extend({
                     subMeta += ' • qua ' + findCtrlName(dev.controller_id || 's06_default');
                 }
 
+                var aliasText = (Array.isArray(dev.aliases) && dev.aliases.length > 0) ? (' • 🎙️ ' + dev.aliases.join(', ')) : '';
+                var isEditingDev = (state.editDevId === dev.id);
                 var cardHeader = E('div', { style: 'display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 10px;' }, [
                     E('div', {}, [
                         E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, catIcon(dev.category) + ' ' + dev.name),
-                        E('div', { style: 'font-size: 11.5px; color: #64748b;' }, subMeta)
+                        E('div', { style: 'font-size: 11.5px; color: #64748b;' }, subMeta + aliasText)
                     ]),
-                    mkBtn('🗑️', 'font-size: 11px; padding: 3px 8px; color: #dc2626; border-color: #fecaca; background: #fef2f2;', function() {
-                        if (!confirm('Xóa thiết bị "' + dev.name + '"?')) return;
-                        callSHRemove(dev.id).then(function(r) {
-                            if (r && Array.isArray(r.devices)) state.devices = r.devices;
+                    E('div', { style: 'display: flex; gap: 5px; flex-shrink: 0;' }, [
+                        mkBtn(isEditingDev ? '✖️' : '✏️ Sửa', 'font-size: 11px; padding: 3px 8px; color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff;', function() {
+                            state.editDevId = isEditingDev ? null : dev.id;
                             renderDeviceCards();
-                        });
-                    })
+                        }),
+                        mkBtn('🗑️', 'font-size: 11px; padding: 3px 8px; color: #dc2626; border-color: #fecaca; background: #fef2f2;', function() {
+                            if (!confirm('Xóa thiết bị "' + dev.name + '"?')) return;
+                            callSHRemove(dev.id).then(function(r) {
+                                if (r && Array.isArray(r.devices)) state.devices = r.devices;
+                                renderDeviceCards();
+                            });
+                        })
+                    ])
                 ]);
 
                 var bodyNodes = [];
+                if (isEditingDev) {
+                    var edName = E('input', { type: 'text', class: 'cbi-input-text', value: dev.name || '', placeholder: 'VD: Quạt phòng khách', style: 'width: 100%; font-size: 12.5px; padding: 6px 8px;' });
+                    var edRoom = E('input', { type: 'text', class: 'cbi-input-text', value: dev.room || '', placeholder: 'VD: Phòng khách', style: 'width: 100%; font-size: 12.5px; padding: 6px 8px;' });
+                    var catOpts = [
+                        ['fan', '🌀 Quạt (Điều khiển: bật/tắt quạt)'],
+                        ['light', '💡 Đèn (Điều khiển: bật/tắt đèn)'],
+                        ['plug', '🔌 Ổ cắm / Công tắc'],
+                        ['ac', '❄️ Máy lạnh'],
+                        ['tv', '📺 Tivi'],
+                        ['curtain', '🪟 Rèm cửa'],
+                        ['security', '🚨 Chống trộm'],
+                        ['camera', '📹 Camera'],
+                        ['audio', '🔊 Loa'],
+                        ['other', '📦 Thiết bị khác']
+                    ];
+                    var edCat = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; padding: 6px 8px;' }, catOpts.map(function(o) {
+                        var attrs = { value: o[0] };
+                        if ((dev.category || 'other') === o[0]) attrs.selected = 'selected';
+                        return E('option', attrs, o[1]);
+                    }));
+                    var edAliases = E('input', {
+                        type: 'text', class: 'cbi-input-text',
+                        value: Array.isArray(dev.aliases) ? dev.aliases.join(', ') : '',
+                        placeholder: 'Tên gọi thêm (cách nhau dấu phẩy): quạt, ổ cắm 188',
+                        style: 'width: 100%; font-size: 12.5px; padding: 6px 8px;'
+                    });
+                    bodyNodes.push(E('div', { style: 'background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px; margin-bottom: 10px;' }, [
+                        E('div', { style: 'display: grid; grid-template-columns: 1fr 1fr; gap: 8px;' }, [
+                            E('div', {}, [ E('div', { style: 'font-size: 11px; font-weight: 700; color: #1e3a8a; margin-bottom: 3px;' }, 'Tên thiết bị'), edName ]),
+                            E('div', {}, [ E('div', { style: 'font-size: 11px; font-weight: 700; color: #1e3a8a; margin-bottom: 3px;' }, 'Phòng'), edRoom ])
+                        ]),
+                        E('div', { style: 'margin-top: 7px;' }, [ E('div', { style: 'font-size: 11px; font-weight: 700; color: #1e3a8a; margin-bottom: 3px;' }, 'Loại để loa nhận lệnh giọng nói'), edCat ]),
+                        E('div', { style: 'margin-top: 7px;' }, [ E('div', { style: 'font-size: 11px; font-weight: 700; color: #1e3a8a; margin-bottom: 3px;' }, 'Tên gọi thêm bằng giọng nói (cách nhau dấu phẩy)'), edAliases ]),
+                        E('div', { style: 'display: flex; gap: 6px; margin-top: 9px;' }, [
+                            mkBtn('💾 Lưu & Đồng bộ Loa/Hub', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px; padding: 6px 11px;', function() {
+                                var nm = edName.value.trim();
+                                if (!nm) { ui.addNotification(null, E('p', 'Nhập tên thiết bị trước khi lưu!'), 'warning'); return; }
+                                callSHUpdate(dev.id, nm, edRoom.value.trim() || 'Nhà', edCat.value, '', edAliases.value.trim()).then(function(r) {
+                                    ui.addNotification(null, E('p', (r && r.message) || 'Đã lưu & đồng bộ!'), (r && r.ok) ? 'info' : 'error');
+                                    if (r && r.ok) {
+                                        state.editDevId = null;
+                                        refreshStatus();
+                                    }
+                                });
+                            }),
+                            mkBtn('Hủy', 'font-size: 12px; padding: 6px 10px;', function() {
+                                state.editDevId = null;
+                                renderDeviceCards();
+                            })
+                        ])
+                    ]));
+                }
                 var isPowerSwitch = (drv === 'tuya_switch' || drv === 'http_relay' || drv === 'tasmota' || drv === 'shelly' || drv === 'wled' || drv === 'yeelight' || drv === 'sonoff_diy');
                 if (drv === 'tuya_ir_ac' || dev.type === 'ac') {
                     var st = dev.state || { power: false, temp: 26, mode: 'cool', fan: 'auto', swing: false };
@@ -595,7 +657,7 @@ return baseclass.extend({
             runDashboardAutoScan(false);
         };
         setInterval(function() {
-            if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel) {
+            if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel && !state.editDevId) {
                 refreshStatus();
             }
         }, 15000);

@@ -365,8 +365,81 @@ local function add_device(params, reg)
 
     reg.devices[#reg.devices + 1] = new_dev
     save_registry(reg)
+    sync_speakers_async(reg)
     out_json({ ok = true, message = "Đã thêm: " .. new_dev.name, device = new_dev, devices = reg.devices })
 
+  end)()
+  return _res
+end
+
+local function sync_speakers_async(reg)
+  local seen = {}
+  local function queue_ip(raw_ip)
+    local ip = trim(raw_ip)
+    if ip ~= "" and not seen[ip] and is_private_lan_ip(ip, false) then
+      seen[ip] = true
+      os.execute("wget -q -T 2 -O /dev/null 'http://" .. ip .. ":8088/api/smarthome/sync' >/dev/null 2>&1 &")
+    end
+  end
+  for _, c in ipairs(reg.controllers or {}) do
+    if c.kind == "esp32_voice" or c.port == 8995 then queue_ip(c.ip) end
+  end
+  local cf = io.open("/etc/duytv_r1_music_clients", "r")
+  if cf then
+    for line in cf:lines() do
+      local ip = trim(line)
+      if ip:match("^%d+%.%d+%.%d+%.%d+$") then queue_ip(ip) end
+    end
+    cf:close()
+  end
+end
+
+local function update_device(params, reg)
+  local _res = nil
+  local function out_json(t) _res = t end
+  ;(function()
+    local did = trim(params.id)
+    local target = nil
+    for _, d in ipairs(reg.devices or {}) do
+      if d.id == did then target = d; break end
+    end
+    if not target then out_json({ ok = false, message = "Không tìm thấy thiết bị" }); return end
+
+    local new_name = trim(params.name)
+    if new_name == "" then out_json({ ok = false, message = "Tên thiết bị không được để trống" }); return end
+    target.name = new_name
+
+    if params.room ~= nil then
+      local rm = trim(params.room)
+      if rm ~= "" then target.room = rm end
+    end
+    if params.category ~= nil and trim(params.category) ~= "" then
+      local cat = sanitize_category(params.category)
+      target.category = cat
+      if cat == "ac" then target.type = "ac"
+      elseif target.driver == "tuya_switch" or target.driver == "http_relay" or target.driver == "tasmota" or target.driver == "shelly" or target.driver == "sonoff_diy" then
+        target.type = "switch"
+      end
+    end
+    if params.category_label ~= nil then
+      local cl = trim(params.category_label)
+      target.category_label = (cl ~= "") and cl or nil
+    end
+    if params.aliases ~= nil then
+      local arr, seen = {}, {}
+      for part in tostring(params.aliases):gmatch("[^,;]+") do
+        local a = trim(part)
+        if a ~= "" and not seen[a:lower()] then
+          seen[a:lower()] = true
+          arr[#arr + 1] = a
+        end
+      end
+      target.aliases = arr
+    end
+
+    save_registry(reg)
+    sync_speakers_async(reg)
+    out_json({ ok = true, message = "Đã lưu \"" .. target.name .. "\" & đồng bộ Hub + Loa", device = target, devices = reg.devices })
   end)()
   return _res
 end
@@ -382,6 +455,7 @@ local function remove_device(params, reg)
     end
     reg.devices = kept
     save_registry(reg)
+    if removed then sync_speakers_async(reg) end
     local kv = load_key_vault()
     if kv[did] then kv[did] = nil; save_key_vault(kv) end
     out_json({ ok = removed, message = removed and "Đã xóa thiết bị" or "Không tìm thấy thiết bị", devices = kept })
@@ -852,6 +926,7 @@ return {
   save_controller = save_controller,
   remove_controller = remove_controller,
   add_device = add_device,
+  update_device = update_device,
   remove_device = remove_device,
   save_device_action = save_device_action,
   remove_device_action = remove_device_action,
