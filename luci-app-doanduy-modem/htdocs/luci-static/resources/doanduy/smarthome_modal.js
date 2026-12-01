@@ -717,11 +717,16 @@ return baseclass.extend({
         modalCard.appendChild(modalPanes.ctrl);
         modalCard.appendChild(modalPanes.tv);
 
-        function openAddModal(tabKey, triggerAutoScan) {
+        function openAddModal(tabKey, triggerAutoScan, presetItem) {
             modalOverlay.style.display = 'flex';
             var k = tabKey || 'auto';
             switchModalTab(k);
-            if (k === 'auto' && triggerAutoScan) runSmartLanScan();
+            if (k === 'auto' && presetItem && presetItem.ip) {
+                autoIpIn.value = presetItem.ip;
+                renderAutoPreview(presetItem);
+            } else if (k === 'auto' && triggerAutoScan) {
+                runSmartLanScan();
+            }
             if (k === 'ir') runSearch();
             if (k === 'ctrl') runLanScanIntoModal();
             if (k === 'tv') renderModalTVs();

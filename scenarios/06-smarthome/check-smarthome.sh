@@ -18,6 +18,17 @@ grep -q 'is_voice_speaker_host' "$DI_LUA"
 grep -q 'via_node' "$DI_LUA"
 grep -q 'parsed.ip' "$NET_LUA"
 
+SH_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome.js"
+SHM_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome_modal.js"
+
+grep -q 'brctl showmacs br-lan' "$ST_LUA"
+grep -q 'runDashboardAutoScan' "$SH_JS"
+grep -q 'presetItem' "$SHM_JS"
+grep -q 'math.floor' "$NET_LUA"
+
+if command -v node >/dev/null 2>&1; then
+  node -c "$SH_JS" "$SHM_JS"
+fi
 if command -v luac5.1 >/dev/null 2>&1; then
   luac5.1 -p "$NET_LUA" "$ST_LUA" "$DI_LUA"
 fi

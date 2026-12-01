@@ -168,6 +168,46 @@ local function read_lan_hosts()
       end
     end
   end
+  -- Gắn nhãn Router Phụ cho thiết bị đi qua cổng tunnel/WDS trên br-lan (vd r1lan_tun L2 bridge)
+  local tun_ports = {}
+  local lp = io.popen("ls /sys/class/net/br-lan/brif 2>/dev/null")
+  if lp then
+    for ifn in lp:lines() do
+      local low = ifn:lower()
+      if low:find("r1lan", 1, true) or low:find("tun", 1, true) or low:find("wds", 1, true) or low:match("%-sta%d*$") then
+        local pno = tonumber(trim(read_file("/sys/class/net/br-lan/brif/" .. ifn .. "/port_no") or ""))
+        if pno then tun_ports[pno] = ifn end
+      end
+    end
+    lp:close()
+  end
+  if next(tun_ports) then
+    local default_node = "Router Phụ"
+    if mraw and mraw ~= "" then
+      local okm2, mst2 = pcall(cjson.decode, mraw)
+      if okm2 and type(mst2) == "table" and type(mst2.peers) == "table" and mst2.peers[1] then
+        local p1 = mst2.peers[1]
+        default_node = "Router Phụ" .. ((p1.model and p1.model ~= "" and p1.model ~= "Router Phụ") and (" (" .. p1.model .. ")") or "")
+      end
+    end
+    local bm = io.popen("brctl showmacs br-lan 2>/dev/null")
+    if bm then
+      local tun_macs = {}
+      for line in bm:lines() do
+        local pnum, mmac, is_loc = line:match("^%s*(%d+)%s+([%x:]+)%s+(%S+)")
+        if pnum and mmac and is_loc == "no" and tun_ports[tonumber(pnum)] then
+          tun_macs[mmac:lower()] = true
+        end
+      end
+      bm:close()
+      for _, he in pairs(hosts) do
+        local hm = (he.mac or ""):lower()
+        if hm ~= "" and tun_macs[hm] and (not he.via_node or he.via_node == "") then
+          he.via_node = default_node
+        end
+      end
+    end
+  end
   return hosts
 end
 
@@ -355,7 +395,11 @@ local function read_lan_tvs()
     local ok, dec = pcall(cjson.decode, raw)
     if ok and type(dec) == "table" then
       for _, tv in ipairs(dec) do
-        tvs[#tvs + 1] = { id = tv.id, name = tv.name, brand = tv.brand, ip = tv.ip }
+        local mac = (tv.mac or ""):lower()
+        local nm = (tv.name or ""):lower()
+        if not mac:match("^fc:7c:02:") and not nm:find("phicomm", 1, true) then
+          tvs[#tvs + 1] = { id = tv.id, name = tv.name, brand = tv.brand, ip = tv.ip }
+        end
       end
     end
   end

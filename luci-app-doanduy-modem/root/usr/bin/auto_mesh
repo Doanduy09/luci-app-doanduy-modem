@@ -140,6 +140,29 @@ if pn then
 	pn:close()
 end
 
+local assoc_macs = {}
+local piw = io.popen("iwinfo 2>/dev/null")
+if piw then
+	local ifaces = {}
+	for line in piw:lines() do
+		local ifn = line:match("^(%S+)%s+ESSID:")
+		if ifn then ifaces[#ifaces + 1] = ifn end
+		end
+	piw:close()
+	for _, ifn in ipairs(ifaces) do
+		local pa = io.popen("iwinfo " .. ifn .. " assoclist 2>/dev/null")
+		if pa then
+			for aline in pa:lines() do
+				local am = aline:match("^([%x:]+)%s+[%-0-9]+%s+dBm")
+				if am then assoc_macs[am:lower()] = true end
+			end
+			pa:close()
+		end
+	end
+end
+for _, h in pairs(hosts) do
+	if h.mac and assoc_macs[h.mac:lower()] then h.online = true end
+end
 local arr = {}
 for _, h in pairs(hosts) do arr[#arr + 1] = h end
 table.sort(arr, function(a, b) return a.ip < b.ip end)
@@ -2549,7 +2572,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		rsub=$(printf '%s' "$pmeta" | jsonfilter -e '@.lan_subnet' 2>/dev/null)
 		case "$rsub" in
 			192.168.1.0/24|"") ;;
-			192.168.*.*/24) ip route replace "$rsub" via "$nip" dev br-lan 2>/dev/null || true ;;
+			192.168.*.*/24) [ ! -e /sys/class/net/r1lan_tun ] && ip route replace "$rsub" via "$nip" dev br-lan 2>/dev/null || true ;;
 		esac
 		ap_m=$(parse_dump_peer_metrics "$wds_dump" "$nmac")
 		ap_s="${ap_m%|*}"

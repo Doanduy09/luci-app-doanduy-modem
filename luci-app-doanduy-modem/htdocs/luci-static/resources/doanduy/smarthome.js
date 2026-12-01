@@ -14,6 +14,7 @@ var callSHSaveAct   = rpc.declare({ object: 'doanduy.smarthome', method: 'saveDe
 var callSHRmAct     = rpc.declare({ object: 'doanduy.smarthome', method: 'removeDeviceAction', params: ['id', 'action_id'], expect: { } });
 var callSHControl   = rpc.declare({ object: 'doanduy.smarthome', method: 'controlDevice', params: ['id', 'op', 'value', 'button', 'dry_run'], expect: { } });
 var callSHLearn     = rpc.declare({ object: 'doanduy.smarthome', method: 'learnButton', params: ['id', 'button', 'label'], expect: { } });
+var callSHScanLan   = rpc.declare({ object: 'doanduy.smarthome', method: 'scanLanSmartDevices', expect: { } });
 
 var catIcon          = function(c) { return shModal.catIcon(c); };
 var mkBtn            = function(l, s, fn) { return shModal.mkBtn(l, s, fn); };
@@ -41,8 +42,8 @@ return baseclass.extend({
         };
 
         var modalMgr = null;
-        function openAddModal(tabKey, triggerAutoScan) {
-            if (modalMgr) modalMgr.open(tabKey, triggerAutoScan);
+        function openAddModal(tabKey, triggerAutoScan, presetItem) {
+            if (modalMgr) modalMgr.open(tabKey, triggerAutoScan, presetItem);
         }
 
         // 1. HEADER TOOLBAR + ROOM PILLS (Front & Center)
@@ -493,6 +494,64 @@ return baseclass.extend({
         }
 
 
+        var autoDiscBox = E('div', { style: 'margin-top: 12px; display: none; padding: 11px 13px; background: #ecfdf5; border: 1.5px solid #86efac; border-radius: 10px;' });
+        var autoDiscInFlight = false;
+        var autoDiscLastTs = 0;
+
+        function renderAutoDiscoveryBox(items, scanning) {
+            autoDiscBox.innerHTML = '';
+            if (scanning) {
+                autoDiscBox.style.display = 'block';
+                autoDiscBox.appendChild(E('div', { style: 'font-size: 12.5px; font-weight: 700; color: #047857;' }, '🔍 Đang tự quét thiết bị thông minh mới (Ổ cắm, Loa, Đèn, TV, Camera) trên Router Chính & Router Phụ...'));
+                return;
+            }
+            var pending = (items || []).filter(function(d) { return d && !d.already_added && d.confidence !== 'generic'; });
+            var prio = { tuya_switch: 5, esp32_voice: 5, tasmota: 4, shelly: 4, wled: 4, yeelight: 4, sonoff_diy: 4, http_relay: 4, smart_actions: 3, android_tv: 2, camera_lan: 1 };
+            pending.sort(function(a, b) {
+                return (prio[b.suggested_driver] || 0) - (prio[a.suggested_driver] || 0);
+            });
+            if (pending.length === 0) {
+                autoDiscBox.style.display = 'none';
+                return;
+            }
+            autoDiscBox.style.display = 'block';
+            autoDiscBox.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;' }, [
+                E('span', { style: 'font-size: 13px; font-weight: 800; color: #065f46;' }, '📡 Tự Quét Phát Hiện ' + pending.length + ' Thiết Bị Mới Chưa Thêm (Router Chính & Router Phụ)'),
+                mkBtn('🔄 Tự quét lại', 'font-size: 11.5px; padding: 4px 10px; background: #ffffff; color: #047857; border-color: #6ee7b7;', function() { runDashboardAutoScan(true); })
+            ]));
+            var listWrap = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 8px;' });
+            pending.forEach(function(it) {
+                listWrap.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #ffffff; border: 1px solid #a7f3d0; border-radius: 8px; flex-wrap: wrap;' }, [
+                    E('div', { style: 'flex: 1; min-width: 170px;' }, [
+                        E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0f172a;' }, catIcon(it.suggested_category) + ' ' + (it.suggested_name || it.ip)),
+                        E('div', { style: 'font-size: 11px; color: #475569; margin-top: 2px;' }, (it.detected_kind || '') + ' • ' + it.ip + (it.via_node ? (' • 📡 ' + it.via_node) : ''))
+                    ]),
+                    mkBtn('➕ Thêm Ngay', 'background: #059669; color: #ffffff; border-color: #059669; font-size: 11.5px; padding: 5px 10px;', function() {
+                        openAddModal('auto', false, it);
+                    })
+                ]));
+            });
+            autoDiscBox.appendChild(listWrap);
+        }
+
+        function runDashboardAutoScan(force) {
+            var nowMs = Date.now();
+            if (autoDiscInFlight) return;
+            if (!force && autoDiscLastTs > 0 && (nowMs - autoDiscLastTs) < 45000) return;
+            autoDiscInFlight = true;
+            if (state.autoScanItems.length === 0 || force) renderAutoDiscoveryBox([], true);
+            callSHScanLan().then(function(r) {
+                autoDiscLastTs = Date.now();
+                var devs = (r && Array.isArray(r.devices)) ? r.devices : [];
+                state.autoScanItems = devs;
+                renderAutoDiscoveryBox(devs, false);
+            }).catch(function() {
+                if (state.autoScanItems.length === 0) autoDiscBox.style.display = 'none';
+            }).then(function() {
+                autoDiscInFlight = false;
+            });
+        }
+
         function refreshStatus() {
             callSHStatus().then(function(res) {
                 if (!res || !res.ok) return;
@@ -506,6 +565,7 @@ return baseclass.extend({
                 renderRoomPills();
                 renderDeviceCards();
                 renderControllers();
+                if (state.autoScanItems.length > 0 && !autoDiscInFlight) renderAutoDiscoveryBox(state.autoScanItems, false);
             }).catch(function() {
                 ctrlStrip.innerHTML = '<span style="color:#b91c1c;font-weight:700;">⚠️ Lỗi kết nối RPCD Smart Home</span>';
             });
@@ -520,6 +580,7 @@ return baseclass.extend({
             headerBar,
             roomBar,
             devicesGrid,
+            autoDiscBox,
             ctrlStrip,
             ctrlManagerBox,
             modalMgr.overlay
@@ -531,6 +592,7 @@ return baseclass.extend({
                 hasLoadedOnce = true;
                 refreshStatus();
             }
+            runDashboardAutoScan(false);
         };
         setInterval(function() {
             if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel) {

@@ -591,7 +591,7 @@ local function sniff_tuya_udp(wait_ms)
   if #fds == 0 then return found end
   local deadline = now_ms() + (tonumber(wait_ms) or 500)
   while true do
-    local rem = deadline - now_ms()
+    local rem = math.floor(deadline - now_ms())
     if rem <= 0 then break end
     local rc = nixio.poll(fds, rem)
     if not rc or rc <= 0 then break end

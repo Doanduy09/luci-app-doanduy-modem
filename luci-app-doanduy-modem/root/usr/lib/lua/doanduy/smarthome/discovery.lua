@@ -550,7 +550,9 @@ local function fingerprint_ip(ip, hint_port, open_ports_set, lan_hosts, lan_tvs,
     profile.detected_kind = "Thiết bị Tuya Smart LAN (Port 6668 / v3.5)"
     profile.suggested_driver = "tuya_switch"
     profile.suggested_category = tuya_cat
-    profile.suggested_name = (hname ~= "" and not hname:lower():find("^lwip")) and hname or ("Thiết bị Tuya (" .. ip .. ")")
+    local low_h = hname:lower()
+    local is_gen_h = (low_h == "" or low_h == "wlan0" or low_h == "localhost" or low_h == "unknown" or low_h:find("^lwip") or low_h:find("^espressif"))
+    profile.suggested_name = (not is_gen_h) and hname or ((tuya_cat == "plug") and ("Ổ Cắm / Công Tắc Tuya (" .. ip .. ")") or ("Thiết bị Tuya (" .. ip .. ")"))
     profile.brand = "Tuya Wi-Fi Local"
     profile.needs_fields = { "device_id", "local_key", "dp" }
     profile.meta.tuya_device_id = (tudp and tudp.gwId) or ""
@@ -651,7 +653,8 @@ local function scan_lan_smart_devices(reg, lan_hosts)
     local t0 = now_ms()
     local lan_tvs = read_lan_tvs()
     local voice_st = http_get_json(HUB_HTTP .. "/status", 1)
-    local tuya_udp = sniff_tuya_udp(450)
+    local tuya_udp = sniff_tuya_udp(750)
+    local vclients = (type(voice_st) == "table" and type(voice_st.esp32_clients) == "table") and voice_st.esp32_clients or {}
     local cand_map, cand_ips = {}, {}
     local function add_cand(ip)
       if is_private_lan_ip(ip, false) and not cand_map[ip] then
@@ -660,11 +663,12 @@ local function scan_lan_smart_devices(reg, lan_hosts)
       end
     end
     for ip, h in pairs(lan_hosts) do
-      if h.online or (h.name and h.name ~= "") or tuya_udp[ip] then add_cand(ip) end
+      if h.online or (h.name and h.name ~= "") or tuya_udp[ip] or vclients[ip] or (is_voice_speaker_host and is_voice_speaker_host(h)) then add_cand(ip) end
     end
     for _, tv in ipairs(lan_tvs) do add_cand(tv.ip) end
     for _, c in ipairs(reg.controllers or {}) do add_cand(c.ip) end
     for ip, _ in pairs(tuya_udp) do add_cand(ip) end
+    for ip, _ in pairs(vclients) do add_cand(ip) end
 
     local scan_ports = { 80, 554, 5555, 6466, 6668, 8008, 8080, 8081, 8090, 8990, 55443 }
     local targets = {}
@@ -683,7 +687,7 @@ local function scan_lan_smart_devices(reg, lan_hosts)
       local pset = open_map[ip] or {}
       local hcat = infer_category_from_text(h.name or "", "none")
       local is_registered = is_ip_or_mac_registered(reg, ip, h.mac)
-      if next(pset) or tuya_udp[ip] or is_esp32_host(h) or is_registered or hcat == "camera" or hcat == "security" then
+      if next(pset) or tuya_udp[ip] or is_esp32_host(h) or (is_voice_speaker_host and is_voice_speaker_host(h)) or vclients[ip] or is_registered or hcat == "camera" or hcat == "security" then
         profiles[#profiles + 1] = fingerprint_ip(ip, nil, pset, lan_hosts, lan_tvs, voice_st, tuya_udp, reg)
       end
     end

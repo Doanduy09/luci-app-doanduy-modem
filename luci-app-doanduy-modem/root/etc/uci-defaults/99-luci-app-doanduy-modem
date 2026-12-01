@@ -198,8 +198,10 @@ if [ -x /etc/init.d/sysfixtine_mesh ]; then
     /etc/init.d/sysfixtine_mesh disable 2>/dev/null
     rm -f /etc/init.d/sysfixtine_mesh 2>/dev/null
 fi
-/etc/init.d/doanduy_mesh enable 2>/dev/null
-/etc/init.d/doanduy_mesh start >/dev/null 2>&1
+if ! /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
+    /etc/init.d/doanduy_mesh enable 2>/dev/null
+    /etc/init.d/doanduy_mesh start >/dev/null 2>&1
+fi
 /etc/init.d/doanduy_auto enable 2>/dev/null
 [ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh apply >/dev/null 2>&1
 ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
