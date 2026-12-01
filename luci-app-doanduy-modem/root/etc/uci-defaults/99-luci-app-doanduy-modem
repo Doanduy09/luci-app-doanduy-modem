@@ -216,6 +216,14 @@ if [ "$(uci -q get dropbear.main.DirectInterface)" = "lan" ]; then
     /etc/init.d/dropbear restart >/dev/null 2>&1 || true
 fi
 
+# Loai bo cac feed ben thu 3 khong ton tai tren downloads.immortalwrt.org de apk update / LuCI Phan mem khong bao loi code 5
+if [ -f /etc/apk/repositories.d/distfeeds.list ]; then
+    sed -i -E '/(downloads\.immortalwrt\.org|mirrors\.vsean\.net).*\/(luci_app_modemdata|modemdata|passwall2?|passwall_packages|video|nss_packages|sqm_scripts_nss|qmodem)\/packages\.adb([[:space:]]|$)/d' /etc/apk/repositories.d/distfeeds.list 2>/dev/null || true
+fi
+if [ -f /etc/opkg/distfeeds.conf ]; then
+    sed -i -E '/(downloads\.immortalwrt\.org|mirrors\.vsean\.net).*\/(luci_app_modemdata|modemdata|passwall2?|passwall_packages|video|nss_packages|sqm_scripts_nss|qmodem)([[:space:]]|$)/d' /etc/opkg/distfeeds.conf 2>/dev/null || true
+fi
+
 # 6. Xoa cache LuCI va tai lai ubus rpcd de nhan widget Overview + method moi
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
