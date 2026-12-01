@@ -949,7 +949,7 @@ EOF
                         rat="lte_nr"
                     elif printf '%s' "$sr_out" | grep -qiE '04|06|LTE Only'; then
                         rat="lte_only"
-                    elif printf '%s' "$sr_out" | grep -qiE '11|NR5G Only'; then
+                    elif printf '%s' "$sr_out" | grep -qiE '05|11|5G Only|NR5G Only'; then
                         rat="nr_only"
                     else
                         rat="auto"
@@ -1009,7 +1009,7 @@ EOF
                             rat_lbl="Chỉ 4G LTE"
                             ;;
                         nr_only)
-                            send_at_direct "$port" 'AT!SELRAT=11' >/dev/null 2>&1
+                            send_at_direct "$port" 'AT!SELRAT=05' >/dev/null 2>&1
                             rat_lbl="Chỉ 5G NR"
                             ;;
                         *)

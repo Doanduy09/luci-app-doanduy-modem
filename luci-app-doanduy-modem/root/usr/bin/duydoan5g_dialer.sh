@@ -839,6 +839,24 @@ log_ca_aggregation_status() {
     logger -t duydoan5g "CA status ($MODEM_VENDOR/$IFNAME): $summary"
 }
 
+ensure_5g_priority_rat() {
+    [ -c "$AT_PORT" ] || return 0
+    local bmode
+    bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || cat /tmp/band_lock_mode 2>/dev/null || echo "")
+    case "$bmode" in
+        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only) return 0 ;;
+    esac
+    if [ "$MODEM_VENDOR" = "sierra" ]; then
+        local sr
+        sr=$(safe_at_once "$AT_PORT" "AT!SELRAT?" | tr -d '\r')
+        if printf '%s' "$sr" | grep -qiE '00,[[:space:]]*Automatic'; then
+            safe_at_once "$AT_PORT" 'AT!SELRAT=0F' >/dev/null
+            safe_at_once "$AT_PORT" 'AT!SELACQ=NR5G,LTE' >/dev/null
+            logger -t duydoan5g "Sierra 5G+4G priority enforced (AT!SELRAT=0F on $AT_PORT)"
+        fi
+    fi
+}
+
 async_populate_modem_meta() {
     (
         exec 8>&-
@@ -851,6 +869,7 @@ async_populate_modem_meta() {
         done
         detect_modem_profile
         [ -c "$AT_PORT" ] && sync_sim_status
+        [ -c "$AT_PORT" ] && ensure_5g_priority_rat
         write_modem_meta
         log_ca_aggregation_status
     ) >/dev/null 2>&1 7>&- 8>&- &
@@ -906,6 +925,7 @@ pre_dial_prepare() {
         [ -n "$lte_f" ] && [ -n "$lte_p" ] && safe_at_once "$AT_PORT" "AT+QNWLOCK=\"common/4g\",1,${lte_f},${lte_p}" >/dev/null
         [ -n "$nr_p" ] && [ -n "$nr_f" ] && safe_at_once "$AT_PORT" "AT+QNWLOCK=\"common/5g\",${nr_p},${nr_f},${nr_scs:-1},${nr_b:-41}" >/dev/null
     fi
+    ensure_5g_priority_rat
     write_modem_meta
 }
 
