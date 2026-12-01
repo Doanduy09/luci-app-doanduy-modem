@@ -491,10 +491,9 @@ function M.pack_v34(key, seqno, cmd, payload)
 end
 
 function M.unpack_v34(key, frame)
-  if #frame < 56 or sub(frame, 1, 4) ~= PREFIX_55AA then
+  if #frame < 52 or sub(frame, 1, 4) ~= PREFIX_55AA then
     return nil, "bad_prefix"
   end
-  local hdr16 = sub(frame, 1, 16)
   local seqno = be_to_u32(frame, 5)
   local cmd = be_to_u32(frame, 9)
   local msg_len = be_to_u32(frame, 13)
@@ -502,22 +501,20 @@ function M.unpack_v34(key, frame)
   if #frame < total_len or msg_len < 36 then
     return nil, "incomplete_frame"
   end
-  local enc = sub(frame, 17, total_len - 36)
+  local raw_body_end = total_len - 36
   local rx_hmac = sub(frame, total_len - 35, total_len - 4)
-  if hmac_sha256(key, hdr16 .. enc) ~= rx_hmac then
+  if hmac_sha256(key, sub(frame, 1, raw_body_end)) ~= rx_hmac then
     return nil, "hmac_mismatch"
   end
-  local pt = pkcs7_unpad(M.aes128_ecb_decrypt(key, enc))
+  local body_len = raw_body_end - 16
   local retcode = 0
-  if #pt >= 4 and cmd ~= M.CMD_SESS_KEY_NEG_RESP then
-    if sub(pt, 1, 1) ~= "{" and sub(pt, 1, 3) ~= "3.4" then
-      retcode = be_to_u32(pt, 1)
-      pt = sub(pt, 5)
-    end
-  elseif #pt >= 52 and cmd == M.CMD_SESS_KEY_NEG_RESP then
-    retcode = be_to_u32(pt, 1)
-    pt = sub(pt, 5)
+  local enc_start = 17
+  if body_len >= 4 and (body_len % 16) == 4 then
+    retcode = be_to_u32(frame, 17)
+    enc_start = 21
   end
+  local enc = sub(frame, enc_start, raw_body_end)
+  local pt = (#enc >= 16 and (#enc % 16) == 0) and pkcs7_unpad(M.aes128_ecb_decrypt(key, enc)) or ""
   return { seqno = seqno, cmd = cmd, retcode = retcode, payload = pt }
 end
 
