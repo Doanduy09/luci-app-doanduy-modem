@@ -368,8 +368,158 @@ function M.aes128_gcm_decrypt(key, iv, ciphertext, aad, expected_tag)
   return gctr(rk, inc32(J0), ciphertext)
 end
 
+local INV_SBOX = {}
+for i = 0, 255 do INV_SBOX[SBOX[i]] = i end
+
+local function gmul(a, b)
+  local p = 0
+  for _ = 1, 8 do
+    if band(b, 1) == 1 then p = bxor(p, a) end
+    a = xtime(a)
+    b = rshift(b, 1)
+  end
+  return p
+end
+
+local function aes128_decrypt_block(rk, blk)
+  local s0,s1,s2,s3, s4,s5,s6,s7, s8,s9,s10,s11, s12,s13,s14,s15 = byte(blk, 1, 16)
+  local ko = 160
+  s0=bxor(s0,rk[ko+1]); s1=bxor(s1,rk[ko+2]); s2=bxor(s2,rk[ko+3]); s3=bxor(s3,rk[ko+4])
+  s4=bxor(s4,rk[ko+5]); s5=bxor(s5,rk[ko+6]); s6=bxor(s6,rk[ko+7]); s7=bxor(s7,rk[ko+8])
+  s8=bxor(s8,rk[ko+9]); s9=bxor(s9,rk[ko+10]); s10=bxor(s10,rk[ko+11]); s11=bxor(s11,rk[ko+12])
+  s12=bxor(s12,rk[ko+13]); s13=bxor(s13,rk[ko+14]); s14=bxor(s14,rk[ko+15]); s15=bxor(s15,rk[ko+16])
+
+  for r = 9, 0, -1 do
+    local b0,b1,b2,b3     = INV_SBOX[s0],  INV_SBOX[s13], INV_SBOX[s10], INV_SBOX[s7]
+    local b4,b5,b6,b7     = INV_SBOX[s4],  INV_SBOX[s1],  INV_SBOX[s14], INV_SBOX[s11]
+    local b8,b9,b10,b11   = INV_SBOX[s8],  INV_SBOX[s5],  INV_SBOX[s2],  INV_SBOX[s15]
+    local b12,b13,b14,b15 = INV_SBOX[s12], INV_SBOX[s9],  INV_SBOX[s6],  INV_SBOX[s3]
+    local rk_o = r * 16
+    b0=bxor(b0,rk[rk_o+1]); b1=bxor(b1,rk[rk_o+2]); b2=bxor(b2,rk[rk_o+3]); b3=bxor(b3,rk[rk_o+4])
+    b4=bxor(b4,rk[rk_o+5]); b5=bxor(b5,rk[rk_o+6]); b6=bxor(b6,rk[rk_o+7]); b7=bxor(b7,rk[rk_o+8])
+    b8=bxor(b8,rk[rk_o+9]); b9=bxor(b9,rk[rk_o+10]); b10=bxor(b10,rk[rk_o+11]); b11=bxor(b11,rk[rk_o+12])
+    b12=bxor(b12,rk[rk_o+13]); b13=bxor(b13,rk[rk_o+14]); b14=bxor(b14,rk[rk_o+15]); b15=bxor(b15,rk[rk_o+16])
+    if r > 0 then
+      local function imix(a,b,c,d)
+        return bxor(gmul(a,14),gmul(b,11),gmul(c,13),gmul(d,9)),
+               bxor(gmul(a,9),gmul(b,14),gmul(c,11),gmul(d,13)),
+               bxor(gmul(a,13),gmul(b,9),gmul(c,14),gmul(d,11)),
+               bxor(gmul(a,11),gmul(b,13),gmul(c,9),gmul(d,14))
+      end
+      s0,s1,s2,s3     = imix(b0,b1,b2,b3)
+      s4,s5,s6,s7     = imix(b4,b5,b6,b7)
+      s8,s9,s10,s11   = imix(b8,b9,b10,b11)
+      s12,s13,s14,s15 = imix(b12,b13,b14,b15)
+    else
+      s0,s1,s2,s3, s4,s5,s6,s7, s8,s9,s10,s11, s12,s13,s14,s15 = b0,b1,b2,b3, b4,b5,b6,b7, b8,b9,b10,b11, b12,b13,b14,b15
+    end
+  end
+  return char(s0,s1,s2,s3, s4,s5,s6,s7, s8,s9,s10,s11, s12,s13,s14,s15)
+end
+
+local function pkcs7_pad(s)
+  local pad = 16 - (#s % 16)
+  return s .. string.rep(char(pad), pad)
+end
+
+local function pkcs7_unpad(s)
+  if not s or #s == 0 then return "" end
+  local last = byte(s, #s)
+  if last >= 1 and last <= 16 and last <= #s then
+    for i = #s - last + 1, #s do
+      if byte(s, i) ~= last then return s end
+    end
+    return sub(s, 1, #s - last)
+  end
+  return s
+end
+
+function M.aes128_ecb_encrypt(key, data)
+  local rk = aes128_expand_key(key)
+  local out = {}
+  for i = 1, #data, 16 do
+    local blk = sub(data, i, i + 15)
+    if #blk == 16 then out[#out + 1] = aes128_encrypt_block(rk, blk) end
+  end
+  return concat(out)
+end
+
+function M.aes128_ecb_decrypt(key, data)
+  local rk = aes128_expand_key(key)
+  local out = {}
+  for i = 1, #data, 16 do
+    local blk = sub(data, i, i + 15)
+    if #blk == 16 then out[#out + 1] = aes128_decrypt_block(rk, blk) end
+  end
+  return concat(out)
+end
+
+-- MD5("yGAdlopoPVldABfn") = 6c1ec8e2bb9bb59ab50b0daf649b410a
+local TUYA_UDP_KEY = char(108,30,200,226,187,155,181,154,181,11,13,175,100,155,65,10)
+local PREFIX_55AA = "\0\0\85\170"
+local SUFFIX_55AA = "\0\0\170\85"
+local VERSION_HDR_34 = "3.4" .. string.rep("\0", 12)
+
+function M.decrypt_udp_6667(pkt)
+  if type(pkt) ~= "string" then return nil end
+  local plain_js = pkt:match("(%b{})")
+  if plain_js then return plain_js end
+  if #pkt >= 44 and sub(pkt, 1, 4) == PREFIX_55AA and sub(pkt, #pkt - 3, #pkt) == SUFFIX_55AA then
+    local enc = sub(pkt, 21, #pkt - 8)
+    if #enc >= 16 and (#enc % 16) == 0 then
+      local dec = pkcs7_unpad(M.aes128_ecb_decrypt(TUYA_UDP_KEY, enc))
+      local js = dec:match("(%b{})")
+      if js then return js end
+    end
+  end
+  return nil
+end
+
 M.sha256 = sha256
 M.hmac_sha256 = hmac_sha256
+
+function M.pack_v34(key, seqno, cmd, payload)
+  local body = payload or ""
+  if not NO_PROTOCOL_HEADER[cmd] then
+    body = VERSION_HDR_34 .. body
+  end
+  local enc = M.aes128_ecb_encrypt(key, pkcs7_pad(body))
+  local msg_len = #enc + 36
+  local hdr16 = PREFIX_55AA .. u32_to_be(seqno) .. u32_to_be(cmd) .. u32_to_be(msg_len)
+  local tag = hmac_sha256(key, hdr16 .. enc)
+  return hdr16 .. enc .. tag .. SUFFIX_55AA
+end
+
+function M.unpack_v34(key, frame)
+  if #frame < 56 or sub(frame, 1, 4) ~= PREFIX_55AA then
+    return nil, "bad_prefix"
+  end
+  local hdr16 = sub(frame, 1, 16)
+  local seqno = be_to_u32(frame, 5)
+  local cmd = be_to_u32(frame, 9)
+  local msg_len = be_to_u32(frame, 13)
+  local total_len = 16 + msg_len
+  if #frame < total_len or msg_len < 36 then
+    return nil, "incomplete_frame"
+  end
+  local enc = sub(frame, 17, total_len - 36)
+  local rx_hmac = sub(frame, total_len - 35, total_len - 4)
+  if hmac_sha256(key, hdr16 .. enc) ~= rx_hmac then
+    return nil, "hmac_mismatch"
+  end
+  local pt = pkcs7_unpad(M.aes128_ecb_decrypt(key, enc))
+  local retcode = 0
+  if #pt >= 4 and cmd ~= M.CMD_SESS_KEY_NEG_RESP then
+    if sub(pt, 1, 1) ~= "{" and sub(pt, 1, 3) ~= "3.4" then
+      retcode = be_to_u32(pt, 1)
+      pt = sub(pt, 5)
+    end
+  elseif #pt >= 52 and cmd == M.CMD_SESS_KEY_NEG_RESP then
+    retcode = be_to_u32(pt, 1)
+    pt = sub(pt, 5)
+  end
+  return { seqno = seqno, cmd = cmd, retcode = retcode, payload = pt }
+end
 
 -- =============================================================================
 -- TUYA v3.5 PACK / UNPACK & SESSION KEY NEGOTIATION
@@ -458,11 +608,25 @@ local function recv_v35_frame(sock, key, timeout_s)
   return M.unpack_v35(key, hdr .. rest)
 end
 
-function M.connect(ip, dev_id, local_key, timeout_s)
-  if not local_key or #local_key ~= 16 then
-    return nil, "local_key_must_be_16_bytes"
+local function recv_v34_frame(sock, key, timeout_s)
+  local deadline = os.time() + (timeout_s or 3)
+  local hdr, err = recv_exact(sock, 16, deadline)
+  if not hdr then return nil, err end
+  if sub(hdr, 1, 4) ~= PREFIX_55AA then
+    return nil, "invalid_magic"
   end
+  local msg_len = be_to_u32(hdr, 13)
+  if msg_len < 36 or msg_len > 65536 then
+    return nil, "bad_len"
+  end
+  local rest, rerr = recv_exact(sock, msg_len, deadline)
+  if not rest then return nil, rerr end
+  return M.unpack_v34(key, hdr .. rest)
+end
+
+local function connect_once(ip, dev_id, local_key, timeout_s, proto_ver)
   timeout_s = timeout_s or 3
+  local is_v34 = (tostring(proto_ver or "3.5") == "3.4")
   local sock, err = nixio.connect(ip, 6668)
   if not sock then
     return nil, "tcp_connect_failed: " .. tostring(err)
@@ -471,13 +635,15 @@ function M.connect(ip, dev_id, local_key, timeout_s)
   pcall(function() sock:setopt("socket", "sndtimeo", timeout_s, 0) end)
   pcall(function() sock:setopt("tcp", "nodelay", 1) end)
 
+  local pack_fn = is_v34 and M.pack_v34 or M.pack_v35
+  local recv_fn = is_v34 and recv_v34_frame or recv_v35_frame
   local seqno = 1
   local local_nonce = rand_bytes(16)
-  local step1 = M.pack_v35(local_key, seqno, M.CMD_SESS_KEY_NEG_START, local_nonce)
+  local step1 = pack_fn(local_key, seqno, M.CMD_SESS_KEY_NEG_START, local_nonce)
   seqno = seqno + 1
   sock:send(step1)
 
-  local resp, rerr = recv_v35_frame(sock, local_key, timeout_s)
+  local resp, rerr = recv_fn(sock, local_key, timeout_s)
   if not resp then
     sock:close()
     return nil, "handshake_step2_failed: " .. tostring(rerr)
@@ -495,34 +661,52 @@ function M.connect(ip, dev_id, local_key, timeout_s)
   end
 
   local step3_payload = hmac_sha256(local_key, remote_nonce)
-  local step3 = M.pack_v35(local_key, seqno, M.CMD_SESS_KEY_NEG_FINISH, step3_payload)
+  local step3 = pack_fn(local_key, seqno, M.CMD_SESS_KEY_NEG_FINISH, step3_payload)
   seqno = seqno + 1
   sock:send(step3)
 
-  local sess_key = M.derive_session_key(local_key, local_nonce, remote_nonce)
+  local sess_key = is_v34 and M.aes128_ecb_encrypt(local_key, xor_bytes(local_nonce, remote_nonce)) or M.derive_session_key(local_key, local_nonce, remote_nonce)
   return {
     sock = sock,
     ip = ip,
     dev_id = dev_id,
     sess_key = sess_key,
     seqno = seqno,
+    proto_ver = is_v34 and "3.4" or "3.5",
   }
 end
 
+function M.connect(ip, dev_id, local_key, timeout_s, proto_ver)
+  if not local_key or #local_key ~= 16 then
+    return nil, "local_key_must_be_16_bytes"
+  end
+  local first_v = (tostring(proto_ver or "") == "3.4") and "3.4" or "3.5"
+  local ctx, err = connect_once(ip, dev_id, local_key, timeout_s, first_v)
+  if ctx then return ctx end
+  if err and (err:find("closed", 1, true) or err:find("invalid_magic", 1, true) or err:find("timeout", 1, true)) then
+    local alt_v = (first_v == "3.4") and "3.5" or "3.4"
+    local ctx2, err2 = connect_once(ip, dev_id, local_key, timeout_s, alt_v)
+    if ctx2 then return ctx2 end
+    return nil, err .. " | fallback(" .. alt_v .. "): " .. tostring(err2)
+  end
+  return nil, err
+end
+
 local function send_cmd(ctx, cmd, json_str)
-  local pkt = M.pack_v35(ctx.sess_key, ctx.seqno, cmd, json_str)
+  local pkt = (ctx.proto_ver == "3.4") and M.pack_v34(ctx.sess_key, ctx.seqno, cmd, json_str) or M.pack_v35(ctx.sess_key, ctx.seqno, cmd, json_str)
   ctx.seqno = ctx.seqno + 1
   ctx.sock:send(pkt)
 end
 
 local function recv_dps(ctx, timeout_s)
   local deadline = os.time() + (timeout_s or 3)
+  local recv_fn = (ctx.proto_ver == "3.4") and recv_v34_frame or recv_v35_frame
   while os.time() <= deadline do
-    local msg, err = recv_v35_frame(ctx.sock, ctx.sess_key, math.max(1, deadline - os.time()))
+    local msg, err = recv_fn(ctx.sock, ctx.sess_key, math.max(1, deadline - os.time()))
     if not msg then return nil, err end
     if msg.payload and #msg.payload > 0 then
       local js = msg.payload
-      if sub(js, 1, 3) == "3.5" and #js >= 15 then
+      if (sub(js, 1, 3) == "3.5" or sub(js, 1, 3) == "3.4") and #js >= 15 then
         js = sub(js, 16)
       end
       local ok, dec = pcall(cjson.decode, js)
@@ -538,8 +722,8 @@ local function recv_dps(ctx, timeout_s)
   return nil, "timeout"
 end
 
-function M.status(ip, dev_id, local_key, timeout_s)
-  local ctx, err = M.connect(ip, dev_id, local_key, timeout_s)
+function M.status(ip, dev_id, local_key, timeout_s, proto_ver)
+  local ctx, err = M.connect(ip, dev_id, local_key, timeout_s, proto_ver)
   if not ctx then return nil, err end
   send_cmd(ctx, M.CMD_DP_QUERY_NEW, "{}")
   local dps, derr = recv_dps(ctx, timeout_s or 2)
@@ -555,9 +739,9 @@ local function build_control_json(dps_tbl)
   return string.format('{"protocol":5,"t":%d,"data":{"dps":{%s}}}', os.time(), concat(parts, ","))
 end
 
-function M.set_dps(ip, dev_id, local_key, dps_tbl, timeout_s)
+function M.set_dps(ip, dev_id, local_key, dps_tbl, timeout_s, proto_ver)
   if type(dps_tbl) ~= "table" then return false, "invalid_dps" end
-  local ctx, err = M.connect(ip, dev_id, local_key, timeout_s or 3)
+  local ctx, err = M.connect(ip, dev_id, local_key, timeout_s or 3, proto_ver)
   if not ctx then return false, err end
   send_cmd(ctx, M.CMD_CONTROL_NEW, build_control_json(dps_tbl))
   local dps, derr = recv_dps(ctx, 1)

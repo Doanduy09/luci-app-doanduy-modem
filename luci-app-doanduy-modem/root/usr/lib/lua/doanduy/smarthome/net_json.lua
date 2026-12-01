@@ -569,8 +569,25 @@ local function udp_send_once(ip, port, payload)
   return true, nil
 end
 
-local function sniff_tuya_udp(wait_ms)
+local TUYA_UDP_CACHE = "/tmp/doanduy_tuya_udp_cache.json"
+
+local function sniff_tuya_udp(wait_ms, target_ip)
   local found = {}
+  local now_t = os.time()
+  local craw = read_file(TUYA_UDP_CACHE)
+  if craw and craw ~= "" then
+    local okc, dec = pcall(cjson.decode, craw)
+    if okc and type(dec) == "table" then
+      for cip, cv in pairs(dec) do
+        if type(cv) == "table" and tonumber(cv.ts) and (now_t - tonumber(cv.ts)) <= 600 and cv.gwId and cv.gwId ~= "" then
+          found[cip] = cv
+        end
+      end
+    end
+  end
+  if target_ip and found[target_ip] and found[target_ip].gwId ~= "" then
+    return found
+  end
   local fds = {}
   for _, port in ipairs({ 6666, 6667 }) do
     local s = nixio.socket("inet", "dgram")
@@ -599,7 +616,8 @@ local function sniff_tuya_udp(wait_ms)
       if (f.revents or 0) > 0 then
         local d, sip = f.fd:recvfrom(2048)
         if d and sip then
-          local js = d:match("(%b{})")
+          local ok_tv, tv35 = pcall(require, "tuya_v35_local")
+          local js = (ok_tv and type(tv35.decrypt_udp_6667) == "function") and tv35.decrypt_udp_6667(d) or d:match("(%b{})")
           local parsed = nil
           if js then
             local okj, dec = pcall(cjson.decode, js)
@@ -609,16 +627,23 @@ local function sniff_tuya_udp(wait_ms)
           if is_private_lan_ip(dev_ip, false) then
             found[dev_ip] = {
               port = f.port,
+              ts = os.time(),
               gwId = parsed and tostring(parsed.gwId or "") or "",
-              version = parsed and tostring(parsed.version or "") or ((f.port == 6667) and "3.3+" or "3.1"),
+              version = parsed and tostring(parsed.version or "") or ((f.port == 6667) and "3.4" or "3.1"),
               productKey = parsed and tostring(parsed.productKey or "") or "",
             }
+            if target_ip and dev_ip == target_ip and found[dev_ip].gwId ~= "" then
+              for _, ff in ipairs(fds) do pcall(function() ff.fd:close() end) end
+              pcall(write_atomic, TUYA_UDP_CACHE, cjson.encode(found), "600")
+              return found
+            end
           end
         end
       end
     end
   end
   for _, f in ipairs(fds) do pcall(function() f.fd:close() end) end
+  if next(found) then pcall(write_atomic, TUYA_UDP_CACHE, cjson.encode(found), "600") end
   return found
 end
 

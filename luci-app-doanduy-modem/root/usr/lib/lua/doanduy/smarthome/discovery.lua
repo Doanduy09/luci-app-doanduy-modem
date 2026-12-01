@@ -547,16 +547,20 @@ local function fingerprint_ip(ip, hint_port, open_ports_set, lan_hosts, lan_tvs,
     local tuya_cat = infer_category_from_text(hname, "plug")
     if tuya_cat == "other" then tuya_cat = "plug" end
     profile.confidence = (pset[6668] or tudp) and "high" or "medium"
-    profile.detected_kind = "Thiết bị Tuya Smart LAN (Port 6668 / v3.5)"
+    local tver = (tudp and tudp.version ~= "" and tudp.version) or "3.4"
+    local is_rd = (tudp and tudp.productKey == "keyjup78v54myhan")
+    profile.detected_kind = (is_rd and "Ổ cắm thông minh Rạng Đông / Tuya LAN (v" or "Thiết bị Tuya Smart LAN (Port 6668 / v") .. tver .. ")"
     profile.suggested_driver = "tuya_switch"
     profile.suggested_category = tuya_cat
     local low_h = hname:lower()
     local is_gen_h = (low_h == "" or low_h == "wlan0" or low_h == "localhost" or low_h == "unknown" or low_h:find("^lwip") or low_h:find("^espressif"))
-    profile.suggested_name = (not is_gen_h) and hname or ((tuya_cat == "plug") and ("Ổ Cắm / Công Tắc Tuya (" .. ip .. ")") or ("Thiết bị Tuya (" .. ip .. ")"))
-    profile.brand = "Tuya Wi-Fi Local"
+    local ip_s = ip:match("%.(%d+)$") or ip
+    profile.suggested_name = is_rd and ("Ổ cắm Rạng Đông " .. ip_s) or ((not is_gen_h) and hname or ((tuya_cat == "plug") and ("Ổ cắm thông minh " .. ip_s) or ("Thiết bị Tuya (" .. ip .. ")")))
+    profile.brand = is_rd and "Rạng Đông / Tuya Local" or "Tuya Wi-Fi Local"
     profile.needs_fields = { "device_id", "local_key", "dp" }
     profile.meta.tuya_device_id = (tudp and tudp.gwId) or ""
-    profile.meta.tuya_version = (tudp and tudp.version) or "3.5"
+    profile.meta.tuya_version = tver
+    if tudp and tudp.productKey and tudp.productKey ~= "" then profile.meta.product_key = tudp.productKey end
     profile.what_it_can_do = "Điều khiển trực tiếp thiết bị Tuya (Đèn, Ổ cắm, Công tắc nhiều nút, Báo động, Rèm...) qua LAN siêu nhanh; chỉ cần điền Device ID & Local Key 16 ký tự (hoặc chuyển sang Cục S06 nếu là bộ phát hồng ngoại)."
     profile.capabilities = { "power", "tuya_dp", "actions" }
     profile.suggested_actions = {}
@@ -636,7 +640,7 @@ local function probe_ip(params, reg, lan_hosts)
     local open_map = tcp_probe_batch(targets, 650)
     local pset = open_map[target_ip] or {}
     local has_http = (pset[80] or pset[8080] or pset[8008] or (hint_port and pset[hint_port])) and true or false
-    local tuya_udp = (not has_http and (pset[6668] or not next(pset))) and sniff_tuya_udp(450) or {}
+    local tuya_udp = (not has_http and (pset[6668] or not next(pset))) and sniff_tuya_udp(pset[6668] and 5200 or 600, target_ip) or {}
     local lan_tvs = read_lan_tvs()
     local voice_st = http_get_json(HUB_HTTP .. "/status", 1)
     local profile = fingerprint_ip(target_ip, hint_port, pset, lan_hosts, lan_tvs, voice_st, tuya_udp, reg)
@@ -653,7 +657,7 @@ local function scan_lan_smart_devices(reg, lan_hosts)
     local t0 = now_ms()
     local lan_tvs = read_lan_tvs()
     local voice_st = http_get_json(HUB_HTTP .. "/status", 1)
-    local tuya_udp = sniff_tuya_udp(750)
+    local tuya_udp = sniff_tuya_udp(1800)
     local vclients = (type(voice_st) == "table" and type(voice_st.esp32_clients) == "table") and voice_st.esp32_clients or {}
     local cand_map, cand_ips = {}, {}
     local function add_cand(ip)

@@ -24,13 +24,19 @@ SHM_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarth
 grep -q 'brctl showmacs br-lan' "$ST_LUA"
 grep -q 'runDashboardAutoScan' "$SH_JS"
 grep -q 'presetItem' "$SHM_JS"
+TUYA_LUA="$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/tuya_v35_local.lua"
+DRV_LUA="$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/doanduy/smarthome/drivers.lua"
+
 grep -q 'math.floor' "$NET_LUA"
+grep -q 'decrypt_udp_6667' "$TUYA_LUA"
+grep -q 'pack_v34' "$TUYA_LUA"
+grep -q 'tuya_version' "$DRV_LUA"
 
 if command -v node >/dev/null 2>&1; then
   node -c "$SH_JS" "$SHM_JS"
 fi
 if command -v luac5.1 >/dev/null 2>&1; then
-  luac5.1 -p "$NET_LUA" "$ST_LUA" "$DI_LUA"
+  luac5.1 -p "$NET_LUA" "$ST_LUA" "$DI_LUA" "$DRV_LUA" "$TUYA_LUA"
 fi
 
 echo "SmartHome passed BusyBox flock, catalog, cross-mesh host aggregation, and Voice Hub checks."

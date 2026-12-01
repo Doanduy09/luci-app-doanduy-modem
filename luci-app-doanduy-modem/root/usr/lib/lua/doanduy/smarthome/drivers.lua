@@ -213,6 +213,7 @@ local function add_device(params, reg)
         room = room, category = cat, category_label = (cat_label ~= "" and cat_label or nil),
         brand = "Tuya Wi-Fi",
         ip = ip, mac = trim(params.mac):lower(), device_id = did, dp = dp,
+        tuya_version = (trim(raw_meta.tuya_version) ~= "" and trim(raw_meta.tuya_version) or nil),
         has_key = true, state = { on = false }, buttons = {}, actions = clean_acts,
       }
     elseif drv == "http_relay" then
@@ -507,7 +508,7 @@ local function control_device(params, reg, lan_hosts, cfg)
         local lkey = get_entity_key(target.id, cfg)
         if not dry and (not ok_tuya or #lkey ~= 16) then return false, "Thiết bị Tuya chưa đủ Local Key 16 ký tự" end
         if not dry then
-          local ok_t, terr = tuya_v35.set_dps(target.ip, target.device_id, lkey, { [tostring(act.dp or "1")] = act.dp_val }, 3)
+          local ok_t, terr = tuya_v35.set_dps(target.ip, target.device_id, lkey, { [tostring(act.dp or "1")] = act.dp_val }, 3, target.tuya_version)
           if not ok_t then return false, "Lỗi Tuya: " .. tostring(terr) end
         end
         return true, target.name .. " → Đã kích hoạt [" .. act.label .. "]"
@@ -692,7 +693,7 @@ local function control_device(params, reg, lan_hosts, cfg)
       end
       local ok, err = true, nil
       if not dry then
-        ok, err = tuya_v35.set_dps(target.ip, target.device_id, lkey, { [dp] = nxt }, 3)
+        ok, err = tuya_v35.set_dps(target.ip, target.device_id, lkey, { [dp] = nxt }, 3, target.tuya_version)
       end
       if ok then st.on = nxt; target.state = st; save_registry(reg) end
       out_json({ ok = ok and true or false, dry_run = dry, device = target, message = ok and (target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")) or ("Lỗi Tuya Switch: " .. tostring(err)) })
