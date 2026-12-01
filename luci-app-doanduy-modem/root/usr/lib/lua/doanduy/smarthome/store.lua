@@ -175,7 +175,8 @@ local function read_lan_hosts()
     for ifn in lp:lines() do
       local low = ifn:lower()
       if low:find("r1lan", 1, true) or low:find("tun", 1, true) or low:find("wds", 1, true) or low:match("%-sta%d*$") then
-        local pno = tonumber(trim(read_file("/sys/class/net/br-lan/brif/" .. ifn .. "/port_no") or ""))
+        local pno_s = trim(read_file("/sys/class/net/br-lan/brif/" .. ifn .. "/port_no") or "")
+        local pno = tonumber((pno_s))
         if pno then tun_ports[pno] = ifn end
       end
     end
