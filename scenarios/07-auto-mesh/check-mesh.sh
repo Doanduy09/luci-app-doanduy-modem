@@ -181,4 +181,14 @@ grep -q 'refresh_cache' "$mesh_rpcd"
 grep -q 'wifiHold' "$mesh_js"
 grep -q 'admin/network/wireless' "$mesh_js"
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, and per-band Wi-Fi checks."
+relay_lua="$mod_dir/root/usr/lib/lua/doanduy/mesh_udp_relay.lua"
+[ -f "$relay_lua" ]
+if command -v luac5.1 >/dev/null 2>&1; then
+  luac5.1 -p "$relay_lua"
+fi
+grep -q 'masq_dest' "$auto_mesh"
+grep -q 'mesh_voice_dnat' "$auto_mesh"
+grep -q 'export_mesh_lan_hosts_json' "$auto_mesh"
+grep -q 'mesh_udp_relay.lua' "$auto_mesh"
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, and cross-mesh SmartHome/Voice checks."

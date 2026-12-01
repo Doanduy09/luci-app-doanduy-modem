@@ -30,6 +30,8 @@ ACTION_EPOCH_FILE="/tmp/doanduy_mesh_action_epoch"
 ALIAS_MAP_FILE="/tmp/doanduy_mesh_alias_map"
 ALIAS_NFT_HASH_FILE="/tmp/doanduy_mesh_alias_hash"
 WIFI_HELPER="/usr/lib/lua/doanduy/mesh_wifi.lua"
+UDP_RELAY_HELPER="/usr/lib/lua/doanduy/mesh_udp_relay.lua"
+UDP_RELAY_PID="/tmp/doanduy_mesh_udp_relay.pid"
 PAIR_WINDOW_SEC=600
 DEFAULT_MESH_SSID="DOANDUY_MESH"
 DEFAULT_MESH_KEY="DoanduyMesh@2026!Sec"
@@ -72,6 +74,91 @@ get_upstream_gateway() {
 		gw=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.route[0].nexthop' 2>/dev/null | head -n 1)
 	fi
 	echo "${gw:-192.168.1.1}"
+}
+
+stop_mesh_udp_relay() {
+	if [ -f "$UDP_RELAY_PID" ]; then
+		local rpid
+		rpid=$(cat "$UDP_RELAY_PID" 2>/dev/null | tr -cd '0-9')
+		[ -n "$rpid" ] && kill "$rpid" 2>/dev/null || true
+		rm -f "$UDP_RELAY_PID"
+	fi
+}
+
+ensure_mesh_udp_relay() {
+	local up_gw="$1" lan_ip="$2" cur_pid=""
+	[ -f "$UDP_RELAY_HELPER" ] && command -v lua >/dev/null 2>&1 || return 0
+	[ -n "$up_gw" ] && [ -n "$lan_ip" ] || return 0
+	if [ -f "$UDP_RELAY_PID" ]; then
+		cur_pid=$(cat "$UDP_RELAY_PID" 2>/dev/null | tr -cd '0-9')
+		if [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
+			return 0
+		fi
+	fi
+	lua "$UDP_RELAY_HELPER" "$up_gw" "$lan_ip" </dev/null >/dev/null 2>&1 &
+	echo $! > "$UDP_RELAY_PID"
+}
+
+export_mesh_lan_hosts_json() {
+	local role="$1" lip="$2" lname="$3" bmodel="$4" lan_sub="$5" lan_ip="$6"
+	[ -n "$lan_ip" ] || lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	if command -v lua >/dev/null 2>&1; then
+		lua - "$role" "$lip" "$lname" "$bmodel" "$lan_sub" "$lan_ip" << 'LUAHOSTS' 2>/dev/null
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then return end
+local role, lip, lname, bmodel, lan_sub, lan_ip = arg[1], arg[2], arg[3], arg[4], arg[5], arg[6]
+local hosts, seen = {}, {}
+local skip = { ["192.168.1.1"] = true, ["192.168.1.254"] = true }
+if lip ~= "" then skip[lip] = true end
+if lan_ip ~= "" then skip[lan_ip] = true end
+
+local fl = io.open("/tmp/dhcp.leases", "r")
+if fl then
+	for line in fl:lines() do
+		local _, mac, ip, hname = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if ip and mac and ip:match("^192%.168%.%d+%.%d+$") and not skip[ip] then
+			hosts[ip] = { ip = ip, mac = mac:lower(), name = (hname ~= "*") and hname or "", online = false }
+		end
+	end
+	fl:close()
+end
+
+local pn = io.popen("ip -4 neigh show dev br-lan 2>/dev/null")
+if pn then
+	for line in pn:lines() do
+		local nip, nmac, nst = line:match("^(192%.168%.%d+%.%d+)%s+dev%s+%S+%s+lladdr%s+([%x:]+)%s+(%u+)")
+		if not nip then nip, nst = line:match("^(192%.168%.%d+%.%d+)%s+dev%s+%S+%s+(%u+)") end
+		if nip and not skip[nip] then
+			local cur = hosts[nip] or { ip = nip, mac = "", name = "" }
+			if nmac and nmac ~= "" then cur.mac = nmac:lower() end
+			if nst == "REACHABLE" or nst == "DELAY" or nst == "PROBE" or nst == "STALE" then
+				cur.online = true
+			end
+			hosts[nip] = cur
+		end
+	end
+	pn:close()
+end
+
+local arr = {}
+for _, h in pairs(hosts) do arr[#arr + 1] = h end
+table.sort(arr, function(a, b) return a.ip < b.ip end)
+local payload = cjson.encode({
+	role = role, node_ip = lip, node_name = lname, node_model = bmodel,
+	lan_subnet = lan_sub, lan_ip = lan_ip, hosts = arr
+})
+if payload then
+	local tf = io.open("/tmp/mesh_lan_hosts.json.tmp", "w")
+	if tf then
+		tf:write(payload)
+		tf:close()
+		os.rename("/tmp/mesh_lan_hosts.json.tmp", "/tmp/mesh_lan_hosts.json")
+	end
+end
+LUAHOSTS
+		chmod 644 /tmp/mesh_lan_hosts.json 2>/dev/null || true
+		[ -L /www/mesh_lan_hosts.json ] || ln -sf /tmp/mesh_lan_hosts.json /www/mesh_lan_hosts.json 2>/dev/null || true
+	fi
 }
 
 get_wifi_summary_json() {
@@ -1438,10 +1525,14 @@ apply_controller_role() {
 		uci set network.lan.force_link='1'
 		net_changed=1
 	fi
-	if [ -n "$(uci -q get firewall.mesh_uplink_zone)" ] || [ -n "$(uci -q get firewall.mesh_lan_to_uplink)" ] || [ -n "$(uci -q get firewall.mesh_uplink_to_lan)" ]; then
+	stop_mesh_udp_relay
+	sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
+	sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+	if [ -n "$(uci -q get firewall.mesh_uplink_zone)" ] || [ -n "$(uci -q get firewall.mesh_lan_to_uplink)" ] || [ -n "$(uci -q get firewall.mesh_uplink_to_lan)" ] || [ -n "$(uci -q get firewall.mesh_voice_dnat)" ]; then
 		uci -q delete firewall.mesh_uplink_zone
 		uci -q delete firewall.mesh_lan_to_uplink
 		uci -q delete firewall.mesh_uplink_to_lan
+		uci -q delete firewall.mesh_voice_dnat
 		uci commit firewall
 		/etc/init.d/firewall reload >/dev/null 2>&1 || true
 	fi
@@ -2016,12 +2107,17 @@ apply_node_role() {
 		net_changed=1
 	fi
 
+	local dnat_tgt="${target_gw:-192.168.1.1}"
 	if [ "$(uci -q get firewall.mesh_uplink_zone.name)" != "mesh_uplink" ] || \
+	   [ "$(uci -q get firewall.mesh_uplink_zone.masq_dest)" != "!192.168.0.0/16" ] || \
 	   [ "$(uci -q get firewall.mesh_lan_to_uplink.dest)" != "mesh_uplink" ] || \
-	   [ "$(uci -q get firewall.mesh_uplink_to_lan.src)" != "mesh_uplink" ]; then
+	   [ "$(uci -q get firewall.mesh_uplink_to_lan.src)" != "mesh_uplink" ] || \
+	   [ "$(uci -q get firewall.mesh_voice_dnat.dest_ip)" != "$dnat_tgt" ] || \
+	   [ "$(uci -q get firewall.mesh_voice_dnat.src_dip)" != "$sub_lan_ip" ]; then
 		uci -q delete firewall.mesh_uplink_zone
 		uci -q delete firewall.mesh_lan_to_uplink
 		uci -q delete firewall.mesh_uplink_to_lan
+		uci -q delete firewall.mesh_voice_dnat
 		uci set firewall.mesh_uplink_zone=zone
 		uci set firewall.mesh_uplink_zone.name='mesh_uplink'
 		uci add_list firewall.mesh_uplink_zone.network='mesh_uplink'
@@ -2029,6 +2125,7 @@ apply_node_role() {
 		uci set firewall.mesh_uplink_zone.output='ACCEPT'
 		uci set firewall.mesh_uplink_zone.forward='ACCEPT'
 		uci set firewall.mesh_uplink_zone.masq='1'
+		uci add_list firewall.mesh_uplink_zone.masq_dest='!192.168.0.0/16'
 		uci set firewall.mesh_uplink_zone.mtu_fix='1'
 		uci set firewall.mesh_lan_to_uplink=forwarding
 		uci set firewall.mesh_lan_to_uplink.src='lan'
@@ -2036,6 +2133,16 @@ apply_node_role() {
 		uci set firewall.mesh_uplink_to_lan=forwarding
 		uci set firewall.mesh_uplink_to_lan.src='mesh_uplink'
 		uci set firewall.mesh_uplink_to_lan.dest='lan'
+		uci set firewall.mesh_voice_dnat=redirect
+		uci set firewall.mesh_voice_dnat.name='DoanDuy-Mesh-Voice-8995'
+		uci set firewall.mesh_voice_dnat.src='lan'
+		uci set firewall.mesh_voice_dnat.src_dip="$sub_lan_ip"
+		uci set firewall.mesh_voice_dnat.src_dport='8995'
+		uci set firewall.mesh_voice_dnat.proto='udp'
+		uci set firewall.mesh_voice_dnat.dest='mesh_uplink'
+		uci set firewall.mesh_voice_dnat.dest_ip="$dnat_tgt"
+		uci set firewall.mesh_voice_dnat.dest_port='8995'
+		uci set firewall.mesh_voice_dnat.target='DNAT'
 		uci commit firewall
 		fw_changed=1
 	fi
@@ -2095,10 +2202,12 @@ restore_default_standalone() {
 		done
 	fi
 
-	if [ -n "$(uci -q get firewall.mesh_uplink_zone)" ] || [ -n "$(uci -q get firewall.mesh_lan_to_uplink)" ] || [ -n "$(uci -q get firewall.mesh_uplink_to_lan)" ]; then
+	stop_mesh_udp_relay
+	if [ -n "$(uci -q get firewall.mesh_uplink_zone)" ] || [ -n "$(uci -q get firewall.mesh_lan_to_uplink)" ] || [ -n "$(uci -q get firewall.mesh_uplink_to_lan)" ] || [ -n "$(uci -q get firewall.mesh_voice_dnat)" ]; then
 		uci -q delete firewall.mesh_uplink_zone
 		uci -q delete firewall.mesh_lan_to_uplink
 		uci -q delete firewall.mesh_uplink_to_lan
+		uci -q delete firewall.mesh_voice_dnat
 		uci commit firewall
 		fw_changed=1
 	fi
@@ -2567,6 +2676,7 @@ EOF
 	chmod 644 /tmp/mesh_node_info.json.tmp 2>/dev/null || true
 	mv -f /tmp/mesh_node_info.json.tmp /tmp/mesh_node_info.json 2>/dev/null || true
 	[ -L /www/mesh_node_info.json ] || ln -sf /tmp/mesh_node_info.json /www/mesh_node_info.json 2>/dev/null || true
+	export_mesh_lan_hosts_json "$role" "$lip" "$lname" "$bmodel" "$lan_sub" "$lan_ip"
 
 	pinfo=$(get_mesh_peers_json "$role" "$lip" "$mbssid")
 	pcnt="${pinfo%%|*}"
@@ -2796,6 +2906,7 @@ reconcile_once() {
 				safe_wifi_reload 0
 			fi
 			disable_mesh_sta_powersave
+			ensure_mesh_udp_relay "$up_gw" "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
 			touch "$HAD_PEER_FILE"
 			if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
 				mwhash=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.wifi_hash' 2>/dev/null)

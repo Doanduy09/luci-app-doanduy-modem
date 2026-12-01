@@ -13,7 +13,9 @@ local S06_CFG_FILE  = "/etc/duytv_s06_config.json"
 local DEVICES_FILE  = "/etc/config/doanduy_smarthome.json"
 local KEYS_FILE     = "/etc/config/doanduy_smarthome_keys.json"
 local HUB_DEV_FILE  = "/etc/duytv_lan_devices.json"
-local HUB_HTTP      = "http://127.0.0.1:8996"
+local HUB_HTTP      = net.resolve_hub_http and net.resolve_hub_http() or "http://127.0.0.1:8996"
+local MESH_STS_FILE = "/tmp/auto_mesh_status.json"
+local MESH_HOST_CACHE = "/tmp/doanduy_mesh_hosts_cache.json"
 
 -- =============================================================================
 -- ZERO-LEAK KEY VAULT & LAN SNAPSHOT
@@ -112,12 +114,74 @@ local function read_lan_hosts()
       end
     end
   end
+  local mraw = read_file(MESH_STS_FILE)
+  if mraw and mraw ~= "" then
+    local okm, mst = pcall(cjson.decode, mraw)
+    if okm and type(mst) == "table" and mst.role == "controller" and type(mst.peers) == "table" and #mst.peers > 0 then
+      local now_s = os.time()
+      local cached_raw = read_file(MESH_HOST_CACHE)
+      local cached_tbl = nil
+      if cached_raw and cached_raw ~= "" then
+        local okc, cdec = pcall(cjson.decode, cached_raw)
+        if okc and type(cdec) == "table" and tonumber(cdec.ts) and (now_s - tonumber(cdec.ts)) <= 12 and type(cdec.hosts) == "table" then
+          cached_tbl = cdec.hosts
+        end
+      end
+      if cached_tbl then
+        for _, mh in ipairs(cached_tbl) do
+          if type(mh) == "table" and mh.ip and not hosts[mh.ip] then
+            hosts[mh.ip] = mh
+          end
+        end
+      else
+        local mesh_acc = {}
+        local seen_peer_ips = {}
+        for _, peer in ipairs(mst.peers) do
+          local pip = trim(peer.ip)
+          if pip ~= "" and not seen_peer_ips[pip] then
+            seen_peer_ips[pip] = true
+            local pm = http_get_json("http://" .. pip .. "/mesh_lan_hosts.json", 0.5)
+            if type(pm) == "table" and type(pm.hosts) == "table" then
+              local vlabel = trim(peer.model or "Router Phụ") .. " (" .. pip .. ")"
+              for _, h in ipairs(pm.hosts) do
+                if type(h) == "table" and type(h.ip) == "string" and net.is_private_lan_ip(h.ip, false) then
+                  local entry = {
+                    ip = h.ip,
+                    mac = trim(h.mac):lower(),
+                    name = trim(h.name),
+                    online = (h.online == true),
+                    via_node = vlabel,
+                  }
+                  mesh_acc[#mesh_acc + 1] = entry
+                  if not hosts[h.ip] then
+                    hosts[h.ip] = entry
+                  elseif hosts[h.ip].via_node == nil then
+                    -- Giữ host local nếu trùng ARP, nhưng nếu trên Router Phụ báo tên rõ hơn thì bổ sung
+                    if hosts[h.ip].name == "" and entry.name ~= "" then hosts[h.ip].name = entry.name end
+                  end
+                end
+              end
+            end
+          end
+        end
+        pcall(write_atomic, MESH_HOST_CACHE, cjson.encode({ ts = now_s, hosts = mesh_acc }), "600")
+      end
+    end
+  end
   return hosts
 end
 
 -- =============================================================================
 -- MULTI-CONTROLLER & MULTI-PROTOCOL STORE (v2, auto-migrates v1 cleanly)
 -- =============================================================================
+
+local function is_voice_speaker_host(h)
+  if type(h) ~= "table" then return false end
+  local hn = (h.name or ""):lower()
+  local mac = (h.mac or ""):lower()
+  if hn:find("phicomm", 1, true) or mac:match("^fc:7c:02:") then return true end
+  return false
+end
 
 local function is_esp32_host(h)
   if type(h) ~= "table" then return false end
@@ -315,10 +379,11 @@ local function build_public_controllers(reg, cfg, lan_hosts, probe_primary)
       local vmac = (he and he.mac or ""):lower()
       if not known_ips[vip] and (vmac == "" or not known_macs[vmac]) then
         local suf = (vmac ~= "" and vmac:gsub(":", ""):sub(-6):upper()) or vip:match("%.(%d+)$") or "UDP"
+        local vname = is_voice_speaker_host(he) and ("Loa & Micro Phicomm R1 (" .. suf .. ")") or ("Mạch Giọng Nói ESP32-C3 (" .. suf .. ")")
         reg.controllers[#reg.controllers + 1] = {
           id = "esp32_" .. suf:lower(),
           kind = "esp32_voice",
-          name = "Mạch Giọng Nói ESP32-C3 (" .. suf .. ")",
+          name = vname,
           room = "Phòng ngủ",
           ip = vip,
           mac = vmac,
@@ -356,6 +421,7 @@ local function build_public_controllers(reg, cfg, lan_hosts, probe_primary)
       device_id = c.device_id or "",
       control_type = tonumber(c.control_type) or 1,
       has_key = has_key and true or false,
+      via_node = (h_entry and h_entry.via_node) or nil,
       online = (h_entry and h_entry.online) and true or false,
       live_ok = (h_entry and h_entry.online) and true or false,
       is_default = c.is_default and true or false,
@@ -411,6 +477,7 @@ return {
   get_entity_key = get_entity_key,
   read_lan_hosts = read_lan_hosts,
   is_esp32_host = is_esp32_host,
+  is_voice_speaker_host = is_voice_speaker_host,
   build_default_registry = build_default_registry,
   load_registry = load_registry,
   save_registry = save_registry,

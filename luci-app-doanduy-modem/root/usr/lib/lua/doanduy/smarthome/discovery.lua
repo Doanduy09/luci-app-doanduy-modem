@@ -15,8 +15,9 @@ local tcp_send_recv = net.tcp_send_recv
 local sniff_tuya_udp = net.sniff_tuya_udp
 local tcp_open = net.tcp_open
 local is_esp32_host = store.is_esp32_host
+local is_voice_speaker_host = store.is_voice_speaker_host
 local read_lan_tvs = store.read_lan_tvs
-local HUB_HTTP = store.HUB_HTTP
+local HUB_HTTP = net.resolve_hub_http and net.resolve_hub_http() or store.HUB_HTTP
 
 -- =============================================================================
 -- UNIVERSAL SMART DEVICE AUTO-DISCOVERY, FINGERPRINTING & UNLIMITED ACTIONS
@@ -219,6 +220,7 @@ local function fingerprint_ip(ip, hint_port, open_ports_set, lan_hosts, lan_tvs,
     registered_kind = reg_kind or "",
     registered_name = reg_name or "",
     target_type = "device",
+    via_node = trim(host_entry.via_node),
     confidence = "generic",
     brand = "LAN / Tùy biến",
     suggested_room = "Phòng khách",
@@ -227,19 +229,20 @@ local function fingerprint_ip(ip, hint_port, open_ports_set, lan_hosts, lan_tvs,
     meta = { web_url = "http://" .. ip .. ((hint_port and hint_port ~= 80) and (":" .. tostring(hint_port)) or "") .. "/" },
   }
 
-  -- 1. ESP32 Voice Puck
+  -- 1. Loa / Micro Giọng Nói (ESP32-C3, Phicomm R1, Voice Client)
   local vc = (type(voice_st) == "table" and type(voice_st.esp32_clients) == "table") and voice_st.esp32_clients[ip] or nil
-  if is_esp32_host(host_entry) or vc ~= nil then
-    local suf = (hmac ~= "" and hmac:gsub(":", ""):sub(-6):upper()) or ip:match("%.(%d+)$") or "ESP32"
+  local is_r1 = is_voice_speaker_host and is_voice_speaker_host(host_entry)
+  if is_esp32_host(host_entry) or is_r1 or vc ~= nil then
+    local suf = (hmac ~= "" and hmac:gsub(":", ""):sub(-6):upper()) or ip:match("%.(%d+)$") or "VOICE"
     profile.target_type = "controller"
     profile.confidence = "high"
-    profile.detected_kind = "Mạch Giọng Nói ESP32-C3 (" .. suf .. ")"
+    profile.detected_kind = is_r1 and ("Loa Thông Minh & Micro Phicomm R1 (" .. suf .. ")") or ("Mạch Giọng Nói ESP32-C3 (" .. suf .. ")")
     profile.suggested_driver = "esp32_voice"
-    profile.suggested_category = "other"
-    profile.suggested_name = (hname ~= "") and ("Mạch Giọng Nói " .. hname) or ("Mạch Giọng Nói ESP32-C3 (" .. suf .. ")")
+    profile.suggested_category = is_r1 and "audio" or "other"
+    profile.suggested_name = is_r1 and ((hname ~= "") and ("Loa " .. hname) or ("Loa Phicomm R1 (" .. suf .. ")")) or ((hname ~= "") and ("Mạch Giọng Nói " .. hname) or ("Mạch Giọng Nói ESP32-C3 (" .. suf .. ")"))
     profile.suggested_room = "Phòng ngủ"
-    profile.brand = "DOANDUY ESP32-C3"
-    profile.what_it_can_do = "Thu âm & ra lệnh giọng nói trực tiếp cho Voice Hub OpenWrt qua UDP 8995 (điều khiển TV, máy lạnh, đèn, quạt bằng tiếng Việt)."
+    profile.brand = is_r1 and "Phicomm R1 Voice" or "DOANDUY ESP32-C3"
+    profile.what_it_can_do = "Loa / Micro thu âm & ra lệnh giọng nói tiếng Việt trực tiếp qua Voice Hub OpenWrt (UDP 8995), điều khiển toàn bộ thiết bị Nhà Thông Minh trên cả Router Chính & Router Phụ."
     profile.capabilities = { "voice_mic", "udp_8995" }
     profile.suggested_actions = {}
     return profile
@@ -665,7 +668,7 @@ local function scan_lan_smart_devices(reg, lan_hosts)
 
     local scan_ports = { 80, 554, 5555, 6466, 6668, 8008, 8080, 8081, 8090, 8990, 55443 }
     local targets = {}
-    for idx = 1, math.min(#cand_ips, 36) do
+    for idx = 1, math.min(#cand_ips, 64) do
       local ip = cand_ips[idx]
       for _, p in ipairs(scan_ports) do
         targets[#targets + 1] = { ip = ip, port = p }
@@ -674,7 +677,7 @@ local function scan_lan_smart_devices(reg, lan_hosts)
     local open_map = tcp_probe_batch(targets, 700)
     local profiles = {}
     local conf_rank = { high = 3, medium = 2, generic = 1 }
-    for idx = 1, math.min(#cand_ips, 36) do
+    for idx = 1, math.min(#cand_ips, 64) do
       local ip = cand_ips[idx]
       local h = lan_hosts[ip] or {}
       local pset = open_map[ip] or {}

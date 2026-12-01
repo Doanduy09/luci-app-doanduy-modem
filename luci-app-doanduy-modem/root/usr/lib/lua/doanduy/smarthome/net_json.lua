@@ -317,7 +317,7 @@ end
 local _ROUTER_LAN_IPS = nil
 local function get_router_lan_ips()
   if _ROUTER_LAN_IPS then return _ROUTER_LAN_IPS end
-  local ips = { ["192.168.1.1"] = true }
+  local ips = { ["192.168.1.1"] = true, ["192.168.1.254"] = true }
   local p = io.popen("ip -4 -o addr show dev br-lan 2>/dev/null")
   if p then
     local raw = p:read("*a") or ""
@@ -332,6 +332,20 @@ local function get_router_lan_ips()
     uip:close()
     local ip = raw:match("^(%d+%.%d+%.%d+%.%d+)$")
     if ip then ips[ip] = true end
+  end
+  local mraw = read_file("/tmp/auto_mesh_status.json")
+  if mraw and mraw ~= "" then
+    local okm, mst = pcall(cjson.decode, mraw)
+    if okm and type(mst) == "table" and type(mst.peers) == "table" then
+      for _, peer in ipairs(mst.peers) do
+        local pip = trim(peer.ip)
+        if pip ~= "" then
+          ips[pip] = true
+          local oct = pip:match("^192%.168%.1%.(%d+)$")
+          if oct then ips["192.168." .. oct .. ".1"] = true end
+        end
+      end
+    end
   end
   _ROUTER_LAN_IPS = ips
   return ips
@@ -584,19 +598,22 @@ local function sniff_tuya_udp(wait_ms)
     for _, f in ipairs(fds) do
       if (f.revents or 0) > 0 then
         local d, sip = f.fd:recvfrom(2048)
-        if d and sip and is_private_lan_ip(sip, false) then
+        if d and sip then
           local js = d:match("(%b{})")
           local parsed = nil
           if js then
             local okj, dec = pcall(cjson.decode, js)
             if okj and type(dec) == "table" and dec.gwId then parsed = dec end
           end
-          found[sip] = {
-            port = f.port,
-            gwId = parsed and tostring(parsed.gwId or "") or "",
-            version = parsed and tostring(parsed.version or "") or ((f.port == 6667) and "3.3+" or "3.1"),
-            productKey = parsed and tostring(parsed.productKey or "") or "",
-          }
+          local dev_ip = (parsed and type(parsed.ip) == "string" and is_private_lan_ip(parsed.ip, false)) and parsed.ip or sip
+          if is_private_lan_ip(dev_ip, false) then
+            found[dev_ip] = {
+              port = f.port,
+              gwId = parsed and tostring(parsed.gwId or "") or "",
+              version = parsed and tostring(parsed.version or "") or ((f.port == 6667) and "3.3+" or "3.1"),
+              productKey = parsed and tostring(parsed.productKey or "") or "",
+            }
+          end
         end
       end
     end
@@ -608,6 +625,27 @@ end
 local function tcp_open(ip, port, timeout_ms)
   local res = tcp_probe_batch({{ ip = ip, port = port }}, timeout_ms or 180)
   return (res[ip] and res[ip][port]) and true or false
+end
+
+local _RESOLVED_HUB_HTTP = nil
+local function resolve_hub_http()
+  if _RESOLVED_HUB_HTTP then return _RESOLVED_HUB_HTTP end
+  if tcp_open("127.0.0.1", 8996, 150) then
+    _RESOLVED_HUB_HTTP = "http://127.0.0.1:8996"
+    return _RESOLVED_HUB_HTTP
+  end
+  local uip = io.popen("uci -q get network.lan.ipaddr 2>/dev/null")
+  local lan_ip = "192.168.1.1"
+  if uip then
+    local raw = trim(uip:read("*a") or ""):match("^(%d+%.%d+%.%d+%.%d+)")
+    uip:close()
+    if raw then lan_ip = raw end
+  end
+  if tcp_open(lan_ip, 8996, 150) then
+    _RESOLVED_HUB_HTTP = "http://" .. lan_ip .. ":8996"
+    return _RESOLVED_HUB_HTTP
+  end
+  return "http://127.0.0.1:8996"
 end
 
 return {
@@ -632,5 +670,6 @@ return {
   udp_send_once = udp_send_once,
   sniff_tuya_udp = sniff_tuya_udp,
   tcp_open = tcp_open,
+  resolve_hub_http = resolve_hub_http,
 }
 -- [/VERIFIED-GOLDEN]

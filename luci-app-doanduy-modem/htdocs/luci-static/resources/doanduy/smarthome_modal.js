@@ -467,7 +467,7 @@ return baseclass.extend({
                     E('div', { style: 'font-weight: 800; font-size: 14px; color: #0f172a;' }, catIcon(prof.suggested_category) + ' ' + (prof.detected_kind || 'Thiết bị LAN')),
                     statusTag
                 ]),
-                E('div', { style: 'font-size: 11.5px; color: #64748b; margin-bottom: 8px;' }, 'IP: ' + prof.ip + (prof.mac ? (' • MAC: ' + prof.mac) : '') + (prof.hostname ? (' • Host: ' + prof.hostname) : '') + portsTxt),
+                E('div', { style: 'font-size: 11.5px; color: #64748b; margin-bottom: 8px;' }, 'IP: ' + prof.ip + (prof.via_node ? (' • 📡 Qua Router Phụ: ' + prof.via_node) : '') + (prof.mac ? (' • MAC: ' + prof.mac) : '') + (prof.hostname ? (' • Host: ' + prof.hostname) : '') + portsTxt),
                 E('div', { style: 'background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #1e3a8a; margin-bottom: 10px;' }, [
                     E('b', {}, '✨ Hệ thống đề xuất thiết bị này sẽ làm: '),
                     prof.what_it_can_do || ''
@@ -515,7 +515,7 @@ return baseclass.extend({
                     autoScanList.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 5px; flex-wrap: wrap;' }, [
                         E('div', { style: 'flex: 1; min-width: 190px;' }, [
                             E('div', { style: 'font-size: 13px; font-weight: 750; color: #0f172a;' }, catIcon(it.suggested_category) + ' ' + it.suggested_name + (it.already_added ? ' ✅' : '')),
-                            E('div', { style: 'font-size: 11.5px; color: #64748b;' }, (it.detected_kind || '') + ' • ' + it.ip + (it.open_ports && it.open_ports.length ? (' [' + it.open_ports.join(',') + ']') : ''))
+                            E('div', { style: 'font-size: 11.5px; color: #64748b;' }, (it.detected_kind || '') + ' • ' + it.ip + (it.via_node ? (' • 📡 ' + it.via_node) : '') + (it.open_ports && it.open_ports.length ? (' [' + it.open_ports.join(',') + ']') : ''))
                         ]),
                         mkBtn('⚡ Chọn Thiết Bị Này', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px; padding: 5px 10px;', function() {
                             autoIpIn.value = it.ip;

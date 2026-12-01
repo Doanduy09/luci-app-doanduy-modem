@@ -423,7 +423,7 @@ return baseclass.extend({
                 var cardBg = ok ? '#f0fdf4' : '#fef2f2';
                 var cardBorder = ok ? '#86efac' : '#fecaca';
 
-                var metaLine = '📍 ' + (c.room || 'Nhà') + ' • IP: ' + (c.ip || '--');
+                var metaLine = '📍 ' + (c.room || 'Nhà') + ' • IP: ' + (c.ip || '--') + (c.via_node ? (' • 📡 ' + c.via_node) : '');
                 var detailLine = '';
                 if (isVoice) {
                     if (c.voice_active) {
