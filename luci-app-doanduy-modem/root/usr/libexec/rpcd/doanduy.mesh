@@ -178,7 +178,9 @@ LUASETCFG
 					[ -n "$res" ] || res='{"success":false,"message":"Lỗi lưu cấu hình Mesh"}'
 					case "$res" in
 						*'"success":true'*)
-							if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$(/sbin/uci -q get network.r1backhaul.ipaddr 2>/dev/null)" ]; then
+							r1_ip=$(/sbin/uci -q get network.r1backhaul.ipaddr 2>/dev/null)
+							lan_ip=$(/sbin/uci -q get network.lan.ipaddr 2>/dev/null)
+							if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$r1_ip" ] && { [ "$r1_ip" = "172.31.252.2" ] || { [ "$r1_ip" != "172.31.252.1" ] && [ "$lan_ip" != "192.168.1.1" ]; }; }; then
 								[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh refresh_cache
 							else
 								[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh reconcile
@@ -191,7 +193,9 @@ LUASETCFG
 				fi
 				;;
 			setMode)
-				if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$(/sbin/uci -q get network.r1backhaul.ipaddr 2>/dev/null)" ]; then
+				r1_ip=$(/sbin/uci -q get network.r1backhaul.ipaddr 2>/dev/null)
+				lan_ip=$(/sbin/uci -q get network.lan.ipaddr 2>/dev/null)
+				if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$r1_ip" ] && { [ "$r1_ip" = "172.31.252.2" ] || { [ "$r1_ip" != "172.31.252.1" ] && [ "$lan_ip" != "192.168.1.1" ]; }; }; then
 					echo '{"success":false,"message":"Router đang bật r1_lan_tunnel (192.168.1.10). Hãy tắt r1_lan_tunnel trước khi đổi chế độ Mesh!"}'
 					exit 0
 				fi

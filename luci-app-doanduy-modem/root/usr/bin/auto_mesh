@@ -1168,7 +1168,13 @@ pick_free_node_ip() {
 }
 
 is_r1_lan_tunnel_active() {
-	[ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$(uci -q get network.r1backhaul.ipaddr 2>/dev/null)" ]
+	local r1_ip lan_ip
+	[ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null || return 1
+	r1_ip=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
+	[ -n "$r1_ip" ] || return 1
+	[ "$r1_ip" = "172.31.252.2" ] && return 0
+	lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+	[ "$r1_ip" != "172.31.252.1" ] && [ "$lan_ip" != "192.168.1.1" ]
 }
 
 flush_secondary_node_ips() {

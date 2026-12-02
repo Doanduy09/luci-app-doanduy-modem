@@ -329,6 +329,7 @@ flush_brlan_master_subnet
 [ "$ip_del_called" = "0" ]
 unset -f ip is_r1_lan_tunnel_active
 grep -q 'is_r1_lan_tunnel_active && return 0' "$auto_mesh"
-grep -q 'r1_lan_tunnel' "$mesh_rpcd"
+grep -q '172.31.252.2' "$auto_mesh"
+grep -q '172.31.252.2' "$mesh_rpcd"
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, and cross-mesh SmartHome/Voice checks."
