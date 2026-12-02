@@ -775,15 +775,14 @@ return baseclass.extend({
         });
 
         // ---------------- KẾT NỐI TỪ XA, ĐỊA CHỈ TRUY CẬP & MỞ PORT HỢP NHẤT ----------------
-        var tsSelect = E('select', { class: 'cbi-input-select', style: 'flex: 1; min-width: 190px; height: 36px; font-weight: 700; border-radius: 6px;' });
-        var tsCustomInput = E('input', { type: 'password', class: 'cbi-input-text', placeholder: 'Hoặc dán Auth Key mới (tskey-auth-...)', style: 'flex: 1; min-width: 210px; height: 36px; border-radius: 6px; font-family: monospace;' });
+        var tsSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; height: 36px; font-weight: 700; border-radius: 6px;' });
 
         function syncTsSelectOptions() {
             var prev = tsSelect.value;
             tsSelect.innerHTML = '';
             var keys = tailscaleMgr.getItems().filter(function(x) { return (x.key || '').trim() !== ''; });
             if (keys.length === 0) {
-                tsSelect.appendChild(E('option', { value: '' }, '-- Dùng Key mặc định trong Vault --'));
+                tsSelect.appendChild(E('option', { value: '' }, '-- Chưa có Key (nhập vào Kho Key ngay bên dưới) --'));
             } else {
                 keys.forEach(function(x, i) {
                     var lbl = (x.label || ('Tailscale #' + (i + 1))) + ' (***' + x.key.slice(-4) + ')';
@@ -1031,16 +1030,16 @@ return baseclass.extend({
 
             var tsItems = [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 8px;' }, '1️⃣ Tailscale VPN & Kết Nối Máy Ảo: ' + tsStateText),
-                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px;' }, [
-                    tsSelect,
-                    tsCustomInput
+                E('div', { style: 'margin-bottom: 8px;' }, [
+                    tsSelect
                 ]),
                 E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
                     E('label', { style: 'display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 12.5px; margin-right: 4px;' }, [ funnelChk, 'Bật Funnel HTTPS' ]),
                     E('button', {
                         class: 'btn cbi-button cbi-button-apply',
                         click: function(ev) {
-                            var chosenKey = tsCustomInput.value.trim() || tsSelect.value.trim();
+                            var liveKeys = tailscaleMgr.getItems().filter(function(x) { return (x.key || '').trim() !== ''; });
+                            var chosenKey = tsSelect.value.trim() || (liveKeys.length > 0 ? liveKeys[0].key.trim() : '');
                             var btn = ev.target;
                             btn.disabled = true;
                             btn.textContent = '⏳ Đang xử lý...';
@@ -1068,15 +1067,12 @@ return baseclass.extend({
                     E('a', { href: st.tailscale_auth_url, target: '_blank', rel: 'noopener noreferrer', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, st.tailscale_auth_url)
                 ]));
             }
-            tsCtrlBox.appendChild(E('div', { style: 'margin-bottom: 12px;' }, tsItems));
+            tsCtrlBox.appendChild(E('div', { style: 'margin-bottom: 10px;' }, tsItems));
 
             // 3. Column Right dynamic WAN Port + Tunnel controls
             var luciPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(luciPort), min: '1', max: '65535', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
             var sshPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(sshPort), min: '1', max: '65535', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
             var tunDurInput = E('input', { type: 'number', class: 'cbi-input-text', value: '15', min: '1', max: '1440', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
-            var tunnelLinkNode = st.tunnel_url
-                ? E('a', { href: st.tunnel_url, target: '_blank', rel: 'noopener noreferrer', style: 'font-weight: 700; color: #2563eb; word-break: break-all;' }, st.tunnel_url)
-                : E('span', { style: 'color: #64748b;' }, 'Chưa mở');
 
             wanPortBox.innerHTML = '';
             wanPortBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px;' }, [
@@ -1098,18 +1094,14 @@ return baseclass.extend({
                         class: 'btn cbi-button ' + (st.wan_ssh_open ? 'cbi-button-reset' : 'cbi-button-apply'),
                         click: function() { return callToggleWanPort('ssh', !st.wan_ssh_open, parseInt(sshPortInput.value, 10) || 22).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
                     }, st.wan_ssh_open ? '🔒 Đóng SSH' : '🔓 Mở Port SSH')
-                ]),
-                wanIp
-                    ? E('div', { style: 'font-size: 11.5px; color: #475569;' }, 'Địa chỉ vào khi mở: http://' + wanIp + (luciPort === 80 ? '' : (':' + luciPort)))
-                    : null
+                ])
             ]));
 
             tunnelBox.innerHTML = '';
             tunnelBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 6px;' }, [
                     '3️⃣ Đường Hầm Tạm Thời (Tunnel): ',
-                    E('span', { style: 'font-weight: 600;' }, (st.tunnel_status || 'STOPPED') + (st.tunnel_type ? (' (' + st.tunnel_type + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '') + ' | '),
-                    tunnelLinkNode
+                    E('span', { style: 'font-weight: 700; color: ' + (st.tunnel_url ? '#16a34a' : '#64748b') + ';' }, st.tunnel_url ? ('🟢 Đang MỞ (' + (st.tunnel_type || 'Tunnel') + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '⚪ Đang ĐÓNG')
                 ]),
                 E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
                     E('span', { style: 'font-weight: 600; font-size: 12.5px;' }, 'Thời lượng (phút):'),
@@ -1180,12 +1172,6 @@ return baseclass.extend({
                 var l = (t.label || '').trim() || ('Tailscale #' + (i + 1));
                 if (k) cleanTailscale.push({ label: l, key: k });
             });
-            var customTs = tsCustomInput.value.trim();
-            if (customTs && !cleanTailscale.some(function(x) { return x.key === customTs; })) {
-                cleanTailscale.unshift({ label: 'Tailscale Key Mới', key: customTs });
-                tailscaleMgr.setItems(cleanTailscale, customTs);
-                tsCustomInput.value = '';
-            }
 
             var t_tok = cleanBots.length > 0 ? cleanBots[0].token : '';
             var t_adm = cleanBots.length > 0 ? cleanBots[0].chat_id : '';
@@ -1227,14 +1213,8 @@ return baseclass.extend({
         var saveAllSentinelBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
             style: 'font-weight: 750; font-size: 13px; padding: 9px 22px; border-radius: 6px;',
-            click: function() { return executeSaveAllConfig(saveAllSentinelBtn, '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa'); }
-        }, '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa');
-
-        var saveRemoteKeyBtn = E('button', {
-            class: 'btn cbi-button cbi-button-action',
-            style: 'font-weight: 750; font-size: 12.5px; padding: 7px 16px; border-radius: 6px;',
-            click: function() { return executeSaveAllConfig(saveRemoteKeyBtn, '💾 Lưu Key Tailscale & Tự Kết Nối'); }
-        }, '💾 Lưu Key Tailscale & Tự Kết Nối');
+            click: function() { return executeSaveAllConfig(saveAllSentinelBtn, '💾 Lưu Toàn Bộ Cấu Hình, Kho Key & Từ Xa'); }
+        }, '💾 Lưu Toàn Bộ Cấu Hình, Kho Key & Từ Xa');
 
         var loadVaultBtn = E('button', {
             class: 'btn cbi-button',
@@ -1334,27 +1314,24 @@ return baseclass.extend({
                 scanResultBox,
                 cameraListContainer
             ]),
-            E('div', { style: 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 18px;' }, [
-                saveAllSentinelBtn,
-                loadVaultBtn
-            ]),
-            E('div', { style: 'border: 1.5px solid #bfdbfe; border-radius: 10px; padding: 16px; background: #f8fafc;' }, [
+            E('div', { style: 'border: 1.5px solid #bfdbfe; border-radius: 10px; padding: 16px; background: #f8fafc; margin-bottom: 16px;' }, [
                 E('div', { style: 'font-weight: 800; font-size: 15.5px; color: #0f172a; margin-bottom: 12px; border-bottom: 1px solid #dbeafe; padding-bottom: 8px;' }, '🌐 Truy Cập Từ Xa, Tailscale Key, Mở Port Router & Địa Chỉ Truy Cập'),
                 remoteAlertBox,
                 accessGuideBox,
                 E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start;' }, [
                     E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
                         tsCtrlBox,
-                        tailscaleMgr.section,
-                        E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
-                            saveRemoteKeyBtn
-                        ])
+                        tailscaleMgr.section
                     ]),
                     E('div', { style: 'display: flex; flex-direction: column; gap: 12px;' }, [
                         wanPortBox,
                         tunnelBox
                     ])
                 ])
+            ]),
+            E('div', { style: 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap;' }, [
+                saveAllSentinelBtn,
+                loadVaultBtn
             ])
         ]);
         return sentinelTabContent;
