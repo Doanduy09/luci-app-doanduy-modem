@@ -65,7 +65,7 @@ if st.role == "controller" and type(st.peers) == "table" then
 	for _, peer in ipairs(st.peers) do
 		local pip = peer.ip
 		if pip and pip:match("^%d+%.%d+%.%d+%.%d+$") and pip ~= (st.local_ip or "192.168.1.1") then
-			local pcmd = "uclient-fetch -q -T 1 -O - http://" .. pip .. "/mesh_lan_hosts.json 2>/dev/null"
+			local pcmd = "(uclient-fetch -q -T 1 -O - http://" .. pip .. "/mesh_lan_hosts.json 2>/dev/null || curl -fsSL --max-time 1 http://" .. pip .. "/mesh_lan_hosts.json 2>/dev/null)"
 			local pp = io.popen(pcmd, "r")
 			local raw = pp and (pp:read("*a") or "") or ""
 			if pp then pp:close() end

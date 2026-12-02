@@ -811,7 +811,7 @@ probe_wired_mesh_upstream() {
 	else
 		# Khi br-lan đang giữ 192.168.1.1, dùng arping lấy MAC gateway trên wan_dev rồi truy vấn qua IPv6 Link-Local fe80::
 		if command -v arping >/dev/null 2>&1; then
-			gw_mac=$(arping -f -c 1 -w 1 -I "$wan_dev" "$gw_ip" 2>/dev/null | awk 'match($0, /\[([0-9a-fA-F:]{17})\]/, m){print toupper(m[1]); exit}')
+			gw_mac=$(arping -f -c 1 -w 1 -I "$wan_dev" "$gw_ip" 2>/dev/null | awk 'match($0, /\[[0-9a-fA-F:]+\]/){print toupper(substr($0, RSTART+1, RLENGTH-2)); exit}')
 		fi
 		[ -n "$gw_mac" ] || gw_mac=$(ip -4 neigh show "$gw_ip" dev "$wan_dev" 2>/dev/null | awk '/lladdr/{for(i=1;i<=NF;i++) if($i=="lladdr") {print toupper($(i+1)); exit}}')
 		[ -n "$gw_mac" ] || return 1
@@ -821,8 +821,9 @@ probe_wired_mesh_upstream() {
 		ping -6 -c 1 -W 1 -I "$wan_dev" ff02::2 >/dev/null 2>&1 || true
 		gw_ll=$(ip -6 neigh show dev "$wan_dev" 2>/dev/null | awk -v gm="$(printf '%s' "$gw_mac" | tr 'A-Z' 'a-z')" 'tolower($0) ~ ("lladdr " gm) && $1 ~ /^fe80::/ {print $1; exit}')
 		if [ -z "$gw_ll" ]; then
-			# Fallback tính EUI-64 từ gw_mac nếu neighbor chưa kịp phản hồi ff02::2
-			gw_ll=$(awk -v m="$gw_mac" 'BEGIN{split(tolower(m),a,":"); b1=strtonum("0x"a[1]); b1=xor(b1,2); printf "fe80::%02x%s:%sff:fe%s:%s%s",b1,a[2],a[3],a[4],a[5],a[6]}' 2>/dev/null)
+			# Fallback tính EUI-64 từ gw_mac bằng BusyBox ash thuần (tránh strtonum/xor của gawk)
+			set -- $(printf '%s' "$gw_mac" | tr 'A-F:' 'a-f ')
+			[ $# -eq 6 ] && gw_ll=$(printf 'fe80::%02x%s:%sff:fe%s:%s%s' "$((0x$1 ^ 2))" "$2" "$3" "$4" "$5" "$6" 2>/dev/null)
 		fi
 		[ -n "$gw_ll" ] || return 1
 		if command -v curl >/dev/null 2>&1; then

@@ -248,6 +248,37 @@ fetch_http_fast() { echo '{"role":"controller","mac":"11:22:33:44:55:66"}'; }
 probe_wired_mesh_upstream
 [ "$WIRED_MESH_TIER" = "1" ]
 [ "$WIRED_MESH_GW" = "192.168.10.1" ]
+# Case 3b: BusyBox arping + EUI-64 link-local probe when upstream gw_ip == 192.168.1.1
+ubus() {
+  if [ "$1" = "call" ] && [ "$2" = "network.interface.wan" ] && [ "$3" = "status" ]; then
+    echo '{"up":true,"l3_device":"lo","route":[{"nexthop":"192.168.1.1"}]}'
+  fi
+}
+jsonfilter() {
+  local raw
+  raw=$(cat)
+  case "$*" in
+    *"@.up"*) echo "true" ;;
+    *"@.l3_device"*) echo "lo" ;;
+    *"@.route[0].nexthop"*) echo "192.168.1.1" ;;
+    *"@.role"*) printf '%s' "$raw" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p' ;;
+    *"@.mac"*) printf '%s' "$raw" | sed -n 's/.*"mac":"\([^"]*\)".*/\1/p' ;;
+  esac
+}
+arping() { echo "Unicast reply from 192.168.1.1 [00:11:22:33:44:55]  0.200ms"; }
+ip() { :; }
+sysctl() { :; }
+ping() { :; }
+curl() {
+  case "$*" in
+    *"fe80::0211:22ff:fe33:4455%25lo"*) echo '{"role":"controller","mac":"00:11:22:33:44:55"}' ;;
+  esac
+}
+probe_wired_mesh_upstream
+[ "$WIRED_MESH_TIER" = "1" ]
+[ "$WIRED_MESH_MAC" = "00:11:22:33:44:55" ]
+unset -f arping ip sysctl ping curl
+
 # Case 4: release_wired_wan_uplink restores wan/wan6 and clears wired device
 echo "eth0" > "$fixture/up_dev"
 echo "eth0" > "$WIRED_WAN_MARKER"
