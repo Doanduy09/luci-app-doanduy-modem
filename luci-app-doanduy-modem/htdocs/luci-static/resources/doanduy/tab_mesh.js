@@ -7,6 +7,8 @@
 var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', expect: { } });
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
 var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key', 'enc_2g', 'enc_5g', 'key_2g', 'key_5g', 'keep_key_2g', 'keep_key_5g'], expect: { } });
+var callMeshGetDetails = rpc.declare({ object: 'doanduy.mesh', method: 'getDetails', expect: { } });
+var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -156,8 +158,8 @@ function createVisualNodeBox(opts) {
         class: 'dd-router-node ' + (isPrimary ? 'is-main' : 'is-sub')
     }, [
         opts.signal ? E('div', {
-            style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; background: #ecfdf5; border: 1px solid #6ee7b7; color: #047857; font-size: 11px; font-weight: 800; margin-bottom: -4px;'
-        }, '📶 ' + opts.signal) : E('span'),
+            style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; background: ' + (/Dây/i.test(opts.signal) ? '#eff6ff; border: 1px solid #93c5fd; color: #1d4ed8;' : '#ecfdf5; border: 1px solid #6ee7b7; color: #047857;') + ' font-size: 11px; font-weight: 800; margin-bottom: -4px;'
+        }, (/Dây/i.test(opts.signal) ? '🔌 ' : '📶 ') + opts.signal) : E('span'),
 
         createRouterSvg(isPrimary, !!opts.isSearching, opts.isActive !== false, opts.uid || Math.floor(Math.random() * 99999)),
 
@@ -237,6 +239,22 @@ return baseclass.extend({
             style: 'font-weight: 900; padding: 6px 18px; border-radius: 999px; font-size: 13px;',
             click: function() { toggleMesh('off'); }
         }, 'Tắt');
+
+        var selRoleMode = E('select', {
+            title: 'Chọn vai trò Mesh',
+            style: 'padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff; color: #0f172a;'
+        }, [
+            E('option', { value: 'pair' }, '🔄 Tự động (Auto)'),
+            E('option', { value: 'controller' }, '👑 Ép Router Chính'),
+            E('option', { value: 'node' }, '📡 Ép Router Phụ')
+        ]);
+
+        var btnApplyRole = E('button', {
+            type: 'button',
+            class: 'btn cbi-button',
+            style: 'font-weight: 800; padding: 5px 12px; border-radius: 999px; font-size: 12px; border: 1px solid #94a3b8; background: #f8fafc; color: #0f172a;',
+            click: function() { toggleMesh(selRoleMode.value || 'pair'); }
+        }, 'Đổi vai trò');
 
         var treeStage = E('div', { class: 'dd-tree-stage' }, '');
 
@@ -406,6 +424,7 @@ return baseclass.extend({
                 ]),
                 E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }, [btnModeMaster, btnModeCustom, btnOpenWireless])
             ]),
+            customNodeWarn,
             customFormBox
         ]);
 
@@ -421,6 +440,10 @@ return baseclass.extend({
             btnModeCustom.style.border     = isCustom ? '1px solid #0891b2' : '1px solid #cbd5e1';
         }
 
+        var customNodeWarn = E('div', {
+            style: 'display: none; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 12px; font-weight: 700;'
+        }, '⚠️ Node Phụ này đang ở chế độ Wi-Fi riêng (custom) nên tạm ngừng nhận Wi-Fi từ Router Chính. Bấm "🔄 Đồng bộ Router Chính" để đồng bộ lại.');
+
         function renderWifiSummary(w) {
             var wMode = (w && w.sync_mode) || 'master';
             var e2 = (w && w.enc_2g) || (w && w.encryption) || 'psk2';
@@ -431,6 +454,173 @@ return baseclass.extend({
             }, wMode === 'custom' ? 'Tùy chỉnh riêng' : 'Đồng bộ Chính'));
             wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '2.4G: ' + ((w && w.ssid_2g) || '—') + ' (' + e2 + ')'));
             wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '5G: ' + ((w && w.ssid_5g) || '—') + ' (' + e5 + ')'));
+        }
+
+        var advExpanded = false;
+        var advDirty = false;
+        var chkRelayAp = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
+        var chkPreferRelay = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
+        var inMeshSsid = E('input', {
+            type: 'text', maxlength: '32', placeholder: 'DOANDUY_MESH',
+            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff; color: #0f172a;',
+            input: function() { advDirty = true; }
+        });
+        var meshKeyField = makeKeyField(function() { advDirty = true; });
+        var inMeshKey = meshKeyField.input;
+        inMeshKey.placeholder = 'Để trống giữ nguyên (8-63 ký tự)';
+        var defaultKeyHint = E('div', { style: 'font-size: 11.5px; color: #b45309; margin-top: 4px; display: none;' },
+            '⚠️ Đang dùng mã bảo mật mặc định chung. Nên đổi mã cụm Mesh riêng nếu gần nhà hàng xóm dùng cùng firmware.');
+
+        var clientsBox = E('div', { style: 'font-size: 12.5px; color: #334155;' }, 'Bấm mở rộng hoặc Làm mới để xem thiết bị từng Node...');
+        var logPre = E('pre', {
+            style: 'margin: 0; padding: 10px 12px; border-radius: 10px; background: #0f172a; color: #e2e8f0; font-size: 11.5px; max-height: 200px; overflow: auto; white-space: pre-wrap; word-break: break-word;'
+        }, 'Chưa có nhật ký...');
+
+        var btnSaveCluster = E('button', {
+            type: 'button', class: 'btn cbi-button cbi-button-apply',
+            style: 'font-weight: 800; padding: 7px 16px; border-radius: 10px; font-size: 12.5px;',
+            click: function() { saveClusterConfig(); }
+        }, '💾 Lưu cấu hình cụm Mesh');
+
+        var btnReloadDetails = E('button', {
+            type: 'button', class: 'btn cbi-button',
+            style: 'font-weight: 700; padding: 5px 12px; border-radius: 999px; font-size: 12px;',
+            click: function() { refreshDetails(true); }
+        }, '🔄 Làm mới chi tiết');
+
+        var advBody = E('div', { style: 'display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1;' }, [
+            E('div', { style: 'padding: 8px 12px; border-radius: 10px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; font-size: 12px; margin-bottom: 12px;' },
+                '💡 Mẹo Mesh Dây: Cắm cáp LAN từ Router Chính → cổng WAN Router Phụ để tự động ghép Mesh Dây Gigabit (tắt Wi-Fi Backhaul, giữ đồng bộ Wi-Fi).'),
+            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 12px;' }, [
+                E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' }, [
+                    E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0f172a;' }, '📡 Tùy chọn tiếp sóng & tầng Mesh'),
+                    E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;' }, [
+                        chkRelayAp, E('span', {}, 'Bật trạm tiếp sóng Tầng 2 (_R Relay AP trên Router Phụ)')
+                    ]),
+                    E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;' }, [
+                        chkPreferRelay, E('span', {}, 'Ưu tiên nối tiếp qua Relay (_R) thay vì bắt sóng Chính yếu')
+                    ])
+                ]),
+                E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' }, [
+                    E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0f172a;' }, '🔐 Định danh & Mã cụm Mesh (Backhaul)'),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Tên sóng Backhaul'),
+                        inMeshSsid
+                    ]),
+                    E('div', {}, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Mã bảo mật cụm Mesh (đồng bộ giữa các Router)'),
+                        meshKeyField.wrap,
+                        defaultKeyHint
+                    ])
+                ])
+            ]),
+            E('div', { style: 'display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 14px;' }, [btnSaveCluster]),
+            E('div', { style: 'margin-bottom: 14px;' }, [
+                E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;' }, [
+                    E('span', { style: 'font-weight: 800; font-size: 13px; color: #0f172a;' }, '🖥️ Thiết bị kết nối theo từng Node'),
+                    btnReloadDetails
+                ]),
+                clientsBox
+            ]),
+            E('div', {}, [
+                E('div', { style: 'font-weight: 800; font-size: 13px; color: #0f172a; margin-bottom: 6px;' }, '📜 Nhật ký Auto-Mesh gần nhất'),
+                logPre
+            ])
+        ]);
+
+        var btnToggleAdv = E('button', {
+            type: 'button', class: 'btn cbi-button',
+            style: 'font-weight: 800; padding: 5px 14px; border-radius: 999px; font-size: 12px; background: #fff; color: #0f172a; border: 1px solid #cbd5e1;',
+            click: function() {
+                advExpanded = !advExpanded;
+                advBody.style.display = advExpanded ? 'block' : 'none';
+                btnToggleAdv.textContent = advExpanded ? '⚙️ Thu gọn Cụm Mesh & Nhật ký ▴' : '⚙️ Nâng cao: Cụm Mesh, Thiết bị & Nhật ký ▾';
+                if (advExpanded) refreshDetails(true);
+            }
+        }, '⚙️ Nâng cao: Cụm Mesh, Thiết bị & Nhật ký ▾');
+
+        var advCard = E('div', {
+            style: 'margin-top: 12px; padding: 12px 16px; border: 1px solid #e2e8f0; border-radius: 14px; background: #f8fafc;'
+        }, [
+            E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;' }, [
+                E('span', { style: 'font-size: 12.5px; color: #475569; font-weight: 700;' }, 'Quản trị nâng cao, Relay Tầng 2, Client từng Node & Mesh Dây'),
+                btnToggleAdv
+            ]),
+            advBody
+        ]);
+
+        function renderDetails(det) {
+            if (!det || det.success === false) return;
+            var cfg = det.config || {};
+            if (!advDirty) {
+                chkRelayAp.checked = !!cfg.relay_ap;
+                chkPreferRelay.checked = !!cfg.prefer_relay;
+                inMeshSsid.value = cfg.mesh_ssid || 'DOANDUY_MESH';
+                defaultKeyHint.style.display = cfg.is_default_key ? 'block' : 'none';
+            }
+            while (clientsBox.firstChild) clientsBox.removeChild(clientsBox.firstChild);
+            var groups = Array.isArray(det.node_hosts) ? det.node_hosts : [];
+            if (groups.length === 0) {
+                clientsBox.appendChild(E('div', { style: 'color: #64748b; font-style: italic;' }, 'Chưa ghi nhận danh sách thiết bị con.'));
+            } else {
+                groups.forEach(function(g) {
+                    var hs = Array.isArray(g.hosts) ? g.hosts : [];
+                    var box = E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 12px; margin-bottom: 8px;' }, [
+                        E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #0f172a; margin-bottom: 6px;' },
+                            (g.role === 'controller' ? '👑 ' : '📡 ') + (g.model || g.name || 'Router') + ' (' + (g.ip || '') + ') — ' + hs.length + ' thiết bị')
+                    ]);
+                    if (hs.length === 0) {
+                        box.appendChild(E('div', { style: 'font-size: 12px; color: #94a3b8;' }, 'Không có client đang cấp DHCP.'));
+                    } else {
+                        hs.forEach(function(h) {
+                            box.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid #f1f5f9; font-size: 12px;' }, [
+                                E('span', { style: 'font-weight: 700; color: #1e293b;' }, (h.online ? '🟢 ' : '⚪ ') + (h.name || 'Thiết bị')),
+                                E('span', { style: 'font-family: monospace; color: #475569;' }, (h.ip || '') + (h.mac ? (' • ' + h.mac) : ''))
+                            ]));
+                        });
+                    }
+                    clientsBox.appendChild(box);
+                });
+            }
+            var logs = Array.isArray(det.logs) ? det.logs : [];
+            logPre.textContent = logs.length > 0 ? logs.join('\n') : 'Chưa có log Auto-Mesh.';
+        }
+
+        function refreshDetails(force) {
+            if (!advExpanded && !force) return Promise.resolve();
+            return callMeshGetDetails().then(renderDetails).catch(function() {});
+        }
+
+        function saveClusterConfig() {
+            var ssid = (inMeshSsid.value || '').trim();
+            var key = inMeshKey.value || '';
+            if (!ssid || ssid.length > 32) {
+                ui.addNotification(null, E('p', '❌ Tên sóng Mesh phải từ 1 đến 32 ký tự!'), 'error');
+                return;
+            }
+            if (key.length > 0 && (key.length < 8 || key.length > 63)) {
+                ui.addNotification(null, E('p', '❌ Mã bảo mật cụm Mesh phải từ 8 đến 63 ký tự!'), 'error');
+                return;
+            }
+            btnSaveCluster.disabled = true;
+            btnSaveCluster.textContent = '⏳ Đang lưu...';
+            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true).then(function(res) {
+                btnSaveCluster.disabled = false;
+                btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
+                if (!res || res.success === false) {
+                    ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Lưu cấu hình cụm Mesh thất bại')), 'error');
+                    return;
+                }
+                advDirty = false;
+                inMeshKey.value = '';
+                ui.addNotification(null, E('p', '✅ ' + res.message), 'info');
+                setTimeout(refreshMesh, 1500);
+                setTimeout(function() { refreshDetails(true); }, 2000);
+            }).catch(function(err) {
+                btnSaveCluster.disabled = false;
+                btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
+                ui.addNotification(null, E('p', '❌ ' + err), 'error');
+            });
         }
 
         function applyMasterSync() {
@@ -635,6 +825,12 @@ return baseclass.extend({
                 }
             }
             renderWifiSummary(w);
+            customNodeWarn.style.display = (role === 'node' && wMode === 'custom') ? 'block' : 'none';
+            if (st.cfg_mode === 'controller' || st.cfg_mode === 'node') {
+                selRoleMode.value = st.cfg_mode;
+            } else {
+                selRoleMode.value = 'pair';
+            }
 
             if (!formDirty) {
                 uiSyncMode = wMode;
@@ -741,13 +937,16 @@ return baseclass.extend({
                         E('span', { style: 'font-weight: 900; font-size: 15.5px; color: #0f172a;' }, '🌐 Auto-Mesh'),
                         statusPill
                     ]),
-                    E('div', { style: 'display: flex; align-items: center; gap: 8px;' }, [
+                    E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
+                        selRoleMode,
+                        btnApplyRole,
                         btnOn,
                         btnOff
                     ])
                 ]),
                 treeStage,
-                wifiCard
+                wifiCard,
+                advCard
             ])
         ]);
 

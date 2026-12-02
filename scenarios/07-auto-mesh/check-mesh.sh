@@ -191,4 +191,69 @@ grep -q 'mesh_voice_dnat' "$auto_mesh"
 grep -q 'export_mesh_lan_hosts_json' "$auto_mesh"
 grep -q 'mesh_udp_relay.lua' "$auto_mesh"
 
+# Scenario G: Wired Ethernet Backhaul probe/release, Mesh Group Key check, RPCD getDetails/setConfig & JS syntax
+if command -v node >/dev/null 2>&1; then
+  node --check "$mesh_js"
+fi
+sh -n "$mesh_rpcd"
+"$mesh_rpcd" list | grep -q '"getDetails"'
+"$mesh_rpcd" list | grep -q '"setConfig"'
+grep -q 'wireless.mesh_backhaul_ap.key' "$auto_mesh"
+grep -q 'wireless.mesh_sta.key' "$auto_mesh"
+grep -q 'callMeshSetConfig' "$mesh_js"
+grep -q 'callMeshGetDetails' "$mesh_js"
+
+sed -n '/^release_wired_wan_uplink() {$/,/^check_direct_internet() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_wired.sh"
+. "$fixture/fn_wired.sh"
+WIRED_WAN_MARKER="$fixture/wired_marker"
+mkdir -p "$fixture/sys_net/eth0"
+uci() {
+  case "$*" in
+    "-q get network.mesh_uplink.device") cat "$fixture/up_dev" 2>/dev/null || true ;;
+    "-q get network.wan.proto") echo "dhcp" ;;
+    "-q get network.wan.disabled") echo "0" ;;
+    "-q get network.lan.ipaddr") echo "192.168.1.1" ;;
+    "-q get network.wan"|"-q get network.wan6") echo "interface" ;;
+    "-q delete network.mesh_uplink.device") rm -f "$fixture/up_dev" ;;
+    "set network.wan.disabled=0") echo "wan=0" >> "$fixture/wan_restored" ;;
+    "set network.wan6.disabled=0") echo "wan6=0" >> "$fixture/wan_restored" ;;
+    "commit network") : ;;
+  esac
+}
+ubus() {
+  if [ "$1" = "call" ] && [ "$2" = "network.interface.wan" ] && [ "$3" = "status" ]; then
+    echo '{"up":true,"l3_device":"lo","route":[{"nexthop":"192.168.10.1"}]}'
+  fi
+}
+jsonfilter() {
+  local raw
+  raw=$(cat)
+  case "$*" in
+    *"@.up"*) echo "true" ;;
+    *"@.l3_device"*) echo "lo" ;;
+    *"@.route[0].nexthop"*) echo "192.168.10.1" ;;
+    *"@.role"*) printf '%s' "$raw" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p' ;;
+    *"@.mac"*) printf '%s' "$raw" | sed -n 's/.*"mac":"\([^"]*\)".*/\1/p' ;;
+  esac
+}
+get_all_local_macs() { echo ",AA:BB:CC:DD:EE:01,"; }
+# Case 1: ISP modem without /mesh_node_info.json -> must NOT detect as wired mesh
+fetch_http_fast() { echo ""; }
+if probe_wired_mesh_upstream; then exit 1; fi
+# Case 2: Self MAC echoed back -> must NOT detect as wired mesh
+fetch_http_fast() { echo '{"role":"controller","mac":"AA:BB:CC:DD:EE:01"}'; }
+if probe_wired_mesh_upstream; then exit 1; fi
+# Case 3: Valid upstream DOANDUY Controller -> detects wired mesh Tier 1
+fetch_http_fast() { echo '{"role":"controller","mac":"11:22:33:44:55:66"}'; }
+probe_wired_mesh_upstream
+[ "$WIRED_MESH_TIER" = "1" ]
+[ "$WIRED_MESH_GW" = "192.168.10.1" ]
+# Case 4: release_wired_wan_uplink restores wan/wan6 and clears wired device
+echo "eth0" > "$fixture/up_dev"
+echo "eth0" > "$WIRED_WAN_MARKER"
+release_wired_wan_uplink
+[ ! -e "$fixture/up_dev" ]
+[ ! -e "$WIRED_WAN_MARKER" ]
+grep -q 'wan=0' "$fixture/wan_restored"
+
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, and cross-mesh SmartHome/Voice checks."

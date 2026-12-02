@@ -10,7 +10,7 @@
 			"doanduy.adshield": [ "status" ],
 			"doanduy.remote": [ "status" ],
 			"doanduy.opt": [ "status" ],
-			"doanduy.mesh": [ "status" ],
+			"doanduy.mesh": [ "status", "getDetails" ],
 			"doanduy.smarthome": [ "status" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]

@@ -11,7 +11,7 @@ run_bg() {
 
 case "$1" in
 	list)
-		echo '{"status":{},"setMode":{"mode":"string","node_ip":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
+		echo '{"status":{},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
 		;;
 	call)
 		input=""
@@ -24,6 +24,168 @@ case "$1" in
 					echo '{"success":false,"message":"Chưa cài đặt /usr/bin/auto_mesh"}'
 				fi
 				;;
+			getDetails)
+				if command -v lua >/dev/null 2>&1; then
+					lua - << 'LUALOG'
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then
+	print('{"success":false,"message":"Thiếu cjson"}')
+	return
+end
+local function trim(s) return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
+local function uci_get(k)
+	local p = io.popen("/sbin/uci -q get " .. k .. " 2>/dev/null", "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return trim(out)
+end
+local function read_json(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local d = f:read("*a") or ""
+	f:close()
+	return cjson.decode(d)
+end
+
+local st = read_json("/tmp/auto_mesh_status.json") or {}
+local groups = {}
+local loc_hosts = read_json("/tmp/mesh_lan_hosts.json")
+if loc_hosts and type(loc_hosts.hosts) == "table" then
+	groups[#groups + 1] = {
+		ip = loc_hosts.node_ip or st.local_ip or "192.168.1.1",
+		name = loc_hosts.node_name or st.local_name or "DOANDUY",
+		model = loc_hosts.node_model or st.board_model or "Router",
+		role = loc_hosts.role or st.role or "controller",
+		hosts = loc_hosts.hosts
+	}
+end
+
+if st.role == "controller" and type(st.peers) == "table" then
+	for _, peer in ipairs(st.peers) do
+		local pip = peer.ip
+		if pip and pip:match("^%d+%.%d+%.%d+%.%d+$") and pip ~= (st.local_ip or "192.168.1.1") then
+			local pcmd = "uclient-fetch -q -T 1 -O - http://" .. pip .. "/mesh_lan_hosts.json 2>/dev/null"
+			local pp = io.popen(pcmd, "r")
+			local raw = pp and (pp:read("*a") or "") or ""
+			if pp then pp:close() end
+			local pj = (raw ~= "") and cjson.decode(raw) or nil
+			if pj and type(pj.hosts) == "table" then
+				groups[#groups + 1] = {
+					ip = pip,
+					name = pj.node_name or peer.name or "DOANDUY",
+					model = pj.node_model or peer.model or "Router Phụ",
+					role = "node",
+					hosts = pj.hosts
+				}
+			end
+		end
+	end
+end
+
+local logs = {}
+local lf = io.open("/tmp/auto_mesh.log", "r")
+if lf then
+	local all = {}
+	for line in lf:lines() do
+		if line ~= "" then all[#all + 1] = line end
+	end
+	lf:close()
+	local start_idx = (#all > 30) and (#all - 29) or 1
+	for i = start_idx, #all do logs[#logs + 1] = all[i] end
+end
+
+local m_key = uci_get("doanduy_mesh.mesh.key")
+local m_ssid = uci_get("doanduy_mesh.mesh.ssid")
+if m_ssid == "" then m_ssid = "DOANDUY_MESH" end
+local m_mode = uci_get("doanduy_mesh.mesh.mode")
+if m_mode == "" then m_mode = "auto" end
+
+print(cjson.encode({
+	success = true,
+	config = {
+		mode = m_mode,
+		relay_ap = (uci_get("doanduy_mesh.mesh.relay_ap") == "1"),
+		prefer_relay = (uci_get("doanduy_mesh.mesh.prefer_relay") == "1"),
+		mesh_ssid = m_ssid,
+		has_mesh_key = (m_key ~= ""),
+		is_default_key = (m_key == "" or m_key == "DoanduyMesh@2026!Sec")
+	},
+	node_hosts = groups,
+	logs = logs
+}))
+LUALOG
+				else
+					echo '{"success":false,"message":"Thiếu lua"}'
+				fi
+				;;
+			setConfig)
+				if command -v lua >/dev/null 2>&1; then
+					res=$(printf '%s' "$input" | /usr/bin/lua - << 'LUASETCFG'
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then
+	print('{"success":false,"message":"Thiếu cjson"}')
+	return
+end
+local function trim(s) return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
+local function shq(s) return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'" end
+local raw = io.read("*a") or ""
+local req = cjson.decode(raw)
+if type(req) ~= "table" then
+	print('{"success":false,"message":"Dữ liệu không hợp lệ"}')
+	return
+end
+
+local ssid = trim(req.mesh_ssid):gsub("[\r\n]", "")
+if ssid ~= "" and (#ssid < 1 or #ssid > 32) then
+	print('{"success":false,"message":"Tên sóng Mesh (SSID) phải từ 1 đến 32 ký tự"}')
+	return
+end
+
+local key = tostring(req.mesh_key or ""):gsub("[\r\n]", "")
+if key ~= "" and (#key < 8 or #key > 63) then
+	print('{"success":false,"message":"Mã bảo mật cụm Mesh phải từ 8 đến 63 ký tự"}')
+	return
+end
+
+os.execute("mkdir -p /etc/config /tmp 2>/dev/null; touch /etc/config/doanduy_mesh")
+local cmds = {}
+local check_sec = io.popen("/sbin/uci -q get doanduy_mesh.mesh 2>/dev/null", "r")
+local sec = check_sec and trim(check_sec:read("*a")) or ""
+if check_sec then check_sec:close() end
+if sec == "" then cmds[#cmds + 1] = "/sbin/uci -q set doanduy_mesh.mesh=mesh" end
+
+if req.relay_ap ~= nil then
+	local v = (tostring(req.relay_ap) == "1" or req.relay_ap == true or tostring(req.relay_ap) == "true") and "1" or "0"
+	cmds[#cmds + 1] = "/sbin/uci -q set doanduy_mesh.mesh.relay_ap=" .. v
+end
+if req.prefer_relay ~= nil then
+	local v = (tostring(req.prefer_relay) == "1" or req.prefer_relay == true or tostring(req.prefer_relay) == "true") and "1" or "0"
+	cmds[#cmds + 1] = "/sbin/uci -q set doanduy_mesh.mesh.prefer_relay=" .. v
+end
+if ssid ~= "" then
+	cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("doanduy_mesh.mesh.ssid=" .. ssid)
+end
+if key ~= "" then
+	cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("doanduy_mesh.mesh.key=" .. key)
+	os.remove("/tmp/mesh_wifi_pub_hash")
+end
+cmds[#cmds + 1] = "/sbin/uci -q commit doanduy_mesh"
+os.execute(table.concat(cmds, " && "))
+print('{"success":true,"message":"Đã lưu cấu hình cụm Mesh và đang áp dụng!"}')
+LUASETCFG
+)
+					[ -n "$res" ] || res='{"success":false,"message":"Lỗi lưu cấu hình Mesh"}'
+					case "$res" in
+						*'"success":true'*)
+							[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh reconcile
+							;;
+					esac
+					printf '%s\n' "$res"
+				else
+					echo '{"success":false,"message":"Thiếu lua"}'
+				fi
+				;;
 			setMode)
 				mode=$(printf '%s' "$input" | jsonfilter -e '$.mode' 2>/dev/null | tr -cd 'a-z_')
 				nip=$(printf '%s' "$input" | jsonfilter -e '$.node_ip' 2>/dev/null | tr -cd '0-9.')
@@ -34,12 +196,12 @@ case "$1" in
 						;;
 					controller)
 						run_bg /usr/bin/auto_mesh controller
-						echo '{"success":true,"message":"Đang thiết lập cố định làm Router Chính (192.168.1.1, DHCP BẬT, phát sóng DOANDUY_MESH)..."}'
+						echo '{"success":true,"message":"Đang thiết lập cố định làm Router Chính (192.168.1.1, DHCP BẬT, phát sóng Mesh)..."}'
 						;;
 					node)
 						[ -n "$nip" ] || nip="192.168.1.10"
 						run_bg /usr/bin/auto_mesh node "$nip"
-						echo "{\"success\":true,\"new_ip\":\"$nip\",\"message\":\"Đang chuyển làm Router Phụ (IP $nip, tắt DHCP, nối vào Router Chính 192.168.1.1)...\"}"
+						echo "{\"success\":true,\"new_ip\":\"$nip\",\"message\":\"Đang chuyển làm Router Phụ (IP $nip, nối vào Router Chính 192.168.1.1)...\"}"
 						;;
 					unmesh|standalone|off)
 						run_bg /usr/bin/auto_mesh unmesh

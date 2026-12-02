@@ -29,6 +29,7 @@ PAUSED_APS_FILE="/etc/config/doanduy_mesh_paused_aps"
 ACTION_EPOCH_FILE="/tmp/doanduy_mesh_action_epoch"
 ALIAS_MAP_FILE="/tmp/doanduy_mesh_alias_map"
 ALIAS_NFT_HASH_FILE="/tmp/doanduy_mesh_alias_hash"
+WIRED_WAN_MARKER="/etc/config/doanduy_mesh_wired_wan"
 WIFI_HELPER="/usr/lib/lua/doanduy/mesh_wifi.lua"
 UDP_RELAY_HELPER="/usr/lib/lua/doanduy/mesh_udp_relay.lua"
 UDP_RELAY_PID="/tmp/doanduy_mesh_udp_relay.pid"
@@ -319,6 +320,11 @@ write_instant_status_cache() {
   "role": "$(json_esc "$role")",
   "searching": $searching,
   "search_remaining": ${pair_rem:-0},
+  "cfg_mode": "$(json_esc "$CFG_MODE")",
+  "relay_ap": $([ "$CFG_RELAY_AP" = "1" ] && echo true || echo false),
+  "prefer_relay": $([ "$CFG_PREFER_RELAY" = "1" ] && echo true || echo false),
+  "uplink_type": "$([ -n "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && echo wired || echo wifi)",
+  "has_mesh_key": $([ -n "$CFG_KEY" ] && echo true || echo false),
   "mesh_ssid": "$(json_esc "$CFG_SSID")",
   "channel": "$(json_esc "$chan")",
   "htmode": "$(json_esc "$htmode")",
@@ -758,11 +764,97 @@ has_local_modem_hw() {
 	return 1
 }
 
+release_wired_wan_uplink() {
+	local net_ch=0 cur_up_dev
+	cur_up_dev=$(uci -q get network.mesh_uplink.device 2>/dev/null || true)
+	if [ -n "$cur_up_dev" ]; then
+		command -v ubus >/dev/null 2>&1 && ubus call network.interface.mesh_uplink down >/dev/null 2>&1 || true
+		uci -q delete network.mesh_uplink.device
+		net_ch=1
+	fi
+	if [ -f "$WIRED_WAN_MARKER" ]; then
+		[ -n "$(uci -q get network.wan)" ] && uci set network.wan.disabled='0'
+		[ -n "$(uci -q get network.wan6)" ] && uci set network.wan6.disabled='0'
+		rm -f "$WIRED_WAN_MARKER"
+		net_ch=1
+	fi
+	if [ "$net_ch" = "1" ]; then
+		uci commit network
+		/etc/init.d/network reload >/dev/null 2>&1 || true
+	fi
+}
+
+# Dò Upstream DOANDUY Mesh đang cắm dây LAN (Chính) -> WAN (Phụ) tránh trùng subnet 192.168.1.1 & nhầm với Modem nhà mạng
+probe_wired_mesh_upstream() {
+	WIRED_MESH_DEV=""
+	WIRED_MESH_GW=""
+	WIRED_MESH_TIER=""
+	WIRED_MESH_MAC=""
+	[ "$(uci -q get network.wan.proto 2>/dev/null)" = "dhcp" ] || return 1
+	[ "$(uci -q get network.wan.disabled 2>/dev/null)" = "1" ] && return 1
+	command -v ubus >/dev/null 2>&1 || return 1
+
+	local wst up wan_dev gw_ip lan_ip my_macs gw_mac gw_ll meta up_role up_mac
+	wst=$(ubus call network.interface.wan status 2>/dev/null)
+	[ -n "$wst" ] || return 1
+	up=$(printf '%s' "$wst" | jsonfilter -e '@.up' 2>/dev/null)
+	[ "$up" = "true" ] || return 1
+	wan_dev=$(printf '%s' "$wst" | jsonfilter -e '@.l3_device' 2>/dev/null)
+	gw_ip=$(printf '%s' "$wst" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null | head -n 1)
+	[ -n "$wan_dev" ] && [ -n "$gw_ip" ] && [ -d "/sys/class/net/$wan_dev" ] || return 1
+
+	lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	my_macs=$(get_all_local_macs)
+
+	if [ "$gw_ip" != "192.168.1.1" ] && [ "$gw_ip" != "$lan_ip" ]; then
+		meta=$(fetch_http_fast "http://${gw_ip}/mesh_node_info.json")
+	else
+		# Khi br-lan đang giữ 192.168.1.1, dùng arping lấy MAC gateway trên wan_dev rồi truy vấn qua IPv6 Link-Local fe80::
+		if command -v arping >/dev/null 2>&1; then
+			gw_mac=$(arping -f -c 1 -w 1 -I "$wan_dev" "$gw_ip" 2>/dev/null | awk 'match($0, /\[([0-9a-fA-F:]{17})\]/, m){print toupper(m[1]); exit}')
+		fi
+		[ -n "$gw_mac" ] || gw_mac=$(ip -4 neigh show "$gw_ip" dev "$wan_dev" 2>/dev/null | awk '/lladdr/{for(i=1;i<=NF;i++) if($i=="lladdr") {print toupper($(i+1)); exit}}')
+		[ -n "$gw_mac" ] || return 1
+		case "$my_macs" in *,"${gw_mac}",*) return 1 ;; esac
+
+		sysctl -w "net.ipv6.conf.${wan_dev}.disable_ipv6=0" >/dev/null 2>&1 || true
+		ping -6 -c 1 -W 1 -I "$wan_dev" ff02::2 >/dev/null 2>&1 || true
+		gw_ll=$(ip -6 neigh show dev "$wan_dev" 2>/dev/null | awk -v gm="$(printf '%s' "$gw_mac" | tr 'A-Z' 'a-z')" 'tolower($0) ~ ("lladdr " gm) && $1 ~ /^fe80::/ {print $1; exit}')
+		if [ -z "$gw_ll" ]; then
+			# Fallback tính EUI-64 từ gw_mac nếu neighbor chưa kịp phản hồi ff02::2
+			gw_ll=$(awk -v m="$gw_mac" 'BEGIN{split(tolower(m),a,":"); b1=strtonum("0x"a[1]); b1=xor(b1,2); printf "fe80::%02x%s:%sff:fe%s:%s%s",b1,a[2],a[3],a[4],a[5],a[6]}' 2>/dev/null)
+		fi
+		[ -n "$gw_ll" ] || return 1
+		if command -v curl >/dev/null 2>&1; then
+			meta=$(curl -fsSL -g --max-time 2 "http://[${gw_ll}%25${wan_dev}]/mesh_node_info.json" 2>/dev/null)
+		elif command -v uclient-fetch >/dev/null 2>&1; then
+			meta=$(uclient-fetch -q -T 2 -O - "http://[${gw_ll}%${wan_dev}]/mesh_node_info.json" 2>/dev/null)
+		fi
+	fi
+
+	[ -n "$meta" ] || return 1
+	up_role=$(printf '%s' "$meta" | jsonfilter -e '@.role' 2>/dev/null)
+	up_mac=$(printf '%s' "$meta" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z')
+	case "$up_role" in controller|node) ;; *) return 1 ;; esac
+	[ -n "$up_mac" ] && case "$my_macs" in *,"${up_mac}",*) return 1 ;; esac
+
+	WIRED_MESH_DEV="$wan_dev"
+	WIRED_MESH_GW="$gw_ip"
+	WIRED_MESH_MAC="$up_mac"
+	[ "$up_role" = "controller" ] && WIRED_MESH_TIER="1" || WIRED_MESH_TIER="2"
+	return 0
+}
+
 check_direct_internet() {
 	DIRECT_SRC=""
 	local iface st up l3 d
 	if command -v ubus >/dev/null 2>&1; then
+		local wired_mesh_on_wan=0
+		if [ "${CFG_MODE:-auto}" != "controller" ] && probe_wired_mesh_upstream >/dev/null 2>&1; then
+			wired_mesh_on_wan=1
+		fi
 		for iface in duydoan_5g wan wan6 modem wwan; do
+			[ "$wired_mesh_on_wan" = "1" ] && case "$iface" in wan|wan6) continue ;; esac
 			st=$(ubus call "network.interface.${iface}" status 2>/dev/null)
 			[ -n "$st" ] || continue
 			up=$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)
@@ -1532,6 +1624,7 @@ ensure_node_system_hygiene() {
 
 apply_controller_role() {
 	get_mesh_cfg
+	release_wired_wan_uplink
 	local radio cur_ip cur_ignore net_changed=0 wifi_changed=0 cur_ch dhcp_start
 	radio=$(get_best_mesh_radio)
 	cur_ip=$(uci -q get network.lan.ipaddr)
@@ -1627,6 +1720,7 @@ apply_controller_role() {
 	[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
 
 	if [ "$(uci -q get wireless.mesh_backhaul_ap.ssid)" != "$CFG_SSID" ] || \
+	   [ "$(uci -q get wireless.mesh_backhaul_ap.key)" != "$CFG_KEY" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" = "1" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.wds)" != "0" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.device)" != "$radio" ]; then
@@ -1927,6 +2021,7 @@ ensure_node_relay_ap() {
 	fi
 
 	if [ "$(uci -q get wireless.mesh_backhaul_ap.ssid)" != "$target_ssid" ] || \
+	   [ "$(uci -q get wireless.mesh_backhaul_ap.key)" != "$target_key" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" = "1" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.wds)" != "0" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.device)" != "$radio" ]; then
@@ -2010,9 +2105,161 @@ EOS
 	return 0
 }
 
+# Thiết lập Router Phụ nối dây Ethernet Backhaul (LAN Chính -> WAN Phụ): giải phóng Wi-Fi STA, tránh trùng 192.168.1.1
+apply_wired_node_role() {
+	get_mesh_cfg
+	clear_mesh_mgmt_aliases
+	local wan_dev="$1" target_gw="${2:-192.168.1.1}" target_tier="${3:-1}"
+	[ -n "$wan_dev" ] || return 1
+	local target_ip="" sub_lan_ip oct seed wifi_changed=0 net_changed=0 fw_changed=0 cur_up_ip cur_lan_ip
+
+	local prev_wan_dis
+	prev_wan_dis=$(uci -q get network.wan.disabled 2>/dev/null || echo 0)
+	if [ "$prev_wan_dis" != "1" ]; then
+		echo "$wan_dev" > "$WIRED_WAN_MARKER" 2>/dev/null || true
+		command -v ubus >/dev/null 2>&1 && {
+			ubus call network.interface.wan down >/dev/null 2>&1 || true
+			ubus call network.interface.wan6 down >/dev/null 2>&1 || true
+		}
+		[ -n "$(uci -q get network.wan)" ] && uci set network.wan.disabled='1'
+		[ -n "$(uci -q get network.wan6)" ] && uci set network.wan6.disabled='1'
+		net_changed=1
+	fi
+
+	if [ -n "$(uci -q get wireless.mesh_sta)" ]; then
+		uci -q delete wireless.mesh_sta
+		wifi_changed=1
+	fi
+	if [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+		uci -q delete wireless.mesh_80211s
+		wifi_changed=1
+	fi
+	[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
+
+	# Gỡ tạm 192.168.1.1 khỏi br-lan nếu đang giữ trước khi dựng wired mesh_uplink
+	[ "$(uci -q get network.lan.ipaddr)" = "192.168.1.1" ] && flush_brlan_master_subnet
+
+	if [ "$target_tier" = "2" ]; then
+		seed=$(get_mac_seed_oct)
+		sub_lan_ip="192.168.$((120 + (seed % 70))).1"
+	else
+		# Dùng arping trên wan_dev để chọn IP trống .10..49 an toàn
+		local cand arp_ok
+		for oct in $(seq 10 49); do
+			cand="192.168.1.${oct}"
+			if command -v arping >/dev/null 2>&1; then
+				arping -D -I "$wan_dev" -c 1 -w 1 "$cand" >/dev/null 2>&1 || continue
+			fi
+			target_ip="$cand"
+			break
+		done
+		[ -n "$target_ip" ] || { seed=$(get_mac_seed_oct); oct=$((50 + (seed % 50))); target_ip="192.168.1.${oct}"; }
+		sub_lan_ip="192.168.${oct}.1"
+	fi
+
+	cur_up_ip=$(uci -q get network.mesh_uplink.ipaddr)
+	cur_lan_ip=$(uci -q get network.lan.ipaddr)
+	rm -f "$LOST_TS_FILE"
+
+	if [ "$target_tier" = "2" ]; then
+		if [ "$(uci -q get network.mesh_uplink.proto)" != "dhcp" ] || [ "$(uci -q get network.mesh_uplink.device)" != "$wan_dev" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ]; then
+			uci -q delete network.mesh_uplink
+			uci set network.mesh_uplink=interface
+			uci set network.mesh_uplink.device="$wan_dev"
+			uci set network.mesh_uplink.proto='dhcp'
+			uci set network.mesh_uplink.metric='50'
+			uci set network.mesh_uplink.force_link='1'
+			uci -q delete network.lan.gateway
+			uci -q delete network.lan.dns
+			uci -q delete network.lan.metric
+			uci set network.lan.ipaddr="$sub_lan_ip"
+			uci set network.lan.netmask='255.255.255.0'
+			uci set network.lan.force_link='1'
+			net_changed=1
+		fi
+	elif [ "$cur_up_ip" != "$target_ip" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ] || [ "$(uci -q get network.mesh_uplink.device)" != "$wan_dev" ] || [ "$(uci -q get network.mesh_uplink.proto)" != "static" ]; then
+		uci -q delete network.mesh_uplink
+		uci set network.mesh_uplink=interface
+		uci set network.mesh_uplink.device="$wan_dev"
+		uci set network.mesh_uplink.proto='static'
+		uci set network.mesh_uplink.ipaddr="$target_ip"
+		uci set network.mesh_uplink.netmask='255.255.255.0'
+		uci set network.mesh_uplink.gateway="$target_gw"
+		uci add_list network.mesh_uplink.dns="$target_gw"
+		uci add_list network.mesh_uplink.dns='1.1.1.1'
+		uci set network.mesh_uplink.metric='50'
+		uci set network.mesh_uplink.force_link='1'
+		uci -q delete network.lan.gateway
+		uci -q delete network.lan.dns
+		uci -q delete network.lan.metric
+		uci set network.lan.ipaddr="$sub_lan_ip"
+		uci set network.lan.netmask='255.255.255.0'
+		uci set network.lan.force_link='1'
+		net_changed=1
+	fi
+	[ "$net_changed" = "1" ] && uci commit network
+
+	if [ "$(uci -q get dhcp.lan.ignore)" = "1" ] || [ "$(uci -q get dhcp.lan.leasetime)" != "2h" ]; then
+		uci set dhcp.lan.ignore='0'
+		uci set dhcp.lan.leasetime='2h'
+		uci commit dhcp
+		net_changed=1
+	fi
+
+	if [ "$(uci -q get firewall.mesh_uplink_zone.name)" != "mesh_uplink" ] || 	   [ "$(uci -q get firewall.mesh_uplink_zone.masq_dest)" != "!192.168.0.0/16" ] || 	   [ "$(uci -q get firewall.mesh_lan_to_uplink.dest)" != "mesh_uplink" ] || 	   [ "$(uci -q get firewall.mesh_uplink_to_lan.src)" != "mesh_uplink" ] || 	   [ "$(uci -q get firewall.mesh_voice_dnat.dest_ip)" != "$target_gw" ] || 	   [ "$(uci -q get firewall.mesh_voice_dnat.src_dip)" != "$sub_lan_ip" ]; then
+		uci -q delete firewall.mesh_uplink_zone
+		uci -q delete firewall.mesh_lan_to_uplink
+		uci -q delete firewall.mesh_uplink_to_lan
+		uci -q delete firewall.mesh_voice_dnat
+		uci set firewall.mesh_uplink_zone=zone
+		uci set firewall.mesh_uplink_zone.name='mesh_uplink'
+		uci add_list firewall.mesh_uplink_zone.network='mesh_uplink'
+		uci set firewall.mesh_uplink_zone.input='ACCEPT'
+		uci set firewall.mesh_uplink_zone.output='ACCEPT'
+		uci set firewall.mesh_uplink_zone.forward='ACCEPT'
+		uci set firewall.mesh_uplink_zone.masq='1'
+		uci add_list firewall.mesh_uplink_zone.masq_dest='!192.168.0.0/16'
+		uci set firewall.mesh_uplink_zone.mtu_fix='1'
+		uci set firewall.mesh_lan_to_uplink=forwarding
+		uci set firewall.mesh_lan_to_uplink.src='lan'
+		uci set firewall.mesh_lan_to_uplink.dest='mesh_uplink'
+		uci set firewall.mesh_uplink_to_lan=forwarding
+		uci set firewall.mesh_uplink_to_lan.src='mesh_uplink'
+		uci set firewall.mesh_uplink_to_lan.dest='lan'
+		uci set firewall.mesh_voice_dnat=redirect
+		uci set firewall.mesh_voice_dnat.name='DoanDuy-Mesh-Voice-8995'
+		uci set firewall.mesh_voice_dnat.src='lan'
+		uci set firewall.mesh_voice_dnat.src_dip="$sub_lan_ip"
+		uci set firewall.mesh_voice_dnat.src_dport='8995'
+		uci set firewall.mesh_voice_dnat.proto='udp'
+		uci set firewall.mesh_voice_dnat.dest='mesh_uplink'
+		uci set firewall.mesh_voice_dnat.dest_ip="$target_gw"
+		uci set firewall.mesh_voice_dnat.dest_port='8995'
+		uci set firewall.mesh_voice_dnat.target='DNAT'
+		uci commit firewall
+		fw_changed=1
+	fi
+
+	uci -q delete dropbear.main.Interface 2>/dev/null || true
+	uci -q delete dropbear.main.DirectInterface 2>/dev/null || true
+	uci -q commit dropbear 2>/dev/null || true
+
+	[ "$fw_changed" = "1" ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+	if [ "$net_changed" = "1" ]; then
+		flush_brlan_master_subnet
+		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 4; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
+		log_mesh "Thiết lập ROUTER PHỤ MESH DÂY ($wan_dev -> Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, GW $target_gw)."
+	fi
+	if [ "$wifi_changed" = "1" ]; then
+		uci commit wireless
+		safe_wifi_reload 1
+	fi
+}
+
 apply_node_role() {
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
+	release_wired_wan_uplink
 	local target_ssid="${1:-$CFG_SSID}" target_chan="${2:-36}" target_bssid="$3" target_radio="$4" target_tier="${5:-$FOUND_MESH_TIER}"
 	[ -n "$target_tier" ] || target_tier="1"
 	local radio target_ip cur_up_ip cur_lan_ip oct sub_lan_ip wifi_changed=0 net_changed=0 fw_changed=0 target_key="$CFG_KEY" seed
@@ -2057,6 +2304,7 @@ apply_node_role() {
 	fi
 
 	if [ "$(uci -q get wireless.mesh_sta.ssid)" != "$target_ssid" ] || \
+	   [ "$(uci -q get wireless.mesh_sta.key)" != "$target_key" ] || \
 	   [ "$(uci -q get wireless.mesh_sta.disabled)" = "1" ] || \
 	   [ "$(uci -q get wireless.mesh_sta.network)" != "mesh_uplink" ] || \
 	   [ "$(uci -q get wireless.mesh_sta.wds)" != "0" ] || \
@@ -2235,6 +2483,7 @@ restore_default_standalone() {
 		fw_changed=1
 	fi
 
+	release_wired_wan_uplink
 	if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
 		uci -q delete network.mesh_uplink
 		uci -q delete network.lan.gateway
@@ -2369,6 +2618,21 @@ merge_mesh_signal_label() {
 }
 
 get_local_uplink_info() {
+	local wired_dev
+	wired_dev=$(uci -q get network.mesh_uplink.device 2>/dev/null || true)
+	if [ -n "$wired_dev" ] && [ -d "/sys/class/net/$wired_dev" ]; then
+		local wspd wcar
+		wcar=$(cat "/sys/class/net/${wired_dev}/carrier" 2>/dev/null || echo 0)
+		wspd=$(cat "/sys/class/net/${wired_dev}/speed" 2>/dev/null || echo "")
+		if [ "$wcar" = "1" ] && [ -n "$wspd" ] && [ "$wspd" -gt 0 ] 2>/dev/null; then
+			echo "WIRED|Dây ${wspd} Mbps|"
+		elif [ "$wcar" = "1" ]; then
+			echo "WIRED|Dây LAN|"
+		else
+			echo "WIRED|Mất dây LAN|"
+		fi
+		return 0
+	fi
 	local sta_if ubssid="" usig="" urate="" link_out="" dump_out="" dmetrics="" urate_num=""
 	if command -v iw >/dev/null 2>&1; then
 		sta_if=$(get_mesh_sta_ifname)
@@ -2680,7 +2944,10 @@ refresh_status_cache() {
 	usig=$(printf '%s' "$uinfo" | cut -d'|' -f2)
 	urate=$(printf '%s' "$uinfo" | cut -d'|' -f3)
 	if [ -n "$usig" ]; then
-		usig_lbl="${usig} dBm"
+		case "$usig" in
+			-*|[0-9]*) usig_lbl="${usig} dBm" ;;
+			*) usig_lbl="$usig" ;;
+		esac
 		[ -n "$urate" ] && usig_lbl="${usig_lbl} • ${urate}"
 	fi
 
@@ -2913,6 +3180,12 @@ reconcile_once() {
 		fi
 		if [ "$up_ok" = "1" ]; then
 			is_epoch_current "$my_epoch" || return 0
+			if [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && probe_wired_mesh_upstream; then
+				log_mesh "Phát hiện dây mạng nối tới Router Chính trên $WIRED_MESH_DEV -> Chuyển sang Mesh Dây tốc độ cao!"
+				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER"
+				refresh_status_cache
+				return 0
+			fi
 			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE"
 			verify_unique_node_ip
 			[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
@@ -2939,10 +3212,16 @@ reconcile_once() {
 			fi
 		else
 			is_epoch_current "$my_epoch" || return 0
+			local wired_up_dev wired_car=1 wired_timeout=60
+			wired_up_dev=$(uci -q get network.mesh_uplink.device 2>/dev/null || true)
+			if [ -n "$wired_up_dev" ]; then
+				wired_car=$(cat "/sys/class/net/${wired_up_dev}/carrier" 2>/dev/null || echo 0)
+				[ "$wired_car" = "0" ] && wired_timeout=20 || wired_timeout=150
+			fi
 			[ -f "$LOST_TS_FILE" ] || echo "$now_s" > "$LOST_TS_FILE"
 			lost_first=$(cat "$LOST_TS_FILE" 2>/dev/null || echo "$now_s")
 			elapsed=$((now_s - lost_first))
-			if [ "$elapsed" -ge 60 ]; then
+			if [ "$elapsed" -ge "$wired_timeout" ]; then
 				rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE"
 				restore_default_standalone "auto"
 				start_pairing_window "$PAIR_WINDOW_SEC"
@@ -2973,6 +3252,17 @@ reconcile_once() {
 			refresh_status_cache
 			return 0
 		fi
+	fi
+
+	# Ưu tiên ghép Mesh DÂY (LAN Chính -> WAN Phụ) nếu phát hiện Router Chính trên cổng wan
+	if [ "$CFG_MODE" != "controller" ] && probe_wired_mesh_upstream; then
+		is_epoch_current "$my_epoch" || return 0
+		log_mesh "Phát hiện Router Mesh DOANDUY qua dây $WIRED_MESH_DEV ($WIRED_MESH_GW, tầng $WIRED_MESH_TIER) -> Tự động ghép Mesh Dây!"
+		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
+		apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER"
+		is_epoch_current "$my_epoch" || return 0
+		refresh_status_cache
+		return 0
 	fi
 
 	# Chưa ghép Mesh -> Luôn sẵn sàng dò sóng Router Chính (Always-Ready)
@@ -3033,7 +3323,9 @@ handle_node_cmd() {
 	[ -n "$nip" ] && uci set "${MESH_UCI}.mesh.node_ip=$nip"
 	uci commit "$MESH_UCI"
 	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
-	if scan_for_master_mesh; then
+	if probe_wired_mesh_upstream; then
+		apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER"
+	elif scan_for_master_mesh; then
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
 	else
 		apply_node_role "$CFG_SSID" "36" "" "" "1"
