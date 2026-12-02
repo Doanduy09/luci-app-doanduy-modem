@@ -331,17 +331,21 @@ fi
 # ==============================================================================
 log "⚡ [Pha 1/4] Bắt đầu gửi SMS gia hạn [${renew_pkg}] tới [${renew_dest}] qua cổng [${port}]..."
 touch /tmp/sms_sending.lock
+trap 'rm -f /tmp/sms_sending.lock' EXIT
+trap 'exit 1' INT TERM
 
 send_pcie_at_sms() {
     local dev="$1" dest="$2" text="$3"
     if [ -x /usr/bin/read_pcie_sms.lua ]; then
         if command -v modem_lock_run >/dev/null 2>&1; then
-            modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --send "$dest" "$text" >/dev/null 2>&1 && return 0
+            modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --send "$dest" "$text" >/dev/null 2>&1
+            return $?
         else
-            /usr/bin/read_pcie_sms.lua -p "$dev" --send "$dest" "$text" >/dev/null 2>&1 && return 0
+            /usr/bin/read_pcie_sms.lua -p "$dev" --send "$dest" "$text" >/dev/null 2>&1
+            return $?
         fi
     fi
-    modem_lock_run sh -c 'printf "AT+CMGF=1\r"; sleep 1; printf "AT+CMGS=\"%s\"\r" "$2"; sleep 1; printf "%s\032" "$3"' _ "$dev" "$dest" "$text" > "$dev" 2>/dev/null
+    return 1
 }
 
 run_send_sms() {
@@ -380,53 +384,68 @@ run_send_sms() {
 }
 
 pkg_sent=0
+y_sent=0
+pkg_state="/tmp/sms_pkg_sent_$today"
+[ "$is_verify" -eq 1 ] && [ "$(cat "$pkg_state" 2>/dev/null)" = "${renew_dest}|${renew_pkg}" ] && pkg_sent=1
+
 case "$port" in
     /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-        if [ -x /usr/bin/read_pcie_sms.lua ]; then
-            modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at "AT+CMGD=1,4" >/dev/null 2>&1 || true
-        else
-            modem_lock_run sh -c 'printf "AT+CMGD=1,4\r" > "$1"' _ "$port" 2>/dev/null || true
+        if [ "$pkg_sent" -eq 0 ]; then
+            if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at "AT+CMGD=1,4" >/dev/null 2>&1 || true
+            fi
+            if send_pcie_at_sms "$port" "$renew_dest" "$renew_pkg" 2>/dev/null; then
+                pkg_sent=1
+                printf '%s\n' "${renew_dest}|${renew_pkg}" > "$pkg_state"
+                log "✔️ [Pha 1/4] Đã gửi PCIe AT [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
+            else
+                log "⚠️ [Pha 1/4] Gửi PCIe AT [${renew_pkg}] thất bại qua [$port]!"
+            fi
+            sleep 5
         fi
-        if send_pcie_at_sms "$port" "$renew_dest" "$renew_pkg" 2>/dev/null; then
-            pkg_sent=1
-            log "✔️ [Pha 1/4] Đã gửi PCIe AT [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
-        else
-            log "⚠️ [Pha 1/4] Gửi PCIe AT [${renew_pkg}] thất bại qua [$port]!"
-        fi
-        sleep 5
-        if send_pcie_at_sms "$port" "$renew_dest" "Y" 2>/dev/null; then
-            log "✔️ [Pha 2/4] Đã gửi PCIe AT xác nhận [Y] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
-        else
-            log "⚠️ [Pha 2/4] Gửi PCIe AT xác nhận [Y] thất bại qua [$port]!"
+        if [ "$pkg_sent" -eq 1 ]; then
+            if send_pcie_at_sms "$port" "$renew_dest" "Y" 2>/dev/null; then
+                y_sent=1
+                log "✔️ [Pha 2/4] Đã gửi PCIe AT xác nhận [Y] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
+            else
+                log "⚠️ [Pha 2/4] Gửi PCIe AT xác nhận [Y] thất bại qua [$port]!"
+            fi
         fi
         ;;
     *)
-        if command -v atinout >/dev/null 2>&1; then
-            printf 'AT+CMGD=1,4\r' | timeout 3 atinout - "$port" - >/dev/null 2>&1 || true
-        elif command -v sms_tool >/dev/null 2>&1; then
-            timeout 3 sms_tool -d "$port" at "AT+CMGD=1,4" >/dev/null 2>&1 || true
+        if [ "$pkg_sent" -eq 0 ]; then
+            if command -v atinout >/dev/null 2>&1; then
+                printf 'AT+CMGD=1,4\r' | timeout 3 atinout - "$port" - >/dev/null 2>&1 || true
+            elif command -v sms_tool >/dev/null 2>&1; then
+                timeout 3 sms_tool -d "$port" at "AT+CMGD=1,4" >/dev/null 2>&1 || true
+            fi
+            sleep 3
+            if run_send_sms "$renew_dest" "$renew_pkg"; then
+                pkg_sent=1
+                printf '%s\n' "${renew_dest}|${renew_pkg}" > "$pkg_state"
+                log "✔️ [Pha 1/4] Đã gửi [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 2 giây..."
+            else
+                log "⚠️ [Pha 1/4] Gửi [${renew_pkg}] tới [${renew_dest}] thất bại qua [$port]!"
+            fi
+            sleep 2
         fi
-        sleep 3
-        if run_send_sms "$renew_dest" "$renew_pkg"; then
-            pkg_sent=1
-            log "✔️ [Pha 1/4] Đã gửi [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 2 giây..."
-        else
-            log "⚠️ [Pha 1/4] Gửi [${renew_pkg}] tới [${renew_dest}] thất bại qua [$port]!"
-        fi
-        sleep 2
-        if run_send_sms "$renew_dest" "Y"; then
-            log "✔️ [Pha 2/4] Đã gửi xác nhận [Y] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
-        else
-            log "⚠️ [Pha 2/4] Gửi xác nhận [Y] thất bại qua [$port]!"
+        if [ "$pkg_sent" -eq 1 ]; then
+            if run_send_sms "$renew_dest" "Y"; then
+                y_sent=1
+                log "✔️ [Pha 2/4] Đã gửi xác nhận [Y] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
+            else
+                log "⚠️ [Pha 2/4] Gửi xác nhận [Y] thất bại qua [$port]!"
+            fi
         fi
         ;;
 esac
 rm -f /tmp/sms_sending.lock
 
-if [ "$pkg_sent" -ne 1 ]; then
-    log "⚠️ Gửi [${renew_pkg}] chưa thành công -> Không chốt Circuit Breaker để kiểm tra +60s gửi bù."
+if [ "$pkg_sent" -ne 1 ] || [ "$y_sent" -ne 1 ]; then
+    log "⚠️ Gửi [${renew_pkg}] hoặc xác nhận [Y] chưa hoàn tất (pkg=$pkg_sent, y=$y_sent) -> Giữ trạng thái cho kiểm tra +60s gửi bù."
     exit 1
 fi
+rm -f "$pkg_state"
 
 # Ghi nhớ Circuit Breaker ngay sau khi gửi 1 bộ SMS thành công (tránh trùng lặp với kiểm tra +60s)
 echo "${today}|${target_epoch}|${renew_pkg}" > "$LAST_SENT_FILE"

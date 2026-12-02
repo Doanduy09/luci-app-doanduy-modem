@@ -68,6 +68,14 @@ run_locked() {
 	} 9>"$RECONCILE_LOCK"
 }
 
+run_locked_try() {
+	mkdir -p /var/lock 2>/dev/null
+	{
+		flock -n 9 2>/dev/null || return 1
+		"$@"
+	} 9>"$RECONCILE_LOCK"
+}
+
 get_upstream_gateway() {
 	local gw
 	gw=$(uci -q get network.mesh_uplink.gateway 2>/dev/null | cut -d/ -f1)
@@ -3539,15 +3547,15 @@ case "$1" in
 			cat "$CACHE_FILE"
 			{ [ $((now_t - ${m_t:-0})) -gt 6 ] || [ "$now_t" -lt "${m_t:-0}" ]; } && ( /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 & )
 		else
-			refresh_status_cache
+			run_locked refresh_status_cache
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"enabled":false}'
 		fi
 		;;
 	refresh_cache)
-		refresh_status_cache
+		run_locked_try refresh_status_cache || true
 		;;
 	*)
-		refresh_status_cache
+		run_locked refresh_status_cache
 		cat "$CACHE_FILE" 2>/dev/null
 		;;
 esac

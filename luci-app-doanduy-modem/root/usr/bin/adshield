@@ -17,12 +17,17 @@ LOCK_FILE="/var/run/adshield.lock"
 
 # 0. Singleton Lock Guard
 exec 201>"$LOCK_FILE"
-if [ "$1" = "update" ]; then
-    if ! flock -n 201 2>/dev/null; then
-        echo '{"success":false,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
-        exit 0
-    fi
-fi
+case "$1" in
+    update)
+        if ! flock -n 201 2>/dev/null; then
+            echo '{"success":false,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
+            exit 0
+        fi
+        ;;
+    on|start|off|stop|family|add_block|add_allow)
+        flock -w 90 201 2>/dev/null || exit 1
+        ;;
+esac
 
 mkdir -p "$HOSTS_DIR" "$CONF_DIR" /etc/config 2>/dev/null
 [ ! -f "$CUSTOM_FILE" ] && touch "$CUSTOM_FILE"
@@ -569,6 +574,10 @@ fetch_ad_url() {
 # [/VERIFIED-GOLDEN]
 
 do_update() {
+    [ "$(cat "$STATUS_FILE" 2>/dev/null | tr -d ' \r\n')" = "0" ] && {
+        echo '{"success":false,"message":"Micro AdShield đang tắt, bỏ qua cập nhật tự động."}'
+        return 0
+    }
     ensure_dnsmasq_config
     get_ram_tier_limits
     local log_file="/tmp/log_chanquangcao"
@@ -642,6 +651,13 @@ do_update() {
         return 1
     fi
     rm -rf "$backup"
+
+    [ "$(cat "$STATUS_FILE" 2>/dev/null | tr -d ' \r\n')" = "0" ] && {
+        rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
+        reload_dns full || true
+        remove_firewall_rules
+        return 0
+    }
 
     # Zero Flash Wear: Không ghi 40K dòng cache xuống Flash; dọn cache cũ nếu Flash nhỏ (<15MB)
     local ov_avail

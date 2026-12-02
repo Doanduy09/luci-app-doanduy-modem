@@ -525,6 +525,26 @@ local function remove_device_action(params, reg)
   return _res
 end
 
+local function resolve_next_on(op_name, cur_on)
+  if op_name == "on" then
+    return true
+  elseif op_name == "off" then
+    return false
+  elseif op_name == "toggle" then
+    return not cur_on
+  end
+  return nil
+end
+
+local function clone_state(st, defaults)
+  local copy = {}
+  for k, v in pairs(defaults or {}) do copy[k] = v end
+  if type(st) == "table" then
+    for k, v in pairs(st) do copy[k] = v end
+  end
+  return copy
+end
+
 local function control_device(params, reg, lan_hosts, cfg)
   local _res = nil
   local function out_json(t) _res = t end
@@ -622,27 +642,35 @@ local function control_device(params, reg, lan_hosts, cfg)
     end
 
     if drv == "tasmota" then
-      local st = target.state or { on = false, brightness = 100 }
+      local st = clone_state(target.state, { on = false, brightness = 100 })
       local ch = (tonumber(btn_id) and tonumber(btn_id) >= 2) and tostring(math.floor(tonumber(btn_id))) or ""
       local base = "http://" .. target.ip .. ((target.port and tonumber(target.port) ~= 80) and (":" .. tostring(target.port)) or "")
-      local msg_txt
+      local msg_txt, req_url
       if op == "brightness" then
         local bri = math.min(100, math.max(1, math.floor(tonumber(val) or 100)))
-        if not dry then http_request_lan("GET", base .. "/cm?cmnd=Dimmer%20" .. tostring(bri), nil, 3, 8192) end
+        req_url = base .. "/cm?cmnd=Dimmer%20" .. tostring(bri)
         st.brightness = bri; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(bri) .. "%"
       else
-        local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+        local nxt = resolve_next_on(op, st.on)
+        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
         local cm = nxt and ("Power" .. ch .. "%20On") or ("Power" .. ch .. "%20Off")
-        if not dry then http_request_lan("GET", base .. "/cm?cmnd=" .. cm, nil, 3, 8192) end
+        req_url = base .. "/cm?cmnd=" .. cm
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
-      target.state = st; save_registry(reg)
+      if not dry then
+        local raw_r, herr = http_request_lan("GET", req_url, nil, 3, 8192)
+        if herr ~= nil or raw_r == "" then
+          out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr or "timeout") .. ")" })
+          return
+        end
+        target.state = st; save_registry(reg)
+      end
       out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
 
     elseif drv == "shelly" then
-      local st = target.state or { on = false, brightness = 100 }
+      local st = clone_state(target.state, { on = false, brightness = 100 })
       local gen = tonumber(target.shelly_gen) or 1
       local ch = math.max(0, math.floor(tonumber(btn_id) or 0))
       local base = "http://" .. target.ip .. ((target.port and tonumber(target.port) ~= 80) and (":" .. tostring(target.port)) or "")
@@ -655,19 +683,26 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = bri; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(bri) .. "%"
       else
-        local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+        local nxt = resolve_next_on(op, st.on)
+        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
         url = (gen >= 2)
           and (base .. "/rpc/Switch.Set?id=" .. tostring(ch) .. "&on=" .. (nxt and "true" or "false"))
           or (base .. "/relay/" .. tostring(ch) .. "?turn=" .. (nxt and "on" or "off"))
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
-      if not dry then http_request_lan("GET", url, nil, 3, 8192) end
-      target.state = st; save_registry(reg)
+      if not dry then
+        local _, herr = http_request_lan("GET", url, nil, 3, 8192)
+        if herr ~= nil then
+          out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr) .. ")" })
+          return
+        end
+        target.state = st; save_registry(reg)
+      end
       out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
 
     elseif drv == "wled" then
-      local st = target.state or { on = false, brightness = 100 }
+      local st = clone_state(target.state, { on = false, brightness = 100 })
       local base = "http://" .. target.ip .. ((target.port and tonumber(target.port) ~= 80) and (":" .. tostring(target.port)) or "")
       local payload_tbl, msg_txt
       if op == "brightness" then
@@ -677,13 +712,20 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = pct; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(pct) .. "%"
       else
-        local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+        local nxt = resolve_next_on(op, st.on)
+        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
         payload_tbl = { on = nxt }
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
-      if not dry then http_request_lan("POST", base .. "/json/state", cjson.encode(payload_tbl), 3, 8192) end
-      target.state = st; save_registry(reg)
+      if not dry then
+        local _, herr = http_request_lan("POST", base .. "/json/state", cjson.encode(payload_tbl), 3, 8192)
+        if herr ~= nil then
+          out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr) .. ")" })
+          return
+        end
+        target.state = st; save_registry(reg)
+      end
       out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
 
     elseif drv == "yeelight" then
@@ -695,7 +737,8 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = pct; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(pct) .. "%"
       else
-        local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+        local nxt = resolve_next_on(op, st.on)
+        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
         rpc_line = string.format('{"id":1,"method":"set_power","params":["%s","smooth",300]}\r\n', nxt and "on" or "off")
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
@@ -706,16 +749,23 @@ local function control_device(params, reg, lan_hosts, cfg)
         out_json({ ok = false, message = "Lỗi Yeelight: " .. tostring(yerr) .. " (Hãy bật LAN Control trong app Yeelight)" })
         return
       end
-      target.state = st; save_registry(reg)
+      if not dry then target.state = st; save_registry(reg) end
       out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
 
     elseif drv == "sonoff_diy" then
       local st = target.state or { on = false }
-      local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+      local nxt = resolve_next_on(op, st.on)
+      if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
       local url = "http://" .. target.ip .. ":" .. tostring(target.port or 8081) .. "/zeroconf/switch"
       local body = string.format('{"deviceid":"","data":{"switch":"%s"}}', nxt and "on" or "off")
-      if not dry then http_request_lan("POST", url, body, 3, 8192) end
-      st.on = nxt; target.state = st; save_registry(reg)
+      if not dry then
+        local _, herr = http_request_lan("POST", url, body, 3, 8192)
+        if herr ~= nil then
+          out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr) .. ")" })
+          return
+        end
+        st.on = nxt; target.state = st; save_registry(reg)
+      end
       out_json({ ok = true, dry_run = dry, device = target, message = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT") })
 
     elseif drv == "camera_lan" or drv == "smart_actions" then
@@ -758,7 +808,8 @@ local function control_device(params, reg, lan_hosts, cfg)
 
     elseif drv == "tuya_switch" then
       local st = target.state or { on = false }
-      local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+      local nxt = resolve_next_on(op, st.on)
+      if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
       local dp = tostring(target.dp or "1")
       local lkey = get_entity_key(target.id, cfg)
       if not dry and (not ok_tuya or #lkey ~= 16) then
@@ -769,18 +820,19 @@ local function control_device(params, reg, lan_hosts, cfg)
       if not dry then
         ok, err = tuya_v35.set_dps(target.ip, target.device_id, lkey, { [dp] = nxt }, 3, target.tuya_version)
       end
-      if ok then st.on = nxt; target.state = st; save_registry(reg) end
+      if ok and not dry then st.on = nxt; target.state = st; save_registry(reg) end
       out_json({ ok = ok and true or false, dry_run = dry, device = target, message = ok and (target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")) or ("Lỗi Tuya Switch: " .. tostring(err)) })
 
     elseif drv == "http_relay" then
       local st = target.state or { on = false }
-      local nxt = (op == "on") and true or ((op == "off") and false or (not st.on))
+      local nxt = resolve_next_on(op, st.on)
+      if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
       local u = nxt and target.on_url or (target.off_url or target.on_url)
       if not is_lan_http_url(u) then out_json({ ok = false, message = "URL Relay LAN không hợp lệ" }); return end
       if not dry then
         http_fetch_raw(u, 3)
+        st.on = nxt; target.state = st; save_registry(reg)
       end
-      st.on = nxt; target.state = st; save_registry(reg)
       out_json({ ok = true, dry_run = dry, device = target, message = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT") })
 
     elseif drv == "android_tv" then

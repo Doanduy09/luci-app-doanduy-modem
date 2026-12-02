@@ -105,7 +105,7 @@ if cmd == "call" then
   local mutations = {
     saveHubConfig = true, saveController = true, removeController = true,
     addDevice = true, removeDevice = true, updateDevice = true, saveDeviceAction = true,
-    removeDeviceAction = true, learnButton = true,
+    removeDeviceAction = true, learnButton = true, controlDevice = true,
   }
   if mutations[method] and os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
     local safe_method = tostring(method):match("^[A-Za-z0-9_]+$") or ""
