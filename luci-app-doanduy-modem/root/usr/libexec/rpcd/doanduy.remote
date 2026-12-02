@@ -51,16 +51,45 @@ case "$1" in
 				if [ -x /usr/sbin/tailscaled ] || command -v tailscale >/dev/null 2>&1; then
 					ts_inst=1
 					if pidof tailscaled >/dev/null 2>&1; then
-						ts_ip=$(tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
-						ts_dns=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
+						if command -v timeout >/dev/null 2>&1; then
+							ts_ip=$(timeout 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
+							ts_dns=$(timeout 2 tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
+							timeout 2 tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
+						else
+							ts_ip=$(tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
+							ts_dns=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
+							tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
+						fi
 						[ -n "$ts_ip" ] && ts_up=1
-						tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
 						if [ "$ts_up" = "0" ]; then
-							ts_auth_url=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
+							if command -v timeout >/dev/null 2>&1; then
+								ts_auth_url=$(timeout 2 tailscale status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
+							else
+								ts_auth_url=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
+							fi
 							[ -z "$ts_auth_url" ] && [ -f /tmp/.ts_auth_url ] && ts_auth_url=$(head -n1 /tmp/.ts_auth_url 2>/dev/null | tr -d ' \r\n')
 						fi
 					fi
 				fi
+				lan_ip=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | tr -d ' \r\n')
+				[ -z "$lan_ip" ] && lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -d ' \r\n')
+				wan_dev=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+				wan_ip=""
+				if [ -n "$wan_dev" ]; then
+					wan_ip=$(ip -4 -o addr show dev "$wan_dev" scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]; exit}')
+				fi
+				if [ -z "$wan_ip" ]; then
+					for wifc in duydoan_5g wan wwan; do
+						wan_ip=$(ubus call "network.interface.${wifc}" status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | tr -d ' \r\n')
+						[ -n "$wan_ip" ] && { [ -z "$wan_dev" ] && wan_dev="$wifc"; break; }
+					done
+				fi
+				is_cgnat=0
+				case "$wan_ip" in
+					""|10.*|192.168.*|169.254.*|127.*|0.*) is_cgnat=1 ;;
+					172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) is_cgnat=1 ;;
+					100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) is_cgnat=1 ;;
+				esac
 				cf_inst=0
 				command -v cloudflared >/dev/null 2>&1 && cf_inst=1
 				tun_json=$(/usr/bin/remote_web_tunnel.sh status 2>/dev/null || echo '{"status":"STOPPED"}')
@@ -77,6 +106,10 @@ case "$1" in
 				json_init
 				json_add_boolean "success" 1
 				json_add_boolean "has_root_password" "$has_pw"
+				json_add_string "lan_ip" "${lan_ip:-}"
+				json_add_string "wan_ip" "${wan_ip:-}"
+				json_add_string "wan_dev" "${wan_dev:-}"
+				json_add_boolean "is_cgnat" "$is_cgnat"
 				json_add_boolean "tailscale_installed" "$ts_inst"
 				json_add_boolean "tailscale_installing" "$ts_installing"
 				json_add_boolean "tailscale_up" "$ts_up"

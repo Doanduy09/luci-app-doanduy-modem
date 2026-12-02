@@ -744,7 +744,12 @@ return baseclass.extend({
             }
         }, '➕ Thêm Telegram Bot Mới');
 
-        var remoteBodyContainer = E('div', {});
+        var remoteAlertBox = E('div', {});
+        var accessGuideBox = E('div', {});
+        var tsCtrlBox = E('div', {});
+        var wanPortBox = E('div', {});
+        var tunnelBox = E('div', {});
+
         var geminiMgr = createMultiKeyManager({
             title: '🧠 Danh Sách Google Gemini AI API Key (Nhiều Tài Khoản / Không Giới Hạn)',
             hint: '💡 Thêm nhiều API Key từ các tài khoản Google khác nhau để dự phòng hạn mức khi chạy AI Sentinel.',
@@ -757,21 +762,21 @@ return baseclass.extend({
             fallbackKey: sentinelConfig.gemini_api_key
         });
         var tailscaleMgr = createMultiKeyManager({
-            title: '🛡️ Danh Sách Tailscale Auth Key (Nhiều Tài Khoản VPN / Không Giới Hạn)',
-            hint: '💡 Lưu nhiều Tailscale Auth Key từ nhiều tailnet/tài khoản khác nhau và chọn nhanh ở mục Kết Nối Từ Xa bên dưới.',
+            title: '🔑 Kho Tailscale Auth Key (Nhiều Tài Khoản / Tự Kết Nối Khi Lưu)',
+            hint: '💡 Dán Key tskey-auth-... vào đây rồi bấm Lưu; hệ thống tự nạp Key #1 để kết nối ngay.',
             defaultPrefix: 'Tailscale Account',
             icon: '🛡️',
             labelPlaceholder: 'Tên tailnet / Tài khoản',
             keyPlaceholder: 'Tailscale Auth Key (vd: tskey-auth-...)',
-            addLabel: '➕ Thêm Tailscale Key Mới',
+            addLabel: '➕ Thêm Key Mới',
             initial: sentinelConfig.tailscale_keys,
             fallbackKey: sentinelConfig.tailscale_auth_key,
             onChange: function() { if (typeof syncTsSelectOptions === 'function') syncTsSelectOptions(); }
         });
 
-        // ---------------- KẾT NỐI TỪ XA HỢP NHẤT TRONG TAB 4 ----------------
-        var tsSelect = E('select', { class: 'cbi-input-select', style: 'min-width: 220px; height: 36px; font-weight: 700; border-radius: 6px;' });
-        var tsCustomInput = E('input', { type: 'password', class: 'cbi-input-text', placeholder: 'Hoặc dán Tailscale Auth Key khác...', style: 'min-width: 240px; height: 36px; border-radius: 6px;' });
+        // ---------------- KẾT NỐI TỪ XA, ĐỊA CHỈ TRUY CẬP & MỞ PORT HỢP NHẤT ----------------
+        var tsSelect = E('select', { class: 'cbi-input-select', style: 'flex: 1; min-width: 190px; height: 36px; font-weight: 700; border-radius: 6px;' });
+        var tsCustomInput = E('input', { type: 'password', class: 'cbi-input-text', placeholder: 'Hoặc dán Auth Key mới (tskey-auth-...)', style: 'flex: 1; min-width: 210px; height: 36px; border-radius: 6px; font-family: monospace;' });
 
         function syncTsSelectOptions() {
             var prev = tsSelect.value;
@@ -793,6 +798,66 @@ return baseclass.extend({
             ui.addNotification(null, E('p', (r && (r.message || r.msg)) ? (r.message || r.msg) : 'Hoàn tất!'), (r && r.success) ? 'info' : 'error');
         }
 
+        function isSafeHostStr(s) {
+            return typeof s === 'string' && /^[A-Za-z0-9.\-:[\]]+$/.test(s.trim());
+        }
+
+        function copyTextFeedback(btn, text) {
+            var done = function() {
+                var old = btn.textContent;
+                btn.textContent = '✓ Đã chép';
+                setTimeout(function() { btn.textContent = old; }, 1400);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(done);
+            } else {
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                try { document.execCommand('copy'); } catch (e) {}
+                document.body.removeChild(ta);
+                done();
+            }
+        }
+
+        function buildAddrRow(badge, title, value, openUrl, hintText, highlightBg) {
+            var actionBtns = [];
+            if (openUrl && /^https?:\/\//i.test(openUrl)) {
+                actionBtns.push(E('a', {
+                    class: 'btn cbi-button cbi-button-apply',
+                    href: openUrl,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    style: 'font-size: 11.5px; padding: 4px 10px; text-decoration: none; white-space: nowrap;'
+                }, '🌐 Mở'));
+            }
+            if (value) {
+                actionBtns.push(E('button', {
+                    type: 'button',
+                    class: 'btn cbi-button',
+                    style: 'font-size: 11.5px; padding: 4px 10px; cursor: pointer; white-space: nowrap;',
+                    click: function(ev) { copyTextFeedback(ev.target, value); }
+                }, '📋 Copy'));
+            }
+            return E('div', {
+                style: 'display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; border: 1px solid #e2e8f0; background: ' + (highlightBg || '#ffffff') + '; flex-wrap: wrap;'
+            }, [
+                E('div', { style: 'min-width: 0; flex: 1;' }, [
+                    E('div', { style: 'font-size: 12px; font-weight: 750; color: #1e293b;' }, badge + ' ' + title),
+                    value
+                        ? E('code', { style: 'font-size: 12.5px; font-weight: 700; color: #0f172a; word-break: break-all; display: inline-block; margin-top: 2px;' }, value)
+                        : null,
+                    hintText
+                        ? E('div', { style: 'font-size: 11.5px; color: #475569; margin-top: 2px;' }, hintText)
+                        : null
+                ]),
+                actionBtns.length ? E('div', { style: 'display: flex; gap: 6px; align-items: center;' }, actionBtns) : null
+            ]);
+        }
+
         var tsPollTimer = null;
         function scheduleTsPoll(st) {
             if (tsPollTimer) { clearTimeout(tsPollTimer); tsPollTimer = null; }
@@ -812,25 +877,166 @@ return baseclass.extend({
         function renderRemotePanel(st) {
             st = st || {};
             syncTsSelectOptions();
-            var funnelChk = E('input', { type: 'checkbox', checked: !!st.tailscale_funnel });
-            var luciPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(st.wan_luci_port || 80), min: '1', max: '65535', style: 'width: 90px; height: 34px; text-align: center; font-weight: 700;' });
-            var sshPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(st.wan_ssh_port || 22), min: '1', max: '65535', style: 'width: 90px; height: 34px; text-align: center; font-weight: 700;' });
-            var tunDurInput = E('input', { type: 'number', class: 'cbi-input-text', value: '15', min: '1', max: '1440', style: 'width: 85px; height: 34px; text-align: center; font-weight: 700;' });
-            var tunnelLinkNode = st.tunnel_url
-                ? E('a', { href: st.tunnel_url, target: '_blank', style: 'font-weight: 700; color: #2563eb;' }, st.tunnel_url)
-                : E('span', { style: 'color: #64748b;' }, 'Chưa mở');
 
-            remoteBodyContainer.innerHTML = '';
-            var children = [];
+            var adminPwUrl = (typeof L !== 'undefined' && typeof L.url === 'function')
+                ? L.url('admin/system/admin')
+                : '/cgi-bin/luci/admin/system/admin';
+
+            // 0. Root password alert
+            remoteAlertBox.innerHTML = '';
             if (st.has_root_password === false) {
-                children.push(E('div', { style: 'background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 13px;' }, '⚠️ Router chưa đặt mật khẩu root! Hãy vào Hệ thống -> Quản trị đặt mật khẩu trước khi bật Funnel HTTPS, Tunnel hoặc mở cổng WAN.'));
+                remoteAlertBox.appendChild(E('div', {
+                    style: 'display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 12.5px; margin-bottom: 12px;'
+                }, [
+                    E('span', {}, '⚠️ Router chưa đặt mật khẩu root — bắt buộc đặt mật khẩu trước khi mở cổng WAN, Funnel HTTPS hoặc Tunnel.'),
+                    E('a', {
+                        href: adminPwUrl,
+                        style: 'background: #b45309; color: #ffffff; padding: 5px 12px; border-radius: 6px; text-decoration: none; font-size: 12px; font-weight: 750; white-space: nowrap;'
+                    }, '🔑 Đặt Mật Khẩu Ngay →')
+                ]));
             }
-            var tsChildren = [
-                E('div', { style: 'font-weight: 750; color: #0f172a; margin-bottom: 6px;' }, '1️⃣ Tailscale VPN & Kết Nối Máy Ảo Debian: ' + (st.tailscale_installing ? '⏳ Đang tải & cài đặt Tailscale (~1-2 phút)...' : (st.tailscale_installed ? (st.tailscale_up ? ('🟢 Đang kết nối (' + (st.tailscale_ip || '-') + (st.tailscale_dns ? (' | ' + st.tailscale_dns) : '') + ')') : '🟡 Đã cài sẵn (Chưa bật)') : '⚙️ Chưa có sẵn binary — tự động tải, cài đặt & nối máy ảo khi bấm hoặc khi có Key trong Vault'))),
-                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
+
+            // 1. Live Access Address & Guide Box
+            accessGuideBox.innerHTML = '';
+            var addrRows = [];
+            var lanIp = isSafeHostStr(st.lan_ip) ? st.lan_ip.trim() : '';
+            var wanIp = isSafeHostStr(st.wan_ip) ? st.wan_ip.trim() : '';
+            var tsIp = isSafeHostStr(st.tailscale_ip) ? st.tailscale_ip.trim() : '';
+            var tsDns = isSafeHostStr(st.tailscale_dns) ? st.tailscale_dns.trim() : '';
+            var luciPort = parseInt(st.wan_luci_port, 10) || 80;
+            var sshPort = parseInt(st.wan_ssh_port, 10) || 22;
+
+            if (tsIp || tsDns) {
+                var tsWebUrl = 'http://' + (tsIp || tsDns);
+                addrRows.push(buildAddrRow(
+                    '🛡️',
+                    'Tailscale Web LuCI (Xuyên CG-NAT / 4G / 5G — Khuyên Dùng)',
+                    tsWebUrl + (tsDns && tsIp ? ('  |  http://' + tsDns) : ''),
+                    tsWebUrl,
+                    'Cài app Tailscale trên điện thoại/máy tính cùng tài khoản rồi bấm thẳng link trên để vào Router từ bất kỳ đâu.',
+                    '#f0fdf4'
+                ));
+                addrRows.push(buildAddrRow(
+                    '💻',
+                    'Tailscale SSH Terminal',
+                    'ssh root@' + (tsIp || tsDns),
+                    null,
+                    'Dán lệnh vào Terminal/PowerShell trên máy có Tailscale để SSH vào router an toàn.',
+                    '#f8fafc'
+                ));
+                if (st.tailscale_funnel && tsDns) {
+                    var funnelUrl = 'https://' + tsDns;
+                    addrRows.push(buildAddrRow(
+                        '🌍',
+                        'Tailscale Funnel HTTPS Công Khai (Không cần cài Tailscale trên máy khách)',
+                        funnelUrl,
+                        funnelUrl,
+                        'Mở được trực tiếp từ mọi trình duyệt bên ngoài bằng HTTPS.',
+                        '#eff6ff'
+                    ));
+                }
+            } else {
+                addrRows.push(buildAddrRow(
+                    '🛡️',
+                    'Tailscale VPN (Chưa bật — Nên dùng nhất)',
+                    '',
+                    null,
+                    st.tailscale_installing
+                        ? '⏳ Đang tải & cài Tailscale tự động... URL truy cập (http://100.x.y.z) sẽ tự hiện ở đây sau khi hoàn tất.'
+                        : 'Dán Auth Key (tskey-auth-...) vào ô bên dưới rồi bấm Lưu hoặc Tự Cài & Kết Nối Tailscale — địa chỉ truy cập sẽ hiện ngay tại đây.',
+                    '#f8fafc'
+                ));
+            }
+
+            if (wanIp) {
+                var wanWebUrl = 'http://' + wanIp + (luciPort === 80 ? '' : (':' + luciPort));
+                var wanSshCmd = 'ssh ' + (sshPort === 22 ? '' : ('-p ' + sshPort + ' ')) + 'root@' + wanIp;
+                if (st.wan_luci_open) {
+                    addrRows.push(buildAddrRow(
+                        '🔓',
+                        'Web LuCI qua Port WAN (' + (st.wan_dev || 'WAN') + ')',
+                        wanWebUrl,
+                        wanWebUrl,
+                        st.is_cgnat ? '⚠️ IP WAN này là CG-NAT / IP riêng — chỉ truy cập được trong mạng upstream, không ra Internet trực tiếp được.' : 'Cổng Web WAN đang MỞ trực tiếp từ Internet.',
+                        st.is_cgnat ? '#fffbeb' : '#f0fdf4'
+                    ));
+                }
+                if (st.wan_ssh_open) {
+                    addrRows.push(buildAddrRow(
+                        '🔐',
+                        'SSH Terminal qua Port WAN (' + (st.wan_dev || 'WAN') + ')',
+                        wanSshCmd,
+                        null,
+                        st.is_cgnat ? '⚠️ IP WAN là CG-NAT / IP riêng — ưu tiên dùng Tailscale SSH.' : 'Cổng SSH WAN đang MỞ.',
+                        st.is_cgnat ? '#fffbeb' : '#f8fafc'
+                    ));
+                }
+                if (!st.wan_luci_open && !st.wan_ssh_open) {
+                    addrRows.push(buildAddrRow(
+                        '🌐',
+                        'IP WAN hiện tại' + (st.wan_dev ? (' (' + st.wan_dev + ')') : '') + ' — Port WAN đang ĐÓNG',
+                        wanIp,
+                        null,
+                        st.is_cgnat
+                            ? '⚠️ Nhà mạng cấp IP CG-NAT / IP riêng (' + wanIp + ') — Mở port WAN sẽ không vào từ ngoài Internet được, hãy dùng Tailscale hoặc Tunnel.'
+                            : 'IP WAN công cộng! Bấm Mở Port Web/SSH ở cột bên phải để truy cập thẳng qua ' + wanWebUrl,
+                        st.is_cgnat ? '#fffbeb' : '#f8fafc'
+                    ));
+                }
+            }
+
+            if (st.tunnel_url) {
+                addrRows.push(buildAddrRow(
+                    '🚇',
+                    'Đường Hầm Tạm Thời (' + (st.tunnel_type || 'Tunnel') + ', còn ~' + (st.tunnel_remaining || 0) + ' phút)',
+                    st.tunnel_url,
+                    st.tunnel_url,
+                    'Link truy cập nhanh không cần cài VPN; tự ngắt khi hết giờ.',
+                    '#eff6ff'
+                ));
+            }
+
+            if (lanIp) {
+                var lanUrl = 'http://' + lanIp;
+                addrRows.push(buildAddrRow(
+                    '🏠',
+                    'Mạng Nội Bộ LAN / Wi-Fi Router',
+                    lanUrl,
+                    lanUrl,
+                    null,
+                    '#f8fafc'
+                ));
+            }
+
+            accessGuideBox.appendChild(E('div', {
+                style: 'background: #ffffff; border: 1.5px solid #bfdbfe; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;'
+            }, [
+                E('div', { style: 'font-weight: 800; font-size: 13.5px; color: #1e3a8a; margin-bottom: 8px;' }, '📌 Địa Chỉ Truy Cập Router & Hướng Dẫn Nhanh'),
+                E('div', { style: 'display: flex; flex-direction: column; gap: 7px;' }, addrRows),
+                E('div', { style: 'margin-top: 9px; padding-top: 8px; border-top: 1px dashed #cbd5e1; font-size: 12px; color: #475569; line-height: 1.55;' }, [
+                    E('div', {}, '• Cách 1 (Khuyên dùng): Dùng Tailscale VPN — xuyên mọi mạng 4G/5G CG-NAT, không cần mở port, cùng lúc giữ kết nối về Máy ảo Debian.'),
+                    E('div', {}, '• Cách 2 (Mở Port Router): Dùng khi có IP WAN công cộng (không CG-NAT); nên đổi sang port khác 80/22 và đặt mật khẩu root trước.'),
+                    E('div', {}, '• Cách 3 (Tunnel Tạm Thời): Dùng hỗ trợ nhanh trong vài chục phút mà không cần cài ứng dụng trên điện thoại/máy tính.')
+                ])
+            ]));
+
+            // 2. Column Left dynamic Tailscale controls
+            var funnelChk = E('input', { type: 'checkbox', checked: !!st.tailscale_funnel });
+            tsCtrlBox.innerHTML = '';
+            var tsStateText = st.tailscale_installing
+                ? '⏳ Đang tải & cài đặt (~1-2 phút)...'
+                : (st.tailscale_installed
+                    ? (st.tailscale_up ? ('🟢 Đang kết nối (' + (tsIp || '-') + (tsDns ? (' | ' + tsDns) : '') + ')') : '🟡 Đã cài sẵn (Chưa bật)')
+                    : '⚙️ Chưa có binary — tự cài khi Kết nối hoặc Lưu Key');
+
+            var tsItems = [
+                E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 8px;' }, '1️⃣ Tailscale VPN & Kết Nối Máy Ảo: ' + tsStateText),
+                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px;' }, [
                     tsSelect,
-                    tsCustomInput,
-                    E('label', { style: 'display: inline-flex; align-items: center; gap: 5px; font-weight: 600;' }, [ funnelChk, 'Bật Funnel HTTPS' ]),
+                    tsCustomInput
+                ]),
+                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
+                    E('label', { style: 'display: inline-flex; align-items: center; gap: 5px; font-weight: 600; font-size: 12.5px; margin-right: 4px;' }, [ funnelChk, 'Bật Funnel HTTPS' ]),
                     E('button', {
                         class: 'btn cbi-button cbi-button-apply',
                         click: function(ev) {
@@ -857,149 +1063,178 @@ return baseclass.extend({
                 ])
             ];
             if (st.tailscale_auth_url && !st.tailscale_up) {
-                tsChildren.push(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700;' }, [
-                    '🔗 Bấm để đăng nhập & thêm Router vào Tailscale: ',
-                    E('a', { href: st.tailscale_auth_url, target: '_blank', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, st.tailscale_auth_url)
+                tsItems.push(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700;' }, [
+                    '🔗 Bấm để xác thực & thêm Router vào Tailscale: ',
+                    E('a', { href: st.tailscale_auth_url, target: '_blank', rel: 'noopener noreferrer', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, st.tailscale_auth_url)
                 ]));
             }
-            children.push(
-                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, tsChildren),
-                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;' }, [
-                    E('div', { style: 'font-weight: 750; color: #0f172a;' }, '2️⃣ Tự Mở Port Firewall WAN (LuCI / SSH — Nhớ đặt mật khẩu root trước khi mở!):'),
-                    E('div', { style: 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap;' }, [
-                        E('span', { style: 'min-width: 130px; font-weight: 600;' }, 'Web LuCI WAN:'),
-                        luciPortInput,
-                        E('span', { style: 'font-weight: 700; color: ' + (st.wan_luci_open ? '#16a34a' : '#64748b') + ';' }, st.wan_luci_open ? '🟢 Đang MỞ' : '⚪ Đang ĐÓNG'),
-                        E('button', {
-                            class: 'btn cbi-button ' + (st.wan_luci_open ? 'cbi-button-reset' : 'cbi-button-apply'),
-                            click: function() { return callToggleWanPort('luci', !st.wan_luci_open, parseInt(luciPortInput.value, 10) || 80).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
-                        }, st.wan_luci_open ? '🔒 Đóng Port Web' : '🔓 Mở Port Web')
-                    ]),
-                    E('div', { style: 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap;' }, [
-                        E('span', { style: 'min-width: 130px; font-weight: 600;' }, 'SSH Terminal WAN:'),
-                        sshPortInput,
-                        E('span', { style: 'font-weight: 700; color: ' + (st.wan_ssh_open ? '#16a34a' : '#64748b') + ';' }, st.wan_ssh_open ? '🟢 Đang MỞ' : '⚪ Đang ĐÓNG'),
-                        E('button', {
-                            class: 'btn cbi-button ' + (st.wan_ssh_open ? 'cbi-button-reset' : 'cbi-button-apply'),
-                            click: function() { return callToggleWanPort('ssh', !st.wan_ssh_open, parseInt(sshPortInput.value, 10) || 22).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
-                        }, st.wan_ssh_open ? '🔒 Đóng Port SSH' : '🔓 Mở Port SSH')
-                    ])
+            tsCtrlBox.appendChild(E('div', { style: 'margin-bottom: 12px;' }, tsItems));
+
+            // 3. Column Right dynamic WAN Port + Tunnel controls
+            var luciPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(luciPort), min: '1', max: '65535', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
+            var sshPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(sshPort), min: '1', max: '65535', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
+            var tunDurInput = E('input', { type: 'number', class: 'cbi-input-text', value: '15', min: '1', max: '1440', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
+            var tunnelLinkNode = st.tunnel_url
+                ? E('a', { href: st.tunnel_url, target: '_blank', rel: 'noopener noreferrer', style: 'font-weight: 700; color: #2563eb; word-break: break-all;' }, st.tunnel_url)
+                : E('span', { style: 'color: #64748b;' }, 'Chưa mở');
+
+            wanPortBox.innerHTML = '';
+            wanPortBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px;' }, [
+                E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a;' }, '2️⃣ Tự Mở Port Từ Router (Firewall WAN):'),
+                E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
+                    E('span', { style: 'min-width: 118px; font-weight: 600; font-size: 12.5px;' }, 'Web LuCI WAN:'),
+                    luciPortInput,
+                    E('span', { style: 'font-weight: 700; font-size: 12px; color: ' + (st.wan_luci_open ? '#16a34a' : '#64748b') + ';' }, st.wan_luci_open ? '🟢 MỞ' : '⚪ ĐÓNG'),
+                    E('button', {
+                        class: 'btn cbi-button ' + (st.wan_luci_open ? 'cbi-button-reset' : 'cbi-button-apply'),
+                        click: function() { return callToggleWanPort('luci', !st.wan_luci_open, parseInt(luciPortInput.value, 10) || 80).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
+                    }, st.wan_luci_open ? '🔒 Đóng Web' : '🔓 Mở Port Web')
                 ]),
-                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
-                    E('div', { style: 'font-weight: 750; color: #0f172a; margin-bottom: 6px;' }, [
-                        '3️⃣ Đường Hầm Tạm Thời (Tunnel): ',
-                        E('span', { style: 'font-weight: 600;' }, (st.tunnel_status || 'STOPPED') + (st.tunnel_type ? (' (' + st.tunnel_type + ', còn ~' + (st.tunnel_remaining || 0) + ' phút)') : '') + '  |  '),
-                        tunnelLinkNode
-                    ]),
-                    E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
-                        E('span', { style: 'font-weight: 600;' }, 'Thời lượng (phút):'),
-                        tunDurInput,
-                        E('button', {
-                            class: 'btn cbi-button cbi-button-apply',
-                            click: function() {
-                                return callStartTunnel(parseInt(tunDurInput.value, 10) || 15).then(function(r) {
-                                    if (r && r.url) ui.addNotification(null, E('p', '✅ Đã mở Tunnel: ' + r.url), 'info');
-                                    else ui.addNotification(null, E('p', (r && r.msg) || 'Không thể khởi tạo Tunnel!'), 'error');
-                                    refreshRemotePanel();
-                                });
-                            }
-                        }, '🌐 Mở Tunnel Tạm Thời'),
-                        E('button', {
-                            class: 'btn cbi-button cbi-button-reset',
-                            click: function() { return callStopTunnel().then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
-                        }, '⏹️ Đóng Tunnel')
-                    ])
+                E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
+                    E('span', { style: 'min-width: 118px; font-weight: 600; font-size: 12.5px;' }, 'SSH Terminal WAN:'),
+                    sshPortInput,
+                    E('span', { style: 'font-weight: 700; font-size: 12px; color: ' + (st.wan_ssh_open ? '#16a34a' : '#64748b') + ';' }, st.wan_ssh_open ? '🟢 MỞ' : '⚪ ĐÓNG'),
+                    E('button', {
+                        class: 'btn cbi-button ' + (st.wan_ssh_open ? 'cbi-button-reset' : 'cbi-button-apply'),
+                        click: function() { return callToggleWanPort('ssh', !st.wan_ssh_open, parseInt(sshPortInput.value, 10) || 22).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
+                    }, st.wan_ssh_open ? '🔒 Đóng SSH' : '🔓 Mở Port SSH')
+                ]),
+                wanIp
+                    ? E('div', { style: 'font-size: 11.5px; color: #475569;' }, 'Địa chỉ vào khi mở: http://' + wanIp + (luciPort === 80 ? '' : (':' + luciPort)))
+                    : null
+            ]));
+
+            tunnelBox.innerHTML = '';
+            tunnelBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
+                E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 6px;' }, [
+                    '3️⃣ Đường Hầm Tạm Thời (Tunnel): ',
+                    E('span', { style: 'font-weight: 600;' }, (st.tunnel_status || 'STOPPED') + (st.tunnel_type ? (' (' + st.tunnel_type + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '') + ' | '),
+                    tunnelLinkNode
+                ]),
+                E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
+                    E('span', { style: 'font-weight: 600; font-size: 12.5px;' }, 'Thời lượng (phút):'),
+                    tunDurInput,
+                    E('button', {
+                        class: 'btn cbi-button cbi-button-apply',
+                        click: function() {
+                            return callStartTunnel(parseInt(tunDurInput.value, 10) || 15).then(function(r) {
+                                if (r && r.url) ui.addNotification(null, E('p', '✅ Đã mở Tunnel: ' + r.url), 'info');
+                                else ui.addNotification(null, E('p', (r && r.msg) || 'Không thể khởi tạo Tunnel!'), 'error');
+                                refreshRemotePanel();
+                            });
+                        }
+                    }, '🌐 Mở Tunnel'),
+                    E('button', {
+                        class: 'btn cbi-button cbi-button-reset',
+                        click: function() { return callStopTunnel().then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
+                    }, '⏹️ Đóng Tunnel')
                 ])
-            );
-            remoteBodyContainer.appendChild(E('div', { style: 'display: flex; flex-direction: column; gap: 12px;' }, children));
+            ]));
         }
         renderRemotePanel(remoteState);
+
+        function executeSaveAllConfig(triggerBtn, idleLabel) {
+            var t_own = teleOwnerInput.value.trim() || 'Anh Duy';
+            var t_emg = emgPhoneInput.value.trim();
+            var t_cl = cloudRemoteInput.value.trim();
+
+            var cleanCameras = [];
+            cameraList.forEach(function(c, idx) {
+                var obj = normalizeCamObj(c, idx);
+                var tgt = (obj.ip || obj.rtsp_url || '').trim();
+                if (tgt) {
+                    cleanCameras.push({
+                        id: obj.id || '',
+                        name: (obj.name || '').trim() || ('Camera #' + (cleanCameras.length + 1)),
+                        ip: (obj.ip || '').trim(),
+                        rtsp_url: (obj.rtsp_url || '').trim(),
+                        auth: (obj.auth || '').trim(),
+                        mac: (obj.mac || '').trim(),
+                        bot_token: (obj.bot_token || '').trim(),
+                        chat_id: (obj.chat_id || '').trim(),
+                        nas_path: (obj.nas_path || '').trim(),
+                        duration: obj.duration || '10',
+                        enabled: obj.enabled !== false
+                    });
+                }
+            });
+
+            var cleanBots = [];
+            telegramBotsList.forEach(function(b) {
+                var n = (b.name || '').trim();
+                var t = (b.token || '').trim();
+                var c = (b.chat_id || '').trim();
+                if (t && c) cleanBots.push({ name: n, token: t, chat_id: c });
+            });
+
+            var cleanGemini = [];
+            geminiMgr.getItems().forEach(function(g, i) {
+                var k = (g.key || '').trim();
+                var l = (g.label || '').trim() || ('Gemini #' + (i + 1));
+                if (k) cleanGemini.push({ label: l, key: k });
+            });
+
+            var cleanTailscale = [];
+            tailscaleMgr.getItems().forEach(function(t, i) {
+                var k = (t.key || '').trim();
+                var l = (t.label || '').trim() || ('Tailscale #' + (i + 1));
+                if (k) cleanTailscale.push({ label: l, key: k });
+            });
+            var customTs = tsCustomInput.value.trim();
+            if (customTs && !cleanTailscale.some(function(x) { return x.key === customTs; })) {
+                cleanTailscale.unshift({ label: 'Tailscale Key Mới', key: customTs });
+                tailscaleMgr.setItems(cleanTailscale, customTs);
+                tsCustomInput.value = '';
+            }
+
+            var t_tok = cleanBots.length > 0 ? cleanBots[0].token : '';
+            var t_adm = cleanBots.length > 0 ? cleanBots[0].chat_id : '';
+            var t_gem = cleanGemini.length > 0 ? cleanGemini[0].key : '';
+            var t_ts = cleanTailscale.length > 0 ? cleanTailscale[0].key : '';
+
+            var cleanNasTargets = [];
+            nasList.forEach(function(n, idx) {
+                var u = (n.uri || '').trim();
+                if (u) {
+                    cleanNasTargets.push({
+                        id: n.id || ('nas_' + (cleanNasTargets.length + 1)),
+                        name: (n.name || '').trim() || ('NAS #' + (cleanNasTargets.length + 1)),
+                        mode: n.mode || 'wired',
+                        uri: u,
+                        auth: (n.auth || '').trim()
+                    });
+                }
+            });
+
+            triggerBtn.textContent = '⏳ Đang lưu...';
+            triggerBtn.disabled = true;
+            return callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
+                triggerBtn.textContent = idleLabel;
+                triggerBtn.disabled = false;
+                syncTsSelectOptions();
+                if (t_ts) {
+                    refreshRemotePanel();
+                    setTimeout(function() { refreshRemotePanel(); }, 2000);
+                }
+                ui.addNotification(null, E('p', (r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!'), 'info');
+            }).catch(function(err) {
+                triggerBtn.textContent = idleLabel;
+                triggerBtn.disabled = false;
+                ui.addNotification(null, E('p', '❌ Lỗi lưu cấu hình: ' + err), 'error');
+            });
+        }
 
         var saveAllSentinelBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
             style: 'font-weight: 750; font-size: 13px; padding: 9px 22px; border-radius: 6px;',
-            click: function() {
-                var t_own = teleOwnerInput.value.trim() || 'Anh Duy';
-                var t_emg = emgPhoneInput.value.trim();
-                var t_cl = cloudRemoteInput.value.trim();
-
-                var cleanCameras = [];
-                cameraList.forEach(function(c, idx) {
-                    var obj = normalizeCamObj(c, idx);
-                    var tgt = (obj.ip || obj.rtsp_url || '').trim();
-                    if (tgt) {
-                        cleanCameras.push({
-                            id: obj.id || '',
-                            name: (obj.name || '').trim() || ('Camera #' + (cleanCameras.length + 1)),
-                            ip: (obj.ip || '').trim(),
-                            rtsp_url: (obj.rtsp_url || '').trim(),
-                            auth: (obj.auth || '').trim(),
-                            mac: (obj.mac || '').trim(),
-                            bot_token: (obj.bot_token || '').trim(),
-                            chat_id: (obj.chat_id || '').trim(),
-                            nas_path: (obj.nas_path || '').trim(),
-                            duration: obj.duration || '10',
-                            enabled: obj.enabled !== false
-                        });
-                    }
-                });
-
-                var cleanBots = [];
-                telegramBotsList.forEach(function(b) {
-                    var n = (b.name || '').trim();
-                    var t = (b.token || '').trim();
-                    var c = (b.chat_id || '').trim();
-                    if (t && c) cleanBots.push({ name: n, token: t, chat_id: c });
-                });
-
-                var cleanGemini = [];
-                geminiMgr.getItems().forEach(function(g, i) {
-                    var k = (g.key || '').trim();
-                    var l = (g.label || '').trim() || ('Gemini #' + (i + 1));
-                    if (k) cleanGemini.push({ label: l, key: k });
-                });
-
-                var cleanTailscale = [];
-                tailscaleMgr.getItems().forEach(function(t, i) {
-                    var k = (t.key || '').trim();
-                    var l = (t.label || '').trim() || ('Tailscale #' + (i + 1));
-                    if (k) cleanTailscale.push({ label: l, key: k });
-                });
-
-                var t_tok = cleanBots.length > 0 ? cleanBots[0].token : '';
-                var t_adm = cleanBots.length > 0 ? cleanBots[0].chat_id : '';
-                var t_gem = cleanGemini.length > 0 ? cleanGemini[0].key : '';
-                var t_ts = cleanTailscale.length > 0 ? cleanTailscale[0].key : '';
-
-                var cleanNasTargets = [];
-                nasList.forEach(function(n, idx) {
-                    var u = (n.uri || '').trim();
-                    if (u) {
-                        cleanNasTargets.push({
-                            id: n.id || ('nas_' + (cleanNasTargets.length + 1)),
-                            name: (n.name || '').trim() || ('NAS #' + (cleanNasTargets.length + 1)),
-                            mode: n.mode || 'wired',
-                            uri: u,
-                            auth: (n.auth || '').trim()
-                        });
-                    }
-                });
-
-                saveAllSentinelBtn.textContent = '⏳ Đang lưu cấu hình...';
-                callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
-                    saveAllSentinelBtn.textContent = '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa';
-                    syncTsSelectOptions();
-                    if (t_ts) {
-                        refreshRemotePanel();
-                        setTimeout(function() { refreshRemotePanel(); }, 1500);
-                    }
-                    ui.addNotification(null, E('p', (r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản thành công!'), 'info');
-                }).catch(function(err) {
-                    saveAllSentinelBtn.textContent = '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa';
-                    ui.addNotification(null, E('p', '❌ Lỗi lưu cấu hình: ' + err), 'error');
-                });
-            }
+            click: function() { return executeSaveAllConfig(saveAllSentinelBtn, '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa'); }
         }, '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa');
+
+        var saveRemoteKeyBtn = E('button', {
+            class: 'btn cbi-button cbi-button-action',
+            style: 'font-weight: 750; font-size: 12.5px; padding: 7px 16px; border-radius: 6px;',
+            click: function() { return executeSaveAllConfig(saveRemoteKeyBtn, '💾 Lưu Key Tailscale & Tự Kết Nối'); }
+        }, '💾 Lưu Key Tailscale & Tự Kết Nối');
 
         var loadVaultBtn = E('button', {
             class: 'btn cbi-button',
@@ -1031,6 +1266,7 @@ return baseclass.extend({
                         geminiMgr.setItems(r.gemini_keys, r.gemini_api_key);
                         tailscaleMgr.setItems(r.tailscale_keys, r.tailscale_auth_key);
                         syncTsSelectOptions();
+                        refreshRemotePanel();
                         ui.addNotification(null, E('p', '✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!'), 'info');
                     } else {
                         ui.addNotification(null, E('p', '⚠️ Chưa tìm thấy dữ liệu Vault trên thiết bị.'), 'warning');
@@ -1041,6 +1277,9 @@ return baseclass.extend({
                 });
             }
         }, '⚡ Nạp Lại Toàn Bộ Key Từ Vault');
+
+        tailscaleMgr.section.style.marginBottom = '10px';
+        tailscaleMgr.section.style.padding = '10px 12px';
 
         var sentinelTabContent = E('div', { class: 'cbi-section', style: 'display: none; padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;' }, [
             E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, '🤖 Telegram, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa'),
@@ -1070,7 +1309,6 @@ return baseclass.extend({
                 telegramBotsContainer
             ]),
             geminiMgr.section,
-            tailscaleMgr.section,
             E('div', { style: 'border: 1px solid #f1f5f9; border-radius: 8px; padding: 16px; background: #fafafa; margin-bottom: 16px;' }, [
                 E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; flex-wrap: wrap; gap: 8px;' }, [
                     E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, '💾 Quản Lý NAS Lưu Trữ (Có Dây USB/eMMC & Điện Thoại Cũ Wi-Fi):'),
@@ -1100,9 +1338,23 @@ return baseclass.extend({
                 saveAllSentinelBtn,
                 loadVaultBtn
             ]),
-            E('div', { style: 'border: 1px solid #dbeafe; border-radius: 8px; padding: 16px; background: #f8fafc;' }, [
-                E('div', { style: 'font-weight: 800; font-size: 15px; color: #0f172a; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;' }, '🌐 Kết Nối Từ Xa, Tailscale & Mở Port An Toàn'),
-                remoteBodyContainer
+            E('div', { style: 'border: 1.5px solid #bfdbfe; border-radius: 10px; padding: 16px; background: #f8fafc;' }, [
+                E('div', { style: 'font-weight: 800; font-size: 15.5px; color: #0f172a; margin-bottom: 12px; border-bottom: 1px solid #dbeafe; padding-bottom: 8px;' }, '🌐 Truy Cập Từ Xa, Tailscale Key, Mở Port Router & Địa Chỉ Truy Cập'),
+                remoteAlertBox,
+                accessGuideBox,
+                E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start;' }, [
+                    E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
+                        tsCtrlBox,
+                        tailscaleMgr.section,
+                        E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
+                            saveRemoteKeyBtn
+                        ])
+                    ]),
+                    E('div', { style: 'display: flex; flex-direction: column; gap: 12px;' }, [
+                        wanPortBox,
+                        tunnelBox
+                    ])
+                ])
             ])
         ]);
         return sentinelTabContent;
