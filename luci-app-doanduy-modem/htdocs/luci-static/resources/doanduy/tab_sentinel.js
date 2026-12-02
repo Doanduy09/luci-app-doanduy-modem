@@ -268,7 +268,7 @@ return baseclass.extend({
                 if (cam.rtsp_url && cam.rtsp_url.indexOf('channel=2') !== -1) metaTag = ' • Mắt 2 (ch2)';
                 else if (cam.mac) metaTag = ' • ' + cam.mac;
 
-                var card = E('div', { style: 'display: flex; flex-direction: column; gap: 8px; background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0;' }, [
+                var card = E('div', { style: 'display: flex; flex-direction: column; gap: 8px; background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #cbd5e1;' }, [
                     E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
                         E('label', { style: 'display: inline-flex; align-items: center; gap: 6px; font-weight: 750; font-size: 13px; color: #1e293b; min-width: 125px; cursor: pointer;' }, [
                             enChk,
@@ -280,10 +280,11 @@ return baseclass.extend({
                         authVisBtn,
                         delBtn
                     ]),
-                    E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
-                        E('span', { style: 'font-size: 12px; font-weight: 700; color: #0369a1; min-width: 125px;' }, '📤 ≤45MB & NAS:'),
+                    E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #f8fafc; padding: 8px 10px; border-radius: 6px; border: 1px dashed #cbd5e1;' }, [
+                        E('span', { style: 'font-size: 12px; font-weight: 750; color: #0369a1; white-space: nowrap;' }, '🤖 Bot Token Telegram (Quay ≤45MB xóa ngay):'),
                         tokInput,
                         tokVisBtn,
+                        E('span', { style: 'font-size: 12px; font-weight: 750; color: #15803d; white-space: nowrap; margin-left: 4px;' }, '💾 Lưu NAS:'),
                         nasInput
                     ])
                 ]);

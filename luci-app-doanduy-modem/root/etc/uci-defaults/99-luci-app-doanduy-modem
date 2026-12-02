@@ -232,7 +232,10 @@ uci -q set rpcd.@rpcd[0].timeout='120'
 uci -q commit rpcd
 /etc/init.d/uhttpd reload >/dev/null 2>&1 || true
 
-# 7. Xoa cache LuCI va tai lai ubus rpcd de nhan widget Overview + method moi
+# 7. Tang resource revision va xoa cache LuCI de trinh duyet tu tai JS moi + tai lai ubus rpcd
+for vf in /usr/share/ucode/luci/version.uc /usr/lib/lua/luci/version.lua; do
+	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r52/g' "$vf" 2>/dev/null || true
+done
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
 /etc/init.d/rpcd restart 2>/dev/null
