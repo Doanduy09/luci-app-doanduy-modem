@@ -46,7 +46,8 @@ case "$1" in
 		read -r input
 		case "$2" in
 			status)
-				ts_inst=0; ts_up=0; ts_ip=""; ts_dns=""; ts_funnel=0
+				ts_inst=0; ts_up=0; ts_ip=""; ts_dns=""; ts_funnel=0; ts_installing=0; ts_auth_url=""
+				[ -f /tmp/.ts_installing ] && ts_installing=1
 				if [ -x /usr/sbin/tailscaled ] || command -v tailscale >/dev/null 2>&1; then
 					ts_inst=1
 					if pidof tailscaled >/dev/null 2>&1; then
@@ -54,6 +55,10 @@ case "$1" in
 						ts_dns=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
 						[ -n "$ts_ip" ] && ts_up=1
 						tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
+						if [ "$ts_up" = "0" ]; then
+							ts_auth_url=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
+							[ -z "$ts_auth_url" ] && [ -f /tmp/.ts_auth_url ] && ts_auth_url=$(head -n1 /tmp/.ts_auth_url 2>/dev/null | tr -d ' \r\n')
+						fi
 					fi
 				fi
 				cf_inst=0
@@ -73,9 +78,11 @@ case "$1" in
 				json_add_boolean "success" 1
 				json_add_boolean "has_root_password" "$has_pw"
 				json_add_boolean "tailscale_installed" "$ts_inst"
+				json_add_boolean "tailscale_installing" "$ts_installing"
 				json_add_boolean "tailscale_up" "$ts_up"
 				json_add_string "tailscale_ip" "${ts_ip:-}"
 				json_add_string "tailscale_dns" "${ts_dns:-}"
+				json_add_string "tailscale_auth_url" "${ts_auth_url:-}"
 				json_add_boolean "tailscale_funnel" "$ts_funnel"
 				json_add_boolean "has_tailscale_key" "$([ -n "$ts_key" ] && echo 1 || echo 0)"
 				json_add_boolean "cloudflared_installed" "$cf_inst"

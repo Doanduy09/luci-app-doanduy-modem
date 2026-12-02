@@ -793,10 +793,19 @@ return baseclass.extend({
             ui.addNotification(null, E('p', (r && (r.message || r.msg)) ? (r.message || r.msg) : 'Hoàn tất!'), (r && r.success) ? 'info' : 'error');
         }
 
+        var tsPollTimer = null;
+        function scheduleTsPoll(st) {
+            if (tsPollTimer) { clearTimeout(tsPollTimer); tsPollTimer = null; }
+            if (st && (st.tailscale_installing || (st.tailscale_auth_url && !st.tailscale_up))) {
+                tsPollTimer = setTimeout(function() { refreshRemotePanel(); }, 4000);
+            }
+        }
+
         function refreshRemotePanel() {
             return callRemoteStatus().then(function(st) {
                 remoteState = st || {};
                 renderRemotePanel(remoteState);
+                scheduleTsPoll(remoteState);
             }).catch(function() {});
         }
 
@@ -816,38 +825,45 @@ return baseclass.extend({
             if (st.has_root_password === false) {
                 children.push(E('div', { style: 'background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 13px;' }, '⚠️ Router chưa đặt mật khẩu root! Hãy vào Hệ thống -> Quản trị đặt mật khẩu trước khi bật Funnel HTTPS, Tunnel hoặc mở cổng WAN.'));
             }
+            var tsChildren = [
+                E('div', { style: 'font-weight: 750; color: #0f172a; margin-bottom: 6px;' }, '1️⃣ Tailscale VPN & Kết Nối Máy Ảo Debian: ' + (st.tailscale_installing ? '⏳ Đang tải & cài đặt Tailscale (~1-2 phút)...' : (st.tailscale_installed ? (st.tailscale_up ? ('🟢 Đang kết nối (' + (st.tailscale_ip || '-') + (st.tailscale_dns ? (' | ' + st.tailscale_dns) : '') + ')') : '🟡 Đã cài sẵn (Chưa bật)') : '⚙️ Chưa có sẵn binary — tự động tải, cài đặt & nối máy ảo khi bấm hoặc khi có Key trong Vault'))),
+                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
+                    tsSelect,
+                    tsCustomInput,
+                    E('label', { style: 'display: inline-flex; align-items: center; gap: 5px; font-weight: 600;' }, [ funnelChk, 'Bật Funnel HTTPS' ]),
+                    E('button', {
+                        class: 'btn cbi-button cbi-button-apply',
+                        click: function(ev) {
+                            var chosenKey = tsCustomInput.value.trim() || tsSelect.value.trim();
+                            var btn = ev.target;
+                            btn.disabled = true;
+                            btn.textContent = '⏳ Đang xử lý...';
+                            return callTailscaleUp(chosenKey, funnelChk.checked).then(function(r) {
+                                btn.disabled = false;
+                                btn.textContent = '🚀 Tự Cài & Kết Nối Tailscale';
+                                notifyRemote(r);
+                                refreshRemotePanel();
+                            }).catch(function(err) {
+                                btn.disabled = false;
+                                btn.textContent = '🚀 Tự Cài & Kết Nối Tailscale';
+                                ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                            });
+                        }
+                    }, '🚀 Tự Cài & Kết Nối Tailscale'),
+                    E('button', {
+                        class: 'btn cbi-button cbi-button-reset',
+                        click: function() { return callTailscaleDown().then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
+                    }, '⏹️ Tắt Tailscale')
+                ])
+            ];
+            if (st.tailscale_auth_url && !st.tailscale_up) {
+                tsChildren.push(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700;' }, [
+                    '🔗 Bấm để đăng nhập & thêm Router vào Tailscale: ',
+                    E('a', { href: st.tailscale_auth_url, target: '_blank', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, st.tailscale_auth_url)
+                ]));
+            }
             children.push(
-                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
-                    E('div', { style: 'font-weight: 750; color: #0f172a; margin-bottom: 6px;' }, '1️⃣ Tailscale VPN & Kết Nối Máy Ảo Debian: ' + (st.tailscale_installed ? (st.tailscale_up ? ('🟢 Đang kết nối (' + (st.tailscale_ip || '-') + (st.tailscale_dns ? (' | ' + st.tailscale_dns) : '') + ')') : '🟡 Đã cài sẵn (Chưa bật)') : '⚙️ Chưa có sẵn binary — tự động tải, cài đặt & nối máy ảo khi bấm hoặc khi có Key trong Vault')),
-                    E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
-                        tsSelect,
-                        tsCustomInput,
-                        E('label', { style: 'display: inline-flex; align-items: center; gap: 5px; font-weight: 600;' }, [ funnelChk, 'Bật Funnel HTTPS' ]),
-                        E('button', {
-                            class: 'btn cbi-button cbi-button-apply',
-                            click: function(ev) {
-                                var chosenKey = tsCustomInput.value.trim() || tsSelect.value.trim();
-                                var btn = ev.target;
-                                btn.disabled = true;
-                                btn.textContent = '⏳ Đang cài & kết nối...';
-                                return callTailscaleUp(chosenKey, funnelChk.checked).then(function(r) {
-                                    btn.disabled = false;
-                                    btn.textContent = '🚀 Tự Cài & Kết Nối Tailscale';
-                                    notifyRemote(r);
-                                    refreshRemotePanel();
-                                }).catch(function(err) {
-                                    btn.disabled = false;
-                                    btn.textContent = '🚀 Tự Cài & Kết Nối Tailscale';
-                                    ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
-                                });
-                            }
-                        }, '🚀 Tự Cài & Kết Nối Tailscale'),
-                        E('button', {
-                            class: 'btn cbi-button cbi-button-reset',
-                            click: function() { return callTailscaleDown().then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
-                        }, '⏹️ Tắt Tailscale')
-                    ])
-                ]),
+                E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, tsChildren),
                 E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;' }, [
                     E('div', { style: 'font-weight: 750; color: #0f172a;' }, '2️⃣ Tự Mở Port Firewall WAN (LuCI / SSH — Nhớ đặt mật khẩu root trước khi mở!):'),
                     E('div', { style: 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap;' }, [

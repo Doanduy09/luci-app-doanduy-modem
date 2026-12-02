@@ -75,15 +75,22 @@ ensure_tailscale_binary() {
 	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200 2>/dev/null
 
 	if [ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ]; then
+		touch /tmp/.ts_installing
+		rm -f /tmp/.ts_install.err
 		# The package manager checks the configured repository and installs its dependencies.
 		# Never unpack executable files from a temporary or unverified archive.
+		local rc=1
 		if command -v apk >/dev/null 2>&1; then
-			apk update >/dev/null 2>&1 && apk add tailscale >/dev/null 2>&1 || return 1
+			if apk update >>/tmp/.ts_install.log 2>&1 && apk add tailscale >>/tmp/.ts_install.log 2>&1; then
+				rc=0
+			fi
 		elif command -v opkg >/dev/null 2>&1; then
-			opkg update >/dev/null 2>&1 && opkg install tailscale >/dev/null 2>&1 || return 1
-		else
-			return 1
+			if opkg update >>/tmp/.ts_install.log 2>&1 && opkg install tailscale >>/tmp/.ts_install.log 2>&1; then
+				rc=0
+			fi
 		fi
+		rm -f /tmp/.ts_installing
+		[ "$rc" = "0" ] || return 1
 	fi
 
 	[ ! -x /usr/sbin/tailscaled ] && [ -x /usr/bin/tailscaled ] && ln -sf /usr/bin/tailscaled /usr/sbin/tailscaled 2>/dev/null
@@ -233,12 +240,25 @@ configure_vm_routing() {
 
 cmd_up() {
 	local key_in="$1" enable_funnel="$2" quiet="$3"
-	rm -f "$TS_DIS_FLAG" 2>/dev/null
+	rm -f "$TS_DIS_FLAG" /tmp/.ts_auth_url 2>/dev/null
+	if [ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && [ "$quiet" != "1" ] && [ "${TS_SYNC_MODE:-0}" != "1" ]; then
+		touch /tmp/.ts_installing
+		rm -f /tmp/.ts_install.log
+		TS_SYNC_MODE=1 /usr/bin/doanduy_remote_auto.sh up_sync "$key_in" "$enable_funnel" >/tmp/.ts_install.log 2>&1 </dev/null &
+		json_init
+		json_add_boolean "success" 1
+		json_add_boolean "installing" 1
+		json_add_string "message" "⏳ Đang tải & cài Tailscale (~1-2 phút). Giao diện sẽ tự cập nhật link đăng nhập hoặc IP khi xong!"
+		json_dump
+		return 0
+	fi
 	if ! ensure_tailscale_binary; then
 		[ "$quiet" = "1" ] && return 1
+		local inst_err
+		inst_err=$(tail -n 3 /tmp/.ts_install.log 2>/dev/null | tr '\n' ' ')
 		json_init
 		json_add_boolean "success" 0
-		json_add_string "message" "Không cài được Tailscale từ kho gói OpenWrt. Kiểm tra kết nối, kho gói và dung lượng trống."
+		json_add_string "message" "Không cài được Tailscale từ kho gói OpenWrt${inst_err:+ ($inst_err)}."
 		json_dump
 		return 1
 	fi
@@ -283,17 +303,29 @@ cmd_up() {
 	set -- up "--hostname=$hn" "--advertise-routes=$subnet" --advertise-exit-node --accept-dns=false
 	[ -n "$key" ] && set -- "$@" "--authkey=$key"
 	[ "$is_new" = "1" ] && set -- "$@" --reset
-	timeout 15 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1
 
-	local wait_c=0 ts_ip=""
-	while [ "$wait_c" -lt 8 ]; do
+	if [ -n "$key" ]; then
+		timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1
+	else
+		for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
+		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null &
+	fi
+
+	local wait_c=0 ts_ip="" auth_url=""
+	while [ "$wait_c" -lt 10 ]; do
 		ts_ip=$("$ts_bin" ip -4 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
 		[ -n "$ts_ip" ] && break
+		if [ -z "$key" ]; then
+			auth_url=$(grep -oE 'https://login\.tailscale\.com/[A-Za-z0-9/_-]+' /tmp/.ts_up.log 2>/dev/null | head -n 1)
+			[ -z "$auth_url" ] && auth_url=$("$ts_bin" status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
+			[ -n "$auth_url" ] && break
+		fi
 		sleep 1
 		wait_c=$((wait_c + 1))
 	done
 
 	if [ -n "$ts_ip" ]; then
+		rm -f /tmp/.ts_auth_url 2>/dev/null
 		local funnel_note=""
 		printf '%s\n' "$ts_ip" > /etc/config/tailscale_ip
 		if [ "$enable_funnel" = "1" ] || [ "$enable_funnel" = "true" ]; then
@@ -312,17 +344,30 @@ cmd_up() {
 		json_add_string "subnet" "$subnet"
 		json_add_string "message" "Đã tự động cài đặt, nối mạng Tailscale & Debian VM thành công! IP: ${ts_ip} (${hn})${funnel_note}"
 		json_dump
+	elif [ -n "$auth_url" ]; then
+		printf '%s\n' "$auth_url" > /tmp/.ts_auth_url
+		[ "$quiet" = "1" ] && return 0
+		json_init
+		json_add_boolean "success" 1
+		json_add_boolean "pending_auth" 1
+		json_add_string "auth_url" "$auth_url"
+		json_add_string "message" "Mở link xác thực trên trình duyệt để thêm Router vào Tailscale: ${auth_url}"
+		json_dump
 	else
 		[ "$quiet" = "1" ] && return 1
+		local ts_err
+		ts_err=$(grep -v '^$' /tmp/.ts_up.log 2>/dev/null | tail -n 2 | tr '\n' ' ')
 		json_init
 		json_add_boolean "success" 0
-		json_add_string "message" "Chưa nhận được IP Tailscale. Kiểm tra Auth Key hoặc mạng WAN."
+		json_add_string "message" "Chưa nhận được IP Tailscale${ts_err:+ ($ts_err)}."
 		json_dump
 	fi
 }
 
 cmd_down() {
 	touch "$TS_DIS_FLAG" 2>/dev/null
+	rm -f /tmp/.ts_auth_url /tmp/.ts_installing 2>/dev/null
+	for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 	local ts_bin
 	ts_bin=$(find_ts_bin)
 	if [ -n "$ts_bin" ]; then
@@ -370,9 +415,10 @@ cmd_ensure() {
 }
 
 case "$1" in
-	up)     cmd_up "$2" "$3" "0" ;;
-	down)   cmd_down ;;
-	ensure) cmd_ensure ;;
-	*)      echo "Usage: $0 {up [key] [funnel]|down|ensure}"; exit 1 ;;
+	up)      cmd_up "$2" "$3" "0" ;;
+	up_sync) cmd_up "$2" "$3" "1" ;;
+	down)    cmd_down ;;
+	ensure)  cmd_ensure ;;
+	*)       echo "Usage: $0 {up [key] [funnel]|down|ensure}"; exit 1 ;;
 esac
 # [/VERIFIED-GOLDEN]
