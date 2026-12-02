@@ -246,11 +246,17 @@ get_node_ip() {
 	uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || echo "192.168.1.1"
 }
 
+athena_led_owns_rgb() {
+	pidof athena-led >/dev/null 2>&1 || return 1
+	[ "$(uci -q get athena_led.config.rgbMode 2>/dev/null || echo auto)" != "system" ]
+}
+
 update_mesh_led() {
 	local want_blink="$1"
 	local led="/sys/class/leds/green:status"
 	local stamp="/tmp/doanduy_mesh_led_state"
 	local cur
+	athena_led_owns_rgb && return 0
 	[ -d "$led" ] || return 0
 	cur=$(cat "$stamp" 2>/dev/null || echo "")
 	if [ "$want_blink" = "true" ] || [ "$want_blink" = "1" ]; then
@@ -276,6 +282,7 @@ flash_unmesh_led() {
 	local rled="/sys/class/leds/red:status"
 	local gled="/sys/class/leds/green:status"
 	rm -f /tmp/doanduy_mesh_led_state
+	athena_led_owns_rgb && return 0
 	if [ -d "$rled" ]; then
 		(
 			echo timer > "$rled/trigger" 2>/dev/null || true
