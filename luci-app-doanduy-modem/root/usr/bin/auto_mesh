@@ -1159,6 +1159,10 @@ pick_free_node_ip() {
 	echo "192.168.1.$((50 + (seed % 50)))"
 }
 
+is_r1_lan_tunnel_active() {
+	[ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$(uci -q get network.r1backhaul.ipaddr 2>/dev/null)" ]
+}
+
 flush_secondary_node_ips() {
 	local ip_cidr ip_only
 	for ip_cidr in $(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet 192\.168\.1\./{print $2}'); do
@@ -1172,6 +1176,7 @@ flush_secondary_node_ips() {
 
 # Xóa sạch mọi IP 192.168.1.x (kể cả 192.168.1.1 và .254 còn sót) khỏi br-lan khi làm Router Phụ
 flush_brlan_master_subnet() {
+	is_r1_lan_tunnel_active && return 0
 	local ip_cidr
 	for ip_cidr in $(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet 192\.168\.1\./{print $2}'); do
 		ip addr del "$ip_cidr" dev br-lan 2>/dev/null || true
@@ -2136,6 +2141,7 @@ EOS
 
 # Thiết lập Router Phụ nối dây Ethernet Backhaul (LAN Chính -> WAN Phụ): giải phóng Wi-Fi STA, tránh trùng 192.168.1.1
 apply_wired_node_role() {
+	is_r1_lan_tunnel_active && return 0
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
 	local wan_dev="$1" target_gw="${2:-192.168.1.1}" target_tier="${3:-1}"
@@ -2287,6 +2293,7 @@ apply_wired_node_role() {
 }
 
 apply_node_role() {
+	is_r1_lan_tunnel_active && return 0
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
 	release_wired_wan_uplink
@@ -2469,6 +2476,7 @@ apply_node_role() {
 }
 
 restore_default_standalone() {
+	is_r1_lan_tunnel_active && return 0
 	local mode_after="${1:-auto}" wifi_changed=0 net_changed=0 fw_changed=0
 	ensure_mesh_uci
 	clear_mesh_mgmt_aliases
@@ -3089,6 +3097,19 @@ reconcile_once() {
 	my_epoch=$(cat "$ACTION_EPOCH_FILE" 2>/dev/null || echo 0)
 	get_mesh_cfg
 
+	if is_r1_lan_tunnel_active; then
+		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1 && [ "$CFG_WIFI_SYNC_MODE" = "master" ]; then
+			local r1_gw mwhash_r1
+			r1_gw=$(get_upstream_gateway)
+			mwhash_r1=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.wifi_hash' 2>/dev/null)
+			lua "$WIFI_HELPER" sync "$r1_gw" "$mwhash_r1" >/dev/null 2>&1
+			[ "$?" -eq 2 ] && safe_wifi_reload 1
+		fi
+		is_epoch_current "$my_epoch" || return 0
+		refresh_status_cache
+		return 0
+	fi
+
 	if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ]; then
 		rm -f "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
@@ -3323,6 +3344,10 @@ reconcile_once() {
 }
 
 handle_pair_cmd() {
+	if is_r1_lan_tunnel_active; then
+		refresh_status_cache
+		return 1
+	fi
 	local prev_role
 	ensure_mesh_uci
 	prev_role=$(get_active_role)
@@ -3340,6 +3365,10 @@ handle_pair_cmd() {
 }
 
 handle_controller_cmd() {
+	if is_r1_lan_tunnel_active; then
+		refresh_status_cache
+		return 1
+	fi
 	ensure_mesh_uci
 	uci set "${MESH_UCI}.mesh.enabled=1"
 	uci set "${MESH_UCI}.mesh.mode=controller"
@@ -3351,6 +3380,10 @@ handle_controller_cmd() {
 }
 
 handle_node_cmd() {
+	if is_r1_lan_tunnel_active; then
+		refresh_status_cache
+		return 1
+	fi
 	local nip="${1:-}"
 	ensure_mesh_uci
 	uci set "${MESH_UCI}.mesh.enabled=1"
@@ -3369,6 +3402,10 @@ handle_node_cmd() {
 }
 
 handle_unmesh_cmd() {
+	if is_r1_lan_tunnel_active; then
+		refresh_status_cache
+		return 1
+	fi
 	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE"
 	restore_default_standalone "disabled"
 	refresh_status_cache
@@ -3453,9 +3490,18 @@ case "$1" in
 	daemon|watchdog)
 		run_daemon
 		;;
-	auto|pair|on|start|reconcile)
+	auto|pair|on|start)
 		bump_action_epoch
 		run_locked handle_pair_cmd
+		cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"searching":true}'
+		;;
+	reconcile)
+		bump_action_epoch
+		if is_r1_lan_tunnel_active; then
+			run_locked reconcile_once
+		else
+			run_locked handle_pair_cmd
+		fi
 		cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"searching":true}'
 		;;
 	controller)

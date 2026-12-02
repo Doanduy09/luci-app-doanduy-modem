@@ -72,6 +72,7 @@ MESH_UCI="doanduy_mesh"
 # Scenario A: Extending pairing on active Controller preserves HAD_PEER_FILE & does not blank cache
 touch "$HAD_PEER_FILE" "$IDLE_FLAG_FILE"
 ensure_mesh_uci() { :; }
+is_r1_lan_tunnel_active() { return 1; }
 get_active_role() { echo controller; }
 uci() { echo "$*" >> "$fixture/uci_calls"; }
 start_pairing_window() { echo "$1" > "$fixture/pair_win"; }
@@ -311,5 +312,23 @@ release_wired_wan_uplink
 [ ! -e "$fixture/up_dev" ]
 [ ! -e "$WIRED_WAN_MARKER" ]
 grep -q 'wan=0' "$fixture/wan_restored"
+
+# Case 5: r1_lan_tunnel active protects br-lan IP (192.168.1.10) from flush_brlan_master_subnet & reconcile
+sed -n '/^flush_brlan_master_subnet() {$/,/^}/p' "$auto_mesh" > "$fixture/fn_flush.sh"
+. "$fixture/fn_flush.sh"
+ip_del_called=0
+ip() {
+  if [ "$1" = "-4" ]; then
+    echo "    inet 192.168.1.10/24 brd 192.168.1.255 scope global br-lan"
+  elif [ "$1" = "addr" ] && [ "$2" = "del" ]; then
+    ip_del_called=1
+  fi
+}
+is_r1_lan_tunnel_active() { return 0; }
+flush_brlan_master_subnet
+[ "$ip_del_called" = "0" ]
+unset -f ip is_r1_lan_tunnel_active
+grep -q 'is_r1_lan_tunnel_active && return 0' "$auto_mesh"
+grep -q 'r1_lan_tunnel' "$mesh_rpcd"
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, and cross-mesh SmartHome/Voice checks."

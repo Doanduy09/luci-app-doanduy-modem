@@ -178,7 +178,11 @@ LUASETCFG
 					[ -n "$res" ] || res='{"success":false,"message":"Lỗi lưu cấu hình Mesh"}'
 					case "$res" in
 						*'"success":true'*)
-							[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh reconcile
+							if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$(/sbin/uci -q get network.r1backhaul.ipaddr 2>/dev/null)" ]; then
+								[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh refresh_cache
+							else
+								[ -x /usr/bin/auto_mesh ] && run_bg /usr/bin/auto_mesh reconcile
+							fi
 							;;
 					esac
 					printf '%s\n' "$res"
@@ -187,6 +191,10 @@ LUASETCFG
 				fi
 				;;
 			setMode)
+				if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null && [ -n "$(/sbin/uci -q get network.r1backhaul.ipaddr 2>/dev/null)" ]; then
+					echo '{"success":false,"message":"Router đang bật r1_lan_tunnel (192.168.1.10). Hãy tắt r1_lan_tunnel trước khi đổi chế độ Mesh!"}'
+					exit 0
+				fi
 				mode=$(printf '%s' "$input" | jsonfilter -e '$.mode' 2>/dev/null | tr -cd 'a-z_')
 				nip=$(printf '%s' "$input" | jsonfilter -e '$.node_ip' 2>/dev/null | tr -cd '0-9.')
 				case "$mode" in
