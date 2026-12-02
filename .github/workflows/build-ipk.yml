@@ -132,6 +132,7 @@ jobs:
           sh scenarios/02-sim-sms/check-sim-schedule.sh
           sh scenarios/03-rf-band-imei/check-band-policy.sh
           sh scenarios/03-rf-band-imei/check-carrier-status.sh
+          sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh
           sh scenarios/01-dialer-watchdog/check-ip-loss.sh
           sh scenarios/06-smarthome/check-smarthome.sh
           sh scenarios/07-auto-mesh/check-mesh.sh
@@ -318,6 +319,9 @@ jobs:
           test -x verify_ipk/data/usr/bin/auto_mesh
           test -x verify_ipk/data/usr/bin/read_pcie_sms.lua
           test -x verify_ipk/data/usr/bin/doanduy_pkg_helper.sh
+          test -x verify_ipk/data/usr/bin/cctv_bot_daemon.sh
+          test -x verify_ipk/data/usr/bin/cloud_cam_recorder_daemon.sh
+          test -x verify_ipk/data/etc/init.d/cloud_cam_nvr
           test -x verify_ipk/data/etc/hotplug.d/iface/98-doanduy-wwan-rps
           test -f verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
 
@@ -327,6 +331,9 @@ jobs:
           test -x verify_apk/usr/bin/auto_mesh
           test -x verify_apk/usr/bin/read_pcie_sms.lua
           test -x verify_apk/usr/bin/doanduy_pkg_helper.sh
+          test -x verify_apk/usr/bin/cctv_bot_daemon.sh
+          test -x verify_apk/usr/bin/cloud_cam_recorder_daemon.sh
+          test -x verify_apk/etc/init.d/cloud_cam_nvr
           test -x verify_apk/etc/hotplug.d/iface/98-doanduy-wwan-rps
           test -f verify_apk/lib/apk/packages/luci-app-doanduy-modem.list
           test -f verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem

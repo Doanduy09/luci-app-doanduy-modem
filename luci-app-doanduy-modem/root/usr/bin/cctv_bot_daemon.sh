@@ -56,11 +56,11 @@ lookup_nas_auth() {
 import { readfile } from 'fs';
 try {
 	let d = json(readfile(ARGV[0]) || '{}');
-	let tgt = ARGV[1] || '';
+	let tgt = replace(ARGV[1] || '', /\/+$/, '');
 	let arr = d.nas_targets || [];
 	for (let i = 0; i < length(arr); i++) {
 		let n = arr[i] || {};
-		if ((n.uri || '') == tgt && (n.auth || '') != '') {
+		if (replace(n.uri || '', /\/+$/, '') == tgt && (n.auth || '') != '') {
 			printf('%s', n.auth);
 			break;
 		}
@@ -213,6 +213,10 @@ dispatch_video_internal() {
 	local nas_ok=0
 	if [ -n "$nas_path" ]; then
 		archive_to_nas "$cam_id" "$video_file" "$nas_path" && nas_ok=1
+		if [ "$nas_ok" != "1" ]; then
+			sleep 2
+			archive_to_nas "$cam_id" "$video_file" "$nas_path" && nas_ok=1
+		fi
 	fi
 
 	local push_tg=$(uci_q get "cctv_bot.${cam_id}.push_tg")
@@ -265,7 +269,17 @@ dispatch_video_internal() {
 		-F supports_streaming="true" \
 		"https://api.telegram.org/bot${b_token}/sendVideo" 2>&1)
 
+	if ! echo "$res" | grep -q '"ok":true'; then
+		logger -t cctv_bot "⚠️ sendVideo chưa nhận ok=true cho ${cam_name}, thử lại bằng sendDocument..."
+		res=$("$CURL_BIN" -4 -sS -m 180 --retry 1 \
+			-F chat_id="$c_id" \
+			-F document=@"$video_file" \
+			-F "caption=$cap;type=text/plain;charset=utf-8" \
+			"https://api.telegram.org/bot${b_token}/sendDocument" 2>&1)
+	fi
+
 	if echo "$res" | grep -q '"ok":true'; then
+		[ -n "$nas_path" ] && [ "$nas_ok" != "1" ] && logger -t cctv_bot "⚠️ Đã gửi Telegram xong nhưng lưu NAS thất bại — xóa clip tạm theo chính sách chống đầy bộ nhớ."
 		logger -t cctv_bot "✅ Đã tải clip ${cam_name} lên Telegram thành công! Xóa file tạm ngay."
 		rm -f "$video_file" 2>/dev/null
 		return 0

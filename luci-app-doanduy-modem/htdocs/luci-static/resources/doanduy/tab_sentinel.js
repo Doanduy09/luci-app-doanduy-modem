@@ -192,13 +192,24 @@ return baseclass.extend({
                     return '/mnt/mmcblk0p27/NAS_BACKUP/CCTV (hoặc /mnt/sda1/CCTV)';
                 }
 
+                var prevNasUri = (nas.uri || '').trim();
                 var uriIn = E('input', {
                     type: 'text', class: 'cbi-input-text',
                     value: nas.uri || '',
                     placeholder: placeholderForMode(nas.mode),
                     style: 'flex: 1.5; min-width: 220px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
-                uriIn.addEventListener('input', function() { nasList[idx].uri = uriIn.value.trim(); syncNasSelectOptions(); });
+                uriIn.addEventListener('input', function() {
+                    var newUri = uriIn.value.trim();
+                    nasList[idx].uri = newUri;
+                    if (prevNasUri && newUri && prevNasUri !== newUri) {
+                        nasSelectRefs.forEach(function(ref) {
+                            if (ref.getUri() === prevNasUri) ref.setUri(newUri);
+                        });
+                    }
+                    prevNasUri = newUri;
+                    syncNasSelectOptions();
+                });
 
                 modeSel.addEventListener('change', function() {
                     nasList[idx].mode = modeSel.value;
@@ -484,7 +495,14 @@ return baseclass.extend({
                     cameraList[idx].nas_path = nasInput.value.trim();
                     syncNasSelectOptions();
                 });
-                nasSelectRefs.push({ sel: nasQuickSel, getUri: function() { return (cameraList[idx] && cameraList[idx].nas_path) || ''; } });
+                nasSelectRefs.push({
+                    sel: nasQuickSel,
+                    getUri: function() { return (cameraList[idx] && cameraList[idx].nas_path) || ''; },
+                    setUri: function(u) {
+                        if (cameraList[idx]) cameraList[idx].nas_path = u;
+                        nasInput.value = u;
+                    }
+                });
 
                 var delBtn = E('button', {
                     class: 'btn cbi-button',

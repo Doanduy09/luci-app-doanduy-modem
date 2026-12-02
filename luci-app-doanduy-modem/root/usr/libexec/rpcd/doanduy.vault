@@ -459,7 +459,7 @@ local df_map = {}
 local pdf = io.popen("df -hP 2>/dev/null")
 if pdf then
 	for row in pdf:lines() do
-		local _, sz, _, av, _, mp = row:match("^(%S+)%s+(%S+)%s+%S+%s+(%S+)%s+(%S+)%s+(%S+)$")
+		local _, sz, av, _, mp = row:match("^(%S+)%s+(%S+)%s+%S+%s+(%S+)%s+(%S+)%s+(%S+)$")
 		if mp then df_map[mp] = { total = sz or "", avail = av or "" } end
 	end
 	pdf:close()
@@ -496,14 +496,25 @@ if padb then
 	for line in padb:lines() do
 		local ser, st = line:match("^(%S+)%s+(%S+)$")
 		if ser and st == "device" then
+			local atotal, aavail = "", ""
+			local ps = io.popen("timeout 2 adb -s '" .. ser .. "' shell 'df -h /storage/emulated/0 2>/dev/null || df -h /sdcard 2>/dev/null' 2>/dev/null")
+			if ps then
+				for r in ps:lines() do
+					local _, sz, av, _, mp = r:match("^(%S+)%s+(%S+)%s+%S+%s+(%S+)%s+(%S+)%s+(%S+)$")
+					if mp and (mp:match("^/storage") or mp:match("^/sdcard") or mp:match("^/mnt") or mp:match("^/data")) then
+						atotal, aavail = sz or "", av or ""
+					end
+				end
+				ps:close()
+			end
 			wired[#wired + 1] = {
 				kind = "adb",
 				name = "Điện Thoại Cắm Cáp USB (ADB " .. ser .. ")",
 				dev = ser,
 				mount = "/sdcard/CCTV",
 				fstype = "adb",
-				total = "",
-				avail = "",
+				total = atotal,
+				avail = aavail,
 				uri = "adb://" .. ser .. "/sdcard/CCTV"
 			}
 		end
@@ -1080,8 +1091,8 @@ if (type(inp.cameras) == 'array') {
 		if (pb.push_tg != null) bot_uci_out += "\toption push_tg '" + san_uci(pb.push_tg) + "'\n";
 		if (pb.duration) bot_uci_out += "\toption duration '" + san_uci(pb.duration) + "'\n";
 	}
-	writefile(ARGV[6], cam_uci_out);
-	writefile(ARGV[7], bot_uci_out);
+	if (writefile(ARGV[6], cam_uci_out) == null) die('write failed: ' + ARGV[6]);
+	if (writefile(ARGV[7], bot_uci_out) == null) die('write failed: ' + ARGV[7]);
 } else if (type(prev.cameras) == 'array') {
 	cams = prev.cameras;
 }
@@ -1125,13 +1136,13 @@ let multi = {
 	cameras: cams,
 	nas_targets: nas_targets
 };
-writefile(ARGV[2], sprintf('%J\n', multi));
-writefile(ARGV[3], sprintf('%J\n', bots));
-writefile(ARGV[4], '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : ''));
-writefile(ARGV[5], sprintf('%J\n', {
+if (writefile(ARGV[2], sprintf('%J\n', multi)) == null) die('write failed: ' + ARGV[2]);
+if (writefile(ARGV[3], sprintf('%J\n', bots)) == null) die('write failed: ' + ARGV[3]);
+if (writefile(ARGV[4], '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : '')) == null) die('write failed: ' + ARGV[4]);
+if (writefile(ARGV[5], sprintf('%J\n', {
 	tg_bot_token: tg_tok, tg_admin_id: tg_id, tg_owner_name: tg_own,
 	gemini_api_key: gem, tailscale_auth_key: ts, emergency_phone: emg, cloud_remote: cl
-}));
+})) == null) die('write failed: ' + ARGV[5]);
 UCODE_SAVE
 					if [ "$?" -ne 0 ]; then
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
