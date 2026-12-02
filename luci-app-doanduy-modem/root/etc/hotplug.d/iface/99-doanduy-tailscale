@@ -1,0 +1,9 @@
+#!/bin/sh
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+	loopback|lan|tailscale|r1backhaul|lan_rescue) exit 0 ;;
+esac
+[ -f /etc/config/tailscale_disabled ] && exit 0
+[ -x /usr/bin/doanduy_remote_auto.sh ] || exit 0
+[ -s /etc/config/tailscale_authkey ] || grep -q '^TAILSCALE_AUTH_KEY=' /etc/config/doanduy_vault 2>/dev/null || exit 0
+( /usr/bin/doanduy_remote_auto.sh ensure >/dev/null 2>&1 ) &

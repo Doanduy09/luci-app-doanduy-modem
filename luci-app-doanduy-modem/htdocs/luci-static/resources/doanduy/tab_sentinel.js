@@ -989,6 +989,10 @@ return baseclass.extend({
                 callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
                     saveAllSentinelBtn.textContent = '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa';
                     syncTsSelectOptions();
+                    if (t_ts) {
+                        refreshRemotePanel();
+                        setTimeout(function() { refreshRemotePanel(); }, 1500);
+                    }
                     ui.addNotification(null, E('p', (r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản thành công!'), 'info');
                 }).catch(function(err) {
                     saveAllSentinelBtn.textContent = '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa';

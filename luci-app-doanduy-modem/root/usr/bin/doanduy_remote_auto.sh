@@ -389,7 +389,9 @@ cmd_ensure() {
 	[ -n "$key" ] || exit 0
 
 	ts_bin=$(find_ts_bin)
-	if [ -n "$ts_bin" ] && pidof tailscaled >/dev/null 2>&1; then
+	local prev_key=""
+	prev_key=$(head -n1 "$TS_KEY_FILE" 2>/dev/null | tr -d ' "\r\n\t')
+	if [ -n "$ts_bin" ] && pidof tailscaled >/dev/null 2>&1 && [ "$key" = "$prev_key" ]; then
 		cur_ip=$("$ts_bin" ip -4 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
 		if [ -n "$cur_ip" ]; then
 			if ! has_root_password && "$ts_bin" serve status 2>/dev/null | grep -qi "Funnel on"; then

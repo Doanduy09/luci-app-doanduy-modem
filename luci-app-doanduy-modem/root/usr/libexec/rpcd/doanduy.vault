@@ -760,6 +760,7 @@ LUA_CHK_IP
 				;;
 			save)
 				load_vault_vars
+				OLD_TS_KEY="$TAILSCALE_AUTH_KEY"
 				if command -v ucode >/dev/null 2>&1; then
 					TMP_IN="/tmp/.vault_in_$$.json"
 					TMP_SEED="/tmp/.vault_seed_$$.json"
@@ -1179,8 +1180,12 @@ UCODE_SAVE
 				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -x /usr/bin/cloud_cam_recorder_daemon.sh ]; then
 					( /usr/bin/cloud_cam_recorder_daemon.sh reload >/dev/null 2>&1 ) &
 				fi
-				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -n "$TAILSCALE_AUTH_KEY" ] && [ ! -f /etc/config/tailscale_disabled ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
-					( /usr/bin/doanduy_remote_auto.sh ensure >/dev/null 2>&1 ) &
+				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -n "$TAILSCALE_AUTH_KEY" ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
+					[ "$TAILSCALE_AUTH_KEY" != "$OLD_TS_KEY" ] && rm -f /etc/config/tailscale_disabled 2>/dev/null
+					if [ ! -f /etc/config/tailscale_disabled ]; then
+						[ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && touch /tmp/.ts_installing
+						( /usr/bin/doanduy_remote_auto.sh ensure >/tmp/.ts_install.log 2>&1 ) </dev/null &
+					fi
 				fi
 				echo '{"success":true,"message":"Đã lưu toàn bộ Kho Key, Camera Sentinel & đồng bộ ghi hình an toàn!"}'
 				;;
