@@ -202,6 +202,8 @@ grep -q 'wireless.mesh_backhaul_ap.key' "$auto_mesh"
 grep -q 'wireless.mesh_sta.key' "$auto_mesh"
 grep -q 'callMeshSetConfig' "$mesh_js"
 grep -q 'callMeshGetDetails' "$mesh_js"
+[ "$(grep -c '"cfg_mode":' "$auto_mesh")" -eq 2 ]
+[ "$(grep -c '"uplink_type":' "$auto_mesh")" -eq 2 ]
 
 sed -n '/^release_wired_wan_uplink() {$/,/^check_direct_internet() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_wired.sh"
 . "$fixture/fn_wired.sh"
