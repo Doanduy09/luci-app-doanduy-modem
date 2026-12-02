@@ -121,7 +121,7 @@ LUALOG
 				;;
 			setConfig)
 				if command -v lua >/dev/null 2>&1; then
-					res=$(printf '%s' "$input" | /usr/bin/lua - << 'LUASETCFG'
+					res=$(/usr/bin/lua - "$input" << 'LUASETCFG'
 local ok, cjson = pcall(require, "cjson.safe")
 if not ok then
 	print('{"success":false,"message":"Thiếu cjson"}')
@@ -129,7 +129,7 @@ if not ok then
 end
 local function trim(s) return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 local function shq(s) return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'" end
-local raw = io.read("*a") or ""
+local raw = arg[1] or ""
 local req = cjson.decode(raw)
 if type(req) ~= "table" then
 	print('{"success":false,"message":"Dữ liệu không hợp lệ"}')

@@ -790,11 +790,12 @@ probe_wired_mesh_upstream() {
 	WIRED_MESH_GW=""
 	WIRED_MESH_TIER=""
 	WIRED_MESH_MAC=""
+	WIRED_MESH_TOPO=""
 	[ "$(uci -q get network.wan.proto 2>/dev/null)" = "dhcp" ] || return 1
 	[ "$(uci -q get network.wan.disabled 2>/dev/null)" = "1" ] && return 1
 	command -v ubus >/dev/null 2>&1 || return 1
 
-	local wst up wan_dev gw_ip lan_ip my_macs gw_mac gw_ll meta up_role up_mac
+	local wst="" up="" wan_dev="" gw_ip="" lan_ip="" my_macs="" gw_mac="" gw_ll="" meta="" up_role="" up_mac="" cand_lls="" c_ll="" c_mac="" c_meta=""
 	wst=$(ubus call network.interface.wan status 2>/dev/null)
 	[ -n "$wst" ] || return 1
 	up=$(printf '%s' "$wst" | jsonfilter -e '@.up' 2>/dev/null)
@@ -808,29 +809,56 @@ probe_wired_mesh_upstream() {
 
 	if [ "$gw_ip" != "192.168.1.1" ] && [ "$gw_ip" != "$lan_ip" ]; then
 		meta=$(fetch_http_fast "http://${gw_ip}/mesh_node_info.json")
+		[ -n "$meta" ] && WIRED_MESH_TOPO=$(fetch_http_fast "http://${gw_ip}/mesh_topology.json")
 	else
-		# Khi br-lan đang giữ 192.168.1.1, dùng arping lấy MAC gateway trên wan_dev rồi truy vấn qua IPv6 Link-Local fe80::
+		# Khi br-lan đang giữ 192.168.1.1, tránh đụng table local bằng truy vấn IPv6 Link-Local fe80:: trên wan_dev
+		sysctl -w "net.ipv6.conf.${wan_dev}.disable_ipv6=0" >/dev/null 2>&1 || true
+		ping -6 -c 1 -W 1 -I "$wan_dev" ff02::2 >/dev/null 2>&1 || true
+		ping -6 -c 1 -W 1 -I "$wan_dev" ff02::1 >/dev/null 2>&1 || true
 		if command -v arping >/dev/null 2>&1; then
 			gw_mac=$(arping -f -c 1 -w 1 -I "$wan_dev" "$gw_ip" 2>/dev/null | awk 'match($0, /\[[0-9a-fA-F:]+\]/){print toupper(substr($0, RSTART+1, RLENGTH-2)); exit}')
 		fi
 		[ -n "$gw_mac" ] || gw_mac=$(ip -4 neigh show "$gw_ip" dev "$wan_dev" 2>/dev/null | awk '/lladdr/{for(i=1;i<=NF;i++) if($i=="lladdr") {print toupper($(i+1)); exit}}')
-		[ -n "$gw_mac" ] || return 1
-		case "$my_macs" in *,"${gw_mac}",*) return 1 ;; esac
 
-		sysctl -w "net.ipv6.conf.${wan_dev}.disable_ipv6=0" >/dev/null 2>&1 || true
-		ping -6 -c 1 -W 1 -I "$wan_dev" ff02::2 >/dev/null 2>&1 || true
-		gw_ll=$(ip -6 neigh show dev "$wan_dev" 2>/dev/null | awk -v gm="$(printf '%s' "$gw_mac" | tr 'A-Z' 'a-z')" 'tolower($0) ~ ("lladdr " gm) && $1 ~ /^fe80::/ {print $1; exit}')
-		if [ -z "$gw_ll" ]; then
-			# Fallback tính EUI-64 từ gw_mac bằng BusyBox ash thuần (tránh strtonum/xor của gawk)
-			set -- $(printf '%s' "$gw_mac" | tr 'A-F:' 'a-f ')
-			[ $# -eq 6 ] && gw_ll=$(printf 'fe80::%02x%s:%sff:fe%s:%s%s' "$((0x$1 ^ 2))" "$2" "$3" "$4" "$5" "$6" 2>/dev/null)
+		cand_lls=""
+		if [ -n "$gw_mac" ]; then
+			case "$my_macs" in *,"${gw_mac}",*) return 1 ;; esac
+			gw_ll=$(ip -6 neigh show dev "$wan_dev" 2>/dev/null | awk -v gm="$(printf '%s' "$gw_mac" | tr 'A-Z' 'a-z')" 'tolower($0) ~ ("lladdr " gm) && $1 ~ /^fe80::/ {print $1; exit}')
+			if [ -z "$gw_ll" ]; then
+				set -- $(printf '%s' "$gw_mac" | tr 'A-F:' 'a-f ')
+				[ $# -eq 6 ] && gw_ll=$(printf 'fe80::%02x%s:%sff:fe%s:%s%s' "$((0x$1 ^ 2))" "$2" "$3" "$4" "$5" "$6" 2>/dev/null)
+			fi
+			[ -n "$gw_ll" ] && cand_lls="$gw_ll"
+		else
+			# Không có arping: lấy toàn bộ hàng xóm fe80:: trên wan_dev (bỏ qua MAC của chính máy mình)
+			cand_lls=$(ip -6 neigh show dev "$wan_dev" 2>/dev/null | awk '$1 ~ /^fe80::/ {m=""; for(i=1;i<=NF;i++) if($i=="lladdr") m=toupper($(i+1)); if(m!="") print $1"|"m}')
 		fi
-		[ -n "$gw_ll" ] || return 1
-		if command -v curl >/dev/null 2>&1; then
-			meta=$(curl -fsSL -g --max-time 2 "http://[${gw_ll}%25${wan_dev}]/mesh_node_info.json" 2>/dev/null)
-		elif command -v uclient-fetch >/dev/null 2>&1; then
-			meta=$(uclient-fetch -q -T 2 -O - "http://[${gw_ll}%${wan_dev}]/mesh_node_info.json" 2>/dev/null)
-		fi
+
+		for c_ll in $cand_lls; do
+			c_mac="${c_ll#*|}"
+			[ "$c_mac" = "$c_ll" ] && c_mac=""
+			c_ll="${c_ll%%|*}"
+			[ -n "$c_mac" ] && case "$my_macs" in *,"${c_mac}",*) continue ;; esac
+			c_meta=""
+			if command -v curl >/dev/null 2>&1; then
+				c_meta=$(curl -fsSL -g --max-time 2 "http://[${c_ll}%25${wan_dev}]/mesh_node_info.json" 2>/dev/null)
+			elif command -v uclient-fetch >/dev/null 2>&1; then
+				c_meta=$(uclient-fetch -q -T 2 -O - "http://[${c_ll}%${wan_dev}]/mesh_node_info.json" 2>/dev/null)
+			fi
+			[ -n "$c_meta" ] || continue
+			up_role=$(printf '%s' "$c_meta" | jsonfilter -e '@.role' 2>/dev/null)
+			case "$up_role" in
+				controller|node)
+					meta="$c_meta"
+					if command -v curl >/dev/null 2>&1; then
+						WIRED_MESH_TOPO=$(curl -fsSL -g --max-time 2 "http://[${c_ll}%25${wan_dev}]/mesh_topology.json" 2>/dev/null || true)
+					elif command -v uclient-fetch >/dev/null 2>&1; then
+						WIRED_MESH_TOPO=$(uclient-fetch -q -T 2 -O - "http://[${c_ll}%${wan_dev}]/mesh_topology.json" 2>/dev/null || true)
+					fi
+					break
+					;;
+			esac
+		done
 	fi
 
 	[ -n "$meta" ] || return 1
@@ -2148,6 +2176,7 @@ apply_wired_node_role() {
 		local cand arp_ok
 		for oct in $(seq 10 49); do
 			cand="192.168.1.${oct}"
+			case "$WIRED_MESH_TOPO" in *"\"${cand}\""*) continue ;; esac
 			if command -v arping >/dev/null 2>&1; then
 				arping -D -I "$wan_dev" -c 1 -w 1 "$cand" >/dev/null 2>&1 || continue
 			fi

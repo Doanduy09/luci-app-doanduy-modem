@@ -281,6 +281,29 @@ probe_wired_mesh_upstream
 [ "$WIRED_MESH_MAC" = "00:11:22:33:44:55" ]
 unset -f arping ip sysctl ping curl
 
+# Case 3c: Probe 192.168.1.1 WITHOUT arping using ip -6 neigh fe80:: discovery
+ip() {
+  if [ "$1" = "-6" ] && [ "$2" = "neigh" ]; then
+    echo "fe80::0211:22ff:fe33:4455 lladdr 00:11:22:33:44:55 router REACHABLE"
+  fi
+}
+sysctl() { :; }
+ping() { :; }
+curl() {
+  case "$*" in
+    *"fe80::0211:22ff:fe33:4455%25lo]/mesh_node_info.json"*) echo '{"role":"controller","mac":"00:11:22:33:44:55"}' ;;
+    *"mesh_topology.json"*) echo '{"peers":[{"ip":"192.168.1.10"}]}' ;;
+  esac
+}
+probe_wired_mesh_upstream
+[ "$WIRED_MESH_TIER" = "1" ]
+[ "$WIRED_MESH_MAC" = "00:11:22:33:44:55" ]
+unset -f ip sysctl ping curl
+
+# Case 3d: Verify rpcd setConfig preserves arg[1] instead of overwritten stdin
+! grep -q 'local raw = io.read' "$mesh_rpcd"
+grep -q 'local raw = arg\[1\]' "$mesh_rpcd"
+
 # Case 4: release_wired_wan_uplink restores wan/wan6 and clears wired device
 echo "eth0" > "$fixture/up_dev"
 echo "eth0" > "$WIRED_WAN_MARKER"
