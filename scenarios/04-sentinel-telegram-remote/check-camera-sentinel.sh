@@ -20,7 +20,7 @@ fi
 grep -q -- '-fs 47185920' "$REC"
 grep -q 'rm -f "\$video_file"' "$BOT"
 
-# 3. Functional test of cctv_bot_daemon.sh: archive to NAS + immediate delete after Telegram ok:true
+# 3. Functional test of cctv_bot_daemon.sh: archive to local NAS + immediate delete after Telegram ok:true
 TMP_T="/tmp/cam_sentinel_test_$$"
 trap 'rm -rf "$TMP_T"' EXIT INT TERM
 mkdir -p "$TMP_T/bin" "$TMP_T/cache/cam1" "$TMP_T/nas"
@@ -40,22 +40,49 @@ esac
 EOF
 cat > "$TMP_T/bin/curl" << 'EOF'
 #!/bin/sh
+echo "$*" >> "$TEST_LOG_CURL"
 echo '{"ok":true,"result":{"message_id":42}}'
+EOF
+cat > "$TMP_T/bin/adb" << 'EOF'
+#!/bin/sh
+echo "$*" >> "$TEST_LOG_ADB"
+exit 0
 EOF
 cat > "$TMP_T/bin/flock" << 'EOF'
 #!/bin/sh
 exit 0
 EOF
-chmod +x "$TMP_T/bin/uci" "$TMP_T/bin/curl" "$TMP_T/bin/flock"
+chmod +x "$TMP_T/bin/uci" "$TMP_T/bin/curl" "$TMP_T/bin/adb" "$TMP_T/bin/flock"
 
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_120000.mkv" bs=1024 count=16 >/dev/null 2>&1
-TEST_NAS_DIR="$TMP_T/nas" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+TEST_LOG_CURL="$TMP_T/curl.log" CCTV_ALLOW_UNMOUNTED_LOCAL=1 TEST_NAS_DIR="$TMP_T/nas" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_120000.mkv"
 
-# Verify NAS copy exists AND temp file was deleted immediately
 day_dir=$(date '+%Y-%m-%d')
 [ -f "$TMP_T/nas/cam1/$day_dir/Clip_120000.mkv" ]
 [ ! -e "$TMP_T/cache/cam1/Clip_120000.mkv" ]
+
+# 3b. Verify unmounted /mnt/unmounted_usb/CCTV does NOT create dirs on root/overlay
+dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_120500.mkv" bs=1024 count=8 >/dev/null 2>&1
+TEST_LOG_CURL="$TMP_T/curl.log" TEST_NAS_DIR="/mnt/nonexistent_usb_test_$$/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_120500.mkv"
+[ ! -d "/mnt/nonexistent_usb_test_$$" ]
+[ ! -e "$TMP_T/cache/cam1/Clip_120500.mkv" ]
+
+# 3c. Verify Wi-Fi Phone FTP NAS uses --ftp-create-dirs & -g and deletes temp clip
+dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121000.mkv" bs=1024 count=8 >/dev/null 2>&1
+TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121000.mkv"
+grep -q -- '--ftp-create-dirs' "$TMP_T/curl_ftp.log"
+grep -q 'ftp://192.168.1.150:2121/CCTV/cam1/' "$TMP_T/curl_ftp.log"
+[ ! -e "$TMP_T/cache/cam1/Clip_121000.mkv" ]
+
+# 3d. Verify ADB wired Android NAS runs adb push and deletes temp clip
+dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121500.mkv" bs=1024 count=8 >/dev/null 2>&1
+TEST_LOG_CURL="$TMP_T/curl.log" TEST_LOG_ADB="$TMP_T/adb.log" TEST_NAS_DIR="adb://PHONE123/sdcard/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_ADB_BIN="$TMP_T/bin/adb" CCTV_UCI_CONFDIR="$TMP_T" \
+	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121500.mkv"
+grep -q -- '-s PHONE123 push' "$TMP_T/adb.log"
+[ ! -e "$TMP_T/cache/cam1/Clip_121500.mkv" ]
 
 # 4. Verify failed Telegram upload preserves file for retry up to /tmp max=1 cap
 printf '#!/bin/sh\necho "{\"ok\":false,\"error_code\":500}"\n' > "$TMP_T/bin/curl"
@@ -68,4 +95,4 @@ TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_
 	sh "$BOT" dispatch_video cam1 "$TMP_T/tmp/cam1/Clip_020000.mkv" && exit 1 || true
 [ -f "$TMP_T/tmp/cam1/Clip_020000.mkv" ]
 
-echo "Scenario 04 Camera Sentinel checks passed (NAS archive + 45MB Telegram delete-after-send)."
+echo "Scenario 04 Camera Sentinel checks passed (Wired + Wi-Fi FTP + ADB NAS + Anti-Overlay + 45MB Telegram delete-after-send)."

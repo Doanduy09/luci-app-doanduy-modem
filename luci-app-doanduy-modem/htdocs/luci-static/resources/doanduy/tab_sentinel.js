@@ -5,9 +5,11 @@
 'require rpc';
 'require ui';
 
-var callSetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'save', params: ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'emergency_phone', 'gemini_api_key', 'tailscale_auth_key', 'cloud_remote', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'cameras'] });
+var callSetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'save', params: ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'emergency_phone', 'gemini_api_key', 'tailscale_auth_key', 'cloud_remote', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'cameras', 'nas_targets'] });
 var callLoadVaultKeys     = rpc.declare({ object: 'doanduy.vault', method: 'get', expect: { } });
 var callScanCameras       = rpc.declare({ object: 'doanduy.vault', method: 'scanCameras', expect: { } });
+var callScanNas           = rpc.declare({ object: 'doanduy.vault', method: 'scanNas', expect: { } });
+var callTestNas           = rpc.declare({ object: 'doanduy.vault', method: 'testNas', params: ['uri', 'auth'], expect: { } });
 var callTestTelegram      = rpc.declare({ object: 'doanduy.vault', method: 'testTelegram', params: ['token', 'chat_id', 'name'], expect: { } });
 var callRemoteStatus      = rpc.declare({ object: 'doanduy.remote', method: 'status', expect: { } });
 var callTailscaleUp       = rpc.declare({ object: 'doanduy.remote', method: 'tailscaleUp', params: ['authkey', 'enable_funnel'], expect: { } });
@@ -125,6 +127,226 @@ return baseclass.extend({
             };
         }
 
+        // Quản Lý NAS Lưu Trữ (Có Dây USB/eMMC/ADB & Không Dây Điện Thoại Cũ Wi-Fi / WebDAV)
+        var nasList = Array.isArray(sentinelConfig.nas_targets)
+            ? sentinelConfig.nas_targets.map(function(n, idx) {
+                return {
+                    id: n.id || ('nas_' + (idx + 1)),
+                    name: n.name || ('NAS #' + (idx + 1)),
+                    mode: n.mode || 'wired',
+                    uri: n.uri || '',
+                    auth: n.auth || ''
+                };
+            })
+            : [];
+        var nasSelectRefs = [];
+
+        function syncNasSelectOptions() {
+            nasSelectRefs.forEach(function(ref) {
+                var sel = ref.sel;
+                var curUri = ref.getUri();
+                sel.innerHTML = '';
+                sel.appendChild(E('option', { value: '' }, '-- Chọn NAS đã lưu (hoặc tự gõ) --'));
+                nasList.forEach(function(n, i) {
+                    if (!(n.uri || '').trim()) return;
+                    var modeTag = (n.mode === 'wifi_phone') ? '📶 ' : ((n.mode === 'adb') ? '📱 ' : ((n.mode === 'webdav') ? '🌐 ' : ((n.mode === 'rclone') ? '☁️ ' : '🔌 ')));
+                    sel.appendChild(E('option', { value: n.uri }, modeTag + (n.name || ('NAS #' + (i + 1)))));
+                });
+                sel.value = nasList.some(function(n) { return (n.uri || '').trim() === curUri; }) ? curUri : '';
+            });
+        }
+
+        var nasScanBox = E('div', { style: 'display: none; background: #f0fdf4; border: 1px solid #86efac; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;' });
+        var nasListContainer = E('div', { style: 'display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;' });
+
+        function renderNasList() {
+            nasListContainer.innerHTML = '';
+            if (nasList.length === 0) {
+                nasListContainer.appendChild(E('div', { style: 'font-size: 12.5px; color: #64748b; padding: 8px 10px; background: #ffffff; border-radius: 6px; border: 1px dashed #cbd5e1;' }, 'Chưa thêm NAS nào. Bấm "🔍 Tự Quét NAS (Có Dây & Wi-Fi)" hoặc bấm thêm NAS có dây / điện thoại cũ Wi-Fi ở trên.'));
+                syncNasSelectOptions();
+                return;
+            }
+            nasList.forEach(function(nas, idx) {
+                var modeSel = E('select', { class: 'cbi-input-select', style: 'width: 195px; height: 36px; font-weight: 700; border-radius: 6px; font-size: 12.5px;' }, [
+                    E('option', { value: 'wired' }, '🔌 Có dây (USB / eMMC)'),
+                    E('option', { value: 'wifi_phone' }, '📶 Điện thoại cũ Wi-Fi (FTP)'),
+                    E('option', { value: 'webdav' }, '🌐 NAS WebDAV (HTTP)'),
+                    E('option', { value: 'adb' }, '📱 Điện thoại USB (ADB)'),
+                    E('option', { value: 'rclone' }, '☁️ Rclone Remote')
+                ]);
+                modeSel.value = nas.mode || 'wired';
+
+                var nameIn = E('input', {
+                    type: 'text', class: 'cbi-input-text',
+                    value: nas.name || ('NAS #' + (idx + 1)),
+                    placeholder: 'Tên gợi nhớ (vd: USB 128GB, ĐT Cũ Phòng Khách)',
+                    style: 'width: 190px; height: 36px; font-weight: 750; border-radius: 6px; font-size: 12.5px;'
+                });
+                nameIn.addEventListener('input', function() { nasList[idx].name = nameIn.value.trim(); syncNasSelectOptions(); });
+
+                function placeholderForMode(m) {
+                    if (m === 'wifi_phone') return 'ftp://192.168.1.x:2121/CCTV';
+                    if (m === 'webdav') return 'http://192.168.1.x:8080/CCTV';
+                    if (m === 'adb') return 'adb://SERIAL/sdcard/CCTV (hoặc adb://auto/sdcard/CCTV)';
+                    if (m === 'rclone') return 'gdrive:CCTV (tên remote Rclone)';
+                    return '/mnt/mmcblk0p27/NAS_BACKUP/CCTV (hoặc /mnt/sda1/CCTV)';
+                }
+
+                var uriIn = E('input', {
+                    type: 'text', class: 'cbi-input-text',
+                    value: nas.uri || '',
+                    placeholder: placeholderForMode(nas.mode),
+                    style: 'flex: 1.5; min-width: 220px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
+                });
+                uriIn.addEventListener('input', function() { nasList[idx].uri = uriIn.value.trim(); syncNasSelectOptions(); });
+
+                modeSel.addEventListener('change', function() {
+                    nasList[idx].mode = modeSel.value;
+                    uriIn.placeholder = placeholderForMode(modeSel.value);
+                    syncNasSelectOptions();
+                });
+
+                var authIn = E('input', {
+                    type: 'password', class: 'cbi-input-text',
+                    value: nas.auth || '',
+                    placeholder: 'user:pass (FTP/WebDAV, trống nếu không cần)',
+                    style: 'width: 170px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
+                });
+                authIn.addEventListener('input', function() { nasList[idx].auth = authIn.value.trim(); });
+
+                var visBtn = E('button', {
+                    class: 'btn cbi-button',
+                    style: 'font-size: 12px; padding: 5px 8px; border-radius: 6px; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer;',
+                    click: function() { authIn.type = (authIn.type === 'password') ? 'text' : 'password'; }
+                }, '👁️');
+
+                var testNasBtn = E('button', {
+                    class: 'btn cbi-button',
+                    style: 'font-size: 11.5px; font-weight: 750; padding: 6px 10px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; cursor: pointer; white-space: nowrap;',
+                    click: function(ev) {
+                        var u = uriIn.value.trim();
+                        var a = authIn.value.trim();
+                        if (!u) { ui.addNotification(null, E('p', '⚠️ Nhập đường dẫn NAS trước khi test!'), 'warning'); return; }
+                        ev.target.disabled = true;
+                        ev.target.textContent = '⏳ Đang test...';
+                        callTestNas(u, a).then(function(r) {
+                            ev.target.disabled = false;
+                            ev.target.textContent = '⚡ Test Ghi';
+                            ui.addNotification(null, E('p', (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Xong')), (r && r.success) ? 'info' : 'error');
+                        }).catch(function(err) {
+                            ev.target.disabled = false;
+                            ev.target.textContent = '⚡ Test Ghi';
+                            ui.addNotification(null, E('p', '❌ Lỗi test NAS: ' + err), 'error');
+                        });
+                    }
+                }, '⚡ Test Ghi');
+
+                var delNasBtn = E('button', {
+                    class: 'btn cbi-button',
+                    style: 'font-size: 12px; font-weight: 750; padding: 6px 10px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
+                    click: function() {
+                        nasList.splice(idx, 1);
+                        renderNasList();
+                    }
+                }, '🗑️ Xóa');
+
+                nasListContainer.appendChild(E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #cbd5e1;' }, [
+                    modeSel,
+                    nameIn,
+                    uriIn,
+                    authIn,
+                    visBtn,
+                    testNasBtn,
+                    delNasBtn
+                ]));
+            });
+            syncNasSelectOptions();
+        }
+        renderNasList();
+
+        function addNasItem(mode, name, uri) {
+            nasList.push({
+                id: 'nas_' + (nasList.length + 1),
+                name: name,
+                mode: mode,
+                uri: uri,
+                auth: ''
+            });
+            renderNasList();
+        }
+
+        var scanNasBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #ecfdf5; color: #047857; border: 1.5px solid #6ee7b7; cursor: pointer;',
+            click: function() {
+                scanNasBtn.disabled = true;
+                scanNasBtn.textContent = '⏳ Đang quét ổ USB & Wi-Fi...';
+                nasScanBox.style.display = 'block';
+                nasScanBox.textContent = '🔍 Đang dò ổ USB/eMMC có dây, điện thoại ADB & app FTP/WebDAV trên mạng Wi-Fi...';
+                callScanNas().then(function(res) {
+                    scanNasBtn.disabled = false;
+                    scanNasBtn.textContent = '🔍 Tự Quét NAS (Có Dây & Wi-Fi)';
+                    nasScanBox.innerHTML = '';
+                    var wired = (res && Array.isArray(res.wired)) ? res.wired : [];
+                    var wireless = (res && Array.isArray(res.wireless)) ? res.wireless : [];
+                    if (wired.length === 0 && wireless.length === 0) {
+                        nasScanBox.appendChild(E('div', { style: 'font-size: 12.5px; font-weight: 700; color: #92400e;' }, '⚠️ Chưa thấy ổ USB hoặc thiết bị mở FTP/WebDAV trong LAN. Nếu dùng điện thoại cũ qua Wi-Fi, hãy bật app "WiFi FTP Server" (port 2121) trên điện thoại rồi quét lại!'));
+                        return;
+                    }
+                    nasScanBox.appendChild(E('div', { style: 'font-weight: 800; font-size: 13px; color: #065f46; margin-bottom: 8px;' }, '✅ Kết quả tìm thấy (' + wired.length + ' Có dây • ' + wireless.length + ' Wi-Fi/LAN):'));
+                    var listEl = E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' });
+                    wired.forEach(function(w) {
+                        var lbl = '🔌 ' + (w.name || w.mount) + (w.avail ? (' • Trống ' + w.avail + '/' + w.total) : '') + ' -> ' + w.uri;
+                        var sp = E('span', { style: 'font-size: 12px; font-weight: 700; font-family: monospace; color: #0f172a;' });
+                        sp.textContent = lbl;
+                        var exists = nasList.some(function(n) { return (n.uri || '').trim() === w.uri; });
+                        var addB = E('button', {
+                            class: 'btn cbi-button',
+                            style: 'font-size: 11.5px; font-weight: 750; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: ' + (exists ? '#f1f5f9' : '#dcfce7') + '; color: ' + (exists ? '#334155' : '#166534') + '; border: 1px solid #86efac;',
+                            click: function() {
+                                if (!exists) addNasItem(w.kind === 'adb' ? 'adb' : 'wired', w.name || w.mount, w.uri);
+                                ui.addNotification(null, E('p', '✅ Đã thêm NAS có dây: ' + w.uri), 'info');
+                            }
+                        }, exists ? '✅ Đã có' : '➕ Thêm NAS Có Dây');
+                        listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #bbf7d0;flex-wrap:wrap;' }, [sp, addB]));
+                    });
+                    wireless.forEach(function(wl) {
+                        var lbl = (wl.kind_label || '📶 Wi-Fi NAS') + ' • ' + wl.ip + ' (Port ' + (wl.ports || []).join(',') + ')' + (wl.hostname ? (' • ' + wl.hostname) : '') + ' -> ' + wl.uri;
+                        var sp = E('span', { style: 'font-size: 12px; font-weight: 700; font-family: monospace; color: #0f172a;' });
+                        sp.textContent = lbl;
+                        var exists = nasList.some(function(n) { return (n.uri || '').trim() === wl.uri; });
+                        var mMode = (wl.mode === 'webdav') ? 'webdav' : 'wifi_phone';
+                        var addB = E('button', {
+                            class: 'btn cbi-button',
+                            style: 'font-size: 11.5px; font-weight: 750; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: ' + (exists ? '#f1f5f9' : '#eff6ff') + '; color: ' + (exists ? '#334155' : '#1d4ed8') + '; border: 1px solid #93c5fd;',
+                            click: function() {
+                                if (!exists) addNasItem(mMode, wl.hostname ? ('ĐT/NAS ' + wl.hostname) : ('NAS Wi-Fi ' + wl.ip), wl.uri);
+                                ui.addNotification(null, E('p', '✅ Đã thêm NAS Không Dây: ' + wl.uri + ' (nhớ điền user:pass nếu app yêu cầu)!'), 'info');
+                            }
+                        }, exists ? '✅ Đã có' : '➕ Thêm NAS Wi-Fi');
+                        listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #bfdbfe;flex-wrap:wrap;' }, [sp, addB]));
+                    });
+                    nasScanBox.appendChild(listEl);
+                }).catch(function(err) {
+                    scanNasBtn.disabled = false;
+                    scanNasBtn.textContent = '🔍 Tự Quét NAS (Có Dây & Wi-Fi)';
+                    nasScanBox.textContent = '❌ Lỗi quét NAS: ' + err;
+                });
+            }
+        }, '🔍 Tự Quét NAS (Có Dây & Wi-Fi)');
+
+        var addWiredNasBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #f8fafc; color: #0f172a; border: 1.5px solid #cbd5e1; cursor: pointer;',
+            click: function() { addNasItem('wired', 'Ổ Cứng / USB Có Dây', '/mnt/mmcblk0p27/NAS_BACKUP/CCTV'); }
+        }, '🔌➕ Thêm NAS Có Dây');
+
+        var addWifiPhoneNasBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #93c5fd; cursor: pointer;',
+            click: function() { addNasItem('wifi_phone', 'Điện Thoại Cũ Wi-Fi', 'ftp://192.168.1.150:2121/CCTV'); }
+        }, '📱➕ Thêm ĐT Cũ Wi-Fi');
+
         // Quản Lý Camera IP Sentinel: Tự Nhận Biết LAN/Mesh + Bot Token Telegram (<=45MB Xóa Ngay) + Lưu NAS
         function normalizeCamObj(raw, idx) {
             if (raw && typeof raw === 'object') {
@@ -176,6 +398,7 @@ return baseclass.extend({
 
         function renderCameraList() {
             cameraListContainer.innerHTML = '';
+            nasSelectRefs = [];
             cameraList.forEach(function(cam, idx) {
                 var enChk = E('input', { type: 'checkbox', checked: cam.enabled !== false, style: 'width: 16px; height: 16px; cursor: pointer;' });
                 enChk.addEventListener('change', function() { cameraList[idx].enabled = enChk.checked; });
@@ -244,10 +467,24 @@ return baseclass.extend({
                     type: 'text',
                     class: 'cbi-input-text',
                     value: cam.nas_path || '',
-                    placeholder: '💾 Lưu NAS (vd: /mnt/nas, /mnt/mmcblk0p27/NAS_BACKUP/CCTV hoặc rclone:CCTV)',
-                    style: 'flex: 1; min-width: 220px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
+                    placeholder: 'Đường dẫn NAS (vd: /mnt/mmcblk0p27/NAS_BACKUP/CCTV hoặc ftp://IP:2121/CCTV)',
+                    style: 'flex: 1; min-width: 190px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                nasInput.addEventListener('input', function() { cameraList[idx].nas_path = nasInput.value.trim(); });
+                var nasQuickSel = E('select', {
+                    class: 'cbi-input-select',
+                    style: 'width: 185px; height: 36px; font-weight: 700; border-radius: 6px; font-size: 12px;'
+                });
+                nasQuickSel.addEventListener('change', function() {
+                    if (nasQuickSel.value) {
+                        nasInput.value = nasQuickSel.value;
+                        cameraList[idx].nas_path = nasQuickSel.value;
+                    }
+                });
+                nasInput.addEventListener('input', function() {
+                    cameraList[idx].nas_path = nasInput.value.trim();
+                    syncNasSelectOptions();
+                });
+                nasSelectRefs.push({ sel: nasQuickSel, getUri: function() { return (cameraList[idx] && cameraList[idx].nas_path) || ''; } });
 
                 var delBtn = E('button', {
                     class: 'btn cbi-button',
@@ -285,11 +522,13 @@ return baseclass.extend({
                         tokInput,
                         tokVisBtn,
                         E('span', { style: 'font-size: 12px; font-weight: 750; color: #15803d; white-space: nowrap; margin-left: 4px;' }, '💾 Lưu NAS:'),
+                        nasQuickSel,
                         nasInput
                     ])
                 ]);
                 cameraListContainer.appendChild(card);
             });
+            syncNasSelectOptions();
         }
         renderCameraList();
 
@@ -698,8 +937,22 @@ return baseclass.extend({
                 var t_gem = cleanGemini.length > 0 ? cleanGemini[0].key : '';
                 var t_ts = cleanTailscale.length > 0 ? cleanTailscale[0].key : '';
 
+                var cleanNasTargets = [];
+                nasList.forEach(function(n, idx) {
+                    var u = (n.uri || '').trim();
+                    if (u) {
+                        cleanNasTargets.push({
+                            id: n.id || ('nas_' + (cleanNasTargets.length + 1)),
+                            name: (n.name || '').trim() || ('NAS #' + (cleanNasTargets.length + 1)),
+                            mode: n.mode || 'wired',
+                            uri: u,
+                            auth: (n.auth || '').trim()
+                        });
+                    }
+                });
+
                 saveAllSentinelBtn.textContent = '⏳ Đang lưu cấu hình...';
-                callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras).then(function(r) {
+                callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
                     saveAllSentinelBtn.textContent = '💾 Lưu Toàn Bộ Kho Key, Sentinel & Từ Xa';
                     syncTsSelectOptions();
                     ui.addNotification(null, E('p', (r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản thành công!'), 'info');
@@ -721,6 +974,12 @@ return baseclass.extend({
                         if (r.tg_owner_name) teleOwnerInput.value = r.tg_owner_name;
                         emgPhoneInput.value = r.emergency_phone || '';
                         cloudRemoteInput.value = r.cloud_remote || '';
+                        if (Array.isArray(r.nas_targets)) {
+                            nasList = r.nas_targets.map(function(n, idx) {
+                                return { id: n.id || ('nas_' + (idx + 1)), name: n.name || ('NAS #' + (idx + 1)), mode: n.mode || 'wired', uri: n.uri || '', auth: n.auth || '' };
+                            });
+                            renderNasList();
+                        }
                         if (r.cameras && Array.isArray(r.cameras) && r.cameras.length > 0) {
                             cameraList = r.cameras.map(normalizeCamObj);
                             renderCameraList();
@@ -774,6 +1033,19 @@ return baseclass.extend({
             ]),
             geminiMgr.section,
             tailscaleMgr.section,
+            E('div', { style: 'border: 1px solid #f1f5f9; border-radius: 8px; padding: 16px; background: #fafafa; margin-bottom: 16px;' }, [
+                E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; flex-wrap: wrap; gap: 8px;' }, [
+                    E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, '💾 Quản Lý NAS Lưu Trữ (Có Dây USB/eMMC & Điện Thoại Cũ Wi-Fi):'),
+                    E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
+                        scanNasBtn,
+                        addWiredNasBtn,
+                        addWifiPhoneNasBtn
+                    ])
+                ]),
+                E('div', { style: 'font-size: 12px; color: #475569; background: #f8fafc; border-left: 3px solid #0ea5e9; padding: 8px 10px; border-radius: 4px; margin-bottom: 10px; line-height: 1.5;' }, '💡 Cách dùng Điện Thoại Cũ làm NAS Wi-Fi: cài app "WiFi FTP Server" / "Primitive FTPd" trên Android -> bật Serve (Port 2121), bật giữ Wi-Fi khi tắt màn hình -> bấm "Tự Quét NAS" (hoặc dùng cáp USB bật USB Debugging để dùng adb://).'),
+                nasScanBox,
+                nasListContainer
+            ]),
             E('div', { style: 'border: 1px solid #f1f5f9; border-radius: 8px; padding: 16px; background: #fafafa; margin-bottom: 16px;' }, [
                 E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; flex-wrap: wrap; gap: 8px;' }, [
                     E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, '📹 Quản Lý Camera IP Sentinel (Mở Rộng Không Giới Hạn):'),

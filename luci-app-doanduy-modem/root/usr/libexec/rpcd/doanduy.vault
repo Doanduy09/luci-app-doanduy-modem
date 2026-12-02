@@ -90,7 +90,7 @@ make_seed_json() {
 
 case "$1" in
 	list)
-		echo '{"get":{},"scanCameras":{},"save":{"tg_bot_token":"string","tg_admin_id":"string","tg_owner_name":"string","emergency_phone":"string","gemini_api_key":"string","tailscale_auth_key":"string","cloud_remote":"string","telegram_bots":"array","gemini_keys":"array","tailscale_keys":"array","cameras":"array"},"testTelegram":{"token":"string","chat_id":"string","name":"string"}}'
+		echo '{"get":{},"scanCameras":{},"scanNas":{},"testNas":{"uri":"string","auth":"string"},"save":{"tg_bot_token":"string","tg_admin_id":"string","tg_owner_name":"string","emergency_phone":"string","gemini_api_key":"string","tailscale_auth_key":"string","cloud_remote":"string","telegram_bots":"array","gemini_keys":"array","tailscale_keys":"array","cameras":"array","nas_targets":"array"},"testTelegram":{"token":"string","chat_id":"string","name":"string"}}'
 		;;
 	call)
 		read -r input
@@ -267,6 +267,22 @@ if (gem == '' && length(gkeys) > 0) gem = gkeys[0].key || '';
 let ts = (multi.tailscale_auth_key != null && multi.tailscale_auth_key != '') ? multi.tailscale_auth_key : (seed.tailscale_auth_key || '');
 if (ts == '' && length(tkeys) > 0) ts = tkeys[0].key || '';
 
+let nas_list = [];
+if (type(multi.nas_targets) == 'array') {
+	for (let ni = 0; ni < length(multi.nas_targets); ni++) {
+		let nt = multi.nas_targets[ni] || {};
+		if ((nt.uri || '') != '') {
+			push(nas_list, {
+				id: nt.id || ('nas_' + (ni + 1)),
+				name: nt.name || ('NAS #' + (ni + 1)),
+				mode: nt.mode || 'wired',
+				uri: nt.uri || '',
+				auth: nt.auth || ''
+			});
+		}
+	}
+}
+
 let out = {
 	success: true,
 	tg_bot_token: tg_tok,
@@ -279,7 +295,8 @@ let out = {
 	telegram_bots: bots,
 	gemini_keys: gkeys,
 	tailscale_keys: tkeys,
-	cameras: cams
+	cameras: cams,
+	nas_targets: nas_list
 };
 printf('%J\n', out);
 UCODE_GET
@@ -428,6 +445,307 @@ end)
 
 print(cjson.encode({ success = true, cameras = found }))
 LUA_SCAN
+				;;
+			scanNas)
+				lua << 'LUA_SCAN_NAS'
+local ok_net, net = pcall(require, "doanduy.smarthome.net_json")
+local cjson = ok_net and net.cjson or nil
+local function esc(s)
+	return (tostring(s or ""):gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('[\r\n]', ' '))
+end
+local function trim(s) return (tostring(s or ""):gsub("^%s*(.-)%s*$", "%1")) end
+
+local df_map = {}
+local pdf = io.popen("df -hP 2>/dev/null")
+if pdf then
+	for row in pdf:lines() do
+		local _, sz, _, av, _, mp = row:match("^(%S+)%s+(%S+)%s+%S+%s+(%S+)%s+(%S+)%s+(%S+)$")
+		if mp then df_map[mp] = { total = sz or "", avail = av or "" } end
+	end
+	pdf:close()
+end
+
+local wired = {}
+local pm = io.open("/proc/mounts", "r")
+if pm then
+	for line in pm:lines() do
+		local dev, mnt, fstype = line:match("^(%S+)%s+(%S+)%s+(%S+)")
+		if dev and mnt and mnt:match("^/mnt/") and fstype ~= "squashfs" and mnt ~= "/mnt/mmcblk0p20" then
+			local info = df_map[mnt] or {}
+			local avail = info.avail or ""
+			local total = info.total or ""
+			local label = dev:match("mmcblk") and "Bộ nhớ Router (eMMC Có Dây)" or "Ổ Cứng / USB Có Dây"
+			wired[#wired + 1] = {
+				kind = "local",
+				name = label .. " (" .. mnt .. ")",
+				dev = dev,
+				mount = mnt,
+				fstype = fstype,
+				total = total,
+				avail = avail,
+				uri = mnt .. "/NAS_BACKUP/CCTV"
+			}
+		end
+	end
+	pm:close()
+end
+
+-- Check wired Android phone connected via USB + ADB
+local padb = io.popen("timeout 2 adb devices 2>/dev/null")
+if padb then
+	for line in padb:lines() do
+		local ser, st = line:match("^(%S+)%s+(%S+)$")
+		if ser and st == "device" then
+			wired[#wired + 1] = {
+				kind = "adb",
+				name = "Điện Thoại Cắm Cáp USB (ADB " .. ser .. ")",
+				dev = ser,
+				mount = "/sdcard/CCTV",
+				fstype = "adb",
+				total = "",
+				avail = "",
+				uri = "adb://" .. ser .. "/sdcard/CCTV"
+			}
+		end
+	end
+	padb:close()
+end
+
+local wireless = {}
+if ok_net then
+	local cands = {}
+	local function add_c(ip, mac, host)
+		ip = trim(ip)
+		if not net.is_private_lan_ip(ip, false) then return end
+		if not cands[ip] then cands[ip] = { ip = ip, mac = "", hostname = "" } end
+		if mac and mac ~= "" and mac ~= "00:00:00:00:00:00" then cands[ip].mac = mac:lower() end
+		if host and host ~= "" and host ~= "*" then cands[ip].hostname = host end
+	end
+	local fa = io.open("/proc/net/arp", "r")
+	if fa then
+		local ln = 0
+		for line in fa:lines() do
+			ln = ln + 1
+			if ln > 1 then
+				local ip, _, fl, mac = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+				if ip and fl == "0x2" then add_c(ip, mac, "") end
+			end
+		end
+		fa:close()
+	end
+	local fl = io.open("/tmp/dhcp.leases", "r")
+	if fl then
+		for line in fl:lines() do
+			local _, mac, ip, host = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+			if ip then add_c(ip, mac, host) end
+		end
+		fl:close()
+	end
+	local fm = io.open("/tmp/mesh_lan_hosts.json", "r")
+	if fm then
+		local raw = fm:read("*a") or ""
+		fm:close()
+		local okm, dec = pcall(cjson.decode, raw)
+		if okm and type(dec) == "table" then
+			local list = dec.hosts or dec.clients or dec
+			if type(list) == "table" then
+				for _, h in ipairs(list) do
+					if type(h) == "table" and h.ip then add_c(h.ip, h.mac, h.name or h.hostname) end
+				end
+			end
+		end
+	end
+
+	local NAS_PORTS = { 2121, 21, 2221, 8080, 5005, 445 }
+	local targets = {}
+	for ip, _ in pairs(cands) do
+		for _, port in ipairs(NAS_PORTS) do
+			targets[#targets + 1] = { ip = ip, port = port }
+		end
+	end
+	local open_map = (#targets > 0) and net.tcp_probe_batch(targets, 650) or {}
+	for ip, info in pairs(cands) do
+		local pm = open_map[ip]
+		if pm then
+			local plist = {}
+			for _, port in ipairs(NAS_PORTS) do
+				if pm[port] then plist[#plist + 1] = port end
+			end
+			if #plist > 0 then
+				local mode = "ftp"
+				local suggested_uri = "ftp://" .. ip .. ":2121/CCTV"
+				local kind_label = "📱 Điện Thoại Wi-Fi (FTP)"
+				if pm[2121] then
+					suggested_uri = "ftp://" .. ip .. ":2121/CCTV"
+				elseif pm[21] then
+					suggested_uri = "ftp://" .. ip .. ":21/CCTV"
+					kind_label = "🌐 NAS FTP (Port 21)"
+				elseif pm[2221] then
+					suggested_uri = "ftp://" .. ip .. ":2221/CCTV"
+				elseif pm[8080] or pm[5005] then
+					local wp = pm[5005] and 5005 or 8080
+					mode = "webdav"
+					suggested_uri = "http://" .. ip .. ":" .. wp .. "/CCTV"
+					kind_label = "📱/🌐 NAS WebDAV (Port " .. wp .. ")"
+				elseif pm[445] then
+					mode = "smb_only"
+					suggested_uri = "ftp://" .. ip .. ":2121/CCTV"
+					kind_label = "🖥️ NAS SMB (445 - Khuyên bật FTP/Rclone)"
+				end
+				wireless[#wireless + 1] = {
+					ip = ip,
+					mac = info.mac or "",
+					hostname = info.hostname or "",
+					ports = plist,
+					mode = mode,
+					kind_label = kind_label,
+					uri = suggested_uri
+				}
+			end
+		end
+	end
+	table.sort(wireless, function(a, b) return a.ip < b.ip end)
+end
+
+if cjson then
+	print(cjson.encode({ success = true, wired = wired, wireless = wireless }))
+else
+	print('{"success":true,"wired":[],"wireless":[]}')
+end
+LUA_SCAN_NAS
+				;;
+			testNas)
+				t_uri=$(printf '%s' "$input" | jsonfilter -e '$.uri' 2>/dev/null | tr -d '\r\n')
+				t_auth=$(printf '%s' "$input" | jsonfilter -e '$.auth' 2>/dev/null | tr -d '\r\n')
+				if [ -z "$t_uri" ]; then
+					echo '{"success":false,"message":"Vui lòng nhập đường dẫn / địa chỉ NAS trước khi kiểm tra!"}'
+					exit 0
+				fi
+				test_tag="sentinel_test_$$_$(date +%s 2>/dev/null || echo 1).txt"
+				tmp_probe="/tmp/.${test_tag}"
+				printf 'DOANDUY_NAS_PROBE\n' > "$tmp_probe"
+				nas_ok=0
+				nas_msg=""
+				case "$t_uri" in
+					/mnt/*)
+						mnt_root=$(printf '%s' "$t_uri" | awk -F/ '{print "/"$2"/"$3}')
+						case "$t_uri" in
+							*..*) nas_msg="Đường dẫn không hợp lệ (chứa '..')!" ;;
+							*)
+								if ! awk -v m="$mnt_root" '$2==m {found=1; exit} END{exit (found?0:1)}' /proc/mounts 2>/dev/null; then
+									nas_msg="Ổ lưu trữ chưa mount tại ${mnt_root}!"
+								elif mkdir -p "$t_uri" 2>/dev/null; then
+									real_dst=$(readlink -f "$t_uri" 2>/dev/null || echo "$t_uri")
+									case "$real_dst" in
+										"${mnt_root}"|"${mnt_root}"/*)
+											if cp -f "$tmp_probe" "${t_uri%/}/${test_tag}" 2>/dev/null && rm -f "${t_uri%/}/${test_tag}" 2>/dev/null; then
+												nas_ok=1
+												nas_msg="Đã ghi & xóa file test thành công tại ${t_uri}!"
+											else
+												nas_msg="Không có quyền ghi vào thư mục ${t_uri}!"
+											fi
+											;;
+										*)
+											nas_msg="Đường dẫn symlink thoát khỏi vùng mount ${mnt_root}!"
+											;;
+									esac
+								else
+									nas_msg="Không thể tạo thư mục tại ${t_uri}!"
+								fi
+								;;
+						esac
+						;;
+					/*)
+						nas_msg="Vì an toàn flash, NAS cục bộ phải nằm trong /mnt/... (vd: /mnt/mmcblk0p27/NAS_BACKUP/CCTV hoặc USB /mnt/sda1)."
+						;;
+					adb://*)
+						rest="${t_uri#adb://}"
+						ser="${rest%%/*}"
+						rpath="/sdcard/CCTV"
+						[ "$rest" != "$ser" ] && rpath="/${rest#*/}"
+						ser=$(printf '%s' "$ser" | tr -cd 'A-Za-z0-9._:-')
+						rpath=$(printf '%s' "$rpath" | tr -cd 'A-Za-z0-9_./-')
+						case "$rpath" in /sdcard/*|/storage/*) ;; *) rpath="/sdcard/CCTV" ;; esac
+						adb_opts=""; [ -n "$ser" ] && [ "$ser" != "auto" ] && adb_opts="-s $ser"
+						if command -v adb >/dev/null 2>&1 && adb $adb_opts shell mkdir -p "$rpath" >/dev/null 2>&1 && adb $adb_opts push "$tmp_probe" "${rpath%/}/${test_tag}" >/dev/null 2>&1; then
+							adb $adb_opts shell rm -f "${rpath%/}/${test_tag}" >/dev/null 2>&1 || true
+							nas_ok=1
+							nas_msg="Kết nối điện thoại USB (ADB) OK! Đã ghi thử vào ${rpath}."
+						else
+							nas_msg="Không kết nối được điện thoại ADB (${ser:-auto}). Bật USB Debugging trên điện thoại và bấm Cho phép!"
+						fi
+						;;
+					ftp://*|ftps://*|http://*|https://*)
+						ip_chk=$(lua - "$t_uri" << 'LUA_CHK_IP' 2>/dev/null || echo "BAD"
+local net = require("doanduy.smarthome.net_json")
+local u = arg[1] or ""
+local host = u:match("^[a-z]+://[^@]+@([^:/]+)") or u:match("^[a-z]+://([^:/]+)")
+print(net.is_private_lan_ip(host or "", false) and "OK" or "BAD")
+LUA_CHK_IP
+)
+						if [ "$ip_chk" != "OK" ]; then
+							nas_msg="Chỉ cho phép địa chỉ IP LAN/Wi-Fi nội bộ (192.168.x.x / 10.x / 172.16-31.x)!"
+						else
+							auth_args=""
+							probe_url="${t_uri%/}/${test_tag}"
+							case "$t_uri" in
+								ftp://*|ftps://*)
+									if [ -n "$t_auth" ]; then
+										if curl -4 -g -fsS --ftp-create-dirs --connect-timeout 8 -m 15 -u "$t_auth" -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
+											curl -4 -g -sS --connect-timeout 6 -m 10 -u "$t_auth" -Q "DELE ${test_tag}" "${t_uri%/}/" >/dev/null 2>&1 || true
+											nas_ok=1
+											nas_msg="Kết nối NAS Wi-Fi / FTP thành công! Đã ghi thử & dọn file test."
+										fi
+									else
+										if curl -4 -g -fsS --ftp-create-dirs --connect-timeout 8 -m 15 -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
+											curl -4 -g -sS --connect-timeout 6 -m 10 -Q "DELE ${test_tag}" "${t_uri%/}/" >/dev/null 2>&1 || true
+											nas_ok=1
+											nas_msg="Kết nối NAS Wi-Fi / FTP thành công! Đã ghi thử & dọn file test."
+										fi
+									fi
+									[ "$nas_ok" -eq 0 ] && nas_msg="Không ghi được tới FTP Server (${t_uri}). Kiểm tra app FTP trên điện thoại, Port (2121), User/Pass và Quyền bộ nhớ!"
+									;;
+								http://*|https://*)
+									if [ -n "$t_auth" ]; then
+										if curl -4 -g -fsS --connect-timeout 8 -m 15 -u "$t_auth" -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
+											curl -4 -g -sS --connect-timeout 6 -m 10 -u "$t_auth" -X DELETE "$probe_url" >/dev/null 2>&1 || true
+											nas_ok=1
+											nas_msg="Kết nối NAS WebDAV thành công!"
+										fi
+									else
+										if curl -4 -g -fsS --connect-timeout 8 -m 15 -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
+											curl -4 -g -sS --connect-timeout 6 -m 10 -X DELETE "$probe_url" >/dev/null 2>&1 || true
+											nas_ok=1
+											nas_msg="Kết nối NAS WebDAV thành công!"
+										fi
+									fi
+									[ "$nas_ok" -eq 0 ] && nas_msg="Không đẩy được WebDAV tới ${t_uri}. Kiểm tra quyền ghi thư mục!"
+									;;
+							esac
+						fi
+						;;
+					*:*)
+						rc_bin=""
+						for b in "$(command -v rclone 2>/dev/null)" /usr/bin/rclone /mnt/mmcblk0p27/rclone; do
+							[ -n "$b" ] && [ -x "$b" ] && { rc_bin="$b"; break; }
+						done
+						if [ -n "$rc_bin" ] && "$rc_bin" copyto "$tmp_probe" "${t_uri%/}/${test_tag}" >/dev/null 2>&1; then
+							"$rc_bin" deletefile "${t_uri%/}/${test_tag}" >/dev/null 2>&1 || true
+							nas_ok=1
+							nas_msg="Kết nối Rclone NAS thành công!"
+						else
+							nas_msg="Không ghi được vào Rclone remote '${t_uri}' (kiểm tra rclone config)."
+						fi
+						;;
+					*)
+						nas_msg="Định dạng NAS chưa hỗ trợ. Dùng /mnt/..., ftp://IP:2121/CCTV, http://IP:8080/CCTV, adb://... hoặc remote:CCTV."
+						;;
+				esac
+				rm -f "$tmp_probe" 2>/dev/null
+				json_init
+				json_add_boolean "success" "$nas_ok"
+				json_add_string "message" "$nas_msg"
+				json_dump
 				;;
 			save)
 				load_vault_vars
@@ -774,6 +1092,25 @@ for (let k = 0; k < length(cams); k++) {
 	if (entry != '') push(cam_ips, entry);
 }
 
+let nas_targets = [];
+if (type(inp.nas_targets) == 'array') {
+	for (let ni = 0; ni < length(inp.nas_targets); ni++) {
+		let nt = inp.nas_targets[ni] || {};
+		let nuri = san_uci(nt.uri || '');
+		if (nuri != '') {
+			push(nas_targets, {
+				id: san_uci(nt.id || '') || ('nas_' + (length(nas_targets) + 1)),
+				name: san_uci(nt.name || '') || ('NAS #' + (length(nas_targets) + 1)),
+				mode: san_uci(nt.mode || 'wired'),
+				uri: nuri,
+				auth: clean(nt.auth || '')
+			});
+		}
+	}
+} else if (type(prev.nas_targets) == 'array') {
+	nas_targets = prev.nas_targets;
+}
+
 let multi = {
 	tg_bot_token: tg_tok,
 	tg_admin_id: tg_id,
@@ -785,7 +1122,8 @@ let multi = {
 	telegram_bots: bots,
 	gemini_keys: gkeys,
 	tailscale_keys: tkeys,
-	cameras: cams
+	cameras: cams,
+	nas_targets: nas_targets
 };
 writefile(ARGV[2], sprintf('%J\n', multi));
 writefile(ARGV[3], sprintf('%J\n', bots));

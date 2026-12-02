@@ -1,10 +1,11 @@
 #!/bin/sh
-# DOANDUY CCTV Bot Dispatcher v8.4: Archive to NAS (optional) + 45MB Telegram Upload + Immediate Cache Cleanup
+# DOANDUY CCTV Bot Dispatcher v8.5: Archive to Wired/Wi-Fi/ADB/Cloud NAS + 45MB Telegram Upload + Immediate Cache Cleanup
 export PATH="${CCTV_PATH_PREFIX:+${CCTV_PATH_PREFIX}:}/usr/sbin:/usr/bin:/sbin:/bin"
 export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"
 UPLOAD_LOCK="/var/lock/cctv_bot_upload.lock"
 CURL_BIN="${CCTV_CURL_BIN:-curl}"
+ADB_BIN="${CCTV_ADB_BIN:-adb}"
 
 uci_q() {
 	if [ -n "${CCTV_UCI_CONFDIR:-}" ]; then
@@ -24,29 +25,143 @@ read_vault_kv() {
 	done
 }
 
+redact_nas_uri() {
+	printf '%s' "$1" | sed -E 's#(://)[^/@]+@#\1***@#'
+}
+
+is_mounted_mnt_path() {
+	local p="$1" mnt_root=""
+	case "$p" in
+		*..*) return 1 ;;
+	esac
+	[ -n "${CCTV_ALLOW_UNMOUNTED_LOCAL:-}" ] && return 0
+	case "$p" in
+		/mnt/*)
+			mnt_root=$(printf '%s' "$p" | awk -F/ '{print "/"$2"/"$3}')
+			awk -v m="$mnt_root" '$2==m {found=1; exit} END{exit (found?0:1)}' /proc/mounts 2>/dev/null && return 0
+			mountpoint -q "$mnt_root" 2>/dev/null && return 0
+			return 1
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+lookup_nas_auth() {
+	local target_uri="$1" mf="${CCTV_MULTI_FILE:-/etc/config/doanduy_vault_multi.json}"
+	[ -f "$mf" ] || return 0
+	command -v ucode >/dev/null 2>&1 || return 0
+	ucode - "$mf" "$target_uri" << 'UCODE_NAS_AUTH' 2>/dev/null || true
+import { readfile } from 'fs';
+try {
+	let d = json(readfile(ARGV[0]) || '{}');
+	let tgt = ARGV[1] || '';
+	let arr = d.nas_targets || [];
+	for (let i = 0; i < length(arr); i++) {
+		let n = arr[i] || {};
+		if ((n.uri || '') == tgt && (n.auth || '') != '') {
+			printf('%s', n.auth);
+			break;
+		}
+	}
+} catch(e) {}
+UCODE_NAS_AUTH
+}
+
 archive_to_nas() {
-	local cam_id="$1" video_file="$2" nas_path="$3"
+	local cam_id="$1" video_file="$2" nas_path="$3" nas_auth="${4:-}"
 	[ -n "$nas_path" ] || return 1
-	local day_dir base_fn rc_bin=""
+	local day_dir base_fn rc_bin="" safe_cam=""
 	day_dir=$(date '+%Y-%m-%d' 2>/dev/null || echo "archive")
 	base_fn=$(basename "$video_file")
+	safe_cam=$(printf '%s' "$cam_id" | tr -cd 'A-Za-z0-9_-')
+	[ -z "$safe_cam" ] && safe_cam="cam"
+	[ -z "$nas_auth" ] && nas_auth=$(lookup_nas_auth "$nas_path")
+	local nas_disp=$(redact_nas_uri "$nas_path")
 
 	case "$nas_path" in
 		/*)
-			local dst_dir="${nas_path%/}/${cam_id}/${day_dir}"
-			if mkdir -p "$dst_dir" 2>/dev/null && cp -f "$video_file" "${dst_dir}/${base_fn}" 2>/dev/null; then
-				logger -t cctv_bot "✅ Đã lưu NAS (${cam_id}): ${dst_dir}/${base_fn}"
-				return 0
+			if ! is_mounted_mnt_path "$nas_path"; then
+				logger -t cctv_bot "⚠️ NAS chưa mount tại ${nas_disp} (bỏ qua ghi để tránh tràn bộ nhớ flash/RAM)"
+				return 1
 			fi
-			logger -t cctv_bot "⚠️ Lỗi ghi file vào NAS (${dst_dir}) cho ${cam_id}"
+			local dst_dir="${nas_path%/}/${safe_cam}/${day_dir}"
+			local mnt_root="" real_dst=""
+			mnt_root=$(printf '%s' "$nas_path" | awk -F/ '{print "/"$2"/"$3}')
+			if mkdir -p "$dst_dir" 2>/dev/null; then
+				real_dst=$(readlink -f "$dst_dir" 2>/dev/null || echo "$dst_dir")
+				if [ -z "${CCTV_ALLOW_UNMOUNTED_LOCAL:-}" ]; then
+					case "$real_dst" in
+						"${mnt_root}"|"${mnt_root}"/*) ;;
+						*) logger -t cctv_bot "⚠️ Đường dẫn NAS vượt ngoài mount (${mnt_root})"; return 1 ;;
+					esac
+				fi
+				if cp -f "$video_file" "${dst_dir}/${base_fn}" 2>/dev/null; then
+					logger -t cctv_bot "✅ Đã lưu NAS có dây (${safe_cam}): ${dst_dir}/${base_fn}"
+					return 0
+				fi
+			fi
+			logger -t cctv_bot "⚠️ Lỗi ghi file vào NAS (${dst_dir}) cho ${safe_cam}"
 			return 1
 			;;
-		http://*|https://*|ftp://*|ftps://*)
-			if "$CURL_BIN" -4 -fsS -m 120 -T "$video_file" "${nas_path%/}/${cam_id}_${day_dir}_${base_fn}" >/dev/null 2>&1; then
-				logger -t cctv_bot "✅ Đã đẩy NAS qua URL (${cam_id}): ${nas_path%/}"
+		adb://*)
+			local rest="${nas_path#adb://}"
+			local serial="${rest%%/*}"
+			local rpath=""
+			if [ "$rest" != "$serial" ]; then
+				rpath="/${rest#*/}"
+			else
+				rpath="/sdcard/CCTV"
+			fi
+			serial=$(printf '%s' "$serial" | tr -cd 'A-Za-z0-9._:-')
+			rpath=$(printf '%s' "$rpath" | tr -cd 'A-Za-z0-9_./-')
+			case "$rpath" in
+				/sdcard/*|/storage/*) ;;
+				*) rpath="/sdcard/CCTV" ;;
+			esac
+			local dst_adb="${rpath%/}/${safe_cam}/${day_dir}/${base_fn}"
+			local adb_opts=""
+			[ -n "$serial" ] && [ "$serial" != "auto" ] && adb_opts="-s $serial"
+			if command -v "$ADB_BIN" >/dev/null 2>&1 && \
+			   "$ADB_BIN" $adb_opts shell mkdir -p "${rpath%/}/${safe_cam}/${day_dir}" >/dev/null 2>&1 && \
+			   "$ADB_BIN" $adb_opts push "$video_file" "$dst_adb" >/dev/null 2>&1; then
+				logger -t cctv_bot "✅ Đã lưu NAS điện thoại ADB (${safe_cam}): ${dst_adb}"
 				return 0
 			fi
-			logger -t cctv_bot "⚠️ Lỗi đẩy NAS qua URL (${nas_path%/}) cho ${cam_id}"
+			logger -t cctv_bot "⚠️ Lỗi đẩy NAS điện thoại ADB (${nas_disp}) cho ${safe_cam}"
+			return 1
+			;;
+		ftp://*|ftps://*)
+			local ftp_url="${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}"
+			if [ -n "$nas_auth" ]; then
+				if "$CURL_BIN" -4 -g -fsS --ftp-create-dirs --connect-timeout 10 -m 120 -u "$nas_auth" -T "$video_file" "$ftp_url" >/dev/null 2>&1; then
+					logger -t cctv_bot "✅ Đã lưu NAS Wi-Fi/FTP (${safe_cam}): $(redact_nas_uri "$ftp_url")"
+					return 0
+				fi
+			else
+				if "$CURL_BIN" -4 -g -fsS --ftp-create-dirs --connect-timeout 10 -m 120 -T "$video_file" "$ftp_url" >/dev/null 2>&1; then
+					logger -t cctv_bot "✅ Đã lưu NAS Wi-Fi/FTP (${safe_cam}): $(redact_nas_uri "$ftp_url")"
+					return 0
+				fi
+			fi
+			logger -t cctv_bot "⚠️ Lỗi đẩy NAS FTP (${nas_disp}) cho ${safe_cam}"
+			return 1
+			;;
+		http://*|https://*)
+			local dav_url="${nas_path%/}/${safe_cam}_${day_dir}_${base_fn}"
+			if [ -n "$nas_auth" ]; then
+				if "$CURL_BIN" -4 -g -fsS --connect-timeout 10 -m 120 -u "$nas_auth" -T "$video_file" "$dav_url" >/dev/null 2>&1; then
+					logger -t cctv_bot "✅ Đã lưu NAS WebDAV (${safe_cam}): $(redact_nas_uri "$dav_url")"
+					return 0
+				fi
+			else
+				if "$CURL_BIN" -4 -g -fsS --connect-timeout 10 -m 120 -T "$video_file" "$dav_url" >/dev/null 2>&1; then
+					logger -t cctv_bot "✅ Đã lưu NAS WebDAV (${safe_cam}): $(redact_nas_uri "$dav_url")"
+					return 0
+				fi
+			fi
+			logger -t cctv_bot "⚠️ Lỗi đẩy NAS WebDAV (${nas_disp}) cho ${safe_cam}"
 			return 1
 			;;
 		*:*)
@@ -54,11 +169,11 @@ archive_to_nas() {
 				[ -n "$rc_bin" ] && [ -x "$rc_bin" ] && break
 				rc_bin=""
 			done
-			if [ -n "$rc_bin" ] && "$rc_bin" copyto "$video_file" "${nas_path%/}/${cam_id}/${day_dir}/${base_fn}" --transfers 1 >/dev/null 2>&1; then
-				logger -t cctv_bot "✅ Đã đồng bộ NAS rclone (${cam_id}): ${nas_path%/}/${cam_id}/${day_dir}/${base_fn}"
+			if [ -n "$rc_bin" ] && "$rc_bin" copyto "$video_file" "${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}" --transfers 1 >/dev/null 2>&1; then
+				logger -t cctv_bot "✅ Đã đồng bộ NAS rclone (${safe_cam}): ${nas_disp}/${safe_cam}/${day_dir}/${base_fn}"
 				return 0
 			fi
-			logger -t cctv_bot "⚠️ Lỗi rclone NAS (${nas_path}) cho ${cam_id}"
+			logger -t cctv_bot "⚠️ Lỗi rclone NAS (${nas_disp}) cho ${safe_cam}"
 			return 1
 			;;
 	esac
@@ -139,7 +254,7 @@ dispatch_video_internal() {
 🕒 Thời gian: ${time_str}
 📦 Dung lượng: ${f_size_disp}"
 	[ "$nas_ok" = "1" ] && cap="${cap}
-💾 NAS: Đã sao lưu (${nas_path})"
+💾 NAS: Đã sao lưu ($(redact_nas_uri "$nas_path"))"
 	[ -n "$custom_caption" ] && cap="$custom_caption"
 
 	logger -t cctv_bot "Uploading ${video_file} (${f_size_disp}) for ${cam_name} -> Telegram..."
@@ -173,6 +288,6 @@ dispatch_video() {
 
 case "$1" in
 	dispatch_video) dispatch_video "$2" "$3" "$4" ;;
-	start|restart|master) logger -t cctv_bot "CCTV Bot Dispatcher v8.4 is ready." ;;
+	start|restart|master) logger -t cctv_bot "CCTV Bot Dispatcher v8.5 is ready." ;;
 	*) [ -n "$1" ] && [ -f "$2" ] && dispatch_video "$1" "$2" "$3" ;;
 esac
