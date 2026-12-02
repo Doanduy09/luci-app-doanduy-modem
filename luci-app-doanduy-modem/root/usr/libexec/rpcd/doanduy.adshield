@@ -44,8 +44,12 @@ case "$1" in
 				/usr/bin/adshield family "$act" 2>/dev/null
 				;;
 			update)
-				/usr/bin/adshield update >/dev/null 2>&1 &
-				echo '{"success":true,"message":"Đang tải và cập nhật bộ lọc hostsVN / ABPVN / AdGuardDNS trong nền... Vui lòng làm mới sau 10 giây."}'
+				if [ "$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')" = "0" ]; then
+					echo '{"success":false,"message":"Micro AdShield đang tắt — hãy bật AdShield trước khi cập nhật bộ lọc."}'
+				else
+					/usr/bin/adshield update >/dev/null 2>&1 &
+					echo '{"success":true,"message":"Đang tải và cập nhật bộ lọc hostsVN / ABPVN / AdGuardDNS trong nền... Vui lòng làm mới sau 10 giây."}'
+				fi
 				;;
 			addBlock)
 				dom=$(echo "$input" | jsonfilter -e '$.domain' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')

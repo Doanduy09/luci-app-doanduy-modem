@@ -372,7 +372,8 @@ local function apply_profile_to_local(prof)
 
 	if #cmds == 0 then return false end
 	cmds[#cmds + 1] = "/sbin/uci -q commit wireless"
-	os.execute(table.concat(cmds, " && "))
+	local rc = os.execute(table.concat(cmds, " && "))
+	if rc ~= 0 and rc ~= true then return nil end
 	return true
 end
 
@@ -411,7 +412,7 @@ local function decrypt_profile(raw_json)
 	if type(prof) ~= "table" or not prof.ssid_2g then
 		return nil, "invalid_payload"
 	end
-	return prof, env.hash or profile_hash(prof)
+	return prof, profile_hash(prof)
 end
 
 local function cmd_selftest()
@@ -511,6 +512,7 @@ local function cmd_sync(master_ip, expected_hash)
 
 	backup_orig_wifi_once()
 	local changed = apply_profile_to_local(prof)
+	if changed == nil then os.exit(1) end
 	local post_h = profile_hash(get_local_profile())
 	write_atomic(APP_HASH_FILE, h)
 	if synced_h ~= post_h then

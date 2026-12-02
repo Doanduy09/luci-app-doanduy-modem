@@ -291,9 +291,15 @@ local function nixio_http_request(method, url, body, timeout_ms, max_bytes)
   end
   s:close()
   local full = table.concat(chunks)
-  if full == "" then return "", nil end
+  if full == "" then return nil, "empty_response" end
+  local status_line = full:match("^([^\r\n]+)")
+  local code = status_line and tonumber(status_line:match("^HTTP/%d+%.%d+%s+(%d+)"))
+  if not code or code < 200 or code >= 300 then
+    return nil, "http_" .. tostring(code or "invalid")
+  end
   local sep = full:find("\r\n\r\n", 1, true)
-  local resp_body = sep and full:sub(sep + 4) or full
+  if not sep then return nil, "incomplete_http_headers" end
+  local resp_body = full:sub(sep + 4)
   if #resp_body > mx then resp_body = resp_body:sub(1, mx) end
   return resp_body, nil
 end

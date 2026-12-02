@@ -1664,9 +1664,27 @@ ensure_node_system_hygiene() {
 	touch /tmp/doanduy_mesh_hygiene_done 2>/dev/null || true
 }
 
+set_bridge_stp_prio() {
+	local prio="$1" sec=""
+	[ -n "$prio" ] || return 0
+	if command -v brctl >/dev/null 2>&1 && [ -d /sys/class/net/br-lan ]; then
+		brctl stp br-lan on >/dev/null 2>&1 || true
+		brctl setbridgeprio br-lan "$prio" >/dev/null 2>&1 || true
+	fi
+	sec=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.name='br-lan'$/\1/p" | head -n 1)
+	if [ -n "$sec" ]; then
+		if [ "$(uci -q get "network.${sec}.stp" 2>/dev/null)" != "1" ] || [ "$(uci -q get "network.${sec}.priority" 2>/dev/null)" != "$prio" ]; then
+			uci -q set "network.${sec}.stp=1"
+			uci -q set "network.${sec}.priority=${prio}"
+			uci -q commit network
+		fi
+	fi
+}
+
 apply_controller_role() {
 	get_mesh_cfg
 	release_wired_wan_uplink
+	set_bridge_stp_prio 4096
 	local radio cur_ip cur_ignore net_changed=0 wifi_changed=0 cur_ch dhcp_start
 	radio=$(get_best_mesh_radio)
 	cur_ip=$(uci -q get network.lan.ipaddr)
@@ -2152,6 +2170,7 @@ apply_wired_node_role() {
 	is_r1_lan_tunnel_active && return 0
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
+	set_bridge_stp_prio 32768
 	local wan_dev="$1" target_gw="${2:-192.168.1.1}" target_tier="${3:-1}"
 	[ -n "$wan_dev" ] || return 1
 	local target_ip="" sub_lan_ip oct seed wifi_changed=0 net_changed=0 fw_changed=0 cur_up_ip cur_lan_ip
@@ -2305,6 +2324,7 @@ apply_node_role() {
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
 	release_wired_wan_uplink
+	set_bridge_stp_prio 32768
 	local target_ssid="${1:-$CFG_SSID}" target_chan="${2:-36}" target_bssid="$3" target_radio="$4" target_tier="${5:-$FOUND_MESH_TIER}"
 	[ -n "$target_tier" ] || target_tier="1"
 	local radio target_ip cur_up_ip cur_lan_ip oct sub_lan_ip wifi_changed=0 net_changed=0 fw_changed=0 target_key="$CFG_KEY" seed
@@ -3547,8 +3567,15 @@ case "$1" in
 			cat "$CACHE_FILE"
 			{ [ $((now_t - ${m_t:-0})) -gt 6 ] || [ "$now_t" -lt "${m_t:-0}" ]; } && ( /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 & )
 		else
-			run_locked refresh_status_cache
-			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"enabled":false}'
+			run_locked_try refresh_status_cache || true
+			if [ -s "$CACHE_FILE" ]; then
+				cat "$CACHE_FILE"
+			else
+				en_uci=$(uci -q get "${MESH_UCI}.mesh.enabled" 2>/dev/null)
+				md_uci=$(uci -q get "${MESH_UCI}.mesh.mode" 2>/dev/null | tr -cd 'a-z_')
+				[ "$en_uci" = "1" ] && en_js=true || en_js=false
+				echo "{\"success\":true,\"enabled\":${en_js},\"busy\":true,\"cfg_mode\":\"$(json_esc "${md_uci:-auto}")\",\"role\":\"unknown\"}"
+			fi
 		fi
 		;;
 	refresh_cache)
