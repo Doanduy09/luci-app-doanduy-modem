@@ -1628,11 +1628,16 @@ ensure_dynamic_dhcpv6() {
     [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" ] && echo 2 > "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" 2>/dev/null || true
     [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" ] && echo 1 > "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" 2>/dev/null || true
     local v6_iface="${interface}_6"
+    local xlat_iface="0"
+    case "$(printf '%s' "$pdptype" | tr 'A-Z' 'a-z')" in
+        ipv6) xlat_iface="c4_$(printf '%s' "$interface" | tr -cd '0-9a-zA-Z' | awk '{print substr($0, (length($0)>6?length($0)-5:1))}')" ;;
+    esac
     ubus list 2>/dev/null | grep -qx "network.interface.${v6_iface}" && return 0
     json_init
     json_add_string name "$v6_iface"
     json_add_string ifname "@${interface}"
     json_add_string proto "dhcpv6"
+    json_add_string iface_464xlat "$xlat_iface"
     json_add_string extendprefix "1"
     json_add_string zone "wan"
     json_add_int metric "$metric"
@@ -1764,7 +1769,11 @@ run_at_dhcp_monitor() {
         fi
         if [ "$want_v6" = "1" ] && [ -x /lib/netifd/dhcpv6.script ] && command -v odhcp6c >/dev/null 2>&1; then
             if [ -z "$ODHCP6C_PID" ] || ! kill -0 "$ODHCP6C_PID" 2>/dev/null; then
-                INTERFACE="$interface" odhcp6c -s /lib/netifd/dhcpv6.script -Ntry "$IFNAME" >/dev/null 2>&1 7>&- 8>&- &
+                local xlat_env="0"
+                case "$(printf '%s' "$pdptype" | tr 'A-Z' 'a-z')" in
+                    ipv6) xlat_env="c4_$(printf '%s' "$interface" | tr -cd '0-9a-zA-Z' | awk '{print substr($0, (length($0)>6?length($0)-5:1))}')" ;;
+                esac
+                IFACE_464XLAT="$xlat_env" INTERFACE="$interface" odhcp6c -s /lib/netifd/dhcpv6.script -Ntry "$IFNAME" >/dev/null 2>&1 7>&- 8>&- &
                 ODHCP6C_PID=$!
                 ODHCP6C_START=$(awk '{print $22}' "/proc/$ODHCP6C_PID/stat" 2>/dev/null)
             fi
