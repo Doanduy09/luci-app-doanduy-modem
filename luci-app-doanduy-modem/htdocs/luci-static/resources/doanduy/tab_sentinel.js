@@ -7,6 +7,7 @@
 
 var callSetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'save', params: ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'emergency_phone', 'gemini_api_key', 'tailscale_auth_key', 'cloud_remote', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'cameras'] });
 var callLoadVaultKeys     = rpc.declare({ object: 'doanduy.vault', method: 'get', expect: { } });
+var callScanCameras       = rpc.declare({ object: 'doanduy.vault', method: 'scanCameras', expect: { } });
 var callTestTelegram      = rpc.declare({ object: 'doanduy.vault', method: 'testTelegram', params: ['token', 'chat_id', 'name'], expect: { } });
 var callRemoteStatus      = rpc.declare({ object: 'doanduy.remote', method: 'status', expect: { } });
 var callTailscaleUp       = rpc.declare({ object: 'doanduy.remote', method: 'tailscaleUp', params: ['authkey', 'enable_funnel'], expect: { } });
@@ -124,41 +125,137 @@ return baseclass.extend({
             };
         }
 
-        // Quản Lý Camera IP Sentinel Mở Rộng Không Giới Hạn (Chỉ Cần Nhập IP Camera)
+        // Quản Lý Camera IP Sentinel: Tự Nhận Biết LAN/Mesh + Bot Token Telegram (<=45MB Xóa Ngay) + Lưu NAS
+        function normalizeCamObj(raw, idx) {
+            if (raw && typeof raw === 'object') {
+                return {
+                    id: raw.id || '',
+                    name: raw.name || ('Camera #' + (idx + 1)),
+                    ip: raw.ip || '',
+                    rtsp_url: raw.rtsp_url || '',
+                    auth: raw.auth || '',
+                    mac: raw.mac || '',
+                    bot_token: raw.bot_token || '',
+                    chat_id: raw.chat_id || '',
+                    nas_path: raw.nas_path || '',
+                    duration: raw.duration || '10',
+                    enabled: (raw.enabled === false || raw.enabled === 0 || raw.enabled === '0') ? false : true
+                };
+            }
+            var s = String(raw || '').trim();
+            var isRtsp = s.indexOf('rtsp://') === 0;
+            return {
+                id: '',
+                name: 'Camera #' + (idx + 1),
+                ip: isRtsp ? '' : s,
+                rtsp_url: isRtsp ? s : '',
+                auth: '',
+                mac: '',
+                bot_token: '',
+                chat_id: '',
+                nas_path: '',
+                duration: '10',
+                enabled: true
+            };
+        }
+
         var cameraList = [];
         if (sentinelConfig.cameras && Array.isArray(sentinelConfig.cameras) && sentinelConfig.cameras.length > 0) {
-            cameraList = sentinelConfig.cameras.slice();
+            cameraList = sentinelConfig.cameras.map(normalizeCamObj);
         } else {
-            if (sentinelConfig.cam1_rtsp) cameraList.push(sentinelConfig.cam1_rtsp);
-            if (sentinelConfig.cam2_rtsp) cameraList.push(sentinelConfig.cam2_rtsp);
-            if (sentinelConfig.cam_cong_rtsp) cameraList.push(sentinelConfig.cam_cong_rtsp);
+            if (sentinelConfig.cam1_rtsp) cameraList.push(normalizeCamObj(sentinelConfig.cam1_rtsp, cameraList.length));
+            if (sentinelConfig.cam2_rtsp) cameraList.push(normalizeCamObj(sentinelConfig.cam2_rtsp, cameraList.length));
+            if (sentinelConfig.cam_cong_rtsp) cameraList.push(normalizeCamObj(sentinelConfig.cam_cong_rtsp, cameraList.length));
             if (cameraList.length === 0) {
-                cameraList = ['192.168.1.100'];
+                cameraList = [normalizeCamObj('192.168.1.100', 0)];
             }
         }
 
+        var scanResultBox = E('div', { style: 'display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;' });
         var cameraListContainer = E('div', { style: 'display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;' });
 
         function renderCameraList() {
             cameraListContainer.innerHTML = '';
-            cameraList.forEach(function(camVal, idx) {
-                var camInput = E('input', {
+            cameraList.forEach(function(cam, idx) {
+                var enChk = E('input', { type: 'checkbox', checked: cam.enabled !== false, style: 'width: 16px; height: 16px; cursor: pointer;' });
+                enChk.addEventListener('change', function() { cameraList[idx].enabled = enChk.checked; });
+
+                var nameInput = E('input', {
                     type: 'text',
                     class: 'cbi-input-text',
-                    value: camVal || '',
-                    placeholder: 'Nhập IP Camera (vd: 192.168.1.' + (100 + idx) + ') hoặc link RTSP',
-                    style: 'flex: 1; height: 38px; font-weight: 700; border-radius: 6px; font-size: 13px;'
+                    value: cam.name || ('Camera #' + (idx + 1)),
+                    placeholder: 'Tên Camera (vd: Cổng, Sảnh)',
+                    style: 'width: 170px; height: 36px; font-weight: 750; border-radius: 6px; font-size: 13px;'
                 });
-                camInput.addEventListener('input', function() {
-                    cameraList[idx] = camInput.value.trim();
+                nameInput.addEventListener('input', function() { cameraList[idx].name = nameInput.value.trim(); });
+
+                var addrVal = cam.ip || cam.rtsp_url || '';
+                var targetInput = E('input', {
+                    type: 'text',
+                    class: 'cbi-input-text',
+                    value: addrVal,
+                    placeholder: 'IP Camera (vd: 192.168.1.100) hoặc link rtsp://...',
+                    style: 'flex: 2; min-width: 190px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
+                targetInput.addEventListener('input', function() {
+                    var v = targetInput.value.trim();
+                    if (v.indexOf('rtsp://') === 0) {
+                        cameraList[idx].rtsp_url = v;
+                        var m = v.match(/@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/) || v.match(/^rtsp:\/\/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/);
+                        cameraList[idx].ip = m ? m[1] : '';
+                    } else {
+                        cameraList[idx].ip = v;
+                    }
+                });
+
+                var authInput = E('input', {
+                    type: 'password',
+                    class: 'cbi-input-text',
+                    value: cam.auth || '',
+                    placeholder: 'user:pass (vd: admin:123456)',
+                    style: 'width: 160px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
+                });
+                authInput.addEventListener('input', function() { cameraList[idx].auth = authInput.value.trim(); });
+
+                var authVisBtn = E('button', {
+                    class: 'btn cbi-button',
+                    title: 'Hiện/Ẩn user:pass RTSP',
+                    style: 'font-size: 12px; padding: 5px 8px; border-radius: 6px; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer;',
+                    click: function() { authInput.type = (authInput.type === 'password') ? 'text' : 'password'; }
+                }, '👁️');
+
+                var tokInput = E('input', {
+                    type: 'password',
+                    class: 'cbi-input-text',
+                    value: cam.bot_token || '',
+                    placeholder: '🤖 Bot Token Telegram (Quay ≤45MB đẩy lên & xóa ngay • trống = Bot Chính)',
+                    style: 'flex: 1.2; min-width: 240px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
+                });
+                tokInput.addEventListener('input', function() { cameraList[idx].bot_token = tokInput.value.trim(); });
+
+                var tokVisBtn = E('button', {
+                    class: 'btn cbi-button',
+                    title: 'Hiện/Ẩn Bot Token',
+                    style: 'font-size: 12px; padding: 5px 8px; border-radius: 6px; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer;',
+                    click: function() { tokInput.type = (tokInput.type === 'password') ? 'text' : 'password'; }
+                }, '👁️');
+
+                var nasInput = E('input', {
+                    type: 'text',
+                    class: 'cbi-input-text',
+                    value: cam.nas_path || '',
+                    placeholder: '💾 Lưu NAS (vd: /mnt/nas, /mnt/mmcblk0p27/NAS_BACKUP/CCTV hoặc rclone:CCTV)',
+                    style: 'flex: 1; min-width: 220px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
+                });
+                nasInput.addEventListener('input', function() { cameraList[idx].nas_path = nasInput.value.trim(); });
 
                 var delBtn = E('button', {
                     class: 'btn cbi-button',
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
                         if (cameraList.length <= 1) {
-                            cameraList[0] = '';
+                            cameraList[0] = normalizeCamObj('', 0);
+                            cameraList[0].ip = '';
                             renderCameraList();
                             return;
                         }
@@ -167,22 +264,101 @@ return baseclass.extend({
                     }
                 }, '🗑️ Xóa');
 
-                var row = E('div', { style: 'display: flex; align-items: center; gap: 10px; background: #ffffff; padding: 8px 12px; border-radius: 6px; border: 1px solid #e2e8f0;' }, [
-                    E('span', { style: 'font-weight: 750; font-size: 13px; color: #1e293b; min-width: 110px;' }, '📹 Camera #' + (idx + 1) + ':'),
-                    camInput,
-                    delBtn
+                var metaTag = '';
+                if (cam.rtsp_url && cam.rtsp_url.indexOf('channel=2') !== -1) metaTag = ' • Mắt 2 (ch2)';
+                else if (cam.mac) metaTag = ' • ' + cam.mac;
+
+                var card = E('div', { style: 'display: flex; flex-direction: column; gap: 8px; background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0;' }, [
+                    E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
+                        E('label', { style: 'display: inline-flex; align-items: center; gap: 6px; font-weight: 750; font-size: 13px; color: #1e293b; min-width: 125px; cursor: pointer;' }, [
+                            enChk,
+                            '📹 Cam #' + (idx + 1) + (metaTag ? E('span', { style: 'font-size:11px;color:#64748b;font-weight:600;' }, metaTag) : '')
+                        ]),
+                        nameInput,
+                        targetInput,
+                        authInput,
+                        authVisBtn,
+                        delBtn
+                    ]),
+                    E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
+                        E('span', { style: 'font-size: 12px; font-weight: 700; color: #0369a1; min-width: 125px;' }, '📤 ≤45MB & NAS:'),
+                        tokInput,
+                        tokVisBtn,
+                        nasInput
+                    ])
                 ]);
-                cameraListContainer.appendChild(row);
+                cameraListContainer.appendChild(card);
             });
         }
         renderCameraList();
+
+        var scanCameraBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12.5px; font-weight: 750; padding: 7px 14px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #93c5fd; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
+            click: function() {
+                scanCameraBtn.disabled = true;
+                scanCameraBtn.textContent = '⏳ Đang quét Camera LAN...';
+                scanResultBox.style.display = 'block';
+                scanResultBox.innerHTML = '<span style="font-weight:700;color:#1e40af;">🔍 Đang dò cổng Camera (554, 8554, 8000, 8899, 55443) trên mạng LAN & Mesh...</span>';
+                callScanCameras().then(function(res) {
+                    scanCameraBtn.disabled = false;
+                    scanCameraBtn.textContent = '🔍 Tự Nhận Biết Camera';
+                    var found = (res && Array.isArray(res.cameras)) ? res.cameras : [];
+                    scanResultBox.innerHTML = '';
+                    if (found.length === 0) {
+                        scanResultBox.appendChild(E('div', { style: 'font-size: 12.5px; font-weight: 700; color: #92400e;' }, '⚠️ Không phát hiện camera mới mở cổng RTSP/ONVIF trong bảng LAN hiện tại. Hãy nhập IP thủ công rồi lưu.'));
+                        return;
+                    }
+                    scanResultBox.appendChild(E('div', { style: 'font-weight: 800; font-size: 13px; color: #1e3a8a; margin-bottom: 8px;' }, '✅ Phát hiện ' + found.length + ' thiết bị Camera IP trên mạng LAN/Mesh:'));
+                    var listEl = E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' });
+                    found.forEach(function(fc) {
+                        var existsCount = cameraList.filter(function(c) { return (c.ip || '').trim() === fc.ip; }).length;
+                        var exists = existsCount > 0;
+                        var labelTxt = '🎥 ' + fc.ip + '  (Port: ' + (fc.ports || []).join(', ') + ')' + (fc.hostname ? (' • ' + fc.hostname) : '') + (fc.mac ? (' • MAC ' + fc.mac) : '');
+                        var labelSpan = E('span', { style: 'font-size: 12.5px; font-weight: 700; color: #0f172a; font-family: monospace;' });
+                        labelSpan.textContent = labelTxt;
+                        var btn = E('button', {
+                            class: 'btn cbi-button',
+                            style: 'font-size: 11.5px; font-weight: 750; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: ' + (exists ? '#f1f5f9' : '#dcfce7') + '; color: ' + (exists ? '#334155' : '#166534') + '; border: 1px solid ' + (exists ? '#cbd5e1' : '#86efac') + ';',
+                            click: function() {
+                                var chSug = exists ? ('rtsp://admin:admin@' + fc.ip + ':' + (fc.rtsp_port || 554) + '/cam/realmonitor?channel=' + (existsCount + 1) + '&subtype=0') : '';
+                                var newEntry = normalizeCamObj({
+                                    name: fc.hostname ? (exists ? (fc.hostname + ' (Mắt ' + (existsCount + 1) + ')') : fc.hostname) : ('Camera ' + fc.ip + (exists ? (' (Mắt ' + (existsCount + 1) + ')') : '')),
+                                    ip: fc.ip,
+                                    rtsp_url: chSug,
+                                    mac: fc.mac || '',
+                                    port: String(fc.rtsp_port || 554),
+                                    enabled: true
+                                }, cameraList.length);
+                                if (cameraList.length === 1 && !(cameraList[0].ip || '').trim() && !(cameraList[0].rtsp_url || '').trim()) {
+                                    cameraList[0] = newEntry;
+                                } else {
+                                    cameraList.push(newEntry);
+                                }
+                                renderCameraList();
+                                ui.addNotification(null, E('p', '✅ Đã thêm Camera ' + fc.ip + ' vào danh sách (nhớ bấm Lưu để kích hoạt)!'), 'info');
+                            }
+                        }, exists ? '✅ Đã có (+ Thêm mắt #' + (existsCount + 1) + ')' : '➕ Thêm Camera Này');
+                        listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #dbeafe;flex-wrap:wrap;' }, [
+                            labelSpan,
+                            btn
+                        ]));
+                    });
+                    scanResultBox.appendChild(listEl);
+                }).catch(function(err) {
+                    scanCameraBtn.disabled = false;
+                    scanCameraBtn.textContent = '🔍 Tự Nhận Biết Camera';
+                    scanResultBox.innerHTML = '<span style="color:#b91c1c;font-weight:700;">❌ Lỗi quét Camera: ' + err + '</span>';
+                });
+            }
+        }, '🔍 Tự Nhận Biết Camera');
 
         var addCameraBtn = E('button', {
             class: 'btn cbi-button',
             style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #f0fdf4; color: #166534; border: 1.5px solid #86efac; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
             click: function() {
                 var nextIp = '192.168.1.' + (100 + cameraList.length);
-                cameraList.push(nextIp);
+                cameraList.push(normalizeCamObj(nextIp, cameraList.length));
                 renderCameraList();
             }
         }, '➕ Thêm Camera IP Mới');
@@ -474,9 +650,24 @@ return baseclass.extend({
                 var t_cl = cloudRemoteInput.value.trim();
 
                 var cleanCameras = [];
-                cameraList.forEach(function(c) {
-                    var s = (c || '').trim();
-                    if (s) cleanCameras.push(s);
+                cameraList.forEach(function(c, idx) {
+                    var obj = normalizeCamObj(c, idx);
+                    var tgt = (obj.ip || obj.rtsp_url || '').trim();
+                    if (tgt) {
+                        cleanCameras.push({
+                            id: obj.id || '',
+                            name: (obj.name || '').trim() || ('Camera #' + (cleanCameras.length + 1)),
+                            ip: (obj.ip || '').trim(),
+                            rtsp_url: (obj.rtsp_url || '').trim(),
+                            auth: (obj.auth || '').trim(),
+                            mac: (obj.mac || '').trim(),
+                            bot_token: (obj.bot_token || '').trim(),
+                            chat_id: (obj.chat_id || '').trim(),
+                            nas_path: (obj.nas_path || '').trim(),
+                            duration: obj.duration || '10',
+                            enabled: obj.enabled !== false
+                        });
+                    }
                 });
 
                 var cleanBots = [];
@@ -530,7 +721,7 @@ return baseclass.extend({
                         emgPhoneInput.value = r.emergency_phone || '';
                         cloudRemoteInput.value = r.cloud_remote || '';
                         if (r.cameras && Array.isArray(r.cameras) && r.cameras.length > 0) {
-                            cameraList = r.cameras.slice();
+                            cameraList = r.cameras.map(normalizeCamObj);
                             renderCameraList();
                         }
                         if (r.telegram_bots && Array.isArray(r.telegram_bots) && r.telegram_bots.length > 0) {
@@ -585,9 +776,13 @@ return baseclass.extend({
             E('div', { style: 'border: 1px solid #f1f5f9; border-radius: 8px; padding: 16px; background: #fafafa; margin-bottom: 16px;' }, [
                 E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px; flex-wrap: wrap; gap: 8px;' }, [
                     E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, '📹 Quản Lý Camera IP Sentinel (Mở Rộng Không Giới Hạn):'),
-                    addCameraBtn
+                    E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [
+                        scanCameraBtn,
+                        addCameraBtn
+                    ])
                 ]),
-                E('div', { style: 'font-size: 12px; color: #64748b; margin-bottom: 10px;' }, '💡 Chỉ cần nhập địa chỉ IP của Camera (ví dụ: 192.168.1.100) hoặc link luồng RTSP.'),
+                E('div', { style: 'font-size: 12px; color: #64748b; margin-bottom: 10px;' }, '💡 Nhập IP Camera (hoặc bấm Tự Nhận Biết Camera). Clip quay giới hạn ≤45MB: đẩy Telegram thành công sẽ tự xóa ngay file tạm, đồng thời sao lưu vào NAS nếu có điền ô Lưu NAS.'),
+                scanResultBox,
                 cameraListContainer
             ]),
             E('div', { style: 'display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 18px;' }, [

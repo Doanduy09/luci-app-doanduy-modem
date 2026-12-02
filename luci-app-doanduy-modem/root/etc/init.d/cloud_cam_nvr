@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+START=99
+STOP=10
+
+start() {
+	/usr/bin/cloud_cam_recorder_daemon.sh start
+}
+
+reload() {
+	/usr/bin/cloud_cam_recorder_daemon.sh reload
+}
+
+stop() {
+	/usr/bin/cloud_cam_recorder_daemon.sh stop
+}

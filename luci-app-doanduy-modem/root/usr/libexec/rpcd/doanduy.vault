@@ -1,16 +1,18 @@
 #!/bin/sh
-# [VERIFIED-GOLDEN: part4-rpcd-multi-vault | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
-# DOANDUY 5G Unified Multi-Account Secrets Vault & Telegram RPCD Backend
+# [VERIFIED-GOLDEN: part4-rpcd-multi-vault | 2026-12-02 | DO NOT MODIFY UNLESS TARGETED]
+# DOANDUY 5G Unified Multi-Account Secrets Vault, Telegram, Camera IP & NAS RPCD Backend
 . /usr/share/libubox/jshn.sh
 
-VAULT_FILE="/etc/config/doanduy_vault"
-MULTI_FILE="/etc/config/doanduy_vault_multi.json"
-TG_CONF="/etc/config/telegram_bot.conf"
-SECRETS_CONF="/etc/config/router_secrets.conf"
-PERS_CONF="/etc/config/personal_vault.conf"
-LEGACY_VAULT="/etc/config/vault.conf"
-BOTS_JSON="/etc/config/sentinel_bots.json"
-CAMS_CONF="/etc/config/sentinel_cameras.conf"
+VAULT_FILE="${VAULT_FILE:-/etc/config/doanduy_vault}"
+MULTI_FILE="${MULTI_FILE:-/etc/config/doanduy_vault_multi.json}"
+TG_CONF="${TG_CONF:-/etc/config/telegram_bot.conf}"
+SECRETS_CONF="${SECRETS_CONF:-/etc/config/router_secrets.conf}"
+PERS_CONF="${PERS_CONF:-/etc/config/personal_vault.conf}"
+LEGACY_VAULT="${LEGACY_VAULT:-/etc/config/vault.conf}"
+BOTS_JSON="${BOTS_JSON:-/etc/config/sentinel_bots.json}"
+CAMS_CONF="${CAMS_CONF:-/etc/config/sentinel_cameras.conf}"
+CAMERA_UCI="${VAULT_CAMERA_UCI:-/etc/config/camera}"
+CCTV_BOT_UCI="${VAULT_CCTV_BOT_UCI:-/etc/config/cctv_bot}"
 
 san() {
 	printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044'
@@ -88,7 +90,7 @@ make_seed_json() {
 
 case "$1" in
 	list)
-		echo '{"get":{},"save":{"tg_bot_token":"string","tg_admin_id":"string","tg_owner_name":"string","emergency_phone":"string","gemini_api_key":"string","tailscale_auth_key":"string","cloud_remote":"string","telegram_bots":"array","gemini_keys":"array","tailscale_keys":"array","cameras":"array"},"testTelegram":{"token":"string","chat_id":"string","name":"string"}}'
+		echo '{"get":{},"scanCameras":{},"save":{"tg_bot_token":"string","tg_admin_id":"string","tg_owner_name":"string","emergency_phone":"string","gemini_api_key":"string","tailscale_auth_key":"string","cloud_remote":"string","telegram_bots":"array","gemini_keys":"array","tailscale_keys":"array","cameras":"array"},"testTelegram":{"token":"string","chat_id":"string","name":"string"}}'
 		;;
 	call)
 		read -r input
@@ -98,7 +100,7 @@ case "$1" in
 				if command -v ucode >/dev/null 2>&1; then
 					TMP_SEED="/tmp/.vault_seed_$$.json"
 					(umask 077; make_seed_json > "$TMP_SEED")
-					ucode - "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" << 'UCODE_GET'
+					ucode - "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" << 'UCODE_GET'
 import { readfile } from 'fs';
 function rdjson(p, defval) {
 	try {
@@ -110,19 +112,126 @@ function rdjson(p, defval) {
 	} catch(e) {}
 	return defval;
 }
+function unquote(s) {
+	s = trim(s || '');
+	if (length(s) >= 2) {
+		let a = substr(s, 0, 1);
+		let b = substr(s, length(s) - 1, 1);
+		if ((a == "'" && b == "'") || (a == '"' && b == '"'))
+			return substr(s, 1, length(s) - 2);
+	}
+	return s;
+}
+function parse_uci_file(p) {
+	let order = [];
+	let map = {};
+	try {
+		let txt = readfile(p);
+		if (!txt) return { order: order, map: map };
+		let cur = null;
+		for (let raw in split(txt, '\n')) {
+			let line = trim(replace(raw, /\r/g, ''));
+			if (line == '' || substr(line, 0, 1) == '#') continue;
+			let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
+			if (m) {
+				let stype = m[1];
+				let sname = unquote(m[3] || '') || ('sec_' + length(order));
+				cur = { _type: stype, _name: sname };
+				map[sname] = cur;
+				push(order, cur);
+				continue;
+			}
+			let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
+			if (om && cur) {
+				cur[om[1]] = unquote(om[2]);
+			}
+		}
+	} catch(e) {}
+	return { order: order, map: map };
+}
+
 let seed = rdjson(ARGV[0], {});
 let multi = rdjson(ARGV[1], {});
 let legacyBots = rdjson(ARGV[2], []);
+let camUci = parse_uci_file(ARGV[4]);
+let botUci = parse_uci_file(ARGV[5]);
+
 let cams = [];
-if (type(multi.cameras) == 'array') {
-	cams = multi.cameras;
-} else {
+for (let i = 0; i < length(camUci.order); i++) {
+	let c = camUci.order[i];
+	if (c._type != 'camera') continue;
+	let b = botUci.map[c._name] || {};
+	let ip_v = c.ip || b.ip || '';
+	let rtsp_v = c.rtsp_url || b.rtsp_url || '';
+	if (ip_v == '' && rtsp_v != '') {
+		let rm = match(rtsp_v, /@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/) || match(rtsp_v, /^rtsp:\/\/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/);
+		if (rm) ip_v = rm[1];
+	}
+	let user_v = c.username || '';
+	let pass_v = c.password || '';
+	if ((user_v == '' || pass_v == '') && rtsp_v != '') {
+		let cm = match(rtsp_v, /^rtsp:\/\/([^:@\/]+):([^@\/]+)@/);
+		if (cm) { user_v = cm[1]; pass_v = cm[2]; }
+	}
+	let auth_v = (user_v != '' && pass_v != '') ? (user_v + ':' + pass_v) : '';
+	let en_v = (c.enabled == '0' || b.enabled == '0') ? false : true;
+	push(cams, {
+		id: c._name,
+		name: c.name || b.name || ('Camera #' + (length(cams) + 1)),
+		ip: ip_v,
+		rtsp_url: rtsp_v,
+		auth: auth_v,
+		mac: c.mac || b.mac || '',
+		bot_token: b.bot_token || '',
+		chat_id: b.chat_id || '',
+		nas_path: c.nas_path || b.nas_path || '',
+		duration: c.duration || b.duration || '10',
+		enabled: en_v
+	});
+}
+
+if (length(cams) == 0 && type(multi.cameras) == 'array') {
+	for (let i = 0; i < length(multi.cameras); i++) {
+		let item = multi.cameras[i];
+		if (type(item) == 'object') {
+			push(cams, {
+				id: item.id || '',
+				name: item.name || ('Camera #' + (length(cams) + 1)),
+				ip: item.ip || '',
+				rtsp_url: item.rtsp_url || '',
+				auth: item.auth || '',
+				mac: item.mac || '',
+				bot_token: item.bot_token || '',
+				chat_id: item.chat_id || '',
+				nas_path: item.nas_path || '',
+				duration: item.duration || '10',
+				enabled: (item.enabled == false || item.enabled == 0 || item.enabled == '0') ? false : true
+			});
+		} else {
+			let s = trim('' + (item || ''));
+			if (s != '') {
+				push(cams, {
+					id: '', name: 'Camera #' + (length(cams) + 1),
+					ip: (substr(s, 0, 7) == 'rtsp://') ? '' : s,
+					rtsp_url: (substr(s, 0, 7) == 'rtsp://') ? s : '',
+					auth: '', mac: '', bot_token: '', chat_id: '', nas_path: '', duration: '10', enabled: true
+				});
+			}
+		}
+	}
+} else if (length(cams) == 0) {
 	try {
 		let cf = readfile(ARGV[3]);
 		if (cf) {
 			for (let line in split(cf, '\n')) {
 				line = trim(line);
-				if (line != '' && substr(line, 0, 1) != '#') push(cams, line);
+				if (line != '' && substr(line, 0, 1) != '#') {
+					push(cams, {
+						id: '', name: 'Camera #' + (length(cams) + 1),
+						ip: line, rtsp_url: '', auth: '', mac: '',
+						bot_token: '', chat_id: '', nas_path: '', duration: '10', enabled: true
+					});
+				}
 			}
 		}
 	} catch(e) {}
@@ -188,6 +297,138 @@ UCODE_GET
 					json_dump
 				fi
 				;;
+			scanCameras)
+				lua - "$CAMERA_UCI" << 'LUA_SCAN'
+local ok_net, net = pcall(require, "doanduy.smarthome.net_json")
+if not ok_net then
+	print('{"success":false,"cameras":[],"message":"Missing smarthome net_json helper"}')
+	return
+end
+local cjson = net.cjson
+local cam_uci = arg[1] or "/etc/config/camera"
+
+local function trim(s) return (tostring(s or ""):gsub("^%s*(.-)%s*$", "%1")) end
+
+local existing_ips = {}
+local fc = io.open(cam_uci, "r")
+if fc then
+	for line in fc:lines() do
+		local ip = line:match("option%s+ip%s+['\"]?([%d%.]+)['\"]?")
+		if ip then existing_ips[ip] = true end
+		local rip = line:match("@([%d%.]+)")
+		if rip then existing_ips[rip] = true end
+	end
+	fc:close()
+end
+
+local candidates = {}
+local function add_cand(ip, mac, host)
+	ip = trim(ip)
+	if not net.is_private_lan_ip(ip, false) then return end
+	if not candidates[ip] then
+		candidates[ip] = { ip = ip, mac = "", hostname = "" }
+	end
+	if mac and mac ~= "" and mac ~= "00:00:00:00:00:00" then
+		candidates[ip].mac = mac:lower()
+	end
+	if host and host ~= "" and host ~= "*" then
+		candidates[ip].hostname = host
+	end
+end
+
+local farp = io.open("/proc/net/arp", "r")
+if farp then
+	local ln = 0
+	for line in farp:lines() do
+		ln = ln + 1
+		if ln > 1 then
+			local ip, _, flags, mac = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+			if ip and flags == "0x2" then add_cand(ip, mac, "") end
+		end
+	end
+	farp:close()
+end
+
+local flease = io.open("/tmp/dhcp.leases", "r")
+if flease then
+	for line in flease:lines() do
+		local _, mac, ip, host = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+		if ip then add_cand(ip, mac, host) end
+	end
+	flease:close()
+end
+
+local fm = io.open("/tmp/mesh_lan_hosts.json", "r")
+if fm then
+	local raw = fm:read("*a") or ""
+	fm:close()
+	local okm, dec = pcall(cjson.decode, raw)
+	if okm and type(dec) == "table" then
+		local list = dec.hosts or dec.clients or dec
+		if type(list) == "table" then
+			for _, h in ipairs(list) do
+				if type(h) == "table" and h.ip then
+					add_cand(h.ip, h.mac, h.name or h.hostname)
+				end
+			end
+		end
+	end
+end
+
+for ip, _ in pairs(existing_ips) do
+	add_cand(ip, "", "")
+end
+
+local CAM_PORTS = { 554, 8554, 8000, 8899, 55443 }
+local targets = {}
+for ip, _ in pairs(candidates) do
+	for _, port in ipairs(CAM_PORTS) do
+		targets[#targets + 1] = { ip = ip, port = port }
+	end
+end
+
+local open_map = (#targets > 0) and net.tcp_probe_batch(targets, 650) or {}
+local found = {}
+for ip, info in pairs(candidates) do
+	local pm = open_map[ip]
+	if pm then
+		local plist = {}
+		local has_rtsp = false
+		for _, port in ipairs(CAM_PORTS) do
+			if pm[port] then
+				plist[#plist + 1] = port
+				if port == 554 or port == 8554 then has_rtsp = true end
+			end
+		end
+		if #plist > 0 then
+			local rtsp_port = pm[554] and 554 or (pm[8554] and 8554 or plist[1])
+			found[#found + 1] = {
+				ip = ip,
+				mac = info.mac or "",
+				hostname = info.hostname or "",
+				ports = plist,
+				rtsp_port = rtsp_port,
+				has_rtsp = has_rtsp,
+				already_added = existing_ips[ip] == true
+			}
+		end
+	end
+end
+
+table.sort(found, function(a, b)
+	local a1,a2,a3,a4 = a.ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	local b1,b2,b3,b4 = b.ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if a1 and b1 then
+		local na = ((tonumber(a1)*256+tonumber(a2))*256+tonumber(a3))*256+tonumber(a4)
+		local nb = ((tonumber(b1)*256+tonumber(b2))*256+tonumber(b3))*256+tonumber(b4)
+		return na < nb
+	end
+	return a.ip < b.ip
+end)
+
+print(cjson.encode({ success = true, cameras = found }))
+LUA_SCAN
+				;;
 			save)
 				load_vault_vars
 				if command -v ucode >/dev/null 2>&1; then
@@ -195,7 +436,7 @@ UCODE_GET
 					TMP_SEED="/tmp/.vault_seed_$$.json"
 					TMP_SCALAR="/tmp/.vault_sc_$$.json"
 					(umask 077; printf '%s' "$input" > "$TMP_IN"; make_seed_json > "$TMP_SEED")
-					ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$TMP_SCALAR" << 'UCODE_SAVE'
+					ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$TMP_SCALAR" "$CAMERA_UCI" "$CCTV_BOT_UCI" << 'UCODE_SAVE'
 import { readfile, writefile } from 'fs';
 function rdjson(p, defval) {
 	try {
@@ -211,9 +452,89 @@ function clean(v) {
 	if (v == null) return '';
 	return trim(replace('' + v, /[\r\n]/g, ''));
 }
+function san_uci(v) {
+	return trim(replace('' + (v || ''), /['"\r\n;`\$\\]/g, ''));
+}
+function unquote(s) {
+	s = trim(s || '');
+	if (length(s) >= 2) {
+		let a = substr(s, 0, 1);
+		let b = substr(s, length(s) - 1, 1);
+		if ((a == "'" && b == "'") || (a == '"' && b == '"'))
+			return substr(s, 1, length(s) - 2);
+	}
+	return s;
+}
+function parse_uci_file(p) {
+	let order = [];
+	let map = {};
+	try {
+		let txt = readfile(p);
+		if (!txt) return { order: order, map: map };
+		let cur = null;
+		for (let raw in split(txt, '\n')) {
+			let line = trim(replace(raw, /\r/g, ''));
+			if (line == '' || substr(line, 0, 1) == '#') continue;
+			let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
+			if (m) {
+				let stype = m[1];
+				let sname = unquote(m[3] || '') || ('sec_' + length(order));
+				cur = { _type: stype, _name: sname };
+				map[sname] = cur;
+				push(order, cur);
+				continue;
+			}
+			let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
+			if (om && cur) cur[om[1]] = unquote(om[2]);
+		}
+	} catch(e) {}
+	return { order: order, map: map };
+}
+function build_mac_map() {
+	let mm = {};
+	try {
+		let arp = readfile('/proc/net/arp');
+		if (arp) {
+			for (let ln in split(arp, '\n')) {
+				let m = match(ln, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+([0-9a-fA-F:]{17})/);
+				if (m && m[2] != '00:00:00:00:00:00') mm[m[1]] = m[2];
+			}
+		}
+	} catch(e) {}
+	try {
+		let leases = readfile('/tmp/dhcp.leases');
+		if (leases) {
+			for (let ln in split(leases, '\n')) {
+				let m = match(ln, /^[^[:space:]]+[[:space:]]+([0-9a-fA-F:]{17})[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/);
+				if (m) mm[m[2]] = m[1];
+			}
+		}
+	} catch(e) {}
+	return mm;
+}
+function safe_sec_id(raw_id, ip, used) {
+	let id = replace(raw_id || '', /[^A-Za-z0-9_]/g, '_');
+	if (id == '') {
+		let base = ip ? ('cam_' + replace(ip, /[^0-9]/g, '_')) : 'cam_item';
+		id = base;
+	}
+	if (match(substr(id, 0, 1), /^[0-9]/)) id = 'cam_' + id;
+	let cand = id;
+	let n = 2;
+	while (used[cand]) {
+		cand = id + '_' + n;
+		n++;
+	}
+	used[cand] = true;
+	return cand;
+}
+
 let inp = rdjson(ARGV[0], {});
 let seed = rdjson(ARGV[1], {});
 let prev = rdjson(ARGV[2], {});
+let prevCamUci = parse_uci_file(ARGV[6]);
+let prevBotUci = parse_uci_file(ARGV[7]);
+let macByIp = build_mac_map();
 
 let bots = [];
 if (type(inp.telegram_bots) == 'array') {
@@ -252,16 +573,6 @@ if (type(inp.tailscale_keys) == 'array') {
 	tkeys = prev.tailscale_keys;
 }
 
-let cams = [];
-if (type(inp.cameras) == 'array') {
-	for (let i = 0; i < length(inp.cameras); i++) {
-		let c = clean(inp.cameras[i]);
-		if (c != '') push(cams, c);
-	}
-} else if (type(prev.cameras) == 'array') {
-	cams = prev.cameras;
-}
-
 let tg_tok = (inp.tg_bot_token != null) ? clean(inp.tg_bot_token) : (prev.tg_bot_token || seed.tg_bot_token || '');
 let tg_id = (inp.tg_admin_id != null) ? clean(inp.tg_admin_id) : (prev.tg_admin_id || seed.tg_admin_id || '');
 if (length(bots) > 0) {
@@ -283,6 +594,186 @@ let tg_own = (inp.tg_owner_name != null) ? (clean(inp.tg_owner_name) || 'Anh Duy
 let emg = (inp.emergency_phone != null) ? clean(inp.emergency_phone) : (prev.emergency_phone || seed.emergency_phone || '');
 let cl = (inp.cloud_remote != null) ? clean(inp.cloud_remote) : (prev.cloud_remote || seed.cloud_remote || '');
 
+let cams = [];
+let used_ids = {};
+if (type(inp.cameras) == 'array') {
+	for (let i = 0; i < length(inp.cameras); i++) {
+		let raw = inp.cameras[i];
+		let obj = (type(raw) == 'object') ? raw : { target: raw };
+		let target = san_uci(obj.target || obj.ip || obj.rtsp_url || '');
+		let orig_rtsp = san_uci(obj.rtsp_url || '');
+		if (target == '' && orig_rtsp == '') continue;
+
+		let req_id = san_uci(obj.id || '');
+		let prevCam = (req_id != '' && prevCamUci.map[req_id]) ? prevCamUci.map[req_id] : {};
+		let prevBot = (req_id != '' && prevBotUci.map[req_id]) ? prevBotUci.map[req_id] : {};
+
+		let ip = '';
+		let port = san_uci(obj.port || prevCam.port || '554') || '554';
+		let user_v = prevCam.username || 'admin';
+		let pass_v = prevCam.password || '';
+		let prev_auth = (prevCam.username && prevCam.password) ? (prevCam.username + ':' + prevCam.password) : '';
+		let rtsp_v = '';
+		let auto_rtsp = prevCam.auto_rtsp || '0';
+
+		let auth_in = san_uci(obj.auth != null ? obj.auth : '');
+		let cpos = index(auth_in, ':');
+		if (cpos != -1) {
+			user_v = substr(auth_in, 0, cpos) || 'admin';
+			pass_v = substr(auth_in, cpos + 1);
+		}
+
+		let chk_src = (substr(target, 0, 7) == 'rtsp://') ? target : ((target == '' && substr(orig_rtsp, 0, 7) == 'rtsp://') ? orig_rtsp : '');
+		if (chk_src != '') {
+			rtsp_v = chk_src;
+			let pm_u = match(rtsp_v, /^rtsp:\/\/([^:@\/]+):([^@\/]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
+			if (pm_u) {
+				user_v = pm_u[1]; pass_v = pm_u[2]; ip = pm_u[3];
+				if (pm_u[5]) port = pm_u[5];
+			} else {
+				let pm_h = match(rtsp_v, /^rtsp:\/\/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
+				if (pm_h) {
+					ip = pm_h[1];
+					if (pm_h[3]) port = pm_h[3];
+				}
+			}
+			auto_rtsp = '0';
+		} else {
+			let up_ip = match(target, /^([^:@]+):([^@]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
+			if (up_ip) {
+				user_v = up_ip[1]; pass_v = up_ip[2]; ip = up_ip[3];
+				if (up_ip[5]) port = up_ip[5];
+			} else {
+				let hp = match(target, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
+				ip = hp ? hp[1] : target;
+				if (hp && hp[3]) port = hp[3];
+			}
+			let base_rtsp = (orig_rtsp != '' ? orig_rtsp : (prevCam.rtsp_url || ''));
+			if (base_rtsp != '' && ip == (prevCam.ip || '') && (auth_in == '' || auth_in == prev_auth) && !up_ip) {
+				// Preserve exact existing RTSP URL, custom port, channel & query string untouched
+				rtsp_v = base_rtsp;
+			} else if (base_rtsp != '' && ip != '') {
+				let pm_old = match(base_rtsp, /^rtsp:\/\/[^\/]+(:([0-9]+))?(\/.*)$/);
+				let path_m = match(base_rtsp, /^rtsp:\/\/[^\/]+(\/.*)$/);
+				let path_part = path_m ? path_m[1] : '/cam/realmonitor?channel=1&subtype=0';
+				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
+				rtsp_v = 'rtsp://' + cred + ip + ':' + port + path_part;
+			} else if (ip != '') {
+				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : 'admin:admin@';
+				rtsp_v = 'rtsp://' + cred + ip + ':' + port + '/cam/realmonitor?channel=1&subtype=0';
+				auto_rtsp = '1';
+			}
+		}
+
+		let cid = safe_sec_id(req_id, ip, used_ids);
+		let cname = san_uci(obj.name || prevCam.name || prevBot.name || ('Camera #' + (length(cams) + 1)));
+		let mac_v = san_uci(obj.mac || prevCam.mac || prevBot.mac || macByIp[ip] || '');
+		let tok_raw = san_uci(obj.bot_token != null ? obj.bot_token : (prevBot.bot_token || ''));
+		let chat_v = san_uci(obj.chat_id || prevBot.chat_id || tg_id || '');
+		if (index(tok_raw, '|') != -1) {
+			let bar_p = index(tok_raw, '|');
+			let bar_cid = substr(tok_raw, bar_p + 1);
+			tok_raw = substr(tok_raw, 0, bar_p);
+			if (bar_cid != '') chat_v = bar_cid;
+		}
+		let nas_v = san_uci(obj.nas_path != null ? obj.nas_path : (prevCam.nas_path || prevBot.nas_path || ''));
+		let dur_v = san_uci(obj.duration || prevCam.duration || prevBot.duration || '10') || '10';
+		let en_b = (obj.enabled == false || obj.enabled == 0 || obj.enabled == '0') ? false : true;
+		let en_s = en_b ? '1' : '0';
+		let rec_s = (en_b && (prevCam.record_247 != '0' || prevCam.enabled != en_s)) ? '1' : (en_b ? (prevCam.record_247 || '1') : '0');
+		let push_s = (tok_raw != '' || chat_v != '' || nas_v == '') ? (prevBot.push_tg || '1') : '0';
+
+		push(cams, {
+			id: cid, name: cname, ip: ip, port: port, username: user_v, password: pass_v,
+			rtsp_url: rtsp_v, auto_rtsp: auto_rtsp, auth: (pass_v != '' ? (user_v + ':' + pass_v) : ''),
+			mac: mac_v, bot_token: tok_raw, chat_id: chat_v, nas_path: nas_v,
+			duration: dur_v, nvr_mode: prevCam.nvr_mode || '3',
+			enabled: en_b, enabled_str: en_s, record_247: rec_s, push_tg: push_s
+		});
+	}
+
+	// Sync to /etc/config/camera and /etc/config/cctv_bot preserving any global/standalone bot sections
+	let st_cam = prevCamUci.map['settings'] || {};
+	let has_any_en = false;
+	for (let k = 0; k < length(cams); k++) if (cams[k].enabled) has_any_en = true;
+
+	let cam_uci_out = "\nconfig settings 'settings'\n" +
+		"\toption enabled '" + (has_any_en ? '1' : (st_cam.enabled || '1')) + "'\n" +
+		"\toption storage_target '" + (st_cam.storage_target || '3') + "'\n" +
+		"\toption nvr_mode '" + (st_cam.nvr_mode || '3') + "'\n" +
+		"\toption record_247 '" + (has_any_en ? '1' : '0') + "'\n" +
+		"\toption default_duration '" + (st_cam.default_duration || '10') + "'\n" +
+		"\toption stream_container '" + (st_cam.stream_container || 'matroska') + "'\n" +
+		"\toption cache_dir '" + (st_cam.cache_dir || '/mnt/mmcblk0p27/cctv_cache') + "'\n";
+
+	let st_bot = prevBotUci.map['global'] || {};
+	let bot_uci_out = "\nconfig global 'global'\n" +
+		"\toption enabled '" + (has_any_en ? '1' : (st_bot.enabled || '1')) + "'\n" +
+		(st_bot.bot_token ? ("\toption bot_token '" + san_uci(st_bot.bot_token) + "'\n") : '') +
+		(st_bot.chat_id ? ("\toption chat_id '" + san_uci(st_bot.chat_id) + "'\n") : '') +
+		"\toption push_to_telegram '" + (st_bot.push_to_telegram || '1') + "'\n" +
+		"\toption keep_local_clips '" + (st_bot.keep_local_clips || '0') + "'\n" +
+		"\toption retention_days '" + (st_bot.retention_days || '7') + "'\n";
+
+	let saved_bot_ids = {};
+	for (let k = 0; k < length(cams); k++) {
+		let c = cams[k];
+		saved_bot_ids[c.id] = true;
+		cam_uci_out += "\nconfig camera '" + c.id + "'\n" +
+			"\toption name '" + c.name + "'\n" +
+			"\toption ip '" + c.ip + "'\n" +
+			(c.mac != '' ? ("\toption mac '" + c.mac + "'\n") : '') +
+			"\toption port '" + c.port + "'\n" +
+			"\toption username '" + c.username + "'\n" +
+			(c.password != '' ? ("\toption password '" + c.password + "'\n") : '') +
+			"\toption rtsp_url '" + c.rtsp_url + "'\n" +
+			(c.auto_rtsp == '1' ? "\toption auto_rtsp '1'\n" : '') +
+			(c.nas_path != '' ? ("\toption nas_path '" + c.nas_path + "'\n") : '') +
+			"\toption enabled '" + c.enabled_str + "'\n" +
+			"\toption record_247 '" + c.record_247 + "'\n" +
+			"\toption nvr_mode '" + c.nvr_mode + "'\n" +
+			"\toption duration '" + c.duration + "'\n";
+
+		bot_uci_out += "\nconfig cctv_camera '" + c.id + "'\n" +
+			"\toption name '" + c.name + "'\n" +
+			"\toption ip '" + c.ip + "'\n" +
+			(c.mac != '' ? ("\toption mac '" + c.mac + "'\n") : '') +
+			"\toption rtsp_url '" + c.rtsp_url + "'\n" +
+			(c.bot_token != '' ? ("\toption bot_token '" + c.bot_token + "'\n") : '') +
+			(c.chat_id != '' ? ("\toption chat_id '" + c.chat_id + "'\n") : '') +
+			(c.nas_path != '' ? ("\toption nas_path '" + c.nas_path + "'\n") : '') +
+			"\toption enabled '" + c.enabled_str + "'\n" +
+			"\toption push_tg '" + c.push_tg + "'\n" +
+			"\toption duration '" + c.duration + "'\n";
+	}
+	// Preserve any cctv_bot sections that were not in camera UCI
+	for (let bi = 0; bi < length(prevBotUci.order); bi++) {
+		let pb = prevBotUci.order[bi];
+		if (pb._type != 'cctv_camera' || saved_bot_ids[pb._name]) continue;
+		bot_uci_out += "\nconfig cctv_camera '" + san_uci(pb._name) + "'\n";
+		if (pb.name) bot_uci_out += "\toption name '" + san_uci(pb.name) + "'\n";
+		if (pb.ip) bot_uci_out += "\toption ip '" + san_uci(pb.ip) + "'\n";
+		if (pb.mac) bot_uci_out += "\toption mac '" + san_uci(pb.mac) + "'\n";
+		if (pb.rtsp_url) bot_uci_out += "\toption rtsp_url '" + san_uci(pb.rtsp_url) + "'\n";
+		if (pb.bot_token) bot_uci_out += "\toption bot_token '" + san_uci(pb.bot_token) + "'\n";
+		if (pb.chat_id) bot_uci_out += "\toption chat_id '" + san_uci(pb.chat_id) + "'\n";
+		if (pb.nas_path) bot_uci_out += "\toption nas_path '" + san_uci(pb.nas_path) + "'\n";
+		if (pb.enabled != null) bot_uci_out += "\toption enabled '" + san_uci(pb.enabled) + "'\n";
+		if (pb.push_tg != null) bot_uci_out += "\toption push_tg '" + san_uci(pb.push_tg) + "'\n";
+		if (pb.duration) bot_uci_out += "\toption duration '" + san_uci(pb.duration) + "'\n";
+	}
+	writefile(ARGV[6], cam_uci_out);
+	writefile(ARGV[7], bot_uci_out);
+} else if (type(prev.cameras) == 'array') {
+	cams = prev.cameras;
+}
+
+let cam_ips = [];
+for (let k = 0; k < length(cams); k++) {
+	let entry = (type(cams[k]) == 'object') ? (cams[k].ip || cams[k].rtsp_url || '') : clean(cams[k]);
+	if (entry != '') push(cam_ips, entry);
+}
+
 let multi = {
 	tg_bot_token: tg_tok,
 	tg_admin_id: tg_id,
@@ -298,12 +789,17 @@ let multi = {
 };
 writefile(ARGV[2], sprintf('%J\n', multi));
 writefile(ARGV[3], sprintf('%J\n', bots));
-writefile(ARGV[4], '# Sentinel IP Cameras\n' + join('\n', cams) + (length(cams) ? '\n' : ''));
+writefile(ARGV[4], '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : ''));
 writefile(ARGV[5], sprintf('%J\n', {
 	tg_bot_token: tg_tok, tg_admin_id: tg_id, tg_owner_name: tg_own,
 	gemini_api_key: gem, tailscale_auth_key: ts, emergency_phone: emg, cloud_remote: cl
 }));
 UCODE_SAVE
+					if [ "$?" -ne 0 ]; then
+						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
+						echo '{"success":false,"message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
+						exit 0
+					fi
 					TG_BOT_TOKEN=$(jsonfilter -i "$TMP_SCALAR" -e '$.tg_bot_token' 2>/dev/null || printf '%s' "$TG_BOT_TOKEN")
 					TG_ADMIN_ID=$(jsonfilter -i "$TMP_SCALAR" -e '$.tg_admin_id' 2>/dev/null || printf '%s' "$TG_ADMIN_ID")
 					TG_OWNER_NAME=$(jsonfilter -i "$TMP_SCALAR" -e '$.tg_owner_name' 2>/dev/null || printf '%s' "$TG_OWNER_NAME")
@@ -311,7 +807,7 @@ UCODE_SAVE
 					TAILSCALE_AUTH_KEY=$(jsonfilter -i "$TMP_SCALAR" -e '$.tailscale_auth_key' 2>/dev/null || printf '%s' "$TAILSCALE_AUTH_KEY")
 					EMERGENCY_PHONE=$(jsonfilter -i "$TMP_SCALAR" -e '$.emergency_phone' 2>/dev/null || printf '%s' "$EMERGENCY_PHONE")
 					CLOUD_REMOTE=$(jsonfilter -i "$TMP_SCALAR" -e '$.cloud_remote' 2>/dev/null || printf '%s' "$CLOUD_REMOTE")
-					chmod 600 "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" 2>/dev/null
+					chmod 600 "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" 2>/dev/null
 					rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 				else
 					v_tok=$(echo "$input" | jsonfilter -e '$.tg_bot_token' 2>/dev/null)
@@ -331,10 +827,13 @@ UCODE_SAVE
 				fi
 				write_scalar_files
 				sync
-				if [ -n "$TAILSCALE_AUTH_KEY" ] && [ ! -f /etc/config/tailscale_disabled ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
+				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -x /usr/bin/cloud_cam_recorder_daemon.sh ]; then
+					( /usr/bin/cloud_cam_recorder_daemon.sh reload >/dev/null 2>&1 ) &
+				fi
+				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -n "$TAILSCALE_AUTH_KEY" ] && [ ! -f /etc/config/tailscale_disabled ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
 					( /usr/bin/doanduy_remote_auto.sh ensure >/dev/null 2>&1 ) &
 				fi
-				echo '{"success":true,"message":"Đã lưu toàn bộ Kho Key đa tài khoản & Cấu hình Sentinel an toàn!"}'
+				echo '{"success":true,"message":"Đã lưu toàn bộ Kho Key, Camera Sentinel & đồng bộ ghi hình an toàn!"}'
 				;;
 			testTelegram)
 				load_vault_vars

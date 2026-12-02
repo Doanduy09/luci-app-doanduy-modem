@@ -1,0 +1,297 @@
+#!/bin/sh
+# DOANDUY eMMC/Cache-Backed 24/7 Segmented NVR Recorder Daemon v8.4 (45MB cap -> Telegram + NAS)
+export PATH="${CCTV_PATH_PREFIX:+${CCTV_PATH_PREFIX}:}/usr/sbin:/usr/bin:/sbin:/bin"
+PID_FILE="/var/run/cloud_cam_recorder.pid"
+
+ensure_ffmpeg() {
+	if [ ! -x /usr/bin/ffmpeg ] && [ -x /mnt/mmcblk0p27/bin/ffmpeg ]; then
+		ln -sf /mnt/mmcblk0p27/bin/ffmpeg /usr/bin/ffmpeg 2>/dev/null
+	fi
+	command -v ffmpeg >/dev/null 2>&1 || [ -x /usr/bin/ffmpeg ]
+}
+
+get_cache_dir() {
+	local cfg_dir
+	cfg_dir=$(uci -q get camera.settings.cache_dir 2>/dev/null || echo "")
+	if [ -n "$cfg_dir" ]; then
+		local base_mnt="${cfg_dir%/*}"
+		if [ -d "$cfg_dir" ] || [ -d "$base_mnt" ]; then
+			echo "$cfg_dir"
+			return 0
+		fi
+	fi
+	if [ -d /mnt/mmcblk0p27 ]; then
+		echo "/mnt/mmcblk0p27/cctv_cache"
+	else
+		echo "/tmp/cctv_cache"
+	fi
+}
+
+CACHE_DIR=$(get_cache_dir)
+
+is_running() {
+	if [ -f "$PID_FILE" ]; then
+		local p=$(cat "$PID_FILE" 2>/dev/null)
+		[ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0
+	fi
+	pgrep -f "cloud_cam_recorder_daemon\.sh (master|loop)" >/dev/null 2>&1
+}
+
+resolve_cam_ip() {
+	local cam_id="$1"
+	local cam_ip=$(uci -q get "camera.${cam_id}.ip")
+	if [ -n "$cam_ip" ] && ping -c 1 -W 1 "$cam_ip" >/dev/null 2>&1; then
+		echo "$cam_ip"
+		return 0
+	fi
+	local cam_mac=$(uci -q get "camera.${cam_id}.mac")
+	[ -z "$cam_mac" ] && [ "$cam_id" = "cam1" ] && cam_mac="a0:bd:1d:d5:2e:e6"
+	[ -z "$cam_mac" ] && [ "$cam_id" = "cam_cong" ] && cam_mac="30:24:50:92:c7:2c"
+	[ -z "$cam_mac" ] && [ "$cam_id" = "cam_cong_fixed" ] && cam_mac="30:24:50:92:c7:2c"
+	[ -z "$cam_mac" ] && [ "$cam_id" = "cam_192_168_1_144" ] && cam_mac="1c:4d:89:68:75:db"
+	if [ -n "$cam_mac" ]; then
+		local dyn_ip=$(awk -v m="$cam_mac" 'tolower($2) == tolower(m) {print $3}' /tmp/dhcp.leases 2>/dev/null | tail -n 1)
+		[ -z "$dyn_ip" ] && dyn_ip=$(ip neigh show 2>/dev/null | grep -i "$cam_mac" | awk '{print $1}' | tail -n 1)
+		if [ -n "$dyn_ip" ] && ping -c 1 -W 1 "$dyn_ip" >/dev/null 2>&1; then
+			local r_url=$(uci -q get "camera.${cam_id}.rtsp_url")
+			local new_rtsp=$(echo "$r_url" | sed -E "s|@[0-9\.]+:|@${dyn_ip}:|")
+			uci set "camera.${cam_id}.ip=${dyn_ip}"
+			uci set "camera.${cam_id}.rtsp_url=${new_rtsp}"
+			uci commit camera
+			uci set "cctv_bot.${cam_id}.ip=${dyn_ip}"
+			uci set "cctv_bot.${cam_id}.rtsp_url=${new_rtsp}"
+			uci commit cctv_bot
+			logger -t cloud_cam_nvr "Updated dynamic IP for $cam_id -> $dyn_ip"
+			echo "$dyn_ip"
+			return 0
+		fi
+	fi
+	echo "$cam_ip"
+}
+
+run_camera_loop() {
+	local cam_id="$1"
+	local cam_lock="/var/lock/cctv_loop_${cam_id}.lock"
+	exec 8>"$cam_lock"
+	if ! flock -n 8 2>/dev/null; then
+		logger -t cloud_cam_nvr "Loop for $cam_id already active. Skipping."
+		return 0
+	fi
+
+	echo "$$" > "/var/run/cctv_loop_${cam_id}.pid"
+	logger -t cloud_cam_nvr "Starting 24/7 NVR loop for $cam_id"
+	local fail_count=0
+	while [ "$(uci -q get camera.settings.record_247)" = "1" ] && \
+	      [ "$(uci -q get "camera.${cam_id}.enabled" || echo "1")" = "1" ] && \
+	      [ "$(uci -q get "camera.${cam_id}.record_247" || echo "1")" != "0" ]; do
+		ensure_ffmpeg || { sleep 30; continue; }
+		CACHE_DIR=$(get_cache_dir)
+		local cam_ip=$(resolve_cam_ip "$cam_id")
+		local r_url=$(uci -q get "camera.${cam_id}.rtsp_url")
+		printf '%s\n' "$r_url" | md5sum | awk '{print $1}' > "/tmp/.cam_loop_url_${cam_id}" 2>/dev/null
+		if [ -z "$cam_ip" ] || [ -z "$r_url" ] || ! ping -c 1 -W 1 "$cam_ip" >/dev/null 2>&1; then
+			fail_count=$(( fail_count + 1 ))
+			[ "$fail_count" -ge 6 ] && fail_count=6
+			sleep $(( fail_count * 10 ))
+			continue
+		fi
+		fail_count=0
+
+		local dur_mins=$(uci -q get "camera.${cam_id}.duration" || uci -q get camera.settings.default_duration || echo "10")
+		local dur_sec=$(( dur_mins * 60 ))
+		[ "$dur_sec" -lt 60 ] && dur_sec=600
+
+		local cam_dir="${CACHE_DIR}/${cam_id}"
+		mkdir -p "$cam_dir"
+		local out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+		local cname=$(uci -q get "camera.${cam_id}.name" || echo "$cam_id")
+
+		logger -t cloud_cam "📹 Recording NVR (<=45MB): ${cname} (${dur_mins}p) -> ${out_file}"
+		timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
+			-rtsp_transport tcp -timeout 10000000 -i "$r_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$out_file" >/dev/null 2>&1
+
+		local sz=$(wc -c < "$out_file" 2>/dev/null || echo 0)
+		if [ "$sz" -le 10240 ]; then
+			rm -f "$out_file" 2>/dev/null
+			local auto_rtsp=$(uci -q get "camera.${cam_id}.auto_rtsp" || echo "0")
+			if [ "$auto_rtsp" = "1" ]; then
+				local base_cred="" p_path="" try_url=""
+				base_cred=$(echo "$r_url" | sed -E 's|^(rtsp://[^/]+).*|\1|')
+				for p_path in \
+					"cam/realmonitor?channel=1&subtype=1" \
+					"Streaming/Channels/101" \
+					"Streaming/Channels/102" \
+					"stream1" \
+					"stream2" \
+					"onvif1" \
+					"live/ch00_0" \
+					"h264Preview_01_main"; do
+					try_url="${base_cred}/${p_path}"
+					[ "$try_url" = "$r_url" ] && continue
+					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+					timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
+						-rtsp_transport tcp -timeout 10000000 -i "$try_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$out_file" >/dev/null 2>&1
+					sz=$(wc -c < "$out_file" 2>/dev/null || echo 0)
+					if [ "$sz" -gt 10240 ]; then
+						uci set "camera.${cam_id}.rtsp_url=${try_url}"
+						uci set "camera.${cam_id}.auto_rtsp=0"
+						uci commit camera
+						uci set "cctv_bot.${cam_id}.rtsp_url=${try_url}"
+						uci commit cctv_bot
+						logger -t cloud_cam "✅ Tự nhận đúng luồng RTSP cho ${cname}: ${p_path}"
+						break
+					fi
+					rm -f "$out_file" 2>/dev/null
+				done
+			else
+				local sub_url=$(echo "$r_url" | sed 's/subtype=0/subtype=1/g')
+				if [ "$sub_url" != "$r_url" ]; then
+					logger -t cloud_cam "⚡ Sub-stream fallback (subtype=1) for ${cname}"
+					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+					timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
+						-rtsp_transport tcp -timeout 10000000 -i "$sub_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$out_file" >/dev/null 2>&1
+					sz=$(wc -c < "$out_file" 2>/dev/null || echo 0)
+				fi
+			fi
+		fi
+
+		if [ "$sz" -gt 10240 ]; then
+			/usr/bin/cctv_bot_daemon.sh dispatch_video "$cam_id" "$out_file" >/dev/null 2>&1 &
+			sleep 2
+		else
+			rm -f "$out_file" 2>/dev/null
+			sleep 10
+		fi
+	done
+	rm -f "/var/run/cctv_loop_${cam_id}.pid" "/tmp/.cam_loop_url_${cam_id}" 2>/dev/null
+}
+
+master_loop() {
+	echo "$$" > "$PID_FILE"
+	logger -t cloud_cam_nvr "Master NVR watchdog started [PID: $$]"
+	while [ "$(uci -q get camera.settings.record_247)" = "1" ]; do
+		CACHE_DIR=$(get_cache_dir)
+		mkdir -p "$CACHE_DIR"
+		find "$CACHE_DIR" -type f -size 0 -mmin +5 -exec rm -f {} \; 2>/dev/null
+		find "$CACHE_DIR" -type f -name "Clip_*.mkv" -mmin +120 -exec rm -f {} \; 2>/dev/null
+		local buf_mb=$(du -sm "$CACHE_DIR" 2>/dev/null | awk '{print $1}' || echo 0)
+		while [ "${buf_mb:-0}" -gt 1024 ]; do
+			local oldest=$(ls -tr "$CACHE_DIR"/*/Clip_*.mkv 2>/dev/null | head -n 1)
+			[ -z "$oldest" ] && break
+			logger -t cloud_cam_nvr "Evicting oldest cache clip (>1GB): $oldest"
+			rm -f "$oldest" 2>/dev/null
+			buf_mb=$(du -sm "$CACHE_DIR" 2>/dev/null | awk '{print $1}' || echo 0)
+		done
+		sleep 60
+	done
+	rm -f "$PID_FILE"
+}
+
+stop_single_loop() {
+	local cam_id="$1"
+	local p=""
+	for p in $(pgrep -f "ffmpeg.*/${cam_id}/Clip_" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+	for p in $(pgrep -f "cloud_cam_recorder_daemon\.sh loop ${cam_id}$" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+	rm -f "/var/lock/cctv_loop_${cam_id}.lock" "/var/run/cctv_loop_${cam_id}.pid" "/tmp/.cam_loop_url_${cam_id}" 2>/dev/null
+}
+
+start_daemon() {
+	ensure_ffmpeg || {
+		logger -t cloud_cam_nvr "ffmpeg not present; NVR daemon skipped."
+		return 0
+	}
+	mkdir -p "$CACHE_DIR" /var/lock
+	if is_running; then
+		echo '{"status":"ok","message":"Recorder already running"}'
+		return 0
+	fi
+	uci set camera.settings=settings
+	uci set camera.settings.record_247='1'
+	uci commit camera
+	local started=0
+	for s in $(uci show camera 2>/dev/null | grep "=camera$" | cut -d'.' -f2 | cut -d'=' -f1); do
+		local en=$(uci -q get "camera.${s}.enabled" || echo "0")
+		local rec=$(uci -q get "camera.${s}.record_247" || echo "1")
+		if [ "$en" = "1" ] && [ "$rec" = "1" ]; then
+			pgrep -f "cloud_cam_recorder_daemon\.sh loop ${s}$" >/dev/null 2>&1 || \
+				/usr/bin/cloud_cam_recorder_daemon.sh loop "$s" >/dev/null 2>&1 &
+			started=$((started + 1))
+		fi
+	done
+	if [ "$started" -gt 0 ]; then
+		/usr/bin/cloud_cam_recorder_daemon.sh master >/dev/null 2>&1 &
+		/usr/bin/cctv_bot_daemon.sh start >/dev/null 2>&1
+		logger -t cloud_cam_nvr "24/7 NVR Recording Engine activated (${started} cameras)"
+	fi
+	echo "{\"status\":\"ok\",\"record_247\":1,\"active\":${started}}"
+}
+
+reload_daemon() {
+	ensure_ffmpeg || return 0
+	mkdir -p "$CACHE_DIR" /var/lock
+	local s="" en="" rec="" r_url="" old_url="" cid="" active_cnt=0
+
+	# Stop loops that were removed, disabled, or changed RTSP URL
+	for pidf in /var/run/cctv_loop_*.pid; do
+		[ -f "$pidf" ] || continue
+		cid="${pidf#/var/run/cctv_loop_}"
+		cid="${cid%.pid}"
+		en=$(uci -q get "camera.${cid}.enabled" || echo "0")
+		rec=$(uci -q get "camera.${cid}.record_247" || echo "1")
+		r_url=$(uci -q get "camera.${cid}.rtsp_url" || echo "")
+		local new_hash=""
+		[ -n "$r_url" ] && new_hash=$(printf '%s\n' "$r_url" | md5sum | awk '{print $1}')
+		old_url=$(cat "/tmp/.cam_loop_url_${cid}" 2>/dev/null || echo "")
+		if [ "$en" != "1" ] || [ "$rec" = "0" ] || [ -z "$r_url" ] || { [ -n "$old_url" ] && [ "$old_url" != "$new_hash" ]; }; then
+			stop_single_loop "$cid"
+		fi
+	done
+
+	uci set camera.settings=settings
+	uci set camera.settings.record_247='1'
+	uci commit camera
+
+	# Start any newly enabled camera loops without disturbing unaffected cameras
+	for s in $(uci show camera 2>/dev/null | grep "=camera$" | cut -d'.' -f2 | cut -d'=' -f1); do
+		en=$(uci -q get "camera.${s}.enabled" || echo "0")
+		rec=$(uci -q get "camera.${s}.record_247" || echo "1")
+		if [ "$en" = "1" ] && [ "$rec" != "0" ]; then
+			active_cnt=$((active_cnt + 1))
+			if ! pgrep -f "cloud_cam_recorder_daemon\.sh loop ${s}$" >/dev/null 2>&1; then
+				/usr/bin/cloud_cam_recorder_daemon.sh loop "$s" >/dev/null 2>&1 &
+			fi
+		fi
+	done
+
+	if [ "$active_cnt" -gt 0 ]; then
+		pgrep -f "cloud_cam_recorder_daemon\.sh master" >/dev/null 2>&1 || \
+			/usr/bin/cloud_cam_recorder_daemon.sh master >/dev/null 2>&1 &
+	fi
+	logger -t cloud_cam_nvr "Non-disruptive NVR reload complete (active cameras: ${active_cnt})"
+}
+
+stop_daemon() {
+	uci -q set camera.settings.record_247='0'
+	uci -q commit camera
+	for p in $(pgrep -f "ffmpeg.*cctv_cache" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+	for p in $(pgrep -f "cloud_cam_recorder_daemon\.sh (loop|master)" 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+	rm -f /var/lock/cctv_loop_*.lock /var/run/cctv_loop_*.pid /tmp/.cam_loop_url_* "$PID_FILE"
+	logger -t cloud_cam_nvr "24/7 NVR Recording Engine stopped"
+}
+
+status_daemon() {
+	local running=0
+	is_running && running=1
+	echo "{\"status\":\"ok\",\"running\":$running}"
+}
+
+case "$1" in
+	loop) run_camera_loop "$2" ;;
+	master) master_loop ;;
+	start) start_daemon ;;
+	reload) reload_daemon ;;
+	stop) stop_daemon ;;
+	restart) stop_daemon; sleep 2; start_daemon ;;
+	status) status_daemon ;;
+	*) echo "Usage: $0 {start|reload|stop|restart|status|loop|master}"; exit 1 ;;
+esac
