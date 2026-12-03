@@ -8,7 +8,7 @@ STOP=10
 start() {
 	# 1. Tu dong nhan dien phan cung (RAM tier + SoC) va toi uu he thong
 	if [ -x /usr/bin/device_opt.sh ]; then
-		/usr/bin/device_opt.sh apply >/dev/null 2>&1
+		/usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 	fi
 
 	# 2. Bao dam lich cron tu dong cap nhat Micro AdShield luc 04:00 sang moi ngay
@@ -18,10 +18,10 @@ start() {
 		/etc/init.d/cron restart >/dev/null 2>&1
 	fi
 
-	# 3. Tu dong bat Micro AdShield + Clean DNS trong RAM neu khong bi tat thu cong
+	# 3. Tu dong bat Micro AdShield + Clean DNS trong RAM neu khong bi tat thu cong va khong o che do Mesh Node
 	local ad_st=""
 	[ -f /etc/config/adshield_status ] && ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
-	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ]; then
+	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
 		if [ ! -s /tmp/dnsmasq.d/adblock.conf ]; then
 			( sleep 5; /usr/bin/adshield on >/dev/null 2>&1 ) &
 		fi

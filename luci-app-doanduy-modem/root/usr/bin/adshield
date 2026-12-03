@@ -24,7 +24,7 @@ case "$1" in
             exit 0
         fi
         ;;
-    on|start|off|stop|family|add_block|add_allow)
+    on|start|off|stop|family|add_block|add_allow|reload|refresh)
         flock -w 90 201 2>/dev/null || exit 1
         ;;
 esac
@@ -169,6 +169,10 @@ remove_firewall_rules() {
             iptables -t nat -D PREROUTING -i "$d" -p tcp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
             iptables -D FORWARD -i "$d" -p tcp --dport 853 -j REJECT 2>/dev/null
             iptables -D FORWARD -i "$d" -p udp --dport 853 -j REJECT 2>/dev/null
+            iptables -D FORWARD -i "$d" -d 0.0.0.0 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
+            iptables -D FORWARD -i "$d" -d 127.0.0.1 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
+            iptables -D FORWARD -i "$d" -d 0.0.0.0 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
+            iptables -D FORWARD -i "$d" -d 127.0.0.1 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
         done
     fi
     rm -f /etc/nftables.d/adshield.nft "$NFT_FILE" 2>/dev/null
@@ -403,12 +407,15 @@ EOF_FAMILY
             if ($0 == "") next
             dom = tolower($0)
 
-            # 1. QUY TẮC BẤT DI BẤT DỊCH: LUÔN CHẶN MÁY CHỦ QUẢNG CÁO & TRACKING
+            # 1. QUY TẮC BẤT DI BẤT DỊCH: LUÔN CHẶN MÁY CHỦ QUẢNG CÁO, TRACKING & DOH CANARY/BOOTSTRAP
             is_ad_domain = 0
             if (dom ~ /(doubleclick\.net|googlesyndication\.com|googleadservices\.com|googletagservices\.com|adservice\.google|ads\.google)/) {
                 is_ad_domain = 1
             }
             if (dom ~ /^(ads|tracking|adsmol)\.zalo/ || dom ~ /^(ads|tracking)\.shopee/ || dom ~ /^(ads|analytics)\.tiktok/) {
+                is_ad_domain = 1
+            }
+            if (dom == "use-application-dns.net" || dom == "mask.icloud.com" || dom == "mask-h2.icloud.com" || dom == "mask-api.fe.apple-dns.net" || dom == "mask-api.icloud.com" || dom == "mask.apple-dns.net" || dom == "apple-dns.net" || dom == "cloudflare-dns.com" || dom == "dns.google" || dom == "dns.google.com") {
                 is_ad_domain = 1
             }
 
@@ -677,10 +684,14 @@ do_update() {
 
 case "$1" in
     on|start)
+        if [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
+            echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), không bật Micro AdShield để tránh xung đột DNS."}'
+            exit 0
+        fi
         ensure_dnsmasq_config
-        generate_blocklist
+        generate_blocklist || { echo '{"success":false,"message":"Lỗi kiểm tra cú pháp bộ lọc Micro AdShield!"}'; exit 1; }
         echo "1" > "$STATUS_FILE"
-        reload_dns
+        reload_dns full
         apply_firewall_rules
         cnt=$(count_rules)
         fam=$(cat "$FAMILY_FILE" 2>/dev/null || echo 0)
@@ -689,7 +700,7 @@ case "$1" in
     off|stop)
         rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
         echo "0" > "$STATUS_FILE"
-        reload_dns
+        reload_dns full
         remove_firewall_rules
         echo '{"success":true,"status":"inactive","rules":0,"family":0,"dns_hijack":0,"message":"Đã tắt Micro AdShield, gỡ bỏ quy tắc DNS Hijack."}'
         ;;
@@ -710,8 +721,7 @@ case "$1" in
             on)
                 echo "1" > "$FAMILY_FILE"
                 if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                    generate_blocklist
-                    reload_dns
+                    generate_blocklist && reload_dns full
                     apply_firewall_rules
                 fi
                 cnt=$(count_rules)
@@ -720,8 +730,7 @@ case "$1" in
             off)
                 echo "0" > "$FAMILY_FILE"
                 if [ -f "$CONF_FILE" ]; then
-                    generate_blocklist
-                    reload_dns
+                    generate_blocklist && reload_dns full
                 fi
                 cnt=$(count_rules)
                 echo "{\"success\":true,\"family\":0,\"rules\":$cnt,\"message\":\"Đã tắt Chế độ Bảo Vệ Trẻ Em.\"}"
@@ -739,8 +748,7 @@ case "$1" in
             sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
             echo "+${dom}" >> "$CUSTOM_FILE"
             if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                generate_blocklist
-                reload_dns
+                generate_blocklist && reload_dns full
             fi
             echo "{\"success\":true,\"action\":\"blocked\",\"domain\":\"$dom\"}"
         else
@@ -753,8 +761,7 @@ case "$1" in
             sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
             echo "-${dom}" >> "$CUSTOM_FILE"
             if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                generate_blocklist
-                reload_dns
+                generate_blocklist && reload_dns full
             fi
             echo "{\"success\":true,\"action\":\"allowed\",\"domain\":\"$dom\"}"
         else
@@ -762,10 +769,14 @@ case "$1" in
         fi
         ;;
     reload|refresh)
+        if [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
+            echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), bỏ qua làm mới Micro AdShield."}'
+            exit 0
+        fi
         if [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
             ensure_dnsmasq_config
-            generate_blocklist
-            reload_dns
+            generate_blocklist || { echo '{"success":false,"message":"Lỗi kiểm tra cú pháp bộ lọc Micro AdShield!"}'; exit 1; }
+            reload_dns full
             apply_firewall_rules
             cnt=$(count_rules)
             echo "{\"success\":true,\"rules\":$cnt,\"message\":\"Đã làm mới bộ lọc Micro AdShield!\"}"

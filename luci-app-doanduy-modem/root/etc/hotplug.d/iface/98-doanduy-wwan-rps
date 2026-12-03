@@ -12,6 +12,18 @@ nprocs=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 [ "$nprocs" -gt 16 ] && nprocs=16
 full_mask=$(( (1 << nprocs) - 1 ))
 
+# Detect xHCI/MHI IRQ CPU(s) first so both big.LITTLE and symmetric CPUs can avoid them when non-zero CPUs remain
+irq_mask=0
+if [ -r /proc/interrupts ]; then
+    for irq in $(awk '/xhci-hcd|mhi/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
+        aff_hex=$(cat "/proc/irq/${irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)
+        aff_hex=$(printf '%s' "$aff_hex" | tr -cd '0-9a-fA-F')
+        [ -n "$aff_hex" ] || continue
+        aff_dec=$((0x${aff_hex}))
+        [ "$aff_dec" -gt 0 ] && [ "$aff_dec" -lt "$full_mask" ] && irq_mask=$((irq_mask | aff_dec))
+    done
+fi
+
 # 1. Detect big.LITTLE (e.g. Rockchip RK3399/RK3588) and target ONLY max-freq BIG cores
 max_f=0; min_f=999999999; big_mask=0; c=0
 while [ "$c" -lt "$nprocs" ]; do
@@ -31,7 +43,8 @@ if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
         [ "$f" -eq "$max_f" ] 2>/dev/null && big_mask=$((big_mask | (1 << c)))
         c=$((c + 1))
     done
-    mask_int="$big_mask"
+    mask_int=$((big_mask & ~irq_mask))
+    [ "$mask_int" -eq 0 ] && mask_int="$big_mask"
 else
     # 2. Symmetric CPU: deduplicate SMT siblings on x86_64
     avail_mask="$full_mask"
@@ -46,18 +59,6 @@ else
                 *) seen_grp="${seen_grp}${sib},"; avail_mask=$((avail_mask | (1 << c))) ;;
             esac
             c=$((c + 1))
-        done
-    fi
-
-    # Avoid CPU(s) handling xhci-hcd / mhi USB/PCIe IRQs when effective_affinity is pinned (< full_mask)
-    irq_mask=0
-    if [ -r /proc/interrupts ]; then
-        for irq in $(awk '/xhci-hcd|mhi/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
-            aff_hex=$(cat "/proc/irq/${irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)
-            aff_hex=$(printf '%s' "$aff_hex" | tr -cd '0-9a-fA-F')
-            [ -n "$aff_hex" ] || continue
-            aff_dec=$((0x${aff_hex}))
-            [ "$aff_dec" -gt 0 ] && [ "$aff_dec" -lt "$full_mask" ] && irq_mask=$((irq_mask | aff_dec))
         done
     fi
 

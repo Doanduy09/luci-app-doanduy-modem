@@ -168,37 +168,52 @@ probe_renew_port() {
 
 port=$(probe_renew_port)
 
-# 1. Xac dinh SIM hien tai (Tu file tam hoac modem thuc te; TUYET DOI KHONG gia mao VIP)
+# 1. Xac dinh SIM hien tai TRUC TIEP tu dung cong AT dang gui (tranh doc nham ICCID modem khac/cache cu)
 cur_iccid=""
-for p in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
-    if [ -f "$p" ]; then
-        match=$(grep -oE '[0-9]{18,22}' "$p" | head -1)
-        if [ -n "$match" ]; then
-            cur_iccid="$match"
-            break
-        fi
-    fi
-done
-
-if [ -z "$cur_iccid" ] && { [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
-    cur_iccid=$(/usr/bin/read_pcie_sms.lua --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-    [ -z "$cur_iccid" ] && cur_iccid=$(/usr/bin/read_pcie_sms.lua --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+if [ -c "$port" ]; then
+    case "$port" in
+        /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
+            if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                if command -v modem_lock_run >/dev/null 2>&1; then
+                    cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                else
+                    cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$cur_iccid" ] && cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                fi
+            fi
+            ;;
+        /dev/tty*)
+            if command -v sms_tool >/dev/null 2>&1; then
+                cur_iccid=$(modem_lock_run sms_tool -d "$port" -D at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run sms_tool -d "$port" -D at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+            fi
+            if [ -z "$cur_iccid" ] && command -v atinout >/dev/null 2>&1; then
+                cur_iccid=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$port" - 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+            fi
+            if [ -z "$cur_iccid" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                if command -v modem_lock_run >/dev/null 2>&1; then
+                    cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                else
+                    cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$cur_iccid" ] && cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                fi
+            fi
+            ;;
+    esac
 fi
 
-if [ -z "$cur_iccid" ] && [ -c "$port" ]; then
-    case "$port" in /dev/tty*)
-        if command -v sms_tool >/dev/null 2>&1; then
-            cur_iccid=$(modem_lock_run sms_tool -d "$port" -D at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-            [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run sms_tool -d "$port" -D at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+if [ -z "$cur_iccid" ] && [ "$is_manual" -eq 1 ]; then
+    for p in /tmp/sms_current_iccid /tmp/current_sim_iccid /etc/config/last_known_iccid; do
+        if [ -f "$p" ]; then
+            match=$(grep -oE '[0-9]{18,22}' "$p" 2>/dev/null | head -1)
+            if [ -n "$match" ]; then
+                cur_iccid="$match"
+                break
+            fi
         fi
-        if [ -z "$cur_iccid" ] && command -v atinout >/dev/null 2>&1; then
-            cur_iccid=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$port" - 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-        fi
-    ;; esac
-fi
-
-if [ -z "$cur_iccid" ] && [ -f /etc/config/last_known_iccid ]; then
-    cur_iccid=$(grep -oE '[0-9]{18,22}' /etc/config/last_known_iccid 2>/dev/null | head -1)
+    done
 fi
 
 if [ -n "$cur_iccid" ]; then
@@ -453,21 +468,30 @@ if [ "$pkg_sent" -ne 1 ] || [ "$y_sent" -ne 1 ]; then
 fi
 rm -f "$pkg_state"
 
-# Ghi nhớ Circuit Breaker ngay sau khi gửi 1 bộ SMS thành công (tránh trùng lặp với kiểm tra +60s)
-echo "${today}|${target_epoch}|${renew_pkg}" > "$LAST_SENT_FILE"
+# Ghi nhớ Circuit Breaker ngay sau khi gửi 1 bộ SMS thành công (kèm ICCID tránh nhầm SIM khi hot-swap)
+echo "${today}|${target_epoch}|${renew_pkg}|${cur_iccid}" > "$LAST_SENT_FILE"
 touch "/tmp/sms_scheduled_sent_$today"
 sync
 
 sleep 5
 
-# Pha 3: Tái kích hoạt interface 5G để đổi IP WAN
-log "📶 [Pha 3/4] Tái kích hoạt interface 5G để nhận IP WAN mới sạch sẽ..."
-( ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null || ifup wan 2>/dev/null ) >/dev/null 2>&1 &
+# Pha 3: Tái kích hoạt interface 5G để đổi IP WAN (hỗ trợ cả mhi/wwan0/eth2 FM350-GL)
+META_IFACE=""; META_IFNAME=""
+[ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null || true
+log "📶 [Pha 3/4] Tái kích hoạt interface 5G (${META_IFACE:-duydoan_5g}) để nhận IP WAN mới sạch sẽ..."
+if [ -n "$META_IFACE" ]; then
+    ( ifup "$META_IFACE" 2>/dev/null || ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null ) >/dev/null 2>&1 &
+else
+    ( ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null || ifup wan 2>/dev/null ) >/dev/null 2>&1 &
+fi
 sleep 5
 
-new_ip=$(ip -4 addr show mhi_hwip0 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
-[ -z "$new_ip" ] && new_ip=$(ip -4 addr show wwan0 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
-[ -z "$new_ip" ] && new_ip=$(ip -4 addr show usb0 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
+new_ip=""
+for _if in "$META_IFNAME" mhi_hwip0 wwan0 eth2 usb0; do
+    [ -n "$_if" ] || continue
+    new_ip=$(ip -4 addr show "$_if" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
+    [ -n "$new_ip" ] && break
+done
 log "🎯 [Hoàn tất] Modem đã tái kết nối sóng thành công! IP WAN mới: ${new_ip:-Đang đàm phán DHCP...}"
 
 echo "{\"status\":\"sent\",\"package\":\"$renew_pkg\",\"dest\":\"$renew_dest\",\"time\":\"$(TZ='<+07>-7' date '+%H:%M:%S %d/%m/%Y')\",\"target_time\":\"$target_hhmmss\",\"new_ip\":\"${new_ip:-Mới}\"}" > /tmp/last_renew_success.json

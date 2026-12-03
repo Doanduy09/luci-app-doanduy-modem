@@ -376,10 +376,19 @@ ensure_mesh_uci() {
 		uci -q set "${MESH_UCI}.mesh.ssid=${DEFAULT_MESH_SSID}"
 		uci -q set "${MESH_UCI}.mesh.key=${DEFAULT_MESH_KEY}"
 		uci -q set "${MESH_UCI}.mesh.wifi_sync_mode=master"
+		uci -q set "${MESH_UCI}.mesh.cluster_id=$(hexdump -vn 8 -e '"%02x"' /dev/urandom 2>/dev/null || echo 'ddmesh01')"
 		uci -q commit "$MESH_UCI"
-	elif [ -z "$(uci -q get "${MESH_UCI}.mesh.wifi_sync_mode" 2>/dev/null)" ]; then
-		uci -q set "${MESH_UCI}.mesh.wifi_sync_mode=master"
-		uci -q commit "$MESH_UCI"
+	else
+		local u_chg=0
+		if [ -z "$(uci -q get "${MESH_UCI}.mesh.wifi_sync_mode" 2>/dev/null)" ]; then
+			uci -q set "${MESH_UCI}.mesh.wifi_sync_mode=master"
+			u_chg=1
+		fi
+		if [ -z "$(uci -q get "${MESH_UCI}.mesh.cluster_id" 2>/dev/null)" ]; then
+			uci -q set "${MESH_UCI}.mesh.cluster_id=$(hexdump -vn 8 -e '"%02x"' /dev/urandom 2>/dev/null || echo 'ddmesh01')"
+			u_chg=1
+		fi
+		[ "$u_chg" = "1" ] && uci -q commit "$MESH_UCI"
 	fi
 }
 
@@ -395,6 +404,7 @@ get_mesh_cfg() {
 	[ -z "$CFG_SSID" ] && CFG_SSID="$DEFAULT_MESH_SSID"
 	CFG_KEY=$(uci -q get "${MESH_UCI}.mesh.key" 2>/dev/null)
 	[ -z "$CFG_KEY" ] && CFG_KEY="$DEFAULT_MESH_KEY"
+	CFG_CLUSTER_ID=$(uci -q get "${MESH_UCI}.mesh.cluster_id" 2>/dev/null)
 	CFG_WIFI_SYNC_MODE=$(uci -q get "${MESH_UCI}.mesh.wifi_sync_mode" 2>/dev/null)
 	[ -z "$CFG_WIFI_SYNC_MODE" ] && CFG_WIFI_SYNC_MODE="master"
 	CFG_PREFER_RELAY=$(uci -q get "${MESH_UCI}.mesh.prefer_relay" 2>/dev/null)
@@ -1682,7 +1692,7 @@ ensure_node_system_hygiene() {
 
 # Tắt/mở dịch vụ tối ưu theo vai trò Router Phụ (L2 Bridge / L3 Mesh) và tự khôi phục 100% khi về Router Chính/Standalone
 sync_node_services() {
-	local mode="${1:-l3_node}" s was_en ad_cur gw key val
+	local mode="${1:-l3_node}" s ad_cur gw key val restore_err=0
 	local pause_svcs="odhcpd sqm passwall passwall2"
 	local snap_svcs="dnsmasq odhcpd sqm passwall passwall2 smart_modem_watchdog"
 
@@ -1697,17 +1707,18 @@ sync_node_services() {
 		fi
 
 		if [ ! -f "$NODE_SVC_STATE_FILE" ]; then
-			: > "$NODE_SVC_STATE_FILE"
+			: > "${NODE_SVC_STATE_FILE}.tmp"
 			for s in $snap_svcs; do
 				[ -x "/etc/init.d/$s" ] || continue
 				if /etc/init.d/"$s" enabled >/dev/null 2>&1; then
-					echo "${s}=1" >> "$NODE_SVC_STATE_FILE"
+					echo "${s}=1" >> "${NODE_SVC_STATE_FILE}.tmp"
 				else
-					echo "${s}=0" >> "$NODE_SVC_STATE_FILE"
+					echo "${s}=0" >> "${NODE_SVC_STATE_FILE}.tmp"
 				fi
 			done
 			ad_cur=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
-			echo "adshield=${ad_cur:-0}" >> "$NODE_SVC_STATE_FILE"
+			echo "adshield=${ad_cur:-0}" >> "${NODE_SVC_STATE_FILE}.tmp"
+			mv -f "${NODE_SVC_STATE_FILE}.tmp" "$NODE_SVC_STATE_FILE" 2>/dev/null || true
 		fi
 
 		touch "$NODE_PAUSED_FLAG" 2>/dev/null || true
@@ -1735,7 +1746,10 @@ sync_node_services() {
 			[ -n "$gw" ] || gw="192.168.1.1"
 			printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
 		elif [ "$mode" = "l3_node" ]; then
-			[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+			if [ -x /etc/init.d/dnsmasq ]; then
+				/etc/init.d/dnsmasq enable >/dev/null 2>&1 || true
+				/etc/init.d/dnsmasq start >/dev/null 2>&1 || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+			fi
 		fi
 
 		echo "$mode" > "$NODE_SVC_MODE_FILE" 2>/dev/null || true
@@ -1753,20 +1767,23 @@ sync_node_services() {
 					dnsmasq|odhcpd|sqm|passwall|passwall2|smart_modem_watchdog)
 						[ -x "/etc/init.d/$key" ] || continue
 						if [ "$val" = "1" ]; then
-							/etc/init.d/"$key" enable >/dev/null 2>&1 || true
-							/etc/init.d/"$key" start >/dev/null 2>&1 || true
+							/etc/init.d/"$key" enable >/dev/null 2>&1 || restore_err=1
+							/etc/init.d/"$key" start >/dev/null 2>&1 || restore_err=1
 						fi
 						;;
 				esac
 			done < "$NODE_SVC_STATE_FILE"
-			rm -f "$NODE_SVC_STATE_FILE" 2>/dev/null || true
-			log_mesh "Khôi phục 100% dịch vụ gốc trước khi làm Router Phụ."
+			if [ "$restore_err" -eq 0 ]; then
+				rm -f "$NODE_SVC_STATE_FILE" 2>/dev/null || true
+				log_mesh "Khôi phục 100% dịch vụ gốc trước khi làm Router Phụ."
+			else
+				log_mesh "Cảnh báo: một số dịch vụ chưa khởi động lại được -> giữ lại snapshot để thử lại."
+			fi
 		else
-			for s in dnsmasq odhcpd; do
-				[ -x "/etc/init.d/$s" ] || continue
-				/etc/init.d/"$s" enable >/dev/null 2>&1 || true
-				/etc/init.d/"$s" start >/dev/null 2>&1 || true
-			done
+			if [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && [ -x /etc/init.d/dnsmasq ] && ! pidof dnsmasq >/dev/null 2>&1; then
+				/etc/init.d/dnsmasq enable >/dev/null 2>&1 || true
+				/etc/init.d/dnsmasq start >/dev/null 2>&1 || true
+			fi
 		fi
 	fi
 }
@@ -3279,8 +3296,8 @@ reconcile_once() {
 	cur_role=$(get_active_role)
 	now_s=$(mono_now)
 
-	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (192.168.1.1)
-	if check_direct_internet; then
+	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (trừ khi user khóa cứng CFG_MODE=node)
+	if [ "$CFG_MODE" != "node" ] && check_direct_internet; then
 		is_epoch_current "$my_epoch" || return 0
 		if [ "$cur_role" = "node" ]; then
 			streak=$(cat "$DIRECT_OK_STREAK_FILE" 2>/dev/null || echo 0)
@@ -3672,22 +3689,25 @@ case "$1" in
 	wifi_applied)
 		run_locked handle_wifi_applied_cmd >/dev/null 2>&1 || true
 		;;
+	sync_l2_boot)
+		is_r1_lan_tunnel_active && run_locked_try sync_node_services l2_node >/dev/null 2>&1 || true
+		;;
 	status)
-		if [ -s "$CACHE_FILE" ]; then
+		if ! pgrep -f "/usr/bin/auto_mesh daemon" >/dev/null 2>&1 && ! is_r1_lan_tunnel_active; then
+			en_uci=$(uci -q get "${MESH_UCI}.mesh.enabled" 2>/dev/null)
+			md_uci=$(uci -q get "${MESH_UCI}.mesh.mode" 2>/dev/null | tr -cd 'a-z_')
+			[ "$en_uci" = "1" ] && en_js=true || en_js=false
+			echo "{\"success\":true,\"enabled\":${en_js},\"daemon_running\":false,\"searching\":false,\"cfg_mode\":\"$(json_esc "${md_uci:-auto}")\",\"role\":\"standalone\"}"
+		elif [ -s "$CACHE_FILE" ]; then
 			now_t=$(date +%s)
 			m_t=$(jsonfilter -i "$CACHE_FILE" -e '@.ts' 2>/dev/null || echo 0)
 			cat "$CACHE_FILE"
 			{ [ $((now_t - ${m_t:-0})) -gt 6 ] || [ "$now_t" -lt "${m_t:-0}" ]; } && ( /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 & )
 		else
-			run_locked_try refresh_status_cache || true
-			if [ -s "$CACHE_FILE" ]; then
-				cat "$CACHE_FILE"
-			else
-				en_uci=$(uci -q get "${MESH_UCI}.mesh.enabled" 2>/dev/null)
-				md_uci=$(uci -q get "${MESH_UCI}.mesh.mode" 2>/dev/null | tr -cd 'a-z_')
-				[ "$en_uci" = "1" ] && en_js=true || en_js=false
-				echo "{\"success\":true,\"enabled\":${en_js},\"busy\":true,\"cfg_mode\":\"$(json_esc "${md_uci:-auto}")\",\"role\":\"unknown\"}"
-			fi
+			en_uci=$(uci -q get "${MESH_UCI}.mesh.enabled" 2>/dev/null)
+			md_uci=$(uci -q get "${MESH_UCI}.mesh.mode" 2>/dev/null | tr -cd 'a-z_')
+			[ "$en_uci" = "1" ] && en_js=true || en_js=false
+			echo "{\"success\":true,\"enabled\":${en_js},\"busy\":true,\"searching\":false,\"cfg_mode\":\"$(json_esc "${md_uci:-auto}")\",\"role\":\"unknown\"}"
 		fi
 		;;
 	refresh_cache)

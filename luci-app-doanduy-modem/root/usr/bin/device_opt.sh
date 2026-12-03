@@ -222,14 +222,21 @@ apply_soc_tuning() {
 		done
 	fi
 
-	# 3. Re-apply 5G WWAN RPS if duydoan_5g is active
-	if [ -f /etc/hotplug.d/iface/98-doanduy-wwan-rps ] && ifstatus duydoan_5g 2>/dev/null | grep -q '"up": true'; then
-		ACTION=ifup INTERFACE=duydoan_5g sh /etc/hotplug.d/iface/98-doanduy-wwan-rps >/dev/null 2>&1 || true
+	# 3. Re-apply RPS on all active interfaces using proto=duydoan5g
+	local wifc
+	if [ -f /etc/hotplug.d/iface/98-doanduy-wwan-rps ]; then
+		for wifc in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p"); do
+			if ifstatus "$wifc" 2>/dev/null | grep -q '"up": true'; then
+				ACTION=ifup INTERFACE="$wifc" sh /etc/hotplug.d/iface/98-doanduy-wwan-rps >/dev/null 2>&1 || true
+			fi
+		done
 	fi
 }
 
 cmd_apply() {
 	detect_hw
+	uci -q delete system.@system[0].doanduy_opt_disabled 2>/dev/null || true
+	uci commit system 2>/dev/null || true
 	mkdir -p /etc/sysctl.d
 	local cc="cubic" qdisc="fq_codel"
 	if echo "$AVAIL_CC" | grep -qw bbr; then
@@ -313,6 +320,8 @@ cmd_offload() {
 
 cmd_reset() {
 	rm -f "$OPT_CONF" "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
+	uci -q set system.@system[0].doanduy_opt_disabled='1' 2>/dev/null || true
+	uci commit system 2>/dev/null || true
 	sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
 	sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
 	/etc/init.d/sysctl reload >/dev/null 2>&1 || true
@@ -322,6 +331,10 @@ cmd_reset() {
 case "$1" in
 	status) cmd_status ;;
 	apply)  cmd_apply ;;
+	apply_boot)
+		[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && exit 0
+		cmd_apply >/dev/null 2>&1
+		;;
 	offload) cmd_offload "$2" ;;
 	reset)  cmd_reset ;;
 	*)      cmd_status ;;
