@@ -2,6 +2,7 @@
 # [VERIFIED-GOLDEN: doanduy-wwan-rps-multicore | 2026-12-03 | DO NOT MODIFY UNLESS TARGETED]
 # Apply optimal RPS to the data link owned by the DoanDuy 5G interface (2..16+ cores, big.LITTLE, x86 SMT, avoid xHCI/MHI IRQ CPU).
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && exit 0
 [ -n "$INTERFACE" ] && [ "$(uci -q get "network.$INTERFACE.proto")" = duydoan5g ] || exit 0
 link=$(ifstatus "$INTERFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 case "$link" in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
@@ -19,7 +20,7 @@ if [ -r /proc/interrupts ]; then
         aff_hex=$(cat "/proc/irq/${irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)
         aff_hex=$(printf '%s' "$aff_hex" | tr -cd '0-9a-fA-F')
         [ -n "$aff_hex" ] || continue
-        aff_dec=$((0x${aff_hex}))
+        aff_dec=$(( (0x${aff_hex}) & full_mask ))
         [ "$aff_dec" -gt 0 ] && [ "$aff_dec" -lt "$full_mask" ] && irq_mask=$((irq_mask | aff_dec))
     done
 fi
@@ -46,7 +47,7 @@ if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
     mask_int=$((big_mask & ~irq_mask))
     [ "$mask_int" -eq 0 ] && mask_int="$big_mask"
 else
-    # 2. Symmetric CPU: deduplicate SMT siblings on x86_64
+    # 2. Symmetric CPU: deduplicate SMT siblings on x86_64 (prefer clean sibling before falling back to IRQ-bearing sibling)
     avail_mask="$full_mask"
     arch=$(uname -m 2>/dev/null)
     if [ "$arch" = "x86_64" ] && [ -r /sys/devices/system/cpu/cpu0/topology/thread_siblings_list ]; then
@@ -56,7 +57,20 @@ else
             [ -n "$sib" ] || sib="$c"
             case "$seen_grp" in
                 *",${sib},"*) ;;
-                *) seen_grp="${seen_grp}${sib},"; avail_mask=$((avail_mask | (1 << c))) ;;
+                *)
+                    seen_grp="${seen_grp}${sib},"
+                    best_c="$c"; cc=0
+                    while [ "$cc" -lt "$nprocs" ]; do
+                        csib=$(cat "/sys/devices/system/cpu/cpu${cc}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
+                        [ -n "$csib" ] || csib="$cc"
+                        if [ "$csib" = "$sib" ] && [ $((irq_mask & (1 << cc))) -eq 0 ]; then
+                            best_c="$cc"
+                            break
+                        fi
+                        cc=$((cc + 1))
+                    done
+                    avail_mask=$((avail_mask | (1 << best_c)))
+                    ;;
             esac
             c=$((c + 1))
         done

@@ -1692,7 +1692,7 @@ ensure_node_system_hygiene() {
 
 # Tắt/mở dịch vụ tối ưu theo vai trò Router Phụ (L2 Bridge / L3 Mesh) và tự khôi phục 100% khi về Router Chính/Standalone
 sync_node_services() {
-	local mode="${1:-l3_node}" s ad_cur gw key val restore_err=0
+	local mode="${1:-l3_node}" s ad_cur gw key val restore_err=0 want_adshield=0
 	local pause_svcs="odhcpd sqm passwall passwall2"
 	local snap_svcs="dnsmasq odhcpd sqm passwall passwall2 smart_modem_watchdog"
 
@@ -1707,18 +1707,18 @@ sync_node_services() {
 		fi
 
 		if [ ! -f "$NODE_SVC_STATE_FILE" ]; then
-			: > "${NODE_SVC_STATE_FILE}.tmp"
+			: > "${NODE_SVC_STATE_FILE}.tmp" || return 1
 			for s in $snap_svcs; do
 				[ -x "/etc/init.d/$s" ] || continue
 				if /etc/init.d/"$s" enabled >/dev/null 2>&1; then
-					echo "${s}=1" >> "${NODE_SVC_STATE_FILE}.tmp"
+					echo "${s}=1" >> "${NODE_SVC_STATE_FILE}.tmp" || { rm -f "${NODE_SVC_STATE_FILE}.tmp"; return 1; }
 				else
-					echo "${s}=0" >> "${NODE_SVC_STATE_FILE}.tmp"
+					echo "${s}=0" >> "${NODE_SVC_STATE_FILE}.tmp" || { rm -f "${NODE_SVC_STATE_FILE}.tmp"; return 1; }
 				fi
 			done
 			ad_cur=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
-			echo "adshield=${ad_cur:-0}" >> "${NODE_SVC_STATE_FILE}.tmp"
-			mv -f "${NODE_SVC_STATE_FILE}.tmp" "$NODE_SVC_STATE_FILE" 2>/dev/null || true
+			echo "adshield=${ad_cur:-0}" >> "${NODE_SVC_STATE_FILE}.tmp" || { rm -f "${NODE_SVC_STATE_FILE}.tmp"; return 1; }
+			mv -f "${NODE_SVC_STATE_FILE}.tmp" "$NODE_SVC_STATE_FILE" 2>/dev/null || { rm -f "${NODE_SVC_STATE_FILE}.tmp"; return 1; }
 		fi
 
 		touch "$NODE_PAUSED_FLAG" 2>/dev/null || true
@@ -1746,7 +1746,7 @@ sync_node_services() {
 			[ -n "$gw" ] || gw="192.168.1.1"
 			printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
 		elif [ "$mode" = "l3_node" ]; then
-			if [ -x /etc/init.d/dnsmasq ]; then
+			if [ -x /etc/init.d/dnsmasq ] && ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ]; then
 				/etc/init.d/dnsmasq enable >/dev/null 2>&1 || true
 				/etc/init.d/dnsmasq start >/dev/null 2>&1 || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
 			fi
@@ -1760,21 +1760,29 @@ sync_node_services() {
 			while IFS='=' read -r key val; do
 				case "$key" in
 					adshield)
-						if [ "$val" = "1" ] && [ -x /usr/bin/adshield ]; then
-							/usr/bin/adshield on >/dev/null 2>&1 &
-						fi
+						[ "$val" = "1" ] && want_adshield=1
 						;;
 					dnsmasq|odhcpd|sqm|passwall|passwall2|smart_modem_watchdog)
 						[ -x "/etc/init.d/$key" ] || continue
 						if [ "$val" = "1" ]; then
 							/etc/init.d/"$key" enable >/dev/null 2>&1 || restore_err=1
 							/etc/init.d/"$key" start >/dev/null 2>&1 || restore_err=1
+						elif [ "$val" = "0" ]; then
+							/etc/init.d/"$key" disable >/dev/null 2>&1 || true
 						fi
 						;;
 				esac
 			done < "$NODE_SVC_STATE_FILE"
+			if pidof dnsmasq >/dev/null 2>&1; then
+				printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > /tmp/resolv.conf 2>/dev/null || true
+			fi
 			if [ "$restore_err" -eq 0 ]; then
 				rm -f "$NODE_SVC_STATE_FILE" 2>/dev/null || true
+				if [ "$want_adshield" -eq 1 ] && [ -x /usr/bin/adshield ]; then
+					if ! /usr/bin/adshield on >/dev/null 2>&1; then
+						log_mesh "Cảnh báo: chưa khôi phục được AdShield sau khi rời Router Phụ."
+					fi
+				fi
 				log_mesh "Khôi phục 100% dịch vụ gốc trước khi làm Router Phụ."
 			else
 				log_mesh "Cảnh báo: một số dịch vụ chưa khởi động lại được -> giữ lại snapshot để thử lại."
@@ -1783,6 +1791,9 @@ sync_node_services() {
 			if [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && [ -x /etc/init.d/dnsmasq ] && ! pidof dnsmasq >/dev/null 2>&1; then
 				/etc/init.d/dnsmasq enable >/dev/null 2>&1 || true
 				/etc/init.d/dnsmasq start >/dev/null 2>&1 || true
+			fi
+			if pidof dnsmasq >/dev/null 2>&1 && grep -qE '^nameserver[[:space:]]+192\.168\.1\.1$' /tmp/resolv.conf 2>/dev/null; then
+				printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > /tmp/resolv.conf 2>/dev/null || true
 			fi
 		fi
 	fi
@@ -3643,6 +3654,11 @@ run_daemon() {
 	done
 }
 
+handle_l2_boot_cmd() {
+	sync_node_services l2_node
+	refresh_status_cache
+}
+
 case "$1" in
 	daemon|watchdog)
 		run_daemon
@@ -3691,8 +3707,7 @@ case "$1" in
 		;;
 	sync_l2_boot)
 		if is_r1_lan_tunnel_active; then
-			run_locked_try sync_node_services l2_node >/dev/null 2>&1 || true
-			run_locked_try refresh_status_cache >/dev/null 2>&1 || true
+			run_locked handle_l2_boot_cmd >/dev/null 2>&1 || true
 		fi
 		;;
 	status)

@@ -169,43 +169,47 @@ probe_renew_port() {
 port=$(probe_renew_port)
 
 # 1. Xac dinh SIM hien tai TRUC TIEP tu dung cong AT dang gui (tranh doc nham ICCID modem khac/cache cu)
-cur_iccid=""
-if [ -c "$port" ]; then
-    case "$port" in
+read_live_iccid() {
+    local p="${1:-$port}" iccid=""
+    [ -n "$p" ] && [ -c "$p" ] || return 0
+    case "$p" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                    [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
                 else
-                    cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                    [ -z "$cur_iccid" ] && cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    iccid=$(/usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(/usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
                 fi
             fi
             ;;
         /dev/tty*)
             if command -v sms_tool >/dev/null 2>&1; then
-                cur_iccid=$(modem_lock_run sms_tool -d "$port" -D at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run sms_tool -d "$port" -D at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                iccid=$(modem_lock_run sms_tool -d "$p" -D at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                [ -z "$iccid" ] && iccid=$(modem_lock_run sms_tool -d "$p" -D at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
             fi
-            if [ -z "$cur_iccid" ] && command -v atinout >/dev/null 2>&1; then
-                cur_iccid=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$port" - 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+            if [ -z "$iccid" ] && command -v atinout >/dev/null 2>&1; then
+                iccid=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$p" - 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
             fi
-            if [ -z "$cur_iccid" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+            if [ -z "$iccid" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                    [ -z "$cur_iccid" ] && cur_iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
                 else
-                    cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                    [ -z "$cur_iccid" ] && cur_iccid=$(/usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    iccid=$(/usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(/usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
                 fi
             fi
             ;;
     esac
-fi
+    printf '%s' "$iccid"
+}
 
-if [ -z "$cur_iccid" ] && [ "$is_manual" -eq 1 ]; then
-    for p in /tmp/sms_current_iccid /tmp/current_sim_iccid /etc/config/last_known_iccid; do
+cur_iccid=$(read_live_iccid "$port")
+
+if [ -z "$cur_iccid" ] && { [ "$ACTION" = "--status" ] || [ "$ACTION" = "status" ]; }; then
+    for p in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
         if [ -f "$p" ]; then
             match=$(grep -oE '[0-9]{18,22}' "$p" 2>/dev/null | head -1)
             if [ -n "$match" ]; then
@@ -280,13 +284,22 @@ echo "VALID" > /tmp/master_sim_status
 # 3. Kiem tra Circuit Breaker (CHỈ ÁP DỤNG KHI CHẠY TỰ ĐỘNG, BỎ QUA KHI THỰC THI THỦ CÔNG)
 today=$(TZ='<+07>-7' date '+%Y-%m-%d')
 LAST_SENT_FILE="/etc/config/sim_last_sent.dat"
-if [ "$is_manual" -ne 1 ]; then
+is_sent_today() {
+    [ -f "/tmp/sms_scheduled_sent_${today}_${cur_iccid}" ] && return 0
     if [ -f "$LAST_SENT_FILE" ]; then
         last_sent_date=$(cut -d'|' -f1 "$LAST_SENT_FILE" 2>/dev/null | tr -d ' \r\n')
-        if [ "$last_sent_date" = "$today" ]; then
-            touch "/tmp/sms_scheduled_sent_$today"
-            exit 0
+        last_sent_iccid=$(cut -d'|' -f4 "$LAST_SENT_FILE" 2>/dev/null | tr -d ' \r\n')
+        if [ "$last_sent_date" = "$today" ] && { [ -z "$last_sent_iccid" ] || [ "$last_sent_iccid" = "$cur_iccid" ]; }; then
+            return 0
         fi
+    fi
+    return 1
+}
+
+if [ "$is_manual" -ne 1 ]; then
+    if is_sent_today; then
+        touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
+        exit 0
     fi
 fi
 
@@ -311,15 +324,6 @@ if [ "$ACTION" = "--status" ] || [ "$ACTION" = "status" ]; then
     exit 0
 fi
 
-is_sent_today() {
-    [ -f "/tmp/sms_scheduled_sent_$today" ] && return 0
-    if [ -f "$LAST_SENT_FILE" ]; then
-        last_sent_date=$(cut -d'|' -f1 "$LAST_SENT_FILE" 2>/dev/null | tr -d ' \r\n')
-        [ "$last_sent_date" = "$today" ] && return 0
-    fi
-    return 1
-}
-
 if [ "$is_manual" -ne 1 ]; then
     check_epoch="$target_epoch"
     [ "$is_verify" -eq 1 ] && check_epoch=$((target_epoch + 60))
@@ -339,10 +343,17 @@ if [ "$is_manual" -ne 1 ]; then
         fi
     fi
     if is_sent_today; then
-        touch "/tmp/sms_scheduled_sent_$today"
+        touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
         exit 0
     fi
     [ "$is_verify" -eq 1 ] && log "⏰ [+60s Check] Quá ${target_hhmmss} 60s mà chưa ghi nhận gửi -> Gửi bù đúng 1 bộ SMS [${renew_pkg}]..."
+fi
+
+# Xác thực lại ICCID trực tiếp trên cổng AT ngay trước khi gửi (chống SIM bị tháo/đổi trong lúc chờ)
+verify_iccid=$(read_live_iccid "$port")
+if [ -z "$verify_iccid" ] || [ "$verify_iccid" != "$cur_iccid" ]; then
+    log "🔒 DỪNG GỬI SMS: ICCID trước khi gửi (${verify_iccid:-trống}) không khớp SIM đã xác thực (${cur_iccid})!"
+    exit 1
 fi
 
 # ==============================================================================
@@ -407,7 +418,7 @@ run_send_sms() {
 pkg_sent=0
 y_sent=0
 pkg_state="/tmp/sms_pkg_sent_$today"
-[ "$is_verify" -eq 1 ] && [ "$(cat "$pkg_state" 2>/dev/null)" = "${renew_dest}|${renew_pkg}" ] && pkg_sent=1
+[ "$is_verify" -eq 1 ] && [ "$(cat "$pkg_state" 2>/dev/null)" = "${renew_dest}|${renew_pkg}|${cur_iccid}" ] && pkg_sent=1
 
 case "$port" in
     /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
@@ -417,7 +428,7 @@ case "$port" in
             fi
             if send_pcie_at_sms "$port" "$renew_dest" "$renew_pkg" 2>/dev/null; then
                 pkg_sent=1
-                printf '%s\n' "${renew_dest}|${renew_pkg}" > "$pkg_state"
+                printf '%s\n' "${renew_dest}|${renew_pkg}|${cur_iccid}" > "$pkg_state"
                 log "✔️ [Pha 1/4] Đã gửi PCIe AT [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 5 giây..."
             else
                 log "⚠️ [Pha 1/4] Gửi PCIe AT [${renew_pkg}] thất bại qua [$port]!"
@@ -443,7 +454,7 @@ case "$port" in
             sleep 3
             if run_send_sms "$renew_dest" "$renew_pkg"; then
                 pkg_sent=1
-                printf '%s\n' "${renew_dest}|${renew_pkg}" > "$pkg_state"
+                printf '%s\n' "${renew_dest}|${renew_pkg}|${cur_iccid}" > "$pkg_state"
                 log "✔️ [Pha 1/4] Đã gửi [${renew_pkg}] tới [${renew_dest}] qua [$port]. Chờ 2 giây..."
             else
                 log "⚠️ [Pha 1/4] Gửi [${renew_pkg}] tới [${renew_dest}] thất bại qua [$port]!"
@@ -470,15 +481,16 @@ rm -f "$pkg_state"
 
 # Ghi nhớ Circuit Breaker ngay sau khi gửi 1 bộ SMS thành công (kèm ICCID tránh nhầm SIM khi hot-swap)
 echo "${today}|${target_epoch}|${renew_pkg}|${cur_iccid}" > "$LAST_SENT_FILE"
-touch "/tmp/sms_scheduled_sent_$today"
+touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
 sync
 
 sleep 5
 
-# Pha 3: Tái kích hoạt interface 5G để đổi IP WAN (hỗ trợ cả mhi/wwan0/eth2 FM350-GL)
+# Pha 3: Tái kích hoạt interface 5G để đổi IP WAN (đọc đúng l3_device của interface mục tiêu)
 META_IFACE=""; META_IFNAME=""
 [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null || true
-log "📶 [Pha 3/4] Tái kích hoạt interface 5G (${META_IFACE:-duydoan_5g}) để nhận IP WAN mới sạch sẽ..."
+target_iface="${META_IFACE:-duydoan_5g}"
+log "📶 [Pha 3/4] Tái kích hoạt interface 5G (${target_iface}) để nhận IP WAN mới sạch sẽ..."
 if [ -n "$META_IFACE" ]; then
     ( ifup "$META_IFACE" 2>/dev/null || ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null ) >/dev/null 2>&1 &
 else
@@ -486,8 +498,12 @@ else
 fi
 sleep 5
 
+l3_dev=""
+if command -v ifstatus >/dev/null 2>&1; then
+    l3_dev=$(ifstatus "$target_iface" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+fi
 new_ip=""
-for _if in "$META_IFNAME" mhi_hwip0 wwan0 eth2 usb0; do
+for _if in "$l3_dev" "$META_IFNAME"; do
     [ -n "$_if" ] || continue
     new_ip=$(ip -4 addr show "$_if" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
     [ -n "$new_ip" ] && break

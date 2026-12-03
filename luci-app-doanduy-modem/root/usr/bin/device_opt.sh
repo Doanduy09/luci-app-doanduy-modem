@@ -268,7 +268,14 @@ vm.swappiness = ${CFG_SWAP}
 vm.vfs_cache_pressure = 60
 vm.page-cluster = 0
 EOF
-	sysctl -p "$OPT_CONF" >/dev/null 2>&1 || true
+	if ! sysctl -p "$OPT_CONF" >/dev/null 2>&1; then
+		local _cur_rmem
+		_cur_rmem=$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)
+		if [ "${_cur_rmem:-0}" -ne "${CFG_BUF}" ]; then
+			echo '{"success":false,"message":"Lỗi áp dụng cấu hình sysctl tối ưu!"}'
+			return 1
+		fi
+	fi
 	disable_wwan_powersave
 	apply_soc_tuning
 	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng
@@ -319,9 +326,23 @@ cmd_offload() {
 }
 
 cmd_reset() {
+	local q wifc link
 	rm -f "$OPT_CONF" "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
 	uci -q set system.@system[0].doanduy_opt_disabled='1' 2>/dev/null || true
+	uci -q delete system.@system[0].zram_comp_algo 2>/dev/null || true
 	uci commit system 2>/dev/null || true
+	uci -q delete network.globals.packet_steering 2>/dev/null || true
+	uci commit network 2>/dev/null || true
+	for q in /sys/class/net/r1lan_tun/queues/rx-*/rps_cpus; do
+		[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+	done
+	for wifc in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p"); do
+		link=$(ifstatus "$wifc" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+		case "$link" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
+		for q in "/sys/class/net/$link/queues"/rx-*/rps_cpus; do
+			[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+		done
+	done
 	sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
 	sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
 	/etc/init.d/sysctl reload >/dev/null 2>&1 || true

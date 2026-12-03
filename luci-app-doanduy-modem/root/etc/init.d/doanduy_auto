@@ -19,9 +19,16 @@ start() {
 	fi
 
 	# 3. Tu dong bat Micro AdShield + Clean DNS trong RAM neu khong bi tat thu cong va khong o che do Mesh Node
-	local ad_st=""
+	local ad_st="" _is_l2_node=0 _r1_ip _lan_ip
+	if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
+		_r1_ip=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
+		_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+		if [ -n "$_r1_ip" ] && { [ "$_r1_ip" = "172.31.252.2" ] || { [ "$_r1_ip" != "172.31.252.1" ] && [ "$_lan_ip" != "192.168.1.1" ]; }; }; then
+			_is_l2_node=1
+		fi
+	fi
 	[ -f /etc/config/adshield_status ] && ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
-	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
+	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ "$_is_l2_node" -eq 0 ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
 		if [ ! -s /tmp/dnsmasq.d/adblock.conf ]; then
 			( sleep 5; /usr/bin/adshield on >/dev/null 2>&1 ) &
 		fi

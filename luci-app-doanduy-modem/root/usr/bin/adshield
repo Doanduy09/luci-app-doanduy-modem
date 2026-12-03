@@ -415,7 +415,7 @@ EOF_FAMILY
             if (dom ~ /^(ads|tracking|adsmol)\.zalo/ || dom ~ /^(ads|tracking)\.shopee/ || dom ~ /^(ads|analytics)\.tiktok/) {
                 is_ad_domain = 1
             }
-            if (dom == "use-application-dns.net" || dom == "mask.icloud.com" || dom == "mask-h2.icloud.com" || dom == "mask-api.fe.apple-dns.net" || dom == "mask-api.icloud.com" || dom == "mask.apple-dns.net" || dom == "apple-dns.net" || dom == "cloudflare-dns.com" || dom == "dns.google" || dom == "dns.google.com") {
+            if (dom == "use-application-dns.net" || dom == "mask.icloud.com" || dom == "mask-h2.icloud.com" || dom == "mask-api.fe.apple-dns.net" || dom == "mask-api.icloud.com" || dom == "mask.apple-dns.net" || dom == "cloudflare-dns.com" || dom == "dns.google" || dom == "dns.google.com") {
                 is_ad_domain = 1
             }
 
@@ -690,18 +690,25 @@ case "$1" in
         fi
         ensure_dnsmasq_config
         generate_blocklist || { echo '{"success":false,"message":"Lỗi kiểm tra cú pháp bộ lọc Micro AdShield!"}'; exit 1; }
+        if ! reload_dns full; then
+            rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
+            echo '{"success":false,"message":"Lỗi nạp dnsmasq cho Micro AdShield!"}'
+            exit 1
+        fi
         echo "1" > "$STATUS_FILE"
-        reload_dns full
         apply_firewall_rules
         cnt=$(count_rules)
         fam=$(cat "$FAMILY_FILE" 2>/dev/null || echo 0)
-        echo "{\"success\":true,\"status\":\"active\",\"rules\":$cnt,\"family\":$fam,\"dns_hijack\":1,\"message\":\"Đã kích hoạt Micro AdShield & Chống Bypass DNS thành công!\"}"
+        hijack=$(check_hijack_active)
+        echo "{\"success\":true,\"status\":\"active\",\"rules\":$cnt,\"family\":$fam,\"dns_hijack\":$hijack,\"message\":\"Đã kích hoạt Micro AdShield & Chống Bypass DNS thành công!\"}"
         ;;
     off|stop)
         rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
         echo "0" > "$STATUS_FILE"
-        reload_dns full
         remove_firewall_rules
+        if [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
+            reload_dns full || true
+        fi
         echo '{"success":true,"status":"inactive","rules":0,"family":0,"dns_hijack":0,"message":"Đã tắt Micro AdShield, gỡ bỏ quy tắc DNS Hijack."}'
         ;;
     status)
@@ -721,7 +728,10 @@ case "$1" in
             on)
                 echo "1" > "$FAMILY_FILE"
                 if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                    generate_blocklist && reload_dns full
+                    if ! generate_blocklist || ! reload_dns full; then
+                        echo '{"success":false,"message":"Lỗi nạp cấu hình SafeSearch Micro AdShield!"}'
+                        exit 1
+                    fi
                     apply_firewall_rules
                 fi
                 cnt=$(count_rules)
@@ -730,7 +740,10 @@ case "$1" in
             off)
                 echo "0" > "$FAMILY_FILE"
                 if [ -f "$CONF_FILE" ]; then
-                    generate_blocklist && reload_dns full
+                    if ! generate_blocklist || ! reload_dns full; then
+                        echo '{"success":false,"message":"Lỗi nạp cấu hình Micro AdShield khi tắt SafeSearch!"}'
+                        exit 1
+                    fi
                 fi
                 cnt=$(count_rules)
                 echo "{\"success\":true,\"family\":0,\"rules\":$cnt,\"message\":\"Đã tắt Chế độ Bảo Vệ Trẻ Em.\"}"
@@ -748,7 +761,10 @@ case "$1" in
             sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
             echo "+${dom}" >> "$CUSTOM_FILE"
             if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                generate_blocklist && reload_dns full
+                if ! generate_blocklist || ! reload_dns full; then
+                    echo '{"success":false,"message":"Lỗi nạp danh sách chặn tùy chỉnh vào dnsmasq!"}'
+                    exit 1
+                fi
             fi
             echo "{\"success\":true,\"action\":\"blocked\",\"domain\":\"$dom\"}"
         else
@@ -761,7 +777,10 @@ case "$1" in
             sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
             echo "-${dom}" >> "$CUSTOM_FILE"
             if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                generate_blocklist && reload_dns full
+                if ! generate_blocklist || ! reload_dns full; then
+                    echo '{"success":false,"message":"Lỗi nạp danh sách cho phép tùy chỉnh vào dnsmasq!"}'
+                    exit 1
+                fi
             fi
             echo "{\"success\":true,\"action\":\"allowed\",\"domain\":\"$dom\"}"
         else
@@ -776,7 +795,10 @@ case "$1" in
         if [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
             ensure_dnsmasq_config
             generate_blocklist || { echo '{"success":false,"message":"Lỗi kiểm tra cú pháp bộ lọc Micro AdShield!"}'; exit 1; }
-            reload_dns full
+            if ! reload_dns full; then
+                echo '{"success":false,"message":"Lỗi nạp lại dnsmasq cho Micro AdShield!"}'
+                exit 1
+            fi
             apply_firewall_rules
             cnt=$(count_rules)
             echo "{\"success\":true,\"rules\":$cnt,\"message\":\"Đã làm mới bộ lọc Micro AdShield!\"}"
