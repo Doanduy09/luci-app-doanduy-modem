@@ -84,6 +84,12 @@ for arg in "$@"; do
     esac
 done
 
+if [ "$is_manual" -eq 0 ] && { [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; } && [ ! -f /tmp/duydoan5g_modem_meta ]; then
+    if ! ls /dev/wwan* /dev/mhi* /dev/ttyUSB* /dev/ttyACM* /dev/ttyFMI* >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+
 probe_at_tier() {
     local dev="$1" tier="${2:-strong}" resp=""
     [ -n "$dev" ] && [ -c "$dev" ] || return 1

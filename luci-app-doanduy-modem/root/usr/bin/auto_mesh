@@ -26,6 +26,9 @@ PAIR_UNTIL_FILE="/tmp/doanduy_mesh_pair_until"
 IDLE_FLAG_FILE="/tmp/doanduy_mesh_auto_idle"
 HAD_PEER_FILE="/tmp/doanduy_mesh_had_peer"
 PAUSED_APS_FILE="/etc/config/doanduy_mesh_paused_aps"
+NODE_SVC_STATE_FILE="/etc/config/doanduy_mesh_saved_svc"
+NODE_PAUSED_FLAG="/tmp/doanduy_mesh_node_paused"
+NODE_SVC_MODE_FILE="/tmp/doanduy_mesh_svc_mode"
 ACTION_EPOCH_FILE="/tmp/doanduy_mesh_action_epoch"
 ALIAS_MAP_FILE="/tmp/doanduy_mesh_alias_map"
 ALIAS_NFT_HASH_FILE="/tmp/doanduy_mesh_alias_hash"
@@ -1677,6 +1680,97 @@ ensure_node_system_hygiene() {
 	touch /tmp/doanduy_mesh_hygiene_done 2>/dev/null || true
 }
 
+# Tắt/mở dịch vụ tối ưu theo vai trò Router Phụ (L2 Bridge / L3 Mesh) và tự khôi phục 100% khi về Router Chính/Standalone
+sync_node_services() {
+	local mode="${1:-l3_node}" s was_en ad_cur gw key val
+	local pause_svcs="odhcpd sqm passwall passwall2"
+	local snap_svcs="dnsmasq odhcpd sqm passwall passwall2 smart_modem_watchdog"
+
+	if [ "$mode" = "l2_node" ] || [ "$mode" = "l3_node" ]; then
+		if [ "$(cat "$NODE_SVC_MODE_FILE" 2>/dev/null)" = "$mode" ]; then
+			if [ "$mode" = "l2_node" ] && grep -qE '^nameserver[[:space:]]+(127\.0\.0\.1|::1)$' /tmp/resolv.conf 2>/dev/null; then
+				gw=$(get_upstream_gateway)
+				[ -n "$gw" ] || gw="192.168.1.1"
+				printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
+			fi
+			return 0
+		fi
+
+		if [ ! -f "$NODE_SVC_STATE_FILE" ]; then
+			: > "$NODE_SVC_STATE_FILE"
+			for s in $snap_svcs; do
+				[ -x "/etc/init.d/$s" ] || continue
+				if /etc/init.d/"$s" enabled >/dev/null 2>&1; then
+					echo "${s}=1" >> "$NODE_SVC_STATE_FILE"
+				else
+					echo "${s}=0" >> "$NODE_SVC_STATE_FILE"
+				fi
+			done
+			ad_cur=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
+			echo "adshield=${ad_cur:-0}" >> "$NODE_SVC_STATE_FILE"
+		fi
+
+		touch "$NODE_PAUSED_FLAG" 2>/dev/null || true
+		for s in $pause_svcs; do
+			[ -x "/etc/init.d/$s" ] || continue
+			/etc/init.d/"$s" stop >/dev/null 2>&1 || true
+			/etc/init.d/"$s" disable >/dev/null 2>&1 || true
+		done
+
+		if ! has_local_modem_hw && [ -x /etc/init.d/smart_modem_watchdog ]; then
+			/etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true
+			/etc/init.d/smart_modem_watchdog disable >/dev/null 2>&1 || true
+		fi
+
+		rm -f /tmp/hosts/adblock /tmp/dnsmasq.d/adblock.conf /tmp/adshield_nft.conf /etc/nftables.d/adshield.nft 2>/dev/null || true
+		command -v nft >/dev/null 2>&1 && nft delete table inet adshield >/dev/null 2>&1 || true
+		[ -f /etc/config/adshield_status ] && echo "0" > /etc/config/adshield_status 2>/dev/null || true
+
+		if [ "$mode" = "l2_node" ]; then
+			if [ -x /etc/init.d/dnsmasq ]; then
+				/etc/init.d/dnsmasq stop >/dev/null 2>&1 || true
+				/etc/init.d/dnsmasq disable >/dev/null 2>&1 || true
+			fi
+			gw=$(get_upstream_gateway)
+			[ -n "$gw" ] || gw="192.168.1.1"
+			printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
+		elif [ "$mode" = "l3_node" ]; then
+			[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+		fi
+
+		echo "$mode" > "$NODE_SVC_MODE_FILE" 2>/dev/null || true
+		log_mesh "Tối ưu dịch vụ Router Phụ (${mode}): đã tạm dừng dịch vụ thừa và bảo toàn cấu hình gốc."
+	elif [ "$mode" = "restore" ]; then
+		rm -f "$NODE_PAUSED_FLAG" "$NODE_SVC_MODE_FILE" 2>/dev/null || true
+		if [ -f "$NODE_SVC_STATE_FILE" ]; then
+			while IFS='=' read -r key val; do
+				case "$key" in
+					adshield)
+						if [ "$val" = "1" ] && [ -x /usr/bin/adshield ]; then
+							/usr/bin/adshield on >/dev/null 2>&1 &
+						fi
+						;;
+					dnsmasq|odhcpd|sqm|passwall|passwall2|smart_modem_watchdog)
+						[ -x "/etc/init.d/$key" ] || continue
+						if [ "$val" = "1" ]; then
+							/etc/init.d/"$key" enable >/dev/null 2>&1 || true
+							/etc/init.d/"$key" start >/dev/null 2>&1 || true
+						fi
+						;;
+				esac
+			done < "$NODE_SVC_STATE_FILE"
+			rm -f "$NODE_SVC_STATE_FILE" 2>/dev/null || true
+			log_mesh "Khôi phục 100% dịch vụ gốc trước khi làm Router Phụ."
+		else
+			for s in dnsmasq odhcpd; do
+				[ -x "/etc/init.d/$s" ] || continue
+				/etc/init.d/"$s" enable >/dev/null 2>&1 || true
+				/etc/init.d/"$s" start >/dev/null 2>&1 || true
+			done
+		fi
+	fi
+}
+
 set_bridge_stp_prio() {
 	local prio="$1" sec=""
 	[ -n "$prio" ] || return 0
@@ -1695,6 +1789,7 @@ set_bridge_stp_prio() {
 }
 
 apply_controller_role() {
+	sync_node_services restore
 	get_mesh_cfg
 	release_wired_wan_uplink
 	set_bridge_stp_prio 4096
@@ -2321,6 +2416,7 @@ apply_wired_node_role() {
 	uci -q commit dropbear 2>/dev/null || true
 
 	[ "$fw_changed" = "1" ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+	sync_node_services l3_node
 	if [ "$net_changed" = "1" ]; then
 		flush_brlan_master_subnet
 		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 4; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
@@ -2405,6 +2501,7 @@ apply_node_role() {
 	[ "$(optimize_2g_channel node)" = "1" ] && wifi_changed=1
 	optimize_hw_offload
 	ensure_node_system_hygiene
+	sync_node_services l3_node
 
 	if [ -n "$(uci -q get network.lan_rescue)" ]; then
 		uci -q delete network.lan_rescue
@@ -2518,6 +2615,7 @@ apply_node_role() {
 
 restore_default_standalone() {
 	is_r1_lan_tunnel_active && return 0
+	sync_node_services restore
 	local mode_after="${1:-auto}" wifi_changed=0 net_changed=0 fw_changed=0
 	ensure_mesh_uci
 	clear_mesh_mgmt_aliases
@@ -3147,6 +3245,7 @@ reconcile_once() {
 			[ "$?" -eq 2 ] && safe_wifi_reload 1
 		fi
 		is_epoch_current "$my_epoch" || return 0
+		sync_node_services l2_node
 		refresh_status_cache
 		return 0
 	fi

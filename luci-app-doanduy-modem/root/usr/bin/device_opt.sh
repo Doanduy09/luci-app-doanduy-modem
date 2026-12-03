@@ -3,8 +3,9 @@
 # DOANDUY 5G Hardware-Universal Device Optimizer (RAM-Tier + SoC-Aware + Safe Rollback)
 . /usr/share/libubox/jshn.sh
 
-OPT_CONF="/etc/sysctl.d/99-doanduy-opt.conf"
-LEGACY_CONF="/etc/sysctl.d/99-ram-beast-net.conf"
+OPT_CONF="/etc/sysctl.d/99-zz-doanduy-opt.conf"
+LEGACY_CONF="/etc/sysctl.d/99-doanduy-opt.conf"
+LEGACY_BEAST_CONF="/etc/sysctl.d/99-ram-beast-net.conf"
 
 detect_hw() {
 	HW_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null || uname -n)
@@ -18,6 +19,9 @@ detect_hw() {
 	FLASH_AVAIL=$(df -h /overlay 2>/dev/null | awk 'NR==2 {print $4 " / " $2 " (" $5 " used)"}')
 	[ -n "$FLASH_AVAIL" ] || FLASH_AVAIL="N/A"
 
+	local dt_compat=""
+	dt_compat=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true)
+
 	SOC_TYPE="generic"
 	SOC_LABEL="Generic Embedded ($HW_ARCH)"
 	if lsmod 2>/dev/null | grep -qE '^qca_nss_drv|^ecm ' || [ -d /sys/kernel/debug/qca-nss-drv ] || [ -d /sys/kernel/debug/ecm ]; then
@@ -26,12 +30,18 @@ detect_hw() {
 	elif [ -d /sys/module/mt_wifi ] || lsmod 2>/dev/null | grep -qE '^mt_wifi|^mtk_hnat|^mediatek_hnat'; then
 		SOC_TYPE="mediatek_mtwifi_hnat"
 		SOC_LABEL="MediaTek Filogic (mt_wifi + Native HNAT/WED)"
-	elif [ -d /sys/kernel/debug/ppe ] || lsmod 2>/dev/null | grep -qE 'mtk_ppe|mt7915e|mt7986|mt76'; then
+	elif [ -d /sys/kernel/debug/ppe ] || [ -d /sys/kernel/debug/mtk_ppe ] || lsmod 2>/dev/null | grep -qE 'mtk_ppe|mt7915e|mt7986|mt76'; then
 		SOC_TYPE="mediatek_filogic"
 		SOC_LABEL="MediaTek Filogic (mt76 + PPE HNAT/WED)"
+	elif echo "$dt_compat" | grep -qiE 'ipq807|ipq60|ipq50|ipq95|qualcomm' || grep -qiE 'ipq807|ipq60|qualcomm' /proc/cpuinfo 2>/dev/null; then
+		SOC_TYPE="qualcomm_ipq_mainline"
+		SOC_LABEL="Qualcomm IPQ (Mainline SW Offload)"
+	elif echo "$dt_compat" | grep -qi 'rockchip'; then
+		SOC_TYPE="rockchip_armv8"
+		SOC_LABEL="Rockchip ARMv8 (Multi-Core)"
 	elif echo "$HW_ARCH" | grep -qE 'x86_64|i[3-6]86'; then
 		SOC_TYPE="x86_64"
-		SOC_LABEL="x86_64 Router / Mini PC"
+		SOC_LABEL="x86_64 Soft-Router / VM"
 	fi
 
 	if [ "$MEM_MB" -le 128 ]; then
@@ -45,6 +55,10 @@ detect_hw() {
 	elif [ "$MEM_MB" -le 768 ]; then
 		RAM_TIER="Mid-Tier (256-768MB)"
 		CFG_CONNTRACK=65536; CFG_BUF=4194304; CFG_RDEF=262144; CFG_MINFREE=8192; CFG_SWAP=20
+		CFG_BACKLOG=16384; CFG_SOMAX=8192
+	elif [ "$MEM_MB" -ge 2048 ] && { [ "$SOC_TYPE" = "x86_64" ] || [ "$SOC_TYPE" = "rockchip_armv8" ]; }; then
+		RAM_TIER="Workstation/SBC (>=2GB)"
+		CFG_CONNTRACK=262144; CFG_BUF=16777216; CFG_RDEF=262144; CFG_MINFREE=32768; CFG_SWAP=10
 		CFG_BACKLOG=16384; CFG_SOMAX=8192
 	else
 		RAM_TIER="High-Tier (>=1GB)"
@@ -107,6 +121,113 @@ cmd_status() {
 	json_dump
 }
 
+apply_soc_tuning() {
+	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id
+
+	# 1. Select best ZRAM compressor in UCI for next boot (zstd on x86/Rockchip, lzo-rle on embedded)
+	if [ -r /sys/block/zram0/comp_algorithm ]; then
+		if { [ "$SOC_TYPE" = "x86_64" ] || [ "$SOC_TYPE" = "rockchip_armv8" ]; } && grep -qw zstd /sys/block/zram0/comp_algorithm 2>/dev/null; then
+			algo="zstd"
+		elif grep -qw lzo-rle /sys/block/zram0/comp_algorithm 2>/dev/null; then
+			algo="lzo-rle"
+		fi
+		if [ -n "$algo" ]; then
+			cur_algo=$(uci -q get system.@system[0].zram_comp_algo 2>/dev/null || true)
+			if [ "$cur_algo" != "$algo" ]; then
+				uci -q set "system.@system[0].zram_comp_algo=$algo"
+				uci commit system 2>/dev/null || true
+			fi
+		fi
+	fi
+
+	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean)
+	if [ "$SOC_TYPE" = "mediatek_filogic" ] && [ "$HW_CORES" -eq 2 ]; then
+		if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+			uci -q set network.globals=globals
+			uci -q set network.globals.packet_steering='0'
+			uci commit network 2>/dev/null || true
+		fi
+		for ifpath in /sys/class/net/*; do
+			ifn="${ifpath##*/}"
+			case "$ifn" in
+				br-*|lan*|wan*|eth0|eth1|phy*|dummy*|gre*|sit*|tunl*|erspan*)
+					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+						[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+					done
+					;;
+				r1lan_tun)
+					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+						[ -w "$q" ] && echo 2 > "$q" 2>/dev/null || true
+					done
+					;;
+			esac
+		done
+		if [ -r /proc/interrupts ]; then
+			while IFS= read -r irq_line; do
+				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
+				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				case "$irq_line" in
+					*mt7915e*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*15100000.ethernet*|*xhci-hcd*|*mtk_eth*|*mhi*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				esac
+			done < /proc/interrupts
+		fi
+	elif [ "$SOC_TYPE" = "rockchip_armv8" ] || [ "$SOC_TYPE" = "x86_64" ] || [ "$SOC_TYPE" = "qualcomm_ipq_mainline" ]; then
+		nprocs="$HW_CORES"
+		[ "$nprocs" -gt 16 ] && nprocs=16
+		rps_dec=0
+		max_f=0; min_f=999999999; c=0
+		while [ "$c" -lt "$nprocs" ]; do
+			f=$(cat "/sys/devices/system/cpu/cpu${c}/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+			[ "$f" -gt 0 ] 2>/dev/null && {
+				[ "$f" -gt "$max_f" ] && max_f="$f"
+				[ "$f" -lt "$min_f" ] && min_f="$f"
+			}
+			c=$((c + 1))
+		done
+		if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
+			c=0
+			while [ "$c" -lt "$nprocs" ]; do
+				f=$(cat "/sys/devices/system/cpu/cpu${c}/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+				[ "$f" -eq "$max_f" ] 2>/dev/null && rps_dec=$((rps_dec | (1 << c)))
+				c=$((c + 1))
+			done
+		elif [ "$nprocs" -ge 2 ]; then
+			avail_mask=$(( (1 << nprocs) - 1 ))
+			rps_dec=$((avail_mask & ~1))
+			[ "$rps_dec" -eq 0 ] && rps_dec="$avail_mask"
+		fi
+		local rps_hex
+		rps_hex=$(printf '%x' "${rps_dec:-0}")
+		for ifpath in /sys/class/net/*; do
+			ifn="${ifpath##*/}"
+			case "$ifn" in
+				br-*|phy*|wlan*|ra*|dummy*|gre*|sit*|tunl*|erspan*)
+					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+						[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+					done
+					;;
+				eth*|wan*)
+					if [ "$SOC_TYPE" = "x86_64" ] && [ -d "${ifpath}/queues/rx-1" ]; then
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+						done
+					elif [ "${rps_dec:-0}" -gt 0 ]; then
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo "$rps_hex" > "$q" 2>/dev/null || true
+						done
+					fi
+					;;
+			esac
+		done
+	fi
+
+	# 3. Re-apply 5G WWAN RPS if duydoan_5g is active
+	if [ -f /etc/hotplug.d/iface/98-doanduy-wwan-rps ] && ifstatus duydoan_5g 2>/dev/null | grep -q '"up": true'; then
+		ACTION=ifup INTERFACE=duydoan_5g sh /etc/hotplug.d/iface/98-doanduy-wwan-rps >/dev/null 2>&1 || true
+	fi
+}
+
 cmd_apply() {
 	detect_hw
 	mkdir -p /etc/sysctl.d
@@ -115,7 +236,7 @@ cmd_apply() {
 		cc="bbr"
 		lsmod 2>/dev/null | grep -q sch_fq && qdisc="fq"
 	fi
-	rm -f "$LEGACY_CONF" 2>/dev/null
+	rm -f "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
 	cat <<EOF > "$OPT_CONF"
 # DOANDUY 5G Hardware-Adaptive Sysctl (${RAM_TIER} / ${SOC_TYPE})
 net.netfilter.nf_conntrack_max = ${CFG_CONNTRACK}
@@ -138,9 +259,11 @@ net.ipv4.tcp_mtu_probing = 1
 vm.min_free_kbytes = ${CFG_MINFREE}
 vm.swappiness = ${CFG_SWAP}
 vm.vfs_cache_pressure = 60
+vm.page-cluster = 0
 EOF
 	sysctl -p "$OPT_CONF" >/dev/null 2>&1 || true
 	disable_wwan_powersave
+	apply_soc_tuning
 	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng
 	if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
 		if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
@@ -149,10 +272,16 @@ EOF
 			uci commit firewall
 			/etc/init.d/firewall reload >/dev/null 2>&1 || true
 		fi
+	elif [ "$SOC_TYPE" = "qualcomm_ipq_mainline" ] || [ "$SOC_TYPE" = "rockchip_armv8" ] || [ "$SOC_TYPE" = "x86_64" ]; then
+		if [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
+			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+		fi
 	fi
 	json_init
 	json_add_boolean "success" 1
-	json_add_string "message" "Đã áp dụng tối ưu chuẩn [${RAM_TIER} | ${SOC_LABEL}] (BBR/Sysctl/USB-PCIe Power On)!"
+	json_add_string "message" "Đã áp dụng tối ưu chuẩn [${RAM_TIER} | ${SOC_LABEL}] (BBR/Sysctl/IRQ-RPS/ZRAM)!"
 	json_dump
 }
 
@@ -167,6 +296,8 @@ cmd_offload() {
 		uci -q set firewall.@defaults[0].flow_offloading='1'
 		if [ "$SOC_TYPE" = "mediatek_filogic" ]; then
 			uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+		else
+			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
 		fi
 		uci commit firewall
 		/etc/init.d/firewall reload >/dev/null 2>&1
@@ -181,7 +312,7 @@ cmd_offload() {
 }
 
 cmd_reset() {
-	rm -f "$OPT_CONF" "$LEGACY_CONF" 2>/dev/null
+	rm -f "$OPT_CONF" "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
 	sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
 	sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
 	/etc/init.d/sysctl reload >/dev/null 2>&1 || true

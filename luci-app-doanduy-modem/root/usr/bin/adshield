@@ -574,6 +574,10 @@ fetch_ad_url() {
 # [/VERIFIED-GOLDEN]
 
 do_update() {
+    if [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
+        echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), bỏ qua cập nhật AdShield."}'
+        return 0
+    fi
     [ "$(cat "$STATUS_FILE" 2>/dev/null | tr -d ' \r\n')" = "0" ] && {
         echo '{"success":false,"message":"Micro AdShield đang tắt, bỏ qua cập nhật tự động."}'
         return 0
