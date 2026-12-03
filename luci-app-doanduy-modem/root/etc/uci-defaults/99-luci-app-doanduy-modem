@@ -247,7 +247,7 @@ uci -q commit rpcd
 # 7. Tang resource revision va xoa cache LuCI de trinh duyet tu tai JS moi + tai lai ubus rpcd
 chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /usr/bin/doanduy_remote_auto.sh 2>/dev/null
 for vf in /usr/share/ucode/luci/version.uc /usr/lib/lua/luci/version.lua; do
-	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r63/g' "$vf" 2>/dev/null || true
+	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r64/g' "$vf" 2>/dev/null || true
 done
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null

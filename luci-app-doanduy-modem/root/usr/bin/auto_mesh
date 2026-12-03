@@ -1780,6 +1780,7 @@ sync_node_services() {
 				rm -f "$NODE_SVC_STATE_FILE" 2>/dev/null || true
 				if [ "$want_adshield" -eq 1 ] && [ -x /usr/bin/adshield ]; then
 					if ! /usr/bin/adshield on >/dev/null 2>&1; then
+						echo "1" > /etc/config/adshield_status 2>/dev/null || true
 						log_mesh "Cảnh báo: chưa khôi phục được AdShield sau khi rời Router Phụ."
 					fi
 				fi
@@ -2447,7 +2448,7 @@ apply_wired_node_role() {
 	sync_node_services l3_node
 	if [ "$net_changed" = "1" ]; then
 		flush_brlan_master_subnet
-		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 4; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
+		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then /etc/init.d/dnsmasq restart >/dev/null 2>&1; fi; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 4; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
 		log_mesh "Thiết lập ROUTER PHỤ MESH DÂY ($wan_dev -> Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, GW $target_gw)."
 	fi
 	if [ "$wifi_changed" = "1" ]; then
@@ -2631,7 +2632,7 @@ apply_node_role() {
 
 	if [ "$net_changed" = "1" ]; then
 		flush_brlan_master_subnet
-		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 6; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
+		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then /etc/init.d/dnsmasq restart >/dev/null 2>&1; fi; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 6; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 &
 		log_mesh "Thiết lập ROUTER PHỤ 3-Addr Mesh (Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, kênh $target_chan, ưu tiên ${target_bssid:-auto})."
 	fi
 
