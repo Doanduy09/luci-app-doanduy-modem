@@ -3690,7 +3690,10 @@ case "$1" in
 		run_locked handle_wifi_applied_cmd >/dev/null 2>&1 || true
 		;;
 	sync_l2_boot)
-		is_r1_lan_tunnel_active && run_locked_try sync_node_services l2_node >/dev/null 2>&1 || true
+		if is_r1_lan_tunnel_active; then
+			run_locked_try sync_node_services l2_node >/dev/null 2>&1 || true
+			run_locked_try refresh_status_cache >/dev/null 2>&1 || true
+		fi
 		;;
 	status)
 		if ! pgrep -f "/usr/bin/auto_mesh daemon" >/dev/null 2>&1 && ! is_r1_lan_tunnel_active; then
@@ -3704,6 +3707,7 @@ case "$1" in
 			cat "$CACHE_FILE"
 			{ [ $((now_t - ${m_t:-0})) -gt 6 ] || [ "$now_t" -lt "${m_t:-0}" ]; } && ( /usr/bin/auto_mesh refresh_cache >/dev/null 2>&1 & )
 		else
+			is_r1_lan_tunnel_active && ( /usr/bin/auto_mesh sync_l2_boot >/dev/null 2>&1 & )
 			en_uci=$(uci -q get "${MESH_UCI}.mesh.enabled" 2>/dev/null)
 			md_uci=$(uci -q get "${MESH_UCI}.mesh.mode" 2>/dev/null | tr -cd 'a-z_')
 			[ "$en_uci" = "1" ] && en_js=true || en_js=false
