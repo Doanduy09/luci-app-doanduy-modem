@@ -50,10 +50,21 @@ start_service() {
 }
 stop_service() { killall -9 tailscaled 2>/dev/null || true; }
 TS_BLOCK_EOF
-		if chmod 755 /var/run/doanduy_ts_blocked.init 2>/dev/null && mount -o bind /var/run/doanduy_ts_blocked.init /etc/init.d/tailscale 2>/dev/null && grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
+		if chmod 755 /var/run/doanduy_ts_blocked.init 2>/dev/null && { mount -o bind /var/run/doanduy_ts_blocked.init /etc/init.d/tailscale 2>/dev/null || mount --bind /var/run/doanduy_ts_blocked.init /etc/init.d/tailscale 2>/dev/null; } && grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
 			return 0
 		fi
-		logger -t doanduy_ts_recover -p daemon.crit "CRITICAL: Failed to unlink S*tailscale, install boot gate, or bind-mount RO boot stub over /etc/init.d/tailscale!"
+		# Last-resort containment when unlink, guard, AND bind-mount ALL failed: spawn bounded procd-reaper for queued S80tailscale!
+		logger -t doanduy_ts_recover -p daemon.crit "CRITICAL: Failed to unlink S*tailscale, install boot gate, or bind-mount RO stub — launching bounded procd boot containment!"
+		(
+			_n=0
+			while [ "$_n" -lt 150 ]; do
+				[ -f /etc/config/tailscale_disabled ] || { [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && [ ! -f /var/run/doanduy_ts_auth_boot ]; } || break
+				ubus call service delete '{"name":"tailscale"}' >/dev/null 2>&1 || true
+				killall -9 tailscaled 2>/dev/null || true
+				usleep 200000 2>/dev/null || sleep 1
+				_n=$((_n + 1))
+			done
+		) </dev/null >/dev/null 2>&1 &
 		return 1
 	fi
 	return 0
@@ -62,15 +73,16 @@ TS_BLOCK_EOF
 boot() {
 	rm -f /var/run/doanduy_ts_auth_boot 2>/dev/null || true
 	if [ -f /etc/config/tailscale_disabled ]; then
-		_block_tailscale_boot || true
+		local _blk_rc=0
+		_block_tailscale_boot || _blk_rc=1
 		if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
 			/usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1 || true
 		fi
-		return 0
+		return "$_blk_rc"
 	fi
 	if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
 		if ! /usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1; then
-			# Inconclusive/failed recovery: enforce boot gate (plus RO-overlay dynamic bind-mount fallback) so S80tailscale CANNOT activate unresolved state!
+			# Inconclusive/failed recovery: enforce boot gate (plus RO-overlay dynamic bind-mount / procd containment) so S80tailscale CANNOT activate unresolved state!
 			_block_tailscale_boot || return 1
 		fi
 	fi
