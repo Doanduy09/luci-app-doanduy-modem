@@ -163,8 +163,9 @@ local function write_all_fd(fd, data, timeout_ms, deadline_ep, wd)
             return false, wrote_any, true, last_write_ts
         end
         if type(wd) == "table" and nixio.waitpid then
+            -- OpenWrt nixio.waitpid(pid, "nohang") returns boolean false when child is still alive (0 on some POSIX bindings); reject exited pid or wait error (nil)!
             local wp = nixio.waitpid(wd.pid, "nohang")
-            if wp ~= 0 then
+            if wp ~= false and wp ~= 0 then
                 return false, wrote_any, true, last_write_ts
             end
         end
