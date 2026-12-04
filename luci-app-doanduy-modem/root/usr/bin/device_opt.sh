@@ -122,7 +122,7 @@ cmd_status() {
 }
 
 apply_soc_tuning() {
-	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q
+	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q cpudir
 
 	# 1. Select best ZRAM compressor in UCI for next boot (zstd on x86/Rockchip, lzo-rle on embedded)
 	if [ -r /sys/block/zram0/comp_algorithm ]; then
@@ -177,31 +177,33 @@ apply_soc_tuning() {
 		[ "$nprocs" -gt 16 ] && nprocs=16
 		rps_dec=0
 		metric_rel="cpufreq/cpuinfo_max_freq"
-		[ -r /sys/devices/system/cpu/cpu0/cpu_capacity ] && metric_rel="cpu_capacity"
-		max_f=0; min_f=999999999; c=0
-		while [ "$c" -lt "$nprocs" ]; do
-			if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
-				c=$((c + 1)); continue
-			fi
-			f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
+		for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+			[ -r "${cpudir}/cpu_capacity" ] && { metric_rel="cpu_capacity"; break; }
+		done
+		max_f=0; min_f=999999999; avail_mask=0
+		for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+			c="${cpudir##*/cpu}"
+			case "$c" in ''|*[!0-9]*) continue ;; esac
+			[ "$c" -ge 16 ] && continue
+			[ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
+			avail_mask=$((avail_mask | (1 << c)))
+			f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
 			[ "$f" -gt 0 ] 2>/dev/null && {
 				[ "$f" -gt "$max_f" ] && max_f="$f"
 				[ "$f" -lt "$min_f" ] && min_f="$f"
 			}
-			c=$((c + 1))
 		done
 		if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
-			c=0
-			while [ "$c" -lt "$nprocs" ]; do
-				if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
-					c=$((c + 1)); continue
-				fi
-				f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
+			for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+				c="${cpudir##*/cpu}"
+				case "$c" in ''|*[!0-9]*) continue ;; esac
+				[ "$c" -ge 16 ] && continue
+				[ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
+				f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
 				[ "$f" -eq "$max_f" ] 2>/dev/null && rps_dec=$((rps_dec | (1 << c)))
-				c=$((c + 1))
 			done
 		elif [ "$nprocs" -ge 2 ]; then
-			avail_mask=$(( (1 << nprocs) - 1 ))
+			[ "$avail_mask" -eq 0 ] && avail_mask=$(( (1 << nprocs) - 1 ))
 			rps_dec=$((avail_mask & ~1))
 			[ "$rps_dec" -eq 0 ] && rps_dec="$avail_mask"
 		fi

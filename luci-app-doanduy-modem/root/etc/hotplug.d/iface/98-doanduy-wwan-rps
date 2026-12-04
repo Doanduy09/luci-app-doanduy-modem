@@ -11,7 +11,27 @@ case "$link" in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
 nprocs=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 [ "$nprocs" -ge 2 ] 2>/dev/null || exit 0
 [ "$nprocs" -gt 16 ] && nprocs=16
-full_mask=$(( (1 << nprocs) - 1 ))
+
+# Discover online CPU mask (handles sparse/hot-unplugged CPU IDs) and big.LITTLE metric
+metric_rel="cpufreq/cpuinfo_max_freq"
+for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+    [ -r "${cpudir}/cpu_capacity" ] && { metric_rel="cpu_capacity"; break; }
+done
+max_f=0; min_f=999999999; big_mask=0; online_mask=0
+for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+    c="${cpudir##*/cpu}"
+    case "$c" in ''|*[!0-9]*) continue ;; esac
+    [ "$c" -ge 16 ] && continue
+    [ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
+    online_mask=$((online_mask | (1 << c)))
+    f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
+    [ "$f" -gt 0 ] 2>/dev/null && {
+        [ "$f" -gt "$max_f" ] && max_f="$f"
+        [ "$f" -lt "$min_f" ] && min_f="$f"
+    }
+done
+full_mask="$online_mask"
+[ "$full_mask" -eq 0 ] && full_mask=$(( (1 << nprocs) - 1 ))
 
 # Detect xHCI/MHI IRQ CPU(s) first so both big.LITTLE and symmetric CPUs can avoid them when non-zero CPUs remain
 irq_mask=0
@@ -25,32 +45,16 @@ if [ -r /proc/interrupts ]; then
     done
 fi
 
-# 1. Detect big.LITTLE (e.g. Rockchip RK3399/RK3588) via cpu_capacity (fallback cpuinfo_max_freq) on online CPUs
-metric_rel="cpufreq/cpuinfo_max_freq"
-[ -r /sys/devices/system/cpu/cpu0/cpu_capacity ] && metric_rel="cpu_capacity"
-max_f=0; min_f=999999999; big_mask=0; c=0
-while [ "$c" -lt "$nprocs" ]; do
-    if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
-        c=$((c + 1)); continue
-    fi
-    f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
-    [ "$f" -gt 0 ] 2>/dev/null && {
-        [ "$f" -gt "$max_f" ] && max_f="$f"
-        [ "$f" -lt "$min_f" ] && min_f="$f"
-    }
-    c=$((c + 1))
-done
-
+# 1. Target ONLY max-capacity/max-freq BIG cores when big.LITTLE is detected
 mask_int=0
 if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
-    c=0
-    while [ "$c" -lt "$nprocs" ]; do
-        if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
-            c=$((c + 1)); continue
-        fi
-        f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
+    for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+        c="${cpudir##*/cpu}"
+        case "$c" in ''|*[!0-9]*) continue ;; esac
+        [ "$c" -ge 16 ] && continue
+        [ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
+        f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
         [ "$f" -eq "$max_f" ] 2>/dev/null && big_mask=$((big_mask | (1 << c)))
-        c=$((c + 1))
     done
     mask_int=$((big_mask & ~irq_mask))
     [ "$mask_int" -eq 0 ] && mask_int="$big_mask"

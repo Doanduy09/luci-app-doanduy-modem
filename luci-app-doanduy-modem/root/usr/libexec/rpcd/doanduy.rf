@@ -330,27 +330,27 @@ EOF
 						saved_of=$(cat "$OFFLOAD_SAVE" 2>/dev/null)
 						sw_of="${saved_of%%|*}"
 						hw_of="${saved_of#*|}"
-						if ! is_nss_soc; then
-							if [ -n "$sw_of" ]; then
-								uci -q set "firewall.@defaults[0].flow_offloading=$sw_of"
-							else
-								uci -q delete firewall.@defaults[0].flow_offloading
-							fi
-							if [ -n "$hw_of" ]; then
-								if [ "$hw_of" = "1" ] && ! is_mt76_ppe_soc; then
-									uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-								else
-									uci -q set "firewall.@defaults[0].flow_offloading_hw=$hw_of"
-								fi
-							else
-								uci -q delete firewall.@defaults[0].flow_offloading_hw
-							fi
+						if [ -n "$sw_of" ]; then
+							uci -q set "firewall.@defaults[0].flow_offloading=$sw_of"
+						else
+							uci -q delete firewall.@defaults[0].flow_offloading
+						fi
+						if [ -n "$hw_of" ]; then
+							uci -q set "firewall.@defaults[0].flow_offloading_hw=$hw_of"
+						else
+							uci -q delete firewall.@defaults[0].flow_offloading_hw
 						fi
 						if uci commit firewall 2>/dev/null && /etc/init.d/firewall reload >/dev/null 2>&1; then
 							rm -f "$OFFLOAD_SAVE"
+						else
+							echo '{"success":false,"message":"Đã gỡ luật TTL nhưng lỗi khi lưu/tải lại tường lửa để khôi phục Flow Offload, vui lòng thử lại!"}'
+							exit 0
 						fi
 					else
-						/etc/init.d/firewall reload >/dev/null 2>&1
+						if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+							echo '{"success":false,"message":"Đã gỡ luật TTL nhưng tải lại tường lửa thất bại, vui lòng thử lại!"}'
+							exit 0
+						fi
 					fi
 					echo '{"success":true,"ttl":64,"message":"Đã tắt ép TTL, khôi phục TTL (64) & trạng thái Flow Offload ban đầu!"}'
 				elif [ -n "$val" ] && [ "$val" -ge 1 ] && [ "$val" -le 255 ]; then
@@ -359,17 +359,20 @@ EOF
 					sysctl -w "net.ipv4.ip_default_ttl=$val" >/dev/null 2>&1
 					sysctl -w "net.ipv6.conf.all.hop_limit=$val" >/dev/null 2>&1
 					sysctl -w "net.ipv6.conf.default.hop_limit=$val" >/dev/null 2>&1
-					if [ ! -f "$OFFLOAD_SAVE" ]; then
-						cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
-						cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
-						printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$OFFLOAD_SAVE"
-					fi
-					if [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)" = "1" ]; then
+					cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
+					cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+					if [ "$cur_sw" = "1" ] || [ "$cur_hw" = "1" ]; then
+						if [ ! -f "$OFFLOAD_SAVE" ]; then
+							printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$OFFLOAD_SAVE"
+						fi
 						uci -q set firewall.@defaults[0].flow_offloading='0'
 						uci -q set firewall.@defaults[0].flow_offloading_hw='0'
 						uci commit firewall 2>/dev/null
 					fi
-					/etc/init.d/firewall reload >/dev/null 2>&1
+					if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+						echo '{"success":false,"message":"Đã ghi luật TTL nhưng tải lại tường lửa thất bại, vui lòng thử lại!"}'
+						exit 0
+					fi
 					echo "$val" > /tmp/custom_ttl.dat
 					echo "$val" > /etc/custom_ttl.dat
 					json_init
