@@ -53,11 +53,12 @@ fi
 # (uses Lua stdin script `lua -` so Lua 5.1 populates `arg[]`, closes FD 8/9, kills & drains entire process group even on early leader exit for service calls!)
 run_ts_bounded() {
 	local secs="$1"; shift
-	local _rc=0 _is_svc=0
+	local _rc=0 _is_svc=0 _own_pgrp=0
 	case "$1" in /etc/init.d/tailscale) _is_svc=1 ;; esac
 	case "$TS_TO_MODE" in
 		nixio)
-			lua - "$_is_svc" "$secs" "$@" 8>&- 9>&- << 'TS_PGRP_LUA_EOF'
+			_own_pgrp=1
+			TS_CALLER_OWNS_PGRP="$_is_svc" lua - "$_is_svc" "$secs" "$@" 8>&- 9>&- << 'TS_PGRP_LUA_EOF'
 local n = require("nixio")
 local unpack = table.unpack or unpack
 local drain = (arg[1] == "1")
@@ -147,7 +148,7 @@ TS_PGRP_LUA_EOF
 			local _pid="" _t=0 _w=0 _use_sid=0 _timed=0
 			if [ "$TS_TO_MODE" = "setsid" ]; then
 				_use_sid=1
-				setsid "$@" </dev/null 8>&- 9>&- &
+				TS_CALLER_OWNS_PGRP="$_is_svc" setsid "$@" </dev/null 8>&- 9>&- &
 			else
 				"$@" </dev/null 8>&- 9>&- &
 			fi
@@ -230,9 +231,20 @@ sync_path_best_effort() {
 	fi
 }
 
+# Unmount any emergency RO-overlay boot-blocking tmpfs bind-mount once overlay is writable or recovery clears!
+unmount_ro_boot_stub() {
+	if [ -f /etc/init.d/tailscale ] && grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
+		umount /etc/init.d/tailscale 2>/dev/null || return 1
+		! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null || return 1
+		rm -f /var/run/doanduy_ts_blocked.init 2>/dev/null || true
+	fi
+	return 0
+}
+
 # Enforce recovery & shutdown boot-gates directly inside /etc/init.d/tailscale start_service() (protects even against RO overlay & pre-queued procd rcS boot!)
 ensure_tailscale_init_guard() {
 	[ -f /etc/init.d/tailscale ] || return 0
+	unmount_ro_boot_stub || return 1
 	grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && return 0
 	local _tmp="/etc/init.d/.tailscale.guard.$$"
 	if awk '
@@ -296,8 +308,8 @@ enable_tailscale_verified() {
 	return 0
 }
 
-# Strict RFC-8259 JSON parser (lua-cjson) verifying ZERO registered procd tailscale instances:
-# - Fails closed when procd is running without ubus, ubus errors, trailing garbage, comments, explicit null, arrays, or unexpected top-level keys!
+# Strict RFC-8259 JSON parser (lua-cjson + exact structural object/array/null/duplicate-key checker) verifying ZERO registered procd tailscale instances:
+# - Fails closed when procd is running without ubus, ubus errors, trailing garbage, comments, explicit null, arrays (including Unicode-escaped keys!), duplicate keys, or unexpected top-level keys!
 procd_tailscale_instances_absent() {
 	local _svc_json="" _compact=""
 	if ! command -v ubus >/dev/null 2>&1; then
@@ -311,24 +323,77 @@ procd_tailscale_instances_absent() {
 local cjson = require("cjson")
 pcall(cjson.decode_invalid_numbers, false)
 local raw = arg[1] or ""
-if not raw:match("^%s*{.*}%s*$") then os.exit(2) end
-local ok, d = pcall(cjson.decode, raw)
-if not ok or type(d) ~= "table" then os.exit(2) end
-if next(d) == nil then os.exit(0) end
-for k in pairs(d) do
+local ok, _ = pcall(cjson.decode, raw)
+if not ok then os.exit(2) end
+local pos, len = 1, #raw
+local function ws() pos = raw:match("^%s*()", pos) end
+local function parse_str()
+	local s = pos
+	if raw:sub(pos, pos) ~= '"' then os.exit(2) end
+	pos = pos + 1
+	while pos <= len do
+		local c = raw:sub(pos, pos)
+		if c == "\\" then pos = pos + 2
+		elseif c == '"' then
+			pos = pos + 1
+			local ok_s, val = pcall(cjson.decode, raw:sub(s, pos - 1))
+			if not ok_s or type(val) ~= "string" then os.exit(2) end
+			return val
+		else pos = pos + 1 end
+	end
+	os.exit(2)
+end
+local parse_val
+parse_val = function()
+	ws()
+	local c = raw:sub(pos, pos)
+	if c == "{" then
+		pos = pos + 1; ws()
+		local o = { _t = "object", _k = {} }
+		if raw:sub(pos, pos) == "}" then pos = pos + 1; return o end
+		while true do
+			ws(); local k = parse_str(); ws()
+			if raw:sub(pos, pos) ~= ":" then os.exit(2) end
+			pos = pos + 1
+			if o._k[k] ~= nil then os.exit(2) end
+			o._k[k] = parse_val()
+			ws(); local sep = raw:sub(pos, pos)
+			if sep == "," then pos = pos + 1
+			elseif sep == "}" then pos = pos + 1; return o
+			else os.exit(2) end
+		end
+	elseif c == "[" then
+		pos = pos + 1; ws()
+		local a = { _t = "array" }
+		if raw:sub(pos, pos) == "]" then pos = pos + 1; return a end
+		while true do
+			parse_val(); ws(); local sep = raw:sub(pos, pos)
+			if sep == "," then pos = pos + 1
+			elseif sep == "]" then pos = pos + 1; return a
+			else os.exit(2) end
+		end
+	elseif c == '"' then return { _t = "string", _v = parse_str() }
+	else
+		local tok = raw:match("^[^,%]%}%s]+", pos)
+		if not tok then os.exit(2) end
+		pos = pos + #tok
+		if tok == "null" then return { _t = "null" } end
+		return { _t = "prim" }
+	end
+end
+local root = parse_val()
+ws()
+if pos <= len or root._t ~= "object" then os.exit(2) end
+if next(root._k) == nil then os.exit(0) end
+for k in pairs(root._k) do
 	if k ~= "tailscale" then os.exit(2) end
 end
-local ts = d.tailscale
-if type(ts) ~= "table" then os.exit(2) end
-if raw:match('"tailscale"%s*:%s*%[') then os.exit(2) end
-for k in pairs(ts) do
-	if type(k) ~= "string" then os.exit(2) end
-end
-local inst = ts.instances
+local ts = root._k["tailscale"]
+if not ts or ts._t ~= "object" then os.exit(2) end
+local inst = ts._k["instances"]
 if inst == nil then os.exit(0) end
-if type(inst) ~= "table" then os.exit(2) end
-if raw:match('"instances"%s*:%s*%[') then os.exit(2) end
-if next(inst) == nil then os.exit(0) end
+if inst._t ~= "object" then os.exit(2) end
+if next(inst._k) == nil then os.exit(0) end
 os.exit(1)
 TS_PROCD_LUA_EOF
 		return $?
@@ -338,12 +403,16 @@ TS_PROCD_LUA_EOF
 	return 1
 }
 
-# Hard-bounded service stop + procd instance removal + PID exit verification (ALWAYS stops daemon even if boot-link disable fails, returning non-zero if ANY gate failed!)
+# Hard-bounded service stop + procd instance removal + PID exit verification (ALWAYS stops daemon even if boot-link disable fails, failing closed if cleanup timed out/survived or ANY gate failed!)
 stop_tailscaled_verified() {
-	local _i=0 _dis_ok=1 _stop_ok=0 _procd_gone=0
+	local _i=0 _dis_ok=1 _svc_stop_ok=1 _svc_rc=0 _stop_ok=0 _procd_gone=0
 	verify_tailscale_disabled || _dis_ok=0
 	if [ -x /etc/init.d/tailscale ]; then
-		run_ts_bounded 10 /etc/init.d/tailscale stop >/dev/null 2>&1 || true
+		run_ts_bounded 10 /etc/init.d/tailscale stop >/dev/null 2>&1
+		_svc_rc=$?
+		case "$_svc_rc" in
+			86|124|137|143) _svc_stop_ok=0 ;;
+		esac
 	fi
 	while [ "$_i" -lt 10 ]; do
 		if procd_tailscale_instances_absent; then
@@ -366,6 +435,7 @@ stop_tailscaled_verified() {
 		_i=$((_i + 1))
 	done
 	[ "$_dis_ok" = "1" ] || return 1
+	[ "$_svc_stop_ok" = "1" ] || return 1
 	[ "$_procd_gone" = "1" ] || return 1
 	[ "$_stop_ok" = "1" ] || return 1
 	# Final procd + PID cross-check (fail closed on ANY parser or ubus failure!)
@@ -605,16 +675,15 @@ read_tailscale_key_strict() {
 			_v_multi="${_mw#*:}"
 		fi
 	fi
-	# Cross-check authoritative files so split-brain / partial writes ALWAYS fail closed!
-	if [ "$_has_vault" = "1" ] && [ "$_has_kf" = "1" ]; then
-		if [ "$_vault_has_key" = "1" ] && [ "$_v_vault" != "$_kf" ]; then
-			return 1
-		elif [ -n "$_v_vault" ] && [ -n "$_kf" ] && [ "$_v_vault" != "$_kf" ]; then
-			return 1
-		fi
+	# Cross-check authoritative files so zero-byte/keyless VAULT_FILE, split-brain, or partial writes ALWAYS fail closed!
+	if [ "$_has_vault" = "1" ] && [ "$_vault_has_key" != "1" ]; then
+		return 1
+	fi
+	if [ "$_has_vault" = "1" ] && [ "$_has_kf" = "1" ] && [ "$_v_vault" != "$_kf" ]; then
+		return 1
 	fi
 	if [ "$_has_multi" = "1" ] && [ "$_multi_has_key" = "1" ]; then
-		if [ "$_has_vault" = "1" ] && [ "$_vault_has_key" = "1" ] && [ "$_v_multi" != "$_v_vault" ]; then
+		if [ "$_has_vault" = "1" ] && [ "$_v_multi" != "$_v_vault" ]; then
 			return 1
 		fi
 		if [ "$_has_kf" = "1" ] && [ "$_v_multi" != "$_kf" ]; then
@@ -646,7 +715,7 @@ recover_interrupted_ts_tx() {
 	reclaim_staging_orphans || true
 	[ ! -L "$TS_PRIV_ROOT" ] && [ -d "$TS_PRIV_ROOT" ] || return 0
 	[ ! -L "$TS_ACTIVE_MARKER" ] && [ -f "$TS_ACTIVE_MARKER" ] || return 0
-	local _aname="" _adir="" _sf="" _lf="" _hp="" _hl="" _irot="" _nkh="" _mver="" _mver_rc=0
+	local _aname="" _adir="" _sf="" _lf="" _hp="" _hl="" _irot="" _nkh="" _mver="" _mver_rc=0 _legacy_v1_6=0
 	local _hpv="1" _hvf="0" _hkf="0" _hpe="0" _ok=1
 	[ -r "$TS_ACTIVE_MARKER" ] || return 1
 	_aname=$(head -n1 "$TS_ACTIVE_MARKER" 2>/dev/null) || return 1
@@ -696,31 +765,66 @@ recover_interrupted_ts_tx() {
 			return 1
 		fi
 	elif [ "$_mver_rc" -eq 2 ]; then
-		# Legacy v1 metadata (004818d): must NOT have meta.sha256 and must contain ONLY the exact 6 known keys!
+		# Unversioned legacy metadata (exact 6-field schema from 004818d OR exact 10-field schema from b70ce5f): must NOT have meta.sha256!
 		[ ! -e "${_adir}/meta.sha256" ] || return 1
-		awk '
-			BEGIN { FS="="; n=0 }
+		local _leg_kind=""
+		_leg_kind=$(awk '
+			BEGIN { FS="="; n=0; ext=0 }
 			{
 				k=$1
-				if (k!="TS_STATE_FILE" && k!="TS_LEGACY_STATE" && k!="HAD_PRIMARY" && k!="HAD_LEGACY" && k!="IS_KEY_ROTATION" && k!="NEW_KEY_SHA256") exit 2
 				if (seen[k]++) exit 2
-				n++
+				if (k=="TS_STATE_FILE" || k=="TS_LEGACY_STATE" || k=="HAD_PRIMARY" || k=="HAD_LEGACY" || k=="IS_KEY_ROTATION" || k=="NEW_KEY_SHA256") {
+					n++
+				} else if (k=="HAD_PRIOR_VAULT" || k=="HAD_VAULT_FILE" || k=="HAD_TS_KEY_FILE" || k=="HAD_PRIOR_ENABLE") {
+					n++; ext++
+				} else {
+					exit 2
+				}
 			}
-			END { if (n != 6) exit 2 }
-		' "${_adir}/meta" 2>/dev/null || return 1
-		_hpv="1"; _hvf="0"; _hkf="0"; _hpe="0"
+			END {
+				if (n == 6 && ext == 0) printf "6"
+				else if (n == 10 && ext == 4) printf "10"
+				else exit 2
+			}
+		' "${_adir}/meta" 2>/dev/null) || return 1
+		if [ "$_leg_kind" = "10" ]; then
+			_hpv=$(read_kv_strict "${_adir}/meta" HAD_PRIOR_VAULT) || return 1
+			_hvf=$(read_kv_strict "${_adir}/meta" HAD_VAULT_FILE) || return 1
+			_hkf=$(read_kv_strict "${_adir}/meta" HAD_TS_KEY_FILE) || return 1
+			_hpe=$(read_kv_strict "${_adir}/meta" HAD_PRIOR_ENABLE) || return 1
+			case "$_hpv" in 0|1) ;; *) return 1 ;; esac
+			case "$_hvf" in 0|1) ;; *) return 1 ;; esac
+			case "$_hkf" in 0|1) ;; *) return 1 ;; esac
+			case "$_hpe" in 0|1) ;; *) return 1 ;; esac
+			if { [ "$_hvf" = "1" ] || [ "$_hkf" = "1" ]; } && [ "$_hpv" != "1" ]; then
+				return 1
+			fi
+		elif [ "$_leg_kind" = "6" ]; then
+			_legacy_v1_6=1
+			_hpv="1"; _hvf="0"; _hkf="0"; _hpe="0"
+		else
+			return 1
+		fi
 	else
 		return 1
 	fi
 
 	# Replay any pending Vault journal first; treat ANY inconclusive Vault read or local key read error as PENDING (NEVER undo a potentially committed rotation)!
 	if [ "$_irot" = "1" ]; then
-		local _vg="" _vok="" _cur_k="" _ckh="" _vl=0 _committed=0 _inconclusive=0
+		local _vg="" _vok="" _vrev="" _vhts="" _cur_k="" _ckh="" _vl=0 _committed=0 _inconclusive=0
 		_vg=$("${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}" call get </dev/null 2>/dev/null || true)
 		_vok=$(printf '%s' "$_vg" | jsonfilter -e '$.success' 2>/dev/null || true)
 		if [ "$_vok" != "true" ] && [ "$_vok" != "1" ]; then
 			# Vault returned busy/recovery_failed/error — treat as pending and retry later!
 			return 1
+		fi
+		# For legacy 6-field first enrollment (004818d) with no prior Tailscale state: recognize confirmed uninitialized Vault (rev=1, has_tailscale_auth_key=false)!
+		if [ "$_legacy_v1_6" = "1" ] && [ "$_hp" = "0" ] && [ "$_hl" = "0" ]; then
+			_vrev=$(printf '%s' "$_vg" | jsonfilter -e '$.revision' 2>/dev/null | tr -cd '0-9')
+			_vhts=$(printf '%s' "$_vg" | jsonfilter -e '$.has_tailscale_auth_key' 2>/dev/null || true)
+			if [ "$_vrev" = "1" ] && { [ "$_vhts" = "false" ] || [ "$_vhts" = "0" ]; }; then
+				_hpv="0"
+			fi
 		fi
 		exec 9>"$VAULT_LOCK"
 		while ! flock -s -n 9 2>/dev/null; do
@@ -752,7 +856,9 @@ recover_interrupted_ts_tx() {
 			return 1
 		fi
 		if [ "$_committed" = "1" ]; then
-			# Finalize autostart BEFORE retiring active_tx (honoring explicit TS_DIS_FLAG) so a crash never strands Tailscale disabled!
+			# Restore real init script if RO-overlay boot stub was bind-mounted, finalize autostart BEFORE retiring active_tx!
+			unmount_ro_boot_stub || return 1
+			ensure_tailscale_init_guard || return 1
 			enable_tailscale_verified || return 1
 			retire_active_tx_dir "$_adir" || return 1
 			if [ ! -f "$TS_DIS_FLAG" ]; then
@@ -799,8 +905,10 @@ recover_interrupted_ts_tx() {
 	fi
 	sync
 	if [ "$_ok" = "1" ]; then
+		unmount_ro_boot_stub || return 1
 		if [ "$_hp" = "1" ] || [ "$_hl" = "1" ] || [ "$_hpe" = "1" ]; then
-			# Restore boot autostart (honoring TS_DIS_FLAG) BEFORE retiring active_tx!
+			# Restore boot guard & autostart (honoring TS_DIS_FLAG) BEFORE retiring active_tx!
+			ensure_tailscale_init_guard || return 1
 			enable_tailscale_verified || return 1
 		else
 			rm -f /etc/config/tailscale_ip 2>/dev/null || true
@@ -869,6 +977,7 @@ ensure_tailscale_binary() {
 	[ -e /usr/bin/tailscale ] || ln -sf /usr/sbin/tailscale /usr/bin/tailscale 2>/dev/null
 	chmod +x /usr/sbin/tailscaled /usr/sbin/tailscale 2>/dev/null
 
+	unmount_ro_boot_stub || return 1
 	if [ -f /etc/init.d/tailscale ] && ! grep -q 'userspace-networking' /etc/init.d/tailscale 2>/dev/null; then
 		sed -i '/procd_append_param command --state/a \	if ! [ -d /sys/devices/virtual/misc/tun ] && ! lsmod 2>/dev/null | grep -q '\''^tun '\''; then procd_append_param command --tun=userspace-networking; fi' /etc/init.d/tailscale 2>/dev/null
 	fi
@@ -882,6 +991,11 @@ STOP=10
 
 _ts_cleanup_bounded() {
 	[ -x /usr/sbin/tailscaled ] || return 0
+	# When invoked under run_ts_bounded (which already owns & drains a setsid process group), stay in caller's process group so outer timeout+drain covers ALL cleanup/iptables descendants!
+	if [ "${TS_CALLER_OWNS_PGRP:-0}" = "1" ]; then
+		/usr/sbin/tailscaled --cleanup </dev/null >/dev/null 2>&1 || true
+		return 0
+	fi
 	if command -v lua >/dev/null 2>&1 && printf 'local n=require("nixio"); assert(n.fork and n.setsid and n.execp and n.kill and n.waitpid and n.pipe and n.nanosleep and n.open and n.dup and n.stdin)\n' | lua - >/dev/null 2>&1; then
 		lua - >/dev/null 2>&1 << 'TS_CLN_LUA_EOF'
 local n = require("nixio")
@@ -936,7 +1050,7 @@ for _ = 1, 20 do
 	n.kill(-pid, 9)
 	n.nanosleep(0, 50000000)
 end
-if not reaped or n.kill(-pid, 0) then os.exit(1) end
+if not reaped or n.kill(-pid, 0) then os.exit(86) end
 os.exit(0)
 TS_CLN_LUA_EOF
 		return $?
@@ -965,13 +1079,13 @@ TS_CLN_LUA_EOF
 			usleep 50000 2>/dev/null || sleep 1
 			_w=$((_w + 1))
 		done
-		kill -0 "-$_cp" 2>/dev/null && return 1
+		kill -0 "-$_cp" 2>/dev/null && return 86
 		return 0
 	elif command -v timeout >/dev/null 2>&1; then
-		timeout -s KILL 5 /usr/sbin/tailscaled --cleanup </dev/null >/dev/null 2>&1 || return 1
+		timeout -s KILL 5 /usr/sbin/tailscaled --cleanup </dev/null >/dev/null 2>&1 || return 86
 		return 0
 	fi
-	return 1
+	return 86
 }
 
 start_service() {
@@ -1005,7 +1119,7 @@ start_service() {
 }
 
 stop_service() {
-	_ts_cleanup_bounded || true
+	_ts_cleanup_bounded
 }
 TS_INIT_EOF
 		chmod +x /etc/init.d/tailscale 2>/dev/null
