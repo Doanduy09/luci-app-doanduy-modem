@@ -20,7 +20,10 @@ else
 	_rl=0
 	while ! flock -n 202 2>/dev/null; do
 		_rl=$((_rl + 1))
-		[ "$_rl" -ge 15 ] && break
+		if [ "$_rl" -ge 15 ]; then
+			echo '{"success":false,"message":"Đang có tiến trình Tailscale khác chạy, vui lòng thử lại sau."}'
+			exit 1
+		fi
 		sleep 1
 	done
 fi

@@ -25,10 +25,15 @@ if [ -r /proc/interrupts ]; then
     done
 fi
 
-# 1. Detect big.LITTLE (e.g. Rockchip RK3399/RK3588) and target ONLY max-freq BIG cores
+# 1. Detect big.LITTLE (e.g. Rockchip RK3399/RK3588) via cpu_capacity (fallback cpuinfo_max_freq) on online CPUs
+metric_rel="cpufreq/cpuinfo_max_freq"
+[ -r /sys/devices/system/cpu/cpu0/cpu_capacity ] && metric_rel="cpu_capacity"
 max_f=0; min_f=999999999; big_mask=0; c=0
 while [ "$c" -lt "$nprocs" ]; do
-    f=$(cat "/sys/devices/system/cpu/cpu${c}/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+    if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
+        c=$((c + 1)); continue
+    fi
+    f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
     [ "$f" -gt 0 ] 2>/dev/null && {
         [ "$f" -gt "$max_f" ] && max_f="$f"
         [ "$f" -lt "$min_f" ] && min_f="$f"
@@ -40,7 +45,10 @@ mask_int=0
 if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
     c=0
     while [ "$c" -lt "$nprocs" ]; do
-        f=$(cat "/sys/devices/system/cpu/cpu${c}/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+        if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
+            c=$((c + 1)); continue
+        fi
+        f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
         [ "$f" -eq "$max_f" ] 2>/dev/null && big_mask=$((big_mask | (1 << c)))
         c=$((c + 1))
     done

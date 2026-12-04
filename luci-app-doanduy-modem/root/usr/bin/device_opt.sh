@@ -122,7 +122,7 @@ cmd_status() {
 }
 
 apply_soc_tuning() {
-	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id
+	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q
 
 	# 1. Select best ZRAM compressor in UCI for next boot (zstd on x86/Rockchip, lzo-rle on embedded)
 	if [ -r /sys/block/zram0/comp_algorithm ]; then
@@ -150,7 +150,7 @@ apply_soc_tuning() {
 		for ifpath in /sys/class/net/*; do
 			ifn="${ifpath##*/}"
 			case "$ifn" in
-				br-*|lan*|wan*|eth0|eth1|phy*|dummy*|gre*|sit*|tunl*|erspan*)
+				br-*|lan*|wan*|eth0|eth1|phy*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
 					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 						[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 					done
@@ -176,9 +176,14 @@ apply_soc_tuning() {
 		nprocs="$HW_CORES"
 		[ "$nprocs" -gt 16 ] && nprocs=16
 		rps_dec=0
+		metric_rel="cpufreq/cpuinfo_max_freq"
+		[ -r /sys/devices/system/cpu/cpu0/cpu_capacity ] && metric_rel="cpu_capacity"
 		max_f=0; min_f=999999999; c=0
 		while [ "$c" -lt "$nprocs" ]; do
-			f=$(cat "/sys/devices/system/cpu/cpu${c}/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+			if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
+				c=$((c + 1)); continue
+			fi
+			f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
 			[ "$f" -gt 0 ] 2>/dev/null && {
 				[ "$f" -gt "$max_f" ] && max_f="$f"
 				[ "$f" -lt "$min_f" ] && min_f="$f"
@@ -188,7 +193,10 @@ apply_soc_tuning() {
 		if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
 			c=0
 			while [ "$c" -lt "$nprocs" ]; do
-				f=$(cat "/sys/devices/system/cpu/cpu${c}/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo 0)
+				if [ -r "/sys/devices/system/cpu/cpu${c}/online" ] && [ "$(cat "/sys/devices/system/cpu/cpu${c}/online" 2>/dev/null)" = "0" ]; then
+					c=$((c + 1)); continue
+				fi
+				f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
 				[ "$f" -eq "$max_f" ] 2>/dev/null && rps_dec=$((rps_dec | (1 << c)))
 				c=$((c + 1))
 			done
@@ -202,12 +210,24 @@ apply_soc_tuning() {
 		for ifpath in /sys/class/net/*; do
 			ifn="${ifpath##*/}"
 			case "$ifn" in
-				br-*|phy*|wlan*|ra*|dummy*|gre*|sit*|tunl*|erspan*)
+				br-*|phy*|wlan*|ra*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
 					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 						[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 					done
 					;;
 				eth*|wan*)
+					if [ "$SOC_TYPE" = "x86_64" ] && command -v ethtool >/dev/null 2>&1; then
+						drv_name=$(basename "$(readlink -f "${ifpath}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+						if [ "$drv_name" = "virtio_net" ]; then
+							max_q=$(ethtool -l "$ifn" 2>/dev/null | awk '/Pre-set maximums:/{s=1;next} /Current hardware settings:/{s=0} s && $1=="Combined:"{print $2; exit}')
+							cur_q=$(ethtool -l "$ifn" 2>/dev/null | awk '/Current hardware settings:/{s=1;next} s && $1=="Combined:"{print $2; exit}')
+							if [ "${max_q:-0}" -gt 1 ] 2>/dev/null && [ "${cur_q:-0}" -ge 1 ] 2>/dev/null; then
+								target_q="$max_q"
+								[ "$HW_CORES" -lt "$target_q" ] && target_q="$HW_CORES"
+								[ "$target_q" -gt "$cur_q" ] && ethtool -L "$ifn" combined "$target_q" >/dev/null 2>&1 || true
+							fi
+						fi
+					fi
 					if [ "$SOC_TYPE" = "x86_64" ] && [ -d "${ifpath}/queues/rx-1" ]; then
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
