@@ -173,12 +173,9 @@ resolve_cam_ip() {
 		if [ -n "$dyn_ip" ] && ping -c 1 -W 1 "$dyn_ip" >/dev/null 2>&1; then
 			local r_url=$(uci -q get "camera.${cam_id}.rtsp_url")
 			local new_rtsp=$(echo "$r_url" | sed -E "s|@[0-9\.]+:|@${dyn_ip}:|")
-			uci set "camera.${cam_id}.ip=${dyn_ip}"
-			uci set "camera.${cam_id}.rtsp_url=${new_rtsp}"
-			uci commit camera
-			uci set "cctv_bot.${cam_id}.ip=${dyn_ip}"
-			uci set "cctv_bot.${cam_id}.rtsp_url=${new_rtsp}"
-			uci commit cctv_bot
+			local esc_rtsp=$(printf '%s' "$new_rtsp" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
+			printf "set camera.%s.ip='%s'\nset camera.%s.rtsp_url='%s'\ncommit camera\nset cctv_bot.%s.ip='%s'\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
+				"$cam_id" "$dyn_ip" "$cam_id" "$esc_rtsp" "$cam_id" "$dyn_ip" "$cam_id" "$esc_rtsp" | uci -q batch
 			logger -t cloud_cam_nvr "Updated dynamic IP for $cam_id -> $dyn_ip"
 			echo "$dyn_ip"
 			return 0
@@ -240,12 +237,12 @@ run_camera_loop() {
 			local rtsp_u="$1" dur_s="$2" max_fs="$3" out_p="$4" esc_u
 			esc_u=$(printf '%s' "$rtsp_u" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
 			if [ "${max_fs:-47185920}" = "47185920" ]; then
-				printf "ffconcat version 1.0\nfile '%s'\n" "$esc_u" | \
+				printf "ffconcat version 1.0\nfile '%s'\noption rtsp_transport tcp\noption timeout 10000000\n" "$esc_u" | \
 					timeout -s 9 $((dur_s + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
 					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp -i pipe:0 \
 					-t "$dur_s" -fs 47185920 -c copy -f matroska "$out_p" >/dev/null 2>&1
 			else
-				printf "ffconcat version 1.0\nfile '%s'\n" "$esc_u" | \
+				printf "ffconcat version 1.0\nfile '%s'\noption rtsp_transport tcp\noption timeout 10000000\n" "$esc_u" | \
 					timeout -s 9 $((dur_s + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
 					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp -i pipe:0 \
 					-t "$dur_s" -fs "$max_fs" -c copy -f matroska "$out_p" >/dev/null 2>&1
@@ -281,11 +278,9 @@ run_camera_loop() {
 					run_ffmpeg_rtsp "$try_url" "$dur_sec" 47185920 "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 					if [ "$sz" -gt 10240 ]; then
-						uci set "camera.${cam_id}.rtsp_url=${try_url}"
-						uci set "camera.${cam_id}.auto_rtsp=0"
-						uci commit camera
-						uci set "cctv_bot.${cam_id}.rtsp_url=${try_url}"
-						uci commit cctv_bot
+						local esc_try=$(printf '%s' "$try_url" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
+						printf "set camera.%s.rtsp_url='%s'\nset camera.%s.auto_rtsp='0'\ncommit camera\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
+							"$cam_id" "$esc_try" "$cam_id" "$cam_id" "$esc_try" | uci -q batch
 						logger -t cloud_cam "✅ Tự nhận đúng luồng RTSP cho ${cname}: ${p_path}"
 						break
 					fi

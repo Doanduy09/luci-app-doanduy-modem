@@ -360,9 +360,14 @@ _send_sms_on_port() {
                         SMS_SENT_PORT="$cur_port"
                         return 0
                     fi
-                    # Only proven pre-submit / definitive rejection permits fallback; ambiguous exit -> uncertain (124)
-                    if [ "$rc" -eq 124 ] || ! printf '%s' "$out" | grep -qiE 'cannot open|no such file|permission denied|\+CMS ERROR|\+CME ERROR|not sent|(^|[[:space:]])ERROR($|[[:space:]])'; then
+                    # Timeout or any output containing +CMGS: (partial/mixed) or bare "not sent" is NEVER retryable -> uncertain (124)
+                    if [ "$rc" -eq 124 ] || printf '%s' "$out" | grep -q '+CMGS:'; then
                         SMS_SEND_LAST_OUT="${out:-Timeout/không rõ phản hồi sau khi gửi qua $sms_bin}"
+                        return 124
+                    fi
+                    # Only proven pre-submit or definitive modem rejection permits fallback
+                    if ! printf '%s' "$out" | grep -qiE 'cannot open|no such file|permission denied|\+CMS ERROR|\+CME ERROR|(^|[[:space:]])ERROR($|[[:space:]])'; then
+                        SMS_SEND_LAST_OUT="${out:-Không rõ kết quả sau khi gửi qua $sms_bin}"
                         return 124
                     fi
                 fi
@@ -641,11 +646,15 @@ case "$1" in
                 fi
                 ;;
             deleteAllSMS)
-                port=$(get_active_modem_port)
+                port=$(get_active_modem_port) || port=""
                 if [ -z "$port" ] || [ ! -c "$port" ]; then
                     echo '{"success":false,"message":"Không tìm thấy cổng AT hợp lệ của modem đang chọn!"}'
                     exit 0
                 fi
+                port_base=$(basename "$port")
+                port_sys=""
+                [ -e "/sys/class/tty/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/tty/${port_base}/device" 2>/dev/null || true)
+                [ -z "$port_sys" ] && [ -e "/sys/class/wwan/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/wwan/${port_base}/device" 2>/dev/null || true)
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
                 if [ "$is_pcie_sms" = "1" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
@@ -660,22 +669,36 @@ case "$1" in
                 trap 'safe_at_cleanup' EXIT INT TERM
                 release_ports
                 del_all_ok=0
-                for _dst in ME SM; do
-                    cpms_r=$(send_at_direct "$port" "AT+CPMS=\"$_dst\",\"$_dst\",\"$_dst\"" 2>/dev/null)
-                    if printf '%s' "$cpms_r" | grep -q 'OK'; then
-                        cmgd_r=$(send_at_direct "$port" "AT+CMGD=1,4" 2>/dev/null)
-                        printf '%s' "$cmgd_r" | grep -q 'OK' && del_all_ok=1
+                # Serialize storage selection (AT+CPMS) and bulk deletion (AT+CMGD=1,4) under ONE held AT lock on the pinned physical device!
+                if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                    cur_sys=""
+                    [ -e "/sys/class/tty/${port_base}/device" ] && cur_sys=$(readlink -f "/sys/class/tty/${port_base}/device" 2>/dev/null || true)
+                    if [ -z "$port_sys" ] || [ "$cur_sys" = "$port_sys" ]; then
+                        /usr/bin/read_pcie_sms.lua -p "$port" --delete-all >/dev/null 2>&1 && del_all_ok=1
                     fi
-                done
+                else
+                    modem_lock_run sh -c '
+                        p="$1"; pb="$2"; psys="$3"; ok=0
+                        [ -c "$p" ] || exit 1
+                        if [ -n "$psys" ]; then
+                            cs=$(readlink -f "/sys/class/tty/${pb}/device" 2>/dev/null || true)
+                            [ "$cs" = "$psys" ] || exit 1
+                        fi
+                        for st in ME SM; do
+                            r1=$(printf "AT+CPMS=\"%s\",\"%s\",\"%s\"\r\n" "$st" "$st" "$st" | timeout 4 atinout - "$p" - 2>/dev/null)
+                            if printf "%s" "$r1" | grep -q "OK"; then
+                                r2=$(printf "AT+CMGD=1,4\r\n" | timeout 5 atinout - "$p" - 2>/dev/null)
+                                printf "%s" "$r2" | grep -q "OK" && ok=1
+                            fi
+                        done
+                        [ "$ok" = "1" ]
+                    ' _ "$port" "$port_base" "$port_sys" && del_all_ok=1
+                fi
                 restore_ports
                 rm -f /tmp/sms_sending.lock
                 trap - EXIT INT TERM
                 # Run ModemManager operations only AFTER ModemManager is resumed, matching ONE structured port/sysfs device
                 if command -v mmcli >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
-                    port_base=$(basename "$port")
-                    port_sys=""
-                    [ -e "/sys/class/tty/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/tty/${port_base}/device" 2>/dev/null || true)
-                    [ -z "$port_sys" ] && [ -e "/sys/class/wwan/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/wwan/${port_base}/device" 2>/dev/null || true)
                     mm_m=""
                     mm_cnt=0
                     for cand_m in $(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
@@ -720,13 +743,32 @@ case "$1" in
                 sim_status=$(cat /tmp/master_sim_status 2>/dev/null || echo "LOCKED")
                 cur_band=$(cat /etc/config/band_lock_mode 2>/dev/null || cat /tmp/band_lock_mode 2>/dev/null || echo "auto_carrier")
                 
-                # Xác thực bảo mật: Không gửi dãy số ICCID ra ngoài, chỉ trả cờ is_authenticated (1 hoặc 0)
+                # Authoritative SIM auth & schedule epoch from doanduy.sim / sms_schedule_state.dat (never prefer stale compat epoch!)
                 is_auth=0
-                [ "$sim_status" = "VALID" ] && is_auth=1
-                if [ "$is_auth" -eq 1 ]; then
-                    epoch=$(cat /etc/sms_custom_send_epoch 2>/dev/null || cat /tmp/sms_custom_send_epoch 2>/dev/null || cat /tmp/sms_next_send_epoch 2>/dev/null || echo "0")
-                else
-                    epoch="0"
+                epoch="0"
+                sim_status=$(cat /tmp/master_sim_status 2>/dev/null || echo "LOCKED")
+                if [ -x /usr/libexec/rpcd/doanduy.sim ]; then
+                    sim_st_json=$(/usr/libexec/rpcd/doanduy.sim call getState </dev/null 2>/dev/null || true)
+                    if [ -n "$sim_st_json" ]; then
+                        wl=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.is_whitelisted' 2>/dev/null || true)
+                        if [ "$wl" = "true" ] || [ "$wl" = "1" ]; then
+                            is_auth=1
+                            sim_status="VALID"
+                            epoch=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.next_send_epoch' 2>/dev/null || echo "0")
+                        else
+                            is_auth=0
+                            sim_status="LOCKED"
+                            epoch="0"
+                        fi
+                    elif [ "$sim_status" = "VALID" ]; then
+                        is_auth=1
+                        epoch=$(awk -F'=' '$1=="NEXT_SEND_EPOCH"{print $2; exit}' /etc/config/sms_schedule_state.dat 2>/dev/null | tr -cd '0-9')
+                        [ -z "$epoch" ] && epoch="0"
+                    fi
+                elif [ "$sim_status" = "VALID" ]; then
+                    is_auth=1
+                    epoch=$(awk -F'=' '$1=="NEXT_SEND_EPOCH"{print $2; exit}' /etc/config/sms_schedule_state.dat 2>/dev/null | tr -cd '0-9')
+                    [ -z "$epoch" ] && epoch="0"
                 fi
 
                 inbox="\"Hộp thư trống hoặc nhấn Làm Mới SMS để đọc tin nhắn.\""
@@ -1447,8 +1489,12 @@ EOF
                         u5_ok=0
                         if printf '%s' "$u5_resp" | grep -q 'OK' && printf '%s' "$u5_rb" | grep -qE '\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0([^0-9]|$)'; then
                             u5_ok=1
-                        elif printf '%s' "$u5_resp" | grep -qiE 'not support|operation not supported|\+CME ERROR:[[:space:]]*[34]([^0-9]|$)' && printf '%s' "$u5_rb" | grep -qiE 'ERROR|not support'; then
-                            u5_ok=1
+                        else
+                            # Clear 5G marker ONLY if AT+QNWLOCK=? explicitly succeeds listing common/4g WITHOUT common/5g
+                            cap_q=$(send_at_direct "$port" 'AT+QNWLOCK=?' 2>/dev/null | tr -d '\r')
+                            if printf '%s' "$cap_q" | grep -q 'OK' && printf '%s' "$cap_q" | grep -qi '"common/4g"' && ! printf '%s' "$cap_q" | grep -qi '"common/5g"'; then
+                                u5_ok=1
+                            fi
                         fi
                         if [ "$u4_ok" = "1" ] && [ "$u5_ok" = "1" ]; then
                             rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null

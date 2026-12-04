@@ -28,9 +28,24 @@ read_snap_kv() {
 }
 
 read_ledger_entry() {
-	local d="$1" ic="$2"
+	local d="$1" ic="$2" row="" row_ic=""
 	[ -f "$LEDGER_FILE" ] && [ -n "$d" ] && [ -n "$ic" ] || return 1
-	awk -F'|' -v dt="$d" -v id="$ic" '$1==dt && $2==id { line=$0 } END { if (line != "") print line }' "$LEDGER_FILE" 2>/dev/null
+	# Force explicit string comparison in BusyBox awk (numeric ICCIDs > 15 digits alias as IEEE-754 doubles!)
+	row=$(awk -F'|' -v dt="$d" -v id="$ic" '("x"$1)==("x"dt) && ("x"$2)==("x"id) { line=$0 } END { if (line != "") print line }' "$LEDGER_FILE" 2>/dev/null)
+	[ -n "$row" ] || return 1
+	row_ic=$(printf '%s' "$row" | cut -d'|' -f2)
+	[ "$row_ic" = "$ic" ] || return 1
+	printf '%s' "$row"
+}
+
+read_ledger_snap_entry() {
+	local snap="$1" d="$2" ic="$3" row="" row_ic=""
+	[ -n "$snap" ] && [ -n "$d" ] && [ -n "$ic" ] || return 1
+	row=$(printf '%s\n' "$snap" | awk -F'|' -v dt="$d" -v id="$ic" '("x"$1)==("x"dt) && ("x"$2)==("x"id) { line=$0 } END { if (line != "") print line }')
+	[ -n "$row" ] || return 1
+	row_ic=$(printf '%s' "$row" | cut -d'|' -f2)
+	[ "$row_ic" = "$ic" ] || return 1
+	printf '%s' "$row"
 }
 
 read_state_kv() {
@@ -89,11 +104,13 @@ update_state_fields() {
 			for kv in "$@"; do
 				printf '%s\n' "$kv" >> "$tmp" || exit 1
 			done
-			chmod 600 "$tmp" && mv -f "$tmp" "$STATE_FILE" || exit 1
+			chmod 600 "$tmp" || exit 1
+			# Publish companion TIME_FILE BEFORE committing STATE_FILE so a failure never leaves STATE_FILE published while reporting error
 			if [ -n "$mirror_time" ]; then
 				local ttmp="${TIME_FILE}.tmp.$$"
 				printf '%s\n' "$mirror_time" > "$ttmp" && chmod 600 "$ttmp" && mv -f "$ttmp" "$TIME_FILE" || { rm -f "$ttmp" 2>/dev/null; exit 1; }
 			fi
+			mv -f "$tmp" "$STATE_FILE" || exit 1
 		) || { rm -f "$tmp" 2>/dev/null; exit 1; }
 		sync
 	) 8>"$RENEW_LOCK"
@@ -453,19 +470,33 @@ case "$1" in
 				dest=$(get_configured_dest)
 				today=$(TZ='<+07>-7' date '+%Y-%m-%d')
 
-				# Read ONE consistent atomic snapshot of STATE_FILE so epoch/time/date/phase never span versions
+				# Capture BOTH STATE_FILE and LEDGER_FILE together under a shared lock so schedule + TX phase never mix versions
 				state_snap=""
-				[ -f "$STATE_FILE" ] && state_snap=$(cat "$STATE_FILE" 2>/dev/null || true)
+				ledger_snap=""
+				mkdir -p /var/lock 2>/dev/null || true
+				_snap_tmp="/tmp/.sim_snap_$$"
+				rm -f "${_snap_tmp}.s" "${_snap_tmp}.l" 2>/dev/null
+				(
+					if command -v flock >/dev/null 2>&1; then
+						flock -s -w 2 8 2>/dev/null || true
+					fi
+					[ -f "$STATE_FILE" ] && cat "$STATE_FILE" > "${_snap_tmp}.s" 2>/dev/null || true
+					[ -f "$LEDGER_FILE" ] && cat "$LEDGER_FILE" > "${_snap_tmp}.l" 2>/dev/null || true
+				) 8>"$RENEW_LOCK"
+				[ -f "${_snap_tmp}.s" ] && state_snap=$(cat "${_snap_tmp}.s" 2>/dev/null || true)
+				[ -f "${_snap_tmp}.l" ] && ledger_snap=$(cat "${_snap_tmp}.l" 2>/dev/null || true)
+				rm -f "${_snap_tmp}.s" "${_snap_tmp}.l" 2>/dev/null
 
 				auto_roll=$(read_snap_kv "$state_snap" AUTO_ROLL)
 				[ -z "$auto_roll" ] && auto_roll="1"
 				st_next_ep=$(read_snap_kv "$state_snap" NEXT_SEND_EPOCH)
+				st_next_sec=$(read_snap_kv "$state_snap" NEXT_SEND_SEC)
 				st_next_date=$(read_snap_kv "$state_snap" NEXT_SEND_DATE)
 				st_next_time=$(read_snap_kv "$state_snap" NEXT_SEND_HHMMSS)
 				st_prev_time=$(read_snap_kv "$state_snap" PREV_SEND_HHMMSS)
 
 				# Per-(ICCID, ICT date) durable ledger takes precedence for active SIM status
-				led_row=$(read_ledger_entry "$today" "$active" || true)
+				led_row=$(read_ledger_snap_entry "$ledger_snap" "$today" "$active" || true)
 				if [ -n "$led_row" ]; then
 					tx_date=$(printf '%s' "$led_row" | cut -d'|' -f1)
 					tx_iccid=$(printf '%s' "$led_row" | cut -d'|' -f2)
@@ -506,14 +537,27 @@ case "$1" in
 				fi
 
 				if [ "$allowed" -eq 1 ]; then
-					# Return ONLY the persisted committed slot from this snapshot — NEVER fabricate an uncommitted epoch!
+					# Apply the EXACT same dispatcher cutoff min(slot + 300, 05:40:00) and NEVER mutate shared state from read-only getState!
 					slot_pending=0
 					if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && [ "$st_next_date" = "$today" ]; then
 						case "$tx_phase" in
 							submitting|awaiting_confirmation|confirm_submitting|submitted) slot_pending=1 ;;
 						esac
 					fi
-					if [ -n "$st_next_ep" ] && [ "$st_next_ep" -gt 0 ] 2>/dev/null && [ -n "$st_next_time" ] && { [ "$st_next_ep" -ge "$(( now_srv - 300 ))" ] 2>/dev/null || [ "$slot_pending" -eq 1 ]; }; then
+					slot_valid=0
+					if [ -n "$st_next_ep" ] && [ "$st_next_ep" -gt 0 ] 2>/dev/null && [ -n "$st_next_time" ]; then
+						if [ "$slot_pending" -eq 1 ]; then
+							slot_valid=1
+						else
+							slot_deadline=$(( st_next_ep + 300 ))
+							if [ -n "$st_next_sec" ] && [ "$st_next_sec" -ge 1200 ] 2>/dev/null && [ "$st_next_sec" -le 20400 ] 2>/dev/null; then
+								slot_win_end=$(( st_next_ep - st_next_sec + 20400 ))
+								[ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
+							fi
+							[ "$now_srv" -le "$slot_deadline" ] 2>/dev/null && slot_valid=1
+						fi
+					fi
+					if [ "$slot_valid" -eq 1 ]; then
 						TARGET_EPOCH="$st_next_ep"
 						TARGET_DATE="${st_next_date:-$today}"
 						display_sched="$st_next_time"
@@ -522,12 +566,10 @@ case "$1" in
 						TARGET_DATE=""
 						display_sched="${st_next_time:-$(get_configured_time)}"
 					fi
-					sync_lock_state 1 "$TARGET_EPOCH"
 					ret_iccid="$active"
 				else
 					TARGET_EPOCH=0
 					TARGET_DATE=""
-					sync_lock_state 0 0
 					display_sched="KHONG_LEN_LICH"
 					ret_iccid=""
 				fi

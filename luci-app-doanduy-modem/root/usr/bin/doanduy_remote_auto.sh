@@ -279,22 +279,25 @@ cmd_up() {
 	ts_bin=$(find_ts_bin)
 	[ -n "$ts_bin" ] || return 1
 
-	local key="$key_in" prev_key="" is_new=0
+	local key="$key_in" prev_key="" is_new=0 auth_file=""
 	[ -z "$key" ] && key=$(read_tailscale_key)
 	prev_key=$(head -n1 "$TS_KEY_FILE" 2>/dev/null | tr -d ' "\r\n\t')
 
 	if [ -n "$key" ]; then
 		[ "$key" != "$prev_key" ] && is_new=1
 		if [ "$readonly_vault" = "1" ] || [ -z "$key_in" ]; then
-			# Read-only with respect to Vault (ensure/reconnect): stage runtime 0600 auth file only
-			if ! (umask 077; printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE"); then
+			# Strictly read-only with respect to Vault & shared TS_KEY_FILE: use a private per-run 0600 file!
+			auth_file="/tmp/.ts_run_key_$$"
+			if ! (umask 077; printf '%s\n' "$key" > "$auth_file" && chmod 600 "$auth_file"); then
+				rm -f "$auth_file" 2>/dev/null
 				[ "$quiet" = "1" ] && return 1
 				echo '{"success":false,"message":"Không thể tạo tệp xác thực Tailscale tạm an toàn (0600)!"}'
 				return 1
 			fi
 		else
-			# Explicit key rotation: atomically update BOTH scalar Vault, tailscale_keys[] array, revision, and TS_KEY_FILE under Vault lock
+			# Explicit key rotation: update multi.json FIRST, then VAULT_FILE, then TS_KEY_FILE under Vault lock!
 			mkdir -p /var/lock /etc/config 2>/dev/null
+			local rot_in="/tmp/.ts_rot_in_$$"
 			if ! (
 				_vt=0
 				while ! flock -n 7 2>/dev/null; do
@@ -303,10 +306,10 @@ cmd_up() {
 					sleep 1
 				done
 				umask 077
-				printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE" || exit 1
+				printf '%s\n' "$key" > "$rot_in" && chmod 600 "$rot_in" || exit 1
 				if [ -f /etc/config/doanduy_vault_multi.json ]; then
 					command -v ucode >/dev/null 2>&1 || exit 12
-					ucode - /etc/config/doanduy_vault_multi.json "$TS_KEY_FILE" "$$" << 'UCODE_TS_SYNC' || exit 1
+					ucode - /etc/config/doanduy_vault_multi.json "$rot_in" "$$" << 'UCODE_TS_SYNC' || exit 1
 import { readfile, writefile, chmod, rename, unlink } from 'fs';
 let p = ARGV[0];
 let k = trim(readfile(ARGV[1]) || '');
@@ -332,7 +335,7 @@ if (found > 0) {
 	unshift(tkeys, { id: 'ts_' + n, label: 'Tailscale #' + n, key: k });
 }
 d.tailscale_keys = tkeys;
-d.revision = ((d.revision != null && +d.revision > 0) ? +d.revision : 1) + 1;
+d.revision = ((type(d.revision) == 'int' && d.revision > 0) ? d.revision : 1) + 1;
 let tmp = p + '.tmp.' + (ARGV[2] || '0');
 if (writefile(tmp, sprintf('%J\n', d)) == null) exit(1);
 if (!chmod(tmp, 0600) || !rename(tmp, p)) { unlink(tmp); exit(1); }
@@ -345,13 +348,16 @@ UCODE_TS_SYNC
 				fi
 				printf "TAILSCALE_AUTH_KEY='%s'\n" "$(printf '%s' "$key" | tr -d "'\"\r\n")" >> "${VAULT_FILE}.tmp.$$" || exit 1
 				chmod 600 "${VAULT_FILE}.tmp.$$" && mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE" || exit 1
+				printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE" || exit 1
 				sync
 			) 7>/var/lock/doanduy_vault.lock; then
-				rm -f "${TS_KEY_FILE}.tmp.$$" "${VAULT_FILE}.tmp.$$" 2>/dev/null
+				rm -f "$rot_in" "${TS_KEY_FILE}.tmp.$$" "${VAULT_FILE}.tmp.$$" 2>/dev/null
 				[ "$quiet" = "1" ] && return 1
 				echo '{"success":false,"message":"Không thể cập nhật Tailscale Key vào Kho Key (Vault đang bận hoặc lỗi ghi) — đã hủy để tránh mất đồng bộ!"}'
 				return 1
 			fi
+			rm -f "$rot_in" 2>/dev/null
+			auth_file="$TS_KEY_FILE"
 		fi
 	fi
 
@@ -375,12 +381,13 @@ UCODE_TS_SYNC
 	configure_vm_routing
 
 	set -- up "--hostname=$hn" "--advertise-routes=$subnet" --advertise-exit-node --accept-dns=false
-	[ -n "$key" ] && [ -f "$TS_KEY_FILE" ] && set -- "$@" "--authkey=file:${TS_KEY_FILE}"
+	[ -n "$key" ] && [ -n "$auth_file" ] && [ -f "$auth_file" ] && set -- "$@" "--authkey=file:${auth_file}"
 	[ "$is_new" = "1" ] && set -- "$@" --reset
 
 	if [ -n "$key" ]; then
 		# Require file-based authkey (0600) — never expose auth key in process argv
 		timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 || true
+		[ "$auth_file" = "/tmp/.ts_run_key_$$" ] && rm -f "$auth_file" 2>/dev/null
 	else
 		for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null 8>&- &

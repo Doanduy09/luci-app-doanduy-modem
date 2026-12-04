@@ -62,7 +62,7 @@ case "$kind" in
         port=$(field META_AT_PORT)
         case "$port" in /dev/*) [ -c "$port" ] && { printf '%s\n' "$port"; exit 0; } ;; esac
         resolve_sibling_at_port && exit 0
-        exit 2
+        exit 1
         ;;
     qmi)
         case "$(field META_MODE):$(field META_DRV)" in

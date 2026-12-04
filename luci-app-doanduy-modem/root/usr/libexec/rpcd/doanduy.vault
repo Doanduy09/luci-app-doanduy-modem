@@ -54,8 +54,8 @@ write_atomic_file() {
 }
 
 write_scalar_files() {
-	mkdir -p /etc/config
-	cat <<EOF | write_atomic_file "$VAULT_FILE"
+	mkdir -p /etc/config || return 1
+	cat <<EOF | write_atomic_file "$VAULT_FILE" || return 1
 TG_BOT_TOKEN='$(san "$TG_BOT_TOKEN")'
 TG_ADMIN_ID='$(san "$TG_ADMIN_ID")'
 TG_OWNER_NAME='$(san "$TG_OWNER_NAME")'
@@ -64,20 +64,21 @@ TAILSCALE_AUTH_KEY='$(san "$TAILSCALE_AUTH_KEY")'
 EMERGENCY_PHONE='$(san "$EMERGENCY_PHONE")'
 CLOUD_REMOTE='$(san "$CLOUD_REMOTE")'
 EOF
-	cat <<EOF | write_atomic_file "$TG_CONF"
+	cat <<EOF | write_atomic_file "$TG_CONF" || return 1
 TG_BOT_TOKEN="$(san "$TG_BOT_TOKEN")"
 TG_ADMIN_ID="$(san "$TG_ADMIN_ID")"
 TG_OWNER_NAME="$(san "${TG_OWNER_NAME:-Anh Duy}")"
 EOF
 	if [ -n "$GEMINI_API_KEY" ]; then
-		printf '%s\n' "$(san "$GEMINI_API_KEY")" | write_atomic_file /etc/config/gemini_api.key
+		printf '%s\n' "$(san "$GEMINI_API_KEY")" | write_atomic_file /etc/config/gemini_api.key || return 1
 	fi
 	if [ -n "$TAILSCALE_AUTH_KEY" ]; then
-		printf '%s\n' "$(san "$TAILSCALE_AUTH_KEY")" | write_atomic_file /etc/config/tailscale_authkey
+		printf '%s\n' "$(san "$TAILSCALE_AUTH_KEY")" | write_atomic_file /etc/config/tailscale_authkey || return 1
 	fi
 	if [ -n "$EMERGENCY_PHONE" ]; then
-		printf '%s\n' "$(san "$EMERGENCY_PHONE")" | write_atomic_file /etc/config/emergency_phone.txt
+		printf '%s\n' "$(san "$EMERGENCY_PHONE")" | write_atomic_file /etc/config/emergency_phone.txt || return 1
 	fi
+	return 0
 }
 
 make_seed_json() {
@@ -836,38 +837,42 @@ LUA_CHK_IP
 							nas_msg="Chỉ cho phép địa chỉ IP LAN/Wi-Fi nội bộ (192.168.x.x / 10.x / 172.16-31.x)!"
 						else
 							probe_url="${t_uri%/}/${test_tag}"
+							t_uri_disp=$(printf '%s' "$t_uri" | sed -E 's#(://)[^/@?#]+@#\1***@#; s#[?#].*$##')
+							esc_probe=$(printf '%s' "$probe_url" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+							esc_base=$(printf '%s/' "${t_uri%/}" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+							esc_auth=$(printf '%s' "$t_auth" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
 							case "$t_uri" in
 								ftp://*|ftps://*)
 									if [ -n "$t_auth" ]; then
-										if printf 'user = "%s"\n' "$(printf '%s' "$t_auth" | sed 's/\\/\\\\/g; s/"/\\"/g')" | curl -4 -g -fsS --ftp-create-dirs --connect-timeout 8 -m 15 -K - -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
-											printf 'user = "%s"\n' "$(printf '%s' "$t_auth" | sed 's/\\/\\\\/g; s/"/\\"/g')" | curl -4 -g -sS --connect-timeout 6 -m 10 -K - -Q "DELE ${test_tag}" "${t_uri%/}/" >/dev/null 2>&1 || true
+										if printf 'url = "%s"\nuser = "%s"\n' "$esc_probe" "$esc_auth" | curl -4 -g -fsS --ftp-create-dirs --connect-timeout 8 -m 15 -K - -T "$tmp_probe" >/dev/null 2>&1; then
+											printf 'url = "%s"\nuser = "%s"\n' "$esc_base" "$esc_auth" | curl -4 -g -sS --connect-timeout 6 -m 10 -K - -Q "DELE ${test_tag}" >/dev/null 2>&1 || true
 											nas_ok=1
 											nas_msg="Kết nối NAS Wi-Fi / FTP thành công! Đã ghi thử & dọn file test."
 										fi
 									else
-										if curl -4 -g -fsS --ftp-create-dirs --connect-timeout 8 -m 15 -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
-											curl -4 -g -sS --connect-timeout 6 -m 10 -Q "DELE ${test_tag}" "${t_uri%/}/" >/dev/null 2>&1 || true
+										if printf 'url = "%s"\n' "$esc_probe" | curl -4 -g -fsS --ftp-create-dirs --connect-timeout 8 -m 15 -K - -T "$tmp_probe" >/dev/null 2>&1; then
+											printf 'url = "%s"\n' "$esc_base" | curl -4 -g -sS --connect-timeout 6 -m 10 -K - -Q "DELE ${test_tag}" >/dev/null 2>&1 || true
 											nas_ok=1
 											nas_msg="Kết nối NAS Wi-Fi / FTP thành công! Đã ghi thử & dọn file test."
 										fi
 									fi
-									[ "$nas_ok" -eq 0 ] && nas_msg="Không ghi được tới FTP Server (${t_uri}). Kiểm tra app FTP trên điện thoại, Port (2121), User/Pass và Quyền bộ nhớ!"
+									[ "$nas_ok" -eq 0 ] && nas_msg="Không ghi được tới FTP Server (${t_uri_disp}). Kiểm tra app FTP trên điện thoại, Port (2121), User/Pass và Quyền bộ nhớ!"
 									;;
 								http://*|https://*)
 									if [ -n "$t_auth" ]; then
-										if printf 'user = "%s"\n' "$(printf '%s' "$t_auth" | sed 's/\\/\\\\/g; s/"/\\"/g')" | curl -4 -g -fsS --connect-timeout 8 -m 15 -K - -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
-											printf 'user = "%s"\n' "$(printf '%s' "$t_auth" | sed 's/\\/\\\\/g; s/"/\\"/g')" | curl -4 -g -sS --connect-timeout 6 -m 10 -K - -X DELETE "$probe_url" >/dev/null 2>&1 || true
+										if printf 'url = "%s"\nuser = "%s"\n' "$esc_probe" "$esc_auth" | curl -4 -g -fsS --connect-timeout 8 -m 15 -K - -T "$tmp_probe" >/dev/null 2>&1; then
+											printf 'url = "%s"\nuser = "%s"\n' "$esc_probe" "$esc_auth" | curl -4 -g -sS --connect-timeout 6 -m 10 -K - -X DELETE >/dev/null 2>&1 || true
 											nas_ok=1
 											nas_msg="Kết nối NAS WebDAV thành công!"
 										fi
 									else
-										if curl -4 -g -fsS --connect-timeout 8 -m 15 -T "$tmp_probe" "$probe_url" >/dev/null 2>&1; then
-											curl -4 -g -sS --connect-timeout 6 -m 10 -X DELETE "$probe_url" >/dev/null 2>&1 || true
+										if printf 'url = "%s"\n' "$esc_probe" | curl -4 -g -fsS --connect-timeout 8 -m 15 -K - -T "$tmp_probe" >/dev/null 2>&1; then
+											printf 'url = "%s"\n' "$esc_probe" | curl -4 -g -sS --connect-timeout 6 -m 10 -K - -X DELETE >/dev/null 2>&1 || true
 											nas_ok=1
 											nas_msg="Kết nối NAS WebDAV thành công!"
 										fi
 									fi
-									[ "$nas_ok" -eq 0 ] && nas_msg="Không đẩy được WebDAV tới ${t_uri}. Kiểm tra quyền ghi thư mục!"
+									[ "$nas_ok" -eq 0 ] && nas_msg="Không đẩy được WebDAV tới ${t_uri_disp}. Kiểm tra quyền ghi thư mục!"
 									;;
 							esac
 						fi
@@ -949,9 +954,10 @@ function parse_url_dest(u) {
 	let userinfo = has_userinfo ? join('@', slice(parts, 0, length(parts) - 1)) : '';
 	let hostport = parts[length(parts) - 1];
 	let host = hostport;
+	let explicit_port = '';
 	let port = '';
 	let pm = match(hostport, /^(\[[^\]]+\]|[^:]+):([0-9]+)$/);
-	if (pm) { host = pm[1]; port = pm[2]; }
+	if (pm) { host = pm[1]; explicit_port = pm[2]; port = pm[2]; }
 	if (port == '') {
 		if (scheme == 'rtsp') port = '554';
 		else if (scheme == 'rtsps') port = '322';
@@ -970,7 +976,7 @@ function parse_url_dest(u) {
 	path_only = replace(substr(tail, 0, cut_pos), /\/+$/, '');
 	let query_part = (qpos != -1) ? ((fpos != -1 && fpos > qpos) ? substr(tail, qpos, fpos - qpos) : substr(tail, qpos)) : '';
 	return {
-		scheme: scheme, host: lc(host), port: port,
+		scheme: scheme, host: lc(host), explicit_port: explicit_port, port: port,
 		has_userinfo: has_userinfo, userinfo: userinfo,
 		tail: tail, path: path_only, query: query_part,
 		dest_key: scheme + '://' + lc(host) + ':' + port
@@ -1088,10 +1094,10 @@ let prevCamUci = parse_uci_file(ARGV[6]);
 let prevBotUci = parse_uci_file(ARGV[7]);
 let macByIp = build_mac_map();
 
-let cur_rev = (prev.revision != null && +prev.revision > 0) ? +prev.revision : 1;
+let cur_rev = (type(prev.revision) == 'int' && prev.revision > 0) ? prev.revision : 1;
 let is_full_save = (type(inp.telegram_bots) == 'array' || type(inp.gemini_keys) == 'array' || type(inp.tailscale_keys) == 'array' || type(inp.cameras) == 'array' || type(inp.nas_targets) == 'array');
 if (inp.expected_revision != null) {
-	if (+inp.expected_revision <= 0 || +inp.expected_revision != cur_rev) exit(42);
+	if (type(inp.expected_revision) != 'int' || inp.expected_revision <= 0 || inp.expected_revision != cur_rev) exit(42);
 } else if (is_full_save) {
 	exit(42);
 }
@@ -1241,6 +1247,8 @@ let cl = (inp.cloud_remote != null) ? clean(inp.cloud_remote) : (prev.cloud_remo
 
 let cams = [];
 let used_ids = {};
+let pending_cam_uci = null;
+let pending_bot_uci = null;
 if (type(inp.cameras) == 'array') {
 	for (let i = 0; i < length(inp.cameras); i++) {
 		let raw = inp.cameras[i];
@@ -1312,8 +1320,11 @@ if (type(inp.cameras) == 'array') {
 			rtsp_v = chk_src;
 			let cp = parse_url_dest(rtsp_v);
 			if (cp) {
+				// Enforce ONE consistent effective destination (reject conflicting IP or explicit port!)
+				if (explicit_ip != '' && lc(explicit_ip) != cp.host) exit(44);
+				if (explicit_port != '' && cp.explicit_port != '' && explicit_port != cp.explicit_port) exit(44);
 				ip = cp.host;
-				port = cp.port || port;
+				port = (cp.explicit_port != '') ? cp.explicit_port : (explicit_port || cp.port || port);
 				if (cp.has_userinfo) {
 					let ucp = index(cp.userinfo, ':');
 					if (ucp != -1) {
@@ -1326,27 +1337,50 @@ if (type(inp.cameras) == 'array') {
 					user_v = prevCam.username || 'admin';
 					pass_v = prevCam.password || '';
 				}
+				// Always apply effective credentials + effective port to the recorder URL
+				if (!cp.has_userinfo && pass_v != '') {
+					rtsp_v = cp.scheme + '://' + user_v + ':' + pass_v + '@' + ip + ':' + port + cp.tail;
+				} else if (!cp.has_userinfo && explicit_port != '' && cp.explicit_port == '') {
+					rtsp_v = cp.scheme + '://' + ip + ':' + port + cp.tail;
+				}
 			}
 			auto_rtsp = '0';
 		} else {
 			let up_ip = match(target, /^([^:@\/]+):([^@\/]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
 			if (up_ip) {
 				user_v = up_ip[1]; pass_v = up_ip[2]; ip = up_ip[3]; explicit_auth = true;
-				if (up_ip[5]) port = up_ip[5];
+				if (up_ip[5]) {
+					if (explicit_port != '' && explicit_port != up_ip[5]) exit(44);
+					port = up_ip[5];
+				}
 			} else {
 				let hp = match(target, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
 				ip = hp ? hp[1] : target;
-				if (hp && hp[3]) port = hp[3];
+				if (hp && hp[3]) {
+					if (explicit_port != '' && explicit_port != hp[3]) exit(44);
+					port = hp[3];
+				}
+				if (explicit_ip != '' && ip != '' && lc(explicit_ip) != lc(ip)) exit(44);
 				// Destination-bound credential reuse: require original record ID + unchanged IP AND effective port
 				if (!explicit_auth && has_prev_cam && ip != '' && lc(ip) == prev_eff_ip && port == prev_eff_port && prevCam.password) {
 					user_v = prevCam.username || 'admin';
 					pass_v = prevCam.password || '';
 				}
 			}
+			let orig_p = (orig_rtsp != '') ? parse_url_dest(orig_rtsp) : null;
+			if (orig_p) {
+				if (ip != '' && orig_p.host != lc(ip)) exit(44);
+				if (explicit_port != '' && orig_p.explicit_port != '' && explicit_port != orig_p.explicit_port) exit(44);
+				if (explicit_port == '' && orig_p.explicit_port != '') port = orig_p.explicit_port;
+			}
 			let base_rtsp = (orig_rtsp != '' ? orig_rtsp : (has_prev_cam ? (prevCam.rtsp_url || '') : ''));
 			let same_cam_dest = (has_prev_cam && ip != '' && lc(ip) == prev_eff_ip && port == prev_eff_port);
 			if (base_rtsp != '' && same_cam_dest && (auth_in == '' || auth_in == prev_auth) && !up_ip) {
 				rtsp_v = base_rtsp;
+				let bp0 = parse_url_dest(rtsp_v);
+				if (bp0 && !bp0.has_userinfo && pass_v != '') {
+					rtsp_v = bp0.scheme + '://' + user_v + ':' + pass_v + '@' + ip + ':' + port + bp0.tail;
+				}
 			} else if (base_rtsp != '' && ip != '') {
 				let bp = parse_url_dest(base_rtsp);
 				let path_part = bp ? (same_cam_dest ? bp.tail : (bp.path || '/cam/realmonitor?channel=1&subtype=0')) : '/cam/realmonitor?channel=1&subtype=0';
@@ -1468,8 +1502,9 @@ if (type(inp.cameras) == 'array') {
 		if (pb.push_tg != null) bot_uci_out += "\toption push_tg '" + san_uci(pb.push_tg) + "'\n";
 		if (pb.duration) bot_uci_out += "\toption duration '" + san_uci(pb.duration) + "'\n";
 	}
-	if (!write_atomic_600(ARGV[6], cam_uci_out)) die('write failed: ' + ARGV[6]);
-	if (!write_atomic_600(ARGV[7], bot_uci_out)) die('write failed: ' + ARGV[7]);
+	// Stage camera UCI payloads in memory — publish ONLY after ALL rows (cameras + NAS) pass validation!
+	pending_cam_uci = cam_uci_out;
+	pending_bot_uci = bot_uci_out;
 } else if (type(prev.cameras) == 'array') {
 	cams = prev.cameras;
 }
@@ -1542,6 +1577,10 @@ let multi = {
 	cameras: cams,
 	nas_targets: nas_targets
 };
+if (pending_cam_uci != null) {
+	if (!write_atomic_600(ARGV[6], pending_cam_uci)) die('write failed: ' + ARGV[6]);
+	if (!write_atomic_600(ARGV[7], pending_bot_uci)) die('write failed: ' + ARGV[7]);
+}
 if (!write_atomic_600(ARGV[2], sprintf('%J\n', multi))) die('write failed: ' + ARGV[2]);
 if (!write_atomic_600(ARGV[3], sprintf('%J\n', bots))) die('write failed: ' + ARGV[3]);
 if (!write_atomic_600(ARGV[4], '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : ''))) die('write failed: ' + ARGV[4]);
@@ -1561,6 +1600,10 @@ UCODE_SAVE
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"unresolved_masked_secret","message":"URL chứa mật khẩu đang bị che (***) nhưng đích/ID đã thay đổi — vui lòng nhập lại mật khẩu mới cho đích mới!"}'
 						exit 0
+					elif [ "$_uc_rc" -eq 44 ]; then
+						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
+						echo '{"success":false,"code":"conflicting_camera_dest","message":"Thông tin IP/Port của Camera xung đột với RTSP URL — vui lòng kiểm tra lại!"}'
+						exit 0
 					elif [ "$_uc_rc" -ne 0 ]; then
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
@@ -1579,7 +1622,10 @@ UCODE_SAVE
 					echo '{"success":false,"code":"ucode_required","message":"Thiếu ucode — từ chối lưu Vault để bảo vệ dữ liệu Camera/Key/NAS và kiểm tra revision!"}'
 					exit 0
 				fi
-				write_scalar_files
+				if ! write_scalar_files; then
+					echo '{"success":false,"message":"Lỗi ghi tệp cấu hình Kho Key (scalar mirror write failed)!"}'
+					exit 0
+				fi
 				sync
 				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -x /usr/bin/cloud_cam_recorder_daemon.sh ]; then
 					( /usr/bin/cloud_cam_recorder_daemon.sh reload ) </dev/null >/dev/null 2>&1 8>&- &
