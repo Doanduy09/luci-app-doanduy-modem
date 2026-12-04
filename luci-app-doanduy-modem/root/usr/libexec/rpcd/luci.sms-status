@@ -357,8 +357,9 @@ _send_sms_on_port() {
     esac
     [ "$rc" -eq 0 ] && { SMS_SENT_PORT="$cur_port"; return 0; }
     SMS_SEND_LAST_OUT="$out"
-    [ "$rc" -eq 124 ] && return 124
-    return 1
+    # Exit 2 = EXPLICIT safe-to-retry rejection; EVERY other non-zero exit (124, crash, signal, unknown) is UNCERTAIN!
+    [ "$rc" -eq 2 ] && return 2
+    return 124
 }
 
 do_send_sms() {
@@ -395,20 +396,20 @@ do_send_sms() {
         _send_sms_on_port "$port" "$target" "$msg" "$is_utf8"
         rc=$?
         [ "$rc" -eq 0 ] && return 0
-        if [ "$rc" -eq 124 ]; then
+        if [ "$rc" -ne 2 ]; then
             SMS_SEND_ERR="Không nhận xác nhận rõ ràng sau khi gửi (${port}) — dừng chống gửi đúp!"
             return 124
         fi
     fi
 
-    # Tự dò lại cổng AT bằng ATI CHỈ khi lỗi chắc chắn trước lúc gửi hoặc bị modem từ chối rõ ràng
+    # Chỉ dò lại cổng khác khi nhận mã 2 (chắc chắn chưa gửi / modem từ chối rõ ràng với 0 phần đã nhận)
     rm -f /tmp/master_sms_port
     local reprobed_port=$(get_active_modem_port)
     if [ -n "$reprobed_port" ] && [ -c "$reprobed_port" ] && [ "$reprobed_port" != "$port" ]; then
         _send_sms_on_port "$reprobed_port" "$target" "$msg" "$is_utf8"
         rc=$?
         [ "$rc" -eq 0 ] && return 0
-        if [ "$rc" -eq 124 ]; then
+        if [ "$rc" -ne 2 ]; then
             SMS_SEND_ERR="Không nhận xác nhận rõ ràng sau khi gửi (${reprobed_port}) — dừng chống gửi đúp!"
             return 124
         fi
@@ -634,30 +635,22 @@ case "$1" in
                 trap 'safe_at_cleanup' EXIT INT TERM
                 release_ports
                 del_all_ok=0
-                # Revalidate pinned sysfs identity INSIDE the held AT lock on the opened endpoint!
+                at_del_rc=1
+                # Revalidate pinned sysfs identity INSIDE the held AT lock on the opened FD instance!
                 if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --delete-all >/dev/null 2>&1 && del_all_ok=1
-                else
-                    modem_lock_run sh -c '
-                        p="$1"; pb="$2"; psys="$3"; ok=0
-                        [ -c "$p" ] && [ -n "$psys" ] || exit 1
-                        cs=$(readlink -f "/sys/class/tty/${pb}/device" 2>/dev/null || true)
-                        [ "$cs" = "$psys" ] || exit 1
-                        for st in ME SM; do
-                            r1=$(printf "AT+CPMS=\"%s\",\"%s\",\"%s\"\r\n" "$st" "$st" "$st" | timeout 4 atinout - "$p" - 2>/dev/null | tr -d "\r")
-                            if printf "%s\n" "$r1" | grep -qE "^OK$"; then
-                                r2=$(printf "AT+CMGD=1,4\r\n" | timeout 5 atinout - "$p" - 2>/dev/null | tr -d "\r")
-                                printf "%s\n" "$r2" | grep -qE "^OK$" && ok=1
-                            fi
-                        done
-                        [ "$ok" = "1" ]
-                    ' _ "$port" "$port_base" "$port_sys" && del_all_ok=1
+                    /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --delete-all >/dev/null 2>&1
+                    at_del_rc=$?
+                    [ "$at_del_rc" -eq 0 ] && del_all_ok=1
                 fi
                 restore_ports
                 rm -f /tmp/sms_sending.lock
                 trap - EXIT INT TERM
-                # Match ModemManager STRICTLY by pinned physical sysfs device identity (NEVER by port basename alone!)
-                if command -v mmcli >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
+                if [ "$at_del_rc" -eq 79 ]; then
+                    echo '{"success":false,"message":"Thiết bị modem đã thay đổi trong lúc khóa AT — đã hủy xóa hàng loạt để chống nhầm modem!"}'
+                    exit 0
+                fi
+                # Require ALL ModemManager messages for the EXACT pinned physical sysfs device to delete cleanly too!
+                if [ "$del_all_ok" = "1" ] && command -v mmcli >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
                     mm_m=""
                     mm_cnt=0
                     for cand_m in $(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
@@ -672,17 +665,26 @@ case "$1" in
                             esac
                         fi
                     done
-                    if [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
-                        for mm_sp in $(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                            mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1 && del_all_ok=1
-                        done
+                    if [ "$mm_cnt" -gt 1 ]; then
+                        del_all_ok=0
+                    elif [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
+                        mm_list_out=$(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
+                        if [ "$?" -ne 0 ]; then
+                            del_all_ok=0
+                        else
+                            for mm_sp in $(printf '%s\n' "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
+                                if ! mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
+                                    del_all_ok=0
+                                fi
+                            done
+                        fi
                     fi
                 fi
                 if [ "$del_all_ok" = "1" ]; then
                     printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới." > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
                     echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
                 else
-                    echo '{"success":false,"message":"Không xóa được hộp thư — modem không xác nhận lệnh AT+CMGD!"}'
+                    echo '{"success":false,"message":"Không xóa được đầy đủ hộp thư (một số kho lưu trữ hoặc ModemManager không xác nhận) — giữ nguyên cache!"}'
                 fi
                 ;;
             getSMSInfo)
@@ -788,7 +790,7 @@ case "$1" in
                 prc=$?
                 if [ "$prc" -eq 0 ]; then
                     printf '{"success":true,"message":"Đã gửi Raw PDU thành công qua %s!"}\n' "$port"
-                elif [ "$prc" -eq 124 ]; then
+                elif [ "$prc" -ne 2 ]; then
                     err_clean=$(printf '%s' "$pdu_out" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
                     printf '{"success":false,"uncertain":true,"message":"Không nhận xác nhận rõ ràng sau khi gửi Raw PDU (%s) — dừng chống gửi đúp!"}\n' "${err_clean:-$port}"
                 else
@@ -799,7 +801,7 @@ case "$1" in
                         prc2=$?
                         if [ "$prc2" -eq 0 ]; then
                             printf '{"success":true,"message":"Đã gửi Raw PDU thành công qua %s!"}\n' "$reprobed"
-                        elif [ "$prc2" -eq 124 ]; then
+                        elif [ "$prc2" -ne 2 ]; then
                             err_clean=$(printf '%s' "$pdu_out" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
                             printf '{"success":false,"uncertain":true,"message":"Không nhận xác nhận rõ ràng sau khi gửi Raw PDU (%s) — dừng chống gửi đúp!"}\n' "${err_clean:-$reprobed}"
                         else
@@ -813,24 +815,32 @@ case "$1" in
                 fi
                 ;;
             setCustomSchedule)
-                # Bảo mật SIM mặc định: Chỉ SIM thuộc danh mục VIP mới được phép đặt lịch gia hạn
-                cur_sim_status=$(cat /tmp/master_sim_status 2>/dev/null || echo "LOCKED")
-                is_auth=0
-                [ "$cur_sim_status" = "VALID" ] && is_auth=1
-                if [ "$is_auth" -ne 1 ]; then
-                    echo '{"success":false,"message":"🔒 SIM ngoài danh mục mặc định! Lịch gửi SMS đã bị khóa để bảo vệ tài khoản."}'
-                    return 0 2>/dev/null || exit 0
+                # Route legacy setCustomSchedule strictly through canonical doanduy.sim writer!
+                if [ ! -x /usr/libexec/rpcd/doanduy.sim ]; then
+                    echo '{"success":false,"message":"Thiếu engine quản lý lịch chuẩn doanduy.sim!"}'
+                    exit 0
                 fi
-                dt=$(echo "$input" | jsonfilter -e '$.datetime' 2>/dev/null)
-                ts=$(date -d "$dt" +%s 2>/dev/null)
-                if [ -n "$ts" ]; then
-                    echo "$ts" > /tmp/sms_custom_send_epoch
-                    echo "$ts" > /etc/sms_custom_send_epoch
-                    touch /etc/config/.sms_sched_custom_done 2>/dev/null
-                    sync
-                    echo '{"success":true,"message":"Đã cập nhật lịch thành công!"}'
+                dt=$(printf '%s' "$input" | jsonfilter -e '$.datetime' 2>/dev/null | tr -d '\r\n')
+                hhmmss=""
+                if printf '%s' "$dt" | grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2}$'; then
+                    hhmmss="$dt"
                 else
+                    ts=$(TZ='<+07>-7' date -d "$dt" +%s 2>/dev/null || true)
+                    if [ -n "$ts" ]; then
+                        hhmmss=$(TZ='<+07>-7' date -d "@${ts}" '+%H:%M:%S' 2>/dev/null || true)
+                    fi
+                fi
+                if [ -z "$hhmmss" ]; then
                     echo '{"success":false,"message":"Thời gian không hợp lệ!"}'
+                    exit 0
+                fi
+                sim_res=$(printf '{"time":"%s"}\n' "$hhmmss" | /usr/libexec/rpcd/doanduy.sim call saveTime 2>/dev/null || true)
+                sim_st=$(printf '%s' "$sim_res" | jsonfilter -e '$.status' 2>/dev/null || true)
+                sim_msg=$(printf '%s' "$sim_res" | jsonfilter -e '$.message' 2>/dev/null || true)
+                if [ "$sim_st" = "success" ]; then
+                    printf '{"success":true,"message":"%s"}\n' "$(json_esc "${sim_msg:-Đã cập nhật lịch thành công!}")"
+                else
+                    printf '{"success":false,"message":"%s"}\n' "$(json_esc "${sim_msg:-Không thể lưu lịch SMS!}")"
                 fi
                 ;;
             checkDataBalance)
@@ -1431,31 +1441,48 @@ EOF
                             printf '{"success":false,"message":"Khóa trạm BTS thất bại — modem không xác nhận đúng EARFCN/PCI khi đọc lại AT+QNWLOCK!"}\n'
                         fi
                     else
-                        # Hold ONE AT lock across 4G unlock+readback AND 5G unlock+readback+capability check; require terminal ^OK$ lines!
+                        # Hold ONE REQUIRED AT lock across 4G+5G unlock/readback/capability AND marker removal; require raw terminal single OK!
                         unlock_both_ok=0
+                        _is_single_final_ok() {
+                            printf '%s' "$1" | tr -d '\r' | awk '
+                                /^[ \t]*$/ { next }
+                                {
+                                    line = $0
+                                    gsub(/^[ \t]+|[ \t]+$/, "", line)
+                                    last = line
+                                    if (line == "OK" || line == "ERROR" || line ~ /^\+CM[ES] ERROR:/) term++
+                                }
+                                END { exit (term == 1 && last == "OK") ? 0 : 1 }
+                            '
+                        }
+                        _run_at_locked_raw() {
+                            local p="$1" c="$2"
+                            [ -x /usr/bin/read_pcie_sms.lua ] || return 1
+                            _AT_FLOCKED=1 _MODEM_AT_LOCKED=1 /usr/bin/read_pcie_sms.lua -p "$p" --at "$c" 2>/dev/null
+                        }
                         _run_unlock_seq() {
-                            local p="$1"
-                            u4_resp=$(send_at_direct "$p" 'AT+QNWLOCK="common/4g",0' 2>/dev/null | tr -d '\r')
-                            u4_rb=$(send_at_direct "$p" 'AT+QNWLOCK="common/4g"' 2>/dev/null | tr -d '\r')
-                            printf '%s\n' "$u4_resp" | grep -qE '^[[:space:]]*OK[[:space:]]*$' || return 1
-                            printf '%s\n' "$u4_rb" | grep -qE '^[[:space:]]*OK[[:space:]]*$' || return 1
-                            printf '%s\n' "$u4_rb" | grep -qE '\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0([^0-9]|$)' || return 1
-                            u5_resp=$(send_at_direct "$p" 'AT+QNWLOCK="common/5g",0' 2>/dev/null | tr -d '\r')
-                            u5_rb=$(send_at_direct "$p" 'AT+QNWLOCK="common/5g"' 2>/dev/null | tr -d '\r')
-                            if printf '%s\n' "$u5_resp" | grep -qE '^[[:space:]]*OK[[:space:]]*$' && \
-                               printf '%s\n' "$u5_rb" | grep -qE '^[[:space:]]*OK[[:space:]]*$' && \
-                               printf '%s\n' "$u5_rb" | grep -qE '\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0([^0-9]|$)'; then
+                            local p="$1" u4_resp="" u4_rb="" u5_resp="" u5_rb="" cap_q=""
+                            u4_resp=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/4g",0') || return 1
+                            _is_single_final_ok "$u4_resp" || return 1
+                            u4_rb=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/4g"') || return 1
+                            _is_single_final_ok "$u4_rb" || return 1
+                            printf '%s\n' "$u4_rb" | tr -d '\r' | grep -qE '^[[:space:]]*\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0[[:space:]]*$' || return 1
+                            if u5_resp=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/5g",0') && _is_single_final_ok "$u5_resp" && \
+                               u5_rb=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/5g"') && _is_single_final_ok "$u5_rb" && \
+                               printf '%s\n' "$u5_rb" | tr -d '\r' | grep -qE '^[[:space:]]*\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0[[:space:]]*$'; then
+                                rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
                                 return 0
                             fi
-                            cap_q=$(send_at_direct "$p" 'AT+QNWLOCK=?' 2>/dev/null | tr -d '\r')
-                            if printf '%s\n' "$cap_q" | grep -qE '^[[:space:]]*OK[[:space:]]*$' && \
-                               printf '%s\n' "$cap_q" | grep -qi '"common/4g"' && \
-                               ! printf '%s\n' "$cap_q" | grep -qi '"common/5g"'; then
+                            cap_q=$(_run_at_locked_raw "$p" 'AT+QNWLOCK=?') || return 1
+                            if _is_single_final_ok "$cap_q" && \
+                               printf '%s\n' "$cap_q" | tr -d '\r' | grep -qiE '^[[:space:]]*\+QNWLOCK:[[:space:]]*\(.*\"common/4g\"' && \
+                               ! printf '%s\n' "$cap_q" | tr -d '\r' | grep -qi '"common/5g"'; then
+                                rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
                                 return 0
                             fi
                             return 1
                         }
-                        if command -v flock >/dev/null 2>&1; then
+                        if command -v flock >/dev/null 2>&1 && [ -x /usr/bin/read_pcie_sms.lua ]; then
                             mkdir -p /var/lock 2>/dev/null
                             (
                                 _li=0
@@ -1464,13 +1491,10 @@ EOF
                                     [ "$_li" -ge 30 ] && exit 1
                                     usleep 200000 2>/dev/null || sleep 1
                                 done
-                                _MODEM_AT_LOCKED=1 _run_unlock_seq "$port"
+                                _run_unlock_seq "$port"
                             ) 9>/var/lock/modem_at.lock && unlock_both_ok=1
-                        else
-                            _run_unlock_seq "$port" && unlock_both_ok=1
                         fi
                         if [ "$unlock_both_ok" = "1" ]; then
-                            rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
                             printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công (đã đọc lại xác nhận 4G/5G = 0)!"}\n'
                         else
                             printf '{"success":false,"message":"Modem chưa xác nhận đọc lại mở khóa đầy đủ cả 4G/5G (AT+QNWLOCK=0) — giữ nguyên trạng thái khóa!"}\n'

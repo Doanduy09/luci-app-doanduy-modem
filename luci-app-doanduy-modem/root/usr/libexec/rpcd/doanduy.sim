@@ -66,6 +66,7 @@ write_atomic_600() {
 
 update_state_fields() {
 	mkdir -p /etc/config /var/lock 2>/dev/null || return 1
+	command -v flock >/dev/null 2>&1 || return 1
 	(
 		local _t=0
 		while ! flock -n 8 2>/dev/null; do
@@ -73,7 +74,12 @@ update_state_fields() {
 			[ "$_t" -ge 5 ] && exit 11
 			sleep 1
 		done
-		local tmp="${STATE_FILE}.tmp.$$" line k matched
+		local tmp="${STATE_FILE}.tmp.$$" line k matched has_time_arg=0 leg_t=""
+		for kv in "$@"; do
+			case "$kv" in
+				NEXT_SEND_HHMMSS=*) has_time_arg=1 ;;
+			esac
+		done
 		(
 			umask 077
 			: > "$tmp" || exit 1
@@ -95,6 +101,14 @@ update_state_fields() {
 						printf '%s\n' "$line" >> "$tmp" || exit 1
 					fi
 				done || exit 1
+			elif [ "$has_time_arg" -eq 0 ] && [ -f "$TIME_FILE" ]; then
+				# One-time migration of legacy TIME_FILE inside the held renewal lock BEFORE creating STATE_FILE!
+				leg_t=$(cat "$TIME_FILE" 2>/dev/null | tr -d ' \r\n\t')
+				if printf '%s' "$leg_t" | grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2}$'; then
+					calc_next_epoch "$leg_t"
+					printf 'NEXT_SEND_SEC=%s\nNEXT_SEND_HHMMSS=%s\nNEXT_SEND_EPOCH=%s\nNEXT_SEND_DATE=%s\n' \
+						"$VALID_SEC" "$VALID_TIME" "$TARGET_EPOCH" "$TARGET_DATE" >> "$tmp" || exit 1
+				fi
 			fi
 			for kv in "$@"; do
 				printf '%s\n' "$kv" >> "$tmp" || exit 1
@@ -460,28 +474,31 @@ case "$1" in
 				dest=$(get_configured_dest)
 				today=$(TZ='<+07>-7' date '+%Y-%m-%d')
 
-				# Capture BOTH STATE_FILE and LEDGER_FILE atomically in-memory under shared flock (zero /tmp secret copies, fail-closed on lock timeout)
+				# Capture BOTH STATE_FILE (or legacy TIME_FILE before migration) and LEDGER_FILE atomically under REQUIRED shared flock
 				state_snap=""
 				ledger_snap=""
 				mkdir -p /var/lock 2>/dev/null || true
+				if ! command -v flock >/dev/null 2>&1; then
+					echo '{"status":"error","busy":true,"message":"Thiếu tiện ích flock — từ chối đọc trạng thái lịch không đồng bộ!"}'
+					exit 0
+				fi
 				_snap_raw=""
-				if command -v flock >/dev/null 2>&1; then
-					_snap_raw=$( (
-						flock -s -w 2 8 2>/dev/null || exit 11
-						[ -f "$STATE_FILE" ] && cat "$STATE_FILE" 2>/dev/null || true
-						printf '\n---DOANDUY_LEDGER_SNAP---\n'
-						[ -f "$LEDGER_FILE" ] && cat "$LEDGER_FILE" 2>/dev/null || true
-					) 8>"$RENEW_LOCK" )
-					if [ "$?" -ne 0 ]; then
-						echo '{"status":"error","busy":true,"message":"Tiến trình gia hạn SMS đang cập nhật trạng thái, vui lòng thử lại!"}'
-						exit 0
+				_snap_raw=$( (
+					flock -s -w 2 8 2>/dev/null || exit 11
+					if [ -f "$STATE_FILE" ]; then
+						cat "$STATE_FILE" || exit 12
+					elif [ -f "$TIME_FILE" ]; then
+						_lt=$(cat "$TIME_FILE" 2>/dev/null | tr -d ' \r\n\t')
+						[ -n "$_lt" ] && printf 'LEGACY_TIME_FALLBACK=%s\n' "$_lt"
 					fi
-				else
-					_snap_raw=$(
-						[ -f "$STATE_FILE" ] && cat "$STATE_FILE" 2>/dev/null || true
-						printf '\n---DOANDUY_LEDGER_SNAP---\n'
-						[ -f "$LEDGER_FILE" ] && cat "$LEDGER_FILE" 2>/dev/null || true
-					)
+					printf '\n---DOANDUY_LEDGER_SNAP---\n'
+					if [ -f "$LEDGER_FILE" ]; then
+						cat "$LEDGER_FILE" || exit 12
+					fi
+				) 8>"$RENEW_LOCK" )
+				if [ "$?" -ne 0 ]; then
+					echo '{"status":"error","busy":true,"message":"Tiến trình gia hạn SMS đang cập nhật trạng thái hoặc lỗi đọc tệp, vui lòng thử lại!"}'
+					exit 0
 				fi
 				state_snap=$(printf '%s\n' "$_snap_raw" | awk '/^---DOANDUY_LEDGER_SNAP---$/{exit} {print}')
 				ledger_snap=$(printf '%s\n' "$_snap_raw" | awk 'f{print} /^---DOANDUY_LEDGER_SNAP---$/{f=1}')
@@ -553,7 +570,14 @@ case "$1" in
 					else
 						TARGET_EPOCH=0
 						TARGET_DATE=""
-						display_sched="${st_next_time:-$(get_configured_time)}"
+						leg_fb=$(read_snap_kv "$state_snap" LEGACY_TIME_FALLBACK)
+						if [ -n "$st_next_time" ]; then
+							display_sched="$st_next_time"
+						elif printf '%s' "$leg_fb" | grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2}$'; then
+							display_sched="$leg_fb"
+						else
+							display_sched="01:25:30"
+						fi
 					fi
 					ret_iccid="$active"
 				else

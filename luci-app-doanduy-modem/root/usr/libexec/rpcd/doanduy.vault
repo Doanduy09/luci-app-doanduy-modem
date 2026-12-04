@@ -53,9 +53,10 @@ load_vault_vars() {
 recover_vault_commit() {
 	[ -f "$COMMIT_JOURNAL" ] || return 0
 	command -v ucode >/dev/null 2>&1 || return 1
-	ucode - "$COMMIT_JOURNAL" << 'UCODE_RECOVER' || return 1
-import { readfile, stat, rename, unlink } from 'fs';
+	ucode - "$COMMIT_JOURNAL" "$$" << 'UCODE_RECOVER' || return 1
+import { readfile, writefile, stat, chmod, rename, unlink } from 'fs';
 let jp = ARGV[0];
+let pid = ARGV[1] || '0';
 let raw = readfile(jp);
 if (!raw) exit(0);
 let j = null;
@@ -63,14 +64,39 @@ try { j = json(raw); } catch(e) { exit(1); }
 if (type(j) != 'object' || type(j.files) != 'array') exit(1);
 for (let i = 0; i < length(j.files); i++) {
 	let f = j.files[i];
-	if (type(f) != 'object' || !f.src || !f.dst) continue;
-	if (stat(f.src)) {
-		if (!rename(f.src, f.dst)) exit(1);
+	if (type(f) != 'object' || type(f.dst) != 'string' || f.dst == '') exit(1);
+	if (type(f.content) == 'string') {
+		let cur = readfile(f.dst);
+		if (cur === f.content) {
+			if (f.src && stat(f.src)) { try { unlink(f.src); } catch(e) {} }
+			continue;
+		}
+		if (f.src && stat(f.src) && readfile(f.src) === f.content) {
+			if (!rename(f.src, f.dst)) exit(1);
+		} else {
+			let rp = f.dst + '.rec.' + pid;
+			if (writefile(rp, f.content) == null || !chmod(rp, 0600)) {
+				try { unlink(rp); } catch(e) {}
+				exit(1);
+			}
+			system(['sync']);
+			if (!rename(rp, f.dst)) {
+				try { unlink(rp); } catch(e) {}
+				exit(1);
+			}
+			if (f.src && stat(f.src)) { try { unlink(f.src); } catch(e) {} }
+		}
+		if (readfile(f.dst) !== f.content) exit(1);
+	} else {
+		// Journal without embedded content: NEVER treat a missing stage as already published!
+		if (!f.src || !stat(f.src) || !rename(f.src, f.dst)) exit(1);
 	}
 }
-unlink(jp);
+// Persist all recovered destination files BEFORE removing the commit journal!
+system(['sync']);
+if (!unlink(jp)) exit(1);
+system(['sync']);
 UCODE_RECOVER
-	sync
 	return 0
 }
 
@@ -864,16 +890,22 @@ LUA_SCAN_NAS
 						fi
 						;;
 					*:*)
-						rc_bin=""
-						for b in "$(command -v rclone 2>/dev/null)" /usr/bin/rclone /mnt/mmcblk0p27/rclone; do
-							[ -n "$b" ] && [ -x "$b" ] && { rc_bin="$b"; break; }
-						done
-						if [ -n "$rc_bin" ] && "$rc_bin" copyto "$tmp_probe" "${t_uri%/}/${test_tag}" >/dev/null 2>&1; then
-							"$rc_bin" deletefile "${t_uri%/}/${test_tag}" >/dev/null 2>&1 || true
-							nas_ok=1
-							nas_msg="Kết nối Rclone NAS thành công!"
+						# Restrict rclone targets strictly to named remotes (no raw connection strings or inline credentials!)
+						if ! printf '%s' "$t_uri" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9_./-]*$'; then
+							nas_msg="Chỉ cho phép tên Rclone remote đã cấu hình (vd: gdrive:CCTV) — không chấp nhận chuỗi kết nối chứa mật khẩu!"
 						else
-							nas_msg="Không ghi được vào Rclone remote '${t_uri}' (kiểm tra rclone config)."
+							rc_name="${t_uri%%:*}"
+							rc_bin=""
+							for b in "$(command -v rclone 2>/dev/null)" /usr/bin/rclone /mnt/mmcblk0p27/rclone; do
+								[ -n "$b" ] && [ -x "$b" ] && { rc_bin="$b"; break; }
+							done
+							if [ -n "$rc_bin" ] && "$rc_bin" copyto "$tmp_probe" "${t_uri%/}/${test_tag}" >/dev/null 2>&1; then
+								"$rc_bin" deletefile "${t_uri%/}/${test_tag}" >/dev/null 2>&1 || true
+								nas_ok=1
+								nas_msg="Kết nối Rclone NAS thành công!"
+							else
+								nas_msg="Không ghi được vào Rclone remote '${rc_name}' (kiểm tra rclone config)."
+							fi
 						fi
 						;;
 					*)
@@ -908,24 +940,54 @@ LUA_SCAN_NAS
 				if command -v ucode >/dev/null 2>&1; then
 					TMP_IN="/tmp/.vault_in_$$.json"
 					TMP_SEED="/tmp/.vault_seed_$$.json"
-					TMP_SCALAR="/tmp/.vault_sc_$$.json"
 					(umask 077; printf '%s' "$input" > "$TMP_IN"; make_seed_json > "$TMP_SEED")
-					(
+					UC_OUT=$(
 						umask 077
-						ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$TMP_SCALAR" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" "$VAULT_FILE" "$TG_CONF" "$GEMINI_KEY_FILE" "$TS_KEY_FILE" "$EMG_PHONE_FILE" "$COMMIT_JOURNAL" << 'UCODE_SAVE'
+						ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" "$VAULT_FILE" "$TG_CONF" "$GEMINI_KEY_FILE" "$TS_KEY_FILE" "$EMG_PHONE_FILE" "$COMMIT_JOURNAL" "${VAULT_TS_VERIFIED:-0}" << 'UCODE_SAVE'
 import { readfile, writefile, stat, chmod, rename, unlink } from 'fs';
 function write_atomic_600(p, content) {
-	let tmp = p + '.tmp.' + (ARGV[8] || '0');
+	let tmp = p + '.tmp.' + (ARGV[7] || '0');
 	if (writefile(tmp, content) == null) {
 		try { unlink(tmp); } catch(e) {}
 		return false;
 	}
-	try { chmod(tmp, 0600); } catch(e) {}
+	if (!chmod(tmp, 0600)) {
+		try { unlink(tmp); } catch(e) {}
+		return false;
+	}
+	system(['sync']);
 	if (!rename(tmp, p)) {
 		try { unlink(tmp); } catch(e) {}
 		return false;
 	}
+	system(['sync']);
 	return true;
+}
+function is_valid_host(h) {
+	if (h == '' || match(h, /[[:space:]\/\\@#?]/)) return false;
+	let ipm = match(h, /^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$/);
+	if (ipm) {
+		for (let i = 1; i <= 4; i++) {
+			let oct = +ipm[i];
+			if (oct < 0 || oct > 255) return false;
+		}
+		return true;
+	}
+	if (match(h, /^\[[0-9A-Fa-f:]+\]$/)) return true;
+	return !!match(h, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/);
+}
+function pct_encode_userinfo(s) {
+	s = '' + (s || '');
+	let out = '';
+	for (let i = 0; i < length(s); i++) {
+		let ch = substr(s, i, 1);
+		if (match(ch, /^[A-Za-z0-9._~!-]$/)) {
+			out += ch;
+		} else {
+			out += sprintf('%%%02X', ord(ch));
+		}
+	}
+	return out;
 }
 function parse_url_dest(u) {
 	u = trim('' + (u || ''));
@@ -946,8 +1008,15 @@ function parse_url_dest(u) {
 	let host = hostport;
 	let explicit_port = '';
 	let port = '';
-	let pm = match(hostport, /^(\[[^\]]+\]|[^:]+):([0-9]+)$/);
-	if (pm) { host = pm[1]; explicit_port = pm[2]; port = pm[2]; }
+	let pm = match(hostport, /^(\[[^\]]+\]|[^:]+):(.*)$/);
+	if (pm) {
+		host = pm[1];
+		let rp = pm[2];
+		if (!match(rp, /^[0-9]+$/) || +rp < 1 || +rp > 65535) return null;
+		explicit_port = '' + (+rp);
+		port = explicit_port;
+	}
+	if (!is_valid_host(host)) return null;
 	if (port == '') {
 		if (scheme == 'rtsp') port = '554';
 		else if (scheme == 'rtsps') port = '322';
@@ -956,6 +1025,7 @@ function parse_url_dest(u) {
 		else if (scheme == 'ftp') port = '21';
 		else if (scheme == 'ftps') port = '990';
 	}
+	if (port != '' && (!match(port, /^[0-9]+$/) || +port < 1 || +port > 65535)) return null;
 	let tail = substr(rest, end_pos);
 	let path_only = tail;
 	let qpos = index(tail, '?');
@@ -1080,8 +1150,8 @@ let inp = rdjson(ARGV[0], {});
 let seed = rdjson(ARGV[1], {});
 let prev = rdjson(ARGV[2], {});
 let legacyBots = rdjson(ARGV[3], []);
-let prevCamUci = parse_uci_file(ARGV[6]);
-let prevBotUci = parse_uci_file(ARGV[7]);
+let prevCamUci = parse_uci_file(ARGV[5]);
+let prevBotUci = parse_uci_file(ARGV[6]);
 let macByIp = build_mac_map();
 
 let cur_rev = (type(prev.revision) == 'int' && prev.revision > 0) ? prev.revision : 1;
@@ -1360,9 +1430,25 @@ if (type(inp.cameras) == 'array') {
 				user_v = prev_user;
 				pass_v = prev_pass;
 			}
-			// Always serialize exact canonical endpoint matching stored scheme/ip/port
-			let cred_part = (pass_v != '') ? (user_v + ':' + pass_v + '@') : (cp.has_userinfo ? (cp.userinfo + '@') : '');
+			// Always serialize exact canonical endpoint with percent-encoded authority userinfo & round-trip verify!
+			let cred_part = '';
+			if (cp.has_userinfo && !explicit_auth) {
+				let raw_u = cp.userinfo;
+				let ucp2 = index(raw_u, ':');
+				cred_part = (ucp2 != -1)
+					? (pct_encode_userinfo(substr(raw_u, 0, ucp2)) + ':' + pct_encode_userinfo(substr(raw_u, ucp2 + 1)) + '@')
+					: (pct_encode_userinfo(raw_u) + '@');
+			} else if (pass_v != '') {
+				cred_part = pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v) + '@';
+			} else if (cp.has_userinfo) {
+				let ucp3 = index(cp.userinfo, ':');
+				cred_part = (ucp3 != -1)
+					? (pct_encode_userinfo(substr(cp.userinfo, 0, ucp3)) + ':' + pct_encode_userinfo(substr(cp.userinfo, ucp3 + 1)) + '@')
+					: (pct_encode_userinfo(cp.userinfo) + '@');
+			}
 			rtsp_v = cp.scheme + '://' + cred_part + ip + ':' + port + cp.tail;
+			let rt_chk1 = parse_url_dest(rtsp_v);
+			if (!rt_chk1 || rt_chk1.scheme != cp.scheme || rt_chk1.host != ip || rt_chk1.port != port) exit(44);
 			auto_rtsp = '0';
 		} else {
 			let target_port = '';
@@ -1411,6 +1497,8 @@ if (type(inp.cameras) == 'array') {
 				pass_v = prev_pass;
 			}
 			if (ip != '') {
+				if (!is_valid_host(ip)) exit(44);
+				if (!match(port, /^[0-9]+$/) || +port < 1 || +port > 65535) exit(44);
 				let path_part = '/cam/realmonitor?channel=1&subtype=0';
 				if (orig_p) {
 					path_part = orig_p.tail || path_part;
@@ -1421,8 +1509,10 @@ if (type(inp.cameras) == 'array') {
 				} else {
 					auto_rtsp = '1';
 				}
-				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
+				let cred = (pass_v != '') ? (pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v) + '@') : '';
 				rtsp_v = scheme_out + '://' + cred + ip + ':' + port + path_part;
+				let rt_chk2 = parse_url_dest(rtsp_v);
+				if (!rt_chk2 || rt_chk2.scheme != scheme_out || rt_chk2.host != ip || rt_chk2.port != port) exit(44);
 			}
 		}
 
@@ -1594,6 +1684,17 @@ if (type(inp.nas_targets) == 'array') {
 	nas_targets = prevNas;
 }
 
+// Never publish an unverified active Tailscale key change directly from Vault UI!
+// Hold back candidate key for post-auth commit through doanduy_remote_auto.sh (VAULT_TS_VERIFIED=1).
+let prev_active_ts = clean(prev.tailscale_auth_key || seed.tailscale_auth_key || '');
+let ts_verified = (ARGV[14] == '1');
+let pending_ts_key = '';
+if (ts != '' && ts != prev_active_ts && !ts_verified) {
+	pending_ts_key = ts;
+	ts = prev_active_ts;
+	tkeys = prevTkeys;
+}
+
 let multi = {
 	revision: next_rev,
 	tg_bot_token: tg_tok,
@@ -1625,22 +1726,22 @@ let tg_txt =
 	'TG_ADMIN_ID="' + san_sh(tg_id) + '"\n' +
 	'TG_OWNER_NAME="' + san_sh(tg_own || 'Anh Duy') + '"\n';
 
-// Phase 1: Stage EVERY target file (0600) + commit journal BEFORE modifying ANY live Vault file
-let pid_s = ARGV[8] || '0';
-let journal_path = ARGV[14];
+// Phase 1: Stage EVERY target file (0600) + sync + durable commit journal (with embedded verified content) BEFORE touching ANY live file!
+let pid_s = ARGV[7] || '0';
+let journal_path = ARGV[13];
 let tx_plan = [];
 if (pending_cam_uci != null) {
-	push(tx_plan, { dst: ARGV[6], content: pending_cam_uci });
-	push(tx_plan, { dst: ARGV[7], content: pending_bot_uci });
+	push(tx_plan, { dst: ARGV[5], content: pending_cam_uci });
+	push(tx_plan, { dst: ARGV[6], content: pending_bot_uci });
 }
 push(tx_plan, { dst: ARGV[2], content: sprintf('%J\n', multi) });
 push(tx_plan, { dst: ARGV[3], content: sprintf('%J\n', bots) });
 push(tx_plan, { dst: ARGV[4], content: '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : '') });
-push(tx_plan, { dst: ARGV[9], content: vault_txt });
-push(tx_plan, { dst: ARGV[10], content: tg_txt });
-if (gem != '' || stat(ARGV[11])) push(tx_plan, { dst: ARGV[11], content: (gem != '' ? (san_sh(gem) + '\n') : '') });
-if (ts != '' || stat(ARGV[12])) push(tx_plan, { dst: ARGV[12], content: (ts != '' ? (san_sh(ts) + '\n') : '') });
-if (emg != '' || stat(ARGV[13])) push(tx_plan, { dst: ARGV[13], content: (emg != '' ? (san_sh(emg) + '\n') : '') });
+push(tx_plan, { dst: ARGV[8], content: vault_txt });
+push(tx_plan, { dst: ARGV[9], content: tg_txt });
+if (gem != '' || stat(ARGV[10])) push(tx_plan, { dst: ARGV[10], content: (gem != '' ? (san_sh(gem) + '\n') : '') });
+if (ts != '' || stat(ARGV[11])) push(tx_plan, { dst: ARGV[11], content: (ts != '' ? (san_sh(ts) + '\n') : '') });
+if (emg != '' || stat(ARGV[12])) push(tx_plan, { dst: ARGV[12], content: (emg != '' ? (san_sh(emg) + '\n') : '') });
 
 let staged = [];
 function cleanup_staged() {
@@ -1660,68 +1761,73 @@ for (let ti = 0; ti < length(tx_plan); ti++) {
 		cleanup_staged();
 		exit(50);
 	}
-	push(staged, { src: sp, dst: tx_plan[ti].dst });
+	push(staged, { src: sp, dst: tx_plan[ti].dst, content: tx_plan[ti].content });
 }
+system(['sync']);
 if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: next_rev, files: staged }))) {
 	cleanup_staged();
 	exit(50);
 }
-// Phase 2: Atomic rename-only publication; if interrupted, journal drives locked recovery on next get/save
+// Phase 2: Atomic rename-only publication; persist ALL renames with sync() BEFORE unlinking commit journal!
 for (let ci = 0; ci < length(staged); ci++) {
 	if (!rename(staged[ci].src, staged[ci].dst)) {
 		exit(51);
 	}
 }
+system(['sync']);
+for (let vi = 0; vi < length(staged); vi++) {
+	if (readfile(staged[vi].dst) !== staged[vi].content) exit(51);
+}
 try { unlink(journal_path); } catch(e) {}
-if (!write_atomic_600(ARGV[5], sprintf('%J\n', {
+system(['sync']);
+// Emit committed summary directly to stdout — ZERO post-commit temp write that can falsely fail after publication!
+printf('%J\n', {
 	revision: next_rev,
-	tg_bot_token: tg_tok, tg_admin_id: tg_id, tg_owner_name: tg_own,
-	gemini_api_key: gem, tailscale_auth_key: ts, emergency_phone: emg, cloud_remote: cl
-}))) die('write failed: ' + ARGV[5]);
+	tailscale_auth_key: ts,
+	pending_ts_key: pending_ts_key
+});
 UCODE_SAVE
 					)
 					_uc_rc=$?
+					rm -f "$TMP_IN" "$TMP_SEED"
 					if [ "$_uc_rc" -eq 42 ]; then
-						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"revision_conflict","message":"Kho Key vừa được thay đổi ở phiên khác. Vui lòng bấm Nạp Lại Vault trước khi lưu!"}'
 						exit 0
 					elif [ "$_uc_rc" -eq 43 ]; then
-						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"unresolved_masked_secret","message":"URL chứa mật khẩu đang bị che (***) nhưng đích/ID đã thay đổi — vui lòng nhập lại mật khẩu mới cho đích mới!"}'
 						exit 0
 					elif [ "$_uc_rc" -eq 44 ]; then
-						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"conflicting_camera_dest","message":"Thông tin IP/Port của Camera xung đột với RTSP URL — vui lòng kiểm tra lại!"}'
 						exit 0
 					elif [ "$_uc_rc" -eq 50 ]; then
-						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"stage_failed","message":"Lỗi chuẩn bị ghi tệp Kho Key — đã hủy toàn bộ giao dịch, dữ liệu cũ còn nguyên vẹn!"}'
 						exit 0
 					elif [ "$_uc_rc" -ne 0 ]; then
-						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
 						exit 0
 					fi
-					NEW_REV=$(jsonfilter -i "$TMP_SCALAR" -e '$.revision' 2>/dev/null || echo 1)
-					TG_BOT_TOKEN=$(jsonfilter -i "$TMP_SCALAR" -e '$.tg_bot_token' 2>/dev/null || printf '%s' "$TG_BOT_TOKEN")
-					TG_ADMIN_ID=$(jsonfilter -i "$TMP_SCALAR" -e '$.tg_admin_id' 2>/dev/null || printf '%s' "$TG_ADMIN_ID")
-					TG_OWNER_NAME=$(jsonfilter -i "$TMP_SCALAR" -e '$.tg_owner_name' 2>/dev/null || printf '%s' "$TG_OWNER_NAME")
-					GEMINI_API_KEY=$(jsonfilter -i "$TMP_SCALAR" -e '$.gemini_api_key' 2>/dev/null || printf '%s' "$GEMINI_API_KEY")
-					TAILSCALE_AUTH_KEY=$(jsonfilter -i "$TMP_SCALAR" -e '$.tailscale_auth_key' 2>/dev/null || printf '%s' "$TAILSCALE_AUTH_KEY")
-					EMERGENCY_PHONE=$(jsonfilter -i "$TMP_SCALAR" -e '$.emergency_phone' 2>/dev/null || printf '%s' "$EMERGENCY_PHONE")
-					CLOUD_REMOTE=$(jsonfilter -i "$TMP_SCALAR" -e '$.cloud_remote' 2>/dev/null || printf '%s' "$CLOUD_REMOTE")
-					rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
+					NEW_REV=$(printf '%s' "$UC_OUT" | jsonfilter -e '$.revision' 2>/dev/null || jsonfilter -i "$MULTI_FILE" -e '$.revision' 2>/dev/null || echo 1)
+					TAILSCALE_AUTH_KEY=$(printf '%s' "$UC_OUT" | jsonfilter -e '$.tailscale_auth_key' 2>/dev/null || printf '%s' "$TAILSCALE_AUTH_KEY")
+					PENDING_TS_KEY=$(printf '%s' "$UC_OUT" | jsonfilter -e '$.pending_ts_key' 2>/dev/null || true)
 				else
 					echo '{"success":false,"code":"ucode_required","message":"Thiếu ucode — từ chối lưu Vault để bảo vệ dữ liệu Camera/Key/NAS và kiểm tra revision!"}'
 					exit 0
 				fi
-				sync
 				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -x /usr/bin/cloud_cam_recorder_daemon.sh ]; then
 					( /usr/bin/cloud_cam_recorder_daemon.sh reload ) </dev/null >/dev/null 2>&1 8>&- &
 				fi
-				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -n "$TAILSCALE_AUTH_KEY" ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
-					[ "$TAILSCALE_AUTH_KEY" != "$OLD_TS_KEY" ] && rm -f /etc/config/tailscale_disabled 2>/dev/null
-					if [ ! -f /etc/config/tailscale_disabled ]; then
+				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
+					if [ -n "$PENDING_TS_KEY" ]; then
+						# Route active Tailscale key change through post-auth revision-checked writer!
+						rm -f /etc/config/tailscale_disabled 2>/dev/null
+						ts_vd=$(mktemp -d /tmp/ts_vault_priv.XXXXXX 2>/dev/null || true)
+						if [ -n "$ts_vd" ] && chmod 700 "$ts_vd" 2>/dev/null && (umask 077; printf '%s\n' "$PENDING_TS_KEY" > "${ts_vd}/authkey" && chmod 600 "${ts_vd}/authkey"); then
+							[ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && touch /tmp/.ts_installing
+							( TS_SYNC_MODE=1 TS_KEY_INPUT_FILE="${ts_vd}/authkey" /usr/bin/doanduy_remote_auto.sh up_sync "" 0 ) </dev/null >/tmp/.ts_install.log 2>&1 8>&- &
+						else
+							rm -rf "$ts_vd" 2>/dev/null
+						fi
+					elif [ -n "$TAILSCALE_AUTH_KEY" ] && [ ! -f /etc/config/tailscale_disabled ]; then
 						[ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && touch /tmp/.ts_installing
 						( /usr/bin/doanduy_remote_auto.sh ensure ) </dev/null >/tmp/.ts_install.log 2>&1 8>&- &
 					fi
@@ -1729,8 +1835,196 @@ UCODE_SAVE
 				json_init
 				json_add_boolean "success" 1
 				json_add_int "revision" "${NEW_REV:-1}"
-				json_add_string "message" "Đã lưu toàn bộ Kho Key, Camera Sentinel & đồng bộ ghi hình an toàn!"
+				if [ -n "$PENDING_TS_KEY" ]; then
+					json_add_boolean "tailscale_pending_auth" 1
+					json_add_string "message" "Đã lưu Kho Key & Camera; đang xác thực Tailscale Key mới trước khi kích hoạt chính thức!"
+				else
+					json_add_string "message" "Đã lưu toàn bộ Kho Key, Camera Sentinel & đồng bộ ghi hình an toàn!"
+				fi
 				json_dump
+				;;
+			patchCamera)
+				# Internal single-transaction camera patcher used by cloud_cam_recorder_daemon.sh
+				mkdir -p /var/lock /etc/config 2>/dev/null
+				exec 8>"$VAULT_LOCK"
+				_vt=0
+				while ! flock -n 8 2>/dev/null; do
+					_vt=$((_vt + 1))
+					if [ "$_vt" -ge 5 ]; then
+						echo '{"success":false,"code":"busy"}'
+						exit 0
+					fi
+					sleep 1
+				done
+				if ! recover_vault_commit; then
+					echo '{"success":false,"code":"recovery_failed"}'
+					exit 0
+				fi
+				if ! command -v ucode >/dev/null 2>&1; then
+					echo '{"success":false,"code":"ucode_required"}'
+					exit 0
+				fi
+				TMP_PIN="/tmp/.vault_patch_$$.json"
+				(umask 077; printf '%s' "$input" > "$TMP_PIN")
+				PATCH_OUT=$(
+					umask 077
+					ucode - "$TMP_PIN" "$MULTI_FILE" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" "$COMMIT_JOURNAL" << 'UCODE_PATCH_CAM'
+import { readfile, writefile, stat, chmod, rename, unlink } from 'fs';
+function write_atomic_600(p, content) {
+	let tmp = p + '.tmp.' + (ARGV[5] || '0');
+	if (writefile(tmp, content) == null || !chmod(tmp, 0600)) { try { unlink(tmp); } catch(e) {} return false; }
+	system(['sync']);
+	if (!rename(tmp, p)) { try { unlink(tmp); } catch(e) {} return false; }
+	system(['sync']);
+	return true;
+}
+function san_uci(v) { return trim(replace('' + (v || ''), /['"\r\n;`\$\\]/g, '')); }
+function unquote(s) {
+	s = trim(s || '');
+	if (length(s) >= 2) {
+		let a = substr(s, 0, 1), b = substr(s, length(s) - 1, 1);
+		if ((a == "'" && b == "'") || (a == '"' && b == '"')) return substr(s, 1, length(s) - 2);
+	}
+	return s;
+}
+function parse_uci_file(p) {
+	let order = [], map = {};
+	try {
+		let txt = readfile(p);
+		if (!txt) return { order: order, map: map };
+		let cur = null;
+		for (let raw in split(txt, '\n')) {
+			let line = trim(replace(raw, /\r/g, ''));
+			if (line == '' || substr(line, 0, 1) == '#') continue;
+			let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
+			if (m) {
+				let sname = unquote(m[3] || '') || ('sec_' + length(order));
+				cur = { _type: m[1], _name: sname, _keys: [] };
+				map[sname] = cur;
+				push(order, cur);
+				continue;
+			}
+			let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
+			if (om && cur) {
+				if (cur[om[1]] == null) push(cur._keys, om[1]);
+				cur[om[1]] = unquote(om[2]);
+			}
+		}
+	} catch(e) {}
+	return { order: order, map: map };
+}
+function render_uci(parsed) {
+	let out = '';
+	for (let i = 0; i < length(parsed.order); i++) {
+		let sec = parsed.order[i];
+		out += "\nconfig " + sec._type + " '" + san_uci(sec._name) + "'\n";
+		for (let ki = 0; ki < length(sec._keys); ki++) {
+			let k = sec._keys[ki];
+			if (sec[k] != null) out += "\toption " + k + " '" + san_uci(sec[k]) + "'\n";
+		}
+	}
+	return out;
+}
+function set_opt(sec, k, v) {
+	if (!sec) return;
+	if (sec[k] == null) push(sec._keys, k);
+	sec[k] = v;
+}
+let req = null;
+try { req = json(readfile(ARGV[0]) || '{}'); } catch(e) { exit(1); }
+let cid = san_uci(req.cam_id || '');
+let exp_rev = req.expected_revision;
+let exp_ip = san_uci(req.expected_ip || '');
+let exp_rtsp = san_uci(req.expected_rtsp || '');
+let new_ip = san_uci(req.new_ip || '');
+let new_rtsp = san_uci(req.new_rtsp || '');
+let clear_auto = (req.clear_auto == 1 || req.clear_auto == '1' || req.clear_auto == true);
+if (cid == '' || new_rtsp == '') exit(1);
+
+let raw_m = readfile(ARGV[1]);
+let multi = {};
+if (raw_m) {
+	try { multi = json(raw_m); } catch(e) { exit(1); }
+	if (type(multi) != 'object') exit(1);
+}
+let cur_rev = (type(multi.revision) == 'int' && multi.revision > 0) ? multi.revision : 1;
+if (type(exp_rev) != 'int' || exp_rev != cur_rev) exit(42);
+
+let camUci = parse_uci_file(ARGV[3]);
+let botUci = parse_uci_file(ARGV[4]);
+let csec = camUci.map[cid];
+if (!csec || csec._type != 'camera') exit(42);
+if ((csec.ip || '') != exp_ip || (csec.rtsp_url || '') != exp_rtsp) exit(42);
+
+if (new_ip != '') set_opt(csec, 'ip', new_ip);
+set_opt(csec, 'rtsp_url', new_rtsp);
+if (clear_auto) set_opt(csec, 'auto_rtsp', '0');
+
+let bsec = botUci.map[cid];
+if (bsec) {
+	if (new_ip != '') set_opt(bsec, 'ip', new_ip);
+	set_opt(bsec, 'rtsp_url', new_rtsp);
+}
+
+let cam_ips = [];
+if (type(multi.cameras) == 'array') {
+	for (let i = 0; i < length(multi.cameras); i++) {
+		let c = multi.cameras[i];
+		if (type(c) == 'object' && c.id == cid) {
+			if (new_ip != '') c.ip = new_ip;
+			c.rtsp_url = new_rtsp;
+			if (clear_auto) c.auto_rtsp = '0';
+		}
+		if (type(c) == 'object' && (c.ip || c.rtsp_url)) push(cam_ips, c.ip || c.rtsp_url);
+	}
+}
+multi.revision = cur_rev + 1;
+
+let tx_plan = [
+	{ dst: ARGV[3], content: render_uci(camUci) },
+	{ dst: ARGV[4], content: render_uci(botUci) },
+	{ dst: ARGV[1], content: sprintf('%J\n', multi) },
+	{ dst: ARGV[2], content: '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : '') }
+];
+let pid_s = ARGV[5] || '0';
+let journal_path = ARGV[6];
+let staged = [];
+function cleanup_s() { for (let i = 0; i < length(staged); i++) try { unlink(staged[i].src); } catch(e) {} }
+for (let i = 0; i < length(tx_plan); i++) {
+	let sp = tx_plan[i].dst + '.stage.' + pid_s;
+	if (writefile(sp, tx_plan[i].content) == null || !chmod(sp, 0600)) {
+		try { unlink(sp); } catch(e) {}
+		cleanup_s();
+		exit(50);
+	}
+	push(staged, { src: sp, dst: tx_plan[i].dst, content: tx_plan[i].content });
+}
+system(['sync']);
+if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: multi.revision, files: staged }))) {
+	cleanup_s();
+	exit(50);
+}
+for (let i = 0; i < length(staged); i++) {
+	if (!rename(staged[i].src, staged[i].dst)) exit(51);
+}
+system(['sync']);
+for (let i = 0; i < length(staged); i++) {
+	if (readfile(staged[i].dst) !== staged[i].content) exit(51);
+}
+try { unlink(journal_path); } catch(e) {}
+system(['sync']);
+printf('%J\n', { success: true, revision: multi.revision });
+UCODE_PATCH_CAM
+				)
+				_prc=$?
+				rm -f "$TMP_PIN"
+				if [ "$_prc" -eq 0 ] && [ -n "$PATCH_OUT" ]; then
+					printf '%s\n' "$PATCH_OUT"
+				elif [ "$_prc" -eq 42 ]; then
+					echo '{"success":false,"code":"revision_conflict"}'
+				else
+					echo '{"success":false,"code":"patch_failed"}'
+				fi
 				;;
 			testTelegram)
 				load_vault_vars

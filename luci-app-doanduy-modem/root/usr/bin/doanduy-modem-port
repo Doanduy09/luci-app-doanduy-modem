@@ -30,33 +30,6 @@ elif [ "$kind" = "at" ]; then
 else
     exit 1
 fi
-resolve_sibling_at_port() {
-    local sys_root="${WWAN_SYSFS:-/sys}" dev_root="" parent="" ifn d t
-    dev_root=$(readlink -f "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
-    [ -n "$dev_root" ] || return 1
-    for rel in "" "/.." "/../.."; do
-        if [ -r "${dev_root}${rel}/idVendor" ] && [ -r "${dev_root}${rel}/idProduct" ]; then
-            parent=$(readlink -f "${dev_root}${rel}" 2>/dev/null)
-            for ifn in 02 03 06 04; do
-                for d in "$parent"/*; do
-                    [ -r "$d/bInterfaceNumber" ] && [ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = "$ifn" ] || continue
-                    for t in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
-                        [ -e "${WWAN_DEV_ROOT:-/dev}/${t##*/}" ] && { printf '%s\n' "${WWAN_DEV_ROOT:-/dev}/${t##*/}"; return 0; }
-                    done
-                done
-            done
-            for t in $(find "$parent" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
-                [ -e "${WWAN_DEV_ROOT:-/dev}/${t##*/}" ] && { printf '%s\n' "${WWAN_DEV_ROOT:-/dev}/${t##*/}"; return 0; }
-            done
-            return 1
-        fi
-    done
-    for t in $(find "$dev_root" "${dev_root%/*}" -maxdepth 4 \( -name 'wwan*at*' -o -name 'mhi_DUN*' -o -name 'ttyFMI*' \) 2>/dev/null | sort); do
-        [ -e "${WWAN_DEV_ROOT:-/dev}/${t##*/}" ] && { printf '%s\n' "${WWAN_DEV_ROOT:-/dev}/${t##*/}"; return 0; }
-    done
-    return 1
-}
-
 physical_parent_of() {
     local p="$1" rel=""
     [ -n "$p" ] && [ -e "$p" ] || return 1
@@ -77,7 +50,11 @@ physical_parent_of() {
 
 port_matches_netdev() {
     local p="$1" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par=""
-    [ -c "$p" ] || return 1
+    if [ -z "${WWAN_DEV_ROOT:-}" ]; then
+        [ -c "$p" ] || return 1
+    else
+        [ -e "$p" ] || return 1
+    fi
     base=$(basename "$p")
     net_par=$(physical_parent_of "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
     [ -n "$net_par" ] || return 1
@@ -86,6 +63,36 @@ port_matches_netdev() {
     [ -n "$p_dev" ] || return 1
     p_par=$(physical_parent_of "$p_dev" 2>/dev/null || true)
     [ -n "$p_par" ] && [ "$p_par" = "$net_par" ]
+}
+
+resolve_sibling_at_port() {
+    local sys_root="${WWAN_SYSFS:-/sys}" dev_root="" parent="" ifn d t cand=""
+    dev_root=$(readlink -f "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
+    [ -n "$dev_root" ] || return 1
+    for rel in "" "/.." "/../.."; do
+        if [ -r "${dev_root}${rel}/idVendor" ] && [ -r "${dev_root}${rel}/idProduct" ]; then
+            parent=$(readlink -f "${dev_root}${rel}" 2>/dev/null)
+            for ifn in 02 03 06 04; do
+                for d in "$parent"/*; do
+                    [ -r "$d/bInterfaceNumber" ] && [ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = "$ifn" ] || continue
+                    for t in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+                        cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
+                        [ -e "$cand" ] && port_matches_netdev "$cand" && { printf '%s\n' "$cand"; return 0; }
+                    done
+                done
+            done
+            for t in $(find "$parent" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+                cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
+                [ -e "$cand" ] && port_matches_netdev "$cand" && { printf '%s\n' "$cand"; return 0; }
+            done
+            return 1
+        fi
+    done
+    for t in $(find "$dev_root" "${dev_root%/*}" -maxdepth 4 \( -name 'wwan*at*' -o -name 'mhi_DUN*' -o -name 'ttyFMI*' \) 2>/dev/null | sort); do
+        cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
+        [ -e "$cand" ] && port_matches_netdev "$cand" && { printf '%s\n' "$cand"; return 0; }
+    done
+    return 1
 }
 
 case "$kind" in

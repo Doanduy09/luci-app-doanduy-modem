@@ -2,79 +2,40 @@
 # DOANDUY eMMC/Cache-Backed 24/7 Segmented NVR Recorder Daemon v8.4 (45MB cap -> Telegram + NAS)
 export PATH="${CCTV_PATH_PREFIX:+${CCTV_PATH_PREFIX}:}/usr/sbin:/usr/bin:/sbin:/bin"
 PID_FILE="/var/run/cloud_cam_recorder.pid"
-VAULT_LOCK="${VAULT_LOCK:-/var/lock/doanduy_vault.lock}"
 VAULT_MULTI_FILE="${VAULT_MULTI_FILE:-/etc/config/doanduy_vault_multi.json}"
-VAULT_COMMIT_JOURNAL="${VAULT_COMMIT_JOURNAL:-/etc/config/.doanduy_vault_commit.json}"
+DOANDUY_VAULT_BIN="${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}"
 
 read_vault_rev() {
-	local rv="0"
+	local rv="1"
 	if [ -f "$VAULT_MULTI_FILE" ]; then
 		rv=$(jsonfilter -i "$VAULT_MULTI_FILE" -e '$.revision' 2>/dev/null | tr -cd '0-9')
 	fi
-	printf '%s' "${rv:-0}"
+	printf '%s' "${rv:-1}"
 }
 
+# Route ALL recorder camera writebacks through ONE durable, revision-checked, 2-phase journaled Vault transaction!
 commit_recorder_cam_update() {
 	local cam_id="$1" orig_rev="$2" orig_ip="$3" orig_rtsp="$4" new_ip="$5" new_rtsp="$6" clear_auto="${7:-0}"
-	mkdir -p /var/lock /etc/config 2>/dev/null || return 1
-	(
-		local _t=0
-		while ! flock -n 7 2>/dev/null; do
-			_t=$((_t + 1))
-			[ "$_t" -ge 5 ] && exit 11
-			sleep 1
-		done
-		[ -f "$VAULT_COMMIT_JOURNAL" ] && exit 12
-		local cur_rev cur_ip cur_rtsp
-		cur_rev=$(read_vault_rev)
-		cur_ip=$(uci -q get "camera.${cam_id}.ip" 2>/dev/null || true)
-		cur_rtsp=$(uci -q get "camera.${cam_id}.rtsp_url" 2>/dev/null || true)
-		if [ "$cur_rev" != "$orig_rev" ] || [ "$cur_ip" != "$orig_ip" ] || [ "$cur_rtsp" != "$orig_rtsp" ]; then
-			logger -t cloud_cam_nvr "Skipping stale recorder writeback for ${cam_id} (Vault rev ${orig_rev}->${cur_rev} or camera config changed)"
-			exit 13
-		fi
-		local stage_multi=""
-		if [ -f "$VAULT_MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
-			stage_multi="${VAULT_MULTI_FILE}.stage.$$"
-			if ! (umask 077; printf '%s' "$new_rtsp" | ucode -e '
-import { readfile, writefile, chmod, stdin } from "fs";
-let mp = ARGV[0], sp = ARGV[1], cid = ARGV[2], nip = ARGV[3], ca = ARGV[4];
-let nrtsp = replace(stdin.read("all") || "", /[\r\n]/g, "");
-let raw = readfile(mp);
-if (!raw) exit(1);
-let d = json(raw);
-if (type(d) != "object") exit(1);
-if (type(d.cameras) == "array") {
-	for (let i = 0; i < length(d.cameras); i++) {
-		let c = d.cameras[i];
-		if (type(c) == "object" && c.id == cid) {
-			if (nip != "") c.ip = nip;
-			if (nrtsp != "") c.rtsp_url = nrtsp;
-			if (ca == "1") c.auto_rtsp = "0";
-		}
-	}
-}
-d.revision = ((type(d.revision) == "int" && d.revision > 0) ? d.revision : 1) + 1;
-if (writefile(sp, sprintf("%J\n", d)) == null || !chmod(sp, 0600)) exit(1);
-' "$VAULT_MULTI_FILE" "$stage_multi" "$cam_id" "$new_ip" "$clear_auto"); then
-				rm -f "$stage_multi" 2>/dev/null
-				exit 14
-			fi
-		fi
-		local esc_rtsp
-		esc_rtsp=$(printf '%s' "$new_rtsp" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
-		if [ "$clear_auto" = "1" ]; then
-			printf "set camera.%s.rtsp_url='%s'\nset camera.%s.auto_rtsp='0'\ncommit camera\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
-				"$cam_id" "$esc_rtsp" "$cam_id" "$cam_id" "$esc_rtsp" | uci -q batch || { rm -f "$stage_multi" 2>/dev/null; exit 15; }
-		else
-			printf "set camera.%s.ip='%s'\nset camera.%s.rtsp_url='%s'\ncommit camera\nset cctv_bot.%s.ip='%s'\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
-				"$cam_id" "$new_ip" "$cam_id" "$esc_rtsp" "$cam_id" "$new_ip" "$cam_id" "$esc_rtsp" | uci -q batch || { rm -f "$stage_multi" 2>/dev/null; exit 15; }
-		fi
-		if [ -n "$stage_multi" ] && [ -f "$stage_multi" ]; then
-			mv -f "$stage_multi" "$VAULT_MULTI_FILE" || { rm -f "$stage_multi" 2>/dev/null; exit 16; }
-		fi
-		sync
-	) 7>"$VAULT_LOCK"
+	[ -x "$DOANDUY_VAULT_BIN" ] || return 1
+	local res="" ok=""
+	res=$( (
+		. /usr/share/libubox/jshn.sh
+		json_init
+		json_add_int "expected_revision" "${orig_rev:-1}"
+		json_add_string "cam_id" "$cam_id"
+		json_add_string "expected_ip" "$orig_ip"
+		json_add_string "expected_rtsp" "$orig_rtsp"
+		json_add_string "new_ip" "$new_ip"
+		json_add_string "new_rtsp" "$new_rtsp"
+		json_add_int "clear_auto" "$clear_auto"
+		json_dump
+	) | VAULT_TEST_NO_DAEMON=1 "$DOANDUY_VAULT_BIN" call patchCamera 2>/dev/null || true )
+	ok=$(printf '%s' "$res" | jsonfilter -e '$.success' 2>/dev/null || true)
+	if [ "$ok" = "true" ] || [ "$ok" = "1" ]; then
+		return 0
+	fi
+	logger -t cloud_cam_nvr "Skipping stale/rejected recorder writeback for ${cam_id} (rev=${orig_rev})"
+	return 1
 }
 
 ensure_ffmpeg() {

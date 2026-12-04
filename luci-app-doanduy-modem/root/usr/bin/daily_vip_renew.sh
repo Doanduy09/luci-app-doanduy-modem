@@ -30,6 +30,17 @@ dec_num() {
     printf '%s' "${n:-0}"
 }
 
+mask_iccid() {
+    local ic="$1" pfx sfx
+    if [ "${#ic}" -lt 10 ]; then
+        printf 'Khong xac dinh'
+        return 0
+    fi
+    pfx=$(printf '%s' "$ic" | cut -c1-6)
+    sfx=$(printf '%s' "$ic" | awk '{n=length($0); if(n>=4) print substr($0, n-3, 4)}')
+    printf '%s******%s' "$pfx" "$sfx"
+}
+
 sec_to_hhmmss() {
     local s="$1" hh mm ss
     hh=$(( s / 3600 ))
@@ -938,7 +949,12 @@ locked_verify_and_send() {
     fi
     if [ "$rc" -eq 0 ]; then
         sub_ts=$(printf '%s' "$out" | sed -n 's/.*ts=\([0-9][0-9]*\).*/\1/p' | head -n 1)
-        LAST_SUBMIT_EPOCH="${sub_ts:-$(date +%s 2>/dev/null || echo 0)}"
+        if [ -z "$sub_ts" ] || [ "$sub_ts" -lt 1700000000 ] 2>/dev/null; then
+            # Never silently substitute post-return wall time if sender omitted its submission epoch!
+            LAST_SUBMIT_EPOCH=0
+            return 124
+        fi
+        LAST_SUBMIT_EPOCH="$sub_ts"
     fi
     return "$rc"
 }
@@ -1052,19 +1068,19 @@ if [ "$is_verify" -ne 1 ]; then
         [ "$is_manual" -ne 1 ] && commit_tomorrow_roll "$(date +%s)"
         log "⏭️ [ABORT-78] Đồng hồ vượt hạn 05:40:00 ngay tại biên gửi — chưa gửi SMS!"
         exit 0
-    elif [ "$send_rc" -eq 124 ]; then
-        ST_LAST_TX_PHASE="uncertain"
-        ST_LAST_TX_MSG="Timeout/không rõ phản hồi sau khi gửi ${renew_pkg} tới ${renew_dest} — dừng chống trừ tiền đúp"
-        ledger_upsert "$today" "$cur_iccid" "uncertain" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        log "⚠️ [UNCERTAIN] Không nhận xác nhận rõ ràng sau khi gửi [${renew_pkg}] -> Đánh dấu uncertain, KHÔNG tự gửi đúp."
-        exit 1
-    elif [ "$send_rc" -ne 0 ]; then
+    elif [ "$send_rc" -eq 2 ]; then
         ST_LAST_TX_PHASE="failed"
-        ST_LAST_TX_MSG="Modem từ chối gửi ${renew_pkg} tới ${renew_dest}"
+        ST_LAST_TX_MSG="Modem từ chối gửi ${renew_pkg} tới ${renew_dest} (safe-to-retry)"
         ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
         save_state
-        log "❌ [Pha 1/4] Gửi [${renew_pkg}] thất bại qua [${port}]!"
+        log "❌ [Pha 1/4] Gửi [${renew_pkg}] bị modem từ chối rõ ràng qua [${port}] (0 SMS)!"
+        exit 1
+    elif [ "$send_rc" -ne 0 ]; then
+        ST_LAST_TX_PHASE="uncertain"
+        ST_LAST_TX_MSG="Timeout/lỗi không xác định (rc=${send_rc}) sau khi gửi ${renew_pkg} tới ${renew_dest} — dừng chống trừ tiền đúp"
+        ledger_upsert "$today" "$cur_iccid" "uncertain" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
+        save_state
+        log "⚠️ [UNCERTAIN rc=${send_rc}] Không nhận xác nhận rõ ràng sau khi gửi [${renew_pkg}] -> Đánh dấu uncertain, KHÔNG tự gửi đúp."
         exit 1
     fi
 
@@ -1180,10 +1196,15 @@ elif [ "$need_confirm_y" -eq 1 ] && [ "$TX_PHASE" = "awaiting_confirmation" ]; t
         save_state
         exit 0
     elif [ "$y_rc" -eq 0 ]; then
-        # Capture ACTUAL Y submission UTC epoch and persist it into TX_EPOCH so follow-up & final write NEVER revert to pre-Y epoch!
-        [ "${LAST_SUBMIT_EPOCH:-0}" -ge 1700000000 ] 2>/dev/null && confirm_epoch="$LAST_SUBMIT_EPOCH"
+        # Capture ACTUAL Y submission UTC epoch and DURABLY record submitted + confirm_fps BEFORE polling/sleeping!
+        confirm_epoch="$LAST_SUBMIT_EPOCH"
         TX_EPOCH="$confirm_epoch"
+        TX_PHASE="submitted"
         ST_LAST_TX_EPOCH="$confirm_epoch"
+        ST_LAST_TX_PHASE="submitted"
+        ST_LAST_TX_BEFORE_FP="$confirm_fps"
+        ST_LAST_TX_MSG="Đã gửi xác nhận Y tới ${renew_dest}, đang chờ tin nhắn xác nhận cuối cho ${renew_pkg}"
+        ledger_upsert "$today" "$TX_ICCID" "submitted" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG" && save_state || exit 1
         sleep 6
         post_tsv="${TMP_INBOX_DIR}/post_y.tsv"
         post_body=""
@@ -1197,12 +1218,9 @@ elif [ "$need_confirm_y" -eq 1 ] && [ "$TX_PHASE" = "awaiting_confirmation" ]; t
             ST_LAST_TX_PHASE="renewed"
             ST_LAST_TX_MSG="Tổng đài ${renew_dest} đã xác nhận gia hạn ${renew_pkg} thành công sau khi gửi Y"
             echo "1" > /tmp/sms_renew_success
-        else
-            TX_PHASE="submitted"
-            ST_LAST_TX_PHASE="submitted"
-            ST_LAST_TX_MSG="Đã gửi xác nhận Y tới ${renew_dest}, đang chờ tin nhắn xác nhận cuối cho ${renew_pkg}"
+            ledger_upsert "$today" "$TX_ICCID" "renewed" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
+            save_state
         fi
-        ledger_upsert "$today" "$TX_ICCID" "$TX_PHASE" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
         log "✔️ [Pha 2/4] Đã gửi xác nhận [Y] thành công (phase=${TX_PHASE}, ts=${TX_EPOCH})!"
     else
         ST_LAST_TX_PHASE="uncertain"
