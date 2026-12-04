@@ -5,9 +5,21 @@ START=75
 STOP=10
 
 boot() {
+	rm -f /var/run/doanduy_ts_auth_boot 2>/dev/null || true
+	if [ -f /etc/config/tailscale_disabled ]; then
+		if [ -x /etc/init.d/tailscale ]; then
+			/etc/init.d/tailscale disable >/dev/null 2>&1 || true
+		fi
+		rm -f /etc/rc.d/S*tailscale 2>/dev/null || true
+		sync
+		if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
+			/usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1 || true
+		fi
+		return 0
+	fi
 	if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
 		if ! /usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1; then
-			# Inconclusive/failed recovery: enforce boot gate so S80tailscale CANNOT activate unresolved state!
+			# Inconclusive/failed recovery: enforce boot gate (plus start_service() guard on RO overlay!) so S80tailscale CANNOT activate unresolved state!
 			rm -f /etc/rc.d/S*tailscale 2>/dev/null || true
 			sync
 		fi
