@@ -26,7 +26,7 @@ read_vault_kv() {
 }
 
 redact_nas_uri() {
-	printf '%s' "$1" | sed -E 's#(://)[^/@]+@#\1***@#'
+	printf '%s' "$1" | sed -E 's#(://)[^/@?#]+@#\1***@#; s#[?#].*$##'
 }
 
 curl_cfg_escape() {

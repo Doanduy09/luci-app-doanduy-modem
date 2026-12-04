@@ -10,6 +10,7 @@ PKG_FILE="/etc/config/sms_renew_package.dat"
 DEST_FILE="/etc/config/sms_renew_dest.dat"
 LAST_SENT_FILE="/etc/config/sim_last_sent.dat"
 STATE_FILE="/etc/config/sms_schedule_state.dat"
+LEDGER_FILE="/etc/config/doanduy_sms_tx_ledger"
 HIST_FILE="/etc/config/sms_roll_history.dat"
 RENEW_LOCK="/var/lock/daily_vip_renew.lock"
 
@@ -18,6 +19,18 @@ DEFAULT_HASHES="a7a16520a4144e79d6b262ce4265a5d585154221b52803d8e8e6b62213e49865
 calc_sha256() {
 	[ -n "$1" ] || return 0
 	printf '%s' "$1" | sha256sum 2>/dev/null | awk '{print $1}'
+}
+
+read_snap_kv() {
+	local snap="$1" key="$2"
+	[ -n "$snap" ] || return 0
+	printf '%s\n' "$snap" | awk -F'=' -v k="$key" '$1==k { sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit }'
+}
+
+read_ledger_entry() {
+	local d="$1" ic="$2"
+	[ -f "$LEDGER_FILE" ] && [ -n "$d" ] && [ -n "$ic" ] || return 1
+	awk -F'|' -v dt="$d" -v id="$ic" '$1==dt && $2==id { line=$0 } END { if (line != "") print line }' "$LEDGER_FILE" 2>/dev/null
 }
 
 read_state_kv() {
@@ -45,12 +58,21 @@ update_state_fields() {
 			[ "$_t" -ge 5 ] && exit 11
 			sleep 1
 		done
-		local tmp="${STATE_FILE}.tmp.$$" cur="" line k matched
+		local tmp="${STATE_FILE}.tmp.$$" mirror_time="" line k matched
+		for kv in "$@"; do
+			case "$kv" in
+				NEXT_SEND_HHMMSS=*) mirror_time="${kv#NEXT_SEND_HHMMSS=}" ;;
+			esac
+		done
 		(
 			umask 077
 			: > "$tmp" || exit 1
 			if [ -f "$STATE_FILE" ]; then
-				while IFS= read -r line || [ -n "$line" ]; do
+				[ -r "$STATE_FILE" ] || exit 1
+				local raw_state
+				raw_state=$(cat "$STATE_FILE") || exit 1
+				printf '%s\n' "$raw_state" | while IFS= read -r line; do
+					[ -n "$line" ] || continue
 					k="${line%%=*}"
 					matched=0
 					for kv in "$@"; do
@@ -59,13 +81,19 @@ update_state_fields() {
 							break
 						fi
 					done
-					[ "$matched" -eq 0 ] && printf '%s\n' "$line" >> "$tmp"
-				done < "$STATE_FILE"
+					if [ "$matched" -eq 0 ]; then
+						printf '%s\n' "$line" >> "$tmp" || exit 1
+					fi
+				done || exit 1
 			fi
 			for kv in "$@"; do
-				printf '%s\n' "$kv" >> "$tmp"
+				printf '%s\n' "$kv" >> "$tmp" || exit 1
 			done
-			chmod 600 "$tmp" && mv -f "$tmp" "$STATE_FILE"
+			chmod 600 "$tmp" && mv -f "$tmp" "$STATE_FILE" || exit 1
+			if [ -n "$mirror_time" ]; then
+				local ttmp="${TIME_FILE}.tmp.$$"
+				printf '%s\n' "$mirror_time" > "$ttmp" && chmod 600 "$ttmp" && mv -f "$ttmp" "$TIME_FILE" || { rm -f "$ttmp" 2>/dev/null; exit 1; }
+			fi
 		) || { rm -f "$tmp" 2>/dev/null; exit 1; }
 		sync
 	) 8>"$RENEW_LOCK"
@@ -286,16 +314,17 @@ case "$1" in
 					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cấu hình, vui lòng thử lại!"}'
 					exit 0
 				fi
-				printf '%s\n' "$VALID_TIME" | write_atomic_600 "$TIME_FILE" || true
 				printf '%s\n' "$TARGET_EPOCH" > /tmp/sms_custom_send_epoch
 				/usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
 				sync_lock_state 1 "$TARGET_EPOCH"
+				now_srv=$(date +%s 2>/dev/null || echo 0)
 				json_init
 				json_add_string "status" "success"
 				json_add_string "message" "Đã lưu giờ gửi SMS tự động: ${VALID_TIME} (Khung giờ vàng 00h20 - 05h40)"
 				json_add_string "schedule_time" "$VALID_TIME"
 				json_add_string "next_send_date" "$TARGET_DATE"
 				json_add_int "next_send_epoch" "$TARGET_EPOCH"
+				json_add_int "server_epoch" "$now_srv"
 				json_dump
 				;;
 			setAutoRoll)
@@ -340,6 +369,7 @@ case "$1" in
 					json_add_string "schedule_time" "$r_time"
 					json_add_string "next_send_date" "$r_date"
 					json_add_int "next_send_epoch" "${r_ep:-0}"
+					json_add_int "server_epoch" "$(date +%s 2>/dev/null || echo 0)"
 					json_add_string "prev_schedule_time" "$r_prev"
 					json_add_string "message" "🎲 Đã quay số lịch mới: ${r_time} (ngày ${r_date}, cách giờ cũ ${r_prev} ≥15 phút)!"
 					json_dump
@@ -381,9 +411,16 @@ case "$1" in
 				f_ovr=$(printf '%s' "$input" | jsonfilter -e '$.force_override' 2>/dev/null)
 				r_aft=$(printf '%s' "$input" | jsonfilter -e '$.roll_after' 2>/dev/null)
 				today_vn=$(TZ='<+07>-7' date '+%Y-%m-%d')
-				tx_d=$(read_state_kv LAST_TX_DATE)
-				tx_ic=$(read_state_kv LAST_TX_ICCID)
-				tx_ph=$(read_state_kv LAST_TX_PHASE)
+				led_row=$(read_ledger_entry "$today_vn" "$active" || true)
+				if [ -n "$led_row" ]; then
+					tx_d=$(printf '%s' "$led_row" | cut -d'|' -f1)
+					tx_ic=$(printf '%s' "$led_row" | cut -d'|' -f2)
+					tx_ph=$(printf '%s' "$led_row" | cut -d'|' -f3)
+				else
+					tx_d=$(read_state_kv LAST_TX_DATE)
+					tx_ic=$(read_state_kv LAST_TX_ICCID)
+					tx_ph=$(read_state_kv LAST_TX_PHASE)
+				fi
 				if [ "$f_ovr" != "true" ] && [ "$f_ovr" != "1" ] && [ "$tx_d" = "$today_vn" ] && [ "$tx_ic" = "$active" ]; then
 					case "$tx_ph" in
 						submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain)
@@ -412,20 +449,42 @@ case "$1" in
 				allowed=0
 				is_iccid_allowed "$active" && allowed=1
 				now_srv=$(date +%s 2>/dev/null || echo 0)
-				sched_time=$(get_configured_time)
 				pkg=$(get_configured_pkg)
 				dest=$(get_configured_dest)
 				today=$(TZ='<+07>-7' date '+%Y-%m-%d')
 
-				auto_roll=$(read_state_kv AUTO_ROLL)
+				# Read ONE consistent atomic snapshot of STATE_FILE so epoch/time/date/phase never span versions
+				state_snap=""
+				[ -f "$STATE_FILE" ] && state_snap=$(cat "$STATE_FILE" 2>/dev/null || true)
+
+				auto_roll=$(read_snap_kv "$state_snap" AUTO_ROLL)
 				[ -z "$auto_roll" ] && auto_roll="1"
-				st_next_ep=$(read_state_kv NEXT_SEND_EPOCH)
-				st_next_date=$(read_state_kv NEXT_SEND_DATE)
-				st_prev_time=$(read_state_kv PREV_SEND_HHMMSS)
-				tx_date=$(read_state_kv LAST_TX_DATE)
-				tx_iccid=$(read_state_kv LAST_TX_ICCID)
-				tx_phase=$(read_state_kv LAST_TX_PHASE)
-				tx_msg=$(read_state_kv LAST_TX_MSG)
+				st_next_ep=$(read_snap_kv "$state_snap" NEXT_SEND_EPOCH)
+				st_next_date=$(read_snap_kv "$state_snap" NEXT_SEND_DATE)
+				st_next_time=$(read_snap_kv "$state_snap" NEXT_SEND_HHMMSS)
+				st_prev_time=$(read_snap_kv "$state_snap" PREV_SEND_HHMMSS)
+
+				# Per-(ICCID, ICT date) durable ledger takes precedence for active SIM status
+				led_row=$(read_ledger_entry "$today" "$active" || true)
+				if [ -n "$led_row" ]; then
+					tx_date=$(printf '%s' "$led_row" | cut -d'|' -f1)
+					tx_iccid=$(printf '%s' "$led_row" | cut -d'|' -f2)
+					tx_phase=$(printf '%s' "$led_row" | cut -d'|' -f3)
+					tx_msg=$(printf '%s' "$led_row" | cut -d'|' -f8-)
+				else
+					snap_tx_ic=$(read_snap_kv "$state_snap" LAST_TX_ICCID)
+					if [ -n "$active" ] && [ "$snap_tx_ic" = "$active" ]; then
+						tx_date=$(read_snap_kv "$state_snap" LAST_TX_DATE)
+						tx_iccid="$snap_tx_ic"
+						tx_phase=$(read_snap_kv "$state_snap" LAST_TX_PHASE)
+						tx_msg=$(read_snap_kv "$state_snap" LAST_TX_MSG)
+					else
+						tx_date=""
+						tx_iccid=""
+						tx_phase="idle"
+						tx_msg=""
+					fi
+				fi
 				[ -z "$tx_phase" ] && tx_phase="idle"
 
 				# ICCID-keyed Circuit Breaker (never credits another SIM!)
@@ -447,22 +506,23 @@ case "$1" in
 				fi
 
 				if [ "$allowed" -eq 1 ]; then
-					# Preserve today's persisted slot while within active execution/grace or pending verification (avoid fabricating tomorrow)
+					# Return ONLY the persisted committed slot from this snapshot — NEVER fabricate an uncommitted epoch!
 					slot_pending=0
 					if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && [ "$st_next_date" = "$today" ]; then
 						case "$tx_phase" in
 							submitting|awaiting_confirmation|confirm_submitting|submitted) slot_pending=1 ;;
 						esac
 					fi
-					if [ -n "$st_next_ep" ] && { [ "$st_next_ep" -ge "$(( now_srv - 300 ))" ] 2>/dev/null || [ "$slot_pending" -eq 1 ]; }; then
+					if [ -n "$st_next_ep" ] && [ "$st_next_ep" -gt 0 ] 2>/dev/null && [ -n "$st_next_time" ] && { [ "$st_next_ep" -ge "$(( now_srv - 300 ))" ] 2>/dev/null || [ "$slot_pending" -eq 1 ]; }; then
 						TARGET_EPOCH="$st_next_ep"
 						TARGET_DATE="${st_next_date:-$today}"
-						VALID_TIME="$sched_time"
+						display_sched="$st_next_time"
 					else
-						calc_next_epoch "$sched_time"
+						TARGET_EPOCH=0
+						TARGET_DATE=""
+						display_sched="${st_next_time:-$(get_configured_time)}"
 					fi
 					sync_lock_state 1 "$TARGET_EPOCH"
-					display_sched="$VALID_TIME"
 					ret_iccid="$active"
 				else
 					TARGET_EPOCH=0

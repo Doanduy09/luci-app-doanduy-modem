@@ -7,6 +7,7 @@ export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
 STATE_FILE="${SMS_STATE_FILE:-/etc/config/sms_schedule_state.dat}"
+LEDGER_FILE="${SMS_LEDGER_FILE:-/etc/config/doanduy_sms_tx_ledger}"
 HIST_FILE="${SMS_HIST_FILE:-/etc/config/sms_roll_history.dat}"
 TIME_FILE="${SMS_TIME_FILE:-/etc/config/sms_custom_time.dat}"
 PKG_FILE="${SMS_PKG_FILE:-/etc/config/sms_renew_package.dat}"
@@ -14,13 +15,14 @@ DEST_FILE="${SMS_DEST_FILE:-/etc/config/sms_renew_dest.dat}"
 LAST_SENT_FILE="${SMS_LAST_SENT_FILE:-/etc/config/sim_last_sent.dat}"
 LOCK_FILE="${SMS_LOCK_FILE:-/var/lock/daily_vip_renew.lock}"
 
-MIN_SEC=1200    # 00:20:00 ICT
-MAX_SEC=20400   # 05:40:00 ICT
-SPAN=19201      # 20400 - 1200 + 1 (inclusive)
-# Largest multiple of 19201 <= 16777216 (24-bit unsigned fits signed 32-bit ash on MIPS32/ARM)
-REJ_LIMIT=16762473
-MIN_GAP_PREV=900  # +-15 minutes from previous committed slot
-MIN_GAP_HIST=300  # +-5 minutes from last 5 rolled days
+MIN_SEC=1200       # 00:20:00 ICT
+MAX_SEC=20400      # 05:40:00 ICT (strict hard cutoff — NEVER transmit past 05:40:00!)
+MAX_ROLL_SEC=20340 # 05:39:00 ICT (rolled slots always leave >=60s headroom before 05:40:00)
+SPAN=19141         # 20340 - 1200 + 1 (inclusive)
+# Largest multiple of 19141 <= 16777216 (24-bit unsigned fits signed 32-bit ash on MIPS32/ARM)
+REJ_LIMIT=16767516
+MIN_GAP_PREV=900   # +-15 minutes from previous committed slot
+MIN_GAP_HIST=300   # +-5 minutes from last 5 rolled days
 
 dec_num() {
     local n
@@ -62,6 +64,48 @@ ict_date_for_epoch() {
     TZ='<+07>-7' date -d "@${e}" '+%Y-%m-%d' 2>/dev/null || \
         awk -v e="$e" 'BEGIN{ print strftime("%Y-%m-%d", e + 25200, 1) }' 2>/dev/null || \
         TZ='<+07>-7' date '+%Y-%m-%d'
+}
+
+ict_ts14_for_epoch() {
+    local e="$1"
+    TZ='<+07>-7' date -d "@${e}" '+%Y%m%d%H%M%S' 2>/dev/null || \
+        awk -v e="$e" 'BEGIN{ print strftime("%Y%m%d%H%M%S", e + 25200, 1) }' 2>/dev/null || \
+        TZ='<+07>-7' date '+%Y%m%d%H%M%S'
+}
+
+# Per-(ICCID, ICT Date) durable transaction ledger — never mixes or evicts another SIM's guard!
+ledger_get() {
+    local d="$1" ic="$2"
+    [ -f "$LEDGER_FILE" ] && [ -n "$d" ] && [ -n "$ic" ] || return 1
+    awk -F'|' -v dt="$d" -v id="$ic" '$1==dt && $2==id { line=$0 } END { if (line != "") print line }' "$LEDGER_FILE" 2>/dev/null
+}
+
+ledger_has_pending_today() {
+    local d="$1" now_e="$2"
+    [ -f "$LEDGER_FILE" ] || return 1
+    awk -F'|' -v dt="$d" -v ne="$now_e" '
+        $1==dt && ($3=="awaiting_confirmation" || $3=="submitted") {
+            ep = $4 + 0
+            if (ep > 0 && ne >= ep + 60 && ne <= ep + 900) { found=1; exit }
+        }
+        END { exit (found ? 0 : 1) }
+    ' "$LEDGER_FILE" 2>/dev/null
+}
+
+ledger_upsert() {
+    local d="$1" ic="$2" ph="$3" ep="$4" pk="$5" ds="$6" bfps="$7" msg="$8"
+    [ -n "$d" ] && [ -n "$ic" ] || return 1
+    local safe_msg safe_bfps
+    safe_msg=$(printf '%s' "$msg" | tr '|\r\n' '   ')
+    safe_bfps=$(printf '%s' "$bfps" | tr -cd '0-9a-fA-F,')
+    {
+        if [ -f "$LEDGER_FILE" ]; then
+            awk -F'|' -v dt="$d" -v id="$ic" '!($1==dt && $2==id)' "$LEDGER_FILE" 2>/dev/null | tail -n 63
+        fi
+        printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$d" "$ic" "$ph" "$ep" "$pk" "$ds" "$safe_bfps" "$safe_msg"
+    } | write_atomic_600 "$LEDGER_FILE" || return 1
+    sync
+    return 0
 }
 
 log() {
@@ -258,10 +302,12 @@ ensure_schedule_initialized() {
     local now_e="$1" mid_e sec target_e
     mid_e=$(ict_midnight_epoch "$now_e")
     if [ -n "$ST_NEXT_SEC" ] && [ -n "$ST_NEXT_EPOCH" ] && [ "$ST_NEXT_SEC" -ge "$MIN_SEC" ] 2>/dev/null && [ "$ST_NEXT_SEC" -le "$MAX_SEC" ] 2>/dev/null; then
-        # If stored slot is in the past beyond grace (>5m past or past window end 05:40:00 + 60s execution margin), advance
+        # If stored slot is in the past beyond min(slot + 300, 05:40:00), advance
         local slot_mid=$(( ST_NEXT_EPOCH - ST_NEXT_SEC ))
-        local slot_window_end=$(( slot_mid + MAX_SEC + 60 ))
-        if [ "$now_e" -gt "$(( ST_NEXT_EPOCH + 300 ))" ] || [ "$now_e" -gt "$slot_window_end" ]; then
+        local slot_window_end=$(( slot_mid + MAX_SEC ))
+        local slot_deadline=$(( ST_NEXT_EPOCH + 300 ))
+        [ "$slot_window_end" -lt "$slot_deadline" ] && slot_deadline="$slot_window_end"
+        if [ "$now_e" -gt "$slot_deadline" ]; then
             if [ "$ST_AUTO_ROLL" = "1" ]; then
                 sec=$(roll_golden_seconds "$ST_NEXT_SEC") || sec="$ST_NEXT_SEC"
                 ST_PREV_HHMMSS="$ST_NEXT_HHMMSS"
@@ -428,23 +474,28 @@ if [ "$is_tick" -eq 1 ] && [ "$is_manual" -eq 0 ]; then
     ensure_schedule_initialized "$now_e"
     today_now=$(ict_date_for_epoch "$now_e")
 
-    # Handle pending verification check for today's original transaction (after +60s, up to +900s)
-    if [ "$ST_LAST_TX_DATE" = "$today_now" ] && { [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ] || [ "$ST_LAST_TX_PHASE" = "submitted" ]; }; then
+    # Check per-ICCID ledger for ANY pending verification today (after +60s, up to +900s)
+    # Exact SIM ICCID matching happens after probing the live modem!
+    if ledger_has_pending_today "$today_now" "$now_e"; then
+        is_verify=1
+    elif [ "$ST_LAST_TX_DATE" = "$today_now" ] && { [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ] || [ "$ST_LAST_TX_PHASE" = "submitted" ]; }; then
         if [ -n "$ST_LAST_TX_EPOCH" ] && [ "$now_e" -ge "$(( ST_LAST_TX_EPOCH + 60 ))" ] && [ "$now_e" -le "$(( ST_LAST_TX_EPOCH + 900 ))" ]; then
             is_verify=1
         fi
     fi
 
     if [ "$is_verify" -eq 0 ]; then
-        # Exit in <3ms if not yet within 60s of scheduled epoch (covers 05:40:00 with full execution margin)
+        # Exit in <3ms if not yet within 60s of scheduled epoch (prepares before final slot!)
         if [ -z "$ST_NEXT_EPOCH" ] || [ "$now_e" -lt "$(( ST_NEXT_EPOCH - 60 ))" ]; then
             exit 0
         fi
-        # Past golden window end (05:40:00 + 60s margin) or >300s late -> roll tomorrow, NEVER fire paid SMS late
+        # Past min(slot + 300, 05:40:00) -> roll tomorrow, NEVER transmit past 05:40:00!
         slot_mid=$(( ST_NEXT_EPOCH - ST_NEXT_SEC ))
-        slot_win_end=$(( slot_mid + MAX_SEC + 60 ))
-        if [ "$now_e" -gt "$slot_win_end" ] || [ "$now_e" -gt "$(( ST_NEXT_EPOCH + 300 ))" ]; then
-            log "⏭️ Quá khung giờ vàng 00:20–05:40 cho lịch ${ST_NEXT_HHMMSS} (${ST_NEXT_DATE}) -> Không gửi trễ, quay số cho ngày mai."
+        slot_win_end=$(( slot_mid + MAX_SEC ))
+        slot_deadline=$(( ST_NEXT_EPOCH + 300 ))
+        [ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
+        if [ "$now_e" -gt "$slot_deadline" ]; then
+            log "⏭️ Quá hạn khung giờ vàng 00:20–05:40 cho lịch ${ST_NEXT_HHMMSS} (${ST_NEXT_DATE}) -> Không gửi trễ, quay số cho ngày mai."
             commit_tomorrow_roll "$now_e"
             exit 0
         fi
@@ -661,9 +712,17 @@ fi
 ensure_schedule_initialized "$now_epoch"
 today=$(ict_date_for_epoch "$now_epoch")
 
-# 3. 2-Layer Anti-Double-Send Circuit Breaker (ICCID + ICT Date + ALL non-idle/non-failed TX phases)
+# 3. Durable Per-(ICCID, ICT Date) Anti-Double-Send Circuit Breaker
 is_tx_consumed_today() {
     [ -f "/tmp/sms_scheduled_sent_${today}_${cur_iccid}" ] && return 0
+    local lrow lph
+    lrow=$(ledger_get "$today" "$cur_iccid" || true)
+    if [ -n "$lrow" ]; then
+        lph=$(printf '%s' "$lrow" | cut -d'|' -f3)
+        case "$lph" in
+            submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain) return 0 ;;
+        esac
+    fi
     if [ "$ST_LAST_TX_DATE" = "$today" ] && [ "$ST_LAST_TX_ICCID" = "$cur_iccid" ]; then
         case "$ST_LAST_TX_PHASE" in
             submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain) return 0 ;;
@@ -707,120 +766,204 @@ if [ "$is_manual" -eq 1 ] && [ "$is_force_override" -ne 1 ]; then
     fi
 fi
 
-# Scheduled run / verify timing gate
-if [ "$is_manual" -ne 1 ]; then
-    if is_tx_consumed_today && [ "$is_verify" -ne 1 ]; then
+# Bind verify mode strictly to the CURRENT LIVE SIM's own (today, cur_iccid) ledger record!
+TX_ICCID="$cur_iccid"
+TX_PHASE="idle"
+TX_EPOCH="$now_epoch"
+TX_PKG="$renew_pkg"
+TX_DEST="$renew_dest"
+TX_BASE_FPS=""
+if [ "$is_verify" -eq 1 ]; then
+    cur_led=$(ledger_get "$today" "$cur_iccid" || true)
+    if [ -n "$cur_led" ]; then
+        l_ph=$(printf '%s' "$cur_led" | cut -d'|' -f3)
+        l_ep=$(printf '%s' "$cur_led" | cut -d'|' -f4)
+        l_pk=$(printf '%s' "$cur_led" | cut -d'|' -f5)
+        l_ds=$(printf '%s' "$cur_led" | cut -d'|' -f6)
+        l_bf=$(printf '%s' "$cur_led" | cut -d'|' -f7)
+        if { [ "$l_ph" = "awaiting_confirmation" ] || [ "$l_ph" = "submitted" ]; } && [ -n "$l_ep" ] && [ "$now_epoch" -ge "$(( l_ep + 60 ))" ] && [ "$now_epoch" -le "$(( l_ep + 900 ))" ]; then
+            TX_PHASE="$l_ph"
+            TX_EPOCH="$l_ep"
+            TX_PKG="${l_pk:-$renew_pkg}"
+            TX_DEST="${l_ds:-$renew_dest}"
+            TX_BASE_FPS="$l_bf"
+        else
+            is_verify=0
+        fi
+    elif [ "$ST_LAST_TX_DATE" = "$today" ] && [ "$ST_LAST_TX_ICCID" = "$cur_iccid" ] && { [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ] || [ "$ST_LAST_TX_PHASE" = "submitted" ]; }; then
+        TX_PHASE="$ST_LAST_TX_PHASE"
+        TX_EPOCH="${ST_LAST_TX_EPOCH:-$now_epoch}"
+        TX_PKG="${ST_LAST_TX_PKG:-$renew_pkg}"
+        TX_DEST="${ST_LAST_TX_DEST:-$renew_dest}"
+        TX_BASE_FPS="${ST_LAST_TX_BEFORE_FP:-}"
+    else
+        # Saved pending transaction belonged to a DIFFERENT SIM -> never apply it to cur_iccid!
+        is_verify=0
+    fi
+    # If not verifying cur_iccid and not due to send on scheduled tick, exit cleanly!
+    if [ "$is_verify" -eq 0 ] && [ "$is_manual" -eq 0 ]; then
+        if [ -z "$ST_NEXT_EPOCH" ] || [ "$now_epoch" -lt "$(( ST_NEXT_EPOCH - 60 ))" ]; then
+            exit 0
+        fi
+    fi
+fi
+
+# Scheduled run early circuit-breaker check (before touching inbox)
+if [ "$is_manual" -ne 1 ] && [ "$is_verify" -ne 1 ]; then
+    if is_tx_consumed_today; then
         touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
         exit 0
     fi
-    if [ "$is_verify" -ne 1 ]; then
-        now_epoch=$(date +%s)
-        if [ "$now_epoch" -lt "$target_epoch" ]; then
-            wait_sec=$(( target_epoch - now_epoch ))
-            if [ "$wait_sec" -le 65 ]; then
-                log "⏳ Đúng phút hẹn (${target_hhmmss}), chờ thêm ${wait_sec}s tới đúng giây ngẫu nhiên..."
-                sleep "$wait_sec"
-            else
-                exit 0
-            fi
-        fi
-        # Re-read time & state after sleep (guards against clock step or concurrent manual send)
-        load_state
-        now_epoch=$(date +%s)
-        today=$(ict_date_for_epoch "$now_epoch")
-        if is_tx_consumed_today; then
-            touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
-            exit 0
-        fi
-        slot_mid=$(( ST_NEXT_EPOCH - ST_NEXT_SEC ))
-        slot_win_end=$(( slot_mid + MAX_SEC + 60 ))
-        if [ "$now_epoch" -lt "$(( ST_NEXT_EPOCH - 2 ))" ] || [ "$now_epoch" -gt "$slot_win_end" ] || [ "$now_epoch" -gt "$(( ST_NEXT_EPOCH + 300 ))" ]; then
-            exit 0
-        fi
-    fi
+    locked_slot_epoch="$ST_NEXT_EPOCH"
+    locked_slot_sec="$ST_NEXT_SEC"
 fi
 
-# Re-verify live ICCID immediately before paid modem I/O
-verify_iccid=$(read_live_iccid "$port")
-if [ -z "$verify_iccid" ] || [ "$verify_iccid" != "$cur_iccid" ]; then
-    log "🔒 DỪNG GỬI SMS: ICCID trước khi gửi (${verify_iccid:-trống}) không khớp SIM đã xác thực (${masked_cur_iccid})!"
-    exit 1
-fi
-
-# Helper: read fresh inbox directly from selected modem without wiping inbox!
-read_carrier_inbox_tail() {
-    local p="$1" dest="$2" raw=""
+# Private structured TSV inbox reader (ID:ST \t YYYYMMDDHHMMSS \t SENDER \t SINGLE_LINE_BODY)
+# Fails closed (returns non-zero) on modem/read error so baseline failure is NEVER mistaken for empty inbox!
+read_carrier_inbox_tsv() {
+    local p="$1" out_tsv="$2"
+    : > "$out_tsv" || return 1
     case "$p" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-            if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                rm -f /tmp/sms_inbox.json 2>/dev/null
-                modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" >/dev/null 2>&1 || true
-                if [ -f /tmp/sms_inbox.json ]; then
-                    if command -v lua >/dev/null 2>&1; then
-                        raw=$(lua -e 'local ok,cj=pcall(require,"cjson.safe"); local f=io.open("/tmp/sms_inbox.json","r"); if ok and f then local v=cj.decode(f:read("*a") or ""); f:close(); if type(v)=="string" then io.write(v) end end' 2>/dev/null || true)
-                    else
-                        raw=$(sed 's/^"//; s/"$//; s/\\n/\n/g; s/\\"/"/g; s/\\\\/\\/g' /tmp/sms_inbox.json 2>/dev/null || true)
-                    fi
-                fi
+            [ -x /usr/bin/read_pcie_sms.lua ] || return 1
+            if command -v modem_lock_run >/dev/null 2>&1; then
+                modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --read-tsv > "$out_tsv" 2>/dev/null
+            else
+                /usr/bin/read_pcie_sms.lua -p "$p" --read-tsv > "$out_tsv" 2>/dev/null
             fi
+            return $?
             ;;
         *)
-            if command -v sms_tool >/dev/null 2>&1; then
-                raw=$(modem_lock_run sms_tool -s ME -d "$p" recv 2>/dev/null || true)
-                raw="${raw}
-$(modem_lock_run sms_tool -s SM -d "$p" recv 2>/dev/null || true)"
-            fi
+            command -v sms_tool >/dev/null 2>&1 || return 1
+            local st_ok=0 raw_st="" st_name=""
+            for st_name in ME SM; do
+                if command -v modem_lock_run >/dev/null 2>&1; then
+                    raw_st=$(modem_lock_run timeout 12 sms_tool -s "$st_name" -d "$p" recv 2>/dev/null)
+                else
+                    raw_st=$(timeout 12 sms_tool -s "$st_name" -d "$p" recv 2>/dev/null)
+                fi
+                if [ $? -eq 0 ]; then
+                    st_ok=1
+                    # Parse upstream sms_tool format strictly by boundary state machine (body lines NEVER spoof headers)
+                    # Upstream sms_main.c:51-55 emits MM/DD/YY HH:MM:SS -> normalize to 20YYMMDDHHMMSS
+                    printf '%s\n' "$raw_st" | tr -d '\r' | awk -v st="$st_name" '
+                        function norm_usb_ts(s,   a, d, t, yy, mm, dd, hh, mi, ss) {
+                            gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+                            if (match(s, /^[0-9]{2}\/[0-9]{2}\/[0-9]{2}[[:space:]]+[0-9]{2}:[0-9]{2}:[0-9]{2}/)) {
+                                split(s, a, /[[:space:]]+/)
+                                split(a[1], d, /\//)
+                                split(a[2], t, /:/)
+                                mm=d[1]; dd=d[2]; yy=d[3]
+                                return "20" yy mm dd t[1] t[2] t[3]
+                            }
+                            if (match(s, /^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]+[0-9]{2}:[0-9]{2}:[0-9]{2}/)) {
+                                gsub(/[^0-9]/, "", s)
+                                return substr(s, 1, 14)
+                            }
+                            gsub(/[^0-9]/, "", s)
+                            return substr(s, 1, 14)
+                        }
+                        function flush_msg() {
+                            if (in_msg == 1 && cur_id != "") {
+                                gsub(/[\t\r\n]+/, " ", cur_sender)
+                                gsub(/^[[:space:]]+|[[:space:]]+$/, "", cur_sender)
+                                gsub(/[\t\r\n]+/, " ", cur_body)
+                                gsub(/[[:space:]]+/, " ", cur_body)
+                                gsub(/^[[:space:]]+|[[:space:]]+$/, "", cur_body)
+                                printf "%s:%s\t%s\t%s\t%s\n", cur_id, st, cur_ts, cur_sender, cur_body
+                            }
+                            in_msg=0; state=0; cur_id=""; cur_sender=""; cur_ts=""; cur_body=""
+                        }
+                        /^MSG:[[:space:]]*[0-9]+[[:space:]]*$/ {
+                            flush_msg()
+                            in_msg=1; state=1
+                            cur_id=$0; sub(/^MSG:[[:space:]]*/, "", cur_id); gsub(/[[:space:]]+$/, "", cur_id)
+                            next
+                        }
+                        state==1 && /^From:[[:space:]]*/ {
+                            cur_sender=$0; sub(/^From:[[:space:]]*/, "", cur_sender)
+                            state=2
+                            next
+                        }
+                        state==2 && /^Date\/Time:[[:space:]]*/ {
+                            raw_dt=$0; sub(/^Date\/Time:[[:space:]]*/, "", raw_dt)
+                            cur_ts=norm_usb_ts(raw_dt)
+                            state=3
+                            next
+                        }
+                        in_msg==1 {
+                            state=3
+                            if ($0 != "") cur_body = (cur_body != "" ? cur_body " " : "") $0
+                        }
+                        END { flush_msg() }
+                    ' >> "$out_tsv"
+                fi
+            done
+            [ "$st_ok" -eq 1 ] && return 0
+            return 1
             ;;
     esac
-    printf '%s' "$raw"
 }
 
-# Exact-sender reply extractor: handles BOTH newest-first PCIe inbox and oldest-first USB sms_tool output
-extract_latest_reply_from() {
-    local raw="$1" dest="$2" order="${3:-usb}"
-    printf '%s\n' "$raw" | tr -d '\r' | awk -v d="$dest" -v ord="$order" '
-        function norm_sender(s) {
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
-            sub(/^\+/, "", s)
-            return s
-        }
-        function flush_rec() {
-            if (cur_match == 1 && buf != "") {
-                rec = cur_id "|" cur_dt "|" buf
-                if (ord == "pcie") {
-                    if (best == "") best = rec
-                } else {
-                    if (cur_dt != "" && cur_dt >= best_dt) { best_dt = cur_dt; best = rec }
-                    else if (best_dt == "") { best = rec }
-                }
-            }
-            cur_match = 0; cur_id = ""; cur_dt = ""; buf = ""
-        }
-        BEGIN { d_norm = norm_sender(d); cur_match = 0; cur_id = ""; cur_dt = ""; buf = ""; best = ""; best_dt = "" }
-        /^MSG:[[:space:]]*/ {
-            flush_rec()
-            cur_id = $0; sub(/^MSG:[[:space:]]*/, "", cur_id)
-            next
-        }
-        /^\[ (THẺ SIM|ROUTER)/ {
-            flush_rec()
-            next
-        }
-        /^From:[[:space:]]*/ {
-            s = $0; sub(/^From:[[:space:]]*/, "", s)
-            cur_match = (norm_sender(s) == d_norm) ? 1 : 0
-            next
-        }
-        /^Date\/Time:[[:space:]]*/ {
-            cur_dt = $0; sub(/^Date\/Time:[[:space:]]*/, "", cur_dt)
-            next
-        }
-        { if (cur_match == 1 && $0 != "") buf = (buf ? buf " " : "") $0 }
-        END {
-            flush_rec()
-            print best
-        }
-    '
+# Build comma-separated SHA-256 prefix set of all existing messages from exact normalized dest
+collect_dest_baseline_fps() {
+    local tsv_file="$1" dest="$2" fps="" line id ts snd body fp
+    while IFS="$(printf '\t')" read -r id ts snd body; do
+        [ -n "$id" ] || continue
+        if awk -v s="$snd" -v d="$dest" 'BEGIN{
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); sub(/^\+/, "", s)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); sub(/^\+/, "", d)
+            exit (s == d ? 0 : 1)
+        }'; then
+            fp=$(printf '%s|%s|%s|%s' "$id" "$ts" "$snd" "$body" | sha256sum 2>/dev/null | cut -c1-12)
+            [ -n "$fp" ] && fps="${fps:+${fps},}${fp}"
+        fi
+    done < "$tsv_file"
+    printf '%s' "$fps"
+}
+
+# Select the newest genuinely FRESH reply from exact sender (not in baseline set, ts >= min_ts14 if ts present)
+find_fresh_carrier_reply() {
+    local tsv_file="$1" dest="$2" base_fps="$3" min_ts14="$4"
+    local best_ts="" best_id=0 best_fp="" best_body="" line id ts snd body fp id_num
+    while IFS="$(printf '\t')" read -r id ts snd body; do
+        [ -n "$id" ] && [ -n "$body" ] || continue
+        if ! awk -v s="$snd" -v d="$dest" 'BEGIN{
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); sub(/^\+/, "", s)
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", d); sub(/^\+/, "", d)
+            exit (s == d ? 0 : 1)
+        }'; then
+            continue
+        fi
+        fp=$(printf '%s|%s|%s|%s' "$id" "$ts" "$snd" "$body" | sha256sum 2>/dev/null | cut -c1-12)
+        case ",${base_fps}," in
+            *",${fp},"*) continue ;;
+        esac
+        if [ -n "$min_ts14" ] && [ "${#ts}" -ge 14 ]; then
+            awk -v a="$ts" -v b="$min_ts14" 'BEGIN{ exit (a >= b ? 0 : 1) }' || continue
+        fi
+        id_num=$(printf '%s' "${id%%:*}" | tr -cd '0-9')
+        [ -z "$id_num" ] && id_num=0
+        if [ -z "$best_fp" ] || awk -v t1="$ts" -v t2="$best_ts" -v i1="$id_num" -v i2="$best_id" 'BEGIN{
+            if (t1 != t2) exit (t1 > t2 ? 0 : 1)
+            exit (i1 >= i2 ? 0 : 1)
+        }'; then
+            best_ts="$ts"
+            best_id="$id_num"
+            best_fp="$fp"
+            best_body="$body"
+        fi
+    done < "$tsv_file"
+    [ -n "$best_fp" ] && printf '%s\t%s\t%s\n' "$best_fp" "$best_ts" "$best_body"
+}
+
+# Require configured package token match (case-insensitive alphanumeric boundary) so unrelated carrier promos never match!
+body_mentions_pkg() {
+    local body="$1" pkg="$2"
+    local clean_pkg
+    clean_pkg=$(printf '%s' "$pkg" | tr -cd 'A-Za-z0-9_-')
+    [ -n "$clean_pkg" ] || return 1
+    printf '%s' "$body" | grep -qiE "(^|[^A-Za-z0-9])${clean_pkg}([^A-Za-z0-9]|$)"
 }
 
 send_pcie_at_sms() {
@@ -840,6 +983,7 @@ send_pcie_at_sms() {
 
 run_send_sms() {
     local dest="$1" text="$2" out="" rc=1
+    [ -n "$port" ] && [ -c "$port" ] || return 1
     case "$port" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             send_pcie_at_sms "$port" "$dest" "$text" 2>/dev/null
@@ -850,56 +994,101 @@ run_send_sms() {
             return 1
             ;;
         *)
-            if command -v sms_tool >/dev/null 2>&1; then
-                if command -v modem_lock_run >/dev/null 2>&1; then
-                    out=$(modem_lock_run timeout 20 sms_tool -d "$port" send "$dest" "$text" 2>&1)
-                else
-                    out=$(timeout 20 sms_tool -d "$port" send "$dest" "$text" 2>&1)
-                fi
-                rc=$?
-                if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qiE 'sucessfully|successfully|\+CMGS:' && ! printf '%s' "$out" | grep -qiE 'not sent|error'; then
-                    return 0
-                fi
-                if [ "$rc" -eq 124 ] || { [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -qiE 'not sent|error'; }; then
-                    return 124
-                fi
+            command -v sms_tool >/dev/null 2>&1 || return 1
+            if command -v modem_lock_run >/dev/null 2>&1; then
+                out=$(modem_lock_run timeout 20 sms_tool -d "$port" send "$dest" "$text" 2>&1)
+            else
+                out=$(timeout 20 sms_tool -d "$port" send "$dest" "$text" 2>&1)
             fi
-            log "❌ USB SMS ($port) lỗi (rc=$rc): $out"
-            return 1
+            rc=$?
+            if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qiE 'sucessfully|successfully|\+CMGS:' && ! printf '%s' "$out" | grep -qiE 'not sent|\+CMS ERROR|\+CME ERROR|(^|[[:space:]])ERROR($|[[:space:]])'; then
+                return 0
+            fi
+            # Only proven pre-submit failure or explicit modem rejection is retryable; ambiguous transport exits -> uncertain (124)
+            if printf '%s' "$out" | grep -qiE 'cannot open|no such file|permission denied|\+CMS ERROR|\+CME ERROR|(^|[[:space:]])ERROR($|[[:space:]])'; then
+                log "❌ USB SMS ($port) từ chối rõ ràng (rc=$rc): $out"
+                return 1
+            fi
+            log "⚠️ USB SMS ($port) không rõ kết quả sau khi gửi (rc=$rc): ${out:-timeout/eof} -> đánh dấu uncertain!"
+            return 124
             ;;
     esac
 }
 
 # ==============================================================================
-# 4. SAFE CARRIER-CORRELATED RENEWAL FLOW (NO BLIND INBOX WIPE, NO BLIND DOUBLE-CHARGE)
+# 4. SAFE CARRIER-CORRELATED RENEWAL FLOW (PRIVATE TSV, FAIL-CLOSED BASELINE, BOUNDARY-VALIDATED)
 # ==============================================================================
+TMP_INBOX_DIR=$(mktemp -d /tmp/sms_renew_priv.XXXXXX) || exit 1
+chmod 700 "$TMP_INBOX_DIR" 2>/dev/null || true
 touch /tmp/sms_sending.lock
-trap 'rm -f /tmp/sms_sending.lock' EXIT
+trap 'rm -rf "$TMP_INBOX_DIR" /tmp/sms_sending.lock' EXIT
 trap 'exit 1' INT TERM
 
 rm -f /tmp/sms_insufficient_funds /tmp/sms_renew_success 2>/dev/null
 
-inbox_order="usb"
-case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) inbox_order="pcie" ;; esac
-
 if [ "$is_verify" -ne 1 ]; then
-    # Recheck clock & locked slot immediately before scheduled paid submission
+    # Prepare baseline inbox BEFORE the final wait/submission boundary (FAIL CLOSED on read error!)
+    base_tsv="${TMP_INBOX_DIR}/baseline.tsv"
+    if ! read_carrier_inbox_tsv "$port" "$base_tsv"; then
+        log "❌ Không đọc được hộp thư baseline từ cổng [${port}] — dừng an toàn (fail-closed, không gửi SMS)!"
+        exit 1
+    fi
+    before_fps=$(collect_dest_baseline_fps "$base_tsv" "$renew_dest")
+
+    # Wait up to scheduled second if we woke up early during the 60s preparation margin
     if [ "$is_manual" -ne 1 ]; then
         now_epoch=$(date +%s 2>/dev/null || echo 0)
-        slot_mid=$(( ST_NEXT_EPOCH - ST_NEXT_SEC ))
-        slot_win_end=$(( slot_mid + MAX_SEC + 60 ))
-        if [ "$now_epoch" -lt 1700000000 ] || [ "$now_epoch" -lt "$(( ST_NEXT_EPOCH - 2 ))" ] || [ "$now_epoch" -gt "$slot_win_end" ] || [ "$now_epoch" -gt "$(( ST_NEXT_EPOCH + 300 ))" ]; then
-            log "⏭️ Dừng trước khi gửi: đồng hồ ($now_epoch) nằm ngoài cửa sổ lịch (${ST_NEXT_HHMMSS})."
-            exit 0
+        if [ "$now_epoch" -lt "$locked_slot_epoch" ]; then
+            wait_sec=$(( locked_slot_epoch - now_epoch ))
+            if [ "$wait_sec" -le 65 ]; then
+                log "⏳ Đã chuẩn bị sẵn sàng — chờ ${wait_sec}s tới đúng giây ngẫu nhiên (${target_hhmmss})..."
+                sleep "$wait_sec"
+            else
+                exit 0
+            fi
         fi
     fi
 
-    # Snapshot inbox BEFORE sending package and persist baseline fingerprint durably
-    inbox_before=$(read_carrier_inbox_tail "$port" "$renew_dest")
-    reply_before=$(extract_latest_reply_from "$inbox_before" "$renew_dest" "$inbox_order")
-    before_fp=$(printf '%s' "$reply_before" | sha256sum 2>/dev/null | awk '{print $1}')
+    # SUBMISSION-BOUNDARY VALIDATION (ZERO blocking inbox I/O between this check and run_send_sms!)
+    load_state
+    now_epoch=$(date +%s 2>/dev/null || echo 0)
+    today=$(ict_date_for_epoch "$now_epoch")
+    if [ "$now_epoch" -lt 1700000000 ] 2>/dev/null; then
+        log "⏭️ Dừng ngay sát biên gửi: đồng hồ NTP không hợp lệ ($now_epoch)."
+        exit 0
+    fi
+    if [ "$is_manual" -ne 1 ]; then
+        if [ "$ST_NEXT_EPOCH" != "$locked_slot_epoch" ]; then
+            log "⏭️ Dừng ngay sát biên gửi: lịch đã thay đổi (${locked_slot_epoch} -> ${ST_NEXT_EPOCH})."
+            exit 0
+        fi
+        slot_mid=$(( locked_slot_epoch - locked_slot_sec ))
+        slot_win_end=$(( slot_mid + MAX_SEC ))
+        slot_deadline=$(( locked_slot_epoch + 300 ))
+        [ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
+        if [ "$now_epoch" -lt "$locked_slot_epoch" ] || [ "$now_epoch" -gt "$slot_deadline" ]; then
+            log "⏭️ Dừng ngay sát biên gửi: đồng hồ ($now_epoch) vượt cửa sổ [${locked_slot_epoch}..${slot_deadline}] (cutoff 05:40:00)."
+            [ "$now_epoch" -gt "$slot_deadline" ] && commit_tomorrow_roll "$now_epoch"
+            exit 0
+        fi
+        if is_tx_consumed_today; then
+            touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
+            exit 0
+        fi
+    fi
+    verify_iccid=$(read_live_iccid "$port")
+    if [ -z "$verify_iccid" ] || [ "$verify_iccid" != "$cur_iccid" ]; then
+        log "🔒 DỪNG GỬI SMS: ICCID tại biên gửi (${verify_iccid:-trống}) không khớp SIM đã xác thực (${masked_cur_iccid})!"
+        exit 1
+    fi
 
-    # Durability barrier BEFORE handing paid SMS to modem
+    # Durability barrier BEFORE handing paid SMS to modem (persisted to BOTH per-ICCID ledger and state!)
+    TX_ICCID="$cur_iccid"
+    TX_EPOCH="$now_epoch"
+    TX_PKG="$renew_pkg"
+    TX_DEST="$renew_dest"
+    TX_BASE_FPS="$before_fps"
+    TX_PHASE="submitting"
     ST_LAST_TX_ICCID="$cur_iccid"
     ST_LAST_TX_DATE="$today"
     ST_LAST_TX_EPOCH="$now_epoch"
@@ -907,8 +1096,11 @@ if [ "$is_verify" -ne 1 ]; then
     ST_LAST_TX_DEST="$renew_dest"
     ST_LAST_TX_PHASE="submitting"
     ST_LAST_TX_MSG="Đang gửi ${renew_pkg} tới ${renew_dest} qua ${port}"
-    ST_LAST_TX_BEFORE_FP="$before_fp"
-    save_state || { log "❌ Không thể lưu trạng thái trước khi gửi — dừng an toàn!"; exit 1; }
+    ST_LAST_TX_BEFORE_FP="$before_fps"
+    ledger_upsert "$today" "$cur_iccid" "submitting" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG" && save_state || {
+        log "❌ Không thể ghi bền vững trạng thái trước khi gửi — dừng an toàn!"
+        exit 1
+    }
 
     log "⚡ [Pha 1/4] Bắt đầu gửi SMS gia hạn [${renew_pkg}] tới [${renew_dest}] qua cổng [${port}] (bảo toàn hộp thư SMS)..."
     run_send_sms "$renew_dest" "$renew_pkg"
@@ -916,35 +1108,40 @@ if [ "$is_verify" -ne 1 ]; then
     if [ "$send_rc" -eq 124 ]; then
         ST_LAST_TX_PHASE="uncertain"
         ST_LAST_TX_MSG="Timeout/không rõ phản hồi sau khi gửi ${renew_pkg} tới ${renew_dest} — dừng chống trừ tiền đúp"
+        ledger_upsert "$today" "$cur_iccid" "uncertain" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
         save_state
         log "⚠️ [UNCERTAIN] Không nhận xác nhận rõ ràng sau khi gửi [${renew_pkg}] -> Đánh dấu uncertain, KHÔNG tự gửi đúp."
         exit 1
     elif [ "$send_rc" -ne 0 ]; then
         ST_LAST_TX_PHASE="failed"
         ST_LAST_TX_MSG="Modem từ chối gửi ${renew_pkg} tới ${renew_dest}"
+        ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
         save_state
         log "❌ [Pha 1/4] Gửi [${renew_pkg}] thất bại qua [${port}]!"
         exit 1
     fi
 
+    TX_PHASE="awaiting_confirmation"
     ST_LAST_TX_PHASE="awaiting_confirmation"
     ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}, đang chờ tổng đài phản hồi"
+    ledger_upsert "$today" "$cur_iccid" "awaiting_confirmation" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
     save_state
-    # Roll tomorrow's random slot immediately after durable package submission (while keeping LAST_TX_* on today's transaction!)
+    # Roll tomorrow's random slot immediately after durable package submission
     if [ "$is_manual" -eq 0 ] || [ "$roll_after_manual" -eq 1 ]; then
         commit_tomorrow_roll "$(date +%s)"
     fi
     log "✔️ [Pha 1/4] Đã gửi [${renew_pkg}] tới [${renew_dest}]. Đang đọc phản hồi tổng đài..."
 else
-    # Verify mode operates strictly on today's pending transaction snapshot & persisted baseline fingerprint
-    renew_pkg="${ST_LAST_TX_PKG:-$renew_pkg}"
-    renew_dest="${ST_LAST_TX_DEST:-$renew_dest}"
-    before_fp="${ST_LAST_TX_BEFORE_FP:-}"
-    log "🔎 [Verify] Kiểm tra phản hồi tổng đài cho giao dịch [${renew_pkg} -> ${renew_dest}] (phase=${ST_LAST_TX_PHASE})..."
+    renew_pkg="$TX_PKG"
+    renew_dest="$TX_DEST"
+    before_fps="$TX_BASE_FPS"
+    log "🔎 [Verify] Kiểm tra phản hồi tổng đài cho giao dịch [${renew_pkg} -> ${renew_dest}] của SIM ${masked_cur_iccid} (phase=${TX_PHASE})..."
 fi
 
-# Poll carrier reply up to 18s (3 x 6s) and correlate exact sender + new identity BEFORE sending Y
-carrier_reply=""
+min_reply_ts14=$(ict_ts14_for_epoch "$(( TX_EPOCH - 180 ))")
+
+# Poll carrier reply up to 18s (3 x 6s) from private TSV and correlate exact sender + fresh ID + timestamp + package
+carrier_fp=""
 carrier_body=""
 need_confirm_y=0
 already_renewed=0
@@ -953,13 +1150,14 @@ poll_i=0
 while [ "$poll_i" -lt 3 ]; do
     poll_i=$((poll_i + 1))
     sleep 6
-    inbox_now=$(read_carrier_inbox_tail "$port" "$renew_dest")
-    cand_rec=$(extract_latest_reply_from "$inbox_now" "$renew_dest" "$inbox_order")
-    cand_fp=$(printf '%s' "$cand_rec" | sha256sum 2>/dev/null | awk '{print $1}')
-    if [ -n "$cand_rec" ] && [ "$cand_fp" != "$before_fp" ]; then
-        carrier_reply="$cand_rec"
-        carrier_body=$(printf '%s' "$cand_rec" | cut -d'|' -f3-)
-        break
+    poll_tsv="${TMP_INBOX_DIR}/poll_${poll_i}.tsv"
+    if read_carrier_inbox_tsv "$port" "$poll_tsv"; then
+        cand_line=$(find_fresh_carrier_reply "$poll_tsv" "$renew_dest" "$before_fps" "$min_reply_ts14" || true)
+        if [ -n "$cand_line" ]; then
+            carrier_fp=$(printf '%s' "$cand_line" | cut -f1)
+            carrier_body=$(printf '%s' "$cand_line" | cut -f3-)
+            break
+        fi
     fi
 done
 
@@ -967,10 +1165,9 @@ if [ -n "$carrier_body" ]; then
     printf '%s\n' "$carrier_body" > /tmp/sms_last_response.txt
     if printf '%s' "$carrier_body" | grep -qiE 'khong du|so du khong|tai khoan goc|nap them|insufficient'; then
         low_balance=1
-    elif printf '%s' "$carrier_body" | grep -qiE 'thanh cong|da dang ky|da gia han|gia han goi.*thanh cong|successfully'; then
+    elif printf '%s' "$carrier_body" | grep -qiE 'thanh cong|da dang ky|da gia han|successfully' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
         already_renewed=1
-    elif printf '%s' "$carrier_body" | grep -qiE '(soan|gui|nhan|reply)[[:space:]]+Y([^A-Za-z0-9]|$)|xac nhan.*[[:space:]]Y([^A-Za-z0-9]|$)'; then
-        # Require explicit reply-Y prompt (and package mention if prompt references a package)
+    elif printf '%s' "$carrier_body" | grep -qiE '(soan|gui|nhan|tra loi|reply)[[:space:]]+Y([^A-Za-z0-9]|$)|xac nhan.*[[:space:]]Y([^A-Za-z0-9]|$)' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
         need_confirm_y=1
     fi
 fi
@@ -979,73 +1176,93 @@ if [ "$low_balance" -eq 1 ]; then
     echo "1" > /tmp/sms_insufficient_funds
     ST_LAST_TX_PHASE="failed"
     ST_LAST_TX_MSG="Tài khoản gốc không đủ để gia hạn ${renew_pkg}"
+    ledger_upsert "$today" "$TX_ICCID" "failed" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
     save_state
     log "💸 [Cảnh Báo] Tổng đài báo tài khoản không đủ -> KHÔNG gửi Y!"
     exit 1
 fi
 
 if [ "$already_renewed" -eq 1 ]; then
+    TX_PHASE="renewed"
     ST_LAST_TX_PHASE="renewed"
     ST_LAST_TX_MSG="Tổng đài ${renew_dest} đã xác nhận gia hạn ${renew_pkg} thành công"
     echo "1" > /tmp/sms_renew_success
-    log "✔️ [Pha 2/4] Tổng đài đã xác nhận gia hạn thành công!"
-elif [ "$need_confirm_y" -eq 1 ] && [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ]; then
+    log "✔️ [Pha 2/4] Tổng đài đã xác nhận gia hạn [${renew_pkg}] thành công!"
+elif [ "$need_confirm_y" -eq 1 ] && [ "$TX_PHASE" = "awaiting_confirmation" ]; then
+    # Re-verify live ICCID matches the SAVED transaction's exact ICCID immediately before sending Y!
     verify_iccid2=$(read_live_iccid "$port")
-    if [ -z "$verify_iccid2" ] || [ "$verify_iccid2" != "$cur_iccid" ]; then
+    if [ -z "$verify_iccid2" ] || [ "$verify_iccid2" != "$TX_ICCID" ]; then
         ST_LAST_TX_PHASE="uncertain"
         ST_LAST_TX_MSG="SIM thay đổi trước khi gửi xác nhận Y — đã dừng an toàn"
+        ledger_upsert "$today" "$TX_ICCID" "uncertain" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
         save_state
         exit 1
     fi
+    confirm_fps="${before_fps:+${before_fps},}${carrier_fp}"
+    confirm_epoch=$(date +%s 2>/dev/null || echo "$now_epoch")
     # Durability barrier BEFORE sending confirmation Y (prevents replay on power cut!)
+    TX_PHASE="confirm_submitting"
+    ST_LAST_TX_ICCID="$TX_ICCID"
+    ST_LAST_TX_DATE="$today"
     ST_LAST_TX_PHASE="confirm_submitting"
-    ST_LAST_TX_MSG="Tổng đài yêu cầu soạn Y — đang gửi xác nhận Y tới ${renew_dest}"
-    ST_LAST_TX_BEFORE_FP=$(printf '%s' "$carrier_reply" | sha256sum 2>/dev/null | awk '{print $1}')
-    save_state || exit 1
-    log "✔️ [Pha 2/4] Tổng đài yêu cầu xác nhận Y -> Đang gửi [Y] tới [${renew_dest}]..."
+    ST_LAST_TX_MSG="Tổng đài yêu cầu soạn Y cho ${renew_pkg} — đang gửi xác nhận Y tới ${renew_dest}"
+    ST_LAST_TX_BEFORE_FP="$confirm_fps"
+    ledger_upsert "$today" "$TX_ICCID" "confirm_submitting" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG" && save_state || exit 1
+    log "✔️ [Pha 2/4] Tổng đài yêu cầu xác nhận Y cho [${renew_pkg}] -> Đang gửi [Y] tới [${renew_dest}]..."
     run_send_sms "$renew_dest" "Y"
     y_rc=$?
     if [ "$y_rc" -eq 0 ]; then
-        # Check brief carrier ack after Y before declaring renewed vs submitted
+        # Require a genuinely FRESH post-Y package-specific confirmation before marking renewed!
         sleep 6
-        post_inbox=$(read_carrier_inbox_tail "$port" "$renew_dest")
-        post_rec=$(extract_latest_reply_from "$post_inbox" "$renew_dest" "$inbox_order")
-        post_body=$(printf '%s' "$post_rec" | cut -d'|' -f3-)
+        post_tsv="${TMP_INBOX_DIR}/post_y.tsv"
+        post_body=""
+        post_min_ts14=$(ict_ts14_for_epoch "$(( confirm_epoch - 180 ))")
+        if read_carrier_inbox_tsv "$port" "$post_tsv"; then
+            post_line=$(find_fresh_carrier_reply "$post_tsv" "$renew_dest" "$confirm_fps" "$post_min_ts14" || true)
+            [ -n "$post_line" ] && post_body=$(printf '%s' "$post_line" | cut -f3-)
+        fi
         [ -n "$post_body" ] && printf '%s\n' "$post_body" > /tmp/sms_last_response.txt
-        if printf '%s' "$post_body" | grep -qiE 'thanh cong|da dang ky|da gia han|successfully'; then
+        if [ -n "$post_body" ] && printf '%s' "$post_body" | grep -qiE 'thanh cong|da dang ky|da gia han|successfully' && body_mentions_pkg "$post_body" "$renew_pkg"; then
+            TX_PHASE="renewed"
             ST_LAST_TX_PHASE="renewed"
             ST_LAST_TX_MSG="Tổng đài ${renew_dest} đã xác nhận gia hạn ${renew_pkg} thành công sau khi gửi Y"
             echo "1" > /tmp/sms_renew_success
         else
+            TX_PHASE="submitted"
             ST_LAST_TX_PHASE="submitted"
-            ST_LAST_TX_MSG="Đã gửi xác nhận Y tới ${renew_dest}, đang chờ tin nhắn xác nhận cuối từ tổng đài"
+            ST_LAST_TX_MSG="Đã gửi xác nhận Y tới ${renew_dest}, đang chờ tin nhắn xác nhận cuối cho ${renew_pkg}"
         fi
-        log "✔️ [Pha 2/4] Đã gửi xác nhận [Y] thành công (phase=${ST_LAST_TX_PHASE})!"
+        ledger_upsert "$today" "$TX_ICCID" "$TX_PHASE" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
+        log "✔️ [Pha 2/4] Đã gửi xác nhận [Y] thành công (phase=${TX_PHASE})!"
     else
         ST_LAST_TX_PHASE="uncertain"
         ST_LAST_TX_MSG="Gửi xác nhận Y gặp lỗi/timeout (rc=${y_rc}) — dừng chống gửi đúp"
+        ledger_upsert "$today" "$TX_ICCID" "uncertain" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
         save_state
         exit 1
     fi
 else
     # Keep awaiting_confirmation / submitted so --tick verifier keeps polling up to +15m without resending package!
-    if [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ]; then
-        ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}; chưa thấy yêu cầu soạn Y — sẽ tự kiểm tra lại trong 15 phút"
-        log "⏳ [Pha 2/4] Chưa thấy tin yêu cầu soạn Y từ [${renew_dest}] — giữ trạng thái awaiting_confirmation (không gửi Y mù)."
+    if [ "$TX_PHASE" = "awaiting_confirmation" ]; then
+        ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}; chưa thấy yêu cầu soạn Y cho ${renew_pkg} — sẽ tự kiểm tra lại trong 15 phút"
+        log "⏳ [Pha 2/4] Chưa thấy tin yêu cầu soạn Y đúng gói [${renew_pkg}] từ [${renew_dest}] — giữ trạng thái awaiting_confirmation."
+        ledger_upsert "$today" "$TX_ICCID" "awaiting_confirmation" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
         save_state
         exit 0
     fi
-    if [ "$ST_LAST_TX_PHASE" = "submitted" ]; then
+    if [ "$TX_PHASE" = "submitted" ]; then
+        ledger_upsert "$today" "$TX_ICCID" "submitted" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
         save_state
         exit 0
     fi
 fi
 
-rm -f /tmp/sms_sending.lock
+rm -rf "$TMP_INBOX_DIR" /tmp/sms_sending.lock
 
-# Persist unified circuit breaker + transaction record (ICCID-keyed!)
-printf '%s|%s|%s|%s\n' "$today" "$now_epoch" "$renew_pkg" "$cur_iccid" | write_atomic_600 "$LAST_SENT_FILE"
-touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
+# Persist unified per-ICCID ledger + circuit breaker + state
+ledger_upsert "$today" "$TX_ICCID" "$TX_PHASE" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "${confirm_fps:-$before_fps}" "$ST_LAST_TX_MSG"
+printf '%s|%s|%s|%s\n' "$today" "$now_epoch" "$renew_pkg" "$TX_ICCID" | write_atomic_600 "$LAST_SENT_FILE"
+touch "/tmp/sms_scheduled_sent_${today}_${TX_ICCID}"
 save_state
 
 sleep 5

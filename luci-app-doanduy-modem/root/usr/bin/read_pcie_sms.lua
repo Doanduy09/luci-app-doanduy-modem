@@ -10,7 +10,9 @@ if os.getenv("_AT_FLOCKED") ~= "1" and os.getenv("_MODEM_AT_LOCKED") ~= "1" and 
         qargs[#qargs + 1] = "'" .. tostring(arg[i]):gsub("'", "'\\''") .. "'"
     end
     local rc = os.execute("_AT_FLOCKED=1 exec /usr/bin/modem_lock_run /usr/bin/lua " .. table.concat(qargs, " "))
-    os.exit((rc == 0 or rc == true) and 0 or 1)
+    local code = (type(rc) == "number") and math.floor(rc / 256) or (rc == true and 0 or 1)
+    if type(rc) == "number" and rc > 0 and code == 0 then code = 1 end
+    os.exit(code)
 end
 
 local bit = nixio.bit
@@ -18,7 +20,10 @@ local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 
 local function open_at_fd(port)
     if port:match("^/dev/tty[A-Za-z0-9_.-]+$") then
-        os.execute(string.format("stty -F '%s' 115200 raw -echo -echoe -echok -ixon -ixoff -crtscts 2>/dev/null", port))
+        local rc = os.execute(string.format("stty -F '%s' 115200 raw -echo -echoe -echok -ixon -ixoff -crtscts 2>/dev/null", port))
+        if rc ~= 0 and rc ~= true then
+            os.execute(string.format("sms_tool -d '%s' at 'AT' >/dev/null 2>&1", port))
+        end
     end
     local fd = nixio.open(port, nixio.open_flags("rdwr", "nonblock"))
     if not fd then return nil end
@@ -105,8 +110,11 @@ local function probe_port_ati(port)
 end
 
 local function find_at_port(preferred)
-    if preferred and #preferred > 0 and nixio.fs.stat(preferred, "type") == "chr" then
-        return preferred
+    if preferred and #preferred > 0 then
+        if nixio.fs.stat(preferred, "type") == "chr" then
+            return preferred
+        end
+        return nil
     end
     local f = io.open("/tmp/master_sms_port", "r")
     if f then
@@ -347,7 +355,30 @@ local function write_inbox_json(final_list)
     return formatted
 end
 
-local function group_and_save(raw_messages)
+local function normalize_ts_14(ts)
+    local d = tostring(ts or ""):gsub("[^0-9]", "")
+    if #d >= 14 then return d:sub(1, 14) end
+    if #d == 12 then return "20" .. d end
+    return d
+end
+
+local function emit_inbox_tsv(final_list)
+    table.sort(final_list, function(a, b)
+        local ta, tb = normalize_ts_14(a.timestamp), normalize_ts_14(b.timestamp)
+        if ta ~= tb then return ta > tb end
+        return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+    end)
+    for _, m in ipairs(final_list) do
+        local st = (m.storage == "sim" or m.storage == "SM") and "SM" or "ME"
+        local id_s = tostring(m.id or 0) .. ":" .. st
+        local ts_s = normalize_ts_14(m.timestamp)
+        local sender_s = tostring(m.sender or ""):gsub("[\r\n\t]+", " "):match("^%s*(.-)%s*$")
+        local body_s = tostring(m.body or ""):gsub("[\r\n\t]+", " "):gsub("%s+", " "):match("^%s*(.-)%s*$")
+        io.write(string.format("%s\t%s\t%s\t%s\n", id_s, ts_s, sender_s, body_s))
+    end
+end
+
+local function group_messages(raw_messages)
     local grouped, final_list = {}, {}
     for _, msg in ipairs(raw_messages) do
         if msg.ref and msg.parts and msg.parts > 1 then
@@ -374,6 +405,15 @@ local function group_and_save(raw_messages)
             body = table.concat(full_body)
         })
     end
+    return final_list
+end
+
+local function group_and_save(raw_messages, tsv_only)
+    local final_list = group_messages(raw_messages)
+    if tsv_only then
+        emit_inbox_tsv(final_list)
+        return final_list
+    end
     return write_inbox_json(final_list)
 end
 
@@ -391,16 +431,19 @@ local function selected_qmi_device()
     end
 end
 
-local function read_qmi_sms(dev)
+local function read_qmi_sms(dev, tsv_only)
     local raw_messages = {}
+    local listed_any_storage = false
     local ok_cj, cjson = pcall(require, "cjson.safe")
     local ok, err = pcall(function()
-        if not dev:match("^/dev/[A-Za-z0-9_.-]+$") then return end
+        if not dev:match("^/dev/[A-Za-z0-9_.-]+$") then error("invalid qmi dev") end
         for _, st in ipairs({"me", "sim"}) do
             local h = io.popen(string.format("uqmi -s -t 2500 -d '%s' --storage %s --list-messages 2>/dev/null", dev, st))
             if h then
-                local out = (h:read("*a") or ""):gsub("[%[%]\r\n%s]+", "")
+                local raw_out = h:read("*a") or ""
                 h:close()
+                if raw_out:find("[", 1, true) then listed_any_storage = true end
+                local out = raw_out:gsub("[%[%]\r\n%s]+", "")
                 for id in out:gmatch("%d+") do
                     local h_msg = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-message %s 2>/dev/null", dev, st, id))
                     if h_msg then
@@ -445,22 +488,35 @@ local function read_qmi_sms(dev)
             end
         end
     end)
-    if ok then group_and_save(raw_messages) end
+    if ok and listed_any_storage then
+        group_and_save(raw_messages, tsv_only)
+        return true
+    end
+    return false
 end
 
-local function read_at_sms(port)
+local function read_at_sms(port, tsv_only)
     local fd = open_at_fd(port)
     if not fd then
-        write_inbox_json({})
+        if not tsv_only then write_inbox_json({}) end
         return false
     end
     send_raw_at(fd, "ATE0", 1200)
-    send_raw_at(fd, "AT+CMGF=0", 1200)
+    local cmgf = send_raw_at(fd, "AT+CMGF=0", 1200)
+    if not cmgf or not cmgf:find("OK", 1, true) then
+        fd:close()
+        if not tsv_only then write_inbox_json({}) end
+        return false
+    end
     local raw_messages = {}
+    local read_ok_any = false
     for _, st in ipairs({"ME", "SM"}) do
         local cpms = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500)
-        if cpms:find("OK") or cpms:find("+CPMS:") then
+        if cpms:find("OK", 1, true) or cpms:find("+CPMS:", 1, true) then
             local cmgl = send_raw_at(fd, "AT+CMGL=4", 5000)
+            if cmgl:match("[\r\n]OK[\r\n%s]*$") or cmgl:match("^OK[\r\n%s]*$") then
+                read_ok_any = true
+            end
             local lines = {}
             for line in cmgl:gmatch("[^\r\n]+") do lines[#lines + 1] = line end
             for i = 1, #lines do
@@ -473,7 +529,11 @@ local function read_at_sms(port)
         end
     end
     fd:close()
-    group_and_save(raw_messages)
+    if not read_ok_any then
+        if not tsv_only then write_inbox_json({}) end
+        return false
+    end
+    group_and_save(raw_messages, tsv_only)
     return true
 end
 
@@ -577,11 +637,20 @@ local function extract_at_error(resp)
     return resp:gsub("[\r\n]+", " "):sub(1, 120)
 end
 
-local function is_definite_sms_error(res)
-    if type(res) ~= "string" then return false end
-    return (res:find("+CMS ERROR", 1, true) ~= nil)
-        or (res:find("+CME ERROR", 1, true) ~= nil)
-        or (res:find("ERROR", 1, true) ~= nil)
+local function classify_cmgs_response(res)
+    if type(res) ~= "string" or #res == 0 then return "uncertain" end
+    local saw_cmgs, saw_err = false, false
+    for line in res:gmatch("[^\r\n]+") do
+        local ln = line:match("^%s*(.-)%s*$")
+        if ln:match("^%+CMGS:%s*%d+") then
+            saw_cmgs = true
+        elseif ln == "ERROR" or ln:match("^%+CMS ERROR:") or ln:match("^%+CME ERROR:") then
+            saw_err = true
+        end
+    end
+    if saw_err then return "error" end
+    if saw_cmgs then return "ok" end
+    return "uncertain"
 end
 
 local function send_text_sms_fd(fd, dest, msg)
@@ -592,15 +661,12 @@ local function send_text_sms_fd(fd, dest, msg)
     local body = (msg or ""):gsub("[\26\27]", "")
     fd:write(body .. "\26")
     local res = read_raw_until(fd, 15000)
-    local ok = (res:find("+CMGS:") ~= nil) or (res:find("OK") ~= nil and not is_definite_sms_error(res))
-    local uncertain = false
-    if not ok and not is_definite_sms_error(res) then
-        -- Payload + Ctrl-Z already transmitted without definitive modem rejection -> UNCERTAIN (suppress fallbacks!)
-        uncertain = true
-        if #res == 0 then
-            fd:write("\27")
-            read_raw_until(fd, 1000)
-        end
+    local cls = classify_cmgs_response(res)
+    local ok = (cls == "ok")
+    local uncertain = (cls == "uncertain")
+    if uncertain and #res == 0 then
+        fd:write("\27")
+        read_raw_until(fd, 1000)
     end
     return ok, res, uncertain
 end
@@ -618,14 +684,12 @@ local function send_raw_pdu_fd(fd, raw_pdu)
     if not p_resp:find(">") then return false, p_resp, false end
     fd:write(pdu .. "\26")
     local res = read_raw_until(fd, 15000)
-    local ok = (res:find("+CMGS:") ~= nil) or (res:find("OK") ~= nil and not is_definite_sms_error(res))
-    local uncertain = false
-    if not ok and not is_definite_sms_error(res) then
-        uncertain = true
-        if #res == 0 then
-            fd:write("\27")
-            read_raw_until(fd, 1000)
-        end
+    local cls = classify_cmgs_response(res)
+    local ok = (cls == "ok")
+    local uncertain = (cls == "uncertain")
+    if uncertain and #res == 0 then
+        fd:write("\27")
+        read_raw_until(fd, 1000)
     end
     return ok, res, uncertain
 end
@@ -647,17 +711,23 @@ local function retry_with_cgsms(fd, fn)
 end
 
 local function send_pdu_list(fd, pdus, allow_cgsms_retry)
-    local ok, res, unc = false, "", false
+    local ok, res, unc, accepted = false, "", false, 0
     for idx, pdu in ipairs(pdus) do
         ok, res, unc = send_raw_pdu_fd(fd, pdu)
-        if not ok and not unc and allow_cgsms_retry and idx == 1 then
+        if not ok and not unc and allow_cgsms_retry and idx == 1 and accepted == 0 then
             local ok2, res2, unc2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu) end)
             if ok2 or unc2 or #res2 > 0 then ok, res, unc = ok2, res2, unc2 end
         end
-        if not ok then break end
+        if ok then
+            accepted = accepted + 1
+        else
+            -- If any earlier segment was already accepted, never trigger whole-message retry (mark uncertain!)
+            if accepted > 0 then unc = true end
+            break
+        end
         if idx < #pdus then nixio.nanosleep(0, 350000000) end
     end
-    return ok, res, unc
+    return ok, res, unc, accepted
 end
 
 local function send_at_sms(port, dest, msg)
@@ -678,7 +748,7 @@ local function send_at_sms(port, dest, msg)
     end
     send_raw_at(fd, "AT+CMEE=2", 1200)
     local is_short_ascii = (not msg:find("[\128-\255]")) and (#msg <= 160)
-    local ok, res, unc = false, "", false
+    local ok, res, unc, accepted = false, "", false, 0
 
     if is_short_ascii then
         ok, res, unc = send_text_sms_fd(fd, dest, msg)
@@ -695,9 +765,9 @@ local function send_at_sms(port, dest, msg)
             io.stderr:write("empty encoded payload\n")
             return 1
         end
-        ok, res, unc = send_pdu_list(fd, pdus, true)
-        if not ok and not unc and #pdus > 1 then
-            -- Fallback when modem/carrier rejects TP-UDHI 0x51 (e.g. Fibocom FM350-GL +CME ERROR: 38 on short codes)
+        ok, res, unc, accepted = send_pdu_list(fd, pdus, true)
+        -- Whole-message fallback ONLY when zero segments were accepted and failure was definitive
+        if not ok and not unc and accepted == 0 and #pdus > 1 then
             local plain_pdus = build_ucs2_pdus(dest, msg, true)
             local ok_p, res_p, unc_p = send_pdu_list(fd, plain_pdus, false)
             if ok_p or unc_p or #res_p > 0 then ok, res, unc = ok_p, res_p, unc_p end
@@ -722,7 +792,7 @@ local function send_raw_pdu_cli(port, raw_pdu)
     local fd = open_at_fd(port)
     if not fd then
         io.stderr:write("cannot open port " .. tostring(port) .. "\n")
-        return false
+        return 1
     end
     local ate = send_raw_at(fd, "ATE0", 1200)
     if ate:find(">", 1, true) then
@@ -730,19 +800,23 @@ local function send_raw_pdu_cli(port, raw_pdu)
         send_raw_at(fd, "ATE0", 1200)
     end
     send_raw_at(fd, "AT+CMEE=2", 1200)
-    local ok, res = send_raw_pdu_fd(fd, raw_pdu)
-    if not ok then
-        local ok2, res2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, raw_pdu) end)
-        if ok2 or #res2 > 0 then ok, res = ok2, res2 end
+    local ok, res, unc = send_raw_pdu_fd(fd, raw_pdu)
+    if not ok and not unc then
+        local ok2, res2, unc2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, raw_pdu) end)
+        if ok2 or unc2 or #res2 > 0 then ok, res, unc = ok2, res2, unc2 end
     end
     fd:close()
     if ok then
         local cmgs = res:match("(%+CMGS:[^\r\n]+)") or "OK"
         io.write("pdu sent: " .. cmgs .. "\n")
-        return true
+        return 0
+    end
+    if unc then
+        io.stderr:write("pdu uncertain (" .. port .. "): " .. extract_at_error(res) .. "\n")
+        return 124
     end
     io.stderr:write("pdu failed (" .. port .. "): " .. extract_at_error(res) .. "\n")
-    return false
+    return 1
 end
 
 -- Parse CLI arguments
@@ -766,13 +840,15 @@ while i <= #arg do
             i = i + 2
         end
     elseif a == "--delete-all" then mode = "delete_all"; i = i + 1
+    elseif a == "--read-tsv" then mode = "read_tsv"; i = i + 1
     elseif a == "--read" then mode = "read"; i = i + 1
     else i = i + 1 end
 end
 
 local at_port = nil
-local qmi_device = mode == "read" and selected_qmi_device() or nil
-if mode ~= "read" or not qmi_device then
+-- Never let QMI auto-selection override an explicitly specified AT port
+local qmi_device = ((mode == "read" or mode == "read_tsv") and (not port_arg or #port_arg == 0)) and selected_qmi_device() or nil
+if (mode ~= "read" and mode ~= "read_tsv") or not qmi_device then
     at_port = find_at_port(port_arg)
 end
 
@@ -794,7 +870,7 @@ elseif mode == "send" then
     os.exit(send_at_sms(at_port, sms_dest, sms_body))
 elseif mode == "raw_pdu" then
     if not at_port then os.exit(1) end
-    os.exit(send_raw_pdu_cli(at_port, raw_pdu_hex) and 0 or 1)
+    os.exit(send_raw_pdu_cli(at_port, raw_pdu_hex))
 elseif mode == "delete" then
     if not at_port or not del_indices then os.exit(1) end
     local fd = open_at_fd(at_port)
@@ -834,13 +910,22 @@ elseif mode == "delete_all" then
         os.exit(0)
     end
     os.exit(1)
+elseif mode == "read_tsv" then
+    local ok_r = false
+    if qmi_device then
+        ok_r = read_qmi_sms(qmi_device, true)
+    elseif at_port then
+        ok_r = read_at_sms(at_port, true)
+    end
+    os.exit(ok_r and 0 or 1)
 else
     if qmi_device then
-        read_qmi_sms(qmi_device)
+        os.exit(read_qmi_sms(qmi_device, false) and 0 or 1)
     elseif at_port then
-        read_at_sms(at_port)
+        os.exit(read_at_sms(at_port, false) and 0 or 1)
     else
         write_inbox_json({})
+        os.exit(1)
     end
 end
 -- [/VERIFIED-GOLDEN]

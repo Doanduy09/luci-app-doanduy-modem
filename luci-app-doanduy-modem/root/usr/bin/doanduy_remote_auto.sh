@@ -242,7 +242,7 @@ configure_vm_routing() {
 }
 
 cmd_up() {
-	local key_in="$1" enable_funnel="$2" quiet="$3"
+	local key_in="$1" enable_funnel="$2" quiet="$3" readonly_vault="${4:-0}"
 	if [ -z "$key_in" ] && [ -n "${TS_KEY_INPUT_FILE:-}" ] && [ -f "$TS_KEY_INPUT_FILE" ]; then
 		key_in=$(head -n1 "$TS_KEY_INPUT_FILE" 2>/dev/null | tr -d ' "\r\n\t')
 		rm -f "$TS_KEY_INPUT_FILE" 2>/dev/null
@@ -285,44 +285,74 @@ cmd_up() {
 
 	if [ -n "$key" ]; then
 		[ "$key" != "$prev_key" ] && is_new=1
-		(umask 077; printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE")
-		# Serialize Vault update under the exact same Vault lock & bump revision so concurrent Vault saves never lose updates
-		mkdir -p /var/lock /etc/config 2>/dev/null
-		(
-			_vt=0
-			while ! flock -n 7 2>/dev/null; do
-				_vt=$((_vt + 1))
-				[ "$_vt" -ge 15 ] && exit 1
-				sleep 1
-			done
-			umask 077
-			if [ -f "$VAULT_FILE" ]; then
-				grep -v '^TAILSCALE_AUTH_KEY=' "$VAULT_FILE" 2>/dev/null > "${VAULT_FILE}.tmp.$$" || true
-			else
-				: > "${VAULT_FILE}.tmp.$$"
+		if [ "$readonly_vault" = "1" ] || [ -z "$key_in" ]; then
+			# Read-only with respect to Vault (ensure/reconnect): stage runtime 0600 auth file only
+			if ! (umask 077; printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE"); then
+				[ "$quiet" = "1" ] && return 1
+				echo '{"success":false,"message":"Không thể tạo tệp xác thực Tailscale tạm an toàn (0600)!"}'
+				return 1
 			fi
-			printf "TAILSCALE_AUTH_KEY='%s'\n" "$(printf '%s' "$key" | tr -d "'\"\r\n")" >> "${VAULT_FILE}.tmp.$$"
-			chmod 600 "${VAULT_FILE}.tmp.$$" && mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE"
-			if [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
-				ucode - /etc/config/doanduy_vault_multi.json "$TS_KEY_FILE" "$$" << 'UCODE_TS_SYNC' 2>/dev/null || true
+		else
+			# Explicit key rotation: atomically update BOTH scalar Vault, tailscale_keys[] array, revision, and TS_KEY_FILE under Vault lock
+			mkdir -p /var/lock /etc/config 2>/dev/null
+			if ! (
+				_vt=0
+				while ! flock -n 7 2>/dev/null; do
+					_vt=$((_vt + 1))
+					[ "$_vt" -ge 15 ] && exit 11
+					sleep 1
+				done
+				umask 077
+				printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE" || exit 1
+				if [ -f /etc/config/doanduy_vault_multi.json ]; then
+					command -v ucode >/dev/null 2>&1 || exit 12
+					ucode - /etc/config/doanduy_vault_multi.json "$TS_KEY_FILE" "$$" << 'UCODE_TS_SYNC' || exit 1
 import { readfile, writefile, chmod, rename, unlink } from 'fs';
 let p = ARGV[0];
 let k = trim(readfile(ARGV[1]) || '');
-if (k != '') {
-	let d = json(readfile(p) || '{}');
-	if (type(d) == 'object') {
-		d.tailscale_auth_key = k;
-		d.revision = ((d.revision != null && +d.revision > 0) ? +d.revision : 1) + 1;
-		let tmp = p + '.tmp.' + (ARGV[2] || '0');
-		if (writefile(tmp, sprintf('%J\n', d)) != null) {
-			chmod(tmp, 0600);
-			if (!rename(tmp, p)) unlink(tmp);
-		}
-	}
+if (k == '') exit(1);
+let raw = readfile(p);
+let d = raw ? json(raw) : {};
+if (type(d) != 'object') exit(1);
+d.tailscale_auth_key = k;
+let tkeys = (type(d.tailscale_keys) == 'array') ? d.tailscale_keys : [];
+let found = -1;
+for (let i = 0; i < length(tkeys); i++) {
+	if (type(tkeys[i]) == 'object' && (tkeys[i].key || '') == k) { found = i; break; }
 }
+if (found > 0) {
+	let entry = tkeys[found];
+	splice(tkeys, found, 1);
+	unshift(tkeys, entry);
+} else if (found == -1) {
+	let used = {};
+	for (let i = 0; i < length(tkeys); i++) if (type(tkeys[i]) == 'object' && tkeys[i].id) used[tkeys[i].id] = true;
+	let n = 1;
+	while (used['ts_' + n]) n++;
+	unshift(tkeys, { id: 'ts_' + n, label: 'Tailscale #' + n, key: k });
+}
+d.tailscale_keys = tkeys;
+d.revision = ((d.revision != null && +d.revision > 0) ? +d.revision : 1) + 1;
+let tmp = p + '.tmp.' + (ARGV[2] || '0');
+if (writefile(tmp, sprintf('%J\n', d)) == null) exit(1);
+if (!chmod(tmp, 0600) || !rename(tmp, p)) { unlink(tmp); exit(1); }
 UCODE_TS_SYNC
+				fi
+				if [ -f "$VAULT_FILE" ]; then
+					grep -v '^TAILSCALE_AUTH_KEY=' "$VAULT_FILE" > "${VAULT_FILE}.tmp.$$" || [ "$?" -eq 1 ] || exit 1
+				else
+					: > "${VAULT_FILE}.tmp.$$" || exit 1
+				fi
+				printf "TAILSCALE_AUTH_KEY='%s'\n" "$(printf '%s' "$key" | tr -d "'\"\r\n")" >> "${VAULT_FILE}.tmp.$$" || exit 1
+				chmod 600 "${VAULT_FILE}.tmp.$$" && mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE" || exit 1
+				sync
+			) 7>/var/lock/doanduy_vault.lock; then
+				rm -f "${TS_KEY_FILE}.tmp.$$" "${VAULT_FILE}.tmp.$$" 2>/dev/null
+				[ "$quiet" = "1" ] && return 1
+				echo '{"success":false,"message":"Không thể cập nhật Tailscale Key vào Kho Key (Vault đang bận hoặc lỗi ghi) — đã hủy để tránh mất đồng bộ!"}'
+				return 1
 			fi
-		) 7>/var/lock/doanduy_vault.lock
+		fi
 	fi
 
 	local hn subnet
@@ -458,7 +488,10 @@ cmd_ensure() {
 		i=$((i + 1))
 	done
 	[ "$ready" = "1" ] || [ -x /usr/sbin/tailscaled ] || exit 0
-	cmd_up "$key" "0" "1"
+	# Re-read latest Vault key AFTER WAN wait and stay strictly read-only with respect to Vault
+	key=$(read_tailscale_key)
+	[ -n "$key" ] || exit 0
+	cmd_up "$key" "0" "1" "1"
 }
 
 case "$1" in

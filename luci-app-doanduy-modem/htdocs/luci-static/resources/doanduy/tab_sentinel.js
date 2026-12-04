@@ -23,7 +23,7 @@ return baseclass.extend({
         var sentinelConfig = ctx.sentinelConfig || {};
         var remoteState = ctx.remoteState || {};
         function isCompleteVaultSnapshot(cfg) {
-            return !!(cfg && cfg.success === true && cfg.complete_snapshot !== false && typeof cfg.revision === 'number' && cfg.revision >= 1);
+            return !!(cfg && cfg.success === true && cfg.complete_snapshot === true && typeof cfg.revision === 'number' && Math.floor(cfg.revision) === cfg.revision && cfg.revision >= 1);
         }
         var vaultLoaded = isCompleteVaultSnapshot(sentinelConfig);
         var vaultRevision = vaultLoaded ? sentinelConfig.revision : 0;

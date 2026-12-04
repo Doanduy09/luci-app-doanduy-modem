@@ -932,25 +932,62 @@ function write_atomic_600(p, content) {
 	}
 	return true;
 }
-function strip_url_creds(u) {
+function parse_url_dest(u) {
 	u = trim('' + (u || ''));
-	if (u == '') return '';
-	u = replace(u, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^@\/[:space:]]+@/, '$1');
-	u = replace(u, /([?&](pass|password|pwd|token|auth|key|secret)=)[^&#[:space:]]*/gi, '$1');
-	return replace(u, /\/+$/, '');
+	let sm = match(u, /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/);
+	if (!sm) return null;
+	let scheme = lc(sm[1]);
+	let rest = sm[2];
+	let end_pos = length(rest);
+	for (let sep in ['/', '?', '#']) {
+		let p = index(rest, sep);
+		if (p != -1 && p < end_pos) end_pos = p;
+	}
+	let auth_part = substr(rest, 0, end_pos);
+	let parts = split(auth_part, '@');
+	let has_userinfo = (length(parts) > 1);
+	let userinfo = has_userinfo ? join('@', slice(parts, 0, length(parts) - 1)) : '';
+	let hostport = parts[length(parts) - 1];
+	let host = hostport;
+	let port = '';
+	let pm = match(hostport, /^(\[[^\]]+\]|[^:]+):([0-9]+)$/);
+	if (pm) { host = pm[1]; port = pm[2]; }
+	if (port == '') {
+		if (scheme == 'rtsp') port = '554';
+		else if (scheme == 'rtsps') port = '322';
+		else if (scheme == 'http') port = '80';
+		else if (scheme == 'https') port = '443';
+		else if (scheme == 'ftp') port = '21';
+		else if (scheme == 'ftps') port = '990';
+	}
+	let tail = substr(rest, end_pos);
+	let path_only = tail;
+	let qpos = index(tail, '?');
+	let fpos = index(tail, '#');
+	let cut_pos = length(tail);
+	if (qpos != -1 && qpos < cut_pos) cut_pos = qpos;
+	if (fpos != -1 && fpos < cut_pos) cut_pos = fpos;
+	path_only = replace(substr(tail, 0, cut_pos), /\/+$/, '');
+	let query_part = (qpos != -1) ? ((fpos != -1 && fpos > qpos) ? substr(tail, qpos, fpos - qpos) : substr(tail, qpos)) : '';
+	return {
+		scheme: scheme, host: lc(host), port: port,
+		has_userinfo: has_userinfo, userinfo: userinfo,
+		tail: tail, path: path_only, query: query_part,
+		dest_key: scheme + '://' + lc(host) + ':' + port
+	};
+}
+function strip_url_creds(u) {
+	let p = parse_url_dest(u);
+	if (!p) return replace(trim('' + (u || '')), /\/+$/, '');
+	let tail = replace(p.tail, /([?&](pass|password|pwd|token|auth|key|secret)=)[^&#[:space:]]*/gi, '$1');
+	return p.dest_key + replace(tail, /\/+$/, '');
 }
 function has_masked_secret(u) {
-	u = '' + (u || '');
-	return !!(match(u, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/) || match(u, /[?&](pass|password|pwd|token|auth|key|secret)=\*\*\*([&#[:space:]]|$)/i));
-}
-function strip_masked_placeholders(u) {
-	u = '' + (u || '');
-	u = replace(u, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)\*\*\*@/, '$1');
-	u = replace(u, /([?&])(pass|password|pwd|token|auth|key|secret)=\*\*\*/gi, '$1');
-	u = replace(u, /\?&+/, '?');
-	u = replace(u, /&{2,}/, '&');
-	u = replace(u, /[?&]$/, '');
-	return u;
+	let p = parse_url_dest(u);
+	if (!p) return false;
+	if (p.has_userinfo && p.userinfo == '***') return true;
+	if (p.query != '' && match(p.query, /[?&](pass|password|pwd|token|auth|key|secret)=\*\*\*([&#[:space:]]|$)/i)) return true;
+	return false;
 }
 function rdjson(p, defval) {
 	try {
@@ -1209,32 +1246,53 @@ if (type(inp.cameras) == 'array') {
 		let raw = inp.cameras[i];
 		let obj = (type(raw) == 'object') ? raw : { target: raw };
 		let req_id = san_uci(obj.id || '');
-		let prevCam = (req_id != '' && prevCamUci.map[req_id]) ? prevCamUci.map[req_id] : {};
+		let has_prev_cam = (req_id != '' && prevCamUci.map[req_id] != null);
+		let prevCam = has_prev_cam ? prevCamUci.map[req_id] : {};
 		let prevBot = (req_id != '' && prevBotUci.map[req_id]) ? prevBotUci.map[req_id] : {};
 
 		let target = san_uci(obj.target || obj.ip || obj.rtsp_url || '');
 		let orig_rtsp = san_uci(obj.rtsp_url || '');
 		let explicit_ip = san_uci(obj.ip || '');
+		let explicit_port = san_uci(obj.port || '');
+		let prev_rtsp_parsed = parse_url_dest(prevCam.rtsp_url || '');
+		let prev_eff_port = san_uci(prevCam.port || (prev_rtsp_parsed ? prev_rtsp_parsed.port : '554')) || '554';
+		let prev_eff_ip = lc(san_uci(prevCam.ip || (prev_rtsp_parsed ? prev_rtsp_parsed.host : '')));
 		let prev_rtsp_dest = strip_url_creds(prevCam.rtsp_url || '');
+
+		// Parse destination BEFORE any credential restoration; require unchanged record ID + scheme + host + effective port
 		if (has_masked_secret(orig_rtsp)) {
-			// Restore masked authority/query creds ONLY if destination AND explicit IP match unchanged saved record
-			if (strip_url_creds(orig_rtsp) == prev_rtsp_dest && (explicit_ip == '' || explicit_ip == (prevCam.ip || ''))) {
+			let in_p = parse_url_dest(orig_rtsp);
+			let same_dest = (has_prev_cam && prev_rtsp_parsed && in_p
+				&& in_p.dest_key == prev_rtsp_parsed.dest_key
+				&& strip_url_creds(orig_rtsp) == prev_rtsp_dest
+				&& (explicit_ip == '' || lc(explicit_ip) == prev_eff_ip)
+				&& (explicit_port == '' || explicit_port == prev_eff_port));
+			if (same_dest) {
 				orig_rtsp = prevCam.rtsp_url || '';
 			} else {
-				orig_rtsp = strip_masked_placeholders(orig_rtsp);
+				exit(43);
 			}
 		}
 		if (has_masked_secret(target)) {
-			let clean_t = strip_masked_placeholders(target);
-			target = explicit_ip || ((strip_url_creds(target) == prev_rtsp_dest) ? (prevCam.ip || prevCam.rtsp_url || '') : clean_t);
+			let tp = parse_url_dest(target);
+			let same_t = (has_prev_cam && prev_rtsp_parsed && tp
+				&& tp.dest_key == prev_rtsp_parsed.dest_key
+				&& strip_url_creds(target) == prev_rtsp_dest
+				&& (explicit_ip == '' || lc(explicit_ip) == prev_eff_ip)
+				&& (explicit_port == '' || explicit_port == prev_eff_port));
+			if (same_t) {
+				target = explicit_ip || prevCam.ip || prevCam.rtsp_url || '';
+			} else {
+				exit(43);
+			}
 		}
 		if (target == '' && orig_rtsp == '') continue;
 
 		let ip = '';
-		let port = san_uci(obj.port || prevCam.port || '554') || '554';
+		let port = explicit_port || (has_prev_cam ? prev_eff_port : '554');
 		let user_v = 'admin';
 		let pass_v = '';
-		let prev_auth = (prevCam.username && prevCam.password) ? (prevCam.username + ':' + prevCam.password) : '';
+		let prev_auth = (has_prev_cam && prevCam.username && prevCam.password) ? (prevCam.username + ':' + prevCam.password) : '';
 		let rtsp_v = '';
 		let auto_rtsp = prevCam.auto_rtsp || '0';
 
@@ -1247,51 +1305,54 @@ if (type(inp.cameras) == 'array') {
 			explicit_auth = true;
 		}
 
-		let chk_src = (substr(target, 0, 7) == 'rtsp://') ? target : ((target == '' && substr(orig_rtsp, 0, 7) == 'rtsp://') ? orig_rtsp : '');
+		let chk_src = (substr(lc(target), 0, 7) == 'rtsp://' || substr(lc(target), 0, 8) == 'rtsps://')
+			? target
+			: ((target == '' && (substr(lc(orig_rtsp), 0, 7) == 'rtsp://' || substr(lc(orig_rtsp), 0, 8) == 'rtsps://')) ? orig_rtsp : '');
 		if (chk_src != '') {
 			rtsp_v = chk_src;
-			let pm_u = match(rtsp_v, /^rtsp:\/\/([^:@\/]+):([^@\/]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
-			if (pm_u) {
-				user_v = pm_u[1]; pass_v = pm_u[2]; ip = pm_u[3]; explicit_auth = true;
-				if (pm_u[5]) port = pm_u[5];
-			} else {
-				let pm_h = match(rtsp_v, /^rtsp:\/\/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
-				if (pm_h) {
-					ip = pm_h[1];
-					if (pm_h[3]) port = pm_h[3];
-				}
-				// Destination-bound credential reuse: only inherit saved password if destination IP matches unchanged record
-				if (!explicit_auth && ip != '' && ip == (prevCam.ip || '') && prevCam.password) {
+			let cp = parse_url_dest(rtsp_v);
+			if (cp) {
+				ip = cp.host;
+				port = cp.port || port;
+				if (cp.has_userinfo) {
+					let ucp = index(cp.userinfo, ':');
+					if (ucp != -1) {
+						user_v = substr(cp.userinfo, 0, ucp) || 'admin';
+						pass_v = substr(cp.userinfo, ucp + 1);
+						explicit_auth = true;
+					}
+				} else if (!explicit_auth && has_prev_cam && ip != '' && ip == prev_eff_ip && port == prev_eff_port
+					&& (!prev_rtsp_parsed || cp.scheme == prev_rtsp_parsed.scheme) && prevCam.password) {
 					user_v = prevCam.username || 'admin';
 					pass_v = prevCam.password || '';
 				}
 			}
 			auto_rtsp = '0';
 		} else {
-			let up_ip = match(target, /^([^:@]+):([^@]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
+			let up_ip = match(target, /^([^:@\/]+):([^@\/]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
 			if (up_ip) {
 				user_v = up_ip[1]; pass_v = up_ip[2]; ip = up_ip[3]; explicit_auth = true;
 				if (up_ip[5]) port = up_ip[5];
 			} else {
-				let hp = match(target, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?/);
+				let hp = match(target, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
 				ip = hp ? hp[1] : target;
 				if (hp && hp[3]) port = hp[3];
-				// Destination-bound credential reuse: only inherit saved password when camera IP is unchanged
-				if (!explicit_auth && ip != '' && ip == (prevCam.ip || '') && prevCam.password) {
+				// Destination-bound credential reuse: require original record ID + unchanged IP AND effective port
+				if (!explicit_auth && has_prev_cam && ip != '' && lc(ip) == prev_eff_ip && port == prev_eff_port && prevCam.password) {
 					user_v = prevCam.username || 'admin';
 					pass_v = prevCam.password || '';
 				}
 			}
-			let base_rtsp = (orig_rtsp != '' ? orig_rtsp : (prevCam.rtsp_url || ''));
-			if (base_rtsp != '' && ip == (prevCam.ip || '') && (auth_in == '' || auth_in == prev_auth) && !up_ip) {
+			let base_rtsp = (orig_rtsp != '' ? orig_rtsp : (has_prev_cam ? (prevCam.rtsp_url || '') : ''));
+			let same_cam_dest = (has_prev_cam && ip != '' && lc(ip) == prev_eff_ip && port == prev_eff_port);
+			if (base_rtsp != '' && same_cam_dest && (auth_in == '' || auth_in == prev_auth) && !up_ip) {
 				rtsp_v = base_rtsp;
 			} else if (base_rtsp != '' && ip != '') {
-				// Strip any previous query credentials before building URL for a changed IP/host
-				let safe_base = (ip == (prevCam.ip || '')) ? base_rtsp : strip_url_creds(base_rtsp);
-				let path_m = match(safe_base, /^rtsp:\/\/[^\/]+(\/.*)$/);
-				let path_part = path_m ? path_m[1] : '/cam/realmonitor?channel=1&subtype=0';
+				let bp = parse_url_dest(base_rtsp);
+				let path_part = bp ? (same_cam_dest ? bp.tail : (bp.path || '/cam/realmonitor?channel=1&subtype=0')) : '/cam/realmonitor?channel=1&subtype=0';
+				let scheme_out = (bp && (bp.scheme == 'rtsp' || bp.scheme == 'rtsps')) ? bp.scheme : 'rtsp';
 				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
-				rtsp_v = 'rtsp://' + cred + ip + ':' + port + path_part;
+				rtsp_v = scheme_out + '://' + cred + ip + ':' + port + path_part;
 			} else if (ip != '') {
 				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
 				rtsp_v = 'rtsp://' + cred + ip + ':' + port + '/cam/realmonitor?channel=1&subtype=0';
@@ -1313,11 +1374,13 @@ if (type(inp.cameras) == 'array') {
 		}
 		let nas_v = san_uci(obj.nas_path != null ? obj.nas_path : (prevCam.nas_path || prevBot.nas_path || ''));
 		if (has_masked_secret(nas_v)) {
-			let prev_nas_p = prevCam.nas_path || prevBot.nas_path || '';
-			if (strip_url_creds(nas_v) == strip_url_creds(prev_nas_p)) {
+			let prev_nas_p = has_prev_cam ? (prevCam.nas_path || prevBot.nas_path || '') : '';
+			let np_in = parse_url_dest(nas_v);
+			let np_pr = parse_url_dest(prev_nas_p);
+			if (has_prev_cam && np_in && np_pr && np_in.dest_key == np_pr.dest_key && strip_url_creds(nas_v) == strip_url_creds(prev_nas_p)) {
 				nas_v = prev_nas_p;
 			} else {
-				nas_v = strip_masked_placeholders(nas_v);
+				exit(43);
 			}
 		}
 		let dur_v = san_uci(obj.duration || prevCam.duration || prevBot.duration || '10') || '10';
@@ -1418,36 +1481,37 @@ for (let k = 0; k < length(cams); k++) {
 }
 
 let prevNas = (type(prev.nas_targets) == 'array') ? prev.nas_targets : [];
+let prevNasById = {};
+for (let pni = 0; pni < length(prevNas); pni++) {
+	let pn = prevNas[pni] || {};
+	let pid = san_uci(pn.id || '');
+	if (pid != '') prevNasById[pid] = pn;
+}
 let nas_targets = [];
 if (type(inp.nas_targets) == 'array') {
 	for (let ni = 0; ni < length(inp.nas_targets); ni++) {
 		let nt = inp.nas_targets[ni] || {};
 		let nuri = san_uci(nt.uri || '');
 		if (nuri != '') {
-			let nid = san_uci(nt.id || '') || ('nas_' + (length(nas_targets) + 1));
+			let raw_nid = san_uci(nt.id || '');
+			let nid = raw_nid || ('nas_' + (length(nas_targets) + 1));
+			let pn = (raw_nid != '' && prevNasById[raw_nid]) ? prevNasById[raw_nid] : null;
 			let nauth = clean(nt.auth || '');
-			let nuri_dest = strip_url_creds(nuri);
-			// If UI sent redacted URL (scheme://***@host or query=***), restore ONLY if destination matches unchanged saved record
+			let in_p = parse_url_dest(nuri);
+			let pr_p = pn ? parse_url_dest(pn.uri || '') : null;
+			let same_nas_dest = (pn != null && in_p != null && pr_p != null && in_p.dest_key == pr_p.dest_key && in_p.path == pr_p.path);
+			// Restore redacted URL ONLY for the SAME record ID + unchanged destination (scheme, host, effective port, path)
 			if (has_masked_secret(nuri)) {
-				let restored = false;
-				for (let pni = 0; pni < length(prevNas); pni++) {
-					let pn = prevNas[pni] || {};
-					if (strip_url_creds(pn.uri || '') == nuri_dest) {
-						nuri = pn.uri || nuri;
-						restored = true;
-						break;
-					}
+				if (same_nas_dest && strip_url_creds(nuri) == strip_url_creds(pn.uri || '')) {
+					nuri = pn.uri || nuri;
+				} else {
+					exit(43);
 				}
-				if (!restored) nuri = strip_masked_placeholders(nuri);
 			}
-			// Destination-bound NAS credential reuse: require unchanged destination host/path
+			// Destination-bound NAS auth reuse: strictly requires original record ID + unchanged destination
 			if (nauth == '' && (nt.keep_auth == true || nt.has_auth == true)) {
-				for (let pni = 0; pni < length(prevNas); pni++) {
-					let pn = prevNas[pni] || {};
-					if (strip_url_creds(pn.uri || '') == nuri_dest && clean(pn.auth || '') != '') {
-						nauth = clean(pn.auth || '');
-						break;
-					}
+				if (same_nas_dest && clean(pn.auth || '') != '') {
+					nauth = clean(pn.auth || '');
 				}
 			}
 			push(nas_targets, {
@@ -1493,6 +1557,10 @@ UCODE_SAVE
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"revision_conflict","message":"Kho Key vừa được thay đổi ở phiên khác. Vui lòng bấm Nạp Lại Vault trước khi lưu!"}'
 						exit 0
+					elif [ "$_uc_rc" -eq 43 ]; then
+						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
+						echo '{"success":false,"code":"unresolved_masked_secret","message":"URL chứa mật khẩu đang bị che (***) nhưng đích/ID đã thay đổi — vui lòng nhập lại mật khẩu mới cho đích mới!"}'
+						exit 0
 					elif [ "$_uc_rc" -ne 0 ]; then
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
@@ -1508,20 +1576,8 @@ UCODE_SAVE
 					CLOUD_REMOTE=$(jsonfilter -i "$TMP_SCALAR" -e '$.cloud_remote' 2>/dev/null || printf '%s' "$CLOUD_REMOTE")
 					rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 				else
-					v_tok=$(echo "$input" | jsonfilter -e '$.tg_bot_token' 2>/dev/null)
-					v_id=$(echo "$input" | jsonfilter -e '$.tg_admin_id' 2>/dev/null)
-					v_own=$(echo "$input" | jsonfilter -e '$.tg_owner_name' 2>/dev/null)
-					v_gem=$(echo "$input" | jsonfilter -e '$.gemini_api_key' 2>/dev/null)
-					v_ts=$(echo "$input" | jsonfilter -e '$.tailscale_auth_key' 2>/dev/null)
-					v_ph=$(echo "$input" | jsonfilter -e '$.emergency_phone' 2>/dev/null)
-					v_cl=$(echo "$input" | jsonfilter -e '$.cloud_remote' 2>/dev/null)
-					[ -n "$v_tok" ] && TG_BOT_TOKEN="$v_tok"
-					[ -n "$v_id" ] && TG_ADMIN_ID="$v_id"
-					[ -n "$v_own" ] && TG_OWNER_NAME="$v_own"
-					[ -n "$v_gem" ] && GEMINI_API_KEY="$v_gem"
-					[ -n "$v_ts" ] && TAILSCALE_AUTH_KEY="$v_ts"
-					[ -n "$v_ph" ] && EMERGENCY_PHONE="$v_ph"
-					[ -n "$v_cl" ] && CLOUD_REMOTE="$v_cl"
+					echo '{"success":false,"code":"ucode_required","message":"Thiếu ucode — từ chối lưu Vault để bảo vệ dữ liệu Camera/Key/NAS và kiểm tra revision!"}'
+					exit 0
 				fi
 				write_scalar_files
 				sync

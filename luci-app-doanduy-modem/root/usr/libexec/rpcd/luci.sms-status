@@ -336,6 +336,7 @@ _send_sms_on_port() {
                 fi
                 rc=$?
                 [ "$rc" -eq 0 ] && { SMS_SENT_PORT="$cur_port"; return 0; }
+                [ "$rc" -eq 124 ] && { SMS_SEND_LAST_OUT="$out"; return 124; }
             else
                 SMS_SEND_LAST_OUT="Thiếu engine /usr/bin/read_pcie_sms.lua"
                 return 1
@@ -350,14 +351,19 @@ _send_sms_on_port() {
                     touch /tmp/sms_sending.lock
                     trap 'safe_at_cleanup' EXIT INT TERM
                     release_ports
-                    out=$(modem_lock_run "$sms_bin" -d "$cur_port" send "$target" "$msg" 2>&1)
+                    out=$(modem_lock_run timeout 20 "$sms_bin" -d "$cur_port" send "$target" "$msg" 2>&1)
                     rc=$?
                     restore_ports
                     rm -f /tmp/sms_sending.lock
                     trap - EXIT INT TERM
-                    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qiE 'sucessfully|successfully|\+CMGS:' && ! printf '%s' "$out" | grep -qiE 'not sent|error'; then
+                    if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qiE 'sucessfully|successfully|\+CMGS:' && ! printf '%s' "$out" | grep -qiE 'not sent|\+CMS ERROR|\+CME ERROR|(^|[[:space:]])ERROR($|[[:space:]])'; then
                         SMS_SENT_PORT="$cur_port"
                         return 0
+                    fi
+                    # Only proven pre-submit / definitive rejection permits fallback; ambiguous exit -> uncertain (124)
+                    if [ "$rc" -eq 124 ] || ! printf '%s' "$out" | grep -qiE 'cannot open|no such file|permission denied|\+CMS ERROR|\+CME ERROR|not sent|(^|[[:space:]])ERROR($|[[:space:]])'; then
+                        SMS_SEND_LAST_OUT="${out:-Timeout/không rõ phản hồi sau khi gửi qua $sms_bin}"
+                        return 124
                     fi
                 fi
             fi
@@ -377,6 +383,10 @@ _send_sms_on_port() {
                 if [ "$rc" -eq 0 ]; then
                     SMS_SENT_PORT="$cur_port"
                     return 0
+                fi
+                if [ "$rc" -eq 124 ]; then
+                    SMS_SEND_LAST_OUT="$out"
+                    return 124
                 fi
             fi
             ;;
@@ -413,18 +423,30 @@ do_send_sms() {
             return 0
         fi
         SMS_SEND_ERR='Không xác nhận được kết quả gửi QMI. Kiểm tra hộp thư trước khi gửi lại.'
-        return 1
+        return 124
     fi
 
     if [ -n "$port" ] && [ -c "$port" ]; then
-        _send_sms_on_port "$port" "$target" "$msg" "$is_utf8" && return 0
+        _send_sms_on_port "$port" "$target" "$msg" "$is_utf8"
+        rc=$?
+        [ "$rc" -eq 0 ] && return 0
+        if [ "$rc" -eq 124 ]; then
+            SMS_SEND_ERR="Không nhận xác nhận rõ ràng sau khi gửi (${port}) — dừng chống gửi đúp!"
+            return 124
+        fi
     fi
 
-    # Tự dò lại cổng AT bằng ATI nếu cổng cache bị đổi hoặc chưa nhận diện
+    # Tự dò lại cổng AT bằng ATI CHỈ khi lỗi chắc chắn trước lúc gửi hoặc bị modem từ chối rõ ràng
     rm -f /tmp/master_sms_port
     local reprobed_port=$(get_active_modem_port)
     if [ -n "$reprobed_port" ] && [ -c "$reprobed_port" ] && [ "$reprobed_port" != "$port" ]; then
-        _send_sms_on_port "$reprobed_port" "$target" "$msg" "$is_utf8" && return 0
+        _send_sms_on_port "$reprobed_port" "$target" "$msg" "$is_utf8"
+        rc=$?
+        [ "$rc" -eq 0 ] && return 0
+        if [ "$rc" -eq 124 ]; then
+            SMS_SEND_ERR="Không nhận xác nhận rõ ràng sau khi gửi (${reprobed_port}) — dừng chống gửi đúp!"
+            return 124
+        fi
     fi
 
     SMS_SEND_ERR=$(printf '%s' "$SMS_SEND_LAST_OUT" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
@@ -645,24 +667,41 @@ case "$1" in
                         printf '%s' "$cmgd_r" | grep -q 'OK' && del_all_ok=1
                     fi
                 done
-                if command -v mmcli >/dev/null 2>&1; then
+                restore_ports
+                rm -f /tmp/sms_sending.lock
+                trap - EXIT INT TERM
+                # Run ModemManager operations only AFTER ModemManager is resumed, matching ONE structured port/sysfs device
+                if command -v mmcli >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
                     port_base=$(basename "$port")
+                    port_sys=""
+                    [ -e "/sys/class/tty/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/tty/${port_base}/device" 2>/dev/null || true)
+                    [ -z "$port_sys" ] && [ -e "/sys/class/wwan/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/wwan/${port_base}/device" 2>/dev/null || true)
                     mm_m=""
+                    mm_cnt=0
                     for cand_m in $(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
-                        if mmcli -m "$cand_m" 2>/dev/null | grep -qE "(^|[^A-Za-z0-9_])${port_base}([^A-Za-z0-9_]|$)"; then
+                        mm_kv=$(mmcli -m "$cand_m" -K 2>/dev/null || true)
+                        mm_matched=0
+                        if printf '%s\n' "$mm_kv" | grep -qE "^modem\.generic\.(primary-port|ports\.value\.[0-9]+)[[:space:]]*:[[:space:]]*${port_base}([[:space:]]*\([^)]*\))?[[:space:]]*$"; then
+                            mm_matched=1
+                        elif [ -n "$port_sys" ]; then
+                            mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                            if [ -n "$mm_dev" ]; then
+                                case "$port_sys" in
+                                    "$mm_dev"|"$mm_dev"/*) mm_matched=1 ;;
+                                esac
+                            fi
+                        fi
+                        if [ "$mm_matched" = "1" ]; then
                             mm_m="$cand_m"
-                            break
+                            mm_cnt=$((mm_cnt + 1))
                         fi
                     done
-                    if [ -n "$mm_m" ]; then
+                    if [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
                         for mm_sp in $(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
                             mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1 && del_all_ok=1
                         done
                     fi
                 fi
-                restore_ports
-                rm -f /tmp/sms_sending.lock
-                trap - EXIT INT TERM
                 if [ "$del_all_ok" = "1" ]; then
                     printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới." > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
                     echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
@@ -702,9 +741,13 @@ case "$1" in
                 target=$(printf '%s' "$input" | jsonfilter -e '$.target' 2>/dev/null)
                 msg=$(printf '%s' "$input" | jsonfilter -e '$.msg' 2>/dev/null)
                 port=$(get_active_modem_port)
-                if do_send_sms "$port" "$target" "$msg"; then
+                do_send_sms "$port" "$target" "$msg"
+                sms_rc=$?
+                if [ "$sms_rc" -eq 0 ]; then
                     clean_tgt=$(printf '%s' "$target" | tr -cd '0-9+')
                     printf '{"success":true,"message":"Đã gửi SMS thành công tới %s qua %s!"}\n' "$clean_tgt" "${SMS_SENT_PORT:-$port}"
+                elif [ "$sms_rc" -eq 124 ]; then
+                    printf '{"success":false,"uncertain":true,"message":"%s"}\n' "${SMS_SEND_ERR:-Không nhận được xác nhận rõ ràng sau khi gửi — kiểm tra hộp thư trước khi gửi lại!}"
                 else
                     printf '{"success":false,"message":"Gửi SMS thất bại (%s)"}\n' "$SMS_SEND_ERR"
                 fi
@@ -746,13 +789,28 @@ case "$1" in
                     esac
                     return $pdu_rc
                 }
-                if _run_pdu_port "$port"; then
+                _run_pdu_port "$port"
+                prc=$?
+                if [ "$prc" -eq 0 ]; then
                     printf '{"success":true,"message":"Đã gửi Raw PDU thành công qua %s!"}\n' "$port"
+                elif [ "$prc" -eq 124 ]; then
+                    err_clean=$(printf '%s' "$pdu_out" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
+                    printf '{"success":false,"uncertain":true,"message":"Không nhận xác nhận rõ ràng sau khi gửi Raw PDU (%s) — dừng chống gửi đúp!"}\n' "${err_clean:-$port}"
                 else
                     rm -f /tmp/master_sms_port
                     reprobed=$(get_active_modem_port)
-                    if [ -n "$reprobed" ] && [ "$reprobed" != "$port" ] && _run_pdu_port "$reprobed"; then
-                        printf '{"success":true,"message":"Đã gửi Raw PDU thành công qua %s!"}\n' "$reprobed"
+                    if [ -n "$reprobed" ] && [ "$reprobed" != "$port" ]; then
+                        _run_pdu_port "$reprobed"
+                        prc2=$?
+                        if [ "$prc2" -eq 0 ]; then
+                            printf '{"success":true,"message":"Đã gửi Raw PDU thành công qua %s!"}\n' "$reprobed"
+                        elif [ "$prc2" -eq 124 ]; then
+                            err_clean=$(printf '%s' "$pdu_out" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
+                            printf '{"success":false,"uncertain":true,"message":"Không nhận xác nhận rõ ràng sau khi gửi Raw PDU (%s) — dừng chống gửi đúp!"}\n' "${err_clean:-$reprobed}"
+                        else
+                            err_clean=$(printf '%s' "$pdu_out" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
+                            printf '{"success":false,"message":"Gửi Raw PDU thất bại (%s)"}\n' "${err_clean:-$reprobed}"
+                        fi
                     else
                         err_clean=$(printf '%s' "$pdu_out" | tr '\r\n' ' ' | tr -d '"\\' | sed 's/  */ /g; s/^ *//; s/ *$//' | cut -c1-160)
                         printf '{"success":false,"message":"Gửi Raw PDU thất bại (%s)"}\n' "${err_clean:-$port}"
@@ -1378,18 +1436,25 @@ EOF
                             printf '{"success":false,"message":"Khóa trạm BTS thất bại — modem không xác nhận đúng EARFCN/PCI khi đọc lại AT+QNWLOCK!"}\n'
                         fi
                     else
-                        u4_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g",0' 2>/dev/null)
-                        u5_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/5g",0' 2>/dev/null)
-                        u4_ok=0; printf '%s' "$u4_resp" | grep -q 'OK' && u4_ok=1
-                        u5_ok=1
-                        if printf '%s' "$u5_resp" | grep -q 'ERROR' && ! printf '%s' "$u5_resp" | grep -qiE 'not support|operation not supported|\+CME ERROR:[[:space:]]*4'; then
-                            u5_ok=0
+                        u4_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g",0' 2>/dev/null | tr -d '\r')
+                        u4_rb=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g"' 2>/dev/null | tr -d '\r')
+                        u4_ok=0
+                        if printf '%s' "$u4_resp" | grep -q 'OK' && printf '%s' "$u4_rb" | grep -qE '\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0([^0-9]|$)'; then
+                            u4_ok=1
+                        fi
+                        u5_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/5g",0' 2>/dev/null | tr -d '\r')
+                        u5_rb=$(send_at_direct "$port" 'AT+QNWLOCK="common/5g"' 2>/dev/null | tr -d '\r')
+                        u5_ok=0
+                        if printf '%s' "$u5_resp" | grep -q 'OK' && printf '%s' "$u5_rb" | grep -qE '\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0([^0-9]|$)'; then
+                            u5_ok=1
+                        elif printf '%s' "$u5_resp" | grep -qiE 'not support|operation not supported|\+CME ERROR:[[:space:]]*[34]([^0-9]|$)' && printf '%s' "$u5_rb" | grep -qiE 'ERROR|not support'; then
+                            u5_ok=1
                         fi
                         if [ "$u4_ok" = "1" ] && [ "$u5_ok" = "1" ]; then
                             rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
-                            printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do tìm trạm tốt nhất."}\n'
+                            printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công (đã đọc lại xác nhận 4G/5G = 0)!"}\n'
                         else
-                            printf '{"success":false,"message":"Modem chưa xác nhận mở khóa đầy đủ cả 4G/5G (AT+QNWLOCK=0)!"}\n'
+                            printf '{"success":false,"message":"Modem chưa xác nhận đọc lại mở khóa đầy đủ cả 4G/5G (AT+QNWLOCK=0) — giữ nguyên trạng thái khóa!"}\n'
                         fi
                     fi
                 fi

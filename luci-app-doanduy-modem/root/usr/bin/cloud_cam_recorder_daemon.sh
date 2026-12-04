@@ -236,9 +236,23 @@ run_camera_loop() {
 			/mnt/*) seg_fs=47185920 ;;
 			*) seg_fs=12582912 ;;
 		esac
+		run_ffmpeg_rtsp() {
+			local rtsp_u="$1" dur_s="$2" max_fs="$3" out_p="$4" esc_u
+			esc_u=$(printf '%s' "$rtsp_u" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
+			if [ "${max_fs:-47185920}" = "47185920" ]; then
+				printf "ffconcat version 1.0\nfile '%s'\n" "$esc_u" | \
+					timeout -s 9 $((dur_s + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
+					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp -i pipe:0 \
+					-t "$dur_s" -fs 47185920 -c copy -f matroska "$out_p" >/dev/null 2>&1
+			else
+				printf "ffconcat version 1.0\nfile '%s'\n" "$esc_u" | \
+					timeout -s 9 $((dur_s + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
+					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp -i pipe:0 \
+					-t "$dur_s" -fs "$max_fs" -c copy -f matroska "$out_p" >/dev/null 2>&1
+			fi
+		}
 		logger -t cloud_cam "📹 Recording NVR (<= $((seg_fs/1048576))MB): ${cname} (${dur_mins}p) -> ${out_file}"
-		timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-			-rtsp_transport tcp -timeout 10000000 -i "$r_url" -t "$dur_sec" -fs "$seg_fs" -c copy -f matroska "$part_file" >/dev/null 2>&1
+		run_ffmpeg_rtsp "$r_url" "$dur_sec" "$seg_fs" "$part_file"
 		local ff_rc=$?
 
 		local sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
@@ -264,8 +278,7 @@ run_camera_loop() {
 					[ "$try_url" = "$r_url" ] && continue
 					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
 					part_file="${out_file}.part"
-					timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-						-rtsp_transport tcp -timeout 10000000 -i "$try_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$part_file" >/dev/null 2>&1
+					run_ffmpeg_rtsp "$try_url" "$dur_sec" 47185920 "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 					if [ "$sz" -gt 10240 ]; then
 						uci set "camera.${cam_id}.rtsp_url=${try_url}"
@@ -284,8 +297,7 @@ run_camera_loop() {
 					logger -t cloud_cam "⚡ Sub-stream fallback (subtype=1) for ${cname}"
 					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
 					part_file="${out_file}.part"
-					timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-						-rtsp_transport tcp -timeout 10000000 -i "$sub_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$part_file" >/dev/null 2>&1
+					run_ffmpeg_rtsp "$sub_url" "$dur_sec" 47185920 "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 				fi
 			fi

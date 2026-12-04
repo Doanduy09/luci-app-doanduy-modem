@@ -3266,11 +3266,19 @@ reconcile_once() {
 	get_mesh_cfg
 
 	if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ]; then
+		rm -f "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
 			lua "$WIFI_HELPER" unpublish >/dev/null 2>&1 || true
 		else
 			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
 		fi
+		if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+			is_epoch_current "$my_epoch" || return 0
+			restore_default_standalone "disabled"
+		fi
+		is_epoch_current "$my_epoch" || return 0
+		refresh_status_cache
+		return 0
 	fi
 
 	if is_r1_lan_tunnel_active; then
@@ -3283,22 +3291,6 @@ reconcile_once() {
 		fi
 		is_epoch_current "$my_epoch" || return 0
 		sync_node_services l2_node
-		refresh_status_cache
-		return 0
-	fi
-
-	if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ]; then
-		rm -f "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
-		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
-			lua "$WIFI_HELPER" unpublish >/dev/null 2>&1 || true
-		else
-			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
-		fi
-		if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
-			is_epoch_current "$my_epoch" || return 0
-			restore_default_standalone "disabled"
-		fi
-		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
 		return 0
 	fi
