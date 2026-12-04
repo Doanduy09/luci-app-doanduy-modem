@@ -231,13 +231,13 @@ sync_path_best_effort() {
 	fi
 }
 
-# Atomically write/upgrade the managed fallback /etc/init.d/tailscale (v2: boot-gate + unified caller pgrp + exit-checked cleanup + cleanup-fail sentinel!)
+# Atomically write/upgrade the managed fallback /etc/init.d/tailscale (v3: boot-gate + unified caller pgrp + exit-checked cleanup + cleanup-fail sentinel + EOF integrity marker!)
 write_fallback_tailscale_init() {
 	local _dst="${1:-/etc/init.d/tailscale}"
 	local _tmp="${_dst}.tmp.$$"
 	cat << 'TS_INIT_EOF' > "$_tmp" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null; return 1; }
 #!/bin/sh /etc/rc.common
-# doanduy_ts_init_v2
+# doanduy_ts_init_v3
 USE_PROCD=1
 START=99
 STOP=10
@@ -397,30 +397,38 @@ start_service() {
 stop_service() {
 	_ts_cleanup_bounded
 }
+# doanduy_ts_boot_gate_eof
 TS_INIT_EOF
-	if chmod 755 "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_dst" 2>/dev/null; then
+	if [ "$(tail -n1 "$_tmp" 2>/dev/null)" = "# doanduy_ts_boot_gate_eof" ] && sh -n "$_tmp" 2>/dev/null && chmod 755 "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_dst" 2>/dev/null; then
 		sync_path_best_effort "$_dst"
 		sync_path_best_effort "$(dirname "$_dst")"
 		sync
-		grep -q 'doanduy_ts_init_v2' "$_dst" 2>/dev/null && grep -q 'doanduy_ts_boot_gate' "$_dst" 2>/dev/null && return 0
+		[ "$(tail -n1 "$_dst" 2>/dev/null)" = "# doanduy_ts_boot_gate_eof" ] && grep -q 'doanduy_ts_init_v3' "$_dst" 2>/dev/null && grep -q 'doanduy_ts_boot_gate' "$_dst" 2>/dev/null && return 0
 	fi
 	rm -f "$_tmp" 2>/dev/null || true
 	return 1
 }
 
-# Build a staged guarded replacement of a stock or legacy init file BEFORE touching the live file or unmounting any RO boot stub!
+# Build & integrity-verify a staged guarded replacement of a stock or legacy init file BEFORE touching the live file or unmounting any RO boot stub!
+# Verifies sh -n syntax, EOF trailer, and exact line-count delta so BusyBox awk ENOSPC truncation NEVER passes!
 stage_tailscale_guarded_copy() {
-	local _src="$1" _dst="$2"
+	local _src="$1" _dst="$2" _src_n="" _dst_n=""
 	[ -f "$_src" ] && [ -r "$_src" ] || return 1
-	if grep -q '_ts_cleanup_bounded' "$_src" 2>/dev/null && ! grep -q 'doanduy_ts_init_v2' "$_src" 2>/dev/null; then
+	sh -n "$_src" 2>/dev/null || return 1
+	if grep -q '_ts_cleanup_bounded' "$_src" 2>/dev/null && ! grep -q 'doanduy_ts_init_v3' "$_src" 2>/dev/null; then
 		write_fallback_tailscale_init "$_dst"
 		return $?
 	fi
 	if grep -q 'doanduy_ts_boot_gate' "$_src" 2>/dev/null; then
-		cp -f "$_src" "$_dst" 2>/dev/null && chmod 755 "$_dst" 2>/dev/null && grep -q 'doanduy_ts_boot_gate' "$_dst" 2>/dev/null && return 0
+		if cp -f "$_src" "$_dst" 2>/dev/null && cmp -s "$_src" "$_dst" 2>/dev/null && chmod 755 "$_dst" 2>/dev/null && sh -n "$_dst" 2>/dev/null; then
+			sync_path_best_effort "$_dst"
+			return 0
+		fi
 		rm -f "$_dst" 2>/dev/null || true
 		return 1
 	fi
+	_src_n=$(awk 'END{print NR}' "$_src" 2>/dev/null | tr -cd '0-9')
+	[ -n "$_src_n" ] && [ "$_src_n" -gt 0 ] 2>/dev/null || return 1
 	if awk '
 		BEGIN { done=0 }
 		{
@@ -432,10 +440,16 @@ stage_tailscale_guarded_copy() {
 				done=1
 			}
 		}
-		END { if (!done) exit 2 }
-	' "$_src" > "$_dst" 2>/dev/null && chmod 755 "$_dst" 2>/dev/null && grep -q 'doanduy_ts_boot_gate' "$_dst" 2>/dev/null; then
-		sync_path_best_effort "$_dst"
-		return 0
+		END {
+			if (!done) exit 2
+			print "# doanduy_ts_boot_gate_eof"
+		}
+	' "$_src" > "$_dst" 2>/dev/null; then
+		_dst_n=$(wc -l < "$_dst" 2>/dev/null | tr -cd '0-9')
+		if [ -n "$_dst_n" ] && [ "$_dst_n" -eq "$((_src_n + 4))" ] 2>/dev/null && [ "$(tail -n1 "$_dst" 2>/dev/null)" = "# doanduy_ts_boot_gate_eof" ] && sh -n "$_dst" 2>/dev/null && chmod 755 "$_dst" 2>/dev/null && grep -q 'doanduy_ts_boot_gate' "$_dst" 2>/dev/null; then
+			sync_path_best_effort "$_dst"
+			return 0
+		fi
 	fi
 	rm -f "$_dst" 2>/dev/null || true
 	return 1
@@ -456,13 +470,12 @@ unmount_ro_boot_stub() {
 }
 
 # Enforce recovery & shutdown boot-gates directly inside /etc/init.d/tailscale start_service()
-# (Pre-stages replacement BEFORE unmounting any RO boot stub so awk/ENOSPC failure NEVER exposes an unguarded stock init!)
+# (Pre-stages & verifies full replacement BEFORE unmounting any RO boot stub; NEVER drops active RO stub without verified snapshot!)
 ensure_tailscale_init_guard() {
 	[ -f /etc/init.d/tailscale ] || return 0
 	local _was_stub=0 _ok=0 _staged="/etc/init.d/.tailscale.guard.$$"
 	if grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
 		_was_stub=1
-		# When pre-mount copy exists, build & verify the full guarded replacement on /etc/init.d BEFORE calling umount!
 		if [ -f /var/run/doanduy_ts_orig.init ]; then
 			stage_tailscale_guarded_copy /var/run/doanduy_ts_orig.init "$_staged" || return 1
 			if ! umount /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
@@ -473,32 +486,36 @@ ensure_tailscale_init_guard() {
 				sync_path_best_effort /etc/init.d/tailscale
 				sync_path_best_effort /etc/init.d
 				sync
-				grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && _ok=1
+				grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && sh -n /etc/init.d/tailscale 2>/dev/null && _ok=1
 			fi
 			rm -f "$_staged" 2>/dev/null || true
 		else
+			# Without pre-mount snapshot, NEVER unmount a working RO stub while a boot-blocking gate is still active!
+			if [ -f "$TS_ACTIVE_MARKER" ] || [ -f "$TS_DIS_FLAG" ]; then
+				return 1
+			fi
 			unmount_ro_boot_stub || return 1
 			if stage_tailscale_guarded_copy /etc/init.d/tailscale "$_staged" && mv -f "$_staged" /etc/init.d/tailscale 2>/dev/null; then
 				sync_path_best_effort /etc/init.d/tailscale
 				sync_path_best_effort /etc/init.d
 				sync
-				grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && _ok=1
+				grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && sh -n /etc/init.d/tailscale 2>/dev/null && _ok=1
 			fi
 			rm -f "$_staged" 2>/dev/null || true
 		fi
 	else
-		if grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && { ! grep -q '_ts_cleanup_bounded' /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_init_v2' /etc/init.d/tailscale 2>/dev/null; }; then
+		if grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && { ! grep -q '_ts_cleanup_bounded' /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_init_v3' /etc/init.d/tailscale 2>/dev/null; }; then
 			_ok=1
 		elif stage_tailscale_guarded_copy /etc/init.d/tailscale "$_staged" && mv -f "$_staged" /etc/init.d/tailscale 2>/dev/null; then
 			sync_path_best_effort /etc/init.d/tailscale
 			sync_path_best_effort /etc/init.d
 			sync
-			grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && _ok=1
+			grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && sh -n /etc/init.d/tailscale 2>/dev/null && _ok=1
 		fi
 		rm -f "$_staged" 2>/dev/null || true
 	fi
 	if [ "$_ok" = "1" ]; then
-		if grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null; then
+		if grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && { ! grep -q '_ts_cleanup_bounded' /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_init_v3' /etc/init.d/tailscale 2>/dev/null; }; then
 			rm -f /var/run/doanduy_ts_blocked.init /var/run/doanduy_ts_orig.init 2>/dev/null || true
 			return 0
 		fi

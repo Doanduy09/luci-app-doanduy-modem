@@ -24,8 +24,10 @@ _block_tailscale_boot() {
 	done
 	if [ "$_still_linked" = "1" ] && [ -f /etc/init.d/tailscale ] && ! grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null; then
 		grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null && return 0
-		# Snapshot real init script BEFORE bind-mounting so ensure_tailscale_init_guard() can pre-stage & verify replacement BEFORE umount!
-		cp -f /etc/init.d/tailscale /var/run/doanduy_ts_orig.init 2>/dev/null || true
+		# Snapshot & byte-verify real init script BEFORE bind-mounting so ensure_tailscale_init_guard() can pre-stage & verify replacement BEFORE umount!
+		if ! cp -f /etc/init.d/tailscale /var/run/doanduy_ts_orig.init 2>/dev/null || ! cmp -s /etc/init.d/tailscale /var/run/doanduy_ts_orig.init 2>/dev/null; then
+			rm -f /var/run/doanduy_ts_orig.init 2>/dev/null || true
+		fi
 		cat << 'TS_BLOCK_EOF' > /var/run/doanduy_ts_blocked.init
 #!/bin/sh /etc/rc.common
 # doanduy_ts_ro_stub
@@ -43,7 +45,7 @@ boot() {
 }
 start_service() {
 	[ -f /etc/config/tailscale_disabled ] && return 0
-	[ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && [ ! -f /var/run/doanduy_ts_auth_boot ] && return 0
+	[ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && return 0
 	if umount /etc/init.d/tailscale 2>/dev/null && ! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
 		rm -f /var/run/doanduy_ts_blocked.init /var/run/doanduy_ts_orig.init 2>/dev/null || true
 		exec /etc/init.d/tailscale start
@@ -56,15 +58,15 @@ TS_BLOCK_EOF
 			return 0
 		fi
 		rm -f /var/run/doanduy_ts_orig.init 2>/dev/null || true
-		# Last-resort containment when unlink, guard, AND bind-mount ALL failed: launch single-instance persistent procd reaper until block condition clears!
+		# Last-resort containment when unlink, guard, AND bind-mount ALL failed: launch single-instance persistent procd reaper (killall FIRST + 1s-bounded ubus!) until block condition clears!
 		logger -t doanduy_ts_recover -p daemon.crit "CRITICAL: Failed to unlink S*tailscale, install boot gate, or bind-mount RO stub — launching persistent procd boot containment!"
 		(
 			exec 7>/var/run/doanduy_ts_boot_reaper.lock
 			flock -n 7 2>/dev/null || exit 0
 			_fast=0
 			while [ -f /etc/config/tailscale_disabled ] || { [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && [ ! -f /var/run/doanduy_ts_auth_boot ]; }; do
-				ubus call service delete '{"name":"tailscale"}' >/dev/null 2>&1 || true
-				killall -9 tailscaled 2>/dev/null || true
+				killall -9 tailscaled 7>&- >/dev/null 2>&1 || true
+				ubus -t 1 call service delete '{"name":"tailscale"}' 7>&- >/dev/null 2>&1 || true
 				if [ "$_fast" -lt 600 ]; then
 					usleep 50000 2>/dev/null || sleep 1
 					_fast=$((_fast + 1))
