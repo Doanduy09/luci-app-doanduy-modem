@@ -77,23 +77,41 @@ local function start_deadline_watchdog(fd, deadline_ep)
     -- Enforce strict 2-second pre-write guard band (soft cutoff = deadline_ep - 2; watchdog SIGKILL = deadline_ep - 1)!
     if os.time() >= (deadline_ep - 2) then return false end
     if not (nixio.pipe and nixio.fork and nixio.getpid and nixio.kill and nixio.waitpid) then return false end
-    local r, w = nixio.pipe()
-    if not r or not w then return false end
+    local r_ctl, w_ctl = nixio.pipe()
+    local r_rdy, w_rdy = nixio.pipe()
+    if not r_ctl or not w_ctl or not r_rdy or not w_rdy then
+        if r_ctl then r_ctl:close() end; if w_ctl then w_ctl:close() end
+        if r_rdy then r_rdy:close() end; if w_rdy then w_rdy:close() end
+        return false
+    end
     io.stdout:flush()
     io.stderr:flush()
     local ppid = nixio.getpid()
     local kill_ep = deadline_ep - 1
     local cpid = nixio.fork()
     if not cpid then
-        r:close(); w:close()
+        r_ctl:close(); w_ctl:close(); r_rdy:close(); w_rdy:close()
         return false
     end
     if cpid == 0 then
-        -- High-priority watchdog child: close write pipe & modem FD, SIGKILL parent a FULL 1s BEFORE deadline_ep!
-        w:close()
+        -- Watchdog child: release write control pipe, read ready pipe, & modem FD; verify nice(-10) as root; send "R" readiness byte ONLY after fully armed!
+        w_ctl:close()
+        r_rdy:close()
         if fd then pcall(function() fd:close() end) end
-        if nixio.nice then pcall(nixio.nice, -10) end
-        local pfds = {{fd = r, events = nixio.poll_flags("in", "hup", "err")}}
+        if nixio.nice and (not nixio.getuid or nixio.getuid() == 0) then
+            if nixio.nice(-10) == nil then
+                w_rdy:close()
+                os.exit(1)
+            end
+        end
+        local pfds = {{fd = r_ctl, events = nixio.poll_flags("in", "hup", "err")}}
+        if os.time() >= kill_ep then
+            w_rdy:close()
+            os.exit(1)
+        end
+        local wn = w_rdy:write("R")
+        w_rdy:close()
+        if wn ~= 1 then os.exit(1) end
         while true do
             local pr = nixio.poll(pfds, 10)
             if pr then os.exit(0) end
@@ -105,8 +123,23 @@ local function start_deadline_watchdog(fd, deadline_ep)
             end
         end
     end
-    r:close()
-    return { w = w, pid = cpid }
+    r_ctl:close()
+    w_rdy:close()
+    -- Mandatory readiness handshake: fail closed BEFORE body/Ctrl-Z unless watchdog explicitly confirms "R" within 500ms!
+    local rdy_ok = false
+    local pr = nixio.poll({{fd = r_rdy, events = nixio.poll_flags("in", "hup", "err")}}, 500)
+    if pr then
+        local ack = r_rdy:read(1)
+        if ack == "R" then rdy_ok = true end
+    end
+    r_rdy:close()
+    if not rdy_ok then
+        pcall(function() w_ctl:close() end)
+        pcall(nixio.kill, cpid, 9)
+        pcall(nixio.waitpid, cpid)
+        return false
+    end
+    return { w = w_ctl, pid = cpid }
 end
 
 local function disarm_deadline_watchdog(wd)
@@ -115,7 +148,7 @@ local function disarm_deadline_watchdog(wd)
     pcall(nixio.waitpid, wd.pid)
 end
 
-local function write_all_fd(fd, data, timeout_ms, deadline_ep)
+local function write_all_fd(fd, data, timeout_ms, deadline_ep, wd)
     timeout_ms = timeout_ms or 3000
     if not fd or type(data) ~= "string" then return false, false, false, 0 end
     local total = #data
@@ -125,9 +158,15 @@ local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     local fds = {{fd = fd, events = nixio.poll_flags("out")}}
     while pos <= total do
         local attempt_ts = os.time()
-        -- Abort strictly >= 2s before deadline_ep so normal scheduling cannot cross cutoff (1s ahead of watchdog SIGKILL)!
+        -- Abort strictly >= 2s before deadline_ep AND verify watchdog liveness before EVERY write!
         if soft_cutoff > 0 and attempt_ts >= soft_cutoff then
             return false, wrote_any, true, last_write_ts
+        end
+        if type(wd) == "table" and nixio.waitpid then
+            local wp = nixio.waitpid(wd.pid, "nohang")
+            if wp ~= 0 then
+                return false, wrote_any, true, last_write_ts
+            end
         end
         local n = fd:write(data:sub(pos))
         if n and n > 0 then
@@ -1110,16 +1149,16 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
         clear_stuck_prompt(fd)
         return false, "deadline watchdog/cutoff before body write", false, true, false, 0
     end
-    -- Write body FIRST with deadline enforcement; Ctrl-Z has NOT been sent yet, so aborting with ESC is 100% safe!
-    local bok, _, bexp = write_all_fd(fd, body, 3000, deadline_ep)
+    -- Write body FIRST with deadline + watchdog liveness enforcement; Ctrl-Z has NOT been sent yet, so aborting with ESC is 100% safe!
+    local bok, _, bexp = write_all_fd(fd, body, 3000, deadline_ep, wd)
     if not bok then
         disarm_deadline_watchdog(wd)
         clear_stuck_prompt(fd)
         if bexp then return false, "deadline exceeded during body write", false, true, false, 0 end
         return false, "body write failed before Ctrl-Z", false, false, false, 0
     end
-    -- Strict cutoff + submission timestamp captured inside write_all_fd AT the exact successful 1-byte Ctrl-Z write!
-    local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep)
+    -- Strict cutoff + watchdog liveness + submission timestamp captured inside write_all_fd AT the exact successful 1-byte Ctrl-Z write!
+    local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep, wd)
     disarm_deadline_watchdog(wd)
     if not zok then
         if zexp and not zany then
@@ -1175,15 +1214,15 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
         clear_stuck_prompt(fd)
         return false, "deadline watchdog/cutoff before pdu write", false, true, false, 0
     end
-    -- Write PDU hex FIRST with deadline check; Ctrl-Z NOT sent yet so ESC cancel is 100% safe!
-    local bok, _, bexp = write_all_fd(fd, pdu, 3000, deadline_ep)
+    -- Write PDU hex FIRST with deadline + watchdog liveness check; Ctrl-Z NOT sent yet so ESC cancel is 100% safe!
+    local bok, _, bexp = write_all_fd(fd, pdu, 3000, deadline_ep, wd)
     if not bok then
         disarm_deadline_watchdog(wd)
         clear_stuck_prompt(fd)
         if bexp then return false, "deadline exceeded during pdu write", false, true, false, 0 end
         return false, "pdu write failed before Ctrl-Z", false, false, false, 0
     end
-    local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep)
+    local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep, wd)
     disarm_deadline_watchdog(wd)
     if not zok then
         if zexp and not zany then

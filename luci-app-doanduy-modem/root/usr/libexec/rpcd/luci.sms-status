@@ -335,40 +335,61 @@ send_at_direct() {
     echo "$out"
 }
 
+resolve_char_dev_sysfs() {
+    local p="$1" r="" st_hex="" mj="" mn=""
+    [ -n "$p" ] && [ -c "$p" ] || return 1
+    if command -v lua >/dev/null 2>&1; then
+        r=$(lua - "$p" << 'EOF' 2>/dev/null
+local ok, n = pcall(require, "nixio")
+if not ok then os.exit(2) end
+local st = n.fs.stat(arg[1])
+if not st or st.type ~= "chr" or type(st.rdev) ~= "number" then os.exit(1) end
+local b = n.bit
+local hi = math.floor(st.rdev / 4294967296)
+local maj = b.bor(b.band(b.rshift(st.rdev, 8), 0xFFF), b.band(hi, 0xFFFFF000))
+local min = b.bor(b.band(st.rdev, 0xFF), b.band(b.rshift(st.rdev, 12), 0xFFF00))
+local res = n.fs.realpath(string.format("/sys/dev/char/%d:%d/device", maj, min))
+if res and #res > 0 then io.write(res) else os.exit(1) end
+EOF
+        )
+        if [ -n "$r" ]; then
+            printf '%s\n' "$r"
+            return 0
+        fi
+    fi
+    st_hex=$(stat -Lc '%t %T' "$p" 2>/dev/null || true)
+    case "$st_hex" in
+        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
+            case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
+            mj=$((0x${st_hex%% *}))
+            mn=$((0x${st_hex##* }))
+            [ -e "/sys/dev/char/${mj}:${mn}/device" ] || return 1
+            readlink -f "/sys/dev/char/${mj}:${mn}/device" 2>/dev/null
+            return $?
+            ;;
+    esac
+    return 1
+}
+
 _send_sms_on_port() {
     local cur_port="$1"
     local target="$2"
     local msg="$3"
     local is_utf8="$4"
-    local out="" rc=1 port_sys="" port_base="" p_hex="" p_maj="" p_min=""
+    local out="" rc=1 port_sys=""
 
     # Route BOTH PCIe and USB through read_pcie_sms.lua so CMGS + terminal OK and rc=124 (uncertain) are structured & unambiguous
     if [ ! -x /usr/bin/read_pcie_sms.lua ]; then
         SMS_SEND_LAST_OUT="Thiếu engine /usr/bin/read_pcie_sms.lua"
         return 1
     fi
-    # Bind physical device identity via kernel char major:minor (fallback sysfs class) before calling read_pcie_sms.lua!
-    p_hex=$(stat -Lc '%t %T' "$cur_port" 2>/dev/null || true)
-    case "$p_hex" in
-        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
-            case "$p_hex" in
-                *[!0-9A-Fa-f\ ]*) ;;
-                *)
-                    p_maj=$((0x${p_hex%% *}))
-                    p_min=$((0x${p_hex##* }))
-                    [ -e "/sys/dev/char/${p_maj}:${p_min}/device" ] && port_sys=$(readlink -f "/sys/dev/char/${p_maj}:${p_min}/device" 2>/dev/null || true)
-                    ;;
-            esac
-            ;;
-    esac
+    # Require kernel char major:minor sysfs identity (nixio.stat -> /sys/dev/char/<maj>:<min>/device); fail closed before calling sender!
+    port_sys=$(resolve_char_dev_sysfs "$cur_port" 2>/dev/null || true)
     if [ -z "$port_sys" ]; then
-        port_base=$(basename "$cur_port")
-        for _cls in tty wwan; do
-            [ -e "/sys/class/${_cls}/${port_base}/device" ] && { port_sys=$(readlink -f "/sys/class/${_cls}/${port_base}/device" 2>/dev/null || true); break; }
-        done
+        SMS_SEND_LAST_OUT="Không định danh được thiết bị phần cứng (rdev/sysfs) của cổng ${cur_port} — từ chối gửi SMS!"
+        return 124
     fi
-    set -- -p "$cur_port" --send "$target" "$msg"
-    [ -n "$port_sys" ] && set -- -p "$cur_port" --expect-sysfs "$port_sys" --send "$target" "$msg"
+    set -- -p "$cur_port" --expect-sysfs "$port_sys" --send "$target" "$msg"
     case "$cur_port" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if command -v modem_lock_run >/dev/null 2>&1; then
@@ -650,10 +671,7 @@ case "$1" in
                     echo '{"success":false,"message":"Không tìm thấy cổng AT hợp lệ của modem đang chọn!"}'
                     exit 0
                 fi
-                port_base=$(basename "$port")
-                port_sys=""
-                [ -e "/sys/class/tty/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/tty/${port_base}/device" 2>/dev/null || true)
-                [ -z "$port_sys" ] && [ -e "/sys/class/wwan/${port_base}/device" ] && port_sys=$(readlink -f "/sys/class/wwan/${port_base}/device" 2>/dev/null || true)
+                port_sys=$(resolve_char_dev_sysfs "$port" 2>/dev/null || true)
                 # Fail closed if physical sysfs device identity cannot be pinned!
                 if [ -z "$port_sys" ]; then
                     echo '{"success":false,"message":"Không xác định được danh tính phần cứng (sysfs) của cổng AT — từ chối xóa hàng loạt để chống nhầm modem!"}'
@@ -1446,7 +1464,8 @@ EOF
                     qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
                     if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*("(LTE|NR5G-)|"servingcell"[[:space:]]*,[^,]*,[[:space:]]*"(LTE|NR5G-))'; then
                         sleep 1
-                        qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
+                        qeng_retry=$(send_at_direct "$port" 'AT+QENG="servingcell"')
+                        [ -n "$qeng_retry" ] && qeng_out="$qeng_retry"
                     fi
                     IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
 $(parse_quectel_qeng "$qeng_out")
@@ -1510,9 +1529,10 @@ EOF
                     # Quectel Cell Lock with explicit modem OK ack & readback verification
                     if [ "$action" = "lock" ]; then
                         qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
-                        if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*"(LTE|NR5G-)'; then
+                        if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*("(LTE|NR5G-)|"servingcell"[[:space:]]*,[^,]*,[[:space:]]*"(LTE|NR5G-))'; then
                             sleep 1
-                            qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
+                            qeng_retry=$(send_at_direct "$port" 'AT+QENG="servingcell"')
+                            [ -n "$qeng_retry" ] && qeng_out="$qeng_retry"
                         fi
                         IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
 $(parse_quectel_qeng "$qeng_out")

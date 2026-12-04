@@ -48,30 +48,49 @@ physical_parent_of() {
     printf '%s\n' "${p%/*}"
 }
 
+resolve_char_dev_sysfs() {
+    local p="$1" sys_root="${2:-/sys}" r="" st_hex="" mj="" mn=""
+    if command -v lua >/dev/null 2>&1; then
+        r=$(lua - "$p" "$sys_root" << 'EOF' 2>/dev/null
+local ok, n = pcall(require, "nixio")
+if not ok then os.exit(2) end
+local st = n.fs.stat(arg[1])
+if not st or st.type ~= "chr" or type(st.rdev) ~= "number" then os.exit(1) end
+local b = n.bit
+local hi = math.floor(st.rdev / 4294967296)
+local maj = b.bor(b.band(b.rshift(st.rdev, 8), 0xFFF), b.band(hi, 0xFFFFF000))
+local min = b.bor(b.band(st.rdev, 0xFF), b.band(b.rshift(st.rdev, 12), 0xFFF00))
+local res = n.fs.realpath(string.format("%s/dev/char/%d:%d/device", arg[2], maj, min))
+if res and #res > 0 then io.write(res) else os.exit(1) end
+EOF
+        )
+        if [ -n "$r" ]; then
+            printf '%s\n' "$r"
+            return 0
+        fi
+    fi
+    st_hex=$(stat -Lc '%t %T' "$p" 2>/dev/null || true)
+    case "$st_hex" in
+        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
+            case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
+            mj=$((0x${st_hex%% *}))
+            mn=$((0x${st_hex##* }))
+            [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ] || return 1
+            readlink -f "${sys_root}/dev/char/${mj}:${mn}/device" 2>/dev/null
+            return $?
+            ;;
+    esac
+    return 1
+}
+
 port_matches_netdev() {
-    local p="$1" sys_node="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par="" st_hex="" mj="" mn=""
+    local p="$1" sys_node="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par=""
     net_par=$(physical_parent_of "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
     [ -n "$net_par" ] || return 1
     if [ -z "${WWAN_DEV_ROOT:-}" ]; then
         [ -c "$p" ] || return 1
-        # Verify the ACTUAL kernel char device major:minor (never trust basename alone against stale/rebound /dev nodes!)
-        st_hex=$(stat -Lc '%t %T' "$p" 2>/dev/null || true)
-        case "$st_hex" in
-            [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
-                case "$st_hex" in
-                    *[!0-9A-Fa-f\ ]*) return 1 ;;
-                esac
-                mj=$((0x${st_hex%% *}))
-                mn=$((0x${st_hex##* }))
-                [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ] || return 1
-                p_dev="${sys_root}/dev/char/${mj}:${mn}/device"
-                ;;
-            *)
-                base=$(basename "$p")
-                [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
-                [ -z "$p_dev" ] && [ -e "${sys_root}/class/wwan/${base}/device" ] && p_dev="${sys_root}/class/wwan/${base}/device"
-                ;;
-        esac
+        # Real router: strictly require kernel char major:minor identity (nixio.stat -> /sys/dev/char/<maj>:<min>/device); ZERO basename fallback!
+        p_dev=$(resolve_char_dev_sysfs "$p" "$sys_root") || return 1
     else
         [ -e "$p" ] || return 1
         base=$(basename "$p")
