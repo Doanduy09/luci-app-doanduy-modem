@@ -210,7 +210,7 @@ configure_vm_routing() {
 		uci set network.tailscale_cgnat6.target='fd7a:115c:a1e0::/48'
 		net_chg=1
 	fi
-	[ "$net_chg" = "1" ] && { uci commit network; /etc/init.d/network reload </dev/null >/dev/null 2>&1 8>&- & }
+	[ "$net_chg" = "1" ] && { uci commit network; /etc/init.d/network reload </dev/null >/dev/null 2>&1 || true; }
 
 	ts_zone=$(uci show firewall 2>/dev/null | grep -i "\.name='tailscale'" | cut -d'.' -f2 | head -n 1)
 	if [ -z "$ts_zone" ]; then
@@ -232,22 +232,31 @@ configure_vm_routing() {
 		f3=$(uci add firewall forwarding); uci set "firewall.${f3}.src=tailscale"; uci set "firewall.${f3}.dest=wan"
 		fw_chg=1
 	fi
-	[ "$fw_chg" = "1" ] && { uci commit firewall; /etc/init.d/firewall restart </dev/null >/dev/null 2>&1 8>&- & }
+	[ "$fw_chg" = "1" ] && { uci commit firewall; /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 || true; }
 
 	if [ "$(uci -q get uhttpd.main.rfc1918_filter)" = "1" ]; then
 		uci set uhttpd.main.rfc1918_filter='0'
 		uci commit uhttpd
-		/etc/init.d/uhttpd restart </dev/null >/dev/null 2>&1 8>&- &
+		/etc/init.d/uhttpd reload </dev/null >/dev/null 2>&1 || true
 	fi
 }
 
 cmd_up() {
 	local key_in="$1" enable_funnel="$2" quiet="$3"
+	if [ -z "$key_in" ] && [ -n "${TS_KEY_INPUT_FILE:-}" ] && [ -f "$TS_KEY_INPUT_FILE" ]; then
+		key_in=$(head -n1 "$TS_KEY_INPUT_FILE" 2>/dev/null | tr -d ' "\r\n\t')
+		rm -f "$TS_KEY_INPUT_FILE" 2>/dev/null
+	fi
 	rm -f "$TS_DIS_FLAG" /tmp/.ts_auth_url 2>/dev/null
 	if [ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && [ "$quiet" != "1" ] && [ "${TS_SYNC_MODE:-0}" != "1" ]; then
 		touch /tmp/.ts_installing
 		rm -f /tmp/.ts_install.log
-		TS_SYNC_MODE=1 /usr/bin/doanduy_remote_auto.sh up_sync "$key_in" "$enable_funnel" >/tmp/.ts_install.log 2>&1 </dev/null 8>&- &
+		local bg_kf=""
+		if [ -n "$key_in" ]; then
+			bg_kf="/tmp/.ts_key_bg_$$"
+			(umask 077; printf '%s\n' "$key_in" > "$bg_kf" && chmod 600 "$bg_kf")
+		fi
+		TS_SYNC_MODE=1 TS_KEY_INPUT_FILE="$bg_kf" /usr/bin/doanduy_remote_auto.sh up_sync "" "$enable_funnel" >/tmp/.ts_install.log 2>&1 </dev/null 8>&- &
 		json_init
 		json_add_boolean "success" 1
 		json_add_boolean "installing" 1
@@ -276,12 +285,18 @@ cmd_up() {
 
 	if [ -n "$key" ]; then
 		[ "$key" != "$prev_key" ] && is_new=1
-		printf '%s\n' "$key" > "$TS_KEY_FILE"
-		chmod 600 "$TS_KEY_FILE"
-		touch "$VAULT_FILE"
-		sed -i '/^TAILSCALE_AUTH_KEY=/d' "$VAULT_FILE" 2>/dev/null
-		printf "TAILSCALE_AUTH_KEY='%s'\n" "$key" >> "$VAULT_FILE"
-		chmod 600 "$VAULT_FILE"
+		(umask 077; printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE")
+		(
+			umask 077
+			if [ -f "$VAULT_FILE" ]; then
+				grep -v '^TAILSCALE_AUTH_KEY=' "$VAULT_FILE" 2>/dev/null > "${VAULT_FILE}.tmp.$$" || true
+			else
+				: > "${VAULT_FILE}.tmp.$$"
+			fi
+			printf "TAILSCALE_AUTH_KEY='%s'\n" "$(printf '%s' "$key" | tr -d "'\"\r\n")" >> "${VAULT_FILE}.tmp.$$"
+			chmod 600 "${VAULT_FILE}.tmp.$$"
+			mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE"
+		)
 	fi
 
 	local hn subnet
@@ -304,11 +319,18 @@ cmd_up() {
 	configure_vm_routing
 
 	set -- up "--hostname=$hn" "--advertise-routes=$subnet" --advertise-exit-node --accept-dns=false
-	[ -n "$key" ] && set -- "$@" "--authkey=$key"
+	[ -n "$key" ] && [ -f "$TS_KEY_FILE" ] && set -- "$@" "--authkey=file:${TS_KEY_FILE}"
 	[ "$is_new" = "1" ] && set -- "$@" --reset
 
 	if [ -n "$key" ]; then
-		timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1
+		if ! timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1; then
+			# Fallback for older tailscale binaries without file: authkey syntax
+			if grep -qi 'invalid.*authkey\|file:' /tmp/.ts_up.log 2>/dev/null; then
+				set -- up "--hostname=$hn" "--advertise-routes=$subnet" --advertise-exit-node --accept-dns=false "--authkey=$key"
+				[ "$is_new" = "1" ] && set -- "$@" --reset
+				timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 || true
+			fi
+		fi
 	else
 		for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null 8>&- &

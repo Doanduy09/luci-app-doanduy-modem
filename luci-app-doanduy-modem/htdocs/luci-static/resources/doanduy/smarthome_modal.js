@@ -484,13 +484,16 @@ return baseclass.extend({
             ]));
         }
 
+        var probeGen = 0;
         function runAutoProbe(ipOverride) {
             var target = (typeof ipOverride === 'string' && ipOverride) ? ipOverride : autoIpIn.value.trim();
             if (!target) { ui.addNotification(null, E('p', 'Hãy dán địa chỉ IP của thiết bị vào ô trước!'), 'warning'); return; }
+            var myGen = ++probeGen;
             autoPreviewBox.style.display = 'block';
             autoPreviewBox.innerHTML = '';
             autoPreviewBox.appendChild(E('div', { style: 'padding: 12px; color: #2563eb; font-weight: 700;' }, ['⏳ Đang kiểm tra ' + target + ' và tự động nhận diện giao thức...']));
             callSHProbeIp(target).then(function(r) {
+                if (myGen !== probeGen) return;
                 if (!r || !r.ok || !r.profile) {
                     autoPreviewBox.innerHTML = '';
                     autoPreviewBox.appendChild(E('div', { style: 'padding: 10px; color: #b91c1c; font-weight: 700;' }, ['❌ ' + ((r && r.message) || 'Không kiểm tra được IP này')]));
@@ -498,6 +501,7 @@ return baseclass.extend({
                 }
                 renderAutoPreview(r.profile);
             }).catch(function(err) {
+                if (myGen !== probeGen) return;
                 autoPreviewBox.innerHTML = '';
                 autoPreviewBox.appendChild(E('div', { style: 'padding: 10px; color: #b91c1c; font-weight: 700;' }, ['❌ Lỗi kết nối: ' + err]));
             });

@@ -222,7 +222,7 @@ return baseclass.extend({
                     bodyNodes.push(E('div', { style: 'display: flex; align-items: center; justify-content: space-between; background: #f8fafc; padding: 10px 14px; border-radius: 8px; margin-bottom: 10px;' }, [
                         E('div', {}, [
                             E('div', { style: 'font-size: 26px; font-weight: 850; color: #0284c7; line-height: 1.1;' }, [String(st.temp || 26) + '°C']),
-                            E('div', { style: 'font-size: 11.5px; color: #64748b; margin-top: 2px;' }, [(st.power ? '🟢 Đang BẬT' : '⚪ Đang TẮT') + ' • ' + (st.mode || 'cool').toUpperCase() + ' • Gió ' + (st.fan || 'auto')])
+                            E('div', { style: 'font-size: 11.5px; color: #64748b; margin-top: 2px;' }, [(st.power ? '🟢 Đang BẬT' : '⚪ Đang TẮT') + ' • ' + String(st.mode || 'cool').toUpperCase() + ' • Gió ' + String(st.fan || 'auto')])
                         ]),
                         E('div', { style: 'display: flex; gap: 6px;' }, [
                             mkBtn('❄️ Bật', st.power ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
@@ -286,8 +286,16 @@ return baseclass.extend({
                         E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap;' }, [
                             dev.web_url ? mkBtn('🌐 Mở Camera', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() { window.open(dev.web_url, '_blank', 'noopener'); }) : E('span', {}),
                             dev.rtsp_url ? mkBtn('📋 Copy RTSP', 'font-size: 12px;', function() {
-                                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(dev.rtsp_url);
-                                ui.addNotification(null, E('p', ['📋 Đã chép link RTSP: ' + dev.rtsp_url]), 'info');
+                                var safeDisp = String(dev.rtsp_url).replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^@\/\s]+@/, '$1***@');
+                                if (navigator.clipboard && navigator.clipboard.writeText) {
+                                    navigator.clipboard.writeText(dev.rtsp_url).then(function() {
+                                        ui.addNotification(null, E('p', ['📋 Đã chép link RTSP: ' + safeDisp]), 'info');
+                                    }).catch(function(err) {
+                                        ui.addNotification(null, E('p', ['❌ Không sao chép được RTSP: ' + err]), 'error');
+                                    });
+                                } else {
+                                    ui.addNotification(null, E('p', ['⚠️ Trình duyệt không hỗ trợ Clipboard API: ' + safeDisp]), 'warning');
+                                }
                             }) : E('span', {}),
                             mkBtn('🩺 Ping', 'font-size: 12px;', function() { sendCtrl(dev.id, 'ping'); })
                         ])

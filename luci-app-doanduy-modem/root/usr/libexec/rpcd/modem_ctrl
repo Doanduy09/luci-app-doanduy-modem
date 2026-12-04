@@ -236,6 +236,7 @@ read_rf_telemetry_cached() {
 			45207|452-07) op="Wintel" ;;
 			45208|452-08) op="Itelecom" ;;
 		esac
+		[ -n "$op" ] && op=$(printf '%s' "$op" | awk '{out=""; prev=""; for(i=1;i<=NF;i++){if(tolower($i)!=tolower(prev)){out=(out?out" ":"")$i; prev=$i}} print out}')
 		act_num=$(printf '%s\n' "$cops_out" | sed -n 's/.*+COPS:[[:space:]]*[0-9]*,[0-9]*,"[^"]*",\([0-9]*\).*/\1/p' | head -n 1)
 		case "$act_num" in
 			13) rat="5G NR-NSA" ;;
@@ -361,7 +362,12 @@ EOF
 			if [ -n "$cesq_out" ]; then
 				IFS='|' read -r rsrq_l rsrp_l ss_rsrq ss_rsrp ss_sinr <<EOF
 $(printf '%s\n' "$cesq_out" | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{
-					printf "%s|%s|%s|%s|%s\n", $5+0, $6+0, $7+0, $8+0, $9+0
+					f5=(NF>=5 && $5~/^[0-9]+$/) ? $5 : 255
+					f6=(NF>=6 && $6~/^[0-9]+$/) ? $6 : 255
+					f7=(NF>=7 && $7~/^[0-9]+$/) ? $7 : 255
+					f8=(NF>=8 && $8~/^[0-9]+$/) ? $8 : 255
+					f9=(NF>=9 && $9~/^[0-9]+$/) ? $9 : 255
+					printf "%s|%s|%s|%s|%s\n", f5, f6, f7, f8, f9
 				}')
 EOF
 				case "$ss_rsrp" in ''|*[!0-9]*) ss_rsrp=255 ;; esac
@@ -489,9 +495,25 @@ EOF
 				fi ;;
 		esac
 		if [ "$iface" = "$watch_iface" ]; then
-			printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","score":%s}\n' \
-				"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "${pct:-100}" > /tmp/duydoan5g_signal_cache_json.tmp
+			local sample_ts thermal_state="normal"
+			sample_ts=$(date +%s 2>/dev/null || echo 0)
+			if [ -n "$max_t" ] && [ "$max_t" -ge 75 ] 2>/dev/null; then
+				thermal_state="hot"
+			elif [ -n "$max_t" ] && [ "$max_t" -ge 65 ] 2>/dev/null; then
+				thermal_state="warm"
+			elif [ -z "$max_t" ]; then
+				thermal_state="unknown"
+			fi
+			printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","lte_primary":"%s","nr_primary":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","temp_c":"%s","thermal_state":"%s","sample_ts":%s,"score":%s}\n' \
+				"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$lte_primary")" "$(san "$nr_primary")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "$(san "$max_t")" "$thermal_state" "$sample_ts" "${pct:-100}" > /tmp/duydoan5g_signal_cache_json.tmp
 			mv -f /tmp/duydoan5g_signal_cache_json.tmp /tmp/duydoan5g_signal_cache_json 2>/dev/null || true
+			# RAM-only 48-sample RF ring buffer (0 flash wear)
+			if [ -n "$rsrp" ]; then
+				{
+					[ -f /tmp/duydoan5g_rf_history.tsv ] && tail -n 47 /tmp/duydoan5g_rf_history.tsv 2>/dev/null
+					printf '%s\t%s\t%s\t%s\t%s\n' "$sample_ts" "$(san "$rsrp")" "$(san "$sinr")" "$(san "$max_t")" "$(san "$band")"
+				} > /tmp/duydoan5g_rf_history.tsv.tmp.$$ && mv -f /tmp/duydoan5g_rf_history.tsv.tmp.$$ /tmp/duydoan5g_rf_history.tsv 2>/dev/null || rm -f /tmp/duydoan5g_rf_history.tsv.tmp.$$ 2>/dev/null
+			fi
 		fi
 		exit 0
 	) 9>"$AT_LOCK" 2>/dev/null

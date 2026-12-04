@@ -39,7 +39,7 @@ return view.extend({
             withTimeout(callSMSInfo(), 2200, {}),
             withTimeout(callGetPorts(), 2200, {}),
             withTimeout(callSimGetState(), 2200, {}),
-            withTimeout(callGetSentinelConfig(), 2000, {}),
+            withTimeout(callGetSentinelConfig(), 4500, {}),
             withTimeout(callRemoteStatus(), 2000, {}),
             withTimeout(callRfStatus(), 2000, {})
         ]);

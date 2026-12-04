@@ -375,12 +375,12 @@ local function add_device(params, reg)
 end
 
 sync_speakers_async = function(reg)
-  local seen = {}
+  local seen, targets = {}, {}
   local function queue_ip(raw_ip)
     local ip = trim(raw_ip)
-    if ip ~= "" and not seen[ip] and is_private_lan_ip(ip, false) then
+    if #targets < 8 and ip ~= "" and not seen[ip] and is_private_lan_ip(ip, false) then
       seen[ip] = true
-      os.execute("wget -q -T 2 -O /dev/null 'http://" .. ip .. ":8088/api/smarthome/sync' </dev/null >/dev/null 2>&1 9>&- &")
+      targets[#targets + 1] = ip
     end
   end
   for _, c in ipairs(reg.controllers or {}) do
@@ -393,6 +393,9 @@ sync_speakers_async = function(reg)
       if ip:match("^%d+%.%d+%.%d+%.%d+$") then queue_ip(ip) end
     end
     cf:close()
+  end
+  if #targets > 0 then
+    os.execute("( for ip in " .. table.concat(targets, " ") .. "; do wget -q -T 2 -O /dev/null \"http://${ip}:8088/api/smarthome/sync\" >/dev/null 2>&1; done ) </dev/null >/dev/null 2>&1 9>&- &")
   end
 end
 

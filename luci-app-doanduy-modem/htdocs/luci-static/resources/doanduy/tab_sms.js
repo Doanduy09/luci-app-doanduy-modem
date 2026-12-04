@@ -13,7 +13,9 @@ var callCheckDataBalance = rpc.declare({ object: 'luci.sms-status', method: 'che
 var callSimGetState      = rpc.declare({ object: 'doanduy.sim', method: 'getState', expect: { } });
 var callSimSaveTime      = rpc.declare({ object: 'doanduy.sim', method: 'saveTime', params: ['time'], expect: { } });
 var callSimSavePackage   = rpc.declare({ object: 'doanduy.sim', method: 'savePackage', params: ['package', 'dest'], expect: { } });
-var callSimTestSendNow   = rpc.declare({ object: 'doanduy.sim', method: 'testSendNow', expect: { } });
+var callSimSetAutoRoll   = rpc.declare({ object: 'doanduy.sim', method: 'setAutoRoll', params: ['enabled'], expect: { } });
+var callSimRollNextTime  = rpc.declare({ object: 'doanduy.sim', method: 'rollNextTime', expect: { } });
+var callSimTestSendNow   = rpc.declare({ object: 'doanduy.sim', method: 'testSendNow', params: ['force_override', 'roll_after'], expect: { } });
 var callChangeIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand'] });
 
 function parseAndRenderSMS(rawText) {
@@ -202,10 +204,16 @@ function parseAndRenderSMS(rawText) {
                         var idStr = item.rawIds.join(',');
                         var storeCode = isSim ? 'SM' : 'ME';
                         if (!confirm('Xóa tin nhắn này (' + idStr + ')?')) return;
-                        callDeleteSingleSMS(idStr, storeCode).then(function() {
+                        callDeleteSingleSMS(idStr, storeCode).then(function(res) {
+                            if (!res || res.success !== true) {
+                                ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Xóa tin nhắn thất bại!')]), 'error');
+                                return;
+                            }
                             row.remove();
                             var box = document.getElementById('modem-ctrl-sms-inbox');
-                            if (box) callFetchSMS().then(function(rep) { box.innerHTML = ''; parseAndRenderSMS(rep.inbox || '').forEach(function(n) { box.appendChild(n); }); });
+                            if (box) callFetchSMS().then(function(rep) { box.innerHTML = ''; parseAndRenderSMS((rep && rep.inbox) || '').forEach(function(n) { box.appendChild(n); }); }).catch(function() {});
+                        }).catch(function(err) {
+                            ui.addNotification(null, E('p', ['❌ Lỗi xóa tin nhắn: ' + err]), 'error');
                         });
                     }
                 }, '🗑️ Xóa')
@@ -260,26 +268,82 @@ return baseclass.extend({
         var scheduleSectionNode;
         if (isWhitelisted) {
             var currentSchedTime = simMgrData.schedule_time || '01:25:30';
-            var nextEpoch = parseInt(simMgrData.next_send_epoch || 0);
+            var nextEpoch = parseInt(simMgrData.next_send_epoch || 0, 10) || 0;
+            var nextSendDate = simMgrData.next_send_date || '';
+            var serverSkewSec = (simMgrData.server_epoch && parseInt(simMgrData.server_epoch, 10) > 1700000000)
+                ? (parseInt(simMgrData.server_epoch, 10) - Math.floor(Date.now() / 1000))
+                : 0;
+            var autoRollEnabled = (simMgrData.auto_roll !== false && simMgrData.auto_roll !== 0);
+            var lastSyncTick = 0;
 
             var countdownSpan = E('span', {
                 style: 'font-size: 12.5px; font-weight: 750; color: #d97706; background: #fffbeb; padding: 4px 10px; border-radius: 6px; border: 1px solid #fef3c7;'
             }, '⏳ Đang tính toán...');
 
+            var txPhaseLabels = {
+                idle: { text: '⚪ Chờ lịch', bg: '#f1f5f9', fg: '#475569' },
+                submitting: { text: '🟡 Đang gửi SMS', bg: '#fef9c3', fg: '#854d0e' },
+                awaiting_confirmation: { text: '🟠 Chờ tổng đài', bg: '#ffedd5', fg: '#9a3412' },
+                submitted: { text: '🔵 Đã gửi gói', bg: '#dbeafe', fg: '#1e40af' },
+                renewed: { text: '🟢 Đã gia hạn', bg: '#dcfce7', fg: '#166534' },
+                failed: { text: '🔴 Thất bại', bg: '#fee2e2', fg: '#991b1b' },
+                uncertain: { text: '🟣 Cần kiểm tra (chống gửi đúp)', bg: '#f3e8ff', fg: '#6b21a8' }
+            };
+            var txBadgeSpan = E('span', {
+                style: 'font-size: 11.5px; font-weight: 750; padding: 3px 9px; border-radius: 6px;'
+            }, '');
+
+            var rollHistSpan = E('span', {
+                style: 'font-size: 11.5px; color: #475569; font-family: monospace; font-weight: 600;'
+            }, '');
+
+            function renderSimMeta(st) {
+                if (!st) return;
+                if (st.schedule_time && st.schedule_time !== 'KHONG_LEN_LICH') {
+                    currentSchedTime = st.schedule_time;
+                    if (schedTimeInput) schedTimeInput.value = currentSchedTime;
+                }
+                if (st.next_send_epoch) nextEpoch = parseInt(st.next_send_epoch, 10) || 0;
+                if (st.next_send_date) nextSendDate = st.next_send_date;
+                if (st.server_epoch && parseInt(st.server_epoch, 10) > 1700000000) {
+                    serverSkewSec = parseInt(st.server_epoch, 10) - Math.floor(Date.now() / 1000);
+                }
+                var ph = txPhaseLabels[st.tx_phase || 'idle'] || txPhaseLabels.idle;
+                txBadgeSpan.textContent = ph.text + (st.tx_date ? (' (' + st.tx_date + ')') : '');
+                txBadgeSpan.style.background = ph.bg;
+                txBadgeSpan.style.color = ph.fg;
+                var hist = Array.isArray(st.roll_history) ? st.roll_history : [];
+                rollHistSpan.textContent = hist.length > 0
+                    ? ('🎲 Lịch sử quay số gần đây: ' + hist.join(' • '))
+                    : '🎲 Lịch sử quay số: sẽ tự quay Giờ:Phút:Giây ngẫu nhiên (cách giờ cũ ≥15 phút) sau lần gửi đầu tiên';
+                var lb = document.getElementById('sms-renew-log-box');
+                if (lb && st.last_renew_log) lb.textContent = st.last_renew_log;
+            }
+
+            var cdTimer = null;
             function updateLiveCountdown() {
-                var nowE = Math.floor(Date.now() / 1000);
+                if (cdTimer && !document.contains(countdownSpan)) {
+                    clearInterval(cdTimer);
+                    cdTimer = null;
+                    return;
+                }
+                var nowE = Math.floor(Date.now() / 1000) + serverSkewSec;
                 if (nextEpoch > nowE) {
                     var diff = nextEpoch - nowE;
                     var ch = Math.floor(diff / 3600);
                     var cm = Math.floor((diff % 3600) / 60);
                     var cs = diff % 60;
-                    countdownSpan.textContent = '⏳ Còn ' + ch + 'h ' + cm + 'p ' + cs + 's';
+                    countdownSpan.textContent = '⏳ Còn ' + ch + 'h ' + cm + 'p ' + cs + 's' + (nextSendDate ? (' (' + nextSendDate + ')') : '');
                 } else {
-                    countdownSpan.textContent = '✅ Đã đến giờ gửi hôm nay';
+                    countdownSpan.textContent = '✅ Đang xử lý / chờ chốt lịch ngày mai...';
+                    if (nowE - lastSyncTick >= 15) {
+                        lastSyncTick = nowE;
+                        callSimGetState().then(function(st) {
+                            if (st && st.status === 'success') renderSimMeta(st);
+                        }).catch(function() {});
+                    }
                 }
             }
-            updateLiveCountdown();
-            setInterval(updateLiveCountdown, 1000);
 
             var schedTimeInput = E('input', {
                 type: 'text',
@@ -289,9 +353,13 @@ return baseclass.extend({
                 style: 'width: 105px; height: 36px; text-align: center; font-weight: 800; font-family: monospace; border-radius: 6px; font-size: 13.5px;'
             });
 
+            renderSimMeta(simMgrData);
+            updateLiveCountdown();
+            cdTimer = setInterval(updateLiveCountdown, 1000);
+
             var saveSchedBtn = E('button', {
                 class: 'btn cbi-button cbi-button-action',
-                style: 'font-size: 12.5px; font-weight: 750; padding: 6px 16px; border-radius: 6px;',
+                style: 'font-size: 12.5px; font-weight: 750; padding: 6px 14px; border-radius: 6px;',
                 click: function() {
                     var val = schedTimeInput.value.trim();
                     if (!val.match(/^[0-9]{2}:[0-9]{2}:[0-9]{2}$/)) {
@@ -304,10 +372,10 @@ return baseclass.extend({
                             saveSchedBtn.textContent = '💾 Lưu Giờ Gửi';
                             if (res && res.status === 'success') {
                                 ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
-                                if (res.next_send_epoch) {
-                                    nextEpoch = parseInt(res.next_send_epoch);
-                                    updateLiveCountdown();
-                                }
+                                if (res.next_send_epoch) nextEpoch = parseInt(res.next_send_epoch, 10);
+                                if (res.next_send_date) nextSendDate = res.next_send_date;
+                                if (res.schedule_time) schedTimeInput.value = res.schedule_time;
+                                updateLiveCountdown();
                             } else {
                                 ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lỗi')]), 'error');
                             }
@@ -317,6 +385,56 @@ return baseclass.extend({
                         });
                 }
             }, '💾 Lưu Giờ Gửi');
+
+            var rollNowBtn = E('button', {
+                class: 'btn cbi-button',
+                style: 'font-size: 12.5px; font-weight: 750; padding: 6px 14px; border-radius: 6px; background: #ede9fe; color: #5b21b6; border: 1.5px solid #c4b5fd; cursor: pointer;',
+                click: function() {
+                    rollNowBtn.disabled = true;
+                    rollNowBtn.textContent = '🎲 Đang quay số...';
+                    callSimRollNextTime().then(function(res) {
+                        rollNowBtn.disabled = false;
+                        rollNowBtn.textContent = '🎲 Quay Số Giờ Mới';
+                        if (res && res.status === 'success') {
+                            ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
+                            if (res.schedule_time) schedTimeInput.value = res.schedule_time;
+                            if (res.next_send_epoch) nextEpoch = parseInt(res.next_send_epoch, 10);
+                            if (res.next_send_date) nextSendDate = res.next_send_date;
+                            updateLiveCountdown();
+                            callSimGetState().then(function(st) { if (st && st.status === 'success') renderSimMeta(st); }).catch(function() {});
+                        } else {
+                            ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Quay số thất bại')]), 'error');
+                        }
+                    }).catch(function(err) {
+                        rollNowBtn.disabled = false;
+                        rollNowBtn.textContent = '🎲 Quay Số Giờ Mới';
+                        ui.addNotification(null, E('p', ['❌ Lỗi quay số: ' + err]), 'error');
+                    });
+                }
+            }, '🎲 Quay Số Giờ Mới');
+
+            var autoRollChk = E('input', {
+                type: 'checkbox',
+                checked: autoRollEnabled,
+                change: function() {
+                    var targetEn = !!autoRollChk.checked;
+                    autoRollChk.disabled = true;
+                    callSimSetAutoRoll(targetEn).then(function(res) {
+                        autoRollChk.disabled = false;
+                        if (res && res.status === 'success') {
+                            autoRollEnabled = targetEn;
+                            ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
+                        } else {
+                            autoRollChk.checked = autoRollEnabled;
+                            ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Không lưu được cấu hình quay số')]), 'error');
+                        }
+                    }).catch(function(err) {
+                        autoRollChk.disabled = false;
+                        autoRollChk.checked = autoRollEnabled;
+                        ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
+                    });
+                }
+            });
 
             var schedPkgInput = E('input', {
                 type: 'text',
@@ -371,7 +489,7 @@ return baseclass.extend({
                     if (!confirm('⚡ Xác nhận gửi thử gia hạn gói [' + curPkg + '] tới [' + curDest + '] ngay bây giờ?')) return;
                     ev.target.disabled = true;
                     ev.target.textContent = '⏳ Đang kích hoạt...';
-                    callSimTestSendNow()
+                    callSimTestSendNow(false, false)
                         .then(function(d) {
                             ev.target.disabled = false;
                             ev.target.textContent = '⚡ Gia Hạn Thử Ngay';
@@ -380,17 +498,22 @@ return baseclass.extend({
                                 setTimeout(function() {
                                     callSimGetState()
                                         .then(function(data) {
-                                            var lb = document.getElementById('sms-renew-log-box');
-                                            if (lb && data && data.last_renew_log) lb.textContent = data.last_renew_log;
+                                            if (data && data.status === 'success') renderSimMeta(data);
                                         }).catch(function() {});
                                 }, 3500);
+                            } else if (d && d.code === 'already_sent_today') {
+                                if (confirm('⚠️ ' + d.message + '\n\nBạn có CHẮC CHẮN muốn gửi đè lại không?')) {
+                                    callSimTestSendNow(true, false).then(function(d2) {
+                                        ui.addNotification(null, E('p', [(d2 && d2.status === 'success' ? '✅ ' : '❌ ') + ((d2 && d2.message) || 'Hoàn tất')]), (d2 && d2.status === 'success') ? 'info' : 'error');
+                                    }).catch(function(err) { ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error'); });
+                                }
                             } else {
                                 ui.addNotification(null, E('p', ['❌ ' + ((d && d.message) || 'Lỗi gửi SMS')]), 'error');
                             }
                         }).catch(function(err) {
                             ev.target.disabled = false;
                             ev.target.textContent = '⚡ Gia Hạn Thử Ngay';
-                            alert('Lỗi: ' + err);
+                            ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                         });
                 }
             }, '⚡ Gia Hạn Thử Ngay');
@@ -399,19 +522,25 @@ return baseclass.extend({
                 style: 'background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 8px; padding: 14px 16px; margin-bottom: 16px;'
             }, [
                 E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;' }, [
-                    E('div', { style: 'display: flex; align-items: center; gap: 8px;' }, [
+                    E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
                         E('span', { style: 'font-size: 16px;' }, '⏰'),
                         E('span', { style: 'font-weight: 800; font-size: 14px; color: #166534;' }, 'Lịch SMS Tự Động Gia Hạn (Khung giờ vàng 00h20 - 05h40 sáng)'),
-                        countdownSpan
+                        countdownSpan,
+                        txBadgeSpan
                     ]),
                     testRenewBtn
                 ]),
                 E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;' }, [
-                    E('span', { style: 'font-size: 13px; font-weight: 700; color: #334155;' }, 'Giờ gửi tự động hàng ngày:'),
+                    E('span', { style: 'font-size: 13px; font-weight: 700; color: #334155;' }, 'Giờ gửi kế tiếp:'),
                     schedTimeInput,
                     saveSchedBtn,
-                    E('span', { style: 'font-size: 12px; color: #15803d; font-weight: 600;' }, '• Khung giờ vàng 00h20 - 05h40')
+                    rollNowBtn,
+                    E('label', { style: 'display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 700; color: #166534; cursor: pointer; background: #dcfce7; padding: 5px 10px; border-radius: 6px; border: 1px solid #86efac;' }, [
+                        autoRollChk,
+                        'Tự quay số giờ:phút:giây ngày mai'
+                    ])
                 ]),
+                E('div', { style: 'margin-bottom: 8px;' }, [ rollHistSpan ]),
                 E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;' }, [
                     E('span', { style: 'font-size: 13px; font-weight: 700; color: #334155;' }, 'Cú pháp gói cước gia hạn:'),
                     schedPkgInput,
@@ -420,9 +549,10 @@ return baseclass.extend({
                     savePkgBtn,
                     E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Mặc định: 5G150N gửi 191')
                 ]),
-                E('div', { style: 'font-size: 12px; color: #0369a1; background: #e0f2fe; padding: 6px 10px; border-radius: 6px; border: 1px solid #bae6fd;' }, 
-                    '💡 <b>Quy trình tự hành chuẩn 4 pha:</b> Gửi gói cước ➔ Sau 2s gửi xác nhận Y ➔ Sau 10s bật máy bay ngắt sóng ➔ Sau 10s tắt máy bay lấy IP WAN mới 100%!'
-                ),
+                E('div', { style: 'font-size: 12px; color: #0369a1; background: #e0f2fe; padding: 6px 10px; border-radius: 6px; border: 1px solid #bae6fd;' }, [
+                    E('b', {}, '💡 Quy trình thông minh chống trùng giờ & chống gửi đúp: '),
+                    'Bảo toàn hộp thư SMS ➔ Gửi gói cước ➔ Đọc phản hồi tổng đài rồi mới gửi Y ➔ Tự quay số ngẫu nhiên Giờ:Phút:Giây ngày mai (00:20–05:40, lệch ≥15 phút) ➔ Làm mới IP WAN!'
+                ]),
                 renewLogBox
             ]);
         } else {

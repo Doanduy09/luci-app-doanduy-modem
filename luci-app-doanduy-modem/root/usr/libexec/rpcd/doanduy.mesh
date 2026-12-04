@@ -169,6 +169,7 @@ end
 if key ~= "" then
 	cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("doanduy_mesh.mesh.key=" .. key)
 	os.remove("/tmp/mesh_wifi_pub_hash")
+	os.remove("/tmp/mesh_wifi_pub_cache.key")
 end
 cmds[#cmds + 1] = "/sbin/uci -q commit doanduy_mesh"
 os.execute(table.concat(cmds, " && "))

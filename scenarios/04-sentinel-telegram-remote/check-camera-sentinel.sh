@@ -84,11 +84,15 @@ TEST_LOG_CURL="$TMP_T/curl.log" TEST_LOG_ADB="$TMP_T/adb.log" TEST_NAS_DIR="adb:
 grep -q -- '-s PHONE123 push' "$TMP_T/adb.log"
 [ ! -e "$TMP_T/cache/cam1/Clip_121500.mkv" ]
 
-# 4. Verify sendDocument fallback when sendVideo fails, AND failed upload cap on /tmp
+# 4. Verify sendDocument fallback when sendVideo fails (and token is passed via -K - stdin, NOT argv!), AND failed upload cap on /tmp
 cat > "$TMP_T/bin/curl" << 'EOF'
 #!/bin/sh
-echo "$*" >> "$TEST_LOG_FALLBACK"
-case "$*" in
+cfg=""
+case " $* " in
+	*" -K - "*) cfg=$(cat) ;;
+esac
+echo "$* $cfg" >> "$TEST_LOG_FALLBACK"
+case "$* $cfg" in
 	*/sendDocument*) echo '{"ok":true,"result":{"message_id":43}}' ;;
 	*) echo '{"ok":false,"description":"Bad Request: wrong file"}' ;;
 esac
@@ -99,6 +103,7 @@ TEST_LOG_FALLBACK="$TMP_T/fallback.log" TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_122000.mkv"
 grep -q '/sendVideo' "$TMP_T/fallback.log"
 grep -q '/sendDocument' "$TMP_T/fallback.log"
+grep -q -- '-K -' "$TMP_T/fallback.log"
 [ ! -e "$TMP_T/cache/cam1/Clip_122000.mkv" ]
 
 # 5. Verify failed Telegram upload preserves file for retry up to /tmp max=1 cap

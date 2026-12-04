@@ -81,7 +81,23 @@ EOF
 IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
 $(parse_quectel_qeng "+QENG: \"LTE\",\"FDD\",452,04,\$(touch \"$fixture/pwned\"),27,1700,3,5,5,657A,-79,-10,-42,19")
 EOF
-[ ! -e "$fixture/pwned" ] && [ "$lte_pci" = '27' ] && [ "$lte_band" = '3' ]
+[ ! -e "$fixture/pwned" ] && [ -z "$lte_cellid" ] && [ "$lte_pci" = '27' ] && [ "$lte_band" = '3' ]
+# NR5G-SA layout check
+IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
+$(parse_quectel_qeng '+QENG: "NR5G-SA","TDD",452,04,"001A2B3C",321,"010203",640000,78,12,-88,-11,22')
+EOF
+[ "$nr_pci" = '321' ] && [ "$nr_band" = '78' ] && [ "$nr_rsrp" = '-88' ] && [ "$nr_sinr" = '22' ]
+# Operator deduplication check
+sed -n '/^dedup_operator_name()/,/^}/p' "$source_file" > "$fixture/dedup.sh"
+. "$fixture/dedup.sh"
+[ "$(dedup_operator_name 'Viettel Viettel')" = 'Viettel' ]
+[ "$(dedup_operator_name '45204')" = 'Viettel' ]
+[ "$(dedup_operator_name 'VinaPhone VinaPhone')" = 'VinaPhone' ]
+# Fibocom 6-field LTE +CESQ must not coerce absent NR fields to 0
+IFS='|' read -r f6 f8 f9 <<EOF
+$(printf '%s\n' '+CESQ: 99,99,255,255,15,48' | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{f6=(NF>=6 && $6~/^[0-9]+$/)?$6:255; f8=(NF>=8 && $8~/^[0-9]+$/)?$8:255; f9=(NF>=9 && $9~/^[0-9]+$/)?$9:255; printf "%s|%s|%s\n", f6, f8, f9}')
+EOF
+[ "$f6" = '48' ] && [ "$f8" = '255' ] && [ "$f9" = '255' ]
 
 # doanduy-modem-port must resolve sibling AT port on matched USB device when META_AT_PORT is empty (and print it to stdout)
 port_bin="$(dirname "$source_file")/../../bin/doanduy-modem-port"

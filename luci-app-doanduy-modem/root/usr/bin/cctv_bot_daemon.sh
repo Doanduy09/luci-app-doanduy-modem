@@ -209,14 +209,22 @@ dispatch_video_internal() {
 		return 1
 	fi
 
+	local clip_key=$(printf '%s' "$video_file" | md5sum 2>/dev/null | awk '{print $1}')
+	local nas_done_flag="/tmp/.cctv_nas_done_${clip_key}"
+	local tg_done_flag="/tmp/.cctv_tg_done_${clip_key}"
 	local nas_path=$(uci_q get "camera.${cam_id}.nas_path")
 	[ -z "$nas_path" ] && nas_path=$(uci_q get "cctv_bot.${cam_id}.nas_path")
 	local nas_ok=0
 	if [ -n "$nas_path" ]; then
-		archive_to_nas "$cam_id" "$video_file" "$nas_path" && nas_ok=1
-		if [ "$nas_ok" != "1" ]; then
-			sleep 2
+		if [ -f "$nas_done_flag" ]; then
+			nas_ok=1
+		else
 			archive_to_nas "$cam_id" "$video_file" "$nas_path" && nas_ok=1
+			if [ "$nas_ok" != "1" ]; then
+				sleep 2
+				archive_to_nas "$cam_id" "$video_file" "$nas_path" && nas_ok=1
+			fi
+			[ "$nas_ok" = "1" ] && touch "$nas_done_flag"
 		fi
 	fi
 
@@ -262,27 +270,46 @@ dispatch_video_internal() {
 💾 NAS: Đã sao lưu ($(redact_nas_uri "$nas_path"))"
 	[ -n "$custom_caption" ] && cap="$custom_caption"
 
-	logger -t cctv_bot "Uploading ${video_file} (${f_size_disp}) for ${cam_name} -> Telegram..."
-	local res=$("$CURL_BIN" -4 -sS -m 180 --retry 1 \
-		-F chat_id="$c_id" \
-		-F video=@"$video_file" \
-		-F "caption=$cap;type=text/plain;charset=utf-8" \
-		-F supports_streaming="true" \
-		"https://api.telegram.org/bot${b_token}/sendVideo" 2>&1)
-
-	if ! echo "$res" | grep -q '"ok":true'; then
-		logger -t cctv_bot "⚠️ sendVideo chưa nhận ok=true cho ${cam_name}, thử lại bằng sendDocument..."
-		res=$("$CURL_BIN" -4 -sS -m 180 --retry 1 \
+	local tg_ok=0
+	if [ -f "$tg_done_flag" ]; then
+		tg_ok=1
+	else
+		logger -t cctv_bot "Uploading ${video_file} (${f_size_disp}) for ${cam_name} -> Telegram..."
+		local res=$(printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$b_token" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
 			-F chat_id="$c_id" \
-			-F document=@"$video_file" \
+			-F video=@"$video_file" \
 			-F "caption=$cap;type=text/plain;charset=utf-8" \
-			"https://api.telegram.org/bot${b_token}/sendDocument" 2>&1)
+			-F supports_streaming="true" 2>&1)
+
+		if ! echo "$res" | grep -q '"ok":true'; then
+			logger -t cctv_bot "⚠️ sendVideo chưa nhận ok=true cho ${cam_name}, thử lại bằng sendDocument..."
+			res=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$b_token" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
+				-F chat_id="$c_id" \
+				-F document=@"$video_file" \
+				-F "caption=$cap;type=text/plain;charset=utf-8" 2>&1)
+		fi
+		if echo "$res" | grep -q '"ok":true'; then
+			tg_ok=1
+			touch "$tg_done_flag"
+		fi
 	fi
 
-	if echo "$res" | grep -q '"ok":true'; then
-		[ -n "$nas_path" ] && [ "$nas_ok" != "1" ] && logger -t cctv_bot "⚠️ Đã gửi Telegram xong nhưng lưu NAS thất bại — xóa clip tạm theo chính sách chống đầy bộ nhớ."
-		logger -t cctv_bot "✅ Đã tải clip ${cam_name} lên Telegram thành công! Xóa file tạm ngay."
-		rm -f "$video_file" 2>/dev/null
+	if [ "$tg_ok" = "1" ]; then
+		if [ -n "$nas_path" ] && [ "$nas_ok" != "1" ]; then
+			case "$video_file" in
+				/mnt/*)
+					logger -t cctv_bot "⚠️ Đã gửi Telegram xong nhưng lưu NAS thất bại — giữ clip trên /mnt/* để thử lại NAS!"
+					enforce_failed_cache_cap "$(dirname "$video_file")"
+					return 1
+					;;
+				*)
+					logger -t cctv_bot "⚠️ Đã gửi Telegram xong nhưng lưu NAS thất bại — xóa clip tạm tmpfs để chống OOM."
+					;;
+			esac
+		else
+			logger -t cctv_bot "✅ Đã tải clip ${cam_name} hoàn tất! Xóa file tạm ngay."
+		fi
+		rm -f "$video_file" "$nas_done_flag" "$tg_done_flag" 2>/dev/null
 		return 0
 	else
 		local err_preview=$(echo "$res" | head -c 200)

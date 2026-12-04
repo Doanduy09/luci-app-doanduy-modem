@@ -11,10 +11,12 @@ local MESH_UCI        = "doanduy_mesh"
 local DEFAULT_KEY     = "DoanduyMesh@2026!Sec"
 local ENC_TMP         = "/tmp/mesh_wifi_profile.enc"
 local ENC_WWW         = "/www/mesh_wifi_profile.enc"
-local PUB_HASH_FILE   = "/tmp/mesh_wifi_pub_hash"
-local APP_HASH_FILE   = "/tmp/doanduy_mesh_applied_wifi_hash"
-local ORIG_BACKUP     = "/etc/config/doanduy_mesh_orig_wifi.json"
-local SYNCED_HASH_OPT = "synced_wifi_hash"
+local PUB_HASH_FILE      = "/tmp/mesh_wifi_pub_hash"
+local PUB_CACHE_KEY_FILE = "/tmp/mesh_wifi_pub_cache.key"
+local APP_HASH_FILE      = "/tmp/doanduy_mesh_applied_wifi_hash"
+local ORIG_BACKUP        = "/etc/config/doanduy_mesh_orig_wifi.json"
+local SYNCED_HASH_OPT    = "synced_wifi_hash"
+local MAX_ENC_BYTES      = 65536
 
 local band, bxor, bor = bit.band, bit.bxor, bit.bor
 
@@ -68,32 +70,53 @@ local function sha256_raw(msg)
 	local h0, h1, h2, h3 = 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a
 	local h4, h5, h6, h7 = 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
 	local w = {}
+	local fl = math.floor
+	local sbyte = string.byte
+	local _bxor, _band = bxor, band
+	local _K = K
 
 	for off = 1, #msg, 64 do
 		for i = 0, 15 do
-			local b1, b2, b3, b4 = msg:byte(off + i * 4, off + i * 4 + 3)
+			local idx = off + i * 4
+			local b1, b2, b3, b4 = sbyte(msg, idx, idx + 3)
 			w[i] = ((b1 * 256 + b2) * 256 + b3) * 256 + b4
 		end
 		for i = 16, 63 do
 			local v15 = w[i - 15]
 			local v2  = w[i - 2]
-			local s0  = bxor(rotr(v15, 7), rotr(v15, 18), rsh(v15, 3))
-			local s1  = bxor(rotr(v2, 17), rotr(v2, 19), rsh(v2, 10))
-			w[i] = u32(w[i - 16] + u32(s0) + w[i - 7] + u32(s1))
+			local s0 = _bxor(
+				fl(v15 / 128) + (v15 % 128) * 33554432,
+				fl(v15 / 262144) + (v15 % 262144) * 16384,
+				fl(v15 / 8)
+			)
+			local s1 = _bxor(
+				fl(v2 / 131072) + (v2 % 131072) * 32768,
+				fl(v2 / 524288) + (v2 % 524288) * 8192,
+				fl(v2 / 1024)
+			)
+			w[i] = (w[i - 16] + (s0 % 4294967296) + w[i - 7] + (s1 % 4294967296)) % 4294967296
 		end
 		local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
 		for i = 0, 63 do
-			local S1  = bxor(rotr(e, 6), rotr(e, 11), rotr(e, 25))
-			local ch  = bxor(band(e, f), band(0xffffffff - e, g))
-			local t1  = u32(h + u32(S1) + u32(ch) + K[i + 1] + w[i])
-			local S0  = bxor(rotr(a, 2), rotr(a, 13), rotr(a, 22))
-			local maj = bxor(band(a, b), band(a, c), band(b, c))
-			local t2  = u32(u32(S0) + u32(maj))
-			h = g; g = f; f = e; e = u32(d + t1)
-			d = c; c = b; b = a; a = u32(t1 + t2)
+			local S1 = _bxor(
+				fl(e / 64) + (e % 64) * 67108864,
+				fl(e / 2048) + (e % 2048) * 2097152,
+				fl(e / 33554432) + (e % 33554432) * 128
+			)
+			local ch = _bxor(_band(e, f), _band(4294967295 - e, g))
+			local t1 = (h + (S1 % 4294967296) + (ch % 4294967296) + _K[i + 1] + w[i]) % 4294967296
+			local S0 = _bxor(
+				fl(a / 4) + (a % 4) * 1073741824,
+				fl(a / 8192) + (a % 8192) * 524288,
+				fl(a / 4194304) + (a % 4194304) * 1024
+			)
+			local maj = _bxor(_band(a, b), _band(a, c), _band(b, c))
+			local t2 = ((S0 % 4294967296) + (maj % 4294967296)) % 4294967296
+			h = g; g = f; f = e; e = (d + t1) % 4294967296
+			d = c; c = b; b = a; a = (t1 + t2) % 4294967296
 		end
-		h0 = u32(h0 + a); h1 = u32(h1 + b); h2 = u32(h2 + c); h3 = u32(h3 + d)
-		h4 = u32(h4 + e); h5 = u32(h5 + f); h6 = u32(h6 + g); h7 = u32(h7 + h)
+		h0 = (h0 + a) % 4294967296; h1 = (h1 + b) % 4294967296; h2 = (h2 + c) % 4294967296; h3 = (h3 + d) % 4294967296
+		h4 = (h4 + e) % 4294967296; h5 = (h5 + f) % 4294967296; h6 = (h6 + g) % 4294967296; h7 = (h7 + h) % 4294967296
 	end
 
 	return be32_str(h0) .. be32_str(h1) .. be32_str(h2) .. be32_str(h3)
@@ -104,7 +127,7 @@ local function to_hex(s)
 	return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end))
 end
 
-local function hmac_sha256(key, msg)
+local function hmac_prepare(key)
 	if #key > 64 then key = sha256_raw(key) end
 	if #key < 64 then key = key .. string.rep("\0", 64 - #key) end
 	local ipad, opad = {}, {}
@@ -113,7 +136,16 @@ local function hmac_sha256(key, msg)
 		ipad[i] = string.char(bxor(kb, 0x36))
 		opad[i] = string.char(bxor(kb, 0x5c))
 	end
-	return sha256_raw(table.concat(opad) .. sha256_raw(table.concat(ipad) .. msg))
+	return table.concat(ipad), table.concat(opad)
+end
+
+local function hmac_with_pads(ipad_s, opad_s, msg)
+	return sha256_raw(opad_s .. sha256_raw(ipad_s .. msg))
+end
+
+local function hmac_sha256(key, msg)
+	local ipad_s, opad_s = hmac_prepare(key)
+	return hmac_with_pads(ipad_s, opad_s, msg)
 end
 
 local function sha256_ctr(enc_key, nonce16, data)
@@ -147,16 +179,11 @@ end
 
 local function rand16()
 	local f = io.open("/dev/urandom", "rb")
-	if f then
-		local r = f:read(16)
-		f:close()
-		if r and #r == 16 then return r end
-	end
-	math.randomseed(os.time() + math.floor((os.clock() or 0) * 100000))
-	local up = ""
-	local uf = io.open("/proc/uptime", "r")
-	if uf then up = uf:read("*a") or ""; uf:close() end
-	return sha256_raw(tostring(os.time()) .. "|" .. up .. "|" .. tostring(math.random())):sub(1, 16)
+	if not f then return nil, "urandom_open_failed" end
+	local r = f:read(16)
+	f:close()
+	if not r or #r ~= 16 then return nil, "urandom_short_read" end
+	return r
 end
 
 local function shq(s)
@@ -183,13 +210,37 @@ local function read_file(path)
 	return c
 end
 
-local function write_atomic(path, content)
-	local tmp = path .. ".tmp"
-	local f = io.open(tmp, "wb")
-	if not f then return false end
-	f:write(content)
-	f:close()
-	os.rename(tmp, path)
+local function write_atomic(path, content, mode)
+	local pid = (nixio.getpid and nixio.getpid()) or 0
+	local tmp = path .. ".tmp." .. tostring(pid)
+	local old_mask
+	if mode and nixio.umask then
+		old_mask = nixio.umask(mode == 384 and "0077" or "0022")
+	end
+	local f, oerr = io.open(tmp, "wb")
+	if old_mask and nixio.umask then
+		pcall(nixio.umask, old_mask)
+	end
+	if not f then return false, oerr or "open_failed" end
+	if mode and nixio.fs and nixio.fs.chmod then
+		local cok, cerr = pcall(nixio.fs.chmod, tmp, mode)
+		if not cok then
+			f:close()
+			os.remove(tmp)
+			return false, cerr or "chmod_failed"
+		end
+	end
+	local wok, werr = f:write(content)
+	local cok, cerr = f:close()
+	if not wok or cok == false or cok == nil then
+		os.remove(tmp)
+		return false, werr or cerr or "write_failed"
+	end
+	local rok, rerr = os.rename(tmp, path)
+	if not rok then
+		os.remove(tmp)
+		return false, rerr or "rename_failed"
+	end
 	return true
 end
 
@@ -204,17 +255,27 @@ local function is_default_mesh_key(k)
 end
 
 local function remove_published_profile()
-	os.remove(ENC_WWW)
-	os.remove(ENC_TMP)
-	os.remove(PUB_HASH_FILE)
+	local ok = true
+	local errs = {}
+	for _, p in ipairs({ ENC_WWW, ENC_TMP, PUB_HASH_FILE, PUB_CACHE_KEY_FILE }) do
+		if nixio.fs.lstat(p) then
+			local rok, rerr = os.remove(p)
+			if not rok and nixio.fs.lstat(p) then
+				ok = false
+				errs[#errs + 1] = p .. ":" .. tostring(rerr or "unlink_failed")
+			end
+		end
+	end
+	return ok, (#errs > 0) and table.concat(errs, "; ") or nil
 end
 
 local function pbkdf2_sha256_block(pass, salt, iters)
-	local u = hmac_sha256(pass, salt .. "\0\0\0\1")
+	local ipad_s, opad_s = hmac_prepare(pass)
+	local u = hmac_with_pads(ipad_s, opad_s, salt .. "\0\0\0\1")
 	local acc = {}
 	for i = 1, 32 do acc[i] = u:byte(i) end
 	for _ = 2, iters do
-		u = hmac_sha256(pass, u)
+		u = hmac_with_pads(ipad_s, opad_s, u)
 		for i = 1, 32 do acc[i] = bxor(acc[i], u:byte(i)) end
 	end
 	local out = {}
@@ -357,14 +418,17 @@ local function profile_hash(prof)
 end
 
 local function backup_orig_wifi_once()
-	if nixio.fs.stat(ORIG_BACKUP) then return end
+	if nixio.fs.stat(ORIG_BACKUP) then
+		if nixio.fs and nixio.fs.chmod then
+			pcall(nixio.fs.chmod, ORIG_BACKUP, 384)
+		end
+		return
+	end
 	local prof = get_local_profile()
 	local js = cjson.encode(prof)
 	if js then
 		os.execute("mkdir -p /etc/config 2>/dev/null")
-		if write_atomic(ORIG_BACKUP, js .. "\n") and nixio.fs and nixio.fs.chmod then
-			pcall(nixio.fs.chmod, ORIG_BACKUP, 384)
-		end
+		write_atomic(ORIG_BACKUP, js .. "\n", 384)
 	end
 end
 
@@ -415,37 +479,48 @@ end
 local function encrypt_profile(prof, key_override)
 	local k = get_mesh_key(key_override)
 	if not k then return nil, "default_key_forbidden" end
-	local salt = rand16()
+	local salt, serr = rand16()
+	if not salt then return nil, serr or "urandom_failed" end
+	local nonce, nerr = rand16()
+	if not nonce then return nil, nerr or "urandom_failed" end
 	local enc_key, mac_key = get_mesh_secret_v2(k, salt)
 	local plain = cjson.encode(prof)
-	local nonce = rand16()
+	if not plain then return nil, "encode_failed" end
 	local ct    = sha256_ctr(enc_key, nonce, plain)
 	local mac   = to_hex(hmac_sha256(mac_key, salt .. nonce .. ct))
+	-- Opaque public revision derived from random salt/nonce/MAC (never hashes plaintext Wi-Fi passwords)
+	local rev   = to_hex(sha256_raw("DOANDUY_REV_V2|" .. salt .. nonce .. mac)):sub(1, 16)
 	return cjson.encode({
 		v     = 2,
-		hash  = profile_hash(prof),
+		hash  = rev,
 		salt  = bin.b64encode(salt),
 		nonce = bin.b64encode(nonce),
 		ct    = bin.b64encode(ct),
 		mac   = mac
-	})
+	}), rev
 end
 
 local function decrypt_profile(raw_json, key_override)
 	local k = get_mesh_key(key_override)
 	if not k then return nil, "default_key_forbidden" end
-	local env = cjson.decode(raw_json or "")
-	if type(env) ~= "table" or (env.v ~= 1 and env.v ~= 2) or not env.nonce or not env.ct or not env.mac then
+	if type(raw_json) ~= "string" or #raw_json == 0 or #raw_json > MAX_ENC_BYTES then
+		return nil, "invalid_size"
+	end
+	local env = cjson.decode(raw_json)
+	if type(env) ~= "table" or (env.v ~= 1 and env.v ~= 2)
+		or type(env.nonce) ~= "string" or type(env.ct) ~= "string" or type(env.mac) ~= "string"
+		or #env.nonce > 64 or #env.ct > MAX_ENC_BYTES or #env.mac ~= 64 then
 		return nil, "invalid_envelope"
 	end
 	local nonce = bin.b64decode(env.nonce)
 	local ct    = bin.b64decode(env.ct)
-	if not nonce or #nonce ~= 16 or not ct or #ct == 0 then
+	if not nonce or #nonce ~= 16 or not ct or #ct == 0 or #ct > MAX_ENC_BYTES then
 		return nil, "invalid_b64"
 	end
 	local enc_key, mac_key, mac_input
 	if env.v == 2 then
-		local salt = env.salt and bin.b64decode(env.salt) or nil
+		if type(env.salt) ~= "string" or #env.salt > 64 then return nil, "invalid_salt" end
+		local salt = bin.b64decode(env.salt)
 		if not salt or #salt ~= 16 then return nil, "invalid_salt" end
 		enc_key, mac_key = get_mesh_secret_v2(k, salt)
 		mac_input = salt .. nonce .. ct
@@ -454,21 +529,34 @@ local function decrypt_profile(raw_json, key_override)
 		mac_input = nonce .. ct
 	end
 	local expected_mac = to_hex(hmac_sha256(mac_key, mac_input))
-	if not ct_eq(expected_mac, tostring(env.mac)) then
+	if not ct_eq(expected_mac, env.mac) then
 		return nil, "hmac_mismatch"
 	end
 	local plain = sha256_ctr(enc_key, nonce, ct)
 	local prof  = cjson.decode(plain)
-	if type(prof) ~= "table" or not prof.ssid_2g then
+	if type(prof) ~= "table" or type(prof.ssid_2g) ~= "string" then
 		return nil, "invalid_payload"
 	end
-	return prof, profile_hash(prof)
+	local rev = (type(env.hash) == "string" and env.hash:match("^[0-9a-fA-F]+$") and #env.hash >= 8 and #env.hash <= 32)
+		and env.hash or to_hex(sha256_raw("DOANDUY_REV|" .. env.mac)):sub(1, 16)
+	return prof, rev
 end
 
 local function cmd_selftest()
 	local digest = to_hex(sha256_raw("abc"))
 	if digest ~= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" then
 		io.stderr:write("SHA256 mismatch: " .. digest .. "\n")
+		os.exit(1)
+	end
+	-- RFC 6070 / RFC 8018 PBKDF2-HMAC-SHA256 known-answer vectors
+	local v1 = to_hex(pbkdf2_sha256_block("password", "salt", 1))
+	if v1 ~= "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b" then
+		io.stderr:write("PBKDF2 iter=1 mismatch: " .. v1 .. "\n")
+		os.exit(1)
+	end
+	local v2 = to_hex(pbkdf2_sha256_block("password", "salt", 2))
+	if v2 ~= "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43" then
+		io.stderr:write("PBKDF2 iter=2 mismatch: " .. v2 .. "\n")
 		os.exit(1)
 	end
 	local sample = {
@@ -480,51 +568,98 @@ local function cmd_selftest()
 		os.exit(1)
 	end
 	local test_key = "CustomMeshClusterKey#9876"
-	local env_json = encrypt_profile(sample, test_key)
-	if not env_json or env_json:find("SecretPass@2026", 1, true) or env_json:find("TPT Lam", 1, true) then
+	local env_json, pub_rev = encrypt_profile(sample, test_key)
+	if not env_json or not pub_rev or env_json:find("SecretPass@2026", 1, true) or env_json:find("TPT Lam", 1, true) then
 		io.stderr:write("Plaintext leaked in ciphertext\n")
 		os.exit(1)
 	end
-	local dec, h = decrypt_profile(env_json, test_key)
-	if not dec or dec.ssid_2g ~= sample.ssid_2g or dec.key_5g ~= sample.key_5g or not h then
+	if pub_rev == profile_hash(sample) then
+		io.stderr:write("Public revision must be opaque, not raw password hash\n")
+		os.exit(1)
+	end
+	local dec, rev = decrypt_profile(env_json, test_key)
+	if not dec or dec.ssid_2g ~= sample.ssid_2g or dec.key_5g ~= sample.key_5g or rev ~= pub_rev then
 		io.stderr:write("Decrypt mismatch\n")
 		os.exit(1)
 	end
 	local env = cjson.decode(env_json)
 	env.mac = ("0"):rep(64)
-	local bad = decrypt_profile(cjson.encode(env), test_key)
-	if bad ~= nil then
+	if decrypt_profile(cjson.encode(env), test_key) ~= nil then
 		io.stderr:write("Tamper check failed\n")
+		os.exit(1)
+	end
+	if decrypt_profile('{"v":2,"salt":123,"nonce":"a","ct":"b","mac":"' .. ("0"):rep(64) .. '"}', test_key) ~= nil then
+		io.stderr:write("Type check failed\n")
+		os.exit(1)
+	end
+	if decrypt_profile(string.rep("A", MAX_ENC_BYTES + 10), test_key) ~= nil then
+		io.stderr:write("Oversize check failed\n")
 		os.exit(1)
 	end
 	print("OK")
 end
 
 local function ensure_www_symlink()
-	if not nixio.fs.stat(ENC_WWW) and nixio.fs.stat(ENC_TMP) then
+	if not nixio.fs.stat(ENC_TMP) then return false end
+	local lst = nixio.fs.lstat(ENC_WWW)
+	local target = (lst and lst.type == "lnk") and nixio.fs.readlink(ENC_WWW) or nil
+	if target == ENC_TMP then return true end
+	if lst then
+		local rok = os.remove(ENC_WWW)
+		if not rok and nixio.fs.lstat(ENC_WWW) then return false end
+	end
+	if nixio.fs.symlink then
+		nixio.fs.symlink(ENC_TMP, ENC_WWW)
+	else
 		os.execute("ln -sf " .. shq(ENC_TMP) .. " " .. shq(ENC_WWW) .. " 2>/dev/null")
 	end
+	local post = nixio.fs.lstat(ENC_WWW)
+	return post ~= nil and post.type == "lnk" and nixio.fs.readlink(ENC_WWW) == ENC_TMP
 end
 
 local function cmd_publish()
 	local k = get_mesh_key()
 	if not k then
-		remove_published_profile()
+		local ok, err = remove_published_profile()
+		if not ok then
+			io.stderr:write("Failed cleaning published profile: " .. tostring(err) .. "\n")
+		end
 		io.stderr:write("Skipping Wi-Fi profile publish: set a custom doanduy_mesh.mesh.key instead of the static default.\n")
 		return
 	end
 	local prof = get_local_profile()
 	local h = profile_hash(prof)
-	local prev = trim(read_file(PUB_HASH_FILE) or "")
-	if prev ~= h or not nixio.fs.stat(ENC_TMP) then
-		local enc = encrypt_profile(prof, k)
-		if enc then
-			write_atomic(ENC_TMP, enc)
-			write_atomic(PUB_HASH_FILE, h)
+	local key_fp = to_hex(sha256_raw(k)):sub(1, 16)
+	local cache_key = "v2|" .. key_fp .. "|" .. h
+	local prev_cache = trim(read_file(PUB_CACHE_KEY_FILE) or "")
+	local pub_rev = trim(read_file(PUB_HASH_FILE) or "")
+	if prev_cache ~= cache_key or pub_rev == "" or not nixio.fs.stat(ENC_TMP) then
+		local enc, rev = encrypt_profile(prof, k)
+		if not enc or not rev then
+			io.stderr:write("Encrypt failed: " .. tostring(rev) .. "\n")
+			os.exit(1)
+		end
+		local wok, werr = write_atomic(ENC_TMP, enc)
+		if not wok then
+			io.stderr:write("Write failed: " .. tostring(werr) .. "\n")
+			os.exit(1)
+		end
+		if not ensure_www_symlink() then
+			io.stderr:write("Symlink verification failed\n")
+			os.exit(1)
+		end
+		if not write_atomic(PUB_HASH_FILE, rev) or not write_atomic(PUB_CACHE_KEY_FILE, cache_key, 384) then
+			io.stderr:write("Cache marker write failed\n")
+			os.exit(1)
+		end
+		pub_rev = rev
+	else
+		if not ensure_www_symlink() then
+			io.stderr:write("Symlink repair failed\n")
+			os.exit(1)
 		end
 	end
-	ensure_www_symlink()
-	print(h)
+	print(pub_rev)
 end
 
 local function cmd_sync(master_ip, expected_hash)
@@ -562,20 +697,20 @@ local function cmd_sync(master_ip, expected_hash)
 	end
 
 	local url = "http://" .. master_ip .. "/mesh_wifi_profile.enc"
-	local raw = exec_read("uclient-fetch -q -T 2 -O - " .. shq(url) .. " 2>/dev/null")
+	local raw = exec_read("uclient-fetch -q -T 2 -O - " .. shq(url) .. " 2>/dev/null | head -c " .. tostring(MAX_ENC_BYTES + 1))
 	if raw == "" then
-		raw = exec_read("curl -fsSL --max-time 2 " .. shq(url) .. " 2>/dev/null")
+		raw = exec_read("curl -fsSL --max-time 2 " .. shq(url) .. " 2>/dev/null | head -c " .. tostring(MAX_ENC_BYTES + 1))
 	end
-	if raw == "" then os.exit(1) end
+	if raw == "" or #raw > MAX_ENC_BYTES then os.exit(1) end
 
-	local prof, h = decrypt_profile(raw)
+	local prof, rev = decrypt_profile(raw)
 	if not prof then os.exit(1) end
 
 	backup_orig_wifi_once()
 	local changed = apply_profile_to_local(prof)
 	if changed == nil then os.exit(1) end
 	local post_h = profile_hash(get_local_profile())
-	write_atomic(APP_HASH_FILE, h)
+	if not write_atomic(APP_HASH_FILE, rev) then os.exit(1) end
 	if synced_h ~= post_h then
 		os.execute("/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT .. "=" .. post_h) .. " && /sbin/uci -q commit " .. MESH_UCI)
 	end
@@ -589,8 +724,10 @@ local function cmd_summary()
 	local h = profile_hash(prof)
 	local pub_h = trim(read_file(PUB_HASH_FILE) or "")
 	local app_h = trim(read_file(APP_HASH_FILE) or "")
+	local synced_h = trim(uci_get(MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT))
 	local enc = prof.enc_5g ~= "" and prof.enc_5g or prof.enc_2g
 	local has_key = (prof.key_5g ~= "" or prof.key_2g ~= "")
+	local opaque_rev = (pub_h ~= "" and pub_h) or (app_h ~= "" and app_h) or ""
 	print(cjson.encode({
 		sync_mode        = sync_mode,
 		ssid_2g          = prof.ssid_2g,
@@ -601,9 +738,9 @@ local function cmd_summary()
 		has_key          = has_key,
 		has_key_2g       = (prof.key_2g ~= ""),
 		has_key_5g       = (prof.key_5g ~= ""),
-		wifi_hash        = h,
+		wifi_hash        = opaque_rev,
 		default_mesh_key = is_default_mesh_key(uci_get(MESH_UCI .. ".mesh.key")),
-		synced           = (sync_mode == "master" and (app_h == h or pub_h == h))
+		synced           = (sync_mode == "master" and (pub_h ~= "" or (app_h ~= "" and synced_h == h)))
 	}))
 end
 
@@ -701,6 +838,7 @@ local function cmd_set_wifi()
 		ssid_5g = s5, enc_5g = enc5, key_5g = key5
 	})
 	os.remove(PUB_HASH_FILE)
+	os.remove(PUB_CACHE_KEY_FILE)
 
 	print(cjson.encode({
 		success    = true,
@@ -750,7 +888,11 @@ elseif action == "summary" then
 elseif action == "set_wifi" then
 	cmd_set_wifi()
 elseif action == "unpublish" then
-	remove_published_profile()
+	local ok, err = remove_published_profile()
+	if not ok then
+		io.stderr:write("Unpublish failed: " .. tostring(err) .. "\n")
+		os.exit(1)
+	end
 elseif action == "restore_orig" then
 	cmd_restore_orig()
 else

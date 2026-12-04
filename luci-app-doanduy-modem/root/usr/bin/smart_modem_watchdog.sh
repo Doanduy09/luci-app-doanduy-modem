@@ -207,7 +207,7 @@ local f = io.open(outpath, 'w')
 if f then f:write('chat_id=' .. cid .. '&parse_mode=HTML&text=' .. enc); f:close() end
 LUAPOST
     if [ -f "$pfile" ]; then
-        ( curl -4 --http1.1 -s -m 8 -d @"$pfile" "https://api.telegram.org/bot${token}/sendMessage" >/dev/null 2>&1; rm -f "$pfile" 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
+        ( printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | curl -4 --http1.1 -s -m 8 -K - -d @"$pfile" >/dev/null 2>&1; rm -f "$pfile" 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
     fi
 }
 
@@ -795,31 +795,32 @@ EOF
             local gstatus=""
             gstatus=$(wd_at_cmd "$port" "AT!GSTATUS?" 3 2>/dev/null)
             if printf '%s' "$gstatus" | grep -q "!GSTATUS:"; then
-                rsrp=$(printf '%s\n' "$gstatus" | sed -n 's/.*NR5G RSRP (dBm):[[:space:]]*\([-0-9]*\).*/\1/p' | head -n 1)
-                [ -z "$rsrp" ] && rsrp=$(printf '%s\n' "$gstatus" | sed -n 's/.*PCC RxM RSRP:[[:space:]]*\([-0-9]*\).*/\1/p' | head -n 1)
-                sinr=$(printf '%s\n' "$gstatus" | sed -n 's/.*NR5G SINR (dB):[[:space:]]*\([-0-9.]*\).*/\1/p' | cut -d'.' -f1 | head -n 1)
-                [ -z "$sinr" ] && sinr=$(printf '%s\n' "$gstatus" | sed -n 's/.*SINR (dB):[[:space:]]*\([-0-9.]*\).*/\1/p' | cut -d'.' -f1 | head -n 1)
+                rsrp=$(printf '%s\n' "$gstatus" | sed -n 's/.*NR5G RSRP (dBm):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1)
+                [ -z "$rsrp" ] && rsrp=$(printf '%s\n' "$gstatus" | sed -n 's/.*PCC RxM RSRP:[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1)
+                sinr=$(printf '%s\n' "$gstatus" | sed -n 's/.*NR5G SINR (dB):[[:space:]]*\(-\?[0-9][0-9.]*\).*/\1/p' | head -n 1)
+                [ -z "$sinr" ] && sinr=$(printf '%s\n' "$gstatus" | grep -i "SINR (dB):" | grep -vi "NR5G" | sed -n 's/.*SINR (dB):[[:space:]]*\(-\?[0-9][0-9.]*\).*/\1/p' | head -n 1)
             fi
         fi
     fi
-    [ -z "$sinr" ] && sinr="15"
-    [ -z "$rsrp" ] && rsrp="-85"
 
-    local need_handover=0
-    # Nếu SINR < 3dB hoặc RSRP < -115dBm, dự báo suy hao và chuẩn bị chuyển cell
-    if [ "$sinr" -lt 3 ] 2>/dev/null || [ "$rsrp" -lt -115 ] 2>/dev/null; then
-        need_handover=1
-        echo "$(date '+%Y-%m-%d %H:%M:%S') [PREEMPTIVE_5G] Cảnh báo suy hao sóng: SINR=${sinr}dB, RSRP=${rsrp}dBm. Dự báo rớt sóng trước 3s!" >> "$LOG_FILE"
+    local need_handover=0 status_str="unknown"
+    if [ -n "$sinr" ] || [ -n "$rsrp" ]; then
+        status_str="monitored"
+        # Compare floats accurately via awk (no synthetic fallback values when readings absent)
+        if awk -v s="${sinr:-999}" -v r="${rsrp:-0}" 'BEGIN{exit ((s!="" && s+0 < 3) || (r!="" && r+0 < -115)) ? 0 : 1}' 2>/dev/null; then
+            need_handover=1
+            echo "$(date '+%Y-%m-%d %H:%M:%S') [PREEMPTIVE_5G] Cảnh báo suy hao sóng: SINR=${sinr:-?}dB, RSRP=${rsrp:-?}dBm. Dự báo rớt sóng trước 3s!" >> "$LOG_FILE"
+        fi
     fi
 
     cat << EOF > /tmp/preemptive_5g.json.tmp
 {
     "preemptive_handover_active": true,
-    "sinr_db": "$sinr",
-    "rsrp_dbm": "$rsrp",
+    "sinr_db": "${sinr:-}",
+    "rsrp_dbm": "${rsrp:-}",
     "need_handover": $need_handover,
     "timestamp": $cur_ts,
-    "status": "monitored"
+    "status": "$status_str"
 }
 EOF
     mv -f /tmp/preemptive_5g.json.tmp /tmp/preemptive_5g.json 2>/dev/null
@@ -1369,7 +1370,7 @@ while true; do
         fi
         if watchdog_interface_enabled "$ACT_IFACE" "$if_json" && [ "$up_sec" -ge 90 ] && [ "$if_state" != "true" ] && [ "$if_pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && [ ! -f /tmp/sms_sending.lock ]; then
             echo "$(date): [Interface Guard] ⚠️ Phát hiện giao diện $ACT_IFACE đang TẮT/DỪNG! Tự động bật lại ngay lập tức (ifup $ACT_IFACE)..." >> "$LOG_FILE"
-            ubus call network.interface."$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
+            ubus call network.interface."$ACT_IFACE" up 2>/dev/null 8>&- || ifup "$ACT_IFACE" 2>/dev/null 8>&-
             sleep 2
         fi
     fi

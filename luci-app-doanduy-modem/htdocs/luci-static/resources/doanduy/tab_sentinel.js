@@ -5,7 +5,7 @@
 'require rpc';
 'require ui';
 
-var callSetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'save', params: ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'emergency_phone', 'gemini_api_key', 'tailscale_auth_key', 'cloud_remote', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'cameras', 'nas_targets'] });
+var callSetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'save', params: ['expected_revision', 'tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'emergency_phone', 'gemini_api_key', 'tailscale_auth_key', 'cloud_remote', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'cameras', 'nas_targets'] });
 var callLoadVaultKeys     = rpc.declare({ object: 'doanduy.vault', method: 'get', expect: { } });
 var callScanCameras       = rpc.declare({ object: 'doanduy.vault', method: 'scanCameras', expect: { } });
 var callScanNas           = rpc.declare({ object: 'doanduy.vault', method: 'scanNas', expect: { } });
@@ -23,6 +23,8 @@ return baseclass.extend({
         var sentinelConfig = ctx.sentinelConfig || {};
         var remoteState = ctx.remoteState || {};
         var vaultLoaded = !!(sentinelConfig && sentinelConfig.success === true);
+        var vaultRevision = (vaultLoaded && typeof sentinelConfig.revision === 'number') ? sentinelConfig.revision : 0;
+        var saveSeq = 0;
         var camerasDirty = false;
         var nasDirty = false;
 
@@ -34,6 +36,7 @@ return baseclass.extend({
         function createMultiKeyManager(opts) {
             function normKeyItem(x, i) {
                 return {
+                    id: (x && x.id) ? String(x.id) : '',
                     label: (x && x.label) || '',
                     key: (x && x.key) || '',
                     has_key: !!(x && (x.has_key || (x.key && String(x.key).trim() !== ''))),
@@ -44,8 +47,8 @@ return baseclass.extend({
             var items = (Array.isArray(opts.initial) && opts.initial.length > 0)
                 ? opts.initial.map(normKeyItem)
                 : ((opts.fallbackKey || opts.fallbackHasKey)
-                    ? [{ label: opts.defaultPrefix + ' #1', key: opts.fallbackKey || '', has_key: true, key_hint: opts.fallbackHint || '', saved_idx: 0 }]
-                    : [{ label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 }]);
+                    ? [{ id: opts.legacyId || '', label: opts.defaultPrefix + ' #1', key: opts.fallbackKey || '', has_key: true, key_hint: opts.fallbackHint || '', saved_idx: 0 }]
+                    : [{ id: '', label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 }]);
             var box = E('div', { style: 'display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;' });
 
             function redraw() {
@@ -115,7 +118,7 @@ return baseclass.extend({
                 class: 'btn cbi-button',
                 style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #93c5fd; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
                 click: function() {
-                    items.push({ label: opts.defaultPrefix + ' #' + (items.length + 1), key: '', has_key: false, key_hint: '', saved_idx: -1 });
+                    items.push({ id: '', label: opts.defaultPrefix + ' #' + (items.length + 1), key: '', has_key: false, key_hint: '', saved_idx: -1 });
                     redraw();
                     if (opts.onChange) opts.onChange();
                 }
@@ -127,9 +130,9 @@ return baseclass.extend({
                     if (Array.isArray(arr) && arr.length > 0) {
                         items = arr.map(normKeyItem);
                     } else if (fb || fbHas) {
-                        items = [{ label: opts.defaultPrefix + ' #1', key: fb || '', has_key: true, key_hint: fbHint || '', saved_idx: 0 }];
+                        items = [{ id: opts.legacyId || '', label: opts.defaultPrefix + ' #1', key: fb || '', has_key: true, key_hint: fbHint || '', saved_idx: 0 }];
                     } else {
-                        items = [{ label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 }];
+                        items = [{ id: '', label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 }];
                     }
                     redraw();
                 },
@@ -665,6 +668,7 @@ return baseclass.extend({
         // Quản Lý Telegram Bot Không Giới Hạn (Đa Kênh / Đa Tài Khoản)
         function normBotObj(b, i) {
             return {
+                id: (b && b.id) ? String(b.id) : '',
                 name: (b && b.name) || ('Bot #' + (i + 1)),
                 token: (b && b.token) || '',
                 has_token: !!(b && (b.has_token || (b.token && String(b.token).trim() !== ''))),
@@ -836,6 +840,7 @@ return baseclass.extend({
             fallbackKey: sentinelConfig.tailscale_auth_key,
             fallbackHasKey: !!sentinelConfig.has_tailscale_auth_key,
             fallbackHint: sentinelConfig.tailscale_auth_key_hint || '',
+            legacyId: 'ts_legacy',
             onChange: function() { if (typeof syncTsSelectOptions === 'function') syncTsSelectOptions(); }
         });
 
@@ -846,18 +851,27 @@ return baseclass.extend({
             var prev = tsSelect.value;
             tsSelect.innerHTML = '';
             var keys = tailscaleMgr.getItems().filter(function(x) { return (x.key || '').trim() !== '' || x.has_key; });
+            var validVals = [];
             if (keys.length === 0) {
                 tsSelect.appendChild(E('option', { value: '' }, '-- Chưa có Key (nhập vào Kho Key ngay bên dưới) --'));
             } else {
                 keys.forEach(function(x, i) {
                     var rawK = (x.key || '').trim();
                     var hint = rawK ? ('***' + rawK.slice(-4)) : (x.key_hint || 'Đã lưu');
-                    var optVal = rawK || ('saved:' + (typeof x.saved_idx === 'number' && x.saved_idx >= 0 ? x.saved_idx : i));
+                    var refId = (x.id && String(x.id).trim() !== '') ? String(x.id).trim() : String((typeof x.saved_idx === 'number' && x.saved_idx >= 0) ? x.saved_idx : i);
+                    var optVal = rawK || ('saved:' + refId);
                     var lbl = (x.label || ('Tailscale #' + (i + 1))) + ' (' + hint + ')';
                     tsSelect.appendChild(E('option', { value: optVal }, [lbl]));
+                    validVals.push(optVal);
                 });
             }
-            if (prev) tsSelect.value = prev;
+            if (prev && validVals.indexOf(prev) !== -1) {
+                tsSelect.value = prev;
+            } else if (validVals.length > 0) {
+                tsSelect.value = validVals[0];
+            } else {
+                tsSelect.value = '';
+            }
         }
         syncTsSelectOptions();
 
@@ -1129,7 +1143,7 @@ return baseclass.extend({
                     }, '⏹️ Tắt Tailscale')
                 ])
             ];
-            if (st.tailscale_auth_url && /^https:\/\//i.test(st.tailscale_auth_url) && !st.tailscale_up) {
+            if (st.tailscale_auth_url && /^https:\/\/(login|controlplane)\.tailscale\.com\//i.test(st.tailscale_auth_url) && !st.tailscale_up) {
                 tsItems.push(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700;' }, [
                     '🔗 Bấm để xác thực & thêm Router vào Tailscale: ',
                     E('a', { href: st.tailscale_auth_url, target: '_blank', rel: 'noopener noreferrer', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, [st.tailscale_auth_url])
@@ -1194,6 +1208,10 @@ return baseclass.extend({
         renderRemotePanel(remoteState);
 
         function executeSaveAllConfig(triggerBtn, idleLabel) {
+            if (!vaultLoaded) {
+                ui.addNotification(null, E('p', ['⚠️ Chưa nạp được dữ liệu Vault hiện tại (mạng chậm hoặc timeout). Hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault" trước khi lưu để tránh ghi đè mất dữ liệu cũ!']), 'error');
+                return Promise.resolve();
+            }
             var t_own = teleOwnerInput.value.trim() || 'Anh Duy';
             var t_emg = emgPhoneInput.value.trim();
             var t_cl = cloudRemoteInput.value.trim();
@@ -1228,6 +1246,7 @@ return baseclass.extend({
                 var c = (b.chat_id || '').trim();
                 if ((t || b.has_token) && c) {
                     cleanBots.push({
+                        id: b.id || '',
                         name: n,
                         token: t,
                         keep_secret: !!(b.has_token && !t),
@@ -1243,6 +1262,7 @@ return baseclass.extend({
                 var l = (g.label || '').trim() || ('Gemini #' + (i + 1));
                 if (k || g.has_key) {
                     cleanGemini.push({
+                        id: g.id || '',
                         label: l,
                         key: k,
                         keep_secret: !!(g.has_key && !k),
@@ -1257,6 +1277,7 @@ return baseclass.extend({
                 var l = (t.label || '').trim() || ('Tailscale #' + (i + 1));
                 if (k || t.has_key) {
                     cleanTailscale.push({
+                        id: t.id || '',
                         label: l,
                         key: k,
                         keep_secret: !!(t.has_key && !k),
@@ -1286,32 +1307,35 @@ return baseclass.extend({
                 }
             });
 
-            // Never wipe previously saved vault arrays/secrets if initial Vault load failed/timed out
-            var sendBots = (!vaultLoaded && cleanBots.length === 0) ? null : cleanBots;
-            var sendGemini = (!vaultLoaded && cleanGemini.length === 0) ? null : cleanGemini;
-            var sendTailscale = (!vaultLoaded && cleanTailscale.length === 0) ? null : cleanTailscale;
-            var sendCameras = (!vaultLoaded && !camerasDirty) ? null : cleanCameras;
-            var sendNas = (!vaultLoaded && !nasDirty && cleanNasTargets.length === 0) ? null : cleanNasTargets;
-
+            var mySeq = ++saveSeq;
             triggerBtn.textContent = '⏳ Đang lưu...';
             triggerBtn.disabled = true;
-            return callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, sendBots, sendGemini, sendTailscale, sendCameras, sendNas).then(function(r) {
-                triggerBtn.textContent = idleLabel;
-                triggerBtn.disabled = false;
-                callLoadVaultKeys().then(function(vr) {
-                    if (vr && vr.success) {
+            return callSetSentinelConfig(vaultRevision || 0, t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
+                if (!r || r.success !== true) {
+                    triggerBtn.textContent = idleLabel;
+                    triggerBtn.disabled = false;
+                    ui.addNotification(null, E('p', ['❌ ' + ((r && r.message) || 'Lưu cấu hình thất bại!')]), 'error');
+                    return;
+                }
+                if (typeof r.revision === 'number') vaultRevision = r.revision;
+                return callLoadVaultKeys().then(function(vr) {
+                    if (mySeq === saveSeq && vr && vr.success) {
                         vaultLoaded = true;
+                        if (typeof vr.revision === 'number') vaultRevision = vr.revision;
                         camerasDirty = false;
                         nasDirty = false;
                         applyVaultData(vr);
                     }
-                }).catch(function() {});
-                syncTsSelectOptions();
-                if (t_ts) {
-                    refreshRemotePanel();
-                    setTimeout(function() { refreshRemotePanel(); }, 2000);
-                }
-                ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!']), 'info');
+                }).catch(function() {}).then(function() {
+                    triggerBtn.textContent = idleLabel;
+                    triggerBtn.disabled = false;
+                    syncTsSelectOptions();
+                    if (t_ts) {
+                        refreshRemotePanel();
+                        setTimeout(function() { refreshRemotePanel(); }, 2000);
+                    }
+                    ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!']), 'info');
+                });
             }).catch(function(err) {
                 triggerBtn.textContent = idleLabel;
                 triggerBtn.disabled = false;
@@ -1320,6 +1344,7 @@ return baseclass.extend({
         }
 
         function applyVaultData(r) {
+            if (typeof r.revision === 'number') vaultRevision = r.revision;
             if (r.tg_owner_name) teleOwnerInput.value = r.tg_owner_name;
             emgPhoneInput.value = r.emergency_phone || '';
             cloudRemoteInput.value = r.cloud_remote || '';
@@ -1361,22 +1386,40 @@ return baseclass.extend({
 
         var saveAllSentinelBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
+            disabled: !vaultLoaded,
             style: 'font-weight: 750; font-size: 13px; padding: 9px 22px; border-radius: 6px;',
             click: function() { return executeSaveAllConfig(saveAllSentinelBtn, '💾 Lưu Toàn Bộ Cấu Hình, Kho Key & Từ Xa'); }
         }, '💾 Lưu Toàn Bộ Cấu Hình, Kho Key & Từ Xa');
 
+        var vaultLoadWarn = E('div', {
+            style: (vaultLoaded ? 'display: none;' : 'display: block;') + ' background: #fef2f2; color: #991b1b; border: 1.5px solid #fca5a5; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; font-weight: 700;'
+        }, '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".');
+
+        function markVaultReady(r) {
+            vaultLoaded = true;
+            if (typeof r.revision === 'number') vaultRevision = r.revision;
+            camerasDirty = false;
+            nasDirty = false;
+            vaultLoadWarn.style.display = 'none';
+            saveAllSentinelBtn.disabled = false;
+            applyVaultData(r);
+        }
+
+        if (!vaultLoaded) {
+            callLoadVaultKeys().then(function(r) {
+                if (r && r.success) markVaultReady(r);
+            }).catch(function() {});
+        }
+
         var loadVaultBtn = E('button', {
             class: 'btn cbi-button',
-            style: 'font-weight: 750; font-size: 13px; padding: 9px 18px; border-radius: 6px; background: #f0fdf4; color: #166534; border: 1.5px solid #86efac; cursor: pointer;',
+            style: 'font-size: 13px; font-weight: 750; padding: 9px 18px; border-radius: 6px; background: #f0fdf4; color: #166534; border: 1.5px solid #86efac; cursor: pointer;',
             click: function() {
                 loadVaultBtn.textContent = '⏳ Đang nạp Vault...';
                 callLoadVaultKeys().then(function(r) {
                     loadVaultBtn.textContent = '⚡ Nạp Lại Toàn Bộ Key Từ Vault';
                     if (r && r.success) {
-                        vaultLoaded = true;
-                        camerasDirty = false;
-                        nasDirty = false;
-                        applyVaultData(r);
+                        markVaultReady(r);
                         refreshRemotePanel();
                         ui.addNotification(null, E('p', ['✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!']), 'info');
                     } else {
@@ -1394,6 +1437,7 @@ return baseclass.extend({
 
         var sentinelTabContent = E('div', { class: 'cbi-section', style: 'display: none; padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;' }, [
             E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, '🤖 Telegram, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa'),
+            vaultLoadWarn,
             E('div', { style: 'border: 1px solid #f1f5f9; border-radius: 8px; padding: 16px; background: #fafafa; margin-bottom: 14px;' }, [
                 E('div', { style: 'font-weight: 800; font-size: 14.5px; margin-bottom: 12px; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;' }, '🔑 Thông Tin Chủ Sở Hữu & Hệ Thống (Zero-Leak Vault):'),
                 E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;' }, [

@@ -378,18 +378,61 @@ return baseclass.extend({
             }
         }, '🔄 Mở Khóa Toàn Bộ');
 
-        // 5.2. Live Serving Cell Telemetry Card (tận dụng callGetCellInfo sẵn có)
+        // 5.2. Live Serving Cell Telemetry Card + Pure-SVG RF Sparkline & Thermal Guard
         var cellGridBox = E('div', {});
         var cellActionBox = E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;' });
+        var cellReqGen = 0;
+
+        function fetchCellSafe() {
+            var myGen = ++cellReqGen;
+            return callGetCellInfo().then(function(ci) {
+                if (myGen === cellReqGen) renderCellGrid(ci);
+                return ci;
+            });
+        }
+
+        function buildRfSparklineSvg(history) {
+            if (!Array.isArray(history) || history.length < 2) return null;
+            var ns = 'http://www.w3.org/2000/svg';
+            var w = 320, h = 54, pad = 4;
+            var svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+            svg.setAttribute('width', '100%');
+            svg.setAttribute('height', String(h));
+            svg.style.display = 'block';
+            function makeLine(vals, minV, maxV, stroke) {
+                var pts = [];
+                var n = vals.length;
+                for (var i = 0; i < n; i++) {
+                    var v = Number(vals[i]);
+                    if (!isFinite(v)) continue;
+                    var clamped = Math.max(minV, Math.min(maxV, v));
+                    var x = pad + (i / Math.max(1, n - 1)) * (w - pad * 2);
+                    var y = h - pad - ((clamped - minV) / (maxV - minV)) * (h - pad * 2);
+                    pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+                }
+                if (pts.length < 2) return;
+                var pl = document.createElementNS(ns, 'polyline');
+                pl.setAttribute('fill', 'none');
+                pl.setAttribute('stroke', stroke);
+                pl.setAttribute('stroke-width', '2');
+                pl.setAttribute('stroke-linecap', 'round');
+                pl.setAttribute('stroke-linejoin', 'round');
+                pl.setAttribute('points', pts.join(' '));
+                svg.appendChild(pl);
+            }
+            makeLine(history.map(function(p) { return p.rsrp; }), -125, -65, '#2563eb');
+            makeLine(history.map(function(p) { return p.sinr; }), -5, 35, '#16a34a');
+            return svg;
+        }
 
         var refreshCellBtn = E('button', {
             class: 'btn cbi-button',
             style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #ffffff; border: 1px solid #cbd5e1; cursor: pointer;',
             click: function() {
                 refreshCellBtn.textContent = '⏳ Đang quét...';
-                callGetCellInfo().then(function(ci) {
+                fetchCellSafe().then(function() {
                     refreshCellBtn.textContent = '🔄 Làm Mới Cell';
-                    renderCellGrid(ci);
                 }).catch(function(err) {
                     refreshCellBtn.textContent = '🔄 Làm Mới Cell';
                     ui.addNotification(null, E('p', ['❌ Lỗi đọc thông số Cell: ' + err]), 'error');
@@ -408,7 +451,9 @@ return baseclass.extend({
                         if (!confirm('Khóa cứng vào trạm BTS đang bắt? Lưu ý: nếu trạm bảo trì có thể mất sóng tới khi bấm Mở Khóa.')) return;
                         callSetCellLock('lock').then(function(r) {
                             ui.addNotification(null, E('p', [(r && r.message) || 'Đã khóa trạm BTS!']), (r && r.success === false) ? 'error' : 'info');
-                            callGetCellInfo().then(renderCellGrid).catch(function() {});
+                            fetchCellSafe().catch(function() {});
+                        }).catch(function(err) {
+                            ui.addNotification(null, E('p', ['❌ Lỗi khóa trạm BTS: ' + err]), 'error');
                         });
                     }
                 }, '📌 Khóa Trạm BTS (Quectel)'));
@@ -418,7 +463,9 @@ return baseclass.extend({
                     click: function() {
                         callSetCellLock('unlock').then(function(r) {
                             ui.addNotification(null, E('p', [(r && r.message) || 'Đã mở khóa trạm BTS!']), (r && r.success === false) ? 'error' : 'info');
-                            callGetCellInfo().then(renderCellGrid).catch(function() {});
+                            fetchCellSafe().catch(function() {});
+                        }).catch(function(err) {
+                            ui.addNotification(null, E('p', ['❌ Lỗi mở khóa trạm BTS: ' + err]), 'error');
                         });
                     }
                 }, '🔓 Mở Khóa Trạm'));
@@ -430,10 +477,22 @@ return baseclass.extend({
         function renderCellGrid(ci) {
             ci = ci || {};
             cellGridBox.innerHTML = '';
-            var lockStateBadge = ci.is_cell_locked ? E('span', {
-                style: 'display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: #fef3c7; color: #92400e; border: 1px solid #fde68a; margin-bottom: 10px;'
-            }, ['📌 Đang khóa Cell: ' + (ci.locked_details || 'Active')]) : null;
-            if (lockStateBadge) cellGridBox.appendChild(lockStateBadge);
+            var badgeRow = E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px;' });
+            if (ci.is_cell_locked) {
+                badgeRow.appendChild(E('span', {
+                    style: 'display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: #fef3c7; color: #92400e; border: 1px solid #fde68a;'
+                }, ['📌 Đang khóa Cell: ' + (ci.locked_details || 'Active')]));
+            }
+            if (ci.modem_temp && String(ci.modem_temp).trim() !== '') {
+                var th = ci.thermal_state || 'normal';
+                var tBg = (th === 'hot') ? '#fee2e2' : ((th === 'warm') ? '#fef3c7' : '#dcfce7');
+                var tFg = (th === 'hot') ? '#991b1b' : ((th === 'warm') ? '#92400e' : '#166534');
+                var tLbl = (th === 'hot') ? '🔥 Nóng — cần kiểm tra tản nhiệt' : ((th === 'warm') ? '🟡 Ấm' : '🟢 Bình thường');
+                badgeRow.appendChild(E('span', {
+                    style: 'display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: ' + tBg + '; color: ' + tFg + ';'
+                }, ['🌡️ Nhiệt độ Modem: ' + ci.modem_temp + '°C • ' + tLbl]));
+            }
+            if (badgeRow.childNodes.length > 0) cellGridBox.appendChild(badgeRow);
 
             cellGridBox.appendChild(E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px;' }, [
                 E('div', { style: 'background: #ffffff; border: 1px solid #dbeafe; border-radius: 8px; padding: 10px 12px;' }, [
@@ -453,6 +512,19 @@ return baseclass.extend({
                     ])
                 ])
             ]));
+            var sparkSvg = buildRfSparklineSvg(ci.rf_history);
+            if (sparkSvg) {
+                cellGridBox.appendChild(E('div', { style: 'margin-top: 10px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px;' }, [
+                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;' }, [
+                        E('span', {}, ['📈 Biểu Đồ Sóng RAM-Only (' + ci.rf_history.length + ' mẫu gần nhất, 0 ghi Flash)']),
+                        E('span', {}, [
+                            E('span', { style: 'color: #2563eb; margin-right: 10px;' }, '━ RSRP (dBm)'),
+                            E('span', { style: 'color: #16a34a;' }, '━ SINR (dB)')
+                        ])
+                    ]),
+                    sparkSvg
+                ]));
+            }
             renderCellActions(ci);
         }
         renderCellGrid(cellRes);

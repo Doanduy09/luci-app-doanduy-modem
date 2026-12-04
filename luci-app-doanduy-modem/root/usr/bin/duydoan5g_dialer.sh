@@ -20,6 +20,14 @@ force_apn="${3:-0}"
 user_device="$4"
 
 [ -n "$interface" ] || exit 1
+if [ -n "${DUYDOAN5G_CRED_FILE:-}" ] && [ -f "$DUYDOAN5G_CRED_FILE" ]; then
+    _cf_val() { awk -F= -v k="$1" '$1==k{print substr($0,index($0,"=")+1); exit}' "$DUYDOAN5G_CRED_FILE" 2>/dev/null; }
+    [ -z "$pincode" ] && pincode=$(_cf_val pincode)
+    [ -z "$username" ] && username=$(_cf_val username)
+    [ -z "$password" ] && password=$(_cf_val password)
+    rm -f "$DUYDOAN5G_CRED_FILE" 2>/dev/null
+    unset DUYDOAN5G_CRED_FILE
+fi
 [ -z "$pincode" ] && pincode=$(uci -q get "network.${interface}.pincode" 2>/dev/null)
 [ -z "$username" ] && username=$(uci -q get "network.${interface}.username" 2>/dev/null)
 [ -z "$password" ] && password=$(uci -q get "network.${interface}.password" 2>/dev/null)
@@ -406,7 +414,7 @@ safe_at_once() {
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             (
                 exec 7>&- 8>&-
-                acquire_fd_lock 9 3 || true
+                acquire_fd_lock 9 3 || exit 11
                 export _MODEM_AT_LOCKED=1
                 if [ -x /usr/bin/read_pcie_sms.lua ]; then
                     run_to 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null && exit 0
@@ -421,7 +429,7 @@ safe_at_once() {
         *)
             (
                 exec 7>&- 8>&-
-                acquire_fd_lock 9 3 || true
+                acquire_fd_lock 9 3 || exit 11
                 export _MODEM_AT_LOCKED=1
                 if command -v stty >/dev/null 2>&1; then
                     stty -F "$port" 115200 raw -echo -echoe -echok -echoctl -echoke -icrnl -onlcr 2>/dev/null || true
@@ -824,9 +832,14 @@ META_MODEL='$(san_meta "${m_model:-$usb_mfg}")'
 META_REV='$(san_meta "$m_rev")'
 META_IMEI='$(san_meta "$m_imei")'
 EOF
-    mv -f "$meta_tmp" "/tmp/duydoan5g_modem_meta_${interface}" 2>/dev/null || true
-    cp -f "/tmp/duydoan5g_modem_meta_${interface}" "/tmp/.duydoan5g_modem_meta.$$" 2>/dev/null && \
-        mv -f "/tmp/.duydoan5g_modem_meta.$$" /tmp/duydoan5g_modem_meta 2>/dev/null || true
+    if mv -f "$meta_tmp" "/tmp/duydoan5g_modem_meta_${interface}" 2>/dev/null; then
+        if cp -f "/tmp/duydoan5g_modem_meta_${interface}" "/tmp/.duydoan5g_modem_meta.$$" 2>/dev/null; then
+            mv -f "/tmp/.duydoan5g_modem_meta.$$" /tmp/duydoan5g_modem_meta 2>/dev/null || rm -f "/tmp/.duydoan5g_modem_meta.$$" 2>/dev/null
+        fi
+    else
+        rm -f "$meta_tmp" 2>/dev/null
+        logger -t duydoan5g "Warning: failed to publish modem metadata for $interface"
+    fi
 }
 
 log_ca_aggregation_status() {
@@ -1607,6 +1620,15 @@ reexec_on_vanish() {
     exec 7>&-
     # The replacement opens a fresh descriptor for this same lock file.
     exec 8>&-
+    if [ -n "$pincode" ] || [ -n "$username" ] || [ -n "$password" ]; then
+        local cred_f="/tmp/.duydoan5g_cred_${interface}.$$"
+        (
+            umask 077
+            printf 'pincode=%s\nusername=%s\npassword=%s\n' "$pincode" "$username" "$password" > "$cred_f"
+            chmod 600 "$cred_f"
+        )
+        export DUYDOAN5G_CRED_FILE="$cred_f"
+    fi
     exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device"
 }
 
@@ -1616,13 +1638,20 @@ run_mtk_pcie_dial() {
         return 1
     fi
     logger -t duydoan5g "Starting MTK PCIe MBIM dialer on $IFNAME (Ctrl: $CTRL_DEV, APN: $apn)"
-    local rf_state
+    local rf_state mtk_caps_streak=0
     while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         detach_bridge_master
         rf_state=$(timeout 5 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
         [ "$rf_state" = "off" ] && timeout 5 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
         touch "$DIALING_FLAG"
-        run_native_mbim
+        if run_native_mbim; then
+            mtk_caps_streak=0
+        elif [ "$MBIM_LAST_FAIL_STAGE" = "caps" ]; then
+            mtk_caps_streak=$((mtk_caps_streak + 1))
+            recover_stalled_mbim_caps "$mtk_caps_streak" || true
+        else
+            mtk_caps_streak=0
+        fi
         rm -f "$DIALING_FLAG"
         sleep 2
     done

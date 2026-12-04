@@ -323,18 +323,26 @@ local function write_inbox_json(final_list)
         table.insert(formatted, string.format("%s\nMSG: %d\nFrom: %s\nDate/Time: %s\n%s",
             st_label, m.id or 1, m.sender or "?", m.timestamp or "", m.body or ""))
     end
-    local tmp_path = "/tmp/sms_inbox.json.tmp"
+    local pid = (nixio.getpid and nixio.getpid()) or 0
+    local tmp_path = "/tmp/sms_inbox.json.tmp." .. tostring(pid)
     local out_f = io.open(tmp_path, "w")
     if out_f then
+        local payload
         if #formatted > 0 then
             local combined = table.concat(formatted, "\n\n")
             local esc = combined:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\r', ''):gsub('\n', '\\n'):gsub('\t', '\\t'):gsub('[%z\1-\31]', '')
-            out_f:write('"' .. esc .. '"')
+            payload = '"' .. esc .. '"'
         else
-            out_f:write('"Hộp thư trống hoặc chưa có tin nhắn mới."')
+            payload = '"Hộp thư trống hoặc chưa có tin nhắn mới."'
         end
-        out_f:close()
-        os.rename(tmp_path, "/tmp/sms_inbox.json")
+        local wok = out_f:write(payload)
+        local cok = out_f:close()
+        if wok and cok ~= false then
+            local rok = os.rename(tmp_path, "/tmp/sms_inbox.json")
+            if not rok then os.remove(tmp_path) end
+        else
+            os.remove(tmp_path)
+        end
     end
     return formatted
 end
@@ -385,6 +393,7 @@ end
 
 local function read_qmi_sms(dev)
     local raw_messages = {}
+    local ok_cj, cjson = pcall(require, "cjson.safe")
     local ok, err = pcall(function()
         if not dev:match("^/dev/[A-Za-z0-9_.-]+$") then return end
         for _, st in ipairs({"me", "sim"}) do
@@ -397,7 +406,22 @@ local function read_qmi_sms(dev)
                     if h_msg then
                         local json_str = h_msg:read("*a") or ""
                         h_msg:close()
-                        if json_str:find('"sender"') then
+                        local obj = (ok_cj and cjson) and cjson.decode(json_str) or nil
+                        if type(obj) == "table" and obj.sender then
+                            local body = ""
+                            if type(obj["ucs-2"]) == "string" and #obj["ucs-2"] > 0 then
+                                body = ucs2_to_utf8(obj["ucs-2"])
+                            elseif type(obj.text) == "string" then
+                                body = obj.text:gsub("\r", "")
+                            end
+                            table.insert(raw_messages, {
+                                id = tonumber(id), storage = st, sender = tostring(obj.sender):gsub("@", ""),
+                                timestamp = tostring(obj.timestamp or ""), body = body,
+                                ref = tonumber(obj.concat_ref),
+                                part = tonumber(obj.concat_part),
+                                parts = tonumber(obj.concat_parts)
+                            })
+                        elseif json_str:find('"sender"') then
                             local sender = json_str:match('"sender"%s*:%s*"([^"]*)"') or "Tong Dai"
                             local ts = json_str:match('"timestamp"%s*:%s*"([^"]*)"') or ""
                             local text = json_str:match('"text"%s*:%s*"([^"]*)"')
@@ -756,23 +780,40 @@ elseif mode == "delete" then
     local fd = open_at_fd(at_port)
     if not fd then os.exit(1) end
     local st = (del_storage == "SM" or del_storage == "sim") and "SM" or "ME"
-    send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500)
+    local cpms_resp = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500) or ""
+    if not cpms_resp:find("OK", 1, true) then
+        fd:close()
+        os.exit(1)
+    end
+    local deleted_any, had_err = false, false
     for idx in del_indices:gmatch("%d+") do
-        send_raw_at(fd, "AT+CMGD=" .. idx, 2000)
+        local r = send_raw_at(fd, "AT+CMGD=" .. idx, 2000) or ""
+        if r:find("OK", 1, true) then
+            deleted_any = true
+        else
+            had_err = true
+        end
     end
     fd:close()
-    os.exit(0)
+    os.exit((deleted_any and not had_err) and 0 or 1)
 elseif mode == "delete_all" then
     if not at_port then os.exit(1) end
     local fd = open_at_fd(at_port)
     if not fd then os.exit(1) end
+    local any_ok = false
     for _, st in ipairs({"ME", "SM"}) do
-        send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500)
-        send_raw_at(fd, "AT+CMGD=1,4", 3000)
+        local cpms_resp = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500) or ""
+        if cpms_resp:find("OK", 1, true) then
+            local r = send_raw_at(fd, "AT+CMGD=1,4", 3000) or ""
+            if r:find("OK", 1, true) then any_ok = true end
+        end
     end
     fd:close()
-    write_inbox_json({})
-    os.exit(0)
+    if any_ok then
+        write_inbox_json({})
+        os.exit(0)
+    end
+    os.exit(1)
 else
     if qmi_device then
         read_qmi_sms(qmi_device)

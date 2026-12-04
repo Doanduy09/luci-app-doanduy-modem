@@ -952,9 +952,14 @@ return baseclass.extend({
             ])
         ]);
 
-        setInterval(function() {
-            if (pane.style.display !== 'none' && document.body.contains(pane)) {
-                refreshMesh();
+        var meshMountedOnce = false;
+        var meshPollTimer = setInterval(function() {
+            var inDom = document.body.contains(pane);
+            if (inDom) {
+                meshMountedOnce = true;
+                if (pane.style.display !== 'none') refreshMesh();
+            } else if (meshMountedOnce) {
+                clearInterval(meshPollTimer);
             }
         }, 5000);
 

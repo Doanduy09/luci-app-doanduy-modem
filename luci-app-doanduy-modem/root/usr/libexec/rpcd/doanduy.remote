@@ -137,26 +137,63 @@ case "$1" in
 			tailscaleUp)
 				key=$(echo "$input" | jsonfilter -e '$.authkey' 2>/dev/null | tr -d '\r\n"'\'' ')
 				case "$key" in
-					saved:[0-9]*)
-						idx="${key#saved:}"
+					saved:*)
+						ref="${key#saved:}"
 						key=""
-						if [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
-							key=$(ucode - /etc/config/doanduy_vault_multi.json "$idx" << 'UCODE_TS_KEY' 2>/dev/null || true
+						if [ -z "$ref" ]; then
+							echo '{"success":false,"message":"Mã tham chiếu Tailscale Key không hợp lệ — vui lòng nạp lại Vault!"}'
+							exit 0
+						fi
+						if [ "$ref" = "ts_legacy" ]; then
+							key=$(read_tailscale_key)
+						fi
+						if [ -z "$key" ] && [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
+							key=$(ucode - /etc/config/doanduy_vault_multi.json "$ref" << 'UCODE_TS_KEY' 2>/dev/null || true
 import { readfile } from 'fs';
-try {
-	let d = json(readfile(ARGV[0]) || '{}');
-	let i = +ARGV[1];
-	let arr = d.tailscale_keys || [];
-	if (i >= 0 && i < length(arr) && arr[i] && arr[i].key) printf('%s', arr[i].key);
-} catch(e) {}
+let raw = readfile(ARGV[0]);
+if (!raw) exit(1);
+let d = json(raw);
+if (type(d) != 'object') exit(1);
+let ref = ARGV[1] || '';
+let arr = (type(d.tailscale_keys) == 'array') ? d.tailscale_keys : [];
+for (let i = 0; i < length(arr); i++) {
+	let item = arr[i] || {};
+	let sid = (item.id && '' + item.id != '') ? ('' + item.id) : ('ts_' + (i + 1));
+	if (sid == ref && item.key) {
+		printf('%s', item.key);
+		exit(0);
+	}
+}
+if (match(ref, /^[0-9]+$/)) {
+	let i = +ref;
+	if (i >= 0 && i < length(arr) && arr[i] && arr[i].key) {
+		printf('%s', arr[i].key);
+		exit(0);
+	}
+}
+exit(2);
 UCODE_TS_KEY
 )
+						fi
+						if [ -z "$key" ] && [ "$ref" = "0" ]; then
+							key=$(read_tailscale_key)
+						fi
+						if [ -z "$key" ]; then
+							echo '{"success":false,"message":"Tailscale Key đã chọn không còn tồn tại trong Vault — hãy bấm Nạp Lại Vault và chọn lại!"}'
+							exit 0
 						fi
 						;;
 				esac
 				funnel=$(echo "$input" | jsonfilter -e '$.enable_funnel' 2>/dev/null)
 				if [ -x /usr/bin/doanduy_remote_auto.sh ]; then
-					/usr/bin/doanduy_remote_auto.sh up "$key" "$funnel"
+					if [ -n "$key" ]; then
+						_ts_kf="/tmp/.ts_key_rpc_$$"
+						(umask 077; printf '%s\n' "$key" > "$_ts_kf" && chmod 600 "$_ts_kf")
+						TS_KEY_INPUT_FILE="$_ts_kf" /usr/bin/doanduy_remote_auto.sh up "" "$funnel"
+						rm -f "$_ts_kf" 2>/dev/null
+					else
+						/usr/bin/doanduy_remote_auto.sh up "" "$funnel"
+					fi
 				else
 					echo '{"success":false,"message":"Thiếu /usr/bin/doanduy_remote_auto.sh"}'
 				fi

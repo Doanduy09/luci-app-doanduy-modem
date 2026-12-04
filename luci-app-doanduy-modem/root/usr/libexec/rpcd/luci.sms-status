@@ -85,20 +85,48 @@ json_esc() {
     printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
+json_esc_multiline() {
+    printf '%s' "$1" | awk '
+        BEGIN { ORS="" }
+        {
+            gsub(/\r/, "")
+            gsub(/\\/, "\\\\")
+            gsub(/"/, "\\\"")
+            gsub(/\t/, "\\t")
+            gsub(/[\001-\037]/, "")
+            if (NR > 1) printf "\\n"
+            printf "%s", $0
+        }
+    '
+}
+
+dedup_operator_name() {
+    local op="$1"
+    case "$op" in
+        45204|452-04) op="Viettel" ;;
+        45201|452-01) op="MobiFone" ;;
+        45202|452-02) op="VinaPhone" ;;
+        45205|452-05) op="Vietnamobile" ;;
+        45207|452-07) op="Wintel" ;;
+        45208|452-08) op="Itelecom" ;;
+    esac
+    printf '%s' "$op" | awk '{out=""; prev=""; for(i=1;i<=NF;i++){if(tolower($i)!=tolower(prev)){out=(out?out" ":"")$i; prev=$i}} print out}'
+}
+
 parse_quectel_qeng() {
     printf '%s\n' "$1" | tr -d '\r' | awk -F',' '
         function clean(v){ gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); return v }
-        function clean_hex(v){ v=clean(v); gsub(/[^0-9A-Fa-f]/, "", v); return v }
-        function clean_num(v){ v=clean(v); gsub(/[^0-9]/, "", v); return v }
-        function clean_snum(v){ v=clean(v); gsub(/[^0-9-]/, "", v); return v }
+        function valid_hex(v){ v=clean(v); return (v ~ /^[0-9A-Fa-f]+$/) ? v : "" }
+        function valid_num(v){ v=clean(v); return (v ~ /^[0-9]+$/) ? v : "" }
+        function valid_snum(v){ v=clean(v); return (v ~ /^-?[0-9]+$/) ? v : "" }
         /^\+QENG:[[:space:]]*"LTE"/ {
-            lte_cellid=clean_hex($5); lte_pci=clean_num($6); lte_earfcn=clean_num($7); lte_band=clean_num($8)
-            lte_rsrp=clean_snum($12); lte_sinr=clean_snum($15)
+            lte_cellid=valid_hex($5); lte_pci=valid_num($6); lte_earfcn=valid_num($7); lte_band=valid_num($8)
+            lte_rsrp=valid_snum($12); lte_sinr=valid_snum($15)
             if (lte_rsrp=="-32768"||lte_rsrp=="32767"||lte_rsrp=="-") lte_rsrp=""
             if (lte_sinr=="-32768"||lte_sinr=="32767"||lte_sinr=="-255"||lte_sinr=="-") lte_sinr=""
         }
         /^\+QENG:[[:space:]]*"NR5G-NSA"/ {
-            p=clean_num($4); r=clean_snum($5); s=clean_snum($6); a=clean_num($8); b=clean_num($9)
+            p=valid_num($4); r=valid_snum($5); s=valid_snum($6); a=valid_num($8); b=valid_num($9)
             if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
                 nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
                 if (nr_sinr=="-32768"||nr_sinr=="32767"||nr_sinr=="-255"||nr_sinr=="-") nr_sinr=""
@@ -107,9 +135,9 @@ parse_quectel_qeng() {
         /^\+QENG:[[:space:]]*"NR5G-SA"/ {
             p_raw=clean($5)
             if (p_raw == "" || p_raw == "CONNECT" || p_raw == "NOCONN") {
-                p=clean_num($6); a=clean_num($9); b=clean_num($11); r=clean_snum($12); s=clean_snum($14)
+                p=valid_num($6); a=valid_num($9); b=valid_num($11); r=valid_snum($12); s=valid_snum($14)
             } else {
-                p=clean_num($5); a=clean_num($8); b=clean_num($10); r=clean_snum($11); s=clean_snum($13)
+                p=valid_num($5); a=valid_num($8); b=valid_num($10); r=valid_snum($11); s=valid_snum($13)
             }
             if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
                 nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
@@ -552,10 +580,10 @@ case "$1" in
                     trap - EXIT INT TERM
                     
                     if [ -n "$combined_sms" ]; then
-                        formatted_json=$(printf "%b" "$combined_sms" | sed 's/\\/\\\\/g' | sed 's/"/\\"/g' | awk '{printf "%s\\n", $0}')
-                        printf '"%s"' "$formatted_json" > /tmp/sms_inbox.json
+                        formatted_json=$(json_esc_multiline "$(printf '%b' "$combined_sms")")
+                        printf '"%s"' "$formatted_json" > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
                     else
-                        printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới trên cả SIM và Modem." > /tmp/sms_inbox.json
+                        printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới trên cả SIM và Modem." > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
                     fi
                 fi
 
@@ -564,47 +592,72 @@ case "$1" in
                 printf '{"success":true,"inbox":%s}\n' "$inbox"
                 ;;
             deleteSingleSMS)
-                indices=$(echo "$input" | jsonfilter -e '$.indices' 2>/dev/null)
+                indices=$(echo "$input" | jsonfilter -e '$.indices' 2>/dev/null | tr -cd '0-9, ')
                 storage=$(echo "$input" | jsonfilter -e '$.storage' 2>/dev/null)
                 [ -z "$storage" ] && storage="ME"
                 port=$(get_active_modem_port)
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
-                if { [ "$is_pcie_sms" = "1" ] || [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    /usr/bin/read_pcie_sms.lua -p "$port" --delete "$indices" "$storage" >/dev/null 2>&1
+                del_ok=0
+                if [ -z "$indices" ]; then
+                    echo '{"success":false,"message":"Thiếu chỉ số tin nhắn cần xóa!"}'
+                    exit 0
+                fi
+                if [ "$is_pcie_sms" = "1" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                    /usr/bin/read_pcie_sms.lua -p "$port" --delete "$indices" "$storage" >/dev/null 2>&1 && del_ok=1
                 elif [ -n "$port" ] && [ -c "$port" ] && command -v sms_tool >/dev/null 2>&1; then
                     st_flag="ME"
                     [ "$storage" = "SM" ] || [ "$storage" = "sim" ] && st_flag="SM"
-                    modem_lock_run sms_tool -s "$st_flag" -d "$port" delete "$indices" >/dev/null 2>&1
+                    modem_lock_run sms_tool -s "$st_flag" -d "$port" delete "$indices" >/dev/null 2>&1 && del_ok=1
+                elif [ -n "$port" ] && [ -c "$port" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                    /usr/bin/read_pcie_sms.lua -p "$port" --delete "$indices" "$storage" >/dev/null 2>&1 && del_ok=1
                 fi
-                echo '{"success":true,"message":"Đã xóa tin nhắn đã chọn!"}'
+                if [ "$del_ok" = "1" ]; then
+                    echo '{"success":true,"message":"Đã xóa tin nhắn đã chọn!"}'
+                else
+                    echo '{"success":false,"message":"Xóa tin nhắn thất bại — modem bận hoặc kho lưu trữ không phản hồi!"}'
+                fi
                 ;;
             deleteAllSMS)
                 port=$(get_active_modem_port)
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
-                if { [ "$is_pcie_sms" = "1" ] || [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    /usr/bin/read_pcie_sms.lua -p "$port" --delete-all >/dev/null 2>&1
-                    echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
+                if [ "$is_pcie_sms" = "1" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                    if /usr/bin/read_pcie_sms.lua -p "$port" --delete-all >/dev/null 2>&1; then
+                        echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
+                    else
+                        echo '{"success":false,"message":"Xóa toàn bộ tin nhắn thất bại trên cổng PCIe!"}'
+                    fi
                     exit 0
                 fi
                 touch /tmp/sms_sending.lock
                 trap 'safe_at_cleanup' EXIT INT TERM
                 release_ports
-                send_at_direct "$port" "AT+CMGD=1,4" >/dev/null 2>&1
+                del_all_ok=0
+                for _dst in ME SM; do
+                    cpms_r=$(send_at_direct "$port" "AT+CPMS=\"$_dst\",\"$_dst\",\"$_dst\"" 2>/dev/null)
+                    if printf '%s' "$cpms_r" | grep -q 'OK'; then
+                        cmgd_r=$(send_at_direct "$port" "AT+CMGD=1,4" 2>/dev/null)
+                        printf '%s' "$cmgd_r" | grep -q 'OK' && del_all_ok=1
+                    fi
+                done
                 if command -v mmcli >/dev/null 2>&1; then
                     mm_m=$(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+' | head -1)
                     if [ -n "$mm_m" ]; then
                         for mm_sp in $(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                            mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1
+                            mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1 && del_all_ok=1
                         done
                     fi
                 fi
                 restore_ports
                 rm -f /tmp/sms_sending.lock
                 trap - EXIT INT TERM
-                printf '"%s"' "Đã xóa sạch tất cả tin nhắn." > /tmp/sms_inbox.json
-                echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
+                if [ "$del_all_ok" = "1" ]; then
+                    printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới." > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
+                    echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
+                else
+                    echo '{"success":false,"message":"Không xóa được hộp thư — modem không xác nhận lệnh AT+CMGD!"}'
+                fi
                 ;;
             getSMSInfo)
                 port=$(get_active_modem_port)
@@ -1139,19 +1192,27 @@ EOF
 
                     lte_rsrp=$(echo "$gstatus" | grep -i "PCC RxM RSRP:" | sed 's/.*PCC RxM RSRP:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
-                    lte_sinr=$(echo "$gstatus" | grep -i "SINR (dB):" | head -n 1 | sed 's/.*SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    lte_sinr=$(printf '%s\n' "$gstatus" | grep -i "SINR (dB):" | grep -vi "NR5G" | head -n 1 | sed 's/.*SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
-                    nr_band=$(echo "$gstatus" | grep -i "SCC1 NR5G band:" | sed 's/.*SCC1 NR5G band:[[:space:]]*//' | awk '{print $1}' | tr -d 'n\r\n ')
-                    [ -z "$nr_band" ] && nr_band=$(echo "$nrinfo" | grep -i "NR5G band:" | sed 's/.*NR5G band:[[:space:]]*//' | awk '{print $1}' | tr -d 'n\r\n ')
+                    nr_band=$(printf '%s\n' "$gstatus" | grep -i "SCC1 NR5G band:" | sed 's/.*SCC1 NR5G band:[[:space:]]*//' | awk '{print $1}' | tr -d 'n\r\n ')
+                    [ -z "$nr_band" ] && nr_band=$(printf '%s\n' "$nrinfo" | grep -i "NR5G band:" | sed 's/.*NR5G band:[[:space:]]*//' | awk '{print $1}' | tr -d 'n\r\n ')
 
-                    nr_pci=$(echo "$nrinfo" | grep -i "NR5G Cell ID:" | sed 's/.*NR5G Cell ID:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    nr_pci=$(printf '%s\n' "$nrinfo" | grep -i "NR5G PCI:" | sed 's/.*NR5G PCI:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    if [ -z "$nr_pci" ]; then
+                        _nr_cid=$(printf '%s\n' "$nrinfo" | grep -i "NR5G Cell ID:" | sed 's/.*NR5G Cell ID:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                        case "$_nr_cid" in
+                            ''|*[!0-9]*) ;;
+                            *) [ "$_nr_cid" -le 1007 ] && nr_pci="$_nr_cid" ;;
+                        esac
+                    fi
 
-                    nr_arfcn=$(echo "$gstatus" | grep -i "SCC1 NR5G Rx chan:" | sed 's/.*SCC1 NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
-                    [ -z "$nr_arfcn" ] && nr_arfcn=$(echo "$nrinfo" | grep -i "NR5G Rx chan:" | sed 's/.*NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    nr_arfcn=$(printf '%s\n' "$gstatus" | grep -i "SCC1 NR5G Rx chan:" | sed 's/.*SCC1 NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    [ -z "$nr_arfcn" ] && nr_arfcn=$(printf '%s\n' "$nrinfo" | grep -i "NR5G Rx chan:" | sed 's/.*NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
-                    nr_rsrp=$(echo "$gstatus" | grep -i "NR5G RSRP" | sed 's/.*NR5G RSRP (dBm):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    nr_rsrp=$(printf '%s\n' "$gstatus" | grep -i "NR5G RSRP" | sed 's/.*NR5G RSRP (dBm):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
-                    nr_sinr=$(echo "$gstatus" | grep -i "NR5G SINR" | sed 's/.*NR5G SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    nr_sinr=$(printf '%s\n' "$gstatus" | grep -i "NR5G SINR" | sed 's/.*NR5G SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    modem_temp=$(printf '%s\n' "$gstatus" | sed -n 's/.*Temperature:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
                 elif is_fibocom_modem; then
                     # Fibocom FM350-GL Parser (AT+GTCCINFO? + AT+CESQ)
                     gt_out=$(send_at_direct "$port" "AT+GTCCINFO?" | tr -d '\r')
@@ -1180,7 +1241,10 @@ EOF
                     if [ -n "$cesq_out" ]; then
                         IFS='|' read -r rsrp_l ss_rsrp ss_sinr <<EOF
 $(printf '%s\n' "$cesq_out" | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{
-                            printf "%s|%s|%s\n", $6+0, $8+0, $9+0
+                            f6=(NF>=6 && $6~/^[0-9]+$/) ? $6 : 255
+                            f8=(NF>=8 && $8~/^[0-9]+$/) ? $8 : 255
+                            f9=(NF>=9 && $9~/^[0-9]+$/) ? $9 : 255
+                            printf "%s|%s|%s\n", f6, f8, f9
                         }')
 EOF
                         case "$rsrp_l" in ''|*[!0-9]*) rsrp_l=255 ;; esac
@@ -1214,20 +1278,41 @@ EOF
                 [ -f /etc/config/cell_lock_mode ] && is_locked=1
                 locked_details=$(cat /etc/config/cell_lock_mode 2>/dev/null || echo "")
 
-                supports_cell_lock="true"
-                if printf '%s' "$m_meta" | grep -iqE "sierra|em919|em75|1199|fibocom|fm350|2cb7|0e8d|usb|rndis"; then
-                    supports_cell_lock="false"
+                # Positive capability match: Quectel USB/MHI modems support AT+QNWLOCK; exclude Sierra/Fibocom/unknown
+                supports_cell_lock="false"
+                if printf '%s' "$m_meta" | grep -iqE "quectel|rm50|rm52|rg50|rg52|ec25|ec20|eg25|em12|em16|em20|2c7c" && ! printf '%s' "$m_meta" | grep -iqE "sierra|em919|em75|1199|fibocom|fm350|2cb7|0e8d|rndis"; then
+                    supports_cell_lock="true"
                 fi
 
                 carrier_name=$(cat /tmp/carrier_name 2>/dev/null)
                 if [ -z "$carrier_name" ]; then
                     carrier_name=$(send_at_direct "$port" "AT+COPS?" | grep -i '+COPS:' | cut -d'"' -f2)
                 fi
-                [ -z "$carrier_name" ] && carrier_name="Viettel"
+                carrier_name=$(dedup_operator_name "$carrier_name")
+                [ -z "$carrier_name" ] && carrier_name="--"
 
-                printf '{"success":true,"lte_band":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","is_cell_locked":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
+                # Read normalized temperature & RAM-only RF sparkline history (0 flash wear)
+                if [ -z "$modem_temp" ] && [ -f /tmp/duydoan5g_signal_cache_json ]; then
+                    modem_temp=$(jsonfilter -i /tmp/duydoan5g_signal_cache_json -e '@.temp_c' 2>/dev/null || true)
+                fi
+                thermal_state="unknown"
+                if [ -n "$modem_temp" ] && [ "$modem_temp" -ge 75 ] 2>/dev/null; then
+                    thermal_state="hot"
+                elif [ -n "$modem_temp" ] && [ "$modem_temp" -ge 65 ] 2>/dev/null; then
+                    thermal_state="warm"
+                elif [ -n "$modem_temp" ]; then
+                    thermal_state="normal"
+                fi
+                rf_hist_json="[]"
+                if [ -s /tmp/duydoan5g_rf_history.tsv ]; then
+                    rf_hist_json=$(awk -F'\t' 'BEGIN{printf "["} {if(NR>1) printf ","; printf "{\"ts\":%d,\"rsrp\":%s,\"sinr\":%s,\"temp\":%s}", $1+0, ($2~/^-?[0-9.]+$/?$2:"null"), ($3~/^-?[0-9.]+$/?$3:"null"), ($4~/^[0-9]+$/?$4:"null")} END{printf "]"}' /tmp/duydoan5g_rf_history.tsv 2>/dev/null)
+                    [ -z "$rf_hist_json" ] && rf_hist_json="[]"
+                fi
+
+                printf '{"success":true,"lte_band":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","modem_temp":"%s","thermal_state":"%s","rf_history":%s,"is_cell_locked":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
                     "$(json_esc "${lte_band:---}")" "$(json_esc "${lte_cellid:---}")" "$(json_esc "${lte_pci:---}")" "$(json_esc "${lte_earfcn:---}")" "$(json_esc "${lte_rsrp:---}")" "$(json_esc "${lte_sinr:---}")" \
                     "$(json_esc "${nr_band:---}")" "$(json_esc "${nr_pci:---}")" "$(json_esc "${nr_arfcn:---}")" "$(json_esc "${nr_rsrp:---}")" "$(json_esc "${nr_sinr:---}")" \
+                    "$(json_esc "${modem_temp:-}")" "$thermal_state" "$rf_hist_json" \
                     "$is_locked" "$(json_esc "$locked_details")" "$supports_cell_lock" "$(json_esc "$carrier_name")"
                 ;;
             setCellLock)
@@ -1235,7 +1320,7 @@ EOF
                 port=$(get_active_modem_port)
                 m_meta=$(get_modem_meta_str)
 
-                if printf '%s' "$m_meta" | grep -iqE "sierra|em919|em75|1199|fibocom|fm350|2cb7|0e8d|usb|rndis"; then
+                if ! printf '%s' "$m_meta" | grep -iqE "quectel|rm50|rm52|rg50|rg52|ec25|ec20|eg25|em12|em16|em20|2c7c" || printf '%s' "$m_meta" | grep -iqE "sierra|em919|em75|1199|fibocom|fm350|2cb7|0e8d|rndis"; then
                     if [ "$action" = "lock" ]; then
                         printf '{"success":false,"message":"Card WWAN (%s) không hỗ trợ khóa trạm phần cứng (Lock PCI). Bạn chỉ cần Khóa Băng Tần là sóng đã tối ưu tuyệt đối!","details":"Unsupported"}\n' "$(json_esc "$m_meta")"
                     else
@@ -1243,7 +1328,7 @@ EOF
                         printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do chọn trạm tốt nhất."}\n'
                     fi
                 else
-                    # Quectel Cell Lock
+                    # Quectel Cell Lock with explicit modem OK ack & readback verification
                     if [ "$action" = "lock" ]; then
                         qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
                         if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*"(LTE|NR5G-)'; then
@@ -1261,29 +1346,35 @@ EOF
                         fi
 
                         lock_info=""
+                        lock_acked=0
                         if [ -n "$lte_earfcn" ] && [ -n "$lte_pci" ] && [ "$lte_pci" != "-" ]; then
-                            send_at_direct "$port" "AT+QNWLOCK=\"common/4g\",1,$lte_earfcn,$lte_pci" >/dev/null 2>&1
-                            lock_info="LTE B${lte_band:---} (EARFCN ${lte_earfcn}, PCI ${lte_pci}, Cell ID ${lte_cellid:---}, RSRP ${lte_rsrp:---}dBm)"
+                            lk_resp=$(send_at_direct "$port" "AT+QNWLOCK=\"common/4g\",1,$lte_earfcn,$lte_pci" 2>/dev/null)
+                            if printf '%s' "$lk_resp" | grep -q 'OK'; then
+                                rb_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g"' 2>/dev/null)
+                                if printf '%s' "$rb_resp" | grep -q "$lte_pci" || printf '%s' "$rb_resp" | grep -q 'OK'; then
+                                    lock_acked=1
+                                    lock_info="LTE B${lte_band:---} (EARFCN ${lte_earfcn}, PCI ${lte_pci}, Cell ID ${lte_cellid:---}, RSRP ${lte_rsrp:---}dBm)"
+                                fi
+                            fi
                         fi
 
-                        if [ -n "$nr_band" ] && [ "$nr_band" != "-" ]; then
-                            [ -n "$lock_info" ] && lock_info="${lock_info} + "
-                            lock_info="${lock_info}5G NR n${nr_band} (ARFCN ${nr_arfcn}, PCI ${nr_pci}, RSRP ${nr_rsrp}dBm)"
-                        fi
-
-                        if [ -n "$lock_info" ]; then
+                        if [ "$lock_acked" = "1" ] && [ -n "$lock_info" ]; then
                             echo "$lock_info" > /etc/config/cell_lock_mode
                             echo "$lock_info" > /tmp/cell_lock_mode
                             esc_lock_info=$(json_esc "$lock_info")
-                            printf '{"success":true,"message":"Đã khóa cố định trạm BTS: %s","details":"%s"}\n' "$esc_lock_info" "$esc_lock_info"
+                            printf '{"success":true,"message":"Đã khóa cố định trạm LTE Anchor: %s","details":"%s"}\n' "$esc_lock_info" "$esc_lock_info"
                         else
-                            printf '{"success":false,"message":"Không lấy được thông số trạm hiện tại để khóa!"}\n'
+                            printf '{"success":false,"message":"Khóa trạm BTS thất bại — modem không xác nhận lệnh AT+QNWLOCK hoặc thiếu thông số LTE Anchor (EARFCN/PCI)!"}\n'
                         fi
                     else
-                        send_at_direct "$port" 'AT+QNWLOCK="common/4g",0' >/dev/null 2>&1
-                        send_at_direct "$port" 'AT+QNWLOCK="common/5g",0' >/dev/null 2>&1
-                        rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
-                        printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do tìm trạm tốt nhất."}\n'
+                        u4_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g",0' 2>/dev/null)
+                        u5_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/5g",0' 2>/dev/null)
+                        if printf '%s\n%s' "$u4_resp" "$u5_resp" | grep -q 'OK'; then
+                            rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
+                            printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do tìm trạm tốt nhất."}\n'
+                        else
+                            printf '{"success":false,"message":"Modem không xác nhận lệnh mở khóa trạm BTS (AT+QNWLOCK=0)!"}\n'
+                        fi
                     fi
                 fi
                 ;;
