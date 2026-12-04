@@ -53,7 +53,9 @@ load_vault_vars() {
 recover_vault_commit() {
 	[ -f "$COMMIT_JOURNAL" ] || return 0
 	command -v ucode >/dev/null 2>&1 || return 1
-	ucode - "$COMMIT_JOURNAL" "$$" << 'UCODE_RECOVER' || return 1
+	(
+		umask 077
+		ucode - "$COMMIT_JOURNAL" "$$" << 'UCODE_RECOVER'
 import { readfile, writefile, stat, chmod, rename, unlink } from 'fs';
 let jp = ARGV[0];
 let pid = ARGV[1] || '0';
@@ -62,9 +64,17 @@ if (!raw) exit(0);
 let j = null;
 try { j = json(raw); } catch(e) { exit(1); }
 if (type(j) != 'object' || type(j.files) != 'array') exit(1);
+// Pass 1: Pre-validate EVERY entry BEFORE renaming ANY file (prevents partial rename on legacy journal with missing stage!)
 for (let i = 0; i < length(j.files); i++) {
 	let f = j.files[i];
 	if (type(f) != 'object' || type(f.dst) != 'string' || f.dst == '') exit(1);
+	if (type(f.content) != 'string') {
+		if (!f.src || !stat(f.src)) exit(1);
+	}
+}
+// Pass 2: Verified publish / 0600-umask reconstruction with checked sync()
+for (let i = 0; i < length(j.files); i++) {
+	let f = j.files[i];
 	if (type(f.content) == 'string') {
 		let cur = readfile(f.dst);
 		if (cur === f.content) {
@@ -79,7 +89,7 @@ for (let i = 0; i < length(j.files); i++) {
 				try { unlink(rp); } catch(e) {}
 				exit(1);
 			}
-			system(['sync']);
+			if (system(['sync']) != 0) { try { unlink(rp); } catch(e) {} exit(1); }
 			if (!rename(rp, f.dst)) {
 				try { unlink(rp); } catch(e) {}
 				exit(1);
@@ -88,15 +98,15 @@ for (let i = 0; i < length(j.files); i++) {
 		}
 		if (readfile(f.dst) !== f.content) exit(1);
 	} else {
-		// Journal without embedded content: NEVER treat a missing stage as already published!
-		if (!f.src || !stat(f.src) || !rename(f.src, f.dst)) exit(1);
+		if (!rename(f.src, f.dst)) exit(1);
 	}
 }
 // Persist all recovered destination files BEFORE removing the commit journal!
-system(['sync']);
+if (system(['sync']) != 0) exit(1);
 if (!unlink(jp)) exit(1);
-system(['sync']);
+if (system(['sync']) != 0) exit(1);
 UCODE_RECOVER
+	) || return 1
 	return 0
 }
 
@@ -890,8 +900,8 @@ LUA_SCAN_NAS
 						fi
 						;;
 					*:*)
-						# Restrict rclone targets strictly to named remotes (no raw connection strings or inline credentials!)
-						if ! printf '%s' "$t_uri" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:[A-Za-z0-9_./-]*$'; then
+						# Allow valid rclone named remotes (letters/digits/_.+@ and spaces, no leading/trailing space or -, no ',' option syntax or leading ':')
+						if ! printf '%s' "$t_uri" | grep -qE '^[A-Za-z0-9_]([A-Za-z0-9_.+@ -]{0,62}[A-Za-z0-9_.+@-])?:[^[:cntrl:]]*$'; then
 							nas_msg="Chỉ cho phép tên Rclone remote đã cấu hình (vd: gdrive:CCTV) — không chấp nhận chuỗi kết nối chứa mật khẩu!"
 						else
 							rc_name="${t_uri%%:*}"
@@ -955,13 +965,32 @@ function write_atomic_600(p, content) {
 		try { unlink(tmp); } catch(e) {}
 		return false;
 	}
-	system(['sync']);
+	if (system(['sync']) != 0) {
+		try { unlink(tmp); } catch(e) {}
+		return false;
+	}
 	if (!rename(tmp, p)) {
 		try { unlink(tmp); } catch(e) {}
 		return false;
 	}
-	system(['sync']);
+	if (system(['sync']) != 0) return false;
 	return true;
+}
+function is_valid_ipv6(addr) {
+	if (addr == '' || match(addr, /:::/)) return false;
+	let halves = split(addr, '::');
+	if (length(halves) > 2) return false;
+	let cnt = 0;
+	for (let hi = 0; hi < length(halves); hi++) {
+		if (halves[hi] == '') continue;
+		let segs = split(halves[hi], ':');
+		for (let si = 0; si < length(segs); si++) {
+			if (!match(segs[si], /^[0-9A-Fa-f]{1,4}$/)) return false;
+			cnt++;
+		}
+	}
+	if (length(halves) == 1) return (cnt == 8);
+	return (cnt < 8);
 }
 function is_valid_host(h) {
 	if (h == '' || match(h, /[[:space:]\/\\@#?]/)) return false;
@@ -973,7 +1002,9 @@ function is_valid_host(h) {
 		}
 		return true;
 	}
-	if (match(h, /^\[[0-9A-Fa-f:]+\]$/)) return true;
+	if (substr(h, 0, 1) == '[' && substr(h, length(h) - 1, 1) == ']') {
+		return is_valid_ipv6(substr(h, 1, length(h) - 2));
+	}
 	return !!match(h, /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$/);
 }
 function pct_encode_userinfo(s) {
@@ -985,6 +1016,25 @@ function pct_encode_userinfo(s) {
 			out += ch;
 		} else {
 			out += sprintf('%%%02X', ord(ch));
+		}
+	}
+	return out;
+}
+function pct_encode_userinfo_url(s) {
+	s = '' + (s || '');
+	let out = '';
+	let i = 0;
+	while (i < length(s)) {
+		let ch = substr(s, i, 1);
+		if (ch == '%' && i + 2 < length(s) && match(substr(s, i + 1, 2), /^[0-9A-Fa-f]{2}$/)) {
+			out += substr(s, i, 3);
+			i += 3;
+		} else if (match(ch, /^[A-Za-z0-9._~!-]$/)) {
+			out += ch;
+			i++;
+		} else {
+			out += sprintf('%%%02X', ord(ch));
+			i++;
 		}
 	}
 	return out;
@@ -1281,7 +1331,8 @@ if (type(inp.tailscale_keys) == 'array') {
 		if (k != '') push(tkeys, { id: next_stable_id('ts', reqId, usedTIds), label: lbl, key: k });
 	}
 } else if (length(prevTkeys) > 0) {
-	tkeys = prevTkeys;
+	// Clone prevTkeys so scalar-only mutation never aliases or mutates prevTkeys before holdback!
+	for (let pi = 0; pi < length(prevTkeys); pi++) push(tkeys, prevTkeys[pi]);
 }
 
 let tg_tok = (inp.tg_bot_token != null && clean(inp.tg_bot_token) != '') ? clean(inp.tg_bot_token) : (type(inp.telegram_bots) == 'array' ? '' : (prev.tg_bot_token || seed.tg_bot_token || ''));
@@ -1430,25 +1481,29 @@ if (type(inp.cameras) == 'array') {
 				user_v = prev_user;
 				pass_v = prev_pass;
 			}
-			// Always serialize exact canonical endpoint with percent-encoded authority userinfo & round-trip verify!
+			// Always serialize exact canonical endpoint preserving existing %XX in URL userinfo, encoding separate creds, & round-trip verifying userinfo+authority!
+			let exp_ui = '';
 			let cred_part = '';
 			if (cp.has_userinfo && !explicit_auth) {
 				let raw_u = cp.userinfo;
 				let ucp2 = index(raw_u, ':');
-				cred_part = (ucp2 != -1)
-					? (pct_encode_userinfo(substr(raw_u, 0, ucp2)) + ':' + pct_encode_userinfo(substr(raw_u, ucp2 + 1)) + '@')
-					: (pct_encode_userinfo(raw_u) + '@');
-			} else if (pass_v != '') {
-				cred_part = pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v) + '@';
-			} else if (cp.has_userinfo) {
+				exp_ui = (ucp2 != -1)
+					? (pct_encode_userinfo_url(substr(raw_u, 0, ucp2)) + ':' + pct_encode_userinfo_url(substr(raw_u, ucp2 + 1)))
+					: pct_encode_userinfo_url(raw_u);
+				cred_part = exp_ui + '@';
+			} else if (cp.has_userinfo && auth_in == '') {
 				let ucp3 = index(cp.userinfo, ':');
-				cred_part = (ucp3 != -1)
-					? (pct_encode_userinfo(substr(cp.userinfo, 0, ucp3)) + ':' + pct_encode_userinfo(substr(cp.userinfo, ucp3 + 1)) + '@')
-					: (pct_encode_userinfo(cp.userinfo) + '@');
+				exp_ui = (ucp3 != -1)
+					? (pct_encode_userinfo_url(substr(cp.userinfo, 0, ucp3)) + ':' + pct_encode_userinfo_url(substr(cp.userinfo, ucp3 + 1)))
+					: pct_encode_userinfo_url(cp.userinfo);
+				cred_part = exp_ui + '@';
+			} else if (pass_v != '') {
+				exp_ui = pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v);
+				cred_part = exp_ui + '@';
 			}
 			rtsp_v = cp.scheme + '://' + cred_part + ip + ':' + port + cp.tail;
 			let rt_chk1 = parse_url_dest(rtsp_v);
-			if (!rt_chk1 || rt_chk1.scheme != cp.scheme || rt_chk1.host != ip || rt_chk1.port != port) exit(44);
+			if (!rt_chk1 || rt_chk1.scheme != cp.scheme || rt_chk1.host != ip || rt_chk1.port != port || rt_chk1.userinfo != exp_ui) exit(44);
 			auto_rtsp = '0';
 		} else {
 			let target_port = '';
@@ -1509,10 +1564,11 @@ if (type(inp.cameras) == 'array') {
 				} else {
 					auto_rtsp = '1';
 				}
-				let cred = (pass_v != '') ? (pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v) + '@') : '';
+				let exp_ui2 = (pass_v != '') ? (pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v)) : '';
+				let cred = (exp_ui2 != '') ? (exp_ui2 + '@') : '';
 				rtsp_v = scheme_out + '://' + cred + ip + ':' + port + path_part;
 				let rt_chk2 = parse_url_dest(rtsp_v);
-				if (!rt_chk2 || rt_chk2.scheme != scheme_out || rt_chk2.host != ip || rt_chk2.port != port) exit(44);
+				if (!rt_chk2 || rt_chk2.scheme != scheme_out || rt_chk2.host != ip || rt_chk2.port != port || rt_chk2.userinfo != exp_ui2) exit(44);
 			}
 		}
 
@@ -1763,23 +1819,26 @@ for (let ti = 0; ti < length(tx_plan); ti++) {
 	}
 	push(staged, { src: sp, dst: tx_plan[ti].dst, content: tx_plan[ti].content });
 }
-system(['sync']);
+if (system(['sync']) != 0) {
+	cleanup_staged();
+	exit(50);
+}
 if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: next_rev, files: staged }))) {
 	cleanup_staged();
 	exit(50);
 }
-// Phase 2: Atomic rename-only publication; persist ALL renames with sync() BEFORE unlinking commit journal!
+// Phase 2: Atomic rename-only publication; persist ALL renames with checked sync() BEFORE unlinking commit journal!
 for (let ci = 0; ci < length(staged); ci++) {
 	if (!rename(staged[ci].src, staged[ci].dst)) {
 		exit(51);
 	}
 }
-system(['sync']);
+if (system(['sync']) != 0) exit(51);
 for (let vi = 0; vi < length(staged); vi++) {
 	if (readfile(staged[vi].dst) !== staged[vi].content) exit(51);
 }
-try { unlink(journal_path); } catch(e) {}
-system(['sync']);
+if (!unlink(journal_path)) exit(51);
+if (system(['sync']) != 0) exit(51);
 // Emit committed summary directly to stdout — ZERO post-commit temp write that can falsely fail after publication!
 printf('%J\n', {
 	revision: next_rev,
@@ -1873,9 +1932,9 @@ import { readfile, writefile, stat, chmod, rename, unlink } from 'fs';
 function write_atomic_600(p, content) {
 	let tmp = p + '.tmp.' + (ARGV[5] || '0');
 	if (writefile(tmp, content) == null || !chmod(tmp, 0600)) { try { unlink(tmp); } catch(e) {} return false; }
-	system(['sync']);
+	if (system(['sync']) != 0) { try { unlink(tmp); } catch(e) {} return false; }
 	if (!rename(tmp, p)) { try { unlink(tmp); } catch(e) {} return false; }
-	system(['sync']);
+	if (system(['sync']) != 0) return false;
 	return true;
 }
 function san_uci(v) { return trim(replace('' + (v || ''), /['"\r\n;`\$\\]/g, '')); }
@@ -1999,7 +2058,7 @@ for (let i = 0; i < length(tx_plan); i++) {
 	}
 	push(staged, { src: sp, dst: tx_plan[i].dst, content: tx_plan[i].content });
 }
-system(['sync']);
+if (system(['sync']) != 0) { cleanup_s(); exit(50); }
 if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: multi.revision, files: staged }))) {
 	cleanup_s();
 	exit(50);
@@ -2007,12 +2066,12 @@ if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: multi.revision, 
 for (let i = 0; i < length(staged); i++) {
 	if (!rename(staged[i].src, staged[i].dst)) exit(51);
 }
-system(['sync']);
+if (system(['sync']) != 0) exit(51);
 for (let i = 0; i < length(staged); i++) {
 	if (readfile(staged[i].dst) !== staged[i].content) exit(51);
 }
-try { unlink(journal_path); } catch(e) {}
-system(['sync']);
+if (!unlink(journal_path)) exit(51);
+if (system(['sync']) != 0) exit(51);
 printf('%J\n', { success: true, revision: multi.revision });
 UCODE_PATCH_CAM
 				)

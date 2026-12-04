@@ -102,8 +102,10 @@ update_state_fields() {
 					fi
 				done || exit 1
 			elif [ "$has_time_arg" -eq 0 ] && [ -f "$TIME_FILE" ]; then
-				# One-time migration of legacy TIME_FILE inside the held renewal lock BEFORE creating STATE_FILE!
-				leg_t=$(cat "$TIME_FILE" 2>/dev/null | tr -d ' \r\n\t')
+				# One-time migration of legacy TIME_FILE inside the held renewal lock — fail closed on read error!
+				local raw_lt=""
+				raw_lt=$(cat "$TIME_FILE") || exit 1
+				leg_t=$(printf '%s' "$raw_lt" | tr -d ' \r\n\t')
 				if printf '%s' "$leg_t" | grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2}$'; then
 					calc_next_epoch "$leg_t"
 					printf 'NEXT_SEND_SEC=%s\nNEXT_SEND_HHMMSS=%s\nNEXT_SEND_EPOCH=%s\nNEXT_SEND_DATE=%s\n' \
@@ -488,7 +490,8 @@ case "$1" in
 					if [ -f "$STATE_FILE" ]; then
 						cat "$STATE_FILE" || exit 12
 					elif [ -f "$TIME_FILE" ]; then
-						_lt=$(cat "$TIME_FILE" 2>/dev/null | tr -d ' \r\n\t')
+						_raw_lt=$(cat "$TIME_FILE") || exit 12
+						_lt=$(printf '%s' "$_raw_lt" | tr -d ' \r\n\t')
 						[ -n "$_lt" ] && printf 'LEGACY_TIME_FALLBACK=%s\n' "$_lt"
 					fi
 					printf '\n---DOANDUY_LEDGER_SNAP---\n'

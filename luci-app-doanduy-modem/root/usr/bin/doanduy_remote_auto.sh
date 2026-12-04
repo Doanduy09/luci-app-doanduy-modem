@@ -371,34 +371,45 @@ cmd_up() {
 	}
 
 	if [ "$is_new" = "1" ] || [ ! -s "$ts_state_file" ]; then
-		if [ "$is_new" = "1" ]; then
-			if [ -s "$ts_state_file" ]; then
-				state_bak1="${ts_priv_dir}/state_primary.bak"
-				if (umask 077; cp -f "$ts_state_file" "$state_bak1" && chmod 600 "$state_bak1"); then
-					had_state=1
-				else
-					rm -rf "$ts_priv_dir" 2>/dev/null
-					[ "$quiet" = "1" ] && return 1
-					echo '{"success":false,"message":"Không thể sao lưu trạng thái Tailscale chính trước khi đổi Key!"}'
-					return 1
-				fi
+		# ALWAYS back up EVERY existing state file BEFORE removing ANY state (regardless of is_new!)
+		if [ -s "$ts_state_file" ]; then
+			state_bak1="${ts_priv_dir}/state_primary.bak"
+			if (umask 077; cp -f "$ts_state_file" "$state_bak1" && chmod 600 "$state_bak1"); then
+				had_state=1
+			else
+				rm -rf "$ts_priv_dir" 2>/dev/null
+				[ "$quiet" = "1" ] && return 1
+				echo '{"success":false,"message":"Không thể sao lưu trạng thái Tailscale chính trước khi đặt lại!"}'
+				return 1
 			fi
-			if [ -n "$ts_legacy_state" ] && [ -s "$ts_legacy_state" ]; then
-				state_bak2="${ts_priv_dir}/state_legacy.bak"
-				if (umask 077; cp -f "$ts_legacy_state" "$state_bak2" && chmod 600 "$state_bak2"); then
-					had_state=1
-				else
-					rm -rf "$ts_priv_dir" 2>/dev/null
-					[ "$quiet" = "1" ] && return 1
-					echo '{"success":false,"message":"Không thể sao lưu trạng thái Tailscale phụ (/var/lib) trước khi đổi Key!"}'
-					return 1
-				fi
+		fi
+		if [ -n "$ts_legacy_state" ] && [ -s "$ts_legacy_state" ]; then
+			state_bak2="${ts_priv_dir}/state_legacy.bak"
+			if (umask 077; cp -f "$ts_legacy_state" "$state_bak2" && chmod 600 "$state_bak2"); then
+				had_state=1
+			else
+				rm -rf "$ts_priv_dir" 2>/dev/null
+				[ "$quiet" = "1" ] && return 1
+				echo '{"success":false,"message":"Không thể sao lưu trạng thái Tailscale phụ (/var/lib) trước khi đặt lại!"}'
+				return 1
 			fi
 		fi
 		/etc/init.d/tailscale stop >/dev/null 2>&1
 		killall -9 tailscaled 2>/dev/null
-		rm -f "$ts_state_file" 2>/dev/null
-		[ -n "$ts_legacy_state" ] && rm -f "$ts_legacy_state" 2>/dev/null
+		local rm_ok=1
+		if [ -e "$ts_state_file" ]; then
+			rm -f "$ts_state_file" 2>/dev/null && [ ! -e "$ts_state_file" ] || rm_ok=0
+		fi
+		if [ "$rm_ok" = "1" ] && [ -n "$ts_legacy_state" ] && [ -e "$ts_legacy_state" ]; then
+			rm -f "$ts_legacy_state" 2>/dev/null && [ ! -e "$ts_legacy_state" ] || rm_ok=0
+		fi
+		if [ "$rm_ok" != "1" ]; then
+			restore_tailscale_state || true
+			cleanup_ts_priv
+			[ "$quiet" = "1" ] && return 1
+			echo '{"success":false,"message":"Không thể xóa trạng thái Tailscale cũ trước khi xác thực Key mới — đã hủy an toàn!"}'
+			return 1
+		fi
 		/etc/init.d/tailscale enable >/dev/null 2>&1 || true
 		/etc/init.d/tailscale start >/dev/null 2>&1
 		sleep 2

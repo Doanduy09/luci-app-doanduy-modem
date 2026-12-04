@@ -72,26 +72,29 @@ local function verify_fd_sysfs(fd, expect_sysfs)
     return (live ~= nil and live == expect_sysfs)
 end
 
-local function write_all_fd(fd, data, timeout_ms)
+local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     timeout_ms = timeout_ms or 3000
-    if not fd or type(data) ~= "string" then return false, false end
+    if not fd or type(data) ~= "string" then return false, false, false end
     local total = #data
-    if total == 0 then return true, false end
+    if total == 0 then return true, false, false end
     local pos, wrote_any, elapsed = 1, false, 0
     local fds = {{fd = fd, events = nixio.poll_flags("out")}}
     while pos <= total do
+        if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
+            return false, wrote_any, true
+        end
         local n = fd:write(data:sub(pos))
         if n and n > 0 then
             pos = pos + n
             wrote_any = true
         else
-            if elapsed >= timeout_ms then return false, wrote_any end
+            if elapsed >= timeout_ms then return false, wrote_any, false end
             local ready = nixio.poll(fds, 100)
             elapsed = elapsed + 100
-            if ready == nil then return false, wrote_any end
+            if ready == nil then return false, wrote_any, false end
         end
     end
-    return true, wrote_any
+    return true, wrote_any, false
 end
 
 local function has_terminal_at_result(full)
@@ -144,7 +147,15 @@ local function read_raw_until(fd, timeout_ms, wait_prompt)
                 local full = table.concat(buf)
                 if wait_prompt and full:find(">") then return full end
                 if has_terminal_at_result(full) then
-                    return full
+                    -- Short 80ms quiet drain to capture any trailing/mixed lines already queued in modem FIFO
+                    while true do
+                        local more = nixio.poll(fds, 80)
+                        if not (more == true or (type(more) == "number" and more > 0)) then break end
+                        local extra = fd:read(4096)
+                        if not extra or #extra == 0 then break end
+                        buf[#buf + 1] = extra
+                    end
+                    return table.concat(buf)
                 end
             end
         end
@@ -420,7 +431,8 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
 
     local rem_bytes = #bytes - pos + 1
     local req_bytes = (alphabet == 0) and math.ceil(udl * 7 / 8) or udl
-    if rem_bytes < req_bytes then return nil, "malformed" end
+    -- Require exact payload byte count (no truncated AND no excess trailing bytes beyond UDL!)
+    if rem_bytes ~= req_bytes then return nil, "malformed" end
 
     local ref, part, parts = nil, nil, nil
     local udhl = 0
@@ -431,7 +443,9 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
         if alphabet == 0 and math.ceil((udhl + 1) * 8 / 7) > udl then return nil, "malformed" end
         local p_ie = pos + 1
         local p_end = pos + udhl
-        while p_ie + 1 <= p_end do
+        while p_ie <= p_end do
+            -- Reject dangling 1-byte IE header without length byte!
+            if p_ie + 1 > p_end then return nil, "malformed" end
             local iei = bytes[p_ie]
             local ielen = bytes[p_ie + 1]
             if p_ie + 1 + ielen > p_end then return nil, "malformed" end
@@ -446,6 +460,7 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
             end
             p_ie = p_ie + 2 + ielen
         end
+        if p_ie ~= p_end + 1 then return nil, "malformed" end
     end
 
     local body = ""
@@ -603,15 +618,48 @@ local function read_qmi_sms(dev, tsv_only)
             if h then
                 local raw_out = h:read("*a") or ""
                 h:close()
-                if raw_out:find("[", 1, true) then
+                local ids = nil
+                local trimmed = raw_out:match("^%s*(.-)%s*$") or ""
+                if ok_cj and cjson and trimmed:sub(1, 1) == "[" then
+                    local ok_d, arr = pcall(cjson.decode, trimmed)
+                    if ok_d and type(arr) == "table" then
+                        local valid_arr = true
+                        local tmp_ids = {}
+                        local count = 0
+                        for k, v in pairs(arr) do
+                            if type(k) ~= "number" or k < 1 or math.floor(k) ~= k or type(v) ~= "number" or v < 0 or math.floor(v) ~= v then
+                                valid_arr = false; break
+                            end
+                            count = count + 1
+                        end
+                        if valid_arr and count == #arr then
+                            for j = 1, #arr do tmp_ids[#tmp_ids + 1] = tostring(arr[j]) end
+                            ids = tmp_ids
+                        end
+                    end
+                elseif trimmed:match("^%[%s*%]$") then
+                    ids = {}
+                elseif trimmed:match("^%[%s*%d[%d%s,]*%]$") then
+                    -- Strict fallback JSON integer-array check without cjson (must match exact comma-separated integers!)
+                    local inner = trimmed:sub(2, -2):match("^%s*(.-)%s*$")
+                    local ok_p, tmp_ids = true, {}
+                    for tok in (inner .. ","):gmatch("([^,]*),") do
+                        local t = tok:match("^%s*(.-)%s*$")
+                        if not t:match("^%d+$") then ok_p = false; break end
+                        tmp_ids[#tmp_ids + 1] = t
+                    end
+                    if ok_p then ids = tmp_ids end
+                end
+                if ids ~= nil then
                     listed_any_storage = true
-                elseif raw_out:lower():find("not supported", 1, true) or raw_out:lower():find("invalid", 1, true) then
+                elseif (not trimmed:find("[", 1, true)) and (trimmed:lower():find("not supported", 1, true) or trimmed:lower():find("invalid", 1, true)) then
                     -- Storage genuinely unsupported on this modem
+                    ids = {}
                 else
                     had_store_failure = true
+                    ids = {}
                 end
-                local out = raw_out:gsub("[%[%]\r\n%s]+", "")
-                for id in out:gmatch("%d+") do
+                for _, id in ipairs(ids) do
                     -- Prefer raw PDU (--get-raw-message) so the 7th SCTS timezone byte yields exact UTC epoch!
                     local raw_decoded = false
                     local h_raw = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-raw-message %s 2>/dev/null", dev, st, id))
@@ -718,6 +766,17 @@ local function read_iccid_on_fd(fd)
         if is_terminal_ok(r) then
             local ic = r:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d?%d?)")
             if ic and #ic >= 18 then return ic end
+        end
+    end
+    return nil
+end
+
+local function read_imei_on_fd(fd)
+    for _, cmd in ipairs({"AT+CGSN", "AT+GSN"}) do
+        local r = send_raw_at(fd, cmd, 1500) or ""
+        if is_terminal_ok(r) then
+            local im = r:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)")
+            if im and #im == 15 then return im end
         end
     end
     return nil
@@ -913,11 +972,11 @@ local function classify_cmgs_response(res)
         if #t > 0 then lines[#lines + 1] = t end
     end
     if #lines == 0 then return "uncertain" end
-    local cmgs_pos, ok_pos, err_pos, term_cnt = nil, nil, nil, 0
+    local cmgs_pos, ok_pos, err_pos, term_cnt, non_term_other = nil, nil, nil, 0, false
     for idx, ln in ipairs(lines) do
-        if ln:match("^%+CMGS") then
-            -- ANY malformed/partial +CMGS line makes the transcript uncertain even if ERROR follows!
-            if not (ln:match("^%+CMGS:%s*%d+$") or ln:match("^%+CMGS:%s*%d+%s*,.*$")) then
+        if ln:match("^%+CMG") then
+            -- ONLY exact "+CMGS: <digits>" is valid; truncated "+CMG" or "+CMGS: 1,garbage" is ALWAYS uncertain!
+            if not ln:match("^%+CMGS:%s*%d+$") then
                 return "uncertain"
             end
             if cmgs_pos then return "uncertain" end
@@ -928,14 +987,16 @@ local function classify_cmgs_response(res)
         elseif ln == "ERROR" or ln:match("^%+CMS ERROR:%s*[^%s].*$") or ln:match("^%+CME ERROR:%s*[^%s].*$") then
             term_cnt = term_cnt + 1
             err_pos = idx
+        else
+            non_term_other = true
         end
     end
-    -- Exactly ONE terminal result at the very end; strict ordering: +CMGS before OK, zero errors for "ok"; zero +CMGS and terminal error for "error"
+    -- Exactly ONE terminal result at the very end; strict ordering & zero unexpected lines on error!
     if term_cnt ~= 1 then return "uncertain" end
     if cmgs_pos and ok_pos == #lines and not err_pos and cmgs_pos < ok_pos then
         return "ok"
     end
-    if (not cmgs_pos) and (not ok_pos) and err_pos == #lines then
+    if (not cmgs_pos) and (not ok_pos) and (not non_term_other) and err_pos == #lines then
         return "error"
     end
     return "uncertain"
@@ -958,20 +1019,31 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
     end
     local p_resp = send_raw_at(fd, string.format('AT+CMGS="%s"', dest), 4000, true)
     if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
+    local body = (msg or ""):gsub("[\26\27]", "")
+    -- Write body FIRST with deadline enforcement; Ctrl-Z has NOT been sent yet, so aborting with ESC is 100% safe!
+    local bok, bany, bexp = write_all_fd(fd, body, 3000, deadline_ep)
+    if not bok then
+        clear_stuck_prompt(fd)
+        if bexp then return false, "deadline exceeded during body write", false, true, false, 0 end
+        return false, "body write failed before Ctrl-Z", false, false, false, 0
+    end
+    -- Strict cutoff + submission timestamp IMMEDIATELY at the single 1-byte Ctrl-Z transmit!
     if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
         clear_stuck_prompt(fd)
-        return false, "deadline exceeded before payload submit", false, true, false, 0
+        return false, "deadline exceeded before Ctrl-Z", false, true, false, 0
     end
-    local body = (msg or ""):gsub("[\26\27]", "")
     local sub_ts = os.time()
-    local wok, wany = write_all_fd(fd, body .. "\26", 4000)
-    if not wok then
-        -- Partial or failed payload/Ctrl-Z write after prompt is ALWAYS uncertain if any byte hit the modem!
-        if wany then
+    local zok, zany, zexp = write_all_fd(fd, "\26", 1500, deadline_ep)
+    if not zok then
+        if zexp and not zany then
+            clear_stuck_prompt(fd)
+            return false, "deadline exceeded at Ctrl-Z", false, true, false, 0
+        end
+        if zany then
             write_all_fd(fd, "\27", 500)
             read_raw_until(fd, 1000)
         end
-        return false, "payload write incomplete", true, false, false, sub_ts
+        return false, "ctrl-z write incomplete", true, false, false, sub_ts
     end
     local res = read_raw_until(fd, 15000)
     local cls = classify_cmgs_response(res)
@@ -1006,18 +1078,29 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
     end
     local p_resp = send_raw_at(fd, string.format("AT+CMGS=%d", tpdu_len), 4000, true)
     if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
+    -- Write PDU hex FIRST with deadline check; Ctrl-Z NOT sent yet so ESC cancel is 100% safe!
+    local bok, _, bexp = write_all_fd(fd, pdu, 3000, deadline_ep)
+    if not bok then
+        clear_stuck_prompt(fd)
+        if bexp then return false, "deadline exceeded during pdu write", false, true, false, 0 end
+        return false, "pdu write failed before Ctrl-Z", false, false, false, 0
+    end
     if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
         clear_stuck_prompt(fd)
-        return false, "deadline exceeded before payload submit", false, true, false, 0
+        return false, "deadline exceeded before Ctrl-Z", false, true, false, 0
     end
     local sub_ts = os.time()
-    local wok, wany = write_all_fd(fd, pdu .. "\26", 4000)
-    if not wok then
-        if wany then
+    local zok, zany, zexp = write_all_fd(fd, "\26", 1500, deadline_ep)
+    if not zok then
+        if zexp and not zany then
+            clear_stuck_prompt(fd)
+            return false, "deadline exceeded at Ctrl-Z", false, true, false, 0
+        end
+        if zany then
             write_all_fd(fd, "\27", 500)
             read_raw_until(fd, 1000)
         end
-        return false, "pdu payload write incomplete", true, false, false, sub_ts
+        return false, "pdu ctrl-z write incomplete", true, false, false, sub_ts
     end
     local res = read_raw_until(fd, 15000)
     local cls = classify_cmgs_response(res)
@@ -1178,13 +1261,14 @@ end
 
 -- Parse CLI arguments
 local mode = "read"
-local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg
+local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg
 local i = 1
 while i <= #arg do
     local a = arg[i]
     if a == "-p" or a == "-d" then port_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-iccid" then expect_iccid_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-sysfs" then expect_sysfs_arg = arg[i + 1]; i = i + 2
+    elseif a == "--expect-imei" then expect_imei_arg = arg[i + 1]; i = i + 2
     elseif a == "--deadline" then deadline_arg = tonumber(arg[i + 1]) or 0; i = i + 2
     elseif a == "--at" then mode = "at"; at_cmd = arg[i + 1]; i = i + 2
     elseif a == "--send" then mode = "send"; sms_dest = arg[i + 1]; sms_body = arg[i + 2]; i = i + 3
@@ -1254,11 +1338,18 @@ elseif mode == "delete" then
     os.exit((deleted_any and not had_err) and 0 or 1)
 elseif mode == "delete_all" then
     if not at_port then os.exit(1) end
-    -- Revalidate physical sysfs identity INSIDE the held AT lock both before AND on the opened FD instance!
+    -- Revalidate physical sysfs identity + hardware IMEI INSIDE the held AT lock on the opened FD instance!
     if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
     local fd = open_at_fd(at_port)
     if not fd then os.exit(1) end
     if not verify_fd_sysfs(fd, expect_sysfs_arg) then fd:close(); os.exit(79) end
+    if expect_imei_arg and #expect_imei_arg == 15 then
+        local live_imei = read_imei_on_fd(fd)
+        if live_imei ~= expect_imei_arg then
+            fd:close()
+            os.exit(79)
+        end
+    end
     local stores = discover_supported_at_stores(fd)
     if not stores or #stores == 0 then
         fd:close()
@@ -1277,11 +1368,8 @@ elseif mode == "delete_all" then
         end
     end
     fd:close()
-    if all_ok then
-        write_inbox_json({})
-        os.exit(0)
-    end
-    os.exit(1)
+    -- Caller clears /tmp/sms_inbox.json ONLY after both AT stores and any ModemManager sweep succeed!
+    os.exit(all_ok and 0 or 1)
 elseif mode == "read_tsv" then
     local ok_r, rc_r = false, 1
     if qmi_device then

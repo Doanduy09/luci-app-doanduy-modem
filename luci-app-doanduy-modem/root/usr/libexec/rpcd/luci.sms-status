@@ -621,62 +621,91 @@ case "$1" in
                     echo '{"success":false,"message":"Không xác định được danh tính phần cứng (sysfs) của cổng AT — từ chối xóa hàng loạt để chống nhầm modem!"}'
                     exit 0
                 fi
+                # Pin hardware IMEI from modem metadata when available (distinguishes swapped hardware in same physical slot!)
+                port_imei=""
+                for _mf in /tmp/duydoan5g_modem_meta_duydoan_5g /tmp/duydoan5g_modem_meta; do
+                    [ -r "$_mf" ] || continue
+                    port_imei=$(sed -n "s/^META_IMEI='\([0-9]\{15\}\)'$/\1/p" "$_mf" 2>/dev/null | head -n 1)
+                    [ "${#port_imei}" -eq 15 ] && break
+                done
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
-                if [ "$is_pcie_sms" = "1" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    if /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --delete-all >/dev/null 2>&1; then
-                        echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
-                    else
-                        echo '{"success":false,"message":"Xóa toàn bộ tin nhắn thất bại trên cổng PCIe (hoặc thiết bị đã đổi)!"}'
-                    fi
-                    exit 0
-                fi
-                touch /tmp/sms_sending.lock
-                trap 'safe_at_cleanup' EXIT INT TERM
-                release_ports
                 del_all_ok=0
                 at_del_rc=1
-                # Revalidate pinned sysfs identity INSIDE the held AT lock on the opened FD instance!
-                if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --delete-all >/dev/null 2>&1
-                    at_del_rc=$?
-                    [ "$at_del_rc" -eq 0 ] && del_all_ok=1
+                if [ "$is_pcie_sms" = "1" ]; then
+                    if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                        if [ "${#port_imei}" -eq 15 ]; then
+                            /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --expect-imei "$port_imei" --delete-all >/dev/null 2>&1
+                        else
+                            /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --delete-all >/dev/null 2>&1
+                        fi
+                        at_del_rc=$?
+                        [ "$at_del_rc" -eq 0 ] && del_all_ok=1
+                    fi
+                else
+                    touch /tmp/sms_sending.lock
+                    trap 'safe_at_cleanup' EXIT INT TERM
+                    release_ports
+                    if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                        if [ "${#port_imei}" -eq 15 ]; then
+                            /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --expect-imei "$port_imei" --delete-all >/dev/null 2>&1
+                        else
+                            /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sys" --delete-all >/dev/null 2>&1
+                        fi
+                        at_del_rc=$?
+                        [ "$at_del_rc" -eq 0 ] && del_all_ok=1
+                    fi
+                    restore_ports
+                    rm -f /tmp/sms_sending.lock
+                    trap - EXIT INT TERM
                 fi
-                restore_ports
-                rm -f /tmp/sms_sending.lock
-                trap - EXIT INT TERM
                 if [ "$at_del_rc" -eq 79 ]; then
-                    echo '{"success":false,"message":"Thiết bị modem đã thay đổi trong lúc khóa AT — đã hủy xóa hàng loạt để chống nhầm modem!"}'
+                    echo '{"success":false,"message":"Thiết bị modem đã thay đổi trong lúc khóa AT (sysfs/IMEI mismatch) — đã hủy xóa hàng loạt!"}'
                     exit 0
                 fi
-                # Require ALL ModemManager messages for the EXACT pinned physical sysfs device to delete cleanly too!
+                # Sweep ModemManager for BOTH PCIe and USB; fail closed on mmcli lookup/list/delete failure!
                 if [ "$del_all_ok" = "1" ] && command -v mmcli >/dev/null 2>&1 && pidof ModemManager >/dev/null 2>&1; then
-                    mm_m=""
-                    mm_cnt=0
-                    for cand_m in $(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
-                        mm_kv=$(mmcli -m "$cand_m" -K 2>/dev/null || true)
-                        mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                        if [ -n "$mm_dev" ]; then
-                            case "$port_sys" in
-                                "$mm_dev"|"$mm_dev"/*)
-                                    mm_m="$cand_m"
-                                    mm_cnt=$((mm_cnt + 1))
-                                    ;;
-                            esac
-                        fi
-                    done
-                    if [ "$mm_cnt" -gt 1 ]; then
+                    mm_l_out=$(mmcli -L 2>/dev/null)
+                    if [ "$?" -ne 0 ]; then
                         del_all_ok=0
-                    elif [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
-                        mm_list_out=$(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
-                        if [ "$?" -ne 0 ]; then
-                            del_all_ok=0
-                        else
-                            for mm_sp in $(printf '%s\n' "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                                if ! mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
+                    else
+                        mm_m=""
+                        mm_cnt=0
+                        for cand_m in $(printf '%s\n' "$mm_l_out" | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
+                            mm_kv=$(mmcli -m "$cand_m" -K 2>/dev/null)
+                            if [ "$?" -ne 0 ]; then
+                                del_all_ok=0
+                                break
+                            fi
+                            mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                            mm_im=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                            if [ -n "$mm_dev" ]; then
+                                case "$port_sys" in
+                                    "$mm_dev"|"$mm_dev"/*)
+                                        if [ "${#port_imei}" -eq 15 ] && [ "${#mm_im}" -eq 15 ] && [ "$mm_im" != "$port_imei" ]; then
+                                            continue
+                                        fi
+                                        mm_m="$cand_m"
+                                        mm_cnt=$((mm_cnt + 1))
+                                        ;;
+                                esac
+                            fi
+                        done
+                        if [ "$del_all_ok" = "1" ]; then
+                            if [ "$mm_cnt" -gt 1 ]; then
+                                del_all_ok=0
+                            elif [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
+                                mm_list_out=$(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
+                                if [ "$?" -ne 0 ]; then
                                     del_all_ok=0
+                                else
+                                    for mm_sp in $(printf '%s\n' "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
+                                        if ! mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
+                                            del_all_ok=0
+                                        fi
+                                    done
                                 fi
-                            done
+                            fi
                         fi
                     fi
                 fi
@@ -1460,24 +1489,46 @@ EOF
                             [ -x /usr/bin/read_pcie_sms.lua ] || return 1
                             _AT_FLOCKED=1 _MODEM_AT_LOCKED=1 /usr/bin/read_pcie_sms.lua -p "$p" --at "$c" 2>/dev/null
                         }
+                        _check_consistent_zero_rb() {
+                            local resp="$1" rat="$2"
+                            printf '%s' "$resp" | tr -d '\r' | awk -v r="$rat" '
+                                {
+                                    line = $0; gsub(/^[ \t]+|[ \t]+$/, "", line)
+                                    if (line ~ /^\+QNWLOCK:/) {
+                                        if (line ~ ("^\\+QNWLOCK:[ \t]*\"" r "\",[ \t]*0$")) ok_cnt++
+                                        else bad_cnt++
+                                    }
+                                }
+                                END { exit (ok_cnt >= 1 && bad_cnt == 0) ? 0 : 1 }
+                            '
+                        }
+                        _remove_lock_markers_checked() {
+                            local mf
+                            for mf in /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode; do
+                                if [ -e "$mf" ]; then
+                                    rm -f "$mf" 2>/dev/null && [ ! -e "$mf" ] || return 1
+                                fi
+                            done
+                            return 0
+                        }
                         _run_unlock_seq() {
                             local p="$1" u4_resp="" u4_rb="" u5_resp="" u5_rb="" cap_q=""
                             u4_resp=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/4g",0') || return 1
                             _is_single_final_ok "$u4_resp" || return 1
                             u4_rb=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/4g"') || return 1
                             _is_single_final_ok "$u4_rb" || return 1
-                            printf '%s\n' "$u4_rb" | tr -d '\r' | grep -qE '^[[:space:]]*\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0[[:space:]]*$' || return 1
+                            _check_consistent_zero_rb "$u4_rb" "common/4g" || return 1
                             if u5_resp=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/5g",0') && _is_single_final_ok "$u5_resp" && \
                                u5_rb=$(_run_at_locked_raw "$p" 'AT+QNWLOCK="common/5g"') && _is_single_final_ok "$u5_rb" && \
-                               printf '%s\n' "$u5_rb" | tr -d '\r' | grep -qE '^[[:space:]]*\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0[[:space:]]*$'; then
-                                rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
+                               _check_consistent_zero_rb "$u5_rb" "common/5g"; then
+                                _remove_lock_markers_checked || return 1
                                 return 0
                             fi
                             cap_q=$(_run_at_locked_raw "$p" 'AT+QNWLOCK=?') || return 1
                             if _is_single_final_ok "$cap_q" && \
-                               printf '%s\n' "$cap_q" | tr -d '\r' | grep -qiE '^[[:space:]]*\+QNWLOCK:[[:space:]]*\(.*\"common/4g\"' && \
+                               printf '%s\n' "$cap_q" | tr -d '\r' | grep -qiE '^[[:space:]]*\+QNWLOCK:[[:space:]]*\([^)]*"common/4g"[^)]*\)[[:space:]]*$' && \
                                ! printf '%s\n' "$cap_q" | tr -d '\r' | grep -qi '"common/5g"'; then
-                                rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
+                                _remove_lock_markers_checked || return 1
                                 return 0
                             fi
                             return 1
