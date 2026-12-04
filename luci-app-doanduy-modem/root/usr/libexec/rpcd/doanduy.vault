@@ -73,7 +73,7 @@ function fsync_file_and_dir(p) {
 let jp = ARGV[0];
 let pid = ARGV[1] || '0';
 let raw = readfile(jp);
-if (!raw) exit(0);
+if (raw == null || raw == '') exit(1);
 let j = null;
 try { j = json(raw); } catch(e) { exit(1); }
 if (type(j) != 'object' || type(j.files) != 'array') exit(1);
@@ -123,9 +123,9 @@ for (let i = 0; i < length(j.files); i++) {
 	}
 	if (!fsync_file_and_dir(f.dst) || readfile(f.dst) !== f.content) exit(1);
 }
-// Persist all recovered destination files BEFORE removing the commit journal!
+// Persist all recovered destination files AND directory unlink BEFORE reporting recovery success!
 if (!unlink(jp)) exit(1);
-fsync_path(dirname(jp) || '/');
+if (!fsync_path(dirname(jp) || '/')) exit(1);
 UCODE_RECOVER
 	) || return 1
 	return 0
@@ -827,7 +827,11 @@ LUA_SCAN_NAS
 				fi
 				t_auth=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; try { let o = json(stdin.read("all") || "{}"); if (type(o) == "object" && type(o.auth) == "string") printf("%s", o.auth); } catch(e) {}' 2>/dev/null || true)
 				if [ -z "$t_auth" ] && [ -n "$t_uri" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
-					t_auth=$(printf '%s' "$t_uri" | ucode -e 'import { readfile, stdin } from "fs"; try { let d = json(readfile(ARGV[0]) || "{}"); let tgt = replace(trim(stdin.read("all") || ""), /\/+$/, ""); let arr = d.nas_targets || []; for (let i = 0; i < length(arr); i++) { let n = arr[i] || {}; if (replace(n.uri || "", /\/+$/, "") == tgt && (n.auth || "") != "") { printf("%s", n.auth); break; } } } catch(e) {}' "$MULTI_FILE" 2>/dev/null || true)
+					t_auth=$(printf '%s' "$t_uri" | ucode -e 'import { readfile, stdin } from "fs"; let d = null; try { d = json(readfile(ARGV[0]) || "{}"); } catch(e) { exit(0); } let tgt = replace(trim(stdin.read("all") || ""), /\/+$/, ""); let arr = (type(d) == "object" && type(d.nas_targets) == "array") ? d.nas_targets : []; for (let i = 0; i < length(arr); i++) { let n = arr[i] || {}; if (replace(n.uri || "", /\/+$/, "") == tgt && type(n.auth) == "string" && n.auth != "") { for (let j = 0; j < length(n.auth); j++) { let c = ord(n.auth, j); if (c < 32 || c == 127) exit(3); } printf("%s", n.auth); break; } }' "$MULTI_FILE" 2>/dev/null)
+					if [ "$?" -eq 3 ]; then
+						echo '{"success":false,"message":"Thông tin xác thực NAS đã lưu chứa ký tự điều khiển không hợp lệ — hãy lưu lại mật khẩu NAS!"}'
+						exit 0
+					fi
 				fi
 				if [ -z "$t_uri" ]; then
 					echo '{"success":false,"message":"Vui lòng nhập đường dẫn / địa chỉ NAS trước khi kiểm tra!"}'
@@ -1020,12 +1024,8 @@ function write_journal_600(p, content) {
 		return 'aborted';
 	}
 	if (!fsync_path(dirname(p) || '/')) {
-		// Only report stage_failed ('aborted') if journal unlink + directory fsync BOTH succeed and journal is confirmed gone!
-		let removed = false;
-		try {
-			if (unlink(p) && !stat(p) && fsync_path(dirname(p) || '/')) removed = true;
-		} catch(e) {}
-		return removed ? 'aborted' : 'pending';
+		// Rename succeeded; NEVER unlink an undurably-renamed journal — keep it visibly on disk so recovery replays deterministically!
+		return 'pending';
 	}
 	return 'ok';
 }
@@ -1210,12 +1210,21 @@ function rdjson(p, defval) {
 	} catch(e) {}
 	return defval;
 }
+function strip_ctrl(v) {
+	let s = '' + (v == null ? '' : v);
+	let out = '';
+	for (let i = 0; i < length(s); i++) {
+		let c = ord(s, i);
+		if (c >= 32 && c != 127) out += substr(s, i, 1);
+	}
+	return out;
+}
 function clean(v) {
 	if (v == null) return '';
-	return trim(replace('' + v, /[\r\n]/g, ''));
+	return trim(strip_ctrl(v));
 }
 function san_uci(v) {
-	return trim(replace('' + (v || ''), /['"\r\n;`\$\\]/g, ''));
+	return trim(replace(strip_ctrl(v || ''), /['";`\$\\]/g, ''));
 }
 function unquote(s) {
 	s = trim(s || '');

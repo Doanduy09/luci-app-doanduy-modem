@@ -66,8 +66,12 @@ case "$1" in
 						ts_backend=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.BackendState' 2>/dev/null | tr -d ' \r\n')
 						[ -n "$ts_ip" ] && ts_up=1
 						if [ "$ts_up" = "1" ] && [ "$ts_backend" = "Running" ]; then
-							if [ -e /var/run/doanduy_ts_priv/pending_bak ] || [ -f /tmp/.ts_auth_url ]; then
-								/usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
+							if [ -e /var/run/doanduy_ts_priv/pending_bak ] || [ -f /tmp/.ts_auth_url ] || [ -n "$(ls -A /var/run/doanduy_ts_priv 2>/dev/null)" ]; then
+								if command -v timeout >/dev/null 2>&1; then
+									timeout 3 /usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
+								else
+									/usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
+								fi
 							fi
 						elif [ "$ts_up" = "0" ]; then
 							ts_auth_url=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.AuthURL' 2>/dev/null)

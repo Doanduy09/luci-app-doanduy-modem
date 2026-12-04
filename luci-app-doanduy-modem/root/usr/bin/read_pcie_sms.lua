@@ -74,27 +74,30 @@ end
 
 local function start_deadline_watchdog(fd, deadline_ep)
     if not deadline_ep or deadline_ep <= 0 then return nil end
-    if os.time() >= deadline_ep then return false end
-    if not (nixio.pipe and nixio.fork and nixio.getpid and nixio.kill and nixio.waitpid) then return nil end
+    -- Enforce strict 2-second pre-write guard band (soft cutoff = deadline_ep - 2; watchdog SIGKILL = deadline_ep - 1)!
+    if os.time() >= (deadline_ep - 2) then return false end
+    if not (nixio.pipe and nixio.fork and nixio.getpid and nixio.kill and nixio.waitpid) then return false end
     local r, w = nixio.pipe()
     if not r or not w then return false end
     io.stdout:flush()
     io.stderr:flush()
     local ppid = nixio.getpid()
+    local kill_ep = deadline_ep - 1
     local cpid = nixio.fork()
     if not cpid then
         r:close(); w:close()
         return false
     end
     if cpid == 0 then
-        -- Watchdog child: immediately release write pipe & modem FD, kill parent with SIGKILL if deadline_ep expires before disarm!
+        -- High-priority watchdog child: close write pipe & modem FD, SIGKILL parent a FULL 1s BEFORE deadline_ep!
         w:close()
         if fd then pcall(function() fd:close() end) end
+        if nixio.nice then pcall(nixio.nice, -10) end
         local pfds = {{fd = r, events = nixio.poll_flags("in", "hup", "err")}}
         while true do
-            local pr = nixio.poll(pfds, 50)
+            local pr = nixio.poll(pfds, 10)
             if pr then os.exit(0) end
-            if os.time() >= deadline_ep then
+            if os.time() >= kill_ep then
                 if not nixio.poll(pfds, 0) then
                     pcall(nixio.kill, ppid, 9)
                 end
@@ -117,12 +120,13 @@ local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     if not fd or type(data) ~= "string" then return false, false, false, 0 end
     local total = #data
     if total == 0 then return true, false, false, os.time() end
+    local soft_cutoff = (deadline_ep and deadline_ep > 0) and (deadline_ep - 2) or 0
     local pos, wrote_any, elapsed, last_write_ts = 1, false, 0, 0
     local fds = {{fd = fd, events = nixio.poll_flags("out")}}
     while pos <= total do
         local attempt_ts = os.time()
-        -- Abort strictly before deadline_ep so normal scheduling cannot cross cutoff during fd:write()
-        if deadline_ep and deadline_ep > 0 and attempt_ts >= deadline_ep then
+        -- Abort strictly >= 2s before deadline_ep so normal scheduling cannot cross cutoff (1s ahead of watchdog SIGKILL)!
+        if soft_cutoff > 0 and attempt_ts >= soft_cutoff then
             return false, wrote_any, true, last_write_ts
         end
         local n = fd:write(data:sub(pos))
@@ -133,8 +137,8 @@ local function write_all_fd(fd, data, timeout_ms, deadline_ep)
             last_write_ts = os.time()
         else
             if elapsed >= timeout_ms then return false, wrote_any, false, last_write_ts end
-            local ready = nixio.poll(fds, 100)
-            elapsed = elapsed + 100
+            local ready = nixio.poll(fds, 50)
+            elapsed = elapsed + 50
             if ready == nil then return false, wrote_any, false, last_write_ts end
         end
     end
@@ -377,13 +381,25 @@ local function swap_nibbles(bytes, idx, count)
     return table.concat(res)
 end
 
--- Pure civil-date to UTC Unix epoch (Howard Hinnant algorithm — zero host-TZ dependence)
+local function days_in_month(yr, mo)
+    if mo == 2 then
+        return ((yr % 4 == 0 and yr % 100 ~= 0) or (yr % 400 == 0)) and 29 or 28
+    elseif mo == 4 or mo == 6 or mo == 9 or mo == 11 then
+        return 30
+    elseif mo >= 1 and mo <= 12 then
+        return 31
+    end
+    return 0
+end
+
+-- Pure civil-date to UTC Unix epoch (Howard Hinnant algorithm — strict real calendar validation, zero host-TZ dependence)
 local function ymdhms_to_utc_epoch(y, m, d, H, M, S, tz_quarters)
     y, m, d = tonumber(y), tonumber(m), tonumber(d)
     H, M, S = tonumber(H), tonumber(M), tonumber(S)
     tz_quarters = tonumber(tz_quarters) or 0
     if not (y and m and d and H and M and S) then return nil end
-    if m < 1 or m > 12 or d < 1 or d > 31 or H > 23 or M > 59 or S > 59 then return nil end
+    local max_d = days_in_month(y, m)
+    if m < 1 or m > 12 or d < 1 or d > max_d or H < 0 or H > 23 or M < 0 or M > 59 or S < 0 or S > 59 or tz_quarters < -96 or tz_quarters > 96 then return nil end
     if m <= 2 then y = y - 1; m = m + 12 end
     local era = math.floor(y / 400)
     local yoe = y - era * 400
@@ -995,17 +1011,6 @@ local function extract_at_error(resp)
     return resp:gsub("[\r\n]+", " "):sub(1, 120)
 end
 
-local function days_in_month(yr, mo)
-    if mo == 2 then
-        return ((yr % 4 == 0 and yr % 100 ~= 0) or (yr % 400 == 0)) and 29 or 28
-    elseif mo == 4 or mo == 6 or mo == 9 or mo == 11 then
-        return 30
-    elseif mo >= 1 and mo <= 12 then
-        return 31
-    end
-    return 0
-end
-
 local function is_valid_cmgs_line(ln)
     -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> (0..255) OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"YY/MM/DD,HH:MM:SS±ZZ"
     local mr_only = ln:match("^%+CMGS:%s*(%d+)$")
@@ -1093,7 +1098,7 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
             return false, "iccid mismatch before CMGS", false, false, true, 0
         end
     end
-    if deadline_ep and deadline_ep > 0 and os.time() >= deadline_ep then
+    if deadline_ep and deadline_ep > 0 and os.time() >= (deadline_ep - 2) then
         return false, "deadline exceeded before CMGS", false, true, false, 0
     end
     local p_resp = send_raw_at(fd, string.format('AT+CMGS="%s"', dest), 4000, true)
@@ -1131,8 +1136,8 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
     local cls = classify_cmgs_response(res)
     local ok = (cls == "ok")
     local uncertain = (cls == "uncertain")
-    if deadline_ep and deadline_ep > 0 and sub_ts and sub_ts > deadline_ep then
-        -- Never claim clean in-window success if a clock jump / freeze caused Ctrl-Z to complete past deadline_ep!
+    if deadline_ep and deadline_ep > 0 and sub_ts and sub_ts >= deadline_ep then
+        -- Never claim clean in-window success if Ctrl-Z completed at or past deadline_ep (strict < deadline_ep)!
         ok = false
         uncertain = true
     end
@@ -1160,7 +1165,7 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
             return false, "iccid mismatch before CMGS", false, false, true, 0
         end
     end
-    if deadline_ep and deadline_ep > 0 and os.time() >= deadline_ep then
+    if deadline_ep and deadline_ep > 0 and os.time() >= (deadline_ep - 2) then
         return false, "deadline exceeded before CMGS", false, true, false, 0
     end
     local p_resp = send_raw_at(fd, string.format("AT+CMGS=%d", tpdu_len), 4000, true)
@@ -1195,7 +1200,7 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
     local cls = classify_cmgs_response(res)
     local ok = (cls == "ok")
     local uncertain = (cls == "uncertain")
-    if deadline_ep and deadline_ep > 0 and sub_ts and sub_ts > deadline_ep then
+    if deadline_ep and deadline_ep > 0 and sub_ts and sub_ts >= deadline_ep then
         ok = false
         uncertain = true
     end

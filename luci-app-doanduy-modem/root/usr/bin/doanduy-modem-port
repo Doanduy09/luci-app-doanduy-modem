@@ -49,18 +49,36 @@ physical_parent_of() {
 }
 
 port_matches_netdev() {
-    local p="$1" sys_node="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par=""
-    if [ -z "${WWAN_DEV_ROOT:-}" ]; then
-        [ -c "$p" ] || return 1
-    else
-        [ -e "$p" ] || return 1
-    fi
-    base=$(basename "$p")
+    local p="$1" sys_node="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par="" st_hex="" mj="" mn=""
     net_par=$(physical_parent_of "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
     [ -n "$net_par" ] || return 1
-    [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
-    [ -z "$p_dev" ] && [ -e "${sys_root}/class/wwan/${base}/device" ] && p_dev="${sys_root}/class/wwan/${base}/device"
-    [ -z "$p_dev" ] && [ -n "$sys_node" ] && [ -e "$sys_node" ] && p_dev="$sys_node"
+    if [ -z "${WWAN_DEV_ROOT:-}" ]; then
+        [ -c "$p" ] || return 1
+        # Verify the ACTUAL kernel char device major:minor (never trust basename alone against stale/rebound /dev nodes!)
+        st_hex=$(stat -Lc '%t %T' "$p" 2>/dev/null || true)
+        case "$st_hex" in
+            [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
+                case "$st_hex" in
+                    *[!0-9A-Fa-f\ ]*) return 1 ;;
+                esac
+                mj=$((0x${st_hex%% *}))
+                mn=$((0x${st_hex##* }))
+                [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ] || return 1
+                p_dev="${sys_root}/dev/char/${mj}:${mn}/device"
+                ;;
+            *)
+                base=$(basename "$p")
+                [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
+                [ -z "$p_dev" ] && [ -e "${sys_root}/class/wwan/${base}/device" ] && p_dev="${sys_root}/class/wwan/${base}/device"
+                ;;
+        esac
+    else
+        [ -e "$p" ] || return 1
+        base=$(basename "$p")
+        [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
+        [ -z "$p_dev" ] && [ -e "${sys_root}/class/wwan/${base}/device" ] && p_dev="${sys_root}/class/wwan/${base}/device"
+        [ -z "$p_dev" ] && [ -n "$sys_node" ] && [ -e "$sys_node" ] && p_dev="$sys_node"
+    fi
     [ -n "$p_dev" ] || return 1
     p_par=$(physical_parent_of "$p_dev" 2>/dev/null || true)
     [ -n "$p_par" ] && [ "$p_par" = "$net_par" ]

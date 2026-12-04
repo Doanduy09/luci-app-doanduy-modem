@@ -39,19 +39,30 @@ ensure_ts_priv_root() {
 retire_pending_ts_bak() {
 	local keep_name="${1:-}"
 	[ ! -L "$TS_PRIV_ROOT" ] && [ -d "$TS_PRIV_ROOT" ] || return 0
-	[ ! -L "$TS_PENDING_MARKER" ] && [ -f "$TS_PENDING_MARKER" ] || return 0
-	local _name="" _target=""
-	_name=$(head -n1 "$TS_PENDING_MARKER" 2>/dev/null | tr -d '\r\n')
-	if printf '%s' "$_name" | grep -qE '^run\.[A-Za-z0-9_-]{6}$'; then
-		if [ -z "$keep_name" ] || [ "$_name" != "$keep_name" ]; then
-			_target="${TS_PRIV_ROOT}/${_name}"
-			if [ ! -L "$_target" ] && [ -d "$_target" ]; then
-				rm -rf "$_target" 2>/dev/null || true
+	local _mk_name="" _d="" _bn="" _target=""
+	if [ ! -L "$TS_PENDING_MARKER" ] && [ -f "$TS_PENDING_MARKER" ]; then
+		_mk_name=$(head -n1 "$TS_PENDING_MARKER" 2>/dev/null | tr -d '\r\n')
+	fi
+	# Holding exclusive LOCK_FILE: sweep EVERY stale/untracked run.* backup dir except keep_name!
+	for _d in "${TS_PRIV_ROOT}"/run.*; do
+		[ -e "$_d" ] || [ -L "$_d" ] || continue
+		_bn="${_d##*/}"
+		printf '%s' "$_bn" | grep -qE '^run\.[A-Za-z0-9_-]{6}$' || continue
+		[ -n "$keep_name" ] && [ "$_bn" = "$keep_name" ] && continue
+		if [ ! -L "$_d" ] && [ -d "$_d" ]; then
+			rm -rf "$_d" 2>/dev/null || true
+		fi
+	done
+	# Only remove the marker AFTER confirming its referenced backup directory no longer exists!
+	if [ ! -L "$TS_PENDING_MARKER" ] && [ -f "$TS_PENDING_MARKER" ]; then
+		if [ -z "$keep_name" ] || [ "$_mk_name" != "$keep_name" ]; then
+			if printf '%s' "$_mk_name" | grep -qE '^run\.[A-Za-z0-9_-]{6}$'; then
+				_target="${TS_PRIV_ROOT}/${_mk_name}"
+				[ ! -e "$_target" ] && rm -f "$TS_PENDING_MARKER" 2>/dev/null || true
+			else
+				rm -f "$TS_PENDING_MARKER" 2>/dev/null || true
 			fi
 		fi
-	fi
-	if [ -z "$keep_name" ] || [ "$_name" != "$keep_name" ]; then
-		rm -f "$TS_PENDING_MARKER" 2>/dev/null || true
 	fi
 }
 
@@ -365,8 +376,31 @@ cmd_up() {
 	subnet=$(resolve_subnet)
 
 	restore_tailscale_state() {
-		[ "$had_state" = "1" ] || return 0
 		local rest_ok=1
+		if [ "$had_state" != "1" ]; then
+			# First-enrollment rollback: tear down & wipe newly created Tailscale state so node does NOT remain active after failed Vault save!
+			if [ -n "$ts_bin" ]; then
+				if command -v timeout >/dev/null 2>&1; then
+					timeout 5 "$ts_bin" serve reset >/dev/null 2>&1 || true
+					timeout 5 "$ts_bin" down >/dev/null 2>&1 || true
+				else
+					"$ts_bin" serve reset >/dev/null 2>&1 || true
+					"$ts_bin" down >/dev/null 2>&1 || true
+				fi
+			fi
+			/etc/init.d/tailscale stop >/dev/null 2>&1 || true
+			killall -9 tailscaled 2>/dev/null || true
+			if [ -e "$ts_state_file" ]; then
+				rm -f "$ts_state_file" 2>/dev/null && [ ! -e "$ts_state_file" ] || rest_ok=0
+			fi
+			if [ "$is_new" = "1" ] && [ -n "$ts_legacy_state" ] && [ -e "$ts_legacy_state" ]; then
+				rm -f "$ts_legacy_state" 2>/dev/null && [ ! -e "$ts_legacy_state" ] || rest_ok=0
+			fi
+			rm -f /etc/config/tailscale_ip 2>/dev/null || true
+			sync
+			[ "$rest_ok" = "1" ]
+			return $?
+		fi
 		/etc/init.d/tailscale stop >/dev/null 2>&1 || true
 		killall -9 tailscaled 2>/dev/null || true
 		if [ -n "$state_bak1" ] && [ -e "$state_bak1" ]; then
@@ -525,8 +559,8 @@ cmd_up() {
 						g_ok=$(printf '%s' "$g_res" | jsonfilter -e '$.success' 2>/dev/null || true)
 						rec_key=$(read_tailscale_key)
 						if [ "$rec_key" != "$key" ]; then
-							if [ "$g_ok" = "true" ] || [ "$g_ok" = "1" ]; then
-								# Vault recovery succeeded with ZERO journal left and OLD key still authoritative -> safe to roll back Tailscale!
+							if [ "$v_code" != "commit_pending" ] && [ ! -f /etc/config/.doanduy_vault.commit.json ] && { [ "$g_ok" = "true" ] || [ "$g_ok" = "1" ]; }; then
+								# Non-commit_pending failure + verified clean get with NO journal and OLD key authoritative -> safe to roll back Tailscale!
 								restore_tailscale_state || true
 								cleanup_ts_priv
 								[ "$quiet" = "1" ] && return 1
@@ -537,7 +571,7 @@ cmd_up() {
 								json_dump
 								return 1
 							fi
-							# Journal recovery still pending on disk — keep authenticated Tailscale state to prevent split-brain!
+							# Journal recovery still pending (or commit_pending without durable replay) — keep authenticated Tailscale state to prevent split-brain!
 							rm -f "$state_bak1" "$state_bak2" 2>/dev/null
 							cleanup_ts_priv
 							retire_pending_ts_bak
@@ -646,16 +680,25 @@ cmd_ensure() {
 	local prev_key=""
 	prev_key=$(head -n1 "$TS_KEY_FILE" 2>/dev/null | tr -d ' "\r\n\t')
 	if [ -n "$ts_bin" ] && pidof tailscaled >/dev/null 2>&1 && [ "$key" = "$prev_key" ]; then
-		cur_ip=$("$ts_bin" ip -4 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
+		local cur_st="" cur_be=""
+		if command -v timeout >/dev/null 2>&1; then
+			cur_st=$(timeout 2 "$ts_bin" status --json 2>/dev/null || true)
+		else
+			cur_st=$("$ts_bin" status --json 2>/dev/null || true)
+		fi
+		cur_ip=$(printf '%s' "$cur_st" | jsonfilter -e '$.TailscaleIPs[0]' 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
+		cur_be=$(printf '%s' "$cur_st" | jsonfilter -e '$.BackendState' 2>/dev/null || true)
 		if [ -n "$cur_ip" ]; then
-			local cur_be=""
-			cur_be=$("$ts_bin" status --json 2>/dev/null | jsonfilter -e '$.BackendState' 2>/dev/null || true)
 			if [ "$cur_be" = "Running" ]; then
 				retire_pending_ts_bak
 				rm -f /tmp/.ts_auth_url 2>/dev/null
 			fi
-			if ! has_root_password && "$ts_bin" serve status 2>/dev/null | grep -qi "Funnel on"; then
-				"$ts_bin" serve reset >/dev/null 2>&1 || true
+			if ! has_root_password; then
+				if command -v timeout >/dev/null 2>&1; then
+					timeout 2 "$ts_bin" serve status 2>/dev/null | grep -qi "Funnel on" && timeout 2 "$ts_bin" serve reset >/dev/null 2>&1 || true
+				else
+					"$ts_bin" serve status 2>/dev/null | grep -qi "Funnel on" && "$ts_bin" serve reset >/dev/null 2>&1 || true
+				fi
 			fi
 			configure_vm_routing
 			exit 0
@@ -680,12 +723,17 @@ cmd_ensure() {
 }
 
 cmd_retire_pending() {
-	local ts_bin="" cur_ip="" cur_be=""
+	local ts_bin="" cur_st="" cur_ip="" cur_be=""
 	ts_bin=$(find_ts_bin) || exit 0
 	pidof tailscaled >/dev/null 2>&1 || exit 0
-	cur_be=$("$ts_bin" status --json 2>/dev/null | jsonfilter -e '$.BackendState' 2>/dev/null || true)
+	if command -v timeout >/dev/null 2>&1; then
+		cur_st=$(timeout 2 "$ts_bin" status --json 2>/dev/null || true)
+	else
+		cur_st=$("$ts_bin" status --json 2>/dev/null || true)
+	fi
+	cur_be=$(printf '%s' "$cur_st" | jsonfilter -e '$.BackendState' 2>/dev/null || true)
 	[ "$cur_be" = "Running" ] || exit 0
-	cur_ip=$("$ts_bin" ip -4 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
+	cur_ip=$(printf '%s' "$cur_st" | jsonfilter -e '$.TailscaleIPs[0]' 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
 	[ -n "$cur_ip" ] || exit 0
 	retire_pending_ts_bak
 	rm -f /tmp/.ts_auth_url 2>/dev/null

@@ -119,6 +119,19 @@ parse_quectel_qeng() {
         function valid_hex(v){ v=clean(v); return (v ~ /^[0-9A-Fa-f]+$/) ? v : "" }
         function valid_num(v){ v=clean(v); return (v ~ /^[0-9]+$/) ? v : "" }
         function valid_snum(v){ v=clean(v); return (v ~ /^-?[0-9]+$/) ? v : "" }
+        /^\+QENG:[[:space:]]*"servingcell"[[:space:]]*,[^,]*,[[:space:]]*"LTE"/ {
+            lte_cellid=valid_hex($7); lte_pci=valid_num($8); lte_earfcn=valid_num($9); lte_band=valid_num($10)
+            lte_rsrp=valid_snum($14); lte_sinr=valid_snum($17)
+            if (lte_rsrp=="-32768"||lte_rsrp=="32767"||lte_rsrp=="-") lte_rsrp=""
+            if (lte_sinr=="-32768"||lte_sinr=="32767"||lte_sinr=="-255"||lte_sinr=="-") lte_sinr=""
+        }
+        /^\+QENG:[[:space:]]*"servingcell"[[:space:]]*,[^,]*,[[:space:]]*"NR5G-SA"/ {
+            p=valid_num($8); a=valid_num($10); b=valid_num($11); r=valid_snum($13); s=valid_snum($15)
+            if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
+                nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
+                if (nr_sinr=="-32768"||nr_sinr=="32767"||nr_sinr=="-255"||nr_sinr=="-") nr_sinr=""
+            }
+        }
         /^\+QENG:[[:space:]]*"LTE"/ {
             lte_cellid=valid_hex($5); lte_pci=valid_num($6); lte_earfcn=valid_num($7); lte_band=valid_num($8)
             lte_rsrp=valid_snum($12); lte_sinr=valid_snum($15)
@@ -327,19 +340,41 @@ _send_sms_on_port() {
     local target="$2"
     local msg="$3"
     local is_utf8="$4"
-    local out="" rc=1
+    local out="" rc=1 port_sys="" port_base="" p_hex="" p_maj="" p_min=""
 
     # Route BOTH PCIe and USB through read_pcie_sms.lua so CMGS + terminal OK and rc=124 (uncertain) are structured & unambiguous
     if [ ! -x /usr/bin/read_pcie_sms.lua ]; then
         SMS_SEND_LAST_OUT="Thiếu engine /usr/bin/read_pcie_sms.lua"
         return 1
     fi
+    # Bind physical device identity via kernel char major:minor (fallback sysfs class) before calling read_pcie_sms.lua!
+    p_hex=$(stat -Lc '%t %T' "$cur_port" 2>/dev/null || true)
+    case "$p_hex" in
+        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
+            case "$p_hex" in
+                *[!0-9A-Fa-f\ ]*) ;;
+                *)
+                    p_maj=$((0x${p_hex%% *}))
+                    p_min=$((0x${p_hex##* }))
+                    [ -e "/sys/dev/char/${p_maj}:${p_min}/device" ] && port_sys=$(readlink -f "/sys/dev/char/${p_maj}:${p_min}/device" 2>/dev/null || true)
+                    ;;
+            esac
+            ;;
+    esac
+    if [ -z "$port_sys" ]; then
+        port_base=$(basename "$cur_port")
+        for _cls in tty wwan; do
+            [ -e "/sys/class/${_cls}/${port_base}/device" ] && { port_sys=$(readlink -f "/sys/class/${_cls}/${port_base}/device" 2>/dev/null || true); break; }
+        done
+    fi
+    set -- -p "$cur_port" --send "$target" "$msg"
+    [ -n "$port_sys" ] && set -- -p "$cur_port" --expect-sysfs "$port_sys" --send "$target" "$msg"
     case "$cur_port" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if command -v modem_lock_run >/dev/null 2>&1; then
-                out=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$cur_port" --send "$target" "$msg" 2>&1)
+                out=$(modem_lock_run /usr/bin/read_pcie_sms.lua "$@" 2>&1)
             else
-                out=$(/usr/bin/read_pcie_sms.lua -p "$cur_port" --send "$target" "$msg" 2>&1)
+                out=$(/usr/bin/read_pcie_sms.lua "$@" 2>&1)
             fi
             rc=$?
             ;;
@@ -348,9 +383,9 @@ _send_sms_on_port() {
             trap 'safe_at_cleanup' EXIT INT TERM
             release_ports
             if command -v modem_lock_run >/dev/null 2>&1; then
-                out=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$cur_port" --send "$target" "$msg" 2>&1)
+                out=$(modem_lock_run /usr/bin/read_pcie_sms.lua "$@" 2>&1)
             else
-                out=$(/usr/bin/read_pcie_sms.lua -p "$cur_port" --send "$target" "$msg" 2>&1)
+                out=$(/usr/bin/read_pcie_sms.lua "$@" 2>&1)
             fi
             rc=$?
             restore_ports
@@ -360,7 +395,7 @@ _send_sms_on_port() {
     esac
     [ "$rc" -eq 0 ] && { SMS_SENT_PORT="$cur_port"; return 0; }
     SMS_SEND_LAST_OUT="$out"
-    # Exit 2 = EXPLICIT safe-to-retry rejection; EVERY other non-zero exit (124, crash, signal, unknown) is UNCERTAIN!
+    # Exit 2 = EXPLICIT safe-to-retry rejection; EVERY other non-zero exit (79, 124, crash, signal, unknown) is UNCERTAIN/abort!
     [ "$rc" -eq 2 ] && return 2
     return 124
 }
@@ -659,10 +694,13 @@ case "$1" in
                         fi
                         mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         mm_im=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                        if [ -z "$mm_dev" ]; then
-                            echo '{"success":false,"message":"ModemManager thiếu đường dẫn thiết bị (modem.generic.device) — từ chối xóa hàng loạt!"}'
-                            exit 0
-                        fi
+                        case "$mm_dev" in
+                            /*) ;;
+                            *)
+                                echo '{"success":false,"message":"ModemManager thiếu đường dẫn thiết bị hợp lệ (modem.generic.device) — từ chối xóa hàng loạt!"}'
+                                exit 0
+                                ;;
+                        esac
                         mm_dev_real=$(readlink -f "$mm_dev" 2>/dev/null || printf '%s' "$mm_dev")
                         case "$port_sys" in
                             "$mm_dev"|"$mm_dev"/*|"$mm_dev_real"|"$mm_dev_real"/*)
@@ -722,15 +760,16 @@ case "$1" in
                     else
                         mm_dev2=$(printf '%s\n' "$mm_kv2" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         mm_im2=$(printf '%s\n' "$mm_kv2" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                        if [ -z "$mm_dev2" ]; then
-                            del_all_ok=0
-                        else
-                            mm_dev2_real=$(readlink -f "$mm_dev2" 2>/dev/null || printf '%s' "$mm_dev2")
-                            case "$port_sys" in
-                                "$mm_dev2"|"$mm_dev2"/*|"$mm_dev2_real"|"$mm_dev2_real"/*) ;;
-                                *) del_all_ok=0 ;;
-                            esac
-                        fi
+                        case "$mm_dev2" in
+                            /*)
+                                mm_dev2_real=$(readlink -f "$mm_dev2" 2>/dev/null || printf '%s' "$mm_dev2")
+                                case "$port_sys" in
+                                    "$mm_dev2"|"$mm_dev2"/*|"$mm_dev2_real"|"$mm_dev2_real"/*) ;;
+                                    *) del_all_ok=0 ;;
+                                esac
+                                ;;
+                            *) del_all_ok=0 ;;
+                        esac
                         [ "${#mm_im2}" -eq 15 ] && [ "$mm_im2" = "$port_imei" ] || del_all_ok=0
                     fi
                     if [ "$del_all_ok" = "1" ]; then
@@ -1405,7 +1444,7 @@ EOF
                 else
                     # Quectel RM502Q / RM520N / EC25 Parser (works on both PCIe MHI & USB TTY)
                     qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
-                    if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*"(LTE|NR5G-)'; then
+                    if ! printf '%s' "$qeng_out" | grep -qiE '\+QENG:[[:space:]]*("(LTE|NR5G-)|"servingcell"[[:space:]]*,[^,]*,[[:space:]]*"(LTE|NR5G-))'; then
                         sleep 1
                         qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
                     fi
@@ -1573,7 +1612,25 @@ EOF
                                        if (line == "OK") next
                                        if (lo ~ /5g/) bad++
                                        if (line ~ /^\+QNWLOCK/) {
-                                           if (line !~ /^\+QNWLOCK:[ \t]*\("[A-Za-z0-9_\/-]+"(,[ \t]*"[A-Za-z0-9_\/-]+")*\)(,[ \t]*\([0-9]+(-[0-9]+)?(,[ \t]*[0-9]+(-[0-9]+)?)*\))*$/) bad++
+                                           if (line !~ /^\+QNWLOCK:[ \t]*\("[A-Za-z0-9_\/-]+"(,[ \t]*"[A-Za-z0-9_\/-]+")*\)(,[ \t]*\([0-9]+(-[0-9]+)?(,[ \t]*[0-9]+(-[0-9]+)?)*\))*$/) {
+                                               bad++
+                                           } else {
+                                               # Validate every numeric range A-B is strictly non-descending (A <= B)!
+                                               rest = line
+                                               sub(/^\+QNWLOCK:[ \t]*\([^)]*\)/, "", rest)
+                                               while (match(rest, /\([0-9, \t-]+\)/)) {
+                                                   grp = substr(rest, RSTART + 1, RLENGTH - 2)
+                                                   n_tok = split(grp, toks, ",")
+                                                   for (ti = 1; ti <= n_tok; ti++) {
+                                                       tk = toks[ti]; gsub(/[ \t]+/, "", tk)
+                                                       if (index(tk, "-") > 0) {
+                                                           split(tk, ab, "-")
+                                                           if ((ab[1] + 0) > (ab[2] + 0)) bad++
+                                                       }
+                                                   }
+                                                   rest = substr(rest, RSTART + RLENGTH)
+                                               }
+                                           }
                                            if (lo ~ /"common\/4g"/) has4g++
                                        } else {
                                            bad++
