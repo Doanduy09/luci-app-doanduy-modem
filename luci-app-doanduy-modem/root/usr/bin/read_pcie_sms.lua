@@ -74,27 +74,29 @@ end
 
 local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     timeout_ms = timeout_ms or 3000
-    if not fd or type(data) ~= "string" then return false, false, false end
+    if not fd or type(data) ~= "string" then return false, false, false, 0 end
     local total = #data
-    if total == 0 then return true, false, false end
-    local pos, wrote_any, elapsed = 1, false, 0
+    if total == 0 then return true, false, false, os.time() end
+    local pos, wrote_any, elapsed, last_write_ts = 1, false, 0, 0
     local fds = {{fd = fd, events = nixio.poll_flags("out")}}
     while pos <= total do
-        if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
-            return false, wrote_any, true
+        local attempt_ts = os.time()
+        if deadline_ep and deadline_ep > 0 and attempt_ts > deadline_ep then
+            return false, wrote_any, true, last_write_ts
         end
         local n = fd:write(data:sub(pos))
         if n and n > 0 then
             pos = pos + n
             wrote_any = true
+            last_write_ts = attempt_ts
         else
-            if elapsed >= timeout_ms then return false, wrote_any, false end
+            if elapsed >= timeout_ms then return false, wrote_any, false, last_write_ts end
             local ready = nixio.poll(fds, 100)
             elapsed = elapsed + 100
-            if ready == nil then return false, wrote_any, false end
+            if ready == nil then return false, wrote_any, false, last_write_ts end
         end
     end
-    return true, wrote_any, false
+    return true, wrote_any, false, last_write_ts
 end
 
 local function has_terminal_at_result(full)
@@ -147,13 +149,17 @@ local function read_raw_until(fd, timeout_ms, wait_prompt)
                 local full = table.concat(buf)
                 if wait_prompt and full:find(">") then return full end
                 if has_terminal_at_result(full) then
-                    -- Short 80ms quiet drain to capture any trailing/mixed lines already queued in modem FIFO
-                    while true do
-                        local more = nixio.poll(fds, 80)
+                    -- Bounded quiet drain (max 240ms & max 32KB) to capture trailing/mixed FIFO bytes without ever starving the lock
+                    local drain_ms, drain_bytes = 0, 0
+                    while drain_ms < 240 and drain_bytes < 32768 do
+                        local step_d = math.min(80, 240 - drain_ms)
+                        local more = nixio.poll(fds, step_d)
+                        drain_ms = drain_ms + step_d
                         if not (more == true or (type(more) == "number" and more > 0)) then break end
                         local extra = fd:read(4096)
                         if not extra or #extra == 0 then break end
                         buf[#buf + 1] = extra
+                        drain_bytes = drain_bytes + #extra
                     end
                     return table.concat(buf)
                 end
@@ -640,20 +646,20 @@ local function read_qmi_sms(dev, tsv_only)
                 elseif trimmed:match("^%[%s*%]$") then
                     ids = {}
                 elseif trimmed:match("^%[%s*%d[%d%s,]*%]$") then
-                    -- Strict fallback JSON integer-array check without cjson (must match exact comma-separated integers!)
+                    -- Strict fallback JSON non-negative integer array parser (rejects leading-zero numbers like [01]!)
                     local inner = trimmed:sub(2, -2):match("^%s*(.-)%s*$")
                     local ok_p, tmp_ids = true, {}
                     for tok in (inner .. ","):gmatch("([^,]*),") do
                         local t = tok:match("^%s*(.-)%s*$")
-                        if not t:match("^%d+$") then ok_p = false; break end
+                        if not (t == "0" or t:match("^[1-9]%d*$")) then ok_p = false; break end
                         tmp_ids[#tmp_ids + 1] = t
                     end
                     if ok_p then ids = tmp_ids end
                 end
                 if ids ~= nil then
                     listed_any_storage = true
-                elseif (not trimmed:find("[", 1, true)) and (trimmed:lower():find("not supported", 1, true) or trimmed:lower():find("invalid", 1, true)) then
-                    -- Storage genuinely unsupported on this modem
+                elseif (not trimmed:find("[", 1, true)) and trimmed:lower():find("not supported", 1, true) then
+                    -- Storage genuinely unsupported on this modem (never mask generic "invalid" errors as unsupported!)
                     ids = {}
                 else
                     had_store_failure = true
@@ -961,6 +967,24 @@ local function extract_at_error(resp)
     return resp:gsub("[\r\n]+", " "):sub(1, 120)
 end
 
+local function is_valid_cmgs_line(ln)
+    -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"<scts>"
+    if ln:match("^%+CMGS:%s*%d+$") then return true end
+    local hex_ack = ln:match("^%+CMGS:%s*%d+%s*,%s*([0-9A-Fa-f]+)$")
+    if hex_ack and (#hex_ack >= 2) and (#hex_ack % 2 == 0) then return true end
+    if ln:match('^%+CMGS:%s*%d+%s*,%s*"[^"\r\n]+"$') then return true end
+    return false
+end
+
+local function is_ambiguous_cms_error(ln)
+    -- 3GPP TS 27.005 §3.2.5: 332 (network timeout) & 500 (unknown error) leave acceptance unknown -> MUST be uncertain!
+    local code = ln:match("^%+CMS ERROR:%s*(%d+)%s*$")
+    if code == "332" or code == "500" then return true end
+    local lo = ln:lower()
+    if lo:find("network timeout", 1, true) or lo:find("unknown error", 1, true) then return true end
+    return false
+end
+
 local function classify_cmgs_response(res)
     if type(res) ~= "string" or #res == 0 then return "uncertain" end
     -- Require complete line termination so truncated/partial responses are ALWAYS uncertain
@@ -975,8 +999,7 @@ local function classify_cmgs_response(res)
     local cmgs_pos, ok_pos, err_pos, term_cnt, non_term_other = nil, nil, nil, 0, false
     for idx, ln in ipairs(lines) do
         if ln:match("^%+CMG") then
-            -- ONLY exact "+CMGS: <digits>" is valid; truncated "+CMG" or "+CMGS: 1,garbage" is ALWAYS uncertain!
-            if not ln:match("^%+CMGS:%s*%d+$") then
+            if not is_valid_cmgs_line(ln) then
                 return "uncertain"
             end
             if cmgs_pos then return "uncertain" end
@@ -985,6 +1008,7 @@ local function classify_cmgs_response(res)
             term_cnt = term_cnt + 1
             ok_pos = idx
         elseif ln == "ERROR" or ln:match("^%+CMS ERROR:%s*[^%s].*$") or ln:match("^%+CME ERROR:%s*[^%s].*$") then
+            if is_ambiguous_cms_error(ln) then return "uncertain" end
             term_cnt = term_cnt + 1
             err_pos = idx
         else
@@ -1021,19 +1045,14 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
     if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
     local body = (msg or ""):gsub("[\26\27]", "")
     -- Write body FIRST with deadline enforcement; Ctrl-Z has NOT been sent yet, so aborting with ESC is 100% safe!
-    local bok, bany, bexp = write_all_fd(fd, body, 3000, deadline_ep)
+    local bok, _, bexp = write_all_fd(fd, body, 3000, deadline_ep)
     if not bok then
         clear_stuck_prompt(fd)
         if bexp then return false, "deadline exceeded during body write", false, true, false, 0 end
         return false, "body write failed before Ctrl-Z", false, false, false, 0
     end
-    -- Strict cutoff + submission timestamp IMMEDIATELY at the single 1-byte Ctrl-Z transmit!
-    if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
-        clear_stuck_prompt(fd)
-        return false, "deadline exceeded before Ctrl-Z", false, true, false, 0
-    end
-    local sub_ts = os.time()
-    local zok, zany, zexp = write_all_fd(fd, "\26", 1500, deadline_ep)
+    -- Strict cutoff + submission timestamp captured inside write_all_fd AT the exact successful 1-byte Ctrl-Z write!
+    local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep)
     if not zok then
         if zexp and not zany then
             clear_stuck_prompt(fd)
@@ -1043,7 +1062,7 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
             write_all_fd(fd, "\27", 500)
             read_raw_until(fd, 1000)
         end
-        return false, "ctrl-z write incomplete", true, false, false, sub_ts
+        return false, "ctrl-z write incomplete", true, false, false, sub_ts or 0
     end
     local res = read_raw_until(fd, 15000)
     local cls = classify_cmgs_response(res)
@@ -1085,12 +1104,7 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
         if bexp then return false, "deadline exceeded during pdu write", false, true, false, 0 end
         return false, "pdu write failed before Ctrl-Z", false, false, false, 0
     end
-    if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
-        clear_stuck_prompt(fd)
-        return false, "deadline exceeded before Ctrl-Z", false, true, false, 0
-    end
-    local sub_ts = os.time()
-    local zok, zany, zexp = write_all_fd(fd, "\26", 1500, deadline_ep)
+    local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep)
     if not zok then
         if zexp and not zany then
             clear_stuck_prompt(fd)
@@ -1100,7 +1114,7 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
             write_all_fd(fd, "\27", 500)
             read_raw_until(fd, 1000)
         end
-        return false, "pdu ctrl-z write incomplete", true, false, false, sub_ts
+        return false, "pdu ctrl-z write incomplete", true, false, false, sub_ts or 0
     end
     local res = read_raw_until(fd, 15000)
     local cls = classify_cmgs_response(res)

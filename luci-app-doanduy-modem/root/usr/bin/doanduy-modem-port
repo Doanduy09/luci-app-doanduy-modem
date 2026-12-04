@@ -107,6 +107,10 @@ case "$kind" in
             cm_qmi:*|cm_usb:qmi_wwan*|cm_usb:GobiNet) port=$(field META_CTRL_DEV) ;;
             *) exit 1 ;;
         esac ;;
+    imei)
+        im=$(field META_IMEI | tr -cd '0-9')
+        [ "${#im}" -eq 15 ] && { printf '%s\n' "$im"; exit 0; }
+        exit 1 ;;
     *) exit 1 ;;
 esac
 case "$port" in /dev/*) [ -c "$port" ] && printf '%s\n' "$port" ;; *) exit 1 ;; esac

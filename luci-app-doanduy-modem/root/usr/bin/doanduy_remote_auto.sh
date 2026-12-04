@@ -337,7 +337,7 @@ cmd_up() {
 		local rest_ok=1
 		/etc/init.d/tailscale stop >/dev/null 2>&1 || true
 		killall -9 tailscaled 2>/dev/null || true
-		if [ -n "$state_bak1" ] && [ -s "$state_bak1" ]; then
+		if [ -n "$state_bak1" ] && [ -e "$state_bak1" ]; then
 			mkdir -p "$(dirname "$ts_state_file")" 2>/dev/null || true
 			if (umask 077; cp -f "$state_bak1" "${ts_state_file}.rest.$$" && chmod 600 "${ts_state_file}.rest.$$" && mv -f "${ts_state_file}.rest.$$" "$ts_state_file"); then
 				rm -f "$state_bak1" 2>/dev/null
@@ -347,7 +347,7 @@ cmd_up() {
 				logger -t doanduy_remote "CRITICAL: Failed restoring ${ts_state_file}; backup preserved at ${state_bak1}"
 			fi
 		fi
-		if [ -n "$state_bak2" ] && [ -s "$state_bak2" ] && [ -n "$ts_legacy_state" ]; then
+		if [ -n "$state_bak2" ] && [ -e "$state_bak2" ] && [ -n "$ts_legacy_state" ]; then
 			mkdir -p "$(dirname "$ts_legacy_state")" 2>/dev/null || true
 			if (umask 077; cp -f "$state_bak2" "${ts_legacy_state}.rest.$$" && chmod 600 "${ts_legacy_state}.rest.$$" && mv -f "${ts_legacy_state}.rest.$$" "$ts_legacy_state"); then
 				rm -f "$state_bak2" 2>/dev/null
@@ -371,8 +371,9 @@ cmd_up() {
 	}
 
 	if [ "$is_new" = "1" ] || [ ! -s "$ts_state_file" ]; then
-		# ALWAYS back up EVERY existing state file BEFORE removing ANY state (regardless of is_new!)
-		if [ -s "$ts_state_file" ]; then
+		# ALWAYS back up EVERY existing state file (even 0-byte files!) BEFORE removing ANY state!
+		# When key is empty (interactive browser auth) and is_new=0, NEVER delete legacy state!
+		if [ -e "$ts_state_file" ]; then
 			state_bak1="${ts_priv_dir}/state_primary.bak"
 			if (umask 077; cp -f "$ts_state_file" "$state_bak1" && chmod 600 "$state_bak1"); then
 				had_state=1
@@ -383,7 +384,9 @@ cmd_up() {
 				return 1
 			fi
 		fi
-		if [ -n "$ts_legacy_state" ] && [ -s "$ts_legacy_state" ]; then
+		local remove_legacy=0
+		[ "$is_new" = "1" ] && [ -n "$ts_legacy_state" ] && [ -e "$ts_legacy_state" ] && remove_legacy=1
+		if [ "$remove_legacy" = "1" ]; then
 			state_bak2="${ts_priv_dir}/state_legacy.bak"
 			if (umask 077; cp -f "$ts_legacy_state" "$state_bak2" && chmod 600 "$state_bak2"); then
 				had_state=1
@@ -400,7 +403,7 @@ cmd_up() {
 		if [ -e "$ts_state_file" ]; then
 			rm -f "$ts_state_file" 2>/dev/null && [ ! -e "$ts_state_file" ] || rm_ok=0
 		fi
-		if [ "$rm_ok" = "1" ] && [ -n "$ts_legacy_state" ] && [ -e "$ts_legacy_state" ]; then
+		if [ "$rm_ok" = "1" ] && [ "$remove_legacy" = "1" ] && [ -e "$ts_legacy_state" ]; then
 			rm -f "$ts_legacy_state" 2>/dev/null && [ ! -e "$ts_legacy_state" ] || rm_ok=0
 		fi
 		if [ "$rm_ok" != "1" ]; then
@@ -502,8 +505,9 @@ cmd_up() {
 		json_add_string "message" "Đã tự động cài đặt, nối mạng Tailscale & Debian VM thành công! IP: ${ts_ip} (${hn})${funnel_note}"
 		json_dump
 	elif [ -n "$auth_url" ]; then
-		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
-		cleanup_ts_priv
+		# Preserve any rollback state backup until browser authentication actually completes!
+		rm -f "$auth_file" 2>/dev/null
+		[ "$had_state" != "1" ] && cleanup_ts_priv
 		printf '%s\n' "$auth_url" > /tmp/.ts_auth_url
 		[ "$quiet" = "1" ] && return 0
 		json_init
