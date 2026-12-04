@@ -485,6 +485,12 @@ cmd_up() {
 		fi
 		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
 		cleanup_ts_priv
+		if [ -f /tmp/.ts_pending_bak_dir ]; then
+			local _old_pd
+			_old_pd=$(head -n1 /tmp/.ts_pending_bak_dir 2>/dev/null | tr -d '\r\n')
+			case "$_old_pd" in /tmp/ts_auth_priv.*) rm -rf "$_old_pd" 2>/dev/null ;; esac
+			rm -f /tmp/.ts_pending_bak_dir 2>/dev/null
+		fi
 		rm -f /tmp/.ts_auth_url 2>/dev/null
 		local funnel_note=""
 		printf '%s\n' "$ts_ip" > /etc/config/tailscale_ip
@@ -505,9 +511,18 @@ cmd_up() {
 		json_add_string "message" "Đã tự động cài đặt, nối mạng Tailscale & Debian VM thành công! IP: ${ts_ip} (${hn})${funnel_note}"
 		json_dump
 	elif [ -n "$auth_url" ]; then
-		# Preserve any rollback state backup until browser authentication actually completes!
+		# Track any preserved rollback backup directory so later success/down cleans it without leaking!
 		rm -f "$auth_file" 2>/dev/null
-		[ "$had_state" != "1" ] && cleanup_ts_priv
+		if [ "$had_state" = "1" ]; then
+			if [ -f /tmp/.ts_pending_bak_dir ]; then
+				local _prev_pd
+				_prev_pd=$(head -n1 /tmp/.ts_pending_bak_dir 2>/dev/null | tr -d '\r\n')
+				case "$_prev_pd" in /tmp/ts_auth_priv.*) [ "$_prev_pd" != "$ts_priv_dir" ] && rm -rf "$_prev_pd" 2>/dev/null ;; esac
+			fi
+			(umask 077; printf '%s\n' "$ts_priv_dir" > /tmp/.ts_pending_bak_dir && chmod 600 /tmp/.ts_pending_bak_dir) 2>/dev/null || true
+		else
+			cleanup_ts_priv
+		fi
 		printf '%s\n' "$auth_url" > /tmp/.ts_auth_url
 		[ "$quiet" = "1" ] && return 0
 		json_init
@@ -531,6 +546,12 @@ cmd_up() {
 
 cmd_down() {
 	touch "$TS_DIS_FLAG" 2>/dev/null
+	if [ -f /tmp/.ts_pending_bak_dir ]; then
+		local _old_pd
+		_old_pd=$(head -n1 /tmp/.ts_pending_bak_dir 2>/dev/null | tr -d '\r\n')
+		case "$_old_pd" in /tmp/ts_auth_priv.*) rm -rf "$_old_pd" 2>/dev/null ;; esac
+		rm -f /tmp/.ts_pending_bak_dir 2>/dev/null
+	fi
 	rm -f /tmp/.ts_auth_url /tmp/.ts_installing 2>/dev/null
 	for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 	local ts_bin

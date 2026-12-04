@@ -60,8 +60,12 @@ import { readfile, writefile, stat, chmod, rename, unlink, dirname } from 'fs';
 let has_fsync = !!(stat('/bin/fsync') || stat('/usr/bin/fsync'));
 function fsync_path(p) {
 	if (!p || p == '') return false;
-	if (has_fsync) return (system(['fsync', p]) == 0);
-	return (system(['sh', '-c', 'lua - "$1" <<\'EOF\'\nlocal n=require("nixio"); local f=assert(n.open(arg[1], n.open_flags("rdonly"))); assert(f:sync()); f:close()\nEOF', '_', p]) == 0);
+	try {
+		if (has_fsync) return (system(['fsync', p]) == 0);
+		return (system(['sh', '-c', 'lua - "$1" <<\'EOF\'\nlocal n=require("nixio"); local f=assert(n.open(arg[1], n.open_flags("rdonly"))); assert(f:sync()); f:close()\nEOF', '_', p]) == 0);
+	} catch(e) {
+		return false;
+	}
 }
 function fsync_file_and_dir(p) {
 	return fsync_path(p) && fsync_path(dirname(p) || '/');
@@ -98,6 +102,8 @@ for (let i = 0; i < length(j.files); i++) {
 	let f = j.files[i];
 	let cur = readfile(f.dst);
 	if (cur === f.content) {
+		// STILL fsync destination & parent dir even when bytes match (covers prior crash/failure between rename and fsync!)
+		if (!fsync_file_and_dir(f.dst)) exit(1);
 		if (f.src && stat(f.src)) { try { unlink(f.src); } catch(e) {} }
 		continue;
 	}
@@ -805,7 +811,13 @@ end
 LUA_SCAN_NAS
 				;;
 			testNas)
-				t_uri=$(printf '%s' "$input" | jsonfilter -e '$.uri' 2>/dev/null | tr -d '\r\n')
+				# Reject embedded CR/LF/control chars BEFORE validating or running any backend command!
+				t_uri_raw=$(printf '%s' "$input" | jsonfilter -e '$.uri' 2>/dev/null || true)
+				if printf '%s' "$t_uri_raw" | LC_ALL=C awk 'BEGIN{bad=0} /[\r\n\001-\010\013\014\016-\037\177]/{bad=1} END{exit (NR>1 || bad) ? 0 : 1}'; then
+					echo '{"success":false,"message":"Địa chỉ NAS chứa ký tự điều khiển hoặc xuống dòng không hợp lệ!"}'
+					exit 0
+				fi
+				t_uri="$t_uri_raw"
 				t_auth=$(printf '%s' "$input" | jsonfilter -e '$.auth' 2>/dev/null | tr -d '\r\n')
 				if [ -z "$t_auth" ] && [ -n "$t_uri" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
 					t_auth=$(printf '%s' "$t_uri" | ucode -e 'import { readfile, stdin } from "fs"; try { let d = json(readfile(ARGV[0]) || "{}"); let tgt = replace(trim(stdin.read("all") || ""), /\/+$/, ""); let arr = d.nas_targets || []; for (let i = 0; i < length(arr); i++) { let n = arr[i] || {}; if (replace(n.uri || "", /\/+$/, "") == tgt && (n.auth || "") != "") { printf("%s", n.auth); break; } } } catch(e) {}' "$MULTI_FILE" 2>/dev/null || true)
@@ -976,8 +988,12 @@ import { readfile, writefile, stat, chmod, rename, unlink, dirname } from 'fs';
 let has_fsync = !!(stat('/bin/fsync') || stat('/usr/bin/fsync'));
 function fsync_path(p) {
 	if (!p || p == '') return false;
-	if (has_fsync) return (system(['fsync', p]) == 0);
-	return (system(['sh', '-c', 'lua - "$1" <<\'EOF\'\nlocal n=require("nixio"); local f=assert(n.open(arg[1], n.open_flags("rdonly"))); assert(f:sync()); f:close()\nEOF', '_', p]) == 0);
+	try {
+		if (has_fsync) return (system(['fsync', p]) == 0);
+		return (system(['sh', '-c', 'lua - "$1" <<\'EOF\'\nlocal n=require("nixio"); local f=assert(n.open(arg[1], n.open_flags("rdonly"))); assert(f:sync()); f:close()\nEOF', '_', p]) == 0);
+	} catch(e) {
+		return false;
+	}
 }
 function fsync_file_and_dir(p) {
 	return fsync_path(p) && fsync_path(dirname(p) || '/');
@@ -996,7 +1012,12 @@ function write_atomic_600(p, content) {
 		try { unlink(tmp); } catch(e) {}
 		return false;
 	}
-	if (!fsync_path(dirname(p) || '/')) return false;
+	if (!fsync_path(dirname(p) || '/')) {
+		// Abort cleanly: remove the undurable journal before reporting stage failure so recovery cannot later publish it!
+		try { unlink(p); } catch(e) {}
+		try { fsync_path(dirname(p) || '/'); } catch(e) {}
+		return false;
+	}
 	return true;
 }
 function is_valid_ipv4(s) {
@@ -1110,13 +1131,26 @@ function parse_url_dest(u) {
 	let host = hostport;
 	let explicit_port = '';
 	let port = '';
-	let pm = match(hostport, /^(\[[^\]]+\]|[^:]+):(.*)$/);
-	if (pm) {
-		host = pm[1];
-		let rp = pm[2];
-		if (!match(rp, /^[0-9]+$/) || +rp < 1 || +rp > 65535) return null;
-		explicit_port = '' + (+rp);
-		port = explicit_port;
+	if (substr(hostport, 0, 1) == '[') {
+		let b_end = index(hostport, ']');
+		if (b_end == -1) return null;
+		host = substr(hostport, 0, b_end + 1);
+		let after_b = substr(hostport, b_end + 1);
+		if (after_b != '') {
+			let bp = match(after_b, /^:([0-9]+)$/);
+			if (!bp || +bp[1] < 1 || +bp[1] > 65535) return null;
+			explicit_port = '' + (+bp[1]);
+			port = explicit_port;
+		}
+	} else {
+		let pm = match(hostport, /^([^:]+):(.*)$/);
+		if (pm) {
+			host = pm[1];
+			let rp = pm[2];
+			if (!match(rp, /^[0-9]+$/) || +rp < 1 || +rp > 65535) return null;
+			explicit_port = '' + (+rp);
+			port = explicit_port;
+		}
 	}
 	if (!is_valid_host(host)) return null;
 	if (port == '') {
@@ -1616,8 +1650,21 @@ if (type(inp.cameras) == 'array') {
 				} else {
 					auto_rtsp = '1';
 				}
-				let enc_fn = ((orig_p && orig_p.has_userinfo && auth_in == '') || (!explicit_auth && same_cam_dest)) ? pct_encode_userinfo_url : pct_encode_userinfo;
-				let exp_ui2 = (pass_v != '') ? (enc_fn(user_v) + ':' + enc_fn(pass_v)) : '';
+				let exp_ui2 = '';
+				if (orig_p && orig_p.has_userinfo && auth_in == '') {
+					// Preserve exact URL-encoded userinfo (e.g. %2540 stays %2540, %40 stays %40) without decode/re-encode loss!
+					let ocp2 = index(orig_p.userinfo, ':');
+					exp_ui2 = (ocp2 != -1)
+						? (pct_encode_userinfo_url(substr(orig_p.userinfo, 0, ocp2)) + ':' + pct_encode_userinfo_url(substr(orig_p.userinfo, ocp2 + 1)))
+						: pct_encode_userinfo_url(orig_p.userinfo);
+				} else if (!explicit_auth && same_cam_dest && prev_rtsp_parsed && prev_rtsp_parsed.has_userinfo) {
+					let pcp2 = index(prev_rtsp_parsed.userinfo, ':');
+					exp_ui2 = (pcp2 != -1)
+						? (pct_encode_userinfo_url(substr(prev_rtsp_parsed.userinfo, 0, pcp2)) + ':' + pct_encode_userinfo_url(substr(prev_rtsp_parsed.userinfo, pcp2 + 1)))
+						: pct_encode_userinfo_url(prev_rtsp_parsed.userinfo);
+				} else if (pass_v != '') {
+					exp_ui2 = pct_encode_userinfo(user_v) + ':' + pct_encode_userinfo(pass_v);
+				}
 				let cred = (exp_ui2 != '') ? (exp_ui2 + '@') : '';
 				rtsp_v = scheme_out + '://' + cred + ip + ':' + port + path_part;
 				let rt_chk2 = parse_url_dest(rtsp_v);
@@ -1889,8 +1936,10 @@ for (let vi = 0; vi < length(staged); vi++) {
 	if (readfile(staged[vi].dst) !== staged[vi].content) exit(51);
 }
 // Transaction is now durably published & byte-verified; retire journal (never return failure after verified publication!)
-try { unlink(journal_path); } catch(e) {}
-fsync_path(dirname(journal_path) || '/');
+try {
+	unlink(journal_path);
+	fsync_path(dirname(journal_path) || '/');
+} catch(e) {}
 // Emit committed summary directly to stdout — ZERO post-commit temp write that can falsely fail after publication!
 printf('%J\n', {
 	revision: next_rev,
@@ -1984,8 +2033,12 @@ import { readfile, writefile, stat, chmod, rename, unlink, dirname } from 'fs';
 let has_fsync = !!(stat('/bin/fsync') || stat('/usr/bin/fsync'));
 function fsync_path(p) {
 	if (!p || p == '') return false;
-	if (has_fsync) return (system(['fsync', p]) == 0);
-	return (system(['sh', '-c', 'lua - "$1" <<\'EOF\'\nlocal n=require("nixio"); local f=assert(n.open(arg[1], n.open_flags("rdonly"))); assert(f:sync()); f:close()\nEOF', '_', p]) == 0);
+	try {
+		if (has_fsync) return (system(['fsync', p]) == 0);
+		return (system(['sh', '-c', 'lua - "$1" <<\'EOF\'\nlocal n=require("nixio"); local f=assert(n.open(arg[1], n.open_flags("rdonly"))); assert(f:sync()); f:close()\nEOF', '_', p]) == 0);
+	} catch(e) {
+		return false;
+	}
 }
 function fsync_file_and_dir(p) {
 	return fsync_path(p) && fsync_path(dirname(p) || '/');
@@ -1994,7 +2047,12 @@ function write_atomic_600(p, content) {
 	let tmp = p + '.tmp.' + (ARGV[5] || '0');
 	if (writefile(tmp, content) == null || !chmod(tmp, 0600) || !fsync_path(tmp)) { try { unlink(tmp); } catch(e) {} return false; }
 	if (!rename(tmp, p)) { try { unlink(tmp); } catch(e) {} return false; }
-	if (!fsync_path(dirname(p) || '/')) return false;
+	if (!fsync_path(dirname(p) || '/')) {
+		// Abort cleanly: remove the undurable journal before reporting stage failure so recovery cannot later publish it!
+		try { unlink(p); } catch(e) {}
+		try { fsync_path(dirname(p) || '/'); } catch(e) {}
+		return false;
+	}
 	return true;
 }
 function san_uci(v) { return trim(replace('' + (v || ''), /['"\r\n;`\$\\]/g, '')); }
@@ -2128,8 +2186,10 @@ for (let i = 0; i < length(staged); i++) {
 for (let i = 0; i < length(staged); i++) {
 	if (readfile(staged[i].dst) !== staged[i].content) exit(51);
 }
-try { unlink(journal_path); } catch(e) {}
-fsync_path(dirname(journal_path) || '/');
+try {
+	unlink(journal_path);
+	fsync_path(dirname(journal_path) || '/');
+} catch(e) {}
 printf('%J\n', { success: true, revision: multi.revision });
 UCODE_PATCH_CAM
 				)

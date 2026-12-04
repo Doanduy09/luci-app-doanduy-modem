@@ -633,6 +633,48 @@ case "$1" in
                     echo '{"success":false,"message":"Không xác định được IMEI phần cứng của modem đang chọn — từ chối xóa hàng loạt để chống nhầm thiết bị!"}'
                     exit 0
                 fi
+                # Pre-flight ModemManager identity & tooling check BEFORE mutating modem AT storage!
+                mm_active=0
+                mm_m=""
+                mm_cnt=0
+                if pidof ModemManager >/dev/null 2>&1; then
+                    mm_active=1
+                    if ! command -v mmcli >/dev/null 2>&1; then
+                        echo '{"success":false,"message":"ModemManager đang chạy nhưng thiếu mmcli — từ chối xóa hàng loạt để tránh xóa thiếu!"}'
+                        exit 0
+                    fi
+                    mm_l_out=$(mmcli -L 2>/dev/null)
+                    if [ "$?" -ne 0 ]; then
+                        echo '{"success":false,"message":"Không truy vấn được danh sách ModemManager (mmcli -L) — đã hủy xóa hàng loạt!"}'
+                        exit 0
+                    fi
+                    for cand_m in $(printf '%s\n' "$mm_l_out" | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
+                        mm_kv=$(mmcli -m "$cand_m" -K 2>/dev/null)
+                        if [ "$?" -ne 0 ]; then
+                            echo '{"success":false,"message":"Không đọc được thông tin thiết bị ModemManager — đã hủy xóa hàng loạt!"}'
+                            exit 0
+                        fi
+                        mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                        mm_im=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                        if [ -n "$mm_dev" ]; then
+                            case "$port_sys" in
+                                "$mm_dev"|"$mm_dev"/*)
+                                    # Require exact 15-digit IMEI match on same physical path (reject missing, malformed, or mismatched IMEI!)
+                                    if [ "${#mm_im}" -ne 15 ] || [ "$mm_im" != "$port_imei" ]; then
+                                        echo '{"success":false,"message":"IMEI ModemManager không khớp (hoặc thiếu) trên cùng cổng phần cứng — đã hủy xóa hàng loạt!"}'
+                                        exit 0
+                                    fi
+                                    mm_m="$cand_m"
+                                    mm_cnt=$((mm_cnt + 1))
+                                    ;;
+                            esac
+                        fi
+                    done
+                    if [ "$mm_cnt" -gt 1 ]; then
+                        echo '{"success":false,"message":"Phát hiện nhiều đối tượng ModemManager trùng đường dẫn phần cứng — đã hủy xóa hàng loạt!"}'
+                        exit 0
+                    fi
+                fi
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
                 del_all_ok=0
@@ -660,55 +702,30 @@ case "$1" in
                     echo '{"success":false,"message":"Thiết bị modem đã thay đổi trong lúc khóa AT (sysfs/IMEI mismatch) — đã hủy xóa hàng loạt!"}'
                     exit 0
                 fi
-                # Sweep ModemManager for BOTH PCIe and USB; fail closed if MM is running without mmcli OR on any lookup/IMEI/delete error!
-                if [ "$del_all_ok" = "1" ] && pidof ModemManager >/dev/null 2>&1; then
-                    if ! command -v mmcli >/dev/null 2>&1; then
+                # Complete ModemManager sweep after AT delete; re-verify exact sysfs + 15-digit IMEI before deleting MM SMS!
+                if [ "$del_all_ok" = "1" ] && [ "$mm_active" = "1" ] && [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
+                    mm_kv2=$(mmcli -m "$mm_m" -K 2>/dev/null)
+                    if [ "$?" -ne 0 ]; then
                         del_all_ok=0
                     else
-                        mm_l_out=$(mmcli -L 2>/dev/null)
+                        mm_dev2=$(printf '%s\n' "$mm_kv2" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                        mm_im2=$(printf '%s\n' "$mm_kv2" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
+                        case "$port_sys" in
+                            "$mm_dev2"|"$mm_dev2"/*) ;;
+                            *) del_all_ok=0 ;;
+                        esac
+                        [ "${#mm_im2}" -eq 15 ] && [ "$mm_im2" = "$port_imei" ] || del_all_ok=0
+                    fi
+                    if [ "$del_all_ok" = "1" ]; then
+                        mm_list_out=$(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
                         if [ "$?" -ne 0 ]; then
                             del_all_ok=0
                         else
-                            mm_m=""
-                            mm_cnt=0
-                            for cand_m in $(printf '%s\n' "$mm_l_out" | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
-                                mm_kv=$(mmcli -m "$cand_m" -K 2>/dev/null)
-                                if [ "$?" -ne 0 ]; then
+                            for mm_sp in $(printf '%s\n' "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
+                                if ! mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
                                     del_all_ok=0
-                                    break
-                                fi
-                                mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                                mm_im=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                                if [ -n "$mm_dev" ]; then
-                                    case "$port_sys" in
-                                        "$mm_dev"|"$mm_dev"/*)
-                                            if [ "${#mm_im}" -eq 15 ] && [ "$mm_im" != "$port_imei" ]; then
-                                                # Same physical path but different IMEI -> hardware mismatch, fail closed!
-                                                del_all_ok=0
-                                                break
-                                            fi
-                                            mm_m="$cand_m"
-                                            mm_cnt=$((mm_cnt + 1))
-                                            ;;
-                                    esac
                                 fi
                             done
-                            if [ "$del_all_ok" = "1" ]; then
-                                if [ "$mm_cnt" -gt 1 ]; then
-                                    del_all_ok=0
-                                elif [ "$mm_cnt" -eq 1 ] && [ -n "$mm_m" ]; then
-                                    mm_list_out=$(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
-                                    if [ "$?" -ne 0 ]; then
-                                        del_all_ok=0
-                                    else
-                                        for mm_sp in $(printf '%s\n' "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                                            if ! mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
-                                                del_all_ok=0
-                                            fi
-                                        done
-                                    fi
-                                fi
-                            fi
                         fi
                     fi
                 fi
@@ -1530,13 +1547,17 @@ EOF
                             cap_q=$(_run_at_locked_raw "$p" 'AT+QNWLOCK=?') || return 1
                             if _is_single_final_ok "$cap_q" && \
                                printf '%s' "$cap_q" | tr -d '\r' | awk '
+                                   /^[ \t]*$/ { next }
                                    {
                                        line = $0; gsub(/^[ \t]+|[ \t]+$/, "", line)
                                        lo = tolower(line)
+                                       if (line == "OK") next
                                        if (lo ~ /5g/) bad++
-                                       if (line ~ /^\+QNWLOCK:/) {
-                                           if (line !~ /^\+QNWLOCK:[ \t]*\([^()]+\)$/) bad++
+                                       if (line ~ /^\+QNWLOCK/) {
+                                           if (line !~ /^\+QNWLOCK:[ \t]*\("[A-Za-z0-9_\/-]+"(,[ \t]*"[A-Za-z0-9_\/-]+")*\)(,[ \t]*\([0-9,-]+\))*$/) bad++
                                            if (lo ~ /"common\/4g"/) has4g++
+                                       } else {
+                                           bad++
                                        }
                                    }
                                    END { exit (has4g >= 1 && bad == 0) ? 0 : 1 }

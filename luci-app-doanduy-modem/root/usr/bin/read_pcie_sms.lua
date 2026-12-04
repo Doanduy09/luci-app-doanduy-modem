@@ -81,14 +81,16 @@ local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     local fds = {{fd = fd, events = nixio.poll_flags("out")}}
     while pos <= total do
         local attempt_ts = os.time()
-        if deadline_ep and deadline_ep > 0 and attempt_ts > deadline_ep then
+        -- Require strict 1s cushion before deadline_ep so scheduling cannot cross cutoff during fd:write()
+        if deadline_ep and deadline_ep > 0 and attempt_ts >= deadline_ep then
             return false, wrote_any, true, last_write_ts
         end
         local n = fd:write(data:sub(pos))
         if n and n > 0 then
             pos = pos + n
             wrote_any = true
-            last_write_ts = attempt_ts
+            -- Capture epoch AFTER successful write so returned timestamp never predates the actual write!
+            last_write_ts = os.time()
         else
             if elapsed >= timeout_ms then return false, wrote_any, false, last_write_ts end
             local ready = nixio.poll(fds, 100)
@@ -626,27 +628,10 @@ local function read_qmi_sms(dev, tsv_only)
                 h:close()
                 local ids = nil
                 local trimmed = raw_out:match("^%s*(.-)%s*$") or ""
-                if ok_cj and cjson and trimmed:sub(1, 1) == "[" then
-                    local ok_d, arr = pcall(cjson.decode, trimmed)
-                    if ok_d and type(arr) == "table" then
-                        local valid_arr = true
-                        local tmp_ids = {}
-                        local count = 0
-                        for k, v in pairs(arr) do
-                            if type(k) ~= "number" or k < 1 or math.floor(k) ~= k or type(v) ~= "number" or v < 0 or math.floor(v) ~= v then
-                                valid_arr = false; break
-                            end
-                            count = count + 1
-                        end
-                        if valid_arr and count == #arr then
-                            for j = 1, #arr do tmp_ids[#tmp_ids + 1] = tostring(arr[j]) end
-                            ids = tmp_ids
-                        end
-                    end
-                elseif trimmed:match("^%[%s*%]$") then
+                -- Strictly validate RFC-8259 JSON non-negative integer array syntax BEFORE accepting (never allow permissive cjson [01]!)
+                if trimmed:match("^%[%s*%]$") then
                     ids = {}
-                elseif trimmed:match("^%[%s*%d[%d%s,]*%]$") then
-                    -- Strict fallback JSON non-negative integer array parser (rejects leading-zero numbers like [01]!)
+                elseif trimmed:match("^%[%s*[^%[%]]+%]$") then
                     local inner = trimmed:sub(2, -2):match("^%s*(.-)%s*$")
                     local ok_p, tmp_ids = true, {}
                     for tok in (inner .. ","):gmatch("([^,]*),") do
@@ -968,11 +953,17 @@ local function extract_at_error(resp)
 end
 
 local function is_valid_cmgs_line(ln)
-    -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"<scts>"
+    -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"YY/MM/DD,HH:MM:SS±ZZ"
     if ln:match("^%+CMGS:%s*%d+$") then return true end
     local hex_ack = ln:match("^%+CMGS:%s*%d+%s*,%s*([0-9A-Fa-f]+)$")
     if hex_ack and (#hex_ack >= 2) and (#hex_ack % 2 == 0) then return true end
-    if ln:match('^%+CMGS:%s*%d+%s*,%s*"[^"\r\n]+"$') then return true end
+    local yy, mo, dd, hh, mi, ss, tz = ln:match('^%+CMGS:%s*%d+%s*,%s*"(%d%d)/(%d%d)/(%d%d),(%d%d):(%d%d):(%d%d)[%+%-](%d%d)"$')
+    if yy then
+        mo, dd, hh, mi, ss, tz = tonumber(mo), tonumber(dd), tonumber(hh), tonumber(mi), tonumber(ss), tonumber(tz)
+        if mo >= 1 and mo <= 12 and dd >= 1 and dd <= 31 and hh <= 23 and mi <= 59 and ss <= 59 and tz <= 96 then
+            return true
+        end
+    end
     return false
 end
 
