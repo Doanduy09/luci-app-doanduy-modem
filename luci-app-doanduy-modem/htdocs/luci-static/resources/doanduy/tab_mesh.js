@@ -144,32 +144,34 @@ function createVisualNodeBox(opts) {
         ? 'linear-gradient(135deg, #1d4ed8, #2563eb)'
         : 'linear-gradient(135deg, #0e7490, #06b6d4)';
 
-    var ipEl = opts.clickableUrl
+    var safeUrl = (opts.clickableUrl && /^https?:\/\/[0-9A-Za-z.:\[\]-]+$/.test(opts.clickableUrl)) ? opts.clickableUrl : '';
+    var ipEl = safeUrl
         ? E('a', {
-            href: opts.clickableUrl,
+            href: safeUrl,
             target: '_blank',
+            rel: 'noopener noreferrer',
             style: 'font-size: 13px; font-weight: 800; font-family: monospace; color: #0284c7; text-decoration: none; margin-top: 2px;'
-        }, (opts.ip || '') + ' ↗')
+        }, [(opts.ip || '') + ' ↗'])
         : E('div', {
             style: 'font-size: 13px; font-weight: 800; font-family: monospace; color: #475569; margin-top: 2px;'
-        }, opts.ip || '192.168.1.1');
+        }, [opts.ip || '192.168.1.1']);
 
     var card = E('div', {
         class: 'dd-router-node ' + (isPrimary ? 'is-main' : 'is-sub')
     }, [
         opts.signal ? E('div', {
             style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; background: ' + (/Dây/i.test(opts.signal) ? '#eff6ff; border: 1px solid #93c5fd; color: #1d4ed8;' : '#ecfdf5; border: 1px solid #6ee7b7; color: #047857;') + ' font-size: 11px; font-weight: 800; margin-bottom: -4px;'
-        }, (/Dây/i.test(opts.signal) ? '🔌 ' : '📶 ') + opts.signal) : E('span'),
+        }, [(/Dây/i.test(opts.signal) ? '🔌 ' : '📶 ') + opts.signal]) : E('span'),
 
         createRouterSvg(isPrimary, !!opts.isSearching, opts.isActive !== false, opts.uid || Math.floor(Math.random() * 99999)),
 
         E('div', {
             style: 'margin-top: -2px; padding: 5px 18px; border-radius: 999px; font-size: 12.5px; font-weight: 900; letter-spacing: 0.5px; color: #ffffff; background: ' + badgeGrad + '; box-shadow: 0 2px 8px rgba(15,23,42,0.18);'
-        }, opts.roleText || (isPrimary ? 'ROUTER CHÍNH' : 'ROUTER PHỤ')),
+        }, [opts.roleText || (isPrimary ? 'ROUTER CHÍNH' : 'ROUTER PHỤ')]),
 
         E('div', {
             style: 'font-size: 14px; font-weight: 800; color: #0f172a; margin-top: 8px;'
-        }, opts.model || (isPrimary ? 'Router Chính' : 'Router Phụ')),
+        }, [opts.model || (isPrimary ? 'Router Chính' : 'Router Phụ')]),
 
         ipEl
     ]);
@@ -414,6 +416,10 @@ return baseclass.extend({
             E('div', { style: 'display: flex; justify-content: flex-end; margin-top: 12px;' }, [btnSaveWifi])
         ]);
 
+        var customNodeWarn = E('div', {
+            style: 'display: none; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 12px; font-weight: 700;'
+        }, ['⚠️ Node Phụ này đang ở chế độ Wi-Fi riêng (custom) nên tạm ngừng nhận Wi-Fi từ Router Chính. Bấm "🔄 Đồng bộ Router Chính" để đồng bộ lại.']);
+
         var wifiCard = E('div', {
             style: 'margin-top: 8px; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 16px; background: #f8fafc;'
         }, [
@@ -440,10 +446,6 @@ return baseclass.extend({
             btnModeCustom.style.border     = isCustom ? '1px solid #0891b2' : '1px solid #cbd5e1';
         }
 
-        var customNodeWarn = E('div', {
-            style: 'display: none; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 12px; font-weight: 700;'
-        }, '⚠️ Node Phụ này đang ở chế độ Wi-Fi riêng (custom) nên tạm ngừng nhận Wi-Fi từ Router Chính. Bấm "🔄 Đồng bộ Router Chính" để đồng bộ lại.');
-
         function renderWifiSummary(w) {
             var wMode = (w && w.sync_mode) || 'master';
             var e2 = (w && w.enc_2g) || (w && w.encryption) || 'psk2';
@@ -451,9 +453,9 @@ return baseclass.extend({
             while (wifiSummaryEl.firstChild) wifiSummaryEl.removeChild(wifiSummaryEl.firstChild);
             wifiSummaryEl.appendChild(E('span', {
                 style: 'padding: 2px 8px; border-radius: 6px; background: ' + (wMode === 'custom' ? '#cffafe; color: #0e7490;' : '#dbeafe; color: #1d4ed8;') + ' font-weight: 800;'
-            }, wMode === 'custom' ? 'Tùy chỉnh riêng' : 'Đồng bộ Chính'));
-            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '2.4G: ' + ((w && w.ssid_2g) || '—') + ' (' + e2 + ')'));
-            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, '5G: ' + ((w && w.ssid_5g) || '—') + ' (' + e5 + ')'));
+            }, [wMode === 'custom' ? 'Tùy chỉnh riêng' : 'Đồng bộ Chính']));
+            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, ['2.4G: ' + ((w && w.ssid_2g) || '—') + ' (' + e2 + ')']));
+            wifiSummaryEl.appendChild(E('span', { style: 'font-weight: 700;' }, ['5G: ' + ((w && w.ssid_5g) || '—') + ' (' + e5 + ')']));
         }
 
         var advExpanded = false;
@@ -469,7 +471,7 @@ return baseclass.extend({
         var inMeshKey = meshKeyField.input;
         inMeshKey.placeholder = 'Để trống giữ nguyên (8-63 ký tự)';
         var defaultKeyHint = E('div', { style: 'font-size: 11.5px; color: #b45309; margin-top: 4px; display: none;' },
-            '⚠️ Đang dùng mã bảo mật mặc định chung. Nên đổi mã cụm Mesh riêng nếu gần nhà hàng xóm dùng cùng firmware.');
+            ['⚠️ Đang dùng mã bảo mật mặc định chung — tự động đồng bộ Wi-Fi qua cụm Mesh bị tạm dừng vì lý do bảo mật. Hãy đặt mã cụm Mesh riêng (8-63 ký tự) trên các Router.']);
 
         var clientsBox = E('div', { style: 'font-size: 12.5px; color: #334155;' }, 'Bấm mở rộng hoặc Làm mới để xem thiết bị từng Node...');
         var logPre = E('pre', {
@@ -567,15 +569,15 @@ return baseclass.extend({
                     var hs = Array.isArray(g.hosts) ? g.hosts : [];
                     var box = E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 12px; margin-bottom: 8px;' }, [
                         E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #0f172a; margin-bottom: 6px;' },
-                            (g.role === 'controller' ? '👑 ' : '📡 ') + (g.model || g.name || 'Router') + ' (' + (g.ip || '') + ') — ' + hs.length + ' thiết bị')
+                            [(g.role === 'controller' ? '👑 ' : '📡 ') + (g.model || g.name || 'Router') + ' (' + (g.ip || '') + ') — ' + hs.length + ' thiết bị'])
                     ]);
                     if (hs.length === 0) {
                         box.appendChild(E('div', { style: 'font-size: 12px; color: #94a3b8;' }, 'Không có client đang cấp DHCP.'));
                     } else {
                         hs.forEach(function(h) {
                             box.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid #f1f5f9; font-size: 12px;' }, [
-                                E('span', { style: 'font-weight: 700; color: #1e293b;' }, (h.online ? '🟢 ' : '⚪ ') + (h.name || 'Thiết bị')),
-                                E('span', { style: 'font-family: monospace; color: #475569;' }, (h.ip || '') + (h.mac ? (' • ' + h.mac) : ''))
+                                E('span', { style: 'font-weight: 700; color: #1e293b;' }, [(h.online ? '🟢 ' : '⚪ ') + (h.name || 'Thiết bị')]),
+                                E('span', { style: 'font-family: monospace; color: #475569;' }, [(h.ip || '') + (h.mac ? (' • ' + h.mac) : '')])
                             ]));
                         });
                     }
@@ -608,18 +610,18 @@ return baseclass.extend({
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
                 if (!res || res.success === false) {
-                    ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Lưu cấu hình cụm Mesh thất bại')), 'error');
+                    ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lưu cấu hình cụm Mesh thất bại')]), 'error');
                     return;
                 }
                 advDirty = false;
                 inMeshKey.value = '';
-                ui.addNotification(null, E('p', '✅ ' + res.message), 'info');
+                ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(function() { refreshDetails(true); }, 2000);
             }).catch(function(err) {
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
-                ui.addNotification(null, E('p', '❌ ' + err), 'error');
+                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
             });
         }
 
@@ -630,7 +632,7 @@ return baseclass.extend({
                 btnModeMaster.disabled = false;
                 btnModeCustom.disabled = false;
                 if (res && res.success === false) {
-                    ui.addNotification(null, E('p', '❌ ' + (res.message || 'Không thể bật đồng bộ Master')), 'error');
+                    ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Không thể bật đồng bộ Master')]), 'error');
                     return;
                 }
                 uiSyncMode = 'master';
@@ -641,13 +643,13 @@ return baseclass.extend({
                     renderWifiSummary(latestState.wifi);
                 }
                 updateWifiPanelVisibility();
-                ui.addNotification(null, E('p', '✅ ' + ((res && res.message) || 'Đã chuyển sang đồng bộ theo Router Chính')), 'info');
+                ui.addNotification(null, E('p', ['✅ ' + ((res && res.message) || 'Đã chuyển sang đồng bộ theo Router Chính')]), 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(refreshMesh, 4500);
             }).catch(function(err) {
                 btnModeMaster.disabled = false;
                 btnModeCustom.disabled = false;
-                ui.addNotification(null, E('p', '❌ ' + err), 'error');
+                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
             });
         }
 
@@ -691,7 +693,7 @@ return baseclass.extend({
                 btnSaveWifi.disabled = false;
                 btnSaveWifi.textContent = '💾 Lưu & Áp dụng Wi-Fi';
                 if (!res || res.success === false) {
-                    ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Lưu Wi-Fi thất bại')), 'error');
+                    ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lưu Wi-Fi thất bại')]), 'error');
                     return;
                 }
                 uiSyncMode = 'custom';
@@ -714,13 +716,13 @@ return baseclass.extend({
                     renderWifiSummary(latestState.wifi);
                 }
                 updateWifiPanelVisibility();
-                ui.addNotification(null, E('p', '✅ ' + res.message), 'info');
+                ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(refreshMesh, 4500);
             }).catch(function(err) {
                 btnSaveWifi.disabled = false;
                 btnSaveWifi.textContent = '💾 Lưu & Áp dụng Wi-Fi';
-                ui.addNotification(null, E('p', '❌ ' + err), 'error');
+                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
             });
         }
 
@@ -740,7 +742,7 @@ return baseclass.extend({
             callMeshSetMode(action, '192.168.1.10').then(function(res) {
                 finish();
                 if (res && res.success === false) {
-                    ui.addNotification(null, E('p', '❌ ' + (res.message || 'Thao tác Mesh thất bại')), 'error');
+                    ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Thao tác Mesh thất bại')]), 'error');
                     refreshMesh();
                     return;
                 }
@@ -757,7 +759,7 @@ return baseclass.extend({
                 setTimeout(refreshMesh, 3500);
             }).catch(function(err) {
                 finish();
-                ui.addNotification(null, E('p', '❌ ' + err), 'error');
+                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
                 refreshMesh();
             });
         }

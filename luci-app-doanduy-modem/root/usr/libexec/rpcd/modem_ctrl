@@ -257,14 +257,16 @@ read_rf_telemetry_cached() {
 			lte_line=$(printf '%s\n' "$rf_out" | grep -E '"LTE"' | head -n 1)
 			nr_line=$(printf '%s\n' "$rf_out" | grep -E 'NR5G-NSA|NR5G-SA' | head -n 1)
 			if [ -n "$lte_line" ]; then
-				eval "$(printf '%s\n' "$lte_line" | awk -F',' '{
+				IFS='|' read -r lte_band lte_rsrp lte_rsrq lte_sinr <<EOF
+$(printf '%s\n' "$lte_line" | awk -F',' '{
 					sub(/^[^:]*:[[:space:]]*/, "", $1);
 					for(i=1;i<=NF;i++) gsub(/[^0-9A-Za-z_-]/,"",$i);
 					k=0; for(i=1;i<=NF;i++) if($i=="LTE"){k=i; break}
 					if(k>0){
-						printf "lte_band=%s lte_rsrp=%s lte_rsrq=%s lte_sinr=%s", $(k+7), $(k+11), $(k+12), $(k+14)
+						printf "%s|%s|%s|%s\n", $(k+7), $(k+11), $(k+12), $(k+14)
 					}
-				}')"
+				}')
+EOF
 				case "$lte_rsrp" in -32768|32767|255|'-'|'') lte_rsrp="" ;; esac
 				case "$lte_rsrq" in -32768|32767|255|'-'|'') lte_rsrq="" ;; esac
 				case "$lte_sinr" in -32768|-255|32767|255|'-'|'') lte_sinr="" ;; esac
@@ -273,14 +275,16 @@ read_rf_telemetry_cached() {
 				case "$nr_line" in
 					*NR5G-SA*)
 						rat="5G SA"
-						eval "$(printf '%s\n' "$nr_line" | awk -F',' '{
+						IFS='|' read -r nr_band nr_rsrp nr_rsrq nr_sinr <<EOF
+$(printf '%s\n' "$nr_line" | awk -F',' '{
 							sub(/^[^:]*:[[:space:]]*/, "", $1);
 							for(i=1;i<=NF;i++) gsub(/[^0-9A-Za-z_-]/,"",$i);
 							k=0; for(i=1;i<=NF;i++) if($i=="NR5G-SA"){k=i; break}
 							if(k>0){
-								printf "nr_band=%s nr_rsrp=%s nr_rsrq=%s nr_sinr=%s", $(k+8), $(k+10), $(k+11), $(k+12)
+								printf "%s|%s|%s|%s\n", $(k+8), $(k+10), $(k+11), $(k+12)
 							}
-						}')"
+						}')
+EOF
 						case "$nr_rsrp" in -32768|32767|255|'-'|'') nr_rsrp="" ;; esac
 						case "$nr_rsrq" in -32768|32767|255|'-'|'') nr_rsrq="" ;; esac
 						case "$nr_sinr" in -32768|-255|32767|255|'-'|'') nr_sinr="" ;; esac
@@ -290,14 +294,16 @@ read_rf_telemetry_cached() {
 						;;
 					*)
 						rat="5G NSA"
-						eval "$(printf '%s\n' "$nr_line" | awk -F',' '{
+						IFS='|' read -r nr_pci nr_rsrp nr_sinr nr_rsrq nr_band <<EOF
+$(printf '%s\n' "$nr_line" | awk -F',' '{
 							sub(/^[^:]*:[[:space:]]*/, "", $1);
 							for(i=1;i<=NF;i++) gsub(/[^0-9A-Za-z_-]/,"",$i);
 							k=0; for(i=1;i<=NF;i++) if($i=="NR5G-NSA"){k=i; break}
 							if(k>0){
-								printf "nr_pci=%s nr_rsrp=%s nr_sinr=%s nr_rsrq=%s nr_band=%s", $(k+3), $(k+4), $(k+5), $(k+6), $(k+8)
+								printf "%s|%s|%s|%s|%s\n", $(k+3), $(k+4), $(k+5), $(k+6), $(k+8)
 							}
-						}')"
+						}')
+EOF
 						case "$nr_pci" in ''|*[!0-9]*) nr_pci=65535 ;; esac
 						if [ "$nr_pci" -gt 1007 ] || [ "$nr_rsrp" = "-32768" ]; then
 							nr_rsrp=""; nr_rsrq=""; nr_sinr=""; nr_band=""
@@ -333,7 +339,8 @@ read_rf_telemetry_cached() {
 			local cesq_out="" ss_rsrq="" ss_rsrp="" ss_sinr="" rsrq_l="" rsrp_l=""
 			rf_out=$(safe_at_query "$port" "AT+GTCCINFO?" | tr -d '\r')
 			if [ -n "$rf_out" ]; then
-				eval "$(printf '%s\n' "$rf_out" | awk -F',' '
+				IFS='|' read -r lte_band lte_rsrp nr_band <<EOF
+$(printf '%s\n' "$rf_out" | awk -F',' '
 					/^1,4,/ {
 						b=$9+0; if (b >= 100 && b < 500) b -= 100;
 						r=$13; gsub(/[^0-9]/,"",r);
@@ -346,16 +353,17 @@ read_rf_telemetry_cached() {
 						if (nb > 0) nr=nb;
 					}
 					END {
-						if (lb != "") printf "lte_band=%s ", lb;
-						if (lr != "") printf "lte_rsrp=%s ", lr;
-						if (nr != "") printf "nr_band=%s ", nr;
-					}')"
+						printf "%s|%s|%s\n", lb, lr, nr;
+					}')
+EOF
 			fi
 			cesq_out=$(safe_at_query "$port" "AT+CESQ" | tr -d '\r')
 			if [ -n "$cesq_out" ]; then
-				eval "$(printf '%s\n' "$cesq_out" | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{
-					printf "rsrq_l=%s rsrp_l=%s ss_rsrq=%s ss_rsrp=%s ss_sinr=%s", $5+0, $6+0, $7+0, $8+0, $9+0
-				}')"
+				IFS='|' read -r rsrq_l rsrp_l ss_rsrq ss_rsrp ss_sinr <<EOF
+$(printf '%s\n' "$cesq_out" | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{
+					printf "%s|%s|%s|%s|%s\n", $5+0, $6+0, $7+0, $8+0, $9+0
+				}')
+EOF
 				case "$ss_rsrp" in ''|*[!0-9]*) ss_rsrp=255 ;; esac
 				case "$rsrp_l" in ''|*[!0-9]*) rsrp_l=255 ;; esac
 				case "$ss_rsrq" in ''|*[!0-9]*) ss_rsrq=255 ;; esac

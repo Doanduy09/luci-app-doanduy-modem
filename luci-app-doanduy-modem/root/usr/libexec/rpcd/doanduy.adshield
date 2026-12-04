@@ -47,7 +47,7 @@ case "$1" in
 				if [ "$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')" = "0" ]; then
 					echo '{"success":false,"message":"Micro AdShield đang tắt — hãy bật AdShield trước khi cập nhật bộ lọc."}'
 				else
-					/usr/bin/adshield update >/dev/null 2>&1 &
+					/usr/bin/adshield update </dev/null >/dev/null 2>&1 &
 					echo '{"success":true,"message":"Đang tải và cập nhật bộ lọc hostsVN / ABPVN / AdGuardDNS trong nền... Vui lòng làm mới sau 10 giây."}'
 				fi
 				;;

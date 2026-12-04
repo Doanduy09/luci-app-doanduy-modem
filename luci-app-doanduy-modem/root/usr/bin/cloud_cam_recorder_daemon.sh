@@ -10,21 +10,102 @@ ensure_ffmpeg() {
 	command -v ffmpeg >/dev/null 2>&1 || [ -x /usr/bin/ffmpeg ]
 }
 
+is_mounted_rw_mnt() {
+	local p="$1" mnt_root=""
+	case "$p" in
+		*..*|/mnt/mmcblk0p20|/mnt/mmcblk0p20/*) return 1 ;;
+		/mnt/*)
+			mnt_root=$(printf '%s' "$p" | awk -F/ '{print "/"$2"/"$3}')
+			awk -v m="$mnt_root" '
+				$2 == m && $3 != "squashfs" && $3 != "romfs" && $4 !~ /(^|,)ro(,|$)/ { found=1; exit }
+				END { exit (found ? 0 : 1) }
+			' "${CCTV_PROC_MOUNTS:-/proc/mounts}" 2>/dev/null
+			return $?
+			;;
+		*) return 1 ;;
+	esac
+}
+
 get_cache_dir() {
-	local cfg_dir
+	local cfg_dir="" mnt_best="" mnt_p="" avail_kb=0 best_kb=0
 	cfg_dir=$(uci -q get camera.settings.cache_dir 2>/dev/null || echo "")
 	if [ -n "$cfg_dir" ]; then
-		local base_mnt="${cfg_dir%/*}"
-		if [ -d "$cfg_dir" ] || [ -d "$base_mnt" ]; then
-			echo "$cfg_dir"
-			return 0
-		fi
+		case "$cfg_dir" in
+			/mnt/*)
+				if is_mounted_rw_mnt "$cfg_dir"; then
+					echo "$cfg_dir"
+					return 0
+				fi
+				;;
+			/tmp/*)
+				echo "$cfg_dir"
+				return 0
+				;;
+		esac
 	fi
-	if [ -d /mnt/mmcblk0p27 ]; then
+	if is_mounted_rw_mnt "/mnt/mmcblk0p27/cctv_cache"; then
 		echo "/mnt/mmcblk0p27/cctv_cache"
+		return 0
+	fi
+	for mnt_p in $(awk '$2 ~ /^\/mnt\/[^\/]+$/ && $2 != "/mnt/mmcblk0p20" && $3 != "squashfs" && $3 != "romfs" && $4 !~ /(^|,)ro(,|$)/ {print $2}' "${CCTV_PROC_MOUNTS:-/proc/mounts}" 2>/dev/null); do
+		[ -d "$mnt_p" ] || continue
+		avail_kb=$(df -Pk "$mnt_p" 2>/dev/null | awk 'NR==2{print $4}')
+		case "$avail_kb" in ''|*[!0-9]*) avail_kb=0 ;; esac
+		if [ "$avail_kb" -ge 102400 ] && [ "$avail_kb" -gt "$best_kb" ]; then
+			best_kb="$avail_kb"
+			mnt_best="$mnt_p"
+		fi
+	done
+	if [ -n "$mnt_best" ]; then
+		echo "${mnt_best}/cctv_cache"
 	else
 		echo "/tmp/cctv_cache"
 	fi
+}
+
+get_cache_cap_mb() {
+	local dir="$1" mem_mb=0 cap_mb=1024
+	case "$dir" in
+		/mnt/*)
+			cap_mb=$(uci -q get camera.settings.cache_max_mb 2>/dev/null || echo "1024")
+			case "$cap_mb" in ''|*[!0-9]*) cap_mb=1024 ;; esac
+			[ "$cap_mb" -lt 64 ] && cap_mb=64
+			echo "$cap_mb"
+			;;
+		*)
+			mem_mb=$(awk '/^MemTotal:/{print int($2/1024)}' "${CCTV_MEMINFO:-/proc/meminfo}" 2>/dev/null || echo 256)
+			case "$mem_mb" in ''|*[!0-9]*) mem_mb=256 ;; esac
+			cap_mb=$(( mem_mb / 8 ))
+			[ "$cap_mb" -lt 24 ] && cap_mb=24
+			[ "$cap_mb" -gt 64 ] && cap_mb=64
+			echo "$cap_mb"
+			;;
+	esac
+}
+
+has_enough_tmpfs_ram() {
+	local dir="$1" avail_mb=0
+	case "$dir" in
+		/mnt/*) return 0 ;;
+	esac
+	avail_mb=$(awk '/^MemAvailable:/{a=int($2/1024)} /^MemFree:/{f=int($2/1024)} END{print (a>0 ? a : f)}' "${CCTV_MEMINFO:-/proc/meminfo}" 2>/dev/null || echo 64)
+	case "$avail_mb" in ''|*[!0-9]*) avail_mb=64 ;; esac
+	[ "$avail_mb" -ge 32 ]
+}
+
+retry_failed_clips() {
+	local cache_root="$1" max_retries="${2:-2}" tried=0 clip="" cid=""
+	[ -d "$cache_root" ] || return 0
+	for clip in $(find "$cache_root" -mindepth 2 -maxdepth 2 -type f -name "Clip_*.mkv" -mmin +2 2>/dev/null | sort); do
+		[ -f "$clip" ] || continue
+		cid=$(basename "$(dirname "$clip")")
+		[ -n "$cid" ] || continue
+		logger -t cloud_cam_nvr "🔁 Retrying queued failed clip (${cid}): ${clip}"
+		"${CCTV_BOT_BIN:-/usr/bin/cctv_bot_daemon.sh}" dispatch_video "$cid" "$clip" </dev/null >/dev/null 2>&1 || true
+		tried=$((tried + 1))
+		[ "$tried" -ge "$max_retries" ] && break
+	done
+	return 0
 }
 
 CACHE_DIR=$(get_cache_dir)
@@ -71,6 +152,7 @@ resolve_cam_ip() {
 
 run_camera_loop() {
 	local cam_id="$1"
+	mkdir -p /var/lock /var/run 2>/dev/null || true
 	local cam_lock="/var/lock/cctv_loop_${cam_id}.lock"
 	exec 8>"$cam_lock"
 	if ! flock -n 8 2>/dev/null; then
@@ -103,16 +185,22 @@ run_camera_loop() {
 
 		local cam_dir="${CACHE_DIR}/${cam_id}"
 		mkdir -p "$cam_dir"
+		if ! has_enough_tmpfs_ram "$CACHE_DIR"; then
+			logger -t cloud_cam_nvr "⚠️ Low RAM (<32MB) while caching on ${CACHE_DIR}; pausing NVR segment for ${cam_id} to prevent OOM."
+			sleep 30
+			continue
+		fi
 		local out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+		local part_file="${out_file}.part"
 		local cname=$(uci -q get "camera.${cam_id}.name" || echo "$cam_id")
 
 		logger -t cloud_cam "📹 Recording NVR (<=45MB): ${cname} (${dur_mins}p) -> ${out_file}"
 		timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-			-rtsp_transport tcp -timeout 10000000 -i "$r_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$out_file" >/dev/null 2>&1
+			-rtsp_transport tcp -timeout 10000000 -i "$r_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$part_file" >/dev/null 2>&1
 
-		local sz=$(wc -c < "$out_file" 2>/dev/null || echo 0)
+		local sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 		if [ "$sz" -le 10240 ]; then
-			rm -f "$out_file" 2>/dev/null
+			rm -f "$part_file" 2>/dev/null
 			local auto_rtsp=$(uci -q get "camera.${cam_id}.auto_rtsp" || echo "0")
 			if [ "$auto_rtsp" = "1" ]; then
 				local base_cred="" p_path="" try_url=""
@@ -129,9 +217,10 @@ run_camera_loop() {
 					try_url="${base_cred}/${p_path}"
 					[ "$try_url" = "$r_url" ] && continue
 					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+					part_file="${out_file}.part"
 					timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-						-rtsp_transport tcp -timeout 10000000 -i "$try_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$out_file" >/dev/null 2>&1
-					sz=$(wc -c < "$out_file" 2>/dev/null || echo 0)
+						-rtsp_transport tcp -timeout 10000000 -i "$try_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$part_file" >/dev/null 2>&1
+					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 					if [ "$sz" -gt 10240 ]; then
 						uci set "camera.${cam_id}.rtsp_url=${try_url}"
 						uci set "camera.${cam_id}.auto_rtsp=0"
@@ -141,25 +230,26 @@ run_camera_loop() {
 						logger -t cloud_cam "✅ Tự nhận đúng luồng RTSP cho ${cname}: ${p_path}"
 						break
 					fi
-					rm -f "$out_file" 2>/dev/null
+					rm -f "$part_file" 2>/dev/null
 				done
 			else
 				local sub_url=$(echo "$r_url" | sed 's/subtype=0/subtype=1/g')
 				if [ "$sub_url" != "$r_url" ]; then
 					logger -t cloud_cam "⚡ Sub-stream fallback (subtype=1) for ${cname}"
 					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+					part_file="${out_file}.part"
 					timeout -s 9 $((dur_sec + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-						-rtsp_transport tcp -timeout 10000000 -i "$sub_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$out_file" >/dev/null 2>&1
-					sz=$(wc -c < "$out_file" 2>/dev/null || echo 0)
+						-rtsp_transport tcp -timeout 10000000 -i "$sub_url" -t "$dur_sec" -fs 47185920 -c copy -f matroska "$part_file" >/dev/null 2>&1
+					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 				fi
 			fi
 		fi
 
-		if [ "$sz" -gt 10240 ]; then
-			/usr/bin/cctv_bot_daemon.sh dispatch_video "$cam_id" "$out_file" >/dev/null 2>&1 &
+		if [ "$sz" -gt 10240 ] && mv -f "$part_file" "$out_file" 2>/dev/null; then
+			/usr/bin/cctv_bot_daemon.sh dispatch_video "$cam_id" "$out_file" </dev/null >/dev/null 2>&1 8>&- &
 			sleep 2
 		else
-			rm -f "$out_file" 2>/dev/null
+			rm -f "$part_file" "$out_file" 2>/dev/null
 			sleep 10
 		fi
 	done
@@ -173,12 +263,20 @@ master_loop() {
 		CACHE_DIR=$(get_cache_dir)
 		mkdir -p "$CACHE_DIR"
 		find "$CACHE_DIR" -type f -size 0 -mmin +5 -exec rm -f {} \; 2>/dev/null
-		find "$CACHE_DIR" -type f -name "Clip_*.mkv" -mmin +120 -exec rm -f {} \; 2>/dev/null
+		find "$CACHE_DIR" -type f -name "Clip_*.mkv.part" -mmin +25 -exec rm -f {} \; 2>/dev/null
+		retry_failed_clips "$CACHE_DIR" 2
+		local max_age_min=1440
+		case "$CACHE_DIR" in
+			/mnt/*) max_age_min=1440 ;;
+			*) max_age_min=20 ;;
+		esac
+		find "$CACHE_DIR" -type f -name "Clip_*.mkv" -mmin "+${max_age_min}" -exec rm -f {} \; 2>/dev/null
+		local cap_mb=$(get_cache_cap_mb "$CACHE_DIR")
 		local buf_mb=$(du -sm "$CACHE_DIR" 2>/dev/null | awk '{print $1}' || echo 0)
-		while [ "${buf_mb:-0}" -gt 1024 ]; do
+		while [ "${buf_mb:-0}" -gt "$cap_mb" ]; do
 			local oldest=$(ls -tr "$CACHE_DIR"/*/Clip_*.mkv 2>/dev/null | head -n 1)
 			[ -z "$oldest" ] && break
-			logger -t cloud_cam_nvr "Evicting oldest cache clip (>1GB): $oldest"
+			logger -t cloud_cam_nvr "Evicting oldest cache clip (>${cap_mb}MB): $oldest"
 			rm -f "$oldest" 2>/dev/null
 			buf_mb=$(du -sm "$CACHE_DIR" 2>/dev/null | awk '{print $1}' || echo 0)
 		done
@@ -214,12 +312,12 @@ start_daemon() {
 		local rec=$(uci -q get "camera.${s}.record_247" || echo "1")
 		if [ "$en" = "1" ] && [ "$rec" = "1" ]; then
 			pgrep -f "cloud_cam_recorder_daemon\.sh loop ${s}$" >/dev/null 2>&1 || \
-				/usr/bin/cloud_cam_recorder_daemon.sh loop "$s" >/dev/null 2>&1 &
+				/usr/bin/cloud_cam_recorder_daemon.sh loop "$s" </dev/null >/dev/null 2>&1 &
 			started=$((started + 1))
 		fi
 	done
 	if [ "$started" -gt 0 ]; then
-		/usr/bin/cloud_cam_recorder_daemon.sh master >/dev/null 2>&1 &
+		/usr/bin/cloud_cam_recorder_daemon.sh master </dev/null >/dev/null 2>&1 &
 		/usr/bin/cctv_bot_daemon.sh start >/dev/null 2>&1
 		logger -t cloud_cam_nvr "24/7 NVR Recording Engine activated (${started} cameras)"
 	fi
@@ -258,14 +356,14 @@ reload_daemon() {
 		if [ "$en" = "1" ] && [ "$rec" != "0" ]; then
 			active_cnt=$((active_cnt + 1))
 			if ! pgrep -f "cloud_cam_recorder_daemon\.sh loop ${s}$" >/dev/null 2>&1; then
-				/usr/bin/cloud_cam_recorder_daemon.sh loop "$s" >/dev/null 2>&1 &
+				/usr/bin/cloud_cam_recorder_daemon.sh loop "$s" </dev/null >/dev/null 2>&1 &
 			fi
 		fi
 	done
 
 	if [ "$active_cnt" -gt 0 ]; then
 		pgrep -f "cloud_cam_recorder_daemon\.sh master" >/dev/null 2>&1 || \
-			/usr/bin/cloud_cam_recorder_daemon.sh master >/dev/null 2>&1 &
+			/usr/bin/cloud_cam_recorder_daemon.sh master </dev/null >/dev/null 2>&1 &
 	fi
 	logger -t cloud_cam_nvr "Non-disruptive NVR reload complete (active cameras: ${active_cnt})"
 }

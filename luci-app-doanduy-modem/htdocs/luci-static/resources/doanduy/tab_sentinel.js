@@ -22,6 +22,9 @@ return baseclass.extend({
     renderPane: function(ctx) {
         var sentinelConfig = ctx.sentinelConfig || {};
         var remoteState = ctx.remoteState || {};
+        var vaultLoaded = !!(sentinelConfig && sentinelConfig.success === true);
+        var camerasDirty = false;
+        var nasDirty = false;
 
         // ---------------- TAB 3: TELEGRAM BOT, AI SENTINEL, MULTI-KEY VAULT & REMOTE ACCESS ----------------
         var teleOwnerInput = E('input', { type: 'text', class: 'cbi-input-text', value: sentinelConfig.tg_owner_name || 'Anh Duy', placeholder: 'Tên chủ sở hữu (vd: Anh Duy)', style: 'width: 100%; height: 38px; font-weight: 700; border-radius: 6px; margin-bottom: 10px;' });
@@ -29,9 +32,20 @@ return baseclass.extend({
         var cloudRemoteInput = E('input', { type: 'text', class: 'cbi-input-text', value: sentinelConfig.cloud_remote || '', placeholder: 'Tên Remote Cloud Rclone (vd: gdrive, onedrive)', style: 'width: 100%; height: 38px; font-weight: 700; border-radius: 6px; margin-bottom: 10px;' });
 
         function createMultiKeyManager(opts) {
+            function normKeyItem(x, i) {
+                return {
+                    label: (x && x.label) || '',
+                    key: (x && x.key) || '',
+                    has_key: !!(x && (x.has_key || (x.key && String(x.key).trim() !== ''))),
+                    key_hint: (x && x.key_hint) || '',
+                    saved_idx: (x && typeof x.saved_idx === 'number') ? x.saved_idx : i
+                };
+            }
             var items = (Array.isArray(opts.initial) && opts.initial.length > 0)
-                ? opts.initial.map(function(x) { return { label: x.label || '', key: x.key || '' }; })
-                : (opts.fallbackKey ? [{ label: opts.defaultPrefix + ' #1', key: opts.fallbackKey }] : [{ label: opts.defaultPrefix + ' #1', key: '' }]);
+                ? opts.initial.map(normKeyItem)
+                : ((opts.fallbackKey || opts.fallbackHasKey)
+                    ? [{ label: opts.defaultPrefix + ' #1', key: opts.fallbackKey || '', has_key: true, key_hint: opts.fallbackHint || '', saved_idx: 0 }]
+                    : [{ label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 }]);
             var box = E('div', { style: 'display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px;' });
 
             function redraw() {
@@ -49,11 +63,14 @@ return baseclass.extend({
                         if (opts.onChange) opts.onChange();
                     });
 
+                    var keyPlaceholder = (item.has_key && !item.key)
+                        ? ('🔒 Đã lưu (' + (item.key_hint || '****') + ') — để trống để giữ nguyên')
+                        : opts.keyPlaceholder;
                     var keyInput = E('input', {
                         type: 'password',
                         class: 'cbi-input-text',
                         value: item.key || '',
-                        placeholder: opts.keyPlaceholder,
+                        placeholder: keyPlaceholder,
                         style: 'flex: 1; min-width: 220px; height: 38px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                     });
                     keyInput.addEventListener('input', function() {
@@ -74,7 +91,7 @@ return baseclass.extend({
                         style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                         click: function() {
                             if (items.length <= 1) {
-                                items[0] = { label: opts.defaultPrefix + ' #1', key: '' };
+                                items[0] = { label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 };
                             } else {
                                 items.splice(idx, 1);
                             }
@@ -84,7 +101,7 @@ return baseclass.extend({
                     }, '🗑️ Xóa');
 
                     box.appendChild(E('div', { style: 'display: flex; align-items: center; gap: 8px; background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0; flex-wrap: wrap;' }, [
-                        E('span', { style: 'font-weight: 750; font-size: 13px; color: #1e293b; min-width: 90px;' }, opts.icon + ' #' + (idx + 1) + ':'),
+                        E('span', { style: 'font-weight: 750; font-size: 13px; color: #1e293b; min-width: 90px;' }, [opts.icon + ' #' + (idx + 1) + ':']),
                         lblInput,
                         keyInput,
                         toggleVisBtn,
@@ -98,7 +115,7 @@ return baseclass.extend({
                 class: 'btn cbi-button',
                 style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #93c5fd; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
                 click: function() {
-                    items.push({ label: opts.defaultPrefix + ' #' + (items.length + 1), key: '' });
+                    items.push({ label: opts.defaultPrefix + ' #' + (items.length + 1), key: '', has_key: false, key_hint: '', saved_idx: -1 });
                     redraw();
                     if (opts.onChange) opts.onChange();
                 }
@@ -106,13 +123,13 @@ return baseclass.extend({
 
             return {
                 getItems: function() { return items; },
-                setItems: function(arr, fb) {
+                setItems: function(arr, fb, fbHas, fbHint) {
                     if (Array.isArray(arr) && arr.length > 0) {
-                        items = arr.map(function(x) { return { label: x.label || '', key: x.key || '' }; });
-                    } else if (fb) {
-                        items = [{ label: opts.defaultPrefix + ' #1', key: fb }];
+                        items = arr.map(normKeyItem);
+                    } else if (fb || fbHas) {
+                        items = [{ label: opts.defaultPrefix + ' #1', key: fb || '', has_key: true, key_hint: fbHint || '', saved_idx: 0 }];
                     } else {
-                        items = [{ label: opts.defaultPrefix + ' #1', key: '' }];
+                        items = [{ label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 }];
                     }
                     redraw();
                 },
@@ -135,7 +152,9 @@ return baseclass.extend({
                     name: n.name || ('NAS #' + (idx + 1)),
                     mode: n.mode || 'wired',
                     uri: n.uri || '',
-                    auth: n.auth || ''
+                    auth: n.auth || '',
+                    has_auth: !!(n.has_auth || (n.auth && String(n.auth).trim() !== '')),
+                    auth_hint: n.auth_hint || ''
                 };
             })
             : [];
@@ -150,7 +169,7 @@ return baseclass.extend({
                 nasList.forEach(function(n, i) {
                     if (!(n.uri || '').trim()) return;
                     var modeTag = (n.mode === 'wifi_phone') ? '📶 ' : ((n.mode === 'adb') ? '📱 ' : ((n.mode === 'webdav') ? '🌐 ' : ((n.mode === 'rclone') ? '☁️ ' : '🔌 ')));
-                    sel.appendChild(E('option', { value: n.uri }, modeTag + (n.name || ('NAS #' + (i + 1)))));
+                    sel.appendChild(E('option', { value: n.uri }, [modeTag + (n.name || ('NAS #' + (i + 1)))]));
                 });
                 sel.value = nasList.some(function(n) { return (n.uri || '').trim() === curUri; }) ? curUri : '';
             });
@@ -182,7 +201,7 @@ return baseclass.extend({
                     placeholder: 'Tên gợi nhớ (vd: USB 128GB, ĐT Cũ Phòng Khách)',
                     style: 'width: 190px; height: 36px; font-weight: 750; border-radius: 6px; font-size: 12.5px;'
                 });
-                nameIn.addEventListener('input', function() { nasList[idx].name = nameIn.value.trim(); syncNasSelectOptions(); });
+                nameIn.addEventListener('input', function() { nasDirty = true; nasList[idx].name = nameIn.value.trim(); syncNasSelectOptions(); });
 
                 function placeholderForMode(m) {
                     if (m === 'wifi_phone') return 'ftp://192.168.1.x:2121/CCTV';
@@ -200,6 +219,7 @@ return baseclass.extend({
                     style: 'flex: 1.5; min-width: 220px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 uriIn.addEventListener('input', function() {
+                    nasDirty = true;
                     var newUri = uriIn.value.trim();
                     nasList[idx].uri = newUri;
                     if (prevNasUri && newUri && prevNasUri !== newUri) {
@@ -212,6 +232,7 @@ return baseclass.extend({
                 });
 
                 modeSel.addEventListener('change', function() {
+                    nasDirty = true;
                     nasList[idx].mode = modeSel.value;
                     uriIn.placeholder = placeholderForMode(modeSel.value);
                     syncNasSelectOptions();
@@ -220,10 +241,10 @@ return baseclass.extend({
                 var authIn = E('input', {
                     type: 'password', class: 'cbi-input-text',
                     value: nas.auth || '',
-                    placeholder: 'user:pass (FTP/WebDAV, trống nếu không cần)',
+                    placeholder: (nas.has_auth && !nas.auth) ? ('🔒 Đã lưu (' + (nas.auth_hint || '****') + ') — trống = giữ') : 'user:pass (FTP/WebDAV, trống nếu không cần)',
                     style: 'width: 170px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                authIn.addEventListener('input', function() { nasList[idx].auth = authIn.value.trim(); });
+                authIn.addEventListener('input', function() { nasDirty = true; nasList[idx].auth = authIn.value.trim(); });
 
                 var visBtn = E('button', {
                     class: 'btn cbi-button',
@@ -243,11 +264,11 @@ return baseclass.extend({
                         callTestNas(u, a).then(function(r) {
                             ev.target.disabled = false;
                             ev.target.textContent = '⚡ Test Ghi';
-                            ui.addNotification(null, E('p', (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Xong')), (r && r.success) ? 'info' : 'error');
+                            ui.addNotification(null, E('p', [(r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Xong')]), (r && r.success) ? 'info' : 'error');
                         }).catch(function(err) {
                             ev.target.disabled = false;
                             ev.target.textContent = '⚡ Test Ghi';
-                            ui.addNotification(null, E('p', '❌ Lỗi test NAS: ' + err), 'error');
+                            ui.addNotification(null, E('p', ['❌ Lỗi test NAS: ' + err]), 'error');
                         });
                     }
                 }, '⚡ Test Ghi');
@@ -256,6 +277,7 @@ return baseclass.extend({
                     class: 'btn cbi-button',
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 10px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
+                        nasDirty = true;
                         nasList.splice(idx, 1);
                         renderNasList();
                     }
@@ -276,12 +298,15 @@ return baseclass.extend({
         renderNasList();
 
         function addNasItem(mode, name, uri) {
+            nasDirty = true;
             nasList.push({
                 id: 'nas_' + (nasList.length + 1),
                 name: name,
                 mode: mode,
                 uri: uri,
-                auth: ''
+                auth: '',
+                has_auth: false,
+                auth_hint: ''
             });
             renderNasList();
         }
@@ -316,7 +341,7 @@ return baseclass.extend({
                             style: 'font-size: 11.5px; font-weight: 750; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: ' + (exists ? '#f1f5f9' : '#dcfce7') + '; color: ' + (exists ? '#334155' : '#166534') + '; border: 1px solid #86efac;',
                             click: function() {
                                 if (!exists) addNasItem(w.kind === 'adb' ? 'adb' : 'wired', w.name || w.mount, w.uri);
-                                ui.addNotification(null, E('p', '✅ Đã thêm NAS có dây: ' + w.uri), 'info');
+                                ui.addNotification(null, E('p', ['✅ Đã thêm NAS có dây: ' + w.uri]), 'info');
                             }
                         }, exists ? '✅ Đã có' : '➕ Thêm NAS Có Dây');
                         listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #bbf7d0;flex-wrap:wrap;' }, [sp, addB]));
@@ -332,7 +357,7 @@ return baseclass.extend({
                             style: 'font-size: 11.5px; font-weight: 750; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: ' + (exists ? '#f1f5f9' : '#eff6ff') + '; color: ' + (exists ? '#334155' : '#1d4ed8') + '; border: 1px solid #93c5fd;',
                             click: function() {
                                 if (!exists) addNasItem(mMode, wl.hostname ? ('ĐT/NAS ' + wl.hostname) : ('NAS Wi-Fi ' + wl.ip), wl.uri);
-                                ui.addNotification(null, E('p', '✅ Đã thêm NAS Không Dây: ' + wl.uri + ' (nhớ điền user:pass nếu app yêu cầu)!'), 'info');
+                                ui.addNotification(null, E('p', ['✅ Đã thêm NAS Không Dây: ' + wl.uri + ' (nhớ điền user:pass nếu app yêu cầu)!']), 'info');
                             }
                         }, exists ? '✅ Đã có' : '➕ Thêm NAS Wi-Fi');
                         listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #bfdbfe;flex-wrap:wrap;' }, [sp, addB]));
@@ -367,8 +392,12 @@ return baseclass.extend({
                     ip: raw.ip || '',
                     rtsp_url: raw.rtsp_url || '',
                     auth: raw.auth || '',
+                    has_auth: !!(raw.has_auth || (raw.auth && String(raw.auth).trim() !== '')),
+                    auth_hint: raw.auth_hint || '',
                     mac: raw.mac || '',
                     bot_token: raw.bot_token || '',
+                    has_bot_token: !!(raw.has_bot_token || (raw.bot_token && String(raw.bot_token).trim() !== '')),
+                    bot_token_hint: raw.bot_token_hint || '',
                     chat_id: raw.chat_id || '',
                     nas_path: raw.nas_path || '',
                     duration: raw.duration || '10',
@@ -383,8 +412,12 @@ return baseclass.extend({
                 ip: isRtsp ? '' : s,
                 rtsp_url: isRtsp ? s : '',
                 auth: '',
+                has_auth: false,
+                auth_hint: '',
                 mac: '',
                 bot_token: '',
+                has_bot_token: false,
+                bot_token_hint: '',
                 chat_id: '',
                 nas_path: '',
                 duration: '10',
@@ -412,7 +445,7 @@ return baseclass.extend({
             nasSelectRefs = [];
             cameraList.forEach(function(cam, idx) {
                 var enChk = E('input', { type: 'checkbox', checked: cam.enabled !== false, style: 'width: 16px; height: 16px; cursor: pointer;' });
-                enChk.addEventListener('change', function() { cameraList[idx].enabled = enChk.checked; });
+                enChk.addEventListener('change', function() { camerasDirty = true; cameraList[idx].enabled = enChk.checked; });
 
                 var nameInput = E('input', {
                     type: 'text',
@@ -421,7 +454,7 @@ return baseclass.extend({
                     placeholder: 'Tên Camera (vd: Cổng, Sảnh)',
                     style: 'width: 170px; height: 36px; font-weight: 750; border-radius: 6px; font-size: 13px;'
                 });
-                nameInput.addEventListener('input', function() { cameraList[idx].name = nameInput.value.trim(); });
+                nameInput.addEventListener('input', function() { camerasDirty = true; cameraList[idx].name = nameInput.value.trim(); });
 
                 var addrVal = cam.ip || cam.rtsp_url || '';
                 var targetInput = E('input', {
@@ -432,6 +465,7 @@ return baseclass.extend({
                     style: 'flex: 2; min-width: 190px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 targetInput.addEventListener('input', function() {
+                    camerasDirty = true;
                     var v = targetInput.value.trim();
                     if (v.indexOf('rtsp://') === 0) {
                         cameraList[idx].rtsp_url = v;
@@ -446,10 +480,10 @@ return baseclass.extend({
                     type: 'password',
                     class: 'cbi-input-text',
                     value: cam.auth || '',
-                    placeholder: 'user:pass (vd: admin:123456)',
+                    placeholder: (cam.has_auth && !cam.auth) ? ('🔒 Đã lưu (' + (cam.auth_hint || '****') + ') — trống = giữ') : 'user:pass (vd: admin:123456)',
                     style: 'width: 160px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                authInput.addEventListener('input', function() { cameraList[idx].auth = authInput.value.trim(); });
+                authInput.addEventListener('input', function() { camerasDirty = true; cameraList[idx].auth = authInput.value.trim(); });
 
                 var authVisBtn = E('button', {
                     class: 'btn cbi-button',
@@ -462,10 +496,10 @@ return baseclass.extend({
                     type: 'password',
                     class: 'cbi-input-text',
                     value: cam.bot_token || '',
-                    placeholder: '🤖 Bot Token Telegram (Quay ≤45MB đẩy lên & xóa ngay • trống = Bot Chính)',
+                    placeholder: (cam.has_bot_token && !cam.bot_token) ? ('🔒 Bot riêng đã lưu (' + (cam.bot_token_hint || '****') + ') — trống = giữ') : '🤖 Bot Token Telegram (Quay ≤45MB đẩy lên & xóa ngay • trống = Bot Chính)',
                     style: 'flex: 1.2; min-width: 240px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                tokInput.addEventListener('input', function() { cameraList[idx].bot_token = tokInput.value.trim(); });
+                tokInput.addEventListener('input', function() { camerasDirty = true; cameraList[idx].bot_token = tokInput.value.trim(); });
 
                 var tokVisBtn = E('button', {
                     class: 'btn cbi-button',
@@ -487,11 +521,13 @@ return baseclass.extend({
                 });
                 nasQuickSel.addEventListener('change', function() {
                     if (nasQuickSel.value) {
+                        camerasDirty = true;
                         nasInput.value = nasQuickSel.value;
                         cameraList[idx].nas_path = nasQuickSel.value;
                     }
                 });
                 nasInput.addEventListener('input', function() {
+                    camerasDirty = true;
                     cameraList[idx].nas_path = nasInput.value.trim();
                     syncNasSelectOptions();
                 });
@@ -508,6 +544,7 @@ return baseclass.extend({
                     class: 'btn cbi-button',
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
+                        camerasDirty = true;
                         if (cameraList.length <= 1) {
                             cameraList[0] = normalizeCamObj('', 0);
                             cameraList[0].ip = '';
@@ -527,7 +564,8 @@ return baseclass.extend({
                     E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
                         E('label', { style: 'display: inline-flex; align-items: center; gap: 6px; font-weight: 750; font-size: 13px; color: #1e293b; min-width: 125px; cursor: pointer;' }, [
                             enChk,
-                            '📹 Cam #' + (idx + 1) + (metaTag ? E('span', { style: 'font-size:11px;color:#64748b;font-weight:600;' }, metaTag) : '')
+                            '📹 Cam #' + (idx + 1),
+                            metaTag ? E('span', { style: 'font-size:11px;color:#64748b;font-weight:600;' }, [metaTag]) : ''
                         ]),
                         nameInput,
                         targetInput,
@@ -593,8 +631,9 @@ return baseclass.extend({
                                 } else {
                                     cameraList.push(newEntry);
                                 }
+                                camerasDirty = true;
                                 renderCameraList();
-                                ui.addNotification(null, E('p', '✅ Đã thêm Camera ' + fc.ip + ' vào danh sách (nhớ bấm Lưu để kích hoạt)!'), 'info');
+                                ui.addNotification(null, E('p', ['✅ Đã thêm Camera ' + fc.ip + ' vào danh sách (nhớ bấm Lưu để kích hoạt)!']), 'info');
                             }
                         }, exists ? '✅ Đã có (+ Thêm mắt #' + (existsCount + 1) + ')' : '➕ Thêm Camera Này');
                         listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #dbeafe;flex-wrap:wrap;' }, [
@@ -606,7 +645,8 @@ return baseclass.extend({
                 }).catch(function(err) {
                     scanCameraBtn.disabled = false;
                     scanCameraBtn.textContent = '🔍 Tự Nhận Biết Camera';
-                    scanResultBox.innerHTML = '<span style="color:#b91c1c;font-weight:700;">❌ Lỗi quét Camera: ' + err + '</span>';
+                    scanResultBox.innerHTML = '';
+                    scanResultBox.appendChild(E('span', { style: 'color:#b91c1c;font-weight:700;' }, ['❌ Lỗi quét Camera: ' + err]));
                 });
             }
         }, '🔍 Tự Nhận Biết Camera');
@@ -615,6 +655,7 @@ return baseclass.extend({
             class: 'btn cbi-button',
             style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #f0fdf4; color: #166534; border: 1.5px solid #86efac; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
             click: function() {
+                camerasDirty = true;
                 var nextIp = '192.168.1.' + (100 + cameraList.length);
                 cameraList.push(normalizeCamObj(nextIp, cameraList.length));
                 renderCameraList();
@@ -622,12 +663,29 @@ return baseclass.extend({
         }, '➕ Thêm Camera IP Mới');
 
         // Quản Lý Telegram Bot Không Giới Hạn (Đa Kênh / Đa Tài Khoản)
+        function normBotObj(b, i) {
+            return {
+                name: (b && b.name) || ('Bot #' + (i + 1)),
+                token: (b && b.token) || '',
+                has_token: !!(b && (b.has_token || (b.token && String(b.token).trim() !== ''))),
+                token_hint: (b && b.token_hint) || '',
+                chat_id: (b && b.chat_id) || '',
+                saved_idx: (b && typeof b.saved_idx === 'number') ? b.saved_idx : i
+            };
+        }
         var telegramBotsList = [];
         if (sentinelConfig.telegram_bots && Array.isArray(sentinelConfig.telegram_bots) && sentinelConfig.telegram_bots.length > 0) {
-            telegramBotsList = sentinelConfig.telegram_bots.slice();
+            telegramBotsList = sentinelConfig.telegram_bots.map(normBotObj);
         } else {
             telegramBotsList = [
-                { name: 'Bot Chính (Master)', token: sentinelConfig.tg_bot_token || '', chat_id: sentinelConfig.tg_admin_id || '' }
+                {
+                    name: 'Bot Chính (Master)',
+                    token: sentinelConfig.tg_bot_token || '',
+                    has_token: !!(sentinelConfig.has_tg_bot_token || sentinelConfig.tg_bot_token),
+                    token_hint: sentinelConfig.tg_bot_token_hint || '',
+                    chat_id: sentinelConfig.tg_admin_id || '',
+                    saved_idx: (sentinelConfig.has_tg_bot_token || sentinelConfig.tg_bot_token) ? 0 : -1
+                }
             ];
         }
 
@@ -651,7 +709,7 @@ return baseclass.extend({
                     type: 'password',
                     class: 'cbi-input-text',
                     value: bot.token || '',
-                    placeholder: 'Telegram Bot Token (vd: 7123456789:AAH...)',
+                    placeholder: (bot.has_token && !bot.token) ? ('🔒 Đã lưu (' + (bot.token_hint || '****') + ') — để trống để giữ nguyên') : 'Telegram Bot Token (vd: 7123456789:AAH...)',
                     style: 'flex: 2; min-width: 200px; height: 38px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 botTokenInput.addEventListener('input', function() {
@@ -682,7 +740,7 @@ return baseclass.extend({
                         var curT = botTokenInput.value.trim();
                         var curC = botChatIdInput.value.trim();
                         var curN = botNameInput.value.trim() || ('Bot #' + (idx + 1));
-                        if (!curT || !curC) {
+                        if ((!curT && !bot.has_token) || !curC) {
                             alert('Vui lòng nhập Token và Chat ID trước khi test!');
                             return;
                         }
@@ -692,14 +750,14 @@ return baseclass.extend({
                             ev.target.textContent = '⚡ Test Bot';
                             ev.target.disabled = false;
                             if (res && res.success) {
-                                ui.addNotification(null, E('p', '✅ ' + (res.message || 'Gửi tin test Telegram thành công!')), 'info');
+                                ui.addNotification(null, E('p', ['✅ ' + (res.message || 'Gửi tin test Telegram thành công!')]), 'info');
                             } else {
-                                ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Gửi Telegram thất bại!')), 'error');
+                                ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Gửi Telegram thất bại!')]), 'error');
                             }
                         }).catch(function(err) {
                             ev.target.textContent = '⚡ Test Bot';
                             ev.target.disabled = false;
-                            ui.addNotification(null, E('p', '❌ Lỗi test Telegram: ' + err), 'error');
+                            ui.addNotification(null, E('p', ['❌ Lỗi test Telegram: ' + err]), 'error');
                         });
                     }
                 }, '⚡ Test Bot');
@@ -709,7 +767,7 @@ return baseclass.extend({
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
                         if (telegramBotsList.length <= 1) {
-                            telegramBotsList[0] = { name: 'Bot Chính (Master)', token: '', chat_id: '' };
+                            telegramBotsList[0] = { name: 'Bot Chính (Master)', token: '', has_token: false, token_hint: '', chat_id: '', saved_idx: -1 };
                             renderTelegramBotsList();
                             return;
                         }
@@ -738,7 +796,10 @@ return baseclass.extend({
                 telegramBotsList.push({
                     name: 'Bot #' + (telegramBotsList.length + 1),
                     token: '',
-                    chat_id: ''
+                    has_token: false,
+                    token_hint: '',
+                    chat_id: '',
+                    saved_idx: -1
                 });
                 renderTelegramBotsList();
             }
@@ -759,7 +820,9 @@ return baseclass.extend({
             keyPlaceholder: 'Google Gemini API Key (vd: AIza...)',
             addLabel: '➕ Thêm Gemini Key Mới',
             initial: sentinelConfig.gemini_keys,
-            fallbackKey: sentinelConfig.gemini_api_key
+            fallbackKey: sentinelConfig.gemini_api_key,
+            fallbackHasKey: !!sentinelConfig.has_gemini_api_key,
+            fallbackHint: sentinelConfig.gemini_api_key_hint || ''
         });
         var tailscaleMgr = createMultiKeyManager({
             title: '🔑 Kho Tailscale Auth Key (Nhiều Tài Khoản / Tự Kết Nối Khi Lưu)',
@@ -771,6 +834,8 @@ return baseclass.extend({
             addLabel: '➕ Thêm Key Mới',
             initial: sentinelConfig.tailscale_keys,
             fallbackKey: sentinelConfig.tailscale_auth_key,
+            fallbackHasKey: !!sentinelConfig.has_tailscale_auth_key,
+            fallbackHint: sentinelConfig.tailscale_auth_key_hint || '',
             onChange: function() { if (typeof syncTsSelectOptions === 'function') syncTsSelectOptions(); }
         });
 
@@ -780,13 +845,16 @@ return baseclass.extend({
         function syncTsSelectOptions() {
             var prev = tsSelect.value;
             tsSelect.innerHTML = '';
-            var keys = tailscaleMgr.getItems().filter(function(x) { return (x.key || '').trim() !== ''; });
+            var keys = tailscaleMgr.getItems().filter(function(x) { return (x.key || '').trim() !== '' || x.has_key; });
             if (keys.length === 0) {
                 tsSelect.appendChild(E('option', { value: '' }, '-- Chưa có Key (nhập vào Kho Key ngay bên dưới) --'));
             } else {
                 keys.forEach(function(x, i) {
-                    var lbl = (x.label || ('Tailscale #' + (i + 1))) + ' (***' + x.key.slice(-4) + ')';
-                    tsSelect.appendChild(E('option', { value: x.key }, lbl));
+                    var rawK = (x.key || '').trim();
+                    var hint = rawK ? ('***' + rawK.slice(-4)) : (x.key_hint || 'Đã lưu');
+                    var optVal = rawK || ('saved:' + (typeof x.saved_idx === 'number' && x.saved_idx >= 0 ? x.saved_idx : i));
+                    var lbl = (x.label || ('Tailscale #' + (i + 1))) + ' (' + hint + ')';
+                    tsSelect.appendChild(E('option', { value: optVal }, [lbl]));
                 });
             }
             if (prev) tsSelect.value = prev;
@@ -794,7 +862,7 @@ return baseclass.extend({
         syncTsSelectOptions();
 
         function notifyRemote(r) {
-            ui.addNotification(null, E('p', (r && (r.message || r.msg)) ? (r.message || r.msg) : 'Hoàn tất!'), (r && r.success) ? 'info' : 'error');
+            ui.addNotification(null, E('p', [(r && (r.message || r.msg)) ? (r.message || r.msg) : 'Hoàn tất!']), (r && r.success) ? 'info' : 'error');
         }
 
         function isSafeHostStr(s) {
@@ -845,12 +913,12 @@ return baseclass.extend({
                 style: 'display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px; border: 1px solid #e2e8f0; background: ' + (highlightBg || '#ffffff') + '; flex-wrap: wrap;'
             }, [
                 E('div', { style: 'min-width: 0; flex: 1;' }, [
-                    E('div', { style: 'font-size: 12px; font-weight: 750; color: #1e293b;' }, badge + ' ' + title),
+                    E('div', { style: 'font-size: 12px; font-weight: 750; color: #1e293b;' }, [badge + ' ' + title]),
                     value
-                        ? E('code', { style: 'font-size: 12.5px; font-weight: 700; color: #0f172a; word-break: break-all; display: inline-block; margin-top: 2px;' }, value)
+                        ? E('code', { style: 'font-size: 12.5px; font-weight: 700; color: #0f172a; word-break: break-all; display: inline-block; margin-top: 2px;' }, [value])
                         : null,
                     hintText
-                        ? E('div', { style: 'font-size: 11.5px; color: #475569; margin-top: 2px;' }, hintText)
+                        ? E('div', { style: 'font-size: 11.5px; color: #475569; margin-top: 2px;' }, [hintText])
                         : null
                 ]),
                 actionBtns.length ? E('div', { style: 'display: flex; gap: 6px; align-items: center;' }, actionBtns) : null
@@ -1029,7 +1097,7 @@ return baseclass.extend({
                     : '⚙️ Chưa có binary — tự cài khi Kết nối hoặc Lưu Key');
 
             var tsItems = [
-                E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 8px;' }, '1️⃣ Tailscale VPN & Kết Nối Máy Ảo: ' + tsStateText),
+                E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 8px;' }, ['1️⃣ Tailscale VPN & Kết Nối Máy Ảo: ' + tsStateText]),
                 E('div', { style: 'margin-bottom: 8px;' }, [
                     tsSelect
                 ]),
@@ -1051,7 +1119,7 @@ return baseclass.extend({
                             }).catch(function(err) {
                                 btn.disabled = false;
                                 btn.textContent = '🚀 Tự Cài & Kết Nối Tailscale';
-                                ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                                ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                             });
                         }
                     }, '🚀 Tự Cài & Kết Nối Tailscale'),
@@ -1061,10 +1129,10 @@ return baseclass.extend({
                     }, '⏹️ Tắt Tailscale')
                 ])
             ];
-            if (st.tailscale_auth_url && !st.tailscale_up) {
+            if (st.tailscale_auth_url && /^https:\/\//i.test(st.tailscale_auth_url) && !st.tailscale_up) {
                 tsItems.push(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700;' }, [
                     '🔗 Bấm để xác thực & thêm Router vào Tailscale: ',
-                    E('a', { href: st.tailscale_auth_url, target: '_blank', rel: 'noopener noreferrer', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, st.tailscale_auth_url)
+                    E('a', { href: st.tailscale_auth_url, target: '_blank', rel: 'noopener noreferrer', style: 'color: #1d4ed8; text-decoration: underline; word-break: break-all;' }, [st.tailscale_auth_url])
                 ]));
             }
             tsCtrlBox.appendChild(E('div', { style: 'margin-bottom: 10px;' }, tsItems));
@@ -1101,7 +1169,7 @@ return baseclass.extend({
             tunnelBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 6px;' }, [
                     '3️⃣ Đường Hầm Tạm Thời (Tunnel): ',
-                    E('span', { style: 'font-weight: 700; color: ' + (st.tunnel_url ? '#16a34a' : '#64748b') + ';' }, st.tunnel_url ? ('🟢 Đang MỞ (' + (st.tunnel_type || 'Tunnel') + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '⚪ Đang ĐÓNG')
+                    E('span', { style: 'font-weight: 700; color: ' + (st.tunnel_url ? '#16a34a' : '#64748b') + ';' }, [st.tunnel_url ? ('🟢 Đang MỞ (' + (st.tunnel_type || 'Tunnel') + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '⚪ Đang ĐÓNG'])
                 ]),
                 E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
                     E('span', { style: 'font-weight: 600; font-size: 12.5px;' }, 'Thời lượng (phút):'),
@@ -1110,8 +1178,8 @@ return baseclass.extend({
                         class: 'btn cbi-button cbi-button-apply',
                         click: function() {
                             return callStartTunnel(parseInt(tunDurInput.value, 10) || 15).then(function(r) {
-                                if (r && r.url) ui.addNotification(null, E('p', '✅ Đã mở Tunnel: ' + r.url), 'info');
-                                else ui.addNotification(null, E('p', (r && r.msg) || 'Không thể khởi tạo Tunnel!'), 'error');
+                                if (r && r.url) ui.addNotification(null, E('p', ['✅ Đã mở Tunnel: ' + r.url]), 'info');
+                                else ui.addNotification(null, E('p', [(r && r.msg) || 'Không thể khởi tạo Tunnel!']), 'error');
                                 refreshRemotePanel();
                             });
                         }
@@ -1135,6 +1203,7 @@ return baseclass.extend({
                 var obj = normalizeCamObj(c, idx);
                 var tgt = (obj.ip || obj.rtsp_url || '').trim();
                 if (tgt) {
+                    var camTok = (obj.bot_token || '').trim();
                     cleanCameras.push({
                         id: obj.id || '',
                         name: (obj.name || '').trim() || ('Camera #' + (cleanCameras.length + 1)),
@@ -1142,7 +1211,8 @@ return baseclass.extend({
                         rtsp_url: (obj.rtsp_url || '').trim(),
                         auth: (obj.auth || '').trim(),
                         mac: (obj.mac || '').trim(),
-                        bot_token: (obj.bot_token || '').trim(),
+                        bot_token: camTok,
+                        keep_bot_token: !!(obj.has_bot_token && !camTok),
                         chat_id: (obj.chat_id || '').trim(),
                         nas_path: (obj.nas_path || '').trim(),
                         duration: obj.duration || '10',
@@ -1156,21 +1226,43 @@ return baseclass.extend({
                 var n = (b.name || '').trim();
                 var t = (b.token || '').trim();
                 var c = (b.chat_id || '').trim();
-                if (t && c) cleanBots.push({ name: n, token: t, chat_id: c });
+                if ((t || b.has_token) && c) {
+                    cleanBots.push({
+                        name: n,
+                        token: t,
+                        keep_secret: !!(b.has_token && !t),
+                        saved_idx: (typeof b.saved_idx === 'number') ? b.saved_idx : -1,
+                        chat_id: c
+                    });
+                }
             });
 
             var cleanGemini = [];
             geminiMgr.getItems().forEach(function(g, i) {
                 var k = (g.key || '').trim();
                 var l = (g.label || '').trim() || ('Gemini #' + (i + 1));
-                if (k) cleanGemini.push({ label: l, key: k });
+                if (k || g.has_key) {
+                    cleanGemini.push({
+                        label: l,
+                        key: k,
+                        keep_secret: !!(g.has_key && !k),
+                        saved_idx: (typeof g.saved_idx === 'number') ? g.saved_idx : -1
+                    });
+                }
             });
 
             var cleanTailscale = [];
             tailscaleMgr.getItems().forEach(function(t, i) {
                 var k = (t.key || '').trim();
                 var l = (t.label || '').trim() || ('Tailscale #' + (i + 1));
-                if (k) cleanTailscale.push({ label: l, key: k });
+                if (k || t.has_key) {
+                    cleanTailscale.push({
+                        label: l,
+                        key: k,
+                        keep_secret: !!(t.has_key && !k),
+                        saved_idx: (typeof t.saved_idx === 'number') ? t.saved_idx : -1
+                    });
+                }
             });
 
             var t_tok = cleanBots.length > 0 ? cleanBots[0].token : '';
@@ -1182,32 +1274,89 @@ return baseclass.extend({
             nasList.forEach(function(n, idx) {
                 var u = (n.uri || '').trim();
                 if (u) {
+                    var a = (n.auth || '').trim();
                     cleanNasTargets.push({
                         id: n.id || ('nas_' + (cleanNasTargets.length + 1)),
                         name: (n.name || '').trim() || ('NAS #' + (cleanNasTargets.length + 1)),
                         mode: n.mode || 'wired',
                         uri: u,
-                        auth: (n.auth || '').trim()
+                        auth: a,
+                        keep_auth: !!(n.has_auth && !a)
                     });
                 }
             });
 
+            // Never wipe previously saved vault arrays/secrets if initial Vault load failed/timed out
+            var sendBots = (!vaultLoaded && cleanBots.length === 0) ? null : cleanBots;
+            var sendGemini = (!vaultLoaded && cleanGemini.length === 0) ? null : cleanGemini;
+            var sendTailscale = (!vaultLoaded && cleanTailscale.length === 0) ? null : cleanTailscale;
+            var sendCameras = (!vaultLoaded && !camerasDirty) ? null : cleanCameras;
+            var sendNas = (!vaultLoaded && !nasDirty && cleanNasTargets.length === 0) ? null : cleanNasTargets;
+
             triggerBtn.textContent = '⏳ Đang lưu...';
             triggerBtn.disabled = true;
-            return callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
+            return callSetSentinelConfig(t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, sendBots, sendGemini, sendTailscale, sendCameras, sendNas).then(function(r) {
                 triggerBtn.textContent = idleLabel;
                 triggerBtn.disabled = false;
+                callLoadVaultKeys().then(function(vr) {
+                    if (vr && vr.success) {
+                        vaultLoaded = true;
+                        camerasDirty = false;
+                        nasDirty = false;
+                        applyVaultData(vr);
+                    }
+                }).catch(function() {});
                 syncTsSelectOptions();
                 if (t_ts) {
                     refreshRemotePanel();
                     setTimeout(function() { refreshRemotePanel(); }, 2000);
                 }
-                ui.addNotification(null, E('p', (r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!'), 'info');
+                ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!']), 'info');
             }).catch(function(err) {
                 triggerBtn.textContent = idleLabel;
                 triggerBtn.disabled = false;
-                ui.addNotification(null, E('p', '❌ Lỗi lưu cấu hình: ' + err), 'error');
+                ui.addNotification(null, E('p', ['❌ Lỗi lưu cấu hình: ' + err]), 'error');
             });
+        }
+
+        function applyVaultData(r) {
+            if (r.tg_owner_name) teleOwnerInput.value = r.tg_owner_name;
+            emgPhoneInput.value = r.emergency_phone || '';
+            cloudRemoteInput.value = r.cloud_remote || '';
+            if (Array.isArray(r.nas_targets)) {
+                nasList = r.nas_targets.map(function(n, idx) {
+                    return {
+                        id: n.id || ('nas_' + (idx + 1)),
+                        name: n.name || ('NAS #' + (idx + 1)),
+                        mode: n.mode || 'wired',
+                        uri: n.uri || '',
+                        auth: n.auth || '',
+                        has_auth: !!(n.has_auth || (n.auth && String(n.auth).trim() !== '')),
+                        auth_hint: n.auth_hint || ''
+                    };
+                });
+                renderNasList();
+            }
+            if (r.cameras && Array.isArray(r.cameras) && r.cameras.length > 0) {
+                cameraList = r.cameras.map(normalizeCamObj);
+                renderCameraList();
+            }
+            if (r.telegram_bots && Array.isArray(r.telegram_bots) && r.telegram_bots.length > 0) {
+                telegramBotsList = r.telegram_bots.map(normBotObj);
+            } else if (r.tg_bot_token || r.has_tg_bot_token || r.tg_admin_id) {
+                telegramBotsList = [{
+                    name: 'Bot Chính (Master)',
+                    token: r.tg_bot_token || '',
+                    has_token: !!(r.has_tg_bot_token || r.tg_bot_token),
+                    token_hint: r.tg_bot_token_hint || '',
+                    chat_id: r.tg_admin_id || '',
+                    saved_idx: (r.has_tg_bot_token || r.tg_bot_token) ? 0 : -1
+                }];
+            }
+            renderTelegramBotsList();
+            geminiMgr.setItems(r.gemini_keys, r.gemini_api_key, !!r.has_gemini_api_key, r.gemini_api_key_hint || '');
+            tailscaleMgr.setItems(r.tailscale_keys, r.tailscale_auth_key, !!r.has_tailscale_auth_key, r.tailscale_auth_key_hint || '');
+            syncTsSelectOptions();
         }
 
         var saveAllSentinelBtn = E('button', {
@@ -1224,36 +1373,18 @@ return baseclass.extend({
                 callLoadVaultKeys().then(function(r) {
                     loadVaultBtn.textContent = '⚡ Nạp Lại Toàn Bộ Key Từ Vault';
                     if (r && r.success) {
-                        if (r.tg_owner_name) teleOwnerInput.value = r.tg_owner_name;
-                        emgPhoneInput.value = r.emergency_phone || '';
-                        cloudRemoteInput.value = r.cloud_remote || '';
-                        if (Array.isArray(r.nas_targets)) {
-                            nasList = r.nas_targets.map(function(n, idx) {
-                                return { id: n.id || ('nas_' + (idx + 1)), name: n.name || ('NAS #' + (idx + 1)), mode: n.mode || 'wired', uri: n.uri || '', auth: n.auth || '' };
-                            });
-                            renderNasList();
-                        }
-                        if (r.cameras && Array.isArray(r.cameras) && r.cameras.length > 0) {
-                            cameraList = r.cameras.map(normalizeCamObj);
-                            renderCameraList();
-                        }
-                        if (r.telegram_bots && Array.isArray(r.telegram_bots) && r.telegram_bots.length > 0) {
-                            telegramBotsList = r.telegram_bots.slice();
-                        } else if (r.tg_bot_token || r.tg_admin_id) {
-                            telegramBotsList = [{ name: 'Bot Chính (Master)', token: r.tg_bot_token || '', chat_id: r.tg_admin_id || '' }];
-                        }
-                        renderTelegramBotsList();
-                        geminiMgr.setItems(r.gemini_keys, r.gemini_api_key);
-                        tailscaleMgr.setItems(r.tailscale_keys, r.tailscale_auth_key);
-                        syncTsSelectOptions();
+                        vaultLoaded = true;
+                        camerasDirty = false;
+                        nasDirty = false;
+                        applyVaultData(r);
                         refreshRemotePanel();
-                        ui.addNotification(null, E('p', '✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!'), 'info');
+                        ui.addNotification(null, E('p', ['✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!']), 'info');
                     } else {
-                        ui.addNotification(null, E('p', '⚠️ Chưa tìm thấy dữ liệu Vault trên thiết bị.'), 'warning');
+                        ui.addNotification(null, E('p', ['⚠️ Chưa tìm thấy dữ liệu Vault trên thiết bị.']), 'warning');
                     }
                 }).catch(function(err) {
                     loadVaultBtn.textContent = '⚡ Nạp Lại Toàn Bộ Key Từ Vault';
-                    ui.addNotification(null, E('p', '❌ Lỗi nạp Vault: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi nạp Vault: ' + err]), 'error');
                 });
             }
         }, '⚡ Nạp Lại Toàn Bộ Key Từ Vault');

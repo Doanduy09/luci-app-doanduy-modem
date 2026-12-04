@@ -13,12 +13,12 @@ TS_DIS_FLAG="/etc/config/tailscale_disabled"
 
 mkdir -p /var/run /etc/config /etc/tailscale /var/lib/tailscale 2>/dev/null
 
-exec 202>"$LOCK_FILE"
+exec 8>"$LOCK_FILE"
 if [ "$1" = "ensure" ]; then
-	flock -n 202 2>/dev/null || exit 0
+	flock -n 8 2>/dev/null || exit 0
 else
 	_rl=0
-	while ! flock -n 202 2>/dev/null; do
+	while ! flock -n 8 2>/dev/null; do
 		_rl=$((_rl + 1))
 		if [ "$_rl" -ge 15 ]; then
 			echo '{"success":false,"message":"Đang có tiến trình Tailscale khác chạy, vui lòng thử lại sau."}'
@@ -210,7 +210,7 @@ configure_vm_routing() {
 		uci set network.tailscale_cgnat6.target='fd7a:115c:a1e0::/48'
 		net_chg=1
 	fi
-	[ "$net_chg" = "1" ] && { uci commit network; /etc/init.d/network reload >/dev/null 2>&1 & }
+	[ "$net_chg" = "1" ] && { uci commit network; /etc/init.d/network reload </dev/null >/dev/null 2>&1 8>&- & }
 
 	ts_zone=$(uci show firewall 2>/dev/null | grep -i "\.name='tailscale'" | cut -d'.' -f2 | head -n 1)
 	if [ -z "$ts_zone" ]; then
@@ -232,12 +232,12 @@ configure_vm_routing() {
 		f3=$(uci add firewall forwarding); uci set "firewall.${f3}.src=tailscale"; uci set "firewall.${f3}.dest=wan"
 		fw_chg=1
 	fi
-	[ "$fw_chg" = "1" ] && { uci commit firewall; /etc/init.d/firewall restart >/dev/null 2>&1 & }
+	[ "$fw_chg" = "1" ] && { uci commit firewall; /etc/init.d/firewall restart </dev/null >/dev/null 2>&1 8>&- & }
 
 	if [ "$(uci -q get uhttpd.main.rfc1918_filter)" = "1" ]; then
 		uci set uhttpd.main.rfc1918_filter='0'
 		uci commit uhttpd
-		/etc/init.d/uhttpd restart >/dev/null 2>&1 &
+		/etc/init.d/uhttpd restart </dev/null >/dev/null 2>&1 8>&- &
 	fi
 }
 
@@ -247,7 +247,7 @@ cmd_up() {
 	if [ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && [ "$quiet" != "1" ] && [ "${TS_SYNC_MODE:-0}" != "1" ]; then
 		touch /tmp/.ts_installing
 		rm -f /tmp/.ts_install.log
-		TS_SYNC_MODE=1 /usr/bin/doanduy_remote_auto.sh up_sync "$key_in" "$enable_funnel" >/tmp/.ts_install.log 2>&1 </dev/null &
+		TS_SYNC_MODE=1 /usr/bin/doanduy_remote_auto.sh up_sync "$key_in" "$enable_funnel" >/tmp/.ts_install.log 2>&1 </dev/null 8>&- &
 		json_init
 		json_add_boolean "success" 1
 		json_add_boolean "installing" 1
@@ -311,7 +311,7 @@ cmd_up() {
 		timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1
 	else
 		for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
-		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null &
+		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null 8>&- &
 	fi
 
 	local wait_c=0 ts_ip="" auth_url=""
@@ -334,7 +334,7 @@ cmd_up() {
 		if [ "$enable_funnel" = "1" ] || [ "$enable_funnel" = "true" ]; then
 			if has_root_password; then
 				"$ts_bin" serve --bg 80 >/dev/null 2>&1 || true
-				"$ts_bin" funnel --bg 80 >/dev/null 2>&1 &
+				"$ts_bin" funnel --bg 80 </dev/null >/dev/null 2>&1 8>&- &
 			else
 				funnel_note=" (Đã bỏ qua Funnel HTTPS vì router chưa đặt mật khẩu root!)"
 			fi

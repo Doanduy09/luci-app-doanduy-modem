@@ -167,13 +167,13 @@ function parseAndRenderSMS(rawText) {
                     E('span', {
                         style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: ' + badgeBg + '; color: ' + badgeColor + '; border: 1px solid ' + badgeBorder + ';'
                     }, [ badgeIcon + ' ' + badgeText ]),
-                    E('span', { style: 'font-weight: 850; font-size: 14px; color: #0f172a;' }, 'Từ: ' + item.from)
+                    E('span', { style: 'font-weight: 850; font-size: 14px; color: #0f172a;' }, ['Từ: ' + item.from])
                 ]),
-                E('span', { style: 'font-size: 12px; color: #64748b; font-weight: 600;' }, item.datetime || 'Vừa xong')
+                E('span', { style: 'font-size: 12px; color: #64748b; font-weight: 600;' }, [item.datetime || 'Vừa xong'])
             ]),
             E('div', {
                 style: 'font-size: 13.5px; color: #1e293b; line-height: 1.6; white-space: pre-wrap; word-break: break-word; background: #f8fafc; padding: 12px 14px; border-radius: 6px; border: 1px solid #f1f5f9; font-weight: 550;'
-            }, item.fullBody || '(Không có nội dung)'),
+            }, [item.fullBody || '(Không có nội dung)']),
             E('div', { style: 'display: flex; justify-content: flex-end; gap: 8px;' }, [
                 E('button', {
                     class: 'btn cbi-button',
@@ -222,8 +222,8 @@ return baseclass.extend({
         var simMgrData = ctx.simMgrData || {};
         var rfStatus = ctx.rfStatus || {};
         var activePort = ctx.getActivePort();
-        var portBadgeTop = E('span', { style: 'font-size: 12px; color: #64748b; font-weight: 600;' }, 'Cổng AT: ' + activePort);
-        var portBadgeSub = E('span', { style: 'margin-left: 10px; font-weight: 600; color: #64748b; font-size: 12px;' }, '• Cổng AT: ' + activePort);
+        var portBadgeTop = E('span', { style: 'font-size: 12px; color: #64748b; font-weight: 600;' }, ['Cổng AT: ' + activePort]);
+        var portBadgeSub = E('span', { style: 'margin-left: 10px; font-weight: 600; color: #64748b; font-size: 12px;' }, ['• Cổng AT: ' + activePort]);
         ctx.onPortChange(function(newP) {
             portBadgeTop.textContent = 'Cổng AT: ' + newP;
             portBadgeSub.textContent = '• Cổng AT: ' + newP;
@@ -244,7 +244,7 @@ return baseclass.extend({
         var iccidTextSpan = E('span', {
             id: 'modem-active-iccid-span',
             style: 'font-size: 13px; font-weight: 750; font-family: monospace; background: #f1f5f9; padding: 4px 10px; border-radius: 4px; border: 1px solid #cbd5e1;'
-        }, activeIccidMasked);
+        }, [activeIccidMasked]);
 
         var toggleMaskBtn = E('button', {
             class: 'btn cbi-button',
@@ -303,17 +303,17 @@ return baseclass.extend({
                         .then(function(res) {
                             saveSchedBtn.textContent = '💾 Lưu Giờ Gửi';
                             if (res && res.status === 'success') {
-                                ui.addNotification(null, E('p', '✅ ' + res.message), 'info');
+                                ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
                                 if (res.next_send_epoch) {
                                     nextEpoch = parseInt(res.next_send_epoch);
                                     updateLiveCountdown();
                                 }
                             } else {
-                                ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Lỗi')), 'error');
+                                ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lỗi')]), 'error');
                             }
                         }).catch(function(err) {
                             saveSchedBtn.textContent = '💾 Lưu Giờ Gửi';
-                            ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                            ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                         });
                 }
             }, '💾 Lưu Giờ Gửi');
@@ -346,9 +346,9 @@ return baseclass.extend({
                         .then(function(res) {
                             savePkgBtn.textContent = '💾 Lưu Cú Pháp';
                             if (res && res.status === 'success') {
-                                ui.addNotification(null, E('p', '✅ ' + res.message), 'info');
+                                ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
                             } else {
-                                ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Lỗi')), 'error');
+                                ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lỗi')]), 'error');
                             }
                         }).catch(function(err) {
                             savePkgBtn.textContent = '💾 Lưu Cú Pháp';
@@ -360,7 +360,7 @@ return baseclass.extend({
             var renewLogBox = E('div', {
                 id: 'sms-renew-log-box',
                 style: 'margin-top: 10px; background: #0f172a; color: #38bdf8; font-family: monospace; font-size: 11.5px; padding: 10px 14px; border-radius: 6px; line-height: 1.5; max-height: 120px; overflow-y: auto; white-space: pre-wrap;'
-            }, simMgrData.last_renew_log || 'Chưa có nhật ký gia hạn.');
+            }, [simMgrData.last_renew_log || 'Chưa có nhật ký gia hạn.']);
 
             var testRenewBtn = E('button', {
                 class: 'btn cbi-button',
@@ -376,7 +376,7 @@ return baseclass.extend({
                             ev.target.disabled = false;
                             ev.target.textContent = '⚡ Gia Hạn Thử Ngay';
                             if (d && d.status === 'success') {
-                                ui.addNotification(null, E('p', '✅ ' + d.message), 'info');
+                                ui.addNotification(null, E('p', ['✅ ' + d.message]), 'info');
                                 setTimeout(function() {
                                     callSimGetState()
                                         .then(function(data) {
@@ -385,7 +385,7 @@ return baseclass.extend({
                                         }).catch(function() {});
                                 }, 3500);
                             } else {
-                                ui.addNotification(null, E('p', '❌ ' + ((d && d.message) || 'Lỗi gửi SMS')), 'error');
+                                ui.addNotification(null, E('p', ['❌ ' + ((d && d.message) || 'Lỗi gửi SMS')]), 'error');
                             }
                         }).catch(function(err) {
                             ev.target.disabled = false;
@@ -452,7 +452,7 @@ return baseclass.extend({
                 saveVipImeiBtn.textContent = '⏳ Đang lưu...';
                 callChangeIMEI(im, 'auto').then(function(res) {
                     saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                    ui.addNotification(null, E('p', (res && res.success ? '✅ ' : '❌ ') + ((res && res.message) || 'Đã cập nhật số IMEI thiết bị!')), (res && res.success) ? 'info' : 'error');
+                    ui.addNotification(null, E('p', [(res && res.success ? '✅ ' : '❌ ') + ((res && res.message) || 'Đã cập nhật số IMEI thiết bị!')]), (res && res.success) ? 'info' : 'error');
                 }).catch(function(err) {
                     saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
                     alert('Lỗi: ' + err);
@@ -509,15 +509,15 @@ return baseclass.extend({
                     sendSmsBtn.disabled = false;
                     sendSmsBtn.textContent = '📨 Gửi Tin Nhắn';
                     if (res && res.success) {
-                        ui.addNotification(null, E('p', '✅ ' + (res.message || ('Đã gửi tin nhắn đến ' + tgt))), 'info');
+                        ui.addNotification(null, E('p', ['✅ ' + (res.message || ('Đã gửi tin nhắn đến ' + tgt))]), 'info');
                         smsMsgInput.value = '';
                     } else {
-                        ui.addNotification(null, E('p', '❌ ' + ((res && res.message) || 'Gửi tin nhắn thất bại!')), 'error');
+                        ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Gửi tin nhắn thất bại!')]), 'error');
                     }
                 }).catch(function(err) {
                     sendSmsBtn.disabled = false;
                     sendSmsBtn.textContent = '📨 Gửi Tin Nhắn';
-                    ui.addNotification(null, E('p', '❌ Lỗi gửi tin: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi gửi tin: ' + err]), 'error');
                 });
             }
         }, '📨 Gửi Tin Nhắn');
@@ -539,8 +539,8 @@ return baseclass.extend({
                     if (res && res.success === false) {
                         var errMsg = res.message || 'Gửi lệnh tra cước thất bại!';
                         inboxContainer.innerHTML = '';
-                        inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b91c1c; font-weight: 700;' }, '❌ ' + errMsg));
-                        ui.addNotification(null, E('p', '❌ ' + errMsg), 'error');
+                        inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b91c1c; font-weight: 700;' }, ['❌ ' + errMsg]));
+                        ui.addNotification(null, E('p', ['❌ ' + errMsg]), 'error');
                         return;
                     }
                     callFetchSMS().then(function(rep) {
@@ -548,7 +548,7 @@ return baseclass.extend({
                         parseAndRenderSMS(rep.inbox || '').forEach(function(n) { inboxContainer.appendChild(n); });
                     });
                 }).catch(function(err) {
-                    ui.addNotification(null, E('p', '❌ Lỗi tra cứu: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi tra cứu: ' + err]), 'error');
                 });
             }
         }, '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)');
@@ -571,7 +571,7 @@ return baseclass.extend({
         var simTabStatusCard = E('div', { style: 'background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
                 E('div', {}, [
                     E('span', { style: 'font-weight: 700; color: #475569; font-size: 13px;' }, '📱 Trạng thái SIM: '),
-                    E('span', { style: 'font-weight: 800; color: ' + (hasValidIccid ? '#15803d' : '#475569') + '; font-size: 14px;' }, isWhitelisted ? (smsRes.sim_info || 'SIM Viettel (Hoạt động)') : (hasValidIccid ? (smsRes.sim_info || 'SIM Di Động (Đang hoạt động)') : 'Chưa gắn SIM / Chưa phát hiện')),
+                    E('span', { style: 'font-weight: 800; color: ' + (hasValidIccid ? '#15803d' : '#475569') + '; font-size: 14px;' }, [isWhitelisted ? (smsRes.sim_info || 'SIM Viettel (Hoạt động)') : (hasValidIccid ? (smsRes.sim_info || 'SIM Di Động (Đang hoạt động)') : 'Chưa gắn SIM / Chưa phát hiện')]),
                     portBadgeSub
                 ]),
                 E('div', { style: 'display: flex; gap: 8px;' }, [

@@ -165,6 +165,8 @@ local function remove_controller(params, reg)
   return _res
 end
 
+local sync_speakers_async
+
 local function add_device(params, reg)
   local _res = nil
   local function out_json(t) _res = t end
@@ -372,13 +374,13 @@ local function add_device(params, reg)
   return _res
 end
 
-local function sync_speakers_async(reg)
+sync_speakers_async = function(reg)
   local seen = {}
   local function queue_ip(raw_ip)
     local ip = trim(raw_ip)
     if ip ~= "" and not seen[ip] and is_private_lan_ip(ip, false) then
       seen[ip] = true
-      os.execute("wget -q -T 2 -O /dev/null 'http://" .. ip .. ":8088/api/smarthome/sync' >/dev/null 2>&1 &")
+      os.execute("wget -q -T 2 -O /dev/null 'http://" .. ip .. ":8088/api/smarthome/sync' </dev/null >/dev/null 2>&1 9>&- &")
     end
   end
   for _, c in ipairs(reg.controllers or {}) do

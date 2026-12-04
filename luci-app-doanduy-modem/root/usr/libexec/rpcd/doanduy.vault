@@ -122,6 +122,16 @@ function unquote(s) {
 	}
 	return s;
 }
+function mask_secret(s) {
+	s = trim('' + (s || ''));
+	if (s == '') return '';
+	if (length(s) <= 4) return '****';
+	return '***' + substr(s, length(s) - 4);
+}
+function redact_rtsp_url(u) {
+	u = '' + (u || '');
+	return replace(u, /^(rtsp:\/\/)[^@\/]+@/, '$1***@');
+}
 function parse_uci_file(p) {
 	let order = [];
 	let map = {};
@@ -267,17 +277,84 @@ if (gem == '' && length(gkeys) > 0) gem = gkeys[0].key || '';
 let ts = (multi.tailscale_auth_key != null && multi.tailscale_auth_key != '') ? multi.tailscale_auth_key : (seed.tailscale_auth_key || '');
 if (ts == '' && length(tkeys) > 0) ts = tkeys[0].key || '';
 
+let red_bots = [];
+for (let bi = 0; bi < length(bots); bi++) {
+	let b = bots[bi] || {};
+	let bt = '' + (b.token || '');
+	push(red_bots, {
+		saved_idx: bi,
+		name: b.name || ('Bot #' + (bi + 1)),
+		token: '',
+		has_token: (bt != ''),
+		token_hint: mask_secret(bt),
+		chat_id: b.chat_id || ''
+	});
+}
+
+let red_gkeys = [];
+for (let gi = 0; gi < length(gkeys); gi++) {
+	let g = gkeys[gi] || {};
+	let gk = '' + (g.key || '');
+	push(red_gkeys, {
+		saved_idx: gi,
+		label: g.label || ('Gemini #' + (gi + 1)),
+		key: '',
+		has_key: (gk != ''),
+		key_hint: mask_secret(gk)
+	});
+}
+
+let red_tkeys = [];
+for (let ti = 0; ti < length(tkeys); ti++) {
+	let t = tkeys[ti] || {};
+	let tk = '' + (t.key || '');
+	push(red_tkeys, {
+		saved_idx: ti,
+		label: t.label || ('Tailscale #' + (ti + 1)),
+		key: '',
+		has_key: (tk != ''),
+		key_hint: mask_secret(tk)
+	});
+}
+
+let red_cams = [];
+for (let ci = 0; ci < length(cams); ci++) {
+	let c = cams[ci] || {};
+	let ca = '' + (c.auth || '');
+	let ct = '' + (c.bot_token || '');
+	push(red_cams, {
+		id: c.id || '',
+		name: c.name || ('Camera #' + (ci + 1)),
+		ip: c.ip || '',
+		rtsp_url: redact_rtsp_url(c.rtsp_url || ''),
+		auth: '',
+		has_auth: (ca != ''),
+		auth_hint: mask_secret(ca),
+		mac: c.mac || '',
+		bot_token: '',
+		has_bot_token: (ct != ''),
+		bot_token_hint: mask_secret(ct),
+		chat_id: c.chat_id || '',
+		nas_path: c.nas_path || '',
+		duration: c.duration || '10',
+		enabled: c.enabled
+	});
+}
+
 let nas_list = [];
 if (type(multi.nas_targets) == 'array') {
 	for (let ni = 0; ni < length(multi.nas_targets); ni++) {
 		let nt = multi.nas_targets[ni] || {};
 		if ((nt.uri || '') != '') {
+			let na = '' + (nt.auth || '');
 			push(nas_list, {
 				id: nt.id || ('nas_' + (ni + 1)),
 				name: nt.name || ('NAS #' + (ni + 1)),
 				mode: nt.mode || 'wired',
 				uri: nt.uri || '',
-				auth: nt.auth || ''
+				auth: '',
+				has_auth: (na != ''),
+				auth_hint: mask_secret(na)
 			});
 		}
 	}
@@ -285,17 +362,24 @@ if (type(multi.nas_targets) == 'array') {
 
 let out = {
 	success: true,
-	tg_bot_token: tg_tok,
+	secrets_redacted: true,
+	tg_bot_token: '',
+	has_tg_bot_token: (tg_tok != ''),
+	tg_bot_token_hint: mask_secret(tg_tok),
 	tg_admin_id: tg_id,
 	tg_owner_name: (multi.tg_owner_name && multi.tg_owner_name != '') ? multi.tg_owner_name : (seed.tg_owner_name || 'Anh Duy'),
-	gemini_api_key: gem,
-	tailscale_auth_key: ts,
+	gemini_api_key: '',
+	has_gemini_api_key: (gem != ''),
+	gemini_api_key_hint: mask_secret(gem),
+	tailscale_auth_key: '',
+	has_tailscale_auth_key: (ts != ''),
+	tailscale_auth_key_hint: mask_secret(ts),
 	emergency_phone: (multi.emergency_phone != null && multi.emergency_phone != '') ? multi.emergency_phone : (seed.emergency_phone || ''),
 	cloud_remote: (multi.cloud_remote != null && multi.cloud_remote != '') ? multi.cloud_remote : (seed.cloud_remote || ''),
-	telegram_bots: bots,
-	gemini_keys: gkeys,
-	tailscale_keys: tkeys,
-	cameras: cams,
+	telegram_bots: red_bots,
+	gemini_keys: red_gkeys,
+	tailscale_keys: red_tkeys,
+	cameras: red_cams,
 	nas_targets: nas_list
 };
 printf('%J\n', out);
@@ -304,11 +388,15 @@ UCODE_GET
 				else
 					json_init
 					json_add_boolean "success" 1
-					json_add_string "tg_bot_token" "$(san "$TG_BOT_TOKEN")"
+					json_add_boolean "secrets_redacted" 1
+					json_add_string "tg_bot_token" ""
+					json_add_boolean "has_tg_bot_token" "$([ -n "$TG_BOT_TOKEN" ] && echo 1 || echo 0)"
 					json_add_string "tg_admin_id" "$(san "$TG_ADMIN_ID")"
 					json_add_string "tg_owner_name" "$(san "${TG_OWNER_NAME:-Anh Duy}")"
-					json_add_string "gemini_api_key" "$(san "$GEMINI_API_KEY")"
-					json_add_string "tailscale_auth_key" "$(san "$TAILSCALE_AUTH_KEY")"
+					json_add_string "gemini_api_key" ""
+					json_add_boolean "has_gemini_api_key" "$([ -n "$GEMINI_API_KEY" ] && echo 1 || echo 0)"
+					json_add_string "tailscale_auth_key" ""
+					json_add_boolean "has_tailscale_auth_key" "$([ -n "$TAILSCALE_AUTH_KEY" ] && echo 1 || echo 0)"
 					json_add_string "emergency_phone" "$(san "$EMERGENCY_PHONE")"
 					json_add_string "cloud_remote" "$(san "$CLOUD_REMOTE")"
 					json_dump
@@ -628,6 +716,24 @@ LUA_SCAN_NAS
 			testNas)
 				t_uri=$(printf '%s' "$input" | jsonfilter -e '$.uri' 2>/dev/null | tr -d '\r\n')
 				t_auth=$(printf '%s' "$input" | jsonfilter -e '$.auth' 2>/dev/null | tr -d '\r\n')
+				if [ -z "$t_auth" ] && [ -n "$t_uri" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
+					t_auth=$(ucode - "$MULTI_FILE" "$t_uri" << 'UCODE_TEST_NAS_AUTH' 2>/dev/null || true
+import { readfile } from 'fs';
+try {
+	let d = json(readfile(ARGV[0]) || '{}');
+	let tgt = replace(ARGV[1] || '', /\/+$/, '');
+	let arr = d.nas_targets || [];
+	for (let i = 0; i < length(arr); i++) {
+		let n = arr[i] || {};
+		if (replace(n.uri || '', /\/+$/, '') == tgt && (n.auth || '') != '') {
+			printf('%s', n.auth);
+			break;
+		}
+	}
+} catch(e) {}
+UCODE_TEST_NAS_AUTH
+)
+				fi
 				if [ -z "$t_uri" ]; then
 					echo '{"success":false,"message":"Vui lòng nhập đường dẫn / địa chỉ NAS trước khi kiểm tra!"}'
 					exit 0
@@ -866,6 +972,7 @@ let prevCamUci = parse_uci_file(ARGV[6]);
 let prevBotUci = parse_uci_file(ARGV[7]);
 let macByIp = build_mac_map();
 
+let prevBots = (type(prev.telegram_bots) == 'array') ? prev.telegram_bots : [];
 let bots = [];
 if (type(inp.telegram_bots) == 'array') {
 	for (let i = 0; i < length(inp.telegram_bots); i++) {
@@ -873,38 +980,70 @@ if (type(inp.telegram_bots) == 'array') {
 		let tok = clean(b.token);
 		let cid = clean(b.chat_id);
 		let nm = clean(b.name) || ('Bot #' + (length(bots) + 1));
+		if (tok == '' && (b.keep_secret == true || b.has_token == true)) {
+			let si = (b.saved_idx != null) ? +b.saved_idx : -1;
+			if (si >= 0 && si < length(prevBots) && prevBots[si] && clean(prevBots[si].token) != '') {
+				tok = clean(prevBots[si].token);
+			} else {
+				for (let pi = 0; pi < length(prevBots); pi++) {
+					if (prevBots[pi] && clean(prevBots[pi].token) != '' && (clean(prevBots[pi].chat_id) == cid || clean(prevBots[pi].name) == nm)) {
+						tok = clean(prevBots[pi].token);
+						break;
+					}
+				}
+				if (tok == '' && length(bots) == 0) tok = clean(prev.tg_bot_token || seed.tg_bot_token || '');
+			}
+		}
 		if (tok != '' && cid != '') push(bots, { name: nm, token: tok, chat_id: cid });
 	}
-} else if (type(prev.telegram_bots) == 'array') {
-	bots = prev.telegram_bots;
+} else if (length(prevBots) > 0) {
+	bots = prevBots;
 }
 
+let prevGkeys = (type(prev.gemini_keys) == 'array') ? prev.gemini_keys : [];
 let gkeys = [];
 if (type(inp.gemini_keys) == 'array') {
 	for (let i = 0; i < length(inp.gemini_keys); i++) {
 		let g = inp.gemini_keys[i] || {};
 		let k = clean(g.key);
 		let lbl = clean(g.label) || ('Gemini #' + (length(gkeys) + 1));
+		if (k == '' && (g.keep_secret == true || g.has_key == true)) {
+			let si = (g.saved_idx != null) ? +g.saved_idx : -1;
+			if (si >= 0 && si < length(prevGkeys) && prevGkeys[si] && clean(prevGkeys[si].key) != '') {
+				k = clean(prevGkeys[si].key);
+			} else if (length(gkeys) == 0) {
+				k = clean(prev.gemini_api_key || seed.gemini_api_key || '');
+			}
+		}
 		if (k != '') push(gkeys, { label: lbl, key: k });
 	}
-} else if (type(prev.gemini_keys) == 'array') {
-	gkeys = prev.gemini_keys;
+} else if (length(prevGkeys) > 0) {
+	gkeys = prevGkeys;
 }
 
+let prevTkeys = (type(prev.tailscale_keys) == 'array') ? prev.tailscale_keys : [];
 let tkeys = [];
 if (type(inp.tailscale_keys) == 'array') {
 	for (let i = 0; i < length(inp.tailscale_keys); i++) {
 		let t = inp.tailscale_keys[i] || {};
 		let k = clean(t.key);
 		let lbl = clean(t.label) || ('Tailscale #' + (length(tkeys) + 1));
+		if (k == '' && (t.keep_secret == true || t.has_key == true)) {
+			let si = (t.saved_idx != null) ? +t.saved_idx : -1;
+			if (si >= 0 && si < length(prevTkeys) && prevTkeys[si] && clean(prevTkeys[si].key) != '') {
+				k = clean(prevTkeys[si].key);
+			} else if (length(tkeys) == 0) {
+				k = clean(prev.tailscale_auth_key || seed.tailscale_auth_key || '');
+			}
+		}
 		if (k != '') push(tkeys, { label: lbl, key: k });
 	}
-} else if (type(prev.tailscale_keys) == 'array') {
-	tkeys = prev.tailscale_keys;
+} else if (length(prevTkeys) > 0) {
+	tkeys = prevTkeys;
 }
 
-let tg_tok = (inp.tg_bot_token != null) ? clean(inp.tg_bot_token) : (prev.tg_bot_token || seed.tg_bot_token || '');
-let tg_id = (inp.tg_admin_id != null) ? clean(inp.tg_admin_id) : (prev.tg_admin_id || seed.tg_admin_id || '');
+let tg_tok = (inp.tg_bot_token != null && clean(inp.tg_bot_token) != '') ? clean(inp.tg_bot_token) : (type(inp.telegram_bots) == 'array' ? '' : (prev.tg_bot_token || seed.tg_bot_token || ''));
+let tg_id = (inp.tg_admin_id != null && clean(inp.tg_admin_id) != '') ? clean(inp.tg_admin_id) : (type(inp.telegram_bots) == 'array' ? '' : (prev.tg_admin_id || seed.tg_admin_id || ''));
 if (length(bots) > 0) {
 	if (tg_tok == '' || type(inp.telegram_bots) == 'array') tg_tok = bots[0].token;
 	if (tg_id == '' || type(inp.telegram_bots) == 'array') tg_id = bots[0].chat_id;
@@ -912,11 +1051,11 @@ if (length(bots) > 0) {
 	push(bots, { name: 'Bot Chính (Master)', token: tg_tok, chat_id: tg_id });
 }
 
-let gem = (inp.gemini_api_key != null) ? clean(inp.gemini_api_key) : (prev.gemini_api_key || seed.gemini_api_key || '');
+let gem = (inp.gemini_api_key != null && clean(inp.gemini_api_key) != '') ? clean(inp.gemini_api_key) : (type(inp.gemini_keys) == 'array' ? '' : (prev.gemini_api_key || seed.gemini_api_key || ''));
 if (length(gkeys) > 0 && (gem == '' || type(inp.gemini_keys) == 'array')) gem = gkeys[0].key;
 else if (gem != '' && type(inp.gemini_keys) != 'array' && length(gkeys) == 0) push(gkeys, { label: 'Gemini Key #1', key: gem });
 
-let ts = (inp.tailscale_auth_key != null) ? clean(inp.tailscale_auth_key) : (prev.tailscale_auth_key || seed.tailscale_auth_key || '');
+let ts = (inp.tailscale_auth_key != null && clean(inp.tailscale_auth_key) != '') ? clean(inp.tailscale_auth_key) : (type(inp.tailscale_keys) == 'array' ? '' : (prev.tailscale_auth_key || seed.tailscale_auth_key || ''));
 if (length(tkeys) > 0 && (ts == '' || type(inp.tailscale_keys) == 'array')) ts = tkeys[0].key;
 else if (ts != '' && type(inp.tailscale_keys) != 'array' && length(tkeys) == 0) push(tkeys, { label: 'Tailscale #1', key: ts });
 
@@ -930,13 +1069,15 @@ if (type(inp.cameras) == 'array') {
 	for (let i = 0; i < length(inp.cameras); i++) {
 		let raw = inp.cameras[i];
 		let obj = (type(raw) == 'object') ? raw : { target: raw };
-		let target = san_uci(obj.target || obj.ip || obj.rtsp_url || '');
-		let orig_rtsp = san_uci(obj.rtsp_url || '');
-		if (target == '' && orig_rtsp == '') continue;
-
 		let req_id = san_uci(obj.id || '');
 		let prevCam = (req_id != '' && prevCamUci.map[req_id]) ? prevCamUci.map[req_id] : {};
 		let prevBot = (req_id != '' && prevBotUci.map[req_id]) ? prevBotUci.map[req_id] : {};
+
+		let target = san_uci(obj.target || obj.ip || obj.rtsp_url || '');
+		let orig_rtsp = san_uci(obj.rtsp_url || '');
+		if (match(orig_rtsp, /^rtsp:\/\/\*\*\*@/)) orig_rtsp = prevCam.rtsp_url || '';
+		if (match(target, /^rtsp:\/\/\*\*\*@/)) target = san_uci(obj.ip || '') || prevCam.ip || prevCam.rtsp_url || '';
+		if (target == '' && orig_rtsp == '') continue;
 
 		let ip = '';
 		let port = san_uci(obj.port || prevCam.port || '554') || '554';
@@ -998,7 +1139,8 @@ if (type(inp.cameras) == 'array') {
 		let cid = safe_sec_id(req_id, ip, used_ids);
 		let cname = san_uci(obj.name || prevCam.name || prevBot.name || ('Camera #' + (length(cams) + 1)));
 		let mac_v = san_uci(obj.mac || prevCam.mac || prevBot.mac || macByIp[ip] || '');
-		let tok_raw = san_uci(obj.bot_token != null ? obj.bot_token : (prevBot.bot_token || ''));
+		let tok_in = (obj.bot_token != null) ? san_uci(obj.bot_token) : '';
+		let tok_raw = (tok_in != '') ? tok_in : ((obj.keep_bot_token == true || obj.has_bot_token == true || obj.bot_token == null) ? san_uci(prevBot.bot_token || '') : '');
 		let chat_v = san_uci(obj.chat_id || prevBot.chat_id || tg_id || '');
 		if (index(tok_raw, '|') != -1) {
 			let bar_p = index(tok_raw, '|');
@@ -1104,23 +1246,35 @@ for (let k = 0; k < length(cams); k++) {
 	if (entry != '') push(cam_ips, entry);
 }
 
+let prevNas = (type(prev.nas_targets) == 'array') ? prev.nas_targets : [];
 let nas_targets = [];
 if (type(inp.nas_targets) == 'array') {
 	for (let ni = 0; ni < length(inp.nas_targets); ni++) {
 		let nt = inp.nas_targets[ni] || {};
 		let nuri = san_uci(nt.uri || '');
 		if (nuri != '') {
+			let nid = san_uci(nt.id || '') || ('nas_' + (length(nas_targets) + 1));
+			let nauth = clean(nt.auth || '');
+			if (nauth == '' && (nt.keep_auth == true || nt.has_auth == true)) {
+				for (let pni = 0; pni < length(prevNas); pni++) {
+					let pn = prevNas[pni] || {};
+					if ((pn.id && pn.id == nid) || (pn.uri && pn.uri == nuri)) {
+						nauth = clean(pn.auth || '');
+						break;
+					}
+				}
+			}
 			push(nas_targets, {
-				id: san_uci(nt.id || '') || ('nas_' + (length(nas_targets) + 1)),
+				id: nid,
 				name: san_uci(nt.name || '') || ('NAS #' + (length(nas_targets) + 1)),
 				mode: san_uci(nt.mode || 'wired'),
 				uri: nuri,
-				auth: clean(nt.auth || '')
+				auth: nauth
 			});
 		}
 	}
-} else if (type(prev.nas_targets) == 'array') {
-	nas_targets = prev.nas_targets;
+} else if (length(prevNas) > 0) {
+	nas_targets = prevNas;
 }
 
 let multi = {
@@ -1178,13 +1332,13 @@ UCODE_SAVE
 				write_scalar_files
 				sync
 				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -x /usr/bin/cloud_cam_recorder_daemon.sh ]; then
-					( /usr/bin/cloud_cam_recorder_daemon.sh reload >/dev/null 2>&1 ) &
+					( /usr/bin/cloud_cam_recorder_daemon.sh reload ) </dev/null >/dev/null 2>&1 &
 				fi
 				if [ -z "$VAULT_TEST_NO_DAEMON" ] && [ -n "$TAILSCALE_AUTH_KEY" ] && [ -x /usr/bin/doanduy_remote_auto.sh ]; then
 					[ "$TAILSCALE_AUTH_KEY" != "$OLD_TS_KEY" ] && rm -f /etc/config/tailscale_disabled 2>/dev/null
 					if [ ! -f /etc/config/tailscale_disabled ]; then
 						[ ! -x /usr/sbin/tailscaled ] && [ ! -x /usr/bin/tailscaled ] && touch /tmp/.ts_installing
-						( /usr/bin/doanduy_remote_auto.sh ensure >/tmp/.ts_install.log 2>&1 ) </dev/null &
+						( /usr/bin/doanduy_remote_auto.sh ensure ) </dev/null >/tmp/.ts_install.log 2>&1 &
 					fi
 				fi
 				echo '{"success":true,"message":"Đã lưu toàn bộ Kho Key, Camera Sentinel & đồng bộ ghi hình an toàn!"}'
@@ -1194,6 +1348,25 @@ UCODE_SAVE
 				t_tok=$(echo "$input" | jsonfilter -e '$.token' 2>/dev/null | tr -d ' \r\n')
 				t_id=$(echo "$input" | jsonfilter -e '$.chat_id' 2>/dev/null | tr -d ' \r\n')
 				t_nm=$(echo "$input" | jsonfilter -e '$.name' 2>/dev/null | tr -d '\r\n')
+				if [ -z "$t_tok" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
+					t_tok=$(ucode - "$MULTI_FILE" "$t_id" "$t_nm" << 'UCODE_TEST_TG' 2>/dev/null || true
+import { readfile } from 'fs';
+try {
+	let d = json(readfile(ARGV[0]) || '{}');
+	let cid = ARGV[1] || '';
+	let nm = ARGV[2] || '';
+	let arr = d.telegram_bots || [];
+	for (let i = 0; i < length(arr); i++) {
+		let b = arr[i] || {};
+		if ((b.token || '') != '' && ((cid != '' && b.chat_id == cid) || (nm != '' && b.name == nm))) {
+			printf('%s', b.token);
+			break;
+		}
+	}
+} catch(e) {}
+UCODE_TEST_TG
+)
+				fi
 				[ -z "$t_tok" ] && t_tok="$TG_BOT_TOKEN"
 				[ -z "$t_id" ] && t_id="$TG_ADMIN_ID"
 				if [ -z "$t_tok" ] || [ -z "$t_id" ]; then

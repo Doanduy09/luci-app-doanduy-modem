@@ -183,11 +183,12 @@ archive_to_nas() {
 enforce_failed_cache_cap() {
 	local video_dir="$1" max_files=3 cnt=0 oldest=""
 	case "$video_dir" in
+		/mnt/*) max_files=24 ;;
 		/tmp/*) max_files=1 ;;
 	esac
-	cnt=$(ls -1 "$video_dir"/Clip_* 2>/dev/null | wc -l | tr -dc '0-9')
+	cnt=$(ls -1 "$video_dir"/Clip_*.mkv 2>/dev/null | wc -l | tr -dc '0-9')
 	while [ "${cnt:-0}" -gt "$max_files" ]; do
-		oldest=$(ls -1tr "$video_dir"/Clip_* 2>/dev/null | head -n 1)
+		oldest=$(ls -1tr "$video_dir"/Clip_*.mkv 2>/dev/null | head -n 1)
 		[ -z "$oldest" ] && break
 		rm -f "$oldest" 2>/dev/null
 		logger -t cctv_bot "🧹 Giới hạn cache lỗi: xóa clip cũ nhất $oldest"
@@ -292,6 +293,7 @@ dispatch_video_internal() {
 }
 
 dispatch_video() {
+	mkdir -p /var/lock 2>/dev/null || true
 	{
 		(
 			flock -x 9 || exit 1

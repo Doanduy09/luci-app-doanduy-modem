@@ -16,16 +16,21 @@ NFT_FILE="/tmp/adshield_nft.conf"
 LOCK_FILE="/var/run/adshield.lock"
 
 # 0. Singleton Lock Guard
-exec 201>"$LOCK_FILE"
+exec 8>"$LOCK_FILE"
 case "$1" in
     update)
-        if ! flock -n 201 2>/dev/null; then
+        if ! flock -n 8 2>/dev/null; then
             echo '{"success":false,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
             exit 0
         fi
         ;;
     on|start|off|stop|family|add_block|add_allow|reload|refresh)
-        flock -w 90 201 2>/dev/null || exit 1
+        _ad_wait=0
+        while ! flock -n 8 2>/dev/null; do
+            _ad_wait=$((_ad_wait + 1))
+            [ "$_ad_wait" -ge 90 ] && exit 1
+            sleep 1
+        done
         ;;
 esac
 
@@ -543,7 +548,7 @@ reload_dns() {
     fi
     # DNS Cache Warm-up: Nạp sẵn tên miền phổ biến vào RAM Cache để mở app tức thì 0ms
     if [ -x /usr/bin/clean_dns.sh ]; then
-        /usr/bin/clean_dns.sh prefetch >/dev/null 2>&1 &
+        /usr/bin/clean_dns.sh prefetch </dev/null >/dev/null 2>&1 8>&- &
     fi
 }
 

@@ -198,10 +198,43 @@ local function uci_get(k)
 	return trim(v)
 end
 
-local function get_mesh_secret()
-	local k = uci_get(MESH_UCI .. ".mesh.key")
-	if k == "" then k = DEFAULT_KEY end
+local function is_default_mesh_key(k)
+	k = trim(k)
+	return k == "" or k == DEFAULT_KEY
+end
+
+local function remove_published_profile()
+	os.remove(ENC_WWW)
+	os.remove(ENC_TMP)
+	os.remove(PUB_HASH_FILE)
+end
+
+local function pbkdf2_sha256_block(pass, salt, iters)
+	local u = hmac_sha256(pass, salt .. "\0\0\0\1")
+	local acc = {}
+	for i = 1, 32 do acc[i] = u:byte(i) end
+	for _ = 2, iters do
+		u = hmac_sha256(pass, u)
+		for i = 1, 32 do acc[i] = bxor(acc[i], u:byte(i)) end
+	end
+	local out = {}
+	for i = 1, 32 do out[i] = string.char(acc[i]) end
+	return table.concat(out)
+end
+
+local function get_mesh_key(key_override)
+	local k = (key_override ~= nil) and trim(key_override) or uci_get(MESH_UCI .. ".mesh.key")
+	if is_default_mesh_key(k) then return nil end
+	return k
+end
+
+local function get_mesh_secret_v1(k)
 	return sha256_raw(k .. "|DOANDUY_WIFI_ENC_V1"), sha256_raw(k .. "|DOANDUY_WIFI_MAC_V1")
+end
+
+local function get_mesh_secret_v2(k, salt)
+	local dk = pbkdf2_sha256_block(k, salt, 1000)
+	return sha256_raw(dk .. "|DOANDUY_WIFI_ENC_V2"), sha256_raw(dk .. "|DOANDUY_WIFI_MAC_V2")
 end
 
 local SKIP_IFACES = {
@@ -329,7 +362,9 @@ local function backup_orig_wifi_once()
 	local js = cjson.encode(prof)
 	if js then
 		os.execute("mkdir -p /etc/config 2>/dev/null")
-		write_atomic(ORIG_BACKUP, js .. "\n")
+		if write_atomic(ORIG_BACKUP, js .. "\n") and nixio.fs and nixio.fs.chmod then
+			pcall(nixio.fs.chmod, ORIG_BACKUP, 384)
+		end
 	end
 end
 
@@ -377,24 +412,30 @@ local function apply_profile_to_local(prof)
 	return true
 end
 
-local function encrypt_profile(prof)
-	local enc_key, mac_key = get_mesh_secret()
+local function encrypt_profile(prof, key_override)
+	local k = get_mesh_key(key_override)
+	if not k then return nil, "default_key_forbidden" end
+	local salt = rand16()
+	local enc_key, mac_key = get_mesh_secret_v2(k, salt)
 	local plain = cjson.encode(prof)
 	local nonce = rand16()
 	local ct    = sha256_ctr(enc_key, nonce, plain)
-	local mac   = to_hex(hmac_sha256(mac_key, nonce .. ct))
+	local mac   = to_hex(hmac_sha256(mac_key, salt .. nonce .. ct))
 	return cjson.encode({
-		v     = 1,
+		v     = 2,
 		hash  = profile_hash(prof),
+		salt  = bin.b64encode(salt),
 		nonce = bin.b64encode(nonce),
 		ct    = bin.b64encode(ct),
 		mac   = mac
 	})
 end
 
-local function decrypt_profile(raw_json)
+local function decrypt_profile(raw_json, key_override)
+	local k = get_mesh_key(key_override)
+	if not k then return nil, "default_key_forbidden" end
 	local env = cjson.decode(raw_json or "")
-	if type(env) ~= "table" or env.v ~= 1 or not env.nonce or not env.ct or not env.mac then
+	if type(env) ~= "table" or (env.v ~= 1 and env.v ~= 2) or not env.nonce or not env.ct or not env.mac then
 		return nil, "invalid_envelope"
 	end
 	local nonce = bin.b64decode(env.nonce)
@@ -402,8 +443,17 @@ local function decrypt_profile(raw_json)
 	if not nonce or #nonce ~= 16 or not ct or #ct == 0 then
 		return nil, "invalid_b64"
 	end
-	local enc_key, mac_key = get_mesh_secret()
-	local expected_mac = to_hex(hmac_sha256(mac_key, nonce .. ct))
+	local enc_key, mac_key, mac_input
+	if env.v == 2 then
+		local salt = env.salt and bin.b64decode(env.salt) or nil
+		if not salt or #salt ~= 16 then return nil, "invalid_salt" end
+		enc_key, mac_key = get_mesh_secret_v2(k, salt)
+		mac_input = salt .. nonce .. ct
+	else
+		enc_key, mac_key = get_mesh_secret_v1(k)
+		mac_input = nonce .. ct
+	end
+	local expected_mac = to_hex(hmac_sha256(mac_key, mac_input))
 	if not ct_eq(expected_mac, tostring(env.mac)) then
 		return nil, "hmac_mismatch"
 	end
@@ -425,19 +475,24 @@ local function cmd_selftest()
 		ssid_2g = "TPT Lam", enc_2g = "psk2", key_2g = "SecretPass@2026",
 		ssid_5g = "TPT Lam 5G", enc_5g = "psk2", key_5g = "SecretPass@2026"
 	}
-	local env_json = encrypt_profile(sample)
-	if env_json:find("SecretPass@2026", 1, true) or env_json:find("TPT Lam", 1, true) then
+	if encrypt_profile(sample, DEFAULT_KEY) ~= nil or encrypt_profile(sample, "") ~= nil then
+		io.stderr:write("Static default key was not rejected\n")
+		os.exit(1)
+	end
+	local test_key = "CustomMeshClusterKey#9876"
+	local env_json = encrypt_profile(sample, test_key)
+	if not env_json or env_json:find("SecretPass@2026", 1, true) or env_json:find("TPT Lam", 1, true) then
 		io.stderr:write("Plaintext leaked in ciphertext\n")
 		os.exit(1)
 	end
-	local dec, h = decrypt_profile(env_json)
+	local dec, h = decrypt_profile(env_json, test_key)
 	if not dec or dec.ssid_2g ~= sample.ssid_2g or dec.key_5g ~= sample.key_5g or not h then
 		io.stderr:write("Decrypt mismatch\n")
 		os.exit(1)
 	end
 	local env = cjson.decode(env_json)
 	env.mac = ("0"):rep(64)
-	local bad = decrypt_profile(cjson.encode(env))
+	local bad = decrypt_profile(cjson.encode(env), test_key)
 	if bad ~= nil then
 		io.stderr:write("Tamper check failed\n")
 		os.exit(1)
@@ -452,11 +507,17 @@ local function ensure_www_symlink()
 end
 
 local function cmd_publish()
+	local k = get_mesh_key()
+	if not k then
+		remove_published_profile()
+		io.stderr:write("Skipping Wi-Fi profile publish: set a custom doanduy_mesh.mesh.key instead of the static default.\n")
+		return
+	end
 	local prof = get_local_profile()
 	local h = profile_hash(prof)
 	local prev = trim(read_file(PUB_HASH_FILE) or "")
 	if prev ~= h or not nixio.fs.stat(ENC_TMP) then
-		local enc = encrypt_profile(prof)
+		local enc = encrypt_profile(prof, k)
 		if enc then
 			write_atomic(ENC_TMP, enc)
 			write_atomic(PUB_HASH_FILE, h)
@@ -531,17 +592,18 @@ local function cmd_summary()
 	local enc = prof.enc_5g ~= "" and prof.enc_5g or prof.enc_2g
 	local has_key = (prof.key_5g ~= "" or prof.key_2g ~= "")
 	print(cjson.encode({
-		sync_mode  = sync_mode,
-		ssid_2g    = prof.ssid_2g,
-		ssid_5g    = prof.ssid_5g,
-		encryption = enc,
-		enc_2g     = prof.enc_2g,
-		enc_5g     = prof.enc_5g,
-		has_key    = has_key,
-		has_key_2g = (prof.key_2g ~= ""),
-		has_key_5g = (prof.key_5g ~= ""),
-		wifi_hash  = h,
-		synced     = (sync_mode == "master" and (app_h == h or pub_h == h))
+		sync_mode        = sync_mode,
+		ssid_2g          = prof.ssid_2g,
+		ssid_5g          = prof.ssid_5g,
+		encryption       = enc,
+		enc_2g           = prof.enc_2g,
+		enc_5g           = prof.enc_5g,
+		has_key          = has_key,
+		has_key_2g       = (prof.key_2g ~= ""),
+		has_key_5g       = (prof.key_5g ~= ""),
+		wifi_hash        = h,
+		default_mesh_key = is_default_mesh_key(uci_get(MESH_UCI .. ".mesh.key")),
+		synced           = (sync_mode == "master" and (app_h == h or pub_h == h))
 	}))
 end
 
@@ -687,6 +749,8 @@ elseif action == "summary" then
 	cmd_summary()
 elseif action == "set_wifi" then
 	cmd_set_wifi()
+elseif action == "unpublish" then
+	remove_published_profile()
 elseif action == "restore_orig" then
 	cmd_restore_orig()
 else

@@ -62,8 +62,8 @@ if [ "$ACTION" = "--sync-cron" ]; then
 fi
 
 LOCK_FILE="/tmp/daily_vip_renew.lock"
-exec 201>"$LOCK_FILE"
-if ! flock -n 201; then
+exec 8>"$LOCK_FILE"
+if ! flock -n 8; then
     exit 0
 fi
 
@@ -492,9 +492,9 @@ META_IFACE=""; META_IFNAME=""
 target_iface="${META_IFACE:-duydoan_5g}"
 log "📶 [Pha 3/4] Tái kích hoạt interface 5G (${target_iface}) để nhận IP WAN mới sạch sẽ..."
 if [ -n "$META_IFACE" ]; then
-    ( ifup "$META_IFACE" 2>/dev/null || ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null ) >/dev/null 2>&1 &
+    ( ifup "$META_IFACE" 2>/dev/null || ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
 else
-    ( ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null || ifup wan 2>/dev/null ) >/dev/null 2>&1 &
+    ( ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null || ifup wan 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
 fi
 sleep 5
 

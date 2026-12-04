@@ -37,10 +37,10 @@ return baseclass.extend({
                 saveTtlBtn.textContent = '⏳ Đang đổi...';
                 callSetTTL(v).then(function() {
                     saveTtlBtn.textContent = '🚀 Đổi TTL';
-                    ui.addNotification(null, E('p', '✅ Đã đổi TTL sang ' + v + ' thành công!'), 'info');
+                    ui.addNotification(null, E('p', ['✅ Đã đổi TTL sang ' + v + ' thành công!']), 'info');
                 }).catch(function(err) {
                     saveTtlBtn.textContent = '🚀 Đổi TTL';
-                    ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                 });
             }
         }, '🚀 Đổi TTL');
@@ -74,10 +74,10 @@ return baseclass.extend({
                 saveIfaceBtn.textContent = '⏳ Đang áp dụng...';
                 callSetCard(p[0], p[1]).then(function(res) {
                     saveIfaceBtn.textContent = '🚀 Áp Dụng Interface';
-                    ui.addNotification(null, E('p', (res && res.success === false ? '❌ ' : '✅ ') + ((res && res.message) || ('Đã đổi giao thức interface sang ' + p[0] + ' (' + p[1] + ')!'))), (res && res.success === false) ? 'error' : 'info');
+                    ui.addNotification(null, E('p', [(res && res.success === false ? '❌ ' : '✅ ') + ((res && res.message) || ('Đã đổi giao thức interface sang ' + p[0] + ' (' + p[1] + ')!'))]), (res && res.success === false) ? 'error' : 'info');
                 }).catch(function(err) {
                     saveIfaceBtn.textContent = '🚀 Áp Dụng Interface';
-                    ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                 });
             }
         }, '🚀 Áp Dụng Interface');
@@ -113,11 +113,11 @@ return baseclass.extend({
                 saveIfaceNameBtn.textContent = '⏳ Đang lưu...';
                 callRenameInterface(newName).then(function() {
                     saveIfaceNameBtn.textContent = '💾 Đổi Tên Interface';
-                    ui.addNotification(null, E('p', '✅ Đã đổi tên interface thành [' + newName + '] và đồng bộ Firewall WAN thành công!'), 'info');
+                    ui.addNotification(null, E('p', ['✅ Đã đổi tên interface thành [' + newName + '] và đồng bộ Firewall WAN thành công!']), 'info');
                     setTimeout(function() { location.reload(); }, 1500);
                 }).catch(function(err) {
                     saveIfaceNameBtn.textContent = '💾 Đổi Tên Interface';
-                    ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                 });
             }
         }, '💾 Đổi Tên Interface');
@@ -132,7 +132,7 @@ return baseclass.extend({
         ]);
 
         // 4. Cổng AT Modem
-        var activePortDisplay = E('span', { style: 'font-weight: 800; color: #166534; font-family: monospace;' }, activePort);
+        var activePortDisplay = E('span', { style: 'font-weight: 800; color: #166534; font-family: monospace;' }, [activePort]);
         var atPortSelect = E('select', {
             class: 'cbi-input-select',
             style: 'width: 360px; height: 38px; font-weight: 700; border-radius: 6px;',
@@ -153,7 +153,7 @@ return baseclass.extend({
             else if (p === '/dev/ttyUSB0') label += ' (Sierra EM919x / DM Log)';
             else if (p === '/dev/ttyFMI0') label += ' (PCIe Fibocom FM350-GL ttyFMI0)';
             else if (p === '/dev/ttyFMI1') label += ' (PCIe Fibocom FM350-GL ttyFMI1)';
-            atPortSelect.appendChild(E('option', { value: p, selected: (p === activePort) }, label + (p === activePort ? ' (Đang dùng)' : '')));
+            atPortSelect.appendChild(E('option', { value: p, selected: (p === activePort) }, [label + (p === activePort ? ' (Đang dùng)' : '')]));
         });
 
         var savePortBtn = E('button', {
@@ -164,7 +164,7 @@ return baseclass.extend({
                 activePort = chosen; ctx.setActivePort(activePort);
                 if (activePortDisplay) activePortDisplay.textContent = activePort;
                 callSetPort(chosen).then(function() {
-                    ui.addNotification(null, E('p', '✅ Đã lưu cổng AT: ' + chosen), 'info');
+                    ui.addNotification(null, E('p', ['✅ Đã lưu cổng AT: ' + chosen]), 'info');
                 });
             }
         }, '💾 Lưu Cổng');
@@ -210,9 +210,9 @@ return baseclass.extend({
                 if (!im.match(/^[0-9]{15}$/)) { alert('IMEI phải đủ 15 chữ số!'); return; }
                 if (!confirm("Xác nhận đổi IMEI modem sang: " + im + "? Modem sẽ khởi động lại sóng.")) return;
                 callChangeIMEI(im, 'auto').then(function(r) {
-                    ui.addNotification(null, E('p', r.message || '✅ Đã đổi IMEI thành công!'), r && r.success === false ? 'error' : 'info');
+                    ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã đổi IMEI thành công!']), r && r.success === false ? 'error' : 'info');
                 }).catch(function(err) {
-                    ui.addNotification(null, E('p', '❌ Lỗi đổi IMEI: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi đổi IMEI: ' + err]), 'error');
                 });
             }
         }, '📲 Đổi IMEI');
@@ -225,9 +225,9 @@ return baseclass.extend({
                 var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ')?') : 'Khôi phục lại IMEI gốc đã sao lưu?';
                 if (!confirm(msg)) return;
                 callRestoreIMEI().then(function(r) {
-                    ui.addNotification(null, E('p', (r && r.message) ? r.message : 'Đã thực hiện khôi phục IMEI gốc!'), (r && r.success) ? 'info' : 'warning');
+                    ui.addNotification(null, E('p', [(r && r.message) ? r.message : 'Đã thực hiện khôi phục IMEI gốc!']), (r && r.success) ? 'info' : 'warning');
                 }).catch(function(err) {
-                    ui.addNotification(null, E('p', '❌ Lỗi khôi phục IMEI: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi khôi phục IMEI: ' + err]), 'error');
                 });
             }
         }, '🔄 Khôi Phục IMEI Gốc');
@@ -250,10 +250,10 @@ return baseclass.extend({
                 applyBandBtn.textContent = '⏳ Đang áp dụng...';
                 callSetBandLock(bm).then(function(r) {
                     applyBandBtn.textContent = '🔒 Khóa Băng Tần Nhanh';
-                    ui.addNotification(null, E('p', (r && r.message) || '✅ Đã áp dụng cấu hình băng tần!'), (r && r.success === false) ? 'error' : 'info');
+                    ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã áp dụng cấu hình băng tần!']), (r && r.success === false) ? 'error' : 'info');
                 }).catch(function(err) {
                     applyBandBtn.textContent = '🔒 Khóa Băng Tần Nhanh';
-                    ui.addNotification(null, E('p', '❌ Lỗi khóa băng tần: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi khóa băng tần: ' + err]), 'error');
                 });
             }
         }, '🔒 Khóa Băng Tần Nhanh');
@@ -351,11 +351,11 @@ return baseclass.extend({
                 callSetCustomBands(rat, lteSel.join(','), nrSel.join(',')).then(function(r) {
                     applyCustomBandBtn.textContent = '✅ Áp Dụng Band Tự Chọn';
                     var ok = !(r && r.success === false);
-                    ui.addNotification(null, E('p', (r && r.message) || 'Đã cập nhật băng tần tùy chọn!'), ok ? 'info' : 'error');
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã cập nhật băng tần tùy chọn!']), ok ? 'info' : 'error');
                     if (ok) bandStateInfo.textContent = '✅ ' + r.message;
                 }).catch(function(err) {
                     applyCustomBandBtn.textContent = '✅ Áp Dụng Band Tự Chọn';
-                    ui.addNotification(null, E('p', '❌ Lỗi áp dụng band: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi áp dụng band: ' + err]), 'error');
                 });
             }
         }, '✅ Áp Dụng Band Tự Chọn');
@@ -370,44 +370,17 @@ return baseclass.extend({
                     ratModeSelect.value = 'auto';
                     Object.keys(lteBandChecks).forEach(function(k) { lteBandChecks[k].checked = false; });
                     Object.keys(nrBandChecks).forEach(function(k) { nrBandChecks[k].checked = false; });
-                    ui.addNotification(null, E('p', (r && r.message) || 'Đã khôi phục toàn bộ băng tần!'), (r && r.success === false) ? 'error' : 'info');
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã khôi phục toàn bộ băng tần!']), (r && r.success === false) ? 'error' : 'info');
                 }).catch(function(err) {
                     resetAllBandBtn.textContent = '🔄 Mở Khóa Toàn Bộ';
-                    ui.addNotification(null, E('p', '❌ Lỗi: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                 });
             }
         }, '🔄 Mở Khóa Toàn Bộ');
 
         // 5.2. Live Serving Cell Telemetry Card (tận dụng callGetCellInfo sẵn có)
         var cellGridBox = E('div', {});
-        function renderCellGrid(ci) {
-            ci = ci || {};
-            cellGridBox.innerHTML = '';
-            var lockStateBadge = ci.is_cell_locked ? E('span', {
-                style: 'display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: #fef3c7; color: #92400e; border: 1px solid #fde68a; margin-bottom: 10px;'
-            }, '📌 Đang khóa Cell: ' + (ci.locked_details || 'Active')) : null;
-            if (lockStateBadge) cellGridBox.appendChild(lockStateBadge);
-
-            cellGridBox.appendChild(E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px;' }, [
-                E('div', { style: 'background: #ffffff; border: 1px solid #dbeafe; border-radius: 8px; padding: 10px 12px;' }, [
-                    E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #1d4ed8; margin-bottom: 4px;' }, '📶 4G LTE Serving Cell (' + (ci.carrier_name || 'N/A') + ')'),
-                    E('div', { style: 'font-size: 12px; color: #334155; font-family: monospace; line-height: 1.6;' },
-                        'Band: B' + (ci.lte_band || '--') + ' | PCI: ' + (ci.lte_pci || '--') + '\n' +
-                        'EARFCN: ' + (ci.lte_earfcn || '--') + ' | Cell ID: ' + (ci.lte_cellid || '--') + '\n' +
-                        'RSRP: ' + (ci.lte_rsrp || '--') + ' dBm | SINR: ' + (ci.lte_sinr || '--') + ' dB'
-                    )
-                ]),
-                E('div', { style: 'background: #ffffff; border: 1px solid #bbf7d0; border-radius: 8px; padding: 10px 12px;' }, [
-                    E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #15803d; margin-bottom: 4px;' }, '🚀 5G NR Serving Cell'),
-                    E('div', { style: 'font-size: 12px; color: #334155; font-family: monospace; line-height: 1.6;' },
-                        'Band: n' + (ci.nr_band || '--') + ' | PCI: ' + (ci.nr_pci || '--') + '\n' +
-                        'NR-ARFCN: ' + (ci.nr_arfcn || '--') + '\n' +
-                        'SS-RSRP: ' + (ci.nr_rsrp || '--') + ' dBm | SS-SINR: ' + (ci.nr_sinr || '--') + ' dB'
-                    )
-                ])
-            ]));
-        }
-        renderCellGrid(cellRes);
+        var cellActionBox = E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;' });
 
         var refreshCellBtn = E('button', {
             class: 'btn cbi-button',
@@ -419,42 +392,75 @@ return baseclass.extend({
                     renderCellGrid(ci);
                 }).catch(function(err) {
                     refreshCellBtn.textContent = '🔄 Làm Mới Cell';
-                    ui.addNotification(null, E('p', '❌ Lỗi đọc thông số Cell: ' + err), 'error');
+                    ui.addNotification(null, E('p', ['❌ Lỗi đọc thông số Cell: ' + err]), 'error');
                 });
             }
         }, '🔄 Làm Mới Cell');
 
-        var cellActionChildren = [ refreshCellBtn ];
-        if (cellRes && cellRes.supports_cell_lock === true) {
-            cellActionChildren.push(E('button', {
-                class: 'btn cbi-button cbi-button-action',
-                style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px;',
-                click: function() {
-                    if (!confirm('Khóa cứng vào trạm BTS đang bắt? Lưu ý: nếu trạm bảo trì có thể mất sóng tới khi bấm Mở Khóa.')) return;
-                    callSetCellLock('lock').then(function(r) {
-                        ui.addNotification(null, E('p', (r && r.message) || 'Đã khóa trạm BTS!'), (r && r.success === false) ? 'error' : 'info');
-                        callGetCellInfo().then(renderCellGrid).catch(function() {});
-                    });
-                }
-            }, '📌 Khóa Trạm BTS (Quectel)'));
-            cellActionChildren.push(E('button', {
-                class: 'btn cbi-button',
-                style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa;',
-                click: function() {
-                    callSetCellLock('unlock').then(function(r) {
-                        ui.addNotification(null, E('p', (r && r.message) || 'Đã mở khóa trạm BTS!'), (r && r.success === false) ? 'error' : 'info');
-                        callGetCellInfo().then(renderCellGrid).catch(function() {});
-                    });
-                }
-            }, '🔓 Mở Khóa Trạm'));
-        } else {
-            cellActionChildren.push(E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Card Fibocom/Sierra dùng Chọn Băng Tần Thủ Công phía trên để tối ưu trạm an toàn, không gây kẹt cell.'));
+        function renderCellActions(ci) {
+            cellActionBox.innerHTML = '';
+            cellActionBox.appendChild(refreshCellBtn);
+            if (ci && ci.supports_cell_lock === true) {
+                cellActionBox.appendChild(E('button', {
+                    class: 'btn cbi-button cbi-button-action',
+                    style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px;',
+                    click: function() {
+                        if (!confirm('Khóa cứng vào trạm BTS đang bắt? Lưu ý: nếu trạm bảo trì có thể mất sóng tới khi bấm Mở Khóa.')) return;
+                        callSetCellLock('lock').then(function(r) {
+                            ui.addNotification(null, E('p', [(r && r.message) || 'Đã khóa trạm BTS!']), (r && r.success === false) ? 'error' : 'info');
+                            callGetCellInfo().then(renderCellGrid).catch(function() {});
+                        });
+                    }
+                }, '📌 Khóa Trạm BTS (Quectel)'));
+                cellActionBox.appendChild(E('button', {
+                    class: 'btn cbi-button',
+                    style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa;',
+                    click: function() {
+                        callSetCellLock('unlock').then(function(r) {
+                            ui.addNotification(null, E('p', [(r && r.message) || 'Đã mở khóa trạm BTS!']), (r && r.success === false) ? 'error' : 'info');
+                            callGetCellInfo().then(renderCellGrid).catch(function() {});
+                        });
+                    }
+                }, '🔓 Mở Khóa Trạm'));
+            } else {
+                cellActionBox.appendChild(E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Card Fibocom/Sierra dùng Chọn Băng Tần Thủ Công phía trên để tối ưu trạm an toàn, không gây kẹt cell.'));
+            }
         }
+
+        function renderCellGrid(ci) {
+            ci = ci || {};
+            cellGridBox.innerHTML = '';
+            var lockStateBadge = ci.is_cell_locked ? E('span', {
+                style: 'display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: #fef3c7; color: #92400e; border: 1px solid #fde68a; margin-bottom: 10px;'
+            }, ['📌 Đang khóa Cell: ' + (ci.locked_details || 'Active')]) : null;
+            if (lockStateBadge) cellGridBox.appendChild(lockStateBadge);
+
+            cellGridBox.appendChild(E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px;' }, [
+                E('div', { style: 'background: #ffffff; border: 1px solid #dbeafe; border-radius: 8px; padding: 10px 12px;' }, [
+                    E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #1d4ed8; margin-bottom: 4px;' }, ['📶 4G LTE Serving Cell (' + (ci.carrier_name || 'N/A') + ')']),
+                    E('div', { style: 'font-size: 12px; color: #334155; font-family: monospace; line-height: 1.6; white-space: pre-line;' }, [
+                        'Band: B' + (ci.lte_band || '--') + ' | PCI: ' + (ci.lte_pci || '--') + '\n' +
+                        'EARFCN: ' + (ci.lte_earfcn || '--') + ' | Cell ID: ' + (ci.lte_cellid || '--') + '\n' +
+                        'RSRP: ' + (ci.lte_rsrp || '--') + ' dBm | SINR: ' + (ci.lte_sinr || '--') + ' dB'
+                    ])
+                ]),
+                E('div', { style: 'background: #ffffff; border: 1px solid #bbf7d0; border-radius: 8px; padding: 10px 12px;' }, [
+                    E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #15803d; margin-bottom: 4px;' }, '🚀 5G NR Serving Cell'),
+                    E('div', { style: 'font-size: 12px; color: #334155; font-family: monospace; line-height: 1.6; white-space: pre-line;' }, [
+                        'Band: n' + (ci.nr_band || '--') + ' | PCI: ' + (ci.nr_pci || '--') + '\n' +
+                        'NR-ARFCN: ' + (ci.nr_arfcn || '--') + '\n' +
+                        'SS-RSRP: ' + (ci.nr_rsrp || '--') + ' dBm | SS-SINR: ' + (ci.nr_sinr || '--') + ' dB'
+                    ])
+                ])
+            ]));
+            renderCellActions(ci);
+        }
+        renderCellGrid(cellRes);
 
         var cellInfoSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
             E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 10px; color: #1e293b;' }, '📡 Thông Số Trạm BTS & Sóng 4G/5G Trực Tiếp:'),
             cellGridBox,
-            E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;' }, cellActionChildren)
+            cellActionBox
         ]);
 
         var atCmdInput = E('input', {

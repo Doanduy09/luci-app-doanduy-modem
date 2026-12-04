@@ -9,7 +9,7 @@
 			"doanduy.rf": [ "getStatus" ],
 			"doanduy.adshield": [ "status" ],
 			"doanduy.remote": [ "status" ],
-			"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
+			"doanduy.vault": [ "scanCameras", "scanNas" ],
 			"doanduy.opt": [ "status" ],
 			"doanduy.mesh": [ "status", "getDetails" ],
 			"doanduy.smarthome": [ "status" ],

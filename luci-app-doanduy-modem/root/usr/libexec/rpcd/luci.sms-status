@@ -81,41 +81,44 @@ probe_at_device() {
     probe_at_tier "$1" "strong"
 }
 
+json_esc() {
+    printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 parse_quectel_qeng() {
     printf '%s\n' "$1" | tr -d '\r' | awk -F',' '
         function clean(v){ gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", v); return v }
+        function clean_hex(v){ v=clean(v); gsub(/[^0-9A-Fa-f]/, "", v); return v }
+        function clean_num(v){ v=clean(v); gsub(/[^0-9]/, "", v); return v }
+        function clean_snum(v){ v=clean(v); gsub(/[^0-9-]/, "", v); return v }
         /^\+QENG:[[:space:]]*"LTE"/ {
-            lte_cellid=clean($5); lte_pci=clean($6); lte_earfcn=clean($7); lte_band=clean($8)
-            lte_rsrp=clean($12); lte_sinr=clean($15)
+            lte_cellid=clean_hex($5); lte_pci=clean_num($6); lte_earfcn=clean_num($7); lte_band=clean_num($8)
+            lte_rsrp=clean_snum($12); lte_sinr=clean_snum($15)
             if (lte_rsrp=="-32768"||lte_rsrp=="32767"||lte_rsrp=="-") lte_rsrp=""
             if (lte_sinr=="-32768"||lte_sinr=="32767"||lte_sinr=="-255"||lte_sinr=="-") lte_sinr=""
         }
         /^\+QENG:[[:space:]]*"NR5G-NSA"/ {
-            p=clean($4); r=clean($5); s=clean($6); a=clean($8); b=clean($9)
+            p=clean_num($4); r=clean_snum($5); s=clean_snum($6); a=clean_num($8); b=clean_num($9)
             if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
                 nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
                 if (nr_sinr=="-32768"||nr_sinr=="32767"||nr_sinr=="-255"||nr_sinr=="-") nr_sinr=""
             }
         }
         /^\+QENG:[[:space:]]*"NR5G-SA"/ {
-            p=clean($5); a=clean($8); b=clean($10); r=clean($11); s=clean($13)
-            if (p == "" || p == "CONNECT" || p == "NOCONN") { p=clean($6); a=clean($9); b=clean($11); r=clean($12); s=clean($14) }
+            p_raw=clean($5)
+            if (p_raw == "" || p_raw == "CONNECT" || p_raw == "NOCONN") {
+                p=clean_num($6); a=clean_num($9); b=clean_num($11); r=clean_snum($12); s=clean_snum($14)
+            } else {
+                p=clean_num($5); a=clean_num($8); b=clean_num($10); r=clean_snum($11); s=clean_snum($13)
+            }
             if (p != "" && p != "65535" && r != "-32768" && r != "32767") {
                 nr_pci=p; nr_rsrp=r; nr_sinr=s; nr_arfcn=a; nr_band=b
             }
         }
         END {
-            if(lte_cellid!="") printf "lte_cellid=%s\n", lte_cellid
-            if(lte_pci!="") printf "lte_pci=%s\n", lte_pci
-            if(lte_earfcn!="") printf "lte_earfcn=%s\n", lte_earfcn
-            if(lte_band!="") printf "lte_band=%s\n", lte_band
-            if(lte_rsrp!="") printf "lte_rsrp=%s\n", lte_rsrp
-            if(lte_sinr!="") printf "lte_sinr=%s\n", lte_sinr
-            if(nr_pci!="") printf "nr_pci=%s\n", nr_pci
-            if(nr_rsrp!="") printf "nr_rsrp=%s\n", nr_rsrp
-            if(nr_sinr!="") printf "nr_sinr=%s\n", nr_sinr
-            if(nr_arfcn!="") printf "nr_arfcn=%s\n", nr_arfcn
-            if(nr_band!="") printf "nr_band=%s\n", nr_band
+            printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", \
+                lte_cellid, lte_pci, lte_earfcn, lte_band, lte_rsrp, lte_sinr, \
+                nr_pci, nr_rsrp, nr_sinr, nr_arfcn, nr_band
         }
     '
 }
@@ -454,7 +457,7 @@ case "$1" in
                     trap - EXIT INT TERM
                     
                     if [ -z "$reply" ]; then
-                        echo '{"success":false,"message":"Không nhận được phản hồi từ Modem (Cổng '$port' đang bận)!"}'
+                        printf '{"success":false,"message":"Không nhận được phản hồi từ Modem (Cổng %s đang bận)!"}\n' "$(json_esc "$port")"
                     else
                         clean_reply=$(echo "$reply" | sed 's/\\/\\\\/g' | sed 's/"/\\"/g' | awk '{printf "%s\\n", $0}')
                         printf '{"success":true,"response":"%s"}\n' "$clean_reply"
@@ -565,7 +568,9 @@ case "$1" in
                 storage=$(echo "$input" | jsonfilter -e '$.storage' 2>/dev/null)
                 [ -z "$storage" ] && storage="ME"
                 port=$(get_active_modem_port)
-                if { [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                is_pcie_sms=0
+                case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
+                if { [ "$is_pcie_sms" = "1" ] || [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
                     /usr/bin/read_pcie_sms.lua -p "$port" --delete "$indices" "$storage" >/dev/null 2>&1
                 elif [ -n "$port" ] && [ -c "$port" ] && command -v sms_tool >/dev/null 2>&1; then
                     st_flag="ME"
@@ -576,7 +581,9 @@ case "$1" in
                 ;;
             deleteAllSMS)
                 port=$(get_active_modem_port)
-                if { [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                is_pcie_sms=0
+                case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
+                if { [ "$is_pcie_sms" = "1" ] || [ -c "/dev/wwan0at0" ] || [ -c "/dev/mhi_DUN" ]; } && [ -x /usr/bin/read_pcie_sms.lua ]; then
                     /usr/bin/read_pcie_sms.lua -p "$port" --delete-all >/dev/null 2>&1
                     echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
                     exit 0
@@ -1149,7 +1156,8 @@ EOF
                     # Fibocom FM350-GL Parser (AT+GTCCINFO? + AT+CESQ)
                     gt_out=$(send_at_direct "$port" "AT+GTCCINFO?" | tr -d '\r')
                     if [ -n "$gt_out" ]; then
-                        eval "$(printf '%s\n' "$gt_out" | awk -F',' '
+                        IFS='|' read -r lte_cellid lte_earfcn lte_pci lte_band lte_rsrp nr_arfcn nr_pci nr_band <<EOF
+$(printf '%s\n' "$gt_out" | awk -F',' '
                             /^1,4,/ {
                                 gsub(/[^0-9A-Fa-f]/,"",$6); if($6!="") lcid=$6;
                                 gsub(/[^0-9]/,"",$7); if($7!="") lear=$7;
@@ -1164,21 +1172,17 @@ EOF
                                 if (nb > 0) nrb=nb;
                             }
                             END {
-                                if(lcid!="") printf "lte_cellid=%s ", lcid;
-                                if(lear!="") printf "lte_earfcn=%s ", lear;
-                                if(lpci!="") printf "lte_pci=%s ", lpci;
-                                if(lb!="")   printf "lte_band=%s ", lb;
-                                if(lr!="")   printf "lte_rsrp=%s ", lr;
-                                if(narf!="") printf "nr_arfcn=%s ", narf;
-                                if(npci!="") printf "nr_pci=%s ", npci;
-                                if(nrb!="")  printf "nr_band=%s ", nrb;
-                            }')"
+                                printf "%s|%s|%s|%s|%s|%s|%s|%s\n", lcid, lear, lpci, lb, lr, narf, npci, nrb;
+                            }')
+EOF
                     fi
                     cesq_out=$(send_at_direct "$port" "AT+CESQ" | tr -d '\r')
                     if [ -n "$cesq_out" ]; then
-                        eval "$(printf '%s\n' "$cesq_out" | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{
-                            printf "rsrp_l=%s ss_rsrp=%s ss_sinr=%s", $6+0, $8+0, $9+0
-                        }')"
+                        IFS='|' read -r rsrp_l ss_rsrp ss_sinr <<EOF
+$(printf '%s\n' "$cesq_out" | sed -n 's/.*+CESQ:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1 | awk -F',' '{
+                            printf "%s|%s|%s\n", $6+0, $8+0, $9+0
+                        }')
+EOF
                         case "$rsrp_l" in ''|*[!0-9]*) rsrp_l=255 ;; esac
                         case "$ss_rsrp" in ''|*[!0-9]*) ss_rsrp=255 ;; esac
                         case "$ss_sinr" in ''|*[!0-9]*) ss_sinr=255 ;; esac
@@ -1201,7 +1205,9 @@ EOF
                         sleep 1
                         qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
                     fi
-                    eval "$(parse_quectel_qeng "$qeng_out")"
+                    IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
+$(parse_quectel_qeng "$qeng_out")
+EOF
                 fi
 
                 is_locked=0
@@ -1220,9 +1226,9 @@ EOF
                 [ -z "$carrier_name" ] && carrier_name="Viettel"
 
                 printf '{"success":true,"lte_band":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","is_cell_locked":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
-                    "${lte_band:---}" "${lte_cellid:---}" "${lte_pci:---}" "${lte_earfcn:---}" "${lte_rsrp:---}" "${lte_sinr:---}" \
-                    "${nr_band:---}" "${nr_pci:---}" "${nr_arfcn:---}" "${nr_rsrp:---}" "${nr_sinr:---}" \
-                    "$is_locked" "$locked_details" "$supports_cell_lock" "$carrier_name"
+                    "$(json_esc "${lte_band:---}")" "$(json_esc "${lte_cellid:---}")" "$(json_esc "${lte_pci:---}")" "$(json_esc "${lte_earfcn:---}")" "$(json_esc "${lte_rsrp:---}")" "$(json_esc "${lte_sinr:---}")" \
+                    "$(json_esc "${nr_band:---}")" "$(json_esc "${nr_pci:---}")" "$(json_esc "${nr_arfcn:---}")" "$(json_esc "${nr_rsrp:---}")" "$(json_esc "${nr_sinr:---}")" \
+                    "$is_locked" "$(json_esc "$locked_details")" "$supports_cell_lock" "$(json_esc "$carrier_name")"
                 ;;
             setCellLock)
                 action=$(echo "$input" | jsonfilter -e '$.action' 2>/dev/null)
@@ -1231,7 +1237,7 @@ EOF
 
                 if printf '%s' "$m_meta" | grep -iqE "sierra|em919|em75|1199|fibocom|fm350|2cb7|0e8d|usb|rndis"; then
                     if [ "$action" = "lock" ]; then
-                        printf '{"success":false,"message":"Card WWAN (%s) không hỗ trợ khóa trạm phần cứng (Lock PCI). Bạn chỉ cần Khóa Băng Tần là sóng đã tối ưu tuyệt đối!","details":"Unsupported"}\n' "$m_meta"
+                        printf '{"success":false,"message":"Card WWAN (%s) không hỗ trợ khóa trạm phần cứng (Lock PCI). Bạn chỉ cần Khóa Băng Tần là sóng đã tối ưu tuyệt đối!","details":"Unsupported"}\n' "$(json_esc "$m_meta")"
                     else
                         rm -f /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
                         printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do chọn trạm tốt nhất."}\n'
@@ -1244,7 +1250,9 @@ EOF
                             sleep 1
                             qeng_out=$(send_at_direct "$port" 'AT+QENG="servingcell"')
                         fi
-                        eval "$(parse_quectel_qeng "$qeng_out")"
+                        IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
+$(parse_quectel_qeng "$qeng_out")
+EOF
 
                         if [ -z "$lte_earfcn" ] || [ "$lte_earfcn" = "-" ]; then
                             nw_out=$(send_at_direct "$port" 'AT+QNWINFO')
@@ -1266,7 +1274,8 @@ EOF
                         if [ -n "$lock_info" ]; then
                             echo "$lock_info" > /etc/config/cell_lock_mode
                             echo "$lock_info" > /tmp/cell_lock_mode
-                            printf '{"success":true,"message":"Đã khóa cố định trạm BTS: %s","details":"%s"}\n' "$lock_info" "$lock_info"
+                            esc_lock_info=$(json_esc "$lock_info")
+                            printf '{"success":true,"message":"Đã khóa cố định trạm BTS: %s","details":"%s"}\n' "$esc_lock_info" "$esc_lock_info"
                         else
                             printf '{"success":false,"message":"Không lấy được thông số trạm hiện tại để khóa!"}\n'
                         fi
@@ -1307,7 +1316,7 @@ EOF
                     fi
                 fi
                 uci commit network
-                ( /etc/init.d/network reload >/dev/null 2>&1; sleep 1; ubus call "network.interface.${cur_iface}" up >/dev/null 2>&1 || ifup "$cur_iface" >/dev/null 2>&1 ) &
+                ( /etc/init.d/network reload >/dev/null 2>&1; sleep 1; ubus call "network.interface.${cur_iface}" up >/dev/null 2>&1 || ifup "$cur_iface" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
                 printf '{"success":true,"proto":"%s","iface":"%s","message":"Đã chuyển giao thức interface %s sang %s!"}\n' "$target_proto" "$cur_iface" "$cur_iface" "$target_proto"
                 ;;
             renameInterface)
@@ -1340,7 +1349,7 @@ EOF
                         uci add_list "firewall.${wan_zone}.network=${new_name}_6"
                         uci commit firewall
                     fi
-                    ( /etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/firewall reload >/dev/null 2>&1; sleep 1; ubus call "network.interface.${new_name}" up >/dev/null 2>&1 || ifup "$new_name" >/dev/null 2>&1 ) &
+                    ( /etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/firewall reload >/dev/null 2>&1; sleep 1; ubus call "network.interface.${new_name}" up >/dev/null 2>&1 || ifup "$new_name" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
                 fi
                 printf '{"success":true,"new_name":"%s","message":"Đã đổi tên interface thành %s và đồng bộ Firewall WAN!"}\n' "$new_name" "$new_name"
                 ;;

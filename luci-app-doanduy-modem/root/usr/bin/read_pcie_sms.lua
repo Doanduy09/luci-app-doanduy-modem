@@ -323,16 +323,18 @@ local function write_inbox_json(final_list)
         table.insert(formatted, string.format("%s\nMSG: %d\nFrom: %s\nDate/Time: %s\n%s",
             st_label, m.id or 1, m.sender or "?", m.timestamp or "", m.body or ""))
     end
-    local out_f = io.open("/tmp/sms_inbox.json", "w")
+    local tmp_path = "/tmp/sms_inbox.json.tmp"
+    local out_f = io.open(tmp_path, "w")
     if out_f then
         if #formatted > 0 then
             local combined = table.concat(formatted, "\n\n")
-            local esc = combined:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\r', ''):gsub('\n', '\\n')
+            local esc = combined:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\r', ''):gsub('\n', '\\n'):gsub('\t', '\\t'):gsub('[%z\1-\31]', '')
             out_f:write('"' .. esc .. '"')
         else
             out_f:write('"Hộp thư trống hoặc chưa có tin nhắn mới."')
         end
         out_f:close()
+        os.rename(tmp_path, "/tmp/sms_inbox.json")
     end
     return formatted
 end
@@ -384,13 +386,14 @@ end
 local function read_qmi_sms(dev)
     local raw_messages = {}
     local ok, err = pcall(function()
+        if not dev:match("^/dev/[A-Za-z0-9_.-]+$") then return end
         for _, st in ipairs({"me", "sim"}) do
-            local h = io.popen(string.format("uqmi -s -t 2500 -d %s --storage %s --list-messages 2>/dev/null", dev, st))
+            local h = io.popen(string.format("uqmi -s -t 2500 -d '%s' --storage %s --list-messages 2>/dev/null", dev, st))
             if h then
                 local out = (h:read("*a") or ""):gsub("[%[%]\r\n%s]+", "")
                 h:close()
                 for id in out:gmatch("%d+") do
-                    local h_msg = io.popen(string.format("uqmi -s -t 2000 -d %s --storage %s --get-message %s 2>/dev/null", dev, st, id))
+                    local h_msg = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-message %s 2>/dev/null", dev, st, id))
                     if h_msg then
                         local json_str = h_msg:read("*a") or ""
                         h_msg:close()

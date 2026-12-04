@@ -136,6 +136,24 @@ case "$1" in
 				;;
 			tailscaleUp)
 				key=$(echo "$input" | jsonfilter -e '$.authkey' 2>/dev/null | tr -d '\r\n"'\'' ')
+				case "$key" in
+					saved:[0-9]*)
+						idx="${key#saved:}"
+						key=""
+						if [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
+							key=$(ucode - /etc/config/doanduy_vault_multi.json "$idx" << 'UCODE_TS_KEY' 2>/dev/null || true
+import { readfile } from 'fs';
+try {
+	let d = json(readfile(ARGV[0]) || '{}');
+	let i = +ARGV[1];
+	let arr = d.tailscale_keys || [];
+	if (i >= 0 && i < length(arr) && arr[i] && arr[i].key) printf('%s', arr[i].key);
+} catch(e) {}
+UCODE_TS_KEY
+)
+						fi
+						;;
+				esac
 				funnel=$(echo "$input" | jsonfilter -e '$.enable_funnel' 2>/dev/null)
 				if [ -x /usr/bin/doanduy_remote_auto.sh ]; then
 					/usr/bin/doanduy_remote_auto.sh up "$key" "$funnel"

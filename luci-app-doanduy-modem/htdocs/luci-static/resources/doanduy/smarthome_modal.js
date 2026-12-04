@@ -111,7 +111,7 @@ function mkBtn(label, style, onClick) {
         class: 'btn cbi-button',
         style: 'padding: 6px 11px; border-radius: 7px; font-weight: 700; font-size: 12.5px; cursor: pointer; border: 1px solid #cbd5e1; background: #ffffff; color: #1e293b;' + (style || ''),
         click: onClick
-    }, label);
+    }, [label]);
 }
 
 function fmtAgo(sec) {
@@ -264,16 +264,16 @@ return baseclass.extend({
                 resultsBox.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; flex-wrap: wrap;' }, [
                     E('div', { style: 'flex: 1; min-width: 190px;' }, [
                         E('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }, [
-                            E('span', {}, catIcon(it.category)),
-                            E('b', { style: 'font-size: 13px; color: #0f172a;' }, it.name),
-                            E('span', { style: 'font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: ' + bg + '; color: ' + col + ';' }, btxt)
+                            E('span', {}, [catIcon(it.category)]),
+                            E('b', { style: 'font-size: 13px; color: #0f172a;' }, [it.name]),
+                            E('span', { style: 'font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: ' + bg + '; color: ' + col + ';' }, [btxt])
                         ]),
-                        E('div', { style: 'font-size: 11.5px; color: #64748b;' }, it.subtitle || '')
+                        E('div', { style: 'font-size: 11.5px; color: #64748b;' }, [it.subtitle || ''])
                     ]),
                     E('div', { style: 'display: flex; gap: 6px;' }, [
                         mkBtn('⚡ Thử', 'background: #fffbeb; color: #b45309; border-color: #fde68a; font-size: 12px;', function() {
                             callSHTestItem(it.source === 'builtin' ? it.id : '', it.irdb_path || '', irCtrlSel.value || 's06_default', false).then(function(r) {
-                                ui.addNotification(null, E('p', (r && r.message) || 'Đã gửi!'), r && r.ok ? 'info' : 'warning');
+                                ui.addNotification(null, E('p', [(r && r.message) || 'Đã gửi!']), r && r.ok ? 'info' : 'warning');
                             });
                         }),
                         mkBtn('➕ Thêm', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() {
@@ -285,7 +285,7 @@ return baseclass.extend({
         }
         function doAddIR(cid, ipath, cname) {
             callSHAdd(cid ? '' : 'tuya_ir_remote', cid, ipath, irCtrlSel.value || 's06_default', cname, irRoomIn.value.trim() || 'Phòng ngủ', '', '', '', '', '', '', '', '', '', '', 0, 0, 0, '', '', '', '', '').then(function(r) {
-                ui.addNotification(null, E('p', (r && r.message) || 'Đã thêm!'), r && r.ok ? 'info' : 'error');
+                ui.addNotification(null, E('p', [(r && r.message) || 'Đã thêm!']), r && r.ok ? 'info' : 'error');
                 if (r && r.ok) { irNameIn.value = ''; closeModal(); refreshStatus(); }
             });
         }
@@ -420,15 +420,15 @@ return baseclass.extend({
             });
 
             var statusTag = prof.already_added
-                ? E('span', { style: 'font-size: 11px; font-weight: 750; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #b45309;' }, 'Đã lưu: ' + prof.registered_name)
-                : E('span', { style: 'font-size: 11px; font-weight: 750; padding: 2px 8px; border-radius: 999px; background: ' + (prof.online ? '#dcfce7; color: #15803d;' : '#f1f5f9; color: #475569;') }, prof.online ? '🟢 Trực tuyến' : '⚪ Chưa thấy phản hồi');
+                ? E('span', { style: 'font-size: 11px; font-weight: 750; padding: 2px 8px; border-radius: 999px; background: #fef3c7; color: #b45309;' }, ['Đã lưu: ' + prof.registered_name])
+                : E('span', { style: 'font-size: 11px; font-weight: 750; padding: 2px 8px; border-radius: 999px; background: ' + (prof.online ? '#dcfce7; color: #15803d;' : '#f1f5f9; color: #475569;') }, [prof.online ? '🟢 Trực tuyến' : '⚪ Chưa thấy phản hồi']);
 
             var portsTxt = (Array.isArray(prof.open_ports) && prof.open_ports.length > 0) ? (' • Cổng mở: ' + prof.open_ports.join(', ')) : '';
             var submitRow = E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px;' });
             if (prof.target_type === 'controller') {
                 submitRow.appendChild(mkBtn('📡 Thêm / Cập Nhật Vào Bộ Điều Khiển', 'background: #047857; color: #fff; border-color: #047857;', function() {
                     callSHSaveCtrl('', prof.suggested_driver, nameIn.value.trim(), roomIn.value.trim(), prof.ip, prof.mac || '', tuyaDidIn.value.trim(), tuyaKeyIn.value.trim(), 1).then(function(r) {
-                        ui.addNotification(null, E('p', (r && r.message) || 'Đã lưu bộ điều khiển!'), r && r.ok ? 'info' : 'error');
+                        ui.addNotification(null, E('p', [(r && r.message) || 'Đã lưu bộ điều khiển!']), r && r.ok ? 'info' : 'error');
                         if (r && r.ok) { closeModal(); refreshStatus(); }
                     });
                 }));
@@ -457,17 +457,17 @@ return baseclass.extend({
                     JSON.stringify(prof.capabilities || []),
                     JSON.stringify(meta)
                 ).then(function(r) {
-                    ui.addNotification(null, E('p', (r && r.message) || 'Đã thêm!'), r && r.ok ? 'info' : 'error');
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã thêm!']), r && r.ok ? 'info' : 'error');
                     if (r && r.ok) { closeModal(); refreshStatus(); }
                 });
             }));
 
             autoPreviewBox.appendChild(E('div', {}, [
                 E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;' }, [
-                    E('div', { style: 'font-weight: 800; font-size: 14px; color: #0f172a;' }, catIcon(prof.suggested_category) + ' ' + (prof.detected_kind || 'Thiết bị LAN')),
+                    E('div', { style: 'font-weight: 800; font-size: 14px; color: #0f172a;' }, [catIcon(prof.suggested_category) + ' ' + (prof.detected_kind || 'Thiết bị LAN')]),
                     statusTag
                 ]),
-                E('div', { style: 'font-size: 11.5px; color: #64748b; margin-bottom: 8px;' }, 'IP: ' + prof.ip + (prof.via_node ? (' • 📡 Qua Router Phụ: ' + prof.via_node) : '') + (prof.mac ? (' • MAC: ' + prof.mac) : '') + (prof.hostname ? (' • Host: ' + prof.hostname) : '') + portsTxt),
+                E('div', { style: 'font-size: 11.5px; color: #64748b; margin-bottom: 8px;' }, ['IP: ' + prof.ip + (prof.via_node ? (' • 📡 Qua Router Phụ: ' + prof.via_node) : '') + (prof.mac ? (' • MAC: ' + prof.mac) : '') + (prof.hostname ? (' • Host: ' + prof.hostname) : '') + portsTxt]),
                 E('div', { style: 'background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #1e3a8a; margin-bottom: 10px;' }, [
                     E('b', {}, '✨ Hệ thống đề xuất thiết bị này sẽ làm: '),
                     prof.what_it_can_do || ''
@@ -488,20 +488,24 @@ return baseclass.extend({
             var target = (typeof ipOverride === 'string' && ipOverride) ? ipOverride : autoIpIn.value.trim();
             if (!target) { ui.addNotification(null, E('p', 'Hãy dán địa chỉ IP của thiết bị vào ô trước!'), 'warning'); return; }
             autoPreviewBox.style.display = 'block';
-            autoPreviewBox.innerHTML = '<div style="padding: 12px; color: #2563eb; font-weight: 700;">⏳ Đang kiểm tra ' + target + ' và tự động nhận diện giao thức...</div>';
+            autoPreviewBox.innerHTML = '';
+            autoPreviewBox.appendChild(E('div', { style: 'padding: 12px; color: #2563eb; font-weight: 700;' }, ['⏳ Đang kiểm tra ' + target + ' và tự động nhận diện giao thức...']));
             callSHProbeIp(target).then(function(r) {
                 if (!r || !r.ok || !r.profile) {
-                    autoPreviewBox.innerHTML = '<div style="padding: 10px; color: #b91c1c; font-weight: 700;">❌ ' + ((r && r.message) || 'Không kiểm tra được IP này') + '</div>';
+                    autoPreviewBox.innerHTML = '';
+                    autoPreviewBox.appendChild(E('div', { style: 'padding: 10px; color: #b91c1c; font-weight: 700;' }, ['❌ ' + ((r && r.message) || 'Không kiểm tra được IP này')]));
                     return;
                 }
                 renderAutoPreview(r.profile);
             }).catch(function(err) {
-                autoPreviewBox.innerHTML = '<div style="padding: 10px; color: #b91c1c; font-weight: 700;">❌ Lỗi kết nối: ' + err + '</div>';
+                autoPreviewBox.innerHTML = '';
+                autoPreviewBox.appendChild(E('div', { style: 'padding: 10px; color: #b91c1c; font-weight: 700;' }, ['❌ Lỗi kết nối: ' + err]));
             });
         }
 
         function runSmartLanScan() {
-            autoScanList.innerHTML = '<div style="padding: 12px; color: #047857; font-weight: 700;">🔍 Đang quét toàn bộ mạng LAN (Tuya, Tasmota, Shelly, WLED, Yeelight, TV, Camera, ESP32)...</div>';
+            autoScanList.innerHTML = '';
+            autoScanList.appendChild(E('div', { style: 'padding: 12px; color: #047857; font-weight: 700;' }, ['🔍 Đang quét toàn bộ mạng LAN (Tuya, Tasmota, Shelly, WLED, Yeelight, TV, Camera, ESP32)...']));
             callSHScanLan().then(function(r) {
                 autoScanList.innerHTML = '';
                 var devs = (r && Array.isArray(r.devices)) ? r.devices : [];
@@ -510,12 +514,12 @@ return baseclass.extend({
                     autoScanList.appendChild(E('div', { style: 'padding: 12px; text-align: center; color: #64748b; font-size: 12.5px;' }, 'Chưa quét thấy thiết bị IoT mới phản hồi. Bạn vẫn có thể dán thẳng IP của thiết bị vào ô phía trên để thêm bất kỳ loại nào!'));
                     return;
                 }
-                autoScanList.appendChild(E('div', { style: 'font-size: 11.5px; font-weight: 750; color: #334155; margin-bottom: 6px;' }, 'Tìm thấy ' + devs.length + ' thiết bị trên ' + (r.total_lan_hosts || devs.length) + ' máy LAN (' + (r.scanned_ms || 0) + 'ms):'));
+                autoScanList.appendChild(E('div', { style: 'font-size: 11.5px; font-weight: 750; color: #334155; margin-bottom: 6px;' }, ['Tìm thấy ' + devs.length + ' thiết bị trên ' + (r.total_lan_hosts || devs.length) + ' máy LAN (' + (r.scanned_ms || 0) + 'ms):']));
                 devs.forEach(function(it) {
                     autoScanList.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 5px; flex-wrap: wrap;' }, [
                         E('div', { style: 'flex: 1; min-width: 190px;' }, [
-                            E('div', { style: 'font-size: 13px; font-weight: 750; color: #0f172a;' }, catIcon(it.suggested_category) + ' ' + it.suggested_name + (it.already_added ? ' ✅' : '')),
-                            E('div', { style: 'font-size: 11.5px; color: #64748b;' }, (it.detected_kind || '') + ' • ' + it.ip + (it.via_node ? (' • 📡 ' + it.via_node) : '') + (it.open_ports && it.open_ports.length ? (' [' + it.open_ports.join(',') + ']') : ''))
+                            E('div', { style: 'font-size: 13px; font-weight: 750; color: #0f172a;' }, [catIcon(it.suggested_category) + ' ' + it.suggested_name + (it.already_added ? ' ✅' : '')]),
+                            E('div', { style: 'font-size: 11.5px; color: #64748b;' }, [(it.detected_kind || '') + ' • ' + it.ip + (it.via_node ? (' • 📡 ' + it.via_node) : '') + (it.open_ports && it.open_ports.length ? (' [' + it.open_ports.join(',') + ']') : '')])
                         ]),
                         mkBtn('⚡ Chọn Thiết Bị Này', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px; padding: 5px 10px;', function() {
                             autoIpIn.value = it.ip;
@@ -524,7 +528,8 @@ return baseclass.extend({
                     ]));
                 });
             }).catch(function(err) {
-                autoScanList.innerHTML = '<div style="padding: 10px; color: #b91c1c;">❌ Lỗi quét LAN: ' + err + '</div>';
+                autoScanList.innerHTML = '';
+                autoScanList.appendChild(E('div', { style: 'padding: 10px; color: #b91c1c;' }, ['❌ Lỗi quét LAN: ' + err]));
             });
         }
 
@@ -598,7 +603,7 @@ return baseclass.extend({
             E('div', { style: 'margin-top: 12px;' }, [
                 mkBtn('➕ Lưu & Thêm Công Tắc / Đèn', 'background: #2563eb; color: #fff; border-color: #2563eb;', function() {
                     callSHAdd(swDrvSel.value, '', '', '', swNameIn.value.trim(), swRoomIn.value.trim(), swCatSel.value, '', swIpIn.value.trim(), '', swDidIn.value.trim(), swKeyIn.value.trim(), swDpIn.value.trim(), swOnUrlIn.value.trim(), swOffUrlIn.value.trim(), '', 0, 0, 0, '', '', '', '', '').then(function(r) {
-                        ui.addNotification(null, E('p', (r && r.message) || 'Xong!'), r && r.ok ? 'info' : 'error');
+                        ui.addNotification(null, E('p', [(r && r.message) || 'Xong!']), r && r.ok ? 'info' : 'error');
                         if (r && r.ok) { swNameIn.value = ''; swKeyIn.value = ''; closeModal(); refreshStatus(); }
                     });
                 })
@@ -629,7 +634,7 @@ return baseclass.extend({
                 }
                 items.forEach(function(it) {
                     scanModalList.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 5px;' }, [
-                        E('span', { style: 'font-size: 12.5px;' }, (it.kind === 'esp32_voice' ? '🎙️ ' : '📡 ') + it.name + ' • ' + it.ip + ' (' + (it.mac || '') + ')'),
+                        E('span', { style: 'font-size: 12.5px;' }, [(it.kind === 'esp32_voice' ? '🎙️ ' : '📡 ') + it.name + ' • ' + it.ip + ' (' + (it.mac || '') + ')']),
                         mkBtn('Điền thông tin', 'font-size: 11.5px; padding: 3px 9px;', function() {
                             cKindSel.value = it.kind;
                             cNameIn.value = it.name;
@@ -656,7 +661,7 @@ return baseclass.extend({
             E('div', { style: 'margin-top: 10px;' }, [
                 mkBtn('➕ Thêm Bộ Điều Khiển', 'background: #2563eb; color: #fff; border-color: #2563eb;', function() {
                     callSHSaveCtrl('', cKindSel.value, cNameIn.value.trim(), cRoomIn.value.trim(), cIpIn.value.trim(), cMacIn.value.trim(), cDidIn.value.trim(), cKeyIn.value.trim(), 1).then(function(r) {
-                        ui.addNotification(null, E('p', (r && r.message) || 'Xong!'), r && r.ok ? 'info' : 'error');
+                        ui.addNotification(null, E('p', [(r && r.message) || 'Xong!']), r && r.ok ? 'info' : 'error');
                         if (r && r.ok) { cKeyIn.value = ''; closeModal(); refreshStatus(); }
                     });
                 })
@@ -674,12 +679,12 @@ return baseclass.extend({
             state.lan_tvs.forEach(function(t) {
                 tvModalList.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 8px; background: #f8fafc;' }, [
                     E('div', {}, [
-                        E('b', { style: 'font-size: 13.5px;' }, '📺 ' + t.name),
-                        E('div', { style: 'font-size: 12px; color: #64748b;' }, (t.brand || 'Android TV') + ' • IP: ' + t.ip)
+                        E('b', { style: 'font-size: 13.5px;' }, ['📺 ' + t.name]),
+                        E('div', { style: 'font-size: 12px; color: #64748b;' }, [(t.brand || 'Android TV') + ' • IP: ' + t.ip])
                     ]),
                     mkBtn('➕ Thêm Thẻ TV', 'background: #2563eb; color: #fff; border-color: #2563eb;', function() {
                         callSHAdd('android_tv', '', '', '', t.name, (t.name.indexOf('Ngủ') !== -1 ? 'Phòng ngủ' : 'Phòng khách'), 'tv', '', t.ip || '', '', '', '', '', '', '', t.id, 0, 0, 0, '', '', '', '', '').then(function(r) {
-                            ui.addNotification(null, E('p', (r && r.message) || 'Đã thêm TV!'), r && r.ok ? 'info' : 'warning');
+                            ui.addNotification(null, E('p', [(r && r.message) || 'Đã thêm TV!']), r && r.ok ? 'info' : 'warning');
                             if (r && r.ok) { closeModal(); refreshStatus(); }
                         });
                     })
@@ -741,7 +746,7 @@ return baseclass.extend({
                 irCtrlSel.innerHTML = '';
                 (controllers || []).forEach(function(c) {
                     if (c.kind === 'tuya_ir') {
-                        irCtrlSel.appendChild(E('option', { value: c.id }, 'Qua ' + c.name + ' (' + (c.room || '') + ')'));
+                        irCtrlSel.appendChild(E('option', { value: c.id }, ['Qua ' + c.name + ' (' + (c.room || '') + ')']));
                     }
                 });
             }

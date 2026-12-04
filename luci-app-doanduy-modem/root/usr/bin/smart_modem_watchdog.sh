@@ -188,7 +188,7 @@ send_tg_alert() {
     local text="$1"
     [ -z "$text" ] && return 0
     if [ -x /usr/bin/send_telegram ]; then
-        /usr/bin/send_telegram "$text" >/dev/null 2>&1 &
+        /usr/bin/send_telegram "$text" </dev/null >/dev/null 2>&1 8>&- &
         return 0
     fi
     local token=""
@@ -207,7 +207,7 @@ local f = io.open(outpath, 'w')
 if f then f:write('chat_id=' .. cid .. '&parse_mode=HTML&text=' .. enc); f:close() end
 LUAPOST
     if [ -f "$pfile" ]; then
-        ( curl -4 --http1.1 -s -m 8 -d @"$pfile" "https://api.telegram.org/bot${token}/sendMessage" >/dev/null 2>&1; rm -f "$pfile" 2>/dev/null ) &
+        ( curl -4 --http1.1 -s -m 8 -d @"$pfile" "https://api.telegram.org/bot${token}/sendMessage" >/dev/null 2>&1; rm -f "$pfile" 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
     fi
 }
 
@@ -776,7 +776,8 @@ preemptive_5g_handover() {
         if is_quectel_modem; then
             local serving_cell=""
             serving_cell=$(wd_at_cmd "$port" 'AT+QENG="servingcell"' 3 2>/dev/null)
-            eval "$(printf '%s\n' "$serving_cell" | awk -F',' '
+            IFS='|' read -r rsrp sinr <<EOF
+$(printf '%s\n' "$serving_cell" | awk -F',' '
                 {sub(/^[^:]*:[[:space:]]*/, "", $1)}
                 /"NR5G-NSA"/{for(i=1;i<=NF;i++)gsub(/[^0-9A-Za-z_-]/,"",$i); if(NF>=6 && $4!="65535"){nr_r=$5;nr_s=$6}}
                 /"NR5G-SA"/{for(i=1;i<=NF;i++){gsub(/[^0-9A-Za-z_-]/,"",$i); if($i=="NR5G-SA"){nr_r=$(i+10);nr_s=$(i+12)}}}
@@ -786,8 +787,10 @@ preemptive_5g_handover() {
                     s=(nr_s!="" && nr_s!="-32768" && nr_s!="32767" && nr_s!="-255" ? nr_s : lt_s);
                     if(r=="-32768"||r=="32767"||r=="-") r="";
                     if(s=="-32768"||s=="32767"||s=="-255"||s=="-") s="";
-                    printf "rsrp=%s sinr=%s", r, s
-                }')"
+                    gsub(/[^0-9-]/,"",r); gsub(/[^0-9-]/,"",s);
+                    printf "%s|%s\n", r, s
+                }')
+EOF
         else
             local gstatus=""
             gstatus=$(wd_at_cmd "$port" "AT!GSTATUS?" 3 2>/dev/null)
@@ -961,13 +964,13 @@ esac
 
 # --- CHẾ ĐỘ DAEMON CHẠY NGẦM LIÊN TỤC (CHỐNG TRÙNG LẶP VỚI KERNEL FLOCK SINGLETON) ---
 mkdir -p /var/lock /tmp 2>/dev/null
-exec 201>"$LOCK_FILE"
-if ! flock -n 201; then
+exec 8>"$LOCK_FILE"
+if ! flock -n 8; then
     exit 0
 fi
 echo "$MY_PID" > "$PID_FILE"
 SLEEP_PID=""
-trap '[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null; rm -f "$PID_FILE" 2>/dev/null; flock -u 201 2>/dev/null; exec 201>&-; exit 0' EXIT INT TERM
+trap '[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null; rm -f "$PID_FILE" 2>/dev/null; flock -u 8 2>/dev/null; exec 8>&-; exit 0' EXIT INT TERM
 
 FAIL_STREAK=0
 LAST_RECOVER_TS=0
@@ -1330,7 +1333,7 @@ while true; do
     if ! has_physical_modem_present; then
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
-        sleep 45 &
+        sleep 45 8>&- &
         SLEEP_PID=$!
         wait "$SLEEP_PID" 2>/dev/null || true
         SLEEP_PID=""
@@ -1371,7 +1374,7 @@ while true; do
         fi
     fi
 
-    sleep "$SLEEP_INTERVAL" &
+    sleep "$SLEEP_INTERVAL" 8>&- &
     SLEEP_PID=$!
     wait "$SLEEP_PID" 2>/dev/null || true
     SLEEP_PID=""

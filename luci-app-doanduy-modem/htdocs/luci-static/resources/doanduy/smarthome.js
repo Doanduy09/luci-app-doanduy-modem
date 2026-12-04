@@ -91,10 +91,10 @@ return baseclass.extend({
                     renderDeviceCards();
                 }
                 if (res && res.message) {
-                    ui.addNotification(null, E('p', res.message), res.ok ? 'info' : 'warning');
+                    ui.addNotification(null, E('p', [res.message]), res.ok ? 'info' : 'warning');
                 }
             }).catch(function(err) {
-                ui.addNotification(null, E('p', '❌ Lỗi điều khiển: ' + err), 'error');
+                ui.addNotification(null, E('p', ['❌ Lỗi điều khiển: ' + err]), 'error');
             });
         }
 
@@ -145,8 +145,8 @@ return baseclass.extend({
                 var isEditingDev = (state.editDevId === dev.id);
                 var cardHeader = E('div', { style: 'display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 10px;' }, [
                     E('div', {}, [
-                        E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, catIcon(dev.category) + ' ' + dev.name),
-                        E('div', { style: 'font-size: 11.5px; color: #64748b;' }, subMeta + aliasText)
+                        E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, [catIcon(dev.category) + ' ' + dev.name]),
+                        E('div', { style: 'font-size: 11.5px; color: #64748b;' }, [subMeta + aliasText])
                     ]),
                     E('div', { style: 'display: flex; gap: 5px; flex-shrink: 0;' }, [
                         mkBtn(isEditingDev ? '✖️' : '✏️ Sửa', 'font-size: 11px; padding: 3px 8px; color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff;', function() {
@@ -202,7 +202,7 @@ return baseclass.extend({
                                 var nm = edName.value.trim();
                                 if (!nm) { ui.addNotification(null, E('p', 'Nhập tên thiết bị trước khi lưu!'), 'warning'); return; }
                                 callSHUpdate(dev.id, nm, edRoom.value.trim() || 'Nhà', edCat.value, '', edAliases.value.trim()).then(function(r) {
-                                    ui.addNotification(null, E('p', (r && r.message) || 'Đã lưu & đồng bộ!'), (r && r.ok) ? 'info' : 'error');
+                                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã lưu & đồng bộ!']), (r && r.ok) ? 'info' : 'error');
                                     if (r && r.ok) {
                                         state.editDevId = null;
                                         refreshStatus();
@@ -221,8 +221,8 @@ return baseclass.extend({
                     var st = dev.state || { power: false, temp: 26, mode: 'cool', fan: 'auto', swing: false };
                     bodyNodes.push(E('div', { style: 'display: flex; align-items: center; justify-content: space-between; background: #f8fafc; padding: 10px 14px; border-radius: 8px; margin-bottom: 10px;' }, [
                         E('div', {}, [
-                            E('div', { style: 'font-size: 26px; font-weight: 850; color: #0284c7; line-height: 1.1;' }, String(st.temp || 26) + '°C'),
-                            E('div', { style: 'font-size: 11.5px; color: #64748b; margin-top: 2px;' }, (st.power ? '🟢 Đang BẬT' : '⚪ Đang TẮT') + ' • ' + (st.mode || 'cool').toUpperCase() + ' • Gió ' + (st.fan || 'auto'))
+                            E('div', { style: 'font-size: 26px; font-weight: 850; color: #0284c7; line-height: 1.1;' }, [String(st.temp || 26) + '°C']),
+                            E('div', { style: 'font-size: 11.5px; color: #64748b; margin-top: 2px;' }, [(st.power ? '🟢 Đang BẬT' : '⚪ Đang TẮT') + ' • ' + (st.mode || 'cool').toUpperCase() + ' • Gió ' + (st.fan || 'auto')])
                         ]),
                         E('div', { style: 'display: flex; gap: 6px;' }, [
                             mkBtn('❄️ Bật', st.power ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
@@ -287,7 +287,7 @@ return baseclass.extend({
                             dev.web_url ? mkBtn('🌐 Mở Camera', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() { window.open(dev.web_url, '_blank', 'noopener'); }) : E('span', {}),
                             dev.rtsp_url ? mkBtn('📋 Copy RTSP', 'font-size: 12px;', function() {
                                 if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(dev.rtsp_url);
-                                ui.addNotification(null, E('p', '📋 Đã chép link RTSP: ' + dev.rtsp_url), 'info');
+                                ui.addNotification(null, E('p', ['📋 Đã chép link RTSP: ' + dev.rtsp_url]), 'info');
                             }) : E('span', {}),
                             mkBtn('🩺 Ping', 'font-size: 12px;', function() { sendCtrl(dev.id, 'ping'); })
                         ])
@@ -325,9 +325,9 @@ return baseclass.extend({
                         mkBtn('➕ Thêm Nút Mới', 'font-size: 11.5px;', function() {
                             var lbl = prompt('Nhập tên nút mới (VD: Hẹn giờ 2h, Đèn LED):');
                             if (!lbl || !lbl.trim()) return;
-                            ui.addNotification(null, E('p', '📡 Chĩa remote vào S06 Pro bấm nút [' + lbl.trim() + '] trong 12s...'), 'info');
+                            ui.addNotification(null, E('p', ['📡 Chĩa remote vào S06 Pro bấm nút [' + lbl.trim() + '] trong 12s...']), 'info');
                             callSHLearn(dev.id, '', lbl.trim()).then(function(r) {
-                                ui.addNotification(null, E('p', (r && r.message) || 'Xong!'), r && r.ok ? 'info' : 'error');
+                                ui.addNotification(null, E('p', [(r && r.message) || 'Xong!']), r && r.ok ? 'info' : 'error');
                                 if (r && r.device) {
                                     for (var i = 0; i < state.devices.length; i++) {
                                         if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
@@ -347,9 +347,9 @@ return baseclass.extend({
                         var bp = inLearn ? '📡 ' : (btn.base64 ? '✅ ' : (btn.proto ? '⚡ ' : '❔ '));
                         kpad.appendChild(mkBtn(bp + btn.label, 'font-size: 12px; padding: 7px 6px;' + bs, function() {
                             if (inLearn) {
-                                ui.addNotification(null, E('p', '📡 Chĩa remote vào S06 bấm nút [' + btn.label + '] trong 12s...'), 'info');
+                                ui.addNotification(null, E('p', ['📡 Chĩa remote vào S06 bấm nút [' + btn.label + '] trong 12s...']), 'info');
                                 callSHLearn(dev.id, btn.id, btn.label).then(function(r) {
-                                    ui.addNotification(null, E('p', (r && r.message) || 'Xong!'), r && r.ok ? 'info' : 'error');
+                                    ui.addNotification(null, E('p', [(r && r.message) || 'Xong!']), r && r.ok ? 'info' : 'error');
                                     if (r && r.device) {
                                         for (var i = 0; i < state.devices.length; i++) {
                                             if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
@@ -413,7 +413,7 @@ return baseclass.extend({
                     if (isAddingAct) {
                         bodyNodes.push(createActionForm(dev.ip || '', function(newAct) {
                             callSHSaveAct(dev.id, newAct.id, newAct.label, newAct.icon, newAct.kind, newAct.url, newAct.body, newAct.ip, newAct.port, newAct.payload, newAct.dp, newAct.dp_val, newAct.style).then(function(r) {
-                                ui.addNotification(null, E('p', (r && r.message) || 'Đã thêm lệnh!'), r && r.ok ? 'info' : 'error');
+                                ui.addNotification(null, E('p', [(r && r.message) || 'Đã thêm lệnh!']), r && r.ok ? 'info' : 'error');
                                 if (r && r.ok && r.device) {
                                     for (var i = 0; i < state.devices.length; i++) {
                                         if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
@@ -458,7 +458,7 @@ return baseclass.extend({
                 }
                 vhNodes.push(E('span', {
                     style: 'font-size: 11.5px; font-weight: 650; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 3px 9px; border-radius: 999px;'
-                }, vhText));
+                }, [vhText]));
             }
 
             ctrlStrip.appendChild(E('div', {
@@ -504,22 +504,22 @@ return baseclass.extend({
                 }
 
                 var subChildren = [
-                    E('div', { style: 'font-size: 11.5px; color: #334155; font-weight: 600; margin-top: 5px;' }, metaLine),
-                    E('div', { style: 'font-size: 11.5px; color: ' + (ok ? '#15803d' : '#b91c1c') + '; font-weight: 700; margin-top: 3px;' }, detailLine)
+                    E('div', { style: 'font-size: 11.5px; color: #334155; font-weight: 600; margin-top: 5px;' }, [metaLine]),
+                    E('div', { style: 'font-size: 11.5px; color: ' + (ok ? '#15803d' : '#b91c1c') + '; font-weight: 700; margin-top: 3px;' }, [detailLine])
                 ];
                 if (isVoice && c.last_text) {
                     var lt = c.last_text.length > 38 ? (c.last_text.slice(0, 38) + '…') : c.last_text;
-                    subChildren.push(E('div', { style: 'font-size: 11px; color: #475569; margin-top: 3px;' }, '💬 Vừa nói: "' + lt + '"'));
+                    subChildren.push(E('div', { style: 'font-size: 11px; color: #475569; margin-top: 3px;' }, ['💬 Vừa nói: "' + lt + '"']));
                 }
 
                 cardsGrid.appendChild(E('div', {
                     style: 'padding: 10px 12px; border-radius: 9px; border: 1.5px solid ' + cardBorder + '; background: ' + cardBg + ';'
                 }, [
                     E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;' }, [
-                        E('span', { style: 'font-size: 13px; font-weight: 800; color: #0f172a;' }, icon + ' ' + c.name),
+                        E('span', { style: 'font-size: 13px; font-weight: 800; color: #0f172a;' }, [icon + ' ' + c.name]),
                         E('span', {
                             style: 'font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 999px; background: ' + badgeBg + '; color: #ffffff; white-space: nowrap;'
-                        }, badgeTxt)
+                        }, [badgeTxt])
                     ])
                 ].concat(subChildren)));
             });
@@ -536,14 +536,14 @@ return baseclass.extend({
                 var ipIn = E('input', { type: 'text', class: 'cbi-input-text', value: c.ip || '', style: 'width: 120px; font-size: 12px;' });
                 var roomIn = E('input', { type: 'text', class: 'cbi-input-text', value: c.room || '', style: 'width: 110px; font-size: 12px;' });
                 ctrlManagerBox.appendChild(E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 8px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; background: #f8fafc;' }, [
-                    E('span', { style: 'font-weight: 750; font-size: 12.5px; min-width: 205px;' }, (ok ? '🟢 ' : '🔴 ') + ((c.kind === 'esp32_voice') ? '🎙️ ' : '📡 ') + c.name),
+                    E('span', { style: 'font-weight: 750; font-size: 12.5px; min-width: 205px;' }, [(ok ? '🟢 ' : '🔴 ') + ((c.kind === 'esp32_voice') ? '🎙️ ' : '📡 ') + c.name]),
                     ipIn,
                     roomIn,
-                    (c.kind === 'tuya_ir') ? keyIn : E('span', { style: 'font-size: 11.5px; color: #64748b;' }, c.status_label || 'UDP Voice Port 8995'),
+                    (c.kind === 'tuya_ir') ? keyIn : E('span', { style: 'font-size: 11.5px; color: #64748b;' }, [c.status_label || 'UDP Voice Port 8995']),
                     mkBtn('💾 Lưu', 'font-size: 11.5px; padding: 4px 10px;', function() {
                         callSHSaveCtrl(c.id, c.kind, c.name, roomIn.value.trim(), ipIn.value.trim(), c.mac || '', c.device_id || '', keyIn.value.trim(), c.control_type || 1).then(function(r) {
                             keyIn.value = '';
-                            ui.addNotification(null, E('p', (r && r.message) || 'Đã lưu!'), r && r.ok ? 'info' : 'error');
+                            ui.addNotification(null, E('p', [(r && r.message) || 'Đã lưu!']), r && r.ok ? 'info' : 'error');
                             refreshStatus();
                         });
                     }),
@@ -585,8 +585,8 @@ return baseclass.extend({
             pending.forEach(function(it) {
                 listWrap.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: #ffffff; border: 1px solid #a7f3d0; border-radius: 8px; flex-wrap: wrap;' }, [
                     E('div', { style: 'flex: 1; min-width: 170px;' }, [
-                        E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0f172a;' }, catIcon(it.suggested_category) + ' ' + (it.suggested_name || it.ip)),
-                        E('div', { style: 'font-size: 11px; color: #475569; margin-top: 2px;' }, (it.detected_kind || '') + ' • ' + it.ip + (it.via_node ? (' • 📡 ' + it.via_node) : ''))
+                        E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0f172a;' }, [catIcon(it.suggested_category) + ' ' + (it.suggested_name || it.ip)]),
+                        E('div', { style: 'font-size: 11px; color: #475569; margin-top: 2px;' }, [(it.detected_kind || '') + ' • ' + it.ip + (it.via_node ? (' • 📡 ' + it.via_node) : '')])
                     ]),
                     mkBtn('➕ Thêm Ngay', 'background: #059669; color: #ffffff; border-color: #059669; font-size: 11.5px; padding: 5px 10px;', function() {
                         openAddModal('auto', false, it);

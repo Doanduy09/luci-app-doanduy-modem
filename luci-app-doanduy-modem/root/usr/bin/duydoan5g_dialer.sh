@@ -405,7 +405,7 @@ safe_at_once() {
     case "$port" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             (
-                exec 8>&-
+                exec 7>&- 8>&-
                 acquire_fd_lock 9 3 || true
                 export _MODEM_AT_LOCKED=1
                 if [ -x /usr/bin/read_pcie_sms.lua ]; then
@@ -420,7 +420,7 @@ safe_at_once() {
             ;;
         *)
             (
-                exec 8>&-
+                exec 7>&- 8>&-
                 acquire_fd_lock 9 3 || true
                 export _MODEM_AT_LOCKED=1
                 if command -v stty >/dev/null 2>&1; then
@@ -807,23 +807,26 @@ write_modem_meta() {
     if [ "$MODE" != "phone_dhcp" ] && [ -c "$AT_PORT" ]; then
         m_imei=$(safe_at_once "$AT_PORT" "AT+CGSN" | grep -oE '[0-9]{15}' | head -n 1)
     fi
-    local safe_q="tr -d '\\047\\042\\015\\012\\073\\134\\140\\044'"
-    cat <<EOF > "/tmp/duydoan5g_modem_meta_${interface}"
-META_IFACE='$(printf '%s' "$interface" | eval "$safe_q")'
-META_IFNAME='$(printf '%s' "$IFNAME" | eval "$safe_q")'
-META_DRV='$(printf '%s' "$NET_DRV" | eval "$safe_q")'
-META_MODE='$(printf '%s' "$MODE" | eval "$safe_q")'
-META_VENDOR='$(printf '%s' "$MODEM_VENDOR" | eval "$safe_q")'
-META_PLATFORM='$(printf '%s' "$MODEM_PLATFORM" | eval "$safe_q")'
-META_AT_PORT='$(printf '%s' "$AT_PORT" | eval "$safe_q")'
-META_CTRL_DEV='$(printf '%s' "$CTRL_DEV" | eval "$safe_q")'
-META_USB_VID='$(printf '%s' "$USB_VID" | eval "$safe_q")'
-META_USB_PID='$(printf '%s' "$USB_PID" | eval "$safe_q")'
-META_MODEL='$(printf '%s' "${m_model:-$usb_mfg}" | eval "$safe_q")'
-META_REV='$(printf '%s' "$m_rev" | eval "$safe_q")'
-META_IMEI='$(printf '%s' "$m_imei" | eval "$safe_q")'
+    san_meta() { printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044'; }
+    local meta_tmp="/tmp/.duydoan5g_modem_meta_${interface}.$$"
+    cat <<EOF > "$meta_tmp"
+META_IFACE='$(san_meta "$interface")'
+META_IFNAME='$(san_meta "$IFNAME")'
+META_DRV='$(san_meta "$NET_DRV")'
+META_MODE='$(san_meta "$MODE")'
+META_VENDOR='$(san_meta "$MODEM_VENDOR")'
+META_PLATFORM='$(san_meta "$MODEM_PLATFORM")'
+META_AT_PORT='$(san_meta "$AT_PORT")'
+META_CTRL_DEV='$(san_meta "$CTRL_DEV")'
+META_USB_VID='$(san_meta "$USB_VID")'
+META_USB_PID='$(san_meta "$USB_PID")'
+META_MODEL='$(san_meta "${m_model:-$usb_mfg}")'
+META_REV='$(san_meta "$m_rev")'
+META_IMEI='$(san_meta "$m_imei")'
 EOF
-    cp -f "/tmp/duydoan5g_modem_meta_${interface}" /tmp/duydoan5g_modem_meta 2>/dev/null || true
+    mv -f "$meta_tmp" "/tmp/duydoan5g_modem_meta_${interface}" 2>/dev/null || true
+    cp -f "/tmp/duydoan5g_modem_meta_${interface}" "/tmp/.duydoan5g_modem_meta.$$" 2>/dev/null && \
+        mv -f "/tmp/.duydoan5g_modem_meta.$$" /tmp/duydoan5g_modem_meta 2>/dev/null || true
 }
 
 log_ca_aggregation_status() {
@@ -1137,7 +1140,7 @@ apply_carrier_ipv6_route_mtu() {
     has_g6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)
     [ -n "$has_g6" ] || return 0
 
-    if [ -f "$LOG_FILE" ]; then
+    if [ -n "${LOG_FILE:-}" ] && [ -f "$LOG_FILE" ]; then
         v6_mtu=$(sed -n 's/.*ipv6 mtu[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$LOG_FILE" 2>/dev/null | tail -n 1)
     fi
     case "$v6_mtu" in ''|*[!0-9]*) v6_mtu="" ;; esac
@@ -1347,8 +1350,11 @@ run_native_qmi() {
     esac
     [ -n "$v4$v6" ] || return 1
 
+    if ! publish_netifd_up "$v4" "${m4:-255.255.255.252}" "$gw4" "$v6" "${m6:-64}" "$gw6" "$dns"; then
+        stop_qmi_sessions
+        return 1
+    fi
     rm -f "$DIALING_FLAG"
-    publish_netifd_up "$v4" "${m4:-255.255.255.252}" "$gw4" "$v6" "${m6:-64}" "$gw6" "$dns"
     logger -t duydoan5g "Connected via QMI. IPv4: $v4, IPv6: $v6"
 
     local failed_checks=0 healthy
@@ -1601,7 +1607,7 @@ reexec_on_vanish() {
     exec 7>&-
     # The replacement opens a fresh descriptor for this same lock file.
     exec 8>&-
-    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "$pincode" "$username" "$password" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device"
+    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device"
 }
 
 run_mtk_pcie_dial() {

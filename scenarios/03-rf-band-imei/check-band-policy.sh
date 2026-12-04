@@ -59,20 +59,29 @@ touch "$fixture/empty"
 if restore_quectel_policy /dev/test; then exit 1; fi
 [ ! -s "$fixture/writes" ]
 
-# BusyBox flock must never be called with unsupported -w
+# BusyBox flock must never be called with unsupported -w, and AT output must never be eval'd
 ! grep -q 'flock .*-w' "$source_file"
+! grep -qE '(^|[[:space:];])eval[[:space:]]' "$source_file"
 grep -q 'nr5g_disable_mode",0' "$source_file"
 
-# Quectel QENG parser handles spaced NR5G-NSA and filters 65535/-32768 placeholders
+# Quectel QENG parser handles spaced NR5G-NSA, filters 65535/-32768 placeholders, and resists shell injection
 sed -n '/^parse_quectel_qeng()/,/^}/p' "$source_file" > "$fixture/qeng.sh"
 . "$fixture/qeng.sh"
 lte_band=''; nr_band=''; nr_pci=''
-eval "$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A,-79,-17,-42,19
-+QENG: "NR5G-NSA",452,04,65535,-32768,-32768,-32768')"
+IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
+$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A,-79,-17,-42,19
++QENG: "NR5G-NSA",452,04,65535,-32768,-32768,-32768')
+EOF
 [ "$lte_band" = '3' ] && [ "$lte_pci" = '27' ] && [ -z "$nr_pci" ] && [ -z "$nr_band" ]
-eval "$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A,-79,-10,-42,19
-+QENG: "NR5G-NSA",452,04,121,-95,18,-10,518400,41,12,1')"
+IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
+$(parse_quectel_qeng '+QENG: "LTE","FDD",452,04,9068303,27,1700,3,5,5,657A,-79,-10,-42,19
++QENG: "NR5G-NSA",452,04,121,-95,18,-10,518400,41,12,1')
+EOF
 [ "$nr_band" = '41' ] && [ "$nr_pci" = '121' ] && [ "$nr_rsrp" = '-95' ]
+IFS='|' read -r lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr nr_pci nr_rsrp nr_sinr nr_arfcn nr_band <<EOF
+$(parse_quectel_qeng "+QENG: \"LTE\",\"FDD\",452,04,\$(touch \"$fixture/pwned\"),27,1700,3,5,5,657A,-79,-10,-42,19")
+EOF
+[ ! -e "$fixture/pwned" ] && [ "$lte_pci" = '27' ] && [ "$lte_band" = '3' ]
 
 # doanduy-modem-port must resolve sibling AT port on matched USB device when META_AT_PORT is empty (and print it to stdout)
 port_bin="$(dirname "$source_file")/../../bin/doanduy-modem-port"
