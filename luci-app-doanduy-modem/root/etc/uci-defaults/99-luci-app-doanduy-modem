@@ -215,6 +215,7 @@ if [ "$is_l2_tunnel_node" -eq 0 ]; then
     /etc/init.d/doanduy_mesh start >/dev/null 2>&1
 fi
 /etc/init.d/doanduy_ts_recover enable 2>/dev/null
+[ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 || true
 /etc/init.d/doanduy_auto enable 2>/dev/null
 [ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')

@@ -4,14 +4,43 @@
 START=75
 STOP=10
 
+_block_tailscale_boot() {
+	if [ -x /etc/init.d/tailscale ]; then
+		/etc/init.d/tailscale disable >/dev/null 2>&1 || true
+	fi
+	rm -f /etc/rc.d/S*tailscale 2>/dev/null || true
+	sync
+	if [ -x /usr/bin/doanduy_remote_auto.sh ]; then
+		/usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 || true
+	fi
+	# RO-overlay defense-in-depth: if S*tailscale could NOT be unlinked AND /etc/init.d/tailscale is unpatched stock,
+	# shadow /etc/init.d/tailscale with a tmpfs no-op boot stub via VFS bind-mount BEFORE procd invokes S80tailscale!
+	local _s _still_linked=0
+	for _s in /etc/rc.d/S*tailscale; do
+		if [ -e "$_s" ] || [ -L "$_s" ]; then
+			_still_linked=1
+			break
+		fi
+	done
+	if [ "$_still_linked" = "1" ] && [ -f /etc/init.d/tailscale ] && ! grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null; then
+		cat << 'TS_BLOCK_EOF' > /var/run/doanduy_ts_blocked.init
+#!/bin/sh /etc/rc.common
+USE_PROCD=1
+START=99
+STOP=10
+boot() { return 0; }
+start_service() { return 0; }
+stop_service() { killall -9 tailscaled 2>/dev/null || true; }
+TS_BLOCK_EOF
+		chmod 755 /var/run/doanduy_ts_blocked.init 2>/dev/null || true
+		mount -o bind /var/run/doanduy_ts_blocked.init /etc/init.d/tailscale 2>/dev/null || true
+	fi
+}
+
 boot() {
 	rm -f /var/run/doanduy_ts_auth_boot 2>/dev/null || true
 	if [ -f /etc/config/tailscale_disabled ]; then
-		if [ -x /etc/init.d/tailscale ]; then
-			/etc/init.d/tailscale disable >/dev/null 2>&1 || true
-		fi
-		rm -f /etc/rc.d/S*tailscale 2>/dev/null || true
-		sync
+		_block_tailscale_boot
 		if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
 			/usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1 || true
 		fi
@@ -19,9 +48,8 @@ boot() {
 	fi
 	if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
 		if ! /usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1; then
-			# Inconclusive/failed recovery: enforce boot gate (plus start_service() guard on RO overlay!) so S80tailscale CANNOT activate unresolved state!
-			rm -f /etc/rc.d/S*tailscale 2>/dev/null || true
-			sync
+			# Inconclusive/failed recovery: enforce boot gate (plus RO-overlay bind-mount fallback) so S80tailscale CANNOT activate unresolved state!
+			_block_tailscale_boot
 		fi
 	fi
 }

@@ -37,7 +37,7 @@ else
 fi
 
 TS_TO_MODE="sh"
-if command -v lua >/dev/null 2>&1 && lua -e 'local n=require("nixio"); assert(n.fork and n.setsid and n.execp and n.kill and n.waitpid and n.pipe and n.nanosleep)' >/dev/null 2>&1; then
+if command -v lua >/dev/null 2>&1 && printf 'local n=require("nixio"); assert(arg and arg[1]=="ok" and n.fork and n.setsid and n.execp and n.kill and n.waitpid and n.pipe and n.nanosleep and n.open and n.dup and n.stdin)\n' | lua - ok >/dev/null 2>&1; then
 	TS_TO_MODE="nixio"
 elif command -v setsid >/dev/null 2>&1; then
 	TS_TO_MODE="setsid"
@@ -49,88 +49,102 @@ elif command -v timeout >/dev/null 2>&1; then
 	fi
 fi
 
-# Hard-deadline process-group executor for EVERY synchronous Tailscale CLI/service call under LOCK_FILE (closes FD 8/9, kills entire process group including iptables/cleanup descendants!)
+# Hard-deadline process-group executor for EVERY synchronous Tailscale CLI/service call under LOCK_FILE
+# (uses Lua stdin script `lua -` so Lua 5.1 populates `arg[]`, closes FD 8/9, kills & drains entire process group even on early leader exit for service calls!)
 run_ts_bounded() {
 	local secs="$1"; shift
 	local _rc=0 _is_svc=0
 	case "$1" in /etc/init.d/tailscale) _is_svc=1 ;; esac
 	case "$TS_TO_MODE" in
 		nixio)
-			lua -e '
-				local n = require("nixio")
-				local unpack = table.unpack or unpack
-				local secs = tonumber(arg[1]) or 5
-				local cmd = arg[2]
-				local args = {}
-				for i = 3, #arg do args[#args + 1] = arg[i] end
-				local function mono()
-					local f = io.open("/proc/uptime", "r")
-					if f then
-						local s = f:read("*l"); f:close()
-						local v = s and tonumber(s:match("^([%d%.]+)"))
-						if v then return v end
-					end
-					return nil
-				end
-				local rfd, wfd = n.pipe()
-				if not rfd then os.exit(125) end
-				local pid = n.fork()
-				if not pid then os.exit(125) end
-				if pid == 0 then
-					rfd:close()
-					n.setsid()
-					wfd:write("R")
-					wfd:close()
-					n.execp(cmd, unpack(args))
-					os.exit(127)
-				end
-				wfd:close()
-				rfd:read(1)
-				rfd:close()
-				local start_m = mono()
-				local ticks, max_ticks, rc = 0, math.max(1, math.floor(secs * 10)), nil
-				while true do
-					local wp, st, code = n.waitpid(pid, "nohang")
-					if wp and wp ~= 0 then
-						if st == "exited" then rc = tonumber(code) or 0
-						elseif st == "signaled" or st == "killed" then rc = 128 + (tonumber(code) or 9)
-						else rc = 1 end
-						break
-					elseif wp == nil then
-						rc = 1
-						break
-					end
-					local cur_m = start_m and mono() or nil
-					if (cur_m and (cur_m - start_m) >= secs) or (ticks >= max_ticks) then
-						n.kill(-pid, 15)
-						local reaped = false
-						for _ = 1, 10 do
-							local wp2 = n.waitpid(pid, "nohang")
-							if wp2 ~= false and wp2 ~= 0 then reaped = true; break end
-							n.nanosleep(0, 100000000)
-						end
-						n.kill(-pid, 9)
-						for _ = 1, 20 do
-							if not reaped then
-								local wp3 = n.waitpid(pid, "nohang")
-								if wp3 ~= false and wp3 ~= 0 then reaped = true end
-							end
-							if reaped and not n.kill(-pid, 0) then break end
-							n.kill(-pid, 9)
-							n.nanosleep(0, 50000000)
-						end
-						rc = 124
-						break
-					end
-					n.nanosleep(0, 100000000)
-					ticks = ticks + 1
-				end
-				os.exit(rc or 1)
-			' -- "$secs" "$@" </dev/null 8>&- 9>&-
+			lua - "$_is_svc" "$secs" "$@" 8>&- 9>&- << 'TS_PGRP_LUA_EOF'
+local n = require("nixio")
+local unpack = table.unpack or unpack
+local drain = (arg[1] == "1")
+local secs = tonumber(arg[2]) or 5
+local cmd = arg[3]
+local args = {}
+for i = 4, #arg do args[#args + 1] = arg[i] end
+local function mono()
+	local f = io.open("/proc/uptime", "r")
+	if f then
+		local s = f:read("*l"); f:close()
+		local v = s and tonumber(s:match("^([%d%.]+)"))
+		if v then return v end
+	end
+	return nil
+end
+local rfd, wfd = n.pipe()
+if not rfd then os.exit(125) end
+local pid = n.fork()
+if not pid then os.exit(125) end
+if pid == 0 then
+	rfd:close()
+	n.setsid()
+	local dn = n.open("/dev/null", "r")
+	if dn then n.dup(dn, n.stdin); dn:close() end
+	wfd:write("R")
+	wfd:close()
+	n.execp(cmd, unpack(args))
+	os.exit(127)
+end
+wfd:close()
+rfd:read(1)
+rfd:close()
+local start_m = mono()
+local ticks, max_ticks, rc, reaped, timed_out = 0, math.max(1, math.floor(secs * 10)), nil, false, false
+while true do
+	local wp, st, code = n.waitpid(pid, "nohang")
+	if wp and wp ~= 0 then
+		reaped = true
+		if st == "exited" then rc = tonumber(code) or 0
+		elseif st == "signaled" or st == "killed" then rc = 128 + (tonumber(code) or 9)
+		else rc = 1 end
+		break
+	elseif wp == nil then
+		reaped = true
+		rc = 1
+		break
+	end
+	local cur_m = start_m and mono() or nil
+	if (cur_m and (cur_m - start_m) >= secs) or (ticks >= max_ticks) then
+		timed_out = true
+		rc = 124
+		break
+	end
+	n.nanosleep(0, 100000000)
+	ticks = ticks + 1
+end
+if timed_out or (drain and n.kill(-pid, 0)) then
+	n.kill(-pid, 15)
+	for _ = 1, 10 do
+		if not reaped then
+			local wp2 = n.waitpid(pid, "nohang")
+			if wp2 ~= false and wp2 ~= 0 then reaped = true end
+		end
+		if reaped and not n.kill(-pid, 0) then break end
+		n.nanosleep(0, 100000000)
+	end
+	n.kill(-pid, 9)
+	for _ = 1, 20 do
+		if not reaped then
+			local wp3 = n.waitpid(pid, "nohang")
+			if wp3 ~= false and wp3 ~= 0 then reaped = true end
+		end
+		if reaped and not n.kill(-pid, 0) then break end
+		n.kill(-pid, 9)
+		n.nanosleep(0, 50000000)
+	end
+	if not reaped or n.kill(-pid, 0) then
+		rc = 124
+	end
+end
+os.exit(rc or 1)
+TS_PGRP_LUA_EOF
 			_rc=$?
 			;;
 		setsid|sh)
-			local _pid="" _t=0 _w=0 _use_sid=0
+			local _pid="" _t=0 _w=0 _use_sid=0 _timed=0
 			if [ "$TS_TO_MODE" = "setsid" ]; then
 				_use_sid=1
 				setsid "$@" </dev/null 8>&- 9>&- &
@@ -140,6 +154,7 @@ run_ts_bounded() {
 			_pid=$!
 			while kill -0 "$_pid" 2>/dev/null; do
 				if [ "$_t" -ge "$secs" ]; then
+					_timed=1
 					if [ "$_use_sid" = "1" ]; then
 						kill -TERM "-$_pid" 2>/dev/null || true
 					fi
@@ -150,22 +165,31 @@ run_ts_bounded() {
 					fi
 					kill -KILL "$_pid" 2>/dev/null || true
 					wait "$_pid" 2>/dev/null || true
-					if [ "$_use_sid" = "1" ]; then
-						while [ "$_w" -lt 10 ] && kill -0 "-$_pid" 2>/dev/null; do
-							kill -KILL "-$_pid" 2>/dev/null || true
-							usleep 100000 2>/dev/null || sleep 1
-							_w=$((_w + 1))
-						done
-					fi
 					_rc=124
 					break
 				fi
 				sleep 1
 				_t=$((_t + 1))
 			done
-			if [ "$_rc" -eq 0 ]; then
+			if [ "$_timed" = "0" ]; then
 				wait "$_pid"
 				_rc=$?
+			fi
+			if [ "$_use_sid" = "1" ] && { [ "$_timed" = "1" ] || { [ "$_is_svc" = "1" ] && kill -0 "-$_pid" 2>/dev/null; }; }; then
+				if [ "$_timed" = "0" ]; then
+					kill -TERM "-$_pid" 2>/dev/null || true
+					sleep 1
+					kill -KILL "-$_pid" 2>/dev/null || true
+				fi
+				_w=0
+				while [ "$_w" -lt 20 ] && kill -0 "-$_pid" 2>/dev/null; do
+					kill -KILL "-$_pid" 2>/dev/null || true
+					usleep 50000 2>/dev/null || sleep 1
+					_w=$((_w + 1))
+				done
+				if kill -0 "-$_pid" 2>/dev/null; then
+					_rc=124
+				fi
 			fi
 			;;
 		k)    timeout -k 2 "$secs" "$@" </dev/null 8>&- 9>&- ; _rc=$? ;;
@@ -272,7 +296,8 @@ enable_tailscale_verified() {
 	return 0
 }
 
-# Strict JSON parser verifying ZERO registered procd tailscale instances (fails closed on missing ubus while procd runs, ubus error, or malformed JSON!)
+# Strict RFC-8259 JSON parser (lua-cjson) verifying ZERO registered procd tailscale instances:
+# - Fails closed when procd is running without ubus, ubus errors, trailing garbage, comments, explicit null, arrays, or unexpected top-level keys!
 procd_tailscale_instances_absent() {
 	local _svc_json="" _compact=""
 	if ! command -v ubus >/dev/null 2>&1; then
@@ -281,21 +306,31 @@ procd_tailscale_instances_absent() {
 	fi
 	_svc_json=$(run_ts_bounded 2 ubus call service list '{"name":"tailscale"}' 2>/dev/null) || return 1
 	[ -n "$_svc_json" ] || return 1
-	if command -v ucode >/dev/null 2>&1; then
-		printf '%s' "$_svc_json" | ucode -e '
-			import { stdin } from "fs";
-			let raw = stdin.read("all");
-			let d = null;
-			try { d = json(raw); } catch(e) { exit(2); }
-			if (type(d) != "object") exit(2);
-			let ts = d.tailscale;
-			if (ts == null) exit(0);
-			if (type(ts) != "object") exit(2);
-			let inst = ts.instances;
-			if (inst == null) exit(0);
-			if (type(inst) != "object") exit(2);
-			exit(length(keys(inst)) == 0 ? 0 : 1);
-		' >/dev/null 2>&1
+	if command -v lua >/dev/null 2>&1 && printf 'require("cjson")\n' | lua - >/dev/null 2>&1; then
+		lua - "$_svc_json" 8>&- 9>&- >/dev/null 2>&1 << 'TS_PROCD_LUA_EOF'
+local cjson = require("cjson")
+pcall(cjson.decode_invalid_numbers, false)
+local raw = arg[1] or ""
+if not raw:match("^%s*{.*}%s*$") then os.exit(2) end
+local ok, d = pcall(cjson.decode, raw)
+if not ok or type(d) ~= "table" then os.exit(2) end
+if next(d) == nil then os.exit(0) end
+for k in pairs(d) do
+	if k ~= "tailscale" then os.exit(2) end
+end
+local ts = d.tailscale
+if type(ts) ~= "table" then os.exit(2) end
+if raw:match('"tailscale"%s*:%s*%[') then os.exit(2) end
+for k in pairs(ts) do
+	if type(k) ~= "string" then os.exit(2) end
+end
+local inst = ts.instances
+if inst == nil then os.exit(0) end
+if type(inst) ~= "table" then os.exit(2) end
+if raw:match('"instances"%s*:%s*%[') then os.exit(2) end
+if next(inst) == nil then os.exit(0) end
+os.exit(1)
+TS_PROCD_LUA_EOF
 		return $?
 	fi
 	_compact=$(printf '%s' "$_svc_json" | tr -d ' \t\r\n')
@@ -448,14 +483,25 @@ read_kv() {
 	printf '%s' "$v"
 }
 
-# Error-aware metadata KV reader: fails closed on unreadable file, awk error, OR missing key!
-read_kv_strict() {
+# Error-aware metadata KV reader: returns 0 (found), 2 (key absent), or 1 (I/O / awk error)!
+read_kv_opt() {
 	[ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] || return 1
-	local v=""
-	v=$(awk -v k="$2" 'BEGIN{FS="="} {k0=$1; gsub(/^[ \t]+|[ \t]+$/,"",k0); if(k0==k){found=1; val=substr($0,index($0,"=")+1); gsub(/\r/,"",val)}} END{if(!found) exit 2; printf "%s", val}' "$1" 2>/dev/null) || return 1
+	local v="" _rc=0
+	v=$(awk -v k="$2" 'BEGIN{FS="="} {k0=$1; gsub(/^[ \t]+|[ \t]+$/,"",k0); if(k0==k){found=1; val=substr($0,index($0,"=")+1); gsub(/\r/,"",val)}} END{if(!found) exit 2; printf "%s", val}' "$1" 2>/dev/null)
+	_rc=$?
+	if [ "$_rc" -eq 2 ]; then
+		return 2
+	elif [ "$_rc" -ne 0 ]; then
+		return 1
+	fi
 	case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
 	printf '%s' "$v"
 	return 0
+}
+
+# Error-aware mandatory metadata KV reader: fails closed on unreadable file, awk error, OR missing key!
+read_kv_strict() {
+	read_kv_opt "$1" "$2" || return 1
 }
 
 read_tailscale_key() {
@@ -471,22 +517,70 @@ read_tailscale_key() {
 	printf '%s' "$val"
 }
 
+# Strict RFC-8259 reader for doanduy_vault_multi.json tailscale_auth_key property:
+# Outputs "1\t<val>" when key property exists, "0\t" when valid JSON object has no tailscale_auth_key property (e.g. camera-only update), or returns 1 on error/corrupt JSON!
+read_multi_vault_ts_key_strict() {
+	local _mf="$1"
+	[ ! -L "$_mf" ] && [ -f "$_mf" ] && [ -r "$_mf" ] || return 1
+	if command -v lua >/dev/null 2>&1 && printf 'require("cjson")\n' | lua - >/dev/null 2>&1; then
+		lua - "$_mf" 8>&- 9>&- 2>/dev/null << 'TS_MULTI_LUA_EOF'
+local cjson = require("cjson")
+pcall(cjson.decode_invalid_numbers, false)
+local f = io.open(arg[1], "r")
+if not f then os.exit(1) end
+local raw = f:read("*a")
+f:close()
+if not raw or not raw:match("^%s*{.*}%s*$") then os.exit(1) end
+local ok, d = pcall(cjson.decode, raw)
+if not ok or type(d) ~= "table" then os.exit(1) end
+local v = d.tailscale_auth_key
+if v == nil then
+	io.write("0:")
+	os.exit(0)
+end
+if type(v) ~= "string" then os.exit(1) end
+io.write("1:" .. v)
+os.exit(0)
+TS_MULTI_LUA_EOF
+		return $?
+	fi
+	if command -v ucode >/dev/null 2>&1; then
+		ucode -e '
+			import { readfile } from "fs";
+			let raw = readfile(ARGV[0]);
+			if (raw == null) exit(1);
+			let d = null;
+			try { d = json(raw); } catch(e) { exit(1); }
+			if (type(d) != "object") exit(1);
+			if (!exists(d, "tailscale_auth_key")) { printf("0:"); exit(0); }
+			if (type(d.tailscale_auth_key) != "string") exit(1);
+			printf("1:%s", d.tailscale_auth_key);
+			exit(0);
+		' "$_mf" 8>&- 9>&- 2>/dev/null
+		return $?
+	fi
+	return 1
+}
+
 # Error-aware authoritative Vault key reader (caller holds VAULT_LOCK FD 9):
 # - Never suppresses read/open errors or accepts disappearing/disagreeing authoritative files
-# - Recognizes confirmed uncommitted first enrollment ONLY when had_prior_vault=0 and ALL Vault files remain absent!
+# - Recognizes confirmed uncommitted first enrollment BOTH on empty Vault AND camera-only doanduy_vault_multi.json!
 read_tailscale_key_strict() {
 	local had_prior_vault="${1:-1}" had_vault_file="${2:-0}" had_ts_key_file="${3:-0}"
-	local val="" v="" _v_vault="" _kf="" f _has_vault=0 _has_kf=0 _vault_has_key=0
+	local val="" v="" _aw="" _f_found="0" _v_vault="" _kf="" _mw="" _v_multi="" f
+	local _has_vault=0 _has_kf=0 _has_multi=0 _vault_has_key=0 _multi_has_key=0
 	for f in "$LEGACY_VAULT" "$SECRETS_FILE" "$PERS_VAULT" "$VAULT_FILE"; do
 		if [ -e "$f" ] || [ -L "$f" ]; then
 			[ ! -L "$f" ] && [ -f "$f" ] && [ -r "$f" ] || return 1
-			v=$(awk -v k="TAILSCALE_AUTH_KEY" 'BEGIN{FS="="} {k0=$1; gsub(/^[ \t]+|[ \t]+$/,"",k0); if(k0==k){val=substr($0,index($0,"=")+1); gsub(/\r/,"",val)}} END{printf "%s", val}' "$f" 2>/dev/null) || return 1
+			_aw=$(awk -v k="TAILSCALE_AUTH_KEY" 'BEGIN{FS="="} {k0=$1; gsub(/^[ \t]+|[ \t]+$/,"",k0); if(k0==k){found=1; val=substr($0,index($0,"=")+1); gsub(/\r/,"",val)}} END{printf "%d:%s", (found?1:0), val}' "$f" 2>/dev/null) || return 1
+			_f_found="${_aw%%:*}"
+			v="${_aw#*:}"
 			case "$v" in \"*\") v="${v#\"}"; v="${v%\"}" ;; \'*\') v="${v#\'}"; v="${v%\'}" ;; esac
 			[ -n "$v" ] && val="$v"
 			if [ "$f" = "$VAULT_FILE" ]; then
 				_has_vault=1
 				_v_vault="$v"
-				grep -q '^[[:space:]]*TAILSCALE_AUTH_KEY=' "$f" 2>/dev/null && _vault_has_key=1
+				[ "$_f_found" = "1" ] && _vault_has_key=1
 			fi
 		fi
 	done
@@ -503,7 +597,15 @@ read_tailscale_key_strict() {
 	if [ "$had_ts_key_file" = "1" ] && [ "$_has_kf" != "1" ]; then
 		return 1
 	fi
-	# If BOTH authoritative files exist, they must agree (prevents split-brain Vault rollback!)
+	if [ -e "$VAULT_MULTI_FILE" ] || [ -L "$VAULT_MULTI_FILE" ]; then
+		_mw=$(read_multi_vault_ts_key_strict "$VAULT_MULTI_FILE") || return 1
+		_has_multi=1
+		if [ "${_mw%%:*}" = "1" ]; then
+			_multi_has_key=1
+			_v_multi="${_mw#*:}"
+		fi
+	fi
+	# Cross-check authoritative files so split-brain / partial writes ALWAYS fail closed!
 	if [ "$_has_vault" = "1" ] && [ "$_has_kf" = "1" ]; then
 		if [ "$_vault_has_key" = "1" ] && [ "$_v_vault" != "$_kf" ]; then
 			return 1
@@ -511,9 +613,25 @@ read_tailscale_key_strict() {
 			return 1
 		fi
 	fi
+	if [ "$_has_multi" = "1" ] && [ "$_multi_has_key" = "1" ]; then
+		if [ "$_has_vault" = "1" ] && [ "$_vault_has_key" = "1" ] && [ "$_v_multi" != "$_v_vault" ]; then
+			return 1
+		fi
+		if [ "$_has_kf" = "1" ] && [ "$_v_multi" != "$_kf" ]; then
+			return 1
+		fi
+	fi
 	if [ "$_has_vault" = "0" ] && [ "$_has_kf" = "0" ]; then
-		if [ "$had_prior_vault" = "0" ] && [ ! -e "$VAULT_MULTI_FILE" ] && [ ! -L "$VAULT_MULTI_FILE" ]; then
-			printf ''
+		if [ "$_has_multi" = "1" ]; then
+			# Camera-only doanduy_vault_multi.json (no tailscale_auth_key or empty string): confirmed no Tailscale key!
+			if [ "$_multi_has_key" = "0" ] || [ -z "$_v_multi" ]; then
+				printf '%s' "$val"
+				return 0
+			fi
+			return 1
+		fi
+		if [ "$had_prior_vault" = "0" ]; then
+			printf '%s' "$val"
 			return 0
 		fi
 		return 1
@@ -528,40 +646,76 @@ recover_interrupted_ts_tx() {
 	reclaim_staging_orphans || true
 	[ ! -L "$TS_PRIV_ROOT" ] && [ -d "$TS_PRIV_ROOT" ] || return 0
 	[ ! -L "$TS_ACTIVE_MARKER" ] && [ -f "$TS_ACTIVE_MARKER" ] || return 0
-	local _aname="" _adir="" _sf="" _lf="" _hp="" _hl="" _irot="" _hpv="" _hvf="" _hkf="" _hpe="" _ok=1
+	local _aname="" _adir="" _sf="" _lf="" _hp="" _hl="" _irot="" _nkh="" _mver="" _mver_rc=0
+	local _hpv="1" _hvf="0" _hkf="0" _hpe="0" _ok=1
 	[ -r "$TS_ACTIVE_MARKER" ] || return 1
 	_aname=$(head -n1 "$TS_ACTIVE_MARKER" 2>/dev/null) || return 1
 	_aname=$(printf '%s' "$_aname" | tr -d '\r\n')
 	printf '%s' "$_aname" | grep -qE '^run\.[A-Za-z0-9_-]{6}$' || return 1
 	_adir="${TS_PRIV_ROOT}/${_aname}"
 	[ ! -L "$_adir" ] && [ -d "$_adir" ] && [ ! -L "${_adir}/meta" ] && [ -f "${_adir}/meta" ] && [ -r "${_adir}/meta" ] || return 1
-	# Strict metadata read + schema validation BEFORE ANY branch or destructive action!
+	# Strict core metadata read + cross-field consistency validation BEFORE ANY branch or destructive action!
 	_sf=$(read_kv_strict "${_adir}/meta" TS_STATE_FILE) || return 1
 	_lf=$(read_kv_strict "${_adir}/meta" TS_LEGACY_STATE) || return 1
 	_hp=$(read_kv_strict "${_adir}/meta" HAD_PRIMARY) || return 1
 	_hl=$(read_kv_strict "${_adir}/meta" HAD_LEGACY) || return 1
 	_irot=$(read_kv_strict "${_adir}/meta" IS_KEY_ROTATION) || return 1
-	_hpv=$(read_kv_strict "${_adir}/meta" HAD_PRIOR_VAULT) || return 1
-	_hvf=$(read_kv_strict "${_adir}/meta" HAD_VAULT_FILE) || return 1
-	_hkf=$(read_kv_strict "${_adir}/meta" HAD_TS_KEY_FILE) || return 1
-	_hpe=$(read_kv_strict "${_adir}/meta" HAD_PRIOR_ENABLE) || return 1
+	_nkh=$(read_kv_strict "${_adir}/meta" NEW_KEY_SHA256) || return 1
 	case "$_sf" in /*) ;; *) return 1 ;; esac
 	case "$_lf" in ""|/*) ;; *) return 1 ;; esac
 	case "$_hp" in 0|1) ;; *) return 1 ;; esac
 	case "$_hl" in 0|1) ;; *) return 1 ;; esac
 	case "$_irot" in 0|1) ;; *) return 1 ;; esac
-	case "$_hpv" in 0|1) ;; *) return 1 ;; esac
-	case "$_hvf" in 0|1) ;; *) return 1 ;; esac
-	case "$_hkf" in 0|1) ;; *) return 1 ;; esac
-	case "$_hpe" in 0|1) ;; *) return 1 ;; esac
+	if [ "$_irot" = "1" ]; then
+		printf '%s' "$_nkh" | grep -qE '^[0-9a-fA-F]{64}$' || return 1
+	else
+		# Reject corrupt metadata where IS_KEY_ROTATION=0 yet NEW_KEY_SHA256 is non-empty!
+		[ -z "$_nkh" ] || return 1
+	fi
+	# Versioned metadata integrity check: v2 requires meta.sha256 + v2 fields; legacy v1 (004818d 6-field meta) remains safely recoverable across upgrades!
+	_mver=$(read_kv_opt "${_adir}/meta" META_VER)
+	_mver_rc=$?
+	if [ "$_mver_rc" -eq 0 ]; then
+		[ "$_mver" = "2" ] || return 1
+		[ ! -L "${_adir}/meta.sha256" ] && [ -f "${_adir}/meta.sha256" ] && [ -r "${_adir}/meta.sha256" ] || return 1
+		local _exp_msha="" _act_msha=""
+		_exp_msha=$(head -n1 "${_adir}/meta.sha256" 2>/dev/null) || return 1
+		_exp_msha=$(printf '%s' "$_exp_msha" | tr -d ' \r\n\t')
+		printf '%s' "$_exp_msha" | grep -qE '^[0-9a-fA-F]{64}$' || return 1
+		_act_msha=$(sha256sum "${_adir}/meta" 2>/dev/null | awk '{print $1}') || return 1
+		[ "$_act_msha" = "$_exp_msha" ] || return 1
+		_hpv=$(read_kv_strict "${_adir}/meta" HAD_PRIOR_VAULT) || return 1
+		_hvf=$(read_kv_strict "${_adir}/meta" HAD_VAULT_FILE) || return 1
+		_hkf=$(read_kv_strict "${_adir}/meta" HAD_TS_KEY_FILE) || return 1
+		_hpe=$(read_kv_strict "${_adir}/meta" HAD_PRIOR_ENABLE) || return 1
+		case "$_hpv" in 0|1) ;; *) return 1 ;; esac
+		case "$_hvf" in 0|1) ;; *) return 1 ;; esac
+		case "$_hkf" in 0|1) ;; *) return 1 ;; esac
+		case "$_hpe" in 0|1) ;; *) return 1 ;; esac
+		if { [ "$_hvf" = "1" ] || [ "$_hkf" = "1" ]; } && [ "$_hpv" != "1" ]; then
+			return 1
+		fi
+	elif [ "$_mver_rc" -eq 2 ]; then
+		# Legacy v1 metadata (004818d): must NOT have meta.sha256 and must contain ONLY the exact 6 known keys!
+		[ ! -e "${_adir}/meta.sha256" ] || return 1
+		awk '
+			BEGIN { FS="="; n=0 }
+			{
+				k=$1
+				if (k!="TS_STATE_FILE" && k!="TS_LEGACY_STATE" && k!="HAD_PRIMARY" && k!="HAD_LEGACY" && k!="IS_KEY_ROTATION" && k!="NEW_KEY_SHA256") exit 2
+				if (seen[k]++) exit 2
+				n++
+			}
+			END { if (n != 6) exit 2 }
+		' "${_adir}/meta" 2>/dev/null || return 1
+		_hpv="1"; _hvf="0"; _hkf="0"; _hpe="0"
+	else
+		return 1
+	fi
 
 	# Replay any pending Vault journal first; treat ANY inconclusive Vault read or local key read error as PENDING (NEVER undo a potentially committed rotation)!
 	if [ "$_irot" = "1" ]; then
-		local _nkh="" _vg="" _vok="" _cur_k="" _ckh="" _vl=0 _committed=0 _inconclusive=0
-		_nkh=$(read_kv_strict "${_adir}/meta" NEW_KEY_SHA256) || return 1
-		if ! printf '%s' "$_nkh" | grep -qE '^[0-9a-fA-F]{64}$'; then
-			return 1
-		fi
+		local _vg="" _vok="" _cur_k="" _ckh="" _vl=0 _committed=0 _inconclusive=0
 		_vg=$("${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}" call get </dev/null 2>/dev/null || true)
 		_vok=$(printf '%s' "$_vg" | jsonfilter -e '$.success' 2>/dev/null || true)
 		if [ "$_vok" != "true" ] && [ "$_vok" != "1" ]; then
@@ -728,65 +882,71 @@ STOP=10
 
 _ts_cleanup_bounded() {
 	[ -x /usr/sbin/tailscaled ] || return 0
-	if command -v lua >/dev/null 2>&1 && lua -e 'local n=require("nixio"); assert(n.fork and n.setsid and n.execp and n.kill and n.waitpid and n.pipe and n.nanosleep)' >/dev/null 2>&1; then
-		lua -e '
-			local n = require("nixio")
-			local function mono()
-				local f = io.open("/proc/uptime", "r")
-				if f then
-					local s = f:read("*l"); f:close()
-					local v = s and tonumber(s:match("^([%d%.]+)"))
-					if v then return v end
-				end
-				return nil
-			end
-			local rfd, wfd = n.pipe()
-			if not rfd then os.exit(1) end
-			local pid = n.fork()
-			if not pid then os.exit(1) end
-			if pid == 0 then
-				rfd:close()
-				n.setsid()
-				wfd:write("R")
-				wfd:close()
-				n.execp("/usr/sbin/tailscaled", "--cleanup")
-				os.exit(127)
-			end
-			wfd:close(); rfd:read(1); rfd:close()
-			local start_m, ticks, reaped = mono(), 0, false
-			while true do
-				local wp = n.waitpid(pid, "nohang")
-				if wp ~= false and wp ~= 0 then reaped = true; break end
-				local cur_m = start_m and mono() or nil
-				if (cur_m and (cur_m - start_m) >= 5) or (ticks >= 50) then
-					n.kill(-pid, 15)
-					for _ = 1, 10 do
-						local wp2 = n.waitpid(pid, "nohang")
-						if wp2 ~= false and wp2 ~= 0 then reaped = true; break end
-						n.nanosleep(0, 100000000)
-					end
-					n.kill(-pid, 9)
-					break
-				end
-				n.nanosleep(0, 100000000)
-				ticks = ticks + 1
-			end
-			for _ = 1, 20 do
-				if not reaped then
-					local wp3 = n.waitpid(pid, "nohang")
-					if wp3 ~= false and wp3 ~= 0 then reaped = true end
-				end
-				if reaped and not n.kill(-pid, 0) then break end
-				n.kill(-pid, 9)
-				n.nanosleep(0, 50000000)
-			end
-		' </dev/null >/dev/null 2>&1 || true
+	if command -v lua >/dev/null 2>&1 && printf 'local n=require("nixio"); assert(n.fork and n.setsid and n.execp and n.kill and n.waitpid and n.pipe and n.nanosleep and n.open and n.dup and n.stdin)\n' | lua - >/dev/null 2>&1; then
+		lua - >/dev/null 2>&1 << 'TS_CLN_LUA_EOF'
+local n = require("nixio")
+local function mono()
+	local f = io.open("/proc/uptime", "r")
+	if f then
+		local s = f:read("*l"); f:close()
+		local v = s and tonumber(s:match("^([%d%.]+)"))
+		if v then return v end
+	end
+	return nil
+end
+local rfd, wfd = n.pipe()
+if not rfd then os.exit(1) end
+local pid = n.fork()
+if not pid then os.exit(1) end
+if pid == 0 then
+	rfd:close()
+	n.setsid()
+	local dn = n.open("/dev/null", "r")
+	if dn then n.dup(dn, n.stdin); dn:close() end
+	wfd:write("R")
+	wfd:close()
+	n.execp("/usr/sbin/tailscaled", "--cleanup")
+	os.exit(127)
+end
+wfd:close(); rfd:read(1); rfd:close()
+local start_m, ticks, reaped = mono(), 0, false
+while true do
+	local wp = n.waitpid(pid, "nohang")
+	if wp ~= false and wp ~= 0 then reaped = true; break end
+	local cur_m = start_m and mono() or nil
+	if (cur_m and (cur_m - start_m) >= 5) or (ticks >= 50) then
+		n.kill(-pid, 15)
+		for _ = 1, 10 do
+			local wp2 = n.waitpid(pid, "nohang")
+			if wp2 ~= false and wp2 ~= 0 then reaped = true; break end
+			n.nanosleep(0, 100000000)
+		end
+		n.kill(-pid, 9)
+		break
+	end
+	n.nanosleep(0, 100000000)
+	ticks = ticks + 1
+end
+for _ = 1, 20 do
+	if not reaped then
+		local wp3 = n.waitpid(pid, "nohang")
+		if wp3 ~= false and wp3 ~= 0 then reaped = true end
+	end
+	if reaped and not n.kill(-pid, 0) then break end
+	n.kill(-pid, 9)
+	n.nanosleep(0, 50000000)
+end
+if not reaped or n.kill(-pid, 0) then os.exit(1) end
+os.exit(0)
+TS_CLN_LUA_EOF
+		return $?
 	elif command -v setsid >/dev/null 2>&1; then
-		local _cp="" _t=0 _w=0
+		local _cp="" _t=0 _w=0 _timed=0
 		setsid /usr/sbin/tailscaled --cleanup </dev/null >/dev/null 2>&1 &
 		_cp=$!
 		while kill -0 "$_cp" 2>/dev/null; do
 			if [ "$_t" -ge 5 ]; then
+				_timed=1
 				kill -TERM "-$_cp" 2>/dev/null || true
 				sleep 1
 				kill -KILL "-$_cp" 2>/dev/null || true
@@ -796,14 +956,22 @@ _ts_cleanup_bounded() {
 			_t=$((_t + 1))
 		done
 		wait "$_cp" 2>/dev/null || true
-		while [ "$_w" -lt 10 ] && kill -0 "-$_cp" 2>/dev/null; do
+		if [ "$_timed" = "0" ] && kill -0 "-$_cp" 2>/dev/null; then
+			kill -TERM "-$_cp" 2>/dev/null || true
+			sleep 1
+		fi
+		while [ "$_w" -lt 20 ] && kill -0 "-$_cp" 2>/dev/null; do
 			kill -KILL "-$_cp" 2>/dev/null || true
-			usleep 100000 2>/dev/null || sleep 1
+			usleep 50000 2>/dev/null || sleep 1
 			_w=$((_w + 1))
 		done
+		kill -0 "-$_cp" 2>/dev/null && return 1
+		return 0
 	elif command -v timeout >/dev/null 2>&1; then
-		timeout -s KILL 5 /usr/sbin/tailscaled --cleanup </dev/null >/dev/null 2>&1 || true
+		timeout -s KILL 5 /usr/sbin/tailscaled --cleanup </dev/null >/dev/null 2>&1 || return 1
+		return 0
 	fi
+	return 1
 }
 
 start_service() {
@@ -820,7 +988,7 @@ start_service() {
 	mkdir -p /etc/tailscale /var/lib/tailscale /dev/net
 	[ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200 2>/dev/null
 	[ -x /usr/sbin/tailscaled ] || return 0
-	_ts_cleanup_bounded
+	_ts_cleanup_bounded || return 1
 	procd_open_instance
 	procd_set_param command /usr/sbin/tailscaled
 	procd_set_param env TS_DEBUG_FIREWALL_MODE="$fw_mode"
@@ -837,7 +1005,7 @@ start_service() {
 }
 
 stop_service() {
-	_ts_cleanup_bounded
+	_ts_cleanup_bounded || true
 }
 TS_INIT_EOF
 		chmod +x /etc/init.d/tailscale 2>/dev/null
@@ -1218,7 +1386,7 @@ cmd_up() {
 				return 1
 			fi
 		fi
-		if ! (umask 077; printf 'TS_STATE_FILE=%s\nTS_LEGACY_STATE=%s\nHAD_PRIMARY=%s\nHAD_LEGACY=%s\nIS_KEY_ROTATION=%s\nNEW_KEY_SHA256=%s\nHAD_PRIOR_VAULT=%s\nHAD_VAULT_FILE=%s\nHAD_TS_KEY_FILE=%s\nHAD_PRIOR_ENABLE=%s\n' "$ts_state_file" "$ts_legacy_state" "$had_primary" "$had_legacy" "$_is_rot" "$_new_kh" "$had_prior_vault" "$had_vault_file" "$had_ts_key_file" "$had_prior_enable" > "${ts_priv_dir}/meta" && chmod 600 "${ts_priv_dir}/meta" && printf '%s\n' "${ts_priv_dir##*/}" > "$_act_tmp" && chmod 600 "$_act_tmp" && mv -f "$_act_tmp" "$TS_ACTIVE_MARKER"); then
+		if ! (umask 077; printf 'META_VER=2\nTS_STATE_FILE=%s\nTS_LEGACY_STATE=%s\nHAD_PRIMARY=%s\nHAD_LEGACY=%s\nIS_KEY_ROTATION=%s\nNEW_KEY_SHA256=%s\nHAD_PRIOR_VAULT=%s\nHAD_VAULT_FILE=%s\nHAD_TS_KEY_FILE=%s\nHAD_PRIOR_ENABLE=%s\n' "$ts_state_file" "$ts_legacy_state" "$had_primary" "$had_legacy" "$_is_rot" "$_new_kh" "$had_prior_vault" "$had_vault_file" "$had_ts_key_file" "$had_prior_enable" > "${ts_priv_dir}/meta" && chmod 600 "${ts_priv_dir}/meta" && sha256sum "${ts_priv_dir}/meta" | awk '{print $1}' > "${ts_priv_dir}/meta.sha256" && grep -qE '^[0-9a-fA-F]{64}$' "${ts_priv_dir}/meta.sha256" && chmod 600 "${ts_priv_dir}/meta.sha256" && printf '%s\n' "${ts_priv_dir##*/}" > "$_act_tmp" && chmod 600 "$_act_tmp" && mv -f "$_act_tmp" "$TS_ACTIVE_MARKER"); then
 			rm -f "$_act_tmp" 2>/dev/null
 			complete_ts_tx_cleanup || true
 			[ "$quiet" = "1" ] && return 1
@@ -1228,6 +1396,7 @@ cmd_up() {
 		sync_path_best_effort "$state_bak1"
 		sync_path_best_effort "$state_bak2"
 		sync_path_best_effort "${ts_priv_dir}/meta"
+		sync_path_best_effort "${ts_priv_dir}/meta.sha256"
 		sync_path_best_effort "$TS_ACTIVE_MARKER"
 		sync_path_best_effort "$TS_PRIV_ROOT"
 		# Disable stock START=80 auto-start BEFORE mutating live state so a mid-rotation reboot runs recovery BEFORE activating any uncommitted state!
@@ -1666,7 +1835,8 @@ case "$1" in
 	down)           cmd_down ;;
 	ensure)         cmd_ensure ;;
 	recover)        recover_interrupted_ts_tx ;;
+	install_guard)  ensure_tailscale_init_guard ;;
 	retire_pending) cmd_retire_pending ;;
-	*)              echo "Usage: $0 {up [key] [funnel]|down|ensure|recover|retire_pending}"; exit 1 ;;
+	*)              echo "Usage: $0 {up [key] [funnel]|down|ensure|recover|install_guard|retire_pending}"; exit 1 ;;
 esac
 # [/VERIFIED-GOLDEN]
