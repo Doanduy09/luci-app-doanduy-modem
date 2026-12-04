@@ -279,93 +279,70 @@ cmd_up() {
 	ts_bin=$(find_ts_bin)
 	[ -n "$ts_bin" ] || return 1
 
-	local key="$key_in" prev_key="" is_new=0 auth_file=""
-	[ -z "$key" ] && key=$(read_tailscale_key)
-	prev_key=$(head -n1 "$TS_KEY_FILE" 2>/dev/null | tr -d ' "\r\n\t')
+	local key="$key_in" prev_key="" is_new=0 auth_file="" orig_ts_rev="1"
+	prev_key=$(read_tailscale_key)
+	[ -z "$key" ] && key="$prev_key"
 
 	if [ -n "$key" ]; then
 		[ "$key" != "$prev_key" ] && is_new=1
-		if [ "$readonly_vault" = "1" ] || [ -z "$key_in" ]; then
-			# Strictly read-only with respect to Vault & shared TS_KEY_FILE: use a private per-run 0600 file!
-			auth_file="/tmp/.ts_run_key_$$"
-			if ! (umask 077; printf '%s\n' "$key" > "$auth_file" && chmod 600 "$auth_file"); then
-				rm -f "$auth_file" 2>/dev/null
+		if [ "$readonly_vault" != "1" ] && [ -n "$key_in" ]; then
+			local vg_res="" vg_rev=""
+			vg_res=$( "${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}" call get </dev/null 2>/dev/null || true )
+			vg_rev=$(printf '%s' "$vg_res" | jsonfilter -e '$.revision' 2>/dev/null | tr -cd '0-9')
+			if [ -z "$vg_rev" ] || [ "$vg_rev" -le 0 ] 2>/dev/null; then
 				[ "$quiet" = "1" ] && return 1
-				echo '{"success":false,"message":"Không thể tạo tệp xác thực Tailscale tạm an toàn (0600)!"}'
+				echo '{"success":false,"code":"vault_unavailable","message":"Không đọc được phiên bản Kho Key hiện tại — hủy đổi Tailscale Key để bảo vệ dữ liệu!"}'
 				return 1
 			fi
-		else
-			# Explicit key rotation: update multi.json FIRST, then VAULT_FILE, then TS_KEY_FILE under Vault lock!
-			mkdir -p /var/lock /etc/config 2>/dev/null
-			local rot_in="/tmp/.ts_rot_in_$$"
-			if ! (
-				_vt=0
-				while ! flock -n 7 2>/dev/null; do
-					_vt=$((_vt + 1))
-					[ "$_vt" -ge 15 ] && exit 11
-					sleep 1
-				done
-				umask 077
-				printf '%s\n' "$key" > "$rot_in" && chmod 600 "$rot_in" || exit 1
-				if [ -f /etc/config/doanduy_vault_multi.json ]; then
-					command -v ucode >/dev/null 2>&1 || exit 12
-					ucode - /etc/config/doanduy_vault_multi.json "$rot_in" "$$" << 'UCODE_TS_SYNC' || exit 1
-import { readfile, writefile, chmod, rename, unlink } from 'fs';
-let p = ARGV[0];
-let k = trim(readfile(ARGV[1]) || '');
-if (k == '') exit(1);
-let raw = readfile(p);
-let d = raw ? json(raw) : {};
-if (type(d) != 'object') exit(1);
-d.tailscale_auth_key = k;
-let tkeys = (type(d.tailscale_keys) == 'array') ? d.tailscale_keys : [];
-let found = -1;
-for (let i = 0; i < length(tkeys); i++) {
-	if (type(tkeys[i]) == 'object' && (tkeys[i].key || '') == k) { found = i; break; }
-}
-if (found > 0) {
-	let entry = tkeys[found];
-	splice(tkeys, found, 1);
-	unshift(tkeys, entry);
-} else if (found == -1) {
-	let used = {};
-	for (let i = 0; i < length(tkeys); i++) if (type(tkeys[i]) == 'object' && tkeys[i].id) used[tkeys[i].id] = true;
-	let n = 1;
-	while (used['ts_' + n]) n++;
-	unshift(tkeys, { id: 'ts_' + n, label: 'Tailscale #' + n, key: k });
-}
-d.tailscale_keys = tkeys;
-d.revision = ((type(d.revision) == 'int' && d.revision > 0) ? d.revision : 1) + 1;
-let tmp = p + '.tmp.' + (ARGV[2] || '0');
-if (writefile(tmp, sprintf('%J\n', d)) == null) exit(1);
-if (!chmod(tmp, 0600) || !rename(tmp, p)) { unlink(tmp); exit(1); }
-UCODE_TS_SYNC
-				fi
-				if [ -f "$VAULT_FILE" ]; then
-					grep -v '^TAILSCALE_AUTH_KEY=' "$VAULT_FILE" > "${VAULT_FILE}.tmp.$$" || [ "$?" -eq 1 ] || exit 1
-				else
-					: > "${VAULT_FILE}.tmp.$$" || exit 1
-				fi
-				printf "TAILSCALE_AUTH_KEY='%s'\n" "$(printf '%s' "$key" | tr -d "'\"\r\n")" >> "${VAULT_FILE}.tmp.$$" || exit 1
-				chmod 600 "${VAULT_FILE}.tmp.$$" && mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE" || exit 1
-				printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE" || exit 1
-				sync
-			) 7>/var/lock/doanduy_vault.lock; then
-				rm -f "$rot_in" "${TS_KEY_FILE}.tmp.$$" "${VAULT_FILE}.tmp.$$" 2>/dev/null
-				[ "$quiet" = "1" ] && return 1
-				echo '{"success":false,"message":"Không thể cập nhật Tailscale Key vào Kho Key (Vault đang bận hoặc lỗi ghi) — đã hủy để tránh mất đồng bộ!"}'
-				return 1
-			fi
-			rm -f "$rot_in" 2>/dev/null
-			auth_file="$TS_KEY_FILE"
+			orig_ts_rev="$vg_rev"
+		fi
+		# ALWAYS authenticate from a private per-run 0600 file — never publish to Vault before auth succeeds,
+		# and never read shared TS_KEY_FILE where a concurrent Vault save could swap keys mid-flight.
+		auth_file="/tmp/.ts_run_key_$$"
+		if ! (umask 077; printf '%s\n' "$key" > "$auth_file" && chmod 600 "$auth_file"); then
+			rm -f "$auth_file" 2>/dev/null
+			[ "$quiet" = "1" ] && return 1
+			echo '{"success":false,"message":"Không thể tạo tệp xác thực Tailscale tạm an toàn (0600)!"}'
+			return 1
 		fi
 	fi
 
-	local hn subnet
+	local hn subnet state_bak1="" state_bak2="" had_state=0
 	hn=$(resolve_hostname)
 	subnet=$(resolve_subnet)
 
+	restore_tailscale_state() {
+		[ "$had_state" = "1" ] || return 0
+		/etc/init.d/tailscale stop >/dev/null 2>&1 || true
+		killall -9 tailscaled 2>/dev/null || true
+		if [ -n "$state_bak1" ] && [ -s "$state_bak1" ]; then
+			(umask 077; mv -f "$state_bak1" /etc/tailscale/tailscaled.state && chmod 600 /etc/tailscale/tailscaled.state) 2>/dev/null || true
+		fi
+		if [ -n "$state_bak2" ] && [ -s "$state_bak2" ]; then
+			(umask 077; mv -f "$state_bak2" /var/lib/tailscale/tailscaled.state && chmod 600 /var/lib/tailscale/tailscaled.state) 2>/dev/null || true
+		fi
+		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
+		/etc/init.d/tailscale start >/dev/null 2>&1 || true
+	}
+
 	if [ "$is_new" = "1" ] || [ ! -s /etc/tailscale/tailscaled.state ]; then
+		if [ "$is_new" = "1" ]; then
+			if [ -s /etc/tailscale/tailscaled.state ]; then
+				state_bak1="/tmp/.ts_state_bak1_$$"
+				if (umask 077; cp -f /etc/tailscale/tailscaled.state "$state_bak1" && chmod 600 "$state_bak1"); then
+					had_state=1
+				else
+					rm -f "$auth_file" "$state_bak1" 2>/dev/null
+					[ "$quiet" = "1" ] && return 1
+					echo '{"success":false,"message":"Không thể sao lưu trạng thái Tailscale hiện tại trước khi đổi Key!"}'
+					return 1
+				fi
+			fi
+			if [ -s /var/lib/tailscale/tailscaled.state ]; then
+				state_bak2="/tmp/.ts_state_bak2_$$"
+				(umask 077; cp -f /var/lib/tailscale/tailscaled.state "$state_bak2" && chmod 600 "$state_bak2") 2>/dev/null && had_state=1 || rm -f "$state_bak2" 2>/dev/null
+			fi
+		fi
 		/etc/init.d/tailscale stop >/dev/null 2>&1
 		killall -9 tailscaled 2>/dev/null
 		rm -f /etc/tailscale/tailscaled.state /var/lib/tailscale/tailscaled.state 2>/dev/null
@@ -385,9 +362,9 @@ UCODE_TS_SYNC
 	[ "$is_new" = "1" ] && set -- "$@" --reset
 
 	if [ -n "$key" ]; then
-		# Require file-based authkey (0600) — never expose auth key in process argv
+		# Require private per-run file-based authkey (0600) — never expose auth key in process argv
 		timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 || true
-		[ "$auth_file" = "/tmp/.ts_run_key_$$" ] && rm -f "$auth_file" 2>/dev/null
+		rm -f "$auth_file" 2>/dev/null
 	else
 		for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null 8>&- &
@@ -407,6 +384,29 @@ UCODE_TS_SYNC
 	done
 
 	if [ -n "$ts_ip" ]; then
+		# Commit explicit key rotation ONLY AFTER verified Tailscale authentication, through ONE revision-checked Vault writer!
+		if [ "$readonly_vault" != "1" ] && [ -n "$key_in" ]; then
+			local v_res="" v_ok="" v_msg=""
+			v_res=$( (
+				json_init
+				json_add_int "expected_revision" "$orig_ts_rev"
+				json_add_string "tailscale_auth_key" "$key"
+				json_dump
+			) | VAULT_TEST_NO_DAEMON=1 "${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}" call save 2>/dev/null || true )
+			v_ok=$(printf '%s' "$v_res" | jsonfilter -e '$.success' 2>/dev/null || true)
+			if [ "$v_ok" != "true" ] && [ "$v_ok" != "1" ]; then
+				v_msg=$(printf '%s' "$v_res" | jsonfilter -e '$.message' 2>/dev/null || true)
+				restore_tailscale_state
+				[ "$quiet" = "1" ] && return 1
+				json_init
+				json_add_boolean "success" 0
+				json_add_string "code" "vault_commit_failed"
+				json_add_string "message" "${v_msg:-Kho Key thay đổi đồng thời hoặc lỗi ghi — đã khôi phục trạng thái Tailscale cũ để tránh mất đồng bộ!}"
+				json_dump
+				return 1
+			fi
+		fi
+		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
 		rm -f /tmp/.ts_auth_url 2>/dev/null
 		local funnel_note=""
 		printf '%s\n' "$ts_ip" > /etc/config/tailscale_ip
@@ -427,6 +427,7 @@ UCODE_TS_SYNC
 		json_add_string "message" "Đã tự động cài đặt, nối mạng Tailscale & Debian VM thành công! IP: ${ts_ip} (${hn})${funnel_note}"
 		json_dump
 	elif [ -n "$auth_url" ]; then
+		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
 		printf '%s\n' "$auth_url" > /tmp/.ts_auth_url
 		[ "$quiet" = "1" ] && return 0
 		json_init
@@ -436,6 +437,8 @@ UCODE_TS_SYNC
 		json_add_string "message" "Mở link xác thực trên trình duyệt để thêm Router vào Tailscale: ${auth_url}"
 		json_dump
 	else
+		restore_tailscale_state
+		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
 		[ "$quiet" = "1" ] && return 1
 		local ts_err
 		ts_err=$(grep -v '^$' /tmp/.ts_up.log 2>/dev/null | tail -n 2 | tr '\n' ' ')

@@ -35,9 +35,29 @@ local function open_at_fd(port)
     return fd
 end
 
+local function resolve_sysfs_identity(port)
+    if not port or #port == 0 then return nil end
+    local base = port:match("([^/]+)$")
+    if not base then return nil end
+    for _, cls in ipairs({"tty", "wwan"}) do
+        local p = nixio.fs.realpath("/sys/class/" .. cls .. "/" .. base .. "/device")
+        if p and #p > 0 then return p end
+    end
+    return nil
+end
+
+local function verify_port_sysfs(port, expect_sysfs)
+    if not expect_sysfs or #expect_sysfs == 0 then return true end
+    local live = resolve_sysfs_identity(port)
+    return (live ~= nil and live == expect_sysfs)
+end
+
 local function has_terminal_at_result(full)
+    if type(full) ~= "string" or #full == 0 then return false end
+    -- Require complete line termination (\r or \n) so partial chunks like "+CMS ERROR:" NEVER terminate reading early!
+    local tail_ch = full:sub(-1)
+    if tail_ch ~= "\n" and tail_ch ~= "\r" then return false end
     local norm = full:gsub("\r\n", "\n"):gsub("\r", "\n")
-    -- Inspect only the final non-empty line so mid-stream text or unrelated echoes never stop reading early
     local last_line = nil
     for line in norm:gmatch("[^\n]+") do
         local t = line:match("^%s*(.-)%s*$")
@@ -45,7 +65,7 @@ local function has_terminal_at_result(full)
     end
     if not last_line then return false end
     if last_line == "OK" or last_line == "ERROR" then return true end
-    if last_line:match("^%+CMS ERROR:") or last_line:match("^%+CME ERROR:") then return true end
+    if last_line:match("^%+CMS ERROR:%s*[^%s].*$") or last_line:match("^%+CME ERROR:%s*[^%s].*$") then return true end
     return false
 end
 
@@ -237,6 +257,34 @@ local function swap_nibbles(bytes, idx, count)
     return table.concat(res)
 end
 
+-- Pure civil-date to UTC Unix epoch (Howard Hinnant algorithm — zero host-TZ dependence)
+local function ymdhms_to_utc_epoch(y, m, d, H, M, S, tz_quarters)
+    y, m, d = tonumber(y), tonumber(m), tonumber(d)
+    H, M, S = tonumber(H), tonumber(M), tonumber(S)
+    tz_quarters = tonumber(tz_quarters) or 0
+    if not (y and m and d and H and M and S) then return nil end
+    if m < 1 or m > 12 or d < 1 or d > 31 or H > 23 or M > 59 or S > 59 then return nil end
+    if m <= 2 then y = y - 1; m = m + 12 end
+    local era = math.floor(y / 400)
+    local yoe = y - era * 400
+    local doy = math.floor((153 * (m - 3) + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    local days = era * 146097 + doe - 719468
+    return days * 86400 + H * 3600 + M * 60 + S - (tz_quarters * 900)
+end
+
+local function parse_iso_to_utc_epoch(ts_str)
+    if type(ts_str) ~= "string" then return nil end
+    local y, m, d, H, M, S, sign, tzh, tzm = ts_str:match("(%d%d%d%d)[-/](%d%d)[-/](%d%d)[T%s](%d%d):(%d%d):(%d%d)%s*([%+%-]?)(%d?%d?):?(%d?%d?)")
+    if not y then return nil end
+    local q = 0
+    if sign == "+" or sign == "-" then
+        local q_abs = (tonumber(tzh) or 0) * 4 + math.floor((tonumber(tzm) or 0) / 15)
+        q = (sign == "-") and -q_abs or q_abs
+    end
+    return ymdhms_to_utc_epoch(y, m, d, H, M, S, q)
+end
+
 local function decode_pdu(idx, storage, hex)
     local bytes = {}
     for h in hex:gmatch("%x%x") do bytes[#bytes + 1] = tonumber(h, 16) end
@@ -269,11 +317,20 @@ local function decode_pdu(idx, storage, hex)
 
     local scts = {}
     for i = 0, 5 do
-        local b = bytes[pos + i] or 0
+        local b = bytes[pos + i]
+        if not b then return nil end
         scts[i + 1] = string.format("%d%d", band(b, 0x0F), rshift(b, 4))
     end
+    local tz_byte = bytes[pos + 6] or 0
+    local tz_neg = (band(tz_byte, 0x08) ~= 0)
+    local tz_tens = band(tz_byte, 0x07)
+    local tz_ones = rshift(tz_byte, 4)
+    local tz_q = tz_tens * 10 + tz_ones
+    if tz_neg then tz_q = -tz_q end
     pos = pos + 7
     local timestamp = string.format("20%s/%s/%s %s:%s:%s", scts[1], scts[2], scts[3], scts[4], scts[5], scts[6])
+    local utc_epoch = ymdhms_to_utc_epoch(2000 + (tonumber(scts[1]) or 0), tonumber(scts[2]), tonumber(scts[3]), tonumber(scts[4]), tonumber(scts[5]), tonumber(scts[6]), tz_q)
+    if not utc_epoch then return nil end
 
     local udl = bytes[pos] or 0; pos = pos + 1
     local alphabet = 0
@@ -326,6 +383,7 @@ local function decode_pdu(idx, storage, hex)
         storage = storage,
         sender = (#sender > 0) and sender or "Tong Dai",
         timestamp = timestamp,
+        utc_epoch = utc_epoch,
         body = body,
         ref = ref,
         part = part,
@@ -376,14 +434,14 @@ end
 
 local function emit_inbox_tsv(final_list)
     table.sort(final_list, function(a, b)
-        local ta, tb = normalize_ts_14(a.timestamp), normalize_ts_14(b.timestamp)
+        local ta, tb = tonumber(a.utc_epoch) or 0, tonumber(b.utc_epoch) or 0
         if ta ~= tb then return ta > tb end
         return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
     end)
     for _, m in ipairs(final_list) do
         local st = (m.storage == "sim" or m.storage == "SM") and "SM" or "ME"
         local id_s = tostring(m.id or 0) .. ":" .. st
-        local ts_s = normalize_ts_14(m.timestamp)
+        local ts_s = tostring(tonumber(m.utc_epoch) or 0)
         local sender_s = tostring(m.sender or ""):gsub("[\r\n\t]+", " "):match("^%s*(.-)%s*$")
         local body_s = tostring(m.body or ""):gsub("[\r\n\t]+", " "):gsub("%s+", " "):match("^%s*(.-)%s*$")
         io.write(string.format("%s\t%s\t%s\t%s\n", id_s, ts_s, sender_s, body_s))
@@ -396,7 +454,7 @@ local function group_messages(raw_messages)
         if msg.ref and msg.parts and msg.parts > 1 then
             local key = (msg.storage or "") .. "_" .. (msg.sender or "") .. "_" .. tostring(msg.ref)
             if not grouped[key] then
-                grouped[key] = { id = msg.id, storage = msg.storage or "me", sender = msg.sender, timestamp = msg.timestamp, parts = {}, ids = {} }
+                grouped[key] = { id = msg.id, storage = msg.storage or "me", sender = msg.sender, timestamp = msg.timestamp, utc_epoch = msg.utc_epoch, parts = {}, ids = {} }
             end
             grouped[key].parts[msg.part or 1] = msg.body
             grouped[key].ids[#grouped[key].ids + 1] = msg.id
@@ -414,6 +472,7 @@ local function group_messages(raw_messages)
             storage = g.storage,
             sender = g.sender,
             timestamp = g.timestamp,
+            utc_epoch = g.utc_epoch,
             body = table.concat(full_body)
         })
     end
@@ -476,9 +535,12 @@ local function read_qmi_sms(dev, tsv_only)
                             elseif type(obj.text) == "string" then
                                 body = obj.text:gsub("\r", "")
                             end
+                            local ts_val = tostring(obj.timestamp or "")
+                            local uep = parse_iso_to_utc_epoch(ts_val)
+                            if not uep then had_store_failure = true end
                             table.insert(raw_messages, {
                                 id = tonumber(id), storage = st, sender = tostring(obj.sender):gsub("@", ""),
-                                timestamp = tostring(obj.timestamp or ""), body = body,
+                                timestamp = ts_val, utc_epoch = uep or 0, body = body,
                                 ref = tonumber(obj.concat_ref),
                                 part = tonumber(obj.concat_part),
                                 parts = tonumber(obj.concat_parts)
@@ -486,6 +548,8 @@ local function read_qmi_sms(dev, tsv_only)
                         elseif json_str:find('"sender"') then
                             local sender = json_str:match('"sender"%s*:%s*"([^"]*)"') or "Tong Dai"
                             local ts = json_str:match('"timestamp"%s*:%s*"([^"]*)"') or ""
+                            local uep = parse_iso_to_utc_epoch(ts)
+                            if not uep then had_store_failure = true end
                             local text = json_str:match('"text"%s*:%s*"([^"]*)"')
                             local ucs2 = json_str:match('"ucs%-2"%s*:%s*"([^"]*)"')
                             local ref = json_str:match('"concat_ref"%s*:%s*(%d+)')
@@ -496,7 +560,7 @@ local function read_qmi_sms(dev, tsv_only)
                             elseif text then body = text:gsub("\\n", "\n"):gsub("\\r", ""):gsub('\\"', '"'):gsub("\\\\", "\\") end
                             table.insert(raw_messages, {
                                 id = tonumber(id), storage = st, sender = sender:gsub("@", ""),
-                                timestamp = ts, body = body,
+                                timestamp = ts, utc_epoch = uep or 0, body = body,
                                 ref = ref and tonumber(ref) or nil,
                                 part = part and tonumber(part) or nil,
                                 parts = parts and tonumber(parts) or nil
@@ -530,36 +594,65 @@ local function discover_supported_at_stores(fd)
     return {"ME", "SM"}
 end
 
-local function read_at_sms(port, tsv_only)
+local function read_iccid_on_fd(fd)
+    for _, cmd in ipairs({"AT+ICCID", "AT+QCCID", "AT+CCID"}) do
+        local r = send_raw_at(fd, cmd, 1500) or ""
+        local ic = r:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d?%d?)")
+        if ic and #ic >= 18 then return ic end
+    end
+    return nil
+end
+
+local function read_at_sms(port, tsv_only, expect_iccid, expect_sysfs)
+    if not verify_port_sysfs(port, expect_sysfs) then
+        return false, 79
+    end
     local fd = open_at_fd(port)
     if not fd then
         if not tsv_only then write_inbox_json({}) end
-        return false
+        return false, 1
     end
     send_raw_at(fd, "ATE0", 1200)
+    -- Verify SIM identity on the SAME open FD under the held AT lock!
+    if expect_iccid and #expect_iccid >= 10 then
+        local live_ic = read_iccid_on_fd(fd)
+        if live_ic ~= expect_iccid then
+            fd:close()
+            return false, 77
+        end
+    end
     local cmgf = send_raw_at(fd, "AT+CMGF=0", 1200)
-    if not cmgf or not cmgf:match("[\r\n]OK[\r\n%s]*$") and not cmgf:match("^OK[\r\n%s]*$") then
+    if not cmgf or not has_terminal_at_result(cmgf) or not (cmgf:match("[\r\n]OK[\r\n%s]*$") or cmgf:match("^OK[\r\n%s]*$")) then
         fd:close()
         if not tsv_only then write_inbox_json({}) end
-        return false
+        return false, 1
     end
     local stores = discover_supported_at_stores(fd)
     local raw_messages = {}
     local all_ok = (#stores > 0)
     for _, st in ipairs(stores) do
         local cpms = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500)
-        if cpms:match("[\r\n]OK[\r\n%s]*$") or cpms:match("^OK[\r\n%s]*$") then
+        if has_terminal_at_result(cpms) and (cpms:match("[\r\n]OK[\r\n%s]*$") or cpms:match("^OK[\r\n%s]*$")) then
             local cmgl = send_raw_at(fd, "AT+CMGL=4", 5000)
-            if not (cmgl:match("[\r\n]OK[\r\n%s]*$") or cmgl:match("^OK[\r\n%s]*$")) then
+            if not (has_terminal_at_result(cmgl) and (cmgl:match("[\r\n]OK[\r\n%s]*$") or cmgl:match("^OK[\r\n%s]*$"))) then
                 all_ok = false
             else
                 local lines = {}
                 for line in cmgl:gmatch("[^\r\n]+") do lines[#lines + 1] = line end
                 for i = 1, #lines do
                     local idx = lines[i]:match("^%+CMGL:%s*(%d+)")
-                    if idx and lines[i + 1] and lines[i + 1]:match("^[0-9A-Fa-f]+$") then
-                        local decoded = decode_pdu(idx, st, lines[i + 1])
-                        if decoded then raw_messages[#raw_messages + 1] = decoded end
+                    if idx then
+                        if lines[i + 1] and lines[i + 1]:match("^[0-9A-Fa-f]+$") then
+                            local decoded = decode_pdu(idx, st, lines[i + 1])
+                            if decoded then
+                                raw_messages[#raw_messages + 1] = decoded
+                            else
+                                -- Never silently drop undecodable PDU records during structured inbox reads!
+                                all_ok = false
+                            end
+                        else
+                            all_ok = false
+                        end
                     end
                 end
             end
@@ -570,10 +663,10 @@ local function read_at_sms(port, tsv_only)
     fd:close()
     if not all_ok then
         if not tsv_only then write_inbox_json({}) end
-        return false
+        return false, 1
     end
     group_and_save(raw_messages, tsv_only)
-    return true
+    return true, 0
 end
 
 local function utf8_to_utf16_units(s)
@@ -678,51 +771,53 @@ end
 
 local function classify_cmgs_response(res)
     if type(res) ~= "string" or #res == 0 then return "uncertain" end
-    local saw_cmgs, saw_ok, saw_err = false, false, false
-    local last_term = nil
-    for line in res:gmatch("[^\r\n]+") do
-        local ln = line:match("^%s*(.-)%s*$")
-        if ln:match("^%+CMGS:%s*%d+") then
-            saw_cmgs = true
+    -- Require complete line termination so truncated/partial responses are ALWAYS uncertain
+    if not has_terminal_at_result(res) then return "uncertain" end
+    local norm = res:gsub("\r\n", "\n"):gsub("\r", "\n")
+    local lines = {}
+    for line in norm:gmatch("[^\n]+") do
+        local t = line:match("^%s*(.-)%s*$")
+        if #t > 0 then lines[#lines + 1] = t end
+    end
+    if #lines == 0 then return "uncertain" end
+    local cmgs_pos, ok_pos, err_pos, term_cnt = nil, nil, nil, 0
+    for idx, ln in ipairs(lines) do
+        if ln:match("^%+CMGS:%s*%d+$") or ln:match("^%+CMGS:%s*%d+%s*,") then
+            if cmgs_pos then return "uncertain" end
+            cmgs_pos = idx
         elseif ln == "OK" then
-            saw_ok = true
-            last_term = "ok"
-        elseif ln == "ERROR" or ln:match("^%+CMS ERROR:") or ln:match("^%+CME ERROR:") then
-            saw_err = true
-            last_term = "err"
+            term_cnt = term_cnt + 1
+            ok_pos = idx
+        elseif ln == "ERROR" or ln:match("^%+CMS ERROR:%s*[^%s].*$") or ln:match("^%+CME ERROR:%s*[^%s].*$") then
+            term_cnt = term_cnt + 1
+            err_pos = idx
         end
     end
-    -- Mixed (+CMGS AND error) is NEVER retryable -> uncertain
-    if saw_cmgs and saw_err then return "uncertain" end
-    -- Success requires BOTH +CMGS:<mr> AND terminal OK
-    if saw_cmgs and saw_ok and last_term == "ok" then return "ok" end
-    -- Definitive rejection ONLY when zero +CMGS observed and terminal ERROR/+CMS/+CME ERROR
-    if (not saw_cmgs) and saw_err and last_term == "err" then return "error" end
-    return "uncertain"
-end
-
-local function read_iccid_on_fd(fd)
-    for _, cmd in ipairs({"AT+ICCID", "AT+QCCID", "AT+CCID"}) do
-        local r = send_raw_at(fd, cmd, 1500) or ""
-        local ic = r:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d?%d?)")
-        if ic and #ic >= 18 then return ic end
+    -- Exactly ONE terminal result at the very end; strict ordering: +CMGS before OK, zero errors for "ok"; zero +CMGS and terminal error for "error"
+    if term_cnt ~= 1 then return "uncertain" end
+    if cmgs_pos and ok_pos == #lines and not err_pos and cmgs_pos < ok_pos then
+        return "ok"
     end
-    return nil
+    if (not cmgs_pos) and (not ok_pos) and err_pos == #lines then
+        return "error"
+    end
+    return "uncertain"
 end
 
 local function send_text_sms_fd(fd, dest, msg, deadline_ep)
     send_raw_at(fd, "AT+CMGF=1", 1500)
     send_raw_at(fd, 'AT+CSCS="GSM"', 1500)
     if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
-        return false, "deadline exceeded before CMGS", false, true
+        return false, "deadline exceeded before CMGS", false, true, 0
     end
     local p_resp = send_raw_at(fd, string.format('AT+CMGS="%s"', dest), 4000, true)
-    if not p_resp:find(">") then return false, p_resp, false, false end
+    if not p_resp:find(">") then return false, p_resp, false, false, 0 end
     if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
         clear_stuck_prompt(fd)
-        return false, "deadline exceeded before payload submit", false, true
+        return false, "deadline exceeded before payload submit", false, true, 0
     end
     local body = (msg or ""):gsub("[\26\27]", "")
+    local sub_ts = os.time()
     fd:write(body .. "\26")
     local res = read_raw_until(fd, 15000)
     local cls = classify_cmgs_response(res)
@@ -732,27 +827,28 @@ local function send_text_sms_fd(fd, dest, msg, deadline_ep)
         fd:write("\27")
         read_raw_until(fd, 1000)
     end
-    return ok, res, uncertain, false
+    return ok, res, uncertain, false, sub_ts
 end
 
 local function send_raw_pdu_fd(fd, raw_pdu, deadline_ep)
     local pdu = (raw_pdu or ""):gsub("%s+", ""):upper()
     if #pdu < 4 or #pdu % 2 ~= 0 or not pdu:match("^[0-9A-F]+$") then
-        return false, "invalid PDU hex", false, false
+        return false, "invalid PDU hex", false, false, 0
     end
     local smsc_len = tonumber(pdu:sub(1, 2), 16) or 0
     local tpdu_len = math.floor(#pdu / 2) - 1 - smsc_len
-    if tpdu_len <= 0 then return false, "invalid PDU length", false, false end
+    if tpdu_len <= 0 then return false, "invalid PDU length", false, false, 0 end
     send_raw_at(fd, "AT+CMGF=0", 1500)
     if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
-        return false, "deadline exceeded before CMGS", false, true
+        return false, "deadline exceeded before CMGS", false, true, 0
     end
     local p_resp = send_raw_at(fd, string.format("AT+CMGS=%d", tpdu_len), 4000, true)
-    if not p_resp:find(">") then return false, p_resp, false, false end
+    if not p_resp:find(">") then return false, p_resp, false, false, 0 end
     if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
         clear_stuck_prompt(fd)
-        return false, "deadline exceeded before payload submit", false, true
+        return false, "deadline exceeded before payload submit", false, true, 0
     end
+    local sub_ts = os.time()
     fd:write(pdu .. "\26")
     local res = read_raw_until(fd, 15000)
     local cls = classify_cmgs_response(res)
@@ -762,7 +858,7 @@ local function send_raw_pdu_fd(fd, raw_pdu, deadline_ep)
         fd:write("\27")
         read_raw_until(fd, 1000)
     end
-    return ok, res, uncertain, false
+    return ok, res, uncertain, false, sub_ts
 end
 
 local function retry_with_cgsms(fd, fn)
@@ -772,22 +868,22 @@ local function retry_with_cgsms(fd, fn)
         if not cgsms_cur:find("+CGSMS:%s*" .. dom) then
             local set_d = send_raw_at(fd, "AT+CGSMS=" .. dom, 1200)
             if set_d:find("OK") then
-                local ok, res, unc, expired = fn()
+                local ok, res, unc, expired, sub_ts = fn()
                 last_res = res
-                if ok or unc or expired then return ok, res, unc, expired end
+                if ok or unc or expired then return ok, res, unc, expired, sub_ts end
             end
         end
     end
-    return false, last_res, false, false
+    return false, last_res, false, false, 0
 end
 
 local function send_pdu_list(fd, pdus, allow_cgsms_retry, deadline_ep)
-    local ok, res, unc, expired, accepted = false, "", false, false, 0
+    local ok, res, unc, expired, accepted, last_ts = false, "", false, false, 0, 0
     for idx, pdu in ipairs(pdus) do
-        ok, res, unc, expired = send_raw_pdu_fd(fd, pdu, deadline_ep)
+        ok, res, unc, expired, last_ts = send_raw_pdu_fd(fd, pdu, deadline_ep)
         if not ok and not unc and not expired and allow_cgsms_retry and idx == 1 and accepted == 0 then
-            local ok2, res2, unc2, exp2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu, deadline_ep) end)
-            if ok2 or unc2 or exp2 or #res2 > 0 then ok, res, unc, expired = ok2, res2, unc2, exp2 end
+            local ok2, res2, unc2, exp2, ts2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu, deadline_ep) end)
+            if ok2 or unc2 or exp2 or #res2 > 0 then ok, res, unc, expired, last_ts = ok2, res2, unc2, exp2, ts2 end
         end
         if ok then
             accepted = accepted + 1
@@ -797,14 +893,18 @@ local function send_pdu_list(fd, pdus, allow_cgsms_retry, deadline_ep)
         end
         if idx < #pdus then nixio.nanosleep(0, 350000000) end
     end
-    return ok, res, unc, accepted, expired
+    return ok, res, unc, accepted, expired, last_ts
 end
 
-local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep)
+local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sysfs)
     dest = (dest or ""):gsub("[^%d%+]", "")
     if #dest == 0 or not msg or #msg == 0 then
         io.stderr:write("invalid target or empty message\n")
         return 1
+    end
+    if not verify_port_sysfs(port, expect_sysfs) then
+        io.stderr:write("sysfs device identity mismatch\n")
+        return 79
     end
     local fd = open_at_fd(port)
     if not fd then
@@ -832,13 +932,13 @@ local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep)
         return 78
     end
     local is_short_ascii = (not msg:find("[\128-\255]")) and (#msg <= 160)
-    local ok, res, unc, expired, accepted = false, "", false, false, 0
+    local ok, res, unc, expired, accepted, sub_ts = false, "", false, false, 0, 0
 
     if is_short_ascii then
-        ok, res, unc, expired = send_text_sms_fd(fd, dest, msg, deadline_ep)
+        ok, res, unc, expired, sub_ts = send_text_sms_fd(fd, dest, msg, deadline_ep)
         if not ok and not unc and not expired then
-            local ok2, res2, unc2, exp2 = retry_with_cgsms(fd, function() return send_text_sms_fd(fd, dest, msg, deadline_ep) end)
-            if ok2 or unc2 or exp2 or #res2 > 0 then ok, res, unc, expired = ok2, res2, unc2, exp2 end
+            local ok2, res2, unc2, exp2, ts2 = retry_with_cgsms(fd, function() return send_text_sms_fd(fd, dest, msg, deadline_ep) end)
+            if ok2 or unc2 or exp2 or #res2 > 0 then ok, res, unc, expired, sub_ts = ok2, res2, unc2, exp2, ts2 end
         end
     end
 
@@ -849,18 +949,18 @@ local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep)
             io.stderr:write("empty encoded payload\n")
             return 1
         end
-        ok, res, unc, accepted, expired = send_pdu_list(fd, pdus, true, deadline_ep)
+        ok, res, unc, accepted, expired, sub_ts = send_pdu_list(fd, pdus, true, deadline_ep)
         if not ok and not unc and not expired and accepted == 0 and #pdus > 1 then
             local plain_pdus = build_ucs2_pdus(dest, msg, true)
-            local ok_p, res_p, unc_p, _, exp_p = send_pdu_list(fd, plain_pdus, false, deadline_ep)
-            if ok_p or unc_p or exp_p or #res_p > 0 then ok, res, unc, expired = ok_p, res_p, unc_p, exp_p end
+            local ok_p, res_p, unc_p, _, exp_p, ts_p = send_pdu_list(fd, plain_pdus, false, deadline_ep)
+            if ok_p or unc_p or exp_p or #res_p > 0 then ok, res, unc, expired, sub_ts = ok_p, res_p, unc_p, exp_p, ts_p end
         end
     end
 
     fd:close()
     if ok then
         local cmgs = res:match("(%+CMGS:[^\r\n]+)") or "OK"
-        io.write("sms sent: " .. cmgs .. "\n")
+        io.write("sms sent: " .. cmgs .. " ts=" .. tostring(sub_ts > 0 and sub_ts or os.time()) .. "\n")
         return 0
     end
     if expired and not unc then
@@ -908,12 +1008,13 @@ end
 
 -- Parse CLI arguments
 local mode = "read"
-local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg
+local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg
 local i = 1
 while i <= #arg do
     local a = arg[i]
     if a == "-p" or a == "-d" then port_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-iccid" then expect_iccid_arg = arg[i + 1]; i = i + 2
+    elseif a == "--expect-sysfs" then expect_sysfs_arg = arg[i + 1]; i = i + 2
     elseif a == "--deadline" then deadline_arg = tonumber(arg[i + 1]) or 0; i = i + 2
     elseif a == "--at" then mode = "at"; at_cmd = arg[i + 1]; i = i + 2
     elseif a == "--send" then mode = "send"; sms_dest = arg[i + 1]; sms_body = arg[i + 2]; i = i + 3
@@ -956,24 +1057,26 @@ if mode == "at" then
     os.exit(1)
 elseif mode == "send" then
     if not at_port then os.exit(1) end
-    os.exit(send_at_sms(at_port, sms_dest, sms_body, expect_iccid_arg, deadline_arg))
+    os.exit(send_at_sms(at_port, sms_dest, sms_body, expect_iccid_arg, deadline_arg, expect_sysfs_arg))
 elseif mode == "raw_pdu" then
     if not at_port then os.exit(1) end
+    if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
     os.exit(send_raw_pdu_cli(at_port, raw_pdu_hex))
 elseif mode == "delete" then
     if not at_port or not del_indices then os.exit(1) end
+    if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
     local fd = open_at_fd(at_port)
     if not fd then os.exit(1) end
     local st = (del_storage == "SM" or del_storage == "sim") and "SM" or "ME"
     local cpms_resp = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500) or ""
-    if not cpms_resp:find("OK", 1, true) then
+    if not (has_terminal_at_result(cpms_resp) and (cpms_resp:match("[\r\n]OK[\r\n%s]*$") or cpms_resp:match("^OK[\r\n%s]*$"))) then
         fd:close()
         os.exit(1)
     end
     local deleted_any, had_err = false, false
     for idx in del_indices:gmatch("%d+") do
         local r = send_raw_at(fd, "AT+CMGD=" .. idx, 2000) or ""
-        if r:find("OK", 1, true) then
+        if has_terminal_at_result(r) and (r:match("[\r\n]OK[\r\n%s]*$") or r:match("^OK[\r\n%s]*$")) then
             deleted_any = true
         else
             had_err = true
@@ -983,35 +1086,44 @@ elseif mode == "delete" then
     os.exit((deleted_any and not had_err) and 0 or 1)
 elseif mode == "delete_all" then
     if not at_port then os.exit(1) end
+    -- Revalidate physical sysfs identity INSIDE the held AT lock immediately before opening & deleting!
+    if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
     local fd = open_at_fd(at_port)
     if not fd then os.exit(1) end
-    local any_ok = false
-    for _, st in ipairs({"ME", "SM"}) do
+    local stores = discover_supported_at_stores(fd)
+    local all_ok = (#stores > 0)
+    for _, st in ipairs(stores) do
         local cpms_resp = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500) or ""
-        if cpms_resp:find("OK", 1, true) then
+        if has_terminal_at_result(cpms_resp) and (cpms_resp:match("[\r\n]OK[\r\n%s]*$") or cpms_resp:match("^OK[\r\n%s]*$")) then
             local r = send_raw_at(fd, "AT+CMGD=1,4", 3000) or ""
-            if r:find("OK", 1, true) then any_ok = true end
+            if not (has_terminal_at_result(r) and (r:match("[\r\n]OK[\r\n%s]*$") or r:match("^OK[\r\n%s]*$"))) then
+                all_ok = false
+            end
+        else
+            all_ok = false
         end
     end
     fd:close()
-    if any_ok then
+    if all_ok then
         write_inbox_json({})
         os.exit(0)
     end
     os.exit(1)
 elseif mode == "read_tsv" then
-    local ok_r = false
+    local ok_r, rc_r = false, 1
     if qmi_device then
         ok_r = read_qmi_sms(qmi_device, true)
+        rc_r = ok_r and 0 or 1
     elseif at_port then
-        ok_r = read_at_sms(at_port, true)
+        ok_r, rc_r = read_at_sms(at_port, true, expect_iccid_arg, expect_sysfs_arg)
     end
-    os.exit(ok_r and 0 or 1)
+    os.exit(ok_r and 0 or (rc_r or 1))
 else
     if qmi_device then
         os.exit(read_qmi_sms(qmi_device, false) and 0 or 1)
     elseif at_port then
-        os.exit(read_at_sms(at_port, false) and 0 or 1)
+        local ok_r, rc_r = read_at_sms(at_port, false, expect_iccid_arg, expect_sysfs_arg)
+        os.exit(ok_r and 0 or (rc_r or 1))
     else
         write_inbox_json({})
         os.exit(1)

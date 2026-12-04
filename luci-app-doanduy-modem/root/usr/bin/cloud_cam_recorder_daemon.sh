@@ -2,6 +2,80 @@
 # DOANDUY eMMC/Cache-Backed 24/7 Segmented NVR Recorder Daemon v8.4 (45MB cap -> Telegram + NAS)
 export PATH="${CCTV_PATH_PREFIX:+${CCTV_PATH_PREFIX}:}/usr/sbin:/usr/bin:/sbin:/bin"
 PID_FILE="/var/run/cloud_cam_recorder.pid"
+VAULT_LOCK="${VAULT_LOCK:-/var/lock/doanduy_vault.lock}"
+VAULT_MULTI_FILE="${VAULT_MULTI_FILE:-/etc/config/doanduy_vault_multi.json}"
+VAULT_COMMIT_JOURNAL="${VAULT_COMMIT_JOURNAL:-/etc/config/.doanduy_vault_commit.json}"
+
+read_vault_rev() {
+	local rv="0"
+	if [ -f "$VAULT_MULTI_FILE" ]; then
+		rv=$(jsonfilter -i "$VAULT_MULTI_FILE" -e '$.revision' 2>/dev/null | tr -cd '0-9')
+	fi
+	printf '%s' "${rv:-0}"
+}
+
+commit_recorder_cam_update() {
+	local cam_id="$1" orig_rev="$2" orig_ip="$3" orig_rtsp="$4" new_ip="$5" new_rtsp="$6" clear_auto="${7:-0}"
+	mkdir -p /var/lock /etc/config 2>/dev/null || return 1
+	(
+		local _t=0
+		while ! flock -n 7 2>/dev/null; do
+			_t=$((_t + 1))
+			[ "$_t" -ge 5 ] && exit 11
+			sleep 1
+		done
+		[ -f "$VAULT_COMMIT_JOURNAL" ] && exit 12
+		local cur_rev cur_ip cur_rtsp
+		cur_rev=$(read_vault_rev)
+		cur_ip=$(uci -q get "camera.${cam_id}.ip" 2>/dev/null || true)
+		cur_rtsp=$(uci -q get "camera.${cam_id}.rtsp_url" 2>/dev/null || true)
+		if [ "$cur_rev" != "$orig_rev" ] || [ "$cur_ip" != "$orig_ip" ] || [ "$cur_rtsp" != "$orig_rtsp" ]; then
+			logger -t cloud_cam_nvr "Skipping stale recorder writeback for ${cam_id} (Vault rev ${orig_rev}->${cur_rev} or camera config changed)"
+			exit 13
+		fi
+		local stage_multi=""
+		if [ -f "$VAULT_MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
+			stage_multi="${VAULT_MULTI_FILE}.stage.$$"
+			if ! (umask 077; printf '%s' "$new_rtsp" | ucode -e '
+import { readfile, writefile, chmod, stdin } from "fs";
+let mp = ARGV[0], sp = ARGV[1], cid = ARGV[2], nip = ARGV[3], ca = ARGV[4];
+let nrtsp = replace(stdin.read("all") || "", /[\r\n]/g, "");
+let raw = readfile(mp);
+if (!raw) exit(1);
+let d = json(raw);
+if (type(d) != "object") exit(1);
+if (type(d.cameras) == "array") {
+	for (let i = 0; i < length(d.cameras); i++) {
+		let c = d.cameras[i];
+		if (type(c) == "object" && c.id == cid) {
+			if (nip != "") c.ip = nip;
+			if (nrtsp != "") c.rtsp_url = nrtsp;
+			if (ca == "1") c.auto_rtsp = "0";
+		}
+	}
+}
+d.revision = ((type(d.revision) == "int" && d.revision > 0) ? d.revision : 1) + 1;
+if (writefile(sp, sprintf("%J\n", d)) == null || !chmod(sp, 0600)) exit(1);
+' "$VAULT_MULTI_FILE" "$stage_multi" "$cam_id" "$new_ip" "$clear_auto"); then
+				rm -f "$stage_multi" 2>/dev/null
+				exit 14
+			fi
+		fi
+		local esc_rtsp
+		esc_rtsp=$(printf '%s' "$new_rtsp" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
+		if [ "$clear_auto" = "1" ]; then
+			printf "set camera.%s.rtsp_url='%s'\nset camera.%s.auto_rtsp='0'\ncommit camera\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
+				"$cam_id" "$esc_rtsp" "$cam_id" "$cam_id" "$esc_rtsp" | uci -q batch || { rm -f "$stage_multi" 2>/dev/null; exit 15; }
+		else
+			printf "set camera.%s.ip='%s'\nset camera.%s.rtsp_url='%s'\ncommit camera\nset cctv_bot.%s.ip='%s'\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
+				"$cam_id" "$new_ip" "$cam_id" "$esc_rtsp" "$cam_id" "$new_ip" "$cam_id" "$esc_rtsp" | uci -q batch || { rm -f "$stage_multi" 2>/dev/null; exit 15; }
+		fi
+		if [ -n "$stage_multi" ] && [ -f "$stage_multi" ]; then
+			mv -f "$stage_multi" "$VAULT_MULTI_FILE" || { rm -f "$stage_multi" 2>/dev/null; exit 16; }
+		fi
+		sync
+	) 7>"$VAULT_LOCK"
+}
 
 ensure_ffmpeg() {
 	if [ ! -x /usr/bin/ffmpeg ] && [ -x /mnt/mmcblk0p27/bin/ffmpeg ]; then
@@ -157,7 +231,9 @@ is_running() {
 
 resolve_cam_ip() {
 	local cam_id="$1"
+	local orig_rev=$(read_vault_rev)
 	local cam_ip=$(uci -q get "camera.${cam_id}.ip")
+	local orig_rtsp=$(uci -q get "camera.${cam_id}.rtsp_url")
 	if [ -n "$cam_ip" ] && ping -c 1 -W 1 "$cam_ip" >/dev/null 2>&1; then
 		echo "$cam_ip"
 		return 0
@@ -171,14 +247,12 @@ resolve_cam_ip() {
 		local dyn_ip=$(awk -v m="$cam_mac" 'tolower($2) == tolower(m) {print $3}' /tmp/dhcp.leases 2>/dev/null | tail -n 1)
 		[ -z "$dyn_ip" ] && dyn_ip=$(ip neigh show 2>/dev/null | grep -i "$cam_mac" | awk '{print $1}' | tail -n 1)
 		if [ -n "$dyn_ip" ] && ping -c 1 -W 1 "$dyn_ip" >/dev/null 2>&1; then
-			local r_url=$(uci -q get "camera.${cam_id}.rtsp_url")
-			local new_rtsp=$(echo "$r_url" | sed -E "s|@[0-9\.]+:|@${dyn_ip}:|")
-			local esc_rtsp=$(printf '%s' "$new_rtsp" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
-			printf "set camera.%s.ip='%s'\nset camera.%s.rtsp_url='%s'\ncommit camera\nset cctv_bot.%s.ip='%s'\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
-				"$cam_id" "$dyn_ip" "$cam_id" "$esc_rtsp" "$cam_id" "$dyn_ip" "$cam_id" "$esc_rtsp" | uci -q batch
-			logger -t cloud_cam_nvr "Updated dynamic IP for $cam_id -> $dyn_ip"
-			echo "$dyn_ip"
-			return 0
+			local new_rtsp=$(printf '%s' "$orig_rtsp" | sed -E "s|@[0-9\.]+:|@${dyn_ip}:|; s|(rtsps?://)[0-9\.]+:|\1${dyn_ip}:|")
+			if commit_recorder_cam_update "$cam_id" "$orig_rev" "$cam_ip" "$orig_rtsp" "$dyn_ip" "$new_rtsp" 0; then
+				logger -t cloud_cam_nvr "Updated dynamic IP for $cam_id -> $dyn_ip"
+				echo "$dyn_ip"
+				return 0
+			fi
 		fi
 	fi
 	echo "$cam_ip"
@@ -203,6 +277,7 @@ run_camera_loop() {
 		ensure_ffmpeg || { sleep 30; continue; }
 		CACHE_DIR=$(get_cache_dir)
 		local cam_ip=$(resolve_cam_ip "$cam_id")
+		local loop_rev=$(read_vault_rev)
 		local r_url=$(uci -q get "camera.${cam_id}.rtsp_url")
 		printf '%s\n' "$r_url" | md5sum | awk '{print $1}' > "/tmp/.cam_loop_url_${cam_id}" 2>/dev/null
 		if [ -z "$cam_ip" ] || [ -z "$r_url" ] || ! ping -c 1 -W 1 "$cam_ip" >/dev/null 2>&1; then
@@ -239,12 +314,12 @@ run_camera_loop() {
 			if [ "${max_fs:-47185920}" = "47185920" ]; then
 				printf "ffconcat version 1.0\nfile '%s'\noption rtsp_transport tcp\noption timeout 10000000\n" "$esc_u" | \
 					timeout -s 9 $((dur_s + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp -i pipe:0 \
+					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp,tls -i pipe:0 \
 					-t "$dur_s" -fs 47185920 -c copy -f matroska "$out_p" >/dev/null 2>&1
 			else
 				printf "ffconcat version 1.0\nfile '%s'\noption rtsp_transport tcp\noption timeout 10000000\n" "$esc_u" | \
 					timeout -s 9 $((dur_s + 45)) nice -n 10 /usr/bin/ffmpeg -hide_banner -loglevel error \
-					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp -i pipe:0 \
+					-f concat -safe 0 -protocol_whitelist pipe,rtsp,tcp,udp,rtp,tls -i pipe:0 \
 					-t "$dur_s" -fs "$max_fs" -c copy -f matroska "$out_p" >/dev/null 2>&1
 			fi
 		}
@@ -261,7 +336,7 @@ run_camera_loop() {
 			local auto_rtsp=$(uci -q get "camera.${cam_id}.auto_rtsp" || echo "0")
 			if [ "$auto_rtsp" = "1" ]; then
 				local base_cred="" p_path="" try_url=""
-				base_cred=$(echo "$r_url" | sed -E 's|^(rtsp://[^/]+).*|\1|')
+				base_cred=$(printf '%s' "$r_url" | sed -E 's|^(rtsps?://[^/]+).*|\1|')
 				for p_path in \
 					"cam/realmonitor?channel=1&subtype=1" \
 					"Streaming/Channels/101" \
@@ -278,10 +353,9 @@ run_camera_loop() {
 					run_ffmpeg_rtsp "$try_url" "$dur_sec" 47185920 "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 					if [ "$sz" -gt 10240 ]; then
-						local esc_try=$(printf '%s' "$try_url" | tr -d '\r\n' | sed "s/'/'\\\\''/g")
-						printf "set camera.%s.rtsp_url='%s'\nset camera.%s.auto_rtsp='0'\ncommit camera\nset cctv_bot.%s.rtsp_url='%s'\ncommit cctv_bot\n" \
-							"$cam_id" "$esc_try" "$cam_id" "$cam_id" "$esc_try" | uci -q batch
-						logger -t cloud_cam "✅ Tự nhận đúng luồng RTSP cho ${cname}: ${p_path}"
+						if commit_recorder_cam_update "$cam_id" "$loop_rev" "$cam_ip" "$r_url" "$cam_ip" "$try_url" 1; then
+							logger -t cloud_cam "✅ Tự nhận đúng luồng RTSP cho ${cname}: ${p_path}"
+						fi
 						break
 					fi
 					rm -f "$part_file" 2>/dev/null

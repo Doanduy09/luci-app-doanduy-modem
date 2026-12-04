@@ -13,6 +13,11 @@ BOTS_JSON="${BOTS_JSON:-/etc/config/sentinel_bots.json}"
 CAMS_CONF="${CAMS_CONF:-/etc/config/sentinel_cameras.conf}"
 CAMERA_UCI="${VAULT_CAMERA_UCI:-/etc/config/camera}"
 CCTV_BOT_UCI="${VAULT_CCTV_BOT_UCI:-/etc/config/cctv_bot}"
+GEMINI_KEY_FILE="${VAULT_GEMINI_KEY_FILE:-/etc/config/gemini_api.key}"
+TS_KEY_FILE="${VAULT_TS_KEY_FILE:-/etc/config/tailscale_authkey}"
+EMG_PHONE_FILE="${VAULT_EMG_PHONE_FILE:-/etc/config/emergency_phone.txt}"
+VAULT_LOCK="${VAULT_LOCK:-/var/lock/doanduy_vault.lock}"
+COMMIT_JOURNAL="${VAULT_COMMIT_JOURNAL:-/etc/config/.doanduy_vault_commit.json}"
 
 san() {
 	printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044'
@@ -40,44 +45,32 @@ load_vault_vars() {
 		v=$(read_kv "$f" EMERGENCY_PHONE); [ -n "$v" ] && EMERGENCY_PHONE="$v"
 		v=$(read_kv "$f" CLOUD_REMOTE); [ -n "$v" ] && CLOUD_REMOTE="$v"
 	done
-	[ -z "$GEMINI_API_KEY" ] && [ -f /etc/config/gemini_api.key ] && GEMINI_API_KEY=$(head -n1 /etc/config/gemini_api.key 2>/dev/null | tr -d ' \r\n')
-	[ -z "$TAILSCALE_AUTH_KEY" ] && [ -f /etc/config/tailscale_authkey ] && TAILSCALE_AUTH_KEY=$(head -n1 /etc/config/tailscale_authkey 2>/dev/null | tr -d ' \r\n')
-	[ -z "$EMERGENCY_PHONE" ] && [ -f /etc/config/emergency_phone.txt ] && EMERGENCY_PHONE=$(head -n1 /etc/config/emergency_phone.txt 2>/dev/null | tr -d ' \r\n')
+	[ -z "$GEMINI_API_KEY" ] && [ -f "$GEMINI_KEY_FILE" ] && GEMINI_API_KEY=$(head -n1 "$GEMINI_KEY_FILE" 2>/dev/null | tr -d ' \r\n')
+	[ -z "$TAILSCALE_AUTH_KEY" ] && [ -f "$TS_KEY_FILE" ] && TAILSCALE_AUTH_KEY=$(head -n1 "$TS_KEY_FILE" 2>/dev/null | tr -d ' \r\n')
+	[ -z "$EMERGENCY_PHONE" ] && [ -f "$EMG_PHONE_FILE" ] && EMERGENCY_PHONE=$(head -n1 "$EMG_PHONE_FILE" 2>/dev/null | tr -d ' \r\n')
 }
 
-write_atomic_file() {
-	local dst="$1" tmp="${1}.tmp.$$"
-	(
-		umask 077
-		cat > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$dst"
-	) || { rm -f "$tmp" 2>/dev/null; return 1; }
+recover_vault_commit() {
+	[ -f "$COMMIT_JOURNAL" ] || return 0
+	command -v ucode >/dev/null 2>&1 || return 1
+	ucode - "$COMMIT_JOURNAL" << 'UCODE_RECOVER' || return 1
+import { readfile, stat, rename, unlink } from 'fs';
+let jp = ARGV[0];
+let raw = readfile(jp);
+if (!raw) exit(0);
+let j = null;
+try { j = json(raw); } catch(e) { exit(1); }
+if (type(j) != 'object' || type(j.files) != 'array') exit(1);
+for (let i = 0; i < length(j.files); i++) {
+	let f = j.files[i];
+	if (type(f) != 'object' || !f.src || !f.dst) continue;
+	if (stat(f.src)) {
+		if (!rename(f.src, f.dst)) exit(1);
+	}
 }
-
-write_scalar_files() {
-	mkdir -p /etc/config || return 1
-	cat <<EOF | write_atomic_file "$VAULT_FILE" || return 1
-TG_BOT_TOKEN='$(san "$TG_BOT_TOKEN")'
-TG_ADMIN_ID='$(san "$TG_ADMIN_ID")'
-TG_OWNER_NAME='$(san "$TG_OWNER_NAME")'
-GEMINI_API_KEY='$(san "$GEMINI_API_KEY")'
-TAILSCALE_AUTH_KEY='$(san "$TAILSCALE_AUTH_KEY")'
-EMERGENCY_PHONE='$(san "$EMERGENCY_PHONE")'
-CLOUD_REMOTE='$(san "$CLOUD_REMOTE")'
-EOF
-	cat <<EOF | write_atomic_file "$TG_CONF" || return 1
-TG_BOT_TOKEN="$(san "$TG_BOT_TOKEN")"
-TG_ADMIN_ID="$(san "$TG_ADMIN_ID")"
-TG_OWNER_NAME="$(san "${TG_OWNER_NAME:-Anh Duy}")"
-EOF
-	if [ -n "$GEMINI_API_KEY" ]; then
-		printf '%s\n' "$(san "$GEMINI_API_KEY")" | write_atomic_file /etc/config/gemini_api.key || return 1
-	fi
-	if [ -n "$TAILSCALE_AUTH_KEY" ]; then
-		printf '%s\n' "$(san "$TAILSCALE_AUTH_KEY")" | write_atomic_file /etc/config/tailscale_authkey || return 1
-	fi
-	if [ -n "$EMERGENCY_PHONE" ]; then
-		printf '%s\n' "$(san "$EMERGENCY_PHONE")" | write_atomic_file /etc/config/emergency_phone.txt || return 1
-	fi
+unlink(jp);
+UCODE_RECOVER
+	sync
 	return 0
 }
 
@@ -101,6 +94,20 @@ case "$1" in
 		read -r input
 		case "$2" in
 			get)
+				mkdir -p /var/lock /etc/config 2>/dev/null
+				exec 8>"$VAULT_LOCK"
+				if command -v flock >/dev/null 2>&1; then
+					if [ -f "$COMMIT_JOURNAL" ]; then
+						flock -w 5 8 2>/dev/null || { echo '{"success":false,"code":"busy","message":"Kho Key đang đồng bộ, vui lòng thử lại!"}'; exit 0; }
+						recover_vault_commit || { echo '{"success":false,"code":"recovery_failed","message":"Lỗi khôi phục giao dịch Kho Key trước đó!"}'; exit 0; }
+					else
+						flock -s -w 5 8 2>/dev/null || { echo '{"success":false,"code":"busy","message":"Kho Key đang được lưu, vui lòng thử lại!"}'; exit 0; }
+						if [ -f "$COMMIT_JOURNAL" ]; then
+							flock -w 5 8 2>/dev/null || { echo '{"success":false,"code":"busy","message":"Kho Key đang đồng bộ, vui lòng thử lại!"}'; exit 0; }
+							recover_vault_commit || { echo '{"success":false,"code":"recovery_failed","message":"Lỗi khôi phục giao dịch Kho Key trước đó!"}'; exit 0; }
+						fi
+					fi
+				fi
 				load_vault_vars
 				if command -v ucode >/dev/null 2>&1; then
 					TMP_SEED="/tmp/.vault_seed_$$.json"
@@ -750,22 +757,7 @@ LUA_SCAN_NAS
 				t_uri=$(printf '%s' "$input" | jsonfilter -e '$.uri' 2>/dev/null | tr -d '\r\n')
 				t_auth=$(printf '%s' "$input" | jsonfilter -e '$.auth' 2>/dev/null | tr -d '\r\n')
 				if [ -z "$t_auth" ] && [ -n "$t_uri" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
-					t_auth=$(ucode - "$MULTI_FILE" "$t_uri" << 'UCODE_TEST_NAS_AUTH' 2>/dev/null || true
-import { readfile } from 'fs';
-try {
-	let d = json(readfile(ARGV[0]) || '{}');
-	let tgt = replace(ARGV[1] || '', /\/+$/, '');
-	let arr = d.nas_targets || [];
-	for (let i = 0; i < length(arr); i++) {
-		let n = arr[i] || {};
-		if (replace(n.uri || '', /\/+$/, '') == tgt && (n.auth || '') != '') {
-			printf('%s', n.auth);
-			break;
-		}
-	}
-} catch(e) {}
-UCODE_TEST_NAS_AUTH
-)
+					t_auth=$(printf '%s' "$t_uri" | ucode -e 'import { readfile, stdin } from "fs"; try { let d = json(readfile(ARGV[0]) || "{}"); let tgt = replace(trim(stdin.read("all") || ""), /\/+$/, ""); let arr = d.nas_targets || []; for (let i = 0; i < length(arr); i++) { let n = arr[i] || {}; if (replace(n.uri || "", /\/+$/, "") == tgt && (n.auth || "") != "") { printf("%s", n.auth); break; } } } catch(e) {}' "$MULTI_FILE" 2>/dev/null || true)
 				fi
 				if [ -z "$t_uri" ]; then
 					echo '{"success":false,"message":"Vui lòng nhập đường dẫn / địa chỉ NAS trước khi kiểm tra!"}'
@@ -826,13 +818,7 @@ UCODE_TEST_NAS_AUTH
 						fi
 						;;
 					ftp://*|ftps://*|http://*|https://*)
-						ip_chk=$(lua - "$t_uri" << 'LUA_CHK_IP' 2>/dev/null || echo "BAD"
-local net = require("doanduy.smarthome.net_json")
-local u = arg[1] or ""
-local host = u:match("^[a-z]+://[^@]+@([^:/]+)") or u:match("^[a-z]+://([^:/]+)")
-print(net.is_private_lan_ip(host or "", false) and "OK" or "BAD")
-LUA_CHK_IP
-)
+						ip_chk=$(printf '%s' "$t_uri" | lua -e 'local net=require("doanduy.smarthome.net_json"); local u=(io.read("*a") or ""):gsub("[\r\n]+$",""); local host=u:match("^[a-zA-Z][a-zA-Z0-9+.-]*://[^@/?#]+@([^:/?#]+)") or u:match("^[a-zA-Z][a-zA-Z0-9+.-]*://([^:/?#]+)"); print(net.is_private_lan_ip(host or "", false) and "OK" or "BAD")' 2>/dev/null || echo "BAD")
 						if [ "$ip_chk" != "OK" ]; then
 							nas_msg="Chỉ cho phép địa chỉ IP LAN/Wi-Fi nội bộ (192.168.x.x / 10.x / 172.16-31.x)!"
 						else
@@ -901,8 +887,8 @@ LUA_CHK_IP
 				json_dump
 				;;
 			save)
-				mkdir -p /var/lock 2>/dev/null
-				exec 8>/var/lock/doanduy_vault.lock
+				mkdir -p /var/lock /etc/config 2>/dev/null
+				exec 8>"$VAULT_LOCK"
 				_vt=0
 				while ! flock -n 8 2>/dev/null; do
 					_vt=$((_vt + 1))
@@ -912,6 +898,10 @@ LUA_CHK_IP
 					fi
 					sleep 1
 				done
+				if ! recover_vault_commit; then
+					echo '{"success":false,"code":"recovery_failed","message":"Lỗi khôi phục giao dịch Kho Key trước đó!"}'
+					exit 0
+				fi
 				load_vault_vars
 				OLD_TS_KEY="$TAILSCALE_AUTH_KEY"
 				NEW_REV=1
@@ -922,8 +912,8 @@ LUA_CHK_IP
 					(umask 077; printf '%s' "$input" > "$TMP_IN"; make_seed_json > "$TMP_SEED")
 					(
 						umask 077
-						ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$TMP_SCALAR" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" << 'UCODE_SAVE'
-import { readfile, writefile, chmod, rename, unlink } from 'fs';
+						ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$TMP_SCALAR" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" "$VAULT_FILE" "$TG_CONF" "$GEMINI_KEY_FILE" "$TS_KEY_FILE" "$EMG_PHONE_FILE" "$COMMIT_JOURNAL" << 'UCODE_SAVE'
+import { readfile, writefile, stat, chmod, rename, unlink } from 'fs';
 function write_atomic_600(p, content) {
 	let tmp = p + '.tmp.' + (ARGV[8] || '0');
 	if (writefile(tmp, content) == null) {
@@ -1238,8 +1228,26 @@ if (length(gkeys) > 0 && (gem == '' || type(inp.gemini_keys) == 'array')) gem = 
 else if (gem != '' && type(inp.gemini_keys) != 'array' && length(gkeys) == 0) push(gkeys, { label: 'Gemini Key #1', key: gem });
 
 let ts = (inp.tailscale_auth_key != null && clean(inp.tailscale_auth_key) != '') ? clean(inp.tailscale_auth_key) : (type(inp.tailscale_keys) == 'array' ? '' : (prev.tailscale_auth_key || seed.tailscale_auth_key || ''));
-if (length(tkeys) > 0 && (ts == '' || type(inp.tailscale_keys) == 'array')) ts = tkeys[0].key;
-else if (ts != '' && type(inp.tailscale_keys) != 'array' && length(tkeys) == 0) push(tkeys, { label: 'Tailscale #1', key: ts });
+if (inp.tailscale_auth_key != null && clean(inp.tailscale_auth_key) != '' && type(inp.tailscale_keys) != 'array') {
+	let fidx = -1;
+	for (let ti = 0; ti < length(tkeys); ti++) {
+		if (type(tkeys[ti]) == 'object' && clean(tkeys[ti].key) == ts) { fidx = ti; break; }
+	}
+	if (fidx > 0) {
+		let ent = tkeys[fidx];
+		splice(tkeys, fidx, 1);
+		unshift(tkeys, ent);
+	} else if (fidx == -1) {
+		let uIds = {};
+		for (let ti = 0; ti < length(tkeys); ti++) if (type(tkeys[ti]) == 'object' && tkeys[ti].id) uIds[tkeys[ti].id] = true;
+		let nid = next_stable_id('ts', '', uIds);
+		unshift(tkeys, { id: nid, label: 'Tailscale #' + (length(tkeys) + 1), key: ts });
+	}
+} else if (length(tkeys) > 0 && (ts == '' || type(inp.tailscale_keys) == 'array')) {
+	ts = tkeys[0].key;
+} else if (ts != '' && type(inp.tailscale_keys) != 'array' && length(tkeys) == 0) {
+	push(tkeys, { id: 'ts_1', label: 'Tailscale #1', key: ts });
+}
 
 let tg_own = (inp.tg_owner_name != null) ? (clean(inp.tg_owner_name) || 'Anh Duy') : (prev.tg_owner_name || seed.tg_owner_name || 'Anh Duy');
 let emg = (inp.emergency_phone != null) ? clean(inp.emergency_phone) : (prev.emergency_phone || seed.emergency_phone || '');
@@ -1262,12 +1270,25 @@ if (type(inp.cameras) == 'array') {
 		let orig_rtsp = san_uci(obj.rtsp_url || '');
 		let explicit_ip = san_uci(obj.ip || '');
 		let explicit_port = san_uci(obj.port || '');
+		if (explicit_port != '' && (!match(explicit_port, /^[0-9]+$/) || +explicit_port < 1 || +explicit_port > 65535)) exit(44);
+		// Derive prior camera destination strictly from canonical prior RTSP URL first (never prefer stale UCI metadata over URL)
 		let prev_rtsp_parsed = parse_url_dest(prevCam.rtsp_url || '');
-		let prev_eff_port = san_uci(prevCam.port || (prev_rtsp_parsed ? prev_rtsp_parsed.port : '554')) || '554';
-		let prev_eff_ip = lc(san_uci(prevCam.ip || (prev_rtsp_parsed ? prev_rtsp_parsed.host : '')));
+		let prev_eff_scheme = prev_rtsp_parsed ? prev_rtsp_parsed.scheme : 'rtsp';
+		let prev_eff_ip = prev_rtsp_parsed ? prev_rtsp_parsed.host : lc(san_uci(prevCam.ip || ''));
+		let prev_eff_port = prev_rtsp_parsed ? prev_rtsp_parsed.port : (san_uci(prevCam.port || '') || '554');
 		let prev_rtsp_dest = strip_url_creds(prevCam.rtsp_url || '');
+		let prev_user = san_uci(prevCam.username || '');
+		let prev_pass = san_uci(prevCam.password || '');
+		if (prev_pass == '' && prev_rtsp_parsed && prev_rtsp_parsed.has_userinfo) {
+			let pcp = index(prev_rtsp_parsed.userinfo, ':');
+			if (pcp != -1) {
+				if (prev_user == '') prev_user = substr(prev_rtsp_parsed.userinfo, 0, pcp);
+				prev_pass = substr(prev_rtsp_parsed.userinfo, pcp + 1);
+			}
+		}
+		if (prev_user == '') prev_user = 'admin';
 
-		// Parse destination BEFORE any credential restoration; require unchanged record ID + scheme + host + effective port
+		// Parse destination BEFORE any credential restoration; require unchanged record ID + canonical scheme/host/port
 		if (has_masked_secret(orig_rtsp)) {
 			let in_p = parse_url_dest(orig_rtsp);
 			let same_dest = (has_prev_cam && prev_rtsp_parsed && in_p
@@ -1289,7 +1310,7 @@ if (type(inp.cameras) == 'array') {
 				&& (explicit_ip == '' || lc(explicit_ip) == prev_eff_ip)
 				&& (explicit_port == '' || explicit_port == prev_eff_port));
 			if (same_t) {
-				target = explicit_ip || prevCam.ip || prevCam.rtsp_url || '';
+				target = explicit_ip || prev_eff_ip || prevCam.rtsp_url || '';
 			} else {
 				exit(43);
 			}
@@ -1300,7 +1321,6 @@ if (type(inp.cameras) == 'array') {
 		let port = explicit_port || (has_prev_cam ? prev_eff_port : '554');
 		let user_v = 'admin';
 		let pass_v = '';
-		let prev_auth = (has_prev_cam && prevCam.username && prevCam.password) ? (prevCam.username + ':' + prevCam.password) : '';
 		let rtsp_v = '';
 		let auto_rtsp = prevCam.auto_rtsp || '0';
 
@@ -1317,80 +1337,92 @@ if (type(inp.cameras) == 'array') {
 			? target
 			: ((target == '' && (substr(lc(orig_rtsp), 0, 7) == 'rtsp://' || substr(lc(orig_rtsp), 0, 8) == 'rtsps://')) ? orig_rtsp : '');
 		if (chk_src != '') {
-			rtsp_v = chk_src;
-			let cp = parse_url_dest(rtsp_v);
-			if (cp) {
-				// Enforce ONE consistent effective destination (reject conflicting IP or explicit port!)
-				if (explicit_ip != '' && lc(explicit_ip) != cp.host) exit(44);
-				if (explicit_port != '' && cp.explicit_port != '' && explicit_port != cp.explicit_port) exit(44);
-				ip = cp.host;
-				port = (cp.explicit_port != '') ? cp.explicit_port : (explicit_port || cp.port || port);
-				if (cp.has_userinfo) {
-					let ucp = index(cp.userinfo, ':');
-					if (ucp != -1) {
-						user_v = substr(cp.userinfo, 0, ucp) || 'admin';
-						pass_v = substr(cp.userinfo, ucp + 1);
-						explicit_auth = true;
-					}
-				} else if (!explicit_auth && has_prev_cam && ip != '' && ip == prev_eff_ip && port == prev_eff_port
-					&& (!prev_rtsp_parsed || cp.scheme == prev_rtsp_parsed.scheme) && prevCam.password) {
-					user_v = prevCam.username || 'admin';
-					pass_v = prevCam.password || '';
-				}
-				// Always apply effective credentials + effective port to the recorder URL
-				if (!cp.has_userinfo && pass_v != '') {
-					rtsp_v = cp.scheme + '://' + user_v + ':' + pass_v + '@' + ip + ':' + port + cp.tail;
-				} else if (!cp.has_userinfo && explicit_port != '' && cp.explicit_port == '') {
-					rtsp_v = cp.scheme + '://' + ip + ':' + port + cp.tail;
-				}
+			let cp = parse_url_dest(chk_src);
+			if (!cp || (cp.scheme != 'rtsp' && cp.scheme != 'rtsps') || cp.host == '') exit(44);
+			// Enforce ONE canonical destination: reject ANY mismatch between URL host/effective-port and explicit IP/port
+			if (explicit_ip != '' && lc(explicit_ip) != cp.host) exit(44);
+			if (explicit_port != '' && explicit_port != cp.port) exit(44);
+			if (orig_rtsp != '' && orig_rtsp != chk_src) {
+				let op = parse_url_dest(orig_rtsp);
+				if (!op || op.dest_key != cp.dest_key) exit(44);
 			}
+			ip = cp.host;
+			port = cp.port;
+			if (cp.has_userinfo) {
+				let ucp = index(cp.userinfo, ':');
+				if (ucp != -1) {
+					user_v = substr(cp.userinfo, 0, ucp) || 'admin';
+					pass_v = substr(cp.userinfo, ucp + 1);
+					explicit_auth = true;
+				}
+			} else if (!explicit_auth && has_prev_cam && ip != '' && ip == prev_eff_ip && port == prev_eff_port
+				&& cp.scheme == prev_eff_scheme && prev_pass != '') {
+				user_v = prev_user;
+				pass_v = prev_pass;
+			}
+			// Always serialize exact canonical endpoint matching stored scheme/ip/port
+			let cred_part = (pass_v != '') ? (user_v + ':' + pass_v + '@') : (cp.has_userinfo ? (cp.userinfo + '@') : '');
+			rtsp_v = cp.scheme + '://' + cred_part + ip + ':' + port + cp.tail;
 			auto_rtsp = '0';
 		} else {
+			let target_port = '';
 			let up_ip = match(target, /^([^:@\/]+):([^@\/]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
 			if (up_ip) {
-				user_v = up_ip[1]; pass_v = up_ip[2]; ip = up_ip[3]; explicit_auth = true;
+				user_v = up_ip[1]; pass_v = up_ip[2]; ip = lc(up_ip[3]); explicit_auth = true;
 				if (up_ip[5]) {
+					if (+up_ip[5] < 1 || +up_ip[5] > 65535) exit(44);
 					if (explicit_port != '' && explicit_port != up_ip[5]) exit(44);
-					port = up_ip[5];
+					target_port = up_ip[5];
 				}
 			} else {
 				let hp = match(target, /^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
-				ip = hp ? hp[1] : target;
+				ip = lc(hp ? hp[1] : target);
 				if (hp && hp[3]) {
+					if (+hp[3] < 1 || +hp[3] > 65535) exit(44);
 					if (explicit_port != '' && explicit_port != hp[3]) exit(44);
-					port = hp[3];
-				}
-				if (explicit_ip != '' && ip != '' && lc(explicit_ip) != lc(ip)) exit(44);
-				// Destination-bound credential reuse: require original record ID + unchanged IP AND effective port
-				if (!explicit_auth && has_prev_cam && ip != '' && lc(ip) == prev_eff_ip && port == prev_eff_port && prevCam.password) {
-					user_v = prevCam.username || 'admin';
-					pass_v = prevCam.password || '';
+					target_port = hp[3];
 				}
 			}
+			if (explicit_ip != '' && ip != '' && lc(explicit_ip) != ip) exit(44);
 			let orig_p = (orig_rtsp != '') ? parse_url_dest(orig_rtsp) : null;
+			if (orig_rtsp != '' && (!orig_p || (orig_p.scheme != 'rtsp' && orig_p.scheme != 'rtsps') || orig_p.host == '')) exit(44);
 			if (orig_p) {
-				if (ip != '' && orig_p.host != lc(ip)) exit(44);
-				if (explicit_port != '' && orig_p.explicit_port != '' && explicit_port != orig_p.explicit_port) exit(44);
-				if (explicit_port == '' && orig_p.explicit_port != '') port = orig_p.explicit_port;
-			}
-			let base_rtsp = (orig_rtsp != '' ? orig_rtsp : (has_prev_cam ? (prevCam.rtsp_url || '') : ''));
-			let same_cam_dest = (has_prev_cam && ip != '' && lc(ip) == prev_eff_ip && port == prev_eff_port);
-			if (base_rtsp != '' && same_cam_dest && (auth_in == '' || auth_in == prev_auth) && !up_ip) {
-				rtsp_v = base_rtsp;
-				let bp0 = parse_url_dest(rtsp_v);
-				if (bp0 && !bp0.has_userinfo && pass_v != '') {
-					rtsp_v = bp0.scheme + '://' + user_v + ':' + pass_v + '@' + ip + ':' + port + bp0.tail;
+				if (ip != '' && orig_p.host != ip) exit(44);
+				if (ip == '') ip = orig_p.host;
+				if (target_port != '' && target_port != orig_p.port) exit(44);
+				if (explicit_port != '' && explicit_port != orig_p.port) exit(44);
+				port = orig_p.port;
+				if (orig_p.has_userinfo && !explicit_auth) {
+					let ocp = index(orig_p.userinfo, ':');
+					if (ocp != -1) {
+						user_v = substr(orig_p.userinfo, 0, ocp) || 'admin';
+						pass_v = substr(orig_p.userinfo, ocp + 1);
+						explicit_auth = true;
+					}
 				}
-			} else if (base_rtsp != '' && ip != '') {
-				let bp = parse_url_dest(base_rtsp);
-				let path_part = bp ? (same_cam_dest ? bp.tail : (bp.path || '/cam/realmonitor?channel=1&subtype=0')) : '/cam/realmonitor?channel=1&subtype=0';
-				let scheme_out = (bp && (bp.scheme == 'rtsp' || bp.scheme == 'rtsps')) ? bp.scheme : 'rtsp';
+			} else {
+				port = target_port || explicit_port || (has_prev_cam ? prev_eff_port : '554');
+			}
+			let scheme_out = orig_p ? orig_p.scheme : prev_eff_scheme;
+			let same_cam_dest = (has_prev_cam && ip != '' && ip == prev_eff_ip && port == prev_eff_port && scheme_out == prev_eff_scheme);
+			// Destination-bound credential reuse: strictly requires original record ID + canonical scheme, IP & port
+			if (!explicit_auth && same_cam_dest && prev_pass != '') {
+				user_v = prev_user;
+				pass_v = prev_pass;
+			}
+			if (ip != '') {
+				let path_part = '/cam/realmonitor?channel=1&subtype=0';
+				if (orig_p) {
+					path_part = orig_p.tail || path_part;
+				} else if (same_cam_dest && prev_rtsp_parsed) {
+					path_part = prev_rtsp_parsed.tail || path_part;
+				} else if (prev_rtsp_parsed) {
+					path_part = prev_rtsp_parsed.path || path_part;
+				} else {
+					auto_rtsp = '1';
+				}
 				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
 				rtsp_v = scheme_out + '://' + cred + ip + ':' + port + path_part;
-			} else if (ip != '') {
-				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
-				rtsp_v = 'rtsp://' + cred + ip + ':' + port + '/cam/realmonitor?channel=1&subtype=0';
-				auto_rtsp = '1';
 			}
 		}
 
@@ -1577,13 +1609,70 @@ let multi = {
 	cameras: cams,
 	nas_targets: nas_targets
 };
-if (pending_cam_uci != null) {
-	if (!write_atomic_600(ARGV[6], pending_cam_uci)) die('write failed: ' + ARGV[6]);
-	if (!write_atomic_600(ARGV[7], pending_bot_uci)) die('write failed: ' + ARGV[7]);
+function san_sh(v) {
+	return replace('' + (v || ''), /['"\r\n;\\`\$]/g, '');
 }
-if (!write_atomic_600(ARGV[2], sprintf('%J\n', multi))) die('write failed: ' + ARGV[2]);
-if (!write_atomic_600(ARGV[3], sprintf('%J\n', bots))) die('write failed: ' + ARGV[3]);
-if (!write_atomic_600(ARGV[4], '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : ''))) die('write failed: ' + ARGV[4]);
+let vault_txt =
+	"TG_BOT_TOKEN='" + san_sh(tg_tok) + "'\n" +
+	"TG_ADMIN_ID='" + san_sh(tg_id) + "'\n" +
+	"TG_OWNER_NAME='" + san_sh(tg_own) + "'\n" +
+	"GEMINI_API_KEY='" + san_sh(gem) + "'\n" +
+	"TAILSCALE_AUTH_KEY='" + san_sh(ts) + "'\n" +
+	"EMERGENCY_PHONE='" + san_sh(emg) + "'\n" +
+	"CLOUD_REMOTE='" + san_sh(cl) + "'\n";
+let tg_txt =
+	'TG_BOT_TOKEN="' + san_sh(tg_tok) + '"\n' +
+	'TG_ADMIN_ID="' + san_sh(tg_id) + '"\n' +
+	'TG_OWNER_NAME="' + san_sh(tg_own || 'Anh Duy') + '"\n';
+
+// Phase 1: Stage EVERY target file (0600) + commit journal BEFORE modifying ANY live Vault file
+let pid_s = ARGV[8] || '0';
+let journal_path = ARGV[14];
+let tx_plan = [];
+if (pending_cam_uci != null) {
+	push(tx_plan, { dst: ARGV[6], content: pending_cam_uci });
+	push(tx_plan, { dst: ARGV[7], content: pending_bot_uci });
+}
+push(tx_plan, { dst: ARGV[2], content: sprintf('%J\n', multi) });
+push(tx_plan, { dst: ARGV[3], content: sprintf('%J\n', bots) });
+push(tx_plan, { dst: ARGV[4], content: '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : '') });
+push(tx_plan, { dst: ARGV[9], content: vault_txt });
+push(tx_plan, { dst: ARGV[10], content: tg_txt });
+if (gem != '' || stat(ARGV[11])) push(tx_plan, { dst: ARGV[11], content: (gem != '' ? (san_sh(gem) + '\n') : '') });
+if (ts != '' || stat(ARGV[12])) push(tx_plan, { dst: ARGV[12], content: (ts != '' ? (san_sh(ts) + '\n') : '') });
+if (emg != '' || stat(ARGV[13])) push(tx_plan, { dst: ARGV[13], content: (emg != '' ? (san_sh(emg) + '\n') : '') });
+
+let staged = [];
+function cleanup_staged() {
+	for (let si = 0; si < length(staged); si++) {
+		try { unlink(staged[si].src); } catch(e) {}
+	}
+}
+for (let ti = 0; ti < length(tx_plan); ti++) {
+	let sp = tx_plan[ti].dst + '.stage.' + pid_s;
+	if (writefile(sp, tx_plan[ti].content) == null) {
+		try { unlink(sp); } catch(e) {}
+		cleanup_staged();
+		exit(50);
+	}
+	if (!chmod(sp, 0600)) {
+		try { unlink(sp); } catch(e) {}
+		cleanup_staged();
+		exit(50);
+	}
+	push(staged, { src: sp, dst: tx_plan[ti].dst });
+}
+if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: next_rev, files: staged }))) {
+	cleanup_staged();
+	exit(50);
+}
+// Phase 2: Atomic rename-only publication; if interrupted, journal drives locked recovery on next get/save
+for (let ci = 0; ci < length(staged); ci++) {
+	if (!rename(staged[ci].src, staged[ci].dst)) {
+		exit(51);
+	}
+}
+try { unlink(journal_path); } catch(e) {}
 if (!write_atomic_600(ARGV[5], sprintf('%J\n', {
 	revision: next_rev,
 	tg_bot_token: tg_tok, tg_admin_id: tg_id, tg_owner_name: tg_own,
@@ -1604,6 +1693,10 @@ UCODE_SAVE
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"code":"conflicting_camera_dest","message":"Thông tin IP/Port của Camera xung đột với RTSP URL — vui lòng kiểm tra lại!"}'
 						exit 0
+					elif [ "$_uc_rc" -eq 50 ]; then
+						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
+						echo '{"success":false,"code":"stage_failed","message":"Lỗi chuẩn bị ghi tệp Kho Key — đã hủy toàn bộ giao dịch, dữ liệu cũ còn nguyên vẹn!"}'
+						exit 0
 					elif [ "$_uc_rc" -ne 0 ]; then
 						rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 						echo '{"success":false,"message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
@@ -1620,10 +1713,6 @@ UCODE_SAVE
 					rm -f "$TMP_IN" "$TMP_SEED" "$TMP_SCALAR"
 				else
 					echo '{"success":false,"code":"ucode_required","message":"Thiếu ucode — từ chối lưu Vault để bảo vệ dữ liệu Camera/Key/NAS và kiểm tra revision!"}'
-					exit 0
-				fi
-				if ! write_scalar_files; then
-					echo '{"success":false,"message":"Lỗi ghi tệp cấu hình Kho Key (scalar mirror write failed)!"}'
 					exit 0
 				fi
 				sync

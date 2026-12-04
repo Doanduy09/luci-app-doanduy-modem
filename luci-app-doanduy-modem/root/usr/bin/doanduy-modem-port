@@ -57,10 +57,41 @@ resolve_sibling_at_port() {
     return 1
 }
 
+physical_parent_of() {
+    local p="$1" rel=""
+    [ -n "$p" ] && [ -e "$p" ] || return 1
+    p=$(readlink -f "$p" 2>/dev/null || true)
+    [ -n "$p" ] || return 1
+    for rel in "" "/.." "/../.."; do
+        if [ -r "${p}${rel}/idVendor" ] && [ -r "${p}${rel}/idProduct" ]; then
+            readlink -f "${p}${rel}" 2>/dev/null
+            return 0
+        fi
+        if [ -r "${p}${rel}/vendor" ] && [ -r "${p}${rel}/device" ]; then
+            readlink -f "${p}${rel}" 2>/dev/null
+            return 0
+        fi
+    done
+    printf '%s\n' "${p%/*}"
+}
+
+port_matches_netdev() {
+    local p="$1" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par=""
+    [ -c "$p" ] || return 1
+    base=$(basename "$p")
+    net_par=$(physical_parent_of "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
+    [ -n "$net_par" ] || return 1
+    [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
+    [ -z "$p_dev" ] && [ -e "${sys_root}/class/wwan/${base}/device" ] && p_dev="${sys_root}/class/wwan/${base}/device"
+    [ -n "$p_dev" ] || return 1
+    p_par=$(physical_parent_of "$p_dev" 2>/dev/null || true)
+    [ -n "$p_par" ] && [ "$p_par" = "$net_par" ]
+}
+
 case "$kind" in
     at)
         port=$(field META_AT_PORT)
-        case "$port" in /dev/*) [ -c "$port" ] && { printf '%s\n' "$port"; exit 0; } ;; esac
+        case "$port" in /dev/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac
         resolve_sibling_at_port && exit 0
         exit 1
         ;;

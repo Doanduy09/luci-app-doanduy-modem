@@ -73,12 +73,7 @@ update_state_fields() {
 			[ "$_t" -ge 5 ] && exit 11
 			sleep 1
 		done
-		local tmp="${STATE_FILE}.tmp.$$" mirror_time="" line k matched
-		for kv in "$@"; do
-			case "$kv" in
-				NEXT_SEND_HHMMSS=*) mirror_time="${kv#NEXT_SEND_HHMMSS=}" ;;
-			esac
-		done
+		local tmp="${STATE_FILE}.tmp.$$" line k matched
 		(
 			umask 077
 			: > "$tmp" || exit 1
@@ -105,11 +100,6 @@ update_state_fields() {
 				printf '%s\n' "$kv" >> "$tmp" || exit 1
 			done
 			chmod 600 "$tmp" || exit 1
-			# Publish companion TIME_FILE BEFORE committing STATE_FILE so a failure never leaves STATE_FILE published while reporting error
-			if [ -n "$mirror_time" ]; then
-				local ttmp="${TIME_FILE}.tmp.$$"
-				printf '%s\n' "$mirror_time" > "$ttmp" && chmod 600 "$ttmp" && mv -f "$ttmp" "$TIME_FILE" || { rm -f "$ttmp" 2>/dev/null; exit 1; }
-			fi
 			mv -f "$tmp" "$STATE_FILE" || exit 1
 		) || { rm -f "$tmp" 2>/dev/null; exit 1; }
 		sync
@@ -233,7 +223,7 @@ get_active_iccid() {
 get_configured_time() {
 	local t=""
 	t=$(read_state_kv NEXT_SEND_HHMMSS)
-	[ -z "$t" ] && [ -f "$TIME_FILE" ] && t=$(cat "$TIME_FILE" 2>/dev/null | tr -d ' \r\n\t')
+	[ ! -f "$STATE_FILE" ] && [ -z "$t" ] && [ -f "$TIME_FILE" ] && t=$(cat "$TIME_FILE" 2>/dev/null | tr -d ' \r\n\t')
 	if echo "$t" | grep -qE '^[0-9]{2}:[0-9]{2}:[0-9]{2}$'; then
 		printf '%s' "$t"
 	else
@@ -470,22 +460,31 @@ case "$1" in
 				dest=$(get_configured_dest)
 				today=$(TZ='<+07>-7' date '+%Y-%m-%d')
 
-				# Capture BOTH STATE_FILE and LEDGER_FILE together under a shared lock so schedule + TX phase never mix versions
+				# Capture BOTH STATE_FILE and LEDGER_FILE atomically in-memory under shared flock (zero /tmp secret copies, fail-closed on lock timeout)
 				state_snap=""
 				ledger_snap=""
 				mkdir -p /var/lock 2>/dev/null || true
-				_snap_tmp="/tmp/.sim_snap_$$"
-				rm -f "${_snap_tmp}.s" "${_snap_tmp}.l" 2>/dev/null
-				(
-					if command -v flock >/dev/null 2>&1; then
-						flock -s -w 2 8 2>/dev/null || true
+				_snap_raw=""
+				if command -v flock >/dev/null 2>&1; then
+					_snap_raw=$( (
+						flock -s -w 2 8 2>/dev/null || exit 11
+						[ -f "$STATE_FILE" ] && cat "$STATE_FILE" 2>/dev/null || true
+						printf '\n---DOANDUY_LEDGER_SNAP---\n'
+						[ -f "$LEDGER_FILE" ] && cat "$LEDGER_FILE" 2>/dev/null || true
+					) 8>"$RENEW_LOCK" )
+					if [ "$?" -ne 0 ]; then
+						echo '{"status":"error","busy":true,"message":"Tiến trình gia hạn SMS đang cập nhật trạng thái, vui lòng thử lại!"}'
+						exit 0
 					fi
-					[ -f "$STATE_FILE" ] && cat "$STATE_FILE" > "${_snap_tmp}.s" 2>/dev/null || true
-					[ -f "$LEDGER_FILE" ] && cat "$LEDGER_FILE" > "${_snap_tmp}.l" 2>/dev/null || true
-				) 8>"$RENEW_LOCK"
-				[ -f "${_snap_tmp}.s" ] && state_snap=$(cat "${_snap_tmp}.s" 2>/dev/null || true)
-				[ -f "${_snap_tmp}.l" ] && ledger_snap=$(cat "${_snap_tmp}.l" 2>/dev/null || true)
-				rm -f "${_snap_tmp}.s" "${_snap_tmp}.l" 2>/dev/null
+				else
+					_snap_raw=$(
+						[ -f "$STATE_FILE" ] && cat "$STATE_FILE" 2>/dev/null || true
+						printf '\n---DOANDUY_LEDGER_SNAP---\n'
+						[ -f "$LEDGER_FILE" ] && cat "$LEDGER_FILE" 2>/dev/null || true
+					)
+				fi
+				state_snap=$(printf '%s\n' "$_snap_raw" | awk '/^---DOANDUY_LEDGER_SNAP---$/{exit} {print}')
+				ledger_snap=$(printf '%s\n' "$_snap_raw" | awk 'f{print} /^---DOANDUY_LEDGER_SNAP---$/{f=1}')
 
 				auto_roll=$(read_snap_kv "$state_snap" AUTO_ROLL)
 				[ -z "$auto_roll" ] && auto_roll="1"
@@ -537,25 +536,15 @@ case "$1" in
 				fi
 
 				if [ "$allowed" -eq 1 ]; then
-					# Apply the EXACT same dispatcher cutoff min(slot + 300, 05:40:00) and NEVER mutate shared state from read-only getState!
-					slot_pending=0
-					if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && [ "$st_next_date" = "$today" ]; then
-						case "$tx_phase" in
-							submitting|awaiting_confirmation|confirm_submitting|submitted) slot_pending=1 ;;
-						esac
-					fi
+					# Apply the EXACT same dispatcher cutoff min(slot + 300, 05:40:00) regardless of transaction phase and NEVER mutate state from getState
 					slot_valid=0
 					if [ -n "$st_next_ep" ] && [ "$st_next_ep" -gt 0 ] 2>/dev/null && [ -n "$st_next_time" ]; then
-						if [ "$slot_pending" -eq 1 ]; then
-							slot_valid=1
-						else
-							slot_deadline=$(( st_next_ep + 300 ))
-							if [ -n "$st_next_sec" ] && [ "$st_next_sec" -ge 1200 ] 2>/dev/null && [ "$st_next_sec" -le 20400 ] 2>/dev/null; then
-								slot_win_end=$(( st_next_ep - st_next_sec + 20400 ))
-								[ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
-							fi
-							[ "$now_srv" -le "$slot_deadline" ] 2>/dev/null && slot_valid=1
+						slot_deadline=$(( st_next_ep + 300 ))
+						if [ -n "$st_next_sec" ] && [ "$st_next_sec" -ge 1200 ] 2>/dev/null && [ "$st_next_sec" -le 20400 ] 2>/dev/null; then
+							slot_win_end=$(( st_next_ep - st_next_sec + 20400 ))
+							[ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
 						fi
+						[ "$now_srv" -le "$slot_deadline" ] 2>/dev/null && slot_valid=1
 					fi
 					if [ "$slot_valid" -eq 1 ]; then
 						TARGET_EPOCH="$st_next_ep"
