@@ -143,6 +143,30 @@ make_seed_json() {
 	json_dump
 }
 
+vault_flock_wait() {
+	local mode="$1" fd="$2" max_sec="${3:-5}" max_ticks t=0 has_usleep=0
+	if usleep 1 >/dev/null 2>&1; then
+		has_usleep=1
+		max_ticks=$((max_sec * 5))
+	else
+		max_ticks="$max_sec"
+	fi
+	while ! flock "$mode" -n "$fd" 2>/dev/null; do
+		[ "$t" -ge "$max_ticks" ] && return 1
+		if [ "$has_usleep" -eq 1 ] && usleep 200000 2>/dev/null; then
+			t=$((t + 1))
+		elif [ "$has_usleep" -eq 1 ]; then
+			[ $((t + 5)) -gt "$max_ticks" ] && return 1
+			sleep 1
+			t=$((t + 5))
+		else
+			sleep 1
+			t=$((t + 1))
+		fi
+	done
+	return 0
+}
+
 case "$1" in
 	list)
 		echo '{"get":{},"scanCameras":{},"scanNas":{},"testNas":{"uri":"string","auth":"string"},"save":{"expected_revision":"number","tg_bot_token":"string","tg_admin_id":"string","tg_owner_name":"string","emergency_phone":"string","gemini_api_key":"string","tailscale_auth_key":"string","cloud_remote":"string","telegram_bots":"array","gemini_keys":"array","tailscale_keys":"array","cameras":"array","nas_targets":"array"},"testTelegram":{"token":"string","chat_id":"string","name":"string"}}'
@@ -155,12 +179,12 @@ case "$1" in
 				exec 8>"$VAULT_LOCK"
 				if command -v flock >/dev/null 2>&1; then
 					if [ -f "$COMMIT_JOURNAL" ]; then
-						flock -w 5 8 2>/dev/null || { echo '{"success":false,"code":"busy","message":"Kho Key đang đồng bộ, vui lòng thử lại!"}'; exit 0; }
+						vault_flock_wait -x 8 5 || { echo '{"success":false,"code":"busy","message":"Kho Key đang đồng bộ, vui lòng thử lại!"}'; exit 0; }
 						recover_vault_commit || { echo '{"success":false,"code":"recovery_failed","message":"Lỗi khôi phục giao dịch Kho Key trước đó!"}'; exit 0; }
 					else
-						flock -s -w 5 8 2>/dev/null || { echo '{"success":false,"code":"busy","message":"Kho Key đang được lưu, vui lòng thử lại!"}'; exit 0; }
+						vault_flock_wait -s 8 5 || { echo '{"success":false,"code":"busy","message":"Kho Key đang được lưu, vui lòng thử lại!"}'; exit 0; }
 						if [ -f "$COMMIT_JOURNAL" ]; then
-							flock -w 5 8 2>/dev/null || { echo '{"success":false,"code":"busy","message":"Kho Key đang đồng bộ, vui lòng thử lại!"}'; exit 0; }
+							vault_flock_wait -x 8 5 || { echo '{"success":false,"code":"busy","message":"Kho Key đang đồng bộ, vui lòng thử lại!"}'; exit 0; }
 							recover_vault_commit || { echo '{"success":false,"code":"recovery_failed","message":"Lỗi khôi phục giao dịch Kho Key trước đó!"}'; exit 0; }
 						fi
 					fi

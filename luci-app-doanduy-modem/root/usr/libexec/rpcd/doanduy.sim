@@ -486,7 +486,21 @@ case "$1" in
 				fi
 				_snap_raw=""
 				_snap_raw=$( (
-					flock -s -w 2 8 2>/dev/null || exit 11
+					_st=0; _slim=2; _sus=0
+					usleep 1 >/dev/null 2>&1 && { _sus=1; _slim=10; }
+					while ! flock -s -n 8 2>/dev/null; do
+						[ "$_st" -ge "$_slim" ] && exit 11
+						if [ "$_sus" -eq 1 ] && usleep 200000 2>/dev/null; then
+							_st=$((_st + 1))
+						elif [ "$_sus" -eq 1 ]; then
+							[ $((_st + 5)) -gt "$_slim" ] && exit 11
+							sleep 1
+							_st=$((_st + 5))
+						else
+							sleep 1
+							_st=$((_st + 1))
+						fi
+					done
 					if [ -f "$STATE_FILE" ]; then
 						cat "$STATE_FILE" || exit 12
 					elif [ -f "$TIME_FILE" ]; then

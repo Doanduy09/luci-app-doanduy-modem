@@ -542,19 +542,63 @@ EOF_SAFESEARCH_HOSTS
     rm -f "$raw_domains" 2>/dev/null
 }
 
+dns_probe_localhost() {
+    if command -v timeout >/dev/null 2>&1; then
+        if timeout 1 true </dev/null >/dev/null 2>&1 8>&-; then
+            timeout 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 8>&-
+            return $?
+        elif timeout -t 1 true </dev/null >/dev/null 2>&1 8>&-; then
+            timeout -t 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 8>&-
+            return $?
+        fi
+    fi
+    if command -v lua >/dev/null 2>&1; then
+        lua - >/dev/null 2>&1 8>&- << 'EOF_DNS_PROBE'
+local ok, nixio = pcall(require, "nixio")
+if not ok then os.exit(125) end
+local pid = nixio.fork()
+if not pid then os.exit(126) end
+if pid == 0 then
+    pcall(nixio.setsid)
+    local dn = nixio.open("/dev/null", "r")
+    if dn then pcall(nixio.dup, dn, nixio.stdin); dn:close() end
+    nixio.execp("nslookup", "localhost", "127.0.0.1")
+    os.exit(127)
+end
+for i = 0, 30 do
+    local rpid, st, code = nixio.waitpid(pid, "nohang")
+    if rpid == pid then
+        if st == "exited" then os.exit(code or 1) end
+        os.exit(128 + (code or 9))
+    elseif rpid == nil then
+        os.exit(1)
+    end
+    if i < 30 then nixio.nanosleep(0, 100000000) end
+end
+pcall(nixio.kill, -pid, 9)
+pcall(nixio.kill, pid, 9)
+nixio.waitpid(pid)
+os.exit(124)
+EOF_DNS_PROBE
+        local _rc=$?
+        [ "$_rc" -ne 125 ] && return "$_rc"
+    fi
+    nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 8>&-
+}
+
 reload_dns() {
     if [ "${1:-}" = full ]; then
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+        /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 8>&- || return 1
         local attempt
         for attempt in 1 2 3; do
-            timeout 3 nslookup localhost 127.0.0.1 >/dev/null 2>&1 && break
+            dns_probe_localhost && break
             [ "$attempt" -lt 3 ] || return 1
             sleep 1
         done
     elif pidof dnsmasq >/dev/null 2>&1; then
         killall -SIGHUP dnsmasq 2>/dev/null || return 1
     else
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || return 1
+        /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 8>&- || return 1
     fi
     # DNS Cache Warm-up: Nạp sẵn tên miền phổ biến vào RAM Cache để mở app tức thì 0ms
     if [ -x /usr/bin/clean_dns.sh ]; then

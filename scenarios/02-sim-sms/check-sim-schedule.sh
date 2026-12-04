@@ -15,7 +15,12 @@ grep -q 'is_tx_consumed_today' "$RENEW_SH"
 grep -q 'daily_vip_renew.sh --sync-cron' "$SIM_RPCD"
 grep -q 'rollNextTime' "$SIM_RPCD"
 grep -q 'setAutoRoll' "$SIM_RPCD"
-! grep -q 'rm -f.*daily_vip_renew\.lock' "$SIM_RPCD"
+rc=0
+grep -q 'rm -f.*daily_vip_renew\.lock' "$SIM_RPCD" || rc=$?
+[ "$rc" -eq 1 ]
+rc=0
+grep -rnE '(^|[^+[:alnum:]_-])flock([[:space:]]+--?[A-Za-z0-9-]+)*[[:space:]]+(-[A-Za-z]*w([^A-Za-z]|$)|--(wait|timeout)([[:space:]=]|$))' "$ROOT/luci-app-doanduy-modem" >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
 grep -q 'daily_vip_renew.sh --sync-cron' "$UCI_DEF"
 
 # Functional fixture test for stable minute dispatcher cron + preserving unrelated jobs + Golden-Window 20-roll RNG
