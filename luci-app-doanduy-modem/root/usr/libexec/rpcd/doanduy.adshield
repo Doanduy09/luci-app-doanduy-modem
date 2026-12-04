@@ -46,8 +46,17 @@ case "$1" in
 			update)
 				if [ "$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')" = "0" ]; then
 					echo '{"success":false,"message":"Micro AdShield đang tắt — hãy bật AdShield trước khi cập nhật bộ lọc."}'
-				elif command -v flock >/dev/null 2>&1 && ! ( flock -n 8 2>/dev/null ) 8>/var/run/adshield.lock; then
-					echo '{"success":false,"busy":true,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
+				elif command -v flock >/dev/null 2>&1; then
+					mkdir -p /var/run 2>/dev/null
+					exec 8>/var/run/adshield.lock
+					if ! flock -n 8 2>/dev/null; then
+						exec 8>&-
+						echo '{"success":false,"busy":true,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
+					else
+						ADSHIELD_LOCKED=1 /usr/bin/adshield update </dev/null >/dev/null 2>&1 &
+						exec 8>&-
+						echo '{"success":true,"message":"Đang tải và cập nhật bộ lọc hostsVN / ABPVN / AdGuardDNS trong nền... Vui lòng làm mới sau 10 giây."}'
+					fi
 				else
 					/usr/bin/adshield update </dev/null >/dev/null 2>&1 &
 					echo '{"success":true,"message":"Đang tải và cập nhật bộ lọc hostsVN / ABPVN / AdGuardDNS trong nền... Vui lòng làm mới sau 10 giây."}'
@@ -55,11 +64,29 @@ case "$1" in
 				;;
 			addBlock)
 				dom=$(echo "$input" | jsonfilter -e '$.domain' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
-				[ -n "$dom" ] && /usr/bin/adshield add_block "$dom" 2>/dev/null || echo '{"success":false,"message":"Tên miền không hợp lệ!"}'
+				if [ -n "$dom" ]; then
+					out=$(/usr/bin/adshield add_block "$dom" 2>/dev/null)
+					if [ -n "$out" ]; then
+						printf '%s\n' "$out"
+					else
+						echo '{"success":false,"message":"Không thể thêm tên miền vào danh sách chặn!"}'
+					fi
+				else
+					echo '{"success":false,"message":"Tên miền không hợp lệ!"}'
+				fi
 				;;
 			addAllow)
 				dom=$(echo "$input" | jsonfilter -e '$.domain' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
-				[ -n "$dom" ] && /usr/bin/adshield add_allow "$dom" 2>/dev/null || echo '{"success":false,"message":"Tên miền không hợp lệ!"}'
+				if [ -n "$dom" ]; then
+					out=$(/usr/bin/adshield add_allow "$dom" 2>/dev/null)
+					if [ -n "$out" ]; then
+						printf '%s\n' "$out"
+					else
+						echo '{"success":false,"message":"Không thể thêm tên miền vào danh sách cho phép!"}'
+					fi
+				else
+					echo '{"success":false,"message":"Tên miền không hợp lệ!"}'
+				fi
 				;;
 			cleanDns)
 				act=$(echo "$input" | jsonfilter -e '$.action' 2>/dev/null)

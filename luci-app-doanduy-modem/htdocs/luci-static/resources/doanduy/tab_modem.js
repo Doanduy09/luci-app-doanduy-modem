@@ -401,25 +401,38 @@ return baseclass.extend({
             svg.setAttribute('height', String(h));
             svg.style.display = 'block';
             function makeLine(vals, minV, maxV, stroke) {
-                var pts = [];
+                var segments = [];
+                var cur = [];
                 var n = vals.length;
                 for (var i = 0; i < n; i++) {
-                    var v = Number(vals[i]);
-                    if (!isFinite(v)) continue;
+                    var raw = vals[i];
+                    if (raw === null || raw === undefined || raw === '') {
+                        if (cur.length >= 2) segments.push(cur);
+                        cur = [];
+                        continue;
+                    }
+                    var v = Number(raw);
+                    if (!isFinite(v)) {
+                        if (cur.length >= 2) segments.push(cur);
+                        cur = [];
+                        continue;
+                    }
                     var clamped = Math.max(minV, Math.min(maxV, v));
                     var x = pad + (i / Math.max(1, n - 1)) * (w - pad * 2);
                     var y = h - pad - ((clamped - minV) / (maxV - minV)) * (h - pad * 2);
-                    pts.push(x.toFixed(1) + ',' + y.toFixed(1));
+                    cur.push(x.toFixed(1) + ',' + y.toFixed(1));
                 }
-                if (pts.length < 2) return;
-                var pl = document.createElementNS(ns, 'polyline');
-                pl.setAttribute('fill', 'none');
-                pl.setAttribute('stroke', stroke);
-                pl.setAttribute('stroke-width', '2');
-                pl.setAttribute('stroke-linecap', 'round');
-                pl.setAttribute('stroke-linejoin', 'round');
-                pl.setAttribute('points', pts.join(' '));
-                svg.appendChild(pl);
+                if (cur.length >= 2) segments.push(cur);
+                segments.forEach(function(pts) {
+                    var pl = document.createElementNS(ns, 'polyline');
+                    pl.setAttribute('fill', 'none');
+                    pl.setAttribute('stroke', stroke);
+                    pl.setAttribute('stroke-width', '2');
+                    pl.setAttribute('stroke-linecap', 'round');
+                    pl.setAttribute('stroke-linejoin', 'round');
+                    pl.setAttribute('points', pts.join(' '));
+                    svg.appendChild(pl);
+                });
             }
             makeLine(history.map(function(p) { return p.rsrp; }), -125, -65, '#2563eb');
             makeLine(history.map(function(p) { return p.sinr; }), -5, 35, '#16a34a');

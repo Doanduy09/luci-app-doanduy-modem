@@ -15,29 +15,33 @@ CUSTOM_FILE="/etc/config/adshield_custom.conf"
 NFT_FILE="/tmp/adshield_nft.conf"
 LOCK_FILE="/var/run/adshield.lock"
 
-# 0. Singleton Lock Guard
+# 0. Singleton Lock Guard (supports inherited lock FD 8 from doanduy.adshield RPC)
 mkdir -p /var/run 2>/dev/null
-exec 8>"$LOCK_FILE"
-if command -v flock >/dev/null 2>&1; then
-    case "$1" in
-        update)
-            if ! flock -n 8 2>/dev/null; then
-                echo '{"success":false,"busy":true,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
-                exit 0
-            fi
-            ;;
-        on|start|off|stop|family|add_block|add_allow|reload|refresh)
-            _ad_wait=0
-            while ! flock -n 8 2>/dev/null; do
-                _ad_wait=$((_ad_wait + 1))
-                if [ "$_ad_wait" -ge 15 ]; then
-                    echo '{"success":false,"busy":true,"message":"Micro AdShield đang bận xử lý tác vụ khác, vui lòng thử lại sau vài giây!"}'
-                    exit 1
+if [ "${ADSHIELD_LOCKED:-0}" = "1" ] && [ -e "/proc/$$/fd/8" ]; then
+    :
+else
+    exec 8>"$LOCK_FILE"
+    if command -v flock >/dev/null 2>&1; then
+        case "$1" in
+            update)
+                if ! flock -n 8 2>/dev/null; then
+                    echo '{"success":false,"busy":true,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
+                    exit 0
                 fi
-                sleep 1
-            done
-            ;;
-    esac
+                ;;
+            on|start|off|stop|family|add_block|add_allow|reload|refresh)
+                _ad_wait=0
+                while ! flock -n 8 2>/dev/null; do
+                    _ad_wait=$((_ad_wait + 1))
+                    if [ "$_ad_wait" -ge 15 ]; then
+                        echo '{"success":false,"busy":true,"message":"Micro AdShield đang bận xử lý tác vụ khác, vui lòng thử lại sau vài giây!"}'
+                        exit 1
+                    fi
+                    sleep 1
+                done
+                ;;
+        esac
+    fi
 fi
 
 mkdir -p "$HOSTS_DIR" "$CONF_DIR" /etc/config 2>/dev/null

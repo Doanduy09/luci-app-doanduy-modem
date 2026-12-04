@@ -112,8 +112,9 @@ has_enough_tmpfs_ram() {
 	case "$dir" in
 		/mnt/*) return 0 ;;
 	esac
-	active_cams=$(uci show camera 2>/dev/null | grep -c '=camera$' || echo 1)
-	[ "${active_cams:-1}" -lt 1 ] && active_cams=1
+	active_cams=$(uci show camera 2>/dev/null | grep -c '=camera$' || true)
+	active_cams=$(printf '%s' "$active_cams" | head -n 1 | tr -cd '0-9')
+	[ -z "$active_cams" ] || [ "$active_cams" -lt 1 ] && active_cams=1
 	need_mb=$(( 32 + active_cams * 10 ))
 	avail_mb=$(awk '/^MemAvailable:/{a=int($2/1024)} /^MemFree:/{f=int($2/1024)} END{print (a>0 ? a : f)}' "${CCTV_MEMINFO:-/proc/meminfo}" 2>/dev/null || echo 64)
 	case "$avail_mb" in ''|*[!0-9]*) avail_mb=64 ;; esac

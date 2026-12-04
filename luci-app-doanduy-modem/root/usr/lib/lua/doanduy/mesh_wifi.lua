@@ -222,12 +222,17 @@ local function write_atomic(path, content, mode)
 		pcall(nixio.umask, old_mask)
 	end
 	if not f then return false, oerr or "open_failed" end
-	if mode and nixio.fs and nixio.fs.chmod then
-		local cok, cerr = pcall(nixio.fs.chmod, tmp, mode)
-		if not cok then
+	if mode then
+		if not (nixio.fs and nixio.fs.chmod) then
 			f:close()
 			os.remove(tmp)
-			return false, cerr or "chmod_failed"
+			return false, "chmod_unavailable"
+		end
+		local pok, cok, cerr = pcall(nixio.fs.chmod, tmp, mode)
+		if not pok or not cok then
+			f:close()
+			os.remove(tmp)
+			return false, tostring(cerr or cok or "chmod_failed")
 		end
 	end
 	local wok, werr = f:write(content)
@@ -419,17 +424,16 @@ end
 
 local function backup_orig_wifi_once()
 	if nixio.fs.stat(ORIG_BACKUP) then
-		if nixio.fs and nixio.fs.chmod then
-			pcall(nixio.fs.chmod, ORIG_BACKUP, 384)
-		end
-		return
+		if not (nixio.fs and nixio.fs.chmod) then return false end
+		local pok, cok = pcall(nixio.fs.chmod, ORIG_BACKUP, 384)
+		return pok and (cok == true)
 	end
 	local prof = get_local_profile()
 	local js = cjson.encode(prof)
-	if js then
-		os.execute("mkdir -p /etc/config 2>/dev/null")
-		write_atomic(ORIG_BACKUP, js .. "\n", 384)
-	end
+	if not js then return false end
+	os.execute("mkdir -p /etc/config 2>/dev/null")
+	local ok = write_atomic(ORIG_BACKUP, js .. "\n", 384)
+	return ok == true
 end
 
 local function apply_profile_to_local(prof)
@@ -706,7 +710,10 @@ local function cmd_sync(master_ip, expected_hash)
 	local prof, rev = decrypt_profile(raw)
 	if not prof then os.exit(1) end
 
-	backup_orig_wifi_once()
+	if not backup_orig_wifi_once() then
+		io.stderr:write("Failed creating 0600 original Wi-Fi backup\n")
+		os.exit(1)
+	end
 	local changed = apply_profile_to_local(prof)
 	if changed == nil then os.exit(1) end
 	local post_h = profile_hash(get_local_profile())

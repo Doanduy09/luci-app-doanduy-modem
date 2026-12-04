@@ -286,7 +286,15 @@ cmd_up() {
 	if [ -n "$key" ]; then
 		[ "$key" != "$prev_key" ] && is_new=1
 		(umask 077; printf '%s\n' "$key" > "${TS_KEY_FILE}.tmp.$$" && chmod 600 "${TS_KEY_FILE}.tmp.$$" && mv -f "${TS_KEY_FILE}.tmp.$$" "$TS_KEY_FILE")
+		# Serialize Vault update under the exact same Vault lock & bump revision so concurrent Vault saves never lose updates
+		mkdir -p /var/lock /etc/config 2>/dev/null
 		(
+			_vt=0
+			while ! flock -n 7 2>/dev/null; do
+				_vt=$((_vt + 1))
+				[ "$_vt" -ge 15 ] && exit 1
+				sleep 1
+			done
 			umask 077
 			if [ -f "$VAULT_FILE" ]; then
 				grep -v '^TAILSCALE_AUTH_KEY=' "$VAULT_FILE" 2>/dev/null > "${VAULT_FILE}.tmp.$$" || true
@@ -294,9 +302,27 @@ cmd_up() {
 				: > "${VAULT_FILE}.tmp.$$"
 			fi
 			printf "TAILSCALE_AUTH_KEY='%s'\n" "$(printf '%s' "$key" | tr -d "'\"\r\n")" >> "${VAULT_FILE}.tmp.$$"
-			chmod 600 "${VAULT_FILE}.tmp.$$"
-			mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE"
-		)
+			chmod 600 "${VAULT_FILE}.tmp.$$" && mv -f "${VAULT_FILE}.tmp.$$" "$VAULT_FILE"
+			if [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
+				ucode - /etc/config/doanduy_vault_multi.json "$TS_KEY_FILE" "$$" << 'UCODE_TS_SYNC' 2>/dev/null || true
+import { readfile, writefile, chmod, rename, unlink } from 'fs';
+let p = ARGV[0];
+let k = trim(readfile(ARGV[1]) || '');
+if (k != '') {
+	let d = json(readfile(p) || '{}');
+	if (type(d) == 'object') {
+		d.tailscale_auth_key = k;
+		d.revision = ((d.revision != null && +d.revision > 0) ? +d.revision : 1) + 1;
+		let tmp = p + '.tmp.' + (ARGV[2] || '0');
+		if (writefile(tmp, sprintf('%J\n', d)) != null) {
+			chmod(tmp, 0600);
+			if (!rename(tmp, p)) unlink(tmp);
+		}
+	}
+}
+UCODE_TS_SYNC
+			fi
+		) 7>/var/lock/doanduy_vault.lock
 	fi
 
 	local hn subnet
@@ -323,14 +349,8 @@ cmd_up() {
 	[ "$is_new" = "1" ] && set -- "$@" --reset
 
 	if [ -n "$key" ]; then
-		if ! timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1; then
-			# Fallback for older tailscale binaries without file: authkey syntax
-			if grep -qi 'invalid.*authkey\|file:' /tmp/.ts_up.log 2>/dev/null; then
-				set -- up "--hostname=$hn" "--advertise-routes=$subnet" --advertise-exit-node --accept-dns=false "--authkey=$key"
-				[ "$is_new" = "1" ] && set -- "$@" --reset
-				timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 || true
-			fi
-		fi
+		# Require file-based authkey (0600) — never expose auth key in process argv
+		timeout 20 "$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 || true
 	else
 		for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 		"$ts_bin" "$@" >/tmp/.ts_up.log 2>&1 </dev/null 8>&- &

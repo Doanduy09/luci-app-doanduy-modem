@@ -40,7 +40,11 @@ esac
 EOF
 cat > "$TMP_T/bin/curl" << 'EOF'
 #!/bin/sh
-echo "$*" >> "$TEST_LOG_CURL"
+cfg=""
+case " $* " in
+	*" -K - "*) cfg=$(cat) ;;
+esac
+echo "ARGV:$* | STDIN:$cfg" >> "$TEST_LOG_CURL"
 echo '{"ok":true,"result":{"message_id":42}}'
 EOF
 cat > "$TMP_T/bin/adb" << 'EOF'
@@ -69,12 +73,14 @@ TEST_LOG_CURL="$TMP_T/curl.log" TEST_NAS_DIR="/mnt/nonexistent_usb_test_$$/CCTV"
 [ ! -d "/mnt/nonexistent_usb_test_$$" ]
 [ ! -e "$TMP_T/cache/cam1/Clip_120500.mkv" ]
 
-# 3c. Verify Wi-Fi Phone FTP NAS uses --ftp-create-dirs & -g and deletes temp clip
+# 3c. Verify Wi-Fi Phone FTP NAS uses --ftp-create-dirs, -g, and -K - stdin (no URL/creds in argv) and deletes temp clip
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121000.mkv" bs=1024 count=8 >/dev/null 2>&1
-TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://nasuser:nassecret@192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121000.mkv"
 grep -q -- '--ftp-create-dirs' "$TMP_T/curl_ftp.log"
-grep -q 'ftp://192.168.1.150:2121/CCTV/cam1/' "$TMP_T/curl_ftp.log"
+grep -q -- '-K -' "$TMP_T/curl_ftp.log"
+grep -q 'STDIN:url = "ftp://nasuser:nassecret@192.168.1.150:2121/CCTV/cam1/' "$TMP_T/curl_ftp.log"
+! awk -F' \\| STDIN:' '{print $1}' "$TMP_T/curl_ftp.log" | grep -q 'nassecret'
 [ ! -e "$TMP_T/cache/cam1/Clip_121000.mkv" ]
 
 # 3d. Verify ADB wired Android NAS runs adb push and deletes temp clip

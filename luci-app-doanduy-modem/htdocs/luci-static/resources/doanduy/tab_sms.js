@@ -270,11 +270,30 @@ return baseclass.extend({
             var currentSchedTime = simMgrData.schedule_time || '01:25:30';
             var nextEpoch = parseInt(simMgrData.next_send_epoch || 0, 10) || 0;
             var nextSendDate = simMgrData.next_send_date || '';
-            var serverSkewSec = (simMgrData.server_epoch && parseInt(simMgrData.server_epoch, 10) > 1700000000)
-                ? (parseInt(simMgrData.server_epoch, 10) - Math.floor(Date.now() / 1000))
-                : 0;
+            function monoNowSec() {
+                return (window.performance && typeof window.performance.now === 'function')
+                    ? (window.performance.now() / 1000)
+                    : (Date.now() / 1000);
+            }
+            var serverBaseEpoch = 0;
+            var serverBaseMono = monoNowSec();
+            var lastSyncMono = monoNowSec();
+            var syncInFlight = false;
+            function syncServerClock(ep) {
+                var parsed = parseInt(ep || 0, 10);
+                if (parsed > 1700000000) {
+                    serverBaseEpoch = parsed;
+                    serverBaseMono = monoNowSec();
+                }
+            }
+            function estServerNowSec() {
+                if (serverBaseEpoch > 1700000000) {
+                    return Math.floor(serverBaseEpoch + Math.max(0, monoNowSec() - serverBaseMono));
+                }
+                return Math.floor(Date.now() / 1000);
+            }
+            syncServerClock(simMgrData.server_epoch);
             var autoRollEnabled = (simMgrData.auto_roll !== false && simMgrData.auto_roll !== 0);
-            var lastSyncTick = 0;
 
             var countdownSpan = E('span', {
                 style: 'font-size: 12.5px; font-weight: 750; color: #d97706; background: #fffbeb; padding: 4px 10px; border-radius: 6px; border: 1px solid #fef3c7;'
@@ -284,6 +303,7 @@ return baseclass.extend({
                 idle: { text: '⚪ Chờ lịch', bg: '#f1f5f9', fg: '#475569' },
                 submitting: { text: '🟡 Đang gửi SMS', bg: '#fef9c3', fg: '#854d0e' },
                 awaiting_confirmation: { text: '🟠 Chờ tổng đài', bg: '#ffedd5', fg: '#9a3412' },
+                confirm_submitting: { text: '🟠 Đang gửi xác nhận Y', bg: '#ffedd5', fg: '#9a3412' },
                 submitted: { text: '🔵 Đã gửi gói', bg: '#dbeafe', fg: '#1e40af' },
                 renewed: { text: '🟢 Đã gia hạn', bg: '#dcfce7', fg: '#166534' },
                 failed: { text: '🔴 Thất bại', bg: '#fee2e2', fg: '#991b1b' },
@@ -303,11 +323,11 @@ return baseclass.extend({
                     currentSchedTime = st.schedule_time;
                     if (schedTimeInput) schedTimeInput.value = currentSchedTime;
                 }
-                if (st.next_send_epoch) nextEpoch = parseInt(st.next_send_epoch, 10) || 0;
-                if (st.next_send_date) nextSendDate = st.next_send_date;
-                if (st.server_epoch && parseInt(st.server_epoch, 10) > 1700000000) {
-                    serverSkewSec = parseInt(st.server_epoch, 10) - Math.floor(Date.now() / 1000);
+                if (typeof st.next_send_epoch === 'number' || typeof st.next_send_epoch === 'string') {
+                    nextEpoch = parseInt(st.next_send_epoch, 10) || 0;
                 }
+                if (typeof st.next_send_date === 'string') nextSendDate = st.next_send_date;
+                syncServerClock(st.server_epoch);
                 var ph = txPhaseLabels[st.tx_phase || 'idle'] || txPhaseLabels.idle;
                 txBadgeSpan.textContent = ph.text + (st.tx_date ? (' (' + st.tx_date + ')') : '');
                 txBadgeSpan.style.background = ph.bg;
@@ -320,6 +340,18 @@ return baseclass.extend({
                 if (lb && st.last_renew_log) lb.textContent = st.last_renew_log;
             }
 
+            function triggerPeriodicSync(nowMono) {
+                if (syncInFlight || (document && document.hidden)) return;
+                syncInFlight = true;
+                lastSyncMono = nowMono;
+                callSimGetState().then(function(st) {
+                    syncInFlight = false;
+                    if (st && st.status === 'success') renderSimMeta(st);
+                }).catch(function() {
+                    syncInFlight = false;
+                });
+            }
+
             var cdTimer = null;
             function updateLiveCountdown() {
                 if (cdTimer && !document.contains(countdownSpan)) {
@@ -327,20 +359,23 @@ return baseclass.extend({
                     cdTimer = null;
                     return;
                 }
-                var nowE = Math.floor(Date.now() / 1000) + serverSkewSec;
+                var nowMono = monoNowSec();
+                var nowE = estServerNowSec();
                 if (nextEpoch > nowE) {
                     var diff = nextEpoch - nowE;
                     var ch = Math.floor(diff / 3600);
                     var cm = Math.floor((diff % 3600) / 60);
                     var cs = diff % 60;
                     countdownSpan.textContent = '⏳ Còn ' + ch + 'h ' + cm + 'p ' + cs + 's' + (nextSendDate ? (' (' + nextSendDate + ')') : '');
+                    if (nowMono - lastSyncMono >= 60) {
+                        triggerPeriodicSync(nowMono);
+                    }
                 } else {
-                    countdownSpan.textContent = '✅ Đang xử lý / chờ chốt lịch ngày mai...';
-                    if (nowE - lastSyncTick >= 15) {
-                        lastSyncTick = nowE;
-                        callSimGetState().then(function(st) {
-                            if (st && st.status === 'success') renderSimMeta(st);
-                        }).catch(function() {});
+                    countdownSpan.textContent = (nextEpoch > 0)
+                        ? '✅ Đang xử lý / chờ chốt lịch ngày mai...'
+                        : '⏸️ Chưa có lịch kích hoạt / đang đồng bộ...';
+                    if (nowMono - lastSyncMono >= 15) {
+                        triggerPeriodicSync(nowMono);
                     }
                 }
             }

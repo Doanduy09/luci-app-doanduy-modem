@@ -29,6 +29,10 @@ redact_nas_uri() {
 	printf '%s' "$1" | sed -E 's#(://)[^/@]+@#\1***@#'
 }
 
+curl_cfg_escape() {
+	printf '%s' "$1" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
 is_mounted_mnt_path() {
 	local p="$1" mnt_root=""
 	case "$p" in
@@ -134,13 +138,16 @@ archive_to_nas() {
 			;;
 		ftp://*|ftps://*)
 			local ftp_url="${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}"
+			local cfg_url cfg_auth
+			cfg_url=$(curl_cfg_escape "$ftp_url")
 			if [ -n "$nas_auth" ]; then
-				if "$CURL_BIN" -4 -g -fsS --ftp-create-dirs --connect-timeout 10 -m 120 -u "$nas_auth" -T "$video_file" "$ftp_url" >/dev/null 2>&1; then
+				cfg_auth=$(curl_cfg_escape "$nas_auth")
+				if printf 'url = "%s"\nuser = "%s"\n' "$cfg_url" "$cfg_auth" | "$CURL_BIN" -4 -g -fsS --ftp-create-dirs --connect-timeout 10 -m 120 -K - -T "$video_file" >/dev/null 2>&1; then
 					logger -t cctv_bot "✅ Đã lưu NAS Wi-Fi/FTP (${safe_cam}): $(redact_nas_uri "$ftp_url")"
 					return 0
 				fi
 			else
-				if "$CURL_BIN" -4 -g -fsS --ftp-create-dirs --connect-timeout 10 -m 120 -T "$video_file" "$ftp_url" >/dev/null 2>&1; then
+				if printf 'url = "%s"\n' "$cfg_url" | "$CURL_BIN" -4 -g -fsS --ftp-create-dirs --connect-timeout 10 -m 120 -K - -T "$video_file" >/dev/null 2>&1; then
 					logger -t cctv_bot "✅ Đã lưu NAS Wi-Fi/FTP (${safe_cam}): $(redact_nas_uri "$ftp_url")"
 					return 0
 				fi
@@ -150,13 +157,16 @@ archive_to_nas() {
 			;;
 		http://*|https://*)
 			local dav_url="${nas_path%/}/${safe_cam}_${day_dir}_${base_fn}"
+			local cfg_url cfg_auth
+			cfg_url=$(curl_cfg_escape "$dav_url")
 			if [ -n "$nas_auth" ]; then
-				if "$CURL_BIN" -4 -g -fsS --connect-timeout 10 -m 120 -u "$nas_auth" -T "$video_file" "$dav_url" >/dev/null 2>&1; then
+				cfg_auth=$(curl_cfg_escape "$nas_auth")
+				if printf 'url = "%s"\nuser = "%s"\n' "$cfg_url" "$cfg_auth" | "$CURL_BIN" -4 -g -fsS --connect-timeout 10 -m 120 -K - -T "$video_file" >/dev/null 2>&1; then
 					logger -t cctv_bot "✅ Đã lưu NAS WebDAV (${safe_cam}): $(redact_nas_uri "$dav_url")"
 					return 0
 				fi
 			else
-				if "$CURL_BIN" -4 -g -fsS --connect-timeout 10 -m 120 -T "$video_file" "$dav_url" >/dev/null 2>&1; then
+				if printf 'url = "%s"\n' "$cfg_url" | "$CURL_BIN" -4 -g -fsS --connect-timeout 10 -m 120 -K - -T "$video_file" >/dev/null 2>&1; then
 					logger -t cctv_bot "✅ Đã lưu NAS WebDAV (${safe_cam}): $(redact_nas_uri "$dav_url")"
 					return 0
 				fi
@@ -275,7 +285,8 @@ dispatch_video_internal() {
 		tg_ok=1
 	else
 		logger -t cctv_bot "Uploading ${video_file} (${f_size_disp}) for ${cam_name} -> Telegram..."
-		local res=$(printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$b_token" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
+		local safe_btok=$(curl_cfg_escape "$b_token")
+		local res=$(printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$safe_btok" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
 			-F chat_id="$c_id" \
 			-F video=@"$video_file" \
 			-F "caption=$cap;type=text/plain;charset=utf-8" \
@@ -283,7 +294,7 @@ dispatch_video_internal() {
 
 		if ! echo "$res" | grep -q '"ok":true'; then
 			logger -t cctv_bot "⚠️ sendVideo chưa nhận ok=true cho ${cam_name}, thử lại bằng sendDocument..."
-			res=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$b_token" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
+			res=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$safe_btok" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
 				-F chat_id="$c_id" \
 				-F document=@"$video_file" \
 				-F "caption=$cap;type=text/plain;charset=utf-8" 2>&1)

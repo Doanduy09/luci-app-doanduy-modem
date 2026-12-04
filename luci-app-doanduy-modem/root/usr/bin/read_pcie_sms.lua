@@ -577,41 +577,57 @@ local function extract_at_error(resp)
     return resp:gsub("[\r\n]+", " "):sub(1, 120)
 end
 
+local function is_definite_sms_error(res)
+    if type(res) ~= "string" then return false end
+    return (res:find("+CMS ERROR", 1, true) ~= nil)
+        or (res:find("+CME ERROR", 1, true) ~= nil)
+        or (res:find("ERROR", 1, true) ~= nil)
+end
+
 local function send_text_sms_fd(fd, dest, msg)
     send_raw_at(fd, "AT+CMGF=1", 1500)
     send_raw_at(fd, 'AT+CSCS="GSM"', 1500)
     local p_resp = send_raw_at(fd, string.format('AT+CMGS="%s"', dest), 4000, true)
-    if not p_resp:find(">") then return false, p_resp end
+    if not p_resp:find(">") then return false, p_resp, false end
     local body = (msg or ""):gsub("[\26\27]", "")
     fd:write(body .. "\26")
     local res = read_raw_until(fd, 15000)
-    local ok = (res:find("+CMGS:") ~= nil) or (res:find("OK") ~= nil and not res:find("ERROR"))
-    if not ok and #res == 0 then
-        fd:write("\27")
-        read_raw_until(fd, 1000)
+    local ok = (res:find("+CMGS:") ~= nil) or (res:find("OK") ~= nil and not is_definite_sms_error(res))
+    local uncertain = false
+    if not ok and not is_definite_sms_error(res) then
+        -- Payload + Ctrl-Z already transmitted without definitive modem rejection -> UNCERTAIN (suppress fallbacks!)
+        uncertain = true
+        if #res == 0 then
+            fd:write("\27")
+            read_raw_until(fd, 1000)
+        end
     end
-    return ok, res
+    return ok, res, uncertain
 end
 
 local function send_raw_pdu_fd(fd, raw_pdu)
     local pdu = (raw_pdu or ""):gsub("%s+", ""):upper()
     if #pdu < 4 or #pdu % 2 ~= 0 or not pdu:match("^[0-9A-F]+$") then
-        return false, "invalid PDU hex"
+        return false, "invalid PDU hex", false
     end
     local smsc_len = tonumber(pdu:sub(1, 2), 16) or 0
     local tpdu_len = math.floor(#pdu / 2) - 1 - smsc_len
-    if tpdu_len <= 0 then return false, "invalid PDU length" end
+    if tpdu_len <= 0 then return false, "invalid PDU length", false end
     send_raw_at(fd, "AT+CMGF=0", 1500)
     local p_resp = send_raw_at(fd, string.format("AT+CMGS=%d", tpdu_len), 4000, true)
-    if not p_resp:find(">") then return false, p_resp end
+    if not p_resp:find(">") then return false, p_resp, false end
     fd:write(pdu .. "\26")
     local res = read_raw_until(fd, 15000)
-    local ok = (res:find("+CMGS:") ~= nil) or (res:find("OK") ~= nil and not res:find("ERROR"))
-    if not ok and #res == 0 then
-        fd:write("\27")
-        read_raw_until(fd, 1000)
+    local ok = (res:find("+CMGS:") ~= nil) or (res:find("OK") ~= nil and not is_definite_sms_error(res))
+    local uncertain = false
+    if not ok and not is_definite_sms_error(res) then
+        uncertain = true
+        if #res == 0 then
+            fd:write("\27")
+            read_raw_until(fd, 1000)
+        end
     end
-    return ok, res
+    return ok, res, uncertain
 end
 
 local function retry_with_cgsms(fd, fn)
@@ -621,39 +637,39 @@ local function retry_with_cgsms(fd, fn)
         if not cgsms_cur:find("+CGSMS:%s*" .. dom) then
             local set_d = send_raw_at(fd, "AT+CGSMS=" .. dom, 1200)
             if set_d:find("OK") then
-                local ok, res = fn()
+                local ok, res, unc = fn()
                 last_res = res
-                if ok then return true, res end
+                if ok or unc then return ok, res, unc end
             end
         end
     end
-    return false, last_res
+    return false, last_res, false
 end
 
 local function send_pdu_list(fd, pdus, allow_cgsms_retry)
-    local ok, res = false, ""
+    local ok, res, unc = false, "", false
     for idx, pdu in ipairs(pdus) do
-        ok, res = send_raw_pdu_fd(fd, pdu)
-        if not ok and allow_cgsms_retry and idx == 1 then
-            local ok2, res2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu) end)
-            if ok2 or #res2 > 0 then ok, res = ok2, res2 end
+        ok, res, unc = send_raw_pdu_fd(fd, pdu)
+        if not ok and not unc and allow_cgsms_retry and idx == 1 then
+            local ok2, res2, unc2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu) end)
+            if ok2 or unc2 or #res2 > 0 then ok, res, unc = ok2, res2, unc2 end
         end
         if not ok then break end
         if idx < #pdus then nixio.nanosleep(0, 350000000) end
     end
-    return ok, res
+    return ok, res, unc
 end
 
 local function send_at_sms(port, dest, msg)
     dest = (dest or ""):gsub("[^%d%+]", "")
     if #dest == 0 or not msg or #msg == 0 then
         io.stderr:write("invalid target or empty message\n")
-        return false
+        return 1
     end
     local fd = open_at_fd(port)
     if not fd then
         io.stderr:write("cannot open port " .. tostring(port) .. "\n")
-        return false
+        return 1
     end
     local ate = send_raw_at(fd, "ATE0", 1200)
     if ate:find(">", 1, true) then
@@ -662,29 +678,29 @@ local function send_at_sms(port, dest, msg)
     end
     send_raw_at(fd, "AT+CMEE=2", 1200)
     local is_short_ascii = (not msg:find("[\128-\255]")) and (#msg <= 160)
-    local ok, res = false, ""
+    local ok, res, unc = false, "", false
 
     if is_short_ascii then
-        ok, res = send_text_sms_fd(fd, dest, msg)
-        if not ok then
-            local ok2, res2 = retry_with_cgsms(fd, function() return send_text_sms_fd(fd, dest, msg) end)
-            if ok2 or #res2 > 0 then ok, res = ok2, res2 end
+        ok, res, unc = send_text_sms_fd(fd, dest, msg)
+        if not ok and not unc then
+            local ok2, res2, unc2 = retry_with_cgsms(fd, function() return send_text_sms_fd(fd, dest, msg) end)
+            if ok2 or unc2 or #res2 > 0 then ok, res, unc = ok2, res2, unc2 end
         end
     end
 
-    if not ok then
+    if not ok and not unc then
         local pdus = build_ucs2_pdus(dest, msg, false)
         if #pdus == 0 then
             fd:close()
             io.stderr:write("empty encoded payload\n")
-            return false
+            return 1
         end
-        ok, res = send_pdu_list(fd, pdus, true)
-        if not ok and #pdus > 1 then
+        ok, res, unc = send_pdu_list(fd, pdus, true)
+        if not ok and not unc and #pdus > 1 then
             -- Fallback when modem/carrier rejects TP-UDHI 0x51 (e.g. Fibocom FM350-GL +CME ERROR: 38 on short codes)
             local plain_pdus = build_ucs2_pdus(dest, msg, true)
-            local ok_p, res_p = send_pdu_list(fd, plain_pdus, false)
-            if ok_p or #res_p > 0 then ok, res = ok_p, res_p end
+            local ok_p, res_p, unc_p = send_pdu_list(fd, plain_pdus, false)
+            if ok_p or unc_p or #res_p > 0 then ok, res, unc = ok_p, res_p, unc_p end
         end
     end
 
@@ -692,10 +708,14 @@ local function send_at_sms(port, dest, msg)
     if ok then
         local cmgs = res:match("(%+CMGS:[^\r\n]+)") or "OK"
         io.write("sms sent: " .. cmgs .. "\n")
-        return true
+        return 0
+    end
+    if unc then
+        io.stderr:write("sms uncertain (" .. port .. "): " .. extract_at_error(res) .. "\n")
+        return 124
     end
     io.stderr:write("sms failed (" .. port .. "): " .. extract_at_error(res) .. "\n")
-    return false
+    return 1
 end
 
 local function send_raw_pdu_cli(port, raw_pdu)
@@ -771,7 +791,7 @@ if mode == "at" then
     os.exit(1)
 elseif mode == "send" then
     if not at_port then os.exit(1) end
-    os.exit(send_at_sms(at_port, sms_dest, sms_body) and 0 or 1)
+    os.exit(send_at_sms(at_port, sms_dest, sms_body))
 elseif mode == "raw_pdu" then
     if not at_port then os.exit(1) end
     os.exit(send_raw_pdu_cli(at_port, raw_pdu_hex) and 0 or 1)

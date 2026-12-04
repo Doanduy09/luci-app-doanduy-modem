@@ -106,6 +106,19 @@ case "$1" in
 					(umask 077; make_seed_json > "$TMP_SEED")
 					ucode - "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" << 'UCODE_GET'
 import { readfile } from 'fs';
+function has_masked_secret(u) {
+	u = '' + (u || '');
+	return !!(match(u, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/) || match(u, /[?&](pass|password|pwd|token|auth|key|secret)=\*\*\*([&#[:space:]]|$)/i));
+}
+function strip_masked_placeholders(u) {
+	u = '' + (u || '');
+	u = replace(u, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)\*\*\*@/, '$1');
+	u = replace(u, /([?&])(pass|password|pwd|token|auth|key|secret)=\*\*\*/gi, '$1');
+	u = replace(u, /\?&+/, '?');
+	u = replace(u, /&{2,}/, '&');
+	u = replace(u, /[?&]$/, '');
+	return u;
+}
 function rdjson(p, defval) {
 	try {
 		let s = readfile(p);
@@ -377,6 +390,7 @@ if (type(multi.nas_targets) == 'array') {
 let cur_rev = (multi.revision != null && +multi.revision > 0) ? +multi.revision : 1;
 let out = {
 	success: true,
+	complete_snapshot: true,
 	revision: cur_rev,
 	secrets_redacted: true,
 	tg_bot_token: '',
@@ -404,6 +418,8 @@ UCODE_GET
 				else
 					json_init
 					json_add_boolean "success" 1
+					json_add_boolean "complete_snapshot" 0
+					json_add_int "revision" 0
 					json_add_boolean "secrets_redacted" 1
 					json_add_string "tg_bot_token" ""
 					json_add_boolean "has_tg_bot_token" "$([ -n "$TG_BOT_TOKEN" ] && echo 1 || echo 0)"
@@ -923,6 +939,19 @@ function strip_url_creds(u) {
 	u = replace(u, /([?&](pass|password|pwd|token|auth|key|secret)=)[^&#[:space:]]*/gi, '$1');
 	return replace(u, /\/+$/, '');
 }
+function has_masked_secret(u) {
+	u = '' + (u || '');
+	return !!(match(u, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/) || match(u, /[?&](pass|password|pwd|token|auth|key|secret)=\*\*\*([&#[:space:]]|$)/i));
+}
+function strip_masked_placeholders(u) {
+	u = '' + (u || '');
+	u = replace(u, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)\*\*\*@/, '$1');
+	u = replace(u, /([?&])(pass|password|pwd|token|auth|key|secret)=\*\*\*/gi, '$1');
+	u = replace(u, /\?&+/, '?');
+	u = replace(u, /&{2,}/, '&');
+	u = replace(u, /[?&]$/, '');
+	return u;
+}
 function rdjson(p, defval) {
 	try {
 		let s = readfile(p);
@@ -1023,7 +1052,10 @@ let prevBotUci = parse_uci_file(ARGV[7]);
 let macByIp = build_mac_map();
 
 let cur_rev = (prev.revision != null && +prev.revision > 0) ? +prev.revision : 1;
-if (inp.expected_revision != null && +inp.expected_revision > 0 && +inp.expected_revision != cur_rev) {
+let is_full_save = (type(inp.telegram_bots) == 'array' || type(inp.gemini_keys) == 'array' || type(inp.tailscale_keys) == 'array' || type(inp.cameras) == 'array' || type(inp.nas_targets) == 'array');
+if (inp.expected_revision != null) {
+	if (+inp.expected_revision <= 0 || +inp.expected_revision != cur_rev) exit(42);
+} else if (is_full_save) {
 	exit(42);
 }
 let next_rev = cur_rev + 1;
@@ -1182,17 +1214,19 @@ if (type(inp.cameras) == 'array') {
 
 		let target = san_uci(obj.target || obj.ip || obj.rtsp_url || '');
 		let orig_rtsp = san_uci(obj.rtsp_url || '');
-		let was_redacted_rtsp = match(orig_rtsp, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/);
-		if (was_redacted_rtsp) {
-			if (strip_url_creds(orig_rtsp) == strip_url_creds(prevCam.rtsp_url || '')) {
+		let explicit_ip = san_uci(obj.ip || '');
+		let prev_rtsp_dest = strip_url_creds(prevCam.rtsp_url || '');
+		if (has_masked_secret(orig_rtsp)) {
+			// Restore masked authority/query creds ONLY if destination AND explicit IP match unchanged saved record
+			if (strip_url_creds(orig_rtsp) == prev_rtsp_dest && (explicit_ip == '' || explicit_ip == (prevCam.ip || ''))) {
 				orig_rtsp = prevCam.rtsp_url || '';
 			} else {
-				orig_rtsp = replace(orig_rtsp, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)\*\*\*@/, '$1');
+				orig_rtsp = strip_masked_placeholders(orig_rtsp);
 			}
 		}
-		if (match(target, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/)) {
-			let clean_t = replace(target, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)\*\*\*@/, '$1');
-			target = san_uci(obj.ip || '') || (strip_url_creds(clean_t) == strip_url_creds(prevCam.rtsp_url || '') ? (prevCam.ip || prevCam.rtsp_url || '') : clean_t);
+		if (has_masked_secret(target)) {
+			let clean_t = strip_masked_placeholders(target);
+			target = explicit_ip || ((strip_url_creds(target) == prev_rtsp_dest) ? (prevCam.ip || prevCam.rtsp_url || '') : clean_t);
 		}
 		if (target == '' && orig_rtsp == '') continue;
 
@@ -1252,7 +1286,9 @@ if (type(inp.cameras) == 'array') {
 			if (base_rtsp != '' && ip == (prevCam.ip || '') && (auth_in == '' || auth_in == prev_auth) && !up_ip) {
 				rtsp_v = base_rtsp;
 			} else if (base_rtsp != '' && ip != '') {
-				let path_m = match(base_rtsp, /^rtsp:\/\/[^\/]+(\/.*)$/);
+				// Strip any previous query credentials before building URL for a changed IP/host
+				let safe_base = (ip == (prevCam.ip || '')) ? base_rtsp : strip_url_creds(base_rtsp);
+				let path_m = match(safe_base, /^rtsp:\/\/[^\/]+(\/.*)$/);
 				let path_part = path_m ? path_m[1] : '/cam/realmonitor?channel=1&subtype=0';
 				let cred = (pass_v != '') ? (user_v + ':' + pass_v + '@') : '';
 				rtsp_v = 'rtsp://' + cred + ip + ':' + port + path_part;
@@ -1276,12 +1312,12 @@ if (type(inp.cameras) == 'array') {
 			if (bar_cid != '') chat_v = bar_cid;
 		}
 		let nas_v = san_uci(obj.nas_path != null ? obj.nas_path : (prevCam.nas_path || prevBot.nas_path || ''));
-		if (match(nas_v, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/)) {
+		if (has_masked_secret(nas_v)) {
 			let prev_nas_p = prevCam.nas_path || prevBot.nas_path || '';
 			if (strip_url_creds(nas_v) == strip_url_creds(prev_nas_p)) {
 				nas_v = prev_nas_p;
 			} else {
-				nas_v = replace(nas_v, /^([A-Za-z][A-Za-z0-9+.-]*:\/\/)\*\*\*@/, '$1');
+				nas_v = strip_masked_placeholders(nas_v);
 			}
 		}
 		let dur_v = san_uci(obj.duration || prevCam.duration || prevBot.duration || '10') || '10';
@@ -1391,15 +1427,18 @@ if (type(inp.nas_targets) == 'array') {
 			let nid = san_uci(nt.id || '') || ('nas_' + (length(nas_targets) + 1));
 			let nauth = clean(nt.auth || '');
 			let nuri_dest = strip_url_creds(nuri);
-			// If UI sent redacted URL (scheme://***@host), restore full URL ONLY if destination matches unchanged saved record
-			if (match(nuri, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/)) {
+			// If UI sent redacted URL (scheme://***@host or query=***), restore ONLY if destination matches unchanged saved record
+			if (has_masked_secret(nuri)) {
+				let restored = false;
 				for (let pni = 0; pni < length(prevNas); pni++) {
 					let pn = prevNas[pni] || {};
 					if (strip_url_creds(pn.uri || '') == nuri_dest) {
 						nuri = pn.uri || nuri;
+						restored = true;
 						break;
 					}
 				}
+				if (!restored) nuri = strip_masked_placeholders(nuri);
 			}
 			// Destination-bound NAS credential reuse: require unchanged destination host/path
 			if (nauth == '' && (nt.keep_auth == true || nt.has_auth == true)) {

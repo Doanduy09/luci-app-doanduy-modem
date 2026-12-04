@@ -36,16 +36,39 @@ write_atomic_600() {
 	) || { rm -f "$tmp" 2>/dev/null; return 1; }
 }
 
-update_state_field() {
-	local k="$1" v="$2"
-	mkdir -p /etc/config /var/lock 2>/dev/null
+update_state_fields() {
+	mkdir -p /etc/config /var/lock 2>/dev/null || return 1
 	(
-		flock -n 8 2>/dev/null || { sleep 1; flock -n 8 2>/dev/null || exit 1; }
-		if [ -f "$STATE_FILE" ]; then
-			awk -F'=' -v k="$k" '$1!=k' "$STATE_FILE" 2>/dev/null
-		fi
-		printf '%s=%s\n' "$k" "$v"
-	) 8>"$RENEW_LOCK" | write_atomic_600 "$STATE_FILE"
+		local _t=0
+		while ! flock -n 8 2>/dev/null; do
+			_t=$((_t + 1))
+			[ "$_t" -ge 5 ] && exit 11
+			sleep 1
+		done
+		local tmp="${STATE_FILE}.tmp.$$" cur="" line k matched
+		(
+			umask 077
+			: > "$tmp" || exit 1
+			if [ -f "$STATE_FILE" ]; then
+				while IFS= read -r line || [ -n "$line" ]; do
+					k="${line%%=*}"
+					matched=0
+					for kv in "$@"; do
+						if [ "$k" = "${kv%%=*}" ]; then
+							matched=1
+							break
+						fi
+					done
+					[ "$matched" -eq 0 ] && printf '%s\n' "$line" >> "$tmp"
+				done < "$STATE_FILE"
+			fi
+			for kv in "$@"; do
+				printf '%s\n' "$kv" >> "$tmp"
+			done
+			chmod 600 "$tmp" && mv -f "$tmp" "$STATE_FILE"
+		) || { rm -f "$tmp" 2>/dev/null; exit 1; }
+		sync
+	) 8>"$RENEW_LOCK"
 }
 
 sec_to_hhmmss() {
@@ -259,11 +282,11 @@ case "$1" in
 				fi
 				calc_next_epoch "$new_time"
 				mkdir -p /etc/config
-				printf '%s\n' "$VALID_TIME" | write_atomic_600 "$TIME_FILE"
-				update_state_field NEXT_SEND_SEC "$VALID_SEC"
-				update_state_field NEXT_SEND_HHMMSS "$VALID_TIME"
-				update_state_field NEXT_SEND_EPOCH "$TARGET_EPOCH"
-				update_state_field NEXT_SEND_DATE "$TARGET_DATE"
+				if ! update_state_fields "NEXT_SEND_SEC=${VALID_SEC}" "NEXT_SEND_HHMMSS=${VALID_TIME}" "NEXT_SEND_EPOCH=${TARGET_EPOCH}" "NEXT_SEND_DATE=${TARGET_DATE}"; then
+					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cấu hình, vui lòng thử lại!"}'
+					exit 0
+				fi
+				printf '%s\n' "$VALID_TIME" | write_atomic_600 "$TIME_FILE" || true
 				printf '%s\n' "$TARGET_EPOCH" > /tmp/sms_custom_send_epoch
 				/usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
 				sync_lock_state 1 "$TARGET_EPOCH"
@@ -284,7 +307,10 @@ case "$1" in
 				en_val=$(printf '%s' "$input" | jsonfilter -e '$.enabled' 2>/dev/null)
 				ar=0
 				[ "$en_val" = "true" ] || [ "$en_val" = "1" ] && ar=1
-				update_state_field AUTO_ROLL "$ar"
+				if ! update_state_fields "AUTO_ROLL=${ar}"; then
+					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cấu hình!"}'
+					exit 0
+				fi
 				/usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
 				json_init
 				json_add_string "status" "success"
@@ -360,7 +386,7 @@ case "$1" in
 				tx_ph=$(read_state_kv LAST_TX_PHASE)
 				if [ "$f_ovr" != "true" ] && [ "$f_ovr" != "1" ] && [ "$tx_d" = "$today_vn" ] && [ "$tx_ic" = "$active" ]; then
 					case "$tx_ph" in
-						submitting|submitted|renewed|uncertain)
+						submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain)
 							echo "{\"status\":\"error\",\"code\":\"already_sent_today\",\"message\":\"SIM này đã có giao dịch trạng thái [${tx_ph}] hôm nay (${today_vn}). Bật xác nhận gửi đè nếu bạn thực sự muốn gửi lại!\"}"
 							exit 0
 							;;
@@ -409,7 +435,7 @@ case "$1" in
 						cb_ready=0
 					elif [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ]; then
 						case "$tx_phase" in
-							submitting|submitted|renewed|uncertain) cb_ready=0 ;;
+							submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain) cb_ready=0 ;;
 						esac
 					elif [ -f "$LAST_SENT_FILE" ]; then
 						ls_d=$(cut -d'|' -f1 "$LAST_SENT_FILE" 2>/dev/null | tr -d ' \r\n')
@@ -421,7 +447,14 @@ case "$1" in
 				fi
 
 				if [ "$allowed" -eq 1 ]; then
-					if [ -n "$st_next_ep" ] && [ "$st_next_ep" -gt "$now_srv" ] 2>/dev/null; then
+					# Preserve today's persisted slot while within active execution/grace or pending verification (avoid fabricating tomorrow)
+					slot_pending=0
+					if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && [ "$st_next_date" = "$today" ]; then
+						case "$tx_phase" in
+							submitting|awaiting_confirmation|confirm_submitting|submitted) slot_pending=1 ;;
+						esac
+					fi
+					if [ -n "$st_next_ep" ] && { [ "$st_next_ep" -ge "$(( now_srv - 300 ))" ] 2>/dev/null || [ "$slot_pending" -eq 1 ]; }; then
 						TARGET_EPOCH="$st_next_ep"
 						TARGET_DATE="${st_next_date:-$today}"
 						VALID_TIME="$sched_time"
@@ -443,9 +476,7 @@ case "$1" in
 				[ -f /tmp/sms_last_response.txt ] && last_resp=$(cat /tmp/sms_last_response.txt 2>/dev/null | tr '\r\n' '  ' | sed 's/^[ \t]*//;s/[ \t]*$//')
 				low_bal=0; grep -q "1" /tmp/sms_insufficient_funds 2>/dev/null && low_bal=1
 				ren_ok=0
-				if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && { [ "$tx_phase" = "renewed" ] || [ "$tx_phase" = "submitted" ]; }; then
-					ren_ok=1
-				elif grep -q "1" /tmp/sms_renew_success 2>/dev/null; then
+				if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && [ "$tx_phase" = "renewed" ]; then
 					ren_ok=1
 				fi
 				log_tail=$(tail -n 6 /tmp/daily_vip_renew.log 2>/dev/null || tail -n 6 /tmp/daily_auto_renew.log 2>/dev/null || echo "")

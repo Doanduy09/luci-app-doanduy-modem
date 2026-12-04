@@ -620,6 +620,10 @@ case "$1" in
                 ;;
             deleteAllSMS)
                 port=$(get_active_modem_port)
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":false,"message":"Không tìm thấy cổng AT hợp lệ của modem đang chọn!"}'
+                    exit 0
+                fi
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
                 if [ "$is_pcie_sms" = "1" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
@@ -642,7 +646,14 @@ case "$1" in
                     fi
                 done
                 if command -v mmcli >/dev/null 2>&1; then
-                    mm_m=$(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+' | head -1)
+                    port_base=$(basename "$port")
+                    mm_m=""
+                    for cand_m in $(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
+                        if mmcli -m "$cand_m" 2>/dev/null | grep -qE "(^|[^A-Za-z0-9_])${port_base}([^A-Za-z0-9_]|$)"; then
+                            mm_m="$cand_m"
+                            break
+                        fi
+                    done
                     if [ -n "$mm_m" ]; then
                         for mm_sp in $(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
                             mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1 && del_all_ok=1
@@ -1350,8 +1361,8 @@ EOF
                         if [ -n "$lte_earfcn" ] && [ -n "$lte_pci" ] && [ "$lte_pci" != "-" ]; then
                             lk_resp=$(send_at_direct "$port" "AT+QNWLOCK=\"common/4g\",1,$lte_earfcn,$lte_pci" 2>/dev/null)
                             if printf '%s' "$lk_resp" | grep -q 'OK'; then
-                                rb_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g"' 2>/dev/null)
-                                if printf '%s' "$rb_resp" | grep -q "$lte_pci" || printf '%s' "$rb_resp" | grep -q 'OK'; then
+                                rb_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g"' 2>/dev/null | tr -d '\r')
+                                if printf '%s' "$rb_resp" | grep -qE "\+QNWLOCK:[[:space:]]*\"common/4g\",[[:space:]]*1,[[:space:]]*${lte_earfcn},[[:space:]]*${lte_pci}([^0-9]|$)"; then
                                     lock_acked=1
                                     lock_info="LTE B${lte_band:---} (EARFCN ${lte_earfcn}, PCI ${lte_pci}, Cell ID ${lte_cellid:---}, RSRP ${lte_rsrp:---}dBm)"
                                 fi
@@ -1364,16 +1375,21 @@ EOF
                             esc_lock_info=$(json_esc "$lock_info")
                             printf '{"success":true,"message":"Đã khóa cố định trạm LTE Anchor: %s","details":"%s"}\n' "$esc_lock_info" "$esc_lock_info"
                         else
-                            printf '{"success":false,"message":"Khóa trạm BTS thất bại — modem không xác nhận lệnh AT+QNWLOCK hoặc thiếu thông số LTE Anchor (EARFCN/PCI)!"}\n'
+                            printf '{"success":false,"message":"Khóa trạm BTS thất bại — modem không xác nhận đúng EARFCN/PCI khi đọc lại AT+QNWLOCK!"}\n'
                         fi
                     else
                         u4_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/4g",0' 2>/dev/null)
                         u5_resp=$(send_at_direct "$port" 'AT+QNWLOCK="common/5g",0' 2>/dev/null)
-                        if printf '%s\n%s' "$u4_resp" "$u5_resp" | grep -q 'OK'; then
+                        u4_ok=0; printf '%s' "$u4_resp" | grep -q 'OK' && u4_ok=1
+                        u5_ok=1
+                        if printf '%s' "$u5_resp" | grep -q 'ERROR' && ! printf '%s' "$u5_resp" | grep -qiE 'not support|operation not supported|\+CME ERROR:[[:space:]]*4'; then
+                            u5_ok=0
+                        fi
+                        if [ "$u4_ok" = "1" ] && [ "$u5_ok" = "1" ]; then
                             rm -f /tmp/.at_u.at /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null
                             printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do tìm trạm tốt nhất."}\n'
                         else
-                            printf '{"success":false,"message":"Modem không xác nhận lệnh mở khóa trạm BTS (AT+QNWLOCK=0)!"}\n'
+                            printf '{"success":false,"message":"Modem chưa xác nhận mở khóa đầy đủ cả 4G/5G (AT+QNWLOCK=0)!"}\n'
                         fi
                     fi
                 fi

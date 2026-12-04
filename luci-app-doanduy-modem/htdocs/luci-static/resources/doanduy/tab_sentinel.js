@@ -22,8 +22,11 @@ return baseclass.extend({
     renderPane: function(ctx) {
         var sentinelConfig = ctx.sentinelConfig || {};
         var remoteState = ctx.remoteState || {};
-        var vaultLoaded = !!(sentinelConfig && sentinelConfig.success === true);
-        var vaultRevision = (vaultLoaded && typeof sentinelConfig.revision === 'number') ? sentinelConfig.revision : 0;
+        function isCompleteVaultSnapshot(cfg) {
+            return !!(cfg && cfg.success === true && cfg.complete_snapshot !== false && typeof cfg.revision === 'number' && cfg.revision >= 1);
+        }
+        var vaultLoaded = isCompleteVaultSnapshot(sentinelConfig);
+        var vaultRevision = vaultLoaded ? sentinelConfig.revision : 0;
         var saveSeq = 0;
         var camerasDirty = false;
         var nasDirty = false;
@@ -1208,8 +1211,8 @@ return baseclass.extend({
         renderRemotePanel(remoteState);
 
         function executeSaveAllConfig(triggerBtn, idleLabel) {
-            if (!vaultLoaded) {
-                ui.addNotification(null, E('p', ['⚠️ Chưa nạp được dữ liệu Vault hiện tại (mạng chậm hoặc timeout). Hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault" trước khi lưu để tránh ghi đè mất dữ liệu cũ!']), 'error');
+            if (!vaultLoaded || !(typeof vaultRevision === 'number' && vaultRevision >= 1)) {
+                ui.addNotification(null, E('p', ['⚠️ Chưa nạp được bản chụp Vault đầy đủ (revision hợp lệ). Hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault" trước khi lưu để tránh ghi đè mất dữ liệu cũ!']), 'error');
                 return Promise.resolve();
             }
             var t_own = teleOwnerInput.value.trim() || 'Anh Duy';
@@ -1310,18 +1313,18 @@ return baseclass.extend({
             var mySeq = ++saveSeq;
             triggerBtn.textContent = '⏳ Đang lưu...';
             triggerBtn.disabled = true;
-            return callSetSentinelConfig(vaultRevision || 0, t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
+            return callSetSentinelConfig(vaultRevision, t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
                 if (!r || r.success !== true) {
                     triggerBtn.textContent = idleLabel;
                     triggerBtn.disabled = false;
                     ui.addNotification(null, E('p', ['❌ ' + ((r && r.message) || 'Lưu cấu hình thất bại!')]), 'error');
                     return;
                 }
-                if (typeof r.revision === 'number') vaultRevision = r.revision;
+                if (typeof r.revision === 'number' && r.revision >= 1) vaultRevision = r.revision;
                 return callLoadVaultKeys().then(function(vr) {
-                    if (mySeq === saveSeq && vr && vr.success) {
+                    if (mySeq === saveSeq && isCompleteVaultSnapshot(vr)) {
                         vaultLoaded = true;
-                        if (typeof vr.revision === 'number') vaultRevision = vr.revision;
+                        vaultRevision = vr.revision;
                         camerasDirty = false;
                         nasDirty = false;
                         applyVaultData(vr);
@@ -1396,18 +1399,26 @@ return baseclass.extend({
         }, '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".');
 
         function markVaultReady(r) {
+            if (!isCompleteVaultSnapshot(r)) {
+                vaultLoaded = false;
+                vaultRevision = 0;
+                vaultLoadWarn.style.display = 'block';
+                saveAllSentinelBtn.disabled = true;
+                return false;
+            }
             vaultLoaded = true;
-            if (typeof r.revision === 'number') vaultRevision = r.revision;
+            vaultRevision = r.revision;
             camerasDirty = false;
             nasDirty = false;
             vaultLoadWarn.style.display = 'none';
             saveAllSentinelBtn.disabled = false;
             applyVaultData(r);
+            return true;
         }
 
         if (!vaultLoaded) {
             callLoadVaultKeys().then(function(r) {
-                if (r && r.success) markVaultReady(r);
+                if (isCompleteVaultSnapshot(r)) markVaultReady(r);
             }).catch(function() {});
         }
 
@@ -1418,12 +1429,11 @@ return baseclass.extend({
                 loadVaultBtn.textContent = '⏳ Đang nạp Vault...';
                 callLoadVaultKeys().then(function(r) {
                     loadVaultBtn.textContent = '⚡ Nạp Lại Toàn Bộ Key Từ Vault';
-                    if (r && r.success) {
-                        markVaultReady(r);
+                    if (markVaultReady(r)) {
                         refreshRemotePanel();
                         ui.addNotification(null, E('p', ['✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!']), 'info');
                     } else {
-                        ui.addNotification(null, E('p', ['⚠️ Chưa tìm thấy dữ liệu Vault trên thiết bị.']), 'warning');
+                        ui.addNotification(null, E('p', ['⚠️ Chưa nạp được bản chụp Vault đầy đủ (thiếu ucode hoặc revision không hợp lệ). Nút Lưu vẫn khóa để bảo vệ dữ liệu!']), 'warning');
                     }
                 }).catch(function(err) {
                     loadVaultBtn.textContent = '⚡ Nạp Lại Toàn Bộ Key Từ Vault';

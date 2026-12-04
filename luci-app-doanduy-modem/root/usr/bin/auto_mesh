@@ -3265,6 +3265,14 @@ reconcile_once() {
 	my_epoch=$(cat "$ACTION_EPOCH_FILE" 2>/dev/null || echo 0)
 	get_mesh_cfg
 
+	if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ]; then
+		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
+			lua "$WIFI_HELPER" unpublish >/dev/null 2>&1 || true
+		else
+			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
+		fi
+	fi
+
 	if is_r1_lan_tunnel_active; then
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1 && [ "$CFG_WIFI_SYNC_MODE" = "master" ]; then
 			local r1_gw mwhash_r1
@@ -3740,6 +3748,7 @@ case "$1" in
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"searching":true}'
 		else
 			echo '{"success":false,"busy":true,"message":"Auto-Mesh dang xu ly, vui long thu lai"}'
+			exit 11
 		fi
 		;;
 	reconcile)
@@ -3748,6 +3757,7 @@ case "$1" in
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"searching":true}'
 		else
 			echo '{"success":false,"busy":true,"message":"Auto-Mesh dang xu ly, vui long thu lai"}'
+			exit 11
 		fi
 		;;
 	controller)
@@ -3756,6 +3766,7 @@ case "$1" in
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"role":"controller"}'
 		else
 			echo '{"success":false,"busy":true,"message":"Auto-Mesh dang xu ly, vui long thu lai"}'
+			exit 11
 		fi
 		;;
 	node)
@@ -3764,6 +3775,7 @@ case "$1" in
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"role":"node"}'
 		else
 			echo '{"success":false,"busy":true,"message":"Auto-Mesh dang xu ly, vui long thu lai"}'
+			exit 11
 		fi
 		;;
 	unmesh|off|stop|reset)
@@ -3772,6 +3784,7 @@ case "$1" in
 			cat "$CACHE_FILE" 2>/dev/null || echo '{"success":true,"role":"standalone"}'
 		else
 			echo '{"success":false,"busy":true,"message":"Auto-Mesh dang xu ly, vui long thu lai"}'
+			exit 11
 		fi
 		;;
 	button_toggle)
