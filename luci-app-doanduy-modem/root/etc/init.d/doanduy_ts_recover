@@ -37,8 +37,7 @@ STOP=10
 boot() {
 	[ -f /etc/config/tailscale_disabled ] && return 0
 	[ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && return 0
-	if umount /etc/init.d/tailscale 2>/dev/null && ! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
-		rm -f /var/run/doanduy_ts_blocked.init /var/run/doanduy_ts_orig.init 2>/dev/null || true
+	if [ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 && ! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null && grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null; then
 		exec /etc/init.d/tailscale boot
 	fi
 	return 1
@@ -46,8 +45,7 @@ boot() {
 start_service() {
 	[ -f /etc/config/tailscale_disabled ] && return 0
 	[ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && return 0
-	if umount /etc/init.d/tailscale 2>/dev/null && ! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
-		rm -f /var/run/doanduy_ts_blocked.init /var/run/doanduy_ts_orig.init 2>/dev/null || true
+	if [ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 && ! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null && grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null; then
 		exec /etc/init.d/tailscale start
 	fi
 	return 1
