@@ -363,11 +363,17 @@ EOF
 					cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
 					if [ "$cur_sw" = "1" ] || [ "$cur_hw" = "1" ]; then
 						if [ ! -f "$OFFLOAD_SAVE" ]; then
-							printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$OFFLOAD_SAVE"
+							if ! printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$OFFLOAD_SAVE"; then
+								echo '{"success":false,"message":"Lỗi lưu trạng thái Flow Offload trước khi bật TTL, vui lòng thử lại!"}'
+								exit 0
+							fi
 						fi
 						uci -q set firewall.@defaults[0].flow_offloading='0'
 						uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-						uci commit firewall 2>/dev/null
+						if ! uci commit firewall 2>/dev/null; then
+							echo '{"success":false,"message":"Lỗi lưu cấu hình tường lửa khi tạm tắt Flow Offload, vui lòng thử lại!"}'
+							exit 0
+						fi
 					fi
 					if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
 						echo '{"success":false,"message":"Đã ghi luật TTL nhưng tải lại tường lửa thất bại, vui lòng thử lại!"}'

@@ -59,33 +59,45 @@ if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
     mask_int=$((big_mask & ~irq_mask))
     [ "$mask_int" -eq 0 ] && mask_int="$big_mask"
 else
-    # 2. Symmetric CPU: deduplicate SMT siblings on x86_64 (prefer clean sibling before falling back to IRQ-bearing sibling)
+    # 2. Symmetric CPU: deduplicate SMT siblings on x86_64 (prefer clean online sibling before falling back to IRQ-bearing sibling)
     avail_mask="$full_mask"
     arch=$(uname -m 2>/dev/null)
-    if [ "$arch" = "x86_64" ] && [ -r /sys/devices/system/cpu/cpu0/topology/thread_siblings_list ]; then
-        avail_mask=0; seen_grp=","; c=0
-        while [ "$c" -lt "$nprocs" ]; do
-            sib=$(cat "/sys/devices/system/cpu/cpu${c}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
-            [ -n "$sib" ] || sib="$c"
-            case "$seen_grp" in
-                *",${sib},"*) ;;
-                *)
-                    seen_grp="${seen_grp}${sib},"
-                    best_c="$c"; cc=0
-                    while [ "$cc" -lt "$nprocs" ]; do
-                        csib=$(cat "/sys/devices/system/cpu/cpu${cc}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
-                        [ -n "$csib" ] || csib="$cc"
-                        if [ "$csib" = "$sib" ] && [ $((irq_mask & (1 << cc))) -eq 0 ]; then
-                            best_c="$cc"
-                            break
-                        fi
-                        cc=$((cc + 1))
-                    done
-                    avail_mask=$((avail_mask | (1 << best_c)))
-                    ;;
-            esac
-            c=$((c + 1))
+    if [ "$arch" = "x86_64" ]; then
+        has_smt=0
+        for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+            [ -r "${cpudir}/topology/thread_siblings_list" ] && { has_smt=1; break; }
         done
+        if [ "$has_smt" -eq 1 ]; then
+            avail_mask=0; seen_grp=","
+            for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+                c="${cpudir##*/cpu}"
+                case "$c" in ''|*[!0-9]*) continue ;; esac
+                [ "$c" -ge 16 ] && continue
+                [ $((full_mask & (1 << c))) -eq 0 ] && continue
+                sib=$(cat "${cpudir}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
+                [ -n "$sib" ] || sib="$c"
+                case "$seen_grp" in
+                    *",${sib},"*) ;;
+                    *)
+                        seen_grp="${seen_grp}${sib},"
+                        best_c="$c"
+                        for cpudir2 in /sys/devices/system/cpu/cpu[0-9]*; do
+                            cc="${cpudir2##*/cpu}"
+                            case "$cc" in ''|*[!0-9]*) continue ;; esac
+                            [ "$cc" -ge 16 ] && continue
+                            [ $((full_mask & (1 << cc))) -eq 0 ] && continue
+                            csib=$(cat "${cpudir2}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
+                            [ -n "$csib" ] || csib="$cc"
+                            if [ "$csib" = "$sib" ] && [ $((irq_mask & (1 << cc))) -eq 0 ]; then
+                                best_c="$cc"
+                                break
+                            fi
+                        done
+                        avail_mask=$((avail_mask | (1 << best_c)))
+                        ;;
+                esac
+            done
+        fi
     fi
 
     mask_int=$((avail_mask & ~irq_mask))
