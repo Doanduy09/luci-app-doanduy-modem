@@ -4,6 +4,8 @@
 . /usr/share/libubox/jshn.sh
 
 LOCK_FILE="/var/run/doanduy_remote_auto.lock"
+TS_PRIV_ROOT="/var/run/doanduy_ts_priv"
+TS_PENDING_MARKER="${TS_PRIV_ROOT}/pending_bak"
 VAULT_FILE="/etc/config/doanduy_vault"
 SECRETS_FILE="/etc/config/router_secrets.conf"
 PERS_VAULT="/etc/config/personal_vault.conf"
@@ -14,7 +16,7 @@ TS_DIS_FLAG="/etc/config/tailscale_disabled"
 mkdir -p /var/run /etc/config /etc/tailscale /var/lib/tailscale 2>/dev/null
 
 exec 8>"$LOCK_FILE"
-if [ "$1" = "ensure" ]; then
+if [ "$1" = "ensure" ] || [ "$1" = "retire_pending" ]; then
 	flock -n 8 2>/dev/null || exit 0
 else
 	_rl=0
@@ -27,6 +29,31 @@ else
 		sleep 1
 	done
 fi
+
+ensure_ts_priv_root() {
+	[ ! -L "$TS_PRIV_ROOT" ] || return 1
+	(umask 077; mkdir -p "$TS_PRIV_ROOT" && chmod 700 "$TS_PRIV_ROOT") 2>/dev/null || return 1
+	[ ! -L "$TS_PRIV_ROOT" ] && [ -d "$TS_PRIV_ROOT" ]
+}
+
+retire_pending_ts_bak() {
+	local keep_name="${1:-}"
+	[ ! -L "$TS_PRIV_ROOT" ] && [ -d "$TS_PRIV_ROOT" ] || return 0
+	[ ! -L "$TS_PENDING_MARKER" ] && [ -f "$TS_PENDING_MARKER" ] || return 0
+	local _name="" _target=""
+	_name=$(head -n1 "$TS_PENDING_MARKER" 2>/dev/null | tr -d '\r\n')
+	if printf '%s' "$_name" | grep -qE '^run\.[A-Za-z0-9_-]{6}$'; then
+		if [ -z "$keep_name" ] || [ "$_name" != "$keep_name" ]; then
+			_target="${TS_PRIV_ROOT}/${_name}"
+			if [ ! -L "$_target" ] && [ -d "$_target" ]; then
+				rm -rf "$_target" 2>/dev/null || true
+			fi
+		fi
+	fi
+	if [ -z "$keep_name" ] || [ "$_name" != "$keep_name" ]; then
+		rm -f "$TS_PENDING_MARKER" 2>/dev/null || true
+	fi
+}
 
 read_kv() {
 	[ -f "$1" ] || return 0
@@ -297,7 +324,12 @@ cmd_up() {
 	[ -n "$ts_state_file" ] || ts_state_file="/etc/tailscale/tailscaled.state"
 	[ "$ts_state_file" = "$ts_legacy_state" ] && ts_legacy_state=""
 
-	ts_priv_dir=$(mktemp -d /tmp/ts_auth_priv.XXXXXX) || {
+	if ! ensure_ts_priv_root; then
+		[ "$quiet" = "1" ] && return 1
+		echo '{"success":false,"message":"Không thể tạo thư mục gốc an toàn (/var/run/doanduy_ts_priv) cho Tailscale!"}'
+		return 1
+	fi
+	ts_priv_dir=$(mktemp -d "${TS_PRIV_ROOT}/run.XXXXXX") || {
 		[ "$quiet" = "1" ] && return 1
 		echo '{"success":false,"message":"Không thể tạo thư mục tạm an toàn (0700) cho Tailscale!"}'
 		return 1
@@ -462,7 +494,7 @@ cmd_up() {
 	if [ -n "$ts_ip" ] && [ "$ts_backend" = "Running" ] && { [ -z "$key" ] || [ "$up_rc" -eq 0 ]; }; then
 		# Commit explicit key rotation ONLY AFTER verified Tailscale auth (up_rc=0 & BackendState=Running & ts_ip), via ONE revision-checked Vault writer!
 		if [ "$readonly_vault" != "1" ] && [ -n "$key_in" ]; then
-			local v_res="" v_ok="" v_msg=""
+			local v_res="" v_ok="" v_code="" v_msg=""
 			v_res=$( (
 				json_init
 				json_add_int "expected_revision" "$orig_ts_rev"
@@ -470,27 +502,60 @@ cmd_up() {
 				json_dump
 			) | VAULT_TS_VERIFIED=1 VAULT_TEST_NO_DAEMON=1 "${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}" call save 2>/dev/null || true )
 			v_ok=$(printf '%s' "$v_res" | jsonfilter -e '$.success' 2>/dev/null || true)
+			v_code=$(printf '%s' "$v_res" | jsonfilter -e '$.code' 2>/dev/null || true)
 			if [ "$v_ok" != "true" ] && [ "$v_ok" != "1" ]; then
 				v_msg=$(printf '%s' "$v_res" | jsonfilter -e '$.message' 2>/dev/null || true)
-				restore_tailscale_state || true
-				cleanup_ts_priv
-				[ "$quiet" = "1" ] && return 1
-				json_init
-				json_add_boolean "success" 0
-				json_add_string "code" "vault_commit_failed"
-				json_add_string "message" "${v_msg:-Kho Key thay đổi đồng thời hoặc lỗi ghi — đã khôi phục trạng thái Tailscale cũ để tránh mất đồng bộ!}"
-				json_dump
-				return 1
+				case "$v_code" in
+					revision_conflict|busy|stage_failed|ucode_required|recovery_failed|unresolved_masked_secret|conflicting_camera_dest)
+						# Guaranteed ZERO replayable journal for our new key -> safe to restore previous Tailscale state!
+						restore_tailscale_state || true
+						cleanup_ts_priv
+						[ "$quiet" = "1" ] && return 1
+						json_init
+						json_add_boolean "success" 0
+						json_add_string "code" "vault_commit_failed"
+						json_add_string "message" "${v_msg:-Kho Key thay đổi đồng thời hoặc lỗi ghi — đã khôi phục trạng thái Tailscale cũ để tránh mất đồng bộ!}"
+						json_dump
+						return 1
+						;;
+					*)
+						# commit_pending or unknown failure: a replayable journal may exist on disk — trigger Vault recovery via get first!
+						local g_res="" g_ok="" rec_key=""
+						g_res=$("${DOANDUY_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}" call get </dev/null 2>/dev/null || true)
+						g_ok=$(printf '%s' "$g_res" | jsonfilter -e '$.success' 2>/dev/null || true)
+						rec_key=$(read_tailscale_key)
+						if [ "$rec_key" != "$key" ]; then
+							if [ "$g_ok" = "true" ] || [ "$g_ok" = "1" ]; then
+								# Vault recovery succeeded with ZERO journal left and OLD key still authoritative -> safe to roll back Tailscale!
+								restore_tailscale_state || true
+								cleanup_ts_priv
+								[ "$quiet" = "1" ] && return 1
+								json_init
+								json_add_boolean "success" 0
+								json_add_string "code" "vault_commit_failed"
+								json_add_string "message" "${v_msg:-Kho Key không lưu được Key mới — đã khôi phục trạng thái Tailscale cũ để tránh mất đồng bộ!}"
+								json_dump
+								return 1
+							fi
+							# Journal recovery still pending on disk — keep authenticated Tailscale state to prevent split-brain!
+							rm -f "$state_bak1" "$state_bak2" 2>/dev/null
+							cleanup_ts_priv
+							retire_pending_ts_bak
+							[ "$quiet" = "1" ] && return 1
+							json_init
+							json_add_boolean "success" 0
+							json_add_string "code" "vault_commit_pending"
+							json_add_string "message" "${v_msg:-Tailscale đã xác thực Key mới nhưng Kho Key đang chờ phục hồi nhật ký — giữ nguyên Tailscale mới để chống lệch đồng bộ!}"
+							json_dump
+							return 1
+						fi
+						;;
+				esac
 			fi
 		fi
 		rm -f "$state_bak1" "$state_bak2" 2>/dev/null
 		cleanup_ts_priv
-		if [ -f /tmp/.ts_pending_bak_dir ]; then
-			local _old_pd
-			_old_pd=$(head -n1 /tmp/.ts_pending_bak_dir 2>/dev/null | tr -d '\r\n')
-			case "$_old_pd" in /tmp/ts_auth_priv.*) rm -rf "$_old_pd" 2>/dev/null ;; esac
-			rm -f /tmp/.ts_pending_bak_dir 2>/dev/null
-		fi
+		retire_pending_ts_bak
 		rm -f /tmp/.ts_auth_url 2>/dev/null
 		local funnel_note=""
 		printf '%s\n' "$ts_ip" > /etc/config/tailscale_ip
@@ -511,15 +576,23 @@ cmd_up() {
 		json_add_string "message" "Đã tự động cài đặt, nối mạng Tailscale & Debian VM thành công! IP: ${ts_ip} (${hn})${funnel_note}"
 		json_dump
 	elif [ -n "$auth_url" ]; then
-		# Track any preserved rollback backup directory so later success/down cleans it without leaking!
+		# Always retire ANY prior pending-auth backup directory first (even if this attempt has had_state=0)!
 		rm -f "$auth_file" 2>/dev/null
+		local _cur_name="${ts_priv_dir##*/}"
+		retire_pending_ts_bak "$_cur_name"
 		if [ "$had_state" = "1" ]; then
-			if [ -f /tmp/.ts_pending_bak_dir ]; then
-				local _prev_pd
-				_prev_pd=$(head -n1 /tmp/.ts_pending_bak_dir 2>/dev/null | tr -d '\r\n')
-				case "$_prev_pd" in /tmp/ts_auth_priv.*) [ "$_prev_pd" != "$ts_priv_dir" ] && rm -rf "$_prev_pd" 2>/dev/null ;; esac
+			local _mk_tmp="${TS_PENDING_MARKER}.tmp.$$"
+			if ! (umask 077; printf '%s\n' "$_cur_name" > "$_mk_tmp" && chmod 600 "$_mk_tmp" && mv -f "$_mk_tmp" "$TS_PENDING_MARKER"); then
+				rm -f "$_mk_tmp" 2>/dev/null
+				restore_tailscale_state || true
+				cleanup_ts_priv
+				[ "$quiet" = "1" ] && return 1
+				json_init
+				json_add_boolean "success" 0
+				json_add_string "message" "Không thể ghi dấu theo dõi bản sao lưu Tailscale tạm — đã khôi phục trạng thái cũ an toàn!"
+				json_dump
+				return 1
 			fi
-			(umask 077; printf '%s\n' "$ts_priv_dir" > /tmp/.ts_pending_bak_dir && chmod 600 /tmp/.ts_pending_bak_dir) 2>/dev/null || true
 		else
 			cleanup_ts_priv
 		fi
@@ -546,12 +619,7 @@ cmd_up() {
 
 cmd_down() {
 	touch "$TS_DIS_FLAG" 2>/dev/null
-	if [ -f /tmp/.ts_pending_bak_dir ]; then
-		local _old_pd
-		_old_pd=$(head -n1 /tmp/.ts_pending_bak_dir 2>/dev/null | tr -d '\r\n')
-		case "$_old_pd" in /tmp/ts_auth_priv.*) rm -rf "$_old_pd" 2>/dev/null ;; esac
-		rm -f /tmp/.ts_pending_bak_dir 2>/dev/null
-	fi
+	retire_pending_ts_bak
 	rm -f /tmp/.ts_auth_url /tmp/.ts_installing 2>/dev/null
 	for _tp in $(pgrep -f "tailscale up" 2>/dev/null); do kill "$_tp" 2>/dev/null || true; done
 	local ts_bin
@@ -580,6 +648,12 @@ cmd_ensure() {
 	if [ -n "$ts_bin" ] && pidof tailscaled >/dev/null 2>&1 && [ "$key" = "$prev_key" ]; then
 		cur_ip=$("$ts_bin" ip -4 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
 		if [ -n "$cur_ip" ]; then
+			local cur_be=""
+			cur_be=$("$ts_bin" status --json 2>/dev/null | jsonfilter -e '$.BackendState' 2>/dev/null || true)
+			if [ "$cur_be" = "Running" ]; then
+				retire_pending_ts_bak
+				rm -f /tmp/.ts_auth_url 2>/dev/null
+			fi
 			if ! has_root_password && "$ts_bin" serve status 2>/dev/null | grep -qi "Funnel on"; then
 				"$ts_bin" serve reset >/dev/null 2>&1 || true
 			fi
@@ -605,11 +679,24 @@ cmd_ensure() {
 	cmd_up "$key" "0" "1" "1"
 }
 
+cmd_retire_pending() {
+	local ts_bin="" cur_ip="" cur_be=""
+	ts_bin=$(find_ts_bin) || exit 0
+	pidof tailscaled >/dev/null 2>&1 || exit 0
+	cur_be=$("$ts_bin" status --json 2>/dev/null | jsonfilter -e '$.BackendState' 2>/dev/null || true)
+	[ "$cur_be" = "Running" ] || exit 0
+	cur_ip=$("$ts_bin" ip -4 2>/dev/null | grep -oE '100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}' | head -n 1)
+	[ -n "$cur_ip" ] || exit 0
+	retire_pending_ts_bak
+	rm -f /tmp/.ts_auth_url 2>/dev/null
+}
+
 case "$1" in
-	up)      cmd_up "$2" "$3" "0" ;;
-	up_sync) cmd_up "$2" "$3" "1" ;;
-	down)    cmd_down ;;
-	ensure)  cmd_ensure ;;
-	*)       echo "Usage: $0 {up [key] [funnel]|down|ensure}"; exit 1 ;;
+	up)             cmd_up "$2" "$3" "0" ;;
+	up_sync)        cmd_up "$2" "$3" "1" ;;
+	down)           cmd_down ;;
+	ensure)         cmd_ensure ;;
+	retire_pending) cmd_retire_pending ;;
+	*)              echo "Usage: $0 {up [key] [funnel]|down|ensure|retire_pending}"; exit 1 ;;
 esac
 # [/VERIFIED-GOLDEN]

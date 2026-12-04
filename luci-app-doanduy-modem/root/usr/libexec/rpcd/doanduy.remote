@@ -51,22 +51,26 @@ case "$1" in
 				if [ -x /usr/sbin/tailscaled ] || command -v tailscale >/dev/null 2>&1; then
 					ts_inst=1
 					if pidof tailscaled >/dev/null 2>&1; then
+						ts_status_json=""
+						ts_backend=""
 						if command -v timeout >/dev/null 2>&1; then
 							ts_ip=$(timeout 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
-							ts_dns=$(timeout 2 tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
+							ts_status_json=$(timeout 2 tailscale status --json 2>/dev/null || true)
 							timeout 2 tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
 						else
 							ts_ip=$(tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
-							ts_dns=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
+							ts_status_json=$(tailscale status --json 2>/dev/null || true)
 							tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
 						fi
+						ts_dns=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
+						ts_backend=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.BackendState' 2>/dev/null | tr -d ' \r\n')
 						[ -n "$ts_ip" ] && ts_up=1
-						if [ "$ts_up" = "0" ]; then
-							if command -v timeout >/dev/null 2>&1; then
-								ts_auth_url=$(timeout 2 tailscale status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
-							else
-								ts_auth_url=$(tailscale status --json 2>/dev/null | jsonfilter -e '$.AuthURL' 2>/dev/null)
+						if [ "$ts_up" = "1" ] && [ "$ts_backend" = "Running" ]; then
+							if [ -e /var/run/doanduy_ts_priv/pending_bak ] || [ -f /tmp/.ts_auth_url ]; then
+								/usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
 							fi
+						elif [ "$ts_up" = "0" ]; then
+							ts_auth_url=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.AuthURL' 2>/dev/null)
 							[ -z "$ts_auth_url" ] && [ -f /tmp/.ts_auth_url ] && ts_auth_url=$(head -n1 /tmp/.ts_auth_url 2>/dev/null | tr -d ' \r\n')
 						fi
 					fi

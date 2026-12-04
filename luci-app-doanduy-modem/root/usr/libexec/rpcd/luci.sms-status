@@ -133,8 +133,11 @@ parse_quectel_qeng() {
             }
         }
         /^\+QENG:[[:space:]]*"NR5G-SA"/ {
+            dup=clean($2)
             p_raw=clean($5)
-            if (p_raw == "" || p_raw == "CONNECT" || p_raw == "NOCONN") {
+            if (dup == "TDD" || dup == "FDD") {
+                p=valid_num($6); a=valid_num($8); b=valid_num($9); r=valid_snum($11); s=valid_snum($13)
+            } else if (p_raw == "" || p_raw == "CONNECT" || p_raw == "NOCONN") {
                 p=valid_num($6); a=valid_num($9); b=valid_num($11); r=valid_snum($12); s=valid_snum($14)
             } else {
                 p=valid_num($5); a=valid_num($8); b=valid_num($10); r=valid_snum($11); s=valid_snum($13)
@@ -656,22 +659,31 @@ case "$1" in
                         fi
                         mm_dev=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         mm_im=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                        if [ -n "$mm_dev" ]; then
-                            case "$port_sys" in
-                                "$mm_dev"|"$mm_dev"/*)
-                                    # Require exact 15-digit IMEI match on same physical path (reject missing, malformed, or mismatched IMEI!)
-                                    if [ "${#mm_im}" -ne 15 ] || [ "$mm_im" != "$port_imei" ]; then
-                                        echo '{"success":false,"message":"IMEI ModemManager không khớp (hoặc thiếu) trên cùng cổng phần cứng — đã hủy xóa hàng loạt!"}'
-                                        exit 0
-                                    fi
-                                    mm_m="$cand_m"
-                                    mm_cnt=$((mm_cnt + 1))
-                                    ;;
-                            esac
+                        if [ -z "$mm_dev" ]; then
+                            echo '{"success":false,"message":"ModemManager thiếu đường dẫn thiết bị (modem.generic.device) — từ chối xóa hàng loạt!"}'
+                            exit 0
                         fi
+                        mm_dev_real=$(readlink -f "$mm_dev" 2>/dev/null || printf '%s' "$mm_dev")
+                        case "$port_sys" in
+                            "$mm_dev"|"$mm_dev"/*|"$mm_dev_real"|"$mm_dev_real"/*)
+                                # Require exact 15-digit IMEI match on same physical path (reject missing, malformed, or mismatched IMEI!)
+                                if [ "${#mm_im}" -ne 15 ] || [ "$mm_im" != "$port_imei" ]; then
+                                    echo '{"success":false,"message":"IMEI ModemManager không khớp (hoặc thiếu) trên cùng cổng phần cứng — đã hủy xóa hàng loạt!"}'
+                                    exit 0
+                                fi
+                                mm_m="$cand_m"
+                                mm_cnt=$((mm_cnt + 1))
+                                ;;
+                            *)
+                                if [ "${#mm_im}" -eq 15 ] && [ "$mm_im" = "$port_imei" ]; then
+                                    echo '{"success":false,"message":"IMEI ModemManager trùng trên đường dẫn phần cứng khác — đã hủy xóa hàng loạt!"}'
+                                    exit 0
+                                fi
+                                ;;
+                        esac
                     done
-                    if [ "$mm_cnt" -gt 1 ]; then
-                        echo '{"success":false,"message":"Phát hiện nhiều đối tượng ModemManager trùng đường dẫn phần cứng — đã hủy xóa hàng loạt!"}'
+                    if [ "$mm_cnt" -ne 1 ]; then
+                        echo '{"success":false,"message":"Không định danh duy nhất được đối tượng ModemManager khớp cổng phần cứng — đã hủy xóa hàng loạt!"}'
                         exit 0
                     fi
                 fi
@@ -710,10 +722,15 @@ case "$1" in
                     else
                         mm_dev2=$(printf '%s\n' "$mm_kv2" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         mm_im2=$(printf '%s\n' "$mm_kv2" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
-                        case "$port_sys" in
-                            "$mm_dev2"|"$mm_dev2"/*) ;;
-                            *) del_all_ok=0 ;;
-                        esac
+                        if [ -z "$mm_dev2" ]; then
+                            del_all_ok=0
+                        else
+                            mm_dev2_real=$(readlink -f "$mm_dev2" 2>/dev/null || printf '%s' "$mm_dev2")
+                            case "$port_sys" in
+                                "$mm_dev2"|"$mm_dev2"/*|"$mm_dev2_real"|"$mm_dev2_real"/*) ;;
+                                *) del_all_ok=0 ;;
+                            esac
+                        fi
                         [ "${#mm_im2}" -eq 15 ] && [ "$mm_im2" = "$port_imei" ] || del_all_ok=0
                     fi
                     if [ "$del_all_ok" = "1" ]; then
@@ -1549,12 +1566,14 @@ EOF
                                printf '%s' "$cap_q" | tr -d '\r' | awk '
                                    /^[ \t]*$/ { next }
                                    {
+                                       n++
                                        line = $0; gsub(/^[ \t]+|[ \t]+$/, "", line)
                                        lo = tolower(line)
+                                       if (n == 1 && lo == "at+qnwlock=?") next
                                        if (line == "OK") next
                                        if (lo ~ /5g/) bad++
                                        if (line ~ /^\+QNWLOCK/) {
-                                           if (line !~ /^\+QNWLOCK:[ \t]*\("[A-Za-z0-9_\/-]+"(,[ \t]*"[A-Za-z0-9_\/-]+")*\)(,[ \t]*\([0-9,-]+\))*$/) bad++
+                                           if (line !~ /^\+QNWLOCK:[ \t]*\("[A-Za-z0-9_\/-]+"(,[ \t]*"[A-Za-z0-9_\/-]+")*\)(,[ \t]*\([0-9]+(-[0-9]+)?(,[ \t]*[0-9]+(-[0-9]+)?)*\))*$/) bad++
                                            if (lo ~ /"common\/4g"/) has4g++
                                        } else {
                                            bad++

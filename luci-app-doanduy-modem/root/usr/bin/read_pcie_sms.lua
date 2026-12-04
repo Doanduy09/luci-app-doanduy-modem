@@ -72,6 +72,46 @@ local function verify_fd_sysfs(fd, expect_sysfs)
     return (live ~= nil and live == expect_sysfs)
 end
 
+local function start_deadline_watchdog(fd, deadline_ep)
+    if not deadline_ep or deadline_ep <= 0 then return nil end
+    if os.time() >= deadline_ep then return false end
+    if not (nixio.pipe and nixio.fork and nixio.getpid and nixio.kill and nixio.waitpid) then return nil end
+    local r, w = nixio.pipe()
+    if not r or not w then return false end
+    io.stdout:flush()
+    io.stderr:flush()
+    local ppid = nixio.getpid()
+    local cpid = nixio.fork()
+    if not cpid then
+        r:close(); w:close()
+        return false
+    end
+    if cpid == 0 then
+        -- Watchdog child: immediately release write pipe & modem FD, kill parent with SIGKILL if deadline_ep expires before disarm!
+        w:close()
+        if fd then pcall(function() fd:close() end) end
+        local pfds = {{fd = r, events = nixio.poll_flags("in", "hup", "err")}}
+        while true do
+            local pr = nixio.poll(pfds, 50)
+            if pr then os.exit(0) end
+            if os.time() >= deadline_ep then
+                if not nixio.poll(pfds, 0) then
+                    pcall(nixio.kill, ppid, 9)
+                end
+                os.exit(0)
+            end
+        end
+    end
+    r:close()
+    return { w = w, pid = cpid }
+end
+
+local function disarm_deadline_watchdog(wd)
+    if type(wd) ~= "table" then return end
+    pcall(function() wd.w:close() end)
+    pcall(nixio.waitpid, wd.pid)
+end
+
 local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     timeout_ms = timeout_ms or 3000
     if not fd or type(data) ~= "string" then return false, false, false, 0 end
@@ -81,7 +121,7 @@ local function write_all_fd(fd, data, timeout_ms, deadline_ep)
     local fds = {{fd = fd, events = nixio.poll_flags("out")}}
     while pos <= total do
         local attempt_ts = os.time()
-        -- Require strict 1s cushion before deadline_ep so scheduling cannot cross cutoff during fd:write()
+        -- Abort strictly before deadline_ep so normal scheduling cannot cross cutoff during fd:write()
         if deadline_ep and deadline_ep > 0 and attempt_ts >= deadline_ep then
             return false, wrote_any, true, last_write_ts
         end
@@ -627,16 +667,19 @@ local function read_qmi_sms(dev, tsv_only)
                 local raw_out = h:read("*a") or ""
                 h:close()
                 local ids = nil
-                local trimmed = raw_out:match("^%s*(.-)%s*$") or ""
-                -- Strictly validate RFC-8259 JSON non-negative integer array syntax BEFORE accepting (never allow permissive cjson [01]!)
-                if trimmed:match("^%[%s*%]$") then
+                local ws = "[ \t\r\n]*"
+                local trimmed = raw_out:match("^" .. ws .. "(.-)" .. ws .. "$") or ""
+                -- Strictly validate RFC-8259 JSON uint32_t array (0..4294967295, RFC-8259 whitespace [ \t\r\n] only!)
+                if trimmed:match("^%[" .. ws .. "%]$") then
                     ids = {}
-                elseif trimmed:match("^%[%s*[^%[%]]+%]$") then
-                    local inner = trimmed:sub(2, -2):match("^%s*(.-)%s*$")
+                elseif trimmed:match("^%[" .. ws .. "[^%[%]]+%]$") then
+                    local inner = trimmed:sub(2, -2):match("^" .. ws .. "(.-)" .. ws .. "$")
                     local ok_p, tmp_ids = true, {}
                     for tok in (inner .. ","):gmatch("([^,]*),") do
-                        local t = tok:match("^%s*(.-)%s*$")
-                        if not (t == "0" or t:match("^[1-9]%d*$")) then ok_p = false; break end
+                        local t = tok:match("^" .. ws .. "(.-)" .. ws .. "$")
+                        if not (t == "0" or t:match("^[1-9][0-9]*$")) or #t > 10 then ok_p = false; break end
+                        local n = tonumber(t)
+                        if not n or n < 0 or n > 4294967295 or math.floor(n) ~= n then ok_p = false; break end
                         tmp_ids[#tmp_ids + 1] = t
                     end
                     if ok_p then ids = tmp_ids end
@@ -952,15 +995,36 @@ local function extract_at_error(resp)
     return resp:gsub("[\r\n]+", " "):sub(1, 120)
 end
 
+local function days_in_month(yr, mo)
+    if mo == 2 then
+        return ((yr % 4 == 0 and yr % 100 ~= 0) or (yr % 400 == 0)) and 29 or 28
+    elseif mo == 4 or mo == 6 or mo == 9 or mo == 11 then
+        return 30
+    elseif mo >= 1 and mo <= 12 then
+        return 31
+    end
+    return 0
+end
+
 local function is_valid_cmgs_line(ln)
-    -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"YY/MM/DD,HH:MM:SS±ZZ"
-    if ln:match("^%+CMGS:%s*%d+$") then return true end
-    local hex_ack = ln:match("^%+CMGS:%s*%d+%s*,%s*([0-9A-Fa-f]+)$")
-    if hex_ack and (#hex_ack >= 2) and (#hex_ack % 2 == 0) then return true end
-    local yy, mo, dd, hh, mi, ss, tz = ln:match('^%+CMGS:%s*%d+%s*,%s*"(%d%d)/(%d%d)/(%d%d),(%d%d):(%d%d):(%d%d)[%+%-](%d%d)"$')
-    if yy then
-        mo, dd, hh, mi, ss, tz = tonumber(mo), tonumber(dd), tonumber(hh), tonumber(mi), tonumber(ss), tonumber(tz)
-        if mo >= 1 and mo <= 12 and dd >= 1 and dd <= 31 and hh <= 23 and mi <= 59 and ss <= 59 and tz <= 96 then
+    -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> (0..255) OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"YY/MM/DD,HH:MM:SS±ZZ"
+    local mr_only = ln:match("^%+CMGS:%s*(%d+)$")
+    if mr_only then
+        local mr = tonumber(mr_only)
+        return (mr ~= nil and mr >= 0 and mr <= 255)
+    end
+    local mr_h, hex_ack = ln:match("^%+CMGS:%s*(%d+)%s*,%s*([0-9A-Fa-f]+)$")
+    if mr_h and hex_ack then
+        local mr = tonumber(mr_h)
+        if mr and mr >= 0 and mr <= 255 and (#hex_ack >= 2) and (#hex_ack % 2 == 0) then return true end
+        return false
+    end
+    local mr_s, yy, mo, dd, hh, mi, ss, tz = ln:match('^%+CMGS:%s*(%d+)%s*,%s*"(%d%d)/(%d%d)/(%d%d),(%d%d):(%d%d):(%d%d)[%+%-](%d%d)"$')
+    if mr_s and yy then
+        local mr = tonumber(mr_s)
+        yy, mo, dd, hh, mi, ss, tz = tonumber(yy), tonumber(mo), tonumber(dd), tonumber(hh), tonumber(mi), tonumber(ss), tonumber(tz)
+        local max_d = days_in_month(2000 + yy, mo)
+        if mr and mr >= 0 and mr <= 255 and mo >= 1 and mo <= 12 and dd >= 1 and dd <= max_d and hh <= 23 and mi <= 59 and ss <= 59 and tz <= 96 then
             return true
         end
     end
@@ -1029,21 +1093,29 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
             return false, "iccid mismatch before CMGS", false, false, true, 0
         end
     end
-    if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
+    if deadline_ep and deadline_ep > 0 and os.time() >= deadline_ep then
         return false, "deadline exceeded before CMGS", false, true, false, 0
     end
     local p_resp = send_raw_at(fd, string.format('AT+CMGS="%s"', dest), 4000, true)
     if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
     local body = (msg or ""):gsub("[\26\27]", "")
+    -- Arm kernel-enforced pre-Ctrl-Z SIGKILL watchdog so even process suspension cannot write Ctrl-Z past deadline_ep!
+    local wd = start_deadline_watchdog(fd, deadline_ep)
+    if wd == false then
+        clear_stuck_prompt(fd)
+        return false, "deadline watchdog/cutoff before body write", false, true, false, 0
+    end
     -- Write body FIRST with deadline enforcement; Ctrl-Z has NOT been sent yet, so aborting with ESC is 100% safe!
     local bok, _, bexp = write_all_fd(fd, body, 3000, deadline_ep)
     if not bok then
+        disarm_deadline_watchdog(wd)
         clear_stuck_prompt(fd)
         if bexp then return false, "deadline exceeded during body write", false, true, false, 0 end
         return false, "body write failed before Ctrl-Z", false, false, false, 0
     end
     -- Strict cutoff + submission timestamp captured inside write_all_fd AT the exact successful 1-byte Ctrl-Z write!
     local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep)
+    disarm_deadline_watchdog(wd)
     if not zok then
         if zexp and not zany then
             clear_stuck_prompt(fd)
@@ -1059,6 +1131,11 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
     local cls = classify_cmgs_response(res)
     local ok = (cls == "ok")
     local uncertain = (cls == "uncertain")
+    if deadline_ep and deadline_ep > 0 and sub_ts and sub_ts > deadline_ep then
+        -- Never claim clean in-window success if a clock jump / freeze caused Ctrl-Z to complete past deadline_ep!
+        ok = false
+        uncertain = true
+    end
     if uncertain and #res == 0 then
         write_all_fd(fd, "\27", 500)
         read_raw_until(fd, 1000)
@@ -1083,19 +1160,26 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
             return false, "iccid mismatch before CMGS", false, false, true, 0
         end
     end
-    if deadline_ep and deadline_ep > 0 and os.time() > deadline_ep then
+    if deadline_ep and deadline_ep > 0 and os.time() >= deadline_ep then
         return false, "deadline exceeded before CMGS", false, true, false, 0
     end
     local p_resp = send_raw_at(fd, string.format("AT+CMGS=%d", tpdu_len), 4000, true)
     if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
+    local wd = start_deadline_watchdog(fd, deadline_ep)
+    if wd == false then
+        clear_stuck_prompt(fd)
+        return false, "deadline watchdog/cutoff before pdu write", false, true, false, 0
+    end
     -- Write PDU hex FIRST with deadline check; Ctrl-Z NOT sent yet so ESC cancel is 100% safe!
     local bok, _, bexp = write_all_fd(fd, pdu, 3000, deadline_ep)
     if not bok then
+        disarm_deadline_watchdog(wd)
         clear_stuck_prompt(fd)
         if bexp then return false, "deadline exceeded during pdu write", false, true, false, 0 end
         return false, "pdu write failed before Ctrl-Z", false, false, false, 0
     end
     local zok, zany, zexp, sub_ts = write_all_fd(fd, "\26", 1500, deadline_ep)
+    disarm_deadline_watchdog(wd)
     if not zok then
         if zexp and not zany then
             clear_stuck_prompt(fd)
@@ -1111,6 +1195,10 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
     local cls = classify_cmgs_response(res)
     local ok = (cls == "ok")
     local uncertain = (cls == "uncertain")
+    if deadline_ep and deadline_ep > 0 and sub_ts and sub_ts > deadline_ep then
+        ok = false
+        uncertain = true
+    end
     if uncertain and #res == 0 then
         write_all_fd(fd, "\27", 500)
         read_raw_until(fd, 1000)

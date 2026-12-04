@@ -811,14 +811,21 @@ end
 LUA_SCAN_NAS
 				;;
 			testNas)
-				# Reject embedded CR/LF/control chars BEFORE validating or running any backend command!
-				t_uri_raw=$(printf '%s' "$input" | jsonfilter -e '$.uri' 2>/dev/null || true)
-				if printf '%s' "$t_uri_raw" | LC_ALL=C awk 'BEGIN{bad=0} /[\r\n\001-\010\013\014\016-\037\177]/{bad=1} END{exit (NR>1 || bad) ? 0 : 1}'; then
-					echo '{"success":false,"message":"Địa chỉ NAS chứa ký tự điều khiển hoặc xuống dòng không hợp lệ!"}'
+				# Parse raw JSON directly in ucode so trailing LF, TAB, NUL (\u0000), and all ASCII control chars are rejected BEFORE shell expansion or backend probes!
+				if ! command -v ucode >/dev/null 2>&1; then
+					echo '{"success":false,"code":"ucode_required","message":"Thiếu ucode để xác thực địa chỉ NAS an toàn!"}'
 					exit 0
 				fi
-				t_uri="$t_uri_raw"
-				t_auth=$(printf '%s' "$input" | jsonfilter -e '$.auth' 2>/dev/null | tr -d '\r\n')
+				t_uri=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; let raw = stdin.read("all") || ""; let o = null; try { o = json(raw); } catch(e) { exit(2); } if (type(o) != "object") exit(2); if (o.uri != null && type(o.uri) != "string") exit(2); if (o.auth != null && type(o.auth) != "string") exit(2); let u = o.uri || ""; for (let i = 0; i < length(u); i++) { let c = ord(u, i); if (c < 32 || c == 127) exit(3); } let a = o.auth || ""; for (let i = 0; i < length(a); i++) { let c = ord(a, i); if (c < 32 || c == 127) exit(3); } printf("%s", u);' 2>/dev/null)
+				_nas_rc=$?
+				if [ "$_nas_rc" -eq 3 ]; then
+					echo '{"success":false,"message":"Địa chỉ hoặc thông tin xác thực NAS chứa ký tự điều khiển hoặc xuống dòng không hợp lệ!"}'
+					exit 0
+				elif [ "$_nas_rc" -ne 0 ]; then
+					echo '{"success":false,"message":"Dữ liệu yêu cầu kiểm tra NAS không hợp lệ!"}'
+					exit 0
+				fi
+				t_auth=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; try { let o = json(stdin.read("all") || "{}"); if (type(o) == "object" && type(o.auth) == "string") printf("%s", o.auth); } catch(e) {}' 2>/dev/null || true)
 				if [ -z "$t_auth" ] && [ -n "$t_uri" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
 					t_auth=$(printf '%s' "$t_uri" | ucode -e 'import { readfile, stdin } from "fs"; try { let d = json(readfile(ARGV[0]) || "{}"); let tgt = replace(trim(stdin.read("all") || ""), /\/+$/, ""); let arr = d.nas_targets || []; for (let i = 0; i < length(arr); i++) { let n = arr[i] || {}; if (replace(n.uri || "", /\/+$/, "") == tgt && (n.auth || "") != "") { printf("%s", n.auth); break; } } } catch(e) {}' "$MULTI_FILE" 2>/dev/null || true)
 				fi
@@ -998,27 +1005,29 @@ function fsync_path(p) {
 function fsync_file_and_dir(p) {
 	return fsync_path(p) && fsync_path(dirname(p) || '/');
 }
-function write_atomic_600(p, content) {
+function write_journal_600(p, content) {
 	let tmp = p + '.tmp.' + (ARGV[7] || '0');
 	if (writefile(tmp, content) == null) {
 		try { unlink(tmp); } catch(e) {}
-		return false;
+		return 'aborted';
 	}
 	if (!chmod(tmp, 0600) || !fsync_path(tmp)) {
 		try { unlink(tmp); } catch(e) {}
-		return false;
+		return 'aborted';
 	}
 	if (!rename(tmp, p)) {
 		try { unlink(tmp); } catch(e) {}
-		return false;
+		return 'aborted';
 	}
 	if (!fsync_path(dirname(p) || '/')) {
-		// Abort cleanly: remove the undurable journal before reporting stage failure so recovery cannot later publish it!
-		try { unlink(p); } catch(e) {}
-		try { fsync_path(dirname(p) || '/'); } catch(e) {}
-		return false;
+		// Only report stage_failed ('aborted') if journal unlink + directory fsync BOTH succeed and journal is confirmed gone!
+		let removed = false;
+		try {
+			if (unlink(p) && !stat(p) && fsync_path(dirname(p) || '/')) removed = true;
+		} catch(e) {}
+		return removed ? 'aborted' : 'pending';
 	}
-	return true;
+	return 'ok';
 }
 function is_valid_ipv4(s) {
 	let m = match(s, /^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$/);
@@ -1593,6 +1602,7 @@ if (type(inp.cameras) == 'array') {
 			auto_rtsp = '0';
 		} else {
 			let target_port = '';
+			let auth_from_orig = false;
 			let up_ip = match(target, /^([^:@\/]+):([^@\/]+)@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(:([0-9]+))?$/);
 			if (up_ip) {
 				user_v = up_ip[1]; pass_v = up_ip[2]; ip = lc(up_ip[3]); explicit_auth = true;
@@ -1626,6 +1636,7 @@ if (type(inp.cameras) == 'array') {
 						pass_v = pct_decode_userinfo(substr(orig_p.userinfo, ocp + 1));
 						explicit_auth = true;
 					}
+					auth_from_orig = true;
 				}
 			} else {
 				port = target_port || explicit_port || (has_prev_cam ? prev_eff_port : '554');
@@ -1651,7 +1662,7 @@ if (type(inp.cameras) == 'array') {
 					auto_rtsp = '1';
 				}
 				let exp_ui2 = '';
-				if (orig_p && orig_p.has_userinfo && auth_in == '') {
+				if (orig_p && orig_p.has_userinfo && (!explicit_auth || auth_from_orig)) {
 					// Preserve exact URL-encoded userinfo (e.g. %2540 stays %2540, %40 stays %40) without decode/re-encode loss!
 					let ocp2 = index(orig_p.userinfo, ':');
 					exp_ui2 = (ocp2 != -1)
@@ -1919,9 +1930,14 @@ for (let ti = 0; ti < length(tx_plan); ti++) {
 	}
 	push(staged, { src: sp, dst: tx_plan[ti].dst, content: tx_plan[ti].content });
 }
-if (!write_atomic_600(journal_path, sprintf('%J\n', { revision: next_rev, files: staged }))) {
+let j_st = write_journal_600(journal_path, sprintf('%J\n', { revision: next_rev, files: staged }));
+if (j_st == 'aborted') {
 	cleanup_staged();
 	exit(50);
+}
+if (j_st != 'ok') {
+	// Journal may remain on disk — DO NOT delete staged files; signal replayable commit_pending!
+	exit(51);
 }
 // Phase 2: Atomic rename-only publication + real POSIX fsync() on EVERY target & parent dir BEFORE retiring journal!
 for (let ci = 0; ci < length(staged); ci++) {
@@ -1962,8 +1978,11 @@ UCODE_SAVE
 					elif [ "$_uc_rc" -eq 50 ]; then
 						echo '{"success":false,"code":"stage_failed","message":"Lỗi chuẩn bị ghi tệp Kho Key — đã hủy toàn bộ giao dịch, dữ liệu cũ còn nguyên vẹn!"}'
 						exit 0
+					elif [ "$_uc_rc" -eq 51 ] || [ -f "$COMMIT_JOURNAL" ]; then
+						echo '{"success":false,"code":"commit_pending","message":"Giao dịch Kho Key đang chờ hoàn tất phục hồi nhật ký — giữ nguyên trạng thái mới để tránh lệch đồng bộ!"}'
+						exit 0
 					elif [ "$_uc_rc" -ne 0 ]; then
-						echo '{"success":false,"message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
+						echo '{"success":false,"code":"ucode_error","message":"Lỗi xử lý cấu hình Camera/Vault (ucode error)!"}'
 						exit 0
 					fi
 					NEW_REV=$(printf '%s' "$UC_OUT" | jsonfilter -e '$.revision' 2>/dev/null || jsonfilter -i "$MULTI_FILE" -e '$.revision' 2>/dev/null || echo 1)
