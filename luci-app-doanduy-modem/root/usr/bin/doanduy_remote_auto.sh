@@ -399,7 +399,7 @@ stop_service() {
 }
 # doanduy_ts_boot_gate_eof
 TS_INIT_EOF
-	if [ "$(tail -n1 "$_tmp" 2>/dev/null)" = "# doanduy_ts_boot_gate_eof" ] && sh -n "$_tmp" 2>/dev/null && chmod 755 "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_dst" 2>/dev/null; then
+	if [ "$(tail -n1 "$_tmp" 2>/dev/null)" = "# doanduy_ts_boot_gate_eof" ] && grep -q 'doanduy_ts_init_v3' "$_tmp" 2>/dev/null && grep -q 'doanduy_ts_boot_gate' "$_tmp" 2>/dev/null && grep -q 'procd_close_instance' "$_tmp" 2>/dev/null && grep -q '^stop_service() {' "$_tmp" 2>/dev/null && sh -n "$_tmp" 2>/dev/null && chmod 755 "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_dst" 2>/dev/null; then
 		sync_path_best_effort "$_dst"
 		sync_path_best_effort "$(dirname "$_dst")"
 		sync
@@ -455,22 +455,8 @@ stage_tailscale_guarded_copy() {
 	return 1
 }
 
-# Unmount any emergency RO-overlay boot-blocking tmpfs bind-mount ONLY AFTER proving /etc/init.d is writable!
-unmount_ro_boot_stub() {
-	if [ -f /etc/init.d/tailscale ] && grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
-		local _probe="/etc/init.d/.ts_rw_probe.$$"
-		if ! (umask 077; : > "$_probe") 2>/dev/null; then
-			return 1
-		fi
-		rm -f "$_probe" 2>/dev/null || return 1
-		umount /etc/init.d/tailscale 2>/dev/null || return 1
-		! grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null || return 1
-	fi
-	return 0
-}
-
 # Enforce recovery & shutdown boot-gates directly inside /etc/init.d/tailscale start_service()
-# (Pre-stages & verifies full replacement BEFORE unmounting any RO boot stub; NEVER drops active RO stub without verified snapshot!)
+# (ALWAYS pre-stages & verifies full guarded replacement on /etc/init.d BEFORE umount — using snapshot if present or managed v3 init if snapshot is missing — ZERO unmount-first window AND ZERO recovery deadlock!)
 ensure_tailscale_init_guard() {
 	[ -f /etc/init.d/tailscale ] || return 0
 	local _was_stub=0 _ok=0 _staged="/etc/init.d/.tailscale.guard.$$"
@@ -478,31 +464,20 @@ ensure_tailscale_init_guard() {
 		_was_stub=1
 		if [ -f /var/run/doanduy_ts_orig.init ]; then
 			stage_tailscale_guarded_copy /var/run/doanduy_ts_orig.init "$_staged" || return 1
-			if ! umount /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
-				rm -f "$_staged" 2>/dev/null || true
-				return 1
-			fi
-			if mv -f "$_staged" /etc/init.d/tailscale 2>/dev/null; then
-				sync_path_best_effort /etc/init.d/tailscale
-				sync_path_best_effort /etc/init.d
-				sync
-				grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && sh -n /etc/init.d/tailscale 2>/dev/null && _ok=1
-			fi
-			rm -f "$_staged" 2>/dev/null || true
 		else
-			# Without pre-mount snapshot, NEVER unmount a working RO stub while a boot-blocking gate is still active!
-			if [ -f "$TS_ACTIVE_MARKER" ] || [ -f "$TS_DIS_FLAG" ]; then
-				return 1
-			fi
-			unmount_ro_boot_stub || return 1
-			if stage_tailscale_guarded_copy /etc/init.d/tailscale "$_staged" && mv -f "$_staged" /etc/init.d/tailscale 2>/dev/null; then
-				sync_path_best_effort /etc/init.d/tailscale
-				sync_path_best_effort /etc/init.d
-				sync
-				grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && sh -n /etc/init.d/tailscale 2>/dev/null && _ok=1
-			fi
-			rm -f "$_staged" 2>/dev/null || true
+			write_fallback_tailscale_init "$_staged" || return 1
 		fi
+		if ! umount /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_ro_stub' /etc/init.d/tailscale 2>/dev/null; then
+			rm -f "$_staged" 2>/dev/null || true
+			return 1
+		fi
+		if mv -f "$_staged" /etc/init.d/tailscale 2>/dev/null; then
+			sync_path_best_effort /etc/init.d/tailscale
+			sync_path_best_effort /etc/init.d
+			sync
+			grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && sh -n /etc/init.d/tailscale 2>/dev/null && _ok=1
+		fi
+		rm -f "$_staged" 2>/dev/null || true
 	else
 		if grep -q 'doanduy_ts_boot_gate' /etc/init.d/tailscale 2>/dev/null && { ! grep -q '_ts_cleanup_bounded' /etc/init.d/tailscale 2>/dev/null || grep -q 'doanduy_ts_init_v3' /etc/init.d/tailscale 2>/dev/null; }; then
 			_ok=1
