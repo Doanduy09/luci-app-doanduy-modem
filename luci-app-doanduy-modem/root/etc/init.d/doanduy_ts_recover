@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# DOANDUY Tailscale Interrupted Transaction Recovery Gate (runs strictly BEFORE stock tailscale START=80)
+
+START=75
+STOP=10
+
+boot() {
+	if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ -f /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
+		/usr/bin/doanduy_remote_auto.sh recover >/dev/null 2>&1 || true
+	fi
+}
+
+start() {
+	boot
+}

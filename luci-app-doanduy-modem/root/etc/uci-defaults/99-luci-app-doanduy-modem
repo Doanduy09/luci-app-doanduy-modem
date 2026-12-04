@@ -13,7 +13,7 @@ chmod +x /usr/bin/logall /usr/bin/imei /usr/bin/restart_wwan /usr/bin/logchan 2>
 chmod +x /usr/libexec/rpcd/luci.sms-status 2>/dev/null
 chmod +x /usr/libexec/rpcd/modem_ctrl 2>/dev/null
 chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.smarthome 2>/dev/null
-chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_mesh /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr 2>/dev/null
+chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr 2>/dev/null
 /etc/init.d/cloud_cam_nvr enable >/dev/null 2>&1 || true
 chmod +x /lib/netifd/proto/duydoan5g.sh 2>/dev/null
 chmod +x /usr/libexec/doanduy_mesh_button.sh /usr/libexec/doanduy_evsw_watch.lua /etc/rc.button/BTN_9 /etc/rc.button/BTN_0 2>/dev/null
@@ -214,6 +214,7 @@ if [ "$is_l2_tunnel_node" -eq 0 ]; then
     /etc/init.d/doanduy_mesh enable 2>/dev/null
     /etc/init.d/doanduy_mesh start >/dev/null 2>&1
 fi
+/etc/init.d/doanduy_ts_recover enable 2>/dev/null
 /etc/init.d/doanduy_auto enable 2>/dev/null
 [ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')

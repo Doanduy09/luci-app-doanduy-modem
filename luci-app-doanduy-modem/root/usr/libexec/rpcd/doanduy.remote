@@ -38,6 +38,37 @@ wan_rule_info() {
 	fi
 }
 
+# Hard-deadline executor so status polling NEVER hangs even when `timeout` is absent
+run_bounded() {
+	local secs="$1"; shift
+	if command -v timeout >/dev/null 2>&1; then
+		if timeout -k 2 1 true >/dev/null 2>&1; then
+			timeout -k 2 "$secs" "$@"
+			return $?
+		elif timeout -s KILL 1 true >/dev/null 2>&1; then
+			timeout -s KILL "$secs" "$@"
+			return $?
+		fi
+	fi
+	local _pid="" _t=0 _rc=0
+	"$@" </dev/null &
+	_pid=$!
+	while kill -0 "$_pid" 2>/dev/null; do
+		if [ "$_t" -ge "$secs" ]; then
+			kill -TERM "$_pid" 2>/dev/null || true
+			sleep 1
+			kill -KILL "$_pid" 2>/dev/null || true
+			wait "$_pid" 2>/dev/null || true
+			return 124
+		fi
+		sleep 1
+		_t=$((_t + 1))
+	done
+	wait "$_pid"
+	_rc=$?
+	return "$_rc"
+}
+
 case "$1" in
 	list)
 		echo '{"status":{},"tailscaleUp":{"authkey":"string","enable_funnel":"boolean"},"tailscaleDown":{},"toggleWanPort":{"service":"string","enable":"boolean","port":"number"},"startTunnel":{"duration":"number"},"stopTunnel":{}}'
@@ -53,25 +84,15 @@ case "$1" in
 					if pidof tailscaled >/dev/null 2>&1; then
 						ts_status_json=""
 						ts_backend=""
-						if command -v timeout >/dev/null 2>&1; then
-							ts_ip=$(timeout 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
-							ts_status_json=$(timeout 2 tailscale status --json 2>/dev/null || true)
-							timeout 2 tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
-						else
-							ts_ip=$(tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
-							ts_status_json=$(tailscale status --json 2>/dev/null || true)
-							tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
-						fi
+						ts_ip=$(run_bounded 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
+						ts_status_json=$(run_bounded 2 tailscale status --json 2>/dev/null || true)
+						run_bounded 2 tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
 						ts_dns=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
 						ts_backend=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.BackendState' 2>/dev/null | tr -d ' \r\n')
 						[ -n "$ts_ip" ] && ts_up=1
 						if [ "$ts_up" = "1" ] && [ "$ts_backend" = "Running" ]; then
 							if [ -e /etc/tailscale/.doanduy_ts_priv/pending_bak ] || [ -f /tmp/.ts_auth_url ]; then
-								if command -v timeout >/dev/null 2>&1; then
-									timeout 3 /usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
-								else
-									/usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
-								fi
+								run_bounded 3 /usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
 							fi
 						elif [ "$ts_up" = "0" ]; then
 							ts_auth_url=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.AuthURL' 2>/dev/null)
