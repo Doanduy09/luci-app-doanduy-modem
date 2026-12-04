@@ -335,7 +335,7 @@ EOF
 					if [ -f "$OFFLOAD_SAVE" ]; then
 						saved_of=$(cat "$OFFLOAD_SAVE" 2>/dev/null)
 						case "$saved_of" in
-							*'|'*)
+							'1|1'|'1|0'|'1|'|'0|1'|'|1')
 								sw_of="${saved_of%%|*}"
 								hw_of="${saved_of#*|}"
 								if [ -n "$sw_of" ]; then
