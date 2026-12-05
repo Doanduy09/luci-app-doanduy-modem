@@ -6,7 +6,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-VERSION="2.8.0"
+VERSION="2.8.1"
 RUN_DIR="/var/run/doanduy_mwan"
 LOG_FILE="${RUN_DIR}/mwan.log"
 STATUS_JSON="${RUN_DIR}/status.json"
@@ -2380,6 +2380,12 @@ daemon_tick_step() {
         log_evt "config_reloaded mode=$MODE ipv6_mode=$IPV6_MODE structural_rebuild=$need_full_rebuild"
     else
         [ ! -f "$RUN_DIR/dnsmasq_applied_sig" ] && setup_dnsmasq_banking || true
+    fi
+
+    cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
+    if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ]; then
+        LAST_V6_SIG="$cur_v6_sig"
+        [ "$IPV6_MODE" = "block_leak" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
     fi
 
     discover_wans

@@ -6,7 +6,7 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.8.0"
+local VERSION = "2.8.1"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"
@@ -636,9 +636,17 @@ local function handle_scan_wifi()
 	local mesh_ssid = uci_get("doanduy_mesh.mesh.ssid")
 	local scan_ok = 0
 	local scan_attempted = 0
+	local radios = {}
 	for radio_name, rdata in pairs(wstat) do
 		if is_safe_name(radio_name) and type(rdata) == "table" and type(rdata.interfaces) == "table" then
 			local band = (type(rdata.config) == "table" and tostring(rdata.config.band or "")) or ""
+			radios[#radios + 1] = { name = radio_name, data = rdata, band = band }
+		end
+	end
+	table.sort(radios, function(a, b) return (a.band == "2g" and b.band ~= "2g") or (a.band == b.band and a.name < b.name) end)
+	for _, ritem in ipairs(radios) do
+		local radio_name, rdata, band = ritem.name, ritem.data, ritem.band
+		do
 			local scan_if = nil
 			for _, iface in ipairs(rdata.interfaces) do
 				if type(iface) == "table" and is_safe_name(iface.ifname) then
