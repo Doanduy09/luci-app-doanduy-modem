@@ -115,6 +115,7 @@ grep -q 'restore_mwan_system_state' "$MWAN_BIN"
 grep -q 'ensure_wan_ifaces_in_zone' "$MWAN_BIN"
 grep -q 'discover_preview_wans' "$MWAN_RPCD"
 grep -q 'collect_own_and_child_macs' "$MWAN_RPCD"
+grep -q 'doanduy_mwan.main.flow_owned' "$AUTO_MESH"
 
 # 5. Functional test for transactional offload journal & exact restore (fw4 'yes' spelling + __unset__ + failed reload keeps journal!)
 uci_db="$fixture/uci_db"

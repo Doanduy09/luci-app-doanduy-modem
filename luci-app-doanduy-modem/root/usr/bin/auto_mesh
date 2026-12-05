@@ -1537,43 +1537,47 @@ configure_roaming_on_user_aps() {
 # - MediaTek MT798x (WED / HNAT): Bật flow_offloading=1 + flow_offloading_hw=1
 optimize_hw_offload() {
 	local has_nss=0 has_hw=0 cur_fo cur_hw changed=0
-	if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
-		has_nss=1
-	elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
-		has_nss=2
-	elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
-	     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ]; then
-		has_hw=1
-	fi
+	if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
+	   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+		if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
+			has_nss=1
+		elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
+			has_nss=2
+		elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
+		     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
+		     [ -d /sys/kernel/debug/ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
+			has_hw=1
+		fi
 
-	cur_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
-	cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+		cur_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
+		cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
 
-	if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
-		if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
-			uci set firewall.@defaults[0].flow_offloading='0'
-			uci set firewall.@defaults[0].flow_offloading_hw='0'
-			changed=1
-			if [ "$has_nss" = "2" ]; then
-				log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
-			else
-				log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
+		if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
+			if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
+				uci set firewall.@defaults[0].flow_offloading='0'
+				uci set firewall.@defaults[0].flow_offloading_hw='0'
+				changed=1
+				if [ "$has_nss" = "2" ]; then
+					log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
+				else
+					log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
+				fi
+			fi
+		else
+			local target_hw="0"
+			[ "$has_hw" = "1" ] && target_hw="1"
+			if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
+				uci set firewall.@defaults[0].flow_offloading='1'
+				uci set firewall.@defaults[0].flow_offloading_hw="$target_hw"
+				changed=1
+				log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
 			fi
 		fi
-	else
-		local target_hw="0"
-		[ "$has_hw" = "1" ] && target_hw="1"
-		if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
-			uci set firewall.@defaults[0].flow_offloading='1'
-			uci set firewall.@defaults[0].flow_offloading_hw="$target_hw"
-			changed=1
-			log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
-		fi
-	fi
 
-	if [ "$changed" = "1" ]; then
-		uci commit firewall
-		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+		if [ "$changed" = "1" ]; then
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+		fi
 	fi
 
 	# Ngăn night_eco_daemon ghi đè txpower=23 và wifi reload mỗi 15 phút khi ban ngày
