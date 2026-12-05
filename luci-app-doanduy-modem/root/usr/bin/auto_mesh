@@ -1309,7 +1309,9 @@ sync_mesh_mgmt_aliases() {
 		real_valid=0
 		case "$cip" in
 			192.168.1.*|*.x|"") real_valid=0 ;;
-			192.168.*.*|10.*.*.*|172.*.*.*) real_valid=1 ;;
+			192.168.*.*|10.*.*.*|172.*.*.*)
+				echo "$cip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && real_valid=1
+				;;
 		esac
 		if [ "$real_valid" = "0" ]; then
 			echo "${cip}|${cip}|${cpar}|${cmac}|${chost}|${cmodel}|${csig}" >> "$resolved_file"
@@ -1393,13 +1395,18 @@ sync_mesh_mgmt_aliases() {
 
 		while IFS='|' read -r _m _aip _rip _pip; do
 			[ -n "$_aip" ] && [ -n "$_rip" ] || continue
+			echo "$_aip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || continue
+			echo "$_rip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || continue
 			ip neigh del "$_aip" dev br-lan >/dev/null 2>&1 || true
 			ip addr add "${_aip}/32" dev br-lan >/dev/null 2>&1 || true
 			pre_rules="${pre_rules}		ip daddr ${_aip} dnat to ${_rip}
 "
 			out_rules="${out_rules}		ip daddr ${_aip} dnat to ${_rip}
 "
-			post_rules="${post_rules}		ip daddr ${_rip} oifname \"br-lan\" snat to 192.168.1.1
+			local _lan_snat
+			_lan_snat=$(uci -q get network.lan.ipaddr 2>/dev/null)
+			echo "$_lan_snat" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || _lan_snat="192.168.1.1"
+			post_rules="${post_rules}		ip daddr ${_rip} oifname \"br-lan\" snat to ${_lan_snat}
 "
 			[ -z "$map_desc" ] && map_desc="${_aip}->${_rip}" || map_desc="${map_desc}, ${_aip}->${_rip}"
 		done < "$new_map"
@@ -1817,23 +1824,42 @@ set_bridge_stp_prio() {
 	fi
 }
 
+is_mwan_lan_managed() {
+	[ -n "$(uci -q get network.mesh_uplink 2>/dev/null)" ] && return 1
+	local cur_lan mwan_en mwan_ip
+	cur_lan=$(uci -q get network.lan.ipaddr 2>/dev/null)
+	[ -n "$cur_lan" ] && [ "$cur_lan" != "192.168.1.1" ] || return 1
+	mwan_en=$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)
+	mwan_ip=$(uci -q get doanduy_mwan.main.managed_lan_ip 2>/dev/null)
+	[ "$mwan_en" = "1" ] && return 0
+	[ -n "$mwan_ip" ] && [ "$cur_lan" = "$mwan_ip" ] && return 0
+	return 1
+}
+
 apply_controller_role() {
 	sync_node_services restore
 	get_mesh_cfg
 	release_wired_wan_uplink
 	set_bridge_stp_prio 4096
-	local radio cur_ip cur_ignore net_changed=0 wifi_changed=0 cur_ch dhcp_start
+	local radio cur_ip cur_ignore net_changed=0 wifi_changed=0 cur_ch dhcp_start target_lan target_rescue
 	radio=$(get_best_mesh_radio)
 	cur_ip=$(uci -q get network.lan.ipaddr)
 	cur_ignore=$(uci -q get dhcp.lan.ignore)
 	rm -f "$LOST_TS_FILE"
 
-	if [ "$cur_ip" != "192.168.1.1" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
+	target_lan="192.168.1.1"
+	target_rescue="$RESCUE_IP"
+	if is_mwan_lan_managed; then
+		target_lan="$cur_ip"
+		target_rescue="${cur_ip%.*}.254"
+	fi
+
+	if [ "$cur_ip" != "$target_lan" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
 		uci -q delete network.mesh_uplink
 		uci -q delete network.lan.gateway
 		uci -q delete network.lan.dns
 		uci -q delete network.lan.metric
-		uci set network.lan.ipaddr='192.168.1.1'
+		uci set network.lan.ipaddr="$target_lan"
 		uci set network.lan.netmask='255.255.255.0'
 		uci set network.lan.force_link='1'
 		net_changed=1
@@ -1849,11 +1875,11 @@ apply_controller_role() {
 		uci commit firewall
 		/etc/init.d/firewall reload >/dev/null 2>&1 || true
 	fi
-	if [ "$(uci -q get network.lan_rescue.ipaddr)" != "$RESCUE_IP" ]; then
+	if [ "$(uci -q get network.lan_rescue.ipaddr)" != "$target_rescue" ]; then
 		uci set network.lan_rescue=interface
 		uci set network.lan_rescue.device='br-lan'
 		uci set network.lan_rescue.proto='static'
-		uci set network.lan_rescue.ipaddr="$RESCUE_IP"
+		uci set network.lan_rescue.ipaddr="$target_rescue"
 		uci set network.lan_rescue.netmask='255.255.255.0'
 		uci set network.lan_rescue.force_link='1'
 		net_changed=1
@@ -2270,8 +2296,8 @@ probe_tier2_gateway() {
 #!/bin/sh
 [ "$1" = "bound" ] || [ "$1" = "renew" ] || exit 0
 {
-  echo "PROBE_IP=$ip"
-  echo "PROBE_GW=$router"
+  printf 'PROBE_IP=%s\n' "$ip"
+  printf 'PROBE_GW=%s\n' "${router%% *}"
 } > /tmp/dd_t2_probe.env
 exit 0
 EOS
@@ -2280,10 +2306,11 @@ EOS
 	timeout 4 udhcpc -n -q -t 2 -T 1 -i "$sta_if" -s /tmp/dd_t2_probe.sh >/dev/null 2>&1 || true
 	rm -f /tmp/dd_t2_probe.sh
 	[ -s "$pfile" ] || return 1
-	. "$pfile"
+	ip=$(awk -F= '$1=="PROBE_IP"{print $2; exit}' "$pfile" 2>/dev/null | tr -cd '0-9.')
+	gw=$(awk -F= '$1=="PROBE_GW"{print $2; exit}' "$pfile" 2>/dev/null | tr -cd '0-9.')
 	rm -f "$pfile"
-	gw="${PROBE_GW%% *}"
-	ip="$PROBE_IP"
+	echo "$ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+	echo "$gw" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
 	[ -n "$gw" ] && [ -n "$ip" ] && [ "$gw" != "$(get_upstream_gateway)" ] || return 1
 	oct="${ip##*.}"
 	[ "$oct" -ge 10 ] 2>/dev/null || oct=$(( 110 + (oct % 80) ))
@@ -2582,7 +2609,8 @@ apply_node_role() {
 		net_changed=1
 	fi
 
-	local dnat_tgt="${target_gw:-192.168.1.1}"
+	local dnat_tgt="${target_gw:-$(get_upstream_gateway 2>/dev/null)}"
+	echo "$dnat_tgt" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || dnat_tgt="192.168.1.1"
 	if [ "$(uci -q get firewall.mesh_uplink_zone.name)" != "mesh_uplink" ] || \
 	   [ "$(uci -q get firewall.mesh_uplink_zone.masq_dest)" != "!192.168.0.0/16" ] || \
 	   [ "$(uci -q get firewall.mesh_lan_to_uplink.dest)" != "mesh_uplink" ] || \
@@ -2690,12 +2718,17 @@ restore_default_standalone() {
 	fi
 
 	release_wired_wan_uplink
-	if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
+	local cur_lan_st target_lan_st="192.168.1.1"
+	cur_lan_st=$(uci -q get network.lan.ipaddr)
+	if is_mwan_lan_managed; then
+		target_lan_st="$cur_lan_st"
+	fi
+	if [ "$cur_lan_st" != "$target_lan_st" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
 		uci -q delete network.mesh_uplink
 		uci -q delete network.lan.gateway
 		uci -q delete network.lan.dns
 		uci -q delete network.lan.metric
-		uci set network.lan.ipaddr='192.168.1.1'
+		uci set network.lan.ipaddr="$target_lan_st"
 		uci set network.lan.netmask='255.255.255.0'
 		uci set network.lan.force_link='1'
 		uci commit network
@@ -2721,11 +2754,11 @@ restore_default_standalone() {
 
 	if [ "$net_changed" = "1" ]; then
 		flush_secondary_node_ips
-		ip addr add 192.168.1.1/24 dev br-lan 2>/dev/null || true
-		ip route del default via 192.168.1.1 dev br-lan 2>/dev/null || true
+		ip addr add "${target_lan_st}/24" dev br-lan 2>/dev/null || true
+		ip route del default via "${target_lan_st}" dev br-lan 2>/dev/null || true
 		/etc/init.d/network reload >/dev/null 2>&1 || true
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-		log_mesh "Đã khôi phục IP mặc định 192.168.1.1 và BẬT lại DHCP!"
+		log_mesh "Đã khôi phục IP LAN ${target_lan_st} và BẬT lại DHCP!"
 	fi
 
 	if [ "$wifi_changed" = "1" ]; then
@@ -3066,11 +3099,11 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 							local c_net="${cip%.*}.0/24"
 							case "$c_net" in
 								192.168.1.0/24|*.x.*) ;;
-								192.168.*.*/24) ip route replace "$c_net" via "$nip" dev br-lan 2>/dev/null || true ;;
+								192.168.*.*/24) echo "$c_net" | grep -qE '^192\.168\.[0-9]{1,3}\.0/24$' && ip route replace "$c_net" via "$nip" dev br-lan 2>/dev/null || true ;;
 							esac
 							case "$csub" in
 								192.168.1.0/24|"") ;;
-								192.168.*.*/24) ip route replace "$csub" via "$nip" dev br-lan 2>/dev/null || true ;;
+								192.168.*.*/24) echo "$csub" | grep -qE '^192\.168\.[0-9]{1,3}\.0/24$' && ip route replace "$csub" via "$nip" dev br-lan 2>/dev/null || true ;;
 							esac
 							echo "${cip}|${nip}|${cmac}|${chost}|${cmodel}|${csig}" >> "$tmp_children"
 						fi
@@ -3272,7 +3305,12 @@ reconcile_once() {
 		else
 			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
 		fi
-		if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+		local _cur_lan _mwan_owns=0
+		_cur_lan=$(uci -q get network.lan.ipaddr)
+		if [ -z "$(uci -q get network.mesh_uplink)" ] && [ "$_cur_lan" != "192.168.1.1" ] && { [ "$(uci -q get doanduy_mwan.main.enabled)" = "1" ] || [ "$_cur_lan" = "$(uci -q get doanduy_mwan.main.managed_lan_ip)" ]; }; then
+			_mwan_owns=1
+		fi
+		if { [ "$_mwan_owns" = "0" ] && [ "$_cur_lan" != "192.168.1.1" ]; } || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
 			is_epoch_current "$my_epoch" || return 0
 			restore_default_standalone "disabled"
 		fi
@@ -3301,7 +3339,12 @@ reconcile_once() {
 		else
 			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
 		fi
-		if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+		local _cur_lan_i _mwan_owns_i=0
+		_cur_lan_i=$(uci -q get network.lan.ipaddr)
+		if [ -z "$(uci -q get network.mesh_uplink)" ] && [ "$_cur_lan_i" != "192.168.1.1" ] && { [ "$(uci -q get doanduy_mwan.main.enabled)" = "1" ] || [ "$_cur_lan_i" = "$(uci -q get doanduy_mwan.main.managed_lan_ip)" ]; }; then
+			_mwan_owns_i=1
+		fi
+		if { [ "$_mwan_owns_i" = "0" ] && [ "$_cur_lan_i" != "192.168.1.1" ]; } || [ -n "$(uci -q get network.mesh_uplink)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
 			is_epoch_current "$my_epoch" || return 0
 			restore_default_standalone "idle"
 		fi
@@ -3514,7 +3557,12 @@ reconcile_once() {
 		fi
 		misses=$(get_scan_misses)
 		echo $((misses + 1)) > "$SCAN_MISS_FILE"
-		if [ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] || [ -n "$(uci -q get network.mesh_uplink)" ] || [ "$(uci -q get dhcp.lan.ignore)" = "1" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ]; then
+		local _cur_lan_a _mwan_owns_a=0
+		_cur_lan_a=$(uci -q get network.lan.ipaddr)
+		if [ -z "$(uci -q get network.mesh_uplink)" ] && [ "$_cur_lan_a" != "192.168.1.1" ] && { [ "$(uci -q get doanduy_mwan.main.enabled)" = "1" ] || [ "$_cur_lan_a" = "$(uci -q get doanduy_mwan.main.managed_lan_ip)" ]; }; then
+			_mwan_owns_a=1
+		fi
+		if { [ "$_mwan_owns_a" = "0" ] && [ "$_cur_lan_a" != "192.168.1.1" ]; } || [ -n "$(uci -q get network.mesh_uplink)" ] || [ "$(uci -q get dhcp.lan.ignore)" = "1" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ]; then
 			restore_default_standalone "auto"
 		fi
 	fi

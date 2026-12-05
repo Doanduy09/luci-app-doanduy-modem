@@ -457,20 +457,19 @@ local function http_request_lan(method, url, body, timeout_s, max_bytes)
     tmp_body = string.format("/tmp/.dd_sh_%d_%d.req", nixio.getpid and nixio.getpid() or 1, os.time())
     local bf = io.open(tmp_body, "wb")
     if bf then
+      pcall(nixio.fs.chmod, tmp_body, "rw-------")
       bf:write(payload)
       bf:close()
     end
     local ct = (payload:match("^%s*[%[{]") ~= nil) and "application/json" or "text/plain"
     cmd = string.format(
-      "curl -4 -sS --max-filesize %d --connect-timeout 1 -m %d -X POST -H %s --data-binary @%s %s 2>/dev/null",
+      "curl -4 -sS --max-redirs 0 --max-filesize %d --connect-timeout 1 -m %d -X POST -H %s --data-binary @%s %s 2>/dev/null",
       mx, tm, sh_quote("Content-Type: " .. ct), sh_quote(tmp_body), q
     )
   else
     cmd = string.format(
-      "if command -v curl >/dev/null 2>&1; then curl -4 -sSL --max-filesize %d --connect-timeout 1 -m %d %s 2>/dev/null; " ..
-      "elif command -v uclient-fetch >/dev/null 2>&1; then timeout %d uclient-fetch -q -T %d -O - %s 2>/dev/null | head -c %d; " ..
-      "elif command -v wget >/dev/null 2>&1; then timeout %d wget -q -T %d -O - %s 2>/dev/null | head -c %d; fi",
-      mx, tm, q, tm + 1, tm, q, mx, tm + 1, tm, q, mx
+      "if command -v curl >/dev/null 2>&1; then curl -4 -sS --max-redirs 0 --max-filesize %d --connect-timeout 1 -m %d %s 2>/dev/null; fi",
+      mx, tm, q
     )
   end
   local p = io.popen(cmd)

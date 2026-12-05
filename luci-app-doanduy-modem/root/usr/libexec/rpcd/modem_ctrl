@@ -10,6 +10,30 @@ san() {
 	printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044' | tr '\000-\037' ' ' | sed 's/  */ /g; s/^ *//; s/ *$//'
 }
 
+# Safe non-executing KV reader (replaces `. "$file"` so /tmp cache/meta files can NEVER execute shell code!)
+load_safe_kv() {
+	[ -f "$1" ] || return 0
+	local _line _k _v
+	while IFS= read -r _line; do
+		case "$_line" in *=*) ;; *) continue ;; esac
+		_k="${_line%%=*}"
+		_v="${_line#*=}"
+		case "$_v" in \'*\') _v="${_v#\'}"; _v="${_v%\'}" ;; \"*\") _v="${_v#\"}"; _v="${_v%\"}" ;; esac
+		case "$_k" in
+			C_OP) C_OP="$_v" ;; C_RAT) C_RAT="$_v" ;; C_BAND) C_BAND="$_v" ;; C_RSRP) C_RSRP="$_v" ;;
+			C_RSRQ) C_RSRQ="$_v" ;; C_SINR) C_SINR="$_v" ;; C_CSQ) C_CSQ="$_v" ;; C_TEMP) C_TEMP="$_v" ;;
+			C_PCT) C_PCT="$_v" ;; C_MODEL) C_MODEL="$_v" ;; C_REV) C_REV="$_v" ;; C_IMEI) C_IMEI="$_v" ;;
+			C_EXTRA) C_EXTRA="$_v" ;; C_LTE_PRIMARY) C_LTE_PRIMARY="$_v" ;; C_LTE_SECONDARY) C_LTE_SECONDARY="$_v" ;;
+			C_NR) C_NR="$_v" ;; C_NR_SECONDARY) C_NR_SECONDARY="$_v" ;;
+			META_IFACE) META_IFACE="$_v" ;; META_IFNAME) META_IFNAME="$_v" ;; META_DRV) META_DRV="$_v" ;;
+			META_MODE) META_MODE="$_v" ;; META_VENDOR) META_VENDOR="$_v" ;; META_PLATFORM) META_PLATFORM="$_v" ;;
+			META_AT_PORT) META_AT_PORT="$_v" ;; META_CTRL_DEV) META_CTRL_DEV="$_v" ;;
+			META_USB_VID) META_USB_VID="$_v" ;; META_USB_PID) META_USB_PID="$_v" ;;
+			META_MODEL) META_MODEL="$_v" ;; META_REV) META_REV="$_v" ;; META_IMEI) META_IMEI="$_v" ;;
+		esac
+	done < "$1"
+}
+
 human_bytes() {
 	awk -v b="${1:-0}" 'BEGIN{
 		if (b >= 1073741824) printf "%.2f GiB", b/1073741824;
@@ -115,7 +139,7 @@ safe_at_query() {
 	local port="$1" cmd="$2"
 	[ -c "$port" ] && [ -n "$cmd" ] || return 1
 	case "$port" in
-		/dev/wwan*|/dev/mhi*)
+		/dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
 				timeout 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null && return 0
 			fi
@@ -147,9 +171,13 @@ read_carrier_bands() {
 		function fibocom_band(code, band) {
 			if (code ~ /^1[0-9][0-9]$/ && code+0 > 100)
 				return "B" (code-100)
-			if (code ~ /^50[1-9][0-9]*$/) {
-				band=substr(code,3)+0
-				if (band <= 512) return "n" band
+			if (code ~ /^5[0-9][0-9][0-9]$/) {
+				band=(code+0)-5000
+				if (band >= 1 && band <= 512) return "n" band
+			}
+			if (code ~ /^50[1-9]$/) {
+				band=(code+0)-500
+				if (band >= 1 && band <= 512) return "n" band
 			}
 			return ""
 		}
@@ -207,13 +235,13 @@ read_rf_telemetry_cached() {
 	if [ -f "$cache_file" ]; then
 		mtime=$(date -r "$cache_file" +%s 2>/dev/null || stat -c %Y "$cache_file" 2>/dev/null || echo 0)
 		if [ $((now - mtime)) -lt "$CACHE_TTL" ]; then
-			. "$cache_file" 2>/dev/null
+			load_safe_kv "$cache_file"
 			return 0
 		fi
 	fi
 
 	if [ ! -c "$port" ] || [ -e /tmp/sms_sending.lock ] || ls /tmp/duydoan5g_dialing* >/dev/null 2>&1; then
-		[ -f "$cache_file" ] && . "$cache_file" 2>/dev/null
+		[ -f "$cache_file" ] && load_safe_kv "$cache_file"
 		return 0
 	fi
 
@@ -519,7 +547,7 @@ EOF
 	) 9>"$AT_LOCK" 2>/dev/null
 
 	if [ -f "$cache_file" ]; then
-		. "$cache_file" 2>/dev/null
+		load_safe_kv "$cache_file"
 	fi
 }
 
@@ -529,9 +557,9 @@ append_modem_entry() {
 	local META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_MODEL="" META_REV="" META_IMEI=""
 
 	if [ -n "$iface" ] && [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then
-		. "/tmp/duydoan5g_modem_meta_${iface}" 2>/dev/null
+		load_safe_kv "/tmp/duydoan5g_modem_meta_${iface}"
 	elif [ -n "$iface" ] && [ -f /tmp/duydoan5g_modem_meta ]; then
-		. /tmp/duydoan5g_modem_meta 2>/dev/null
+		load_safe_kv /tmp/duydoan5g_modem_meta
 		if [ "$META_IFACE" != "$iface" ]; then
 			META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM="" META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_MODEL="" META_REV="" META_IMEI=""
 		fi

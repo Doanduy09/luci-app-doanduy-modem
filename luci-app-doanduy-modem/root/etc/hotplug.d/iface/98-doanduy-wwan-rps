@@ -36,9 +36,10 @@ full_mask="$online_mask"
 # Detect xHCI/MHI IRQ CPU(s) first so both big.LITTLE and symmetric CPUs can avoid them when non-zero CPUs remain
 irq_mask=0
 if [ -r /proc/interrupts ]; then
-    for irq in $(awk '/xhci-hcd|mhi/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
+    for irq in $(awk '/xhci-hcd|xhci_hcd|mhi|t7xx/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
         aff_hex=$(cat "/proc/irq/${irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)
-        aff_hex=$(printf '%s' "$aff_hex" | tr -cd '0-9a-fA-F')
+        aff_hex="${aff_hex##*,}"
+        aff_hex=$(printf '%s' "$aff_hex" | tr -cd '0-9a-fA-F' | tail -c 4)
         [ -n "$aff_hex" ] || continue
         aff_dec=$(( (0x${aff_hex}) & full_mask ))
         [ "$aff_dec" -gt 0 ] && [ "$aff_dec" -lt "$full_mask" ] && irq_mask=$((irq_mask | aff_dec))

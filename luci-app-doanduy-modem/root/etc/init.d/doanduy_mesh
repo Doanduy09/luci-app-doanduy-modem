@@ -42,7 +42,11 @@ start_service() {
 		for _dt in /proc/device-tree/gpio-keys/* /proc/device-tree/keys/* /sys/firmware/devicetree/base/gpio-keys/* /sys/firmware/devicetree/base/keys/*; do
 			if [ -f "$_dt/linux,input-type" ] && grep -qs "mesh" "$_dt/label" 2>/dev/null; then
 				# Chỉ bật EV_SW watcher nếu linux,input-type == 5 (EV_SW), tránh chạy thừa khi DTS đã là EV_KEY (1)
-				if lua -e "local f=io.open(arg[1],'rb'); local d=f and f:read(4); if f then f:close() end; os.exit((d and #d==4 and (d:byte(4)==5 or d:byte(1)==5)) and 0 or 1)" "$_dt/linux,input-type" 2>/dev/null; then
+				if lua - "$_dt/linux,input-type" << 'EOF_EVSW' 2>/dev/null
+local f=io.open(arg[1],'rb'); local d=f and f:read(4); if f then f:close() end
+os.exit((d and #d==4 and (d:byte(4)==5 or d:byte(1)==5)) and 0 or 1)
+EOF_EVSW
+				then
 					procd_open_instance evsw_btn
 					procd_set_param command /usr/bin/lua /usr/libexec/doanduy_evsw_watch.lua
 					procd_set_param respawn 3600 10 0
@@ -56,11 +60,11 @@ start_service() {
 
 stop_service() {
 	local pid
-	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null); do
+	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
 		[ "$pid" != "$$" ] && kill -TERM "$pid" 2>/dev/null || true
 	done
 	sleep 1
-	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null); do
+	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
 		[ "$pid" != "$$" ] && kill -KILL "$pid" 2>/dev/null || true
 	done
 	rm -f /tmp/auto_mesh_status.json /www/mesh_topology.json 2>/dev/null || true

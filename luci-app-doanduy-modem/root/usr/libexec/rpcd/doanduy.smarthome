@@ -30,7 +30,7 @@ local function build_status(reg, cfg, lan_hosts)
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
-    local ctrls, voice_ok, voice_st = build_public_controllers(reg, cfg, lan_hosts, true)
+    local ctrls, voice_ok, voice_st = build_public_controllers(reg, cfg, lan_hosts, true, true)
     local primary = ctrls[1] or {}
     local rooms_seen = {}
     local rooms = {}
@@ -110,7 +110,7 @@ if cmd == "call" then
   if mutations[method] and os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
     local safe_method = tostring(method):match("^[A-Za-z0-9_]+$") or ""
     local lock_cmd = string.format(
-      [[DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'exec 9>/var/lock/doanduy-smarthome.lock; i=0; while command -v flock >/dev/null 2>&1 && ! flock -x -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; sleep 0.1; done; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s']],
+      [[DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'exec 9>/var/lock/doanduy-smarthome.lock; i=0; while command -v flock >/dev/null 2>&1 && ! flock -x -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s']],
       safe_method
     )
     local rc = os.execute(lock_cmd)
@@ -120,7 +120,8 @@ if cmd == "call" then
   local params = read_stdin_json()
   local cfg = store.load_s06_cfg()
   local lan_hosts = store.read_lan_hosts()
-  local reg = store.load_registry(cfg, lan_hosts)
+  local readonly = (not mutations[method])
+  local reg = store.load_registry(cfg, lan_hosts, readonly)
 
   if method == "status" then
     out_json(build_status(reg, cfg, lan_hosts))

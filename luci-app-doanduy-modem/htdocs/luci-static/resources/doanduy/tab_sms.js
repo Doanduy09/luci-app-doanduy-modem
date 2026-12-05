@@ -747,7 +747,9 @@ return baseclass.extend({
                             inboxContainer.innerHTML = '<div style="padding: 20px; text-align: center; color: #2563eb; font-weight: 700;">⏳ Đang quét toàn bộ tin nhắn từ Router (ME) và Thẻ SIM (SM)...</div>';
                             callFetchSMS().then(function(r) {
                                 inboxContainer.innerHTML = '';
-                                parseAndRenderSMS(r.inbox || '').forEach(function(n) { inboxContainer.appendChild(n); });
+                                parseAndRenderSMS((r && r.inbox) || '').forEach(function(n) { inboxContainer.appendChild(n); });
+                            }).catch(function(err) {
+                                inboxContainer.innerHTML = '<div style="padding: 16px; color: #dc2626; font-weight: 700;">❌ Lỗi quét SMS: ' + String(err && err.message || err) + '</div>';
                             });
                         }
                     }, '🔄 Quét Lại Tin'),
@@ -756,8 +758,14 @@ return baseclass.extend({
                         style: 'font-weight: 700; font-size: 12px; padding: 6px 14px; border-radius: 6px;',
                         click: function() {
                             if (!confirm("Xóa toàn bộ tin nhắn trên cả Router và SIM?")) return;
-                            callDeleteAllSMS().then(function() {
+                            callDeleteAllSMS().then(function(r) {
+                                if (r && r.success === false) {
+                                    ui.addNotification(null, E('p', [String(r.message || '❌ Xóa tin nhắn thất bại!')]), 'danger');
+                                    return;
+                                }
                                 inboxContainer.innerHTML = '<div style="padding: 20px; text-align: center; color: #475569; font-size: 14px;">📭 Hộp thư trống.</div>';
+                            }).catch(function(err) {
+                                ui.addNotification(null, E('p', ['❌ Lỗi xóa SMS: ' + String(err && err.message || err)]), 'danger');
                             });
                         }
                     }, '🗑️ Xóa Tất Cả')

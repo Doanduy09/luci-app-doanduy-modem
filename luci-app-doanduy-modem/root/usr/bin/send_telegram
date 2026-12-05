@@ -43,15 +43,22 @@ fi
 text_hash=$(echo -n "$msg" | md5sum 2>/dev/null | awk '{print $1}')
 if [ -n "$text_hash" ]; then
     hash_file="/tmp/tg_hash_${text_hash}"
+    now_s=$(date +%s 2>/dev/null || echo 0)
     if [ -f "$hash_file" ]; then
-        now_s=$(date +%s)
-        file_s=$(date -r "$hash_file" +%s 2>/dev/null || stat -c %Y "$hash_file" 2>/dev/null || echo 0)
-        if [ $((now_s - file_s)) -lt 1800 ]; then
+        file_s=$(cat "$hash_file" 2>/dev/null | tr -cd '0-9')
+        [ -z "$file_s" ] && file_s=$(date -r "$hash_file" +%s 2>/dev/null || stat -c %Y "$hash_file" 2>/dev/null || echo 0)
+        if [ "$now_s" -gt 0 ] && [ "$file_s" -gt 0 ] && [ $((now_s - file_s)) -lt 1800 ]; then
             exit 0
         fi
     fi
-    touch "$hash_file" 2>/dev/null
-    find /tmp -maxdepth 1 -name "tg_hash_*" -mmin +60 -delete 2>/dev/null &
+    printf '%s\n' "$now_s" > "$hash_file" 2>/dev/null
+    for _hf in /tmp/tg_hash_*; do
+        [ -f "$_hf" ] || continue
+        _hts=$(cat "$_hf" 2>/dev/null | tr -cd '0-9')
+        if [ -n "$_hts" ] && [ "$now_s" -gt 0 ] && [ $((now_s - _hts)) -ge 3600 ]; then
+            rm -f "$_hf" 2>/dev/null
+        fi
+    done
 fi
 
 check_rate_limit() {
@@ -80,7 +87,10 @@ if ! check_rate_limit; then
     exit 0
 fi
 
-clean_msg=$(printf '%s' "$msg" | awk '{gsub(/\\n/,"\n"); printf "%s", $0}' | cut -c1-4000)
+clean_msg=$(printf '%s' "$msg" | awk 'BEGIN{ORS="\n"} {gsub(/\\n/,"\n"); print}' | cut -c1-4000)
+
+safe_tg_tok=$(printf '%s' "$BOT_TOKEN" | tr -cd 'A-Za-z0-9:_-')
+[ -n "$safe_tg_tok" ] || exit 0
 
 url_encode_post() {
     local cid="$1" mode="$2" txt="$3" mk="$4"
@@ -102,14 +112,14 @@ LUAENC
 
 res=""
 if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-    set -- -s -m 8 -X POST -d "chat_id=${ADMIN_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode "text=${clean_msg}"
+    set -- -s -m 8 -X POST -K - -d "chat_id=${ADMIN_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode "text=${clean_msg}"
     case "$markup" in
         *{*) set -- "$@" --data-urlencode "reply_markup=${markup}" ;;
     esac
-    res=$(curl "$@" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+    res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$safe_tg_tok" | curl "$@" 2>/dev/null)
 elif command -v uclient-fetch >/dev/null 2>&1; then
     post_body=$(url_encode_post "$ADMIN_CHAT_ID" "HTML" "$clean_msg" "$markup")
-    res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+    res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${safe_tg_tok}/sendMessage" 2>/dev/null)
 fi
 record_rate_limit "$res"
 
@@ -117,14 +127,14 @@ if ! echo "$res" | grep -q '"ok":true'; then
     check_rate_limit || exit 0
     plain_text=$(printf '%s' "$clean_msg" | sed 's/<[^>]*>/ /g' | tr -s ' ' | cut -c 1-4000)
     if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-        set -- -s -m 8 -X POST -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
+        set -- -s -m 8 -X POST -K - -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
         case "$markup" in
             *{*) set -- "$@" --data-urlencode "reply_markup=${markup}" ;;
         esac
-        res=$(curl "$@" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+        res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$safe_tg_tok" | curl "$@" 2>/dev/null)
     elif command -v uclient-fetch >/dev/null 2>&1; then
         post_body=$(url_encode_post "$ADMIN_CHAT_ID" "" "$plain_text" "$markup")
-        res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" 2>/dev/null)
+        res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${safe_tg_tok}/sendMessage" 2>/dev/null)
     fi
     record_rate_limit "$res"
 fi
@@ -137,10 +147,10 @@ if [ -n "$autodel" ] && [ "$autodel" -gt 0 ] 2>/dev/null && [ -n "$msg_id" ]; th
         sleep "$autodel"
         if [ -x /usr/bin/delete_telegram ]; then
             /usr/bin/delete_telegram "$msg_id" "$ADMIN_CHAT_ID" >/dev/null 2>&1
-        elif command -v curl >/dev/null 2>&1; then
-            curl -s -m 6 -d "chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" >/dev/null 2>&1
+        elif command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
+            printf 'url = "https://api.telegram.org/bot%s/deleteMessage"\n' "$safe_tg_tok" | curl -s -m 6 -K - -d "chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" >/dev/null 2>&1
         else
-            uclient-fetch -q -O - --timeout=6 --post-data="chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${BOT_TOKEN}/deleteMessage" >/dev/null 2>&1
+            uclient-fetch -q -O - --timeout=6 --post-data="chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${safe_tg_tok}/deleteMessage" >/dev/null 2>&1
         fi
     ) >/dev/null 2>&1 &
 fi

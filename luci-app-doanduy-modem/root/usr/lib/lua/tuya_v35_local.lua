@@ -624,10 +624,30 @@ end
 local function connect_once(ip, dev_id, local_key, timeout_s, proto_ver)
   timeout_s = timeout_s or 3
   local is_v34 = (tostring(proto_ver or "3.5") == "3.4")
-  local sock, err = nixio.connect(ip, 6668)
+  local sock, err = nixio.socket("inet", "stream")
   if not sock then
-    return nil, "tcp_connect_failed: " .. tostring(err)
+    return nil, "tcp_socket_failed: " .. tostring(err)
   end
+  sock:setblocking(false)
+  local cok, ccode, cerr = sock:connect(ip, 6668)
+  if not cok then
+    if ccode ~= nixio.const.EINPROGRESS and ccode ~= nixio.const.EALREADY and ccode ~= nixio.const.EWOULDBLOCK then
+      sock:close()
+      return nil, "tcp_connect_failed: " .. tostring(cerr or ccode)
+    end
+    local fds = { { fd = sock, events = nixio.poll_flags("out") } }
+    local prc = nixio.poll(fds, math.floor(timeout_s * 1000))
+    if not prc or prc <= 0 or (fds[1].revents or 0) == 0 then
+      sock:close()
+      return nil, "tcp_connect_timeout"
+    end
+    local so_err = sock:getopt("socket", "error")
+    if so_err and so_err ~= 0 then
+      sock:close()
+      return nil, "tcp_connect_err_" .. tostring(so_err)
+    end
+  end
+  sock:setblocking(true)
   pcall(function() sock:setopt("socket", "rcvtimeo", timeout_s, 0) end)
   pcall(function() sock:setopt("socket", "sndtimeo", timeout_s, 0) end)
   pcall(function() sock:setopt("tcp", "nodelay", 1) end)

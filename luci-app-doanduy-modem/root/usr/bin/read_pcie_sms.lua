@@ -20,9 +20,9 @@ local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 
 local function open_at_fd(port)
     if port:match("^/dev/tty[A-Za-z0-9_.-]+$") then
-        local rc = os.execute(string.format("stty -F '%s' 115200 raw -echo -echoe -echok -ixon -ixoff -crtscts 2>/dev/null", port))
+        local rc = os.execute(string.format("timeout 3 stty -F '%s' 115200 raw -echo -echoe -echok -ixon -ixoff -crtscts 2>/dev/null", port))
         if rc ~= 0 and rc ~= true then
-            os.execute(string.format("sms_tool -d '%s' at 'AT' >/dev/null 2>&1", port))
+            os.execute(string.format("timeout 3 sms_tool -d '%s' at 'AT' >/dev/null 2>&1", port))
         end
     end
     local fd = nixio.open(port, nixio.open_flags("rdwr", "nonblock"))
@@ -37,9 +37,18 @@ end
 
 local function resolve_sysfs_identity(port)
     if not port or #port == 0 then return nil end
+    local st = nixio.fs.stat(port)
+    if st and st.type == "chr" and type(st.rdev) == "number" then
+        local rdev = st.rdev
+        local hi = math.floor(rdev / 4294967296)
+        local maj = bor(band(rshift(rdev, 8), 0xFFF), band(hi, 0xFFFFF000))
+        local min = bor(band(rdev, 0xFF), band(rshift(rdev, 12), 0xFFF00))
+        local dp = nixio.fs.realpath(string.format("/sys/dev/char/%d:%d/device", maj, min))
+        if dp and #dp > 0 then return dp end
+    end
     local base = port:match("([^/]+)$")
     if not base then return nil end
-    for _, cls in ipairs({"tty", "wwan"}) do
+    for _, cls in ipairs({"tty", "wwan", "mhi_uci", "mhi"}) do
         local p = nixio.fs.realpath("/sys/class/" .. cls .. "/" .. base .. "/device")
         if p and #p > 0 then return p end
     end
@@ -531,6 +540,9 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
         local enc = band(dcs, 0x0C)
         if enc == 0x04 then alphabet = 1
         elseif enc == 0x08 then alphabet = 2 end
+    elseif band(dcs, 0xF0) == 0xE0 then
+        -- ETSI TS 123 038: 1110xxxx Message Waiting Indication Group (Store Message, UCS-2)
+        alphabet = 2
     end
 
     local rem_bytes = #bytes - pos + 1

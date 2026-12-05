@@ -20,7 +20,7 @@ for _, port in ipairs({ 8995, 6666, 6667 }) do
 		local ok = pcall(function()
 			s:setopt("socket", "reuseaddr", 1)
 			s:setopt("socket", "broadcast", 1)
-			s:bind(nil, port)
+			assert(s:bind(nil, port))
 			s:setblocking(false)
 		end)
 		if ok then

@@ -325,9 +325,17 @@ wait_recovery_online() {
 }
 
 is_mbim_proto_active() {
-    local iface="$1" proto="$2" META_MODE="" META_DRV="" META_CTRL_DEV=""
-    [ -f "/tmp/duydoan5g_modem_meta_${iface}" ] && . "/tmp/duydoan5g_modem_meta_${iface}" 2>/dev/null
-    [ -z "$META_MODE" ] && [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
+    local iface="$1" proto="$2" META_MODE="" META_DRV="" META_CTRL_DEV="" _mf=""
+    if [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then
+        _mf="/tmp/duydoan5g_modem_meta_${iface}"
+    elif [ -f /tmp/duydoan5g_modem_meta ]; then
+        _mf="/tmp/duydoan5g_modem_meta"
+    fi
+    if [ -n "$_mf" ]; then
+        META_MODE=$(awk -F= '$1=="META_MODE"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+        META_DRV=$(awk -F= '$1=="META_DRV"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+        META_CTRL_DEV=$(awk -F= '$1=="META_CTRL_DEV"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+    fi
     [ "$proto" = "mbim" ] && return 0
     if [ "$proto" = "duydoan5g" ]; then
         case "$META_MODE" in
@@ -384,15 +392,15 @@ heal_tier1_dns_mss() {
     if command -v nft >/dev/null 2>&1; then
         if ! nft list table inet fw4 >/dev/null 2>&1 || ! firewall_enabled; then
             echo "$(date): [Tầng 1] Phát hiện Firewall/NAT bị ngắt hoặc thiếu symlink S19. Kích hoạt lại Firewall..."
-            /etc/init.d/firewall enable >/dev/null 2>&1
-            /etc/init.d/firewall restart >/dev/null 2>&1
+            /etc/init.d/firewall enable >/dev/null 2>&1 8>&-
+            /etc/init.d/firewall restart >/dev/null 2>&1 8>&-
             sleep 1
         fi
     fi
     apply_mss_clamping
     if ! check_dns_status; then
         echo "$(date): [Tầng 1] Làm mới bộ đệm dnsmasq..."
-        killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq restart >/dev/null 2>&1
+        killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq restart >/dev/null 2>&1 8>&-
         sleep 1
         if ! check_dns_status; then
             if ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1; then
@@ -403,7 +411,7 @@ server=1.1.1.1
 server=8.8.8.8
 server=9.9.9.9
 EOF_DNS
-                killall -SIGHUP dnsmasq 2>/dev/null
+                /etc/init.d/dnsmasq reload >/dev/null 2>&1 8>&- || /etc/init.d/dnsmasq restart >/dev/null 2>&1 8>&-
                 sleep 1
             fi
         fi
@@ -595,23 +603,34 @@ heal_tier2_wwan_session() {
     echo "$(date): [Tầng 2] Làm mới phiên mạng WWAN (${iface}, proto=${proto}), Tái gắn kết PDP Context & Lấy lại IP..."
     ip route flush cache 2>/dev/null
 
-    # 1. Hạ interface sạch trước qua netifd (tránh tranh chấp cổng AT với dialer đang chạy)
-    for p in $(pgrep -f "umbim.*cdc-wdm" 2>/dev/null); do
-        [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
-    done
+    # 1. Hạ interface sạch trước qua netifd (chỉ kill umbim gắn đúng control device của interface này!)
+    local is_mbim=0 META_VENDOR="" META_PLATFORM="" META_CTRL_DEV="" _mf=""
+    if [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then
+        _mf="/tmp/duydoan5g_modem_meta_${iface}"
+    elif [ -f /tmp/duydoan5g_modem_meta ]; then
+        _mf="/tmp/duydoan5g_modem_meta"
+    fi
+    if [ -n "$_mf" ]; then
+        META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+        META_PLATFORM=$(awk -F= '$1=="META_PLATFORM"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+        META_CTRL_DEV=$(awk -F= '$1=="META_CTRL_DEV"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+    fi
+    [ -z "$META_CTRL_DEV" ] && META_CTRL_DEV=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+    if [ -n "$META_CTRL_DEV" ]; then
+        for p in $(pgrep -f "umbim.*${META_CTRL_DEV}([[:space:]]|$)" 2>/dev/null); do
+            [ "$p" != "$$" ] && kill -9 "$p" 2>/dev/null
+        done
+    fi
     if command -v ubus >/dev/null 2>&1; then
-        ubus call network.interface."$iface" down 2>/dev/null
+        ubus call network.interface."$iface" down 2>/dev/null 8>&-
         sleep 3
     elif command -v ifdown >/dev/null 2>&1; then
-        ifdown "$iface" 2>/dev/null
+        ifdown "$iface" 2>/dev/null 8>&-
         sleep 3
     fi
 
     # 2. Fast PDP Re-attach qua AT port (chỉ bỏ qua khi modem thật sự chạy MBIM, không ép nhầm cho FM350 USB/QMI/AT+DHCP):
-    local is_mbim=0 META_VENDOR="" META_PLATFORM=""
     is_mbim_proto_active "$iface" "$proto" && is_mbim=1
-    [ -f "/tmp/duydoan5g_modem_meta_${iface}" ] && . "/tmp/duydoan5g_modem_meta_${iface}" 2>/dev/null
-    [ -z "$META_VENDOR" ] && [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
 
     if [ "$is_mbim" -eq 0 ] && [ -c "$port" ]; then
         local apn=$(uci -q get network."$iface".apn || echo "v-internet")
@@ -623,9 +642,9 @@ heal_tier2_wwan_session() {
     fi
 
     if command -v ubus >/dev/null 2>&1; then
-        ubus call network.interface."$iface" up 2>/dev/null
+        ubus call network.interface."$iface" up 2>/dev/null 8>&-
     elif command -v ifup >/dev/null 2>&1; then
-        ifup "$iface" 2>/dev/null
+        ifup "$iface" 2>/dev/null 8>&-
     fi
 
     clean_stale_lock "/tmp/modem_healing.lock" 60
@@ -1198,14 +1217,19 @@ monitor_5g_recovery() {
     meta_file="${WATCHDOG_META_FILE:-/tmp/duydoan5g_modem_meta_${iface}}"
     [ -f "$meta_file" ] || meta_file="${WATCHDOG_META_FALLBACK:-/tmp/duydoan5g_modem_meta}"
     META_MODE=""; META_VENDOR=""; META_PLATFORM=""; META_USB_VID=""
-    [ -f "$meta_file" ] && . "$meta_file" 2>/dev/null
+    if [ -f "$meta_file" ]; then
+        META_MODE=$(awk -F= '$1=="META_MODE"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
+        META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
+        META_PLATFORM=$(awk -F= '$1=="META_PLATFORM"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
+        META_USB_VID=$(awk -F= '$1=="META_USB_VID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
+    fi
     [ "$META_MODE" = "phone_dhcp" ] && return 0
 
     band_cfg="${WATCHDOG_BAND_CFG:-/etc/config/band_lock_mode}"
     band_tmp="${WATCHDOG_BAND_TMP:-/tmp/band_lock_mode}"
     bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
     case "$bmode" in
-        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only)
+        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*)
             STUCK_4G_STREAK=0
             NR_RETRY_CNT=0
             NR_NEXT_TRY_TS=0
@@ -1251,7 +1275,7 @@ monitor_5g_recovery() {
     if [ -f "$seen_tmp" ] || [ -f "$seen_cfg" ]; then
         has_5g_cap=1
     else
-        case "$bmode" in *_5g|5g_max|lte_nr|auto_carrier|custom_rat:lte_nr) has_5g_cap=1 ;; esac
+        case "$bmode" in *_5g|5g_max|lte_nr|auto_carrier|custom_rat:lte_nr|custom:lte_nr:*) has_5g_cap=1 ;; esac
     fi
     if [ "$has_5g_cap" = "0" ]; then
         cops_out=$(wd_at_cmd "$port" "AT+COPS?" 3 2>/dev/null)

@@ -14,6 +14,20 @@ if command -v flock >/dev/null 2>&1; then
 		[ "$_i" -ge 30 ] && exit 1
 		usleep 200000 2>/dev/null || sleep 1
 	done
+	exec "$@"
 fi
-exec "$@"
+# Fail-closed atomic mkdir lock fallback when flock binary is absent
+_ldir="/var/lock/modem_at.lock.d"
+_i=0
+while ! mkdir "$_ldir" 2>/dev/null; do
+	_i=$((_i + 1))
+	[ "$_i" -ge 30 ] && exit 1
+	usleep 200000 2>/dev/null || sleep 1
+done
+trap 'rmdir "$_ldir" 2>/dev/null || true' EXIT INT TERM
+"$@"
+rc=$?
+rmdir "$_ldir" 2>/dev/null || true
+trap - EXIT INT TERM
+exit "$rc"
 # [/VERIFIED-GOLDEN]

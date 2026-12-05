@@ -21,17 +21,17 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.sms-status": [ "*" ],
-				"modem_ctrl": [ "*" ],
+				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "sendAT", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "setCellLock", "setCardMode", "renameInterface" ],
+				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 				"doanduy.sim": [ "getState", "detectIccid", "saveTime", "savePackage", "setAutoRoll", "rollNextTime", "testSendNow" ],
-				"doanduy.rf": [ "*" ],
-				"doanduy.adshield": [ "*" ],
+				"doanduy.rf": [ "getStatus", "changeIMEI", "restoreIMEI", "setTTL", "sendAT" ],
+				"doanduy.adshield": [ "status", "toggle", "family", "update", "addBlock", "addAllow", "cleanDns" ],
 				"doanduy.remote": [ "status", "tailscaleUp", "tailscaleDown", "toggleWanPort", "startTunnel", "stopTunnel" ],
 				"doanduy.vault": [ "get", "save", "scanCameras", "scanNas", "testNas", "testTelegram" ],
-				"doanduy.opt": [ "*" ],
-				"doanduy.mesh": [ "*" ],
+				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
+				"doanduy.mesh": [ "status", "getDetails", "setMode", "setConfig", "setWifi" ],
 				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet" ],
-				"doanduy.smarthome": [ "*" ],
+				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
 			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan" ]

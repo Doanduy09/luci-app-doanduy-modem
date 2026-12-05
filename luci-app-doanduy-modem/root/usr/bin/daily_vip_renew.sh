@@ -199,11 +199,13 @@ rand_u24() {
     if [ ! -r /dev/urandom ]; then
         return 1
     fi
-    if command -v od >/dev/null 2>&1; then
-        r=$(od -An -N3 -tu4 /dev/urandom 2>/dev/null | tr -cd '0-9')
-    elif command -v hexdump >/dev/null 2>&1; then
+    if command -v hexdump >/dev/null 2>&1; then
         local hx
         hx=$(hexdump -n 3 -e '3/1 "%02x"' /dev/urandom 2>/dev/null | tr -cd '0-9a-fA-F')
+        [ "${#hx}" -eq 6 ] && r=$(( 0x$hx ))
+    elif command -v od >/dev/null 2>&1; then
+        local hx
+        hx=$(od -An -N3 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-fA-F')
         [ "${#hx}" -eq 6 ] && r=$(( 0x$hx ))
     fi
     case "$r" in
@@ -909,7 +911,8 @@ find_fresh_carrier_reply() {
         esac
         [ "$ts" -ge 1700000000 ] 2>/dev/null || continue
         if [ -n "$min_utc_ep" ] && [ "$min_utc_ep" -gt 0 ] 2>/dev/null; then
-            [ "$ts" -ge "$min_utc_ep" ] 2>/dev/null || continue
+            # Allow up to 60s carrier SMSC clock skew (base_fps already excludes all pre-existing messages!)
+            [ "$ts" -ge $((min_utc_ep - 60)) ] 2>/dev/null || continue
         fi
         id_num=$(printf '%s' "${id%%:*}" | tr -cd '0-9')
         [ -z "$id_num" ] && id_num=0
@@ -1127,11 +1130,12 @@ done
 
 if [ -n "$carrier_body" ]; then
     printf '%s\n' "$carrier_body" > /tmp/sms_last_response.txt
-    if printf '%s' "$carrier_body" | grep -qiE 'khong du|so du khong|tai khoan goc|nap them|insufficient'; then
-        low_balance=1
-    elif printf '%s' "$carrier_body" | grep -qiE 'thanh cong|da dang ky|da gia han|successfully' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
+    # Check already_renewed BEFORE low_balance so Viettel success ("tru vao tai khoan goc") never false-fails!
+    if printf '%s' "$carrier_body" | grep -qiE 'thanh cong|thành công|da dang ky|đã đăng ký|da gia han|đã gia hạn|successfully' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
         already_renewed=1
-    elif printf '%s' "$carrier_body" | grep -qiE '(soan|gui|nhan|tra loi|reply)[[:space:]]+Y([^A-Za-z0-9]|$)|xac nhan.*[[:space:]]Y([^A-Za-z0-9]|$)' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
+    elif printf '%s' "$carrier_body" | grep -qiE 'khong du|không đủ|so du khong|số dư không|tai khoan goc khong du|tài khoản gốc không đủ|nap them|nạp thêm|insufficient'; then
+        low_balance=1
+    elif printf '%s' "$carrier_body" | grep -qiE '(soan|soạn|gui|gửi|nhan|nhắn|tra loi|trả lời|reply)[[:space:]]+["'\''\[]?Y["'\''\]]?([^A-Za-z0-9]|$)|xac nhan.*[[:space:]]["'\''\[]?Y["'\''\]]?([^A-Za-z0-9]|$)' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
         need_confirm_y=1
     fi
 fi

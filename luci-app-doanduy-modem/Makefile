@@ -8,14 +8,14 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=74
+PKG_RELEASE:=75
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
 
 LUCI_TITLE:=Quản Trị Modem 5G PCIe & USB, Multi-WAN Gộp Băng Thông, Auto-Mesh, SMS & AI Sentinel
 # OpenWrt 24.10 requires coreutils to be selected before coreutils-timeout is available.
-LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-iwinfo +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils +coreutils-timeout +flock +iw +(!PACKAGE_iwinfo-ucode):iwinfo +uqmi +umbim +comgt +sms-tool +atinout +USB_SUPPORT:kmod-usb-net-qmi-wwan +USB_SUPPORT:kmod-usb-net-cdc-mbim +USB_SUPPORT:kmod-usb-serial-option +USB_SUPPORT:kmod-usb-net-cdc-ncm +USB_SUPPORT:kmod-usb-net-rndis
+LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-iwinfo +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils +coreutils-timeout +flock +iw +(!PACKAGE_iwinfo-ucode):iwinfo +(!PACKAGE_ip-full):ip-tiny +(!PACKAGE_nftables-nojson):nftables-json +uqmi +umbim +comgt +sms-tool +atinout +USB_SUPPORT:kmod-usb-net-qmi-wwan +USB_SUPPORT:kmod-usb-net-cdc-mbim +USB_SUPPORT:kmod-usb-serial-option +USB_SUPPORT:kmod-usb-net-cdc-ncm +USB_SUPPORT:kmod-usb-net-rndis
 LUCI_DEPENDS+=@!PACKAGE_qmodem @!PACKAGE_luci-app-qmodem @!PACKAGE_luci-app-qmodem-next @!PACKAGE_quectel-cm-5g @!PACKAGE_quectel_CM_5G_M @!PACKAGE_quectel-CM-5G-M
 # New OpenWrt trees make evdev conditional on the input-support feature.
 # Keep the LuCI package selectable even when a board does not enable that feature.
@@ -31,9 +31,14 @@ define Package/$(PKG_NAME)/conffiles
 /etc/doanduy_mwan.slots
 /etc/config/doanduy_mesh
 /etc/config/doanduy_mesh_orig_wifi.json
+/etc/config/doanduy_mesh_paused_aps
+/etc/config/doanduy_mesh_saved_svc
+/etc/config/doanduy_mesh_wired_wan
 /etc/config/doanduy_smarthome.json
 /etc/config/doanduy_smarthome_keys.json
 /etc/duytv_s06_config.json
+/etc/config/camera
+/etc/config/cctv_bot
 /etc/config/sentinel_bots.json
 /etc/config/sentinel_cameras.conf
 /etc/config/allowed_iccids.dat
@@ -45,12 +50,17 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/adshield_status
 /etc/config/adshield_family
 /etc/config/adshield_custom.conf
+/etc/config/clean_dns.conf
 /etc/config/sms_custom_time.dat
 /etc/config/sms_renew_package.dat
 /etc/config/sms_renew_dest.dat
 /etc/config/tailscale_authkey
 /etc/config/tailscale_hostname
+/etc/config/tailscale_disabled
+/etc/config/tailscale_ip
+/etc/config/tailscale_subnet
 /etc/config/gemini_api.key
+/etc/sysctl.d/99-zz-doanduy-opt.conf
 endef
 
 include $(TOPDIR)/feeds/luci/luci.mk

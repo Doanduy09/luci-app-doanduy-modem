@@ -60,7 +60,6 @@ jobs:
     name: Validate, Package (.ipk + .apk) & Publish Release
     runs-on: ubuntu-latest
     needs: feed-check
-    if: ${{ !cancelled() }}
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v5
@@ -91,9 +90,13 @@ jobs:
           for shf in \
             luci-app-doanduy-modem/root/usr/bin/* \
             luci-app-doanduy-modem/root/etc/hotplug.d/iface/* \
+            luci-app-doanduy-modem/root/etc/hotplug.d/net/* \
             luci-app-doanduy-modem/root/etc/init.d/* \
+            luci-app-doanduy-modem/root/etc/rc.button/* \
             luci-app-doanduy-modem/root/etc/uci-defaults/* \
             luci-app-doanduy-modem/root/lib/netifd/proto/* \
+            luci-app-doanduy-modem/root/usr/libexec/*.sh \
+            luci-app-doanduy-modem/root/usr/libexec/*.lua \
             luci-app-doanduy-modem/root/usr/libexec/rpcd/*; do
             [ -f "$shf" ] || continue
             head1=$(head -n 1 "$shf")
@@ -124,7 +127,7 @@ jobs:
             node --check "$jsf"
           done
 
-          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..07)..."
+          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..08)..."
           sh scenarios/run_scenario.sh check all
           sh scenarios/01-dialer-watchdog/check-wwan.sh
           sh scenarios/01-dialer-watchdog/check-mbim.sh
@@ -136,6 +139,7 @@ jobs:
           sh scenarios/01-dialer-watchdog/check-ip-loss.sh
           sh scenarios/06-smarthome/check-smarthome.sh
           sh scenarios/07-auto-mesh/check-mesh.sh
+          sh scenarios/08-multiwan/check-multiwan.sh
 
       - name: Extract Package Metadata
         run: |
@@ -147,6 +151,8 @@ jobs:
           # The firmware Makefile owns the hardware-conditional dependencies.
           PKG_DEPS=$(sed -n 's/^LUCI_DEPENDS:=//p' luci-app-doanduy-modem/Makefile |
             tr ' ' '\n' | sed -n 's/^+\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' | paste -sd ' ' -)
+          # Ensure standalone IPK/APK also declares virtual ip & nftables providers required by Multi-WAN
+          PKG_DEPS="$PKG_DEPS ip nftables"
           test -n "$PKG_DEPS"
           IPK_DEPS=$(printf '%s\n' "$PKG_DEPS" | sed 's/ /, /g')
           PKG_CONFLICTS=$(sed -n 's/^LUCI_DEPENDS+=//p' luci-app-doanduy-modem/Makefile |
@@ -196,7 +202,7 @@ jobs:
           [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
+          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_mwan.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/doanduy_ts_recover.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/init.d/cloud_cam_nvr.apk-new /etc/hotplug.d/iface/95-doanduy-mwan.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/hotplug.d/iface/99-doanduy-tailscale.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
               [ -f "$_apkn" ] && mv -f "$_apkn" "${_apkn%.apk-new}" && chmod 755 "${_apkn%.apk-new}"
           done
           if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then
@@ -206,11 +212,34 @@ jobs:
           rm -rf /tmp/luci-modulecache 2>/dev/null || true
           /etc/init.d/rpcd restart >/dev/null 2>&1 </dev/null || true
           /etc/init.d/doanduy_mesh restart >/dev/null 2>&1 </dev/null || true
+          if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
+              /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 </dev/null || true
+          fi
+          if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
+              /etc/init.d/cloud_cam_nvr restart >/dev/null 2>&1 </dev/null || true
+          fi
           /etc/init.d/uhttpd restart >/dev/null 2>&1 </dev/null || true
           exit 0
           EOF
           sed -i 's/^[[:space:]]*//' build_staging/postinst_common.sh
           chmod 755 build_staging/postinst_common.sh
+
+          cat << 'EOF' > build_staging/prerm_common.sh
+          #!/bin/sh
+          [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
+          [ -n "${IPKG_INSTROOT:-}" ] && exit 0
+          [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
+          /etc/init.d/doanduy_mwan stop >/dev/null 2>&1 || true
+          [ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || true
+          /etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
+          [ -x /usr/bin/remote_web_tunnel.sh ] && /usr/bin/remote_web_tunnel.sh stop silent >/dev/null 2>&1 || true
+          /etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true
+          /etc/init.d/doanduy_mesh stop >/dev/null 2>&1 || true
+          /etc/init.d/doanduy_auto stop >/dev/null 2>&1 || true
+          exit 0
+          EOF
+          sed -i 's/^[[:space:]]*//' build_staging/prerm_common.sh
+          chmod 755 build_staging/prerm_common.sh
 
       - name: Build OpenWrt IPK Package (opkg <= 24.10)
         run: |
@@ -231,8 +260,9 @@ jobs:
           sed -i 's/^[[:space:]]*//' build_staging/ipk/control/control
           cp -f build_staging/conffiles.txt build_staging/ipk/control/conffiles
           cp -f build_staging/postinst_common.sh build_staging/ipk/control/postinst
+          cp -f build_staging/prerm_common.sh build_staging/ipk/control/prerm
           chmod 644 build_staging/ipk/control/control build_staging/ipk/control/conffiles
-          chmod 755 build_staging/ipk/control/postinst
+          chmod 755 build_staging/ipk/control/postinst build_staging/ipk/control/prerm
 
           echo "2.0" > build_staging/ipk/debian-binary
           fakeroot bash -c '
@@ -271,16 +301,7 @@ jobs:
             echo "export PKG_UPGRADE=1"
             sed '1{/^#!/d}' build_staging/postinst_common.sh
           } > build_staging/apk/scripts/post-upgrade
-          cat << 'EOF' > build_staging/apk/scripts/pre-deinstall
-          #!/bin/sh
-          [ -n "${IPKG_INSTROOT:-}" ] && exit 0
-          [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          /etc/init.d/smart_modem_watchdog stop 2>/dev/null || true
-          /etc/init.d/doanduy_mesh stop 2>/dev/null || true
-          /etc/init.d/doanduy_auto stop 2>/dev/null || true
-          exit 0
-          EOF
-          sed -i 's/^[[:space:]]*//' build_staging/apk/scripts/pre-deinstall
+          cp -f build_staging/prerm_common.sh build_staging/apk/scripts/pre-deinstall
           chmod 755 build_staging/apk/scripts/post-install build_staging/apk/scripts/post-upgrade build_staging/apk/scripts/pre-deinstall
 
           sudo bash -c '
@@ -317,6 +338,11 @@ jobs:
           tar -xzf verify_ipk/data.tar.gz -C verify_ipk/data
           test -x verify_ipk/data/usr/bin/duydoan5g_dialer.sh
           test -x verify_ipk/data/usr/bin/auto_mesh
+          test -x verify_ipk/data/usr/bin/doanduy_mwan
+          test -x verify_ipk/data/etc/init.d/doanduy_mwan
+          test -x verify_ipk/data/etc/hotplug.d/iface/95-doanduy-mwan
+          test -x verify_ipk/data/usr/libexec/rpcd/doanduy.mwan
+          test -f verify_ipk/data/www/luci-static/resources/doanduy/tab_mwan.js
           test -x verify_ipk/data/usr/bin/read_pcie_sms.lua
           test -x verify_ipk/data/usr/bin/doanduy_pkg_helper.sh
           test -x verify_ipk/data/usr/bin/cctv_bot_daemon.sh
@@ -324,11 +350,17 @@ jobs:
           test -x verify_ipk/data/etc/init.d/cloud_cam_nvr
           test -x verify_ipk/data/etc/hotplug.d/iface/98-doanduy-wwan-rps
           test -f verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
+          grep -qx '/etc/config/doanduy_mwan' verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
 
           # 2. Verify APKv3 extraction & payload
           "$APK_BIN" extract --allow-untrusted --destination verify_apk "$APK_FILE"
           test -x verify_apk/usr/bin/duydoan5g_dialer.sh
           test -x verify_apk/usr/bin/auto_mesh
+          test -x verify_apk/usr/bin/doanduy_mwan
+          test -x verify_apk/etc/init.d/doanduy_mwan
+          test -x verify_apk/etc/hotplug.d/iface/95-doanduy-mwan
+          test -x verify_apk/usr/libexec/rpcd/doanduy.mwan
+          test -f verify_apk/www/luci-static/resources/doanduy/tab_mwan.js
           test -x verify_apk/usr/bin/read_pcie_sms.lua
           test -x verify_apk/usr/bin/doanduy_pkg_helper.sh
           test -x verify_apk/usr/bin/cctv_bot_daemon.sh
@@ -338,6 +370,7 @@ jobs:
           test -f verify_apk/lib/apk/packages/luci-app-doanduy-modem.list
           test -f verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mesh_orig_wifi.json' verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
+          grep -qx '/etc/config/doanduy_mwan' verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
 
           sha256sum "$IPK_FILE" "$APK_FILE" | tee sha256sums.txt
           rm -rf verify_ipk verify_apk

@@ -15,25 +15,35 @@ restore_ports() {
     killall -CONT ModemManager modemmanager 2>/dev/null
 }
 
+read_meta_kv() {
+    [ -f /tmp/duydoan5g_modem_meta ] || return 0
+    awk -v k="$1" 'BEGIN{FS="="} $1==k {v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' /tmp/duydoan5g_modem_meta 2>/dev/null
+}
+
+is_allowed_modem_port() {
+    case "$1" in
+        *..*) return 1 ;;
+        /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*|/dev/ttyFMI[0-9]*|/dev/wwan*at*|/dev/mhi_DUN*) [ -c "$1" ] && return 0 ;;
+    esac
+    return 1
+}
+
 is_sierra_modem() {
     local mt=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
-    printf '%s' "${mt}|${META_VENDOR}|${META_MODEL}|${META_USB_VID}" | grep -iqE "sierra|em919|em75|1199"
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)" | grep -iqE "sierra|em919|em75|1199"
 }
 
 is_fibocom_modem() {
     local mt=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
-    printf '%s' "${mt}|${META_VENDOR}|${META_MODEL}|${META_USB_VID}" | grep -iqE "fibocom|fm350|fm150|2cb7|0e8d"
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)" | grep -iqE "fibocom|fm350|fm150|2cb7|0e8d"
 }
 
 get_modem_meta_str() {
     local mt=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
-    printf '%s' "${mt}|${META_VENDOR}|${META_MODEL}|${META_USB_VID}"
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)"
 }
 
 probe_at_tier() {
@@ -500,7 +510,11 @@ case "$1" in
                     *) echo '{"success":false,"message":"Lệnh AT phải bắt đầu bằng AT!"}'; exit 0 ;;
                 esac
 
-                if [ -n "$req_port" ] && [ -c "$req_port" ]; then
+                if [ -n "$req_port" ]; then
+                    if ! is_allowed_modem_port "$req_port"; then
+                        echo '{"success":false,"message":"Cổng AT không hợp lệ hoặc không được phép!"}'
+                        exit 0
+                    fi
                     port="$req_port"
                 else
                     port=$(get_active_modem_port)
@@ -534,7 +548,7 @@ case "$1" in
                     if [ -z "$reply" ]; then
                         printf '{"success":false,"message":"Không nhận được phản hồi từ Modem (Cổng %s đang bận)!"}\n' "$(json_esc "$port")"
                     else
-                        clean_reply=$(echo "$reply" | sed 's/\\/\\\\/g' | sed 's/"/\\"/g' | awk '{printf "%s\\n", $0}')
+                        clean_reply=$(json_esc_multiline "$reply")
                         printf '{"success":true,"response":"%s"}\n' "$clean_reply"
                     fi
                 else
@@ -558,8 +572,8 @@ case "$1" in
                 printf '{"current_port":"%s","available_ports":[%s],"ports":[%s]}\n' "$cur_p" "$ports_json" "$ports_json"
                 ;;
             setCustomAtPort)
-                sel_port=$(echo "$input" | jsonfilter -e '$.port' 2>/dev/null)
-                if [ -n "$sel_port" ] && [ -c "$sel_port" ]; then
+                sel_port=$(echo "$input" | jsonfilter -e '$.port' 2>/dev/null | tr -cd 'a-zA-Z0-9/_-')
+                if [ -n "$sel_port" ] && is_allowed_modem_port "$sel_port"; then
                     echo "$sel_port" > /tmp/custom_at_port
                     echo "$sel_port" > /etc/custom_at_port
                     echo "$sel_port" > /tmp/master_sms_port
@@ -585,49 +599,63 @@ case "$1" in
                     return 0 2>/dev/null || exit 0
                 fi
                 port=$(get_active_modem_port)
+                case "$port" in
+                    /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
+                        if [ -x "/usr/bin/read_pcie_sms.lua" ] && [ -c "$port" ]; then
+                            if timeout 15 /usr/bin/read_pcie_sms.lua -p "$port" --read >/dev/null 2>&1; then
+                                inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
+                                [ -f /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json)
+                                printf '{"success":true,"inbox":%s}\n' "$inbox"
+                                return 0 2>/dev/null || exit 0
+                            fi
+                        fi
+                        ;;
+                esac
                 
                 if [ -n "$port" ] && [ -c "$port" ] && command -v sms_tool >/dev/null 2>&1; then
                     touch /tmp/sms_sending.lock
                     trap 'safe_at_cleanup' EXIT INT TERM
                     release_ports
                     combined_sms=""
+                    _nl='
+'
 
                     sms_me=$(modem_lock_run timeout 8 sms_tool -s ME -d "$port" recv 2>/dev/null)
-                    [ -n "$sms_me" ] && combined_sms="[ BỘ NHỚ MODEM (ME) ]:\n$sms_me"
+                    [ -n "$sms_me" ] && combined_sms="[ BỘ NHỚ MODEM (ME) ]:${_nl}${sms_me}"
 
                     sms_sm=$(modem_lock_run timeout 8 sms_tool -s SM -d "$port" recv 2>/dev/null)
                     if [ -n "$sms_sm" ]; then
-                        [ -n "$combined_sms" ] && combined_sms="${combined_sms}\n\n"
-                        combined_sms="${combined_sms}[ BỘ NHỚ SIM (SM) ]:\n$sms_sm"
+                        [ -n "$combined_sms" ] && combined_sms="${combined_sms}${_nl}${_nl}"
+                        combined_sms="${combined_sms}[ BỘ NHỚ SIM (SM) ]:${_nl}${sms_sm}"
                     fi
 
                     if [ -z "$combined_sms" ]; then
                         sms_mt=$(modem_lock_run timeout 8 sms_tool -s MT -d "$port" recv 2>/dev/null)
-                        [ -n "$sms_mt" ] && combined_sms="[ BỘ NHỚ TỔNG HỢP (MT) ]:\n$sms_mt"
-                    fi
-
-                    # Đọc bổ sung từ ModemManager nếu có
-                    if command -v mmcli >/dev/null 2>&1; then
-                        mm_m=$(mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+' | head -1)
-                        if [ -n "$mm_m" ]; then
-                            for mm_sp in $(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                                mm_info=$(mmcli -s "$mm_sp" 2>/dev/null)
-                                mm_sender=$(echo "$mm_info" | awk -F': ' '/number:/{print $2}' | tr -d ' ')
-                                mm_txt=$(echo "$mm_info" | awk -F': ' '/text:/{print $2}')
-                                if [ -n "$mm_txt" ]; then
-                                    [ -n "$combined_sms" ] && combined_sms="${combined_sms}\n\n"
-                                    combined_sms="${combined_sms}[ Tin nhắn từ $mm_sender ]:\n$mm_txt"
-                                fi
-                            done
-                        fi
+                        [ -n "$sms_mt" ] && combined_sms="[ BỘ NHỚ TỔNG HỢP (MT) ]:${_nl}${sms_mt}"
                     fi
 
                     restore_ports
                     rm -f /tmp/sms_sending.lock
                     trap - EXIT INT TERM
-                    
+
+                    # Đọc bổ sung từ ModemManager SAU khi đã khôi phục ModemManager (tránh deadlock D-Bus 25s!)
+                    if command -v mmcli >/dev/null 2>&1; then
+                        mm_m=$(timeout 3 mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+' | head -1)
+                        if [ -n "$mm_m" ]; then
+                            for mm_sp in $(timeout 3 mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
+                                mm_info=$(timeout 3 mmcli -s "$mm_sp" 2>/dev/null)
+                                mm_sender=$(echo "$mm_info" | awk -F': ' '/number:/{print $2}' | tr -d ' ')
+                                mm_txt=$(echo "$mm_info" | awk -F': ' '/text:/{print $2}')
+                                if [ -n "$mm_txt" ]; then
+                                    [ -n "$combined_sms" ] && combined_sms="${combined_sms}${_nl}${_nl}"
+                                    combined_sms="${combined_sms}[ Tin nhắn từ ${mm_sender} ]:${_nl}${mm_txt}"
+                                fi
+                            done
+                        fi
+                    fi
+
                     if [ -n "$combined_sms" ]; then
-                        formatted_json=$(json_esc_multiline "$(printf '%b' "$combined_sms")")
+                        formatted_json=$(json_esc_multiline "$combined_sms")
                         printf '"%s"' "$formatted_json" > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
                     else
                         printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới trên cả SIM và Modem." > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
@@ -1421,7 +1449,7 @@ $(printf '%s\n' "$gt_out" | awk -F',' '
                                 gsub(/[^0-9]/,"",$7); if($7!="") lear=$7;
                                 gsub(/[^0-9]/,"",$8); if($8!="") lpci=$8;
                                 b=$9+0; if (b >= 100 && b < 500) b -= 100; if (b > 0) lb=b;
-                                r=$12; gsub(/[^0-9]/,"",r); if (r != "" && (r+0) <= 97) lr=(r+0)-140;
+                                r=$13; gsub(/[^0-9]/,"",r); if (r != "" && (r+0) <= 97) lr=(r+0)-140;
                             }
                             /^1,9,/ {
                                 gsub(/[^0-9]/,"",$7); if($7!="") narf=$7;
@@ -1721,8 +1749,18 @@ EOF
                     echo '{"success":false,"message":"Tên interface phải 2-15 ký tự, bắt đầu bằng chữ cái (vd: duydoan_5g)!"}'
                     exit 0
                 fi
+                case "$new_name" in
+                    lan|lan_rescue|wan|wan6|loopback|globals|mesh_uplink|tailscale|mwan_wifi)
+                        echo '{"success":false,"message":"Không được dùng tên interface hệ thống (lan/wan/wan6/loopback/globals)!"}'
+                        exit 0
+                        ;;
+                esac
                 old_name=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
                 [ -z "$old_name" ] && old_name="duydoan_5g"
+                if [ "$old_name" != "$new_name" ] && [ -n "$(uci -q get "network.${new_name}" 2>/dev/null)" ]; then
+                    printf '{"success":false,"message":"Interface %s đã tồn tại trong /etc/config/network!"}\n' "$new_name"
+                    exit 0
+                fi
                 if [ "$old_name" != "$new_name" ]; then
                     ubus call "network.interface.${old_name}" down >/dev/null 2>&1 || ifdown "$old_name" >/dev/null 2>&1
                     uci -q rename "network.${old_name}=${new_name}" 2>/dev/null || {
@@ -1731,6 +1769,7 @@ EOF
                         uci -q delete "network.${old_name}"
                     }
                     uci commit network
+                    printf '%s\n' "$new_name" > /tmp/wd_interface.tmp.$$ && mv -f /tmp/wd_interface.tmp.$$ /tmp/wd_interface 2>/dev/null || true
                     if [ -f /etc/config/firewall ]; then
                         wan_zone=""
                         for zi in 0 1 2 3 4 5 6 7 8 9; do

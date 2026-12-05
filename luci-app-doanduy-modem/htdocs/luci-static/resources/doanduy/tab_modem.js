@@ -33,11 +33,16 @@ return baseclass.extend({
             class: 'btn cbi-button cbi-button-action',
             style: 'font-weight: 750; font-size: 12.5px; padding: 6px 16px; border-radius: 6px;',
             click: function() {
-                var v = parseInt(ttlInput.value) || 65;
+                var parsed = parseInt(ttlInput.value, 10);
+                var v = isNaN(parsed) ? 65 : parsed;
                 saveTtlBtn.textContent = '⏳ Đang đổi...';
-                callSetTTL(v).then(function() {
+                callSetTTL(v).then(function(res) {
                     saveTtlBtn.textContent = '🚀 Đổi TTL';
-                    ui.addNotification(null, E('p', ['✅ Đã đổi TTL sang ' + v + ' thành công!']), 'info');
+                    if (res && res.success === false) {
+                        ui.addNotification(null, E('p', [String(res.message || '❌ Đổi TTL thất bại!')]), 'danger');
+                    } else {
+                        ui.addNotification(null, E('p', [String((res && res.message) || ('✅ Đã đổi TTL sang ' + v + ' thành công!'))]), 'info');
+                    }
                 }).catch(function(err) {
                     saveTtlBtn.textContent = '🚀 Đổi TTL';
                     ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');

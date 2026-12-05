@@ -7,7 +7,8 @@
 var callMwanStatus    = rpc.declare({ object: 'doanduy.mwan', method: 'status', expect: {} });
 var callMwanToggle    = rpc.declare({ object: 'doanduy.mwan', method: 'toggle', params: ['enabled'], expect: {} });
 var callMwanSetMode   = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode'], expect: {} });
-var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'ipv6_mode', 'mss_clamp', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights'], expect: {} });
+var callMwanSetWeights = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weights'], expect: {} });
+var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'ipv6_mode', 'mss_clamp', 'auto_lan_shift', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights'], expect: {} });
 var callMwanScanWifi  = rpc.declare({ object: 'doanduy.mwan', method: 'scanWifi', expect: {} });
 var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption'], expect: {} });
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
@@ -63,6 +64,7 @@ return baseclass.extend({
         }, [ txt('⚡ Bật Gộp Băng Thông') ]);
 
         var collisionBanner = E('div', { style: 'display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 12px; background: #fef2f2; border: 1.5px solid #ef4444; color: #991b1b;' });
+        var shiftInfoBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #ecfdf5; border: 1.5px solid #10b981; color: #065f46; font-size: 12.5px; font-weight: 700;' });
         var modeBar = E('div', { style: 'display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px;' });
         var summaryRow = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px;' });
         var wanGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 18px;' });
@@ -79,11 +81,15 @@ return baseclass.extend({
             E('option', { value: '1' }, [ txt('Bật MSS Clamping (Chuẩn PPPoE + 5G)') ]),
             E('option', { value: '0' }, [ txt('Tắt MSS Clamping') ])
         ]);
+        var selAutoShift = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
+            E('option', { value: '1' }, [ txt('Bật — Tự đổi LAN sang 192.168.2.1 -> .x.1 nếu trùng WAN') ]),
+            E('option', { value: '0' }, [ txt('Tắt — Chỉ cảnh báo & hiện nút 1-Click') ])
+        ]);
         var inpGameWan = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'Để trống = Tự chọn WAN ping thấp nhất' });
         var inpBankWan = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'Để trống = WAN chính ổn định nhất' });
         var inpHoldSec = E('input', { type: 'number', min: '0', max: '300', class: 'cbi-input-text', style: 'width: 100%;', value: '20' });
-        var inpGameHosts = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'VD: 192.168.18.50 192.168.18.51' });
-        var inpBankHosts = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'VD: 192.168.18.60 (Ghim cứng 1 IP)' });
+        var inpGameHosts = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'VD: 192.168.2.50 192.168.2.51' });
+        var inpBankHosts = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'VD: 192.168.2.60 (Ghim cứng 1 IP)' });
 
         function fieldBox(label, ctrl) {
             return E('div', {}, [
@@ -94,6 +100,7 @@ return baseclass.extend({
 
         advBody.appendChild(fieldBox('Bảo vệ rò rỉ IPv6 (Dual-Stack)', selIpv6));
         advBody.appendChild(fieldBox('Cân bằng MTU/MSS (PPPoE + 5G)', selMss));
+        advBody.appendChild(fieldBox('Tự tránh trùng IP LAN với Router nguồn', selAutoShift));
         advBody.appendChild(fieldBox('WAN ưu tiên Gaming (tên interface)', inpGameWan));
         advBody.appendChild(fieldBox('WAN ưu tiên Ngân hàng (tên interface)', inpBankWan));
         advBody.appendChild(fieldBox('Thời gian giữ ổn định Banking sau hồi phục (giây)', inpHoldSec));
@@ -155,6 +162,7 @@ return baseclass.extend({
                 mode,
                 selIpv6.value,
                 selMss.value,
+                selAutoShift.value,
                 inpGameWan.value.trim(),
                 inpBankWan.value.trim(),
                 String(inpHoldSec.value || '20'),
@@ -269,24 +277,38 @@ return baseclass.extend({
             setText(toggleBtn, en ? '⏹ Tắt Gộp Băng Thông' : '⚡ Bật Gộp Băng Thông');
             toggleBtn.style.background = en ? '#dc2626' : '#2563eb';
 
-            // Subnet collision alert (100% TextNode safe)
+            // Auto-shifted LAN notification banner
+            if (sys.lan_shifted_from && sys.managed_lan_ip && sys.lan_ip === sys.managed_lan_ip) {
+                shiftInfoBanner.style.display = 'block';
+                setText(shiftInfoBanner, '🛡️ Multi-WAN đã tự động chuyển dải LAN từ ' + sys.lan_shifted_from + ' → ' + sys.lan_ip + '/24 để tránh trùng IP với Router/Modem nguồn (Auto-Mesh đã được đồng bộ giữ nguyên IP này).');
+            } else {
+                shiftInfoBanner.style.display = 'none';
+            }
+
+            // Subnet collision alert (100% TextNode safe, dynamic 192.168.2.1 -> 192.168.x.1 picker!)
             if (st.subnet_collisions && String(st.subnet_collisions).trim() !== '') {
                 collisionBanner.style.display = 'block';
                 clearEl(collisionBanner);
+                var sugIp = (st.suggested_lan_ip && /^\d+\.\d+\.\d+\.\d+$/.test(st.suggested_lan_ip))
+                    ? st.suggested_lan_ip
+                    : ((sys.suggested_lan_ip && /^\d+\.\d+\.\d+\.\d+$/.test(sys.suggested_lan_ip)) ? sys.suggested_lan_ip : '192.168.2.1');
                 var fixBtn = E('button', {
                     class: 'btn',
                     style: 'margin-top: 8px; padding: 7px 14px; border-radius: 8px; border: none; background: #dc2626; color: #fff; font-weight: 700; cursor: pointer;',
                     click: function() {
-                        if (!confirm('Đổi IP LAN router sang 192.168.18.1 để hết xung đột với modem nhà mạng?')) return;
-                        callMwanFixSubnet('192.168.18.1').then(function(r) {
-                            notifyRpc(r, 'Đã đổi IP LAN sang 192.168.18.1!');
+                        if (!confirm('Đổi IP LAN router sang ' + sugIp + '/24 để tách dải hoàn toàn khỏi router nguồn?')) return;
+                        callMwanFixSubnet(sugIp).then(function(r) {
+                            if (notifyRpc(r, 'Đã đổi IP LAN sang ' + sugIp + '!')) {
+                                var targetUrl = (r && r.redirect_url && /^http:\/\/[0-9.]+\//.test(r.redirect_url)) ? r.redirect_url : ('http://' + sugIp + '/cgi-bin/luci');
+                                setTimeout(function() { window.location.href = targetUrl; }, 6000);
+                            }
                         }).catch(function(e) {
                             ui.addNotification(null, E('p', {}, [ txt('Lỗi đổi IP LAN: ' + (e && e.message || e)) ]), 'danger');
                         });
                     }
-                }, [ txt('🛠️ 1-Click Đổi IP LAN sang 192.168.18.1') ]);
+                }, [ txt('🛠️ 1-Click Đổi IP LAN sang ' + sugIp + ' (Tránh trùng WAN)') ]);
                 collisionBanner.appendChild(E('div', { style: 'font-weight: 800;' }, [ txt('⚠️ PHÁT HIỆN TRÙNG DẢI IP LAN & WAN: ' + st.subnet_collisions) ]));
-                collisionBanner.appendChild(E('div', { style: 'font-size: 12.5px; margin-top: 4px;' }, [ txt('WAN trùng subnet với br-lan (' + (sys.lan_ip || '?') + ') đã tự động bị bỏ qua để tránh mất mạng. Bấm nút dưới để đổi IP LAN an toàn:') ]));
+                collisionBanner.appendChild(E('div', { style: 'font-size: 12.5px; margin-top: 4px;' }, [ txt('WAN trùng subnet với br-lan (' + (sys.lan_ip || '?') + ') đã tự động bị bỏ qua để tránh mất mạng. Hệ thống đề xuất dải sạch kế tiếp ' + sugIp + '/24:') ]));
                 collisionBanner.appendChild(fixBtn);
             } else {
                 collisionBanner.style.display = 'none';
@@ -332,7 +354,12 @@ return baseclass.extend({
 
                 var wtSel = E('select', {
                     style: 'padding: 3px 6px; border-radius: 6px; border: 1px solid #cbd5e1; font-weight: 700;',
-                    change: function(ev) { currentWeights[w.iface] = parseInt(ev.target.value, 10) || 1; }
+                    change: function(ev) {
+                        currentWeights[w.iface] = parseInt(ev.target.value, 10) || 1;
+                        callMwanSetWeights(buildWeightsStr()).then(function(r) {
+                            notifyRpc(r, 'Đã cập nhật trọng số WAN ' + w.iface + '!');
+                        }).catch(function() {});
+                    }
                 });
                 for (var wi = 1; wi <= 10; wi++) {
                     var opt = E('option', { value: String(wi) }, [ txt('Trọng số x' + wi) ]);
@@ -389,6 +416,7 @@ return baseclass.extend({
                 advHydrated = true;
                 selIpv6.value = cfg.ipv6_mode || 'block_leak';
                 selMss.value = cfg.mss_clamp === false ? '0' : '1';
+                selAutoShift.value = cfg.auto_lan_shift === false ? '0' : '1';
                 inpGameWan.value = cfg.game_wan || '';
                 inpBankWan.value = cfg.bank_wan || '';
                 inpHoldSec.value = String(cfg.banking_hold_sec != null ? cfg.banking_hold_sec : 20);
@@ -419,6 +447,7 @@ return baseclass.extend({
             ]),
             toggleBtn
         ]));
+        pane.appendChild(shiftInfoBanner);
         pane.appendChild(collisionBanner);
         pane.appendChild(modeBar);
         pane.appendChild(summaryRow);

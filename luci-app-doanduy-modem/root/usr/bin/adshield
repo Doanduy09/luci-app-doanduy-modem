@@ -76,7 +76,7 @@ ensure_dnsmasq_config() {
     local lan_dev changed=0
     lan_dev=$(get_lan_dev)
     if ! uci get dhcp.@dnsmasq[0].confdir 2>/dev/null | grep -q '/tmp/dnsmasq.d'; then
-        uci add_list dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d' 2>/dev/null
+        uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d' 2>/dev/null
         changed=1
     fi
     if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)" = "1" ]; then
@@ -135,12 +135,16 @@ is_passwall_active() {
 
 ## 1. Kích hoạt Nftables Anti-Bypass Firewall (Nhường quyền DNS Hijack khi PassWall đang bật)
 apply_firewall_rules() {
-    remove_firewall_rules
-    is_passwall_active && return 0
+    if is_passwall_active; then
+        remove_firewall_rules
+        return 0
+    fi
     local lan_dev
     lan_dev=$(get_lan_dev)
     if command -v nft >/dev/null 2>&1; then
         cat << EOF_NFT > "$NFT_FILE"
+add table inet adshield
+delete table inet adshield
 table inet adshield {
     chain dstnat {
         type nat hook prerouting priority -105; policy accept;
@@ -158,9 +162,12 @@ table inet adshield {
     }
 }
 EOF_NFT
-        nft -f "$NFT_FILE" 2>/dev/null
+        if nft -c -f "$NFT_FILE" >/dev/null 2>&1; then
+            nft -f "$NFT_FILE" 2>/dev/null
+        fi
         rm -f /etc/nftables.d/adshield.nft "$NFT_FILE" 2>/dev/null
     elif command -v iptables >/dev/null 2>&1; then
+        remove_firewall_rules
         iptables -t nat -A PREROUTING -i "$lan_dev" -p udp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
         iptables -t nat -A PREROUTING -i "$lan_dev" -p tcp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
         iptables -I FORWARD -i "$lan_dev" -p tcp --dport 853 -j REJECT 2>/dev/null

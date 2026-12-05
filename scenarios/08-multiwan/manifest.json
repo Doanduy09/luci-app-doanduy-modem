@@ -1,0 +1,42 @@
+{
+  "id": "08-multiwan",
+  "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
+  "description": "Gộp băng thông 1+1=2 thuần nftables, tự dò WAN, chống rò rỉ IPv6, tự tránh trùng dải LAN (192.168.2.1 -> 192.168.x.1) và đồng bộ quyền sở hữu LAN với Auto-Mesh.",
+  "files": [
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan",
+      "router": "/usr/bin/doanduy_mwan",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/init.d/doanduy_mwan",
+      "router": "/etc/init.d/doanduy_mwan",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan",
+      "router": "/etc/hotplug.d/iface/95-doanduy-mwan",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/config/doanduy_mwan",
+      "router": "/etc/config/doanduy_mwan",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan",
+      "router": "/usr/libexec/rpcd/doanduy.mwan",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/auto_mesh",
+      "router": "/usr/bin/auto_mesh",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js",
+      "router": "/www/luci-static/resources/doanduy/tab_mwan.js",
+      "mode": "644"
+    }
+  ]
+}

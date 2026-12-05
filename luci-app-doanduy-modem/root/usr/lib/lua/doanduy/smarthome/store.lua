@@ -290,7 +290,7 @@ local function build_default_registry(cfg, lan_hosts)
   return { version = 2, controllers = ctrls, devices = devs }
 end
 
-local function load_registry(cfg, lan_hosts)
+local function load_registry(cfg, lan_hosts, readonly)
   local raw = read_file(DEVICES_FILE)
   local kv = load_key_vault()
   if raw and raw ~= "" then
@@ -334,20 +334,24 @@ local function load_registry(cfg, lan_hosts)
           changed = true
         end
         if d.local_key and d.local_key ~= "" then
-          set_entity_key(d.id, d.local_key)
+          if not readonly then
+            set_entity_key(d.id, d.local_key)
+          end
           d.local_key = nil
           changed = true
         end
       end
-      if changed then write_atomic(DEVICES_FILE, cjson.encode(dec), "600") end
+      if changed and not readonly then write_atomic(DEVICES_FILE, cjson.encode(dec), "600") end
       return dec
     end
   end
   local seeded = build_default_registry(cfg, lan_hosts)
-  if #(cfg.local_key or "") == 16 and not kv["s06_default"] then
-    set_entity_key("s06_default", cfg.local_key)
+  if not readonly then
+    if #(cfg.local_key or "") == 16 and not kv["s06_default"] then
+      set_entity_key("s06_default", cfg.local_key)
+    end
+    write_atomic(DEVICES_FILE, cjson.encode(seeded), "600")
   end
-  write_atomic(DEVICES_FILE, cjson.encode(seeded), "600")
   return seeded
 end
 
@@ -407,7 +411,7 @@ local function read_lan_tvs()
   return tvs
 end
 
-local function build_public_controllers(reg, cfg, lan_hosts, probe_primary)
+local function build_public_controllers(reg, cfg, lan_hosts, probe_primary, readonly)
   local kv = load_key_vault()
   local hub_st = probe_primary and http_get_json(HUB_HTTP .. "/s06/status?probe=1", 2) or nil
   local voice_st = probe_primary and http_get_json(HUB_HTTP .. "/status", 2) or nil
@@ -439,7 +443,7 @@ local function build_public_controllers(reg, cfg, lan_hosts, probe_primary)
         added = true
       end
     end
-    if added then save_registry(reg) end
+    if added and not readonly then save_registry(reg) end
   end
   local out = {}
   for _, c in ipairs(reg.controllers or {}) do

@@ -256,16 +256,22 @@ UCODE_TS_KEY
 					uci -q set "firewall.${rname}.dest_port=${port}"
 					uci -q set "firewall.${rname}.target=ACCEPT"
 					uci -q set "firewall.${rname}.enabled=1"
-					uci commit firewall
-					/etc/init.d/firewall reload >/dev/null 2>&1
+					if ! uci commit firewall 2>/dev/null || ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+						uci -q revert firewall 2>/dev/null
+						echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi mở cổng WAN!"}'
+						exit 0
+					fi
 					json_init
 					json_add_boolean "success" 1
 					json_add_string "message" "Đã MỞ cổng $port ($label) từ WAN."
 					json_dump
 				else
 					uci -q delete "firewall.${rname}"
-					uci commit firewall
-					/etc/init.d/firewall reload >/dev/null 2>&1
+					if ! uci commit firewall 2>/dev/null || ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+						uci -q revert firewall 2>/dev/null
+						echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi đóng cổng WAN!"}'
+						exit 0
+					fi
 					json_init
 					json_add_boolean "success" 1
 					json_add_string "message" "Đã ĐÓNG cổng $label từ WAN."

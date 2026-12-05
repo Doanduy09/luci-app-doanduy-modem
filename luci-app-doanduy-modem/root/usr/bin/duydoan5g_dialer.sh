@@ -860,7 +860,7 @@ ensure_5g_priority_rat() {
     local bmode
     bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || cat /tmp/band_lock_mode 2>/dev/null || echo "")
     case "$bmode" in
-        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only) return 0 ;;
+        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) return 0 ;;
     esac
     case "$MODEM_VENDOR" in
         sierra)
@@ -968,12 +968,18 @@ pre_dial_prepare() {
         sleep 3
     fi
 
-    if [ -n "$pincode" ] && [ ! -f "$PIN_FLAG" ]; then
-        cpin_res=$(safe_at_once "$AT_PORT" "AT+CPIN?")
-        if echo "$cpin_res" | grep -qi "SIM PIN"; then
-            touch "$PIN_FLAG"
-            safe_at_once "$AT_PORT" "AT+CPIN=\"$pincode\"" >/dev/null
-            sleep 2
+    if [ -n "$pincode" ]; then
+        local pin_hash
+        pin_hash=$(printf '%s' "$pincode" | sha256sum 2>/dev/null | awk '{print $1}')
+        if [ ! -f "$PIN_FLAG" ] || [ "$(cat "$PIN_FLAG" 2>/dev/null)" != "$pin_hash" ]; then
+            cpin_res=$(safe_at_once "$AT_PORT" "AT+CPIN?")
+            if echo "$cpin_res" | grep -qi "SIM PIN"; then
+                printf '%s\n' "$pin_hash" > "$PIN_FLAG"
+                if safe_at_once "$AT_PORT" "AT+CPIN=\"$pincode\"" | grep -q "OK"; then
+                    rm -f "$PIN_FLAG"
+                fi
+                sleep 2
+            fi
         fi
     fi
 
@@ -1788,7 +1794,7 @@ run_at_dhcp_monitor() {
     local check_cid="$MODEM_PDP_IDX" is_auto=0 want_v6=0 pdp_miss=0 cgp v4 v6 cur_sig last_sig="" prev_carrier="" cur_carrier=""
     case "$pdptype" in ip|ipv4) want_v6=0 ;; *) want_v6=1 ;; esac
     if [ "$want_v6" = "1" ] && command -v rdisc6 >/dev/null 2>&1; then
-        rdisc6 -1 "$IFNAME" >/dev/null 2>&1 || true
+        rdisc6 -1 -w 2000 -r 1 "$IFNAME" >/dev/null 2>&1 || true
     fi
     [ "$MODEM_VENDOR" = "simcom" ] && [ "$MODEM_PLATFORM" = "qualcomm" ] && check_cid="6"
     [ "$MODEM_VENDOR" = "neoway" ] && check_cid="1"
@@ -1796,22 +1802,14 @@ run_at_dhcp_monitor() {
         is_auto=1
     fi
 
+    # Spawn separate dynamic ${interface}_6 dhcpv6 child instead of running odhcp6c on the same INTERFACE (prevents IPv4/IPv6 wipeout!)
+    [ "$want_v6" = "1" ] && ensure_dynamic_dhcpv6
+
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         if [ -z "$UDHCPC_PID" ] || ! kill -0 "$UDHCPC_PID" 2>/dev/null; then
             INTERFACE="$interface" /sbin/udhcpc -f -p "$PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
             UDHCPC_PID=$!
             UDHCPC_START=$(awk '{print $22}' "/proc/$UDHCPC_PID/stat" 2>/dev/null)
-        fi
-        if [ "$want_v6" = "1" ] && [ -x /lib/netifd/dhcpv6.script ] && command -v odhcp6c >/dev/null 2>&1; then
-            if [ -z "$ODHCP6C_PID" ] || ! kill -0 "$ODHCP6C_PID" 2>/dev/null; then
-                local xlat_env="0"
-                case "$(printf '%s' "$pdptype" | tr 'A-Z' 'a-z')" in
-                    ipv6) xlat_env="c4_$(printf '%s' "$interface" | tr -cd '0-9a-zA-Z' | awk '{print substr($0, (length($0)>6?length($0)-5:1))}')" ;;
-                esac
-                IFACE_464XLAT="$xlat_env" INTERFACE="$interface" odhcp6c -s /lib/netifd/dhcpv6.script -Ntry "$IFNAME" >/dev/null 2>&1 7>&- 8>&- &
-                ODHCP6C_PID=$!
-                ODHCP6C_START=$(awk '{print $22}' "/proc/$ODHCP6C_PID/stat" 2>/dev/null)
-            fi
         fi
         sleep 15
         [ "$STOP_REQ" = "0" ] || break
@@ -1821,7 +1819,7 @@ run_at_dhcp_monitor() {
         if [ "$prev_carrier" = "0" ] && [ "$cur_carrier" = "1" ]; then
             logger -t duydoan5g "Carrier recovered on $IFNAME; renewing DHCP"
             [ -n "$UDHCPC_PID" ] && kill -USR1 "$UDHCPC_PID" 2>/dev/null || true
-            [ "$want_v6" = "1" ] && command -v rdisc6 >/dev/null 2>&1 && { rdisc6 -1 "$IFNAME" >/dev/null 2>&1 || true; }
+            [ "$want_v6" = "1" ] && command -v rdisc6 >/dev/null 2>&1 && { rdisc6 -1 -w 2000 -r 1 "$IFNAME" >/dev/null 2>&1 || true; }
         fi
         [ -n "$cur_carrier" ] && prev_carrier="$cur_carrier"
         [ "$is_auto" = "1" ] && continue

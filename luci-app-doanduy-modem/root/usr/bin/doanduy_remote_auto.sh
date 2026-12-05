@@ -1275,11 +1275,9 @@ configure_vm_routing() {
 		uci set network.tailscale.device='tailscale0'
 		net_chg=1
 	fi
-	if [ "$(uci -q get network.tailscale_cgnat.target)" != "100.64.0.0" ]; then
-		uci set network.tailscale_cgnat=route
-		uci set network.tailscale_cgnat.interface='tailscale'
-		uci set network.tailscale_cgnat.target='100.64.0.0'
-		uci set network.tailscale_cgnat.netmask='255.192.0.0'
+	# Never add global main-table 100.64.0.0/10 route (hijacks Viettel/VNPT/MobiFone 4G/5G CGNAT WANs; tailscaled owns table 52!)
+	if [ -n "$(uci -q get network.tailscale_cgnat 2>/dev/null)" ]; then
+		uci -q delete network.tailscale_cgnat
 		net_chg=1
 	fi
 	if [ "$(uci -q get network.tailscale_cgnat6.target)" != "fd7a:115c:a1e0::/48" ]; then

@@ -215,7 +215,7 @@ local function write_atomic(path, content, mode)
 	local tmp = path .. ".tmp." .. tostring(pid)
 	local old_mask
 	if mode and nixio.umask then
-		old_mask = nixio.umask(mode == 384 and "0077" or "0022")
+		old_mask = nixio.umask((mode == "rw-------" or mode == 600) and "0077" or "0022")
 	end
 	local f, oerr = io.open(tmp, "wb")
 	if old_mask and nixio.umask then
@@ -425,14 +425,14 @@ end
 local function backup_orig_wifi_once()
 	if nixio.fs.stat(ORIG_BACKUP) then
 		if not (nixio.fs and nixio.fs.chmod) then return false end
-		local pok, cok = pcall(nixio.fs.chmod, ORIG_BACKUP, 384)
+		local pok, cok = pcall(nixio.fs.chmod, ORIG_BACKUP, "rw-------")
 		return pok and (cok == true)
 	end
 	local prof = get_local_profile()
 	local js = cjson.encode(prof)
 	if not js then return false end
 	os.execute("mkdir -p /etc/config 2>/dev/null")
-	local ok = write_atomic(ORIG_BACKUP, js .. "\n", 384)
+	local ok = write_atomic(ORIG_BACKUP, js .. "\n", "rw-------")
 	return ok == true
 end
 
@@ -652,7 +652,7 @@ local function cmd_publish()
 			io.stderr:write("Symlink verification failed\n")
 			os.exit(1)
 		end
-		if not write_atomic(PUB_HASH_FILE, rev) or not write_atomic(PUB_CACHE_KEY_FILE, cache_key, 384) then
+		if not write_atomic(PUB_HASH_FILE, rev) or not write_atomic(PUB_CACHE_KEY_FILE, cache_key, "rw-------") then
 			io.stderr:write("Cache marker write failed\n")
 			os.exit(1)
 		end

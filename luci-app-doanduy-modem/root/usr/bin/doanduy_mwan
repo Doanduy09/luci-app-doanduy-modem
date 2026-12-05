@@ -6,13 +6,15 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-VERSION="2.4.2"
+VERSION="2.5.0"
 RUN_DIR="/var/run/doanduy_mwan"
 LOG_FILE="${RUN_DIR}/mwan.log"
 STATUS_JSON="${RUN_DIR}/status.json"
 PID_FILE="${RUN_DIR}/daemon.pid"
 DAEMON_LOCK="/var/lock/doanduy_mwan.daemon.lock"
 LOCK_FILE="/var/lock/doanduy_mwan.lock"
+PUBIP_LOCK="/var/lock/doanduy_mwan_pubip.lock"
+DNSMASQ_LOCK="/var/lock/doanduy_dnsmasq.lock"
 SLOT_PERSIST="/etc/doanduy_mwan.slots"
 NFT_FULL="${RUN_DIR}/rules_full.nft"
 NFT_DELTA="${RUN_DIR}/rules_delta.nft"
@@ -32,6 +34,8 @@ BANKING_HOLD_SEC=20
 PUBIP_TTL_SEC=60
 PUBIP_STALE_MAX=300
 MSS_CLAMP="1"
+AUTO_LAN_SHIFT="1"
+SUGGESTED_LAN_IP=""
 GAME_WAN=""
 BANK_WAN=""
 PASSWALL_MARK="0x50005732"
@@ -105,9 +109,29 @@ with_lock() {
 }
 
 get_dnsmasq_confdir() {
-    cd=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null)
+    cd=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null | awk '{print $1}')
     [ -n "$cd" ] || cd="/tmp/dnsmasq.d"
     echo "$cd"
+}
+
+is_mwan_pid() {
+    p="$1"
+    is_uint "$p" && [ "$p" -gt 1 ] && [ -r "/proc/${p}/cmdline" ] || return 1
+    tr '\000' ' ' < "/proc/${p}/cmdline" 2>/dev/null | grep -Fq "doanduy_mwan"
+}
+
+lock_dnsmasq_restart() {
+    mkdir -p /var/lock 2>/dev/null || true
+    (
+        exec 7>"$DNSMASQ_LOCK"
+        _i=0
+        while command -v flock >/dev/null 2>&1 && ! flock -x -n 7 2>/dev/null; do
+            _i=$((_i + 1))
+            [ "$_i" -ge 30 ] && exit 1
+            usleep 200000 2>/dev/null || sleep 1
+        done
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1
+    ) 8>&- 9>&-
 }
 
 load_cfg() {
@@ -121,6 +145,7 @@ load_cfg() {
     BANKING_HOLD_SEC=20
     PUBIP_TTL_SEC=60
     MSS_CLAMP="1"
+    AUTO_LAN_SHIFT="1"
     GAME_WAN=""
     BANK_WAN=""
     EXCLUDE_IFACES=""
@@ -157,6 +182,9 @@ load_cfg() {
         v=$(uci -q get doanduy_mwan.main.mss_clamp)
         [ "$v" = "0" ] && MSS_CLAMP="0"
 
+        v=$(uci -q get doanduy_mwan.main.auto_lan_shift)
+        [ "$v" = "0" ] && AUTO_LAN_SHIFT="0"
+
         v=$(uci -q get doanduy_mwan.main.game_wan)
         is_safe_name "$v" && GAME_WAN="$v"
 
@@ -190,7 +218,9 @@ load_cfg() {
 
 get_wan_weight() {
     iface="$1"
-    w=$(uci -q get "doanduy_mwan.wan_${iface}.weight" 2>/dev/null)
+    safe_k=$(printf '%s' "$iface" | sed 's/[^A-Za-z0-9_]/_/g')
+    w=$(uci -q get "doanduy_mwan.wan_${safe_k}.weight" 2>/dev/null)
+    [ -z "$w" ] && w=$(uci -q get "doanduy_mwan.wan_${iface}.weight" 2>/dev/null)
     [ -z "$w" ] && w=$(uci -q get "doanduy_mwan.${iface}.weight" 2>/dev/null)
     if is_uint "$w" && [ "$w" -ge 1 ] && [ "$w" -le 10 ]; then
         echo "$w"
@@ -277,18 +307,200 @@ get_lan_info() {
         if is_safe_name "$ldev"; then
             case " $LAN_DEVS " in *" $ldev "*) ;; *) LAN_DEVS="$LAN_DEVS $ldev" ;; esac
         fi
-        lip=$(echo "$st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
-        lmask=$(echo "$st" | jsonfilter -e '@["ipv4-address"][0].mask' 2>/dev/null)
-        if is_ipv4 "$lip" && is_uint "$lmask"; then
-            lcidr=$(calc_cidr "$lip" "$lmask")
-            if [ -n "$lcidr" ] && [ -n "$ldev" ]; then
-                LAN_ROUTES="${LAN_ROUTES}${lcidr}|${ldev}|${lip}
+        ai=0
+        while [ "$ai" -lt 8 ]; do
+            lip=$(echo "$st" | jsonfilter -e "@[\"ipv4-address\"][${ai}].address" 2>/dev/null)
+            lmask=$(echo "$st" | jsonfilter -e "@[\"ipv4-address\"][${ai}].mask" 2>/dev/null)
+            [ -z "$lip" ] && break
+            if is_ipv4 "$lip" && is_uint "$lmask"; then
+                lcidr=$(calc_cidr "$lip" "$lmask")
+                if [ -n "$lcidr" ] && [ -n "$ldev" ]; then
+                    LAN_ROUTES="${LAN_ROUTES}${lcidr}|${ldev}|${lip}
 "
-                LAN_NETS="$LAN_NETS $lcidr"
+                    case " $LAN_NETS " in *" $lcidr "*) ;; *) LAN_NETS="$LAN_NETS $lcidr" ;; esac
+                fi
             fi
-        fi
+            ai=$((ai + 1))
+        done
     done
     [ -z "$LAN_DEVS" ] && LAN_DEVS="br-lan"
+}
+
+# Collect all active non-LAN IPv4 CIDRs (WANs, aliases, VPNs, Mesh uplinks, kernel routes)
+collect_occupied_cidrs() {
+    occ=""
+    # 1) All non-LAN interface addresses from kernel (excluding loopback & br-lan/LAN_DEVS)
+    for line in $(ip -4 -o addr show 2>/dev/null | awk '{print $2 "|" $4}'); do
+        adev="${line%%|*}"
+        acidr="${line#*|}"
+        [ "$adev" = "lo" ] && continue
+        case " $LAN_DEVS " in *" $adev "*) continue ;; esac
+        aip="${acidr%%/*}"; amask="${acidr#*/}"
+        if is_ipv4 "$aip" && is_uint "$amask" && [ "$amask" -ge 1 ] && [ "$amask" -le 32 ]; then
+            norm=$(calc_cidr "$aip" "$amask")
+            [ -n "$norm" ] && case " $occ " in *" $norm "*) ;; *) occ="$occ $norm" ;; esac
+        fi
+    done
+    # 2) Specific non-default IPv4 routes (exclude default & LAN_DEVS)
+    ip -4 route show 2>/dev/null | while IFS= read -r rline; do
+        dst=$(echo "$rline" | awk '{print $1}')
+        rdev=$(echo "$rline" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+        [ "$dst" = "default" ] || [ "$dst" = "0.0.0.0/0" ] && continue
+        [ "$rdev" = "lo" ] && continue
+        case " $LAN_DEVS " in *" $rdev "*) continue ;; esac
+        case "$dst" in
+            */*) rip="${dst%%/*}"; rmask="${dst#*/}" ;;
+            *)   rip="$dst"; rmask="32" ;;
+        esac
+        if is_ipv4 "$rip" && is_uint "$rmask" && [ "$rmask" -ge 8 ] && [ "$rmask" -le 32 ]; then
+            calc_cidr "$rip" "$rmask"
+        fi
+    done > "${RUN_DIR}/occ_routes.tmp" 2>/dev/null || true
+    if [ -f "${RUN_DIR}/occ_routes.tmp" ]; then
+        while IFS= read -r rc; do
+            [ -n "$rc" ] && case " $occ " in *" $rc "*) ;; *) occ="$occ $rc" ;; esac
+        done < "${RUN_DIR}/occ_routes.tmp"
+        rm -f "${RUN_DIR}/occ_routes.tmp"
+    fi
+    # 3) Active ubus non-LAN interface addresses (catches pending/secondary DHCP addresses)
+    for uif in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null); do
+        case "$uif" in loopback|lan|lan_rescue) continue ;; esac
+        is_lan_iface "$uif" && continue
+        ust=$(ubus call "network.interface.${uif}" status 2>/dev/null)
+        ui=0
+        while [ "$ui" -lt 8 ]; do
+            uip=$(echo "$ust" | jsonfilter -e "@[\"ipv4-address\"][${ui}].address" 2>/dev/null)
+            umk=$(echo "$ust" | jsonfilter -e "@[\"ipv4-address\"][${ui}].mask" 2>/dev/null)
+            [ -z "$uip" ] && break
+            if is_ipv4 "$uip" && is_uint "$umk" && [ "$umk" -ge 1 ] && [ "$umk" -le 32 ]; then
+                unorm=$(calc_cidr "$uip" "$umk")
+                [ -n "$unorm" ] && case " $occ " in *" $unorm "*) ;; *) occ="$occ $unorm" ;; esac
+            fi
+            ui=$((ui + 1))
+        done
+    done
+    echo "$occ"
+}
+
+cidr_conflicts_with_occupied() {
+    cand_cidr="$1"
+    occ_list="$2"
+    for oc in $occ_list; do
+        if cidrs_overlap "$cand_cidr" "$oc"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Pick first guaranteed-free Layer-3 /24 LAN gateway IP:
+# 192.168.2.1 -> 192.168.3.1 -> ... -> 192.168.7.1 -> 192.168.9.1 -> 68..99 -> 50..67 -> 190..220 -> 226..253 -> 10.168.2..253.1
+# Automatically skips 0, 1, 8 (Huawei), 10..49 (Auto-Mesh Tier-1), 100 (ONT), 120..189 (Auto-Mesh Tier-2), 225 (Quectel)
+pick_safe_lan_ip() {
+    ensure_run_dir
+    [ -z "$LAN_DEVS" ] && get_lan_info
+    occ=$(collect_occupied_cidrs)
+    for o in 2 3 4 5 6 7 9; do
+        if ! cidr_conflicts_with_occupied "192.168.${o}.0/24" "$occ"; then
+            echo "192.168.${o}.1"
+            return 0
+        fi
+    done
+    for o in $(seq 68 99) $(seq 50 67) $(seq 190 220) $(seq 226 253); do
+        if ! cidr_conflicts_with_occupied "192.168.${o}.0/24" "$occ"; then
+            echo "192.168.${o}.1"
+            return 0
+        fi
+    done
+    for o in $(seq 2 253); do
+        if ! cidr_conflicts_with_occupied "10.168.${o}.0/24" "$occ"; then
+            echo "10.168.${o}.1"
+            return 0
+        fi
+    done
+    return 1
+}
+
+check_candidate_lan_ip() {
+    cand_ip="$1"
+    is_ipv4 "$cand_ip" || return 1
+    OIFS="$IFS"; IFS='.'; set -- $cand_ip; IFS="$OIFS"
+    [ "$4" -ge 1 ] && [ "$4" -le 253 ] || return 1
+    ensure_run_dir
+    [ -z "$LAN_DEVS" ] && get_lan_info
+    occ=$(collect_occupied_cidrs)
+    cand_cidr="${1}.${2}.${3}.0/24"
+    if cidr_conflicts_with_occupied "$cand_cidr" "$occ"; then
+        return 1
+    fi
+    return 0
+}
+
+is_lan_auto_shift_eligible() {
+    [ "$ENABLED" = "1" ] && [ "$AUTO_LAN_SHIFT" = "1" ] || return 1
+    [ "$(uci -q get network.lan.proto 2>/dev/null)" = "static" ] || return 1
+    [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] || return 1
+    # Never auto-shift a Mesh Node or L2 tunnel node!
+    [ -z "$(uci -q get network.mesh_uplink 2>/dev/null)" ] || return 1
+    if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
+        _r1=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
+        [ "$_r1" = "172.31.252.2" ] && return 1
+    fi
+    cur_ip=$(uci -q get network.lan.ipaddr 2>/dev/null)
+    managed_ip=$(uci -q get doanduy_mwan.main.managed_lan_ip 2>/dev/null)
+    # Only auto-shift default 192.168.1.1, a previously Multi-WAN-managed IP, or 192.168.[2-9].1 chain (never clobber custom 10.x/172.x/enterprise LAN!)
+    case "$cur_ip" in
+        192.168.1.1|192.168.[2-9].1) ;;
+        *) [ -n "$managed_ip" ] && [ "$cur_ip" = "$managed_ip" ] || return 1 ;;
+    esac
+    # Anti-flap: max 3 auto-shifts per boot and >=120s cooldown
+    cnt=$(cat "$RUN_DIR/lan_shift_count" 2>/dev/null || echo 0)
+    is_uint "$cnt" || cnt=0
+    [ "$cnt" -lt 3 ] || return 1
+    last_ts=$(cat "$RUN_DIR/lan_shift_ts" 2>/dev/null || echo 0)
+    is_uint "$last_ts" || last_ts=0
+    now_ts=$(mono_s)
+    if [ "$last_ts" -gt 0 ] && [ $((now_ts - last_ts)) -lt 120 ]; then
+        return 1
+    fi
+    return 0
+}
+
+auto_shift_lan_if_collided() {
+    [ -n "$(echo "$SUBNET_COLLISIONS" | tr -d ' ')" ] || return 1
+    SUGGESTED_LAN_IP=$(pick_safe_lan_ip)
+    is_lan_auto_shift_eligible || return 1
+    cur_ip=$(uci -q get network.lan.ipaddr 2>/dev/null)
+    new_ip="$SUGGESTED_LAN_IP"
+    is_ipv4 "$new_ip" && [ "$new_ip" != "$cur_ip" ] || return 1
+    pfx="${new_ip%.*}"
+    uci -q set "network.lan.ipaddr=${new_ip}" || return 1
+    uci -q set "network.lan.netmask=255.255.255.0" || return 1
+    if [ -n "$(uci -q get network.lan_rescue 2>/dev/null)" ]; then
+        uci -q set "network.lan_rescue.ipaddr=${pfx}.254"
+        uci -q set "network.lan_rescue.netmask=255.255.255.0"
+    fi
+    if ! uci commit network 2>/dev/null; then
+        uci revert network 2>/dev/null
+        return 1
+    fi
+    uci -q set "doanduy_mwan.main=mwan"
+    uci -q set "doanduy_mwan.main.managed_lan_ip=${new_ip}"
+    uci -q set "doanduy_mwan.main.lan_shifted_from=${cur_ip}"
+    uci commit doanduy_mwan 2>/dev/null || true
+    cnt=$(cat "$RUN_DIR/lan_shift_count" 2>/dev/null || echo 0)
+    is_uint "$cnt" || cnt=0
+    echo $((cnt + 1)) > "$RUN_DIR/lan_shift_count"
+    mono_s > "$RUN_DIR/lan_shift_ts"
+    log_evt "lan_auto_shifted old=$cur_ip new=$new_ip collisions=[$SUBNET_COLLISIONS]"
+    (
+        sleep 2
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        sleep 2
+        lock_dnsmasq_restart || true
+        /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
+    ) </dev/null >/dev/null 2>&1 8>&- 9>&- &
+    return 0
 }
 
 is_lan_iface() {
@@ -467,15 +679,27 @@ discover_wans() {
         wnet=$(calc_cidr "$ip4" "$mask")
         [ -z "$wnet" ] && continue
 
-        # True CIDR overlap check against ALL LAN subnets (any prefix length!)
+        # True CIDR overlap check against ALL LAN subnets & ALL WAN IPv4 addresses (any prefix length!)
         collided=0
-        for lnet in $LAN_NETS; do
-            if cidrs_overlap "$wnet" "$lnet"; then
-                collided=1
-                SUBNET_COLLISIONS="${SUBNET_COLLISIONS}${iface}:${wnet} "
-                log_evt "WARN subnet_collision iface=$iface dev=$dev wan_net=$wnet lan_net=$lnet (SKIPPED)"
-                break
+        wai=0
+        while [ "$wai" -lt 8 ]; do
+            wip=$(echo "$st" | jsonfilter -e "@[\"ipv4-address\"][${wai}].address" 2>/dev/null)
+            wmk=$(echo "$st" | jsonfilter -e "@[\"ipv4-address\"][${wai}].mask" 2>/dev/null)
+            [ -z "$wip" ] && break
+            [ -z "$wmk" ] && wmk="32"
+            wcidr=$(calc_cidr "$wip" "$wmk")
+            if [ -n "$wcidr" ]; then
+                for lnet in $LAN_NETS; do
+                    if cidrs_overlap "$wcidr" "$lnet"; then
+                        collided=1
+                        SUBNET_COLLISIONS="${SUBNET_COLLISIONS}${iface}:${wcidr} "
+                        log_evt "WARN subnet_collision iface=$iface dev=$dev wan_net=$wcidr lan_net=$lnet (SKIPPED)"
+                        break
+                    fi
+                done
             fi
+            [ "$collided" = "1" ] && break
+            wai=$((wai + 1))
         done
         if [ "$collided" = "1" ]; then
             ex_idx=$(get_slot_if_exists "$iface")
@@ -757,9 +981,19 @@ probe_one_wan() {
             return 0
         fi
     fi
-    if ! ip route get 8.8.8.8 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
-        echo "ROUTE_MISMATCH|0|999" > "$out_file"
-        return 0
+    bind_if="$ip4"
+    dup_local=$(printf '%s\n' "$WAN_LIST" | awk -F'|' -v ip="$ip4" '$15=="1" && $4==ip {c++} END{print c+0}')
+    if [ "${dup_local:-0}" -gt 1 ]; then
+        bind_if="$dev"
+        if ! ip route show table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
+            echo "ROUTE_MISMATCH|0|999" > "$out_file"
+            return 0
+        fi
+    else
+        if ! ip route get 8.8.8.8 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
+            echo "ROUTE_MISMATCH|0|999" > "$out_file"
+            return 0
+        fi
     fi
 
     pdir="${RUN_DIR}/probe_${idx}"
@@ -767,9 +1001,9 @@ probe_one_wan() {
     rm -f "$pdir/r1" "$pdir/r2" "$pdir/r3" "$pdir/p1" "$pdir/p2"
 
     # 3 distinct providers: Cloudflare HTTPS, Google ICMP, Quad9 ICMP. Close lock FDs 8 & 9!
-    ( curl -4 --interface "$ip4" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null && echo 1 > "$pdir/r1" || echo 0 > "$pdir/r1" ) 8>&- 9>&- &
-    ( ping -I "$ip4" -c 1 -W "$PROBE_TIMEOUT" 8.8.8.8 > "$pdir/p1" 2>/dev/null && echo 1 > "$pdir/r2" || echo 0 > "$pdir/r2" ) 8>&- 9>&- &
-    ( ping -I "$ip4" -c 1 -W "$PROBE_TIMEOUT" 9.9.9.9 > "$pdir/p2" 2>/dev/null && echo 1 > "$pdir/r3" || echo 0 > "$pdir/r3" ) 8>&- 9>&- &
+    ( curl -4 --interface "$bind_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null && echo 1 > "$pdir/r1" || echo 0 > "$pdir/r1" ) 8>&- 9>&- &
+    ( ping -I "$bind_if" -c 1 -W "$PROBE_TIMEOUT" 8.8.8.8 > "$pdir/p1" 2>/dev/null && echo 1 > "$pdir/r2" || echo 0 > "$pdir/r2" ) 8>&- 9>&- &
+    ( ping -I "$bind_if" -c 1 -W "$PROBE_TIMEOUT" 9.9.9.9 > "$pdir/p2" 2>/dev/null && echo 1 > "$pdir/r3" || echo 0 > "$pdir/r3" ) 8>&- 9>&- &
     wait
 
     ok1=$(cat "$pdir/r1" 2>/dev/null); [ "$ok1" = "1" ] || ok1=0
@@ -854,6 +1088,16 @@ EOF_WL2
     recompute_dup_standby_fast "1"
 }
 
+# Async non-blocking public IP refresher (never stalls health/failover loop!)
+refresh_public_ips_async() {
+    ensure_run_dir
+    (
+        exec 7>"$PUBIP_LOCK"
+        flock -x -n 7 2>/dev/null || exit 0
+        check_duplicate_public_ips "0"
+    ) </dev/null >/dev/null 2>&1 8>&- 9>&- &
+}
+
 recompute_dup_standby_fast() {
     mark_update="${1:-0}"
     now=$(mono_s)
@@ -893,6 +1137,7 @@ EOF_WL3
 }
 
 setup_dnsmasq_banking() {
+    [ -f "$RUN_DIR/dnsmasq_nftset_unsupported" ] && return 0
     confdir=$(get_dnsmasq_confdir)
     conf_file="${confdir}/${DNSMASQ_CONF_NAME}"
     dom_path=""
@@ -904,12 +1149,26 @@ setup_dnsmasq_banking() {
     if [ "$applied_sig" = "$new_line" ] && [ -s "$conf_file" ]; then
         return 0
     fi
+    # Fast capability check + isolated staging test BEFORE touching live confdir!
+    if ! dnsmasq -v 2>/dev/null | grep -qi 'nftset'; then
+        touch "$RUN_DIR/dnsmasq_nftset_unsupported"
+        rm -f "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
+        log_evt "INFO dnsmasq_no_nftset_support banking_domain_auto_pin_disabled (latched)"
+        return 0
+    fi
+    test_conf="${RUN_DIR}/dnsmasq_banking.test.conf"
+    printf '%s\n' "$new_line" > "$test_conf"
+    if ! dnsmasq --test --conf-file="$test_conf" >/dev/null 2>&1; then
+        touch "$RUN_DIR/dnsmasq_nftset_unsupported"
+        rm -f "$test_conf" "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
+        log_evt "WARN dnsmasq_nftset_syntax_unsupported_latched"
+        return 0
+    fi
     mkdir -p "$confdir"
-    printf '%s\n' "$new_line" > "${conf_file}.tmp"
-    mv "${conf_file}.tmp" "$conf_file"
+    mv -f "$test_conf" "$conf_file"
     dm_cfg=$(ls /var/etc/dnsmasq.conf.* 2>/dev/null | head -n1)
     if [ -n "$dm_cfg" ] && dnsmasq --test -C "$dm_cfg" >/dev/null 2>&1; then
-        if /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+        if lock_dnsmasq_restart; then
             printf '%s\n' "$new_line" > "$RUN_DIR/dnsmasq_applied_sig"
             log_evt "dnsmasq_nftset_applied conf=$conf_file domains=$(echo "$BANKING_DOMAINS" | wc -w)"
             return 0
@@ -918,7 +1177,8 @@ setup_dnsmasq_banking() {
             return 1
         fi
     else
-        log_evt "WARN dnsmasq_nftset_unsupported_or_syntax_err removing=$conf_file"
+        # Do NOT permanently latch unsupported on transient missing/invalid global dnsmasq.conf; just remove banking file and retry later
+        log_evt "WARN dnsmasq_cfg_test_failed removing=$conf_file"
         rm -f "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
         return 1
     fi
@@ -1098,6 +1358,8 @@ purge_dead_wan_flows() {
     reason="$1"
     dead_slots="$2"
     soft_bh="$3"
+    # Flush Qualcomm NSS ECM accelerated flows if present so IPQ60xx/IPQ807x failover has 0 stale HW flows
+    [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
     # Preferred: surgical per-mark conntrack flush if conntrack CLI is installed (zero flowtable churn!)
     if command -v conntrack >/dev/null 2>&1 && [ -n "$dead_slots" ]; then
         for ds in $dead_slots; do
@@ -1419,6 +1681,13 @@ write_status_json() {
     json_add_string "lan_devs" "$(echo "$LAN_DEVS" | sed 's/^ *//;s/ *$//')"
     json_add_string "lan_nets" "$(echo "$LAN_NETS" | sed 's/^ *//;s/ *$//')"
     json_add_string "subnet_collisions" "$(echo "$SUBNET_COLLISIONS" | sed 's/^ *//;s/ *$//')"
+    if [ -n "$(echo "$SUBNET_COLLISIONS" | tr -d ' ')" ]; then
+        [ -n "$SUGGESTED_LAN_IP" ] || SUGGESTED_LAN_IP=$(pick_safe_lan_ip)
+    else
+        SUGGESTED_LAN_IP=""
+    fi
+    json_add_string "suggested_lan_ip" "$SUGGESTED_LAN_IP"
+    json_add_boolean "auto_lan_shift" "$([ "$AUTO_LAN_SHIFT" = "1" ] && echo 1 || echo 0)"
     json_add_int "up_wans" "${UP_COUNT:-0}"
     json_add_int "bal_wans" "${BAL_COUNT:-0}"
     json_add_string "bank_wan_slot" "${BEST_BANK_IDX:-none}"
@@ -1478,10 +1747,11 @@ cleanup_locked() {
     confdir=$(get_dnsmasq_confdir)
     if [ -f "${confdir}/${DNSMASQ_CONF_NAME}" ]; then
         rm -f "${confdir}/${DNSMASQ_CONF_NAME}"
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        lock_dnsmasq_restart || true
     fi
     rm -f "$STATUS_JSON" "$PID_FILE" "$NFT_FULL" "$NFT_DELTA" "$NFT_V6" \
-          "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" \
+          "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
+          "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
           "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
           "$RUN_DIR/up_list" "$RUN_DIR/bal_list" \
           "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_*
@@ -1494,7 +1764,7 @@ wait_and_cleanup() {
     ensure_run_dir
     if [ -f "$PID_FILE" ]; then
         dpid=$(cat "$PID_FILE" 2>/dev/null | tr -cd '0-9')
-        if [ -n "$dpid" ] && [ "$dpid" != "$$" ] && kill -0 "$dpid" 2>/dev/null; then
+        if [ -n "$dpid" ] && [ "$dpid" != "$$" ] && is_mwan_pid "$dpid"; then
             kill -TERM "$dpid" 2>/dev/null || true
         fi
     fi
@@ -1512,6 +1782,7 @@ daemon_init_step() {
         return 2
     fi
     discover_wans
+    auto_shift_lan_if_collided || true
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
         if [ "$ubus_up" = "1" ]; then
@@ -1584,6 +1855,7 @@ daemon_tick_step() {
     fi
 
     discover_wans
+    auto_shift_lan_if_collided || true
     cur_full_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
     cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
     LAST_FULL_SIG="$cur_full_sig"
@@ -1665,12 +1937,22 @@ daemon_tick_step() {
 $WAN_LIST
 EOF_TK
 
+    # Persist down_slots across retries so sticky/conntrack flush is never lost!
+    if [ -n "$down_slots" ]; then
+        prev_ds=$(cat "$RUN_DIR/pending_flush_slots" 2>/dev/null || true)
+        for _ds in $down_slots; do
+            case " $prev_ds " in *" $_ds "*) ;; *) prev_ds="${prev_ds} ${_ds}" ;; esac
+        done
+        echo "$prev_ds" > "$RUN_DIR/pending_flush_slots"
+    fi
+    eff_down_slots=$(cat "$RUN_DIR/pending_flush_slots" 2>/dev/null || true)
+
     # Never apply delta over a pending failed full rebuild!
     if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ]; then
         was_d=0; [ -f "$RUN_DIR/was_down" ] && was_d=1
         soft_b=0; [ -f "$RUN_DIR/was_soft_bh" ] && soft_b=1
-        if update_policy_atomic "health_transition" "$was_d" "$down_slots" "$soft_b"; then
-            rm -f "$RUN_DIR/need_update" "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh"
+        if update_policy_atomic "health_transition" "$was_d" "$eff_down_slots" "$soft_b"; then
+            rm -f "$RUN_DIR/need_update" "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/pending_flush_slots"
         else
             log_evt "WARN health_transition_commit_retry_scheduled"
         fi
@@ -1681,13 +1963,15 @@ EOF_TK
         purge_fw4_flowtable "retry_purge" || true
     fi
 
+    # Non-blocking async public-IP refresh + fast standby recomputation (0s failover stall!)
+    recompute_dup_standby_fast "1"
     if [ $((now - LAST_PUBIP_CHECK)) -ge "$PUBIP_TTL_SEC" ]; then
         LAST_PUBIP_CHECK="$now"
-        check_duplicate_public_ips "0"
-        if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ]; then
-            if update_policy_atomic "dup_ip_refresh" "0" ""; then
-                rm -f "$RUN_DIR/need_update"
-            fi
+        refresh_public_ips_async
+    fi
+    if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ] && [ ! -f "$RUN_DIR/was_down" ] && [ ! -f "$RUN_DIR/pending_flush_slots" ]; then
+        if update_policy_atomic "dup_ip_refresh" "0" ""; then
+            rm -f "$RUN_DIR/need_update"
         fi
     fi
 
@@ -1752,7 +2036,7 @@ run_daemon() {
 reload_daemon() {
     if [ -f "$PID_FILE" ]; then
         dpid=$(cat "$PID_FILE" 2>/dev/null | tr -cd '0-9')
-        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+        if [ -n "$dpid" ] && is_mwan_pid "$dpid"; then
             kill -HUP "$dpid" 2>/dev/null || return 1
             return 0
         fi
@@ -1763,7 +2047,7 @@ reload_daemon() {
 wake_daemon() {
     if [ -f "$PID_FILE" ]; then
         dpid=$(cat "$PID_FILE" 2>/dev/null | tr -cd '0-9')
-        if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+        if [ -n "$dpid" ] && is_mwan_pid "$dpid"; then
             kill -USR1 "$dpid" 2>/dev/null || return 1
             return 0
         fi
@@ -1772,11 +2056,13 @@ wake_daemon() {
 }
 
 case "$1" in
-    daemon)  run_daemon ;;
-    stop)    wait_and_cleanup ;;
-    cleanup) wait_and_cleanup ;;
-    reload)  reload_daemon ;;
-    wake)    wake_daemon ;;
-    status)  cat "$STATUS_JSON" 2>/dev/null || printf '{"running":false,"version":"%s","wans":[]}\n' "$VERSION" ;;
-    *)       echo "Usage: $0 {daemon|stop|cleanup|reload|wake|status}" ;;
+    daemon)       run_daemon ;;
+    stop)         wait_and_cleanup ;;
+    cleanup)      wait_and_cleanup ;;
+    reload)       reload_daemon ;;
+    wake)         wake_daemon ;;
+    suggest_lan)  pick_safe_lan_ip ;;
+    check_lan_ip) check_candidate_lan_ip "$2" ;;
+    status)       cat "$STATUS_JSON" 2>/dev/null || printf '{"running":false,"version":"%s","wans":[]}\n' "$VERSION" ;;
+    *)            echo "Usage: $0 {daemon|stop|cleanup|reload|wake|suggest_lan|check_lan_ip|status}" ;;
 esac

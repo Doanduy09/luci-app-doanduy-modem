@@ -5,7 +5,7 @@ PKG_VERSION:=0.9.1
 PKG_RELEASE:=1
 
 PKG_MAINTAINER:=Konstantine Shevlakov <shevlakov@132lan.ru>
-PKG_LICENSE:=GPLv2
+PKG_LICENSE:=GPL-2.0-or-later
 PKG_LICENSE_FILES:=LICENSE
 
 PKG_SOURCE_PROTO:=git
@@ -25,7 +25,6 @@ define Package/$(PKG_NAME)
 	SUBMENU:=Telephony
 	TITLE:=Send AT commands to a modem
 	URL:=http://atinout.sourceforge.net/
-	MAINTAINER:=Adrian Guenter <a@gntr.me>
 endef
 
 define Package/$(PKG_NAME)/description
@@ -35,13 +34,8 @@ endef
 
 CONFIGURE_VARS += \
   CC="$(TARGET_CC)" \
-  CXX="$(TARGET_CC) +.c++" \
   CFLAGS="$(TARGET_CFLAGS) -Wall -DVERSION=\"\\\"$(PKG_VERSION)\\\"\"" \
   LDFLAGS="$(TARGET_LDFLAGS)"
-
-define Build/Configure
-	$(call Build/Configure/Default,--with-linux-headers=$(LINUX_DIR))
-endef
 
 define Build/Compile
 	$(CONFIGURE_VARS) $(MAKE) -C $(PKG_BUILD_DIR) all

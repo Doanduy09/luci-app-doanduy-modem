@@ -6,7 +6,7 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.4.2"
+local VERSION = "2.5.0"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"
@@ -48,7 +48,10 @@ local function exec_argv(bin, args)
 	local rfd, wfd = nixio.pipe()
 	if not rfd then return false, "", -1 end
 	local pid = nixio.fork()
-	if pid == 0 then
+	if not pid then
+		rfd:close(); wfd:close()
+		return false, "", -1
+	elseif pid == 0 then
 		rfd:close()
 		nixio.dup(wfd, nixio.stdout)
 		local devnull = nixio.open("/dev/null", "r")
@@ -79,6 +82,7 @@ end
 -- Spawn detached background argv command (NO /bin/sh!)
 local function spawn_bg_argv(bin, args)
 	local pid = nixio.fork()
+	if not pid then return end
 	if pid == 0 then
 		pcall(nixio.setsid)
 		local pid2 = nixio.fork()
@@ -213,8 +217,14 @@ local function handle_status()
 	local ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode")
 	if ipv6_mode ~= "block_leak" and ipv6_mode ~= "passthrough" then ipv6_mode = "block_leak" end
 	local mss_clamp = (uci_get("doanduy_mwan.main.mss_clamp") ~= "0")
+	local auto_lan_shift = (uci_get("doanduy_mwan.main.auto_lan_shift") ~= "0")
 	local hold_sec = tonumber(uci_get("doanduy_mwan.main.banking_hold_sec")) or 20
 	local wed_raw = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
+	local suggested_lan = tostring(st.suggested_lan_ip or "")
+	if suggested_lan == "" and type(st.subnet_collisions) == "string" and trim(st.subnet_collisions) ~= "" then
+		local ok_s, s_out = exec_argv("/usr/bin/doanduy_mwan", { "suggest_lan" })
+		if ok_s then suggested_lan = trim(s_out) end
+	end
 
 	local logs = {}
 	local lf = io.open(LOG_FILE, "r")
@@ -235,6 +245,7 @@ local function handle_status()
 			mode = mode,
 			ipv6_mode = ipv6_mode,
 			mss_clamp = mss_clamp,
+			auto_lan_shift = auto_lan_shift,
 			game_wan = uci_get("doanduy_mwan.main.game_wan"),
 			bank_wan = uci_get("doanduy_mwan.main.bank_wan"),
 			banking_hold_sec = hold_sec,
@@ -243,6 +254,9 @@ local function handle_status()
 		},
 		system = {
 			lan_ip = uci_get("network.lan.ipaddr"),
+			suggested_lan_ip = suggested_lan,
+			managed_lan_ip = uci_get("doanduy_mwan.main.managed_lan_ip"),
+			lan_shifted_from = uci_get("doanduy_mwan.main.lan_shifted_from"),
 			flow_sw = (uci_get("firewall.@defaults[0].flow_offloading") == "1"),
 			flow_hw = (uci_get("firewall.@defaults[0].flow_offloading_hw") == "1"),
 			wed_enable = wed_raw,
@@ -315,6 +329,11 @@ local function handle_set_config(req)
 			return { success = false, message = "Tham số mss_clamp không hợp lệ!" }
 		end
 	end
+	if req.auto_lan_shift ~= nil and req.auto_lan_shift ~= "" then
+		if req.auto_lan_shift ~= "0" and req.auto_lan_shift ~= "1" then
+			return { success = false, message = "Tham số auto_lan_shift không hợp lệ!" }
+		end
+	end
 	if req.game_wan ~= nil and req.game_wan ~= "" and not is_safe_name(req.game_wan) then
 		return { success = false, message = "Tên WAN Gaming không hợp lệ!" }
 	end
@@ -354,12 +373,12 @@ local function handle_set_config(req)
 	if req.weights ~= nil and req.weights ~= "" then
 		parsed_weights = {}
 		for kv in tostring(req.weights):gmatch("[^,]+") do
-			local k, w = kv:match("^([A-Za-z0-9_]+)=(%d+)$")
+			local k, w = kv:match("^([A-Za-z0-9_.-]+)=(%d+)$")
 			local wn = tonumber(w)
 			if not k or not wn or wn < 1 or wn > 10 then
 				return { success = false, message = "Trọng số không hợp lệ: " .. kv }
 			end
-			parsed_weights[#parsed_weights + 1] = { k = k, w = wn }
+			parsed_weights[#parsed_weights + 1] = { k = k:gsub("[^A-Za-z0-9_]", "_"), w = wn }
 		end
 	end
 
@@ -370,6 +389,7 @@ local function handle_set_config(req)
 		if ok_all and req.mode ~= nil and req.mode ~= "" then ok_all = uci_set("doanduy_mwan.main.mode=" .. req.mode) end
 		if ok_all and req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.ipv6_mode=" .. req.ipv6_mode) end
 		if ok_all and req.mss_clamp ~= nil and req.mss_clamp ~= "" then ok_all = uci_set("doanduy_mwan.main.mss_clamp=" .. req.mss_clamp) end
+		if ok_all and req.auto_lan_shift ~= nil and req.auto_lan_shift ~= "" then ok_all = uci_set("doanduy_mwan.main.auto_lan_shift=" .. req.auto_lan_shift) end
 		if ok_all and req.game_wan ~= nil then
 			if req.game_wan == "" then uci_del("doanduy_mwan.main.game_wan") else ok_all = uci_set("doanduy_mwan.main.game_wan=" .. req.game_wan) end
 		end
@@ -553,7 +573,11 @@ local function handle_set_wifi_uplink(req)
 			and uci_set("network.mwan_wifi.peerdns=0")
 
 		local zi = find_wan_zone_idx()
-		if ok_w and zi then
+		if not zi then
+			uci_revert("network")
+			return { success = false, message = "Không tìm thấy Firewall Zone 'wan' để gắn NAT cho mwan_wifi!" }
+		end
+		if ok_w then
 			uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
 			ok_w = uci_add_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
 		end
@@ -598,28 +622,50 @@ local function handle_set_wifi_uplink(req)
 end
 
 local function handle_fix_subnet(req)
-	if type(req) ~= "table" or not is_private_ipv4(req.new_lan_ip) then
-		return { success = false, message = "Bắt buộc cung cấp IP LAN nội bộ hợp lệ (192.168.x.x / 10.x.x.x / 172.16-31.x.x)!" }
-	end
 	return with_rpcd_lock(function()
-		local new_ip = req.new_lan_ip
-		local ok_s = uci_set("network.lan.ipaddr=" .. new_ip)
-		local lan_mask = uci_get("network.lan.netmask")
-		if ok_s and (lan_mask == "" or lan_mask == "255.255.255.0") and uci_get("network.lan_rescue") ~= "" then
-			local pfx = new_ip:match("^(%d+%.%d+%.%d+)%.%d+$")
-			if pfx then ok_s = uci_set("network.lan_rescue.ipaddr=" .. pfx .. ".254") end
+		local new_ip = (type(req) == "table" and trim(req.new_lan_ip)) or ""
+		if new_ip == "" or new_ip == "auto" then
+			local ok_s, s_out = exec_argv("/usr/bin/doanduy_mwan", { "suggest_lan" })
+			new_ip = ok_s and trim(s_out) or ""
+		end
+		if not is_private_ipv4(new_ip) then
+			return { success = false, message = "Bắt buộc cung cấp IP LAN nội bộ hợp lệ (192.168.x.1 / 10.x.x.1 / 172.16-31.x.1)!" }
+		end
+		local a, b, c, d = new_ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+		d = tonumber(d) or 0
+		if d < 1 or d > 253 then
+			return { success = false, message = "Octet cuối phải nằm trong 1..253 (tránh .0, .254 rescue, .255 broadcast)!" }
+		end
+		local ok_chk = exec_argv("/usr/bin/doanduy_mwan", { "check_lan_ip", new_ip })
+		if not ok_chk then
+			local ok_alt, alt_out = exec_argv("/usr/bin/doanduy_mwan", { "suggest_lan" })
+			local alt = (ok_alt and trim(alt_out) ~= "") and (" Gợi ý an toàn: " .. trim(alt_out)) or ""
+			return { success = false, message = "IP " .. new_ip .. " vẫn trùng dải với 1 WAN đang kết nối!" .. alt }
+		end
+		local cur_ip = uci_get("network.lan.ipaddr")
+		local ok_s = uci_set("network.lan.ipaddr=" .. new_ip) and uci_set("network.lan.netmask=255.255.255.0")
+		if ok_s and uci_get("network.lan_rescue") ~= "" then
+			local pfx = a .. "." .. b .. "." .. c
+			ok_s = uci_set("network.lan_rescue.ipaddr=" .. pfx .. ".254") and uci_set("network.lan_rescue.netmask=255.255.255.0")
 		end
 		if not ok_s or not uci_commit("network") then
 			uci_revert("network")
 			return { success = false, message = "Lỗi ghi UCI /etc/config/network!" }
 		end
-		spawn_bg_argv("/etc/init.d/network", { "reload" })
-		spawn_bg_argv("/etc/init.d/dnsmasq", { "restart" })
+		uci_set("doanduy_mwan.main=mwan")
+		uci_set("doanduy_mwan.main.managed_lan_ip=" .. new_ip)
+		if cur_ip ~= "" and cur_ip ~= new_ip then
+			uci_set("doanduy_mwan.main.lan_shifted_from=" .. cur_ip)
+		end
+		uci_commit("doanduy_mwan")
+		-- Single serialized delayed reload so HTTP 200 JSON reaches browser cleanly BEFORE IP changes!
+		spawn_bg_argv("/bin/sh", { "-c", "sleep 2; /etc/init.d/network reload >/dev/null 2>&1; sleep 2; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /usr/bin/doanduy_mwan wake >/dev/null 2>&1" })
 		return {
 			success = true,
 			async_reload = true,
 			new_ip = new_ip,
-			message = "Đã lưu IP LAN mới " .. new_ip .. " và đang nạp lại mạng. Vui lòng truy cập lại địa chỉ mới sau 5 giây."
+			redirect_url = "http://" .. new_ip .. "/cgi-bin/luci/admin/modem/control",
+			message = "Đã lưu IP LAN mới " .. new_ip .. " và tự động nạp lại mạng sau 2 giây. Trình duyệt sẽ chuyển sang địa chỉ mới sau 6 giây (nếu dùng máy tính hãy kết nối lại Wi-Fi/DHCP)."
 		}
 	end)
 end
@@ -630,7 +676,7 @@ if cmd == "list" then
 		status = {},
 		toggle = { enabled = "string" },
 		setConfig = {
-			mode = "string", ipv6_mode = "string", mss_clamp = "string",
+			mode = "string", ipv6_mode = "string", mss_clamp = "string", auto_lan_shift = "string",
 			game_wan = "string", bank_wan = "string", banking_hold_sec = "string",
 			game_hosts = "string", banking_hosts = "string", weights = "string"
 		},

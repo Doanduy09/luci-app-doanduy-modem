@@ -108,10 +108,11 @@ function createRouterSvg(isPrimary, isSearching, isActive, uid) {
             '</g>';
     }
 
+    var safeGid = String(gid || '').replace(/[^A-Za-z0-9_-]/g, '');
     wrap.innerHTML +=
         '<svg width="164" height="122" viewBox="0 0 164 122" xmlns="http://www.w3.org/2000/svg" style="position: relative; z-index: 2;">' +
             '<defs>' +
-                '<linearGradient id="' + gid + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
+                '<linearGradient id="' + safeGid + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
                     '<stop offset="0%" stop-color="' + gradStart + '"/>' +
                     '<stop offset="100%" stop-color="' + gradEnd + '"/>' +
                 '</linearGradient>' +
@@ -122,7 +123,7 @@ function createRouterSvg(isPrimary, isSearching, isActive, uid) {
             '<rect x="101" y="22" width="5" height="50" rx="2.5" transform="rotate(4 103 70)" fill="#1e293b"/>' +
             '<rect x="125" y="28" width="5" height="46" rx="2.5" transform="rotate(12 127 70)" fill="#1e293b"/>' +
             '<ellipse cx="82" cy="112" rx="58" ry="6" fill="rgba(15,23,42,0.12)"/>' +
-            '<polygon points="30,68 134,68 144,82 20,82" fill="url(#' + gid + ')"/>' +
+            '<polygon points="30,68 134,68 144,82 20,82" fill="url(#' + safeGid + ')"/>' +
             '<rect x="20" y="80" width="124" height="24" rx="7" fill="#0f172a"/>' +
             '<rect x="24" y="83" width="116" height="18" rx="5" fill="#1e293b"/>' +
             '<circle cx="38" cy="92" r="3.2" fill="' + ledCol + '"/>' +

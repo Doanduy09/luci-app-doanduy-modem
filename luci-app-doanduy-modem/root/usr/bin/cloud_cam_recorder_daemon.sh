@@ -39,8 +39,15 @@ commit_recorder_cam_update() {
 }
 
 ensure_ffmpeg() {
-	if [ ! -x /usr/bin/ffmpeg ] && [ -x /mnt/mmcblk0p27/bin/ffmpeg ]; then
-		ln -sf /mnt/mmcblk0p27/bin/ffmpeg /usr/bin/ffmpeg 2>/dev/null
+	if [ ! -x /usr/bin/ffmpeg ] && [ -x /mnt/mmcblk0p27/bin/ffmpeg ] && [ ! -L /mnt/mmcblk0p27/bin/ffmpeg ]; then
+		local _ow _perm
+		_ow=$(stat -c '%u' /mnt/mmcblk0p27/bin/ffmpeg 2>/dev/null || echo "")
+		_perm=$(stat -c '%a' /mnt/mmcblk0p27/bin/ffmpeg 2>/dev/null || echo "")
+		case "${_ow}:${_perm}" in
+			0:755|0:750|0:700|0:555|0:500)
+				ln -sf /mnt/mmcblk0p27/bin/ffmpeg /usr/bin/ffmpeg 2>/dev/null
+				;;
+		esac
 	fi
 	command -v ffmpeg >/dev/null 2>&1 || [ -x /usr/bin/ffmpeg ]
 }

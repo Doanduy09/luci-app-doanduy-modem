@@ -175,6 +175,7 @@ probe_live_iccid() {
 				[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
 				echo "$resp" | grep -qiE 'not inserted|SIM failure' && EXPLICIT_ABSENT=1
 			done
+			[ "$EXPLICIT_ABSENT" = "1" ] && { printf 'ABSENT'; return 1; }
 			break
 		fi
 	done
@@ -193,17 +194,20 @@ probe_live_iccid() {
 	fi
 	if [ -n "$port" ] && [ -c "$port" ]; then
 		if command -v sms_tool >/dev/null 2>&1; then
-			resp=$(modem_lock_run sms_tool -d "$port" -D at 'AT+QCCID' 2>/dev/null)
+			resp=$(modem_lock_run timeout 4 sms_tool -d "$port" -D at 'AT+QCCID' 2>/dev/null)
 			iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
 			[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
-			resp=$(modem_lock_run sms_tool -d "$port" -D at 'AT+ICCID' 2>/dev/null)
+			echo "$resp" | grep -qiE 'not inserted|SIM failure' && { printf 'ABSENT'; return 1; }
+			resp=$(modem_lock_run timeout 4 sms_tool -d "$port" -D at 'AT+ICCID' 2>/dev/null)
 			iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
 			[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
+			echo "$resp" | grep -qiE 'not inserted|SIM failure' && { printf 'ABSENT'; return 1; }
 		fi
 		if command -v atinout >/dev/null 2>&1; then
 			resp=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$port" - 2>/dev/null)
 			iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
 			[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
+			echo "$resp" | grep -qiE 'not inserted|SIM failure' && { printf 'ABSENT'; return 1; }
 		fi
 	fi
 	return 1
@@ -221,14 +225,14 @@ get_active_iccid() {
 	fi
 	if [ ${#iccid} -lt 18 ]; then
 		iccid=$(probe_live_iccid || true)
-	fi
-	if [ ${#iccid} -lt 18 ] && [ "$EXPLICIT_ABSENT" != "1" ] && [ -f /etc/config/last_known_iccid ]; then
-		iccid=$(grep -oE '[0-9]{18,22}' /etc/config/last_known_iccid 2>/dev/null | head -n 1)
+		if [ "$iccid" = "ABSENT" ]; then
+			EXPLICIT_ABSENT=1
+			iccid=""
+		fi
 	fi
 	if [ ${#iccid} -ge 18 ]; then
 		write_if_changed /tmp/sms_current_iccid "$iccid"
 		write_if_changed /tmp/current_sim_iccid "$iccid"
-		write_if_changed /etc/config/last_known_iccid "$iccid"
 		printf '%s' "$iccid"
 	else
 		rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null

@@ -7,6 +7,21 @@ LOG_FILE="/tmp/remote_web.log"
 PID_FILE="/tmp/remote_web.pid"
 STATE_FILE="/tmp/remote_web.state"
 WD_PID_FILE="/tmp/remote_web_wd.pid"
+TUNNEL_LOCK="/var/lock/remote_web_tunnel.lock"
+
+with_tunnel_lock() {
+    mkdir -p /var/lock 2>/dev/null || true
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>"$TUNNEL_LOCK"
+        local _i=0
+        while ! flock -x -n 7 2>/dev/null; do
+            _i=$((_i + 1))
+            [ "$_i" -ge 30 ] && return 1
+            usleep 200000 2>/dev/null || sleep 1
+        done
+    fi
+    "$@"
+}
 
 owned_pid() {
     local pid="$1" expected="$2" cmd
@@ -83,8 +98,8 @@ start_tunnel() {
     fi
 
     if [ -n "$ts_dns" ]; then
-        # Foreground Funnel is tied to this process and does not persist across reboots.
-        tailscale funnel --https=443 80 > "$LOG_FILE" 2>&1 < /dev/null &
+        # Foreground Funnel is tied to this process and does not persist across reboots; close lock FD 7!
+        tailscale funnel --https=443 80 > "$LOG_FILE" 2>&1 < /dev/null 7>&- &
         t_pid=$!
         echo "$t_pid" > "$PID_FILE"
         local ts_wait
@@ -100,7 +115,7 @@ start_tunnel() {
     if [ -z "$public_url" ] && [ -x /usr/bin/cloudflared ]; then
         [ -z "$t_pid" ] || stop_tunnel silent >/dev/null 2>&1
         tunnel_type="CLOUDFLARE"
-        /usr/bin/cloudflared tunnel --url http://127.0.0.1:80 --no-autoupdate > "$LOG_FILE" 2>&1 < /dev/null &
+        /usr/bin/cloudflared tunnel --url http://127.0.0.1:80 --no-autoupdate > "$LOG_FILE" 2>&1 < /dev/null 7>&- &
         t_pid=$!
         echo "$t_pid" > "$PID_FILE"
 
@@ -113,7 +128,7 @@ start_tunnel() {
         done
 
         if [ -n "$public_url" ]; then
-            sleep 2.5
+            sleep 3
         fi
     fi
 
@@ -137,13 +152,16 @@ START_TS=$now_ts
 TYPE=$tunnel_type
 EOF
 
-    # Khởi tạo Watchdog tự hủy khi hết thời gian, ngắt hoàn toàn I/O descriptors
+    # Khởi tạo Watchdog tự hủy khi hết thời gian, ngắt hoàn toàn I/O descriptors + đóng lock FD 7
     (
-        sleep $((dur * 60))
+        sleep $((dur * 60)) &
+        _sp=$!
+        trap 'kill -TERM "$_sp" 2>/dev/null; exit 0' TERM INT
+        wait "$_sp" 2>/dev/null || exit 0
         local cur_pid
         cur_pid=$(cat "$PID_FILE" 2>/dev/null)
-        [ "$cur_pid" != "$t_pid" ] || stop_tunnel silent expiry >/dev/null 2>&1
-    ) >/dev/null 2>&1 < /dev/null &
+        [ "$cur_pid" != "$t_pid" ] || with_tunnel_lock stop_tunnel silent expiry >/dev/null 2>&1
+    ) >/dev/null 2>&1 < /dev/null 7>&- &
     echo $! > "$WD_PID_FILE"
 
     local ts_ip=$(tailscale ip -4 2>/dev/null | tr -d ' \r\n')
@@ -175,10 +193,10 @@ status_tunnel() {
 
 case "$1" in
     start)
-        start_tunnel "$2"
+        with_tunnel_lock start_tunnel "$2"
         ;;
     stop)
-        stop_tunnel
+        with_tunnel_lock stop_tunnel "${2:-}"
         ;;
     status)
         status_tunnel
