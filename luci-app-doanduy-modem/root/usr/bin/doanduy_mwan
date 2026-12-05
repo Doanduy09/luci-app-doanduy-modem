@@ -6,7 +6,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-VERSION="2.6.0"
+VERSION="2.7.0"
 RUN_DIR="/var/run/doanduy_mwan"
 LOG_FILE="${RUN_DIR}/mwan.log"
 STATUS_JSON="${RUN_DIR}/status.json"
@@ -511,9 +511,134 @@ is_fw4_true() {
     esac
 }
 
+compute_mwan_offload_target() {
+    TARGET_FLOW_SW=0
+    TARGET_FLOW_HW=0
+    TARGET_FLOW_REASON="no_flowtable"
+    if [ -f /etc/nftables.d/10-custom-ttl.nft ] || [ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ]; then
+        TARGET_FLOW_REASON="custom_ttl"
+        return 0
+    fi
+    if [ -d /sys/kernel/debug/ecm ] || [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ]; then
+        TARGET_FLOW_REASON="vendor_fastpath"
+        return 0
+    fi
+    has_ft=0
+    if [ -d /sys/module/nft_flow_offload ] || [ -d /sys/module/nf_flow_table ] || \
+       grep -Eq 'flowtable|nft_flow_offload' /usr/share/firewall4/templates/ruleset.uc 2>/dev/null; then
+        has_ft=1
+    fi
+    [ "$has_ft" = "1" ] || return 0
+    if [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
+       [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
+        TARGET_FLOW_SW=1
+        TARGET_FLOW_HW=1
+        TARGET_FLOW_REASON="hw_ppe"
+    else
+        TARGET_FLOW_SW=1
+        TARGET_FLOW_HW=0
+        TARGET_FLOW_REASON="sw_flowtable"
+    fi
+}
+
+compute_mwan_rps_mask() {
+    nprocs=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+    [ "$nprocs" -ge 2 ] 2>/dev/null || { echo ""; return; }
+    [ "$nprocs" -gt 16 ] && nprocs=16
+    metric_rel="cpufreq/cpuinfo_max_freq"
+    for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+        [ -r "${cpudir}/cpu_capacity" ] && { metric_rel="cpu_capacity"; break; }
+    done
+    max_f=0; min_f=999999999; online_mask=0
+    for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+        c="${cpudir##*/cpu}"
+        case "$c" in ''|*[!0-9]*) continue ;; esac
+        [ "$c" -ge 16 ] && continue
+        [ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
+        online_mask=$((online_mask | (1 << c)))
+        f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
+        [ "$f" -gt 0 ] 2>/dev/null && {
+            [ "$f" -gt "$max_f" ] && max_f="$f"
+            [ "$f" -lt "$min_f" ] && min_f="$f"
+        }
+    done
+    [ "$online_mask" -eq 0 ] && online_mask=$(( (1 << nprocs) - 1 ))
+    mask_int="$online_mask"
+    if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
+        big_mask=0
+        for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+            c="${cpudir##*/cpu}"
+            case "$c" in ''|*[!0-9]*) continue ;; esac
+            [ "$c" -ge 16 ] && continue
+            [ $((online_mask & (1 << c))) -eq 0 ] && continue
+            f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
+            [ "$f" -eq "$max_f" ] 2>/dev/null && big_mask=$((big_mask | (1 << c)))
+        done
+        [ "$big_mask" -gt 0 ] && mask_int="$big_mask"
+    elif [ "$(uname -m 2>/dev/null)" = "x86_64" ]; then
+        smt_mask=0; seen_grp=","
+        for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
+            c="${cpudir##*/cpu}"
+            case "$c" in ''|*[!0-9]*) continue ;; esac
+            [ "$c" -ge 16 ] && continue
+            [ $((online_mask & (1 << c))) -eq 0 ] && continue
+            sib=$(cat "${cpudir}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
+            [ -n "$sib" ] || sib="$c"
+            case "$seen_grp" in
+                *",${sib},"*) ;;
+                *) seen_grp="${seen_grp}${sib},"; smt_mask=$((smt_mask | (1 << c))) ;;
+            esac
+        done
+        [ "$smt_mask" -gt 0 ] && mask_int="$smt_mask"
+    fi
+    [ "$mask_int" -gt 0 ] && printf '%x' "$mask_int"
+}
+
+apply_mwan_rps_tuning() {
+    ensure_run_dir
+    mask=$(compute_mwan_rps_mask)
+    [ -n "$mask" ] || return 0
+    rps_file="${RUN_DIR}/saved_rps"
+    changed=0
+    for ifpath in /sys/class/net/*; do
+        ifn="${ifpath##*/}"
+        case "$ifn" in
+            eth*|wan*|usb*|wwan*|rmnet*|lan[0-9]*|sfp*|en*|wlan*) ;;
+            *) continue ;;
+        esac
+        for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+            [ -w "$q" ] || continue
+            cur=$(tr -d ' \r\n' < "$q" 2>/dev/null)
+            # Strip leading zeros before compare so 03 == 3
+            cur_nz=$(printf '%s' "$cur" | sed 's/^0*//')
+            [ -z "$cur_nz" ] && cur_nz="0"
+            if [ "$cur_nz" != "$mask" ]; then
+                if [ ! -f "$rps_file" ] || ! grep -Fq "${q}|" "$rps_file" 2>/dev/null; then
+                    printf '%s|%s\n' "$q" "${cur:-0}" >> "$rps_file"
+                fi
+                if echo "$mask" > "$q" 2>/dev/null; then
+                    changed=$((changed + 1))
+                fi
+            fi
+        done
+    done
+    [ "$changed" -gt 0 ] && log_evt "rps_multicore_applied mask=0x${mask} queues=$changed"
+}
+
+restore_mwan_rps_tuning() {
+    rps_file="${RUN_DIR}/saved_rps"
+    [ -f "$rps_file" ] || return 0
+    while IFS='|' read -r q orig; do
+        [ -n "$q" ] && [ -w "$q" ] && echo "${orig:-0}" > "$q" 2>/dev/null || true
+    done < "$rps_file"
+    rm -f "$rps_file"
+    log_evt "rps_multicore_restored"
+}
+
 # Transactional offload & firewall zone manager (journaled in /etc/config/doanduy_mwan for crash-safe restore)
 prepare_mwan_system_state() {
     SETUP_PHASE="preparing_firewall_offload"
+    MWAN_FW_RELOAD_NEEDED=0
     if [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
         cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
         cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
@@ -529,28 +654,31 @@ prepare_mwan_system_state() {
             return 1
         fi
     fi
+    compute_mwan_offload_target
     cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
     cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
-    if is_fw4_true "$cur_sw" || is_fw4_true "$cur_hw"; then
-        if uci -q set firewall.@defaults[0].flow_offloading='0' && \
-           uci -q set firewall.@defaults[0].flow_offloading_hw='0' && \
+    eff_sw=0; is_fw4_true "$cur_sw" && eff_sw=1
+    eff_hw=0; is_fw4_true "$cur_hw" && eff_hw=1
+    if [ "$eff_sw" != "$TARGET_FLOW_SW" ] || [ "$eff_hw" != "$TARGET_FLOW_HW" ]; then
+        if uci -q set "firewall.@defaults[0].flow_offloading=${TARGET_FLOW_SW}" && \
+           uci -q set "firewall.@defaults[0].flow_offloading_hw=${TARGET_FLOW_HW}" && \
            uci commit firewall 2>/dev/null; then
-            log_evt "offload_disabled_for_mwan saved_sw=$(uci -q get doanduy_mwan.main.saved_flow_sw 2>/dev/null) saved_hw=$(uci -q get doanduy_mwan.main.saved_flow_hw 2>/dev/null)"
+            MWAN_FW_RELOAD_NEEDED=1
+            log_evt "offload_tuned_for_mwan sw=${TARGET_FLOW_SW} hw=${TARGET_FLOW_HW} reason=${TARGET_FLOW_REASON}"
         else
             uci -q revert firewall 2>/dev/null || true
             log_evt "ERR firewall_offload_commit_failed"
             return 1
         fi
-    fi
-    # Always reconcile live flowtable & ECM on startup whenever journal is owned (handles crash-after-commit!)
-    if [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
-        purge_fw4_flowtable "mwan_start_offload_reconcile" || true
-        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+    elif [ ! -f "$RUN_DIR/startup_ft_reconciled" ] && [ "$TARGET_FLOW_SW" = "1" ]; then
+        # Flush stale pre-MWAN @ft entries once after nft table creation (no conntrack -F!)
+        MWAN_FW_RELOAD_NEEDED=1
     fi
     return 0
 }
 
 ensure_wan_ifaces_in_zone() {
+    defer_reload="${1:-0}"
     wan_zi=""
     zi=0
     while [ "$zi" -lt 16 ]; do
@@ -622,7 +750,9 @@ ensure_wan_ifaces_in_zone() {
 $WAN_LIST
 EOF_FWZ
     if [ "$fw_need_reload" = "1" ]; then
-        if fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1; then
+        if [ "$defer_reload" = "1" ]; then
+            MWAN_FW_RELOAD_NEEDED=1
+        elif fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1; then
             uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
             uci commit doanduy_mwan 2>/dev/null || true
         else
@@ -634,11 +764,13 @@ EOF_FWZ
 }
 
 restore_mwan_system_state() {
+    restore_mwan_rps_tuning
     fw_touched=0
     restore_ok=1
     owned_ifaces=$(uci -q get doanduy_mwan.main.owned_wan_zone_iface 2>/dev/null)
     flow_owned=$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)
-    [ -n "$owned_ifaces" ] || [ "$flow_owned" = "1" ] || return 0
+    fw_pending=$(uci -q get doanduy_mwan.main.fw_reload_pending 2>/dev/null)
+    [ -n "$owned_ifaces" ] || [ "$flow_owned" = "1" ] || [ "$fw_pending" = "1" ] || return 0
 
     if [ -n "$owned_ifaces" ]; then
         zi=0
@@ -686,7 +818,9 @@ restore_mwan_system_state() {
         fi
     fi
 
-    if [ "$restore_ok" = "1" ] && [ "$fw_touched" = "1" ]; then
+    if [ "$restore_ok" = "1" ] && { [ "$fw_touched" = "1" ] || [ "$fw_pending" = "1" ]; }; then
+        uci -q set doanduy_mwan.main.fw_reload_pending='1' 2>/dev/null || true
+        uci commit doanduy_mwan 2>/dev/null || true
         if ! uci commit firewall 2>/dev/null; then
             uci -q revert firewall 2>/dev/null || true
             restore_ok=0
@@ -1620,24 +1754,24 @@ purge_dead_wan_flows() {
     soft_bh="$3"
     # Flush Qualcomm NSS ECM accelerated flows if present so IPQ60xx/IPQ807x failover has 0 stale HW flows
     [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-    # Preferred: surgical per-mark conntrack flush if conntrack CLI is installed (zero flowtable churn!)
+    # Carrier-up blackholes (soft_bh=1) keep NETDEV_UP so nf_flow_table / mtk_ppe entries remain offloaded unless fw4 reloads @ft.
+    if [ "$soft_bh" = "1" ]; then
+        purge_fw4_flowtable "$reason" || return 1
+    fi
+    # Also delete matching conntrack entries if conntrack CLI is installed (avoid blind 0-return on missing support)
     if command -v conntrack >/dev/null 2>&1 && [ -n "$dead_slots" ]; then
+        ct_ok=1
         for ds in $dead_slots; do
             is_uint "$ds" || continue
             dmark=$(printf '0x%02x000000' "$ds")
-            conntrack -D -m "${dmark}/0x0f000000" >/dev/null 2>&1 || true
+            conntrack -D -f ipv4 -m "${dmark}/0x0f000000" >/dev/null 2>&1 || ct_ok=0
         done
-        log_evt "conntrack_dead_flows_purged slots=[$dead_slots] reason=$reason"
-        return 0
+        if [ "$ct_ok" = "1" ]; then
+            log_evt "conntrack_dead_flows_purged slots=[$dead_slots] reason=$reason soft_bh=$soft_bh"
+            return 0
+        fi
     fi
-    # On LINK_DOWN/CARRIER_DOWN, Linux NETDEV_DOWN automatically tears down HW flowtable entries for the dead dev;
-    # calling fw4 reload concurrently with NETDEV_DOWN can deadlock mtk_ppe on MT798x Linux 6.18 HW offload!
-    # Therefore only call fw4 reload on carrier-UP blackhole (soft_bh=1) where NETDEV_DOWN did not fire.
-    if [ "$soft_bh" = "1" ]; then
-        purge_fw4_flowtable "$reason" || return 1
-    else
-        log_evt "netdev_down_flow_teardown_delegated_to_kernel reason=$reason"
-    fi
+    [ "$soft_bh" != "1" ] && log_evt "netdev_down_flow_teardown_delegated_to_kernel reason=$reason"
     return 0
 }
 
@@ -1761,6 +1895,13 @@ EOF_S1
         done <<EOF_S2
 $WAN_LIST
 EOF_S2
+        while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+            [ -z "$idx" ] && continue
+            is_safe_name "$dev" || continue
+            echo "        ct direction reply iifname \"${dev}\" ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex}"
+        done <<EOF_S2R
+$WAN_LIST
+EOF_S2R
         echo "    }"
 
         echo "    chain mwan_prerouting {"
@@ -1854,7 +1995,7 @@ update_policy_atomic() {
 
     if ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
         build_and_apply_nft || return 1
-        [ "$was_down_event" = "1" ] && purge_fw4_flowtable "$reason"
+        [ "$was_down_event" = "1" ] && purge_dead_wan_flows "$reason" "$down_slots" "$soft_bh" || true
         return 0
     fi
 
@@ -2014,7 +2155,7 @@ cleanup_locked() {
           "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
           "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
           "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
-          "$RUN_DIR/up_list" "$RUN_DIR/bal_list" \
+          "$RUN_DIR/startup_ft_reconciled" "$RUN_DIR/up_list" "$RUN_DIR/bal_list" \
           "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_*
     rm -rf "$RUN_DIR"/probe_*
     restore_mwan_system_state || true
@@ -2047,7 +2188,8 @@ daemon_init_step() {
     prepare_mwan_system_state
     wake_idle_wan_ifaces
     discover_wans
-    ensure_wan_ifaces_in_zone
+    ensure_wan_ifaces_in_zone 1
+    apply_mwan_rps_tuning
     if auto_shift_lan_if_collided; then
         SETUP_PHASE="shifting_lan_ip"
     fi
@@ -2069,6 +2211,7 @@ EOF_INIT
     setup_wan_routing
     probe_all_wans_parallel
     startup_down=0
+    startup_down_slots=""
     while IFS='|' read -r idx iface dev rest; do
         [ -z "$idx" ] && continue
         res=$(cat "$RUN_DIR/pres_${idx}" 2>/dev/null || echo "FAIL|0|999")
@@ -2083,6 +2226,7 @@ EOF_INIT
             echo "$FAIL_THRESHOLD" > "$RUN_DIR/wan_${idx}.fails"
             echo "0" > "$RUN_DIR/wan_${idx}.oks"
             startup_down=1
+            startup_down_slots="$startup_down_slots $idx"
             log_evt "startup_probe_down iface=$iface slot=$idx dev=$dev cause=$verdict score=${sc}/3"
         fi
     done <<EOF_INIT2
@@ -2096,6 +2240,17 @@ EOF_INIT2
         echo "1" > "$RUN_DIR/need_full_rebuild"
     fi
     setup_dnsmasq_banking || true
+    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
+    LAST_STRUCT_SIG="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
+    if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
+        if purge_fw4_flowtable "mwan_startup_reconcile"; then
+            uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
+            uci commit doanduy_mwan 2>/dev/null || true
+            touch "$RUN_DIR/startup_ft_reconciled"
+        fi
+        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+        [ -n "$startup_down_slots" ] && purge_dead_wan_flows "startup_probe_down" "$startup_down_slots" "0" || true
+    fi
     [ "$SETUP_PHASE" != "shifting_lan_ip" ] && SETUP_PHASE="active"
     write_status_json
     return 0
@@ -2105,6 +2260,7 @@ daemon_tick_step() {
     now=$(mono_s)
     prev_full_sig="$LAST_FULL_SIG"
     prev_ipv6="$IPV6_MODE"
+    prev_struct_sig="$LAST_STRUCT_SIG"
     need_full_rebuild=0
     [ -f "$RUN_DIR/need_full_rebuild" ] && need_full_rebuild=1
 
@@ -2115,16 +2271,25 @@ daemon_tick_step() {
             STOP_REQ=1
             return 0
         fi
-        need_full_rebuild=1
-        [ "$prev_ipv6" != "$IPV6_MODE" ] && echo "1" > "$RUN_DIR/need_fw4_purge"
+        prepare_mwan_system_state || true
+        [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] && echo "1" > "$RUN_DIR/need_fw4_purge"
+        [ "$prev_ipv6" != "$IPV6_MODE" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
         setup_dnsmasq_banking || true
-        log_evt "config_reloaded mode=$MODE ipv6_mode=$IPV6_MODE"
+        cur_struct_sig="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
+        if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
+            need_full_rebuild=1
+        else
+            echo "1" > "$RUN_DIR/need_update"
+        fi
+        LAST_STRUCT_SIG="$cur_struct_sig"
+        log_evt "config_reloaded mode=$MODE ipv6_mode=$IPV6_MODE structural_rebuild=$need_full_rebuild"
     else
         [ ! -f "$RUN_DIR/dnsmasq_applied_sig" ] && setup_dnsmasq_banking || true
     fi
 
     discover_wans
-    ensure_wan_ifaces_in_zone
+    ensure_wan_ifaces_in_zone 0
+    apply_mwan_rps_tuning
     if auto_shift_lan_if_collided; then
         SETUP_PHASE="shifting_lan_ip"
     else
@@ -2133,6 +2298,7 @@ daemon_tick_step() {
     cur_full_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
     cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
     LAST_FULL_SIG="$cur_full_sig"
+    LAST_STRUCT_SIG="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${cur_slot_dev_sig}"
 
     if [ "$cur_slot_dev_sig" != "$LAST_SLOT_DEV_SIG" ]; then
         LAST_SLOT_DEV_SIG="$cur_slot_dev_sig"

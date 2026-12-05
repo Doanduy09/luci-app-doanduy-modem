@@ -6,7 +6,7 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.6.0"
+local VERSION = "2.7.0"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"

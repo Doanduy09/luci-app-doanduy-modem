@@ -149,26 +149,29 @@ apply_soc_tuning() {
 
 	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean)
 	if [ "$SOC_TYPE" = "mediatek_filogic" ] && [ "$HW_CORES" -eq 2 ]; then
-		if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
-			uci -q set network.globals=globals
-			uci -q set network.globals.packet_steering='0'
-			uci commit network 2>/dev/null || true
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
+		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+				uci -q set network.globals=globals
+				uci -q set network.globals.packet_steering='0'
+				uci commit network 2>/dev/null || true
+			fi
+			for ifpath in /sys/class/net/*; do
+				ifn="${ifpath##*/}"
+				case "$ifn" in
+					br-*|lan*|wan*|eth0|eth1|phy*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+						done
+						;;
+					r1lan_tun)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo 2 > "$q" 2>/dev/null || true
+						done
+						;;
+				esac
+			done
 		fi
-		for ifpath in /sys/class/net/*; do
-			ifn="${ifpath##*/}"
-			case "$ifn" in
-				br-*|lan*|wan*|eth0|eth1|phy*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
-					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-						[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-					done
-					;;
-				r1lan_tun)
-					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-						[ -w "$q" ] && echo 2 > "$q" 2>/dev/null || true
-					done
-					;;
-			esac
-		done
 		if [ -r /proc/interrupts ]; then
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')

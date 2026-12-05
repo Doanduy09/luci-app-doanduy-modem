@@ -382,7 +382,13 @@ EOF
 					sysctl -w net.ipv4.ip_default_ttl=64 >/dev/null 2>&1
 					sysctl -w net.ipv6.conf.all.hop_limit=64 >/dev/null 2>&1
 					sysctl -w net.ipv6.conf.default.hop_limit=64 >/dev/null 2>&1
-					if [ -f "$OFFLOAD_SAVE" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+					if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+						/usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true
+						/etc/init.d/firewall reload >/dev/null 2>&1 || true
+						echo '{"success":true,"ttl":64,"message":"Đã tắt ép TTL, khôi phục TTL (64) & đồng bộ lại Offload Multi-WAN!"}'
+						exit 0
+					fi
+					if [ -f "$OFFLOAD_SAVE" ]; then
 						saved_of=$(cat "$OFFLOAD_SAVE" 2>/dev/null)
 						case "$saved_of" in
 							'1|1'|'1|0'|'1|'|'0|1'|'|1')
@@ -434,7 +440,12 @@ EOF
 					sysctl -w "net.ipv6.conf.default.hop_limit=$val" >/dev/null 2>&1
 					cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
 					cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
-					if [ "$cur_sw" = "1" ] || [ "$cur_hw" = "1" ]; then
+					if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+						uci -q set firewall.@defaults[0].flow_offloading='0'
+						uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+						uci commit firewall 2>/dev/null || true
+						/usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true
+					elif [ "$cur_sw" = "1" ] || [ "$cur_hw" = "1" ]; then
 						if [ ! -f "$OFFLOAD_SAVE" ]; then
 							_tmp_of="${OFFLOAD_SAVE}.tmp.$$"
 							if ! printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$_tmp_of" || ! mv -f "$_tmp_of" "$OFFLOAD_SAVE"; then
