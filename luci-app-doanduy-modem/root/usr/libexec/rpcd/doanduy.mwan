@@ -1,0 +1,660 @@
+#!/usr/bin/lua
+-- DOANDUY Auto Multi-WAN RPCD Backend (v2.4.0)
+-- 100% argv execution via nixio.execp (ZERO /bin/sh shell interpolation!)
+
+local cjson = require("cjson.safe")
+local nixio = require("nixio")
+local nixio_fs = require("nixio.fs")
+
+local VERSION = "2.4.2"
+local RUN_DIR = "/var/run/doanduy_mwan"
+local STATUS_FILE = RUN_DIR .. "/status.json"
+local LOG_FILE = RUN_DIR .. "/mwan.log"
+local RPCD_LOCK = "/var/lock/doanduy_mwan_rpcd.lock"
+
+local function json_out(tbl)
+	io.write(cjson.encode(tbl) .. "\n")
+end
+
+local function trim(s)
+	return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+local function has_ctrl(s)
+	return type(s) ~= "string" or s:find("[%z\1-\31\127]") ~= nil
+end
+
+local function is_safe_name(s)
+	return type(s) == "string" and #s > 0 and #s <= 64 and s:match("^[A-Za-z0-9_.-]+$") ~= nil
+end
+
+local function is_ipv4(s)
+	if type(s) ~= "string" then return false end
+	local a, b, c, d = s:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return false end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	return a <= 255 and b <= 255 and c <= 255 and d <= 255
+end
+
+local function is_private_ipv4(s)
+	if not is_ipv4(s) then return false end
+	local a, b = s:match("^(%d+)%.(%d+)%.")
+	a, b = tonumber(a), tonumber(b)
+	return (a == 10) or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)
+end
+
+-- Execute command via argv directly (NO /bin/sh!), return (ok, stdout, exit_code)
+local function exec_argv(bin, args)
+	local rfd, wfd = nixio.pipe()
+	if not rfd then return false, "", -1 end
+	local pid = nixio.fork()
+	if pid == 0 then
+		rfd:close()
+		nixio.dup(wfd, nixio.stdout)
+		local devnull = nixio.open("/dev/null", "r")
+		if devnull then nixio.dup(devnull, nixio.stdin); devnull:close() end
+		local dnerr = nixio.open("/dev/null", "w")
+		if dnerr then nixio.dup(dnerr, nixio.stderr); dnerr:close() end
+		wfd:close()
+		nixio.execp(bin, unpack(args or {}))
+		os.exit(127)
+	elseif pid > 0 then
+		wfd:close()
+		local chunks = {}
+		while true do
+			local d = rfd:read(4096)
+			if not d or #d == 0 then break end
+			chunks[#chunks + 1] = d
+		end
+		rfd:close()
+		local _, st, code = nixio.waitpid(pid)
+		local ok = (st == "exited" and code == 0)
+		return ok, table.concat(chunks), (code or -1)
+	else
+		rfd:close(); wfd:close()
+		return false, "", -1
+	end
+end
+
+-- Spawn detached background argv command (NO /bin/sh!)
+local function spawn_bg_argv(bin, args)
+	local pid = nixio.fork()
+	if pid == 0 then
+		pcall(nixio.setsid)
+		local pid2 = nixio.fork()
+		if pid2 == 0 then
+			local dn = nixio.open("/dev/null", "r+")
+			if dn then
+				nixio.dup(dn, nixio.stdin)
+				nixio.dup(dn, nixio.stdout)
+				nixio.dup(dn, nixio.stderr)
+				dn:close()
+			end
+			nixio.execp(bin, unpack(args or {}))
+			os.exit(127)
+		end
+		os.exit(0)
+	elseif pid > 0 then
+		nixio.waitpid(pid)
+	end
+end
+
+local function with_rpcd_lock(fn)
+	nixio_fs.mkdirr("/var/lock")
+	local lf = nixio.open(RPCD_LOCK, nixio.open_flags("wronly", "creat"), "600")
+	if not lf then
+		return { success = false, message = "Không thể mở khóa RPCD!" }
+	end
+	local locked = lf:lock("lock")
+	if not locked then
+		lf:close()
+		return { success = false, message = "Hệ thống đang xử lý tác vụ khác, vui lòng thử lại!" }
+	end
+	local ok, res = pcall(fn)
+	pcall(function() lf:lock("ulock") end)
+	lf:close()
+	if not ok then
+		return { success = false, message = "Lỗi nội bộ RPCD: " .. tostring(res) }
+	end
+	return res
+end
+
+local function uci_get(key)
+	local ok, out = exec_argv("/sbin/uci", { "-q", "get", key })
+	return ok and trim(out) or ""
+end
+
+local function uci_set(kv)
+	local ok = exec_argv("/sbin/uci", { "-q", "set", kv })
+	return ok
+end
+
+local function uci_del(key)
+	exec_argv("/sbin/uci", { "-q", "delete", key })
+end
+
+local function uci_add_list(kv)
+	local ok = exec_argv("/sbin/uci", { "-q", "add_list", kv })
+	return ok
+end
+
+local function uci_del_list(kv)
+	exec_argv("/sbin/uci", { "-q", "del_list", kv })
+end
+
+local function uci_revert(pkg)
+	exec_argv("/sbin/uci", { "-q", "revert", pkg })
+end
+
+local function uci_commit(pkg)
+	local ok = exec_argv("/sbin/uci", { "commit", pkg })
+	return ok
+end
+
+local function read_file(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local d = f:read("*a")
+	f:close()
+	return d
+end
+
+local function read_json_file(path)
+	local d = read_file(path)
+	if not d or d == "" then return nil end
+	return cjson.decode(d)
+end
+
+local function wait_daemon_applied(prev_seq, expected_mode, max_ms)
+	local elapsed = 0
+	while elapsed < (max_ms or 8000) do
+		local st = read_json_file(STATUS_FILE)
+		if type(st) == "table" and st.running == true and st.policy_ok == true then
+			local cur_seq = tonumber(st.apply_seq) or 0
+			local mode_ok = (not expected_mode or expected_mode == "" or st.mode == expected_mode)
+			if mode_ok and cur_seq > (prev_seq or 0) then
+				return true
+			end
+		end
+		nixio.nanosleep(0, 250000000)
+		elapsed = elapsed + 250
+	end
+	return false
+end
+
+local function ubus_json(obj, method, payload)
+	local args = { "call", obj, method }
+	if payload then args[#args + 1] = cjson.encode(payload) end
+	local ok, out = exec_argv("/bin/ubus", args)
+	if not ok or not out or out == "" then return nil end
+	return cjson.decode(out)
+end
+
+local function find_wan_zone_idx()
+	for zi = 0, 15 do
+		local zn = uci_get("firewall.@zone[" .. zi .. "].name")
+		if zn == "" then break end
+		if zn == "wan" then return zi end
+	end
+	return nil
+end
+
+local function handle_status()
+	local st = read_json_file(STATUS_FILE)
+	if type(st) ~= "table" then
+		st = { running = false, version = VERSION, wans = cjson.empty_array }
+	elseif type(st.wans) ~= "table" or #st.wans == 0 then
+		st.wans = cjson.empty_array
+	end
+
+	local enabled = (uci_get("doanduy_mwan.main.enabled") == "1")
+	local mode = uci_get("doanduy_mwan.main.mode")
+	if mode ~= "balance" and mode ~= "failover" and mode ~= "sticky" then mode = "balance" end
+	local ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode")
+	if ipv6_mode ~= "block_leak" and ipv6_mode ~= "passthrough" then ipv6_mode = "block_leak" end
+	local mss_clamp = (uci_get("doanduy_mwan.main.mss_clamp") ~= "0")
+	local hold_sec = tonumber(uci_get("doanduy_mwan.main.banking_hold_sec")) or 20
+	local wed_raw = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
+
+	local logs = {}
+	local lf = io.open(LOG_FILE, "r")
+	if lf then
+		local all = {}
+		for line in lf:lines() do all[#all + 1] = line end
+		lf:close()
+		local s_idx = math.max(1, #all - 29)
+		for i = s_idx, #all do logs[#logs + 1] = all[i] end
+	end
+	if #logs == 0 then logs = cjson.empty_array end
+
+	return {
+		success = true,
+		enabled = enabled,
+		status = st,
+		config = {
+			mode = mode,
+			ipv6_mode = ipv6_mode,
+			mss_clamp = mss_clamp,
+			game_wan = uci_get("doanduy_mwan.main.game_wan"),
+			bank_wan = uci_get("doanduy_mwan.main.bank_wan"),
+			banking_hold_sec = hold_sec,
+			game_hosts = uci_get("doanduy_mwan.main.game_host"),
+			banking_hosts = uci_get("doanduy_mwan.main.banking_host")
+		},
+		system = {
+			lan_ip = uci_get("network.lan.ipaddr"),
+			flow_sw = (uci_get("firewall.@defaults[0].flow_offloading") == "1"),
+			flow_hw = (uci_get("firewall.@defaults[0].flow_offloading_hw") == "1"),
+			wed_enable = wed_raw,
+			wifi_uplink_ssid = uci_get("wireless.mwan_sta.ssid"),
+			wifi_uplink_device = uci_get("wireless.mwan_sta.device")
+		},
+		logs = logs
+	}
+end
+
+local function handle_toggle(req)
+	if type(req) ~= "table" or (req.enabled ~= "1" and req.enabled ~= "0") then
+		return { success = false, message = "Tham số enabled không hợp lệ (chỉ nhận '1' hoặc '0')!" }
+	end
+	return with_rpcd_lock(function()
+		local enable = (req.enabled == "1")
+		if not uci_set("doanduy_mwan.main=mwan") or
+		   not uci_set("doanduy_mwan.main.enabled=" .. (enable and "1" or "0")) then
+			uci_revert("doanduy_mwan")
+			return { success = false, message = "Lỗi thiết lập UCI doanduy_mwan!" }
+		end
+		if enable then
+			if uci_get("doanduy_mwan.main.mode") == "" and not uci_set("doanduy_mwan.main.mode=balance") then
+				uci_revert("doanduy_mwan"); return { success = false, message = "Lỗi ghi mode mặc định!" }
+			end
+			if uci_get("doanduy_mwan.main.ipv6_mode") == "" and not uci_set("doanduy_mwan.main.ipv6_mode=block_leak") then
+				uci_revert("doanduy_mwan"); return { success = false, message = "Lỗi ghi ipv6_mode mặc định!" }
+			end
+		end
+		if not uci_commit("doanduy_mwan") then
+			uci_revert("doanduy_mwan")
+			return { success = false, message = "Lỗi ghi UCI /etc/config/doanduy_mwan!" }
+		end
+		if enable then
+			exec_argv("/etc/init.d/doanduy_mwan", { "enable" })
+			local ok = exec_argv("/etc/init.d/doanduy_mwan", { "restart" })
+			if not ok then
+				return { success = false, message = "Đã bật UCI nhưng khởi động dịch vụ doanduy_mwan thất bại!" }
+			end
+			return { success = true, enabled = true, message = "Đã BẬT Gộp Băng Thông Tự Động (v" .. VERSION .. ")!" }
+		else
+			exec_argv("/etc/init.d/doanduy_mwan", { "disable" })
+			local ok = exec_argv("/etc/init.d/doanduy_mwan", { "stop" })
+			if not ok then
+				return { success = false, message = "Đã tắt UCI nhưng dừng dịch vụ gặp lỗi!" }
+			end
+			return { success = true, enabled = false, message = "Đã TẮT Gộp Băng Thông và dọn sạch bảng định tuyến!" }
+		end
+	end)
+end
+
+local function handle_set_config(req)
+	if type(req) ~= "table" then
+		return { success = false, message = "Dữ liệu JSON không hợp lệ!" }
+	end
+
+	-- Validate ALL provided fields BEFORE mutating UCI!
+	if req.mode ~= nil and req.mode ~= "" then
+		if req.mode ~= "balance" and req.mode ~= "failover" and req.mode ~= "sticky" then
+			return { success = false, message = "Chế độ mode không hợp lệ!" }
+		end
+	end
+	if req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then
+		if req.ipv6_mode ~= "block_leak" and req.ipv6_mode ~= "passthrough" then
+			return { success = false, message = "Chế độ ipv6_mode không hợp lệ!" }
+		end
+	end
+	if req.mss_clamp ~= nil and req.mss_clamp ~= "" then
+		if req.mss_clamp ~= "0" and req.mss_clamp ~= "1" then
+			return { success = false, message = "Tham số mss_clamp không hợp lệ!" }
+		end
+	end
+	if req.game_wan ~= nil and req.game_wan ~= "" and not is_safe_name(req.game_wan) then
+		return { success = false, message = "Tên WAN Gaming không hợp lệ!" }
+	end
+	if req.bank_wan ~= nil and req.bank_wan ~= "" and not is_safe_name(req.bank_wan) then
+		return { success = false, message = "Tên WAN Ngân hàng không hợp lệ!" }
+	end
+	if req.banking_hold_sec ~= nil and req.banking_hold_sec ~= "" then
+		local hs = tonumber(req.banking_hold_sec)
+		if not hs or hs < 0 or hs > 300 or math.floor(hs) ~= hs then
+			return { success = false, message = "Thời gian giữ Banking phải từ 0 đến 300 giây!" }
+		end
+	end
+
+	local parsed_game_hosts = nil
+	if req.game_hosts ~= nil then
+		parsed_game_hosts = {}
+		for tok in tostring(req.game_hosts):gmatch("[^%s,;]+") do
+			if not is_ipv4(tok) then
+				return { success = false, message = "IP máy Game không hợp lệ: " .. tok }
+			end
+			parsed_game_hosts[#parsed_game_hosts + 1] = tok
+		end
+	end
+
+	local parsed_bank_hosts = nil
+	if req.banking_hosts ~= nil then
+		parsed_bank_hosts = {}
+		for tok in tostring(req.banking_hosts):gmatch("[^%s,;]+") do
+			if not is_ipv4(tok) then
+				return { success = false, message = "IP máy Ngân hàng không hợp lệ: " .. tok }
+			end
+			parsed_bank_hosts[#parsed_bank_hosts + 1] = tok
+		end
+	end
+
+	local parsed_weights = nil
+	if req.weights ~= nil and req.weights ~= "" then
+		parsed_weights = {}
+		for kv in tostring(req.weights):gmatch("[^,]+") do
+			local k, w = kv:match("^([A-Za-z0-9_]+)=(%d+)$")
+			local wn = tonumber(w)
+			if not k or not wn or wn < 1 or wn > 10 then
+				return { success = false, message = "Trọng số không hợp lệ: " .. kv }
+			end
+			parsed_weights[#parsed_weights + 1] = { k = k, w = wn }
+		end
+	end
+
+	return with_rpcd_lock(function()
+		local prev_st = read_json_file(STATUS_FILE)
+		local prev_seq = (type(prev_st) == "table" and tonumber(prev_st.apply_seq)) or 0
+		local ok_all = uci_set("doanduy_mwan.main=mwan")
+		if ok_all and req.mode ~= nil and req.mode ~= "" then ok_all = uci_set("doanduy_mwan.main.mode=" .. req.mode) end
+		if ok_all and req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.ipv6_mode=" .. req.ipv6_mode) end
+		if ok_all and req.mss_clamp ~= nil and req.mss_clamp ~= "" then ok_all = uci_set("doanduy_mwan.main.mss_clamp=" .. req.mss_clamp) end
+		if ok_all and req.game_wan ~= nil then
+			if req.game_wan == "" then uci_del("doanduy_mwan.main.game_wan") else ok_all = uci_set("doanduy_mwan.main.game_wan=" .. req.game_wan) end
+		end
+		if ok_all and req.bank_wan ~= nil then
+			if req.bank_wan == "" then uci_del("doanduy_mwan.main.bank_wan") else ok_all = uci_set("doanduy_mwan.main.bank_wan=" .. req.bank_wan) end
+		end
+		if ok_all and req.banking_hold_sec ~= nil and req.banking_hold_sec ~= "" then
+			ok_all = uci_set("doanduy_mwan.main.banking_hold_sec=" .. tostring(tonumber(req.banking_hold_sec)))
+		end
+		if ok_all and parsed_game_hosts ~= nil then
+			uci_del("doanduy_mwan.main.game_host")
+			for _, ip in ipairs(parsed_game_hosts) do
+				if not uci_add_list("doanduy_mwan.main.game_host=" .. ip) then ok_all = false; break end
+			end
+		end
+		if ok_all and parsed_bank_hosts ~= nil then
+			uci_del("doanduy_mwan.main.banking_host")
+			for _, ip in ipairs(parsed_bank_hosts) do
+				if not uci_add_list("doanduy_mwan.main.banking_host=" .. ip) then ok_all = false; break end
+			end
+		end
+		if ok_all and parsed_weights ~= nil then
+			for _, item in ipairs(parsed_weights) do
+				if not uci_set("doanduy_mwan.wan_" .. item.k .. "=wan") or
+				   not uci_set("doanduy_mwan.wan_" .. item.k .. ".weight=" .. tostring(item.w)) then
+					ok_all = false; break
+				end
+			end
+		end
+		if not ok_all or not uci_commit("doanduy_mwan") then
+			uci_revert("doanduy_mwan")
+			return { success = false, message = "Lỗi ghi UCI /etc/config/doanduy_mwan!" }
+		end
+		if uci_get("doanduy_mwan.main.enabled") == "1" then
+			local ok = exec_argv("/etc/init.d/doanduy_mwan", { "reload" })
+			if not ok then
+				return { success = false, message = "Đã lưu UCI nhưng gửi lệnh nạp lại daemon thất bại!" }
+			end
+			-- Wait synchronously until daemon increments apply_seq with policy_ok=true!
+			local applied = wait_daemon_applied(prev_seq, req.mode, 8000)
+			if not applied then
+				return { success = false, message = "Đã gửi reload nhưng daemon chưa xác nhận áp dụng kịp trong 8 giây!" }
+			end
+		end
+		return { success = true, applied = true, message = "Đã lưu cấu hình và áp dụng thành công!" }
+	end)
+end
+
+local function map_ubus_enc(enc)
+	if type(enc) ~= "table" or not enc.enabled then return "none", "Open" end
+	local has_sae, has_psk, has_w2, has_w3 = false, false, false, false
+	if type(enc.authentication) == "table" then
+		for _, a in ipairs(enc.authentication) do
+			if a == "sae" then has_sae = true end
+			if a == "psk" then has_psk = true end
+		end
+	end
+	if type(enc.wpa) == "table" then
+		for _, w in ipairs(enc.wpa) do
+			if w == 2 then has_w2 = true end
+			if w == 3 then has_w3 = true end
+		end
+	end
+	if has_sae and has_psk then return "sae-mixed", "WPA2/WPA3" end
+	if has_sae or has_w3 then return "sae", "WPA3-SAE" end
+	if has_w2 or has_psk then return "psk2", "WPA2-PSK" end
+	return "psk2", "Encrypted"
+end
+
+-- 100% structured ubus JSON Wi-Fi scan (ZERO shell, ZERO uci text parsing, ZERO Lua regex hacks!)
+local function handle_scan_wifi()
+	local wstat = ubus_json("network.wireless", "status", nil)
+	if type(wstat) ~= "table" then
+		return { success = false, aps = cjson.empty_array, message = "Không đọc được trạng thái wireless từ ubus!" }
+	end
+	local aps = {}
+	local seen = {}
+	local scan_ok = 0
+	local scan_attempted = 0
+	for radio_name, rdata in pairs(wstat) do
+		if is_safe_name(radio_name) and type(rdata) == "table" and type(rdata.interfaces) == "table" then
+			local band = (type(rdata.config) == "table" and tostring(rdata.config.band or "")) or ""
+			local scan_if = nil
+			for _, iface in ipairs(rdata.interfaces) do
+				if type(iface) == "table" and is_safe_name(iface.ifname) then
+					scan_if = iface.ifname
+					break
+				end
+			end
+			if scan_if then
+				scan_attempted = scan_attempted + 1
+				local sres = ubus_json("iwinfo", "scan", { device = scan_if })
+				if type(sres) == "table" and type(sres.results) == "table" then
+					scan_ok = scan_ok + 1
+					for _, ap in ipairs(sres.results) do
+						local ssid = ap.ssid
+						if type(ssid) == "string" and #ssid > 0 and not has_ctrl(ssid) then
+							local key = radio_name .. "\0" .. ssid
+							if not seen[key] then
+								seen[key] = true
+								local enc_uci, enc_lbl = map_ubus_enc(ap.encryption)
+								local b_str = band ~= "" and band or ((tonumber(ap.channel) or 0) > 14 and "5g" or "2g")
+								aps[#aps + 1] = {
+									device = radio_name,
+									band = b_str,
+									ssid = ssid,
+									bssid = tostring(ap.bssid or ""),
+									signal = tonumber(ap.signal) or -99,
+									channel = tonumber(ap.channel) or 0,
+									encryption = enc_uci,
+									encryption_label = enc_lbl
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if scan_attempted == 0 or scan_ok == 0 then
+		return { success = false, aps = cjson.empty_array, message = "Không thể quét Wi-Fi qua ubus iwinfo (kiểm tra gói rpcd-mod-iwinfo hoặc radio đang tắt)!" }
+	end
+	table.sort(aps, function(a, b) return (a.signal or -99) > (b.signal or -99) end)
+	if #aps == 0 then aps = cjson.empty_array end
+	return { success = true, aps = aps }
+end
+
+local function handle_set_wifi_uplink(req)
+	if type(req) ~= "table" or (req.action ~= "connect" and req.action ~= "disconnect") then
+		return { success = false, message = "Hành động action không hợp lệ!" }
+	end
+	return with_rpcd_lock(function()
+		if req.action == "disconnect" then
+			uci_del("wireless.mwan_sta")
+			uci_del("network.mwan_wifi")
+			local zi = find_wan_zone_idx()
+			if zi then uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi") end
+			if not uci_commit("wireless") or not uci_commit("network") or not uci_commit("firewall") then
+				uci_revert("wireless"); uci_revert("network"); uci_revert("firewall")
+				return { success = false, message = "Lỗi lưu cấu hình khi ngắt Wi-Fi Uplink!" }
+			end
+			-- Execute WAN-side reload synchronously inside RPCD lock to prevent concurrent reload races!
+			local ok1 = exec_argv("/sbin/wifi", { "reload" })
+			local ok2 = exec_argv("/etc/init.d/network", { "reload" })
+			local ok3 = exec_argv("/etc/init.d/firewall", { "reload" })
+			if not ok1 or not ok2 or not ok3 then
+				return { success = false, message = "Đã xóa UCI nhưng reload wifi/network/firewall gặp lỗi!" }
+			end
+			return { success = true, message = "Đã ngắt kết nối sóng Wi-Fi/Mesh Uplink (mwan_wifi)!" }
+		end
+
+		local dev = req.device
+		local ssid = req.ssid
+		local key = req.key or ""
+		local enc = req.encryption or "psk2"
+
+		if not is_safe_name(dev) then
+			return { success = false, message = "Tên radio không hợp lệ!" }
+		end
+		-- Verify radio actually exists in ubus network.wireless status
+		local wstat = ubus_json("network.wireless", "status", nil)
+		if type(wstat) ~= "table" or type(wstat[dev]) ~= "table" then
+			return { success = false, message = "Radio không tồn tại trên thiết bị: " .. tostring(dev) }
+		end
+		if type(ssid) ~= "string" or #ssid == 0 or #ssid > 32 or has_ctrl(ssid) then
+			return { success = false, message = "Tên Wi-Fi (SSID) không hợp lệ!" }
+		end
+		if type(key) ~= "string" or #key > 64 or has_ctrl(key) then
+			return { success = false, message = "Mật khẩu Wi-Fi chứa ký tự không hợp lệ!" }
+		end
+		if enc ~= "none" and enc ~= "psk2" and enc ~= "sae" and enc ~= "sae-mixed" then
+			return { success = false, message = "Chuẩn mã hóa Wi-Fi không hợp lệ!" }
+		end
+		if enc ~= "none" and #key < 8 then
+			return { success = false, message = "Mật khẩu WPA2/WPA3 phải có ít nhất 8 ký tự!" }
+		end
+
+		local ok_w = uci_set("network.mwan_wifi=interface")
+			and uci_set("network.mwan_wifi.proto=dhcp")
+			and uci_set("network.mwan_wifi.metric=30")
+			and uci_set("network.mwan_wifi.peerdns=0")
+
+		local zi = find_wan_zone_idx()
+		if ok_w and zi then
+			uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
+			ok_w = uci_add_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
+		end
+
+		ok_w = ok_w and uci_set("wireless.mwan_sta=wifi-iface")
+			and uci_set("wireless.mwan_sta.device=" .. dev)
+			and uci_set("wireless.mwan_sta.mode=sta")
+			and uci_set("wireless.mwan_sta.network=mwan_wifi")
+			and uci_set("wireless.mwan_sta.ssid=" .. ssid)
+			and uci_set("wireless.mwan_sta.encryption=" .. enc)
+			and uci_set("wireless.mwan_sta.disabled=0")
+		if ok_w then
+			if enc == "none" then
+				uci_del("wireless.mwan_sta.key")
+			else
+				ok_w = uci_set("wireless.mwan_sta.key=" .. key)
+			end
+		end
+
+		if not ok_w or not uci_commit("network") or not uci_commit("firewall") or not uci_commit("wireless") then
+			uci_revert("network"); uci_revert("firewall"); uci_revert("wireless")
+			return { success = false, message = "Lỗi ghi cấu hình UCI cho Wi-Fi Uplink!" }
+		end
+
+		local wed_warn = (trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "") == "Y")
+		local ok1 = exec_argv("/sbin/wifi", { "reload" })
+		local ok2 = exec_argv("/etc/init.d/network", { "reload" })
+		local ok3 = exec_argv("/etc/init.d/firewall", { "reload" })
+		if not ok1 or not ok2 or not ok3 then
+			return { success = false, message = "Đã lưu UCI Wi-Fi Uplink nhưng reload wifi/network/firewall gặp lỗi!" }
+		end
+
+		return {
+			success = true,
+			wed_warning = wed_warn,
+			ssid = ssid,
+			message = wed_warn
+				and "Đang kết nối Wi-Fi Uplink. Lưu ý: driver mt7915e đang bật WED=Y, có thể chặn RX chế độ STA trên MT798x nếu chưa tắt wed_enable=N."
+				or "Đang kết nối sóng Wi-Fi/Mesh vào Multi-WAN (mwan_wifi)!"
+		}
+	end)
+end
+
+local function handle_fix_subnet(req)
+	if type(req) ~= "table" or not is_private_ipv4(req.new_lan_ip) then
+		return { success = false, message = "Bắt buộc cung cấp IP LAN nội bộ hợp lệ (192.168.x.x / 10.x.x.x / 172.16-31.x.x)!" }
+	end
+	return with_rpcd_lock(function()
+		local new_ip = req.new_lan_ip
+		local ok_s = uci_set("network.lan.ipaddr=" .. new_ip)
+		local lan_mask = uci_get("network.lan.netmask")
+		if ok_s and (lan_mask == "" or lan_mask == "255.255.255.0") and uci_get("network.lan_rescue") ~= "" then
+			local pfx = new_ip:match("^(%d+%.%d+%.%d+)%.%d+$")
+			if pfx then ok_s = uci_set("network.lan_rescue.ipaddr=" .. pfx .. ".254") end
+		end
+		if not ok_s or not uci_commit("network") then
+			uci_revert("network")
+			return { success = false, message = "Lỗi ghi UCI /etc/config/network!" }
+		end
+		spawn_bg_argv("/etc/init.d/network", { "reload" })
+		spawn_bg_argv("/etc/init.d/dnsmasq", { "restart" })
+		return {
+			success = true,
+			async_reload = true,
+			new_ip = new_ip,
+			message = "Đã lưu IP LAN mới " .. new_ip .. " và đang nạp lại mạng. Vui lòng truy cập lại địa chỉ mới sau 5 giây."
+		}
+	end)
+end
+
+local cmd = arg[1]
+if cmd == "list" then
+	json_out({
+		status = {},
+		toggle = { enabled = "string" },
+		setConfig = {
+			mode = "string", ipv6_mode = "string", mss_clamp = "string",
+			game_wan = "string", bank_wan = "string", banking_hold_sec = "string",
+			game_hosts = "string", banking_hosts = "string", weights = "string"
+		},
+		scanWifi = {},
+		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string" },
+		fixSubnet = { new_lan_ip = "string" }
+	})
+elseif cmd == "call" then
+	local method = arg[2]
+	local raw = io.read("*a") or ""
+	local req = (trim(raw) ~= "") and cjson.decode(raw) or {}
+	if method == "status" then
+		json_out(handle_status())
+	elseif method == "toggle" then
+		json_out(handle_toggle(req))
+	elseif method == "setConfig" then
+		json_out(handle_set_config(req))
+	elseif method == "scanWifi" then
+		json_out(handle_scan_wifi())
+	elseif method == "setWifiUplink" then
+		json_out(handle_set_wifi_uplink(req))
+	elseif method == "fixSubnet" then
+		json_out(handle_fix_subnet(req))
+	else
+		json_out({ success = false, message = "Unknown method" })
+	end
+end

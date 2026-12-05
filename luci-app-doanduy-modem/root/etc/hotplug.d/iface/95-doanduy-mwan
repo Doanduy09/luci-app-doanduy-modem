@@ -1,0 +1,8 @@
+#!/bin/sh
+# Wake DOANDUY Multi-WAN daemon immediately on interface up/down/update
+
+case "$ACTION" in
+    ifup|ifdown|ifupdate)
+        [ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
+        ;;
+esac

@@ -12,11 +12,12 @@
 			"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 			"doanduy.opt": [ "status" ],
 			"doanduy.mesh": [ "status", "getDetails" ],
+			"doanduy.mwan": [ "status" ],
 			"doanduy.smarthome": [ "status" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan" ]
 		},
 		"write": {
 			"ubus": {
@@ -29,10 +30,11 @@
 				"doanduy.vault": [ "get", "save", "scanCameras", "scanNas", "testNas", "testTelegram" ],
 				"doanduy.opt": [ "*" ],
 				"doanduy.mesh": [ "*" ],
+				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet" ],
 				"doanduy.smarthome": [ "*" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan" ]
 		}
 	}
 }

@@ -8,12 +8,12 @@ chmod +x /usr/bin/duydoan5g_dialer.sh 2>/dev/null
 chmod +x /usr/bin/read_pcie_sms.lua 2>/dev/null
 chmod +x /usr/bin/smart_modem_watchdog.sh 2>/dev/null
 chmod +x /usr/bin/modem_lock_run 2>/dev/null
-chmod +x /usr/bin/adshield /usr/bin/auto_mesh /usr/bin/clean_dns.sh /usr/bin/remote_web_tunnel.sh /usr/bin/doanduy_remote_auto.sh /usr/bin/doanduy_pkg_helper.sh /usr/bin/send_telegram /usr/bin/device_opt.sh /usr/bin/cctv_bot_daemon.sh /usr/bin/cloud_cam_recorder_daemon.sh 2>/dev/null
+chmod +x /usr/bin/adshield /usr/bin/auto_mesh /usr/bin/doanduy_mwan /usr/bin/clean_dns.sh /usr/bin/remote_web_tunnel.sh /usr/bin/doanduy_remote_auto.sh /usr/bin/doanduy_pkg_helper.sh /usr/bin/send_telegram /usr/bin/device_opt.sh /usr/bin/cctv_bot_daemon.sh /usr/bin/cloud_cam_recorder_daemon.sh 2>/dev/null
 chmod +x /usr/bin/logall /usr/bin/imei /usr/bin/restart_wwan /usr/bin/logchan 2>/dev/null
 chmod +x /usr/libexec/rpcd/luci.sms-status 2>/dev/null
 chmod +x /usr/libexec/rpcd/modem_ctrl 2>/dev/null
-chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.smarthome 2>/dev/null
-chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr 2>/dev/null
+chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.mwan /usr/libexec/rpcd/doanduy.smarthome 2>/dev/null
+chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan 2>/dev/null
 /etc/init.d/cloud_cam_nvr enable >/dev/null 2>&1 || true
 chmod +x /lib/netifd/proto/duydoan5g.sh 2>/dev/null
 chmod +x /usr/libexec/doanduy_mesh_button.sh /usr/libexec/doanduy_evsw_watch.lua /etc/rc.button/BTN_9 /etc/rc.button/BTN_0 2>/dev/null
@@ -254,7 +254,7 @@ else
 fi
 chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /usr/bin/doanduy_remote_auto.sh 2>/dev/null
 for vf in /usr/share/ucode/luci/version.uc /usr/lib/lua/luci/version.lua; do
-	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r72/g' "$vf" 2>/dev/null || true
+	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r74/g' "$vf" 2>/dev/null || true
 done
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
