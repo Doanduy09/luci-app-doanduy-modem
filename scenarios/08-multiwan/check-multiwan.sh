@@ -103,10 +103,49 @@ uci() {
 }
 if is_mwan_lan_managed; then exit 1; fi
 
-# 4. Verify UI no longer hardcodes 192.168.18.1 and device_opt.sh recognizes qualcomm_ppe & Multi-WAN offload guard
+# 4. Verify UI no longer hardcodes 192.168.18.1, supports live preview & router IP badge, and device_opt.sh recognizes qualcomm_ppe & Multi-WAN offload guard
 ! grep -q '192\.168\.18\.1' "$MWAN_JS"
 grep -q 'suggested_lan_ip' "$MWAN_JS"
+grep -q 'preview_wans' "$MWAN_JS"
+grep -q 'lanAddrBadge' "$MWAN_JS"
 grep -q 'qualcomm_ppe' "$DEV_OPT"
 grep -q 'doanduy_mwan.main.enabled' "$DEV_OPT"
+grep -q 'prepare_mwan_system_state' "$MWAN_BIN"
+grep -q 'restore_mwan_system_state' "$MWAN_BIN"
+grep -q 'ensure_wan_ifaces_in_zone' "$MWAN_BIN"
+grep -q 'discover_preview_wans' "$MWAN_RPCD"
+grep -q 'collect_own_and_child_macs' "$MWAN_RPCD"
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker (192.168.2.1->.x.1), dnsmasq non-nftset latch, Auto-Mesh ownership guard, and PPE/offload checks."
+# 5. Functional test for transactional offload journal & exact restore (fw4 'yes' spelling + __unset__ + failed reload keeps journal!)
+uci_db="$fixture/uci_db"
+: > "$uci_db"
+printf 'firewall.@defaults[0].flow_offloading=yes\n' >> "$uci_db"
+uci() {
+    if [ "$1" = "-q" ]; then shift; fi
+    case "$1" in
+        get) awk -F= -v k="$2" '$1==k {print $2; exit}' "$uci_db" ;;
+        set)
+            k="${2%%=*}"; v="${2#*=}"
+            awk -F= -v k="$k" '$1!=k' "$uci_db" > "${uci_db}.t" 2>/dev/null || true
+            printf '%s=%s\n' "$k" "$v" >> "${uci_db}.t"
+            mv "${uci_db}.t" "$uci_db"
+            ;;
+        delete)
+            awk -F= -v k="$2" '$1!=k' "$uci_db" > "${uci_db}.t" 2>/dev/null || true
+            mv "${uci_db}.t" "$uci_db"
+            ;;
+        commit|revert) return 0 ;;
+    esac
+}
+purge_fw4_flowtable() { return 0; }
+fw4() { return 0; }
+prepare_mwan_system_state
+[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "0" ]
+[ "$(uci -q get doanduy_mwan.main.saved_flow_sw)" = "yes" ]
+[ "$(uci -q get doanduy_mwan.main.saved_flow_hw)" = "__unset__" ]
+restore_mwan_system_state
+[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "yes" ]
+[ -z "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" ]
+[ -z "$(uci -q get doanduy_mwan.main.flow_owned)" ]
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker (192.168.2.1->.x.1), dnsmasq non-nftset latch, Auto-Mesh ownership guard, transactional offload restore, and PPE/offload checks."

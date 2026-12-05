@@ -6,7 +6,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-VERSION="2.5.0"
+VERSION="2.6.0"
 RUN_DIR="/var/run/doanduy_mwan"
 LOG_FILE="${RUN_DIR}/mwan.log"
 STATUS_JSON="${RUN_DIR}/status.json"
@@ -36,6 +36,7 @@ PUBIP_STALE_MAX=300
 MSS_CLAMP="1"
 AUTO_LAN_SHIFT="1"
 SUGGESTED_LAN_IP=""
+SETUP_PHASE="idle"
 GAME_WAN=""
 BANK_WAN=""
 PASSWALL_MARK="0x50005732"
@@ -494,13 +495,262 @@ auto_shift_lan_if_collided() {
     mono_s > "$RUN_DIR/lan_shift_ts"
     log_evt "lan_auto_shifted old=$cur_ip new=$new_ip collisions=[$SUBNET_COLLISIONS]"
     (
-        sleep 2
+        sleep 3
         /etc/init.d/network reload >/dev/null 2>&1 || true
         sleep 2
         lock_dnsmasq_restart || true
         /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
     ) </dev/null >/dev/null 2>&1 8>&- 9>&- &
     return 0
+}
+
+is_fw4_true() {
+    case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+        1|on|true|yes|enabled) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Transactional offload & firewall zone manager (journaled in /etc/config/doanduy_mwan for crash-safe restore)
+prepare_mwan_system_state() {
+    SETUP_PHASE="preparing_firewall_offload"
+    if [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+        cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
+        cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+        [ -z "$cur_sw" ] && cur_sw="__unset__"
+        [ -z "$cur_hw" ] && cur_hw="__unset__"
+        if ! uci -q set doanduy_mwan.main=mwan || \
+           ! uci -q set "doanduy_mwan.main.saved_flow_sw=${cur_sw}" || \
+           ! uci -q set "doanduy_mwan.main.saved_flow_hw=${cur_hw}" || \
+           ! uci -q set doanduy_mwan.main.flow_owned='1' || \
+           ! uci commit doanduy_mwan 2>/dev/null; then
+            uci -q revert doanduy_mwan 2>/dev/null || true
+            log_evt "ERR offload_journal_commit_failed"
+            return 1
+        fi
+    fi
+    cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
+    cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+    if is_fw4_true "$cur_sw" || is_fw4_true "$cur_hw"; then
+        if uci -q set firewall.@defaults[0].flow_offloading='0' && \
+           uci -q set firewall.@defaults[0].flow_offloading_hw='0' && \
+           uci commit firewall 2>/dev/null; then
+            log_evt "offload_disabled_for_mwan saved_sw=$(uci -q get doanduy_mwan.main.saved_flow_sw 2>/dev/null) saved_hw=$(uci -q get doanduy_mwan.main.saved_flow_hw 2>/dev/null)"
+        else
+            uci -q revert firewall 2>/dev/null || true
+            log_evt "ERR firewall_offload_commit_failed"
+            return 1
+        fi
+    fi
+    # Always reconcile live flowtable & ECM on startup whenever journal is owned (handles crash-after-commit!)
+    if [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+        purge_fw4_flowtable "mwan_start_offload_reconcile" || true
+        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+    fi
+    return 0
+}
+
+ensure_wan_ifaces_in_zone() {
+    wan_zi=""
+    zi=0
+    while [ "$zi" -lt 16 ]; do
+        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+        [ -z "$zn" ] && break
+        [ "$zn" = "wan" ] && { wan_zi="$zi"; break; }
+        zi=$((zi + 1))
+    done
+    [ -n "$wan_zi" ] || return 0
+
+    all_zone_nets=""
+    all_zone_devs=""
+    zi=0
+    while [ "$zi" -lt 16 ]; do
+        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+        [ -z "$zn" ] && break
+        for nif in $(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null); do
+            all_zone_nets="$all_zone_nets $nif"
+        done
+        for zdv in $(uci -q get "firewall.@zone[${zi}].device" 2>/dev/null); do
+            all_zone_devs="$all_zone_devs $zdv"
+        done
+        zi=$((zi + 1))
+    done
+
+    fw_need_reload=0
+    [ "$(uci -q get doanduy_mwan.main.fw_reload_pending 2>/dev/null)" = "1" ] && fw_need_reload=1
+    owned_now=$(uci -q get doanduy_mwan.main.owned_wan_zone_iface 2>/dev/null)
+
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] || [ "$ubus_up" != "1" ] && continue
+        is_safe_name "$iface" || continue
+        case " $all_zone_nets " in
+            *" $iface "*) continue ;;
+        esac
+        if [ -n "$dev" ]; then
+            case " $all_zone_devs " in
+                *" $dev "*) continue ;;
+            esac
+        fi
+        # Respect netifd-supplied dynamic firewall zone assignment if already present
+        net_zone=$(ubus call "network.interface.${iface}" status 2>/dev/null | jsonfilter -e '@.data.zone' 2>/dev/null)
+        [ -n "$net_zone" ] && continue
+
+        # Commit ownership record FIRST so power loss never orphans firewall membership
+        case " $owned_now " in
+            *" $iface "*) ;;
+            *)
+                if ! uci -q set doanduy_mwan.main=mwan || \
+                   ! uci -q add_list "doanduy_mwan.main.owned_wan_zone_iface=${iface}" || \
+                   ! uci -q set doanduy_mwan.main.fw_reload_pending='1' || \
+                   ! uci commit doanduy_mwan 2>/dev/null; then
+                    uci -q revert doanduy_mwan 2>/dev/null || true
+                    log_evt "ERR wan_zone_journal_commit_failed iface=$iface"
+                    continue
+                fi
+                owned_now="$owned_now $iface"
+                ;;
+        esac
+        if uci -q add_list "firewall.@zone[${wan_zi}].network=${iface}" && uci commit firewall 2>/dev/null; then
+            all_zone_nets="$all_zone_nets $iface"
+            fw_need_reload=1
+            log_evt "fw_wan_zone_attached iface=$iface dev=$dev"
+        else
+            uci -q revert firewall 2>/dev/null || true
+            log_evt "ERR fw_wan_zone_commit_failed iface=$iface"
+        fi
+    done <<EOF_FWZ
+$WAN_LIST
+EOF_FWZ
+    if [ "$fw_need_reload" = "1" ]; then
+        if fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1; then
+            uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
+            uci commit doanduy_mwan 2>/dev/null || true
+        else
+            uci -q set doanduy_mwan.main.fw_reload_pending='1' 2>/dev/null || true
+            uci commit doanduy_mwan 2>/dev/null || true
+            log_evt "WARN fw_wan_zone_reload_retry_pending"
+        fi
+    fi
+}
+
+restore_mwan_system_state() {
+    fw_touched=0
+    restore_ok=1
+    owned_ifaces=$(uci -q get doanduy_mwan.main.owned_wan_zone_iface 2>/dev/null)
+    flow_owned=$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)
+    [ -n "$owned_ifaces" ] || [ "$flow_owned" = "1" ] || return 0
+
+    if [ -n "$owned_ifaces" ]; then
+        zi=0
+        while [ "$zi" -lt 16 ]; do
+            zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+            [ -z "$zn" ] && break
+            if [ "$zn" = "wan" ]; then
+                cur_wnets=$(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null)
+                for oif in $owned_ifaces; do
+                    is_safe_name "$oif" || continue
+                    case " $cur_wnets " in
+                        *" $oif "*)
+                            uci -q del_list "firewall.@zone[${zi}].network=${oif}" || restore_ok=0
+                            fw_touched=1
+                            ;;
+                    esac
+                done
+                break
+            fi
+            zi=$((zi + 1))
+        done
+    fi
+    if [ "$flow_owned" = "1" ]; then
+        sw=$(uci -q get doanduy_mwan.main.saved_flow_sw 2>/dev/null)
+        hw=$(uci -q get doanduy_mwan.main.saved_flow_hw 2>/dev/null)
+        cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
+        cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+        if [ "$sw" = "__unset__" ]; then
+            if [ -n "$cur_sw" ]; then
+                uci -q delete firewall.@defaults[0].flow_offloading || restore_ok=0
+                fw_touched=1
+            fi
+        elif [ -n "$sw" ] && [ "$cur_sw" != "$sw" ]; then
+            uci -q set "firewall.@defaults[0].flow_offloading=${sw}" || restore_ok=0
+            fw_touched=1
+        fi
+        if [ "$hw" = "__unset__" ]; then
+            if [ -n "$cur_hw" ]; then
+                uci -q delete firewall.@defaults[0].flow_offloading_hw || restore_ok=0
+                fw_touched=1
+            fi
+        elif [ -n "$hw" ] && [ "$cur_hw" != "$hw" ]; then
+            uci -q set "firewall.@defaults[0].flow_offloading_hw=${hw}" || restore_ok=0
+            fw_touched=1
+        fi
+    fi
+
+    if [ "$restore_ok" = "1" ] && [ "$fw_touched" = "1" ]; then
+        if ! uci commit firewall 2>/dev/null; then
+            uci -q revert firewall 2>/dev/null || true
+            restore_ok=0
+            log_evt "ERR restore_firewall_commit_failed"
+        elif ! (fw4 reload >/dev/null 2>&1 || /etc/init.d/firewall reload >/dev/null 2>&1); then
+            restore_ok=0
+            log_evt "ERR restore_firewall_reload_failed"
+        fi
+    fi
+
+    # Clear recovery journal ONLY after firewall restore commit & reload both succeed!
+    if [ "$restore_ok" = "1" ]; then
+        uci -q delete doanduy_mwan.main.owned_wan_zone_iface 2>/dev/null || true
+        uci -q delete doanduy_mwan.main.flow_owned 2>/dev/null || true
+        uci -q delete doanduy_mwan.main.saved_flow_sw 2>/dev/null || true
+        uci -q delete doanduy_mwan.main.saved_flow_hw 2>/dev/null || true
+        uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
+        uci commit doanduy_mwan 2>/dev/null || true
+        [ "$fw_touched" = "1" ] && log_evt "mwan_system_state_restored"
+        return 0
+    fi
+    return 1
+}
+
+# Wake any idle physical WAN / saved mwan_wifi interfaces that already have link/config (never overriding admin-disabled or Auto-Mesh wired port!)
+wake_idle_wan_ifaces() {
+    mesh_reserved_devs=""
+    if [ -f /etc/config/doanduy_mesh_wired_wan ]; then
+        mwd=$(tr -d ' \r\n' < /etc/config/doanduy_mesh_wired_wan 2>/dev/null)
+        [ -n "$mwd" ] && mesh_reserved_devs="$mesh_reserved_devs $mwd"
+    fi
+    mud=$(uci -q get network.mesh_uplink.device 2>/dev/null)
+    [ -z "$mud" ] && mud=$(uci -q get network.mesh_uplink.ifname 2>/dev/null)
+    [ -n "$mud" ] && mesh_reserved_devs="$mesh_reserved_devs $mud"
+
+    for nif in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p'); do
+        case "$nif" in
+            wan|wan[0-9]*|wan_*|mwan_wifi) ;;
+            *) continue ;;
+        esac
+        case "$nif" in wan6|*_6) continue ;; esac
+        is_excluded_iface "$nif" && continue
+        is_fw4_true "$(uci -q get "network.${nif}.disabled" 2>/dev/null)" && continue
+        [ "$(uci -q get "network.${nif}.auto" 2>/dev/null)" = "0" ] && continue
+        st=$(ubus call "network.interface.${nif}" status 2>/dev/null)
+        [ "$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)" = "true" ] && continue
+        [ "$(echo "$st" | jsonfilter -e '@.pending' 2>/dev/null)" = "true" ] && continue
+        if [ "$nif" = "mwan_wifi" ]; then
+            is_fw4_true "$(uci -q get wireless.mwan_sta.disabled 2>/dev/null)" && continue
+            [ -n "$(uci -q get wireless.mwan_sta.ssid 2>/dev/null)" ] || continue
+            ubus call network.interface.mwan_wifi up >/dev/null 2>&1 || true
+            log_evt "auto_woke_iface iface=mwan_wifi"
+            continue
+        fi
+        pdev=$(uci -q get "network.${nif}.device" 2>/dev/null)
+        [ -z "$pdev" ] && pdev=$(uci -q get "network.${nif}.ifname" 2>/dev/null)
+        case " $mesh_reserved_devs " in
+            *" $pdev "*) continue ;;
+        esac
+        if is_safe_name "$pdev" && [ "$(cat "/sys/class/net/${pdev}/carrier" 2>/dev/null || echo 0)" = "1" ]; then
+            ubus call "network.interface.${nif}" up >/dev/null 2>&1 || true
+            log_evt "auto_woke_iface iface=$nif dev=$pdev carrier=1"
+        fi
+    done
 }
 
 is_lan_iface() {
@@ -632,6 +882,7 @@ discover_wans() {
     ensure_run_dir
     WAN_LIST=""
     SUBNET_COLLISIONS=""
+    seen_devs=""
 
     all_ifaces=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null)
     ordered=""
@@ -675,6 +926,14 @@ discover_wans() {
 
         [ -z "$gw4" ] && gw4="0.0.0.0"
         is_ipv4 "$gw4" || continue
+
+        # Check duplicate L3 underlay (reserve only after CIDR, LAN collision & slot checks pass!)
+        case " $seen_devs " in
+            *" $dev "*)
+                log_evt "INFO duplicate_underlay_skipped iface=$iface dev=$dev"
+                continue
+                ;;
+        esac
 
         wnet=$(calc_cidr "$ip4" "$mask")
         [ -z "$wnet" ] && continue
@@ -722,6 +981,7 @@ discover_wans() {
         fi
 
         idx=$(get_or_alloc_slot "$iface") || continue
+        seen_devs="$seen_devs $dev"
         write_meta "$iface" "$dev" "$ip4" "$mask" "$gw4" "$wnet" "$onlink"
         mark_hex=$(printf '0x%02x000000' "$idx")
         tbl_d=$((100 + idx))
@@ -1675,6 +1935,7 @@ write_status_json() {
     json_add_string "sha256" "$SCRIPT_SHA"
     json_add_string "updated" "$now_iso"
     json_add_string "mode" "$MODE"
+    json_add_string "setup_phase" "${SETUP_PHASE:-active}"
     json_add_string "ipv6_mode" "$IPV6_MODE"
     json_add_string "bitmask" "0x0f000000"
     json_add_string "passwall_mark" "$PASSWALL_MARK"
@@ -1756,6 +2017,7 @@ cleanup_locked() {
           "$RUN_DIR/up_list" "$RUN_DIR/bal_list" \
           "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_*
     rm -rf "$RUN_DIR"/probe_*
+    restore_mwan_system_state || true
     [ "$had_state" = "1" ] && log_evt "mwan_stopped clean=yes version=$VERSION"
 }
 
@@ -1781,8 +2043,14 @@ daemon_init_step() {
         cleanup_locked
         return 2
     fi
+    SETUP_PHASE="discovering_wans"
+    prepare_mwan_system_state
+    wake_idle_wan_ifaces
     discover_wans
-    auto_shift_lan_if_collided || true
+    ensure_wan_ifaces_in_zone
+    if auto_shift_lan_if_collided; then
+        SETUP_PHASE="shifting_lan_ip"
+    fi
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
         if [ "$ubus_up" = "1" ]; then
@@ -1828,6 +2096,7 @@ EOF_INIT2
         echo "1" > "$RUN_DIR/need_full_rebuild"
     fi
     setup_dnsmasq_banking || true
+    [ "$SETUP_PHASE" != "shifting_lan_ip" ] && SETUP_PHASE="active"
     write_status_json
     return 0
 }
@@ -1855,7 +2124,12 @@ daemon_tick_step() {
     fi
 
     discover_wans
-    auto_shift_lan_if_collided || true
+    ensure_wan_ifaces_in_zone
+    if auto_shift_lan_if_collided; then
+        SETUP_PHASE="shifting_lan_ip"
+    else
+        SETUP_PHASE="active"
+    fi
     cur_full_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
     cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
     LAST_FULL_SIG="$cur_full_sig"

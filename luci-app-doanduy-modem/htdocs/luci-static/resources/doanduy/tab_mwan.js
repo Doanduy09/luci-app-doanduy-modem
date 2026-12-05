@@ -10,7 +10,7 @@ var callMwanSetMode   = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig
 var callMwanSetWeights = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weights'], expect: {} });
 var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'ipv6_mode', 'mss_clamp', 'auto_lan_shift', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights'], expect: {} });
 var callMwanScanWifi  = rpc.declare({ object: 'doanduy.mwan', method: 'scanWifi', expect: {} });
-var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption'], expect: {} });
+var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption', 'bssid'], expect: {} });
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
 
 function txt(s) {
@@ -58,13 +58,36 @@ return baseclass.extend({
         var pane = E('div', { id: 'pane-mwan', style: 'display: none;' });
 
         var headerStatus = E('span', { style: 'font-size: 12.5px; font-weight: 700; padding: 4px 12px; border-radius: 999px; background: #e2e8f0; color: #334155;' }, [ txt('Đang tải...') ]);
+        var lanAddrBadge = E('a', {
+            href: '#',
+            style: 'display: none; margin-left: 8px; font-size: 12px; font-weight: 800; padding: 4px 11px; border-radius: 999px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; text-decoration: none;'
+        }, [ txt('') ]);
         var toggleBtn = E('button', {
             class: 'btn',
             style: 'padding: 10px 22px; font-weight: 800; font-size: 14px; border-radius: 10px; border: none; cursor: pointer; background: #2563eb; color: #ffffff;'
         }, [ txt('⚡ Bật Gộp Băng Thông') ]);
 
         var collisionBanner = E('div', { style: 'display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 12px; background: #fef2f2; border: 1.5px solid #ef4444; color: #991b1b;' });
+        var redirectBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; background: #dcfce7; border: 2px solid #059669; color: #064e3b; font-size: 13px; font-weight: 700;' });
         var shiftInfoBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #ecfdf5; border: 1.5px solid #10b981; color: #065f46; font-size: 12.5px; font-weight: 700;' });
+        var redirectTargetUrl = '';
+
+        function showLanRedirect(newIp, redirectUrl) {
+            if (!redirectUrl || !/^http:\/\/[0-9.]+\//.test(redirectUrl)) return;
+            redirectBanner.style.display = 'block';
+            clearEl(redirectBanner);
+            redirectBanner.appendChild(E('div', {}, [
+                txt('🛡️ Router đã tự đổi IP LAN sang ' + newIp + ' để tránh trùng Router nguồn. Tự chuyển trang sau 8 giây (nếu dùng PC/điện thoại hãy kết nối lại mạng của Router này):')
+            ]));
+            redirectBanner.appendChild(E('a', {
+                href: redirectUrl,
+                style: 'display: inline-block; margin-top: 8px; padding: 7px 14px; border-radius: 8px; background: #059669; color: #fff; text-decoration: none; font-weight: 800;'
+            }, [ txt('👉 Mở ngay ' + redirectUrl) ]));
+            if (redirectTargetUrl !== redirectUrl) {
+                redirectTargetUrl = redirectUrl;
+                setTimeout(function() { window.location.href = redirectUrl; }, 8000);
+            }
+        }
         var modeBar = E('div', { style: 'display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px;' });
         var summaryRow = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px;' });
         var wanGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 18px;' });
@@ -185,12 +208,23 @@ return baseclass.extend({
         toggleBtn.addEventListener('click', function() {
             var nextEn = !(currentData && currentData.enabled);
             toggleBtn.disabled = true;
+            ui.showModal(nextEn ? _('Đang tự động thiết lập Gộp Băng Thông A–Z') : _('Đang tắt Gộp Băng Thông'), [
+                E('p', { class: 'spinning' }, [ txt(nextEn
+                    ? 'Đang tự dò toàn bộ cổng WAN / SIM 5G / Wi-Fi, kiểm tra chống trùng IP LAN, cấu hình tường lửa & nftables...'
+                    : 'Đang gỡ bảng định tuyến Multi-WAN và khôi phục trạng thái hệ thống...') ])
+            ]);
             callMwanToggle(nextEn ? '1' : '0').then(function(res) {
+                ui.hideModal();
                 toggleBtn.disabled = false;
                 if (notifyRpc(res, 'Đã cập nhật trạng thái Multi-WAN!')) {
-                    setTimeout(refreshStatus, 2500);
+                    if (res && res.lan_shifted && res.redirect_url) {
+                        showLanRedirect(res.new_lan_ip || '', res.redirect_url);
+                    } else {
+                        setTimeout(refreshStatus, 2000);
+                    }
                 }
             }).catch(function(e) {
+                ui.hideModal();
                 toggleBtn.disabled = false;
                 ui.addNotification(null, E('p', {}, [ txt('Lỗi bật/tắt: ' + (e && e.message || e)) ]), 'danger');
             });
@@ -214,7 +248,8 @@ return baseclass.extend({
                     return;
                 }
                 scannedAps.forEach(function(ap, idx) {
-                    var label = '[' + String(ap.band || '?').toUpperCase() + ' CH' + String(ap.channel || 0) + ' • ' + String(ap.encryption_label || ap.encryption || '') + '] ' + String(ap.ssid || '') + ' (' + String(ap.signal || -99) + ' dBm)';
+                    var peerTag = ap.is_doanduy_peer ? '⭐ [DoanDuy/Mesh] ' : '';
+                    var label = peerTag + '[' + String(ap.band || '?').toUpperCase() + ' CH' + String(ap.channel || 0) + ' • ' + String(ap.encryption_label || ap.encryption || '') + '] ' + String(ap.ssid || '') + ' (' + String(ap.signal || -99) + ' dBm)';
                     wifiApSelect.appendChild(E('option', { value: String(idx) }, [ txt(label) ]));
                 });
             }).catch(function(e) {
@@ -232,10 +267,21 @@ return baseclass.extend({
             }
             var ap = scannedAps[idx];
             wifiConnBtn.disabled = true;
-            callMwanSetWifi('connect', ap.device, ap.ssid, wifiPassInp.value, ap.encryption || 'psk2').then(function(res) {
+            callMwanSetWifi('connect', ap.device, ap.ssid, wifiPassInp.value, ap.encryption || 'psk2', ap.bssid || '').then(function(res) {
                 wifiConnBtn.disabled = false;
                 if (notifyRpc(res, 'Đang kết nối Wi-Fi Uplink...')) {
-                    setTimeout(refreshStatus, 5000);
+                    if (!(currentData && currentData.enabled)) {
+                        callMwanToggle('1').then(function(tr) {
+                            notifyRpc(tr, 'Đã tự động BẬT Gộp Băng Thông với sóng Wi-Fi/Mesh vừa ghép!');
+                            if (tr && tr.lan_shifted && tr.redirect_url) {
+                                showLanRedirect(tr.new_lan_ip || '', tr.redirect_url);
+                            } else {
+                                setTimeout(refreshStatus, 4000);
+                            }
+                        }).catch(function() { setTimeout(refreshStatus, 5000); });
+                    } else {
+                        setTimeout(refreshStatus, 5000);
+                    }
                 }
             }).catch(function(e) {
                 wifiConnBtn.disabled = false;
@@ -245,7 +291,7 @@ return baseclass.extend({
 
         wifiDiscBtn.addEventListener('click', function() {
             wifiDiscBtn.disabled = true;
-            callMwanSetWifi('disconnect', '', '', '', '').then(function(res) {
+            callMwanSetWifi('disconnect', '', '', '', '', '').then(function(res) {
                 wifiDiscBtn.disabled = false;
                 if (notifyRpc(res, 'Đã ngắt Wi-Fi Uplink!')) {
                     setTimeout(refreshStatus, 3000);
@@ -264,20 +310,35 @@ return baseclass.extend({
             var st = res.status || {};
             var cfg = res.config || {};
             var sys = res.system || {};
-            var wans = Array.isArray(st.wans) ? st.wans : [];
+            var wans = Array.isArray(st.wans) && st.wans.length ? st.wans : (Array.isArray(res.preview_wans) ? res.preview_wans : []);
+            var isPreview = !(en && st.running) && !(Array.isArray(st.wans) && st.wans.length) && wans.length > 0;
             var nowMs = Date.now();
             var dtSec = lastTs > 0 ? (nowMs - lastTs) / 1000 : 0;
 
+            var phaseTxt = (st.setup_phase === 'shifting_lan_ip') ? ' • Đang đổi IP LAN chống trùng...' : ((st.setup_phase === 'discovering_wans' || st.setup_phase === 'preparing_firewall_offload') ? ' • Đang tự cấu hình...' : '');
             setText(headerStatus, en && st.running
-                ? ('🟢 ĐANG CHẠY v' + (st.version || '2.4.2') + ' • ' + (st.bal_wans || 0) + ' WAN Gộp / ' + (st.up_wans || 0) + ' WAN Sống')
-                : (en ? '🟡 Đang khởi động...' : '⚪ Đang Tắt (An toàn mặc định)'));
+                ? ('🟢 ĐANG CHẠY v' + (st.version || '2.6.0') + ' • ' + (st.bal_wans || 0) + ' WAN Gộp / ' + (st.up_wans || 0) + ' WAN Sống' + phaseTxt)
+                : (en ? '🟡 Đang khởi động...' : ('⚪ Đang Tắt' + (isPreview ? (' • Phát hiện ' + wans.length + ' WAN sẵn sàng gộp') : ' (An toàn mặc định)'))));
             headerStatus.style.background = (en && st.running) ? '#dcfce7' : '#f1f5f9';
             headerStatus.style.color = (en && st.running) ? '#166534' : '#475569';
+
+            if (sys.lan_ip && /^\d+\.\d+\.\d+\.\d+$/.test(sys.lan_ip)) {
+                lanAddrBadge.style.display = 'inline-block';
+                lanAddrBadge.href = 'http://' + sys.lan_ip + '/cgi-bin/luci/admin/modem/control';
+                setText(lanAddrBadge, '📍 Địa chỉ Router: http://' + sys.lan_ip);
+            } else {
+                lanAddrBadge.style.display = 'none';
+            }
 
             setText(toggleBtn, en ? '⏹ Tắt Gộp Băng Thông' : '⚡ Bật Gộp Băng Thông');
             toggleBtn.style.background = en ? '#dc2626' : '#2563eb';
 
-            // Auto-shifted LAN notification banner
+            // Auto-shifted LAN notification banner + polling-driven redirect when shift occurs after Wi-Fi DHCP!
+            var curHost = String(window.location.hostname || '');
+            if (/^\d+\.\d+\.\d+\.\d+$/.test(curHost) && sys.lan_ip && /^\d+\.\d+\.\d+\.\d+$/.test(sys.lan_ip) && sys.lan_ip !== curHost &&
+                (st.setup_phase === 'shifting_lan_ip' || sys.lan_shifted_from === curHost)) {
+                showLanRedirect(sys.lan_ip, 'http://' + sys.lan_ip + '/cgi-bin/luci/admin/modem/control');
+            }
             if (sys.lan_shifted_from && sys.managed_lan_ip && sys.lan_ip === sys.managed_lan_ip) {
                 shiftInfoBanner.style.display = 'block';
                 setText(shiftInfoBanner, '🛡️ Multi-WAN đã tự động chuyển dải LAN từ ' + sys.lan_shifted_from + ' → ' + sys.lan_ip + '/24 để tránh trùng IP với Router/Modem nguồn (Auto-Mesh đã được đồng bộ giữ nguyên IP này).');
@@ -345,12 +406,13 @@ return baseclass.extend({
                 lastStats[w.iface] = { rx: parseFloat(w.rx_bytes || 0), tx: parseFloat(w.tx_bytes || 0) };
                 if (currentWeights[w.iface] === undefined) currentWeights[w.iface] = w.weight || 1;
 
+                var isReady = (w.state === 'READY');
                 var isUp = (w.state === 'UP' && w.ubus_up === 1);
                 var isStandby = isUp && w.dup_standby === 1;
-                var badgeText = !isUp ? '🔴 MẤT MẠNG' : (isStandby ? '🟡 DỰ PHÒNG (TRÙNG IP)' : '🟢 ĐANG GỘP');
-                var borderCol = !isUp ? '#ef4444' : (isStandby ? '#f59e0b' : '#10b981');
-                var bgBadge = !isUp ? '#fee2e2' : (isStandby ? '#fef3c7' : '#dcfce7');
-                var colBadge = !isUp ? '#991b1b' : (isStandby ? '#92400e' : '#166534');
+                var badgeText = isReady ? '🔵 SẴN SÀNG GỘP' : (!isUp ? '🔴 MẤT MẠNG' : (isStandby ? '🟡 DỰ PHÒNG (TRÙNG IP)' : '🟢 ĐANG GỘP'));
+                var borderCol = isReady ? '#3b82f6' : (!isUp ? '#ef4444' : (isStandby ? '#f59e0b' : '#10b981'));
+                var bgBadge = isReady ? '#dbeafe' : (!isUp ? '#fee2e2' : (isStandby ? '#fef3c7' : '#dcfce7'));
+                var colBadge = isReady ? '#1e40af' : (!isUp ? '#991b1b' : (isStandby ? '#92400e' : '#166534'));
 
                 var wtSel = E('select', {
                     style: 'padding: 3px 6px; border-radius: 6px; border: 1px solid #cbd5e1; font-weight: 700;',
@@ -443,10 +505,11 @@ return baseclass.extend({
         }, [
             E('div', {}, [
                 E('div', { style: 'font-size: 17px; font-weight: 850; color: #0f172a;' }, [ txt('🚀 Gộp Băng Thông Tự Động (Multi-WAN 1+1=2 & Auto-Failover)') ]),
-                E('div', { style: 'margin-top: 6px;' }, [headerStatus])
+                E('div', { style: 'margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;' }, [headerStatus, lanAddrBadge])
             ]),
             toggleBtn
         ]));
+        pane.appendChild(redirectBanner);
         pane.appendChild(shiftInfoBanner);
         pane.appendChild(collisionBanner);
         pane.appendChild(modeBar);

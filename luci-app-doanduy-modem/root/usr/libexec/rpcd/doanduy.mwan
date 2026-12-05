@@ -6,7 +6,7 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.5.0"
+local VERSION = "2.6.0"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"
@@ -203,6 +203,137 @@ local function find_wan_zone_idx()
 	return nil
 end
 
+local function is_fw4_true(v)
+	local s = trim(v):lower()
+	return s == "1" or s == "on" or s == "true" or s == "yes" or s == "enabled"
+end
+
+local function is_mac_addr(m)
+	if type(m) ~= "string" then return false end
+	local norm = trim(m):lower()
+	return #norm == 17 and norm:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") ~= nil
+end
+
+local function collect_own_and_child_macs()
+	local blocked = {}
+	local function add_mac(m, include_la_bit)
+		if not is_mac_addr(m) then return end
+		local norm = trim(m):lower()
+		blocked[norm] = true
+		if include_la_bit then
+			local b0 = tonumber(norm:sub(1, 2), 16)
+			if b0 then
+				local b0_alt = (math.floor(b0 / 2) % 2 == 1) and (b0 - 2) or (b0 + 2)
+				blocked[string.format("%02x", b0_alt) .. norm:sub(3)] = true
+			end
+		end
+	end
+	local ok_ls, net_dir = pcall(nixio_fs.dir, "/sys/class/net")
+	if ok_ls and net_dir then
+		for dev in net_dir do
+			local addr = read_file("/sys/class/net/" .. dev .. "/address")
+			if addr then add_mac(addr, true) end
+		end
+	end
+	local mst = ubus_json("doanduy.mesh", "status", nil)
+	if type(mst) == "table" and type(mst.peers) == "table" then
+		local my_ip = tostring(mst.local_ip or "")
+		for _, peer in ipairs(mst.peers) do
+			if type(peer) == "table" and my_ip ~= "" and tostring(peer.parent_ip or "") == my_ip then
+				if peer.mac then add_mac(peer.mac, true) end
+				if peer.bssid then add_mac(peer.bssid, false) end
+			end
+		end
+	end
+	return blocked
+end
+
+local function is_blocked_bssid(bssid, blocked)
+	if not is_mac_addr(bssid) then return false end
+	return blocked[trim(bssid):lower()] == true
+end
+
+-- Read-only live WAN preview when daemon is stopped (applies exact daemon UCI allowlist/denylist!)
+local function discover_preview_wans()
+	local dump = ubus_json("network.interface", "dump", nil)
+	if type(dump) ~= "table" or type(dump.interface) ~= "table" then
+		return cjson.empty_array
+	end
+	local lan_set = { loopback = true, lan = true, lan_rescue = true }
+	for zi = 0, 15 do
+		local zn = uci_get("firewall.@zone[" .. zi .. "].name")
+		if zn == "" then break end
+		if zn == "lan" then
+			local nets = uci_get("firewall.@zone[" .. zi .. "].network")
+			for nif in nets:gmatch("%S+") do lan_set[nif] = true end
+		end
+	end
+	local excl_set = {}
+	for tok in uci_get("doanduy_mwan.main.exclude_iface"):gmatch("%S+") do excl_set[tok] = true end
+	local incl_set = {}
+	local has_incl = false
+	for tok in uci_get("doanduy_mwan.main.include_iface"):gmatch("%S+") do
+		incl_set[tok] = true
+		has_incl = true
+	end
+	local seen_dev = {}
+	local out = {}
+	local idx = 0
+	for _, item in ipairs(dump.interface) do
+		local iface = tostring(item.interface or "")
+		local is_excl = lan_set[iface] or excl_set[iface]
+		if not is_excl then
+			if has_incl then
+				is_excl = not incl_set[iface]
+			else
+				is_excl = iface:match("^lan_") or iface == "wan6" or iface:match("_6$") or iface:match("_4$")
+					or iface:match("^tailscale") or iface:match("^wg") or iface:match("^tun") or iface:match("^tap")
+					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker")
+					or iface == "r1backhaul" or iface == "mesh_uplink" or iface:match("^mesh_")
+			end
+		end
+		if not is_excl and item.up == true then
+			local dev = tostring(item.l3_device or item.device or "")
+			local addrs = item["ipv4-address"]
+			local ip4 = (type(addrs) == "table" and addrs[1] and addrs[1].address) or ""
+			local mask = (type(addrs) == "table" and addrs[1] and tonumber(addrs[1].mask)) or 32
+			local gw4 = ""
+			if type(item.route) == "table" then
+				for _, r in ipairs(item.route) do
+					if r.target == "0.0.0.0" then
+						gw4 = tostring(r.nexthop or "0.0.0.0")
+						break
+					end
+				end
+			end
+			if dev ~= "" and is_ipv4(ip4) and gw4 ~= "" and not seen_dev[dev] then
+				seen_dev[dev] = true
+				idx = idx + 1
+				out[#out + 1] = {
+					id = idx,
+					iface = iface,
+					dev = dev,
+					ip = ip4,
+					mask = mask,
+					gw = gw4,
+					state = "READY",
+					ubus_up = 1,
+					dup_standby = 0,
+					weight = 1,
+					probe_score = 3,
+					rtt_ms = "-",
+					pub_ip = "",
+					mark = "-",
+					rx_bytes = trim(read_file("/sys/class/net/" .. dev .. "/statistics/rx_bytes") or "0"),
+					tx_bytes = trim(read_file("/sys/class/net/" .. dev .. "/statistics/tx_bytes") or "0")
+				}
+			end
+		end
+	end
+	if #out == 0 then return cjson.empty_array end
+	return out
+end
+
 local function handle_status()
 	local st = read_json_file(STATUS_FILE)
 	if type(st) ~= "table" then
@@ -210,6 +341,7 @@ local function handle_status()
 	elseif type(st.wans) ~= "table" or #st.wans == 0 then
 		st.wans = cjson.empty_array
 	end
+	local preview_wans = (st.running ~= true) and discover_preview_wans() or cjson.empty_array
 
 	local enabled = (uci_get("doanduy_mwan.main.enabled") == "1")
 	local mode = uci_get("doanduy_mwan.main.mode")
@@ -241,6 +373,7 @@ local function handle_status()
 		success = true,
 		enabled = enabled,
 		status = st,
+		preview_wans = preview_wans,
 		config = {
 			mode = mode,
 			ipv6_mode = ipv6_mode,
@@ -257,8 +390,8 @@ local function handle_status()
 			suggested_lan_ip = suggested_lan,
 			managed_lan_ip = uci_get("doanduy_mwan.main.managed_lan_ip"),
 			lan_shifted_from = uci_get("doanduy_mwan.main.lan_shifted_from"),
-			flow_sw = (uci_get("firewall.@defaults[0].flow_offloading") == "1"),
-			flow_hw = (uci_get("firewall.@defaults[0].flow_offloading_hw") == "1"),
+			flow_sw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading")),
+			flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw")),
 			wed_enable = wed_raw,
 			wifi_uplink_ssid = uci_get("wireless.mwan_sta.ssid"),
 			wifi_uplink_device = uci_get("wireless.mwan_sta.device")
@@ -291,12 +424,44 @@ local function handle_toggle(req)
 			return { success = false, message = "Lỗi ghi UCI /etc/config/doanduy_mwan!" }
 		end
 		if enable then
+			local prev_lan = uci_get("network.lan.ipaddr")
 			exec_argv("/etc/init.d/doanduy_mwan", { "enable" })
 			local ok = exec_argv("/etc/init.d/doanduy_mwan", { "restart" })
 			if not ok then
 				return { success = false, message = "Đã bật UCI nhưng khởi động dịch vụ doanduy_mwan thất bại!" }
 			end
-			return { success = true, enabled = true, message = "Đã BẬT Gộp Băng Thông Tự Động (v" .. VERSION .. ")!" }
+			-- Wait briefly (max 4.5s) for initial discovery, firewall/offload prep & any auto-LAN shift BEFORE network reloads!
+			local elapsed = 0
+			local st_now = nil
+			local cur_lan = prev_lan
+			while elapsed < 4500 do
+				cur_lan = uci_get("network.lan.ipaddr")
+				st_now = read_json_file(STATUS_FILE)
+				if cur_lan ~= "" and cur_lan ~= prev_lan then
+					break
+				end
+				if type(st_now) == "table" and st_now.running == true and (tonumber(st_now.apply_seq) or 0) > 0 then
+					break
+				end
+				nixio.nanosleep(0, 250000000)
+				elapsed = elapsed + 250
+			end
+			local lan_shifted = (cur_lan ~= "" and prev_lan ~= "" and cur_lan ~= prev_lan)
+			local up_c = (type(st_now) == "table" and tonumber(st_now.up_wans)) or 0
+			local bal_c = (type(st_now) == "table" and tonumber(st_now.bal_wans)) or 0
+			local msg = lan_shifted
+				and ("Đã BẬT Gộp Băng Thông & tự động đổi IP LAN chống trùng: " .. prev_lan .. " → " .. cur_lan .. " (tự chuyển trang sau 8 giây)!")
+				or ("Đã BẬT Gộp Băng Thông Tự Động v" .. VERSION .. " (" .. tostring(bal_c) .. " WAN gộp / " .. tostring(up_c) .. " WAN sống)!")
+			return {
+				success = true,
+				enabled = true,
+				lan_shifted = lan_shifted,
+				new_lan_ip = lan_shifted and cur_lan or "",
+				redirect_url = lan_shifted and ("http://" .. cur_lan .. "/cgi-bin/luci/admin/modem/control") or "",
+				up_wans = up_c,
+				bal_wans = bal_c,
+				message = msg
+			}
 		else
 			exec_argv("/etc/init.d/doanduy_mwan", { "disable" })
 			local ok = exec_argv("/etc/init.d/doanduy_mwan", { "stop" })
@@ -467,6 +632,8 @@ local function handle_scan_wifi()
 	end
 	local aps = {}
 	local seen = {}
+	local blocked_macs = collect_own_and_child_macs()
+	local mesh_ssid = uci_get("doanduy_mesh.mesh.ssid")
 	local scan_ok = 0
 	local scan_attempted = 0
 	for radio_name, rdata in pairs(wstat) do
@@ -486,21 +653,24 @@ local function handle_scan_wifi()
 					scan_ok = scan_ok + 1
 					for _, ap in ipairs(sres.results) do
 						local ssid = ap.ssid
-						if type(ssid) == "string" and #ssid > 0 and not has_ctrl(ssid) then
+						local bssid = tostring(ap.bssid or "")
+						if type(ssid) == "string" and #ssid > 0 and not has_ctrl(ssid) and not is_blocked_bssid(bssid, blocked_macs) then
 							local key = radio_name .. "\0" .. ssid
 							if not seen[key] then
 								seen[key] = true
 								local enc_uci, enc_lbl = map_ubus_enc(ap.encryption)
 								local b_str = band ~= "" and band or ((tonumber(ap.channel) or 0) > 14 and "5g" or "2g")
+								local is_peer = (ssid:match("^DOANDUY") ~= nil) or (mesh_ssid ~= "" and ssid == mesh_ssid)
 								aps[#aps + 1] = {
 									device = radio_name,
 									band = b_str,
 									ssid = ssid,
-									bssid = tostring(ap.bssid or ""),
+									bssid = bssid,
 									signal = tonumber(ap.signal) or -99,
 									channel = tonumber(ap.channel) or 0,
 									encryption = enc_uci,
-									encryption_label = enc_lbl
+									encryption_label = enc_lbl,
+									is_doanduy_peer = is_peer
 								}
 							end
 						end
@@ -512,7 +682,12 @@ local function handle_scan_wifi()
 	if scan_attempted == 0 or scan_ok == 0 then
 		return { success = false, aps = cjson.empty_array, message = "Không thể quét Wi-Fi qua ubus iwinfo (kiểm tra gói rpcd-mod-iwinfo hoặc radio đang tắt)!" }
 	end
-	table.sort(aps, function(a, b) return (a.signal or -99) > (b.signal or -99) end)
+	table.sort(aps, function(a, b)
+		if (a.is_doanduy_peer and true or false) ~= (b.is_doanduy_peer and true or false) then
+			return a.is_doanduy_peer == true
+		end
+		return (a.signal or -99) > (b.signal or -99)
+	end)
 	if #aps == 0 then aps = cjson.empty_array end
 	return { success = true, aps = aps }
 end
@@ -545,9 +720,18 @@ local function handle_set_wifi_uplink(req)
 		local ssid = req.ssid
 		local key = req.key or ""
 		local enc = req.encryption or "psk2"
+		local bssid = trim(req.bssid or ""):lower()
 
 		if not is_safe_name(dev) then
 			return { success = false, message = "Tên radio không hợp lệ!" }
+		end
+		if bssid ~= "" then
+			if not is_mac_addr(bssid) then
+				return { success = false, message = "Địa chỉ BSSID không hợp lệ!" }
+			end
+			if is_blocked_bssid(bssid, collect_own_and_child_macs()) then
+				return { success = false, message = "Từ chối ghép vào chính Wi-Fi/Node con của Router này để tránh vòng lặp!" }
+			end
 		end
 		-- Verify radio actually exists in ubus network.wireless status
 		local wstat = ubus_json("network.wireless", "status", nil)
@@ -582,13 +766,21 @@ local function handle_set_wifi_uplink(req)
 			ok_w = uci_add_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
 		end
 
+		-- Stage STA disabled first so netifd registers mwan_wifi & fw4 reloads wan zone BEFORE association!
 		ok_w = ok_w and uci_set("wireless.mwan_sta=wifi-iface")
 			and uci_set("wireless.mwan_sta.device=" .. dev)
 			and uci_set("wireless.mwan_sta.mode=sta")
 			and uci_set("wireless.mwan_sta.network=mwan_wifi")
 			and uci_set("wireless.mwan_sta.ssid=" .. ssid)
 			and uci_set("wireless.mwan_sta.encryption=" .. enc)
-			and uci_set("wireless.mwan_sta.disabled=0")
+			and uci_set("wireless.mwan_sta.disabled=1")
+		if ok_w then
+			if bssid ~= "" then
+				ok_w = uci_set("wireless.mwan_sta.bssid=" .. bssid)
+			else
+				uci_del("wireless.mwan_sta.bssid")
+			end
+		end
 		if ok_w then
 			if enc == "none" then
 				uci_del("wireless.mwan_sta.key")
@@ -603,11 +795,24 @@ local function handle_set_wifi_uplink(req)
 		end
 
 		local wed_warn = (trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "") == "Y")
-		local ok1 = exec_argv("/sbin/wifi", { "reload" })
+		-- Step 1: Register mwan_wifi in netifd while STA is disabled, then REQUIRE firewall reload to succeed!
 		local ok2 = exec_argv("/etc/init.d/network", { "reload" })
-		local ok3 = exec_argv("/etc/init.d/firewall", { "reload" })
-		if not ok1 or not ok2 or not ok3 then
-			return { success = false, message = "Đã lưu UCI Wi-Fi Uplink nhưng reload wifi/network/firewall gặp lỗi!" }
+		local ok3 = ok2 and exec_argv("/etc/init.d/firewall", { "reload" })
+		if not ok2 or not ok3 then
+			return { success = false, message = "Không thể nạp vùng Firewall 'wan' cho mwan_wifi (đã giữ STA tắt an toàn)!" }
+		end
+		-- Step 2: Enable STA only after firewall wan-zone rules are active
+		if not uci_set("wireless.mwan_sta.disabled=0") or not uci_commit("wireless") then
+			uci_revert("wireless")
+			return { success = false, message = "Lỗi kích hoạt wireless.mwan_sta sau khi nạp Firewall!" }
+		end
+		local ok1 = exec_argv("/sbin/wifi", { "reload" })
+		if not ok1 then
+			return { success = false, message = "Đã nạp Firewall nhưng khởi động sóng Wi-Fi STA gặp lỗi!" }
+		end
+		-- Auto-wake Multi-WAN if already enabled so new Wi-Fi uplink bonds immediately!
+		if uci_get("doanduy_mwan.main.enabled") == "1" then
+			exec_argv("/usr/bin/doanduy_mwan", { "wake" })
 		end
 
 		return {
@@ -681,7 +886,7 @@ if cmd == "list" then
 			game_hosts = "string", banking_hosts = "string", weights = "string"
 		},
 		scanWifi = {},
-		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string" },
+		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string" },
 		fixSubnet = { new_lan_ip = "string" }
 	})
 elseif cmd == "call" then
