@@ -17,7 +17,8 @@ local function json_out(tbl)
 end
 
 local function trim(s)
-	return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local out = tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	return out
 end
 
 local function has_ctrl(s)
@@ -348,7 +349,8 @@ local function collect_link_warnings()
 	for _, n in ipairs(names) do
 		local p = "/sys/class/net/" .. n
 		local car = trim(read_file(p .. "/carrier") or "0")
-		local spd = tonumber(trim(read_file(p .. "/speed") or "-1")) or -1
+		local spd_s = trim(read_file(p .. "/speed") or "-1")
+		local spd = tonumber(spd_s) or -1
 		if car == "1" and (spd == 10 or spd == 100) then
 			warns[#warns + 1] = { dev = n, speed_mbps = spd }
 		end
