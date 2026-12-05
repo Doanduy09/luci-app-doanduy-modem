@@ -12,6 +12,8 @@ var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig
 var callMwanScanWifi  = rpc.declare({ object: 'doanduy.mwan', method: 'scanWifi', expect: {} });
 var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption', 'bssid'], expect: {} });
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
+var callAccessList    = rpc.declare({ object: 'doanduy.mwan', method: 'accessList', expect: {} });
+var callAccessSet     = rpc.declare({ object: 'doanduy.mwan', method: 'accessSet', params: ['mac', 'name', 'mode', 'sched_start', 'sched_end', 'pin_wan'], expect: {} });
 
 function txt(s) {
     return document.createTextNode(String(s == null ? '' : s));
@@ -92,6 +94,10 @@ return baseclass.extend({
         var summaryRow = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px;' });
         var wanGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 18px;' });
         var wifiCard = E('div', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 18px;' });
+        var accessCard = E('div', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 18px;' });
+        var accessListWrap = E('div', { style: 'margin-top: 12px;' }, [ txt('Bấm "Quét Thiết Bị" để quản lý chặn mạng / lịch giờ ngủ / ghim WAN từng máy...') ]);
+        var knownWanIfaces = [];
+        var lastAccessRes = null;
         var advWrap = E('details', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 14px; padding: 14px 16px; margin-bottom: 18px;' });
         var logPre = E('pre', { style: 'background: #0f172a; color: #cbd5e1; padding: 12px; border-radius: 10px; font-size: 11.5px; max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 8px 0 0;' }, [ txt('Đang đọc log...') ]);
 
@@ -439,7 +445,7 @@ return baseclass.extend({
                     E('div', { style: 'font-size: 12.5px; color: #334155; line-height: 1.7;' }, [
                         E('div', {}, [ txt('🌐 Public IP: ' + (w.pub_ip || 'Đang dò...') + '  |  IP/GW: ' + (w.ip || '-') + ' → ' + (w.gw || '-')) ]),
                         E('div', {}, [ txt('⏱ Ping: ' + (w.rtt_ms || '-') + ' ms  |  Sức khỏe: ' + (w.probe_score || 0) + '/3  |  Mark: ' + (w.mark || '-')) ]),
-                        E('div', { style: 'font-weight: 700; color: #0369a1; margin-top: 4px;' }, [ txt('⬇️ ' + rxMbps.toFixed(1) + ' Mbps  •  ⬆️ ' + txMbps.toFixed(1) + ' Mbps  (Tổng: ' + fmtBytes(w.rx_bytes) + ')') ])
+                        E('div', { style: 'font-weight: 700; color: #0369a1; margin-top: 4px;' }, [ txt('⬇️ ' + rxMbps.toFixed(1) + ' Mbps  •  ⬆️ ' + txMbps.toFixed(1) + ' Mbps  (Dữ liệu: ⬇️' + fmtBytes(w.rx_bytes) + ' / ⬆️' + fmtBytes(w.tx_bytes) + ')') ])
                     ]),
                     E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e2e8f0;' }, [
                         E('span', { style: 'font-size: 11.5px; color: #64748b;' }, [ txt('Tỷ lệ chia luồng:') ]),
@@ -454,6 +460,9 @@ return baseclass.extend({
             }
 
             clearEl(summaryRow);
+            var prevWansSig = knownWanIfaces.join(',');
+            knownWanIfaces = wans.map(function(x) { return x.iface; }).filter(Boolean);
+            if (lastAccessRes && knownWanIfaces.join(',') !== prevWansSig) renderAccessDevices(lastAccessRes);
             [
                 { k: 'Tổng Tải Xuống', v: totRxMbps.toFixed(1) + ' Mbps', c: '#0284c7' },
                 { k: 'Tổng Tải Lên', v: totTxMbps.toFixed(1) + ' Mbps', c: '#7c3aed' },
@@ -500,6 +509,98 @@ return baseclass.extend({
             });
         }
 
+        var accScanBtn = E('button', {
+            class: 'btn cbi-button-action',
+            click: function() { refreshAccessList(); }
+        }, [ txt('🔄 Quét Thiết Bị LAN / Wi-Fi') ]);
+        accessCard.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;' }, [
+            E('div', {}, [
+                E('div', { style: 'font-size: 14.5px; font-weight: 800; color: #0f172a;' }, [ txt('🛡️ Kiểm Soát Thiết Bị Truy Cập (Chặn Mạng • Giờ Ngủ • Ghim WAN)') ]),
+                E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 2px;' }, [ txt('Cắt Internet tức thì kể cả khi đang bật HW Offload, hẹn giờ ngủ theo khung giờ hoặc ghim riêng 1 máy đi cáp quang / 5G.') ])
+            ]),
+            accScanBtn
+        ]));
+        accessCard.appendChild(accessListWrap);
+
+        function renderAccessDevices(res) {
+            lastAccessRes = res;
+            clearEl(accessListWrap);
+            var devs = (res && Array.isArray(res.devices)) ? res.devices : [];
+            if (!devs.length) {
+                accessListWrap.appendChild(E('div', { style: 'color: #64748b; font-size: 12.5px;' }, [ txt('Chưa phát hiện thiết bị nào trong mạng LAN.') ]));
+                return;
+            }
+            devs.forEach(function(d) {
+                var isBlk = !!d.blocked_now;
+                var rowBg = isBlk ? '#fef2f2' : '#f8fafc';
+                var rowBd = isBlk ? '#fca5a5' : '#e2e8f0';
+                var modeSel = E('select', { class: 'cbi-input-select', style: 'padding: 4px 8px; font-size: 12px;' }, [
+                    E('option', { value: 'allow' }, [ txt('🟢 Cho phép') ]),
+                    E('option', { value: 'block' }, [ txt('🚫 Chặn Internet') ]),
+                    E('option', { value: 'schedule' }, [ txt('⏰ Hẹn giờ chặn') ])
+                ]);
+                modeSel.value = d.mode || 'allow';
+
+                var inpStart = E('input', { type: 'time', class: 'cbi-input-text', value: d.sched_start || '22:30', style: 'width: 92px; padding: 3px 6px; font-size: 12px;' });
+                var inpEnd   = E('input', { type: 'time', class: 'cbi-input-text', value: d.sched_end || '06:30', style: 'width: 92px; padding: 3px 6px; font-size: 12px;' });
+                var schedBox = E('span', { style: 'display: ' + (modeSel.value === 'schedule' ? 'inline-flex' : 'none') + '; gap: 4px; align-items: center;' }, [
+                    inpStart, txt('→'), inpEnd
+                ]);
+                modeSel.addEventListener('change', function() {
+                    schedBox.style.display = modeSel.value === 'schedule' ? 'inline-flex' : 'none';
+                });
+
+                var pinSel = E('select', { class: 'cbi-input-select', style: 'padding: 4px 8px; font-size: 12px;' }, [
+                    E('option', { value: '' }, [ txt('WAN: Tự động gộp') ])
+                ]);
+                knownWanIfaces.forEach(function(wn) {
+                    pinSel.appendChild(E('option', { value: wn }, [ txt('Ghim: ' + wn) ]));
+                });
+                if (d.pin_wan && knownWanIfaces.indexOf(d.pin_wan) === -1) {
+                    pinSel.appendChild(E('option', { value: d.pin_wan }, [ txt('Ghim: ' + d.pin_wan) ]));
+                }
+                pinSel.value = d.pin_wan || '';
+
+                var applyRow = function(forceMode) {
+                    var mUse = forceMode || modeSel.value;
+                    modeSel.value = mUse;
+                    schedBox.style.display = mUse === 'schedule' ? 'inline-flex' : 'none';
+                    callAccessSet(d.mac, d.name || '', mUse, inpStart.value || '22:30', inpEnd.value || '06:30', pinSel.value || '').then(function(r) {
+                        notifyRpc(r, 'Đã cập nhật quy tắc cho ' + (d.name || d.mac));
+                        refreshAccessList();
+                    }).catch(function() {});
+                };
+
+                var quickBtn = E('button', {
+                    class: 'btn',
+                    style: 'padding: 4px 10px; font-size: 12px; font-weight: 700; border-radius: 7px; border: none; cursor: pointer; background: ' + (isBlk ? '#059669' : '#dc2626') + '; color: #fff;',
+                    click: function() { applyRow(isBlk ? 'allow' : 'block'); }
+                }, [ txt(isBlk ? '🔓 Mở Mạng' : '🚫 Chặn Ngay') ]);
+
+                var saveBtn = E('button', {
+                    class: 'btn cbi-button-save',
+                    style: 'padding: 4px 10px; font-size: 12px;',
+                    click: function() { applyRow(); }
+                }, [ txt('💾 Lưu') ]);
+
+                accessListWrap.appendChild(E('div', {
+                    style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border-radius: 10px; background: ' + rowBg + '; border: 1.5px solid ' + rowBd + ';'
+                }, [
+                    E('div', { style: 'min-width: 190px;' }, [
+                        E('div', { style: 'font-weight: 800; font-size: 13px; color: #0f172a;' }, [ txt((d.online ? '🟢 ' : '⚪ ') + (d.name || d.mac) + (isBlk ? ' [ĐANG CHẶN]' : '')) ]),
+                        E('div', { style: 'font-size: 11.5px; color: #475569;' }, [ txt('IP: ' + (d.ip || '-') + '  •  MAC: ' + d.mac) ])
+                    ]),
+                    E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }, [
+                        modeSel, schedBox, pinSel, saveBtn, quickBtn
+                    ])
+                ]));
+            });
+        }
+
+        function refreshAccessList() {
+            callAccessList().then(renderAccessDevices).catch(function() {});
+        }
+
         pane.appendChild(E('div', {
             style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 16px 18px; margin-bottom: 16px;'
         }, [
@@ -516,10 +617,12 @@ return baseclass.extend({
         pane.appendChild(summaryRow);
         pane.appendChild(wanGrid);
         pane.appendChild(wifiCard);
+        pane.appendChild(accessCard);
         pane.appendChild(advWrap);
 
         pane._onShow = function() {
             refreshStatus();
+            refreshAccessList();
             if (!pollTimer) {
                 pollTimer = setInterval(function() {
                     if (pane.style.display !== 'none') refreshStatus();

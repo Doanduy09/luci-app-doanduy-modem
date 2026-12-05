@@ -6,7 +6,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-VERSION="2.7.0"
+VERSION="2.8.0"
 RUN_DIR="/var/run/doanduy_mwan"
 LOG_FILE="${RUN_DIR}/mwan.log"
 STATUS_JSON="${RUN_DIR}/status.json"
@@ -1152,6 +1152,8 @@ discover_wans() {
 }
 
 remove_owned_rules() {
+    ip rule del prio 5279 2>/dev/null || true
+    ip rule del prio 5298 2>/dev/null || true
     [ -f "$OWNED_RULES" ] || return 0
     while IFS='|' read -r prio typ val tbl; do
         [ -z "$prio" ] && continue
@@ -1352,6 +1354,30 @@ EOF_SR
         log_evt "tbl115_ownership_changed prev=$prev_t115 cur=$TBL115_OWNED -> schedule_delta"
     fi
     echo "$TBL115_OWNED" > "$RUN_DIR/tbl115_owned"
+
+    # Router-originated OUTPUT Soft-Blackhole Failover (keeps dnsmasq/router DNS & apps alive on dead primary WAN!)
+    any_down=0
+    best_out_tbl=""
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] && continue
+        st=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "PENDING")
+        if [ "$ubus_up" = "1" ] && [ "$st" = "UP" ] && [ ! -f "$RUN_DIR/wan_${idx}.tbl_conflict" ]; then
+            [ -z "$best_out_tbl" ] && best_out_tbl="$tbl_d"
+        else
+            any_down=1
+        fi
+    done <<EOF_RO
+$WAN_LIST
+EOF_RO
+    ip rule del prio 5279 2>/dev/null || true
+    ip rule del prio 5298 2>/dev/null || true
+    if [ "$any_down" = "1" ] && [ -n "$best_out_tbl" ]; then
+        if ip rule add prio 5279 from all iif lo lookup main suppress_prefixlength 0 2>/dev/null; then
+            if ! ip rule add prio 5298 from all iif lo fwmark 0/0x0f000000 lookup "$best_out_tbl" 2>/dev/null; then
+                ip rule del prio 5279 2>/dev/null || true
+            fi
+        fi
+    fi
 }
 
 probe_one_wan() {
@@ -1695,6 +1721,28 @@ apply_ipv6_guard() {
     done <<EOF_WL6
 $WAN_LIST
 EOF_WL6
+    # Also include active IPv6 default-route devices (catches IPv6-only uplinks / wan6 / *_6!)
+    for d6 in $(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}'); do
+        is_safe_name "$d6" || continue
+        case " $LAN_DEVS " in *" $d6 "*) continue ;; esac
+        case " $wan_devs " in *" $d6 "*) ;; *) wan_devs="$wan_devs $d6" ;; esac
+    done
+    zi=0
+    while [ "$zi" -lt 16 ]; do
+        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+        [ -z "$zn" ] && break
+        if [ "$zn" = "wan" ]; then
+            for wnf in $(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null); do
+                wd6=$(ubus call "network.interface.${wnf}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+                [ -z "$wd6" ] && wd6=$(ubus call "network.interface.${wnf}" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
+                is_safe_name "$wd6" || continue
+                case " $LAN_DEVS " in *" $wd6 "*) continue ;; esac
+                case " $wan_devs " in *" $wd6 "*) ;; *) wan_devs="$wan_devs $wd6" ;; esac
+            done
+            break
+        fi
+        zi=$((zi + 1))
+    done
     wan_elems=$(format_ifname_set "$wan_devs")
 
     if [ "$IPV6_MODE" = "block_leak" ] && [ -n "$lan_elems" ] && [ -n "$wan_elems" ]; then
@@ -1775,6 +1823,29 @@ purge_dead_wan_flows() {
     return 0
 }
 
+get_slot_pinned_ips() {
+    target_iface="$1"
+    out_ips=""
+    [ -f /etc/config/doanduy_access ] || return 0
+    for sec in $(uci -q show doanduy_access 2>/dev/null | sed -n 's/^doanduy_access\.\([^.=]*\)=device$/\1/p'); do
+        pw=$(uci -q get "doanduy_access.${sec}.pin_wan" 2>/dev/null)
+        [ "$pw" = "$target_iface" ] || continue
+        pm=$(uci -q get "doanduy_access.${sec}.mode" 2>/dev/null)
+        [ "$pm" = "block" ] && continue
+        pmac=$(uci -q get "doanduy_access.${sec}.mac" 2>/dev/null | tr 'A-F' 'a-f')
+        [ -n "$pmac" ] || continue
+        if [ -r /tmp/dhcp.leases ]; then
+            for pip in $(awk -v m="$pmac" 'tolower($2)==m && $3!="" {print $3}' /tmp/dhcp.leases 2>/dev/null); do
+                is_ipv4 "$pip" && case " $out_ips " in *" $pip "*) ;; *) out_ips="$out_ips $pip" ;; esac
+            done
+        fi
+        for pip in $(ip -4 neigh show 2>/dev/null | awk -v m="$pmac" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
+            is_ipv4 "$pip" && case " $out_ips " in *" $pip "*) ;; *) out_ips="$out_ips $pip" ;; esac
+        done
+    done
+    echo "$out_ips"
+}
+
 build_and_apply_nft() {
     get_lan_info
     compute_active_picks
@@ -1825,6 +1896,12 @@ build_and_apply_nft() {
 
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
             [ -z "$idx" ] && continue
+            pin_elems=$(format_ip_set "$(get_slot_pinned_ips "$iface")")
+            echo "    set dev_pin_wan${idx} {"
+            echo "        type ipv4_addr"
+            echo "        size 256"
+            [ -n "$pin_elems" ] && echo "        elements = { ${pin_elems} }"
+            echo "    }"
             echo "    set sticky_wan${idx} {"
             echo "        type ipv4_addr"
             echo "        flags dynamic, timeout"
@@ -1923,6 +2000,13 @@ EOF_S3A
 $WAN_LIST
 EOF_S3B
         echo "        ct mark & 0x0f000000 == 0x0f000000 counter meta mark set meta mark & 0xf0ffffff | 0x0f000000 return"
+        if [ -f "$RUN_DIR/bal_list" ]; then
+            while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
+                [ -z "$uidx" ] && continue
+                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @dev_pin_wan${uidx} counter jump select_wan${uidx}"
+                echo "        ct mark & 0x0f000000 != 0 return"
+            done < "$RUN_DIR/bal_list"
+        fi
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @banking_hosts counter jump pick_banking"
         echo "        ct mark & 0x0f000000 != 0 return"
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
@@ -2017,6 +2101,15 @@ update_policy_atomic() {
             is_uint "$ds" && echo "flush set ip doanduy_mwan sticky_wan${ds}"
         done
 
+        while IFS='|' read -r idx iface dev rest; do
+            [ -z "$idx" ] && continue
+            echo "flush set ip doanduy_mwan dev_pin_wan${idx}"
+            pin_elems=$(format_ip_set "$(get_slot_pinned_ips "$iface")")
+            [ -n "$pin_elems" ] && echo "add element ip doanduy_mwan dev_pin_wan${idx} { ${pin_elems} }"
+        done <<EOF_PDELTA
+$WAN_LIST
+EOF_PDELTA
+
         if [ "$MODE" = "sticky" ] && [ -f "$RUN_DIR/bal_list" ]; then
             while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
                 [ -z "$uidx" ] && continue
@@ -2060,7 +2153,9 @@ update_policy_atomic() {
     rm -f "$NFT_DELTA"
 
     if [ "$was_down_event" = "1" ]; then
-        purge_dead_wan_flows "$reason" "$down_slots" "$soft_bh" || true
+        if ! purge_dead_wan_flows "$reason" "$down_slots" "$soft_bh"; then
+            return 1
+        fi
     fi
     return 0
 }
@@ -2240,7 +2335,7 @@ EOF_INIT2
         echo "1" > "$RUN_DIR/need_full_rebuild"
     fi
     setup_dnsmasq_banking || true
-    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
+    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
     LAST_STRUCT_SIG="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
@@ -2296,9 +2391,25 @@ daemon_tick_step() {
         SETUP_PHASE="active"
     fi
     cur_full_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
-    cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
+    cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
     LAST_FULL_SIG="$cur_full_sig"
     LAST_STRUCT_SIG="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${cur_slot_dev_sig}"
+
+    # Fail-closed init for late-arriving WAN slots BEFORE nft rebuild!
+    has_new_pending=0
+    while IFS='|' read -r idx iface dev rest; do
+        [ -z "$idx" ] && continue
+        if [ ! -f "$RUN_DIR/wan_${idx}.state" ]; then
+            echo "PENDING" > "$RUN_DIR/wan_${idx}.state"
+            echo "$FAIL_THRESHOLD" > "$RUN_DIR/wan_${idx}.fails"
+            echo "0" > "$RUN_DIR/wan_${idx}.oks"
+            echo "0" > "$RUN_DIR/wan_${idx}.up_since"
+            echo "0" > "$RUN_DIR/wan_${idx}.dup_standby"
+            has_new_pending=1
+        fi
+    done <<EOF_PEND
+$WAN_LIST
+EOF_PEND
 
     if [ "$cur_slot_dev_sig" != "$LAST_SLOT_DEV_SIG" ]; then
         LAST_SLOT_DEV_SIG="$cur_slot_dev_sig"
@@ -2311,6 +2422,37 @@ daemon_tick_step() {
         check_duplicate_public_ips "0"
     fi
 
+    setup_wan_routing
+    probe_all_wans_parallel
+
+    # Promote newly discovered PENDING slots to UP only after probe passes (fail-closed!)
+    if [ "$has_new_pending" = "1" ]; then
+        while IFS='|' read -r idx iface dev rest; do
+            [ -z "$idx" ] && continue
+            [ "$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null)" = "PENDING" ] || continue
+            res=$(cat "$RUN_DIR/pres_${idx}" 2>/dev/null || echo "FAIL|0|999")
+            verdict=$(echo "$res" | cut -d'|' -f1)
+            sc=$(echo "$res" | cut -d'|' -f2)
+            rtt=$(echo "$res" | cut -d'|' -f3)
+            echo "$sc" > "$RUN_DIR/wan_${idx}.score"
+            echo "$rtt" > "$RUN_DIR/wan_${idx}.rtt"
+            if [ "$verdict" = "OK" ]; then
+                echo "UP" > "$RUN_DIR/wan_${idx}.state"
+                echo "0" > "$RUN_DIR/wan_${idx}.fails"
+                echo "1" > "$RUN_DIR/wan_${idx}.oks"
+                log_evt "late_wan_probe_admitted iface=$iface slot=$idx dev=$dev score=${sc}/3"
+            else
+                echo "DOWN" > "$RUN_DIR/wan_${idx}.state"
+                echo "$FAIL_THRESHOLD" > "$RUN_DIR/wan_${idx}.fails"
+                echo "0" > "$RUN_DIR/wan_${idx}.oks"
+                log_evt "late_wan_probe_held_down iface=$iface slot=$idx dev=$dev cause=$verdict"
+            fi
+        done <<EOF_PROM
+$WAN_LIST
+EOF_PROM
+        setup_wan_routing
+    fi
+
     if [ "$need_full_rebuild" = "1" ]; then
         setup_wan_routing
         check_duplicate_public_ips "1"
@@ -2320,11 +2462,7 @@ daemon_tick_step() {
         else
             echo "1" > "$RUN_DIR/need_full_rebuild"
         fi
-    else
-        setup_wan_routing
     fi
-
-    probe_all_wans_parallel
 
     down_slots=""
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
@@ -2451,7 +2589,7 @@ run_daemon() {
         exit 0
     fi
     LAST_FULL_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
-    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s;", $1,$2,$3}')
+    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
     LAST_PUBIP_CHECK=$(mono_s)
 
     log_evt "daemon_started version=$VERSION sha256=$SCRIPT_SHA mode=$MODE ipv6_mode=$IPV6_MODE fail_thr=$FAIL_THRESHOLD rec_thr=$RECOVER_THRESHOLD"

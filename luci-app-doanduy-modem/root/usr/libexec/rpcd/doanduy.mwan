@@ -6,7 +6,7 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.7.0"
+local VERSION = "2.8.0"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"
@@ -875,6 +875,44 @@ local function handle_fix_subnet(req)
 	end)
 end
 
+local function handle_access_list()
+	local ok, out = exec_argv("/usr/bin/doanduy_access", { "list" })
+	if ok and trim(out) ~= "" then
+		local parsed = cjson.decode(out)
+		if type(parsed) == "table" then return parsed end
+	end
+	return { success = false, devices = cjson.empty_array, message = "Không đọc được danh sách thiết bị truy cập!" }
+end
+
+local function handle_access_set(req)
+	if type(req) ~= "table" then
+		return { success = false, message = "Thiếu tham số cấu hình thiết bị!" }
+	end
+	local mac = trim(req.mac or "")
+	if not mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+		return { success = false, message = "Địa chỉ MAC không hợp lệ!" }
+	end
+	local name = trim(req.name or ""):gsub("[\r\n\t]", " "):sub(1, 48)
+	local mode = trim(req.mode or "allow")
+	if mode ~= "allow" and mode ~= "block" and mode ~= "schedule" then mode = "allow" end
+	local st_t = trim(req.sched_start or "22:30")
+	local en_t = trim(req.sched_end or "06:30")
+	if not st_t:match("^%d%d:%d%d$") then st_t = "22:30" end
+	if not en_t:match("^%d%d:%d%d$") then en_t = "06:30" end
+	local pin_wan = trim(req.pin_wan or "")
+	if pin_wan ~= "" and not is_safe_name(pin_wan) then
+		return { success = false, message = "Tên WAN ghim không hợp lệ!" }
+	end
+	return with_rpcd_lock(function()
+		local ok, out = exec_argv("/usr/bin/doanduy_access", { "set", mac, name, mode, st_t, en_t, pin_wan })
+		if ok and trim(out) ~= "" then
+			local parsed = cjson.decode(out)
+			if type(parsed) == "table" then return parsed end
+		end
+		return { success = false, message = "Lỗi áp dụng chặn/ghim WAN thiết bị!" }
+	end)
+end
+
 local cmd = arg[1]
 if cmd == "list" then
 	json_out({
@@ -887,7 +925,9 @@ if cmd == "list" then
 		},
 		scanWifi = {},
 		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string" },
-		fixSubnet = { new_lan_ip = "string" }
+		fixSubnet = { new_lan_ip = "string" },
+		accessList = {},
+		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" }
 	})
 elseif cmd == "call" then
 	local method = arg[2]
@@ -905,6 +945,10 @@ elseif cmd == "call" then
 		json_out(handle_set_wifi_uplink(req))
 	elseif method == "fixSubnet" then
 		json_out(handle_fix_subnet(req))
+	elseif method == "accessList" then
+		json_out(handle_access_list())
+	elseif method == "accessSet" then
+		json_out(handle_access_set(req))
 	else
 		json_out({ success = false, message = "Unknown method" })
 	end

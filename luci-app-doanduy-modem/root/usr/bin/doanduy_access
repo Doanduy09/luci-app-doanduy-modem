@@ -1,0 +1,340 @@
+#!/bin/sh
+# DOANDUY Per-Device Access Control & WAN Pinning Engine (v1.0.0)
+# Enforces instant dual-stack Internet block/schedule (with fw4 @ft/PPE/ECM eviction)
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+
+CONF="doanduy_access"
+RUN_DIR="/var/run/doanduy_access"
+LOCK_FILE="/var/lock/doanduy_access.lock"
+NFT_FILE="${RUN_DIR}/rules.nft"
+LAST_FILE="${RUN_DIR}/last_blocked"
+CRON_FILE="/etc/crontabs/root"
+CRON_CMD="/usr/bin/doanduy_access sync >/dev/null 2>&1"
+
+is_mac() {
+    echo "$1" | grep -Eiq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
+}
+
+norm_mac() {
+    printf '%s' "$1" | tr 'A-F' 'a-f'
+}
+
+mac_sec() {
+    printf 'dev_%s' "$(printf '%s' "$1" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')"
+}
+
+is_hhmm() {
+    echo "$1" | grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+}
+
+hhmm_to_min() {
+    h=${1%%:*}; m=${1#*:}
+    h=${h#0}; [ -z "$h" ] && h=0
+    m=${m#0}; [ -z "$m" ] && m=0
+    echo $((h * 60 + m))
+}
+
+is_schedule_active() {
+    s="$1"; e="$2"
+    is_hhmm "$s" && is_hhmm "$e" || return 1
+    yr=$(date '+%Y' 2>/dev/null || echo 0)
+    [ "${yr:-0}" -ge 2025 ] 2>/dev/null || return 1
+    cur=$(hhmm_to_min "$(date '+%H:%M')")
+    sm=$(hhmm_to_min "$s")
+    em=$(hhmm_to_min "$e")
+    [ "$sm" -eq "$em" ] && return 1
+    if [ "$sm" -lt "$em" ]; then
+        [ "$cur" -ge "$sm" ] && [ "$cur" -lt "$em" ] && return 0
+    else
+        { [ "$cur" -ge "$sm" ] || [ "$cur" -lt "$em" ]; } && return 0
+    fi
+    return 1
+}
+
+get_lan_devs() {
+    devs=""
+    zi=0
+    while [ "$zi" -lt 16 ]; do
+        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+        [ -z "$zn" ] && break
+        if [ "$zn" = "lan" ]; then
+            for nif in $(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null); do
+                ldev=$(ubus call "network.interface.${nif}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+                [ -z "$ldev" ] && ldev=$(ubus call "network.interface.${nif}" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null)
+                [ -n "$ldev" ] && case " $devs " in *" $ldev "*) ;; *) devs="$devs $ldev" ;; esac
+            done
+        fi
+        zi=$((zi + 1))
+    done
+    [ -z "$devs" ] && devs="br-lan"
+    echo "$devs"
+}
+
+sync_cron() {
+    has_sched="$1"
+    mkdir -p /etc/crontabs
+    cur_has=0
+    grep -Fq "$CRON_CMD" "$CRON_FILE" 2>/dev/null && cur_has=1
+    if [ "$has_sched" = "1" ] && [ "$cur_has" = "0" ]; then
+        echo "* * * * * $CRON_CMD" >> "$CRON_FILE"
+        /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+    elif [ "$has_sched" = "0" ] && [ "$cur_has" = "1" ]; then
+        grep -Fvx "* * * * * $CRON_CMD" "$CRON_FILE" > "${CRON_FILE}.tmp" 2>/dev/null || true
+        mv -f "${CRON_FILE}.tmp" "$CRON_FILE"
+        /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+    fi
+}
+
+collect_blocked_and_apply() {
+    mkdir -p "$RUN_DIR" /var/lock /etc/config
+    [ -f "/etc/config/${CONF}" ] || echo "config access 'global'" > "/etc/config/${CONF}"
+
+    blocked_macs=""
+    has_sched=0
+    for sec in $(uci -q show "$CONF" 2>/dev/null | sed -n "s/^${CONF}\.\([^.=]*\)=device$/\1/p"); do
+        mac=$(uci -q get "${CONF}.${sec}.mac" 2>/dev/null)
+        is_mac "$mac" || continue
+        mac=$(norm_mac "$mac")
+        mode=$(uci -q get "${CONF}.${sec}.mode" 2>/dev/null)
+        [ "$mode" = "schedule" ] && has_sched=1
+        is_blk=0
+        case "$mode" in
+            block) is_blk=1 ;;
+            schedule)
+                st_t=$(uci -q get "${CONF}.${sec}.sched_start" 2>/dev/null)
+                en_t=$(uci -q get "${CONF}.${sec}.sched_end" 2>/dev/null)
+                is_schedule_active "$st_t" "$en_t" && is_blk=1
+                ;;
+        esac
+        [ "$is_blk" = "1" ] && case " $blocked_macs " in *" $mac "*) ;; *) blocked_macs="$blocked_macs $mac" ;; esac
+    done
+    sync_cron "$has_sched"
+
+    blocked_macs=$(printf '%s' "$blocked_macs" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')
+    prev_macs=$(cat "$LAST_FILE" 2>/dev/null || true)
+
+    if [ -z "$blocked_macs" ]; then
+        nft delete table inet doanduy_access 2>/dev/null || true
+        rm -f "$NFT_FILE" "$LAST_FILE"
+        return 0
+    fi
+
+    # Resolve live IPv4 + global IPv6 addresses bound to blocked MACs
+    v4_list=""
+    v6_list=""
+    for m in $blocked_macs; do
+        if [ -r /tmp/dhcp.leases ]; then
+            for ip in $(awk -v m="$m" 'tolower($2)==m && $3!="" {print $3}' /tmp/dhcp.leases 2>/dev/null); do
+                case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
+            done
+        fi
+        for ip in $(ip -4 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
+            case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
+        done
+        for ip6 in $(ip -6 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) && $1 !~ /^fe80:/ {print $1}'); do
+            case " $v6_list " in *" $ip6 "*) ;; *) v6_list="$v6_list $ip6" ;; esac
+        done
+    done
+
+    lan_elems=""
+    for d in $(get_lan_devs); do
+        [ -n "$lan_elems" ] && lan_elems="${lan_elems}, "
+        lan_elems="${lan_elems}\"${d}\""
+    done
+    mac_elems=""
+    for m in $blocked_macs; do
+        [ -n "$mac_elems" ] && mac_elems="${mac_elems}, "
+        mac_elems="${mac_elems}${m}"
+    done
+    v4_elems=""
+    for ip in $v4_list; do
+        [ -n "$v4_elems" ] && v4_elems="${v4_elems}, "
+        v4_elems="${v4_elems}${ip}"
+    done
+    v6_elems=""
+    for ip6 in $v6_list; do
+        [ -n "$v6_elems" ] && v6_elems="${v6_elems}, "
+        v6_elems="${v6_elems}${ip6}"
+    done
+
+    {
+        echo "table inet doanduy_access"
+        echo "delete table inet doanduy_access"
+        echo "table inet doanduy_access {"
+        echo "    set lan_devs { type ifname; elements = { ${lan_elems} }; }"
+        echo "    set blocked_mac { type ether_addr; elements = { ${mac_elems} }; }"
+        if [ -n "$v4_elems" ]; then
+            echo "    set blocked_v4 { type ipv4_addr; elements = { ${v4_elems} }; }"
+        else
+            echo "    set blocked_v4 { type ipv4_addr; }"
+        fi
+        if [ -n "$v6_elems" ]; then
+            echo "    set blocked_v6 { type ipv6_addr; elements = { ${v6_elems} }; }"
+        else
+            echo "    set blocked_v6 { type ipv6_addr; }"
+        fi
+        echo "    chain forward_gate {"
+        echo "        type filter hook forward priority filter - 10; policy accept;"
+        echo "        iifname @lan_devs oifname != @lan_devs ether saddr @blocked_mac counter drop"
+        echo "        iifname @lan_devs oifname != @lan_devs ip saddr @blocked_v4 counter drop"
+        echo "        iifname != @lan_devs oifname @lan_devs ip daddr @blocked_v4 counter drop"
+        echo "        iifname @lan_devs oifname != @lan_devs ip6 saddr @blocked_v6 counter drop"
+        echo "        iifname != @lan_devs oifname @lan_devs ip6 daddr @blocked_v6 counter drop"
+        echo "    }"
+        echo "    chain input_gate {"
+        echo "        type filter hook input priority filter - 10; policy accept;"
+        echo "        iifname @lan_devs fib daddr type != local ether saddr @blocked_mac counter drop"
+        echo "        iifname @lan_devs fib daddr type != local ip saddr @blocked_v4 counter drop"
+        echo "        iifname @lan_devs fib daddr type != local ip6 saddr @blocked_v6 counter drop"
+        echo "    }"
+        echo "}"
+    } > "$NFT_FILE"
+
+    nft -c -f "$NFT_FILE" >/dev/null 2>&1 || return 1
+    nft -f "$NFT_FILE" >/dev/null 2>&1 || return 1
+
+    # Detect newly blocked MACs -> instant eviction of offloaded @ft / PPE / ECM / conntrack flows!
+    evict=0
+    for m in $blocked_macs; do
+        case " $prev_macs " in *" $m "*) ;; *) evict=1; break ;; esac
+    done
+    printf '%s' "$blocked_macs" > "$LAST_FILE"
+    if [ "$evict" = "1" ]; then
+        if [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ] || [ -d /sys/kernel/debug/ppe0 ]; then
+            fw4 reload >/dev/null 2>&1 || true
+        fi
+        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+        if command -v conntrack >/dev/null 2>&1; then
+            for ip in $v4_list; do
+                conntrack -D -s "$ip" >/dev/null 2>&1 || true
+                conntrack -D -d "$ip" >/dev/null 2>&1 || true
+            done
+        fi
+    fi
+    return 0
+}
+
+cmd_list() {
+    mkdir -p "$RUN_DIR" /etc/config
+    [ -f "/etc/config/${CONF}" ] || echo "config access 'global'" > "/etc/config/${CONF}"
+    . /usr/share/libubox/jshn.sh
+
+    # Collect unique normalized MACs from DHCP leases, IPv4 neigh, iw station dump, and saved UCI rules
+    all_macs=""
+    if [ -r /tmp/dhcp.leases ]; then
+        for m in $(awk '{print tolower($2)}' /tmp/dhcp.leases 2>/dev/null); do
+            is_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
+        done
+    fi
+    for m in $(ip -4 neigh show 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
+        is_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
+    done
+    for sec in $(uci -q show "$CONF" 2>/dev/null | sed -n "s/^${CONF}\.\([^.=]*\)=device$/\1/p"); do
+        m=$(norm_mac "$(uci -q get "${CONF}.${sec}.mac" 2>/dev/null)")
+        is_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
+    done
+
+    json_init
+    json_add_boolean "success" 1
+    json_add_array "devices"
+    for m in $all_macs; do
+        sec=$(mac_sec "$m")
+        u_name=$(uci -q get "${CONF}.${sec}.name" 2>/dev/null)
+        u_mode=$(uci -q get "${CONF}.${sec}.mode" 2>/dev/null)
+        [ -z "$u_mode" ] && u_mode="allow"
+        u_st=$(uci -q get "${CONF}.${sec}.sched_start" 2>/dev/null)
+        [ -z "$u_st" ] && u_st="22:30"
+        u_en=$(uci -q get "${CONF}.${sec}.sched_end" 2>/dev/null)
+        [ -z "$u_en" ] && u_en="06:30"
+        u_pin=$(uci -q get "${CONF}.${sec}.pin_wan" 2>/dev/null)
+
+        l_ip=""
+        l_host=""
+        if [ -r /tmp/dhcp.leases ]; then
+            l_ip=$(awk -v m="$m" 'tolower($2)==m {print $3; exit}' /tmp/dhcp.leases 2>/dev/null)
+            l_host=$(awk -v m="$m" 'tolower($2)==m {print $4; exit}' /tmp/dhcp.leases 2>/dev/null)
+        fi
+        if [ -z "$l_ip" ]; then
+            l_ip=$(ip -4 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1; exit}')
+        fi
+        n_state=$(ip -4 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $NF; exit}')
+        online=0
+        { [ "$n_state" = "REACHABLE" ] || [ "$n_state" = "DELAY" ] || [ -n "$l_ip" ]; } && online=1
+        d_name="$u_name"
+        [ -z "$d_name" ] || [ "$d_name" = "*" ] && d_name="$l_host"
+        [ -z "$d_name" ] || [ "$d_name" = "*" ] && d_name="$m"
+
+        blk_now=0
+        if [ "$u_mode" = "block" ]; then
+            blk_now=1
+        elif [ "$u_mode" = "schedule" ] && is_schedule_active "$u_st" "$u_en"; then
+            blk_now=1
+        fi
+
+        json_add_object ""
+        json_add_string "mac" "$m"
+        json_add_string "name" "$d_name"
+        json_add_string "ip" "${l_ip:--}"
+        json_add_boolean "online" "$online"
+        json_add_string "mode" "$u_mode"
+        json_add_boolean "blocked_now" "$blk_now"
+        json_add_string "sched_start" "$u_st"
+        json_add_string "sched_end" "$u_en"
+        json_add_string "pin_wan" "${u_pin:-}"
+        json_close_object
+    done
+    json_close_array
+    json_dump
+}
+
+cmd_set() {
+    mac="$1"; name="$2"; mode="$3"; st="$4"; en="$5"; pin="$6"
+    is_mac "$mac" || { echo '{"success":false,"message":"Địa chỉ MAC không hợp lệ!"}'; exit 0; }
+    mac=$(norm_mac "$mac")
+    sec=$(mac_sec "$mac")
+    mkdir -p /etc/config
+    [ -f "/etc/config/${CONF}" ] || echo "config access 'global'" > "/etc/config/${CONF}"
+
+    case "$mode" in allow|block|schedule) ;; *) mode="allow" ;; esac
+    is_hhmm "$st" || st="22:30"
+    is_hhmm "$en" || en="06:30"
+    name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9_. -' | cut -c1-48)
+    pin=$(printf '%s' "$pin" | tr -cd 'A-Za-z0-9_.-' | cut -c1-32)
+
+    prev_pin=$(uci -q get "${CONF}.${sec}.pin_wan" 2>/dev/null)
+    if [ "$mode" = "allow" ] && [ -z "$pin" ]; then
+        uci -q delete "${CONF}.${sec}" 2>/dev/null || true
+    else
+        uci -q set "${CONF}.${sec}=device"
+        uci -q set "${CONF}.${sec}.mac=${mac}"
+        [ -n "$name" ] && uci -q set "${CONF}.${sec}.name=${name}"
+        uci -q set "${CONF}.${sec}.mode=${mode}"
+        uci -q set "${CONF}.${sec}.sched_start=${st}"
+        uci -q set "${CONF}.${sec}.sched_end=${en}"
+        if [ -n "$pin" ]; then
+            uci -q set "${CONF}.${sec}.pin_wan=${pin}"
+        else
+            uci -q delete "${CONF}.${sec}.pin_wan" 2>/dev/null || true
+        fi
+    fi
+    uci commit "$CONF" 2>/dev/null || { echo '{"success":false,"message":"Lỗi lưu cấu hình doanduy_access!"}'; exit 0; }
+
+    collect_blocked_and_apply || { echo '{"success":false,"message":"Lỗi áp dụng nftables chặn thiết bị!"}'; exit 0; }
+    if [ "$prev_pin" != "$pin" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+        /usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true
+    fi
+    echo '{"success":true,"message":"Đã cập nhật kiểm soát thiết bị tức thì!"}'
+}
+
+mkdir -p /var/lock
+exec 7>"$LOCK_FILE"
+flock -x 7
+
+case "$1" in
+    list)       cmd_list ;;
+    set)        cmd_set "$2" "$3" "$4" "$5" "$6" "$7" ;;
+    apply|sync) collect_blocked_and_apply ;;
+    *)          echo "Usage: $0 {list|set <mac> <name> <mode> <start> <end> <pin_wan>|apply|sync}" ;;
+esac

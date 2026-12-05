@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=78
+PKG_RELEASE:=79
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
@@ -28,6 +28,7 @@ LUCI_PKGARCH:=all
 
 define Package/$(PKG_NAME)/conffiles
 /etc/config/doanduy_mwan
+/etc/config/doanduy_access
 /etc/doanduy_mwan.slots
 /etc/config/doanduy_mesh
 /etc/config/doanduy_mesh_orig_wifi.json

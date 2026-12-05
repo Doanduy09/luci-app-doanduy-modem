@@ -6,6 +6,7 @@ START=95
 STOP=10
 
 start_service() {
+    [ -x /usr/bin/doanduy_access ] && /usr/bin/doanduy_access apply >/dev/null 2>&1 || true
     local enabled
     enabled=$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)
     if [ "$enabled" != "1" ]; then
