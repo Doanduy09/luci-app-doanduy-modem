@@ -236,8 +236,14 @@ cmd_list() {
         is_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
     done
 
+    live_nft_macs=""
+    if nft list set inet doanduy_access blocked_mac >/dev/null 2>&1; then
+        live_nft_macs=$(nft list set inet doanduy_access blocked_mac 2>/dev/null | grep -Eio '([0-9a-f]{2}:){5}[0-9a-f]{2}' | tr 'A-F' 'a-f' | tr '\n' ' ')
+    fi
+
     json_init
     json_add_boolean "success" 1
+    json_add_boolean "nft_active" "$([ -n "$live_nft_macs" ] && echo 1 || echo 0)"
     json_add_array "devices"
     for m in $all_macs; do
         sec=$(mac_sec "$m")
@@ -266,12 +272,14 @@ cmd_list() {
         [ -z "$d_name" ] || [ "$d_name" = "*" ] && d_name="$l_host"
         [ -z "$d_name" ] || [ "$d_name" = "*" ] && d_name="$m"
 
-        blk_now=0
+        policy_blk=0
         if [ "$u_mode" = "block" ]; then
-            blk_now=1
+            policy_blk=1
         elif [ "$u_mode" = "schedule" ] && is_schedule_active "$u_st" "$u_en"; then
-            blk_now=1
+            policy_blk=1
         fi
+        blk_now=0
+        case " $live_nft_macs " in *" $m "*) blk_now=1 ;; esac
 
         json_add_object ""
         json_add_string "mac" "$m"
@@ -279,6 +287,7 @@ cmd_list() {
         json_add_string "ip" "${l_ip:--}"
         json_add_boolean "online" "$online"
         json_add_string "mode" "$u_mode"
+        json_add_boolean "policy_blocked" "$policy_blk"
         json_add_boolean "blocked_now" "$blk_now"
         json_add_string "sched_start" "$u_st"
         json_add_string "sched_end" "$u_en"
@@ -321,6 +330,7 @@ cmd_set() {
     fi
     uci commit "$CONF" 2>/dev/null || { echo '{"success":false,"message":"Lỗi lưu cấu hình doanduy_access!"}'; exit 0; }
 
+    [ -x /etc/init.d/doanduy_access ] && /etc/init.d/doanduy_access enable >/dev/null 2>&1 || true
     collect_blocked_and_apply || { echo '{"success":false,"message":"Lỗi áp dụng nftables chặn thiết bị!"}'; exit 0; }
     if [ "$prev_pin" != "$pin" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
         /usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true

@@ -800,13 +800,7 @@ local function control_device(params, reg, lan_hosts, cfg)
         end
         out_json({ ok = ok_a, dry_run = dry, device = target, message = msg_a })
       elseif op == "arm" or op == "disarm" or op == "sos" or op == "on" or op == "off" then
-        if op == "arm" then st.alarm_mode = "armed"; st.on = true
-        elseif op == "disarm" then st.alarm_mode = "disarmed"; st.on = false
-        elseif op == "sos" then st.alarm_mode = "sos"; st.on = true
-        elseif op == "on" then st.on = true
-        elseif op == "off" then st.on = false end
-        target.state = st; save_registry(reg)
-        out_json({ ok = true, dry_run = dry, device = target, message = target.name .. " → Đã chuyển trạng thái (chưa gắn URL lệnh riêng — bấm '➕ Thêm Lệnh' để gắn link/lệnh thật)" })
+        out_json({ ok = false, dry_run = dry, device = target, message = target.name .. " chưa gắn URL/lệnh thực thi — bấm '➕ Thêm Lệnh' để cấu hình lệnh thật trước khi điều khiển!" })
       else
         out_json({ ok = false, message = "Chưa có lệnh phù hợp cho thao tác [" .. tostring(want_id) .. "]" })
       end

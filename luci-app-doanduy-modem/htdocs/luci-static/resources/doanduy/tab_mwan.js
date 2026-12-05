@@ -14,6 +14,7 @@ var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUp
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
 var callAccessList    = rpc.declare({ object: 'doanduy.mwan', method: 'accessList', expect: {} });
 var callAccessSet     = rpc.declare({ object: 'doanduy.mwan', method: 'accessSet', params: ['mac', 'name', 'mode', 'sched_start', 'sched_end', 'pin_wan'], expect: {} });
+var callMwanDiagBundle = rpc.declare({ object: 'doanduy.mwan', method: 'diagBundle', expect: {} });
 
 function txt(s) {
     return document.createTextNode(String(s == null ? '' : s));
@@ -72,6 +73,7 @@ return baseclass.extend({
         var collisionBanner = E('div', { style: 'display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 12px; background: #fef2f2; border: 1.5px solid #ef4444; color: #991b1b;' });
         var redirectBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; background: #dcfce7; border: 2px solid #059669; color: #064e3b; font-size: 13px; font-weight: 700;' });
         var shiftInfoBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #ecfdf5; border: 1.5px solid #10b981; color: #065f46; font-size: 12.5px; font-weight: 700;' });
+        var linkWarnBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #fffbeb; border: 1.5px solid #f59e0b; color: #92400e; font-size: 12.5px; font-weight: 700;' });
         var redirectTargetUrl = '';
 
         function showLanRedirect(newIp, redirectUrl) {
@@ -141,9 +143,35 @@ return baseclass.extend({
             style: 'margin-top: 14px; padding: 9px 20px; font-weight: 700; border-radius: 8px; background: #0f766e; color: #fff; border: none; cursor: pointer;'
         }, [ txt('💾 Lưu Cấu Hình & Trọng Số') ]);
 
+        var copyDiagBtn = E('button', {
+            class: 'btn cbi-button-action',
+            style: 'padding: 7px 14px; font-weight: 700; border-radius: 8px; margin-top: 14px; margin-left: 8px;',
+            click: function() {
+                copyDiagBtn.disabled = true;
+                setText(copyDiagBtn, '⏳ Đang xuất bệnh án...');
+                callMwanDiagBundle().then(function(res) {
+                    copyDiagBtn.disabled = false;
+                    setText(copyDiagBtn, '📋 Sao Chép Bệnh Án Cho Thợ');
+                    var payload = (res && res.bundle_text) ? String(res.bundle_text) : JSON.stringify(res || {});
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(payload).then(function() {
+                            ui.addNotification(null, E('p', {}, [ txt('Đã sao chép bệnh án Multi-WAN (đã lọc bỏ toàn bộ mật khẩu Wi-Fi / token) vào bộ nhớ tạm!') ]), 'info');
+                        }).catch(function() {
+                            ui.showModal(_('Bệnh án Multi-WAN (Copy thủ công)'), [ E('textarea', { readonly: true, style: 'width: 100%; height: 220px; font-family: monospace; font-size: 11px;' }, [ txt(payload) ]), E('div', { class: 'right' }, [ E('button', { class: 'btn', click: ui.hideModal }, [ txt('Đóng') ]) ]) ]);
+                        });
+                    } else {
+                        ui.showModal(_('Bệnh án Multi-WAN (Copy thủ công)'), [ E('textarea', { readonly: true, style: 'width: 100%; height: 220px; font-family: monospace; font-size: 11px;' }, [ txt(payload) ]), E('div', { class: 'right' }, [ E('button', { class: 'btn', click: ui.hideModal }, [ txt('Đóng') ]) ]) ]);
+                    }
+                }).catch(function() {
+                    copyDiagBtn.disabled = false;
+                    setText(copyDiagBtn, '📋 Sao Chép Bệnh Án Cho Thợ');
+                });
+            }
+        }, [ txt('📋 Sao Chép Bệnh Án Cho Thợ') ]);
+
         advWrap.appendChild(E('summary', { style: 'font-weight: 800; font-size: 14px; color: #1e293b; cursor: pointer;' }, [ txt('⚙️ Cấu Hình Nâng Cao (IPv6 Guard, Gaming Pin, Banking Pin & Nhật Ký)') ]));
         advWrap.appendChild(advBody);
-        advWrap.appendChild(saveAdvBtn);
+        advWrap.appendChild(E('div', { style: 'display: flex; flex-wrap: wrap; align-items: center;' }, [ saveAdvBtn, copyDiagBtn ]));
         advWrap.appendChild(E('div', { style: 'margin-top: 14px; font-size: 12.5px; font-weight: 700; color: #475569;' }, [ txt('📜 Nhật ký hoạt động trực tiếp (/var/run/doanduy_mwan/mwan.log):') ]));
         advWrap.appendChild(logPre);
 
@@ -352,6 +380,13 @@ return baseclass.extend({
                 shiftInfoBanner.style.display = 'none';
             }
 
+            if (Array.isArray(res.link_warnings) && res.link_warnings.length) {
+                linkWarnBanner.style.display = 'block';
+                setText(linkWarnBanner, '⚠️ CẢNH BÁO DÂY MẠNG CHẬM: ' + res.link_warnings.map(function(w) { return w.dev + ' (' + w.speed_mbps + ' Mbps)'; }).join(', ') + ' — Hãy kiểm tra lại dây mạng bấm đủ 8 sợi Cat5e/Cat6!');
+            } else {
+                linkWarnBanner.style.display = 'none';
+            }
+
             // Subnet collision alert (100% TextNode safe, dynamic 192.168.2.1 -> 192.168.x.1 picker!)
             if (st.subnet_collisions && String(st.subnet_collisions).trim() !== '') {
                 collisionBanner.style.display = 'block';
@@ -384,7 +419,7 @@ return baseclass.extend({
             // Mode quick buttons (send ONLY mode to avoid clobbering unedited fields!)
             clearEl(modeBar);
             [
-                { k: 'balance',  t: '⚡ Gộp Tốc Độ Tối Đa (1+1=2)', desc: 'Cộng dồn nhiều luồng + tự ghim Ngân hàng & Game' },
+                { k: 'balance',  t: '⚡ Cân Bằng Đa Luồng (1+1=2)', desc: 'Cộng dồn nhiều luồng + tự ghim Ngân hàng & Game' },
                 { k: 'sticky',   t: '🔒 Cố Định IP Theo Thiết Bị',  desc: 'Mỗi máy 1 WAN cố định, nhiều máy chia đều WAN' },
                 { k: 'failover', t: '🛡️ Chỉ Dự Phòng (Failover)',   desc: 'Chạy 1 WAN chính, tự chuyển nhanh khi đứt mạng' }
             ].forEach(function(m) {
@@ -575,7 +610,7 @@ return baseclass.extend({
                     class: 'btn',
                     style: 'padding: 4px 10px; font-size: 12px; font-weight: 700; border-radius: 7px; border: none; cursor: pointer; background: ' + (isBlk ? '#059669' : '#dc2626') + '; color: #fff;',
                     click: function() { applyRow(isBlk ? 'allow' : 'block'); }
-                }, [ txt(isBlk ? '🔓 Mở Mạng' : '🚫 Chặn Ngay') ]);
+                }, [ txt(isBlk ? '🔓 Bỏ Chặn / Mở Mạng' : '🚫 Chặn Ngay') ]);
 
                 var saveBtn = E('button', {
                     class: 'btn cbi-button-save',
@@ -583,12 +618,13 @@ return baseclass.extend({
                     click: function() { applyRow(); }
                 }, [ txt('💾 Lưu') ]);
 
+                var policyNote = (d.policy_blocked && !isBlk) ? ' [Chính sách: Chờ mở/lịch]' : (d.mode === 'schedule' ? (' [Lịch ' + (d.sched_start || '22:30') + '→' + (d.sched_end || '06:30') + ']') : '');
                 accessListWrap.appendChild(E('div', {
                     style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border-radius: 10px; background: ' + rowBg + '; border: 1.5px solid ' + rowBd + ';'
                 }, [
                     E('div', { style: 'min-width: 190px;' }, [
-                        E('div', { style: 'font-weight: 800; font-size: 13px; color: #0f172a;' }, [ txt((d.online ? '🟢 ' : '⚪ ') + (d.name || d.mac) + (isBlk ? ' [ĐANG CHẶN]' : '')) ]),
-                        E('div', { style: 'font-size: 11.5px; color: #475569;' }, [ txt('IP: ' + (d.ip || '-') + '  •  MAC: ' + d.mac) ])
+                        E('div', { style: 'font-weight: 800; font-size: 13px; color: #0f172a;' }, [ txt((d.online ? '🟢 ' : '⚪ ') + (d.name || d.mac) + (isBlk ? ' [ĐANG CHẶN]' : policyNote)) ]),
+                        E('div', { style: 'font-size: 11.5px; color: #475569;' }, [ txt('IP: ' + (d.ip || '-') + '  •  MAC: ' + d.mac + (isBlk && d.nft_active ? '  •  nftables chặn cứng' : '')) ])
                     ]),
                     E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }, [
                         modeSel, schedBox, pinSel, saveBtn, quickBtn
@@ -612,6 +648,7 @@ return baseclass.extend({
         ]));
         pane.appendChild(redirectBanner);
         pane.appendChild(shiftInfoBanner);
+        pane.appendChild(linkWarnBanner);
         pane.appendChild(collisionBanner);
         pane.appendChild(modeBar);
         pane.appendChild(summaryRow);

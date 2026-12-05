@@ -1010,7 +1010,7 @@ case "$1" in
 
                 case "$(echo "$carrier" | tr '[:upper:]' '[:lower:]')" in
                     *vina*|*vnpt*)        s_dst="888"; s_body="DATA"; carrier_display="VinaPhone" ;;
-                    *vietnamobile*|*vnm*) s_dst="1414"; s_body="KT"; carrier_display="Vietnamobile" ;;
+                    *vietnamobile*|*vnm*) s_dst="123"; s_body="KT"; carrier_display="Vietnamobile" ;;
                     *mobi*)               s_dst="999"; s_body="KT DATA"; carrier_display="MobiFone" ;;
                     *wintel*)             s_dst="559"; s_body="DATA"; carrier_display="Wintel" ;;
                     *itel*)               s_dst="8968"; s_body="TRACUU"; carrier_display="Itel" ;;

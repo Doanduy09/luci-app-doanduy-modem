@@ -135,7 +135,7 @@ case "$1" in
         ;;
     doh|privacy-shield|enable-doh)
         enable_doh_privacy_shield
-        echo "DOH_PRIVACY_SHIELD_ENABLED"
+        echo "QUAD_STACK_DNS_ENABLED"
         ;;
     doh-status|privacy-status)
         status_doh_shield

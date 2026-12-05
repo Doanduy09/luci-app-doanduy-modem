@@ -692,27 +692,41 @@ return baseclass.extend({
             E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 3px 8px; font-weight: 700; background: #eff6ff; color: #0284c7; border: 1px solid #bae6fd; cursor: pointer; border-radius: 6px;', click: function() { smsTargetInput.value = '888'; smsMsgInput.value = 'DATA'; } }, '⚡ Vina DATA'),
             E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 3px 8px; font-weight: 700; background: #fefce8; color: #a16207; border: 1px solid #fef08a; cursor: pointer; border-radius: 6px;', click: function() { smsTargetInput.value = '999'; smsMsgInput.value = 'KT DATA'; } }, '⚡ Mobi DATA'),
             E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 3px 8px; font-weight: 700; background: #fdf2f8; color: #be185d; border: 1px solid #fbcfe8; cursor: pointer; border-radius: 6px;', click: function() { smsTargetInput.value = '123'; smsMsgInput.value = 'KT'; } }, '⚡ VNM KT'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 3px 8px; font-weight: 700; background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; cursor: pointer; border-radius: 6px;', click: function() { smsTargetInput.value = '191'; smsMsgInput.value = 'DATA'; } }, '⚡ Wintel DATA')
+            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 3px 8px; font-weight: 700; background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; cursor: pointer; border-radius: 6px;', click: function() { smsTargetInput.value = '559'; smsMsgInput.value = 'DATA'; } }, '⚡ Wintel DATA')
         ]);
 
         var fastCheckDataBtn = E('button', {
             class: 'btn cbi-button',
             style: 'font-weight: 750; font-size: 13px; padding: 7px 18px; border-radius: 6px; background: #ffffff; color: #1e293b; border: 1.5px solid #cbd5e1; margin-left: 8px;',
             click: function() {
+                fastCheckDataBtn.disabled = true;
+                fastCheckDataBtn.textContent = '⏳ Đang gửi tra cước...';
                 inboxContainer.innerHTML = '<div style="padding: 20px; text-align: center; color: #2563eb; font-weight: 700;">⏳ Đang gửi tra cước data & đọc tin phản hồi tự động...</div>';
                 callCheckDataBalance().then(function(res) {
                     if (res && res.success === false) {
+                        fastCheckDataBtn.disabled = false;
+                        fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
                         var errMsg = res.message || 'Gửi lệnh tra cước thất bại!';
                         inboxContainer.innerHTML = '';
                         inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b91c1c; font-weight: 700;' }, ['❌ ' + errMsg]));
                         ui.addNotification(null, E('p', ['❌ ' + errMsg]), 'error');
                         return;
                     }
+                    ui.addNotification(null, E('p', ['📨 Đã gửi lệnh tra cước tới tổng đài ' + ((res && res.dst) || '') + ' (' + ((res && res.carrier) || '') + '), đang làm mới hộp thư...']), 'info');
                     callFetchSMS().then(function(rep) {
+                        fastCheckDataBtn.disabled = false;
+                        fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
                         inboxContainer.innerHTML = '';
-                        parseAndRenderSMS(rep.inbox || '').forEach(function(n) { inboxContainer.appendChild(n); });
+                        parseAndRenderSMS((rep && rep.inbox) || '').forEach(function(n) { inboxContainer.appendChild(n); });
+                    }).catch(function(e2) {
+                        fastCheckDataBtn.disabled = false;
+                        fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
+                        inboxContainer.innerHTML = '';
+                        inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b45309; font-weight: 700;' }, ['⚠️ Đã gửi lệnh tra cước nhưng đọc hộp thư gặp lỗi: ' + e2]));
                     });
                 }).catch(function(err) {
+                    fastCheckDataBtn.disabled = false;
+                    fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
                     ui.addNotification(null, E('p', ['❌ Lỗi tra cứu: ' + err]), 'error');
                 });
             }

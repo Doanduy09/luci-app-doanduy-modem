@@ -6,7 +6,7 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.8.1"
+local VERSION = "2.8.2"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"
@@ -334,6 +334,29 @@ local function discover_preview_wans()
 	return out
 end
 
+local function collect_link_warnings()
+	local warns = {}
+	local it = nixio_fs.dir("/sys/class/net")
+	if not it then return cjson.empty_array end
+	local names = {}
+	for n in it do
+		if n:match("^wan") or n:match("^lan%d") or n:match("^eth%d") then
+			names[#names + 1] = n
+		end
+	end
+	table.sort(names)
+	for _, n in ipairs(names) do
+		local p = "/sys/class/net/" .. n
+		local car = trim(read_file(p .. "/carrier") or "0")
+		local spd = tonumber(trim(read_file(p .. "/speed") or "-1")) or -1
+		if car == "1" and (spd == 10 or spd == 100) then
+			warns[#warns + 1] = { dev = n, speed_mbps = spd }
+		end
+	end
+	if #warns == 0 then return cjson.empty_array end
+	return warns
+end
+
 local function handle_status()
 	local st = read_json_file(STATUS_FILE)
 	if type(st) ~= "table" then
@@ -396,7 +419,48 @@ local function handle_status()
 			wifi_uplink_ssid = uci_get("wireless.mwan_sta.ssid"),
 			wifi_uplink_device = uci_get("wireless.mwan_sta.device")
 		},
+		link_warnings = collect_link_warnings(),
 		logs = logs
+	}
+end
+
+local function handle_diag_bundle()
+	local st = read_json_file(STATUS_FILE)
+	if type(st) ~= "table" then st = {} end
+	local _, rules_out = exec_argv("ip", { "-4", "rule", "show" })
+	local _, acc_out = exec_argv("/usr/bin/doanduy_access", { "list" })
+	local acc_tbl = (trim(acc_out) ~= "") and cjson.decode(acc_out) or nil
+	local logs = {}
+	local lf = io.open(LOG_FILE, "r")
+	if lf then
+		local all = {}
+		for line in lf:lines() do all[#all + 1] = line end
+		lf:close()
+		local s_idx = math.max(1, #all - 49)
+		for i = s_idx, #all do logs[#logs + 1] = all[i] end
+	end
+	local bundle = {
+		version = VERSION,
+		generated_utc = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+		model = trim(read_file("/tmp/sysinfo/model") or ""),
+		lan_ip = uci_get("network.lan.ipaddr"),
+		mwan_enabled = (uci_get("doanduy_mwan.main.enabled") == "1"),
+		mwan_mode = uci_get("doanduy_mwan.main.mode"),
+		ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode"),
+		offload = {
+			flow_sw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading")),
+			flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw")),
+			wed_enable = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
+		},
+		link_warnings = collect_link_warnings(),
+		status = st,
+		access_summary = (type(acc_tbl) == "table" and acc_tbl.nft_active ~= nil) and { nft_active = acc_tbl.nft_active, count = type(acc_tbl.devices) == "table" and #acc_tbl.devices or 0 } or {},
+		ip_rules_v4 = trim(rules_out or ""),
+		logs = logs
+	}
+	return {
+		success = true,
+		bundle_text = cjson.encode(bundle)
 	}
 end
 
@@ -935,7 +999,8 @@ if cmd == "list" then
 		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string" },
 		fixSubnet = { new_lan_ip = "string" },
 		accessList = {},
-		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" }
+		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" },
+		diagBundle = {}
 	})
 elseif cmd == "call" then
 	local method = arg[2]
@@ -957,6 +1022,8 @@ elseif cmd == "call" then
 		json_out(handle_access_list())
 	elseif method == "accessSet" then
 		json_out(handle_access_set(req))
+	elseif method == "diagBundle" then
+		json_out(handle_diag_bundle())
 	else
 		json_out({ success = false, message = "Unknown method" })
 	end

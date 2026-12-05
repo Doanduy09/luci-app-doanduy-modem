@@ -1,0 +1,18 @@
+#!/bin/sh /etc/rc.common
+# DOANDUY Standalone Per-Device Access Control Service (Independent from Multi-WAN toggle!)
+
+USE_PROCD=1
+START=94
+STOP=10
+
+start_service() {
+    [ -x /usr/bin/doanduy_access ] && /usr/bin/doanduy_access apply >/dev/null 2>&1 || true
+}
+
+reload_service() {
+    [ -x /usr/bin/doanduy_access ] && /usr/bin/doanduy_access apply >/dev/null 2>&1 || true
+}
+
+service_triggers() {
+    procd_add_reload_trigger "doanduy_access" "firewall" "network"
+}

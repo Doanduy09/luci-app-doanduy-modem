@@ -202,7 +202,7 @@ jobs:
           [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_mwan.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/doanduy_ts_recover.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/init.d/cloud_cam_nvr.apk-new /etc/hotplug.d/iface/95-doanduy-mwan.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/hotplug.d/iface/99-doanduy-tailscale.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
+          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_mwan.apk-new /etc/init.d/doanduy_access.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/doanduy_ts_recover.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/init.d/cloud_cam_nvr.apk-new /etc/hotplug.d/iface/95-doanduy-mwan.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/hotplug.d/iface/99-doanduy-tailscale.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
               [ -f "$_apkn" ] && mv -f "$_apkn" "${_apkn%.apk-new}" && chmod 755 "${_apkn%.apk-new}"
           done
           if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then
@@ -212,6 +212,9 @@ jobs:
           rm -rf /tmp/luci-modulecache 2>/dev/null || true
           /etc/init.d/rpcd restart >/dev/null 2>&1 </dev/null || true
           /etc/init.d/doanduy_mesh restart >/dev/null 2>&1 </dev/null || true
+          if [ -x /etc/init.d/doanduy_access ] && /etc/init.d/doanduy_access enabled 2>/dev/null; then
+              /etc/init.d/doanduy_access restart >/dev/null 2>&1 </dev/null || true
+          fi
           if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
               /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 </dev/null || true
           fi
@@ -230,6 +233,7 @@ jobs:
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
           /etc/init.d/doanduy_mwan stop >/dev/null 2>&1 || true
+          /etc/init.d/doanduy_access stop >/dev/null 2>&1 || true
           [ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || true
           /etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
           [ -x /usr/bin/remote_web_tunnel.sh ] && /usr/bin/remote_web_tunnel.sh stop silent >/dev/null 2>&1 || true

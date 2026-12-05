@@ -492,6 +492,7 @@ return baseclass.extend({
             }
         }
 
+        var rfAnchorA = null, rfAnchorB = null;
         function renderCellGrid(ci) {
             ci = ci || {};
             cellGridBox.innerHTML = '';
@@ -543,6 +544,26 @@ return baseclass.extend({
                     sparkSvg
                 ]));
             }
+            var curSnap = {
+                band: ci.nr_band ? ('n' + ci.nr_band) : (ci.lte_band ? ('B' + ci.lte_band) : '--'),
+                rsrp: parseFloat(ci.nr_rsrp || ci.rsrp),
+                sinr: parseFloat(ci.nr_sinr || ci.sinr)
+            };
+            var abCmpTxt = 'Bấm lưu Mốc A rồi dời router/ăng-ten và bấm lưu Mốc B để so sánh SINR/RSRP.';
+            if (rfAnchorA && rfAnchorB) {
+                var dR = (!isNaN(rfAnchorB.rsrp) && !isNaN(rfAnchorA.rsrp)) ? (rfAnchorB.rsrp - rfAnchorA.rsrp).toFixed(1) : '?';
+                var dS = (!isNaN(rfAnchorB.sinr) && !isNaN(rfAnchorA.sinr)) ? (rfAnchorB.sinr - rfAnchorA.sinr).toFixed(1) : '?';
+                abCmpTxt = 'Mốc A (' + rfAnchorA.band + ': RSRP ' + rfAnchorA.rsrp + ', SINR ' + rfAnchorA.sinr + ') → Mốc B (' + rfAnchorB.band + ': RSRP ' + rfAnchorB.rsrp + ', SINR ' + rfAnchorB.sinr + ') | Chênh lệch: RSRP ' + (parseFloat(dR) > 0 ? '+' : '') + dR + ' dBm, SINR ' + (parseFloat(dS) > 0 ? '+' : '') + dS + ' dB';
+            } else if (rfAnchorA) {
+                abCmpTxt = 'Đã lưu Mốc A (' + rfAnchorA.band + ': RSRP ' + rfAnchorA.rsrp + ' dBm, SINR ' + rfAnchorA.sinr + ' dB) — Hãy xoay ăng-ten và bấm "Lưu Mốc B"!';
+            }
+            cellGridBox.appendChild(E('div', { style: 'margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 11.5px;' }, [
+                E('span', { style: 'color: #334155; font-weight: 700;' }, '📍 So sánh Ăng-ten A/B: ' + abCmpTxt),
+                E('span', { style: 'display: inline-flex; gap: 6px;' }, [
+                    E('button', { class: 'btn', style: 'padding: 3px 9px; font-size: 11px; font-weight: 700;', click: function() { rfAnchorA = curSnap; renderCellGrid(ci); } }, '📌 Lưu Mốc A'),
+                    E('button', { class: 'btn', style: 'padding: 3px 9px; font-size: 11px; font-weight: 700;', click: function() { rfAnchorB = curSnap; renderCellGrid(ci); } }, '📌 Lưu Mốc B')
+                ])
+            ]));
             renderCellActions(ci);
         }
         renderCellGrid(cellRes);
