@@ -3448,16 +3448,21 @@ reconcile_once() {
 		fi
 		rm -f "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE"
 		[ "$cur_role" != "controller" ] && start_pairing_window "$PAIR_WINDOW_SEC"
-		apply_controller_role
-		[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
-		if [ ! -f /tmp/doanduy_mesh_2g_opt_done ]; then
-			local opt_w=0
-			[ "$(configure_roaming_on_user_aps)" = "1" ] && opt_w=1
-			[ "$(optimize_2g_channel controller)" = "1" ] && opt_w=1
-			[ "$opt_w" = "1" ] && { uci commit wireless; safe_wifi_reload 0; }
-		fi
-		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
-			lua "$WIFI_HELPER" publish >/dev/null 2>&1 || true
+		local _ctrl_ts=0
+		[ -f /tmp/doanduy_mesh_ctrl_ts ] && read -r _ctrl_ts < /tmp/doanduy_mesh_ctrl_ts 2>/dev/null || _ctrl_ts=0
+		if [ "$cur_role" != "controller" ] || [ ! -f /tmp/doanduy_mesh_ctrl_ts ] || [ $((now_s - ${_ctrl_ts:-0})) -ge 60 ] || [ ! -f /tmp/doanduy_mesh_offload_done ]; then
+			apply_controller_role
+			echo "$now_s" > /tmp/doanduy_mesh_ctrl_ts 2>/dev/null || true
+			[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
+			if [ ! -f /tmp/doanduy_mesh_2g_opt_done ]; then
+				local opt_w=0
+				[ "$(configure_roaming_on_user_aps)" = "1" ] && opt_w=1
+				[ "$(optimize_2g_channel controller)" = "1" ] && opt_w=1
+				[ "$opt_w" = "1" ] && { uci commit wireless; safe_wifi_reload 0; }
+			fi
+			if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
+				lua "$WIFI_HELPER" publish >/dev/null 2>&1 || true
+			fi
 		fi
 		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
@@ -3677,7 +3682,7 @@ handle_pair_cmd() {
 	uci set "${MESH_UCI}.mesh.enabled=1"
 	uci set "${MESH_UCI}.mesh.mode=auto"
 	uci commit "$MESH_UCI"
-	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
+	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
 	start_pairing_window "$PAIR_WINDOW_SEC"
 	if [ "$prev_role" != "controller" ] && [ "$prev_role" != "node" ]; then
 		rm -f "$HAD_PEER_FILE"
@@ -3696,7 +3701,7 @@ handle_controller_cmd() {
 	uci set "${MESH_UCI}.mesh.enabled=1"
 	uci set "${MESH_UCI}.mesh.mode=controller"
 	uci commit "$MESH_UCI"
-	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE"
+	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts
 	start_pairing_window "$PAIR_WINDOW_SEC"
 	apply_controller_role
 	refresh_status_cache
@@ -3803,7 +3808,7 @@ run_daemon() {
 					sleep 10
 				fi
 			else
-				sleep 12
+				sleep 25
 			fi
 		fi
 	done
@@ -3821,7 +3826,7 @@ handle_reconcile_cmd() {
 	fi
 	ensure_mesh_uci
 	get_mesh_cfg
-	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_*
+	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_*
 	case "$CFG_MODE" in
 		controller)
 			if [ "$CFG_ENABLED" != "1" ]; then

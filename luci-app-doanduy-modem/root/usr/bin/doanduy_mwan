@@ -29,10 +29,10 @@ MODE="balance"            # balance | pcc_ports | pcc | failover | sticky
 WEIGHT_MODE="auto"        # auto | manual
 ALLOW_WG_WANS="0"
 IPV6_MODE="block_leak"    # block_leak | passthrough
-PROBE_INTERVAL=2
+PROBE_INTERVAL=3
 PROBE_TIMEOUT=2
 FAIL_THRESHOLD=3
-RECOVER_THRESHOLD=5
+RECOVER_THRESHOLD=4
 BANKING_HOLD_SEC=20
 PUBIP_TTL_SEC=60
 PUBIP_STALE_MAX=300
@@ -51,6 +51,12 @@ SELF_ID=""
 LAST_WEIGHT_SIG=""
 LAST_WEIGHT_UPDATE_TS=0
 LAST_AUTO_ATTACH_TS=0
+LAST_TOPOLOGY_TS=0
+LAST_ZONE_TS=0
+LAST_ROUTE_TS=0
+LAST_PASSIVE_TS=0
+LAST_STATUS_TS=0
+FORCE_TOPO_WAKE=0
 
 DEFAULT_BANKING_DOMAINS="vietcombank.com.vn mbbank.com.vn techcombank.com techcombank.com.vn bidv.com.vn vietinbank.vn acb.com.vn vpbank.com.vn tpb.vn sacombank.com.vn hdbank.com.vn vib.com.vn ocb.com.vn momo.vn zalopay.vn vnpay.vn vneid.gov.vn dichvucong.gov.vn shopee.vn lazada.vn garena.com riotgames.com api.ipify.org checkip.amazonaws.com api64.ipify.org"
 BANKING_DOMAINS="$DEFAULT_BANKING_DOMAINS"
@@ -65,7 +71,8 @@ SCRIPT_SHA=""
 . /usr/share/libubox/jshn.sh
 
 mono_ms() { awk '{printf "%d", $1 * 1000}' /proc/uptime; }
-mono_s()  { awk '{printf "%d", $1}' /proc/uptime; }
+mono_s()  { read -r _up _ < /proc/uptime 2>/dev/null && echo "${_up%%.*}" || awk '{printf "%d", $1}' /proc/uptime; }
+read_val() { _rv="$2"; [ -r "$1" ] && read -r _rv < "$1" 2>/dev/null || true; [ -n "$_rv" ] || _rv="$2"; }
 
 ensure_run_dir() {
     mkdir -p /var/lock "$RUN_DIR"
@@ -1018,27 +1025,45 @@ wake_idle_wan_ifaces() {
 auto_attach_orphan_uplinks() {
     ensure_run_dir
     now_at=$(mono_s)
-    [ $((now_at - ${LAST_AUTO_ATTACH_TS:-0})) -lt 6 ] && return 0
+    [ "${FORCE_TOPO_WAKE:-0}" != "1" ] && [ $((now_at - ${LAST_AUTO_ATTACH_TS:-0})) -lt 15 ] && return 0
     LAST_AUTO_ATTACH_TS="$now_at"
     dyn_file="${RUN_DIR}/auto_dyn_ifaces"
 
-    # 1) Prune disappeared or carrier-down dynamic interfaces (>20s down)
+    # 1) Prune disappeared, carrier-down (>20s), or now-claimed-by-real-UCI dynamic interfaces
     if [ -f "$dyn_file" ]; then
+        real_l3_devs=" "
+        for _rl in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[@.up=true && @.interface!="mwan_auto_*"].l3_device' 2>/dev/null); do
+            is_safe_name "$_rl" && real_l3_devs="${real_l3_devs}${_rl} "
+        done
+        for _rl2 in $(ubus call network.interface dump 2>/dev/null | awk '/"interface":/{gsub(/[",]/,"",$2); ifc=$2} /"l3_device":/{gsub(/[",]/,"",$2); if(ifc !~ /^mwan_auto_/) print $2}'); do
+            is_safe_name "$_rl2" && real_l3_devs="${real_l3_devs}${_rl2} "
+        done
         tmp_dyn="${dyn_file}.tmp"
         rm -f "$tmp_dyn"
         while IFS='|' read -r dn dd dts; do
             [ -z "$dn" ] || [ -z "$dd" ] && continue
             if [ ! -d "/sys/class/net/${dd}" ] || [ -e "/sys/class/net/${dd}/master" ]; then
+                ubus call "network.interface.${dn}" down >/dev/null 2>&1 || true
                 ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
                 rm -f "${RUN_DIR}/dyn_down_${dn}"
                 log_evt "auto_dyn_removed iface=$dn dev=$dd reason=dev_gone"
                 continue
             fi
+            case "$real_l3_devs" in
+                *" ${dd} "*)
+                    ubus call "network.interface.${dn}" down >/dev/null 2>&1 || true
+                    ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
+                    rm -f "${RUN_DIR}/dyn_down_${dn}"
+                    log_evt "auto_dyn_removed iface=$dn dev=$dd reason=claimed_by_uci"
+                    continue
+                    ;;
+            esac
             car=$(cat "/sys/class/net/${dd}/carrier" 2>/dev/null || echo 0)
             if [ "$car" != "1" ]; then
                 d0=$(cat "${RUN_DIR}/dyn_down_${dn}" 2>/dev/null || echo 0)
                 is_uint "$d0" && [ "$d0" -gt 0 ] || { echo "$now_at" > "${RUN_DIR}/dyn_down_${dn}"; d0="$now_at"; }
                 if [ $((now_at - d0)) -ge 20 ]; then
+                    ubus call "network.interface.${dn}" down >/dev/null 2>&1 || true
                     ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
                     rm -f "${RUN_DIR}/dyn_down_${dn}"
                     log_evt "auto_dyn_removed iface=$dn dev=$dd reason=carrier_down_20s"
@@ -1081,7 +1106,9 @@ auto_attach_orphan_uplinks() {
         is_safe_name "$dev" || continue
         case "$claimed" in *" ${dev} "*) continue ;; esac
         [ -e "${netp}/master" ] && continue
-        # For eth*, only auto-attach USB-attached ethernet/RNDIS dongles (never unbridged internal switch ports)
+        # Never hijack cellular 5G/LTE modem netdevs (FM350-GL, Quectel, Sierra) owned by duydoan5g/QMI/MBIM dialers!
+        [ "$(classify_wan_kind "" "$dev")" = "5g_modem" ] && continue
+        # For eth*, only auto-attach USB-attached ethernet/tether dongles (never unbridged internal switch ports)
         if case "$dev" in eth*) true ;; *) false ;; esac; then
             readlink -f "${netp}/device" 2>/dev/null | grep -q '/usb' || continue
         fi
@@ -1114,6 +1141,7 @@ cleanup_auto_dyn_ifaces() {
 
 # Travelmate-style STA watchdog: disable broken mwan_sta* after 35s unassociated so shared local AP stays alive!
 check_mwan_sta_watchdog() {
+    grep -q "mwan_sta" /etc/config/wireless 2>/dev/null || return 0
     now_sw=$(mono_s)
     wstat=$(ubus call network.wireless status 2>/dev/null)
     [ -n "$wstat" ] || return 0
@@ -1712,27 +1740,77 @@ probe_one_wan() {
 
     pdir="${RUN_DIR}/probe_${idx}"
     mkdir -p "$pdir"
-    rm -f "$pdir/r1" "$pdir/r2" "$pdir/r3" "$pdir/p1" "$pdir/p2"
+    rm -f "$pdir/r1" "$pdir/r2" "$pdir/r3" "$pdir/p0" "$pdir/p1" "$pdir/p2"
 
-    # 3 distinct providers: Cloudflare HTTPS, Google ICMP, Quad9 ICMP. Close lock FDs 8 & 9!
-    ( curl -4 --interface "$bind_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null && echo 1 > "$pdir/r1" || echo 0 > "$pdir/r1" ) 8>&- 9>&- &
-    ( ping -I "$bind_if" -c 1 -W "$PROBE_TIMEOUT" 8.8.8.8 > "$pdir/p1" 2>/dev/null && echo 1 > "$pdir/r2" || echo 0 > "$pdir/r2" ) 8>&- 9>&- &
-    ( ping -I "$bind_if" -c 1 -W "$PROBE_TIMEOUT" 9.9.9.9 > "$pdir/p2" 2>/dev/null && echo 1 > "$pdir/r3" || echo 0 > "$pdir/r3" ) 8>&- 9>&- &
-    wait
+    # Explicit host!/if! curl prefix avoids Linux kernel request_module("netdev-<ip>") modprobe storm!
+    if is_ipv4 "$bind_if"; then
+        curl_if="host!${bind_if}"
+    else
+        curl_if="if!${bind_if}"
+    fi
+
+    # Prefer netdev name for ping -I (SO_BINDTODEVICE) so BusyBox ping NEVER triggers kernel modprobe netdev-<ip>!
+    ping_if="$dev"
+    if ! ip route get 8.8.8.8 oif "$dev" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
+        ping_if="$bind_if"
+    fi
+
+    # 3 distinct lightweight ICMP providers (~0.2% CPU, 0 modprobe). Close lock FDs 8 & 9!
+    ( ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 1.1.1.1 > "$pdir/p0" 2>/dev/null && echo 1 > "$pdir/r1" || echo 0 > "$pdir/r1" ) 8>&- 9>&- &
+    p_pid1=$!
+    ( ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 8.8.8.8 > "$pdir/p1" 2>/dev/null && echo 1 > "$pdir/r2" || echo 0 > "$pdir/r2" ) 8>&- 9>&- &
+    p_pid2=$!
+    ( ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 9.9.9.9 > "$pdir/p2" 2>/dev/null && echo 1 > "$pdir/r3" || echo 0 > "$pdir/r3" ) 8>&- 9>&- &
+    p_pid3=$!
+    wait "$p_pid1" "$p_pid2" "$p_pid3" 2>/dev/null || true
 
     ok1=$(cat "$pdir/r1" 2>/dev/null); [ "$ok1" = "1" ] || ok1=0
     ok2=$(cat "$pdir/r2" 2>/dev/null); [ "$ok2" = "1" ] || ok2=0
     ok3=$(cat "$pdir/r3" 2>/dev/null); [ "$ok3" = "1" ] || ok3=0
-    # Fallback HTTPS probe if ISP blocks ICMP while HTTPS works (prevents false DOWN on ICMP-filtered 5G/FTTH!)
-    if [ "$ok1" = "1" ] && [ "$ok2" = "0" ] && [ "$ok3" = "0" ]; then
-        if curl -4 --interface "$bind_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null; then
-            ok2=1
+    score=$((ok1 + ok2 + ok3))
+
+    # Slow-cadence L7 captive-portal/HTTPS verification (every 30s) OR immediate fallback when ICMP < 2
+    now_p=$(mono_s)
+    last_l7=$(cat "$pdir/last_l7" 2>/dev/null || echo 0)
+    is_uint "$last_l7" || last_l7=0
+    if [ "$score" -lt 2 ]; then
+        # Fallback HTTPS + HTTP 204 probe if ISP blocks ICMP (catches captive portals requiring exact 204!)
+        h_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000")
+        s_ok=0
+        if [ "$h_code" = "204" ]; then
+            curl -4 --interface "$curl_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null && s_ok=1
+        fi
+        echo "$now_p" > "$pdir/last_l7"
+        if [ "$h_code" = "204" ] && [ "$s_ok" = "1" ]; then
+            [ "$score" -lt 2 ] && score=2
+            echo "0" > "$pdir/l7_fail"
+        fi
+    elif [ $((now_p - last_l7)) -ge 30 ]; then
+        # Periodic L7 captive-portal guard (e.g. carrier 302 redirect while ICMP still replies!)
+        h_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000")
+        echo "$now_p" > "$pdir/last_l7"
+        if [ "$h_code" = "204" ]; then
+            echo "0" > "$pdir/l7_fail"
+        elif [ "$h_code" = "301" ] || [ "$h_code" = "302" ] || [ "$h_code" = "303" ] || [ "$h_code" = "307" ]; then
+            # Carrier captive portal redirect! Confirm via HTTPS 1.1.1.1 before declaring L7 captive fail
+            if ! curl -4 --interface "$curl_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null; then
+                echo "1" > "$pdir/l7_fail"
+            else
+                echo "0" > "$pdir/l7_fail"
+            fi
+        else
+            echo "0" > "$pdir/l7_fail"
         fi
     fi
-    score=$((ok1 + ok2 + ok3))
-    rtt=$(awk -F'time=' '/time=/{split($2,a," "); printf "%.1f", a[1]; exit}' "$pdir/p1" 2>/dev/null)
+    if [ "$(cat "$pdir/l7_fail" 2>/dev/null || echo 0)" = "1" ]; then
+        echo "CAPTIVE_PORTAL|0|999" > "$out_file"
+        return 0
+    fi
+
+    rtt=$(awk -F'time=' '/time=/{split($2,a," "); printf "%.1f", a[1]; exit}' "$pdir/p0" 2>/dev/null)
+    [ -z "$rtt" ] && rtt=$(awk -F'time=' '/time=/{split($2,a," "); printf "%.1f", a[1]; exit}' "$pdir/p1" 2>/dev/null)
     [ -z "$rtt" ] && rtt=$(awk -F'time=' '/time=/{split($2,a," "); printf "%.1f", a[1]; exit}' "$pdir/p2" 2>/dev/null)
-    [ -z "$rtt" ] && [ "$ok1" = "1" ] && rtt="50.0"
+    [ -z "$rtt" ] && [ "$score" -ge 2 ] && rtt="50.0"
     [ -z "$rtt" ] && rtt="999"
 
     if [ "$score" -ge 2 ]; then
@@ -1787,11 +1865,16 @@ check_duplicate_public_ips() {
             else
                 ip route get 1.1.1.1 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
             fi
+            if is_ipv4 "$bind_if"; then
+                curl_if="host!${bind_if}"
+            else
+                curl_if="if!${bind_if}"
+            fi
             # Mesh/Loop Self-ID check against RFC1918 gateway
             if [ -n "$SELF_ID" ] && [ "$gw4" != "0.0.0.0" ]; then
                 case "$gw4" in
                     10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
-                        rid=$(curl -4 --interface "$bind_if" --connect-timeout 1 --max-time 1 -sS "http://${gw4}/.mwan_self_id" 2>/dev/null | tr -d ' \r\n')
+                        rid=$(curl -4 --interface "$curl_if" --connect-timeout 1 --max-time 1 -sS "http://${gw4}/.mwan_self_id" 2>/dev/null | tr -d ' \r\n')
                         if [ -n "$rid" ] && [ "$rid" = "$SELF_ID" ]; then
                             echo "1" > "$RUN_DIR/wan_${idx}.self_loop"
                             log_evt "WARN self_loop_detected iface=$iface slot=$idx dev=$dev gw=$gw4"
@@ -1803,9 +1886,9 @@ check_duplicate_public_ips() {
                 esac
             fi
             if [ "$route_ok" = "1" ]; then
-                pub=$(curl -4 --interface "$bind_if" --connect-timeout 3 --max-time 3 -sS https://api.ipify.org 2>/dev/null | tr -d ' \r\n')
+                pub=$(curl -4 --interface "$curl_if" --connect-timeout 3 --max-time 3 -sS https://api.ipify.org 2>/dev/null | tr -d ' \r\n')
                 if ! is_ipv4 "$pub"; then
-                    pub=$(curl -4 --interface "$bind_if" --connect-timeout 3 --max-time 3 -sS http://checkip.amazonaws.com 2>/dev/null | tr -d ' \r\n')
+                    pub=$(curl -4 --interface "$curl_if" --connect-timeout 3 --max-time 3 -sS http://checkip.amazonaws.com 2>/dev/null | tr -d ' \r\n')
                 fi
             fi
             if is_ipv4 "$pub"; then
@@ -2732,19 +2815,20 @@ write_status_json() {
     json_add_array "wans"
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
-        st=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
-        rtt=$(cat "$RUN_DIR/wan_${idx}.rtt" 2>/dev/null || echo "0")
-        sc=$(cat "$RUN_DIR/wan_${idx}.score" 2>/dev/null || echo "0")
-        pub=$(cat "$RUN_DIR/wan_${idx}.pubip" 2>/dev/null || echo "")
-        dup=$(cat "$RUN_DIR/wan_${idx}.dup_standby" 2>/dev/null || echo "0")
-        sloop=$(cat "$RUN_DIR/wan_${idx}.self_loop" 2>/dev/null || echo "0")
-        wkind=$(cat "$RUN_DIR/wan_${idx}.wan_kind" 2>/dev/null || classify_wan_kind "$iface" "$dev")
-        eff_wt=$(cat "$RUN_DIR/wan_${idx}.eff_weight" 2>/dev/null || echo "${wt:-1}")
-        cap_m=$(cat "$RUN_DIR/wan_${idx}.cap_mbps" 2>/dev/null || echo "0")
-        wsrc=$(cat "$RUN_DIR/wan_${idx}.weight_source" 2>/dev/null || echo "$WEIGHT_MODE")
-        tpct=$(cat "$RUN_DIR/wan_${idx}.target_share_pct" 2>/dev/null || echo "0")
-        rxb=$(cat "/sys/class/net/${dev}/statistics/rx_bytes" 2>/dev/null || echo "0")
-        txb=$(cat "/sys/class/net/${dev}/statistics/tx_bytes" 2>/dev/null || echo "0")
+        read_val "$RUN_DIR/wan_${idx}.state" "UP"; st="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.rtt" "0"; rtt="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.score" "0"; sc="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.pubip" ""; pub="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.dup_standby" "0"; dup="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.self_loop" "0"; sloop="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.wan_kind" ""; wkind="$_rv"
+        [ -n "$wkind" ] || wkind=$(classify_wan_kind "$iface" "$dev")
+        read_val "$RUN_DIR/wan_${idx}.eff_weight" "${wt:-1}"; eff_wt="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.cap_mbps" "0"; cap_m="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.weight_source" "$WEIGHT_MODE"; wsrc="$_rv"
+        read_val "$RUN_DIR/wan_${idx}.target_share_pct" "0"; tpct="$_rv"
+        read_val "/sys/class/net/${dev}/statistics/rx_bytes" "0"; rxb="$_rv"
+        read_val "/sys/class/net/${dev}/statistics/tx_bytes" "0"; txb="$_rv"
 
         wrole="down"; wreason="link_down"
         if [ -f "$RUN_DIR/wan_${idx}.tbl_conflict" ]; then
@@ -2968,29 +3052,46 @@ daemon_tick_step() {
             echo "1" > "$RUN_DIR/need_update"
         fi
         LAST_STRUCT_SIG="$cur_struct_sig"
+        [ "$SETUP_PHASE" != "shifting_lan_ip" ] && SETUP_PHASE="active"
         log_evt "config_reloaded mode=$MODE ipv6_mode=$IPV6_MODE structural_rebuild=$need_full_rebuild"
     else
         [ ! -f "$RUN_DIR/dnsmasq_applied_sig" ] && setup_dnsmasq_banking || true
     fi
 
-    cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
-    if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ]; then
-        LAST_V6_SIG="$cur_v6_sig"
-        [ "$IPV6_MODE" = "block_leak" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
+    force_topo=0
+    if [ "${FORCE_TOPO_WAKE:-0}" = "1" ] || [ "$need_full_rebuild" = "1" ] || [ -z "$WAN_LIST" ] || [ $((now - ${LAST_TOPOLOGY_TS:-0})) -ge 12 ]; then
+        force_topo=1
+        FORCE_TOPO_WAKE=0
+        LAST_TOPOLOGY_TS="$now"
     fi
 
-    auto_attach_orphan_uplinks
-    discover_wans
-    ensure_wan_ifaces_in_zone 0
-    if auto_shift_lan_if_collided; then
-        SETUP_PHASE="shifting_lan_ip"
-    else
-        SETUP_PHASE="active"
+    if [ "$force_topo" = "1" ]; then
+        cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
+        if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ]; then
+            LAST_V6_SIG="$cur_v6_sig"
+            [ "$IPV6_MODE" = "block_leak" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
+        fi
+
+        auto_attach_orphan_uplinks
+        discover_wans
     fi
+
     cur_full_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
     cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
     LAST_FULL_SIG="$cur_full_sig"
     LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${cur_slot_dev_sig}"
+
+    if [ "$cur_slot_dev_sig" != "$LAST_SLOT_DEV_SIG" ] || [ $((now - ${LAST_ZONE_TS:-0})) -ge 30 ]; then
+        LAST_ZONE_TS="$now"
+        ensure_wan_ifaces_in_zone 0
+    fi
+    if [ "$force_topo" = "1" ] && { [ "$cur_full_sig" != "$prev_full_sig" ] || [ -n "${SUBNET_COLLISIONS:-}" ]; }; then
+        if auto_shift_lan_if_collided; then
+            SETUP_PHASE="shifting_lan_ip"
+        else
+            SETUP_PHASE="active"
+        fi
+    fi
 
     # Fail-closed init for late-arriving WAN slots BEFORE nft rebuild!
     has_new_pending=0
@@ -3009,21 +3110,31 @@ daemon_tick_step() {
 $WAN_LIST
 EOF_PEND
 
+    route_sync_needed=0
     if [ "$cur_slot_dev_sig" != "$LAST_SLOT_DEV_SIG" ]; then
         LAST_SLOT_DEV_SIG="$cur_slot_dev_sig"
         apply_mwan_rps_tuning
         need_full_rebuild=1
+        route_sync_needed=1
         log_evt "link_event topology_or_dev_changed sig=$cur_slot_dev_sig"
     elif [ "$cur_full_sig" != "$prev_full_sig" ]; then
         log_evt "link_event lease_or_weight_changed"
         echo 1 > "$RUN_DIR/need_update"
+        route_sync_needed=1
         setup_wan_routing
+        LAST_ROUTE_TS="$now"
         check_duplicate_public_ips "0"
     fi
 
-    setup_wan_routing
+    if [ "$route_sync_needed" = "1" ] || [ "$has_new_pending" = "1" ] || [ "$need_full_rebuild" = "1" ] || [ $((now - ${LAST_ROUTE_TS:-0})) -ge 15 ]; then
+        setup_wan_routing
+        LAST_ROUTE_TS="$now"
+    fi
     probe_all_wans_parallel
-    update_passive_throughput_and_weights
+    if [ "$force_topo" = "1" ] || [ $((now - ${LAST_PASSIVE_TS:-0})) -ge 12 ]; then
+        LAST_PASSIVE_TS="$now"
+        update_passive_throughput_and_weights
+    fi
     check_mwan_sta_watchdog
 
     # Promote newly discovered PENDING slots to UP only after probe passes (fail-closed!)
@@ -3128,6 +3239,8 @@ EOF_TK
 
     # Never apply delta over a pending failed full rebuild!
     if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ]; then
+        setup_wan_routing
+        LAST_ROUTE_TS="$now"
         was_d=0; [ -f "$RUN_DIR/was_down" ] && was_d=1
         soft_b=0; [ -f "$RUN_DIR/was_soft_bh" ] && soft_b=1
         if update_policy_atomic "health_transition" "$was_d" "$eff_down_slots" "$soft_b"; then
@@ -3142,8 +3255,12 @@ EOF_TK
         purge_fw4_flowtable "retry_purge" || true
     fi
 
-    # Non-blocking async public-IP refresh + fast standby recomputation (0s failover stall!)
-    recompute_dup_standby_fast "1"
+    # Non-blocking async public-IP refresh + fast standby recomputation (runs on topology/health change or every 12s!)
+    status_dirty=0
+    [ "$force_topo" = "1" ] || [ "$need_full_rebuild" = "1" ] || [ -n "$down_slots" ] && status_dirty=1
+    if [ "$status_dirty" = "1" ] || [ $((now - LAST_PUBIP_CHECK)) -ge "$PUBIP_TTL_SEC" ]; then
+        recompute_dup_standby_fast "1"
+    fi
     if [ $((now - LAST_PUBIP_CHECK)) -ge "$PUBIP_TTL_SEC" ]; then
         LAST_PUBIP_CHECK="$now"
         refresh_public_ips_async
@@ -3151,24 +3268,26 @@ EOF_TK
     if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ] && [ ! -f "$RUN_DIR/was_down" ] && [ ! -f "$RUN_DIR/pending_flush_slots" ]; then
         if update_policy_atomic "dup_ip_refresh" "0" ""; then
             rm -f "$RUN_DIR/need_update"
+            status_dirty=1
         fi
     fi
 
     for uf in "$RUN_DIR"/wan_*.up_since; do
         [ -f "$uf" ] || continue
-        u_ts=$(cat "$uf" 2>/dev/null || echo 0)
+        read_val "$uf" "0"; u_ts="$_rv"
         is_uint "$u_ts" && [ "$u_ts" -gt 0 ] || continue
         if [ $((now - u_ts)) -ge "$BANKING_HOLD_SEC" ]; then
             if [ ! -f "$RUN_DIR/need_full_rebuild" ] && update_policy_atomic "banking_hold_complete" "0" ""; then
                 echo "0" > "$uf"
+                status_dirty=1
             fi
         fi
     done
 
-    # Auto-weight damped policy commit (only if eff_weight vector changed AND >=60s cooldown)
-    if [ "$WEIGHT_MODE" = "auto" ] && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ]; then
+    # Auto-weight damped policy commit (only when passive weights refreshed AND >=60s cooldown)
+    if [ "$status_dirty" = "1" ] && [ "$WEIGHT_MODE" = "auto" ] && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 60 ]; then
         compute_active_picks
-        if [ -n "$NEW_WEIGHT_SIG" ] && [ "$NEW_WEIGHT_SIG" != "$LAST_WEIGHT_SIG" ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 60 ]; then
+        if [ -n "$NEW_WEIGHT_SIG" ] && [ "$NEW_WEIGHT_SIG" != "$LAST_WEIGHT_SIG" ]; then
             update_policy_atomic "auto_weight_rebalance" "0" "" || true
         fi
     fi
@@ -3178,7 +3297,10 @@ EOF_TK
         [ -x /usr/libexec/rpcd/doanduy.mwan ] && /usr/libexec/rpcd/doanduy.mwan usage_tick >/dev/null 2>&1 || true
     fi
 
-    write_status_json
+    if [ "$status_dirty" = "1" ] || [ $((now - ${LAST_STATUS_TS:-0})) -ge 4 ]; then
+        LAST_STATUS_TS="$now"
+        write_status_json
+    fi
 }
 
 run_daemon() {
@@ -3212,14 +3334,14 @@ run_daemon() {
         with_lock daemon_tick_step
         [ "$STOP_REQ" = "1" ] && break
         if [ "$WAKE_REQ" = "1" ] || [ "$RELOAD_REQ" = "1" ]; then
+            FORCE_TOPO_WAKE=1
             WAKE_REQ=0
             continue
         fi
         eff_sleep="$PROBE_INTERVAL"
+        [ "${eff_sleep:-3}" -lt 3 ] && eff_sleep=3
         if [ "${UP_COUNT:-0}" -ge 7 ] && [ "$eff_sleep" -lt 4 ]; then
             eff_sleep=4
-        elif [ "${UP_COUNT:-0}" -ge 4 ] && [ "$eff_sleep" -lt 3 ]; then
-            eff_sleep=3
         fi
         sleep "$eff_sleep" 8>&- &
         spid=$!

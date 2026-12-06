@@ -18,11 +18,34 @@ end
 local bit = nixio.bit
 local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 
+local current_tty_cache = nil
+
 local function open_at_fd(port)
+    current_tty_cache = nil
     if port:match("^/dev/tty[A-Za-z0-9_.-]+$") then
-        local rc = os.execute(string.format("timeout 3 stty -F '%s' 115200 raw -echo -echoe -echok -ixon -ixoff -crtscts 2>/dev/null", port))
+        local rc = os.execute(string.format("timeout 3 stty -F '%s' 115200 raw -echo -echoe -echok -echoctl -echoke -ixon -ixoff -crtscts -icrnl -onlcr 2>/dev/null", port))
         if rc ~= 0 and rc ~= true then
-            os.execute(string.format("timeout 3 sms_tool -d '%s' at 'AT' >/dev/null 2>&1", port))
+            -- Never fall back to sms_tool or socat (both restore ECHO=1 on exit and trigger ttyUSB echo storm!).
+            -- picocom --nolock --noreset persists raw -echo in kernel termios; cache per (port, ctime) so USB replug re-applies.
+            local base = port:match("([^/]+)$")
+            local st = nixio.fs.stat(port)
+            local stamp = tostring((st and st.ctime) or 0)
+            local cache_path = base and ("/tmp/.tty_raw_" .. base) or nil
+            current_tty_cache = cache_path
+            local cached = nil
+            if cache_path then
+                local cf = io.open(cache_path, "r")
+                if cf then cached = (cf:read("*l") or ""):match("^%s*(.-)%s*$"); cf:close() end
+            end
+            if cached ~= stamp then
+                local rc2 = os.execute(string.format("timeout 2 picocom --nolock --noreset --exit-after 100 -b 115200 -q '%s' </dev/null >/dev/null 2>&1", port))
+                if (rc2 == 0 or rc2 == true) and cache_path then
+                    local wf = io.open(cache_path, "w")
+                    if wf then wf:write(stamp .. "\n"); wf:close() end
+                elseif cache_path then
+                    pcall(nixio.fs.unlink, cache_path)
+                end
+            end
         end
     end
     local fd = nixio.open(port, nixio.open_flags("rdwr", "nonblock"))
@@ -265,19 +288,35 @@ local function read_raw_until(fd, timeout_ms, wait_prompt)
     return table.concat(buf)
 end
 
-local function send_raw_at(fd, cmd, timeout_ms, wait_prompt)
-    local wok = write_all_fd(fd, cmd .. "\r", 2000)
-    if not wok then return "" end
-    return read_raw_until(fd, timeout_ms, wait_prompt)
+local function has_stuck_prompt(resp)
+    return type(resp) == "string" and (resp:match("[\r\n]>%s*$") ~= nil or resp:match("^>%s*$") ~= nil)
 end
 
 local function clear_stuck_prompt(fd)
-    fd:write("\27")
-    nixio.nanosleep(0, 150000000)
-    for _ = 1, 8 do
+    if current_tty_cache then pcall(nixio.fs.unlink, current_tty_cache) end
+    fd:write("\27\r")
+    nixio.nanosleep(0, 200000000)
+    local fds = {{fd = fd, events = nixio.poll_flags("in")}}
+    for _ = 1, 12 do
         local d = fd:read(4096)
-        if not d or #d == 0 then break end
+        if not d or #d == 0 then
+            local more = nixio.poll(fds, 30)
+            if not (more == true or (type(more) == "number" and more > 0)) then break end
+        end
     end
+end
+
+local function send_raw_at(fd, cmd, timeout_ms, wait_prompt)
+    local wok = write_all_fd(fd, cmd .. "\r", 2000)
+    if not wok then return "" end
+    local resp = read_raw_until(fd, timeout_ms, wait_prompt)
+    if not wait_prompt and has_stuck_prompt(resp) and not has_terminal_at_result(resp) then
+        clear_stuck_prompt(fd)
+        if write_all_fd(fd, cmd .. "\r", 2000) then
+            resp = read_raw_until(fd, timeout_ms, false)
+        end
+    end
+    return resp
 end
 
 local function score_ati_resp(resp)
@@ -856,6 +895,16 @@ local function discover_supported_at_stores(fd)
                     stores[#stores + 1] = u
                 end
             end
+            -- Fibocom FM350-GL advertises only ("SM") in AT+CPMS=? while storing received SMS in "ME"! Probe "ME"/"SM" explicitly.
+            for _, extra in ipairs({"ME", "SM"}) do
+                if not seen[extra] then
+                    local pr = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', extra, extra, extra), 1500) or ""
+                    if is_terminal_ok(pr) and pr:find("+CPMS:", 1, true) then
+                        seen[extra] = true
+                        stores[#stores + 1] = extra
+                    end
+                end
+            end
             if #stores > 0 then return stores end
         end
     end
@@ -1193,9 +1242,8 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
         ok = false
         uncertain = true
     end
-    if uncertain and #res == 0 then
-        write_all_fd(fd, "\27", 500)
-        read_raw_until(fd, 1000)
+    if uncertain and (#res == 0 or has_stuck_prompt(res)) then
+        clear_stuck_prompt(fd)
     end
     return ok, res, uncertain, false, false, sub_ts
 end
@@ -1256,9 +1304,8 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
         ok = false
         uncertain = true
     end
-    if uncertain and #res == 0 then
-        write_all_fd(fd, "\27", 500)
-        read_raw_until(fd, 1000)
+    if uncertain and (#res == 0 or has_stuck_prompt(res)) then
+        clear_stuck_prompt(fd)
     end
     return ok, res, uncertain, false, false, sub_ts
 end

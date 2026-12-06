@@ -433,10 +433,26 @@ safe_at_once() {
                 export _MODEM_AT_LOCKED=1
                 if command -v stty >/dev/null 2>&1; then
                     stty -F "$port" 115200 raw -echo -echoe -echok -echoctl -echoke -icrnl -onlcr 2>/dev/null || true
+                elif command -v picocom >/dev/null 2>&1; then
+                    local _tcache="/tmp/.tty_raw_${port##*/}" _tct=""
+                    _tct=$(stat -c '%Z' "$port" 2>/dev/null || echo "1")
+                    [ -n "$_tct" ] || _tct="1"
+                    if [ "$(cat "$_tcache" 2>/dev/null)" != "$_tct" ]; then
+                        if run_to 2 picocom --nolock --noreset --exit-after 100 -b 115200 -q "$port" </dev/null >/dev/null 2>&1; then
+                            printf '%s\n' "$_tct" > "$_tcache" 2>/dev/null || true
+                        fi
+                    fi
                 fi
                 local out=""
                 if command -v sms_tool >/dev/null 2>&1; then
                     out=$(run_to 2 sms_tool -d "$port" at "$cmd" 2>/dev/null)
+                    if [ -n "$out" ] && printf '%s\n' "$out" | tr -d '\r' | awk 'NF{last=$0} END{exit !(last ~ /^>[[:space:]]*$/)}' && ! printf '%s' "$out" | grep -qE '(^|[[:space:]])OK([[:space:]]|$)'; then
+                        rm -f "/tmp/.tty_raw_${port##*/}" 2>/dev/null || true
+                        command -v picocom >/dev/null 2>&1 && run_to 2 picocom --nolock --noreset --exit-after 100 -b 115200 -q "$port" </dev/null >/dev/null 2>&1 || true
+                        printf '\033\r' > "$port" 2>/dev/null || true
+                        run_to 1 socat -T0.2 "$port",raw,echo=0 /dev/null >/dev/null 2>&1 || sleep 1
+                        out=$(run_to 2 sms_tool -d "$port" at "$cmd" 2>/dev/null)
+                    fi
                     [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
                     # Fast-fail on silent non-AT USB ports (DM/NMEA) instead of stacking 3 tools per dead port
                     exit 1

@@ -196,7 +196,7 @@ return baseclass.extend({
                 setTimeout(function() { window.location.href = redirectUrl; }, 8000);
             }
         }
-        var modeBar = E('div', { style: 'display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;' });
+        var modeBar = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px;' });
         var flowDiagramCard = E('div', { style: 'background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%); border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 14px 16px; margin-bottom: 16px;' });
         var summaryRow = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px;' });
         var wanGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 18px;' });
@@ -691,12 +691,12 @@ return baseclass.extend({
             ].forEach(function(m) {
                 var act = (cfg.mode === m.k);
                 modeBar.appendChild(E('button', {
-                    class: 'btn',
-                    style: 'flex: 1; min-width: 185px; text-align: left; padding: 10px 12px; border-radius: 12px; cursor: pointer; border: 2px solid ' + (act ? '#2563eb' : '#cbd5e1') + '; background: ' + (act ? '#eff6ff' : '#ffffff') + '; color: #0f172a;',
+                    type: 'button',
+                    style: 'display: flex; flex-direction: column; justify-content: flex-start; width: 100%; height: auto; min-height: 68px; white-space: normal; line-height: 1.35; box-sizing: border-box; text-align: left; padding: 10px 12px; border-radius: 12px; cursor: pointer; border: 2px solid ' + (act ? '#2563eb' : '#cbd5e1') + '; background: ' + (act ? '#eff6ff' : '#ffffff') + '; color: #0f172a;',
                     click: function() { saveModeOnly(m.k); }
                 }, [
-                    E('div', { style: 'font-weight: 800; font-size: 13px; color: ' + (act ? '#1d4ed8' : '#0f172a') + ';' }, [ txt(m.t) ]),
-                    E('div', { style: 'font-size: 11px; color: #64748b; margin-top: 3px;' }, [ txt(m.desc) ])
+                    E('div', { style: 'font-weight: 800; font-size: 13px; line-height: 1.3; color: ' + (act ? '#1d4ed8' : '#0f172a') + ';' }, [ txt(m.t) ]),
+                    E('div', { style: 'font-size: 11px; line-height: 1.35; color: #64748b; margin-top: 4px; white-space: normal;' }, [ txt(m.desc) ])
                 ]));
             });
 
@@ -905,11 +905,44 @@ return baseclass.extend({
         function refreshStatus() {
             if (polling) return;
             polling = true;
+            var settled = false;
+            var guardTimer = setTimeout(function() {
+                if (!settled) {
+                    settled = true;
+                    polling = false;
+                    if (!currentData) {
+                        setText(headerStatus, '⚠️ Chậm phản hồi Multi-WAN — Đang tự thử lại...');
+                        headerStatus.style.background = '#fef3c7';
+                        headerStatus.style.color = '#92400e';
+                    }
+                }
+            }, 8000);
             callMwanStatus().then(function(res) {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guardTimer);
                 polling = false;
-                renderData(res);
-            }).catch(function() {
+                if (res && res.success) {
+                    renderData(res);
+                } else if (!currentData) {
+                    setText(headerStatus, '⚠️ Chưa lấy được trạng thái Multi-WAN — Đang tự thử lại...');
+                    headerStatus.style.background = '#fef3c7';
+                    headerStatus.style.color = '#92400e';
+                }
+            }).catch(function(err) {
+                if (settled) return;
+                settled = true;
+                clearTimeout(guardTimer);
                 polling = false;
+                if (!currentData) {
+                    var msg = String((err && err.message) || err || '');
+                    var hint = /403|denied|session|auth/i.test(msg)
+                        ? '🔒 Hết phiên đăng nhập — Hãy bấm F5 tải lại trang!'
+                        : '⚠️ Mất kết nối tới Router — Đang tự thử lại...';
+                    setText(headerStatus, hint);
+                    headerStatus.style.background = '#fee2e2';
+                    headerStatus.style.color = '#991b1b';
+                }
             });
         }
 
