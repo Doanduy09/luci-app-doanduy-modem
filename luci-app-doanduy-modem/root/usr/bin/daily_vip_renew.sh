@@ -96,15 +96,8 @@ ledger_get() {
 }
 
 ledger_has_pending_today() {
-    local d="$1" now_e="$2"
-    [ -f "$LEDGER_FILE" ] || return 1
-    awk -F'|' -v dt="$d" -v ne="$now_e" '
-        ("x"$1)==("x"dt) && ($3=="awaiting_confirmation" || $3=="submitted") {
-            ep = $4 + 0
-            if (ep > 0 && ne >= ep + 60 && ne <= ep + 900) { found=1; exit }
-        }
-        END { exit (found ? 0 : 1) }
-    ' "$LEDGER_FILE" 2>/dev/null
+    # Direct-send mode (Multi-SIM compatible): never polls SMS inbox after scheduled submission
+    return 1
 }
 
 ledger_upsert() {
@@ -495,16 +488,7 @@ if [ "$is_tick" -eq 1 ] && [ "$is_manual" -eq 0 ]; then
     ensure_schedule_initialized "$now_e"
     today_now=$(ict_date_for_epoch "$now_e")
 
-    # Check per-ICCID ledger for ANY pending verification today (after +60s, up to +900s)
-    # Exact SIM ICCID matching happens after probing the live modem!
-    if ledger_has_pending_today "$today_now" "$now_e"; then
-        is_verify=1
-    elif [ "$ST_LAST_TX_DATE" = "$today_now" ] && { [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ] || [ "$ST_LAST_TX_PHASE" = "submitted" ]; }; then
-        if [ -n "$ST_LAST_TX_EPOCH" ] && [ "$now_e" -ge "$(( ST_LAST_TX_EPOCH + 60 ))" ] && [ "$now_e" -le "$(( ST_LAST_TX_EPOCH + 900 ))" ]; then
-            is_verify=1
-        fi
-    fi
-
+    # Direct-send Multi-SIM mode: never wake up to poll SMS inbox; only trigger on scheduled window
     if [ "$is_verify" -eq 0 ]; then
         # Exit in <3ms if not yet within 60s of scheduled epoch (prepares before final slot!)
         if [ -z "$ST_NEXT_EPOCH" ] || [ "$now_e" -lt "$(( ST_NEXT_EPOCH - 60 ))" ]; then
@@ -799,38 +783,8 @@ TX_PKG="$renew_pkg"
 TX_DEST="$renew_dest"
 TX_BASE_FPS=""
 if [ "$is_verify" -eq 1 ]; then
-    cur_led=$(ledger_get "$today" "$cur_iccid" || true)
-    if [ -n "$cur_led" ]; then
-        l_ph=$(printf '%s' "$cur_led" | cut -d'|' -f3)
-        l_ep=$(printf '%s' "$cur_led" | cut -d'|' -f4)
-        l_pk=$(printf '%s' "$cur_led" | cut -d'|' -f5)
-        l_ds=$(printf '%s' "$cur_led" | cut -d'|' -f6)
-        l_bf=$(printf '%s' "$cur_led" | cut -d'|' -f7)
-        if { [ "$l_ph" = "awaiting_confirmation" ] || [ "$l_ph" = "submitted" ]; } && [ -n "$l_ep" ] && [ "$now_epoch" -ge "$(( l_ep + 60 ))" ] && [ "$now_epoch" -le "$(( l_ep + 900 ))" ]; then
-            TX_PHASE="$l_ph"
-            TX_EPOCH="$l_ep"
-            TX_PKG="${l_pk:-$renew_pkg}"
-            TX_DEST="${l_ds:-$renew_dest}"
-            TX_BASE_FPS="$l_bf"
-        else
-            is_verify=0
-        fi
-    elif [ "$ST_LAST_TX_DATE" = "$today" ] && [ "$ST_LAST_TX_ICCID" = "$cur_iccid" ] && { [ "$ST_LAST_TX_PHASE" = "awaiting_confirmation" ] || [ "$ST_LAST_TX_PHASE" = "submitted" ]; }; then
-        TX_PHASE="$ST_LAST_TX_PHASE"
-        TX_EPOCH="${ST_LAST_TX_EPOCH:-$now_epoch}"
-        TX_PKG="${ST_LAST_TX_PKG:-$renew_pkg}"
-        TX_DEST="${ST_LAST_TX_DEST:-$renew_dest}"
-        TX_BASE_FPS="${ST_LAST_TX_BEFORE_FP:-}"
-    else
-        # Saved pending transaction belonged to a DIFFERENT SIM -> never apply it to cur_iccid!
-        is_verify=0
-    fi
-    # If not verifying cur_iccid and not due to send on scheduled tick, exit cleanly!
-    if [ "$is_verify" -eq 0 ] && [ "$is_manual" -eq 0 ]; then
-        if [ -z "$ST_NEXT_EPOCH" ] || [ "$now_epoch" -lt "$(( ST_NEXT_EPOCH - 60 ))" ]; then
-            exit 0
-        fi
-    fi
+    # Direct-send mode (Multi-SIM): inbox verification disabled — exit cleanly if invoked manually
+    exit 0
 fi
 
 # Scheduled run early circuit-breaker check (before touching inbox)
@@ -967,293 +921,172 @@ locked_verify_and_send() {
 }
 
 # ==============================================================================
-# 4. SAFE CARRIER-CORRELATED RENEWAL FLOW (PRIVATE TSV, FAIL-CLOSED BASELINE, BOUNDARY-VALIDATED)
+# 4. DIRECT MULTI-SIM RENEWAL FLOW (NO INBOX CHECK: PKG -> SLEEP 5 -> Y -> IFUP)
 # ==============================================================================
-TMP_INBOX_DIR=$(mktemp -d /tmp/sms_renew_priv.XXXXXX) || exit 1
-chmod 700 "$TMP_INBOX_DIR" 2>/dev/null || true
 touch /tmp/sms_sending.lock
-trap 'rm -rf "$TMP_INBOX_DIR" /tmp/sms_sending.lock' EXIT
+trap 'rm -f /tmp/sms_sending.lock' EXIT
 trap 'exit 1' INT TERM
 
 rm -f /tmp/sms_insufficient_funds /tmp/sms_renew_success 2>/dev/null
+before_fps=""
+confirm_fps=""
 
-if [ "$is_verify" -ne 1 ]; then
-    # Prepare baseline inbox BEFORE the final wait/submission boundary (FAIL CLOSED on read or SIM mismatch!)
-    base_tsv="${TMP_INBOX_DIR}/baseline.tsv"
-    if ! read_carrier_inbox_tsv "$port" "$base_tsv" "$cur_iccid"; then
-        log "❌ Không đọc được hộp thư baseline từ cổng [${port}] (hoặc SIM/thiết bị đổi) — dừng an toàn (fail-closed)!"
-        exit 1
-    fi
-    before_fps=$(collect_dest_baseline_fps "$base_tsv" "$renew_dest")
-
-    # Wait up to scheduled second if we woke up early during the 60s preparation margin
-    if [ "$is_manual" -ne 1 ]; then
-        now_epoch=$(date +%s 2>/dev/null || echo 0)
-        if [ "$now_epoch" -lt "$locked_slot_epoch" ]; then
-            wait_sec=$(( locked_slot_epoch - now_epoch ))
-            if [ "$wait_sec" -le 65 ]; then
-                log "⏳ Đã chuẩn bị sẵn sàng — chờ ${wait_sec}s tới đúng giây ngẫu nhiên (${target_hhmmss})..."
-                sleep "$wait_sec"
-            else
-                exit 0
-            fi
-        fi
-    fi
-
-    # SUBMISSION-BOUNDARY VALIDATION (ZERO blocking inbox I/O between this check and locked_verify_and_send!)
-    load_state
+# Wait up to scheduled second if we woke up early during the 60s preparation margin
+if [ "$is_manual" -ne 1 ]; then
     now_epoch=$(date +%s 2>/dev/null || echo 0)
-    today=$(ict_date_for_epoch "$now_epoch")
-    if [ "$now_epoch" -lt 1700000000 ] 2>/dev/null; then
-        log "⏭️ Dừng ngay sát biên gửi: đồng hồ NTP không hợp lệ ($now_epoch)."
-        exit 0
-    fi
-    if [ "$is_manual" -ne 1 ]; then
-        if [ "$ST_NEXT_EPOCH" != "$locked_slot_epoch" ]; then
-            log "⏭️ Dừng ngay sát biên gửi: lịch đã thay đổi (${locked_slot_epoch} -> ${ST_NEXT_EPOCH})."
+    if [ "$now_epoch" -lt "$locked_slot_epoch" ]; then
+        wait_sec=$(( locked_slot_epoch - now_epoch ))
+        if [ "$wait_sec" -le 65 ]; then
+            log "⏳ Đã chuẩn bị sẵn sàng — chờ ${wait_sec}s tới đúng giây ngẫu nhiên (${target_hhmmss})..."
+            sleep "$wait_sec"
+        else
             exit 0
         fi
-        slot_mid=$(( locked_slot_epoch - locked_slot_sec ))
-        slot_win_end=$(( slot_mid + MAX_SEC ))
-        slot_deadline=$(( locked_slot_epoch + 300 ))
-        [ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
-        if [ "$now_epoch" -lt "$locked_slot_epoch" ] || [ "$now_epoch" -gt "$slot_deadline" ]; then
-            log "⏭️ Dừng ngay sát biên gửi: đồng hồ ($now_epoch) vượt cửa sổ [${locked_slot_epoch}..${slot_deadline}] (cutoff 05:40:00)."
-            [ "$now_epoch" -gt "$slot_deadline" ] && commit_tomorrow_roll "$now_epoch"
-            exit 0
-        fi
-        if is_tx_consumed_today; then
-            touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
-            exit 0
-        fi
-    fi
-    verify_iccid=$(read_live_iccid "$port")
-    if [ -z "$verify_iccid" ] || [ "$verify_iccid" != "$cur_iccid" ]; then
-        log "🔒 DỪNG GỬI SMS: ICCID tại biên gửi ($(mask_iccid "$verify_iccid")) không khớp SIM đã xác thực (${masked_cur_iccid})!"
-        exit 1
-    fi
-
-    # Durability barrier BEFORE handing paid SMS to modem (persisted to BOTH per-ICCID ledger and state!)
-    send_deadline=0
-    if [ "$is_manual" -ne 1 ]; then
-        send_deadline="$slot_deadline"
-    fi
-    TX_ICCID="$cur_iccid"
-    TX_EPOCH="$now_epoch"
-    TX_PKG="$renew_pkg"
-    TX_DEST="$renew_dest"
-    TX_BASE_FPS="$before_fps"
-    TX_PHASE="submitting"
-    ST_LAST_TX_ICCID="$cur_iccid"
-    ST_LAST_TX_DATE="$today"
-    ST_LAST_TX_EPOCH="$now_epoch"
-    ST_LAST_TX_PKG="$renew_pkg"
-    ST_LAST_TX_DEST="$renew_dest"
-    ST_LAST_TX_PHASE="submitting"
-    ST_LAST_TX_MSG="Đang gửi ${renew_pkg} tới ${renew_dest} qua ${port}"
-    ST_LAST_TX_BEFORE_FP="$before_fps"
-    ledger_upsert "$today" "$cur_iccid" "submitting" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG" && save_state || {
-        log "❌ Không thể ghi bền vững trạng thái trước khi gửi — dừng an toàn!"
-        exit 1
-    }
-
-    log "⚡ [Pha 1/4] Bắt đầu gửi SMS gia hạn [${renew_pkg}] tới [${renew_dest}] qua cổng [${port}] (AT-locked boundary verify)..."
-    locked_verify_and_send "$renew_dest" "$renew_pkg" "$cur_iccid" "$send_deadline"
-    send_rc=$?
-    if [ "$send_rc" -eq 77 ] || [ "$send_rc" -eq 79 ]; then
-        ST_LAST_TX_PHASE="failed"
-        ST_LAST_TX_MSG="SIM/thiết bị thay đổi ngay trong khóa AT trước khi gửi — đã hủy an toàn (0 SMS)"
-        ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        log "🔒 [ABORT-${send_rc}] SIM/thiết bị thay đổi ngay trước khi gửi — chưa gửi SMS!"
-        exit 1
-    elif [ "$send_rc" -eq 78 ]; then
-        ST_LAST_TX_PHASE="failed"
-        ST_LAST_TX_MSG="Quá hạn khung giờ vàng 05:40 ngay tại biên gửi — đã hủy an toàn (0 SMS)"
-        ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        [ "$is_manual" -ne 1 ] && commit_tomorrow_roll "$(date +%s)"
-        log "⏭️ [ABORT-78] Đồng hồ vượt hạn 05:40:00 ngay tại biên gửi — chưa gửi SMS!"
-        exit 0
-    elif [ "$send_rc" -eq 2 ]; then
-        ST_LAST_TX_PHASE="failed"
-        ST_LAST_TX_MSG="Modem từ chối gửi ${renew_pkg} tới ${renew_dest} (safe-to-retry)"
-        ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        log "❌ [Pha 1/4] Gửi [${renew_pkg}] bị modem từ chối rõ ràng qua [${port}] (0 SMS)!"
-        exit 1
-    elif [ "$send_rc" -ne 0 ]; then
-        ST_LAST_TX_PHASE="uncertain"
-        ST_LAST_TX_MSG="Timeout/lỗi không xác định (rc=${send_rc}) sau khi gửi ${renew_pkg} tới ${renew_dest} — dừng chống trừ tiền đúp"
-        ledger_upsert "$today" "$cur_iccid" "uncertain" "$now_epoch" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        log "⚠️ [UNCERTAIN rc=${send_rc}] Không nhận xác nhận rõ ràng sau khi gửi [${renew_pkg}] -> Đánh dấu uncertain, KHÔNG tự gửi đúp."
-        exit 1
-    fi
-
-    # Record the ACTUAL submission UTC epoch from the sender!
-    [ "${LAST_SUBMIT_EPOCH:-0}" -ge 1700000000 ] 2>/dev/null && TX_EPOCH="$LAST_SUBMIT_EPOCH"
-    ST_LAST_TX_EPOCH="$TX_EPOCH"
-    TX_PHASE="awaiting_confirmation"
-    ST_LAST_TX_PHASE="awaiting_confirmation"
-    ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}, đang chờ tổng đài phản hồi"
-    ledger_upsert "$today" "$cur_iccid" "awaiting_confirmation" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-    save_state
-    # Roll tomorrow's random slot immediately after durable package submission
-    if [ "$is_manual" -eq 0 ] || [ "$roll_after_manual" -eq 1 ]; then
-        commit_tomorrow_roll "$(date +%s)"
-    fi
-    log "✔️ [Pha 1/4] Đã gửi [${renew_pkg}] tới [${renew_dest}]. Đang đọc phản hồi tổng đài..."
-else
-    renew_pkg="$TX_PKG"
-    renew_dest="$TX_DEST"
-    before_fps="$TX_BASE_FPS"
-    log "🔎 [Verify] Kiểm tra phản hồi tổng đài cho giao dịch [${renew_pkg} -> ${renew_dest}] của SIM ${masked_cur_iccid} (phase=${TX_PHASE})..."
-fi
-
-# Poll carrier reply up to 18s (3 x 6s) from AT-locked SIM-verified PDU TSV (exact sender + fresh ID + UTC epoch >= TX_EPOCH + package)
-carrier_fp=""
-carrier_body=""
-need_confirm_y=0
-already_renewed=0
-low_balance=0
-poll_i=0
-while [ "$poll_i" -lt 3 ]; do
-    poll_i=$((poll_i + 1))
-    sleep 6
-    poll_tsv="${TMP_INBOX_DIR}/poll_${poll_i}.tsv"
-    if read_carrier_inbox_tsv "$port" "$poll_tsv" "$TX_ICCID"; then
-        cand_line=$(find_fresh_carrier_reply "$poll_tsv" "$renew_dest" "$before_fps" "$TX_EPOCH" || true)
-        if [ -n "$cand_line" ]; then
-            carrier_fp=$(printf '%s' "$cand_line" | cut -f1)
-            carrier_body=$(printf '%s' "$cand_line" | cut -f3-)
-            break
-        fi
-    fi
-done
-
-if [ -n "$carrier_body" ]; then
-    printf '%s\n' "$carrier_body" > /tmp/sms_last_response.txt
-    # Check already_renewed BEFORE low_balance so Viettel success ("tru vao tai khoan goc") never false-fails!
-    if printf '%s' "$carrier_body" | grep -qiE 'thanh cong|thành công|da dang ky|đã đăng ký|da gia han|đã gia hạn|successfully' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
-        already_renewed=1
-    elif printf '%s' "$carrier_body" | grep -qiE 'khong du|không đủ|so du khong|số dư không|tai khoan goc khong du|tài khoản gốc không đủ|nap them|nạp thêm|insufficient'; then
-        low_balance=1
-    elif printf '%s' "$carrier_body" | grep -qiE '(soan|soạn|gui|gửi|nhan|nhắn|tra loi|trả lời|reply)[[:space:]]+["'\''\[]?Y["'\''\]]?([^A-Za-z0-9]|$)|xac nhan.*[[:space:]]["'\''\[]?Y["'\''\]]?([^A-Za-z0-9]|$)' && body_mentions_pkg "$carrier_body" "$renew_pkg"; then
-        need_confirm_y=1
     fi
 fi
 
-if [ "$low_balance" -eq 1 ]; then
-    echo "1" > /tmp/sms_insufficient_funds
-    ST_LAST_TX_PHASE="failed"
-    ST_LAST_TX_MSG="Tài khoản gốc không đủ để gia hạn ${renew_pkg}"
-    ledger_upsert "$today" "$TX_ICCID" "failed" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-    save_state
-    log "💸 [Cảnh Báo] Tổng đài báo tài khoản không đủ -> KHÔNG gửi Y!"
+# SUBMISSION-BOUNDARY VALIDATION (no inbox I/O, supports Multi-SIM that cannot receive SMS)
+load_state
+now_epoch=$(date +%s 2>/dev/null || echo 0)
+today=$(ict_date_for_epoch "$now_epoch")
+if [ "$now_epoch" -lt 1700000000 ] 2>/dev/null; then
+    log "⏭️ Dừng ngay sát biên gửi: đồng hồ NTP không hợp lệ ($now_epoch)."
+    exit 0
+fi
+if [ "$is_manual" -ne 1 ]; then
+    if [ "$ST_NEXT_EPOCH" != "$locked_slot_epoch" ]; then
+        log "⏭️ Dừng ngay sát biên gửi: lịch đã thay đổi (${locked_slot_epoch} -> ${ST_NEXT_EPOCH})."
+        exit 0
+    fi
+    slot_mid=$(( locked_slot_epoch - locked_slot_sec ))
+    slot_win_end=$(( slot_mid + MAX_SEC ))
+    slot_deadline=$(( locked_slot_epoch + 300 ))
+    [ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
+    if [ "$now_epoch" -lt "$locked_slot_epoch" ] || [ "$now_epoch" -gt "$slot_deadline" ]; then
+        log "⏭️ Dừng ngay sát biên gửi: đồng hồ ($now_epoch) vượt cửa sổ [${locked_slot_epoch}..${slot_deadline}] (cutoff 05:40:00)."
+        [ "$now_epoch" -gt "$slot_deadline" ] && commit_tomorrow_roll "$now_epoch"
+        exit 0
+    fi
+    if is_tx_consumed_today; then
+        touch "/tmp/sms_scheduled_sent_${today}_${cur_iccid}"
+        exit 0
+    fi
+fi
+verify_iccid=$(read_live_iccid "$port")
+if [ -z "$verify_iccid" ] || [ "$verify_iccid" != "$cur_iccid" ]; then
+    log "🔒 DỪNG GỬI SMS: ICCID tại biên gửi ($(mask_iccid "$verify_iccid")) không khớp SIM đã xác thực (${masked_cur_iccid})!"
     exit 1
 fi
 
-if [ "$already_renewed" -eq 1 ]; then
-    TX_PHASE="renewed"
-    ST_LAST_TX_PHASE="renewed"
-    ST_LAST_TX_MSG="Tổng đài ${renew_dest} đã xác nhận gia hạn ${renew_pkg} thành công"
-    echo "1" > /tmp/sms_renew_success
-    log "✔️ [Pha 2/4] Tổng đài đã xác nhận gia hạn [${renew_pkg}] thành công!"
-elif [ "$need_confirm_y" -eq 1 ] && [ "$TX_PHASE" = "awaiting_confirmation" ]; then
-    # Enforce scheduled cutoff (05:40:00 ICT) for scheduled Y confirmation too!
-    y_deadline=0
-    if [ "$is_manual" -ne 1 ]; then
-        tx_mid=$(ict_midnight_epoch "$TX_EPOCH")
-        y_deadline=$(( tx_mid + MAX_SEC ))
-        if [ -n "${slot_deadline:-}" ] && [ "$slot_deadline" -lt "$y_deadline" ] 2>/dev/null; then
-            y_deadline="$slot_deadline"
-        fi
-    fi
-    # Establish a FRESH full inbox baseline immediately BEFORE sending Y (SIM-verified & fail closed!)
-    pre_y_tsv="${TMP_INBOX_DIR}/pre_y_baseline.tsv"
-    if ! read_carrier_inbox_tsv "$port" "$pre_y_tsv" "$TX_ICCID"; then
-        log "❌ Không đọc được hộp thư baseline trước khi gửi Y — giữ awaiting_confirmation (fail-closed)!"
-        exit 1
-    fi
-    fresh_pre_y_fps=$(collect_dest_baseline_fps "$pre_y_tsv" "$renew_dest")
-    confirm_fps="${before_fps:+${before_fps},}${carrier_fp}${fresh_pre_y_fps:+,${fresh_pre_y_fps}}"
-    confirm_epoch=$(date +%s 2>/dev/null || echo "$now_epoch")
-    # Durability barrier BEFORE sending confirmation Y (prevents replay on power cut!)
-    TX_PHASE="confirm_submitting"
-    ST_LAST_TX_ICCID="$TX_ICCID"
-    ST_LAST_TX_DATE="$today"
-    ST_LAST_TX_EPOCH="$confirm_epoch"
-    ST_LAST_TX_PHASE="confirm_submitting"
-    ST_LAST_TX_MSG="Tổng đài yêu cầu soạn Y cho ${renew_pkg} — đang gửi xác nhận Y tới ${renew_dest}"
-    ST_LAST_TX_BEFORE_FP="$confirm_fps"
-    ledger_upsert "$today" "$TX_ICCID" "confirm_submitting" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG" && save_state || exit 1
-    log "✔️ [Pha 2/4] Tổng đài yêu cầu xác nhận Y cho [${renew_pkg}] -> Đang gửi [Y] tới [${renew_dest}] (AT-locked boundary verify)..."
-    locked_verify_and_send "$renew_dest" "Y" "$TX_ICCID" "$y_deadline"
-    y_rc=$?
-    if [ "$y_rc" -eq 77 ] || [ "$y_rc" -eq 79 ]; then
-        ST_LAST_TX_PHASE="uncertain"
-        ST_LAST_TX_MSG="SIM/thiết bị thay đổi trong khóa AT ngay trước khi gửi Y — đã dừng an toàn"
-        ledger_upsert "$today" "$TX_ICCID" "uncertain" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
-        save_state
-        exit 1
-    elif [ "$y_rc" -eq 78 ]; then
-        ST_LAST_TX_PHASE="uncertain"
-        ST_LAST_TX_MSG="Quá hạn 05:40:00 ngay trước khi gửi xác nhận Y — đã dừng an toàn"
-        ledger_upsert "$today" "$TX_ICCID" "uncertain" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
-        save_state
-        exit 0
-    elif [ "$y_rc" -eq 0 ]; then
-        # Capture ACTUAL Y submission UTC epoch and DURABLY record submitted + confirm_fps BEFORE polling/sleeping!
-        confirm_epoch="$LAST_SUBMIT_EPOCH"
-        TX_EPOCH="$confirm_epoch"
-        TX_PHASE="submitted"
-        ST_LAST_TX_EPOCH="$confirm_epoch"
-        ST_LAST_TX_PHASE="submitted"
-        ST_LAST_TX_BEFORE_FP="$confirm_fps"
-        ST_LAST_TX_MSG="Đã gửi xác nhận Y tới ${renew_dest}, đang chờ tin nhắn xác nhận cuối cho ${renew_pkg}"
-        ledger_upsert "$today" "$TX_ICCID" "submitted" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG" && save_state || exit 1
-        sleep 6
-        post_tsv="${TMP_INBOX_DIR}/post_y.tsv"
-        post_body=""
-        if read_carrier_inbox_tsv "$port" "$post_tsv" "$TX_ICCID"; then
-            post_line=$(find_fresh_carrier_reply "$post_tsv" "$renew_dest" "$confirm_fps" "$confirm_epoch" || true)
-            [ -n "$post_line" ] && post_body=$(printf '%s' "$post_line" | cut -f3-)
-        fi
-        [ -n "$post_body" ] && printf '%s\n' "$post_body" > /tmp/sms_last_response.txt
-        if [ -n "$post_body" ] && printf '%s' "$post_body" | grep -qiE 'thanh cong|da dang ky|da gia han|successfully' && body_mentions_pkg "$post_body" "$renew_pkg"; then
-            TX_PHASE="renewed"
-            ST_LAST_TX_PHASE="renewed"
-            ST_LAST_TX_MSG="Tổng đài ${renew_dest} đã xác nhận gia hạn ${renew_pkg} thành công sau khi gửi Y"
-            echo "1" > /tmp/sms_renew_success
-            ledger_upsert "$today" "$TX_ICCID" "renewed" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
-            save_state
-        fi
-        log "✔️ [Pha 2/4] Đã gửi xác nhận [Y] thành công (phase=${TX_PHASE}, ts=${TX_EPOCH})!"
-    else
-        ST_LAST_TX_PHASE="uncertain"
-        ST_LAST_TX_MSG="Gửi xác nhận Y gặp lỗi/timeout (rc=${y_rc}) — dừng chống gửi đúp"
-        ledger_upsert "$today" "$TX_ICCID" "uncertain" "$confirm_epoch" "$renew_pkg" "$renew_dest" "$confirm_fps" "$ST_LAST_TX_MSG"
-        save_state
-        exit 1
-    fi
-else
-    # Keep awaiting_confirmation / submitted so --tick verifier keeps polling up to +15m without resending package!
-    if [ "$TX_PHASE" = "awaiting_confirmation" ]; then
-        ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}; chưa thấy yêu cầu soạn Y cho ${renew_pkg} — sẽ tự kiểm tra lại trong 15 phút"
-        log "⏳ [Pha 2/4] Chưa thấy tin yêu cầu soạn Y đúng gói [${renew_pkg}] từ [${renew_dest}] — giữ trạng thái awaiting_confirmation."
-        ledger_upsert "$today" "$TX_ICCID" "awaiting_confirmation" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        exit 0
-    fi
-    if [ "$TX_PHASE" = "submitted" ]; then
-        ledger_upsert "$today" "$TX_ICCID" "submitted" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "$before_fps" "$ST_LAST_TX_MSG"
-        save_state
-        exit 0
-    fi
+# Durability barrier BEFORE handing SMS to modem (persisted to BOTH per-ICCID ledger and state!)
+send_deadline=0
+if [ "$is_manual" -ne 1 ]; then
+    send_deadline="$slot_deadline"
+fi
+TX_ICCID="$cur_iccid"
+TX_EPOCH="$now_epoch"
+TX_PKG="$renew_pkg"
+TX_DEST="$renew_dest"
+TX_BASE_FPS=""
+TX_PHASE="submitting"
+ST_LAST_TX_ICCID="$cur_iccid"
+ST_LAST_TX_DATE="$today"
+ST_LAST_TX_EPOCH="$now_epoch"
+ST_LAST_TX_PKG="$renew_pkg"
+ST_LAST_TX_DEST="$renew_dest"
+ST_LAST_TX_PHASE="submitting"
+ST_LAST_TX_MSG="Đang gửi ${renew_pkg} tới ${renew_dest} qua ${port}"
+ST_LAST_TX_BEFORE_FP=""
+ledger_upsert "$today" "$cur_iccid" "submitting" "$now_epoch" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG" && save_state || {
+    log "❌ Không thể ghi bền vững trạng thái trước khi gửi — dừng an toàn!"
+    exit 1
+}
+
+log "⚡ [Pha 1/3] Gửi trực tiếp SMS [${renew_pkg}] tới [${renew_dest}] qua cổng [${port}] (SIM mặc định ${masked_cur_iccid}, không cần đọc hộp thư)..."
+locked_verify_and_send "$renew_dest" "$renew_pkg" "$cur_iccid" "$send_deadline"
+send_rc=$?
+if [ "$send_rc" -eq 77 ] || [ "$send_rc" -eq 79 ]; then
+    ST_LAST_TX_PHASE="failed"
+    ST_LAST_TX_MSG="SIM/thiết bị thay đổi ngay trong khóa AT trước khi gửi — đã hủy an toàn (0 SMS)"
+    ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+    save_state
+    log "🔒 [ABORT-${send_rc}] SIM/thiết bị thay đổi ngay trước khi gửi — chưa gửi SMS!"
+    exit 1
+elif [ "$send_rc" -eq 78 ]; then
+    ST_LAST_TX_PHASE="failed"
+    ST_LAST_TX_MSG="Quá hạn khung giờ vàng 05:40 ngay tại biên gửi — đã hủy an toàn (0 SMS)"
+    ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+    save_state
+    [ "$is_manual" -ne 1 ] && commit_tomorrow_roll "$(date +%s)"
+    log "⏭️ [ABORT-78] Đồng hồ vượt hạn 05:40:00 ngay tại biên gửi — chưa gửi SMS!"
+    exit 0
+elif [ "$send_rc" -eq 2 ]; then
+    ST_LAST_TX_PHASE="failed"
+    ST_LAST_TX_MSG="Modem từ chối gửi ${renew_pkg} tới ${renew_dest} (safe-to-retry)"
+    ledger_upsert "$today" "$cur_iccid" "failed" "$now_epoch" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+    save_state
+    log "❌ [Pha 1/3] Gửi [${renew_pkg}] bị modem từ chối rõ ràng qua [${port}] (0 SMS)!"
+    exit 1
+elif [ "$send_rc" -ne 0 ]; then
+    ST_LAST_TX_PHASE="uncertain"
+    ST_LAST_TX_MSG="Timeout/lỗi không xác định (rc=${send_rc}) sau khi gửi ${renew_pkg} tới ${renew_dest} — dừng chống gửi đúp"
+    ledger_upsert "$today" "$cur_iccid" "uncertain" "$now_epoch" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+    save_state
+    log "⚠️ [UNCERTAIN rc=${send_rc}] Không nhận xác nhận rõ ràng sau khi gửi [${renew_pkg}] -> Đánh dấu uncertain, KHÔNG tự gửi đúp."
+    exit 1
 fi
 
-rm -rf "$TMP_INBOX_DIR" /tmp/sms_sending.lock
+[ "${LAST_SUBMIT_EPOCH:-0}" -ge 1700000000 ] 2>/dev/null && TX_EPOCH="$LAST_SUBMIT_EPOCH"
+ST_LAST_TX_EPOCH="$TX_EPOCH"
+TX_PHASE="confirm_submitting"
+ST_LAST_TX_PHASE="confirm_submitting"
+ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}, chờ 5s gửi trực tiếp xác nhận Y"
+ledger_upsert "$today" "$cur_iccid" "confirm_submitting" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+save_state
+# Roll tomorrow's random slot immediately after durable package submission
+if [ "$is_manual" -eq 0 ] || [ "$roll_after_manual" -eq 1 ]; then
+    commit_tomorrow_roll "$(date +%s)"
+fi
+log "✔️ [Pha 1/3] Đã gửi [${renew_pkg}] tới [${renew_dest}]. Chờ 5s rồi gửi trực tiếp [Y]..."
+sleep 5
+
+# Pha 2/3: Send confirmation Y directly without reading inbox (works identically for Multi-SIM & normal SIM!)
+y_deadline=0
+if [ "$is_manual" -ne 1 ]; then
+    tx_mid=$(ict_midnight_epoch "$TX_EPOCH")
+    y_deadline=$(( tx_mid + MAX_SEC ))
+    if [ -n "${slot_deadline:-}" ] && [ "$slot_deadline" -lt "$y_deadline" ] 2>/dev/null; then
+        y_deadline="$slot_deadline"
+    fi
+fi
+log "⚡ [Pha 2/3] Gửi trực tiếp xác nhận [Y] tới [${renew_dest}] qua cổng [${port}]..."
+locked_verify_and_send "$renew_dest" "Y" "$TX_ICCID" "$y_deadline"
+y_rc=$?
+if [ "$y_rc" -eq 0 ]; then
+    [ "${LAST_SUBMIT_EPOCH:-0}" -ge 1700000000 ] 2>/dev/null && TX_EPOCH="$LAST_SUBMIT_EPOCH"
+    TX_PHASE="submitted"
+    ST_LAST_TX_EPOCH="$TX_EPOCH"
+    ST_LAST_TX_PHASE="submitted"
+    ST_LAST_TX_MSG="Đã gửi trọn bộ [${renew_pkg}] + [Y] tới [${renew_dest}] qua ${port} (trực tiếp, hỗ trợ Multi-SIM)"
+    echo "1" > /tmp/sms_renew_success
+    log "✔️ [Pha 2/3] Đã gửi trực tiếp xác nhận [Y] tới [${renew_dest}] thành công (ts=${TX_EPOCH})!"
+elif [ "$y_rc" -eq 78 ]; then
+    ST_LAST_TX_PHASE="uncertain"
+    ST_LAST_TX_MSG="Đã gửi ${renew_pkg}, quá hạn 05:40:00 ngay trước khi gửi Y — dừng an toàn"
+    ledger_upsert "$today" "$TX_ICCID" "uncertain" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+    save_state
+    log "⏭️ [ABORT-78] Quá hạn 05:40:00 trước khi gửi [Y]."
+    exit 0
+else
+    ST_LAST_TX_PHASE="uncertain"
+    ST_LAST_TX_MSG="Đã gửi ${renew_pkg}, nhưng gửi xác nhận Y lỗi (rc=${y_rc}) — dừng chống gửi đúp"
+    ledger_upsert "$today" "$TX_ICCID" "uncertain" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
+    save_state
+    log "⚠️ [Pha 2/3] Gửi xác nhận [Y] gặp lỗi (rc=${y_rc}) — giữ trạng thái uncertain, không gửi đúp."
+    exit 1
+fi
+
+rm -f /tmp/sms_sending.lock
 
 # Persist unified per-ICCID ledger + circuit breaker + state
 ledger_upsert "$today" "$TX_ICCID" "$TX_PHASE" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "${confirm_fps:-$before_fps}" "$ST_LAST_TX_MSG"

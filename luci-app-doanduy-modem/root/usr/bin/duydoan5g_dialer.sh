@@ -141,18 +141,20 @@ stop_pid_graceful() {
 }
 
 cleanup_and_exit() {
+    trap '' TERM INT HUP
     STOP_REQ=1
     rm -f "$DIALING_FLAG"
     [ -z "$QMI_CID4$QMI_CID6" ] || stop_qmi_sessions
     stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
     stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START"
     if [ "$UMBIM_ACTIVE" = "1" ] && [ -n "$UMBIM_TID" ] && [ -c "$CTRL_DEV" ]; then
-        timeout 4 umbim -n -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+        timeout 4 umbim -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
     fi
     if [ "$AT_DIAL_ACTIVE" = "1" ]; then
         at_hangup
     fi
     rm -f "$PID_FILE"
+    exec 7>&- 2>/dev/null || true
     exec 8>&- 2>/dev/null || true
     exit 0
 }
@@ -774,7 +776,7 @@ sync_sim_status() {
     done
     if [ -z "$iccid" ]; then
         out=$(safe_at_once "$AT_PORT" "AT+CRSM=176,12258,0,0,10" | head -c 256)
-        crsm_hex=$(echo "$out" | sed -n 's/.*+CRSM:[[:space:]]*[0-9]*,[0-9]*,"\?\([0-9A-Fa-f]\{18,22\}\)"\?.*/\1/p' | head -n 1)
+        crsm_hex=$(echo "$out" | sed -nE 's/.*\+CRSM:[[:space:]]*[0-9]*,[0-9]*,"?([0-9A-Fa-f]{18,22})"?.*$/\1/p' | head -n 1)
         if [ -n "$crsm_hex" ]; then
             iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
         fi
@@ -887,7 +889,7 @@ ensure_5g_priority_rat() {
     local bmode
     bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || cat /tmp/band_lock_mode 2>/dev/null || echo "")
     case "$bmode" in
-        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) return 0 ;;
+        auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) return 0 ;;
     esac
     case "$MODEM_VENDOR" in
         sierra)
@@ -949,18 +951,21 @@ ensure_5g_priority_rat() {
 }
 
 async_populate_modem_meta() {
+    local _owner_pid="$$"
     (
-        exec 8>&-
+        exec 7>&- 8>&-
         local _try=0
         sleep 2
         while [ "$_try" -lt 3 ]; do
+            kill -0 "$_owner_pid" 2>/dev/null || exit 0
             find_working_at_port && break
             _try=$((_try + 1))
             [ "$_try" -lt 3 ] && sleep 3
         done
+        kill -0 "$_owner_pid" 2>/dev/null || exit 0
         detect_modem_profile
         [ -c "$AT_PORT" ] && { wait_modem_ready; sync_sim_status; }
-        [ -c "$AT_PORT" ] && ensure_5g_priority_rat
+        kill -0 "$_owner_pid" 2>/dev/null || exit 0
         write_modem_meta
         log_ca_aggregation_status
     ) >/dev/null 2>&1 7>&- 8>&- &
@@ -1187,19 +1192,17 @@ clamp_mtu() {
 }
 
 apply_carrier_ipv6_route_mtu() {
-    local gw6="${1:-}" v6_mtu="" cur_rt="" has_g6=""
+    local gw6="${1:-}" v6_mtu="${2:-}" cur_rt="" has_g6=""
     has_g6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)
     [ -n "$has_g6" ] || return 0
 
-    if [ -n "${LOG_FILE:-}" ] && [ -f "$LOG_FILE" ]; then
-        v6_mtu=$(sed -n 's/.*ipv6 mtu[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$LOG_FILE" 2>/dev/null | tail -n 1)
-    fi
     case "$v6_mtu" in ''|*[!0-9]*) v6_mtu="" ;; esac
     if [ -n "$v6_mtu" ]; then
         [ "$v6_mtu" -lt 1280 ] && v6_mtu=1280
-        [ "$v6_mtu" -gt 1500 ] && v6_mtu=1500
+        [ "$v6_mtu" -gt "$mtu" ] && v6_mtu="$mtu"
     else
         v6_mtu=1360
+        [ "$v6_mtu" -gt "$mtu" ] && v6_mtu="$mtu"
     fi
 
     local cur_if_v6_mtu=""
@@ -1234,7 +1237,7 @@ tune_wwan_datapath() {
 }
 
 publish_netifd_up() {
-    local v4="$1" m4="$2" gw4="$3" v6="$4" m6="$5" gw6="$6" extra_dns="$7"
+    local v4="$1" m4="$2" gw4="$3" v6="$4" m6="$5" gw6="$6" extra_dns="$7" v6_mtu="${8:-}"
     local d added_dns="" has_v4_dns=0 has_v6_dns=0
     clamp_mtu
     tune_wwan_datapath
@@ -1269,7 +1272,7 @@ publish_netifd_up() {
     fi
     proto_send_update "$interface" || return 1
     if [ -n "$v6" ] || [ -n "$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
-        apply_carrier_ipv6_route_mtu "$gw6"
+        apply_carrier_ipv6_route_mtu "$gw6" "$v6_mtu"
     fi
     return 0
 }
@@ -1336,7 +1339,11 @@ check_qmi_pin() {
             case "$tries" in ''|*[!0-9]*) return 1 ;; esac
             [ "$tries" -ge 2 ] || return 1
             touch "$PIN_FLAG" || return 1
-            uqmi -s -d "$CTRL_DEV" -t 2500 "$method" "$pincode" >/dev/null 2>&1
+            if uqmi -s -d "$CTRL_DEV" -t 2500 "$method" "$pincode" >/dev/null 2>&1; then
+                rm -f "$PIN_FLAG"
+                return 0
+            fi
+            return 1
             ;;
         *) return 1 ;;
     esac
@@ -1437,22 +1444,27 @@ run_native_qmi() {
 }
 
 publish_umbim_config() {
-    local mbimconfig="$1" cidr4 m4="" v4 gw4 dns cidr6 v6 m6="" gw6
+    local mbimconfig="$1" cidr4 m4="" v4 gw4 dns cidr6 v6 m6="" gw6 v6_mtu=""
     cidr4=$(echo "$mbimconfig" | awk '/ipv4address:/{print $2; exit}')
     v4="${cidr4%/*}"
+    [ "$v4" = "0.0.0.0" ] && v4=""
     if [ -n "$v4" ]; then
         m4="${cidr4#*/}"; [ "$m4" = "$cidr4" ] && m4=30
     fi
     gw4=$(echo "$mbimconfig" | awk '/ipv4gateway:/{print $2; exit}')
+    [ "$gw4" = "0.0.0.0" ] && gw4=""
     dns=$(printf '%s\n' "$mbimconfig" | awk '/ipv[46]dnsserver:/{print $2}')
     cidr6=$(echo "$mbimconfig" | awk '/ipv6address:/{print $2; exit}')
     v6="${cidr6%/*}"
+    case "$(printf '%s' "$v6" | tr 'A-F' 'a-f')" in ::|fe8*|fe9*|fea*|feb*|0:0:0:0:0:0:0:0) v6="" ;; esac
     if [ -n "$v6" ]; then
         m6="${cidr6#*/}"; [ "$m6" = "$cidr6" ] && m6=64
     fi
     gw6=$(echo "$mbimconfig" | awk '/ipv6gateway:/{print $2; exit}')
+    [ "$gw6" = "::" ] && gw6=""
+    v6_mtu=$(echo "$mbimconfig" | awk '/ipv6mtu:/{print $2; exit}')
     [ -n "$v4" ] || [ -n "$v6" ] || return 1
-    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns" || return 1
+    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns" "$v6_mtu" || return 1
     rm -f "$DIALING_FLAG"
     UMBIM_LAST_V4="$v4"
     UMBIM_LAST_V6="$v6"
@@ -1551,6 +1563,7 @@ run_native_mbim() {
         if [ "${pin_tries:-0}" -ge 2 ] && touch "$PIN_FLAG"; then
             timeout 4 umbim -n -t "$tid" -d "$CTRL_DEV" unlock "$pincode" >/dev/null 2>&1
             pin_rc=$?
+            [ "$pin_rc" -eq 0 ] && rm -f "$PIN_FLAG"
             tid=$((tid + 1))
         fi
     fi
@@ -1613,7 +1626,7 @@ run_native_mbim() {
         tries=$((tries + 1)); sleep 1
     done
     [ "$ok" = "1" ] || {
-        timeout 4 umbim -n -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+        timeout 4 umbim -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
         UMBIM_ACTIVE=0
         [ "$rc" -ne 0 ] || rc=no-usable-address
         mbim_setup_failed ip-config "$rc"
@@ -1624,10 +1637,12 @@ run_native_mbim() {
     local missed_addresses=0
     while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         clamp_mtu
-        local live4 live6
+        local live4 live6 has_any=0
         live4=$(ip -4 addr show dev "$IFNAME" 2>/dev/null | awk '/inet /{print $2; exit}')
         live6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{print $2; exit}')
-        if { [ -n "$UMBIM_LAST_V4" ] && [ -z "$live4" ]; } || { [ -n "$UMBIM_LAST_V6" ] && [ -z "$live6" ]; }; then
+        [ -n "$UMBIM_LAST_V4" ] && [ -n "$live4" ] && has_any=1
+        [ -n "$UMBIM_LAST_V6" ] && [ -n "$live6" ] && has_any=1
+        if [ "$has_any" -eq 0 ]; then
             missed_addresses=$((missed_addresses + 1))
             [ "$missed_addresses" -lt 3 ] || break
         else
@@ -1636,7 +1651,7 @@ run_native_mbim() {
         sleep 5
     done
     if [ "$STOP_REQ" = "0" ]; then
-        timeout 4 umbim -n -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+        timeout 4 umbim -t "$UMBIM_TID" -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
         proto_init_update "$IFNAME" 0
         proto_send_update "$interface"
     fi
@@ -1767,9 +1782,13 @@ run_fm350_usb_dial() {
             dns6=$(extract_gtdns_ipv6 "$gtdns_out")
             dns_all="$dns4 $dns6"
         fi
-        last_sig="${v4}|${gw4}|${v6}"
-        publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"
-        rm -f "$DIALING_FLAG" 2>/dev/null || true
+        if publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"; then
+            last_sig="${v4}|${gw4}|${v6}"
+            rm -f "$DIALING_FLAG" 2>/dev/null || true
+        else
+            sleep 3
+            continue
+        fi
         [ -z "$v6" ] && ensure_dynamic_dhcpv6
         apply_carrier_ipv6_route_mtu ""
         logger -t duydoan5g "FM350 USB connected! IP: $v4, GW: $gw4, DNS: ${dns4:-fallback}, IPv6: ${v6:-dhcpv6}"
@@ -1805,9 +1824,10 @@ run_fm350_usb_dial() {
                     dns6=$(extract_gtdns_ipv6 "$gtdns_out")
                     dns_all="$dns4 $dns6"
                 fi
-                publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"
-                [ -z "$v6" ] && ensure_dynamic_dhcpv6
-                last_sig="$sig"
+                if publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"; then
+                    [ -z "$v6" ] && ensure_dynamic_dhcpv6
+                    last_sig="$sig"
+                fi
             fi
         done
         if [ "$STOP_REQ" = "0" ]; then

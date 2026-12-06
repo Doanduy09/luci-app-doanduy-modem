@@ -368,7 +368,8 @@ apply_mss_clamping() {
                 case " $if_set " in *" \"$cand\" "*) continue ;; esac
                 if_set="${if_set:+$if_set, }\"$cand\""
             done
-            nft add rule inet fw4 forward oifname "{ $if_set }" tcp flags syn tcp option maxseg size set rt mtu 2>/dev/null
+            nft add rule inet fw4 forward oifname '{' $if_set '}' tcp flags syn tcp option maxseg size set rt mtu 2>/dev/null || \
+                nft "add rule inet fw4 forward oifname { $if_set } tcp flags syn tcp option maxseg size set rt mtu" 2>/dev/null
         fi
     fi
     if command -v iptables >/dev/null 2>&1; then
@@ -524,8 +525,12 @@ reset_wwan_after_ip_loss() {
         case "$method" in
             quectel-modem-reboot)
                 if [ "$(wwan_bound_port "$iface" "$node" 2>/dev/null)" = "$port" ]; then
-                    # A reboot may close the AT port before an OK can be read. Send once.
-                    reply=$(timeout 6 /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+CFUN=1,1' 2>/dev/null | tr -d '\r')
+                    # A reboot may close the AT port before an OK can be read. Send once under AT lock.
+                    if command -v modem_lock_run >/dev/null 2>&1; then
+                        reply=$(modem_lock_run timeout 6 /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+CFUN=1,1' 2>/dev/null | tr -d '\r')
+                    else
+                        reply=$(timeout 6 /usr/bin/read_pcie_sms.lua -p "$port" --at 'AT+CFUN=1,1' 2>/dev/null | tr -d '\r')
+                    fi
                     if printf '%s\n' "$reply" | grep -qx OK; then result=acknowledged; else result=unconfirmed; fi
                     logger -t doanduy-watchdog "iface=$iface modem_reboot=$result"
                     sleep 15
@@ -669,14 +674,20 @@ heal_tier2_wwan_session() {
 
 heal_tier3_cfun_cell_failover() {
     local iface="${1:-$(get_smart_iface)}"
-    local port=$(get_at_port)
+    local port="" dev_pre="" node_pre=""
+    dev_pre=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    if [ -n "$dev_pre" ] && [ -e "/sys/class/net/$dev_pre/device" ]; then
+        node_pre=$(wwan_physical_node "/sys/class/net/$dev_pre/device" 2>/dev/null || true)
+        [ -n "$node_pre" ] && port=$(wwan_bound_port "$iface" "$node_pre" 2>/dev/null || true)
+    fi
+    [ -z "$port" ] && port=$(get_at_port)
     local proto=$(uci -q get network."$iface".proto || echo "mbim")
 
     # 1. Bỏ qua nếu router vừa boot (< 90s)
     local up_sec=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 999)
     if [ "$up_sec" -lt 90 ]; then
         echo "$(date): [Tầng 3] Router vừa boot (${up_sec}s < 90s) - Bỏ qua reset để modem tự do kết nối BTS."
-        ubus call network.interface."$iface" up 2>/dev/null || ifup "$iface" 2>/dev/null
+        ubus call network.interface."$iface" up 2>/dev/null 8>&- || ifup "$iface" 2>/dev/null 8>&-
         return 1
     fi
 
@@ -688,70 +699,70 @@ heal_tier3_cfun_cell_failover() {
 
     echo "$(date): [Tầng 3] Phục hồi nâng cao sóng modem (proto=${proto}) trên ${port}..."
 
-    # Tự động giải phóng cell lock nếu có
-    if [ -f /tmp/cell_lock_active ] || [ -f /etc/config/cell_lock_mode ]; then
+    # Tự động giải phóng cell lock nếu có (bao gồm cả golden json để ifup không khóa lại trạm chết!)
+    if [ -f /tmp/cell_lock_active ] || [ -f /etc/config/cell_lock_mode ] || [ -f /etc/config/cell_lock_golden.json ]; then
         echo "$(date): [Tầng 3] Giải phóng Cell Lock để kết nối trạm phụ..."
-        if is_quectel_modem; then
+        if is_quectel_modem && [ -c "$port" ]; then
             wd_at_cmd "$port" 'AT+QNWLOCK="common/4g",0' 3 >/dev/null 2>&1
             wd_at_cmd "$port" 'AT+QNWLOCK="common/5g",0' 3 >/dev/null 2>&1
         fi
-        rm -f /tmp/cell_lock_active 2>/dev/null
+        rm -f /tmp/cell_lock_active /etc/config/cell_lock_golden.json 2>/dev/null
     fi
 
-    # VỚI MBIM (Sierra EM9190/EM9191 / duydoan5g):
-    # Tuyệt đối không gửi CFUN=0 làm sập kênh PCIe MHI / USB descriptors!
-    # Sử dụng chuẩn 3GPP AT+CFUN=4 (Airplane mode / Tắt RF) sau đó AT+CFUN=1 (Bật RF)
-    local is_mbim=0 META_VENDOR="" META_PLATFORM=""
+    # VỚI MBIM & USB MODEM: Bắt buộc xác nhận netifd đã down và tiến trình quay số cũ đã thoát sạch trước khi gửi CFUN=4/1!
+    local is_mbim=0 META_VENDOR="" META_PLATFORM="" _mf="" _w=0 _dpid="" _if_up=""
     is_mbim_proto_active "$iface" "$proto" && is_mbim=1
-    [ -f "/tmp/duydoan5g_modem_meta_${iface}" ] && . "/tmp/duydoan5g_modem_meta_${iface}" 2>/dev/null
-    [ -z "$META_VENDOR" ] && [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
+    if [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then _mf="/tmp/duydoan5g_modem_meta_${iface}"
+    elif [ -f /tmp/duydoan5g_modem_meta ]; then _mf="/tmp/duydoan5g_modem_meta"; fi
+    if [ -n "$_mf" ]; then
+        META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+        META_PLATFORM=$(awk -F= '$1=="META_PLATFORM"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$_mf" 2>/dev/null)
+    fi
 
-    if [ "$is_mbim" -eq 1 ]; then
-        echo "$(date): [Tầng 3] MBIM Safe RF Reset: Hạ session, gửi CFUN 4/1 an toàn..."
-        ubus call network.interface."$iface" down 2>/dev/null || ifdown "$iface" 2>/dev/null
-        sleep 2
-        if [ -c "$port" ]; then
-            wd_at_cmd "$port" "AT+CFUN=4" 3 >/dev/null 2>&1
+    if ! ubus call network.interface."$iface" down >/dev/null 2>&1 8>&- && ! ifdown "$iface" >/dev/null 2>&1 8>&-; then
+        echo "$(date): [Tầng 3] Không hạ được giao diện ${iface} -> Hủy CFUN để tránh treo MBIM!"
+        return 1
+    fi
+    while [ "$_w" -lt 10 ]; do
+        _if_up=$(ubus call network.interface."$iface" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null || echo false)
+        _dpid=$(cat "/var/run/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+        if [ "$_if_up" != "true" ] && { [ -z "$_dpid" ] || ! kill -0 "$_dpid" 2>/dev/null; }; then
+            break
+        fi
+        sleep 1
+        _w=$((_w + 1))
+    done
+    if [ "$_if_up" = "true" ]; then
+        echo "$(date): [Tầng 3] Giao diện ${iface} chưa dừng sau 10s -> Hủy CFUN an toàn!"
+        return 1
+    fi
+
+    if [ -c "$port" ]; then
+        if [ "$is_mbim" -eq 1 ]; then
+            echo "$(date): [Tầng 3] MBIM Safe RF Reset: Đã hạ sạch session, gửi CFUN 4/1 dưới khóa AT..."
+        fi
+        (
+            exec 8>&-
+            if command -v flock >/dev/null 2>&1; then
+                _lf=0
+                while ! flock -x -n 9 2>/dev/null; do
+                    _lf=$((_lf + 1))
+                    [ "$_lf" -ge 10 ] && exit 1
+                    sleep 1
+                done
+            fi
+            export _MODEM_AT_LOCKED=1
+            wd_at_cmd "$port" "AT+CFUN=4" 3 >/dev/null 2>&1 || true
             sleep 3
-            wd_at_cmd "$port" "AT+CFUN=1" 3 >/dev/null 2>&1
-            sleep 4
-        fi
-        ubus call network.interface."$iface" up 2>/dev/null || ifup "$iface" 2>/dev/null
-    else
-        # Với FM350 USB / Quectel QMI/ECM: Dùng Airplane mode CFUN 4/1 an toàn thay vì CFUN 0
-        ubus call network.interface."$iface" down 2>/dev/null || ifdown "$iface" 2>/dev/null
-        sleep 2
-        if [ -c "$port" ]; then
-            local apn=$(uci -q get network."$iface".apn || echo "v-internet")
-            local pdp_str=$(get_pdp_type_str "$iface")
-            wd_at_cmd "$port" "AT+CFUN=4" 3 >/dev/null 2>&1
-            sleep 2
-            wd_at_cmd "$port" "AT+CGDCONT=1,\"$pdp_str\",\"$apn\"" 3 >/dev/null 2>&1
-            [ "$META_VENDOR" = "fibocom" ] && [ "$META_PLATFORM" = "mediatek" ] || \
-                wd_at_cmd "$port" "AT+CGDCONT=3,\"$pdp_str\",\"$apn\"" 3 >/dev/null 2>&1
-            wd_at_cmd "$port" "AT+CFUN=1" 3 >/dev/null 2>&1
-        fi
-        sleep 2
-        ubus call network.interface."$iface" up 2>/dev/null || ifup "$iface" 2>/dev/null
+            wd_at_cmd "$port" "AT+CFUN=1" 3 >/dev/null 2>&1 || true
+        ) 9>/var/lock/modem_at.lock
+        sleep 4
     fi
 
-    sleep 3
-    if command -v ubus >/dev/null 2>&1; then
-        ubus call network.interface."$iface" up 2>/dev/null
-    else
-        ifup "$iface" 2>/dev/null
-    fi
+    ubus call network.interface."$iface" up >/dev/null 2>&1 8>&- || ifup "$iface" >/dev/null 2>&1 8>&-
 
     clean_stale_lock "/tmp/modem_healing.lock" 60
     echo "$$" > /tmp/modem_healing.lock
-    if wait_recovery_online 22; then
-        rm -f /tmp/modem_healing.lock
-        return 0
-    fi
-
-    ubus call network.interface."$iface" up 2>/dev/null || ifup "$iface" 2>/dev/null
-    sleep 3
-
     if wait_recovery_online 30; then
         echo "$(date): [Tầng 3 Cứu Hộ] Hard Modem Reset đã phục hồi kết nối thành công (${RECOVERY_ELAPSED}s)!"
         rm -f /tmp/modem_healing.lock
@@ -823,8 +834,8 @@ EOF
             if printf '%s' "$gstatus" | grep -q "!GSTATUS:"; then
                 rsrp=$(printf '%s\n' "$gstatus" | sed -n 's/.*NR5G RSRP (dBm):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1)
                 [ -z "$rsrp" ] && rsrp=$(printf '%s\n' "$gstatus" | sed -n 's/.*PCC RxM RSRP:[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1)
-                sinr=$(printf '%s\n' "$gstatus" | sed -n 's/.*NR5G SINR (dB):[[:space:]]*\(-\?[0-9][0-9.]*\).*/\1/p' | head -n 1)
-                [ -z "$sinr" ] && sinr=$(printf '%s\n' "$gstatus" | grep -i "SINR (dB):" | grep -vi "NR5G" | sed -n 's/.*SINR (dB):[[:space:]]*\(-\?[0-9][0-9.]*\).*/\1/p' | head -n 1)
+                sinr=$(printf '%s\n' "$gstatus" | sed -nE 's/.*NR5G SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p' | head -n 1)
+                [ -z "$sinr" ] && sinr=$(printf '%s\n' "$gstatus" | grep -i "SINR (dB):" | grep -vi "NR5G" | sed -nE 's/.*SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p' | head -n 1)
             fi
         fi
     fi
@@ -1040,22 +1051,33 @@ sample_wwan_health() {
 }
 
 check_silent_pdp_freeze() {
-    local iface="${1:-$(get_smart_iface)}"
-    local dev
-    dev=$(get_smart_device)
-    [ ! -d "/sys/class/net/$dev" ] && return 0
-    
-    local tx_before=$(cat "/sys/class/net/$dev/statistics/tx_packets" 2>/dev/null || echo 0)
-    local rx_before=$(cat "/sys/class/net/$dev/statistics/rx_packets" 2>/dev/null || echo 0)
-    
-    ping -I "$dev" -c 2 -W 1 1.1.1.1 >/dev/null 2>&1
-    
-    local tx_after=$(cat "/sys/class/net/$dev/statistics/tx_packets" 2>/dev/null || echo 0)
-    local rx_after=$(cat "/sys/class/net/$dev/statistics/rx_packets" 2>/dev/null || echo 0)
-    
-    local tx_diff=$(( tx_after - tx_before ))
-    local rx_diff=$(( rx_after - rx_before ))
-    
+    local iface="${1:-$(get_smart_iface)}" dev="" has4=0 has6=0
+    dev=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    case "$dev" in ''|*[!A-Za-z0-9_.-]*) dev="" ;; esac
+    [ -z "$dev" ] && dev=$(get_smart_device 2>/dev/null || true)
+    [ -n "$dev" ] && [ -d "/sys/class/net/$dev/statistics" ] || return 0
+
+    ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet ' && has4=1
+    ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 ' && has6=1
+    [ "$has4" = "1" ] || [ "$has6" = "1" ] || return 0
+
+    local tx_before rx_before tx_after rx_after tx_diff rx_diff
+    tx_before=$(cat "/sys/class/net/$dev/statistics/tx_packets" 2>/dev/null) || return 0
+    rx_before=$(cat "/sys/class/net/$dev/statistics/rx_packets" 2>/dev/null) || return 0
+
+    if [ "$has4" = "1" ]; then
+        ping -4 -I "$dev" -c 2 -W 1 1.1.1.1 >/dev/null 2>&1 && return 0
+    fi
+    if [ "$has6" = "1" ]; then
+        ping -6 -I "$dev" -c 2 -W 1 2606:4700:4700::1111 >/dev/null 2>&1 && return 0
+    fi
+
+    tx_after=$(cat "/sys/class/net/$dev/statistics/tx_packets" 2>/dev/null) || return 0
+    rx_after=$(cat "/sys/class/net/$dev/statistics/rx_packets" 2>/dev/null) || return 0
+
+    tx_diff=$(( tx_after - tx_before ))
+    rx_diff=$(( rx_after - rx_before ))
+
     if [ "$tx_diff" -gt 0 ] && [ "$rx_diff" -eq 0 ]; then
         return 1 # Bị nghẽn gateway / đơ PDP ảo
     fi
@@ -1210,6 +1232,7 @@ modem_link_is_idle() {
 
 monitor_5g_recovery() {
     local cur_ts up_sec bmode seen_tmp seen_cfg band_cfg band_tmp meta_file iface dev port vendor platform rat cops_out
+    local META_MODE="" META_VENDOR="" META_PLATFORM="" META_USB_VID=""
     cur_ts=$(mono_sec)
     if [ "${WATCHDOG_5G_FORCE_CHECK:-0}" != "1" ]; then
         [ $(( cur_ts - ${LAST_5G_CHECK_TS:-0} )) -lt 180 ] && return 0
@@ -1223,7 +1246,6 @@ monitor_5g_recovery() {
 
     meta_file="${WATCHDOG_META_FILE:-/tmp/duydoan5g_modem_meta_${iface}}"
     [ -f "$meta_file" ] || meta_file="${WATCHDOG_META_FALLBACK:-/tmp/duydoan5g_modem_meta}"
-    META_MODE=""; META_VENDOR=""; META_PLATFORM=""; META_USB_VID=""
     if [ -f "$meta_file" ]; then
         META_MODE=$(awk -F= '$1=="META_MODE"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
         META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
@@ -1236,10 +1258,9 @@ monitor_5g_recovery() {
     band_tmp="${WATCHDOG_BAND_TMP:-/tmp/band_lock_mode}"
     bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
     case "$bmode" in
-        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*)
+        auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*)
             STUCK_4G_STREAK=0
             NR_RETRY_CNT=0
-            NR_NEXT_TRY_TS=0
             return 0
             ;;
     esac
@@ -1265,24 +1286,18 @@ monitor_5g_recovery() {
 
     if [ "$rat" = "5g" ]; then
         touch "$seen_tmp" 2>/dev/null || true
-        if [ ! -f "$seen_cfg" ]; then
-            mkdir -p /etc/config 2>/dev/null || true
-            touch "$seen_cfg" 2>/dev/null || true
-        fi
         STUCK_4G_STREAK=0
-        NR_RETRY_CNT=0
-        NR_NEXT_TRY_TS=0
         return 0
     fi
 
     [ "$rat" = "4g" ] || return 0
 
-    # Chi can thiep neu modem/tram tung co 5G hoac cell ho tro EN-DC (AcT=13) hoac dang chon mode uu tien 5G
+    # Chi can thiep Stage A (0s ngat ket noi, sua RAT bi ve AUTO/4G) neu tram ho tro 5G/EN-DC
     local has_5g_cap=0
     if [ -f "$seen_tmp" ] || [ -f "$seen_cfg" ]; then
         has_5g_cap=1
     else
-        case "$bmode" in *_5g|5g_max|lte_nr|auto_carrier|custom_rat:lte_nr|custom:lte_nr:*) has_5g_cap=1 ;; esac
+        case "$bmode" in *_5g|5g_max|lte_nr|custom_rat:lte_nr|custom:lte_nr:*) has_5g_cap=1 ;; esac
     fi
     if [ "$has_5g_cap" = "0" ]; then
         cops_out=$(wd_at_cmd "$port" "AT+COPS?" 3 2>/dev/null)
@@ -1299,60 +1314,22 @@ monitor_5g_recovery() {
     [ "$STUCK_4G_STREAK" -lt 2 ] && return 0
     [ "$cur_ts" -lt "${NR_NEXT_TRY_TS:-0}" ] && return 0
 
-    # Stage A: Khong ngat ket noi - ep lai uu tien 5G+4G cho dung vendor card WWAN
+    # Stage A ONLY (0s drop): Chi chinh lai cau hinh uu tien 5G+4G khi RAT bi lech ve AUTO/4G.
+    # TUYET DOI KHONG ban SELRAT=04 hoac CFUN=4/1 nong tren duong truyen dang online (3GPP 5G NSA tu tha SCG luc ranh!).
     if enforce_5g_priority_stage_a "$port" "$vendor" "$platform"; then
+        NR_NEXT_TRY_TS=$(( cur_ts + 3600 ))
         sleep "${WATCHDOG_5G_WAIT:-5}"
         if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
             touch "$seen_tmp" 2>/dev/null || true
-            STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0
+            STUCK_4G_STREAK=0; NR_RETRY_CNT=0
             echo "$(date): [5G Recovery] Ép ưu tiên 5G+4G ($vendor) -> Đã bắt lại sóng 5G ngay (0s gián đoạn)!" >> "$LOG_FILE"
             logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_a result=5g_restored"
             return 0
         fi
     fi
 
-    # Stage B: Chi re-attach nhe khi duong truyen ranh (<= 50 KB/s) va theo backoff 20m -> 1h -> 4h
-    dev=$(get_smart_device)
-    if ! modem_link_is_idle "$dev"; then
-        echo "$(date): [5G Recovery] Đang kẹt 4G nhưng có lưu lượng tải cao -> Hoãn re-attach 5G để giữ kết nối." >> "$LOG_FILE"
-        return 0
-    fi
-
-    if [ "$vendor" = "sierra" ] && [ $(( ${NR_RETRY_CNT:-0} % 2 )) -eq 0 ]; then
-        echo "$(date): [5G Recovery] Đang rỗi & kẹt 4G trên $vendor -> Kích thích tìm lại sóng 5G (SELRAT 04 -> 0F)..." >> "$LOG_FILE"
-        logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_b_selrat retry=${NR_RETRY_CNT:-0}"
-        wd_at_cmd "$port" 'AT!SELRAT=04' 3 >/dev/null 2>&1
-        sleep 2
-        wd_at_cmd "$port" 'AT!SELRAT=0F' 3 >/dev/null 2>&1
-        wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
-    else
-        echo "$(date): [5G Recovery] Đang rỗi & kẹt 4G trên $vendor -> Làm mới sóng RF an toàn (AT+CFUN=4 -> 1)..." >> "$LOG_FILE"
-        logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_b_cfun retry=${NR_RETRY_CNT:-0}"
-        wd_at_cmd "$port" 'AT+CFUN=4' 3 >/dev/null 2>&1
-        sleep 2
-        wd_at_cmd "$port" 'AT+CFUN=1' 3 >/dev/null 2>&1
-        command -v ubus >/dev/null 2>&1 && ubus call network.interface."$iface" up >/dev/null 2>&1 || true
-    fi
-
-    HEALTHY_STREAK=0
-    SLEEP_INTERVAL=20
-    sleep "${WATCHDOG_5G_WAIT:-5}"
-    if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
-        touch "$seen_tmp" 2>/dev/null || true
-        STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0
-        echo "$(date): [5G Recovery] Đã tự bắt lại sóng 5G thành công ($vendor)!" >> "$LOG_FILE"
-        logger -t doanduy-watchdog "iface=$iface vendor=$vendor action=5g_stage_b result=5g_restored"
-        return 0
-    fi
-
-    NR_RETRY_CNT=$(( ${NR_RETRY_CNT:-0} + 1 ))
-    if [ "$NR_RETRY_CNT" -eq 1 ]; then
-        NR_NEXT_TRY_TS=$(( cur_ts + 1200 ))
-    elif [ "$NR_RETRY_CNT" -eq 2 ]; then
-        NR_NEXT_TRY_TS=$(( cur_ts + 3600 ))
-    else
-        NR_NEXT_TRY_TS=$(( cur_ts + 14400 ))
-    fi
+    # Cau hinh RAT da dung 5G+4G (vi du Sierra SELRAT=0F / Fibocom GTACT=17): LTE luc ranh la EN-DC idle binh thuong -> khong tat RF!
+    STUCK_4G_STREAK=0
     return 0
 }
 
@@ -1436,6 +1413,21 @@ while true; do
     HEALTHY_STREAK=0
     SLEEP_INTERVAL=5
 
+    up_sec=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 999)
+    if [ "$up_sec" -lt 90 ]; then
+        echo "$(date): Router vừa boot (${up_sec}s < 90s) - Đang chờ modem quét trạm BTS và đàm phán IP..." >> "$LOG_FILE"
+        rotate_log_if_needed
+        sleep 10
+        continue
+    fi
+
+    CUR_TS=$(mono_sec)
+    if [ $(( CUR_TS - LAST_RECOVER_TS )) -lt 60 ]; then
+        echo "$(date): Đang trong thời gian chờ modem ổn định sau lần chữa trước (Cooldown 60s)..." >> "$LOG_FILE"
+        sleep 10
+        continue
+    fi
+
     # Kiểm tra Silent PDP Freeze (TX > 0 nhưng RX = 0)
     if ! check_silent_pdp_freeze "$ACT_IFACE"; then
         SILENT_FREEZE_CNT=$(( ${SILENT_FREEZE_CNT:-0} + 1 ))
@@ -1464,21 +1456,6 @@ while true; do
         continue
     fi
 
-    up_sec=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 999)
-    if [ "$up_sec" -lt 90 ]; then
-        echo "$(date): Router vừa boot (${up_sec}s < 90s) - Đang chờ modem quét trạm BTS và đàm phán IP..." >> "$LOG_FILE"
-        rotate_log_if_needed
-        sleep 10
-        continue
-    fi
-
-    CUR_TS=$(mono_sec)
-    if [ $(( CUR_TS - LAST_RECOVER_TS )) -lt 60 ]; then
-        echo "$(date): Đang trong thời gian chờ modem ổn định sau lần chữa trước (Cooldown 60s)..." >> "$LOG_FILE"
-        sleep 10
-        continue
-    fi
-
     echo "$(date): === 🩺 KHỞI ĐỘNG BÁC SĨ 5G TỰ ĐỘNG CHỮA LÀNH MẠNG (FAIL_STREAK=${FAIL_STREAK}) ===" >> "$LOG_FILE"
     START_HEAL_S=$(mono_sec)
     ACT_IFACE=$(get_smart_iface)
@@ -1504,10 +1481,8 @@ while true; do
             sleep 8
             continue
         fi
-    fi
-
-    # TẦNG 2: LÀM MỚI PHIÊN WWAN (~25s max, thử 2 nhịp rồi leo thang ngay Tầng 3)
-    if [ "$FAIL_STREAK" -ge 6 ] && [ "$FAIL_STREAK" -lt 8 ]; then
+    elif [ "$FAIL_STREAK" -ge 6 ] && [ "$FAIL_STREAK" -lt 8 ]; then
+        # TẦNG 2: LÀM MỚI PHIÊN WWAN (~25s max, thử 2 nhịp rồi leo thang ngay Tầng 3)
         if heal_tier2_wwan_session "$ACT_IFACE"; then
             LAST_RECOVER_TS=$(mono_sec)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
@@ -1522,10 +1497,8 @@ while true; do
 📶 Wi-Fi & LAN nội bộ thông suốt không hề bị ngắt!"
             continue
         fi
-    fi
-
-    # TẦNG 3: TÁI SINH SÓNG MODEM & CELL FAILOVER (CHỈ KÍCH HOẠT KHI TẦNG 1 & 2 CHƯA PHỤC HỒI)
-    if [ "$FAIL_STREAK" -ge 8 ]; then
+    elif [ "$FAIL_STREAK" -ge 8 ] && [ "$FAIL_STREAK" -lt 12 ]; then
+        # TẦNG 3: TÁI SINH SÓNG MODEM & CELL FAILOVER (CHỈ KÍCH HOẠT KHI TẦNG 1 & 2 CHƯA PHỤC HỒI)
         if heal_tier3_cfun_cell_failover "$ACT_IFACE"; then
             LAST_RECOVER_TS=$(mono_sec)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
@@ -1548,19 +1521,16 @@ while true; do
 📶 <b>Thiết bị:</b> Không cần khởi động lại Router, Wi-Fi 100% Online!"
             continue
         fi
-    fi
-
-    # TẦNG 4: HARDWARE USB/PCIE BUS RESET & PHYSICAL RE-ENUMERATION
-    # KÍCH HOẠT KHI MẤT MẠNG KÉO DÀI >= 12 LẦN
-    if [ "$FAIL_STREAK" -ge 12 ]; then
+    elif [ "$FAIL_STREAK" -ge 12 ]; then
+        # TẦNG 4: KHỞI ĐỘNG LẠI GIAO DIỆN WWAN (KHI TẦNG 1..3 CHƯA PHỤC HỒI)
         echo "$(date): [Tầng 4 Cứu Hộ Cứng] Cả 3 tầng trước chưa khôi phục. Khởi động lại giao diện WWAN đã chọn..." >> "$LOG_FILE"
         rotate_log_if_needed
 
         # Restart only the monitored netifd interface. A bus-wide reset can detach other cards.
         logger -t doanduy-watchdog "iface=$ACT_IFACE recovery=netifd-restart"
-        ubus call "network.interface.$ACT_IFACE" down 2>/dev/null || ifdown "$ACT_IFACE" 2>/dev/null
-        sleep 2
-        ubus call "network.interface.$ACT_IFACE" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null
+        ubus call "network.interface.$ACT_IFACE" down 2>/dev/null 8>&- || ifdown "$ACT_IFACE" 2>/dev/null 8>&-
+        sleep 3
+        ubus call "network.interface.$ACT_IFACE" up 2>/dev/null 8>&- || ifup "$ACT_IFACE" 2>/dev/null 8>&-
         LAST_RECOVER_TS=$(mono_sec)
 
         # 5. Thăm dò phục hồi
@@ -1581,10 +1551,12 @@ while true; do
         DUR=$(( $(mono_sec) - START_HEAL_S ))
         echo "$(date): [Tầng 4 Báo Cáo] Toàn bộ các tầng tự chữa (kể cả khởi động lại giao diện WWAN) chưa kết nối được sau ${DUR}s." >> "$LOG_FILE"
         rotate_log_if_needed
+        FAIL_STREAK=6
+        SLEEP_INTERVAL=60
         send_tg_alert "⚠️ <b>BÁC SĨ 5G CẢNH BÁO: MẠNG CHƯA KHÔI PHỤC!</b>
 ━━━━━━━━━━━━━━━━━━━
 ⏱️ <b>Thời gian chẩn đoán:</b> ${DUR} giây
-🔍 <b>Kết quả:</b> Đã thử Tầng 1 (DNS/MSS), Tầng 2 (Làm mới WWAN), Tầng 3 (AT!RESET), Tầng 4 (khởi động lại giao diện WWAN).
+🔍 <b>Kết quả:</b> Đã thử Tầng 1 (DNS/MSS), Tầng 2 (Làm mới WWAN), Tầng 3 (CFUN 4/1), Tầng 4 (khởi động lại giao diện WWAN).
 💡 <b>Nguyên nhân có thể:</b> Trạm phát BTS khu vực đang mất sóng hoặc SIM hết hạn gói cước."
     fi
 done

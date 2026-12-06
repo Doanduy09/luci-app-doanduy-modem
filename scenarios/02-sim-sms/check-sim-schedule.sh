@@ -59,6 +59,11 @@ while [ "$i" -lt 20 ]; do
     prev="$sec"
 done
 
+# Verify Multi-SIM direct-send flow never blocks on inbox verification polling
+rc=0
+grep -q 'read_carrier_inbox_tsv "\$port"' "$RENEW_SH" || rc=$?
+[ "$rc" -eq 1 ]
+
 # Verify BusyBox octal safety on 08 / 09 times
 sh -c '. /dev/null; s="08"; n=$(printf "%s" "$s" | tr -cd "0-9" | sed "s/^0*//"); [ $(( ${n:-0} + 1 )) -eq 9 ]'
 

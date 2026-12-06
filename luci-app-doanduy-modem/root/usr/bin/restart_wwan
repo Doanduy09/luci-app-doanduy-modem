@@ -3,10 +3,22 @@
 # DOANDUY 5G Universal Restart All WWAN Interfaces
 ifaces=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p")
 [ -n "$ifaces" ] || ifaces="duydoan_5g"
+rc=0
 for iface in $ifaces; do
+	[ "$(uci -q get "network.${iface}.disabled")" = "1" ] && continue
+	[ "$(uci -q get "network.${iface}.auto")" = "0" ] && continue
 	echo "Restarting $iface..."
-	ifdown "$iface" 2>/dev/null || true
-	sleep 2
-	ifup "$iface"
+	if ! ifdown "$iface"; then
+		rc=1
+		continue
+	fi
+	w=0
+	while [ "$w" -lt 8 ]; do
+		[ "$(ubus call "network.interface.${iface}" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" != "true" ] && break
+		sleep 1
+		w=$((w + 1))
+	done
+	ifup "$iface" || rc=1
 done
+exit "$rc"
 # [/VERIFIED-GOLDEN]

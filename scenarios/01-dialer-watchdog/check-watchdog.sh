@@ -114,7 +114,7 @@ grep -qx 'AT!SELRAT=0F' "$fixture/at_calls"
 [ -f "$fixture/seen_tmp" ]
 [ "$NR_RETRY_CNT" -eq 0 ]
 
-# Case D: Stuck on 4G even with SELRAT=0F -> deferred when traffic high, runs SELRAT 04->0F when idle, then backs off
+# Case D: Sierra already on SELRAT=0F experiencing normal 3GPP 5G NSA idle LTE SCG release -> ZERO destructive SELRAT=04 or CFUN=4 writes!
 STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=2000
 wd_at_cmd() {
     echo "$2" >> "$fixture/at_calls"
@@ -124,20 +124,30 @@ wd_at_cmd() {
     esac
 }
 : > "$fixture/at_calls"
-modem_link_is_idle() { return 1; }
-monitor_5g_recovery
-monitor_5g_recovery
-! grep -q 'AT!SELRAT=04' "$fixture/at_calls"
-
 modem_link_is_idle() { return 0; }
 monitor_5g_recovery
-grep -qx 'AT!SELRAT=04' "$fixture/at_calls"
-[ "$NR_RETRY_CNT" -eq 1 ]
-[ "$NR_NEXT_TRY_TS" -eq 3200 ]
+monitor_5g_recovery
+monitor_5g_recovery
+! grep -qE 'AT!SELRAT=04|AT\+CFUN=4|AT\+CFUN=1' "$fixture/at_calls"
 
-# Verify exponential backoff blocks immediate retry while still tracking RAT recovery
+# Verify Stage A cooldown blocks repeated RAT writes for 1 hour even after transient 5G sample
+STUCK_4G_STREAK=0; NR_NEXT_TRY_TS=0; MOCK_NOW=2500
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT!GSTATUS?") echo "System mode: LTE" ;;
+        "AT!SELRAT?") echo "!SELRAT: 00, Automatic" ;;
+        "AT!SELRAT=0F") echo "OK" ;;
+    esac
+}
 : > "$fixture/at_calls"
-MOCK_NOW=2500
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT!SELRAT=0F' "$fixture/at_calls"
+[ "$NR_NEXT_TRY_TS" -eq 6100 ]
+: > "$fixture/at_calls"
+MOCK_NOW=3000
+monitor_5g_recovery
 monitor_5g_recovery
 ! grep -qE 'SELRAT=|CFUN=' "$fixture/at_calls"
 
@@ -220,14 +230,12 @@ STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=6000; MOCK_FX_OK=0
 wd_at_cmd() {
     echo "$2" >> "$fixture/at_calls"
     case "$2" in
-        "AT+C5GREG?") [ "$MOCK_FX_OK" = "1" ] && echo '+C5GREG: 0,1' || echo '+C5GREG: 0,0' ;;
+        "AT+C5GREG?") echo '+C5GREG: 0,0' ;;
         "AT+COPS?") echo '+COPS: 0,0,"Carrier",13' ;;
-        "AT+CFUN=1") MOCK_FX_OK=1; echo "OK" ;;
     esac
 }
 monitor_5g_recovery
 monitor_5g_recovery
-grep -qx 'AT+CFUN=4' "$fixture/at_calls"
-grep -qx 'AT+CFUN=1' "$fixture/at_calls"
+! grep -qE 'AT\+CFUN=4|AT\+CFUN=1' "$fixture/at_calls"
 
 echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, and all-WWAN 5G recovery tests.'
