@@ -182,11 +182,7 @@ function parseAndRenderSMS(rawText) {
                     style: 'font-size: 11.5px; padding: 3px 10px; font-weight: 700; border-radius: 6px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: pointer;',
                     click: function() {
                         var textToCopy = item.fullBody || '';
-                        if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
-                            navigator.clipboard.writeText(textToCopy).then(function() {
-                                ui.addNotification(null, E('p', '📋 Đã sao chép nội dung tin nhắn!'), 'info');
-                            });
-                        } else {
+                        var copyFallback = function() {
                             var ta = document.createElement('textarea');
                             ta.value = textToCopy;
                             document.body.appendChild(ta);
@@ -194,6 +190,13 @@ function parseAndRenderSMS(rawText) {
                             document.execCommand('copy');
                             document.body.removeChild(ta);
                             ui.addNotification(null, E('p', '📋 Đã sao chép nội dung tin nhắn!'), 'info');
+                        };
+                        if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                            navigator.clipboard.writeText(textToCopy).then(function() {
+                                ui.addNotification(null, E('p', '📋 Đã sao chép nội dung tin nhắn!'), 'info');
+                            }).catch(copyFallback);
+                        } else {
+                            copyFallback();
                         }
                     }
                 }, '📋 Sao Chép'),

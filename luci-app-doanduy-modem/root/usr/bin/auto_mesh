@@ -118,17 +118,40 @@ export_mesh_lan_hosts_json() {
 		lua - "$role" "$lip" "$lname" "$bmodel" "$lan_sub" "$lan_ip" << 'LUAHOSTS' 2>/dev/null
 local ok, cjson = pcall(require, "cjson.safe")
 if not ok then return end
+local EMPTY_TOK = "__DD_MESH_EA__"
+local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_TOK
+local function encode_safe(t)
+	local s = cjson.encode(t)
+	if s and cjson.empty_array == nil then s = s:gsub('"' .. EMPTY_TOK .. '"', "[]") end
+	return s
+end
+local function is_lan_v4(ip)
+	local a, b, c, d = tostring(ip or ""):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	if not a then return false end
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if a > 255 or b > 255 or c > 255 or d > 255 then return false end
+	if a == 172 and b == 31 and c == 252 then return false end
+	return (a == 10) or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)
+end
 local role, lip, lname, bmodel, lan_sub, lan_ip = arg[1], arg[2], arg[3], arg[4], arg[5], arg[6]
-local hosts, seen = {}, {}
-local skip = { ["192.168.1.1"] = true, ["192.168.1.254"] = true }
+local hosts = {}
+local skip = { ["192.168.1.254"] = true }
 if lip ~= "" then skip[lip] = true end
 if lan_ip ~= "" then skip[lan_ip] = true end
+local pgw = io.popen("ip -4 route show default 2>/dev/null")
+if pgw then
+	for line in pgw:lines() do
+		local gw = line:match("via%s+(%d+%.%d+%.%d+%.%d+)")
+		if gw then skip[gw] = true end
+	end
+	pgw:close()
+end
 
 local fl = io.open("/tmp/dhcp.leases", "r")
 if fl then
 	for line in fl:lines() do
 		local _, mac, ip, hname = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
-		if ip and mac and ip:match("^192%.168%.%d+%.%d+$") and not skip[ip] then
+		if ip and mac and is_lan_v4(ip) and not skip[ip] then
 			hosts[ip] = { ip = ip, mac = mac:lower(), name = (hname ~= "*") and hname or "", online = false }
 		end
 	end
@@ -138,11 +161,11 @@ end
 local pn = io.popen("ip -4 neigh show dev br-lan 2>/dev/null")
 if pn then
 	for line in pn:lines() do
-		local nip, nmac, nst = line:match("^(192%.168%.%d+%.%d+)%s+dev%s+%S+%s+lladdr%s+([%x:]+)%s+(%u+)")
-		if not nip then nip, nst = line:match("^(192%.168%.%d+%.%d+)%s+dev%s+%S+%s+(%u+)") end
-		if nip and not skip[nip] then
-			local cur = hosts[nip] or { ip = nip, mac = "", name = "" }
-			if nmac and nmac ~= "" then cur.mac = nmac:lower() end
+		local nip, nmac, nst = line:match("^(%d+%.%d+%.%d+%.%d+)%s+dev%s+%S+%s+lladdr%s+([%x:]+)%s+(%u+)")
+		if not nip then nip, nmac, nst = line:match("^(%d+%.%d+%.%d+%.%d+)%s+lladdr%s+([%x:]+)%s+(%u+)") end
+		if nip and nmac and nmac ~= "" and is_lan_v4(nip) and not skip[nip] then
+			local cur = hosts[nip] or { ip = nip, mac = "", name = "", online = false }
+			cur.mac = nmac:lower()
 			if nst == "REACHABLE" or nst == "DELAY" or nst == "PROBE" or nst == "STALE" then
 				cur.online = true
 			end
@@ -159,7 +182,7 @@ if piw then
 	for line in piw:lines() do
 		local ifn = line:match("^(%S+)%s+ESSID:")
 		if ifn then ifaces[#ifaces + 1] = ifn end
-		end
+	end
 	piw:close()
 	for _, ifn in ipairs(ifaces) do
 		local pa = io.popen("iwinfo " .. ifn .. " assoclist 2>/dev/null")
@@ -174,13 +197,14 @@ if piw then
 end
 for _, h in pairs(hosts) do
 	if h.mac and assoc_macs[h.mac:lower()] then h.online = true end
+	h.online = (h.online == true)
 end
 local arr = {}
 for _, h in pairs(hosts) do arr[#arr + 1] = h end
 table.sort(arr, function(a, b) return a.ip < b.ip end)
-local payload = cjson.encode({
+local payload = encode_safe({
 	role = role, node_ip = lip, node_name = lname, node_model = bmodel,
-	lan_subnet = lan_sub, lan_ip = lan_ip, hosts = arr
+	lan_subnet = lan_sub, lan_ip = lan_ip, hosts = (#arr > 0) and arr or EMPTY_ARR
 })
 if payload then
 	local tf = io.open("/tmp/mesh_lan_hosts.json.tmp", "w")

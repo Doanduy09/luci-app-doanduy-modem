@@ -790,6 +790,10 @@ case "$1" in
         echo "{\"active\":$is_act,\"rules\":$rules,\"family\":$fam,\"dns_hijack\":$hijack}"
         ;;
     family)
+        if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ]; then
+            echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), bỏ qua thay đổi Family SafeSearch cục bộ."}'
+            exit 0
+        fi
         case "$2" in
             on)
                 echo "1" > "$FAMILY_FILE"
@@ -822,6 +826,10 @@ case "$1" in
         esac
         ;;
     add_block)
+        if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ]; then
+            echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), hãy cấu hình danh sách chặn trên Router Chính."}'
+            exit 0
+        fi
         dom=$(echo "$2" | tr -d ' \r\n\t' | sed 's|^https*://||;s|/.*||')
         if [ -n "$dom" ]; then
             sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
@@ -838,6 +846,10 @@ case "$1" in
         fi
         ;;
     add_allow)
+        if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ]; then
+            echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), hãy cấu hình danh sách cho phép trên Router Chính."}'
+            exit 0
+        fi
         dom=$(echo "$2" | tr -d ' \r\n\t' | sed 's|^https*://||;s|/.*||')
         if [ -n "$dom" ]; then
             sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null

@@ -116,8 +116,12 @@ return baseclass.extend({
                     return;
                 }
                 saveIfaceNameBtn.textContent = '⏳ Đang lưu...';
-                callRenameInterface(newName).then(function() {
+                callRenameInterface(newName).then(function(res) {
                     saveIfaceNameBtn.textContent = '💾 Đổi Tên Interface';
+                    if (res && res.success === false) {
+                        ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Đổi tên interface thất bại!')]), 'error');
+                        return;
+                    }
                     ui.addNotification(null, E('p', ['✅ Đã đổi tên interface thành [' + newName + '] và đồng bộ Firewall WAN thành công!']), 'info');
                     setTimeout(function() { location.reload(); }, 1500);
                 }).catch(function(err) {
@@ -168,8 +172,14 @@ return baseclass.extend({
                 var chosen = atPortSelect.value;
                 activePort = chosen; ctx.setActivePort(activePort);
                 if (activePortDisplay) activePortDisplay.textContent = activePort;
-                callSetPort(chosen).then(function() {
+                callSetPort(chosen).then(function(res) {
+                    if (res && res.success === false) {
+                        ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Lưu cổng AT thất bại!')]), 'error');
+                        return;
+                    }
                     ui.addNotification(null, E('p', ['✅ Đã lưu cổng AT: ' + chosen]), 'info');
+                }).catch(function(err) {
+                    ui.addNotification(null, E('p', ['❌ Lỗi lưu cổng AT: ' + err]), 'error');
                 });
             }
         }, '💾 Lưu Cổng');
@@ -544,10 +554,14 @@ return baseclass.extend({
                     sparkSvg
                 ]));
             }
+            var hasNr = ci.nr_band && ci.nr_band !== '--';
+            var hasLte = ci.lte_band && ci.lte_band !== '--';
+            var rsrpRaw = (ci.nr_rsrp && ci.nr_rsrp !== '--') ? ci.nr_rsrp : ((ci.lte_rsrp && ci.lte_rsrp !== '--') ? ci.lte_rsrp : ci.rsrp);
+            var sinrRaw = (ci.nr_sinr && ci.nr_sinr !== '--') ? ci.nr_sinr : ((ci.lte_sinr && ci.lte_sinr !== '--') ? ci.lte_sinr : ci.sinr);
             var curSnap = {
-                band: ci.nr_band ? ('n' + ci.nr_band) : (ci.lte_band ? ('B' + ci.lte_band) : '--'),
-                rsrp: parseFloat(ci.nr_rsrp || ci.rsrp),
-                sinr: parseFloat(ci.nr_sinr || ci.sinr)
+                band: hasNr ? ('n' + ci.nr_band) : (hasLte ? ('B' + ci.lte_band) : '--'),
+                rsrp: parseFloat(rsrpRaw),
+                sinr: parseFloat(sinrRaw)
             };
             var abCmpTxt = 'Bấm lưu Mốc A rồi dời router/ăng-ten và bấm lưu Mốc B để so sánh SINR/RSRP.';
             if (rfAnchorA && rfAnchorB) {
@@ -687,7 +701,7 @@ return baseclass.extend({
         modemTabContent._onShow = function() {
             if (!cellLoaded) {
                 cellLoaded = true;
-                callGetCellInfo().then(renderCellGrid).catch(function() {});
+                fetchCellSafe();
             }
         };
         return modemTabContent;

@@ -2476,8 +2476,10 @@ get_slot_pinned_ips() {
                 is_ipv4 "$pip" && case " $out_ips " in *" $pip "*) ;; *) out_ips="$out_ips $pip" ;; esac
             done
         fi
-        for pip in $(ip -4 neigh show 2>/dev/null | awk -v m="$pmac" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
-            is_ipv4 "$pip" && case " $out_ips " in *" $pip "*) ;; *) out_ips="$out_ips $pip" ;; esac
+        for _ld in ${LAN_DEVS:-br-lan}; do
+            for pip in $(ip -4 neigh show dev "$_ld" 2>/dev/null | awk -v m="$pmac" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
+                is_ipv4 "$pip" && case " $out_ips " in *" $pip "*) ;; *) out_ips="$out_ips $pip" ;; esac
+            done
         done
     done
     echo "$out_ips"

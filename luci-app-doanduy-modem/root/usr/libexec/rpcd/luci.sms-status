@@ -28,6 +28,14 @@ is_allowed_modem_port() {
     return 1
 }
 
+has_modem_hardware() {
+    local _p
+    for _p in /dev/ttyUSB[0-9]* /dev/ttyACM[0-9]* /dev/ttyFMI[0-9]* /dev/wwan*at* /dev/mhi_DUN* /dev/cdc-wdm[0-9]*; do
+        [ -c "$_p" ] && return 0
+    done
+    return 1
+}
+
 is_sierra_modem() {
     local mt=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
@@ -563,8 +571,8 @@ case "$1" in
                 ;;
             getAvailablePorts)
                 ports_json=""
-                for p in /dev/ttyFMI0 /dev/ttyFMI1 /dev/ttyFMI2 /dev/ttyFMI3 /dev/wwan0at0 /dev/wwan1at0 /dev/wwan0 /dev/mhi_DUN /dev/mhi_BHI /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyUSB4 /dev/ttyACM0 /dev/ttyACM1 /dev/cdc-wdm0 /dev/cdc-wdm1; do
-                    [ -c "$p" ] || continue
+                for p in /dev/ttyFMI0 /dev/ttyFMI1 /dev/ttyFMI2 /dev/ttyFMI3 /dev/wwan0at0 /dev/wwan1at0 /dev/mhi_DUN /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyUSB4 /dev/ttyACM0 /dev/ttyACM1; do
+                    is_allowed_modem_port "$p" || continue
                     case "$ports_json" in
                         *"\"$p\""*) continue ;;
                     esac
@@ -607,6 +615,10 @@ case "$1" in
                     return 0 2>/dev/null || exit 0
                 fi
                 port=$(get_active_modem_port)
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":false,"no_modem":true,"message":"Không tìm thấy cổng AT Modem!","inbox":"Chưa gắn Modem 5G hoặc cổng AT không sẵn sàng."}'
+                    exit 0
+                fi
                 case "$port" in
                     /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
                         if [ -x "/usr/bin/read_pcie_sms.lua" ] && [ -c "$port" ]; then
@@ -850,26 +862,37 @@ case "$1" in
                 port=$(get_active_modem_port || true)
                 act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
                 [ -z "$act_iface" ] && act_iface="duydoan_5g"
+                cur_band=$(cat /etc/config/band_lock_mode 2>/dev/null || cat /tmp/band_lock_mode 2>/dev/null || echo "auto_carrier")
+                if [ -z "$port" ] && ! has_modem_hardware; then
+                    printf '{"port":"","act_iface":"%s","sim_info":"Chưa gắn Modem 5G","sim_status":"NO_MODEM","custom_send_epoch":"0","is_authenticated":0,"cur_band_lock":"%s","carrier_preset":{"carrier":"","dest":"","syntax":"","status":"NO_MODEM"},"inbox":"Chưa gắn Modem 5G."}\n' \
+                        "$(json_esc "$act_iface")" "$(json_esc "$cur_band")"
+                    exit 0
+                fi
                 sim_info=$(cat /tmp/master_sim_info_luci 2>/dev/null || echo "SIM Viettel")
                 sim_status=$(cat /tmp/master_sim_status 2>/dev/null || echo "LOCKED")
-                cur_band=$(cat /etc/config/band_lock_mode 2>/dev/null || cat /tmp/band_lock_mode 2>/dev/null || echo "auto_carrier")
                 
                 # Authoritative SIM auth & schedule epoch from doanduy.sim / sms_schedule_state.dat (never prefer stale compat epoch!)
                 is_auth=0
                 epoch="0"
-                sim_status=$(cat /tmp/master_sim_status 2>/dev/null || echo "LOCKED")
                 if [ -x /usr/libexec/rpcd/doanduy.sim ]; then
                     sim_st_json=$(/usr/libexec/rpcd/doanduy.sim call getState </dev/null 2>/dev/null || true)
                     if [ -n "$sim_st_json" ]; then
+                        st_code=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.status' 2>/dev/null || true)
                         wl=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.is_whitelisted' 2>/dev/null || true)
-                        if [ "$wl" = "true" ] || [ "$wl" = "1" ]; then
+                        if [ "$st_code" = "success" ]; then
+                            if [ "$wl" = "true" ] || [ "$wl" = "1" ]; then
+                                is_auth=1
+                                sim_status="VALID"
+                                epoch=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.next_send_epoch' 2>/dev/null || echo "0")
+                            else
+                                is_auth=0
+                                sim_status="LOCKED"
+                                epoch="0"
+                            fi
+                        elif [ "$sim_status" = "VALID" ]; then
                             is_auth=1
-                            sim_status="VALID"
-                            epoch=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.next_send_epoch' 2>/dev/null || echo "0")
-                        else
-                            is_auth=0
-                            sim_status="LOCKED"
-                            epoch="0"
+                            epoch=$(awk -F'=' '$1=="NEXT_SEND_EPOCH"{print $2; exit}' /etc/config/sms_schedule_state.dat 2>/dev/null | tr -cd '0-9')
+                            [ -z "$epoch" ] && epoch="0"
                         fi
                     elif [ "$sim_status" = "VALID" ]; then
                         is_auth=1
@@ -888,7 +911,7 @@ case "$1" in
                 carrier_preset=$(cat /tmp/carrier_data_preset.json 2>/dev/null)
                 [ -z "$carrier_preset" ] && carrier_preset='{"carrier":"Viettel","dest":"191","syntax":"KTTK","status":"STANDBY"}'
                 printf '{"port":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox":%s}\n' \
-                    "$port" "$act_iface" "$sim_info" "$sim_status" "$epoch" "$is_auth" "$cur_band" "$carrier_preset" "$inbox"
+                    "$(json_esc "$port")" "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "$inbox"
                 ;;
             sendSMS)
                 target=$(printf '%s' "$input" | jsonfilter -e '$.target' 2>/dev/null)
@@ -1052,6 +1075,10 @@ EOF
             setBandLock)
                 mode=$(echo "$input" | jsonfilter -e '$.mode' 2>/dev/null)
                 port=$(get_active_modem_port)
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
+                    exit 0
+                fi
 
                 carrier=$(cat /tmp/master_carrier_name 2>/dev/null || echo "Viettel")
                 m_meta=$(get_modem_meta_str)
@@ -1094,7 +1121,7 @@ EOF
                         rm -f /tmp/band_lock_mode 2>/dev/null
                         msg="Sierra EM9190: Đã khôi phục chế độ Băng Tần Tự Động (Auto RAT + Toàn bộ băng tần)!"
                     fi
-                elif is_fibocom_modem; then
+                elif is_fibocom_modem "$port"; then
                     # Fibocom FM350-GL (AT+GTACT: LTE=100+B, NR=5000+n, 17=LTE+NR, 2=LTE, 20=Auto)
                     gt_chk=$(send_at_direct "$port" "AT+GTACT?")
                     if [ -z "$gt_chk" ] || { printf '%s' "$gt_chk" | grep -qi "ERROR" && ! printf '%s' "$gt_chk" | grep -q "+GTACT:"; }; then
@@ -1203,16 +1230,16 @@ EOF
             getBandState)
                 port=$(get_active_modem_port)
                 saved_mode=$(cat /etc/config/band_lock_mode 2>/dev/null || echo "auto")
+                if [ ! -c "$port" ]; then
+                    echo '{"success":false,"vendor":"none","message":"Không tìm thấy cổng AT Modem!"}'
+                    exit 0
+                fi
                 if is_sierra_modem; then
                     vendor="sierra"
-                elif is_fibocom_modem; then
+                elif is_fibocom_modem "$port"; then
                     vendor="fibocom"
                 else
                     vendor="quectel"
-                fi
-                if [ ! -c "$port" ]; then
-                    printf '{"success":false,"vendor":"%s","message":"Không tìm thấy cổng AT Modem!"}\n' "$vendor"
-                    exit 0
                 fi
 
                 rat="auto"; lte_bands=""; nr_bands=""; supports_custom="true"
@@ -1235,6 +1262,10 @@ EOF
                 elif [ "$vendor" = "sierra" ]; then
                     supports_custom="false"
                     sr_out=$(send_at_direct "$port" "AT!SELRAT?" | tr -d '\r')
+                    if [ -z "$sr_out" ] || { printf '%s' "$sr_out" | grep -qi "ERROR" && ! printf '%s' "$sr_out" | grep -qiE 'SELRAT|Automatic|LTE|NR5G'; }; then
+                        printf '{"success":false,"vendor":"sierra","message":"Modem Sierra không phản hồi AT!SELRAT? trên %s!"}\n' "$(json_esc "$port")"
+                        exit 0
+                    fi
                     if printf '%s' "$sr_out" | grep -qiE '0F|LTE and NR5G'; then
                         rat="lte_nr"
                     elif printf '%s' "$sr_out" | grep -qiE '04|06|LTE Only'; then
@@ -1325,7 +1356,7 @@ EOF
                     exit 0
                 fi
 
-                if is_fibocom_modem; then
+                if is_fibocom_modem "$port"; then
                     gt_chk=$(send_at_direct "$port" "AT+GTACT?")
                     if [ -z "$gt_chk" ] || { printf '%s' "$gt_chk" | grep -qi "ERROR" && ! printf '%s' "$gt_chk" | grep -q "+GTACT:"; }; then
                         echo '{"success":false,"message":"Modem Fibocom không phản hồi AT+GTACT trên cổng AT hiện tại!"}'

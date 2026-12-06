@@ -5,7 +5,17 @@ CONF_FILE="$CONF_DIR/clean_dns.conf"
 PERM_CONF="/etc/config/clean_dns.conf"
 mkdir -p "$CONF_DIR" /etc/config 2>/dev/null
 
+is_mesh_l2_paused() {
+    [ -f /tmp/doanduy_mesh_node_paused ] && return 0
+    [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ] && return 0
+    return 1
+}
+
 enable_clean_dns() {
+    if is_mesh_l2_paused; then
+        echo "MESH_NODE_PAUSED"
+        return 2
+    fi
     mkdir -p "$CONF_DIR" /etc/config 2>/dev/null
     cat << 'EOF' > "$CONF_FILE"
 # Smart Clean DNS - Unblock international domains bypassing carrier censorship
@@ -105,6 +115,11 @@ predictive_dns_prefetch() {
 # [/VERIFIED-GOLDEN]
 
 disable_clean_dns() {
+    if is_mesh_l2_paused; then
+        rm -f "$CONF_FILE" "$PERM_CONF" "$CONF_DIR/doh_shield.conf" /tmp/doh_privacy_shield.json 2>/dev/null
+        echo "DISABLED"
+        return 0
+    fi
     rm -f "$CONF_FILE" "$PERM_CONF" "$CONF_DIR/doh_shield.conf" /tmp/doh_privacy_shield.json 2>/dev/null
     /etc/init.d/dnsmasq restart >/dev/null 2>&1
     echo "DISABLED"
@@ -148,6 +163,7 @@ case "$1" in
         status_clean_dns
         ;;
     restore_boot)
+        is_mesh_l2_paused && exit 0
         mkdir -p "$CONF_DIR" 2>/dev/null
         if [ -f "$PERM_CONF" ]; then
             cp -f "$PERM_CONF" "$CONF_FILE" 2>/dev/null

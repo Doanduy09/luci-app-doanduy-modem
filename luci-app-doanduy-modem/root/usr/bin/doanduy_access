@@ -75,6 +75,67 @@ get_lan_devs() {
     echo "$devs"
 }
 
+get_lan_neigh_v4() {
+    for _ld in $(get_lan_devs); do
+        ip -4 neigh show dev "$_ld" 2>/dev/null
+    done
+}
+
+get_lan_neigh_v6() {
+    for _ld in $(get_lan_devs); do
+        ip -6 neigh show dev "$_ld" 2>/dev/null
+    done
+}
+
+collect_protected_ids() {
+    PROT_IPS=""
+    PROT_MACS=""
+    _add_pip() {
+        [ -n "$1" ] || return 0
+        case " $PROT_IPS " in *" $1 "*) ;; *) PROT_IPS="$PROT_IPS $1" ;; esac
+    }
+    _add_pmac() {
+        local _m=$(norm_mac "$1")
+        is_mac "$_m" || return 0
+        case " $PROT_MACS " in *" $_m "*) ;; *) PROT_MACS="$PROT_MACS $_m" ;; esac
+    }
+    for _af in /sys/class/net/*/address; do
+        [ -r "$_af" ] && _add_pmac "$(cat "$_af" 2>/dev/null)"
+    done
+    for _ip in $(ip -4 addr show 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]}'); do
+        _add_pip "$_ip"
+    done
+    for _gw in $(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}'); do
+        _add_pip "$_gw"
+    done
+    _mip=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.master_ip' 2>/dev/null || true)
+    _add_pip "$_mip"
+    _r1peer=$(uci -q get network.r1backhaul.gateway 2>/dev/null || true)
+    _add_pip "$_r1peer"
+    _all_n=$(ip -4 neigh show 2>/dev/null)
+    for _pip in $PROT_IPS; do
+        for _pm in $(printf '%s\n' "$_all_n" | awk -v ip="$_pip" '$1==ip {for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
+            _add_pmac "$_pm"
+        done
+    done
+    for _pm in $(printf '%s\n' "$_all_n" | awk '$1 ~ /^172\.31\.252\./ || /dev r1/ {for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
+        _add_pmac "$_pm"
+    done
+}
+
+is_protected_mac() {
+    local _m=$(norm_mac "$1")
+    case " $PROT_MACS " in *" $_m "*) return 0 ;; esac
+    return 1
+}
+
+is_protected_ip() {
+    [ -n "$1" ] || return 1
+    case "$1" in 172.31.252.*) return 0 ;; esac
+    case " $PROT_IPS " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
 sync_cron() {
     has_sched="$1"
     mkdir -p /etc/crontabs
@@ -94,12 +155,14 @@ collect_blocked_and_apply() {
     mkdir -p "$RUN_DIR" /var/lock /etc/config
     [ -f "/etc/config/${CONF}" ] || echo "config access 'global'" > "/etc/config/${CONF}"
 
+    collect_protected_ids
     blocked_macs=""
     has_sched=0
     for sec in $(uci -q show "$CONF" 2>/dev/null | sed -n "s/^${CONF}\.\([^.=]*\)=device$/\1/p"); do
         mac=$(uci -q get "${CONF}.${sec}.mac" 2>/dev/null)
         is_mac "$mac" || continue
         mac=$(norm_mac "$mac")
+        is_protected_mac "$mac" && continue
         mode=$(uci -q get "${CONF}.${sec}.mode" 2>/dev/null)
         [ "$mode" = "schedule" ] && has_sched=1
         is_blk=0
@@ -124,19 +187,23 @@ collect_blocked_and_apply() {
         return 0
     fi
 
-    # Resolve live IPv4 + global IPv6 addresses bound to blocked MACs
+    # Resolve live IPv4 + global IPv6 addresses bound to blocked MACs (LAN-scoped only)
     v4_list=""
     v6_list=""
+    _lan_n4=$(get_lan_neigh_v4)
+    _lan_n6=$(get_lan_neigh_v6)
     for m in $blocked_macs; do
         if [ -r /tmp/dhcp.leases ]; then
             for ip in $(awk -v m="$m" 'tolower($2)==m && $3!="" {print $3}' /tmp/dhcp.leases 2>/dev/null); do
+                is_protected_ip "$ip" && continue
                 case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
             done
         fi
-        for ip in $(ip -4 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
+        for ip in $(printf '%s\n' "$_lan_n4" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
+            is_protected_ip "$ip" && continue
             case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
         done
-        for ip6 in $(ip -6 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) && $1 !~ /^fe80:/ {print $1}'); do
+        for ip6 in $(printf '%s\n' "$_lan_n6" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) && $1 !~ /^fe80:/ {print $1}'); do
             case " $v6_list " in *" $ip6 "*) ;; *) v6_list="$v6_list $ip6" ;; esac
         done
     done
@@ -227,15 +294,17 @@ cmd_list() {
     [ -f "/etc/config/${CONF}" ] || echo "config access 'global'" > "/etc/config/${CONF}"
     . /usr/share/libubox/jshn.sh
 
-    # Collect unique normalized MACs from DHCP leases, IPv4 neigh, iw station dump, and saved UCI rules
+    # Collect unique normalized MACs from DHCP leases, LAN-scoped IPv4 neigh, and saved UCI rules
+    collect_protected_ids
+    _lan_n4=$(get_lan_neigh_v4)
     all_macs=""
     if [ -r /tmp/dhcp.leases ]; then
         for m in $(awk '{print tolower($2)}' /tmp/dhcp.leases 2>/dev/null); do
-            is_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
+            is_mac "$m" && ! is_protected_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
         done
     fi
-    for m in $(ip -4 neigh show 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
-        is_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
+    for m in $(printf '%s\n' "$_lan_n4" | awk '{for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
+        is_mac "$m" && ! is_protected_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
     done
     for sec in $(uci -q show "$CONF" 2>/dev/null | sed -n "s/^${CONF}\.\([^.=]*\)=device$/\1/p"); do
         m=$(norm_mac "$(uci -q get "${CONF}.${sec}.mac" 2>/dev/null)")
@@ -269,11 +338,11 @@ cmd_list() {
             l_host=$(awk -v m="$m" 'tolower($2)==m {print $4; exit}' /tmp/dhcp.leases 2>/dev/null)
         fi
         if [ -z "$l_ip" ]; then
-            l_ip=$(ip -4 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1; exit}')
+            l_ip=$(printf '%s\n' "$_lan_n4" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1; exit}')
         fi
-        n_state=$(ip -4 neigh show 2>/dev/null | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $NF; exit}')
+        n_state=$(printf '%s\n' "$_lan_n4" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $NF; exit}')
         online=0
-        { [ "$n_state" = "REACHABLE" ] || [ "$n_state" = "DELAY" ] || [ -n "$l_ip" ]; } && online=1
+        case "$n_state" in REACHABLE|DELAY|PROBE|STALE) online=1 ;; esac
         d_name="$u_name"
         [ -z "$d_name" ] || [ "$d_name" = "*" ] && d_name="$l_host"
         [ -z "$d_name" ] || [ "$d_name" = "*" ] && d_name="$m"
@@ -317,6 +386,14 @@ cmd_set() {
     is_hhmm "$en" || en="06:30"
     name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9_. -' | cut -c1-48)
     pin=$(printf '%s' "$pin" | tr -cd 'A-Za-z0-9_.-' | cut -c1-32)
+
+    if [ "$mode" != "allow" ] || [ -n "$pin" ]; then
+        collect_protected_ids
+        if is_protected_mac "$mac"; then
+            echo '{"success":false,"message":"Không thể chặn hoặc ghim WAN đối với Router / Gateway / Mesh Master nội bộ!"}'
+            exit 0
+        fi
+    fi
 
     prev_pin=$(uci -q get "${CONF}.${sec}.pin_wan" 2>/dev/null)
     if [ "$mode" = "allow" ] && [ -z "$pin" ]; then

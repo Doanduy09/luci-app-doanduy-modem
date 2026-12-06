@@ -13,6 +13,7 @@ local LOG_FILE = RUN_DIR .. "/mwan.log"
 local USAGE_RAM_FILE = RUN_DIR .. "/usage.json"
 local USAGE_FLASH_FILE = "/etc/doanduy_mwan.usage"
 local RPCD_LOCK = "/var/lock/doanduy_mwan_rpcd.lock"
+local USAGE_LOCK = "/var/lock/doanduy_mwan_usage.lock"
 
 local EMPTY_ARR_TOK = "__DD_EA_" .. tostring({}):gsub("[^%w]", "") .. "__"
 local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_ARR_TOK
@@ -449,8 +450,23 @@ local function write_file_atomic(path, content)
 	return os.rename(tmp, path) == true
 end
 
+local function with_usage_lock(fn)
+	nixio_fs.mkdirr("/var/lock")
+	local lf = nixio.open(USAGE_LOCK, nixio.open_flags("wronly", "creat"), "600")
+	if not lf then return false, "lock_open_failed" end
+	if not lf:lock("lock") then
+		lf:close()
+		return false, "lock_busy"
+	end
+	local ok, res = pcall(fn)
+	pcall(function() lf:lock("ulock") end)
+	lf:close()
+	return ok, res
+end
+
 local function sample_usage(wans, force_flush)
 	if type(wans) ~= "table" then return end
+	with_usage_lock(function()
 	nixio_fs.mkdirr(RUN_DIR)
 	local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE)
 	if type(db) ~= "table" then db = {} end
@@ -533,6 +549,7 @@ local function sample_usage(wans, force_flush)
 		write_file_atomic(USAGE_RAM_FILE, encode_json(db))
 		write_file_atomic(USAGE_FLASH_FILE, encode_json(db))
 	end
+	end)
 end
 
 local function handle_status()
@@ -617,7 +634,11 @@ end
 
 local function handle_diag_bundle()
 	local st = read_json_file(STATUS_FILE)
-	if type(st) ~= "table" then st = {} end
+	if type(st) ~= "table" then
+		st = {}
+	elseif type(st.wans) == "table" and #st.wans == 0 then
+		st.wans = EMPTY_ARR
+	end
 	local _, rules_out = exec_argv("ip", { "-4", "rule", "show" })
 	local _, acc_out = exec_argv("/usr/bin/doanduy_access", { "list" })
 	local acc_tbl = (trim(acc_out) ~= "") and cjson.decode(acc_out) or nil
@@ -685,7 +706,10 @@ local function handle_reset_usage(req)
 	if iface ~= "" and not is_safe_name(iface) then
 		return { success = false, message = "Tên WAN không hợp lệ!" }
 	end
-	return with_rpcd_lock(function()
+	if scope ~= "daily" and scope ~= "monthly" and scope ~= "all" then
+		return { success = false, message = "Phạm vi đặt lại dung lượng không hợp lệ (daily/monthly/all)!" }
+	end
+	local lok, res = with_usage_lock(function()
 		local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE) or { ifaces = {} }
 		if type(db.ifaces) ~= "table" then db.ifaces = {} end
 		for k, rec in pairs(db.ifaces) do
@@ -698,25 +722,66 @@ local function handle_reset_usage(req)
 		db.pending_bytes = 0
 		nixio_fs.mkdirr(RUN_DIR)
 		local enc = encode_json(db)
-		write_file_atomic(USAGE_RAM_FILE, enc)
-		write_file_atomic(USAGE_FLASH_FILE, enc)
+		if not write_file_atomic(USAGE_RAM_FILE, enc) or not write_file_atomic(USAGE_FLASH_FILE, enc) then
+			return { success = false, message = "Lỗi ghi file lưu đồng hồ dung lượng!" }
+		end
 		return { success = true, message = "Đã đặt lại đồng hồ dung lượng!" }
 	end)
+	if not lok then
+		return { success = false, message = "Không thể khóa đồng hồ dung lượng, vui lòng thử lại!" }
+	end
+	return res
+end
+
+local function resolve_primary_dns_v4()
+	local svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or "")
+	local l2_paused = (svc_mode == "l2_node") or (nixio_fs.stat("/tmp/doanduy_mesh_node_paused") ~= nil)
+	if not l2_paused then
+		return "127.0.0.1", "Router DNS"
+	end
+	local rc = read_file("/tmp/resolv.conf") or ""
+	for line in rc:gmatch("[^\r\n]+") do
+		local ns = line:match("^%s*nameserver%s+(%d+%.%d+%.%d+%.%d+)")
+		if ns and ns ~= "127.0.0.1" and is_ipv4(ns) then
+			return ns, "Router DNS (Mesh Master)"
+		end
+	end
+	local ok_rt, rt_out = exec_argv("ip", { "-4", "route", "show", "default" })
+	if ok_rt and rt_out then
+		local gw = rt_out:match("via%s+(%d+%.%d+%.%d+%.%d+)")
+		if gw and is_ipv4(gw) then
+			return gw, "Router DNS (Mesh Master)"
+		end
+	end
+	return "127.0.0.1", "Router DNS"
 end
 
 local function probe_dns_udp_ms(server_ip)
+	if not is_ipv4(server_ip) then return nil end
 	local sock = nixio.socket("inet", "dgram")
 	if not sock then return nil end
-	pcall(function() sock:setopt("socket", "rcvtimeo", 1) end)
+	pcall(function() sock:setopt("socket", "rcvtimeo", 1, 0) end)
+	pcall(function() sock:setblocking(false) end)
 	math.randomseed(os.time() + nixio.getpid() + #server_ip)
 	local tx1, tx2 = math.random(1, 254), math.random(1, 254)
 	local q = string.char(tx1, tx2) .. "\1\0\0\1\0\0\0\0\0\0\6google\3com\0\0\1\0\1"
 	local t0s, t0u = nixio.gettimeofday()
 	local sent = sock:sendto(q, server_ip, 53)
-	local resp = sent and sock:recv(512) or nil
+	local resp = nil
+	if sent then
+		local pfd = { { fd = sock, events = nixio.poll_flags("in") } }
+		local prc = nixio.poll(pfd, 1000)
+		if prc and prc > 0 and pfd[1].revents and nixio.bit.band(pfd[1].revents, nixio.poll_flags("in")) ~= 0 then
+			resp = sock:recv(512)
+		end
+	end
 	local t1s, t1u = nixio.gettimeofday()
 	sock:close()
 	if not resp or #resp < 12 or resp:byte(1) ~= tx1 or resp:byte(2) ~= tx2 then
+		return nil
+	end
+	local flags1, flags2 = resp:byte(3), resp:byte(4)
+	if nixio.bit.band(flags1, 0x80) == 0 or (flags2 % 16) ~= 0 then
 		return nil
 	end
 	return math.floor(((t1s - t0s) * 1000 + (t1u - t0u) / 1000) * 10 + 0.5) / 10
@@ -754,8 +819,9 @@ local function handle_net_matrix()
 			end
 		end
 	end
+	local p_dns_ip, p_dns_lbl = resolve_primary_dns_v4()
 	local dns_defs = {
-		{ server = "127.0.0.1", label = "Router DNS" },
+		{ server = p_dns_ip, label = p_dns_lbl },
 		{ server = "1.1.1.1",   label = "Cloudflare DNS" },
 		{ server = "8.8.8.8",   label = "Google DNS" }
 	}
@@ -1422,7 +1488,12 @@ local function handle_access_list()
 	local ok, out = exec_argv("/usr/bin/doanduy_access", { "list" })
 	if ok and trim(out) ~= "" then
 		local parsed = cjson.decode(out)
-		if type(parsed) == "table" then return parsed end
+		if type(parsed) == "table" then
+			if type(parsed.devices) ~= "table" or #parsed.devices == 0 then
+				parsed.devices = EMPTY_ARR
+			end
+			return parsed
+		end
 	end
 	return { success = false, devices = EMPTY_ARR, message = "Không đọc được danh sách thiết bị truy cập!" }
 end

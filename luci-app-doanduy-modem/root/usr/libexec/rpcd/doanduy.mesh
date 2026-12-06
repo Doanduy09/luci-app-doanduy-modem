@@ -32,6 +32,14 @@ if not ok then
 	print('{"success":false,"message":"Thiếu cjson"}')
 	return
 end
+local EMPTY_TOK = "__DD_MESH_EA__"
+local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_TOK
+local function as_arr(t) return (type(t) == "table" and #t > 0) and t or EMPTY_ARR end
+local function encode_safe(t)
+	local s = cjson.encode(t) or "{}"
+	if cjson.empty_array == nil then s = s:gsub('"' .. EMPTY_TOK .. '"', "[]") end
+	return s
+end
 local function trim(s) return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
 local function uci_get(k)
 	local p = io.popen("/sbin/uci -q get " .. k .. " 2>/dev/null", "r")
@@ -57,7 +65,7 @@ if loc_hosts and type(loc_hosts.hosts) == "table" then
 		name = loc_hosts.node_name or st.local_name or "DOANDUY",
 		model = loc_hosts.node_model or st.board_model or "Router",
 		role = loc_hosts.role or st.role or "controller",
-		hosts = loc_hosts.hosts
+		hosts = as_arr(loc_hosts.hosts)
 	}
 end
 
@@ -76,7 +84,7 @@ if st.role == "controller" and type(st.peers) == "table" then
 					name = pj.node_name or peer.name or "DOANDUY",
 					model = pj.node_model or peer.model or "Router Phụ",
 					role = "node",
-					hosts = pj.hosts
+					hosts = as_arr(pj.hosts)
 				}
 			end
 		end
@@ -101,7 +109,7 @@ if m_ssid == "" then m_ssid = "DOANDUY_MESH" end
 local m_mode = uci_get("doanduy_mesh.mesh.mode")
 if m_mode == "" then m_mode = "auto" end
 
-print(cjson.encode({
+print(encode_safe({
 	success = true,
 	config = {
 		mode = m_mode,
@@ -111,8 +119,8 @@ print(cjson.encode({
 		has_mesh_key = (m_key ~= ""),
 		is_default_key = (m_key == "" or m_key == "DoanduyMesh@2026!Sec")
 	},
-	node_hosts = groups,
-	logs = logs
+	node_hosts = as_arr(groups),
+	logs = as_arr(logs)
 }))
 LUALOG
 				else

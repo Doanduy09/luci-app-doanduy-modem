@@ -828,11 +828,16 @@ local function control_device(params, reg, lan_hosts, cfg)
       if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
       local u = nxt and target.on_url or (target.off_url or target.on_url)
       if not is_lan_http_url(u) then out_json({ ok = false, message = "URL Relay LAN không hợp lệ" }); return end
+      local ok_rel, err_rel = true, nil
       if not dry then
-        http_fetch_raw(u, 3)
-        st.on = nxt; target.state = st; save_registry(reg)
+        local body, herr = http_fetch_raw(u, 3)
+        ok_rel = (body ~= nil)
+        err_rel = herr
+        if ok_rel then
+          st.on = nxt; target.state = st; save_registry(reg)
+        end
       end
-      out_json({ ok = true, dry_run = dry, device = target, message = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT") })
+      out_json({ ok = ok_rel, dry_run = dry, device = target, message = ok_rel and (target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")) or ("Lỗi HTTP Relay: " .. tostring(err_rel or "không phản hồi")) })
 
     elseif drv == "android_tv" then
       local ok_call = false
@@ -869,9 +874,11 @@ local function control_device(params, reg, lan_hosts, cfg)
         target.brand = ac_ir.next_variant(target.brand)
         target.brand_label = ac_ir.get_brand_info(target.brand).label
         target.state = st
-        save_registry(reg)
-        if (target.controller_id or "s06_default") == "s06_default" then sync_primary_cfg({ ac_brand = target.brand }) end
-        out_json({ ok = true, message = "Đã đổi mã sang: " .. target.brand_label, device = target })
+        if not dry then
+          save_registry(reg)
+          if (target.controller_id or "s06_default") == "s06_default" then sync_primary_cfg({ ac_brand = target.brand }) end
+        end
+        out_json({ ok = true, dry_run = dry, message = "Đã đổi mã sang: " .. target.brand_label, device = target })
         return
       end
       st.was_on = prev_pwr
@@ -881,12 +888,14 @@ local function control_device(params, reg, lan_hosts, cfg)
       if not dry then
         ok, err = tuya_v35.send_head_key(hip, hdid, hlkey, pkt.head, pkt.key, hct)
       end
-      if ok then
+      if ok and not dry then
         target.state = st
         save_registry(reg)
         if (target.controller_id or "s06_default") == "s06_default" then
           sync_primary_cfg({ ac_brand = target.brand, ac_temp = st.temp, ac_mode = st.mode, ac_fan = st.fan, ac_power = st.power, ac_swing = st.swing })
         end
+      elseif ok and dry then
+        target.state = st
       end
       out_json({
         ok = ok and true or false, dry_run = dry, protocol = pkt.protocol, head_len = #pkt.head, key_len = #pkt.key,

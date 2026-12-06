@@ -491,6 +491,16 @@ return baseclass.extend({
             click: function() { refreshDetails(true); }
         }, '🔄 Làm mới chi tiết');
 
+        var latestMeshDetails = null;
+        var inpClientSearch = E('input', {
+            type: 'text',
+            class: 'cbi-input-text',
+            placeholder: '🔍 Tìm thiết bị theo tên, IP hoặc MAC...',
+            style: 'min-width: 220px; flex: 1; padding: 5px 10px; font-size: 12px;'
+        });
+        var chkOnlineOnly = E('input', { type: 'checkbox' });
+        var clientCountBadge = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: #475569;' }, '');
+
         var advBody = E('div', { style: 'display: none; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1;' }, [
             E('div', { style: 'padding: 8px 12px; border-radius: 10px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; font-size: 12px; margin-bottom: 12px;' },
                 '💡 Mẹo Mesh Dây: Cắm cáp LAN từ Router Chính → cổng WAN Router Phụ để tự động ghép Mesh Dây Gigabit (tắt Wi-Fi Backhaul, giữ đồng bộ Wi-Fi).'),
@@ -556,16 +566,6 @@ return baseclass.extend({
             ]),
             advBody
         ]);
-
-        var latestMeshDetails = null;
-        var inpClientSearch = E('input', {
-            type: 'text',
-            class: 'cbi-input-text',
-            placeholder: '🔍 Tìm thiết bị theo tên, IP hoặc MAC...',
-            style: 'min-width: 220px; flex: 1; padding: 5px 10px; font-size: 12px;'
-        });
-        var chkOnlineOnly = E('input', { type: 'checkbox' });
-        var clientCountBadge = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: #475569;' }, '');
 
         function renderFilteredClients() {
             while (clientsBox.firstChild) clientsBox.removeChild(clientsBox.firstChild);
@@ -767,10 +767,11 @@ return baseclass.extend({
         }
 
         function toggleMesh(action) {
-            var isOn = (action === 'pair');
+            var isOff = (action === 'unmesh' || action === 'off' || action === 'standalone');
+            var isOn = !isOff;
             btnOn.disabled = true;
             btnOff.disabled = true;
-            statusPill.textContent = isOn ? '⏳ Đang bật Mesh...' : '⏳ Đang tắt Mesh...';
+            statusPill.textContent = isOff ? '⏳ Đang tắt Mesh...' : (action === 'controller' ? '⏳ Đang chuyển sang Router Chính...' : (action === 'node' ? '⏳ Đang chuyển sang Router Phụ...' : '⏳ Đang bật Mesh...'));
             statusPill.style.background = '#e0f2fe';
             statusPill.style.color = '#0369a1';
 

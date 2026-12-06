@@ -270,7 +270,7 @@ run_camera_loop() {
 			sleep 30
 			continue
 		fi
-		local out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+		local out_file="${cam_dir}/Clip_$(date +%Y%m%d_%H%M%S).mkv"
 		local part_file="${out_file}.part"
 		local cname=$(uci -q get "camera.${cam_id}.name" || echo "$cam_id")
 
@@ -319,7 +319,7 @@ run_camera_loop() {
 					"h264Preview_01_main"; do
 					try_url="${base_cred}/${p_path}"
 					[ "$try_url" = "$r_url" ] && continue
-					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+					out_file="${cam_dir}/Clip_$(date +%Y%m%d_%H%M%S).mkv"
 					part_file="${out_file}.part"
 					run_ffmpeg_rtsp "$try_url" "$dur_sec" "$seg_fs" "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
@@ -335,7 +335,7 @@ run_camera_loop() {
 				local sub_url=$(echo "$r_url" | sed 's/subtype=0/subtype=1/g')
 				if [ "$sub_url" != "$r_url" ]; then
 					logger -t cloud_cam "⚡ Sub-stream fallback (subtype=1) for ${cname}"
-					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
+					out_file="${cam_dir}/Clip_$(date +%Y%m%d_%H%M%S).mkv"
 					part_file="${out_file}.part"
 					run_ffmpeg_rtsp "$sub_url" "$dur_sec" "$seg_fs" "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)

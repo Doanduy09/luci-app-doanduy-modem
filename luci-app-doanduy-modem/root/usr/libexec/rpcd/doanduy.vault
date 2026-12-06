@@ -652,7 +652,11 @@ table.sort(found, function(a, b)
 	return a.ip < b.ip
 end)
 
-print(cjson.encode({ success = true, cameras = found }))
+local _ea_tok = "__DD_VAULT_EA__"
+local _ea = (cjson and cjson.empty_array ~= nil) and cjson.empty_array or _ea_tok
+local _s = cjson.encode({ success = true, cameras = (#found > 0) and found or _ea })
+if cjson and cjson.empty_array == nil then _s = _s:gsub('"' .. _ea_tok .. '"', "[]") end
+print(_s)
 LUA_SCAN
 				;;
 			scanNas)
@@ -828,7 +832,11 @@ if ok_net then
 end
 
 if cjson then
-	print(cjson.encode({ success = true, wired = wired, wireless = wireless }))
+	local _ea_tok = "__DD_VAULT_EA__"
+	local _ea = (cjson.empty_array ~= nil) and cjson.empty_array or _ea_tok
+	local _s = cjson.encode({ success = true, wired = (#wired > 0) and wired or _ea, wireless = (#wireless > 0) and wireless or _ea })
+	if cjson.empty_array == nil then _s = _s:gsub('"' .. _ea_tok .. '"', "[]") end
+	print(_s)
 else
 	print('{"success":true,"wired":[],"wireless":[]}')
 end

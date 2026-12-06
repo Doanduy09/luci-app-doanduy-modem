@@ -248,7 +248,8 @@ return baseclass.extend({
         var resultsBox = E('div', { style: 'max-height: 290px; overflow-y: auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; padding: 6px;' });
         function renderSearchResults(items) {
             resultsBox.innerHTML = '';
-            if (!items || items.length === 0) {
+            var list = Array.isArray(items) ? items : [];
+            if (list.length === 0) {
                 resultsBox.appendChild(E('div', { style: 'padding: 16px; text-align: center; color: #64748b; font-size: 13px;' }, [
                     'Không thấy mẫu có sẵn. ',
                     mkBtn('➕ Tạo Thẻ Tự Học Phím Ngay', 'margin-left: 8px; background: #0f766e; color: #fff; border-color: #0f766e;', function() {
@@ -257,7 +258,7 @@ return baseclass.extend({
                 ]));
                 return;
             }
-            items.forEach(function(it) {
+            list.forEach(function(it) {
                 var bg = (it.source === 'builtin') ? '#ecfdf5' : '#eff6ff';
                 var col = (it.source === 'builtin') ? '#047857' : '#1d4ed8';
                 var btxt = (it.type === 'ac') ? 'Tự động 100%' : ((it.source === 'irdb') ? 'IRDB Online' : 'Mẫu chuẩn');
@@ -291,7 +292,7 @@ return baseclass.extend({
         }
         function runSearch() {
             callSHSearch(searchInput.value.trim(), state.cat, state.includeOnline || state.cat === 'irdb').then(function(r) {
-                renderSearchResults((r && r.results) || []);
+                renderSearchResults((r && Array.isArray(r.results)) ? r.results : []);
             });
         }
 
@@ -636,7 +637,7 @@ return baseclass.extend({
                     scanModalList.textContent = 'Không quét thấy thiết bị nào mới trên LAN.';
                     return;
                 }
-                items.forEach(function(it) {
+                list.forEach(function(it) {
                     scanModalList.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; padding: 6px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; margin-bottom: 5px;' }, [
                         E('span', { style: 'font-size: 12.5px;' }, [(it.kind === 'esp32_voice' ? '🎙️ ' : '📡 ') + it.name + ' • ' + it.ip + ' (' + (it.mac || '') + ')']),
                         mkBtn('Điền thông tin', 'font-size: 11.5px; padding: 3px 9px;', function() {

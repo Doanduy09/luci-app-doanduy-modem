@@ -22,8 +22,36 @@ local function read_stdin_json()
   return (ok and type(dec) == "table") and dec or {}
 end
 
+local EMPTY_ARR_TOK = "__DD_SH_EA__"
+local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_ARR_TOK
+local ARR_KEYS = {
+  lan_tvs = true, devices = true, controllers = true, rooms = true,
+  results = true, hubs = true, tuya_devices = true, esp32_nodes = true,
+  open_ports = true, needs_fields = true, suggested_actions = true,
+  aliases = true, buttons = true, actions = true,
+}
+
+local function normalize_arrays(v)
+  if type(v) ~= "table" then return v end
+  for k, val in pairs(v) do
+    if type(val) == "table" then
+      if ARR_KEYS[k] and next(val) == nil then
+        v[k] = EMPTY_ARR
+      else
+        normalize_arrays(val)
+      end
+    end
+  end
+  return v
+end
+
 local function out_json(tbl)
-  io.write(cjson.encode(tbl or { ok = false, message = "empty_response" }))
+  local payload = normalize_arrays(tbl or { ok = false, message = "empty_response" })
+  local s = cjson.encode(payload) or '{"ok":false}'
+  if cjson.empty_array == nil then
+    s = s:gsub('"' .. EMPTY_ARR_TOK .. '"', "[]")
+  end
+  io.write(s)
 end
 
 local function build_status(reg, cfg, lan_hosts)
@@ -120,7 +148,7 @@ if cmd == "call" then
   local params = read_stdin_json()
   local cfg = store.load_s06_cfg()
   local lan_hosts = store.read_lan_hosts()
-  local readonly = (not mutations[method])
+  local readonly = (not mutations[method]) or (method == "controlDevice" and params.dry_run == true)
   local reg = store.load_registry(cfg, lan_hosts, readonly)
 
   if method == "status" then

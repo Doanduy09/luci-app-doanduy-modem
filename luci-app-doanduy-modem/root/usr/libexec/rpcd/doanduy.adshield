@@ -91,7 +91,10 @@ case "$1" in
 			cleanDns)
 				act=$(echo "$input" | jsonfilter -e '$.action' 2>/dev/null)
 				[ "$act" = "off" ] || act="on"
-				/usr/bin/clean_dns.sh "$act" >/dev/null 2>&1
+				if ! out=$(/usr/bin/clean_dns.sh "$act" 2>/dev/null); then
+					echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ — dnsmasq tạm dừng), không bật Clean DNS cục bộ."}'
+					exit 0
+				fi
 				build_status
 				;;
 			*)

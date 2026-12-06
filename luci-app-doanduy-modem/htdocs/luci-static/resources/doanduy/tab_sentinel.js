@@ -1365,11 +1365,11 @@ return baseclass.extend({
                 });
                 renderNasList();
             }
-            if (r.cameras && Array.isArray(r.cameras) && r.cameras.length > 0) {
+            if (Array.isArray(r.cameras)) {
                 cameraList = r.cameras.map(normalizeCamObj);
                 renderCameraList();
             }
-            if (r.telegram_bots && Array.isArray(r.telegram_bots) && r.telegram_bots.length > 0) {
+            if (Array.isArray(r.telegram_bots) && r.telegram_bots.length > 0) {
                 telegramBotsList = r.telegram_bots.map(normBotObj);
             } else if (r.tg_bot_token || r.has_tg_bot_token || r.tg_admin_id) {
                 telegramBotsList = [{
@@ -1380,6 +1380,8 @@ return baseclass.extend({
                     chat_id: r.tg_admin_id || '',
                     saved_idx: (r.has_tg_bot_token || r.tg_bot_token) ? 0 : -1
                 }];
+            } else if (Array.isArray(r.telegram_bots)) {
+                telegramBotsList = [];
             }
             renderTelegramBotsList();
             geminiMgr.setItems(r.gemini_keys, r.gemini_api_key, !!r.has_gemini_api_key, r.gemini_api_key_hint || '');

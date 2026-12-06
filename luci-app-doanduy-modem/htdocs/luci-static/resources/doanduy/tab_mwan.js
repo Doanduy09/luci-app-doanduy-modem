@@ -1026,7 +1026,7 @@ return baseclass.extend({
                 }, [
                     E('div', { style: 'min-width: 190px;' }, [
                         E('div', { style: 'font-weight: 800; font-size: 13px; color: #0f172a;' }, [ txt((d.online ? '🟢 ' : '⚪ ') + (d.name || d.mac) + (isBlk ? ' [ĐANG CHẶN]' : policyNote)) ]),
-                        E('div', { style: 'font-size: 11.5px; color: #475569;' }, [ txt('IP: ' + (d.ip || '-') + '  •  MAC: ' + d.mac + (isBlk && d.nft_active ? '  •  nftables chặn cứng' : '')) ])
+                        E('div', { style: 'font-size: 11.5px; color: #475569;' }, [ txt('IP: ' + (d.ip || '-') + '  •  MAC: ' + d.mac + (isBlk && (res && res.nft_active) ? '  •  nftables chặn cứng' : '')) ])
                     ]),
                     E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center;' }, [
                         modeSel, schedBox, pinSel, saveBtn, quickBtn
