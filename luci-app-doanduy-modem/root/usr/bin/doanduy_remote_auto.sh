@@ -18,6 +18,7 @@ PERS_VAULT="/etc/config/personal_vault.conf"
 LEGACY_VAULT="/etc/config/vault.conf"
 TS_KEY_FILE="/etc/config/tailscale_authkey"
 TS_DIS_FLAG="/etc/config/tailscale_disabled"
+TS_BAD_KEY_FLAG="/etc/tailscale/.bad_key_sha"
 
 mkdir -p /var/run /var/lock /etc/config /etc/tailscale /var/lib/tailscale 2>/dev/null
 
@@ -370,8 +371,8 @@ start_service() {
 	[ -f /etc/tailscale/.doanduy_ts_priv/active_tx ] && [ ! -f /var/run/doanduy_ts_auth_boot ] && return 0
 	local state_file port std_err std_out fw_mode
 	config_load tailscale 2>/dev/null
-	config_get_bool std_out "settings" log_stdout 1
-	config_get_bool std_err "settings" log_stderr 1
+	config_get_bool std_out "settings" log_stdout 0
+	config_get_bool std_err "settings" log_stderr 0
 	config_get port "settings" port 41641
 	config_get state_file "settings" state_file /etc/tailscale/tailscaled.state
 	config_get fw_mode "settings" fw_mode nftables
@@ -1228,8 +1229,8 @@ ensure_tailscale_binary() {
 	if [ ! -f /etc/config/tailscale ]; then
 		cat << 'TS_CONF_EOF' > /etc/config/tailscale
 config settings 'settings'
-	option log_stderr '1'
-	option log_stdout '1'
+	option log_stderr '0'
+	option log_stdout '0'
 	option port '41641'
 	option state_file '/etc/tailscale/tailscaled.state'
 	option fw_mode 'nftables'
@@ -1709,6 +1710,7 @@ cmd_up() {
 	done
 
 	if [ -n "$ts_ip" ] && [ "$ts_backend" = "Running" ] && { [ -z "$key" ] || [ "$up_rc" -eq 0 ]; }; then
+		rm -f "$TS_BAD_KEY_FLAG" 2>/dev/null || true
 		# Commit explicit key rotation ONLY AFTER verified Tailscale auth (up_rc=0 & BackendState=Running & ts_ip), via ONE revision-checked Vault writer!
 		if [ "$readonly_vault" != "1" ] && [ -n "$key_in" ]; then
 			local v_res="" v_ok="" v_code="" v_msg=""
@@ -1921,6 +1923,18 @@ cmd_up() {
 		local _rd3=0
 		restore_tailscale_state && _rd3=1
 		cleanup_ts_priv
+		local _ts_bad_log=""
+		_ts_bad_log=$(grep -iE 'invalid key|not valid|unable to validate|expired|revoked' /tmp/.ts_up.log 2>/dev/null | tail -n 1 || true)
+		[ -z "$_ts_bad_log" ] && _ts_bad_log=$(logread 2>/dev/null | tail -n 25 | grep -iE 'tailscaled.*(invalid key|not valid|unable to validate)' | tail -n 1 || true)
+		if [ -n "$key" ] && [ -n "$_ts_bad_log" ]; then
+			local _bsha=""
+			_bsha=$(printf '%s' "$key" | sha256sum 2>/dev/null | awk '{print $1}')
+			[ -n "$_bsha" ] && printf '%s\n' "$_bsha" > "$TS_BAD_KEY_FLAG" 2>/dev/null || true
+			logger -t doanduy_remote "Tailscale auth key bị từ chối (hết hạn/không hợp lệ) — tạm dừng tự đăng nhập để tránh spam log cho tới khi cập nhật key mới."
+			local _chk_be=""
+			_chk_be=$(ts_status_json_bounded "$ts_bin" 2>/dev/null | jsonfilter -e '$.BackendState' 2>/dev/null || true)
+			[ "$_chk_be" != "Running" ] && stop_tailscaled_verified >/dev/null 2>&1 || true
+		fi
 		[ "$quiet" = "1" ] && return 1
 		local ts_err
 		ts_err=$(grep -v '^$' /tmp/.ts_up.log 2>/dev/null | tail -n 2 | tr '\n' ' ')
@@ -1977,9 +1991,23 @@ cmd_down() {
 cmd_ensure() {
 	[ -f "$TS_DIS_FLAG" ] && exit 0
 	recover_interrupted_ts_tx || exit 0
-	local key ts_bin cur_ip=""
+	local key ts_bin cur_ip="" key_sha="" bad_sha=""
 	key=$(read_tailscale_key)
-	[ -n "$key" ] || exit 0
+	if [ -z "$key" ]; then
+		ts_bin=$(find_ts_bin)
+		if [ -n "$ts_bin" ] && pidof tailscaled >/dev/null 2>&1; then
+			local _st0 _be0
+			_st0=$(ts_status_json_bounded "$ts_bin" 2>/dev/null || true)
+			_be0=$(printf '%s' "$_st0" | jsonfilter -e '$.BackendState' 2>/dev/null || true)
+			if [ "$_be0" != "Running" ] && logread 2>/dev/null | tail -n 30 | grep -qiE 'tailscaled.*(invalid key|not valid|unable to validate)'; then
+				logger -t doanduy_remote "Phát hiện tailscaled lặp lỗi invalid key (chưa có Auth Key mới) — đã dừng dịch vụ để chống tràn syslog."
+				stop_tailscaled_verified >/dev/null 2>&1 || true
+			fi
+		fi
+		exit 0
+	fi
+	key_sha=$(printf '%s' "$key" | sha256sum 2>/dev/null | awk '{print $1}')
+	bad_sha=$(cat "$TS_BAD_KEY_FLAG" 2>/dev/null | tr -d ' \r\n')
 
 	ts_bin=$(find_ts_bin)
 	local prev_key=""
@@ -1994,6 +2022,7 @@ cmd_ensure() {
 		cur_be=$(printf '%s' "$cur_st" | jsonfilter -e '$.BackendState' 2>/dev/null || true)
 		if [ -n "$cur_ip" ]; then
 			if [ "$cur_be" = "Running" ]; then
+				rm -f "$TS_BAD_KEY_FLAG" 2>/dev/null || true
 				retire_pending_ts_bak || true
 				rm -f /tmp/.ts_auth_url 2>/dev/null
 			fi
@@ -2003,6 +2032,17 @@ cmd_ensure() {
 			configure_vm_routing
 			exit 0
 		fi
+		# Stop runaway invalid-key syslog spam if daemon is stuck retrying a rejected key!
+		if logread 2>/dev/null | tail -n 30 | grep -qiE 'tailscaled.*(invalid key|not valid|unable to validate)'; then
+			[ -n "$key_sha" ] && printf '%s\n' "$key_sha" > "$TS_BAD_KEY_FLAG" 2>/dev/null || true
+			logger -t doanduy_remote "Phát hiện tailscaled lặp lỗi invalid key — đã dừng dịch vụ để chống tràn syslog cho tới khi anh cập nhật Auth Key mới."
+			stop_tailscaled_verified >/dev/null 2>&1 || true
+			exit 0
+		fi
+	fi
+	if [ -n "$key_sha" ] && [ -n "$bad_sha" ] && [ "$key_sha" = "$bad_sha" ]; then
+		pidof tailscaled >/dev/null 2>&1 && stop_tailscaled_verified >/dev/null 2>&1 || true
+		exit 0
 	fi
 
 	# Wait up to 30s for WAN readiness on cold boot before pulling/connecting

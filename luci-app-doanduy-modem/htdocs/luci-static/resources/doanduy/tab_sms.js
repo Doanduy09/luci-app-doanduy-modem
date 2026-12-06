@@ -799,7 +799,21 @@ return baseclass.extend({
                 inboxContainer
             ]));
 
+        var selfView = this;
         var simTabContent = E('div', { class: 'cbi-section', style: 'padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;' }, simTabChildren);
+        if (!ctx._simRetried && (!simMgrData || !simMgrData.status)) {
+            window.setTimeout(function() {
+                if (!simTabContent.isConnected) return;
+                callSimGetState().then(function(st) {
+                    if (!simTabContent.isConnected || !st || st.status !== 'success') return;
+                    if (st.active_iccid && st.active_iccid !== 'Chưa phát hiện' && st.active_iccid !== 'Chua phat hien') {
+                        var nextCtx = Object.assign({}, ctx, { simMgrData: st, _simRetried: true });
+                        var fresh = selfView.renderPane(nextCtx);
+                        if (simTabContent.parentNode) simTabContent.parentNode.replaceChild(fresh, simTabContent);
+                    }
+                }).catch(function() {});
+            }, 1800);
+        }
         return simTabContent;
     }
 });

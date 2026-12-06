@@ -4,6 +4,8 @@
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
+[ -z "${TZ:-}" ] && TZ=$(uci -q get system.@system[0].timezone 2>/dev/null || cat /tmp/TZ 2>/dev/null || echo 'ICT-7')
+export TZ
 
 CONF="doanduy_access"
 RUN_DIR="/var/run/doanduy_access"
@@ -39,9 +41,10 @@ hhmm_to_min() {
 is_schedule_active() {
     s="$1"; e="$2"
     is_hhmm "$s" && is_hhmm "$e" || return 1
-    yr=$(date '+%Y' 2>/dev/null || echo 0)
+    set -- $(date '+%Y %H %M' 2>/dev/null || echo '0 0 0')
+    yr="$1"; ch="$2"; cm="$3"
     [ "${yr:-0}" -ge 2025 ] 2>/dev/null || return 1
-    cur=$(hhmm_to_min "$(date '+%H:%M')")
+    cur=$(hhmm_to_min "${ch}:${cm}")
     sm=$(hhmm_to_min "$s")
     em=$(hhmm_to_min "$e")
     [ "$sm" -eq "$em" ] && return 1
@@ -79,11 +82,11 @@ sync_cron() {
     grep -Fq "$CRON_CMD" "$CRON_FILE" 2>/dev/null && cur_has=1
     if [ "$has_sched" = "1" ] && [ "$cur_has" = "0" ]; then
         echo "* * * * * $CRON_CMD" >> "$CRON_FILE"
-        /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+        /etc/init.d/cron reload >/dev/null 2>&1 7>&- || /etc/init.d/cron restart >/dev/null 2>&1 7>&- || true
     elif [ "$has_sched" = "0" ] && [ "$cur_has" = "1" ]; then
         grep -Fvx "* * * * * $CRON_CMD" "$CRON_FILE" > "${CRON_FILE}.tmp" 2>/dev/null || true
         mv -f "${CRON_FILE}.tmp" "$CRON_FILE"
-        /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true
+        /etc/init.d/cron reload >/dev/null 2>&1 7>&- || /etc/init.d/cron restart >/dev/null 2>&1 7>&- || true
     fi
 }
 
@@ -200,19 +203,20 @@ collect_blocked_and_apply() {
     for m in $blocked_macs; do
         case " $prev_macs " in *" $m "*) ;; *) evict=1; break ;; esac
     done
-    printf '%s' "$blocked_macs" > "$LAST_FILE"
+    evict_ok=1
     if [ "$evict" = "1" ]; then
-        if [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ] || [ -d /sys/kernel/debug/ppe0 ]; then
-            fw4 reload >/dev/null 2>&1 || true
+        if [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ] || [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ]; then
+            fw4 reload >/dev/null 2>&1 7>&- || evict_ok=0
         fi
         [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
         if command -v conntrack >/dev/null 2>&1; then
             for ip in $v4_list; do
-                conntrack -D -s "$ip" >/dev/null 2>&1 || true
-                conntrack -D -d "$ip" >/dev/null 2>&1 || true
+                conntrack -D -s "$ip" >/dev/null 2>&1 7>&- || true
+                conntrack -D -d "$ip" >/dev/null 2>&1 7>&- || true
             done
         fi
     fi
+    [ "$evict_ok" = "1" ] && printf '%s' "$blocked_macs" > "$LAST_FILE"
     return 0
 }
 
@@ -333,14 +337,27 @@ cmd_set() {
     [ -x /etc/init.d/doanduy_access ] && /etc/init.d/doanduy_access enable >/dev/null 2>&1 || true
     collect_blocked_and_apply || { echo '{"success":false,"message":"Lỗi áp dụng nftables chặn thiết bị!"}'; exit 0; }
     if [ "$prev_pin" != "$pin" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
-        /usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true
+        /usr/bin/doanduy_mwan reload >/dev/null 2>&1 7>&- || true
     fi
     echo '{"success":true,"message":"Đã cập nhật kiểm soát thiết bị tức thì!"}'
 }
 
 mkdir -p /var/lock
 exec 7>"$LOCK_FILE"
-flock -x 7
+_lk_i=0
+if [ "$1" = "list" ]; then
+    while ! flock -s -n 7 2>/dev/null; do
+        _lk_i=$((_lk_i + 1))
+        [ "$_lk_i" -ge 5 ] && break
+        sleep 1
+    done
+else
+    while ! flock -x -n 7 2>/dev/null; do
+        _lk_i=$((_lk_i + 1))
+        [ "$_lk_i" -ge 15 ] && exit 1
+        sleep 1
+    done
+fi
 
 case "$1" in
     list)       cmd_list ;;

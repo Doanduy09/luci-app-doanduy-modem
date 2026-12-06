@@ -519,9 +519,14 @@ return baseclass.extend({
             ]),
             E('div', { style: 'display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 14px;' }, [btnSaveCluster]),
             E('div', { style: 'margin-bottom: 14px;' }, [
-                E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;' }, [
+                E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;' }, [
                     E('span', { style: 'font-weight: 800; font-size: 13px; color: #0f172a;' }, '🖥️ Thiết bị kết nối theo từng Node'),
                     btnReloadDetails
+                ]),
+                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px;' }, [
+                    inpClientSearch,
+                    E('label', { style: 'display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #334155; cursor: pointer;' }, [chkOnlineOnly, 'Chỉ Online']),
+                    clientCountBadge
                 ]),
                 clientsBox
             ]),
@@ -552,8 +557,65 @@ return baseclass.extend({
             advBody
         ]);
 
+        var latestMeshDetails = null;
+        var inpClientSearch = E('input', {
+            type: 'text',
+            class: 'cbi-input-text',
+            placeholder: '🔍 Tìm thiết bị theo tên, IP hoặc MAC...',
+            style: 'min-width: 220px; flex: 1; padding: 5px 10px; font-size: 12px;'
+        });
+        var chkOnlineOnly = E('input', { type: 'checkbox' });
+        var clientCountBadge = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: #475569;' }, '');
+
+        function renderFilteredClients() {
+            while (clientsBox.firstChild) clientsBox.removeChild(clientsBox.firstChild);
+            var groups = (latestMeshDetails && Array.isArray(latestMeshDetails.node_hosts)) ? latestMeshDetails.node_hosts : [];
+            var q = String(inpClientSearch.value || '').trim().toLowerCase();
+            var onlyOn = !!chkOnlineOnly.checked;
+            var totalC = 0, matchC = 0;
+            if (groups.length === 0) {
+                clientCountBadge.textContent = '';
+                clientsBox.appendChild(E('div', { style: 'color: #64748b; font-style: italic;' }, 'Chưa ghi nhận danh sách thiết bị con.'));
+                return;
+            }
+            groups.forEach(function(g) {
+                var hs = Array.isArray(g.hosts) ? g.hosts : [];
+                totalC += hs.length;
+                var filt = hs.filter(function(h) {
+                    if (onlyOn && !h.online) return false;
+                    if (!q) return true;
+                    var hay = (String(h.name || '') + ' ' + String(h.ip || '') + ' ' + String(h.mac || '')).toLowerCase();
+                    return hay.indexOf(q) !== -1;
+                });
+                matchC += filt.length;
+                if ((q || onlyOn) && filt.length === 0) return;
+                var box = E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 12px; margin-bottom: 8px;' }, [
+                    E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #0f172a; margin-bottom: 6px;' },
+                        [(g.role === 'controller' ? '👑 ' : '📡 ') + (g.model || g.name || 'Router') + ' (' + (g.ip || '') + ') — ' + filt.length + '/' + hs.length + ' thiết bị'])
+                ]);
+                if (filt.length === 0) {
+                    box.appendChild(E('div', { style: 'font-size: 12px; color: #94a3b8;' }, 'Không có client đang cấp DHCP.'));
+                } else {
+                    filt.forEach(function(h) {
+                        box.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid #f1f5f9; font-size: 12px;' }, [
+                            E('span', { style: 'font-weight: 700; color: #1e293b;' }, [(h.online ? '🟢 ' : '⚪ ') + (h.name || 'Thiết bị')]),
+                            E('span', { style: 'font-family: monospace; color: #475569;' }, [(h.ip || '') + (h.mac ? (' • ' + h.mac) : '')])
+                        ]));
+                    });
+                }
+                clientsBox.appendChild(box);
+            });
+            clientCountBadge.textContent = matchC + '/' + totalC + ' máy';
+            if (!clientsBox.firstChild) {
+                clientsBox.appendChild(E('div', { style: 'color: #64748b; font-style: italic;' }, 'Không tìm thấy thiết bị khớp bộ lọc.'));
+            }
+        }
+        inpClientSearch.addEventListener('input', renderFilteredClients);
+        chkOnlineOnly.addEventListener('change', renderFilteredClients);
+
         function renderDetails(det) {
             if (!det || det.success === false) return;
+            latestMeshDetails = det;
             var cfg = det.config || {};
             if (!advDirty) {
                 chkRelayAp.checked = !!cfg.relay_ap;
@@ -561,30 +623,7 @@ return baseclass.extend({
                 inMeshSsid.value = cfg.mesh_ssid || 'DOANDUY_MESH';
                 defaultKeyHint.style.display = cfg.is_default_key ? 'block' : 'none';
             }
-            while (clientsBox.firstChild) clientsBox.removeChild(clientsBox.firstChild);
-            var groups = Array.isArray(det.node_hosts) ? det.node_hosts : [];
-            if (groups.length === 0) {
-                clientsBox.appendChild(E('div', { style: 'color: #64748b; font-style: italic;' }, 'Chưa ghi nhận danh sách thiết bị con.'));
-            } else {
-                groups.forEach(function(g) {
-                    var hs = Array.isArray(g.hosts) ? g.hosts : [];
-                    var box = E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 12px; margin-bottom: 8px;' }, [
-                        E('div', { style: 'font-weight: 800; font-size: 12.5px; color: #0f172a; margin-bottom: 6px;' },
-                            [(g.role === 'controller' ? '👑 ' : '📡 ') + (g.model || g.name || 'Router') + ' (' + (g.ip || '') + ') — ' + hs.length + ' thiết bị'])
-                    ]);
-                    if (hs.length === 0) {
-                        box.appendChild(E('div', { style: 'font-size: 12px; color: #94a3b8;' }, 'Không có client đang cấp DHCP.'));
-                    } else {
-                        hs.forEach(function(h) {
-                            box.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid #f1f5f9; font-size: 12px;' }, [
-                                E('span', { style: 'font-weight: 700; color: #1e293b;' }, [(h.online ? '🟢 ' : '⚪ ') + (h.name || 'Thiết bị')]),
-                                E('span', { style: 'font-family: monospace; color: #475569;' }, [(h.ip || '') + (h.mac ? (' • ' + h.mac) : '')])
-                            ]));
-                        });
-                    }
-                    clientsBox.appendChild(box);
-                });
-            }
+            renderFilteredClients();
             var logs = Array.isArray(det.logs) ? det.logs : [];
             logPre.textContent = logs.length > 0 ? logs.join('\n') : 'Chưa có log Auto-Mesh.';
         }

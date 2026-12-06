@@ -11,15 +11,8 @@ start() {
 		/usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 	fi
 
-	# 2. Bao dam lich cron tu dong cap nhat Micro AdShield luc 04:00 sang moi ngay
-	mkdir -p /etc/crontabs 2>/dev/null
-	if [ -x /usr/bin/adshield ] && ! grep -q '/usr/bin/adshield update' /etc/crontabs/root 2>/dev/null; then
-		echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> /etc/crontabs/root
-		/etc/init.d/cron restart >/dev/null 2>&1
-	fi
-
-	# 3. Tu dong bat Micro AdShield + Clean DNS trong RAM neu khong bi tat thu cong va khong o che do Mesh Node
-	local ad_st="" _is_l2_node=0 _r1_ip _lan_ip
+	# 2. Phat hien Mesh L2 Node / paused node truoc khi cai cron AdShield / SMS
+	local ad_st="" _is_l2_node=0 _r1_ip _lan_ip _has_modem=0
 	if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
 		_r1_ip=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
 		_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
@@ -27,6 +20,26 @@ start() {
 			_is_l2_node=1
 		fi
 	fi
+	for _md in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB*; do
+		[ -e "$_md" ] && { _has_modem=1; break; }
+	done
+
+	mkdir -p /etc/crontabs 2>/dev/null
+	if [ "$_is_l2_node" -eq 1 ] || [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
+		if [ -f /etc/crontabs/root ] && grep -qE '/usr/bin/adshield update|daily_vip_renew\.sh' /etc/crontabs/root 2>/dev/null; then
+			if [ "$_has_modem" -eq 0 ]; then
+				grep -vE '/usr/bin/adshield update|daily_vip_renew\.sh' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+			else
+				grep -v '/usr/bin/adshield update' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+			fi
+			mv -f /etc/crontabs/.root.tmp.$$ /etc/crontabs/root 2>/dev/null && /etc/init.d/cron restart >/dev/null 2>&1 || true
+		fi
+	elif [ -x /usr/bin/adshield ] && ! grep -q '/usr/bin/adshield update' /etc/crontabs/root 2>/dev/null; then
+		echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> /etc/crontabs/root
+		/etc/init.d/cron restart >/dev/null 2>&1
+	fi
+
+	# 3. Tu dong bat Micro AdShield + Clean DNS trong RAM neu khong bi tat thu cong va khong o che do Mesh Node
 	[ -f /etc/config/adshield_status ] && ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
 	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ "$_is_l2_node" -eq 0 ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
 		if [ ! -s /tmp/dnsmasq.d/adblock.conf ]; then

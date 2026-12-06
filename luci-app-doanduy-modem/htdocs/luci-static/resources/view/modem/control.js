@@ -37,12 +37,12 @@ return view.extend({
 
     load: function() {
         return Promise.all([
-            withTimeout(callSMSInfo(), 2200, {}),
-            withTimeout(callGetPorts(), 2200, {}),
-            withTimeout(callSimGetState(), 2200, {}),
+            withTimeout(callSMSInfo(), 4500, {}),
+            withTimeout(callGetPorts(), 3500, {}),
+            withTimeout(callSimGetState(), 4500, {}),
             withTimeout(callGetSentinelConfig(), 4500, {}),
-            withTimeout(callRemoteStatus(), 2000, {}),
-            withTimeout(callRfStatus(), 2000, {})
+            withTimeout(callRemoteStatus(), 2500, {}),
+            withTimeout(callRfStatus(), 2500, {})
         ]);
     },
 
@@ -59,7 +59,7 @@ return view.extend({
             ? portsData.current_port
             : ((smsRes && smsRes.port && smsRes.port.indexOf('/dev/') !== -1)
                 ? smsRes.port
-                : '/dev/wwan0at0');
+                : 'Chưa tìm thấy cổng AT');
         var portListeners = [];
 
         var sharedCtx = {

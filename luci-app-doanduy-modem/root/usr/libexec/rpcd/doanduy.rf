@@ -63,12 +63,27 @@ find_at_port() {
 		done
 	fi
 	if [ -n "$usb_root" ] && [ -d "$usb_root" ]; then
-		for cand in ttyUSB2 ttyUSB3 ttyUSB0 ttyUSB1 ttyACM0 ttyACM1; do
+		local _vid="" _pid="" _ifn_list="02 03 06 04" _ifn="" _d=""
+		[ -r "$usb_root/idVendor" ] && _vid=$(tr 'A-F' 'a-f' < "$usb_root/idVendor" 2>/dev/null)
+		[ -r "$usb_root/idProduct" ] && _pid=$(tr 'A-F' 'a-f' < "$usb_root/idProduct" 2>/dev/null)
+		case "${_vid}:${_pid}" in
+			0e8d:7127) _ifn_list="06 03" ;;
+			0e8d:7126) _ifn_list="06 03 04" ;;
+		esac
+		for _ifn in $_ifn_list; do
+			for _d in "$usb_root"/*; do
+				[ -r "$_d/bInterfaceNumber" ] && [ "$(cat "$_d/bInterfaceNumber" 2>/dev/null)" = "$_ifn" ] || continue
+				tpath=$(find "$_d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort | head -n 1)
+				[ -n "$tpath" ] && [ -c "/dev/${tpath##*/}" ] && { echo "/dev/${tpath##*/}"; return 0; }
+			done
+		done
+		[ "${_vid}:${_pid}" = "0e8d:7127" ] && return 1
+		for cand in ttyUSB3 ttyUSB1 ttyUSB2 ttyUSB0 ttyACM0 ttyACM1; do
 			tpath=$(find "$usb_root" -maxdepth 4 -name "$cand" 2>/dev/null | head -n 1)
 			[ -n "$tpath" ] && [ -c "/dev/$cand" ] && { echo "/dev/$cand"; return 0; }
 		done
 	fi
-	for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyACM0; do
+	for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyACM0; do
 		[ -c "$p" ] && { echo "$p"; return 0; }
 	done
 	return 1

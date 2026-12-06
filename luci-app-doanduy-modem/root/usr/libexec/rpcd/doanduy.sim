@@ -163,67 +163,124 @@ write_if_changed() {
 	printf '%s\n' "$content" > "$path"
 }
 
-probe_live_iccid() {
-	local iccid="" wp port resp=""
-	EXPLICIT_ABSENT=0
-
-	for wp in /dev/wwan0at0 /dev/mhi_DUN; do
-		if [ -c "$wp" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-			for cmd in "AT+ICCID" "AT+QCCID"; do
-				resp=$(timeout 4 /usr/bin/read_pcie_sms.lua -p "$wp" --at "$cmd" 2>/dev/null)
+probe_iccid_on_port() {
+	local p="$1" cmd="" resp="" iccid="" crsm_hex=""
+	[ -c "$p" ] || return 1
+	case "$p" in
+		/dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
+			if [ -x /usr/bin/read_pcie_sms.lua ]; then
+				for cmd in "AT+ICCID" "AT+CCID" "AT+QCCID"; do
+					resp=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null)
+					iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
+					[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
+					echo "$resp" | grep -qiE 'not inserted|SIM failure|\+CME ERROR:[[:space:]]*10' && { EXPLICIT_ABSENT=1; return 2; }
+				done
+				resp=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" 2>/dev/null)
+				crsm_hex=$(printf '%s\n' "$resp" | sed -n 's/.*+CRSM:[[:space:]]*[0-9]*,[0-9]*,"\?\([0-9A-Fa-f]\{18,22\}\)"\?.*/\1/p' | head -n 1)
+				if [ -n "$crsm_hex" ]; then
+					iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
+					[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
+				fi
+			fi
+			return 1
+			;;
+		*)
+			for cmd in "AT+ICCID" "AT+CCID" "AT+QCCID"; do
+				resp=""
+				if [ -x /usr/bin/read_pcie_sms.lua ]; then
+					resp=$(modem_lock_run timeout 2 /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null)
+				fi
+				if [ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1; then
+					resp=$(modem_lock_run timeout 2 sms_tool -d "$p" -D at "$cmd" 2>/dev/null)
+				fi
+				if [ -z "$resp" ] && command -v atinout >/dev/null 2>&1; then
+					resp=$(printf '%s\r\n' "$cmd" | modem_lock_run timeout 2 atinout - "$p" - 2>/dev/null)
+				fi
 				iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
 				[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
-				echo "$resp" | grep -qiE 'not inserted|SIM failure' && EXPLICIT_ABSENT=1
+				echo "$resp" | grep -qiE 'not inserted|SIM failure|\+CME ERROR:[[:space:]]*10' && { EXPLICIT_ABSENT=1; return 2; }
 			done
-			[ "$EXPLICIT_ABSENT" = "1" ] && { printf 'ABSENT'; return 1; }
-			break
-		fi
+			resp=""
+			[ -x /usr/bin/read_pcie_sms.lua ] && resp=$(modem_lock_run timeout 2 /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" 2>/dev/null)
+			[ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1 && resp=$(modem_lock_run timeout 2 sms_tool -d "$p" -D at "AT+CRSM=176,12258,0,0,10" 2>/dev/null)
+			crsm_hex=$(printf '%s\n' "$resp" | sed -n 's/.*+CRSM:[[:space:]]*[0-9]*,[0-9]*,"\?\([0-9A-Fa-f]\{18,22\}\)"\?.*/\1/p' | head -n 1)
+			if [ -n "$crsm_hex" ]; then
+				iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
+				[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
+			fi
+			return 1
+			;;
+	esac
+}
+
+probe_live_iccid() {
+	local iccid="" wp="" port="" cands="" rc=1 resolved_p="" meta_p="" master_p="" usb_vid="" usb_pid=""
+	EXPLICIT_ABSENT=0
+	add_ic_cand() {
+		[ -n "$1" ] && [ -c "$1" ] || return 0
+		case " $cands " in *" $1 "*) ;; *) cands="$cands $1" ;; esac
+	}
+
+	# 1. Authoritative modem-port first (prevents USB FM350-GL from hitting dead ttyUSB2!)
+	if [ -x /usr/bin/doanduy-modem-port ]; then
+		resolved_p=$(/usr/bin/doanduy-modem-port at 2>/dev/null || true)
+		add_ic_cand "$resolved_p"
+	fi
+	if [ -f /tmp/duydoan5g_modem_meta ]; then
+		meta_p=$(awk -F'=' '$1=="META_AT_PORT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print v; exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+		usb_vid=$(awk -F'=' '$1=="META_USB_VID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print tolower(v); exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+		usb_pid=$(awk -F'=' '$1=="META_USB_PID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print tolower(v); exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+		add_ic_cand "$meta_p"
+	fi
+	master_p=$(cat /tmp/master_sms_port 2>/dev/null || true)
+	add_ic_cand "$master_p"
+
+	# 2. PCIe AT ports
+	for wp in /dev/wwan0at0 /dev/mhi_DUN; do
+		add_ic_cand "$wp"
 	done
 
-	local META_AT_PORT=""
-	if [ -f /tmp/duydoan5g_modem_meta ]; then
-		META_AT_PORT=$(awk -F'=' '$1=="META_AT_PORT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print v; exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+	# 3. USB AT ports ordered safely for 0e8d:7127 (if 06/03 = ttyUSB3/ttyUSB1) vs generic
+	if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ] || grep -qis '^0e8d$' /sys/bus/usb/devices/*/idVendor 2>/dev/null; then
+		for wp in /dev/ttyUSB3 /dev/ttyUSB1; do add_ic_cand "$wp"; done
 	fi
-	port="$META_AT_PORT"
-	echo "$port" | grep -q '/dev/tty' || port=$(cat /tmp/master_sms_port 2>/dev/null)
-	echo "$port" | grep -q '/dev/tty' || port=""
-	if [ -z "$port" ]; then
-		for wp in /dev/ttyUSB2 /dev/ttyUSB1 /dev/ttyUSB3 /dev/ttyUSB0; do
-			[ -c "$wp" ] && { port="$wp"; break; }
-		done
-	fi
-	if [ -n "$port" ] && [ -c "$port" ]; then
-		if command -v sms_tool >/dev/null 2>&1; then
-			resp=$(modem_lock_run timeout 4 sms_tool -d "$port" -D at 'AT+QCCID' 2>/dev/null)
-			iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
-			[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
-			echo "$resp" | grep -qiE 'not inserted|SIM failure' && { printf 'ABSENT'; return 1; }
-			resp=$(modem_lock_run timeout 4 sms_tool -d "$port" -D at 'AT+ICCID' 2>/dev/null)
-			iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
-			[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
-			echo "$resp" | grep -qiE 'not inserted|SIM failure' && { printf 'ABSENT'; return 1; }
+	for wp in /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyACM0; do
+		if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ]; then
+			local _ifn="" _rp=""
+			_rp=$(readlink -f "/sys/class/tty/${wp##*/}/device" 2>/dev/null || true)
+			_ifn=$(cat "${_rp}/bInterfaceNumber" 2>/dev/null || cat "${_rp}/../bInterfaceNumber" 2>/dev/null || true)
+			case "$_ifn" in 06|03) ;; *) continue ;; esac
 		fi
-		if command -v atinout >/dev/null 2>&1; then
-			resp=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$port" - 2>/dev/null)
-			iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
-			[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
-			echo "$resp" | grep -qiE 'not inserted|SIM failure' && { printf 'ABSENT'; return 1; }
+		add_ic_cand "$wp"
+	done
+
+	for port in $cands; do
+		iccid=$(probe_iccid_on_port "$port")
+		rc=$?
+		if [ "$rc" -eq 0 ] && [ ${#iccid} -ge 18 ]; then
+			echo "$port" > /tmp/master_sms_port 2>/dev/null || true
+			printf '%s' "$iccid"
+			return 0
 		fi
-	fi
+		if [ "$rc" -eq 2 ]; then
+			printf 'ABSENT'
+			return 1
+		fi
+	done
 	return 1
 }
 
 get_active_iccid() {
-	local force_probe="${1:-0}" iccid="" p
+	local force_probe="${1:-0}" iccid="" p cached_iccid=""
 	EXPLICIT_ABSENT=0
-	if [ "$force_probe" != "1" ]; then
-		for p in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
-			[ -f "$p" ] || continue
-			iccid=$(grep -oE '[0-9]{18,22}' "$p" 2>/dev/null | head -n 1)
-			[ ${#iccid} -ge 18 ] && break
-		done
-	fi
-	if [ ${#iccid} -lt 18 ]; then
+	for p in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
+		[ -f "$p" ] || continue
+		cached_iccid=$(grep -oE '[0-9]{18,22}' "$p" 2>/dev/null | head -n 1)
+		[ ${#cached_iccid} -ge 18 ] && break
+	done
+	if [ "$force_probe" != "1" ] && [ ${#cached_iccid} -ge 18 ]; then
+		iccid="$cached_iccid"
+	else
 		iccid=$(probe_live_iccid || true)
 		if [ "$iccid" = "ABSENT" ]; then
 			EXPLICIT_ABSENT=1
@@ -234,6 +291,12 @@ get_active_iccid() {
 		write_if_changed /tmp/sms_current_iccid "$iccid"
 		write_if_changed /tmp/current_sim_iccid "$iccid"
 		printf '%s' "$iccid"
+	elif [ "$EXPLICIT_ABSENT" = "1" ]; then
+		rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null
+		printf ''
+	elif [ ${#cached_iccid} -ge 18 ] && [ -c /dev/wwan0at0 -o -c /dev/mhi_DUN -o -c /dev/ttyUSB1 -o -c /dev/ttyUSB2 -o -c /dev/ttyUSB3 -o -c /dev/ttyACM0 ]; then
+		# Transient AT lock busy / timeout: preserve verified cached ICCID instead of falsely hiding SIM!
+		printf '%s' "$cached_iccid"
 	else
 		rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null
 		printf ''

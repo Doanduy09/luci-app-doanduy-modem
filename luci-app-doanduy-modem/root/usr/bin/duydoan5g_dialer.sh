@@ -562,7 +562,8 @@ find_working_at_port() {
     usb_root=$(find_usb_root_for_netdev 2>/dev/null || true)
 
     case "${USB_VID}:${USB_PID}" in
-        0e8d:7126|0e8d:7127) prio_ifnums="06 03 04" ;;
+        0e8d:7127) prio_ifnums="06 03" ;;
+        0e8d:7126) prio_ifnums="06 03 04" ;;
         2c7c:0457) prio_ifnums="02 07" ;;
         2c7c:0800|2c7c:0900|2c7c:0125|2c7c:0121|2c7c:0306|2c7c:0512|2c7c:0620|2c7c:030b|2c7c:030e|2c7c:0316|2c7c:0435|2c7c:6005) prio_ifnums="02 03" ;;
         2c7c:0801) prio_ifnums="02 03 04" ;;
@@ -589,9 +590,11 @@ find_working_at_port() {
                 done
             done
         done
-        for tpath in $(find "$usb_root" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
-            append_unique_port "/dev/${tpath##*/}"
-        done
+        if [ "${USB_VID}:${USB_PID}" != "0e8d:7127" ]; then
+            for tpath in $(find "$usb_root" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+                append_unique_port "/dev/${tpath##*/}"
+            done
+        fi
     else
         pci_root=$(find_pci_root_for_netdev 2>/dev/null || true)
         if [ -n "$pci_root" ] && [ -d "$pci_root" ]; then
@@ -747,14 +750,22 @@ detect_modem_profile() {
 
 sync_sim_status() {
     [ -c "$AT_PORT" ] || return 0
-    local iccid="" cmd out
-    for cmd in "AT+ICCID" "AT+QCCID" "AT+CCID"; do
+    local iccid="" cmd out crsm_hex=""
+    for cmd in "AT+ICCID" "AT+CCID" "AT+QCCID"; do
         out=$(safe_at_once "$AT_PORT" "$cmd" | head -c 256)
         iccid=$(echo "$out" | grep -oE '[0-9]{18,22}' | head -n 1)
         [ -n "$iccid" ] && break
     done
+    if [ -z "$iccid" ]; then
+        out=$(safe_at_once "$AT_PORT" "AT+CRSM=176,12258,0,0,10" | head -c 256)
+        crsm_hex=$(echo "$out" | sed -n 's/.*+CRSM:[[:space:]]*[0-9]*,[0-9]*,"\?\([0-9A-Fa-f]\{18,22\}\)"\?.*/\1/p' | head -n 1)
+        if [ -n "$crsm_hex" ]; then
+            iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
+        fi
+    fi
     [ -n "$iccid" ] || return 0
     echo "$iccid" > /tmp/sms_current_iccid 2>/dev/null || true
+    echo "$iccid" > /tmp/current_sim_iccid 2>/dev/null || true
     if [ -x /usr/bin/sms_security_guardian ]; then
         /usr/bin/sms_security_guardian check >/dev/null 2>&1 || true
     elif [ -f /etc/config/allowed_iccids.dat ]; then
@@ -932,7 +943,7 @@ async_populate_modem_meta() {
             [ "$_try" -lt 3 ] && sleep 3
         done
         detect_modem_profile
-        [ -c "$AT_PORT" ] && sync_sim_status
+        [ -c "$AT_PORT" ] && { wait_modem_ready; sync_sim_status; }
         [ -c "$AT_PORT" ] && ensure_5g_priority_rat
         write_modem_meta
         log_ca_aggregation_status
@@ -959,7 +970,6 @@ pre_dial_prepare() {
     fi
     find_working_at_port || { detect_modem_profile; write_modem_meta; return 0; }
     detect_modem_profile
-    sync_sim_status
     local cfun_res cpin_res lte_f lte_p nr_f nr_p nr_scs nr_b
     cfun_res=$(safe_at_once "$AT_PORT" "AT+CFUN?")
     if echo "$cfun_res" | grep -qE '\+CFUN:[[:space:]]*[04]'; then
@@ -984,6 +994,7 @@ pre_dial_prepare() {
     fi
 
     wait_modem_ready
+    sync_sim_status
 
     if [ "$MODEM_VENDOR" = "quectel" ] && [ -f /etc/config/cell_lock_golden.json ] && command -v jsonfilter >/dev/null 2>&1; then
         lte_f=$(jsonfilter -i /etc/config/cell_lock_golden.json -e '@.lte_freq' 2>/dev/null)
@@ -1009,7 +1020,12 @@ at_auth_num() {
 }
 
 at_dial_activate() {
-    [ -c "$AT_PORT" ] || find_working_at_port || return 0
+    if [ ! -c "$AT_PORT" ]; then
+        find_working_at_port || return 0
+        detect_modem_profile
+        sync_sim_status
+        write_modem_meta
+    fi
     local cid="$MODEM_PDP_IDX" pdp_str="IPV4V6" cgdcont_cmd="" auth_cmd="" nat_cmd="" act_cmd="" auth_num plmn cnmp
     case "$pdptype" in
         ip|ipv4) pdp_str="IP" ;;
@@ -1701,6 +1717,7 @@ run_fm350_usb_dial() {
                 ;;
         esac
         ip link set dev "$IFNAME" up 2>/dev/null || true
+        touch "$DIALING_FLAG" 2>/dev/null || true
         at_dial_activate
         v4=""; v6=""; active_cid="$cid"
         local t=0
@@ -1736,6 +1753,7 @@ run_fm350_usb_dial() {
         fi
         last_sig="${v4}|${gw4}|${v6}"
         publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"
+        rm -f "$DIALING_FLAG" 2>/dev/null || true
         [ -z "$v6" ] && ensure_dynamic_dhcpv6
         apply_carrier_ipv6_route_mtu ""
         logger -t duydoan5g "FM350 USB connected! IP: $v4, GW: $gw4, DNS: ${dns4:-fallback}, IPv6: ${v6:-dhcpv6}"

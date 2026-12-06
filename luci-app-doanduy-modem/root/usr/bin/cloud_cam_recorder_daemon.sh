@@ -318,7 +318,7 @@ run_camera_loop() {
 					[ "$try_url" = "$r_url" ] && continue
 					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
 					part_file="${out_file}.part"
-					run_ffmpeg_rtsp "$try_url" "$dur_sec" 47185920 "$part_file"
+					run_ffmpeg_rtsp "$try_url" "$dur_sec" "$seg_fs" "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 					if [ "$sz" -gt 10240 ]; then
 						if commit_recorder_cam_update "$cam_id" "$loop_rev" "$cam_ip" "$r_url" "$cam_ip" "$try_url" 1; then
@@ -334,14 +334,18 @@ run_camera_loop() {
 					logger -t cloud_cam "⚡ Sub-stream fallback (subtype=1) for ${cname}"
 					out_file="${cam_dir}/Clip_$(date +%H%M%S).mkv"
 					part_file="${out_file}.part"
-					run_ffmpeg_rtsp "$sub_url" "$dur_sec" 47185920 "$part_file"
+					run_ffmpeg_rtsp "$sub_url" "$dur_sec" "$seg_fs" "$part_file"
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 				fi
 			fi
 		fi
 
 		if [ "$sz" -gt 10240 ] && mv -f "$part_file" "$out_file" 2>/dev/null; then
-			/usr/bin/cctv_bot_daemon.sh dispatch_video "$cam_id" "$out_file" </dev/null >/dev/null 2>&1 8>&- &
+			local _disp_cnt=0
+			_disp_cnt=$(pgrep -f "cctv_bot_daemon.sh dispatch_video" 2>/dev/null | wc -l || echo 0)
+			if [ "${_disp_cnt:-0}" -lt 3 ]; then
+				/usr/bin/cctv_bot_daemon.sh dispatch_video "$cam_id" "$out_file" </dev/null >/dev/null 2>&1 8>&- &
+			fi
 			sleep 2
 		else
 			rm -f "$part_file" "$out_file" 2>/dev/null
@@ -372,7 +376,8 @@ master_loop() {
 			local oldest=$(ls -tr "$CACHE_DIR"/*/Clip_*.mkv 2>/dev/null | head -n 1)
 			[ -z "$oldest" ] && break
 			logger -t cloud_cam_nvr "Evicting oldest cache clip (>${cap_mb}MB): $oldest"
-			rm -f "$oldest" 2>/dev/null
+			local _okey=$(printf '%s' "$oldest" | md5sum 2>/dev/null | awk '{print $1}')
+			rm -f "$oldest" "/tmp/.cctv_nas_done_${_okey}" "/tmp/.cctv_tg_done_${_okey}" 2>/dev/null
 			buf_mb=$(du -sm "$CACHE_DIR" 2>/dev/null | awk '{print $1}' || echo 0)
 		done
 		sleep 60

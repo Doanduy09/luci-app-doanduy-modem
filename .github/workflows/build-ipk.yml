@@ -185,7 +185,7 @@ jobs:
           chmod 755 build_staging/base/usr/bin/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/rpcd/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/*.sh build_staging/base/usr/libexec/*.lua build_staging/base/etc/rc.button/* 2>/dev/null || true
-          chmod 755 build_staging/base/etc/hotplug.d/iface/* 2>/dev/null || true
+          chmod 755 build_staging/base/etc/hotplug.d/iface/* build_staging/base/etc/hotplug.d/ntp/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/init.d/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/uci-defaults/* 2>/dev/null || true
           chmod 755 build_staging/base/lib/netifd/proto/* 2>/dev/null || true
@@ -202,7 +202,7 @@ jobs:
           [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_mwan.apk-new /etc/init.d/doanduy_access.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/doanduy_ts_recover.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/init.d/cloud_cam_nvr.apk-new /etc/hotplug.d/iface/95-doanduy-mwan.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/hotplug.d/iface/99-doanduy-tailscale.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
+          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_mwan.apk-new /etc/init.d/doanduy_access.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/doanduy_ts_recover.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/init.d/cloud_cam_nvr.apk-new /etc/hotplug.d/iface/95-doanduy-mwan.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/hotplug.d/iface/99-doanduy-tailscale.apk-new /etc/hotplug.d/ntp/25-doanduy-access.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
               [ -f "$_apkn" ] && mv -f "$_apkn" "${_apkn%.apk-new}" && chmod 755 "${_apkn%.apk-new}"
           done
           if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then

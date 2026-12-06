@@ -631,19 +631,23 @@ read_live_iccid() {
             ;;
         /dev/tty*)
             if command -v sms_tool >/dev/null 2>&1; then
-                iccid=$(modem_lock_run sms_tool -d "$p" -D at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                [ -z "$iccid" ] && iccid=$(modem_lock_run sms_tool -d "$p" -D at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                iccid=$(modem_lock_run timeout 3 sms_tool -d "$p" -D at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                [ -z "$iccid" ] && iccid=$(modem_lock_run timeout 3 sms_tool -d "$p" -D at 'AT+CCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                [ -z "$iccid" ] && iccid=$(modem_lock_run timeout 3 sms_tool -d "$p" -D at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
             fi
             if [ -z "$iccid" ] && command -v atinout >/dev/null 2>&1; then
                 iccid=$(printf 'AT+ICCID\r\n' | modem_lock_run timeout 3 atinout - "$p" - 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                [ -z "$iccid" ] && iccid=$(printf 'AT+CCID\r\n' | modem_lock_run timeout 3 atinout - "$p" - 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
             fi
             if [ -z "$iccid" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                    [ -z "$iccid" ] && iccid=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    iccid=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+CCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
                 else
-                    iccid=$(/usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
-                    [ -z "$iccid" ] && iccid=$(/usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    iccid=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+ICCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+CCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
+                    [ -z "$iccid" ] && iccid=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at 'AT+QCCID' 2>/dev/null | grep -oE '[0-9]{18,22}' | head -1)
                 fi
             fi
             ;;

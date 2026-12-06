@@ -669,10 +669,26 @@ get_best_relay_radio() {
 	echo "$uplink_radio"
 }
 
+radio_has_mwan_sta() {
+	local r="$1" sec
+	[ -n "$r" ] || return 1
+	for sec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(mwan_sta[^.=]*\)=wifi-iface$/\1/p'); do
+		[ "$(uci -q get "wireless.${sec}.disabled" 2>/dev/null)" = "1" ] && continue
+		[ -n "$(uci -q get "wireless.${sec}.ssid" 2>/dev/null)" ] || continue
+		[ "$(uci -q get "wireless.${sec}.device" 2>/dev/null)" = "$r" ] && return 0
+	done
+	return 1
+}
+
 # Tối ưu công suất phát cực đại (Max TX Power) & độ rộng kênh tốc độ cao nhất tương thích kênh
 maximize_mesh_radio_perf() {
 	local radio="$1" changed=0 drv_type band cur_ht best_ht max_tx hlist wif dev c_country cur_ch ht_candidates
 	[ -n "$radio" ] || return 0
+	# Không ghi đè kênh/HT160 trên radio đang chạy Wi-Fi Uplink của Multi-WAN (tránh đá rớt STA!)
+	if radio_has_mwan_sta "$radio"; then
+		echo "0"
+		return 0
+	fi
 	wif=$(get_radio_ifname "$radio")
 	[ -n "$wif" ] || wif="$radio"
 	drv_type=$(uci -q get "wireless.${radio}.type")
@@ -821,6 +837,9 @@ probe_wired_mesh_upstream() {
 	WIRED_MESH_TOPO=""
 	[ "$(uci -q get network.wan.proto 2>/dev/null)" = "dhcp" ] || return 1
 	[ "$(uci -q get network.wan.disabled 2>/dev/null)" = "1" ] && return 1
+	if [ "${CFG_MODE:-auto}" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+		return 1
+	fi
 	command -v ubus >/dev/null 2>&1 || return 1
 
 	local wst="" up="" wan_dev="" gw_ip="" lan_ip="" my_macs="" gw_mac="" gw_ll="" meta="" up_role="" up_mac="" cand_lls="" c_ll="" c_mac="" c_meta=""
@@ -907,11 +926,30 @@ check_direct_internet() {
 	local iface st up l3 d
 	if command -v ubus >/dev/null 2>&1; then
 		local wired_mesh_on_wan=0
-		if [ "${CFG_MODE:-auto}" != "controller" ] && probe_wired_mesh_upstream >/dev/null 2>&1; then
+		if [ "${CFG_MODE:-auto}" != "controller" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && probe_wired_mesh_upstream >/dev/null 2>&1; then
 			wired_mesh_on_wan=1
 		fi
-		for iface in duydoan_5g wan wan6 modem wwan; do
+		for iface in duydoan_5g wan wan6 wan2 mwan_wifi modem wwan; do
 			[ "$wired_mesh_on_wan" = "1" ] && case "$iface" in wan|wan6) continue ;; esac
+			st=$(ubus call "network.interface.${iface}" status 2>/dev/null)
+			[ -n "$st" ] || continue
+			up=$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)
+			[ "$up" = "true" ] || continue
+			l3=$(echo "$st" | jsonfilter -e '@.l3_device' 2>/dev/null)
+			case "$l3" in ""|br-lan|lo) continue ;; esac
+			if [ -d "/sys/class/net/$l3" ]; then
+				if ping -4 -I "$l3" -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || \
+				   ping -4 -I "$l3" -c 1 -W 1 8.8.8.8 >/dev/null 2>&1; then
+					DIRECT_SRC="${iface} (${l3})"
+					return 0
+				fi
+			fi
+		done
+		# Also inspect N-WAN dynamic/extra interfaces (wan3..14, mwan_wifi_*, mwan_auto_*, cellular)
+		for iface in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null); do
+			case "$iface" in
+				loopback|lan|lan_*|mesh_uplink|mesh_*|r1backhaul|tailscale*|wg*|tun*|tap*|gre*|vxlan*|docker*|duydoan_5g|wan|wan6|wan2|mwan_wifi|modem|wwan|*_6|*_4) continue ;;
+			esac
 			st=$(ubus call "network.interface.${iface}" status 2>/dev/null)
 			[ -n "$st" ] || continue
 			up=$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)
@@ -1198,11 +1236,12 @@ is_r1_lan_tunnel_active() {
 }
 
 flush_secondary_node_ips() {
-	local ip_cidr ip_only
+	local keep_ip="${1:-192.168.1.1}" keep_rescue ip_cidr ip_only
+	keep_rescue="${keep_ip%.*}.254"
 	for ip_cidr in $(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet 192\.168\.1\./{print $2}'); do
 		ip_only="${ip_cidr%%/*}"
 		case "$ip_only" in
-			192.168.1.1|"$RESCUE_IP") ;;
+			"$keep_ip"|"$keep_rescue") ;;
 			*) ip addr del "$ip_cidr" dev br-lan 2>/dev/null || true ;;
 		esac
 	done
@@ -1829,15 +1868,30 @@ set_bridge_stp_prio() {
 }
 
 is_mwan_lan_managed() {
-	[ -n "$(uci -q get network.mesh_uplink 2>/dev/null)" ] && return 1
 	local cur_lan mwan_en mwan_ip
-	cur_lan=$(uci -q get network.lan.ipaddr 2>/dev/null)
+	[ -n "$(uci -q get network.mesh_uplink 2>/dev/null)" ] && return 1
+	cur_lan=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
 	[ -n "$cur_lan" ] && [ "$cur_lan" != "192.168.1.1" ] || return 1
 	mwan_en=$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)
-	mwan_ip=$(uci -q get doanduy_mwan.main.managed_lan_ip 2>/dev/null)
+	mwan_ip=$(uci -q get doanduy_mwan.main.managed_lan_ip 2>/dev/null | cut -d/ -f1)
 	[ "$mwan_en" = "1" ] && return 0
 	[ -n "$mwan_ip" ] && [ "$cur_lan" = "$mwan_ip" ] && return 0
 	return 1
+}
+
+get_mwan_target_lan() {
+	local cur_lan mwan_ip
+	cur_lan=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	mwan_ip=$(uci -q get doanduy_mwan.main.managed_lan_ip 2>/dev/null | cut -d/ -f1)
+	if echo "$mwan_ip" | grep -qE '^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)[0-9]{1,3}\.[0-9]{1,3}$' && [ "$mwan_ip" != "192.168.1.1" ]; then
+		echo "$mwan_ip"
+		return 0
+	fi
+	if [ -z "$(uci -q get network.mesh_uplink 2>/dev/null)" ] && [ -n "$cur_lan" ] && [ "$cur_lan" != "192.168.1.1" ]; then
+		echo "$cur_lan"
+		return 0
+	fi
+	echo "192.168.1.1"
 }
 
 apply_controller_role() {
@@ -1853,9 +1907,9 @@ apply_controller_role() {
 
 	target_lan="192.168.1.1"
 	target_rescue="$RESCUE_IP"
-	if is_mwan_lan_managed; then
-		target_lan="$cur_ip"
-		target_rescue="${cur_ip%.*}.254"
+	if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || is_mwan_lan_managed; then
+		target_lan=$(get_mwan_target_lan)
+		target_rescue="${target_lan%.*}.254"
 	fi
 
 	if [ "$cur_ip" != "$target_lan" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
@@ -1980,12 +2034,15 @@ apply_controller_role() {
 	optimize_hw_offload
 
 	if [ "$net_changed" = "1" ]; then
-		flush_secondary_node_ips
-		ip addr add 192.168.1.1/24 dev br-lan 2>/dev/null || true
-		ip route del default via 192.168.1.1 dev br-lan 2>/dev/null || true
+		flush_secondary_node_ips "$target_lan"
+		if [ "$target_lan" != "192.168.1.1" ]; then
+			ip addr del 192.168.1.1/24 dev br-lan 2>/dev/null || true
+		fi
+		ip addr add "${target_lan}/24" dev br-lan 2>/dev/null || true
+		ip route del default via "$target_lan" dev br-lan 2>/dev/null || true
 		/etc/init.d/network reload >/dev/null 2>&1 || true
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-		log_mesh "Thiết lập ROUTER CHÍNH (IP 192.168.1.1, công suất sóng Mesh tối đa trên $radio)."
+		log_mesh "Thiết lập ROUTER CHÍNH (IP ${target_lan}, công suất sóng Mesh tối đa trên $radio)."
 	fi
 
 	if [ "$wifi_changed" = "1" ]; then
@@ -2279,13 +2336,25 @@ ensure_node_relay_ap() {
 }
 
 get_mesh_sta_ifname() {
-	local wif=""
+	local wif="" mwan_stas="" cand=""
 	if command -v ubus >/dev/null 2>&1; then
 		wif=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.*.interfaces[@.section='mesh_sta'].ifname" 2>/dev/null | head -n 1)
 	fi
 	if [ -z "$wif" ] || [ ! -d "/sys/class/net/$wif" ]; then
+		wif=""
+		if command -v ubus >/dev/null 2>&1 && command -v uci >/dev/null 2>&1; then
+			local ms
+			for ms in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(mwan_sta[^.=]*\)=wifi-iface$/\1/p'); do
+				cand=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.*.interfaces[@.section='${ms}'].ifname" 2>/dev/null | head -n 1)
+				[ -n "$cand" ] && mwan_stas="$mwan_stas $cand"
+			done
+		fi
 		if command -v iw >/dev/null 2>&1; then
-			wif=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
+			for cand in $(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i}'); do
+				case " $mwan_stas " in *" $cand "*) continue ;; esac
+				wif="$cand"
+				break
+			done
 		fi
 	fi
 	echo "$wif"
@@ -2725,7 +2794,7 @@ restore_default_standalone() {
 	local cur_lan_st target_lan_st="192.168.1.1"
 	cur_lan_st=$(uci -q get network.lan.ipaddr)
 	if is_mwan_lan_managed; then
-		target_lan_st="$cur_lan_st"
+		target_lan_st=$(get_mwan_target_lan)
 	fi
 	if [ "$cur_lan_st" != "$target_lan_st" ] || [ -n "$(uci -q get network.lan.gateway)" ] || [ -n "$(uci -q get network.mesh_uplink)" ]; then
 		uci -q delete network.mesh_uplink
@@ -2757,7 +2826,7 @@ restore_default_standalone() {
 	fi
 
 	if [ "$net_changed" = "1" ]; then
-		flush_secondary_node_ips
+		flush_secondary_node_ips "$target_lan"
 		ip addr add "${target_lan_st}/24" dev br-lan 2>/dev/null || true
 		ip route del default via "${target_lan_st}" dev br-lan 2>/dev/null || true
 		/etc/init.d/network reload >/dev/null 2>&1 || true
@@ -3415,6 +3484,12 @@ reconcile_once() {
 
 	# Chống rớt cụm Mesh khi Router Chính tạm mất WAN/5G: giữ Controller nếu chưa thấy Router Chính tầng 1 khác (chống bám ngược Relay Tầng 2 gây mất LAN)
 	if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" != "node" ]; then
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+			rm -f "$CTRL_LOST_TS_FILE"
+			is_epoch_current "$my_epoch" || return 0
+			refresh_status_cache
+			return 0
+		fi
 		local c_first c_elapsed
 		[ -f "$CTRL_LOST_TS_FILE" ] || echo "$now_s" > "$CTRL_LOST_TS_FILE"
 		c_first=$(cat "$CTRL_LOST_TS_FILE" 2>/dev/null || echo "$now_s")
@@ -3439,6 +3514,13 @@ reconcile_once() {
 
 	# 2. Thiết bị KHÔNG CÓ MẠNG gốc -> Tự động làm ROUTER PHỤ (192.168.1.10, 11, 12...)
 	if [ "$cur_role" = "node" ]; then
+		if [ "$CFG_MODE" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+			rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$CTRL_LOST_TS_FILE"
+			apply_controller_role
+			is_epoch_current "$my_epoch" || return 0
+			refresh_status_cache
+			return 0
+		fi
 		[ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] && flush_brlan_master_subnet
 		up_gw=$(get_upstream_gateway)
 		local up_ok=0 up_dev up_st_up up_st_ip
@@ -3517,6 +3599,16 @@ reconcile_once() {
 				log_mesh "Tạm gián đoạn Uplink (${elapsed}s) -> Thử làm mới kết nối mesh_uplink..."
 			fi
 		fi
+		is_epoch_current "$my_epoch" || return 0
+		refresh_status_cache
+		return 0
+	fi
+
+	# Nếu Router đang chạy Multi-WAN (chế độ auto), không bao giờ tự hạ cấp xuống Router Phụ Mesh!
+	if [ "$CFG_MODE" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+		rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$CTRL_LOST_TS_FILE"
+		[ "$cur_role" != "controller" ] && start_pairing_window "$PAIR_WINDOW_SEC"
+		apply_controller_role
 		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
 		return 0

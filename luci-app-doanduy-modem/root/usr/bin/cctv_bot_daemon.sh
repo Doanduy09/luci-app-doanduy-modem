@@ -128,8 +128,8 @@ archive_to_nas() {
 			local adb_opts=""
 			[ -n "$serial" ] && [ "$serial" != "auto" ] && adb_opts="-s $serial"
 			if command -v "$ADB_BIN" >/dev/null 2>&1 && \
-			   "$ADB_BIN" $adb_opts shell mkdir -p "${rpath%/}/${safe_cam}/${day_dir}" >/dev/null 2>&1 && \
-			   "$ADB_BIN" $adb_opts push "$video_file" "$dst_adb" >/dev/null 2>&1; then
+			   timeout -k 5 60 "$ADB_BIN" $adb_opts shell mkdir -p "${rpath%/}/${safe_cam}/${day_dir}" >/dev/null 2>&1 9>&- && \
+			   timeout -k 5 120 "$ADB_BIN" $adb_opts push "$video_file" "$dst_adb" >/dev/null 2>&1 9>&-; then
 				logger -t cctv_bot "✅ Đã lưu NAS điện thoại ADB (${safe_cam}): ${dst_adb}"
 				return 0
 			fi
@@ -179,7 +179,7 @@ archive_to_nas() {
 				[ -n "$rc_bin" ] && [ -x "$rc_bin" ] && break
 				rc_bin=""
 			done
-			if [ -n "$rc_bin" ] && "$rc_bin" copyto "$video_file" "${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}" --transfers 1 >/dev/null 2>&1; then
+			if [ -n "$rc_bin" ] && timeout -k 5 180 "$rc_bin" copyto "$video_file" "${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}" --transfers 1 >/dev/null 2>&1 9>&-; then
 				logger -t cctv_bot "✅ Đã đồng bộ NAS rclone (${safe_cam}): ${nas_disp}/${safe_cam}/${day_dir}/${base_fn}"
 				return 0
 			fi
@@ -257,7 +257,7 @@ dispatch_video_internal() {
 
 	if [ "$push_tg" = "0" ] || [ -z "$b_token" ] || [ -z "$c_id" ]; then
 		if [ -n "$nas_path" ] && [ "$nas_ok" = "1" ]; then
-			rm -f "$video_file" 2>/dev/null
+			rm -f "$video_file" "$nas_done_flag" "$tg_done_flag" 2>/dev/null
 			logger -t cctv_bot "💾 Camera ${cam_id} chỉ lưu NAS xong, đã dọn cache tạm."
 			return 0
 		fi
@@ -286,7 +286,10 @@ dispatch_video_internal() {
 	else
 		logger -t cctv_bot "Uploading ${video_file} (${f_size_disp}) for ${cam_name} -> Telegram..."
 		local safe_btok=$(curl_cfg_escape "$b_token")
-		local res=$(printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$safe_btok" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
+		local _mbim_pace="" _def_dev=""
+		_def_dev=$(ip -4 route get 149.154.167.220 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
+		case "$_def_dev" in wwan*|usb*|rmnet*) _mbim_pace="--limit-rate 2500k" ;; esac
+		local res=$(printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$safe_btok" | "$CURL_BIN" -4 -sS --connect-timeout 15 -m 180 --retry 1 $_mbim_pace -K - \
 			-F chat_id="$c_id" \
 			-F video=@"$video_file" \
 			-F "caption=$cap;type=text/plain;charset=utf-8" \
@@ -294,7 +297,7 @@ dispatch_video_internal() {
 
 		if ! echo "$res" | grep -q '"ok":true'; then
 			logger -t cctv_bot "⚠️ sendVideo chưa nhận ok=true cho ${cam_name}, thử lại bằng sendDocument..."
-			res=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$safe_btok" | "$CURL_BIN" -4 -sS -m 180 --retry 1 -K - \
+			res=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$safe_btok" | "$CURL_BIN" -4 -sS --connect-timeout 15 -m 180 --retry 1 $_mbim_pace -K - \
 				-F chat_id="$c_id" \
 				-F document=@"$video_file" \
 				-F "caption=$cap;type=text/plain;charset=utf-8" 2>&1)
@@ -334,7 +337,12 @@ dispatch_video() {
 	mkdir -p /var/lock 2>/dev/null || true
 	{
 		(
-			flock -x 9 || exit 1
+			_lk_i=0
+			while ! flock -x -n 9 2>/dev/null; do
+				_lk_i=$((_lk_i + 1))
+				[ "$_lk_i" -ge 180 ] && exit 1
+				sleep 1
+			done
 			dispatch_video_internal "$1" "$2" "$3"
 		) 9>"$UPLOAD_LOCK"
 	}

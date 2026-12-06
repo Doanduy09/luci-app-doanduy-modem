@@ -6,14 +6,27 @@ local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
 
-local VERSION = "2.8.2"
+local VERSION = "2.9.0"
 local RUN_DIR = "/var/run/doanduy_mwan"
 local STATUS_FILE = RUN_DIR .. "/status.json"
 local LOG_FILE = RUN_DIR .. "/mwan.log"
+local USAGE_RAM_FILE = RUN_DIR .. "/usage.json"
+local USAGE_FLASH_FILE = "/etc/doanduy_mwan.usage"
 local RPCD_LOCK = "/var/lock/doanduy_mwan_rpcd.lock"
 
+local EMPTY_ARR_TOK = "__DD_EA_" .. tostring({}):gsub("[^%w]", "") .. "__"
+local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_ARR_TOK
+
+local function encode_json(tbl)
+	local s = cjson.encode(tbl) or "{}"
+	if cjson.empty_array == nil then
+		s = s:gsub('"' .. EMPTY_ARR_TOK .. '"', "[]")
+	end
+	return s
+end
+
 local function json_out(tbl)
-	io.write(cjson.encode(tbl) .. "\n")
+	io.write(encode_json(tbl) .. "\n")
 end
 
 local function trim(s)
@@ -239,14 +252,67 @@ local function collect_own_and_child_macs()
 	local mst = ubus_json("doanduy.mesh", "status", nil)
 	if type(mst) == "table" and type(mst.peers) == "table" then
 		local my_ip = tostring(mst.local_ip or "")
-		for _, peer in ipairs(mst.peers) do
-			if type(peer) == "table" and my_ip ~= "" and tostring(peer.parent_ip or "") == my_ip then
-				if peer.mac then add_mac(peer.mac, true) end
-				if peer.bssid then add_mac(peer.bssid, false) end
+		if my_ip ~= "" then
+			-- Recursive BFS walk over entire Mesh subtree so grandchild/Tier-3 BSSIDs can never form loops!
+			local visited_ips = { [my_ip] = true }
+			local queue = { my_ip }
+			local q_head = 1
+			while q_head <= #queue do
+				local cur_parent = queue[q_head]
+				q_head = q_head + 1
+				for _, peer in ipairs(mst.peers) do
+					if type(peer) == "table" and tostring(peer.parent_ip or "") == cur_parent then
+						if peer.mac then add_mac(peer.mac, true) end
+						if peer.bssid then add_mac(peer.bssid, false) end
+						local pip = tostring(peer.ip or "")
+						if pip ~= "" and not visited_ips[pip] then
+							visited_ips[pip] = true
+							queue[#queue + 1] = pip
+						end
+					end
+				end
 			end
 		end
 	end
 	return blocked
+end
+
+local function classify_wan_kind_lua(iface, dev)
+	if iface:match("^wg") or iface:match("^wireguard") or dev:match("^wg") then return "wireguard" end
+	if iface:match("^mwan_wifi") or dev:match("^wlan") or dev:match("^wl") or dev:match("^phy") or dev:match("^ra") or dev:match("^apcli") then return "wifi_sta" end
+	if iface:match("^duydoan_5g") or iface:match("^modem") or iface:match("^wwan") or dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") then return "5g_modem" end
+	if nixio_fs.stat("/sys/class/net/" .. dev .. "/wireless") or nixio_fs.stat("/sys/class/net/" .. dev .. "/phy80211") then return "wifi_sta" end
+	local vid = trim(read_file("/sys/class/net/" .. dev .. "/device/../idVendor") or ""):lower()
+	if vid ~= "" then
+		local cellular_vids = { ["1199"]=true, ["2c7c"]=true, ["2cb7"]=true, ["0e8d"]=true, ["05c6"]=true, ["12dc"]=true, ["3466"]=true, ["1e0e"]=true, ["1a0e"]=true, ["2dee"]=true, ["1bc7"]=true, ["305a"]=true, ["1e2d"]=true, ["3763"]=true, ["1782"]=true, ["413c"]=true, ["1508"]=true }
+		return cellular_vids[vid] and "5g_modem" or "usb_tether"
+	end
+	if dev:match("^usb") or dev:match("^rndis") or dev:match("^enx") then return "usb_tether" end
+	return "ethernet"
+end
+
+local function list_active_wifi_uplinks()
+	local res = {}
+	local ok, out = exec_argv("/sbin/uci", { "-q", "show", "wireless" })
+	if not ok or not out then return res end
+	for sec in out:gmatch("wireless%.(mwan_sta[%w_%-]*)='?wifi%-iface'?") do
+		local ssid = uci_get("wireless." .. sec .. ".ssid")
+		if ssid ~= "" then
+			local dev = uci_get("wireless." .. sec .. ".device")
+			local net_if = uci_get("wireless." .. sec .. ".network")
+			if net_if == "" then net_if = (sec == "mwan_sta") and "mwan_wifi" or ("mwan_wifi_" .. sec:gsub("^mwan_sta_", "")) end
+			res[#res + 1] = {
+				section = sec,
+				net_iface = net_if,
+				device = dev,
+				ssid = ssid,
+				bssid = uci_get("wireless." .. sec .. ".bssid"),
+				disabled = is_fw4_true(uci_get("wireless." .. sec .. ".disabled"))
+			}
+		end
+	end
+	table.sort(res, function(a, b) return a.section < b.section end)
+	return res
 end
 
 local function is_blocked_bssid(bssid, blocked)
@@ -258,7 +324,7 @@ end
 local function discover_preview_wans()
 	local dump = ubus_json("network.interface", "dump", nil)
 	if type(dump) ~= "table" or type(dump.interface) ~= "table" then
-		return cjson.empty_array
+		return EMPTY_ARR
 	end
 	local lan_set = { loopback = true, lan = true, lan_rescue = true }
 	for zi = 0, 15 do
@@ -277,6 +343,7 @@ local function discover_preview_wans()
 		incl_set[tok] = true
 		has_incl = true
 	end
+	local allow_wg = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
 	local seen_dev = {}
 	local out = {}
 	local idx = 0
@@ -288,7 +355,7 @@ local function discover_preview_wans()
 				is_excl = not incl_set[iface]
 			else
 				is_excl = iface:match("^lan_") or iface == "wan6" or iface:match("_6$") or iface:match("_4$")
-					or iface:match("^tailscale") or iface:match("^wg") or iface:match("^tun") or iface:match("^tap")
+					or iface:match("^tailscale") or ((not allow_wg) and iface:match("^wg")) or iface:match("^tun") or iface:match("^tap")
 					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker")
 					or iface == "r1backhaul" or iface == "mesh_uplink" or iface:match("^mesh_")
 			end
@@ -310,17 +377,27 @@ local function discover_preview_wans()
 			if dev ~= "" and is_ipv4(ip4) and gw4 ~= "" and not seen_dev[dev] then
 				seen_dev[dev] = true
 				idx = idx + 1
+				local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
+				local uwt = tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".weight")) or 1
+				local bench_s = tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".speed_mbps")) or 0
 				out[#out + 1] = {
 					id = idx,
 					iface = iface,
 					dev = dev,
+					wan_kind = classify_wan_kind_lua(iface, dev),
 					ip = ip4,
 					mask = mask,
 					gw = gw4,
 					state = "READY",
+					role = "ready",
+					reason = "stopped",
 					ubus_up = 1,
 					dup_standby = 0,
-					weight = 1,
+					weight = uwt,
+					eff_weight = uwt,
+					cap_mbps = bench_s,
+					weight_source = (bench_s > 0) and "benchmark" or "hw_prior",
+					target_share_pct = 0,
 					probe_score = 3,
 					rtt_ms = "-",
 					pub_ip = "",
@@ -331,14 +408,18 @@ local function discover_preview_wans()
 			end
 		end
 	end
-	if #out == 0 then return cjson.empty_array end
+	if #out > 0 then
+		local share = math.floor(100 / #out + 0.5)
+		for _, w in ipairs(out) do w.target_share_pct = share end
+	end
+	if #out == 0 then return EMPTY_ARR end
 	return out
 end
 
 local function collect_link_warnings()
 	local warns = {}
 	local it = nixio_fs.dir("/sys/class/net")
-	if not it then return cjson.empty_array end
+	if not it then return EMPTY_ARR end
 	local names = {}
 	for n in it do
 		if n:match("^wan") or n:match("^lan%d") or n:match("^eth%d") then
@@ -355,28 +436,133 @@ local function collect_link_warnings()
 			warns[#warns + 1] = { dev = n, speed_mbps = spd }
 		end
 	end
-	if #warns == 0 then return cjson.empty_array end
+	if #warns == 0 then return EMPTY_ARR end
 	return warns
+end
+
+local function write_file_atomic(path, content)
+	local tmp = path .. ".tmp." .. tostring(nixio.getpid())
+	local f = io.open(tmp, "w")
+	if not f then return false end
+	f:write(content)
+	f:close()
+	return os.rename(tmp, path) == true
+end
+
+local function sample_usage(wans, force_flush)
+	if type(wans) ~= "table" then return end
+	nixio_fs.mkdirr(RUN_DIR)
+	local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE)
+	if type(db) ~= "table" then db = {} end
+	if type(db.ifaces) ~= "table" then db.ifaces = {} end
+	local now = os.time()
+	local valid_clock = (now >= 1735689600)
+	local ict_day = valid_clock and os.date("!%Y-%m-%d", now + 25200) or (db.day or "")
+	local ict_mon = valid_clock and os.date("!%Y-%m", now + 25200) or (db.month or "")
+	local rolled = false
+	if valid_clock then
+		if db.day and db.day ~= "" and db.day ~= ict_day then
+			for _, rec in pairs(db.ifaces) do rec.daily_bytes = 0 end
+			rolled = true
+		end
+		if db.month and db.month ~= "" and db.month ~= ict_mon then
+			for _, rec in pairs(db.ifaces) do rec.monthly_bytes = 0 end
+			rolled = true
+		end
+		db.day = ict_day
+		db.month = ict_mon
+	end
+	local delta_total = 0
+	for _, w in ipairs(wans) do
+		local iface = tostring(w.iface or "")
+		local dev = tostring(w.dev or "")
+		if iface ~= "" and dev ~= "" then
+			local cur_rx = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/statistics/rx_bytes") or w.rx_bytes or "0")) or 0
+			local cur_tx = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/statistics/tx_bytes") or w.tx_bytes or "0")) or 0
+			local rec = db.ifaces[iface]
+			if type(rec) ~= "table" then
+				rec = { last_dev = dev, prev_rx = cur_rx, prev_tx = cur_tx, daily_bytes = 0, monthly_bytes = 0 }
+				db.ifaces[iface] = rec
+			else
+				local function calc_delta(cur, prev)
+					if rec.last_dev ~= dev or prev == nil then return 0 end
+					if cur >= prev then return cur - prev end
+					if prev <= 4294967296 and (4294967296 - prev) < 536870912 and cur < 536870912 then
+						return (4294967296 - prev) + cur
+					end
+					return cur
+				end
+				local d = calc_delta(cur_rx, rec.prev_rx) + calc_delta(cur_tx, rec.prev_tx)
+				if d > 0 then
+					rec.daily_bytes = (tonumber(rec.daily_bytes) or 0) + d
+					rec.monthly_bytes = (tonumber(rec.monthly_bytes) or 0) + d
+					delta_total = delta_total + d
+				end
+				rec.last_dev = dev
+				rec.prev_rx = cur_rx
+				rec.prev_tx = cur_tx
+			end
+			local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
+			local dlim = tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".daily_limit_gb")) or 0
+			local mlim = tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".monthly_limit_gb")) or 0
+			local d_b = tonumber(rec.daily_bytes) or 0
+			local m_b = tonumber(rec.monthly_bytes) or 0
+			local wl = "none"
+			if (dlim > 0 and d_b >= dlim * 1073741824) or (mlim > 0 and m_b >= mlim * 1073741824) then
+				wl = "exceeded"
+			elseif (dlim > 0 and d_b >= dlim * 1073741824 * 0.8) or (mlim > 0 and m_b >= mlim * 1073741824 * 0.8) then
+				wl = "warn"
+			end
+			w.usage = {
+				daily_bytes = d_b,
+				monthly_bytes = m_b,
+				daily_limit_gb = dlim,
+				monthly_limit_gb = mlim,
+				warn_level = wl
+			}
+		end
+	end
+	db.pending_bytes = (tonumber(db.pending_bytes) or 0) + delta_total
+	local last_fl = tonumber(db.last_flash_ts) or 0
+	if delta_total > 0 or rolled or force_flush or not nixio_fs.stat(USAGE_RAM_FILE) then
+		write_file_atomic(USAGE_RAM_FILE, encode_json(db))
+	end
+	if force_flush or rolled or (now - last_fl >= 1800 and (db.pending_bytes or 0) >= 5242880) then
+		db.last_flash_ts = now
+		db.pending_bytes = 0
+		write_file_atomic(USAGE_RAM_FILE, encode_json(db))
+		write_file_atomic(USAGE_FLASH_FILE, encode_json(db))
+	end
 end
 
 local function handle_status()
 	local st = read_json_file(STATUS_FILE)
 	if type(st) ~= "table" then
-		st = { running = false, version = VERSION, wans = cjson.empty_array }
+		st = { running = false, version = VERSION, wans = EMPTY_ARR }
 	elseif type(st.wans) ~= "table" or #st.wans == 0 then
-		st.wans = cjson.empty_array
+		st.wans = EMPTY_ARR
 	end
-	local preview_wans = (st.running ~= true) and discover_preview_wans() or cjson.empty_array
+	local preview_wans = (st.running ~= true) and discover_preview_wans() or EMPTY_ARR
+	if type(st.wans) == "table" and #st.wans > 0 then
+		sample_usage(st.wans, false)
+	elseif type(preview_wans) == "table" and #preview_wans > 0 then
+		sample_usage(preview_wans, false)
+	end
 
 	local enabled = (uci_get("doanduy_mwan.main.enabled") == "1")
 	local mode = uci_get("doanduy_mwan.main.mode")
-	if mode ~= "balance" and mode ~= "failover" and mode ~= "sticky" then mode = "balance" end
+	if mode ~= "balance" and mode ~= "pcc" and mode ~= "pcc_ports" and mode ~= "failover" and mode ~= "sticky" then mode = "balance" end
+	local weight_mode = uci_get("doanduy_mwan.main.weight_mode")
+	if weight_mode ~= "auto" and weight_mode ~= "manual" then weight_mode = "auto" end
+	local allow_wg_wans = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
 	local ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode")
 	if ipv6_mode ~= "block_leak" and ipv6_mode ~= "passthrough" then ipv6_mode = "block_leak" end
 	local mss_clamp = (uci_get("doanduy_mwan.main.mss_clamp") ~= "0")
 	local auto_lan_shift = (uci_get("doanduy_mwan.main.auto_lan_shift") ~= "0")
 	local hold_sec = tonumber(uci_get("doanduy_mwan.main.banking_hold_sec")) or 20
 	local wed_raw = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
+	local wifi_uplinks = list_active_wifi_uplinks()
+	local primary_wifi = wifi_uplinks[1] or nil
 	local suggested_lan = tostring(st.suggested_lan_ip or "")
 	if suggested_lan == "" and type(st.subnet_collisions) == "string" and trim(st.subnet_collisions) ~= "" then
 		local ok_s, s_out = exec_argv("/usr/bin/doanduy_mwan", { "suggest_lan" })
@@ -392,7 +578,7 @@ local function handle_status()
 		local s_idx = math.max(1, #all - 29)
 		for i = s_idx, #all do logs[#logs + 1] = all[i] end
 	end
-	if #logs == 0 then logs = cjson.empty_array end
+	if #logs == 0 then logs = EMPTY_ARR end
 
 	return {
 		success = true,
@@ -401,6 +587,8 @@ local function handle_status()
 		preview_wans = preview_wans,
 		config = {
 			mode = mode,
+			weight_mode = weight_mode,
+			allow_wg_wans = allow_wg_wans,
 			ipv6_mode = ipv6_mode,
 			mss_clamp = mss_clamp,
 			auto_lan_shift = auto_lan_shift,
@@ -418,8 +606,9 @@ local function handle_status()
 			flow_sw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading")),
 			flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw")),
 			wed_enable = wed_raw,
-			wifi_uplink_ssid = uci_get("wireless.mwan_sta.ssid"),
-			wifi_uplink_device = uci_get("wireless.mwan_sta.device")
+			wifi_uplink_ssid = primary_wifi and primary_wifi.ssid or "",
+			wifi_uplink_device = primary_wifi and primary_wifi.device or "",
+			wifi_uplinks = (#wifi_uplinks > 0) and wifi_uplinks or EMPTY_ARR
 		},
 		link_warnings = collect_link_warnings(),
 		logs = logs
@@ -441,6 +630,7 @@ local function handle_diag_bundle()
 		local s_idx = math.max(1, #all - 49)
 		for i = s_idx, #all do logs[#logs + 1] = all[i] end
 	end
+	if #logs == 0 then logs = EMPTY_ARR end
 	local bundle = {
 		version = VERSION,
 		generated_utc = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -462,8 +652,225 @@ local function handle_diag_bundle()
 	}
 	return {
 		success = true,
-		bundle_text = cjson.encode(bundle)
+		bundle_text = encode_json(bundle)
 	}
+end
+
+local function handle_set_usage_limit(req)
+	if type(req) ~= "table" or not is_safe_name(trim(req.iface or "")) then
+		return { success = false, message = "Tên WAN không hợp lệ!" }
+	end
+	local iface = trim(req.iface)
+	local dlim = tonumber(trim(req.daily_limit_gb or "0"))
+	local mlim = tonumber(trim(req.monthly_limit_gb or "0"))
+	if not dlim or dlim < 0 or dlim > 100000 or not mlim or mlim < 0 or mlim > 100000 then
+		return { success = false, message = "Hạn mức dung lượng (GB) phải từ 0 đến 100000!" }
+	end
+	return with_rpcd_lock(function()
+		local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
+		local ok = uci_set("doanduy_mwan.wan_" .. safe_k .. "=wan")
+			and uci_set("doanduy_mwan.wan_" .. safe_k .. ".daily_limit_gb=" .. tostring(dlim))
+			and uci_set("doanduy_mwan.wan_" .. safe_k .. ".monthly_limit_gb=" .. tostring(mlim))
+		if not ok or not uci_commit("doanduy_mwan") then
+			uci_revert("doanduy_mwan")
+			return { success = false, message = "Lỗi lưu hạn mức dung lượng!" }
+		end
+		return { success = true, message = "Đã lưu hạn mức dữ liệu cho " .. iface .. "!" }
+	end)
+end
+
+local function handle_reset_usage(req)
+	local iface = type(req) == "table" and trim(req.iface or "") or ""
+	local scope = type(req) == "table" and trim(req.scope or "all") or "all"
+	if iface ~= "" and not is_safe_name(iface) then
+		return { success = false, message = "Tên WAN không hợp lệ!" }
+	end
+	return with_rpcd_lock(function()
+		local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE) or { ifaces = {} }
+		if type(db.ifaces) ~= "table" then db.ifaces = {} end
+		for k, rec in pairs(db.ifaces) do
+			if iface == "" or k == iface then
+				if scope == "daily" or scope == "all" then rec.daily_bytes = 0 end
+				if scope == "monthly" or scope == "all" then rec.monthly_bytes = 0 end
+			end
+		end
+		db.last_flash_ts = os.time()
+		db.pending_bytes = 0
+		nixio_fs.mkdirr(RUN_DIR)
+		local enc = encode_json(db)
+		write_file_atomic(USAGE_RAM_FILE, enc)
+		write_file_atomic(USAGE_FLASH_FILE, enc)
+		return { success = true, message = "Đã đặt lại đồng hồ dung lượng!" }
+	end)
+end
+
+local function probe_dns_udp_ms(server_ip)
+	local sock = nixio.socket("inet", "dgram")
+	if not sock then return nil end
+	pcall(function() sock:setopt("socket", "rcvtimeo", 1) end)
+	math.randomseed(os.time() + nixio.getpid() + #server_ip)
+	local tx1, tx2 = math.random(1, 254), math.random(1, 254)
+	local q = string.char(tx1, tx2) .. "\1\0\0\1\0\0\0\0\0\0\6google\3com\0\0\1\0\1"
+	local t0s, t0u = nixio.gettimeofday()
+	local sent = sock:sendto(q, server_ip, 53)
+	local resp = sent and sock:recv(512) or nil
+	local t1s, t1u = nixio.gettimeofday()
+	sock:close()
+	if not resp or #resp < 12 or resp:byte(1) ~= tx1 or resp:byte(2) ~= tx2 then
+		return nil
+	end
+	return math.floor(((t1s - t0s) * 1000 + (t1u - t0u) / 1000) * 10 + 0.5) / 10
+end
+
+local function handle_net_matrix()
+	local t0s, t0u = nixio.gettimeofday()
+	local st = read_json_file(STATUS_FILE)
+	local wans = (type(st) == "table" and st.running == true and type(st.wans) == "table" and #st.wans > 0) and st.wans or discover_preview_wans()
+	if type(wans) ~= "table" then wans = {} end
+	local tasks = {}
+	local max_w = math.min(#wans, 14)
+	for i = 1, max_w do
+		local w = wans[i]
+		local bind_if = tostring(w.dev or "")
+		if bind_if ~= "" then
+			for _, tgt in ipairs({ "1.1.1.1", "8.8.8.8" }) do
+				local rfd, wfd = nixio.pipe()
+				local pid = rfd and nixio.fork() or nil
+				if pid == 0 then
+					rfd:close()
+					nixio.dup(wfd, nixio.stdout)
+					local dn = nixio.open("/dev/null", "w")
+					if dn then nixio.dup(dn, nixio.stderr); dn:close() end
+					wfd:close()
+					nixio.execp("ping", "-4", "-I", bind_if, "-c", "1", "-W", "1", tgt)
+					os.exit(127)
+				elseif pid and pid > 0 then
+					wfd:close()
+					tasks[#tasks + 1] = { kind = "wan", idx = i, tgt = tgt, pid = pid, rfd = rfd }
+				else
+					if rfd then rfd:close() end
+					if wfd then wfd:close() end
+				end
+			end
+		end
+	end
+	local dns_defs = {
+		{ server = "127.0.0.1", label = "Router DNS" },
+		{ server = "1.1.1.1",   label = "Cloudflare DNS" },
+		{ server = "8.8.8.8",   label = "Google DNS" }
+	}
+	local dns_res = {}
+	for _, d in ipairs(dns_defs) do
+		local ms = probe_dns_udp_ms(d.server)
+		dns_res[#dns_res + 1] = { server = d.server, label = d.label, ms = ms or cjson.null, ok = (ms ~= nil) }
+	end
+	local wan_res = {}
+	for i = 1, max_w do
+		wan_res[i] = { iface = wans[i].iface, dev = wans[i].dev, ping_1111_ms = cjson.null, ping_8888_ms = cjson.null, ok = false }
+	end
+	for _, t in ipairs(tasks) do
+		local chunks = {}
+		while true do
+			local d = t.rfd:read(2048)
+			if not d or #d == 0 then break end
+			chunks[#chunks + 1] = d
+		end
+		t.rfd:close()
+		local _, _, code = nixio.waitpid(t.pid)
+		local out = table.concat(chunks)
+		local ms_s = (code == 0) and out:match("time=([0-9%.]+)") or nil
+		local ms = ms_s and tonumber(ms_s) or nil
+		if ms then
+			wan_res[t.idx].ok = true
+			if t.tgt == "1.1.1.1" then wan_res[t.idx].ping_1111_ms = ms else wan_res[t.idx].ping_8888_ms = ms end
+		end
+	end
+	local t1s, t1u = nixio.gettimeofday()
+	local elapsed_ms = math.floor((t1s - t0s) * 1000 + (t1u - t0u) / 1000)
+	return {
+		success = true,
+		elapsed_ms = elapsed_ms,
+		wans = (#wan_res > 0) and wan_res or EMPTY_ARR,
+		dns = (#dns_res > 0) and dns_res or EMPTY_ARR
+	}
+end
+
+local function handle_benchmark_wans()
+	return with_rpcd_lock(function()
+		local t0s, t0u = nixio.gettimeofday()
+		local st = read_json_file(STATUS_FILE)
+		local wans = (type(st) == "table" and st.running == true and type(st.wans) == "table" and #st.wans > 0) and st.wans or discover_preview_wans()
+		if type(wans) ~= "table" or #wans == 0 then
+			return { success = false, results = EMPTY_ARR, message = "Không tìm thấy WAN nào đang hoạt động để đo tốc độ!" }
+		end
+		local max_w = math.min(#wans, 14)
+		local tasks = {}
+		local results = {}
+		for i = 1, max_w do
+			local w = wans[i]
+			local dev = tostring(w.dev or "")
+			local is_up = (w.ubus_up == 1 and (w.state == "UP" or w.state == "READY"))
+			results[i] = { iface = w.iface, dev = dev, mbps = 0, ok = false }
+			if is_up and is_safe_name(dev) then
+				local rfd, wfd = nixio.pipe()
+				local pid = rfd and nixio.fork() or nil
+				if pid == 0 then
+					rfd:close()
+					nixio.dup(wfd, nixio.stdout)
+					local dn = nixio.open("/dev/null", "w")
+					if dn then nixio.dup(dn, nixio.stderr); dn:close() end
+					wfd:close()
+					nixio.execp("curl", "-4", "--interface", dev, "-s", "-L", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "3", "-w", "%{speed_download}", "https://speed.cloudflare.com/__down?bytes=25000000")
+					os.exit(127)
+				elseif pid and pid > 0 then
+					wfd:close()
+					tasks[#tasks + 1] = { idx = i, iface = w.iface, pid = pid, rfd = rfd }
+				else
+					if rfd then rfd:close() end
+					if wfd then wfd:close() end
+				end
+			end
+		end
+		local any_saved = false
+		for _, t in ipairs(tasks) do
+			local chunks = {}
+			while true do
+				local d = t.rfd:read(512)
+				if not d or #d == 0 then break end
+				chunks[#chunks + 1] = d
+			end
+			t.rfd:close()
+			nixio.waitpid(t.pid)
+			local bps = tonumber(trim(table.concat(chunks))) or 0
+			local mbps = math.floor((bps * 8) / 1000000 + 0.5)
+			if mbps >= 1 then
+				if mbps > 10000 then mbps = 10000 end
+				results[t.idx].mbps = mbps
+				results[t.idx].ok = true
+				local safe_k = tostring(t.iface):gsub("[^A-Za-z0-9_]", "_")
+				if uci_set("doanduy_mwan.wan_" .. safe_k .. "=wan") and
+				   uci_set("doanduy_mwan.wan_" .. safe_k .. ".speed_mbps=" .. tostring(mbps)) then
+					any_saved = true
+				end
+			end
+		end
+		if any_saved then
+			uci_set("doanduy_mwan.main=mwan")
+			uci_set("doanduy_mwan.main.weight_mode=auto")
+			uci_commit("doanduy_mwan")
+			if uci_get("doanduy_mwan.main.enabled") == "1" then
+				exec_argv("/etc/init.d/doanduy_mwan", { "reload" })
+			end
+		end
+		local t1s, t1u = nixio.gettimeofday()
+		local elapsed_ms = math.floor((t1s - t0s) * 1000 + (t1u - t0u) / 1000)
+		return {
+			success = true,
+			elapsed_ms = elapsed_ms,
+			results = (#results > 0) and results or EMPTY_ARR,
+			message = any_saved and "Đã đo tốc độ thực tế và tự động cập nhật tỷ lệ chia luồng cho các WAN!" or "Không đo được tốc độ Cloudflare trên các WAN hiện tại."
+		}
+	end)
 end
 
 local function handle_toggle(req)
@@ -546,8 +953,18 @@ local function handle_set_config(req)
 
 	-- Validate ALL provided fields BEFORE mutating UCI!
 	if req.mode ~= nil and req.mode ~= "" then
-		if req.mode ~= "balance" and req.mode ~= "failover" and req.mode ~= "sticky" then
+		if req.mode ~= "balance" and req.mode ~= "pcc" and req.mode ~= "pcc_ports" and req.mode ~= "failover" and req.mode ~= "sticky" then
 			return { success = false, message = "Chế độ mode không hợp lệ!" }
+		end
+	end
+	if req.weight_mode ~= nil and req.weight_mode ~= "" then
+		if req.weight_mode ~= "auto" and req.weight_mode ~= "manual" then
+			return { success = false, message = "Chế độ weight_mode không hợp lệ!" }
+		end
+	end
+	if req.allow_wg_wans ~= nil and req.allow_wg_wans ~= "" then
+		if req.allow_wg_wans ~= "0" and req.allow_wg_wans ~= "1" then
+			return { success = false, message = "Tham số allow_wg_wans không hợp lệ!" }
 		end
 	end
 	if req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then
@@ -606,8 +1023,8 @@ local function handle_set_config(req)
 		for kv in tostring(req.weights):gmatch("[^,]+") do
 			local k, w = kv:match("^([A-Za-z0-9_.-]+)=(%d+)$")
 			local wn = tonumber(w)
-			if not k or not wn or wn < 1 or wn > 10 then
-				return { success = false, message = "Trọng số không hợp lệ: " .. kv }
+			if not k or not wn or wn < 1 or wn > 20 then
+				return { success = false, message = "Trọng số không hợp lệ (1..20): " .. kv }
 			end
 			parsed_weights[#parsed_weights + 1] = { k = k:gsub("[^A-Za-z0-9_]", "_"), w = wn }
 		end
@@ -618,6 +1035,8 @@ local function handle_set_config(req)
 		local prev_seq = (type(prev_st) == "table" and tonumber(prev_st.apply_seq)) or 0
 		local ok_all = uci_set("doanduy_mwan.main=mwan")
 		if ok_all and req.mode ~= nil and req.mode ~= "" then ok_all = uci_set("doanduy_mwan.main.mode=" .. req.mode) end
+		if ok_all and req.weight_mode ~= nil and req.weight_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.weight_mode=" .. req.weight_mode) end
+		if ok_all and req.allow_wg_wans ~= nil and req.allow_wg_wans ~= "" then ok_all = uci_set("doanduy_mwan.main.allow_wg_wans=" .. req.allow_wg_wans) end
 		if ok_all and req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.ipv6_mode=" .. req.ipv6_mode) end
 		if ok_all and req.mss_clamp ~= nil and req.mss_clamp ~= "" then ok_all = uci_set("doanduy_mwan.main.mss_clamp=" .. req.mss_clamp) end
 		if ok_all and req.auto_lan_shift ~= nil and req.auto_lan_shift ~= "" then ok_all = uci_set("doanduy_mwan.main.auto_lan_shift=" .. req.auto_lan_shift) end
@@ -694,7 +1113,7 @@ end
 local function handle_scan_wifi()
 	local wstat = ubus_json("network.wireless", "status", nil)
 	if type(wstat) ~= "table" then
-		return { success = false, aps = cjson.empty_array, message = "Không đọc được trạng thái wireless từ ubus!" }
+		return { success = false, aps = EMPTY_ARR, message = "Không đọc được trạng thái wireless từ ubus!" }
 	end
 	local aps = {}
 	local seen = {}
@@ -754,7 +1173,7 @@ local function handle_scan_wifi()
 		end
 	end
 	if scan_attempted == 0 or scan_ok == 0 then
-		return { success = false, aps = cjson.empty_array, message = "Không thể quét Wi-Fi qua ubus iwinfo (kiểm tra gói rpcd-mod-iwinfo hoặc radio đang tắt)!" }
+		return { success = false, aps = EMPTY_ARR, message = "Không thể quét Wi-Fi qua ubus iwinfo (kiểm tra gói rpcd-mod-iwinfo hoặc radio đang tắt)!" }
 	end
 	table.sort(aps, function(a, b)
 		if (a.is_doanduy_peer and true or false) ~= (b.is_doanduy_peer and true or false) then
@@ -762,7 +1181,7 @@ local function handle_scan_wifi()
 		end
 		return (a.signal or -99) > (b.signal or -99)
 	end)
-	if #aps == 0 then aps = cjson.empty_array end
+	if #aps == 0 then aps = EMPTY_ARR end
 	return { success = true, aps = aps }
 end
 
@@ -772,10 +1191,35 @@ local function handle_set_wifi_uplink(req)
 	end
 	return with_rpcd_lock(function()
 		if req.action == "disconnect" then
-			uci_del("wireless.mwan_sta")
-			uci_del("network.mwan_wifi")
+			local target_dev = trim(req.device or "")
 			local zi = find_wan_zone_idx()
-			if zi then uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi") end
+			local uplinks = list_active_wifi_uplinks()
+			local removed = {}
+			if target_dev ~= "" and is_safe_name(target_dev) then
+				for _, u in ipairs(uplinks) do
+					if u.device == target_dev or u.section == target_dev then
+						uci_del("wireless." .. u.section)
+						uci_del("network." .. u.net_iface)
+						if zi then uci_del_list("firewall.@zone[" .. zi .. "].network=" .. u.net_iface) end
+						removed[#removed + 1] = u.net_iface
+					end
+				end
+				if #removed == 0 then
+					uci_del("wireless.mwan_sta_" .. target_dev)
+					uci_del("network.mwan_wifi_" .. target_dev)
+					if zi then uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi_" .. target_dev) end
+				end
+			else
+				uci_del("wireless.mwan_sta")
+				uci_del("network.mwan_wifi")
+				if zi then uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi") end
+				for _, u in ipairs(uplinks) do
+					uci_del("wireless." .. u.section)
+					uci_del("network." .. u.net_iface)
+					if zi then uci_del_list("firewall.@zone[" .. zi .. "].network=" .. u.net_iface) end
+					removed[#removed + 1] = u.net_iface
+				end
+			end
 			if not uci_commit("wireless") or not uci_commit("network") or not uci_commit("firewall") then
 				uci_revert("wireless"); uci_revert("network"); uci_revert("firewall")
 				return { success = false, message = "Lỗi lưu cấu hình khi ngắt Wi-Fi Uplink!" }
@@ -787,7 +1231,10 @@ local function handle_set_wifi_uplink(req)
 			if not ok1 or not ok2 or not ok3 then
 				return { success = false, message = "Đã xóa UCI nhưng reload wifi/network/firewall gặp lỗi!" }
 			end
-			return { success = true, message = "Đã ngắt kết nối sóng Wi-Fi/Mesh Uplink (mwan_wifi)!" }
+			if uci_get("doanduy_mwan.main.enabled") == "1" then
+				exec_argv("/usr/bin/doanduy_mwan", { "wake" })
+			end
+			return { success = true, message = "Đã ngắt kết nối sóng Wi-Fi/Mesh Uplink!" }
 		end
 
 		local dev = req.device
@@ -795,6 +1242,7 @@ local function handle_set_wifi_uplink(req)
 		local key = req.key or ""
 		local enc = req.encryption or "psk2"
 		local bssid = trim(req.bssid or ""):lower()
+		local req_ch = tonumber(req.channel or "") or 0
 
 		if not is_safe_name(dev) then
 			return { success = false, message = "Tên radio không hợp lệ!" }
@@ -825,41 +1273,61 @@ local function handle_set_wifi_uplink(req)
 			return { success = false, message = "Mật khẩu WPA2/WPA3 phải có ít nhất 8 ký tự!" }
 		end
 
-		local ok_w = uci_set("network.mwan_wifi=interface")
-			and uci_set("network.mwan_wifi.proto=dhcp")
-			and uci_set("network.mwan_wifi.metric=30")
-			and uci_set("network.mwan_wifi.peerdns=0")
+		-- Multi-radio support: reuse legacy mwan_sta/mwan_wifi if unused or on same radio, else allocate mwan_sta_<radio>/mwan_wifi_<radio>!
+		local safe_dev = dev:gsub("[^A-Za-z0-9_]", "_")
+		local legacy_dev = uci_get("wireless.mwan_sta.device")
+		local legacy_ssid = uci_get("wireless.mwan_sta.ssid")
+		local use_legacy = (legacy_ssid == "" or legacy_dev == dev)
+		local sta_sec = use_legacy and "mwan_sta" or ("mwan_sta_" .. safe_dev)
+		local net_sec = use_legacy and "mwan_wifi" or ("mwan_wifi_" .. safe_dev)
+		local net_metric = use_legacy and "30" or "35"
+
+		local ok_w = uci_set("network." .. net_sec .. "=interface")
+			and uci_set("network." .. net_sec .. ".proto=dhcp")
+			and uci_set("network." .. net_sec .. ".metric=" .. net_metric)
+			and uci_set("network." .. net_sec .. ".peerdns=0")
 
 		local zi = find_wan_zone_idx()
 		if not zi then
 			uci_revert("network")
-			return { success = false, message = "Không tìm thấy Firewall Zone 'wan' để gắn NAT cho mwan_wifi!" }
+			return { success = false, message = "Không tìm thấy Firewall Zone 'wan' để gắn NAT cho " .. net_sec .. "!" }
 		end
 		if ok_w then
-			uci_del_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
-			ok_w = uci_add_list("firewall.@zone[" .. zi .. "].network=mwan_wifi")
+			uci_del_list("firewall.@zone[" .. zi .. "].network=" .. net_sec)
+			ok_w = uci_add_list("firewall.@zone[" .. zi .. "].network=" .. net_sec)
 		end
 
-		-- Stage STA disabled first so netifd registers mwan_wifi & fw4 reloads wan zone BEFORE association!
-		ok_w = ok_w and uci_set("wireless.mwan_sta=wifi-iface")
-			and uci_set("wireless.mwan_sta.device=" .. dev)
-			and uci_set("wireless.mwan_sta.mode=sta")
-			and uci_set("wireless.mwan_sta.network=mwan_wifi")
-			and uci_set("wireless.mwan_sta.ssid=" .. ssid)
-			and uci_set("wireless.mwan_sta.encryption=" .. enc)
-			and uci_set("wireless.mwan_sta.disabled=1")
+		-- Align radio channel to upstream AP & cap UNII-3 (>=149) to HE80 so STA associates cleanly!
+		if ok_w and req_ch >= 1 and req_ch <= 233 then
+			uci_set("wireless." .. dev .. ".channel=" .. tostring(req_ch))
+			if req_ch >= 149 then
+				local cur_ht = uci_get("wireless." .. dev .. ".htmode")
+				if cur_ht:find("160") or cur_ht:find("320") then
+					uci_set("wireless." .. dev .. ".htmode=HE80")
+				end
+			end
+		end
+
+		-- Stage STA disabled first so netifd registers net_sec & fw4 reloads wan zone BEFORE association!
+		ok_w = ok_w and uci_set("wireless." .. sta_sec .. "=wifi-iface")
+			and uci_set("wireless." .. sta_sec .. ".device=" .. dev)
+			and uci_set("wireless." .. sta_sec .. ".mode=sta")
+			and uci_set("wireless." .. sta_sec .. ".network=" .. net_sec)
+			and uci_set("wireless." .. sta_sec .. ".ssid=" .. ssid)
+			and uci_set("wireless." .. sta_sec .. ".encryption=" .. enc)
+			and uci_set("wireless." .. sta_sec .. ".disabled=1")
 		if ok_w then
 			if bssid ~= "" then
-				ok_w = uci_set("wireless.mwan_sta.bssid=" .. bssid)
+				ok_w = uci_set("wireless." .. sta_sec .. ".bssid=" .. bssid)
 			else
-				uci_del("wireless.mwan_sta.bssid")
+				uci_del("wireless." .. sta_sec .. ".bssid")
 			end
 		end
 		if ok_w then
 			if enc == "none" then
-				uci_del("wireless.mwan_sta.key")
+				uci_del("wireless." .. sta_sec .. ".key")
 			else
-				ok_w = uci_set("wireless.mwan_sta.key=" .. key)
+				ok_w = uci_set("wireless." .. sta_sec .. ".key=" .. key)
 			end
 		end
 
@@ -869,16 +1337,16 @@ local function handle_set_wifi_uplink(req)
 		end
 
 		local wed_warn = (trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "") == "Y")
-		-- Step 1: Register mwan_wifi in netifd while STA is disabled, then REQUIRE firewall reload to succeed!
+		-- Step 1: Register net_sec in netifd while STA is disabled, then REQUIRE firewall reload to succeed!
 		local ok2 = exec_argv("/etc/init.d/network", { "reload" })
 		local ok3 = ok2 and exec_argv("/etc/init.d/firewall", { "reload" })
 		if not ok2 or not ok3 then
-			return { success = false, message = "Không thể nạp vùng Firewall 'wan' cho mwan_wifi (đã giữ STA tắt an toàn)!" }
+			return { success = false, message = "Không thể nạp vùng Firewall 'wan' cho " .. net_sec .. " (đã giữ STA tắt an toàn)!" }
 		end
 		-- Step 2: Enable STA only after firewall wan-zone rules are active
-		if not uci_set("wireless.mwan_sta.disabled=0") or not uci_commit("wireless") then
+		if not uci_set("wireless." .. sta_sec .. ".disabled=0") or not uci_commit("wireless") then
 			uci_revert("wireless")
-			return { success = false, message = "Lỗi kích hoạt wireless.mwan_sta sau khi nạp Firewall!" }
+			return { success = false, message = "Lỗi kích hoạt wireless." .. sta_sec .. " sau khi nạp Firewall!" }
 		end
 		local ok1 = exec_argv("/sbin/wifi", { "reload" })
 		if not ok1 then
@@ -893,9 +1361,10 @@ local function handle_set_wifi_uplink(req)
 			success = true,
 			wed_warning = wed_warn,
 			ssid = ssid,
+			net_iface = net_sec,
 			message = wed_warn
 				and "Đang kết nối Wi-Fi Uplink. Lưu ý: driver mt7915e đang bật WED=Y, có thể chặn RX chế độ STA trên MT798x nếu chưa tắt wed_enable=N."
-				or "Đang kết nối sóng Wi-Fi/Mesh vào Multi-WAN (mwan_wifi)!"
+				or ("Đang kết nối sóng Wi-Fi/Mesh vào Multi-WAN (" .. net_sec .. " trên " .. dev .. ")!")
 		}
 	end)
 end
@@ -955,7 +1424,17 @@ local function handle_access_list()
 		local parsed = cjson.decode(out)
 		if type(parsed) == "table" then return parsed end
 	end
-	return { success = false, devices = cjson.empty_array, message = "Không đọc được danh sách thiết bị truy cập!" }
+	return { success = false, devices = EMPTY_ARR, message = "Không đọc được danh sách thiết bị truy cập!" }
+end
+
+local function norm_hhmm(s, fallback)
+	s = trim(s or "")
+	if s == "24:00" then s = "00:00" end
+	local hh, mm = s:match("^(%d%d):(%d%d)$")
+	if not hh then return fallback end
+	local h, m = tonumber(hh), tonumber(mm)
+	if not h or not m or h < 0 or h > 23 or m < 0 or m > 59 then return fallback end
+	return string.format("%02d:%02d", h, m)
 end
 
 local function handle_access_set(req)
@@ -969,10 +1448,11 @@ local function handle_access_set(req)
 	local name = trim(req.name or ""):gsub("[\r\n\t]", " "):sub(1, 48)
 	local mode = trim(req.mode or "allow")
 	if mode ~= "allow" and mode ~= "block" and mode ~= "schedule" then mode = "allow" end
-	local st_t = trim(req.sched_start or "22:30")
-	local en_t = trim(req.sched_end or "06:30")
-	if not st_t:match("^%d%d:%d%d$") then st_t = "22:30" end
-	if not en_t:match("^%d%d:%d%d$") then en_t = "06:30" end
+	local st_t = norm_hhmm(req.sched_start, "22:30")
+	local en_t = norm_hhmm(req.sched_end, "06:30")
+	if mode == "schedule" and st_t == en_t then
+		return { success = false, message = "Giờ bắt đầu và kết thúc chặn không được trùng nhau!" }
+	end
 	local pin_wan = trim(req.pin_wan or "")
 	if pin_wan ~= "" and not is_safe_name(pin_wan) then
 		return { success = false, message = "Tên WAN ghim không hợp lệ!" }
@@ -993,17 +1473,28 @@ if cmd == "list" then
 		status = {},
 		toggle = { enabled = "string" },
 		setConfig = {
-			mode = "string", ipv6_mode = "string", mss_clamp = "string", auto_lan_shift = "string",
+			mode = "string", weight_mode = "string", allow_wg_wans = "string",
+			ipv6_mode = "string", mss_clamp = "string", auto_lan_shift = "string",
 			game_wan = "string", bank_wan = "string", banking_hold_sec = "string",
 			game_hosts = "string", banking_hosts = "string", weights = "string"
 		},
 		scanWifi = {},
-		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string" },
+		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string", channel = "string" },
 		fixSubnet = { new_lan_ip = "string" },
 		accessList = {},
 		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" },
-		diagBundle = {}
+		diagBundle = {},
+		netMatrix = {},
+		benchmarkWans = {},
+		setUsageLimit = { iface = "string", daily_limit_gb = "string", monthly_limit_gb = "string" },
+		resetUsage = { iface = "string", scope = "string" }
 	})
+elseif cmd == "usage_tick" or cmd == "usage_flush" then
+	local st = read_json_file(STATUS_FILE)
+	local wans = (type(st) == "table" and st.running == true and type(st.wans) == "table" and #st.wans > 0) and st.wans or discover_preview_wans()
+	if type(wans) == "table" and #wans > 0 then
+		sample_usage(wans, cmd == "usage_flush")
+	end
 elseif cmd == "call" then
 	local method = arg[2]
 	local raw = io.read("*a") or ""
@@ -1026,6 +1517,14 @@ elseif cmd == "call" then
 		json_out(handle_access_set(req))
 	elseif method == "diagBundle" then
 		json_out(handle_diag_bundle())
+	elseif method == "netMatrix" then
+		json_out(handle_net_matrix())
+	elseif method == "benchmarkWans" then
+		json_out(handle_benchmark_wans())
+	elseif method == "setUsageLimit" then
+		json_out(handle_set_usage_limit(req))
+	elseif method == "resetUsage" then
+		json_out(handle_reset_usage(req))
 	else
 		json_out({ success = false, message = "Unknown method" })
 	end

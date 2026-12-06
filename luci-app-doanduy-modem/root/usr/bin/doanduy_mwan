@@ -6,7 +6,7 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
-VERSION="2.8.2"
+VERSION="2.9.0"
 RUN_DIR="/var/run/doanduy_mwan"
 LOG_FILE="${RUN_DIR}/mwan.log"
 STATUS_JSON="${RUN_DIR}/status.json"
@@ -22,9 +22,12 @@ NFT_V6="${RUN_DIR}/rules_v6.nft"
 OWNED_RULES="${RUN_DIR}/owned_rules"
 OWNED_TABLES="${RUN_DIR}/owned_tables"
 DNSMASQ_CONF_NAME="doanduy_mwan_banking.conf"
+SELF_ID_FILE="/www/.mwan_self_id"
 
 ENABLED="0"
-MODE="balance"            # balance | failover | sticky
+MODE="balance"            # balance | pcc_ports | pcc | failover | sticky
+WEIGHT_MODE="auto"        # auto | manual
+ALLOW_WG_WANS="0"
 IPV6_MODE="block_leak"    # block_leak | passthrough
 PROBE_INTERVAL=2
 PROBE_TIMEOUT=2
@@ -44,6 +47,10 @@ EXCLUDE_IFACES=""
 INCLUDE_IFACES=""
 GAME_HOSTS=""
 BANKING_HOSTS=""
+SELF_ID=""
+LAST_WEIGHT_SIG=""
+LAST_WEIGHT_UPDATE_TS=0
+LAST_AUTO_ATTACH_TS=0
 
 DEFAULT_BANKING_DOMAINS="vietcombank.com.vn mbbank.com.vn techcombank.com techcombank.com.vn bidv.com.vn vietinbank.vn acb.com.vn vpbank.com.vn tpb.vn sacombank.com.vn hdbank.com.vn vib.com.vn ocb.com.vn momo.vn zalopay.vn vnpay.vn vneid.gov.vn dichvucong.gov.vn shopee.vn lazada.vn garena.com riotgames.com api.ipify.org checkip.amazonaws.com api64.ipify.org"
 BANKING_DOMAINS="$DEFAULT_BANKING_DOMAINS"
@@ -138,6 +145,8 @@ lock_dnsmasq_restart() {
 load_cfg() {
     ENABLED="0"
     MODE="balance"
+    WEIGHT_MODE="auto"
+    ALLOW_WG_WANS="0"
     IPV6_MODE="block_leak"
     PROBE_INTERVAL=2
     PROBE_TIMEOUT=2
@@ -160,7 +169,13 @@ load_cfg() {
         [ "$v" = "1" ] && ENABLED="1"
 
         v=$(uci -q get doanduy_mwan.main.mode)
-        case "$v" in balance|failover|sticky) MODE="$v" ;; esac
+        case "$v" in balance|pcc|pcc_ports|failover|sticky) MODE="$v" ;; esac
+
+        v=$(uci -q get doanduy_mwan.main.weight_mode)
+        case "$v" in auto|manual) WEIGHT_MODE="$v" ;; esac
+
+        v=$(uci -q get doanduy_mwan.main.allow_wg_wans)
+        [ "$v" = "1" ] && ALLOW_WG_WANS="1"
 
         v=$(uci -q get doanduy_mwan.main.ipv6_mode)
         case "$v" in block_leak|passthrough) IPV6_MODE="$v" ;; esac
@@ -223,10 +238,117 @@ get_wan_weight() {
     w=$(uci -q get "doanduy_mwan.wan_${safe_k}.weight" 2>/dev/null)
     [ -z "$w" ] && w=$(uci -q get "doanduy_mwan.wan_${iface}.weight" 2>/dev/null)
     [ -z "$w" ] && w=$(uci -q get "doanduy_mwan.${iface}.weight" 2>/dev/null)
-    if is_uint "$w" && [ "$w" -ge 1 ] && [ "$w" -le 10 ]; then
+    if is_uint "$w" && [ "$w" -ge 1 ] && [ "$w" -le 20 ]; then
         echo "$w"
     else
         echo "1"
+    fi
+}
+
+get_wan_bench_mbps() {
+    iface="$1"
+    safe_k=$(printf '%s' "$iface" | sed 's/[^A-Za-z0-9_]/_/g')
+    sp=$(uci -q get "doanduy_mwan.wan_${safe_k}.speed_mbps" 2>/dev/null)
+    [ -z "$sp" ] && sp=$(uci -q get "doanduy_mwan.${iface}.speed_mbps" 2>/dev/null)
+    sp_int=$(printf '%s' "$sp" | awk '{if($1+0 >= 1) printf "%d", $1+0}')
+    if is_uint "$sp_int" && [ "$sp_int" -ge 1 ] && [ "$sp_int" -le 10000 ]; then
+        echo "$sp_int"
+    else
+        echo "0"
+    fi
+}
+
+classify_wan_kind() {
+    ifc="$1"; dev="$2"
+    case "$ifc" in
+        wg*|wireguard*) echo "wireguard"; return ;;
+        mwan_wifi*) echo "wifi_sta"; return ;;
+        duydoan_5g*|modem*|wwan*|lte*|5g*) echo "5g_modem"; return ;;
+    esac
+    case "$dev" in
+        wg*) echo "wireguard"; return ;;
+        wwan*|rmnet*|mhi_hwip*|qmi*|mbim*) echo "5g_modem"; return ;;
+        wlan*|wl*|phy*|ra*|rax*|rai*|apcli*) echo "wifi_sta"; return ;;
+    esac
+    if [ -e "/sys/class/net/${dev}/wireless" ] || [ -d "/sys/class/net/${dev}/phy80211" ]; then
+        echo "wifi_sta"; return
+    fi
+    if [ -r "/sys/class/net/${dev}/device/../idVendor" ]; then
+        uvid=$(tr 'A-F' 'a-f' < "/sys/class/net/${dev}/device/../idVendor" 2>/dev/null)
+        case "$uvid" in
+            1199|2c7c|2cb7|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508)
+                echo "5g_modem"; return ;;
+            *)
+                echo "usb_tether"; return ;;
+        esac
+    fi
+    case "$dev" in
+        usb*|rndis*|enx*) echo "usb_tether"; return ;;
+    esac
+    echo "ethernet"
+}
+
+estimate_hw_prior_mbps() {
+    kind="$1"; dev="$2"
+    case "$kind" in
+        5g_modem) echo "300" ;;
+        wifi_sta)
+            br=""
+            if command -v iwinfo >/dev/null 2>&1; then
+                br=$(iwinfo "$dev" info 2>/dev/null | awk '/Bit Rate:/{for(i=1;i<=NF;i++) if($i=="Rate:") {v=$(i+1)+0; if(v>0){printf "%d", v*0.55; exit}}}')
+            fi
+            if is_uint "$br" && [ "$br" -ge 10 ] && [ "$br" -le 2400 ]; then
+                echo "$br"
+            else
+                echo "150"
+            fi
+            ;;
+        usb_tether) echo "100" ;;
+        wireguard) echo "100" ;;
+        *)
+            spd=$(cat "/sys/class/net/${dev}/speed" 2>/dev/null || echo "")
+            if is_uint "$spd" && [ "$spd" -ge 10 ] && [ "$spd" -le 10000 ]; then
+                [ "$spd" -gt 1000 ] && spd=1000
+                echo "$spd"
+            else
+                echo "300"
+            fi
+            ;;
+    esac
+}
+
+nft_supports_jhash() {
+    if [ -f "$RUN_DIR/nft_jhash_ok" ]; then
+        [ "$(cat "$RUN_DIR/nft_jhash_ok" 2>/dev/null)" = "1" ] && return 0 || return 1
+    fi
+    jchk="${RUN_DIR}/jhash_chk.nft"
+    {
+        echo "table ip _dd_jhash_chk {"
+        echo "    chain t {"
+        echo "        jhash ip saddr . ip daddr mod 2 vmap { 0 : accept, 1 : accept }"
+        echo "        meta l4proto { tcp, udp } jhash ip saddr . ip daddr . th sport . th dport mod 2 vmap { 0 : accept, 1 : accept }"
+        echo "    }"
+        echo "}"
+    } > "$jchk"
+    if nft -c -f "$jchk" >/dev/null 2>&1; then
+        echo "1" > "$RUN_DIR/nft_jhash_ok"
+        rm -f "$jchk"
+        return 0
+    else
+        echo "0" > "$RUN_DIR/nft_jhash_ok"
+        rm -f "$jchk"
+        log_evt "INFO nft_jhash_unsupported fallback=numgen"
+        return 1
+    fi
+}
+
+init_self_id() {
+    if [ -z "$SELF_ID" ]; then
+        SELF_ID=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -cd 'A-Za-z0-9-')
+        [ -n "$SELF_ID" ] || SELF_ID="dd-$(mono_ms)-$$"
+    fi
+    if [ -d /www ]; then
+        printf '%s\n' "$SELF_ID" > "${SELF_ID_FILE}.tmp" 2>/dev/null && mv "${SELF_ID_FILE}.tmp" "$SELF_ID_FILE" 2>/dev/null || true
     fi
 }
 
@@ -603,7 +725,7 @@ apply_mwan_rps_tuning() {
     for ifpath in /sys/class/net/*; do
         ifn="${ifpath##*/}"
         case "$ifn" in
-            eth*|wan*|usb*|wwan*|rmnet*|lan[0-9]*|sfp*|en*|wlan*) ;;
+            eth*|wan*|usb*|wwan*|rmnet*|lan[0-9]*|sfp*|en*) ;;
             *) continue ;;
         esac
         for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -612,7 +734,8 @@ apply_mwan_rps_tuning() {
             # Strip leading zeros before compare so 03 == 3
             cur_nz=$(printf '%s' "$cur" | sed 's/^0*//')
             [ -z "$cur_nz" ] && cur_nz="0"
-            if [ "$cur_nz" != "$mask" ]; then
+            # Preserve existing non-zero RPS tuned by 98-doanduy-wwan-rps or platform IRQ scripts
+            if [ "$cur_nz" = "0" ] && [ "$cur_nz" != "$mask" ]; then
                 if [ ! -f "$rps_file" ] || ! grep -Fq "${q}|" "$rps_file" 2>/dev/null; then
                     printf '%s|%s\n' "$q" "${cur:-0}" >> "$rps_file"
                 fi
@@ -845,7 +968,7 @@ restore_mwan_system_state() {
     return 1
 }
 
-# Wake any idle physical WAN / saved mwan_wifi interfaces that already have link/config (never overriding admin-disabled or Auto-Mesh wired port!)
+# Wake any idle physical WAN / saved mwan_wifi* / cellular interfaces that already have link/config (never overriding admin-disabled or Auto-Mesh wired port!)
 wake_idle_wan_ifaces() {
     mesh_reserved_devs=""
     if [ -f /etc/config/doanduy_mesh_wired_wan ]; then
@@ -858,7 +981,7 @@ wake_idle_wan_ifaces() {
 
     for nif in $(uci -q show network 2>/dev/null | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p'); do
         case "$nif" in
-            wan|wan[0-9]*|wan_*|mwan_wifi) ;;
+            wan|wan[0-9]*|wan_*|mwan_wifi|mwan_wifi_*|duydoan_5g*|modem*|wwan*) ;;
             *) continue ;;
         esac
         case "$nif" in wan6|*_6) continue ;; esac
@@ -868,13 +991,17 @@ wake_idle_wan_ifaces() {
         st=$(ubus call "network.interface.${nif}" status 2>/dev/null)
         [ "$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)" = "true" ] && continue
         [ "$(echo "$st" | jsonfilter -e '@.pending' 2>/dev/null)" = "true" ] && continue
-        if [ "$nif" = "mwan_wifi" ]; then
-            is_fw4_true "$(uci -q get wireless.mwan_sta.disabled 2>/dev/null)" && continue
-            [ -n "$(uci -q get wireless.mwan_sta.ssid 2>/dev/null)" ] || continue
-            ubus call network.interface.mwan_wifi up >/dev/null 2>&1 || true
-            log_evt "auto_woke_iface iface=mwan_wifi"
-            continue
-        fi
+        case "$nif" in
+            mwan_wifi|mwan_wifi_*)
+                sta_sec="mwan_sta"
+                [ "$nif" != "mwan_wifi" ] && sta_sec="mwan_sta_${nif#mwan_wifi_}"
+                is_fw4_true "$(uci -q get "wireless.${sta_sec}.disabled" 2>/dev/null)" && continue
+                [ -n "$(uci -q get "wireless.${sta_sec}.ssid" 2>/dev/null)" ] || continue
+                ubus call "network.interface.${nif}" up >/dev/null 2>&1 || true
+                log_evt "auto_woke_iface iface=$nif sta=$sta_sec"
+                continue
+                ;;
+        esac
         pdev=$(uci -q get "network.${nif}.device" 2>/dev/null)
         [ -z "$pdev" ] && pdev=$(uci -q get "network.${nif}.ifname" 2>/dev/null)
         case " $mesh_reserved_devs " in
@@ -885,6 +1012,151 @@ wake_idle_wan_ifaces() {
             log_evt "auto_woke_iface iface=$nif dev=$pdev carrier=1"
         fi
     done
+}
+
+# Zero-flash plug-and-play attachment for orphan USB tether / 2nd..Nth 5G RNDIS/ECM / USB-LAN uplinks via netifd add_dynamic
+auto_attach_orphan_uplinks() {
+    ensure_run_dir
+    now_at=$(mono_s)
+    [ $((now_at - ${LAST_AUTO_ATTACH_TS:-0})) -lt 6 ] && return 0
+    LAST_AUTO_ATTACH_TS="$now_at"
+    dyn_file="${RUN_DIR}/auto_dyn_ifaces"
+
+    # 1) Prune disappeared or carrier-down dynamic interfaces (>20s down)
+    if [ -f "$dyn_file" ]; then
+        tmp_dyn="${dyn_file}.tmp"
+        rm -f "$tmp_dyn"
+        while IFS='|' read -r dn dd dts; do
+            [ -z "$dn" ] || [ -z "$dd" ] && continue
+            if [ ! -d "/sys/class/net/${dd}" ] || [ -e "/sys/class/net/${dd}/master" ]; then
+                ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
+                rm -f "${RUN_DIR}/dyn_down_${dn}"
+                log_evt "auto_dyn_removed iface=$dn dev=$dd reason=dev_gone"
+                continue
+            fi
+            car=$(cat "/sys/class/net/${dd}/carrier" 2>/dev/null || echo 0)
+            if [ "$car" != "1" ]; then
+                d0=$(cat "${RUN_DIR}/dyn_down_${dn}" 2>/dev/null || echo 0)
+                is_uint "$d0" && [ "$d0" -gt 0 ] || { echo "$now_at" > "${RUN_DIR}/dyn_down_${dn}"; d0="$now_at"; }
+                if [ $((now_at - d0)) -ge 20 ]; then
+                    ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
+                    rm -f "${RUN_DIR}/dyn_down_${dn}"
+                    log_evt "auto_dyn_removed iface=$dn dev=$dd reason=carrier_down_20s"
+                    continue
+                fi
+            else
+                rm -f "${RUN_DIR}/dyn_down_${dn}"
+            fi
+            printf '%s|%s|%s\n' "$dn" "$dd" "$dts" >> "$tmp_dyn"
+        done < "$dyn_file"
+        if [ -f "$tmp_dyn" ]; then mv "$tmp_dyn" "$dyn_file"; else rm -f "$dyn_file"; fi
+    fi
+
+    # 2) Build set of already-claimed devices (ubus active, UCI network, LAN, bridge slaves, Auto-Mesh wired port)
+    claimed=" $LAN_DEVS "
+    if [ -f /etc/config/doanduy_mesh_wired_wan ]; then
+        mwd=$(tr -d ' \r\n' < /etc/config/doanduy_mesh_wired_wan 2>/dev/null)
+        [ -n "$mwd" ] && claimed="${claimed}${mwd} "
+    fi
+    for uline in $(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].l3_device' -e '@.interface[*].device' 2>/dev/null); do
+        is_safe_name "$uline" && claimed="${claimed}${uline} "
+    done
+    for ucidev in $(uci -q show network 2>/dev/null | sed -n 's/^network\.[^.=]*\.\(device\|ifname\|ports\)=\(.*\)$/\2/p' | tr "'" ' '); do
+        is_safe_name "$ucidev" && claimed="${claimed}${ucidev} "
+    done
+    if [ -f "$dyn_file" ]; then
+        while IFS='|' read -r dn dd dts; do
+            [ -n "$dd" ] && claimed="${claimed}${dd} "
+        done < "$dyn_file"
+    fi
+
+    # 3) Attach unclaimed live USB tether / USB-LAN / secondary modem netdevs via ubus add_dynamic (0 flash writes!)
+    dyn_idx=40
+    for netp in /sys/class/net/*; do
+        dev="${netp##*/}"
+        case "$dev" in
+            usb[0-9]*|enx*|rndis*|eth[0-9]*) ;;
+            *) continue ;;
+        esac
+        is_safe_name "$dev" || continue
+        case "$claimed" in *" ${dev} "*) continue ;; esac
+        [ -e "${netp}/master" ] && continue
+        # For eth*, only auto-attach USB-attached ethernet/RNDIS dongles (never unbridged internal switch ports)
+        if case "$dev" in eth*) true ;; *) false ;; esac; then
+            readlink -f "${netp}/device" 2>/dev/null | grep -q '/usb' || continue
+        fi
+        car=$(cat "${netp}/carrier" 2>/dev/null || echo "")
+        if [ "$car" != "1" ]; then
+            ip link set dev "$dev" up 2>/dev/null || true
+            car=$(cat "${netp}/carrier" 2>/dev/null || echo "0")
+            [ "$car" = "1" ] || continue
+        fi
+        safe_d=$(printf '%s' "$dev" | sed 's/[^A-Za-z0-9_]/_/g')
+        dname="mwan_auto_${safe_d}"
+        is_excluded_iface "$dname" && continue
+        dyn_idx=$((dyn_idx + 1))
+        if ubus call network add_dynamic "{\"name\":\"${dname}\",\"ifname\":\"${dev}\",\"proto\":\"dhcp\",\"metric\":${dyn_idx},\"peerdns\":0,\"zone\":\"wan\"}" >/dev/null 2>&1; then
+            printf '%s|%s|%s\n' "$dname" "$dev" "$now_at" >> "$dyn_file"
+            claimed="${claimed}${dev} "
+            log_evt "auto_dyn_attached iface=$dname dev=$dev proto=dhcp zone=wan"
+        fi
+    done
+}
+
+cleanup_auto_dyn_ifaces() {
+    dyn_file="${RUN_DIR}/auto_dyn_ifaces"
+    [ -f "$dyn_file" ] || return 0
+    while IFS='|' read -r dn dd dts; do
+        [ -n "$dn" ] && ubus call "network.interface.${dn}" remove >/dev/null 2>&1 || true
+    done < "$dyn_file"
+    rm -f "$dyn_file" "$RUN_DIR"/dyn_down_*
+}
+
+# Travelmate-style STA watchdog: disable broken mwan_sta* after 35s unassociated so shared local AP stays alive!
+check_mwan_sta_watchdog() {
+    now_sw=$(mono_s)
+    wstat=$(ubus call network.wireless status 2>/dev/null)
+    [ -n "$wstat" ] || return 0
+    reloaded_sta=0
+    for sec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(mwan_sta[^.=]*\)=wifi-iface$/\1/p'); do
+        is_safe_name "$sec" || continue
+        is_fw4_true "$(uci -q get "wireless.${sec}.disabled" 2>/dev/null)" && { rm -f "$RUN_DIR/sta_down_${sec}"; continue; }
+        [ -n "$(uci -q get "wireless.${sec}.ssid" 2>/dev/null)" ] || continue
+        sdev=$(uci -q get "wireless.${sec}.device" 2>/dev/null)
+        [ -n "$sdev" ] || continue
+        sif=$(printf '%s' "$wstat" | jsonfilter -e "@.${sdev}.interfaces[@.section='${sec}'].ifname" 2>/dev/null | head -n1)
+        assoc_ok=0
+        if [ -n "$sif" ] && [ "$(cat "/sys/class/net/${sif}/carrier" 2>/dev/null || echo 0)" = "1" ]; then
+            assoc_ok=1
+        fi
+        if [ "$assoc_ok" = "1" ]; then
+            rm -f "$RUN_DIR/sta_down_${sec}"
+        else
+            s0=$(cat "$RUN_DIR/sta_down_${sec}" 2>/dev/null || echo 0)
+            is_uint "$s0" && [ "$s0" -gt 0 ] || { echo "$now_sw" > "$RUN_DIR/sta_down_${sec}"; s0="$now_sw"; }
+            if [ $((now_sw - s0)) -ge 35 ]; then
+                uci -q set "wireless.${sec}.disabled=1" && uci commit wireless 2>/dev/null || true
+                rm -f "$RUN_DIR/sta_down_${sec}"
+                reloaded_sta=1
+                log_evt "WARN sta_watchdog_disabled sec=$sec radio=$sdev reason=unassociated_35s"
+            fi
+        fi
+    done
+    [ "$reloaded_sta" = "1" ] && /sbin/wifi reload >/dev/null 2>&1 || true
+}
+
+get_wg_endpoint_ips() {
+    [ "$ALLOW_WG_WANS" = "1" ] || return 0
+    out_eps=""
+    if command -v wg >/dev/null 2>&1; then
+        for ep in $(wg show all endpoints 2>/dev/null | awk '{print $3}' | sed 's/:[0-9]*$//'); do
+            is_ipv4 "$ep" && case " $out_eps " in *" $ep "*) ;; *) out_eps="$out_eps $ep" ;; esac
+        done
+    fi
+    for ep in $(uci -q show network 2>/dev/null | sed -n "s/^network\.[^.=]*\.endpoint_host='\?\([^']*\)'\?$/\1/p"); do
+        is_ipv4 "$ep" && case " $out_eps " in *" $ep "*) ;; *) out_eps="$out_eps $ep" ;; esac
+    done
+    echo "$out_eps"
 }
 
 is_lan_iface() {
@@ -902,7 +1174,11 @@ is_excluded_iface() {
         case " $INCLUDE_IFACES " in *" $ifc "*) return 1 ;; *) return 0 ;; esac
     fi
     case "$ifc" in
-        lan_*|wan6|*_6|wan6_4|*_4|tailscale*|wg*|tun*|tap*|gre*|vxlan*|docker*|r1backhaul|mesh_uplink|mesh_*)
+        lan_*|wan6|*_6|wan6_4|*_4|tailscale*|tun*|tap*|gre*|vxlan*|docker*|r1backhaul|mesh_uplink|mesh_*)
+            return 0
+            ;;
+        wg*)
+            [ "$ALLOW_WG_WANS" = "1" ] && return 1
             return 0
             ;;
     esac
@@ -912,25 +1188,41 @@ is_excluded_iface() {
 slot_has_active_conntrack() {
     sid="$1"
     ct_tmp="${RUN_DIR}/ct_snap"
-    # Fail-closed: if opening OR reading nf_conntrack fails, keep slot reserved!
-    [ -r /proc/net/nf_conntrack ] || return 0
-    if ! cat /proc/net/nf_conntrack > "$ct_tmp" 2>/dev/null; then
-        rm -f "$ct_tmp"
-        return 0
-    fi
-    awk -v s="$sid" '
-    /mark=/ {
-        for (i = 1; i <= NF; i++) {
-            if ($i ~ /^mark=/) {
-                m = substr($i, 6) + 0
-                if (int(m / 16777216) % 16 == s) { found = 1; exit 0 }
+    if [ -r /proc/net/nf_conntrack ]; then
+        if ! cat /proc/net/nf_conntrack > "$ct_tmp" 2>/dev/null; then
+            rm -f "$ct_tmp"
+            return 0
+        fi
+        awk -v s="$sid" '
+        /mark=/ {
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^mark=/) {
+                    m = substr($i, 6) + 0
+                    if (int(m / 16777216) % 16 == s) { found = 1; exit 0 }
+                }
             }
         }
-    }
-    END { exit (found ? 0 : 1) }' "$ct_tmp"
-    rc=$?
-    rm -f "$ct_tmp"
-    return "$rc"
+        END { exit (found ? 0 : 1) }' "$ct_tmp"
+        rc=$?
+        rm -f "$ct_tmp"
+        return "$rc"
+    fi
+    # OpenWrt 24.10/25.12 (Linux 6.6/6.18) disables nf_conntrack procfs: use conntrack CLI if present, else 180s monotonic grace TTL
+    if command -v conntrack >/dev/null 2>&1; then
+        dmark=$(printf '0x%02x000000' "$sid")
+        ct_cnt=$(conntrack -L -f ipv4 -m "${dmark}/0x0f000000" 2>/dev/null | grep -c 'src=' || true)
+        [ "${ct_cnt:-0}" -gt 0 ] && return 0 || return 1
+    fi
+    now_gc=$(mono_s)
+    gfile="${RUN_DIR}/slot_${sid}.gone_since"
+    g0=$(cat "$gfile" 2>/dev/null || echo 0)
+    if ! is_uint "$g0" || [ "$g0" -eq 0 ]; then
+        echo "$now_gc" > "$gfile"
+        return 0
+    fi
+    [ $((now_gc - g0)) -lt 180 ] && return 0
+    rm -f "$gfile"
+    return 1
 }
 
 # Reclaim slot ONLY when interface is removed from UCI & ubus AND has ZERO active conntrack flows!
@@ -947,11 +1239,13 @@ gc_stale_slots() {
         in_live=0
         case " $all_live " in *" $s_ifc "*) in_live=1 ;; esac
         if [ -n "$in_uci" ] || [ "$in_live" = "1" ]; then
+            rm -f "${RUN_DIR}/slot_${s_id}.gone_since"
             printf '%s=%s\n' "$s_ifc" "$s_id" >> "$tmp_sl"
         elif slot_has_active_conntrack "$s_id"; then
             # Defer reclamation until active conntrack entries bearing this slot mark expire!
             printf '%s=%s\n' "$s_ifc" "$s_id" >> "$tmp_sl"
         else
+            rm -f "${RUN_DIR}/slot_${s_id}.gone_since"
             changed=1
             log_evt "slot_reclaimed iface=$s_ifc slot=$s_id"
         fi
@@ -1021,10 +1315,10 @@ discover_wans() {
     all_ifaces=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null)
     ordered=""
     for i in $all_ifaces; do
-        case "$i" in wan|wan[0-9]|wan_*) ordered="$ordered $i" ;; esac
+        case "$i" in wan|wan[0-9]*|wan_*) ordered="$ordered $i" ;; esac
     done
     for i in $all_ifaces; do
-        case "$i" in wan|wan[0-9]|wan_*) continue ;; esac
+        case "$i" in wan|wan[0-9]*|wan_*) continue ;; esac
         ordered="$ordered $i"
     done
 
@@ -1429,9 +1723,16 @@ probe_one_wan() {
     ok1=$(cat "$pdir/r1" 2>/dev/null); [ "$ok1" = "1" ] || ok1=0
     ok2=$(cat "$pdir/r2" 2>/dev/null); [ "$ok2" = "1" ] || ok2=0
     ok3=$(cat "$pdir/r3" 2>/dev/null); [ "$ok3" = "1" ] || ok3=0
+    # Fallback HTTPS probe if ISP blocks ICMP while HTTPS works (prevents false DOWN on ICMP-filtered 5G/FTTH!)
+    if [ "$ok1" = "1" ] && [ "$ok2" = "0" ] && [ "$ok3" = "0" ]; then
+        if curl -4 --interface "$bind_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null; then
+            ok2=1
+        fi
+    fi
     score=$((ok1 + ok2 + ok3))
     rtt=$(awk -F'time=' '/time=/{split($2,a," "); printf "%.1f", a[1]; exit}' "$pdir/p1" 2>/dev/null)
     [ -z "$rtt" ] && rtt=$(awk -F'time=' '/time=/{split($2,a," "); printf "%.1f", a[1]; exit}' "$pdir/p2" 2>/dev/null)
+    [ -z "$rtt" ] && [ "$ok1" = "1" ] && rtt="50.0"
     [ -z "$rtt" ] && rtt="999"
 
     if [ "$score" -ge 2 ]; then
@@ -1477,10 +1778,34 @@ check_duplicate_public_ips() {
         fi
         (
             pub=""
-            if ip route get 1.1.1.1 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
-                pub=$(curl -4 --interface "$ip4" --connect-timeout 3 --max-time 3 -sS https://api.ipify.org 2>/dev/null | tr -d ' \r\n')
+            bind_if="$ip4"
+            dup_local=$(printf '%s\n' "$WAN_LIST" | awk -F'|' -v ip="$ip4" '$15=="1" && $4==ip {c++} END{print c+0}')
+            route_ok=0
+            if [ "${dup_local:-0}" -gt 1 ]; then
+                bind_if="$dev"
+                ip route show table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
+            else
+                ip route get 1.1.1.1 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
+            fi
+            # Mesh/Loop Self-ID check against RFC1918 gateway
+            if [ -n "$SELF_ID" ] && [ "$gw4" != "0.0.0.0" ]; then
+                case "$gw4" in
+                    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
+                        rid=$(curl -4 --interface "$bind_if" --connect-timeout 1 --max-time 1 -sS "http://${gw4}/.mwan_self_id" 2>/dev/null | tr -d ' \r\n')
+                        if [ -n "$rid" ] && [ "$rid" = "$SELF_ID" ]; then
+                            echo "1" > "$RUN_DIR/wan_${idx}.self_loop"
+                            log_evt "WARN self_loop_detected iface=$iface slot=$idx dev=$dev gw=$gw4"
+                        else
+                            echo "0" > "$RUN_DIR/wan_${idx}.self_loop"
+                        fi
+                        ;;
+                    *) echo "0" > "$RUN_DIR/wan_${idx}.self_loop" ;;
+                esac
+            fi
+            if [ "$route_ok" = "1" ]; then
+                pub=$(curl -4 --interface "$bind_if" --connect-timeout 3 --max-time 3 -sS https://api.ipify.org 2>/dev/null | tr -d ' \r\n')
                 if ! is_ipv4 "$pub"; then
-                    pub=$(curl -4 --interface "$ip4" --connect-timeout 3 --max-time 3 -sS http://checkip.amazonaws.com 2>/dev/null | tr -d ' \r\n')
+                    pub=$(curl -4 --interface "$bind_if" --connect-timeout 3 --max-time 3 -sS http://checkip.amazonaws.com 2>/dev/null | tr -d ' \r\n')
                 fi
             fi
             if is_ipv4 "$pub"; then
@@ -1604,6 +1929,84 @@ setup_dnsmasq_banking() {
     fi
 }
 
+# 3-layer Asymmetric Auto-Weighting: UCI Benchmark > Passive Peak EWMA > Hardware Prior + Damped Congestion Penalty
+update_passive_throughput_and_weights() {
+    now_wt=$(mono_s)
+    prev_wt_ts=$(cat "$RUN_DIR/last_rx_sample_ts" 2>/dev/null || echo 0)
+    dt_wt=0
+    if is_uint "$prev_wt_ts" && [ "$prev_wt_ts" -gt 0 ] && [ "$now_wt" -gt "$prev_wt_ts" ]; then
+        dt_wt=$((now_wt - prev_wt_ts))
+    fi
+    echo "$now_wt" > "$RUN_DIR/last_rx_sample_ts"
+
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] && continue
+        wkind=$(classify_wan_kind "$iface" "$dev")
+        echo "$wkind" > "$RUN_DIR/wan_${idx}.wan_kind"
+
+        # 1) Passive RX throughput EWMA (only updates on real load >= 5 Mbps!)
+        cur_rx=$(cat "/sys/class/net/${dev}/statistics/rx_bytes" 2>/dev/null || echo 0)
+        is_uint "$cur_rx" || cur_rx=0
+        prev_rx=$(cat "$RUN_DIR/wan_${idx}.prev_rx" 2>/dev/null || echo "")
+        echo "$cur_rx" > "$RUN_DIR/wan_${idx}.prev_rx"
+        peak_mbps=$(cat "$RUN_DIR/wan_${idx}.peak_mbps" 2>/dev/null || echo 0)
+        is_uint "$peak_mbps" || peak_mbps=0
+        if [ "$dt_wt" -gt 0 ] && [ "$dt_wt" -le 30 ] && is_uint "$prev_rx" && [ "$cur_rx" -gt "$prev_rx" ]; then
+            cur_mbps=$(awk -v d="$((cur_rx - prev_rx))" -v dt="$dt_wt" 'BEGIN{printf "%d", (d * 8) / (dt * 1000000)}')
+            if is_uint "$cur_mbps" && [ "$cur_mbps" -ge 5 ] && [ "$cur_mbps" -le 10000 ]; then
+                if [ "$peak_mbps" -eq 0 ] || [ "$cur_mbps" -gt "$peak_mbps" ]; then
+                    peak_mbps=$(awk -v c="$cur_mbps" -v p="$peak_mbps" 'BEGIN{if(p==0) printf "%d", c; else printf "%d", c*0.35 + p*0.65}')
+                    echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
+                fi
+            fi
+        fi
+
+        # 2) Baseline RTT & Damped Congestion Detection (never raw RTT-inverse!)
+        sc=$(cat "$RUN_DIR/wan_${idx}.score" 2>/dev/null || echo 3)
+        rtt=$(cat "$RUN_DIR/wan_${idx}.rtt" 2>/dev/null || echo 0)
+        base_rtt=$(cat "$RUN_DIR/wan_${idx}.base_rtt" 2>/dev/null || echo 0)
+        if [ "$sc" = "3" ]; then
+            new_base=$(awk -v r="$rtt" -v b="$base_rtt" 'BEGIN{rv=r+0; bv=b+0; if(rv>0 && rv<900){if(bv<=0) printf "%.1f", rv; else printf "%.1f", rv*0.15 + bv*0.85} else printf "%.1f", bv}')
+            echo "$new_base" > "$RUN_DIR/wan_${idx}.base_rtt"
+            base_rtt="$new_base"
+        fi
+        is_cong_now=$(awk -v sc="$sc" -v r="$rtt" -v b="$base_rtt" 'BEGIN{rv=r+0; bv=b+0; thr=(bv*3 > 150) ? bv*3 : 150; if((sc+0)==2 || (rv>thr && rv<999)) print 1; else print 0}')
+        cong_flag=0
+        if [ "$is_cong_now" = "1" ]; then
+            cs0=$(cat "$RUN_DIR/wan_${idx}.cong_since" 2>/dev/null || echo 0)
+            is_uint "$cs0" && [ "$cs0" -gt 0 ] || { echo "$now_wt" > "$RUN_DIR/wan_${idx}.cong_since"; cs0="$now_wt"; }
+            [ $((now_wt - cs0)) -ge 20 ] && cong_flag=1
+        else
+            rm -f "$RUN_DIR/wan_${idx}.cong_since"
+        fi
+
+        # 3) Effective capacity (Benchmark > Passive Peak > Hardware Prior)
+        prior_mbps=$(estimate_hw_prior_mbps "$wkind" "$dev")
+        bench_mbps=$(get_wan_bench_mbps "$iface")
+        cap_mbps="$prior_mbps"
+        wsrc="hw_prior"
+        if [ "$bench_mbps" -gt 0 ]; then
+            cap_mbps="$bench_mbps"
+            wsrc="benchmark"
+        elif [ "$peak_mbps" -ge 15 ]; then
+            cap_mbps="$peak_mbps"
+            wsrc="passive_peak"
+        fi
+        if [ "$cong_flag" = "1" ] && [ "$cap_mbps" -gt 20 ]; then
+            cap_mbps=$((cap_mbps / 2))
+            wsrc="${wsrc}+damped"
+        fi
+        echo "$cap_mbps" > "$RUN_DIR/wan_${idx}.cap_mbps"
+        if [ "$WEIGHT_MODE" = "manual" ]; then
+            echo "manual" > "$RUN_DIR/wan_${idx}.weight_source"
+        else
+            echo "$wsrc" > "$RUN_DIR/wan_${idx}.weight_source"
+        fi
+    done <<EOF_AWT
+$WAN_LIST
+EOF_AWT
+}
+
 compute_active_picks() {
     tmp_up="${RUN_DIR}/up_list"
     tmp_bal="${RUN_DIR}/bal_list"
@@ -1614,8 +2017,9 @@ compute_active_picks() {
         [ -f "$RUN_DIR/wan_${idx}.tbl_conflict" ] && continue
         st=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
         dup=$(cat "$RUN_DIR/wan_${idx}.dup_standby" 2>/dev/null || echo "0")
+        sloop=$(cat "$RUN_DIR/wan_${idx}.self_loop" 2>/dev/null || echo "0")
         rtt=$(cat "$RUN_DIR/wan_${idx}.rtt" 2>/dev/null || echo "999")
-        if [ "$ubus_up" = "1" ] && [ "$st" = "UP" ]; then
+        if [ "$ubus_up" = "1" ] && [ "$st" = "UP" ] && [ "$sloop" != "1" ]; then
             printf '%s|%s|%s|%s|%s|%s|%s\n' "$idx" "$iface" "$dev" "$mark_hex" "$dup" "$wt" "$rtt" >> "$tmp_up"
         fi
     done <<EOF_WL4
@@ -1628,6 +2032,73 @@ EOF_WL4
         [ ! -s "$tmp_bal" ] && cp "$tmp_up" "$tmp_bal"
     fi
     BAL_COUNT=0; [ -f "$tmp_bal" ] && BAL_COUNT=$(wc -l < "$tmp_bal")
+
+    # Compute normalized eff_weight (1..20, sum <= 32) and exact target_share_pct for every WAN!
+    while IFS='|' read -r idx iface dev rest; do
+        [ -z "$idx" ] && continue
+        echo "0" > "$RUN_DIR/wan_${idx}.target_share_pct"
+    done <<EOF_ZS
+$WAN_LIST
+EOF_ZS
+
+    NEW_WEIGHT_SIG=""
+    if [ "$BAL_COUNT" -gt 0 ]; then
+        raw_wt_file="${RUN_DIR}/raw_eff_wt"
+        rm -f "$raw_wt_file"
+        min_cap=999999
+        while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
+            [ -z "$uidx" ] && continue
+            ucap=$(cat "$RUN_DIR/wan_${uidx}.cap_mbps" 2>/dev/null || echo 100)
+            is_uint "$ucap" && [ "$ucap" -ge 10 ] || ucap=100
+            [ "$ucap" -lt "$min_cap" ] && min_cap="$ucap"
+        done < "$tmp_bal"
+        [ "$min_cap" -ge 10 ] && [ "$min_cap" -lt 999999 ] || min_cap=100
+
+        sum_raw=0
+        while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
+            [ -z "$uidx" ] && continue
+            if [ "$WEIGHT_MODE" = "manual" ]; then
+                ew="$uwt"
+                is_uint "$ew" || ew=1
+                [ "$ew" -lt 1 ] && ew=1
+                [ "$ew" -gt 20 ] && ew=20
+            else
+                ucap=$(cat "$RUN_DIR/wan_${uidx}.cap_mbps" 2>/dev/null || echo 100)
+                is_uint "$ucap" && [ "$ucap" -ge 10 ] || ucap=100
+                ew=$(awk -v c="$ucap" -v m="$min_cap" 'BEGIN{v=int((c/m)+0.5); if(v<1) v=1; if(v>20) v=20; print v}')
+            fi
+            sum_raw=$((sum_raw + ew))
+            printf '%s|%s|%s|%s|%s|%s|%s\n' "$uidx" "$uiface" "$udev" "$umark" "$udup" "$ew" "$urtt" >> "$raw_wt_file"
+        done < "$tmp_bal"
+
+        # Scale proportionally if total vmap slots > 32 so nftables vmap stays ultra-compact even with 14 WANs
+        tmp_bal2="${RUN_DIR}/bal_list.scaled"
+        rm -f "$tmp_bal2"
+        tot_eff=0
+        while IFS='|' read -r uidx uiface udev umark udup ew urtt; do
+            [ -z "$uidx" ] && continue
+            if [ "$sum_raw" -gt 32 ]; then
+                ew=$(awk -v w="$ew" -v s="$sum_raw" 'BEGIN{v=int((w*32/s)+0.5); if(v<1) v=1; print v}')
+            fi
+            echo "$ew" > "$RUN_DIR/wan_${uidx}.eff_weight"
+            tot_eff=$((tot_eff + ew))
+            NEW_WEIGHT_SIG="${NEW_WEIGHT_SIG}${uidx}:${ew};"
+            printf '%s|%s|%s|%s|%s|%s|%s\n' "$uidx" "$uiface" "$udev" "$umark" "$udup" "$ew" "$urtt" >> "$tmp_bal2"
+        done < "$raw_wt_file"
+        [ -f "$tmp_bal2" ] && mv "$tmp_bal2" "$tmp_bal"
+        rm -f "$raw_wt_file"
+
+        if [ "$MODE" = "failover" ]; then
+            first_fo=$(head -n1 "$tmp_bal" | cut -d'|' -f1)
+            [ -n "$first_fo" ] && echo "100" > "$RUN_DIR/wan_${first_fo}.target_share_pct"
+        elif [ "$tot_eff" -gt 0 ]; then
+            while IFS='|' read -r uidx uiface udev umark udup ew urtt; do
+                [ -z "$uidx" ] && continue
+                pct=$(awk -v w="$ew" -v t="$tot_eff" 'BEGIN{printf "%d", (w*100/t)+0.5}')
+                echo "$pct" > "$RUN_DIR/wan_${uidx}.target_share_pct"
+            done < "$tmp_bal"
+        fi
+    fi
 
     BEST_BANK_IDX=""
     BEST_GAME_IDX=""
@@ -1674,7 +2145,7 @@ emit_balanced_rule_expr() {
         [ -z "$uidx" ] && continue
         is_uint "$uwt" || uwt=1
         [ "$uwt" -lt 1 ] && uwt=1
-        [ "$uwt" -gt 10 ] && uwt=10
+        [ "$uwt" -gt 20 ] && uwt=20
         c=0
         while [ "$c" -lt "$uwt" ]; do
             [ -n "$vmap_entries" ] && vmap_entries="${vmap_entries}, "
@@ -1684,7 +2155,14 @@ emit_balanced_rule_expr() {
         done
     done < "$RUN_DIR/bal_list"
     if [ "$slot" -gt 1 ]; then
-        echo "numgen inc mod ${slot} vmap { ${vmap_entries} }"
+        if [ "$MODE" = "pcc" ] && nft_supports_jhash; then
+            echo "jhash ip saddr . ip daddr mod ${slot} vmap { ${vmap_entries} }"
+        elif [ "$MODE" = "pcc_ports" ] && nft_supports_jhash; then
+            printf 'meta l4proto { tcp, udp } jhash ip saddr . ip daddr . th sport . th dport mod %s vmap { %s }\n' "$slot" "$vmap_entries"
+            printf 'jhash ip saddr . ip daddr mod %s vmap { %s }\n' "$slot" "$vmap_entries"
+        else
+            echo "numgen inc mod ${slot} vmap { ${vmap_entries} }"
+        fi
     else
         first_idx=$(head -n1 "$RUN_DIR/bal_list" | cut -d'|' -f1)
         echo "jump ${target_prefix}${first_idx}"
@@ -1852,6 +2330,7 @@ build_and_apply_nft() {
     lan_elems=$(format_ifname_set "$LAN_DEVS")
     game_elems=$(format_ip_set "$GAME_HOSTS")
     bank_elems=$(format_ip_set "$BANKING_HOSTS")
+    wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
     bal_expr=$(emit_balanced_rule_expr)
 
     saved_bank_ips=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u | tr '\n' ' ')
@@ -1870,6 +2349,11 @@ build_and_apply_nft() {
         echo "        type ipv4_addr"
         echo "        flags interval"
         echo "        elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 }"
+        echo "    }"
+        echo "    set wg_endpoints {"
+        echo "        type ipv4_addr"
+        echo "        size 256"
+        [ -n "$wg_ep_elems" ] && echo "        elements = { ${wg_ep_elems} }"
         echo "    }"
         echo "    set banking_v4 {"
         echo "        type ipv4_addr"
@@ -1916,6 +2400,13 @@ build_and_apply_nft() {
             echo "        update @sticky_wan${idx} { ip saddr }"
             echo "        jump select_wan${idx}"
             echo "    }"
+            echo "    chain pick_pin_wan${idx} {"
+            if [ -f "$RUN_DIR/up_list" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$RUN_DIR/up_list"; then
+                echo "        jump select_wan${idx}"
+            else
+                echo "        jump pick_balanced"
+            fi
+            echo "    }"
         done <<EOF_S1
 $WAN_LIST
 EOF_S1
@@ -1956,7 +2447,9 @@ EOF_S1
         echo "    }"
 
         echo "    chain pick_balanced {"
-        echo "        ${bal_expr}"
+        printf '%s\n' "$bal_expr" | while IFS= read -r bline; do
+            [ -n "$bline" ] && echo "        ${bline}"
+        done
         echo "    }"
 
         echo "    chain mwan_inbound {"
@@ -1986,6 +2479,7 @@ EOF_S2R
         echo "        iifname != @lan_devs return"
         echo "        meta mark ${PASSWALL_MARK} return"
         echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+        echo "        ip daddr @wg_endpoints return"
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
             [ -z "$idx" ] && continue
             echo "        ct direction reply ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
@@ -2000,13 +2494,13 @@ EOF_S3A
 $WAN_LIST
 EOF_S3B
         echo "        ct mark & 0x0f000000 == 0x0f000000 counter meta mark set meta mark & 0xf0ffffff | 0x0f000000 return"
-        if [ -f "$RUN_DIR/bal_list" ]; then
-            while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
-                [ -z "$uidx" ] && continue
-                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @dev_pin_wan${uidx} counter jump select_wan${uidx}"
-                echo "        ct mark & 0x0f000000 != 0 return"
-            done < "$RUN_DIR/bal_list"
-        fi
+        while IFS='|' read -r idx iface dev rest; do
+            [ -z "$idx" ] && continue
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @dev_pin_wan${idx} counter jump pick_pin_wan${idx}"
+            echo "        ct mark & 0x0f000000 != 0 return"
+        done <<EOF_PINS
+$WAN_LIST
+EOF_PINS
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @banking_hosts counter jump pick_banking"
         echo "        ct mark & 0x0f000000 != 0 return"
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
@@ -2026,6 +2520,7 @@ EOF_S3B
         echo "        type route hook output priority mangle + 5; policy accept;"
         echo "        meta mark ${PASSWALL_MARK} return"
         echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+        echo "        ip daddr @wg_endpoints return"
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
             [ -z "$idx" ] && continue
             echo "        ct direction reply ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
@@ -2045,7 +2540,10 @@ EOF_S4
 
     if nft -c -f "$NFT_FULL" 2>>"$LOG_FILE"; then
         if nft -f "$NFT_FULL" 2>>"$LOG_FILE"; then
-            log_evt "policy_commit_full ok=1 mode=$MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
+            [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+            LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
+            LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            log_evt "policy_commit_full ok=1 mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
         else
             POLICY_OK=0
             log_evt "ERROR nft_apply_full_failed"
@@ -2076,6 +2574,7 @@ update_policy_atomic() {
     setup_wan_routing
     compute_active_picks
     bal_expr=$(emit_balanced_rule_expr)
+    wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
 
     if ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
         build_and_apply_nft || return 1
@@ -2089,6 +2588,8 @@ update_policy_atomic() {
         echo "flush chain ip doanduy_mwan pick_banking"
         echo "flush chain ip doanduy_mwan pick_game"
         echo "flush chain ip doanduy_mwan pick_balanced"
+        echo "flush set ip doanduy_mwan wg_endpoints"
+        [ -n "$wg_ep_elems" ] && echo "add element ip doanduy_mwan wg_endpoints { ${wg_ep_elems} }"
 
         if [ "${TBL115_OWNED:-0}" = "1" ]; then
             echo "add rule ip doanduy_mwan select_all_down meta mark set meta mark & 0xf0ffffff | 0x0f000000"
@@ -2106,6 +2607,12 @@ update_policy_atomic() {
             echo "flush set ip doanduy_mwan dev_pin_wan${idx}"
             pin_elems=$(format_ip_set "$(get_slot_pinned_ips "$iface")")
             [ -n "$pin_elems" ] && echo "add element ip doanduy_mwan dev_pin_wan${idx} { ${pin_elems} }"
+            echo "flush chain ip doanduy_mwan pick_pin_wan${idx}"
+            if [ -f "$RUN_DIR/up_list" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$RUN_DIR/up_list"; then
+                echo "add rule ip doanduy_mwan pick_pin_wan${idx} jump select_wan${idx}"
+            else
+                echo "add rule ip doanduy_mwan pick_pin_wan${idx} jump pick_balanced"
+            fi
         done <<EOF_PDELTA
 $WAN_LIST
 EOF_PDELTA
@@ -2130,14 +2637,19 @@ EOF_PDELTA
             echo "add rule ip doanduy_mwan pick_game jump select_all_down"
         fi
 
-        echo "add rule ip doanduy_mwan pick_balanced ${bal_expr}"
+        printf '%s\n' "$bal_expr" | while IFS= read -r bline; do
+            [ -n "$bline" ] && echo "add rule ip doanduy_mwan pick_balanced ${bline}"
+        done
     } > "$NFT_DELTA"
 
     if nft -c -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
         if nft -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
+            [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
             POLICY_OK=1
             APPLY_SEQ=$((APPLY_SEQ + 1))
-            log_evt "policy_commit_atomic ok=1 reason=$reason mode=$MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
+            LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
+            LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            log_evt "policy_commit_atomic ok=1 reason=$reason mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
         else
             POLICY_OK=0
             log_evt "ERROR nft_apply_delta_failed reason=$reason"
@@ -2163,6 +2675,28 @@ EOF_PDELTA
 write_status_json() {
     ensure_run_dir
     now_iso=$(date -Iseconds)
+    agg_state="down"
+    if [ "${UP_COUNT:-0}" -gt 0 ]; then
+        if [ "$MODE" = "failover" ]; then
+            agg_state="failover"
+        elif [ "${BAL_COUNT:-0}" -ge 2 ]; then
+            agg_state="aggregating"
+        else
+            agg_state="solo"
+        fi
+    fi
+    jhash_ok=0
+    nft_supports_jhash && jhash_ok=1
+    sched="numgen"
+    if [ "$MODE" = "failover" ] || [ "${BAL_COUNT:-0}" -le 1 ]; then
+        sched="primary"
+    elif [ "$MODE" = "pcc" ] && [ "$jhash_ok" = "1" ]; then
+        sched="jhash_l3"
+    elif [ "$MODE" = "pcc_ports" ] && [ "$jhash_ok" = "1" ]; then
+        sched="jhash_l4"
+    fi
+    first_bal_idx=$(head -n1 "$RUN_DIR/bal_list" 2>/dev/null | cut -d'|' -f1)
+
     json_init
     json_add_boolean "running" 1
     json_add_boolean "policy_ok" "${POLICY_OK:-0}"
@@ -2171,6 +2705,12 @@ write_status_json() {
     json_add_string "sha256" "$SCRIPT_SHA"
     json_add_string "updated" "$now_iso"
     json_add_string "mode" "$MODE"
+    json_add_string "agg_state" "$agg_state"
+    json_add_string "weight_mode" "$WEIGHT_MODE"
+    json_add_boolean "allow_wg_wans" "$([ "$ALLOW_WG_WANS" = "1" ] && echo 1 || echo 0)"
+    json_add_string "scheduler" "$sched"
+    json_add_boolean "jhash_supported" "$jhash_ok"
+    json_add_int "active_slots" "${BAL_COUNT:-0}"
     json_add_string "setup_phase" "${SETUP_PHASE:-active}"
     json_add_string "ipv6_mode" "$IPV6_MODE"
     json_add_string "bitmask" "0x0f000000"
@@ -2197,18 +2737,55 @@ write_status_json() {
         sc=$(cat "$RUN_DIR/wan_${idx}.score" 2>/dev/null || echo "0")
         pub=$(cat "$RUN_DIR/wan_${idx}.pubip" 2>/dev/null || echo "")
         dup=$(cat "$RUN_DIR/wan_${idx}.dup_standby" 2>/dev/null || echo "0")
+        sloop=$(cat "$RUN_DIR/wan_${idx}.self_loop" 2>/dev/null || echo "0")
+        wkind=$(cat "$RUN_DIR/wan_${idx}.wan_kind" 2>/dev/null || classify_wan_kind "$iface" "$dev")
+        eff_wt=$(cat "$RUN_DIR/wan_${idx}.eff_weight" 2>/dev/null || echo "${wt:-1}")
+        cap_m=$(cat "$RUN_DIR/wan_${idx}.cap_mbps" 2>/dev/null || echo "0")
+        wsrc=$(cat "$RUN_DIR/wan_${idx}.weight_source" 2>/dev/null || echo "$WEIGHT_MODE")
+        tpct=$(cat "$RUN_DIR/wan_${idx}.target_share_pct" 2>/dev/null || echo "0")
         rxb=$(cat "/sys/class/net/${dev}/statistics/rx_bytes" 2>/dev/null || echo "0")
         txb=$(cat "/sys/class/net/${dev}/statistics/tx_bytes" 2>/dev/null || echo "0")
+
+        wrole="down"; wreason="link_down"
+        if [ -f "$RUN_DIR/wan_${idx}.tbl_conflict" ]; then
+            wrole="down"; wreason="tbl_conflict"
+        elif [ "$sloop" = "1" ]; then
+            wrole="blocked_loop"; wreason="self_loop"
+        elif [ "$ubus_up" != "1" ]; then
+            wrole="down"; wreason="link_down"
+        elif [ "$st" != "UP" ]; then
+            wrole="down"; wreason="probe_failed"
+        elif [ "$dup" = "1" ] && [ "${BAL_COUNT:-0}" -ge 1 ]; then
+            wrole="standby_dup_ip"; wreason="dup_public_ip"
+        elif [ "$MODE" = "failover" ]; then
+            if [ "$idx" = "$first_bal_idx" ]; then
+                wrole="active_primary"; wreason="failover_mode"
+            else
+                wrole="standby_failover"; wreason="failover_mode"
+            fi
+        elif [ "${BAL_COUNT:-0}" -ge 2 ]; then
+            wrole="aggregating"; wreason="ok"
+        else
+            wrole="solo"; wreason="single_wan_only"
+        fi
+
         json_add_object ""
         json_add_int "id" "$idx"
         json_add_string "iface" "$iface"
         json_add_string "dev" "$dev"
+        json_add_string "wan_kind" "$wkind"
         json_add_string "ip" "$ip4"
         json_add_int "mask" "${mask:-32}"
         json_add_string "gw" "$gw4"
         json_add_string "pub_ip" "$pub"
         json_add_int "dup_standby" "${dup:-0}"
         json_add_int "weight" "${wt:-1}"
+        json_add_int "eff_weight" "${eff_wt:-1}"
+        json_add_int "cap_mbps" "${cap_m:-0}"
+        json_add_string "weight_source" "$wsrc"
+        json_add_int "target_share_pct" "${tpct:-0}"
+        json_add_string "role" "$wrole"
+        json_add_string "reason" "$wreason"
         json_add_int "table_data" "$tbl_d"
         json_add_int "table_probe" "$tbl_p"
         json_add_string "mark" "$mark_hex"
@@ -2241,6 +2818,8 @@ cleanup_locked() {
         done < "$OWNED_TABLES"
         rm -f "$OWNED_TABLES"
     fi
+    cleanup_auto_dyn_ifaces
+    rm -f "$SELF_ID_FILE"
     confdir=$(get_dnsmasq_confdir)
     if [ -f "${confdir}/${DNSMASQ_CONF_NAME}" ]; then
         rm -f "${confdir}/${DNSMASQ_CONF_NAME}"
@@ -2250,9 +2829,11 @@ cleanup_locked() {
           "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
           "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
           "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
-          "$RUN_DIR/startup_ft_reconciled" "$RUN_DIR/up_list" "$RUN_DIR/bal_list" \
-          "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_*
+          "$RUN_DIR/startup_ft_reconciled" "$RUN_DIR/up_list" "$RUN_DIR/bal_list" "$RUN_DIR/nft_jhash_ok" \
+          "$RUN_DIR/last_rx_sample_ts" \
+          "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_* "$RUN_DIR"/slot_* "$RUN_DIR"/sta_down_*
     rm -rf "$RUN_DIR"/probe_*
+    [ -x /usr/libexec/rpcd/doanduy.mwan ] && /usr/libexec/rpcd/doanduy.mwan usage_flush >/dev/null 2>&1 || true
     restore_mwan_system_state || true
     [ "$had_state" = "1" ] && log_evt "mwan_stopped clean=yes version=$VERSION"
 }
@@ -2280,11 +2861,14 @@ daemon_init_step() {
         return 2
     fi
     SETUP_PHASE="discovering_wans"
+    init_self_id
     prepare_mwan_system_state
     wake_idle_wan_ifaces
+    auto_attach_orphan_uplinks
     discover_wans
     ensure_wan_ifaces_in_zone 1
     apply_mwan_rps_tuning
+    update_passive_throughput_and_weights
     if auto_shift_lan_if_collided; then
         SETUP_PHASE="shifting_lan_ip"
     fi
@@ -2299,6 +2883,7 @@ daemon_init_step() {
         echo "0" > "$RUN_DIR/wan_${idx}.oks"
         echo "0" > "$RUN_DIR/wan_${idx}.up_since"
         echo "0" > "$RUN_DIR/wan_${idx}.dup_standby"
+        echo "0" > "$RUN_DIR/wan_${idx}.self_loop"
     done <<EOF_INIT
 $WAN_LIST
 EOF_INIT
@@ -2336,7 +2921,7 @@ EOF_INIT2
     fi
     setup_dnsmasq_banking || true
     LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
-    LAST_STRUCT_SIG="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
+    LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
             uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
@@ -2347,6 +2932,12 @@ EOF_INIT2
         [ -n "$startup_down_slots" ] && purge_dead_wan_flows "startup_probe_down" "$startup_down_slots" "0" || true
     fi
     [ "$SETUP_PHASE" != "shifting_lan_ip" ] && SETUP_PHASE="active"
+    now_init=$(mono_s)
+    if [ $((now_init - ${LAST_USAGE_TICK:-0})) -ge 60 ]; then
+        LAST_USAGE_TICK="$now_init"
+        [ -x /usr/libexec/rpcd/doanduy.mwan ] && /usr/libexec/rpcd/doanduy.mwan usage_tick >/dev/null 2>&1 || true
+    fi
+
     write_status_json
     return 0
 }
@@ -2370,7 +2961,7 @@ daemon_tick_step() {
         [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] && echo "1" > "$RUN_DIR/need_fw4_purge"
         [ "$prev_ipv6" != "$IPV6_MODE" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
         setup_dnsmasq_banking || true
-        cur_struct_sig="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
+        cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
         if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
             need_full_rebuild=1
         else
@@ -2388,9 +2979,9 @@ daemon_tick_step() {
         [ "$IPV6_MODE" = "block_leak" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
     fi
 
+    auto_attach_orphan_uplinks
     discover_wans
     ensure_wan_ifaces_in_zone 0
-    apply_mwan_rps_tuning
     if auto_shift_lan_if_collided; then
         SETUP_PHASE="shifting_lan_ip"
     else
@@ -2399,7 +2990,7 @@ daemon_tick_step() {
     cur_full_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
     cur_slot_dev_sig=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
     LAST_FULL_SIG="$cur_full_sig"
-    LAST_STRUCT_SIG="${MODE}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${cur_slot_dev_sig}"
+    LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${cur_slot_dev_sig}"
 
     # Fail-closed init for late-arriving WAN slots BEFORE nft rebuild!
     has_new_pending=0
@@ -2411,6 +3002,7 @@ daemon_tick_step() {
             echo "0" > "$RUN_DIR/wan_${idx}.oks"
             echo "0" > "$RUN_DIR/wan_${idx}.up_since"
             echo "0" > "$RUN_DIR/wan_${idx}.dup_standby"
+            echo "0" > "$RUN_DIR/wan_${idx}.self_loop"
             has_new_pending=1
         fi
     done <<EOF_PEND
@@ -2419,6 +3011,7 @@ EOF_PEND
 
     if [ "$cur_slot_dev_sig" != "$LAST_SLOT_DEV_SIG" ]; then
         LAST_SLOT_DEV_SIG="$cur_slot_dev_sig"
+        apply_mwan_rps_tuning
         need_full_rebuild=1
         log_evt "link_event topology_or_dev_changed sig=$cur_slot_dev_sig"
     elif [ "$cur_full_sig" != "$prev_full_sig" ]; then
@@ -2430,6 +3023,8 @@ EOF_PEND
 
     setup_wan_routing
     probe_all_wans_parallel
+    update_passive_throughput_and_weights
+    check_mwan_sta_watchdog
 
     # Promote newly discovered PENDING slots to UP only after probe passes (fail-closed!)
     if [ "$has_new_pending" = "1" ]; then
@@ -2570,6 +3165,19 @@ EOF_TK
         fi
     done
 
+    # Auto-weight damped policy commit (only if eff_weight vector changed AND >=60s cooldown)
+    if [ "$WEIGHT_MODE" = "auto" ] && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ]; then
+        compute_active_picks
+        if [ -n "$NEW_WEIGHT_SIG" ] && [ "$NEW_WEIGHT_SIG" != "$LAST_WEIGHT_SIG" ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 60 ]; then
+            update_policy_atomic "auto_weight_rebalance" "0" "" || true
+        fi
+    fi
+
+    if [ $((now - ${LAST_USAGE_TICK:-0})) -ge 60 ]; then
+        LAST_USAGE_TICK="$now"
+        [ -x /usr/libexec/rpcd/doanduy.mwan ] && /usr/libexec/rpcd/doanduy.mwan usage_tick >/dev/null 2>&1 || true
+    fi
+
     write_status_json
 }
 
@@ -2607,7 +3215,13 @@ run_daemon() {
             WAKE_REQ=0
             continue
         fi
-        sleep "$PROBE_INTERVAL" 8>&- &
+        eff_sleep="$PROBE_INTERVAL"
+        if [ "${UP_COUNT:-0}" -ge 7 ] && [ "$eff_sleep" -lt 4 ]; then
+            eff_sleep=4
+        elif [ "${UP_COUNT:-0}" -ge 4 ] && [ "$eff_sleep" -lt 3 ]; then
+            eff_sleep=3
+        fi
+        sleep "$eff_sleep" 8>&- &
         spid=$!
         wait "$spid" 2>/dev/null || true
         kill "$spid" 2>/dev/null || true

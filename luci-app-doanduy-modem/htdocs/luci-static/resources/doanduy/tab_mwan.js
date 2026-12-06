@@ -1,4 +1,4 @@
-// DOANDUY Auto Multi-WAN & Bandwidth Aggregation Tab (v2.4.0 - Strict TextNode XSS-Safe)
+// DOANDUY Auto Multi-WAN & Bandwidth Aggregation Tab (v2.9.0 - Strict TextNode XSS-Safe)
 'use strict';
 'require baseclass';
 'require rpc';
@@ -7,14 +7,53 @@
 var callMwanStatus    = rpc.declare({ object: 'doanduy.mwan', method: 'status', expect: {} });
 var callMwanToggle    = rpc.declare({ object: 'doanduy.mwan', method: 'toggle', params: ['enabled'], expect: {} });
 var callMwanSetMode   = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode'], expect: {} });
-var callMwanSetWeights = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weights'], expect: {} });
-var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'ipv6_mode', 'mss_clamp', 'auto_lan_shift', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights'], expect: {} });
+var callMwanSetWMode  = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weight_mode'], expect: {} });
+var callMwanSetWeights = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weight_mode', 'weights'], expect: {} });
+var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'weight_mode', 'allow_wg_wans', 'ipv6_mode', 'mss_clamp', 'auto_lan_shift', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights'], expect: {} });
 var callMwanScanWifi  = rpc.declare({ object: 'doanduy.mwan', method: 'scanWifi', expect: {} });
-var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption', 'bssid'], expect: {} });
+var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption', 'bssid', 'channel'], expect: {} });
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
 var callAccessList    = rpc.declare({ object: 'doanduy.mwan', method: 'accessList', expect: {} });
 var callAccessSet     = rpc.declare({ object: 'doanduy.mwan', method: 'accessSet', params: ['mac', 'name', 'mode', 'sched_start', 'sched_end', 'pin_wan'], expect: {} });
 var callMwanDiagBundle = rpc.declare({ object: 'doanduy.mwan', method: 'diagBundle', expect: {} });
+var callMwanNetMatrix  = rpc.declare({ object: 'doanduy.mwan', method: 'netMatrix', expect: {} });
+var callMwanBenchWans  = rpc.declare({ object: 'doanduy.mwan', method: 'benchmarkWans', expect: {} });
+var callMwanSetUsage   = rpc.declare({ object: 'doanduy.mwan', method: 'setUsageLimit', params: ['iface', 'daily_limit_gb', 'monthly_limit_gb'], expect: {} });
+var callMwanResetUsage = rpc.declare({ object: 'doanduy.mwan', method: 'resetUsage', params: ['iface', 'scope'], expect: {} });
+
+function svgEl(tag, attrs) {
+    var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    if (attrs) {
+        Object.keys(attrs).forEach(function(k) { el.setAttribute(k, String(attrs[k])); });
+    }
+    return el;
+}
+
+function wanKindBadge(kind) {
+    switch (String(kind || 'ethernet')) {
+        case '5g_modem':   return '📶 5G/LTE';
+        case 'wifi_sta':   return '📡 Wi-Fi/Mesh';
+        case 'usb_tether': return '📱 USB';
+        case 'wireguard':  return '🔒 VPN';
+        default:           return '🔌 Cáp/LAN';
+    }
+}
+
+function weightSourceLabel(src) {
+    var s = String(src || '');
+    if (s.indexOf('benchmark') === 0) return 'Đo thực tế' + (s.indexOf('damped') !== -1 ? ' (đang nghẽn)' : '');
+    if (s.indexOf('passive_peak') === 0) return 'Tự học lưu lượng' + (s.indexOf('damped') !== -1 ? ' (đang nghẽn)' : '');
+    if (s === 'manual') return 'Thủ công';
+    return 'Cấu hình cổng' + (s.indexOf('damped') !== -1 ? ' (đang nghẽn)' : '');
+}
+
+function ensureMwanFlowStyle() {
+    if (document.getElementById('dd-mwan-flow-css')) return;
+    var st = document.createElement('style');
+    st.id = 'dd-mwan-flow-css';
+    st.textContent = '@keyframes ddMwanFlow{from{stroke-dashoffset:28}to{stroke-dashoffset:0}}.dd-pipe-anim{animation:ddMwanFlow 1.15s linear infinite}';
+    (document.head || document.documentElement).appendChild(st);
+}
 
 function txt(s) {
     return document.createTextNode(String(s == null ? '' : s));
@@ -65,11 +104,76 @@ return baseclass.extend({
             href: '#',
             style: 'display: none; margin-left: 8px; font-size: 12px; font-weight: 800; padding: 4px 11px; border-radius: 999px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; text-decoration: none;'
         }, [ txt('') ]);
+        var netMatrixBtn = E('button', {
+            class: 'btn',
+            style: 'padding: 10px 14px; font-weight: 750; font-size: 13px; border-radius: 10px; border: 1.5px solid #0284c7; cursor: pointer; background: #f0f9ff; color: #0369a1;',
+            click: function() {
+                netMatrixBtn.disabled = true;
+                setText(netMatrixBtn, '⏳ Đang đo (<2s)...');
+                callMwanNetMatrix().then(function(res) {
+                    netMatrixBtn.disabled = false;
+                    setText(netMatrixBtn, '🩺 Ping & DNS');
+                    var rows = [];
+                    var fmtMs = function(v) { return (v == null || v === '') ? '❌ Timeout' : (String(v) + ' ms'); };
+                    var colMs = function(v) { return (v == null || v === '') ? '#dc2626' : (Number(v) < 45 ? '#059669' : (Number(v) < 100 ? '#d97706' : '#dc2626')); };
+                    (Array.isArray(res && res.wans) ? res.wans : []).forEach(function(w) {
+                        rows.push(E('tr', {}, [
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700;' }, [ txt('WAN: ' + w.iface + ' (' + w.dev + ')') ]),
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700; color: ' + colMs(w.ping_1111_ms) + ';' }, [ txt('1.1.1.1: ' + fmtMs(w.ping_1111_ms)) ]),
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700; color: ' + colMs(w.ping_8888_ms) + ';' }, [ txt('8.8.8.8: ' + fmtMs(w.ping_8888_ms)) ])
+                        ]));
+                    });
+                    (Array.isArray(res && res.dns) ? res.dns : []).forEach(function(d) {
+                        rows.push(E('tr', {}, [
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700;' }, [ txt('DNS: ' + d.label + ' (' + d.server + ')') ]),
+                            E('td', { colspan: '2', style: 'padding: 6px 10px; font-weight: 700; color: ' + colMs(d.ms) + ';' }, [ txt(d.ok ? ('✅ Phân giải google.com: ' + fmtMs(d.ms)) : '❌ DNS Timeout') ])
+                        ]));
+                    });
+                    ui.showModal(_('🩺 Ma Trận Độ Trễ WAN & DNS (' + String((res && res.elapsed_ms) || 0) + ' ms)'), [
+                        E('table', { class: 'table', style: 'width: 100%; border-collapse: collapse; font-size: 13px;' }, rows),
+                        E('div', { class: 'right', style: 'margin-top: 12px;' }, [ E('button', { class: 'btn cbi-button-action', click: ui.hideModal }, [ txt('Đóng') ]) ])
+                    ]);
+                }).catch(function() {
+                    netMatrixBtn.disabled = false;
+                    setText(netMatrixBtn, '🩺 Ping & DNS');
+                });
+            }
+        }, [ txt('🩺 Ping & DNS') ]);
+
+        var benchBtn = E('button', {
+            class: 'btn',
+            style: 'padding: 10px 14px; font-weight: 750; font-size: 13px; border-radius: 10px; border: 1.5px solid #059669; cursor: pointer; background: #ecfdf5; color: #047857;',
+            click: function() {
+                benchBtn.disabled = true;
+                setText(benchBtn, '⏳ Đang đo tốc độ (~3s)...');
+                callMwanBenchWans().then(function(res) {
+                    benchBtn.disabled = false;
+                    setText(benchBtn, '📊 Đo & Chia Tỷ Lệ');
+                    var rows = [];
+                    (Array.isArray(res && res.results) ? res.results : []).forEach(function(r) {
+                        rows.push(E('tr', {}, [
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700;' }, [ txt(String(r.iface || '') + ' (' + String(r.dev || '') + ')') ]),
+                            E('td', { style: 'padding: 6px 10px; font-weight: 800; color: ' + (r.ok ? '#059669' : '#dc2626') + ';' }, [ txt(r.ok ? ('⚡ ' + String(r.mbps) + ' Mbps') : '❌ Không đo được') ])
+                        ]));
+                    });
+                    ui.showModal(_('📊 Kết Quả Đo Tốc Độ & Tự Chia Tỷ Lệ (' + String((res && res.elapsed_ms) || 0) + ' ms)'), [
+                        E('div', { style: 'font-size: 12.5px; color: #334155; margin-bottom: 10px;' }, [ txt((res && res.message) || 'Hoàn tất đo tốc độ từng WAN.') ]),
+                        E('table', { class: 'table', style: 'width: 100%; border-collapse: collapse; font-size: 13px;' }, rows),
+                        E('div', { class: 'right', style: 'margin-top: 12px;' }, [ E('button', { class: 'btn cbi-button-action', click: function() { ui.hideModal(); setTimeout(refreshStatus, 1000); } }, [ txt('Đóng') ]) ])
+                    ]);
+                }).catch(function() {
+                    benchBtn.disabled = false;
+                    setText(benchBtn, '📊 Đo & Chia Tỷ Lệ');
+                });
+            }
+        }, [ txt('📊 Đo & Chia Tỷ Lệ') ]);
+
         var toggleBtn = E('button', {
             class: 'btn',
             style: 'padding: 10px 22px; font-weight: 800; font-size: 14px; border-radius: 10px; border: none; cursor: pointer; background: #2563eb; color: #ffffff;'
         }, [ txt('⚡ Bật Gộp Băng Thông') ]);
 
+        var aggStateBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; font-size: 13px; font-weight: 700;' });
         var collisionBanner = E('div', { style: 'display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 12px; background: #fef2f2; border: 1.5px solid #ef4444; color: #991b1b;' });
         var redirectBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; background: #dcfce7; border: 2px solid #059669; color: #064e3b; font-size: 13px; font-weight: 700;' });
         var shiftInfoBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #ecfdf5; border: 1.5px solid #10b981; color: #065f46; font-size: 12.5px; font-weight: 700;' });
@@ -92,7 +196,8 @@ return baseclass.extend({
                 setTimeout(function() { window.location.href = redirectUrl; }, 8000);
             }
         }
-        var modeBar = E('div', { style: 'display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px;' });
+        var modeBar = E('div', { style: 'display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;' });
+        var flowDiagramCard = E('div', { style: 'background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%); border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 14px 16px; margin-bottom: 16px;' });
         var summaryRow = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px;' });
         var wanGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 18px;' });
         var wifiCard = E('div', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 18px;' });
@@ -104,6 +209,14 @@ return baseclass.extend({
         var logPre = E('pre', { style: 'background: #0f172a; color: #cbd5e1; padding: 12px; border-radius: 10px; font-size: 11.5px; max-height: 220px; overflow: auto; white-space: pre-wrap; margin: 8px 0 0;' }, [ txt('Đang đọc log...') ]);
 
         var advBody = E('div', { style: 'margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px;' });
+        var selWeightMode = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
+            E('option', { value: 'auto' }, [ txt('Tự động theo tốc độ WAN (Khuyên dùng — 1+1=N)') ]),
+            E('option', { value: 'manual' }, [ txt('Thủ công (Chọn trọng số x1..x20 từng WAN)') ])
+        ]);
+        var selAllowWg = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
+            E('option', { value: '0' }, [ txt('Tắt — Chỉ gộp WAN vật lý / 5G / Wi-Fi / USB (Mặc định)') ]),
+            E('option', { value: '1' }, [ txt('Bật — Cho phép gộp thêm đường hầm WireGuard (Tự chống lặp)') ])
+        ]);
         var selIpv6 = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
             E('option', { value: 'block_leak' }, [ txt('Chặn rò rỉ IPv6 (Khuyên dùng cho Banking/Multi-WAN)') ]),
             E('option', { value: 'passthrough' }, [ txt('Cho phép IPv6 đi qua (Passthrough)') ])
@@ -129,6 +242,8 @@ return baseclass.extend({
             ]);
         }
 
+        advBody.appendChild(fieldBox('Chế độ chia trọng số giữa các WAN', selWeightMode));
+        advBody.appendChild(fieldBox('Gộp thêm đường hầm VPN WireGuard', selAllowWg));
         advBody.appendChild(fieldBox('Bảo vệ rò rỉ IPv6 (Dual-Stack)', selIpv6));
         advBody.appendChild(fieldBox('Cân bằng MTU/MSS (PPPoE + 5G)', selMss));
         advBody.appendChild(fieldBox('Tự tránh trùng IP LAN với Router nguồn', selAutoShift));
@@ -176,8 +291,9 @@ return baseclass.extend({
         advWrap.appendChild(logPre);
 
         var wifiStatusText = E('div', { style: 'font-size: 13px; color: #475569; margin-bottom: 10px;' }, [ txt('Chưa ghép sóng Wi-Fi/Mesh phụ.') ]);
+        var wifiActiveList = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' });
         var wifiScanBtn = E('button', { class: 'btn', style: 'padding: 7px 14px; border-radius: 8px; border: 1.5px solid #2563eb; background: #eff6ff; color: #1d4ed8; font-weight: 700; cursor: pointer;' }, [ txt('📡 Quét Sóng Wi-Fi / Mesh') ]);
-        var wifiDiscBtn = E('button', { class: 'btn', style: 'display: none; padding: 7px 14px; border-radius: 8px; border: 1.5px solid #dc2626; background: #fef2f2; color: #b91c1c; font-weight: 700; cursor: pointer; margin-left: 8px;' }, [ txt('✖ Ngắt Sóng Phụ') ]);
+        var wifiDiscBtn = E('button', { class: 'btn', style: 'display: none; padding: 7px 14px; border-radius: 8px; border: 1.5px solid #dc2626; background: #fef2f2; color: #b91c1c; font-weight: 700; cursor: pointer; margin-left: 8px;' }, [ txt('✖ Ngắt Tất Cả Sóng Phụ') ]);
         var wifiApSelect = E('select', { class: 'cbi-input-select', style: 'min-width: 240px;' }, [
             E('option', { value: '' }, [ txt('-- Bấm Quét Sóng để chọn Wi-Fi/Mesh --') ])
         ]);
@@ -185,10 +301,11 @@ return baseclass.extend({
         var wifiConnBtn = E('button', { class: 'btn', style: 'padding: 8px 16px; border-radius: 8px; border: none; background: #0284c7; color: #fff; font-weight: 700; cursor: pointer;' }, [ txt('🔗 Ghép Vào Gộp Băng Thông') ]);
 
         wifiCard.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, [ txt('📶 Gộp Thêm Sóng Wi-Fi / Mesh (Wireless WAN + 5G + Cáp Quang)') ]),
+            E('div', { style: 'font-weight: 800; font-size: 14.5px; color: #0f172a;' }, [ txt('📶 Gộp Thêm Sóng Wi-Fi / Mesh (Hỗ trợ đa băng tần 2–14 nguồn mạng)') ]),
             E('div', {}, [wifiScanBtn, wifiDiscBtn])
         ]));
         wifiCard.appendChild(wifiStatusText);
+        wifiCard.appendChild(wifiActiveList);
         wifiCard.appendChild(E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [wifiApSelect, wifiPassInp, wifiConnBtn]));
 
         function buildWeightsStr() {
@@ -217,6 +334,8 @@ return baseclass.extend({
             ui.showModal(_('Đang áp dụng'), [ E('p', { class: 'spinning' }, [ txt('Đang cập nhật chính sách Multi-WAN không gián đoạn...') ]) ]);
             callMwanSetConfig(
                 mode,
+                selWeightMode.value,
+                selAllowWg.value,
                 selIpv6.value,
                 selMss.value,
                 selAutoShift.value,
@@ -301,7 +420,7 @@ return baseclass.extend({
             }
             var ap = scannedAps[idx];
             wifiConnBtn.disabled = true;
-            callMwanSetWifi('connect', ap.device, ap.ssid, wifiPassInp.value, ap.encryption || 'psk2', ap.bssid || '').then(function(res) {
+            callMwanSetWifi('connect', ap.device, ap.ssid, wifiPassInp.value, ap.encryption || 'psk2', ap.bssid || '', String(ap.channel || '')).then(function(res) {
                 wifiConnBtn.disabled = false;
                 if (notifyRpc(res, 'Đang kết nối Wi-Fi Uplink...')) {
                     if (!(currentData && currentData.enabled)) {
@@ -325,7 +444,7 @@ return baseclass.extend({
 
         wifiDiscBtn.addEventListener('click', function() {
             wifiDiscBtn.disabled = true;
-            callMwanSetWifi('disconnect', '', '', '', '', '').then(function(res) {
+            callMwanSetWifi('disconnect', '', '', '', '', '', '').then(function(res) {
                 wifiDiscBtn.disabled = false;
                 if (notifyRpc(res, 'Đã ngắt Wi-Fi Uplink!')) {
                     setTimeout(refreshStatus, 3000);
@@ -335,6 +454,127 @@ return baseclass.extend({
                 ui.addNotification(null, E('p', {}, [ txt('Lỗi ngắt Wi-Fi: ' + (e && e.message || e)) ]), 'danger');
             });
         });
+
+        function renderFlowDiagram(en, st, cfg, wanRows, totRx, totTx, aggState) {
+            ensureMwanFlowStyle();
+            clearEl(flowDiagramCard);
+            var isRun = !!(en && st.running);
+            var showSoloGhost = isRun && aggState === 'solo';
+            var pipeItems = wanRows.slice();
+            if (showSoloGhost) {
+                pipeItems.push({ isGhost: true });
+            }
+            var nItems = Math.max(1, pipeItems.length);
+            var rowH = 56;
+            var svgH = Math.max(112, nItems * rowH);
+            var hubY = Math.round(svgH / 2);
+
+            var titleLeft = isRun
+                ? (aggState === 'aggregating'
+                    ? ('🌊 Sơ Đồ Luồng Gộp Trực Tiếp (' + String(st.bal_wans || 0) + ' Đường Mạng Đang Cộng Dồn)')
+                    : (aggState === 'solo'
+                        ? '⚠️ Sơ Đồ Luồng Trực Tiếp (Đang Chạy Đơn 1 WAN — Chờ Nguồn Thứ 2 Để Gộp)'
+                        : (aggState === 'failover' ? '🛡️ Sơ Đồ Dự Phòng Trực Tiếp (1 WAN Chính + Dự Phòng)' : '🔴 Sơ Đồ Luồng Trực Tiếp (Tất Cả WAN Đang Mất Mạng)')))
+                : '🔌 Sơ Đồ Các Nguồn Mạng Đã Phát Hiện (Sẵn Sàng Bật Gộp A–Z)';
+            var wModePill = E('button', {
+                class: 'btn',
+                style: 'padding: 3px 10px; font-size: 11.5px; font-weight: 750; border-radius: 999px; border: 1px solid #94a3b8; background: #ffffff; color: #334155; cursor: pointer;',
+                click: function() {
+                    var nextWm = (cfg.weight_mode === 'manual') ? 'auto' : 'manual';
+                    callMwanSetWMode(nextWm).then(function(r) {
+                        if (notifyRpc(r, 'Đã đổi chế độ chia trọng số!')) setTimeout(refreshStatus, 1000);
+                    }).catch(function() {});
+                }
+            }, [ txt(cfg.weight_mode === 'manual' ? '⚖️ Trọng số: Thủ công (bấm để Tự động)' : '⚖️ Trọng số: Tự động theo tốc độ (bấm đổi Thủ công)') ]);
+
+            flowDiagramCard.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' }, [
+                E('div', { style: 'font-size: 13.5px; font-weight: 850; color: #0f172a;' }, [ txt(titleLeft) ]),
+                wModePill
+            ]));
+
+            if (!pipeItems.length) {
+                flowDiagramCard.appendChild(E('div', { style: 'padding: 14px; font-size: 12.5px; color: #64748b; background: #f8fafc; border-radius: 10px; border: 1px dashed #cbd5e1;' }, [
+                    txt('Chưa phát hiện nguồn Internet nào. Hãy cắm dây WAN, SIM 5G, USB 4G/5G hoặc ghép sóng Wi-Fi/Mesh phía dưới.')
+                ]));
+                return;
+            }
+
+            var leftCol = E('div', { style: 'display: flex; flex-direction: column; gap: 8px; min-width: 220px; flex: 1.15;' });
+            var svgWrap = E('div', { style: 'flex: 0.9; min-width: 120px; display: flex; align-items: center;' });
+            var svg = svgEl('svg', { viewBox: '0 0 180 ' + svgH, width: '100%', height: svgH, preserveAspectRatio: 'none', style: 'display: block; overflow: visible;' });
+
+            pipeItems.forEach(function(item, i) {
+                var cy = Math.round((i + 0.5) * (svgH / nItems));
+                if (item.isGhost) {
+                    leftCol.appendChild(E('div', {
+                        style: 'min-height: 46px; padding: 7px 10px; border-radius: 10px; border: 1.5px dashed #94a3b8; background: #f8fafc; color: #64748b; display: flex; flex-direction: column; justify-content: center;'
+                    }, [
+                        E('div', { style: 'font-weight: 800; font-size: 12px;' }, [ txt('➕ Chờ WAN #2 (Chưa có nguồn gộp thêm)') ]),
+                        E('div', { style: 'font-size: 11px;' }, [ txt('Cắm dây WAN / USB 5G / Ghép Wi-Fi bên dưới — tự gộp A–Z') ])
+                    ]));
+                    svg.appendChild(svgEl('path', {
+                        d: 'M 0 ' + cy + ' C 70 ' + cy + ', 110 ' + hubY + ', 180 ' + hubY,
+                        fill: 'none', stroke: '#94a3b8', 'stroke-width': '2.5', 'stroke-dasharray': '6 6'
+                    }));
+                    return;
+                }
+                var w = item.w;
+                var role = String(w.role || (w.state === 'READY' ? 'ready' : 'down'));
+                var activeFlow = (role === 'aggregating' || role === 'solo' || role === 'active_primary');
+                var pipeCol = role === 'aggregating' ? '#10b981' : (role === 'solo' ? '#f59e0b' : (role === 'active_primary' || role === 'ready' ? '#3b82f6' : (role === 'standby_dup_ip' || role === 'standby_failover' ? '#94a3b8' : '#ef4444')));
+                var sharePct = Number(w.target_share_pct || 0);
+                var livePct = (totRx > 0.2 && activeFlow) ? Math.round((item.rxMbps / totRx) * 100) : sharePct;
+                var strokeW = activeFlow ? Math.max(3, Math.min(12, Math.round(3 + (sharePct / 100) * 9))) : 2.5;
+
+                leftCol.appendChild(E('div', {
+                    style: 'min-height: 46px; padding: 7px 10px; border-radius: 10px; border: 1.5px solid ' + pipeCol + '; background: #ffffff; display: flex; justify-content: space-between; align-items: center; gap: 8px;'
+                }, [
+                    E('div', { style: 'min-width: 0;' }, [
+                        E('div', { style: 'font-weight: 800; font-size: 12px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' }, [
+                            txt(wanKindBadge(w.wan_kind) + ' • ' + w.iface)
+                        ]),
+                        E('div', { style: 'font-size: 11px; color: #475569;' }, [
+                            txt('⬇️' + item.rxMbps.toFixed(1) + ' / ⬆️' + item.txMbps.toFixed(1) + ' Mbps' + (w.cap_mbps ? (' • ~' + w.cap_mbps + 'M') : ''))
+                        ])
+                    ]),
+                    E('div', { style: 'text-align: right; flex-shrink: 0;' }, [
+                        E('div', { style: 'font-weight: 850; font-size: 12.5px; color: ' + pipeCol + ';' }, [ txt(activeFlow ? (sharePct + '%') : (role === 'ready' ? 'Sẵn sàng' : 'Chờ')) ]),
+                        E('div', { style: 'font-size: 10px; color: #64748b;' }, [ txt(activeFlow && totRx > 0.2 ? ('Thực: ' + livePct + '%') : (w.dev || '')) ])
+                    ])
+                ]));
+
+                var dPath = 'M 0 ' + cy + ' C 70 ' + cy + ', 110 ' + hubY + ', 180 ' + hubY;
+                svg.appendChild(svgEl('path', {
+                    d: dPath, fill: 'none', stroke: pipeCol, 'stroke-width': strokeW, 'stroke-opacity': activeFlow ? '0.28' : '0.45',
+                    'stroke-dasharray': activeFlow ? '' : '5 5', 'stroke-linecap': 'round'
+                }));
+                if (activeFlow) {
+                    var animP = svgEl('path', {
+                        d: dPath, fill: 'none', stroke: pipeCol, 'stroke-width': Math.max(2, strokeW - 2),
+                        'stroke-dasharray': '10 18', 'stroke-linecap': 'round'
+                    });
+                    animP.setAttribute('class', 'dd-pipe-anim');
+                    svg.appendChild(animP);
+                }
+                svg.appendChild(svgEl('circle', { cx: '4', cy: cy, r: '4', fill: pipeCol }));
+            });
+            svg.appendChild(svgEl('circle', { cx: '176', cy: hubY, r: '7', fill: aggState === 'aggregating' ? '#10b981' : (aggState === 'solo' ? '#f59e0b' : '#2563eb') }));
+            svgWrap.appendChild(svg);
+
+            var hubCol = aggState === 'aggregating' ? '#059669' : (aggState === 'solo' ? '#d97706' : (aggState === 'failover' ? '#2563eb' : '#475569'));
+            var hubBg  = aggState === 'aggregating' ? '#ecfdf5' : (aggState === 'solo' ? '#fffbeb' : (aggState === 'failover' ? '#eff6ff' : '#f8fafc'));
+            var hubTitle = !isRun ? '⚪ CHƯA BẬT GỘP' : (aggState === 'aggregating' ? ('🚀 ĐANG GỘP ' + (st.bal_wans || 0) + ' WAN') : (aggState === 'solo' ? '⚠️ CHẠY ĐƠN 1 WAN' : (aggState === 'failover' ? '🛡️ DỰ PHÒNG' : '🔴 MẤT MẠNG')));
+            var rightHub = E('div', {
+                style: 'min-width: 190px; flex: 0.9; align-self: center; padding: 14px 16px; border-radius: 14px; border: 2px solid ' + hubCol + '; background: ' + hubBg + '; text-align: center;'
+            }, [
+                E('div', { style: 'font-size: 11.5px; font-weight: 850; color: ' + hubCol + '; letter-spacing: 0.3px;' }, [ txt(hubTitle) ]),
+                E('div', { style: 'font-size: 20px; font-weight: 900; color: #0f172a; margin-top: 6px;' }, [ txt('⬇️ ' + totRx.toFixed(1) + ' Mbps') ]),
+                E('div', { style: 'font-size: 12.5px; font-weight: 750; color: #6d28d9; margin-top: 2px;' }, [ txt('⬆️ ' + totTx.toFixed(1) + ' Mbps') ]),
+                E('div', { style: 'font-size: 11px; color: #475569; margin-top: 6px;' }, [ txt('Tổng nguồn: ' + String(st.up_wans || wanRows.length) + ' WAN sống • ' + (st.scheduler || cfg.mode || 'balance')) ])
+            ]);
+
+            flowDiagramCard.appendChild(E('div', { style: 'display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap;' }, [ leftCol, svgWrap, rightHub ]));
+        }
 
         var advHydrated = false;
         function renderData(res) {
@@ -349,12 +589,36 @@ return baseclass.extend({
             var nowMs = Date.now();
             var dtSec = lastTs > 0 ? (nowMs - lastTs) / 1000 : 0;
 
+            var aggState = st.agg_state || ((en && st.running)
+                ? ((st.up_wans || 0) === 0 ? 'down' : (cfg.mode === 'failover' ? 'failover' : ((st.bal_wans || 0) >= 2 ? 'aggregating' : 'solo')))
+                : 'stopped');
+
             var phaseTxt = (st.setup_phase === 'shifting_lan_ip') ? ' • Đang đổi IP LAN chống trùng...' : ((st.setup_phase === 'discovering_wans' || st.setup_phase === 'preparing_firewall_offload') ? ' • Đang tự cấu hình...' : '');
-            setText(headerStatus, en && st.running
-                ? ('🟢 ĐANG CHẠY v' + (st.version || '2.6.0') + ' • ' + (st.bal_wans || 0) + ' WAN Gộp / ' + (st.up_wans || 0) + ' WAN Sống' + phaseTxt)
-                : (en ? '🟡 Đang khởi động...' : ('⚪ Đang Tắt' + (isPreview ? (' • Phát hiện ' + wans.length + ' WAN sẵn sàng gộp') : ' (An toàn mặc định)'))));
-            headerStatus.style.background = (en && st.running) ? '#dcfce7' : '#f1f5f9';
-            headerStatus.style.color = (en && st.running) ? '#166534' : '#475569';
+            if (en && st.running) {
+                if (aggState === 'aggregating') {
+                    setText(headerStatus, '🟢 ĐANG GỘP ' + (st.bal_wans || 0) + ' ĐƯỜNG MẠNG (v' + (st.version || '2.9.0') + ' • ' + (st.up_wans || 0) + ' WAN Sống)' + phaseTxt);
+                    headerStatus.style.background = '#dcfce7'; headerStatus.style.color = '#166534';
+                    aggStateBanner.style.display = 'none';
+                } else if (aggState === 'solo') {
+                    setText(headerStatus, '⚠️ CHẾ ĐỘ ĐƠN MẠNG • 1 WAN Sống (chờ WAN #2 để gộp)' + phaseTxt);
+                    headerStatus.style.background = '#fef3c7'; headerStatus.style.color = '#92400e';
+                    aggStateBanner.style.display = 'block';
+                    aggStateBanner.style.background = '#fffbeb'; aggStateBanner.style.border = '1.5px solid #f59e0b'; aggStateBanner.style.color = '#92400e';
+                    setText(aggStateBanner, '⚠️ Hiện chỉ có 1 nguồn Internet đang hoạt động nên hệ thống đang chạy ĐƠN MẠNG (100% qua 1 WAN). Hãy cắm thêm dây cáp quang, USB 5G/4G hoặc bấm "Quét Sóng Wi-Fi / Mesh" bên dưới — Router sẽ tự động gộp 2–14 nguồn từ A–Z ngay khi có nguồn thứ 2!');
+                } else if (aggState === 'failover') {
+                    setText(headerStatus, '🛡️ CHẾ ĐỘ DỰ PHÒNG • 1 WAN Chính / ' + (st.up_wans || 0) + ' WAN Sống' + phaseTxt);
+                    headerStatus.style.background = '#dbeafe'; headerStatus.style.color = '#1e40af';
+                    aggStateBanner.style.display = 'none';
+                } else {
+                    setText(headerStatus, '🔴 MẤT MẠNG TẤT CẢ WAN (v' + (st.version || '2.9.0') + ')' + phaseTxt);
+                    headerStatus.style.background = '#fee2e2'; headerStatus.style.color = '#991b1b';
+                    aggStateBanner.style.display = 'none';
+                }
+            } else {
+                setText(headerStatus, en ? '🟡 Đang khởi động...' : ('⚪ Đang Tắt' + (isPreview ? (' • Phát hiện ' + wans.length + ' WAN sẵn sàng gộp') : ' (An toàn mặc định)')));
+                headerStatus.style.background = '#f1f5f9'; headerStatus.style.color = '#475569';
+                aggStateBanner.style.display = 'none';
+            }
 
             if (sys.lan_ip && /^\d+\.\d+\.\d+\.\d+$/.test(sys.lan_ip)) {
                 lanAddrBadge.style.display = 'inline-block';
@@ -416,25 +680,28 @@ return baseclass.extend({
                 collisionBanner.style.display = 'none';
             }
 
-            // Mode quick buttons (send ONLY mode to avoid clobbering unedited fields!)
+            // Mode quick buttons (clean DOANDUY Auto A-Z naming — send ONLY mode!)
             clearEl(modeBar);
             [
-                { k: 'balance',  t: '⚡ Cân Bằng Đa Luồng (1+1=2)', desc: 'Cộng dồn nhiều luồng + tự ghim Ngân hàng & Game' },
-                { k: 'sticky',   t: '🔒 Cố Định IP Theo Thiết Bị',  desc: 'Mỗi máy 1 WAN cố định, nhiều máy chia đều WAN' },
-                { k: 'failover', t: '🛡️ Chỉ Dự Phòng (Failover)',   desc: 'Chạy 1 WAN chính, tự chuyển nhanh khi đứt mạng' }
+                { k: 'balance',   t: '⚡ Gộp Tốc Độ Tối Đa (1+1=N)',       desc: 'Cộng dồn mọi luồng + tự ghim Ngân hàng & Game' },
+                { k: 'pcc_ports', t: '🚀 Gộp Đa Luồng Tốc Độ Cao',          desc: 'Băm theo luồng/cổng, giữ ổn định kết nối & kéo max tốc độ' },
+                { k: 'pcc',       t: '🏦 Cân Bằng Thông Minh (Giữ Phiên)', desc: 'Giữ nguyên IP theo từng máy chủ Web/App/Ngân hàng' },
+                { k: 'sticky',    t: '🔒 Cố Định IP Theo Thiết Bị',         desc: 'Mỗi thiết bị 1 WAN cố định, nhiều máy chia đều N WAN' },
+                { k: 'failover',  t: '🛡️ Chỉ Dự Phòng (Failover)',          desc: 'Chạy 1 WAN chính, tự chuyển nhanh khi đứt mạng' }
             ].forEach(function(m) {
                 var act = (cfg.mode === m.k);
                 modeBar.appendChild(E('button', {
                     class: 'btn',
-                    style: 'flex: 1; min-width: 210px; text-align: left; padding: 11px 14px; border-radius: 12px; cursor: pointer; border: 2px solid ' + (act ? '#2563eb' : '#cbd5e1') + '; background: ' + (act ? '#eff6ff' : '#ffffff') + '; color: #0f172a;',
+                    style: 'flex: 1; min-width: 185px; text-align: left; padding: 10px 12px; border-radius: 12px; cursor: pointer; border: 2px solid ' + (act ? '#2563eb' : '#cbd5e1') + '; background: ' + (act ? '#eff6ff' : '#ffffff') + '; color: #0f172a;',
                     click: function() { saveModeOnly(m.k); }
                 }, [
-                    E('div', { style: 'font-weight: 800; font-size: 13.5px; color: ' + (act ? '#1d4ed8' : '#0f172a') + ';' }, [ txt(m.t) ]),
-                    E('div', { style: 'font-size: 11.5px; color: #64748b; margin-top: 3px;' }, [ txt(m.desc) ])
+                    E('div', { style: 'font-weight: 800; font-size: 13px; color: ' + (act ? '#1d4ed8' : '#0f172a') + ';' }, [ txt(m.t) ]),
+                    E('div', { style: 'font-size: 11px; color: #64748b; margin-top: 3px;' }, [ txt(m.desc) ])
                 ]));
             });
 
             var totRxMbps = 0, totTxMbps = 0;
+            var wanRows = [];
             clearEl(wanGrid);
             wans.forEach(function(w) {
                 var prev = lastStats[w.iface];
@@ -445,50 +712,126 @@ return baseclass.extend({
                 totRxMbps += rxMbps;
                 totTxMbps += txMbps;
                 lastStats[w.iface] = { rx: parseFloat(w.rx_bytes || 0), tx: parseFloat(w.tx_bytes || 0) };
+                wanRows.push({ w: w, rxMbps: rxMbps, txMbps: txMbps });
                 if (currentWeights[w.iface] === undefined) currentWeights[w.iface] = w.weight || 1;
 
                 var isReady = (w.state === 'READY');
                 var isUp = (w.state === 'UP' && w.ubus_up === 1);
-                var isStandby = isUp && w.dup_standby === 1;
-                var badgeText = isReady ? '🔵 SẴN SÀNG GỘP' : (!isUp ? '🔴 MẤT MẠNG' : (isStandby ? '🟡 DỰ PHÒNG (TRÙNG IP)' : '🟢 ĐANG GỘP'));
-                var borderCol = isReady ? '#3b82f6' : (!isUp ? '#ef4444' : (isStandby ? '#f59e0b' : '#10b981'));
-                var bgBadge = isReady ? '#dbeafe' : (!isUp ? '#fee2e2' : (isStandby ? '#fef3c7' : '#dcfce7'));
-                var colBadge = isReady ? '#1e40af' : (!isUp ? '#991b1b' : (isStandby ? '#92400e' : '#166534'));
+                var role = String(w.role || (isReady ? 'ready' : (!isUp ? 'down' : (w.dup_standby === 1 ? 'standby_dup_ip' : (aggState === 'solo' ? 'solo' : 'aggregating')))));
+                var sharePct = Number(w.target_share_pct || 0);
+                var badgeText = '🔴 MẤT MẠNG';
+                var borderCol = '#ef4444';
+                var bgBadge = '#fee2e2';
+                var colBadge = '#991b1b';
+                if (role === 'ready') {
+                    badgeText = '🔵 SẴN SÀNG GỘP'; borderCol = '#3b82f6'; bgBadge = '#dbeafe'; colBadge = '#1e40af';
+                } else if (role === 'aggregating') {
+                    badgeText = '🟢 ĐANG GỘP (' + sharePct + '%)'; borderCol = '#10b981'; bgBadge = '#dcfce7'; colBadge = '#166534';
+                } else if (role === 'solo') {
+                    badgeText = '🟡 ĐANG CHẠY ĐƠN (100%)'; borderCol = '#f59e0b'; bgBadge = '#fef3c7'; colBadge = '#92400e';
+                } else if (role === 'active_primary') {
+                    badgeText = '🔵 WAN CHÍNH (100%)'; borderCol = '#2563eb'; bgBadge = '#dbeafe'; colBadge = '#1e40af';
+                } else if (role === 'standby_failover') {
+                    badgeText = '⚪ DỰ PHÒNG SẴN SÀNG'; borderCol = '#94a3b8'; bgBadge = '#f1f5f9'; colBadge = '#475569';
+                } else if (role === 'standby_dup_ip') {
+                    badgeText = '🟡 DỰ PHÒNG (TRÙNG IP)'; borderCol = '#f59e0b'; bgBadge = '#fef3c7'; colBadge = '#92400e';
+                } else if (role === 'blocked_loop') {
+                    badgeText = '⛔ CHẶN VÒNG LẶP MESH'; borderCol = '#dc2626'; bgBadge = '#fee2e2'; colBadge = '#991b1b';
+                }
 
-                var wtSel = E('select', {
-                    style: 'padding: 3px 6px; border-radius: 6px; border: 1px solid #cbd5e1; font-weight: 700;',
-                    change: function(ev) {
-                        currentWeights[w.iface] = parseInt(ev.target.value, 10) || 1;
-                        callMwanSetWeights(buildWeightsStr()).then(function(r) {
-                            notifyRpc(r, 'Đã cập nhật trọng số WAN ' + w.iface + '!');
-                        }).catch(function() {});
+                var isAutoWt = (cfg.weight_mode !== 'manual');
+                var wtCtrl;
+                if (isAutoWt) {
+                    wtCtrl = E('span', { style: 'font-size: 11.5px; font-weight: 800; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 3px 9px; border-radius: 999px;' }, [
+                        txt('Tự động x' + String(w.eff_weight || w.weight || 1) + (w.cap_mbps ? (' • ~' + w.cap_mbps + ' Mbps') : '') + ' (' + weightSourceLabel(w.weight_source) + ')')
+                    ]);
+                } else {
+                    wtCtrl = E('select', {
+                        style: 'padding: 3px 6px; border-radius: 6px; border: 1px solid #cbd5e1; font-weight: 700;',
+                        change: function(ev) {
+                            currentWeights[w.iface] = parseInt(ev.target.value, 10) || 1;
+                            callMwanSetWeights('manual', buildWeightsStr()).then(function(r) {
+                                notifyRpc(r, 'Đã cập nhật trọng số WAN ' + w.iface + '!');
+                            }).catch(function() {});
+                        }
+                    });
+                    for (var wi = 1; wi <= 20; wi++) {
+                        var opt = E('option', { value: String(wi) }, [ txt('Trọng số x' + wi) ]);
+                        if (wi === currentWeights[w.iface]) opt.selected = true;
+                        wtCtrl.appendChild(opt);
                     }
-                });
-                for (var wi = 1; wi <= 10; wi++) {
-                    var opt = E('option', { value: String(wi) }, [ txt('Trọng số x' + wi) ]);
-                    if (wi === currentWeights[w.iface]) opt.selected = true;
-                    wtSel.appendChild(opt);
+                }
+
+                var u = w.usage || null;
+                var usageEl = null;
+                if (u) {
+                    var dLim = Number(u.daily_limit_gb || 0);
+                    var mLim = Number(u.monthly_limit_gb || 0);
+                    var pct = 0;
+                    if (dLim > 0) pct = Math.max(pct, Math.min(100, (Number(u.daily_bytes || 0) / (dLim * 1073741824)) * 100));
+                    if (mLim > 0) pct = Math.max(pct, Math.min(100, (Number(u.monthly_bytes || 0) / (mLim * 1073741824)) * 100));
+                    var barCol = (u.warn_level === 'exceeded') ? '#dc2626' : (u.warn_level === 'warn' ? '#d97706' : '#10b981');
+                    var qBtn = E('button', {
+                        class: 'btn',
+                        style: 'padding: 2px 7px; font-size: 11px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; cursor: pointer;',
+                        click: function() {
+                            var inpD = E('input', { type: 'number', step: '0.5', min: '0', value: String(dLim), class: 'cbi-input-text', style: 'width: 100px;' });
+                            var inpM = E('input', { type: 'number', step: '1', min: '0', value: String(mLim), class: 'cbi-input-text', style: 'width: 100px;' });
+                            ui.showModal(_('📊 Hạn Mức Dung Lượng WAN: ' + w.iface), [
+                                E('div', { style: 'font-size: 12px; color: #475569; margin-bottom: 10px;' }, [ txt('Đo trực tiếp tại bộ đếm giao diện Router (0 = tắt cảnh báo).') ]),
+                                E('div', { style: 'display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;' }, [
+                                    E('label', {}, [ txt('Hạn mức Ngày (GB): '), inpD ]),
+                                    E('label', {}, [ txt('Hạn mức Tháng (GB): '), inpM ])
+                                ]),
+                                E('div', { class: 'right', style: 'display: flex; gap: 8px; justify-content: flex-end;' }, [
+                                    E('button', { class: 'btn cbi-button-reset', click: function() {
+                                        callMwanResetUsage(w.iface, 'all').then(function(r) { ui.hideModal(); notifyRpc(r, 'Đã đặt lại đồng hồ!'); refreshStatus(); });
+                                    } }, [ txt('↺ Reset Bộ Đếm') ]),
+                                    E('button', { class: 'btn', click: ui.hideModal }, [ txt('Hủy') ]),
+                                    E('button', { class: 'btn cbi-button-save', click: function() {
+                                        callMwanSetUsage(w.iface, String(inpD.value || '0'), String(inpM.value || '0')).then(function(r) { ui.hideModal(); notifyRpc(r, 'Đã lưu hạn mức!'); refreshStatus(); });
+                                    } }, [ txt('💾 Lưu Hạn Mức') ])
+                                ])
+                            ]);
+                        }
+                    }, [ txt('⚙️ Hạn mức') ]);
+                    var uTxt = '📊 Ngày: ' + fmtBytes(u.daily_bytes) + (dLim > 0 ? (' / ' + dLim + ' GB') : '') + '  •  Tháng: ' + fmtBytes(u.monthly_bytes) + (mLim > 0 ? (' / ' + mLim + ' GB') : '');
+                    var uChildren = [
+                        E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 6px;' }, [
+                            E('span', { style: 'font-size: 11.5px; font-weight: 700; color: ' + (u.warn_level === 'none' ? '#475569' : barCol) + ';' }, [ txt(uTxt) ]),
+                            qBtn
+                        ])
+                    ];
+                    if (dLim > 0 || mLim > 0) {
+                        uChildren.push(E('div', { style: 'height: 4px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin-top: 4px;' }, [
+                            E('div', { style: 'height: 100%; width: ' + pct.toFixed(1) + '%; background: ' + barCol + ';' })
+                        ]));
+                    }
+                    usageEl = E('div', { style: 'margin-top: 6px; padding-top: 6px; border-top: 1px dotted #e2e8f0;' }, uChildren);
                 }
 
                 wanGrid.appendChild(E('div', {
                     style: 'background: #ffffff; border: 2px solid ' + borderCol + '; border-radius: 14px; padding: 14px 16px; box-shadow: 0 4px 14px rgba(15,23,42,0.05);'
                 }, [
-                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;' }, [
-                        E('div', { style: 'font-weight: 850; font-size: 15px; color: #0f172a;' }, [ txt('WAN #' + w.id + ' • ' + w.iface + ' (' + w.dev + ')') ]),
-                        E('span', { style: 'font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: ' + bgBadge + '; color: ' + colBadge + ';' }, [ txt(badgeText) ])
+                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px;' }, [
+                        E('div', { style: 'font-weight: 850; font-size: 14.5px; color: #0f172a;' }, [ txt(wanKindBadge(w.wan_kind) + ' • WAN #' + w.id + ' • ' + w.iface + ' (' + w.dev + ')') ]),
+                        E('span', { style: 'font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: ' + bgBadge + '; color: ' + colBadge + '; flex-shrink: 0;' }, [ txt(badgeText) ])
                     ]),
                     E('div', { style: 'font-size: 12.5px; color: #334155; line-height: 1.7;' }, [
                         E('div', {}, [ txt('🌐 Public IP: ' + (w.pub_ip || 'Đang dò...') + '  |  IP/GW: ' + (w.ip || '-') + ' → ' + (w.gw || '-')) ]),
                         E('div', {}, [ txt('⏱ Ping: ' + (w.rtt_ms || '-') + ' ms  |  Sức khỏe: ' + (w.probe_score || 0) + '/3  |  Mark: ' + (w.mark || '-')) ]),
                         E('div', { style: 'font-weight: 700; color: #0369a1; margin-top: 4px;' }, [ txt('⬇️ ' + rxMbps.toFixed(1) + ' Mbps  •  ⬆️ ' + txMbps.toFixed(1) + ' Mbps  (Dữ liệu: ⬇️' + fmtBytes(w.rx_bytes) + ' / ⬆️' + fmtBytes(w.tx_bytes) + ')') ])
                     ]),
-                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e2e8f0;' }, [
-                        E('span', { style: 'font-size: 11.5px; color: #64748b;' }, [ txt('Tỷ lệ chia luồng:') ]),
-                        wtSel
+                    usageEl || E('span', {}),
+                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e2e8f0;' }, [
+                        E('span', { style: 'font-size: 11.5px; color: #64748b;' }, [ txt('Tỷ lệ chia luồng (' + sharePct + '%):') ]),
+                        wtCtrl
                     ])
                 ]));
             });
             lastTs = nowMs;
+
+            renderFlowDiagram(en, st, cfg, wanRows, totRxMbps, totTxMbps, aggState);
 
             if (!wans.length) {
                 wanGrid.appendChild(E('div', { style: 'padding: 16px; color: #64748b; background: #f8fafc; border-radius: 12px;' }, [ txt('Chưa phát hiện WAN nào đang hoạt động. Bật Gộp Băng Thông sau khi cắm dây WAN, SIM 5G hoặc ghép sóng Wi-Fi phía dưới.') ]));
@@ -510,16 +853,42 @@ return baseclass.extend({
                 ]));
             });
 
-            if (sys.wifi_uplink_ssid) {
+            var activeUplinks = Array.isArray(sys.wifi_uplinks) ? sys.wifi_uplinks : [];
+            clearEl(wifiActiveList);
+            if (activeUplinks.length) {
+                setText(wifiStatusText, '✅ Đang ghép ' + activeUplinks.length + ' sóng Wi-Fi/Mesh phụ vào gộp băng thông' + (sys.wed_enable === 'Y' ? ' — ⚠️ WED=Y trên mt7915e, cần tắt wed_enable=N để STA RX hoạt động!' : ':'));
+                wifiDiscBtn.style.display = 'inline-block';
+                activeUplinks.forEach(function(ul) {
+                    var rmBtn = E('button', {
+                        class: 'btn',
+                        style: 'margin-left: 8px; padding: 2px 7px; font-size: 11px; border-radius: 6px; border: 1px solid #fca5a5; background: #fef2f2; color: #b91c1c; font-weight: 700; cursor: pointer;',
+                        click: function() {
+                            rmBtn.disabled = true;
+                            callMwanSetWifi('disconnect', ul.device || ul.section, '', '', '', '', '').then(function(r) {
+                                rmBtn.disabled = false;
+                                if (notifyRpc(r, 'Đã ngắt sóng ' + ul.ssid + '!')) setTimeout(refreshStatus, 2500);
+                            }).catch(function() { rmBtn.disabled = false; });
+                        }
+                    }, [ txt('✖ Ngắt') ]);
+                    wifiActiveList.appendChild(E('div', {
+                        style: 'display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px; background: ' + (ul.disabled ? '#fef3c7' : '#ecfdf5') + '; border: 1px solid ' + (ul.disabled ? '#f59e0b' : '#10b981') + '; font-size: 12px; font-weight: 700; color: #0f172a;'
+                    }, [
+                        txt((ul.disabled ? '⏸ ' : '📡 ') + ul.ssid + ' (' + ul.device + ' • ' + ul.net_iface + ')'),
+                        rmBtn
+                    ]));
+                });
+            } else if (sys.wifi_uplink_ssid) {
                 setText(wifiStatusText, '✅ Đang ghép sóng phụ: ' + sys.wifi_uplink_ssid + ' (' + (sys.wifi_uplink_device || '') + ')' + (sys.wed_enable === 'Y' ? ' — ⚠️ WED=Y trên mt7915e, cần tắt wed_enable=N để STA RX hoạt động!' : ''));
                 wifiDiscBtn.style.display = 'inline-block';
             } else {
-                setText(wifiStatusText, 'Chưa ghép sóng Wi-Fi/Mesh phụ. Bấm Quét Sóng để thêm 1 đường mạng không dây gộp cùng 5G / Cáp quang.');
+                setText(wifiStatusText, 'Chưa ghép sóng Wi-Fi/Mesh phụ. Bấm Quét Sóng để thêm 1 hoặc nhiều đường Wi-Fi/Mesh gộp cùng 5G / Cáp quang / USB.');
                 wifiDiscBtn.style.display = 'none';
             }
 
             if (!advHydrated) {
                 advHydrated = true;
+                selWeightMode.value = cfg.weight_mode || 'auto';
+                selAllowWg.value = cfg.allow_wg_wans ? '1' : '0';
                 selIpv6.value = cfg.ipv6_mode || 'block_leak';
                 selMss.value = cfg.mss_clamp === false ? '0' : '1';
                 selAutoShift.value = cfg.auto_lan_shift === false ? '0' : '1';
@@ -641,16 +1010,18 @@ return baseclass.extend({
             style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 16px 18px; margin-bottom: 16px;'
         }, [
             E('div', {}, [
-                E('div', { style: 'font-size: 17px; font-weight: 850; color: #0f172a;' }, [ txt('🚀 Gộp Băng Thông Tự Động (Multi-WAN 1+1=2 & Auto-Failover)') ]),
+                E('div', { style: 'font-size: 17px; font-weight: 850; color: #0f172a;' }, [ txt('🚀 Gộp Băng Thông Tự Động A–Z (Đa Nguồn 2–14 WAN & Auto-Failover)') ]),
                 E('div', { style: 'margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;' }, [headerStatus, lanAddrBadge])
             ]),
-            toggleBtn
+            E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap; align-items: center;' }, [benchBtn, netMatrixBtn, toggleBtn])
         ]));
+        pane.appendChild(aggStateBanner);
         pane.appendChild(redirectBanner);
         pane.appendChild(shiftInfoBanner);
         pane.appendChild(linkWarnBanner);
         pane.appendChild(collisionBanner);
         pane.appendChild(modeBar);
+        pane.appendChild(flowDiagramCard);
         pane.appendChild(summaryRow);
         pane.appendChild(wanGrid);
         pane.appendChild(wifiCard);
@@ -662,6 +1033,11 @@ return baseclass.extend({
             refreshAccessList();
             if (!pollTimer) {
                 pollTimer = setInterval(function() {
+                    if (!pane.isConnected) {
+                        clearInterval(pollTimer);
+                        pollTimer = null;
+                        return;
+                    }
                     if (pane.style.display !== 'none') refreshStatus();
                 }, 4000);
             }

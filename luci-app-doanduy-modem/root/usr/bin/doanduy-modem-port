@@ -16,12 +16,17 @@ case "$iface" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
 [ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || exit 1
 
 file="/tmp/duydoan5g_modem_meta_$iface"
-[ -r "$file" ] || exit 1
-field() { sed -n "s/^$1='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$file"; }
-device=$(field META_IFNAME)
-[ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ] || exit 1
+field() { [ -r "$file" ] && sed -n "s/^$1='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$file"; }
 status_json=$(ubus call "network.interface.$iface" status 2>/dev/null || true)
 active=$(printf '%s' "$status_json" | jsonfilter -e '@.l3_device' 2>/dev/null)
+if [ -r "$file" ]; then
+    device=$(field META_IFNAME)
+elif [ "$kind" = "at" ] && [ -n "$active" ]; then
+    device="$active"
+else
+    exit 1
+fi
+[ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ] || exit 1
 if [ -n "$active" ]; then
     [ "$active" = "$device" ] || exit 1
 elif [ "$kind" = "at" ]; then
@@ -103,14 +108,44 @@ port_matches_netdev() {
     [ -n "$p_par" ] && [ "$p_par" = "$net_par" ]
 }
 
+port_allowed_for_usb_vidpid() {
+    local p="$1" sys_node="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" p_dev="" p_par="" vid="" pid="" ifn=""
+    if [ -z "${WWAN_DEV_ROOT:-}" ]; then
+        p_dev=$(resolve_char_dev_sysfs "$p" "$sys_root" 2>/dev/null) || return 1
+    else
+        local base=$(basename "$p")
+        [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
+        [ -z "$p_dev" ] && [ -n "$sys_node" ] && [ -e "$sys_node" ] && p_dev="$sys_node"
+    fi
+    [ -n "$p_dev" ] || return 0
+    p_par=$(physical_parent_of "$p_dev" 2>/dev/null || true)
+    [ -r "${p_par}/idVendor" ] && [ -r "${p_par}/idProduct" ] || return 0
+    vid=$(tr 'A-F' 'a-f' < "${p_par}/idVendor" 2>/dev/null)
+    pid=$(tr 'A-F' 'a-f' < "${p_par}/idProduct" 2>/dev/null)
+    [ "${vid}:${pid}" = "0e8d:7127" ] || return 0
+    ifn=$(cat "${p_dev}/bInterfaceNumber" 2>/dev/null || cat "${p_dev}/../bInterfaceNumber" 2>/dev/null || true)
+    case "$ifn" in 06|03) return 0 ;; esac
+    return 1
+}
+
 resolve_sibling_at_port() {
-    local sys_root="${WWAN_SYSFS:-/sys}" dev_root="" parent="" ifn d t cand=""
+    local sys_root="${WWAN_SYSFS:-/sys}" dev_root="" parent="" vid="" pid="" ifn_list="" ifn d t cand=""
     dev_root=$(readlink -f "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
     [ -n "$dev_root" ] || return 1
     for rel in "" "/.." "/../.."; do
         if [ -r "${dev_root}${rel}/idVendor" ] && [ -r "${dev_root}${rel}/idProduct" ]; then
             parent=$(readlink -f "${dev_root}${rel}" 2>/dev/null)
-            for ifn in 02 03 06 04; do
+            vid=$(tr 'A-F' 'a-f' < "${parent}/idVendor" 2>/dev/null)
+            pid=$(tr 'A-F' 'a-f' < "${parent}/idProduct" 2>/dev/null)
+            case "${vid}:${pid}" in
+                0e8d:7127) ifn_list="06 03" ;;
+                0e8d:7126) ifn_list="06 03 04" ;;
+                1e0e:9011) ifn_list="04 05" ;;
+                305a:1421|305a:1404|2dee:4d23|3763:3c93) ifn_list="01" ;;
+                2dee:4d38) ifn_list="03" ;;
+                *) ifn_list="02 03 06 04" ;;
+            esac
+            for ifn in $ifn_list; do
                 for d in "$parent"/*; do
                     [ -r "$d/bInterfaceNumber" ] && [ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = "$ifn" ] || continue
                     for t in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
@@ -119,6 +154,7 @@ resolve_sibling_at_port() {
                     done
                 done
             done
+            [ "${vid}:${pid}" = "0e8d:7127" ] && return 1
             for t in $(find "$parent" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
                 cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
                 [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && { printf '%s\n' "$cand"; return 0; }
@@ -136,7 +172,7 @@ resolve_sibling_at_port() {
 case "$kind" in
     at)
         port=$(field META_AT_PORT)
-        case "$port" in /dev/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac
+        case "$port" in /dev/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac
         resolve_sibling_at_port && exit 0
         exit 1
         ;;

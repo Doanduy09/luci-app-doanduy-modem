@@ -113,13 +113,26 @@ netdev_bus_info() {
 }
 
 find_at_port_for_dev() {
-	local cand="" tpath path
+	local cand="" tpath path ifn_list="" ifn d
 	if [ -n "$USB_ROOT" ] && [ -d "$USB_ROOT" ]; then
-		for tpath in $(find "$USB_ROOT" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
-			cand="/dev/${tpath##*/}"
-			[ -c "$cand" ] || continue
-			case "$cand" in *ttyUSB2|*ttyUSB3|*ttyACM0) echo "$cand"; return 0 ;; esac
+		case "${USB_VID}:${USB_PID}" in
+			0e8d:7127) ifn_list="06 03" ;;
+			0e8d:7126) ifn_list="06 03 04" ;;
+			1e0e:9011) ifn_list="04 05" ;;
+			305a:1421|305a:1404|2dee:4d23|3763:3c93) ifn_list="01" ;;
+			2dee:4d38) ifn_list="03" ;;
+			*) ifn_list="02 03 06 04" ;;
+		esac
+		for ifn in $ifn_list; do
+			for d in "$USB_ROOT"/*; do
+				[ -r "$d/bInterfaceNumber" ] && [ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = "$ifn" ] || continue
+				for tpath in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+					cand="/dev/${tpath##*/}"
+					[ -c "$cand" ] && { echo "$cand"; return 0; }
+				done
+			done
 		done
+		[ "${USB_VID}:${USB_PID}" = "0e8d:7127" ] && return 1
 		for tpath in $(find "$USB_ROOT" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
 			[ -c "/dev/${tpath##*/}" ] && { echo "/dev/${tpath##*/}"; return 0; }
 		done
@@ -157,6 +170,10 @@ safe_at_query() {
 				out=$(printf '%s\r\n' "$cmd" | timeout 2 atinout - "$port" - 2>/dev/null)
 				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
 			fi
+			if [ -x /usr/bin/read_pcie_sms.lua ]; then
+				out=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null)
+				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+			fi
 			;;
 	esac
 	return 1
@@ -169,14 +186,20 @@ read_carrier_bands() {
 				print role, band
 		}
 		function fibocom_band(code, band) {
-			if (code ~ /^1[0-9][0-9]$/ && code+0 > 100)
-				return "B" (code-100)
-			if (code ~ /^5[0-9][0-9][0-9]$/) {
-				band=(code+0)-5000
+			gsub(/[^0-9]/, "", code)
+			if (code == "") return ""
+			band = code + 0
+			if (band > 100 && band < 500) return "B" (band - 100)
+			if (band >= 50000 && band < 51000) {
+				band -= 50000
 				if (band >= 1 && band <= 512) return "n" band
 			}
-			if (code ~ /^50[1-9]$/) {
-				band=(code+0)-500
+			if (band >= 5000 && band < 6000) {
+				band -= 5000
+				if (band >= 1 && band <= 512) return "n" band
+			}
+			if (band >= 500 && band < 1000) {
+				band -= 500
 				if (band >= 1 && band <= 512) return "n" band
 			}
 			return ""
@@ -194,14 +217,18 @@ read_carrier_bands() {
 			if (row[1] ~ /:SCC$/ && row[5]=="2")
 				emit("secondary", band)
 		}
-		vendor == "fibocom" && /^[[:space:]]*(PCC|SCC[[:space:]]*[0-9]+)[[:space:]]*:/ {
-			role=$0
-			sub(/:.*/, "", role)
-			sub(/^[^:]*:/, "")
-			gsub(/[[:space:]]/, "")
-			split($0, row, ",")
-			if (role ~ /PCC/) emit("primary", fibocom_band(row[1]))
-			else if (row[1]=="2") emit("secondary", fibocom_band(row[3]))
+		vendor == "fibocom" {
+			line=$0
+			sub(/^[[:space:]]*(\+GTCAINFO:[[:space:]]*)?/, "", line)
+			if (line ~ /^(PCC|SCC[[:space:]]*[0-9]+)[[:space:]]*:/) {
+				role=line
+				sub(/:.*/, "", role)
+				sub(/^[^:]*:/, "", line)
+				gsub(/[[:space:]]/, "", line)
+				split(line, row, ",")
+				if (role ~ /PCC/) emit("primary", fibocom_band(row[1]))
+				else if (row[1]=="2") emit("secondary", fibocom_band(row[3]))
+			}
 		}
 		vendor == "sierra" {
 			if (sub(/^[[:space:]]*LTE band:[[:space:]]*/, "")) {
@@ -370,6 +397,7 @@ EOF
 			if [ -n "$rf_out" ]; then
 				IFS='|' read -r lte_band lte_rsrp nr_band <<EOF
 $(printf '%s\n' "$rf_out" | awk -F',' '
+					{ sub(/^[[:space:]]*(\+GTCCINFO:[[:space:]]*)?/, "") }
 					/^1,4,/ {
 						b=$9+0; if (b >= 100 && b < 500) b -= 100;
 						r=$13; gsub(/[^0-9]/,"",r);
@@ -377,9 +405,13 @@ $(printf '%s\n' "$rf_out" | awk -F',' '
 						if (r != "" && (r+0) <= 97) lr=(r+0)-140;
 					}
 					/^1,9,/ {
-						nb=$9; if (nb ~ /^50[1-9][0-9]*$/) nb=substr(nb,3);
-						if (nb !~ /^[1-9][0-9]*$/ || nb+0 > 512) next;
-						if (nb > 0) nr=nb;
+						nb=$9; gsub(/[^0-9]/,"",nb);
+						if (nb == "") next;
+						nv=nb+0;
+						if (nv >= 50000 && nv < 51000) nv -= 50000;
+						else if (nv >= 5000 && nv < 6000) nv -= 5000;
+						else if (nv >= 500 && nv < 1000) nv -= 500;
+						if (nv >= 1 && nv <= 512) nr=nv;
 					}
 					END {
 						printf "%s|%s|%s\n", lb, lr, nr;
@@ -489,7 +521,7 @@ EOF
 		esac
 
 		[ -z "$op" ] && [ -z "$rsrp" ] && [ -z "$band" ] && {
-			[ -f "$cache_file" ] && . "$cache_file" 2>/dev/null
+			[ -f "$cache_file" ] && load_safe_kv "$cache_file"
 			exit 0
 		}
 
@@ -614,7 +646,17 @@ append_modem_entry() {
 	[ -n "$META_USB_VID" ] && [ -z "$USB_VID" ] && USB_VID="$META_USB_VID"
 	[ -n "$META_USB_PID" ] && [ -z "$USB_PID" ] && USB_PID="$META_USB_PID"
 
-	local at_port="$META_AT_PORT"
+	local at_port=""
+	if [ -n "$iface" ] && [ -x /usr/bin/doanduy-modem-port ]; then
+		at_port=$(/usr/bin/doanduy-modem-port at "$iface" 2>/dev/null || true)
+	fi
+	[ -c "$at_port" ] || at_port="$META_AT_PORT"
+	if [ "${USB_VID}:${USB_PID}" = "0e8d:7127" ] && [ -c "$at_port" ]; then
+		local _at_ifn="" _at_rp=""
+		_at_rp=$(readlink -f "/sys/class/tty/${at_port##*/}/device" 2>/dev/null || true)
+		_at_ifn=$(cat "${_at_rp}/bInterfaceNumber" 2>/dev/null || cat "${_at_rp}/../bInterfaceNumber" 2>/dev/null || true)
+		case "$_at_ifn" in 06|03) ;; *) at_port="" ;; esac
+	fi
 	[ -c "$at_port" ] || at_port=$(find_at_port_for_dev 2>/dev/null || true)
 
 	local mode="$META_MODE" vendor="$META_VENDOR"

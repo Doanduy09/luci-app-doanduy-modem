@@ -35,9 +35,15 @@ is_sierra_modem() {
 }
 
 is_fibocom_modem() {
-    local mt=""
+    local mt="" p="${1:-}" vid="" rp=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)" | grep -iqE "fibocom|fm350|fm150|2cb7|0e8d"
+    if [ -n "$p" ] && [ -e "/sys/class/tty/${p##*/}/device" ]; then
+        rp=$(readlink -f "/sys/class/tty/${p##*/}/device" 2>/dev/null || true)
+        for _rel in "" "/.." "/../.." "/../../.."; do
+            [ -r "${rp}${_rel}/idVendor" ] && { vid=$(tr 'A-F' 'a-f' < "${rp}${_rel}/idVendor" 2>/dev/null); break; }
+        done
+    fi
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)|${vid}" | grep -iqE "fibocom|fm350|fm150|2cb7|0e8d|1508"
 }
 
 get_modem_meta_str() {
@@ -314,7 +320,7 @@ get_active_modem_port() {
         return 0
     done
 
-    echo "/dev/ttyUSB3"
+    return 1
 }
 
 send_at_direct() {
@@ -528,7 +534,7 @@ case "$1" in
                     reply=$(send_at_direct "$port" "$cmd")
 
                     if [ -z "$reply" ]; then
-                        for alt_port in /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0 /dev/ttyUSB1; do
+                        for alt_port in /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0; do
                             [ -c "$alt_port" ] && [ "$alt_port" != "$port" ] || continue
                             reply=$(send_at_direct "$alt_port" "$cmd")
                             if [ -n "$reply" ]; then
@@ -557,7 +563,7 @@ case "$1" in
                 ;;
             getAvailablePorts)
                 ports_json=""
-                for p in /dev/ttyFMI0 /dev/ttyFMI1 /dev/ttyFMI2 /dev/ttyFMI3 /dev/wwan0at0 /dev/wwan1at0 /dev/wwan0 /dev/mhi_DUN /dev/mhi_BHI /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0 /dev/ttyUSB1 /dev/ttyUSB4 /dev/ttyACM0 /dev/ttyACM1 /dev/cdc-wdm0 /dev/cdc-wdm1; do
+                for p in /dev/ttyFMI0 /dev/ttyFMI1 /dev/ttyFMI2 /dev/ttyFMI3 /dev/wwan0at0 /dev/wwan1at0 /dev/wwan0 /dev/mhi_DUN /dev/mhi_BHI /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyUSB4 /dev/ttyACM0 /dev/ttyACM1 /dev/cdc-wdm0 /dev/cdc-wdm1; do
                     [ -c "$p" ] || continue
                     case "$ports_json" in
                         *"\"$p\""*) continue ;;
@@ -565,10 +571,12 @@ case "$1" in
                     [ -n "$ports_json" ] && ports_json="${ports_json},"
                     ports_json="${ports_json}\"${p}\""
                 done
-                cur_p=$(cat /tmp/master_sms_port 2>/dev/null)
-                [ -z "$cur_p" ] && cur_p=$(cat /tmp/custom_at_port 2>/dev/null)
-                [ -z "$cur_p" ] && [ -n "$ports_json" ] && cur_p=$(echo "$ports_json" | cut -d'"' -f2)
-                [ -z "$cur_p" ] && cur_p="/dev/wwan0at0"
+                cur_p=""
+                [ -x /usr/bin/doanduy-modem-port ] && cur_p=$(/usr/bin/doanduy-modem-port at 2>/dev/null || true)
+                [ -c "$cur_p" ] || cur_p=$(read_meta_kv META_AT_PORT)
+                [ -c "$cur_p" ] || cur_p=$(cat /tmp/master_sms_port 2>/dev/null || true)
+                [ -c "$cur_p" ] || cur_p=$(cat /tmp/custom_at_port 2>/dev/null || true)
+                [ -c "$cur_p" ] || cur_p=""
                 printf '{"current_port":"%s","available_ports":[%s],"ports":[%s]}\n' "$cur_p" "$ports_json" "$ports_json"
                 ;;
             setCustomAtPort)
@@ -839,10 +847,7 @@ case "$1" in
                 fi
                 ;;
             getSMSInfo)
-                port=$(get_active_modem_port)
-                if [ ! -s /tmp/master_sim_status ] && [ -x /usr/libexec/rpcd/doanduy.sim ]; then
-                    /usr/libexec/rpcd/doanduy.sim call getState </dev/null >/dev/null 2>&1
-                fi
+                port=$(get_active_modem_port || true)
                 act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
                 [ -z "$act_iface" ] && act_iface="duydoan_5g"
                 sim_info=$(cat /tmp/master_sim_info_luci 2>/dev/null || echo "SIM Viettel")
@@ -1438,12 +1443,13 @@ EOF
 
                     nr_sinr=$(printf '%s\n' "$gstatus" | grep -i "NR5G SINR" | sed 's/.*NR5G SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
                     modem_temp=$(printf '%s\n' "$gstatus" | sed -n 's/.*Temperature:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
-                elif is_fibocom_modem; then
-                    # Fibocom FM350-GL Parser (AT+GTCCINFO? + AT+CESQ)
+                elif is_fibocom_modem "$port"; then
+                    # Fibocom FM350-GL Parser (AT+GTCCINFO? + AT+GTCAINFO? fallback + AT+CESQ)
                     gt_out=$(send_at_direct "$port" "AT+GTCCINFO?" | tr -d '\r')
                     if [ -n "$gt_out" ]; then
                         IFS='|' read -r lte_cellid lte_earfcn lte_pci lte_band lte_rsrp nr_arfcn nr_pci nr_band <<EOF
 $(printf '%s\n' "$gt_out" | awk -F',' '
+                            { sub(/^[[:space:]]*(\+GTCCINFO:[[:space:]]*)?/, "") }
                             /^1,4,/ {
                                 gsub(/[^0-9A-Fa-f]/,"",$6); if($6!="") lcid=$6;
                                 gsub(/[^0-9]/,"",$7); if($7!="") lear=$7;
@@ -1454,8 +1460,14 @@ $(printf '%s\n' "$gt_out" | awk -F',' '
                             /^1,9,/ {
                                 gsub(/[^0-9]/,"",$7); if($7!="") narf=$7;
                                 gsub(/[^0-9]/,"",$8); if($8!="") npci=$8;
-                                nb=$9+0; if (nb >= 5000 && nb < 6000) nb -= 5000; else if (nb >= 500 && nb < 1000) nb -= 500;
-                                if (nb > 0) nrb=nb;
+                                nb=$9; gsub(/[^0-9]/,"",nb);
+                                if (nb != "") {
+                                    nv=nb+0;
+                                    if (nv >= 50000 && nv < 51000) nv -= 50000;
+                                    else if (nv >= 5000 && nv < 6000) nv -= 5000;
+                                    else if (nv >= 500 && nv < 1000) nv -= 500;
+                                    if (nv >= 1 && nv <= 512) nrb=nv;
+                                }
                             }
                             END {
                                 printf "%s|%s|%s|%s|%s|%s|%s|%s\n", lcid, lear, lpci, lb, lr, narf, npci, nrb;
