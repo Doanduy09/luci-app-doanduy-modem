@@ -1040,15 +1040,15 @@ fi
 ST_LAST_TX_EPOCH="$TX_EPOCH"
 TX_PHASE="confirm_submitting"
 ST_LAST_TX_PHASE="confirm_submitting"
-ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}, chờ 5s gửi trực tiếp xác nhận Y"
+ST_LAST_TX_MSG="Đã gửi ${renew_pkg} tới ${renew_dest}, chờ 4s gửi trực tiếp xác nhận Y"
 ledger_upsert "$today" "$cur_iccid" "confirm_submitting" "$TX_EPOCH" "$renew_pkg" "$renew_dest" "" "$ST_LAST_TX_MSG"
 save_state
 # Roll tomorrow's random slot immediately after durable package submission
 if [ "$is_manual" -eq 0 ] || [ "$roll_after_manual" -eq 1 ]; then
     commit_tomorrow_roll "$(date +%s)"
 fi
-log "✔️ [Pha 1/3] Đã gửi [${renew_pkg}] tới [${renew_dest}]. Chờ 5s rồi gửi trực tiếp [Y]..."
-sleep 5
+log "✔️ [Pha 1/3] Đã gửi [${renew_pkg}] tới [${renew_dest}]. Chờ 4s rồi gửi trực tiếp [Y]..."
+sleep 4
 
 # Pha 2/3: Send confirmation Y directly without reading inbox (works identically for Multi-SIM & normal SIM!)
 y_deadline=0
@@ -1067,9 +1067,9 @@ if [ "$y_rc" -eq 0 ]; then
     TX_PHASE="submitted"
     ST_LAST_TX_EPOCH="$TX_EPOCH"
     ST_LAST_TX_PHASE="submitted"
-    ST_LAST_TX_MSG="Đã gửi trọn bộ [${renew_pkg}] + [Y] tới [${renew_dest}] qua ${port} (trực tiếp, hỗ trợ Multi-SIM)"
+    ST_LAST_TX_MSG="Đã gửi trọn bộ [${renew_pkg}] → 4s → [Y] tới [${renew_dest}] qua ${port} (không cần đọc hộp thư)"
     echo "1" > /tmp/sms_renew_success
-    log "✔️ [Pha 2/3] Đã gửi trực tiếp xác nhận [Y] tới [${renew_dest}] thành công (ts=${TX_EPOCH})!"
+    log "✔️ [Pha 2/3] Đã gửi trực tiếp xác nhận [Y] tới [${renew_dest}] thành công (ts=${TX_EPOCH}). Chờ 10s rồi bật tắt chế độ máy bay lấy IP mới..."
 elif [ "$y_rc" -eq 78 ]; then
     ST_LAST_TX_PHASE="uncertain"
     ST_LAST_TX_MSG="Đã gửi ${renew_pkg}, quá hạn 05:40:00 ngay trước khi gửi Y — dừng an toàn"
@@ -1094,30 +1094,66 @@ printf '%s|%s|%s|%s\n' "$today" "$now_epoch" "$renew_pkg" "$TX_ICCID" | write_at
 touch "/tmp/sms_scheduled_sent_${today}_${TX_ICCID}"
 save_state
 
-sleep 5
+sleep 10
 
-# Pha 3: Refresh 5G interface to obtain clean WAN IP (per-interface metadata parsed as data)
+# Pha 3/3: Bật tắt chế độ máy bay an toàn (down -> AT+CFUN=4/1 -> up) để card WWAN nhận lại IP WAN mới
 target_iface=$(read_meta_val /tmp/duydoan5g_modem_meta_duydoan_5g META_IFACE)
 [ -z "$target_iface" ] && target_iface=$(read_meta_val /tmp/duydoan5g_modem_meta META_IFACE)
 [ -z "$target_iface" ] && target_iface="duydoan_5g"
 meta_ifname=$(read_meta_val "/tmp/duydoan5g_modem_meta_${target_iface}" META_IFNAME)
 [ -z "$meta_ifname" ] && meta_ifname=$(read_meta_val /tmp/duydoan5g_modem_meta META_IFNAME)
 
-log "📶 [Pha 3/4] Tái kích hoạt interface 5G (${target_iface}) để nhận IP WAN mới sạch sẽ..."
-( ifup "$target_iface" 2>/dev/null || ifup duydoan_5g 2>/dev/null || ifup wwan 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
-sleep 5
-
-l3_dev=""
-if command -v ifstatus >/dev/null 2>&1; then
-    l3_dev=$(ifstatus "$target_iface" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+log "✈️ [Pha 3/3] Bật tắt chế độ máy bay (AT+CFUN=4 → 1) & khởi động lại card WWAN (${target_iface}) để nhận IP WAN mới..."
+ubus call "network.interface.${target_iface}" down </dev/null >/dev/null 2>&1 8>&- || ifdown "$target_iface" </dev/null >/dev/null 2>&1 8>&- || true
+_dw=0
+while [ "$_dw" -lt 6 ]; do
+    [ "$(ubus call "network.interface.${target_iface}" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" != "true" ] && break
+    sleep 1
+    _dw=$((_dw + 1))
+done
+if [ -n "$port" ] && [ -c "$port" ]; then
+    (
+        exec 8>&-
+        if command -v flock >/dev/null 2>&1; then
+            _lf=0
+            while ! flock -x -n 9 2>/dev/null; do
+                _lf=$((_lf + 1))
+                [ "$_lf" -ge 10 ] && exit 1
+                sleep 1
+            done
+        fi
+        export _MODEM_AT_LOCKED=1
+        if [ -x /usr/bin/read_pcie_sms.lua ]; then
+            timeout 4 /usr/bin/read_pcie_sms.lua -p "$port" --at "AT+CFUN=4" >/dev/null 2>&1 || true
+            sleep 2
+            timeout 4 /usr/bin/read_pcie_sms.lua -p "$port" --at "AT+CFUN=1" >/dev/null 2>&1 || true
+        elif command -v sms_tool >/dev/null 2>&1; then
+            timeout 4 sms_tool -d "$port" at "AT+CFUN=4" >/dev/null 2>&1 || true
+            sleep 2
+            timeout 4 sms_tool -d "$port" at "AT+CFUN=1" >/dev/null 2>&1 || true
+        fi
+    ) 9>/var/lock/modem_at.lock
+    sleep 3
 fi
+ubus call "network.interface.${target_iface}" up </dev/null >/dev/null 2>&1 8>&- || ifup "$target_iface" </dev/null >/dev/null 2>&1 8>&- || true
+
 new_ip=""
-for _if in "$l3_dev" "$meta_ifname"; do
-    [ -n "$_if" ] || continue
-    new_ip=$(ip -4 addr show "$_if" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
+_iw=0
+while [ "$_iw" -lt 15 ]; do
+    sleep 1
+    _iw=$((_iw + 1))
+    l3_dev=""
+    if command -v ifstatus >/dev/null 2>&1; then
+        l3_dev=$(ifstatus "$target_iface" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    fi
+    for _if in "$l3_dev" "$meta_ifname"; do
+        [ -n "$_if" ] || continue
+        new_ip=$(ip -4 addr show "$_if" 2>/dev/null | grep -oE 'inet [0-9.]+' | head -1 | cut -d' ' -f2)
+        [ -n "$new_ip" ] && break
+    done
     [ -n "$new_ip" ] && break
 done
-log "🎯 [Hoàn tất] Modem tái kết nối sóng thành công! IP WAN mới: ${new_ip:-Đang đàm phán DHCP...}"
+log "🎯 [Hoàn tất] Bật tắt máy bay & tái kết nối card WWAN thành công! IP WAN mới: ${new_ip:-Đang đàm phán DHCP...}"
 
 cat <<EOF > /tmp/last_renew_success.json.tmp.$$
 {"status":"${ST_LAST_TX_PHASE}","package":"${renew_pkg}","dest":"${renew_dest}","time":"$(TZ='<+07>-7' date '+%H:%M:%S %d/%m/%Y')","target_time":"${target_hhmmss}","next_time":"${ST_NEXT_HHMMSS}","next_date":"${ST_NEXT_DATE}","new_ip":"${new_ip:-Mới}"}

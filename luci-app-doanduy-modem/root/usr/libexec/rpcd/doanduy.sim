@@ -675,7 +675,7 @@ case "$1" in
 				[ -f /tmp/sms_last_response.txt ] && last_resp=$(cat /tmp/sms_last_response.txt 2>/dev/null | tr '\r\n' '  ' | sed 's/^[ \t]*//;s/[ \t]*$//')
 				low_bal=0; grep -q "1" /tmp/sms_insufficient_funds 2>/dev/null && low_bal=1
 				ren_ok=0
-				if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && [ "$tx_phase" = "renewed" ]; then
+				if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && { [ "$tx_phase" = "renewed" ] || [ "$tx_phase" = "submitted" ]; }; then
 					ren_ok=1
 				fi
 				log_tail=$(tail -n 6 /tmp/daily_vip_renew.log 2>/dev/null || tail -n 6 /tmp/daily_auto_renew.log 2>/dev/null || echo "")
@@ -706,7 +706,7 @@ case "$1" in
 				json_add_string "tx_date" "$tx_date"
 				json_add_string "sms_package" "$pkg"
 				json_add_string "sms_recipient" "$dest"
-				json_add_string "sms_confirm" "Y (Chỉ gửi khi tổng đài yêu cầu xác nhận)"
+				json_add_string "sms_confirm" "Y (Gửi trực tiếp sau 4s → bật tắt máy bay lấy IP sau 10s, hỗ trợ Multi-SIM)"
 				json_add_boolean "circuit_breaker_ready" "$cb_ready"
 				json_add_string "today" "$today"
 				json_add_string "last_sms_response" "$last_resp"
