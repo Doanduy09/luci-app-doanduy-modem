@@ -247,6 +247,9 @@ fi
 /etc/init.d/doanduy_ts_recover enable 2>/dev/null
 [ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 || true
 /etc/init.d/doanduy_auto enable 2>/dev/null
+if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
+    /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
+fi
 [ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
 if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ ! -s /tmp/dnsmasq.d/adblock.conf ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
@@ -284,7 +287,7 @@ else
 fi
 chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /usr/bin/doanduy_remote_auto.sh 2>/dev/null
 for vf in /usr/share/ucode/luci/version.uc /usr/lib/lua/luci/version.lua; do
-	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r86/g' "$vf" 2>/dev/null || true
+	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r87/g' "$vf" 2>/dev/null || true
 done
 rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null
 rm -f /tmp/luci-indexcache* 2>/dev/null
