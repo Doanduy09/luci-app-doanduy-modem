@@ -1,5 +1,9 @@
 #!/bin/sh
-# Wake DOANDUY Multi-WAN daemon immediately on interface up/down/update
+# Wake DOANDUY Multi-WAN daemon immediately on WAN interface up/down/update (ignore LAN/IPv6-only noise)
+
+case "${INTERFACE:-}" in
+    loopback|lan|lan_rescue|r1_mesh_rescue|r1backhaul|wan6|*_6|tailscale*) exit 0 ;;
+esac
 
 case "$ACTION" in
     ifup|ifdown|ifupdate)

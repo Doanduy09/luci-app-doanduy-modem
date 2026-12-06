@@ -205,7 +205,9 @@ collect_blocked_and_apply() {
     done
     evict_ok=1
     if [ "$evict" = "1" ]; then
-        if [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ] || [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ]; then
+        _fl_on=0
+        case "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" in 1|yes|true|on) _fl_on=1 ;; esac
+        if [ "$_fl_on" = "1" ] || [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ]; then
             fw4 reload >/dev/null 2>&1 7>&- || evict_ok=0
         fi
         [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true

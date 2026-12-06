@@ -403,7 +403,14 @@ heal_tier1_dns_mss() {
         killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq restart >/dev/null 2>&1 8>&-
         sleep 1
         if ! check_dns_status; then
-            if ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1; then
+            local _t1d="" _t1_ok=0
+            _t1d=$(get_smart_device 2>/dev/null || true)
+            if [ -n "$_t1d" ] && [ -d "/sys/class/net/$_t1d" ]; then
+                ping -I "$_t1d" -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -I "$_t1d" -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && _t1_ok=1
+            else
+                ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && _t1_ok=1
+            fi
+            if [ "$_t1_ok" = "1" ]; then
                 echo "$(date): [Tầng 1 - Graceful DNS] IP ping thông nhưng DNS nhà mạng lỗi. Kích hoạt Quad-Stack DNS dự phòng..."
                 mkdir -p /tmp/dnsmasq.d 2>/dev/null
                 cat << 'EOF_DNS' > /tmp/dnsmasq.d/upstream_failover.conf

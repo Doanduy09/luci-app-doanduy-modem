@@ -340,7 +340,7 @@ dispatch_video() {
 			_lk_i=0
 			while ! flock -x -n 9 2>/dev/null; do
 				_lk_i=$((_lk_i + 1))
-				[ "$_lk_i" -ge 180 ] && exit 1
+				[ "$_lk_i" -ge 180 ] && exit 75
 				sleep 1
 			done
 			dispatch_video_internal "$1" "$2" "$3"

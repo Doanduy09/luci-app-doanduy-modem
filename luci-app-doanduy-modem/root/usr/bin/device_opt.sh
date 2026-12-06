@@ -334,11 +334,11 @@ EOF
 cmd_offload() {
 	detect_hw
 	local act="$1"
+	if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+		echo '{"success":false,"message":"Gộp Băng Thông (Multi-WAN) đang tự quản lý Flow Offload/PPE theo phần cứng! Vui lòng tắt Multi-WAN trước nếu muốn chỉnh thủ công."}'
+		return 0
+	fi
 	if [ "$act" = "on" ] || [ "$act" = "1" ]; then
-		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
-			echo '{"success":false,"message":"Đang bật Gộp Băng Thông (Multi-WAN)! Đã chặn bật Flow Offload để tránh bỏ qua luật fwmark/sticky."}'
-			return 0
-		fi
 		if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
 			echo "{\"success\":false,\"message\":\"Router đang chạy tăng tốc phần cứng độc quyền (${SOC_LABEL})! Đã chặn bật Flow Offload phần mềm để tránh xung đột.\"}"
 			return 0

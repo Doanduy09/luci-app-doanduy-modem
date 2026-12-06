@@ -177,10 +177,13 @@ retry_failed_clips() {
 		fi
 		cid=$(basename "$(dirname "$clip")")
 		[ -n "$cid" ] || continue
-		echo $((rcnt + 1)) > "/tmp/.nvr_retry_${ckey}"
 		logger -t cloud_cam_nvr "🔁 Retrying queued failed clip (${cid}, attempt $((rcnt + 1))/3): ${clip}"
-		if "${CCTV_BOT_BIN:-/usr/bin/cctv_bot_daemon.sh}" dispatch_video "$cid" "$clip" </dev/null >/dev/null 2>&1; then
+		_drc=0
+		"${CCTV_BOT_BIN:-/usr/bin/cctv_bot_daemon.sh}" dispatch_video "$cid" "$clip" </dev/null >/dev/null 2>&1 || _drc=$?
+		if [ "$_drc" -eq 0 ]; then
 			rm -f "/tmp/.nvr_retry_${ckey}" 2>/dev/null
+		elif [ "$_drc" -ne 75 ]; then
+			echo $((rcnt + 1)) > "/tmp/.nvr_retry_${ckey}"
 		fi
 		tried=$((tried + 1))
 	done
