@@ -464,10 +464,64 @@ local function with_usage_lock(fn)
 	return ok, res
 end
 
+local function read_uptime_ms()
+	local raw = read_file("/proc/uptime")
+	if not raw then return nil end
+	local sec = tonumber(raw:match("^%s*([0-9%.]+)"))
+	if not sec or sec < 0 then return nil end
+	return math.floor(sec * 1000 + 0.5)
+end
+
+local function collect_pinned_clients()
+	local ok, out = exec_argv("/sbin/uci", { "-q", "show", "doanduy_access" })
+	if not ok or trim(out) == "" then return EMPTY_ARR end
+	local devs = {}
+	for line in out:gmatch("[^\r\n]+") do
+		local sec, opt, val = line:match("^doanduy_access%.([^.=]+)%.([^=]+)=(.*)$")
+		if sec and opt then
+			local unq = val:match("^'(.*)'$") or val
+			devs[sec] = devs[sec] or {}
+			devs[sec][opt] = unq
+		end
+	end
+	local by_wan = {}
+	local order = {}
+	for _, d in pairs(devs) do
+		local pw = trim(d.pin_wan or "")
+		local mode = trim(d.mode or "allow")
+		if pw ~= "" and mode ~= "block" then
+			if not by_wan[pw] then
+				by_wan[pw] = { wan = pw, count = 0 }
+				order[#order + 1] = by_wan[pw]
+			end
+			by_wan[pw].count = by_wan[pw].count + 1
+		end
+	end
+	if #order == 0 then return EMPTY_ARR end
+	table.sort(order, function(a, b) return a.wan < b.wan end)
+	return order
+end
+
 local function sample_usage(wans, force_flush)
-	if type(wans) ~= "table" then return end
+	if type(wans) ~= "table" then return nil end
+	local sample_ms = nil
 	with_usage_lock(function()
 	nixio_fs.mkdirr(RUN_DIR)
+	local snaps = {}
+	local any_live = false
+	for i, w in ipairs(wans) do
+		local dev = tostring(w.dev or "")
+		if dev ~= "" and is_safe_name(dev) then
+			local rx_s = trim(read_file("/sys/class/net/" .. dev .. "/statistics/rx_bytes") or "")
+			local tx_s = trim(read_file("/sys/class/net/" .. dev .. "/statistics/tx_bytes") or "")
+			local idx_s = trim(read_file("/sys/class/net/" .. dev .. "/ifindex") or "")
+			local rx_n = rx_s:match("^%d+$") and tonumber(rx_s) or nil
+			local tx_n = tx_s:match("^%d+$") and tonumber(tx_s) or nil
+			snaps[i] = { rx_s = rx_s, tx_s = tx_s, rx_n = rx_n, tx_n = tx_n, ifindex = tonumber(idx_s) }
+			if rx_n and tx_n then any_live = true end
+		end
+	end
+	if any_live then sample_ms = read_uptime_ms() end
 	local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE)
 	if type(db) ~= "table" then db = {} end
 	if type(db.ifaces) ~= "table" then db.ifaces = {} end
@@ -489,24 +543,30 @@ local function sample_usage(wans, force_flush)
 		db.month = ict_mon
 	end
 	local delta_total = 0
-	for _, w in ipairs(wans) do
+	for i, w in ipairs(wans) do
 		local iface = tostring(w.iface or "")
 		local dev = tostring(w.dev or "")
 		if iface ~= "" and dev ~= "" then
-			local cur_rx = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/statistics/rx_bytes") or w.rx_bytes or "0")) or 0
-			local cur_tx = tonumber(trim(read_file("/sys/class/net/" .. dev .. "/statistics/tx_bytes") or w.tx_bytes or "0")) or 0
+			local sn = snaps[i]
+			if sn and sn.rx_n and sn.tx_n then
+				w.rx_bytes = sn.rx_s
+				w.tx_bytes = sn.tx_s
+				if sn.ifindex then w.ifindex = sn.ifindex end
+			else
+				w.rx_bytes = cjson.null
+				w.tx_bytes = cjson.null
+			end
+			local cur_rx = (sn and sn.rx_n) or tonumber(w.rx_bytes) or 0
+			local cur_tx = (sn and sn.tx_n) or tonumber(w.tx_bytes) or 0
 			local rec = db.ifaces[iface]
 			if type(rec) ~= "table" then
 				rec = { last_dev = dev, prev_rx = cur_rx, prev_tx = cur_tx, daily_bytes = 0, monthly_bytes = 0 }
 				db.ifaces[iface] = rec
-			else
+			elseif sn and sn.rx_n and sn.tx_n then
 				local function calc_delta(cur, prev)
 					if rec.last_dev ~= dev or prev == nil then return 0 end
 					if cur >= prev then return cur - prev end
-					if prev <= 4294967296 and (4294967296 - prev) < 536870912 and cur < 536870912 then
-						return (4294967296 - prev) + cur
-					end
-					return cur
+					return 0
 				end
 				local d = calc_delta(cur_rx, rec.prev_rx) + calc_delta(cur_tx, rec.prev_tx)
 				if d > 0 then
@@ -550,6 +610,7 @@ local function sample_usage(wans, force_flush)
 		write_file_atomic(USAGE_FLASH_FILE, encode_json(db))
 	end
 	end)
+	return sample_ms
 end
 
 local function handle_status()
@@ -560,10 +621,11 @@ local function handle_status()
 		st.wans = EMPTY_ARR
 	end
 	local preview_wans = (st.running ~= true) and discover_preview_wans() or EMPTY_ARR
+	local sample_ms = nil
 	if type(st.wans) == "table" and #st.wans > 0 then
-		sample_usage(st.wans, false)
+		sample_ms = sample_usage(st.wans, false)
 	elseif type(preview_wans) == "table" and #preview_wans > 0 then
-		sample_usage(preview_wans, false)
+		sample_ms = sample_usage(preview_wans, false)
 	end
 
 	local enabled = (uci_get("doanduy_mwan.main.enabled") == "1")
@@ -597,11 +659,12 @@ local function handle_status()
 	end
 	if #logs == 0 then logs = EMPTY_ARR end
 
-	return {
+	local resp = {
 		success = true,
 		enabled = enabled,
 		status = st,
 		preview_wans = preview_wans,
+		pinned_clients = collect_pinned_clients(),
 		config = {
 			mode = mode,
 			weight_mode = weight_mode,
@@ -630,6 +693,8 @@ local function handle_status()
 		link_warnings = collect_link_warnings(),
 		logs = logs
 	}
+	if sample_ms ~= nil then resp.sample_ms = sample_ms end
+	return resp
 end
 
 local function handle_diag_bundle()
@@ -886,7 +951,7 @@ local function handle_benchmark_wans()
 					local dn = nixio.open("/dev/null", "w")
 					if dn then nixio.dup(dn, nixio.stderr); dn:close() end
 					wfd:close()
-					nixio.execp("curl", "-4", "--interface", dev, "-s", "-L", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "3", "-w", "%{speed_download}", "https://speed.cloudflare.com/__down?bytes=25000000")
+					nixio.execp("curl", "-4", "--interface", dev, "-s", "-L", "--fail", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "3", "-w", "%{http_code} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=25000000")
 					os.exit(127)
 				elseif pid and pid > 0 then
 					wfd:close()
@@ -906,8 +971,11 @@ local function handle_benchmark_wans()
 				chunks[#chunks + 1] = d
 			end
 			t.rfd:close()
-			nixio.waitpid(t.pid)
-			local bps = tonumber(trim(table.concat(chunks))) or 0
+			local _, _, ccode = nixio.waitpid(t.pid)
+			local raw_c = trim(table.concat(chunks))
+			local hcode_s, bps_s = raw_c:match("^(%d+)%s+([0-9%.]+)$")
+			local hcode = tonumber(hcode_s) or 0
+			local bps = ((ccode == 0 or ccode == 28) and hcode >= 200 and hcode < 300) and (tonumber(bps_s) or 0) or 0
 			local mbps = math.floor((bps * 8) / 1000000 + 0.5)
 			if mbps >= 1 then
 				if mbps > 10000 then mbps = 10000 end

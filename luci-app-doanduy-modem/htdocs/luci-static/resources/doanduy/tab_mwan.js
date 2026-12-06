@@ -92,7 +92,8 @@ return baseclass.extend({
         var pollTimer = null;
         var polling = false;
         var lastStats = {};
-        var lastTs = 0;
+        var lastSampleMs = null;
+        var lastKnownTotal = { rx: null, tx: null };
         var currentWeights = {};
         var currentData = null;
         var scannedAps = [];
@@ -455,7 +456,19 @@ return baseclass.extend({
             });
         });
 
-        function renderFlowDiagram(en, st, cfg, wanRows, totRx, totTx, aggState) {
+        function schedulerLabel(s) {
+            if (s === 'numgen') return 'Chia vòng luồng';
+            if (s === 'jhash') return 'Băm luồng chuẩn';
+            if (s === 'failover') return 'Dự phòng';
+            if (s === 'sticky') return 'Cố định thiết bị';
+            return 'Cân bằng luồng';
+        }
+
+        function fmtRateTxt(v) {
+            return (v === null || v === undefined || isNaN(v)) ? '—' : v.toFixed(1);
+        }
+
+        function renderFlowDiagram(en, st, cfg, wanRows, totRx, totTx, aggState, pinnedClients) {
             ensureMwanFlowStyle();
             clearEl(flowDiagramCard);
             var isRun = !!(en && st.running);
@@ -523,7 +536,7 @@ return baseclass.extend({
                 var activeFlow = (role === 'aggregating' || role === 'solo' || role === 'active_primary');
                 var pipeCol = role === 'aggregating' ? '#10b981' : (role === 'solo' ? '#f59e0b' : (role === 'active_primary' || role === 'ready' ? '#3b82f6' : (role === 'standby_dup_ip' || role === 'standby_failover' ? '#94a3b8' : '#ef4444')));
                 var sharePct = Number(w.target_share_pct || 0);
-                var livePct = (totRx > 0.2 && activeFlow) ? Math.round((item.rxMbps / totRx) * 100) : sharePct;
+                var livePct = (totRx !== null && totRx > 0.2 && activeFlow && item.rxMbps !== null) ? Math.round((item.rxMbps / totRx) * 100) : sharePct;
                 var strokeW = activeFlow ? Math.max(3, Math.min(12, Math.round(3 + (sharePct / 100) * 9))) : 2.5;
 
                 leftCol.appendChild(E('div', {
@@ -534,12 +547,12 @@ return baseclass.extend({
                             txt(wanKindBadge(w.wan_kind) + ' • ' + w.iface)
                         ]),
                         E('div', { style: 'font-size: 11px; color: #475569;' }, [
-                            txt('⬇️' + item.rxMbps.toFixed(1) + ' / ⬆️' + item.txMbps.toFixed(1) + ' Mbps' + (w.cap_mbps ? (' • ~' + w.cap_mbps + 'M') : ''))
+                            txt('⬇️' + fmtRateTxt(item.rxMbps) + ' / ⬆️' + fmtRateTxt(item.txMbps) + ' Mbps' + (w.cap_mbps ? (' • Ước tính ' + w.cap_mbps + 'M') : ''))
                         ])
                     ]),
                     E('div', { style: 'text-align: right; flex-shrink: 0;' }, [
                         E('div', { style: 'font-weight: 850; font-size: 12.5px; color: ' + pipeCol + ';' }, [ txt(activeFlow ? (sharePct + '%') : (role === 'ready' ? 'Sẵn sàng' : 'Chờ')) ]),
-                        E('div', { style: 'font-size: 10px; color: #64748b;' }, [ txt(activeFlow && totRx > 0.2 ? ('Thực: ' + livePct + '%') : (w.dev || '')) ])
+                        E('div', { style: 'font-size: 10px; color: #64748b;' }, [ txt(activeFlow && totRx !== null && totRx > 0.2 ? ('Thực: ' + livePct + '%') : (w.dev || '')) ])
                     ])
                 ]));
 
@@ -564,16 +577,23 @@ return baseclass.extend({
             var hubCol = aggState === 'aggregating' ? '#059669' : (aggState === 'solo' ? '#d97706' : (aggState === 'failover' ? '#2563eb' : '#475569'));
             var hubBg  = aggState === 'aggregating' ? '#ecfdf5' : (aggState === 'solo' ? '#fffbeb' : (aggState === 'failover' ? '#eff6ff' : '#f8fafc'));
             var hubTitle = !isRun ? '⚪ CHƯA BẬT GỘP' : (aggState === 'aggregating' ? ('🚀 ĐANG GỘP ' + (st.bal_wans || 0) + ' WAN') : (aggState === 'solo' ? '⚠️ CHẠY ĐƠN 1 WAN' : (aggState === 'failover' ? '🛡️ DỰ PHÒNG' : '🔴 MẤT MẠNG')));
+            var upCountVal = (typeof st.up_wans === 'number') ? st.up_wans : wanRows.length;
             var rightHub = E('div', {
                 style: 'min-width: 190px; flex: 0.9; align-self: center; padding: 14px 16px; border-radius: 14px; border: 2px solid ' + hubCol + '; background: ' + hubBg + '; text-align: center;'
             }, [
                 E('div', { style: 'font-size: 11.5px; font-weight: 850; color: ' + hubCol + '; letter-spacing: 0.3px;' }, [ txt(hubTitle) ]),
-                E('div', { style: 'font-size: 20px; font-weight: 900; color: #0f172a; margin-top: 6px;' }, [ txt('⬇️ ' + totRx.toFixed(1) + ' Mbps') ]),
-                E('div', { style: 'font-size: 12.5px; font-weight: 750; color: #6d28d9; margin-top: 2px;' }, [ txt('⬆️ ' + totTx.toFixed(1) + ' Mbps') ]),
-                E('div', { style: 'font-size: 11px; color: #475569; margin-top: 6px;' }, [ txt('Tổng nguồn: ' + String(st.up_wans || wanRows.length) + ' WAN sống • ' + (st.scheduler || cfg.mode || 'balance')) ])
+                E('div', { style: 'font-size: 20px; font-weight: 900; color: #0f172a; margin-top: 6px;' }, [ txt('⬇️ ' + fmtRateTxt(totRx) + ' Mbps') ]),
+                E('div', { style: 'font-size: 12.5px; font-weight: 750; color: #6d28d9; margin-top: 2px;' }, [ txt('⬆️ ' + fmtRateTxt(totTx) + ' Mbps') ]),
+                E('div', { style: 'font-size: 11px; color: #475569; margin-top: 6px;' }, [ txt('Tổng nguồn: ' + String(upCountVal) + ' WAN sống • ' + schedulerLabel(st.scheduler || cfg.mode)) ])
             ]);
 
             flowDiagramCard.appendChild(E('div', { style: 'display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap;' }, [ leftCol, svgWrap, rightHub ]));
+            if (Array.isArray(pinnedClients) && pinnedClients.length > 0) {
+                var pDesc = pinnedClients.map(function(p) { return String(p.count) + ' máy → ' + String(p.wan); }).join(', ');
+                flowDiagramCard.appendChild(E('div', {
+                    style: 'margin-top: 8px; padding: 6px 10px; border-radius: 8px; background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; font-size: 11.5px; font-weight: 700;'
+                }, [ txt('📌 Đang ghim WAN riêng (' + pDesc + '): kết nối mới từ thiết bị bị ghim sẽ đi ưu tiên 1 WAN đó (không gộp 2 WAN). Chỉnh tại mục Kiểm Soát Thiết Bị bên dưới.') ]));
+            }
         }
 
         var advHydrated = false;
@@ -586,8 +606,17 @@ return baseclass.extend({
             var sys = res.system || {};
             var wans = Array.isArray(st.wans) && st.wans.length ? st.wans : (Array.isArray(res.preview_wans) ? res.preview_wans : []);
             var isPreview = !(en && st.running) && !(Array.isArray(st.wans) && st.wans.length) && wans.length > 0;
-            var nowMs = Date.now();
-            var dtSec = lastTs > 0 ? (nowMs - lastTs) / 1000 : 0;
+            var hasSrvMs = (typeof res.sample_ms === 'number' && isFinite(res.sample_ms) && res.sample_ms >= 0);
+            var curSampleMs = hasSrvMs ? res.sample_ms : null;
+            var elapsedMs = (curSampleMs !== null && lastSampleMs !== null) ? (curSampleMs - lastSampleMs) : null;
+            var shortBurst = (curSampleMs !== null && elapsedMs !== null && elapsedMs >= 0 && elapsedMs < 500);
+            var acceptTick = (curSampleMs !== null) && !shortBurst;
+            if (curSampleMs === null || (elapsedMs !== null && elapsedMs < 0)) {
+                lastStats = {};
+                lastSampleMs = null;
+                lastKnownTotal = { rx: null, tx: null };
+                elapsedMs = null;
+            }
 
             var aggState = st.agg_state || ((en && st.running)
                 ? ((st.up_wans || 0) === 0 ? 'down' : (cfg.mode === 'failover' ? 'failover' : ((st.bal_wans || 0) >= 2 ? 'aggregating' : 'solo')))
@@ -700,18 +729,37 @@ return baseclass.extend({
                 ]));
             });
 
-            var totRxMbps = 0, totTxMbps = 0;
+            var totRxSum = 0, totTxSum = 0;
+            var totComplete = (wans.length > 0);
+            var seenIfaces = {};
             var wanRows = [];
             clearEl(wanGrid);
             wans.forEach(function(w) {
+                seenIfaces[w.iface] = true;
                 var prev = lastStats[w.iface];
-                var rxMbps = prev ? parseFloat(fmtMbps((parseFloat(w.rx_bytes || 0) - prev.rx), dtSec)) : 0;
-                var txMbps = prev ? parseFloat(fmtMbps((parseFloat(w.tx_bytes || 0) - prev.tx), dtSec)) : 0;
-                if (rxMbps < 0) rxMbps = 0;
-                if (txMbps < 0) txMbps = 0;
-                totRxMbps += rxMbps;
-                totTxMbps += txMbps;
-                lastStats[w.iface] = { rx: parseFloat(w.rx_bytes || 0), tx: parseFloat(w.tx_bytes || 0) };
+                var hasBytes = (w.rx_bytes !== null && w.rx_bytes !== undefined && w.tx_bytes !== null && w.tx_bytes !== undefined && !isNaN(Number(w.rx_bytes)) && !isNaN(Number(w.tx_bytes)));
+                var curRx = hasBytes ? Number(w.rx_bytes) : null;
+                var curTx = hasBytes ? Number(w.tx_bytes) : null;
+                var curId = String(w.dev || '') + '#' + String(w.ifindex !== undefined ? w.ifindex : '');
+                var rxMbps = null, txMbps = null;
+                if (shortBurst && prev) {
+                    rxMbps = (prev.rxMbps !== undefined) ? prev.rxMbps : null;
+                    txMbps = (prev.txMbps !== undefined) ? prev.txMbps : null;
+                } else if (acceptTick && hasBytes) {
+                    if (prev && elapsedMs !== null && elapsedMs >= 500 && prev.devId === curId && curRx >= prev.rx && curTx >= prev.tx) {
+                        rxMbps = ((curRx - prev.rx) * 8) / (elapsedMs * 1000);
+                        txMbps = ((curTx - prev.tx) * 8) / (elapsedMs * 1000);
+                    }
+                    lastStats[w.iface] = { rx: curRx, tx: curTx, devId: curId, rxMbps: rxMbps, txMbps: txMbps };
+                } else if (acceptTick) {
+                    delete lastStats[w.iface];
+                }
+                if (rxMbps === null || txMbps === null) {
+                    totComplete = false;
+                } else {
+                    totRxSum += rxMbps;
+                    totTxSum += txMbps;
+                }
                 wanRows.push({ w: w, rxMbps: rxMbps, txMbps: txMbps });
                 if (currentWeights[w.iface] === undefined) currentWeights[w.iface] = w.weight || 1;
 
@@ -820,7 +868,7 @@ return baseclass.extend({
                     E('div', { style: 'font-size: 12.5px; color: #334155; line-height: 1.7;' }, [
                         E('div', {}, [ txt('🌐 Public IP: ' + (w.pub_ip || 'Đang dò...') + '  |  IP/GW: ' + (w.ip || '-') + ' → ' + (w.gw || '-')) ]),
                         E('div', {}, [ txt('⏱ Ping: ' + (w.rtt_ms || '-') + ' ms  |  Sức khỏe: ' + (w.probe_score || 0) + '/3  |  Mark: ' + (w.mark || '-')) ]),
-                        E('div', { style: 'font-weight: 700; color: #0369a1; margin-top: 4px;' }, [ txt('⬇️ ' + rxMbps.toFixed(1) + ' Mbps  •  ⬆️ ' + txMbps.toFixed(1) + ' Mbps  (Dữ liệu: ⬇️' + fmtBytes(w.rx_bytes) + ' / ⬆️' + fmtBytes(w.tx_bytes) + ')') ])
+                        E('div', { style: 'font-weight: 700; color: #0369a1; margin-top: 4px;' }, [ txt('⬇️ ' + fmtRateTxt(rxMbps) + ' Mbps  •  ⬆️ ' + fmtRateTxt(txMbps) + ' Mbps  (Dữ liệu: ⬇️' + fmtBytes(w.rx_bytes) + ' / ⬆️' + fmtBytes(w.tx_bytes) + ')') ])
                     ]),
                     usageEl || E('span', {}),
                     E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e2e8f0;' }, [
@@ -829,9 +877,16 @@ return baseclass.extend({
                     ])
                 ]));
             });
-            lastTs = nowMs;
+            if (acceptTick) {
+                Object.keys(lastStats).forEach(function(k) { if (!seenIfaces[k]) delete lastStats[k]; });
+                if (curSampleMs !== null) lastSampleMs = curSampleMs;
+            }
+            var totRxMbps = totComplete ? totRxSum : (shortBurst ? lastKnownTotal.rx : null);
+            var totTxMbps = totComplete ? totTxSum : (shortBurst ? lastKnownTotal.tx : null);
+            if (totComplete) { lastKnownTotal.rx = totRxSum; lastKnownTotal.tx = totTxSum; }
+            else if (acceptTick) { lastKnownTotal.rx = null; lastKnownTotal.tx = null; }
 
-            renderFlowDiagram(en, st, cfg, wanRows, totRxMbps, totTxMbps, aggState);
+            renderFlowDiagram(en, st, cfg, wanRows, totRxMbps, totTxMbps, aggState, res.pinned_clients);
 
             if (!wans.length) {
                 wanGrid.appendChild(E('div', { style: 'padding: 16px; color: #64748b; background: #f8fafc; border-radius: 12px;' }, [ txt('Chưa phát hiện WAN nào đang hoạt động. Bật Gộp Băng Thông sau khi cắm dây WAN, SIM 5G hoặc ghép sóng Wi-Fi phía dưới.') ]));
@@ -842,10 +897,10 @@ return baseclass.extend({
             knownWanIfaces = wans.map(function(x) { return x.iface; }).filter(Boolean);
             if (lastAccessRes && knownWanIfaces.join(',') !== prevWansSig) renderAccessDevices(lastAccessRes);
             [
-                { k: 'Tổng Tải Xuống', v: totRxMbps.toFixed(1) + ' Mbps', c: '#0284c7' },
-                { k: 'Tổng Tải Lên', v: totTxMbps.toFixed(1) + ' Mbps', c: '#7c3aed' },
+                { k: 'Lưu lượng cổng WAN (Tải xuống)', v: fmtRateTxt(totRxMbps) + ' Mbps', c: '#0284c7' },
+                { k: 'Lưu lượng cổng WAN (Tải lên)', v: fmtRateTxt(totTxMbps) + ' Mbps', c: '#7c3aed' },
                 { k: 'WAN Ngân Hàng / Game', v: 'Slot #' + (st.bank_wan_slot || '-') + ' / #' + (st.game_wan_slot || '-'), c: '#0f766e' },
-                { k: 'Hardware Offload', v: sys.flow_hw ? '🚀 HW + SW Bật' : (sys.flow_sw ? '⚡ SW Bật' : '🛡️ Tắt (CPU)'), c: '#334155' }
+                { k: 'Offload (Cấu hình UCI)', v: (sys.flow_hw && sys.flow_sw) ? '🚀 HW + SW Bật' : (sys.flow_sw ? '⚡ SW Bật' : (sys.flow_hw ? '🚀 HW Bật' : '🛡️ Tắt (CPU)')), c: '#334155' }
             ].forEach(function(tile) {
                 summaryRow.appendChild(E('div', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 12px 14px;' }, [
                     E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #64748b;' }, [ txt(tile.k) ]),
