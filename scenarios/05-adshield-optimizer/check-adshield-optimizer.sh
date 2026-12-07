@@ -203,6 +203,7 @@ _opt_out=$(DOANDUY_JSHN_SH="$TMP_T/jshn.sh" \
 	OPT_CONF="$TMP_T/sysctl.d/99-zz-doanduy-opt.conf" \
 	LEGACY_CONF="$TMP_T/sysctl.d/99-doanduy-opt.conf" \
 	LEGACY_BEAST_CONF="$TMP_T/sysctl.d/99-ram-beast-net.conf" \
+	DOANDUY_FIREWALL_LOCK="$TMP_T/lock/doanduy_firewall.lock" \
 	DOANDUY_FIREWALL_INIT="$TMP_T/bin/fw_init" \
 	TEST_UCI_STATE="$TMP_T/uci_opt.state" \
 	TEST_FW_LOG="$TMP_T/fw.log" \
@@ -226,6 +227,7 @@ _opt_fail=$(DOANDUY_JSHN_SH="$TMP_T/jshn.sh" \
 	OPT_CONF="$TMP_T/sysctl.d/99-zz-doanduy-opt.conf" \
 	LEGACY_CONF="$TMP_T/sysctl.d/99-doanduy-opt.conf" \
 	LEGACY_BEAST_CONF="$TMP_T/sysctl.d/99-ram-beast-net.conf" \
+	DOANDUY_FIREWALL_LOCK="$TMP_T/lock/doanduy_firewall.lock" \
 	DOANDUY_FIREWALL_INIT="$TMP_T/bin/fw_init" \
 	TEST_UCI_STATE="$TMP_T/uci_opt2.state" \
 	TEST_FW_LOG="$TMP_T/fw2.log" \
@@ -242,6 +244,7 @@ fi
 rm -f "$TMP_T/fw3.log"
 _off_rc=0
 _off_fail=$(DOANDUY_JSHN_SH="$TMP_T/jshn.sh" \
+	DOANDUY_FIREWALL_LOCK="$TMP_T/lock/doanduy_firewall.lock" \
 	DOANDUY_FIREWALL_INIT="$TMP_T/bin/fw_init" \
 	TEST_UCI_STATE="$TMP_T/uci_opt2.state" \
 	TEST_FW_LOG="$TMP_T/fw3.log" \

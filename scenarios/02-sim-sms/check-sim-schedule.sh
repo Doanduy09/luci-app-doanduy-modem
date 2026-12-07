@@ -34,9 +34,10 @@ MOCKCRON
 chmod +x "$FIXTURE/etc/init.d/cron"
 printf '0 3 * * * /usr/bin/unrelated_job.sh\n' > "$FIXTURE/etc/crontabs/root"
 
-sed -e "s|/etc/config/|$FIXTURE/etc/config/|g" \
+sed -e "s|/etc/config|$FIXTURE/etc/config|g" \
     -e "s|/etc/crontabs|$FIXTURE/etc/crontabs|g" \
     -e "s|/etc/init.d/cron|$FIXTURE/etc/init.d/cron|g" \
+    -e "s|mkdir -p /var/lock|mkdir -p $FIXTURE/var/lock|g" \
     -e "s|/var/lock/daily_vip_renew.lock|$FIXTURE/var/lock/renew.lock|g" "$RENEW_SH" > "$FIXTURE/renew_test.sh"
 chmod +x "$FIXTURE/renew_test.sh"
 
@@ -79,10 +80,13 @@ wait "$lhold" 2>/dev/null || true
 [ "$ml_rc" -eq 75 ]
 [ ! -e "$FIXTURE/ran_flock" ]
 
-# Test mkdir fallback when flock is unavailable
+# Test mkdir fallback when flock is unavailable (resolve real external binaries; busybox ash command -v returns builtin names!)
 mkdir -p "$FIXTURE/noflock_bin" "$FIXTURE/at_mk.lock.d"
 for cmd in mkdir rmdir dirname sleep sh; do
-    p=$(command -v "$cmd" 2>/dev/null || true)
+    p=""
+    for d in /usr/bin /bin /usr/sbin /sbin; do
+        if [ -x "$d/$cmd" ]; then p="$d/$cmd"; break; fi
+    done
     [ -n "$p" ] && ln -sf "$p" "$FIXTURE/noflock_bin/$cmd"
 done
 ml_mk_rc=0
@@ -235,8 +239,9 @@ chmod +x "$FIXTURE/r_bin/"*
 mkdir -p "$FIXTURE/r_proc"
 sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
     -e "s|^export PATH=.*|export PATH=$FIXTURE/r_bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
-    -e "s|/etc/config/|$FIXTURE/r_etc/|g" \
+    -e "s|/etc/config|$FIXTURE/r_etc|g" \
     -e "s|/etc/crontabs|$FIXTURE/r_crontabs|g" \
+    -e "s|mkdir -p /var/lock|mkdir -p $FIXTURE/r_lock|g" \
     -e "s|/var/lock/daily_vip_renew.lock|$FIXTURE/r_lock/renew.lock|g" \
     -e "s|/var/lock/modem_at.lock|$FIXTURE/r_lock/modem_at.lock|g" \
     -e "s|/usr/bin/read_pcie_sms.lua|$FIXTURE/r_bin/mock_lua_sender|g" \

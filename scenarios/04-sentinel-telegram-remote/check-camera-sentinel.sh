@@ -568,6 +568,7 @@ cp "$TMP_T/rtest/fw.state" "$TMP_T/rtest/fw.state.stage"
 printf 'root:$6$testhash:19000:0:99999:7:::\n' > "$TMP_T/rtest/shadow"
 _rem_out=$(printf '{"service":"luci","enable":true,"port":8080}\n' | \
 	DOANDUY_SHADOW_FILE="$TMP_T/rtest/shadow" \
+	DOANDUY_FIREWALL_LOCK="$TMP_T/rtest/fw.lock" \
 	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_FIREWALL_INIT="$TMP_T/rtest/bin/fw_init" \
 	TEST_FW_STATE="$TMP_T/rtest/fw.state" TEST_FW_CALLS="$TMP_T/rtest/fw.calls" \
 	PATH="$TMP_T/rtest/bin:$PATH" sh "$REMOTE" call toggleWanPort)

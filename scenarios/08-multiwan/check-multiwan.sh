@@ -35,6 +35,8 @@ sed -e '/^\. \/usr\/share\/libubox\/jshn\.sh$/d' \
 
 RUN_DIR="$fixture/run"
 LOG_FILE="$RUN_DIR/mwan.log"
+DNSMASQ_LOCK="$fixture/doanduy_dnsmasq.lock"
+FIREWALL_LOCK="$fixture/doanduy_firewall.lock"
 mkdir -p "$RUN_DIR"
 LAN_DEVS="br-lan"
 LAN_IFACES="lan"
