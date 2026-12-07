@@ -5,18 +5,21 @@
 # Kiến trúc: Dnsmasq Hash Table + Nftables Port 53 Redirection + DoH/DoT Blackhole
 # ==============================================================================
 
-HOSTS_DIR="/tmp/hosts"
+HOSTS_DIR="${ADSHIELD_HOSTS_DIR:-/tmp/hosts}"
 BLOCK_FILE="${HOSTS_DIR}/adblock"
-CONF_DIR="/tmp/dnsmasq.d"
+CONF_DIR="${ADSHIELD_CONF_DIR:-/tmp/dnsmasq.d}"
 CONF_FILE="${CONF_DIR}/adblock.conf"
-STATUS_FILE="/etc/config/adshield_status"
-FAMILY_FILE="/etc/config/adshield_family"
-CUSTOM_FILE="/etc/config/adshield_custom.conf"
-NFT_FILE="/tmp/adshield_nft.conf"
-LOCK_FILE="/var/run/adshield.lock"
+STATUS_FILE="${ADSHIELD_STATUS_FILE:-/etc/config/adshield_status}"
+FAMILY_FILE="${ADSHIELD_FAMILY_FILE:-/etc/config/adshield_family}"
+CUSTOM_FILE="${ADSHIELD_CUSTOM_FILE:-/etc/config/adshield_custom.conf}"
+NFT_FILE="${ADSHIELD_NFT_FILE:-/tmp/adshield_nft.conf}"
+LOCK_FILE="${ADSHIELD_LOCK_FILE:-/var/run/adshield.lock}"
+DNSMASQ_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
+DNSMASQ_INIT="${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+ODHCPD_INIT="${DOANDUY_ODHCPD_INIT:-/etc/init.d/odhcpd}"
 
 # 0. Singleton Lock Guard (supports inherited lock FD 8 from doanduy.adshield RPC)
-mkdir -p /var/run 2>/dev/null
+mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$DNSMASQ_LOCK")" 2>/dev/null
 if [ "${ADSHIELD_LOCKED:-0}" = "1" ] && [ -e "/proc/$$/fd/8" ]; then
     :
 else
@@ -44,8 +47,37 @@ else
     fi
 fi
 
-mkdir -p "$HOSTS_DIR" "$CONF_DIR" /etc/config 2>/dev/null
+mkdir -p "$HOSTS_DIR" "$CONF_DIR" "$(dirname "$STATUS_FILE")" "$(dirname "$FAMILY_FILE")" "$(dirname "$CUSTOM_FILE")" 2>/dev/null
 [ ! -f "$CUSTOM_FILE" ] && touch "$CUSTOM_FILE"
+
+# Unified dnsmasq serialization lock shared with doanduy_mwan and clean_dns.sh (FD 7; never collides with FD 8)
+with_dnsmasq_lock() {
+    if [ "${_DNSMASQ_LOCKED:-0}" = "1" ]; then
+        "$@"
+        return $?
+    fi
+    mkdir -p "$(dirname "$DNSMASQ_LOCK")" 2>/dev/null || true
+    (
+        exec 7>"$DNSMASQ_LOCK"
+        if command -v flock >/dev/null 2>&1; then
+            _dl_has_usleep=0
+            usleep 1 >/dev/null 2>&1 && _dl_has_usleep=1
+            _dl_max=20
+            [ "$_dl_has_usleep" -eq 1 ] && _dl_max=100
+            _dl_i=0
+            while ! flock -x -n 7 2>/dev/null; do
+                _dl_i=$((_dl_i + 1))
+                [ "$_dl_i" -ge "$_dl_max" ] && exit 75
+                if [ "$_dl_has_usleep" -eq 1 ]; then
+                    usleep 200000 2>/dev/null || sleep 1
+                else
+                    sleep 1
+                fi
+            done
+        fi
+        _DNSMASQ_LOCKED=1 "$@"
+    )
+}
 
 get_lan_dev() {
     local dev=""
@@ -73,52 +105,99 @@ get_ram_tier_limits() {
 # Đảm bảo cấu hình hệ thống: nạp /tmp/dnsmasq.d, tối ưu cache theo RAM, IPv6 sạch & Cron 04:00 AM
 ensure_dnsmasq_config() {
     get_ram_tier_limits
-    local lan_dev changed=0
+    local lan_dev
     lan_dev=$(get_lan_dev)
-    if ! uci get dhcp.@dnsmasq[0].confdir 2>/dev/null | grep -q '/tmp/dnsmasq.d'; then
-        uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d' 2>/dev/null
-        changed=1
-    fi
-    if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)" = "1" ]; then
-        uci -q delete dhcp.@dnsmasq[0].filter_aaaa
-        changed=1
-    fi
-    local target_cache="$TIER_CACHE"
-    if [ "$(uci get dhcp.@dnsmasq[0].cachesize 2>/dev/null)" != "$target_cache" ]; then
-        uci set dhcp.@dnsmasq[0].cachesize="$target_cache" 2>/dev/null
-        changed=1
-    fi
-    if [ "$(uci get dhcp.@dnsmasq[0].allservers 2>/dev/null)" != "1" ]; then
-        uci set dhcp.@dnsmasq[0].allservers='1' 2>/dev/null
-        changed=1
-    fi
-    if [ "$(uci get dhcp.@dnsmasq[0].boguspriv 2>/dev/null)" != "1" ]; then
-        uci set dhcp.@dnsmasq[0].boguspriv='1' 2>/dev/null
-        changed=1
-    fi
-    if [ "$(uci get dhcp.@dnsmasq[0].domainneeded 2>/dev/null)" != "1" ]; then
-        uci set dhcp.@dnsmasq[0].domainneeded='1' 2>/dev/null
-        changed=1
-    fi
-    if [ "$(uci get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null)" != "300" ]; then
-        uci set dhcp.@dnsmasq[0].min_cache_ttl='300' 2>/dev/null
-        changed=1
-    fi
-    if [ "$(uci get dhcp.@dnsmasq[0].dnsforwardmax 2>/dev/null)" != "512" ]; then
-        uci set dhcp.@dnsmasq[0].dnsforwardmax='512' 2>/dev/null
-        changed=1
-    fi
-    local router_ll=$(ip -6 addr show dev "$lan_dev" scope link 2>/dev/null | grep -o 'fe80::[0-9a-f:]*' | head -n 1)
-    if [ -n "$router_ll" ] && [ "$(uci -q get dhcp.lan.dns)" != "$router_ll" ]; then
-        uci -q delete dhcp.lan.dns
-        uci add_list dhcp.lan.dns="$router_ll" 2>/dev/null
-        changed=1
-    fi
-    if [ "$changed" = "1" ]; then
-        uci commit dhcp 2>/dev/null
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1
-        /etc/init.d/odhcpd restart >/dev/null 2>&1
-    fi
+    _ensure_dnsmasq_config_locked() {
+        local changed=0
+        local prev_confdir prev_faaaa prev_cache prev_all prev_bogus prev_dom prev_min prev_fwd prev_ldns
+        prev_confdir=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || printf '__unset__')
+        prev_faaaa=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || printf '__unset__')
+        prev_cache=$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || printf '__unset__')
+        prev_all=$(uci -q get dhcp.@dnsmasq[0].allservers 2>/dev/null || printf '__unset__')
+        prev_bogus=$(uci -q get dhcp.@dnsmasq[0].boguspriv 2>/dev/null || printf '__unset__')
+        prev_dom=$(uci -q get dhcp.@dnsmasq[0].domainneeded 2>/dev/null || printf '__unset__')
+        prev_min=$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || printf '__unset__')
+        prev_fwd=$(uci -q get dhcp.@dnsmasq[0].dnsforwardmax 2>/dev/null || printf '__unset__')
+        prev_ldns=$(uci -q get dhcp.lan.dns 2>/dev/null || printf '__unset__')
+
+        if ! uci get dhcp.@dnsmasq[0].confdir 2>/dev/null | grep -q '/tmp/dnsmasq.d'; then
+            uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d' 2>/dev/null
+            changed=1
+        fi
+        if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)" = "1" ]; then
+            uci -q delete dhcp.@dnsmasq[0].filter_aaaa
+            changed=1
+        fi
+        local target_cache="$TIER_CACHE"
+        if [ "$(uci get dhcp.@dnsmasq[0].cachesize 2>/dev/null)" != "$target_cache" ]; then
+            uci set dhcp.@dnsmasq[0].cachesize="$target_cache" 2>/dev/null
+            changed=1
+        fi
+        if [ "$(uci get dhcp.@dnsmasq[0].allservers 2>/dev/null)" != "1" ]; then
+            uci set dhcp.@dnsmasq[0].allservers='1' 2>/dev/null
+            changed=1
+        fi
+        if [ "$(uci get dhcp.@dnsmasq[0].boguspriv 2>/dev/null)" != "1" ]; then
+            uci set dhcp.@dnsmasq[0].boguspriv='1' 2>/dev/null
+            changed=1
+        fi
+        if [ "$(uci get dhcp.@dnsmasq[0].domainneeded 2>/dev/null)" != "1" ]; then
+            uci set dhcp.@dnsmasq[0].domainneeded='1' 2>/dev/null
+            changed=1
+        fi
+        if [ "$(uci get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null)" != "300" ]; then
+            uci set dhcp.@dnsmasq[0].min_cache_ttl='300' 2>/dev/null
+            changed=1
+        fi
+        if [ "$(uci get dhcp.@dnsmasq[0].dnsforwardmax 2>/dev/null)" != "512" ]; then
+            uci set dhcp.@dnsmasq[0].dnsforwardmax='512' 2>/dev/null
+            changed=1
+        fi
+        local router_ll=$(ip -6 addr show dev "$lan_dev" scope link 2>/dev/null | grep -o 'fe80::[0-9a-f:]*' | head -n 1)
+        if [ -n "$router_ll" ] && [ "$(uci -q get dhcp.lan.dns)" != "$router_ll" ]; then
+            uci -q delete dhcp.lan.dns
+            uci add_list dhcp.lan.dns="$router_ll" 2>/dev/null
+            changed=1
+        fi
+        if [ "$changed" = "1" ]; then
+            _restore_dhcp_opt() {
+                if [ "$2" = "__unset__" ]; then
+                    uci -q delete "$1" 2>/dev/null || true
+                else
+                    uci -q set "${1}=${2}" 2>/dev/null || true
+                fi
+            }
+            if ! uci commit dhcp 2>/dev/null || ! "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || ! {
+                local attempt
+                for attempt in 1 2 3; do
+                    dns_probe_localhost && break
+                    [ "$attempt" -lt 3 ] || exit 1
+                    sleep 1
+                done
+            }; then
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].confdir" "$prev_confdir"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].filter_aaaa" "$prev_faaaa"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].cachesize" "$prev_cache"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].allservers" "$prev_all"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].boguspriv" "$prev_bogus"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].domainneeded" "$prev_dom"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].min_cache_ttl" "$prev_min"
+                _restore_dhcp_opt "dhcp.@dnsmasq[0].dnsforwardmax" "$prev_fwd"
+                uci -q delete dhcp.lan.dns 2>/dev/null || true
+                if [ "$prev_ldns" != "__unset__" ]; then
+                    local _d
+                    for _d in $prev_ldns; do uci -q add_list dhcp.lan.dns="$_d" 2>/dev/null || true; done
+                fi
+                uci commit dhcp 2>/dev/null || true
+                "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || true
+                dns_probe_localhost >/dev/null 2>&1 || true
+                return 1
+            fi
+            "$ODHCPD_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || true
+        fi
+        return 0
+    }
+    with_dnsmasq_lock _ensure_dnsmasq_config_locked || return 1
 
     # Đảm bảo Cron Job tự động cập nhật lúc 04:00 AM mỗi sáng
     if ! crontab -l 2>/dev/null | grep -q '/usr/bin/adshield update'; then
@@ -551,16 +630,16 @@ EOF_SAFESEARCH_HOSTS
 
 dns_probe_localhost() {
     if command -v timeout >/dev/null 2>&1; then
-        if timeout 1 true </dev/null >/dev/null 2>&1 8>&-; then
-            timeout 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 8>&-
+        if timeout 1 true </dev/null >/dev/null 2>&1 7>&- 8>&-; then
+            timeout 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&-
             return $?
-        elif timeout -t 1 true </dev/null >/dev/null 2>&1 8>&-; then
-            timeout -t 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 8>&-
+        elif timeout -t 1 true </dev/null >/dev/null 2>&1 7>&- 8>&-; then
+            timeout -t 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&-
             return $?
         fi
     fi
     if command -v lua >/dev/null 2>&1; then
-        lua - >/dev/null 2>&1 8>&- << 'EOF_DNS_PROBE'
+        lua - >/dev/null 2>&1 7>&- 8>&- << 'EOF_DNS_PROBE'
 local ok, nixio = pcall(require, "nixio")
 if not ok then os.exit(125) end
 local pid = nixio.fork()
@@ -590,12 +669,12 @@ EOF_DNS_PROBE
         local _rc=$?
         [ "$_rc" -ne 125 ] && return "$_rc"
     fi
-    nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 8>&-
+    nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&-
 }
 
-reload_dns() {
+_reload_dns_unlocked() {
     if [ "${1:-}" = full ]; then
-        /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 8>&- || return 1
+        "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || return 1
         local attempt
         for attempt in 1 2 3; do
             dns_probe_localhost && break
@@ -605,12 +684,150 @@ reload_dns() {
     elif pidof dnsmasq >/dev/null 2>&1; then
         killall -SIGHUP dnsmasq 2>/dev/null || return 1
     else
-        /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 8>&- || return 1
+        "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || return 1
     fi
     # DNS Cache Warm-up: Nạp sẵn tên miền phổ biến vào RAM Cache để mở app tức thì 0ms
-    if [ -x /usr/bin/clean_dns.sh ]; then
-        /usr/bin/clean_dns.sh prefetch </dev/null >/dev/null 2>&1 8>&- &
+    if [ -x /usr/bin/clean_dns.sh ] && [ -z "${ADSHIELD_NO_PREFETCH:-}" ]; then
+        /usr/bin/clean_dns.sh prefetch </dev/null >/dev/null 2>&1 7>&- 8>&- &
     fi
+}
+
+reload_dns() {
+    with_dnsmasq_lock _reload_dns_unlocked "$@"
+}
+
+# Transactional publish + dnsmasq reload + rollback covering generated AND persistent state files
+_apply_tx_locked() {
+    local mode="$1" arg1="${2:-}" arg2="${3:-}"
+    local backup
+    backup=$(mktemp -d /tmp/doanduy-adshield.XXXXXX) || return 1
+    _bk_file() {
+        local src="$1" dst="$2"
+        if [ -e "$src" ]; then
+            cp -p "$src" "$dst" || return 1
+        fi
+        return 0
+    }
+    _rs_file() {
+        local bk="$1" dst="$2"
+        if [ -e "$bk" ]; then
+            mv -f "$bk" "$dst"
+        else
+            rm -f "$dst"
+        fi
+    }
+    if ! _bk_file "$CONF_FILE" "$backup/conf" || \
+       ! _bk_file "$BLOCK_FILE" "$backup/hosts" || \
+       ! _bk_file "$FAMILY_FILE" "$backup/family" || \
+       ! _bk_file "$CUSTOM_FILE" "$backup/custom" || \
+       ! _bk_file "$STATUS_FILE" "$backup/status"; then
+        rm -rf "$backup"
+        return 1
+    fi
+
+    _restore_tx_files() {
+        _rs_file "$backup/conf" "$CONF_FILE"
+        _rs_file "$backup/hosts" "$BLOCK_FILE"
+        _rs_file "$backup/family" "$FAMILY_FILE"
+        _rs_file "$backup/custom" "$CUSTOM_FILE"
+        _rs_file "$backup/status" "$STATUS_FILE"
+    }
+
+    local need_dns=1
+    case "$mode" in
+        generate_only)
+            need_dns=1
+            ;;
+        enable)
+            local _tmp_s="${STATUS_FILE}.tmp.$$"
+            if ! printf '1\n' > "$_tmp_s" || ! mv -f "$_tmp_s" "$STATUS_FILE"; then
+                rm -f "$_tmp_s" 2>/dev/null
+                _restore_tx_files
+                rm -rf "$backup"
+                return 1
+            fi
+            need_dns=1
+            ;;
+        family)
+            local _tmp_f="${FAMILY_FILE}.tmp.$$"
+            if ! printf '%s\n' "$arg1" > "$_tmp_f" || ! mv -f "$_tmp_f" "$FAMILY_FILE"; then
+                rm -f "$_tmp_f" 2>/dev/null
+                _restore_tx_files
+                rm -rf "$backup"
+                return 1
+            fi
+            if [ ! -f "$CONF_FILE" ] && [ "$(cat "$STATUS_FILE" 2>/dev/null)" != "1" ]; then
+                need_dns=0
+            fi
+            ;;
+        custom)
+            local _tmp_c="${CUSTOM_FILE}.tmp.$$"
+            if [ -f "$CUSTOM_FILE" ]; then
+                if ! awk -v d="$arg2" '$0 != "+"d && $0 != "-"d' "$CUSTOM_FILE" > "$_tmp_c"; then
+                    rm -f "$_tmp_c" 2>/dev/null
+                    _restore_tx_files
+                    rm -rf "$backup"
+                    return 1
+                fi
+            else
+                if ! : > "$_tmp_c"; then
+                    rm -f "$_tmp_c" 2>/dev/null
+                    _restore_tx_files
+                    rm -rf "$backup"
+                    return 1
+                fi
+            fi
+            if ! printf '%s%s\n' "$arg1" "$arg2" >> "$_tmp_c" || ! mv -f "$_tmp_c" "$CUSTOM_FILE"; then
+                rm -f "$_tmp_c" 2>/dev/null
+                _restore_tx_files
+                rm -rf "$backup"
+                return 1
+            fi
+            if [ ! -f "$CONF_FILE" ] && [ "$(cat "$STATUS_FILE" 2>/dev/null)" != "1" ]; then
+                need_dns=0
+            fi
+            ;;
+        disable)
+            local _tmp_sd="${STATUS_FILE}.tmp.$$"
+            if ! printf '0\n' > "$_tmp_sd" || ! mv -f "$_tmp_sd" "$STATUS_FILE"; then
+                rm -f "$_tmp_sd" 2>/dev/null
+                _restore_tx_files
+                rm -rf "$backup"
+                return 1
+            fi
+            if ! rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null || [ -e "$BLOCK_FILE" ] || [ -e "$CONF_FILE" ]; then
+                _restore_tx_files
+                _reload_dns_unlocked full || true
+                rm -rf "$backup"
+                return 1
+            fi
+            if [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
+                if ! _reload_dns_unlocked full; then
+                    _restore_tx_files
+                    _reload_dns_unlocked full || true
+                    rm -rf "$backup"
+                    return 1
+                fi
+            fi
+            rm -rf "$backup"
+            return 0
+            ;;
+    esac
+
+    if [ "$need_dns" -eq 1 ]; then
+        if ! generate_blocklist || ! _reload_dns_unlocked full; then
+            _restore_tx_files
+            _reload_dns_unlocked full || true
+            rm -rf "$backup"
+            return 1
+        fi
+    fi
+    rm -rf "$backup"
+    return 0
+}
+
+run_dns_tx() {
+    with_dnsmasq_lock _apply_tx_locked "$@"
 }
 
 count_rules() {
@@ -712,26 +929,13 @@ do_update() {
         rm -f "$fb_tmp"
     fi
 
-    local backup
-    backup=$(mktemp -d /tmp/doanduy-adshield.XXXXXX) || return 1
-    if { [ -e "$CONF_FILE" ] && ! cp -p "$CONF_FILE" "$backup/conf"; } || \
-       { [ -e "$BLOCK_FILE" ] && ! cp -p "$BLOCK_FILE" "$backup/hosts"; }; then
-        rm -rf "$backup"
-        return 1
-    fi
-    if ! generate_blocklist || ! reload_dns full; then
-        if [ -f "$backup/conf" ]; then mv -f "$backup/conf" "$CONF_FILE"; else rm -f "$CONF_FILE"; fi
-        if [ -f "$backup/hosts" ]; then mv -f "$backup/hosts" "$BLOCK_FILE"; else rm -f "$BLOCK_FILE"; fi
-        reload_dns full || true
-        rm -rf "$backup"
+    if ! run_dns_tx generate_only; then
         echo '{"success":false,"message":"Không nạp được bộ lọc mới. Đã khôi phục bộ lọc trước đó."}'
         return 1
     fi
-    rm -rf "$backup"
 
     [ "$(cat "$STATUS_FILE" 2>/dev/null | tr -d ' \r\n')" = "0" ] && {
-        rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
-        reload_dns full || true
+        run_dns_tx disable || true
         remove_firewall_rules
         return 0
     }
@@ -754,14 +958,14 @@ case "$1" in
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), không bật Micro AdShield để tránh xung đột DNS."}'
             exit 0
         fi
-        ensure_dnsmasq_config
-        generate_blocklist || { echo '{"success":false,"message":"Lỗi kiểm tra cú pháp bộ lọc Micro AdShield!"}'; exit 1; }
-        if ! reload_dns full; then
-            rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
-            echo '{"success":false,"message":"Lỗi nạp dnsmasq cho Micro AdShield!"}'
+        if ! ensure_dnsmasq_config; then
+            echo '{"success":false,"message":"Lỗi cấu hình & nạp lại dnsmasq cho Micro AdShield (đã khôi phục cài đặt trước đó)!"}'
             exit 1
         fi
-        echo "1" > "$STATUS_FILE"
+        if ! run_dns_tx enable; then
+            echo '{"success":false,"message":"Lỗi kiểm tra cú pháp hoặc nạp dnsmasq cho Micro AdShield (đã khôi phục trạng thái trước đó)!"}'
+            exit 1
+        fi
         apply_firewall_rules
         cnt=$(count_rules)
         fam=$(cat "$FAMILY_FILE" 2>/dev/null || echo 0)
@@ -769,12 +973,11 @@ case "$1" in
         echo "{\"success\":true,\"status\":\"active\",\"rules\":$cnt,\"family\":$fam,\"dns_hijack\":$hijack,\"message\":\"Đã kích hoạt Micro AdShield & Chống Bypass DNS thành công!\"}"
         ;;
     off|stop)
-        rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null
-        echo "0" > "$STATUS_FILE"
-        remove_firewall_rules
-        if [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
-            reload_dns full || true
+        if ! run_dns_tx disable; then
+            echo '{"success":false,"message":"Lỗi nạp lại dnsmasq khi tắt Micro AdShield (đã khôi phục trạng thái trước đó)!"}'
+            exit 1
         fi
+        remove_firewall_rules
         echo '{"success":true,"status":"inactive","rules":0,"family":0,"dns_hijack":0,"message":"Đã tắt Micro AdShield, gỡ bỏ quy tắc DNS Hijack."}'
         ;;
     status)
@@ -796,24 +999,20 @@ case "$1" in
         fi
         case "$2" in
             on)
-                echo "1" > "$FAMILY_FILE"
+                if ! run_dns_tx family 1; then
+                    echo '{"success":false,"message":"Lỗi nạp cấu hình SafeSearch Micro AdShield (đã khôi phục cài đặt trước đó)!"}'
+                    exit 1
+                fi
                 if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                    if ! generate_blocklist || ! reload_dns full; then
-                        echo '{"success":false,"message":"Lỗi nạp cấu hình SafeSearch Micro AdShield!"}'
-                        exit 1
-                    fi
                     apply_firewall_rules
                 fi
                 cnt=$(count_rules)
                 echo "{\"success\":true,\"family\":1,\"rules\":$cnt,\"message\":\"Đã kích hoạt Bảo Vệ Trẻ Em (Family SafeSearch)!\"}"
                 ;;
             off)
-                echo "0" > "$FAMILY_FILE"
-                if [ -f "$CONF_FILE" ]; then
-                    if ! generate_blocklist || ! reload_dns full; then
-                        echo '{"success":false,"message":"Lỗi nạp cấu hình Micro AdShield khi tắt SafeSearch!"}'
-                        exit 1
-                    fi
+                if ! run_dns_tx family 0; then
+                    echo '{"success":false,"message":"Lỗi nạp cấu hình Micro AdShield khi tắt SafeSearch (đã khôi phục cài đặt trước đó)!"}'
+                    exit 1
                 fi
                 cnt=$(count_rules)
                 echo "{\"success\":true,\"family\":0,\"rules\":$cnt,\"message\":\"Đã tắt Chế độ Bảo Vệ Trẻ Em.\"}"
@@ -832,13 +1031,9 @@ case "$1" in
         fi
         dom=$(echo "$2" | tr -d ' \r\n\t' | sed 's|^https*://||;s|/.*||')
         if [ -n "$dom" ]; then
-            sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
-            echo "+${dom}" >> "$CUSTOM_FILE"
-            if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                if ! generate_blocklist || ! reload_dns full; then
-                    echo '{"success":false,"message":"Lỗi nạp danh sách chặn tùy chỉnh vào dnsmasq!"}'
-                    exit 1
-                fi
+            if ! run_dns_tx custom "+" "$dom"; then
+                echo '{"success":false,"message":"Lỗi nạp danh sách chặn tùy chỉnh vào dnsmasq (đã khôi phục danh sách cũ)!"}'
+                exit 1
             fi
             echo "{\"success\":true,\"action\":\"blocked\",\"domain\":\"$dom\"}"
         else
@@ -852,13 +1047,9 @@ case "$1" in
         fi
         dom=$(echo "$2" | tr -d ' \r\n\t' | sed 's|^https*://||;s|/.*||')
         if [ -n "$dom" ]; then
-            sed -i "/^[+-]${dom}$/d" "$CUSTOM_FILE" 2>/dev/null
-            echo "-${dom}" >> "$CUSTOM_FILE"
-            if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                if ! generate_blocklist || ! reload_dns full; then
-                    echo '{"success":false,"message":"Lỗi nạp danh sách cho phép tùy chỉnh vào dnsmasq!"}'
-                    exit 1
-                fi
+            if ! run_dns_tx custom "-" "$dom"; then
+                echo '{"success":false,"message":"Lỗi nạp danh sách cho phép tùy chỉnh vào dnsmasq (đã khôi phục danh sách cũ)!"}'
+                exit 1
             fi
             echo "{\"success\":true,\"action\":\"allowed\",\"domain\":\"$dom\"}"
         else
@@ -872,9 +1063,8 @@ case "$1" in
         fi
         if [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
             ensure_dnsmasq_config
-            generate_blocklist || { echo '{"success":false,"message":"Lỗi kiểm tra cú pháp bộ lọc Micro AdShield!"}'; exit 1; }
-            if ! reload_dns full; then
-                echo '{"success":false,"message":"Lỗi nạp lại dnsmasq cho Micro AdShield!"}'
+            if ! run_dns_tx generate_only; then
+                echo '{"success":false,"message":"Lỗi nạp lại dnsmasq cho Micro AdShield (đã khôi phục bộ lọc trước đó)!"}'
                 exit 1
             fi
             apply_firewall_rules

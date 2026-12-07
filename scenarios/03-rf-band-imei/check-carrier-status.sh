@@ -77,4 +77,19 @@ assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR|$C_NR_SECONDARY" '5G 
 
 read_rf_telemetry_cached other /dev/null generic "" "" 0
 assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" 'NR chưa xác nhận|||'
-printf 'Carrier status passed (Quectel, Sierra, Fibocom, generic, independent caches).\n'
+
+# S01-4: Strip unsolicited URCs (+CNEMIU: 0, +CEREG:, ^MODE:) from AT+CGMM/ATI model parsing
+safe_at_query() {
+	case "$2" in
+		'AT+COPS?') printf '+COPS: 0,0,"Viettel",13\n' ;;
+		'AT+CGMM') printf '+CNEMIU: 0\r\n+CEREG: 1\r\nFM350-GL\r\nOK\r\n' ;;
+		'AT+CGSN') printf '+CNEMIU: 0\r\n864284041234561\r\nOK\r\n' ;;
+		*) : ;;
+	esac
+}
+read_rf_telemetry_cached fib_urc /dev/null fibocom "" "" 1
+assert_equal "$C_MODEL" 'FM350-GL'
+assert_equal "$C_IMEI" '864284041234561'
+assert_equal "$(extract_at_model "$(printf '+QIND: "csq",20,99\r\n^MODE: 5,4\r\n+CGMM: "FM350-GL"\r\nOK\r\n')")" 'FM350-GL'
+
+printf 'Carrier status passed (Quectel, Sierra, Fibocom, generic, URC-stripped model parsing, independent caches).\n'

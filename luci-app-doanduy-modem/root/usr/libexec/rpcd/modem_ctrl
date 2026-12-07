@@ -10,6 +10,20 @@ san() {
 	printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044' | tr '\000-\037' ' ' | sed 's/  */ /g; s/^ *//; s/ *$//'
 }
 
+extract_at_model() {
+	printf '%s\n' "$1" | tr -d '\r' | awk '
+		{ line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
+		line == "" { next }
+		line ~ /^[Mm]odel:[[:space:]]*/ { sub(/^[Mm]odel:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); if (line != "") { print line; exit } }
+		line ~ /^\+CGMM:[[:space:]]*/ { sub(/^\+CGMM:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); if (line != "") { print line; exit } }
+		line ~ /^(AT([+!^#$].*)?|ATI[0-9]*|OK|ERROR|NO CARRIER|BUSY|RING)$/ { next }
+		line ~ /^([Rr]evision|[Mm]anufacturer|IMEI|GCAP|\+GCAP):/ { next }
+		line ~ /^(\+[A-Za-z0-9_-]+:|\^|\$G[PNLB]|Unknown error|No such|timeout)/ { next }
+		tolower(line) ~ /^(quectel|fibocom|fibocom wireless inc\.?|huawei|sierra|sierra wireless|simcom|meig|neoway|gosuncn|telit|thales|cinterion|openluat)$/ { next }
+		{ gsub(/^"|"$/, "", line); if (line != "") { print line; exit } }
+	'
+}
+
 # Safe non-executing KV reader (replaces `. "$file"` so /tmp cache/meta files can NEVER execute shell code!)
 load_safe_kv() {
 	[ -f "$1" ] || return 0
@@ -303,7 +317,8 @@ read_rf_telemetry_cached() {
 
 		if [ "$need_id" = "1" ]; then
 			cgmm_out=$(safe_at_query "$port" "AT+CGMM")
-			model=$(printf '%s\n' "$cgmm_out" | tr -d '\r' | grep -vE '^(AT\+CGMM|OK|ERROR|$)' | head -n 1)
+			model=$(extract_at_model "$cgmm_out")
+			[ -z "$model" ] && model=$(extract_at_model "$(safe_at_query "$port" "ATI")")
 			cgsn_out=$(safe_at_query "$port" "AT+CGSN")
 			imei=$(printf '%s\n' "$cgsn_out" | grep -oE '[0-9]{15}' | head -n 1)
 		fi
@@ -671,10 +686,12 @@ append_modem_entry() {
 		esac
 	fi
 
+	case "$META_MODEL" in +*:*|^*|'$GP'*|'$GN'*) META_MODEL="" ;; esac
 	local need_id=0
 	[ -z "$META_MODEL" ] || [ -z "$META_IMEI" ] && need_id=1
 	read_rf_telemetry_cached "${iface:-$dev}_${dev}_${at_port##*/}" "$at_port" "$vendor" "$mode" "$drv" "$need_id" "$iface"
 
+	case "$C_MODEL" in +*:*|^*|'$GP'*|'$GN'*) C_MODEL="" ;; esac
 	local model="${META_MODEL:-$C_MODEL}"
 	[ -z "$model" ] && model="${SYS_PROD}"
 	[ -z "$model" ] && [ "$drv" = "ipheth" ] && model="Apple iPhone USB Tether"

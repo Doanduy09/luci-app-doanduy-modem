@@ -15,7 +15,7 @@ var callSetCustomBands  = rpc.declare({ object: 'luci.sms-status', method: 'setC
 var callSetCard         = rpc.declare({ object: 'luci.sms-status', method: 'setCardMode', params: ['mode', 'iface_name'], expect: { } });
 var callRenameInterface = rpc.declare({ object: 'luci.sms-status', method: 'renameInterface', params: ['new_name'], expect: { } });
 var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand'] });
-var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', expect: { } });
+var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
 var callSetTTL          = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
 
 return baseclass.extend({
@@ -237,13 +237,37 @@ return baseclass.extend({
             style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; cursor: pointer;',
             click: function() {
                 var orig = (rfStatus && rfStatus.original_imei) ? rfStatus.original_imei : '';
-                var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ')?') : 'Khôi phục lại IMEI gốc đã sao lưu?';
+                var liveCard = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
+                var legacyUnbound = Boolean(rfStatus && rfStatus.legacy_unbound && rfStatus.legacy_original_imei);
+                var legacyIm = (rfStatus && rfStatus.legacy_original_imei) ? rfStatus.legacy_original_imei : '';
+
+                var runRestore = function(cCard, cImei) {
+                    callRestoreIMEI(cCard || '', cImei || '').then(function(r) {
+                        if (r && r.success === false && r.code === 'legacy_backup_unverified' && r.card_id && r.legacy_original_imei && !cCard) {
+                            var legPrompt = 'Phát hiện bản sao lưu original_imei.dat dạng cũ (' + r.legacy_original_imei + ') chưa gắn danh tính card.\n\n' +
+                                'Xác nhận bản sao lưu này thuộc ĐÚNG card modem hiện tại:\n' + r.card_id + '\nvà tiến hành khôi phục?';
+                            if (confirm(legPrompt)) {
+                                runRestore(r.card_id, r.legacy_original_imei);
+                            }
+                            return;
+                        }
+                        ui.addNotification(null, E('p', [(r && r.message) ? r.message : 'Đã thực hiện khôi phục IMEI gốc!']), (r && r.success) ? 'info' : 'warning');
+                    }).catch(function(err) {
+                        ui.addNotification(null, E('p', ['❌ Lỗi khôi phục IMEI: ' + err]), 'error');
+                    });
+                };
+
+                if (legacyUnbound && liveCard && legacyIm) {
+                    var legMsg = 'Phát hiện bản sao lưu IMEI cũ (' + legacyIm + ') chưa gắn danh tính card.\n\n' +
+                        'Xác nhận IMEI gốc này thuộc ĐÚNG card hiện tại (' + liveCard + ') để khôi phục và chuyển sang định dạng gắn thẻ?';
+                    if (!confirm(legMsg)) return;
+                    runRestore(liveCard, legacyIm);
+                    return;
+                }
+
+                var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ')' + (liveCard ? (' cho card ' + liveCard) : '') + '?') : 'Khôi phục lại IMEI gốc đã sao lưu?';
                 if (!confirm(msg)) return;
-                callRestoreIMEI().then(function(r) {
-                    ui.addNotification(null, E('p', [(r && r.message) ? r.message : 'Đã thực hiện khôi phục IMEI gốc!']), (r && r.success) ? 'info' : 'warning');
-                }).catch(function(err) {
-                    ui.addNotification(null, E('p', ['❌ Lỗi khôi phục IMEI: ' + err]), 'error');
-                });
+                runRestore('', '');
             }
         }, '🔄 Khôi Phục IMEI Gốc');
 

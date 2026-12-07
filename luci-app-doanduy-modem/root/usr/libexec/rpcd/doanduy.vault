@@ -1,7 +1,7 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part4-rpcd-multi-vault | 2026-12-02 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Unified Multi-Account Secrets Vault, Telegram, Camera IP & NAS RPCD Backend
-. /usr/share/libubox/jshn.sh
+. "${DOANDUY_JSHN_SH:-/usr/share/libubox/jshn.sh}"
 
 VAULT_FILE="${VAULT_FILE:-/etc/config/doanduy_vault}"
 MULTI_FILE="${MULTI_FILE:-/etc/config/doanduy_vault_multi.json}"
@@ -194,7 +194,7 @@ case "$1" in
 					TMP_SEED="/tmp/.vault_seed_$$.json"
 					(umask 077; make_seed_json > "$TMP_SEED")
 					ucode - "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" << 'UCODE_GET'
-import { readfile } from 'fs';
+import { readfile, stat, lstat, error } from 'fs';
 function has_masked_secret(u) {
 	u = '' + (u || '');
 	return !!(match(u, /^[A-Za-z][A-Za-z0-9+.-]*:\/\/\*\*\*@/) || match(u, /[?&](pass|password|pwd|token|auth|key|secret)=\*\*\*([&#[:space:]]|$)/i));
@@ -247,41 +247,120 @@ function redact_rtsp_url(u) {
 function parse_uci_file(p) {
 	let order = [];
 	let map = {};
-	try {
-		let txt = readfile(p);
-		if (!txt) return { order: order, map: map };
-		let cur = null;
-		for (let raw in split(txt, '\n')) {
-			let line = trim(replace(raw, /\r/g, ''));
-			if (line == '' || substr(line, 0, 1) == '#') continue;
-			let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
-			if (m) {
-				let stype = m[1];
-				let sname = unquote(m[3] || '') || ('sec_' + length(order));
-				cur = { _type: stype, _name: sname };
-				map[sname] = cur;
-				push(order, cur);
-				continue;
+	let st = lstat(p);
+	if (st == null) {
+		let err = error();
+		if (err && !match(err, /No such file/i)) return { ok: false, order: order, map: map };
+		return { ok: true, order: order, map: map };
+	}
+	let txt = readfile(p);
+	if (txt == null) return { ok: false, order: order, map: map };
+	let cur = null;
+	for (let raw in split(txt, '\n')) {
+		let line = trim(replace(raw, /\r/g, ''));
+		if (line == '' || substr(line, 0, 1) == '#') continue;
+		let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
+		if (m) {
+			let stype = m[1];
+			let sname = unquote(m[3] || '');
+			let is_anon = (sname == '');
+			if (is_anon) sname = '@anon_' + length(order);
+			cur = { _type: stype, _name: sname, _anon: is_anon };
+			if (!is_anon) map[sname] = cur;
+			push(order, cur);
+			continue;
+		}
+		let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
+		if (om && cur) {
+			cur[om[1]] = unquote(om[2]);
+		}
+	}
+	return { ok: true, order: order, map: map };
+}
+
+function is_str_or_null(x) { return x == null || type(x) == 'string'; }
+function is_scalar_or_null(x) { return x == null || type(x) == 'string' || type(x) == 'int' || type(x) == 'bool'; }
+function validate_multi_shape(v) {
+	if (type(v) != 'object') return false;
+	if (v.revision != null && (type(v.revision) != 'int' || v.revision <= 0)) return false;
+	for (let sk in ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'gemini_api_key', 'tailscale_auth_key', 'emergency_phone', 'cloud_remote']) {
+		if (!is_str_or_null(v[sk])) return false;
+	}
+	let specs = {
+		cameras: ['id', 'name', 'ip', 'rtsp_url', 'auth', 'mac', 'bot_token', 'chat_id', 'nas_path', 'username', 'password'],
+		telegram_bots: ['id', 'name', 'token', 'chat_id'],
+		gemini_keys: ['id', 'label', 'key'],
+		tailscale_keys: ['id', 'label', 'key'],
+		nas_targets: ['id', 'name', 'mode', 'uri', 'auth']
+	};
+	for (let k in ['cameras', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'nas_targets']) {
+		if (v[k] == null) continue;
+		if (type(v[k]) != 'array') return false;
+		for (let i = 0; i < length(v[k]); i++) {
+			let row = v[k][i];
+			if (type(row) != 'object') return false;
+			for (let fi = 0; fi < length(specs[k]); fi++) {
+				if (!is_str_or_null(row[specs[k][fi]])) return false;
 			}
-			let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
-			if (om && cur) {
-				cur[om[1]] = unquote(om[2]);
+			if (k == 'cameras') {
+				for (let sf in ['port', 'duration', 'auto_rtsp', 'enabled', 'record_247', 'nvr_mode', 'push_tg']) {
+					if (!is_scalar_or_null(row[sf])) return false;
+				}
 			}
 		}
-	} catch(e) {}
-	return { order: order, map: map };
+	}
+	return true;
+}
+
+function load_multi_strict(p) {
+	let st = lstat(p);
+	if (st == null) {
+		let err = error();
+		if (err && !match(err, /No such file/i)) return { ok: false };
+		return { ok: true, exists: false, data: {} };
+	}
+	let s = readfile(p);
+	if (s == null || trim(s) == '') return { ok: false };
+	let v = null;
+	try { v = json(s); } catch(e) { return { ok: false }; }
+	if (!validate_multi_shape(v)) return { ok: false };
+	return { ok: true, exists: true, data: v };
 }
 
 let seed = rdjson(ARGV[0], {});
-let multi = rdjson(ARGV[1], {});
+let multi_res = load_multi_strict(ARGV[1]);
+if (!multi_res.ok) {
+	printf('%J\n', {
+		success: false,
+		code: 'vault_corrupt',
+		vault_corrupt: true,
+		complete_snapshot: false,
+		revision: 0,
+		message: 'Tệp Kho Key (/etc/config/doanduy_vault_multi.json) bị lỗi định dạng hoặc không đọc được — đã khóa lưu để bảo toàn dữ liệu gốc!'
+	});
+	exit(0);
+}
+let multi = multi_res.data;
 let legacyBots = rdjson(ARGV[2], []);
 let camUci = parse_uci_file(ARGV[4]);
 let botUci = parse_uci_file(ARGV[5]);
+if (!camUci.ok || !botUci.ok) {
+	printf('%J\n', {
+		success: false,
+		code: 'uci_corrupt',
+		vault_corrupt: true,
+		complete_snapshot: false,
+		revision: 0,
+		message: 'Không thể đọc cấu hình Camera UCI — đã khóa lưu để bảo toàn dữ liệu gốc!'
+	});
+	exit(0);
+}
 
 let cams = [];
+let seen_cam_id = {};
 for (let i = 0; i < length(camUci.order); i++) {
 	let c = camUci.order[i];
-	if (c._type != 'camera') continue;
+	if (c._type != 'camera' || c._anon) continue;
 	let b = botUci.map[c._name] || {};
 	let ip_v = c.ip || b.ip || '';
 	let rtsp_v = c.rtsp_url || b.rtsp_url || '';
@@ -297,7 +376,7 @@ for (let i = 0; i < length(camUci.order); i++) {
 	}
 	let auth_v = (user_v != '' && pass_v != '') ? (user_v + ':' + pass_v) : '';
 	let en_v = (c.enabled == '0' || b.enabled == '0') ? false : true;
-	push(cams, {
+	let row = {
 		id: c._name,
 		name: c.name || b.name || ('Camera #' + (length(cams) + 1)),
 		ip: ip_v,
@@ -309,39 +388,44 @@ for (let i = 0; i < length(camUci.order); i++) {
 		nas_path: c.nas_path || b.nas_path || '',
 		duration: c.duration || b.duration || '10',
 		enabled: en_v
-	});
+	};
+	seen_cam_id[c._name] = row;
+	push(cams, row);
 }
 
-if (length(cams) == 0 && type(multi.cameras) == 'array') {
+// Merge JSON cameras by stable ID so JSON-only cameras are NEVER hidden when UCI cameras exist
+if (type(multi.cameras) == 'array') {
 	for (let i = 0; i < length(multi.cameras); i++) {
 		let item = multi.cameras[i];
-		if (type(item) == 'object') {
-			push(cams, {
-				id: item.id || '',
-				name: item.name || ('Camera #' + (length(cams) + 1)),
-				ip: item.ip || '',
-				rtsp_url: item.rtsp_url || '',
-				auth: item.auth || '',
-				mac: item.mac || '',
-				bot_token: item.bot_token || '',
-				chat_id: item.chat_id || '',
-				nas_path: item.nas_path || '',
-				duration: item.duration || '10',
-				enabled: (item.enabled == false || item.enabled == 0 || item.enabled == '0') ? false : true
-			});
-		} else {
-			let s = trim('' + (item || ''));
-			if (s != '') {
-				push(cams, {
-					id: '', name: 'Camera #' + (length(cams) + 1),
-					ip: (substr(s, 0, 7) == 'rtsp://') ? '' : s,
-					rtsp_url: (substr(s, 0, 7) == 'rtsp://') ? s : '',
-					auth: '', mac: '', bot_token: '', chat_id: '', nas_path: '', duration: '10', enabled: true
-				});
-			}
+		if (type(item) != 'object') continue;
+		let jid = item.id || '';
+		if (jid != '' && seen_cam_id[jid]) {
+			let dst = seen_cam_id[jid];
+			if (dst.mac == '' && item.mac) dst.mac = item.mac;
+			if (dst.auth == '' && item.auth) dst.auth = item.auth;
+			if (dst.bot_token == '' && item.bot_token) dst.bot_token = item.bot_token;
+			if (dst.chat_id == '' && item.chat_id) dst.chat_id = item.chat_id;
+			if (dst.nas_path == '' && item.nas_path) dst.nas_path = item.nas_path;
+			continue;
 		}
+		let jrow = {
+			id: jid,
+			name: item.name || ('Camera #' + (length(cams) + 1)),
+			ip: item.ip || '',
+			rtsp_url: item.rtsp_url || '',
+			auth: item.auth || '',
+			mac: item.mac || '',
+			bot_token: item.bot_token || '',
+			chat_id: item.chat_id || '',
+			nas_path: item.nas_path || '',
+			duration: (item.duration != null) ? ('' + item.duration) : '10',
+			enabled: (item.enabled == false || item.enabled == 0 || item.enabled == '0') ? false : true
+		};
+		if (jid != '') seen_cam_id[jid] = jrow;
+		push(cams, jrow);
 	}
-} else if (length(cams) == 0) {
+}
+if (length(cams) == 0) {
 	try {
 		let cf = readfile(ARGV[3]);
 		if (cf) {
@@ -548,11 +632,29 @@ if fc then
 end
 
 local candidates = {}
+local cand_count = 0
+local MAX_CANDIDATES = 64
+local MAX_PEER_BYTES = 65536
+local MAX_PEER_HDR = 4096
+
+local function mono_now()
+	local fu = io.open("/proc/uptime", "r")
+	if fu then
+		local ln = fu:read("*l")
+		fu:close()
+		local up = ln and tonumber(ln:match("^([%d%.]+)"))
+		if up then return up end
+	end
+	return os.time()
+end
+
 local function add_cand(ip, mac, host)
 	ip = trim(ip)
 	if not net.is_private_lan_ip(ip, false) then return end
 	if not candidates[ip] then
+		if cand_count >= MAX_CANDIDATES then return end
 		candidates[ip] = { ip = ip, mac = "", hostname = "" }
+		cand_count = cand_count + 1
 	end
 	if mac and mac ~= "" and mac ~= "00:00:00:00:00:00" then
 		candidates[ip].mac = mac:lower()
@@ -560,6 +662,13 @@ local function add_cand(ip, mac, host)
 	if host and host ~= "" and host ~= "*" then
 		candidates[ip].hostname = host
 	end
+end
+
+local scan_deadline = mono_now() + 8.0
+local peer_deadline = math.min(scan_deadline - 1.5, mono_now() + 4.0)
+
+for ip, _ in pairs(existing_ips) do
+	add_cand(ip, "", "")
 end
 
 local farp = io.open("/proc/net/arp", "r")
@@ -584,15 +693,15 @@ if flease then
 	flease:close()
 end
 
-local fm = io.open("/tmp/mesh_lan_hosts.json", "r")
-if fm then
-	local raw = fm:read("*a") or ""
-	fm:close()
+local function ingest_mesh_hosts(raw)
+	if not raw or raw == "" or #raw > MAX_PEER_BYTES then return end
+	if mono_now() >= scan_deadline or cand_count >= MAX_CANDIDATES then return end
 	local okm, dec = pcall(cjson.decode, raw)
 	if okm and type(dec) == "table" then
 		local list = dec.hosts or dec.clients or dec
 		if type(list) == "table" then
 			for _, h in ipairs(list) do
+				if cand_count >= MAX_CANDIDATES or mono_now() >= scan_deadline then break end
 				if type(h) == "table" and h.ip then
 					add_cand(h.ip, h.mac, h.name or h.hostname)
 				end
@@ -601,19 +710,129 @@ if fm then
 	end
 end
 
-for ip, _ in pairs(existing_ips) do
-	add_cand(ip, "", "")
+local function fetch_peer_hosts_http(pip, deadline)
+	local ok_nx, nixio = pcall(require, "nixio")
+	if not ok_nx or not nixio then return nil end
+	local rem_s = deadline - mono_now()
+	if rem_s <= 0.05 then return nil end
+	local sock = nixio.socket("inet", "stream")
+	if not sock then return nil end
+	sock:setblocking(false)
+	local okc, errno = sock:connect(pip, 80)
+	if not okc then
+		if errno ~= nil and errno ~= 115 and errno ~= 11 then
+			sock:close()
+			return nil
+		end
+		local wms = math.min(1000, math.floor((deadline - mono_now()) * 1000))
+		if wms <= 0 then sock:close(); return nil end
+		local pfds = {{ fd = sock, events = nixio.poll_flags("out") }}
+		local prc = nixio.poll(pfds, wms)
+		if not prc or prc <= 0 or (pfds[1].revents or 0) <= 0 or sock:getopt("socket", "error") ~= 0 then
+			sock:close()
+			return nil
+		end
+	end
+	local req = "GET /mesh_lan_hosts.json HTTP/1.0\r\nHost: " .. pip .. "\r\nConnection: close\r\n\r\n"
+	local sent = sock:send(req)
+	if not sent or sent <= 0 then
+		sock:close()
+		return nil
+	end
+	local chunks = {}
+	local total = 0
+	local cap = MAX_PEER_BYTES + MAX_PEER_HDR
+	while mono_now() < deadline do
+		local rms = math.min(500, math.floor((deadline - mono_now()) * 1000))
+		if rms <= 0 then break end
+		local pfds = {{ fd = sock, events = nixio.poll_flags("in") }}
+		local prc = nixio.poll(pfds, rms)
+		if not prc or prc <= 0 then break end
+		local chunk, rerr = sock:recv(4096)
+		if not chunk or #chunk == 0 then
+			if rerr ~= 11 then break end
+		else
+			total = total + #chunk
+			if total > cap then
+				sock:close()
+				return nil
+			end
+			chunks[#chunks + 1] = chunk
+		end
+	end
+	sock:close()
+	local resp = table.concat(chunks)
+	local sep = resp:find("\r\n\r\n", 1, true)
+	if not sep then return nil end
+	local hdr = resp:sub(1, sep - 1)
+	local status_line = hdr:match("^([^\r\n]+)") or ""
+	-- Strictly require 200 OK (redirects 3xx are disabled/rejected)
+	if not status_line:match("^HTTP/1%.[01]%s+200%s") then return nil end
+	local body = resp:sub(sep + 4)
+	if #body > MAX_PEER_BYTES then return nil end
+	return body
+end
+
+local fm = io.open(os.getenv("VAULT_MESH_HOSTS") or "/tmp/mesh_lan_hosts.json", "r")
+if fm then
+	local raw = fm:read(MAX_PEER_BYTES + 1) or ""
+	fm:close()
+	if #raw <= MAX_PEER_BYTES then ingest_mesh_hosts(raw) end
+end
+
+-- Reuse bounded Mesh peer host inventory (no redirects, <=64KB, <=64 candidates, single monotonic deadline)
+local fst = io.open(os.getenv("VAULT_MESH_STATUS") or "/tmp/auto_mesh_status.json", "r")
+if fst then
+	local raw_st = fst:read(MAX_PEER_BYTES + 1) or ""
+	fst:close()
+	local oks, st = false, nil
+	if #raw_st <= MAX_PEER_BYTES then
+		oks, st = pcall(cjson.decode, raw_st)
+	end
+	if oks and type(st) == "table" then
+		local local_ip = trim(st.local_ip or "")
+		local peer_ips = {}
+		local seen_peers = {}
+		local function queue_peer(pip)
+			pip = trim(pip)
+			if pip ~= "" and pip ~= local_ip and not seen_peers[pip] and pip:match("^%d+%.%d+%.%d+%.%d+$") and net.is_private_lan_ip(pip, false) then
+				seen_peers[pip] = true
+				peer_ips[#peer_ips + 1] = pip
+			end
+		end
+		if type(st.peers) == "table" then
+			for _, peer in ipairs(st.peers) do
+				if type(peer) == "table" and peer.ip then queue_peer(peer.ip) end
+			end
+		end
+		if st.role == "node" and st.master_ip then
+			queue_peer(st.master_ip)
+		end
+		local max_peers = 6
+		for pi = 1, math.min(#peer_ips, max_peers) do
+			if mono_now() >= peer_deadline or cand_count >= MAX_CANDIDATES then break end
+			local praw = fetch_peer_hosts_http(peer_ips[pi], peer_deadline)
+			if praw then ingest_mesh_hosts(praw) end
+		end
+	end
 end
 
 local CAM_PORTS = { 554, 8554, 8000, 8899, 55443 }
 local targets = {}
-for ip, _ in pairs(candidates) do
-	for _, port in ipairs(CAM_PORTS) do
-		targets[#targets + 1] = { ip = ip, port = port }
+local rem_ms = math.floor((scan_deadline - mono_now()) * 1000)
+if rem_ms > 0 then
+	for ip, _ in pairs(candidates) do
+		for _, port in ipairs(CAM_PORTS) do
+			targets[#targets + 1] = { ip = ip, port = port }
+		end
 	end
 end
 
-local open_map = (#targets > 0) and net.tcp_probe_batch(targets, 650) or {}
+local open_map = {}
+if rem_ms > 0 and #targets > 0 then
+	local probe_ms = math.min(650, rem_ms)
+	open_map = net.tcp_probe_batch(targets, probe_ms) or {}
+end
 local found = {}
 for ip, info in pairs(candidates) do
 	local pm = open_map[ip]
@@ -1027,7 +1246,7 @@ LUA_SCAN_NAS
 					UC_OUT=$(
 						umask 077
 						ucode - "$TMP_IN" "$TMP_SEED" "$MULTI_FILE" "$BOTS_JSON" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" "$VAULT_FILE" "$TG_CONF" "$GEMINI_KEY_FILE" "$TS_KEY_FILE" "$EMG_PHONE_FILE" "$COMMIT_JOURNAL" "${VAULT_TS_VERIFIED:-0}" << 'UCODE_SAVE'
-import { readfile, writefile, stat, chmod, rename, unlink, dirname } from 'fs';
+import { readfile, writefile, stat, lstat, error, chmod, rename, unlink, dirname } from 'fs';
 let has_fsync = !!(stat('/bin/fsync') || stat('/usr/bin/fsync'));
 function fsync_path(p) {
 	if (!p || p == '') return false;
@@ -1271,27 +1490,33 @@ function unquote(s) {
 function parse_uci_file(p) {
 	let order = [];
 	let map = {};
-	try {
-		let txt = readfile(p);
-		if (!txt) return { order: order, map: map };
-		let cur = null;
-		for (let raw in split(txt, '\n')) {
-			let line = trim(replace(raw, /\r/g, ''));
-			if (line == '' || substr(line, 0, 1) == '#') continue;
-			let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
-			if (m) {
-				let stype = m[1];
-				let sname = unquote(m[3] || '') || ('sec_' + length(order));
-				cur = { _type: stype, _name: sname };
-				map[sname] = cur;
-				push(order, cur);
-				continue;
-			}
-			let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
-			if (om && cur) cur[om[1]] = unquote(om[2]);
+	let st = lstat(p);
+	if (st == null) {
+		let err = error();
+		if (err && !match(err, /No such file/i)) return { ok: false, order: order, map: map };
+		return { ok: true, order: order, map: map };
+	}
+	let txt = readfile(p);
+	if (txt == null) return { ok: false, order: order, map: map };
+	let cur = null;
+	for (let raw in split(txt, '\n')) {
+		let line = trim(replace(raw, /\r/g, ''));
+		if (line == '' || substr(line, 0, 1) == '#') continue;
+		let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
+		if (m) {
+			let stype = m[1];
+			let sname = unquote(m[3] || '');
+			let is_anon = (sname == '');
+			if (is_anon) sname = '@anon_' + length(order);
+			cur = { _type: stype, _name: sname, _anon: is_anon };
+			if (!is_anon) map[sname] = cur;
+			push(order, cur);
+			continue;
 		}
-	} catch(e) {}
-	return { order: order, map: map };
+		let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
+		if (om && cur) cur[om[1]] = unquote(om[2]);
+	}
+	return { ok: true, order: order, map: map };
 }
 function build_mac_map() {
 	let mm = {};
@@ -1332,12 +1557,65 @@ function safe_sec_id(raw_id, ip, used) {
 	return cand;
 }
 
-let inp = rdjson(ARGV[0], {});
+function is_str_or_null(x) { return x == null || type(x) == 'string'; }
+function is_scalar_or_null(x) { return x == null || type(x) == 'string' || type(x) == 'int' || type(x) == 'bool'; }
+function validate_multi_shape(v) {
+	if (type(v) != 'object') return false;
+	if (v.revision != null && (type(v.revision) != 'int' || v.revision <= 0)) return false;
+	for (let sk in ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'gemini_api_key', 'tailscale_auth_key', 'emergency_phone', 'cloud_remote']) {
+		if (!is_str_or_null(v[sk])) return false;
+	}
+	let specs = {
+		cameras: ['id', 'name', 'ip', 'rtsp_url', 'auth', 'mac', 'bot_token', 'chat_id', 'nas_path', 'username', 'password'],
+		telegram_bots: ['id', 'name', 'token', 'chat_id'],
+		gemini_keys: ['id', 'label', 'key'],
+		tailscale_keys: ['id', 'label', 'key'],
+		nas_targets: ['id', 'name', 'mode', 'uri', 'auth']
+	};
+	for (let k in ['cameras', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'nas_targets']) {
+		if (v[k] == null) continue;
+		if (type(v[k]) != 'array') return false;
+		for (let i = 0; i < length(v[k]); i++) {
+			let row = v[k][i];
+			if (type(row) != 'object') return false;
+			for (let fi = 0; fi < length(specs[k]); fi++) {
+				if (!is_str_or_null(row[specs[k][fi]])) return false;
+			}
+			if (k == 'cameras') {
+				for (let sf in ['port', 'duration', 'auto_rtsp', 'enabled', 'record_247', 'nvr_mode', 'push_tg']) {
+					if (!is_scalar_or_null(row[sf])) return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+function load_multi_strict(p) {
+	let st = lstat(p);
+	if (st == null) {
+		let err = error();
+		if (err && !match(err, /No such file/i)) return { ok: false };
+		return { ok: true, exists: false, data: {} };
+	}
+	let s = readfile(p);
+	if (s == null || trim(s) == '') return { ok: false };
+	let v = null;
+	try { v = json(s); } catch(e) { return { ok: false }; }
+	if (!validate_multi_shape(v)) return { ok: false };
+	return { ok: true, exists: true, data: v };
+}
+
+let inp = rdjson(ARGV[0], null);
+if (type(inp) != 'object') exit(1);
 let seed = rdjson(ARGV[1], {});
-let prev = rdjson(ARGV[2], {});
+let prev_res = load_multi_strict(ARGV[2]);
+if (!prev_res.ok) exit(45);
+let prev = prev_res.data;
 let legacyBots = rdjson(ARGV[3], []);
 let prevCamUci = parse_uci_file(ARGV[5]);
 let prevBotUci = parse_uci_file(ARGV[6]);
+if (!prevCamUci.ok || !prevBotUci.ok) exit(46);
 let macByIp = build_mac_map();
 
 let cur_rev = (type(prev.revision) == 'int' && prev.revision > 0) ? prev.revision : 1;
@@ -1514,13 +1792,24 @@ let cams = [];
 let used_ids = {};
 let pending_cam_uci = null;
 let pending_bot_uci = null;
+let prevJsonCamById = {};
+if (type(prev.cameras) == 'array') {
+	for (let pci = 0; pci < length(prev.cameras); pci++) {
+		let pc = prev.cameras[pci];
+		if (type(pc) == 'object') {
+			let pcid = san_uci(pc.id || '');
+			if (pcid != '') prevJsonCamById[pcid] = pc;
+		}
+	}
+}
 if (type(inp.cameras) == 'array') {
 	for (let i = 0; i < length(inp.cameras); i++) {
 		let raw = inp.cameras[i];
 		let obj = (type(raw) == 'object') ? raw : { target: raw };
 		let req_id = san_uci(obj.id || '');
-		let has_prev_cam = (req_id != '' && prevCamUci.map[req_id] != null);
-		let prevCam = has_prev_cam ? prevCamUci.map[req_id] : {};
+		let prevCamSrc = (req_id != '' && prevCamUci.map[req_id] != null) ? prevCamUci.map[req_id] : ((req_id != '' && prevJsonCamById[req_id] != null) ? prevJsonCamById[req_id] : null);
+		let has_prev_cam = (prevCamSrc != null);
+		let prevCam = has_prev_cam ? prevCamSrc : {};
 		let prevBot = (req_id != '' && prevBotUci.map[req_id]) ? prevBotUci.map[req_id] : {};
 
 		let target = san_uci(obj.target || obj.ip || obj.rtsp_url || '');
@@ -1835,14 +2124,61 @@ if (type(inp.cameras) == 'array') {
 	// Stage camera UCI payloads in memory — publish ONLY after ALL rows (cameras + NAS) pass validation!
 	pending_cam_uci = cam_uci_out;
 	pending_bot_uci = bot_uci_out;
-} else if (type(prev.cameras) == 'array') {
-	cams = prev.cameras;
+} else {
+	let existing_cams = (type(prev.cameras) == 'array') ? prev.cameras : [];
+	let by_id = {};
+	for (let ei = 0; ei < length(existing_cams); ei++) {
+		let ec = existing_cams[ei];
+		push(cams, ec);
+		if (type(ec) == 'object' && ec.id) by_id[ec.id] = ec;
+	}
+	// Hydrate any UCI-only camera sections into JSON cameras so scalar saves never drop them or emit header-only sentinel_cameras.conf
+	for (let ui = 0; ui < length(prevCamUci.order); ui++) {
+		let uc = prevCamUci.order[ui];
+		if (uc._type != 'camera' || uc._anon) continue;
+		let ub = prevBotUci.map[uc._name] || {};
+		let ip_u = uc.ip || ub.ip || '';
+		let rtsp_u = uc.rtsp_url || ub.rtsp_url || '';
+		if (by_id[uc._name]) {
+			if (ip_u != '') by_id[uc._name].ip = ip_u;
+			if (rtsp_u != '') by_id[uc._name].rtsp_url = rtsp_u;
+		} else {
+			let user_u = uc.username || '';
+			let pass_u = uc.password || '';
+			let auth_u = (user_u != '' && pass_u != '') ? (user_u + ':' + pass_u) : '';
+			let en_u = (uc.enabled == '0' || ub.enabled == '0') ? false : true;
+			let row = {
+				id: uc._name,
+				name: uc.name || ub.name || ('Camera #' + (length(cams) + 1)),
+				ip: ip_u,
+				port: uc.port || '554',
+				username: user_u || 'admin',
+				password: pass_u,
+				rtsp_url: rtsp_u,
+				auto_rtsp: uc.auto_rtsp || '0',
+				auth: auth_u,
+				mac: uc.mac || ub.mac || '',
+				bot_token: ub.bot_token || '',
+				chat_id: ub.chat_id || '',
+				nas_path: uc.nas_path || ub.nas_path || '',
+				duration: uc.duration || ub.duration || '10',
+				enabled: en_u
+			};
+			push(cams, row);
+			by_id[uc._name] = row;
+		}
+	}
 }
 
+// Build sentinel_cameras.conf sidecar solely from the final merged cams snapshot
 let cam_ips = [];
+let seen_cam_ip = {};
 for (let k = 0; k < length(cams); k++) {
-	let entry = (type(cams[k]) == 'object') ? (cams[k].ip || cams[k].rtsp_url || '') : clean(cams[k]);
-	if (entry != '') push(cam_ips, entry);
+	let entry = (type(cams[k]) == 'object') ? (cams[k].ip || cams[k].rtsp_url || '') : '';
+	if (entry != '' && !seen_cam_ip[entry]) {
+		seen_cam_ip[entry] = true;
+		push(cam_ips, entry);
+	}
 }
 
 let prevNas = (type(prev.nas_targets) == 'array') ? prev.nas_targets : [];
@@ -2016,6 +2352,12 @@ UCODE_SAVE
 					elif [ "$_uc_rc" -eq 44 ]; then
 						echo '{"success":false,"code":"conflicting_camera_dest","message":"Thông tin IP/Port của Camera xung đột với RTSP URL — vui lòng kiểm tra lại!"}'
 						exit 0
+					elif [ "$_uc_rc" -eq 45 ]; then
+						echo '{"success":false,"code":"vault_corrupt","vault_corrupt":true,"message":"Tệp Kho Key hiện tại bị lỗi định dạng hoặc không đọc được — từ chối ghi đè để bảo toàn dữ liệu gốc!"}'
+						exit 0
+					elif [ "$_uc_rc" -eq 46 ]; then
+						echo '{"success":false,"code":"uci_corrupt","vault_corrupt":true,"message":"Tệp cấu hình Camera UCI bị lỗi hoặc không đọc được — từ chối ghi đè!"}'
+						exit 0
 					elif [ "$_uc_rc" -eq 50 ]; then
 						echo '{"success":false,"code":"stage_failed","message":"Lỗi chuẩn bị ghi tệp Kho Key — đã hủy toàn bộ giao dịch, dữ liệu cũ còn nguyên vẹn!"}'
 						exit 0
@@ -2089,7 +2431,7 @@ UCODE_SAVE
 				PATCH_OUT=$(
 					umask 077
 					ucode - "$TMP_PIN" "$MULTI_FILE" "$CAMS_CONF" "$CAMERA_UCI" "$CCTV_BOT_UCI" "$$" "$COMMIT_JOURNAL" << 'UCODE_PATCH_CAM'
-import { readfile, writefile, stat, chmod, rename, unlink, dirname } from 'fs';
+import { readfile, writefile, stat, lstat, error, chmod, rename, unlink, dirname, mkdir } from 'fs';
 let has_fsync = !!(stat('/bin/fsync') || stat('/usr/bin/fsync'));
 function fsync_path(p) {
 	if (!p || p == '') return false;
@@ -2108,7 +2450,6 @@ function write_atomic_600(p, content) {
 	if (writefile(tmp, content) == null || !chmod(tmp, 0600) || !fsync_path(tmp)) { try { unlink(tmp); } catch(e) {} return false; }
 	if (!rename(tmp, p)) { try { unlink(tmp); } catch(e) {} return false; }
 	if (!fsync_path(dirname(p) || '/')) {
-		// Abort cleanly: remove the undurable journal before reporting stage failure so recovery cannot later publish it!
 		try { unlink(p); } catch(e) {}
 		try { fsync_path(dirname(p) || '/'); } catch(e) {}
 		return false;
@@ -2124,106 +2465,311 @@ function unquote(s) {
 	}
 	return s;
 }
-function parse_uci_file(p) {
-	let order = [], map = {};
-	try {
-		let txt = readfile(p);
-		if (!txt) return { order: order, map: map };
-		let cur = null;
-		for (let raw in split(txt, '\n')) {
-			let line = trim(replace(raw, /\r/g, ''));
-			if (line == '' || substr(line, 0, 1) == '#') continue;
-			let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
-			if (m) {
-				let sname = unquote(m[3] || '') || ('sec_' + length(order));
-				cur = { _type: m[1], _name: sname, _keys: [] };
-				map[sname] = cur;
-				push(order, cur);
-				continue;
+function is_str_or_null(x) { return x == null || type(x) == 'string'; }
+function is_scalar_or_null(x) { return x == null || type(x) == 'string' || type(x) == 'int' || type(x) == 'bool'; }
+function validate_multi_shape(v) {
+	if (type(v) != 'object') return false;
+	if (v.revision != null && (type(v.revision) != 'int' || v.revision <= 0)) return false;
+	for (let sk in ['tg_bot_token', 'tg_admin_id', 'tg_owner_name', 'gemini_api_key', 'tailscale_auth_key', 'emergency_phone', 'cloud_remote']) {
+		if (!is_str_or_null(v[sk])) return false;
+	}
+	let specs = {
+		cameras: ['id', 'name', 'ip', 'rtsp_url', 'auth', 'mac', 'bot_token', 'chat_id', 'nas_path', 'username', 'password'],
+		telegram_bots: ['id', 'name', 'token', 'chat_id'],
+		gemini_keys: ['id', 'label', 'key'],
+		tailscale_keys: ['id', 'label', 'key'],
+		nas_targets: ['id', 'name', 'mode', 'uri', 'auth']
+	};
+	for (let k in ['cameras', 'telegram_bots', 'gemini_keys', 'tailscale_keys', 'nas_targets']) {
+		if (v[k] == null) continue;
+		if (type(v[k]) != 'array') return false;
+		for (let i = 0; i < length(v[k]); i++) {
+			let row = v[k][i];
+			if (type(row) != 'object') return false;
+			for (let fi = 0; fi < length(specs[k]); fi++) {
+				if (!is_str_or_null(row[specs[k][fi]])) return false;
 			}
-			let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
-			if (om && cur) {
-				if (cur[om[1]] == null) push(cur._keys, om[1]);
-				cur[om[1]] = unquote(om[2]);
+			if (k == 'cameras') {
+				for (let sf in ['port', 'duration', 'auto_rtsp', 'enabled', 'record_247', 'nvr_mode', 'push_tg']) {
+					if (!is_scalar_or_null(row[sf])) return false;
+				}
 			}
-		}
-	} catch(e) {}
-	return { order: order, map: map };
-}
-function render_uci(parsed) {
-	let out = '';
-	for (let i = 0; i < length(parsed.order); i++) {
-		let sec = parsed.order[i];
-		out += "\nconfig " + sec._type + " '" + san_uci(sec._name) + "'\n";
-		for (let ki = 0; ki < length(sec._keys); ki++) {
-			let k = sec._keys[ki];
-			if (sec[k] != null) out += "\toption " + k + " '" + san_uci(sec[k]) + "'\n";
 		}
 	}
-	return out;
+	return true;
 }
-function set_opt(sec, k, v) {
-	if (!sec) return;
-	if (sec[k] == null) push(sec._keys, k);
-	sec[k] = v;
+function parse_uci_export(txt) {
+	let order = [], map = {};
+	let cur = null;
+	for (let raw in split(txt || '', '\n')) {
+		let line = trim(replace(raw, /\r/g, ''));
+		if (line == '' || substr(line, 0, 1) == '#') continue;
+		let m = match(line, /^config[[:space:]]+([^[:space:]]+)([[:space:]]+([^[:space:]]+))?/);
+		if (m) {
+			let sname = unquote(m[3] || '');
+			let is_anon = (sname == '');
+			if (is_anon) sname = '@anon_' + length(order);
+			cur = { _type: m[1], _name: sname, _anon: is_anon };
+			if (!is_anon) map[sname] = cur;
+			push(order, cur);
+			continue;
+		}
+		let om = match(line, /^option[[:space:]]+([A-Za-z0-9_]+)[[:space:]]+(.*)$/);
+		if (om && cur) cur[om[1]] = unquote(om[2]);
+	}
+	return { order: order, map: map };
 }
+
 let req = null;
 try { req = json(readfile(ARGV[0]) || '{}'); } catch(e) { exit(1); }
 let cid = san_uci(req.cam_id || '');
 let exp_rev = req.expected_revision;
 let exp_ip = san_uci(req.expected_ip || '');
 let exp_rtsp = san_uci(req.expected_rtsp || '');
+let exp_auto_raw = (req.expected_auto_rtsp != null) ? req.expected_auto_rtsp : req.expected_auto;
 let new_ip = san_uci(req.new_ip || '');
 let new_rtsp = san_uci(req.new_rtsp || '');
 let clear_auto = (req.clear_auto == 1 || req.clear_auto == '1' || req.clear_auto == true);
 if (cid == '' || new_rtsp == '') exit(1);
 
-let raw_m = readfile(ARGV[1]);
 let multi = {};
-if (raw_m) {
-	try { multi = json(raw_m); } catch(e) { exit(1); }
-	if (type(multi) != 'object') exit(1);
+let m_st = lstat(ARGV[1]);
+if (m_st == null) {
+	let m_err = error();
+	if (m_err && !match(m_err, /No such file/i)) exit(45);
+} else {
+	let raw_m = readfile(ARGV[1]);
+	if (raw_m == null || trim(raw_m) == '') exit(45);
+	try { multi = json(raw_m); } catch(e) { exit(45); }
+	if (!validate_multi_shape(multi)) exit(45);
 }
 let cur_rev = (type(multi.revision) == 'int' && multi.revision > 0) ? multi.revision : 1;
-if (type(exp_rev) != 'int' || exp_rev != cur_rev) exit(42);
+if (exp_rev != null && (type(exp_rev) != 'int' || exp_rev <= 0)) exit(42);
 
-let camUci = parse_uci_file(ARGV[3]);
-let botUci = parse_uci_file(ARGV[4]);
-let csec = camUci.map[cid];
-if (!csec || csec._type != 'camera') exit(42);
-if ((csec.ip || '') != exp_ip || (csec.rtsp_url || '') != exp_rtsp) exit(42);
+// Read original UCI files strictly before staging edits through libuci (never rewrite via lossy custom parser)
+let cam_st = lstat(ARGV[3]);
+if (cam_st == null) {
+	let cerr = error();
+	if (cerr && !match(cerr, /No such file/i)) exit(46);
+	exit(42);
+}
+let cam_raw = readfile(ARGV[3]);
+if (cam_raw == null) exit(46);
 
-if (new_ip != '') set_opt(csec, 'ip', new_ip);
-set_opt(csec, 'rtsp_url', new_rtsp);
-if (clear_auto) set_opt(csec, 'auto_rtsp', '0');
-
-let bsec = botUci.map[cid];
-if (bsec) {
-	if (new_ip != '') set_opt(bsec, 'ip', new_ip);
-	set_opt(bsec, 'rtsp_url', new_rtsp);
+let bot_exists = false;
+let bot_raw = null;
+let bot_st = lstat(ARGV[4]);
+if (bot_st == null) {
+	let berr = error();
+	if (berr && !match(berr, /No such file/i)) exit(46);
+} else {
+	bot_raw = readfile(ARGV[4]);
+	if (bot_raw == null) exit(46);
+	bot_exists = true;
 }
 
-let cam_ips = [];
-if (type(multi.cameras) == 'array') {
-	for (let i = 0; i < length(multi.cameras); i++) {
-		let c = multi.cameras[i];
-		if (type(c) == 'object' && c.id == cid) {
-			if (new_ip != '') c.ip = new_ip;
-			c.rtsp_url = new_rtsp;
-			if (clear_auto) c.auto_rtsp = '0';
+let pid_s = ARGV[5] || '0';
+let uci_stage_dir = '/tmp/.vault_uci_stage_' + pid_s;
+let uci_save_dir = uci_stage_dir + '/save';
+function cleanup_uci_stage() {
+	try { system(['rm', '-rf', uci_stage_dir]); } catch(e) {}
+}
+cleanup_uci_stage();
+if (!mkdir(uci_stage_dir, 0700) || !mkdir(uci_save_dir, 0700)) { cleanup_uci_stage(); exit(50); }
+if (writefile(uci_stage_dir + '/camera', cam_raw) == null) { cleanup_uci_stage(); exit(50); }
+if (bot_exists && writefile(uci_stage_dir + '/cctv_bot', bot_raw) == null) { cleanup_uci_stage(); exit(50); }
+
+let uci_mod = null;
+try { uci_mod = require('uci'); } catch(e) { uci_mod = null; }
+let uci_cur = null;
+let camUci = { order: [], map: {} };
+let botUci = { order: [], map: {} };
+
+if (uci_mod != null && type(uci_mod.cursor) == 'function') {
+	uci_cur = uci_mod.cursor(uci_stage_dir, uci_save_dir);
+	if (!uci_cur || !uci_cur.load('camera')) { cleanup_uci_stage(); exit(46); }
+	let cam_all = uci_cur.get_all('camera');
+	if (type(cam_all) != 'object') { cleanup_uci_stage(); exit(46); }
+	let cam_secs = [];
+	for (let k in keys(cam_all)) {
+		let s = cam_all[k];
+		if (type(s) != 'object') continue;
+		let row = { _type: s['.type'] || '', _name: s['.name'] || k, _anon: !!s['.anonymous'], _idx: (type(s['.index']) == 'int') ? s['.index'] : 999999 };
+		for (let ok in keys(s)) {
+			if (substr(ok, 0, 1) == '.') continue;
+			if (type(s[ok]) == 'string' || type(s[ok]) == 'int') row[ok] = '' + s[ok];
 		}
-		if (type(c) == 'object' && (c.ip || c.rtsp_url)) push(cam_ips, c.ip || c.rtsp_url);
+		push(cam_secs, row);
+	}
+	cam_secs = sort(cam_secs, (a, b) => a._idx - b._idx);
+	camUci.order = cam_secs;
+	for (let i = 0; i < length(cam_secs); i++) {
+		if (!cam_secs[i]._anon) camUci.map[cam_secs[i]._name] = cam_secs[i];
+	}
+	if (bot_exists) {
+		if (!uci_cur.load('cctv_bot')) { cleanup_uci_stage(); exit(46); }
+		let bot_all = uci_cur.get_all('cctv_bot');
+		if (type(bot_all) != 'object') { cleanup_uci_stage(); exit(46); }
+		for (let k in keys(bot_all)) {
+			let s = bot_all[k];
+			if (type(s) != 'object' || s['.anonymous']) continue;
+			let row = { _type: s['.type'] || '', _name: s['.name'] || k, _anon: false };
+			for (let ok in keys(s)) {
+				if (substr(ok, 0, 1) == '.') continue;
+				if (type(s[ok]) == 'string' || type(s[ok]) == 'int') row[ok] = '' + s[ok];
+			}
+			botUci.map[row._name] = row;
+			push(botUci.order, row);
+		}
+	}
+} else {
+	// Fallback to /sbin/uci CLI (which links libuci directly, preserving lists, anonymous sections & validating syntax)
+	let cam_exp = uci_stage_dir + '/camera.export';
+	if (system(['sh', '-c', 'uci -c "$1" -t "$2" export camera > "$3" 2>/dev/null', '_', uci_stage_dir, uci_save_dir, cam_exp]) != 0) {
+		cleanup_uci_stage(); exit(46);
+	}
+	let cam_exp_txt = readfile(cam_exp);
+	if (cam_exp_txt == null) { cleanup_uci_stage(); exit(46); }
+	camUci = parse_uci_export(cam_exp_txt);
+	if (bot_exists) {
+		let bot_exp = uci_stage_dir + '/cctv_bot.export';
+		if (system(['sh', '-c', 'uci -c "$1" -t "$2" export cctv_bot > "$3" 2>/dev/null', '_', uci_stage_dir, uci_save_dir, bot_exp]) != 0) {
+			cleanup_uci_stage(); exit(46);
+		}
+		let bot_exp_txt = readfile(bot_exp);
+		if (bot_exp_txt == null) { cleanup_uci_stage(); exit(46); }
+		botUci = parse_uci_export(bot_exp_txt);
+	}
+}
+
+let csec = camUci.map[cid];
+if (!csec || csec._type != 'camera') { cleanup_uci_stage(); exit(42); }
+// Per-camera CAS under VAULT_LOCK: compare IP, RTSP URL, and expected_auto_rtsp (mandatory when clearing auto_rtsp)
+if ((csec.ip || '') != exp_ip || (csec.rtsp_url || '') != exp_rtsp) { cleanup_uci_stage(); exit(42); }
+let cur_auto = (csec.auto_rtsp == '1') ? '1' : '0';
+if (clear_auto) {
+	if (exp_auto_raw == null) { cleanup_uci_stage(); exit(42); }
+	let exp_auto_s = (exp_auto_raw == 1 || exp_auto_raw == '1' || exp_auto_raw == true) ? '1' : '0';
+	if (exp_auto_s != '1' || cur_auto != '1') { cleanup_uci_stage(); exit(42); }
+} else if (exp_auto_raw != null) {
+	let exp_auto_s = (exp_auto_raw == 1 || exp_auto_raw == '1' || exp_auto_raw == true) ? '1' : '0';
+	if (cur_auto != exp_auto_s) { cleanup_uci_stage(); exit(42); }
+}
+
+let eff_ip = (new_ip != '') ? new_ip : (csec.ip || '');
+let eff_auto = clear_auto ? '0' : cur_auto;
+// Short-circuit identical no-op patches (avoid revision churn and unnecessary file rewrites)
+if (eff_ip == (csec.ip || '') && new_rtsp == (csec.rtsp_url || '') && eff_auto == cur_auto) {
+	cleanup_uci_stage();
+	printf('%J\n', { success: true, revision: cur_rev, unchanged: true });
+	exit(0);
+}
+
+// Stage ONLY the exact targeted field edits via libuci against the original UCI files
+let bsec = botUci.map[cid];
+let bot_modified = false;
+if (uci_cur != null) {
+	if (new_ip != '' && !uci_cur.set('camera', cid, 'ip', new_ip)) { cleanup_uci_stage(); exit(50); }
+	if (!uci_cur.set('camera', cid, 'rtsp_url', new_rtsp)) { cleanup_uci_stage(); exit(50); }
+	if (clear_auto && !uci_cur.set('camera', cid, 'auto_rtsp', '0')) { cleanup_uci_stage(); exit(50); }
+	if (!uci_cur.commit('camera')) { cleanup_uci_stage(); exit(50); }
+	if (bsec) {
+		if (new_ip != '' && !uci_cur.set('cctv_bot', cid, 'ip', new_ip)) { cleanup_uci_stage(); exit(50); }
+		if (!uci_cur.set('cctv_bot', cid, 'rtsp_url', new_rtsp)) { cleanup_uci_stage(); exit(50); }
+		if (!uci_cur.commit('cctv_bot')) { cleanup_uci_stage(); exit(50); }
+		bot_modified = true;
+	}
+} else {
+	if (new_ip != '' && system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'set', 'camera.' + cid + '.ip=' + new_ip]) != 0) { cleanup_uci_stage(); exit(50); }
+	if (system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'set', 'camera.' + cid + '.rtsp_url=' + new_rtsp]) != 0) { cleanup_uci_stage(); exit(50); }
+	if (clear_auto && system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'set', 'camera.' + cid + '.auto_rtsp=0']) != 0) { cleanup_uci_stage(); exit(50); }
+	if (system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'commit', 'camera']) != 0) { cleanup_uci_stage(); exit(50); }
+	if (bsec) {
+		if (new_ip != '' && system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'set', 'cctv_bot.' + cid + '.ip=' + new_ip]) != 0) { cleanup_uci_stage(); exit(50); }
+		if (system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'set', 'cctv_bot.' + cid + '.rtsp_url=' + new_rtsp]) != 0) { cleanup_uci_stage(); exit(50); }
+		if (system(['uci', '-c', uci_stage_dir, '-t', uci_save_dir, 'commit', 'cctv_bot']) != 0) { cleanup_uci_stage(); exit(50); }
+		bot_modified = true;
+	}
+}
+
+let staged_cam_bytes = readfile(uci_stage_dir + '/camera');
+let staged_bot_bytes = bot_modified ? readfile(uci_stage_dir + '/cctv_bot') : null;
+cleanup_uci_stage();
+if (staged_cam_bytes == null || staged_cam_bytes == '') exit(50);
+if (bot_modified && (staged_bot_bytes == null || staged_bot_bytes == '')) exit(50);
+
+// Reflect the exact committed field edits in our in-memory merged snapshot
+if (new_ip != '') csec.ip = new_ip;
+csec.rtsp_url = new_rtsp;
+if (clear_auto) csec.auto_rtsp = '0';
+if (bsec) {
+	if (new_ip != '') bsec.ip = new_ip;
+	bsec.rtsp_url = new_rtsp;
+}
+
+// Merge BOTH UCI sentinel cameras and existing JSON cameras by stable ID; build sentinel_cameras.conf from exact final merged snapshot
+if (type(multi.cameras) != 'array') multi.cameras = [];
+let by_id = {};
+for (let i = 0; i < length(multi.cameras); i++) {
+	let c = multi.cameras[i];
+	if (type(c) == 'object' && c.id) by_id[c.id] = c;
+}
+for (let ui = 0; ui < length(camUci.order); ui++) {
+	let uc = camUci.order[ui];
+	if (uc._type != 'camera' || uc._anon) continue;
+	let ub = botUci.map[uc._name] || {};
+	let ip_u = uc.ip || ub.ip || '';
+	let rtsp_u = uc.rtsp_url || ub.rtsp_url || '';
+	if (by_id[uc._name]) {
+		if (ip_u != '') by_id[uc._name].ip = ip_u;
+		if (rtsp_u != '') by_id[uc._name].rtsp_url = rtsp_u;
+		if (uc._name == cid && clear_auto) by_id[uc._name].auto_rtsp = '0';
+	} else {
+		let user_u = uc.username || '';
+		let pass_u = uc.password || '';
+		let auth_u = (user_u != '' && pass_u != '') ? (user_u + ':' + pass_u) : '';
+		let en_u = (uc.enabled == '0' || ub.enabled == '0') ? false : true;
+		let row = {
+			id: uc._name,
+			name: uc.name || ub.name || ('Camera #' + (length(multi.cameras) + 1)),
+			ip: ip_u,
+			port: uc.port || '554',
+			username: user_u || 'admin',
+			password: pass_u,
+			rtsp_url: rtsp_u,
+			auto_rtsp: uc.auto_rtsp || '0',
+			auth: auth_u,
+			mac: uc.mac || ub.mac || '',
+			bot_token: ub.bot_token || '',
+			chat_id: ub.chat_id || '',
+			nas_path: uc.nas_path || ub.nas_path || '',
+			duration: uc.duration || ub.duration || '10',
+			enabled: en_u
+		};
+		push(multi.cameras, row);
+		by_id[uc._name] = row;
+	}
+}
+let cam_ips = [];
+let seen_ip = {};
+for (let i = 0; i < length(multi.cameras); i++) {
+	let c = multi.cameras[i];
+	let entry = (type(c) == 'object') ? (c.ip || c.rtsp_url || '') : '';
+	if (entry != '' && !seen_ip[entry]) {
+		seen_ip[entry] = true;
+		push(cam_ips, entry);
 	}
 }
 multi.revision = cur_rev + 1;
 
 let tx_plan = [
-	{ dst: ARGV[3], content: render_uci(camUci) },
-	{ dst: ARGV[4], content: render_uci(botUci) },
-	{ dst: ARGV[1], content: sprintf('%J\n', multi) },
-	{ dst: ARGV[2], content: '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : '') }
+	{ dst: ARGV[3], content: staged_cam_bytes }
 ];
-let pid_s = ARGV[5] || '0';
+if (bot_modified) {
+	push(tx_plan, { dst: ARGV[4], content: staged_bot_bytes });
+}
+push(tx_plan, { dst: ARGV[1], content: sprintf('%J\n', multi) });
+push(tx_plan, { dst: ARGV[2], content: '# Sentinel IP Cameras\n' + join('\n', cam_ips) + (length(cam_ips) ? '\n' : '') });
 let journal_path = ARGV[6];
 let staged = [];
 function cleanup_s() { for (let i = 0; i < length(staged); i++) try { unlink(staged[i].src); } catch(e) {} }
@@ -2259,6 +2805,10 @@ UCODE_PATCH_CAM
 					printf '%s\n' "$PATCH_OUT"
 				elif [ "$_prc" -eq 42 ]; then
 					echo '{"success":false,"code":"revision_conflict"}'
+				elif [ "$_prc" -eq 45 ]; then
+					echo '{"success":false,"code":"vault_corrupt","vault_corrupt":true}'
+				elif [ "$_prc" -eq 46 ]; then
+					echo '{"success":false,"code":"uci_corrupt","vault_corrupt":true}'
 				else
 					echo '{"success":false,"code":"patch_failed"}'
 				fi

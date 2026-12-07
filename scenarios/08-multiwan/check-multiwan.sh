@@ -122,9 +122,15 @@ uci_db="$fixture/uci_db"
 : > "$uci_db"
 printf 'firewall.@defaults[0].flow_offloading=yes\n' >> "$uci_db"
 uci() {
-    if [ "$1" = "-q" ]; then shift; fi
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -q) shift ;;
+            -P|-t|-c) shift 2 ;;
+            *) break ;;
+        esac
+    done
     case "$1" in
-        get) awk -F= -v k="$2" '$1==k {print $2; exit}' "$uci_db" ;;
+        get) awk -F= -v k="$2" '$1==k {print $2; f=1; exit} END{exit !f}' "$uci_db" ;;
         set)
             k="${2%%=*}"; v="${2#*=}"
             awk -F= -v k="$k" '$1!=k' "$uci_db" > "${uci_db}.t" 2>/dev/null || true
@@ -145,8 +151,94 @@ prepare_mwan_system_state
 [ "$(uci -q get doanduy_mwan.main.saved_flow_sw)" = "yes" ]
 [ "$(uci -q get doanduy_mwan.main.saved_flow_hw)" = "__unset__" ]
 restore_mwan_system_state
-[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "yes" ]
-[ -z "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" ]
-[ -z "$(uci -q get doanduy_mwan.main.flow_owned)" ]
+[ "$(uci -q get firewall.@defaults[0].flow_offloading || true)" = "yes" ]
+[ -z "$(uci -q get firewall.@defaults[0].flow_offloading_hw || true)" ]
+[ -z "$(uci -q get doanduy_mwan.main.flow_owned || true)" ]
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker (192.168.2.1->.x.1), dnsmasq non-nftset latch, Auto-Mesh ownership guard, transactional offload restore, and PPE/offload checks."
+# 6. Verify ZERO blind `ip route flush table` + foreign route preservation + stale LAN prefix cleanup on renumbering!
+! grep -q 'ip route flush table' "$MWAN_BIN"
+grep -q 'reconcile_table_routes' "$MWAN_BIN"
+
+# Refuse non-MWAN / main table claim
+if claim_owned_table 254; then exit 1; fi
+if claim_owned_table main; then exit 1; fi
+
+# Simulated per-table routing table DB to test mid-run foreign route preservation & LAN renumbering diff
+ROUTE_DB="$fixture/routes.db"
+: > "$ROUTE_DB"
+ip() {
+    [ "$1" = "route" ] || return 0
+    shift
+    _op="$1"; shift
+    # Parse table number (last two args: table N)
+    _tbl=""
+    _prev=""
+    for _a in "$@"; do
+        [ "$_prev" = "table" ] && _tbl="$_a"
+        _prev="$_a"
+    done
+    case "$_op" in
+        show)
+            awk -v t="$_tbl" '$1==t { $1=""; sub(/^ /,""); print }' "$ROUTE_DB"
+            ;;
+        replace)
+            _line=$(printf '%s' "$*" | sed 's/ table [0-9]*$//')
+            _dst=$(printf '%s' "$_line" | awk '{print $1}')
+            awk -v t="$_tbl" -v d="$_dst" '!($1==t && $2==d)' "$ROUTE_DB" > "${ROUTE_DB}.t" 2>/dev/null || true
+            printf '%s %s\n' "$_tbl" "$_line" >> "${ROUTE_DB}.t"
+            mv "${ROUTE_DB}.t" "$ROUTE_DB"
+            ;;
+        del)
+            _line=$(printf '%s' "$*" | sed 's/ table [0-9]*$//')
+            _dst=$(printf '%s' "$_line" | awk '{print $1}')
+            awk -v t="$_tbl" -v d="$_dst" '!($1==t && $2==d)' "$ROUTE_DB" > "${ROUTE_DB}.t" 2>/dev/null || true
+            mv "${ROUTE_DB}.t" "$ROUTE_DB"
+            ;;
+    esac
+}
+ensure_owned_rule() { return 0; }
+OWNED_TABLES="$RUN_DIR/owned_tables"
+OWNED_RULES="$RUN_DIR/owned_rules"
+rm -f "$OWNED_TABLES" "$OWNED_RULES" "$LOG_FILE" "$RUN_DIR"/owned_routes_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_*
+
+# Step A: Initial setup with LAN 192.168.1.0/24 and WAN1 up (tbl_d=101, tbl_p=201)
+get_lan_info() { LAN_ROUTES="192.168.1.0/24|br-lan|192.168.1.1"; }
+WAN_LIST="1|wan|eth1|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5101|5201|1|1"
+printf 'UP\n' > "$RUN_DIR/wan_1.state"
+setup_wan_routing
+grep -q '^101 192\.168\.1\.0/24 ' "$ROUTE_DB"
+grep -q '^101 default via 10\.0\.0\.1 ' "$ROUTE_DB"
+grep -q '^115 192\.168\.1\.0/24 ' "$ROUTE_DB"
+
+# Step B: External VPN/admin injects a foreign route (10.99.0.0/16) into table 101 AFTER first claim!
+printf '101 10.99.0.0/16 dev wg0 proto static\n' >> "$ROUTE_DB"
+
+# Step C: LAN renumbers 192.168.1.0/24 -> 192.168.2.0/24 while WAN1 stays UP!
+# Must install 192.168.2.0/24 (proto 199), remove stale 192.168.1.0/24 from tables 101 & 115, AND preserve foreign 10.99.0.0/16 with warning!
+get_lan_info() { LAN_ROUTES="192.168.2.0/24|br-lan|192.168.2.1"; }
+setup_wan_routing
+grep -q '^101 192\.168\.2\.0/24 .*proto 199' "$ROUTE_DB"
+! grep -q '^101 192\.168\.1\.0/24 ' "$ROUTE_DB"
+grep -q '^115 192\.168\.2\.0/24 .*proto 199' "$ROUTE_DB"
+! grep -q '^115 192\.168\.1\.0/24 ' "$ROUTE_DB"
+grep -q '^101 10\.99\.0\.0/16 dev wg0' "$ROUTE_DB"
+grep -q 'WARN foreign_route_detected table=101' "$LOG_FILE"
+
+# Step D: Full table cleanup deletes ONLY owned proto 199 routes, leaving foreign 10.99.0.0/16 intact!
+reconcile_table_routes 101 ""
+! grep -q '^101 192\.168\.2\.0/24 ' "$ROUTE_DB"
+! grep -q '^101 default ' "$ROUTE_DB"
+grep -q '^101 10\.99\.0\.0/16 dev wg0' "$ROUTE_DB"
+
+# Step E: Legacy r89 upgrade migration on table 102 (positive r89 routes allowed; colliding foreign route refused!)
+printf '102 default via 10.0.0.1 dev eth1 src 10.0.0.2\n102 192.168.2.0/24 dev br-lan proto static scope link src 192.168.2.1\n' >> "$ROUTE_DB"
+WAN_LIST="2|wan|eth1|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|102|202|0x02000000|5102|5202|1|1"
+claim_owned_table 102
+grep -q 'INFO legacy_r89_routes_identified table=102' "$LOG_FILE"
+# Foreign route on table 103 MUST fail claim_owned_table
+printf '103 172.16.99.0/24 dev wg9 proto bird\n' >> "$ROUTE_DB"
+if claim_owned_table 103; then exit 1; fi
+grep -q 'ERROR foreign_table_conflict table=103' "$LOG_FILE"
+unset -f ip
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, and LAN renumbering cleanup."

@@ -9,9 +9,10 @@ local url_encode = net.url_encode
 local http_get_json = net.http_get_json
 local ok_ac, ac_ir = pcall(require, "ac_ir_protocols")
 
-local S06_CFG_FILE  = "/etc/duytv_s06_config.json"
-local DEVICES_FILE  = "/etc/config/doanduy_smarthome.json"
-local KEYS_FILE     = "/etc/config/doanduy_smarthome_keys.json"
+local S06_CFG_FILE  = os.getenv("DOANDUY_SMARTHOME_S06_FILE") or "/etc/duytv_s06_config.json"
+local DEVICES_FILE  = os.getenv("DOANDUY_SMARTHOME_DEVICES_FILE") or "/etc/config/doanduy_smarthome.json"
+local KEYS_FILE     = os.getenv("DOANDUY_SMARTHOME_KEYS_FILE") or "/etc/config/doanduy_smarthome_keys.json"
+local JOURNAL_FILE  = os.getenv("DOANDUY_SMARTHOME_JOURNAL_FILE") or (DEVICES_FILE .. ".journal")
 local HUB_DEV_FILE  = "/etc/duytv_lan_devices.json"
 local HUB_HTTP      = net.resolve_hub_http and net.resolve_hub_http() or "http://127.0.0.1:8996"
 local MESH_STS_FILE = "/tmp/auto_mesh_status.json"
@@ -20,6 +21,48 @@ local MESH_HOST_CACHE = "/tmp/doanduy_mesh_hosts_cache.json"
 -- =============================================================================
 -- ZERO-LEAK KEY VAULT & LAN SNAPSHOT
 -- =============================================================================
+
+local function inspect_file_state(path)
+  local ok_fs, nfs = pcall(require, "nixio.fs")
+  if ok_fs and nfs and nfs.lstat then
+    local st, eno, emsg = nfs.lstat(path)
+    if not st then
+      if eno == 2 or tostring(emsg or ""):lower():find("no such file", 1, true) then
+        return "absent", nil
+      end
+      return "unreadable", tostring(emsg or eno or "stat_error")
+    end
+  end
+  local f, emsg, eno = io.open(path, "r")
+  if not f then
+    if eno == 2 or tostring(emsg or ""):lower():find("no such file", 1, true) then
+      return "absent", nil
+    end
+    return "unreadable", tostring(emsg or eno or "open_error")
+  end
+  local raw = f:read("*a")
+  f:close()
+  if raw == nil then return "unreadable", "read_error" end
+  return "present", raw
+end
+
+local function recover_pending_journal()
+  local jstate, jraw = inspect_file_state(JOURNAL_FILE)
+  if jstate == "absent" then return true, nil end
+  if jstate ~= "present" or not jraw or trim(jraw) == "" then
+    return false, "journal_corrupt"
+  end
+  local okj, j = pcall(cjson.decode, jraw)
+  if not okj or type(j) ~= "table" or type(j.reg_json) ~= "string" or type(j.kv_json) ~= "string" then
+    return false, "journal_corrupt"
+  end
+  local ok1 = pcall(write_atomic, KEYS_FILE, j.kv_json, "600")
+  if not ok1 then return false, "journal_recovery_failed" end
+  local ok2 = pcall(write_atomic, DEVICES_FILE, j.reg_json, "600")
+  if not ok2 then return false, "journal_recovery_failed" end
+  os.remove(JOURNAL_FILE)
+  return true, nil
+end
 
 local function load_s06_cfg()
   local cfg = {
@@ -44,30 +87,57 @@ local function load_s06_cfg()
   return cfg
 end
 
-local function load_key_vault()
-  local raw = read_file(KEYS_FILE)
-  if raw and raw ~= "" then
-    local ok, dec = pcall(cjson.decode, raw)
-    if ok and type(dec) == "table" then return dec end
+local function load_key_vault_strict(readonly)
+  if not readonly then
+    local rok, rerr = recover_pending_journal()
+    if not rok then return nil, rerr end
   end
-  return {}
+  local kstate, raw = inspect_file_state(KEYS_FILE)
+  if kstate == "absent" then
+    return {}, nil
+  end
+  if kstate ~= "present" or not raw or trim(raw) == "" then
+    return nil, "key_vault_corrupt"
+  end
+  local ok, dec = pcall(cjson.decode, raw)
+  if not ok or type(dec) ~= "table" then
+    return nil, "key_vault_corrupt"
+  end
+  -- Reject JSON arrays or non-string entries in key vault
+  if dec[1] ~= nil then return nil, "key_vault_corrupt" end
+  for k, v in pairs(dec) do
+    if type(k) ~= "string" or type(v) ~= "string" then
+      return nil, "key_vault_corrupt"
+    end
+  end
+  return dec, nil
+end
+
+local function load_key_vault(readonly)
+  local kv, err = load_key_vault_strict(readonly)
+  if not kv then return {}, err end
+  return kv, nil
 end
 
 local function save_key_vault(kv)
-  write_atomic(KEYS_FILE, cjson.encode(kv), "600")
+  if type(kv) ~= "table" then return false, "invalid_key_vault" end
+  local ok, err = pcall(write_atomic, KEYS_FILE, cjson.encode(kv), "600")
+  if not ok then return false, tostring(err or "key_vault_write_failed") end
+  return true, nil
 end
 
 local function set_entity_key(entity_id, local_key)
-  if not entity_id or entity_id == "" or not local_key or #local_key ~= 16 then return end
-  local kv = load_key_vault()
+  if not entity_id or entity_id == "" or not local_key or #local_key ~= 16 then return false, "invalid_key" end
+  local kv, kerr = load_key_vault_strict()
+  if not kv then return false, kerr or "key_vault_corrupt" end
   kv[entity_id] = local_key
-  save_key_vault(kv)
+  return save_key_vault(kv)
 end
 
 local function get_entity_key(entity_id, cfg)
-  local kv = load_key_vault()
-  if kv[entity_id] and #(kv[entity_id]) == 16 then return kv[entity_id] end
-  if entity_id == "s06_default" and cfg and #(cfg.local_key or "") == 16 then
+  local kv, kerr = load_key_vault_strict()
+  if kv and kv[entity_id] and #(kv[entity_id]) == 16 then return kv[entity_id] end
+  if not kerr and entity_id == "s06_default" and cfg and #(cfg.local_key or "") == 16 then
     return cfg.local_key
   end
   return ""
@@ -290,73 +360,212 @@ local function build_default_registry(cfg, lan_hosts)
   return { version = 2, controllers = ctrls, devices = devs }
 end
 
+local function is_dense_list(t)
+  if type(t) ~= "table" then return false end
+  local cnt, max_k = 0, 0
+  for k, _ in pairs(t) do
+    if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+      return false
+    end
+    cnt = cnt + 1
+    if k > max_k then max_k = k end
+  end
+  return max_k == cnt
+end
+
+local function is_str_or_nil(v) return v == nil or type(v) == "string" end
+local function is_numlike_or_nil(v)
+  if v == nil or type(v) == "number" then return true end
+  if type(v) == "string" and tonumber(v) ~= nil then return true end
+  return false
+end
+
+local function validate_controller_row(c)
+  if type(c) ~= "table" then return false end
+  if type(c.id) ~= "string" or trim(c.id) == "" then return false end
+  for _, fk in ipairs({ "kind", "name", "room", "ip", "mac", "device_id" }) do
+    if not is_str_or_nil(c[fk]) then return false end
+  end
+  if not is_numlike_or_nil(c.control_type) or not is_numlike_or_nil(c.port) then return false end
+  if c.is_default ~= nil and type(c.is_default) ~= "boolean" then return false end
+  return true
+end
+
+local function validate_device_row(d)
+  if type(d) ~= "table" then return false end
+  if type(d.id) ~= "string" or trim(d.id) == "" then return false end
+  for _, fk in ipairs({ "name", "driver", "type", "controller_id", "room", "category", "brand", "brand_label", "source", "local_key", "ip", "mac", "device_id", "dp", "irdb_path", "catalog_id", "category_label" }) do
+    if not is_str_or_nil(d[fk]) then return false end
+  end
+  if not is_numlike_or_nil(d.port) then return false end
+  for _, tk in ipairs({ "state", "buttons", "actions", "capabilities", "meta" }) do
+    if d[tk] ~= nil and type(d[tk]) ~= "table" then return false end
+  end
+  if type(d.actions) == "table" then
+    for _, act in pairs(d.actions) do
+      if type(act) ~= "table" then return false end
+    end
+  end
+  if type(d.buttons) == "table" then
+    for _, btn in pairs(d.buttons) do
+      if type(btn) ~= "table" and type(btn) ~= "string" then return false end
+    end
+  end
+  return true
+end
+
+local function make_corrupt_reg(code, msg)
+  return {
+    version = 2, controllers = {}, devices = {},
+    _corrupt = true, _error = code or "registry_corrupt",
+    _message = msg or "Tệp cấu hình SmartHome bị lỗi định dạng hoặc không đọc được — đã khóa ghi đè để bảo toàn dữ liệu gốc!",
+  }, (code or "registry_corrupt")
+end
+
 local function load_registry(cfg, lan_hosts, readonly)
-  local raw = read_file(DEVICES_FILE)
-  local kv = load_key_vault()
-  if raw and raw ~= "" then
-    local ok, dec = pcall(cjson.decode, raw)
-    if ok and type(dec) == "table" and type(dec.devices) == "table" then
-      local changed = false
-      if type(dec.controllers) ~= "table" or #dec.controllers == 0 then
-        local def = build_default_registry(cfg, lan_hosts)
-        dec.controllers = def.controllers
-        dec.version = 2
-        changed = true
+  if not readonly then
+    local rok, rerr = recover_pending_journal()
+    if not rok then
+      return make_corrupt_reg(rerr or "journal_recovery_failed", "Nhật ký giao dịch SmartHome chưa thể phục hồi — đã khóa ghi đè!")
+    end
+  end
+  local fstate, raw = inspect_file_state(DEVICES_FILE)
+  local kv, kerr = load_key_vault_strict(readonly)
+  if fstate == "absent" then
+    local seeded = build_default_registry(cfg, lan_hosts)
+    if not readonly then
+      if kv and not kerr and #(cfg.local_key or "") == 16 and not kv["s06_default"] then
+        set_entity_key("s06_default", cfg.local_key)
       end
-      -- Auto-discover any new ESP32 voice pucks not yet registered
-      local known_macs = {}
-      for _, c in ipairs(dec.controllers) do
-        if c.mac and c.mac ~= "" then known_macs[c.mac:lower()] = true end
-      end
-      for ip, h in pairs(lan_hosts) do
-        if is_esp32_host(h) and h.mac ~= "" and not known_macs[h.mac:lower()] then
-          known_macs[h.mac:lower()] = true
-          local suf = h.mac:gsub(":", ""):sub(-6):upper()
-          dec.controllers[#dec.controllers + 1] = {
-            id = "esp32_" .. suf:lower(),
-            kind = "esp32_voice",
-            name = "Mạch Giọng Nói ESP32-C3 (" .. suf .. ")",
-            room = "Phòng khách",
-            ip = ip,
-            mac = h.mac,
-          }
-          changed = true
-        end
-      end
-      for _, d in ipairs(dec.devices) do
-        d.name = trim(d.name)
-        if not d.driver then
-          d.driver = (d.type == "ac") and "tuya_ir_ac" or "tuya_ir_remote"
-          changed = true
-        end
-        if (d.driver == "tuya_ir_ac" or d.driver == "tuya_ir_remote" or d.driver == "custom_ir") and not d.controller_id then
-          d.controller_id = "s06_default"
-          changed = true
-        end
-        if d.local_key and d.local_key ~= "" then
-          if not readonly then
-            set_entity_key(d.id, d.local_key)
-          end
+      pcall(write_atomic, DEVICES_FILE, cjson.encode(seeded), "600")
+    end
+    return seeded, nil
+  end
+  if fstate ~= "present" or not raw or trim(raw) == "" then
+    return make_corrupt_reg("registry_corrupt", "Tệp cấu hình SmartHome không đọc được hoặc bị rỗng — đã khóa ghi đè để bảo toàn dữ liệu gốc!")
+  end
+  local ok, dec = pcall(cjson.decode, raw)
+  if not ok or type(dec) ~= "table" then
+    return make_corrupt_reg("registry_corrupt", "Tệp cấu hình SmartHome bị lỗi định dạng JSON — đã khóa ghi đè để bảo toàn dữ liệu gốc!")
+  end
+  -- Reject top-level JSON array
+  if dec[1] ~= nil then
+    return make_corrupt_reg("registry_corrupt", "Tệp cấu hình SmartHome phải là JSON object — đã khóa ghi đè!")
+  end
+  -- Support legacy empty object {} explicitly WITHOUT seeding defaults over an existing file
+  if next(dec) == nil then
+    return { version = 2, controllers = {}, devices = {} }, nil
+  end
+  if dec.version ~= nil and (type(dec.version) ~= "number" or dec.version < 1 or math.floor(dec.version) ~= dec.version) then
+    return make_corrupt_reg("registry_corrupt", "Trường version trong cấu hình SmartHome không hợp lệ — đã khóa ghi đè!")
+  end
+  if dec.devices == nil or not is_dense_list(dec.devices) then
+    return make_corrupt_reg("registry_corrupt", "Danh sách devices SmartHome không hợp lệ (không phải mảng đặc) — đã khóa ghi đè!")
+  end
+  if dec.controllers ~= nil and not is_dense_list(dec.controllers) then
+    return make_corrupt_reg("registry_corrupt", "Danh sách controllers SmartHome không hợp lệ (không phải mảng đặc) — đã khóa ghi đè!")
+  end
+  if dec.controllers == nil then
+    dec.controllers = {}
+  end
+  -- Validate every controller & device row BEFORE any normalization (never crash on scalar rows or silently overwrite maps)
+  for i = 1, #dec.controllers do
+    if not validate_controller_row(dec.controllers[i]) then
+      return make_corrupt_reg("registry_corrupt", "Phần tử controller #" .. tostring(i) .. " không hợp lệ — đã khóa ghi đè để bảo toàn dữ liệu gốc!")
+    end
+  end
+  for i = 1, #dec.devices do
+    if not validate_device_row(dec.devices[i]) then
+      return make_corrupt_reg("registry_corrupt", "Phần tử device #" .. tostring(i) .. " không hợp lệ — đã khóa ghi đè để bảo toàn dữ liệu gốc!")
+    end
+  end
+
+  local changed = false
+  -- Auto-discover any new ESP32 voice pucks not yet registered
+  local known_macs = {}
+  for _, c in ipairs(dec.controllers) do
+    if c.mac and c.mac ~= "" then known_macs[c.mac:lower()] = true end
+  end
+  for ip, h in pairs(lan_hosts) do
+    if is_esp32_host(h) and h.mac ~= "" and not known_macs[h.mac:lower()] then
+      known_macs[h.mac:lower()] = true
+      local suf = h.mac:gsub(":", ""):sub(-6):upper()
+      dec.controllers[#dec.controllers + 1] = {
+        id = "esp32_" .. suf:lower(),
+        kind = "esp32_voice",
+        name = "Mạch Giọng Nói ESP32-C3 (" .. suf .. ")",
+        room = "Phòng khách",
+        ip = ip,
+        mac = h.mac,
+      }
+      changed = true
+    end
+  end
+  for _, d in ipairs(dec.devices) do
+    d.name = trim(d.name)
+    if not d.driver then
+      d.driver = (d.type == "ac") and "tuya_ir_ac" or "tuya_ir_remote"
+      changed = true
+    end
+    if (d.driver == "tuya_ir_ac" or d.driver == "tuya_ir_remote" or d.driver == "custom_ir") and not d.controller_id then
+      d.controller_id = "s06_default"
+      changed = true
+    end
+    if d.local_key and d.local_key ~= "" then
+      if not readonly and not kerr then
+        local sok = set_entity_key(d.id, d.local_key)
+        if sok then
           d.local_key = nil
           changed = true
         end
       end
-      if changed and not readonly then write_atomic(DEVICES_FILE, cjson.encode(dec), "600") end
-      return dec
     end
   end
-  local seeded = build_default_registry(cfg, lan_hosts)
-  if not readonly then
-    if #(cfg.local_key or "") == 16 and not kv["s06_default"] then
-      set_entity_key("s06_default", cfg.local_key)
-    end
-    write_atomic(DEVICES_FILE, cjson.encode(seeded), "600")
-  end
-  return seeded
+  if changed and not readonly then pcall(write_atomic, DEVICES_FILE, cjson.encode(dec), "600") end
+  return dec, nil
 end
 
 local function save_registry(reg)
-  write_atomic(DEVICES_FILE, cjson.encode({ version = 2, controllers = reg.controllers or {}, devices = reg.devices or {} }), "600")
+  if type(reg) ~= "table" or reg._corrupt then
+    return false, "registry_corrupt"
+  end
+  local ok, err = pcall(write_atomic, DEVICES_FILE, cjson.encode({ version = 2, controllers = reg.controllers or {}, devices = reg.devices or {} }), "600")
+  if not ok then return false, tostring(err or "registry_write_failed") end
+  return true, nil
+end
+
+local function commit_registry_and_keys(reg, next_kv, prev_kv)
+  if type(reg) ~= "table" or reg._corrupt then
+    return false, "registry_corrupt"
+  end
+  if type(next_kv) ~= "table" then
+    return false, "key_vault_corrupt"
+  end
+  local rok, rerr = recover_pending_journal()
+  if not rok then return false, rerr end
+  local reg_json = cjson.encode({ version = 2, controllers = reg.controllers or {}, devices = reg.devices or {} })
+  local kv_json = cjson.encode(next_kv)
+  local j_ok = pcall(write_atomic, JOURNAL_FILE, cjson.encode({ reg_json = reg_json, kv_json = kv_json }), "600")
+  if not j_ok then
+    return false, "journal_write_failed"
+  end
+  local kv_ok = pcall(write_atomic, KEYS_FILE, kv_json, "600")
+  if not kv_ok then
+    os.remove(JOURNAL_FILE)
+    return false, "key_vault_write_failed"
+  end
+  local reg_ok = pcall(write_atomic, DEVICES_FILE, reg_json, "600")
+  if not reg_ok then
+    if type(prev_kv) == "table" then
+      local rb_ok = pcall(write_atomic, KEYS_FILE, cjson.encode(prev_kv), "600")
+      if rb_ok then
+        os.remove(JOURNAL_FILE)
+      end
+    end
+    return false, "registry_write_failed"
+  end
+  os.remove(JOURNAL_FILE)
+  return true, nil
 end
 
 local function find_controller(reg, cid)
@@ -412,7 +621,7 @@ local function read_lan_tvs()
 end
 
 local function build_public_controllers(reg, cfg, lan_hosts, probe_primary, readonly)
-  local kv = load_key_vault()
+  local kv = load_key_vault(readonly)
   local hub_st = probe_primary and http_get_json(HUB_HTTP .. "/s06/status?probe=1", 2) or nil
   local voice_st = probe_primary and http_get_json(HUB_HTTP .. "/status", 2) or nil
   local now_s = (type(voice_st) == "table" and tonumber(voice_st.now_s)) or os.time()
@@ -443,7 +652,7 @@ local function build_public_controllers(reg, cfg, lan_hosts, probe_primary, read
         added = true
       end
     end
-    if added and not readonly then save_registry(reg) end
+    if added and not readonly and not reg._corrupt then save_registry(reg) end
   end
   local out = {}
   for _, c in ipairs(reg.controllers or {}) do
@@ -521,6 +730,7 @@ return {
   HUB_HTTP = HUB_HTTP,
   load_s06_cfg = load_s06_cfg,
   load_key_vault = load_key_vault,
+  load_key_vault_strict = load_key_vault_strict,
   save_key_vault = save_key_vault,
   set_entity_key = set_entity_key,
   get_entity_key = get_entity_key,
@@ -530,6 +740,8 @@ return {
   build_default_registry = build_default_registry,
   load_registry = load_registry,
   save_registry = save_registry,
+  commit_registry_and_keys = commit_registry_and_keys,
+  recover_pending_journal = recover_pending_journal,
   find_controller = find_controller,
   heal_controller_ip = heal_controller_ip,
   sync_primary_cfg = sync_primary_cfg,

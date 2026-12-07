@@ -117,6 +117,14 @@ update_state_fields() {
 			done
 			chmod 600 "$tmp" || exit 1
 			mv -f "$tmp" "$STATE_FILE" || exit 1
+			# Verify committed atomic snapshot BEFORE releasing $RENEW_LOCK!
+			local _ver_snap="" _vk="" _vv=""
+			_ver_snap=$(cat "$STATE_FILE") || exit 1
+			for kv in "$@"; do
+				_vk="${kv%%=*}"
+				_vv="${kv#*=}"
+				[ "$(read_snap_kv "$_ver_snap" "$_vk")" = "$_vv" ] || exit 1
+			done
 		) || { rm -f "$tmp" 2>/dev/null; exit 1; }
 		sync
 	) 8>"$RENEW_LOCK"
@@ -314,17 +322,40 @@ get_configured_time() {
 	fi
 }
 
+get_configured_pair() {
+	local snap="${1:-}" p="" d=""
+	if [ -z "$snap" ] && [ -f "$STATE_FILE" ]; then
+		# Read ONE single immutable snapshot instead of separate opens per key
+		snap=$(cat "$STATE_FILE" 2>/dev/null || true)
+	fi
+	if [ -n "$snap" ]; then
+		p=$(read_snap_kv "$snap" RENEW_PKG)
+		d=$(read_snap_kv "$snap" RENEW_DEST)
+	fi
+	p=$(printf '%s' "$p" | tr -cd 'a-zA-Z0-9 _-' | sed 's/^[ \t]*//;s/[ \t]*$//')
+	d=$(printf '%s' "$d" | tr -cd '0-9+')
+	if [ -n "$p" ] && [ -n "$d" ]; then
+		CFG_PKG="$p"
+		CFG_DEST="$d"
+		return 0
+	fi
+	# Backward-compatible fallback reader for legacy installs before atomic pair migration
+	p=""
+	d=""
+	[ -f "$PKG_FILE" ] && p=$(cat "$PKG_FILE" 2>/dev/null | tr -cd 'a-zA-Z0-9 _-' | sed 's/^[ \t]*//;s/[ \t]*$//')
+	[ -f "$DEST_FILE" ] && d=$(cat "$DEST_FILE" 2>/dev/null | tr -cd '0-9+')
+	CFG_PKG="${p:-5G150N}"
+	CFG_DEST="${d:-191}"
+}
+
 get_configured_pkg() {
-	local p=""
-	[ -f "$PKG_FILE" ] && p=$(cat "$PKG_FILE" 2>/dev/null | tr -d '\r\n')
-	p=$(printf '%s' "$p" | sed 's/^[ \t]*//;s/[ \t]*$//')
-	printf '%s' "${p:-5G150N}"
+	get_configured_pair "${1:-}"
+	printf '%s' "$CFG_PKG"
 }
 
 get_configured_dest() {
-	local d=""
-	[ -f "$DEST_FILE" ] && d=$(cat "$DEST_FILE" 2>/dev/null | tr -cd '0-9+')
-	printf '%s' "${d:-191}"
+	get_configured_pair "${1:-}"
+	printf '%s' "$CFG_DEST"
 }
 
 calc_next_epoch() {
@@ -473,15 +504,17 @@ case "$1" in
 					echo '{"status":"error","message":"SIM ngoài danh mục đã bị KHÓA CHẶT 100%!"}'
 					exit 0
 				fi
-				pkg=$(printf '%s' "$input" | jsonfilter -e '$.package' 2>/dev/null | tr -cd 'a-zA-Z0-9 _-')
+				pkg=$(printf '%s' "$input" | jsonfilter -e '$.package' 2>/dev/null | tr -cd 'a-zA-Z0-9 _-' | sed 's/^[ \t]*//;s/[ \t]*$//')
 				dest=$(printf '%s' "$input" | jsonfilter -e '$.dest' 2>/dev/null | tr -cd '0-9+')
 				[ -n "$pkg" ] && [ -n "$dest" ] || { echo '{"status":"error","message":"Cú pháp hoặc số nhận không hợp lệ!"}'; exit 0; }
 				mkdir -p /etc/config
-				printf '%s\n' "$pkg" | write_atomic_600 "$PKG_FILE"
-				printf '%s\n' "$dest" | write_atomic_600 "$DEST_FILE"
+				if ! update_state_fields "RENEW_PKG=${pkg}" "RENEW_DEST=${dest}"; then
+					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cặp cấu hình cú pháp/số nhận!"}'
+					exit 0
+				fi
 				json_init
 				json_add_string "status" "success"
-				json_add_string "message" "Đã lưu cú pháp gia hạn: ${pkg} gửi ${dest}"
+				json_add_string "message" "Đã lưu nguyên tử cú pháp gia hạn: ${pkg} gửi ${dest}"
 				json_add_string "package" "$pkg"
 				json_add_string "dest" "$dest"
 				json_dump
@@ -527,8 +560,9 @@ case "$1" in
 				else
 					( /usr/bin/daily_vip_renew.sh $cmd_args </dev/null >/tmp/sms_manual_test.log 2>&1 ) &
 				fi
-				pkg=$(get_configured_pkg)
-				dest=$(get_configured_dest)
+				get_configured_pair
+				pkg="$CFG_PKG"
+				dest="$CFG_DEST"
 				json_init
 				json_add_string "status" "success"
 				json_add_string "message" "Đã phát lệnh gửi SMS an toàn (${pkg} -> ${dest}) cho SIM ($(mask_iccid "$active")) — giữ nguyên lịch quay số ngày mai!"
@@ -539,8 +573,6 @@ case "$1" in
 				allowed=0
 				is_iccid_allowed "$active" && allowed=1
 				now_srv=$(date +%s 2>/dev/null || echo 0)
-				pkg=$(get_configured_pkg)
-				dest=$(get_configured_dest)
 				today=$(TZ='<+07>-7' date '+%Y-%m-%d')
 
 				# Capture BOTH STATE_FILE (or legacy TIME_FILE before migration) and LEDGER_FILE atomically under REQUIRED shared flock
@@ -586,6 +618,9 @@ case "$1" in
 				fi
 				state_snap=$(printf '%s\n' "$_snap_raw" | awk '/^---DOANDUY_LEDGER_SNAP---$/{exit} {print}')
 				ledger_snap=$(printf '%s\n' "$_snap_raw" | awk 'f{print} /^---DOANDUY_LEDGER_SNAP---$/{f=1}')
+				get_configured_pair "$state_snap"
+				pkg="$CFG_PKG"
+				dest="$CFG_DEST"
 
 				auto_roll=$(read_snap_kv "$state_snap" AUTO_ROLL)
 				[ -z "$auto_roll" ] && auto_roll="1"

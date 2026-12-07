@@ -38,23 +38,95 @@ start_service() {
 	procd_set_param stdout 0
 	procd_set_param stderr 0
 	procd_close_instance
-	if [ -e /dev/input/event0 ] && [ -x /usr/libexec/doanduy_evsw_watch.lua ]; then
-		for _dt in /proc/device-tree/gpio-keys/* /proc/device-tree/keys/* /sys/firmware/devicetree/base/gpio-keys/* /sys/firmware/devicetree/base/keys/*; do
-			if [ -f "$_dt/linux,input-type" ] && grep -qs "mesh" "$_dt/label" 2>/dev/null; then
-				# Chỉ bật EV_SW watcher nếu linux,input-type == 5 (EV_SW), tránh chạy thừa khi DTS đã là EV_KEY (1)
-				if lua - "$_dt/linux,input-type" << 'EOF_EVSW' 2>/dev/null
-local f=io.open(arg[1],'rb'); local d=f and f:read(4); if f then f:close() end
-os.exit((d and #d==4 and (d:byte(4)==5 or d:byte(1)==5)) and 0 or 1)
-EOF_EVSW
-				then
-					procd_open_instance evsw_btn
-					procd_set_param command /usr/bin/lua /usr/libexec/doanduy_evsw_watch.lua
-					procd_set_param respawn 3600 10 0
-					procd_close_instance
+	if [ -x /usr/libexec/doanduy_evsw_watch.lua ] && command -v lua >/dev/null 2>&1; then
+		local _ev_binding="" _ev_dev="" _ev_type="" _ev_code=""
+		_ev_binding=$(lua - << 'EOF_EVSW_BIND' 2>/dev/null
+local function read_all(p)
+	local f = io.open(p, "rb")
+	if not f then return nil end
+	local d = f:read("*a")
+	f:close()
+	return d
+end
+local function read_be32(p)
+	local d = read_all(p)
+	if not d or #d < 4 then return nil end
+	local b1, b2, b3, b4 = d:byte(1, 4)
+	return ((b1 * 256 + b2) * 256 + b3) * 256 + b4
+end
+local function cap_has_bit(hex_str, bit)
+	if not hex_str or hex_str == "" then return false end
+	-- Last hex word covers bits 0..31/63
+	local words = {}
+	for w in hex_str:gmatch("%x+") do words[#words + 1] = w end
+	local low = words[#words]
+	if not low then return false end
+	local val = tonumber(low, 16)
+	if not val then return false end
+	local mask = 2 ^ bit
+	return (math.floor(val / mask) % 2) == 1
+end
+local roots = {
+	"/proc/device-tree/gpio-keys",
+	"/proc/device-tree/keys",
+	"/sys/firmware/devicetree/base/gpio-keys",
+	"/sys/firmware/devicetree/base/keys",
+}
+local found_parent, found_type, found_code = nil, nil, nil
+for _, root in ipairs(roots) do
+	local p = io.popen("ls -1 '" .. root .. "' 2>/dev/null")
+	if p then
+		for entry in p:lines() do
+			local base = root .. "/" .. entry
+			local lbl = read_all(base .. "/label")
+			if lbl and lbl:lower():find("mesh", 1, true) then
+				local itype = read_be32(base .. "/linux,input-type")
+				local icode = read_be32(base .. "/linux,code")
+				-- Only launch EV_SW watcher when DTS explicitly sets EV_SW (5) with a valid Linux SW code (0..16)
+				if itype == 5 and icode and icode >= 0 and icode <= 16 then
+					found_parent = root:match("([^/]+)$")
+					found_type = itype
+					found_code = icode
 					break
-				fi
-			fi
-		done
+				end
+			end
+		end
+		p:close()
+	end
+	if found_type then break end
+end
+if not found_type then os.exit(1) end
+-- Resolve the EXACT /dev/input/eventN matching the DTS node + advertising SW capability bit found_code
+for idx = 0, 15 do
+	local ev_base = "/sys/class/input/event" .. idx
+	local dev_path = "/dev/input/event" .. idx
+	local fchk = io.open(dev_path, "rb")
+	if fchk then
+		fchk:close()
+		local of_node = ""
+		local lp = io.popen("readlink -f '" .. ev_base .. "/device/of_node' 2>/dev/null")
+		if lp then of_node = (lp:read("*l") or ""):gsub("%s+$", ""); lp:close() end
+		local dname = (read_all(ev_base .. "/device/name") or ""):lower()
+		local sw_cap = (read_all(ev_base .. "/device/capabilities/sw") or ""):gsub("%s+$", "")
+		local matches_dt = (of_node ~= "" and of_node:match("([^/]+)$") == found_parent) or (dname:find(found_parent, 1, true) ~= nil)
+		if matches_dt and cap_has_bit(sw_cap, found_code) then
+			print(dev_path .. " " .. tostring(found_type) .. " " .. tostring(found_code))
+			os.exit(0)
+		end
+	end
+end
+os.exit(1)
+EOF_EVSW_BIND
+		)
+		read -r _ev_dev _ev_type _ev_code << EOF_EV_PARSED
+$_ev_binding
+EOF_EV_PARSED
+		if [ -n "$_ev_dev" ] && [ -n "$_ev_type" ] && [ -n "$_ev_code" ]; then
+			procd_open_instance evsw_btn
+			procd_set_param command /usr/bin/lua /usr/libexec/doanduy_evsw_watch.lua "$_ev_dev" "$_ev_type" "$_ev_code"
+			procd_set_param respawn 3600 10 0
+			procd_close_instance
+		fi
 	fi
 }
 

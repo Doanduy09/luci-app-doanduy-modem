@@ -48,4 +48,54 @@ autostart=false; fixture_tick=3235; poll
 [ "$WWAN_INTERFACE_PAUSED" = 1 ] && [ "$action_count" = 2 ]
 autostart=true; v4=1; poll; v4=0; identity=usb:2c7c:0800:2:10; fixture_tick=4200; poll
 [ "$action_count" = 2 ] && [ "$WWAN_IP_LOSS_PENDING" = 0 ]
-echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, pending session, one reset, manual down and device replacement.'
+
+# S01-5: Dual-WWAN interleaved per-interface lease state isolation
+v4_a=1; v4_b=1; id_a=usb:2c7c:0800:2:9; id_b=usb:0e8d:7127:2:11; reset_ifaces=""
+ubus() {
+    case "$2" in
+        network.interface.iface_a) printf 'iface_a\n' ;;
+        network.interface.iface_b) printf 'iface_b\n' ;;
+    esac
+}
+jsonfilter() {
+    local src
+    src=$(cat)
+    case "$2" in
+        '@.l3_device') [ "$src" = "iface_a" ] && echo wwan0 || echo wwan1 ;;
+        '@.autostart') echo true ;;
+        '@.pending') echo false ;;
+    esac
+}
+ip() {
+    case "$1:$5:$v4_a:$v4_b" in
+        -4:wwan0:1:*) echo 'inet 192.0.2.2/24' ;;
+        -4:wwan1:*:1) echo 'inet 192.0.2.3/24' ;;
+    esac
+}
+wwan_physical_node() {
+    case "$1" in
+        *wwan0*) echo /sys/devices/fixture/card_a ;;
+        *wwan1*) echo /sys/devices/fixture/card_b ;;
+    esac
+}
+wwan_card_identity() {
+    case "$1" in
+        *card_a) echo "$id_a" ;;
+        *card_b) echo "$id_b" ;;
+    esac
+}
+reset_wwan_after_ip_loss() { reset_ifaces="${reset_ifaces}$1 "; }
+fixture_tick=5000
+monitor_wwan_lease iface_a || true
+monitor_wwan_lease iface_b || true
+v4_b=0
+fixture_tick=5010
+monitor_wwan_lease iface_a || true
+monitor_wwan_lease iface_b || true
+[ "$WWAN_IP_LOSS_PENDING" = 1 ]
+fixture_tick=5040
+monitor_wwan_lease iface_a || true
+monitor_wwan_lease iface_b || true
+[ "$reset_ifaces" = "iface_b " ]
+
+echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, pending session, one reset, manual down, device replacement, and dual-WWAN per-interface isolation.'

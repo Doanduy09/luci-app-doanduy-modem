@@ -165,32 +165,155 @@ mkdir -p /etc/hotplug.d/net
 cat << 'HP_EOF' > /etc/hotplug.d/net/99_wwan_net.sh
 #!/bin/sh
 [ "$ACTION" = "add" ] || exit 0
+SYSFS="${WWAN_SYSFS:-/sys}"
+TMPDIR_HP="${WWAN_TMP_DIR:-/tmp}"
+LOCKDIR_HP="${WWAN_LOCK_DIR:-/var/lock}"
+
+hp_physical_slot() {
+    local node parent
+    [ -e "$1" ] || return 1
+    node=$(readlink -f "$1" 2>/dev/null) || return 1
+    while [ -n "$node" ] && [ "$node" != "/" ]; do
+        if [ -r "$node/idVendor" ] && [ -r "$node/idProduct" ]; then
+            printf 'usb:%s\n' "${node##*/}"
+            return 0
+        fi
+        if [ -r "$node/vendor" ] && [ -r "$node/device" ]; then
+            case "${node##*/}" in
+                ????:??:??.?) printf 'pci:%s\n' "${node##*/}"; return 0 ;;
+            esac
+        fi
+        parent=${node%/*}
+        [ "$parent" != "$node" ] || break
+        node=$parent
+    done
+    return 1
+}
+
+hp_ctrl_slot() {
+    local dev="$1" name="${1##*/}" cls="" st_hex="" mj="" mn=""
+    for cls in usbmisc GobiQMI wwan mhi_uci mhi tty; do
+        if [ -e "${SYSFS}/class/${cls}/${name}/device" ]; then
+            hp_physical_slot "${SYSFS}/class/${cls}/${name}/device" && return 0
+        elif [ -e "${SYSFS}/class/${cls}/${name}" ]; then
+            hp_physical_slot "${SYSFS}/class/${cls}/${name}" && return 0
+        fi
+    done
+    st_hex=$(stat -Lc '%t %T' "$dev" 2>/dev/null || true)
+    case "$st_hex" in
+        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
+            case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
+            mj=$((0x${st_hex%% *}))
+            mn=$((0x${st_hex##* }))
+            hp_physical_slot "${SYSFS}/dev/char/${mj}:${mn}/device" && return 0
+            hp_physical_slot "${SYSFS}/dev/char/${mj}:${mn}" && return 0
+            ;;
+    esac
+    return 1
+}
+
+hp_meta_field() {
+    local f="${TMPDIR_HP}/duydoan5g_modem_meta_${1}"
+    [ -r "$f" ] || return 0
+    sed -n "s/^${2}='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$f" 2>/dev/null | head -n 1
+}
+
+hp_iface_matches_event() {
+    local iface="$1" ev_if="$2" ev_slot="$3" cfg_dev="" dev_slot="" m_slot="" m_if="" m_if_slot=""
+    [ -n "$ev_slot" ] || return 1
+    cfg_dev=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+    case "$cfg_dev" in
+        ''|auto)
+            # Require verified physical slot match; reject stale META_SLOT if live META_IFNAME points elsewhere or lacks live confirmation!
+            m_slot=$(hp_meta_field "$iface" META_SLOT)
+            m_if=$(hp_meta_field "$iface" META_IFNAME)
+            [ -n "$m_slot" ] && [ "$m_slot" = "$ev_slot" ] || return 1
+            if [ -n "$m_if" ] && [ "$m_if" != "$ev_if" ] && [ -e "${SYSFS}/class/net/${m_if}/device" ]; then
+                m_if_slot=$(hp_physical_slot "${SYSFS}/class/net/${m_if}/device" 2>/dev/null || true)
+                [ -n "$m_if_slot" ] && [ "$m_if_slot" != "$ev_slot" ] && return 1
+            fi
+            return 0
+            ;;
+        usb:*|pci:*)
+            [ "$cfg_dev" = "$ev_slot" ]
+            return $?
+            ;;
+        /dev/*)
+            dev_slot=$(hp_ctrl_slot "$cfg_dev" 2>/dev/null || true)
+            [ -n "$dev_slot" ] && [ "$dev_slot" = "$ev_slot" ]
+            return $?
+            ;;
+        *)
+            # Do not trust a reused netdev name without physical slot confirmation
+            m_slot=$(hp_meta_field "$iface" META_SLOT)
+            [ "$cfg_dev" = "$ev_if" ] && [ -n "$m_slot" ] && [ "$m_slot" = "$ev_slot" ]
+            return $?
+            ;;
+    esac
+}
+
+hp_slot_key() {
+    printf '%s' "$1" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-'
+}
+
 case "$INTERFACE" in
     wwan*|mhi_hwip*|rmnet*|usb*|rndis*|eth*)
         case "$INTERFACE" in
             eth*)
-                drv_link=$(readlink -f "/sys/class/net/${INTERFACE}/device/driver" 2>/dev/null)
+                drv_link=$(readlink -f "${SYSFS}/class/net/${INTERFACE}/device/driver" 2>/dev/null)
                 case "${drv_link##*/}" in
                     cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth|qmi_wwan|qmi_wwan_q|cdc_mbim|GobiNet|mtk_t7xx|mhi_net|rmnet_nss) ;;
                     *) exit 0 ;;
                 esac
                 ;;
         esac
-        (
-            sleep 2
-            if command -v ubus >/dev/null 2>&1; then
-                ifaces=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p")
-                [ -n "$ifaces" ] || ifaces="duydoan_5g"
+        _hp_run() {
+            [ "${WWAN_HOTPLUG_DELAY:-2}" -gt 0 ] 2>/dev/null && sleep "${WWAN_HOTPLUG_DELAY:-2}"
+            [ -f "${TMPDIR_HP}/sms_sending.lock" ] && exit 0
+            command -v ubus >/dev/null 2>&1 || exit 0
+            ev_slot=$(hp_physical_slot "${SYSFS}/class/net/${INTERFACE}/device" 2>/dev/null || true)
+            # Fail closed when hotplug event lacks a verified physical slot
+            [ -n "$ev_slot" ] || exit 0
+            ev_key=$(hp_slot_key "$ev_slot")
+            mkdir -p "${LOCKDIR_HP}" 2>/dev/null || true
+            # Hold shared renewal lock FD 4 + exclusive per-slot recovery lock FD 5 continuously across matching, status check, and ubus up!
+            (
+                if command -v flock >/dev/null 2>&1; then
+                    flock -s -n 4 2>/dev/null || exit 0
+                    flock -x -n 5 2>/dev/null || exit 0
+                    if [ -e "${LOCKDIR_HP}/duydoan5g-${ev_slot}.lock" ]; then
+                        ( flock -x -n 6 2>/dev/null ) 6>>"${LOCKDIR_HP}/duydoan5g-${ev_slot}.lock" || exit 0
+                    fi
+                fi
+                ifaces=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p")
+                [ -n "$ifaces" ] || exit 0
+                matched_iface=""
+                match_cnt=0
                 for iface in $ifaces; do
-                    st=$(ubus call "network.interface.${iface}" status 2>/dev/null)
-                    up=$(echo "$st" | jsonfilter -e '@.up' 2>/dev/null)
-                    pending=$(echo "$st" | jsonfilter -e '@.pending' 2>/dev/null)
-                    if [ "$up" != "true" ] && [ "$pending" != "true" ]; then
-                        ubus call "network.interface.${iface}" up 2>/dev/null || ifup "$iface" 2>/dev/null
+                    [ "$(uci -q get "network.${iface}.disabled")" = "1" ] && continue
+                    [ "$(uci -q get "network.${iface}.auto")" = "0" ] && continue
+                    if hp_iface_matches_event "$iface" "$INTERFACE" "$ev_slot"; then
+                        matched_iface="$iface"
+                        match_cnt=$((match_cnt + 1))
                     fi
                 done
-            fi
-        ) &
+                # Reject zero matches (leave cold auto to netifd) AND reject ambiguous multi-profile matches!
+                [ "$match_cnt" -eq 1 ] || exit 0
+                st=$(ubus call "network.interface.${matched_iface}" status 2>/dev/null || true)
+                [ -n "$st" ] || exit 0
+                [ "$(printf '%s' "$st" | jsonfilter -e '@.autostart' 2>/dev/null)" = "true" ] || exit 0
+                up=$(printf '%s' "$st" | jsonfilter -e '@.up' 2>/dev/null)
+                pending=$(printf '%s' "$st" | jsonfilter -e '@.pending' 2>/dev/null)
+                if [ "$up" = "false" ] && [ "$pending" = "false" ]; then
+                    ubus call "network.interface.${matched_iface}" up >/dev/null 2>&1 4>&- 5>&- || true
+                fi
+            ) 4>>"${LOCKDIR_HP}/doanduy_sms_renew.lock" 5>>"${LOCKDIR_HP}/duydoan5g_recovery_${ev_key}.lock"
+        }
+        if [ "${WWAN_HOTPLUG_SYNC:-0}" = "1" ]; then
+            _hp_run
+        else
+            ( _hp_run ) </dev/null >/dev/null 2>&1 &
+        fi
         ;;
 esac
 HP_EOF

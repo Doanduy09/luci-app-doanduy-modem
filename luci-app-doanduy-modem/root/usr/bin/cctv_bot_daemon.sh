@@ -3,7 +3,9 @@
 export PATH="${CCTV_PATH_PREFIX:+${CCTV_PATH_PREFIX}:}/usr/sbin:/usr/bin:/sbin:/bin"
 export LANG="en_US.UTF-8"
 export LC_ALL="en_US.UTF-8"
-UPLOAD_LOCK="/var/lock/cctv_bot_upload.lock"
+LOCK_DIR="${CCTV_LOCK_DIR:-/var/lock}"
+MAX_CONCURRENT_UPLOADS="${CCTV_MAX_CONCURRENT:-2}"
+SLOT_WAIT_SEC="${CCTV_SLOT_WAIT:-30}"
 CURL_BIN="${CCTV_CURL_BIN:-curl}"
 ADB_BIN="${CCTV_ADB_BIN:-adb}"
 
@@ -128,8 +130,8 @@ archive_to_nas() {
 			local adb_opts=""
 			[ -n "$serial" ] && [ "$serial" != "auto" ] && adb_opts="-s $serial"
 			if command -v "$ADB_BIN" >/dev/null 2>&1 && \
-			   timeout -k 5 60 "$ADB_BIN" $adb_opts shell mkdir -p "${rpath%/}/${safe_cam}/${day_dir}" >/dev/null 2>&1 9>&- && \
-			   timeout -k 5 120 "$ADB_BIN" $adb_opts push "$video_file" "$dst_adb" >/dev/null 2>&1 9>&-; then
+			   timeout -k 5 60 "$ADB_BIN" $adb_opts shell mkdir -p "${rpath%/}/${safe_cam}/${day_dir}" >/dev/null 2>&1 8>&- 9>&- && \
+			   timeout -k 5 120 "$ADB_BIN" $adb_opts push "$video_file" "$dst_adb" >/dev/null 2>&1 8>&- 9>&-; then
 				logger -t cctv_bot "✅ Đã lưu NAS điện thoại ADB (${safe_cam}): ${dst_adb}"
 				return 0
 			fi
@@ -179,7 +181,7 @@ archive_to_nas() {
 				[ -n "$rc_bin" ] && [ -x "$rc_bin" ] && break
 				rc_bin=""
 			done
-			if [ -n "$rc_bin" ] && timeout -k 5 180 "$rc_bin" copyto "$video_file" "${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}" --transfers 1 >/dev/null 2>&1 9>&-; then
+			if [ -n "$rc_bin" ] && timeout -k 5 180 "$rc_bin" copyto "$video_file" "${nas_path%/}/${safe_cam}/${day_dir}/${base_fn}" --transfers 1 >/dev/null 2>&1 8>&- 9>&-; then
 				logger -t cctv_bot "✅ Đã đồng bộ NAS rclone (${safe_cam}): ${nas_disp}/${safe_cam}/${day_dir}/${base_fn}"
 				return 0
 			fi
@@ -190,19 +192,50 @@ archive_to_nas() {
 	return 1
 }
 
+clip_key_for_path() {
+	local p="$1" rp="" k=""
+	rp=$(readlink -f "$p" 2>/dev/null || printf '%s' "$p")
+	k=$(printf '%s' "$rp" | md5sum 2>/dev/null | awk '{print $1}')
+	[ -n "$k" ] || k=$(basename "$rp" | tr -cd 'A-Za-z0-9._-')
+	printf '%s' "$k"
+}
+
+clip_lock_for_key() {
+	local k="$1" b=""
+	b=$(printf '%s' "$k" | cut -c1-2 | tr 'A-F' 'a-f')
+	case "$b" in [0-9a-f][0-9a-f]) ;; *) b="00" ;; esac
+	printf '%s/cctv_clip_b_%s.lock' "$LOCK_DIR" "$b"
+}
+
 enforce_failed_cache_cap() {
-	local video_dir="$1" max_files=3 cnt=0 oldest=""
+	local video_dir="$1" active_clip="$2" max_files=3 cnt=0 cand="" active_rp="" cand_rp="" ckey="" clock="" deleted=0
 	case "$video_dir" in
 		/mnt/*) max_files=24 ;;
 		/tmp/*) max_files=1 ;;
 	esac
+	[ -n "$active_clip" ] && active_rp=$(readlink -f "$active_clip" 2>/dev/null || printf '%s' "$active_clip")
 	cnt=$(ls -1 "$video_dir"/Clip_*.mkv 2>/dev/null | wc -l | tr -dc '0-9')
 	while [ "${cnt:-0}" -gt "$max_files" ]; do
-		oldest=$(ls -1tr "$video_dir"/Clip_*.mkv 2>/dev/null | head -n 1)
-		[ -z "$oldest" ] && break
-		rm -f "$oldest" 2>/dev/null
-		logger -t cctv_bot "🧹 Giới hạn cache lỗi: xóa clip cũ nhất $oldest"
-		cnt=$((cnt - 1))
+		deleted=0
+		for cand in $(ls -1tr "$video_dir"/Clip_*.mkv 2>/dev/null || true); do
+			[ -f "$cand" ] || continue
+			cand_rp=$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")
+			[ -n "$active_rp" ] && [ "$cand_rp" = "$active_rp" ] && continue
+			ckey=$(clip_key_for_path "$cand")
+			clock=$(clip_lock_for_key "$ckey")
+			if (
+				flock -x -n 7 2>/dev/null || exit 75
+				[ -f "$cand" ] || exit 1
+				rm -f "$cand" "/tmp/.cctv_nas_done_${ckey}" "/tmp/.cctv_tg_done_${ckey}" "/tmp/.nvr_retry_${ckey}" 2>/dev/null || true
+				exit 0
+			) 7>"$clock"; then
+				logger -t cctv_bot "🧹 Giới hạn cache lỗi: xóa clip cũ nhất $cand"
+				deleted=1
+				break
+			fi
+		done
+		[ "$deleted" -eq 1 ] || break
+		cnt=$(ls -1 "$video_dir"/Clip_*.mkv 2>/dev/null | wc -l | tr -dc '0-9')
 	done
 }
 
@@ -219,7 +252,8 @@ dispatch_video_internal() {
 		return 1
 	fi
 
-	local clip_key=$(printf '%s' "$video_file" | md5sum 2>/dev/null | awk '{print $1}')
+	local clip_key
+	clip_key=$(clip_key_for_path "$video_file")
 	local nas_done_flag="/tmp/.cctv_nas_done_${clip_key}"
 	local tg_done_flag="/tmp/.cctv_tg_done_${clip_key}"
 	local nas_path=$(uci_q get "camera.${cam_id}.nas_path")
@@ -262,7 +296,7 @@ dispatch_video_internal() {
 			return 0
 		fi
 		logger -t cctv_bot "No Telegram bot token/chat ID or NAS configured for $cam_id."
-		enforce_failed_cache_cap "$(dirname "$video_file")"
+		enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
 		return 1
 	fi
 
@@ -313,7 +347,7 @@ dispatch_video_internal() {
 			case "$video_file" in
 				/mnt/*)
 					logger -t cctv_bot "⚠️ Đã gửi Telegram xong nhưng lưu NAS thất bại — giữ clip trên /mnt/* để thử lại NAS!"
-					enforce_failed_cache_cap "$(dirname "$video_file")"
+					enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
 					return 1
 					;;
 				*)
@@ -328,24 +362,49 @@ dispatch_video_internal() {
 	else
 		local err_preview=$(echo "$res" | head -c 200)
 		logger -t cctv_bot "⚠️ Lỗi tải video ${cam_name} lên Telegram: $err_preview"
-		enforce_failed_cache_cap "$(dirname "$video_file")"
+		enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
 		return 1
 	fi
 }
 
 dispatch_video() {
-	mkdir -p /var/lock 2>/dev/null || true
-	{
-		(
-			_lk_i=0
-			while ! flock -x -n 9 2>/dev/null; do
-				_lk_i=$((_lk_i + 1))
-				[ "$_lk_i" -ge 180 ] && exit 75
-				sleep 1
+	local cam_id="$1" video_file="$2" custom_caption="$3"
+	[ -f "$video_file" ] || return 1
+	mkdir -p "$LOCK_DIR" 2>/dev/null || true
+	local clip_key
+	clip_key=$(clip_key_for_path "$video_file")
+	local clip_lock
+	clip_lock=$(clip_lock_for_key "$clip_key")
+	local max_slots="$MAX_CONCURRENT_UPLOADS"
+	case "$max_slots" in ''|*[!0-9]*) max_slots=2 ;; esac
+	[ "$max_slots" -lt 1 ] && max_slots=1
+	local wait_lim="$SLOT_WAIT_SEC"
+	case "$wait_lim" in ''|*[!0-9]*) wait_lim=30 ;; esac
+	(
+		# Per-clip atomic non-blocking claim on stable lock inode so duplicate dispatchers exit immediately
+		flock -x -n 8 2>/dev/null || exit 75
+		# Acquire any free bounded concurrency slot so one slow destination never stalls other clips
+		_waited=0
+		_got_slot=0
+		while [ "$_got_slot" -eq 0 ]; do
+			_s=1
+			while [ "$_s" -le "$max_slots" ]; do
+				exec 9>"${LOCK_DIR}/cctv_upload_slot_${_s}.lock"
+				if flock -x -n 9 2>/dev/null; then
+					_got_slot=1
+					break
+				fi
+				exec 9>&-
+				_s=$((_s + 1))
 			done
-			dispatch_video_internal "$1" "$2" "$3"
-		) 9>"$UPLOAD_LOCK"
-	}
+			[ "$_got_slot" -eq 1 ] && break
+			_waited=$((_waited + 1))
+			[ "$_waited" -ge "$wait_lim" ] && exit 75
+			sleep 1
+		done
+		dispatch_video_internal "$cam_id" "$video_file" "$custom_caption"
+	) 8>"$clip_lock"
+	return $?
 }
 
 case "$1" in

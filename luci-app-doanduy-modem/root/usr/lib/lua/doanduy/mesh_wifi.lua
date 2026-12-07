@@ -256,7 +256,7 @@ end
 
 local function is_default_mesh_key(k)
 	k = trim(k)
-	return k == "" or k == DEFAULT_KEY
+	return k == "" or k == DEFAULT_KEY or #k < 8
 end
 
 local function remove_published_profile()

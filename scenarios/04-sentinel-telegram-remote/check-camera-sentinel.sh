@@ -3,27 +3,30 @@ set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 VAULT="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.vault"
+REMOTE="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.remote"
 BOT="$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/cctv_bot_daemon.sh"
 REC="$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/cloud_cam_recorder_daemon.sh"
 INITF="$REPO_ROOT/luci-app-doanduy-modem/root/etc/init.d/cloud_cam_nvr"
 UIJS="$REPO_ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sentinel.js"
 
 # 1. Syntax checks
-for f in "$VAULT" "$BOT" "$REC" "$INITF"; do
+for f in "$VAULT" "$REMOTE" "$BOT" "$REC" "$INITF"; do
 	sh -n "$f"
 done
 if command -v node >/dev/null 2>&1; then
 	node --check "$UIJS"
 fi
 
-# 2. Verify 45MB cap (-fs 47185920) in recorder daemon & immediate rm -f after ok:true in bot daemon
-grep -q -- '-fs 47185920' "$REC"
+# 2. Verify 45MB cap (47185920) in recorder daemon, no ICMP ping gate, & immediate rm -f after ok:true in bot daemon
+grep -q 'seg_fs=47185920' "$REC"
+grep -q -- '-fs "${max_fs:-47185920}"' "$REC"
+! grep -qE '(^|[[:space:]|&;])ping[[:space:]]+-c' "$REC"
 grep -q 'rm -f "\$video_file"' "$BOT"
 
 # 3. Functional test of cctv_bot_daemon.sh: archive to local NAS + immediate delete after Telegram ok:true
 TMP_T="/tmp/cam_sentinel_test_$$"
 trap 'rm -rf "$TMP_T"' EXIT INT TERM
-mkdir -p "$TMP_T/bin" "$TMP_T/cache/cam1" "$TMP_T/nas"
+mkdir -p "$TMP_T/bin" "$TMP_T/cache/cam1" "$TMP_T/nas" "$TMP_T/lock" "$TMP_T/run"
 
 cat > "$TMP_T/bin/uci" << 'EOF'
 #!/bin/sh
@@ -52,14 +55,10 @@ cat > "$TMP_T/bin/adb" << 'EOF'
 echo "$*" >> "$TEST_LOG_ADB"
 exit 0
 EOF
-cat > "$TMP_T/bin/flock" << 'EOF'
-#!/bin/sh
-exit 0
-EOF
-chmod +x "$TMP_T/bin/uci" "$TMP_T/bin/curl" "$TMP_T/bin/adb" "$TMP_T/bin/flock"
+chmod +x "$TMP_T/bin/uci" "$TMP_T/bin/curl" "$TMP_T/bin/adb"
 
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_120000.mkv" bs=1024 count=16 >/dev/null 2>&1
-TEST_LOG_CURL="$TMP_T/curl.log" CCTV_ALLOW_UNMOUNTED_LOCAL=1 TEST_NAS_DIR="$TMP_T/nas" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" CCTV_ALLOW_UNMOUNTED_LOCAL=1 TEST_NAS_DIR="$TMP_T/nas" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_120000.mkv"
 
 day_dir=$(date '+%Y-%m-%d')
@@ -68,14 +67,14 @@ day_dir=$(date '+%Y-%m-%d')
 
 # 3b. Verify unmounted /mnt/unmounted_usb/CCTV does NOT create dirs on root/overlay
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_120500.mkv" bs=1024 count=8 >/dev/null 2>&1
-TEST_LOG_CURL="$TMP_T/curl.log" TEST_NAS_DIR="/mnt/nonexistent_usb_test_$$/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" TEST_NAS_DIR="/mnt/nonexistent_usb_test_$$/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_120500.mkv"
 [ ! -d "/mnt/nonexistent_usb_test_$$" ]
 [ ! -e "$TMP_T/cache/cam1/Clip_120500.mkv" ]
 
 # 3c. Verify Wi-Fi Phone FTP NAS uses --ftp-create-dirs, -g, and -K - stdin (no URL/creds in argv) and deletes temp clip
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121000.mkv" bs=1024 count=8 >/dev/null 2>&1
-TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://nasuser:nassecret@192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://nasuser:nassecret@192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121000.mkv"
 grep -q -- '--ftp-create-dirs' "$TMP_T/curl_ftp.log"
 grep -q -- '-K -' "$TMP_T/curl_ftp.log"
@@ -85,7 +84,7 @@ grep -q 'STDIN:url = "ftp://nasuser:nassecret@192.168.1.150:2121/CCTV/cam1/' "$T
 
 # 3d. Verify ADB wired Android NAS runs adb push and deletes temp clip
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121500.mkv" bs=1024 count=8 >/dev/null 2>&1
-TEST_LOG_CURL="$TMP_T/curl.log" TEST_LOG_ADB="$TMP_T/adb.log" TEST_NAS_DIR="adb://PHONE123/sdcard/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_ADB_BIN="$TMP_T/bin/adb" CCTV_UCI_CONFDIR="$TMP_T" \
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" TEST_LOG_ADB="$TMP_T/adb.log" TEST_NAS_DIR="adb://PHONE123/sdcard/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_ADB_BIN="$TMP_T/bin/adb" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121500.mkv"
 grep -q -- '-s PHONE123 push' "$TMP_T/adb.log"
 [ ! -e "$TMP_T/cache/cam1/Clip_121500.mkv" ]
@@ -105,7 +104,7 @@ esac
 EOF
 chmod +x "$TMP_T/bin/curl"
 dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_122000.mkv" bs=1024 count=8 >/dev/null 2>&1
-TEST_LOG_FALLBACK="$TMP_T/fallback.log" TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_FALLBACK="$TMP_T/fallback.log" TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_122000.mkv"
 grep -q '/sendVideo' "$TMP_T/fallback.log"
 grep -q '/sendDocument' "$TMP_T/fallback.log"
@@ -119,8 +118,461 @@ mkdir -p "$TMP_T/tmp/cam1"
 dd if=/dev/zero of="$TMP_T/tmp/cam1/Clip_010000.mkv" bs=1024 count=8 >/dev/null 2>&1
 sleep 1
 dd if=/dev/zero of="$TMP_T/tmp/cam1/Clip_020000.mkv" bs=1024 count=8 >/dev/null 2>&1
-TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/tmp/cam1/Clip_020000.mkv" && exit 1 || true
 [ -f "$TMP_T/tmp/cam1/Clip_020000.mkv" ]
 
-echo "Scenario 04 Camera Sentinel checks passed (Wired + Wi-Fi FTP + ADB NAS + Anti-Overlay + 45MB Telegram delete-after-send)."
+# 6. Verify busy uploader concurrency (real flock): slow clip #1 does NOT stall clip #2, duplicate clip #1 exits 75 immediately
+if command -v flock >/dev/null 2>&1; then
+	cat > "$TMP_T/bin/curl_slow" << 'EOF'
+#!/bin/sh
+case " $* " in
+	*"Clip_slow.mkv"*) sleep 3 ;;
+esac
+echo '{"ok":true,"result":{"message_id":99}}'
+EOF
+	chmod +x "$TMP_T/bin/curl_slow"
+	dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_slow.mkv" bs=1024 count=8 >/dev/null 2>&1
+	dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_fast.mkv" bs=1024 count=8 >/dev/null 2>&1
+	CCTV_LOCK_DIR="$TMP_T/lock" CCTV_MAX_CONCURRENT=2 TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl_slow" CCTV_UCI_CONFDIR="$TMP_T" \
+		sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_slow.mkv" &
+	_slow_pid=$!
+	sleep 1
+	# Duplicate claim of Clip_slow.mkv must fail fast with exit 75
+	_dup_rc=0
+	CCTV_LOCK_DIR="$TMP_T/lock" CCTV_MAX_CONCURRENT=2 TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl_slow" CCTV_UCI_CONFDIR="$TMP_T" \
+		sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_slow.mkv" || _dup_rc=$?
+	[ "$_dup_rc" -eq 75 ]
+	# Independent Clip_fast.mkv must complete immediately while Clip_slow.mkv is still running
+	CCTV_LOCK_DIR="$TMP_T/lock" CCTV_MAX_CONCURRENT=2 TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl_slow" CCTV_UCI_CONFDIR="$TMP_T" \
+		sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_fast.mkv"
+	[ ! -e "$TMP_T/cache/cam1/Clip_fast.mkv" ]
+	wait "$_slow_pid"
+	[ ! -e "$TMP_T/cache/cam1/Clip_slow.mkv" ]
+fi
+
+# 7. Verify orphan .part sweep across multiple known cache roots EXCLUDING active open writer (/proc/*/fd)
+mkdir -p "$TMP_T/cache_old/cam1" "$TMP_T/cache_cur/cam1"
+printf '%s\n' "$TMP_T/cache_old" "$TMP_T/cache_cur" > "$TMP_T/run/cctv_known_roots"
+dd if=/dev/zero of="$TMP_T/cache_old/cam1/Clip_orphan.mkv.part" bs=1024 count=4 >/dev/null 2>&1
+dd if=/dev/zero of="$TMP_T/cache_cur/cam1/Clip_active.mkv.part" bs=1024 count=4 >/dev/null 2>&1
+# Keep Clip_active.mkv.part open in an active background process (no active tracker file — pure /proc/*/fd protection!)
+( exec 3>>"$TMP_T/cache_cur/cam1/Clip_active.mkv.part"; sleep 5 ) &
+_writer_pid=$!
+sleep 1
+CCTV_RUN_DIR="$TMP_T/run" CCTV_LOCK_DIR="$TMP_T/lock" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" \
+	sh "$REC" sweep_orphans
+[ ! -e "$TMP_T/cache_old/cam1/Clip_orphan.mkv.part" ]
+[ -f "$TMP_T/cache_cur/cam1/Clip_active.mkv.part" ]
+kill "$_writer_pid" 2>/dev/null || true
+wait "$_writer_pid" 2>/dev/null || true
+
+# 8. Verify ICMP-silent RTSP camera resolution, MAC-bound lease repair with implicit port, and NO patchCamera when unchanged
+mkdir -p "$TMP_T/s04_icmp/bin"
+cat > "$TMP_T/s04_icmp/bin/ping" << 'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$TMP_T/s04_icmp/bin/uci" << 'EOF'
+#!/bin/sh
+[ "$1" = "-q" ] && shift
+[ "$1" = "get" ] || exit 0
+case "$2" in
+	camera.cam1.ip) echo "${TEST_CAM_IP}" ;;
+	camera.cam1.rtsp_url) echo "${TEST_CAM_RTSP}" ;;
+	camera.cam1.mac) echo "a0:bd:1d:d5:2e:e6" ;;
+	camera.cam1.port) echo "554" ;;
+esac
+EOF
+cat > "$TMP_T/s04_icmp/bin/probe_tcp" << 'EOF'
+#!/bin/sh
+[ "$1" = "$TEST_LIVE_RTSP_IP" ] && [ "$2" = "554" ]
+EOF
+cat > "$TMP_T/s04_icmp/bin/jsonfilter" << 'EOF'
+#!/bin/sh
+if command -v python3 >/dev/null 2>&1; then
+	python3 -c '
+import json, re, sys
+args = sys.argv[1:]
+inp = open(args[args.index("-i") + 1], "r", encoding="utf-8").read() if "-i" in args else sys.stdin.read()
+expr = args[args.index("-e") + 1] if "-e" in args else ""
+obj = json.loads(inp or "{}")
+key = re.sub(r"^[$@]\.", "", expr)
+val = obj.get(key)
+if val is not None:
+    sys.stdout.write("true" if val is True else ("false" if val is False else str(val)))
+' "$@"
+elif command -v node >/dev/null 2>&1 || [ -x /usr/local/bin/node ]; then
+	_nb=$(command -v node 2>/dev/null || echo /usr/local/bin/node)
+	"$_nb" -e '
+		const fs=require("fs");
+		const args=process.argv.slice(1);
+		const iIdx=args.indexOf("-i");
+		const inp=(iIdx>=0 && args[iIdx+1])?fs.readFileSync(args[iIdx+1],"utf8"):fs.readFileSync(0,"utf8");
+		const eIdx=args.indexOf("-e");
+		const key=(eIdx>=0?args[eIdx+1]:"").replace(/^[\$@]\./,"");
+		const obj=JSON.parse(inp||"{}");
+		if (obj[key]!==undefined) process.stdout.write(String(obj[key]));
+	' "$@"
+fi
+EOF
+cat > "$TMP_T/s04_icmp/jshn.sh" << 'EOF'
+json_init() { _J="{"; _JC=0; }
+_jsep() { [ "$_JC" -gt 0 ] && _J="${_J},"; _JC=$((_JC + 1)); }
+json_add_int() { _jsep; _J="${_J}\"$1\":$2"; }
+json_add_boolean() { _jsep; if [ "$2" = "1" ] || [ "$2" = "true" ]; then _J="${_J}\"$1\":true"; else _J="${_J}\"$1\":false"; fi; }
+json_add_string() { _jsep; _v=$(printf '%s' "$2" | sed 's/\\/\\\\/g; s/"/\\"/g'); _J="${_J}\"$1\":\"${_v}\""; }
+json_dump() { printf '%s}\n' "$_J"; }
+EOF
+cat > "$TMP_T/s04_icmp/bin/mock_vault" << 'EOF'
+#!/bin/sh
+cat > "$TEST_PATCH_PAYLOAD"
+echo '{"success":true,"revision":2}'
+EOF
+chmod +x "$TMP_T/s04_icmp/bin/ping" "$TMP_T/s04_icmp/bin/uci" "$TMP_T/s04_icmp/bin/probe_tcp" "$TMP_T/s04_icmp/bin/jsonfilter" "$TMP_T/s04_icmp/bin/mock_vault"
+
+# 8a. ICMP-silent camera at unchanged IP .229 -> succeeds WITHOUT calling patchCamera!
+rm -f "$TMP_T/s04_icmp/patch.json"
+: > "$TMP_T/s04_icmp/leases"
+_got_ip=$(TEST_CAM_IP="192.168.1.229" TEST_CAM_RTSP="rtsp://admin:pass@192.168.1.229/cam/realmonitor?channel=1" \
+	TEST_LIVE_RTSP_IP="192.168.1.229" TEST_PATCH_PAYLOAD="$TMP_T/s04_icmp/patch.json" \
+	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_VAULT_BIN="$TMP_T/s04_icmp/bin/mock_vault" \
+	CCTV_TCP_PROBE_CMD="$TMP_T/s04_icmp/bin/probe_tcp" CCTV_DHCP_LEASES="$TMP_T/s04_icmp/leases" \
+	CCTV_ARP_FILE="$TMP_T/s04_icmp/leases" CCTV_PATH_PREFIX="$TMP_T/s04_icmp/bin" PATH="$TMP_T/s04_icmp/bin:$PATH" \
+	sh "$REC" resolve_ip cam1)
+[ "$_got_ip" = "192.168.1.229" ]
+[ ! -f "$TMP_T/s04_icmp/patch.json" ]
+
+# 8b. MAC moved to .235 (implicit port RTSP URL preserved!) even if old IP .229 was reassigned to another MAC
+printf '9999 a0:bd:1d:d5:2e:e6 192.168.1.235 cam1 *\n9999 11:22:33:44:55:66 192.168.1.229 phone *\n' > "$TMP_T/s04_icmp/leases"
+_got_ip=$(TEST_CAM_IP="192.168.1.229" TEST_CAM_RTSP="rtsp://admin:pass@192.168.1.229/cam/realmonitor?channel=1" \
+	TEST_LIVE_RTSP_IP="192.168.1.235" TEST_PATCH_PAYLOAD="$TMP_T/s04_icmp/patch.json" \
+	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_VAULT_BIN="$TMP_T/s04_icmp/bin/mock_vault" \
+	CCTV_TCP_PROBE_CMD="$TMP_T/s04_icmp/bin/probe_tcp" CCTV_DHCP_LEASES="$TMP_T/s04_icmp/leases" \
+	CCTV_ARP_FILE="$TMP_T/s04_icmp/leases" CCTV_PATH_PREFIX="$TMP_T/s04_icmp/bin" PATH="$TMP_T/s04_icmp/bin:$PATH" \
+	sh "$REC" resolve_ip cam1)
+[ "$_got_ip" = "192.168.1.235" ]
+grep -q '"new_ip":"192.168.1.235"' "$TMP_T/s04_icmp/patch.json"
+grep -q '"new_rtsp":"rtsp://admin:pass@192.168.1.235/cam/realmonitor?channel=1"' "$TMP_T/s04_icmp/patch.json"
+
+# 9. Verify Vault patchCamera UCI-only hydration, no-op revision preservation, and malformed Vault refusal
+if command -v ucode >/dev/null 2>&1 || command -v node >/dev/null 2>&1; then
+	mkdir -p "$TMP_T/vtest/bin" "$TMP_T/vtest/etc" "$TMP_T/vtest/lock"
+	cp "$TMP_T/s04_icmp/bin/jsonfilter" "$TMP_T/vtest/bin/jsonfilter"
+	cat > "$TMP_T/vtest/bin/fsync" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+	chmod +x "$TMP_T/vtest/bin/fsync"
+	if ! command -v ucode >/dev/null 2>&1; then
+		# Lightweight Node-backed ucode shim ONLY when host lacks OpenWrt ucode binary
+		cat > "$TMP_T/vtest/bin/ucode" << 'EOF'
+#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const cp = require('child_process');
+const rawArgs = process.argv.slice(2);
+let code = '', scriptArgs = [];
+if (rawArgs[0] === '-e') {
+	code = rawArgs[1] || '';
+	scriptArgs = rawArgs.slice(2);
+} else if (rawArgs[0] === '-') {
+	code = fs.readFileSync(0, 'utf8');
+	scriptArgs = rawArgs.slice(1);
+} else {
+	code = fs.readFileSync(rawArgs[0], 'utf8');
+	scriptArgs = rawArgs.slice(1);
+}
+// Transpile ucode idioms used in doanduy.vault to JS
+code = code
+	.replace(/^\s*import\s*\{[^}]*\}\s*from\s*['"]fs['"];\s*$/gm, '')
+	.replace(/for\s*\(\s*let\s+([A-Za-z0-9_]+)\s+in\s+/g, 'for (let $1 of ')
+	.replace(/\[\^\[:space:\]\]/g, '\\S')
+	.replace(/\[\[:space:\]\]/g, '\\s')
+	.replace(/\b0600\b/g, '0o600')
+	.replace(/\b0700\b/g, '0o700');
+let _lastErr = null;
+const uciShim = {
+	cursor: (confDir) => {
+		const loaded = {};
+		const pending = {};
+		const parsePkg = (txt) => {
+			const out = {};
+			let cur = null, idx = 0;
+			for (const raw of String(txt || '').split(/\r?\n/)) {
+				const l = raw.trim();
+				if (!l || l.startsWith('#')) continue;
+				let m;
+				if ((m = l.match(/^config\s+(\S+)(?:\s+['"]?([^'"\s]+)['"]?)?/))) {
+					const name = m[2] || ('cfg' + String(idx).padStart(4, '0'));
+					cur = { '.type': m[1], '.name': name, '.anonymous': !m[2], '.index': idx++ };
+					out[name] = cur;
+				} else if (cur && (m = l.match(/^option\s+(\S+)\s+(.*)$/))) {
+					let v = m[2].trim();
+					if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"'))) v = v.slice(1, -1);
+					cur[m[1]] = v;
+				} else if (cur && (m = l.match(/^list\s+(\S+)\s+(.*)$/))) {
+					let v = m[2].trim();
+					if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"'))) v = v.slice(1, -1);
+					if (!Array.isArray(cur[m[1]])) cur[m[1]] = [];
+					cur[m[1]].push(v);
+				}
+			}
+			return out;
+		};
+		return {
+			load: (pkg) => {
+				try {
+					const txt = fs.readFileSync(path.join(confDir, pkg), 'utf8');
+					loaded[pkg] = { txt, map: parsePkg(txt) };
+					pending[pkg] = {};
+					return true;
+				} catch (e) { return false; }
+			},
+			get_all: (pkg) => (loaded[pkg] ? loaded[pkg].map : null),
+			set: (pkg, sec, opt, val) => {
+				if (!loaded[pkg]) return false;
+				if (!pending[pkg][sec]) pending[pkg][sec] = {};
+				pending[pkg][sec][opt] = String(val);
+				if (loaded[pkg].map[sec]) loaded[pkg].map[sec][opt] = String(val);
+				return true;
+			},
+			commit: (pkg) => {
+				if (!loaded[pkg]) return false;
+				const edits = pending[pkg] || {};
+				const lines = loaded[pkg].txt.split(/\r?\n/);
+				const out = [];
+				let curSec = null;
+				const seen = {};
+				const flushMissing = () => {
+					if (!curSec || !edits[curSec]) return;
+					for (const [k, v] of Object.entries(edits[curSec])) {
+						if (!seen[k]) out.push(`\toption ${k} '${String(v).replace(/'/g, "'\\''")}'`);
+					}
+				};
+				for (const raw of lines) {
+					const m = raw.trim().match(/^config\s+(\S+)(?:\s+['"]?([^'"\s]+)['"]?)?/);
+					if (m) {
+						flushMissing();
+						curSec = m[2] || null;
+						for (const k of Object.keys(seen)) delete seen[k];
+						out.push(raw);
+						continue;
+					}
+					const om = curSec && edits[curSec] && raw.match(/^(\s*option\s+)(\S+)\s+.*$/);
+					if (om && Object.prototype.hasOwnProperty.call(edits[curSec], om[2])) {
+						seen[om[2]] = true;
+						out.push(`${om[1]}${om[2]} '${String(edits[curSec][om[2]]).replace(/'/g, "'\\''")}'`);
+						continue;
+					}
+					out.push(raw);
+				}
+				flushMissing();
+				fs.writeFileSync(path.join(confDir, pkg), out.join('\n'), 'utf8');
+				return true;
+			}
+		};
+	}
+};
+const api = {
+	ARGV: scriptArgs,
+	require: (m) => { if (m === 'uci') return uciShim; throw new Error('unsupported module: ' + m); },
+	keys: (o) => Object.keys(o || {}),
+	sort: (a, fn) => [...a].sort(fn),
+	exit: (n) => process.exit(n || 0),
+	stdin: { read: () => fs.readFileSync(0, 'utf8') },
+	readfile: (p) => { _lastErr = null; try { return fs.readFileSync(p, 'utf8'); } catch (e) { _lastErr = e.message; return null; } },
+	writefile: (p, d) => { _lastErr = null; try { fs.writeFileSync(p, d, 'utf8'); return d.length; } catch (e) { _lastErr = e.message; return null; } },
+	mkdir: (p, m) => { _lastErr = null; try { fs.mkdirSync(p, { mode: m }); return true; } catch (e) { _lastErr = e.message; return false; } },
+	stat: (p) => { _lastErr = null; if (p === '/usr/bin/fsync') return { size: 1 }; try { return fs.statSync(p); } catch (e) { _lastErr = e.code === 'ENOENT' ? 'No such file or directory' : e.message; return null; } },
+	lstat: (p) => { _lastErr = null; try { return fs.lstatSync(p); } catch (e) { _lastErr = e.code === 'ENOENT' ? 'No such file or directory' : e.message; return null; } },
+	error: () => _lastErr,
+	chmod: (p, m) => { try { fs.chmodSync(p, m); return true; } catch (e) { _lastErr = e.message; return false; } },
+	rename: (a, b) => { try { fs.renameSync(a, b); return true; } catch (e) { _lastErr = e.message; return false; } },
+	unlink: (p) => { try { fs.unlinkSync(p); return true; } catch (e) { _lastErr = e.message; return false; } },
+	dirname: (p) => path.dirname(p),
+	system: (argv) => {
+		if (!Array.isArray(argv) || !argv.length) return 1;
+		if (argv[0] === 'fsync') return 0;
+		const r = cp.spawnSync(argv[0], argv.slice(1), { stdio: 'ignore' });
+		return r.status === null ? 1 : r.status;
+	},
+	json: (s) => JSON.parse(s),
+	type: (v) => {
+		if (v === null || v === undefined) return 'null';
+		if (Array.isArray(v)) return 'array';
+		if (typeof v === 'number') return Number.isInteger(v) ? 'int' : 'double';
+		if (typeof v === 'boolean') return 'bool';
+		return typeof v;
+	},
+	length: (x) => (x == null ? 0 : (x.length !== undefined ? x.length : Object.keys(x).length)),
+	substr: (s, i, l) => (l === undefined ? String(s).substr(i) : String(s).substr(i, l)),
+	split: (s, d) => String(s).split(d),
+	join: (d, a) => a.join(d),
+	slice: (a, i, j) => a.slice(i, j),
+	splice: (a, i, n) => a.splice(i, n),
+	unshift: (a, v) => a.unshift(v),
+	push: (a, v) => a.push(v),
+	match: (s, re) => String(s).match(re),
+	replace: (s, re, r) => String(s).replace(re, r),
+	trim: (s) => String(s || '').trim(),
+	lc: (s) => String(s || '').toLowerCase(),
+	ord: (s, i) => String(s).charCodeAt(i || 0),
+	chr: (c) => String.fromCharCode(c),
+	hex: (s) => parseInt(s, 16),
+	index: (s, sub) => String(s).indexOf(sub),
+	sprintf: (fmt, ...a) => {
+		let idx = 0;
+		return fmt.replace(/%([0-9]*[A-Za-z])/g, (_, t) => {
+			const v = a[idx++];
+			if (t === 'J') return JSON.stringify(v);
+			if (t === '02X') return Number(v).toString(16).toUpperCase().padStart(2, '0');
+			return String(v === undefined ? '' : v);
+		});
+	},
+	printf: (fmt, ...a) => process.stdout.write(api.sprintf(fmt, ...a))
+};
+const fn = new Function(...Object.keys(api), code);
+fn(...Object.values(api));
+EOF
+		chmod +x "$TMP_T/vtest/bin/ucode"
+	fi
+
+	# Setup UCI-only camera (like AX6600) while multi.json has NO cameras array
+	cat > "$TMP_T/vtest/etc/camera" << 'EOF'
+config settings 'settings'
+	option enabled '1'
+	option record_247 '1'
+
+config camera 'cam1'
+	option name 'Cam AX6600'
+	option ip '192.168.1.229'
+	option port '554'
+	option username 'admin'
+	option password 'secret'
+	option rtsp_url 'rtsp://admin:secret@192.168.1.229:554/stream1'
+	option enabled '1'
+	option record_247 '1'
+
+config camera 'cam2'
+	option name 'Cam Gate'
+	option ip '192.168.1.240'
+	option port '554'
+	option rtsp_url 'rtsp://admin:secret@192.168.1.240:554/stream1'
+	option enabled '1'
+	option record_247 '1'
+EOF
+	cat > "$TMP_T/vtest/etc/cctv_bot" << 'EOF'
+config global 'global'
+	option enabled '1'
+EOF
+	printf '{"revision":5,"tg_owner_name":"Anh Duy"}\n' > "$TMP_T/vtest/etc/multi.json"
+
+	run_vault() {
+		DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" \
+		VAULT_FILE="$TMP_T/vtest/etc/doanduy_vault" \
+		MULTI_FILE="$TMP_T/vtest/etc/multi.json" \
+		TG_CONF="$TMP_T/vtest/etc/tg.conf" \
+		SECRETS_CONF="$TMP_T/vtest/etc/sec.conf" \
+		PERS_CONF="$TMP_T/vtest/etc/pers.conf" \
+		LEGACY_VAULT="$TMP_T/vtest/etc/leg.conf" \
+		BOTS_JSON="$TMP_T/vtest/etc/bots.json" \
+		CAMS_CONF="$TMP_T/vtest/etc/sentinel_cameras.conf" \
+		VAULT_CAMERA_UCI="$TMP_T/vtest/etc/camera" \
+		VAULT_CCTV_BOT_UCI="$TMP_T/vtest/etc/cctv_bot" \
+		VAULT_GEMINI_KEY_FILE="$TMP_T/vtest/etc/gem.key" \
+		VAULT_TS_KEY_FILE="$TMP_T/vtest/etc/ts.key" \
+		VAULT_EMG_PHONE_FILE="$TMP_T/vtest/etc/emg.txt" \
+		VAULT_LOCK="$TMP_T/vtest/lock/vault.lock" \
+		VAULT_COMMIT_JOURNAL="$TMP_T/vtest/etc/.commit.json" \
+		VAULT_TEST_NO_DAEMON=1 \
+		PATH="$TMP_T/vtest/bin:$PATH" \
+		sh "$VAULT" call "$1"
+	}
+
+	# 9a. patchCamera on UCI-only camera hydrates multi.cameras and writes non-empty sentinel_cameras.conf (both cam1 & cam2!)
+	_p1=$(printf '{"expected_revision":5,"cam_id":"cam1","expected_ip":"192.168.1.229","expected_rtsp":"rtsp://admin:secret@192.168.1.229:554/stream1","new_ip":"192.168.1.230","new_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
+	echo "$_p1" | grep -q '"success":true'
+	echo "$_p1" | grep -q '"revision":6'
+	grep -q '192.168.1.230' "$TMP_T/vtest/etc/sentinel_cameras.conf"
+	grep -q '192.168.1.240' "$TMP_T/vtest/etc/sentinel_cameras.conf"
+	grep -q '"id":"cam1"' "$TMP_T/vtest/etc/multi.json"
+
+	# 9b. Identical no-op patchCamera does NOT increment revision (stays 6)
+	_p2=$(printf '{"expected_revision":6,"cam_id":"cam1","expected_ip":"192.168.1.230","expected_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","new_ip":"192.168.1.230","new_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
+	echo "$_p2" | grep -q '"unchanged":true'
+	echo "$_p2" | grep -q '"revision":6'
+
+	# 9c. Independent cam2 patch with stale global rev=5 succeeds because cam2's own ip/rtsp matched
+	_p3=$(printf '{"expected_revision":5,"cam_id":"cam2","expected_ip":"192.168.1.240","expected_rtsp":"rtsp://admin:secret@192.168.1.240:554/stream1","new_ip":"192.168.1.241","new_rtsp":"rtsp://admin:secret@192.168.1.241:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
+	echo "$_p3" | grep -q '"success":true'
+	echo "$_p3" | grep -q '"revision":7'
+	grep -q '192.168.1.241' "$TMP_T/vtest/etc/sentinel_cameras.conf"
+
+	# 9d. Malformed Vault refusal: get, save, and patchCamera ALL return vault_corrupt and preserve exact original bytes!
+	printf '{BROKEN_JSON_DO_NOT_OVERWRITE' > "$TMP_T/vtest/etc/multi.json"
+	_gbad=$(printf '{}\n' | run_vault get)
+	echo "$_gbad" | grep -q '"vault_corrupt"'
+	_sbad=$(printf '{"expected_revision":1,"tg_owner_name":"Evil"}\n' | run_vault save)
+	echo "$_sbad" | grep -q '"vault_corrupt"'
+	_pbad=$(printf '{"expected_revision":1,"cam_id":"cam1","expected_ip":"192.168.1.230","expected_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","new_ip":"192.168.1.231","new_rtsp":"rtsp://admin:secret@192.168.1.231:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
+	echo "$_pbad" | grep -q '"vault_corrupt"'
+	[ "$(cat "$TMP_T/vtest/etc/multi.json")" = '{BROKEN_JSON_DO_NOT_OVERWRITE' ]
+fi
+
+# 10. Verify doanduy.remote toggleWanPort restores committed rule on firewall reload failure
+mkdir -p "$TMP_T/rtest/bin"
+cp "$TMP_T/s04_icmp/bin/jsonfilter" "$TMP_T/rtest/bin/jsonfilter"
+cat > "$TMP_T/rtest/bin/uci" << 'EOF'
+#!/bin/sh
+[ "$1" = "-q" ] && shift
+cmd="$1"; shift
+state="$TEST_FW_STATE"
+case "$cmd" in
+	get)
+		[ -f "$state" ] || exit 1
+		awk -v k="$1" 'BEGIN{FS="="} $1==k{print substr($0,index($0,"=")+1); f=1; exit} END{exit (f?0:1)}' "$state"
+		;;
+	set)
+		k="${1%%=*}"; v="${1#*=}"
+		touch "${state}.stage"
+		grep -v "^${k}=" "${state}.stage" > "${state}.stage.tmp" 2>/dev/null || true
+		printf '%s=%s\n' "$k" "$v" >> "${state}.stage.tmp"
+		mv "${state}.stage.tmp" "${state}.stage"
+		;;
+	delete)
+		touch "${state}.stage"
+		grep -v "^${1}\(\.\|=\)" "${state}.stage" > "${state}.stage.tmp" 2>/dev/null || true
+		mv "${state}.stage.tmp" "${state}.stage"
+		;;
+	commit)
+		[ -f "${state}.stage" ] && cp "${state}.stage" "$state"
+		;;
+	revert)
+		[ -f "$state" ] && cp "$state" "${state}.stage" || rm -f "${state}.stage"
+		;;
+esac
+EOF
+cat > "$TMP_T/rtest/bin/fw_init" << 'EOF'
+#!/bin/sh
+cnt=$(cat "$TEST_FW_CALLS" 2>/dev/null || echo 0)
+cnt=$((cnt + 1))
+echo "$cnt" > "$TEST_FW_CALLS"
+# Fail first reload (enable), succeed second reload (rollback)
+[ "$cnt" -eq 1 ] && exit 1
+exit 0
+EOF
+chmod +x "$TMP_T/rtest/bin/uci" "$TMP_T/rtest/bin/fw_init"
+: > "$TMP_T/rtest/fw.state"
+cp "$TMP_T/rtest/fw.state" "$TMP_T/rtest/fw.state.stage"
+printf 'root:$6$testhash:19000:0:99999:7:::\n' > "$TMP_T/rtest/shadow"
+_rem_out=$(printf '{"service":"luci","enable":true,"port":8080}\n' | \
+	DOANDUY_SHADOW_FILE="$TMP_T/rtest/shadow" \
+	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_FIREWALL_INIT="$TMP_T/rtest/bin/fw_init" \
+	TEST_FW_STATE="$TMP_T/rtest/fw.state" TEST_FW_CALLS="$TMP_T/rtest/fw.calls" \
+	PATH="$TMP_T/rtest/bin:$PATH" sh "$REMOTE" call toggleWanPort)
+echo "$_rem_out" | grep -q '"success":false'
+echo "$_rem_out" | grep -q '"rollback_applied":true'
+! grep -q 'firewall.doanduy_wan_luci' "$TMP_T/rtest/fw.state"
+
+echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback)."

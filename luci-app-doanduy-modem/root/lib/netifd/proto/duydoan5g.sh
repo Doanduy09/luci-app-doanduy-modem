@@ -34,15 +34,21 @@ proto_duydoan5g_setup() {
 	[ -z "$force_apn" ] && force_apn="0"
 
 	logger -t duydoan5g "Launching supervised 5G dialer for $interface (APN: $apn, PDP: $pdptype, MTU: $mtu)"
+	rm -f "/var/run/duydoan5g_teardown_done_${interface}" 2>/dev/null || true
 	proto_run_command "$interface" /usr/bin/duydoan5g_dialer.sh \
 		"$interface" "$apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "$delay" "$pdp_index" "$force_apn" "$device"
 }
 
 proto_duydoan5g_teardown() {
-	local interface="$1"
+	local interface="$1" dpid="" w=0
 	logger -t duydoan5g "Gracefully stopping 5G dialer for $interface..."
 	proto_kill_command "$interface" 15
-
+	dpid=$(cat "/var/run/duydoan5g_${interface}.pid" 2>/dev/null | tr -cd '0-9')
+	while [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null && [ "$w" -lt 6 ]; do
+		sleep 1
+		w=$((w + 1))
+	done
+	date +%s > "/var/run/duydoan5g_teardown_done_${interface}" 2>/dev/null || true
 }
 
 add_protocol duydoan5g

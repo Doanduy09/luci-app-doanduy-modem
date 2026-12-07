@@ -57,7 +57,7 @@ run_to() {
         timeout "$secs" "$@"
         return $?
     fi
-    "$@" &
+    "$@" 7>&- 8>&- &
     local cpid=$! w=0 rc=0
     while kill -0 "$cpid" 2>/dev/null; do
         if [ "$w" -ge "$secs" ]; then
@@ -91,6 +91,8 @@ acquire_fd_lock 8 10 || {
 }
 
 PID_FILE="/var/run/duydoan5g_${interface}.pid"
+UDHCPC_PID_FILE="/var/run/duydoan5g_udhcpc_${interface}.pid"
+printf '%s\n' "$$" > "$PID_FILE" 2>/dev/null || true
 DIALING_FLAG="/tmp/duydoan5g_dialing_${interface}"
 PIN_FLAG="/var/run/duydoan5g_pin_${interface}"
 STOP_REQ=0
@@ -153,7 +155,7 @@ cleanup_and_exit() {
     if [ "$AT_DIAL_ACTIVE" = "1" ]; then
         at_hangup
     fi
-    rm -f "$PID_FILE"
+    rm -f "$UDHCPC_PID_FILE" "$PID_FILE"
     exec 7>&- 2>/dev/null || true
     exec 8>&- 2>/dev/null || true
     exit 0
@@ -649,7 +651,7 @@ find_working_at_port() {
     if [ -n "$ok_port" ]; then
         AT_PORT="$ok_port"; ATI_INFO="$ok_out"
         cgmm=$(safe_at_once "$AT_PORT" "AT+CGMM" | head -c 256)
-        [ -n "$cgmm" ] && ATI_INFO="${ATI_INFO} ${cgmm}"
+        [ -n "$cgmm" ] && ATI_INFO=$(printf '%s\n%s\n' "$ATI_INFO" "$cgmm")
         echo "$AT_PORT" > /tmp/master_sms_port 2>/dev/null || true
         return 0
     fi
@@ -833,11 +835,15 @@ write_modem_meta() {
     if [ -n "$ATI_INFO" ]; then
         m_rev=$(printf '%s\n' "$ATI_INFO" | tr -d '\r' | sed -n 's/.*Revision:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)
         m_model=$(printf '%s\n' "$ATI_INFO" | tr -d '\r' | awk '
-            /^[[:space:]]*Model:[[:space:]]*/ { sub(/^[[:space:]]*Model:[[:space:]]*/, ""); print; exit }
             { line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
-            line=="" || line=="ATI" || line=="OK" || line=="ERROR" || line~/^Revision:/ || line~/^Manufacturer:/ || line~/^(Unknown error|No such|timeout|AT\+|\+CGPADDR|\$GP|\$GN)/ { next }
-            tolower(line) ~ /^(quectel|fibocom|huawei|sierra|simcom|meig|neoway|gosuncn|telit|thales|cinterion|openluat)$/ { next }
-            { print line; exit }
+            line=="" { next }
+            line~/^[Mm]odel:[[:space:]]*/ { sub(/^[Mm]odel:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); if (line != "") { print line; exit } }
+            line~/^\+CGMM:[[:space:]]*/ { sub(/^\+CGMM:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); if (line != "") { print line; exit } }
+            line~/^(AT([+!^#$].*)?|ATI[0-9]*|OK|ERROR|NO CARRIER|BUSY|RING)$/ { next }
+            line~/^([Rr]evision|[Mm]anufacturer|IMEI|GCAP|\+GCAP):/ { next }
+            line~/^(\+[A-Za-z0-9_-]+:|\^|\$G[PNLB]|Unknown error|No such|timeout)/ { next }
+            tolower(line) ~ /^(quectel|fibocom|fibocom wireless inc\.?|huawei|sierra|sierra wireless|simcom|meig|neoway|gosuncn|telit|thales|cinterion|openluat)$/ { next }
+            { gsub(/^"|"$/, "", line); if (line != "") { print line; exit } }
         ')
     fi
     [ -z "$m_model" ] && m_model="$usb_prod"
@@ -860,6 +866,8 @@ META_USB_PID='$(san_meta "$USB_PID")'
 META_MODEL='$(san_meta "${m_model:-$usb_mfg}")'
 META_REV='$(san_meta "$m_rev")'
 META_IMEI='$(san_meta "$m_imei")'
+META_SLOT='$(san_meta "${slot:-}")'
+META_PDP_IDX='$(san_meta "${MODEM_PDP_IDX:-1}")'
 EOF
     if mv -f "$meta_tmp" "/tmp/duydoan5g_modem_meta_${interface}" 2>/dev/null; then
         if cp -f "/tmp/duydoan5g_modem_meta_${interface}" "/tmp/.duydoan5g_modem_meta.$$" 2>/dev/null; then
@@ -1670,6 +1678,7 @@ reexec_on_vanish() {
     logger -t duydoan5g "Interface $IFNAME or control device disappeared; detecting modem again"
     sleep 2
     [ "$STOP_REQ" = "0" ] || exit 0
+    rm -f "$UDHCPC_PID_FILE" 2>/dev/null || true
     exec 7>&-
     # The replacement opens a fresh descriptor for this same lock file.
     exec 8>&-
@@ -1861,7 +1870,7 @@ run_at_dhcp_monitor() {
 
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         if [ -z "$UDHCPC_PID" ] || ! kill -0 "$UDHCPC_PID" 2>/dev/null; then
-            INTERFACE="$interface" /sbin/udhcpc -f -p "$PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
+            INTERFACE="$interface" /sbin/udhcpc -f -p "$UDHCPC_PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
             UDHCPC_PID=$!
             UDHCPC_START=$(awk '{print $22}' "/proc/$UDHCPC_PID/stat" 2>/dev/null)
         fi
@@ -1936,7 +1945,7 @@ run_phone_dhcp_monitor() {
 }
 
 wake_hardware
-detect_endpoint || exit 1
+detect_endpoint || { rm -f "$UDHCPC_PID_FILE" "$PID_FILE"; exit 1; }
 if is_usb_phone_tether; then
     MODE="phone_dhcp"
 fi
@@ -1945,6 +1954,7 @@ slot=$(netdev_slot "$IFNAME") || slot="net:$IFNAME"
 exec 7>"/var/lock/duydoan5g-${slot}.lock"
 if ! flock -x -n 7; then
     logger -t duydoan5g "Modem slot $slot is already in use"
+    rm -f "$UDHCPC_PID_FILE" "$PID_FILE"
     exit 1
 fi
 pre_dial_prepare

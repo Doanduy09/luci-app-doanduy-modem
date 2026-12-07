@@ -42,26 +42,61 @@ local function i32(s, i)
 	return v
 end
 
-local function find_gpio_event_dev()
-	for idx = 0, 7 do
-		local name = read_all("/sys/class/input/event" .. idx .. "/device/name") or ""
-		if name:lower():find("gpio") or name:lower():find("key") then
-			local dev = "/dev/input/event" .. idx
-			if nixio.fs.access(dev, "r") then return dev end
-		end
+local function mono_now()
+	local f = io.open("/proc/uptime", "r")
+	if f then
+		local ln = f:read("*l")
+		f:close()
+		local up = ln and tonumber(ln:match("^([%d%.]+)"))
+		if up then return up end
 	end
-	if nixio.fs.access("/dev/input/event0", "r") then return "/dev/input/event0" end
-	return nil
+	return os.time()
 end
 
-local dev = find_gpio_event_dev()
-if not dev then os.exit(0) end
+local function read_be32(p)
+	local d = read_all(p)
+	if not d or #d < 4 then return nil end
+	local b1, b2, b3, b4 = d:byte(1, 4)
+	return ((b1 * 256 + b2) * 256 + b3) * 256 + b4
+end
+
+-- Strict Linux input event validation: EV_KEY=1 (codes 1..767), EV_SW=5 (codes 0..16, SW_MAX=0x10)
+local EV_KEY = 1
+local EV_SW  = 5
+local SW_MAX = 16
+
+local function validate_binding(etype, ecode)
+	etype = tonumber(etype)
+	ecode = tonumber(ecode)
+	if etype == EV_SW and ecode and ecode == math.floor(ecode) and ecode >= 0 and ecode <= SW_MAX then
+		return EV_SW, ecode
+	end
+	if etype == EV_KEY and ecode and ecode == math.floor(ecode) and ecode >= 1 and ecode <= 767 then
+		return EV_KEY, ecode
+	end
+	return nil, nil
+end
+
+local function is_valid_event_dev(dev)
+	if type(dev) ~= "string" then return false end
+	if not dev:match("^/dev/input/event%d+$") then return false end
+	return nixio.fs and nixio.fs.access and nixio.fs.access(dev, "r") or false
+end
+
+-- Reject unknown/fallback bindings and refuse attaching to an arbitrary/first GPIO event device!
+-- Caller (init script) MUST supply exact validated (dev, type, code).
+local dev = arg[1]
+local dt_type, dt_code = validate_binding(arg[2], arg[3])
+if not is_valid_event_dev(dev) or not dt_type or not dt_code then
+	os.exit(0)
+end
 
 local fd = nixio.open(dev, "rdonly")
 if not fd then os.exit(0) end
 
+local pressed = false
 local press_t = nil
-local last_fire = 0
+local last_fire = -10
 
 while true do
 	local buf = fd:read(EV_SZ)
@@ -71,18 +106,25 @@ while true do
 		local etype = u16(buf, TYPE_OFF)
 		local ecode = u16(buf, TYPE_OFF + 2)
 		local eval  = i32(buf, TYPE_OFF + 4)
-		-- EV_SW (5) for BTN_9 (0x109=265) or BTN_0 (0x100=256)
-		if etype == 5 and (ecode == 265 or ecode == 256) then
-			local now = os.time()
+		if etype == dt_type and ecode == dt_code then
+			local now = mono_now()
 			if eval == 1 then
+				pressed = true
 				press_t = now
 			elseif eval == 0 then
-				local dt = press_t and (now - press_t) or 0
-				press_t = nil
-				if now - last_fire >= 2 then
-					last_fire = now
-					local cmd = (dt >= 10) and "button_unmesh" or "button_toggle"
-					os.execute("/usr/bin/auto_mesh " .. cmd .. " >/dev/null 2>&1 &")
+				-- Strictly require a matched press (eval == 1) before firing on release (eval == 0)
+				if pressed and press_t then
+					local dt = now - press_t
+					pressed = false
+					press_t = nil
+					if (now - last_fire) >= 2 then
+						last_fire = now
+						local cmd = (dt >= 10) and "button_unmesh" or "button_toggle"
+						os.execute("/usr/bin/auto_mesh " .. cmd .. " >/dev/null 2>&1 &")
+					end
+				else
+					pressed = false
+					press_t = nil
 				end
 			end
 		end

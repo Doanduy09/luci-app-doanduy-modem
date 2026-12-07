@@ -67,4 +67,325 @@ grep -q 'read_carrier_inbox_tsv "\$port"' "$RENEW_SH" || rc=$?
 # Verify BusyBox octal safety on 08 / 09 times
 sh -c '. /dev/null; s="08"; n=$(printf "%s" "$s" | tr -cd "0-9" | sed "s/^0*//"); [ $(( ${n:-0} + 1 )) -eq 9 ]'
 
-echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, and lock-inode hygiene tests."
+# S02-2: modem_lock_run returns distinct exit code 75 on lock acquisition timeout (both flock and mkdir fallback)
+LOCK_RUN="$ROOT/luci-app-doanduy-modem/root/usr/bin/modem_lock_run"
+( flock -x 9; sleep 4 ) 9>"$FIXTURE/at.lock" &
+lhold=$!
+sleep 0.2 2>/dev/null || sleep 1
+ml_rc=0
+MODEM_LOCK_FILE="$FIXTURE/at.lock" MODEM_LOCK_TRIES=2 sh "$LOCK_RUN" sh -c "echo RAN > '$FIXTURE/ran_flock'" || ml_rc=$?
+kill "$lhold" 2>/dev/null || true
+wait "$lhold" 2>/dev/null || true
+[ "$ml_rc" -eq 75 ]
+[ ! -e "$FIXTURE/ran_flock" ]
+
+# Test mkdir fallback when flock is unavailable
+mkdir -p "$FIXTURE/noflock_bin" "$FIXTURE/at_mk.lock.d"
+for cmd in mkdir rmdir dirname sleep sh; do
+    p=$(command -v "$cmd" 2>/dev/null || true)
+    [ -n "$p" ] && ln -sf "$p" "$FIXTURE/noflock_bin/$cmd"
+done
+ml_mk_rc=0
+PATH="$FIXTURE/noflock_bin" MODEM_LOCK_FILE="$FIXTURE/at_mk.lock" MODEM_LOCK_TRIES=2 sh "$LOCK_RUN" sh -c "echo RAN > '$FIXTURE/ran_mk'" || ml_mk_rc=$?
+rmdir "$FIXTURE/at_mk.lock.d" 2>/dev/null || true
+[ "$ml_mk_rc" -eq 75 ]
+[ ! -e "$FIXTURE/ran_mk" ]
+
+# S02-3: Atomic savePackage under RENEW_LOCK + lock busy failure + legacy fallback reader
+mkdir -p "$FIXTURE/sim_etc" "$FIXTURE/sim_lock" "$FIXTURE/sim_tmp" "$FIXTURE/sim_bin"
+cat > "$FIXTURE/sim_bin/jsonfilter" << 'EOF'
+#!/bin/sh
+python3 -c '
+import json, sys
+d = json.loads(sys.stdin.read() or "{}")
+k = sys.argv[2].lstrip("$@.")
+v = d.get(k, "")
+if isinstance(v, bool): print("true" if v else "false")
+elif v is not None: print(v)
+' "$@"
+EOF
+chmod +x "$FIXTURE/sim_bin/jsonfilter"
+cat > "$FIXTURE/jshn_mock.sh" << 'EOF'
+json_init() { _J=""; }
+json_add_string() { _J="${_J:+${_J},}\"$1\":\"$(printf '%s' "$2" | sed 's/\\/\\\\/g; s/"/\\"/g')\""; }
+json_add_int() { _J="${_J:+${_J},}\"$1\":${2:-0}"; }
+json_add_boolean() { [ "$2" = "1" ] || [ "$2" = "true" ] && _J="${_J:+${_J},}\"$1\":true" || _J="${_J:+${_J},}\"$1\":false"; }
+json_add_array() { _JA_NAME="$1"; _JA=""; }
+json_close_array() { _J="${_J:+${_J},}\"${_JA_NAME}\":[${_JA}]"; }
+json_dump() { printf '{%s}\n' "$_J"; }
+EOF
+sed -e "s|/tmp/|$FIXTURE/sim_tmp/|g" \
+    -e "s|\. /usr/share/libubox/jshn.sh|. $FIXTURE/jshn_mock.sh|" \
+    -e "s|/etc/config/|$FIXTURE/sim_etc/|g" \
+    -e "s|/var/lock/daily_vip_renew.lock|$FIXTURE/sim_lock/renew.lock|g" "$SIM_RPCD" > "$FIXTURE/sim_rpcd_test.sh"
+printf '8984048000000000001\n' > "$FIXTURE/sim_etc/allowed_iccids.dat"
+printf '8984048000000000001\n' > "$FIXTURE/sim_tmp/sms_current_iccid"
+printf 'OLD_PKG\n' > "$FIXTURE/sim_etc/sms_renew_package.dat"
+printf '999\n' > "$FIXTURE/sim_etc/sms_renew_dest.dat"
+
+# Legacy fallback returns OLD_PKG + 999 before first atomic savePackage
+gs1=$(PATH="$FIXTURE/sim_bin:$PATH" sh "$FIXTURE/sim_rpcd_test.sh" call getState < /dev/null)
+printf '%s' "$gs1" | grep -q '"sms_package":"OLD_PKG"'
+printf '%s' "$gs1" | grep -q '"sms_recipient":"999"'
+
+# Atomic savePackage writes BOTH RENEW_PKG and RENEW_DEST into STATE_FILE
+sp_ok=$(printf '{"package":"SD135","dest":"191"}\n' | PATH="$FIXTURE/sim_bin:$PATH" sh "$FIXTURE/sim_rpcd_test.sh" call savePackage)
+printf '%s' "$sp_ok" | grep -q '"status":"success"'
+grep -qx 'RENEW_PKG=SD135' "$FIXTURE/sim_etc/sms_schedule_state.dat"
+grep -qx 'RENEW_DEST=191' "$FIXTURE/sim_etc/sms_schedule_state.dat"
+
+# When RENEW_LOCK is held, savePackage MUST return error and NOT mutate previous atomic pair
+( flock -x 8; sleep 8 ) 8>"$FIXTURE/sim_lock/renew.lock" &
+rhold=$!
+sleep 0.2 2>/dev/null || sleep 1
+sp_busy=$(printf '{"package":"BROKEN","dest":"888"}\n' | PATH="$FIXTURE/sim_bin:$PATH" sh "$FIXTURE/sim_rpcd_test.sh" call savePackage)
+kill "$rhold" 2>/dev/null || true
+wait "$rhold" 2>/dev/null || true
+printf '%s' "$sp_busy" | grep -q '"status":"error"'
+grep -qx 'RENEW_PKG=SD135' "$FIXTURE/sim_etc/sms_schedule_state.dat"
+grep -qx 'RENEW_DEST=191' "$FIXTURE/sim_etc/sms_schedule_state.dat"
+
+# S02-1 & S02-2: Direct Multi-SIM renew Phase 3 card binding, retained watchdog lock, and rc=75 retry
+mkdir -p "$FIXTURE/r_sys/class/net/wwanA" "$FIXTURE/r_sys/class/net/wwanB" \
+         "$FIXTURE/r_sys/class/tty/ttyB" \
+         "$FIXTURE/r_sys/devices/usb1/1-2/1-2:1.4" "$FIXTURE/r_sys/devices/usb1/1-3/1-3:1.2" "$FIXTURE/r_sys/devices/usb1/1-3/1-3:1.4" \
+         "$FIXTURE/r_tmp" "$FIXTURE/r_etc" "$FIXTURE/r_lock" "$FIXTURE/r_run" "$FIXTURE/r_bin"
+printf '2c7c\n' > "$FIXTURE/r_sys/devices/usb1/1-2/idVendor"
+printf '0801\n' > "$FIXTURE/r_sys/devices/usb1/1-2/idProduct"
+printf '1\n' > "$FIXTURE/r_sys/devices/usb1/1-2/busnum"
+printf '2\n' > "$FIXTURE/r_sys/devices/usb1/1-2/devnum"
+printf '0e8d\n' > "$FIXTURE/r_sys/devices/usb1/1-3/idVendor"
+printf '7127\n' > "$FIXTURE/r_sys/devices/usb1/1-3/idProduct"
+printf '1\n' > "$FIXTURE/r_sys/devices/usb1/1-3/busnum"
+printf '3\n' > "$FIXTURE/r_sys/devices/usb1/1-3/devnum"
+ln -s "$FIXTURE/r_sys/devices/usb1/1-2/1-2:1.4" "$FIXTURE/r_sys/class/net/wwanA/device"
+ln -s "$FIXTURE/r_sys/devices/usb1/1-3/1-3:1.4" "$FIXTURE/r_sys/class/net/wwanB/device"
+ln -s "$FIXTURE/r_sys/devices/usb1/1-3/1-3:1.2" "$FIXTURE/r_sys/class/tty/ttyB/device"
+touch "$FIXTURE/r_tmp/ttyB"
+printf '8984048000000000001\n' > "$FIXTURE/r_etc/allowed_iccids.dat"
+printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
+cat > "$FIXTURE/r_tmp/duydoan5g_modem_meta_duydoan_5g" << EOF
+META_IFACE='duydoan_5g'
+META_IFNAME='wwanA'
+META_SLOT='usb:1-2'
+EOF
+cat > "$FIXTURE/r_tmp/duydoan5g_modem_meta_wwan_b" << EOF
+META_IFACE='wwan_b'
+META_IFNAME='wwanB'
+META_SLOT='usb:1-3'
+EOF
+printf '%s\n' "$FIXTURE/r_tmp/ttyB" > "$FIXTURE/r_tmp/custom_at_port"
+cat > "$FIXTURE/r_bin/uci" << 'EOF'
+#!/bin/sh
+case "$*" in
+    *show\ network*) printf "network.duydoan_5g.proto='duydoan5g'\nnetwork.wwan_b.proto='duydoan5g'\n" ;;
+    *.disabled*) echo 0 ;;
+    *.auto*) echo 1 ;;
+esac
+EOF
+cat > "$FIXTURE/r_bin/ubus" << EOF
+#!/bin/sh
+_lk=0
+if [ -e "$FIXTURE/r_lock/doanduy_sms_renew.lock" ] && ! ( flock -x -n 6 2>/dev/null ) 6>>"$FIXTURE/r_lock/doanduy_sms_renew.lock"; then _lk=1; fi
+printf '%s|lock=%s\n' "\$*" "\$_lk" >> "$FIXTURE/r_ubus_log"
+case "\$*" in
+    *duydoan_5g\ status*) printf '{"up":true,"pending":false,"autostart":true,"l3_device":"wwanA"}\n' ;;
+    *wwan_b\ down*) printf '0\n' > "$FIXTURE/r_b_up"; date +%s > "$FIXTURE/r_run/duydoan5g_teardown_done_wwan_b" ;;
+    *wwan_b\ up*) printf '1\n' > "$FIXTURE/r_b_up"; rm -f "$FIXTURE/r_run/duydoan5g_teardown_done_wwan_b" ;;
+    *wwan_b\ status*)
+        if [ "\$(cat "$FIXTURE/r_b_up" 2>/dev/null || echo 1)" = "1" ]; then
+            printf '{"up":true,"pending":false,"autostart":true,"l3_device":"wwanB"}\n'
+        else
+            printf '{"up":false,"pending":false,"autostart":false}\n'
+        fi ;;
+esac
+EOF
+cp "$FIXTURE/sim_bin/jsonfilter" "$FIXTURE/r_bin/jsonfilter"
+cat > "$FIXTURE/r_bin/ip" << 'EOF'
+#!/bin/sh
+printf '    inet 10.20.30.40/24\n'
+EOF
+cat > "$FIXTURE/r_bin/mock_lua_sender" << EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$FIXTURE/r_lua_calls"
+case "\$*" in
+    *"--at AT+ICCID"*) echo "+ICCID: 8984048000000000001"; echo "OK"; exit 0 ;;
+    *"--at AT+CFUN=4"*)
+        if [ "\${MOCK_CFUN4_ERR:-0}" = "1" ]; then echo "ERROR"; exit 3; fi
+        echo "OK"; exit 0 ;;
+    *"--at AT+CFUN=1"*) echo "OK"; exit 0 ;;
+    *"--send 191 5G150N"*)
+        cnt=\$(cat "$FIXTURE/r_p1_cnt" 2>/dev/null || echo 0)
+        cnt=\$((cnt + 1))
+        printf '%s\n' "\$cnt" > "$FIXTURE/r_p1_cnt"
+        if [ "\$cnt" -eq 1 ]; then exit 75; fi
+        echo "sms sent: +CMGS: 1 ts=\$(date +%s)"
+        exit 0 ;;
+    *"--send 191 Y"*)
+        echo "sms sent: +CMGS: 2 ts=\$(date +%s)"
+        exit 0 ;;
+esac
+exit 0
+EOF
+cat > "$FIXTURE/r_bin/modem_lock_run" << 'EOF'
+#!/bin/sh
+exec "$@"
+EOF
+chmod +x "$FIXTURE/r_bin/"*
+mkdir -p "$FIXTURE/r_proc"
+sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
+    -e "s|^export PATH=.*|export PATH=$FIXTURE/r_bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
+    -e "s|/etc/config/|$FIXTURE/r_etc/|g" \
+    -e "s|/etc/crontabs|$FIXTURE/r_crontabs|g" \
+    -e "s|/var/lock/daily_vip_renew.lock|$FIXTURE/r_lock/renew.lock|g" \
+    -e "s|/var/lock/modem_at.lock|$FIXTURE/r_lock/modem_at.lock|g" \
+    -e "s|/usr/bin/read_pcie_sms.lua|$FIXTURE/r_bin/mock_lua_sender|g" \
+    -e 's|\[ -x /usr/bin/doanduy-modem-port \]|false|g' \
+    -e 's|/dev/tty\*)|*/tty*)|' \
+    -e 's|\[ -c "\$custom_p" \]|[ -e "$custom_p" ]|g' \
+    -e 's|\[ -c "\$port" \]|[ -e "$port" ]|g' \
+    -e 's|\[ ! -c "\$port" \]|[ ! -e "$port" ]|g' \
+    -e 's|\[ -n "\$p" \] && \[ -c "\$p" \]|[ -n "$p" ] \&\& [ -e "$p" ]|g' "$RENEW_SH" > "$FIXTURE/r_renew_e2e.sh"
+
+# Run end-to-end: attempt 1 returns rc=75 (retried cleanly!), sends PKG + Y, keeps owned doanduy_sms_renew.lock (lock=1) during Phase 3, bounces ONLY wwan_b!
+PATH="$FIXTURE/r_bin:$PATH" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+    SMS_LOCK_RETRY_DELAY=0 SMS_CONFIRM_DELAY=0 SMS_POST_Y_DELAY=0 SMS_CFUN_GAP=0 SMS_POST_CFUN_DELAY=0 SMS_IP_WAIT=1 \
+    sh "$FIXTURE/r_renew_e2e.sh" --manual
+# Verify PKG retried after rc=75 and succeeded, then Y sent, then CFUN 4/1 with --expect-sysfs
+[ "$(cat "$FIXTURE/r_p1_cnt")" -eq 2 ]
+grep -q -- '--send 191 Y' "$FIXTURE/r_lua_calls"
+grep -q -- '--expect-sysfs .*/1-3/1-3:1.2 --at AT+CFUN=4' "$FIXTURE/r_lua_calls"
+grep -q -- '--expect-sysfs .*/1-3/1-3:1.2 --at AT+CFUN=1' "$FIXTURE/r_lua_calls"
+# Verify Phase 3 bounced ONLY wwan_b while owned doanduy_sms_renew.lock was HELD (lock=1), NEVER touched duydoan_5g, and released lock after exit!
+grep -q 'call network.interface.wwan_b down|lock=1' "$FIXTURE/r_ubus_log"
+grep -q 'call network.interface.wwan_b up|lock=1' "$FIXTURE/r_ubus_log"
+! grep -q 'network.interface.duydoan_5g down' "$FIXTURE/r_ubus_log"
+( flock -x -n 6 2>/dev/null ) 6>>"$FIXTURE/r_lock/doanduy_sms_renew.lock"
+grep -q '"sms_status":"submitted"' "$FIXTURE/r_tmp/last_renew_success.json"
+grep -q '"cfun_ack":"both_ok"' "$FIXTURE/r_tmp/last_renew_success.json"
+grep -q '"ip_recovered":true' "$FIXTURE/r_tmp/last_renew_success.json"
+grep -q '"radio_status":"recovered"' "$FIXTURE/r_tmp/last_renew_success.json"
+grep -q '"radio_iface":"wwan_b"' "$FIXTURE/r_tmp/last_renew_success.json"
+
+# Item #11: When AT+CFUN=4 returns ERROR (exit 3) and IP returns after ubus up, cfun_ack=cfun4_failed and radio_status MUST NOT be recovered!
+rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_p1_cnt"
+printf '2\n' > "$FIXTURE/r_p1_cnt"
+printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
+MOCK_CFUN4_ERR=1 PATH="$FIXTURE/r_bin:$PATH" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+    SMS_LOCK_RETRY_DELAY=0 SMS_CONFIRM_DELAY=0 SMS_POST_Y_DELAY=0 SMS_CFUN_GAP=0 SMS_POST_CFUN_DELAY=0 SMS_IP_WAIT=1 \
+    sh "$FIXTURE/r_renew_e2e.sh" --manual
+grep -q '"cfun_ack":"cfun4_failed"' "$FIXTURE/r_tmp/last_renew_success.json"
+grep -q '"ip_recovered":true' "$FIXTURE/r_tmp/last_renew_success.json"
+grep -q '"radio_status":"cfun4_failed"' "$FIXTURE/r_tmp/last_renew_success.json"
+
+# S02-2: Persistent rc=75 on Phase 1 marks failed (does NOT trip duplicate guard); ambiguous rc=124 marks uncertain!
+cat > "$FIXTURE/r_bin/mock_lua_sender" << 'EOF'
+#!/bin/sh
+case "$*" in
+    *"--at AT+ICCID"*) echo "+ICCID: 8984048000000000001"; echo "OK"; exit 0 ;;
+    *"--send 191 5G150N"*) exit "${MOCK_SEND_RC:-75}" ;;
+esac
+exit 0
+EOF
+chmod +x "$FIXTURE/r_bin/mock_lua_sender"
+rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"*
+printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
+p75_rc=0
+MOCK_SEND_RC=75 PATH="$FIXTURE/r_bin:$PATH" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+    SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p75_rc=$?
+[ "$p75_rc" -eq 75 ]
+grep -qx 'LAST_TX_PHASE=failed' "$FIXTURE/r_etc/sms_schedule_state.dat"
+! grep -qx 'LAST_TX_PHASE=uncertain' "$FIXTURE/r_etc/sms_schedule_state.dat"
+
+rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"*
+printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
+p124_rc=0
+MOCK_SEND_RC=124 PATH="$FIXTURE/r_bin:$PATH" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+    SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p124_rc=$?
+[ "$p124_rc" -ne 0 ]
+grep -qx 'LAST_TX_PHASE=uncertain' "$FIXTURE/r_etc/sms_schedule_state.dat"
+
+# S02-4 & Item #9 & #12: luci.sms-status deleteSingleSMS rejects MT, empty storage, missing modem_id, missing fingerprint, renewal lock, and modem_id mismatch
+SMS_RPCD="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
+    -e "s|/usr/bin/read_pcie_sms.lua|$FIXTURE/r_bin/mock_lua_sender|g" \
+    -e 's|\[ -x /usr/bin/doanduy-modem-port \]|false|g' \
+    -e 's|\[ -c "\$custom_p" \]|[ -e "$custom_p" ]|g' \
+    -e 's|\[ ! -c "\$port" \]|[ ! -e "$port" ]|g' \
+    -e "s|/sys/class/|$FIXTURE/r_sys/class/|g" "$SMS_RPCD" > "$FIXTURE/sms_rpcd_test.sh"
+del_mt=$(printf '{"indices":"7","storage":"MT","modem_id":"/sys/x","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+printf '%s' "$del_mt" | grep -q '"success":false'
+printf '%s' "$del_mt" | grep -q 'aggregate_store_delete_unsupported'
+del_empty=$(printf '{"indices":"7","storage":"","modem_id":"/sys/x","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+printf '%s' "$del_empty" | grep -q '"success":false'
+printf '%s' "$del_empty" | grep -q 'invalid_storage'
+del_nomid=$(printf '{"indices":"7","storage":"SM","modem_id":"","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+printf '%s' "$del_nomid" | grep -q 'missing_modem_identity'
+del_nofp=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/x","fingerprint":""}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+printf '%s' "$del_nofp" | grep -q 'missing_fingerprint'
+del_noic=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/devices/wrong_card","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+printf '%s' "$del_noic" | grep -q '"success":false'
+printf '%s' "$del_noic" | grep -q 'missing_sim_identity'
+del_mm=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/devices/wrong_card","iccid":"8984048000000000001","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+printf '%s' "$del_mm" | grep -q '"success":false'
+printf '%s' "$del_mm" | grep -q 'modem_identity_mismatch'
+# Held renewal lock rejects fetchSMSNow cleanly without deleting renewal lock!
+( flock -x 7; sleep 5 ) 7>"$FIXTURE/r_lock/doanduy_sms_renew.lock" &
+sms_rh=$!
+sleep 0.2 2>/dev/null || sleep 1
+f_busy=$(PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call fetchSMSNow < /dev/null)
+kill "$sms_rh" 2>/dev/null || true; wait "$sms_rh" 2>/dev/null || true
+printf '%s' "$f_busy" | grep -q 'renewal_in_progress'
+
+# S02-4 & Item #12: tab_sms.js Node test — structured v2 JSON enforces MT disabled, SM/ME passes modem_id+iccid+fingerprint+backend, legacy text is read-only
+if command -v node >/dev/null 2>&1; then
+    node - "$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sms.js" << 'NODEEOF'
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const fnMatch = src.match(/function parseAndRenderSMS[\s\S]*?\n\}\n/);
+if (!fnMatch) { console.error('parseAndRenderSMS not found'); process.exit(1); }
+const calls = [];
+const sandbox = {
+  E: (tag, attrs, children) => ({ tag, attrs: attrs || {}, children: Array.isArray(children) ? children : (children !== undefined ? [children] : []) }),
+  confirm: () => true,
+  callDeleteSingleSMS: (ids, st, mid, ic, fp, be) => { calls.push({ ids, st, mid, ic, fp, be }); return Promise.resolve({ success: true }); },
+  callFetchSMS: () => Promise.resolve({ inbox: '', modem_id: '' }),
+  ui: { addNotification: () => {} },
+  document: { getElementById: () => null }
+};
+vm.createContext(sandbox);
+vm.runInContext(fnMatch[0], sandbox);
+function findButtons(nodes, out = []) {
+  for (const n of nodes) {
+    if (!n || typeof n !== 'object') continue;
+    if (n.tag === 'button') out.push(n);
+    if (n.children) findButtons(n.children, out);
+  }
+  return out;
+}
+// 1. Structured v2 MT entry: delete button MUST be disabled
+const mtV2 = { version: 2, backend: 'at', modem_id: 'sysfs-card-b', iccid: '8984048000000000001', messages: [
+  { indices: '7', store: 'MT', backend: 'at', from: '191', datetime: '26/12/07 01:00:00', utc_epoch: 100, body: 'Hello MT', fingerprint: '1122334455667788' }
+]};
+const mtBtns = findButtons(sandbox.parseAndRenderSMS(mtV2, 'sysfs-card-b'));
+if (!mtBtns.find(b => b.attrs.disabled === true)) { console.error('Expected disabled delete button for MT entry'); process.exit(1); }
+// 2. Structured v2 SM QMI entry: delete button enabled and passes exact indices, SM, modem_id, iccid, fingerprint, backend='qmi'
+const smV2 = { version: 2, backend: 'qmi', modem_id: 'sysfs-card-b', iccid: '8984048000000000001', messages: [
+  { indices: '3,4', store: 'SM', backend: 'qmi', from: '191', datetime: '26/12/07 01:00:00', utc_epoch: 200, body: 'Hello SM', fingerprint: 'aabbccdd11223344' }
+]};
+const smDel = findButtons(sandbox.parseAndRenderSMS(smV2, 'sysfs-card-b')).find(b => String(b.children).includes('Xóa'));
+if (!smDel || smDel.attrs.disabled) { console.error('SM structured delete button should be enabled'); process.exit(1); }
+smDel.attrs.click({});
+if (calls.length !== 1 || calls[0].ids !== '3,4' || calls[0].st !== 'SM' || calls[0].mid !== 'sysfs-card-b' || calls[0].ic !== '8984048000000000001' || calls[0].fp !== 'aabbccdd11223344' || calls[0].be !== 'qmi') {
+  console.error('Unexpected SM structured delete call:', calls); process.exit(1);
+}
+// 3. Legacy plain-text inbox (no structured v2): MUST be read-only (delete disabled!)
+const legBtns = findButtons(sandbox.parseAndRenderSMS('[ THẺ SIM (SM) ]\nMSG: 3\nFrom: 191\nDate/Time: 26/12/07 01:00:00\nLegacy text', 'sysfs-card-b'));
+if (!legBtns.find(b => b.attrs.disabled === true) || legBtns.some(b => !b.attrs.disabled && String(b.children).includes('Xóa'))) {
+  console.error('Legacy plain-text SMS must not have active delete button'); process.exit(1);
+}
+NODEEOF
+fi
+
+echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, and structured SMS delete guard tests."

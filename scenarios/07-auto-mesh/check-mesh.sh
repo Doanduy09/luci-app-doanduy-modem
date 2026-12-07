@@ -332,4 +332,73 @@ grep -q 'is_r1_lan_tunnel_active && return 0' "$auto_mesh"
 grep -q '172.31.252.2' "$auto_mesh"
 grep -q '172.31.252.2' "$mesh_rpcd"
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, and cross-mesh SmartHome/Voice checks."
+# Case 6: Fresh install generates random per-cluster key (never repo DEFAULT_MESH_KEY) + live migration guard
+evsw_lua="$mod_dir/root/usr/libexec/doanduy_evsw_watch.lua"
+if command -v luac5.1 >/dev/null 2>&1; then
+  luac5.1 -p "$evsw_lua"
+fi
+! grep -q 'etype == 5 and (ecode == 265 or ecode == 256)' "$evsw_lua"
+grep -q 'SW_MAX = 16' "$evsw_lua"
+grep -q 'gen_random_mesh_key' "$auto_mesh"
+grep -q 'has_existing_active_backhaul' "$auto_mesh"
+! grep -q '\[ -z "\$CFG_KEY" \] && CFG_KEY="\$DEFAULT_MESH_KEY"' "$auto_mesh"
+
+sed -n '/^gen_random_mesh_key() {$/,/^# Tìm netdev interface/p' "$auto_mesh" | sed '$d' > "$fixture/fn_key.sh"
+. "$fixture/fn_key.sh"
+MESH_UCI="doanduy_mesh"
+DEFAULT_MESH_SSID="DOANDUY_MESH"
+DEFAULT_MESH_KEY="DoanduyMesh@2026!Sec"
+DEFAULT_NODE_IP="192.168.1.10"
+_gen_k=$(gen_random_mesh_key)
+[ -n "$_gen_k" ]
+[ "$_gen_k" != "$DEFAULT_MESH_KEY" ]
+[ "${#_gen_k}" -ge 20 ]
+! is_shared_default_key "$_gen_k"
+is_shared_default_key "$DEFAULT_MESH_KEY"
+is_shared_default_key ""
+
+# Case 7: ZX7981PD Controller (192.168.2.1 behind WAN 192.168.1.1) reports master_ip=192.168.2.1 & ignores WAN ARP 192.168.1.10
+sed -n '/^get_mesh_peers_json() {$/,/^enter_auto_idle() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_status.sh"
+sed -i "s|/tmp/mesh_node_info.json|$fixture/mesh_node_info.json|g; s|/www/mesh_node_info.json|$fixture/www_node_info.json|g; s|/www/mesh_topology.json|$fixture/www_topo.json|g" "$fixture/fn_status.sh"
+. "$fixture/fn_status.sh"
+CACHE_FILE="$fixture/zx_status.json"
+IDLE_FLAG_FILE="$fixture/zx_idle"
+PAIR_UNTIL_FILE="$fixture/zx_pair"
+MESH_ARP_FILE="$fixture/zx_arp"
+cat > "$MESH_ARP_FILE" << 'ARP_EOF'
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.1.10     0x1         0x2         aa:bb:cc:dd:ee:10     *        eth1
+192.168.1.1      0x1         0x2         aa:bb:cc:dd:ee:01     *        eth1
+ARP_EOF
+get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE=auto; CFG_SSID=DOANDUY_MESH; CFG_KEY="$_gen_k"; CFG_RELAY_AP=0; CFG_PREFER_RELAY=0; }
+get_active_role() { echo controller; }
+get_pairing_remaining() { echo 0; }
+get_best_mesh_radio() { echo radio1; }
+get_node_ip() { echo 192.168.2.1; }
+get_upstream_gateway() { echo 192.168.1.1; }
+get_local_mesh_ap_bssid() { echo "AA:BB:CC:DD:EE:21"; }
+get_local_uplink_info() { echo "||"; }
+check_direct_internet() { return 0; }
+export_mesh_lan_hosts_json() { :; }
+get_wifi_summary_json() { echo '{"sync_mode":"master"}'; }
+clear_mesh_mgmt_aliases() { :; }
+update_mesh_led() { :; }
+json_esc() { printf '%s' "$1"; }
+uci() {
+  case "$*" in
+    "-q get network.lan.ipaddr") echo "192.168.2.1" ;;
+    "-q get wireless.radio1.channel") echo "36" ;;
+    "-q get wireless.radio1.htmode") echo "HE160" ;;
+    "-q get system.@system[0].hostname") echo "ZX7981PD" ;;
+  esac
+}
+ubus() { echo '{"l3_device":"br-lan"}'; }
+jsonfilter() { echo "br-lan"; }
+iw() { :; }
+ip() { :; }
+refresh_status_cache
+grep -q '"master_ip": "192.168.2.1"' "$CACHE_FILE"
+grep -q '"peer_count": 0' "$CACHE_FILE"
+grep -q '"peers": \[\]' "$CACHE_FILE"
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, and cross-mesh checks."

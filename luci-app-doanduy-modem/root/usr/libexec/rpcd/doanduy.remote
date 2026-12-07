@@ -1,7 +1,7 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part4-rpcd-remote | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Universal Remote Access (Tailscale, Safe WAN Port, Tunnel) RPCD Backend
-. /usr/share/libubox/jshn.sh
+. "${DOANDUY_JSHN_SH:-/usr/share/libubox/jshn.sh}"
 
 VAULT_FILE="/etc/config/doanduy_vault"
 SECRETS_FILE="/etc/config/router_secrets.conf"
@@ -9,7 +9,7 @@ PERS_VAULT="/etc/config/personal_vault.conf"
 
 has_root_password() {
 	local h
-	h=$(awk -F: '$1=="root"{print $2}' /etc/shadow 2>/dev/null)
+	h=$(awk -F: '$1=="root"{print $2}' "${DOANDUY_SHADOW_FILE:-/etc/shadow}" 2>/dev/null)
 	case "$h" in
 		""|"!"|"*"|"!!"|"x") return 1 ;;
 		*) return 0 ;;
@@ -249,29 +249,180 @@ UCODE_TS_KEY
 						echo '{"success":false,"message":"Bắt buộc đặt mật khẩu root trong Hệ thống -> Quản trị trước khi mở cổng WAN!"}'
 						exit 0
 					fi
-					uci -q set "firewall.${rname}=rule"
-					uci -q set "firewall.${rname}.name=DOANDUY-Allow-${label}-WAN"
-					uci -q set "firewall.${rname}.src=wan"
-					uci -q set "firewall.${rname}.proto=tcp"
-					uci -q set "firewall.${rname}.dest_port=${port}"
-					uci -q set "firewall.${rname}.target=ACCEPT"
-					uci -q set "firewall.${rname}.enabled=1"
-					if ! uci commit firewall 2>/dev/null || ! /etc/init.d/firewall reload >/dev/null 2>&1; then
-						uci -q revert firewall 2>/dev/null
-						echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi mở cổng WAN!"}'
+				fi
+				fw_init="${DOANDUY_FIREWALL_INIT:-/etc/init.d/firewall}"
+				fw_lock="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
+				mkdir -p "$(dirname "$fw_lock")" 2>/dev/null || true
+				exec 9>"$fw_lock"
+				if command -v flock >/dev/null 2>&1; then
+					_fl_i=0
+					while ! flock -x -n 9 2>/dev/null; do
+						_fl_i=$((_fl_i + 1))
+						if [ "$_fl_i" -ge 15 ]; then
+							echo '{"success":false,"code":"firewall_busy","message":"Tường lửa đang được cập nhật bởi tiến trình khác — vui lòng thử lại!"}'
+							exit 0
+						fi
+						sleep 1
+					done
+				fi
+				# Isolated UCI transaction directory so we NEVER call package-wide `uci revert firewall`
+				uci_tx_dir=$(mktemp -d /tmp/dd_fw_tx.XXXXXX 2>/dev/null || true)
+				if [ -z "$uci_tx_dir" ] || [ ! -d "$uci_tx_dir" ]; then
+					echo '{"success":false,"message":"Không thể tạo giao dịch UCI tạm cho tường lửa!"}'
+					exit 0
+				fi
+				# Snapshot COMPLETE committed owned section (all options & lists) via isolated read
+				snap_file="${uci_tx_dir}/snap.uci"
+				prev_exists=0
+				prev_type=""
+				uci -t "$uci_tx_dir" -q export firewall 2>/dev/null | awk -v sec="$rname" '
+					BEGIN { in_sec = 0 }
+					/^config[ \t]+/ {
+						in_sec = 0
+						line = $0
+						sub(/^config[ \t]+/, "", line)
+						split(line, a, /[ \t]+/)
+						t = a[1]
+						n = a[2]
+						gsub(/^[\x27"]|[\x27"]$/, "", n)
+						if (n == sec) {
+							in_sec = 1
+							printf "T\t%s\n", t
+						}
+						next
+					}
+					in_sec && /^[ \t]*(option|list)[ \t]+/ {
+						line = $0
+						sub(/^[ \t]+/, "", line)
+						kind = (substr(line, 1, 4) == "list") ? "L" : "O"
+						sub(/^(option|list)[ \t]+/, "", line)
+						sp = index(line, " ")
+						if (sp == 0) sp = index(line, "\t")
+						if (sp > 1) {
+							k = substr(line, 1, sp - 1)
+							v = substr(line, sp + 1)
+							sub(/^[ \t]+/, "", v)
+							printf "%s\t%s\t%s\n", kind, k, v
+						}
+					}
+				' > "$snap_file"
+				if [ -s "$snap_file" ]; then
+					prev_exists=1
+					prev_type=$(awk -F'\t' '$1=="T"{print $2; exit}' "$snap_file")
+				else
+					# Fallback for minimal environments without `uci export`: read via `uci show`
+					if prev_type=$(uci -t "$uci_tx_dir" -q get "firewall.${rname}" 2>/dev/null) && [ -n "$prev_type" ]; then
+						prev_exists=1
+						printf 'T\t%s\n' "$prev_type" > "$snap_file"
+						uci -t "$uci_tx_dir" -q show "firewall.${rname}" 2>/dev/null | awk -v pref="firewall.${rname}." '
+							index($0, pref) == 1 {
+								rest = substr($0, length(pref) + 1)
+								eq = index(rest, "=")
+								if (eq > 1) {
+									k = substr(rest, 1, eq - 1)
+									v = substr(rest, eq + 1)
+									printf "O\t%s\t%s\n", k, v
+								}
+							}
+						' >> "$snap_file"
+					fi
+				fi
+				restore_wan_rule() {
+					local rb_dir="" _kind="" _k="" _v="" _batch=""
+					rb_cfg=0
+					rb_ok=0
+					rb_dir=$(mktemp -d /tmp/dd_fw_rb.XXXXXX 2>/dev/null || true)
+					[ -n "$rb_dir" ] && [ -d "$rb_dir" ] || return 1
+					_batch="${rb_dir}/restore.batch"
+					printf 'delete firewall.%s\n' "$rname" > "$_batch"
+					if [ "$prev_exists" = "1" ]; then
+						printf 'set firewall.%s=%s\n' "$rname" "${prev_type:-rule}" >> "$_batch"
+						while IFS='	' read -r _kind _k _v; do
+							case "$_kind" in
+								O) printf 'set firewall.%s.%s=%s\n' "$rname" "$_k" "$_v" >> "$_batch" ;;
+								L) printf 'add_list firewall.%s.%s=%s\n' "$rname" "$_k" "$_v" >> "$_batch" ;;
+							esac
+						done < "$snap_file"
+					fi
+					if uci -t "$rb_dir" batch < "$_batch" >/dev/null 2>&1 && uci -t "$rb_dir" commit firewall 2>/dev/null; then
+						rb_cfg=1
+						if "$fw_init" reload >/dev/null 2>&1; then
+							rb_ok=1
+						fi
+					fi
+					rm -rf "$rb_dir" 2>/dev/null || true
+				}
+				if [ "$en" = "1" ] || [ "$en" = "true" ]; then
+					uci -t "$uci_tx_dir" -q delete "firewall.${rname}" 2>/dev/null || true
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}=rule"
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}.name=DOANDUY-Allow-${label}-WAN"
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}.src=wan"
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}.proto=tcp"
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}.dest_port=${port}"
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}.target=ACCEPT"
+					uci -t "$uci_tx_dir" -q set "firewall.${rname}.enabled=1"
+					if ! uci -t "$uci_tx_dir" commit firewall 2>/dev/null; then
+						rm -rf "$uci_tx_dir" 2>/dev/null || true
+						json_init
+						json_add_boolean "success" 0
+						json_add_boolean "rollback_applied" 1
+						json_add_boolean "config_restored" 1
+						json_add_string "message" "Lỗi lưu cấu hình tường lửa khi mở cổng WAN (đã hủy giao dịch an toàn)!"
+						json_dump
 						exit 0
 					fi
+					if ! "$fw_init" reload >/dev/null 2>&1; then
+						restore_wan_rule
+						rm -rf "$uci_tx_dir" 2>/dev/null || true
+						json_init
+						json_add_boolean "success" 0
+						json_add_boolean "rollback_applied" "$rb_ok"
+						json_add_boolean "config_restored" "$rb_cfg"
+						if [ "$rb_ok" = "1" ]; then
+							json_add_string "message" "Lỗi nạp lại tường lửa khi mở cổng WAN — đã khôi phục đầy đủ & nạp lại quy tắc cũ an toàn!"
+						elif [ "$rb_cfg" = "1" ]; then
+							json_add_string "message" "Lỗi nạp lại tường lửa khi mở cổng WAN — đã khôi phục tệp cấu hình cũ nhưng nạp lại tường lửa vẫn lỗi!"
+						else
+							json_add_string "message" "Lỗi nạp lại tường lửa khi mở cổng WAN và không thể tự khôi phục cấu hình cũ!"
+						fi
+						json_dump
+						exit 0
+					fi
+					rm -rf "$uci_tx_dir" 2>/dev/null || true
 					json_init
 					json_add_boolean "success" 1
 					json_add_string "message" "Đã MỞ cổng $port ($label) từ WAN."
 					json_dump
 				else
-					uci -q delete "firewall.${rname}"
-					if ! uci commit firewall 2>/dev/null || ! /etc/init.d/firewall reload >/dev/null 2>&1; then
-						uci -q revert firewall 2>/dev/null
-						echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi đóng cổng WAN!"}'
+					uci -t "$uci_tx_dir" -q delete "firewall.${rname}" 2>/dev/null || true
+					if ! uci -t "$uci_tx_dir" commit firewall 2>/dev/null; then
+						rm -rf "$uci_tx_dir" 2>/dev/null || true
+						json_init
+						json_add_boolean "success" 0
+						json_add_boolean "rollback_applied" 1
+						json_add_boolean "config_restored" 1
+						json_add_string "message" "Lỗi lưu cấu hình tường lửa khi đóng cổng WAN (đã hủy giao dịch an toàn)!"
+						json_dump
 						exit 0
 					fi
+					if ! "$fw_init" reload >/dev/null 2>&1; then
+						restore_wan_rule
+						rm -rf "$uci_tx_dir" 2>/dev/null || true
+						json_init
+						json_add_boolean "success" 0
+						json_add_boolean "rollback_applied" "$rb_ok"
+						json_add_boolean "config_restored" "$rb_cfg"
+						if [ "$rb_ok" = "1" ]; then
+							json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN — đã khôi phục đầy đủ & nạp lại quy tắc cũ!"
+						elif [ "$rb_cfg" = "1" ]; then
+							json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN — đã khôi phục tệp cấu hình cũ nhưng nạp lại tường lửa vẫn lỗi!"
+						else
+							json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN và không thể tự khôi phục cấu hình cũ!"
+						fi
+						json_dump
+						exit 0
+					fi
+					rm -rf "$uci_tx_dir" 2>/dev/null || true
 					json_init
 					json_add_boolean "success" 1
 					json_add_string "message" "Đã ĐÓNG cổng $label từ WAN."

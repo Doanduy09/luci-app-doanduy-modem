@@ -142,4 +142,213 @@ if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
     set -- at
     . "'"$fixture/port_test.sh"'"
 '; then exit 1; fi
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, and missing-policy tests.'
+
+# S01-6: doanduy-modem-port qmi must validate physical parent against data link (reject stale cross-card QMI node!)
+mkdir -p "$fixture/sys/devices/usb2/2-1/2-1:1.4/usbmisc/cdc-wdm0" \
+         "$fixture/sys/devices/usb2/2-2/2-2:1.4/usbmisc/cdc-wdm1" \
+         "$fixture/sys/class/usbmisc"
+touch "$fixture/sys/devices/usb2/2-2/idVendor" "$fixture/sys/devices/usb2/2-2/idProduct" \
+      "$fixture/dev/cdc-wdm0" "$fixture/dev/cdc-wdm1"
+ln -s "$fixture/sys/devices/usb2/2-1/2-1:1.4" "$fixture/sys/devices/usb2/2-1/2-1:1.4/usbmisc/cdc-wdm0/device"
+ln -s "$fixture/sys/devices/usb2/2-2/2-2:1.4" "$fixture/sys/devices/usb2/2-2/2-2:1.4/usbmisc/cdc-wdm1/device"
+ln -s "$fixture/sys/devices/usb2/2-1/2-1:1.4/usbmisc/cdc-wdm0" "$fixture/sys/class/usbmisc/cdc-wdm0"
+ln -s "$fixture/sys/devices/usb2/2-2/2-2:1.4/usbmisc/cdc-wdm1" "$fixture/sys/class/usbmisc/cdc-wdm1"
+cat << MPQ1 > "$fixture/meta_duydoan_5g"
+META_IFACE='duydoan_5g'
+META_IFNAME='wwan0'
+META_DRV='qmi_wwan'
+META_MODE='cm_qmi'
+META_CTRL_DEV='$fixture/dev/cdc-wdm0'
+MPQ1
+resolved_qmi=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"l3_device\":\"wwan0\"}"; }
+    jsonfilter() { echo "wwan0"; }
+    set -- qmi
+    . "'"$fixture/port_test.sh"'"
+')
+[ "$resolved_qmi" = "$fixture/dev/cdc-wdm0" ]
+cat << MPQ2 > "$fixture/meta_duydoan_5g"
+META_IFACE='duydoan_5g'
+META_IFNAME='wwan0'
+META_DRV='qmi_wwan'
+META_MODE='cm_qmi'
+META_CTRL_DEV='$fixture/dev/cdc-wdm1'
+MPQ2
+if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"l3_device\":\"wwan0\"}"; }
+    jsonfilter() { echo "wwan0"; }
+    set -- qmi
+    . "'"$fixture/port_test.sh"'"
+'; then exit 1; fi
+
+# S03-1 & S03-2 & S01-4 & Round-2 (#14, #15): doanduy.rf immutable hardware identity, fail-closed durable backup, sendAT transport_rc & final terminal result
+rf_rpcd="$(dirname "$source_file")/doanduy.rf"
+mkdir -p "$fixture/rf_sys/class/tty/ttyCardA" "$fixture/rf_sys/class/tty/ttyCardB" "$fixture/rf_sys/class/tty/ttyNoSN" \
+         "$fixture/rf_sys/devices/usb1/1-1/1-1:1.2" "$fixture/rf_sys/devices/usb1/1-2/1-2:1.2" "$fixture/rf_sys/devices/usb1/1-3/1-3:1.2" \
+         "$fixture/rf_dev" "$fixture/rf_bin" "$fixture/rf_tmp" "$fixture/rf_etc"
+printf '2c7c\n' > "$fixture/rf_sys/devices/usb1/1-1/idVendor"
+printf '0801\n' > "$fixture/rf_sys/devices/usb1/1-1/idProduct"
+printf 'SN_CARD_A\n' > "$fixture/rf_sys/devices/usb1/1-1/serial"
+ln -s "$fixture/rf_sys/devices/usb1/1-1/1-1:1.2" "$fixture/rf_sys/class/tty/ttyCardA/device"
+printf '0e8d\n' > "$fixture/rf_sys/devices/usb1/1-2/idVendor"
+printf '7127\n' > "$fixture/rf_sys/devices/usb1/1-2/idProduct"
+printf 'SN_CARD_B\n' > "$fixture/rf_sys/devices/usb1/1-2/serial"
+ln -s "$fixture/rf_sys/devices/usb1/1-2/1-2:1.2" "$fixture/rf_sys/class/tty/ttyCardB/device"
+printf '2c7c\n' > "$fixture/rf_sys/devices/usb1/1-3/idVendor"
+printf '0801\n' > "$fixture/rf_sys/devices/usb1/1-3/idProduct"
+ln -s "$fixture/rf_sys/devices/usb1/1-3/1-3:1.2" "$fixture/rf_sys/class/tty/ttyNoSN/device"
+touch "$fixture/rf_dev/ttyCardA" "$fixture/rf_dev/ttyCardB" "$fixture/rf_dev/ttyNoSN"
+
+cat > "$fixture/rf_jshn.sh" << 'EOF'
+json_init() { _J=""; }
+json_add_string() { _J="${_J:+${_J},}\"$1\":\"$(printf '%s' "$2" | awk 'BEGIN{ORS=""}{gsub(/\\/,"\\\\");gsub(/"/,"\\\"");gsub(/\r/,"");if(NR>1)printf "\\n";printf "%s",$0}')\""; }
+json_add_int() { _J="${_J:+${_J},}\"$1\":${2:-0}"; }
+json_add_boolean() { [ "$2" = "1" ] || [ "$2" = "true" ] && _J="${_J:+${_J},}\"$1\":true" || _J="${_J:+${_J},}\"$1\":false"; }
+json_dump() { printf '{%s}\n' "$_J"; }
+EOF
+cat > "$fixture/rf_bin/jsonfilter" << 'EOF'
+#!/bin/sh
+python3 -c '
+import json, sys
+d = json.loads(sys.stdin.read() or "{}")
+k = sys.argv[2].lstrip("$@.")
+v = d.get(k, "")
+if v is not None: print(v)
+' "$@"
+EOF
+chmod +x "$fixture/rf_bin/jsonfilter"
+sed -e "s|/tmp/|$fixture/rf_tmp/|g" \
+    -e "s|\. /usr/share/libubox/jshn.sh|. $fixture/rf_jshn.sh|" \
+    -e 's|\[ -x /usr/bin/doanduy-modem-port \]|false|g' \
+    -e 's|sleep [0-9]*|:|g' \
+    -e 's|is_allowed_at_port() {|is_allowed_at_port() { [ -n "$1" ] \&\& [ -e "$1" ] \&\& return 0; return 1; }\n_unused_is_allowed() {|' \
+    -e 's|run_at() {|run_at() { rf_mock_at "$1" "$2"; }\n_unused_run_at() {|' \
+    -e 's|find_at_port() {|find_at_port() { printf "%s\\n" "$MOCK_RF_PORT"; }\n_unused_find_at_port() {|' "$rf_rpcd" > "$fixture/rf_test.sh"
+
+rf_run_call() {
+    local method="$1" payload="$2" orig_file="${3:-$fixture/rf_etc/original_imei.dat}"
+    printf '%s\n' "$payload" | PATH="$fixture/rf_bin:$PATH" WWAN_SYSFS="$fixture/rf_sys" WWAN_DEV_ROOT="$fixture/rf_dev" WWAN_LOCK_DIR="$fixture/rf_tmp" \
+        RF_AT_LOCK="$fixture/rf_tmp/at.lock" RF_ORIG_IMEI_FILE="$orig_file" \
+        MOCK_RF_PORT="$MOCK_RF_PORT" MOCK_AT_MODE="$MOCK_AT_MODE" sh -c '
+            rf_mock_at() {
+                case "$MOCK_AT_MODE:$2" in
+                    at_err:*) printf "AT+BAD\r\nERROR\r\n"; return 3 ;;
+                    at_cme:*) printf "AT+CPIN?\r\n+CME ERROR: 10\r\n"; return 3 ;;
+                    at_stale_ok:*) printf "OK\r\nPARTIAL_TRAILING\r\n"; return 4 ;;
+                    at_timeout:*) printf "AT+SLOW\r\n"; return 124 ;;
+                    at_ok:*) printf "ATI\r\n+CNEMIU: 0\r\nFM350-GL\r\nOK\r\n"; return 0 ;;
+                    at_empty:*) return 1 ;;
+                    card_a:ATI) printf "Quectel\r\nRM520N-GL\r\nOK\r\n"; return 0 ;;
+                    card_a:AT+CGSN) cat "'"$fixture/rf_tmp/imei_a"'" 2>/dev/null || echo "356938035643809"; return 0 ;;
+                    card_a:AT+EGMR=1,*) printf "%s\n" "$2" | grep -oE "[0-9]{15}" > "'"$fixture/rf_tmp/imei_a"'"; echo "OK"; return 0 ;;
+                    card_b:ATI) printf "+CNEMIU: 0\r\nFibocom Wireless Inc.\r\nFM350-GL\r\nOK\r\n"; return 0 ;;
+                    card_b:AT+CGSN) cat "'"$fixture/rf_tmp/imei_b"'" 2>/dev/null || echo "490154203237518"; return 0 ;;
+                    card_b:AT+EGMR*) printf "%s\n" "$2" | grep -oE "[0-9]{15}" > "'"$fixture/rf_tmp/imei_b"'"; echo "OK"; return 0 ;;
+                    card_nosn:ATI) printf "Quectel\r\nRM520N-GL\r\nOK\r\n"; return 0 ;;
+                    card_nosn:AT+CGSN) echo "356938035643809"; return 0 ;;
+                    card_nosn:AT+CGSN=0|card_nosn:AT+EGMR=0,5|card_nosn:AT!NVSERIAL?) echo "ERROR"; return 3 ;;
+                    card_nosn:AT+EGMR=1,*) echo "WROTE_NOSN" > "'"$fixture/rf_tmp/imei_nosn"'"; echo "OK"; return 0 ;;
+                    *) echo "OK"; return 0 ;;
+                esac
+            }
+            set -- call "'"$method"'"
+            . "'"$fixture/rf_test.sh"'"
+        '
+}
+
+# Item #15: sendAT distinguishes OK vs ERROR vs +CME ERROR vs stale-OK-not-final vs transport timeout vs empty
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"
+MOCK_AT_MODE=at_err
+r_err=$(rf_run_call sendAT '{"cmd":"AT+BAD"}')
+printf '%s' "$r_err" | grep -q '"success":false'
+printf '%s' "$r_err" | grep -q '"transport_ok":true'
+printf '%s' "$r_err" | grep -q '"transport_rc":3'
+printf '%s' "$r_err" | grep -q '"modem_ok":false'
+printf '%s' "$r_err" | grep -q 'ERROR'
+
+MOCK_AT_MODE=at_cme
+r_cme=$(rf_run_call sendAT '{"cmd":"AT+CPIN?"}')
+printf '%s' "$r_cme" | grep -q '"success":false'
+printf '%s' "$r_cme" | grep -q '"modem_ok":false'
+printf '%s' "$r_cme" | grep -q '+CME ERROR: 10'
+
+MOCK_AT_MODE=at_stale_ok
+r_stale=$(rf_run_call sendAT '{"cmd":"AT+TEST"}')
+printf '%s' "$r_stale" | grep -q '"success":false'
+printf '%s' "$r_stale" | grep -q '"modem_ok":false'
+printf '%s' "$r_stale" | grep -q '"terminal_status":"incomplete"'
+
+MOCK_AT_MODE=at_timeout
+r_to=$(rf_run_call sendAT '{"cmd":"AT+SLOW"}')
+printf '%s' "$r_to" | grep -q '"success":false'
+printf '%s' "$r_to" | grep -q '"transport_ok":false'
+printf '%s' "$r_to" | grep -q '"transport_rc":124'
+
+MOCK_AT_MODE=at_ok
+r_ok=$(rf_run_call sendAT '{"cmd":"ATI"}')
+printf '%s' "$r_ok" | grep -q '"success":true'
+printf '%s' "$r_ok" | grep -q '"transport_rc":0'
+printf '%s' "$r_ok" | grep -q '"modem_ok":true'
+
+MOCK_AT_MODE=at_empty
+r_emp=$(rf_run_call sendAT '{"cmd":"ATI"}')
+printf '%s' "$r_emp" | grep -q '"success":false'
+printf '%s' "$r_emp" | grep -q '"transport_ok":false'
+
+# S01-4 in doanduy.rf getStatus: FM350-GL extracted cleanly despite +CNEMIU: 0 URC
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"; MOCK_AT_MODE=card_b
+r_st_b=$(rf_run_call getStatus '{}')
+printf '%s' "$r_st_b" | grep -q '"model":"FM350-GL"'
+! printf '%s' "$r_st_b" | grep -q '+CNEMIU'
+
+# Item #14: Serial-less card with no immutable UID MUST refuse changeIMEI!
+MOCK_RF_PORT="$fixture/rf_dev/ttyNoSN"; MOCK_AT_MODE=card_nosn
+r_nosn=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}')
+printf '%s' "$r_nosn" | grep -q '"success":false'
+printf '%s' "$r_nosn" | grep -q '"code":"card_identity_unavailable"'
+[ ! -f "$fixture/rf_tmp/imei_nosn" ]
+
+# Item #14: Backup publication failure MUST abort changeIMEI BEFORE writing modem!
+mkdir -p "$fixture/rf_dir_as_file"
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
+r_bkfail=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}' "$fixture/rf_dir_as_file")
+printf '%s' "$r_bkfail" | grep -q '"success":false'
+printf '%s' "$r_bkfail" | grep -q '"code":"backup_write_failed"'
+[ ! -f "$fixture/rf_tmp/imei_a" ]
+
+# S03-1 / Item #14: Card A changes IMEI -> saves Card A immutable hardware-keyed backup; Card B restoreIMEI MUST refuse mismatch!
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
+r_chg_a=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}')
+printf '%s' "$r_chg_a" | grep -q '"success":true'
+grep -q '^CARD|usb:2c7c:0801:sn=SN_CARD_A:RM520N-GL|356938035643809$' "$fixture/rf_etc/original_imei.dat"
+
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"; MOCK_AT_MODE=card_b
+r_mis=$(rf_run_call restoreIMEI '{}')
+printf '%s' "$r_mis" | grep -q '"success":false'
+printf '%s' "$r_mis" | grep -q '"code":"card_identity_mismatch"'
+[ ! -f "$fixture/rf_tmp/imei_b" ]
+
+# Card A restoreIMEI SUCCEEDS and restores Card A's exact original IMEI
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
+r_ok_a=$(rf_run_call restoreIMEI '{}')
+printf '%s' "$r_ok_a" | grep -q '"success":true'
+[ "$(cat "$fixture/rf_tmp/imei_a")" = "356938035643809" ]
+
+# Legacy unbound original_imei.dat: MUST refuse blind restore, allow ONLY with explicit confirm_legacy_card + confirm_legacy_imei
+printf '356938035643809\n' > "$fixture/rf_etc/original_imei.dat"
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"; MOCK_AT_MODE=card_b
+r_leg_refuse=$(rf_run_call restoreIMEI '{}')
+printf '%s' "$r_leg_refuse" | grep -q '"success":false'
+printf '%s' "$r_leg_refuse" | grep -q '"code":"legacy_backup_unverified"'
+r_leg_ok=$(rf_run_call restoreIMEI '{"confirm_legacy_card":"usb:0e8d:7127:sn=SN_CARD_B:FM350-GL","confirm_legacy_imei":"356938035643809"}')
+printf '%s' "$r_leg_ok" | grep -q '"success":true'
+grep -q '^CARD|usb:0e8d:7127:sn=SN_CARD_B:FM350-GL|356938035643809$' "$fixture/rf_etc/original_imei.dat"
+
+# Item #14: Verify LuCI tab_modem.js wires confirm_legacy_card + confirm_legacy_imei
+tab_modem="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$source_file")")")")")/htdocs/luci-static/resources/doanduy/tab_modem.js"
+grep -q "params: \['confirm_legacy_card', 'confirm_legacy_imei'\]" "$tab_modem"
+grep -q "legacy_backup_unverified" "$tab_modem"
+
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, and sendAT transport_rc/terminal tests.'

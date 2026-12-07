@@ -488,8 +488,10 @@ local function tcp_probe_batch(targets, timeout_ms)
   local chunk_sz = 48
   local poll_out = nixio.poll_flags("out")
   local max_ms = tonumber(timeout_ms) or 700
+  local batch_deadline = now_ms() + max_ms
   local idx = 1
   while idx <= #targets do
+    if now_ms() >= batch_deadline then break end
     local active = {}
     local stop_idx = math.min(#targets, idx + chunk_sz - 1)
     for j = idx, stop_idx do
@@ -509,9 +511,8 @@ local function tcp_probe_batch(targets, timeout_ms)
         end
       end
     end
-    local deadline = now_ms() + max_ms
     while #active > 0 do
-      local rem = deadline - now_ms()
+      local rem = batch_deadline - now_ms()
       if rem <= 0 then break end
       local rc = nixio.poll(active, rem)
       if not rc or rc <= 0 then break end

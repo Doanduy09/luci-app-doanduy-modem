@@ -66,6 +66,9 @@ local hi = math.floor(st.rdev / 4294967296)
 local maj = b.bor(b.band(b.rshift(st.rdev, 8), 0xFFF), b.band(hi, 0xFFFFF000))
 local min = b.bor(b.band(st.rdev, 0xFF), b.band(b.rshift(st.rdev, 12), 0xFFF00))
 local res = n.fs.realpath(string.format("%s/dev/char/%d:%d/device", arg[2], maj, min))
+if not res or #res == 0 then
+    res = n.fs.realpath(string.format("%s/dev/char/%d:%d", arg[2], maj, min))
+end
 if res and #res > 0 then io.write(res) else os.exit(1) end
 EOF
         )
@@ -80,9 +83,14 @@ EOF
             case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
             mj=$((0x${st_hex%% *}))
             mn=$((0x${st_hex##* }))
-            [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ] || return 1
-            readlink -f "${sys_root}/dev/char/${mj}:${mn}/device" 2>/dev/null
-            return $?
+            if [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ]; then
+                readlink -f "${sys_root}/dev/char/${mj}:${mn}/device" 2>/dev/null
+                return $?
+            elif [ -e "${sys_root}/dev/char/${mj}:${mn}" ]; then
+                readlink -f "${sys_root}/dev/char/${mj}:${mn}" 2>/dev/null
+                return $?
+            fi
+            return 1
             ;;
     esac
     return 1
@@ -99,8 +107,16 @@ port_matches_netdev() {
     else
         [ -e "$p" ] || return 1
         base=$(basename "$p")
-        [ -e "${sys_root}/class/tty/${base}/device" ] && p_dev="${sys_root}/class/tty/${base}/device"
-        [ -z "$p_dev" ] && [ -e "${sys_root}/class/wwan/${base}/device" ] && p_dev="${sys_root}/class/wwan/${base}/device"
+        local _cls=""
+        for _cls in tty wwan usbmisc GobiQMI mhi_uci mhi; do
+            if [ -e "${sys_root}/class/${_cls}/${base}/device" ]; then
+                p_dev="${sys_root}/class/${_cls}/${base}/device"
+                break
+            elif [ -e "${sys_root}/class/${_cls}/${base}" ]; then
+                p_dev="${sys_root}/class/${_cls}/${base}"
+                break
+            fi
+        done
         [ -z "$p_dev" ] && [ -n "$sys_node" ] && [ -e "$sys_node" ] && p_dev="$sys_node"
     fi
     [ -n "$p_dev" ] || return 1
@@ -172,7 +188,10 @@ resolve_sibling_at_port() {
 case "$kind" in
     at)
         port=$(field META_AT_PORT)
-        case "$port" in /dev/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac
+        case "$port" in
+            /dev/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;;
+            *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;
+        esac
         resolve_sibling_at_port && exit 0
         exit 1
         ;;
@@ -180,11 +199,16 @@ case "$kind" in
         case "$(field META_MODE):$(field META_DRV)" in
             cm_qmi:*|cm_usb:qmi_wwan*|cm_usb:GobiNet) port=$(field META_CTRL_DEV) ;;
             *) exit 1 ;;
-        esac ;;
+        esac
+        case "$port" in
+            /dev/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;;
+            *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;
+        esac
+        exit 1
+        ;;
     imei)
         im=$(field META_IMEI | tr -cd '0-9')
         [ "${#im}" -eq 15 ] && { printf '%s\n' "$im"; exit 0; }
         exit 1 ;;
     *) exit 1 ;;
 esac
-case "$port" in /dev/*) [ -c "$port" ] && printf '%s\n' "$port" ;; *) exit 1 ;; esac

@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lua5.1 fakeroot >/dev/null
+          sudo apt-get install -y -qq lua5.1 fakeroot busybox >/dev/null
 
           echo ">> [1/4] Checking LF line endings..."
           python3 - << 'PYEOF'
@@ -86,7 +86,7 @@ jobs:
           print("LF check passed.")
           PYEOF
 
-          echo ">> [2/4] Validating POSIX/ash shell syntax across root/..."
+          echo ">> [2/5] Validating POSIX/ash shell syntax across root/..."
           for shf in \
             luci-app-doanduy-modem/root/usr/bin/* \
             luci-app-doanduy-modem/root/etc/hotplug.d/iface/* \
@@ -103,6 +103,9 @@ jobs:
             case "$head1" in
               *"/bin/sh"*|*"/etc/rc.common"*)
                 sh -n "$shf"
+                if command -v busybox >/dev/null 2>&1; then
+                  busybox ash -n "$shf"
+                fi
                 ;;
               *"lua"*)
                 luac5.1 -p "$shf"
@@ -127,25 +130,35 @@ jobs:
             node --check "$jsf"
           done
 
-          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..08)..."
-          sh scenarios/run_scenario.sh check all
-          sh scenarios/01-dialer-watchdog/check-wwan.sh
-          sh scenarios/01-dialer-watchdog/check-mbim.sh
-          sh scenarios/01-dialer-watchdog/check-watchdog.sh
-          sh scenarios/02-sim-sms/check-sim-schedule.sh
-          sh scenarios/03-rf-band-imei/check-band-policy.sh
-          sh scenarios/03-rf-band-imei/check-carrier-status.sh
-          sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh
-          sh scenarios/01-dialer-watchdog/check-ip-loss.sh
-          sh scenarios/06-smarthome/check-smarthome.sh
-          sh scenarios/07-auto-mesh/check-mesh.sh
-          sh scenarios/08-multiwan/check-multiwan.sh
+          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..08) under BusyBox ash..."
+          ASH_RUN="sh"
+          if command -v busybox >/dev/null 2>&1; then
+            ASH_RUN="busybox ash"
+          fi
+          $ASH_RUN scenarios/run_scenario.sh check all
+          $ASH_RUN scenarios/01-dialer-watchdog/check-wwan.sh
+          $ASH_RUN scenarios/01-dialer-watchdog/check-mbim.sh
+          $ASH_RUN scenarios/01-dialer-watchdog/check-watchdog.sh
+          $ASH_RUN scenarios/02-sim-sms/check-sim-schedule.sh
+          $ASH_RUN scenarios/03-rf-band-imei/check-band-policy.sh
+          $ASH_RUN scenarios/03-rf-band-imei/check-carrier-status.sh
+          $ASH_RUN scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh
+          $ASH_RUN scenarios/05-adshield-optimizer/check-adshield-optimizer.sh
+          $ASH_RUN scenarios/01-dialer-watchdog/check-ip-loss.sh
+          $ASH_RUN scenarios/06-smarthome/check-smarthome.sh
+          $ASH_RUN scenarios/07-auto-mesh/check-mesh.sh
+          $ASH_RUN scenarios/08-multiwan/check-multiwan.sh
 
       - name: Extract Package Metadata
         run: |
           PKG_VER=$(sed -n 's/^PKG_VERSION:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
           PKG_REL=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
           PKG_REL="${PKG_REL:-1}"
+          EXPECTED_TAG="v${PKG_VER}-r${PKG_REL}"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ "${GITHUB_REF_NAME:-}" != "$EXPECTED_TAG" ]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match Makefile ${EXPECTED_TAG}" >&2
+            exit 1
+          fi
           IPK_FILE="luci-app-doanduy-modem_${PKG_VER}-${PKG_REL}_all.ipk"
           APK_FILE="luci-app-doanduy-modem-${PKG_VER}-r${PKG_REL}.apk"
           # The firmware Makefile owns the hardware-conditional dependencies.
@@ -336,10 +349,13 @@ jobs:
           APK_BIN="$PWD/build_staging/apk_bin/sbin/apk.static"
           mkdir -p verify_ipk verify_apk
 
-          # 1. Verify IPK structure & payload
+          # 1. Verify IPK structure, metadata version & payload
           tar -xzf "$IPK_FILE" -C verify_ipk
           test -f verify_ipk/debian-binary
-          mkdir -p verify_ipk/data
+          mkdir -p verify_ipk/control verify_ipk/data
+          tar -xzf verify_ipk/control.tar.gz -C verify_ipk/control
+          grep -Fx "Package: luci-app-doanduy-modem" verify_ipk/control/control
+          grep -Fx "Version: ${PKG_VER}-${PKG_REL}" verify_ipk/control/control
           tar -xzf verify_ipk/data.tar.gz -C verify_ipk/data
           test -x verify_ipk/data/usr/bin/duydoan5g_dialer.sh
           test -x verify_ipk/data/usr/bin/auto_mesh
@@ -357,7 +373,10 @@ jobs:
           test -f verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mwan' verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
 
-          # 2. Verify APKv3 extraction & payload
+          # 2. Verify APKv3 metadata version, extraction & payload
+          APK_META=$("$APK_BIN" adbdump "$APK_FILE")
+          printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*name:[[:space:]]*luci-app-doanduy-modem[[:space:]]*$'
+          printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER}-r${PKG_REL}[[:space:]]*$"
           "$APK_BIN" extract --allow-untrusted --destination verify_apk "$APK_FILE"
           test -x verify_apk/usr/bin/duydoan5g_dialer.sh
           test -x verify_apk/usr/bin/auto_mesh

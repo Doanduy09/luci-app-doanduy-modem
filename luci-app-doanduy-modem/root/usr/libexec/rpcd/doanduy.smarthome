@@ -80,7 +80,10 @@ local function build_status(reg, cfg, lan_hosts)
       last_cmd = (#vhist > 0) and tostring(vhist[#vhist]) or "",
     }
     out_json({
-      ok = true,
+      ok = not (reg._corrupt == true),
+      registry_corrupt = (reg._corrupt == true) or nil,
+      code = (reg._corrupt == true) and (reg._error or "registry_corrupt") or nil,
+      message = (reg._corrupt == true) and reg._message or nil,
       hub = primary,
       controllers = ctrls,
       devices = reg.devices or {},
@@ -135,15 +138,18 @@ if cmd == "call" then
     addDevice = true, removeDevice = true, updateDevice = true, saveDeviceAction = true,
     removeDeviceAction = true, learnButton = true, controlDevice = true,
   }
-  if mutations[method] and os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
+  if os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
     local safe_method = tostring(method):match("^[A-Za-z0-9_]+$") or ""
-    local lock_cmd = string.format(
-      [[DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'exec 9>/var/lock/doanduy-smarthome.lock; i=0; while command -v flock >/dev/null 2>&1 && ! flock -x -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s']],
-      safe_method
-    )
-    local rc = os.execute(lock_cmd)
-    if rc ~= 0 and rc ~= true then out_json({ ok = false, message = "SmartHome đang bận hoặc không lưu được cấu hình" }) end
-    return
+    if safe_method ~= "" then
+      local lock_flag = mutations[method] and "-x" or "-s"
+      local lock_cmd = string.format(
+        [[DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'exec 9>/var/lock/doanduy-smarthome.lock; i=0; while command -v flock >/dev/null 2>&1 && ! flock %s -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s']],
+        lock_flag, safe_method
+      )
+      local rc = os.execute(lock_cmd)
+      if rc ~= 0 and rc ~= true then out_json({ ok = false, message = "SmartHome đang bận hoặc không lưu được cấu hình" }) end
+      return
+    end
   end
   local params = read_stdin_json()
   local cfg = store.load_s06_cfg()

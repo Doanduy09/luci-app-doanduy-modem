@@ -352,6 +352,10 @@ write_instant_status_cache() {
 	if [ "$auto_idle" = "false" ] && { [ "$role" = "searching_node" ] || [ "$role" = "controller" ]; }; then
 		searching=true
 	fi
+	local eff_master_ip="$lip"
+	if [ "$role" = "node" ] || [ "$role" = "searching_node" ]; then
+		eff_master_ip="$up_gw"
+	fi
 	cat <<EOF > "${CACHE_FILE}.tmp"
 {
   "success": true,
@@ -374,7 +378,7 @@ write_instant_status_cache() {
   "local_mac": "$(json_esc "$lmac")",
   "local_name": "$(json_esc "$lname")",
   "board_model": "$(json_esc "$bmodel")",
-  "master_ip": "$(json_esc "$up_gw")",
+  "master_ip": "$(json_esc "$eff_master_ip")",
   "master_model": "$(json_esc "$bmodel")",
   "master_name": "$(json_esc "$lname")",
   "has_internet": $has_dir,
@@ -389,16 +393,104 @@ EOF
 	update_mesh_led "$searching"
 }
 
+DNSMASQ_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
+
+with_dnsmasq_lock() {
+	mkdir -p "$(dirname "$DNSMASQ_LOCK")" 2>/dev/null || true
+	(
+		exec 7>"$DNSMASQ_LOCK"
+		if command -v flock >/dev/null 2>&1; then
+			_dl_i=0
+			while ! flock -x -n 7 2>/dev/null; do
+				_dl_i=$((_dl_i + 1))
+				[ "$_dl_i" -ge 20 ] && exit 75
+				sleep 1
+			done
+		fi
+		"$@"
+	)
+}
+
+dnsmasq_ctl_locked() {
+	local act="$1"
+	[ -x /etc/init.d/dnsmasq ] || return 0
+	_dm_ctl() { /etc/init.d/dnsmasq "$act" </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&-; }
+	with_dnsmasq_lock _dm_ctl
+}
+
+gen_random_mesh_key() {
+	local rk=""
+	if [ -r /dev/urandom ]; then
+		rk=$(hexdump -vn 12 -e '"%02x"' /dev/urandom 2>/dev/null | tr -cd '0-9a-f')
+		if [ "${#rk}" -lt 24 ] && command -v od >/dev/null 2>&1; then
+			rk=$(od -An -N 12 -tx1 /dev/urandom 2>/dev/null | tr -cd '0-9a-f')
+		fi
+	fi
+	if [ "${#rk}" -ge 24 ]; then
+		printf 'ddm_%s' "$(printf '%s' "$rk" | cut -c1-24)"
+		return 0
+	fi
+	return 1
+}
+
+is_shared_default_key() {
+	[ -z "$1" ] || [ "$1" = "$DEFAULT_MESH_KEY" ] || [ "${#1}" -lt 8 ]
+}
+
+has_existing_active_backhaul() {
+	local cur_ap_ssid="" cur_ap_key="" cur_ap_dev="" cur_ap_dis=""
+	[ -n "$(uci -q get wireless.mesh_backhaul_ap 2>/dev/null)" ] || return 1
+	cur_ap_dis=$(uci -q get wireless.mesh_backhaul_ap.disabled 2>/dev/null || echo "0")
+	cur_ap_ssid=$(uci -q get wireless.mesh_backhaul_ap.ssid 2>/dev/null || true)
+	cur_ap_key=$(uci -q get wireless.mesh_backhaul_ap.key 2>/dev/null || true)
+	cur_ap_dev=$(uci -q get wireless.mesh_backhaul_ap.device 2>/dev/null || true)
+	[ "$cur_ap_dis" != "1" ] && [ -n "$cur_ap_ssid" ] && [ -n "$cur_ap_key" ] && [ -n "$cur_ap_dev" ]
+}
+
+has_existing_active_sta() {
+	local cur_s_ssid="" cur_s_key="" cur_s_dev="" cur_s_dis=""
+	[ -n "$(uci -q get wireless.mesh_sta 2>/dev/null)" ] || return 1
+	cur_s_dis=$(uci -q get wireless.mesh_sta.disabled 2>/dev/null || echo "0")
+	cur_s_ssid=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
+	cur_s_key=$(uci -q get wireless.mesh_sta.key 2>/dev/null || true)
+	cur_s_dev=$(uci -q get wireless.mesh_sta.device 2>/dev/null || true)
+	[ "$cur_s_dis" != "1" ] && [ -n "$cur_s_ssid" ] && [ -n "$cur_s_key" ] && [ -n "$cur_s_dev" ]
+}
+
+is_key_rotation_acknowledged() {
+	local ack="" peer="" sig="" exp_sig=""
+	ack=$(uci -q get "${MESH_UCI}.mesh.key_rotation_ack" 2>/dev/null || echo 0)
+	peer=$(uci -q get "${MESH_UCI}.mesh.key_rotation_ack_peer" 2>/dev/null || true)
+	sig=$(uci -q get "${MESH_UCI}.mesh.key_rotation_ack_sig" 2>/dev/null || true)
+	[ "$ack" = "1" ] && [ -n "$peer" ] && [ -n "$sig" ] && [ -n "$CFG_KEY" ] || return 1
+	if command -v sha256sum >/dev/null 2>&1; then
+		exp_sig=$(printf '%s:%s' "$CFG_KEY" "$peer" | sha256sum 2>/dev/null | awk '{print $1}')
+	else
+		exp_sig=$(printf '%s:%s' "$CFG_KEY" "$peer" | md5sum 2>/dev/null | awk '{print $1}')
+	fi
+	[ -n "$exp_sig" ] && [ "$sig" = "$exp_sig" ]
+}
+
 ensure_mesh_uci() {
 	mkdir -p /etc/config /var/lock /tmp 2>/dev/null
 	[ -f "/etc/config/$MESH_UCI" ] || touch "/etc/config/$MESH_UCI"
 	if ! uci -q get "${MESH_UCI}.mesh" >/dev/null 2>&1; then
+		# Live migration guard: preserve already-configured wireless backhaul key on upgrade;
+		# on fresh installs, generate a unique per-cluster random key (NEVER seed shared hardcoded default key!)
+		local init_key=""
+		init_key=$(uci -q get wireless.mesh_backhaul_ap.key 2>/dev/null || true)
+		[ -z "$init_key" ] && init_key=$(uci -q get wireless.mesh_sta.key 2>/dev/null || true)
+		if [ -z "$init_key" ]; then
+			init_key=$(gen_random_mesh_key 2>/dev/null || true)
+		fi
 		uci -q set "${MESH_UCI}.mesh=mesh"
 		uci -q set "${MESH_UCI}.mesh.enabled=1"
 		uci -q set "${MESH_UCI}.mesh.mode=auto"
 		uci -q set "${MESH_UCI}.mesh.node_ip=${DEFAULT_NODE_IP}"
 		uci -q set "${MESH_UCI}.mesh.ssid=${DEFAULT_MESH_SSID}"
-		uci -q set "${MESH_UCI}.mesh.key=${DEFAULT_MESH_KEY}"
+		if [ -n "$init_key" ]; then
+			uci -q set "${MESH_UCI}.mesh.key=${init_key}"
+		fi
 		uci -q set "${MESH_UCI}.mesh.wifi_sync_mode=master"
 		uci -q set "${MESH_UCI}.mesh.cluster_id=$(hexdump -vn 8 -e '"%02x"' /dev/urandom 2>/dev/null || echo 'ddmesh01')"
 		uci -q commit "$MESH_UCI"
@@ -426,8 +518,7 @@ get_mesh_cfg() {
 	[ -z "$CFG_NODE_IP" ] && CFG_NODE_IP="$DEFAULT_NODE_IP"
 	CFG_SSID=$(uci -q get "${MESH_UCI}.mesh.ssid" 2>/dev/null)
 	[ -z "$CFG_SSID" ] && CFG_SSID="$DEFAULT_MESH_SSID"
-	CFG_KEY=$(uci -q get "${MESH_UCI}.mesh.key" 2>/dev/null)
-	[ -z "$CFG_KEY" ] && CFG_KEY="$DEFAULT_MESH_KEY"
+	CFG_KEY=$(uci -q get "${MESH_UCI}.mesh.key" 2>/dev/null || true)
 	CFG_CLUSTER_ID=$(uci -q get "${MESH_UCI}.mesh.cluster_id" 2>/dev/null)
 	CFG_WIFI_SYNC_MODE=$(uci -q get "${MESH_UCI}.mesh.wifi_sync_mode" 2>/dev/null)
 	[ -z "$CFG_WIFI_SYNC_MODE" ] && CFG_WIFI_SYNC_MODE="master"
@@ -1599,49 +1690,76 @@ configure_roaming_on_user_aps() {
 # - Qualcomm IPQ (qca-nss-ecm): Tắt nft flow_offloading để NSS ECM tăng tốc 100% không bị bypass
 # - MediaTek MT798x (WED / HNAT): Bật flow_offloading=1 + flow_offloading_hw=1
 optimize_hw_offload() {
-	local has_nss=0 has_hw=0 cur_fo cur_hw changed=0
-	if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
-	   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
-		if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
-			has_nss=1
-		elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
-			has_nss=2
-		elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
-		     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
-		     [ -d /sys/kernel/debug/ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
-			has_hw=1
+	local fw_lock="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
+	mkdir -p "$(dirname "$fw_lock")" 2>/dev/null || true
+	(
+		exec 9>"$fw_lock"
+		if command -v flock >/dev/null 2>&1; then
+			_fl_i=0
+			while ! flock -x -n 9 2>/dev/null; do
+				_fl_i=$((_fl_i + 1))
+				[ "$_fl_i" -ge 15 ] && exit 75
+				sleep 1
+			done
 		fi
+		local has_nss=0 has_hw=0 cur_fo cur_hw want_fo="" want_hw="" changed=0 tx_d="" rb_d=""
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
+		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+			if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
+				has_nss=1
+			elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
+				has_nss=2
+			elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
+			     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
+			     [ -d /sys/kernel/debug/ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
+				has_hw=1
+			fi
 
-		cur_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
-		cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+			cur_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || printf '__unset__')
+			cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || printf '__unset__')
 
-		if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
-			if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
-				uci set firewall.@defaults[0].flow_offloading='0'
-				uci set firewall.@defaults[0].flow_offloading_hw='0'
-				changed=1
-				if [ "$has_nss" = "2" ]; then
-					log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
-				else
-					log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
+			if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
+				if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
+					want_fo="0"; want_hw="0"; changed=1
+					if [ "$has_nss" = "2" ]; then
+						log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
+					else
+						log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
+					fi
+				fi
+			else
+				local target_hw="0"
+				[ "$has_hw" = "1" ] && target_hw="1"
+				if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
+					want_fo="1"; want_hw="$target_hw"; changed=1
+					log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
 				fi
 			fi
-		else
-			local target_hw="0"
-			[ "$has_hw" = "1" ] && target_hw="1"
-			if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
-				uci set firewall.@defaults[0].flow_offloading='1'
-				uci set firewall.@defaults[0].flow_offloading_hw="$target_hw"
-				changed=1
-				log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
+
+			if [ "$changed" = "1" ]; then
+				tx_d=$(mktemp -d /tmp/dd_mesh_fw.XXXXXX 2>/dev/null || true)
+				if [ -n "$tx_d" ] && [ -d "$tx_d" ]; then
+					uci -t "$tx_d" -q set "firewall.@defaults[0].flow_offloading=${want_fo}"
+					uci -t "$tx_d" -q set "firewall.@defaults[0].flow_offloading_hw=${want_hw}"
+					if uci -t "$tx_d" commit firewall 2>/dev/null; then
+						rm -rf "$tx_d" 2>/dev/null || true
+						if ! /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 9>&-; then
+							rb_d=$(mktemp -d /tmp/dd_mesh_fw_rb.XXXXXX 2>/dev/null || true)
+							if [ -n "$rb_d" ] && [ -d "$rb_d" ]; then
+								[ "$cur_fo" = "__unset__" ] && uci -t "$rb_d" -q delete firewall.@defaults[0].flow_offloading 2>/dev/null || uci -t "$rb_d" -q set "firewall.@defaults[0].flow_offloading=${cur_fo}" 2>/dev/null
+								[ "$cur_hw" = "__unset__" ] && uci -t "$rb_d" -q delete firewall.@defaults[0].flow_offloading_hw 2>/dev/null || uci -t "$rb_d" -q set "firewall.@defaults[0].flow_offloading_hw=${cur_hw}" 2>/dev/null
+								uci -t "$rb_d" commit firewall 2>/dev/null || true
+								rm -rf "$rb_d" 2>/dev/null || true
+								/etc/init.d/firewall reload </dev/null >/dev/null 2>&1 9>&- || true
+							fi
+						fi
+					else
+						rm -rf "$tx_d" 2>/dev/null || true
+					fi
+				fi
 			fi
 		fi
-
-		if [ "$changed" = "1" ]; then
-			uci commit firewall
-			/etc/init.d/firewall reload >/dev/null 2>&1 || true
-		fi
-	fi
+	) || true
 
 	# Ngăn night_eco_daemon ghi đè txpower=23 và wifi reload mỗi 15 phút khi ban ngày
 	local ne_f
@@ -1754,13 +1872,16 @@ ensure_node_system_hygiene() {
 	fi
 
 	if [ -n "$(uci -q get network.mesh_uplink)" ] && [ "$(uci -q get dhcp.mesh_uplink.ignore)" != "1" ]; then
-		uci set dhcp.mesh_uplink=dhcp
-		uci set dhcp.mesh_uplink.interface='mesh_uplink'
-		uci set dhcp.mesh_uplink.ignore='1'
-		uci commit dhcp
+		_mesh_uplink_dhcp_locked() {
+			uci set dhcp.mesh_uplink=dhcp
+			uci set dhcp.mesh_uplink.interface='mesh_uplink'
+			uci set dhcp.mesh_uplink.ignore='1'
+			uci commit dhcp
+			/etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+		}
+		with_dnsmasq_lock _mesh_uplink_dhcp_locked || true
 		dhcp_ch=1
 	fi
-	[ "$dhcp_ch" = "1" ] && /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
 	touch /tmp/doanduy_mesh_hygiene_done 2>/dev/null || true
 }
 
@@ -1807,24 +1928,26 @@ sync_node_services() {
 			/etc/init.d/smart_modem_watchdog disable >/dev/null 2>&1 || true
 		fi
 
-		rm -f /tmp/hosts/adblock /tmp/dnsmasq.d/adblock.conf /tmp/adshield_nft.conf /etc/nftables.d/adshield.nft 2>/dev/null || true
-		command -v nft >/dev/null 2>&1 && nft delete table inet adshield >/dev/null 2>&1 || true
-		[ -f /etc/config/adshield_status ] && echo "0" > /etc/config/adshield_status 2>/dev/null || true
-
-		if [ "$mode" = "l2_node" ]; then
-			if [ -x /etc/init.d/dnsmasq ]; then
-				/etc/init.d/dnsmasq stop >/dev/null 2>&1 || true
-				/etc/init.d/dnsmasq disable >/dev/null 2>&1 || true
+		_mesh_node_dns_pause_locked() {
+			rm -f /tmp/hosts/adblock /tmp/dnsmasq.d/adblock.conf /tmp/adshield_nft.conf /etc/nftables.d/adshield.nft 2>/dev/null || true
+			command -v nft >/dev/null 2>&1 && nft delete table inet adshield >/dev/null 2>&1 || true
+			[ -f /etc/config/adshield_status ] && echo "0" > /etc/config/adshield_status 2>/dev/null || true
+			if [ "$mode" = "l2_node" ]; then
+				if [ -x /etc/init.d/dnsmasq ]; then
+					/etc/init.d/dnsmasq stop </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+					/etc/init.d/dnsmasq disable </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+				fi
+				gw=$(get_upstream_gateway)
+				[ -n "$gw" ] || gw="192.168.1.1"
+				printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
+			elif [ "$mode" = "l3_node" ]; then
+				if [ -x /etc/init.d/dnsmasq ] && ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ]; then
+					/etc/init.d/dnsmasq enable </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+					/etc/init.d/dnsmasq start </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || /etc/init.d/dnsmasq reload </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+				fi
 			fi
-			gw=$(get_upstream_gateway)
-			[ -n "$gw" ] || gw="192.168.1.1"
-			printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
-		elif [ "$mode" = "l3_node" ]; then
-			if [ -x /etc/init.d/dnsmasq ] && ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ]; then
-				/etc/init.d/dnsmasq enable >/dev/null 2>&1 || true
-				/etc/init.d/dnsmasq start >/dev/null 2>&1 || /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
-			fi
-		fi
+		}
+		with_dnsmasq_lock _mesh_node_dns_pause_locked || true
 
 		echo "$mode" > "$NODE_SVC_MODE_FILE" 2>/dev/null || true
 		log_mesh "Tối ưu dịch vụ Router Phụ (${mode}): đã tạm dừng dịch vụ thừa và bảo toàn cấu hình gốc."
@@ -1836,7 +1959,20 @@ sync_node_services() {
 					adshield)
 						[ "$val" = "1" ] && want_adshield=1
 						;;
-					dnsmasq|odhcpd|sqm|passwall|passwall2|smart_modem_watchdog)
+					dnsmasq)
+						[ -x /etc/init.d/dnsmasq ] || continue
+						_mesh_restore_dm_locked() {
+							if [ "$val" = "1" ]; then
+								/etc/init.d/dnsmasq enable </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || return 1
+								/etc/init.d/dnsmasq start </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || return 1
+							elif [ "$val" = "0" ]; then
+								/etc/init.d/dnsmasq disable </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+							fi
+							return 0
+						}
+						with_dnsmasq_lock _mesh_restore_dm_locked || restore_err=1
+						;;
+					odhcpd|sqm|passwall|passwall2|smart_modem_watchdog)
 						[ -x "/etc/init.d/$key" ] || continue
 						if [ "$val" = "1" ]; then
 							/etc/init.d/"$key" enable >/dev/null 2>&1 || restore_err=1
@@ -1864,8 +2000,8 @@ sync_node_services() {
 			fi
 		else
 			if [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && [ -x /etc/init.d/dnsmasq ] && ! pidof dnsmasq >/dev/null 2>&1; then
-				/etc/init.d/dnsmasq enable >/dev/null 2>&1 || true
-				/etc/init.d/dnsmasq start >/dev/null 2>&1 || true
+				dnsmasq_ctl_locked enable || true
+				dnsmasq_ctl_locked start || true
 			fi
 			if pidof dnsmasq >/dev/null 2>&1 && grep -qE '^nameserver[[:space:]]+192\.168\.1\.1$' /tmp/resolv.conf 2>/dev/null; then
 				printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > /tmp/resolv.conf 2>/dev/null || true
@@ -1986,75 +2122,204 @@ apply_controller_role() {
 		fi
 	fi
 	if [ "$cur_ignore" = "1" ] || [ "${dhcp_start:-100}" -lt 100 ] || [ -n "$(uci -q get dhcp.mesh_uplink)" ] || { [ "$cur_ra_def" = "1" ] && [ -n "$(uci -q get network.duydoan_5g)" ]; }; then
-		uci set dhcp.lan.ignore='0'
-		[ "${dhcp_start:-100}" -lt 100 ] && uci set dhcp.lan.start='100'
-		[ -n "$(uci -q get network.duydoan_5g)" ] && {
-			uci set dhcp.lan.ra='server'
-			uci set dhcp.lan.dhcpv6='server'
-			uci -q delete dhcp.lan.ra_flags
-			uci set dhcp.lan.ra_default='2'
+		_ctrl_dhcp_locked() {
+			local _dt="" _rb="" p_ign p_st p_ra p_dv6 p_raf p_rad _dhcp_exp="" _raf_batch="" _mu_batch="" _rf=""
+			p_ign=$(uci -q get dhcp.lan.ignore 2>/dev/null || printf '__unset__')
+			p_st=$(uci -q get dhcp.lan.start 2>/dev/null || printf '__unset__')
+			p_ra=$(uci -q get dhcp.lan.ra 2>/dev/null || printf '__unset__')
+			p_dv6=$(uci -q get dhcp.lan.dhcpv6 2>/dev/null || printf '__unset__')
+			p_raf=$(uci -q get dhcp.lan.ra_flags 2>/dev/null || printf '__unset__')
+			p_rad=$(uci -q get dhcp.lan.ra_default 2>/dev/null || printf '__unset__')
+			_dhcp_exp=$(uci -q export dhcp 2>/dev/null || true)
+			if [ -n "$_dhcp_exp" ]; then
+				_raf_batch=$(printf '%s\n' "$_dhcp_exp" | awk -v sq="'" '
+					/^config[[:space:]]+/ { in_lan = ($3 == sq "lan" sq || $3 == "lan"); next }
+					in_lan && /^[[:space:]]*list[[:space:]]+ra_flags[[:space:]]+/ {
+						sub(/^[[:space:]]*list[[:space:]]+ra_flags[[:space:]]+/, ""); print "add_list dhcp.lan.ra_flags=" $0
+					}
+					in_lan && /^[[:space:]]*option[[:space:]]+ra_flags[[:space:]]+/ {
+						sub(/^[[:space:]]*option[[:space:]]+ra_flags[[:space:]]+/, ""); print "set dhcp.lan.ra_flags=" $0
+					}
+				')
+				_mu_batch=$(printf '%s\n' "$_dhcp_exp" | awk -v sq="'" '
+					/^config[[:space:]]+/ {
+						if ($3 == sq "mesh_uplink" sq || $3 == "mesh_uplink") {
+							in_mu = 1; print "set dhcp.mesh_uplink=" $2
+						} else { in_mu = 0 }
+						next
+					}
+					in_mu && /^[[:space:]]*option[[:space:]]+/ {
+						sub(/^[[:space:]]*option[[:space:]]+/, ""); k = $1; sub(/^[^[:space:]]+[[:space:]]+/, "")
+						print "set dhcp.mesh_uplink." k "=" $0
+					}
+					in_mu && /^[[:space:]]*list[[:space:]]+/ {
+						sub(/^[[:space:]]*list[[:space:]]+/, ""); k = $1; sub(/^[^[:space:]]+[[:space:]]+/, "")
+						print "add_list dhcp.mesh_uplink." k "=" $0
+					}
+				')
+			fi
+			_dt=$(mktemp -d /tmp/dd_mesh_dhcp.XXXXXX 2>/dev/null || true)
+			[ -n "$_dt" ] && [ -d "$_dt" ] || return 1
+			uci -t "$_dt" -q set dhcp.lan.ignore='0'
+			[ "${dhcp_start:-100}" -lt 100 ] && uci -t "$_dt" -q set dhcp.lan.start='100'
+			[ -n "$(uci -q get network.duydoan_5g)" ] && {
+				uci -t "$_dt" -q set dhcp.lan.ra='server'
+				uci -t "$_dt" -q set dhcp.lan.dhcpv6='server'
+				uci -t "$_dt" -q delete dhcp.lan.ra_flags 2>/dev/null || true
+				uci -t "$_dt" -q set dhcp.lan.ra_default='2'
+			}
+			uci -t "$_dt" -q delete dhcp.mesh_uplink 2>/dev/null || true
+			if ! uci -t "$_dt" commit dhcp 2>/dev/null; then
+				rm -rf "$_dt" 2>/dev/null || true
+				return 1
+			fi
+			rm -rf "$_dt" 2>/dev/null || true
+			if [ -x /etc/init.d/dnsmasq ]; then
+				if ! /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&-; then
+					# Roll back DHCP commit on restart failure (preserving list-valued ra_flags AND deleted dhcp.mesh_uplink section!)
+					_rb=$(mktemp -d /tmp/dd_mesh_dhcp_rb.XXXXXX 2>/dev/null || true)
+					if [ -n "$_rb" ] && [ -d "$_rb" ]; then
+						_rb_opt() { if [ "$2" = "__unset__" ]; then uci -t "$_rb" -q delete "$1" 2>/dev/null || true; else uci -t "$_rb" -q set "${1}=${2}" 2>/dev/null || true; fi; }
+						_rb_opt dhcp.lan.ignore "$p_ign"
+						_rb_opt dhcp.lan.start "$p_st"
+						_rb_opt dhcp.lan.ra "$p_ra"
+						_rb_opt dhcp.lan.dhcpv6 "$p_dv6"
+						uci -t "$_rb" -q delete dhcp.lan.ra_flags 2>/dev/null || true
+						if [ -n "$_raf_batch" ]; then
+							printf '%s\n' "$_raf_batch" | uci -t "$_rb" -q batch 2>/dev/null || true
+						elif [ "$p_raf" != "__unset__" ]; then
+							for _rf in $p_raf; do
+								uci -t "$_rb" -q add_list "dhcp.lan.ra_flags=${_rf}" 2>/dev/null || true
+							done
+						fi
+						_rb_opt dhcp.lan.ra_default "$p_rad"
+						if [ -n "$_mu_batch" ]; then
+							printf '%s\n' "$_mu_batch" | uci -t "$_rb" -q batch 2>/dev/null || true
+						fi
+						uci -t "$_rb" commit dhcp 2>/dev/null || true
+						rm -rf "$_rb" 2>/dev/null || true
+						/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+					fi
+					return 1
+				fi
+			fi
+			return 0
 		}
-		uci -q delete dhcp.mesh_uplink
-		uci commit dhcp
-		dhcp_fixed=1
-		net_changed=1
+		if with_dnsmasq_lock _ctrl_dhcp_locked; then
+			dhcp_fixed=1
+			net_changed=1
+		else
+			log_mesh "⚠️ Lỗi cập nhật & khởi động lại dnsmasq cho DHCP LAN — giữ trạng thái an toàn."
+		fi
 	fi
 	[ "$net_changed" = "1" ] && /etc/init.d/network reload >/dev/null 2>&1 || true
 	[ "$dhcp_fixed" = "1" ] && /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
 
-	for mi in mesh_sta mesh_80211s; do
-		if [ -n "$(uci -q get "wireless.${mi}")" ]; then
-			uci -q delete "wireless.${mi}"
-			wifi_changed=1
+	# Security + Live Upgrade Migration Guard (AX6600 <-> NR3053):
+	# Decide AP preservation BEFORE any wireless mutation (including STA cleanup, radio tuning, or global wifi reload) so an active backhaul link is NEVER disrupted!
+	local allow_backhaul_ap=1 preserve_existing_ap=0
+	if has_existing_active_backhaul; then
+		if ! is_key_rotation_acknowledged; then
+			preserve_existing_ap=1
+			local cur_ap_key_now=""
+			cur_ap_key_now=$(uci -q get wireless.mesh_backhaul_ap.key 2>/dev/null || true)
+			if is_shared_default_key "$cur_ap_key_now"; then
+				log_mesh "Bảo toàn Backhaul AP hiện có (SSID/Key/Radio/BSSID) trong quá trình nâng cấp — chỉ xoay khóa mới khi có xác nhận đồng bộ từ Node."
+			fi
+		else
+			if is_shared_default_key "$CFG_KEY"; then
+				preserve_existing_ap=1
+				log_mesh "Từ chối xoay Backhaul AP sang khóa mặc định/rỗng — giữ nguyên liên kết hiện có."
+			fi
 		fi
-	done
-
-	cur_ch=$(uci -q get "wireless.${radio}.channel")
-	if [ -z "$cur_ch" ] || [ "$cur_ch" = "auto" ] || [ "$cur_ch" = "0" ]; then
-		local b=$(uci -q get "wireless.${radio}.band")
-		if [ "$b" = "5g" ]; then
-			uci set "wireless.${radio}.channel=36"
-			wifi_changed=1
-		elif [ "$b" = "2g" ]; then
-			uci set "wireless.${radio}.channel=6"
-			wifi_changed=1
+	else
+		if is_shared_default_key "$CFG_KEY"; then
+			local gen_k=""
+			gen_k=$(gen_random_mesh_key 2>/dev/null || true)
+			if [ -n "$gen_k" ] && ! is_shared_default_key "$gen_k"; then
+				CFG_KEY="$gen_k"
+				uci -q set "${MESH_UCI}.mesh.key=${CFG_KEY}"
+				uci -q commit "$MESH_UCI"
+				log_mesh "Khởi tạo khóa Mesh ngẫu nhiên riêng cho cụm mới (không dùng khóa mặc định chung)."
+			else
+				allow_backhaul_ap=0
+				log_mesh "Từ chối bật Backhaul AP nối LAN mới với khóa mặc định/rỗng — giữ tắt cho tới khi có khóa cụm riêng."
+			fi
 		fi
 	fi
 
-	[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && wifi_changed=1
-	[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
+	if [ "$preserve_existing_ap" != "1" ]; then
+		for mi in mesh_sta mesh_80211s; do
+			if [ -n "$(uci -q get "wireless.${mi}")" ]; then
+				uci -q delete "wireless.${mi}"
+				wifi_changed=1
+			fi
+		done
+		cur_ch=$(uci -q get "wireless.${radio}.channel")
+		if [ -z "$cur_ch" ] || [ "$cur_ch" = "auto" ] || [ "$cur_ch" = "0" ]; then
+			local b=$(uci -q get "wireless.${radio}.band")
+			if [ "$b" = "5g" ]; then
+				uci set "wireless.${radio}.channel=36"
+				wifi_changed=1
+			elif [ "$b" = "2g" ]; then
+				uci set "wireless.${radio}.channel=6"
+				wifi_changed=1
+			fi
+		fi
 
-	if [ "$(uci -q get wireless.mesh_backhaul_ap.ssid)" != "$CFG_SSID" ] || \
-	   [ "$(uci -q get wireless.mesh_backhaul_ap.key)" != "$CFG_KEY" ] || \
-	   [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" = "1" ] || \
-	   [ "$(uci -q get wireless.mesh_backhaul_ap.wds)" != "0" ] || \
-	   [ "$(uci -q get wireless.mesh_backhaul_ap.device)" != "$radio" ]; then
-		uci -q delete wireless.mesh_backhaul_ap
-		uci set wireless.mesh_backhaul_ap=wifi-iface
-		uci set wireless.mesh_backhaul_ap.device="$radio"
-		uci set wireless.mesh_backhaul_ap.mode='ap'
-		uci set wireless.mesh_backhaul_ap.network='lan'
-		uci set wireless.mesh_backhaul_ap.ssid="$CFG_SSID"
-		uci set wireless.mesh_backhaul_ap.encryption='psk2'
-		uci set wireless.mesh_backhaul_ap.key="$CFG_KEY"
-		uci set wireless.mesh_backhaul_ap.wds='0'
-		uci set wireless.mesh_backhaul_ap.hidden='0'
-		uci set wireless.mesh_backhaul_ap.disabled='0'
+		[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && wifi_changed=1
+		[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
+	fi
+
+	if [ "$preserve_existing_ap" = "1" ]; then
+		# Active backhaul preserved intact — do NOT rewrite SSID/key/radio/bssid or trigger disruptive radio reload
+		:
+	elif [ "$allow_backhaul_ap" = "1" ]; then
+		if [ "$(uci -q get wireless.mesh_backhaul_ap.ssid)" != "$CFG_SSID" ] || \
+		   [ "$(uci -q get wireless.mesh_backhaul_ap.key)" != "$CFG_KEY" ] || \
+		   [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" = "1" ] || \
+		   [ "$(uci -q get wireless.mesh_backhaul_ap.wds)" != "0" ] || \
+		   [ "$(uci -q get wireless.mesh_backhaul_ap.device)" != "$radio" ]; then
+			local prev_bssid=""
+			prev_bssid=$(uci -q get wireless.mesh_backhaul_ap.bssid 2>/dev/null || true)
+			uci -q delete wireless.mesh_backhaul_ap
+			uci set wireless.mesh_backhaul_ap=wifi-iface
+			uci set wireless.mesh_backhaul_ap.device="$radio"
+			uci set wireless.mesh_backhaul_ap.mode='ap'
+			uci set wireless.mesh_backhaul_ap.network='lan'
+			uci set wireless.mesh_backhaul_ap.ssid="$CFG_SSID"
+			uci set wireless.mesh_backhaul_ap.encryption='psk2'
+			uci set wireless.mesh_backhaul_ap.key="$CFG_KEY"
+			uci set wireless.mesh_backhaul_ap.wds='0'
+			uci set wireless.mesh_backhaul_ap.hidden='0'
+			uci set wireless.mesh_backhaul_ap.disabled='0'
+			[ -n "$prev_bssid" ] && uci set wireless.mesh_backhaul_ap.bssid="$prev_bssid"
+			wifi_changed=1
+			if is_key_rotation_acknowledged; then
+				uci -q delete "${MESH_UCI}.mesh.key_rotation_ack" 2>/dev/null || true
+				uci -q delete "${MESH_UCI}.mesh.key_rotation_ack_peer" 2>/dev/null || true
+				uci -q commit "$MESH_UCI" 2>/dev/null || true
+			fi
+		fi
+	elif [ -n "$(uci -q get wireless.mesh_backhaul_ap 2>/dev/null)" ] && [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" != "1" ]; then
+		uci set wireless.mesh_backhaul_ap.disabled='1'
 		wifi_changed=1
 	fi
 
-	[ "$(restore_paused_user_aps)" = "1" ] && wifi_changed=1
+	if [ "$preserve_existing_ap" != "1" ]; then
+		[ "$(restore_paused_user_aps)" = "1" ] && wifi_changed=1
 
-	if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
-		lua "$WIFI_HELPER" restore_orig >/dev/null 2>&1
-		if [ "$?" -eq 2 ]; then
-			wifi_changed=1
-			log_mesh "Thiết bị lên Router Chính -> Khôi phục Wi-Fi mặc định ban đầu trước khi phát sóng."
+		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
+			lua "$WIFI_HELPER" restore_orig >/dev/null 2>&1
+			if [ "$?" -eq 2 ]; then
+				wifi_changed=1
+				log_mesh "Thiết bị lên Router Chính -> Khôi phục Wi-Fi mặc định ban đầu trước khi phát sóng."
+			fi
 		fi
-	fi
 
-	[ "$(configure_roaming_on_user_aps)" = "1" ] && wifi_changed=1
-	[ "$(optimize_2g_channel controller)" = "1" ] && wifi_changed=1
+		[ "$(configure_roaming_on_user_aps)" = "1" ] && wifi_changed=1
+		[ "$(optimize_2g_channel controller)" = "1" ] && wifi_changed=1
+	fi
 	optimize_hw_offload
 
 	if [ "$net_changed" = "1" ]; then
@@ -2065,7 +2330,9 @@ apply_controller_role() {
 		ip addr add "${target_lan}/24" dev br-lan 2>/dev/null || true
 		ip route del default via "$target_lan" dev br-lan 2>/dev/null || true
 		/etc/init.d/network reload >/dev/null 2>&1 || true
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		if [ "$dhcp_fixed" != "1" ]; then
+			dnsmasq_ctl_locked restart || log_mesh "⚠️ Lỗi khởi động lại dnsmasq sau thay đổi LAN."
+		fi
 		log_mesh "Thiết lập ROUTER CHÍNH (IP ${target_lan}, công suất sóng Mesh tối đa trên $radio)."
 	fi
 
@@ -2124,7 +2391,7 @@ verify_unique_node_ip() {
 			uci commit network
 			rm -f /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
 			/etc/init.d/network reload >/dev/null 2>&1 || true
-			/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+			dnsmasq_ctl_locked restart || true
 			log_mesh "Cấp phát IP tuần tự chính thức: $new_ip (LAN 192.168.${oct}.1)!"
 			return 0
 		fi
@@ -2328,6 +2595,20 @@ ensure_node_relay_ap() {
 		echo 200 > /sys/class/net/br-lan/bridge/forward_delay 2>/dev/null || true
 	fi
 
+	# Live Upgrade Guard: preserve already-active Relay AP (SSID, key, radio, BSSID) untouched during reconciliation;
+	# require a unique non-default key for any newly created LAN-bridged Relay AP.
+	if has_existing_active_backhaul && ! is_key_rotation_acknowledged; then
+		if [ "$changed" = "1" ]; then
+			uci commit wireless
+			safe_wifi_reload 0
+		fi
+		return 0
+	fi
+	if is_shared_default_key "$target_key"; then
+		log_mesh "Bỏ qua bật Relay AP nối LAN mới vì chưa có Mesh Key riêng cho cụm."
+		return 0
+	fi
+
 	if [ "$(uci -q get wireless.mesh_backhaul_ap.ssid)" != "$target_ssid" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.key)" != "$target_key" ] || \
 	   [ "$(uci -q get wireless.mesh_backhaul_ap.disabled)" = "1" ] || \
@@ -2421,7 +2702,7 @@ EOS
 	uci set network.lan.ipaddr="$sub_lan"
 	uci commit network
 	/etc/init.d/network reload >/dev/null 2>&1 || true
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	dnsmasq_ctl_locked restart || true
 	log_mesh "Phát hiện nhánh Mesh đa tầng -> Cập nhật Uplink $ip qua Gateway tầng trên $gw (LAN $sub_lan)."
 	return 0
 }
@@ -2524,9 +2805,12 @@ apply_wired_node_role() {
 	[ "$net_changed" = "1" ] && uci commit network
 
 	if [ "$(uci -q get dhcp.lan.ignore)" = "1" ] || [ "$(uci -q get dhcp.lan.leasetime)" != "2h" ]; then
-		uci set dhcp.lan.ignore='0'
-		uci set dhcp.lan.leasetime='2h'
-		uci commit dhcp
+		_wired_dhcp_locked() {
+			uci set dhcp.lan.ignore='0'
+			uci set dhcp.lan.leasetime='2h'
+			uci commit dhcp
+		}
+		with_dnsmasq_lock _wired_dhcp_locked || true
 		net_changed=1
 	fi
 
@@ -2572,7 +2856,7 @@ apply_wired_node_role() {
 	sync_node_services l3_node
 	if [ "$net_changed" = "1" ]; then
 		flush_brlan_master_subnet
-		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then /etc/init.d/dnsmasq restart >/dev/null 2>&1; fi; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 4; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 8>&- 9>&- &
+		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then dnsmasq_ctl_locked restart || true; fi; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 4; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- &
 		log_mesh "Thiết lập ROUTER PHỤ MESH DÂY ($wan_dev -> Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, GW $target_gw)."
 	fi
 	if [ "$wifi_changed" = "1" ]; then
@@ -2596,7 +2880,6 @@ apply_node_role() {
 	else
 		radio=$(get_best_mesh_radio "$target_chan")
 	fi
-	[ "$(heal_invalid_radio_channels)" = "1" ] && wifi_changed=1
 
 	if [ "$target_tier" = "2" ]; then
 		seed=$(get_mac_seed_oct)
@@ -2611,47 +2894,55 @@ apply_node_role() {
 	cur_lan_ip=$(uci -q get network.lan.ipaddr)
 	rm -f "$LOST_TS_FILE"
 
-	if [ -n "$target_chan" ] && radio_supports_channel "$radio" "$target_chan" && [ "$(uci -q get "wireless.${radio}.channel")" != "$target_chan" ]; then
-		uci set "wireless.${radio}.channel=${target_chan}"
-		wifi_changed=1
+	# Decide STA preservation BEFORE any channel/radio healing or tuning so a live wireless uplink is NEVER disrupted!
+	local preserve_existing_sta=0
+	if has_existing_active_sta && ! is_key_rotation_acknowledged && ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
+		preserve_existing_sta=1
+		log_mesh "Bảo toàn liên kết mesh_sta đang thông sóng trong apply_node_role (không ghi đè STA/radio)."
 	fi
+	if [ "$preserve_existing_sta" != "1" ]; then
+		[ "$(heal_invalid_radio_channels)" = "1" ] && wifi_changed=1
+		if [ -n "$target_chan" ] && radio_supports_channel "$radio" "$target_chan" && [ "$(uci -q get "wireless.${radio}.channel")" != "$target_chan" ]; then
+			uci set "wireless.${radio}.channel=${target_chan}"
+			wifi_changed=1
+		fi
 
-	[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && wifi_changed=1
-	[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
+		[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && wifi_changed=1
+		[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
 
-	# Khi mới bắt đầu nối STA, tạm tắt relay AP cho tới khi ping thông uplink để chống loop
-	if [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] && ! ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
-		uci -q delete wireless.mesh_backhaul_ap
-		wifi_changed=1
+		# Khi mới bắt đầu nối STA, tạm tắt relay AP cho tới khi ping thông uplink để chống loop
+		if [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] && ! ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
+			uci -q delete wireless.mesh_backhaul_ap
+			wifi_changed=1
+		fi
+		[ "$(isolate_nss_offload_sta_radio "$radio")" = "1" ] && wifi_changed=1
+		if [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+			uci -q delete wireless.mesh_80211s
+			wifi_changed=1
+		fi
+		if [ "$(uci -q get wireless.mesh_sta.ssid)" != "$target_ssid" ] || \
+		   [ "$(uci -q get wireless.mesh_sta.key)" != "$target_key" ] || \
+		   [ "$(uci -q get wireless.mesh_sta.disabled)" = "1" ] || \
+		   [ "$(uci -q get wireless.mesh_sta.network)" != "mesh_uplink" ] || \
+		   [ "$(uci -q get wireless.mesh_sta.wds)" != "0" ] || \
+		   [ "$(uci -q get wireless.mesh_sta.device)" != "$radio" ] || \
+		   { [ -n "$target_bssid" ] && [ "$(uci -q get wireless.mesh_sta.bssid | tr 'a-z' 'A-Z')" != "$target_bssid" ]; }; then
+			uci -q delete wireless.mesh_sta
+			uci set wireless.mesh_sta=wifi-iface
+			uci set wireless.mesh_sta.device="$radio"
+			uci set wireless.mesh_sta.mode='sta'
+			uci set wireless.mesh_sta.network='mesh_uplink'
+			uci set wireless.mesh_sta.ssid="$target_ssid"
+			[ -n "$target_bssid" ] && uci set wireless.mesh_sta.bssid="$target_bssid"
+			uci set wireless.mesh_sta.encryption='psk2'
+			uci set wireless.mesh_sta.key="$target_key"
+			uci set wireless.mesh_sta.wds='0'
+			uci set wireless.mesh_sta.disabled='0'
+			wifi_changed=1
+		fi
+		[ "$(configure_roaming_on_user_aps)" = "1" ] && wifi_changed=1
+		[ "$(optimize_2g_channel node)" = "1" ] && wifi_changed=1
 	fi
-	[ "$(isolate_nss_offload_sta_radio "$radio")" = "1" ] && wifi_changed=1
-	if [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
-		uci -q delete wireless.mesh_80211s
-		wifi_changed=1
-	fi
-
-	if [ "$(uci -q get wireless.mesh_sta.ssid)" != "$target_ssid" ] || \
-	   [ "$(uci -q get wireless.mesh_sta.key)" != "$target_key" ] || \
-	   [ "$(uci -q get wireless.mesh_sta.disabled)" = "1" ] || \
-	   [ "$(uci -q get wireless.mesh_sta.network)" != "mesh_uplink" ] || \
-	   [ "$(uci -q get wireless.mesh_sta.wds)" != "0" ] || \
-	   [ "$(uci -q get wireless.mesh_sta.device)" != "$radio" ] || \
-	   { [ -n "$target_bssid" ] && [ "$(uci -q get wireless.mesh_sta.bssid | tr 'a-z' 'A-Z')" != "$target_bssid" ]; }; then
-		uci -q delete wireless.mesh_sta
-		uci set wireless.mesh_sta=wifi-iface
-		uci set wireless.mesh_sta.device="$radio"
-		uci set wireless.mesh_sta.mode='sta'
-		uci set wireless.mesh_sta.network='mesh_uplink'
-		uci set wireless.mesh_sta.ssid="$target_ssid"
-		[ -n "$target_bssid" ] && uci set wireless.mesh_sta.bssid="$target_bssid"
-		uci set wireless.mesh_sta.encryption='psk2'
-		uci set wireless.mesh_sta.key="$target_key"
-		uci set wireless.mesh_sta.wds='0'
-		uci set wireless.mesh_sta.disabled='0'
-		wifi_changed=1
-	fi
-	[ "$(configure_roaming_on_user_aps)" = "1" ] && wifi_changed=1
-	[ "$(optimize_2g_channel node)" = "1" ] && wifi_changed=1
 	optimize_hw_offload
 	ensure_node_system_hygiene
 	sync_node_services l3_node
@@ -2700,9 +2991,12 @@ apply_node_role() {
 	fi
 
 	if [ "$(uci -q get dhcp.lan.ignore)" = "1" ] || [ "$(uci -q get dhcp.lan.leasetime)" != "2h" ]; then
-		uci set dhcp.lan.ignore='0'
-		uci set dhcp.lan.leasetime='2h'
-		uci commit dhcp
+		_wired_dhcp_locked() {
+			uci set dhcp.lan.ignore='0'
+			uci set dhcp.lan.leasetime='2h'
+			uci commit dhcp
+		}
+		with_dnsmasq_lock _wired_dhcp_locked || true
 		net_changed=1
 	fi
 
@@ -2757,7 +3051,7 @@ apply_node_role() {
 
 	if [ "$net_changed" = "1" ]; then
 		flush_brlan_master_subnet
-		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then /etc/init.d/dnsmasq restart >/dev/null 2>&1; fi; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 6; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 8>&- 9>&- &
+		( sleep 1; /etc/init.d/network reload >/dev/null 2>&1; flush_brlan_master_subnet; if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then dnsmasq_ctl_locked restart || true; fi; /etc/init.d/dropbear restart >/dev/null 2>&1; sleep 6; ifup mesh_uplink >/dev/null 2>&1 || true; flush_brlan_master_subnet ) </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- &
 		log_mesh "Thiết lập ROUTER PHỤ 3-Addr Mesh (Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, kênh $target_chan, ưu tiên ${target_bssid:-auto})."
 	fi
 
@@ -2833,9 +3127,12 @@ restore_default_standalone() {
 	fi
 
 	if [ "$(uci -q get dhcp.lan.ignore)" = "1" ] || [ -n "$(uci -q get dhcp.mesh_uplink)" ]; then
-		uci set dhcp.lan.ignore='0'
-		uci -q delete dhcp.mesh_uplink
-		uci commit dhcp
+		_standalone_dhcp_locked() {
+			uci set dhcp.lan.ignore='0'
+			uci -q delete dhcp.mesh_uplink
+			uci commit dhcp
+		}
+		with_dnsmasq_lock _standalone_dhcp_locked || true
 		net_changed=1
 	fi
 
@@ -2854,7 +3151,7 @@ restore_default_standalone() {
 		ip addr add "${target_lan_st}/24" dev br-lan 2>/dev/null || true
 		ip route del default via "${target_lan_st}" dev br-lan 2>/dev/null || true
 		/etc/init.d/network reload >/dev/null 2>&1 || true
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		dnsmasq_ctl_locked restart || true
 		log_mesh "Đã khôi phục IP LAN ${target_lan_st} và BẬT lại DHCP!"
 	fi
 
@@ -2951,6 +3248,64 @@ merge_mesh_signal_label() {
 		else if (rate > 6) printf "%.0f Mbps\n", rate
 		else if (ps != "") print ps
 	}'
+}
+
+mesh_collect_connected_cidrs() {
+	local lip_arg="${1:-}"
+	{
+		if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+			ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][*].address' -e '@["ipv4-address"][*].mask' 2>/dev/null | awk 'NR%2==1{ip=$0} NR%2==0 && ip!=""{print ip "/" $0; ip=""}'
+		fi
+		ip -4 route show scope link 2>/dev/null | awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ {print ($1 ~ /\// ? $1 : $1 "/32")}'
+		ip -4 addr show 2>/dev/null | awk '$1=="inet" && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\/[0-9]+$/ {print $2}'
+		[ -n "$lip_arg" ] && printf '%s.0/24\n' "${lip_arg%.*}"
+	} | awk 'NF && !seen[$0]++' | tr '\n' ' '
+}
+
+mesh_cidr_overlaps_connected() {
+	local cand="$1" list="$2"
+	awk -v c="$cand" -v l="$list" '
+	function ip2int(s,   a) {
+		if (split(s, a, ".") != 4) return -1
+		if (a[1]<0||a[1]>255||a[2]<0||a[2]>255||a[3]<0||a[3]>255||a[4]<0||a[4]>255) return -1
+		return ((a[1]*256 + a[2])*256 + a[3])*256 + a[4]
+	}
+	function parse_cidr(x, out,   p, ip, m) {
+		p = index(x, "/")
+		if (p > 0) { ip = substr(x, 1, p-1); m = substr(x, p+1) + 0 } else { ip = x; m = 32 }
+		if (m < 0 || m > 32) return 0
+		out[1] = ip2int(ip); out[2] = m
+		return (out[1] >= 0)
+	}
+	BEGIN {
+		if (!parse_cidr(c, ca)) exit 0
+		n = split(l, arr, /[ \t]+/)
+		for (i = 1; i <= n; i++) {
+			if (arr[i] == "" || !parse_cidr(arr[i], cb)) continue
+			mlen = (ca[2] < cb[2]) ? ca[2] : cb[2]
+			if (mlen == 0) exit 0
+			step = 2 ^ (32 - mlen)
+			if (int(ca[1] / step) == int(cb[1] / step)) exit 0
+		}
+		exit 1
+	}'
+}
+
+mesh_safe_install_peer_route() {
+	local sub="$1" gw="$2" dev="$3" conn_list="${4:-}" existing_r=""
+	printf '%s' "$sub" | grep -qE '^192\.168\.[0-9]{1,3}\.0/24$' || return 1
+	[ -n "$conn_list" ] || conn_list=$(mesh_collect_connected_cidrs "$(uci -q get network.lan.ipaddr 2>/dev/null || true)")
+	mesh_cidr_overlaps_connected "$sub" "$conn_list" && return 1
+	# Never allow plain-HTTP peer metadata to overwrite ANY existing non-mesh route (including typed routes like unreachable/blackhole/prohibit!)
+	existing_r=$(ip -4 route show exact "$sub" 2>/dev/null || ip -4 route show "$sub" 2>/dev/null | awk -v s="$sub" '$1==s || ($1 ~ /^(unreachable|blackhole|prohibit|throw|local|broadcast|anycast|multicast|nat|unicast)$/ && $2==s)' || true)
+	if [ -n "$existing_r" ] && printf '%s\n' "$existing_r" | awk 'NF > 0 && $0 !~ /(^|[[:space:]])proto[[:space:]]+198([[:space:]]|$)/ { foreign=1 } END { exit !foreign }'; then
+		return 1
+	fi
+	if [ -n "$dev" ]; then
+		ip route replace "$sub" via "$gw" dev "$dev" proto 198 2>/dev/null || true
+	else
+		ip route replace "$sub" via "$gw" proto 198 2>/dev/null || true
+	fi
 }
 
 get_local_uplink_info() {
@@ -3050,8 +3405,12 @@ collect_relay_children_json() {
 				[ -n "$cm_m" ] && cmodel="$cm_m"
 				[ -n "$cm_h" ] && chost="$cm_h"
 				[ -n "$cm_a" ] && cmac="$cm_a"
-				if [ -n "$cm_sub" ] && [ "$cm_sub" != "192.168.1.0/24" ]; then
-					ip route replace "$cm_sub" via "$cip" 2>/dev/null || true
+				if [ -n "$cm_sub" ]; then
+					local relay_lan_dev="" relay_conn=""
+					relay_lan_dev=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+					[ -n "$relay_lan_dev" ] || relay_lan_dev="br-lan"
+					relay_conn=$(mesh_collect_connected_cidrs "$(uci -q get network.lan.ipaddr 2>/dev/null || true)")
+					mesh_safe_install_peer_route "$cm_sub" "$cip" "$relay_lan_dev" "$relay_conn" || true
 				fi
 				sig_txt=$(merge_mesh_signal_label "$ap_s" "$ap_r" "$cm_s")
 			fi
@@ -3116,10 +3475,17 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		fi
 	fi
 
-	# Không xả bão ping khi idle (wds_cnt == 0 và chưa có ARP .10..99). Chỉ quét .10..24 khi có STA mới chưa vào ARP!
+	# Không xả bão ping khi idle (wds_cnt == 0 và chưa có ARP .10..99 trên LAN). Chỉ quét trong đúng subnet LAN của Controller này!
+	local lan_prefix="${lip%.*}" lan_dev="br-lan"
+	if command -v ubus >/dev/null 2>&1; then
+		local _ld
+		_ld=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1)
+		[ -n "$_ld" ] && lan_dev="$_ld"
+	fi
+	local arp_file="${MESH_ARP_FILE:-/proc/net/arp}"
 	local arp_ips arp_cnt=0 cand_ips="" oct nip alias_ips=" "
-	alias_ips=" $(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet 192\.168\.1\.[1-4][0-9]\/32/{sub(/\/.*/, "", $2); print $2}' | tr '\n' ' ') "
-	arp_ips=$(awk '$1 ~ /^192\.168\.1\.[1-9][0-9]$/ && $3!="0x0" {print $1}' /proc/net/arp 2>/dev/null | sort -u)
+	alias_ips=" $(ip -4 addr show dev "$lan_dev" 2>/dev/null | awk -v pfx="$lan_prefix" '$1=="inet"{sub(/\/.*/,"",$2); if (index($2, pfx ".") == 1) { split($2,a,"."); if (a[4]+0 >= 10 && a[4]+0 <= 49) print $2 }}' | tr '\n' ' ') "
+	arp_ips=$(awk -v pfx="$lan_prefix" -v ldev="$lan_dev" 'NR>1 && $3!="0x0" && $6==ldev && index($1, pfx ".")==1 {split($1,a,"."); if (a[4] ~ /^[1-9][0-9]$/) print $1}' "$arp_file" 2>/dev/null | sort -u)
 	for nip in $arp_ips; do
 		case "$alias_ips" in *" $nip "*) continue ;; esac
 		arp_cnt=$((arp_cnt + 1))
@@ -3133,7 +3499,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 
 	if [ "${wds_cnt:-0}" -gt "$arp_cnt" ]; then
 		for oct in $(seq 10 24); do
-			cand_ips="$cand_ips 192.168.1.${oct}"
+			cand_ips="$cand_ips ${lan_prefix}.${oct}"
 		done
 	fi
 	cand_ips="$cand_ips $arp_ips"
@@ -3145,12 +3511,16 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 	done
 	wait 2>/dev/null || true
 
-	# Sắp xếp danh sách IP ứng viên tăng dần theo số cuối (10, 11, 12, 13, 14...)
+	# Sắp xếp danh sách IP ứng viên tăng dần theo số cuối (10, 11, 12, 13, 14...) — CHỈ trên giao diện LAN ($lan_dev) & subnet LAN này!
 	local sorted_ips tmp_nodes="/tmp/doanduy_mesh_nodes.$$" tmp_children="/tmp/doanduy_mesh_children.$$" tmp_resolved="/tmp/doanduy_mesh_resolved.$$"
 	rm -f "$tmp_nodes" "$tmp_children" "$tmp_resolved"
-	sorted_ips=$(awk '$1 ~ /^192\.168\.1\.[1-9][0-9]$/ && $3!="0x0" {split($1,a,"."); printf "%03d %s\n", a[4], $1}' /proc/net/arp 2>/dev/null | sort -u | awk '{print $2}')
+	sorted_ips=$(awk -v pfx="$lan_prefix" -v ldev="$lan_dev" 'NR>1 && $3!="0x0" && $6==ldev && index($1, pfx ".")==1 {split($1,a,"."); if (a[4] ~ /^[1-9][0-9]$/) printf "%03d %s\n", a[4], $1}' "$arp_file" 2>/dev/null | sort -u | awk '{print $2}')
 
-	local pmeta rmodel rhost rmbssid rubssid rusig nmac
+	# Derive ALL directly connected IPv4 networks dynamically via shared helper (netifd + ip route scope link + ip addr)
+	local connected_cidrs=""
+	connected_cidrs=$(mesh_collect_connected_cidrs "$lip")
+
+	local pmeta rrole rmodel rhost rmbssid rubssid rusig nmac
 	for nip in $sorted_ips; do
 		[ "$nip" = "$lip" ] && continue
 		case "$alias_ips" in *" $nip "*) continue ;; esac
@@ -3158,11 +3528,13 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 			continue
 		fi
 		ping -c 1 -W 1 "$nip" >/dev/null 2>&1 || continue
-		nmac=$(awk -v ip="$nip" '$1==ip && $3!="0x0" {print toupper($4)}' /proc/net/arp 2>/dev/null | head -n 1)
+		nmac=$(awk -v ip="$nip" -v ldev="$lan_dev" '$1==ip && $3!="0x0" && $6==ldev {print toupper($4)}' "$arp_file" 2>/dev/null | head -n 1)
 		pmeta=$(fetch_http_fast "http://${nip}/mesh_node_info.json")
 		if [ -z "$pmeta" ] && [ "${wds_cnt:-0}" -eq 0 ]; then
 			continue
 		fi
+		rrole=$(printf '%s' "$pmeta" | jsonfilter -e '@.role' 2>/dev/null)
+		[ "$rrole" = "controller" ] && continue
 		rmodel=$(printf '%s' "$pmeta" | jsonfilter -e '@.model' 2>/dev/null)
 		rhost=$(printf '%s' "$pmeta" | jsonfilter -e '@.hostname' 2>/dev/null)
 		rmbssid=$(printf '%s' "$pmeta" | jsonfilter -e '@.mesh_bssid' 2>/dev/null | tr 'a-z' 'A-Z')
@@ -3170,10 +3542,9 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		rusig=$(printf '%s' "$pmeta" | jsonfilter -e '@.uplink_signal' 2>/dev/null)
 		local rsub ap_m ap_s ap_r
 		rsub=$(printf '%s' "$pmeta" | jsonfilter -e '@.lan_subnet' 2>/dev/null)
-		case "$rsub" in
-			192.168.1.0/24|"") ;;
-			192.168.*.*/24) [ ! -e /sys/class/net/r1lan_tun ] && ip route replace "$rsub" via "$nip" dev br-lan 2>/dev/null || true ;;
-		esac
+		if [ -n "$rsub" ] && [ ! -e /sys/class/net/r1lan_tun ]; then
+			mesh_safe_install_peer_route "$rsub" "$nip" "$lan_dev" "$connected_cidrs" || true
+		fi
 		ap_m=$(parse_dump_peer_metrics "$wds_dump" "$nmac")
 		ap_s="${ap_m%|*}"
 		ap_r="${ap_m#*|}"
@@ -3194,14 +3565,8 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 					' 2>/dev/null | while IFS='|' read -r cip cmac chost cmodel csig csub; do
 						if [ -n "$cip" ]; then
 							local c_net="${cip%.*}.0/24"
-							case "$c_net" in
-								192.168.1.0/24|*.x.*) ;;
-								192.168.*.*/24) echo "$c_net" | grep -qE '^192\.168\.[0-9]{1,3}\.0/24$' && ip route replace "$c_net" via "$nip" dev br-lan 2>/dev/null || true ;;
-							esac
-							case "$csub" in
-								192.168.1.0/24|"") ;;
-								192.168.*.*/24) echo "$csub" | grep -qE '^192\.168\.[0-9]{1,3}\.0/24$' && ip route replace "$csub" via "$nip" dev br-lan 2>/dev/null || true ;;
-							esac
+							mesh_safe_install_peer_route "$c_net" "$nip" "$lan_dev" "$connected_cidrs" || true
+							[ -n "$csub" ] && mesh_safe_install_peer_route "$csub" "$nip" "$lan_dev" "$connected_cidrs" || true
 							echo "${cip}|${nip}|${cmac}|${chost}|${cmodel}|${csig}" >> "$tmp_children"
 						fi
 					done
@@ -3213,7 +3578,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 	if [ -f "$tmp_nodes" ]; then
 		while IFS='|' read -r nip nmac rhost rmodel rmbssid rubssid rusig; do
 			[ -n "$nip" ] || continue
-			local parent_ip="192.168.1.1"
+			local parent_ip="$lip"
 			if [ -n "$rubssid" ] && [ "$rubssid" != "$master_bssid" ]; then
 				local matched_parent
 				matched_parent=$(awk -F'|' -v ub="$rubssid" -v self="$nip" '$1!=self && (($5!="" && $5==ub) || ($2!="" && $2==ub)) {print $1; exit}' "$tmp_nodes")
@@ -3247,7 +3612,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		wmac=$(printf '%s\n' "$wds_dump" | awk '/^Station /{print toupper($2); exit}')
 		wsig=$(printf '%s\n' "$wds_dump" | awk '/signal:/{print $2 " dBm"; exit}')
 		peer_count=1
-		peer_list="{\"ip\":\"192.168.1.10\",\"parent_ip\":\"192.168.1.1\",\"mac\":\"$(json_esc "${wmac:-WDS}")\",\"name\":\"DOANDUY\",\"model\":\"Router Phụ\",\"signal\":\"$(json_esc "${wsig:--45 dBm}")\",\"url\":\"http://192.168.1.10\"}"
+		peer_list="{\"ip\":\"${lan_prefix}.10\",\"parent_ip\":\"$(json_esc "$lip")\",\"mac\":\"$(json_esc "${wmac:-WDS}")\",\"name\":\"DOANDUY\",\"model\":\"Router Phụ\",\"signal\":\"$(json_esc "${wsig:--45 dBm}")\",\"url\":\"http://${lan_prefix}.10\"}"
 	fi
 	echo "${peer_count}|[${peer_list}]"
 }
@@ -3328,7 +3693,12 @@ EOF
 	fi
 
 	local master_model="$bmodel" master_name="$lname" rm_ip=""
-	root_master_ip="$up_gw"
+	if [ "$role" = "node" ] || [ "$role" = "searching_node" ]; then
+		root_master_ip="$up_gw"
+	else
+		# A Controller (or standalone router) MUST report its OWN LAN IP as master_ip — NEVER its upstream WAN gateway!
+		root_master_ip="$lip"
+	fi
 	if [ "$role" = "node" ] && [ -s /tmp/master_topo_cache.json ]; then
 		master_model=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.master_model' 2>/dev/null)
 		[ -z "$master_model" ] && master_model=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.board_model' 2>/dev/null)
@@ -3870,21 +4240,30 @@ handle_reconcile_cmd() {
 				reconcile_once
 				return $?
 			fi
+			# Live Upgrade Guard (NR3053 <-> AX6600): preserve active mesh_sta SSID/key/radio/BSSID untouched
+			# during upgrade reconciliation unless an explicit authenticated key rotation was acknowledged.
 			local cur_sta_ssid cur_sta_key sta_chg=0
-			if [ -n "$(uci -q get wireless.mesh_sta 2>/dev/null)" ]; then
+			if has_existing_active_sta && ! is_key_rotation_acknowledged; then
+				log_mesh "Bảo toàn liên kết mesh_sta hiện có (SSID/Key/Radio/BSSID) trong quá trình đồng bộ nâng cấp."
+			elif [ -n "$(uci -q get wireless.mesh_sta 2>/dev/null)" ]; then
 				cur_sta_ssid=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
 				cur_sta_key=$(uci -q get wireless.mesh_sta.key 2>/dev/null || true)
 				if [ "$cur_sta_ssid" != "$CFG_SSID" ] && [ "$cur_sta_ssid" != "${CFG_SSID}_R" ]; then
 					uci set "wireless.mesh_sta.ssid=${CFG_SSID}"
 					sta_chg=1
 				fi
-				if [ "$cur_sta_key" != "$CFG_KEY" ]; then
+				if [ -n "$CFG_KEY" ] && ! is_shared_default_key "$CFG_KEY" && [ "$cur_sta_key" != "$CFG_KEY" ]; then
 					uci set "wireless.mesh_sta.key=${CFG_KEY}"
 					sta_chg=1
 				fi
 				if [ "$sta_chg" = "1" ]; then
 					uci commit wireless
 					safe_wifi_reload 1
+					if is_key_rotation_acknowledged; then
+						uci -q delete "${MESH_UCI}.mesh.key_rotation_ack" 2>/dev/null || true
+						uci -q delete "${MESH_UCI}.mesh.key_rotation_ack_peer" 2>/dev/null || true
+						uci -q commit "$MESH_UCI" 2>/dev/null || true
+					fi
 					sleep 2
 				fi
 			fi

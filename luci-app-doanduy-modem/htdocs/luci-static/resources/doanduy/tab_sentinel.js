@@ -23,8 +23,9 @@ return baseclass.extend({
         var sentinelConfig = ctx.sentinelConfig || {};
         var remoteState = ctx.remoteState || {};
         function isCompleteVaultSnapshot(cfg) {
-            return !!(cfg && cfg.success === true && cfg.complete_snapshot === true && typeof cfg.revision === 'number' && Math.floor(cfg.revision) === cfg.revision && cfg.revision >= 1);
+            return !!(cfg && cfg.success === true && cfg.complete_snapshot === true && !cfg.vault_corrupt && cfg.code !== 'vault_corrupt' && Array.isArray(cfg.cameras) && typeof cfg.revision === 'number' && Math.floor(cfg.revision) === cfg.revision && cfg.revision >= 1);
         }
+        var vaultCorrupt = !!(sentinelConfig && (sentinelConfig.vault_corrupt === true || sentinelConfig.code === 'vault_corrupt'));
         var vaultLoaded = isCompleteVaultSnapshot(sentinelConfig);
         var vaultRevision = vaultLoaded ? sentinelConfig.revision : 0;
         var saveSeq = 0;
@@ -1211,8 +1212,10 @@ return baseclass.extend({
         renderRemotePanel(remoteState);
 
         function executeSaveAllConfig(triggerBtn, idleLabel) {
-            if (!vaultLoaded || !(typeof vaultRevision === 'number' && vaultRevision >= 1)) {
-                ui.addNotification(null, E('p', ['⚠️ Chưa nạp được bản chụp Vault đầy đủ (revision hợp lệ). Hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault" trước khi lưu để tránh ghi đè mất dữ liệu cũ!']), 'error');
+            if (vaultCorrupt || !vaultLoaded || !(typeof vaultRevision === 'number' && vaultRevision >= 1)) {
+                ui.addNotification(null, E('p', [vaultCorrupt
+                    ? '❌ Tệp Kho Key (Vault) đang bị lỗi định dạng — đã khóa nút Lưu để tránh ghi đè mất dữ liệu gốc!'
+                    : '⚠️ Chưa nạp được bản chụp Vault đầy đủ (revision hợp lệ). Hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault" trước khi lưu để tránh ghi đè mất dữ liệu cũ!']), 'error');
                 return Promise.resolve();
             }
             var t_own = teleOwnerInput.value.trim() || 'Anh Duy';
@@ -1316,7 +1319,16 @@ return baseclass.extend({
             return callSetSentinelConfig(vaultRevision, t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
                 if (!r || r.success !== true) {
                     triggerBtn.textContent = idleLabel;
-                    triggerBtn.disabled = false;
+                    if (r && (r.vault_corrupt === true || r.code === 'vault_corrupt')) {
+                        vaultCorrupt = true;
+                        vaultLoaded = false;
+                        vaultRevision = 0;
+                        vaultLoadWarn.textContent = '❌ ' + (r.message || 'Tệp Kho Key (Vault) bị lỗi định dạng — nút Lưu đã bị khóa để bảo toàn dữ liệu gốc!');
+                        vaultLoadWarn.style.display = 'block';
+                        saveAllSentinelBtn.disabled = true;
+                    } else {
+                        triggerBtn.disabled = false;
+                    }
                     ui.addNotification(null, E('p', ['❌ ' + ((r && r.message) || 'Lưu cấu hình thất bại!')]), 'error');
                     return;
                 }
@@ -1398,16 +1410,23 @@ return baseclass.extend({
 
         var vaultLoadWarn = E('div', {
             style: (vaultLoaded ? 'display: none;' : 'display: block;') + ' background: #fef2f2; color: #991b1b; border: 1.5px solid #fca5a5; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; font-weight: 700;'
-        }, '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".');
+        }, vaultCorrupt
+            ? ('❌ ' + (sentinelConfig.message || 'Tệp Kho Key (Vault) bị lỗi định dạng — nút Lưu đã bị khóa để bảo toàn dữ liệu gốc!'))
+            : '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".');
 
         function markVaultReady(r) {
             if (!isCompleteVaultSnapshot(r)) {
+                vaultCorrupt = !!(r && (r.vault_corrupt === true || r.code === 'vault_corrupt'));
                 vaultLoaded = false;
                 vaultRevision = 0;
+                if (vaultCorrupt) {
+                    vaultLoadWarn.textContent = '❌ ' + ((r && r.message) || 'Tệp Kho Key (Vault) bị lỗi định dạng — nút Lưu đã bị khóa để bảo toàn dữ liệu gốc!');
+                }
                 vaultLoadWarn.style.display = 'block';
                 saveAllSentinelBtn.disabled = true;
                 return false;
             }
+            vaultCorrupt = false;
             vaultLoaded = true;
             vaultRevision = r.revision;
             camerasDirty = false;
@@ -1420,7 +1439,7 @@ return baseclass.extend({
 
         if (!vaultLoaded) {
             callLoadVaultKeys().then(function(r) {
-                if (isCompleteVaultSnapshot(r)) markVaultReady(r);
+                markVaultReady(r);
             }).catch(function() {});
         }
 

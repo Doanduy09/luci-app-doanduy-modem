@@ -23,10 +23,12 @@ local S06_CFG_FILE = store.S06_CFG_FILE
 local HUB_HTTP = store.HUB_HTTP
 local load_s06_cfg = store.load_s06_cfg
 local load_key_vault = store.load_key_vault
+local load_key_vault_strict = store.load_key_vault_strict
 local save_key_vault = store.save_key_vault
 local set_entity_key = store.set_entity_key
 local get_entity_key = store.get_entity_key
 local save_registry = store.save_registry
+local commit_registry_and_keys = store.commit_registry_and_keys
 local find_controller = store.find_controller
 local heal_controller_ip = store.heal_controller_ip
 local sync_primary_cfg = store.sync_primary_cfg
@@ -46,7 +48,21 @@ local build_default_actions_for_category = discovery.build_default_actions_for_c
 local ok_tuya, tuya_v35 = pcall(require, "tuya_v35_local")
 local ok_ac, ac_ir = pcall(require, "ac_ir_protocols")
 
+local function guard_corrupt_reg(reg)
+  if type(reg) ~= "table" or reg._corrupt then
+    return {
+      ok = false,
+      code = (type(reg) == "table" and reg._error) or "registry_corrupt",
+      registry_corrupt = true,
+      message = (type(reg) == "table" and reg._message) or "Tệp cấu hình SmartHome bị lỗi định dạng hoặc không đọc được — từ chối ghi đè!",
+    }
+  end
+  return nil
+end
+
 local function save_hub_config(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -81,6 +97,8 @@ local function save_hub_config(params, reg)
 end
 
 local function save_controller(params, reg, lan_hosts)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -126,7 +144,27 @@ local function save_controller(params, reg, lan_hosts)
         control_type = ct,
       }
     end
-    if lk ~= "" then set_entity_key(cid, lk) end
+    if lk ~= "" then
+      local kv, kerr = load_key_vault_strict()
+      if not kv then
+        out_json({ ok = false, code = kerr or "key_vault_corrupt", message = "Kho khóa SmartHome bị lỗi hoặc không đọc được — từ chối ghi đè!" })
+        return
+      end
+      local prev_kv = {}
+      for k, v in pairs(kv) do prev_kv[k] = v end
+      kv[cid] = lk
+      local cok, cerr2 = commit_registry_and_keys(reg, kv, prev_kv)
+      if not cok then
+        out_json({ ok = false, code = cerr2 or "commit_failed", message = "Lỗi lưu đồng bộ bộ điều khiển và khóa bảo mật!" })
+        return
+      end
+    else
+      local sok, serr = save_registry(reg)
+      if not sok then
+        out_json({ ok = false, code = serr or "registry_write_failed", message = "Lỗi lưu cấu hình bộ điều khiển!" })
+        return
+      end
+    end
     if cid == "s06_default" then
       local patch = {}
       if ip:match("^%d+%.%d+%.%d+%.%d+$") then patch.ip = ip end
@@ -136,7 +174,6 @@ local function save_controller(params, reg, lan_hosts)
       patch.control_type = ct
       sync_primary_cfg(patch)
     end
-    save_registry(reg)
     local ctrls = build_public_controllers(reg, load_s06_cfg(), lan_hosts, false)
     out_json({ ok = true, message = "Đã lưu bộ điều khiển!", controllers = ctrls })
 
@@ -145,6 +182,8 @@ local function save_controller(params, reg, lan_hosts)
 end
 
 local function remove_controller(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -153,13 +192,59 @@ local function remove_controller(params, reg)
       out_json({ ok = false, message = "Không thể xóa cục S06 Pro mặc định" })
       return
     end
+    -- Validate BOTH registry store AND key vault BEFORE mutating
+    local kv, kerr = load_key_vault_strict()
+    if not kv then
+      out_json({
+        ok = false,
+        code = kerr or "key_vault_corrupt",
+        key_vault_corrupt = true,
+        message = "Kho khóa SmartHome bị lỗi định dạng hoặc không đọc được — từ chối xóa bộ điều khiển để tránh mất đồng bộ!",
+      })
+      return
+    end
+    -- Refuse removal while any device still references this controller ID
+    local ref_ids, ref_names = {}, {}
+    for _, d in ipairs(reg.devices or {}) do
+      if trim(d.controller_id) == cid then
+        ref_ids[#ref_ids + 1] = d.id or ""
+        ref_names[#ref_names + 1] = (d.name and d.name ~= "") and d.name or (d.id or "device")
+      end
+    end
+    if #ref_ids > 0 then
+      out_json({
+        ok = false,
+        code = "controller_in_use",
+        referenced_by = ref_ids,
+        message = "Không thể xóa bộ điều khiển đang được " .. tostring(#ref_ids) .. " thiết bị sử dụng (" .. table.concat(ref_names, ", ") .. ")!",
+      })
+      return
+    end
     local kept, removed = {}, false
     for _, c in ipairs(reg.controllers or {}) do
       if c.id == cid then removed = true else kept[#kept + 1] = c end
     end
+    if not removed then
+      out_json({ ok = false, message = "Không tìm thấy" })
+      return
+    end
+    local prev_kv, next_kv = {}, {}
+    for k, v in pairs(kv) do
+      prev_kv[k] = v
+      if k ~= cid then next_kv[k] = v end
+    end
+    local next_reg = { version = 2, controllers = kept, devices = reg.devices or {} }
+    local cok, cerr2 = commit_registry_and_keys(next_reg, next_kv, prev_kv)
+    if not cok then
+      out_json({
+        ok = false,
+        code = cerr2 or "commit_failed",
+        message = "Lỗi lưu đồng bộ khi xóa bộ điều khiển & khóa bảo mật — đã giữ nguyên dữ liệu cũ!",
+      })
+      return
+    end
     reg.controllers = kept
-    save_registry(reg)
-    out_json({ ok = removed, message = removed and "Đã xóa bộ điều khiển" or "Không tìm thấy" })
+    out_json({ ok = true, message = "Đã xóa bộ điều khiển & dọn khóa bảo mật" })
 
   end)()
   return _res
@@ -168,6 +253,8 @@ end
 local sync_speakers_async
 
 local function add_device(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -400,6 +487,8 @@ sync_speakers_async = function(reg)
 end
 
 local function update_device(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -450,6 +539,8 @@ local function update_device(params, reg)
 end
 
 local function remove_device(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -470,6 +561,8 @@ local function remove_device(params, reg)
 end
 
 local function save_device_action(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -510,6 +603,8 @@ local function save_device_action(params, reg)
 end
 
 local function remove_device_action(params, reg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -551,6 +646,8 @@ local function clone_state(st, defaults)
 end
 
 local function control_device(params, reg, lan_hosts, cfg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -933,6 +1030,8 @@ local function control_device(params, reg, lan_hosts, cfg)
 end
 
 local function learn_button(params, reg, lan_hosts, cfg)
+  local cerr = guard_corrupt_reg(reg)
+  if cerr then return cerr end
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()

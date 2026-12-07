@@ -1,11 +1,76 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part4-ram-soc-device-optimizer | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Hardware-Universal Device Optimizer (RAM-Tier + SoC-Aware + Safe Rollback)
-. /usr/share/libubox/jshn.sh
+. "${DOANDUY_JSHN_SH:-/usr/share/libubox/jshn.sh}"
 
-OPT_CONF="/etc/sysctl.d/99-zz-doanduy-opt.conf"
-LEGACY_CONF="/etc/sysctl.d/99-doanduy-opt.conf"
-LEGACY_BEAST_CONF="/etc/sysctl.d/99-ram-beast-net.conf"
+OPT_CONF="${OPT_CONF:-/etc/sysctl.d/99-zz-doanduy-opt.conf}"
+LEGACY_CONF="${LEGACY_CONF:-/etc/sysctl.d/99-doanduy-opt.conf}"
+LEGACY_BEAST_CONF="${LEGACY_BEAST_CONF:-/etc/sysctl.d/99-ram-beast-net.conf}"
+FIREWALL_INIT="${DOANDUY_FIREWALL_INIT:-/etc/init.d/firewall}"
+FIREWALL_LOCK="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
+
+mwan_owns_offload() {
+	[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || \
+	[ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]
+}
+
+with_firewall_lock() {
+	mkdir -p "$(dirname "$FIREWALL_LOCK")" 2>/dev/null || true
+	(
+		exec 9>"$FIREWALL_LOCK"
+		if command -v flock >/dev/null 2>&1; then
+			_fl_i=0
+			while ! flock -x -n 9 2>/dev/null; do
+				_fl_i=$((_fl_i + 1))
+				[ "$_fl_i" -ge 15 ] && exit 75
+				sleep 1
+			done
+		fi
+		"$@"
+	)
+}
+
+# Transactional offload update under shared firewall lock: isolated UCI commit + verified reload + exact prior-option rollback
+update_offload_locked() {
+	local want_sw="$1" want_hw="$2" check_only_changed="${3:-0}"
+	local prev_sw prev_hw tx_dir rb_dir changed=0
+	prev_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || printf '__unset__')
+	prev_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || printf '__unset__')
+	if [ "$check_only_changed" = "1" ]; then
+		if [ -n "$want_sw" ] && [ "$prev_sw" != "$want_sw" ]; then changed=1; fi
+		if [ -n "$want_hw" ] && [ "$prev_hw" != "$want_hw" ]; then changed=1; fi
+		[ "$changed" = "1" ] || return 0
+	fi
+	tx_dir=$(mktemp -d /tmp/dd_opt_fw.XXXXXX 2>/dev/null || true)
+	[ -n "$tx_dir" ] && [ -d "$tx_dir" ] || return 1
+	[ -n "$want_sw" ] && uci -t "$tx_dir" -q set "firewall.@defaults[0].flow_offloading=${want_sw}"
+	[ -n "$want_hw" ] && uci -t "$tx_dir" -q set "firewall.@defaults[0].flow_offloading_hw=${want_hw}"
+	if ! uci -t "$tx_dir" commit firewall 2>/dev/null; then
+		rm -rf "$tx_dir" 2>/dev/null || true
+		return 1
+	fi
+	rm -rf "$tx_dir" 2>/dev/null || true
+	if ! "$FIREWALL_INIT" reload >/dev/null 2>&1; then
+		rb_dir=$(mktemp -d /tmp/dd_opt_rb.XXXXXX 2>/dev/null || true)
+		if [ -n "$rb_dir" ] && [ -d "$rb_dir" ]; then
+			if [ "$prev_sw" = "__unset__" ]; then
+				uci -t "$rb_dir" -q delete firewall.@defaults[0].flow_offloading 2>/dev/null || true
+			else
+				uci -t "$rb_dir" -q set "firewall.@defaults[0].flow_offloading=${prev_sw}" 2>/dev/null || true
+			fi
+			if [ "$prev_hw" = "__unset__" ]; then
+				uci -t "$rb_dir" -q delete firewall.@defaults[0].flow_offloading_hw 2>/dev/null || true
+			else
+				uci -t "$rb_dir" -q set "firewall.@defaults[0].flow_offloading_hw=${prev_hw}" 2>/dev/null || true
+			fi
+			uci -t "$rb_dir" commit firewall 2>/dev/null || true
+			rm -rf "$rb_dir" 2>/dev/null || true
+			"$FIREWALL_INIT" reload >/dev/null 2>&1 || true
+		fi
+		return 1
+	fi
+	return 0
+}
 
 detect_hw() {
 	HW_MODEL=$(cat /tmp/sysinfo/model 2>/dev/null || uname -n)
@@ -20,7 +85,11 @@ detect_hw() {
 	[ -n "$FLASH_AVAIL" ] || FLASH_AVAIL="N/A"
 
 	local dt_compat=""
-	dt_compat=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true)
+	if [ -r /proc/device-tree/compatible ]; then
+		dt_compat=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || true)
+	elif [ -r /sys/firmware/devicetree/base/compatible ]; then
+		dt_compat=$(tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true)
+	fi
 
 	SOC_TYPE="generic"
 	SOC_LABEL="Generic Embedded ($HW_ARCH)"
@@ -269,7 +338,7 @@ cmd_apply() {
 	detect_hw
 	uci -q delete system.@system[0].doanduy_opt_disabled 2>/dev/null || true
 	uci commit system 2>/dev/null || true
-	mkdir -p /etc/sysctl.d
+	mkdir -p "$(dirname "$OPT_CONF")"
 	local cc="cubic" qdisc="fq_codel"
 	if echo "$AVAIL_CC" | grep -qw bbr; then
 		cc="bbr"
@@ -310,20 +379,23 @@ EOF
 	fi
 	disable_wwan_powersave
 	apply_soc_tuning
-	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng
-	if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
-		if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
-			uci -q set firewall.@defaults[0].flow_offloading='0'
-			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-			uci commit firewall
-			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng (khóa chung từ kiểm tra quyền sở hữu đến nạp tường lửa)
+	_apply_offload_guard() {
+		mwan_owns_offload && return 0
+		if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+			if [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ] || [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
+				update_offload_locked 0 0 1 || return 1
+			fi
+		elif [ "$SOC_TYPE" = "qualcomm_ipq_mainline" ] || [ "$SOC_TYPE" = "rockchip_armv8" ] || [ "$SOC_TYPE" = "x86_64" ]; then
+			if [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
+				update_offload_locked "" 0 1 || return 1
+			fi
 		fi
-	elif [ "$SOC_TYPE" = "qualcomm_ipq_mainline" ] || [ "$SOC_TYPE" = "rockchip_armv8" ] || [ "$SOC_TYPE" = "x86_64" ]; then
-		if [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw)" = "1" ]; then
-			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-			uci commit firewall
-			/etc/init.d/firewall reload >/dev/null 2>&1 || true
-		fi
+		return 0
+	}
+	if ! with_firewall_lock _apply_offload_guard; then
+		echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi cập nhật Flow Offload (đã khôi phục tùy chọn trước đó)!"}'
+		return 1
 	fi
 	json_init
 	json_add_boolean "success" 1
@@ -334,31 +406,34 @@ EOF
 cmd_offload() {
 	detect_hw
 	local act="$1"
-	if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
-		echo '{"success":false,"message":"Gộp Băng Thông (Multi-WAN) đang tự quản lý Flow Offload/PPE theo phần cứng! Vui lòng tắt Multi-WAN trước nếu muốn chỉnh thủ công."}'
-		return 0
-	fi
-	if [ "$act" = "on" ] || [ "$act" = "1" ]; then
-		if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
-			echo "{\"success\":false,\"message\":\"Router đang chạy tăng tốc phần cứng độc quyền (${SOC_LABEL})! Đã chặn bật Flow Offload phần mềm để tránh xung đột.\"}"
+	_cmd_offload_locked() {
+		if mwan_owns_offload; then
+			echo '{"success":false,"message":"Gộp Băng Thông (Multi-WAN) đang tự quản lý Flow Offload/PPE theo phần cứng! Vui lòng tắt Multi-WAN trước nếu muốn chỉnh thủ công."}'
 			return 0
 		fi
-		uci -q set firewall.@defaults[0].flow_offloading='1'
-		if [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
-			uci -q set firewall.@defaults[0].flow_offloading_hw='1'
+		if [ "$act" = "on" ] || [ "$act" = "1" ]; then
+			if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+				echo "{\"success\":false,\"message\":\"Router đang chạy tăng tốc phần cứng độc quyền (${SOC_LABEL})! Đã chặn bật Flow Offload phần mềm để tránh xung đột.\"}"
+				return 0
+			fi
+			local want_hw="0"
+			if [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
+				want_hw="1"
+			fi
+			if ! update_offload_locked 1 "$want_hw" 0; then
+				echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi bật Flow Offload (đã khôi phục tùy chọn trước đó)!"}'
+				return 1
+			fi
+			echo '{"success":true,"message":"Đã BẬT Flow Offload phần cứng/nhân! Lưu ý: có thể bỏ qua ép TTL & MWAN3 trên luồng offload."}'
 		else
-			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+			if ! update_offload_locked 0 0 0; then
+				echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi tắt Flow Offload (đã khôi phục tùy chọn trước đó)!"}'
+				return 1
+			fi
+			echo '{"success":true,"message":"Đã TẮT Flow Offload (Tương thích 100% ép TTL, MWAN3 & PassWall/VPN)."}'
 		fi
-		uci commit firewall
-		/etc/init.d/firewall reload >/dev/null 2>&1
-		echo '{"success":true,"message":"Đã BẬT Flow Offload phần cứng/nhân! Lưu ý: có thể bỏ qua ép TTL & MWAN3 trên luồng offload."}'
-	else
-		uci -q set firewall.@defaults[0].flow_offloading='0'
-		uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-		uci commit firewall
-		/etc/init.d/firewall reload >/dev/null 2>&1
-		echo '{"success":true,"message":"Đã TẮT Flow Offload (Tương thích 100% ép TTL, MWAN3 & PassWall/VPN)."}'
-	fi
+	}
+	with_firewall_lock _cmd_offload_locked
 }
 
 cmd_reset() {

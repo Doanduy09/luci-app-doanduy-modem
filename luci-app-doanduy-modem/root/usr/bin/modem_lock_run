@@ -4,24 +4,27 @@
 if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
 	exec "$@"
 fi
-mkdir -p /var/lock 2>/dev/null
+_lfile="${MODEM_LOCK_FILE:-/var/lock/modem_at.lock}"
+_max="${MODEM_LOCK_TRIES:-30}"
+case "$_max" in ''|*[!0-9]*) _max=30 ;; esac
+mkdir -p "$(dirname "$_lfile")" 2>/dev/null
 export _MODEM_AT_LOCKED=1
 if command -v flock >/dev/null 2>&1; then
-	exec 9>"/var/lock/modem_at.lock"
+	exec 9>"$_lfile"
 	_i=0
 	while ! flock -x -n 9 2>/dev/null; do
 		_i=$((_i + 1))
-		[ "$_i" -ge 30 ] && exit 1
+		[ "$_i" -ge "$_max" ] && exit 75
 		usleep 200000 2>/dev/null || sleep 1
 	done
 	exec "$@"
 fi
 # Fail-closed atomic mkdir lock fallback when flock binary is absent
-_ldir="/var/lock/modem_at.lock.d"
+_ldir="${_lfile}.d"
 _i=0
 while ! mkdir "$_ldir" 2>/dev/null; do
 	_i=$((_i + 1))
-	[ "$_i" -ge 30 ] && exit 1
+	[ "$_i" -ge "$_max" ] && exit 75
 	usleep 200000 2>/dev/null || sleep 1
 done
 trap 'rmdir "$_ldir" 2>/dev/null || true' EXIT INT TERM

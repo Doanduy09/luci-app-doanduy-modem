@@ -1,24 +1,226 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part4-restart-wwan-cli | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Universal Restart All WWAN Interfaces
+WWAN_SYSFS="${WWAN_SYSFS:-/sys}"
+WWAN_LOCK_DIR="${WWAN_LOCK_DIR:-/var/lock}"
+WWAN_RUN_DIR="${WWAN_RUN_DIR:-/var/run}"
+WWAN_TMP_DIR="${WWAN_TMP_DIR:-/tmp}"
+WWAN_PROC_DIR="${WWAN_PROC_DIR:-/proc}"
+
+FORCE_UP=0
+for _arg in "$@"; do
+	[ "$_arg" = "--force" ] && FORCE_UP=1
+done
+
+lock_is_free() {
+	local lf="$1"
+	[ -e "$lf" ] || return 0
+	command -v flock >/dev/null 2>&1 || return 0
+	( flock -x -n 6 2>/dev/null ) 6>>"$lf"
+}
+
+sms_renew_busy() {
+	local rlock="${WWAN_LOCK_DIR}/doanduy_sms_renew.lock"
+	if [ -e "$rlock" ] && command -v flock >/dev/null 2>&1; then
+		! ( flock -x -n 6 2>/dev/null ) 6>>"$rlock" && return 0
+	fi
+	return 1
+}
+
+slot_key_of() {
+	local iface="$1" slot="${2:-}" raw=""
+	raw="${slot:-iface_${iface}}"
+	printf '%s' "$raw" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-'
+}
+
+no_live_proto_procs() {
+	local iface="$1" ctrl_dev="${2:-}" l3_dev="${3:-}" f="" pid="" cmd=""
+	[ -d "$WWAN_PROC_DIR" ] || return 0
+	for f in "${WWAN_PROC_DIR}"/[0-9]*/cmdline; do
+		[ -r "$f" ] || continue
+		pid="${f#${WWAN_PROC_DIR}/}"
+		pid="${pid%/cmdline}"
+		[ "$pid" = "$$" ] && continue
+		cmd=$(tr '\000' ' ' < "$f" 2>/dev/null || true)
+		[ -n "$cmd" ] || continue
+		case "$cmd" in
+			*duydoan5g_dialer.sh*|*/lib/netifd/proto/*|*umbim*|*uqmi*|*udhcpc*|*odhcp6c*)
+				case " $cmd " in *" $iface "*) return 1 ;; esac
+				[ -n "$ctrl_dev" ] && case " $cmd " in *" $ctrl_dev "*) return 1 ;; esac
+				[ -n "$l3_dev" ] && case " $cmd " in *" $l3_dev "*) return 1 ;; esac
+				;;
+		esac
+	done
+	return 0
+}
+
+resolve_iface_slot() {
+	local iface="$1" l3_dev="$2" slot="" p="" parent=""
+	if [ -n "$l3_dev" ] && [ -e "${WWAN_SYSFS}/class/net/${l3_dev}/device" ]; then
+		p=$(readlink -f "${WWAN_SYSFS}/class/net/${l3_dev}/device" 2>/dev/null || true)
+		while [ -n "$p" ] && [ "$p" != "/" ]; do
+			if [ -r "$p/idVendor" ] && [ -r "$p/idProduct" ]; then
+				slot="usb:${p##*/}"
+				break
+			fi
+			if [ -r "$p/vendor" ] && [ -r "$p/device" ]; then
+				case "${p##*/}" in ????:??:??.?) slot="pci:${p##*/}"; break ;; esac
+			fi
+			parent="${p%/*}"
+			[ "$parent" != "$p" ] || break
+			p="$parent"
+		done
+	fi
+	if [ -z "$slot" ] && [ -f "${WWAN_TMP_DIR}/duydoan5g_modem_meta_${iface}" ]; then
+		slot=$(sed -n "s/^META_SLOT='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "${WWAN_TMP_DIR}/duydoan5g_modem_meta_${iface}" 2>/dev/null | head -n 1)
+	fi
+	[ -z "$slot" ] && [ -n "$l3_dev" ] && slot="net:${l3_dev}"
+	printf '%s' "$slot"
+}
+
+wait_teardown_barrier() {
+	local iface="$1" slot="$2" max_wait="${3:-12}" ctrl_dev="${4:-}" l3_dev="${5:-}" need_td_marker="${6:-0}" w=0 st="" up="" pend="" ip4="" ip6="" l3c="" upt="" dpid="" upid="" clean_hits=0 need_hits=2
+	[ "${RESTART_WWAN_SETTLE:-1}" = "0" ] && need_hits=1
+	while [ "$w" -lt "$max_wait" ]; do
+		st=$(ubus call "network.interface.${iface}" status 2>/dev/null 4>&- 5>&- || true)
+		up=""
+		pend=""
+		ip4=""
+		ip6=""
+		l3c=""
+		upt=""
+		if [ -n "$st" ]; then
+			up=$(printf '%s' "$st" | jsonfilter -e '@.up' 2>/dev/null || true)
+			pend=$(printf '%s' "$st" | jsonfilter -e '@.pending' 2>/dev/null || true)
+			ip4=$(printf '%s' "$st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
+			ip6=$(printf '%s' "$st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
+			l3c=$(printf '%s' "$st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+			upt=$(printf '%s' "$st" | jsonfilter -e '@.uptime' 2>/dev/null || true)
+		fi
+		dpid=$(cat "${WWAN_RUN_DIR}/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+		upid=$(cat "${WWAN_RUN_DIR}/duydoan5g_udhcpc_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+		# Positive IFS_DOWN confirmation: netifd clears l3_device/ipv4/ipv6/uptime ONLY on IFS_DOWN, AND proto_duydoan5g_teardown writes duydoan5g_teardown_done_<iface>!
+		if [ "$up" = "false" ] && [ "$pend" = "false" ] && [ -z "$ip4" ] && [ -z "$ip6" ] && [ -z "$l3c" ] && [ -z "$upt" ] && \
+		   { [ "$need_td_marker" != "1" ] || [ -f "${WWAN_RUN_DIR}/duydoan5g_teardown_done_${iface}" ]; } && \
+		   [ ! -f "${WWAN_TMP_DIR}/duydoan5g_dialing_${iface}" ] && \
+		   { [ -z "$dpid" ] || ! kill -0 "$dpid" 2>/dev/null; } && \
+		   { [ -z "$upid" ] || ! kill -0 "$upid" 2>/dev/null; } && \
+		   no_live_proto_procs "$iface" "$ctrl_dev" "$l3_dev" && \
+		   lock_is_free "${WWAN_LOCK_DIR}/duydoan5g_${iface}.lock" && \
+		   { [ -z "$slot" ] || lock_is_free "${WWAN_LOCK_DIR}/duydoan5g-${slot}.lock"; }; then
+			clean_hits=$((clean_hits + 1))
+			[ "$clean_hits" -ge "$need_hits" ] && return 0
+		else
+			clean_hits=0
+		fi
+		sleep 1
+		w=$((w + 1))
+	done
+	return 1
+}
+
+can_raise_iface() {
+	local iface="$1" allow_force="${2:-0}" st="" avail=""
+	[ "$(uci -q get "network.${iface}.disabled")" = "1" ] && return 1
+	if [ "$allow_force" != "1" ] || [ "$FORCE_UP" -ne 1 ]; then
+		[ "$(uci -q get "network.${iface}.auto")" = "0" ] && return 1
+	fi
+	command -v ubus >/dev/null 2>&1 || return 1
+	st=$(ubus call "network.interface.${iface}" status 2>/dev/null 4>&- 5>&- || true)
+	avail=$(printf '%s' "$st" | jsonfilter -e '@.available' 2>/dev/null || true)
+	[ "$avail" = "true" ] || return 1
+	return 0
+}
+
+mkdir -p "$WWAN_LOCK_DIR" 2>/dev/null || true
+renew_lock="${WWAN_LOCK_DIR}/doanduy_sms_renew.lock"
+# ALWAYS hold shared renewal lock FD 4 (even with --force!) so restart_wwan NEVER collides with active SMS renewal!
+exec 4>>"$renew_lock" || exit 1
+if command -v flock >/dev/null 2>&1; then
+	if ! flock -s -n 4 2>/dev/null; then
+		echo "Error: SMS renewal lock active (${renew_lock}); aborting restart_wwan." >&2
+		exit 75
+	fi
+fi
 ifaces=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p")
 [ -n "$ifaces" ] || ifaces="duydoan_5g"
 rc=0
 for iface in $ifaces; do
-	[ "$(uci -q get "network.${iface}.disabled")" = "1" ] && continue
-	[ "$(uci -q get "network.${iface}.auto")" = "0" ] && continue
-	echo "Restarting $iface..."
-	if ! ifdown "$iface"; then
-		rc=1
-		continue
+	st_hint=$(ubus call "network.interface.${iface}" status 2>/dev/null 4>&- || true)
+	l3_pre=$(printf '%s' "$st_hint" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+	slot_pre=$(resolve_iface_slot "$iface" "$l3_pre")
+	slot_key=$(slot_key_of "$iface" "$slot_pre")
+	ctrl_pre=""
+	if [ -f "${WWAN_TMP_DIR}/duydoan5g_modem_meta_${iface}" ]; then
+		ctrl_pre=$(sed -n "s/^META_CTRL_DEV='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "${WWAN_TMP_DIR}/duydoan5g_modem_meta_${iface}" 2>/dev/null | head -n 1)
 	fi
-	w=0
-	while [ "$w" -lt 8 ]; do
-		[ "$(ubus call "network.interface.${iface}" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)" != "true" ] && break
-		sleep 1
-		w=$((w + 1))
-	done
-	ifup "$iface" || rc=1
+	rec_lock="${WWAN_LOCK_DIR}/duydoan5g_recovery_${slot_key}.lock"
+	slot_lock="${WWAN_LOCK_DIR}/duydoan5g-${slot_pre}.lock"
+	(
+		# Hold per-slot recovery lock FD 5 (while outer FD 4 holds shared renewal lock) BEFORE sampling administrative intent!
+		if command -v flock >/dev/null 2>&1; then
+			flock -x -n 5 2>/dev/null || { echo "Error: recovery lock busy for $iface ($slot_key)." >&2; exit 1; }
+		fi
+		# Sample fresh administrative intent INSIDE held locks
+		if [ "$(uci -q get "network.${iface}.disabled")" = "1" ]; then
+			exit 0
+		fi
+		if [ "$(uci -q get "network.${iface}.auto")" = "0" ] && [ "$FORCE_UP" -ne 1 ]; then
+			exit 0
+		fi
+		st_pre=$(ubus call "network.interface.${iface}" status 2>/dev/null 4>&- 5>&- || true)
+		was_autostart=$(printf '%s' "$st_pre" | jsonfilter -e '@.autostart' 2>/dev/null || true)
+		if [ "$was_autostart" != "true" ] && [ "$FORCE_UP" -ne 1 ]; then
+			echo "Skipping $iface (administratively down: autostart=${was_autostart:-unknown}; pass --force to raise)."
+			exit 0
+		fi
+		pre_up=$(printf '%s' "$st_pre" | jsonfilter -e '@.up' 2>/dev/null || true)
+		pre_pend=$(printf '%s' "$st_pre" | jsonfilter -e '@.pending' 2>/dev/null || true)
+		pre_l3=$(printf '%s' "$st_pre" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+		pre_dpid=$(cat "${WWAN_RUN_DIR}/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+		need_td_marker=0
+		if [ "$(uci -q get "network.${iface}.proto")" = "duydoan5g" ] && \
+		   { [ "$pre_up" != "false" ] || [ "$pre_pend" != "false" ] || \
+		     ! printf '%s' "$st_pre" | grep -qE '"up"[[:space:]]*:[[:space:]]*false([^"A-Za-z0-9_]|$)' || \
+		     ! printf '%s' "$st_pre" | grep -qE '"pending"[[:space:]]*:[[:space:]]*false([^"A-Za-z0-9_]|$)' || \
+		     [ -n "$pre_l3" ] || [ -f "${WWAN_TMP_DIR}/duydoan5g_dialing_${iface}" ] || { [ -n "$pre_dpid" ] && kill -0 "$pre_dpid" 2>/dev/null; }; }; then
+			need_td_marker=1
+		fi
+		rm -f "${WWAN_RUN_DIR}/duydoan5g_teardown_done_${iface}" 2>/dev/null || true
+		echo "Restarting $iface..."
+		if command -v ubus >/dev/null 2>&1; then
+			if ! ubus call "network.interface.${iface}" down >/dev/null 2>&1 4>&- 5>&- && ! ifdown "$iface" 4>&- 5>&-; then
+				exit 1
+			fi
+		elif ! ifdown "$iface" 4>&- 5>&-; then
+			exit 1
+		fi
+		if ! wait_teardown_barrier "$iface" "$slot_pre" "${RESTART_WWAN_WAIT:-12}" "$ctrl_pre" "$l3_pre" "$need_td_marker"; then
+			echo "Error: $iface teardown timed out (dialer/proto, teardown marker, or physical-slot lock still active); aborting ifup." >&2
+			exit 1
+		fi
+		if [ -n "$slot_pre" ] && command -v flock >/dev/null 2>&1; then
+			exec 6>>"$slot_lock" || exit 1
+			if ! flock -x -n 6 2>/dev/null; then
+				exec 6>&-
+				echo "Error: physical-slot lock raced after teardown for $iface; aborting ifup." >&2
+				exit 1
+			fi
+		fi
+		exec 6>&- 2>/dev/null || true
+		# Re-check administrative config & live netifd availability (available===true, disabled!=1, and auto!=0 unless --force) immediately before raising up
+		if ! can_raise_iface "$iface" 1; then
+			echo "Skipping $iface up (administratively disabled or interface unavailable during restart)." >&2
+			exit 1
+		fi
+		if [ "$FORCE_UP" -eq 1 ] || [ "$was_autostart" = "true" ]; then
+			if command -v ubus >/dev/null 2>&1; then
+				ubus call "network.interface.${iface}" up >/dev/null 2>&1 4>&- 5>&- || ifup "$iface" 4>&- 5>&- || exit 1
+			else
+				ifup "$iface" 4>&- 5>&- || exit 1
+			fi
+		fi
+	) 5>>"$rec_lock" || rc=1
 done
 exit "$rc"
 # [/VERIFIED-GOLDEN]

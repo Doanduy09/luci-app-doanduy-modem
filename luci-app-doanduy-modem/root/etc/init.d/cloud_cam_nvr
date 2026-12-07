@@ -10,6 +10,10 @@ reload() {
 	/usr/bin/cloud_cam_recorder_daemon.sh reload
 }
 
+restart() {
+	/usr/bin/cloud_cam_recorder_daemon.sh restart
+}
+
 stop() {
 	/usr/bin/cloud_cam_recorder_daemon.sh stop
 }

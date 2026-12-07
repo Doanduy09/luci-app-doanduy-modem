@@ -1,9 +1,17 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part4-rpcd-sms-bandlock | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 
+SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
+
+sms_renew_is_busy() {
+    if [ -e "$SMS_RENEW_GUARD_LOCK" ] && command -v flock >/dev/null 2>&1; then
+        ! ( flock -x -n 6 2>/dev/null ) 6>>"$SMS_RENEW_GUARD_LOCK" && return 0
+    fi
+    return 1
+}
+
 safe_at_cleanup() {
     killall -CONT ModemManager modemmanager 2>/dev/null
-    rm -f /tmp/sms_sending.lock 2>/dev/null
 }
 
 release_ports() {
@@ -331,39 +339,73 @@ get_active_modem_port() {
     return 1
 }
 
+AT_LAST_RC=1
 send_at_direct() {
     local p="$1"
     local cmd="$2"
-    local out=""
+    local out="" rc=1
 
     case "$p" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                rc=0
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    out=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null)
+                    out=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null) || rc=$?
                 else
-                    out=$(/usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null)
+                    out=$(/usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null) || rc=$?
                 fi
             fi
             ;;
         *)
-            if command -v sms_tool >/dev/null 2>&1; then
-                out=$(modem_lock_run timeout 4 sms_tool -d "$p" -D at "$cmd" 2>/dev/null)
+            if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                rc=0
+                if command -v modem_lock_run >/dev/null 2>&1; then
+                    out=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null) || rc=$?
+                else
+                    out=$(/usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null) || rc=$?
+                fi
+            elif command -v sms_tool >/dev/null 2>&1; then
+                rc=0
+                out=$(modem_lock_run timeout 4 sms_tool -d "$p" -D at "$cmd" 2>/dev/null) || rc=$?
             fi
-            if [ -z "$out" ] && command -v atinout >/dev/null 2>&1; then
-                out=$(printf '%s\r\n' "$cmd" | modem_lock_run timeout 3 atinout - "$p" - 2>/dev/null)
+            if [ -z "$out" ] && [ "$rc" -ne 75 ] && command -v atinout >/dev/null 2>&1; then
+                rc=0
+                out=$(printf '%s\r\n' "$cmd" | modem_lock_run timeout 3 atinout - "$p" - 2>/dev/null) || rc=$?
             fi
             ;;
     esac
 
-    echo "$out"
+    AT_LAST_RC="$rc"
+    [ -n "$out" ] && printf '%s\n' "$out"
+    return "$rc"
+}
+
+classify_at_terminal() {
+    printf '%s\n' "$1" | tr -d '\r' | awk '
+        {
+            line = $0
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            if (line == "") next
+            last = line
+            if (line == "OK") { ok_cnt++ }
+            else if (line == "ERROR" || line ~ /^\+CME ERROR:/ || line ~ /^\+CMS ERROR:/ || line == "NO CARRIER" || line == "NO DIALTONE" || line == "BUSY" || line == "NO ANSWER" || line == "COMMAND NOT SUPPORT") {
+                err_cnt++
+                err_line = line
+            }
+        }
+        END {
+            if (err_cnt > 0) print "error|" err_line
+            else if (ok_cnt == 1 && last == "OK") print "ok|"
+            else print "incomplete|"
+        }
+    '
 }
 
 resolve_char_dev_sysfs() {
-    local p="$1" r="" st_hex="" mj="" mn=""
+    local p="$1" sys_root="${WWAN_SYSFS:-/sys}" r="" st_hex="" mj="" mn=""
     [ -n "$p" ] && [ -c "$p" ] || return 1
     if command -v lua >/dev/null 2>&1; then
-        r=$(lua - "$p" << 'EOF' 2>/dev/null
+        r=$(lua - "$p" "$sys_root" << 'EOF' 2>/dev/null
 local ok, n = pcall(require, "nixio")
 if not ok then os.exit(2) end
 local st = n.fs.stat(arg[1])
@@ -372,7 +414,8 @@ local b = n.bit
 local hi = math.floor(st.rdev / 4294967296)
 local maj = b.bor(b.band(b.rshift(st.rdev, 8), 0xFFF), b.band(hi, 0xFFFFF000))
 local min = b.bor(b.band(st.rdev, 0xFF), b.band(b.rshift(st.rdev, 12), 0xFFF00))
-local res = n.fs.realpath(string.format("/sys/dev/char/%d:%d/device", maj, min))
+local res = n.fs.realpath(string.format("%s/dev/char/%d:%d/device", arg[2], maj, min))
+if not res or #res == 0 then res = n.fs.realpath(string.format("%s/dev/char/%d:%d", arg[2], maj, min)) end
 if res and #res > 0 then io.write(res) else os.exit(1) end
 EOF
         )
@@ -387,10 +430,25 @@ EOF
             case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
             mj=$((0x${st_hex%% *}))
             mn=$((0x${st_hex##* }))
-            [ -e "/sys/dev/char/${mj}:${mn}/device" ] || return 1
-            readlink -f "/sys/dev/char/${mj}:${mn}/device" 2>/dev/null
-            return $?
+            if [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ]; then
+                readlink -f "${sys_root}/dev/char/${mj}:${mn}/device" 2>/dev/null
+                return $?
+            elif [ -e "${sys_root}/dev/char/${mj}:${mn}" ]; then
+                readlink -f "${sys_root}/dev/char/${mj}:${mn}" 2>/dev/null
+                return $?
+            fi
+            return 1
             ;;
+    esac
+    return 1
+}
+
+read_atomic_inbox_v2() {
+    local raw=""
+    [ -r /tmp/sms_inbox_v2.json ] || return 1
+    raw=$(cat /tmp/sms_inbox_v2.json 2>/dev/null || true)
+    case "$raw" in
+        '{"version":2,'*'}') printf '%s' "$raw"; return 0 ;;
     esac
     return 1
 }
@@ -424,7 +482,10 @@ _send_sms_on_port() {
             rc=$?
             ;;
         *)
-            touch /tmp/sms_sending.lock
+            if sms_renew_is_busy; then
+                SMS_SEND_LAST_OUT="Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn thao tác!"
+                return 2
+            fi
             trap 'safe_at_cleanup' EXIT INT TERM
             release_ports
             if command -v modem_lock_run >/dev/null 2>&1; then
@@ -434,7 +495,6 @@ _send_sms_on_port() {
             fi
             rc=$?
             restore_ports
-            rm -f /tmp/sms_sending.lock
             trap - EXIT INT TERM
             ;;
     esac
@@ -505,10 +565,13 @@ do_send_sms() {
 
 case "$1" in
     list)
-        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string"},"deleteAllSMS":{},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string"},"renameInterface":{"new_name":"string"}}'
+        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string"},"renameInterface":{"new_name":"string"}}'
         ;;
     call)
-        read -r -t 1 input 2>/dev/null || [ -n "$input" ] || input=""
+        input=""
+        _read_rc=0
+        read -r -t 1 input 2>/dev/null || _read_rc=$?
+        [ "$_read_rc" -eq 2 ] && [ -z "$input" ] && read -r input 2>/dev/null || true
         case "$2" in
             sendAT)
                 if [ -f "/tmp/is_phone_tethering" ]; then
@@ -535,17 +598,23 @@ case "$1" in
                 fi
 
                 if [ -n "$port" ] && [ -c "$port" ]; then
-                    touch /tmp/sms_sending.lock
+                    if sms_renew_is_busy; then
+                        echo '{"success":false,"transport_ok":false,"transport_rc":75,"modem_ok":false,"terminal_status":"busy","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn lệnh AT!"}'
+                        exit 0
+                    fi
                     trap 'safe_at_cleanup' EXIT INT TERM
                     release_ports
 
-                    reply=$(send_at_direct "$port" "$cmd")
+                    at_rc=0
+                    reply=$(send_at_direct "$port" "$cmd") || at_rc=$?
 
-                    if [ -z "$reply" ]; then
+                    if [ -z "$reply" ] && [ "$at_rc" -ne 75 ]; then
                         for alt_port in /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0; do
                             [ -c "$alt_port" ] && [ "$alt_port" != "$port" ] || continue
-                            reply=$(send_at_direct "$alt_port" "$cmd")
+                            at_rc=0
+                            reply=$(send_at_direct "$alt_port" "$cmd") || at_rc=$?
                             if [ -n "$reply" ]; then
+                                port="$alt_port"
                                 echo "$alt_port" > /tmp/master_sms_port
                                 echo "$alt_port" > /etc/custom_at_port
                                 echo "$alt_port" > /tmp/custom_at_port
@@ -556,17 +625,33 @@ case "$1" in
                     fi
 
                     restore_ports
-                    rm -f /tmp/sms_sending.lock
                     trap - EXIT INT TERM
-                    
-                    if [ -z "$reply" ]; then
-                        printf '{"success":false,"message":"Không nhận được phản hồi từ Modem (Cổng %s đang bận)!"}\n' "$(json_esc "$port")"
+
+                    clean_reply=$(json_esc_multiline "$reply")
+                    at_term=$(classify_at_terminal "$reply")
+                    at_kind="${at_term%%|*}"
+                    at_err="${at_term#*|}"
+                    t_ok="false"
+                    if [ "$at_rc" -eq 0 ] || [ "$at_rc" -eq 3 ]; then
+                        t_ok="true"
+                    elif [ "$at_rc" -eq 4 ] && [ -n "$reply" ]; then
+                        t_ok="true"
+                    fi
+                    if [ "$at_rc" -eq 75 ]; then
+                        printf '{"success":false,"transport_ok":false,"transport_rc":75,"modem_ok":false,"terminal_status":"busy","message":"Cổng AT đang bận (hết thời gian chờ khóa) trên %s!","response":"%s"}\n' "$(json_esc "$port")" "$clean_reply"
+                    elif [ -z "$reply" ]; then
+                        printf '{"success":false,"transport_ok":false,"transport_rc":%d,"modem_ok":false,"terminal_status":"no_response","message":"Không nhận được phản hồi từ Modem (Cổng %s, rc=%d)!","response":""}\n' "$at_rc" "$(json_esc "$port")" "$at_rc"
+                    elif [ "$at_rc" -eq 4 ]; then
+                        printf '{"success":false,"transport_ok":true,"transport_rc":4,"modem_ok":false,"terminal_status":"incomplete","message":"Phản hồi AT không hoàn chỉnh (thiếu dòng kết thúc CRLF/OK hợp lệ, rc=4).","response":"%s"}\n' "$clean_reply"
+                    elif [ "$t_ok" = "true" ] && [ "$at_kind" = "ok" ]; then
+                        printf '{"success":true,"transport_ok":true,"transport_rc":%d,"modem_ok":true,"terminal_status":"ok","response":"%s"}\n' "$at_rc" "$clean_reply"
+                    elif [ "$at_kind" = "error" ]; then
+                        printf '{"success":false,"transport_ok":%s,"transport_rc":%d,"modem_ok":false,"terminal_status":"error","message":"Modem trả về lỗi: %s","response":"%s"}\n' "$t_ok" "$at_rc" "$(json_esc "$at_err")" "$clean_reply"
                     else
-                        clean_reply=$(json_esc_multiline "$reply")
-                        printf '{"success":true,"response":"%s"}\n' "$clean_reply"
+                        printf '{"success":false,"transport_ok":%s,"transport_rc":%d,"modem_ok":false,"terminal_status":"incomplete","message":"Phản hồi AT không đầy đủ hoặc transport lỗi (rc=%d).","response":"%s"}\n' "$t_ok" "$at_rc" "$at_rc" "$clean_reply"
                     fi
                 else
-                    echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
+                    echo '{"success":false,"transport_ok":false,"transport_rc":1,"modem_ok":false,"terminal_status":"no_port","message":"Không tìm thấy cổng AT Modem!"}'
                 fi
                 ;;
             getAvailablePorts)
@@ -603,15 +688,22 @@ case "$1" in
                 fi
                 ;;
             fetchSMSNow)
-                qmi_port=$(/usr/bin/doanduy-modem-port qmi 2>/dev/null)
+                if sms_renew_is_busy; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — vui lòng đợi hoàn tất trước khi quét hộp thư!"}'
+                    exit 0
+                fi
+                qmi_port=$(/usr/bin/doanduy-modem-port qmi 2>/dev/null || true)
                 if [ -c "$qmi_port" ] && [ -x "/usr/bin/read_pcie_sms.lua" ]; then
                     if ! /usr/bin/read_pcie_sms.lua >/dev/null 2>&1; then
                         echo '{"success":false,"message":"Không đọc được hộp thư QMI của card đang chọn."}'
                         exit 0
                     fi
+                    v2_snap=$(read_atomic_inbox_v2 || true)
+                    inbox_mid=""
+                    [ -n "$v2_snap" ] && inbox_mid=$(printf '%s' "$v2_snap" | jsonfilter -e '@.modem_id' 2>/dev/null || true)
                     inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
                     [ -f /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json)
-                    printf '{"success":true,"inbox":%s}\n' "$inbox"
+                    printf '{"success":true,"modem_id":"%s","inbox_data":%s,"inbox":%s}\n' "$(json_esc "$inbox_mid")" "${v2_snap:-null}" "$inbox"
                     return 0 2>/dev/null || exit 0
                 fi
                 port=$(get_active_modem_port)
@@ -619,61 +711,56 @@ case "$1" in
                     echo '{"success":false,"no_modem":true,"message":"Không tìm thấy cổng AT Modem!","inbox":"Chưa gắn Modem 5G hoặc cổng AT không sẵn sàng."}'
                     exit 0
                 fi
-                case "$port" in
-                    /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-                        if [ -x "/usr/bin/read_pcie_sms.lua" ] && [ -c "$port" ]; then
-                            if timeout 15 /usr/bin/read_pcie_sms.lua -p "$port" --read >/dev/null 2>&1; then
-                                inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
-                                [ -f /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json)
-                                printf '{"success":true,"inbox":%s}\n' "$inbox"
-                                return 0 2>/dev/null || exit 0
-                            fi
-                        fi
-                        ;;
-                esac
-                
+                # Unified atomic structured inbox fetch via read_pcie_sms.lua for BOTH PCIe & USB!
+                if [ -x "/usr/bin/read_pcie_sms.lua" ]; then
+                    fetch_rc=1
+                    case "$port" in
+                        /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
+                            timeout 15 /usr/bin/read_pcie_sms.lua -p "$port" --read >/dev/null 2>&1
+                            fetch_rc=$?
+                            ;;
+                        *)
+                            trap 'safe_at_cleanup' EXIT INT TERM
+                            release_ports
+                            timeout 15 /usr/bin/read_pcie_sms.lua -p "$port" --read >/dev/null 2>&1
+                            fetch_rc=$?
+                            restore_ports
+                            trap - EXIT INT TERM
+                            ;;
+                    esac
+                    if [ "$fetch_rc" -eq 0 ]; then
+                        v2_snap=$(read_atomic_inbox_v2 || true)
+                        inbox_mid=""
+                        [ -n "$v2_snap" ] && inbox_mid=$(printf '%s' "$v2_snap" | jsonfilter -e '@.modem_id' 2>/dev/null || true)
+                        inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
+                        [ -f /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json)
+                        printf '{"success":true,"modem_id":"%s","inbox_data":%s,"inbox":%s}\n' "$(json_esc "$inbox_mid")" "${v2_snap:-null}" "$inbox"
+                        return 0 2>/dev/null || exit 0
+                    fi
+                fi
+
+                # Fallback read-only text scan when read_pcie_sms.lua is unavailable (NEVER writes spoofed v2 delete tokens!)
                 if [ -n "$port" ] && [ -c "$port" ] && command -v sms_tool >/dev/null 2>&1; then
-                    touch /tmp/sms_sending.lock
                     trap 'safe_at_cleanup' EXIT INT TERM
                     release_ports
                     combined_sms=""
                     _nl='
 '
-
                     sms_me=$(modem_lock_run timeout 8 sms_tool -s ME -d "$port" recv 2>/dev/null)
                     [ -n "$sms_me" ] && combined_sms="[ BỘ NHỚ MODEM (ME) ]:${_nl}${sms_me}"
-
                     sms_sm=$(modem_lock_run timeout 8 sms_tool -s SM -d "$port" recv 2>/dev/null)
                     if [ -n "$sms_sm" ]; then
                         [ -n "$combined_sms" ] && combined_sms="${combined_sms}${_nl}${_nl}"
                         combined_sms="${combined_sms}[ BỘ NHỚ SIM (SM) ]:${_nl}${sms_sm}"
                     fi
-
                     if [ -z "$combined_sms" ]; then
                         sms_mt=$(modem_lock_run timeout 8 sms_tool -s MT -d "$port" recv 2>/dev/null)
                         [ -n "$sms_mt" ] && combined_sms="[ BỘ NHỚ TỔNG HỢP (MT) ]:${_nl}${sms_mt}"
                     fi
-
                     restore_ports
-                    rm -f /tmp/sms_sending.lock
                     trap - EXIT INT TERM
 
-                    # Đọc bổ sung từ ModemManager SAU khi đã khôi phục ModemManager (tránh deadlock D-Bus 25s!)
-                    if command -v mmcli >/dev/null 2>&1; then
-                        mm_m=$(timeout 3 mmcli -L 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+' | head -1)
-                        if [ -n "$mm_m" ]; then
-                            for mm_sp in $(timeout 3 mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                                mm_info=$(timeout 3 mmcli -s "$mm_sp" 2>/dev/null)
-                                mm_sender=$(echo "$mm_info" | awk -F': ' '/number:/{print $2}' | tr -d ' ')
-                                mm_txt=$(echo "$mm_info" | awk -F': ' '/text:/{print $2}')
-                                if [ -n "$mm_txt" ]; then
-                                    [ -n "$combined_sms" ] && combined_sms="${combined_sms}${_nl}${_nl}"
-                                    combined_sms="${combined_sms}[ Tin nhắn từ ${mm_sender} ]:${_nl}${mm_txt}"
-                                fi
-                            done
-                        fi
-                    fi
-
+                    rm -f /tmp/sms_inbox_v2.json 2>/dev/null || true
                     if [ -n "$combined_sms" ]; then
                         formatted_json=$(json_esc_multiline "$combined_sms")
                         printf '"%s"' "$formatted_json" > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
@@ -682,36 +769,107 @@ case "$1" in
                     fi
                 fi
 
+                v2_snap=$(read_atomic_inbox_v2 || true)
+                inbox_mid=""
+                [ -n "$v2_snap" ] && inbox_mid=$(printf '%s' "$v2_snap" | jsonfilter -e '@.modem_id' 2>/dev/null || true)
                 inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
                 [ -f /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json)
-                printf '{"success":true,"inbox":%s}\n' "$inbox"
+                printf '{"success":true,"modem_id":"%s","inbox_data":%s,"inbox":%s}\n' "$(json_esc "$inbox_mid")" "${v2_snap:-null}" "$inbox"
                 ;;
             deleteSingleSMS)
-                indices=$(echo "$input" | jsonfilter -e '$.indices' 2>/dev/null | tr -cd '0-9, ')
-                storage=$(echo "$input" | jsonfilter -e '$.storage' 2>/dev/null)
-                [ -z "$storage" ] && storage="ME"
-                port=$(get_active_modem_port)
-                is_pcie_sms=0
-                case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
-                del_ok=0
-                if [ -z "$indices" ]; then
-                    echo '{"success":false,"message":"Thiếu chỉ số tin nhắn cần xóa!"}'
+                if sms_renew_is_busy; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — không thể xóa tin nhắn lúc này!"}'
                     exit 0
                 fi
-                if [ "$is_pcie_sms" = "1" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    /usr/bin/read_pcie_sms.lua -p "$port" --delete "$indices" "$storage" >/dev/null 2>&1 && del_ok=1
-                elif [ -n "$port" ] && [ -c "$port" ] && command -v sms_tool >/dev/null 2>&1; then
-                    st_flag="ME"
-                    [ "$storage" = "SM" ] || [ "$storage" = "sim" ] && st_flag="SM"
-                    modem_lock_run sms_tool -s "$st_flag" -d "$port" delete "$indices" >/dev/null 2>&1 && del_ok=1
-                elif [ -n "$port" ] && [ -c "$port" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    /usr/bin/read_pcie_sms.lua -p "$port" --delete "$indices" "$storage" >/dev/null 2>&1 && del_ok=1
+                indices=$(printf '%s' "$input" | jsonfilter -e '$.indices' 2>/dev/null | tr -cd '0-9, ')
+                storage_raw=$(printf '%s' "$input" | jsonfilter -e '$.storage' 2>/dev/null | tr -d ' \r\n\t')
+                req_modem_id=$(printf '%s' "$input" | jsonfilter -e '$.modem_id' 2>/dev/null | tr -d '\r\n')
+                req_iccid=$(printf '%s' "$input" | jsonfilter -e '$.iccid' 2>/dev/null | tr -cd '0-9')
+                req_fp=$(printf '%s' "$input" | jsonfilter -e '$.fingerprint' 2>/dev/null | tr -cd '0-9a-fA-F')
+                req_backend=$(printf '%s' "$input" | jsonfilter -e '$.backend' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd 'a-z')
+                storage_up=$(printf '%s' "$storage_raw" | tr 'a-z' 'A-Z')
+                st_flag=""
+                case "$storage_up" in
+                    ME) st_flag="ME" ;;
+                    SM|SIM) st_flag="SM" ;;
+                    MT)
+                        echo '{"success":false,"code":"aggregate_store_delete_unsupported","message":"Không thể xóa lẻ tin nhắn từ kho tổng hợp (MT) vì không xác định duy nhất kho gốc (SM/ME). Hãy dùng Xóa Tất Cả hoặc Quét Lại Tin!"}'
+                        exit 0
+                        ;;
+                    *)
+                        echo '{"success":false,"code":"invalid_storage","message":"Thiếu hoặc sai kho lưu trữ tin nhắn (chỉ cho phép xóa lẻ trên SM hoặc ME)!"}'
+                        exit 0
+                        ;;
+                esac
+                if [ -z "$indices" ]; then
+                    echo '{"success":false,"code":"missing_indices","message":"Thiếu chỉ số tin nhắn cần xóa!"}'
+                    exit 0
                 fi
-                if [ "$del_ok" = "1" ]; then
-                    echo '{"success":true,"message":"Đã xóa tin nhắn đã chọn!"}'
+                if [ -z "$req_modem_id" ]; then
+                    echo '{"success":false,"code":"missing_modem_identity","message":"Thiếu danh tính phần cứng modem — từ chối xóa! Vui lòng bấm Quét Lại Tin."}'
+                    exit 0
+                fi
+                if [ -z "$req_fp" ]; then
+                    echo '{"success":false,"code":"missing_fingerprint","message":"Thiếu mã dấu vân tay tin nhắn (fingerprint) — từ chối xóa! Vui lòng bấm Quét Lại Tin."}'
+                    exit 0
+                fi
+                if [ "${#req_iccid}" -lt 10 ]; then
+                    echo '{"success":false,"code":"missing_sim_identity","message":"Thiếu danh tính thẻ SIM (ICCID) — từ chối xóa để tránh xóa nhầm sau khi đổi SIM! Vui lòng bấm Quét Lại Tin."}'
+                    exit 0
+                fi
+                if [ ! -x /usr/bin/read_pcie_sms.lua ]; then
+                    echo '{"success":false,"code":"missing_engine","message":"Thiếu engine /usr/bin/read_pcie_sms.lua để xác minh danh tính trước khi xóa!"}'
+                    exit 0
+                fi
+                del_rc=1
+                if [ "$req_backend" = "qmi" ]; then
+                    # Keep QMI deletion strictly on the QMI backend (never cross-route QMI messages into AT+CMGD!)
+                    qmi_dev=""
+                    [ -x /usr/bin/doanduy-modem-port ] && qmi_dev=$(/usr/bin/doanduy-modem-port qmi 2>/dev/null || true)
+                    if [ -z "$qmi_dev" ] || [ ! -c "$qmi_dev" ]; then
+                        echo '{"success":false,"code":"missing_qmi_device","message":"Không tìm thấy thiết bị QMI hợp lệ của modem đang chọn!"}'
+                        exit 0
+                    fi
+                    qmi_sys=$(resolve_char_dev_sysfs "$qmi_dev" 2>/dev/null || true)
+                    if [ -z "$qmi_sys" ] || [ "$qmi_sys" != "$req_modem_id" ]; then
+                        echo '{"success":false,"code":"modem_identity_mismatch","message":"Thiết bị QMI đã thay đổi so với lúc tải hộp thư — từ chối xóa! Vui lòng Quét Lại Tin."}'
+                        exit 0
+                    fi
+                    set -- -p "$qmi_dev" --expect-sysfs "$req_modem_id" --expect-iccid "$req_iccid" --expect-fingerprint "$req_fp" --delete-qmi "$indices" "$st_flag"
+                    if command -v modem_lock_run >/dev/null 2>&1; then
+                        modem_lock_run /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        del_rc=$?
+                    else
+                        /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        del_rc=$?
+                    fi
                 else
-                    echo '{"success":false,"message":"Xóa tin nhắn thất bại — modem bận hoặc kho lưu trữ không phản hồi!"}'
+                    port=$(get_active_modem_port)
+                    if [ -z "$port" ] || [ ! -c "$port" ]; then
+                        echo '{"success":false,"message":"Không tìm thấy cổng AT hợp lệ của modem đang chọn!"}'
+                        exit 0
+                    fi
+                    port_sys=$(resolve_char_dev_sysfs "$port" 2>/dev/null || true)
+                    if [ -z "$port_sys" ] || [ "$req_modem_id" != "$port_sys" ]; then
+                        echo '{"success":false,"code":"modem_identity_mismatch","message":"Modem hiện tại đã thay đổi so với lúc tải hộp thư — từ chối xóa để tránh xóa nhầm modem khác! Vui lòng Quét Lại Tin."}'
+                        exit 0
+                    fi
+                    set -- -p "$port" --expect-sysfs "$req_modem_id" --expect-iccid "$req_iccid" --expect-fingerprint "$req_fp" --delete "$indices" "$st_flag"
+                    if command -v modem_lock_run >/dev/null 2>&1; then
+                        modem_lock_run /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        del_rc=$?
+                    else
+                        /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        del_rc=$?
+                    fi
                 fi
+                case "$del_rc" in
+                    0) echo '{"success":true,"message":"Đã xác minh dấu vân tay & xóa tin nhắn đã chọn!"}' ;;
+                    79) echo '{"success":false,"code":"modem_identity_mismatch","message":"Thiết bị modem thay đổi trong lúc khóa — đã hủy xóa tin nhắn!"}' ;;
+                    77) echo '{"success":false,"code":"sim_identity_mismatch","message":"Thẻ SIM (ICCID) đã thay đổi so với lúc tải hộp thư — đã hủy xóa tin nhắn!"}' ;;
+                    76) echo '{"success":false,"code":"message_fingerprint_mismatch","message":"Nội dung/chỉ số tin nhắn trên modem đã thay đổi — hủy xóa để tránh xóa nhầm! Vui lòng Quét Lại Tin."}' ;;
+                    *) echo '{"success":false,"message":"Xóa tin nhắn thất bại — modem bận hoặc kho lưu trữ không phản hồi!"}' ;;
+                esac
                 ;;
             deleteAllSMS)
                 port=$(get_active_modem_port) || port=""
@@ -802,7 +960,10 @@ case "$1" in
                         [ "$at_del_rc" -eq 0 ] && del_all_ok=1
                     fi
                 else
-                    touch /tmp/sms_sending.lock
+                    if sms_renew_is_busy; then
+                        echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — không thể xóa hàng loạt lúc này!"}'
+                        exit 0
+                    fi
                     trap 'safe_at_cleanup' EXIT INT TERM
                     release_ports
                     if [ -x /usr/bin/read_pcie_sms.lua ]; then
@@ -811,7 +972,6 @@ case "$1" in
                         [ "$at_del_rc" -eq 0 ] && del_all_ok=1
                     fi
                     restore_ports
-                    rm -f /tmp/sms_sending.lock
                     trap - EXIT INT TERM
                 fi
                 if [ "$at_del_rc" -eq 79 ]; then
@@ -852,6 +1012,7 @@ case "$1" in
                     fi
                 fi
                 if [ "$del_all_ok" = "1" ]; then
+                    rm -f /tmp/sms_inbox_v2.json 2>/dev/null || true
                     printf '"%s"' "Hộp thư trống hoặc chưa có tin nhắn mới." > "/tmp/sms_inbox.json.tmp.$$" && mv -f "/tmp/sms_inbox.json.tmp.$$" /tmp/sms_inbox.json
                     echo '{"success":true,"message":"Đã xóa toàn bộ tin nhắn thành công!"}'
                 else
@@ -908,10 +1069,14 @@ case "$1" in
                 inbox="\"Hộp thư trống hoặc nhấn Làm Mới SMS để đọc tin nhắn.\""
                 [ -f /tmp/sms_inbox.json ] && [ -s /tmp/sms_inbox.json ] && inbox=$(cat /tmp/sms_inbox.json 2>/dev/null)
                 [ -z "$inbox" ] && inbox="\"Hộp thư trống.\""
+                # Read ONE atomic structured inbox snapshot — NEVER guess live port identity for legacy cache!
+                v2_snap=$(read_atomic_inbox_v2 || true)
+                inbox_mid=""
+                [ -n "$v2_snap" ] && inbox_mid=$(printf '%s' "$v2_snap" | jsonfilter -e '@.modem_id' 2>/dev/null || true)
                 carrier_preset=$(cat /tmp/carrier_data_preset.json 2>/dev/null)
                 [ -z "$carrier_preset" ] && carrier_preset='{"carrier":"Viettel","dest":"191","syntax":"KTTK","status":"STANDBY"}'
-                printf '{"port":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox":%s}\n' \
-                    "$(json_esc "$port")" "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "$inbox"
+                printf '{"port":"%s","modem_id":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
+                    "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
                 ;;
             sendSMS)
                 target=$(printf '%s' "$input" | jsonfilter -e '$.target' 2>/dev/null)
@@ -949,7 +1114,11 @@ case "$1" in
                             pdu_rc=$?
                             ;;
                         *)
-                            touch /tmp/sms_sending.lock
+                            if sms_renew_is_busy; then
+                                pdu_out="Tiến trình gia hạn SMS tự động đang chạy"
+                                pdu_rc=2
+                                return 2
+                            fi
                             trap 'safe_at_cleanup' EXIT INT TERM
                             release_ports
                             if command -v modem_lock_run >/dev/null 2>&1; then
@@ -959,7 +1128,6 @@ case "$1" in
                             fi
                             pdu_rc=$?
                             restore_ports
-                            rm -f /tmp/sms_sending.lock
                             trap - EXIT INT TERM
                             ;;
                     esac
