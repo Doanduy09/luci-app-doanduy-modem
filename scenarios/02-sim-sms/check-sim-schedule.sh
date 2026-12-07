@@ -120,8 +120,9 @@ json_dump() { printf '{%s}\n' "$_J"; }
 EOF
 sed -e "s|/tmp/|$FIXTURE/sim_tmp/|g" \
     -e "s|\. /usr/share/libubox/jshn.sh|. $FIXTURE/jshn_mock.sh|" \
-    -e "s|/etc/config/|$FIXTURE/sim_etc/|g" \
-    -e "s|/var/lock/daily_vip_renew.lock|$FIXTURE/sim_lock/renew.lock|g" "$SIM_RPCD" > "$FIXTURE/sim_rpcd_test.sh"
+    -e "s|/etc/config|$FIXTURE/sim_etc|g" \
+    -e "s|/var/lock/daily_vip_renew.lock|$FIXTURE/sim_lock/renew.lock|g" \
+    -e "s| /var/lock| $FIXTURE/sim_lock|g" "$SIM_RPCD" > "$FIXTURE/sim_rpcd_test.sh"
 printf '8984048000000000001\n' > "$FIXTURE/sim_etc/allowed_iccids.dat"
 printf '8984048000000000001\n' > "$FIXTURE/sim_tmp/sms_current_iccid"
 printf 'OLD_PKG\n' > "$FIXTURE/sim_etc/sms_renew_package.dat"
