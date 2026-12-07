@@ -243,4 +243,27 @@ if claim_owned_table 103; then exit 1; fi
 grep -q 'ERROR foreign_table_conflict table=103' "$LOG_FILE"
 unset -f ip
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, and LAN renumbering cleanup."
+# Step F: Verify fw4_reload_safe heals missing /var/run/fw4.state via `fw4 start` instead of spinning forever on `fw4 reload`
+FW4_STATE_FILE="$fixture/fw4.state"
+rm -f "$FW4_STATE_FILE" "$RUN_DIR/need_fw4_purge"
+fw4() {
+    case "$1" in
+        check) return 0 ;;
+        reload) [ -f "$FW4_STATE_FILE" ] || return 1; return 0 ;;
+        start) [ -f "$FW4_STATE_FILE" ] && return 1; : > "$FW4_STATE_FILE"; return 0 ;;
+        restart) : > "$FW4_STATE_FILE"; return 0 ;;
+    esac
+    return 1
+}
+. "$fixture/mwan_lib.sh"
+FW4_STATE_FILE="$fixture/fw4.state"
+RUN_DIR="$fixture/run"
+LOG_FILE="$RUN_DIR/mwan.log"
+FIREWALL_LOCK="$fixture/doanduy_firewall.lock"
+purge_fw4_flowtable "missing_state_heal"
+[ -f "$FW4_STATE_FILE" ]
+[ ! -f "$RUN_DIR/need_fw4_purge" ]
+grep -q 'fw4_flowtable_purged ok=1 reason=missing_state_heal' "$LOG_FILE"
+unset -f fw4
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, and fw4.state self-heal."

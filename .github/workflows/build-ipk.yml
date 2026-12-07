@@ -219,7 +219,7 @@ jobs:
               [ -f "$_apkn" ] && mv -f "$_apkn" "${_apkn%.apk-new}" && chmod 755 "${_apkn%.apk-new}"
           done
           if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then
-              /bin/sh /etc/uci-defaults/99-luci-app-doanduy-modem >/dev/null 2>&1 </dev/null && rm -f /etc/uci-defaults/99-luci-app-doanduy-modem
+              DOANDUY_POSTINST_RUNNING=1 /bin/sh /etc/uci-defaults/99-luci-app-doanduy-modem >/dev/null 2>&1 </dev/null && rm -f /etc/uci-defaults/99-luci-app-doanduy-modem
           fi
           rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
           rm -f /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh /tmp/luci-indexcache* 2>/dev/null || true

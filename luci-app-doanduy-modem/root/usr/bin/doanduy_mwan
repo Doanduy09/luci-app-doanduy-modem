@@ -17,6 +17,7 @@ PUBIP_LOCK="/var/lock/doanduy_mwan_pubip.lock"
 DNSMASQ_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
 DNSMASQ_INIT="${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
 FIREWALL_LOCK="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
+FW4_STATE_FILE="${DOANDUY_FW4_STATE:-/var/run/fw4.state}"
 MWAN_ROUTE_PROTO="${MWAN_ROUTE_PROTO:-199}"
 SLOT_PERSIST="/etc/doanduy_mwan.slots"
 NFT_FULL="${RUN_DIR}/rules_full.nft"
@@ -214,6 +215,22 @@ with_firewall_lock() {
         fi
         "$@"
     ) 7>&- 8>&- 9>&-
+}
+
+# Reload fw4 safely; if /var/run/fw4.state was lost by an interrupted reload,
+# bare `fw4 reload` fails forever ("does not appear to be loaded"), so heal via `fw4 start` / `fw4 restart`.
+fw4_reload_safe() {
+    if command -v fw4 >/dev/null 2>&1; then
+        if [ -f "$FW4_STATE_FILE" ]; then
+            fw4 reload </dev/null >/dev/null 2>&1 6>&- && return 0
+        fi
+        if [ ! -f "$FW4_STATE_FILE" ]; then
+            fw4 start </dev/null >/dev/null 2>&1 6>&- && return 0
+        fi
+        fw4 restart </dev/null >/dev/null 2>&1 6>&- && return 0
+        return 1
+    fi
+    /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 6>&- || /etc/init.d/firewall restart </dev/null >/dev/null 2>&1 6>&-
 }
 
 load_cfg() {
@@ -875,7 +892,7 @@ prepare_mwan_system_state() {
                 return 1
             fi
             rm -rf "$_ft" 2>/dev/null || true
-            if ! (fw4 reload </dev/null >/dev/null 2>&1 6>&- || /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 6>&-); then
+            if ! fw4_reload_safe; then
                 # Reload failed after commit -> restore exact snapshotted prior offload options and recommit/reload
                 _rb=$(mktemp -d /tmp/dd_mwan_fw_rb.XXXXXX 2>/dev/null || true)
                 if [ -n "$_rb" ] && [ -d "$_rb" ]; then
@@ -891,7 +908,7 @@ prepare_mwan_system_state() {
                     fi
                     uci -t "$_rb" commit firewall 2>/dev/null || true
                     rm -rf "$_rb" 2>/dev/null || true
-                    (fw4 reload </dev/null >/dev/null 2>&1 6>&- || /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 6>&-) || true
+                    fw4_reload_safe || true
                 fi
                 log_evt "ERR firewall_offload_reload_failed (prior_options_restored)"
                 return 1
@@ -993,7 +1010,7 @@ EOF_FWZ
         if [ "$fw_need_reload" = "1" ]; then
             if [ "$defer_reload" = "1" ]; then
                 echo "1" > "$RUN_DIR/fw_zone_reload_needed"
-            elif fw4 reload </dev/null >/dev/null 2>&1 6>&- || /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 6>&-; then
+            elif fw4_reload_safe; then
                 uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
                 uci commit doanduy_mwan 2>/dev/null || true
             else
@@ -1073,7 +1090,7 @@ restore_mwan_system_state() {
             if ! uci -t "$_rt" commit firewall 2>/dev/null; then
                 restore_ok=0
                 log_evt "ERR restore_firewall_commit_failed"
-            elif ! (fw4 reload </dev/null >/dev/null 2>&1 6>&- || /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 6>&-); then
+            elif ! fw4_reload_safe; then
                 restore_ok=0
                 log_evt "ERR restore_firewall_reload_failed"
             fi
@@ -3033,7 +3050,7 @@ purge_fw4_flowtable() {
             echo "1" > "$RUN_DIR/need_fw4_purge"
             return 1
         fi
-        if fw4 reload </dev/null >/dev/null 2>&1 6>&-; then
+        if fw4_reload_safe; then
             rm -f "$RUN_DIR/need_fw4_purge"
             log_evt "fw4_flowtable_purged ok=1 reason=$reason"
             return 0

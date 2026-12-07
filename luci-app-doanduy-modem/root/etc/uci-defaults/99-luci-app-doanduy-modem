@@ -361,17 +361,17 @@ if [ -x /etc/init.d/sysfixtine_mesh ]; then
 fi
 if [ "$is_l2_tunnel_node" -eq 0 ]; then
     /etc/init.d/doanduy_mesh enable 2>/dev/null
-    /etc/init.d/doanduy_mesh start >/dev/null 2>&1
+    [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_mesh start >/dev/null 2>&1
     if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
         /etc/init.d/doanduy_mwan enable 2>/dev/null
-        /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 || true
+        [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 || true
     fi
 fi
 /etc/init.d/doanduy_ts_recover enable 2>/dev/null
 [ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 || true
 /etc/init.d/doanduy_auto enable 2>/dev/null
 if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
-    /etc/init.d/cloud_cam_nvr start </dev/null >/dev/null 2>&1 || true
+    [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/cloud_cam_nvr start </dev/null >/dev/null 2>&1 || true
 fi
 [ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
