@@ -8,9 +8,9 @@ sed -n '/^watchdog_interface_enabled()/,/^heal_tier2_wwan_session()/p' "$source_
 . "$fixture/lease.sh"
 
 fixture_tick=1000
-v4=0 v6=0 pending=false autostart=true identity=usb:2c7c:0800:2:9
+v4=0 v6=0 pending=false autostart=true identity=usb:2c7c:0800:2:9 pdptype=ipv6
 action_count=0
-uci() { case "$3" in *.proto) echo duydoan5g ;; esac; }
+uci() { case "$3" in *.proto) echo duydoan5g ;; *.pdptype) echo "$pdptype" ;; esac; }
 mono_sec() { echo "$fixture_tick"; }
 ubus() { echo '{}'; }
 jsonfilter() {
@@ -29,7 +29,7 @@ poll() { monitor_wwan_lease fixture || true; }
 
 poll
 [ "$action_count" = 0 ] && [ "$WWAN_IP_LOSS_PENDING" = 0 ]
-v4=1; poll
+v4=0; v6=1; poll
 v4=0; v6=1; fixture_tick=1020; poll
 [ "$action_count" = 0 ] && [ "$WWAN_IP_LOSS_PENDING" = 0 ]
 v6=0; fixture_tick=1030; poll
@@ -39,15 +39,31 @@ touch "$fixture/sms.lock"; fixture_tick=1060; poll; [ "$action_count" = 0 ]; rm 
 poll; [ "$action_count" = 1 ]
 fixture_tick=1999; poll; [ "$action_count" = 1 ]
 
-v4=1; poll; v4=0; fixture_tick=2000; pending=true; poll
-fixture_tick=2179; poll; [ "$action_count" = 1 ]
-fixture_tick=2180; poll; [ "$action_count" = 2 ]
-
-pending=false; v4=1; poll; v4=0; fixture_tick=3200; poll
-autostart=false; fixture_tick=3235; poll
-[ "$WWAN_INTERFACE_PAUSED" = 1 ] && [ "$action_count" = 2 ]
-autostart=true; v4=1; poll; v4=0; identity=usb:2c7c:0800:2:10; fixture_tick=4200; poll
-[ "$action_count" = 2 ] && [ "$WWAN_IP_LOSS_PENDING" = 0 ]
+# Dual-stack IPv4 loss MUST NOT be masked by surviving IPv6 when IPv4 was previously held!
+pdptype=ipv4v6
+v4=1; v6=1; fixture_tick=2000; poll
+v4=0; v6=1; fixture_tick=2010; poll
+[ "$WWAN_IP_LOSS_PENDING" = 1 ] && [ "$action_count" = 1 ]
+fixture_tick=2040; poll; [ "$action_count" = 2 ]
+# Returning ONLY IPv4 after dual-stack loss MUST NOT mark dual-stack healthy while IPv6 is still down!
+v4=1; v6=0; fixture_tick=2050; poll
+grep -qx 'HAD_V6=1' "$fixture/reset-fixture.state"
+grep -qx 'ATTEMPTED=1' "$fixture/reset-fixture.state"
+# Escalation from partial single-family reset to total blackout (v4=0, v6=0) MUST recover once pending expires!
+v4=0; v6=0; fixture_tick=3000; pending=true; poll
+fixture_tick=3179; poll; [ "$action_count" = 2 ]
+fixture_tick=3180; poll; [ "$action_count" = 3 ]
+# After dual-loss reset, returning ONLY IPv4 MUST STILL retain HAD_V6=1 (never wipe both families!)
+v4=1; v6=0; fixture_tick=3200; poll
+grep -qx 'HAD_V6=1' "$fixture/reset-fixture.state"
+grep -qx 'ATTEMPTED=1' "$fixture/reset-fixture.state"
+# Full dual-stack recovery resets ATTEMPTED=0 cleanly
+pending=false; v4=1; v6=1; fixture_tick=4100; poll
+v4=0; v6=0; fixture_tick=4200; poll
+autostart=false; fixture_tick=4235; poll
+[ "$WWAN_INTERFACE_PAUSED" = 1 ] && [ "$action_count" = 3 ]
+autostart=true; v4=1; v6=1; poll; v4=0; v6=0; identity=usb:2c7c:0800:2:10; fixture_tick=5200; poll
+[ "$action_count" = 3 ] && [ "$WWAN_IP_LOSS_PENDING" = 0 ]
 
 # S01-5: Dual-WWAN interleaved per-interface lease state isolation
 v4_a=1; v4_b=1; id_a=usb:2c7c:0800:2:9; id_b=usb:0e8d:7127:2:11; reset_ifaces=""

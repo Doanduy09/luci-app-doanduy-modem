@@ -17,6 +17,8 @@ if command -v flock >/dev/null 2>&1; then
 		[ "$_i" -ge "$_max" ] && exit 75
 		usleep 200000 2>/dev/null || sleep 1
 	done
+	# Exec directly so SIGKILL kills the protected leaf process and releases flock FD 9 atomically!
+	# Callers MUST wrap timeout OUTSIDE modem_lock_run (never pass timeout as child of modem_lock_run).
 	exec "$@"
 fi
 # Fail-closed atomic mkdir lock fallback when flock binary is absent

@@ -1,0 +1,19 @@
+#!/bin/sh
+case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
+[ -f /var/run/doanduy_access.stopped ] && return 0 2>/dev/null || true
+[ -f /var/run/doanduy_access.stopped ] && exit 0
+[ -x /usr/bin/doanduy_access ] || return 0 2>/dev/null || exit 0
+_ev_mac="${MACADDR:-${LLADDR:-${DUID:-}}}"
+_ev_ip="${IPADDR:-${IP6ADDR:-${ADDR:-${DST:-}}}}"
+case "${ACTION:-}" in
+	del|remove|release|expire|prune)
+		if [ -f /var/run/doanduy_access/last_bindings ] || [ -f /var/run/doanduy_access/last_blocked ] || [ -f /var/run/doanduy_access/evict_pending ] || grep -q "config device" /etc/config/doanduy_access 2>/dev/null; then
+			( /usr/bin/doanduy_access release "$_ev_mac" "$_ev_ip" </dev/null >/dev/null 2>&1 ) &
+		fi
+		;;
+	add|old|update|ack|renew|rebind)
+		if [ -f /var/run/doanduy_access/last_bindings ] || [ -f /var/run/doanduy_access/last_blocked ] || [ -f /var/run/doanduy_access/evict_pending ] || grep -q "config device" /etc/config/doanduy_access 2>/dev/null; then
+			( /usr/bin/doanduy_access event_add "$_ev_mac" "$_ev_ip" </dev/null >/dev/null 2>&1 ) &
+		fi
+		;;
+esac

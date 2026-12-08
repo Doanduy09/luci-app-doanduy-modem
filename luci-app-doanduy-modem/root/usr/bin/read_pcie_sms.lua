@@ -4,7 +4,18 @@
 local nixio = require("nixio")
 
 -- Ensure exclusive access against modem_lock_run (/var/lock/modem_at.lock)
-if os.getenv("_AT_FLOCKED") ~= "1" and os.getenv("_MODEM_AT_LOCKED") ~= "1" and nixio.fs.access("/usr/bin/modem_lock_run") then
+-- Bypass AT lock for QMI CTL release / MBIM close modes (they use per-endpoint QMI/MBIM flocks!)
+local _is_ctl_release_mode = false
+for _ai = 1, #arg do
+    if arg[_ai] == "--ctl-release" or arg[_ai] == "--mbim-close" or arg[_ai] == "--wds-alloc" or arg[_ai] == "--wds-start" or arg[_ai] == "--wds-stop" or arg[_ai] == "--qmi-gen" or arg[_ai] == "--qmi-reconcile" then _is_ctl_release_mode = true; break end
+end
+if not _is_ctl_release_mode and os.getenv("_AT_FLOCKED") ~= "1" and os.getenv("_MODEM_AT_LOCKED") ~= "1" and nixio.fs.access("/usr/bin/modem_lock_run") then
+    if type(nixio.exec) == "function" then
+        local _unpack = unpack or table.unpack
+        local eargs = { "/usr/bin/lua", arg[0] }
+        for i = 1, #arg do eargs[#eargs + 1] = arg[i] end
+        nixio.exec("/usr/bin/modem_lock_run", _unpack(eargs))
+    end
     local qargs = {}
     for i = 0, #arg do
         qargs[#qargs + 1] = "'" .. tostring(arg[i]):gsub("'", "'\\''") .. "'"
@@ -18,12 +29,114 @@ end
 local bit = nixio.bit
 local band, bor, lshift, rshift = bit.band, bit.bor, bit.lshift, bit.rshift
 
+local function str_id_eq(a, b, min_len)
+    min_len = min_len or 1
+    return type(a) == "string" and type(b) == "string" and #a >= min_len and #b >= min_len and a == b
+end
+
+local function is_valid_imei15(s)
+    return type(s) == "string" and #s == 15 and s:match("^%d+$") ~= nil
+end
+
+local function norm_imei15(s)
+    if type(s) ~= "string" then return nil end
+    local d = s:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)")
+    if is_valid_imei15(d) then return d end
+    return nil
+end
+
+-- P1-15: Pure integer centisecond reader from /proc/uptime (ignores idle field, returns nil on read/parse failure!)
+local function read_mono_cs()
+    local up_path = os.getenv("DOANDUY_UPTIME_FILE") or "/proc/uptime"
+    local upf = io.open(up_path, "r")
+    if not upf then return nil end
+    local uline = upf:read("*l")
+    upf:close()
+    if type(uline) ~= "string" then return nil end
+    local first = uline:match("^%s*([^%s]+)")
+    if not first then return nil end
+    local us, uc = first:match("^(%d+)%.(%d+)$")
+    if not us then
+        us = first:match("^(%d+)$")
+        if not us then return nil end
+        uc = "00"
+    end
+    local frac2 = (uc .. "00"):sub(1, 2)
+    local sec_n = tonumber(us, 10)
+    local cs_n = tonumber(frac2, 10)
+    if not sec_n or not cs_n then return nil end
+    return sec_n * 100 + cs_n
+end
+
+local function read_mono_ms()
+    local cs = read_mono_cs()
+    if not cs then return 0 end
+    return cs * 10
+end
+
+local function read_boot_id()
+    local bid_path = os.getenv("DOANDUY_BOOT_ID_FILE") or "/proc/sys/kernel/random/boot_id"
+    local bf = io.open(bid_path, "r")
+    if not bf then return "" end
+    local line = bf:read("*l") or ""
+    bf:close()
+    return line:gsub("[%s|\r\n]+", "")
+end
+
+-- M4: Fail fast if daily_vip_renew.sh holds exclusive renewal or per-tty lease (BSD flock check)!
+local function is_renew_tty_lease_blocked(port)
+    if os.getenv("_DOANDUY_RENEW_OWNER") == "1" then return false end
+    local lock_dir = os.getenv("WWAN_LOCK_DIR") or "/var/lock"
+    local gpath = lock_dir .. "/doanduy_sms_renew.grace_until"
+    local gst = nixio.fs.lstat(gpath)
+    if gst then
+        if gst.type == "lnk" then return true end
+        local gf = io.open(gpath, "r")
+        if not gf then return true end
+        local gl = gf:read("*l") or ""
+        gf:close()
+        local gu = tonumber(gl:gsub("[^0-9]", ""), 10)
+        if gu and gu > os.time() then return true end
+    end
+    local base = tostring(port or ""):match("([^/]+)$") or ""
+    local owned_tty = os.getenv("_DOANDUY_TTY_LEASE_OWNED") or ""
+    local checks = {}
+    if base ~= "" and owned_tty ~= base then
+        local tlk = lock_dir .. "/doanduy_tty_" .. base:gsub("[^A-Za-z0-9._-]", "_") .. ".lock"
+        local tst = nixio.fs.lstat(tlk)
+        if tst then
+            if tst.type == "lnk" then return true end
+            checks[#checks + 1] = { path = tlk, mode = "x" }
+        end
+    end
+    local rlk = lock_dir .. "/doanduy_sms_renew.lock"
+    local rst = nixio.fs.lstat(rlk)
+    if rst then
+        if rst.type == "lnk" then return true end
+        checks[#checks + 1] = { path = rlk, mode = "s" }
+    end
+    if #checks == 0 then return false end
+    if not nixio.fs.access("/bin/sh") then return true end
+    for _, c in ipairs(checks) do
+        local qpath = "'" .. c.path:gsub("'", "'\\''") .. "'"
+        local rc = os.execute("/bin/sh -c 'command -v flock >/dev/null 2>&1 || exit 75; { command exec 3>>" .. qpath .. "; } 2>/dev/null || exit 75; flock -" .. c.mode .. " -n 3 2>/dev/null'")
+        local code = (type(rc) == "number") and math.floor(rc / 256) or (rc == true and 0 or 1)
+        if type(rc) == "number" and rc > 0 and code == 0 then code = 1 end
+        if code ~= 0 then return true end
+    end
+    return false
+end
+
 local current_tty_cache = nil
+local write_atomic_file
 
 local function open_at_fd(port)
     current_tty_cache = nil
+    if is_renew_tty_lease_blocked(port) then
+        return nil, 75
+    end
     if port:match("^/dev/tty[A-Za-z0-9_.-]+$") then
-        local rc = os.execute(string.format("timeout 3 stty -F '%s' 115200 raw -echo -echoe -echok -echoctl -echoke -ixon -ixoff -crtscts -icrnl -onlcr 2>/dev/null", port))
+        local rc = os.execute(string.format("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; timeout 3 stty -F '%s' 115200 raw -echo -echoe -echok -echoctl -echoke -ixon -ixoff -crtscts -icrnl -onlcr 2>/dev/null", port))
         if rc ~= 0 and rc ~= true then
             -- Never fall back to sms_tool or socat (both restore ECHO=1 on exit and trigger ttyUSB echo storm!).
             -- picocom --nolock --noreset persists raw -echo in kernel termios; cache per (port, ctime) so USB replug re-applies.
@@ -38,10 +151,9 @@ local function open_at_fd(port)
                 if cf then cached = (cf:read("*l") or ""):match("^%s*(.-)%s*$"); cf:close() end
             end
             if cached ~= stamp then
-                local rc2 = os.execute(string.format("timeout 2 picocom --nolock --noreset --exit-after 100 -b 115200 -q '%s' </dev/null >/dev/null 2>&1", port))
+                local rc2 = os.execute(string.format("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; timeout 2 picocom --nolock --noreset --exit-after 100 -b 115200 -q '%s' </dev/null >/dev/null 2>&1", port))
                 if (rc2 == 0 or rc2 == true) and cache_path then
-                    local wf = io.open(cache_path, "w")
-                    if wf then wf:write(stamp .. "\n"); wf:close() end
+                    write_atomic_file(cache_path, stamp .. "\n")
                 elseif cache_path then
                     pcall(nixio.fs.unlink, cache_path)
                 end
@@ -83,10 +195,17 @@ local function resolve_sysfs_identity(port)
     return nil
 end
 
+local function verify_port_sysfs_status(port, expect_sysfs)
+    if not expect_sysfs or #expect_sysfs == 0 then return "ok" end
+    local st = nixio.fs.stat(port)
+    if not st or st.type ~= "chr" then return "absent" end
+    local live = resolve_rdev_sysfs(st.rdev)
+    if not live or #live == 0 then return "absent" end
+    return (live == expect_sysfs) and "ok" or "mismatch"
+end
+
 local function verify_port_sysfs(port, expect_sysfs)
-    if not expect_sysfs or #expect_sysfs == 0 then return true end
-    local live = resolve_sysfs_identity(port)
-    return (live ~= nil and live == expect_sysfs)
+    return verify_port_sysfs_status(port, expect_sysfs) == "ok"
 end
 
 -- Bind physical sysfs verification to the OPENED kernel file descriptor instance (immune to /dev/ttyUSBx reuse races!)
@@ -97,10 +216,15 @@ local function resolve_fd_sysfs(fd)
     return resolve_rdev_sysfs(st.rdev)
 end
 
-local function verify_fd_sysfs(fd, expect_sysfs)
-    if not expect_sysfs or #expect_sysfs == 0 then return true end
+local function verify_fd_sysfs_status(fd, expect_sysfs)
+    if not expect_sysfs or #expect_sysfs == 0 then return "ok" end
     local live = resolve_fd_sysfs(fd)
-    return (live ~= nil and live == expect_sysfs)
+    if not live or #live == 0 then return "absent" end
+    return (live == expect_sysfs) and "ok" or "mismatch"
+end
+
+local function verify_fd_sysfs(fd, expect_sysfs)
+    return verify_fd_sysfs_status(fd, expect_sysfs) == "ok"
 end
 
 local function start_deadline_watchdog(fd, deadline_ep)
@@ -227,17 +351,39 @@ local function is_terminal_at_error_line(ln)
     return false
 end
 
+local function is_unsolicited_urc_line(ln)
+    if not ln or #ln == 0 then return false end
+    if ln:match("^%+CNEMIU:") or ln:match("^%+CEREG:") or ln:match("^%+CREG:") or ln:match("^%+CGREG:") or ln:match("^%+C5GREG:") then
+        return true
+    end
+    if ln:match("^%+CMTI:") or ln:match("^%+CDSI:") or ln:match("^%+CGEV:") or ln:match("^%+QIND:") or ln:match("^%+CTZV:") or ln:match("^%+CTZE:") or ln:match("^%+NITZ:") then
+        return true
+    end
+    if ln == "RING" or ln == "RDY" or ln == "+CFUN: 1" or ln == "+CPIN: READY" or ln == "Call Ready" or ln == "SMS Ready" then
+        return true
+    end
+    return false
+end
+
+local function split_solicited_lines(full)
+    local norm = full:gsub("\r\n", "\n"):gsub("\r", "\n")
+    local lines = {}
+    for line in norm:gmatch("[^\n]+") do
+        local t = line:match("^%s*(.-)%s*$")
+        if #t > 0 and not is_unsolicited_urc_line(t) then
+            lines[#lines + 1] = t
+        end
+    end
+    return lines
+end
+
 local function has_terminal_at_result(full)
     if type(full) ~= "string" or #full == 0 then return false end
     -- Require complete line termination (\r or \n) so partial chunks like "+CMS ERROR:" NEVER terminate reading early!
     local tail_ch = full:sub(-1)
     if tail_ch ~= "\n" and tail_ch ~= "\r" then return false end
-    local norm = full:gsub("\r\n", "\n"):gsub("\r", "\n")
-    local last_line = nil
-    for line in norm:gmatch("[^\n]+") do
-        local t = line:match("^%s*(.-)%s*$")
-        if #t > 0 then last_line = t end
-    end
+    local lines = split_solicited_lines(full)
+    local last_line = lines[#lines]
     if not last_line then return false end
     if last_line == "OK" then return true end
     return is_terminal_at_error_line(last_line)
@@ -245,12 +391,7 @@ end
 
 local function is_terminal_error(full)
     if not has_terminal_at_result(full) then return false end
-    local norm = full:gsub("\r\n", "\n"):gsub("\r", "\n")
-    local lines = {}
-    for line in norm:gmatch("[^\n]+") do
-        local t = line:match("^%s*(.-)%s*$")
-        if #t > 0 then lines[#lines + 1] = t end
-    end
+    local lines = split_solicited_lines(full)
     if #lines == 0 or not is_terminal_at_error_line(lines[#lines]) then return false end
     -- Reject mixed responses (e.g. OK followed by ERROR) so callers treat them as ambiguous (rc=4) instead of clean error (rc=3)!
     for i = 1, #lines - 1 do
@@ -261,12 +402,7 @@ end
 
 local function is_terminal_ok(full)
     if not has_terminal_at_result(full) then return false end
-    local norm = full:gsub("\r\n", "\n"):gsub("\r", "\n")
-    local lines = {}
-    for line in norm:gmatch("[^\n]+") do
-        local t = line:match("^%s*(.-)%s*$")
-        if #t > 0 then lines[#lines + 1] = t end
-    end
+    local lines = split_solicited_lines(full)
     if #lines == 0 then return false end
     local term_cnt = 0
     for _, ln in ipairs(lines) do
@@ -281,6 +417,7 @@ local function read_raw_until(fd, timeout_ms, wait_prompt)
     timeout_ms = timeout_ms or 2500
     local buf = {}
     local fds = {{fd = fd, events = nixio.poll_flags("in")}}
+    local start_ms = read_mono_ms()
     local elapsed = 0
     local step_ms = 100
     while elapsed < timeout_ms do
@@ -308,7 +445,16 @@ local function read_raw_until(fd, timeout_ms, wait_prompt)
                 end
             end
         end
-        elapsed = elapsed + step_ms
+        if start_ms > 0 then
+            local now_ms = read_mono_ms()
+            if now_ms >= start_ms then
+                elapsed = math.max(elapsed + step_ms, now_ms - start_ms)
+            else
+                elapsed = elapsed + step_ms
+            end
+        else
+            elapsed = elapsed + step_ms
+        end
     end
     return table.concat(buf)
 end
@@ -317,31 +463,104 @@ local function has_stuck_prompt(resp)
     return type(resp) == "string" and (resp:match("[\r\n]>%s*$") ~= nil or resp:match("^>%s*$") ~= nil)
 end
 
-local function clear_stuck_prompt(fd)
-    if current_tty_cache then pcall(nixio.fs.unlink, current_tty_cache) end
-    fd:write("\27\r")
-    nixio.nanosleep(0, 200000000)
-    local fds = {{fd = fd, events = nixio.poll_flags("in")}}
-    for _ = 1, 12 do
-        local d = fd:read(4096)
-        if not d or #d == 0 then
-            local more = nixio.poll(fds, 30)
-            if not (more == true or (type(more) == "number" and more > 0)) then break end
+local function drain_rx_quiet(fd, quiet_ms, max_ms)
+    if not fd then return false end
+    quiet_ms = quiet_ms or 200
+    max_ms = max_ms or 1000
+    local ok_ev, ev_in = pcall(nixio.poll_flags, "in")
+    local ev_err = 0
+    local ok_em, em = pcall(nixio.poll_flags, "err", "hup", "nval")
+    if ok_em and type(em) == "number" then ev_err = em end
+    local fds = {{fd = fd, events = ok_ev and ev_in or nixio.poll_flags("in")}}
+    local c = nixio.const or {}
+    local eagain = c.EAGAIN or 11
+    local ewould = c.EWOULDBLOCK or eagain
+    local eintr = c.EINTR or 4
+    local start_ms = read_mono_ms()
+    local quiet_start_ms = start_ms
+    local total_ms, total_bytes, quiet_acc, spurious = 0, 0, 0, 0
+    while total_ms < max_ms and total_bytes < 65536 and quiet_acc < quiet_ms do
+        local step = math.max(10, math.min(50, quiet_ms - quiet_acc))
+        local ready, perr = nixio.poll(fds, step)
+        if ready == nil then
+            if perr ~= eintr then return false end
+            if start_ms > 0 then
+                local now_ms = read_mono_ms()
+                if now_ms >= start_ms then total_ms = now_ms - start_ms end
+            else
+                spurious = spurious + 1
+                if spurious > 200 then return false end
+            end
+        elseif ready == true or (type(ready) == "number" and ready > 0) then
+            local chunk, rerr = fd:read(4096)
+            if type(chunk) == "string" and #chunk > 0 then
+                total_bytes = total_bytes + #chunk
+                quiet_acc = 0
+                spurious = 0
+                if start_ms > 0 then
+                    local now_ms = read_mono_ms()
+                    quiet_start_ms = now_ms
+                    if now_ms >= start_ms then total_ms = now_ms - start_ms end
+                end
+            elseif chunk == "" then
+                return false
+            elseif chunk == nil and rerr ~= eagain and rerr ~= ewould and rerr ~= eintr then
+                return false
+            else
+                local rev = fds[1].revents or 0
+                if ev_err ~= 0 and band(rev, ev_err) ~= 0 then
+                    return false
+                end
+                spurious = spurious + 1
+                if spurious > 200 then return false end
+                pcall(nixio.nanosleep, 0, 10000000)
+                if start_ms > 0 then
+                    local now_ms = read_mono_ms()
+                    if now_ms >= start_ms then total_ms = now_ms - start_ms end
+                else
+                    total_ms = total_ms + 10
+                end
+            end
+        elseif ready == false then
+            spurious = 0
+            if start_ms > 0 then
+                local now_ms = read_mono_ms()
+                if now_ms >= quiet_start_ms then quiet_acc = now_ms - quiet_start_ms end
+                if now_ms >= start_ms then total_ms = now_ms - start_ms else total_ms = total_ms + step end
+            else
+                quiet_acc = quiet_acc + step
+                total_ms = total_ms + step
+            end
+        else
+            return false
         end
     end
+    return (quiet_acc >= quiet_ms)
+end
+
+local function clear_stuck_prompt(fd)
+    if current_tty_cache then pcall(nixio.fs.unlink, current_tty_cache) end
+    -- M2: Write single 0x1B (ESC) to abort any stuck '>' text-entry prompt, then drain to 200ms quiet!
+    local wok = write_all_fd(fd, "\27", 500)
+    local dok = drain_rx_quiet(fd, 200, 800)
+    return (wok == true) and (dok == true)
 end
 
 local function send_raw_at(fd, cmd, timeout_ms, wait_prompt)
-    local wok = write_all_fd(fd, cmd .. "\r", 2000)
-    if not wok then return "" end
+    local wok, wrote_any = write_all_fd(fd, cmd .. "\r", 2000)
+    if not wok then return "", wrote_any end
     local resp = read_raw_until(fd, timeout_ms, wait_prompt)
     if not wait_prompt and has_stuck_prompt(resp) and not has_terminal_at_result(resp) then
-        clear_stuck_prompt(fd)
-        if write_all_fd(fd, cmd .. "\r", 2000) then
+        if not clear_stuck_prompt(fd) then
+            return resp, wrote_any
+        end
+        local wok2, wrote2 = write_all_fd(fd, cmd .. "\r", 2000)
+        if wrote2 then wrote_any = true end
+        if wok2 then
             resp = read_raw_until(fd, timeout_ms, false)
         end
     end
-    return resp
+    return resp, wrote_any
 end
 
 local function score_ati_resp(resp)
@@ -439,20 +658,54 @@ local GSM7_EXT = {
 }
 
 local function codepoint_utf8(cp)
-    if cp < 0x80 then return string.char(cp)
-    elseif cp < 0x800 then return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
+    if not cp or cp < 0 or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF) then
+        return "\239\191\189" -- U+FFFD replacement character
+    end
+    if cp < 0x80 then
+        return string.char(cp)
+    elseif cp < 0x800 then
+        return string.char(0xC0 + math.floor(cp / 64), 0x80 + (cp % 64))
     elseif cp < 0x10000 then
         return string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor((cp % 4096) / 64), 0x80 + (cp % 64))
+    else
+        return string.char(
+            0xF0 + math.floor(cp / 262144),
+            0x80 + math.floor((cp % 262144) / 4096),
+            0x80 + math.floor((cp % 4096) / 64),
+            0x80 + (cp % 64)
+        )
     end
-    return ""
 end
 
 local function ucs2_to_utf8(hex)
     if not hex or #hex < 4 then return hex or "" end
     local res = {}
-    for i = 1, #hex - 3, 4 do
+    local i = 1
+    while i <= #hex - 3 do
         local cp = tonumber(hex:sub(i, i + 3), 16)
-        if cp and cp > 0 then res[#res + 1] = codepoint_utf8(cp) end
+        if cp then
+            if cp >= 0xD800 and cp <= 0xDBFF then
+                local cp2 = (i + 7 <= #hex) and tonumber(hex:sub(i + 4, i + 7), 16) or nil
+                if cp2 and cp2 >= 0xDC00 and cp2 <= 0xDFFF then
+                    local full_cp = 0x10000 + (cp - 0xD800) * 0x400 + (cp2 - 0xDC00)
+                    res[#res + 1] = codepoint_utf8(full_cp)
+                    i = i + 8
+                else
+                    res[#res + 1] = "\239\191\189"
+                    i = i + 4
+                end
+            elseif cp >= 0xDC00 and cp <= 0xDFFF then
+                res[#res + 1] = "\239\191\189"
+                i = i + 4
+            elseif cp > 0 then
+                res[#res + 1] = codepoint_utf8(cp)
+                i = i + 4
+            else
+                i = i + 4
+            end
+        else
+            i = i + 4
+        end
     end
     return table.concat(res)
 end
@@ -507,9 +760,9 @@ end
 
 -- Pure civil-date to UTC Unix epoch (Howard Hinnant algorithm — strict real calendar validation, zero host-TZ dependence)
 local function ymdhms_to_utc_epoch(y, m, d, H, M, S, tz_quarters)
-    y, m, d = tonumber(y), tonumber(m), tonumber(d)
-    H, M, S = tonumber(H), tonumber(M), tonumber(S)
-    tz_quarters = tonumber(tz_quarters) or 0
+    y, m, d = tonumber(y, 10), tonumber(m, 10), tonumber(d, 10)
+    H, M, S = tonumber(H, 10), tonumber(M, 10), tonumber(S, 10)
+    tz_quarters = tonumber(tz_quarters, 10) or 0
     if not (y and m and d and H and M and S) then return nil end
     local max_d = days_in_month(y, m)
     if m < 1 or m > 12 or d < 1 or d > max_d or H < 0 or H > 23 or M < 0 or M > 59 or S < 0 or S > 59 or tz_quarters < -96 or tz_quarters > 96 then return nil end
@@ -528,7 +781,7 @@ local function parse_iso_to_utc_epoch(ts_str)
     if not y then return nil end
     local q = 0
     if sign == "+" or sign == "-" then
-        local q_abs = (tonumber(tzh) or 0) * 4 + math.floor((tonumber(tzm) or 0) / 15)
+        local q_abs = (tonumber(tzh, 10) or 0) * 4 + math.floor((tonumber(tzm, 10) or 0) / 15)
         q = (sign == "-") and -q_abs or q_abs
     end
     return ymdhms_to_utc_epoch(y, m, d, H, M, S, q)
@@ -543,7 +796,14 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
     if #bytes < 2 then return nil, "malformed" end
 
     local pos = 1
-    local sca_len = bytes[pos]; pos = pos + 1 + sca_len
+    local sca_len = bytes[pos]
+    local sca_hex = ""
+    if sca_len and sca_len > 0 and (pos + sca_len) <= #bytes then
+        local sh = {}
+        for j = pos + 1, pos + sca_len do sh[#sh + 1] = string.format("%02X", bytes[j]) end
+        sca_hex = table.concat(sh)
+    end
+    pos = pos + 1 + sca_len
     if pos > #bytes then return nil, "malformed" end
 
     local actual_tpdu_len = #bytes - (1 + sca_len)
@@ -595,7 +855,7 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
     if tz_neg then tz_q = -tz_q end
     pos = pos + 7
     local timestamp = string.format("20%s/%s/%s %s:%s:%s", scts[1], scts[2], scts[3], scts[4], scts[5], scts[6])
-    local utc_epoch = ymdhms_to_utc_epoch(2000 + (tonumber(scts[1]) or 0), tonumber(scts[2]), tonumber(scts[3]), tonumber(scts[4]), tonumber(scts[5]), tonumber(scts[6]), tz_q)
+    local utc_epoch = ymdhms_to_utc_epoch(2000 + (tonumber(scts[1], 10) or 0), tonumber(scts[2], 10), tonumber(scts[3], 10), tonumber(scts[4], 10), tonumber(scts[5], 10), tonumber(scts[6], 10), tz_q)
     if not utc_epoch then return nil, "malformed" end
 
     local udl = bytes[pos]; pos = pos + 1
@@ -614,7 +874,7 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
     -- Require exact payload byte count (no truncated AND no excess trailing bytes beyond UDL!)
     if rem_bytes ~= req_bytes then return nil, "malformed" end
 
-    local ref, part, parts = nil, nil, nil
+    local ref, part, parts, udh_iei = nil, nil, nil, nil
     local udhl = 0
     if udhi then
         if rem_bytes < 1 then return nil, "malformed" end
@@ -630,10 +890,12 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
             local ielen = bytes[p_ie + 1]
             if p_ie + 1 + ielen > p_end then return nil, "malformed" end
             if iei == 0x00 and ielen == 3 then
+                udh_iei = 0x00
                 ref = bytes[p_ie + 2]
                 parts = bytes[p_ie + 3]
                 part = bytes[p_ie + 4]
             elseif iei == 0x08 and ielen == 4 then
+                udh_iei = 0x08
                 ref = bor(lshift(bytes[p_ie + 2], 8), bytes[p_ie + 3])
                 parts = bytes[p_ie + 4]
                 part = bytes[p_ie + 5]
@@ -663,7 +925,7 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
     end
 
     return {
-        id = tonumber(idx) or 0,
+        id = tonumber(idx, 10) or 0,
         storage = storage,
         sender = (#sender > 0) and sender or "Tong Dai",
         timestamp = timestamp,
@@ -671,7 +933,10 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
         body = body,
         ref = ref,
         part = part,
-        parts = parts
+        parts = parts,
+        sca = sca_hex,
+        udh_iei = udh_iei,
+        alphabet = alphabet
     }, "ok"
 end
 
@@ -702,20 +967,113 @@ local function compute_sms_fingerprint(store, sender, ts, body)
     return string.format("%08x%08x", h1, h2)
 end
 
-local function write_atomic_file(dst, payload)
+local _tmp_write_gen = 0
+
+local function open_tmp_excl_nofollow(dst, mode_num)
     local pid = (nixio.getpid and nixio.getpid()) or 0
-    local tmp_path = dst .. ".tmp." .. tostring(pid)
-    local out_f = io.open(tmp_path, "w")
-    if not out_f then return false end
-    local wok = out_f:write(payload)
-    local cok = out_f:close()
-    if wok and cok ~= false then
-        local rok = os.rename(tmp_path, dst)
-        if not rok then os.remove(tmp_path); return false end
+    local ok_nf, flags_nf = pcall(nixio.open_flags, "wronly", "creat", "excl", "nofollow")
+    local flags = ok_nf and flags_nf or nixio.open_flags("wronly", "creat", "excl")
+    for _ = 1, 32 do
+        _tmp_write_gen = _tmp_write_gen + 1
+        local tmp_path = string.format("%s.tmp.%d.%d", dst, pid, _tmp_write_gen)
+        local f = nixio.open(tmp_path, flags, mode_num or "0600")
+        if f then
+            return f, tmp_path
+        end
+    end
+    return nil, nil
+end
+
+local function write_payload_fd(f, payload)
+    local pos, total = 1, #payload
+    while pos <= total do
+        local n = f:write(payload:sub(pos))
+        if not n or n <= 0 then
+            return false
+        end
+        pos = pos + n
+    end
+    return true
+end
+
+write_atomic_file = function(dst, payload)
+    if type(dst) ~= "string" or #dst == 0 or type(payload) ~= "string" then return false end
+    local f, tmp_path = open_tmp_excl_nofollow(dst, "0600")
+    if not f then return false end
+    local wok = write_payload_fd(f, payload)
+    local cok = f:close()
+    if wok and cok then
+        local rok = nixio.fs.rename(tmp_path, dst)
+        if not rok then
+            pcall(nixio.fs.unlink, tmp_path)
+            return false
+        end
         return true
     end
-    os.remove(tmp_path)
+    pcall(nixio.fs.unlink, tmp_path)
     return false
+end
+
+local function write_atomic_synced(dst, payload)
+    if type(dst) ~= "string" or #dst == 0 or type(payload) ~= "string" then return false end
+    local f, tmp_path = open_tmp_excl_nofollow(dst, "0600")
+    if not f then return false end
+    if not write_payload_fd(f, payload) then
+        pcall(function() f:close() end)
+        pcall(nixio.fs.unlink, tmp_path)
+        return false
+    end
+    -- Fail closed if file fsync is unavailable or fails
+    if type(f.sync) ~= "function" then
+        pcall(function() f:close() end)
+        pcall(nixio.fs.unlink, tmp_path)
+        return false
+    end
+    local sr = f:sync()
+    local sok = (sr ~= nil and sr ~= false)
+    local cok = f:close()
+    if not sok or not cok then
+        pcall(nixio.fs.unlink, tmp_path)
+        return false
+    end
+    local rok = nixio.fs.rename(tmp_path, dst)
+    if not rok then
+        pcall(nixio.fs.unlink, tmp_path)
+        return false
+    end
+    -- Fail closed if opening or fsyncing the parent directory fails (required for crash-atomic rename visibility!)
+    local parent_dir = dst:match("^(.*)/[^/]+$")
+    if parent_dir == "" then parent_dir = "/" elseif not parent_dir then parent_dir = "." end
+    local dfd = nixio.open(parent_dir, "r") or nixio.open(parent_dir, nixio.open_flags("rdonly"))
+    if not dfd then return false end
+    if type(dfd.sync) ~= "function" then
+        pcall(function() dfd:close() end)
+        return false
+    end
+    local dsr = dfd:sync()
+    local dsok = (dsr ~= nil and dsr ~= false)
+    local dcok = dfd:close()
+    if not dsok or not dcok then return false end
+    return true
+end
+
+local function unlink_atomic_synced(dst)
+    if type(dst) ~= "string" or #dst == 0 then return false end
+    if nixio.fs.stat(dst) then
+        local uok = nixio.fs.unlink(dst)
+        if not uok and nixio.fs.stat(dst) then return false end
+    end
+    local parent_dir = dst:match("^(.*)/[^/]+$")
+    if parent_dir == "" then parent_dir = "/" elseif not parent_dir then parent_dir = "." end
+    local dfd = nixio.open(parent_dir, "r") or nixio.open(parent_dir, nixio.open_flags("rdonly"))
+    if not dfd or type(dfd.sync) ~= "function" then
+        if dfd then pcall(function() dfd:close() end) end
+        return false
+    end
+    local dsr = dfd:sync()
+    local dsok = (dsr ~= nil and dsr ~= false)
+    local dcok = dfd:close()
+    return dsok and dcok and true or false
 end
 
 local function write_inbox_json(final_list, meta)
@@ -723,10 +1081,13 @@ local function write_inbox_json(final_list, meta)
     local backend = tostring(meta.backend or "at")
     local modem_id = tostring(meta.modem_id or "")
     local iccid = tostring(meta.iccid or "")
+    local imei = tostring(meta.imei or "")
+    local iserial = tostring(meta.iserial or "")
+    local transport_gen = tostring(meta.transport_gen or "")
     table.sort(final_list, function(a, b)
-        local ta, tb = tonumber(a.utc_epoch) or 0, tonumber(b.utc_epoch) or 0
+        local ta, tb = tonumber(a.utc_epoch, 10) or 0, tonumber(b.utc_epoch, 10) or 0
         if ta ~= tb then return ta > tb end
-        return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+        return (tonumber(a.id, 10) or 0) > (tonumber(b.id, 10) or 0)
     end)
     local formatted = {}
     local msg_objs = {}
@@ -734,36 +1095,62 @@ local function write_inbox_json(final_list, meta)
         local st_code = norm_store_code(m.storage)
         local st_label = (st_code == "SM") and "[ THẺ SIM (SM) ]" or ((st_code == "ME") and "[ BỘ NHỚ MODEM (ME) ]" or "[ KHO TỔNG HỢP (MT) ]")
         local ids_list = m.ids
-        if type(ids_list) ~= "table" or #ids_list == 0 then ids_list = { tonumber(m.id) or 1 } end
+        if type(ids_list) ~= "table" or #ids_list == 0 then ids_list = { tonumber(m.id, 10) or 1 } end
         local id_strs = {}
         for _, v in ipairs(ids_list) do id_strs[#id_strs + 1] = tostring(v) end
         local idx_csv = table.concat(id_strs, ",")
         local fp = compute_sms_fingerprint(st_code, m.sender, m.timestamp, m.body)
+        local ps_json = ""
+        if type(m.part_slots) == "table" and #m.part_slots > 0 then
+            local p_items = {}
+            for _, ps in ipairs(m.part_slots) do
+                local pfp = compute_sms_fingerprint(st_code, ps.sender or m.sender, ps.timestamp or "", ps.body or "")
+                p_items[#p_items + 1] = string.format(
+                    '{"id":"%s","part":%d,"datetime":"%s","fingerprint":"%s","body":"%s"}',
+                    json_esc_str(tostring(ps.id or "")),
+                    tonumber(ps.part, 10) or 0,
+                    json_esc_str(ps.timestamp or ""),
+                    json_esc_str(pfp),
+                    json_esc_str(ps.body or "")
+                )
+            end
+            ps_json = ',"part_slots":[' .. table.concat(p_items, ",") .. ']'
+        end
         table.insert(formatted, string.format("%s\nMSG: %d\nFrom: %s\nDate/Time: %s\n%s",
-            st_label, tonumber(m.id) or 1, m.sender or "?", m.timestamp or "", m.body or ""))
+            st_label, tonumber(m.id, 10) or 1, m.sender or "?", m.timestamp or "", m.body or ""))
         table.insert(msg_objs, string.format(
-            '{"indices":"%s","store":"%s","backend":"%s","from":"%s","datetime":"%s","utc_epoch":%d,"body":"%s","fingerprint":"%s"}',
+            '{"indices":"%s","store":"%s","backend":"%s","from":"%s","datetime":"%s","utc_epoch":%d,"body":"%s","fingerprint":"%s","loose_multipart":%s%s}',
             json_esc_str(idx_csv), json_esc_str(st_code), json_esc_str(backend),
             json_esc_str(m.sender or "?"), json_esc_str(m.timestamp or ""),
-            tonumber(m.utc_epoch) or 0, json_esc_str(m.body or ""), json_esc_str(fp)
+            tonumber(m.utc_epoch, 10) or 0, json_esc_str(m.body or ""), json_esc_str(fp),
+            m.loose_multipart and "true" or "false", ps_json
         ))
     end
+    local combined = (#formatted > 0) and table.concat(formatted, "\n\n") or "Hộp thư trống hoặc chưa có tin nhắn mới."
+    local payload = '"' .. json_esc_str(combined) .. '"'
     local v2_payload = string.format(
-        '{"version":2,"backend":"%s","modem_id":"%s","iccid":"%s","fetched_at":%d,"messages":[%s]}',
+        '{"version":2,"backend":"%s","modem_id":"%s","iccid":"%s","imei":"%s","iserial":"%s","transport_gen":"%s","fetched_at":%d,"formatted_text":%s,"messages":[%s]}',
         json_esc_str(backend), json_esc_str(modem_id), json_esc_str(iccid),
-        os.time(), table.concat(msg_objs, ",")
+        json_esc_str(imei), json_esc_str(iserial), json_esc_str(transport_gen),
+        os.time(), payload, table.concat(msg_objs, ",")
     )
-    write_atomic_file("/tmp/sms_inbox_v2.json", v2_payload)
-
-    local payload
-    if #formatted > 0 then
-        local combined = table.concat(formatted, "\n\n")
-        payload = '"' .. json_esc_str(combined) .. '"'
-    else
-        payload = '"Hộp thư trống hoặc chưa có tin nhắn mới."'
+    local v2_path = os.getenv("SMS_INBOX_V2_PATH") or "/tmp/sms_inbox_v2.json"
+    local v1_path = os.getenv("SMS_INBOX_V1_PATH") or "/tmp/sms_inbox.json"
+    local f2, tmp2 = open_tmp_excl_nofollow(v2_path, "0600")
+    if not f2 then return nil, false end
+    local ok2 = write_payload_fd(f2, v2_payload)
+    local c2 = f2:close()
+    if not ok2 or not c2 then
+        pcall(nixio.fs.unlink, tmp2)
+        return nil, false
     end
-    write_atomic_file("/tmp/sms_inbox.json", payload)
-    return formatted
+    -- Publish ONE canonical atomic structured inbox cache file (zero multi-rename split window!)
+    if not nixio.fs.rename(tmp2, v2_path) then
+        pcall(nixio.fs.unlink, tmp2)
+        return nil, false
+    end
+    pcall(nixio.fs.unlink, v1_path)
+    return formatted, true, v2_payload, payload
 end
 
 local function normalize_ts_14(ts)
@@ -775,14 +1162,14 @@ end
 
 local function emit_inbox_tsv(final_list)
     table.sort(final_list, function(a, b)
-        local ta, tb = tonumber(a.utc_epoch) or 0, tonumber(b.utc_epoch) or 0
+        local ta, tb = tonumber(a.utc_epoch, 10) or 0, tonumber(b.utc_epoch, 10) or 0
         if ta ~= tb then return ta > tb end
-        return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+        return (tonumber(a.id, 10) or 0) > (tonumber(b.id, 10) or 0)
     end)
     for _, m in ipairs(final_list) do
         local st = (m.storage == "sim" or m.storage == "SM") and "SM" or "ME"
         local id_s = tostring(m.id or 0) .. ":" .. st
-        local ts_s = tostring(tonumber(m.utc_epoch) or 0)
+        local ts_s = tostring(tonumber(m.utc_epoch, 10) or 0)
         local sender_s = tostring(m.sender or ""):gsub("[\r\n\t]+", " "):match("^%s*(.-)%s*$")
         local body_s = tostring(m.body or ""):gsub("[\r\n\t]+", " "):gsub("%s+", " "):match("^%s*(.-)%s*$")
         io.write(string.format("%s\t%s\t%s\t%s\n", id_s, ts_s, sender_s, body_s))
@@ -790,38 +1177,138 @@ local function emit_inbox_tsv(final_list)
 end
 
 local function group_messages(raw_messages)
-    local grouped, final_list = {}, {}
+    local buckets, bucket_order, final_list = {}, {}, {}
     for _, msg in ipairs(raw_messages) do
-        if msg.ref and msg.parts and msg.parts > 1 then
-            local key = (msg.storage or "") .. "_" .. (msg.sender or "") .. "_" .. tostring(msg.ref)
-            if not grouped[key] then
-                grouped[key] = { id = msg.id, storage = msg.storage or "me", sender = msg.sender, timestamp = msg.timestamp, utc_epoch = msg.utc_epoch, parts = {}, ids = {} }
+        local p_total = tonumber(msg.parts, 10) or 0
+        if msg.ref and p_total > 1 then
+            local key = table.concat({
+                tostring(msg.storage or ""),
+                tostring(msg.sender or ""),
+                tostring(msg.sca or ""),
+                tostring(msg.udh_iei or ""),
+                tostring(msg.alphabet or ""),
+                tostring(msg.ref),
+                tostring(p_total)
+            }, "\31")
+            if not buckets[key] then
+                buckets[key] = {}
+                bucket_order[#bucket_order + 1] = key
             end
-            grouped[key].parts[msg.part or 1] = msg.body
-            grouped[key].ids[#grouped[key].ids + 1] = msg.id
+            buckets[key][#buckets[key] + 1] = msg
         else
             table.insert(final_list, msg)
         end
     end
-    for _, g in pairs(grouped) do
-        local full_body = {}
-        for i = 1, 16 do
-            if g.parts[i] then full_body[#full_body + 1] = g.parts[i] end
+    -- Partition each strict (storage, sender, smsc, udh_iei, alphabet, ref, total) bucket into time-clustered sessions
+    -- (<=300s consecutive gap, <=600s span) so valid SMSC-delayed parts (e.g. 61s apart) assemble cleanly for reading,
+    -- while grouped multi-slot deletion is ONLY allowed when parts are complete and tightly synchronous (<=5s span)!
+    for _, key in ipairs(bucket_order) do
+        local recs = buckets[key]
+        table.sort(recs, function(a, b)
+            local ea, eb = tonumber(a.utc_epoch, 10) or 0, tonumber(b.utc_epoch, 10) or 0
+            if ea ~= eb then return ea < eb end
+            local ta, tb = tostring(a.timestamp or ""), tostring(b.timestamp or "")
+            if ta ~= tb then return ta < tb end
+            return (tonumber(a.id, 10) or 0) < (tonumber(b.id, 10) or 0)
+        end)
+        local clusters = {}
+        for _, msg in ipairs(recs) do
+            local m_ep = tonumber(msg.utc_epoch, 10) or 0
+            local m_min = tostring(msg.timestamp or ""):sub(1, 16)
+            local cur = clusters[#clusters]
+            local join = false
+            if cur then
+                if m_ep > 0 and cur.max_epoch > 0 then
+                    if math.abs(m_ep - cur.max_epoch) <= 300 and math.abs(m_ep - cur.min_epoch) <= 600 then
+                        join = true
+                    end
+                elseif m_ep == 0 and cur.max_epoch == 0 and #m_min >= 16 and m_min == cur.ts_min then
+                    join = true
+                end
+            end
+            if not join then
+                cur = {
+                    id = msg.id, storage = msg.storage or "me", sender = msg.sender,
+                    timestamp = msg.timestamp, utc_epoch = m_ep,
+                    min_epoch = m_ep, max_epoch = m_ep, ts_min = m_min,
+                    total_parts = tonumber(msg.parts, 10) or 0, parts = {}, ids = {}, raw_records = {},
+                    ambiguous = false
+                }
+                clusters[#clusters + 1] = cur
+            end
+            cur.raw_records[#cur.raw_records + 1] = msg
+            if m_ep > 0 then
+                if cur.min_epoch == 0 or m_ep < cur.min_epoch then cur.min_epoch = m_ep end
+                if m_ep > cur.max_epoch then cur.max_epoch = m_ep end
+            end
+            local p_total = tonumber(msg.parts, 10) or 0
+            local p_num = tonumber(msg.part, 10) or 0
+            if p_num < 1 or p_num > p_total or p_total ~= cur.total_parts or cur.parts[p_num] ~= nil then
+                cur.ambiguous = true
+            else
+                cur.parts[p_num] = msg.body
+                cur.ids[#cur.ids + 1] = msg.id
+            end
         end
-        table.sort(g.ids, function(a, b) return (tonumber(a) or 0) < (tonumber(b) or 0) end)
-        table.insert(final_list, {
-            id = g.ids[1] or g.id or 1,
-            ids = g.ids,
-            storage = g.storage,
-            sender = g.sender,
-            timestamp = g.timestamp,
-            utc_epoch = g.utc_epoch,
-            body = table.concat(full_body)
-        })
+        for _, g in ipairs(clusters) do
+            if g.ambiguous then
+                -- Refuse to merge colliding multipart references within the same time window: keep each segment separate!
+                for _, rec in ipairs(g.raw_records) do
+                    table.insert(final_list, {
+                        id = rec.id,
+                        ids = { tonumber(rec.id, 10) or 0 },
+                        storage = rec.storage or g.storage,
+                        sender = rec.sender,
+                        timestamp = rec.timestamp,
+                        utc_epoch = rec.utc_epoch,
+                        body = rec.body,
+                        ambiguous_multipart = true
+                    })
+                end
+            else
+                local full_body = {}
+                local max_p = g.total_parts or 16
+                if max_p < 16 then max_p = 16 end
+                for i = 1, max_p do
+                    if g.parts[i] then full_body[#full_body + 1] = g.parts[i] end
+                end
+                table.sort(g.ids, function(a, b) return (tonumber(a, 10) or 0) < (tonumber(b, 10) or 0) end)
+                -- Always mark multi-slot multipart assemblies as loose_multipart so reading displays 1 coherent message (up to 300s gap),
+                -- while deletion ALWAYS requires explicit per-slot confirmation (NEVER heuristic multi-slot grouped deletion!)
+                local is_loose = (#g.ids > 1)
+                local p_slots = {}
+                if #g.raw_records > 1 then
+                    for _, rec in ipairs(g.raw_records) do
+                        p_slots[#p_slots + 1] = {
+                            id = tonumber(rec.id, 10) or 0,
+                            part = tonumber(rec.part, 10) or 0,
+                            sender = rec.sender,
+                            timestamp = rec.timestamp,
+                            body = rec.body
+                        }
+                    end
+                    table.sort(p_slots, function(a, b)
+                        if a.part ~= b.part then return a.part < b.part end
+                        return a.id < b.id
+                    end)
+                end
+                table.insert(final_list, {
+                    id = g.ids[1] or g.id or 1,
+                    ids = g.ids,
+                    storage = g.storage,
+                    sender = g.sender,
+                    timestamp = g.timestamp,
+                    utc_epoch = g.utc_epoch,
+                    body = table.concat(full_body),
+                    loose_multipart = is_loose,
+                    part_slots = p_slots
+                })
+            end
+        end
     end
     for _, m in ipairs(final_list) do
         if type(m.ids) ~= "table" or #m.ids == 0 then
-            m.ids = { tonumber(m.id) or 0 }
+            m.ids = { tonumber(m.id, 10) or 0 }
         end
     end
     return final_list
@@ -831,9 +1318,219 @@ local function group_and_save(raw_messages, tsv_only, meta)
     local final_list = group_messages(raw_messages)
     if tsv_only then
         emit_inbox_tsv(final_list)
-        return final_list
+        return final_list, true
     end
     return write_inbox_json(final_list, meta)
+end
+
+local function sysfs_slot_from_path(syspath)
+    if type(syspath) ~= "string" or #syspath == 0 then return nil end
+    local p = nixio.fs.realpath(syspath) or syspath
+    while p and #p > 1 do
+        if nixio.fs.access(p .. "/idVendor") and nixio.fs.access(p .. "/idProduct") then
+            local base = p:match("([^/]+)$")
+            if base then return "usb:" .. base end
+        elseif nixio.fs.access(p .. "/vendor") and nixio.fs.access(p .. "/device") then
+            local base = p:match("([^/]+)$")
+            if base and base:match("^%x%x%x%x:%x%x:%x%x%.%x$") then return "pci:" .. base end
+        end
+        local parent = p:match("^(.*)/[^/]+$")
+        if not parent or parent == p then break end
+        p = parent
+    end
+    return nil
+end
+
+local function resolve_selector_slot(sel)
+    if type(sel) ~= "string" or #sel == 0 then return nil end
+    local lo = sel:lower()
+    if lo == "auto" then return nil end
+    if sel:match("^usb:") or sel:match("^pci:") then return sel end
+    if sel:match("^/dev/") then
+        local sp = resolve_sysfs_identity(sel)
+        if sp then return sysfs_slot_from_path(sp) end
+        local base = sel:match("([^/]+)$")
+        if base then
+            for _, cls in ipairs({ "usbmisc", "wwan", "mhi_uci", "tty" }) do
+                local dp = nixio.fs.realpath(string.format("%s/class/%s/%s/device", SYSFS_ROOT, cls, base))
+                if dp then return sysfs_slot_from_path(dp) end
+            end
+        end
+        return nil
+    end
+    local np = nixio.fs.realpath(string.format("%s/class/net/%s/device", SYSFS_ROOT, sel))
+    if np then return sysfs_slot_from_path(np) end
+    return nil
+end
+
+local function qmi_read_sysfs_line(p)
+    local f = io.open(p, "r")
+    if not f then return "" end
+    local v = f:read("*l") or ""
+    f:close()
+    return v:gsub("[%s|;\r\n]+", "")
+end
+
+local function read_usb_iserial(live_sysfs)
+    local p = nixio.fs.realpath(live_sysfs or "") or (live_sysfs or "")
+    while p and #p > 1 do
+        if nixio.fs.access(p .. "/idVendor") and nixio.fs.access(p .. "/idProduct") then
+            return qmi_read_sysfs_line(p .. "/serial")
+        elseif nixio.fs.access(p .. "/vendor") and nixio.fs.access(p .. "/device") then
+            return ""
+        end
+        local parent = p:match("^(.*)/[^/]+$")
+        if not parent or parent == p then break end
+        p = parent
+    end
+    return ""
+end
+
+-- Add P1 #5: Bind QMI/AT hardware identity + transport generation!
+local function qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    local bid = read_boot_id()
+    local hw = ""
+    local p = nixio.fs.realpath(live_sysfs or "") or (live_sysfs or "")
+    while p and #p > 1 do
+        if nixio.fs.access(p .. "/idVendor") and nixio.fs.access(p .. "/idProduct") then
+            local port_id = (p:match("([^/]+)$") or ""):gsub("[|;\r\n%s]", "")
+            local vid = qmi_read_sysfs_line(p .. "/idVendor")
+            local pid = qmi_read_sysfs_line(p .. "/idProduct")
+            local ser = qmi_read_sysfs_line(p .. "/serial")
+            local busn = qmi_read_sysfs_line(p .. "/busnum")
+            local devn = qmi_read_sysfs_line(p .. "/devnum")
+            hw = string.format("usb:%s:%s:%s:%s:%s:%s", port_id, vid, pid, ser, busn, devn)
+            break
+        elseif nixio.fs.access(p .. "/vendor") and nixio.fs.access(p .. "/device") then
+            local bdf = (p:match("([^/]+)$") or ""):gsub("[|;\r\n%s]", "")
+            if bdf:match("^%x%x%x%x:%x%x:%x%x%.%x$") then
+                local ven = qmi_read_sysfs_line(p .. "/vendor")
+                local dev = qmi_read_sysfs_line(p .. "/device")
+                hw = string.format("pci:%s:%s:%s", bdf, ven, dev)
+                break
+            end
+        end
+        local parent = p:match("^(.*)/[^/]+$")
+        if not parent or parent == p then break end
+        p = parent
+    end
+    local st_fd = qfd and qfd:stat() or nil
+    local st_p = qdev and nixio.fs.stat(qdev) or nil
+    local rdev = (st_fd and st_fd.rdev) or (st_p and st_p.rdev) or 0
+    local ino = (st_fd and st_fd.ino) or (st_p and st_p.ino) or 0
+    local ctime = (st_fd and st_fd.ctime) or (st_p and st_p.ctime) or 0
+    local clean_sys = tostring(live_sysfs or ""):gsub("[|;\r\n%s]", "")
+    if #bid == 0 or #clean_sys == 0 or #hw == 0 then
+        return string.format("v2:weak:%s:%s", (#bid > 0) and bid or "0", tostring(rdev))
+    end
+    return string.format("v2:b=%s;s=%s;h=%s;r=%s;i=%s;c=%s", bid, clean_sys, hw, tostring(rdev), tostring(ino), tostring(ctime))
+end
+
+local function qmi_gen_compare(expect_tgen, live_gen)
+    if type(expect_tgen) ~= "string" or #expect_tgen == 0 or expect_tgen == "nil" then return "mismatch" end
+    if type(live_gen) ~= "string" or #live_gen == 0 or live_gen == "nil" then return "mismatch" end
+    if expect_tgen == live_gen then return "match" end
+    local eb = expect_tgen:match("^v2:weak:([^:]+):") or expect_tgen:match("^v2:b=([^;]+);")
+    local lb = live_gen:match("^v2:weak:([^:]+):") or live_gen:match("^v2:b=([^;]+);")
+    if (expect_tgen:sub(1, 8) == "v2:weak:" or live_gen:sub(1, 8) == "v2:weak:") then
+        if eb and lb and eb ~= "0" and lb ~= "0" and eb ~= lb then return "mismatch" end
+        return "unresolved"
+    end
+    return "mismatch"
+end
+
+-- P1-10: Detect if a QMI endpoint is owned by an uncoordinated stock OpenWrt proto=qmi interface or active stock handoff/teardown!
+-- Only proto=duydoan5g shares /var/lock/doanduy_qmi_<dev>.lock with Lua QMI; stock proto=qmi calls uqmi directly.
+local function is_uncoordinated_stock_qmi(qdev, allow_prune)
+    if type(qdev) ~= "string" or #qdev == 0 then return false end
+    local tmp_dir = os.getenv("WWAN_TMP_DIR") or "/tmp"
+    local qbase_safe = (qdev:match("([^/]+)$") or "qmi"):gsub("[^A-Za-z0-9._-]", "_")
+    local hf = tmp_dir .. "/doanduy_qmi_handoff_" .. qbase_safe
+    if nixio.fs.stat(hf) then
+        local hfile = io.open(hf, "r")
+        if hfile then
+            local hline = hfile:read("*l") or ""
+            hfile:close()
+            local hpid, _, _, hst = hline:match("^(%d+)|([^|\r\n]*)|([^|\r\n]*)|?(%d*)")
+            if hpid and nixio.fs.access("/proc/" .. hpid .. "/stat") then
+                if hst and #hst > 0 then
+                    local sf = io.open("/proc/" .. hpid .. "/stat", "r")
+                    local sline = sf and (sf:read("*l") or "") or ""
+                    if sf then sf:close() end
+                    local cur_st = sline:match("^%d+%s+%(.*%)%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+%S+%s+(%d+)")
+                    if cur_st == hst then return true end
+                else
+                    return true
+                end
+            elseif not hpid then
+                return true
+            end
+        else
+            return true
+        end
+    end
+    local qreal = nixio.fs.realpath(qdev) or qdev
+    local qbase = qdev:match("([^/]+)$") or ""
+    -- Check /proc/*/cmdline for active uncoordinated stock uqmi / proto/qmi.sh processes targeting this device
+    local pdir = nixio.fs.dir("/proc")
+    if pdir then
+        for pid in pdir do
+            if pid:match("^%d+$") then
+                local cf = io.open("/proc/" .. pid .. "/cmdline", "rb")
+                if cf then
+                    local raw_cmd = cf:read(1024) or ""
+                    cf:close()
+                    if #raw_cmd > 0 then
+                        local cmd_s = raw_cmd:gsub("%z", " ")
+                        local is_stock = (cmd_s:find("uqmi", 1, true) ~= nil) or (cmd_s:find("proto/qmi.sh", 1, true) ~= nil)
+                        if is_stock and (cmd_s:find(qdev, 1, true) or (#qbase > 0 and cmd_s:find(qbase, 1, true))) then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local cfg_dir = os.getenv("DOANDUY_UCI_CFG_DIR") or "/etc/config"
+    local f = io.open(cfg_dir .. "/network", "r")
+    if not f then return false end
+    local qslot = resolve_selector_slot(qdev)
+    local in_iface = false
+    local cur_proto, cur_disabled, cur_dev, cur_ifname = "", "", "", ""
+    local function section_conflicts()
+        if not in_iface then return false end
+        if cur_proto ~= "qmi" or cur_disabled == "1" then return false end
+        local d = (cur_dev ~= "" and cur_dev) or cur_ifname
+        if d == "" or d:lower() == "auto" then return true end
+        if d == qdev then return true end
+        local dreal = nixio.fs.realpath(d) or d
+        if dreal == qreal then return true end
+        if qbase ~= "" and d:match("([^/]+)$") == qbase then return true end
+        if qslot then
+            local dslot = resolve_selector_slot(d)
+            if dslot and dslot == qslot then return true end
+        end
+        return false
+    end
+    for raw in f:lines() do
+        local line = raw:gsub("#.*$", ""):match("^%s*(.-)%s*$") or ""
+        local sec_type = line:match("^config%s+([%w_%-]+)")
+        if sec_type then
+            if section_conflicts() then f:close(); return true end
+            in_iface = (sec_type == "interface")
+            cur_proto, cur_disabled, cur_dev, cur_ifname = "", "", "", ""
+        elseif in_iface then
+            local k, v = line:match("^option%s+([%w_%-]+)%s+['\"]([^'\"]*)['\"]")
+            if not k then k, v = line:match("^option%s+([%w_%-]+)%s+(%S+)") end
+            if k == "proto" then cur_proto = (v or ""):lower()
+            elseif k == "disabled" then cur_disabled = v or ""
+            elseif k == "device" then cur_dev = v or ""
+            elseif k == "ifname" then cur_ifname = v or ""
+            end
+        end
+    end
+    f:close()
+    return section_conflicts()
 end
 
 local function selected_qmi_device()
@@ -842,141 +1539,19 @@ local function selected_qmi_device()
         if not handle then return nil end
         local device = handle:read("*l")
         handle:close()
-        if device and nixio.fs.stat(device, "type") == "chr" then return device end
+        if device and nixio.fs.stat(device, "type") == "chr" and not is_uncoordinated_stock_qmi(device) then
+            return device
+        end
         return nil
     end
     for _, device in ipairs({ "/dev/wwan0qmi0", "/dev/cdc-wdm0" }) do
-        if nixio.fs.stat(device, "type") == "chr" then return device end
+        if nixio.fs.stat(device, "type") == "chr" and not is_uncoordinated_stock_qmi(device) then
+            return device
+        end
     end
 end
 
-local function read_qmi_sms(dev, tsv_only)
-    local raw_messages = {}
-    local listed_any_storage = false
-    local had_store_failure = false
-    local ok_cj, cjson = pcall(require, "cjson.safe")
-    local ok, err = pcall(function()
-        if not dev:match("^/dev/[A-Za-z0-9_.-]+$") then error("invalid qmi dev") end
-        for _, st in ipairs({"me", "sim"}) do
-            local h = io.popen(string.format("uqmi -s -t 2500 -d '%s' --storage %s --list-messages 2>&1", dev, st))
-            if h then
-                local raw_out = h:read("*a") or ""
-                h:close()
-                local ids = nil
-                local ws = "[ \t\r\n]*"
-                local trimmed = raw_out:match("^" .. ws .. "(.-)" .. ws .. "$") or ""
-                -- Strictly validate RFC-8259 JSON uint32_t array (0..4294967295, RFC-8259 whitespace [ \t\r\n] only!)
-                if trimmed:match("^%[" .. ws .. "%]$") then
-                    ids = {}
-                elseif trimmed:match("^%[" .. ws .. "[^%[%]]+%]$") then
-                    local inner = trimmed:sub(2, -2):match("^" .. ws .. "(.-)" .. ws .. "$")
-                    local ok_p, tmp_ids = true, {}
-                    for tok in (inner .. ","):gmatch("([^,]*),") do
-                        local t = tok:match("^" .. ws .. "(.-)" .. ws .. "$")
-                        if not (t == "0" or t:match("^[1-9][0-9]*$")) or #t > 10 then ok_p = false; break end
-                        local n = tonumber(t)
-                        if not n or n < 0 or n > 4294967295 or math.floor(n) ~= n then ok_p = false; break end
-                        tmp_ids[#tmp_ids + 1] = t
-                    end
-                    if ok_p then ids = tmp_ids end
-                end
-                if ids ~= nil then
-                    listed_any_storage = true
-                elseif (not trimmed:find("[", 1, true)) and trimmed:lower():find("not supported", 1, true) then
-                    -- Storage genuinely unsupported on this modem (never mask generic "invalid" errors as unsupported!)
-                    ids = {}
-                else
-                    had_store_failure = true
-                    ids = {}
-                end
-                for _, id in ipairs(ids) do
-                    -- Prefer raw PDU (--get-raw-message) so the 7th SCTS timezone byte yields exact UTC epoch!
-                    local raw_decoded = false
-                    local h_raw = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-raw-message %s 2>/dev/null", dev, st, id))
-                    if h_raw then
-                        local raw_pdu = (h_raw:read("*a") or ""):gsub("[^0-9A-Fa-f]", "")
-                        h_raw:close()
-                        if #raw_pdu >= 20 and (#raw_pdu % 2) == 0 then
-                            local dec, dstat = decode_pdu(id, st, raw_pdu, nil)
-                            if dstat == "ok" and dec then
-                                table.insert(raw_messages, dec)
-                                raw_decoded = true
-                            elseif dstat == "skip_outbox" or dstat == "skip_status_report" then
-                                raw_decoded = true
-                            end
-                        end
-                    end
-                    if not raw_decoded then
-                        if tsv_only then
-                            -- Fail closed in structured UTC mode: uqmi --get-message omits the SCTS timezone byte!
-                            had_store_failure = true
-                        else
-                            local h_msg = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-message %s 2>/dev/null", dev, st, id))
-                            if h_msg then
-                                local json_str = h_msg:read("*a") or ""
-                                h_msg:close()
-                                local obj = (ok_cj and cjson) and cjson.decode(json_str) or nil
-                                if type(obj) == "table" and obj.sender then
-                                    local body = ""
-                                    if type(obj["ucs-2"]) == "string" and #obj["ucs-2"] > 0 then
-                                        body = ucs2_to_utf8(obj["ucs-2"])
-                                    elseif type(obj.text) == "string" then
-                                        body = obj.text:gsub("\r", "")
-                                    end
-                                    local ts_val = tostring(obj.timestamp or "")
-                                    table.insert(raw_messages, {
-                                        id = tonumber(id), storage = st, sender = tostring(obj.sender):gsub("@", ""),
-                                        timestamp = ts_val, utc_epoch = 0, body = body,
-                                        ref = tonumber(obj.concat_ref),
-                                        part = tonumber(obj.concat_part),
-                                        parts = tonumber(obj.concat_parts)
-                                    })
-                                elseif json_str:find('"sender"') then
-                                    local sender = json_str:match('"sender"%s*:%s*"([^"]*)"') or "Tong Dai"
-                                    local ts = json_str:match('"timestamp"%s*:%s*"([^"]*)"') or ""
-                                    local text = json_str:match('"text"%s*:%s*"([^"]*)"')
-                                    local ucs2 = json_str:match('"ucs%-2"%s*:%s*"([^"]*)"')
-                                    local ref = json_str:match('"concat_ref"%s*:%s*(%d+)')
-                                    local part = json_str:match('"concat_part"%s*:%s*(%d+)')
-                                    local parts = json_str:match('"concat_parts"%s*:%s*(%d+)')
-                                    local body = ""
-                                    if ucs2 and #ucs2 > 0 then body = ucs2_to_utf8(ucs2)
-                                    elseif text then body = text:gsub("\\n", "\n"):gsub("\\r", ""):gsub('\\"', '"'):gsub("\\\\", "\\") end
-                                    table.insert(raw_messages, {
-                                        id = tonumber(id), storage = st, sender = sender:gsub("@", ""),
-                                        timestamp = ts, utc_epoch = 0, body = body,
-                                        ref = ref and tonumber(ref) or nil,
-                                        part = part and tonumber(part) or nil,
-                                        parts = parts and tonumber(parts) or nil
-                                    })
-                                else
-                                    had_store_failure = true
-                                end
-                            else
-                                had_store_failure = true
-                            end
-                        end
-                    end
-                end
-            else
-                had_store_failure = true
-            end
-        end
-    end)
-    if ok and listed_any_storage and not had_store_failure then
-        local qmi_sys = resolve_sysfs_identity(dev) or ""
-        local qmi_ic = ""
-        local h_ic = io.popen(string.format("uqmi -s -t 1500 -d '%s' --get-iccid 2>/dev/null", dev))
-        if h_ic then
-            local ic_raw = h_ic:read("*a") or ""
-            h_ic:close()
-            qmi_ic = ic_raw:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d?%d?)") or ""
-        end
-        group_and_save(raw_messages, tsv_only, { backend = "qmi", modem_id = qmi_sys, iccid = qmi_ic })
-        return true
-    end
-    return false
-end
+-- read_qmi_sms is implemented below run_qmi_session using one pinned QMI FD & per-endpoint flock.
 
 local function discover_supported_at_stores(fd)
     local q = send_raw_at(fd, "AT+CPMS=?", 2000) or ""
@@ -1030,13 +1605,13 @@ local function read_imei_on_fd(fd)
     return nil
 end
 
-local function read_at_sms(port, tsv_only, expect_iccid, expect_sysfs)
+local function read_at_sms(port, tsv_only, expect_iccid, expect_sysfs, emit_rpc_json)
     if not verify_port_sysfs(port, expect_sysfs) then
         return false, 79
     end
-    local fd = open_at_fd(port)
+    local fd, open_rc = open_at_fd(port)
     if not fd then
-        if not tsv_only then write_inbox_json({}) end
+        if open_rc == 75 then return false, 75 end
         return false, 1
     end
     if not verify_fd_sysfs(fd, expect_sysfs) then
@@ -1048,11 +1623,14 @@ local function read_at_sms(port, tsv_only, expect_iccid, expect_sysfs)
     -- Verify SIM identity on the SAME open FD under the held AT lock!
     local live_ic = read_iccid_on_fd(fd) or ""
     if expect_iccid and #expect_iccid >= 10 then
-        if live_ic ~= expect_iccid then
+        if not str_id_eq(live_ic, expect_iccid, 10) then
             fd:close()
             return false, 77
         end
     end
+    local live_imei = read_imei_on_fd(fd) or ""
+    local live_ser = read_usb_iserial(live_sysfs)
+    local live_tgen = qmi_transport_gen_tag(fd, port, live_sysfs)
     local cmgf = send_raw_at(fd, "AT+CMGF=0", 1200)
     if not is_terminal_ok(cmgf) then
         fd:close()
@@ -1080,7 +1658,7 @@ local function read_at_sms(port, tsv_only, expect_iccid, expect_sysfs)
                         if not idx or not lines[i + 1] or not lines[i + 1]:match("^[0-9A-Fa-f]+$") then
                             all_ok = false
                         else
-                            local decoded, dstat = decode_pdu(idx, st, lines[i + 1], tonumber(tpdu_len))
+                            local decoded, dstat = decode_pdu(idx, st, lines[i + 1], tonumber(tpdu_len, 10))
                             if (stat == "0" or stat == "1") and dstat == "ok" and decoded then
                                 raw_messages[#raw_messages + 1] = decoded
                             elseif (stat == "0" or stat == "1") and dstat == "skip_status_report" then
@@ -1103,7 +1681,25 @@ local function read_at_sms(port, tsv_only, expect_iccid, expect_sysfs)
     if not all_ok then
         return false, 1
     end
-    group_and_save(raw_messages, tsv_only, { backend = "at", modem_id = live_sysfs, iccid = live_ic })
+    local meta = {
+        backend = "at",
+        modem_id = live_sysfs,
+        iccid = live_ic,
+        imei = live_imei,
+        iserial = live_ser,
+        transport_gen = live_tgen
+    }
+    local _, save_ok, v2_json, v1_json = group_and_save(raw_messages, tsv_only, meta)
+    if not tsv_only and not save_ok then
+        return false, 1
+    end
+    if emit_rpc_json and not tsv_only then
+        io.write(string.format('{"success":true,"modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","inbox_data":%s,"inbox":%s}\n',
+            json_esc_str(meta.modem_id or ""), json_esc_str(meta.imei or ""),
+            json_esc_str(meta.transport_gen or ""), json_esc_str(meta.iserial or ""),
+            v2_json or "null", v1_json or '""'))
+        io.stdout:flush()
+    end
     return true, 0
 end
 
@@ -1211,19 +1807,19 @@ local function is_valid_cmgs_line(ln)
     -- 3GPP TS 27.005 §§3.5.1 & 4.3: +CMGS: <mr> (0..255) OR +CMGS: <mr>,<even-hex-ackpdu> OR +CMGS: <mr>,"YY/MM/DD,HH:MM:SS±ZZ"
     local mr_only = ln:match("^%+CMGS:%s*(%d+)$")
     if mr_only then
-        local mr = tonumber(mr_only)
+        local mr = tonumber(mr_only, 10)
         return (mr ~= nil and mr >= 0 and mr <= 255)
     end
     local mr_h, hex_ack = ln:match("^%+CMGS:%s*(%d+)%s*,%s*([0-9A-Fa-f]+)$")
     if mr_h and hex_ack then
-        local mr = tonumber(mr_h)
+        local mr = tonumber(mr_h, 10)
         if mr and mr >= 0 and mr <= 255 and (#hex_ack >= 2) and (#hex_ack % 2 == 0) then return true end
         return false
     end
     local mr_s, yy, mo, dd, hh, mi, ss, tz = ln:match('^%+CMGS:%s*(%d+)%s*,%s*"(%d%d)/(%d%d)/(%d%d),(%d%d):(%d%d):(%d%d)[%+%-](%d%d)"$')
     if mr_s and yy then
-        local mr = tonumber(mr_s)
-        yy, mo, dd, hh, mi, ss, tz = tonumber(yy), tonumber(mo), tonumber(dd), tonumber(hh), tonumber(mi), tonumber(ss), tonumber(tz)
+        local mr = tonumber(mr_s, 10)
+        yy, mo, dd, hh, mi, ss, tz = tonumber(yy, 10), tonumber(mo, 10), tonumber(dd, 10), tonumber(hh, 10), tonumber(mi, 10), tonumber(ss, 10), tonumber(tz, 10)
         local max_d = days_in_month(2000 + yy, mo)
         if mr and mr >= 0 and mr <= 255 and mo >= 1 and mo <= 12 and dd >= 1 and dd <= max_d and hh <= 23 and mi <= 59 and ss <= 59 and tz <= 96 then
             return true
@@ -1245,12 +1841,7 @@ local function classify_cmgs_response(res)
     if type(res) ~= "string" or #res == 0 then return "uncertain" end
     -- Require complete line termination so truncated/partial responses are ALWAYS uncertain
     if not has_terminal_at_result(res) then return "uncertain" end
-    local norm = res:gsub("\r\n", "\n"):gsub("\r", "\n")
-    local lines = {}
-    for line in norm:gmatch("[^\n]+") do
-        local t = line:match("^%s*(.-)%s*$")
-        if #t > 0 then lines[#lines + 1] = t end
-    end
+    local lines = split_solicited_lines(res)
     if #lines == 0 then return "uncertain" end
     local cmgs_pos, ok_pos, err_pos, term_cnt, non_term_other = nil, nil, nil, 0, false
     for idx, ln in ipairs(lines) do
@@ -1282,23 +1873,102 @@ local function classify_cmgs_response(res)
     return "uncertain"
 end
 
-local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
-    if not is_terminal_ok(send_raw_at(fd, "AT+CMGF=1", 1500)) then
-        return false, "CMGF=1 failed", false, false, false, 0
+local function publish_cmgs_ack(expect_iccid, sub_ts, ack_ctx)
+    local ack_sec, ack_usec = nil, nil
+    if type(nixio.gettimeofday) == "function" then
+        ack_sec, ack_usec = nixio.gettimeofday()
     end
-    send_raw_at(fd, 'AT+CSCS="GSM"', 1500)
-    -- Re-verify SIM identity on the SAME open FD immediately before EACH CMGS attempt!
+    local ack_ts = ack_sec or os.time()
+    local ack_msec = math.floor((ack_usec or 0) / 1000)
+    local ack_mono_cs = read_mono_cs()
+    local ack_boot_id = read_boot_id()
+    if not ack_mono_cs then
+        if type(ack_ctx) == "table" then ack_ctx.published = false end
+        return false
+    end
+    -- P1-15: Stamp after real +CMGS match and round up by 2 full centisecond ticks (+20ms)!
+    local anchor_cs = ack_mono_cs + 2
+    local ack_mono_ms = anchor_cs * 10
+    local published = true
+    if type(ack_ctx) == "table" then
+        ack_ctx.ack_ts = ack_ts
+        ack_ctx.ack_msec = ack_msec
+        ack_ctx.ack_mono_cs = ack_mono_cs
+        ack_ctx.anchor_cs = anchor_cs
+        ack_ctx.ack_mono_ms = ack_mono_ms
+        ack_ctx.boot_id = ack_boot_id
+        if ack_ctx.path and #ack_ctx.path > 0 then
+            local payload = string.format("%s|%s|%s|%d|%d|%.0f|%d\n",
+                tostring(expect_iccid or ""):gsub("[|\r\n]", ""),
+                tostring(ack_ctx.tx_id or ""):gsub("[|\r\n]", ""),
+                tostring(ack_boot_id or ""):gsub("[|\r\n]", ""),
+                tonumber(sub_ts, 10) or 0, ack_ts, ack_mono_ms, anchor_cs)
+            published = write_atomic_synced(ack_ctx.path, payload)
+        end
+        ack_ctx.published = published
+    end
+    return published
+end
+
+-- M1/M2/M8: Drain rx, clear stuck '>' with ESC, pin ATE0 (prove echo off) + CMGF + CSCS before CMGS!
+local function pin_at_sms_prologue(fd, is_pdu)
+    if not drain_rx_quiet(fd, 200, 800) then
+        return false, "initial rx drain did not reach quiet"
+    end
+    if not clear_stuck_prompt(fd) then
+        return false, "clear stuck prompt / rx drain failed"
+    end
+    local echo_off = false
+    for _ = 1, 2 do
+        local r_ate = send_raw_at(fd, "ATE0", 1200)
+        if is_terminal_ok(r_ate) then
+            local r_at = send_raw_at(fd, "AT", 1200)
+            if is_terminal_ok(r_at) and not r_at:find("AT", 1, true) then
+                echo_off = true
+                break
+            end
+        end
+    end
+    if not echo_off then return false, "ATE0 echo-off verification failed" end
+    if is_pdu then
+        if not is_terminal_ok(send_raw_at(fd, "AT+CMGF=0", 1500)) then
+            return false, "CMGF=0 failed"
+        end
+    else
+        if not is_terminal_ok(send_raw_at(fd, "AT+CMGF=1", 1500)) then
+            return false, "CMGF=1 failed"
+        end
+        if not is_terminal_ok(send_raw_at(fd, 'AT+CSCS="GSM"', 1500)) then
+            return false, 'CSCS="GSM" failed'
+        end
+    end
+    return true, "ok"
+end
+
+local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep, ack_ctx)
+    local pok, perr = pin_at_sms_prologue(fd, false)
+    if not pok then
+        return false, perr, false, false, false, 0, true
+    end
+    -- M3: Re-verify SIM identity on the SAME open FD immediately before EACH CMGS attempt (string compare)!
     if expect_iccid and #expect_iccid >= 10 then
         local live_ic = read_iccid_on_fd(fd)
-        if live_ic ~= expect_iccid then
-            return false, "iccid mismatch before CMGS", false, false, true, 0
+        if not str_id_eq(live_ic, expect_iccid, 10) then
+            return false, "iccid mismatch before CMGS", false, false, true, 0, false
         end
     end
     if deadline_ep and deadline_ep > 0 and os.time() >= (deadline_ep - 2) then
-        return false, "deadline exceeded before CMGS", false, true, false, 0
+        return false, "deadline exceeded before CMGS", false, true, false, 0, false
+    end
+    -- M1: Drain rx to 200ms quiet immediately before writing AT+CMGS so stale +CMGS cannot arm timer!
+    if not drain_rx_quiet(fd, 200, 800) then
+        return false, "pre-CMGS rx drain did not reach quiet", false, false, false, 0, true
     end
     local p_resp = send_raw_at(fd, string.format('AT+CMGS="%s"', dest), 4000, true)
-    if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
+    if not p_resp:find(">") then
+        clear_stuck_prompt(fd)
+        return false, p_resp, false, false, false, 0, false
+    end
     local body = (msg or ""):gsub("[\26\27]", "")
     -- Arm kernel-enforced pre-Ctrl-Z SIGKILL watchdog so even process suspension cannot write Ctrl-Z past deadline_ep!
     local wd = start_deadline_watchdog(fd, deadline_ep)
@@ -1322,10 +1992,7 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
             clear_stuck_prompt(fd)
             return false, "deadline exceeded at Ctrl-Z", false, true, false, 0
         end
-        if zany then
-            write_all_fd(fd, "\27", 500)
-            read_raw_until(fd, 1000)
-        end
+        clear_stuck_prompt(fd)
         return false, "ctrl-z write incomplete", true, false, false, sub_ts or 0
     end
     local res = read_raw_until(fd, 15000)
@@ -1337,13 +2004,20 @@ local function send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
         ok = false
         uncertain = true
     end
-    if uncertain and (#res == 0 or has_stuck_prompt(res)) then
+    -- Persist + fsync durable ACK receipt IMMEDIATELY upon classifying +CMGS + OK (BEFORE unwinding or closing port!)
+    if ok and sub_ts and sub_ts > 0 then
+        if not publish_cmgs_ack(expect_iccid, sub_ts, ack_ctx) then
+            ok = false
+            uncertain = true
+        end
+    end
+    if not ok and (#res == 0 or has_stuck_prompt(res) or not has_terminal_at_result(res)) then
         clear_stuck_prompt(fd)
     end
     return ok, res, uncertain, false, false, sub_ts
 end
 
-local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
+local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep, ack_ctx)
     local pdu = (raw_pdu or ""):gsub("%s+", ""):upper()
     if #pdu < 4 or #pdu % 2 ~= 0 or not pdu:match("^[0-9A-F]+$") then
         return false, "invalid PDU hex", false, false, false, 0
@@ -1351,20 +2025,27 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
     local smsc_len = tonumber(pdu:sub(1, 2), 16) or 0
     local tpdu_len = math.floor(#pdu / 2) - 1 - smsc_len
     if tpdu_len <= 0 then return false, "invalid PDU length", false, false, false, 0 end
-    if not is_terminal_ok(send_raw_at(fd, "AT+CMGF=0", 1500)) then
-        return false, "CMGF=0 failed", false, false, false, 0
+    local pok, perr = pin_at_sms_prologue(fd, true)
+    if not pok then
+        return false, perr, false, false, false, 0, true
     end
     if expect_iccid and #expect_iccid >= 10 then
         local live_ic = read_iccid_on_fd(fd)
-        if live_ic ~= expect_iccid then
-            return false, "iccid mismatch before CMGS", false, false, true, 0
+        if not str_id_eq(live_ic, expect_iccid, 10) then
+            return false, "iccid mismatch before CMGS", false, false, true, 0, false
         end
     end
     if deadline_ep and deadline_ep > 0 and os.time() >= (deadline_ep - 2) then
-        return false, "deadline exceeded before CMGS", false, true, false, 0
+        return false, "deadline exceeded before CMGS", false, true, false, 0, false
+    end
+    if not drain_rx_quiet(fd, 200, 800) then
+        return false, "pre-CMGS rx drain did not reach quiet", false, false, false, 0, true
     end
     local p_resp = send_raw_at(fd, string.format("AT+CMGS=%d", tpdu_len), 4000, true)
-    if not p_resp:find(">") then return false, p_resp, false, false, false, 0 end
+    if not p_resp:find(">") then
+        clear_stuck_prompt(fd)
+        return false, p_resp, false, false, false, 0, false
+    end
     local wd = start_deadline_watchdog(fd, deadline_ep)
     if wd == false then
         clear_stuck_prompt(fd)
@@ -1385,10 +2066,7 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
             clear_stuck_prompt(fd)
             return false, "deadline exceeded at Ctrl-Z", false, true, false, 0
         end
-        if zany then
-            write_all_fd(fd, "\27", 500)
-            read_raw_until(fd, 1000)
-        end
+        clear_stuck_prompt(fd)
         return false, "pdu ctrl-z write incomplete", true, false, false, sub_ts or 0
     end
     local res = read_raw_until(fd, 15000)
@@ -1399,7 +2077,13 @@ local function send_raw_pdu_fd(fd, raw_pdu, expect_iccid, deadline_ep)
         ok = false
         uncertain = true
     end
-    if uncertain and (#res == 0 or has_stuck_prompt(res)) then
+    if ok and sub_ts and sub_ts > 0 then
+        if not publish_cmgs_ack(expect_iccid, sub_ts, ack_ctx) then
+            ok = false
+            uncertain = true
+        end
+    end
+    if not ok and (#res == 0 or has_stuck_prompt(res) or not has_terminal_at_result(res)) then
         clear_stuck_prompt(fd)
     end
     return ok, res, uncertain, false, false, sub_ts
@@ -1412,22 +2096,23 @@ local function retry_with_cgsms(fd, fn)
         if not cgsms_cur:find("+CGSMS:%s*" .. dom) then
             local set_d = send_raw_at(fd, "AT+CGSMS=" .. dom, 1200)
             if is_terminal_ok(set_d) then
-                local ok, res, unc, expired, ic_bad, sub_ts = fn()
+                local ok, res, unc, expired, ic_bad, sub_ts, setup_bad = fn()
                 last_res = res
-                if ok or unc or expired or ic_bad then return ok, res, unc, expired, ic_bad, sub_ts end
+                if ok or unc or expired or ic_bad or setup_bad then return ok, res, unc, expired, ic_bad, sub_ts, setup_bad end
             end
         end
     end
-    return false, last_res, false, false, false, 0
+    return false, last_res, false, false, false, 0, false
 end
 
-local function send_pdu_list(fd, pdus, allow_cgsms_retry, expect_iccid, deadline_ep)
-    local ok, res, unc, expired, ic_bad, accepted, last_ts = false, "", false, false, false, 0, 0
+local function send_pdu_list(fd, pdus, allow_cgsms_retry, expect_iccid, deadline_ep, ack_ctx)
+    local ok, res, unc, expired, ic_bad, accepted, last_ts, setup_bad = false, "", false, false, false, 0, 0, false
     for idx, pdu in ipairs(pdus) do
-        ok, res, unc, expired, ic_bad, last_ts = send_raw_pdu_fd(fd, pdu, expect_iccid, deadline_ep)
-        if not ok and not unc and not expired and not ic_bad and allow_cgsms_retry and idx == 1 and accepted == 0 then
-            local ok2, res2, unc2, exp2, ic2, ts2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu, expect_iccid, deadline_ep) end)
-            if ok2 or unc2 or exp2 or ic2 or #res2 > 0 then ok, res, unc, expired, ic_bad, last_ts = ok2, res2, unc2, exp2, ic2, ts2 end
+        local p_ack = (idx == #pdus) and ack_ctx or nil
+        ok, res, unc, expired, ic_bad, last_ts, setup_bad = send_raw_pdu_fd(fd, pdu, expect_iccid, deadline_ep, p_ack)
+        if not ok and not unc and not expired and not ic_bad and not setup_bad and allow_cgsms_retry and idx == 1 and accepted == 0 then
+            local ok2, res2, unc2, exp2, ic2, ts2, sb2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, pdu, expect_iccid, deadline_ep, p_ack) end)
+            if ok2 or unc2 or exp2 or ic2 or sb2 or #res2 > 0 then ok, res, unc, expired, ic_bad, last_ts, setup_bad = ok2, res2, unc2, exp2, ic2, ts2, sb2 end
         end
         if ok then
             accepted = accepted + 1
@@ -1437,65 +2122,86 @@ local function send_pdu_list(fd, pdus, allow_cgsms_retry, expect_iccid, deadline
         end
         if idx < #pdus then nixio.nanosleep(0, 350000000) end
     end
-    return ok, res, unc, accepted, expired, ic_bad, last_ts
+    return ok, res, unc, accepted, expired, ic_bad, last_ts, setup_bad
 end
 
-local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sysfs)
+local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sysfs, ack_marker_path, ack_tx_id)
     dest = (dest or ""):gsub("[^%d%+]", "")
     if #dest == 0 or not msg or #msg == 0 then
         io.stderr:write("invalid target or empty message\n")
         return 2
     end
-    if not verify_port_sysfs(port, expect_sysfs) then
+    local pst = verify_port_sysfs_status(port, expect_sysfs)
+    if pst == "absent" then
+        io.stderr:write("at port absent before open\n")
+        return 2
+    elseif pst == "mismatch" then
         io.stderr:write("sysfs device identity mismatch\n")
         return 79
     end
-    local fd = open_at_fd(port)
+    local fd, open_rc = open_at_fd(port)
     if not fd then
         io.stderr:write("cannot open port " .. tostring(port) .. "\n")
-        return 2
+        return (open_rc == 75) and 75 or 2
     end
-    if not verify_fd_sysfs(fd, expect_sysfs) then
+    local fst = verify_fd_sysfs_status(fd, expect_sysfs)
+    if fst ~= "ok" then
         fd:close()
-        io.stderr:write("opened fd sysfs identity mismatch\n")
-        return 79
+        io.stderr:write("opened fd sysfs " .. fst .. "\n")
+        return (fst == "absent") and 2 or 79
     end
     local ate = send_raw_at(fd, "ATE0", 1200)
     if ate:find(">", 1, true) then
-        clear_stuck_prompt(fd)
+        if not clear_stuck_prompt(fd) then
+            fd:close()
+            io.stderr:write("clear stuck prompt / rx drain failed (" .. port .. ")\n")
+            return 2
+        end
         send_raw_at(fd, "ATE0", 1200)
     end
     send_raw_at(fd, "AT+CMEE=2", 1200)
     local is_short_ascii = (not msg:find("[\128-\255]")) and (#msg <= 160)
-    local ok, res, unc, expired, ic_bad, accepted, sub_ts = false, "", false, false, false, 0, 0
+    local ok, res, unc, expired, ic_bad, accepted, sub_ts, setup_bad = false, "", false, false, false, 0, 0, false
+    local ack_ctx = { path = ack_marker_path, tx_id = ack_tx_id or "", published = true, ack_ts = 0, ack_msec = 0, ack_mono_cs = 0, anchor_cs = 0, ack_mono_ms = 0, boot_id = "" }
 
     if is_short_ascii then
-        ok, res, unc, expired, ic_bad, sub_ts = send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep)
-        if not ok and not unc and not expired and not ic_bad then
-            local ok2, res2, unc2, exp2, ic2, ts2 = retry_with_cgsms(fd, function() return send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep) end)
-            if ok2 or unc2 or exp2 or ic2 or #res2 > 0 then ok, res, unc, expired, ic_bad, sub_ts = ok2, res2, unc2, exp2, ic2, ts2 end
+        ok, res, unc, expired, ic_bad, sub_ts, setup_bad = send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep, ack_ctx)
+        if not ok and not unc and not expired and not ic_bad and not setup_bad then
+            local ok2, res2, unc2, exp2, ic2, ts2, sb2 = retry_with_cgsms(fd, function() return send_text_sms_fd(fd, dest, msg, expect_iccid, deadline_ep, ack_ctx) end)
+            if ok2 or unc2 or exp2 or ic2 or sb2 or #res2 > 0 then ok, res, unc, expired, ic_bad, sub_ts, setup_bad = ok2, res2, unc2, exp2, ic2, ts2, sb2 end
         end
     end
 
-    if not ok and not unc and not expired and not ic_bad then
+    if not ok and not unc and not expired and not ic_bad and not setup_bad then
         local pdus = build_ucs2_pdus(dest, msg, false)
         if #pdus == 0 then
             fd:close()
             io.stderr:write("empty encoded payload\n")
             return 2
         end
-        ok, res, unc, accepted, expired, ic_bad, sub_ts = send_pdu_list(fd, pdus, true, expect_iccid, deadline_ep)
-        if not ok and not unc and not expired and not ic_bad and accepted == 0 and #pdus > 1 then
+        ok, res, unc, accepted, expired, ic_bad, sub_ts, setup_bad = send_pdu_list(fd, pdus, true, expect_iccid, deadline_ep, ack_ctx)
+        if not ok and not unc and not expired and not ic_bad and not setup_bad and accepted == 0 and #pdus > 1 then
             local plain_pdus = build_ucs2_pdus(dest, msg, true)
-            local ok_p, res_p, unc_p, _, exp_p, ic_p, ts_p = send_pdu_list(fd, plain_pdus, false, expect_iccid, deadline_ep)
+            local ok_p, res_p, unc_p, _, exp_p, ic_p, ts_p = send_pdu_list(fd, plain_pdus, false, expect_iccid, deadline_ep, ack_ctx)
             if ok_p or unc_p or exp_p or ic_p or #res_p > 0 then ok, res, unc, expired, ic_bad, sub_ts = ok_p, res_p, unc_p, exp_p, ic_p, ts_p end
         end
     end
 
     fd:close()
     if ok and sub_ts and sub_ts > 0 then
+        if not ack_ctx.published or not ack_ctx.anchor_cs or ack_ctx.anchor_cs <= 0 then
+            io.stderr:write("sms acked on modem but durable receipt/clock fsync failed (" .. port .. ")\n")
+            return 124
+        end
+        local ack_ts = (ack_ctx.ack_ts and ack_ctx.ack_ts > 0) and ack_ctx.ack_ts or os.time()
+        local ack_msec = ack_ctx.ack_msec or 0
+        local ack_mono_ms = ack_ctx.ack_mono_ms
+        local ack_mono_cs = ack_ctx.ack_mono_cs
+        local anchor_cs = ack_ctx.anchor_cs
+        local ack_bid = (ack_ctx.boot_id and #ack_ctx.boot_id > 0) and ack_ctx.boot_id or read_boot_id()
         local cmgs = res:match("(%+CMGS:[^\r\n]+)") or "OK"
-        io.write("sms sent: " .. cmgs .. " ts=" .. tostring(sub_ts) .. "\n")
+        io.write(string.format("sms sent: %s ts=%d ack_ts=%d ack_msec=%d ack_mono_ms=%.0f ack_mono_cs=%d anchor_cs=%d boot_id=%s\n", cmgs, sub_ts, ack_ts, ack_msec, ack_mono_ms, ack_mono_cs, anchor_cs, ack_bid))
+        io.stdout:flush()
         return 0
     end
     if ic_bad and not unc then
@@ -1517,10 +2223,10 @@ end
 
 local function send_raw_pdu_cli(port, raw_pdu, expect_sysfs)
     if not verify_port_sysfs(port, expect_sysfs) then return 79 end
-    local fd = open_at_fd(port)
+    local fd, open_rc = open_at_fd(port)
     if not fd then
         io.stderr:write("cannot open port " .. tostring(port) .. "\n")
-        return 2
+        return (open_rc == 75) and 75 or 2
     end
     if not verify_fd_sysfs(fd, expect_sysfs) then
         fd:close()
@@ -1528,12 +2234,15 @@ local function send_raw_pdu_cli(port, raw_pdu, expect_sysfs)
     end
     local ate = send_raw_at(fd, "ATE0", 1200)
     if ate:find(">", 1, true) then
-        clear_stuck_prompt(fd)
+        if not clear_stuck_prompt(fd) then
+            fd:close()
+            return 2
+        end
         send_raw_at(fd, "ATE0", 1200)
     end
     send_raw_at(fd, "AT+CMEE=2", 1200)
-    local ok, res, unc = send_raw_pdu_fd(fd, raw_pdu, nil, nil)
-    if not ok and not unc then
+    local ok, res, unc, _, _, _, setup_bad = send_raw_pdu_fd(fd, raw_pdu, nil, nil)
+    if not ok and not unc and not setup_bad then
         local ok2, res2, unc2 = retry_with_cgsms(fd, function() return send_raw_pdu_fd(fd, raw_pdu, nil, nil) end)
         if ok2 or unc2 or #res2 > 0 then ok, res, unc = ok2, res2, unc2 end
     end
@@ -1551,18 +2260,1827 @@ local function send_raw_pdu_cli(port, raw_pdu, expect_sysfs)
     return 2
 end
 
+-- Pure-Lua single-FD QMUX/QMI client (ZERO uqmi /proc/self/fd reopen race, single pinned kernel cdev FD!)
+local function qmi_u16le(n)
+    n = tonumber(n, 10) or 0
+    return string.char(band(n, 0xFF), band(rshift(n, 8), 0xFF))
+end
+
+local function qmi_u32le(n)
+    n = tonumber(n, 10) or 0
+    return string.char(
+        band(n, 0xFF),
+        band(rshift(n, 8), 0xFF),
+        band(rshift(n, 16), 0xFF),
+        band(rshift(n, 24), 0xFF)
+    )
+end
+
+local function qmi_rd16le(s, i)
+    if not s or i + 1 > #s then return nil end
+    return s:byte(i) + s:byte(i + 1) * 256
+end
+
+local function qmi_rd32le(s, i)
+    if not s or i + 3 > #s then return nil end
+    return s:byte(i) + s:byte(i + 1) * 256 + s:byte(i + 2) * 65536 + s:byte(i + 3) * 16777216
+end
+
+local function qmi_tlv(t, v)
+    v = v or ""
+    return string.char(band(t, 0xFF)) .. qmi_u16le(#v) .. v
+end
+
+local function qmi_parse_tlvs(s, pos, end_pos)
+    if type(s) ~= "string" or pos > end_pos + 1 then return nil end
+    local tlvs = {}
+    while pos <= end_pos do
+        if (pos + 2) > end_pos then return nil end
+        local t = s:byte(pos)
+        local l = qmi_rd16le(s, pos + 1)
+        if not l or (pos + 2 + l) > end_pos then return nil end
+        -- R8 #8: Reject duplicate singleton TLVs (never last-wins or first-wins on security-sensitive decoders!)
+        if tlvs[t] ~= nil then return nil end
+        tlvs[t] = s:sub(pos + 3, pos + 2 + l)
+        pos = pos + 3 + l
+    end
+    if pos ~= end_pos + 1 then return nil end
+    return tlvs
+end
+
+local function qmi_result_code(tlvs)
+    local v = tlvs and tlvs[0x02]
+    if not v or #v ~= 4 then return nil, nil end
+    return qmi_rd16le(v, 1), qmi_rd16le(v, 3)
+end
+
+local function qmi_txn(qfd, svc, cid, txid, msg_id, tlvs_str, timeout_ms, on_sent_fn)
+    tlvs_str = tlvs_str or ""
+    timeout_ms = timeout_ms or 2500
+    local sdu
+    if svc == 0x00 then
+        sdu = string.char(0x00, band(txid, 0xFF)) .. qmi_u16le(msg_id) .. qmi_u16le(#tlvs_str) .. tlvs_str
+    else
+        sdu = string.char(0x00) .. qmi_u16le(txid) .. qmi_u16le(msg_id) .. qmi_u16le(#tlvs_str) .. tlvs_str
+    end
+    local frame = string.char(0x01) .. qmi_u16le(5 + #sdu) .. string.char(0x00, band(svc, 0xFF), band(cid, 0xFF)) .. sdu
+    local wok, wrote_any = write_all_fd(qfd, frame, 2000)
+    if type(on_sent_fn) == "function" then
+        on_sent_fn(wok, wrote_any)
+    end
+    if not wok then return nil, "write_fail" end
+
+    local pfds = {{fd = qfd, events = nixio.poll_flags("in")}}
+    local start_ms = read_mono_ms()
+    local elapsed = 0
+    local rxbuf = ""
+    while elapsed < timeout_ms do
+        local ready = nixio.poll(pfds, 100)
+        if ready == true or (type(ready) == "number" and ready > 0) then
+            local chunk = qfd:read(4096)
+            if chunk and #chunk > 0 then
+                rxbuf = rxbuf .. chunk
+                local p = 1
+                while p + 5 <= #rxbuf do
+                    if rxbuf:byte(p) ~= 0x01 then
+                        local nxt = rxbuf:find("\1", p + 1, true)
+                        if not nxt then rxbuf = ""; break end
+                        p = nxt
+                    else
+                        local qlen = qmi_rd16le(rxbuf, p + 1)
+                        local total_len = (qlen or 0) + 1
+                        if total_len < 12 or (p + total_len - 1) > #rxbuf then
+                            if p > 1 then rxbuf = rxbuf:sub(p) end
+                            break
+                        end
+                        local r_svc = rxbuf:byte(p + 4)
+                        local r_cid = rxbuf:byte(p + 5)
+                        local sdu_pos = p + 6
+                        local pkt_end = p + total_len - 1
+                        p = pkt_end + 1
+                        if r_svc == svc and r_cid == cid then
+                            if svc == 0x00 and (sdu_pos + 5) <= pkt_end then
+                                local cflags = rxbuf:byte(sdu_pos)
+                                local r_tx = rxbuf:byte(sdu_pos + 1)
+                                local r_mid = qmi_rd16le(rxbuf, sdu_pos + 2)
+                                local r_tlen = qmi_rd16le(rxbuf, sdu_pos + 4)
+                                if band(cflags, 0x01) ~= 0 and r_tx == band(txid, 0xFF) and r_mid == msg_id then
+                                    -- Require EXACT QMUX length == CTL SDU header (6) + r_tlen and fully consumed TLVs!
+                                    if not r_tlen or (sdu_pos + 5 + r_tlen) ~= pkt_end then
+                                        return nil, "malformed"
+                                    end
+                                    local parsed = qmi_parse_tlvs(rxbuf, sdu_pos + 6, pkt_end)
+                                    if not parsed then return nil, "malformed" end
+                                    return parsed, "ok"
+                                end
+                            elseif svc ~= 0x00 and (sdu_pos + 6) <= pkt_end then
+                                local sflags = rxbuf:byte(sdu_pos)
+                                local r_tx = qmi_rd16le(rxbuf, sdu_pos + 1)
+                                local r_mid = qmi_rd16le(rxbuf, sdu_pos + 3)
+                                local r_tlen = qmi_rd16le(rxbuf, sdu_pos + 5)
+                                if band(sflags, 0x02) ~= 0 and r_tx == band(txid, 0xFFFF) and r_mid == msg_id then
+                                    -- Require EXACT QMUX length == Service SDU header (7) + r_tlen and fully consumed TLVs!
+                                    if not r_tlen or (sdu_pos + 6 + r_tlen) ~= pkt_end then
+                                        return nil, "malformed"
+                                    end
+                                    local parsed = qmi_parse_tlvs(rxbuf, sdu_pos + 7, pkt_end)
+                                    if not parsed then return nil, "malformed" end
+                                    return parsed, "ok"
+                                end
+                            end
+                        end
+                    end
+                end
+                if p > #rxbuf then rxbuf = "" end
+            end
+        end
+        if start_ms > 0 then
+            local now_ms = read_mono_ms()
+            elapsed = (now_ms >= start_ms) and math.max(elapsed + 100, now_ms - start_ms) or (elapsed + 100)
+        else
+            elapsed = elapsed + 100
+        end
+    end
+    return nil, "timeout"
+end
+
+local function qmi_dev_safe_name(qdev)
+    local base = tostring(qdev or ""):match("([^/]+)$") or "qmi"
+    return base:gsub("[^A-Za-z0-9._-]", "_")
+end
+
+-- Serialize EVERY same-device QMI caller (Lua WMS/UIM AND dialer uqmi WDS) under one shared BSD flock!
+local function ensure_qmi_device_flock(qdev)
+    if not qdev or #qdev == 0 then return true end
+    if os.getenv("_QMI_FLOCKED_DEV") == qdev then return true end
+    if not nixio.fs.access("/bin/sh") then return true end
+    local lock_dir = os.getenv("WWAN_LOCK_DIR") or "/var/lock"
+    local lock_file = lock_dir .. "/doanduy_qmi_" .. qmi_dev_safe_name(qdev) .. ".lock"
+    local wrapper = [[
+mkdir -p "$(dirname "$1")" 2>/dev/null || true
+if command -v flock >/dev/null 2>&1; then
+    { command exec 3>>"$1"; } 2>/dev/null || exit 75
+    _i=0
+    while ! flock -x -n 3 2>/dev/null; do
+        _i=$((_i + 1))
+        [ "$_i" -ge 40 ] && exit 75
+        usleep 200000 2>/dev/null || sleep 1
+    done
+fi
+shift
+export _QMI_FLOCKED_DEV="$1"
+shift
+exec "$@"
+]]
+    if type(nixio.exec) == "function" then
+        local _unpack = unpack or table.unpack
+        local eargs = { "-c", wrapper, "_", lock_file, qdev, "/usr/bin/lua", arg[0] }
+        for k = 1, #arg do eargs[#eargs + 1] = arg[k] end
+        nixio.exec("/bin/sh", _unpack(eargs))
+    end
+    local function sh_q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+    local qargs = { sh_q("/usr/bin/lua"), sh_q(arg[0]) }
+    for k = 1, #arg do qargs[#qargs + 1] = sh_q(arg[k]) end
+    local cmd = string.format("/bin/sh -c %s _ %s %s %s", sh_q(wrapper), sh_q(lock_file), sh_q(qdev), table.concat(qargs, " "))
+    local rc = os.execute(cmd)
+    local code = (type(rc) == "number") and math.floor(rc / 256) or (rc == true and 0 or 1)
+    if type(rc) == "number" and rc > 0 and code == 0 then code = 1 end
+    os.exit(code)
+end
+
+local QMI_ERR_NONE = 0x0000
+local QMI_ERR_INVALID_CLIENT_ID = 0x0007
+local QMI_ERR_MISSING_ARGUMENT = 0x0011
+local QMI_ERR_OP_NOT_SUPPORTED = 0x001D
+local QMI_ERR_INTERFACE_NOT_FOUND = 0x002B
+local QMI_ERR_DEVICE_NOT_READY = 0x0034
+local QMI_ERR_INVALID_QMI_CMD = 0x0047
+local QMI_ERR_NOT_SUPPORTED = 0x005E
+
+local function qmi_cid_ledger_path(qdev)
+    local tmp_dir = os.getenv("WWAN_TMP_DIR") or "/tmp"
+    return tmp_dir .. "/doanduy_qmi_cids_" .. qmi_dev_safe_name(qdev) .. ".dat"
+end
+
+local function qmi_wds_ledger_path(qdev)
+    local tmp_dir = os.getenv("WWAN_TMP_DIR") or "/tmp"
+    return tmp_dir .. "/doanduy_wds_cids_" .. qmi_dev_safe_name(qdev) .. ".dat"
+end
+
+local function qmi_ctl_tx_path(qdev)
+    local tmp_dir = os.getenv("WWAN_TMP_DIR") or "/tmp"
+    return tmp_dir .. "/doanduy_qmi_ctl_tx_" .. qmi_dev_safe_name(qdev) .. ".dat"
+end
+
+-- P1-11: Persisted per-endpoint monotonic 1-byte CTL transaction ID (1..254, never 0, never reused across IPv4/IPv6 calls!)
+local function qmi_next_ctl_txid(qdev)
+    local p = qmi_ctl_tx_path(qdev)
+    local cur = 0
+    local f = io.open(p, "r")
+    if f then
+        local ln = f:read("*l") or ""
+        f:close()
+        cur = tonumber(ln:match("^(%d+)$"), 10) or 0
+    end
+    local nxt = (cur >= 1 and cur < 254) and (cur + 1) or 1
+    if not write_atomic_synced(p, tostring(nxt) .. "\n") then
+        return nil
+    end
+    return nxt
+end
+
+local function qmi_legacy_dev_id(qdev, live_sysfs)
+    local qbase = tostring(qdev or ""):match("([^/]+)$") or ""
+    local p = nixio.fs.realpath(live_sysfs or "") or (live_sysfs or "")
+    local dev_id = ""
+    if p ~= "" then
+        local busn = qmi_read_sysfs_line(p .. "/../busnum")
+        local devn = qmi_read_sysfs_line(p .. "/../devnum")
+        if busn ~= "" and devn ~= "" then
+            dev_id = busn .. ":" .. devn
+        else
+            dev_id = p:match("([^/]+)$") or ""
+        end
+    end
+    if dev_id == "" then dev_id = (qbase ~= "" and qbase or "unknown") end
+    return dev_id, qbase
+end
+
+local function qmi_load_foreign_cids(qdev, gen_tag, live_sysfs)
+    local foreign = {}
+    local any = is_uncoordinated_stock_qmi(qdev)
+    local cur_bid = read_boot_id()
+    local cur_dev_id, qbase = qmi_legacy_dev_id(qdev, live_sysfs)
+    local sys_base = tostring(live_sysfs or ""):match("([^/]+)$") or ""
+    local wp = qmi_wds_ledger_path(qdev)
+    local f = io.open(wp, "r")
+    if f then
+        for line in f:lines() do
+            local s, c, g = line:match("^(%d+)|(%d+)|([^|\r\n]*)")
+            if s and c then
+                local sn, cn = tonumber(s, 10), tonumber(c, 10)
+                local matches_gen = false
+                if gen_tag and g == gen_tag then
+                    matches_gen = true
+                elseif not gen_tag and g == "" then
+                    matches_gen = true
+                elseif g ~= "" and g:sub(1, 3) == "v2:" and g:sub(4, 5) ~= "b=" and cur_bid ~= "" then
+                    local g_bid, g_dev = g:match("^v2:weak:([^:]+):(.+)$")
+                    if not g_bid then g_bid, g_dev = g:match("^v2:([^:]+):(.+)$") end
+                    if g_bid and g_dev and g_bid == cur_bid and (g_dev == cur_dev_id or (qbase ~= "" and g_dev == qbase) or (sys_base ~= "" and g_dev == sys_base)) then
+                        matches_gen = true
+                    end
+                end
+                if sn and cn and matches_gen then
+                    foreign[tostring(sn) .. ":" .. tostring(cn)] = true
+                    any = true
+                end
+            end
+        end
+        f:close()
+    end
+    return foreign, any
+end
+
+local function qmi_ctl_release_matches(tlvs, svc, cid)
+    if not tlvs then return false end
+    local res, err = qmi_result_code(tlvs)
+    if res == 0 and err == QMI_ERR_NONE then
+        local rv = tlvs[0x01]
+        return (rv ~= nil and #rv == 2 and rv:byte(1) == svc and rv:byte(2) == cid)
+    end
+    if res == 1 and err == QMI_ERR_INVALID_CLIENT_ID then
+        local rv = tlvs[0x01]
+        if rv ~= nil then
+            return (#rv == 2 and rv:byte(1) == svc and rv:byte(2) == cid)
+        end
+        return true
+    end
+    return false
+end
+
+local function qmi_load_persisted_cids(path)
+    local list = {}
+    local f = io.open(path, "r")
+    if not f then return list end
+    for line in f:lines() do
+        local gen, s, c, state, tx = line:match("^([^|]+)|(%d+)|(%d+)|([A-Za-z_]+)|(%d+)$")
+        if gen and s and c then
+            local norm_st = state
+            if norm_st == "alloc_pending" or norm_st == "alloc_ambiguous" then
+                norm_st = "SENT"
+            elseif norm_st == "allocated" then
+                norm_st = "ALLOCATED"
+            end
+            list[#list + 1] = {
+                gen = gen,
+                svc = tonumber(s, 10) or 0,
+                cid = tonumber(c, 10) or 0,
+                state = norm_st,
+                txid = tonumber(tx, 10) or 0
+            }
+        end
+        -- Legacy untagged "svc:cid" rows have no device/generation identity: intentionally ignored (NEVER blindly released on a replacement modem!)
+    end
+    f:close()
+    return list
+end
+
+local function qmi_save_persisted_cids(path, list)
+    if not list or #list == 0 then
+        return unlink_atomic_synced(path)
+    end
+    local lines = {}
+    local seen = {}
+    for _, e in ipairs(list) do
+        local row = string.format("%s|%d|%d|%s|%d",
+            tostring(e.gen or ""):gsub("[|\r\n]", ""),
+            tonumber(e.svc, 10) or 0,
+            tonumber(e.cid, 10) or 0,
+            tostring(e.state or "ALLOCATED"):gsub("[|\r\n]", ""),
+            tonumber(e.txid, 10) or 0)
+        if not seen[row] then
+            seen[row] = true
+            lines[#lines + 1] = row
+        end
+    end
+    return write_atomic_synced(path, table.concat(lines, "\n") .. "\n")
+end
+
+-- List WMS message records on an open QMI session with GSM/WCDMA mode (TLV 0x12=0x01), exact payload length verification, mandatory TLV 0x01, and QMI_ERR_MISSING_ARGUMENT (0x0011) fallback!
+local function qmi_wms_list_store(qfd, wms_cid, next_tx, st_byte, wanted_tags)
+    local function do_list(tag_byte)
+        local req = qmi_tlv(0x01, string.char(st_byte))
+        if tag_byte ~= nil then
+            req = req .. qmi_tlv(0x11, string.char(tag_byte))
+        end
+        req = req .. qmi_tlv(0x12, string.char(0x01)) -- QMI_WMS_MESSAGE_MODE_GSM_WCDMA
+        local tlvs, t_err = qmi_txn(qfd, 0x05, wms_cid, next_tx(), 0x0031, req, 2500)
+        if not tlvs then
+            if t_err == "malformed" then return nil, "malformed" end
+            return nil, "timeout"
+        end
+        local lres, lerr = qmi_result_code(tlvs)
+        if not lres then return nil, "malformed" end
+        if lres ~= 0 or lerr ~= QMI_ERR_NONE then
+            if lerr == QMI_ERR_NOT_SUPPORTED then return {}, "not_supported" end
+            if lerr == QMI_ERR_MISSING_ARGUMENT then return nil, "missing_arg" end -- 0x0011 QMI_PROTOCOL_ERROR_MISSING_ARGUMENT
+            return nil, "qmi_err_" .. tostring(lerr)
+        end
+        -- P2-02: Mandatory TLV 0x01 (Message List) MUST be present (even with explicit count 0) to treat a store as empty!
+        local lv = tlvs[0x01]
+        if not lv or #lv < 4 then return nil, "malformed" end
+        local cnt = qmi_rd32le(lv, 1)
+        if not cnt or cnt > 65535 or #lv ~= (4 + cnt * 5) then
+            -- Exact WMS record-count-to-size validation (rejects truncated/overrunning lists before any read/delete!)
+            return nil, "malformed"
+        end
+        local recs = {}
+        for k = 0, cnt - 1 do
+            local off = 5 + k * 5
+            local idx = qmi_rd32le(lv, off)
+            local tag = lv:byte(off + 4)
+            recs[#recs + 1] = { idx = idx, tag = tag }
+        end
+        return recs, "ok"
+    end
+
+    -- First attempt omitting tag filter 0x11 so READ + UNREAD (+ MO) messages are all enumerated in one call
+    local recs, status = do_list(nil)
+    if status == "ok" or status == "not_supported" then
+        if status == "not_supported" then return {}, "not_supported" end
+        if wanted_tags then
+            local filtered = {}
+            for _, r in ipairs(recs) do
+                if wanted_tags[r.tag] then filtered[#filtered + 1] = r end
+            end
+            return filtered, "ok"
+        end
+        return recs, "ok"
+    end
+    if status ~= "missing_arg" then
+        return nil, status
+    end
+    -- Fallback for older firmwares requiring explicit TLV 0x11: enumerate every requested tag (never unread-only!)
+    local tags_to_scan = {}
+    if wanted_tags then
+        for _, tb in ipairs({0x00, 0x01, 0x02, 0x03}) do
+            if wanted_tags[tb] then tags_to_scan[#tags_to_scan + 1] = tb end
+        end
+    else
+        tags_to_scan = {0x00, 0x01, 0x02, 0x03}
+    end
+    local combined, seen = {}, {}
+    local any_ok = false
+    for _, tb in ipairs(tags_to_scan) do
+        local trecs, tst = do_list(tb)
+        if tst == "ok" then
+            any_ok = true
+            for _, r in ipairs(trecs) do
+                if not seen[r.idx] then
+                    seen[r.idx] = true
+                    combined[#combined + 1] = r
+                end
+            end
+        elseif tst == "not_supported" then
+            -- Ignore unsupported MO/MT tag only if other tags succeed
+        else
+            return nil, tst
+        end
+    end
+    if any_ok then return combined, "ok" end
+    return {}, "not_supported"
+end
+
+-- Wait briefly for a delayed CTL_GET_CID (0x0022) response matching txid+svc on qfd (reconciles ambiguous alloc timeouts)
+local function qmi_wait_delayed_ctl_alloc(qfd, expect_txid, expect_svc, timeout_ms)
+    local pfds = {{fd = qfd, events = nixio.poll_flags("in")}}
+    local start_ms = read_mono_ms()
+    local elapsed = 0
+    local rxbuf = ""
+    while elapsed < timeout_ms do
+        local ready = nixio.poll(pfds, 100)
+        if ready == true or (type(ready) == "number" and ready > 0) then
+            local chunk = qfd:read(4096)
+            if chunk and #chunk > 0 then
+                rxbuf = rxbuf .. chunk
+                local p = 1
+                while p + 5 <= #rxbuf do
+                    if rxbuf:byte(p) ~= 0x01 then
+                        local nxt = rxbuf:find("\1", p + 1, true)
+                        if not nxt then rxbuf = ""; break end
+                        p = nxt
+                    else
+                        local qlen = qmi_rd16le(rxbuf, p + 1)
+                        local total_len = (qlen or 0) + 1
+                        if total_len < 12 or (p + total_len - 1) > #rxbuf then
+                            if p > 1 then rxbuf = rxbuf:sub(p) end
+                            break
+                        end
+                        local r_svc = rxbuf:byte(p + 4)
+                        local r_cid = rxbuf:byte(p + 5)
+                        local sdu_pos = p + 6
+                        local pkt_end = p + total_len - 1
+                        p = pkt_end + 1
+                        if r_svc == 0x00 and r_cid == 0x00 and (sdu_pos + 5) <= pkt_end then
+                            local cflags = rxbuf:byte(sdu_pos)
+                            local r_tx = rxbuf:byte(sdu_pos + 1)
+                            local r_mid = qmi_rd16le(rxbuf, sdu_pos + 2)
+                            local r_tlen = qmi_rd16le(rxbuf, sdu_pos + 4)
+                            if band(cflags, 0x01) ~= 0 and r_mid == 0x0022 and (expect_txid == 0 or r_tx == band(expect_txid, 0xFF)) and r_tlen and (sdu_pos + 5 + r_tlen) == pkt_end then
+                                local tlvs = qmi_parse_tlvs(rxbuf, sdu_pos + 6, pkt_end)
+                                local res, err = qmi_result_code(tlvs)
+                                if res == 0 and err == QMI_ERR_NONE then
+                                    local cid = (tlvs and tlvs[0x01] and #tlvs[0x01] == 2 and tlvs[0x01]:byte(1) == expect_svc) and tlvs[0x01]:byte(2) or nil
+                                    if cid and cid >= 1 and cid <= 254 then
+                                        return cid, "allocated"
+                                    end
+                                    return nil, "malformed"
+                                elseif res ~= nil then
+                                    return nil, "rejected"
+                                end
+                            end
+                        end
+                    end
+                end
+                if p > #rxbuf then rxbuf = "" end
+            end
+        end
+        if start_ms > 0 then
+            local now_ms = read_mono_ms()
+            elapsed = (now_ms >= start_ms) and math.max(elapsed + 100, now_ms - start_ms) or (elapsed + 100)
+        else
+            elapsed = elapsed + 100
+        end
+    end
+    return nil, "timeout"
+end
+
+-- P1-11 & R10 P1 #5: Observable QMI CTL Release CID (0x0023) CLI mode with transport generation validation under endpoint lock!
+-- Returns 0 ONLY on explicit QMI_ERR_NONE (0x0000) with echoed (svc, cid) OR QMI_ERR_INVALID_CLIENT_ID (0x0007).
+local function ctl_release_cli(qdev, svc_id, cid, expect_tgen)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    svc_id = tonumber(svc_id, 10)
+    cid = tonumber(cid, 10)
+    if not svc_id or svc_id < 1 or svc_id > 254 or not cid or cid < 1 or cid > 254 then return 2 end
+    if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local live_gen = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    local gcmp = qmi_gen_compare(expect_tgen, live_gen)
+    if gcmp ~= "match" then
+        pcall(function() qfd:close() end)
+        return (gcmp == "mismatch") and 79 or 1
+    end
+    local released = false
+    for _ = 1, 2 do
+        local tx = qmi_next_ctl_txid(qdev)
+        if not tx then break end
+        local tlvs = qmi_txn(qfd, 0x00, 0x00, tx, 0x0023, qmi_tlv(0x01, string.char(svc_id, cid)), 2000)
+        if qmi_ctl_release_matches(tlvs, svc_id, cid) then
+            released = true
+            break
+        end
+        local res, err = qmi_result_code(tlvs)
+        if res == 1 and err ~= QMI_ERR_DEVICE_NOT_READY then
+            break
+        end
+    end
+    pcall(function() qfd:close() end)
+    return released and 0 or 1
+end
+
+local function qmi_gen_cli(qdev)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local gen_tag = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    pcall(function() qfd:close() end)
+    io.write(gen_tag .. "\n")
+    io.stdout:flush()
+    return 0
+end
+
+local function wds_alloc_cli(qdev)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    if is_uncoordinated_stock_qmi(qdev, false) then return 74 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    if os.getenv("_DD_CM_QMI_RECONCILE") ~= "1" and is_uncoordinated_stock_qmi(qdev, true) then return 74 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local gen_tag = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    local wp = qmi_wds_ledger_path(qdev)
+    local kept_rows = {}
+    local pending_rows = {}
+    local f = io.open(wp, "r")
+    if f then
+        for line in f:lines() do
+            local s, c, g, st, tx = line:match("^(%d+)|(%d+)|([^|\r\n]*)|([^|\r\n]*)|?(%d*)")
+            if s and c then
+                local sn, cn = tonumber(s, 10), tonumber(c, 10)
+                if g == gen_tag then
+                    if st == "INTENT" or st == "SENT" or st == "alloc_pending" or st == "release_pending" or st == "unresolved" then
+                        pending_rows[#pending_rows + 1] = { svc = sn, cid = cn, gen = g, state = st, txid = tonumber(tx, 10) or 0 }
+                    else
+                        kept_rows[#kept_rows + 1] = { svc = sn, cid = cn, gen = g, state = st, txid = tonumber(tx, 10) or 0 }
+                    end
+                end
+            end
+        end
+        f:close()
+    end
+    local function save_wds_rows(extra)
+        local lines = {}
+        for _, r in ipairs(kept_rows) do
+            lines[#lines + 1] = string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+        end
+        for _, r in ipairs(pending_rows) do
+            if not r._done then
+                if r.txid and r.txid > 0 then
+                    lines[#lines + 1] = string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen, r.state, r.txid)
+                else
+                    lines[#lines + 1] = string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+                end
+            end
+        end
+        if extra then
+            if extra.txid and extra.txid > 0 then
+                lines[#lines + 1] = string.format("%d|%d|%s|%s|%d", extra.svc, extra.cid, extra.gen, extra.state, extra.txid)
+            else
+                lines[#lines + 1] = string.format("%d|%d|%s|%s", extra.svc, extra.cid, extra.gen, extra.state)
+            end
+        end
+        if #lines == 0 then
+            return unlink_atomic_synced(wp)
+        end
+        return write_atomic_synced(wp, table.concat(lines, "\n") .. "\n")
+    end
+    local function release_wds_cid(cid_n)
+        if not cid_n or cid_n <= 0 then return false end
+        for _ = 1, 3 do
+            local rtx = qmi_next_ctl_txid(qdev)
+            if not rtx then return false end
+            local rtlvs = qmi_txn(qfd, 0x00, 0x00, rtx, 0x0023, qmi_tlv(0x01, string.char(1, cid_n)), 1500)
+            if qmi_ctl_release_matches(rtlvs, 1, cid_n) then return true end
+        end
+        return false
+    end
+    if #pending_rows > 0 then
+        local still = {}
+        local unresolved = {}
+        local rec_save_err = false
+        for _, r in ipairs(pending_rows) do
+            if r.state == "INTENT" or r.state == "SENT" or r.state == "alloc_pending" then
+                local late_cid, late_st = qmi_wait_delayed_ctl_alloc(qfd, r.txid, 1, 300)
+                if late_st == "allocated" and late_cid then
+                    r.cid = late_cid
+                    r.state = "release_pending"
+                    r.txid = 0
+                    if not save_wds_rows(nil) then
+                        rec_save_err = true
+                    end
+                    if release_wds_cid(late_cid) then
+                        r._done = true
+                    else
+                        still[#still + 1] = r
+                    end
+                elseif late_st == "rejected" then
+                    r._done = true
+                else
+                    r.state = "SENT"
+                    still[#still + 1] = r
+                    unresolved[#unresolved + 1] = r
+                end
+            elseif r.cid > 0 then
+                if r.state ~= "release_pending" then
+                    r.state = "release_pending"
+                    if not save_wds_rows(nil) then
+                        rec_save_err = true
+                    end
+                end
+                if release_wds_cid(r.cid) then
+                    r._done = true
+                else
+                    still[#still + 1] = r
+                end
+            else
+                r._done = true
+            end
+        end
+        local has_lua_owners = false
+        for _, le in ipairs(qmi_load_persisted_cids(qmi_cid_ledger_path(qdev))) do
+            if le.gen == gen_tag then has_lua_owners = true; break end
+        end
+        if #unresolved > 0 and #still == #unresolved and #kept_rows == 0 and not has_lua_owners then
+            local stx = qmi_next_ctl_txid(qdev)
+            if stx then
+                local stlvs = qmi_txn(qfd, 0x00, 0x00, stx, 0x0027, "", 1500)
+                local sres, serr = qmi_result_code(stlvs)
+                if sres == 0 and serr == QMI_ERR_NONE then
+                    still = {}
+                end
+            end
+        end
+        pending_rows = still
+        if rec_save_err or not save_wds_rows(nil) or #pending_rows > 0 then
+            pcall(function() qfd:close() end)
+            return 1
+        end
+    end
+    local tx = qmi_next_ctl_txid(qdev)
+    if not tx then pcall(function() qfd:close() end); return 1 end
+    local rec = { svc = 1, cid = 0, gen = gen_tag, state = "INTENT", txid = tx }
+    if not save_wds_rows(rec) then pcall(function() qfd:close() end); return 1 end
+    local write_issued = false
+    local persist_ok = true
+    local tlvs, t_err = qmi_txn(qfd, 0x00, 0x00, tx, 0x0022, qmi_tlv(0x01, string.char(1)), 2500, function(_, wrote_any)
+        if wrote_any then
+            write_issued = true
+            rec.state = "SENT"
+            if not save_wds_rows(rec) then persist_ok = false end
+        end
+    end)
+    if not write_issued then
+        save_wds_rows(nil)
+        pcall(function() qfd:close() end)
+        return 1
+    end
+    if not tlvs then
+        if t_err ~= "malformed" then
+            local late_cid, late_st = qmi_wait_delayed_ctl_alloc(qfd, tx, 1, 1500)
+            if late_st == "allocated" and late_cid then
+                rec.cid = late_cid
+                rec.state = "release_pending"
+                rec.txid = 0
+                local rec_saved = save_wds_rows(rec) or save_wds_rows(rec)
+                if release_wds_cid(late_cid) and rec_saved then
+                    save_wds_rows(nil)
+                end
+            elseif late_st == "rejected" then
+                if not save_wds_rows(nil) then
+                    rec.state = "SENT"
+                    save_wds_rows(rec)
+                end
+            else
+                rec.state = "SENT"
+                save_wds_rows(rec)
+            end
+        else
+            rec.state = "SENT"
+            save_wds_rows(rec)
+        end
+        pcall(function() qfd:close() end)
+        return 1
+    end
+    local res, err = qmi_result_code(tlvs)
+    if res == 0 and err == QMI_ERR_NONE then
+        local cid = (tlvs[0x01] and #tlvs[0x01] == 2 and tlvs[0x01]:byte(1) == 1) and tlvs[0x01]:byte(2) or nil
+        if cid and cid >= 1 and cid <= 254 then
+            rec.cid = cid
+            rec.state = "active"
+            rec.txid = 0
+            if not persist_ok or not save_wds_rows(rec) then
+                rec.state = "release_pending"
+                save_wds_rows(rec)
+                if release_wds_cid(cid) then save_wds_rows(nil) end
+                pcall(function() qfd:close() end)
+                return 1
+            end
+            pcall(function() qfd:close() end)
+            io.write(string.format("%d|%s\n", cid, gen_tag))
+            io.stdout:flush()
+            return 0
+        end
+        rec.state = "SENT"
+        save_wds_rows(rec)
+        pcall(function() qfd:close() end)
+        return 1
+    elseif res ~= nil then
+        save_wds_rows(nil)
+        pcall(function() qfd:close() end)
+        return 1
+    end
+    rec.state = "SENT"
+    save_wds_rows(rec)
+    pcall(function() qfd:close() end)
+    return 1
+end
+
+local function qmi_reconcile_cli(qdev, expect_tgen)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    if os.getenv("_DD_CM_QMI_RECONCILE") ~= "1" and is_uncoordinated_stock_qmi(qdev) then return 74 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local gen_tag = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    if gen_tag ~= expect_tgen then
+        pcall(function() qfd:close() end)
+        return 79
+    end
+    local function release_ctl(svc, cid)
+        if not cid or cid <= 0 then return false end
+        for _ = 1, 3 do
+            local rtx = qmi_next_ctl_txid(qdev)
+            if not rtx then return false end
+            local rtlvs = qmi_txn(qfd, 0x00, 0x00, rtx, 0x0023, qmi_tlv(0x01, string.char(svc, cid)), 1500)
+            if qmi_ctl_release_matches(rtlvs, svc, cid) then return true end
+        end
+        return false
+    end
+    local wp = qmi_wds_ledger_path(qdev)
+    local cp = qmi_cid_ledger_path(qdev)
+    local w_other, w_cur, w_unres = {}, {}, {}
+    local wf = io.open(wp, "r")
+    if wf then
+        for line in wf:lines() do
+            local s, c, g, st, tx = line:match("^(%d+)|(%d+)|([^|\r\n]*)|([^|\r\n]*)|?(%d*)")
+            if s and c then
+                local row = { svc = tonumber(s, 10), cid = tonumber(c, 10), gen = g, state = st, txid = tonumber(tx, 10) or 0 }
+                if g == gen_tag then w_cur[#w_cur + 1] = row else w_other[#w_other + 1] = line end
+            end
+        end
+        wf:close()
+    end
+    local c_all = qmi_load_persisted_cids(cp)
+    local c_other, c_cur, c_unres = {}, {}, {}
+    for _, e in ipairs(c_all) do
+        if e.gen == gen_tag then c_cur[#c_cur + 1] = e else c_other[#c_other + 1] = e end
+    end
+    local function save_wds_reconcile()
+        local w_lines = {}
+        for _, ln in ipairs(w_other) do w_lines[#w_lines + 1] = ln end
+        for _, r in ipairs(w_cur) do
+            if not r._done then
+                w_lines[#w_lines + 1] = (r.txid > 0) and string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen, r.state, r.txid) or string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+            end
+        end
+        return (#w_lines == 0) and unlink_atomic_synced(wp) or write_atomic_synced(wp, table.concat(w_lines, "\n") .. "\n")
+    end
+    local function save_cid_reconcile()
+        local c_lines = {}
+        for _, e in ipairs(c_other) do c_lines[#c_lines + 1] = e end
+        for _, e in ipairs(c_cur) do if not e._done then c_lines[#c_lines + 1] = e end end
+        return qmi_save_persisted_cids(cp, c_lines)
+    end
+    local rec_save_err = false
+    for _, r in ipairs(w_cur) do
+        if r.cid and r.cid > 0 then
+            if release_ctl(r.svc, r.cid) then r._done = true end
+        elseif r.txid and r.txid > 0 then
+            local lcid, lst = qmi_wait_delayed_ctl_alloc(qfd, r.txid, r.svc, 1500)
+            if lst == "allocated" and lcid then
+                r.cid = lcid; r.state = "release_pending"; r.txid = 0
+                if not save_wds_reconcile() then rec_save_err = true end
+                if release_ctl(r.svc, lcid) then
+                    r._done = true
+                end
+            elseif lst == "rejected" then
+                r._done = true
+            else
+                w_unres[#w_unres + 1] = r
+            end
+        else
+            w_unres[#w_unres + 1] = r
+        end
+    end
+    for _, e in ipairs(c_cur) do
+        if e.cid and e.cid > 0 then
+            if release_ctl(e.svc, e.cid) then e._done = true end
+        elseif e.txid and e.txid > 0 then
+            local lcid, lst = qmi_wait_delayed_ctl_alloc(qfd, e.txid, e.svc, 1500)
+            if lst == "allocated" and lcid then
+                e.cid = lcid; e.state = "RELEASE_PENDING"; e.txid = 0
+                if not save_cid_reconcile() then rec_save_err = true end
+                if release_ctl(e.svc, lcid) then
+                    e._done = true
+                end
+            elseif lst == "rejected" then
+                e._done = true
+            else
+                c_unres[#c_unres + 1] = e
+            end
+        else
+            c_unres[#c_unres + 1] = e
+        end
+    end
+    local w_rem, c_rem = {}, {}
+    for _, r in ipairs(w_cur) do if not r._done then w_rem[#w_rem + 1] = r end end
+    for _, e in ipairs(c_cur) do if not e._done then c_rem[#c_rem + 1] = e end end
+    if (#w_unres > 0 or #c_unres > 0) and (#w_rem == #w_unres) and (#c_rem == #c_unres) then
+        local sync_ok, sync_unsup = false, false
+        for _ = 1, 2 do
+            local stx = qmi_next_ctl_txid(qdev)
+            if not stx then break end
+            local stlvs = qmi_txn(qfd, 0x00, 0x00, stx, 0x0027, "", 1500)
+            local sres, serr = qmi_result_code(stlvs)
+            if sres == 0 and serr == QMI_ERR_NONE then
+                sync_ok = true
+                break
+            elseif sres == 1 and (serr == 0x001A or serr == 0x0011) then
+                sync_unsup = true
+                break
+            end
+        end
+        if sync_ok or (os.getenv("_DD_CM_QMI_RECONCILE") == "1" and sync_unsup) then
+            for _, r in ipairs(w_unres) do r._done = true end
+            for _, e in ipairs(c_unres) do e._done = true end
+            w_rem = {}
+            c_rem = {}
+        end
+    end
+    local w_lines = {}
+    for _, ln in ipairs(w_other) do w_lines[#w_lines + 1] = ln end
+    for _, r in ipairs(w_rem) do
+        w_lines[#w_lines + 1] = (r.txid > 0) and string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen, r.state, r.txid) or string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+    end
+    local w_ok = (#w_lines == 0) and unlink_atomic_synced(wp) or write_atomic_synced(wp, table.concat(w_lines, "\n") .. "\n")
+    local c_lines = {}
+    for _, e in ipairs(c_other) do c_lines[#c_lines + 1] = e end
+    for _, e in ipairs(c_rem) do c_lines[#c_lines + 1] = e end
+    local c_ok = qmi_save_persisted_cids(cp, c_lines)
+    pcall(function() qfd:close() end)
+    if (not rec_save_err) and w_ok and c_ok and #w_rem == 0 and #c_rem == 0 then return 0 end
+    return 1
+end
+
+local function wds_stop_cli(qdev, cid, handle, expect_tgen)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    cid = tonumber(cid, 10)
+    local hnum = tonumber(handle, 10)
+    if not cid or cid < 1 or cid > 254 or not hnum or hnum < 0 then return 2 end
+    if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local live_gen = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    local gcmp = qmi_gen_compare(expect_tgen, live_gen)
+    if gcmp ~= "match" then
+        pcall(function() qfd:close() end)
+        return (gcmp == "mismatch") and 79 or 1
+    end
+    local req = qmi_tlv(0x01, qmi_u32le(hnum))
+    local tlvs = qmi_txn(qfd, 0x01, cid, 1, 0x0021, req, 1500)
+    if tlvs then
+        local res, err = qmi_result_code(tlvs)
+        if res == 0 and err == QMI_ERR_NONE then
+            pcall(function() qfd:close() end)
+            return 0
+        end
+        if res == 1 and (err == 0x001A or err == 0x0009 or err == 0x0007 or err == 0x0019 or err == 0x004A) then
+            pcall(function() qfd:close() end)
+            return 0
+        end
+    end
+    local st_tlvs = qmi_txn(qfd, 0x01, cid, 2, 0x0022, "", 1500)
+    pcall(function() qfd:close() end)
+    if st_tlvs then
+        local sres, serr = qmi_result_code(st_tlvs)
+        if sres == 1 and (serr == 0x0007 or serr == 0x0009) then return 0 end
+        if sres == 0 and serr == QMI_ERR_NONE and st_tlvs[0x01] and #st_tlvs[0x01] >= 1 and st_tlvs[0x01]:byte(1) == 0x01 then
+            return 0
+        end
+    end
+    return 1
+end
+
+local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, expect_tgen)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    cid = tonumber(cid, 10)
+    if not cid or cid < 1 or cid > 254 then return 2 end
+    if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local function check_gen()
+        local live_sysfs = resolve_fd_sysfs(qfd) or ""
+        local live_gen = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+        local gcmp = qmi_gen_compare(expect_tgen, live_gen)
+        if gcmp ~= "match" then return (gcmp == "mismatch") and 79 or 1 end
+        return 0
+    end
+    local gc1 = check_gen()
+    if gc1 ~= 0 then pcall(function() qfd:close() end); return gc1 end
+    local fam_norm = tostring(family or ""):lower()
+    local fam_byte = (fam_norm == "6" or fam_norm == "ipv6") and 0x06 or 0x04
+    local ftlvs = qmi_txn(qfd, 0x01, cid, 1, 0x004D, qmi_tlv(0x01, string.char(fam_byte)), 4000)
+    if not ftlvs then
+        local gcf = check_gen()
+        pcall(function() qfd:close() end)
+        return (gcf ~= 0) and gcf or 1
+    end
+    local gc2 = check_gen()
+    if gc2 ~= 0 then pcall(function() qfd:close() end); return gc2 end
+    local req = ""
+    if apn and #apn > 0 then req = req .. qmi_tlv(0x14, apn) end
+    local auth_norm = tostring(auth or ""):lower()
+    local auth_code = (auth_norm == "pap" and 1) or (auth_norm == "chap" and 2) or (auth_norm == "both" and 3) or nil
+    if auth_code then req = req .. qmi_tlv(0x16, string.char(auth_code)) end
+    if user and #user > 0 then req = req .. qmi_tlv(0x17, user) end
+    if pass and #pass > 0 then req = req .. qmi_tlv(0x18, pass) end
+    if fam_norm == "4" or fam_norm == "ipv4" or fam_norm == "6" or fam_norm == "ipv6" then
+        req = req .. qmi_tlv(0x19, string.char(fam_byte))
+    end
+    local pidx = tonumber(pdp_idx, 10)
+    if pidx and pidx >= 1 and pidx <= 255 then
+        req = req .. qmi_tlv(0x31, string.char(pidx))
+    end
+    local tlvs = qmi_txn(qfd, 0x01, cid, 2, 0x0020, req, 10000)
+    if not tlvs then
+        local gc_err = check_gen()
+        pcall(function() qfd:close() end)
+        return (gc_err ~= 0) and gc_err or 1
+    end
+    local sres, serr = qmi_result_code(tlvs)
+    if sres ~= 0 or serr ~= QMI_ERR_NONE or not tlvs[0x01] or #tlvs[0x01] < 4 then
+        local gc_fail = check_gen()
+        pcall(function() qfd:close() end)
+        return (gc_fail ~= 0) and gc_fail or 1
+    end
+    local handle = qmi_rd32le(tlvs[0x01], 1)
+    local gc3 = check_gen()
+    pcall(function() qfd:close() end)
+    if gc3 ~= 0 or not handle then return (gc3 ~= 0) and gc3 or 1 end
+    io.write(string.format("%u\n", handle))
+    return 0
+end
+
+local function unlock_bts_cli(port, expect_sysfs, expect_imei, expect_tgen)
+    if not port or #port == 0 then return 2 end
+    if expect_sysfs and #expect_sysfs > 0 and verify_port_sysfs_status(port, expect_sysfs) ~= "ok" then
+        return 2
+    end
+    local fd, open_rc = open_at_fd(port)
+    if not fd then
+        return (open_rc == 75) and 75 or 2
+    end
+    local function verify_same_identity()
+        if expect_sysfs and #expect_sysfs > 0 and verify_fd_sysfs_status(fd, expect_sysfs) ~= "ok" then
+            return false
+        end
+        if expect_imei and #expect_imei >= 15 then
+            local lim = read_imei_on_fd(fd) or ""
+            if not str_id_eq(lim, expect_imei, 15) then return false end
+        end
+        if expect_tgen and #expect_tgen > 0 and expect_tgen ~= "nil" then
+            local lsys = resolve_fd_sysfs(fd) or ""
+            local lgen = qmi_transport_gen_tag(fd, port, lsys)
+            if qmi_gen_compare(expect_tgen, lgen) ~= "match" then return false end
+        end
+        return true
+    end
+    local function single_ok_on_fd(resp)
+        if not resp or is_terminal_error(resp) then return false end
+        local ok_cnt = 0
+        for ln in tostring(resp):gmatch("[^\r\n]+") do
+            local tr = ln:match("^%s*(.-)%s*$")
+            if tr == "OK" then ok_cnt = ok_cnt + 1 end
+        end
+        if ok_cnt ~= 1 then return false end
+        if expect_sysfs and #expect_sysfs > 0 and verify_fd_sysfs_status(fd, expect_sysfs) ~= "ok" then
+            return false
+        end
+        return true
+    end
+    local function has_qnwlock_zero(resp, kind)
+        if not single_ok_on_fd(resp) then return false end
+        local pat = '%+QNWLOCK:%s*"common/' .. kind .. '"%s*,%s*0%f[^0-9]'
+        return tostring(resp):find(pat) ~= nil
+    end
+    if not verify_same_identity() then
+        pcall(function() fd:close() end)
+        return 2
+    end
+    local r4 = send_raw_at(fd, 'AT+QNWLOCK="common/4g",0', 2500)
+    if not single_ok_on_fd(r4) then
+        local gone = expect_sysfs and #expect_sysfs > 0 and verify_fd_sysfs_status(fd, expect_sysfs) ~= "ok"
+        pcall(function() fd:close() end)
+        return gone and 2 or 4
+    end
+    local rb4 = send_raw_at(fd, 'AT+QNWLOCK="common/4g"', 2000)
+    if not has_qnwlock_zero(rb4, "4g") then
+        pcall(function() fd:close() end)
+        return 4
+    end
+    local rc_unlock = 4
+    local r5 = send_raw_at(fd, 'AT+QNWLOCK="common/5g",0', 2500)
+    if single_ok_on_fd(r5) then
+        local rb5 = send_raw_at(fd, 'AT+QNWLOCK="common/5g"', 2000)
+        if has_qnwlock_zero(rb5, "5g") then
+            rc_unlock = 0
+        end
+    else
+        local cap = send_raw_at(fd, 'AT+QNWLOCK=?', 2000)
+        if single_ok_on_fd(cap) and tostring(cap):find('"common/4g"', 1, true)
+           and not tostring(cap):find('"common/5g"', 1, true)
+           and tostring(cap):match('%+QNWLOCK:.*%(%s*%d') then
+            rc_unlock = 5
+        end
+    end
+    if rc_unlock ~= 0 and rc_unlock ~= 5 then
+        pcall(function() fd:close() end)
+        return 4
+    end
+    if not verify_same_identity() then
+        pcall(function() fd:close() end)
+        return 6
+    end
+    pcall(function() fd:close() end)
+    return rc_unlock
+end
+
+local function rf_identity_cli(port)
+    if not port or #port == 0 then return 2 end
+    local fd, open_rc = open_at_fd(port)
+    if not fd then
+        if open_rc == 75 then return 75 end
+        return 1
+    end
+    local live_sysfs = resolve_fd_sysfs(fd) or ""
+    send_raw_at(fd, "ATE0", 800)
+    local ati = send_raw_at(fd, "ATI", 1500) or ""
+    local imei = read_imei_on_fd(fd) or ""
+    if #imei < 15 then imei = norm_imei15(ati) or "" end
+    local cgmm = send_raw_at(fd, "AT+CGMM", 1200) or ""
+    local sn_resp = ""
+    if is_terminal_ok(ati) or #imei == 15 or is_terminal_ok(cgmm) then
+        for _, scmd in ipairs({"AT+CGSN=0", "AT+EGMR=0,5", "AT!NVSERIAL?"}) do
+            local r = send_raw_at(fd, scmd, 1200) or ""
+            if is_terminal_ok(r) then
+                sn_resp = sn_resp .. scmd .. "\n" .. r .. "\n"
+            end
+        end
+    end
+    fd:close()
+    io.write(string.format(
+        '{"ok":true,"port":"%s","sysfs":"%s","ati":"%s","imei":"%s","cgmm":"%s","sn_raw":"%s"}\n',
+        json_esc_str(port), json_esc_str(live_sysfs), json_esc_str(ati), json_esc_str(imei),
+        json_esc_str(cgmm), json_esc_str(sn_resp)
+    ))
+    io.stdout:flush()
+    return 0
+end
+
+-- Transaction-ID-matched MBIM deactivate + close (immune to stock umbim mbim-dev.c#L111 missing tid check)
+local function mbim_close_cli(mdev, base_tid, expect_tgen)
+    if not mdev or not mdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
+    local tid = tonumber(base_tid, 10)
+    if not tid or tid < 1 then tid = 2 end
+    local fd = nixio.open(mdev, nixio.open_flags("rdwr", "nonblock"))
+    if not fd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(fd) or ""
+    local live_gen = qmi_transport_gen_tag(fd, mdev, live_sysfs)
+    local gcmp = qmi_gen_compare(expect_tgen, live_gen)
+    if gcmp ~= "match" then
+        pcall(function() fd:close() end)
+        return (gcmp == "mismatch") and 79 or 1
+    end
+    local uuid_bc = "\162\137\204\51\188\187\139\79\182\176\19\62\194\170\230\223"
+    local uuid_inet = "\126\94\42\126\78\111\114\114\115\107\101\110\126\94\42\126"
+    local function mbim_write_all(pkt)
+        local pos, total, elapsed = 1, #pkt, 0
+        local fds = {{fd = fd, events = nixio.poll_flags("out")}}
+        while pos <= total do
+            local n = fd:write(pkt:sub(pos))
+            if n and n > 0 then
+                pos = pos + n
+            else
+                if elapsed >= 1500 then return false end
+                nixio.poll(fds, 50)
+                elapsed = elapsed + 50
+            end
+        end
+        return true
+    end
+    local function mbim_wait_reply(want_type, want_tid, timeout_ms, check_cid12)
+        local fds = {{fd = fd, events = nixio.poll_flags("in")}}
+        local start_ms, elapsed, rxbuf = read_mono_ms(), 0, ""
+        while elapsed < timeout_ms do
+            local ready = nixio.poll(fds, 100)
+            if ready == true or (type(ready) == "number" and ready > 0) then
+                local chunk = fd:read(8192)
+                if chunk and #chunk > 0 then
+                    rxbuf = rxbuf .. chunk
+                    while #rxbuf >= 12 do
+                        local mtype = qmi_rd32le(rxbuf, 1)
+                        local mlen = qmi_rd32le(rxbuf, 5)
+                        local mtid = qmi_rd32le(rxbuf, 9)
+                        if not mlen or mlen < 12 or mlen > 65536 then
+                            rxbuf = ""
+                            break
+                        end
+                        if #rxbuf < mlen then break end
+                        local pkt = rxbuf:sub(1, mlen)
+                        rxbuf = rxbuf:sub(mlen + 1)
+                        if mtype == want_type and mtid == want_tid then
+                            if check_cid12 then
+                                if #pkt >= 48 and qmi_rd32le(pkt, 13) == 1 and qmi_rd32le(pkt, 17) == 0 and pkt:sub(21, 36) == uuid_bc and qmi_rd32le(pkt, 37) == 12 then
+                                    local st = qmi_rd32le(pkt, 41)
+                                    local ilen = qmi_rd32le(pkt, 45)
+                                    if st == 0 then
+                                        if ilen and ilen >= 36 and #pkt >= (48 + ilen) and #pkt >= 84 then
+                                            local sess_id = qmi_rd32le(pkt, 49)
+                                            local act_state = qmi_rd32le(pkt, 53)
+                                            if sess_id == 0 and act_state == 3 then
+                                                return 0
+                                            end
+                                        end
+                                    elseif st ~= nil then
+                                        return st
+                                    end
+                                end
+                            else
+                                if #pkt >= 16 then
+                                    return qmi_rd32le(pkt, 13)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if start_ms > 0 then
+                local now_ms = read_mono_ms()
+                elapsed = (now_ms >= start_ms) and math.max(elapsed + 100, now_ms - start_ms) or (elapsed + 100)
+            else
+                elapsed = elapsed + 100
+            end
+        end
+        return nil
+    end
+    local info = qmi_u32le(0) .. qmi_u32le(0) .. string.rep("\0", 36) .. uuid_inet
+    local cmd_pkt = qmi_u32le(0x00000003) .. qmi_u32le(48 + #info) .. qmi_u32le(tid)
+        .. qmi_u32le(1) .. qmi_u32le(0) .. uuid_bc .. qmi_u32le(12) .. qmi_u32le(1) .. qmi_u32le(#info) .. info
+    local ok_close = false
+    if mbim_write_all(cmd_pkt) then
+        local st1 = mbim_wait_reply(0x80000003, tid, 2500, true)
+        if st1 == 0 or st1 == 15 then
+            local close_tid = tid + 1
+            local close_pkt = qmi_u32le(0x00000002) .. qmi_u32le(12) .. qmi_u32le(close_tid)
+            if mbim_write_all(close_pkt) then
+                local st2 = mbim_wait_reply(0x80000002, close_tid, 2000, false)
+                if st2 == 0 then
+                    ok_close = true
+                end
+            end
+        end
+    end
+    pcall(function() fd:close() end)
+    return ok_close and 0 or 1
+end
+
+local function run_qmi_session(qdev, expect_sysfs, expect_iccid, op_fn, require_iccid)
+    -- P1-10: Refuse direct Lua QMI on endpoints owned by an uncoordinated stock proto=qmi interface!
+    if is_uncoordinated_stock_qmi(qdev, false) then return 74 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    if os.getenv("_DD_CM_QMI_RECONCILE") ~= "1" and is_uncoordinated_stock_qmi(qdev, true) then return 74 end
+    local pst = verify_port_sysfs_status(qdev, expect_sysfs)
+    if pst == "absent" then return 72 elseif pst == "mismatch" then return 79 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    -- Shared per-endpoint QMI flock serializes every caller on qdev; NEVER blindly drain cdc-wdm queue!
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local fst = verify_fd_sysfs_status(qfd, expect_sysfs)
+    if fst ~= "ok" then
+        pcall(function() qfd:close() end)
+        return (fst == "absent") and 72 or 79
+    end
+
+    local gen_tag = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    local cid_path = qmi_cid_ledger_path(qdev)
+    local loaded_cids = qmi_load_persisted_cids(cid_path)
+    local persisted_cids = {}
+    local discarded_foreign = false
+    local foreign_cids, has_foreign_owner = qmi_load_foreign_cids(qdev, gen_tag, live_sysfs)
+    -- Add P1 #5: Partition ledger by CURRENT device+transport generation — NEVER send CTL Release for a replaced modem's CIDs!
+    for _, entry in ipairs(loaded_cids) do
+        if entry.gen == gen_tag then
+            persisted_cids[#persisted_cids + 1] = entry
+        else
+            discarded_foreign = true
+        end
+    end
+    local session_cids = {}
+    local blocked_svcs = {}
+    local svc_tx = 1
+    local function next_ctl_tx()
+        return qmi_next_ctl_txid(qdev)
+    end
+    local function next_svc_tx()
+        local v = svc_tx; svc_tx = (svc_tx % 65534) + 1; return v
+    end
+    -- P1-11 & P2-11: Accept ONLY QMI_ERR_NONE (0x0000) with matching echoed (svc, cid) OR QMI_ERR_INVALID_CLIENT_ID (0x0007)!
+    local function release_one_cid(svc, cid)
+        if not cid or cid <= 0 then return false end
+        for _ = 1, 3 do
+            local tx = next_ctl_tx()
+            if not tx then return false end
+            local tlvs = qmi_txn(qfd, 0x00, 0x00, tx, 0x0023, qmi_tlv(0x01, string.char(svc, cid)), 1500)
+            if qmi_ctl_release_matches(tlvs, svc, cid) then return true end
+        end
+        return false
+    end
+    local function persist_all_tracked()
+        local merged = {}
+        for _, e in ipairs(persisted_cids) do
+            if not e._done then merged[#merged + 1] = e end
+        end
+        for _, e in ipairs(session_cids) do merged[#merged + 1] = e end
+        return qmi_save_persisted_cids(cid_path, merged)
+    end
+    -- Reconcile matching-generation orphaned & ambiguous CIDs BEFORE allocating new ones!
+    if #persisted_cids > 0 or discarded_foreign then
+        local still_orphaned = {}
+        local unresolved_alloc = {}
+        for _, entry in ipairs(persisted_cids) do
+            if entry.state == "INTENT" or entry.state == "SENT" then
+                local late_cid, late_st = qmi_wait_delayed_ctl_alloc(qfd, entry.txid, entry.svc, 300)
+                if late_st == "allocated" and late_cid then
+                    local fk = tostring(entry.svc) .. ":" .. tostring(late_cid)
+                    if foreign_cids[fk] then
+                        entry.cid = late_cid
+                        entry.state = "ALLOCATED"
+                        entry.txid = 0
+                        still_orphaned[#still_orphaned + 1] = entry
+                        blocked_svcs[entry.svc] = true
+                    else
+                        entry.cid = late_cid
+                        entry.state = "RELEASE_PENDING"
+                        entry.txid = 0
+                        if not persist_all_tracked() then
+                            pcall(function() qfd:close() end)
+                            return 1
+                        end
+                        if release_one_cid(entry.svc, late_cid) then
+                            entry._done = true
+                        else
+                            still_orphaned[#still_orphaned + 1] = entry
+                            blocked_svcs[entry.svc] = true
+                        end
+                    end
+                elseif late_st == "rejected" then
+                    entry._done = true
+                else
+                    local rec_u = { gen = gen_tag, svc = entry.svc, cid = 0, state = "SENT", txid = entry.txid }
+                    entry.cid = 0
+                    entry.state = "SENT"
+                    still_orphaned[#still_orphaned + 1] = rec_u
+                    unresolved_alloc[#unresolved_alloc + 1] = rec_u
+                    blocked_svcs[entry.svc] = true
+                end
+            elseif entry.cid and entry.cid > 0 then
+                local fk = tostring(entry.svc) .. ":" .. tostring(entry.cid)
+                if foreign_cids[fk] then
+                    -- Never release a CID tracked by another owner's ledger!
+                    still_orphaned[#still_orphaned + 1] = entry
+                    blocked_svcs[entry.svc] = true
+                else
+                    if entry.state ~= "RELEASE_PENDING" then
+                        entry.state = "RELEASE_PENDING"
+                        if not persist_all_tracked() then
+                            pcall(function() qfd:close() end)
+                            return 1
+                        end
+                    end
+                    if release_one_cid(entry.svc, entry.cid) then
+                        entry._done = true
+                    else
+                        still_orphaned[#still_orphaned + 1] = entry
+                        blocked_svcs[entry.svc] = true
+                    end
+                end
+            else
+                entry._done = true
+            end
+        end
+        -- Bounded reconcile: if unknown allocations remain AND this stack is sole QMI owner, attempt CTL_SYNC (0x0027) transport reset!
+        if #unresolved_alloc > 0 and not has_foreign_owner and #still_orphaned == #unresolved_alloc then
+            local stx = next_ctl_tx()
+            if stx then
+                local stlvs = qmi_txn(qfd, 0x00, 0x00, stx, 0x0027, "", 1500)
+                local sres, serr = qmi_result_code(stlvs)
+                if sres == 0 and serr == QMI_ERR_NONE then
+                    still_orphaned = {}
+                    blocked_svcs = {}
+                end
+            end
+        end
+        persisted_cids = still_orphaned
+        if not persist_all_tracked() then
+            pcall(function() qfd:close() end)
+            return 1
+        end
+    end
+    -- P2-11: 3-state CID journaling: INTENT (fsync before write) -> SENT (fsync on write) -> ALLOCATED / RELEASE_PENDING!
+    local function alloc_cid(svc)
+        if blocked_svcs[svc] then return nil end
+        local tx = next_ctl_tx()
+        if not tx then return nil end
+        local rec = { gen = gen_tag, svc = svc, cid = 0, state = "INTENT", txid = tx }
+        session_cids[#session_cids + 1] = rec
+        local rec_idx = #session_cids
+        if not persist_all_tracked() then
+            table.remove(session_cids, rec_idx)
+            return nil
+        end
+        local write_issued = false
+        local tlvs, t_err = qmi_txn(qfd, 0x00, 0x00, tx, 0x0022, qmi_tlv(0x01, string.char(svc)), 2500, function(_, wrote_any)
+            if wrote_any then
+                write_issued = true
+                rec.state = "SENT"
+                if not persist_all_tracked() then
+                    blocked_svcs[svc] = true
+                end
+            end
+        end)
+        if not write_issued then
+            table.remove(session_cids, rec_idx)
+            persist_all_tracked()
+            return nil
+        end
+        if not tlvs then
+            if t_err == "malformed" then
+                rec.state = "SENT"
+                blocked_svcs[svc] = true
+                persist_all_tracked()
+                return nil
+            end
+            -- Ambiguous allocation timeout: listen briefly for delayed CTL 0x0022 reply while keeping SENT!
+            local late_cid, late_st = qmi_wait_delayed_ctl_alloc(qfd, tx, svc, 1200)
+            if late_st == "allocated" and late_cid then
+                rec.cid = late_cid
+                rec.state = "RELEASE_PENDING"
+                persist_all_tracked()
+                if release_one_cid(svc, late_cid) then
+                    table.remove(session_cids, rec_idx)
+                    persist_all_tracked()
+                else
+                    blocked_svcs[svc] = true
+                end
+            elseif late_st == "rejected" then
+                table.remove(session_cids, rec_idx)
+                persist_all_tracked()
+            else
+                rec.state = "SENT"
+                blocked_svcs[svc] = true
+                persist_all_tracked()
+            end
+            return nil
+        end
+        local res, err = qmi_result_code(tlvs)
+        if res == 0 and err == QMI_ERR_NONE then
+            local cid = (tlvs[0x01] and #tlvs[0x01] == 2 and tlvs[0x01]:byte(1) == svc) and tlvs[0x01]:byte(2) or nil
+            if cid and cid >= 1 and cid <= 254 then
+                rec.cid = cid
+                rec.state = "ALLOCATED"
+                if not persist_all_tracked() then
+                    -- Checked ledger write failed after allocation: persist RELEASE_PENDING, immediately release CID, and abort!
+                    rec.state = "RELEASE_PENDING"
+                    if release_one_cid(svc, cid) then
+                        table.remove(session_cids, rec_idx)
+                        persist_all_tracked()
+                    else
+                        blocked_svcs[svc] = true
+                    end
+                    return nil
+                end
+                return cid
+            end
+            -- Malformed success (result=0, CID TLV missing/invalid): retain SENT, NEVER drop!
+            rec.state = "SENT"
+            blocked_svcs[svc] = true
+            persist_all_tracked()
+            return nil
+        elseif res ~= nil then
+            -- Explicit non-zero QMI protocol rejection: CID was not allocated.
+            table.remove(session_cids, rec_idx)
+            persist_all_tracked()
+            return nil
+        end
+        rec.state = "SENT"
+        blocked_svcs[svc] = true
+        persist_all_tracked()
+        return nil
+    end
+    local function release_session_cids()
+        local unreleased = {}
+        -- Persist RELEASE_PENDING BEFORE sending CTL release for any allocated CIDs!
+        local need_pre_save = false
+        for k = #session_cids, 1, -1 do
+            local entry = session_cids[k]
+            if entry.cid and entry.cid > 0 and entry.state == "ALLOCATED" then
+                entry.state = "RELEASE_PENDING"
+                need_pre_save = true
+            end
+        end
+        if need_pre_save then persist_all_tracked() end
+        for k = #session_cids, 1, -1 do
+            local entry = session_cids[k]
+            if entry.state == "INTENT" or entry.state == "SENT" then
+                unreleased[#unreleased + 1] = entry
+            elseif entry.cid and entry.cid > 0 then
+                if not release_one_cid(entry.svc, entry.cid) then
+                    unreleased[#unreleased + 1] = entry
+                end
+            end
+        end
+        session_cids = unreleased
+        local saved_ok = persist_all_tracked()
+        return (#unreleased == 0) and saved_ok
+    end
+
+    -- P1-06: Resolve UIM Card Status and ICCID strictly for the VERIFIED WMS-bound subscription!
+    local uim_cid_cached = nil
+    local function ensure_uim_cid()
+        if not uim_cid_cached then uim_cid_cached = alloc_cid(0x0B) end
+        return uim_cid_cached
+    end
+    local dms_cid_cached = nil
+    local function ensure_dms_cid()
+        if not dms_cid_cached then dms_cid_cached = alloc_cid(0x02) end
+        return dms_cid_cached
+    end
+    local function read_qmi_imei()
+        local dms_cid = ensure_dms_cid()
+        if not dms_cid then return nil end
+        local dtlvs = qmi_txn(qfd, 0x02, dms_cid, next_svc_tx(), 0x0025, "", 2500)
+        local dres, derr = qmi_result_code(dtlvs)
+        if dres == 0 and derr == QMI_ERR_NONE and dtlvs and dtlvs[0x11] then
+            return norm_imei15(dtlvs[0x11])
+        end
+        return nil
+    end
+    local function query_uim_card_status()
+        local uim_cid = ensure_uim_cid()
+        if not uim_cid then return nil end
+        local cs_tlvs = qmi_txn(qfd, 0x0B, uim_cid, next_svc_tx(), 0x002F, "", 2500)
+        local cs_res, cs_err = qmi_result_code(cs_tlvs)
+        if cs_res == 0 and cs_err == QMI_ERR_NONE and cs_tlvs[0x10] and #cs_tlvs[0x10] >= 9 then
+            local cs = cs_tlvs[0x10]
+            return {
+                idx_gw_pri = qmi_rd16le(cs, 1),
+                idx_1x_pri = qmi_rd16le(cs, 3),
+                idx_gw_sec = qmi_rd16le(cs, 5),
+                idx_1x_sec = qmi_rd16le(cs, 7),
+                num_cards = cs:byte(9) or 0
+            }
+        end
+        return nil
+    end
+    -- Query/bind the allocated WMS client's active subscription:
+    -- QMI WMS 0x0058 = Get Subscription Binding (TLV 0x10: uint32/uint8 subs_type 0=primary, 1=secondary, 2=tertiary)
+    -- QMI WMS 0x004C = Bind Subscription (TLV 0x01: uint32 subs_type)
+    -- P1-06: Fallback allow-list is STRICTLY QMI_ERR_INVALID_QMI_CMD (0x0047); 0x002B/timeout/0x0001/0x0005 fail closed!
+    local function resolve_wms_subscription(wms_cid)
+        local g_tlvs = qmi_txn(qfd, 0x05, wms_cid, next_svc_tx(), 0x0058, "", 2500)
+        local g_res, g_err = qmi_result_code(g_tlvs)
+        if g_res == 0 and g_err == QMI_ERR_NONE and g_tlvs and g_tlvs[0x10] then
+            local sv = g_tlvs[0x10]
+            local sub = nil
+            if #sv == 4 then sub = qmi_rd32le(sv, 1)
+            elseif #sv == 1 then sub = sv:byte(1) end
+            if sub == 0 or sub == 1 or sub == 2 then
+                return sub, "get"
+            end
+            return nil, "error"
+        end
+        if g_res ~= 1 or g_err ~= QMI_ERR_INVALID_QMI_CMD then
+            return nil, "error"
+        end
+        -- Fallback ONLY on explicit 0x0047 (INVALID_QMI_COMMAND): try Bind Subscription Primary (0x004C)
+        local b_tlvs = qmi_txn(qfd, 0x05, wms_cid, next_svc_tx(), 0x004C, qmi_tlv(0x01, qmi_u32le(0)), 2500)
+        local b_res, b_err = qmi_result_code(b_tlvs)
+        if b_res == 0 and b_err == QMI_ERR_NONE then
+            return 0, "set"
+        end
+        if b_res == 1 and b_err == QMI_ERR_INVALID_QMI_CMD then
+            local cs = query_uim_card_status()
+            if cs and cs.num_cards == 1 and cs.idx_gw_pri and cs.idx_gw_pri ~= 0xFFFF and (not cs.idx_gw_sec or cs.idx_gw_sec == 0xFFFF) then
+                return 0, "single_slot"
+            end
+        end
+        return nil, "error"
+    end
+    local function read_qmi_iccid_for_subs(subs_id)
+        if subs_id ~= 0 and subs_id ~= 1 and subs_id ~= 2 then return "" end
+        local uim_cid = ensure_uim_cid()
+        if not uim_cid then return "" end
+        local file_tlv = qmi_tlv(0x02, qmi_u16le(0x2FE2) .. string.char(0x02, 0x00, 0x3F))
+        local function read_ef_iccid_for_session(sess_type)
+            for _, rlen in ipairs({0, 10}) do
+                local req = qmi_tlv(0x01, string.char(sess_type, 0x00)) .. file_tlv .. qmi_tlv(0x03, qmi_u16le(0) .. qmi_u16le(rlen))
+                local tlvs = qmi_txn(qfd, 0x0B, uim_cid, next_svc_tx(), 0x0020, req, 2500)
+                local res, err = qmi_result_code(tlvs)
+                if res == 0 and err == QMI_ERR_NONE and tlvs[0x11] and #tlvs[0x11] >= 3 then
+                    local v = tlvs[0x11]
+                    local blen = qmi_rd16le(v, 1) or 0
+                    if blen >= 5 and (2 + blen) == #v then
+                        local b = {}
+                        for j = 1, blen do b[j] = v:byte(2 + j) end
+                        local ic = swap_nibbles(b, 1, blen):gsub("[^0-9]", "")
+                        if #ic >= 10 then return ic end
+                    end
+                end
+            end
+            return nil
+        end
+        -- Map WMS subscription -> exact UIM GW provisioning session (0=Primary 0x00, 1=Secondary 0x02, 2=Tertiary 0x0A)
+        local subs_to_gw_sess = { [0] = 0x00, [1] = 0x02, [2] = 0x0A }
+        local ic_gw = read_ef_iccid_for_session(subs_to_gw_sess[subs_id])
+        if ic_gw then return ic_gw end
+        -- Query UIM Get Card Status (0x002F) to map the EXACT physical slot for this subscription!
+        local cs = query_uim_card_status()
+        if cs then
+            local idx_gw = (subs_id == 0) and cs.idx_gw_pri or ((subs_id == 1) and cs.idx_gw_sec or nil)
+            if idx_gw and idx_gw ~= 0xFFFF then
+                local slot_idx = rshift(idx_gw, 8)
+                local slot_to_sess = { [0] = 0x06, [1] = 0x07, [2] = 0x13, [3] = 0x14, [4] = 0x15 }
+                local act_sess = slot_to_sess[slot_idx]
+                if act_sess then
+                    local ic_s = read_ef_iccid_for_session(act_sess)
+                    if ic_s then return ic_s end
+                end
+                -- Allow DMS UIM_GET_ICCID (0x003C) ONLY when UIM positively confirms primary single-slot modem!
+                if subs_id == 0 and cs.num_cards == 1 and slot_idx == 0 and (not cs.idx_gw_sec or cs.idx_gw_sec == 0xFFFF) then
+                    local dms_cid = ensure_dms_cid()
+                    if dms_cid then
+                        local dtlvs = qmi_txn(qfd, 0x02, dms_cid, next_svc_tx(), 0x003C, "", 2500)
+                        local dres, derr = qmi_result_code(dtlvs)
+                        if dres == 0 and derr == QMI_ERR_NONE and dtlvs[0x01] then
+                            local ic_d = dtlvs[0x01]:gsub("[^0-9]", "")
+                            if #ic_d >= 10 then return ic_d end
+                        end
+                    end
+                end
+            end
+        end
+        return ""
+    end
+
+    local ok_p, code_or_err = pcall(function()
+        local wms_cid = alloc_cid(0x05)
+        if not wms_cid then return 1 end
+        local wms_subs, wms_bind_mode = nil, nil
+        local live_ic = ""
+        if (expect_iccid and #expect_iccid >= 10) or require_iccid then
+            wms_subs, wms_bind_mode = resolve_wms_subscription(wms_cid)
+            if wms_subs == nil then
+                return 77
+            end
+            live_ic = read_qmi_iccid_for_subs(wms_subs)
+            if #live_ic < 10 then
+                return 77
+            end
+            if expect_iccid and #expect_iccid >= 10 and not str_id_eq(live_ic, expect_iccid, 10) then
+                return 77
+            end
+        end
+        -- P1-06: Revalidation is STRICTLY read-only Get (0x0058), NEVER a Set (0x004C); if Get doesn't exist, skip Get!
+        local function verify_wms_iccid()
+            if wms_bind_mode == "get" then
+                local g_tlvs = qmi_txn(qfd, 0x05, wms_cid, next_svc_tx(), 0x0058, "", 2500)
+                local g_res, g_err = qmi_result_code(g_tlvs)
+                if g_res ~= 0 or g_err ~= QMI_ERR_NONE or not g_tlvs or not g_tlvs[0x10] then return "" end
+                local sv = g_tlvs[0x10]
+                local cur_subs = (#sv == 4) and qmi_rd32le(sv, 1) or ((#sv == 1) and sv:byte(1) or nil)
+                if cur_subs == nil or cur_subs ~= wms_subs then return "" end
+                return read_qmi_iccid_for_subs(cur_subs)
+            elseif wms_bind_mode == "single_slot" then
+                local cs = query_uim_card_status()
+                if not cs or cs.num_cards ~= 1 or not cs.idx_gw_pri or cs.idx_gw_pri == 0xFFFF or (cs.idx_gw_sec and cs.idx_gw_sec ~= 0xFFFF) then
+                    return ""
+                end
+                return read_qmi_iccid_for_subs(0)
+            elseif wms_bind_mode == "set" then
+                return read_qmi_iccid_for_subs(wms_subs)
+            end
+            return ""
+        end
+        return op_fn(qfd, wms_cid, next_svc_tx, live_sysfs, live_ic, verify_wms_iccid, gen_tag, read_qmi_imei)
+    end)
+
+    local ok_rel, rel_all_ok = pcall(release_session_cids)
+    pcall(function() qfd:close() end)
+    if not ok_p then return 1 end
+    local rc = tonumber(code_or_err, 10) or 1
+    if rc == 0 and (not ok_rel or not rel_all_ok) then
+        return 1
+    end
+    return rc
+end
+
+-- Single-FD pinned QMI inbox reader: verifies WMS subscription binding + matched UIM ICCID + IMEI + sysfs + reads ALL inbox PDUs on ONE open FD under shared QMI flock!
+local function read_qmi_sms(dev, tsv_only, expect_sysfs, expect_iccid, emit_rpc_json)
+    if not dev or not dev:match("^/dev/[A-Za-z0-9_.-]+$") then return false, 1 end
+    local captured_msgs, captured_meta = nil, nil
+    local rc = run_qmi_session(dev, expect_sysfs, expect_iccid, function(qfd, wms_cid, next_tx, live_sysfs, live_ic, verify_iccid_fn, gen_tag, read_qmi_imei_fn)
+        if not live_sysfs or #live_sysfs == 0 then return 79 end
+        if not live_ic or #live_ic < 10 then return 77 end
+        local raw_messages = {}
+        local listed_any = false
+        local had_err = false
+        local decode_err = false
+        local inbox_tags = { [0x00] = true, [0x01] = true }
+        for _, st_spec in ipairs({ { 0x01, "me" }, { 0x00, "sim" } }) do
+            local st_byte, st_name = st_spec[1], st_spec[2]
+            local recs, lst = qmi_wms_list_store(qfd, wms_cid, next_tx, st_byte, inbox_tags)
+            if lst == "ok" then
+                listed_any = true
+                for _, rec in ipairs(recs) do
+                    local fst = verify_fd_sysfs_status(qfd, live_sysfs)
+                    if fst ~= "ok" then return (fst == "absent") and 72 or 79 end
+                    local rreq = qmi_tlv(0x01, string.char(st_byte) .. qmi_u32le(rec.idx)) .. qmi_tlv(0x10, string.char(0x01))
+                    local rtlvs = qmi_txn(qfd, 0x05, wms_cid, next_tx(), 0x0022, rreq, 2500)
+                    local rres, rerr = qmi_result_code(rtlvs)
+                    if rres == 0 and rerr == QMI_ERR_NONE and rtlvs[0x01] and #rtlvs[0x01] >= 4 then
+                        local raw_v = rtlvs[0x01]
+                        local plen = qmi_rd16le(raw_v, 3)
+                        if plen and plen >= 10 and (4 + plen) == #raw_v then
+                            local hex_t = {}
+                            for j = 5, 4 + plen do hex_t[#hex_t + 1] = string.format("%02X", raw_v:byte(j)) end
+                            local dec, dstat = decode_pdu(tostring(rec.idx), st_name, table.concat(hex_t), nil)
+                            if dstat == "ok" and dec then
+                                raw_messages[#raw_messages + 1] = dec
+                            elseif dstat ~= "skip_outbox" and dstat ~= "skip_status_report" then
+                                had_err = true
+                            end
+                        else
+                            decode_err = true
+                            had_err = true
+                        end
+                    else
+                        had_err = true
+                    end
+                end
+            elseif lst == "malformed" then
+                decode_err = true
+                had_err = true
+            elseif lst ~= "not_supported" then
+                had_err = true
+            end
+        end
+        if decode_err then return 73 end
+        if not listed_any or had_err then return 1 end
+        -- Re-verify physical sysfs + WMS subscription binding + matched UIM ICCID on the SAME open FD right before publishing snapshot!
+        local fst_end = verify_fd_sysfs_status(qfd, live_sysfs)
+        if fst_end ~= "ok" then return (fst_end == "absent") and 72 or 79 end
+        local live_ic_end = verify_iccid_fn()
+        if not str_id_eq(live_ic_end, live_ic, 10) then return 77 end
+        local live_imei = (type(read_qmi_imei_fn) == "function" and read_qmi_imei_fn()) or ""
+        local live_ser = read_usb_iserial(live_sysfs)
+        captured_msgs = raw_messages
+        captured_meta = {
+            backend = "qmi",
+            modem_id = live_sysfs,
+            iccid = live_ic,
+            imei = live_imei,
+            iserial = live_ser,
+            transport_gen = gen_tag
+        }
+        return 0
+    end, true)
+    if rc == 0 and captured_msgs then
+        local _, save_ok, v2_json, v1_json = group_and_save(captured_msgs, tsv_only, captured_meta)
+        if not tsv_only and not save_ok then return false, 1 end
+        if emit_rpc_json and not tsv_only then
+            io.write(string.format('{"success":true,"modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","inbox_data":%s,"inbox":%s}\n',
+                json_esc_str(captured_meta.modem_id or ""), json_esc_str(captured_meta.imei or ""),
+                json_esc_str(captured_meta.transport_gen or ""), json_esc_str(captured_meta.iserial or ""),
+                v2_json or "null", v1_json or '""'))
+            io.stdout:flush()
+        end
+    end
+    return (rc == 0), rc
+end
+
 -- Parse CLI arguments
 local mode = "read"
-local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg, expect_fp_arg
+local emit_rpc_json_arg = false
+local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg, expect_iserial_arg, expect_fp_arg, ack_marker_arg, ack_tx_id_arg, at_timeout_arg, ctl_rel_dev, ctl_rel_svc, ctl_rel_cid, mbim_close_dev, mbim_close_tid, wds_alloc_dev, qmi_gen_dev, qmi_rec_dev, wds_stop_dev, wds_stop_cid, wds_stop_hdl
 local i = 1
 while i <= #arg do
     local a = arg[i]
     if a == "-p" or a == "-d" then port_arg = arg[i + 1]; i = i + 2
+    elseif a == "--ctl-release" then
+        mode = "ctl_release"
+        ctl_rel_dev = arg[i + 1]
+        ctl_rel_svc = arg[i + 2]
+        ctl_rel_cid = arg[i + 3]
+        if arg[i + 4] and arg[i + 4]:sub(1, 1) ~= "-" then
+            expect_tgen_arg = arg[i + 4]
+            i = i + 5
+        else
+            i = i + 4
+        end
+    elseif a == "--wds-stop" then
+        mode = "wds_stop"
+        wds_stop_dev = arg[i + 1]
+        wds_stop_cid = arg[i + 2]
+        wds_stop_hdl = arg[i + 3]
+        if arg[i + 4] and arg[i + 4]:sub(1, 1) ~= "-" then
+            expect_tgen_arg = arg[i + 4]
+            i = i + 5
+        else
+            i = i + 4
+        end
+    elseif a == "--rf-identity" then
+        mode = "rf_identity"
+        i = i + 1
+    elseif a == "--wds-alloc" then
+        mode = "wds_alloc"
+        wds_alloc_dev = arg[i + 1]
+        i = i + 2
+    elseif a == "--wds-start" then
+        mode = "wds_start"
+        wds_start_dev = arg[i + 1]
+        wds_start_cid = arg[i + 2]
+        wds_start_fam = arg[i + 3]
+        wds_start_apn = arg[i + 4]
+        wds_start_pdp = arg[i + 5]
+        wds_start_auth = arg[i + 6]
+        wds_start_user = arg[i + 7]
+        wds_start_pass = arg[i + 8]
+        i = i + 9
+    elseif a == "--unlock-bts" then
+        mode = "unlock_bts"
+        i = i + 1
+    elseif a == "--qmi-gen" then
+        mode = "qmi_gen"
+        qmi_gen_dev = arg[i + 1]
+        i = i + 2
+    elseif a == "--qmi-reconcile" then
+        mode = "qmi_reconcile"
+        qmi_rec_dev = arg[i + 1]
+        expect_tgen_arg = arg[i + 2]
+        i = i + 3
+    elseif a == "--mbim-close" then
+        mode = "mbim_close"
+        mbim_close_dev = arg[i + 1]
+        mbim_close_tid = arg[i + 2]
+        if arg[i + 3] and arg[i + 3]:sub(1, 1) ~= "-" then
+            expect_tgen_arg = arg[i + 3]
+            i = i + 4
+        else
+            i = i + 3
+        end
+    elseif a == "--emit-rpc-json" then emit_rpc_json_arg = true; i = i + 1
     elseif a == "--expect-iccid" then expect_iccid_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-sysfs" then expect_sysfs_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-imei" then expect_imei_arg = arg[i + 1]; i = i + 2
+    elseif a == "--expect-tgen" then expect_tgen_arg = arg[i + 1]; i = i + 2
+    elseif a == "--expect-iserial" then expect_iserial_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-fingerprint" then expect_fp_arg = arg[i + 1]; i = i + 2
-    elseif a == "--deadline" then deadline_arg = tonumber(arg[i + 1]) or 0; i = i + 2
+    elseif a == "--on-ack-marker" then ack_marker_arg = arg[i + 1]; i = i + 2
+    elseif a == "--ack-tx-id" then ack_tx_id_arg = arg[i + 1]; i = i + 2
+    elseif a == "--at-timeout" then at_timeout_arg = tonumber(arg[i + 1], 10) or 3000; i = i + 2
+    elseif a == "--deadline" then deadline_arg = tonumber(arg[i + 1], 10) or 0; i = i + 2
     elseif a == "--at" then mode = "at"; at_cmd = arg[i + 1]; i = i + 2
     elseif a == "--send" then mode = "send"; sms_dest = arg[i + 1]; sms_body = arg[i + 2]; i = i + 3
     elseif a == "--send-raw-pdu" then mode = "raw_pdu"; raw_pdu_hex = arg[i + 1]; i = i + 2
@@ -1586,6 +4104,7 @@ while i <= #arg do
             del_storage = ""
             i = i + 2
         end
+    elseif a == "--delete-all-qmi" then mode = "delete_all_qmi"; i = i + 1
     elseif a == "--delete-all" then mode = "delete_all"; i = i + 1
     elseif a == "--read-tsv" then mode = "read_tsv"; i = i + 1
     elseif a == "--read" then mode = "read"; i = i + 1
@@ -1594,15 +4113,15 @@ end
 
 local function normalize_idx_csv(s)
     local nums = {}
-    for tok in tostring(s or ""):gmatch("%d+") do nums[#nums + 1] = tonumber(tok) end
+    for tok in tostring(s or ""):gmatch("%d+") do nums[#nums + 1] = tonumber(tok, 10) end
     table.sort(nums)
     local out = {}
     for _, n in ipairs(nums) do out[#out + 1] = tostring(n) end
     return table.concat(out, ","), nums
 end
 
-local function verify_at_store_fingerprint(fd, st, want_csv, want_fp)
-    if not want_fp or #want_fp == 0 then return true end
+local function verify_at_store_fingerprint(fd, st, want_csv, want_fp, is_multi)
+    if (not want_fp or #want_fp == 0) and (not is_multi) then return true end
     local cmgf = send_raw_at(fd, "AT+CMGF=0", 1200) or ""
     if not is_terminal_ok(cmgf) then return false end
     local cmgl = send_raw_at(fd, "AT+CMGL=4", 5000) or ""
@@ -1614,7 +4133,7 @@ local function verify_at_store_fingerprint(fd, st, want_csv, want_fp)
         if lines[k]:match("^%+CMGL:") then
             local idx, stat, tpdu_len = lines[k]:match("^%+CMGL:%s*(%d+)%s*,%s*(%d+)%s*,[^,]*,%s*(%d+)%s*$")
             if idx and lines[k + 1] and lines[k + 1]:match("^[0-9A-Fa-f]+$") then
-                local decoded, dstat = decode_pdu(idx, st, lines[k + 1], tonumber(tpdu_len))
+                local decoded, dstat = decode_pdu(idx, st, lines[k + 1], tonumber(tpdu_len, 10))
                 if (stat == "0" or stat == "1") and dstat == "ok" and decoded then
                     raw_messages[#raw_messages + 1] = decoded
                 end
@@ -1623,51 +4142,104 @@ local function verify_at_store_fingerprint(fd, st, want_csv, want_fp)
     end
     local grouped = group_messages(raw_messages)
     for _, m in ipairs(grouped) do
-        local m_ids = {}
-        for _, v in ipairs(m.ids or { m.id }) do m_ids[#m_ids + 1] = tostring(v) end
-        local m_csv = normalize_idx_csv(table.concat(m_ids, ","))
-        if m_csv == want_csv then
-            local fp = compute_sms_fingerprint(st, m.sender, m.timestamp, m.body)
-            if fp == want_fp then return true end
+        if is_multi and (m.ambiguous_multipart or m.loose_multipart) then
+            -- Never allow grouped multi-slot deletion of colliding or cross-timestamp (>5s) multipart clusters!
+        else
+            local m_ids = {}
+            for _, v in ipairs(m.ids or { m.id }) do m_ids[#m_ids + 1] = tostring(v) end
+            local m_csv = normalize_idx_csv(table.concat(m_ids, ","))
+            if m_csv == want_csv then
+                if not want_fp or #want_fp == 0 then return true end
+                local fp = compute_sms_fingerprint(st, m.sender, m.timestamp, m.body)
+                if fp == want_fp then return true end
+            end
+        end
+    end
+    -- Also allow safe single-slot deletion of an individual segment from a loose_multipart cluster via its own slot fingerprint!
+    if not is_multi and want_fp and #want_fp > 0 then
+        for _, rec in ipairs(raw_messages) do
+            if tostring(tonumber(rec.id, 10) or 0) == want_csv then
+                if compute_sms_fingerprint(st, rec.sender, rec.timestamp, rec.body) == want_fp then
+                    return true
+                end
+            end
         end
     end
     return false
 end
 
 local at_port = nil
+if mode == "ctl_release" then
+    os.exit(ctl_release_cli(ctl_rel_dev or port_arg, ctl_rel_svc, ctl_rel_cid, expect_tgen_arg))
+elseif mode == "wds_alloc" then
+    os.exit(wds_alloc_cli(wds_alloc_dev or port_arg))
+elseif mode == "wds_start" then
+    os.exit(wds_start_cli(wds_start_dev or port_arg, wds_start_cid, wds_start_fam, wds_start_apn, wds_start_pdp, wds_start_auth, wds_start_user, wds_start_pass, expect_tgen_arg))
+elseif mode == "unlock_bts" then
+    os.exit(unlock_bts_cli(port_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg))
+elseif mode == "qmi_gen" then
+    os.exit(qmi_gen_cli(qmi_gen_dev or port_arg))
+elseif mode == "qmi_reconcile" then
+    os.exit(qmi_reconcile_cli(qmi_rec_dev or port_arg, expect_tgen_arg))
+elseif mode == "mbim_close" then
+    os.exit(mbim_close_cli(mbim_close_dev or port_arg, mbim_close_tid, expect_tgen_arg))
+elseif mode == "wds_stop" then
+    os.exit(wds_stop_cli(wds_stop_dev or port_arg, wds_stop_cid, wds_stop_hdl, expect_tgen_arg))
+elseif mode == "rf_identity" then
+    local rf_p = find_at_port(port_arg)
+    if not rf_p then os.exit(1) end
+    os.exit(rf_identity_cli(rf_p))
+end
 -- Never let QMI auto-selection override an explicitly specified AT port
 local qmi_device = ((mode == "read" or mode == "read_tsv") and (not port_arg or #port_arg == 0)) and selected_qmi_device() or nil
-if mode ~= "delete_qmi" and ((mode ~= "read" and mode ~= "read_tsv") or not qmi_device) then
+if mode ~= "delete_qmi" and mode ~= "delete_all_qmi" and ((mode ~= "read" and mode ~= "read_tsv") or not qmi_device) then
     at_port = find_at_port(port_arg)
 end
 
 if mode == "at" then
-    if not at_port or not at_cmd then os.exit(1) end
-    if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
-    local fd = open_at_fd(at_port)
-    if not fd then os.exit(1) end
-    if not verify_fd_sysfs(fd, expect_sysfs_arg) then fd:close(); os.exit(79) end
+    if not at_cmd then os.exit(1) end
+    if not at_port then
+        os.exit((expect_sysfs_arg and #expect_sysfs_arg > 0) and 72 or 1)
+    end
+    local pst = verify_port_sysfs_status(at_port, expect_sysfs_arg)
+    if pst == "absent" then os.exit(72) elseif pst == "mismatch" then os.exit(79) end
+    local fd, open_rc = open_at_fd(at_port)
+    if not fd then
+        if open_rc == 75 then os.exit(75) end
+        os.exit((expect_sysfs_arg and #expect_sysfs_arg > 0) and 72 or 1)
+    end
+    local fst = verify_fd_sysfs_status(fd, expect_sysfs_arg)
+    if fst ~= "ok" then fd:close(); os.exit((fst == "absent") and 72 or 79) end
     if expect_imei_arg and #expect_imei_arg >= 15 then
         local im_resp = send_raw_at(fd, "AT+CGSN", 1500) or ""
-        local live_im = im_resp:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)") or ""
+        local live_im = norm_imei15(im_resp) or ""
         if #live_im < 15 then
             local ati_resp = send_raw_at(fd, "ATI", 1500) or ""
-            live_im = ati_resp:match("(%d%d%d%d%d%d%d%d%d%d%d%d%d%d%d)") or ""
+            live_im = norm_imei15(ati_resp) or ""
         end
-        if live_im ~= expect_imei_arg then fd:close(); os.exit(79) end
+        if not is_valid_imei15(live_im) then fd:close(); os.exit(72) end
+        if not str_id_eq(live_im, expect_imei_arg, 15) then fd:close(); os.exit(79) end
     end
-    local resp = send_raw_at(fd, at_cmd, 3000) or ""
+    if expect_iccid_arg and #expect_iccid_arg >= 10 then
+        local live_ic = read_iccid_on_fd(fd)
+        if not live_ic then fd:close(); os.exit(72) end
+        if not str_id_eq(live_ic, expect_iccid_arg, 10) then fd:close(); os.exit(77) end
+    end
+    local cmd_to = tonumber(at_timeout_arg, 10) or 3000
+    if cmd_to < 500 then cmd_to = 500 elseif cmd_to > 15000 then cmd_to = 15000 end
+    local resp, wrote_any = send_raw_at(fd, at_cmd, cmd_to)
+    resp = resp or ""
     fd:close()
     -- Preserve raw framing & terminal status (never manufacture a trailing newline!)
     if #resp > 0 then io.write(resp) end
-    -- Strict exit codes: 0 = single terminal OK, 3 = terminal ERROR/+CME/+CMS, 4 = incomplete, 1 = transport failure
+    -- Strict exit codes: 0 = single terminal OK, 3 = terminal ERROR/+CME/+CMS, 4 = incomplete/post-write drop (bytes went on wire!), 1 = pre-write transport failure (0 bytes written)
     if is_terminal_ok(resp) then os.exit(0)
     elseif is_terminal_error(resp) then os.exit(3)
-    elseif #resp > 0 then os.exit(4)
+    elseif #resp > 0 or wrote_any then os.exit(4)
     else os.exit(1) end
 elseif mode == "send" then
     if not at_port then os.exit(2) end
-    os.exit(send_at_sms(at_port, sms_dest, sms_body, expect_iccid_arg, deadline_arg, expect_sysfs_arg))
+    os.exit(send_at_sms(at_port, sms_dest, sms_body, expect_iccid_arg, deadline_arg, expect_sysfs_arg, ack_marker_arg, ack_tx_id_arg))
 elseif mode == "raw_pdu" then
     if not at_port then os.exit(2) end
     os.exit(send_raw_pdu_cli(at_port, raw_pdu_hex, expect_sysfs_arg))
@@ -1676,92 +4248,118 @@ elseif mode == "delete_qmi" then
     if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") or not del_indices then os.exit(1) end
     local st_u = norm_store_code(del_storage)
     if st_u ~= "ME" and st_u ~= "SM" then os.exit(2) end
-    local qst = (st_u == "SM") and "sim" or "me"
-    if not verify_port_sysfs(qdev, expect_sysfs_arg) then os.exit(79) end
-    -- Validate live SIM ICCID before QMI deletion whenever expected ICCID is supplied (fail closed on mismatch or unreadable SIM!)
-    if expect_iccid_arg and #expect_iccid_arg >= 10 then
-        local live_qic = ""
-        local h_ic = io.popen(string.format("uqmi -s -t 2000 -d '%s' --get-iccid 2>/dev/null", qdev))
-        if h_ic then
-            local raw_ic = h_ic:read("*a") or ""
-            h_ic:close()
-            live_qic = raw_ic:gsub("[^0-9]", "")
-        end
-        if #live_qic < 10 then
-            local h_ui = io.popen(string.format("uqmi -s -t 2000 -d '%s' --uim-get-sim-state 2>/dev/null", qdev))
-            if h_ui then
-                local raw_ui = h_ui:read("*a") or ""
-                h_ui:close()
-                local m_ic = raw_ui:match('"iccid"%s*:%s*"([0-9]+)"')
-                if m_ic then live_qic = m_ic end
-            end
-        end
-        if #live_qic < 10 or live_qic ~= expect_iccid_arg then os.exit(77) end
-    end
+    local qst_byte = (st_u == "SM") and 0x00 or 0x01
     local want_csv, want_nums = normalize_idx_csv(del_indices)
     if #want_nums == 0 then os.exit(2) end
-    if expect_fp_arg and #expect_fp_arg > 0 then
-        local raw_q = {}
-        for _, idn in ipairs(want_nums) do
-            local decoded_one = false
-            local h_raw = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-raw-message %d 2>/dev/null", qdev, qst, idn))
-            if h_raw then
-                local raw_pdu = (h_raw:read("*a") or ""):gsub("[^0-9A-Fa-f]", "")
-                h_raw:close()
-                if #raw_pdu >= 20 and (#raw_pdu % 2) == 0 then
-                    local dec, dstat = decode_pdu(tostring(idn), st_u, raw_pdu, nil)
-                    if dstat == "ok" and dec then raw_q[#raw_q + 1] = dec; decoded_one = true end
-                end
-            end
-            if not decoded_one then
-                local h_msg = io.popen(string.format("uqmi -s -t 2000 -d '%s' --storage %s --get-message %d 2>/dev/null", qdev, qst, idn))
-                if h_msg then
-                    local jstr = h_msg:read("*a") or ""
-                    h_msg:close()
-                    local sender = jstr:match('"sender"%s*:%s*"([^"]*)"')
-                    if sender then
-                        local ts = jstr:match('"timestamp"%s*:%s*"([^"]*)"') or ""
-                        local text = jstr:match('"text"%s*:%s*"([^"]*)"')
-                        local ucs2 = jstr:match('"ucs%-2"%s*:%s*"([^"]*)"')
-                        local ref = jstr:match('"concat_ref"%s*:%s*(%d+)')
-                        local part = jstr:match('"concat_part"%s*:%s*(%d+)')
-                        local parts = jstr:match('"concat_parts"%s*:%s*(%d+)')
-                        local body = ""
-                        if ucs2 and #ucs2 > 0 then body = ucs2_to_utf8(ucs2)
-                        elseif text then body = text:gsub("\\n", "\n"):gsub("\\r", ""):gsub('\\"', '"'):gsub("\\\\", "\\") end
-                        raw_q[#raw_q + 1] = { id = idn, storage = st_u, sender = sender:gsub("@", ""), timestamp = ts, utc_epoch = 0, body = body, ref = ref and tonumber(ref) or nil, part = part and tonumber(part) or nil, parts = parts and tonumber(parts) or nil }
+    -- Single-FD pure-Lua QMI client: sysfs + WMS subscription binding + matched UIM ICCID + WMS RAW_READ fingerprint + WMS DELETE on ONE open FD!
+    os.exit(run_qmi_session(qdev, expect_sysfs_arg, expect_iccid_arg, function(qfd, wms_cid, next_tx, _, _, verify_iccid_fn)
+        if (expect_fp_arg and #expect_fp_arg > 0) or (#want_nums > 1) then
+            local raw_q = {}
+            for _, idn in ipairs(want_nums) do
+                local req = qmi_tlv(0x01, string.char(qst_byte) .. qmi_u32le(idn)) .. qmi_tlv(0x10, string.char(0x01))
+                local tlvs = qmi_txn(qfd, 0x05, wms_cid, next_tx(), 0x0022, req, 2500)
+                local res, err = qmi_result_code(tlvs)
+                if res == 0 and err == 0 and tlvs[0x01] and #tlvs[0x01] >= 4 then
+                    local raw_v = tlvs[0x01]
+                    local plen = qmi_rd16le(raw_v, 3)
+                    if plen and plen >= 10 and (4 + plen) == #raw_v then
+                        local hex_t = {}
+                        for j = 5, 4 + plen do hex_t[#hex_t + 1] = string.format("%02X", raw_v:byte(j)) end
+                        local dec, dstat = decode_pdu(tostring(idn), st_u, table.concat(hex_t), nil)
+                        if dstat == "ok" and dec then raw_q[#raw_q + 1] = dec end
                     end
                 end
             end
+            local fp_ok = false
+            for _, m in ipairs(group_messages(raw_q)) do
+                if (#want_nums <= 1 or (not m.ambiguous_multipart and not m.loose_multipart)) then
+                    local m_ids = {}
+                    for _, v in ipairs(m.ids or { m.id }) do m_ids[#m_ids + 1] = tostring(v) end
+                    if normalize_idx_csv(table.concat(m_ids, ",")) == want_csv then
+                        if (not expect_fp_arg or #expect_fp_arg == 0) or compute_sms_fingerprint(st_u, m.sender, m.timestamp, m.body) == expect_fp_arg then
+                            fp_ok = true
+                            break
+                        end
+                    end
+                end
+            end
+            if not fp_ok and #want_nums == 1 and expect_fp_arg and #expect_fp_arg > 0 then
+                for _, rec in ipairs(raw_q) do
+                    if tostring(tonumber(rec.id, 10) or 0) == want_csv and compute_sms_fingerprint(st_u, rec.sender, rec.timestamp, rec.body) == expect_fp_arg then
+                        fp_ok = true
+                        break
+                    end
+                end
+            end
+            if not fp_ok then return 76 end
         end
-        local fp_ok = false
-        for _, m in ipairs(group_messages(raw_q)) do
-            local m_ids = {}
-            for _, v in ipairs(m.ids or { m.id }) do m_ids[#m_ids + 1] = tostring(v) end
-            if normalize_idx_csv(table.concat(m_ids, ",")) == want_csv and compute_sms_fingerprint(st_u, m.sender, m.timestamp, m.body) == expect_fp_arg then
-                fp_ok = true
-                break
+        if expect_iccid_arg and #expect_iccid_arg >= 10 and not str_id_eq(verify_iccid_fn(), expect_iccid_arg, 10) then return 77 end
+        local del_ok = true
+        for _, idn in ipairs(want_nums) do
+            local fst = verify_fd_sysfs_status(qfd, expect_sysfs_arg)
+            if fst ~= "ok" then return (fst == "absent") and 72 or 79 end
+            local dreq = qmi_tlv(0x01, string.char(qst_byte)) .. qmi_tlv(0x10, qmi_u32le(idn)) .. qmi_tlv(0x12, string.char(0x01))
+            local dtlvs = qmi_txn(qfd, 0x05, wms_cid, next_tx(), 0x0024, dreq, 2500)
+            local dres, derr = qmi_result_code(dtlvs)
+            if dres ~= 0 or derr ~= 0 then del_ok = false end
+        end
+        return del_ok and 0 or 1
+    end, true))
+elseif mode == "delete_all_qmi" then
+    local qdev = (port_arg and #port_arg > 0) and port_arg or selected_qmi_device()
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then os.exit(1) end
+    if not expect_iccid_arg or #expect_iccid_arg < 10 then os.exit(77) end
+    if not is_valid_imei15(expect_imei_arg) then os.exit(79) end
+    if not expect_tgen_arg or #expect_tgen_arg == 0 or expect_tgen_arg == "nil" then os.exit(79) end
+    os.exit(run_qmi_session(qdev, expect_sysfs_arg, expect_iccid_arg, function(qfd, wms_cid, next_tx, live_sysfs, _, verify_iccid_fn, gen_tag, read_qmi_imei_fn)
+        local live_imei = type(read_qmi_imei_fn) == "function" and read_qmi_imei_fn() or nil
+        if not is_valid_imei15(live_imei) then return 72 end
+        if not str_id_eq(live_imei, expect_imei_arg, 15) then return 79 end
+        if not str_id_eq(gen_tag, expect_tgen_arg, 1) then return 79 end
+        if expect_iserial_arg and #expect_iserial_arg > 0 and not str_id_eq(read_usb_iserial(live_sysfs), expect_iserial_arg, 1) then return 79 end
+        local any_listed, all_ok, decode_err = false, true, false
+        local to_delete = {}
+        -- Enumerate ALL message tags (READ + UNREAD + MO) with GSM/WCDMA mode (0x12=0x01) and verify exact list sizes + mandatory TLV 0x01 BEFORE deleting anything!
+        for _, st_byte in ipairs({0x01, 0x00}) do
+            local recs, lst = qmi_wms_list_store(qfd, wms_cid, next_tx, st_byte, nil)
+            if lst == "ok" then
+                any_listed = true
+                for _, rec in ipairs(recs) do
+                    to_delete[#to_delete + 1] = { st = st_byte, idx = rec.idx }
+                end
+            elseif lst == "malformed" then
+                decode_err = true
+                all_ok = false
+            elseif lst ~= "not_supported" then
+                all_ok = false
             end
         end
-        if not fp_ok then os.exit(76) end
-    end
-    if not verify_port_sysfs(qdev, expect_sysfs_arg) then os.exit(79) end
-    local del_ok = true
-    for _, idn in ipairs(want_nums) do
-        local rc_d = os.execute(string.format("uqmi -s -t 2500 -d '%s' --storage %s --delete-message %d >/dev/null 2>&1", qdev, qst, idn))
-        if rc_d ~= 0 and rc_d ~= true then del_ok = false end
-    end
-    os.exit(del_ok and 0 or 1)
+        if decode_err then return 73 end
+        if not any_listed or not all_ok then return 1 end
+        if not str_id_eq(verify_iccid_fn(), expect_iccid_arg, 10) then return 77 end
+        for _, item in ipairs(to_delete) do
+            local fst = verify_fd_sysfs_status(qfd, expect_sysfs_arg)
+            if fst ~= "ok" then return (fst == "absent") and 72 or 79 end
+            if not str_id_eq(verify_iccid_fn(), expect_iccid_arg, 10) then return 77 end
+            local dreq = qmi_tlv(0x01, string.char(item.st)) .. qmi_tlv(0x10, qmi_u32le(item.idx)) .. qmi_tlv(0x12, string.char(0x01))
+            local dtlvs = qmi_txn(qfd, 0x05, wms_cid, next_tx(), 0x0024, dreq, 2500)
+            local dres, derr = qmi_result_code(dtlvs)
+            if dres ~= 0 or derr ~= 0 then all_ok = false end
+        end
+        return all_ok and 0 or 1
+    end, true))
 elseif mode == "delete" then
     if not at_port or not del_indices then os.exit(1) end
     local st = norm_store_code(del_storage)
     if st ~= "SM" and st ~= "ME" then os.exit(2) end
-    if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
-    local fd = open_at_fd(at_port)
-    if not fd then os.exit(1) end
-    if not verify_fd_sysfs(fd, expect_sysfs_arg) then fd:close(); os.exit(79) end
+    local pst = verify_port_sysfs_status(at_port, expect_sysfs_arg)
+    if pst == "absent" then os.exit(72) elseif pst == "mismatch" then os.exit(79) end
+    local fd, open_rc = open_at_fd(at_port)
+    if not fd then os.exit((open_rc == 75) and 75 or 1) end
+    local fst = verify_fd_sysfs_status(fd, expect_sysfs_arg)
+    if fst ~= "ok" then fd:close(); os.exit((fst == "absent") and 72 or 79) end
     if expect_iccid_arg and #expect_iccid_arg >= 10 then
-        if read_iccid_on_fd(fd) ~= expect_iccid_arg then fd:close(); os.exit(77) end
+        if not str_id_eq(read_iccid_on_fd(fd), expect_iccid_arg, 10) then fd:close(); os.exit(77) end
     end
     local cpms_resp = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500) or ""
     if not is_terminal_ok(cpms_resp) then
@@ -1770,13 +4368,14 @@ elseif mode == "delete" then
     end
     local want_csv, want_nums = normalize_idx_csv(del_indices)
     if #want_nums == 0 then fd:close(); os.exit(2) end
-    if not verify_at_store_fingerprint(fd, st, want_csv, expect_fp_arg) then
+    if not verify_at_store_fingerprint(fd, st, want_csv, expect_fp_arg, #want_nums > 1) then
         fd:close()
         os.exit(76)
     end
     local deleted_any, had_err = false, false
     for _, idx in ipairs(want_nums) do
-        if not verify_fd_sysfs(fd, expect_sysfs_arg) then fd:close(); os.exit(79) end
+        local fst2 = verify_fd_sysfs_status(fd, expect_sysfs_arg)
+        if fst2 ~= "ok" then fd:close(); os.exit((fst2 == "absent") and 72 or 79) end
         local r = send_raw_at(fd, "AT+CMGD=" .. tostring(idx), 2000) or ""
         if is_terminal_ok(r) then
             deleted_any = true
@@ -1788,17 +4387,38 @@ elseif mode == "delete" then
     os.exit((deleted_any and not had_err) and 0 or 1)
 elseif mode == "delete_all" then
     if not at_port then os.exit(1) end
-    -- Revalidate physical sysfs identity + hardware IMEI INSIDE the held AT lock on the opened FD instance!
-    if not verify_port_sysfs(at_port, expect_sysfs_arg) then os.exit(79) end
-    local fd = open_at_fd(at_port)
-    if not fd then os.exit(1) end
-    if not verify_fd_sysfs(fd, expect_sysfs_arg) then fd:close(); os.exit(79) end
-    if expect_imei_arg and #expect_imei_arg == 15 then
-        local live_imei = read_imei_on_fd(fd)
-        if live_imei ~= expect_imei_arg then
+    if not is_valid_imei15(expect_imei_arg) then os.exit(79) end
+    if not expect_iccid_arg or #expect_iccid_arg < 10 then os.exit(77) end
+    if not expect_tgen_arg or #expect_tgen_arg == 0 or expect_tgen_arg == "nil" then os.exit(79) end
+    -- Revalidate physical sysfs identity + hardware IMEI + transport generation + SIM ICCID INSIDE the held AT lock on the opened FD instance!
+    local pst = verify_port_sysfs_status(at_port, expect_sysfs_arg)
+    if pst == "absent" then os.exit(72) elseif pst == "mismatch" then os.exit(79) end
+    local fd, open_rc = open_at_fd(at_port)
+    if not fd then os.exit((open_rc == 75) and 75 or 1) end
+    local fst = verify_fd_sysfs_status(fd, expect_sysfs_arg)
+    if fst ~= "ok" then fd:close(); os.exit((fst == "absent") and 72 or 79) end
+    local live_sysfs = resolve_fd_sysfs(fd) or ""
+    local live_imei = read_imei_on_fd(fd)
+    if not is_valid_imei15(live_imei) then fd:close(); os.exit(72) end
+    if not str_id_eq(live_imei, expect_imei_arg, 15) then
+        fd:close()
+        os.exit(79)
+    end
+    local live_tgen = qmi_transport_gen_tag(fd, at_port, live_sysfs)
+    if not str_id_eq(live_tgen, expect_tgen_arg, 1) then
+        fd:close()
+        os.exit(79)
+    end
+    if expect_iserial_arg and #expect_iserial_arg > 0 then
+        if not str_id_eq(read_usb_iserial(live_sysfs), expect_iserial_arg, 1) then
             fd:close()
             os.exit(79)
         end
+    end
+    local live_ic = read_iccid_on_fd(fd)
+    if not str_id_eq(live_ic, expect_iccid_arg, 10) then
+        fd:close()
+        os.exit(77)
     end
     local stores = discover_supported_at_stores(fd)
     if not stores or #stores == 0 then
@@ -1807,8 +4427,14 @@ elseif mode == "delete_all" then
     end
     local all_ok = true
     for _, st in ipairs(stores) do
+        local fst2 = verify_fd_sysfs_status(fd, expect_sysfs_arg)
+        if fst2 ~= "ok" then fd:close(); os.exit((fst2 == "absent") and 72 or 79) end
         local cpms_resp = send_raw_at(fd, string.format('AT+CPMS="%s","%s","%s"', st, st, st), 1500) or ""
         if is_terminal_ok(cpms_resp) then
+            if not str_id_eq(read_iccid_on_fd(fd), expect_iccid_arg, 10) then
+                fd:close()
+                os.exit(77)
+            end
             local r = send_raw_at(fd, "AT+CMGD=1,4", 3000) or ""
             if not is_terminal_ok(r) then
                 all_ok = false
@@ -1823,20 +4449,19 @@ elseif mode == "delete_all" then
 elseif mode == "read_tsv" then
     local ok_r, rc_r = false, 1
     if qmi_device then
-        ok_r = read_qmi_sms(qmi_device, true)
-        rc_r = ok_r and 0 or 1
+        ok_r, rc_r = read_qmi_sms(qmi_device, true, expect_sysfs_arg, expect_iccid_arg)
     elseif at_port then
         ok_r, rc_r = read_at_sms(at_port, true, expect_iccid_arg, expect_sysfs_arg)
     end
     os.exit(ok_r and 0 or (rc_r or 1))
 else
     if qmi_device then
-        os.exit(read_qmi_sms(qmi_device, false) and 0 or 1)
+        local ok_r, rc_r = read_qmi_sms(qmi_device, false, expect_sysfs_arg, expect_iccid_arg, emit_rpc_json_arg)
+        os.exit(ok_r and 0 or (rc_r or 1))
     elseif at_port then
-        local ok_r, rc_r = read_at_sms(at_port, false, expect_iccid_arg, expect_sysfs_arg)
+        local ok_r, rc_r = read_at_sms(at_port, false, expect_iccid_arg, expect_sysfs_arg, emit_rpc_json_arg)
         os.exit(ok_r and 0 or (rc_r or 1))
     else
-        write_inbox_json({})
         os.exit(1)
     end
 end

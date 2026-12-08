@@ -4,11 +4,15 @@ set -eu
 dialer=luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-sed -n '/^publish_umbim_config() {$/,/^run_native_mbim() {$/p' "$dialer" | sed '$d' > "$fixture/functions"
+sed -n '/^dialer_boot_id() {$/,/^}$/p' "$dialer" > "$fixture/functions"
+sed -n '/^dialer_qmi_gen_tag() {$/,/^}$/p' "$dialer" >> "$fixture/functions"
+sed -n '/^dialer_qmi_gen_matches() {$/,/^}$/p' "$dialer" >> "$fixture/functions"
+sed -n '/^publish_umbim_config() {$/,/^run_native_mbim() {$/p' "$dialer" | sed '$d' >> "$fixture/functions"
 sed -n '/^run_native_mbim() {$/,/^}$/p' "$dialer" >> "$fixture/functions"
 . "$fixture/functions"
 interface=fixture
 IFNAME=wwan0
+WWAN_LOCK_DIR="$fixture"
 CTRL_DEV="$fixture/control"
 DIALING_FLAG="$fixture/dialing"
 PIN_FLAG="$fixture/pin"

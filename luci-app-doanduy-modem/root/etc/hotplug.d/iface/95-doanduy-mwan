@@ -1,4 +1,5 @@
 #!/bin/sh
+case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
 # Wake DOANDUY Multi-WAN daemon immediately on WAN interface up/down/update (ignore LAN/IPv6-only noise)
 
 case "${INTERFACE:-}" in

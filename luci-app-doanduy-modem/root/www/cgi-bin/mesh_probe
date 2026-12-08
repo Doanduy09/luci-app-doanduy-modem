@@ -1,0 +1,94 @@
+#!/bin/sh
+# Dynamic nonce-bound challenge-response probe for DOANDUY Wired Mesh admission (prevents static HTTP replay)
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+
+_qs="${QUERY_STRING:-}"
+_nonce=""
+_rest="$_qs"
+while [ -n "$_rest" ]; do
+	_kv="${_rest%%&*}"
+	case "$_kv" in
+		nonce=*) _nonce="${_kv#nonce=}"; break ;;
+	esac
+	[ "$_kv" = "$_rest" ] && break
+	_rest="${_rest#*&}"
+done
+_nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
+if [ "${#_nonce}" -lt 8 ] || [ "${#_nonce}" -gt 64 ]; then
+	echo '{"error":"invalid_nonce"}'
+	exit 0
+fi
+
+_key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+[ -n "$_key" ] || _key=$(uci -q get doanduy_mesh.mesh.mesh_key 2>/dev/null || true)
+[ -n "$_key" ] || _key=$(uci -q get wireless.mesh_backhaul_ap.key 2>/dev/null || true)
+[ -n "$_key" ] || _key=$(uci -q get wireless.mesh_80211s.key 2>/dev/null || true)
+_ssid=$(uci -q get doanduy_mesh.mesh.ssid 2>/dev/null || true)
+[ -n "$_ssid" ] || _ssid=$(uci -q get doanduy_mesh.mesh.mesh_ssid 2>/dev/null || true)
+[ -n "$_ssid" ] || _ssid="DOANDUY_MESH"
+
+if [ -z "$_key" ] || [ "$_key" = "DoanduyMesh@2026!Sec" ]; then
+	echo '{"error":"unconfigured_mesh_key"}'
+	exit 0
+fi
+
+_info="/tmp/mesh_node_info.json"
+[ -f "$_info" ] && [ -r "$_info" ] || { echo '{"error":"no_node_info"}'; exit 0; }
+_info_raw=$(cat "$_info" 2>/dev/null || true)
+[ -n "$_info_raw" ] || { echo '{"error":"no_node_info"}'; exit 0; }
+
+_role=$(printf '%s' "$_info_raw" | jsonfilter -e '@.role' 2>/dev/null)
+case "$_role" in controller|node) ;; *) echo '{"error":"inactive_role"}'; exit 0 ;; esac
+_ip=$(printf '%s' "$_info_raw" | jsonfilter -e '@.ip' 2>/dev/null)
+_mac=$(printf '%s' "$_info_raw" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z')
+_sub=$(printf '%s' "$_info_raw" | jsonfilter -e '@.lan_subnet' 2>/dev/null)
+_csubs=""
+if command -v ucode >/dev/null 2>&1; then
+	_csubs=$(printf '%s' "$_info_raw" | ucode -e '
+		import { stdin } from "fs";
+		let d = {}; try { d = json(stdin.read("all") || "{}"); } catch(e) {}
+		let cs = [];
+		if (type(d.children) == "array") {
+			for (let c in d.children) if (type(c) == "object" && c.ip) push(cs, "" + c.ip + ":" + (c.lan_subnet || ""));
+		}
+		print(join(",", sort(cs)));
+	' 2>/dev/null || true)
+elif command -v lua >/dev/null 2>&1; then
+	_csubs=$(printf '%s' "$_info_raw" | lua - 2>/dev/null << 'EOF_CS'
+local ok, cj = pcall(require, "cjson")
+if not ok then return end
+local d = cj.decode(io.stdin:read("*a") or "{}") or {}
+local t = {}
+if type(d.children) == "table" then
+	for _, c in ipairs(d.children) do
+		if type(c) == "table" and c.ip then
+			t[#t + 1] = tostring(c.ip) .. ":" .. tostring(c.lan_subnet or "")
+		end
+	end
+end
+table.sort(t)
+io.write(table.concat(t, ","))
+EOF_CS
+)
+fi
+_ts=$(date +%s 2>/dev/null || echo 0)
+if command -v sha256sum >/dev/null 2>&1; then
+	_auth=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce" | sha256sum 2>/dev/null | awk '{print $1}')
+else
+	_auth=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce" | md5sum 2>/dev/null | awk '{print $1}')
+fi
+[ -n "$_auth" ] || { echo '{"error":"sign_failed"}'; exit 0; }
+
+if command -v ucode >/dev/null 2>&1; then
+	printf '%s' "$_info_raw" | ucode -e '
+		import { stdin } from "fs";
+		let d = {}; try { d = json(stdin.read("all") || "{}"); } catch(e) {}
+		d.ts = +ARGV[0];
+		d.nonce = ARGV[1];
+		d.mesh_auth = ARGV[2];
+		print(sprintf("%J", d));
+	' "$_ts" "$_nonce" "$_auth" 2>/dev/null
+else
+	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","mac":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s"}\n' \
+		"$_role" "$_ip" "$_sub" "$_mac" "$_ts" "$_nonce" "$_auth"
+fi

@@ -69,11 +69,16 @@ do
               local nx = s:sub(pos + 1, pos + 1)
               if nx == 'u' then
                 local hex = s:sub(pos + 2, pos + 5)
-                local cp = tonumber(hex, 16) or 63
+                if #hex ~= 4 or not hex:match("^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]$") then
+                  error("invalid_unicode_escape")
+                end
+                local cp = tonumber(hex, 16)
                 out[#out + 1] = utf8_from_cp(cp)
                 pos = pos + 6
               else
-                out[#out + 1] = unesc_map[nx] or nx
+                local mapped = unesc_map[nx]
+                if not mapped then error("invalid_escape") end
+                out[#out + 1] = mapped
                 pos = pos + 2
               end
             else
@@ -131,6 +136,8 @@ do
           end
         end
         local res = parse_val()
+        skip_ws()
+        assert(pos > len, "trailing_json_garbage")
         return res
       end
       cjson = { encode = enc_val, decode = dec_str }
@@ -156,6 +163,31 @@ local function read_file(path)
   return d
 end
 
+local function fsync_path(path, is_dir)
+  if not path or path == "" then return false end
+  if is_dir == nil and nixio and nixio.fs and (nixio.fs.lstat or nixio.fs.stat) then
+    local st = (nixio.fs.lstat or nixio.fs.stat)(path)
+    is_dir = (st and st.type == "dir") and true or false
+  end
+  if nixio and nixio.open and nixio.open_flags then
+    local ok_nf, nf = pcall(nixio.open_flags, "rdonly", "nofollow")
+    local oflags = ok_nf and nf or nixio.open_flags("rdonly")
+    local f = nixio.open(path, oflags)
+    if f then
+      local ok, serr = f:sync()
+      f:close()
+      if ok then return true end
+      local en = tonumber(serr) or 0
+      local c = nixio.const or {}
+      if is_dir and (en == (c.EINVAL or 22) or en == (c.ENOTSUP or 95) or en == (c.EOPNOTSUPP or 95) or en == 22 or en == 95 or en == 45 or en == 122) then
+        return true
+      end
+    end
+  end
+  local rc = os.execute("fsync " .. "'" .. tostring(path):gsub("'", "'\\''") .. "' >/dev/null 2>&1")
+  return (rc == 0 or rc == true)
+end
+
 local function write_atomic(path, content, mode)
   local dir = path:match("^(.+)/[^/]+$")
   if dir then os.execute("mkdir -p '" .. dir:gsub("'", "'\\''") .. "' >/dev/null 2>&1") end
@@ -176,8 +208,15 @@ local function write_atomic(path, content, mode)
       error("Cannot set temporary state permissions")
     end
   end
+  if not fsync_path(tmp) then
+    os.remove(tmp)
+    error("Cannot fsync temporary state file")
+  end
   local renamed, rename_error = os.rename(tmp, path)
   if not renamed then os.remove(tmp); error(rename_error) end
+  if not fsync_path(dir or ".", true) then
+    error("POST_RENAME_FSYNC_FAILED: Cannot fsync parent directory")
+  end
 end
 
 local function trim(s)
@@ -211,6 +250,135 @@ local function http_fetch_raw(url, timeout_s)
   return raw
 end
 -- [/VERIFIED-GOLDEN]
+
+-- P2-07 / Grok A4: Strict HTTP/1.x chunked transfer decoder validating extensions, complete 0-chunk, and trailers
+-- Returns: "complete" | "incomplete" | "error", decoded_body
+local function decode_chunked_body(raw)
+  local pos, len = 1, #raw
+  local out = {}
+  while true do
+    local crlf = raw:find("\r\n", pos, true)
+    if not crlf then return "incomplete", nil end
+    local size_line = raw:sub(pos, crlf - 1)
+    local hex_part, ext_part = size_line:match("^%s*([0-9a-fA-F]+)%s*(.*)$")
+    if not hex_part then return "error", nil end
+    if ext_part ~= "" and ext_part:sub(1, 1) ~= ";" then
+      return "error", nil
+    end
+    local csz = tonumber(hex_part, 16)
+    if not csz or csz < 0 then return "error", nil end
+    pos = crlf + 2
+    if csz == 0 then
+      -- Consume optional trailer-section headers line by line until terminating empty CRLF
+      while true do
+        local tr_crlf = raw:find("\r\n", pos, true)
+        if not tr_crlf then
+          return "incomplete", nil
+        end
+        local tr_line = raw:sub(pos, tr_crlf - 1)
+        pos = tr_crlf + 2
+        if tr_line == "" then
+          return "complete", table.concat(out)
+        end
+        if not tr_line:match("^[^:%s%c]+%s*:") then
+          return "error", nil
+        end
+      end
+    end
+    if pos + csz + 1 > len then
+      return "incomplete", nil
+    end
+    if raw:sub(pos + csz, pos + csz + 1) ~= "\r\n" then
+      return "error", nil
+    end
+    out[#out + 1] = raw:sub(pos, pos + csz - 1)
+    pos = pos + csz + 2
+  end
+end
+
+local function parse_http_headers_framing(hdr_block, code, req_method)
+  local has_te = false
+  local is_chunked = false
+  local content_length = nil
+  local cl_count = 0
+  local conn_close = false
+  local conn_keepalive = false
+  local http_ver = nil
+  local first = true
+  for line in hdr_block:gmatch("[^\r\n]+") do
+    if first then
+      first = false
+      http_ver = line:match("^HTTP/(%d+%.%d+)%s+")
+    else
+      local k, v = line:match("^([^:]+):(.*)$")
+      if k and v then
+        local kl = k:lower():gsub("^%s+", ""):gsub("%s+$", "")
+        local vl = v:gsub("^%s+", ""):gsub("%s+$", "")
+        if kl == "transfer-encoding" then
+          has_te = true
+          local seen_coding = false
+          for tok in (vl .. ","):gmatch("([^,]*),") do
+            local tl = tok:lower():gsub("^%s+", ""):gsub("%s+$", "")
+            if tl ~= "" then
+              seen_coding = true
+              if tl == "chunked" then
+                if is_chunked then return nil, "duplicate_chunked_encoding" end
+                is_chunked = true
+              else
+                return nil, "unsupported_transfer_encoding"
+              end
+            end
+          end
+          if not seen_coding then
+            return nil, "invalid_transfer_encoding"
+          end
+        elseif kl == "content-length" then
+          local seen_cl = false
+          for tok in (vl .. ","):gmatch("([^,]*),") do
+            local tl = tok:gsub("^%s+", ""):gsub("%s+$", "")
+            if tl ~= "" then
+              seen_cl = true
+              cl_count = cl_count + 1
+              local n_str = tl:match("^(%d+)$")
+              if not n_str then return nil, "invalid_content_length" end
+              local n = tonumber(n_str)
+              if cl_count > 1 then
+                return nil, "duplicate_content_length"
+              end
+              content_length = n
+            end
+          end
+          if not seen_cl then
+            return nil, "invalid_content_length"
+          end
+        elseif kl == "connection" then
+          for tok in (vl .. ","):gmatch("([^,]*),") do
+            local tl = tok:lower():gsub("^%s+", ""):gsub("%s+$", "")
+            if tl == "close" then
+              conn_close = true
+            elseif tl == "keep-alive" then
+              conn_keepalive = true
+            end
+          end
+        end
+      end
+    end
+  end
+  if has_te and cl_count > 0 then
+    return nil, "dual_framing_rejected"
+  end
+  if req_method == "HEAD" or code == 204 or code == 304 or (code >= 100 and code < 200) then
+    return { mode = "bodyless" }, nil
+  elseif is_chunked then
+    return { mode = "chunked" }, nil
+  elseif content_length ~= nil then
+    return { mode = "length", length = content_length }, nil
+  elseif conn_close or http_ver == "1.0" or http_ver == "1.1" then
+    return { mode = "close" }, nil
+  else
+    return nil, "missing_framing_without_close"
+  end
+end
 
 local function nixio_http_request(method, url, body, timeout_ms, max_bytes)
   local hostport, path = url:match("^http://([^/%?#]+)(.*)$")
@@ -265,43 +433,141 @@ local function nixio_http_request(method, url, body, timeout_ms, max_bytes)
   local req_pkt = table.concat(hdrs, "\r\n") .. "\r\n\r\n" .. payload
   local sent = 0
   while sent < #req_pkt do
-    local w = s:send(req_pkt:sub(sent + 1))
+    local w, weno = s:send(req_pkt:sub(sent + 1))
     if w and w > 0 then
       sent = sent + w
+    elseif w == nil and weno ~= nil and weno ~= 11 and weno ~= 4 then
+      s:close()
+      return nil, "send_error"
     else
+      local swait = rem_ms()
+      if swait <= 0 then s:close(); return nil, "send_timeout" end
       local wfds = {{ fd = s, events = nixio.poll_flags("out") }}
-      if (nixio.poll(wfds, math.max(50, rem_ms())) or 0) <= 0 then break end
+      local wrc = nixio.poll(wfds, swait)
+      if not wrc or wrc <= 0 then s:close(); return nil, "send_timeout" end
     end
   end
 
-  local chunks, total = {}, 0
+  -- P2-07: Track EOF vs timeout vs socket error AND validate complete HTTP framing before acknowledging 2xx!
+  local buf = ""
+  local max_wire = mx + 8192
   local rfds = {{ fd = s, events = nixio.poll_flags("in") }}
-  while total < mx + 4096 do
+  local got_eof = false
+  local timed_out = false
+  local recv_err = nil
+  local hdr_sep = nil
+  local status_code = nil
+  local framing = nil
+  local framing_err = nil
+  local framed_done = false
+  local decoded_body = nil
+
+  local function inspect_buffer()
+    if not hdr_sep then
+      local sep = buf:find("\r\n\r\n", 1, true)
+      if not sep then return end
+      hdr_sep = sep
+      local hdr_block = buf:sub(1, sep - 1)
+      local status_line = hdr_block:match("^([^\r\n]+)")
+      status_code = status_line and tonumber(status_line:match("^HTTP/%d+%.%d+%s+(%d+)"))
+      if not status_code then
+        framing_err = "http_invalid"
+        return
+      end
+      if status_code < 200 or status_code >= 300 then
+        framing_err = "http_" .. tostring(status_code)
+        return
+      end
+      framing, framing_err = parse_http_headers_framing(hdr_block, status_code, m)
+      if not framing then return end
+    end
+    if framing.mode == "bodyless" then
+      framed_done = true
+      decoded_body = ""
+    elseif framing.mode == "length" then
+      local body_len = #buf - (hdr_sep + 3)
+      if framing.length > mx then
+        framing_err = "response_too_large"
+        return
+      end
+      if body_len >= framing.length then
+        framed_done = true
+        decoded_body = buf:sub(hdr_sep + 4, hdr_sep + 3 + framing.length)
+      end
+    elseif framing.mode == "chunked" then
+      local raw_b = buf:sub(hdr_sep + 4)
+      local cst, dec_b = decode_chunked_body(raw_b)
+      if cst == "complete" then
+        if #dec_b > mx then
+          framing_err = "response_too_large"
+          return
+        end
+        framed_done = true
+        decoded_body = dec_b
+      elseif cst == "error" then
+        framing_err = "invalid_chunked_encoding"
+      end
+    end
+  end
+
+  while #buf < max_wire do
     local rwait = rem_ms()
-    if rwait <= 0 then break end
+    if rwait <= 0 then timed_out = true; break end
     local rc = nixio.poll(rfds, rwait)
-    if not rc or rc <= 0 then break end
-    local chunk = s:recv(4096)
-    if chunk and #chunk > 0 then
-      chunks[#chunks + 1] = chunk
-      total = total + #chunk
-    elseif chunk == "" then
+    if not rc then
+      recv_err = "poll_error"
       break
+    elseif rc == 0 then
+      timed_out = true
+      break
+    end
+    local chunk, errno = s:recv(4096)
+    if chunk and #chunk > 0 then
+      buf = buf .. chunk
+      inspect_buffer()
+      if framing_err or framed_done then break end
+    elseif chunk == "" then
+      got_eof = true
+      break
+    else
+      if errno == 11 or errno == 4 then
+        -- EAGAIN / EINTR: continue polling until deadline
+      else
+        recv_err = "recv_error_" .. tostring(errno or "unknown")
+        break
+      end
     end
   end
   s:close()
-  local full = table.concat(chunks)
-  if full == "" then return nil, "empty_response" end
-  local status_line = full:match("^([^\r\n]+)")
-  local code = status_line and tonumber(status_line:match("^HTTP/%d+%.%d+%s+(%d+)"))
-  if not code or code < 200 or code >= 300 then
-    return nil, "http_" .. tostring(code or "invalid")
+
+  if framing_err then return nil, framing_err end
+  if framed_done then return decoded_body or "", nil end
+  if buf == "" then
+    if timed_out then return nil, "read_timeout" end
+    if recv_err then return nil, recv_err end
+    return nil, "empty_response"
   end
-  local sep = full:find("\r\n\r\n", 1, true)
-  if not sep then return nil, "incomplete_http_headers" end
-  local resp_body = full:sub(sep + 4)
-  if #resp_body > mx then resp_body = resp_body:sub(1, mx) end
-  return resp_body, nil
+  if not hdr_sep then
+    if timed_out then return nil, "read_timeout" end
+    if recv_err then return nil, recv_err end
+    return nil, "incomplete_http_headers"
+  end
+  -- Re-check framing once more in case loop exited at max_wire or EOF
+  inspect_buffer()
+  if framing_err then return nil, framing_err end
+  if framed_done then return decoded_body or "", nil end
+  if framing and framing.mode == "close" then
+    if recv_err then return nil, recv_err end
+    if timed_out then return nil, "read_timeout" end
+    if not got_eof then return nil, "response_too_large" end
+    local resp_body = buf:sub(hdr_sep + 4)
+    if #resp_body > mx then return nil, "response_too_large" end
+    return resp_body, nil
+  end
+  -- Framed response (Content-Length or Transfer-Encoding: chunked) did NOT complete before EOF/timeout/error!
+  if recv_err then return nil, recv_err end
+  if timed_out then return nil, "read_timeout" end
+  return nil, "truncated_response"
 end
 
 local function http_get_json(url, timeout_s)
@@ -449,38 +715,90 @@ local function http_request_lan(method, url, body, timeout_s, max_bytes)
     if nraw ~= nil then return nraw, nil end
     return "", nerr
   end
-  local q = sh_quote(url)
+  if url:find("[\r\n%z]") then
+    return "", "invalid_url"
+  end
+  local function open_tmp_0600(suffix)
+    local pid = (nixio.getpid and nixio.getpid()) or 1
+    local flags = nixio.open_flags("wronly", "creat", "excl")
+    for seq = 0, 15 do
+      local pth = string.format("/tmp/.dd_sh_%d_%d_%d.%s", pid, os.time(), seq, suffix)
+      local fd = nixio.open(pth, flags, "0600")
+      if fd then return fd, pth end
+    end
+    return nil, nil
+  end
+  local function curl_cfg_escape(s)
+    return (tostring(s or "")):gsub("\\", "\\\\"):gsub('"', '\\"')
+  end
   local tmp_body = nil
-  local cmd
+  local tmp_cfg = nil
+  local cfg_fd, cfg_path = open_tmp_0600("cfg")
+  if not cfg_fd then
+    return "", "tmp_cfg_write_failed"
+  end
+  tmp_cfg = cfg_path
+  local cfg_lines = { string.format('url = "%s"', curl_cfg_escape(url)) }
   if m == "POST" or (type(body) == "string" and body ~= "") then
     local payload = tostring(body or "")
-    tmp_body = string.format("/tmp/.dd_sh_%d_%d.req", nixio.getpid and nixio.getpid() or 1, os.time())
-    local bf = io.open(tmp_body, "wb")
-    if bf then
-      pcall(nixio.fs.chmod, tmp_body, "rw-------")
-      bf:write(payload)
-      bf:close()
+    local bfd, bp = open_tmp_0600("req")
+    if not bfd then
+      pcall(function() cfg_fd:close() end)
+      os.remove(tmp_cfg)
+      return "", "tmp_body_write_failed"
+    end
+    tmp_body = bp
+    local ok_bw = bfd:write(payload)
+    bfd:close()
+    if ok_bw == nil then
+      pcall(function() cfg_fd:close() end)
+      os.remove(tmp_body)
+      os.remove(tmp_cfg)
+      return "", "tmp_body_write_failed"
     end
     local ct = (payload:match("^%s*[%[{]") ~= nil) and "application/json" or "text/plain"
-    cmd = string.format(
-      "curl -4 -sS --max-redirs 0 --max-filesize %d --connect-timeout 1 -m %d -X POST -H %s --data-binary @%s %s 2>/dev/null",
-      mx, tm, sh_quote("Content-Type: " .. ct), sh_quote(tmp_body), q
-    )
-  else
-    cmd = string.format(
-      "if command -v curl >/dev/null 2>&1; then curl -4 -sS --max-redirs 0 --max-filesize %d --connect-timeout 1 -m %d %s 2>/dev/null; fi",
-      mx, tm, q
-    )
+    cfg_lines[#cfg_lines + 1] = string.format('header = "%s"', curl_cfg_escape("Content-Type: " .. ct))
+    cfg_lines[#cfg_lines + 1] = string.format('data-binary = "@%s"', curl_cfg_escape(tmp_body))
   end
+  local ok_cw = cfg_fd:write(table.concat(cfg_lines, "\n") .. "\n")
+  cfg_fd:close()
+  if ok_cw == nil then
+    if tmp_body then os.remove(tmp_body) end
+    os.remove(tmp_cfg)
+    return "", "tmp_cfg_write_failed"
+  end
+  local cmd = string.format(
+    "if ! command -v curl >/dev/null 2>&1; then printf '\\n__DD_CURL_RC__:127\\n'; exit 0; fi; " ..
+    "curl -4 -g -sS --max-redirs 0 --max-filesize %d --connect-timeout 1 -m %d -K %s -w '\\n__DD_HTTP_CODE__:%%{http_code}\\n' 2>/dev/null; " ..
+    "printf '__DD_CURL_RC__:%%d\\n' $?",
+    mx, tm, sh_quote(tmp_cfg)
+  )
   local p = io.popen(cmd)
-  local raw = ""
-  if p then
-    raw = p:read("*a") or ""
-    p:close()
+  if not p then
+    if tmp_body then os.remove(tmp_body) end
+    os.remove(tmp_cfg)
+    return "", "popen_failed"
   end
+  local raw = p:read("*a") or ""
+  p:close()
   if tmp_body then os.remove(tmp_body) end
-  if #raw > mx then raw = raw:sub(1, mx) end
-  return raw, nil
+  os.remove(tmp_cfg)
+  local body_part, code_s, rc_s = raw:match("^(.*)\n__DD_HTTP_CODE__:(%d+)\n__DD_CURL_RC__:(%d+)\n?$")
+  if not rc_s then
+    local only_rc = raw:match("__DD_CURL_RC__:(%d+)%s*$")
+    return "", "http_transport_error_" .. tostring(only_rc or "unknown")
+  end
+  local curl_rc = tonumber(rc_s) or 1
+  local http_code = tonumber(code_s) or 0
+  if curl_rc ~= 0 then
+    return "", "http_transport_error_" .. tostring(curl_rc)
+  end
+  if http_code < 200 or http_code >= 300 then
+    return "", "http_" .. tostring(http_code)
+  end
+  body_part = body_part or ""
+  if #body_part > mx then body_part = body_part:sub(1, mx) end
+  return body_part, nil
 end
 
 local function tcp_probe_batch(targets, timeout_ms)
@@ -537,7 +855,7 @@ local function tcp_probe_batch(targets, timeout_ms)
   return open_map
 end
 
-local function tcp_send_recv(ip, port, payload, wait_ms)
+local function tcp_send_recv(ip, port, payload, wait_ms, line_match_fn)
   if not is_private_lan_ip(ip, false) then return nil, "invalid_ip" end
   port = tonumber(port)
   if not port or port < 1 or port > 65535 then return nil, "invalid_port" end
@@ -553,14 +871,84 @@ local function tcp_send_recv(ip, port, payload, wait_ms)
       return nil, "connect_timeout"
     end
   end
-  if payload and payload ~= "" then s:send(payload) end
-  local in_fds = {{ fd = s, events = nixio.poll_flags("in") }}
-  local r2 = nixio.poll(in_fds, tonumber(wait_ms) or 500)
-  local out = ""
-  if r2 and r2 > 0 then
-    out = s:recv(4096) or ""
+  if payload and payload ~= "" then
+    local sent = 0
+    local plen = #payload
+    while sent < plen do
+      local n, serr, scode = s:send(payload:sub(sent + 1))
+      if n and n > 0 then
+        sent = sent + n
+      elseif scode == 11 or scode == 35 or serr == "EAGAIN" or serr == "EWOULDBLOCK" or n == 0 then
+        local out_fds = {{ fd = s, events = nixio.poll_flags("out") }}
+        local r_out = nixio.poll(out_fds, 1200)
+        if not r_out or r_out <= 0 then
+          s:close()
+          return nil, "send_timeout"
+        end
+      else
+        s:close()
+        return nil, "send_failed"
+      end
+    end
+  end
+  local wms = tonumber(wait_ms)
+  if wms == nil then wms = 500 end
+  if wms <= 0 then
+    s:close()
+    return "", nil
+  end
+  local function mono_now()
+    local f = io.open("/proc/uptime", "r")
+    if f then
+      local line = f:read("*l")
+      f:close()
+      local up = line and tonumber(line:match("^([%d%.]+)"))
+      if up then return up end
+    end
+    return nil
+  end
+  local t0 = mono_now()
+  local deadline = t0 and (t0 + (wms / 1000.0)) or nil
+  local fallback_t0 = t0 and nil or os.time()
+  local rem_ms = wms
+  local chunks = {}
+  local closed_eof = false
+  while rem_ms > 0 do
+    local in_fds = {{ fd = s, events = nixio.poll_flags("in") }}
+    local r2 = nixio.poll(in_fds, math.max(1, math.floor(rem_ms)))
+    if not r2 or r2 <= 0 then
+      break
+    end
+    local chunk, rerr, rcode = s:recv(4096)
+    if chunk and #chunk > 0 then
+      chunks[#chunks + 1] = chunk
+      local joined = table.concat(chunks)
+      if type(line_match_fn) == "function" then
+        if line_match_fn(joined) then
+          break
+        end
+      elseif chunk:find("\n", 1, true) then
+        break
+      end
+    elseif chunk == "" then
+      closed_eof = true
+      break
+    elseif rcode ~= 11 and rcode ~= 35 and rerr ~= "EAGAIN" and rerr ~= "EWOULDBLOCK" then
+      break
+    end
+    if deadline then
+      local now = mono_now()
+      rem_ms = now and ((deadline - now) * 1000) or (rem_ms - 50)
+    else
+      local elapsed = os.time() - (fallback_t0 or os.time())
+      rem_ms = wms - (elapsed * 1000)
+    end
   end
   s:close()
+  local out = table.concat(chunks)
+  if out == "" then
+    return nil, closed_eof and "empty_response" or "read_timeout"
+  end
   return out, nil
 end
 
@@ -683,11 +1071,14 @@ return {
   cjson = cjson,
   nixio = nixio,
   read_file = read_file,
+  fsync_path = fsync_path,
   write_atomic = write_atomic,
   trim = trim,
   sh_quote = sh_quote,
   url_encode = url_encode,
   http_fetch_raw = http_fetch_raw,
+  decode_chunked_body = decode_chunked_body,
+  parse_http_headers_framing = parse_http_headers_framing,
   nixio_http_request = nixio_http_request,
   http_get_json = http_get_json,
   get_router_lan_ips = get_router_lan_ips,

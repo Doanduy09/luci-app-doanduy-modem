@@ -2,6 +2,7 @@
 'use strict';
 'require rpc';
 'require form';
+'require uci';
 'require network';
 
 network.registerPatternVirtual(/^duydoan5g-.+$/);
@@ -14,12 +15,40 @@ return network.registerProtocol('duydoan5g', {
 		return _('DuyDoan 5G/LTE Cellular (PCIe/USB)');
 	},
 
+	_getPinnedNetdev: function() {
+		let pin = null;
+		if (typeof this.get === 'function')
+			pin = this.get('device') || this.get('ifname');
+		if (!pin && typeof uci !== 'undefined' && uci && typeof uci.get === 'function') {
+			let sid = (typeof this.getName === 'function') ? this.getName() : this.sid;
+			if (sid)
+				pin = uci.get('network', sid, 'device') || uci.get('network', sid, 'ifname');
+		}
+		if (typeof pin !== 'string')
+			return null;
+		pin = pin.trim();
+		if (!pin || pin.toLowerCase() === 'auto')
+			return null;
+		if (/^(usb:|pci:|\/dev\/)/i.test(pin))
+			return null;
+		if (!/^[A-Za-z0-9_.-]+$/.test(pin))
+			return null;
+		return pin;
+	},
+
 	getIfname: function() {
-		return this._ubus('l3_device') || 'wwan0';
+		let l3 = this._ubus('l3_device');
+		if (typeof l3 === 'string' && l3.trim())
+			return l3.trim();
+		return this._getPinnedNetdev();
 	},
 
 	getDevice: function() {
-		return this.getL3Device() || this.getL2Device() || network.instantiateDevice(this.getIfname(), this);
+		let dev = this.getL3Device() || this.getL2Device();
+		if (dev)
+			return dev;
+		let ifname = this.getIfname();
+		return ifname ? network.instantiateDevice(ifname, this) : null;
 	},
 
 	getPackageName: function() {
@@ -39,7 +68,11 @@ return network.registerProtocol('duydoan5g', {
 	},
 
 	containsDevice: function(ifname) {
-		return (network.getIfnameOf(ifname) == this.getIfname());
+		let myIfname = this.getIfname();
+		if (!myIfname)
+			return false;
+		let target = network.getIfnameOf(ifname);
+		return Boolean(target && target == myIfname);
 	},
 
 	renderFormOptions: function(s) {
@@ -104,8 +137,8 @@ return network.registerProtocol('duydoan5g', {
 		o.rmempty = true;
 
 		o = s.taboption('advanced', form.Value, 'device', _('Thiết bị Modem cố định (Tùy chọn đa modem)'));
-		o.placeholder = 'Auto / wwan0 / /dev/cdc-wdm0 / usb:1-2 / pci:0000:01:00.0';
-		o.description = _('Khi cố định thiết bị, trình quay số sẽ đợi đúng card được chọn.');
+		o.placeholder = 'Auto / wwan0 / usb:1-2 / pci:0000:01:00.0 / /dev/cdc-wdm0';
+		o.description = _('Khi cố định thiết bị, trình quay số sẽ đợi đúng card được chọn. Lưu ý: chế độ ECM/RNDIS DHCP chỉ dùng tên netdev (wwan0/usb0/wan0) hoặc khe usb:/pci:, không dùng /dev/*.');
 		o.rmempty = true;
 	}
 });

@@ -14,6 +14,8 @@ local USAGE_RAM_FILE = RUN_DIR .. "/usage.json"
 local USAGE_FLASH_FILE = "/etc/doanduy_mwan.usage"
 local RPCD_LOCK = "/var/lock/doanduy_mwan_rpcd.lock"
 local USAGE_LOCK = "/var/lock/doanduy_mwan_usage.lock"
+local GATE_HOLD_FD = nil
+local GATE_PID = nil
 
 local EMPTY_ARR_TOK = "__DD_EA_" .. tostring({}):gsub("[^%w]", "") .. "__"
 local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_ARR_TOK
@@ -28,6 +30,7 @@ end
 
 local function json_out(tbl)
 	io.write(encode_json(tbl) .. "\n")
+	io.flush()
 end
 
 local function trim(s)
@@ -67,6 +70,7 @@ local function exec_argv(bin, args)
 		rfd:close(); wfd:close()
 		return false, "", -1
 	elseif pid == 0 then
+		if GATE_HOLD_FD then pcall(function() GATE_HOLD_FD:close() end) end
 		rfd:close()
 		nixio.dup(wfd, nixio.stdout)
 		local devnull = nixio.open("/dev/null", "r")
@@ -94,14 +98,26 @@ local function exec_argv(bin, args)
 	end
 end
 
--- Spawn detached background argv command (NO /bin/sh!)
+-- Spawn detached background argv command (NO /bin/sh!), returning true iff fork+grandchild launch succeeded
 local function spawn_bg_argv(bin, args)
+	if not nixio_fs.access(bin, "x") then return false end
+	local rfd, wfd = nixio.pipe()
+	if not rfd then return false end
 	local pid = nixio.fork()
-	if not pid then return end
+	if not pid then
+		rfd:close(); wfd:close()
+		return false
+	end
 	if pid == 0 then
+		rfd:close()
 		pcall(nixio.setsid)
 		local pid2 = nixio.fork()
+		if not pid2 then
+			wfd:close()
+			os.exit(1)
+		end
 		if pid2 == 0 then
+			if GATE_HOLD_FD then pcall(function() GATE_HOLD_FD:close() end) end
 			local dn = nixio.open("/dev/null", "r+")
 			if dn then
 				nixio.dup(dn, nixio.stdin)
@@ -109,12 +125,19 @@ local function spawn_bg_argv(bin, args)
 				nixio.dup(dn, nixio.stderr)
 				dn:close()
 			end
+			pcall(function() wfd:write("1") end)
+			wfd:close()
 			nixio.execp(bin, unpack(args or {}))
 			os.exit(127)
 		end
+		wfd:close()
 		os.exit(0)
-	elseif pid > 0 then
-		nixio.waitpid(pid)
+	else
+		wfd:close()
+		local _, st, code = nixio.waitpid(pid)
+		local marker = rfd:read(1)
+		rfd:close()
+		return (st == "exited" and code == 0 and marker == "1")
 	end
 end
 
@@ -184,14 +207,121 @@ local function read_json_file(path)
 	return cjson.decode(d)
 end
 
-local function wait_daemon_applied(prev_seq, expected_mode, max_ms)
+local function uci_tx_read_committed_list(pkg, opt)
+	local ok, out = exec_argv("/bin/sh", {
+		"-c",
+		[[for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }; done; command -v doanduy_uci_read_committed >/dev/null 2>&1 || exit 1; _tx=$(mktemp -d /tmp/dd_mwr_rd.XXXXXX 2>/dev/null) || exit 1; mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || { rm -rf "$_tx"; exit 1; }; doanduy_uci_read_committed "$1" "$_tx/cfg/__tx_r" >/dev/null 2>&1; _rc=$?; if [ "$_rc" -eq 0 ]; then _val=$(/sbin/uci -c "$_tx/cfg" -t "$_tx/delta" -q get "__tx_r.$2" 2>/dev/null); _grc=$?; _sec="${2%%.*}"; _opt="${2#*.}"; _is_l=$(awk -v s="$_sec" -v o="$_opt" '/^[ \t]*config[ \t]/{in_s=($0 ~ ("[\x27\"]?" s "[\x27\"]?[ \t]*$"))?1:0} in_s && $1=="list" && ($2==o || $2==("\x27" o "\x27") || $2==("\"" o "\"")){f=1;exit} END{print (f?1:0)}' "$_tx/cfg/__tx_r" 2>/dev/null); [ "$_grc" -eq 0 ] && printf "__ISLIST=%s\n%s\n" "${_is_l:-0}" "$_val"; rm -rf "$_tx"; exit "$_grc"; fi; rm -rf "$_tx"; exit "$_rc"]],
+		"_", pkg, opt
+	})
+	if not ok then return {}, false end
+	local is_list = false
+	local first = true
+	local items = {}
+	for line in (out .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+		if first then
+			first = false
+			local fl = line:match("^__ISLIST=([01])$")
+			if fl then
+				is_list = (fl == "1")
+			else
+				for tok in trim(line):gmatch("%S+") do items[#items + 1] = tok end
+			end
+		else
+			for tok in trim(line):gmatch("%S+") do items[#items + 1] = tok end
+		end
+	end
+	return items, is_list
+end
+
+local function uci_tx_read_committed(pkg, opt)
+	local items = uci_tx_read_committed_list(pkg, opt)
+	return items[1] or ""
+end
+
+local function uci_tx_commit_pkg(pkg, ops_lines, allow_create, preflight_sh)
+	local ok_d, d_out = exec_argv("mktemp", { "-d", "/tmp/dd_mwr_tx.XXXXXX" })
+	local tx_dir = ok_d and trim(d_out) or ""
+	if tx_dir == "" then return 1 end
+	local ops_file = tx_dir .. "/ops"
+	local f = io.open(ops_file, "wb")
+	if not f then
+		exec_argv("rm", { "-rf", tx_dir })
+		return 1
+	end
+	for _, line in ipairs(ops_lines) do
+		f:write(line .. "\n")
+	end
+	f:close()
+	local allow_s = allow_create and "1" or "0"
+	local pf_arg = tostring(preflight_sh or "")
+	local _, _, code = exec_argv("/bin/sh", {
+		"-c",
+		'for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }; done; command -v doanduy_uci_tx_commit >/dev/null 2>&1 || exit 1; _pf_cmd="$4"; if [ -n "$_pf_cmd" ]; then _dd_pf() { local _tx_cfg="$1" _tx_pkg="$2" _tx_delta="$3" _ops_file="$4" _ops_out="$4"; eval "$_pf_cmd"; }; DOANDUY_UCI_ALLOW_CREATE="$3" doanduy_uci_tx_commit "$1" "$2" _dd_pf; else DOANDUY_UCI_ALLOW_CREATE="$3" doanduy_uci_tx_commit "$1" "$2"; fi',
+		"_", pkg, ops_file, allow_s, pf_arg
+	})
+	exec_argv("rm", { "-rf", tx_dir })
+	return tonumber(code) or 1
+end
+
+local function write_fix_subnet_result_locked(body_str)
+	local ok = exec_argv("/bin/sh", {
+		"-c",
+		'mkdir -p "$1" /var/lock 2>/dev/null || exit 1; _rf="$1/fix_subnet_result"; [ ! -L "$_rf" ] && [ ! -d "$_rf" ] || exit 1; ( command -v flock >/dev/null 2>&1 && { flock -x 6 2>/dev/null || exit 1; }; _rt=$(umask 077 && mktemp "$1/.fsr.tmp.XXXXXX" 2>/dev/null || true); [ -n "$_rt" ] && [ -f "$_rt" ] && [ ! -L "$_rt" ] || exit 1; printf "%s" "$2" > "$_rt" 2>/dev/null && chmod 600 "$_rt" 2>/dev/null && [ ! -L "$_rf" ] && mv -f "$_rt" "$_rf" 2>/dev/null && exit 0; rm -f "$_rt" 2>/dev/null || true; exit 1 ) 6>/var/lock/doanduy_fix_subnet.lock',
+		"_", RUN_DIR, tostring(body_str or "")
+	})
+	return ok
+end
+
+local function rpcd_gate_enter()
+	local rr, rw = nixio.pipe()
+	local hr, hw = nixio.pipe()
+	if not rr or not hr then
+		if rr then rr:close() end; if rw then rw:close() end
+		if hr then hr:close() end; if hw then hw:close() end
+		return false
+	end
+	local pid = nixio.fork()
+	if not pid then
+		rr:close(); rw:close(); hr:close(); hw:close()
+		return false
+	elseif pid == 0 then
+		rr:close(); hw:close()
+		nixio.dup(hr, nixio.stdin); hr:close()
+		nixio.dup(rw, nixio.stdout); rw:close()
+		local dn = nixio.open("/dev/null", "w")
+		if dn then nixio.dup(dn, nixio.stderr); dn:close() end
+		local sh_cmd = 'for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }; done; command -v doanduy_rpcd_gate_enter >/dev/null 2>&1 || exit 2; doanduy_rpcd_gate_enter || exit 2; printf "OK\\n"; IFS= read -r _done || true; exit 0'
+		nixio.execp("/bin/sh", "-c", sh_cmd)
+		os.exit(127)
+	end
+	rw:close(); hr:close()
+	local resp = rr:read(16) or ""
+	rr:close()
+	if resp:match("^OK") then
+		GATE_HOLD_FD = hw
+		GATE_PID = pid
+		return true
+	end
+	hw:close()
+	pcall(nixio.waitpid, pid)
+	return false
+end
+
+local function wait_daemon_applied(prev_inst, prev_seq, target_gen, expected_mode, max_ms, expected_ipv6)
 	local elapsed = 0
-	while elapsed < (max_ms or 8000) do
+	while elapsed < (max_ms or 10000) do
 		local st = read_json_file(STATUS_FILE)
-		if type(st) == "table" and st.running == true and st.policy_ok == true then
+		if type(st) == "table" and st.running == true and st.policy_ok == true and st.ipv6_ok ~= false then
 			local cur_seq = tonumber(st.apply_seq) or 0
+			local cur_inst = tostring(st.instance_id or "")
+			local cur_gen = tostring(st.config_gen or "")
 			local mode_ok = (not expected_mode or expected_mode == "" or st.mode == expected_mode)
-			if mode_ok and cur_seq > (prev_seq or 0) then
+			local ipv6_ok = (not expected_ipv6 or expected_ipv6 == "" or st.ipv6_mode == expected_ipv6)
+			local gen_ok = (not target_gen or target_gen == "" or cur_gen == target_gen)
+			local upgraded_inst = ((prev_inst == nil or prev_inst == "") and cur_inst ~= "" and target_gen ~= nil and target_gen ~= "" and cur_gen == target_gen)
+			local restarted = (prev_inst ~= nil and prev_inst ~= "" and cur_inst ~= "" and cur_inst ~= prev_inst) or upgraded_inst
+			local seq_ok = (restarted and cur_seq >= 1) or (cur_seq > (prev_seq or 0))
+			if mode_ok and ipv6_ok and gen_ok and seq_ok then
 				return true
 			end
 		end
@@ -443,18 +573,46 @@ end
 
 local function write_file_atomic(path, content)
 	local tmp = path .. ".tmp." .. tostring(nixio.getpid())
-	local f = io.open(tmp, "w")
+	local f = io.open(tmp, "wb")
 	if not f then return false end
-	f:write(content)
-	f:close()
-	return os.rename(tmp, path) == true
+	local w_ok = f:write(content)
+	local fl_ok = w_ok and f:flush()
+	local cl_ok = f:close()
+	if not w_ok or not fl_ok or not cl_ok then
+		os.remove(tmp)
+		return false
+	end
+	if nixio and nixio.open and nixio.open_flags then
+		local df = nixio.open(tmp, nixio.open_flags("rdonly"))
+		if df then
+			local s_ok = df:sync()
+			df:close()
+			if not s_ok then
+				os.remove(tmp)
+				return false
+			end
+		end
+	end
+	if os.rename(tmp, path) ~= true then
+		os.remove(tmp)
+		return false
+	end
+	return true
 end
 
 local function with_usage_lock(fn)
 	nixio_fs.mkdirr("/var/lock")
 	local lf = nixio.open(USAGE_LOCK, nixio.open_flags("wronly", "creat"), "600")
 	if not lf then return false, "lock_open_failed" end
-	if not lf:lock("lock") then
+	local locked = false
+	for _ = 1, 25 do
+		if lf:lock("tlock") then
+			locked = true
+			break
+		end
+		nixio.nanosleep(0, 200000000)
+	end
+	if not locked then
 		lf:close()
 		return false, "lock_busy"
 	end
@@ -503,9 +661,10 @@ local function collect_pinned_clients()
 end
 
 local function sample_usage(wans, force_flush)
-	if type(wans) ~= "table" then return nil end
+	if type(wans) ~= "table" then return nil, true end
 	local sample_ms = nil
-	with_usage_lock(function()
+	local persist_ok = true
+	local lock_ok, lock_err = with_usage_lock(function()
 	nixio_fs.mkdirr(RUN_DIR)
 	local snaps = {}
 	local any_live = false
@@ -543,6 +702,7 @@ local function sample_usage(wans, force_flush)
 		db.month = ict_mon
 	end
 	local delta_total = 0
+	local baseline_changed = false
 	for i, w in ipairs(wans) do
 		local iface = tostring(w.iface or "")
 		local dev = tostring(w.dev or "")
@@ -558,13 +718,20 @@ local function sample_usage(wans, force_flush)
 			end
 			local cur_rx = (sn and sn.rx_n) or tonumber(w.rx_bytes) or 0
 			local cur_tx = (sn and sn.tx_n) or tonumber(w.tx_bytes) or 0
+			local cur_ifindex = (sn and sn.ifindex) or nil
 			local rec = db.ifaces[iface]
 			if type(rec) ~= "table" then
-				rec = { last_dev = dev, prev_rx = cur_rx, prev_tx = cur_tx, daily_bytes = 0, monthly_bytes = 0 }
+				rec = { last_dev = dev, last_ifindex = cur_ifindex, prev_rx = cur_rx, prev_tx = cur_tx, daily_bytes = 0, monthly_bytes = 0 }
 				db.ifaces[iface] = rec
+				baseline_changed = true
 			elseif sn and sn.rx_n and sn.tx_n then
+				local ifindex_changed = (cur_ifindex ~= nil and rec.last_ifindex ~= nil and tonumber(rec.last_ifindex) ~= tonumber(cur_ifindex))
+				local ifindex_adopted = (cur_ifindex ~= nil and rec.last_ifindex == nil)
+				local dev_changed = (rec.last_dev ~= dev) or ifindex_changed
+				local rebase_needed = dev_changed or ifindex_adopted
+				local reset_or_init = (rec.prev_rx == nil or rec.prev_tx == nil or cur_rx < (tonumber(rec.prev_rx) or 0) or cur_tx < (tonumber(rec.prev_tx) or 0))
 				local function calc_delta(cur, prev)
-					if rec.last_dev ~= dev or prev == nil then return 0 end
+					if rebase_needed or prev == nil then return 0 end
 					if cur >= prev then return cur - prev end
 					return 0
 				end
@@ -574,7 +741,11 @@ local function sample_usage(wans, force_flush)
 					rec.monthly_bytes = (tonumber(rec.monthly_bytes) or 0) + d
 					delta_total = delta_total + d
 				end
+				if dev_changed or reset_or_init or ifindex_adopted then
+					baseline_changed = true
+				end
 				rec.last_dev = dev
+				if dev_changed or cur_ifindex ~= nil then rec.last_ifindex = cur_ifindex end
 				rec.prev_rx = cur_rx
 				rec.prev_tx = cur_tx
 			end
@@ -600,17 +771,65 @@ local function sample_usage(wans, force_flush)
 	end
 	db.pending_bytes = (tonumber(db.pending_bytes) or 0) + delta_total
 	local last_fl = tonumber(db.last_flash_ts) or 0
-	if delta_total > 0 or rolled or force_flush or not nixio_fs.stat(USAGE_RAM_FILE) then
-		write_file_atomic(USAGE_RAM_FILE, encode_json(db))
+	local has_unflushed = ((tonumber(db.pending_bytes) or 0) > 0) or rolled
+	if delta_total > 0 or baseline_changed or rolled or (force_flush and has_unflushed) or (not nixio_fs.stat(USAGE_RAM_FILE) and (delta_total > 0 or #wans > 0)) then
+		if not write_file_atomic(USAGE_RAM_FILE, encode_json(db)) then
+			persist_ok = false
+		end
 	end
-	if force_flush or rolled or (now - last_fl >= 1800 and (db.pending_bytes or 0) >= 5242880) then
+	if (force_flush and has_unflushed) or rolled or (now - last_fl >= 1800 and (db.pending_bytes or 0) >= 5242880) then
+		local prev_fl = db.last_flash_ts
+		local prev_pb = db.pending_bytes
 		db.last_flash_ts = now
 		db.pending_bytes = 0
-		write_file_atomic(USAGE_RAM_FILE, encode_json(db))
-		write_file_atomic(USAGE_FLASH_FILE, encode_json(db))
+		if write_file_atomic(USAGE_FLASH_FILE, encode_json(db)) then
+			if not write_file_atomic(USAGE_RAM_FILE, encode_json(db)) then
+				persist_ok = false
+			end
+		else
+			db.last_flash_ts = prev_fl
+			db.pending_bytes = prev_pb
+			persist_ok = false
+		end
 	end
 	end)
-	return sample_ms
+	if not lock_ok then
+		persist_ok = false
+	end
+	return sample_ms, persist_ok
+end
+
+local function read_fix_subnet_result()
+	local raw = read_file(RUN_DIR .. "/fix_subnet_result")
+	if not raw or raw == "" then
+		return { state = "idle", applied = false }
+	end
+	local kv = {}
+	for line in raw:gmatch("[^\r\n]+") do
+		for k, v in line:gmatch("([A-Za-z0-9_]+)=([^%s]*)") do
+			kv[k] = v
+		end
+	end
+	local net_rc = tonumber(kv.net)
+	local dm_rc = tonumber(kv.dm)
+	local wake_rc = tonumber(kv.wake)
+	local state = kv.state
+	if not state or state == "" then
+		if net_rc ~= nil and dm_rc ~= nil and wake_rc ~= nil then
+			state = (net_rc == 0 and dm_rc == 0 and wake_rc == 0) and "ok" or "error"
+		else
+			state = "unknown"
+		end
+	end
+	return {
+		req_id = kv.req_id or "",
+		state = state,
+		applied = (state == "ok"),
+		target_ip = kv.target_ip or "",
+		net_rc = net_rc,
+		dm_rc = dm_rc,
+		wake_rc = wake_rc
+	}
 end
 
 local function handle_status()
@@ -691,6 +910,7 @@ local function handle_status()
 			wifi_uplinks = (#wifi_uplinks > 0) and wifi_uplinks or EMPTY_ARR
 		},
 		link_warnings = collect_link_warnings(),
+		fix_subnet_result = read_fix_subnet_result(),
 		logs = logs
 	}
 	if sample_ms ~= nil then resp.sample_ms = sample_ms end
@@ -867,6 +1087,7 @@ local function handle_net_matrix()
 				local rfd, wfd = nixio.pipe()
 				local pid = rfd and nixio.fork() or nil
 				if pid == 0 then
+					if GATE_HOLD_FD then pcall(function() GATE_HOLD_FD:close() end) end
 					rfd:close()
 					nixio.dup(wfd, nixio.stdout)
 					local dn = nixio.open("/dev/null", "w")
@@ -946,6 +1167,7 @@ local function handle_benchmark_wans()
 				local rfd, wfd = nixio.pipe()
 				local pid = rfd and nixio.fork() or nil
 				if pid == 0 then
+					if GATE_HOLD_FD then pcall(function() GATE_HOLD_FD:close() end) end
 					rfd:close()
 					nixio.dup(wfd, nixio.stdout)
 					local dn = nixio.open("/dev/null", "w")
@@ -1072,8 +1294,10 @@ local function handle_toggle(req)
 		else
 			exec_argv("/etc/init.d/doanduy_mwan", { "disable" })
 			local ok = exec_argv("/etc/init.d/doanduy_mwan", { "stop" })
-			if not ok then
-				return { success = false, message = "Đã tắt UCI nhưng dừng dịch vụ gặp lỗi!" }
+			local cok = exec_argv("/usr/bin/doanduy_mwan", { "cleanup" })
+			local pending = (nixio_fs.stat(RUN_DIR .. "/cleanup_pending") ~= nil)
+			if not ok or not cok or pending then
+				return { success = false, enabled = false, cleanup_pending = true, message = "Đã tắt UCI nhưng dọn dẹp luật kernel/nftables Multi-WAN chưa hoàn tất — vui lòng thử lại!" }
 			end
 			return { success = true, enabled = false, message = "Đã TẮT Gộp Băng Thông và dọn sạch bảng định tuyến!" }
 		end
@@ -1167,7 +1391,10 @@ local function handle_set_config(req)
 	return with_rpcd_lock(function()
 		local prev_st = read_json_file(STATUS_FILE)
 		local prev_seq = (type(prev_st) == "table" and tonumber(prev_st.apply_seq)) or 0
-		local ok_all = uci_set("doanduy_mwan.main=mwan")
+		local prev_inst = (type(prev_st) == "table" and tostring(prev_st.instance_id or "")) or ""
+		math.randomseed(os.time() + nixio.getpid())
+		local target_gen = tostring(os.time()) .. "_" .. tostring(nixio.getpid()) .. "_" .. tostring(math.random(10000, 99999))
+		local ok_all = uci_set("doanduy_mwan.main=mwan") and uci_set("doanduy_mwan.main.config_gen=" .. target_gen)
 		if ok_all and req.mode ~= nil and req.mode ~= "" then ok_all = uci_set("doanduy_mwan.main.mode=" .. req.mode) end
 		if ok_all and req.weight_mode ~= nil and req.weight_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.weight_mode=" .. req.weight_mode) end
 		if ok_all and req.allow_wg_wans ~= nil and req.allow_wg_wans ~= "" then ok_all = uci_set("doanduy_mwan.main.allow_wg_wans=" .. req.allow_wg_wans) end
@@ -1212,10 +1439,10 @@ local function handle_set_config(req)
 			if not ok then
 				return { success = false, message = "Đã lưu UCI nhưng gửi lệnh nạp lại daemon thất bại!" }
 			end
-			-- Wait synchronously until daemon increments apply_seq with policy_ok=true!
-			local applied = wait_daemon_applied(prev_seq, req.mode, 8000)
+			-- Wait synchronously until daemon applies target_gen (handles both SIGHUP reload & fallback restart!)
+			local applied = wait_daemon_applied(prev_inst, prev_seq, target_gen, req.mode, 10000, req.ipv6_mode)
 			if not applied then
-				return { success = false, message = "Đã gửi reload nhưng daemon chưa xác nhận áp dụng kịp trong 8 giây!" }
+				return { success = false, message = "Đã gửi reload nhưng daemon chưa xác nhận áp dụng kịp trong 10 giây (hoặc áp dụng IPv6/nftables lỗi)!" }
 			end
 		end
 		return { success = true, applied = true, message = "Đã lưu cấu hình và áp dụng thành công!" }
@@ -1524,32 +1751,212 @@ local function handle_fix_subnet(req)
 			local alt = (ok_alt and trim(alt_out) ~= "") and (" Gợi ý an toàn: " .. trim(alt_out)) or ""
 			return { success = false, message = "IP " .. new_ip .. " vẫn trùng dải với 1 WAN đang kết nối!" .. alt }
 		end
-		local cur_ip = uci_get("network.lan.ipaddr")
-		local ok_s = uci_set("network.lan.ipaddr=" .. new_ip) and uci_set("network.lan.netmask=255.255.255.0")
-		if ok_s and uci_get("network.lan_rescue") ~= "" then
+		-- Isolated transactional commit on committed /etc/config/network (ZERO shared /tmp/.uci/network commit or revert!)
+		local cur_ip_list, cur_ip_is_list = uci_tx_read_committed_list("network", "lan.ipaddr")
+		local cur_ip = cur_ip_list[1] or ""
+		local cur_ip_was_empty = (cur_ip == "")
+		if cur_ip == "" then
+			local raw_live_ip = uci_get("network.lan.ipaddr")
+			for tok in trim(raw_live_ip):gmatch("%S+") do
+				cur_ip_list[#cur_ip_list + 1] = tok
+			end
+			cur_ip = cur_ip_list[1] or ""
+		end
+		local cur_mask = uci_tx_read_committed("network", "lan.netmask")
+		local has_rescue = (uci_tx_read_committed("network", "lan_rescue") ~= "")
+		local cur_rescue_ip = has_rescue and uci_tx_read_committed("network", "lan_rescue.ipaddr") or ""
+		local cur_rescue_mask = has_rescue and uci_tx_read_committed("network", "lan_rescue.netmask") or ""
+		local prev_managed_ip = uci_tx_read_committed("doanduy_mwan", "main.managed_lan_ip")
+		local prev_shifted_from = uci_tx_read_committed("doanduy_mwan", "main.lan_shifted_from")
+
+		local function sh_sq(s)
+			return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+		end
+		local net_fwd_preflight = '_f_ip=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.ipaddr" 2>/dev/null || true); ' ..
+			'_f_nm=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.netmask" 2>/dev/null || true); ' ..
+			'_f_lr=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan_rescue" 2>/dev/null || true); ' ..
+			'_f_rip=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan_rescue.ipaddr" 2>/dev/null || true); ' ..
+			'_f_rnm=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan_rescue.netmask" 2>/dev/null || true); ' ..
+			'[ "$_f_nm" = ' .. sh_sq(cur_mask) .. ' ] && ' ..
+			(cur_ip_was_empty and '[ -z "$_f_ip" ]' or ('[ "$_f_ip" = ' .. sh_sq(table.concat(cur_ip_list, " ")) .. ' ]')) ..
+			(has_rescue and (' && [ -n "$_f_lr" ] && [ "$_f_rip" = ' .. sh_sq(cur_rescue_ip) .. ' ] && [ "$_f_rnm" = ' .. sh_sq(cur_rescue_mask) .. ' ]') or ' && [ -z "$_f_lr" ]') ..
+			' || return 20'
+
+		local function build_net_rb_ops()
+			local rb = {}
+			if (#cur_ip_list > 1) or (cur_ip_is_list and #cur_ip_list > 0) then
+				rb[#rb + 1] = "delete lan.ipaddr"
+				for _, ip_tok in ipairs(cur_ip_list) do
+					rb[#rb + 1] = "add_list lan.ipaddr=" .. ip_tok
+				end
+			elseif cur_ip ~= "" then
+				rb[#rb + 1] = "set lan.ipaddr=" .. cur_ip
+			else
+				rb[#rb + 1] = "delete lan.ipaddr"
+			end
+			if cur_mask ~= "" then rb[#rb + 1] = "set lan.netmask=" .. cur_mask else rb[#rb + 1] = "delete lan.netmask" end
+			if has_rescue then
+				if cur_rescue_ip ~= "" then rb[#rb + 1] = "set lan_rescue.ipaddr=" .. cur_rescue_ip else rb[#rb + 1] = "delete lan_rescue.ipaddr" end
+				if cur_rescue_mask ~= "" then rb[#rb + 1] = "set lan_rescue.netmask=" .. cur_rescue_mask else rb[#rb + 1] = "delete lan_rescue.netmask" end
+			end
+			return rb
+		end
+
+		local function build_mwan_rb_ops()
+			local rb = {}
+			if prev_managed_ip ~= "" then rb[#rb + 1] = "set main.managed_lan_ip=" .. prev_managed_ip else rb[#rb + 1] = "delete main.managed_lan_ip" end
+			if prev_shifted_from ~= "" then rb[#rb + 1] = "set main.lan_shifted_from=" .. prev_shifted_from else rb[#rb + 1] = "delete main.lan_shifted_from" end
+			return rb
+		end
+
+		local _uuid_f = io.open("/proc/sys/kernel/random/uuid", "r")
+		local req_id = ""
+		if _uuid_f then
+			req_id = tostring(_uuid_f:read("*l") or ""):gsub("[^A-Za-z0-9_]", "")
+			_uuid_f:close()
+		end
+		if req_id == "" then
+			local _up_f = io.open("/proc/uptime", "r")
+			local _up_s = _up_f and tostring(_up_f:read("*l") or ""):gsub("[^0-9]", "") or ""
+			if _up_f then _up_f:close() end
+			local _pid = nixio and nixio.getpid and tostring(nixio.getpid()) or "0"
+			math.randomseed(tonumber(os.time()) + tonumber(_pid) * 131 + tonumber(_up_s:sub(-5) or 0))
+			req_id = tostring(os.time()) .. "_" .. _pid .. "_" .. tostring(math.random(100000, 999999))
+		end
+		local net_rb_preflight = '_c_ip=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.ipaddr" 2>/dev/null || true); ' ..
+			'_c_nm=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.netmask" 2>/dev/null || true); ' ..
+			'_c_rip=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan_rescue.ipaddr" 2>/dev/null || true); ' ..
+			'_c_rnm=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan_rescue.netmask" 2>/dev/null || true); ' ..
+			'[ "$_c_ip" = "' .. new_ip .. '" ] && [ "$_c_nm" = "255.255.255.0" ]' ..
+			(has_rescue and (' && [ "$_c_rip" = "' .. a .. '.' .. b .. '.' .. c .. '.254" ] && [ "$_c_rnm" = "255.255.255.0" ]') or '') ..
+			' || return 20'
+		local net_ops = {
+			"set lan.ipaddr=" .. new_ip,
+			"set lan.netmask=255.255.255.0"
+		}
+		if has_rescue then
 			local pfx = a .. "." .. b .. "." .. c
-			ok_s = uci_set("network.lan_rescue.ipaddr=" .. pfx .. ".254") and uci_set("network.lan_rescue.netmask=255.255.255.0")
+			net_ops[#net_ops + 1] = "set lan_rescue.ipaddr=" .. pfx .. ".254"
+			net_ops[#net_ops + 1] = "set lan_rescue.netmask=255.255.255.0"
 		end
-		if not ok_s or not uci_commit("network") then
-			uci_revert("network")
-			return { success = false, message = "Lỗi ghi UCI /etc/config/network!" }
+		local nrc = uci_tx_commit_pkg("network", net_ops, false, net_fwd_preflight)
+		if nrc ~= 0 and nrc ~= 3 then
+			if nrc == 20 then
+				return { success = false, message = "Cấu hình LAN vừa thay đổi từ phiên khác trước khi ghi — vui lòng tải lại và thử lại!" }
+			end
+			if nrc == 4 then
+				local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
+				local rb_ok = (rb_nrc == 0 or rb_nrc == 3)
+				local rb_reload = false
+				if not rb_ok and rb_nrc ~= 20 then
+					rb_reload = spawn_bg_argv("/bin/sh", { "-c", "sleep 1; /etc/init.d/network reload >/dev/null 2>&1 || true; /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true" })
+				end
+				return {
+					success = false,
+					rollback_applied = rb_ok,
+					reload_scheduled = rb_reload,
+					message = rb_ok
+						and "Lỗi xác minh ghi cấu hình /etc/config/network — đã hoàn tác địa chỉ LAN cũ!"
+						or (rb_nrc == 20 and "Cấu hình LAN đã được tiến trình khác thay đổi — giữ nguyên cấu hình mới!" or "Lỗi xác minh /etc/config/network và hoàn tác thất bại — đã kích hoạt nạp lại mạng để đồng bộ!")
+				}
+			end
+			local delta_st = nixio_fs.stat("/tmp/.uci/network")
+			if nrc == 1 and delta_st and (tonumber(delta_st.size) or 0) > 0 then
+				return { success = false, message = "Đang có thay đổi UCI chưa lưu/hoàn tác trong /tmp/.uci/network trùng với cấu hình LAN — vui lòng Lưu & Áp dụng hoặc Hoàn tác trên LuCI trước khi đổi IP LAN!" }
+			end
+			return { success = false, message = "Lỗi ghi giao dịch cô lập UCI /etc/config/network (chưa ảnh hưởng các thay đổi đang chờ khác)!" }
 		end
-		uci_set("doanduy_mwan.main=mwan")
-		uci_set("doanduy_mwan.main.managed_lan_ip=" .. new_ip)
+		local mwan_ops = {
+			"set main=mwan",
+			"set main.managed_lan_ip=" .. new_ip
+		}
 		if cur_ip ~= "" and cur_ip ~= new_ip then
-			uci_set("doanduy_mwan.main.lan_shifted_from=" .. cur_ip)
+			mwan_ops[#mwan_ops + 1] = "set main.lan_shifted_from=" .. cur_ip
 		end
-		uci_commit("doanduy_mwan")
+		local worker_cmd = "sleep 2; " ..
+			"_net_rc=0; /etc/init.d/network reload >/dev/null 2>&1 || _net_rc=$?; " ..
+			"sleep 2; " ..
+			"_dm_rc=0; " ..
+			"( mkdir -p /var/lock 2>/dev/null || true; " ..
+			"if command -v flock >/dev/null 2>&1; then " ..
+			"{ command exec 7>/var/lock/doanduy_dnsmasq.lock; } 2>/dev/null || exit 1; " ..
+			"_i=0; while ! flock -x -n 7 2>/dev/null; do _i=$((_i+1)); [ \"$_i\" -ge 50 ] && exit 1; usleep 200000 2>/dev/null || sleep 1; done; " ..
+			"fi; " ..
+			"[ -f /tmp/doanduy_mesh_node_paused ] && exit 0; " ..
+			"[ -f /etc/config/doanduy_mesh_saved_svc ] && exit 0; " ..
+			"[ \"$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \\r\\n')\" = 'l2_node' ] && exit 0; " ..
+			"[ \"$(uci -q get dhcp.lan.ignore 2>/dev/null)\" = '1' ] && exit 0; " ..
+			"if [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enabled 2>/dev/null; then " ..
+			"/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&-; fi ) || _dm_rc=$?; " ..
+			"_wk_rc=0; " ..
+			"if [ \"$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)\" = '1' ] || [ -f /var/run/doanduy_mwan/daemon.pid ]; then " ..
+			"/usr/bin/doanduy_mwan wake >/dev/null 2>&1 || _wk_rc=$?; fi; " ..
+			"mkdir -p " .. RUN_DIR .. " /var/lock 2>/dev/null || true; " ..
+			"_st=ok; { [ \"$_net_rc\" -ne 0 ] || [ \"$_dm_rc\" -ne 0 ] || [ \"$_wk_rc\" -ne 0 ]; } && _st=error; " ..
+			"_rf=" .. RUN_DIR .. "/fix_subnet_result; _rid='" .. req_id .. "'; " ..
+			"( flock -x 6 2>/dev/null || exit 1; " ..
+			"if [ ! -f \"$_rf\" ] || grep -Fqx \"req_id=${_rid}\" \"$_rf\" 2>/dev/null; then " ..
+			"_rtmp=" .. RUN_DIR .. "/fix_subnet_result.tmp.$$; " ..
+			"if ! { printf 'req_id=%s\\nstate=%s\\ntarget_ip=" .. new_ip .. "\\nnet=%s\\ndm=%s\\nwake=%s\\n' \"$_rid\" \"$_st\" \"$_net_rc\" \"$_dm_rc\" \"$_wk_rc\" > \"$_rtmp\" 2>/dev/null && mv -f \"$_rtmp\" \"$_rf\" 2>/dev/null; }; then " ..
+			"rm -f \"$_rtmp\" 2>/dev/null || true; exit 1; fi; " ..
+			"fi ) 6>/var/lock/doanduy_fix_subnet.lock || logger -t doanduy_mwan -p daemon.err \"fix_subnet worker failed persisting result for req_id=${_rid}\" 2>/dev/null || true"
+		local _exp_sf = (cur_ip ~= "" and cur_ip ~= new_ip) and cur_ip or prev_shifted_from
+		local mwan_fwd_preflight = '_f_mw=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.managed_lan_ip" 2>/dev/null || true); ' ..
+			'_f_sf=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.lan_shifted_from" 2>/dev/null || true); ' ..
+			'[ "$_f_mw" = ' .. sh_sq(prev_managed_ip) .. ' ] && [ "$_f_sf" = ' .. sh_sq(prev_shifted_from) .. ' ] || return 20'
+		local mwan_rb_preflight = '_c_mw=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.managed_lan_ip" 2>/dev/null || true); ' ..
+			'_c_sf=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.lan_shifted_from" 2>/dev/null || true); ' ..
+			'[ "$_c_mw" = "' .. new_ip .. '" ] && [ "$_c_sf" = "' .. _exp_sf .. '" ] || return 20'
+		local mrc = uci_tx_commit_pkg("doanduy_mwan", mwan_ops, true, mwan_fwd_preflight)
+		if mrc ~= 0 and mrc ~= 3 then
+			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
+			if mrc == 4 then
+				uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
+			end
+			if rb_nrc == 0 or rb_nrc == 3 or rb_nrc == 20 then
+				return { success = false, rollback_applied = (rb_nrc == 0 or rb_nrc == 3), message = (rb_nrc == 20) and "Lỗi ghi doanduy_mwan nhưng phát hiện thay đổi LAN khác — giữ nguyên thay đổi mới!" or "Lỗi ghi cấu hình doanduy_mwan khi lưu IP LAN mới — đã hoàn tác địa chỉ LAN cũ!" }
+			end
+			write_fix_subnet_result_locked("req_id=" .. req_id .. "\nstate=pending\ntarget_ip=" .. new_ip .. "\n")
+			local rb_launched = spawn_bg_argv("/bin/sh", { "-c", worker_cmd })
+			return {
+				success = false,
+				req_id = req_id,
+				rollback_applied = false,
+				reload_scheduled = rb_launched,
+				message = "Lỗi ghi cấu hình doanduy_mwan và không thể hoàn tác network; đã kích hoạt nạp lại cấu hình mạng!"
+			}
+		end
 		-- Single serialized delayed reload so HTTP 200 JSON reaches browser cleanly BEFORE IP changes!
-		spawn_bg_argv("/bin/sh", { "-c", "sleep 2; /etc/init.d/network reload >/dev/null 2>&1; sleep 2; /etc/init.d/dnsmasq restart >/dev/null 2>&1; /usr/bin/doanduy_mwan wake >/dev/null 2>&1" })
+		if not write_fix_subnet_result_locked("req_id=" .. req_id .. "\nstate=pending\ntarget_ip=" .. new_ip .. "\n") then
+			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
+			local rb_mrc = uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
+			local rb_ok = (rb_nrc == 0 or rb_nrc == 3) and (rb_mrc == 0 or rb_mrc == 3)
+			return { success = false, req_id = req_id, rollback_applied = rb_ok, message = "Không thể lưu trạng thái tác vụ đổi IP LAN" .. (rb_ok and " — đã hoàn tác IP LAN cũ!" or " — hoàn tác cấu hình thất bại!") }
+		end
+		local launched = spawn_bg_argv("/bin/sh", { "-c", worker_cmd })
+		if not launched then
+			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
+			local rb_mrc = uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
+			local rb_ok = (rb_nrc == 0 or rb_nrc == 3) and (rb_mrc == 0 or rb_mrc == 3)
+			write_fix_subnet_result_locked("req_id=" .. req_id .. "\nstate=error\ntarget_ip=" .. new_ip .. "\n")
+			return { success = false, req_id = req_id, rollback_applied = rb_ok, message = "Đã không thể khởi chạy tiến trình nạp lại mạng" .. (rb_ok and " — đã hoàn tác IP LAN cũ!" or " — hoàn tác cấu hình thất bại!") }
+		end
 		return {
 			success = true,
+			req_id = req_id,
 			async_reload = true,
+			worker_launched = true,
 			new_ip = new_ip,
 			redirect_url = "http://" .. new_ip .. "/cgi-bin/luci/admin/modem/control",
 			message = "Đã lưu IP LAN mới " .. new_ip .. " và tự động nạp lại mạng sau 2 giây. Trình duyệt sẽ chuyển sang địa chỉ mới sau 6 giây (nếu dùng máy tính hãy kết nối lại Wi-Fi/DHCP)."
 		}
 	end)
+end
+
+local function handle_fix_subnet_status()
+	local r = read_fix_subnet_result()
+	r.success = true
+	return r
 end
 
 local function handle_access_list()
@@ -1620,6 +2027,7 @@ if cmd == "list" then
 		scanWifi = {},
 		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string", channel = "string" },
 		fixSubnet = { new_lan_ip = "string" },
+		fixSubnetStatus = {},
 		accessList = {},
 		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" },
 		diagBundle = {},
@@ -1631,40 +2039,57 @@ if cmd == "list" then
 elseif cmd == "usage_tick" or cmd == "usage_flush" then
 	local st = read_json_file(STATUS_FILE)
 	local wans = (type(st) == "table" and st.running == true and type(st.wans) == "table" and #st.wans > 0) and st.wans or discover_preview_wans()
-	if type(wans) == "table" and #wans > 0 then
-		sample_usage(wans, cmd == "usage_flush")
+	if cmd == "usage_flush" or (type(wans) == "table" and #wans > 0) then
+		local _, ok = sample_usage((type(wans) == "table") and wans or EMPTY_ARR, cmd == "usage_flush")
+		if cmd == "usage_flush" and not ok then
+			os.exit(1)
+		end
 	end
 elseif cmd == "call" then
+	if not rpcd_gate_enter() then
+		json_out({ success = false, code = "rpcd_refresh_in_progress", retry = true, message = "Hệ thống đang cập nhật dịch vụ RPCD, vui lòng thử lại sau vài giây!" })
+		os.exit(0)
+	end
 	local method = arg[2]
 	local raw = io.read("*a") or ""
 	local req = (trim(raw) ~= "") and cjson.decode(raw) or {}
-	if method == "status" then
-		json_out(handle_status())
-	elseif method == "toggle" then
-		json_out(handle_toggle(req))
-	elseif method == "setConfig" then
-		json_out(handle_set_config(req))
-	elseif method == "scanWifi" then
-		json_out(handle_scan_wifi())
-	elseif method == "setWifiUplink" then
-		json_out(handle_set_wifi_uplink(req))
-	elseif method == "fixSubnet" then
-		json_out(handle_fix_subnet(req))
-	elseif method == "accessList" then
-		json_out(handle_access_list())
-	elseif method == "accessSet" then
-		json_out(handle_access_set(req))
-	elseif method == "diagBundle" then
-		json_out(handle_diag_bundle())
-	elseif method == "netMatrix" then
-		json_out(handle_net_matrix())
-	elseif method == "benchmarkWans" then
-		json_out(handle_benchmark_wans())
-	elseif method == "setUsageLimit" then
-		json_out(handle_set_usage_limit(req))
-	elseif method == "resetUsage" then
-		json_out(handle_reset_usage(req))
+	local call_ok, call_res = pcall(function()
+		if method == "status" then
+			return handle_status()
+		elseif method == "toggle" then
+			return handle_toggle(req)
+		elseif method == "setConfig" then
+			return handle_set_config(req)
+		elseif method == "scanWifi" then
+			return handle_scan_wifi()
+		elseif method == "setWifiUplink" then
+			return handle_set_wifi_uplink(req)
+		elseif method == "fixSubnet" then
+			return handle_fix_subnet(req)
+		elseif method == "fixSubnetStatus" then
+			return handle_fix_subnet_status()
+		elseif method == "accessList" then
+			return handle_access_list()
+		elseif method == "accessSet" then
+			return handle_access_set(req)
+		elseif method == "diagBundle" then
+			return handle_diag_bundle()
+		elseif method == "netMatrix" then
+			return handle_net_matrix()
+		elseif method == "benchmarkWans" then
+			return handle_benchmark_wans()
+		elseif method == "setUsageLimit" then
+			return handle_set_usage_limit(req)
+		elseif method == "resetUsage" then
+			return handle_reset_usage(req)
+		else
+			return { success = false, message = "Unknown method" }
+		end
+	end)
+	-- Keep admission gate held across JSON stdout write & flush until process exit (NEVER release before stdout flush!)
+	if call_ok then
+		json_out(call_res)
 	else
-		json_out({ success = false, message = "Unknown method" })
+		json_out({ success = false, message = "Lỗi xử lý RPCD: " .. tostring(call_res) })
 	end
 end

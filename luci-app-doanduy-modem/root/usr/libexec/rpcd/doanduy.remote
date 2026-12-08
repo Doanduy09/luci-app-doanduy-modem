@@ -2,6 +2,9 @@
 # [VERIFIED-GOLDEN: part4-rpcd-remote | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Universal Remote Access (Tailscale, Safe WAN Port, Tunnel) RPCD Backend
 . "${DOANDUY_JSHN_SH:-/usr/share/libubox/jshn.sh}"
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../../lib/doanduy_uci_tx.sh"; do
+	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
 
 VAULT_FILE="/etc/config/doanduy_vault"
 SECRETS_FILE="/etc/config/router_secrets.conf"
@@ -26,16 +29,983 @@ read_tailscale_key() {
 	done
 }
 
-wan_rule_info() {
-	local rname="$1" def_port="$2" en=0 target="" proto="" port=""
-	target=$(uci -q get "firewall.${rname}.target")
-	en=$(uci -q get "firewall.${rname}.enabled")
-	port=$(uci -q get "firewall.${rname}.dest_port")
-	if [ -n "$target" ] && [ "$target" = "ACCEPT" ] && [ "$en" != "0" ]; then
-		echo "1|${port:-$def_port}"
-	else
-		echo "0|${port:-$def_port}"
+# P2-02: Parse /proc/<pid>/stat starttime strictly AFTER last ')'
+proc_starttime_after_rparen() {
+	local _p="$1" _st=""
+	case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_p" -gt 1 ] && [ -r "/proc/${_p}/stat" ] || return 1
+	_st=$(sed 's/^.*)[[:space:]]*//' "/proc/${_p}/stat" 2>/dev/null | awk '{if (NF < 20 || $1 == "Z" || $20 !~ /^[0-9]+$/) exit 1; printf "%s", $20}')
+	[ -n "$_st" ] || return 1
+	printf '%s' "$_st"
+}
+
+proc_alive_identity() {
+	local _p="$1" _exp_st="${2:-}" _cur_st=""
+	_cur_st=$(proc_starttime_after_rparen "$_p") || return 1
+	[ -n "$_exp_st" ] || return 1
+	[ "$_cur_st" = "$_exp_st" ]
+}
+
+# N01 + N02 + Grok A5: Dedicated /usr/share/nftables.d/chain-pre/{input_wan,dstnat_wan}/95-doanduy-wan-<svc>.nft helpers + /var/run/doanduy/wan_open_<svc>.meta
+wan_nft_base_dir() {
+	printf '%s' "${DOANDUY_NFT_PRE_DIR:-/usr/share/nftables.d/chain-pre}"
+}
+
+wan_run_dir() {
+	printf '%s' "${DOANDUY_RUN_DIR:-/var/run/doanduy}"
+}
+
+wan_valid_comment() {
+	printf '%s' "$1" | grep -qE '^[A-Za-z0-9._:-]+$'
+}
+
+wan_valid_ipv4() {
+	printf '%s' "$1" | awk -F. 'BEGIN{ok=0} NR!=1||NF!=4{ok=0; exit 1} {for(i=1;i<=4;i++){if($i !~ /^[0-9]+$/ || $i+0<0 || $i+0>255){ok=0; exit 1}} ok=1} END{exit (ok ? 0 : 1)}'
+}
+
+wan_meta_path() {
+	printf '%s/wan_open_%s.meta' "$(wan_run_dir)" "$1"
+}
+
+wan_nft_paths() {
+	local svc="$1" base=""
+	base=$(wan_nft_base_dir)
+	printf '%s/input_wan/95-doanduy-wan-%s.nft|%s/dstnat/95-doanduy-wan-%s.nft|%s/dstnat_wan/95-doanduy-wan-%s.nft' "$base" "$svc" "$base" "$svc" "$base" "$svc"
+}
+
+# Resolve live/configured WAN ingress device names (never br-lan/lo/tailscale) so chain-pre/dstnat rules match WAN only!
+wan_resolve_ifnames() {
+	local _nft_dump="${1:-}" _ifaces="" _d="" _w="" _n="" _uci_nets="" _lan_dev=""
+	_lan_dev=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | tr -d ' \r\n' || true)
+	[ -n "$_lan_dev" ] || _lan_dev="br-lan"
+	if [ -z "$_nft_dump" ] && command -v nft >/dev/null 2>&1; then
+		_nft_dump=$(run_bounded 2 nft list table inet fw4 2>/dev/null || true)
 	fi
+	if [ -n "$_nft_dump" ]; then
+		_ifaces=$(printf '%s\n' "$_nft_dump" | awk '
+			/^[ \t]*chain[ \t]+(input|dstnat)[ \t]*\{/ { in_c = 1; next }
+			in_c && /^[ \t]*\}/ { in_c = 0; next }
+			in_c && /(jump|goto)[ \t]+(input_wan|dstnat_wan)([ \t;]|$)/ {
+				line = $0
+				sub(/comment[ \t]+"[^"]*"/, "", line)
+				if (match(line, /iifname[ \t]+\{[^}]+\}/)) {
+					blk = substr(line, RSTART, RLENGTH)
+					gsub(/iifname|\{|\}|"/, "", blk)
+					n = split(blk, a, /[, \t]+/)
+					for (i = 1; i <= n; i++) if (a[i] != "") print a[i]
+				} else if (match(line, /iifname[ \t]+"[^"]+"/)) {
+					blk = substr(line, RSTART, RLENGTH)
+					sub(/^iifname[ \t]+"/, "", blk); sub(/"$/, "", blk)
+					if (blk != "") print blk
+				}
+			}
+		' 2>/dev/null || true)
+	fi
+	if [ -z "$_ifaces" ]; then
+		local _uci_all="" _fw_uci_rc=0 _other_devs=" " _other_tokens="" _def_dev="" _on="" _od="" _uci_net_all="" _net_uci_rc=0
+		_uci_all=$(uci -q show firewall 2>/dev/null) || _fw_uci_rc=$?
+		[ "$_fw_uci_rc" -ne 0 ] && _uci_all=""
+		_uci_nets=$(printf '%s\n' "$_uci_all" | awk -F= '
+			/=zone$/ { is_zone[$1]=1; next }
+			/\.name='\''?wan'\''?$/ { z=$1; sub(/\.name$/,"",z); wan_z[z]=1 }
+			/\.network=/ {
+				z=$1; sub(/\.network$/,"",z)
+				v=$2; gsub(/[\x27"]/, "", v)
+				n = split(v, a, /[ \t]+/)
+				for (i = 1; i <= n; i++) if (a[i] != "") net_refs[z] = (net_refs[z] ? net_refs[z] " " : "") "NET:" a[i]
+			}
+			/\.device=/ {
+				z=$1; sub(/\.device$/,"",z)
+				v=$2; gsub(/[\x27"]/, "", v)
+				n = split(v, a, /[ \t]+/)
+				for (i = 1; i <= n; i++) if (a[i] != "") dev_refs[z] = (dev_refs[z] ? dev_refs[z] " " : "") "DEV:" a[i]
+			}
+			END {
+				for (z in wan_z) {
+					if (!(z in is_zone)) continue
+					if (net_refs[z] != "") {
+						n = split(net_refs[z], a, /[ \t]+/)
+						for (i = 1; i <= n; i++) if (a[i] != "") print a[i]
+					}
+					if (dev_refs[z] != "") {
+						n = split(dev_refs[z], a, /[ \t]+/)
+						for (i = 1; i <= n; i++) if (a[i] != "") print a[i]
+					}
+				}
+			}
+		' 2>/dev/null || true)
+		for _entry in $_uci_nets; do
+			case "$_entry" in
+				DEV:*)
+					_d="${_entry#DEV:}"
+					[ -n "$_d" ] && _ifaces="${_ifaces} ${_d}"
+					;;
+				NET:*)
+					_n="${_entry#NET:}"
+					_d=$(ubus call "network.interface.${_n}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | tr -d ' \r\n' || true)
+					[ -z "$_d" ] && _d=$(ubus call "network.interface.${_n}" status 2>/dev/null | jsonfilter -e '@.device' 2>/dev/null | tr -d ' \r\n' || true)
+					[ -z "$_d" ] && _d=$(uci -q get "network.${_n}.device" 2>/dev/null | tr -d ' \r\n' || true)
+					[ -z "$_d" ] && _d=$(uci -q get "network.${_n}.ifname" 2>/dev/null | tr -d ' \r\n' || true)
+					[ -n "$_d" ] && _ifaces="${_ifaces} ${_d}"
+					;;
+			esac
+		done
+	fi
+	local _out="" _seen=" "
+	for _w in $_ifaces; do
+		case "$_w" in
+			""|"$_lan_dev"|br-lan|lo|tailscale*|wg*|tun*|tap*|docker*|veth*) continue ;;
+		esac
+		printf '%s' "$_w" | grep -qE '^[A-Za-z0-9._-]+$' || continue
+		case "$_seen" in
+			*" $_w "*) continue ;;
+		esac
+		_seen="${_seen}${_w} "
+		_out="${_out:+${_out} }$_w"
+	done
+	printf '%s' "$_out"
+}
+
+wan_nft_has_uncond_input_wan() {
+	local _nft_dump="${1:-}"
+	[ -n "$_nft_dump" ] || return 1
+	printf '%s\n' "$_nft_dump" | awk '
+		/^[ \t]*chain[ \t]+input[ \t]*\{/ { in_c = 1; next }
+		in_c && /^[ \t]*\}/ { in_c = 0; next }
+		in_c && /(jump|goto)[ \t]+input_wan([ \t;]|$)/ {
+			line = $0
+			sub(/comment[ \t]+"[^"]*"/, "", line)
+			if (line !~ /iifname/) { found = 1; exit 0 }
+		}
+		END { exit (found ? 0 : 1) }
+	' 2>/dev/null
+}
+
+# N01: Update legacy /etc/config/firewall section IN PLACE under flock on the open target FD (never swap inode while libuci waits on old inode!)
+fw_locked_inplace_uci_apply() {
+	local _ops_file="$1"
+	local _cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+	local _lock_dir="${DOANDUY_UCI_LOCK_DIR:-/var/lock}"
+	local _raw="${_cfg_dir}/firewall"
+	local _lock_file="${_lock_dir}/doanduy_uci_firewall.lock"
+	[ -r "$_ops_file" ] || return 1
+	[ -e "$_raw" ] || [ -L "$_raw" ] || return 0
+	mkdir -p "$_lock_dir" 2>/dev/null || return 1
+	(
+		umask 077
+		if command -v flock >/dev/null 2>&1; then
+			{ command exec 9>"$_lock_file"; } 2>/dev/null || exit 1
+			doanduy_flock_wait_fd 9 x 60 || exit 1
+		fi
+		_cas=0
+		while [ "$_cas" -lt 10 ]; do
+			_cas=$((_cas + 1))
+			_target=$(doanduy_uci_canon_target "$_raw") || exit 1
+			[ -f "$_target" ] && [ -r "$_target" ] && [ -w "$_target" ] || exit 1
+			_tdir=$(dirname "$_target")
+			if doanduy_uci_has_live_libuci_tmp "$_cfg_dir" "firewall" "$_tdir"; then
+				usleep 100000 2>/dev/null || sleep 1
+				continue
+			fi
+			if command -v flock >/dev/null 2>&1; then
+				if ! { command exec 5<>"$_target"; } 2>/dev/null; then
+					usleep 100000 2>/dev/null || sleep 1
+					continue
+				fi
+				if ! doanduy_flock_wait_fd 5 x 20; then
+					{ command exec 5<&-; } 2>/dev/null || true
+					usleep 100000 2>/dev/null || sleep 1
+					continue
+				fi
+				_fd_id=$(doanduy_uci_stat_devino /proc/self/fd/5) || { { command exec 5<&-; } 2>/dev/null || true; usleep 100000 2>/dev/null || sleep 1; continue; }
+				_tg_id=$(doanduy_uci_stat_devino "$_target") || { { command exec 5<&-; } 2>/dev/null || true; usleep 100000 2>/dev/null || sleep 1; continue; }
+				if [ "$_fd_id" != "$_tg_id" ] || doanduy_uci_has_live_libuci_tmp "$_cfg_dir" "firewall" "$_tdir"; then
+					{ command exec 5<&-; } 2>/dev/null || true
+					usleep 100000 2>/dev/null || sleep 1
+					continue
+				fi
+			fi
+			_tx=$(mktemp -d /tmp/dd_fw_ip.XXXXXX 2>/dev/null || true)
+			[ -n "$_tx" ] && [ -d "$_tx" ] || { { command exec 5<&-; } 2>/dev/null || true; exit 1; }
+			mkdir -p "${_tx}/cfg" "${_tx}/delta" 2>/dev/null || { rm -rf "$_tx"; { command exec 5<&-; } 2>/dev/null || true; exit 1; }
+			_txp="__tx_fw_ip_$$_${_cas}"
+			if ! cat "$_target" > "${_tx}/cfg/${_txp}" 2>/dev/null; then
+				rm -rf "$_tx"; { command exec 5<&-; } 2>/dev/null || true; exit 1
+			fi
+			_op_fail=0
+			while IFS= read -r _line || [ -n "$_line" ]; do
+				[ -n "$_line" ] || continue
+				_op="${_line%% *}"; _rest="${_line#* }"
+				case "$_op" in
+					set)
+						_k="${_rest%%=*}"; _v="${_rest#*=}"
+						uci -c "${_tx}/cfg" -t "${_tx}/delta" -q set "${_txp}.${_k}=${_v}" || { _op_fail=1; break; }
+						;;
+					add_list)
+						_k="${_rest%%=*}"; _v="${_rest#*=}"
+						uci -c "${_tx}/cfg" -t "${_tx}/delta" -q add_list "${_txp}.${_k}=${_v}" || { _op_fail=1; break; }
+						;;
+					delete)
+						uci -c "${_tx}/cfg" -t "${_tx}/delta" -q delete "${_txp}.${_rest}" 2>/dev/null || true
+						;;
+					*) _op_fail=1; break ;;
+				esac
+			done < "$_ops_file"
+			if [ "$_op_fail" -ne 0 ] || ! uci -c "${_tx}/cfg" -t "${_tx}/delta" -q commit "$_txp" 2>/dev/null; then
+				rm -rf "$_tx"; { command exec 5<&-; } 2>/dev/null || true; exit 1
+			fi
+			_wrote_ip=0
+			if command -v ucode >/dev/null 2>&1; then
+				ucode -e '
+					import { fdopen, readfile } from "fs";
+					let data = readfile(ARGV[0]);
+					if (data == null) exit(1);
+					let fp = fdopen(5, "r+");
+					if (!fp || type(fp.truncate) != "function") exit(2);
+					fp.seek(0);
+					fp.truncate(0);
+					if (fp.write(data) == null) exit(1);
+					fp.flush();
+					exit(0);
+				' "${_tx}/cfg/${_txp}" 2>/dev/null && _wrote_ip=1
+			fi
+			if [ "$_wrote_ip" != "1" ]; then
+				cat "${_tx}/cfg/${_txp}" > "$_target" 2>/dev/null || { rm -rf "$_tx"; { command exec 5<&-; } 2>/dev/null || true; exit 1; }
+			fi
+			doanduy_fsync_path "$_target" >/dev/null 2>&1 || true
+			doanduy_fsync_path "$_tdir" >/dev/null 2>&1 || true
+			rm -rf "$_tx"
+			{ command exec 5<&-; } 2>/dev/null || true
+			exit 0
+		done
+		exit 1
+	)
+}
+
+wan_write_file_0600_atomic() {
+	local dst="$1" body="$2" dir="" tmp=""
+	dir=$(dirname "$dst")
+	mkdir -p "$dir" 2>/dev/null || return 1
+	[ ! -L "$dst" ] || return 1
+	tmp=$( (umask 077; mktemp "${dir}/.dd_wan.XXXXXX") 2>/dev/null || true )
+	[ -n "$tmp" ] && [ -f "$tmp" ] || return 1
+	if ! (umask 077; printf '%s' "$body" > "$tmp" && chmod 600 "$tmp") 2>/dev/null; then
+		rm -f "$tmp" 2>/dev/null || true
+		return 1
+	fi
+	if type doanduy_fsync_path >/dev/null 2>&1; then
+		if ! doanduy_fsync_path "$tmp"; then
+			rm -f "$tmp" 2>/dev/null || true
+			return 1
+		fi
+	fi
+	if [ -d "$dst" ] && [ ! -L "$dst" ]; then
+		rm -rf "$dst" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+	fi
+	if [ -L "$dst" ]; then
+		rm -f "$dst" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+	fi
+	if ! mv -f "$tmp" "$dst" 2>/dev/null; then
+		rm -f "$tmp" 2>/dev/null || true
+		return 1
+	fi
+	if [ ! -f "$dst" ] || [ -L "$dst" ]; then
+		return 1
+	fi
+	if type doanduy_fsync_path >/dev/null 2>&1; then
+		doanduy_fsync_path "$dir"
+		case $? in
+			0|2) return 0 ;;
+			*) return 3 ;;
+		esac
+	fi
+	return 0
+}
+
+wan_unlink_and_fsync() {
+	local p="$1" dir=""
+	[ -e "$p" ] || [ -L "$p" ] || return 0
+	dir=$(dirname "$p")
+	rm -f "$p" 2>/dev/null || return 1
+	[ ! -e "$p" ] && [ ! -L "$p" ] || return 1
+	if type doanduy_fsync_path >/dev/null 2>&1 && [ -d "$dir" ]; then
+		doanduy_fsync_path "$dir"
+		case $? in
+			0|2) return 0 ;;
+			*) return 1 ;;
+		esac
+	fi
+	return 0
+}
+
+wan_meta_read() {
+	local svc="$1" mf="" raw="" cmt="" p="" cf="" md=""
+	mf=$(wan_meta_path "$svc")
+	[ -f "$mf" ] && [ ! -L "$mf" ] || return 1
+	raw=$(cat "$mf" 2>/dev/null || true)
+	[ -n "$raw" ] || return 1
+	cmt=$(printf '%s\n' "$raw" | awk -F= '$1=="COMMENT"{print $2; exit}' | tr -d '\r\n')
+	p=$(printf '%s\n' "$raw" | awk -F= '$1=="PORT"{print $2; exit}' | tr -cd '0-9')
+	cf=$(printf '%s\n' "$raw" | awk -F= '$1=="CLOSE_FAILED"{print $2; exit}' | tr -d '\r\n')
+	md=$(printf '%s\n' "$raw" | awk -F= '$1=="MODE"{print $2; exit}' | tr -d '\r\n')
+	printf '%s|%s|%s|%s\n' "$cmt" "$p" "$cf" "$md"
+	return 0
+}
+
+wan_nft_files_open_state() {
+	local svc="$1" pair="" f_in="" f_dn="" f_leg_dn="" _rest="" cmt="" p="" line="" line_in="" line_dn="" meta_st="" _md="" _mr="" _need_dnat=0
+	pair=$(wan_nft_paths "$svc")
+	f_in="${pair%%|*}"
+	_rest="${pair#*|}"
+	f_dn="${_rest%%|*}"
+	f_leg_dn="${_rest#*|}"
+	if meta_st=$(wan_meta_read "$svc" 2>/dev/null); then
+		_mr="${meta_st#*|}"
+		_mr="${_mr#*|}"
+		_mr="${_mr#*|}"
+		_md="${_mr%%|*}"
+	fi
+	if [ -f "$f_in" ] && [ ! -L "$f_in" ]; then
+		line_in=$(head -n 1 "$f_in" 2>/dev/null || true)
+	fi
+	if [ -f "$f_dn" ] && [ ! -L "$f_dn" ]; then
+		line_dn=$(head -n 1 "$f_dn" 2>/dev/null || true)
+	fi
+	if [ -z "$line_dn" ] && [ -f "$f_leg_dn" ] && [ ! -L "$f_leg_dn" ]; then
+		line_dn=$(head -n 1 "$f_leg_dn" 2>/dev/null || true)
+	fi
+	case "$_md" in
+		redirect|dnat_ip) _need_dnat=1 ;;
+	esac
+	[ -n "$line_dn" ] && _need_dnat=1
+	case "$line_in" in
+		*"ct status dnat"*) _need_dnat=1 ;;
+	esac
+	if [ "$_need_dnat" = "1" ]; then
+		[ -n "$line_in" ] && [ -n "$line_dn" ] || return 1
+		line="$line_dn"
+	else
+		[ -n "$line_in" ] || return 1
+		line="$line_in"
+	fi
+	cmt=$(printf '%s' "$line" | sed -n 's/.*comment "\([^"]*\)".*/\1/p' | head -n 1)
+	p=$(printf '%s' "$line" | sed -n 's/.*tcp dport \([0-9][0-9]*\).*/\1/p' | head -n 1)
+	printf '1|%s|%s\n' "$p" "$cmt"
+	return 0
+}
+
+wan_rule_info() {
+	local rname="$1" def_port="$2" svc="" nft_st="" meta_st="" en="" target="" port="" rlabel="" _snap_dir=""
+	case "$rname" in
+		doanduy_wan_luci) svc="luci" ;;
+		doanduy_wan_ssh)  svc="ssh" ;;
+	esac
+	if [ -n "$svc" ]; then
+		if nft_st=$(wan_nft_files_open_state "$svc"); then
+			printf '%s\n' "$nft_st"
+			return 0
+		fi
+		if meta_st=$(wan_meta_read "$svc"); then
+			rlabel="${meta_st%%|*}"
+			_mrest="${meta_st#*|}"
+			port="${_mrest%%|*}"
+			printf '0|%s|%s\n' "${port:-$def_port}" "$rlabel"
+			return 0
+		fi
+	fi
+	if type doanduy_uci_read_committed >/dev/null 2>&1 && { [ -e "${DOANDUY_UCI_CFG_DIR:-/etc/config}/firewall" ] || [ -L "${DOANDUY_UCI_CFG_DIR:-/etc/config}/firewall" ]; }; then
+		_snap_dir=$(mktemp -d /tmp/dd_fw_st.XXXXXX 2>/dev/null || true)
+		if [ -n "$_snap_dir" ] && [ -d "$_snap_dir" ]; then
+			mkdir -p "${_snap_dir}/cfg" "${_snap_dir}/delta" 2>/dev/null || true
+			if doanduy_uci_read_committed firewall "${_snap_dir}/cfg/__tx_fw_s" >/dev/null 2>&1; then
+				target=$(uci -c "${_snap_dir}/cfg" -t "${_snap_dir}/delta" -q get "__tx_fw_s.${rname}.target" 2>/dev/null || true)
+				en=$(uci -c "${_snap_dir}/cfg" -t "${_snap_dir}/delta" -q get "__tx_fw_s.${rname}.enabled" 2>/dev/null || true)
+				rlabel=$(uci -c "${_snap_dir}/cfg" -t "${_snap_dir}/delta" -q get "__tx_fw_s.${rname}.name" 2>/dev/null || true)
+				if [ "$target" = "DNAT" ]; then
+					port=$(uci -c "${_snap_dir}/cfg" -t "${_snap_dir}/delta" -q get "__tx_fw_s.${rname}.src_dport" 2>/dev/null || true)
+				else
+					port=$(uci -c "${_snap_dir}/cfg" -t "${_snap_dir}/delta" -q get "__tx_fw_s.${rname}.dest_port" 2>/dev/null || true)
+				fi
+				rm -rf "$_snap_dir" 2>/dev/null || true
+				if { [ "$target" = "ACCEPT" ] || [ "$target" = "DNAT" ]; } && [ "$en" != "0" ]; then
+					printf '1|%s|%s\n' "${port:-$def_port}" "$rlabel"
+				else
+					printf '0|%s|%s\n' "${port:-$def_port}" "$rlabel"
+				fi
+				return 0
+			fi
+			rm -rf "$_snap_dir" 2>/dev/null || true
+		fi
+	fi
+	target=$(uci -q get "firewall.${rname}.target" 2>/dev/null || true)
+	en=$(uci -q get "firewall.${rname}.enabled" 2>/dev/null || true)
+	rlabel=$(uci -q get "firewall.${rname}.name" 2>/dev/null || true)
+	if [ "$target" = "DNAT" ]; then
+		port=$(uci -q get "firewall.${rname}.src_dport" 2>/dev/null || true)
+	else
+		port=$(uci -q get "firewall.${rname}.dest_port" 2>/dev/null || true)
+	fi
+	if { [ "$target" = "ACCEPT" ] || [ "$target" = "DNAT" ]; } && [ "$en" != "0" ]; then
+		printf '1|%s|%s\n' "${port:-$def_port}" "$rlabel"
+	else
+		printf '0|%s|%s\n' "${port:-$def_port}" "$rlabel"
+	fi
+}
+
+# N11: Verify live nftables rules STRICTLY in reachable WAN chains (walking from hook input / hook prerouting via jump/goto outside comments; NEVER orphan chains!)
+nft_reachable_wan_match() {
+	local nft_dump="$1" mode="$2" cmt1="$3" cmt2="${4:-}" extp="${5:-}" dport="${6:-}" dip="${7:-}" ipv6_only="${8:-0}"
+	printf '%s\n' "$nft_dump" | awk \
+		-v mode="$mode" -v c1="$cmt1" -v c2="$cmt2" -v extp="$extp" -v dport="$dport" -v dip="$dip" -v ipv6_only="$ipv6_only" '
+		function trim(s) { gsub(/^[ \t\r\n]+|[ \t\r\n]+$/, "", s); return s }
+		function strip_comments(s, out, i, n, ch, inq, esc) {
+			out = ""; inq = 0; esc = 0; n = length(s)
+			for (i = 1; i <= n; i++) {
+				ch = substr(s, i, 1)
+				if (inq) {
+					if (esc) { esc = 0 }
+					else if (ch == "\\") { esc = 1 }
+					else if (ch == "\"") { inq = 0 }
+					continue
+				}
+				if (ch == "\"") { inq = 1; continue }
+				if (ch == "#") break
+				out = out ch
+			}
+			sub(/[ \t]+comment[ \t]+.*$/, "", out)
+			return out
+		}
+		function has_comment(line, c) {
+			if (c == "") return 0
+			return (index(line, "comment \"" c "\"") > 0 || index(line, "comment \"!fw4: " c "\"") > 0 || index(line, "comment " c " ") > 0 || line ~ ("comment " c "$"))
+		}
+		function has_any_cmt(line) {
+			return (has_comment(line, c1) || has_comment(line, c2))
+		}
+		function rule_af(s,    v4, v6) {
+			v4 = (s ~ /(^|[[:space:];{])meta[[:space:]]+nfproto[[:space:]]+ipv4([[:space:];}]|$)/ ||
+				s ~ /(^|[[:space:];{])meta[[:space:]]+nfproto[[:space:]]*!=[[:space:]]*ipv6([[:space:];}]|$)/ ||
+				s ~ /(^|[[:space:];{])ip[[:space:]]+(saddr|daddr|protocol)[[:space:]]/ ||
+				s ~ /dnat[[:space:]]+ip[[:space:]]+to([[:space:]]|$)/ ||
+				s ~ /dnat[[:space:]]+to[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/)
+			v6 = (s ~ /(^|[[:space:];{])meta[[:space:]]+nfproto[[:space:]]+ipv6([[:space:];}]|$)/ ||
+				s ~ /(^|[[:space:];{])meta[[:space:]]+nfproto[[:space:]]*!=[[:space:]]*ipv4([[:space:];}]|$)/ ||
+				s ~ /(^|[[:space:];{])ip6[[:space:]]+(saddr|daddr|nexthdr)[[:space:]]/ ||
+				s ~ /dnat[[:space:]]+ip6[[:space:]]+to([[:space:]]|$)/ ||
+				s ~ /dnat[[:space:]]+to[[:space:]]+\[/)
+			if (s ~ /(^|[[:space:];{])meta[[:space:]]+nfproto([[:space:]]|[!=])/ && !v4 && !v6) return "conflict"
+			if (v4 && v6) return "conflict"
+			if (v4) return "v4"
+			if (v6) return "v6"
+			return "both"
+		}
+		function af_compat(a, b) {
+			if (a == "conflict" || b == "conflict") return 0
+			return (a == "both" || b == "both" || a == b)
+		}
+		function af_and(a, b) {
+			if (a == "" || a == "conflict" || b == "" || b == "conflict") return ""
+			if (a == "both") return b
+			if (b == "both") return a
+			return (a == b) ? a : ""
+		}
+		function af_or(a, b) {
+			if (a == "" || a == "conflict") return b
+			if (b == "" || b == "conflict") return a
+			if (a == "both" || b == "both" || a != b) return "both"
+			return a
+		}
+		function rule_matches(ch, line,    noline, tmp_p, tp_a, af, e_in_af, e_dn_af) {
+			if (!has_any_cmt(line)) return 0
+			noline = strip_comments(line)
+			af = rule_af(noline)
+			if (af == "conflict") return 0
+			e_in_af = af_and((ch in in_reach_af) ? in_reach_af[ch] : "", af)
+			e_dn_af = af_and((ch in dn_reach_af) ? dn_reach_af[ch] : "", af)
+			if (mode == "any_comment") {
+				if (e_in_af == "" && e_dn_af == "") return 0
+				if (ch != "input_wan" && ch != "dstnat_wan" && ch != "dstnat") return 0
+				if (ch == "dstnat" && need_iif && noline !~ /iifname[[:space:]]+/) return 0
+				if (noline ~ /(^|[[:space:]])(drop|reject|return)([[:space:]]|$)/) return 0
+				return ((noline ~ /(^|[[:space:]])accept([[:space:]]|$)/) || (noline ~ /(^|[[:space:]])(dnat|redirect)([[:space:]]|$)/))
+			}
+			if (mode == "direct_accept") {
+				if (e_in_af == "" || ch != "input_wan") return 0
+				if (noline ~ /(^|[[:space:]])(drop|reject|return)([[:space:]]|$)/) return 0
+				if (noline ~ /ct[[:space:]]+status[[:space:]]+dnat/) return 0
+				return (noline ~ /(^|[[:space:]])accept([[:space:]]|$)/)
+			}
+			if (mode == "any_dstnat") {
+				if (e_dn_af == "" || (ch != "dstnat_wan" && ch != "dstnat")) return 0
+				if (ch == "dstnat" && need_iif && noline !~ /iifname[[:space:]]+/) return 0
+				if (noline ~ /(^|[[:space:]])(drop|reject|return)([[:space:]]|$)/) return 0
+				return (noline ~ /(^|[[:space:]])(dnat|redirect)([[:space:]]|$)/)
+			}
+			if (mode == "any_dnat_input") {
+				if (e_in_af == "" || ch != "input_wan") return 0
+				if (noline ~ /(^|[[:space:]])(drop|reject|return)([[:space:]]|$)/) return 0
+				if (noline !~ /ct[[:space:]]+status[[:space:]]+dnat/) return 0
+				return (noline ~ /(^|[[:space:]])accept([[:space:]]|$)/)
+			}
+			if (mode == "paired_dnat") {
+				if (noline ~ /(^|[[:space:]])(drop|reject|return)([[:space:]]|$)/) return 0
+				if (e_dn_af != "" && (ch == "dstnat_wan" || ch == "dstnat")) {
+					if (ch == "dstnat" && need_iif && noline !~ /iifname[[:space:]]+/) return 0
+					if (extp != "" && noline !~ ("tcp[[:space:]]+dport[[:space:]]+" extp "([^0-9]|$)")) return 0
+					if (noline ~ /redirect[[:space:]]+to[[:space:]]+:[0-9]+/) {
+						tmp_p = noline; sub(/^.*redirect[[:space:]]+to[[:space:]]+:/, "", tmp_p); sub(/[^0-9].*$/, "", tmp_p)
+						if (tmp_p != "" && (dport == "" || tmp_p == dport) && dip == "") { dn_targets[++n_dnt] = "|" tmp_p; dn_af[n_dnt] = e_dn_af }
+					} else if (match(noline, /dnat[[:space:]]+([^[:space:]]+[[:space:]]+)?to[[:space:]]+[0-9.]+:[0-9]+/)) {
+						tmp_p = substr(noline, RSTART, RLENGTH)
+						sub(/^.*to[[:space:]]+/, "", tmp_p)
+						split(tmp_p, tp_a, ":")
+						if (tp_a[1] != "" && tp_a[2] != "" && af_and(e_dn_af, "v4") != "" && (dip == "" || tp_a[1] == dip) && (dport == "" || tp_a[2] == dport)) {
+							dn_targets[++n_dnt] = tp_a[1] "|" tp_a[2]; dn_af[n_dnt] = "v4"
+						}
+					} else if (match(noline, /dnat[[:space:]]+([^[:space:]]+[[:space:]]+)?to[[:space:]]+\[[^]]+\]:[0-9]+/)) {
+						tmp_p = substr(noline, RSTART, RLENGTH)
+						sub(/^.*to[[:space:]]+/, "", tmp_p)
+						sub(/^\[/, "", tmp_p)
+						split(tmp_p, tp_a, "]:")
+						if (tp_a[1] != "" && tp_a[2] != "" && af_and(e_dn_af, "v6") != "" && (dip == "" || tp_a[1] == dip) && (dport == "" || tp_a[2] == dport)) {
+							dn_targets[++n_dnt] = tp_a[1] "|" tp_a[2]; dn_af[n_dnt] = "v6"
+						}
+					}
+					return 0
+				}
+				return 0
+			}
+			if (mode == "accept") {
+				if (e_in_af == "" || ch != "input_wan") return 0
+				if (noline !~ ("tcp[[:space:]]+dport[[:space:]]+" dport "([^0-9]|$)")) return 0
+				if (noline !~ /(^|[[:space:]])accept([[:space:]]|$)/) return 0
+				if (ipv6_only == "1" && (af_and(e_in_af, "v6") == "" || noline !~ /(meta[[:space:]]+nfproto[[:space:]]+ipv6|ip6[[:space:]])/)) return 0
+				return 1
+			}
+			if (mode == "dnat_input") {
+				if (e_in_af == "" || ch != "input_wan") return 0
+				if (noline !~ ("tcp[[:space:]]+dport[[:space:]]+" dport "([^0-9]|$)")) return 0
+				if (noline !~ /ct[[:space:]]+status[[:space:]]+dnat/) return 0
+				if (noline !~ /(^|[[:space:]])accept([[:space:]]|$)/) return 0
+				if (dip != "" && (af_and(e_in_af, "v4") == "" || noline !~ ("ip[[:space:]]+daddr[[:space:]]+" dip "([^0-9]|$)"))) return 0
+				return 1
+			}
+			if (mode == "dnat_ip") {
+				if (e_dn_af == "" || (ch != "dstnat_wan" && ch != "dstnat")) return 0
+				if (ch == "dstnat" && need_iif && noline !~ /iifname[[:space:]]+/) return 0
+				if (af_and(e_dn_af, "v4") == "") return 0
+				if (noline !~ ("tcp[[:space:]]+dport[[:space:]]+" extp "([^0-9]|$)")) return 0
+				if (noline !~ ("dnat[[:space:]]+(ip[[:space:]]+)?to[[:space:]]+" dip ":" dport "([^0-9]|$)")) return 0
+				return 1
+			}
+			if (mode == "redirect") {
+				if (e_dn_af == "" || (ch != "dstnat_wan" && ch != "dstnat")) return 0
+				if (ch == "dstnat" && need_iif && noline !~ /iifname[[:space:]]+/) return 0
+				if (noline !~ ("tcp[[:space:]]+dport[[:space:]]+" extp "([^0-9]|$)")) return 0
+				if (noline !~ ("(redirect[[:space:]]+to[[:space:]]+:" dport "|dnat[[:space:]]+([^[:space:]]+[[:space:]]+)?to[[:space:]]+[^[:space:]]+:" dport ")([^0-9]|$)")) return 0
+				return 1
+			}
+			return 0
+		}
+		{
+			raw = $0
+			line = trim(raw)
+			if (line == "") next
+			if (in_chain == "" && line ~ /^chain[[:space:]]+[A-Za-z0-9_.-]+[[:space:]]*\{/) {
+				ch = line
+				sub(/^chain[[:space:]]+/, "", ch)
+				sub(/[[:space:]]*\{.*$/, "", ch)
+				in_chain = ch
+				chains[ch] = 1
+				depth = 0
+			}
+			if (in_chain != "") {
+				nocmt = strip_comments(line)
+				if (nocmt ~ /(^|[[:space:];\{])type[[:space:]]+filter[[:space:]]+hook[[:space:]]+input([[:space:];\}]|$)/) {
+					in_roots[in_chain] = 1
+				}
+				if (nocmt ~ /(^|[[:space:];\{])type[[:space:]]+nat[[:space:]]+hook[[:space:]]+prerouting([[:space:];\}]|$)/) {
+					dn_roots[in_chain] = 1
+				}
+				if (in_chain == "input" && nocmt ~ /(jump|goto)[[:space:]]+input_wan([[:space:];]|$)/ && nocmt ~ /iifname/) {
+					need_iif = 1
+				}
+				# Parse jump/goto target edges strictly outside comments/quoted strings WITH per-edge family constraint!
+				j_af = rule_af(nocmt)
+				tmp = nocmt
+				while (match(tmp, /(jump|goto)[[:space:]]+[A-Za-z0-9_.-]+/)) {
+					seg = substr(tmp, RSTART, RLENGTH)
+					sub(/^(jump|goto)[[:space:]]+/, "", seg)
+					idx = ++adj_n[in_chain]
+					adj[in_chain, idx] = seg
+					adj_af[in_chain, idx] = j_af
+					tmp = substr(tmp, RSTART + RLENGTH)
+				}
+				rc[in_chain]++
+				rules[in_chain, rc[in_chain]] = line
+				# Track brace depth for inline or multi-line blocks inside chain
+				n_open = gsub(/\{/, "{", raw)
+				n_close = gsub(/\}/, "}", raw)
+				depth += (n_open - n_close)
+				if (depth <= 0) {
+					in_chain = ""
+					depth = 0
+				}
+			}
+		}
+		END {
+			# Family-aware BFS from hook input roots
+			qh = 1; qt = 0
+			for (r in in_roots) { in_reach_af[r] = "both"; q[++qt] = r }
+			while (qh <= qt) {
+				u = q[qh++]
+				n_edges = (u in adj_n) ? adj_n[u] : 0
+				u_af = (u in in_reach_af) ? in_reach_af[u] : ""
+				for (i = 1; i <= n_edges; i++) {
+					v = adj[u, i]
+					if (!(v in chains)) continue
+					e_af = adj_af[u, i]
+					cur_v = (v in in_reach_af) ? in_reach_af[v] : ""
+					add_af = af_and(u_af, e_af)
+					next_af = af_or(cur_v, add_af)
+					if (next_af != cur_v) {
+						in_reach_af[v] = next_af
+						q[++qt] = v
+					}
+				}
+			}
+			# Family-aware BFS from hook prerouting (dstnat) roots
+			qh2 = 1; qt2 = 0
+			for (r in dn_roots) { dn_reach_af[r] = "both"; q2[++qt2] = r }
+			while (qh2 <= qt2) {
+				u = q2[qh2++]
+				n_edges = (u in adj_n) ? adj_n[u] : 0
+				u_af = (u in dn_reach_af) ? dn_reach_af[u] : ""
+				for (i = 1; i <= n_edges; i++) {
+					v = adj[u, i]
+					if (!(v in chains)) continue
+					e_af = adj_af[u, i]
+					cur_v = (v in dn_reach_af) ? dn_reach_af[v] : ""
+					add_af = af_and(u_af, e_af)
+					next_af = af_or(cur_v, add_af)
+					if (next_af != cur_v) {
+						dn_reach_af[v] = next_af
+						q2[++qt2] = v
+					}
+				}
+			}
+			if (mode == "paired_dnat") {
+				n_dnt = 0
+				for (ch in chains) {
+					n_rc = (ch in rc) ? rc[ch] : 0
+					for (i = 1; i <= n_rc; i++) {
+						rule_matches(ch, rules[ch, i])
+					}
+				}
+				if (n_dnt == 0) exit 1
+				for (ch in chains) {
+					if (!(ch in in_reach_af) || in_reach_af[ch] == "" || ch != "input_wan") continue
+					n_rc = (ch in rc) ? rc[ch] : 0
+					for (i = 1; i <= n_rc; i++) {
+						line = rules[ch, i]
+						if (!(has_comment(line, c1) || (c1 != "" && has_comment(line, c1 "-dnat")) || has_comment(line, c2) || (c2 != "" && has_comment(line, c2 "-dnat")))) continue
+						noline = strip_comments(line)
+						if (noline ~ /(^|[[:space:]])(drop|reject|return)([[:space:]]|$)/) continue
+						if (noline !~ /ct[[:space:]]+status[[:space:]]+dnat/ || noline !~ /(^|[[:space:]])accept([[:space:]]|$)/) continue
+						in_p = ""
+						if (match(noline, /tcp[[:space:]]+dport[[:space:]]+[0-9]+/)) {
+							in_p = substr(noline, RSTART, RLENGTH); sub(/^.*dport[[:space:]]+/, "", in_p)
+						}
+						in_ip = ""
+						if (match(noline, /ip[[:space:]]+daddr[[:space:]]+[0-9.]+/)) {
+							in_ip = substr(noline, RSTART, RLENGTH); sub(/^.*daddr[[:space:]]+/, "", in_ip)
+						} else if (match(noline, /ip6[[:space:]]+daddr[[:space:]]+[0-9A-Fa-f:]+/)) {
+							in_ip = substr(noline, RSTART, RLENGTH); sub(/^.*daddr[[:space:]]+/, "", in_ip)
+						}
+						in_af = af_and(in_reach_af[ch], rule_af(noline))
+						for (j = 1; j <= n_dnt; j++) {
+							split(dn_targets[j], dt, "|")
+							if (dt[2] != "" && in_p == dt[2] && (dt[1] == "" || in_ip == dt[1]) && af_and(dn_af[j], in_af) != "") exit 0
+						}
+					}
+				}
+				exit 1
+			}
+			for (ch in chains) {
+				n_rc = (ch in rc) ? rc[ch] : 0
+				for (i = 1; i <= n_rc; i++) {
+					if (rule_matches(ch, rules[ch, i])) {
+						exit 0
+					}
+				}
+			}
+			exit 1
+		}
+	'
+}
+
+wan_live_nft_states() {
+	local luci_alt="$1" ssh_alt="$2" _nft_fw4="" _nft_rc=1 _nft_tbls="" _nft_trc=1
+	local _l_st="unknown" _s_st="unknown" _l_meta="" _s_meta="" _l_mc="" _s_mc="" _l_cf="" _s_cf="" _l_md="" _s_md="" _mr=""
+	if _l_meta=$(wan_meta_read "luci" 2>/dev/null); then
+		_l_mc="${_l_meta%%|*}"
+		_mr="${_l_meta#*|}"
+		_mr="${_mr#*|}"
+		_l_cf="${_mr%%|*}"
+		_l_md="${_mr#*|}"
+	fi
+	if _s_meta=$(wan_meta_read "ssh" 2>/dev/null); then
+		_s_mc="${_s_meta%%|*}"
+		_mr="${_s_meta#*|}"
+		_mr="${_mr#*|}"
+		_s_cf="${_mr%%|*}"
+		_s_md="${_mr#*|}"
+	fi
+	if ! command -v nft >/dev/null 2>&1; then
+		[ -n "$_l_cf" ] && _l_st="open"
+		[ -n "$_s_cf" ] && _s_st="open"
+		printf '%s|%s\n' "$_l_st" "$_s_st"
+		return 0
+	fi
+	_nft_fw4=$(run_bounded 2 nft list table inet fw4 2>/dev/null)
+	_nft_rc=$?
+	if [ "$_nft_rc" -eq 0 ] && [ -n "$_nft_fw4" ]; then
+		_l_st="closed"
+		_s_st="closed"
+		local _l_c2="${luci_alt:-${_l_mc:-DOANDUY-Allow-LuCI Web-WAN}}"
+		if [ "$_l_md" != "redirect" ] && [ "$_l_md" != "dnat_ip" ] && \
+		   { nft_reachable_wan_match "$_nft_fw4" "direct_accept" "DOANDUY-Allow-LuCI-Web-WAN" "$_l_c2" || \
+		     { [ -n "$_l_mc" ] && nft_reachable_wan_match "$_nft_fw4" "direct_accept" "$_l_mc" "DOANDUY-Allow-LuCI Web-WAN"; }; }; then
+			_l_st="open"
+		elif nft_reachable_wan_match "$_nft_fw4" "paired_dnat" "DOANDUY-Allow-LuCI-Web-WAN" "${_l_c2}"; then
+			_l_st="open"
+		elif [ -n "$_l_mc" ] && nft_reachable_wan_match "$_nft_fw4" "paired_dnat" "$_l_mc" "DOANDUY-Allow-LuCI Web-WAN"; then
+			_l_st="open"
+		fi
+		local _s_c2="${ssh_alt:-$_s_mc}"
+		if [ "$_s_md" != "redirect" ] && [ "$_s_md" != "dnat_ip" ] && \
+		   { nft_reachable_wan_match "$_nft_fw4" "direct_accept" "DOANDUY-Allow-SSH-WAN" "$_s_c2" || \
+		     { [ -n "$_s_mc" ] && nft_reachable_wan_match "$_nft_fw4" "direct_accept" "$_s_mc" ""; }; }; then
+			_s_st="open"
+		elif nft_reachable_wan_match "$_nft_fw4" "paired_dnat" "DOANDUY-Allow-SSH-WAN" "${_s_c2}"; then
+			_s_st="open"
+		elif [ -n "$_s_mc" ] && nft_reachable_wan_match "$_nft_fw4" "paired_dnat" "$_s_mc" ""; then
+			_s_st="open"
+		fi
+	else
+		_nft_tbls=$(run_bounded 2 nft list tables 2>/dev/null)
+		_nft_trc=$?
+		if [ "$_nft_trc" -eq 0 ] && ! printf '%s\n' "$_nft_tbls" | grep -qE '^[[:space:]]*table[[:space:]]+inet[[:space:]]+fw4([[:space:]]|$)'; then
+			_l_st="closed"
+			_s_st="closed"
+		fi
+	fi
+	[ -n "$_l_cf" ] && _l_st="open"
+	[ -n "$_s_cf" ] && _s_st="open"
+	printf '%s|%s\n' "$_l_st" "$_s_st"
+}
+
+ts_luci_funnel_active() {
+	local exp_dns="$1" _raw="" _pport="${DOANDUY_PUBLIC_PROXY_PORT:-8088}"
+	[ -n "$exp_dns" ] || return 1
+	_raw=$(run_bounded 2 tailscale funnel status --json 2>/dev/null || true)
+	[ -z "$_raw" ] && _raw=$(run_bounded 2 tailscale serve status --json 2>/dev/null || true)
+	[ -n "$_raw" ] || return 1
+	if command -v ucode >/dev/null 2>&1; then
+		ucode -e '
+			let raw = ARGV[0], host = lc(ARGV[1] || ""), want_p = +(ARGV[2] || "8088");
+			if (!host) exit(1);
+			let hp = host + ":443";
+			let d = null;
+			try { d = json(raw); } catch(e) { exit(1); }
+			if (type(d) != "object") exit(1);
+			if (type(d.TCP) != "object" || type(d.TCP["443"]) != "object" || d.TCP["443"].HTTPS !== true) exit(1);
+			if (type(d.AllowFunnel) != "object") exit(1);
+			let af_ok = false;
+			for (let k in keys(d.AllowFunnel)) {
+				if (lc(k) == hp && d.AllowFunnel[k] === true) af_ok = true;
+			}
+			if (!af_ok) exit(1);
+			if (type(d.Web) != "object") exit(1);
+			let wobj = null;
+			for (let k in keys(d.Web)) {
+				if (lc(k) == hp) { wobj = d.Web[k]; break; }
+			}
+			if (type(wobj) != "object" || type(wobj.Handlers) != "object") exit(1);
+			let h = wobj.Handlers["/"];
+			if (type(h) != "object" || type(h.Proxy) != "string") exit(1);
+			if (exists(h, "Path") && h.Path != "") exit(1);
+			if (exists(h, "Text") && h.Text != "") exit(1);
+			let p = h.Proxy;
+			let pm = match(p, /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]*))?\/?$/);
+			if (!pm || (+(pm[2] || "80")) != want_p) exit(1);
+			exit(0);
+		' "$_raw" "$exp_dns" "$_pport" 2>/dev/null
+		return $?
+	fi
+	if command -v lua >/dev/null 2>&1; then
+		lua - "$_raw" "$exp_dns" "$_pport" 8>&- 2>/dev/null << 'REM_FUNNEL_LUA_EOF'
+local raw, host, want_p = arg[1] or "", (arg[2] or ""):lower(), tonumber(arg[3] or "8088") or 8088
+if host == "" then os.exit(1) end
+local hp = host .. ":443"
+local ok, cjson = pcall(require, "cjson")
+if not ok then os.exit(1) end
+local dok, d = pcall(cjson.decode, raw)
+if not dok or type(d) ~= "table" then os.exit(1) end
+if type(d.TCP) ~= "table" or type(d.TCP["443"]) ~= "table" or d.TCP["443"].HTTPS ~= true then os.exit(1) end
+if type(d.AllowFunnel) ~= "table" then os.exit(1) end
+local af_ok = false
+for k, v in pairs(d.AllowFunnel) do
+	if type(k) == "string" and k:lower() == hp and v == true then af_ok = true end
+end
+if not af_ok then os.exit(1) end
+if type(d.Web) ~= "table" then os.exit(1) end
+local wobj = nil
+for k, v in pairs(d.Web) do
+	if type(k) == "string" and k:lower() == hp then wobj = v; break end
+end
+if type(wobj) ~= "table" or type(wobj.Handlers) ~= "table" then os.exit(1) end
+local h = wobj.Handlers["/"]
+if type(h) ~= "table" or type(h.Proxy) ~= "string" then os.exit(1) end
+if (h.Path and h.Path ~= "") or (h.Text and h.Text ~= "") then os.exit(1) end
+local function is_loopback_proxy_80(p)
+	if type(p) ~= "string" then return false end
+	local rest = p:match("^http://(.+)$")
+	if not rest then return false end
+	rest = rest:gsub("/$", "")
+	local host, port_s
+	if rest:sub(1, 1) == "[" then
+		local h6, p6 = rest:match("^(%[[^%]]+%]):(%d+)$")
+		if h6 then host, port_s = h6, p6
+		else
+			if rest:find(":", 1, true) and not rest:match("^%[[^%]]+%]$") then return false end
+			host, port_s = rest, nil
+		end
+	else
+		local h4, p4 = rest:match("^([^:]+):(%d+)$")
+		if h4 then host, port_s = h4, p4
+		else
+			if rest:find(":", 1, true) then return false end
+			host, port_s = rest, nil
+		end
+	end
+	local hl = host:lower()
+	if hl ~= "127.0.0.1" and hl ~= "localhost" and hl ~= "[::1]" then return false end
+	if port_s == nil then return 80 == want_p end
+	if port_s:match("^0") then return false end
+	return tonumber(port_s) == want_p
+end
+if not is_loopback_proxy_80(h.Proxy) then os.exit(1) end
+os.exit(0)
+REM_FUNNEL_LUA_EOF
+		return $?
+	fi
+	return 1
+}
+
+resolve_service_binding() {
+	local svc="$1" def_p="$2" p="" raw="" tok="" host="" bind_mode="wildcard" bind_ip="0.0.0.0" found_spec="" found_v6_port="" iface=""
+	local bind_port="$def_p"
+	case "$svc" in
+		luci)
+			raw=$(uci -q get uhttpd.main.listen_http 2>/dev/null || true)
+			if [ -n "$raw" ]; then
+				bind_mode="unreachable"
+				bind_ip=""
+				for tok in $raw; do
+					case "$tok" in
+						\[*\]:*)
+							# Non-loopback IPv6 literal listener (e.g. [::]:8080): supports same-port WAN ACCEPT, not cross-port IPv4 DNAT!
+							host="${tok#\[}"
+							host="${host%%\]:*}"
+							p=$(printf '%s' "${tok##*\]:}" | tr -cd '0-9')
+							if [ -n "$p" ] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] 2>/dev/null; then
+								case "$host" in
+									"::1"|"0:0:0:0:0:0:0:1") ;;
+									*) [ -z "$found_v6_port" ] && found_v6_port="$p" ;;
+								esac
+							fi
+							continue
+							;;
+						*:*)
+							host="${tok%:*}"
+							p=$(printf '%s' "${tok##*:}" | tr -cd '0-9')
+							;;
+						*)
+							host="0.0.0.0"
+							p=$(printf '%s' "$tok" | tr -cd '0-9')
+							;;
+					esac
+					[ -n "$p" ] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] 2>/dev/null || continue
+					case "$host" in
+						""|"0.0.0.0")
+							bind_mode="wildcard"
+							bind_ip="0.0.0.0"
+							bind_port="$p"
+							break
+							;;
+						127.*)
+							# Loopback-only listener; unreachable from WAN
+							continue
+							;;
+						[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+							if [ -z "$found_spec" ]; then
+								found_spec="1"
+								bind_mode="specific"
+								bind_ip="$host"
+								bind_port="$p"
+							fi
+							;;
+					esac
+				done
+				if [ "$bind_mode" = "unreachable" ] && [ -n "$found_v6_port" ]; then
+					bind_mode="ipv6_only"
+					bind_ip=""
+					bind_port="$found_v6_port"
+				fi
+			fi
+			;;
+		ssh)
+			p=$(uci -q get dropbear.@dropbear[0].Port 2>/dev/null | tr -cd '0-9')
+			if [ -n "$p" ] && [ "$p" -ge 1 ] && [ "$p" -le 65535 ] 2>/dev/null; then
+				bind_port="$p"
+			fi
+			iface=$(uci -q get dropbear.@dropbear[0].Interface 2>/dev/null | tr -d ' \r\n')
+			if [ -n "$iface" ]; then
+				case "$iface" in
+					loopback|lo)
+						bind_mode="unreachable"
+						bind_ip=""
+						;;
+					*)
+						host=$(ubus call "network.interface.${iface}" status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n 1 || true)
+						[ -z "$host" ] && host=$(uci -q get "network.${iface}.ipaddr" 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || true)
+						case "$host" in
+							127.*|"")
+								bind_mode="unreachable"
+								bind_ip=""
+								;;
+							[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+								bind_mode="specific"
+								bind_ip="$host"
+								;;
+							*)
+								bind_mode="unreachable"
+								bind_ip=""
+								;;
+						esac
+						;;
+				esac
+			fi
+			;;
+	esac
+	printf '%s|%s|%s' "$bind_mode" "$bind_ip" "$bind_port"
+}
+
+resolve_service_port() {
+	local b=""
+	b=$(resolve_service_binding "$1" "$2")
+	printf '%s' "${b##*|}"
 }
 
 # Hard-deadline executor so status polling NEVER hangs even when `timeout` is absent
@@ -75,10 +1045,72 @@ case "$1" in
 		;;
 	call)
 		read -r input
+		if type doanduy_rpcd_gate_enter >/dev/null 2>&1; then
+			if ! doanduy_rpcd_gate_enter; then
+				echo '{"success":false,"code":"rpcd_reloading","message":"Hệ thống đang làm mới dịch vụ RPCD, vui lòng thử lại sau vài giây!"}'
+				exit 0
+			fi
+		fi
 		case "$2" in
 			status)
-				ts_inst=0; ts_up=0; ts_ip=""; ts_dns=""; ts_funnel=0; ts_installing=0; ts_auth_url=""
+				ts_inst=0; ts_up=0; ts_ip=""; ts_dns=""; ts_funnel=0; ts_funnel_pending=0; ts_installing=0; ts_auth_url=""
 				[ -f /tmp/.ts_installing ] && ts_installing=1
+				_pf_file="/etc/tailscale/.doanduy_ts_priv/pending_funnel"
+				_pf_exists=0
+				if [ -f "$_pf_file" ] && [ ! -L "$_pf_file" ]; then
+					_pf_exists=1
+					if _pf_raw=$(cat "$_pf_file" 2>/dev/null); then
+						case "$_pf_raw" in
+							*"HANDED_OFF=1"*) ts_funnel_pending=1 ;;
+						esac
+					else
+						# Transient read error on existing marker: keep fast polling until retried!
+						ts_funnel_pending=1
+					fi
+				fi
+				ts_rot_dir="${TS_ROT_QUEUE_DIR:-/var/run/doanduy_ts_rot}"
+				ts_rot_pending=0; ts_rot_status=""; ts_rot_req_id=""; ts_rot_reason=""
+				_has_rot_q=0; _has_rot_live_claim=0
+				for _rqf in "${ts_rot_dir}"/rot_*.json; do
+					if [ -f "$_rqf" ] && [ ! -L "$_rqf" ]; then
+						_has_rot_q=1
+						break
+					fi
+				done
+				for _rcf in "${ts_rot_dir}"/rot_*.claimed.*; do
+					[ -f "$_rcf" ] && [ ! -L "$_rcf" ] || continue
+					_rc_sfx="${_rcf##*.claimed.}"
+					case "$_rc_sfx" in
+						*.*) _rc_pid="${_rc_sfx%%.*}"; _rc_st="${_rc_sfx#*.}" ;;
+						*) _rc_pid="$_rc_sfx"; _rc_st="" ;;
+					esac
+					if proc_alive_identity "$_rc_pid" "$_rc_st"; then
+						_has_rot_live_claim=1
+						break
+					fi
+				done
+				if [ "$_has_rot_q" = "1" ] || [ -f "${ts_rot_dir}/pending_tx.json" ]; then
+					ts_rot_pending=1
+					( { command exec 8>&-; } 2>/dev/null || true; /usr/bin/doanduy_remote_auto.sh drain_rot_queue >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+				elif [ "$_has_rot_live_claim" = "1" ]; then
+					ts_rot_pending=1
+				else
+					for _rcf in "${ts_rot_dir}"/rot_*.claimed.*; do
+						if [ -f "$_rcf" ] && [ ! -L "$_rcf" ]; then
+							( { command exec 8>&-; } 2>/dev/null || true; /usr/bin/doanduy_remote_auto.sh drain_rot_queue >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+							break
+						fi
+					done
+				fi
+				if [ ! -L "${ts_rot_dir}/status" ] && [ -f "${ts_rot_dir}/status" ]; then
+					ts_rot_req_id=$(awk -F= '$1=="REQ_ID"{print $2; exit}' "${ts_rot_dir}/status" 2>/dev/null | tr -d ' \r\n')
+					ts_rot_status=$(awk -F= '$1=="STATE"{print $2; exit}' "${ts_rot_dir}/status" 2>/dev/null | tr -d ' \r\n')
+					ts_rot_reason=$(awk -F= '$1=="REASON"{print $2; exit}' "${ts_rot_dir}/status" 2>/dev/null | tr -d ' \r\n')
+					if [ "$ts_rot_pending" = "0" ] && { [ "$ts_rot_status" = "pending" ] || [ "$ts_rot_status" = "accepted" ]; }; then
+						# Reap any dead claimed files asynchronously if status was left non-terminal
+						( { command exec 8>&-; } 2>/dev/null || true; /usr/bin/doanduy_remote_auto.sh drain_rot_queue >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+					fi
+				fi
 				if [ -x /usr/sbin/tailscaled ] || command -v tailscale >/dev/null 2>&1; then
 					ts_inst=1
 					if pidof tailscaled >/dev/null 2>&1; then
@@ -86,13 +1118,17 @@ case "$1" in
 						ts_backend=""
 						ts_ip=$(run_bounded 2 tailscale ip -4 2>/dev/null | head -n 1 | tr -d ' \r\n')
 						ts_status_json=$(run_bounded 2 tailscale status --json 2>/dev/null || true)
-						run_bounded 2 tailscale serve status 2>/dev/null | grep -qi "Funnel on" && ts_funnel=1
 						ts_dns=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.Self.DNSName' 2>/dev/null | sed 's/\.$//')
 						ts_backend=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.BackendState' 2>/dev/null | tr -d ' \r\n')
 						[ -n "$ts_ip" ] && ts_up=1
+						if [ -n "$ts_dns" ] && ts_luci_funnel_active "$ts_dns"; then
+							ts_funnel=1
+						fi
 						if [ "$ts_up" = "1" ] && [ "$ts_backend" = "Running" ]; then
-							if [ -e /etc/tailscale/.doanduy_ts_priv/pending_bak ] || [ -f /tmp/.ts_auth_url ]; then
-								run_bounded 3 /usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 || true
+							# Trigger detached non-blocking retirement whenever pending_bak, pending_funnel, or auth_url exists (never kill 10s Funnel at 3s!)
+							if [ -e /etc/tailscale/.doanduy_ts_priv/pending_bak ] || [ "$_pf_exists" = "1" ] || [ -f /tmp/.ts_auth_url ]; then
+								mkdir -p /var/lock 2>/dev/null || true
+								( { command exec 8>&-; } 2>/dev/null || true; flock -x -n 7 2>/dev/null || exit 0; /usr/bin/doanduy_remote_auto.sh retire_pending >/dev/null 2>&1 ) 7>/var/lock/doanduy_ts_retire.lock </dev/null >/dev/null 2>&1 &
 							fi
 						elif [ "$ts_up" = "0" ]; then
 							ts_auth_url=$(printf '%s' "$ts_status_json" | jsonfilter -e '$.AuthURL' 2>/dev/null)
@@ -124,9 +1160,23 @@ case "$1" in
 					172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) is_cgnat=1 ;;
 					100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) is_cgnat=1 ;;
 				esac
+				case "$wan_ip" in
+					100.*.*.*)
+						_cg_o2="${wan_ip#100.}"
+						_cg_o2="${_cg_o2%%.*}"
+						case "$_cg_o2" in
+							''|*[!0-9]*) ;;
+							*) [ "$_cg_o2" -ge 64 ] && [ "$_cg_o2" -le 127 ] && is_cgnat=1 ;;
+						esac
+						;;
+				esac
 				cf_inst=0
 				command -v cloudflared >/dev/null 2>&1 && cf_inst=1
-				tun_json=$(/usr/bin/remote_web_tunnel.sh status 2>/dev/null || echo '{"status":"STOPPED"}')
+				tun_json=$(/usr/bin/remote_web_tunnel.sh status 2>/dev/null)
+				_tun_rc=$?
+				if [ -z "$tun_json" ]; then
+					[ "$_tun_rc" -eq 75 ] && tun_json='{"status":"BUSY"}' || tun_json='{"status":"STOPPED"}'
+				fi
 				tun_st=$(echo "$tun_json" | jsonfilter -e '@.status' 2>/dev/null || echo "STOPPED")
 				tun_url=$(echo "$tun_json" | jsonfilter -e '@.url' 2>/dev/null || echo "")
 				tun_type=$(echo "$tun_json" | jsonfilter -e '@.type' 2>/dev/null || echo "")
@@ -134,6 +1184,25 @@ case "$1" in
 
 				luci_r=$(wan_rule_info "doanduy_wan_luci" "80")
 				ssh_r=$(wan_rule_info "doanduy_wan_ssh" "22")
+				luci_uci_open="${luci_r%%|*}"
+				_lr_rest="${luci_r#*|}"
+				luci_port="${_lr_rest%%|*}"
+				luci_rname_lbl="${_lr_rest#*|}"
+				ssh_uci_open="${ssh_r%%|*}"
+				_sr_rest="${ssh_r#*|}"
+				ssh_port="${_sr_rest%%|*}"
+				ssh_rname_lbl="${_sr_rest#*|}"
+				wan_live_pair=$(wan_live_nft_states "$luci_rname_lbl" "$ssh_rname_lbl")
+				luci_live_st="${wan_live_pair%%|*}"
+				ssh_live_st="${wan_live_pair#*|}"
+				luci_eff_open=0
+				if [ "$luci_live_st" = "open" ] || { [ "$luci_live_st" = "unknown" ] && [ "$luci_uci_open" = "1" ]; }; then
+					luci_eff_open=1
+				fi
+				ssh_eff_open=0
+				if [ "$ssh_live_st" = "open" ] || { [ "$ssh_live_st" = "unknown" ] && [ "$ssh_uci_open" = "1" ]; }; then
+					ssh_eff_open=1
+				fi
 				ts_key=$(read_tailscale_key)
 				has_pw=0; has_root_password && has_pw=1
 
@@ -151,16 +1220,35 @@ case "$1" in
 				json_add_string "tailscale_dns" "${ts_dns:-}"
 				json_add_string "tailscale_auth_url" "${ts_auth_url:-}"
 				json_add_boolean "tailscale_funnel" "$ts_funnel"
+				json_add_boolean "tailscale_funnel_pending" "$ts_funnel_pending"
+				json_add_boolean "tailscale_rotation_pending" "$ts_rot_pending"
+				json_add_string "tailscale_rotation_status" "${ts_rot_status:-}"
+				json_add_string "tailscale_rotation_req_id" "${ts_rot_req_id:-}"
+				json_add_string "tailscale_rotation_reason" "${ts_rot_reason:-}"
 				json_add_boolean "has_tailscale_key" "$([ -n "$ts_key" ] && echo 1 || echo 0)"
 				json_add_boolean "cloudflared_installed" "$cf_inst"
 				json_add_string "tunnel_status" "$tun_st"
 				json_add_string "tunnel_url" "$tun_url"
 				json_add_string "tunnel_type" "$tun_type"
 				json_add_int "tunnel_remaining" "${tun_rem:-0}"
-				json_add_boolean "wan_luci_open" "${luci_r%%|*}"
-				json_add_int "wan_luci_port" "${luci_r#*|}"
-				json_add_boolean "wan_ssh_open" "${ssh_r%%|*}"
-				json_add_int "wan_ssh_port" "${ssh_r#*|}"
+				json_add_boolean "wan_luci_open" "$luci_eff_open"
+				json_add_boolean "wan_luci_uci_open" "$luci_uci_open"
+				json_add_string "wan_luci_live_state" "$luci_live_st"
+				if [ "$luci_live_st" = "open" ]; then
+					json_add_boolean "wan_luci_live_open" 1
+				elif [ "$luci_live_st" = "closed" ]; then
+					json_add_boolean "wan_luci_live_open" 0
+				fi
+				json_add_int "wan_luci_port" "${luci_port:-80}"
+				json_add_boolean "wan_ssh_open" "$ssh_eff_open"
+				json_add_boolean "wan_ssh_uci_open" "$ssh_uci_open"
+				json_add_string "wan_ssh_live_state" "$ssh_live_st"
+				if [ "$ssh_live_st" = "open" ]; then
+					json_add_boolean "wan_ssh_live_open" 1
+				elif [ "$ssh_live_st" = "closed" ]; then
+					json_add_boolean "wan_ssh_live_open" 0
+				fi
+				json_add_int "wan_ssh_port" "${ssh_port:-22}"
 				json_dump
 				;;
 			tailscaleUp)
@@ -173,38 +1261,48 @@ case "$1" in
 							echo '{"success":false,"message":"Mã tham chiếu Tailscale Key không hợp lệ — vui lòng nạp lại Vault!"}'
 							exit 0
 						fi
-						if [ "$ref" = "ts_legacy" ]; then
-							key=$(read_tailscale_key)
-						fi
-						if [ -z "$key" ] && [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
-							key=$(ucode - /etc/config/doanduy_vault_multi.json "$ref" << 'UCODE_TS_KEY' 2>/dev/null || true
+						_ts_rc=2
+						if [ -f /etc/config/doanduy_vault_multi.json ] && command -v ucode >/dev/null 2>&1; then
+							key=$(ucode - /etc/config/doanduy_vault_multi.json "$ref" << 'UCODE_TS_KEY' 2>/dev/null
 import { readfile } from 'fs';
 let raw = readfile(ARGV[0]);
-if (!raw) exit(1);
-let d = json(raw);
-if (type(d) != 'object') exit(1);
+if (!raw) exit(2);
+let d = null;
+try { d = json(raw); } catch(e) { exit(2); }
+if (type(d) != 'object') exit(2);
 let ref = ARGV[1] || '';
-let arr = (type(d.tailscale_keys) == 'array') ? d.tailscale_keys : [];
-for (let i = 0; i < length(arr); i++) {
-	let item = arr[i] || {};
-	let sid = (item.id && '' + item.id != '') ? ('' + item.id) : ('ts_' + (i + 1));
-	if (sid == ref && item.key) {
-		printf('%s', item.key);
-		exit(0);
+if (type(d.tailscale_keys) == 'array') {
+	let arr = d.tailscale_keys;
+	for (let i = 0; i < length(arr); i++) {
+		let item = arr[i] || {};
+		let sid = (item.id && '' + item.id != '') ? ('' + item.id) : ('ts_' + (i + 1));
+		if (sid == ref && item.key) {
+			printf('%s', item.key);
+			exit(0);
+		}
 	}
+	if (match(ref, /^[0-9]+$/)) {
+		let i = +ref;
+		if (i >= 0 && i < length(arr) && arr[i] && arr[i].key) {
+			printf('%s', arr[i].key);
+			exit(0);
+		}
+	}
+	exit(3);
 }
-if (match(ref, /^[0-9]+$/)) {
-	let i = +ref;
-	if (i >= 0 && i < length(arr) && arr[i] && arr[i].key) {
-		printf('%s', arr[i].key);
+if (d.tailscale_auth_key != null) {
+	if ((ref == 'ts_legacy' || ref == '0') && ('' + d.tailscale_auth_key) != '') {
+		printf('%s', d.tailscale_auth_key);
 		exit(0);
 	}
+	exit(3);
 }
 exit(2);
 UCODE_TS_KEY
 )
+							_ts_rc=$?
 						fi
-						if [ -z "$key" ] && [ "$ref" = "0" ]; then
+						if [ -z "$key" ] && [ "$_ts_rc" -eq 2 ] && { [ "$ref" = "ts_legacy" ] || [ "$ref" = "0" ]; }; then
 							key=$(read_tailscale_key)
 						fi
 						if [ -z "$key" ]; then
@@ -216,10 +1314,14 @@ UCODE_TS_KEY
 				funnel=$(echo "$input" | jsonfilter -e '$.enable_funnel' 2>/dev/null)
 				if [ -x /usr/bin/doanduy_remote_auto.sh ]; then
 					if [ -n "$key" ]; then
-						_ts_kf="/tmp/.ts_key_rpc_$$"
-						(umask 077; printf '%s\n' "$key" > "$_ts_kf" && chmod 600 "$_ts_kf")
+						_ts_kf=$(umask 077 && mktemp /tmp/.ts_key_rpc.XXXXXX 2>/dev/null || true)
+						if [ -z "$_ts_kf" ] || [ -L "$_ts_kf" ] || ! (umask 077; printf '%s\n' "$key" > "$_ts_kf" && chmod 600 "$_ts_kf") 2>/dev/null; then
+							rm -f "$_ts_kf" 2>/dev/null || true
+							echo '{"success":false,"code":"key_stage_failed","message":"Không thể tạo tệp tạm an toàn để nạp Tailscale Key!"}'
+							exit 0
+						fi
 						TS_KEY_INPUT_FILE="$_ts_kf" /usr/bin/doanduy_remote_auto.sh up "" "$funnel"
-						rm -f "$_ts_kf" 2>/dev/null
+						rm -f "$_ts_kf" 2>/dev/null || true
 					else
 						/usr/bin/doanduy_remote_auto.sh up "" "$funnel"
 					fi
@@ -237,26 +1339,49 @@ UCODE_TS_KEY
 			toggleWanPort)
 				svc=$(echo "$input" | jsonfilter -e '$.service' 2>/dev/null)
 				en=$(echo "$input" | jsonfilter -e '$.enable' 2>/dev/null)
-				port=$(echo "$input" | jsonfilter -e '$.port' 2>/dev/null | tr -cd '0-9')
+				port_raw=$(echo "$input" | jsonfilter -e '$.port' 2>/dev/null)
+				port=$(printf '%s' "$port_raw" | tr -cd '0-9')
 				case "$svc" in
-					luci) rname="doanduy_wan_luci"; label="LuCI Web"; def_p=80 ;;
-					ssh)  rname="doanduy_wan_ssh";  label="SSH";      def_p=22 ;;
+					luci) rname="doanduy_wan_luci"; label="LuCI Web"; nft_cmt="DOANDUY-Allow-LuCI-Web-WAN"; leg_cmt="DOANDUY-Allow-LuCI Web-WAN"; def_p=80 ;;
+					ssh)  rname="doanduy_wan_ssh";  label="SSH";      nft_cmt="DOANDUY-Allow-SSH-WAN";      leg_cmt="DOANDUY-Allow-SSH-WAN";      def_p=22 ;;
 					*) echo '{"success":false,"message":"Dịch vụ không hợp lệ!"}'; exit 0 ;;
 				esac
-				[ -n "$port" ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || port="$def_p"
+				if ! wan_valid_comment "$nft_cmt"; then
+					echo '{"success":false,"code":"invalid_comment","message":"Tên nhãn quy tắc tường lửa không hợp lệ!"}'
+					exit 0
+				fi
+				svc_bind=$(resolve_service_binding "$svc" "$def_p")
+				svc_bind_mode="${svc_bind%%|*}"
+				_sb_rest="${svc_bind#*|}"
+				svc_bind_ip="${_sb_rest%%|*}"
+				svc_port="${_sb_rest#*|}"
+				if [ -z "$port_raw" ]; then
+					port="$svc_port"
+				elif [ "$port" != "$port_raw" ] || [ -z "$port" ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ] 2>/dev/null; then
+					echo '{"success":false,"message":"Cổng WAN không hợp lệ (chỉ chấp nhận số nguyên 1-65535)!"}'
+					exit 0
+				fi
 				if [ "$en" = "1" ] || [ "$en" = "true" ]; then
 					if ! has_root_password; then
 						echo '{"success":false,"message":"Bắt buộc đặt mật khẩu root trong Hệ thống -> Quản trị trước khi mở cổng WAN!"}'
+						exit 0
+					fi
+					if [ "$svc_bind_mode" = "unreachable" ] || { [ "$svc_bind_mode" = "ipv6_only" ] && [ "$port" != "$svc_port" ]; }; then
+						json_init
+						json_add_boolean "success" 0
+						json_add_string "code" "listener_unreachable"
+						json_add_string "message" "Dịch vụ $label hiện chỉ lắng nghe trên loopback hoặc địa chỉ không tương thích cổng WAN yêu cầu — vui lòng dùng đúng cổng ${svc_port} hoặc cấu hình lắng nghe trên 0.0.0.0/IP LAN!"
+						json_dump
 						exit 0
 					fi
 				fi
 				fw_init="${DOANDUY_FIREWALL_INIT:-/etc/init.d/firewall}"
 				fw_lock="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
 				mkdir -p "$(dirname "$fw_lock")" 2>/dev/null || true
-				exec 9>"$fw_lock"
+				exec 6>"$fw_lock"
 				if command -v flock >/dev/null 2>&1; then
 					_fl_i=0
-					while ! flock -x -n 9 2>/dev/null; do
+					while ! flock -x -n 6 2>/dev/null; do
 						_fl_i=$((_fl_i + 1))
 						if [ "$_fl_i" -ge 15 ]; then
 							echo '{"success":false,"code":"firewall_busy","message":"Tường lửa đang được cập nhật bởi tiến trình khác — vui lòng thử lại!"}'
@@ -265,113 +1390,388 @@ UCODE_TS_KEY
 						sleep 1
 					done
 				fi
-				# Isolated UCI transaction directory so we NEVER call package-wide `uci revert firewall`
+				# Shared transactional UCI engine (doanduy_uci_tx_commit / doanduy_uci_read_committed): coordinates via /var/lock/doanduy_uci_firewall.lock + inode-verified FD 5 lock + .firewall.uci-* check + real fsync (N01)!
 				uci_tx_dir=$(mktemp -d /tmp/dd_fw_tx.XXXXXX 2>/dev/null || true)
 				if [ -z "$uci_tx_dir" ] || [ ! -d "$uci_tx_dir" ]; then
 					echo '{"success":false,"message":"Không thể tạo giao dịch UCI tạm cho tường lửa!"}'
 					exit 0
 				fi
-				# Snapshot COMPLETE committed owned section (all options & lists) via isolated read
+				fw_cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+				fw_cfg_file="${fw_cfg_dir}/firewall"
+				_use_tx_lib=0
+				mkdir -p "${uci_tx_dir}/snap_cfg" "${uci_tx_dir}/snap_delta" "${uci_tx_dir}/vcfg" "${uci_tx_dir}/vdelta" 2>/dev/null || {
+					rm -rf "$uci_tx_dir" 2>/dev/null || true
+					echo '{"success":false,"message":"Không thể khởi tạo thư mục giao dịch UCI tạm!"}'
+					exit 0
+				}
+				if type doanduy_uci_tx_commit >/dev/null 2>&1 && { [ -e "$fw_cfg_file" ] || [ -L "$fw_cfg_file" ] || [ -n "${DOANDUY_UCI_CFG_DIR:-}" ]; }; then
+					_use_tx_lib=1
+				fi
 				snap_file="${uci_tx_dir}/snap.uci"
+				: > "$snap_file"
 				prev_exists=0
 				prev_type=""
-				uci -t "$uci_tx_dir" -q export firewall 2>/dev/null | awk -v sec="$rname" '
-					BEGIN { in_sec = 0 }
-					/^config[ \t]+/ {
-						in_sec = 0
-						line = $0
-						sub(/^config[ \t]+/, "", line)
-						split(line, a, /[ \t]+/)
-						t = a[1]
-						n = a[2]
-						gsub(/^[\x27"]|[\x27"]$/, "", n)
-						if (n == sec) {
-							in_sec = 1
-							printf "T\t%s\n", t
+				prev_rule_name=""
+				_parse_owned_section() {
+					local _src_cmd="$1" _cdir="$2" _ddir="$3" _pkg="$4"
+					if [ "$_src_cmd" = "dir" ]; then
+						uci -c "$_cdir" -t "$_ddir" -q export "$_pkg" 2>/dev/null
+					else
+						uci -t "$_ddir" -q export "$_pkg" 2>/dev/null
+					fi | awk -v sec="$rname" '
+						BEGIN { in_sec = 0 }
+						/^config[ \t]+/ {
+							in_sec = 0
+							line = $0
+							sub(/^config[ \t]+/, "", line)
+							split(line, a, /[ \t]+/)
+							t = a[1]
+							n = a[2]
+							gsub(/^[\x27"]|[\x27"]$/, "", n)
+							if (n == sec) {
+								in_sec = 1
+								printf "T\t%s\n", t
+							}
+							next
 						}
-						next
-					}
-					in_sec && /^[ \t]*(option|list)[ \t]+/ {
-						line = $0
-						sub(/^[ \t]+/, "", line)
-						kind = (substr(line, 1, 4) == "list") ? "L" : "O"
-						sub(/^(option|list)[ \t]+/, "", line)
-						sp = index(line, " ")
-						if (sp == 0) sp = index(line, "\t")
-						if (sp > 1) {
-							k = substr(line, 1, sp - 1)
-							v = substr(line, sp + 1)
-							sub(/^[ \t]+/, "", v)
-							printf "%s\t%s\t%s\n", kind, k, v
+						in_sec && /^[ \t]*(option|list)[ \t]+/ {
+							line = $0
+							sub(/^[ \t]+/, "", line)
+							kind = (substr(line, 1, 4) == "list") ? "L" : "O"
+							sub(/^(option|list)[ \t]+/, "", line)
+							sp = index(line, " ")
+							if (sp == 0) sp = index(line, "\t")
+							if (sp > 1) {
+								k = substr(line, 1, sp - 1)
+								v = substr(line, sp + 1)
+								sub(/^[ \t]+/, "", v)
+								if (substr(v, 1, 1) == "\x27" && substr(v, length(v), 1) == "\x27" && length(v) >= 2) {
+									v = substr(v, 2, length(v) - 2)
+									gsub(/\x27\\\x27\x27/, "\x27", v)
+								} else if (substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"" && length(v) >= 2) {
+									v = substr(v, 2, length(v) - 2)
+								}
+								printf "%s\t%s\t%s\n", kind, k, v
+							}
 						}
-					}
-				' > "$snap_file"
+					' > "$snap_file"
+				}
+				if [ "$_use_tx_lib" = "1" ]; then
+					_snap_rc=0
+					doanduy_uci_read_committed firewall "${uci_tx_dir}/snap_cfg/__tx_fw_snap"
+					_snap_rc=$?
+					if [ "$_snap_rc" -eq 1 ]; then
+						rm -rf "$uci_tx_dir" 2>/dev/null || true
+						echo '{"success":false,"code":"unreadable_firewall_config","message":"Tệp cấu hình tường lửa không đọc được hoặc liên kết đích không hợp lệ — từ chối thay đổi!"}'
+						exit 0
+					elif [ "$_snap_rc" -eq 0 ]; then
+						_parse_owned_section dir "${uci_tx_dir}/snap_cfg" "${uci_tx_dir}/snap_delta" "__tx_fw_snap"
+						if [ ! -s "$snap_file" ]; then
+							if prev_type=$(uci -c "${uci_tx_dir}/snap_cfg" -t "${uci_tx_dir}/snap_delta" -q get "__tx_fw_snap.${rname}" 2>/dev/null) && [ -n "$prev_type" ]; then
+								printf 'T\t%s\n' "$prev_type" > "$snap_file"
+								uci -c "${uci_tx_dir}/snap_cfg" -t "${uci_tx_dir}/snap_delta" -q show "__tx_fw_snap.${rname}" 2>/dev/null | awk -v pref="__tx_fw_snap.${rname}." '
+									index($0, pref) == 1 {
+										rest = substr($0, length(pref) + 1)
+										eq = index(rest, "=")
+										if (eq > 1) {
+											k = substr(rest, 1, eq - 1)
+											v = substr(rest, eq + 1)
+											if (substr(v, 1, 1) == "\x27" && substr(v, length(v), 1) == "\x27" && length(v) >= 2) {
+												v = substr(v, 2, length(v) - 2)
+												gsub(/\x27\\\x27\x27/, "\x27", v)
+											}
+											printf "O\t%s\t%s\n", k, v
+										}
+									}
+								' >> "$snap_file"
+							fi
+						fi
+					fi
+				else
+					_parse_owned_section sys "" "${uci_tx_dir}/snap_delta" "firewall"
+					if [ ! -s "$snap_file" ]; then
+						if prev_type=$(uci -t "${uci_tx_dir}/snap_delta" -q get "firewall.${rname}" 2>/dev/null) && [ -n "$prev_type" ]; then
+							printf 'T\t%s\n' "$prev_type" > "$snap_file"
+							uci -t "${uci_tx_dir}/snap_delta" -q show "firewall.${rname}" 2>/dev/null | awk -v pref="firewall.${rname}." '
+								index($0, pref) == 1 {
+									rest = substr($0, length(pref) + 1)
+									eq = index(rest, "=")
+									if (eq > 1) {
+										k = substr(rest, 1, eq - 1)
+										v = substr(rest, eq + 1)
+										if (substr(v, 1, 1) == "\x27" && substr(v, length(v), 1) == "\x27" && length(v) >= 2) {
+											v = substr(v, 2, length(v) - 2)
+											gsub(/\x27\\\x27\x27/, "\x27", v)
+										}
+										printf "O\t%s\t%s\n", k, v
+									}
+								}
+							' >> "$snap_file"
+						fi
+					fi
+				fi
 				if [ -s "$snap_file" ]; then
 					prev_exists=1
 					prev_type=$(awk -F'\t' '$1=="T"{print $2; exit}' "$snap_file")
-				else
-					# Fallback for minimal environments without `uci export`: read via `uci show`
-					if prev_type=$(uci -t "$uci_tx_dir" -q get "firewall.${rname}" 2>/dev/null) && [ -n "$prev_type" ]; then
-						prev_exists=1
-						printf 'T\t%s\n' "$prev_type" > "$snap_file"
-						uci -t "$uci_tx_dir" -q show "firewall.${rname}" 2>/dev/null | awk -v pref="firewall.${rname}." '
-							index($0, pref) == 1 {
-								rest = substr($0, length(pref) + 1)
-								eq = index(rest, "=")
-								if (eq > 1) {
-									k = substr(rest, 1, eq - 1)
-									v = substr(rest, eq + 1)
-									printf "O\t%s\t%s\n", k, v
-								}
-							}
-						' >> "$snap_file"
+					prev_rule_name=$(awk -F'\t' '$1=="O" && $2=="name"{print $3; exit}' "$snap_file")
+				fi
+				fw_verify_committed_get() {
+					local _opt="$1" _rrc=0
+					if [ "$_use_tx_lib" = "1" ]; then
+						rm -rf "${uci_tx_dir}/vcfg" "${uci_tx_dir}/vdelta" 2>/dev/null || true
+						mkdir -p "${uci_tx_dir}/vcfg" "${uci_tx_dir}/vdelta" 2>/dev/null || return 1
+						doanduy_uci_read_committed firewall "${uci_tx_dir}/vcfg/__tx_fw_v"
+						_rrc=$?
+						[ "$_rrc" -eq 0 ] || return 1
+						uci -c "${uci_tx_dir}/vcfg" -t "${uci_tx_dir}/vdelta" -q get "__tx_fw_v.${_opt}" 2>/dev/null
+						return $?
+					else
+						rm -rf "${uci_tx_dir}/vdelta" 2>/dev/null || true
+						mkdir -p "${uci_tx_dir}/vdelta" 2>/dev/null || return 1
+						uci -t "${uci_tx_dir}/vdelta" -q get "firewall.${_opt}" 2>/dev/null
+						return $?
 					fi
+				}
+				fw_verify_committed_absent() {
+					local _sec="$1" _rrc=0 _val=""
+					if [ "$_use_tx_lib" = "1" ]; then
+						rm -rf "${uci_tx_dir}/vcfg" "${uci_tx_dir}/vdelta" 2>/dev/null || true
+						mkdir -p "${uci_tx_dir}/vcfg" "${uci_tx_dir}/vdelta" 2>/dev/null || return 1
+						doanduy_uci_read_committed firewall "${uci_tx_dir}/vcfg/__tx_fw_v"
+						_rrc=$?
+						[ "$_rrc" -eq 2 ] && return 0
+						[ "$_rrc" -eq 0 ] || return 1
+						if grep -qE "^config[[:space:]]+[^[:space:]]+[[:space:]]+['\"]?${_sec}['\"]?([[:space:]]|\$)" "${uci_tx_dir}/vcfg/__tx_fw_v" 2>/dev/null; then
+							return 1
+						fi
+						_val=$(uci -c "${uci_tx_dir}/vcfg" -t "${uci_tx_dir}/vdelta" -q get "__tx_fw_v.${_sec}" 2>/dev/null || true)
+						[ -z "$_val" ]
+						return $?
+					else
+						rm -rf "${uci_tx_dir}/vdelta" 2>/dev/null || true
+						mkdir -p "${uci_tx_dir}/vdelta" 2>/dev/null || return 1
+						! uci -t "${uci_tx_dir}/vdelta" -q get "firewall.${_sec}" >/dev/null 2>&1
+						return $?
+					fi
+				}
+				# N01 + N02 + N11 + R8-08 + Grok A5: Publish WAN rules into dedicated .nft include files under ${DOANDUY_NFT_PRE_DIR}/{input_wan,dstnat}/95-doanduy-wan-<svc>.nft
+				# (never sharing /etc/config/firewall inodes with libuci!), track comment/port in /var/run/doanduy/wan_open_<svc>.meta, and verify strictly in reachable WAN chains!
+				nft_pair=$(wan_nft_paths "$svc")
+				nft_in_file="${nft_pair%%|*}"
+				_nft_rest="${nft_pair#*|}"
+				nft_dn_file="${_nft_rest%%|*}"
+				nft_leg_dn_file="${_nft_rest#*|}"
+				meta_file=$(wan_meta_path "$svc")
+				run_dir=$(wan_run_dir)
+				mkdir -p "$run_dir" 2>/dev/null || true
+				chmod 700 "$run_dir" 2>/dev/null || true
+				prev_nft_in_ex=0; prev_nft_in_body=""
+				prev_nft_dn_ex=0; prev_nft_dn_body=""
+				prev_nft_leg_dn_ex=0; prev_nft_leg_dn_body=""
+				prev_meta_ex=0; prev_meta_body=""
+				if [ -f "$nft_in_file" ] && [ ! -L "$nft_in_file" ]; then
+					prev_nft_in_ex=1
+					prev_nft_in_body=$(cat "$nft_in_file" 2>/dev/null || true)
+				fi
+				if [ -f "$nft_dn_file" ] && [ ! -L "$nft_dn_file" ]; then
+					prev_nft_dn_ex=1
+					prev_nft_dn_body=$(cat "$nft_dn_file" 2>/dev/null || true)
+				fi
+				if [ -f "$nft_leg_dn_file" ] && [ ! -L "$nft_leg_dn_file" ]; then
+					prev_nft_leg_dn_ex=1
+					prev_nft_leg_dn_body=$(cat "$nft_leg_dn_file" 2>/dev/null || true)
+				fi
+				if [ -f "$meta_file" ] && [ ! -L "$meta_file" ]; then
+					prev_meta_ex=1
+					prev_meta_body=$(cat "$meta_file" 2>/dev/null || true)
 				fi
 				restore_wan_rule() {
-					local rb_dir="" _kind="" _k="" _v="" _batch=""
+					local _kind="" _k="" _v="" _rb_ops="${uci_tx_dir}/rb.ops" _rb_delta="" _nft_rb_ok=1 _uci_rb_ok=1 _tx_rc=0
 					rb_cfg=0
 					rb_ok=0
-					rb_dir=$(mktemp -d /tmp/dd_fw_rb.XXXXXX 2>/dev/null || true)
-					[ -n "$rb_dir" ] && [ -d "$rb_dir" ] || return 1
-					_batch="${rb_dir}/restore.batch"
-					printf 'delete firewall.%s\n' "$rname" > "$_batch"
+					# 1. Restore previous .nft include files (or unlink newly written ones + fsync dir)
+					if [ "$prev_nft_in_ex" = "1" ]; then
+						wan_write_file_0600_atomic "$nft_in_file" "$prev_nft_in_body"
+						[ $? -eq 0 ] || _nft_rb_ok=0
+					else
+						wan_unlink_and_fsync "$nft_in_file" || _nft_rb_ok=0
+					fi
+					if [ "$prev_nft_dn_ex" = "1" ]; then
+						wan_write_file_0600_atomic "$nft_dn_file" "$prev_nft_dn_body"
+						[ $? -eq 0 ] || _nft_rb_ok=0
+					else
+						wan_unlink_and_fsync "$nft_dn_file" || _nft_rb_ok=0
+					fi
+					if [ "$prev_nft_leg_dn_ex" = "1" ]; then
+						wan_write_file_0600_atomic "$nft_leg_dn_file" "$prev_nft_leg_dn_body" >/dev/null 2>&1 || true
+					else
+						wan_unlink_and_fsync "$nft_leg_dn_file" >/dev/null 2>&1 || true
+					fi
+					# 2. Restore legacy UCI section ONLY if it previously existed (in-place under FD flock so libuci never loses concurrent edits!)
 					if [ "$prev_exists" = "1" ]; then
-						printf 'set firewall.%s=%s\n' "$rname" "${prev_type:-rule}" >> "$_batch"
+						printf 'delete %s\nset %s=%s\n' "$rname" "$rname" "${prev_type:-rule}" > "$_rb_ops"
 						while IFS='	' read -r _kind _k _v; do
 							case "$_kind" in
-								O) printf 'set firewall.%s.%s=%s\n' "$rname" "$_k" "$_v" >> "$_batch" ;;
-								L) printf 'add_list firewall.%s.%s=%s\n' "$rname" "$_k" "$_v" >> "$_batch" ;;
+								O) printf 'set %s.%s=%s\n' "$rname" "$_k" "$_v" >> "$_rb_ops" ;;
+								L) printf 'add_list %s.%s=%s\n' "$rname" "$_k" "$_v" >> "$_rb_ops" ;;
 							esac
 						done < "$snap_file"
+						if [ "$_use_tx_lib" = "1" ] && { [ -e "$fw_cfg_file" ] || [ -L "$fw_cfg_file" ]; }; then
+							fw_locked_inplace_uci_apply "$_rb_ops"
+							_tx_rc=$?
+							[ "$_tx_rc" -eq 0 ] || _uci_rb_ok=0
+						else
+							_rb_delta=$(mktemp -d /tmp/dd_fw_rb.XXXXXX 2>/dev/null || true)
+							if [ -n "$_rb_delta" ] && [ -d "$_rb_delta" ]; then
+								uci -t "$_rb_delta" -q delete "firewall.${rname}" 2>/dev/null || true
+								uci -t "$_rb_delta" -q set "firewall.${rname}=${prev_type:-rule}" 2>/dev/null || true
+								while IFS='	' read -r _kind _k _v; do
+									case "$_kind" in
+										O) uci -t "$_rb_delta" -q set "firewall.${rname}.${_k}=${_v}" 2>/dev/null || true ;;
+										L) uci -t "$_rb_delta" -q add_list "firewall.${rname}.${_k}=${_v}" 2>/dev/null || true ;;
+									esac
+								done < "$snap_file"
+								uci -t "$_rb_delta" -q commit firewall 2>/dev/null || _uci_rb_ok=0
+								rm -rf "$_rb_delta" 2>/dev/null || true
+							else
+								_uci_rb_ok=0
+							fi
+						fi
 					fi
-					if uci -t "$rb_dir" batch < "$_batch" >/dev/null 2>&1 && uci -t "$rb_dir" commit firewall 2>/dev/null; then
+					if [ "$_nft_rb_ok" = "1" ] && [ "$_uci_rb_ok" = "1" ]; then
 						rb_cfg=1
 						if "$fw_init" reload >/dev/null 2>&1; then
 							rb_ok=1
 						fi
 					fi
-					rm -rf "$rb_dir" 2>/dev/null || true
+					if [ "$prev_meta_ex" = "1" ]; then
+						[ "$_uci_rb_ok" = "1" ] && wan_write_file_0600_atomic "$meta_file" "$prev_meta_body" >/dev/null 2>&1 || true
+					elif [ "${_keep_close_meta:-0}" != "1" ]; then
+						if [ "${_in_close_op:-0}" != "1" ] || { [ "$_uci_rb_ok" = "1" ] && [ "$rb_ok" = "1" ]; }; then
+							rm -f "$meta_file" 2>/dev/null || true
+						fi
+					fi
 				}
 				if [ "$en" = "1" ] || [ "$en" = "true" ]; then
-					uci -t "$uci_tx_dir" -q delete "firewall.${rname}" 2>/dev/null || true
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}=rule"
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}.name=DOANDUY-Allow-${label}-WAN"
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}.src=wan"
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}.proto=tcp"
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}.dest_port=${port}"
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}.target=ACCEPT"
-					uci -t "$uci_tx_dir" -q set "firewall.${rname}.enabled=1"
-					if ! uci -t "$uci_tx_dir" commit firewall 2>/dev/null; then
+					_nft_pub_ok=1
+					_in_rule=""
+					_dn_rule=""
+					_wan_mode="accept"
+					_meta_ipv6="0"
+					_meta_dip=""
+					_iif_expr=""
+					if { [ "$svc_bind_mode" = "specific" ] && [ -n "$svc_bind_ip" ]; } || [ "$port" != "$svc_port" ]; then
+						_pre_nft=""
+						command -v nft >/dev/null 2>&1 && _pre_nft=$(run_bounded 2 nft list table inet fw4 2>/dev/null || true)
+						_wan_ifs=$(wan_resolve_ifnames "$_pre_nft")
+						if [ -n "$_wan_ifs" ]; then
+							_iif_cnt=0
+							_iif_list=""
+							for _wif in $_wan_ifs; do
+								_iif_cnt=$((_iif_cnt + 1))
+								_iif_list="${_iif_list:+${_iif_list}, }\"${_wif}\""
+							done
+							if [ "$_iif_cnt" -eq 1 ]; then
+								_iif_expr="iifname ${_iif_list} "
+							else
+								_iif_expr="iifname { ${_iif_list} } "
+							fi
+						else
+							rm -rf "$uci_tx_dir" 2>/dev/null || true
+							echo '{"success":false,"code":"no_wan_interface","message":"Không xác định được giao diện WAN để gắn quy tắc chuyển tiếp cổng — từ chối mở nhằm tránh chuyển hướng nhầm lưu lượng LAN!"}'
+							exit 0
+						fi
+					fi
+					if [ "$svc_bind_mode" = "specific" ] && [ -n "$svc_bind_ip" ]; then
+						if ! wan_valid_ipv4 "$svc_bind_ip"; then
+							rm -rf "$uci_tx_dir" 2>/dev/null || true
+							echo '{"success":false,"code":"invalid_bind_ip","message":"Địa chỉ IP đích nội bộ không hợp lệ!"}'
+							exit 0
+						fi
+						_wan_mode="dnat_ip"
+						_meta_dip="$svc_bind_ip"
+						_dn_rule=$(printf '%stcp dport %s dnat ip to %s:%s comment "%s"\n' "$_iif_expr" "$port" "$svc_bind_ip" "$svc_port" "$nft_cmt")
+						_in_rule=$(printf 'ip daddr %s tcp dport %s ct status dnat accept comment "%s-dnat"\n' "$svc_bind_ip" "$svc_port" "$nft_cmt")
+					elif [ "$port" = "$svc_port" ]; then
+						_wan_mode="accept"
+						if [ "$svc_bind_mode" = "ipv6_only" ]; then
+							_meta_ipv6="1"
+							_in_rule=$(printf 'meta nfproto ipv6 tcp dport %s accept comment "%s"\n' "$svc_port" "$nft_cmt")
+						else
+							_in_rule=$(printf 'tcp dport %s accept comment "%s"\n' "$svc_port" "$nft_cmt")
+						fi
+					else
+						_wan_mode="redirect"
+						_dn_rule=$(printf '%stcp dport %s redirect to :%s comment "%s"\n' "$_iif_expr" "$port" "$svc_port" "$nft_cmt")
+						_in_rule=$(printf 'tcp dport %s ct status dnat accept comment "%s-dnat"\n' "$svc_port" "$nft_cmt")
+					fi
+					# Clean any legacy UCI rule IN PLACE under FD flock FIRST so UCI and .nft never diverge and libuci never loses edits (N01)!
+					if [ "$prev_exists" = "1" ]; then
+						printf 'delete %s\n' "$rname" > "${uci_tx_dir}/clean_legacy.ops"
+						if [ "$_use_tx_lib" = "1" ] && { [ -e "$fw_cfg_file" ] || [ -L "$fw_cfg_file" ]; }; then
+							fw_locked_inplace_uci_apply "${uci_tx_dir}/clean_legacy.ops"
+							_leg_rc=$?
+							[ "$_leg_rc" -eq 0 ] || _nft_pub_ok=0
+						else
+							uci -t "${uci_tx_dir}/snap_delta" -q delete "firewall.${rname}" 2>/dev/null || true
+							uci -t "${uci_tx_dir}/snap_delta" -q commit firewall 2>/dev/null || _nft_pub_ok=0
+						fi
+					fi
+					if [ "$_nft_pub_ok" = "1" ]; then
+						wan_unlink_and_fsync "$nft_leg_dn_file" || true
+						if [ -n "$_dn_rule" ]; then
+							wan_write_file_0600_atomic "$nft_dn_file" "$_dn_rule"
+							[ $? -eq 0 ] || _nft_pub_ok=0
+						else
+							wan_unlink_and_fsync "$nft_dn_file" || _nft_pub_ok=0
+						fi
+					fi
+					if [ "$_nft_pub_ok" = "1" ]; then
+						if [ -n "$_in_rule" ]; then
+							wan_write_file_0600_atomic "$nft_in_file" "$_in_rule"
+							[ $? -eq 0 ] || _nft_pub_ok=0
+						else
+							wan_unlink_and_fsync "$nft_in_file" || _nft_pub_ok=0
+						fi
+					fi
+					if [ "$_nft_pub_ok" != "1" ]; then
+						# R8-08: Unlink .nft + fsync dir BEFORE returning error; report config_restored ONLY when restore + dir fsync positively succeed!
+						restore_wan_rule
 						rm -rf "$uci_tx_dir" 2>/dev/null || true
 						json_init
 						json_add_boolean "success" 0
-						json_add_boolean "rollback_applied" 1
-						json_add_boolean "config_restored" 1
-						json_add_string "message" "Lỗi lưu cấu hình tường lửa khi mở cổng WAN (đã hủy giao dịch an toàn)!"
+						json_add_boolean "rollback_applied" "$rb_ok"
+						json_add_boolean "config_restored" "$rb_cfg"
+						if [ "$rb_cfg" = "1" ]; then
+							json_add_string "message" "Lỗi lưu quy tắc .nft khi mở cổng WAN (đã khôi phục cấu hình an toàn)!"
+						else
+							json_add_string "message" "Lỗi lưu hoặc đồng bộ thư mục quy tắc .nft khi mở cổng WAN (không thể xác nhận khôi phục bền vững)!"
+						fi
 						json_dump
 						exit 0
 					fi
-					if ! "$fw_init" reload >/dev/null 2>&1; then
+					_meta_body=$(printf 'COMMENT=%s\nPORT=%s\nSVC_PORT=%s\nMODE=%s\nBIND_IP=%s\nIPV6=%s\n' "$nft_cmt" "$port" "$svc_port" "$_wan_mode" "$_meta_dip" "$_meta_ipv6")
+					wan_write_file_0600_atomic "$meta_file" "$_meta_body" >/dev/null 2>&1 || true
+					fw_apply_ok=0
+					if "$fw_init" reload >/dev/null 2>&1; then
+						# N11: Require live nft binary + reachable WAN chain (input_wan / dstnat_wan walked from hook input / prerouting) + comment + port + action on SAME rule!
+						if command -v nft >/dev/null 2>&1; then
+							_nft_fw4=""
+							_nft_rc=1
+							_nft_fw4=$(nft list table inet fw4 2>/dev/null)
+							_nft_rc=$?
+							if [ "$_nft_rc" -eq 0 ] && [ -n "$_nft_fw4" ]; then
+								if [ "$_wan_mode" = "dnat_ip" ]; then
+									nft_reachable_wan_match "$_nft_fw4" "paired_dnat" "$nft_cmt" "" "$port" "$svc_port" "$svc_bind_ip" && fw_apply_ok=1
+								elif [ "$_wan_mode" = "accept" ]; then
+									nft_reachable_wan_match "$_nft_fw4" "accept" "$nft_cmt" "" "$port" "$svc_port" "" "$_meta_ipv6" && fw_apply_ok=1
+								else
+									nft_reachable_wan_match "$_nft_fw4" "paired_dnat" "$nft_cmt" "" "$port" "$svc_port" && fw_apply_ok=1
+								fi
+							fi
+						fi
+					fi
+					if [ "$fw_apply_ok" != "1" ]; then
 						restore_wan_rule
 						rm -rf "$uci_tx_dir" 2>/dev/null || true
 						json_init
@@ -379,7 +1779,7 @@ UCODE_TS_KEY
 						json_add_boolean "rollback_applied" "$rb_ok"
 						json_add_boolean "config_restored" "$rb_cfg"
 						if [ "$rb_ok" = "1" ]; then
-							json_add_string "message" "Lỗi nạp lại tường lửa khi mở cổng WAN — đã khôi phục đầy đủ & nạp lại quy tắc cũ an toàn!"
+							json_add_string "message" "Lỗi nạp lại hoặc xác minh quy tắc tường lửa khi mở cổng WAN — đã khôi phục đầy đủ & nạp lại quy tắc cũ an toàn!"
 						elif [ "$rb_cfg" = "1" ]; then
 							json_add_string "message" "Lỗi nạp lại tường lửa khi mở cổng WAN — đã khôi phục tệp cấu hình cũ nhưng nạp lại tường lửa vẫn lỗi!"
 						else
@@ -391,37 +1791,171 @@ UCODE_TS_KEY
 					rm -rf "$uci_tx_dir" 2>/dev/null || true
 					json_init
 					json_add_boolean "success" 1
-					json_add_string "message" "Đã MỞ cổng $port ($label) từ WAN."
+					json_add_int "port" "$port"
+					json_add_int "service_port" "$svc_port"
+					if [ "$port" = "$svc_port" ]; then
+						json_add_string "message" "Đã MỞ cổng $port ($label) từ WAN."
+					else
+						json_add_string "message" "Đã MỞ cổng WAN $port -> chuyển tiếp an toàn vào $label (cổng nội bộ $svc_port)."
+					fi
 					json_dump
 				else
-					uci -t "$uci_tx_dir" -q delete "firewall.${rname}" 2>/dev/null || true
-					if ! uci -t "$uci_tx_dir" commit firewall 2>/dev/null; then
-						rm -rf "$uci_tx_dir" 2>/dev/null || true
-						json_init
-						json_add_boolean "success" 0
-						json_add_boolean "rollback_applied" 1
-						json_add_boolean "config_restored" 1
-						json_add_string "message" "Lỗi lưu cấu hình tường lửa khi đóng cổng WAN (đã hủy giao dịch an toàn)!"
-						json_dump
-						exit 0
+					# Strict WAN Close: pre-persist metadata BEFORE deleting rules so failed close/metadata write can NEVER drop to Closed!
+					_in_close_op=1
+					_del_ok=1
+					_tx_rc=0
+					_meta_prev=$(wan_meta_read "$svc" 2>/dev/null || true)
+					_meta_cmt="${_meta_prev%%|*}"
+					_surv_cmt="${prev_rule_name:-${_meta_cmt:-$nft_cmt}}"
+					if [ -n "$_surv_cmt" ]; then
+						_pre_close_body=$(printf 'COMMENT=%s\nPORT=%s\nSVC_PORT=%s\nCLOSE_FAILED=closing_in_progress\n' "$_surv_cmt" "$port" "$svc_port")
+						wan_write_file_0600_atomic "$meta_file" "$_pre_close_body" >/dev/null 2>&1
+						_pre_mw_rc=$?
+						if [ "$_pre_mw_rc" -ne 0 ] && [ "$_pre_mw_rc" -ne 3 ]; then
+							rm -rf "$uci_tx_dir" 2>/dev/null || true
+							json_init
+							json_add_boolean "success" 0
+							json_add_string "code" "meta_persist_failed"
+							json_add_boolean "rollback_applied" 0
+							json_add_boolean "config_restored" 1
+							json_add_string "message" "Không thể lưu dấu vết trạng thái đóng cổng WAN trước khi chỉnh sửa tường lửa — đã hủy thao tác an toàn!"
+							json_dump
+							exit 0
+						fi
 					fi
-					if ! "$fw_init" reload >/dev/null 2>&1; then
+					wan_unlink_and_fsync "$nft_in_file" || _del_ok=0
+					wan_unlink_and_fsync "$nft_dn_file" || _del_ok=0
+					wan_unlink_and_fsync "$nft_leg_dn_file" || _del_ok=0
+					if [ "$_del_ok" = "1" ]; then
+						if [ "$_use_tx_lib" = "1" ] && { [ -e "$fw_cfg_file" ] || [ -L "$fw_cfg_file" ]; }; then
+							if [ "$prev_exists" = "1" ]; then
+								printf 'delete %s\n' "$rname" > "${uci_tx_dir}/close.ops"
+								fw_locked_inplace_uci_apply "${uci_tx_dir}/close.ops"
+								_tx_rc=$?
+								[ "$_tx_rc" -eq 0 ] || _del_ok=0
+							else
+								if ! fw_verify_committed_absent "$rname"; then
+									printf 'delete %s\n' "$rname" > "${uci_tx_dir}/close.ops"
+									fw_locked_inplace_uci_apply "${uci_tx_dir}/close.ops"
+									_tx_rc=$?
+									[ "$_tx_rc" -eq 0 ] || _del_ok=0
+								fi
+							fi
+						else
+							if uci -t "${uci_tx_dir}/snap_delta" -q delete "firewall.${rname}" 2>/dev/null; then
+								uci -t "${uci_tx_dir}/snap_delta" -q commit firewall 2>/dev/null || _del_ok=0
+							elif ! fw_verify_committed_absent "$rname"; then
+								_del_ok=0
+							fi
+						fi
+					fi
+					if [ "$_del_ok" != "1" ]; then
+						# R8-08: Never claim config_restored=true if commit returned rc=3 (published without dir fsync) or restore failed!
+						if [ "$_tx_rc" -eq 3 ]; then
+							rm -rf "$uci_tx_dir" 2>/dev/null || true
+							json_init
+							json_add_boolean "success" 0
+							json_add_boolean "rollback_applied" 0
+							json_add_boolean "config_restored" 0
+							json_add_string "code" "dir_fsync_failed"
+							json_add_string "message" "CẢNH BÁO: Đã sửa tệp cấu hình nhưng đồng bộ thư mục (fsync) thất bại khi đóng cổng WAN!"
+							json_dump
+							exit 0
+						fi
 						restore_wan_rule
 						rm -rf "$uci_tx_dir" 2>/dev/null || true
 						json_init
 						json_add_boolean "success" 0
 						json_add_boolean "rollback_applied" "$rb_ok"
 						json_add_boolean "config_restored" "$rb_cfg"
-						if [ "$rb_ok" = "1" ]; then
-							json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN — đã khôi phục đầy đủ & nạp lại quy tắc cũ!"
-						elif [ "$rb_cfg" = "1" ]; then
-							json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN — đã khôi phục tệp cấu hình cũ nhưng nạp lại tường lửa vẫn lỗi!"
+						json_add_string "message" "Lỗi xóa hoặc lưu cấu hình tường lửa khi đóng cổng WAN!"
+						json_dump
+						exit 0
+					fi
+					# Verify committed UCI absence BEFORE reload AND require positive live nftables absence in reachable WAN chains AFTER reload!
+					fw_close_ok=0
+					fw_close_code=""
+					fw_reload_ok=0
+					_uci_absent=0
+					fw_verify_committed_absent "$rname" && _uci_absent=1
+					if [ "$_uci_absent" = "1" ] && "$fw_init" reload >/dev/null 2>&1; then
+						fw_reload_ok=1
+						if command -v nft >/dev/null 2>&1; then
+							_nft_fw4=""
+							_nft_rc=1
+							_nft_fw4=$(nft list table inet fw4 2>/dev/null)
+							_nft_rc=$?
+							if [ "$_nft_rc" -eq 0 ] && [ -n "$_nft_fw4" ]; then
+								if nft_reachable_wan_match "$_nft_fw4" "any_comment" "$nft_cmt" "${nft_cmt}-dnat" || \
+								   nft_reachable_wan_match "$_nft_fw4" "any_comment" "$leg_cmt" "${prev_rule_name:-$_meta_cmt}" || \
+								   { [ -n "$_meta_cmt" ] && nft_reachable_wan_match "$_nft_fw4" "any_comment" "$_meta_cmt" ""; }; then
+									fw_close_code="rule_still_active"
+								else
+									fw_close_ok=1
+								fi
+							else
+								_nft_tbls=""
+								_nft_trc=1
+								_nft_tbls=$(nft list tables 2>/dev/null)
+								_nft_trc=$?
+								if [ "$_nft_trc" -eq 0 ] && ! printf '%s\n' "$_nft_tbls" | grep -qE '^[[:space:]]*table[[:space:]]+inet[[:space:]]+fw4([[:space:]]|$)'; then
+									fw_close_ok=1
+								else
+									fw_close_code="unverified_close"
+								fi
+							fi
 						else
-							json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN và không thể tự khôi phục cấu hình cũ!"
+							fw_close_code="unverified_close"
+						fi
+					fi
+					if [ "$fw_close_ok" != "1" ]; then
+						if [ "$fw_reload_ok" != "1" ]; then
+							restore_wan_rule
+							rm -rf "$uci_tx_dir" 2>/dev/null || true
+							json_init
+							json_add_boolean "success" 0
+							json_add_string "code" "reload_failed"
+							json_add_boolean "rollback_applied" "$rb_ok"
+							json_add_boolean "config_restored" "$rb_cfg"
+							if [ "$rb_ok" = "1" ]; then
+								json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN — đã khôi phục đầy đủ & nạp lại quy tắc cũ!"
+							elif [ "$rb_cfg" = "1" ]; then
+								json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN — đã khôi phục tệp cấu hình cũ nhưng nạp lại tường lửa vẫn lỗi!"
+							else
+								json_add_string "message" "Lỗi nạp lại tường lửa khi đóng cổng WAN và không thể tự khôi phục cấu hình cũ!"
+							fi
+							json_dump
+							exit 0
+						fi
+						# N02: Preserve surviving rule comment (especially noncanonical legacy name after UCI delete) in wan_open_<svc>.meta so status never reverts to Closed!
+						_surv_cmt="${prev_rule_name:-${_meta_cmt:-$nft_cmt}}"
+						_meta_saved=1
+						if [ -n "$_surv_cmt" ]; then
+							_surv_body=$(printf 'COMMENT=%s\nPORT=%s\nSVC_PORT=%s\nCLOSE_FAILED=%s\n' "$_surv_cmt" "$port" "$svc_port" "${fw_close_code:-unverified_close}")
+							wan_write_file_0600_atomic "$meta_file" "$_surv_body" >/dev/null 2>&1
+							_mw_rc=$?
+							if [ "$_mw_rc" -ne 0 ] && [ "$_mw_rc" -ne 3 ]; then
+								_meta_saved=0
+								_keep_close_meta=1
+								restore_wan_rule
+							fi
+						fi
+						rm -rf "$uci_tx_dir" 2>/dev/null || true
+						json_init
+						json_add_boolean "success" 0
+						json_add_string "code" "${fw_close_code:-unverified_close}"
+						json_add_boolean "rollback_applied" "${rb_ok:-0}"
+						json_add_boolean "config_restored" "${rb_cfg:-0}"
+						json_add_boolean "meta_persisted" "$_meta_saved"
+						if [ "$fw_close_code" = "rule_still_active" ]; then
+							json_add_string "message" "CẢNH BÁO: Đã xóa quy tắc WAN nhưng quy tắc trực tiếp trong nftables (inet fw4) VẪN CÒN HIỆU LỰC!"
+						else
+							json_add_string "message" "CẢNH BÁO: Không thể xác minh trực tiếp qua nftables rằng quy tắc mở cổng WAN đã được gỡ bỏ (unverified_close)!"
 						fi
 						json_dump
 						exit 0
 					fi
+					wan_unlink_and_fsync "$meta_file" >/dev/null 2>&1 || rm -f "$meta_file" 2>/dev/null || true
 					rm -rf "$uci_tx_dir" 2>/dev/null || true
 					json_init
 					json_add_boolean "success" 1
@@ -432,11 +1966,21 @@ UCODE_TS_KEY
 			startTunnel)
 				dur=$(echo "$input" | jsonfilter -e '$.duration' 2>/dev/null | tr -cd '0-9')
 				[ -n "$dur" ] || dur=15
-				/usr/bin/remote_web_tunnel.sh start "$dur" 2>/dev/null
+				tun_out=$(/usr/bin/remote_web_tunnel.sh start "$dur" 2>/dev/null)
+				if [ -n "$tun_out" ]; then
+					printf '%s\n' "$tun_out"
+				else
+					echo '{"status":"ERROR","msg":"Đường hầm đang bận xử lý tác vụ khác hoặc không thể khởi chạy — vui lòng thử lại!"}'
+				fi
 				;;
 			stopTunnel)
-				/usr/bin/remote_web_tunnel.sh stop >/dev/null 2>&1
-				echo '{"success":true,"status":"STOPPED","message":"Đã đóng Remote Tunnel an toàn."}'
+				stop_out=$(/usr/bin/remote_web_tunnel.sh stop 2>/dev/null)
+				stop_rc=$?
+				if [ "$stop_rc" -eq 0 ] && printf '%s' "$stop_out" | grep -q 'STOPPED'; then
+					echo '{"success":true,"status":"STOPPED","message":"Đã đóng Remote Tunnel an toàn."}'
+				else
+					echo '{"success":false,"status":"ERROR","message":"Không thể đóng hoàn toàn Remote Tunnel (tiến trình vẫn đang chạy hoặc khóa đang bận) — vui lòng thử lại!"}'
+				fi
 				;;
 			*)
 				echo '{"success":false,"message":"Unknown method"}'

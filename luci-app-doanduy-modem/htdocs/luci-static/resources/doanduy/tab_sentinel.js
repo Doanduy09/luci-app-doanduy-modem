@@ -9,8 +9,8 @@ var callSetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'save
 var callLoadVaultKeys     = rpc.declare({ object: 'doanduy.vault', method: 'get', expect: { } });
 var callScanCameras       = rpc.declare({ object: 'doanduy.vault', method: 'scanCameras', expect: { } });
 var callScanNas           = rpc.declare({ object: 'doanduy.vault', method: 'scanNas', expect: { } });
-var callTestNas           = rpc.declare({ object: 'doanduy.vault', method: 'testNas', params: ['uri', 'auth'], expect: { } });
-var callTestTelegram      = rpc.declare({ object: 'doanduy.vault', method: 'testTelegram', params: ['token', 'chat_id', 'name'], expect: { } });
+var callTestNas           = rpc.declare({ object: 'doanduy.vault', method: 'testNas', params: ['uri', 'auth', 'nas_id'], expect: { } });
+var callTestTelegram      = rpc.declare({ object: 'doanduy.vault', method: 'testTelegram', params: ['token', 'chat_id', 'name', 'bot_id'], expect: { } });
 var callRemoteStatus      = rpc.declare({ object: 'doanduy.remote', method: 'status', expect: { } });
 var callTailscaleUp       = rpc.declare({ object: 'doanduy.remote', method: 'tailscaleUp', params: ['authkey', 'enable_funnel'], expect: { } });
 var callTailscaleDown     = rpc.declare({ object: 'doanduy.remote', method: 'tailscaleDown', expect: { } });
@@ -29,6 +29,8 @@ return baseclass.extend({
         var vaultLoaded = isCompleteVaultSnapshot(sentinelConfig);
         var vaultRevision = vaultLoaded ? sentinelConfig.revision : 0;
         var saveSeq = 0;
+        var editGen = 0;
+        function markEdited() { editGen++; }
         var camerasDirty = false;
         var nasDirty = false;
 
@@ -36,6 +38,9 @@ return baseclass.extend({
         var teleOwnerInput = E('input', { type: 'text', class: 'cbi-input-text', value: sentinelConfig.tg_owner_name || 'Anh Duy', placeholder: 'Tên chủ sở hữu (vd: Anh Duy)', style: 'width: 100%; height: 38px; font-weight: 700; border-radius: 6px; margin-bottom: 10px;' });
         var emgPhoneInput = E('input', { type: 'text', class: 'cbi-input-text', value: sentinelConfig.emergency_phone || '', placeholder: 'SĐT khẩn cấp gọi/nhắn tin báo động (vd: 0912345678)', style: 'width: 100%; height: 38px; font-weight: 700; border-radius: 6px; margin-bottom: 10px;' });
         var cloudRemoteInput = E('input', { type: 'text', class: 'cbi-input-text', value: sentinelConfig.cloud_remote || '', placeholder: 'Tên Remote Cloud Rclone (vd: gdrive, onedrive)', style: 'width: 100%; height: 38px; font-weight: 700; border-radius: 6px; margin-bottom: 10px;' });
+        teleOwnerInput.addEventListener('input', markEdited);
+        emgPhoneInput.addEventListener('input', markEdited);
+        cloudRemoteInput.addEventListener('input', markEdited);
 
         function createMultiKeyManager(opts) {
             function normKeyItem(x, i) {
@@ -66,6 +71,7 @@ return baseclass.extend({
                         style: 'width: 210px; height: 38px; font-weight: 750; border-radius: 6px; font-size: 13px;'
                     });
                     lblInput.addEventListener('input', function() {
+                        markEdited();
                         items[idx].label = lblInput.value.trim();
                         if (opts.onChange) opts.onChange();
                     });
@@ -81,6 +87,7 @@ return baseclass.extend({
                         style: 'flex: 1; min-width: 220px; height: 38px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                     });
                     keyInput.addEventListener('input', function() {
+                        markEdited();
                         items[idx].key = keyInput.value.trim();
                         if (opts.onChange) opts.onChange();
                     });
@@ -97,8 +104,9 @@ return baseclass.extend({
                         class: 'btn cbi-button',
                         style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                         click: function() {
+                            markEdited();
                             if (items.length <= 1) {
-                                items[0] = { label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 };
+                                items[0] = { id: '', label: opts.defaultPrefix + ' #1', key: '', has_key: false, key_hint: '', saved_idx: -1 };
                             } else {
                                 items.splice(idx, 1);
                             }
@@ -122,6 +130,7 @@ return baseclass.extend({
                 class: 'btn cbi-button',
                 style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #93c5fd; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
                 click: function() {
+                    markEdited();
                     items.push({ id: '', label: opts.defaultPrefix + ' #' + (items.length + 1), key: '', has_key: false, key_hint: '', saved_idx: -1 });
                     redraw();
                     if (opts.onChange) opts.onChange();
@@ -159,6 +168,9 @@ return baseclass.extend({
                     name: n.name || ('NAS #' + (idx + 1)),
                     mode: n.mode || 'wired',
                     uri: n.uri || '',
+                    _orig_uri: n.uri || '',
+                    uri_redacted: !!n.uri_redacted,
+                    _uri_edited: false,
                     auth: n.auth || '',
                     has_auth: !!(n.has_auth || (n.auth && String(n.auth).trim() !== '')),
                     auth_hint: n.auth_hint || ''
@@ -170,15 +182,27 @@ return baseclass.extend({
         function syncNasSelectOptions() {
             nasSelectRefs.forEach(function(ref) {
                 var sel = ref.sel;
+                var curId = ref.getNasId();
                 var curUri = ref.getUri();
                 sel.innerHTML = '';
                 sel.appendChild(E('option', { value: '' }, '-- Chọn NAS đã lưu (hoặc tự gõ) --'));
+                var matchedId = '';
+                var legacyUriMatches = [];
                 nasList.forEach(function(n, i) {
                     if (!(n.uri || '').trim()) return;
+                    var nid = n.id || ('nas_' + (i + 1));
                     var modeTag = (n.mode === 'wifi_phone') ? '📶 ' : ((n.mode === 'adb') ? '📱 ' : ((n.mode === 'webdav') ? '🌐 ' : ((n.mode === 'rclone') ? '☁️ ' : '🔌 ')));
-                    sel.appendChild(E('option', { value: n.uri }, [modeTag + (n.name || ('NAS #' + (i + 1)))]));
+                    sel.appendChild(E('option', { value: nid }, [modeTag + (n.name || ('NAS #' + (i + 1)))]));
+                    if (curId && nid === curId) matchedId = nid;
+                    else if (!curId && curUri && (n.uri || '').trim() === curUri) legacyUriMatches.push(nid);
                 });
-                sel.value = nasList.some(function(n) { return (n.uri || '').trim() === curUri; }) ? curUri : '';
+                // Auto-select legacy URI-only camera ONLY when the matching NAS row is unambiguous!
+                if (!matchedId && !curId && legacyUriMatches.length === 1) matchedId = legacyUriMatches[0];
+                sel.value = matchedId;
+                if (matchedId) {
+                    var mn = nasList.find(function(n) { return n.id === matchedId; });
+                    if (mn && ref.syncBoundUri) ref.syncBoundUri(mn.uri || '');
+                }
             });
         }
 
@@ -208,7 +232,7 @@ return baseclass.extend({
                     placeholder: 'Tên gợi nhớ (vd: USB 128GB, ĐT Cũ Phòng Khách)',
                     style: 'width: 190px; height: 36px; font-weight: 750; border-radius: 6px; font-size: 12.5px;'
                 });
-                nameIn.addEventListener('input', function() { nasDirty = true; nasList[idx].name = nameIn.value.trim(); syncNasSelectOptions(); });
+                nameIn.addEventListener('input', function() { markEdited(); nasDirty = true; nasList[idx].name = nameIn.value.trim(); syncNasSelectOptions(); });
 
                 function placeholderForMode(m) {
                     if (m === 'wifi_phone') return 'ftp://192.168.1.x:2121/CCTV';
@@ -218,7 +242,6 @@ return baseclass.extend({
                     return '/mnt/mmcblk0p27/NAS_BACKUP/CCTV (hoặc /mnt/sda1/CCTV)';
                 }
 
-                var prevNasUri = (nas.uri || '').trim();
                 var uriIn = E('input', {
                     type: 'text', class: 'cbi-input-text',
                     value: nas.uri || '',
@@ -226,19 +249,15 @@ return baseclass.extend({
                     style: 'flex: 1.5; min-width: 220px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 uriIn.addEventListener('input', function() {
+                    markEdited();
                     nasDirty = true;
-                    var newUri = uriIn.value.trim();
-                    nasList[idx].uri = newUri;
-                    if (prevNasUri && newUri && prevNasUri !== newUri) {
-                        nasSelectRefs.forEach(function(ref) {
-                            if (ref.getUri() === prevNasUri) ref.setUri(newUri);
-                        });
-                    }
-                    prevNasUri = newUri;
+                    nasList[idx].uri = uriIn.value.trim();
+                    nasList[idx]._uri_edited = (nasList[idx].uri !== (nasList[idx]._orig_uri || '').trim());
                     syncNasSelectOptions();
                 });
 
                 modeSel.addEventListener('change', function() {
+                    markEdited();
                     nasDirty = true;
                     nasList[idx].mode = modeSel.value;
                     uriIn.placeholder = placeholderForMode(modeSel.value);
@@ -251,7 +270,7 @@ return baseclass.extend({
                     placeholder: (nas.has_auth && !nas.auth) ? ('🔒 Đã lưu (' + (nas.auth_hint || '****') + ') — trống = giữ') : 'user:pass (FTP/WebDAV, trống nếu không cần)',
                     style: 'width: 170px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                authIn.addEventListener('input', function() { nasDirty = true; nasList[idx].auth = authIn.value.trim(); });
+                authIn.addEventListener('input', function() { markEdited(); nasDirty = true; nasList[idx].auth = authIn.value.trim(); });
 
                 var visBtn = E('button', {
                     class: 'btn cbi-button',
@@ -268,7 +287,7 @@ return baseclass.extend({
                         if (!u) { ui.addNotification(null, E('p', '⚠️ Nhập đường dẫn NAS trước khi test!'), 'warning'); return; }
                         ev.target.disabled = true;
                         ev.target.textContent = '⏳ Đang test...';
-                        callTestNas(u, a).then(function(r) {
+                        callTestNas(u, a, nas.id || '').then(function(r) {
                             ev.target.disabled = false;
                             ev.target.textContent = '⚡ Test Ghi';
                             ui.addNotification(null, E('p', [(r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Xong')]), (r && r.success) ? 'info' : 'error');
@@ -284,9 +303,32 @@ return baseclass.extend({
                     class: 'btn cbi-button',
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 10px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
+                        markEdited();
                         nasDirty = true;
+                        var removedRow = nasList[idx];
+                        var removedId = removedRow && removedRow.id;
+                        var removedUri = removedRow ? (removedRow.uri || '').trim() : '';
+                        var sameUriCount = 0;
+                        if (removedUri) {
+                            nasList.forEach(function(nr) {
+                                if (nr && (nr.uri || '').trim() === removedUri) sameUriCount++;
+                            });
+                        }
+                        var unboundAny = false;
                         nasList.splice(idx, 1);
+                        cameraList.forEach(function(c) {
+                            var byId = !!(removedId && c.nas_id === removedId);
+                            // Unbind legacy URI-only camera ONLY when the deleted row was the unambiguous sole match for that URI!
+                            var byLegacyUri = !!(!c.nas_id && removedUri && sameUriCount === 1 && (c.nas_path || '').trim() === removedUri);
+                            if (byId || byLegacyUri) {
+                                c.nas_id = '';
+                                c.nas_path = '';
+                                camerasDirty = true;
+                                unboundAny = true;
+                            }
+                        });
                         renderNasList();
+                        if (unboundAny && typeof renderCameraList === 'function') renderCameraList();
                     }
                 }, '🗑️ Xóa');
 
@@ -305,12 +347,20 @@ return baseclass.extend({
         renderNasList();
 
         function addNasItem(mode, name, uri) {
+            markEdited();
             nasDirty = true;
+            var used = {};
+            nasList.forEach(function(n) { if (n.id) used[n.id] = true; });
+            var nIdx = 1;
+            while (used['nas_' + nIdx]) nIdx++;
             nasList.push({
-                id: 'nas_' + (nasList.length + 1),
+                id: 'nas_' + nIdx,
                 name: name,
                 mode: mode,
                 uri: uri,
+                _orig_uri: uri,
+                uri_redacted: false,
+                _uri_edited: false,
                 auth: '',
                 has_auth: false,
                 auth_hint: ''
@@ -354,9 +404,15 @@ return baseclass.extend({
                         listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #bbf7d0;flex-wrap:wrap;' }, [sp, addB]));
                     });
                     wireless.forEach(function(wl) {
-                        var lbl = (wl.kind_label || '📶 Wi-Fi NAS') + ' • ' + wl.ip + ' (Port ' + (wl.ports || []).join(',') + ')' + (wl.hostname ? (' • ' + wl.hostname) : '') + ' -> ' + wl.uri;
+                        var isSmbOnly = (wl.mode === 'smb_only' || !(wl.uri || '').trim());
+                        var lbl = (wl.kind_label || '📶 Wi-Fi NAS') + ' • ' + wl.ip + ' (Port ' + (wl.ports || []).join(',') + ')' + (wl.hostname ? (' • ' + wl.hostname) : '') + (isSmbOnly ? '' : (' -> ' + wl.uri));
                         var sp = E('span', { style: 'font-size: 12px; font-weight: 700; font-family: monospace; color: #0f172a;' });
                         sp.textContent = lbl;
+                        if (isSmbOnly) {
+                            var infoTag = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: #92400e; background: #fef3c7; padding: 4px 9px; border-radius: 6px; border: 1px solid #fcd34d;' }, 'ℹ️ Cần bật FTP/WebDAV hoặc Rclone');
+                            listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #fde68a;flex-wrap:wrap;' }, [sp, infoTag]));
+                            return;
+                        }
                         var exists = nasList.some(function(n) { return (n.uri || '').trim() === wl.uri; });
                         var mMode = (wl.mode === 'webdav') ? 'webdav' : 'wifi_phone';
                         var addB = E('button', {
@@ -391,47 +447,84 @@ return baseclass.extend({
         }, '📱➕ Thêm ĐT Cũ Wi-Fi');
 
         // Quản Lý Camera IP Sentinel: Tự Nhận Biết LAN/Mesh + Bot Token Telegram (<=45MB Xóa Ngay) + Lưu NAS
+        function parseCameraEndpointInput(raw) {
+            var v = String(raw || '').trim();
+            if (!v) return { isUrl: false, ip: '', port: '', rtsp_url: '' };
+            var um = v.match(/^(rtsps?):\/\/(?:[^@\/\s]+@)?(\[[^\]]+\]|[^:\/\s?#]+)(?::([0-9]{1,5}))?/i);
+            if (um) {
+                return { isUrl: true, ip: um[2], port: um[3] || '', rtsp_url: v };
+            }
+            var hm = v.match(/^(?:[^@\/\s]+@)?(\[[^\]]+\]|[^:\/\s]+)(?::([0-9]{1,5}))?$/);
+            if (hm) {
+                return { isUrl: false, ip: hm[1], port: hm[2] || '', rtsp_url: '' };
+            }
+            return { isUrl: false, ip: v, port: '', rtsp_url: '' };
+        }
+
         function normalizeCamObj(raw, idx) {
             if (raw && typeof raw === 'object') {
+                var pStr = (raw.port != null && String(raw.port).trim() !== '') ? String(raw.port).trim() : '';
+                if (!pStr && raw.rtsp_url) {
+                    var ep = parseCameraEndpointInput(raw.rtsp_url);
+                    if (ep.port) pStr = ep.port;
+                }
                 return {
                     id: raw.id || '',
                     name: raw.name || ('Camera #' + (idx + 1)),
                     ip: raw.ip || '',
+                    port: pStr,
+                    _orig_port: raw._orig_port !== undefined ? raw._orig_port : pStr,
                     rtsp_url: raw.rtsp_url || '',
+                    _orig_rtsp_url: raw._orig_rtsp_url !== undefined ? raw._orig_rtsp_url : (raw.rtsp_url || ''),
+                    rtsp_url_redacted: !!raw.rtsp_url_redacted,
+                    _rtsp_edited: !!raw._rtsp_edited,
                     auth: raw.auth || '',
                     has_auth: !!(raw.has_auth || (raw.auth && String(raw.auth).trim() !== '')),
                     auth_hint: raw.auth_hint || '',
                     mac: raw.mac || '',
+                    _orig_ip: raw._orig_ip !== undefined ? raw._orig_ip : (raw.ip || ''),
+                    _orig_mac: raw._orig_mac !== undefined ? raw._orig_mac : (raw.mac || ''),
+                    _mac_cleared_note: !!raw._mac_cleared_note,
                     bot_token: raw.bot_token || '',
                     has_bot_token: !!(raw.has_bot_token || (raw.bot_token && String(raw.bot_token).trim() !== '')),
                     bot_token_hint: raw.bot_token_hint || '',
                     chat_id: raw.chat_id || '',
                     nas_path: raw.nas_path || '',
+                    _orig_nas_path: raw._orig_nas_path !== undefined ? raw._orig_nas_path : (raw.nas_path || ''),
+                    nas_path_redacted: !!raw.nas_path_redacted,
+                    _nas_path_edited: !!raw._nas_path_edited,
+                    nas_id: raw.nas_id || '',
                     duration: raw.duration || '10',
                     enabled: (raw.enabled === false || raw.enabled === 0 || raw.enabled === '0') ? false : true
                 };
             }
             var s = String(raw || '').trim();
-            var isRtsp = s.indexOf('rtsp://') === 0;
+            var parsed = parseCameraEndpointInput(s);
             return {
                 id: '',
                 name: 'Camera #' + (idx + 1),
-                ip: isRtsp ? '' : s,
-                rtsp_url: isRtsp ? s : '',
+                ip: parsed.ip,
+                port: parsed.port,
+                rtsp_url: parsed.rtsp_url,
                 auth: '',
                 has_auth: false,
                 auth_hint: '',
                 mac: '',
+                _orig_ip: parsed.ip,
+                _orig_mac: '',
+                _mac_cleared_note: false,
                 bot_token: '',
                 has_bot_token: false,
                 bot_token_hint: '',
                 chat_id: '',
                 nas_path: '',
+                nas_id: '',
                 duration: '10',
                 enabled: true
             };
         }
 
+        // Fresh Vault must NOT inject a fake 192.168.1.100 camera into the editable model!
         var cameraList = [];
         if (sentinelConfig.cameras && Array.isArray(sentinelConfig.cameras) && sentinelConfig.cameras.length > 0) {
             cameraList = sentinelConfig.cameras.map(normalizeCamObj);
@@ -439,9 +532,6 @@ return baseclass.extend({
             if (sentinelConfig.cam1_rtsp) cameraList.push(normalizeCamObj(sentinelConfig.cam1_rtsp, cameraList.length));
             if (sentinelConfig.cam2_rtsp) cameraList.push(normalizeCamObj(sentinelConfig.cam2_rtsp, cameraList.length));
             if (sentinelConfig.cam_cong_rtsp) cameraList.push(normalizeCamObj(sentinelConfig.cam_cong_rtsp, cameraList.length));
-            if (cameraList.length === 0) {
-                cameraList = [normalizeCamObj('192.168.1.100', 0)];
-            }
         }
 
         var scanResultBox = E('div', { style: 'display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;' });
@@ -450,9 +540,16 @@ return baseclass.extend({
         function renderCameraList() {
             cameraListContainer.innerHTML = '';
             nasSelectRefs = [];
+            if (cameraList.length === 0) {
+                cameraListContainer.appendChild(E('div', {
+                    style: 'font-size: 12.5px; color: #64748b; padding: 12px 14px; background: #ffffff; border-radius: 8px; border: 1.5px dashed #cbd5e1;'
+                }, '📹 Chưa cấu hình Camera IP nào. Bấm "🔍 Tự Nhận Biết Camera" hoặc "➕ Thêm Camera IP Mới" để thêm — lưu các Key khác sẽ không tự tạo camera mẫu.'));
+                syncNasSelectOptions();
+                return;
+            }
             cameraList.forEach(function(cam, idx) {
                 var enChk = E('input', { type: 'checkbox', checked: cam.enabled !== false, style: 'width: 16px; height: 16px; cursor: pointer;' });
-                enChk.addEventListener('change', function() { camerasDirty = true; cameraList[idx].enabled = enChk.checked; });
+                enChk.addEventListener('change', function() { markEdited(); camerasDirty = true; cameraList[idx].enabled = enChk.checked; });
 
                 var nameInput = E('input', {
                     type: 'text',
@@ -461,25 +558,49 @@ return baseclass.extend({
                     placeholder: 'Tên Camera (vd: Cổng, Sảnh)',
                     style: 'width: 170px; height: 36px; font-weight: 750; border-radius: 6px; font-size: 13px;'
                 });
-                nameInput.addEventListener('input', function() { camerasDirty = true; cameraList[idx].name = nameInput.value.trim(); });
+                nameInput.addEventListener('input', function() { markEdited(); camerasDirty = true; cameraList[idx].name = nameInput.value.trim(); });
 
-                var addrVal = cam.ip || cam.rtsp_url || '';
+                var addrVal = cam.ip
+                    ? ((cam.port && String(cam.port) !== '554' && cam.ip.indexOf(':') === -1) ? (cam.ip + ':' + cam.port) : cam.ip)
+                    : (cam.rtsp_url || '');
+                var macNoteSpan = E('span', {
+                    style: 'font-size: 11px; color: #b45309; font-weight: 600;' + (cam._mac_cleared_note ? '' : ' display: none;')
+                }, ' • Đã gỡ MAC cũ do đổi IP');
                 var targetInput = E('input', {
                     type: 'text',
                     class: 'cbi-input-text',
                     value: addrVal,
-                    placeholder: 'IP Camera (vd: 192.168.1.100) hoặc link rtsp://...',
+                    placeholder: 'IP Camera (vd: 192.168.1.100 hoặc 192.168.1.100:8554) hoặc rtsp(s)://...',
                     style: 'flex: 2; min-width: 190px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 targetInput.addEventListener('input', function() {
+                    markEdited();
                     camerasDirty = true;
                     var v = targetInput.value.trim();
-                    if (v.indexOf('rtsp://') === 0) {
-                        cameraList[idx].rtsp_url = v;
-                        var m = v.match(/@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/) || v.match(/^rtsp:\/\/([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)/);
-                        cameraList[idx].ip = m ? m[1] : '';
+                    var prevHost = (cameraList[idx].ip || '').trim().toLowerCase();
+                    var prevPort = String(cameraList[idx].port || '').trim();
+                    var parsed = parseCameraEndpointInput(v);
+                    var newHost = (parsed.ip || '').trim().toLowerCase();
+                    if (parsed.isUrl) {
+                        cameraList[idx].rtsp_url = parsed.rtsp_url;
+                        cameraList[idx].ip = parsed.ip;
+                        cameraList[idx].port = parsed.port || '';
+                        cameraList[idx]._rtsp_edited = (parsed.rtsp_url !== (cameraList[idx]._orig_rtsp_url || '').trim());
                     } else {
-                        cameraList[idx].ip = v;
+                        cameraList[idx].ip = parsed.ip;
+                        cameraList[idx].port = parsed.port || '';
+                        // Clear stale RTSP URL whenever operator replaces IP or port so backend never sees conflicting dest!
+                        if (newHost !== prevHost || (parsed.port || '') !== prevPort) {
+                            cameraList[idx].rtsp_url = '';
+                            cameraList[idx]._rtsp_edited = true;
+                        }
+                    }
+                    // Clear stale MAC binding automatically when replacing device address so old MAC is never carried into recorder verification!
+                    var origHost = (cameraList[idx]._orig_ip || '').trim().toLowerCase();
+                    if (origHost && newHost && newHost !== origHost && cameraList[idx].mac) {
+                        cameraList[idx].mac = '';
+                        cameraList[idx]._mac_cleared_note = true;
+                        macNoteSpan.style.display = 'inline';
                     }
                 });
 
@@ -490,7 +611,7 @@ return baseclass.extend({
                     placeholder: (cam.has_auth && !cam.auth) ? ('🔒 Đã lưu (' + (cam.auth_hint || '****') + ') — trống = giữ') : 'user:pass (vd: admin:123456)',
                     style: 'width: 160px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                authInput.addEventListener('input', function() { camerasDirty = true; cameraList[idx].auth = authInput.value.trim(); });
+                authInput.addEventListener('input', function() { markEdited(); camerasDirty = true; cameraList[idx].auth = authInput.value.trim(); });
 
                 var authVisBtn = E('button', {
                     class: 'btn cbi-button',
@@ -506,7 +627,7 @@ return baseclass.extend({
                     placeholder: (cam.has_bot_token && !cam.bot_token) ? ('🔒 Bot riêng đã lưu (' + (cam.bot_token_hint || '****') + ') — trống = giữ') : '🤖 Bot Token Telegram (Quay ≤45MB đẩy lên & xóa ngay • trống = Bot Chính)',
                     style: 'flex: 1.2; min-width: 240px; height: 36px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12px;'
                 });
-                tokInput.addEventListener('input', function() { camerasDirty = true; cameraList[idx].bot_token = tokInput.value.trim(); });
+                tokInput.addEventListener('input', function() { markEdited(); camerasDirty = true; cameraList[idx].bot_token = tokInput.value.trim(); });
 
                 var tokVisBtn = E('button', {
                     class: 'btn cbi-button',
@@ -527,23 +648,36 @@ return baseclass.extend({
                     style: 'width: 185px; height: 36px; font-weight: 700; border-radius: 6px; font-size: 12px;'
                 });
                 nasQuickSel.addEventListener('change', function() {
-                    if (nasQuickSel.value) {
-                        camerasDirty = true;
-                        nasInput.value = nasQuickSel.value;
-                        cameraList[idx].nas_path = nasQuickSel.value;
+                    markEdited();
+                    camerasDirty = true;
+                    var chosenId = nasQuickSel.value;
+                    if (chosenId) {
+                        var mn = nasList.find(function(n) { return n.id === chosenId; });
+                        cameraList[idx].nas_id = chosenId;
+                        cameraList[idx].nas_path = mn ? (mn.uri || '') : '';
+                        cameraList[idx]._nas_path_edited = false;
+                        nasInput.value = cameraList[idx].nas_path;
+                    } else {
+                        cameraList[idx].nas_id = '';
                     }
                 });
                 nasInput.addEventListener('input', function() {
+                    markEdited();
                     camerasDirty = true;
+                    cameraList[idx].nas_id = '';
                     cameraList[idx].nas_path = nasInput.value.trim();
+                    cameraList[idx]._nas_path_edited = (cameraList[idx].nas_path !== (cameraList[idx]._orig_nas_path || '').trim());
                     syncNasSelectOptions();
                 });
                 nasSelectRefs.push({
                     sel: nasQuickSel,
+                    getNasId: function() { return (cameraList[idx] && cameraList[idx].nas_id) || ''; },
                     getUri: function() { return (cameraList[idx] && cameraList[idx].nas_path) || ''; },
-                    setUri: function(u) {
-                        if (cameraList[idx]) cameraList[idx].nas_path = u;
-                        nasInput.value = u;
+                    syncBoundUri: function(u) {
+                        if (cameraList[idx] && cameraList[idx].nas_id) {
+                            cameraList[idx].nas_path = u;
+                            nasInput.value = u;
+                        }
                     }
                 });
 
@@ -551,13 +685,8 @@ return baseclass.extend({
                     class: 'btn cbi-button',
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
+                        markEdited();
                         camerasDirty = true;
-                        if (cameraList.length <= 1) {
-                            cameraList[0] = normalizeCamObj('', 0);
-                            cameraList[0].ip = '';
-                            renderCameraList();
-                            return;
-                        }
                         cameraList.splice(idx, 1);
                         renderCameraList();
                     }
@@ -572,7 +701,8 @@ return baseclass.extend({
                         E('label', { style: 'display: inline-flex; align-items: center; gap: 6px; font-weight: 750; font-size: 13px; color: #1e293b; min-width: 125px; cursor: pointer;' }, [
                             enChk,
                             '📹 Cam #' + (idx + 1),
-                            metaTag ? E('span', { style: 'font-size:11px;color:#64748b;font-weight:600;' }, [metaTag]) : ''
+                            metaTag ? E('span', { style: 'font-size:11px;color:#64748b;font-weight:600;' }, [metaTag]) : '',
+                            macNoteSpan
                         ]),
                         nameInput,
                         targetInput,
@@ -624,13 +754,15 @@ return baseclass.extend({
                             class: 'btn cbi-button',
                             style: 'font-size: 11.5px; font-weight: 750; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: ' + (exists ? '#f1f5f9' : '#dcfce7') + '; color: ' + (exists ? '#334155' : '#166534') + '; border: 1px solid ' + (exists ? '#cbd5e1' : '#86efac') + ';',
                             click: function() {
-                                var chSug = exists ? ('rtsp://admin:admin@' + fc.ip + ':' + (fc.rtsp_port || 554) + '/cam/realmonitor?channel=' + (existsCount + 1) + '&subtype=0') : '';
+                                markEdited();
+                                var discPort = String(fc.rtsp_port || 554);
+                                var chSug = exists ? ('rtsp://admin:admin@' + fc.ip + ':' + discPort + '/cam/realmonitor?channel=' + (existsCount + 1) + '&subtype=0') : '';
                                 var newEntry = normalizeCamObj({
                                     name: fc.hostname ? (exists ? (fc.hostname + ' (Mắt ' + (existsCount + 1) + ')') : fc.hostname) : ('Camera ' + fc.ip + (exists ? (' (Mắt ' + (existsCount + 1) + ')') : '')),
                                     ip: fc.ip,
                                     rtsp_url: chSug,
                                     mac: fc.mac || '',
-                                    port: String(fc.rtsp_port || 554),
+                                    port: discPort,
                                     enabled: true
                                 }, cameraList.length);
                                 if (cameraList.length === 1 && !(cameraList[0].ip || '').trim() && !(cameraList[0].rtsp_url || '').trim()) {
@@ -640,7 +772,7 @@ return baseclass.extend({
                                 }
                                 camerasDirty = true;
                                 renderCameraList();
-                                ui.addNotification(null, E('p', ['✅ Đã thêm Camera ' + fc.ip + ' vào danh sách (nhớ bấm Lưu để kích hoạt)!']), 'info');
+                                ui.addNotification(null, E('p', ['✅ Đã thêm Camera ' + fc.ip + (discPort !== '554' ? (':' + discPort) : '') + ' vào danh sách (nhớ bấm Lưu để kích hoạt)!']), 'info');
                             }
                         }, exists ? '✅ Đã có (+ Thêm mắt #' + (existsCount + 1) + ')' : '➕ Thêm Camera Này');
                         listEl.appendChild(E('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#ffffff;padding:6px 10px;border-radius:6px;border:1px solid #dbeafe;flex-wrap:wrap;' }, [
@@ -662,9 +794,9 @@ return baseclass.extend({
             class: 'btn cbi-button',
             style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #f0fdf4; color: #166534; border: 1.5px solid #86efac; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
             click: function() {
+                markEdited();
                 camerasDirty = true;
-                var nextIp = '192.168.1.' + (100 + cameraList.length);
-                cameraList.push(normalizeCamObj(nextIp, cameraList.length));
+                cameraList.push(normalizeCamObj('', cameraList.length));
                 renderCameraList();
             }
         }, '➕ Thêm Camera IP Mới');
@@ -710,6 +842,7 @@ return baseclass.extend({
                     style: 'width: 210px; height: 38px; font-weight: 750; border-radius: 6px; font-size: 13px;'
                 });
                 botNameInput.addEventListener('input', function() {
+                    markEdited();
                     telegramBotsList[idx].name = botNameInput.value.trim();
                 });
 
@@ -721,6 +854,7 @@ return baseclass.extend({
                     style: 'flex: 2; min-width: 200px; height: 38px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 botTokenInput.addEventListener('input', function() {
+                    markEdited();
                     telegramBotsList[idx].token = botTokenInput.value.trim();
                 });
 
@@ -732,6 +866,7 @@ return baseclass.extend({
                     style: 'flex: 1; min-width: 140px; height: 38px; font-weight: 700; font-family: monospace; border-radius: 6px; font-size: 12.5px;'
                 });
                 botChatIdInput.addEventListener('input', function() {
+                    markEdited();
                     telegramBotsList[idx].chat_id = botChatIdInput.value.trim();
                 });
 
@@ -754,7 +889,7 @@ return baseclass.extend({
                         }
                         ev.target.textContent = '⏳ Đang gửi...';
                         ev.target.disabled = true;
-                        callTestTelegram(curT, curC, curN).then(function(res) {
+                        callTestTelegram(curT, curC, curN, bot.id || '').then(function(res) {
                             ev.target.textContent = '⚡ Test Bot';
                             ev.target.disabled = false;
                             if (res && res.success) {
@@ -774,8 +909,9 @@ return baseclass.extend({
                     class: 'btn cbi-button',
                     style: 'font-size: 12px; font-weight: 750; padding: 6px 12px; border-radius: 6px; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; cursor: pointer;',
                     click: function() {
+                        markEdited();
                         if (telegramBotsList.length <= 1) {
-                            telegramBotsList[0] = { name: 'Bot Chính (Master)', token: '', has_token: false, token_hint: '', chat_id: '', saved_idx: -1 };
+                            telegramBotsList[0] = { id: '', name: 'Bot Chính (Master)', token: '', has_token: false, token_hint: '', chat_id: '', saved_idx: -1 };
                             renderTelegramBotsList();
                             return;
                         }
@@ -801,7 +937,9 @@ return baseclass.extend({
             class: 'btn cbi-button',
             style: 'font-size: 12.5px; font-weight: 750; padding: 7px 16px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1.5px solid #93c5fd; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
             click: function() {
+                markEdited();
                 telegramBotsList.push({
+                    id: '',
                     name: 'Bot #' + (telegramBotsList.length + 1),
                     token: '',
                     has_token: false,
@@ -944,19 +1082,76 @@ return baseclass.extend({
         }
 
         var tsPollTimer = null;
+        var statusReqGen = 0;
+        var remoteRefreshErrBox = E('div', { style: 'display: none; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; font-weight: 700; margin-bottom: 10px;' });
+        var lastGoodRemoteState = (remoteState && remoteState.success === true && !remoteState._load_incomplete) ? remoteState : null;
+
+        function invalidateStatusReq() {
+            statusReqGen++;
+            if (tsPollTimer) { clearTimeout(tsPollTimer); tsPollTimer = null; }
+            return statusReqGen;
+        }
+
+        function showRemoteRefreshError(msg) {
+            remoteRefreshErrBox.innerHTML = '';
+            remoteRefreshErrBox.style.display = 'flex';
+            remoteRefreshErrBox.style.justifyContent = 'space-between';
+            remoteRefreshErrBox.style.alignItems = 'center';
+            remoteRefreshErrBox.style.gap = '8px';
+            remoteRefreshErrBox.appendChild(E('span', {}, [msg || '⚠️ Chưa làm mới được trạng thái kết nối từ xa — đang hiển thị trạng thái gần nhất.']));
+            remoteRefreshErrBox.appendChild(E('button', {
+                type: 'button',
+                class: 'btn cbi-button',
+                style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 750; cursor: pointer;',
+                click: function() { refreshRemotePanel(); }
+            }, '🔄 Thử lại'));
+        }
+
         function scheduleTsPoll(st) {
             if (tsPollTimer) { clearTimeout(tsPollTimer); tsPollTimer = null; }
-            if (st && (st.tailscale_installing || (st.tailscale_auth_url && !st.tailscale_up))) {
-                tsPollTimer = setTimeout(function() { refreshRemotePanel(); }, 4000);
+            if (!st) return;
+            var scheduledGen = statusReqGen;
+            var rotPending = !!(st.tailscale_rotation_pending || st.tailscale_rotation_status === 'pending' || st.tailscale_rotation_status === 'accepted');
+            var fastEnroll = !!(st.tailscale_installing || rotPending || (st.tailscale_auth_url && !st.tailscale_up) || (st.tailscale_up && st.tailscale_funnel_pending));
+            var expiringTunnel = (st.tunnel_status === 'EXPIRING');
+            var activeTunnel = !!(st.tunnel_status === 'RUNNING' || expiringTunnel || (st.tunnel_url && String(st.tunnel_url).trim() !== ''));
+            if (fastEnroll || activeTunnel) {
+                var intervalMs = (fastEnroll || expiringTunnel) ? 4000 : 15000;
+                tsPollTimer = setTimeout(function() {
+                    if (scheduledGen !== statusReqGen) return;
+                    if (typeof sentinelTabContent !== 'undefined' && document.body && !document.body.contains(sentinelTabContent)) return;
+                    refreshRemotePanel();
+                }, intervalMs);
             }
         }
 
         function refreshRemotePanel() {
+            var reqGen = ++statusReqGen;
+            if (tsPollTimer) { clearTimeout(tsPollTimer); tsPollTimer = null; }
             return callRemoteStatus().then(function(st) {
-                remoteState = st || {};
-                renderRemotePanel(remoteState);
-                scheduleTsPoll(remoteState);
-            }).catch(function() {});
+                if (reqGen !== statusReqGen) return;
+                if (st && st.success !== false && !st._load_incomplete) {
+                    remoteRefreshErrBox.style.display = 'none';
+                    lastGoodRemoteState = st;
+                    remoteState = st;
+                    renderRemotePanel(remoteState);
+                    scheduleTsPoll(remoteState);
+                } else {
+                    showRemoteRefreshError('⚠️ Phản hồi trạng thái kết nối từ xa chưa đầy đủ — giữ nguyên trạng thái gần nhất.');
+                    if (lastGoodRemoteState) scheduleTsPoll(lastGoodRemoteState);
+                }
+            }).catch(function(err) {
+                if (reqGen !== statusReqGen) return;
+                showRemoteRefreshError('⚠️ Không thể làm mới trạng thái từ xa (' + err + ') — đang giữ trạng thái gần nhất.');
+                if (lastGoodRemoteState) scheduleTsPoll(lastGoodRemoteState);
+            });
+        }
+
+        function handleRemoteMutationError(err) {
+            ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
+            var fallbackSt = lastGoodRemoteState || remoteState;
+            if (fallbackSt) scheduleTsPoll(fallbackSt);
+            refreshRemotePanel();
         }
 
         function renderRemotePanel(st) {
@@ -1033,30 +1228,45 @@ return baseclass.extend({
                 ));
             }
 
+            var luciUciOpen = (typeof st.wan_luci_uci_open === 'boolean') ? st.wan_luci_uci_open : !!st.wan_luci_open;
+            var luciLiveState = (st.wan_luci_live_state === 'open' || st.wan_luci_live_state === 'closed' || st.wan_luci_live_state === 'unknown')
+                ? st.wan_luci_live_state
+                : (st.wan_luci_live_open === true ? 'open' : (st.wan_luci_live_open === false ? 'closed' : (st.wan_luci_open ? 'open' : 'closed')));
+            var luciNeedClose = (luciLiveState === 'open' || luciLiveState === 'unknown' || luciUciOpen);
+            var sshUciOpen = (typeof st.wan_ssh_uci_open === 'boolean') ? st.wan_ssh_uci_open : !!st.wan_ssh_open;
+            var sshLiveState = (st.wan_ssh_live_state === 'open' || st.wan_ssh_live_state === 'closed' || st.wan_ssh_live_state === 'unknown')
+                ? st.wan_ssh_live_state
+                : (st.wan_ssh_live_open === true ? 'open' : (st.wan_ssh_live_open === false ? 'closed' : (st.wan_ssh_open ? 'open' : 'closed')));
+            var sshNeedClose = (sshLiveState === 'open' || sshLiveState === 'unknown' || sshUciOpen);
+
             if (wanIp) {
                 var wanWebUrl = 'http://' + wanIp + (luciPort === 80 ? '' : (':' + luciPort));
                 var wanSshCmd = 'ssh ' + (sshPort === 22 ? '' : ('-p ' + sshPort + ' ')) + 'root@' + wanIp;
-                if (st.wan_luci_open) {
+                if (luciLiveState === 'open' || luciUciOpen) {
                     addrRows.push(buildAddrRow(
                         '🔓',
-                        'Web LuCI qua Port WAN (' + (st.wan_dev || 'WAN') + ')',
+                        'Web LuCI qua Port WAN (' + (st.wan_dev || 'WAN') + ')' + (luciLiveState === 'open' && !luciUciOpen ? ' — ⚠️ ĐANG MỞ TRONG NFTABLES' : ''),
                         wanWebUrl,
                         wanWebUrl,
-                        st.is_cgnat ? '⚠️ IP WAN này là CG-NAT / IP riêng — chỉ truy cập được trong mạng upstream, không ra Internet trực tiếp được.' : 'Cổng Web WAN đang MỞ trực tiếp từ Internet.',
-                        st.is_cgnat ? '#fffbeb' : '#f0fdf4'
+                        (luciLiveState === 'open' && !luciUciOpen)
+                            ? '⚠️ Quy tắc UCI đã xóa nhưng nftables vẫn đang mở cổng WAN — hãy bấm Đóng Web để kiểm tra và đóng hẳn!'
+                            : (st.is_cgnat ? '⚠️ IP WAN này là CG-NAT / IP riêng — chỉ truy cập được trong mạng upstream, không ra Internet trực tiếp được.' : 'Cổng Web WAN đang MỞ trực tiếp từ Internet.'),
+                        (luciLiveState === 'open' && !luciUciOpen) ? '#fef2f2' : (st.is_cgnat ? '#fffbeb' : '#f0fdf4')
                     ));
                 }
-                if (st.wan_ssh_open) {
+                if (sshLiveState === 'open' || sshUciOpen) {
                     addrRows.push(buildAddrRow(
                         '🔐',
-                        'SSH Terminal qua Port WAN (' + (st.wan_dev || 'WAN') + ')',
+                        'SSH Terminal qua Port WAN (' + (st.wan_dev || 'WAN') + ')' + (sshLiveState === 'open' && !sshUciOpen ? ' — ⚠️ ĐANG MỞ TRONG NFTABLES' : ''),
                         wanSshCmd,
                         null,
-                        st.is_cgnat ? '⚠️ IP WAN là CG-NAT / IP riêng — ưu tiên dùng Tailscale SSH.' : 'Cổng SSH WAN đang MỞ.',
-                        st.is_cgnat ? '#fffbeb' : '#f8fafc'
+                        (sshLiveState === 'open' && !sshUciOpen)
+                            ? '⚠️ Quy tắc UCI đã xóa nhưng nftables vẫn đang mở SSH WAN — hãy bấm Đóng SSH!'
+                            : (st.is_cgnat ? '⚠️ IP WAN là CG-NAT / IP riêng — ưu tiên dùng Tailscale SSH.' : 'Cổng SSH WAN đang MỞ.'),
+                        (sshLiveState === 'open' && !sshUciOpen) ? '#fef2f2' : (st.is_cgnat ? '#fffbeb' : '#f8fafc')
                     ));
                 }
-                if (!st.wan_luci_open && !st.wan_ssh_open) {
+                if (!luciNeedClose && !sshNeedClose) {
                     addrRows.push(buildAddrRow(
                         '🌐',
                         'IP WAN hiện tại' + (st.wan_dev ? (' (' + st.wan_dev + ')') : '') + ' — Port WAN đang ĐÓNG',
@@ -1066,6 +1276,15 @@ return baseclass.extend({
                             ? '⚠️ Nhà mạng cấp IP CG-NAT / IP riêng (' + wanIp + ') — Mở port WAN sẽ không vào từ ngoài Internet được, hãy dùng Tailscale hoặc Tunnel.'
                             : 'IP WAN công cộng! Bấm Mở Port Web/SSH ở cột bên phải để truy cập thẳng qua ' + wanWebUrl,
                         st.is_cgnat ? '#fffbeb' : '#f8fafc'
+                    ));
+                } else if ((luciLiveState === 'unknown' || sshLiveState === 'unknown') && luciLiveState !== 'open' && sshLiveState !== 'open' && !luciUciOpen && !sshUciOpen) {
+                    addrRows.push(buildAddrRow(
+                        '⚠️',
+                        'IP WAN hiện tại' + (st.wan_dev ? (' (' + st.wan_dev + ')') : '') + ' — Chưa xác minh trạng thái nftables trực tiếp',
+                        wanIp,
+                        null,
+                        'Không truy vấn được nftables trực tiếp — nút Đóng vẫn được giữ sẵn bên phải để đảm bảo an toàn.',
+                        '#fffbeb'
                     ));
                 }
             }
@@ -1127,6 +1346,7 @@ return baseclass.extend({
                             var liveKeys = tailscaleMgr.getItems().filter(function(x) { return (x.key || '').trim() !== ''; });
                             var chosenKey = tsSelect.value.trim() || (liveKeys.length > 0 ? liveKeys[0].key.trim() : '');
                             var btn = ev.target;
+                            invalidateStatusReq();
                             btn.disabled = true;
                             btn.textContent = '⏳ Đang xử lý...';
                             return callTailscaleUp(chosenKey, funnelChk.checked).then(function(r) {
@@ -1137,16 +1357,31 @@ return baseclass.extend({
                             }).catch(function(err) {
                                 btn.disabled = false;
                                 btn.textContent = '🚀 Tự Cài & Kết Nối Tailscale';
-                                ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
+                                handleRemoteMutationError(err);
                             });
                         }
                     }, '🚀 Tự Cài & Kết Nối Tailscale'),
                     E('button', {
                         class: 'btn cbi-button cbi-button-reset',
-                        click: function() { return callTailscaleDown().then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
+                        click: function() {
+                            invalidateStatusReq();
+                            return callTailscaleDown().then(function(r) {
+                                notifyRemote(r);
+                                refreshRemotePanel();
+                            }).catch(handleRemoteMutationError);
+                        }
                     }, '⏹️ Tắt Tailscale')
                 ])
             ];
+            if (st.tailscale_rotation_pending || st.tailscale_rotation_status === 'pending' || st.tailscale_rotation_status === 'accepted') {
+                tsItems.push(E('div', { style: 'margin-top: 8px; padding: 7px 11px; border-radius: 6px; background: #fffbeb; border: 1px solid #f59e0b; color: #92400e; font-size: 12px; font-weight: 700;' }, [
+                    '⏳ Đang xử lý đổi Tailscale Auth Key' + (st.tailscale_rotation_reason ? (' (' + st.tailscale_rotation_reason + ')') : '') + ' — giao diện đang tự theo dõi kết quả...'
+                ]));
+            } else if (st.tailscale_rotation_status === 'failed') {
+                tsItems.push(E('div', { style: 'margin-top: 8px; padding: 7px 11px; border-radius: 6px; background: #fef2f2; border: 1px solid #fca5a5; color: #991b1b; font-size: 12px; font-weight: 700;' }, [
+                    '⚠️ Lần đổi Tailscale Auth Key gần nhất thất bại' + (st.tailscale_rotation_reason ? (' (' + st.tailscale_rotation_reason + ')') : '') + ' — khóa cũ vẫn được giữ nguyên.'
+                ]));
+            }
             if (st.tailscale_auth_url && /^https:\/\/(login|controlplane)\.tailscale\.com\//i.test(st.tailscale_auth_url) && !st.tailscale_up) {
                 tsItems.push(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 6px; background: #eff6ff; border: 1px solid #93c5fd; font-size: 12.5px; font-weight: 700;' }, [
                     '🔗 Bấm để xác thực & thêm Router vào Tailscale: ',
@@ -1160,34 +1395,63 @@ return baseclass.extend({
             var sshPortInput = E('input', { type: 'number', class: 'cbi-input-text', value: String(sshPort), min: '1', max: '65535', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
             var tunDurInput = E('input', { type: 'number', class: 'cbi-input-text', value: '15', min: '1', max: '1440', style: 'width: 82px; height: 34px; text-align: center; font-weight: 700;' });
 
+            function wanBadgeText(liveState, uciOpen) {
+                if (liveState === 'open' && !uciOpen) return '⚠️ CÒN MỞ (nftables)';
+                if (liveState === 'open') return '🟢 MỞ';
+                if (liveState === 'unknown') return '⚠️ KHÔNG RÕ (nft)';
+                if (uciOpen) return '🟡 UCI MỞ (chưa nạp)';
+                return '⚪ ĐÓNG';
+            }
+            function wanBadgeColor(liveState, uciOpen) {
+                if (liveState === 'open' && !uciOpen) return '#dc2626';
+                if (liveState === 'open') return '#16a34a';
+                if (liveState === 'unknown' || uciOpen) return '#d97706';
+                return '#64748b';
+            }
             wanPortBox.innerHTML = '';
             wanPortBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px;' }, [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a;' }, '2️⃣ Tự Mở Port Từ Router (Firewall WAN):'),
                 E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
                     E('span', { style: 'min-width: 118px; font-weight: 600; font-size: 12.5px;' }, 'Web LuCI WAN:'),
                     luciPortInput,
-                    E('span', { style: 'font-weight: 700; font-size: 12px; color: ' + (st.wan_luci_open ? '#16a34a' : '#64748b') + ';' }, st.wan_luci_open ? '🟢 MỞ' : '⚪ ĐÓNG'),
+                    E('span', { style: 'font-weight: 700; font-size: 12px; color: ' + wanBadgeColor(luciLiveState, luciUciOpen) + ';' }, wanBadgeText(luciLiveState, luciUciOpen)),
                     E('button', {
-                        class: 'btn cbi-button ' + (st.wan_luci_open ? 'cbi-button-reset' : 'cbi-button-apply'),
-                        click: function() { return callToggleWanPort('luci', !st.wan_luci_open, parseInt(luciPortInput.value, 10) || 80).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
-                    }, st.wan_luci_open ? '🔒 Đóng Web' : '🔓 Mở Port Web')
+                        class: 'btn cbi-button ' + (luciNeedClose ? 'cbi-button-reset' : 'cbi-button-apply'),
+                        click: function() {
+                            invalidateStatusReq();
+                            return callToggleWanPort('luci', !luciNeedClose, parseInt(luciPortInput.value, 10) || 80).then(function(r) {
+                                notifyRemote(r);
+                                refreshRemotePanel();
+                            }).catch(handleRemoteMutationError);
+                        }
+                    }, luciNeedClose ? '🔒 Đóng Web' : '🔓 Mở Port Web')
                 ]),
                 E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
                     E('span', { style: 'min-width: 118px; font-weight: 600; font-size: 12.5px;' }, 'SSH Terminal WAN:'),
                     sshPortInput,
-                    E('span', { style: 'font-weight: 700; font-size: 12px; color: ' + (st.wan_ssh_open ? '#16a34a' : '#64748b') + ';' }, st.wan_ssh_open ? '🟢 MỞ' : '⚪ ĐÓNG'),
+                    E('span', { style: 'font-weight: 700; font-size: 12px; color: ' + wanBadgeColor(sshLiveState, sshUciOpen) + ';' }, wanBadgeText(sshLiveState, sshUciOpen)),
                     E('button', {
-                        class: 'btn cbi-button ' + (st.wan_ssh_open ? 'cbi-button-reset' : 'cbi-button-apply'),
-                        click: function() { return callToggleWanPort('ssh', !st.wan_ssh_open, parseInt(sshPortInput.value, 10) || 22).then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
-                    }, st.wan_ssh_open ? '🔒 Đóng SSH' : '🔓 Mở Port SSH')
+                        class: 'btn cbi-button ' + (sshNeedClose ? 'cbi-button-reset' : 'cbi-button-apply'),
+                        click: function() {
+                            invalidateStatusReq();
+                            return callToggleWanPort('ssh', !sshNeedClose, parseInt(sshPortInput.value, 10) || 22).then(function(r) {
+                                notifyRemote(r);
+                                refreshRemotePanel();
+                            }).catch(handleRemoteMutationError);
+                        }
+                    }, sshNeedClose ? '🔒 Đóng SSH' : '🔓 Mở Port SSH')
                 ])
             ]));
 
+            var tunBadgeColor = (st.tunnel_status === 'EXPIRING') ? '#dc2626' : (st.tunnel_url ? '#16a34a' : '#64748b');
+            var tunBadgeLabel = (st.tunnel_status === 'EXPIRING')
+                ? ('⚠️ Hết hạn — đang đóng tiến trình (' + (st.tunnel_type || 'Tunnel') + ')')
+                : (st.tunnel_url ? ('🟢 Đang MỞ (' + (st.tunnel_type || 'Tunnel') + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '⚪ Đang ĐÓNG');
             tunnelBox.innerHTML = '';
             tunnelBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 6px;' }, [
                     '3️⃣ Đường Hầm Tạm Thời (Tunnel): ',
-                    E('span', { style: 'font-weight: 700; color: ' + (st.tunnel_url ? '#16a34a' : '#64748b') + ';' }, [st.tunnel_url ? ('🟢 Đang MỞ (' + (st.tunnel_type || 'Tunnel') + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '⚪ Đang ĐÓNG'])
+                    E('span', { style: 'font-weight: 700; color: ' + tunBadgeColor + ';' }, [tunBadgeLabel])
                 ]),
                 E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [
                     E('span', { style: 'font-weight: 600; font-size: 12.5px;' }, 'Thời lượng (phút):'),
@@ -1195,21 +1459,34 @@ return baseclass.extend({
                     E('button', {
                         class: 'btn cbi-button cbi-button-apply',
                         click: function() {
+                            invalidateStatusReq();
                             return callStartTunnel(parseInt(tunDurInput.value, 10) || 15).then(function(r) {
                                 if (r && r.url) ui.addNotification(null, E('p', ['✅ Đã mở Tunnel: ' + r.url]), 'info');
                                 else ui.addNotification(null, E('p', [(r && r.msg) || 'Không thể khởi tạo Tunnel!']), 'error');
                                 refreshRemotePanel();
-                            });
+                            }).catch(handleRemoteMutationError);
                         }
                     }, '🌐 Mở Tunnel'),
                     E('button', {
                         class: 'btn cbi-button cbi-button-reset',
-                        click: function() { return callStopTunnel().then(function(r) { notifyRemote(r); refreshRemotePanel(); }); }
+                        click: function() {
+                            invalidateStatusReq();
+                            return callStopTunnel().then(function(r) {
+                                notifyRemote(r);
+                                refreshRemotePanel();
+                            }).catch(handleRemoteMutationError);
+                        }
                     }, '⏹️ Đóng Tunnel')
                 ])
             ]));
         }
         renderRemotePanel(remoteState);
+        if (remoteState && remoteState._load_incomplete) {
+            showRemoteRefreshError('⏳ Trạng thái kết nối từ xa tải chậm — đang tự làm mới...');
+            refreshRemotePanel();
+        } else {
+            scheduleTsPoll(remoteState);
+        }
 
         function executeSaveAllConfig(triggerBtn, idleLabel) {
             if (vaultCorrupt || !vaultLoaded || !(typeof vaultRevision === 'number' && vaultRevision >= 1)) {
@@ -1222,28 +1499,54 @@ return baseclass.extend({
             var t_emg = emgPhoneInput.value.trim();
             var t_cl = cloudRemoteInput.value.trim();
 
-            var cleanCameras = [];
-            cameraList.forEach(function(c, idx) {
-                var obj = normalizeCamObj(c, idx);
-                var tgt = (obj.ip || obj.rtsp_url || '').trim();
-                if (tgt) {
-                    var camTok = (obj.bot_token || '').trim();
-                    cleanCameras.push({
-                        id: obj.id || '',
-                        name: (obj.name || '').trim() || ('Camera #' + (cleanCameras.length + 1)),
-                        ip: (obj.ip || '').trim(),
-                        rtsp_url: (obj.rtsp_url || '').trim(),
-                        auth: (obj.auth || '').trim(),
-                        mac: (obj.mac || '').trim(),
-                        bot_token: camTok,
-                        keep_bot_token: !!(obj.has_bot_token && !camTok),
-                        chat_id: (obj.chat_id || '').trim(),
-                        nas_path: (obj.nas_path || '').trim(),
-                        duration: obj.duration || '10',
-                        enabled: obj.enabled !== false
-                    });
-                }
-            });
+            var submitCameras = undefined;
+            if (camerasDirty) {
+                var cleanCameras = [];
+                cameraList.forEach(function(c, idx) {
+                    var obj = normalizeCamObj(c, idx);
+                    var tgt = (obj.ip || obj.rtsp_url || '').trim();
+                    if (tgt) {
+                        var camTok = (obj.bot_token || '').trim();
+                        var sameOrigDest = (
+                            (obj.ip || '').trim().toLowerCase() === (obj._orig_ip || '').trim().toLowerCase() &&
+                            (obj.port || '').trim() === (obj._orig_port || '').trim()
+                        );
+                        var keepRtspUrl = !!(
+                            obj.id &&
+                            obj.rtsp_url_redacted &&
+                            !obj._rtsp_edited &&
+                            sameOrigDest &&
+                            (obj.rtsp_url || '').trim() === (obj._orig_rtsp_url || '').trim()
+                        );
+                        var keepNasPath = !!(
+                            !(obj.nas_id || '').trim() &&
+                            obj.id &&
+                            obj.nas_path_redacted &&
+                            !obj._nas_path_edited &&
+                            (obj.nas_path || '').trim() === (obj._orig_nas_path || '').trim()
+                        );
+                        cleanCameras.push({
+                            id: obj.id || '',
+                            name: (obj.name || '').trim() || ('Camera #' + (cleanCameras.length + 1)),
+                            ip: (obj.ip || '').trim(),
+                            port: (obj.port || '').trim(),
+                            rtsp_url: keepRtspUrl ? (obj._orig_rtsp_url || '').trim() : (obj.rtsp_url || '').trim(),
+                            keep_rtsp_url: keepRtspUrl,
+                            auth: (obj.auth || '').trim(),
+                            mac: (obj.mac || '').trim(),
+                            bot_token: camTok,
+                            keep_bot_token: !!(obj.has_bot_token && !camTok),
+                            chat_id: (obj.chat_id || '').trim(),
+                            nas_id: (obj.nas_id || '').trim(),
+                            nas_path: keepNasPath ? (obj._orig_nas_path || '').trim() : (obj.nas_path || '').trim(),
+                            keep_nas_path: keepNasPath,
+                            duration: obj.duration || '10',
+                            enabled: obj.enabled !== false
+                        });
+                    }
+                });
+                submitCameras = cleanCameras;
+            }
 
             var cleanBots = [];
             telegramBotsList.forEach(function(b) {
@@ -1297,29 +1600,44 @@ return baseclass.extend({
             var t_gem = cleanGemini.length > 0 ? cleanGemini[0].key : '';
             var t_ts = cleanTailscale.length > 0 ? cleanTailscale[0].key : '';
 
-            var cleanNasTargets = [];
-            nasList.forEach(function(n, idx) {
-                var u = (n.uri || '').trim();
-                if (u) {
-                    var a = (n.auth || '').trim();
-                    cleanNasTargets.push({
-                        id: n.id || ('nas_' + (cleanNasTargets.length + 1)),
-                        name: (n.name || '').trim() || ('NAS #' + (cleanNasTargets.length + 1)),
-                        mode: n.mode || 'wired',
-                        uri: u,
-                        auth: a,
-                        keep_auth: !!(n.has_auth && !a)
-                    });
-                }
-            });
+            var submitNasTargets = undefined;
+            if (nasDirty) {
+                var cleanNasTargets = [];
+                nasList.forEach(function(n) {
+                    var u = (n.uri || '').trim();
+                    if (u) {
+                        var a = (n.auth || '').trim();
+                        var keepUri = !!(
+                            n.id &&
+                            n.uri_redacted &&
+                            !n._uri_edited &&
+                            u === (n._orig_uri || '').trim()
+                        );
+                        cleanNasTargets.push({
+                            id: n.id || ('nas_' + (cleanNasTargets.length + 1)),
+                            name: (n.name || '').trim() || ('NAS #' + (cleanNasTargets.length + 1)),
+                            mode: n.mode || 'wired',
+                            uri: u,
+                            keep_uri: keepUri,
+                            auth: a,
+                            keep_auth: !!(n.has_auth && !a)
+                        });
+                    }
+                });
+                submitNasTargets = cleanNasTargets;
+            }
 
             var mySeq = ++saveSeq;
+            var snapEditGen = editGen;
             triggerBtn.textContent = '⏳ Đang lưu...';
             triggerBtn.disabled = true;
-            return callSetSentinelConfig(vaultRevision, t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, cleanCameras, cleanNasTargets).then(function(r) {
+            return callSetSentinelConfig(vaultRevision, t_tok, t_adm, t_own, t_emg, t_gem, t_ts, t_cl, cleanBots, cleanGemini, cleanTailscale, submitCameras, submitNasTargets).then(function(r) {
                 if (!r || r.success !== true) {
                     triggerBtn.textContent = idleLabel;
-                    if (r && (r.vault_corrupt === true || r.code === 'vault_corrupt')) {
+                    if (r && r.vault_saved === true && typeof r.revision === 'number' && r.revision >= 1) {
+                        vaultRevision = r.revision;
+                    }
+                    if (r && (r.vault_corrupt === true || r.code === 'vault_corrupt' || r.code === 'uci_corrupt')) {
                         vaultCorrupt = true;
                         vaultLoaded = false;
                         vaultRevision = 0;
@@ -1333,23 +1651,33 @@ return baseclass.extend({
                     return;
                 }
                 if (typeof r.revision === 'number' && r.revision >= 1) vaultRevision = r.revision;
+                var preservedNewerEdits = false;
                 return callLoadVaultKeys().then(function(vr) {
-                    if (mySeq === saveSeq && isCompleteVaultSnapshot(vr)) {
+                    if (isCompleteVaultSnapshot(vr)) {
                         vaultLoaded = true;
-                        vaultRevision = vr.revision;
-                        camerasDirty = false;
-                        nasDirty = false;
-                        applyVaultData(vr);
+                        // Apply refreshed snapshot AND adopt fetched revision ONLY if user made NO newer edits while save/reload was in flight!
+                        if (mySeq === saveSeq && editGen === snapEditGen) {
+                            vaultRevision = vr.revision;
+                            camerasDirty = false;
+                            nasDirty = false;
+                            applyVaultData(vr);
+                        } else {
+                            preservedNewerEdits = true;
+                        }
                     }
                 }).catch(function() {}).then(function() {
                     triggerBtn.textContent = idleLabel;
                     triggerBtn.disabled = false;
                     syncTsSelectOptions();
-                    if (t_ts) {
+                    if (t_ts || (r && r.tailscale_pending_auth)) {
                         refreshRemotePanel();
                         setTimeout(function() { refreshRemotePanel(); }, 2000);
                     }
-                    ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!']), 'info');
+                    var msg = (r && r.message) || '✅ Đã lưu toàn bộ Kho Key đa tài khoản & tự kích hoạt Tailscale!';
+                    if (preservedNewerEdits) {
+                        msg += ' (Đã giữ nguyên các chỉnh sửa mới bạn vừa gõ trong lúc lưu — hãy bấm Lưu lần nữa để áp dụng!)';
+                    }
+                    ui.addNotification(null, E('p', [msg]), 'info');
                 });
             }).catch(function(err) {
                 triggerBtn.textContent = idleLabel;
@@ -1370,6 +1698,9 @@ return baseclass.extend({
                         name: n.name || ('NAS #' + (idx + 1)),
                         mode: n.mode || 'wired',
                         uri: n.uri || '',
+                        _orig_uri: n.uri || '',
+                        uri_redacted: !!n.uri_redacted,
+                        _uri_edited: false,
                         auth: n.auth || '',
                         has_auth: !!(n.has_auth || (n.auth && String(n.auth).trim() !== '')),
                         auth_hint: n.auth_hint || ''
@@ -1414,9 +1745,9 @@ return baseclass.extend({
             ? ('❌ ' + (sentinelConfig.message || 'Tệp Kho Key (Vault) bị lỗi định dạng — nút Lưu đã bị khóa để bảo toàn dữ liệu gốc!'))
             : '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".');
 
-        function markVaultReady(r) {
+        function markVaultReady(r, snapGen) {
             if (!isCompleteVaultSnapshot(r)) {
-                vaultCorrupt = !!(r && (r.vault_corrupt === true || r.code === 'vault_corrupt'));
+                vaultCorrupt = !!(r && (r.vault_corrupt === true || r.code === 'vault_corrupt' || r.code === 'uci_corrupt'));
                 vaultLoaded = false;
                 vaultRevision = 0;
                 if (vaultCorrupt) {
@@ -1428,18 +1759,23 @@ return baseclass.extend({
             }
             vaultCorrupt = false;
             vaultLoaded = true;
-            vaultRevision = r.revision;
-            camerasDirty = false;
-            nasDirty = false;
             vaultLoadWarn.style.display = 'none';
             saveAllSentinelBtn.disabled = false;
-            applyVaultData(r);
+            if (snapGen === undefined || editGen === snapGen) {
+                vaultRevision = r.revision;
+                camerasDirty = false;
+                nasDirty = false;
+                applyVaultData(r);
+            } else {
+                ui.addNotification(null, E('p', ['⚠️ Bạn đang chỉnh sửa dở trong lúc nạp Vault nền — giữ nguyên dữ liệu & revision đang sửa; hãy bấm "Nạp Lại" nếu muốn lấy bản mới nhất từ Router!']), 'warning');
+            }
             return true;
         }
 
         if (!vaultLoaded) {
+            var initEditGen = editGen;
             callLoadVaultKeys().then(function(r) {
-                markVaultReady(r);
+                markVaultReady(r, initEditGen);
             }).catch(function() {});
         }
 
@@ -1447,12 +1783,16 @@ return baseclass.extend({
             class: 'btn cbi-button',
             style: 'font-size: 13px; font-weight: 750; padding: 9px 18px; border-radius: 6px; background: #f0fdf4; color: #166534; border: 1.5px solid #86efac; cursor: pointer;',
             click: function() {
+                var reloadEditGen = editGen;
                 loadVaultBtn.textContent = '⏳ Đang nạp Vault...';
                 callLoadVaultKeys().then(function(r) {
                     loadVaultBtn.textContent = '⚡ Nạp Lại Toàn Bộ Key Từ Vault';
-                    if (markVaultReady(r)) {
+                    if (markVaultReady(r, reloadEditGen)) {
                         refreshRemotePanel();
-                        ui.addNotification(null, E('p', ['✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!']), 'info');
+                        var note = (editGen === reloadEditGen)
+                            ? '✅ Đã nạp đầy đủ Key đa tài khoản từ Vault an toàn!'
+                            : '✅ Đã đồng bộ phiên bản Vault mới (giữ nguyên các chỉnh sửa bạn vừa gõ trong lúc nạp)!';
+                        ui.addNotification(null, E('p', [note]), 'info');
                     } else {
                         ui.addNotification(null, E('p', ['⚠️ Chưa nạp được bản chụp Vault đầy đủ (thiếu ucode hoặc revision không hợp lệ). Nút Lưu vẫn khóa để bảo vệ dữ liệu!']), 'warning');
                     }
@@ -1522,6 +1862,7 @@ return baseclass.extend({
             ]),
             E('div', { style: 'border: 1.5px solid #bfdbfe; border-radius: 10px; padding: 16px; background: #f8fafc; margin-bottom: 16px;' }, [
                 E('div', { style: 'font-weight: 800; font-size: 15.5px; color: #0f172a; margin-bottom: 12px; border-bottom: 1px solid #dbeafe; padding-bottom: 8px;' }, '🌐 Truy Cập Từ Xa, Tailscale Key, Mở Port Router & Địa Chỉ Truy Cập'),
+                remoteRefreshErrBox,
                 remoteAlertBox,
                 accessGuideBox,
                 E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; align-items: start;' }, [
@@ -1540,6 +1881,9 @@ return baseclass.extend({
                 loadVaultBtn
             ])
         ]);
+        sentinelTabContent._onShow = function() {
+            refreshRemotePanel();
+        };
         return sentinelTabContent;
     }
 });

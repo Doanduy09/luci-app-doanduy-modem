@@ -31,9 +31,22 @@ local save_registry = store.save_registry
 local commit_registry_and_keys = store.commit_registry_and_keys
 local find_controller = store.find_controller
 local heal_controller_ip = store.heal_controller_ip
-local sync_primary_cfg = store.sync_primary_cfg
 local read_lan_tvs = store.read_lan_tvs
 local build_public_controllers = store.build_public_controllers
+local sanitize_public_device = store.sanitize_public_device
+local sanitize_public_devices = store.sanitize_public_devices
+local classify_sanitize_url = store.classify_sanitize_url
+local mark_state_uncertain = store.mark_state_uncertain
+local clear_state_uncertain = store.clear_state_uncertain
+local is_state_uncertain = store.is_state_uncertain
+local read_uncertain_meta = store.read_uncertain_meta
+
+local function sanitize_reg_resp(t)
+  if type(t) ~= "table" then return t end
+  if type(t.device) == "table" then t.device = sanitize_public_device(t.device) end
+  if type(t.devices) == "table" then t.devices = sanitize_public_devices(t.devices) end
+  return t
+end
 
 local BUILTIN_BY_ID = catalog.BUILTIN_BY_ID
 local fetch_irdb_csv_buttons = catalog.fetch_irdb_csv_buttons
@@ -78,17 +91,49 @@ local function save_hub_config(params, reg)
     if lk ~= "" then
       if #lk ~= 16 then out_json({ ok = false, message = "Local Key Tuya phải đủ đúng 16 ký tự" }); return end
       patch.local_key = lk
-      set_entity_key("s06_default", lk)
     end
     if ct and (ct == 1 or ct == 2) then patch.control_type = ct end
-    sync_primary_cfg(patch)
+
+    local next_kv, prev_kv = nil, nil
+    if lk ~= "" then
+      local kv, kerr = load_key_vault_strict(false)
+      if not kv then
+        out_json({ ok = false, code = kerr or "key_vault_corrupt", message = "Kho khóa SmartHome bị lỗi (" .. tostring(kerr) .. ") — từ chối lưu cấu hình Hub!" })
+        return
+      end
+      prev_kv = kv
+      next_kv = {}
+      for k, v in pairs(kv) do next_kv[k] = v end
+      next_kv["s06_default"] = lk
+    end
+
+    local next_s06, s06_err = load_s06_cfg()
+    if not next_s06 then
+      out_json({ ok = false, code = s06_err or "s06_cfg_corrupt", message = "Tệp cấu hình S06 Pro bị lỗi hoặc không đọc được (" .. tostring(s06_err) .. ") — từ chối ghi đè để bảo toàn dữ liệu gốc!" })
+      return
+    end
+    for k, v in pairs(patch) do next_s06[k] = v end
+
     local c0 = find_controller(reg, "s06_default")
+    local orig_c0 = nil
     if c0 then
+      orig_c0 = { ip = c0.ip, mac = c0.mac, device_id = c0.device_id, control_type = c0.control_type }
       if patch.ip then c0.ip = patch.ip end
       if patch.mac then c0.mac = patch.mac end
       if patch.device_id then c0.device_id = patch.device_id end
       if patch.control_type then c0.control_type = patch.control_type end
-      save_registry(reg)
+    end
+
+    local ok_save, err_save = commit_registry_and_keys(reg, next_kv, prev_kv, next_s06)
+    if not ok_save then
+      if c0 and orig_c0 then
+        c0.ip = orig_c0.ip; c0.mac = orig_c0.mac; c0.device_id = orig_c0.device_id; c0.control_type = orig_c0.control_type
+      end
+      out_json({ ok = false, code = err_save or "save_failed", message = "Không thể lưu đồng bộ cấu hình S06 Pro (" .. tostring(err_save) .. ")!" })
+      return
+    end
+    if patch.ac_brand then
+      http_get_json(HUB_HTTP .. "/s06/brand?brand=" .. url_encode(patch.ac_brand), 2)
     end
     out_json({ ok = true, message = "Đã lưu cấu hình S06 Pro (chmod 600)" })
 
@@ -120,8 +165,14 @@ local function save_controller(params, reg, lan_hosts)
       cid = ((kind == "esp32_voice") and "esp32_" or "s06_") .. tostring(os.time()) .. "_" .. tostring(#(reg.controllers or {}) + 1)
     end
     local existing = nil
+    local orig_existing = nil
+    local appended = false
     for _, c in ipairs(reg.controllers or {}) do if c.id == cid then existing = c; break end end
     if existing then
+      orig_existing = {
+        name = existing.name, room = existing.room, ip = existing.ip,
+        mac = existing.mac, device_id = existing.device_id, control_type = existing.control_type,
+      }
       if name ~= "" then existing.name = name end
       if room ~= "" then existing.room = room end
       if ip:match("^%d+%.%d+%.%d+%.%d+$") then existing.ip = ip end
@@ -143,38 +194,60 @@ local function save_controller(params, reg, lan_hosts)
         device_id = did,
         control_type = ct,
       }
+      appended = true
     end
+    local function revert_mem()
+      if existing and orig_existing then
+        existing.name = orig_existing.name
+        existing.room = orig_existing.room
+        existing.ip = orig_existing.ip
+        existing.mac = orig_existing.mac
+        existing.device_id = orig_existing.device_id
+        existing.control_type = orig_existing.control_type
+      elseif appended then
+        table.remove(reg.controllers)
+      end
+    end
+    local next_kv, prev_kv = nil, nil
     if lk ~= "" then
-      local kv, kerr = load_key_vault_strict()
+      local kv, kerr = load_key_vault_strict(false)
       if not kv then
+        revert_mem()
         out_json({ ok = false, code = kerr or "key_vault_corrupt", message = "Kho khóa SmartHome bị lỗi hoặc không đọc được — từ chối ghi đè!" })
         return
       end
-      local prev_kv = {}
-      for k, v in pairs(kv) do prev_kv[k] = v end
-      kv[cid] = lk
-      local cok, cerr2 = commit_registry_and_keys(reg, kv, prev_kv)
-      if not cok then
-        out_json({ ok = false, code = cerr2 or "commit_failed", message = "Lỗi lưu đồng bộ bộ điều khiển và khóa bảo mật!" })
-        return
-      end
-    else
-      local sok, serr = save_registry(reg)
-      if not sok then
-        out_json({ ok = false, code = serr or "registry_write_failed", message = "Lỗi lưu cấu hình bộ điều khiển!" })
-        return
-      end
+      prev_kv = kv
+      next_kv = {}
+      for k, v in pairs(kv) do next_kv[k] = v end
+      next_kv[cid] = lk
     end
+    local next_s06 = nil
     if cid == "s06_default" then
-      local patch = {}
-      if ip:match("^%d+%.%d+%.%d+%.%d+$") then patch.ip = ip end
-      if mac ~= "" then patch.mac = mac end
-      if did ~= "" then patch.device_id = did end
-      if lk ~= "" then patch.local_key = lk end
-      patch.control_type = ct
-      sync_primary_cfg(patch)
+      local s06_cur, s06_err = load_s06_cfg()
+      if not s06_cur then
+        revert_mem()
+        out_json({ ok = false, code = s06_err or "s06_cfg_corrupt", message = "Tệp cấu hình S06 Pro bị lỗi hoặc không đọc được (" .. tostring(s06_err) .. ") — từ chối ghi đè để bảo toàn dữ liệu gốc!" })
+        return
+      end
+      next_s06 = s06_cur
+      if ip:match("^%d+%.%d+%.%d+%.%d+$") then next_s06.ip = ip end
+      if mac ~= "" then next_s06.mac = mac end
+      if did ~= "" then next_s06.device_id = did end
+      if lk ~= "" then next_s06.local_key = lk end
+      next_s06.control_type = ct
     end
-    local ctrls = build_public_controllers(reg, load_s06_cfg(), lan_hosts, false)
+    local cok, cerr2
+    if next_kv ~= nil or next_s06 ~= nil then
+      cok, cerr2 = commit_registry_and_keys(reg, next_kv, prev_kv, next_s06)
+    else
+      cok, cerr2 = save_registry(reg)
+    end
+    if not cok then
+      revert_mem()
+      out_json({ ok = false, code = cerr2 or "commit_failed", message = "Lỗi lưu đồng bộ bộ điều khiển (" .. tostring(cerr2) .. ")!" })
+      return
+    end
+    local ctrls = build_public_controllers(reg, load_s06_cfg() or {}, lan_hosts, false)
     out_json({ ok = true, message = "Đã lưu bộ điều khiển!", controllers = ctrls })
 
   end)()
@@ -256,7 +329,7 @@ local function add_device(params, reg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local drv = trim(params.driver)
     local cid = trim(params.catalog_id)
@@ -282,6 +355,7 @@ local function add_device(params, reg)
     local p_port = tonumber(params.port)
     if p_port and (p_port < 1 or p_port > 65535) then p_port = nil end
     local new_dev
+    local pending_tuya_key = nil
 
     if drv == "tuya_switch" then
       local ip = trim(params.ip)
@@ -295,7 +369,7 @@ local function add_device(params, reg)
         return
       end
       local uid = "tsw_" .. tostring(os.time()) .. "_" .. tostring(#(reg.devices or {}) + 1)
-      set_entity_key(uid, lk)
+      pending_tuya_key = { id = uid, key = lk }
       new_dev = {
         id = uid, driver = "tuya_switch", type = "switch",
         name = (custom_name ~= "") and custom_name or ("Công tắc Tuya (" .. ip .. ")"),
@@ -313,13 +387,17 @@ local function add_device(params, reg)
         out_json({ ok = false, message = "URL Relay chỉ chấp nhận địa chỉ mạng LAN nội bộ (http://192.168.x.x/... hoặc 10.x/172.16.x)" })
         return
       end
+      if off_url ~= "" and trim(off_url) == trim(on_url) then
+        out_json({ ok = false, message = "Off URL phải khác On URL để tránh gửi nhầm lệnh BẬT khi TẮT!" })
+        return
+      end
       local uid = "hrel_" .. tostring(os.time()) .. "_" .. tostring(#(reg.devices or {}) + 1)
       new_dev = {
         id = uid, driver = "http_relay", type = "switch",
         name = (custom_name ~= "") and custom_name or "Công tắc HTTP Relay LAN",
         room = room, category = cat, category_label = (cat_label ~= "" and cat_label or nil),
         brand = "HTTP / Tasmota / ESP32",
-        on_url = on_url, off_url = (off_url ~= "") and off_url or on_url,
+        on_url = on_url, off_url = (off_url ~= "") and off_url or nil,
         state = { on = false }, buttons = {}, actions = clean_acts,
       }
     elseif drv == "tasmota" or drv == "shelly" or drv == "wled" or drv == "yeelight" or drv == "sonoff_diy" then
@@ -342,7 +420,7 @@ local function add_device(params, reg)
         ip = ip, mac = trim(params.mac):lower(), port = use_port,
         shelly_gen = (drv == "shelly") and (tonumber(params.shelly_gen) or tonumber(raw_meta.shelly_gen) or 1) or nil,
         channels = tonumber(params.channels) or tonumber(raw_meta.channels) or 1,
-        web_url = is_lan_http_url(trim(params.web_url)) and trim(params.web_url) or (is_lan_http_url(raw_meta.web_url) and raw_meta.web_url or nil),
+        web_url = is_lan_http_url(trim(params.web_url)) and trim(params.web_url) or (is_lan_http_url(trim(raw_meta.web_url)) and trim(raw_meta.web_url) or nil),
         capabilities = def_caps,
         state = { on = false, brightness = 100 },
         buttons = {},
@@ -363,11 +441,11 @@ local function add_device(params, reg)
         clean_acts = build_default_actions_for_category(cat, ip, p_port or 80)
       end
       local web_u = trim(params.web_url)
-      if web_u == "" and type(raw_meta.web_url) == "string" then web_u = raw_meta.web_url end
+      if web_u == "" and type(raw_meta.web_url) == "string" then web_u = trim(raw_meta.web_url) end
       if web_u ~= "" and not is_lan_http_url(web_u) then web_u = "" end
       if web_u == "" and ip ~= "" then web_u = "http://" .. ip .. ((p_port and p_port ~= 80) and (":" .. tostring(p_port)) or "") .. "/" end
       local rtsp_u = trim(params.rtsp_url)
-      if rtsp_u == "" and type(raw_meta.rtsp_url) == "string" then rtsp_u = raw_meta.rtsp_url end
+      if rtsp_u == "" and type(raw_meta.rtsp_url) == "string" then rtsp_u = trim(raw_meta.rtsp_url) end
       if rtsp_u == "" and drv == "camera_lan" and ip ~= "" then rtsp_u = "rtsp://" .. ip .. ":554/" end
       local uid = ((drv == "camera_lan") and "cam_" or "smart_") .. tostring(os.time()) .. "_" .. tostring(#(reg.devices or {}) + 1)
       new_dev = {
@@ -407,6 +485,15 @@ local function add_device(params, reg)
         room = room, category = "tv", brand = tv_found.brand or "Android TV",
         ip = tv_found.ip, tv_id = tv_found.id, buttons = {}, actions = clean_acts,
       }
+    elseif drv == "custom_ir" or cid == "custom_ir" then
+      local cat = (params.category and trim(params.category) ~= "") and cat_slug or "custom"
+      local did = "cir_" .. tostring(os.time()) .. "_" .. tostring(#(reg.devices or {}) + 1)
+      new_dev = {
+        id = did, driver = "tuya_ir_remote", type = "ir_remote", controller_id = ctrl_id,
+        name = (custom_name ~= "") and custom_name or "Thiết bị IR tự học",
+        room = room, category = cat, category_label = (cat_label ~= "" and cat_label or nil),
+        brand = "Tự Học IR", source = "custom_ir", buttons = {}, actions = clean_acts,
+      }
     elseif cid ~= "" and BUILTIN_BY_ID[cid] then
       local it = BUILTIN_BY_ID[cid]
       local did = cid .. "_" .. tostring(os.time()) .. "_" .. tostring(#(reg.devices or {}) + 1)
@@ -420,7 +507,6 @@ local function add_device(params, reg)
           state = { power = false, temp = 26, mode = "cool", fan = "auto", swing = false },
           buttons = {},
         }
-        if ctrl_id == "s06_default" then sync_primary_cfg({ ac_brand = it.brand }) end
       else
         local btns = {}
         for _, b in ipairs(it.buttons or {}) do
@@ -452,8 +538,44 @@ local function add_device(params, reg)
       return
     end
 
+    local next_kv, prev_kv = nil, nil
+    if pending_tuya_key then
+      local kv, kerr = load_key_vault_strict(false)
+      if not kv then
+        out_json({ ok = false, code = kerr or "key_vault_corrupt", message = "Kho khóa SmartHome bị lỗi (" .. tostring(kerr) .. ") — từ chối thêm thiết bị Tuya để bảo vệ dữ liệu!" })
+        return
+      end
+      prev_kv = kv
+      next_kv = {}
+      for k, v in pairs(prev_kv) do next_kv[k] = v end
+      next_kv[pending_tuya_key.id] = pending_tuya_key.key
+    end
+    local next_s06 = nil
+    if new_dev.type == "ac" and new_dev.source == "builtin" and ctrl_id == "s06_default" then
+      local cfg_s06, s06_err = load_s06_cfg()
+      if not cfg_s06 then
+        out_json({ ok = false, code = s06_err or "s06_cfg_corrupt", message = "Tệp cấu hình điều hòa mặc định S06 bị lỗi hoặc không đọc được (" .. tostring(s06_err) .. ") — từ chối thêm để bảo toàn dữ liệu!" })
+        return
+      end
+      cfg_s06.ac_brand = new_dev.brand
+      next_s06 = cfg_s06
+    end
+    reg.devices = reg.devices or {}
     reg.devices[#reg.devices + 1] = new_dev
-    save_registry(reg)
+    local ok_save, err_save
+    if next_kv ~= nil or next_s06 ~= nil then
+      ok_save, err_save = commit_registry_and_keys(reg, next_kv, prev_kv, next_s06)
+    else
+      ok_save, err_save = save_registry(reg)
+    end
+    if not ok_save then
+      table.remove(reg.devices)
+      out_json({ ok = false, code = err_save or "save_failed", message = "Không thể lưu thiết bị SmartHome (" .. tostring(err_save) .. ")!" })
+      return
+    end
+    if next_s06 ~= nil then
+      http_get_json(HUB_HTTP .. "/s06/brand?brand=" .. url_encode(new_dev.brand), 2)
+    end
     sync_speakers_async(reg)
     out_json({ ok = true, message = "Đã thêm: " .. new_dev.name, device = new_dev, devices = reg.devices })
 
@@ -482,7 +604,7 @@ sync_speakers_async = function(reg)
     cf:close()
   end
   if #targets > 0 then
-    os.execute("( for ip in " .. table.concat(targets, " ") .. "; do wget -q -T 2 -O /dev/null \"http://${ip}:8088/api/smarthome/sync\" >/dev/null 2>&1; done ) </dev/null >/dev/null 2>&1 9>&- &")
+    os.execute("( for ip in " .. table.concat(targets, " ") .. "; do wget -q -T 2 -O /dev/null \"http://${ip}:8088/api/smarthome/sync\" >/dev/null 2>&1; done ) </dev/null >/dev/null 2>&1 8>&- 9>&- &")
   end
 end
 
@@ -490,7 +612,7 @@ local function update_device(params, reg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local did = trim(params.id)
     local target = nil
@@ -531,7 +653,11 @@ local function update_device(params, reg)
       target.aliases = arr
     end
 
-    save_registry(reg)
+    local ok_save, err_save = save_registry(reg)
+    if not ok_save then
+      out_json({ ok = false, code = err_save or "save_failed", message = "Không thể lưu thay đổi thiết bị (" .. tostring(err_save) .. ")!" })
+      return
+    end
     sync_speakers_async(reg)
     out_json({ ok = true, message = "Đã lưu \"" .. target.name .. "\" & đồng bộ Hub + Loa", device = target, devices = reg.devices })
   end)()
@@ -542,19 +668,41 @@ local function remove_device(params, reg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local did = trim(params.id)
-    local kept, removed = {}, false
-    for _, d in ipairs(reg.devices or {}) do
-      if d.id == did then removed = true else kept[#kept + 1] = d end
+    local orig_devices = reg.devices or {}
+    local kept, removed_dev = {}, nil
+    for _, d in ipairs(orig_devices) do
+      if d.id == did then removed_dev = d else kept[#kept + 1] = d end
+    end
+    if not removed_dev then
+      out_json({ ok = false, message = "Không tìm thấy thiết bị", devices = orig_devices })
+      return
     end
     reg.devices = kept
-    save_registry(reg)
-    if removed then sync_speakers_async(reg) end
-    local kv = load_key_vault()
-    if kv[did] then kv[did] = nil; save_key_vault(kv) end
-    out_json({ ok = removed, message = removed and "Đã xóa thiết bị" or "Không tìm thấy thiết bị", devices = kept })
+    local prev_kv, kerr = load_key_vault_strict(false)
+    local ok_save, err_save
+    if prev_kv and prev_kv[did] ~= nil then
+      local next_kv = {}
+      for k, v in pairs(prev_kv) do
+        if k ~= did then next_kv[k] = v end
+      end
+      ok_save, err_save = commit_registry_and_keys(reg, next_kv, prev_kv)
+    elseif not prev_kv and (removed_dev.has_key or removed_dev.driver == "tuya_switch") then
+      reg.devices = orig_devices
+      out_json({ ok = false, code = kerr or "key_vault_corrupt", message = "Kho khóa SmartHome bị lỗi (" .. tostring(kerr) .. ") — từ chối xóa thiết bị Tuya để tránh lệch khóa!" })
+      return
+    else
+      ok_save, err_save = save_registry(reg)
+    end
+    if not ok_save then
+      reg.devices = orig_devices
+      out_json({ ok = false, code = err_save or "save_failed", message = "Không thể xóa thiết bị khỏi bộ nhớ (" .. tostring(err_save) .. ")!" })
+      return
+    end
+    sync_speakers_async(reg)
+    out_json({ ok = true, message = "Đã xóa thiết bị", devices = kept })
 
   end)()
   return _res
@@ -564,7 +712,7 @@ local function save_device_action(params, reg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local did = trim(params.id)
     local target = nil
@@ -595,7 +743,11 @@ local function save_device_action(params, reg)
       if a.id == clean.id then target.actions[i] = clean; updated = true; break end
     end
     if not updated then target.actions[#target.actions + 1] = clean end
-    save_registry(reg)
+    local ok_save, err_save = save_registry(reg)
+    if not ok_save then
+      out_json({ ok = false, code = err_save or "save_failed", message = "Không thể lưu nút lệnh (" .. tostring(err_save) .. ")!" })
+      return
+    end
     out_json({ ok = true, message = "Đã lưu nút lệnh [" .. clean.label .. "]", device = target })
 
   end)()
@@ -606,23 +758,127 @@ local function remove_device_action(params, reg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local did = trim(params.id)
     local aid = trim(params.action_id)
     local target = nil
     for _, d in ipairs(reg.devices or {}) do if d.id == did then target = d; break end end
     if not target then out_json({ ok = false, message = "Không tìm thấy thiết bị" }); return end
+    local orig_acts = target.actions or {}
     local kept, removed = {}, false
-    for _, a in ipairs(target.actions or {}) do
+    for _, a in ipairs(orig_acts) do
       if a.id == aid then removed = true else kept[#kept + 1] = a end
     end
+    if not removed then
+      out_json({ ok = false, message = "Không tìm thấy nút lệnh", device = target })
+      return
+    end
     target.actions = kept
-    save_registry(reg)
-    out_json({ ok = removed, message = removed and "Đã xóa nút lệnh" or "Không tìm thấy nút lệnh", device = target })
+    local ok_save, err_save = save_registry(reg)
+    if not ok_save then
+      target.actions = orig_acts
+      out_json({ ok = false, code = err_save or "save_failed", message = "Không thể xóa nút lệnh (" .. tostring(err_save) .. ")!" })
+      return
+    end
+    out_json({ ok = true, message = "Đã xóa nút lệnh", device = target })
 
   end)()
   return _res
+end
+
+-- N16: Query live switch power state from device before a state-dependent toggle
+local function refresh_live_switch_state(drv, target, btn_id, cfg)
+  if type(target) ~= "table" then return nil end
+  if drv == "tasmota" and is_private_lan_ip(target.ip or "", false) then
+    local ch = (tonumber(btn_id) and tonumber(btn_id) >= 2) and tostring(math.floor(tonumber(btn_id))) or ""
+    local base = "http://" .. target.ip .. ((target.port and tonumber(target.port) ~= 80) and (":" .. tostring(target.port)) or "")
+    local raw, herr = http_request_lan("GET", base .. "/cm?cmnd=Power" .. ch, nil, 2, 4096)
+    if not herr and raw ~= "" then
+      local okj, dec = pcall(cjson.decode, raw)
+      if okj and type(dec) == "table" then
+        local v = dec["POWER" .. ch] or dec["POWER"] or dec["POWER1"]
+        if type(v) == "string" then
+          local u = v:upper()
+          if u == "ON" then return true elseif u == "OFF" then return false end
+        end
+      end
+    end
+  elseif drv == "shelly" and is_private_lan_ip(target.ip or "", false) then
+    local gen = tonumber(target.shelly_gen) or 1
+    local ch = math.max(0, math.floor(tonumber(btn_id) or 0))
+    local base = "http://" .. target.ip .. ((target.port and tonumber(target.port) ~= 80) and (":" .. tostring(target.port)) or "")
+    local url = (gen >= 2) and (base .. "/rpc/Switch.GetStatus?id=" .. tostring(ch)) or (base .. "/relay/" .. tostring(ch))
+    local raw, herr = http_request_lan("GET", url, nil, 2, 4096)
+    if not herr and raw ~= "" then
+      local okj, dec = pcall(cjson.decode, raw)
+      if okj and type(dec) == "table" then
+        if type(dec.output) == "boolean" then return dec.output end
+        if type(dec.ison) == "boolean" then return dec.ison end
+      end
+    end
+  elseif drv == "wled" and is_private_lan_ip(target.ip or "", false) then
+    local base = "http://" .. target.ip .. ((target.port and tonumber(target.port) ~= 80) and (":" .. tostring(target.port)) or "")
+    local raw, herr = http_request_lan("GET", base .. "/json/state", nil, 2, 8192)
+    if not herr and raw ~= "" then
+      local okj, dec = pcall(cjson.decode, raw)
+      if okj and type(dec) == "table" and type(dec.on) == "boolean" then return dec.on end
+    end
+  elseif drv == "yeelight" and is_private_lan_ip(target.ip or "", false) then
+    local raw, yerr = tcp_send_recv(target.ip, target.port or 55443, '{"id":1,"method":"get_prop","params":["power"]}\r\n', 400)
+    if not yerr and type(raw) == "string" and raw ~= "" then
+      local js = raw:match("(%b{})")
+      if js then
+        local okj, dec = pcall(cjson.decode, js)
+        if okj and type(dec) == "table" and type(dec.result) == "table" then
+          if dec.result[1] == "on" then return true elseif dec.result[1] == "off" then return false end
+        end
+      end
+    end
+  elseif drv == "sonoff_diy" and is_private_lan_ip(target.ip or "", false) then
+    local url = "http://" .. target.ip .. ":" .. tostring(target.port or 8081) .. "/zeroconf/info"
+    local raw, herr = http_request_lan("POST", url, '{"deviceid":"","data":{}}', 2, 8192)
+    if not herr and raw ~= "" then
+      local okj, dec = pcall(cjson.decode, raw)
+      if okj and type(dec) == "table" and dec.error == 0 then
+        local d = dec.data
+        if type(d) == "string" then
+          local okd, d2 = pcall(cjson.decode, d)
+          if okd and type(d2) == "table" then d = d2 end
+        end
+        if type(d) == "table" then
+          if d.switch == "on" then return true elseif d.switch == "off" then return false end
+        end
+      end
+    end
+  elseif drv == "tuya_switch" and ok_tuya and type(tuya_v35.get_dps) == "function" then
+    local dp = tostring(target.dp or "1")
+    local lkey = get_entity_key(target.id, cfg)
+    if #lkey == 16 then
+      local okd, dps = pcall(tuya_v35.get_dps, target.ip, target.device_id, lkey, 2, target.tuya_version)
+      if okd and type(dps) == "table" and type(dps[dp]) == "boolean" then
+        return dps[dp]
+      end
+    end
+  elseif drv == "http_relay" and type(target.status_url) == "string" and is_lan_http_url(target.status_url) then
+    local raw, herr = http_request_lan("GET", target.status_url, nil, 2, 4096)
+    if not herr and raw ~= "" then
+      local okj, dec = pcall(cjson.decode, raw)
+      if okj and type(dec) == "table" then
+        if type(dec.on) == "boolean" then return dec.on end
+        if type(dec.state) == "string" then
+          local ls = dec.state:lower()
+          if ls == "on" or ls == "1" or ls == "true" then return true
+          elseif ls == "off" or ls == "0" or ls == "false" then return false end
+        end
+      else
+        local t = trim(raw):lower()
+        if t == "on" or t == "1" or t == "true" then return true
+        elseif t == "off" or t == "0" or t == "false" then return false end
+      end
+    end
+  end
+  return nil
 end
 
 local function resolve_next_on(op_name, cur_on)
@@ -634,6 +890,23 @@ local function resolve_next_on(op_name, cur_on)
     return not cur_on
   end
   return nil
+end
+
+local function resolve_switch_next_on(drv, target, btn_id, cfg, op_name, stored_on, dry)
+  if op_name == "on" then return true, nil end
+  if op_name == "off" then return false, nil end
+  if op_name == "toggle" then
+    if dry then return not stored_on, nil end
+    local live_on = refresh_live_switch_state(drv, target, btn_id, cfg)
+    if type(live_on) == "boolean" then
+      return not live_on, nil
+    end
+    if is_state_uncertain(target) then
+      return nil, "state_uncertain"
+    end
+    return not stored_on, nil
+  end
+  return nil, "invalid_op"
 end
 
 local function clone_state(st, defaults)
@@ -649,7 +922,7 @@ local function control_device(params, reg, lan_hosts, cfg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local did = trim(params.id)
     local op = trim(params.op)
@@ -661,6 +934,104 @@ local function control_device(params, reg, lan_hosts, cfg)
     for _, d in ipairs(reg.devices or {}) do if d.id == did then target = d; break end end
     if not target then out_json({ ok = false, message = "Không tìm thấy thiết bị" }); return end
     local drv = target.driver or ((target.type == "ac") and "tuya_ir_ac" or "tuya_ir_remote")
+
+    -- N16: Uniform persistence helper that explicitly propagates persisted=false / persist_error
+    -- separately from command_applied=true whenever save_registry (or atomic S06 sync) fails!
+    -- When opts.keep_uncertain=true (e.g. Ping observation), never clear uncertainty or overwrite commanded_on/on!
+    local function persist_and_reply(new_state, msg_txt, extra, s06_patch, opts)
+      opts = opts or {}
+      local resp = {}
+      if type(extra) == "table" then
+        for k, v in pairs(extra) do resp[k] = v end
+      end
+      if dry then
+        local sim = {}
+        for k, v in pairs(target) do sim[k] = v end
+        sim.state = new_state
+        resp.ok = true
+        resp.dry_run = true
+        resp.device = sim
+        resp.message = msg_txt
+        out_json(resp)
+        return
+      end
+      local prev_state = target.state
+      local _, _, prev_bri_unc = read_uncertain_meta(target)
+      local eff_bri_unc = (opts.bri_op and true or prev_bri_unc) and true or false
+      if opts.keep_uncertain then
+        local was_unc, cmd_on = read_uncertain_meta(target)
+        if was_unc then
+          new_state.state_uncertain = true
+          if cmd_on ~= nil and new_state.commanded_on == nil then
+            new_state.commanded_on = cmd_on
+          end
+        end
+        if type(prev_state) == "table" then
+          new_state.on = prev_state.on
+          if prev_state.brightness_uncertain == true then
+            new_state.brightness_uncertain = true
+          end
+        else
+          new_state.on = nil
+        end
+      else
+        new_state.state_uncertain = nil
+        if opts.bri_op then
+          new_state.brightness_uncertain = nil
+        elseif prev_bri_unc then
+          new_state.brightness_uncertain = true
+        end
+        if type(new_state.on) == "boolean" then
+          new_state.commanded_on = new_state.on
+        end
+      end
+      target.state = new_state
+      local ok_s, err_s
+      if type(s06_patch) == "table" then
+        local next_s06, s06_err = load_s06_cfg()
+        if not next_s06 then
+          ok_s = false
+          err_s = s06_err or "s06_cfg_corrupt"
+        else
+          for k, v in pairs(s06_patch) do next_s06[k] = v end
+          ok_s, err_s = commit_registry_and_keys(reg, nil, nil, next_s06)
+        end
+      else
+        ok_s, err_s = save_registry(reg)
+      end
+      if not ok_s then
+        target.state = prev_state
+        if not opts.keep_uncertain then
+          mark_state_uncertain(target.id, new_state.on, eff_bri_unc)
+          resp.state_uncertain = true
+          if type(target.state) ~= "table" then target.state = {} end
+          target.state.state_uncertain = true
+          target.state.commanded_on = new_state.on
+          if eff_bri_unc then target.state.brightness_uncertain = true end
+        end
+        resp.ok = false
+        resp.dry_run = false
+        resp.code = "state_persist_failed"
+        resp.command_applied = not opts.keep_uncertain
+        resp.persisted = false
+        resp.persist_error = tostring(err_s or "save_failed")
+        resp.applied_state = new_state
+        resp.device = target
+        resp.message = tostring(msg_txt) .. " (⚠️ Lưu trạng thái thất bại: " .. resp.persist_error .. ")"
+        out_json(resp)
+        return
+      end
+      if not opts.keep_uncertain then
+        clear_state_uncertain(target.id)
+      end
+      resp.ok = true
+      resp.dry_run = false
+      resp.command_applied = true
+      resp.persisted = true
+      resp.device = target
+      resp.message = msg_txt
+      out_json(resp)
+    end
 
     local function check_device_online(dev_ip)
       local t0 = now_ms()
@@ -676,28 +1047,61 @@ local function control_device(params, reg, lan_hosts, cfg)
       return is_up and true or false, math.max(1, now_ms() - t0)
     end
 
+    local function json_has_error_field(dec)
+      if type(dec) ~= "table" then return true end
+      for _, ef in ipairs({ dec.ERROR, dec.error }) do
+        if ef ~= nil and ef ~= cjson.null and ef ~= false and ef ~= 0 and ef ~= "" then
+          if type(ef) == "number" then
+            if ef ~= 0 then return true end
+          elseif type(ef) == "string" then
+            local te = trim(ef)
+            if te ~= "" and te ~= "0" then return true end
+          else
+            return true
+          end
+        end
+      end
+      return false
+    end
+
+    local function http_response_rejected(raw_body)
+      local trimmed_b = trim(raw_body or "")
+      local low_b = trimmed_b:lower()
+      if low_b:find("<html", 1, true) or low_b:find("<!doctype%s+html") then
+        return true, "unexpected_html_response"
+      end
+      if trimmed_b:sub(1, 1) == "{" then
+        local okj, dec = pcall(cjson.decode, trimmed_b)
+        if not okj or type(dec) ~= "table" or dec.ok == false or dec.success == false or json_has_error_field(dec) then
+          return true, "device_rejected_json"
+        end
+      end
+      return false, nil
+    end
+
     local function execute_custom_action(act)
       if not act then return false, "Không tìm thấy nút lệnh" end
       if act.kind == "ping" then
         local pip = (act.ip and act.ip ~= "") and act.ip or (target.ip or "")
-        if dry then return true, target.name .. " → Đang hoạt động (Dry-Run)" end
+        if dry then return true, target.name .. " → Đang hoạt động (Dry-Run)", nil end
         local up, ms = check_device_online(pip)
-        target.state = target.state or {}
-        target.state.online = up
-        save_registry(reg)
-        return true, up and ("🟢 " .. target.name .. " đang TRỰC TUYẾN (" .. tostring(ms) .. "ms)") or ("🔴 " .. target.name .. " chưa phản hồi (" .. pip .. ")")
+        return true, up and ("🟢 " .. target.name .. " đang TRỰC TUYẾN (" .. tostring(ms) .. "ms)") or ("🔴 " .. target.name .. " chưa phản hồi (" .. pip .. ")"), { observed_online = up, online = up }
       elseif act.kind == "http_get" then
         if not is_lan_http_url(act.url) then return false, "URL LAN không hợp lệ" end
         if not dry then
-          local _, herr = http_request_lan("GET", act.url, nil, 3, 16384)
+          local raw_a, herr = http_request_lan("GET", act.url, nil, 3, 16384)
           if herr then return false, herr end
+          local bad_a, bad_r = http_response_rejected(raw_a)
+          if bad_a then return false, bad_r end
         end
         return true, target.name .. " → Đã chạy [" .. act.label .. "]"
       elseif act.kind == "http_post" then
         if not is_lan_http_url(act.url) then return false, "URL LAN không hợp lệ" end
         if not dry then
-          local _, herr = http_request_lan("POST", act.url, act.body or "", 3, 16384)
+          local raw_a, herr = http_request_lan("POST", act.url, act.body or "", 3, 16384)
           if herr then return false, herr end
+          local bad_a, bad_r = http_response_rejected(raw_a)
+          if bad_a then return false, bad_r end
         end
         return true, target.name .. " → Đã gửi POST [" .. act.label .. "]"
       elseif act.kind == "tuya_dp" then
@@ -710,7 +1114,7 @@ local function control_device(params, reg, lan_hosts, cfg)
         return true, target.name .. " → Đã kích hoạt [" .. act.label .. "]"
       elseif act.kind == "tcp_send" then
         if not dry then
-          local _, terr = tcp_send_recv(act.ip, act.port, act.payload or "", 400)
+          local _, terr = tcp_send_recv(act.ip, act.port, act.payload or "", 0)
           if terr then return false, "Lỗi TCP: " .. tostring(terr) end
         end
         return true, target.name .. " → Đã gửi TCP [" .. act.label .. "]"
@@ -721,25 +1125,122 @@ local function control_device(params, reg, lan_hosts, cfg)
         end
         return true, target.name .. " → Đã gửi UDP [" .. act.label .. "]"
       elseif act.kind == "open_url" then
-        return true, "Mở trang: " .. tostring(act.url)
+        local clean_u, was_red = classify_sanitize_url(act.url or "")
+        if was_red then
+          return false, "URL chứa thông tin xác thực đã bị ẩn — vui lòng chỉnh sửa nút lệnh không chứa token/mật khẩu!"
+        end
+        return true, "Mở trang: " .. tostring(clean_u)
       end
       return false, "Loại lệnh chưa hỗ trợ: " .. tostring(act.kind)
+    end
+
+    local function is_readonly_http_get(act)
+      if type(act) ~= "table" or act.kind ~= "http_get" then return false end
+      if act.readonly == true then return true end
+      local aid = tostring(act.id or ""):lower()
+      if aid == "status" or aid == "state" or aid == "info" or aid == "check" or aid == "poll" or aid == "read" or aid == "ping" or aid == "health" then
+        return true
+      end
+      local function pct_dec(s, plus_space)
+        local t = tostring(s or "")
+        if plus_space then t = t:gsub("%+", " ") end
+        return (t:gsub("%%([0-9a-fA-F][0-9a-fA-F])", function(h)
+          return string.char(tonumber(h, 16))
+        end)):lower()
+      end
+      local pq = (tostring(act.url or ""):match("^https?://[^/%?#]+(.*)$") or ""):lower()
+      if pq == "" or pq == "/" then return true end
+      local qstr = pq:match("%?([^#]*)") or ""
+      local cmnd_vals = {}
+      for kv in qstr:gmatch("[^&]+") do
+        local k, v = kv:match("^([^=]+)=?(.*)$")
+        if k and pct_dec(k, true) == "cmnd" then
+          cmnd_vals[#cmnd_vals + 1] = pct_dec(v or "", true):gsub("^%s+", ""):gsub("%s+$", "")
+        end
+      end
+      local pq_dec = pct_dec(pq, false)
+      local has_cmnd_write = false
+      for _, cv in ipairs(cmnd_vals) do
+        if cv:find("power%d*[%s=]+%S") ~= nil then
+          has_cmnd_write = true
+          break
+        end
+      end
+      local has_cmd = pq_dec:match("/arm$") or pq_dec:match("/arm[/%?#]")
+        or pq_dec:match("/disarm$") or pq_dec:match("/disarm[/%?#]")
+        or pq_dec:match("/sos$") or pq_dec:match("/sos[/%?#]")
+        or pq_dec:match("/on$") or pq_dec:match("/on[/%?#]")
+        or pq_dec:match("/off$") or pq_dec:match("/off[/%?#]")
+        or pq_dec:find("turn=on", 1, true) or pq_dec:find("turn=off", 1, true)
+        or has_cmnd_write
+        or pq_dec:find("on=true", 1, true) or pq_dec:find("on=false", 1, true)
+      if has_cmd then return false end
+      if #cmnd_vals > 0 then
+        local all_ro = true
+        for _, cv in ipairs(cmnd_vals) do
+          if not (cv:match("^power%d*$") or cv:match("^status$") or cv:match("^status%s+%d+$")) then
+            all_ro = false
+            break
+          end
+        end
+        if all_ro then return true end
+      end
+      if pq_dec:find("status", 1, true) or pq_dec:find("state", 1, true) or pq_dec:find("info", 1, true)
+        or pq_dec:find("check", 1, true) or pq_dec:find("poll", 1, true) or pq_dec:find("read", 1, true)
+        or pq_dec:find("ping", 1, true) or pq_dec:find("health", 1, true) or pq_dec:find("query", 1, true)
+        or pq_dec:find("metrics", 1, true) or pq_dec:match("/get$") or pq_dec:match("/get[/%?#]") then
+        return true
+      end
+      return false
+    end
+
+    local function is_readonly_custom_action(act)
+      if not act then return true end
+      if act.kind == "ping" or act.kind == "open_url" then return true end
+      if act.kind == "http_get" then return is_readonly_http_get(act) end
+      return false
+    end
+
+    local function apply_custom_action_state(st_tbl, act, state_patch)
+      local sets_power = false
+      if type(state_patch) == "table" then
+        for pk, pv in pairs(state_patch) do
+          st_tbl[pk] = pv
+          if pk == "on" or pk == "alarm_mode" then sets_power = true end
+        end
+      end
+      if is_readonly_custom_action(act) then
+        return sets_power
+      end
+      local cmd_id = tostring((act and act.id) or ""):lower()
+      if cmd_id == "arm" then st_tbl.alarm_mode = "armed"; st_tbl.on = true; sets_power = true
+      elseif cmd_id == "disarm" then st_tbl.alarm_mode = "disarmed"; st_tbl.on = false; sets_power = true
+      elseif cmd_id == "sos" then st_tbl.alarm_mode = "sos"; st_tbl.on = true; sets_power = true
+      elseif cmd_id == "on" then st_tbl.on = true; sets_power = true
+      elseif cmd_id == "off" then st_tbl.on = false; sets_power = true end
+      return sets_power
     end
 
     if op == "action" and btn_id ~= "" then
       local found_act = nil
       for _, a in ipairs(target.actions or {}) do if a.id == btn_id then found_act = a; break end end
-      local ok_a, msg_a = execute_custom_action(found_act)
-      if ok_a then
-        target.state = target.state or {}
-        if btn_id == "arm" then target.state.alarm_mode = "armed"; target.state.on = true
-        elseif btn_id == "disarm" then target.state.alarm_mode = "disarmed"; target.state.on = false
-        elseif btn_id == "sos" then target.state.alarm_mode = "sos"; target.state.on = true
-        elseif btn_id == "on" then target.state.on = true
-        elseif btn_id == "off" then target.state.on = false end
-        save_registry(reg)
+      local pre_st = clone_state(target.state, {})
+      local will_set_power = found_act and apply_custom_action_state(pre_st, found_act, nil) or false
+      local was_unc, _, was_bri_unc = read_uncertain_meta(target)
+      if not dry and found_act and will_set_power and not is_readonly_custom_action(found_act) then
+        mark_state_uncertain(target.id, pre_st.on, was_bri_unc)
       end
-      out_json({ ok = ok_a, dry_run = dry, device = target, message = msg_a })
+      local ok_a, msg_a, state_patch = execute_custom_action(found_act)
+      if not ok_a then
+        if not dry and will_set_power and not was_unc and msg_a == "device_rejected_json" then
+          clear_state_uncertain(target.id)
+        end
+        out_json({ ok = false, dry_run = dry, device = target, message = msg_a })
+        return
+      end
+      local st = clone_state(target.state, {})
+      local sets_power = apply_custom_action_state(st, found_act, state_patch)
+      persist_and_reply(st, msg_a, nil, nil, { keep_uncertain = not sets_power })
       return
     end
 
@@ -754,22 +1255,35 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = bri; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(bri) .. "%"
       else
-        local nxt = resolve_next_on(op, st.on)
-        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
+        local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+        if nxt == nil then
+          if nerr == "state_uncertain" then
+            out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+          else
+            out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+          end
+          return
+        end
         local cm = nxt and ("Power" .. ch .. "%20On") or ("Power" .. ch .. "%20Off")
         req_url = base .. "/cm?cmnd=" .. cm
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
       if not dry then
+        local _, _, prev_bri_unc = read_uncertain_meta(target)
+        mark_state_uncertain(target.id, st.on, (op == "brightness") or prev_bri_unc)
         local raw_r, herr = http_request_lan("GET", req_url, nil, 3, 8192)
         if herr ~= nil or raw_r == "" then
           out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr or "timeout") .. ")" })
           return
         end
-        target.state = st; save_registry(reg)
+        local okj, dec = pcall(cjson.decode, raw_r)
+        if not okj or type(dec) ~= "table" or dec.Command == "Unknown" or json_has_error_field(dec) then
+          out_json({ ok = false, dry_run = false, code = "protocol_error", device = target, message = target.name .. " trả về phản hồi Tasmota không hợp lệ" })
+          return
+        end
       end
-      out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
+      persist_and_reply(st, msg_txt, nil, nil, { bri_op = (op == "brightness") })
 
     elseif drv == "shelly" then
       local st = clone_state(target.state, { on = false, brightness = 100 })
@@ -785,8 +1299,15 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = bri; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(bri) .. "%"
       else
-        local nxt = resolve_next_on(op, st.on)
-        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
+        local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+        if nxt == nil then
+          if nerr == "state_uncertain" then
+            out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+          else
+            out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+          end
+          return
+        end
         url = (gen >= 2)
           and (base .. "/rpc/Switch.Set?id=" .. tostring(ch) .. "&on=" .. (nxt and "true" or "false"))
           or (base .. "/relay/" .. tostring(ch) .. "?turn=" .. (nxt and "on" or "off"))
@@ -794,14 +1315,20 @@ local function control_device(params, reg, lan_hosts, cfg)
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
       if not dry then
-        local _, herr = http_request_lan("GET", url, nil, 3, 8192)
+        local _, _, prev_bri_unc = read_uncertain_meta(target)
+        mark_state_uncertain(target.id, st.on, (op == "brightness") or prev_bri_unc)
+        local raw_r, herr = http_request_lan("GET", url, nil, 3, 8192)
         if herr ~= nil then
           out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr) .. ")" })
           return
         end
-        target.state = st; save_registry(reg)
+        local okj, dec = pcall(cjson.decode, raw_r or "")
+        if not okj or type(dec) ~= "table" or dec.code ~= nil or json_has_error_field(dec) or (op ~= "brightness" and type(dec.ison) == "boolean" and dec.ison ~= st.on) then
+          out_json({ ok = false, dry_run = false, code = "protocol_error", device = target, message = target.name .. " trả về phản hồi Shelly không hợp lệ" })
+          return
+        end
       end
-      out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
+      persist_and_reply(st, msg_txt, nil, nil, { bri_op = (op == "brightness") })
 
     elseif drv == "wled" then
       local st = clone_state(target.state, { on = false, brightness = 100 })
@@ -814,24 +1341,37 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = pct; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(pct) .. "%"
       else
-        local nxt = resolve_next_on(op, st.on)
-        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
+        local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+        if nxt == nil then
+          if nerr == "state_uncertain" then
+            out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+          else
+            out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+          end
+          return
+        end
         payload_tbl = { on = nxt }
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
       if not dry then
-        local _, herr = http_request_lan("POST", base .. "/json/state", cjson.encode(payload_tbl), 3, 8192)
+        local _, _, prev_bri_unc = read_uncertain_meta(target)
+        mark_state_uncertain(target.id, st.on, (op == "brightness") or prev_bri_unc)
+        local raw_r, herr = http_request_lan("POST", base .. "/json/state", cjson.encode(payload_tbl), 3, 8192)
         if herr ~= nil then
           out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr) .. ")" })
           return
         end
-        target.state = st; save_registry(reg)
+        local okj, dec = pcall(cjson.decode, raw_r or "")
+        if not okj or type(dec) ~= "table" or dec.success == false or json_has_error_field(dec) then
+          out_json({ ok = false, dry_run = false, code = "protocol_error", device = target, message = target.name .. " trả về phản hồi WLED không hợp lệ" })
+          return
+        end
       end
-      out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
+      persist_and_reply(st, msg_txt, nil, nil, { bri_op = (op == "brightness") })
 
     elseif drv == "yeelight" then
-      local st = target.state or { on = false, brightness = 100 }
+      local st = clone_state(target.state, { on = false, brightness = 100 })
       local rpc_line, msg_txt
       if op == "brightness" then
         local pct = math.min(100, math.max(1, math.floor(tonumber(val) or 100)))
@@ -839,63 +1379,120 @@ local function control_device(params, reg, lan_hosts, cfg)
         st.brightness = pct; st.on = true
         msg_txt = target.name .. " → Độ sáng " .. tostring(pct) .. "%"
       else
-        local nxt = resolve_next_on(op, st.on)
-        if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
+        local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+        if nxt == nil then
+          if nerr == "state_uncertain" then
+            out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+          else
+            out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+          end
+          return
+        end
         rpc_line = string.format('{"id":1,"method":"set_power","params":["%s","smooth",300]}\r\n', nxt and "on" or "off")
         st.on = nxt
         msg_txt = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")
       end
       local ok_y, yerr = true, nil
-      if not dry then ok_y, yerr = tcp_send_recv(target.ip, target.port or 55443, rpc_line, 400) end
+      if not dry then
+        local _, _, prev_bri_unc = read_uncertain_meta(target)
+        mark_state_uncertain(target.id, st.on, (op == "brightness") or prev_bri_unc)
+        ok_y, yerr = tcp_send_recv(target.ip, target.port or 55443, rpc_line, 400, function(buf)
+          for js in buf:gmatch("(%b{})") do
+            local okm, decm = pcall(cjson.decode, js)
+            if okm and type(decm) == "table" and tonumber(decm.id) == 1 then
+              return true
+            end
+          end
+          return false
+        end)
+      end
       if ok_y == nil then
         out_json({ ok = false, message = "Lỗi Yeelight: " .. tostring(yerr) .. " (Hãy bật LAN Control trong app Yeelight)" })
         return
       end
-      if not dry then target.state = st; save_registry(reg) end
-      out_json({ ok = true, dry_run = dry, device = target, message = msg_txt })
+      if not dry then
+        local ack_dec = nil
+        if type(ok_y) == "string" then
+          for js in ok_y:gmatch("(%b{})") do
+            local okj, dec = pcall(cjson.decode, js)
+            if okj and type(dec) == "table" and tonumber(dec.id) == 1 then
+              ack_dec = dec
+              break
+            end
+          end
+        end
+        if type(ack_dec) ~= "table" or json_has_error_field(ack_dec) or type(ack_dec.result) ~= "table" or #ack_dec.result == 0 or ack_dec.result[1] ~= "ok" then
+          out_json({ ok = false, dry_run = false, code = "protocol_error", device = target, message = target.name .. " không phản hồi ACK Yeelight hợp lệ" })
+          return
+        end
+      end
+      persist_and_reply(st, msg_txt, nil, nil, { bri_op = (op == "brightness") })
 
     elseif drv == "sonoff_diy" then
-      local st = target.state or { on = false }
-      local nxt = resolve_next_on(op, st.on)
-      if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
+      local st = clone_state(target.state, { on = false })
+      local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+      if nxt == nil then
+        if nerr == "state_uncertain" then
+          out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+        else
+          out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+        end
+        return
+      end
       local url = "http://" .. target.ip .. ":" .. tostring(target.port or 8081) .. "/zeroconf/switch"
       local body = string.format('{"deviceid":"","data":{"switch":"%s"}}', nxt and "on" or "off")
       if not dry then
-        local _, herr = http_request_lan("POST", url, body, 3, 8192)
+        mark_state_uncertain(target.id, nxt)
+        local raw_r, herr = http_request_lan("POST", url, body, 3, 8192)
         if herr ~= nil then
           out_json({ ok = false, dry_run = false, device = target, message = target.name .. " không phản hồi (" .. tostring(herr) .. ")" })
           return
         end
-        st.on = nxt; target.state = st; save_registry(reg)
+        -- R8-16: SONOFF DIY HTTP 200 JSON MUST decode and return error == 0
+        local okj, dec = pcall(cjson.decode, raw_r or "")
+        if not okj or type(dec) ~= "table" or tonumber(dec.error) ~= 0 then
+          local ecode = (okj and type(dec) == "table" and dec.error ~= nil) and tostring(dec.error) or "invalid_json"
+          out_json({ ok = false, dry_run = false, code = "sonoff_error", device = target, message = target.name .. " từ chối lệnh SONOFF DIY (error=" .. ecode .. ")" })
+          return
+        end
       end
-      out_json({ ok = true, dry_run = dry, device = target, message = target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT") })
+      st.on = nxt
+      persist_and_reply(st, target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT"))
 
     elseif drv == "camera_lan" or drv == "smart_actions" then
-      local st = target.state or { on = false }
       if op == "ping" then
         if dry then
           out_json({ ok = true, dry_run = true, device = target, message = target.name .. " → Online (Dry-Run)" })
           return
         end
         local up, ms = check_device_online(target.ip or "")
-        st.online = up; target.state = st; save_registry(reg)
-        out_json({ ok = true, device = target, message = up and ("🟢 " .. target.name .. " đang TRỰC TUYẾN (" .. tostring(ms) .. "ms)") or ("🔴 " .. target.name .. " mất kết nối") })
+        local st = clone_state(target.state, {})
+        st.observed_online = up
+        st.online = up
+        persist_and_reply(st, up and ("🟢 " .. target.name .. " đang TRỰC TUYẾN (" .. tostring(ms) .. "ms)") or ("🔴 " .. target.name .. " mất kết nối"), nil, nil, { keep_uncertain = true })
         return
       end
       local want_id = (btn_id ~= "" and btn_id) or op
       local found_act = nil
       for _, a in ipairs(target.actions or {}) do if a.id == want_id then found_act = a; break end end
       if found_act then
-        local ok_a, msg_a = execute_custom_action(found_act)
-        if ok_a then
-          if op == "arm" then st.alarm_mode = "armed"; st.on = true
-          elseif op == "disarm" then st.alarm_mode = "disarmed"; st.on = false
-          elseif op == "sos" then st.alarm_mode = "sos"; st.on = true
-          elseif op == "on" then st.on = true
-          elseif op == "off" then st.on = false end
-          target.state = st; save_registry(reg)
+        local pre_st = clone_state(target.state, {})
+        local will_set_power = apply_custom_action_state(pre_st, found_act, nil)
+        local was_unc, _, was_bri_unc = read_uncertain_meta(target)
+        if not dry and will_set_power and not is_readonly_custom_action(found_act) then
+          mark_state_uncertain(target.id, pre_st.on, was_bri_unc)
         end
-        out_json({ ok = ok_a, dry_run = dry, device = target, message = msg_a })
+        local ok_a, msg_a, state_patch = execute_custom_action(found_act)
+        if not ok_a then
+          if not dry and will_set_power and not was_unc and msg_a == "device_rejected_json" then
+            clear_state_uncertain(target.id)
+          end
+          out_json({ ok = false, dry_run = dry, device = target, message = msg_a })
+          return
+        end
+        local sim_st = clone_state(target.state, {})
+        local sets_power = apply_custom_action_state(sim_st, found_act, state_patch)
+        persist_and_reply(sim_st, msg_a, nil, nil, { keep_uncertain = not sets_power })
       elseif op == "arm" or op == "disarm" or op == "sos" or op == "on" or op == "off" then
         out_json({ ok = false, dry_run = dry, device = target, message = target.name .. " chưa gắn URL/lệnh thực thi — bấm '➕ Thêm Lệnh' để cấu hình lệnh thật trước khi điều khiển!" })
       else
@@ -903,9 +1500,16 @@ local function control_device(params, reg, lan_hosts, cfg)
       end
 
     elseif drv == "tuya_switch" then
-      local st = target.state or { on = false }
-      local nxt = resolve_next_on(op, st.on)
-      if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
+      local st = clone_state(target.state, { on = false })
+      local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+      if nxt == nil then
+        if nerr == "state_uncertain" then
+          out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+        else
+          out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+        end
+        return
+      end
       local dp = tostring(target.dp or "1")
       local lkey = get_entity_key(target.id, cfg)
       if not dry and (not ok_tuya or #lkey ~= 16) then
@@ -914,27 +1518,54 @@ local function control_device(params, reg, lan_hosts, cfg)
       end
       local ok, err = true, nil
       if not dry then
+        mark_state_uncertain(target.id, nxt)
         ok, err = tuya_v35.set_dps(target.ip, target.device_id, lkey, { [dp] = nxt }, 3, target.tuya_version)
       end
-      if ok and not dry then st.on = nxt; target.state = st; save_registry(reg) end
-      out_json({ ok = ok and true or false, dry_run = dry, device = target, message = ok and (target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")) or ("Lỗi Tuya Switch: " .. tostring(err)) })
+      if not ok then
+        out_json({ ok = false, dry_run = dry, device = target, message = "Lỗi Tuya Switch: " .. tostring(err) })
+        return
+      end
+      st.on = nxt
+      persist_and_reply(st, target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT"))
 
     elseif drv == "http_relay" then
-      local st = target.state or { on = false }
-      local nxt = resolve_next_on(op, st.on)
-      if nxt == nil then out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) }); return end
-      local u = nxt and target.on_url or (target.off_url or target.on_url)
+      local st = clone_state(target.state, { on = false })
+      local nxt, nerr = resolve_switch_next_on(drv, target, btn_id, cfg, op, st.on, dry)
+      if nxt == nil then
+        if nerr == "state_uncertain" then
+          out_json({ ok = false, code = "state_uncertain", persisted = false, device = target, message = "Không thể đảo trạng thái vì lần lưu trước thất bại và không đọc được trạng thái trực tiếp từ " .. target.name .. " — hãy bấm BẬT hoặc TẮT trực tiếp!" })
+        else
+          out_json({ ok = false, message = "Thao tác không hợp lệ: " .. tostring(op) })
+        end
+        return
+      end
+      local on_u = (type(target.on_url) == "string") and trim(target.on_url) or ""
+      local off_u = (type(target.off_url) == "string") and trim(target.off_url) or ""
+      if not nxt and (off_u == "" or off_u == on_u) then
+        out_json({ ok = false, dry_run = dry, code = (off_u == "" and "missing_off_url" or "identical_off_url"), device = target, message = target.name .. " chưa có Off URL riêng biệt — từ chối gửi nhầm On URL khi TẮT!" })
+        return
+      end
+      local u = nxt and on_u or off_u
       if not is_lan_http_url(u) then out_json({ ok = false, message = "URL Relay LAN không hợp lệ" }); return end
-      local ok_rel, err_rel = true, nil
       if not dry then
-        local body, herr = http_fetch_raw(u, 3)
-        ok_rel = (body ~= nil)
-        err_rel = herr
-        if ok_rel then
-          st.on = nxt; target.state = st; save_registry(reg)
+        local was_unc, _, was_bri_unc = read_uncertain_meta(target)
+        mark_state_uncertain(target.id, nxt, was_bri_unc)
+        local raw_r, herr = http_request_lan("GET", u, nil, 3, 16384)
+        if herr ~= nil then
+          out_json({ ok = false, dry_run = false, device = target, message = "Lỗi HTTP Relay: " .. tostring(herr or "không phản hồi") })
+          return
+        end
+        local bad_r, _ = http_response_rejected(raw_r)
+        if bad_r then
+          if not was_unc then
+            clear_state_uncertain(target.id)
+          end
+          out_json({ ok = false, dry_run = false, code = "protocol_error", device = target, message = "Lỗi HTTP Relay: thiết bị từ chối lệnh trong phản hồi JSON/HTML" })
+          return
         end
       end
-      out_json({ ok = ok_rel, dry_run = dry, device = target, message = ok_rel and (target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT")) or ("Lỗi HTTP Relay: " .. tostring(err_rel or "không phản hồi")) })
+      st.on = nxt
+      persist_and_reply(st, target.name .. (nxt and " → ĐÃ BẬT" or " → ĐÃ TẮT"))
 
     elseif drv == "android_tv" then
       local ok_call = false
@@ -956,7 +1587,7 @@ local function control_device(params, reg, lan_hosts, cfg)
         out_json({ ok = false, message = "Cục S06 chưa có Local Key 16 ký tự" })
         return
       end
-      local st = target.state or { power = false, temp = 26, mode = "cool", fan = "auto", swing = false }
+      local st = clone_state(target.state, { power = false, temp = 26, mode = "cool", fan = "auto", swing = false })
       local prev_pwr = st.power and true or false
       local enc_op = "set"
       if op == "on" then st.power = true; enc_op = "on"
@@ -968,37 +1599,68 @@ local function control_device(params, reg, lan_hosts, cfg)
       elseif op == "fan" and val ~= "" then st.fan = val; st.power = true; enc_op = "fan"
       elseif op == "swing" then st.swing = not (st.swing and true or false); st.power = true; enc_op = "swing"
       elseif op == "next_variant" then
+        local orig_brand, orig_label = target.brand, target.brand_label
         target.brand = ac_ir.next_variant(target.brand)
         target.brand_label = ac_ir.get_brand_info(target.brand).label
-        target.state = st
         if not dry then
-          save_registry(reg)
-          if (target.controller_id or "s06_default") == "s06_default" then sync_primary_cfg({ ac_brand = target.brand }) end
+          local is_primary_s06 = ((target.controller_id or "s06_default") == "s06_default")
+          local ok_s, err_s
+          if is_primary_s06 then
+            local next_s06, s06_err = load_s06_cfg()
+            if not next_s06 then
+              target.brand = orig_brand
+              target.brand_label = orig_label
+              out_json({ ok = false, dry_run = false, code = "state_persist_failed", persisted = false, persist_error = tostring(s06_err or "s06_cfg_corrupt"), device = target, message = "Không thể lưu thay đổi mã máy lạnh (" .. tostring(s06_err or "s06_cfg_corrupt") .. ")!" })
+              return
+            end
+            next_s06.ac_brand = target.brand
+            ok_s, err_s = commit_registry_and_keys(reg, nil, nil, next_s06)
+          else
+            ok_s, err_s = save_registry(reg)
+          end
+          if not ok_s then
+            target.brand = orig_brand
+            target.brand_label = orig_label
+            out_json({ ok = false, dry_run = false, code = "state_persist_failed", persisted = false, persist_error = tostring(err_s or "save_failed"), device = target, message = "Không thể lưu thay đổi mã máy lạnh (" .. tostring(err_s or "save_failed") .. ")!" })
+            return
+          end
+          if is_primary_s06 then
+            http_get_json(HUB_HTTP .. "/s06/brand?brand=" .. url_encode(target.brand), 2)
+          end
         end
-        out_json({ ok = true, dry_run = dry, message = "Đã đổi mã sang: " .. target.brand_label, device = target })
+        out_json({ ok = true, dry_run = dry, persisted = not dry, message = "Đã đổi mã sang: " .. target.brand_label, device = target })
         return
       end
       st.was_on = prev_pwr
       local pkt = ac_ir.encode(target.brand or "lg2", st, enc_op)
       if not pkt then out_json({ ok = false, message = "Lỗi mã hóa AC brand: " .. tostring(target.brand) }); return end
       local ok, err = true, nil
+      local was_unc_before = false
       if not dry then
+        was_unc_before = is_state_uncertain(target.id)
+        if not mark_state_uncertain(target.id, st.power) then
+          out_json({ ok = false, dry_run = false, code = "uncertain_persist_failed", device = target, message = "Không thể ghi dấu trạng thái an toàn trước khi phát lệnh IR S06!" })
+          return
+        end
         ok, err = tuya_v35.send_head_key(hip, hdid, hlkey, pkt.head, pkt.key, hct)
       end
-      if ok and not dry then
-        target.state = st
-        save_registry(reg)
-        if (target.controller_id or "s06_default") == "s06_default" then
-          sync_primary_cfg({ ac_brand = target.brand, ac_temp = st.temp, ac_mode = st.mode, ac_fan = st.fan, ac_power = st.power, ac_swing = st.swing })
+      if not ok then
+        if not dry and not was_unc_before and not tostring(err or ""):lower():find("timeout", 1, true) then
+          clear_state_uncertain(target.id)
         end
-      elseif ok and dry then
-        target.state = st
+        out_json({ ok = false, dry_run = dry, protocol = pkt.protocol, head_len = #pkt.head, key_len = #pkt.key, message = "Lỗi S06: " .. tostring(err), device = target })
+        return
       end
-      out_json({
-        ok = ok and true or false, dry_run = dry, protocol = pkt.protocol, head_len = #pkt.head, key_len = #pkt.key,
-        message = ok and ("Đã gửi " .. target.name .. " (" .. tostring(st.temp) .. "°C • " .. tostring(st.mode) .. ")") or ("Lỗi S06: " .. tostring(err)),
-        device = target,
-      })
+      local s06_patch = nil
+      if (target.controller_id or "s06_default") == "s06_default" then
+        s06_patch = { ac_brand = target.brand, ac_temp = st.temp, ac_mode = st.mode, ac_fan = st.fan, ac_power = st.power, ac_swing = st.swing }
+      end
+      persist_and_reply(st, "Đã gửi " .. target.name .. " (" .. tostring(st.temp) .. "°C • " .. tostring(st.mode) .. ")", {
+        protocol = pkt.protocol, head_len = #pkt.head, key_len = #pkt.key,
+      }, s06_patch)
+      if s06_patch and not dry and _res and _res.ok == true then
+        http_get_json(HUB_HTTP .. "/s06/brand?brand=" .. url_encode(target.brand), 2)
+      end
 
     else
       local ctrl = find_controller(reg, target.controller_id or "s06_default")
@@ -1033,7 +1695,7 @@ local function learn_button(params, reg, lan_hosts, cfg)
   local cerr = guard_corrupt_reg(reg)
   if cerr then return cerr end
   local _res = nil
-  local function out_json(t) _res = t end
+  local function out_json(t) _res = sanitize_reg_resp(t) end
   ;(function()
     local did = trim(params.id)
     local btn_id = trim(params.button)
@@ -1054,6 +1716,16 @@ local function learn_button(params, reg, lan_hosts, cfg)
       return
     end
     target.buttons = target.buttons or {}
+    local orig_buttons = {}
+    for idx, b in ipairs(target.buttons) do
+      if type(b) == "table" then
+        local cp = {}
+        for k, v in pairs(b) do cp[k] = v end
+        orig_buttons[idx] = cp
+      else
+        orig_buttons[idx] = b
+      end
+    end
     local updated = false
     for _, b in ipairs(target.buttons) do
       if b.id == btn_id then
@@ -1065,15 +1737,33 @@ local function learn_button(params, reg, lan_hosts, cfg)
     if not updated then
       target.buttons[#target.buttons + 1] = { id = btn_id, label = (btn_label ~= "") and btn_label or btn_id, base64 = code }
     end
-    save_registry(reg)
+    -- R8-17: For fan voice buttons, load & commit S06 + registry atomically in one transaction (S06 written first + rollback on failure)!
+    local next_s06 = nil
     if target.category == "fan" then
       local voice_map = { power = "fan_power", speed_up = "fan_speed_up", speed_down = "fan_speed_down", swing = "fan_swing", timer = "fan_timer" }
       local vk = voice_map[btn_id]
       if vk then
-        local fresh = load_s06_cfg()
+        local fresh, s06_err = load_s06_cfg()
+        if not fresh then
+          target.buttons = orig_buttons
+          out_json({ ok = false, code = s06_err or "s06_cfg_corrupt", message = "Đã học tín hiệu IR nhưng không đọc được cấu hình S06 Pro (" .. tostring(s06_err or "s06_cfg_corrupt") .. ") — đã hủy để tránh lệch đồng bộ giọng nói!" })
+          return
+        end
+        fresh.ir_codes = type(fresh.ir_codes) == "table" and fresh.ir_codes or {}
         fresh.ir_codes[vk] = code
-        write_atomic(S06_CFG_FILE, cjson.encode(fresh), "600")
+        next_s06 = fresh
       end
+    end
+    local ok_save, err_save
+    if next_s06 ~= nil then
+      ok_save, err_save = commit_registry_and_keys(reg, nil, nil, next_s06)
+    else
+      ok_save, err_save = save_registry(reg)
+    end
+    if not ok_save then
+      target.buttons = orig_buttons
+      out_json({ ok = false, code = err_save or "save_failed", message = "Đã học tín hiệu IR nhưng lưu cấu hình thất bại (" .. tostring(err_save) .. ")!" })
+      return
     end
     out_json({ ok = true, message = "Đã học xong nút [" .. ((btn_label ~= "") and btn_label or btn_id) .. "]!", device = target })
   end)()

@@ -26,7 +26,14 @@ start_service() {
 		_r1_ip=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
 		_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
 		if [ -n "$_r1_ip" ] && { [ "$_r1_ip" = "172.31.252.2" ] || { [ "$_r1_ip" != "172.31.252.1" ] && [ "$_lan_ip" != "192.168.1.1" ]; }; }; then
-			[ -x /usr/bin/auto_mesh ] && /usr/bin/auto_mesh sync_l2_boot >/dev/null 2>&1 &
+			if [ -x /usr/bin/auto_mesh ]; then
+				procd_open_instance l2_boot
+				procd_set_param command /usr/bin/auto_mesh sync_l2_daemon
+				procd_set_param respawn 3600 5 0
+				procd_set_param stdout 0
+				procd_set_param stderr 0
+				procd_close_instance
+			fi
 			return 0
 		fi
 	fi
@@ -132,11 +139,11 @@ EOF_EV_PARSED
 
 stop_service() {
 	local pid
-	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
+	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_daemon" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
 		[ "$pid" != "$$" ] && kill -TERM "$pid" 2>/dev/null || true
 	done
 	sleep 1
-	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
+	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_daemon" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
 		[ "$pid" != "$$" ] && kill -KILL "$pid" 2>/dev/null || true
 	done
 	rm -f /tmp/auto_mesh_status.json /www/mesh_topology.json 2>/dev/null || true

@@ -1,9 +1,29 @@
 #!/bin/sh
+case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
 [ "$ACTION" = "ifup" ] || exit 0
 case "$INTERFACE" in
 	loopback|lan|tailscale|r1backhaul|lan_rescue|mesh_uplink|wan6|*_6) exit 0 ;;
 esac
-[ -f /etc/config/tailscale_disabled ] && exit 0
 [ -x /usr/bin/doanduy_remote_auto.sh ] || exit 0
-[ -s /etc/config/tailscale_authkey ] || grep -qE '^TAILSCALE_AUTH_KEY=.+' /etc/config/doanduy_vault 2>/dev/null || exit 0
+_need_rot_drain=0
+if [ -f /var/run/doanduy_ts_rot/pending_tx.json ] && [ ! -L /var/run/doanduy_ts_rot/pending_tx.json ]; then
+	_need_rot_drain=1
+else
+	for _rot_q in /var/run/doanduy_ts_rot/rot_*.json /var/run/doanduy_ts_rot/rot_*.claimed.*; do
+		if [ -f "$_rot_q" ] && [ ! -L "$_rot_q" ]; then
+			_need_rot_drain=1
+			break
+		fi
+	done
+fi
+if [ "$_need_rot_drain" = "1" ]; then
+	( /usr/bin/doanduy_remote_auto.sh drain_rot_queue >/dev/null 2>&1 ) &
+fi
+[ -f /etc/config/tailscale_disabled ] && exit 0
+if [ ! -s /etc/config/tailscale_authkey ] && \
+   ! grep -qE "^TAILSCALE_AUTH_KEY=(\"[^\"]+\"|'[^']+'|[^'\"[:space:]].*)$" /etc/config/doanduy_vault /etc/config/personal_vault.conf /etc/config/router_secrets.conf /etc/config/vault.conf 2>/dev/null && \
+   [ ! -e /etc/tailscale/.doanduy_ts_priv/pending_funnel ] && \
+   [ ! -e /etc/tailscale/.doanduy_ts_priv/active_tx ]; then
+	exit 0
+fi
 ( /usr/bin/doanduy_remote_auto.sh ensure >/dev/null 2>&1 ) &

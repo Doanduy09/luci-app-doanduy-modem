@@ -12,10 +12,10 @@ var callGetCellInfo     = rpc.declare({ object: 'luci.sms-status', method: 'getC
 var callSetCellLock     = rpc.declare({ object: 'luci.sms-status', method: 'setCellLock', params: ['action'], expect: { } });
 var callGetBandState    = rpc.declare({ object: 'luci.sms-status', method: 'getBandState', expect: { } });
 var callSetCustomBands  = rpc.declare({ object: 'luci.sms-status', method: 'setCustomBands', params: ['rat', 'lte_bands', 'nr_bands'], expect: { } });
-var callSetCard         = rpc.declare({ object: 'luci.sms-status', method: 'setCardMode', params: ['mode', 'iface_name'], expect: { } });
+var callSetCard         = rpc.declare({ object: 'luci.sms-status', method: 'setCardMode', params: ['mode', 'iface_name', 'profile_id', 'device'], expect: { } });
 var callRenameInterface = rpc.declare({ object: 'luci.sms-status', method: 'renameInterface', params: ['new_name'], expect: { } });
-var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand'] });
-var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
+var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
+var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
 var callSetTTL          = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
 
 return baseclass.extend({
@@ -67,8 +67,8 @@ return baseclass.extend({
             E('option', { value: 'quectel|wwan0' }, 'Quectel RM500Q / RM520N (proto: quectel / wwan0)'),
             E('option', { value: 'qmi|wwan0' }, 'QMI / Chuẩn cũ (proto: qmi / wwan0)'),
             E('option', { value: 'modemmanager|wwan0' }, 'ModemManager Tự Động (proto: modemmanager / wwan0)'),
-            E('option', { value: 'ecm|usb0' }, 'ECM / Driver chuẩn (proto: dhcp / usb0)'),
-            E('option', { value: 'rndis|usb0' }, 'RNDIS / Tethering USB (proto: dhcp / usb0)')
+            E('option', { value: 'ecm|auto' }, 'ECM / Driver chuẩn (proto: dhcp / tự tìm usb0/usb1)'),
+            E('option', { value: 'rndis|auto' }, 'RNDIS / Tethering USB (proto: dhcp / tự tìm usb0/usb1)')
         ]);
 
         var saveIfaceBtn = E('button', {
@@ -76,11 +76,21 @@ return baseclass.extend({
             style: 'font-weight: 750; font-size: 12.5px; padding: 6px 16px; border-radius: 6px;',
             click: function() {
                 var p = ifaceSelect.value.split('|');
+                saveIfaceBtn.disabled = true;
                 saveIfaceBtn.textContent = '⏳ Đang áp dụng...';
-                callSetCard(p[0], p[1]).then(function(res) {
+                callSetCard(p[0], p[1], curIfaceName || 'duydoan_5g', '').then(function(res) {
+                    saveIfaceBtn.disabled = false;
                     saveIfaceBtn.textContent = '🚀 Áp Dụng Interface';
-                    ui.addNotification(null, E('p', [(res && res.success === false ? '❌ ' : '✅ ') + ((res && res.message) || ('Đã đổi giao thức interface sang ' + p[0] + ' (' + p[1] + ')!'))]), (res && res.success === false) ? 'error' : 'info');
+                    var appliedOk = Boolean(res && res.success === true && res.handoff_ok !== false && res.handoff_status !== 'pending');
+                    if (appliedOk) {
+                        ui.addNotification(null, E('p', ['✅ ' + ((res && res.message) || ('Đã đổi giao thức interface sang ' + p[0] + ' (' + p[1] + ')!'))]), 'info');
+                    } else if (res && (res.handoff_status === 'pending' || (res.committed === true && res.handoff_ok === false))) {
+                        ui.addNotification(null, E('p', ['⚠️ ' + (res.message || ('Đã ghi cấu hình ' + p[0] + ' nhưng nạp lại netifd chưa hoàn tất (' + (res.handoff_status || 'pending') + ')!'))]), 'warning');
+                    } else {
+                        ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || ('Đổi giao thức interface sang ' + p[0] + ' thất bại!'))]), 'error');
+                    }
                 }).catch(function(err) {
+                    saveIfaceBtn.disabled = false;
                     saveIfaceBtn.textContent = '🚀 Áp Dụng Interface';
                     ui.addNotification(null, E('p', ['❌ Lỗi: ' + err]), 'error');
                 });
@@ -141,18 +151,15 @@ return baseclass.extend({
         ]);
 
         // 4. Cổng AT Modem
-        var activePortDisplay = E('span', { style: 'font-weight: 800; color: #166534; font-family: monospace;' }, [activePort]);
+        var savedActivePort = activePort;
+        var activePortDisplay = E('span', { style: 'font-weight: 800; color: #166534; font-family: monospace;' }, [savedActivePort]);
         var atPortSelect = E('select', {
             class: 'cbi-input-select',
-            style: 'width: 360px; height: 38px; font-weight: 700; border-radius: 6px;',
-            change: function(ev) {
-                activePort = ev.target.value; ctx.setActivePort(activePort);
-                if (activePortDisplay) activePortDisplay.textContent = activePort;
-            }
+            style: 'width: 360px; height: 38px; font-weight: 700; border-radius: 6px;'
         });
         var availablePorts = (portsData && ((portsData.ports && portsData.ports.length > 0) ? portsData.ports : portsData.available_ports)) || ['/dev/ttyFMI0', '/dev/wwan0at0', '/dev/mhi_DUN', '/dev/ttyUSB3', '/dev/ttyUSB2', '/dev/ttyUSB1', '/dev/ttyUSB0'];
         if (!Array.isArray(availablePorts) || availablePorts.length === 0) availablePorts = ['/dev/ttyFMI0', '/dev/wwan0at0', '/dev/mhi_DUN', '/dev/ttyUSB3', '/dev/ttyUSB2', '/dev/ttyUSB1', '/dev/ttyUSB0'];
-        availablePorts.forEach(function(p) {
+        function formatPortLabel(p) {
             var label = p;
             if (p === '/dev/ttyUSB3') label += ' (Fibocom FM350-GL AT Cổng 3 - Chuẩn)';
             else if (p === '/dev/wwan0at0') label += ' (PCIe Fibocom FM350-GL / T700 wwan0at0)';
@@ -162,23 +169,50 @@ return baseclass.extend({
             else if (p === '/dev/ttyUSB0') label += ' (Sierra EM919x / DM Log)';
             else if (p === '/dev/ttyFMI0') label += ' (PCIe Fibocom FM350-GL ttyFMI0)';
             else if (p === '/dev/ttyFMI1') label += ' (PCIe Fibocom FM350-GL ttyFMI1)';
-            atPortSelect.appendChild(E('option', { value: p, selected: (p === activePort) }, [label + (p === activePort ? ' (Đang dùng)' : '')]));
+            return label + (p === savedActivePort ? ' (Đang dùng)' : '');
+        }
+        function refreshPortOptionLabels() {
+            for (var oi = 0; oi < atPortSelect.options.length; oi++) {
+                var opt = atPortSelect.options[oi];
+                opt.textContent = formatPortLabel(opt.value);
+            }
+        }
+        availablePorts.forEach(function(p) {
+            atPortSelect.appendChild(E('option', { value: p, selected: (p === savedActivePort) }, [formatPortLabel(p)]));
         });
 
         var savePortBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
             style: 'font-weight: 750; font-size: 12.5px; padding: 6px 14px; border-radius: 6px;',
             click: function() {
+                var prevPort = savedActivePort;
                 var chosen = atPortSelect.value;
-                activePort = chosen; ctx.setActivePort(activePort);
-                if (activePortDisplay) activePortDisplay.textContent = activePort;
+                savePortBtn.disabled = true;
                 callSetPort(chosen).then(function(res) {
-                    if (res && res.success === false) {
-                        ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Lưu cổng AT thất bại!')]), 'error');
+                    savePortBtn.disabled = false;
+                    if (!res || res.success !== true) {
+                        atPortSelect.value = prevPort;
+                        activePort = prevPort;
+                        ctx.setActivePort(prevPort);
+                        if (activePortDisplay) activePortDisplay.textContent = prevPort;
+                        refreshPortOptionLabels();
+                        ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Lưu cổng AT thất bại!')]), 'error');
                         return;
                     }
-                    ui.addNotification(null, E('p', ['✅ Đã lưu cổng AT: ' + chosen]), 'info');
+                    savedActivePort = (typeof res.port === 'string' && res.port) ? res.port : chosen;
+                    activePort = savedActivePort;
+                    atPortSelect.value = savedActivePort;
+                    ctx.setActivePort(savedActivePort);
+                    if (activePortDisplay) activePortDisplay.textContent = savedActivePort;
+                    refreshPortOptionLabels();
+                    ui.addNotification(null, E('p', ['✅ Đã lưu cổng AT: ' + savedActivePort]), 'info');
                 }).catch(function(err) {
+                    savePortBtn.disabled = false;
+                    atPortSelect.value = prevPort;
+                    activePort = prevPort;
+                    ctx.setActivePort(prevPort);
+                    if (activePortDisplay) activePortDisplay.textContent = prevPort;
+                    refreshPortOptionLabels();
                     ui.addNotification(null, E('p', ['❌ Lỗi lưu cổng AT: ' + err]), 'error');
                 });
             }
@@ -222,9 +256,11 @@ return baseclass.extend({
             style: 'font-weight: 750; font-size: 12.5px; padding: 6px 16px; border-radius: 6px;',
             click: function() {
                 var im = imeiInput.value.trim();
+                var liveCard = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
                 if (!im.match(/^[0-9]{15}$/)) { alert('IMEI phải đủ 15 chữ số!'); return; }
-                if (!confirm("Xác nhận đổi IMEI modem sang: " + im + "? Modem sẽ khởi động lại sóng.")) return;
-                callChangeIMEI(im, 'auto').then(function(r) {
+                if (!liveCard) { alert('Chưa xác định được danh tính phần cứng (card_id) của Modem hiện tại. Vui lòng tải lại trang trước khi đổi IMEI!'); return; }
+                if (!confirm("Xác nhận đổi IMEI cho card [" + liveCard + "] sang: " + im + "? Modem sẽ khởi động lại sóng.")) return;
+                callChangeIMEI(im, 'auto', liveCard).then(function(r) {
                     ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã đổi IMEI thành công!']), r && r.success === false ? 'error' : 'info');
                 }).catch(function(err) {
                     ui.addNotification(null, E('p', ['❌ Lỗi đổi IMEI: ' + err]), 'error');
@@ -241,13 +277,13 @@ return baseclass.extend({
                 var legacyUnbound = Boolean(rfStatus && rfStatus.legacy_unbound && rfStatus.legacy_original_imei);
                 var legacyIm = (rfStatus && rfStatus.legacy_original_imei) ? rfStatus.legacy_original_imei : '';
 
-                var runRestore = function(cCard, cImei) {
-                    callRestoreIMEI(cCard || '', cImei || '').then(function(r) {
+                var runRestore = function(expCard, cCard, cImei) {
+                    callRestoreIMEI(expCard || '', cCard || '', cImei || '').then(function(r) {
                         if (r && r.success === false && r.code === 'legacy_backup_unverified' && r.card_id && r.legacy_original_imei && !cCard) {
                             var legPrompt = 'Phát hiện bản sao lưu original_imei.dat dạng cũ (' + r.legacy_original_imei + ') chưa gắn danh tính card.\n\n' +
                                 'Xác nhận bản sao lưu này thuộc ĐÚNG card modem hiện tại:\n' + r.card_id + '\nvà tiến hành khôi phục?';
                             if (confirm(legPrompt)) {
-                                runRestore(r.card_id, r.legacy_original_imei);
+                                runRestore(r.card_id, r.card_id, r.legacy_original_imei);
                             }
                             return;
                         }
@@ -257,17 +293,22 @@ return baseclass.extend({
                     });
                 };
 
+                if (!liveCard) {
+                    alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng tải lại trang trước khi khôi phục IMEI gốc!');
+                    return;
+                }
+
                 if (legacyUnbound && liveCard && legacyIm) {
                     var legMsg = 'Phát hiện bản sao lưu IMEI cũ (' + legacyIm + ') chưa gắn danh tính card.\n\n' +
                         'Xác nhận IMEI gốc này thuộc ĐÚNG card hiện tại (' + liveCard + ') để khôi phục và chuyển sang định dạng gắn thẻ?';
                     if (!confirm(legMsg)) return;
-                    runRestore(liveCard, legacyIm);
+                    runRestore(liveCard, liveCard, legacyIm);
                     return;
                 }
 
-                var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ')' + (liveCard ? (' cho card ' + liveCard) : '') + '?') : 'Khôi phục lại IMEI gốc đã sao lưu?';
+                var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ') cho card ' + liveCard + '?') : ('Khôi phục lại IMEI gốc đã sao lưu cho card ' + liveCard + '?');
                 if (!confirm(msg)) return;
-                runRestore('', '');
+                runRestore(liveCard, '', '');
             }
         }, '🔄 Khôi Phục IMEI Gốc');
 

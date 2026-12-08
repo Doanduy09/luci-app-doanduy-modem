@@ -34,6 +34,7 @@ if [ "$1" = "-c" ]; then shift 2; fi
 [ "$1" = "-q" ] && shift
 [ "$1" = "get" ] || exit 0
 case "$2" in
+	camera.cam1) echo "camera" ;;
 	camera.cam1.nas_path) echo "$TEST_NAS_DIR" ;;
 	camera.cam1.name|cctv_bot.cam1.name) echo "Cam Cong Test" ;;
 	cctv_bot.cam1.push_tg|cctv_bot.global.push_to_telegram) echo "1" ;;
@@ -44,10 +45,107 @@ EOF
 cat > "$TMP_T/bin/curl" << 'EOF'
 #!/bin/sh
 cfg=""
-case " $* " in
-	*" -K - "*) cfg=$(cat) ;;
-esac
+k_file=""
+is_head=0
+is_list=0
+ftp_mkdirs=0
+up_file=""
+want_k=0
+q_cmds=""
+want_q=0
+prev_k=""
+for a in "$@"; do
+	if [ "$want_k" -eq 1 ]; then
+		k_file="$a"
+		want_k=0
+		continue
+	fi
+	if [ "$want_q" -eq 1 ]; then
+		q_cmds="${q_cmds}
+${a}"
+		want_q=0
+		continue
+	fi
+	case "$a" in
+		-K) want_k=1 ;;
+		-I) is_head=1 ;;
+		-l|--list-only) is_list=1 ;;
+		--ftp-create-dirs) ftp_mkdirs=1 ;;
+		-Q) want_q=1 ;;
+		-T) prev_k="T" ;;
+		*)
+			if [ "$prev_k" = "T" ]; then
+				up_file="$a"
+				prev_k=""
+			fi
+			;;
+	esac
+done
+if [ "$k_file" = "-" ]; then
+	cfg=$(cat)
+elif [ -n "$k_file" ] && [ -f "$k_file" ]; then
+	cfg=$(cat "$k_file")
+fi
 echo "ARGV:$* | STDIN:$cfg" >> "$TEST_LOG_CURL"
+url_val=$(printf '%s\n' "$cfg" | sed -n 's/^url = "\(.*\)"$/\1/p' | head -n 1)
+case "$url_val" in
+	ftp://*|ftps://*)
+		ftp_dir="${TEST_FTP_STORE:-${TMP_T:-/tmp}/ftp_store}"
+		mkdir -p "$ftp_dir"
+		rel_p=$(printf '%s' "$url_val" | sed 's#^ftps\?://[^/]*##')
+		tgt_p="${ftp_dir}${rel_p}"
+		if [ -n "$q_cmds" ]; then
+			rnfr=""
+			while IFS= read -r qc; do
+				[ -n "$qc" ] || continue
+				case "$qc" in
+					MKD\ *)
+						lk_d="${tgt_p%/}/${qc#MKD }"
+						mkdir -p "$(dirname "$lk_d")"
+						mkdir "$lk_d" 2>/dev/null || exit 55
+						;;
+					-RMD\ *|RMD\ *)
+						lk_n="${qc#*RMD }"
+						rmdir "${tgt_p%/}/${lk_n}" 2>/dev/null || true
+						;;
+					RNFR\ *) rnfr="${tgt_p%/}/${qc#RNFR }" ;;
+					RNTO\ *)
+						if [ -n "$rnfr" ] && [ -f "$rnfr" ]; then
+							mv -f "$rnfr" "${tgt_p%/}/${qc#RNTO }"
+						else
+							exit 55
+						fi
+						;;
+					-DELE\ *|DELE\ *)
+						rm -f "${tgt_p%/}/${qc#*DELE }" 2>/dev/null || true
+						;;
+				esac
+			done <<EOF_QC
+$q_cmds
+EOF_QC
+			exit 0
+		fi
+		if [ -n "$up_file" ]; then
+			mkdir -p "$(dirname "$tgt_p")"
+			cp -f "$up_file" "$tgt_p"
+			exit 0
+		fi
+		if [ "$is_head" -eq 1 ]; then
+			[ -f "$tgt_p" ] && exit 0 || exit 19
+		fi
+		if [ "$up_file" = "" ] && [ "$is_head" -eq 0 ] && { [ "$is_list" -eq 1 ] || [ "$ftp_mkdirs" -eq 1 ]; }; then
+			if [ "$ftp_mkdirs" -eq 1 ]; then
+				mkdir -p "$tgt_p"
+			fi
+			if [ -d "$tgt_p" ]; then
+				[ "$is_list" -eq 1 ] && ls -1 "$tgt_p" 2>/dev/null || true
+				exit 0
+			fi
+			exit 19
+		fi
+		[ -f "$tgt_p" ] && { cat "$tgt_p"; exit 0; } || exit 19
+		;;
+esac
 echo '{"ok":true,"result":{"message_id":42}}'
 EOF
 cat > "$TMP_T/bin/adb" << 'EOF'
@@ -57,24 +155,39 @@ exit 0
 EOF
 chmod +x "$TMP_T/bin/uci" "$TMP_T/bin/curl" "$TMP_T/bin/adb"
 
-dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_120000.mkv" bs=1024 count=16 >/dev/null 2>&1
+mk_test_clip() {
+	local p="$1" cnt="${2:-8}" sec="${3:-cam1}"
+	dd if=/dev/zero of="$p" bs=1024 count="$cnt" >/dev/null 2>&1
+	printf 'REC_CAM_SEC=%s\nREC_CAM_MAC=\nREC_CAM_IP=\nREC_RTSP_HASH=EMPTY\n' "$sec" > "$(dirname "$p")/.$(basename "$p").id"
+}
+
+mk_test_clip "$TMP_T/cache/cam1/Clip_120000.mkv" 16 cam1
 CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" CCTV_ALLOW_UNMOUNTED_LOCAL=1 TEST_NAS_DIR="$TMP_T/nas" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_120000.mkv"
 
 day_dir=$(date '+%Y-%m-%d')
-[ -f "$TMP_T/nas/cam1/$day_dir/Clip_120000.mkv" ]
+ls "$TMP_T/nas/cam1/$day_dir"/Clip_120000*.mkv >/dev/null 2>&1
 [ ! -e "$TMP_T/cache/cam1/Clip_120000.mkv" ]
 
-# 3b. Verify unmounted /mnt/unmounted_usb/CCTV does NOT create dirs on root/overlay
-dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_120500.mkv" bs=1024 count=8 >/dev/null 2>&1
-CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" TEST_NAS_DIR="/mnt/nonexistent_usb_test_$$/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+# 3a-sec. Verify missing or symlinked .id sidecar fails closed and quarantines clip!
+dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_nosidecar.mkv" bs=1024 count=8 >/dev/null 2>&1
+_ns_rc=0
+CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl_ns.log" CCTV_ALLOW_UNMOUNTED_LOCAL=1 TEST_NAS_DIR="$TMP_T/nas" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_nosidecar.mkv" || _ns_rc=$?
+[ "$_ns_rc" -eq 2 ]
+[ ! -e "$TMP_T/cache/cam1/Clip_nosidecar.mkv" ]
+[ ! -e "$TMP_T/curl_ns.log" ]
+
+# 3b. N07: Verify unmounted /mnt/unmounted_usb/CCTV does NOT create dirs on root/overlay, returns non-zero, and PRESERVES clip!
+mk_test_clip "$TMP_T/cache/cam1/Clip_120500.mkv" 8 cam1
+! CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" TEST_NAS_DIR="/mnt/nonexistent_usb_test_$$/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_120500.mkv"
 [ ! -d "/mnt/nonexistent_usb_test_$$" ]
-[ ! -e "$TMP_T/cache/cam1/Clip_120500.mkv" ]
+[ -f "$TMP_T/cache/cam1/Clip_120500.mkv" ]
 
 # 3c. Verify Wi-Fi Phone FTP NAS uses --ftp-create-dirs, -g, and -K - stdin (no URL/creds in argv) and deletes temp clip
-dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121000.mkv" bs=1024 count=8 >/dev/null 2>&1
-CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://nasuser:nassecret@192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
+mk_test_clip "$TMP_T/cache/cam1/Clip_121000.mkv" 8 cam1
+TEST_FTP_STORE="$TMP_T/ftp_store" CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl_ftp.log" TEST_NAS_DIR="ftp://nasuser:nassecret@192.168.1.150:2121/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121000.mkv"
 grep -q -- '--ftp-create-dirs' "$TMP_T/curl_ftp.log"
 grep -q -- '-K -' "$TMP_T/curl_ftp.log"
@@ -83,19 +196,33 @@ grep -q 'STDIN:url = "ftp://nasuser:nassecret@192.168.1.150:2121/CCTV/cam1/' "$T
 [ ! -e "$TMP_T/cache/cam1/Clip_121000.mkv" ]
 
 # 3d. Verify ADB wired Android NAS runs adb push and deletes temp clip
-dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_121500.mkv" bs=1024 count=8 >/dev/null 2>&1
+mk_test_clip "$TMP_T/cache/cam1/Clip_121500.mkv" 8 cam1
 CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_CURL="$TMP_T/curl.log" TEST_LOG_ADB="$TMP_T/adb.log" TEST_NAS_DIR="adb://PHONE123/sdcard/CCTV" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_ADB_BIN="$TMP_T/bin/adb" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_121500.mkv"
 grep -q -- '-s PHONE123 push' "$TMP_T/adb.log"
 [ ! -e "$TMP_T/cache/cam1/Clip_121500.mkv" ]
 
-# 4. Verify sendDocument fallback when sendVideo fails (and token is passed via -K - stdin, NOT argv!), AND failed upload cap on /tmp
+# 4. Verify sendDocument fallback when sendVideo fails (and token is passed via -K <cfg> / stdin, NOT argv!), AND failed upload cap on /tmp
 cat > "$TMP_T/bin/curl" << 'EOF'
 #!/bin/sh
 cfg=""
-case " $* " in
-	*" -K - "*) cfg=$(cat) ;;
-esac
+want_k=0
+for a in "$@"; do
+	if [ "$want_k" -eq 1 ]; then
+		if [ "$a" = "-" ]; then
+			cfg="${cfg}
+$(cat)"
+		elif [ -f "$a" ]; then
+			cfg="${cfg}
+$(cat "$a")"
+		fi
+		want_k=0
+		continue
+	fi
+	case "$a" in
+		-K) want_k=1 ;;
+	esac
+done
 echo "$* $cfg" >> "$TEST_LOG_FALLBACK"
 case "$* $cfg" in
 	*/sendDocument*) echo '{"ok":true,"result":{"message_id":43}}' ;;
@@ -103,21 +230,22 @@ case "$* $cfg" in
 esac
 EOF
 chmod +x "$TMP_T/bin/curl"
-dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_122000.mkv" bs=1024 count=8 >/dev/null 2>&1
+mk_test_clip "$TMP_T/cache/cam1/Clip_122000.mkv" 8 cam1
 CCTV_LOCK_DIR="$TMP_T/lock" TEST_LOG_FALLBACK="$TMP_T/fallback.log" TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_122000.mkv"
 grep -q '/sendVideo' "$TMP_T/fallback.log"
 grep -q '/sendDocument' "$TMP_T/fallback.log"
-grep -q -- '-K -' "$TMP_T/fallback.log"
+grep -q -- ' -K ' "$TMP_T/fallback.log"
+! grep -q '999999:TEST_TOKEN' "$TMP_T/fallback.log" || grep -q 'https://api.telegram.org/bot999999:TEST_TOKEN/send' "$TMP_T/fallback.log"
 [ ! -e "$TMP_T/cache/cam1/Clip_122000.mkv" ]
 
 # 5. Verify failed Telegram upload preserves file for retry up to /tmp max=1 cap
 printf '#!/bin/sh\necho "{\"ok\":false,\"error_code\":500}"\n' > "$TMP_T/bin/curl"
 chmod +x "$TMP_T/bin/curl"
 mkdir -p "$TMP_T/tmp/cam1"
-dd if=/dev/zero of="$TMP_T/tmp/cam1/Clip_010000.mkv" bs=1024 count=8 >/dev/null 2>&1
+mk_test_clip "$TMP_T/tmp/cam1/Clip_010000.mkv" 8 cam1
 sleep 1
-dd if=/dev/zero of="$TMP_T/tmp/cam1/Clip_020000.mkv" bs=1024 count=8 >/dev/null 2>&1
+mk_test_clip "$TMP_T/tmp/cam1/Clip_020000.mkv" 8 cam1
 CCTV_LOCK_DIR="$TMP_T/lock" TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl" CCTV_UCI_CONFDIR="$TMP_T" \
 	sh "$BOT" dispatch_video cam1 "$TMP_T/tmp/cam1/Clip_020000.mkv" && exit 1 || true
 [ -f "$TMP_T/tmp/cam1/Clip_020000.mkv" ]
@@ -132,8 +260,8 @@ esac
 echo '{"ok":true,"result":{"message_id":99}}'
 EOF
 	chmod +x "$TMP_T/bin/curl_slow"
-	dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_slow.mkv" bs=1024 count=8 >/dev/null 2>&1
-	dd if=/dev/zero of="$TMP_T/cache/cam1/Clip_fast.mkv" bs=1024 count=8 >/dev/null 2>&1
+	mk_test_clip "$TMP_T/cache/cam1/Clip_slow.mkv" 8 cam1
+	mk_test_clip "$TMP_T/cache/cam1/Clip_fast.mkv" 8 cam1
 	CCTV_LOCK_DIR="$TMP_T/lock" CCTV_MAX_CONCURRENT=2 TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl_slow" CCTV_UCI_CONFDIR="$TMP_T" \
 		sh "$BOT" dispatch_video cam1 "$TMP_T/cache/cam1/Clip_slow.mkv" &
 	_slow_pid=$!
@@ -296,26 +424,42 @@ const uciShim = {
 	cursor: (confDir) => {
 		const loaded = {};
 		const pending = {};
+		const deleted = {};
 		const parsePkg = (txt) => {
 			const out = {};
 			let cur = null, idx = 0;
 			for (const raw of String(txt || '').split(/\r?\n/)) {
 				const l = raw.trim();
-				if (!l || l.startsWith('#')) continue;
+				if (!l || l.startsWith('#') || /^package\s+\S+/.test(l)) continue;
 				let m;
-				if ((m = l.match(/^config\s+(\S+)(?:\s+['"]?([^'"\s]+)['"]?)?/))) {
-					const name = m[2] || ('cfg' + String(idx).padStart(4, '0'));
-					cur = { '.type': m[1], '.name': name, '.anonymous': !m[2], '.index': idx++ };
+				if ((m = l.match(/^config\s+([A-Za-z0-9_]+)(?:\s+(?:'([^']*)'|"([^"]*)"|([^\s'"]+)))?$/))) {
+					const nm = m[2] || m[3] || m[4] || '';
+					const name = nm || ('cfg' + String(idx).padStart(4, '0'));
+					cur = { '.type': m[1], '.name': name, '.anonymous': !nm, '.index': idx++ };
 					out[name] = cur;
-				} else if (cur && (m = l.match(/^option\s+(\S+)\s+(.*)$/))) {
+				} else if (cur && (m = l.match(/^option\s+([A-Za-z0-9_]+)\s+(.*)$/))) {
 					let v = m[2].trim();
-					if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"'))) v = v.slice(1, -1);
+					if (v.startsWith("'")) {
+						if (!v.endsWith("'") || v.length < 2) return null;
+						v = v.slice(1, -1).replace(/'\\''/g, "'");
+					} else if (v.startsWith('"')) {
+						if (!v.endsWith('"') || v.length < 2) return null;
+						v = v.slice(1, -1);
+					}
 					cur[m[1]] = v;
-				} else if (cur && (m = l.match(/^list\s+(\S+)\s+(.*)$/))) {
+				} else if (cur && (m = l.match(/^list\s+([A-Za-z0-9_]+)\s+(.*)$/))) {
 					let v = m[2].trim();
-					if ((v.startsWith("'") && v.endsWith("'")) || (v.startsWith('"') && v.endsWith('"'))) v = v.slice(1, -1);
+					if (v.startsWith("'")) {
+						if (!v.endsWith("'") || v.length < 2) return null;
+						v = v.slice(1, -1).replace(/'\\''/g, "'");
+					} else if (v.startsWith('"')) {
+						if (!v.endsWith('"') || v.length < 2) return null;
+						v = v.slice(1, -1);
+					}
 					if (!Array.isArray(cur[m[1]])) cur[m[1]] = [];
 					cur[m[1]].push(v);
+				} else {
+					return null;
 				}
 			}
 			return out;
@@ -324,29 +468,59 @@ const uciShim = {
 			load: (pkg) => {
 				try {
 					const txt = fs.readFileSync(path.join(confDir, pkg), 'utf8');
-					loaded[pkg] = { txt, map: parsePkg(txt) };
+					const parsed = parsePkg(txt);
+					if (!parsed) return false;
+					loaded[pkg] = { txt, map: parsed };
 					pending[pkg] = {};
+					deleted[pkg] = { secs: {}, opts: {} };
 					return true;
 				} catch (e) { return false; }
 			},
 			get_all: (pkg) => (loaded[pkg] ? loaded[pkg].map : null),
-			set: (pkg, sec, opt, val) => {
+			set: (pkg, sec, optOrType, val) => {
 				if (!loaded[pkg]) return false;
+				if (val === undefined) {
+					if (!loaded[pkg].map[sec]) {
+						loaded[pkg].map[sec] = { '.type': String(optOrType), '.name': sec, '.anonymous': false, '.index': Object.keys(loaded[pkg].map).length };
+						if (!pending[pkg][sec]) pending[pkg][sec] = {};
+						pending[pkg][sec]['.type'] = String(optOrType);
+					}
+					delete deleted[pkg].secs[sec];
+					return true;
+				}
 				if (!pending[pkg][sec]) pending[pkg][sec] = {};
-				pending[pkg][sec][opt] = String(val);
-				if (loaded[pkg].map[sec]) loaded[pkg].map[sec][opt] = String(val);
+				pending[pkg][sec][optOrType] = String(val);
+				if (deleted[pkg].opts[sec]) delete deleted[pkg].opts[sec][optOrType];
+				if (loaded[pkg].map[sec]) loaded[pkg].map[sec][optOrType] = String(val);
+				return true;
+			},
+			delete: (pkg, sec, opt) => {
+				if (!loaded[pkg]) return false;
+				if (opt === undefined || opt === null) {
+					deleted[pkg].secs[sec] = true;
+					delete loaded[pkg].map[sec];
+					delete pending[pkg][sec];
+					return true;
+				}
+				if (!deleted[pkg].opts[sec]) deleted[pkg].opts[sec] = {};
+				deleted[pkg].opts[sec][opt] = true;
+				if (pending[pkg][sec]) delete pending[pkg][sec][opt];
+				if (loaded[pkg].map[sec]) delete loaded[pkg].map[sec][opt];
 				return true;
 			},
 			commit: (pkg) => {
 				if (!loaded[pkg]) return false;
 				const edits = pending[pkg] || {};
+				const dels = deleted[pkg] || { secs: {}, opts: {} };
 				const lines = loaded[pkg].txt.split(/\r?\n/);
 				const out = [];
-				let curSec = null;
+				let curSec = null, skipSec = false;
 				const seen = {};
+				const seenSecs = {};
 				const flushMissing = () => {
-					if (!curSec || !edits[curSec]) return;
+					if (!curSec || skipSec || !edits[curSec]) return;
 					for (const [k, v] of Object.entries(edits[curSec])) {
+						if (k === '.type') continue;
 						if (!seen[k]) out.push(`\toption ${k} '${String(v).replace(/'/g, "'\\''")}'`);
 					}
 				};
@@ -355,12 +529,16 @@ const uciShim = {
 					if (m) {
 						flushMissing();
 						curSec = m[2] || null;
+						skipSec = !!(curSec && dels.secs[curSec]);
+						if (curSec) seenSecs[curSec] = true;
 						for (const k of Object.keys(seen)) delete seen[k];
-						out.push(raw);
+						if (!skipSec) out.push(raw);
 						continue;
 					}
-					const om = curSec && edits[curSec] && raw.match(/^(\s*option\s+)(\S+)\s+.*$/);
-					if (om && Object.prototype.hasOwnProperty.call(edits[curSec], om[2])) {
+					if (skipSec) continue;
+					const om = curSec && raw.match(/^(\s*option\s+)(\S+)\s+.*$/);
+					if (om && dels.opts[curSec] && dels.opts[curSec][om[2]]) continue;
+					if (om && edits[curSec] && Object.prototype.hasOwnProperty.call(edits[curSec], om[2])) {
 						seen[om[2]] = true;
 						out.push(`${om[1]}${om[2]} '${String(edits[curSec][om[2]]).replace(/'/g, "'\\''")}'`);
 						continue;
@@ -368,7 +546,16 @@ const uciShim = {
 					out.push(raw);
 				}
 				flushMissing();
-				fs.writeFileSync(path.join(confDir, pkg), out.join('\n'), 'utf8');
+				for (const [sec, kv] of Object.entries(edits)) {
+					if (seenSecs[sec] || dels.secs[sec]) continue;
+					out.push('');
+					out.push(`config ${kv['.type'] || 'section'} '${sec}'`);
+					for (const [k, v] of Object.entries(kv)) {
+						if (k === '.type') continue;
+						out.push(`\toption ${k} '${String(v).replace(/'/g, "'\\''")}'`);
+					}
+				}
+				fs.writeFileSync(path.join(confDir, pkg), out.join('\n') + '\n', 'utf8');
 				return true;
 			}
 		};
@@ -376,6 +563,8 @@ const uciShim = {
 };
 const api = {
 	ARGV: scriptArgs,
+	getenv: (k) => (Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : null),
+	time: () => Math.floor(Date.now() / 1000),
 	require: (m) => { if (m === 'uci') return uciShim; throw new Error('unsupported module: ' + m); },
 	keys: (o) => Object.keys(o || {}),
 	sort: (a, fn) => [...a].sort(fn),
@@ -384,8 +573,22 @@ const api = {
 	readfile: (p) => { _lastErr = null; try { return fs.readFileSync(p, 'utf8'); } catch (e) { _lastErr = e.message; return null; } },
 	writefile: (p, d) => { _lastErr = null; try { fs.writeFileSync(p, d, 'utf8'); return d.length; } catch (e) { _lastErr = e.message; return null; } },
 	mkdir: (p, m) => { _lastErr = null; try { fs.mkdirSync(p, { mode: m }); return true; } catch (e) { _lastErr = e.message; return false; } },
-	stat: (p) => { _lastErr = null; if (p === '/usr/bin/fsync') return { size: 1 }; try { return fs.statSync(p); } catch (e) { _lastErr = e.code === 'ENOENT' ? 'No such file or directory' : e.message; return null; } },
-	lstat: (p) => { _lastErr = null; try { return fs.lstatSync(p); } catch (e) { _lastErr = e.code === 'ENOENT' ? 'No such file or directory' : e.message; return null; } },
+	stat: (p) => { _lastErr = null; if (p === '/usr/bin/fsync') return { size: 1, type: 'file', mtime: 0 }; try { const s = fs.statSync(p); s.type = s.isSymbolicLink() ? 'link' : (s.isDirectory() ? 'directory' : (s.isFile() ? 'file' : 'other')); s.mtime = Math.floor((s.mtimeMs || 0) / 1000); return s; } catch (e) { _lastErr = e.code === 'ENOENT' ? 'No such file or directory' : e.message; return null; } },
+	lstat: (p) => { _lastErr = null; try { const s = fs.lstatSync(p); s.type = s.isSymbolicLink() ? 'link' : (s.isDirectory() ? 'directory' : (s.isFile() ? 'file' : 'other')); s.mtime = Math.floor((s.mtimeMs || 0) / 1000); return s; } catch (e) { _lastErr = e.code === 'ENOENT' ? 'No such file or directory' : e.message; return null; } },
+	fdopen: (fd, _mode) => {
+		const n = Number(fd);
+		if (!Number.isInteger(n) || n < 0) return null;
+		let pos = 0;
+		return {
+			seek: (p) => { pos = Number(p) || 0; return true; },
+			truncate: (len) => { try { fs.ftruncateSync(n, Number(len) || 0); return true; } catch (e) { _lastErr = e.message; return false; } },
+			write: (s) => { try { const b = Buffer.from(String(s), 'utf8'); const w = fs.writeSync(n, b, 0, b.length, pos); pos += w; return w; } catch (e) { _lastErr = e.message; return null; } },
+			flush: () => { try { fs.fsyncSync(n); return true; } catch (e) { _lastErr = e.message; return false; } },
+			close: () => true
+		};
+	},
+	realpath: (p) => { _lastErr = null; try { return fs.realpathSync(p); } catch (e) { _lastErr = e.message; return null; } },
+	lsdir: (p) => { _lastErr = null; try { return fs.readdirSync(p); } catch (e) { _lastErr = e.message; return null; } },
 	error: () => _lastErr,
 	chmod: (p, m) => { try { fs.chmodSync(p, m); return true; } catch (e) { _lastErr = e.message; return false; } },
 	rename: (a, b) => { try { fs.renameSync(a, b); return true; } catch (e) { _lastErr = e.message; return false; } },
@@ -503,8 +706,10 @@ EOF
 	echo "$_p2" | grep -q '"unchanged":true'
 	echo "$_p2" | grep -q '"revision":6'
 
-	# 9c. Independent cam2 patch with stale global rev=5 succeeds because cam2's own ip/rtsp matched
-	_p3=$(printf '{"expected_revision":5,"cam_id":"cam2","expected_ip":"192.168.1.240","expected_rtsp":"rtsp://admin:secret@192.168.1.240:554/stream1","new_ip":"192.168.1.241","new_rtsp":"rtsp://admin:secret@192.168.1.241:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
+	# 9c. Stale rev=5 WITHOUT expected_mac MUST be rejected (even when current MAC is empty); explicit expected_mac="" allows independent cam2 patch!
+	_p3_stale=$(printf '{"expected_revision":5,"cam_id":"cam2","expected_ip":"192.168.1.240","expected_rtsp":"rtsp://admin:secret@192.168.1.240:554/stream1","new_ip":"192.168.1.241","new_rtsp":"rtsp://admin:secret@192.168.1.241:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
+	echo "$_p3_stale" | grep -q '"code":"revision_conflict"'
+	_p3=$(printf '{"expected_revision":5,"cam_id":"cam2","expected_ip":"192.168.1.240","expected_rtsp":"rtsp://admin:secret@192.168.1.240:554/stream1","expected_mac":"","new_ip":"192.168.1.241","new_rtsp":"rtsp://admin:secret@192.168.1.241:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
 	echo "$_p3" | grep -q '"success":true'
 	echo "$_p3" | grep -q '"revision":7'
 	grep -q '192.168.1.241' "$TMP_T/vtest/etc/sentinel_cameras.conf"
@@ -531,7 +736,18 @@ state="$TEST_FW_STATE"
 case "$cmd" in
 	get)
 		[ -f "$state" ] || exit 1
+		if [ "$1" = "network.wan.device" ]; then echo "eth1"; exit 0; fi
 		awk -v k="$1" 'BEGIN{FS="="} $1==k{print substr($0,index($0,"=")+1); f=1; exit} END{exit (f?0:1)}' "$state"
+		;;
+	show)
+		if [ "$1" = "firewall" ]; then
+			printf "firewall.@zone[0]=zone\nfirewall.@zone[0].name='wan'\nfirewall.@zone[0].network='wan'\n"
+			exit 0
+		elif [ "$1" = "network" ]; then
+			printf "network.wan=interface\nnetwork.wan.device='eth1'\n"
+			exit 0
+		fi
+		exit 1
 		;;
 	set)
 		k="${1%%=*}"; v="${1#*=}"
@@ -569,11 +785,15 @@ printf 'root:$6$testhash:19000:0:99999:7:::\n' > "$TMP_T/rtest/shadow"
 _rem_out=$(printf '{"service":"luci","enable":true,"port":8080}\n' | \
 	DOANDUY_SHADOW_FILE="$TMP_T/rtest/shadow" \
 	DOANDUY_FIREWALL_LOCK="$TMP_T/rtest/fw.lock" \
+	DOANDUY_NFT_PRE_DIR="$TMP_T/rtest/nft.d" \
+	DOANDUY_RUN_DIR="$TMP_T/rtest/run" \
 	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_FIREWALL_INIT="$TMP_T/rtest/bin/fw_init" \
 	TEST_FW_STATE="$TMP_T/rtest/fw.state" TEST_FW_CALLS="$TMP_T/rtest/fw.calls" \
 	PATH="$TMP_T/rtest/bin:$PATH" sh "$REMOTE" call toggleWanPort)
 echo "$_rem_out" | grep -q '"success":false'
 echo "$_rem_out" | grep -q '"rollback_applied":true'
 ! grep -q 'firewall.doanduy_wan_luci' "$TMP_T/rtest/fw.state"
+[ ! -e "$TMP_T/rtest/nft.d/input_wan/95-doanduy-wan-luci.nft" ]
+[ ! -e "$TMP_T/rtest/nft.d/dstnat_wan/95-doanduy-wan-luci.nft" ]
 
 echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback)."

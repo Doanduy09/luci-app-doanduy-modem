@@ -74,7 +74,25 @@ touch "$HAD_PEER_FILE" "$IDLE_FLAG_FILE"
 ensure_mesh_uci() { :; }
 is_r1_lan_tunnel_active() { return 1; }
 get_active_role() { echo controller; }
+DOANDUY_UCI_LOCK_DIR="$fixture"
+DOANDUY_UCI_CFG_DIR="$fixture/etc_cfg"
 uci() { echo "$*" >> "$fixture/uci_calls"; }
+_mesh_uci_get_committed() { uci -q get "$1.$2"; }
+_mesh_uci_apply_isolated() {
+	echo "isolated $1" >> "$fixture/uci_calls"
+	if [ -n "${2:-}" ] && [ -r "$2" ]; then
+		while IFS= read -r _ol; do
+			[ -n "$_ol" ] || continue
+			_op="${_ol%% *}"
+			_rest="${_ol#* }"
+			case "$_op" in
+				set|delete|add_list|del_list) uci "$_op" "${1}.${_rest}" ;;
+				batch) printf '%s\n' "$_rest" | while IFS= read -r _bl; do [ -n "$_bl" ] && uci $_bl; done ;;
+			esac
+		done < "$2"
+	fi
+	return 0
+}
 start_pairing_window() { echo "$1" > "$fixture/pair_win"; }
 write_instant_status_cache() { echo "CALLED" > "$fixture/instant_wiped"; }
 log_mesh() { echo "$1" >> "$fixture/mesh_log"; }
@@ -136,6 +154,7 @@ mono_now() { echo 45; }
 date() { echo 999999; }
 reconcile_once
 [ ! -e "$fixture/node_applied" ]
+unset -f date
 
 # Scenario D: get_mesh_sta_ifname prefers mesh_sta ifname over unrelated managed STA
 sed -n '/^get_mesh_sta_ifname() {$/,/^# Thử dò Gateway/p' "$auto_mesh" | sed '$d' > "$fixture/fn_sta.sh"
@@ -207,8 +226,13 @@ grep -q 'callMeshGetDetails' "$mesh_js"
 [ "$(grep -c '"uplink_type":' "$auto_mesh")" -eq 2 ]
 
 sed -n '/^release_wired_wan_uplink() {$/,/^check_direct_internet() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_wired.sh"
+sed -n '/^_mesh_peer_auth_sig() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_wired.sh"
+sed -n '/^_mesh_extract_children_subs() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_wired.sh"
 . "$fixture/fn_wired.sh"
+CFG_KEY="TestMeshKey#2026!"
+CFG_SSID="DOANDUY_MESH"
 WIRED_WAN_MARKER="$fixture/wired_marker"
+MESH_RUN_DIR="$fixture/mesh_run"
 mkdir -p "$fixture/sys_net/eth0"
 uci() {
   case "$*" in
@@ -217,7 +241,7 @@ uci() {
     "-q get network.wan.disabled") echo "0" ;;
     "-q get network.lan.ipaddr") echo "192.168.1.1" ;;
     "-q get network.wan"|"-q get network.wan6") echo "interface" ;;
-    "-q delete network.mesh_uplink.device") rm -f "$fixture/up_dev" ;;
+    "-q delete network.mesh_uplink.device"|"delete network.mesh_uplink.device") rm -f "$fixture/up_dev" ;;
     "set network.wan.disabled=0") echo "wan=0" >> "$fixture/wan_restored" ;;
     "set network.wan6.disabled=0") echo "wan6=0" >> "$fixture/wan_restored" ;;
     "commit network") : ;;
@@ -237,6 +261,11 @@ jsonfilter() {
     *"@.route[0].nexthop"*) echo "192.168.10.1" ;;
     *"@.role"*) printf '%s' "$raw" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p' ;;
     *"@.mac"*) printf '%s' "$raw" | sed -n 's/.*"mac":"\([^"]*\)".*/\1/p' ;;
+    *"@.ip"*) printf '%s' "$raw" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' ;;
+    *"@.lan_subnet"*) printf '%s' "$raw" | sed -n 's/.*"lan_subnet":"\([^"]*\)".*/\1/p' ;;
+    *"@.ts"*) printf '%s' "$raw" | sed -n 's/.*"ts":\([0-9]*\).*/\1/p' ;;
+    *"@.nonce"*) printf '%s' "$raw" | sed -n 's/.*"nonce":"\([^"]*\)".*/\1/p' ;;
+    *"@.mesh_auth"*) printf '%s' "$raw" | sed -n 's/.*"mesh_auth":"\([^"]*\)".*/\1/p' ;;
   esac
 }
 get_all_local_macs() { echo ",AA:BB:CC:DD:EE:01,"; }
@@ -246,11 +275,24 @@ if probe_wired_mesh_upstream; then exit 1; fi
 # Case 2: Self MAC echoed back -> must NOT detect as wired mesh
 fetch_http_fast() { echo '{"role":"controller","mac":"AA:BB:CC:DD:EE:01"}'; }
 if probe_wired_mesh_upstream; then exit 1; fi
-# Case 3: Valid upstream DOANDUY Controller -> detects wired mesh Tier 1
-fetch_http_fast() { echo '{"role":"controller","mac":"11:22:33:44:55:66"}'; }
+# Case 2b: Unsigned upstream peer metadata -> must NOT detect as wired mesh
+fetch_http_fast() { echo '{"role":"controller","mac":"11:22:33:44:55:66","ip":"192.168.10.1"}'; }
+if probe_wired_mesh_upstream; then exit 1; fi
+# Case 3: Valid signed upstream DOANDUY Controller -> detects wired mesh Tier 1 (challenge-response nonce-bound)
+_t_ts=$(date +%s)
+fetch_http_fast() {
+  local _rn=""
+  case "$1" in *nonce=*) _rn="${1#*nonce=}"; _rn="${_rn%%&*}" ;; esac
+  local _sig=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "controller" "192.168.10.1" "11:22:33:44:55:66" "" "" "$_t_ts" "$_rn")
+  echo "{\"role\":\"controller\",\"mac\":\"11:22:33:44:55:66\",\"ip\":\"192.168.10.1\",\"ts\":${_t_ts},\"nonce\":\"${_rn}\",\"mesh_auth\":\"${_sig}\"}"
+}
 probe_wired_mesh_upstream
 [ "$WIRED_MESH_TIER" = "1" ]
 [ "$WIRED_MESH_GW" = "192.168.10.1" ]
+# Case 2c: Replay of static/stale nonce without echoing request nonce MUST be rejected
+_t_static_sig=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "controller" "192.168.10.1" "11:22:33:44:55:66" "" "" "$_t_ts" "STATIC_OLD_NONCE")
+fetch_http_fast() { echo "{\"role\":\"controller\",\"mac\":\"11:22:33:44:55:66\",\"ip\":\"192.168.10.1\",\"ts\":${_t_ts},\"nonce\":\"STATIC_OLD_NONCE\",\"mesh_auth\":\"${_t_static_sig}\"}"; }
+if probe_wired_mesh_upstream; then exit 1; fi
 # Case 3b: BusyBox arping + EUI-64 link-local probe when upstream gw_ip == 192.168.1.1
 ubus() {
   if [ "$1" = "call" ] && [ "$2" = "network.interface.wan" ] && [ "$3" = "status" ]; then
@@ -266,6 +308,11 @@ jsonfilter() {
     *"@.route[0].nexthop"*) echo "192.168.1.1" ;;
     *"@.role"*) printf '%s' "$raw" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p' ;;
     *"@.mac"*) printf '%s' "$raw" | sed -n 's/.*"mac":"\([^"]*\)".*/\1/p' ;;
+    *"@.ip"*) printf '%s' "$raw" | sed -n 's/.*"ip":"\([^"]*\)".*/\1/p' ;;
+    *"@.lan_subnet"*) printf '%s' "$raw" | sed -n 's/.*"lan_subnet":"\([^"]*\)".*/\1/p' ;;
+    *"@.ts"*) printf '%s' "$raw" | sed -n 's/.*"ts":\([0-9]*\).*/\1/p' ;;
+    *"@.nonce"*) printf '%s' "$raw" | sed -n 's/.*"nonce":"\([^"]*\)".*/\1/p' ;;
+    *"@.mesh_auth"*) printf '%s' "$raw" | sed -n 's/.*"mesh_auth":"\([^"]*\)".*/\1/p' ;;
   esac
 }
 arping() { echo "Unicast reply from 192.168.1.1 [00:11:22:33:44:55]  0.200ms"; }
@@ -273,8 +320,13 @@ ip() { :; }
 sysctl() { :; }
 ping() { :; }
 curl() {
+  local _rn=""
+  case "$*" in *nonce=*) _rn="${*#*nonce=}"; _rn="${_rn%%[&\" ]*}" ;; esac
   case "$*" in
-    *"fe80::0211:22ff:fe33:4455%25lo"*) echo '{"role":"controller","mac":"00:11:22:33:44:55"}' ;;
+    *"fe80::0211:22ff:fe33:4455%25lo"*)
+      local _s2=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "controller" "192.168.1.1" "00:11:22:33:44:55" "" "" "$_t_ts" "$_rn")
+      echo "{\"role\":\"controller\",\"mac\":\"00:11:22:33:44:55\",\"ip\":\"192.168.1.1\",\"ts\":${_t_ts},\"nonce\":\"${_rn}\",\"mesh_auth\":\"${_s2}\"}"
+      ;;
   esac
 }
 probe_wired_mesh_upstream
@@ -290,9 +342,15 @@ ip() {
 }
 sysctl() { :; }
 ping() { :; }
+_t_ts3=$((_t_ts + 1))
 curl() {
+  local _rn=""
+  case "$*" in *nonce=*) _rn="${*#*nonce=}"; _rn="${_rn%%[&\" ]*}" ;; esac
   case "$*" in
-    *"fe80::0211:22ff:fe33:4455%25lo]/mesh_node_info.json"*) echo '{"role":"controller","mac":"00:11:22:33:44:55"}' ;;
+    *"fe80::0211:22ff:fe33:4455%25lo]/cgi-bin/mesh_probe"*)
+      local _s3=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "controller" "192.168.1.1" "00:11:22:33:44:55" "" "" "$_t_ts3" "$_rn")
+      echo "{\"role\":\"controller\",\"mac\":\"00:11:22:33:44:55\",\"ip\":\"192.168.1.1\",\"ts\":${_t_ts3},\"nonce\":\"${_rn}\",\"mesh_auth\":\"${_s3}\"}"
+      ;;
     *"mesh_topology.json"*) echo '{"peers":[{"ip":"192.168.1.10"}]}' ;;
   esac
 }
@@ -383,6 +441,7 @@ export_mesh_lan_hosts_json() { :; }
 get_wifi_summary_json() { echo '{"sync_mode":"master"}'; }
 clear_mesh_mgmt_aliases() { :; }
 update_mesh_led() { :; }
+get_node_uplink_mac() { echo "AA:BB:CC:DD:EE:01"; }
 json_esc() { printf '%s' "$1"; }
 uci() {
   case "$*" in

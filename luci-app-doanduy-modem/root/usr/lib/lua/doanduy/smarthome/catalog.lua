@@ -205,7 +205,7 @@ local function ensure_irdb_index()
   if raw and #raw > 1000 then return raw end
   raw = http_fetch_raw("https://cdn.jsdelivr.net/gh/probonopd/irdb@master/codes/index", 6)
   if #raw > 1000 then
-    write_atomic(IRDB_CACHE, raw, "644")
+    pcall(write_atomic, IRDB_CACHE, raw, "644")
     return raw
   end
   return nil
@@ -262,13 +262,39 @@ local function fetch_irdb_csv_buttons(irdb_path)
     if #chosen >= 24 then break end
     if not used[idx] then chosen[#chosen + 1] = b end
   end
+  local used_ids = {}
+  local function alloc_btn_id(pref, idx)
+    if pref and not used_ids[pref] then
+      used_ids[pref] = true
+      return pref
+    end
+    if pref then
+      local n = 2
+      local cand = pref .. "_" .. tostring(n)
+      while used_ids[cand] do
+        n = n + 1
+        cand = pref .. "_" .. tostring(n)
+      end
+      used_ids[cand] = true
+      return cand
+    end
+    local cand = "k_" .. tostring(idx)
+    local n = 2
+    while used_ids[cand] do
+      cand = "k_" .. tostring(idx) .. "_" .. tostring(n)
+      n = n + 1
+    end
+    used_ids[cand] = true
+    return cand
+  end
   for idx, b in ipairs(chosen) do
     local ll = b.label:lower()
-    if ll:find("power") and not ll:find("off") then b.id = "power"
-    elseif ll:find("vol.*%+") or ll == "vol+" then b.id = "vol_up"
-    elseif ll:find("vol.*%-") or ll == "vol-" then b.id = "vol_down"
-    elseif ll:find("mute") then b.id = "mute"
-    else b.id = "k_" .. tostring(idx) end
+    local pref = nil
+    if ll:find("power") and not ll:find("off") then pref = "power"
+    elseif ll:find("vol.*%+") or ll == "vol+" then pref = "vol_up"
+    elseif ll:find("vol.*%-") or ll == "vol-" then pref = "vol_down"
+    elseif ll:find("mute") then pref = "mute" end
+    b.id = alloc_btn_id(pref, idx)
   end
   return chosen
 end
@@ -396,7 +422,7 @@ local function test_catalog_item(params, reg, lan_hosts, cfg)
     end
     local ctrl = find_controller(reg, ctrl_id)
     if not ctrl then out_json({ ok = false, message = "Không tìm thấy cục phát S06" }); return end
-    local hip, hdid, hlkey, hct = heal_controller_ip(ctrl, lan_hosts, cfg)
+    local hip, hdid, hlkey, hct = heal_controller_ip(ctrl, lan_hosts, cfg, true)
     if not ok_tuya or #hlkey ~= 16 then
       out_json({ ok = false, message = "Cục phát [" .. ctrl.name .. "] chưa có Local Key 16 ký tự" })
       return

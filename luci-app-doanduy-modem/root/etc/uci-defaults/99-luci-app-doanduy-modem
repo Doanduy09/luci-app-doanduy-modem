@@ -1,6 +1,15 @@
 #!/bin/sh
+# OpenWrt /etc/init.d/boot sources uci-defaults using loop variable $file (leaving $0=/etc/init.d/boot)
+case "${file:-${script:-$0}}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
+[ "${IPKG_NO_SCRIPT:-0}" = "1" ] && { return 0 2>/dev/null || exit 0; }
+[ -n "${IPKG_INSTROOT:-}" ] && { return 0 2>/dev/null || exit 0; }
+[ -n "${APK_INSTALL_ROOT:-}" ] && { return 0 2>/dev/null || exit 0; }
 # [VERIFIED-GOLDEN: part3-modem-suite-uci-defaults | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Master Suite - System Initialization & Auto-Setup
+
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+    [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
 
 # 1. Cap quyen thuc thi cho toan bo script he thong
 chmod +x /usr/bin/daily_vip_renew.sh 2>/dev/null
@@ -13,8 +22,7 @@ chmod +x /usr/bin/logall /usr/bin/imei /usr/bin/restart_wwan /usr/bin/logchan 2>
 chmod +x /usr/libexec/rpcd/luci.sms-status 2>/dev/null
 chmod +x /usr/libexec/rpcd/modem_ctrl 2>/dev/null
 chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.mwan /usr/libexec/rpcd/doanduy.smarthome 2>/dev/null
-[ -f /etc/init.d/doanduy_access.apk-new ] && mv -f /etc/init.d/doanduy_access.apk-new /etc/init.d/doanduy_access 2>/dev/null
-chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps 2>/dev/null
+chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /usr/lib/doanduy_pkg_hooks.sh 2>/dev/null
 /etc/init.d/doanduy_access enable >/dev/null 2>&1 || true
 /etc/init.d/cloud_cam_nvr enable >/dev/null 2>&1 || true
 chmod +x /lib/netifd/proto/duydoan5g.sh 2>/dev/null
@@ -44,6 +52,7 @@ fi
 CRON_FILE="/etc/crontabs/root"
 mkdir -p /etc/crontabs
 cron_changed=0
+cron_fail=0
 _is_l2_inst=0
 _has_modem_inst=0
 if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
@@ -57,23 +66,113 @@ for _mdi in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB*; do
     [ -e "$_mdi" ] && { _has_modem_inst=1; break; }
 done
 if [ "$_is_l2_inst" -eq 0 ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
-    [ -x /usr/bin/daily_vip_renew.sh ] && /usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
-    if [ -x /usr/bin/adshield ] && ! grep -q "/usr/bin/adshield update" "$CRON_FILE" 2>/dev/null; then
-        echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> "$CRON_FILE"
-        cron_changed=1
+    if [ -x /usr/bin/daily_vip_renew.sh ]; then
+        /usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || cron_fail=1
+    fi
+    if [ -x /usr/bin/adshield ]; then
+        if command -v doanduy_crontab_update >/dev/null 2>&1; then
+            _crc=0
+            doanduy_crontab_update "/usr/bin/adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" 2>/dev/null || _crc=$?
+            if [ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ]; then
+                cron_fail=1
+            fi
+        else
+            mkdir -p /var/lock 2>/dev/null || true
+            (
+                if command -v flock >/dev/null 2>&1; then
+                    { command exec 9>/var/lock/doanduy_crontab.lock; } 2>/dev/null || exit 1
+                    _ci=0
+                    while ! flock -x -n 9 2>/dev/null; do
+                        _ci=$((_ci + 1))
+                        [ "$_ci" -ge 30 ] && exit 1
+                        usleep 200000 2>/dev/null || sleep 1
+                    done
+                fi
+                if ! grep -q "/usr/bin/adshield update" "$CRON_FILE" 2>/dev/null; then
+                    echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> "$CRON_FILE" || exit 1
+                    exit 10
+                fi
+                exit 0
+            )
+            _fb_rc=$?
+            if [ "$_fb_rc" -eq 10 ]; then
+                cron_changed=1
+            elif [ "$_fb_rc" -ne 0 ]; then
+                cron_fail=1
+            fi
+        fi
     fi
 elif [ "$_has_modem_inst" -eq 0 ] && [ -f "$CRON_FILE" ]; then
-    grep -vE '/usr/bin/adshield update|daily_vip_renew\.sh' "$CRON_FILE" > "${CRON_FILE}.tmp.$$" 2>/dev/null || : > "${CRON_FILE}.tmp.$$"
-    mv -f "${CRON_FILE}.tmp.$$" "$CRON_FILE" 2>/dev/null && cron_changed=1
+    if command -v doanduy_crontab_update >/dev/null 2>&1; then
+        _crc=0
+        doanduy_crontab_update "/usr/bin/adshield update" remove 2>/dev/null || _crc=$?
+        if [ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ]; then
+            cron_fail=1
+        fi
+        _crc=0
+        doanduy_crontab_update "daily_vip_renew.sh" remove 2>/dev/null || _crc=$?
+        if [ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ]; then
+            cron_fail=1
+        fi
+    else
+        mkdir -p /var/lock 2>/dev/null || true
+        (
+            if command -v flock >/dev/null 2>&1; then
+                { command exec 9>/var/lock/doanduy_crontab.lock; } 2>/dev/null || exit 1
+                _ci=0
+                while ! flock -x -n 9 2>/dev/null; do
+                    _ci=$((_ci + 1))
+                    [ "$_ci" -ge 30 ] && exit 1
+                    usleep 200000 2>/dev/null || sleep 1
+                done
+            fi
+            if [ -f "$CRON_FILE" ] && [ -r "$CRON_FILE" ]; then
+                _grc=0
+                grep -vE '/usr/bin/adshield update|daily_vip_renew\.sh' "$CRON_FILE" > "${CRON_FILE}.tmp.$$" 2>/dev/null || _grc=$?
+                if [ "$_grc" -eq 1 ]; then
+                    : > "${CRON_FILE}.tmp.$$" 2>/dev/null || _grc=2
+                fi
+                if [ "$_grc" -le 1 ]; then
+                    mv -f "${CRON_FILE}.tmp.$$" "$CRON_FILE" 2>/dev/null && exit 10
+                    rm -f "${CRON_FILE}.tmp.$$" 2>/dev/null || true
+                    exit 1
+                fi
+                rm -f "${CRON_FILE}.tmp.$$" 2>/dev/null || true
+                exit 1
+            fi
+            exit 0
+        )
+        _fb_rc=$?
+        if [ "$_fb_rc" -eq 10 ]; then
+            cron_changed=1
+        elif [ "$_fb_rc" -ne 0 ]; then
+            cron_fail=1
+        fi
+    fi
 fi
 _cur_cl=$(uci -q get system.@system[0].cronloglevel 2>/dev/null || true)
 case "$_cur_cl" in
     ''|*[!0-9]*) _cur_cl=0 ;;
 esac
 if [ "$_cur_cl" -lt 9 ]; then
-    uci -q set system.@system[0].cronloglevel='9' 2>/dev/null && uci commit system 2>/dev/null && cron_changed=1
+    if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+        _sys_ops=$(mktemp /tmp/dd_def_sys.XXXXXX 2>/dev/null || true)
+        if [ -n "$_sys_ops" ] && [ -f "$_sys_ops" ]; then
+            printf "set @system[0].cronloglevel='9'\n" > "$_sys_ops"
+            doanduy_uci_tx_commit system "$_sys_ops"
+            _sys_rc=$?
+            rm -f "$_sys_ops" 2>/dev/null || true
+            [ "$_sys_rc" -eq 0 ] && cron_changed=1
+        fi
+    else
+        uci -q set system.@system[0].cronloglevel='9' 2>/dev/null && uci commit system 2>/dev/null && cron_changed=1
+    fi
 fi
-[ "$cron_changed" = "1" ] && /etc/init.d/cron restart 2>/dev/null
+if [ "$cron_changed" = "1" ]; then
+    if [ ! -x /etc/init.d/cron ] || ! { /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1; }; then
+        cron_fail=1
+    fi
+fi
 
 # 4. Cau hinh interface duydoan_5g va tuong lua (Firewall Zone WAN)
 touch /etc/config/.wwan_custom_setup_done /etc/config/.doanduy_modem_managed 2>/dev/null
@@ -81,22 +180,59 @@ if [ -f /tmp/wd_interface ]; then
     _wdi=$(cat /tmp/wd_interface 2>/dev/null | tr -d ' \r\n')
     [ "$_wdi" = "wan" ] || [ "$_wdi" = "lan" ] || [ "$_wdi" = "wan6" ] && rm -f /tmp/wd_interface 2>/dev/null
 fi
-uci -q delete network.wwan0
-uci -q delete network.wwan0_4
-uci -q delete network.wwan0_6
-if [ "$(uci -q get network.Modem.proto)" = "mbim" ] || [ "$(uci -q get network.Modem.proto)" = "qmi" ]; then
-    uci -q set network.Modem.auto='0'
-    uci -q set network.Modem.disabled='1'
+_dd_def_tx_commit() {
+    local _pkg="$1" _ops="$2" _ac="${3:-0}"
+    if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+        local _rc=0
+        DOANDUY_UCI_ALLOW_CREATE="$_ac" doanduy_uci_tx_commit "$_pkg" "$_ops" >/dev/null 2>&1 || _rc=$?
+        [ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ] && return 0
+        return 1
+    fi
+    return 2
+}
+
+if uci -c /dev/null -q get >/dev/null 2>&1; then :; fi
+if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+    _dd_net_ops=$(mktemp /tmp/dd_def_net.XXXXXX 2>/dev/null || true)
+    if [ -n "$_dd_net_ops" ] && [ -f "$_dd_net_ops" ]; then
+        {
+            printf 'delete wwan0\ndelete wwan0_4\ndelete wwan0_6\n'
+            if [ "$(uci -q get network.Modem.proto)" = "mbim" ] || [ "$(uci -q get network.Modem.proto)" = "qmi" ]; then
+                printf 'set Modem.auto=0\nset Modem.disabled=1\n'
+            fi
+            prev_proto=$(uci -q get network.duydoan_5g.proto)
+            printf 'set duydoan_5g=interface\nset duydoan_5g.proto=duydoan5g\n'
+            [ "$prev_proto" = "duydoan5g" ] || printf 'delete duydoan_5g.device\n'
+            [ -z "$(uci -q get network.duydoan_5g.apn)" ] && printf 'set duydoan_5g.apn=v-internet\n'
+            [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && printf 'set duydoan_5g.pdptype=ipv4v6\n'
+            [ -z "$(uci -q get network.duydoan_5g.mtu)" ] && printf 'set duydoan_5g.mtu=1460\n'
+            [ -z "$(uci -q get network.duydoan_5g.metric)" ] && printf 'set duydoan_5g.metric=10\n'
+        } > "$_dd_net_ops" 2>/dev/null || true
+        net_commit_fail=0
+        _dd_def_tx_commit network "$_dd_net_ops" 0 || net_commit_fail=1
+        rm -f "$_dd_net_ops" 2>/dev/null || true
+    else
+        net_commit_fail=1
+    fi
+else
+    uci -q delete network.wwan0
+    uci -q delete network.wwan0_4
+    uci -q delete network.wwan0_6
+    if [ "$(uci -q get network.Modem.proto)" = "mbim" ] || [ "$(uci -q get network.Modem.proto)" = "qmi" ]; then
+        uci -q set network.Modem.auto='0'
+        uci -q set network.Modem.disabled='1'
+    fi
+    prev_proto=$(uci -q get network.duydoan_5g.proto)
+    uci set network.duydoan_5g=interface
+    uci set network.duydoan_5g.proto='duydoan5g'
+    [ "$prev_proto" = "duydoan5g" ] || uci -q delete network.duydoan_5g.device
+    net_commit_fail=0
+    [ -z "$(uci -q get network.duydoan_5g.apn)" ] && uci set network.duydoan_5g.apn='v-internet'
+    [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && uci set network.duydoan_5g.pdptype='ipv4v6'
+    [ -z "$(uci -q get network.duydoan_5g.mtu)" ] && uci set network.duydoan_5g.mtu='1460'
+    [ -z "$(uci -q get network.duydoan_5g.metric)" ] && uci set network.duydoan_5g.metric='10'
+    uci commit network || net_commit_fail=1
 fi
-prev_proto=$(uci -q get network.duydoan_5g.proto)
-uci set network.duydoan_5g=interface
-uci set network.duydoan_5g.proto='duydoan5g'
-[ "$prev_proto" = "duydoan5g" ] || uci -q delete network.duydoan_5g.device
-[ -z "$(uci -q get network.duydoan_5g.apn)" ] && uci set network.duydoan_5g.apn='v-internet'
-[ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && uci set network.duydoan_5g.pdptype='ipv4v6'
-[ -z "$(uci -q get network.duydoan_5g.mtu)" ] && uci set network.duydoan_5g.mtu='1460'
-[ -z "$(uci -q get network.duydoan_5g.metric)" ] && uci set network.duydoan_5g.metric='10'
-uci commit network
 
 # Tranh ModemManager tranh chap cac cong cua trinh quay so DoanDuy.
 /etc/init.d/modemmanager stop 2>/dev/null
@@ -109,14 +245,32 @@ if [ -f /etc/config/firewall ]; then
         [ "$(uci -q get firewall.@zone[$zi].name)" = "wan" ] && { wan_zone="@zone[$zi]"; break; }
     done
     if [ -n "$wan_zone" ]; then
-        for old_if in wwan0 wwan0_4 wwan0_6 duydoan_5g duydoan_5g_6; do
-            uci del_list "firewall.${wan_zone}.network=$old_if" 2>/dev/null
-        done
-        uci add_list "firewall.${wan_zone}.network=duydoan_5g"
-        uci add_list "firewall.${wan_zone}.network=duydoan_5g_6"
-        uci set "firewall.${wan_zone}.masq6=1"
-        uci set "firewall.${wan_zone}.mtu_fix=1"
-        uci commit firewall
+        if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+            _dd_fw_ops=$(mktemp /tmp/dd_def_fw.XXXXXX 2>/dev/null || true)
+            if [ -n "$_dd_fw_ops" ] && [ -f "$_dd_fw_ops" ]; then
+                {
+                    for old_if in wwan0 wwan0_4 wwan0_6 duydoan_5g duydoan_5g_6; do
+                        printf 'del_list %s.network=%s\n' "$wan_zone" "$old_if"
+                    done
+                    printf 'add_list %s.network=duydoan_5g\n' "$wan_zone"
+                    printf 'add_list %s.network=duydoan_5g_6\n' "$wan_zone"
+                    printf 'set %s.masq6=1\nset %s.mtu_fix=1\n' "$wan_zone" "$wan_zone"
+                } > "$_dd_fw_ops" 2>/dev/null || true
+                _dd_def_tx_commit firewall "$_dd_fw_ops" 0 || net_commit_fail=1
+                rm -f "$_dd_fw_ops" 2>/dev/null || true
+            else
+                net_commit_fail=1
+            fi
+        else
+            for old_if in wwan0 wwan0_4 wwan0_6 duydoan_5g duydoan_5g_6; do
+                uci del_list "firewall.${wan_zone}.network=$old_if" 2>/dev/null
+            done
+            uci add_list "firewall.${wan_zone}.network=duydoan_5g"
+            uci add_list "firewall.${wan_zone}.network=duydoan_5g_6"
+            uci set "firewall.${wan_zone}.masq6=1"
+            uci set "firewall.${wan_zone}.mtu_fix=1"
+            uci commit firewall || net_commit_fail=1
+        fi
     fi
 fi
 
@@ -126,26 +280,49 @@ if [ -f /etc/config/network ]; then
     if [ -z "$_cur_ula" ] || [ "$_cur_ula" = "auto" ]; then
         _rhex=$(hexdump -vn 5 -e '"%02x"' /dev/urandom 2>/dev/null)
         [ ${#_rhex} -ge 10 ] && _ula="fd$(echo "$_rhex" | cut -c1-2):$(echo "$_rhex" | cut -c3-6):$(echo "$_rhex" | cut -c7-10)::/48" || _ula="fd$(printf '%02x:%04x:%04x::/48' $(( $$ % 256 )) $(( ($$ * 37) % 65536 )) $(( ($$ * 97) % 65536 )))"
-        uci -q set network.globals=globals
-        uci -q set network.globals.ula_prefix="$_ula"
-        uci commit network
+        if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+            _dd_ula_ops=$(mktemp /tmp/dd_def_ula.XXXXXX 2>/dev/null || true)
+            if [ -n "$_dd_ula_ops" ] && [ -f "$_dd_ula_ops" ]; then
+                printf 'set globals=globals\nset globals.ula_prefix=%s\n' "$_ula" > "$_dd_ula_ops" 2>/dev/null || true
+                _dd_def_tx_commit network "$_dd_ula_ops" 0 || net_commit_fail=1
+                rm -f "$_dd_ula_ops" 2>/dev/null || true
+            else
+                net_commit_fail=1
+            fi
+        else
+            uci -q set network.globals=globals
+            uci -q set network.globals.ula_prefix="$_ula"
+            uci commit network || net_commit_fail=1
+        fi
     fi
 fi
 is_l2_tunnel_node=0
 if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
     _r1_ip=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
-    _lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+    _lni=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+    _lan_ip="$_lni"
     if [ -n "$_r1_ip" ] && { [ "$_r1_ip" = "172.31.252.2" ] || { [ "$_r1_ip" != "172.31.252.1" ] && [ "$_lan_ip" != "192.168.1.1" ]; }; }; then
         is_l2_tunnel_node=1
     fi
 fi
 if [ -f /etc/config/dhcp ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ] && [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ]; then
-    uci -q set dhcp.lan.ra='server'
-    uci -q set dhcp.lan.dhcpv6='server'
-    uci -q delete dhcp.lan.ndp
-    uci -q delete dhcp.lan.ra_flags
-    uci -q set dhcp.lan.ra_default='2'
-    uci commit dhcp
+    if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+        _dd_dhcp_ops=$(mktemp /tmp/dd_def_dhcp.XXXXXX 2>/dev/null || true)
+        if [ -n "$_dd_dhcp_ops" ] && [ -f "$_dd_dhcp_ops" ]; then
+            printf 'set lan.ra=server\nset lan.dhcpv6=server\ndelete lan.ndp\ndelete lan.ra_flags\nset lan.ra_default=2\n' > "$_dd_dhcp_ops" 2>/dev/null || true
+            _dd_def_tx_commit dhcp "$_dd_dhcp_ops" 0 || net_commit_fail=1
+            rm -f "$_dd_dhcp_ops" 2>/dev/null || true
+        else
+            net_commit_fail=1
+        fi
+    else
+        uci -q set dhcp.lan.ra='server'
+        uci -q set dhcp.lan.dhcpv6='server'
+        uci -q delete dhcp.lan.ndp
+        uci -q delete dhcp.lan.ra_flags
+        uci -q set dhcp.lan.ra_default='2'
+        uci commit dhcp || net_commit_fail=1
+    fi
 fi
 
 # Dong bo lock AT cho legacy /usr/bin/at_mux va go xung dot cu neu ton tai
@@ -359,9 +536,10 @@ if [ -x /etc/init.d/sysfixtine_mesh ]; then
     /etc/init.d/sysfixtine_mesh disable 2>/dev/null
     rm -f /etc/init.d/sysfixtine_mesh 2>/dev/null
 fi
+# Carryover 10: Enable doanduy_mesh on BOTH routed and detected L2 node boot paths (init.d/doanduy_mesh launches sync_l2_daemon on L2!)
+/etc/init.d/doanduy_mesh enable 2>/dev/null
+[ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_mesh start >/dev/null 2>&1
 if [ "$is_l2_tunnel_node" -eq 0 ]; then
-    /etc/init.d/doanduy_mesh enable 2>/dev/null
-    [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_mesh start >/dev/null 2>&1
     if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
         /etc/init.d/doanduy_mwan enable 2>/dev/null
         [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 || true
@@ -375,15 +553,181 @@ if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/
 fi
 [ -x /usr/bin/device_opt.sh ] && /usr/bin/device_opt.sh apply_boot >/dev/null 2>&1
 ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
-if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ ! -s /tmp/dnsmasq.d/adblock.conf ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
-    ( sleep 3; /usr/bin/adshield on >/dev/null 2>&1 ) &
+_dd_confdir_accepts() {
+    local _raw="$1" _fname="${2:-adblock.conf}" _rest="" _tok="" _suf="" _has_inc=0 _matched_inc=0
+    case "$_raw" in
+        *,*) _rest="${_raw#*,}" ;;
+        *) return 0 ;;
+    esac
+    while :; do
+        case "$_rest" in
+            *,*) _tok="${_rest%%,*}"; _rest="${_rest#*,}" ;;
+            *) _tok="$_rest"; _rest="" ;;
+        esac
+        if [ -n "$_tok" ]; then
+            case "$_tok" in
+                '*'*)
+                    _suf="${_tok#\*}"
+                    if [ -n "$_suf" ]; then
+                        _has_inc=1
+                        if [ "${#_fname}" -gt "${#_suf}" ] && [ "${_fname%"$_suf"}" != "$_fname" ]; then
+                            _matched_inc=1
+                        fi
+                    fi
+                    ;;
+                *)
+                    if [ "${#_fname}" -gt "${#_tok}" ] && [ "${_fname%"$_tok"}" != "$_fname" ]; then
+                        return 1
+                    fi
+                    ;;
+            esac
+        fi
+        [ -n "$_rest" ] || break
+    done
+    [ "$_has_inc" = "0" ] || [ "$_matched_inc" = "1" ]
+}
+_dd_resolve_active_dnsmasq() {
+    local _out="" _urc=0 _ids="" _id="" _dis="" _port="" _ifc="" _nifc="" _first_any="" _first_lan="" _found_any=0 _idx=0 _t=""
+    if command -v ucode >/dev/null 2>&1; then
+        _out=$(ucode -e '
+            let u = null;
+            try { u = require("uci"); } catch(e) {}
+            if (!u || type(u.cursor) != "function") exit(2);
+            let all = u.cursor().get_all("dhcp");
+            if (type(all) != "object") exit(2);
+            let secs = [];
+            for (let k in keys(all)) {
+                let s = all[k];
+                if (type(s) == "object" && s[".type"] == "dnsmasq") push(secs, s);
+            }
+            if (length(secs) == 0) exit(2);
+            secs = sort(secs, (a, b) => (a[".index"] || 0) - (b[".index"] || 0));
+            function is_t(v) {
+                let sv = trim("" + (v ?? "0"));
+                return (sv == "1" || sv == "on" || sv == "true" || sv == "yes" || sv == "enabled");
+            }
+            function has_it(v, item) {
+                if (type(v) == "array") {
+                    for (let i = 0; i < length(v); i++) if (trim("" + v[i]) == item) return true;
+                    return false;
+                }
+                if (v == null || v == "") return false;
+                let parts = split(trim("" + v), /[ \t]+/);
+                for (let i = 0; i < length(parts); i++) if (parts[i] == item) return true;
+                return false;
+            }
+            let first_any = null;
+            for (let i = 0; i < length(secs); i++) {
+                let s = secs[i];
+                if (is_t(s.disabled)) continue;
+                if (trim("" + (s.port ?? "")) == "0") continue;
+                let sel = s[".anonymous"] ? ("@dnsmasq[" + i + "]") : s[".name"];
+                let pair = sel + "|" + (s[".name"] || sel);
+                if (!first_any) first_any = pair;
+                let has_ifc = (s.interface != null && s.interface != "" && (type(s.interface) != "array" || length(s.interface) > 0));
+                if ((!has_ifc || has_it(s.interface, "lan")) && !has_it(s.notinterface, "lan")) {
+                    printf("%s", pair);
+                    exit(0);
+                }
+            }
+            if (first_any) { printf("%s", first_any); exit(0); }
+            exit(1);
+        ' 2>/dev/null) || _urc=$?
+        if [ "$_urc" -eq 0 ] && [ -n "$_out" ]; then printf '%s\n' "$_out"; return 0; fi
+        [ "$_urc" -eq 1 ] && return 1
+    fi
+    _ids=$(uci -X -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p' || true)
+    if [ -n "$_ids" ]; then
+        _found_any=1
+        for _id in $_ids; do
+            case "$(uci -q get "dhcp.${_id}.disabled" 2>/dev/null || true)" in 1|on|true|yes|enabled) continue ;; esac
+            [ "$(uci -q get "dhcp.${_id}.port" 2>/dev/null | tr -d ' \r\n')" = "0" ] && continue
+            [ -n "$_first_any" ] || _first_any="${_id}|${_id}"
+            _ifc=$(uci -q get "dhcp.${_id}.interface" 2>/dev/null || true)
+            _nifc=$(uci -q get "dhcp.${_id}.notinterface" 2>/dev/null || true)
+            if { [ -z "$_ifc" ] || case " $_ifc " in *" lan "*) true ;; *) false ;; esac; } && \
+               ! case " $_nifc " in *" lan "*) true ;; *) false ;; esac; then
+                _first_lan="${_id}|${_id}"; break
+            fi
+        done
+        if [ -n "$_first_lan" ]; then printf '%s\n' "$_first_lan"; return 0; fi
+        if [ -n "$_first_any" ]; then printf '%s\n' "$_first_any"; return 0; fi
+        return 1
+    fi
+    while [ "$_idx" -lt 8 ]; do
+        _t=$(uci -q get "dhcp.@dnsmasq[${_idx}]" 2>/dev/null || true)
+        [ "$_t" = "dnsmasq" ] || break
+        _found_any=1
+        case "$(uci -q get "dhcp.@dnsmasq[${_idx}].disabled" 2>/dev/null || true)" in 1|on|true|yes|enabled) _idx=$((_idx + 1)); continue ;; esac
+        [ "$(uci -q get "dhcp.@dnsmasq[${_idx}].port" 2>/dev/null | tr -d ' \r\n')" = "0" ] && { _idx=$((_idx + 1)); continue; }
+        printf '@dnsmasq[%s]|@dnsmasq[%s]\n' "$_idx" "$_idx"; return 0
+    done
+    [ "$_found_any" -eq 1 ] && return 1
+    printf '@dnsmasq[0]|@dnsmasq[0]\n'
+}
+_ad_active_ok=0
+_ad_pair=$(_dd_resolve_active_dnsmasq 2>/dev/null || true)
+if [ -n "$_ad_pair" ]; then
+    _ad_dsec="${_ad_pair%%|*}"
+    _ad_rid="${_ad_pair#*|}"
+    _ad_cd_raw=$(uci -q get "dhcp.${_ad_dsec}.confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+    _ad_cd_dir="${_ad_cd_raw%%,*}"
+    if [ -z "$_ad_cd_dir" ]; then
+        case "$_ad_rid" in
+            ''|@*) _ad_cd_dir="/tmp/dnsmasq.d" ;;
+            *) _ad_cd_dir="/tmp/dnsmasq.${_ad_rid}.d" ;;
+        esac
+    fi
+    if _dd_confdir_accepts "$_ad_cd_raw" "adblock.conf" && [ -s "${_ad_cd_dir}/adblock.conf" ]; then
+        _ad_active_ok=1
+    fi
+fi
+# Run AdShield recovery whenever adblock.conf is NOT actively eligible on the selected DNS-serving instance; serialize & gate via tombstone + PID tracking!
+if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ "$_ad_active_ok" = "0" ] && [ "$is_l2_tunnel_node" -eq 0 ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
+    _ad_w_cmd='sleep 3; if [ ! -f /var/run/doanduy_auto.stopped ] && [ -r /usr/lib/doanduy_pkg_hooks.sh ] && [ -x /etc/init.d/doanduy_auto ]; then _cur_ad=$(cat /etc/config/adshield_status 2>/dev/null | tr -d " \r\n"); [ "$_cur_ad" != "0" ] && /usr/bin/adshield on >/dev/null 2>&1; fi'
+    _ad_close_exec='for _fdp in /proc/self/fd/*; do _fdn="${_fdp##*/}"; case "$_fdn" in ""|*[!0-9]*|0|1|2) continue ;; esac; eval "{ command exec ${_fdn}>&-; } 2>/dev/null || true"; done; exec /bin/sh -c "$_DD_W_CMD"'
+    _ad_wpid=""
+    if [ -x /bin/ash ] || command -v ash >/dev/null 2>&1; then
+        _ad_ash=$(command -v ash 2>/dev/null || echo /bin/ash)
+        _DD_W_CMD="$_ad_w_cmd" "$_ad_ash" -c "$_ad_close_exec" </dev/null >/dev/null 2>&1 &
+        _ad_wpid=$!
+    elif command -v busybox >/dev/null 2>&1 && busybox ash -c 'true' >/dev/null 2>&1; then
+        _DD_W_CMD="$_ad_w_cmd" busybox ash -c "$_ad_close_exec" </dev/null >/dev/null 2>&1 &
+        _ad_wpid=$!
+    elif command -v bash >/dev/null 2>&1; then
+        _DD_W_CMD="$_ad_w_cmd" bash -c "$_ad_close_exec" </dev/null >/dev/null 2>&1 &
+        _ad_wpid=$!
+    elif command -v python3 >/dev/null 2>&1; then
+        _DD_W_CMD="$_ad_w_cmd" python3 -c 'import os; os.closerange(3, 1024); os.execv("/bin/sh", ["/bin/sh", "-c", os.environ["_DD_W_CMD"]])' </dev/null >/dev/null 2>&1 &
+        _ad_wpid=$!
+    elif command -v perl >/dev/null 2>&1; then
+        _DD_W_CMD="$_ad_w_cmd" perl -MPOSIX -e 'for my $fd (3..1024) { POSIX::close($fd); } exec("/bin/sh", "-c", $ENV{_DD_W_CMD});' </dev/null >/dev/null 2>&1 &
+        _ad_wpid=$!
+    else
+        # No FD-closing launcher on a stripped dash-only host: run synchronously rather than leaking FD >=10 into a background child!
+        /usr/bin/adshield on >/dev/null 2>&1 || true
+    fi
+    if [ -n "$_ad_wpid" ]; then
+        _ad_wst=""
+        [ -r "/proc/${_ad_wpid}/stat" ] && _ad_wst=$(awk '{p=$0; sub(/^.*\) /, "", p); split(p, a, " "); print a[20]}' "/proc/${_ad_wpid}/stat" 2>/dev/null || true)
+        printf '%s|%s\n' "$_ad_wpid" "$_ad_wst" >> /var/run/doanduy_auto_ad.pid 2>/dev/null || true
+    fi
 fi
 
 # Go bo DirectInterface='lan' neu co de Dropbear SSH khong bi Connection refused tren OpenWrt 25.12
 if [ "$(uci -q get dropbear.main.DirectInterface)" = "lan" ]; then
-    uci -q delete dropbear.main.DirectInterface
-    uci -q commit dropbear
-    /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+    if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+        _dd_db_ops=$(mktemp /tmp/dd_def_db.XXXXXX 2>/dev/null || true)
+        if [ -n "$_dd_db_ops" ] && [ -f "$_dd_db_ops" ]; then
+            printf 'delete main.DirectInterface\n' > "$_dd_db_ops" 2>/dev/null || true
+            _dd_def_tx_commit dropbear "$_dd_db_ops" 0 && /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+            rm -f "$_dd_db_ops" 2>/dev/null || true
+        fi
+    else
+        uci -q delete dropbear.main.DirectInterface
+        uci -q commit dropbear
+        /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+    fi
 fi
 
 # Loai bo cac feed ben thu 3 khong ton tai tren downloads.immortalwrt.org de apk update / LuCI Phan mem khong bao loi code 5
@@ -394,28 +738,71 @@ if [ -f /etc/opkg/distfeeds.conf ]; then
     sed -i -E '/(downloads\.immortalwrt\.org|mirrors\.vsean\.net).*\/(luci_app_modemdata|modemdata|passwall2?|passwall_packages|video|nss_packages|sqm_scripts_nss|qmodem)([[:space:]]|$)/d' /etc/opkg/distfeeds.conf 2>/dev/null || true
 fi
 
-# 6. Tang timeout uHTTPd/RPCD de apk update / package-manager-call khong bi ngat giua chung gay Unexpected end of JSON input
-uci -q set uhttpd.main.network_timeout='120'
-uci -q set uhttpd.main.script_timeout='180'
-uci -q commit uhttpd
-uci -q set rpcd.@rpcd[0].timeout='120'
-uci -q commit rpcd
-/etc/init.d/uhttpd reload >/dev/null 2>&1 || true
+# 6. Tang timeout uHTTPd/RPCD trong UCI (uHTTPd kich hoat sach khi boot — KHONG reload/restart uHTTPd luc dang phuc vu LuCI!)
+if [ "$(uci -q get uhttpd.main.network_timeout 2>/dev/null)" != "120" ] || [ "$(uci -q get uhttpd.main.script_timeout 2>/dev/null)" != "180" ]; then
+	if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+		_dd_uh_ops=$(mktemp /tmp/dd_def_uh.XXXXXX 2>/dev/null || true)
+		if [ -n "$_dd_uh_ops" ] && [ -f "$_dd_uh_ops" ]; then
+			printf 'set main.network_timeout=120\nset main.script_timeout=180\n' > "$_dd_uh_ops" 2>/dev/null || true
+			_dd_def_tx_commit uhttpd "$_dd_uh_ops" 0 || true
+			rm -f "$_dd_uh_ops" 2>/dev/null || true
+		fi
+	else
+		uci -q set uhttpd.main.network_timeout='120'
+		uci -q set uhttpd.main.script_timeout='180'
+		uci -q commit uhttpd
+	fi
+fi
+_dd_rdir="${DOANDUY_RUN_DIR:-/var/run/doanduy}"
+( umask 077; mkdir -p "$_dd_rdir" 2>/dev/null && chmod 700 "$_dd_rdir" 2>/dev/null ) || true
+_rpcd_args_changed=0
+_cur_rpcd_t=$(uci -q get rpcd.@rpcd[0].timeout 2>/dev/null | tr -dc '0-9')
+if [ "${_cur_rpcd_t:-0}" -lt 180 ]; then
+	if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+		_dd_rp_ops=$(mktemp /tmp/dd_def_rp.XXXXXX 2>/dev/null || true)
+		if [ -n "$_dd_rp_ops" ] && [ -f "$_dd_rp_ops" ]; then
+			printf 'set @rpcd[0].timeout=180\n' > "$_dd_rp_ops" 2>/dev/null || true
+			if _dd_def_tx_commit rpcd "$_dd_rp_ops" 0; then
+				_rpcd_args_changed=1
+				: > "${_dd_rdir}/postinst_rpcd_restart" 2>/dev/null || true
+			fi
+			rm -f "$_dd_rp_ops" 2>/dev/null || true
+		fi
+	else
+		uci -q set rpcd.@rpcd[0].timeout='180'
+		uci -q commit rpcd
+		_rpcd_args_changed=1
+		: > "${_dd_rdir}/postinst_rpcd_restart" 2>/dev/null || true
+	fi
+else
+	rm -f "${_dd_rdir}/postinst_rpcd_restart" /tmp/dd_postinst_rpcd_restart 2>/dev/null || true
+fi
 
-# 7. Don dep profile mesh cu (v1/default-key) + tang resource revision + tai lai ubus rpcd
+# 7. Don dep profile mesh cu (v1/default-key) + tang resource revision + tai lai ubus rpcd (tri hoan an toan)
 if [ -f /usr/lib/lua/doanduy/mesh_wifi.lua ] && command -v lua >/dev/null 2>&1; then
 	lua /usr/lib/lua/doanduy/mesh_wifi.lua unpublish >/dev/null 2>&1 || true
 else
 	rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key 2>/dev/null
 fi
-chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /usr/bin/doanduy_remote_auto.sh 2>/dev/null
+_enq_fail=0
+chmod +x /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /usr/bin/doanduy_remote_auto.sh 2>/dev/null || true
+if [ -e /www/cgi-bin/mesh_probe ]; then
+	chmod 755 /www/cgi-bin/mesh_probe 2>/dev/null || _enq_fail=1
+fi
 for vf in /usr/share/ucode/luci/version.uc /usr/lib/lua/luci/version.lua; do
-	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r89/g' "$vf" 2>/dev/null || true
+	[ -f "$vf" ] && sed -i -E 's/(~[0-9a-f]+)(-r[0-9]+)?/\1-r92/g' "$vf" 2>/dev/null || true
 done
 rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
-/etc/init.d/rpcd restart 2>/dev/null
+# NEVER synchronously restart/reload rpcd from uci-defaults (native OpenWrt default_postinst invokes uci-defaults BEFORE postinst sets DOANDUY_POSTINST_RUNNING=1)!
+# Always delegate rpcd refresh to the deferred worker / serialized cron in /usr/lib/doanduy_pkg_hooks.sh.
+if [ "${DOANDUY_POSTINST_RUNNING:-0}" != "1" ] && [ -r /usr/lib/doanduy_pkg_hooks.sh ]; then
+	/bin/sh /usr/lib/doanduy_pkg_hooks.sh enqueue_rpcd >/dev/null 2>&1 </dev/null || _enq_fail=1
+fi
 
+if [ "${cron_fail:-0}" = "1" ] || [ "${_enq_fail:-0}" = "1" ] || [ "${net_commit_fail:-0}" = "1" ]; then
+	exit 1
+fi
 exit 0
 # [/VERIFIED-GOLDEN]

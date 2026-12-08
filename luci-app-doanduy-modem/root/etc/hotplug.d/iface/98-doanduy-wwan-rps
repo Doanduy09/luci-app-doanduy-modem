@@ -1,4 +1,5 @@
 #!/bin/sh
+case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
 # [VERIFIED-GOLDEN: doanduy-wwan-rps-multicore | 2026-12-03 | DO NOT MODIFY UNLESS TARGETED]
 # Apply optimal RPS to the data link owned by the DoanDuy 5G interface (2..16+ cores, big.LITTLE, x86 SMT, avoid xHCI/MHI IRQ CPU).
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
@@ -6,114 +7,218 @@
 [ -n "$INTERFACE" ] && [ "$(uci -q get "network.$INTERFACE.proto")" = duydoan5g ] || exit 0
 link=$(ifstatus "$INTERFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 case "$link" in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
-[ -d "/sys/class/net/$link/queues" ] || exit 0
+orig_sysdir=$(readlink -f "/sys/class/net/$link" 2>/dev/null || true)
+[ -n "$orig_sysdir" ] && cd "$orig_sysdir" 2>/dev/null && [ -d "./queues" ] || exit 0
+orig_ifindex=$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')
+[ -n "$orig_ifindex" ] || exit 0
 
-nprocs=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
-[ "$nprocs" -ge 2 ] 2>/dev/null || exit 0
-[ "$nprocs" -gt 16 ] && nprocs=16
-
-# Discover online CPU mask (handles sparse/hot-unplugged CPU IDs) and big.LITTLE metric
+# Discover actual online CPU IDs (supports sparse/hot-unplugged CPU IDs and CPUs > 15!) and big.LITTLE metric
 metric_rel="cpufreq/cpuinfo_max_freq"
 for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
     [ -r "${cpudir}/cpu_capacity" ] && { metric_rel="cpu_capacity"; break; }
 done
-max_f=0; min_f=999999999; big_mask=0; online_mask=0
+max_f=0; min_f=999999999; online_cpus=""; online_cnt=0
 for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
     c="${cpudir##*/cpu}"
     case "$c" in ''|*[!0-9]*) continue ;; esac
-    [ "$c" -ge 16 ] && continue
     [ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
-    online_mask=$((online_mask | (1 << c)))
+    online_cpus="${online_cpus}${online_cpus:+ }${c}"
+    online_cnt=$((online_cnt + 1))
     f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
     [ "$f" -gt 0 ] 2>/dev/null && {
         [ "$f" -gt "$max_f" ] && max_f="$f"
         [ "$f" -lt "$min_f" ] && min_f="$f"
     }
 done
-full_mask="$online_mask"
-[ "$full_mask" -eq 0 ] && full_mask=$(( (1 << nprocs) - 1 ))
+if [ "$online_cnt" -eq 0 ]; then
+    nprocs=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+    [ "$nprocs" -ge 2 ] 2>/dev/null || exit 0
+    _i=0
+    while [ "$_i" -lt "$nprocs" ]; do
+        online_cpus="${online_cpus}${online_cpus:+ }${_i}"
+        _i=$((_i + 1))
+    done
+    online_cnt="$nprocs"
+fi
+[ "$online_cnt" -ge 2 ] || exit 0
 
-# Detect xHCI/MHI IRQ CPU(s) first so both big.LITTLE and symmetric CPUs can avoid them when non-zero CPUs remain
-irq_mask=0
+cpu_in_list() {
+    case " $2 " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+expand_cpulist() {
+    awk -v s="$1" 'BEGIN {
+        n = split(s, parts, ",")
+        for (i = 1; i <= n; i++) {
+            gsub(/[[:space:]]/, "", parts[i])
+            if (parts[i] ~ /^[0-9]+-[0-9]+$/) {
+                split(parts[i], r, "-")
+                for (c = r[1]+0; c <= r[2]+0; c++) print c
+            } else if (parts[i] ~ /^[0-9]+$/) {
+                print parts[i]+0
+            }
+        }
+    }'
+}
+
+hexmask_to_cpus() {
+    awk -v hm="$1" 'BEGIN {
+        gsub(/[[:space:]]/, "", hm)
+        n = split(hm, words, ",")
+        for (i = n; i >= 1; i--) {
+            widx = n - i
+            w = words[i]
+            len = length(w)
+            for (j = len; j >= 1; j--) {
+                nib = index("0123456789abcdef", tolower(substr(w, j, 1))) - 1
+                if (nib <= 0) continue
+                base = widx * 32 + (len - j) * 4
+                for (b = 0; b < 4; b++) {
+                    if (int(nib / (2^b)) % 2 == 1) print base + b
+                }
+            }
+        }
+    }'
+}
+
+cpus_to_sysfs_mask() {
+    awk -v list="$1" 'BEGIN {
+        n = split(list, a, /[[:space:]]+/)
+        maxw = 0
+        for (i = 1; i <= n; i++) {
+            if (a[i] ~ /^[0-9]+$/) {
+                c = a[i] + 0
+                w = int(c / 32)
+                b = c % 32
+                if (w > maxw) maxw = w
+                bit[w, b] = 1
+            }
+        }
+        out = ""
+        for (w = maxw; w >= 0; w--) {
+            h = ""
+            for (nib = 7; nib >= 0; nib--) {
+                v = 0
+                for (k = 0; k < 4; k++) {
+                    if (bit[w, nib * 4 + k]) v += (2^k)
+                }
+                h = h substr("0123456789abcdef", v + 1, 1)
+            }
+            if (w == maxw) {
+                sub(/^0+/, "", h)
+                if (h == "") h = "0"
+            }
+            out = (out == "" ? h : out "," h)
+        }
+        print out
+    }'
+}
+
+# Detect xHCI/MHI IRQ CPU(s) across ALL CPU IDs (including >15)
+irq_cpus=""
 if [ -r /proc/interrupts ]; then
     for irq in $(awk '/xhci-hcd|xhci_hcd|mhi|t7xx/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
-        aff_hex=$(cat "/proc/irq/${irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)
-        aff_hex="${aff_hex##*,}"
-        aff_hex=$(printf '%s' "$aff_hex" | tr -cd '0-9a-fA-F' | tail -c 4)
-        [ -n "$aff_hex" ] || continue
-        aff_dec=$(( (0x${aff_hex}) & full_mask ))
-        [ "$aff_dec" -gt 0 ] && [ "$aff_dec" -lt "$full_mask" ] && irq_mask=$((irq_mask | aff_dec))
+        aff_cpus=""
+        if [ -r "/proc/irq/${irq}/effective_affinity_list" ]; then
+            aff_cpus=$(expand_cpulist "$(cat "/proc/irq/${irq}/effective_affinity_list" 2>/dev/null)")
+        elif [ -r "/proc/irq/${irq}/smp_affinity_list" ]; then
+            aff_cpus=$(expand_cpulist "$(cat "/proc/irq/${irq}/smp_affinity_list" 2>/dev/null)")
+        else
+            aff_hex=$(cat "/proc/irq/${irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${irq}/smp_affinity" 2>/dev/null)
+            [ -n "$aff_hex" ] && aff_cpus=$(hexmask_to_cpus "$aff_hex")
+        fi
+        valid_aff=""
+        valid_cnt=0
+        for ac in $aff_cpus; do
+            if cpu_in_list "$ac" "$online_cpus"; then
+                valid_aff="${valid_aff}${valid_aff:+ }${ac}"
+                valid_cnt=$((valid_cnt + 1))
+            fi
+        done
+        if [ "$valid_cnt" -gt 0 ] && [ "$valid_cnt" -lt "$online_cnt" ]; then
+            for ac in $valid_aff; do
+                cpu_in_list "$ac" "$irq_cpus" || irq_cpus="${irq_cpus}${irq_cpus:+ }${ac}"
+            done
+        fi
     done
 fi
 
-# 1. Target ONLY max-capacity/max-freq BIG cores when big.LITTLE is detected
-mask_int=0
-if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
-    for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
-        c="${cpudir##*/cpu}"
-        case "$c" in ''|*[!0-9]*) continue ;; esac
-        [ "$c" -ge 16 ] && continue
-        [ -r "${cpudir}/online" ] && [ "$(cat "${cpudir}/online" 2>/dev/null)" = "0" ] && continue
-        f=$(cat "${cpudir}/${metric_rel}" 2>/dev/null || echo 0)
-        [ "$f" -eq "$max_f" ] 2>/dev/null && big_mask=$((big_mask | (1 << c)))
+filter_out_cpus() {
+    _res=""
+    for _c in $1; do
+        cpu_in_list "$_c" "$2" || _res="${_res}${_res:+ }${_c}"
     done
-    mask_int=$((big_mask & ~irq_mask))
-    [ "$mask_int" -eq 0 ] && mask_int="$big_mask"
+    printf '%s' "$_res"
+}
+
+# 1. Target ONLY max-capacity/max-freq BIG cores when big.LITTLE is detected
+target_cpus=""
+if [ "$max_f" -gt "$min_f" ] && [ "$min_f" -lt 999999999 ]; then
+    big_cpus=""
+    for c in $online_cpus; do
+        f=$(cat "/sys/devices/system/cpu/cpu${c}/${metric_rel}" 2>/dev/null || echo 0)
+        [ "$f" -eq "$max_f" ] 2>/dev/null && big_cpus="${big_cpus}${big_cpus:+ }${c}"
+    done
+    target_cpus=$(filter_out_cpus "$big_cpus" "$irq_cpus")
+    [ -n "$target_cpus" ] || target_cpus="$big_cpus"
 else
-    # 2. Symmetric CPU: deduplicate SMT siblings on x86_64 (prefer clean online sibling before falling back to IRQ-bearing sibling)
-    avail_mask="$full_mask"
+    # 2. Symmetric CPU: deduplicate SMT siblings on x86_64 (prefer clean online sibling before IRQ-bearing sibling)
+    avail_cpus="$online_cpus"
     arch=$(uname -m 2>/dev/null)
     if [ "$arch" = "x86_64" ]; then
         has_smt=0
-        for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
-            [ -r "${cpudir}/topology/thread_siblings_list" ] && { has_smt=1; break; }
+        for c in $online_cpus; do
+            [ -r "/sys/devices/system/cpu/cpu${c}/topology/thread_siblings_list" ] && { has_smt=1; break; }
         done
         if [ "$has_smt" -eq 1 ]; then
-            avail_mask=0; seen_grp=","
-            for cpudir in /sys/devices/system/cpu/cpu[0-9]*; do
-                c="${cpudir##*/cpu}"
-                case "$c" in ''|*[!0-9]*) continue ;; esac
-                [ "$c" -ge 16 ] && continue
-                [ $((full_mask & (1 << c))) -eq 0 ] && continue
-                sib=$(cat "${cpudir}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
+            avail_cpus=""; seen_grp=","
+            for c in $online_cpus; do
+                sib=$(cat "/sys/devices/system/cpu/cpu${c}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
                 [ -n "$sib" ] || sib="$c"
                 case "$seen_grp" in
                     *",${sib},"*) ;;
                     *)
                         seen_grp="${seen_grp}${sib},"
                         best_c="$c"
-                        for cpudir2 in /sys/devices/system/cpu/cpu[0-9]*; do
-                            cc="${cpudir2##*/cpu}"
-                            case "$cc" in ''|*[!0-9]*) continue ;; esac
-                            [ "$cc" -ge 16 ] && continue
-                            [ $((full_mask & (1 << cc))) -eq 0 ] && continue
-                            csib=$(cat "${cpudir2}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
+                        for cc in $online_cpus; do
+                            csib=$(cat "/sys/devices/system/cpu/cpu${cc}/topology/thread_siblings_list" 2>/dev/null | tr -d ' \r\n')
                             [ -n "$csib" ] || csib="$cc"
-                            if [ "$csib" = "$sib" ] && [ $((irq_mask & (1 << cc))) -eq 0 ]; then
+                            if [ "$csib" = "$sib" ] && ! cpu_in_list "$cc" "$irq_cpus"; then
                                 best_c="$cc"
                                 break
                             fi
                         done
-                        avail_mask=$((avail_mask | (1 << best_c)))
+                        avail_cpus="${avail_cpus}${avail_cpus:+ }${best_c}"
                         ;;
                 esac
             done
         fi
     fi
 
-    mask_int=$((avail_mask & ~irq_mask))
+    target_cpus=$(filter_out_cpus "$avail_cpus" "$irq_cpus")
     # On 4+ core routers (including IPQ Full-NSS with NSS on CPU0), also spare CPU0 if other cores remain
-    if [ "$nprocs" -ge 4 ] && [ $((mask_int & ~1)) -ne 0 ]; then
-        mask_int=$((mask_int & ~1))
+    if [ "$online_cnt" -ge 4 ]; then
+        no_cpu0=$(filter_out_cpus "$target_cpus" "0")
+        [ -n "$no_cpu0" ] && target_cpus="$no_cpu0"
     fi
-    if [ "$mask_int" -eq 0 ]; then
-        mask_int=$((avail_mask & ~1))
-        [ "$mask_int" -eq 0 ] && mask_int="$avail_mask"
+    if [ -z "$target_cpus" ]; then
+        target_cpus=$(filter_out_cpus "$avail_cpus" "0")
+        [ -n "$target_cpus" ] || target_cpus="$avail_cpus"
     fi
 fi
 
-mask=$(printf '%x' "$mask_int")
-for q in "/sys/class/net/$link/queues"/rx-*/rps_cpus; do
+mask=$(cpus_to_sysfs_mask "$target_cpus")
+[ -n "$mask" ] && [ "$mask" != "0" ] || exit 0
+# Revalidate live netdev identity & interface binding via CWD-pinned kernfs inode (immune to driver unbind/rebind path reuse!)
+live_link=$(ifstatus "$INTERFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+[ "$live_link" = "$link" ] || exit 0
+live_sysdir=$(readlink -f "/sys/class/net/$link" 2>/dev/null || true)
+[ "$live_sysdir" = "$orig_sysdir" ] || exit 0
+live_ifindex=$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')
+[ "$live_ifindex" = "$orig_ifindex" ] || exit 0
+for q in ./queues/rx-*/rps_cpus; do
+    [ "$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')" = "$orig_ifindex" ] || exit 0
     [ -w "$q" ] && echo "$mask" > "$q" 2>/dev/null || true
 done
 exit 0

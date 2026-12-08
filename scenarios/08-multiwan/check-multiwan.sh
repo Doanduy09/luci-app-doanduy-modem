@@ -146,8 +146,23 @@ uci() {
         commit|revert) return 0 ;;
     esac
 }
+doanduy_uci_tx_commit() {
+    _pkg="$1"; _ops="$2"
+    [ -r "$_ops" ] || return 1
+    while IFS= read -r _ln || [ -n "$_ln" ]; do
+        [ -n "$_ln" ] || continue
+        _op="${_ln%% *}"
+        _rest="${_ln#* }"
+        case "$_op" in
+            set|add_list) uci set "${_pkg}.${_rest}" ;;
+            delete) uci delete "${_pkg}.${_rest}" ;;
+        esac
+    done < "$_ops"
+    return 0
+}
 purge_fw4_flowtable() { return 0; }
-fw4() { return 0; }
+FW4_STATE_FILE="$fixture/fw4.state"
+fw4() { : > "$FW4_STATE_FILE"; return 0; }
 prepare_mwan_system_state
 [ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "0" ]
 [ "$(uci -q get doanduy_mwan.main.saved_flow_sw)" = "yes" ]
@@ -169,7 +184,8 @@ if claim_owned_table main; then exit 1; fi
 ROUTE_DB="$fixture/routes.db"
 : > "$ROUTE_DB"
 ip() {
-    [ "$1" = "route" ] || return 0
+    while [ $# -gt 0 ] && [ "${1#-}" != "$1" ]; do shift; done
+    [ "${1:-}" = "route" ] || return 0
     shift
     _op="$1"; shift
     # Parse table number (last two args: table N)

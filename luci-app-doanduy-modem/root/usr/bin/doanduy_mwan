@@ -25,8 +25,13 @@ NFT_DELTA="${RUN_DIR}/rules_delta.nft"
 NFT_V6="${RUN_DIR}/rules_v6.nft"
 OWNED_RULES="${RUN_DIR}/owned_rules"
 OWNED_TABLES="${RUN_DIR}/owned_tables"
+BANK_PATHS_FILE="${DOANDUY_MWAN_BANK_PATHS:-/etc/doanduy_mwan_banking_paths}"
 DNSMASQ_CONF_NAME="doanduy_mwan_banking.conf"
 SELF_ID_FILE="/www/.mwan_self_id"
+
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../../lib/doanduy_uci_tx.sh"; do
+    [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
 
 ENABLED="0"
 MODE="balance"            # balance | pcc_ports | pcc | failover | sticky
@@ -70,6 +75,14 @@ RELOAD_REQ=0
 WAKE_REQ=0
 POLICY_OK=0
 APPLY_SEQ=0
+INSTANCE_ID=""
+CONFIG_GEN=""
+APPLIED_CONFIG_GEN=""
+WAN_DISCOVERY_OK=0
+PROBE_RUN_OK=0
+ROUTE_INVENTORY_ERR=0
+CONFLICT_UP_WANS=0
+TOTAL_WANS=0
 SCRIPT_SHA=""
 
 . /usr/share/libubox/jshn.sh
@@ -127,16 +140,379 @@ log_evt() {
 
 with_lock() {
     ensure_run_dir
-    {
-        flock -x 9 || return 1
-        "$@"
-    } 9>"$LOCK_FILE"
+    local _wl_rc=0 _wl_locked=0 _wl_i=0 _wl_usleep=0 _wl_max=15
+    if usleep 1 >/dev/null 2>&1; then
+        _wl_usleep=1
+        _wl_max=75
+    fi
+    if [ -d "$(dirname "$LOCK_FILE")" ]; then
+        exec 9>"$LOCK_FILE"
+        _wl_locked=1
+        if command -v flock >/dev/null 2>&1; then
+            while ! flock -x -n 9 2>/dev/null; do
+                _wl_i=$((_wl_i + 1))
+                if [ "$_wl_i" -ge "$_wl_max" ]; then
+                    { command exec 9>&-; } 2>/dev/null || true
+                    return 75
+                fi
+                if [ "$_wl_usleep" = "1" ]; then
+                    usleep 200000 2>/dev/null || sleep 1
+                else
+                    sleep 1
+                fi
+            done
+        fi
+    fi
+    "$@"
+    _wl_rc=$?
+    [ "$_wl_locked" = "1" ] && { command exec 9>&-; } 2>/dev/null || true
+    return "$_wl_rc"
+}
+
+_mwan_canon_dir() {
+    local _p="$1" _r=""
+    [ -n "$_p" ] || return 0
+    if [ -e "$_p" ] && command -v readlink >/dev/null 2>&1; then
+        _r=$(readlink -f "$_p" 2>/dev/null || true)
+    fi
+    [ -n "$_r" ] || _r="$_p"
+    while :; do
+        case "$_r" in
+            *//*) _r="${_r%%//*}/${_r#*//}" ;;
+            *) break ;;
+        esac
+    done
+    while [ "${#_r}" -gt 1 ]; do
+        case "$_r" in
+            */) _r="${_r%/}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$_r"
+}
+
+_mwan_dnsmasq_confdir_accepts() {
+    local _raw="$1" _fname="${2:-doanduy_mwan_banking.conf}" _rest="" _tok="" _suf="" _has_inc=0 _matched_inc=0
+    case "$_raw" in
+        *,*) _rest="${_raw#*,}" ;;
+        *) return 0 ;;
+    esac
+    while :; do
+        case "$_rest" in
+            *,*) _tok="${_rest%%,*}"; _rest="${_rest#*,}" ;;
+            *) _tok="$_rest"; _rest="" ;;
+        esac
+        if [ -n "$_tok" ]; then
+            case "$_tok" in
+                '*'*)
+                    _suf="${_tok#\*}"
+                    if [ -n "$_suf" ]; then
+                        _has_inc=1
+                        if [ "${#_fname}" -gt "${#_suf}" ] && [ "${_fname%"$_suf"}" != "$_fname" ]; then
+                            _matched_inc=1
+                        fi
+                    fi
+                    ;;
+                *)
+                    if [ "${#_fname}" -gt "${#_tok}" ] && [ "${_fname%"$_tok"}" != "$_fname" ]; then
+                        return 1
+                    fi
+                    ;;
+            esac
+        fi
+        [ -n "$_rest" ] || break
+    done
+    [ "$_has_inc" = "0" ] || [ "$_matched_inc" = "1" ]
+}
+
+_resolve_mwan_dnsmasq_sec() {
+    local _out="" _urc=0 _idx=0 _t="" _dis="" _port="" _ifc="" _nifc="" _id="" _first_any="" _first_lan="" _found_any=0
+    if command -v ucode >/dev/null 2>&1; then
+        _out=$(ucode -e '
+            let u = null;
+            try { u = require("uci"); } catch(e) {}
+            if (!u || type(u.cursor) != "function") exit(2);
+            let all = u.cursor().get_all("dhcp");
+            if (type(all) != "object") exit(2);
+            let secs = [];
+            for (let k in keys(all)) {
+                let s = all[k];
+                if (type(s) == "object" && s[".type"] == "dnsmasq") push(secs, s);
+            }
+            if (length(secs) == 0) exit(2);
+            secs = sort(secs, (a, b) => (a[".index"] || 0) - (b[".index"] || 0));
+            function is_uci_true(v) {
+                let sv = trim("" + (v ?? "0"));
+                return (sv == "1" || sv == "on" || sv == "true" || sv == "yes" || sv == "enabled");
+            }
+            function list_has(v, item) {
+                if (type(v) == "array") {
+                    for (let i = 0; i < length(v); i++) if (trim("" + v[i]) == item) return true;
+                    return false;
+                }
+                if (v == null || v == "") return false;
+                let parts = split(trim("" + v), /[ \t]+/);
+                for (let i = 0; i < length(parts); i++) if (parts[i] == item) return true;
+                return false;
+            }
+            for (let i = 0; i < length(secs); i++) {
+                let s = secs[i];
+                if (is_uci_true(s.disabled)) continue;
+                let port = trim("" + (s.port ?? ""));
+                if (port == "0") continue;
+                let sel = s[".anonymous"] ? ("@dnsmasq[" + i + "]") : s[".name"];
+                let pair = sel + "|" + (s[".name"] || sel);
+                let has_ifc = (s.interface != null && s.interface != "" && (type(s.interface) != "array" || length(s.interface) > 0));
+                if ((!has_ifc || list_has(s.interface, "lan") || list_has(s.interface, "br-lan")) && !list_has(s.notinterface, "lan") && !list_has(s.notinterface, "br-lan")) {
+                    printf("%s", pair);
+                    exit(0);
+                }
+            }
+            exit(1);
+        ' 2>/dev/null) || _urc=$?
+        if [ "$_urc" -eq 0 ] && [ -n "$_out" ]; then
+            printf '%s\n' "$_out"
+            return 0
+        elif [ "$_urc" -eq 1 ]; then
+            return 1
+        fi
+    fi
+    _out=$(uci -X -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p' || true)
+    if [ -n "$_out" ]; then
+        _found_any=1
+        for _id in $_out; do
+            _dis=$(uci -q get "dhcp.${_id}.disabled" 2>/dev/null || true)
+            case "$_dis" in 1|on|true|yes|enabled) continue ;; esac
+            _port=$(uci -q get "dhcp.${_id}.port" 2>/dev/null | tr -d ' \r\n' || true)
+            [ "$_port" = "0" ] && continue
+            [ -n "$_first_any" ] || _first_any="${_id}|${_id}"
+            _ifc=$(uci -q get "dhcp.${_id}.interface" 2>/dev/null || true)
+            _nifc=$(uci -q get "dhcp.${_id}.notinterface" 2>/dev/null || true)
+            if { [ -z "$_ifc" ] || case " $_ifc " in *" lan "*) true ;; *) false ;; esac; } && \
+               ! case " $_nifc " in *" lan "*) true ;; *) false ;; esac; then
+                _first_lan="${_id}|${_id}"
+                break
+            fi
+        done
+        if [ -n "$_first_lan" ]; then printf '%s\n' "$_first_lan"; return 0; fi
+        if [ -n "$_first_any" ]; then printf '%s\n' "$_first_any"; return 0; fi
+        return 1
+    fi
+    while [ "$_idx" -lt 8 ]; do
+        _t=$(uci -q get "dhcp.@dnsmasq[${_idx}]" 2>/dev/null || true)
+        [ "$_t" = "dnsmasq" ] || break
+        _found_any=1
+        _dis=$(uci -q get "dhcp.@dnsmasq[${_idx}].disabled" 2>/dev/null || true)
+        case "$_dis" in 1|on|true|yes|enabled) _idx=$((_idx + 1)); continue ;; esac
+        _port=$(uci -q get "dhcp.@dnsmasq[${_idx}].port" 2>/dev/null | tr -d ' \r\n' || true)
+        [ "$_port" = "0" ] && { _idx=$((_idx + 1)); continue; }
+        [ -n "$_first_any" ] || _first_any="@dnsmasq[${_idx}]|@dnsmasq[${_idx}]"
+        _ifc=$(uci -q get "dhcp.@dnsmasq[${_idx}].interface" 2>/dev/null || true)
+        _nifc=$(uci -q get "dhcp.@dnsmasq[${_idx}].notinterface" 2>/dev/null || true)
+        if { [ -z "$_ifc" ] || case " $_ifc " in *" lan "*) true ;; *) false ;; esac; } && \
+           ! case " $_nifc " in *" lan "*) true ;; *) false ;; esac; then
+            printf '@dnsmasq[%s]|@dnsmasq[%s]\n' "$_idx" "$_idx"
+            return 0
+        fi
+        _idx=$((_idx + 1))
+    done
+    if [ -n "$_first_any" ]; then printf '%s\n' "$_first_any"; return 0; fi
+    [ "$_found_any" -eq 1 ] && return 1
+    printf '@dnsmasq[0]|@dnsmasq[0]\n'
+}
+
+_mwan_default_confdir_for_id() {
+    local _rid="$1"
+    case "$_rid" in
+        ''|@*) printf '%s\n' "/tmp/dnsmasq.d" ;;
+        *) printf '/tmp/dnsmasq.%s.d\n' "$_rid" ;;
+    esac
+}
+
+get_dnsmasq_confdir_raw() {
+    local _pair="" _sel="" _rid="" _cd=""
+    _pair=$(_resolve_mwan_dnsmasq_sec 2>/dev/null) || return 1
+    _sel="${_pair%%|*}"
+    _rid="${_pair#*|}"
+    _cd=$(uci -q get "dhcp.${_sel}.confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+    [ -n "$_cd" ] || _cd=$(_mwan_default_confdir_for_id "$_rid")
+    printf '%s\n' "$_cd"
 }
 
 get_dnsmasq_confdir() {
-    cd=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null | awk '{print $1}')
-    [ -n "$cd" ] || cd="/tmp/dnsmasq.d"
-    echo "$cd"
+    local _raw="" _dir=""
+    _raw=$(get_dnsmasq_confdir_raw 2>/dev/null) || { printf '%s\n' "/tmp/dnsmasq.d"; return 1; }
+    _dir="${_raw%%,*}"
+    [ -n "$_dir" ] || _dir="/tmp/dnsmasq.d"
+    printf '%s\n' "$_dir"
+}
+
+_mwan_resolve_live_conf() {
+    local _rid="$1" _f=""
+    case "$_rid" in
+        ''|@*)
+            for _f in /var/etc/dnsmasq.conf.*; do
+                [ -r "$_f" ] || continue
+                case "$_f" in *.bak|*.tmp*) continue ;; esac
+                printf '%s\n' "$_f"
+                return 0
+            done
+            ;;
+        *)
+            if [ -r "/var/etc/dnsmasq.conf.${_rid}" ]; then
+                printf '%s\n' "/var/etc/dnsmasq.conf.${_rid}"
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
+_mwan_dnsmasq_proc_gen() {
+    local _conf_path="$1" _p="" _pid="" _cmd="" _st=""
+    [ -n "$_conf_path" ] || return 1
+    for _p in /proc/[0-9]*/cmdline; do
+        [ -r "$_p" ] || continue
+        _cmd=$(tr '\000' ' ' < "$_p" 2>/dev/null || true)
+        case " $_cmd " in
+            *dnsmasq*" $_conf_path "*|*dnsmasq*"-C$_conf_path "*)
+                _pid="${_p#/proc/}"
+                _pid="${_pid%/cmdline}"
+                _st=""
+                [ -r "/proc/${_pid}/stat" ] && _st=$(awk -F') ' '{split($2,a," "); print a[20]}' "/proc/${_pid}/stat" 2>/dev/null || true)
+                printf 'pid:%s:st:%s\n' "$_pid" "${_st:-0}"
+                return 0
+                ;;
+        esac
+    done
+    _pid=$(ps w 2>/dev/null | grep -F "dnsmasq" | grep -F "$_conf_path" | grep -v grep | awk '{print $1; exit}' || true)
+    if is_uint "$_pid"; then
+        _st=""
+        [ -r "/proc/${_pid}/stat" ] && _st=$(awk -F') ' '{split($2,a," "); print a[20]}' "/proc/${_pid}/stat" 2>/dev/null || true)
+        printf 'pid:%s:st:%s\n' "$_pid" "${_st:-0}"
+        return 0
+    fi
+    if [ -n "${DOANDUY_DNSMASQ_INIT:-}" ] && [ "${MWAN_CHECK_LIVE_PROC:-0}" != "1" ]; then
+        _st=$(stat -c '%Y:%i' "$_conf_path" 2>/dev/null || echo "0:0")
+        printf 'mock:%s\n' "$_st"
+        return 0
+    fi
+    return 1
+}
+
+_mwan_dnsmasq_proc_alive() {
+    _mwan_dnsmasq_proc_gen "$1" >/dev/null 2>&1
+}
+
+_mwan_dnsmasq_listen_endpoint() {
+    local _rid="${1:-}" _sel="${2:-}" _live_conf="" _line="" _port="" _srv="" _no_lo=0
+    _live_conf=$(_mwan_resolve_live_conf "$_rid" 2>/dev/null || true)
+    if [ -n "$_live_conf" ] && [ -r "$_live_conf" ]; then
+        while IFS= read -r _line; do
+            case "$_line" in
+                port=*) _port=$(printf '%s' "${_line#port=}" | tr -d ' \r\n') ;;
+                except-interface=lo) _no_lo=1 ;;
+                listen-address=*)
+                    if [ -z "$_srv" ]; then
+                        local _la="${_line#listen-address=}"
+                        case "$_la" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) _srv="$_la" ;; esac
+                    fi
+                    ;;
+            esac
+        done < "$_live_conf"
+    fi
+    if [ -z "$_port" ] && [ -n "$_sel" ]; then
+        _port=$(uci -q get "dhcp.${_sel}.port" 2>/dev/null | tr -d ' \r\n' || true)
+    fi
+    [ -n "$_port" ] || _port="53"
+    case "$_port" in 0|*[!0-9]*) return 1 ;; esac
+    [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || return 1
+    if [ -z "$_srv" ] && [ "$_no_lo" = "1" ]; then
+        _srv=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n 1 || true)
+        [ -n "$_srv" ] || _srv=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | awk '{print $1}')
+    fi
+    [ -n "$_srv" ] || _srv="127.0.0.1"
+    printf '%s|%s\n' "$_srv" "$_port"
+}
+
+_mwan_nslookup_exec() {
+    local _host="$1" _srv="${2:-127.0.0.1}" _port="${3:-53}"
+    if [ "$_port" != "53" ] && [ -n "$_port" ]; then
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 3 nslookup -type=A "-port=${_port}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&- 9>&-
+        else
+            nslookup -type=A "-port=${_port}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&- 9>&-
+        fi
+        return $?
+    fi
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 3 nslookup -type=A "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&- 9>&-
+    else
+        nslookup -type=A "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&- 9>&-
+    fi
+}
+
+_mwan_other_dnsmasq_uses_dir() {
+    local _tgt_dir="$1" _self_sel="${2:-}" _self_real="${3:-}" _tgt_c="" _ids="" _id="" _dis="" _cd="" _dir="" _dir_c="" _idx=0 _t=""
+    [ -n "$_tgt_dir" ] || return 1
+    _tgt_c=$(_mwan_canon_dir "$_tgt_dir")
+    _ids=$(uci -X -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p' || true)
+    if [ -n "$_ids" ]; then
+        for _id in $_ids; do
+            case "$(uci -q get "dhcp.${_id}.disabled" 2>/dev/null || true)" in 1|on|true|yes|enabled) continue ;; esac
+            [ "$(uci -q get "dhcp.${_id}.port" 2>/dev/null | tr -d ' \r\n')" = "0" ] && continue
+            if [ "$_id" != "$_self_sel" ] && [ "$_id" != "$_self_real" ]; then
+                _cd=$(uci -q get "dhcp.${_id}.confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+                _dir="${_cd%%,*}"
+                [ -n "$_dir" ] || _dir=$(_mwan_default_confdir_for_id "$_id")
+                _dir_c=$(_mwan_canon_dir "$_dir")
+                [ "$_dir_c" = "$_tgt_c" ] && return 0
+            fi
+        done
+        return 1
+    fi
+    while [ "$_idx" -lt 8 ]; do
+        _t=$(uci -q get "dhcp.@dnsmasq[${_idx}]" 2>/dev/null || true)
+        [ "$_t" = "dnsmasq" ] || break
+        case "$(uci -q get "dhcp.@dnsmasq[${_idx}].disabled" 2>/dev/null || true)" in 1|on|true|yes|enabled) _idx=$((_idx + 1)); continue ;; esac
+        [ "$(uci -q get "dhcp.@dnsmasq[${_idx}].port" 2>/dev/null | tr -d ' \r\n')" = "0" ] && { _idx=$((_idx + 1)); continue; }
+        if [ "@dnsmasq[${_idx}]" != "$_self_sel" ] && [ "@dnsmasq[${_idx}]" != "$_self_real" ]; then
+            _cd=$(uci -q get "dhcp.@dnsmasq[${_idx}].confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+            _dir="${_cd%%,*}"
+            [ -n "$_dir" ] || _dir="/tmp/dnsmasq.d"
+            _dir_c=$(_mwan_canon_dir "$_dir")
+            [ "$_dir_c" = "$_tgt_c" ] && return 0
+        fi
+        _idx=$((_idx + 1))
+    done
+    return 1
+}
+
+_mwan_verify_live_confdir() {
+    local _rid="$1" _want_dir="$2" _live_conf="" _line="" _val="" _dir="" _want_c="" _dir_c="" _matched=0
+    _live_conf=$(_mwan_resolve_live_conf "$_rid" 2>/dev/null || true)
+    if [ -z "$_live_conf" ]; then
+        [ -n "${DOANDUY_DNSMASQ_INIT:-}" ] && return 0
+        return 1
+    fi
+    _mwan_dnsmasq_proc_alive "$_live_conf" || return 1
+    _want_c=$(_mwan_canon_dir "$_want_dir")
+    while IFS= read -r _line; do
+        case "$_line" in
+            port=0)
+                return 1
+                ;;
+            conf-dir=*)
+                _val="${_line#conf-dir=}"
+                _dir="${_val%%,*}"
+                _dir_c=$(_mwan_canon_dir "$_dir")
+                if [ "$_dir_c" = "$_want_c" ] && _mwan_dnsmasq_confdir_accepts "$_val" "$DNSMASQ_CONF_NAME"; then
+                    _matched=1
+                fi
+                ;;
+        esac
+    done < "$_live_conf"
+    [ "$_matched" -eq 1 ]
 }
 
 is_mwan_pid() {
@@ -146,17 +522,84 @@ is_mwan_pid() {
 }
 
 dnsmasq_probe_ready() {
+    local _rid="${1:-}" _sel="${2:-}" _live_conf="" _ep="" _srv="127.0.0.1" _port="53"
+    if [ -n "$_rid" ]; then
+        _live_conf=$(_mwan_resolve_live_conf "$_rid" 2>/dev/null || true)
+        if [ -n "$_live_conf" ]; then
+            _mwan_dnsmasq_proc_alive "$_live_conf" || return 1
+        elif [ -z "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+            return 1
+        fi
+        _ep=$(_mwan_dnsmasq_listen_endpoint "$_rid" "$_sel" 2>/dev/null) || return 1
+        _srv="${_ep%%|*}"
+        _port="${_ep#*|}"
+    fi
     _dp_a=0
     while [ "$_dp_a" -lt 3 ]; do
         _dp_a=$((_dp_a + 1))
-        if command -v timeout >/dev/null 2>&1; then
-            timeout 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- && return 0
-        else
-            nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- && return 0
+        if _mwan_nslookup_exec "localhost" "$_srv" "$_port" >/dev/null 2>&1; then
+            return 0
         fi
         [ "$_dp_a" -lt 3 ] && sleep 1
     done
     return 1
+}
+
+_mwan_uci_get_committed() {
+    local _pkg="$1" _opt="$2" _tx="" _txpkg="" _val="" _rc=0
+    _tx=$(mktemp -d /tmp/dd_mw_rd.XXXXXX 2>/dev/null || true)
+    if [ -n "$_tx" ] && [ -d "$_tx" ]; then
+        _txpkg="__tx_${_pkg}_$$"
+        mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || true
+        if doanduy_uci_read_committed "$_pkg" "$_tx/cfg/${_txpkg}"; then
+            _val=$(uci -c "$_tx/cfg" -t "$_tx/delta" -q get "${_txpkg}.${_opt}" 2>/dev/null) || _rc=$?
+            rm -rf "$_tx" 2>/dev/null || true
+            [ "$_rc" -eq 0 ] && printf '%s\n' "$_val"
+            return "$_rc"
+        fi
+        _rc=$?
+        rm -rf "$_tx" 2>/dev/null || true
+        [ "$_rc" -eq 2 ] && return 1
+    fi
+    uci -q get "${_pkg}.${_opt}" 2>/dev/null
+}
+
+# Shared transactional isolated UCI commit via /usr/lib/doanduy_uci_tx.sh
+_mwan_uci_apply_isolated() {
+    local _pkg="$1" _ops_file="$2" _preflight="${3:-}" _tx_ops="" _op="" _k="" _v="" _rc=0
+    [ -n "$_pkg" ] && [ -r "$_ops_file" ] || return 1
+    _tx_ops=$(mktemp /tmp/dd_mw_txops.XXXXXX 2>/dev/null || true)
+    [ -n "$_tx_ops" ] && [ -f "$_tx_ops" ] || return 1
+    while IFS='|' read -r _op _k _v || [ -n "$_op" ] || [ -n "$_k" ] || [ -n "$_v" ]; do
+        [ -z "$_op" ] && [ -z "$_k" ] && [ -z "$_v" ] && continue
+        [ -n "$_op" ] && [ -n "$_k" ] || { rm -f "$_tx_ops" 2>/dev/null || true; return 1; }
+        case "$_op" in
+            set|add_list|del_list) printf '%s %s=%s\n' "$_op" "$_k" "$_v" >> "$_tx_ops" || { rm -f "$_tx_ops" 2>/dev/null || true; return 1; } ;;
+            delete) printf 'delete %s\n' "$_k" >> "$_tx_ops" || { rm -f "$_tx_ops" 2>/dev/null || true; return 1; } ;;
+            add|batch) printf '%s %s\n' "$_op" "$_k" >> "$_tx_ops" || { rm -f "$_tx_ops" 2>/dev/null || true; return 1; } ;;
+            *) rm -f "$_tx_ops" 2>/dev/null || true; return 1 ;;
+        esac
+    done < "$_ops_file"
+    if [ -n "$_preflight" ]; then
+        DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit "$_pkg" "$_tx_ops" "$_preflight"
+    else
+        DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit "$_pkg" "$_tx_ops"
+    fi
+    _rc=$?
+    rm -f "$_tx_ops" 2>/dev/null || true
+    [ "$_rc" -eq 3 ] && log_evt "WARN uci_tx_published_dir_fsync_err pkg=${_pkg}"
+    return "$_rc"
+}
+
+_mwan_tx_published_rc() {
+    [ "${1:-1}" -eq 0 ] || [ "${1:-1}" -eq 3 ]
+}
+
+_mwan_nft_tables_list() {
+    _NFT_TABLES_OUT=""
+    command -v nft >/dev/null 2>&1 || return 0
+    _NFT_TABLES_OUT=$(nft list tables 2>/dev/null) || return 1
+    return 0
 }
 
 with_dnsmasq_lock() {
@@ -183,9 +626,25 @@ with_dnsmasq_lock() {
     ) 8>&- 9>&-
 }
 
+_mwan_is_mesh_l2_paused() {
+    local _svc_mode=""
+    _svc_mode=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n' || true)
+    if [ "$_svc_mode" = "l2_node" ] || { [ -f /tmp/doanduy_mesh_node_paused ] && [ "$_svc_mode" != "l3_node" ]; }; then
+        return 0
+    fi
+    if [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] && [ -x "$DNSMASQ_INIT" ] && ! "$DNSMASQ_INIT" enabled >/dev/null 2>&1; then
+        return 0
+    fi
+    return 1
+}
+
 _dnsmasq_restart_and_probe_locked() {
+    local _rid="${1:-}" _sel="${2:-}"
+    if _mwan_is_mesh_l2_paused; then
+        return 2
+    fi
     "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || return 1
-    dnsmasq_probe_ready || return 1
+    dnsmasq_probe_ready "$_rid" "$_sel" || return 1
     return 0
 }
 
@@ -217,20 +676,106 @@ with_firewall_lock() {
     ) 7>&- 8>&- 9>&-
 }
 
-# Reload fw4 safely; if /var/run/fw4.state was lost by an interrupted reload,
-# bare `fw4 reload` fails forever ("does not appear to be loaded"), so heal via `fw4 start` / `fw4 restart`.
+# Reload fw4 safely WITHOUT destructive `fw4 restart`:
+# 1) Pre-check ruleset via `fw4 check`;
+# 2) Bounded retry between `fw4 reload` and `fw4 start` handles concurrent netifd reloads & missing fw4.state;
+# 3) Capture stderr on failure and verify live `inet fw4` table + state file (OpenWrt 25.12 fw4 masks nft errors behind includes).
+_fw4_kernel_gen() {
+    command -v nft >/dev/null 2>&1 || return 0
+    local _fh="" _rh=""
+    # When flowtable ft exists, track ONLY ft's handle so an input-chain include NEVER masquerades as a recreated flowtable!
+    _fh=$(nft -a list flowtable inet fw4 ft 2>/dev/null | sed -n 's/.*flowtable ft[[:space:]]*{.*# handle \([0-9][0-9]*\).*/\1/p' | head -n 1)
+    if [ -n "$_fh" ]; then
+        printf 'ft:%s\n' "$_fh"
+        return 0
+    fi
+    _rh=$(nft -a list chain inet fw4 input 2>/dev/null | grep -E 'iifname "lo" accept|ct state' | sed -n 's/.*# handle \([0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n 1)
+    [ -n "$_rh" ] || _rh=$(nft -a list chain inet fw4 input 2>/dev/null | grep -v 'chain input {' | sed -n 's/.*# handle \([0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n 1)
+    [ -n "$_rh" ] && printf 'in:%s\n' "$_rh"
+}
+
 fw4_reload_safe() {
+    local _st="${FW4_STATE_FILE:-/var/run/fw4.state}"
+    local _errf="${RUN_DIR:-/tmp/doanduy_mwan}/fw4_last.err"
+    local _try=0 _cmd="" _rc=1 _msg="" _pre_gen="" _post_gen=""
     if command -v fw4 >/dev/null 2>&1; then
-        if [ -f "$FW4_STATE_FILE" ]; then
-            fw4 reload </dev/null >/dev/null 2>&1 6>&- && return 0
+        if ! fw4 check </dev/null >/dev/null 2>"$_errf" 6>&- 8>&- 9>&-; then
+            _msg=$(head -n 2 "$_errf" 2>/dev/null | tr '\n' ' ')
+            log_evt "WARN fw4_check_err msg=${_msg:-invalid_ruleset}"
+            return 1
         fi
-        if [ ! -f "$FW4_STATE_FILE" ]; then
-            fw4 start </dev/null >/dev/null 2>&1 6>&- && return 0
-        fi
-        fw4 restart </dev/null >/dev/null 2>&1 6>&- && return 0
+        while [ "$_try" -lt 3 ]; do
+            _try=$((_try + 1))
+            _msg=""
+            _pre_gen=""
+            _post_gen=""
+            : > "$_errf" 2>/dev/null || true
+            [ "$_st" = "/var/run/fw4.state" ] && _pre_gen=$(_fw4_kernel_gen)
+            if [ -f "$_st" ]; then
+                _cmd="reload"
+                fw4 reload </dev/null >/dev/null 2>"$_errf" 6>&- 8>&- 9>&-
+                _rc=$?
+            else
+                _cmd="start"
+                fw4 start </dev/null >/dev/null 2>"$_errf" 6>&- 8>&- 9>&-
+                _rc=$?
+            fi
+            if [ "$_rc" -eq 0 ]; then
+                if [ ! -f "$_st" ]; then
+                    _msg="state_file_missing_after_${_cmd}"
+                    _rc=1
+                elif [ -s "$_errf" ] && grep -qiE '(^|[[:space:]])(Error:|Killed|Terminated|Aborted|Segmentation|failed)' "$_errf" 2>/dev/null; then
+                    # OpenWrt 25.12 fw4 runs includes after nft -f and can mask killed/failed nft apply with rc=0
+                    _msg=$(head -n 2 "$_errf" 2>/dev/null | tr '\n' ' ')
+                    _rc=1
+                elif command -v nft >/dev/null 2>&1 && [ "$_st" = "/var/run/fw4.state" ]; then
+                    _post_gen=$(_fw4_kernel_gen)
+                    if ! nft list table inet fw4 >/dev/null 2>&1; then
+                        _msg="inet_fw4_missing_after_${_cmd}"
+                        _rc=1
+                    elif [ -n "$_pre_gen" ] && { [ -z "$_post_gen" ] || [ "$_post_gen" = "$_pre_gen" ]; }; then
+                        _msg="fw4_kernel_gen_unchanged_${_pre_gen}"
+                        _rc=1
+                    else
+                        _exp_ft=""
+                        _fw4_rendered=$(fw4 print </dev/null 2>/dev/null 6>&- 8>&- 9>&- || true)
+                        if [ -n "$_fw4_rendered" ]; then
+                            if printf '%s\n' "$_fw4_rendered" | grep -qE '^[[:space:]]*flowtable[[:space:]]+ft[[:space:]]*\{'; then
+                                _exp_ft=1
+                            else
+                                _exp_ft=0
+                            fi
+                        else
+                            _exp_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
+                            is_fw4_true "$_exp_fo" && _exp_ft=1 || _exp_ft=0
+                        fi
+                        if [ "$_exp_ft" = "1" ] && ! nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                            _msg="flowtable_ft_missing_after_${_cmd}"
+                            _rc=1
+                        elif [ "$_exp_ft" = "0" ] && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                            _msg="flowtable_ft_unexpected_after_${_cmd}"
+                            _rc=1
+                        fi
+                    fi
+                fi
+                if [ "$_rc" -eq 0 ]; then
+                    rm -f "$_errf" 2>/dev/null || true
+                    return 0
+                fi
+            fi
+            [ -n "$_msg" ] || _msg=$(head -n 2 "$_errf" 2>/dev/null | tr '\n' ' ')
+            # State-file race (concurrent netifd reload recreated/removed fw4.state) -> brief retry
+            [ "$_try" -lt 3 ] && { usleep 300000 2>/dev/null || sleep 1; }
+        done
+        log_evt "WARN fw4_${_cmd}_failed rc=$_rc err=${_msg:-unknown}"
         return 1
     fi
-    /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 6>&- || /etc/init.d/firewall restart </dev/null >/dev/null 2>&1 6>&-
+    if ! /etc/init.d/firewall reload </dev/null >/dev/null 2>"$_errf" 6>&- 8>&- 9>&-; then
+        _msg=$(head -n 2 "$_errf" 2>/dev/null | tr '\n' ' ')
+        log_evt "WARN firewall_init_reload_failed err=${_msg:-unknown}"
+        return 1
+    fi
+    return 0
 }
 
 load_cfg() {
@@ -297,6 +842,8 @@ load_cfg() {
 
         v=$(uci -q get doanduy_mwan.main.bank_wan)
         is_safe_name "$v" && BANK_WAN="$v"
+
+        CONFIG_GEN=$(uci -q get doanduy_mwan.main.config_gen 2>/dev/null || true)
 
         for x in $(uci -q get doanduy_mwan.main.exclude_iface 2>/dev/null); do
             is_safe_name "$x" && EXCLUDE_IFACES="$EXCLUDE_IFACES $x"
@@ -689,24 +1236,36 @@ auto_shift_lan_if_collided() {
     [ -n "$(echo "$SUBNET_COLLISIONS" | tr -d ' ')" ] || return 1
     SUGGESTED_LAN_IP=$(pick_safe_lan_ip)
     is_lan_auto_shift_eligible || return 1
-    cur_ip=$(uci -q get network.lan.ipaddr 2>/dev/null)
+    cur_ip=$(_mwan_uci_get_committed network lan.ipaddr 2>/dev/null || uci -q get network.lan.ipaddr 2>/dev/null)
     new_ip="$SUGGESTED_LAN_IP"
     is_ipv4 "$new_ip" && [ "$new_ip" != "$cur_ip" ] || return 1
     pfx="${new_ip%.*}"
-    uci -q set "network.lan.ipaddr=${new_ip}" || return 1
-    uci -q set "network.lan.netmask=255.255.255.0" || return 1
-    if [ -n "$(uci -q get network.lan_rescue 2>/dev/null)" ]; then
-        uci -q set "network.lan_rescue.ipaddr=${pfx}.254"
-        uci -q set "network.lan_rescue.netmask=255.255.255.0"
-    fi
-    if ! uci commit network 2>/dev/null; then
-        uci revert network 2>/dev/null
+    _nops=$(mktemp /tmp/dd_mwan_netops.XXXXXX 2>/dev/null || true)
+    [ -n "$_nops" ] && [ -f "$_nops" ] || return 1
+    {
+        printf 'set|lan.ipaddr|%s\n' "$new_ip"
+        printf 'set|lan.netmask|255.255.255.0\n'
+        if [ -n "$(_mwan_uci_get_committed network lan_rescue 2>/dev/null || true)" ]; then
+            printf 'set|lan_rescue.ipaddr|%s.254\n' "$pfx"
+            printf 'set|lan_rescue.netmask|255.255.255.0\n'
+        fi
+    } > "$_nops"
+    _mwan_uci_apply_isolated network "$_nops"
+    _nrc=$?
+    rm -f "$_nops" 2>/dev/null || true
+    if ! _mwan_tx_published_rc "$_nrc"; then
         return 1
     fi
-    uci -q set "doanduy_mwan.main=mwan"
-    uci -q set "doanduy_mwan.main.managed_lan_ip=${new_ip}"
-    uci -q set "doanduy_mwan.main.lan_shifted_from=${cur_ip}"
-    uci commit doanduy_mwan 2>/dev/null || true
+    _mops=$(mktemp /tmp/dd_mwan_shiftops.XXXXXX 2>/dev/null || true)
+    if [ -n "$_mops" ] && [ -f "$_mops" ]; then
+        {
+            printf 'set|main|mwan\n'
+            printf 'set|main.managed_lan_ip|%s\n' "$new_ip"
+            printf 'set|main.lan_shifted_from|%s\n' "$cur_ip"
+        } > "$_mops"
+        _mwan_uci_apply_isolated doanduy_mwan "$_mops" 2>/dev/null || true
+        rm -f "$_mops" 2>/dev/null || true
+    fi
     cnt=$(cat "$RUN_DIR/lan_shift_count" 2>/dev/null || echo 0)
     is_uint "$cnt" || cnt=0
     echo $((cnt + 1)) > "$RUN_DIR/lan_shift_count"
@@ -862,52 +1421,58 @@ prepare_mwan_system_state() {
     rm -f "$RUN_DIR/fw_reload_needed" 2>/dev/null || true
     compute_mwan_offload_target
     _prep_mwan_fw_locked() {
-        _prev_owned=$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null || echo 0)
-        _prior_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || printf '__unset__')
-        _prior_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || printf '__unset__')
+        _prev_owned=$(_mwan_uci_get_committed doanduy_mwan main.flow_owned 2>/dev/null || echo 0)
+        _prior_sw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || printf '__unset__')
+        _prior_hw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || printf '__unset__')
         if [ "$_prev_owned" != "1" ]; then
-            _mt=$(mktemp -d /tmp/dd_mwan_uci.XXXXXX 2>/dev/null || true)
-            [ -n "$_mt" ] && [ -d "$_mt" ] || return 1
-            if ! uci -t "$_mt" -q set doanduy_mwan.main=mwan || \
-               ! uci -t "$_mt" -q set "doanduy_mwan.main.saved_flow_sw=${_prior_sw}" || \
-               ! uci -t "$_mt" -q set "doanduy_mwan.main.saved_flow_hw=${_prior_hw}" || \
-               ! uci -t "$_mt" -q set doanduy_mwan.main.flow_owned='1' || \
-               ! uci -t "$_mt" commit doanduy_mwan 2>/dev/null; then
-                rm -rf "$_mt" 2>/dev/null || true
-                log_evt "ERR offload_journal_commit_failed"
+            _mops=$(mktemp /tmp/dd_mwan_ops.XXXXXX 2>/dev/null || true)
+            [ -n "$_mops" ] && [ -f "$_mops" ] || return 1
+            {
+                printf 'set|main|mwan\n'
+                printf 'set|main.saved_flow_sw|%s\n' "$_prior_sw"
+                printf 'set|main.saved_flow_hw|%s\n' "$_prior_hw"
+                printf 'set|main.flow_owned|1\n'
+            } > "$_mops"
+            _mwan_uci_apply_isolated doanduy_mwan "$_mops"
+            _mrc=$?
+            rm -f "$_mops" 2>/dev/null || true
+            if ! _mwan_tx_published_rc "$_mrc"; then
+                log_evt "ERR offload_journal_commit_failed rc=${_mrc}"
                 return 1
             fi
-            rm -rf "$_mt" 2>/dev/null || true
         fi
         eff_sw=0; [ "$_prior_sw" != "__unset__" ] && is_fw4_true "$_prior_sw" && eff_sw=1
         eff_hw=0; [ "$_prior_hw" != "__unset__" ] && is_fw4_true "$_prior_hw" && eff_hw=1
         if [ "$eff_sw" != "$TARGET_FLOW_SW" ] || [ "$eff_hw" != "$TARGET_FLOW_HW" ]; then
-            _ft=$(mktemp -d /tmp/dd_mwan_fw.XXXXXX 2>/dev/null || true)
-            [ -n "$_ft" ] && [ -d "$_ft" ] || return 1
-            if ! uci -t "$_ft" -q set "firewall.@defaults[0].flow_offloading=${TARGET_FLOW_SW}" || \
-               ! uci -t "$_ft" -q set "firewall.@defaults[0].flow_offloading_hw=${TARGET_FLOW_HW}" || \
-               ! uci -t "$_ft" commit firewall 2>/dev/null; then
-                rm -rf "$_ft" 2>/dev/null || true
-                log_evt "ERR firewall_offload_commit_failed"
+            _fops=$(mktemp /tmp/dd_mwan_fwops.XXXXXX 2>/dev/null || true)
+            [ -n "$_fops" ] && [ -f "$_fops" ] || return 1
+            {
+                printf 'set|@defaults[0].flow_offloading|%s\n' "$TARGET_FLOW_SW"
+                printf 'set|@defaults[0].flow_offloading_hw|%s\n' "$TARGET_FLOW_HW"
+            } > "$_fops"
+            _mwan_uci_apply_isolated firewall "$_fops"
+            _frc=$?
+            rm -f "$_fops" 2>/dev/null || true
+            if ! _mwan_tx_published_rc "$_frc"; then
+                log_evt "ERR firewall_offload_commit_failed rc=${_frc}"
                 return 1
             fi
-            rm -rf "$_ft" 2>/dev/null || true
             if ! fw4_reload_safe; then
-                # Reload failed after commit -> restore exact snapshotted prior offload options and recommit/reload
-                _rb=$(mktemp -d /tmp/dd_mwan_fw_rb.XXXXXX 2>/dev/null || true)
-                if [ -n "$_rb" ] && [ -d "$_rb" ]; then
+                # Reload failed after commit -> restore exact snapshotted prior offload options via CAS-rebase isolated UCI helper!
+                _rbops=$(mktemp /tmp/dd_mwan_fwrb.XXXXXX 2>/dev/null || true)
+                if [ -n "$_rbops" ] && [ -f "$_rbops" ]; then
                     if [ "$_prior_sw" = "__unset__" ]; then
-                        uci -t "$_rb" -q delete firewall.@defaults[0].flow_offloading 2>/dev/null || true
+                        printf 'delete|@defaults[0].flow_offloading|\n' >> "$_rbops"
                     else
-                        uci -t "$_rb" -q set "firewall.@defaults[0].flow_offloading=${_prior_sw}" 2>/dev/null || true
+                        printf 'set|@defaults[0].flow_offloading|%s\n' "$_prior_sw" >> "$_rbops"
                     fi
                     if [ "$_prior_hw" = "__unset__" ]; then
-                        uci -t "$_rb" -q delete firewall.@defaults[0].flow_offloading_hw 2>/dev/null || true
+                        printf 'delete|@defaults[0].flow_offloading_hw|\n' >> "$_rbops"
                     else
-                        uci -t "$_rb" -q set "firewall.@defaults[0].flow_offloading_hw=${_prior_hw}" 2>/dev/null || true
+                        printf 'set|@defaults[0].flow_offloading_hw|%s\n' "$_prior_hw" >> "$_rbops"
                     fi
-                    uci -t "$_rb" commit firewall 2>/dev/null || true
-                    rm -rf "$_rb" 2>/dev/null || true
+                    _mwan_uci_apply_isolated firewall "$_rbops" 2>/dev/null || true
+                    rm -f "$_rbops" 2>/dev/null || true
                     fw4_reload_safe || true
                 fi
                 log_evt "ERR firewall_offload_reload_failed (prior_options_restored)"
@@ -978,31 +1543,44 @@ ensure_wan_ifaces_in_zone() {
             case " $owned_now " in
                 *" $iface "*) ;;
                 *)
-                    _mz=$(mktemp -d /tmp/dd_mwan_z.XXXXXX 2>/dev/null || true)
-                    if [ -z "$_mz" ] || ! uci -t "$_mz" -q set doanduy_mwan.main=mwan || \
-                       ! uci -t "$_mz" -q add_list "doanduy_mwan.main.owned_wan_zone_iface=${iface}" || \
-                       ! uci -t "$_mz" -q set doanduy_mwan.main.fw_reload_pending='1' || \
-                       ! uci -t "$_mz" commit doanduy_mwan 2>/dev/null; then
-                        rm -rf "$_mz" 2>/dev/null || true
+                    _mz=$(mktemp /tmp/dd_mwan_zops.XXXXXX 2>/dev/null || true)
+                    if [ -n "$_mz" ] && [ -f "$_mz" ]; then
+                        {
+                            printf 'set|main|mwan\n'
+                            printf 'add_list|main.owned_wan_zone_iface|%s\n' "$iface"
+                            printf 'set|main.fw_reload_pending|1\n'
+                        } > "$_mz"
+                    fi
+                    _zrc=1
+                    if [ -n "$_mz" ] && [ -f "$_mz" ]; then
+                        _mwan_uci_apply_isolated doanduy_mwan "$_mz"
+                        _zrc=$?
+                    fi
+                    rm -f "$_mz" 2>/dev/null || true
+                    if ! _mwan_tx_published_rc "$_zrc"; then
                         echo "1" > "$RUN_DIR/wan_zone_fail_${iface}"
-                        log_evt "ERR wan_zone_journal_commit_failed iface=$iface"
+                        log_evt "ERR wan_zone_journal_commit_failed iface=$iface rc=${_zrc}"
                         continue
                     fi
-                    rm -rf "$_mz" 2>/dev/null || true
                     owned_now="$owned_now $iface"
                     ;;
             esac
-            _fz=$(mktemp -d /tmp/dd_fw_z.XXXXXX 2>/dev/null || true)
-            if [ -n "$_fz" ] && uci -t "$_fz" -q add_list "firewall.@zone[${wan_zi}].network=${iface}" && uci -t "$_fz" commit firewall 2>/dev/null; then
-                rm -rf "$_fz" 2>/dev/null || true
+            _fz=$(mktemp /tmp/dd_fw_zops.XXXXXX 2>/dev/null || true)
+            _fzrc=1
+            if [ -n "$_fz" ] && [ -f "$_fz" ]; then
+                printf 'add_list|@zone[%s].network|%s\n' "$wan_zi" "$iface" > "$_fz"
+                _mwan_uci_apply_isolated firewall "$_fz"
+                _fzrc=$?
+            fi
+            rm -f "$_fz" 2>/dev/null || true
+            if _mwan_tx_published_rc "$_fzrc"; then
                 rm -f "$RUN_DIR/wan_zone_fail_${iface}" 2>/dev/null || true
                 all_zone_nets="$all_zone_nets $iface"
                 fw_need_reload=1
                 log_evt "fw_wan_zone_attached iface=$iface dev=$dev"
             else
-                rm -rf "$_fz" 2>/dev/null || true
                 echo "1" > "$RUN_DIR/wan_zone_fail_${iface}"
-                log_evt "ERR fw_wan_zone_commit_failed iface=$iface (excluded_from_routing)"
+                log_evt "ERR fw_wan_zone_commit_failed iface=$iface rc=${_fzrc} (excluded_from_routing)"
             fi
         done <<EOF_FWZ
 $WAN_LIST
@@ -1011,11 +1589,19 @@ EOF_FWZ
             if [ "$defer_reload" = "1" ]; then
                 echo "1" > "$RUN_DIR/fw_zone_reload_needed"
             elif fw4_reload_safe; then
-                uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
-                uci commit doanduy_mwan 2>/dev/null || true
+                _mp=$(mktemp /tmp/dd_mwan_fwp.XXXXXX 2>/dev/null || true)
+                if [ -n "$_mp" ] && [ -f "$_mp" ]; then
+                    printf 'delete|main.fw_reload_pending|\n' > "$_mp"
+                    _mwan_uci_apply_isolated doanduy_mwan "$_mp" 2>/dev/null || true
+                    rm -f "$_mp" 2>/dev/null || true
+                fi
             else
-                uci -q set doanduy_mwan.main.fw_reload_pending='1' 2>/dev/null || true
-                uci commit doanduy_mwan 2>/dev/null || true
+                _mp=$(mktemp /tmp/dd_mwan_fwp.XXXXXX 2>/dev/null || true)
+                if [ -n "$_mp" ] && [ -f "$_mp" ]; then
+                    printf 'set|main.fw_reload_pending|1\n' > "$_mp"
+                    _mwan_uci_apply_isolated doanduy_mwan "$_mp" 2>/dev/null || true
+                    rm -f "$_mp" 2>/dev/null || true
+                fi
                 log_evt "WARN fw_wan_zone_reload_retry_pending"
             fi
         fi
@@ -1030,26 +1616,26 @@ restore_mwan_system_state() {
     _restore_mwan_fw_locked() {
         fw_touched=0
         restore_ok=1
-        owned_ifaces=$(uci -q get doanduy_mwan.main.owned_wan_zone_iface 2>/dev/null || true)
-        flow_owned=$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null || true)
-        fw_pending=$(uci -q get doanduy_mwan.main.fw_reload_pending 2>/dev/null || true)
+        owned_ifaces=$(_mwan_uci_get_committed doanduy_mwan main.owned_wan_zone_iface 2>/dev/null || true)
+        flow_owned=$(_mwan_uci_get_committed doanduy_mwan main.flow_owned 2>/dev/null || true)
+        fw_pending=$(_mwan_uci_get_committed doanduy_mwan main.fw_reload_pending 2>/dev/null || true)
         [ -n "$owned_ifaces" ] || [ "$flow_owned" = "1" ] || [ "$fw_pending" = "1" ] || return 0
 
-        _rt=$(mktemp -d /tmp/dd_mwan_rest.XXXXXX 2>/dev/null || true)
-        [ -n "$_rt" ] && [ -d "$_rt" ] || return 1
+        _rt=$(mktemp /tmp/dd_mwan_restops.XXXXXX 2>/dev/null || true)
+        [ -n "$_rt" ] && [ -f "$_rt" ] || return 1
 
         if [ -n "$owned_ifaces" ]; then
             zi=0
             while [ "$zi" -lt 16 ]; do
-                zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null || true)
+                zn=$(_mwan_uci_get_committed firewall "@zone[${zi}].name" 2>/dev/null || true)
                 [ -z "$zn" ] && break
                 if [ "$zn" = "wan" ]; then
-                    cur_wnets=$(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null || true)
+                    cur_wnets=$(_mwan_uci_get_committed firewall "@zone[${zi}].network" 2>/dev/null || true)
                     for oif in $owned_ifaces; do
                         is_safe_name "$oif" || continue
                         case " $cur_wnets " in
                             *" $oif "*)
-                                uci -t "$_rt" -q del_list "firewall.@zone[${zi}].network=${oif}" || restore_ok=0
+                                printf 'del_list|@zone[%s].network|%s\n' "$zi" "$oif" >> "$_rt"
                                 fw_touched=1
                                 ;;
                         esac
@@ -1060,51 +1646,66 @@ restore_mwan_system_state() {
             done
         fi
         if [ "$flow_owned" = "1" ]; then
-            sw=$(uci -q get doanduy_mwan.main.saved_flow_sw 2>/dev/null || true)
-            hw=$(uci -q get doanduy_mwan.main.saved_flow_hw 2>/dev/null || true)
-            cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || true)
-            cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || true)
+            sw=$(_mwan_uci_get_committed doanduy_mwan main.saved_flow_sw 2>/dev/null || true)
+            hw=$(_mwan_uci_get_committed doanduy_mwan main.saved_flow_hw 2>/dev/null || true)
+            cur_sw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || true)
+            cur_hw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || true)
             if [ "$sw" = "__unset__" ]; then
                 if [ -n "$cur_sw" ]; then
-                    uci -t "$_rt" -q delete firewall.@defaults[0].flow_offloading || restore_ok=0
+                    printf 'delete|@defaults[0].flow_offloading|\n' >> "$_rt"
                     fw_touched=1
                 fi
             elif [ -n "$sw" ] && [ "$cur_sw" != "$sw" ]; then
-                uci -t "$_rt" -q set "firewall.@defaults[0].flow_offloading=${sw}" || restore_ok=0
+                printf 'set|@defaults[0].flow_offloading|%s\n' "$sw" >> "$_rt"
                 fw_touched=1
             fi
             if [ "$hw" = "__unset__" ]; then
                 if [ -n "$cur_hw" ]; then
-                    uci -t "$_rt" -q delete firewall.@defaults[0].flow_offloading_hw || restore_ok=0
+                    printf 'delete|@defaults[0].flow_offloading_hw|\n' >> "$_rt"
                     fw_touched=1
                 fi
             elif [ -n "$hw" ] && [ "$cur_hw" != "$hw" ]; then
-                uci -t "$_rt" -q set "firewall.@defaults[0].flow_offloading_hw=${hw}" || restore_ok=0
+                printf 'set|@defaults[0].flow_offloading_hw|%s\n' "$hw" >> "$_rt"
                 fw_touched=1
             fi
         fi
 
         if [ "$restore_ok" = "1" ] && { [ "$fw_touched" = "1" ] || [ "$fw_pending" = "1" ]; }; then
-            uci -q set doanduy_mwan.main.fw_reload_pending='1' 2>/dev/null || true
-            uci commit doanduy_mwan 2>/dev/null || true
-            if ! uci -t "$_rt" commit firewall 2>/dev/null; then
+            _mp=$(mktemp /tmp/dd_mwan_pend.XXXXXX 2>/dev/null || true)
+            if [ -n "$_mp" ] && [ -f "$_mp" ]; then
+                printf 'set|main.fw_reload_pending|1\n' > "$_mp"
+                _mwan_uci_apply_isolated doanduy_mwan "$_mp" 2>/dev/null || true
+                rm -f "$_mp" 2>/dev/null || true
+            fi
+            _rfrc=0
+            if [ "$fw_touched" = "1" ]; then
+                _mwan_uci_apply_isolated firewall "$_rt"
+                _rfrc=$?
+            fi
+            if [ "$fw_touched" = "1" ] && ! _mwan_tx_published_rc "$_rfrc"; then
                 restore_ok=0
-                log_evt "ERR restore_firewall_commit_failed"
+                log_evt "ERR restore_firewall_commit_failed rc=${_rfrc}"
             elif ! fw4_reload_safe; then
                 restore_ok=0
                 log_evt "ERR restore_firewall_reload_failed"
             fi
         fi
-        rm -rf "$_rt" 2>/dev/null || true
+        rm -f "$_rt" 2>/dev/null || true
 
         # Clear recovery journal ONLY after firewall restore commit & reload both succeed!
         if [ "$restore_ok" = "1" ]; then
-            uci -q delete doanduy_mwan.main.owned_wan_zone_iface 2>/dev/null || true
-            uci -q delete doanduy_mwan.main.flow_owned 2>/dev/null || true
-            uci -q delete doanduy_mwan.main.saved_flow_sw 2>/dev/null || true
-            uci -q delete doanduy_mwan.main.saved_flow_hw 2>/dev/null || true
-            uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
-            uci commit doanduy_mwan 2>/dev/null || true
+            _mc=$(mktemp /tmp/dd_mwan_clr.XXXXXX 2>/dev/null || true)
+            if [ -n "$_mc" ] && [ -f "$_mc" ]; then
+                {
+                    printf 'delete|main.owned_wan_zone_iface|\n'
+                    printf 'delete|main.flow_owned|\n'
+                    printf 'delete|main.saved_flow_sw|\n'
+                    printf 'delete|main.saved_flow_hw|\n'
+                    printf 'delete|main.fw_reload_pending|\n'
+                } > "$_mc"
+                _mwan_uci_apply_isolated doanduy_mwan "$_mc" 2>/dev/null || true
+                rm -f "$_mc" 2>/dev/null || true
+            fi
             [ "$fw_touched" = "1" ] && log_evt "mwan_system_state_restored"
             return 0
         fi
@@ -1300,7 +1901,12 @@ check_mwan_sta_watchdog() {
             if [ -f "$RUN_DIR/sta_auto_dis_${sec}" ]; then
                 read_val "$RUN_DIR/sta_auto_dis_${sec}" "0"; dis_ts="$_rv"
                 if is_uint "$dis_ts" && [ $((now_sw - dis_ts)) -ge 180 ]; then
-                    uci -q set "wireless.${sec}.disabled=0" && uci commit wireless 2>/dev/null || true
+                    _wops=$(mktemp /tmp/dd_mwan_wops.XXXXXX 2>/dev/null || true)
+                    if [ -n "$_wops" ] && [ -f "$_wops" ]; then
+                        printf 'set|%s.disabled|0\n' "$sec" > "$_wops"
+                        _mwan_uci_apply_isolated wireless "$_wops" 2>/dev/null || true
+                        rm -f "$_wops" 2>/dev/null || true
+                    fi
                     rm -f "$RUN_DIR/sta_auto_dis_${sec}"
                     reloaded_sta=1
                     log_evt "sta_watchdog_retry sec=$sec radio=$sdev after_180s"
@@ -1321,7 +1927,12 @@ check_mwan_sta_watchdog() {
             read_val "$RUN_DIR/sta_down_${sec}" "0"; s0="$_rv"
             is_uint "$s0" && [ "$s0" -gt 0 ] || { echo "$now_sw" > "$RUN_DIR/sta_down_${sec}"; s0="$now_sw"; }
             if [ $((now_sw - s0)) -ge 35 ]; then
-                uci -q set "wireless.${sec}.disabled=1" && uci commit wireless 2>/dev/null || true
+                _wops=$(mktemp /tmp/dd_mwan_wops.XXXXXX 2>/dev/null || true)
+                if [ -n "$_wops" ] && [ -f "$_wops" ]; then
+                    printf 'set|%s.disabled|1\n' "$sec" > "$_wops"
+                    _mwan_uci_apply_isolated wireless "$_wops" 2>/dev/null || true
+                    rm -f "$_wops" 2>/dev/null || true
+                fi
                 rm -f "$RUN_DIR/sta_down_${sec}"
                 echo "$now_sw" > "$RUN_DIR/sta_auto_dis_${sec}"
                 reloaded_sta=1
@@ -1497,9 +2108,22 @@ discover_wans() {
     ensure_run_dir
     WAN_LIST=""
     SUBNET_COLLISIONS=""
+    WAN_DISCOVERY_OK=0
     seen_devs=""
 
-    all_ifaces=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e '@.interface[*].interface' 2>/dev/null)
+    _ubus_dump=$(ubus call network.interface dump 2>/dev/null) || {
+        log_evt "WARN wan_discovery_ubus_dump_failed"
+        return 1
+    }
+    [ -n "$_ubus_dump" ] || {
+        log_evt "WARN wan_discovery_ubus_dump_empty"
+        return 1
+    }
+    all_ifaces=$(printf '%s' "$_ubus_dump" | jsonfilter -e '@.interface[*].interface' 2>/dev/null) || {
+        log_evt "WARN wan_discovery_jsonfilter_failed"
+        return 1
+    }
+    WAN_DISCOVERY_OK=1
     ordered=""
     for i in $all_ifaces; do
         case "$i" in wan|wan[0-9]*|wan_*) ordered="$ordered $i" ;; esac
@@ -1632,46 +2256,649 @@ discover_wans() {
     WAN_LIST=$(printf '%s' "$WAN_LIST" | sort -t'|' -k1,1n)
 }
 
-remove_owned_rules() {
-    ip rule del prio 5279 2>/dev/null || true
-    ip rule del prio 5298 2>/dev/null || true
-    [ -f "$OWNED_RULES" ] || return 0
-    while IFS='|' read -r prio typ val tbl; do
-        [ -z "$prio" ] && continue
-        c=0
-        while ip rule del prio "$prio" "$typ" "$val" lookup "$tbl" 2>/dev/null; do
-            c=$((c + 1)); [ "$c" -ge 8 ] && break
-        done
-    done < "$OWNED_RULES"
-    rm -f "$OWNED_RULES"
+_parse_uint_any_base() {
+    local _raw="$1" _rest="" _dec=""
+    [ -n "$_raw" ] || return 1
+    case "$_raw" in
+        0[xX]?*)
+            _rest="${_raw#??}"
+            case "$_rest" in *[!0-9a-fA-F]*) return 1 ;; esac
+            _dec=$(( _raw )) 2>/dev/null || return 1
+            ;;
+        0?*)
+            _rest="${_raw#0}"
+            case "$_rest" in *[!0-7]*) return 1 ;; esac
+            _dec=$(( _raw )) 2>/dev/null || return 1
+            ;;
+        *[!0-9]*)
+            return 1
+            ;;
+        *)
+            _dec=$(( _raw )) 2>/dev/null || return 1
+            ;;
+    esac
+    printf '%s\n' "$_dec"
 }
 
-# Strict ownership check: NEVER adopt a pre-existing foreign rule AND detect mid-run rule replacement!
-ensure_owned_rule() {
-    prio="$1"; typ="$2"; val="$3"; tbl="$4"
-    entry="${prio}|${typ}|${val}|${tbl}"
-    already_owned=0
-    [ -f "$OWNED_RULES" ] && grep -Fqx "$entry" "$OWNED_RULES" 2>/dev/null && already_owned=1
-    cur_line=$(ip rule show prio "$prio" 2>/dev/null | head -n1)
-    if [ -n "$cur_line" ]; then
-        norm_val=$(echo "$val" | sed 's/0x0\([0-9a-f]\)/0x\1/g')
-        matches_ours=0
-        if echo "$cur_line" | grep -Fq "lookup $tbl" && \
-           { echo "$cur_line" | grep -Fq "$val" || echo "$cur_line" | grep -Fq "$norm_val"; }; then
-            matches_ours=1
-        fi
-        if [ "$already_owned" = "1" ] && [ "$matches_ours" = "1" ]; then
+_parse_rt_id_101_114() {
+    local _dec=""
+    _dec=$(_parse_uint_any_base "$1") || return 1
+    [ "$_dec" -ge 101 ] && [ "$_dec" -le 114 ] && { printf '%s\n' "$_dec"; return 0; }
+    return 1
+}
+
+_rt_table_token_to_any_num() {
+    local _tok="$1" _f="" _raw="" _dec=""
+    [ -n "$_tok" ] || return 1
+    _dec=$(_parse_uint_any_base "$_tok") && { printf '%s\n' "$_dec"; return 0; }
+    case "$_tok" in
+        unspec) printf '0\n'; return 0 ;;
+        compat) printf '252\n'; return 0 ;;
+        default) printf '253\n'; return 0 ;;
+        main) printf '254\n'; return 0 ;;
+        local) printf '255\n'; return 0 ;;
+    esac
+    for _f in /etc/iproute2/rt_tables /etc/iproute2/rt_tables.d/*.conf /usr/share/iproute2/rt_tables /usr/share/iproute2/rt_tables.d/*.conf; do
+        [ -r "$_f" ] || continue
+        _raw=$(awk -v name="$_tok" '!/^[[:space:]]*#/ && NF>=2 && $2==name {print $1; exit}' "$_f" 2>/dev/null)
+        if _dec=$(_parse_uint_any_base "$_raw"); then
+            printf '%s\n' "$_dec"
             return 0
         fi
-        # If our owned rule was replaced mid-run by a foreign rule, drop it from OWNED_RULES so stop never deletes the foreign rule!
-        if [ "$already_owned" = "1" ] && [ "$matches_ours" = "0" ] && [ -f "$OWNED_RULES" ]; then
-            grep -Fvx "$entry" "$OWNED_RULES" > "${OWNED_RULES}.tmp" 2>/dev/null || true
+    done
+    return 1
+}
+
+_rt_table_token_to_num() {
+    local _dec=""
+    _dec=$(_rt_table_token_to_any_num "$1") || return 1
+    [ "$_dec" -ge 101 ] && [ "$_dec" -le 114 ] && { printf '%s\n' "$_dec"; return 0; }
+    return 1
+}
+
+_rt_proto_token_to_num() {
+    local _tok="$1" _f="" _raw="" _dec=""
+    [ -n "$_tok" ] || return 1
+    _dec=$(_parse_uint_any_base "$_tok") && { printf '%s\n' "$_dec"; return 0; }
+    case "$_tok" in
+        unspec) printf '0\n'; return 0 ;;
+        redirect) printf '1\n'; return 0 ;;
+        kernel) printf '2\n'; return 0 ;;
+        boot) printf '3\n'; return 0 ;;
+        static) printf '4\n'; return 0 ;;
+        ra) printf '9\n'; return 0 ;;
+        mrt) printf '10\n'; return 0 ;;
+        zebra) printf '11\n'; return 0 ;;
+        bird) printf '12\n'; return 0 ;;
+        dnrouted) printf '13\n'; return 0 ;;
+        xorp) printf '14\n'; return 0 ;;
+        ntk) printf '15\n'; return 0 ;;
+        dhcp) printf '16\n'; return 0 ;;
+        mrouted) printf '17\n'; return 0 ;;
+        keepalived) printf '18\n'; return 0 ;;
+        babel) printf '42\n'; return 0 ;;
+        openr) printf '99\n'; return 0 ;;
+        bgp) printf '186\n'; return 0 ;;
+        isis) printf '187\n'; return 0 ;;
+        ospf) printf '188\n'; return 0 ;;
+        rip) printf '189\n'; return 0 ;;
+        eigrp) printf '192\n'; return 0 ;;
+    esac
+    for _f in /etc/iproute2/rt_protos /etc/iproute2/rt_protos.d/*.conf /usr/share/iproute2/rt_protos /usr/share/iproute2/rt_protos.d/*.conf; do
+        [ -r "$_f" ] || continue
+        _raw=$(awk -v name="$_tok" '!/^[[:space:]]*#/ && NF>=2 && $2==name {print $1; exit}' "$_f" 2>/dev/null)
+        if _dec=$(_parse_uint_any_base "$_raw"); then
+            printf '%s\n' "$_dec"
+            return 0
+        fi
+    done
+    return 1
+}
+
+_ro_line_proto_num() {
+    local _line="$1" _ptok="" _pnum=""
+    _ptok=$(printf '%s\n' "$_line" | sed -nE 's/.*(^|[[:space:]])proto(col)?[[:space:]]+([^[:space:]]+).*/\3/p')
+    if [ -z "$_ptok" ]; then
+        printf 'none\n'
+        return 1
+    fi
+    if _pnum=$(_rt_proto_token_to_num "$_ptok"); then
+        printf '%s\n' "$_pnum"
+        return 0
+    fi
+    printf 'unknown\n'
+    return 1
+}
+
+_ip_rule_dump_prio() {
+    local _rp="$1" _out=""
+    _RO_DUMP_OUT=""
+    _RO_DUMP_DETAILED=0
+    if _out=$(ip -d -N rule show prio "$_rp" 2>/dev/null); then
+        _RO_DUMP_OUT="$_out"
+        _RO_DUMP_DETAILED=1
+        return 0
+    fi
+    if _out=$(ip -d rule show prio "$_rp" 2>/dev/null); then
+        _RO_DUMP_OUT="$_out"
+        _RO_DUMP_DETAILED=1
+        return 0
+    fi
+    if _out=$(ip rule show prio "$_rp" 2>/dev/null); then
+        _RO_DUMP_OUT="$_out"
+        _RO_DUMP_DETAILED=0
+        return 0
+    fi
+    return 1
+}
+
+_ro_rule_line_extract_5298_tbl() {
+    local _line="$1" _pnum="" _norm="" _tok=""
+    [ -n "$_line" ] || return 1
+    # Require explicit protocol identity: ONLY proto 199 (owned) or proto 0 (RTPROT_UNSPEC legacy); NEVER proto 2/kernel or missing/ambiguous proto!
+    _pnum=$(_ro_line_proto_num "$_line" || true)
+    case "$_pnum" in
+        199|0) ;;
+        *) return 1 ;;
+    esac
+    _norm=$(printf '%s\n' "$_line" | sed -E 's/^[[:space:]]*[0-9]+:[[:space:]]*//; s/[[:space:]]+/ /g; s/[[:space:]]+$//; s/(^| )proto(col)? [^ ]+( |$)/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//')
+    _tok=$(printf '%s\n' "$_norm" | sed -nE 's/^from all (iif lo fwmark (0|0x0)\/0x0?f000000|fwmark (0|0x0)\/0x0?f000000 iif lo) lookup ([^[:space:]]+)$/\4/p')
+    [ -n "$_tok" ] || return 1
+    _rt_table_token_to_num "$_tok"
+}
+
+_ro_rule_line_matches_target() {
+    local _rp="$1" _line="$2" _want_tbl="${3:-}" _pnum="" _norm="" _tok="" _tnum=""
+    [ -n "$_line" ] || return 1
+    _pnum=$(_ro_line_proto_num "$_line" || true)
+    case "$_pnum" in
+        199|0) ;;
+        *) return 1 ;;
+    esac
+    _norm=$(printf '%s\n' "$_line" | sed -E 's/^[[:space:]]*[0-9]+:[[:space:]]*//; s/[[:space:]]+/ /g; s/[[:space:]]+$//; s/(^| )proto(col)? [^ ]+( |$)/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//')
+    case "$_rp" in
+        5279)
+            _tok=$(printf '%s\n' "$_norm" | sed -nE 's/^from all iif lo (lookup ([^[:space:]]+) suppress_prefixlength 0|suppress_prefixlength 0 lookup ([^[:space:]]+))$/\2\3/p')
+            [ -n "$_tok" ] || return 1
+            _tnum=$(_rt_table_token_to_any_num "$_tok" || true)
+            [ "$_tnum" = "254" ] && return 0
+            return 1
+            ;;
+        5298)
+            _tnum=$(_ro_rule_line_extract_5298_tbl "$_line" || true)
+            [ -n "$_tnum" ] || return 1
+            [ -z "$_want_tbl" ] || [ "$_tnum" = "$_want_tbl" ] || return 1
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+_ro_rule_line_matches_ours() {
+    _ro_rule_line_matches_target "$1" "$2" ""
+}
+
+_ro_lines_match_ours() {
+    local _rp="$1" _lines="$2" _want_tbl="${3:-}" _line=""
+    [ -n "$_lines" ] || return 1
+    while IFS= read -r _line; do
+        _ro_rule_line_matches_target "$_rp" "$_line" "$_want_tbl" && return 0
+    done <<EOF_RLM
+$_lines
+EOF_RLM
+    return 1
+}
+
+_ro_lines_have_proto199() {
+    local _rp="$1" _lines="$2" _want_tbl="${3:-}" _line="" _pnum=""
+    [ -n "$_lines" ] || return 1
+    while IFS= read -r _line; do
+        _pnum=$(_ro_line_proto_num "$_line" || true)
+        if [ "$_pnum" = "199" ] && _ro_rule_line_matches_target "$_rp" "$_line" "$_want_tbl"; then
+            return 0
+        fi
+    done <<EOF_RLP
+$_lines
+EOF_RLP
+    return 1
+}
+
+_ro_lines_have_proto0() {
+    local _rp="$1" _lines="$2" _want_tbl="${3:-}" _line="" _pnum=""
+    [ -n "$_lines" ] || return 1
+    while IFS= read -r _line; do
+        _pnum=$(_ro_line_proto_num "$_line" || true)
+        if [ "$_pnum" = "0" ] && _ro_rule_line_matches_target "$_rp" "$_line" "$_want_tbl"; then
+            return 0
+        fi
+    done <<EOF_RL0
+$_lines
+EOF_RL0
+    return 1
+}
+
+_ro_rule_matches_ours() {
+    local _rp="$1"
+    _ip_rule_dump_prio "$_rp" || return 1
+    _ro_lines_match_ours "$_rp" "$_RO_DUMP_OUT" ""
+}
+
+_ro_rule_has_proto199() {
+    local _rp="$1"
+    _ip_rule_dump_prio "$_rp" || return 1
+    _ro_lines_have_proto199 "$_rp" "$_RO_DUMP_OUT" ""
+}
+
+# Per Linux fib_rules.c:393, `ip rule del` deletes the FIRST rule at that priority whose fields match the supplied subset.
+# For target table `_want_tbl` and desired protocol (`_want_proto199=1` -> proto 199, `0` -> untagged proto 0):
+# Scan kernel order until we hit our exact (target table + exact proto) rule; refuse if ANY earlier non-matching rule could match the same delete selector!
+_ro_foreign_precedes_ours() {
+    local _rp="$1" _lines="$2" _want_proto199="${3:-0}" _want_tbl="${4:-}" _line="" _pnum="" _ltok="" _ltnum=""
+    while IFS= read -r _line; do
+        [ -n "$_line" ] || continue
+        _pnum=$(_ro_line_proto_num "$_line" || true)
+        if _ro_rule_line_matches_target "$_rp" "$_line" "$_want_tbl"; then
+            if [ "$_want_proto199" = "1" ] && [ "$_pnum" = "199" ]; then
+                return 1
+            elif [ "$_want_proto199" = "0" ] && [ "$_pnum" = "0" ]; then
+                return 1
+            fi
+            # Same exact target table with a different protocol (e.g. proto 199 or proto 2 ahead of proto 0): unsafe for untagged delete!
+            [ "$_want_proto199" = "0" ] && return 0
+        else
+            if [ "$_want_proto199" = "1" ]; then
+                if [ "$_pnum" = "199" ]; then
+                    if [ -z "$_want_tbl" ]; then
+                        return 0
+                    fi
+                    _ltok=$(printf '%s\n' "$_line" | sed -nE 's/.*lookup[[:space:]]+([^[:space:]]+).*/\1/p')
+                    _ltnum=$(_rt_table_token_to_any_num "$_ltok" 2>/dev/null || printf 'unknown')
+                    if [ "$_ltnum" = "$_want_tbl" ] || [ "$_ltnum" = "unknown" ]; then
+                        return 0
+                    fi
+                fi
+            else
+                if [ -z "$_want_tbl" ]; then
+                    return 0
+                fi
+                _ltok=$(printf '%s\n' "$_line" | sed -nE 's/.*lookup[[:space:]]+([^[:space:]]+).*/\1/p')
+                _ltnum=$(_rt_table_token_to_any_num "$_ltok" 2>/dev/null || printf 'unknown')
+                if [ "$_ltnum" = "$_want_tbl" ] || [ "$_ltnum" = "unknown" ]; then
+                    return 0
+                fi
+            fi
+        fi
+    done <<EOF_FPO
+$_lines
+EOF_FPO
+    return 1
+}
+
+# Delete ONLY individual rule lines matching our exact selector, exact table, & explicit protocol (199 or RTPROT_UNSPEC 0; NEVER foreign proto or ambiguous legacy delete!)
+# Re-dumps via _ip_rule_dump_prio after every delete and returns nonzero if ANY matching rule survives!
+_delete_matching_ro_rules() {
+    local _rp="$1" _lines="" _line="" _tbl="" _pnum="" _iter=0 _did_del=0 _blocked=0 _still=0
+    while [ "$_iter" -lt 8 ]; do
+        _iter=$((_iter + 1))
+        _ip_rule_dump_prio "$_rp" || return 1
+        _lines="$_RO_DUMP_OUT"
+        [ -n "$_lines" ] || return 0
+        _did_del=0
+        _blocked=0
+        _still=0
+        while IFS= read -r _line; do
+            [ -n "$_line" ] || continue
+            _pnum=$(_ro_line_proto_num "$_line" || true)
+            case "$_rp" in
+                5279)
+                    if _ro_rule_line_matches_target 5279 "$_line" 254; then
+                        _still=1
+                        if [ "$_pnum" = "199" ]; then
+                            if _ro_foreign_precedes_ours 5279 "$_lines" 1 254; then
+                                _blocked=1
+                            elif ip rule del prio 5279 proto 199 from all iif lo lookup main suppress_prefixlength 0 2>/dev/null; then
+                                _did_del=1
+                                break
+                            else
+                                _blocked=1
+                            fi
+                        elif [ "$_pnum" = "0" ]; then
+                            if _ro_foreign_precedes_ours 5279 "$_lines" 0 254; then
+                                _blocked=1
+                            elif ip rule del prio 5279 from all iif lo lookup main suppress_prefixlength 0 2>/dev/null; then
+                                _did_del=1
+                                break
+                            else
+                                _blocked=1
+                            fi
+                        fi
+                    fi
+                    ;;
+                5298)
+                    _tbl=$(_ro_rule_line_extract_5298_tbl "$_line" || true)
+                    if [ -n "$_tbl" ]; then
+                        _still=1
+                        if [ "$_pnum" = "199" ]; then
+                            if _ro_foreign_precedes_ours 5298 "$_lines" 1 "$_tbl"; then
+                                _blocked=1
+                            elif ip rule del prio 5298 proto 199 from all iif lo fwmark 0/0x0f000000 lookup "$_tbl" 2>/dev/null; then
+                                _did_del=1
+                                break
+                            else
+                                _blocked=1
+                            fi
+                        elif [ "$_pnum" = "0" ]; then
+                            if _ro_foreign_precedes_ours 5298 "$_lines" 0 "$_tbl"; then
+                                _blocked=1
+                            elif ip rule del prio 5298 from all iif lo fwmark 0/0x0f000000 lookup "$_tbl" 2>/dev/null; then
+                                _did_del=1
+                                break
+                            else
+                                _blocked=1
+                            fi
+                        fi
+                    fi
+                    ;;
+            esac
+        done <<EOF_DMR
+$_lines
+EOF_DMR
+        [ "$_still" = "0" ] && return 0
+        [ "$_did_del" = "0" ] && break
+    done
+    # Final post-delete verification: confirm zero matching owned/legacy rules survive!
+    _ip_rule_dump_prio "$_rp" || return 1
+    if [ -n "$_RO_DUMP_OUT" ] && _ro_lines_match_ours "$_rp" "$_RO_DUMP_OUT" ""; then
+        log_evt "ERR ro_fallback_rule_survived prio=$_rp"
+        return 1
+    fi
+    [ "$_blocked" = "1" ] && return 1
+    return 0
+}
+
+_clear_owned_ro_rules() {
+    local _keep="" _rp="" _spec="" _rc_all=0 _show_out="" _show_rc=0 _spec_np="" _wtok="" _wtbl=""
+    if [ -f "$RUN_DIR/owned_ro_rules" ]; then
+        while IFS='|' read -r _rp _spec; do
+            [ -z "$_rp" ] || [ -z "$_spec" ] && continue
+            _spec_np=$(printf '%s' "$_spec" | sed -E 's/(^| )proto 199( |$)/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//')
+            _wtok=$(printf '%s\n' "$_spec_np" | sed -nE 's/.*lookup[[:space:]]+([^[:space:]]+).*/\1/p')
+            _wtbl=$(_rt_table_token_to_any_num "$_wtok" 2>/dev/null || true)
+            [ "$_rp" = "5279" ] && _wtbl="254"
+            if [ -z "$_wtbl" ]; then
+                log_evt "WARN ro_rule_unparseable_table_refused prio=$_rp spec=[$_spec]"
+                _keep="${_keep}${_rp}|${_spec}
+"
+                _rc_all=1
+                continue
+            fi
+            _show_rc=0
+            _ip_rule_dump_prio "$_rp" || _show_rc=$?
+            _show_out="$_RO_DUMP_OUT"
+            if [ "$_show_rc" -ne 0 ]; then
+                _keep="${_keep}${_rp}|${_spec}
+"
+                _rc_all=1
+                continue
+            fi
+            # Always attempt proto-199 scoped delete FIRST matching EXACT journaled table!
+            if [ -n "$_show_out" ] && _ro_lines_have_proto199 "$_rp" "$_show_out" "$_wtbl" && ! _ro_foreign_precedes_ours "$_rp" "$_show_out" 1 "$_wtbl"; then
+                # shellcheck disable=SC2086
+                ip rule del prio "$_rp" proto 199 $_spec_np 2>/dev/null || true
+                _show_rc=0
+                _ip_rule_dump_prio "$_rp" || _show_rc=$?
+                _show_out="$_RO_DUMP_OUT"
+                if [ "$_show_rc" -ne 0 ]; then
+                    _keep="${_keep}${_rp}|${_spec}
+"
+                    _rc_all=1
+                    continue
+                fi
+            fi
+            # Untagged legacy delete ONLY when exact journaled table has verified proto=0 AND NO earlier conflicting rule for that table precedes it!
+            if [ -n "$_show_out" ] && _ro_lines_have_proto0 "$_rp" "$_show_out" "$_wtbl" && ! _ro_lines_have_proto199 "$_rp" "$_show_out" "$_wtbl"; then
+                if ! _ro_foreign_precedes_ours "$_rp" "$_show_out" 0 "$_wtbl"; then
+                    # shellcheck disable=SC2086
+                    ip rule del prio "$_rp" $_spec_np 2>/dev/null || true
+                    _show_rc=0
+                    _ip_rule_dump_prio "$_rp" || _show_rc=$?
+                    _show_out="$_RO_DUMP_OUT"
+                    if [ "$_show_rc" -ne 0 ]; then
+                        _keep="${_keep}${_rp}|${_spec}
+"
+                        _rc_all=1
+                        continue
+                    fi
+                else
+                    log_evt "WARN ro_legacy_delete_refused_ambiguous prio=$_rp table=$_wtbl"
+                fi
+            fi
+            if [ -n "$_show_out" ] && _ro_lines_match_ours "$_rp" "$_show_out" "$_wtbl"; then
+                _keep="${_keep}${_rp}|${_spec}
+"
+                _rc_all=1
+            fi
+        done < "$RUN_DIR/owned_ro_rules"
+        if [ -n "$_keep" ]; then
+            printf '%s' "$_keep" > "$RUN_DIR/owned_ro_rules.tmp" 2>/dev/null && mv -f "$RUN_DIR/owned_ro_rules.tmp" "$RUN_DIR/owned_ro_rules" 2>/dev/null || true
+        else
+            rm -f "$RUN_DIR/owned_ro_rules" "$RUN_DIR/owned_ro_rules.tmp" 2>/dev/null || true
+        fi
+    fi
+    return "$_rc_all"
+}
+
+# Full exact selector + protocol verification for per-WAN policy rules (rejects ANY foreign extra selector or foreign proto!)
+_wan_rule_line_matches_exact() {
+    local _typ="$1" _val="$2" _tbl="$3" _line="$4" _req_proto="${5:-any}" _pnum="" _norm="" _norm_v="" _tok="" _tnum=""
+    [ -n "$_line" ] || return 1
+    _pnum=$(_ro_line_proto_num "$_line" || true)
+    case "$_req_proto" in
+        199) [ "$_pnum" = "199" ] || return 1 ;;
+        0)   [ "$_pnum" = "0" ] || return 1 ;;
+        any) case "$_pnum" in 199|0) ;; *) return 1 ;; esac ;;
+        *)   return 1 ;;
+    esac
+    _norm=$(printf '%s\n' "$_line" | sed -E 's/^[[:space:]]*[0-9]+:[[:space:]]*//; s/[[:space:]]+/ /g; s/[[:space:]]+$//; s/(^| )proto(col)? [^ ]+( |$)/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//')
+    _norm_v=$(printf '%s' "$_val" | sed 's/0x0\([0-9a-f]\)/0x\1/g')
+    case "$_typ" in
+        from)
+            case "$_norm" in
+                "from ${_val} lookup "*)
+                    _tok="${_norm#from ${_val} lookup }"
+                    case "$_tok" in *' '*) _tok="" ;; esac
+                    ;;
+                "from ${_val}/32 lookup "*)
+                    _tok="${_norm#from ${_val}/32 lookup }"
+                    case "$_tok" in *' '*) _tok="" ;; esac
+                    ;;
+            esac
+            ;;
+        fwmark)
+            case "$_norm" in
+                "from all fwmark ${_val} lookup "*)
+                    _tok="${_norm#from all fwmark ${_val} lookup }"
+                    case "$_tok" in *' '*) _tok="" ;; esac
+                    ;;
+                "from all fwmark ${_norm_v} lookup "*)
+                    _tok="${_norm#from all fwmark ${_norm_v} lookup }"
+                    case "$_tok" in *' '*) _tok="" ;; esac
+                    ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+    [ -n "$_tok" ] || return 1
+    _tnum=$(_rt_table_token_to_any_num "$_tok" 2>/dev/null || true)
+    [ "$_tnum" = "$_tbl" ]
+}
+
+_wan_foreign_precedes_rule() {
+    local _typ="$1" _val="$2" _tbl="$3" _lines="$4" _want_proto="$5" _line="" _pnum=""
+    while IFS= read -r _line; do
+        [ -n "$_line" ] || continue
+        _pnum=$(_ro_line_proto_num "$_line" || true)
+        if _wan_rule_line_matches_exact "$_typ" "$_val" "$_tbl" "$_line" "$_want_proto"; then
+            return 1
+        fi
+        if [ "$_want_proto" = "199" ]; then
+            [ "$_pnum" = "199" ] && return 0
+        else
+            return 0
+        fi
+    done <<EOF_WFP
+$_lines
+EOF_WFP
+    return 1
+}
+
+_delete_owned_wan_rule_safe() {
+    local _prio="$1" _typ="$2" _val="$3" _tbl="$4" _jproto="${5:-0}" _lines="" _line="" _has199=0 _has0=0 _c=0
+    _ip_rule_dump_prio "$_prio" || return 1
+    _lines="$_RO_DUMP_OUT"
+    [ -n "$_lines" ] || return 0
+    _scan_wan_rules() {
+        _has199=0; _has0=0
+        while IFS= read -r _line; do
+            [ -n "$_line" ] || continue
+            _wan_rule_line_matches_exact "$_typ" "$_val" "$_tbl" "$_line" 199 && _has199=1
+            _wan_rule_line_matches_exact "$_typ" "$_val" "$_tbl" "$_line" 0 && _has0=1
+        done <<EOF_SWR
+$_lines
+EOF_SWR
+    }
+    _scan_wan_rules
+    _c=0
+    while [ "$_has199" = "1" ] && [ "$_c" -lt 8 ]; do
+        _c=$((_c + 1))
+        if _wan_foreign_precedes_rule "$_typ" "$_val" "$_tbl" "$_lines" 199; then
+            log_evt "WARN wan_rule_proto199_delete_refused_foreign_precedes prio=$_prio typ=$_typ val=$_val tbl=$_tbl"
+            return 1
+        fi
+        ip rule del prio "$_prio" proto "$MWAN_ROUTE_PROTO" "$_typ" "$_val" lookup "$_tbl" 2>/dev/null || return 1
+        _ip_rule_dump_prio "$_prio" || return 1
+        _lines="$_RO_DUMP_OUT"
+        _scan_wan_rules
+    done
+    # Legacy untagged proto-0 delete ONLY when journaled as proto 0 AND no foreign/non-matching rule precedes it at this priority!
+    if [ "$_jproto" = "0" ] && [ "$_has0" = "1" ] && [ "$_has199" = "0" ]; then
+        _c=0
+        while [ "$_has0" = "1" ] && [ "$_c" -lt 8 ]; do
+            _c=$((_c + 1))
+            if _wan_foreign_precedes_rule "$_typ" "$_val" "$_tbl" "$_lines" 0; then
+                log_evt "WARN wan_rule_legacy_delete_refused_ambiguous prio=$_prio typ=$_typ val=$_val tbl=$_tbl"
+                return 1
+            fi
+            ip rule del prio "$_prio" "$_typ" "$_val" lookup "$_tbl" 2>/dev/null || return 1
+            _ip_rule_dump_prio "$_prio" || return 1
+            _lines="$_RO_DUMP_OUT"
+            _scan_wan_rules
+        done
+    fi
+    if [ "$_has199" = "1" ] || { [ "$_jproto" = "0" ] && [ "$_has0" = "1" ]; }; then
+        return 1
+    fi
+    return 0
+}
+
+remove_owned_rules() {
+    local _ror_rc=0 _keep_r=""
+    _clear_owned_ro_rules || _ror_rc=1
+    # Clean exact legacy r91 / interrupted-tx router-out selectors at 5279/5298 safely (line-exact match with numeric/alias table & proto checks!)
+    _delete_matching_ro_rules 5279 || _ror_rc=1
+    _delete_matching_ro_rules 5298 || _ror_rc=1
+    [ -f "$OWNED_RULES" ] || return "$_ror_rc"
+    while IFS='|' read -r prio typ val tbl rproto; do
+        [ -z "$prio" ] && continue
+        [ -n "$rproto" ] || rproto="0"
+        if ! _delete_owned_wan_rule_safe "$prio" "$typ" "$val" "$tbl" "$rproto"; then
+            _keep_r="${_keep_r}${prio}|${typ}|${val}|${tbl}|${rproto}
+"
+            _ror_rc=1
+        fi
+    done < "$OWNED_RULES"
+    if [ -n "$_keep_r" ]; then
+        printf '%s' "$_keep_r" > "${OWNED_RULES}.tmp" 2>/dev/null && mv -f "${OWNED_RULES}.tmp" "$OWNED_RULES" 2>/dev/null || true
+    else
+        rm -f "$OWNED_RULES" "${OWNED_RULES}.tmp"
+    fi
+    return "$_ror_rc"
+}
+
+# Strict ownership check: tag ALL new per-WAN rules with proto 199; NEVER adopt a pre-existing foreign rule; verify exact full selector!
+ensure_owned_rule() {
+    prio="$1"; typ="$2"; val="$3"; tbl="$4"
+    entry="${prio}|${typ}|${val}|${tbl}|${MWAN_ROUTE_PROTO}"
+    legacy_entry="${prio}|${typ}|${val}|${tbl}"
+    already_owned=0
+    already_legacy=0
+    if [ -f "$OWNED_RULES" ]; then
+        grep -Fqx "$entry" "$OWNED_RULES" 2>/dev/null && already_owned=1
+        if [ "$already_owned" = "0" ] && { grep -Fqx "$legacy_entry" "$OWNED_RULES" 2>/dev/null || grep -Fqx "${legacy_entry}|0" "$OWNED_RULES" 2>/dev/null; }; then
+            already_owned=1
+            already_legacy=1
+        fi
+    fi
+    _ip_rule_dump_prio "$prio" || return 1
+    if [ -n "$_RO_DUMP_OUT" ]; then
+        _has_exact_199=0
+        _has_exact_0=0
+        _has_foreign_at_prio=0
+        while IFS= read -r _el; do
+            [ -n "$_el" ] || continue
+            if _wan_rule_line_matches_exact "$typ" "$val" "$tbl" "$_el" 199; then
+                _has_exact_199=1
+            elif _wan_rule_line_matches_exact "$typ" "$val" "$tbl" "$_el" 0; then
+                _has_exact_0=1
+            else
+                _has_foreign_at_prio=1
+            fi
+        done <<EOF_EOR
+$_RO_DUMP_OUT
+EOF_EOR
+        if [ "$_has_exact_199" = "1" ] && [ "$_has_foreign_at_prio" = "0" ]; then
+            if [ ! -f "$OWNED_RULES" ] || ! grep -Fqx "$entry" "$OWNED_RULES" 2>/dev/null; then
+                printf '%s\n' "$entry" >> "$OWNED_RULES"
+            fi
+            return 0
+        fi
+        # Cleanly migrate an already-owned exact legacy proto-0 rule to proto 199 if no foreign rule shares the priority
+        if [ "$already_legacy" = "1" ] && [ "$_has_exact_0" = "1" ] && [ "$_has_foreign_at_prio" = "0" ]; then
+            if ip rule add prio "$prio" proto "$MWAN_ROUTE_PROTO" "$typ" "$val" lookup "$tbl" 2>/dev/null; then
+                ip rule del prio "$prio" "$typ" "$val" lookup "$tbl" 2>/dev/null || true
+                if [ -f "$OWNED_RULES" ]; then
+                    grep -Fvx "$legacy_entry" "$OWNED_RULES" | grep -Fvx "${legacy_entry}|0" > "${OWNED_RULES}.tmp" 2>/dev/null || true
+                    mv "${OWNED_RULES}.tmp" "$OWNED_RULES" 2>/dev/null || true
+                fi
+                grep -Fqx "$entry" "$OWNED_RULES" 2>/dev/null || printf '%s\n' "$entry" >> "$OWNED_RULES"
+                return 0
+            fi
+            return 1
+        fi
+        # Preserve owned ledger while our exact rule still lives in kernel alongside a foreign rule; track priority collision separately!
+        if [ "$_has_exact_199" = "1" ]; then
+            if [ ! -f "$OWNED_RULES" ] || ! grep -Fqx "$entry" "$OWNED_RULES" 2>/dev/null; then
+                printf '%s\n' "$entry" >> "$OWNED_RULES"
+            fi
+            cur_line=$(printf '%s\n' "$_RO_DUMP_OUT" | head -n1)
+            log_evt "ERROR foreign_rule_priority_collision prio=$prio kept_owned=[$entry] existing=[$cur_line] (CONFLICT)"
+            return 1
+        fi
+        if [ "$already_legacy" = "1" ] && [ "$_has_exact_0" = "1" ]; then
+            cur_line=$(printf '%s\n' "$_RO_DUMP_OUT" | head -n1)
+            log_evt "ERROR foreign_rule_priority_collision prio=$prio kept_legacy=[$legacy_entry] existing=[$cur_line] (CONFLICT)"
+            return 1
+        fi
+        # Only drop from OWNED_RULES when our exact rule is NO LONGER present in the kernel (replaced by foreign rule)
+        if [ "$already_owned" = "1" ] && [ -f "$OWNED_RULES" ]; then
+            grep -Fvx "$entry" "$OWNED_RULES" | grep -Fvx "$legacy_entry" | grep -Fvx "${legacy_entry}|0" > "${OWNED_RULES}.tmp" 2>/dev/null || true
             mv "${OWNED_RULES}.tmp" "$OWNED_RULES" 2>/dev/null || rm -f "$OWNED_RULES"
         fi
+        cur_line=$(printf '%s\n' "$_RO_DUMP_OUT" | head -n1)
         log_evt "ERROR foreign_rule_conflict prio=$prio existing=[$cur_line] desired=[$entry] (REFUSED)"
         return 1
     fi
-    ip rule add prio "$prio" "$typ" "$val" lookup "$tbl" 2>/dev/null || return 1
+    ip rule add prio "$prio" proto "$MWAN_ROUTE_PROTO" "$typ" "$val" lookup "$tbl" 2>/dev/null || return 1
     if [ ! -f "$OWNED_RULES" ] || ! grep -Fqx "$entry" "$OWNED_RULES" 2>/dev/null; then
         printf '%s\n' "$entry" >> "$OWNED_RULES"
     fi
@@ -1688,36 +2915,177 @@ is_mwan_managed_table() {
     return 1
 }
 
-# Dedicated Multi-WAN route protocol ownership (proto 199) + positive legacy r89 migration
+# Fold indented multipath `nexthop` continuation lines onto their parent route header.
+# When allmode=1 (filtering `ip route show table all`), routes omitting `table <N>` belong to main (table 254),
+# and continuation lines inherit the parent header's table match.
+_ip_route_fold_lines() {
+    local _want_tbl="${1:-}" _allmode="${2:-0}"
+    awk -v want="$_want_tbl" -v allmode="$_allmode" '
+    BEGIN {
+        tmap["main"] = "254"; tmap["local"] = "255"; tmap["default"] = "253"; tmap["unspec"] = "0"
+        while ((getline l < "/etc/iproute2/rt_tables") > 0) {
+            sub(/#.*/, "", l)
+            if (split(l, f, /[ \t]+/) >= 2 && f[1] ~ /^[0-9]+$/) tmap[f[2]] = f[1]
+        }
+        close("/etc/iproute2/rt_tables")
+        want_num = (want in tmap) ? tmap[want] : want
+        cur = ""; in_want = 0
+    }
+    function flush_cur() {
+        if (cur != "" && in_want) print cur
+        cur = ""; in_want = 0
+    }
+    /^[ \t]*$/ { next }
+    /^[ \t]+/ {
+        if (in_want && cur != "") {
+            s = $0
+            gsub(/^[ \t]+|[ \t]+$/, "", s)
+            gsub(/[ \t]+/, " ", s)
+            cur = cur " " s
+        }
+        next
+    }
+    {
+        flush_cur()
+        line = $0
+        sub(/^[ \t]*unicast[ \t]+/, "", line)
+        if (allmode == "1") {
+            n = split(line, a, /[ \t]+/)
+            tt = ""
+            for (i = 1; i <= n; i++) {
+                if (a[i] == "table" && i < n) { tt = a[i+1]; break }
+            }
+            tn = (tt == "") ? "254" : ((tt in tmap) ? tmap[tt] : tt)
+            if (tn != want_num) { in_want = 0; next }
+            gsub(/(^|[ \t])table[ \t]+[^ \t]+([ \t]|$)/, " ", line)
+        }
+        gsub(/[ \t]+/, " ", line)
+        sub(/^ /, "", line)
+        sub(/ $/, "", line)
+        cur = line
+        in_want = 1
+    }
+    END { flush_cur() }
+    '
+}
+
+_ip_route_filter_table_all() {
+    _ip_route_fold_lines "$1" 1
+}
+
+# Consistent numeric route table dump (`ip -d -N` preferred so rt_protos aliases for 199 NEVER hide owned routes; strips `unicast ` prefix & folds multipath continuations!)
+# On Linux 6.12+/iproute2 strict dump, querying an uncreated table exits rc=2 (ENOENT). Fall back to `table all` (exits 0) to distinguish an absent table from a real dump failure!
+_ip_route_dump_table() {
+    local _tbl="$1"; shift
+    local _out=""
+    if _out=$(ip -d -N route show table "$_tbl" "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_fold_lines "$_tbl" 0
+        return 0
+    fi
+    if _out=$(ip -N route show table "$_tbl" "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_fold_lines "$_tbl" 0
+        return 0
+    fi
+    if _out=$(ip -d route show table "$_tbl" "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_fold_lines "$_tbl" 0
+        return 0
+    fi
+    if _out=$(ip route show table "$_tbl" "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_fold_lines "$_tbl" 0
+        return 0
+    fi
+    if _out=$(ip -d -N route show table all "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_filter_table_all "$_tbl"
+        return 0
+    fi
+    if _out=$(ip -N route show table all "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_filter_table_all "$_tbl"
+        return 0
+    fi
+    if _out=$(ip -d route show table all "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_filter_table_all "$_tbl"
+        return 0
+    fi
+    if _out=$(ip route show table all "$@" 2>/dev/null); then
+        [ -n "$_out" ] && printf '%s\n' "$_out" | _ip_route_filter_table_all "$_tbl"
+        return 0
+    fi
+    return 1
+}
+
+# Dedicated Multi-WAN route protocol ownership (proto 199; also resolves rt_protos aliases when -N fallback is unavailable!)
 route_line_has_mwan_proto() {
-    printf '%s' "$1" | grep -Eq "(^|[[:space:]])proto[[:space:]]+${MWAN_ROUTE_PROTO}([[:space:]]|$)"
+    local _ptok="" _pnum=""
+    _ptok=$(printf '%s' "$1" | awk '{for(i=1;i<=NF;i++) if($i=="proto" && i<NF){print $(i+1); exit}}')
+    [ -n "$_ptok" ] || return 1
+    [ "$_ptok" = "$MWAN_ROUTE_PROTO" ] && return 0
+    _pnum=$(_rt_proto_token_to_num "$_ptok" 2>/dev/null || true)
+    [ "$_pnum" = "$MWAN_ROUTE_PROTO" ]
 }
 
 route_line_extract_key() {
-    # Canonical identity key for collision & presence checks: default | unreach:<metric> | <cidr>
+    # Canonical identity key for collision & presence checks including metric AND prefsrc (src)
     awk -v line="$1" '
     BEGIN {
         n = split(line, a, /[ \t]+/)
         if (n < 1) exit 0
-        if (a[1] == "default") { print "default"; exit 0 }
-        if (a[1] == "unreachable") {
-            met = "0"
-            for (i = 2; i <= n; i++) {
-                if (a[i] == "metric" && i < n) { met = a[i+1]; break }
+        dev = ""; via = "0.0.0.0"; scp = "global"; met = "0"; psrc = ""
+        for (i = 2; i <= n; i++) {
+            if (a[i] == "dev" && i < n) { dev = a[i+1]; i++ }
+            else if (a[i] == "via" && i < n) { via = a[i+1]; i++ }
+            else if (a[i] == "scope" && i < n) {
+                scp = a[i+1]
+                if (scp == "253") scp = "link"
+                else if (scp == "254") scp = "host"
+                else if (scp == "255") scp = "nowhere"
+                else if (scp == "0") scp = "global"
+                i++
             }
+            else if (a[i] == "metric" && i < n) { met = a[i+1]; i++ }
+            else if (a[i] == "src" && i < n) { psrc = a[i+1]; i++ }
+        }
+        if (a[1] == "default") { print "default|" dev "|" via "|" met "|" psrc; exit 0 }
+        if (a[1] == "unreachable") {
             print "unreach:" met
             exit 0
         }
-        print a[1]
+        print a[1] "|" dev "|" scp "|" met "|" psrc
     }'
 }
 
 spec_extract_key() {
     OIFS="$IFS"; IFS='|'; set -- $1; IFS="$OIFS"
     case "$1" in
-        default) printf 'default' ;;
+        default) printf 'default|%s|%s|0|%s' "${2:-}" "${4:-0.0.0.0}" "${3:-}" ;;
         unreach) printf 'unreach:%s' "${2:-0}" ;;
-        lan|wan_net) printf '%s' "$2" ;;
+        lan|wan_net) printf '%s|%s|link|0|%s' "$2" "${3:-}" "${4:-}" ;;
+    esac
+}
+
+route_line_match_key() {
+    awk -v line="$1" '
+    BEGIN {
+        n = split(line, a, /[ \t]+/)
+        if (n < 1) exit 0
+        dst = a[1]
+        if (dst ~ /^(unicast|local|broadcast|throw|unreachable|prohibit|blackhole|nat)$/ && n >= 2) {
+            dst = a[2]
+        }
+        if (dst == "default") dst = "0.0.0.0/0"
+        met = "0"
+        for (i = 2; i <= n; i++) {
+            if (a[i] == "metric" && i < n) { met = a[i+1]; i++ }
+        }
+        print dst "|" met
+    }'
+}
+
+spec_match_key() {
+    OIFS="$IFS"; IFS='|'; set -- $1; IFS="$OIFS"
+    case "$1" in
+        default) printf '0.0.0.0/0|0' ;;
+        unreach) printf '0.0.0.0/0|%s' "${2:-0}" ;;
+        lan|wan_net) printf '%s|0' "$2" ;;
     esac
 }
 
@@ -1728,10 +3096,11 @@ spec_extract_key() {
 # - exact `unreachable default` (table 115 / probe tables) with no foreign proto
 is_positive_legacy_r89_route() {
     _lr_tbl="$1" _lr_line="$2" _lr_desf="$3"
-    # Never treat a route with a non-r89 custom protocol (other than omitted/boot/static) as legacy r89
+    # Never treat a route with a non-r89 custom protocol (other than omitted/boot(3)/static(4)) as legacy r89
     _lr_proto=$(printf '%s' "$_lr_line" | awk '{for(i=1;i<=NF;i++) if($i=="proto" && i<NF){print $(i+1); exit}}')
     case "$_lr_proto" in
-        ""|boot|static) ;;
+        ""|boot|3) _lr_proto="boot" ;;
+        static|4)  _lr_proto="static" ;;
         *) return 1 ;;
     esac
     _lr_dst=$(printf '%s' "$_lr_line" | awk '{print $1}')
@@ -1813,7 +3182,9 @@ is_stale_legacy_lan_route() {
     _sl_pro=$(printf '%s' "$_sl_line" | awk '{for(i=1;i<=NF;i++) if($i=="proto" && i<NF){print $(i+1); exit}}')
     _sl_scp=$(printf '%s' "$_sl_line" | awk '{for(i=1;i<=NF;i++) if($i=="scope" && i<NF){print $(i+1); exit}}')
     _sl_met=$(printf '%s' "$_sl_line" | awk '{for(i=1;i<=NF;i++) if($i=="metric" && i<NF){print $(i+1); exit}}')
-    [ "$_sl_pro" = "static" ] && [ "$_sl_scp" = "link" ] && [ -z "$_sl_met" ] || return 1
+    case "$_sl_pro" in static|4) ;; *) return 1 ;; esac
+    case "$_sl_scp" in link|253) ;; *) return 1 ;; esac
+    [ -z "$_sl_met" ] || return 1
     case " ${LAN_DEVS:-br-lan} " in *" ${_sl_dev} "*) ;; *) return 1 ;; esac
     printf '%s' "$_sl_dst" | grep -Eq '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)[0-9.]+/[0-9]+$'
 }
@@ -1829,7 +3200,7 @@ claim_owned_table() {
     if [ -f "$OWNED_TABLES" ] && grep -Fqx "$t" "$OWNED_TABLES" 2>/dev/null; then
         return 0
     fi
-    existing=$(ip route show table "$t" 2>/dev/null || true)
+    existing=$(_ip_route_dump_table "$t" 2>/dev/null) || { ROUTE_INVENTORY_ERR=1; return 1; }
     if [ -n "$existing" ]; then
         _has_foreign=0
         _has_legacy=0
@@ -1855,7 +3226,10 @@ EOF_CLAIM
             log_evt "INFO legacy_r89_routes_identified table=$t (migrating_to_proto_${MWAN_ROUTE_PROTO})"
         fi
     fi
-    printf '%s\n' "$t" >> "$OWNED_TABLES"
+    mkdir -p "$(dirname "$OWNED_TABLES")" 2>/dev/null || return 1
+    if [ ! -f "$OWNED_TABLES" ] || ! grep -Fqx "$t" "$OWNED_TABLES" 2>/dev/null; then
+        printf '%s\n' "$t" >> "$OWNED_TABLES" 2>/dev/null || return 1
+    fi
     return 0
 }
 
@@ -1865,16 +3239,16 @@ apply_owned_route() {
     _rkind="$1"
     case "$_rkind" in
         lan|wan_net)
-            ip route replace "$2" dev "$3" proto "$MWAN_ROUTE_PROTO" scope link src "$4" table "$_rtbl" 2>/dev/null
+            ip route replace "$2" dev "$3" proto "$MWAN_ROUTE_PROTO" scope link src "$4" metric 0 table "$_rtbl" 2>/dev/null
             ;;
         default)
             _rdev="$2"; _rip="$3"; _rgw="$4"; _ronl="$5"
             if [ "$_rgw" = "0.0.0.0" ]; then
-                ip route replace default dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" table "$_rtbl" 2>/dev/null
+                ip route replace default dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" metric 0 table "$_rtbl" 2>/dev/null
             elif [ "$_ronl" = "1" ]; then
-                ip route replace default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" onlink table "$_rtbl" 2>/dev/null
+                ip route replace default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" metric 0 onlink table "$_rtbl" 2>/dev/null
             else
-                ip route replace default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" table "$_rtbl" 2>/dev/null
+                ip route replace default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" metric 0 table "$_rtbl" 2>/dev/null
             fi
             ;;
         unreach)
@@ -1928,24 +3302,21 @@ delete_owned_route() {
     _rkind="$1"
     case "$_rkind" in
         lan|wan_net)
-            ip route del "$2" dev "$3" proto "$MWAN_ROUTE_PROTO" scope link src "$4" table "$_rtbl" 2>/dev/null || \
-            ip route del "$2" dev "$3" proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || return 1
+            ip route del "$2" dev "$3" proto "$MWAN_ROUTE_PROTO" scope link src "$4" metric 0 table "$_rtbl" 2>/dev/null || return 1
             ;;
         default)
             _rdev="$2"; _rip="$3"; _rgw="$4"
             if [ "$_rgw" = "0.0.0.0" ]; then
-                ip route del default dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" table "$_rtbl" 2>/dev/null || \
-                ip route del default dev "$_rdev" proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || return 1
+                ip route del default dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" metric 0 table "$_rtbl" 2>/dev/null || return 1
             else
-                ip route del default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" table "$_rtbl" 2>/dev/null || \
-                ip route del default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || return 1
+                ip route del default via "$_rgw" dev "$_rdev" proto "$MWAN_ROUTE_PROTO" src "$_rip" metric 0 table "$_rtbl" 2>/dev/null || return 1
             fi
             ;;
         unreach)
             _rmet="${2:-0}"
             if [ "$_rmet" = "0" ] || [ -z "$_rmet" ]; then
-                ip route del unreachable 0.0.0.0/0 proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || \
-                ip route del unreachable default proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || return 1
+                ip route del unreachable 0.0.0.0/0 metric 0 proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || \
+                ip route del unreachable default metric 0 proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || return 1
             else
                 ip route del unreachable 0.0.0.0/0 metric "$_rmet" proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || \
                 ip route del unreachable default metric "$_rmet" proto "$MWAN_ROUTE_PROTO" table "$_rtbl" 2>/dev/null || return 1
@@ -1959,10 +3330,17 @@ delete_owned_route() {
 delete_live_proto_route_line() {
     _dtbl="$1" _dline="$2"
     route_line_has_mwan_proto "$_dline" || return 1
+    printf '%s\n' "$_dline" | grep -qE '(^|[[:space:]])nexthop([[:space:]]|$)' && return 1
     _ddst=$(printf '%s' "$_dline" | awk '{print $1}')
     _ddev=$(printf '%s' "$_dline" | awk '{for(i=1;i<=NF;i++) if($i=="dev" && i<NF){print $(i+1); exit}}')
     _dvia=$(printf '%s' "$_dline" | awk '{for(i=1;i<=NF;i++) if($i=="via" && i<NF){print $(i+1); exit}}')
+    _dscp=$(printf '%s' "$_dline" | awk '{for(i=1;i<=NF;i++) if($i=="scope" && i<NF){print $(i+1); exit}}')
     _dmet=$(printf '%s' "$_dline" | awk '{for(i=1;i<=NF;i++) if($i=="metric" && i<NF){print $(i+1); exit}}')
+    _dsrc=$(printf '%s' "$_dline" | awk '{for(i=1;i<=NF;i++) if($i=="src" && i<NF){print $(i+1); exit}}')
+    [ -n "$_dmet" ] || _dmet="0"
+    if [ -n "$_dscp" ]; then
+        case "$_dscp" in 253) _dscp=link ;; 254) _dscp=host ;; 255) _dscp=nowhere ;; 0) _dscp=global ;; esac
+    fi
     case "$_ddst" in
         unreachable)
             if [ -n "$_dmet" ] && [ "$_dmet" != "0" ]; then
@@ -1974,15 +3352,13 @@ delete_live_proto_route_line() {
             fi
             ;;
         default)
-            if [ -n "$_dvia" ] && [ -n "$_ddev" ]; then
-                ip route del default via "$_dvia" dev "$_ddev" proto "$MWAN_ROUTE_PROTO" table "$_dtbl" 2>/dev/null || true
-            elif [ -n "$_ddev" ]; then
-                ip route del default dev "$_ddev" proto "$MWAN_ROUTE_PROTO" table "$_dtbl" 2>/dev/null || true
+            if [ -n "$_ddev" ]; then
+                ip route del default ${_dvia:+via "$_dvia"} dev "$_ddev" ${_dscp:+scope "$_dscp"} ${_dsrc:+src "$_dsrc"} ${_dmet:+$([ "$_dmet" != "0" ] && printf 'metric %s' "$_dmet")} proto "$MWAN_ROUTE_PROTO" table "$_dtbl" 2>/dev/null || true
             fi
             ;;
         *)
             if [ -n "$_ddst" ] && [ -n "$_ddev" ]; then
-                ip route del "$_ddst" dev "$_ddev" proto "$MWAN_ROUTE_PROTO" table "$_dtbl" 2>/dev/null || true
+                ip route del "$_ddst" dev "$_ddev" ${_dscp:+scope "$_dscp"} ${_dsrc:+src "$_dsrc"} ${_dmet:+$([ "$_dmet" != "0" ] && printf 'metric %s' "$_dmet")} proto "$MWAN_ROUTE_PROTO" table "$_dtbl" 2>/dev/null || true
             fi
             ;;
     esac
@@ -2029,18 +3405,21 @@ reconcile_table_routes() {
     is_mwan_managed_table "$_tbl" || return 1
     _ownf="${RUN_DIR}/owned_routes_${_tbl}"
     _des_keys="${RUN_DIR}/des_keys_${_tbl}.tmp"
+    _des_mkeys="${RUN_DIR}/des_mkeys_${_tbl}.tmp"
     _leg_file="${RUN_DIR}/legacy_r89_${_tbl}.tmp"
-    rm -f "$_des_keys" "$_leg_file"
+    rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"
     : > "$_des_keys"
+    : > "$_des_mkeys"
     if [ -n "$_desf" ] && [ -f "$_desf" ]; then
         while IFS= read -r _ds; do
             [ -n "$_ds" ] || continue
             printf '%s\n' "$(spec_extract_key "$_ds")" >> "$_des_keys"
+            printf '%s\n' "$(spec_match_key "$_ds")" >> "$_des_mkeys"
         done < "$_desf"
     fi
 
-    # Phase 1: Scan live table for foreign routes & collisions BEFORE mutating anything
-    _live_routes=$(ip route show table "$_tbl" 2>/dev/null || true)
+    # Phase 1: Scan live table for foreign routes & (dst,metric) replace collisions BEFORE mutating anything!
+    _live_routes=$(_ip_route_dump_table "$_tbl" 2>/dev/null) || { ROUTE_INVENTORY_ERR=1; rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"; return 1; }
     _collision=0
     if [ -n "$_live_routes" ]; then
         while IFS= read -r _rl; do
@@ -2052,9 +3431,9 @@ reconcile_table_routes() {
                 printf '%s\n' "$_rl" >> "$_leg_file"
                 continue
             fi
-            _f_key=$(route_line_extract_key "$_rl")
-            if [ -s "$_des_keys" ] && grep -Fqx "$_f_key" "$_des_keys" 2>/dev/null; then
-                log_evt "ERROR foreign_route_collision table=${_tbl} key=${_f_key} route=[${_rl}] (ABORTED)"
+            _f_mkey=$(route_line_match_key "$_rl")
+            if [ -s "$_des_mkeys" ] && grep -Fqx "$_f_mkey" "$_des_mkeys" 2>/dev/null; then
+                log_evt "ERROR foreign_route_collision table=${_tbl} match_key=${_f_mkey} route=[${_rl}] (ABORTED)"
                 _collision=1
             else
                 log_evt "WARN foreign_route_detected table=${_tbl} route=[${_rl}] (PRESERVED)"
@@ -2064,11 +3443,15 @@ $_live_routes
 EOF_LIVE
     fi
     if [ "$_collision" = "1" ]; then
-        rm -f "$_des_keys" "$_leg_file"
+        rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"
         return 1
     fi
 
-    # Phase 2: Install ALL desired proto 199 routes FIRST (never deleting old routes before verified install!)
+    # Phase 2: Record ownership intentions BEFORE install (fail closed if journal write fails!), then install ALL desired proto 199 routes!
+    if [ -n "$_desf" ] && [ -s "$_desf" ]; then
+        mkdir -p "$(dirname "$_ownf")" 2>/dev/null || { rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"; return 1; }
+        cat "$_desf" >> "$_ownf" 2>/dev/null || { rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"; return 1; }
+    fi
     _rc_apply=0
     if [ -n "$_desf" ] && [ -f "$_desf" ]; then
         while IFS= read -r _spec; do
@@ -2080,12 +3463,12 @@ EOF_LIVE
         done < "$_desf"
     fi
     if [ "$_rc_apply" -ne 0 ]; then
-        rm -f "$_des_keys" "$_leg_file"
+        rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"
         return 1
     fi
 
     # Phase 3: Verify EVERY desired proto 199 route is live in table before deleting obsolete routes or advancing ledger
-    _after_install=$(ip route show table "$_tbl" 2>/dev/null || true)
+    _after_install=$(_ip_route_dump_table "$_tbl" 2>/dev/null) || { rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"; return 1; }
     if [ -n "$_desf" ] && [ -f "$_desf" ]; then
         while IFS= read -r _vspec; do
             [ -n "$_vspec" ] || continue
@@ -2096,7 +3479,7 @@ EOF_LIVE
         done < "$_desf"
     fi
     if [ "$_rc_apply" -ne 0 ]; then
-        rm -f "$_des_keys" "$_leg_file"
+        rm -f "$_des_keys" "$_des_mkeys" "$_leg_file"
         return 1
     fi
 
@@ -2111,34 +3494,66 @@ EOF_LIVE
         done < "$_leg_file"
     fi
 
-    # Phase 5: Delete ONLY obsolete proto 199 routes (from stored ledger AND live kernel proto 199 entries)
+    # Phase 5: Delete ONLY live obsolete MWAN-owned proto 199 routes proven present in _after_install AND matching ownership ledger!
+    _del_rc=0
+    _own_keys="${RUN_DIR}/own_keys_${_tbl}.tmp"
+    rm -f "$_own_keys"
+    : > "$_own_keys"
     if [ -f "$_ownf" ]; then
         while IFS= read -r _ospec; do
             [ -n "$_ospec" ] || continue
-            _okey=$(spec_extract_key "$_ospec")
-            if ! grep -Fqx "$_okey" "$_des_keys" 2>/dev/null; then
-                delete_owned_route "$_tbl" "$_ospec" || true
-            fi
+            printf '%s\n' "$(spec_extract_key "$_ospec")" >> "$_own_keys"
         done < "$_ownf"
     fi
-    if [ -n "$_after_install" ]; then
+    if [ -n "$_after_install" ] && [ -s "$_own_keys" ]; then
         while IFS= read -r _pl; do
             [ -n "$_pl" ] || continue
             route_line_has_mwan_proto "$_pl" || continue
+            printf '%s\n' "$_pl" | grep -qE '(^|[[:space:]])nexthop([[:space:]]|$)' && continue
             _pkey=$(route_line_extract_key "$_pl")
-            if ! grep -Fqx "$_pkey" "$_des_keys" 2>/dev/null; then
-                delete_live_proto_route_line "$_tbl" "$_pl"
+            if grep -Fqx "$_pkey" "$_own_keys" 2>/dev/null && ! grep -Fqx "$_pkey" "$_des_keys" 2>/dev/null; then
+                _pmkey=$(route_line_match_key "$_pl")
+                if [ "${_pmkey#*|}" = "0" ]; then
+                    # Guard against Linux kernel priority-0 wildcard deletion if ANY other proto-199 route shares prefix with non-zero metric!
+                    _has_nz=$(printf '%s\n' "$_after_install" | awk -v pfx="${_pmkey%|*}" '
+                        $1 == pfx {
+                            met = "0"; for (i = 2; i <= NF; i++) if ($i == "metric" && i < NF) met = $(i+1)
+                            if (met != "0") { print 1; exit }
+                        }
+                    ')
+                    [ "$_has_nz" = "1" ] && continue
+                fi
+                delete_live_proto_route_line "$_tbl" "$_pl" || true
             fi
         done <<EOF_AFTER
 $_after_install
 EOF_AFTER
     fi
-
-    rm -f "$_des_keys" "$_leg_file"
+    # Post-delete verification: re-dump table numerically and prove ZERO obsolete MWAN-owned proto 199 routes remain!
+    _post_del=$(_ip_route_dump_table "$_tbl" 2>/dev/null) || _del_rc=1
+    if [ "$_del_rc" -eq 0 ] && [ -n "$_post_del" ] && [ -s "$_own_keys" ]; then
+        while IFS= read -r _rl2; do
+            [ -n "$_rl2" ] || continue
+            route_line_has_mwan_proto "$_rl2" || continue
+            printf '%s\n' "$_rl2" | grep -qE '(^|[[:space:]])nexthop([[:space:]]|$)' && continue
+            _k2=$(route_line_extract_key "$_rl2")
+            if grep -Fqx "$_k2" "$_own_keys" 2>/dev/null && { [ ! -s "$_des_keys" ] || ! grep -Fqx "$_k2" "$_des_keys" 2>/dev/null; }; then
+                log_evt "ERR route_delete_unverified table=${_tbl} remaining=[${_rl2}]"
+                _del_rc=1
+            fi
+        done <<EOF_POSTDEL
+$_post_del
+EOF_POSTDEL
+    fi
+    rm -f "$_des_keys" "$_des_mkeys" "$_leg_file" "$_own_keys"
+    if [ "$_del_rc" -ne 0 ]; then
+        return 1
+    fi
     if [ -n "$_desf" ] && [ -s "$_desf" ]; then
-        cp -f "$_desf" "$_ownf" 2>/dev/null || true
+        cp -f "$_desf" "${_ownf}.tmp.$$" 2>/dev/null && mv -f "${_ownf}.tmp.$$" "$_ownf" 2>/dev/null || { rm -f "${_ownf}.tmp.$$" 2>/dev/null || true; return 1; }
     else
-        rm -f "$_ownf" 2>/dev/null || true
+        rm -f "$_ownf" 2>/dev/null || return 1
+        [ ! -e "$_ownf" ] || return 1
     fi
     return 0
 }
@@ -2163,18 +3578,21 @@ setup_wan_routing() {
     get_lan_info
     lan_hash=$(printf '%s' "$LAN_ROUTES" | tr '\n' ';')
     desired_rules="${RUN_DIR}/desired_rules"
-    rm -f "$desired_rules"
+    : > "$desired_rules"
 
-    # Terminal all-WAN-down table 115 (mark 0x0f000000/0x0f000000); fallback to direct nft reject if table/rule/route fails!
+    # Terminal all-WAN-down table 115 (mark 0x0f000000/0x0f000000); fallback to direct nft reject ONLY if all-down verified!
     TBL115_OWNED=0
+    ROUTE_INVENTORY_ERR=0
     if claim_owned_table 115; then
         _t115_des="${RUN_DIR}/desired_routes_115"
         : > "$_t115_des"
         emit_lan_route_specs "$_t115_des"
         printf 'unreach|0\n' >> "$_t115_des"
         if reconcile_table_routes 115 "$_t115_des"; then
-            printf '5315|fwmark|0x0f000000/0x0f000000|115|0\n' >> "$desired_rules"
             TBL115_OWNED=1
+            if can_publish_all_down_policy; then
+                printf '5315|fwmark|0x0f000000/0x0f000000|115|0\n' >> "$desired_rules"
+            fi
         else
             log_evt "ERROR table115_unreachable_route_failed (fallback_to_nft_reject)"
         fi
@@ -2205,7 +3623,8 @@ setup_wan_routing() {
         old_psig=$(cat "$RUN_DIR/psig_${idx}" 2>/dev/null || echo "")
         p_live_ok=0
         p_tbl_ready=1
-        if [ "$ubus_up" = "1" ] && ip route show table "$tbl_p" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && ip route show table "$tbl_p" default 2>/dev/null | grep -Eq "proto ${MWAN_ROUTE_PROTO}([[:space:]]|$)"; then
+        _p_def_line=$(_ip_route_dump_table "$tbl_p" default 2>/dev/null | head -n1 || true)
+        if [ "$ubus_up" = "1" ] && [ -n "$_p_def_line" ] && printf '%s' "$_p_def_line" | grep -Eq "dev ${dev}([[:space:]]|$)" && route_line_has_mwan_proto "$_p_def_line"; then
             p_live_ok=1
         fi
         if [ "$psig" != "$old_psig" ] || { [ "$ubus_up" = "1" ] && [ "$p_live_ok" = "0" ]; }; then
@@ -2233,7 +3652,8 @@ setup_wan_routing() {
         old_dsig=$(cat "$RUN_DIR/dsig_${idx}" 2>/dev/null || echo "")
         d_live_ok=0
         d_tbl_ready=1
-        if [ "$eff_up" = "1" ] && ip route show table "$tbl_d" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && ip route show table "$tbl_d" default 2>/dev/null | grep -Eq "proto ${MWAN_ROUTE_PROTO}([[:space:]]|$)"; then
+        _d_def_line=$(_ip_route_dump_table "$tbl_d" default 2>/dev/null | head -n1 || true)
+        if [ "$eff_up" = "1" ] && [ -n "$_d_def_line" ] && printf '%s' "$_d_def_line" | grep -Eq "dev ${dev}([[:space:]]|$)" && route_line_has_mwan_proto "$_d_def_line"; then
             d_live_ok=1
         fi
         if [ "$dsig" != "$old_dsig" ] || { [ "$eff_up" = "1" ] && [ "$d_live_ok" = "0" ]; }; then
@@ -2273,17 +3693,20 @@ setup_wan_routing() {
 $WAN_LIST
 EOF_SR
 
-    # Remove only stale owned rules not present in desired_rules (keep live owned rules in $OWNED_RULES!)
+    # Remove only stale owned rules not present in desired_rules (strict full-selector + protocol check; keep failed deletes in ledger!)
     new_owned="${RUN_DIR}/owned_rules.new"
     rm -f "$new_owned"
     if [ -f "$OWNED_RULES" ]; then
-        while IFS='|' read -r prio typ val tbl; do
+        while IFS='|' read -r prio typ val tbl rproto; do
             [ -z "$prio" ] && continue
-            entry="${prio}|${typ}|${val}|${tbl}"
-            if grep -Fq "${entry}|" "$desired_rules" 2>/dev/null; then
-                printf '%s\n' "$entry" >> "$new_owned"
+            [ -n "$rproto" ] || rproto="0"
+            _base="${prio}|${typ}|${val}|${tbl}"
+            if grep -Fq "${_base}|" "$desired_rules" 2>/dev/null; then
+                printf '%s|%s\n' "$_base" "$rproto" >> "$new_owned"
             else
-                ip rule del prio "$prio" "$typ" "$val" lookup "$tbl" 2>/dev/null || true
+                if ! _delete_owned_wan_rule_safe "$prio" "$typ" "$val" "$tbl" "$rproto"; then
+                    printf '%s|%s\n' "$_base" "$rproto" >> "$new_owned"
+                fi
             fi
         done < "$OWNED_RULES"
     fi
@@ -2335,12 +3758,40 @@ EOF_SR
     done <<EOF_RO
 $WAN_LIST
 EOF_RO
-    ip rule del prio 5279 2>/dev/null || true
-    ip rule del prio 5298 2>/dev/null || true
+    # Remove ONLY previously journaled or exact legacy r91 router-out rules (NEVER delete foreign rules at prio 5279/5298!)
+    _clear_owned_ro_rules || true
+    _delete_matching_ro_rules 5279 || true
+    _delete_matching_ro_rules 5298 || true
     if [ "$any_down" = "1" ] && [ -n "$best_out_tbl" ]; then
-        if ip rule add prio 5279 from all iif lo lookup main suppress_prefixlength 0 2>/dev/null; then
-            if ! ip rule add prio 5298 from all iif lo fwmark 0/0x0f000000 lookup "$best_out_tbl" 2>/dev/null; then
-                ip rule del prio 5279 2>/dev/null || true
+        # Refuse occupied foreign priorities 5279 or 5298
+        _ro5279_occ=""
+        _ro5298_occ=""
+        _ip_rule_dump_prio 5279 && _ro5279_occ="$_RO_DUMP_OUT"
+        _ip_rule_dump_prio 5298 && _ro5298_occ="$_RO_DUMP_OUT"
+        if [ -n "$_ro5279_occ" ] || [ -n "$_ro5298_occ" ]; then
+            log_evt "WARN foreign_rule_at_5279_or_5298 skipping_router_out_override"
+        else
+            _spec5279="from all iif lo lookup main suppress_prefixlength 0"
+            _spec5298="from all iif lo fwmark 0/0x0f000000 lookup ${best_out_tbl}"
+            # Atomically publish intent record BEFORE adding either rule so a crash mid-add is 100% recoverable!
+            if printf '5279|%s\n5298|%s\n' "$_spec5279" "$_spec5298" > "$RUN_DIR/owned_ro_rules.tmp" 2>/dev/null && \
+               mv -f "$RUN_DIR/owned_ro_rules.tmp" "$RUN_DIR/owned_ro_rules" 2>/dev/null; then
+                _add5279_ok=0
+                if ip rule add prio 5279 proto 199 $_spec5279 2>/dev/null; then
+                    _add5279_ok=1
+                elif ip rule add prio 5279 $_spec5279 2>/dev/null; then
+                    _add5279_ok=1
+                fi
+                if [ "$_add5279_ok" = "1" ]; then
+                    if ! ip rule add prio 5298 proto 199 $_spec5298 2>/dev/null && \
+                       ! ip rule add prio 5298 $_spec5298 2>/dev/null; then
+                        _clear_owned_ro_rules || true
+                    fi
+                else
+                    rm -f "$RUN_DIR/owned_ro_rules" 2>/dev/null || true
+                fi
+            else
+                rm -f "$RUN_DIR/owned_ro_rules.tmp" 2>/dev/null || true
             fi
         fi
     fi
@@ -2397,7 +3848,7 @@ EOF_DL
         read_val "$pdir/pif_val" "$dev"; ping_if="$_rv"
     else
         if [ "$dup_local" -gt 1 ]; then
-            if ! ip route show table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
+            if ! _ip_route_dump_table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
                 echo "ROUTE_MISMATCH|0|999" > "$out_file"
                 return 0
             fi
@@ -2432,7 +3883,7 @@ EOF_DL
     if [ "$score" -lt 2 ]; then
         rm -f "$pdir/pif_sig"
         if [ "$dup_local" -gt 1 ]; then
-            if ! ip route show table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
+            if ! _ip_route_dump_table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
                 echo "ROUTE_MISMATCH|0|999" > "$out_file"
                 return 0
             fi
@@ -2508,18 +3959,52 @@ EOF_DL
 }
 
 probe_all_wans_parallel() {
-    now_pa="${1:-$(mono_s)}"
-    pids=""
+    local now_pa="${1:-$(mono_s)}" _pgen="" _pid_pairs="" _exp_idxs="" _p_fail=0 _pair="" _cpid="" _cidx="" _wrc=0 _gval="" _pline=""
+    PROBE_RUN_OK=0
+    _pgen="${now_pa}_$$_$(mono_ms 2>/dev/null || echo 0)"
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
-        probe_one_wan "$idx" "$dev" "$ip4" "$ubus_up" "$RUN_DIR/pres_${idx}" "$now_pa" 8>&- 9>&- &
-        pids="$pids $!"
+        rm -f "$RUN_DIR/pres_${idx}" "$RUN_DIR/pres_${idx}.tmp" "$RUN_DIR/pres_${idx}.gen" 2>/dev/null || true
+        (
+            probe_one_wan "$idx" "$dev" "$ip4" "$ubus_up" "$RUN_DIR/pres_${idx}.tmp" "$now_pa" || exit 1
+            mv -f "$RUN_DIR/pres_${idx}.tmp" "$RUN_DIR/pres_${idx}" 2>/dev/null || exit 1
+            printf '%s\n' "$_pgen" > "$RUN_DIR/pres_${idx}.gen" 2>/dev/null || exit 1
+        ) 8>&- 9>&- &
+        _pid_pairs="${_pid_pairs} $!:${idx}"
+        _exp_idxs="${_exp_idxs} ${idx}"
     done <<EOF_WL
 $WAN_LIST
 EOF_WL
-    for p in $pids; do
-        wait "$p" 2>/dev/null || true
+    for _pair in $_pid_pairs; do
+        _cpid="${_pair%%:*}"
+        _cidx="${_pair#*:}"
+        _wrc=0
+        wait "$_cpid" 2>/dev/null || _wrc=$?
+        if [ "$_wrc" -ne 0 ]; then
+            _p_fail=1
+            rm -f "$RUN_DIR/pres_${_cidx}" "$RUN_DIR/pres_${_cidx}.gen" 2>/dev/null || true
+            log_evt "WARN probe_child_failed slot=${_cidx} pid=${_cpid} rc=${_wrc}"
+        fi
     done
+    # Verify EVERY expected WAN produced a fresh valid result matching this batch generation!
+    for _cidx in $_exp_idxs; do
+        _gval=$(cat "$RUN_DIR/pres_${_cidx}.gen" 2>/dev/null || true)
+        _pline=$(cat "$RUN_DIR/pres_${_cidx}" 2>/dev/null || true)
+        case "$_pline" in
+            OK\|*|FAIL\|*|LINK_DOWN\|*|CARRIER_DOWN\|*|ROUTE_MISMATCH\|*|CAPTIVE_PORTAL\|*) ;;
+            *) _p_fail=1; rm -f "$RUN_DIR/pres_${_cidx}" "$RUN_DIR/pres_${_cidx}.gen" 2>/dev/null || true ;;
+        esac
+        if [ "$_gval" != "$_pgen" ]; then
+            _p_fail=1
+            rm -f "$RUN_DIR/pres_${_cidx}" "$RUN_DIR/pres_${_cidx}.gen" 2>/dev/null || true
+        fi
+    done
+    if [ "$_p_fail" -eq 0 ]; then
+        PROBE_RUN_OK=1
+        return 0
+    fi
+    PROBE_RUN_OK=0
+    return 1
 }
 
 # Parallel Public IP check bound to (ip4, dev, gw4, monotonic TTL); preserves standby on transient blip!
@@ -2548,7 +4033,7 @@ check_duplicate_public_ips() {
             route_ok=0
             if [ "${dup_local:-0}" -gt 1 ]; then
                 bind_if="$dev"
-                ip route show table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
+                _ip_route_dump_table "$((200 + idx))" default 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
             else
                 ip route get 1.1.1.1 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
             fi
@@ -2651,21 +4136,84 @@ $WAN_LIST
 EOF_WL3
 }
 
+_mwan_banking_set_has_entries() {
+    command -v nft >/dev/null 2>&1 || return 0
+    if [ -n "${DOANDUY_DNSMASQ_INIT:-}" ] && [ "${MWAN_VERIFY_BANKING_LOOKUP:-0}" != "1" ]; then
+        return 0
+    fi
+    nft list set ip doanduy_mwan banking_v4 2>/dev/null | grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}'
+}
+
 setup_dnsmasq_banking() {
     [ -f "$RUN_DIR/dnsmasq_nftset_unsupported" ] && return 0
-    confdir=$(get_dnsmasq_confdir)
-    conf_file="${confdir}/${DNSMASQ_CONF_NAME}"
+    if _mwan_is_mesh_l2_paused; then
+        rm -f "$RUN_DIR/dnsmasq_applied_sig"
+        return 0
+    fi
     dom_path=""
     for d in $BANKING_DOMAINS; do
         is_safe_name "$d" && dom_path="${dom_path}/${d}"
     done
+    probe_line="address=/mwan-banking-probe.doanduy.invalid/198.51.100.254"
     new_line="nftset=${dom_path}/4#ip#doanduy_mwan#banking_v4"
+    _bank_paths_file="$BANK_PATHS_FILE"
+    _frag_content_hash=$(printf '%s\n%s\n' "$probe_line" "$new_line" | sha256sum 2>/dev/null | awk '{print $1}')
+    [ -n "$_frag_content_hash" ] || _frag_content_hash=$(printf '%s\n%s\n' "$probe_line" "$new_line" | cksum | awk '{print $1":"$2}')
+    # Fast-path unlocked check includes sec_id + raw confdir + live conf path + LIVE dnsmasq process generation + fragment hash!
+    _fast_pair=$(_resolve_mwan_dnsmasq_sec 2>/dev/null || true)
+    if [ -z "$_fast_pair" ]; then
+        rm -f "$RUN_DIR/dnsmasq_applied_sig"
+        return 1
+    fi
+    _fast_id="${_fast_pair#*|}"
+    _fast_raw=$(get_dnsmasq_confdir_raw 2>/dev/null || true)
+    _fast_cd="${_fast_raw%%,*}"
+    [ -n "$_fast_cd" ] || _fast_cd=$(_mwan_default_confdir_for_id "$_fast_id")
+    _fast_live_conf=$(_mwan_resolve_live_conf "$_fast_id" 2>/dev/null || true)
+    _fast_pgen=""
+    [ -n "$_fast_live_conf" ] && _fast_pgen=$(_mwan_dnsmasq_proc_gen "$_fast_live_conf" 2>/dev/null || true)
+    _fast_sig="${_fast_id}|${_fast_raw}|${_fast_live_conf}|${_fast_pgen}|${_frag_content_hash}"
     applied_sig=$(cat "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true)
-    if [ "$applied_sig" = "$new_line" ] && [ -s "$conf_file" ]; then
+    if [ -n "$_fast_pgen" ] && [ "$applied_sig" = "$_fast_sig" ] && [ -s "${_fast_cd}/${DNSMASQ_CONF_NAME}" ] && _mwan_verify_live_confdir "$_fast_id" "$_fast_cd" && _mwan_banking_set_has_entries; then
         return 0
     fi
-    # Fast capability check + isolated staging test + ALL live confdir writes/removals/restarts/rollbacks inside doanduy_dnsmasq.lock
+    # Resolve active DNS-serving instance, journal path persistently, publish, verify live process generation + probe + exact banking_v4 population, and retire stale unshared fragments ALL inside unified lock!
     _publish_mwan_dnsmasq_locked() {
+        local _dsec_pair="" _dsec="" _real_id="" _raw_cd="" _want_sig="" _prev_sig="" _ep="" _srv="" _port=""
+        local _need_restart=1 _probe_out="" _bank_dom="" _b_out="" _b_ips="" _b_ip="" _nftset_ok=0 _cur_canon=""
+        local _live_conf="" _pgen="" _set_out="" _ip_re=""
+        if _mwan_is_mesh_l2_paused; then
+            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+            return 0
+        fi
+        _dsec_pair=$(_resolve_mwan_dnsmasq_sec 2>/dev/null) || {
+            log_evt "WARN dnsmasq_no_active_dns_instance_for_banking"
+            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+            return 1
+        }
+        _dsec="${_dsec_pair%%|*}"
+        _real_id="${_dsec_pair#*|}"
+        _raw_cd=$(get_dnsmasq_confdir_raw 2>/dev/null) || {
+            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+            return 1
+        }
+        confdir="${_raw_cd%%,*}"
+        [ -n "$confdir" ] || confdir=$(_mwan_default_confdir_for_id "$_real_id")
+        _cur_canon=$(_mwan_canon_dir "$confdir")
+        conf_file="${confdir}/${DNSMASQ_CONF_NAME}"
+        _live_conf=$(_mwan_resolve_live_conf "$_real_id" 2>/dev/null || true)
+        _pgen=""
+        [ -n "$_live_conf" ] && _pgen=$(_mwan_dnsmasq_proc_gen "$_live_conf" 2>/dev/null || true)
+        _want_sig="${_real_id}|${_raw_cd}|${_live_conf}|${_pgen}|${_frag_content_hash}"
+        _prev_sig=$(cat "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true)
+        if [ -n "$_pgen" ] && [ "$_prev_sig" = "$_want_sig" ] && [ -s "$conf_file" ] && _mwan_verify_live_confdir "$_real_id" "$confdir" && _mwan_banking_set_has_entries; then
+            return 0
+        fi
+        if ! _mwan_dnsmasq_confdir_accepts "$_raw_cd" "$DNSMASQ_CONF_NAME"; then
+            log_evt "WARN dnsmasq_confdir_filter_rejects_banking sec=${_real_id} raw=${_raw_cd}"
+            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+            return 1
+        fi
         if ! dnsmasq -v 2>/dev/null | grep -qi 'nftset'; then
             touch "$RUN_DIR/dnsmasq_nftset_unsupported"
             rm -f "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
@@ -2673,45 +4221,297 @@ setup_dnsmasq_banking() {
             return 0
         fi
         test_conf="${RUN_DIR}/dnsmasq_banking.test.conf"
-        printf '%s\n' "$new_line" > "$test_conf"
+        printf '%s\n%s\n' "$probe_line" "$new_line" > "$test_conf"
         if ! dnsmasq --test --conf-file="$test_conf" >/dev/null 2>&1; then
             touch "$RUN_DIR/dnsmasq_nftset_unsupported"
             rm -f "$test_conf" "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
             log_evt "WARN dnsmasq_nftset_syntax_unsupported_latched"
             return 0
         fi
-        mkdir -p "$confdir"
-        _bk_conf="${RUN_DIR}/dnsmasq_banking.prev.conf"
-        rm -f "$_bk_conf"
-        [ -f "$conf_file" ] && cp -p "$conf_file" "$_bk_conf" 2>/dev/null || true
-        mv -f "$test_conf" "$conf_file"
-        dm_cfg=$(ls /var/etc/dnsmasq.conf.* 2>/dev/null | head -n1)
-        if [ -n "$dm_cfg" ] && dnsmasq --test -C "$dm_cfg" >/dev/null 2>&1; then
-            if _dnsmasq_restart_and_probe_locked; then
-                rm -f "$_bk_conf"
-                printf '%s\n' "$new_line" > "$RUN_DIR/dnsmasq_applied_sig"
-                log_evt "dnsmasq_nftset_applied conf=$conf_file domains=$(echo "$BANKING_DOMAINS" | wc -w)"
-                return 0
-            else
-                if [ -f "$_bk_conf" ]; then
-                    mv -f "$_bk_conf" "$conf_file"
-                else
-                    rm -f "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
-                fi
-                _rb_ok=0
-                _dnsmasq_restart_and_probe_locked && _rb_ok=1
-                log_evt "WARN dnsmasq_restart_failed conf=$conf_file rollback_ok=${_rb_ok}"
-                return 1
-            fi
-        else
-            if [ -f "$_bk_conf" ]; then
-                mv -f "$_bk_conf" "$conf_file"
-            else
-                rm -f "$conf_file" "$RUN_DIR/dnsmasq_applied_sig"
-            fi
-            log_evt "WARN dnsmasq_cfg_test_failed restored_previous=${conf_file}"
+        # Persist destination path BEFORE publishing — FAIL CLOSED if journal persistence fails (R6 P2 New 6)!
+        if ! mkdir -p "$confdir" "$(dirname "$_bank_paths_file")" 2>/dev/null; then
+            rm -f "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+            log_evt "ERR dnsmasq_banking_journal_mkdir_failed path=${_bank_paths_file}"
             return 1
         fi
+        if [ ! -f "$_bank_paths_file" ] || ! grep -Fqx "${_cur_canon}/${DNSMASQ_CONF_NAME}" "$_bank_paths_file" 2>/dev/null || [ -f "${RUN_DIR}/bank_journal_dir_unsynced" ]; then
+            if [ ! -f "$_bank_paths_file" ] || ! grep -Fqx "${_cur_canon}/${DNSMASQ_CONF_NAME}" "$_bank_paths_file" 2>/dev/null; then
+                _bp_in="${_bank_paths_file}.in.$$"
+                _bp_tmp="${_bank_paths_file}.tmp.$$"
+                rm -f "$_bp_in" "$_bp_tmp" 2>/dev/null || true
+                if [ -e "$_bank_paths_file" ] || [ -L "$_bank_paths_file" ]; then
+                    if [ ! -f "$_bank_paths_file" ] || [ -L "$_bank_paths_file" ] || ! cat "$_bank_paths_file" > "$_bp_in" 2>/dev/null; then
+                        rm -f "$_bp_in" "$_bp_tmp" "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                        log_evt "ERR dnsmasq_banking_journal_read_failed path=${_bank_paths_file}"
+                        return 1
+                    fi
+                else
+                    if ! : > "$_bp_in" 2>/dev/null; then
+                        rm -f "$_bp_in" "$_bp_tmp" "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                        log_evt "ERR dnsmasq_banking_journal_write_failed path=${_bank_paths_file}"
+                        return 1
+                    fi
+                fi
+                if ! printf '%s/%s\n' "$_cur_canon" "$DNSMASQ_CONF_NAME" >> "$_bp_in" 2>/dev/null || ! sort -u "$_bp_in" > "$_bp_tmp" 2>/dev/null; then
+                    rm -f "$_bp_in" "$_bp_tmp" "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                    log_evt "ERR dnsmasq_banking_journal_write_failed path=${_bank_paths_file}"
+                    return 1
+                fi
+                rm -f "$_bp_in" 2>/dev/null || true
+                if command -v doanduy_fsync_path >/dev/null 2>&1; then
+                    if ! doanduy_fsync_path "$_bp_tmp" 2>/dev/null; then
+                        rm -f "$_bp_tmp" "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                        log_evt "ERR dnsmasq_banking_journal_fsync_failed path=${_bank_paths_file}"
+                        return 1
+                    fi
+                fi
+                if ! mkdir -p "$RUN_DIR" 2>/dev/null || ! : > "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null; then
+                    rm -f "$_bp_tmp" "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                    log_evt "ERR dnsmasq_banking_journal_unsynced_marker_failed path=${_bank_paths_file}"
+                    return 1
+                fi
+                if ! mv -f "$_bp_tmp" "$_bank_paths_file" 2>/dev/null; then
+                    rm -f "$_bp_tmp" "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                    log_evt "ERR dnsmasq_banking_journal_rename_failed path=${_bank_paths_file}"
+                    return 1
+                fi
+                if ! grep -Fqx "${_cur_canon}/${DNSMASQ_CONF_NAME}" "$_bank_paths_file" 2>/dev/null; then
+                    rm -f "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                    log_evt "ERR dnsmasq_banking_journal_verify_failed path=${_bank_paths_file}"
+                    return 1
+                fi
+            fi
+            if command -v doanduy_fsync_path >/dev/null 2>&1; then
+                doanduy_fsync_path "$(dirname "$_bank_paths_file")" 2>/dev/null
+                _bp_drc=$?
+                if [ "$_bp_drc" -ne 0 ] && [ "$_bp_drc" -ne 2 ]; then
+                    : > "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null || true
+                    rm -f "$test_conf" "$RUN_DIR/dnsmasq_applied_sig"
+                    log_evt "ERR dnsmasq_banking_journal_dir_fsync_err path=${_bank_paths_file} rc=${_bp_drc}"
+                    return 1
+                fi
+            fi
+            rm -f "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null || true
+        fi
+        # Skip dnsmasq restart if the exact fragment is already loaded and answering on the selected live dnsmasq instance!
+        if [ -f "$conf_file" ] && cmp -s "$test_conf" "$conf_file" 2>/dev/null && _mwan_verify_live_confdir "$_real_id" "$confdir"; then
+            _ep=$(_mwan_dnsmasq_listen_endpoint "$_real_id" "$_dsec" 2>/dev/null || true)
+            if [ -n "$_ep" ]; then
+                _srv="${_ep%%|*}"; _port="${_ep#*|}"
+                _probe_out=$(_mwan_nslookup_exec "mwan-banking-probe.doanduy.invalid" "$_srv" "$_port" || true)
+                if printf '%s\n' "$_probe_out" | grep -Fq '198.51.100.254'; then
+                    _need_restart=0
+                fi
+            fi
+        fi
+        _bk_conf="${RUN_DIR}/dnsmasq_banking.prev.conf"
+        rm -f "$_bk_conf"
+        if [ "$_need_restart" = "1" ]; then
+            [ -f "$conf_file" ] && cp -p "$conf_file" "$_bk_conf" 2>/dev/null || true
+            mv -f "$test_conf" "$conf_file"
+            dm_cfg=$(_mwan_resolve_live_conf "$_real_id" 2>/dev/null || true)
+            _cfg_test_ok=0
+            if [ -n "$dm_cfg" ]; then
+                dnsmasq --test -C "$dm_cfg" >/dev/null 2>&1 && _cfg_test_ok=1
+            elif [ -n "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+                _cfg_test_ok=1
+            fi
+            if [ "$_cfg_test_ok" != "1" ]; then
+                if [ -f "$_bk_conf" ]; then mv -f "$_bk_conf" "$conf_file"; else rm -f "$conf_file"; fi
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                log_evt "WARN dnsmasq_cfg_test_failed sec=${_real_id} restored_previous=${conf_file}"
+                return 1
+            fi
+            local _dm_restart_rc=0
+            _dnsmasq_restart_and_probe_locked "$_real_id" "$_dsec" || _dm_restart_rc=$?
+            if [ "$_dm_restart_rc" -eq 2 ]; then
+                if [ -f "$_bk_conf" ]; then mv -f "$_bk_conf" "$conf_file"; else rm -f "$conf_file"; fi
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                log_evt "INFO dnsmasq_banking_skipped_mesh_l2_paused sec=${_real_id}"
+                return 0
+            fi
+            if [ "$_dm_restart_rc" -ne 0 ] || ! _mwan_verify_live_confdir "$_real_id" "$confdir"; then
+                if [ -f "$_bk_conf" ]; then mv -f "$_bk_conf" "$conf_file"; else rm -f "$conf_file"; fi
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                _rb_ok=0
+                _dnsmasq_restart_and_probe_locked "$_real_id" "$_dsec" && _rb_ok=1
+                log_evt "WARN dnsmasq_restart_or_confdir_verify_failed sec=${_real_id} conf=$conf_file rollback_ok=${_rb_ok}"
+                return 1
+            fi
+            rm -f "$_bk_conf"
+        else
+            rm -f "$test_conf"
+        fi
+        # Capture post-restart live config & process generation BEFORE latching signature!
+        _live_conf=$(_mwan_resolve_live_conf "$_real_id" 2>/dev/null || true)
+        _pgen=""
+        [ -n "$_live_conf" ] && _pgen=$(_mwan_dnsmasq_proc_gen "$_live_conf" 2>/dev/null || true)
+        if [ -z "$_pgen" ]; then
+            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+            log_evt "WARN dnsmasq_proc_gen_unavailable sec=${_real_id}"
+            return 1
+        fi
+        _want_sig="${_real_id}|${_raw_cd}|${_live_conf}|${_pgen}|${_frag_content_hash}"
+        # Bind verification to the selected LIVE dnsmasq instance (R6 Carryover 5):
+        # 1) Sentinel A lookup must return 198.51.100.254 from THAT instance
+        # 2) Live banking A query via THAT instance MUST prove a FRESH element transition (absent before query -> present after query) in `ip doanduy_mwan banking_v4`!
+        #    Pre-existing elements in banking_v4 NEVER satisfy proof without deleting the element + flushing/reloading dnsmasq and observing THIS live generation re-insert it!
+        _ep=$(_mwan_dnsmasq_listen_endpoint "$_real_id" "$_dsec" 2>/dev/null) || {
+            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+            return 1
+        }
+        _srv="${_ep%%|*}"; _port="${_ep#*|}"
+        if [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] || [ "${MWAN_VERIFY_BANKING_LOOKUP:-0}" = "1" ]; then
+            _probe_out=$(_mwan_nslookup_exec "mwan-banking-probe.doanduy.invalid" "$_srv" "$_port" || true)
+            if ! printf '%s\n' "$_probe_out" | awk '/^Name:/{in_ans=1; next} in_ans && /^Address/{for(i=1;i<=NF;i++) if($i=="198.51.100.254"){found=1}} END{exit !found}'; then
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                log_evt "WARN dnsmasq_banking_sentinel_mismatch sec=${_real_id} ep=${_srv}:${_port}"
+                return 1
+            fi
+            if ! command -v nft >/dev/null 2>&1; then
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                log_evt "WARN dnsmasq_banking_nftset_unavailable sec=${_real_id} (will_retry)"
+                return 1
+            fi
+            _pre_set=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null) || {
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                log_evt "WARN dnsmasq_banking_nftset_unavailable sec=${_real_id} (will_retry)"
+                return 1
+            }
+            _nftset_ok=0
+            _b_try=0
+            _pre_hit_dom=""
+            _pre_hit_ips=""
+            for _bank_dom in $BANKING_DOMAINS; do
+                is_safe_name "$_bank_dom" || continue
+                _b_try=$((_b_try + 1))
+                [ "$_b_try" -le 5 ] || break
+                _b_out=$(_mwan_nslookup_exec "$_bank_dom" "$_srv" "$_port" || true)
+                _b_ips=$(printf '%s\n' "$_b_out" | awk '/^Name:/{in_ans=1; next} in_ans && /^Address/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i != "127.0.0.1" && $i != "0.0.0.0") print $i}')
+                if [ -n "$_b_ips" ]; then
+                    _set_out=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null) || {
+                        rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                        log_evt "WARN dnsmasq_banking_nftset_list_failed sec=${_real_id}"
+                        return 1
+                    }
+                    for _b_ip in $_b_ips; do
+                        _ip_re=$(printf '%s' "$_b_ip" | sed 's/\./\\./g')
+                        if printf '%s\n' "$_set_out" | grep -Eq "(^|[^0-9.])${_ip_re}([^0-9.]|$)"; then
+                            if ! printf '%s\n' "$_pre_set" | grep -Eq "(^|[^0-9.])${_ip_re}([^0-9.]|$)"; then
+                                # Proven FRESH insertion by THIS live dnsmasq generation!
+                                _nftset_ok=1
+                                break
+                            elif [ -z "$_pre_hit_dom" ]; then
+                                _pre_hit_dom="$_bank_dom"
+                                _pre_hit_ips="$_b_ips"
+                            fi
+                        fi
+                    done
+                    [ "$_nftset_ok" = "1" ] && break
+                    _pre_set="$_set_out"
+                fi
+            done
+            # If all probed IPs were ALREADY present in banking_v4 before our query, delete them, force a clean dnsmasq reload/cache flush, and prove THIS generation re-inserts them!
+            if [ "$_nftset_ok" != "1" ] && [ -n "$_pre_hit_dom" ] && [ -n "$_pre_hit_ips" ]; then
+                _del_ok=1
+                for _del_ip in $_pre_hit_ips; do
+                    _ip_re_d=$(printf '%s' "$_del_ip" | sed 's/\./\\./g')
+                    if printf '%s\n' "$_pre_set" | grep -Eq "(^|[^0-9.])${_ip_re_d}([^0-9.]|$)"; then
+                        if ! nft delete element ip doanduy_mwan banking_v4 "{ ${_del_ip} }" >/dev/null 2>&1; then
+                            _del_ok=0
+                        fi
+                    fi
+                done
+                if [ "$_del_ok" = "1" ] && _dnsmasq_restart_and_probe_locked "$_real_id" "$_dsec" && _mwan_verify_live_confdir "$_real_id" "$confdir"; then
+                    _live_conf=$(_mwan_resolve_live_conf "$_real_id" 2>/dev/null || true)
+                    _pgen=""
+                    [ -n "$_live_conf" ] && _pgen=$(_mwan_dnsmasq_proc_gen "$_live_conf" 2>/dev/null || true)
+                    if [ -n "$_pgen" ] && _pre_set2=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null); then
+                        _want_sig="${_real_id}|${_raw_cd}|${_live_conf}|${_pgen}|${_frag_content_hash}"
+                        _b_out2=$(_mwan_nslookup_exec "$_pre_hit_dom" "$_srv" "$_port" || true)
+                        _b_ips2=$(printf '%s\n' "$_b_out2" | awk '/^Name:/{in_ans=1; next} in_ans && /^Address/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i != "127.0.0.1" && $i != "0.0.0.0") print $i}')
+                        if [ -n "$_b_ips2" ] && _set_out2=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null); then
+                            for _b_ip in $_b_ips2; do
+                                _ip_re=$(printf '%s' "$_b_ip" | sed 's/\./\\./g')
+                                if ! printf '%s\n' "$_pre_set2" | grep -Eq "(^|[^0-9.])${_ip_re}([^0-9.]|$)" && \
+                                   printf '%s\n' "$_set_out2" | grep -Eq "(^|[^0-9.])${_ip_re}([^0-9.]|$)"; then
+                                    _nftset_ok=1
+                                    break
+                                fi
+                            done
+                        fi
+                    fi
+                fi
+            fi
+            if [ "$_nftset_ok" != "1" ]; then
+                rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                log_evt "WARN dnsmasq_banking_nftset_not_proven_fresh sec=${_real_id} ep=${_srv}:${_port} (will_retry)"
+                return 1
+            fi
+        fi
+        # Withdraw retired fragments in previous directories when NO other enabled dnsmasq instance shares them!
+        if [ -f "$_bank_paths_file" ]; then
+            local _bp="" _bp_dir="" _bp_dir_c="" _keep_bp="" _withdrew=0 _bp_rd=""
+            _bp_rd="${_bank_paths_file}.rd.$$"
+            rm -f "$_bp_rd" 2>/dev/null || true
+            if [ -L "$_bank_paths_file" ] || [ ! -r "$_bank_paths_file" ] || ! cat "$_bank_paths_file" > "$_bp_rd" 2>/dev/null; then
+                rm -f "$_bp_rd" "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true
+                log_evt "ERR dnsmasq_banking_journal_compact_read_failed path=${_bank_paths_file}"
+                return 1
+            fi
+            while IFS= read -r _bp || [ -n "$_bp" ]; do
+                [ -n "$_bp" ] || continue
+                _bp_dir=$(dirname "$_bp")
+                _bp_dir_c=$(_mwan_canon_dir "$_bp_dir")
+                if [ "$_bp_dir_c" = "$_cur_canon" ]; then
+                    _keep_bp="${_keep_bp}${_bp}
+"
+                    continue
+                fi
+                if _mwan_other_dnsmasq_uses_dir "$_bp_dir_c" "$_dsec" "$_real_id"; then
+                    _keep_bp="${_keep_bp}${_bp}
+"
+                else
+                    if [ -e "$_bp" ]; then
+                        rm -f "$_bp" 2>/dev/null && _withdrew=1 || _keep_bp="${_keep_bp}${_bp}
+"
+                    fi
+                fi
+            done < "$_bp_rd"
+            rm -f "$_bp_rd" 2>/dev/null || true
+            if [ -n "$_keep_bp" ] && printf '%s' "$_keep_bp" | grep -Fqx "${_cur_canon}/${DNSMASQ_CONF_NAME}" 2>/dev/null; then
+                _bp_ctmp="${_bank_paths_file}.tmp.$$"
+                rm -f "$_bp_ctmp" 2>/dev/null || true
+                if printf '%s' "$_keep_bp" | sort -u > "$_bp_ctmp" 2>/dev/null && \
+                   { ! command -v doanduy_fsync_path >/dev/null 2>&1 || doanduy_fsync_path "$_bp_ctmp" 2>/dev/null; } && \
+                   mkdir -p "$RUN_DIR" 2>/dev/null && : > "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null && \
+                   mv -f "$_bp_ctmp" "$_bank_paths_file" 2>/dev/null; then
+                    if command -v doanduy_fsync_path >/dev/null 2>&1; then
+                        doanduy_fsync_path "$(dirname "$_bank_paths_file")" 2>/dev/null
+                        _bp_drc2=$?
+                        if [ "$_bp_drc2" -ne 0 ] && [ "$_bp_drc2" -ne 2 ]; then
+                            : > "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null || true
+                            rm -f "$RUN_DIR/dnsmasq_applied_sig"
+                            log_evt "ERR dnsmasq_banking_journal_compact_dir_fsync_err path=${_bank_paths_file} rc=${_bp_drc2}"
+                            return 1
+                        fi
+                    fi
+                    rm -f "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null || true
+                else
+                    rm -f "$_bp_ctmp" "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true
+                    log_evt "ERR dnsmasq_banking_journal_compact_failed path=${_bank_paths_file}"
+                    return 1
+                fi
+            else
+                rm -f "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true
+                log_evt "ERR dnsmasq_banking_journal_compact_incomplete path=${_bank_paths_file}"
+                return 1
+            fi
+            [ "$_withdrew" = "1" ] && log_evt "dnsmasq_retired_old_banking_fragments active=${conf_file}"
+        fi
+        printf '%s\n' "$_want_sig" > "$RUN_DIR/dnsmasq_applied_sig"
+        log_evt "dnsmasq_nftset_applied sec=${_real_id} conf=$conf_file gen=${_pgen} domains=$(echo "$BANKING_DOMAINS" | wc -w)"
+        return 0
     }
     with_dnsmasq_lock _publish_mwan_dnsmasq_locked
 }
@@ -2798,10 +4598,16 @@ compute_active_picks() {
     tmp_up="${RUN_DIR}/up_list"
     tmp_bal="${RUN_DIR}/bal_list"
     rm -f "$tmp_up" "$tmp_bal"
+    TOTAL_WANS=0
+    CONFLICT_UP_WANS=0
 
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
-        [ -f "$RUN_DIR/wan_${idx}.tbl_conflict" ] && continue
+        TOTAL_WANS=$((TOTAL_WANS + 1))
+        if [ -f "$RUN_DIR/wan_${idx}.tbl_conflict" ]; then
+            [ "$ubus_up" = "1" ] && CONFLICT_UP_WANS=$((CONFLICT_UP_WANS + 1))
+            continue
+        fi
         st=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
         dup=$(cat "$RUN_DIR/wan_${idx}.dup_standby" 2>/dev/null || echo "0")
         sloop=$(cat "$RUN_DIR/wan_${idx}.self_loop" 2>/dev/null || echo "0")
@@ -3037,7 +4843,22 @@ EOF_WL6
             return 1
         fi
     else
-        nft delete table ip6 doanduy_mwan6 2>/dev/null || true
+        if command -v nft >/dev/null 2>&1; then
+            if ! _mwan_nft_tables_list; then
+                log_evt "ERROR nft_v6_inventory_failed"
+                return 1
+            fi
+            if printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx 'table ip6 doanduy_mwan6'; then
+                if ! nft delete table ip6 doanduy_mwan6 2>>"$LOG_FILE"; then
+                    log_evt "ERROR nft_v6_delete_failed"
+                    return 1
+                fi
+                if ! _mwan_nft_tables_list || printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx 'table ip6 doanduy_mwan6'; then
+                    log_evt "ERROR nft_v6_delete_unverified"
+                    return 1
+                fi
+            fi
+        fi
     fi
     return 0
 }
@@ -3116,21 +4937,260 @@ get_slot_pinned_ips() {
     echo "$out_ips"
 }
 
+can_publish_all_down_policy() {
+    [ "${WAN_DISCOVERY_OK:-0}" = "1" ] || return 1
+    [ "${PROBE_RUN_OK:-0}" = "1" ] || return 1
+    [ "${TOTAL_WANS:-0}" -gt 0 ] || return 1
+    [ "${UP_COUNT:-0}" -eq 0 ] || return 1
+    [ "${BAL_COUNT:-0}" -eq 0 ] || return 1
+    [ "${CONFLICT_UP_WANS:-0}" -eq 0 ] || return 1
+    [ "${ROUTE_INVENTORY_ERR:-0}" = "0" ] || return 1
+    # Never classify all-down if any eligible WAN in WAN_LIST is ubus-up with non-DOWN (e.g. UP/PENDING) state
+    local _c_idx="" _c_u="" _c_st="" _c_rest=""
+    while IFS='|' read -r _c_idx _c_i2 _c_d _c_ip _c_m _c_g _c_wn _c_on _c_td _c_tp _c_mk _c_ps _c_pm _c_wt _c_u; do
+        [ -z "$_c_idx" ] && continue
+        if [ "$_c_u" = "1" ]; then
+            _c_st=$(cat "$RUN_DIR/wan_${_c_idx}.state" 2>/dev/null || echo "PENDING")
+            [ "$_c_st" != "DOWN" ] && return 1
+        fi
+    done <<EOF_CAD
+$WAN_LIST
+EOF_CAD
+    return 0
+}
+
+# Withdraw any live terminal all-down blackhole (select_all_down mark/reject + rule 5315 -> table 115) so LAN traffic reverts to unmarked main-table forwarding!
+withdraw_all_down_blackhole() {
+    local _reason="${1:-evidence_invalid}" _had_live=0 _ch_out="" _ch_after="" _wd_nft="" _wd_ok=1 _rule_del_ok=1 _or_rc=0 _tbls_out="" _tbl_known_absent=0
+    [ -f "$RUN_DIR/all_down_active" ] && _had_live=1
+    if command -v nft >/dev/null 2>&1; then
+        if _ch_out=$(nft list chain ip doanduy_mwan select_all_down 2>/dev/null); then
+            if printf '%s\n' "$_ch_out" | grep -qE '0x0?f000000|reject'; then
+                _had_live=1
+            fi
+        elif _tbls_out=$(nft list tables 2>/dev/null); then
+            if printf '%s\n' "$_tbls_out" | grep -qx 'table ip doanduy_mwan'; then
+                _had_live=1
+            else
+                _tbl_known_absent=1
+            fi
+        else
+            _had_live=1
+        fi
+    fi
+    if _ip_rule_dump_prio 5315 2>/dev/null && [ -n "$_RO_DUMP_OUT" ]; then
+        if printf '%s\n' "$_RO_DUMP_OUT" | grep -qE '0x0?f000000'; then
+            _had_live=1
+        fi
+    fi
+    [ "$_had_live" = "1" ] || return 0
+    if command -v nft >/dev/null 2>&1 && [ "$_tbl_known_absent" != "1" ]; then
+        local _wd_chain_ok=0
+        if [ -z "$_tbls_out" ] && ! _tbls_out=$(nft list tables 2>/dev/null); then
+            _wd_ok=0
+        elif printf '%s\n' "$_tbls_out" | grep -qx 'table ip doanduy_mwan'; then
+            if nft list chain ip doanduy_mwan select_all_down >/dev/null 2>&1; then
+                _wd_nft="${RUN_DIR}/withdraw_all_down.nft"
+                if {
+                    echo "flush chain ip doanduy_mwan select_all_down"
+                    echo "add rule ip doanduy_mwan select_all_down return"
+                } > "$_wd_nft" && nft -f "$_wd_nft" 2>>"$LOG_FILE"; then
+                    if _ch_after=$(nft list chain ip doanduy_mwan select_all_down 2>/dev/null); then
+                        if ! printf '%s\n' "$_ch_after" | grep -qE '0x0?f000000|reject'; then
+                            _wd_chain_ok=1
+                        fi
+                    fi
+                fi
+                rm -f "$_wd_nft" 2>/dev/null || true
+            else
+                local _wd_tdump=""
+                if _wd_tdump=$(nft list table ip doanduy_mwan 2>/dev/null) && ! printf '%s\n' "$_wd_tdump" | grep -q 'chain select_all_down'; then
+                    _wd_chain_ok=1
+                fi
+            fi
+        else
+            _wd_chain_ok=1
+        fi
+        [ "$_wd_chain_ok" = "1" ] || _wd_ok=0
+    fi
+    if ! _delete_owned_wan_rule_safe 5315 fwmark "0x0f000000/0x0f000000" 115 199 2>/dev/null; then
+        _rule_del_ok=0
+        _wd_ok=0
+    fi
+    if [ "$_rule_del_ok" = "1" ] && [ -f "$OWNED_RULES" ]; then
+        _or_rc=0
+        grep -Fv '5315|fwmark|0x0f000000/0x0f000000|115' "$OWNED_RULES" > "${OWNED_RULES}.tmp" 2>/dev/null || _or_rc=$?
+        if [ "$_or_rc" -eq 1 ]; then
+            : > "${OWNED_RULES}.tmp" 2>/dev/null || _or_rc=2
+        fi
+        if [ "$_or_rc" -le 1 ]; then
+            mv -f "${OWNED_RULES}.tmp" "$OWNED_RULES" 2>/dev/null || _wd_ok=0
+        else
+            rm -f "${OWNED_RULES}.tmp" 2>/dev/null || true
+            _wd_ok=0
+        fi
+    fi
+    if command -v conntrack >/dev/null 2>&1; then
+        conntrack -D -f ipv4 -m "0x0f000000/0x0f000000" >/dev/null 2>&1 || true
+    fi
+    if [ "$_wd_ok" = "1" ]; then
+        rm -f "$RUN_DIR/all_down_active" 2>/dev/null || true
+        log_evt "INFO all_down_blackhole_withdrawn reason=${_reason} discovery_ok=${WAN_DISCOVERY_OK:-0} probe_ok=${PROBE_RUN_OK:-0} up=${UP_COUNT:-0} conflict_up=${CONFLICT_UP_WANS:-0} route_err=${ROUTE_INVENTORY_ERR:-0}"
+        return 0
+    fi
+    log_evt "ERR all_down_blackhole_withdraw_failed reason=${_reason} rule_del=${_rule_del_ok} discovery_ok=${WAN_DISCOVERY_OK:-0} probe_ok=${PROBE_RUN_OK:-0}"
+    return 1
+}
+
 build_and_apply_nft() {
     get_lan_info
     compute_active_picks
+    if [ "${BAL_COUNT:-0}" -eq 0 ] && ! can_publish_all_down_policy; then
+        withdraw_all_down_blackhole "defer_full_policy"
+        POLICY_OK=0
+        log_evt "WARN defer_all_down_full_policy discovery_ok=${WAN_DISCOVERY_OK:-0} probe_ok=${PROBE_RUN_OK:-0} total_wans=${TOTAL_WANS:-0} conflict_up=${CONFLICT_UP_WANS:-0} route_err=${ROUTE_INVENTORY_ERR:-0}"
+        return 1
+    fi
     lan_elems=$(format_ifname_set "$LAN_DEVS")
     game_elems=$(format_ip_set "$GAME_HOSTS")
     bank_elems=$(format_ip_set "$BANKING_HOSTS")
     wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
     bal_expr=$(emit_balanced_rule_expr)
 
-    saved_bank_ips=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null | grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | sort -u | tr '\n' ' ')
-    saved_bank_elems=$(format_ip_set "$saved_bank_ips")
+    saved_bank_ips=""
+    local _in_place_nft=0 _cur_tbl_dump=""
+    if command -v nft >/dev/null 2>&1; then
+        if ! _mwan_nft_tables_list; then
+            POLICY_OK=0
+            log_evt "ERROR nft_tables_inventory_failed_before_rebuild"
+            return 1
+        fi
+        if printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx 'table ip doanduy_mwan'; then
+            local _bank_set_dump=""
+            if _bank_set_dump=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null); then
+                saved_bank_ips=$(printf '%s\n' "$_bank_set_dump" | awk '
+                    {
+                        for (i = 1; i <= NF; i++) {
+                            tok = $i; gsub(/[,{}]/, "", tok)
+                            if (tok ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) {
+                                ip = tok; expv = ""
+                                for (j = i + 1; j <= NF && j <= i + 6; j++) {
+                                    t2 = $j; gsub(/[,{}]/, "", t2)
+                                    if (t2 == "expires" && j + 1 <= NF) {
+                                        ev = $(j + 1); gsub(/[,{}]/, "", ev)
+                                        sub(/[0-9]+ms$/, "", ev)
+                                        if (ev == "" || ev ~ /^0+$/) ev = "1s"
+                                        if (ev ~ /^[0-9]+[dhms]/) expv = ev
+                                        break
+                                    }
+                                    if (t2 ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) break
+                                }
+                                if (!(ip in seen)) {
+                                    seen[ip] = 1
+                                    out = (out == "" ? "" : out ", ") ip (expv != "" ? (" timeout " expv) : "")
+                                }
+                            }
+                        }
+                    }
+                    END { printf "%s", out }
+                ')
+            else
+                local _tbl_dump=""
+                if ! _tbl_dump=$(nft list table ip doanduy_mwan 2>/dev/null) || printf '%s\n' "$_tbl_dump" | grep -q 'set banking_v4'; then
+                    POLICY_OK=0
+                    log_evt "ERROR nft_banking_set_inventory_failed_aborted_rebuild"
+                    return 1
+                fi
+            fi
+            if ! _cur_tbl_dump=$(nft list table ip doanduy_mwan 2>/dev/null); then
+                POLICY_OK=0
+                log_evt "ERROR nft_table_dump_failed_aborted_rebuild"
+                return 1
+            fi
+            if printf '%s\n' "$_cur_tbl_dump" | grep -q 'set banking_v4' && \
+               printf '%s\n' "$_cur_tbl_dump" | grep -q 'set lan_devs' && \
+               printf '%s\n' "$_cur_tbl_dump" | grep -q 'set private_v4' && \
+               printf '%s\n' "$_cur_tbl_dump" | grep -q 'set wg_endpoints' && \
+               printf '%s\n' "$_cur_tbl_dump" | grep -q 'set banking_hosts' && \
+               printf '%s\n' "$_cur_tbl_dump" | grep -q 'set game_hosts' && \
+               printf '%s\n' "$_cur_tbl_dump" | grep -q 'set game_udp_ports'; then
+                _in_place_nft=1
+                local _old_set="" _old_ch="" _obs_chains="" _obs_sets=""
+                for _old_ch in $(printf '%s\n' "$_cur_tbl_dump" | awk '/^[ \t]*chain [A-Za-z0-9_]+/{print $2}'); do
+                    case "$_old_ch" in
+                        select_all_down|pick_sticky|pick_banking|pick_game|pick_balanced|mwan_inbound|mwan_prerouting|mwan_output|mwan_forward) ;;
+                        select_wan[0-9]*|stick_wan[0-9]*|pick_pin_wan[0-9]*)
+                            _ch_idx="${_old_ch##*wan}"
+                            case "$_ch_idx" in ''|*[!0-9]*) _in_place_nft=0; break ;; esac
+                            if ! printf '%s\n' "$WAN_LIST" | awk -F'|' -v s="$_ch_idx" '$1==s{f=1;exit} END{exit !f}'; then
+                                _obs_chains="${_obs_chains} ${_old_ch}"
+                            fi
+                            ;;
+                        *) _in_place_nft=0; break ;;
+                    esac
+                done
+                [ "$_in_place_nft" = "1" ] && for _old_set in $(printf '%s\n' "$_cur_tbl_dump" | awk '/^[ \t]*set [A-Za-z0-9_]+/{print $2}'); do
+                    case "$_old_set" in
+                        lan_devs|private_v4|wg_endpoints|banking_v4|banking_hosts|game_hosts|game_udp_ports) ;;
+                        dev_pin_wan[0-9]*|sticky_wan[0-9]*)
+                            _s_idx="${_old_set##*wan}"
+                            case "$_s_idx" in ''|*[!0-9]*) _in_place_nft=0; break ;; esac
+                            if ! printf '%s\n' "$WAN_LIST" | awk -F'|' -v s="$_s_idx" '$1==s{f=1;exit} END{exit !f}'; then
+                                _obs_sets="${_obs_sets} ${_old_set}"
+                            fi
+                            ;;
+                        *) _in_place_nft=0; break ;;
+                    esac
+                done
+            fi
+        fi
+    fi
+    saved_bank_elems="$saved_bank_ips"
 
     {
-        echo "table ip doanduy_mwan"
-        echo "delete table ip doanduy_mwan"
+        if [ "$_in_place_nft" = "1" ]; then
+            for _fl_s in lan_devs wg_endpoints banking_hosts game_hosts; do
+                echo "flush set ip doanduy_mwan ${_fl_s}"
+            done
+            for _fc in select_all_down pick_sticky pick_banking pick_game pick_balanced mwan_inbound mwan_prerouting mwan_output mwan_forward; do
+                printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*chain ${_fc}([[:space:]\{]|$)" && echo "flush chain ip doanduy_mwan ${_fc}"
+            done
+            while IFS='|' read -r _fidx _frest; do
+                [ -z "$_fidx" ] && continue
+                printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*set dev_pin_wan${_fidx}([[:space:]\{]|$)" && echo "flush set ip doanduy_mwan dev_pin_wan${_fidx}"
+                printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*set sticky_wan${_fidx}([[:space:]\{]|$)" && echo "flush set ip doanduy_mwan sticky_wan${_fidx}"
+                for _fc in select_wan stick_wan pick_pin_wan; do
+                    printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*chain ${_fc}${_fidx}([[:space:]\{]|$)" && echo "flush chain ip doanduy_mwan ${_fc}${_fidx}"
+                done
+            done <<EOF_FL_W
+$WAN_LIST
+EOF_FL_W
+            for _oc in $_obs_chains; do
+                echo "flush chain ip doanduy_mwan ${_oc}"
+            done
+            for _oc in $_obs_chains; do
+                case "$_oc" in pick_pin_wan*) echo "delete chain ip doanduy_mwan ${_oc}" ;; esac
+            done
+            for _oc in $_obs_chains; do
+                case "$_oc" in stick_wan*) echo "delete chain ip doanduy_mwan ${_oc}" ;; esac
+            done
+            for _oc in $_obs_chains; do
+                case "$_oc" in select_wan*) echo "delete chain ip doanduy_mwan ${_oc}" ;; esac
+            done
+            for _oc in $_obs_chains; do
+                case "$_oc" in pick_pin_wan*|stick_wan*|select_wan*) ;; *) echo "delete chain ip doanduy_mwan ${_oc}" ;; esac
+            done
+            for _os in $_obs_sets; do
+                echo "flush set ip doanduy_mwan ${_os}"
+                echo "delete set ip doanduy_mwan ${_os}"
+            done
+            if [ "$MSS_CLAMP" != "1" ] && printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*chain mwan_forward([[:space:]\{]|$)"; then
+                echo "delete chain ip doanduy_mwan mwan_forward"
+            fi
+        else
+            echo "table ip doanduy_mwan"
+            echo "delete table ip doanduy_mwan"
+        fi
         echo ""
         echo "table ip doanduy_mwan {"
         echo "    set lan_devs {"
@@ -3140,7 +5200,9 @@ build_and_apply_nft() {
         echo "    set private_v4 {"
         echo "        type ipv4_addr"
         echo "        flags interval"
-        echo "        elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 }"
+        if [ "$_in_place_nft" != "1" ]; then
+            echo "        elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 }"
+        fi
         echo "    }"
         echo "    set wg_endpoints {"
         echo "        type ipv4_addr"
@@ -3152,7 +5214,9 @@ build_and_apply_nft() {
         echo "        flags dynamic, timeout"
         echo "        timeout 30m"
         echo "        size 4096"
-        [ -n "$saved_bank_elems" ] && echo "        elements = { ${saved_bank_elems} }"
+        if [ "$_in_place_nft" != "1" ] && [ -n "$saved_bank_elems" ]; then
+            echo "        elements = { ${saved_bank_elems} }"
+        fi
         echo "    }"
         echo "    set banking_hosts {"
         echo "        type ipv4_addr"
@@ -3204,11 +5268,13 @@ $WAN_LIST
 EOF_S1
 
         echo "    chain select_all_down {"
-        if [ "${TBL115_OWNED:-0}" = "1" ]; then
+        if [ "${TBL115_OWNED:-0}" = "1" ] && can_publish_all_down_policy; then
             echo "        meta mark set meta mark & 0xf0ffffff | 0x0f000000"
             echo "        ct mark set ct mark & 0xf0ffffff | 0x0f000000"
-        else
+        elif can_publish_all_down_policy; then
             echo "        counter reject with icmp type host-unreachable"
+        else
+            echo "        return"
         fi
         echo "    }"
 
@@ -3330,11 +5396,52 @@ EOF_S4
         echo "}"
     } > "$NFT_FULL"
 
+    if [ "$_in_place_nft" != "1" ] && printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx 'table ip doanduy_mwan'; then
+        local _late_bank_dump="" _late_bank_elems=""
+        if _late_bank_dump=$(nft list set ip doanduy_mwan banking_v4 2>/dev/null); then
+            _late_bank_elems=$(printf '%s\n' "$_late_bank_dump" | awk '
+                {
+                    for (i = 1; i <= NF; i++) {
+                        tok = $i; gsub(/[,{}]/, "", tok)
+                        if (tok ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) {
+                            ip = tok; expv = ""
+                            for (j = i + 1; j <= NF && j <= i + 6; j++) {
+                                t2 = $j; gsub(/[,{}]/, "", t2)
+                                if (t2 == "expires" && j + 1 <= NF) {
+                                    ev = $(j + 1); gsub(/[,{}]/, "", ev)
+                                    sub(/[0-9]+ms$/, "", ev)
+                                    if (ev == "" || ev ~ /^0+$/) ev = "1s"
+                                    if (ev ~ /^[0-9]+[dhms]/) expv = ev
+                                    break
+                                }
+                                if (t2 ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) break
+                            }
+                            if (!(ip in seen)) {
+                                seen[ip] = 1
+                                out = (out == "" ? "" : out ", ") ip (expv != "" ? (" timeout " expv) : "")
+                            }
+                        }
+                    }
+                }
+                END { printf "%s", out }
+            ')
+            if [ -n "$_late_bank_elems" ]; then
+                printf 'add element ip doanduy_mwan banking_v4 { %s }\n' "$_late_bank_elems" >> "$NFT_FULL"
+            fi
+        fi
+    fi
+
     if nft -c -f "$NFT_FULL" 2>>"$LOG_FILE"; then
         if nft -f "$NFT_FULL" 2>>"$LOG_FILE"; then
+            if [ "$_in_place_nft" != "1" ]; then rm -f "$RUN_DIR/dnsmasq_applied_sig"; fi
             [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
+                echo "1" > "$RUN_DIR/all_down_active"
+            else
+                rm -f "$RUN_DIR/all_down_active"
+            fi
             log_evt "policy_commit_full ok=1 mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
         else
             POLICY_OK=0
@@ -3348,11 +5455,14 @@ EOF_S4
     fi
 
     if ! apply_ipv6_guard; then
+        echo "1" > "$RUN_DIR/need_v6_apply"
         POLICY_OK=0
         return 1
     fi
+    rm -f "$RUN_DIR/need_v6_apply"
     POLICY_OK=1
     APPLY_SEQ=$((APPLY_SEQ + 1))
+    APPLIED_CONFIG_GEN="$CONFIG_GEN"
     return 0
 }
 
@@ -3365,6 +5475,12 @@ update_policy_atomic() {
     recompute_dup_standby_fast "0"
     setup_wan_routing
     compute_active_picks
+    if [ "${BAL_COUNT:-0}" -eq 0 ] && ! can_publish_all_down_policy; then
+        withdraw_all_down_blackhole "defer_delta_${reason}"
+        POLICY_OK=0
+        log_evt "WARN defer_all_down_delta_policy reason=$reason discovery_ok=${WAN_DISCOVERY_OK:-0} probe_ok=${PROBE_RUN_OK:-0} total_wans=${TOTAL_WANS:-0} conflict_up=${CONFLICT_UP_WANS:-0} route_err=${ROUTE_INVENTORY_ERR:-0}"
+        return 1
+    fi
     bal_expr=$(emit_balanced_rule_expr)
     wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
 
@@ -3383,11 +5499,13 @@ update_policy_atomic() {
         echo "flush set ip doanduy_mwan wg_endpoints"
         [ -n "$wg_ep_elems" ] && echo "add element ip doanduy_mwan wg_endpoints { ${wg_ep_elems} }"
 
-        if [ "${TBL115_OWNED:-0}" = "1" ]; then
+        if [ "${TBL115_OWNED:-0}" = "1" ] && can_publish_all_down_policy; then
             echo "add rule ip doanduy_mwan select_all_down meta mark set meta mark & 0xf0ffffff | 0x0f000000"
             echo "add rule ip doanduy_mwan select_all_down ct mark set ct mark & 0xf0ffffff | 0x0f000000"
-        else
+        elif can_publish_all_down_policy; then
             echo "add rule ip doanduy_mwan select_all_down counter reject with icmp type host-unreachable"
+        else
+            echo "add rule ip doanduy_mwan select_all_down return"
         fi
 
         for ds in $down_slots; do
@@ -3437,10 +5555,26 @@ EOF_PDELTA
     if nft -c -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
         if nft -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
             [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+            if [ -f "$RUN_DIR/need_v6_apply" ]; then
+                if apply_ipv6_guard; then
+                    rm -f "$RUN_DIR/need_v6_apply"
+                else
+                    POLICY_OK=0
+                    log_evt "ERROR nft_v6_pending_apply_failed reason=$reason"
+                    rm -f "$NFT_DELTA"
+                    return 1
+                fi
+            fi
             POLICY_OK=1
             APPLY_SEQ=$((APPLY_SEQ + 1))
+            APPLIED_CONFIG_GEN="$CONFIG_GEN"
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
+                echo "1" > "$RUN_DIR/all_down_active"
+            else
+                rm -f "$RUN_DIR/all_down_active"
+            fi
             log_evt "policy_commit_atomic ok=1 reason=$reason mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
         else
             POLICY_OK=0
@@ -3498,6 +5632,8 @@ write_status_json() {
     json_add_boolean "running" 1
     json_add_boolean "policy_ok" "${POLICY_OK:-0}"
     json_add_int "apply_seq" "${APPLY_SEQ:-0}"
+    json_add_string "instance_id" "${INSTANCE_ID:-}"
+    json_add_string "config_gen" "${APPLIED_CONFIG_GEN:-}"
     json_add_string "version" "$VERSION"
     json_add_string "sha256" "$SCRIPT_SHA"
     json_add_string "updated" "$now_iso"
@@ -3510,6 +5646,8 @@ write_status_json() {
     json_add_int "active_slots" "${BAL_COUNT:-0}"
     json_add_string "setup_phase" "${SETUP_PHASE:-active}"
     json_add_string "ipv6_mode" "$IPV6_MODE"
+    _v6_ok=1; [ -f "$RUN_DIR/need_v6_apply" ] && _v6_ok=0
+    json_add_boolean "ipv6_ok" "$_v6_ok"
     json_add_string "bitmask" "0x0f000000"
     json_add_string "passwall_mark" "$PASSWALL_MARK"
     json_add_string "lan_devs" "$_t_devs"
@@ -3602,53 +5740,197 @@ EOF_SJ
 }
 
 cleanup_locked() {
+    local cleanup_rc=0 _nt="" _keep_tbls="" _t=""
     had_state=0
-    nft list table ip doanduy_mwan >/dev/null 2>&1 && had_state=1
-    nft list table ip6 doanduy_mwan6 >/dev/null 2>&1 && had_state=1
-    [ -f "$OWNED_RULES" ] || [ -f "$OWNED_TABLES" ] || [ -f "$STATUS_JSON" ] && had_state=1
+    [ -f "$OWNED_RULES" ] || [ -f "$OWNED_TABLES" ] || [ -f "$STATUS_JSON" ] || [ -f "$RUN_DIR/cleanup_pending" ] && had_state=1
 
-    nft delete table ip doanduy_mwan 2>/dev/null || true
-    nft delete table ip6 doanduy_mwan6 2>/dev/null || true
-    remove_owned_rules
+    if command -v nft >/dev/null 2>&1; then
+        if ! _mwan_nft_tables_list; then
+            log_evt "ERR cleanup_nft_inventory_failed"
+            cleanup_rc=1
+        else
+            for _nt in "ip doanduy_mwan" "ip6 doanduy_mwan6" "inet doanduy_mwan"; do
+                if printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx "table ${_nt}"; then
+                    had_state=1
+                    # shellcheck disable=SC2086
+                    if ! nft delete table $_nt 2>/dev/null; then
+                        log_evt "ERR cleanup_nft_delete_failed table=${_nt}"
+                        cleanup_rc=1
+                    fi
+                fi
+            done
+            if ! _mwan_nft_tables_list; then
+                log_evt "ERR cleanup_nft_post_inventory_failed"
+                cleanup_rc=1
+            else
+                for _nt in "ip doanduy_mwan" "ip6 doanduy_mwan6" "inet doanduy_mwan"; do
+                    if printf '%s\n' "$_NFT_TABLES_OUT" | grep -qx "table ${_nt}"; then
+                        log_evt "ERR cleanup_nft_still_present table=${_nt}"
+                        cleanup_rc=1
+                    fi
+                done
+            fi
+        fi
+    fi
+
+    remove_owned_rules || cleanup_rc=1
     if [ -f "$OWNED_TABLES" ]; then
-        while IFS= read -r t; do
-            is_mwan_managed_table "$t" && reconcile_table_routes "$t" "" || true
+        while IFS= read -r _t; do
+            [ -n "$_t" ] || continue
+            if is_mwan_managed_table "$_t"; then
+                if ! reconcile_table_routes "$_t" ""; then
+                    _keep_tbls="${_keep_tbls}${_t}
+"
+                    cleanup_rc=1
+                fi
+            fi
         done < "$OWNED_TABLES"
-        rm -f "$OWNED_TABLES" "$RUN_DIR"/owned_routes_*
+        if [ -n "$_keep_tbls" ]; then
+            printf '%s' "$_keep_tbls" > "${OWNED_TABLES}.tmp" 2>/dev/null && mv -f "${OWNED_TABLES}.tmp" "$OWNED_TABLES" 2>/dev/null || true
+        else
+            rm -f "$OWNED_TABLES" "${OWNED_TABLES}.tmp" "$RUN_DIR"/owned_routes_*
+        fi
     fi
     cleanup_auto_dyn_ifaces
     rm -f "$SELF_ID_FILE"
-    confdir=$(get_dnsmasq_confdir)
     _cleanup_mwan_dnsmasq_locked() {
-        [ -f "${confdir}/${DNSMASQ_CONF_NAME}" ] || return 0
-        _bk_c="${RUN_DIR}/dnsmasq_cleanup_bk.conf"
-        cp -p "${confdir}/${DNSMASQ_CONF_NAME}" "$_bk_c" 2>/dev/null || true
-        rm -f "${confdir}/${DNSMASQ_CONF_NAME}"
-        if _dnsmasq_restart_and_probe_locked; then
-            rm -f "$_bk_c"
+        local _cd_cur="" _cd_prev="" _cd="" _need_r=0 _bk_dir="" _idx_c=0 _jp="" _cand_files=""
+        local _rm_fail=0 _bk_fail=0 _surviving="" _dm_rc=0 _pend_flag="${RUN_DIR}/dnsmasq_cleanup_restart_pending"
+        [ -e "$_pend_flag" ] && _need_r=1
+        _cd_cur=$(get_dnsmasq_confdir 2>/dev/null || true)
+        _cd_prev=$(cat "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null | cut -d'|' -f2 | cut -d',' -f1 || true)
+        _bk_dir=$(mktemp -d "${RUN_DIR}/dm_clean.XXXXXX" 2>/dev/null || true)
+        [ -n "$_bk_dir" ] && [ -d "$_bk_dir" ] || {
+            log_evt "ERR cleanup_dnsmasq_backup_dir_failed"
+            return 1
+        }
+        for _cd in "$_cd_cur" "$_cd_prev" "/tmp/dnsmasq.d"; do
+            [ -n "$_cd" ] && _cand_files="${_cand_files}${_cd}/${DNSMASQ_CONF_NAME}
+"
+        done
+        if [ -e "$BANK_PATHS_FILE" ] || [ -L "$BANK_PATHS_FILE" ]; then
+            local _bp_raw1=""
+            [ -f "$BANK_PATHS_FILE" ] && [ ! -L "$BANK_PATHS_FILE" ] && [ -r "$BANK_PATHS_FILE" ] && _bp_raw1=$(cat "$BANK_PATHS_FILE" 2>/dev/null) || { rm -rf "$_bk_dir" 2>/dev/null || true; return 1; }
+            _cand_files="${_cand_files}${_bp_raw1}
+"
+        fi
+        if [ -e "$RUN_DIR/dnsmasq_banking_paths" ] || [ -L "$RUN_DIR/dnsmasq_banking_paths" ]; then
+            local _bp_raw2=""
+            [ -f "$RUN_DIR/dnsmasq_banking_paths" ] && [ ! -L "$RUN_DIR/dnsmasq_banking_paths" ] && [ -r "$RUN_DIR/dnsmasq_banking_paths" ] && _bp_raw2=$(cat "$RUN_DIR/dnsmasq_banking_paths" 2>/dev/null) || { rm -rf "$_bk_dir" 2>/dev/null || true; return 1; }
+            _cand_files="${_cand_files}${_bp_raw2}
+"
+        fi
+        while IFS= read -r _jp; do
+            [ -n "$_jp" ] || continue
+            [ -e "$_jp" ] || [ -L "$_jp" ] || continue
+            _idx_c=$((_idx_c + 1))
+            if [ -L "$_jp" ]; then
+                if ! cp -P "$_jp" "${_bk_dir}/bk_${_idx_c}" 2>/dev/null || ! printf '%s|%s\n' "$_idx_c" "$_jp" >> "${_bk_dir}/map" 2>/dev/null; then
+                    _bk_fail=1
+                    break
+                fi
+            else
+                if ! cp -p "$_jp" "${_bk_dir}/bk_${_idx_c}" 2>/dev/null || ! printf '%s|%s\n' "$_idx_c" "$_jp" >> "${_bk_dir}/map" 2>/dev/null; then
+                    _bk_fail=1
+                    break
+                fi
+            fi
+            if ! ( umask 077; : > "$_pend_flag" ) 2>/dev/null || [ ! -f "$_pend_flag" ]; then
+                _bk_fail=1
+                break
+            fi
+            if rm -f "$_jp" 2>/dev/null && [ ! -e "$_jp" ] && [ ! -L "$_jp" ]; then
+                _need_r=1
+            else
+                _rm_fail=1
+                _surviving="${_surviving}${_jp}
+"
+            fi
+        done <<EOF_CFILES
+$(printf '%s' "$_cand_files" | sort -u)
+EOF_CFILES
+        if [ "$_bk_fail" = "1" ]; then
+            if [ -f "${_bk_dir}/map" ]; then
+                local _bi="" _bf=""
+                while IFS='|' read -r _bi _bf; do
+                    [ -e "${_bk_dir}/bk_${_bi}" ] || [ -L "${_bk_dir}/bk_${_bi}" ] && mv -f "${_bk_dir}/bk_${_bi}" "$_bf" 2>/dev/null || true
+                done < "${_bk_dir}/map"
+            fi
+            rm -rf "$_bk_dir" 2>/dev/null || true
+            log_evt "ERR cleanup_dnsmasq_backup_failed"
+            return 1
+        fi
+        if [ "$_need_r" = "0" ] && [ "$_rm_fail" = "0" ] && [ ! -e "$_pend_flag" ]; then
+            rm -rf "$_bk_dir" 2>/dev/null || true
+            rm -f "$BANK_PATHS_FILE" "${BANK_PATHS_FILE}.tmp" "$RUN_DIR/dnsmasq_banking_paths" 2>/dev/null || true
             return 0
         fi
-        [ -f "$_bk_c" ] && mv -f "$_bk_c" "${confdir}/${DNSMASQ_CONF_NAME}"
+        if [ "$_need_r" = "1" ]; then
+            _dnsmasq_restart_and_probe_locked || _dm_rc=$?
+        fi
+        if [ "$_dm_rc" -eq 0 ] || { [ "$_dm_rc" -eq 2 ] && { ! command -v pidof >/dev/null 2>&1 || ! pidof dnsmasq >/dev/null 2>&1; }; }; then
+            rm -rf "$_bk_dir" 2>/dev/null || true
+            if [ "$_rm_fail" = "1" ]; then
+                local _jtmp="${BANK_PATHS_FILE}.tmp.$$"
+                if printf '%s' "$_surviving" | sort -u > "$_jtmp" 2>/dev/null && mv -f "$_jtmp" "$BANK_PATHS_FILE" 2>/dev/null; then
+                    :
+                else
+                    rm -f "$_jtmp" 2>/dev/null || true
+                fi
+                log_evt "ERR cleanup_banking_fragment_survives"
+                return 1
+            fi
+            rm -f "$_pend_flag" "$BANK_PATHS_FILE" "${BANK_PATHS_FILE}.tmp" "$RUN_DIR/dnsmasq_banking_paths" 2>/dev/null || true
+            return 0
+        fi
+        if [ -f "${_bk_dir}/map" ]; then
+            local _bi="" _bf=""
+            while IFS='|' read -r _bi _bf; do
+                [ -e "${_bk_dir}/bk_${_bi}" ] || [ -L "${_bk_dir}/bk_${_bi}" ] && mv -f "${_bk_dir}/bk_${_bi}" "$_bf" 2>/dev/null || true
+            done < "${_bk_dir}/map"
+        fi
+        rm -rf "$_bk_dir" 2>/dev/null || true
         _rb_c=0
-        _dnsmasq_restart_and_probe_locked && _rb_c=1
-        log_evt "WARN cleanup_dnsmasq_restart_failed rollback_ok=${_rb_c}"
+        if [ "$_dm_rc" -ne 2 ]; then
+            _dnsmasq_restart_and_probe_locked && _rb_c=1
+        fi
+        log_evt "WARN cleanup_dnsmasq_restart_failed dm_rc=${_dm_rc} rollback_ok=${_rb_c}"
         return 1
     }
-    with_dnsmasq_lock _cleanup_mwan_dnsmasq_locked || true
-    rm -f "$STATUS_JSON" "$PID_FILE" "$NFT_FULL" "$NFT_DELTA" "$NFT_V6" \
-          "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
-          "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
-          "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
-          "$RUN_DIR/startup_ft_reconciled" "$RUN_DIR/up_list" "$RUN_DIR/bal_list" "$RUN_DIR/nft_jhash_ok" \
-          "$RUN_DIR/last_rx_sample_ts" \
-          "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_* "$RUN_DIR"/slot_* "$RUN_DIR"/sta_down_*
-    rm -rf "$RUN_DIR"/probe_*
-    [ -x /usr/libexec/rpcd/doanduy.mwan ] && /usr/libexec/rpcd/doanduy.mwan usage_flush >/dev/null 2>&1 || true
-    restore_mwan_system_state || true
-    [ "$had_state" = "1" ] && log_evt "mwan_stopped clean=yes version=$VERSION"
+    with_dnsmasq_lock _cleanup_mwan_dnsmasq_locked || cleanup_rc=1
+    # Flush RAM usage counters BEFORE removing STATUS_JSON so usage_flush sees the active WAN list!
+    if [ -x /usr/libexec/rpcd/doanduy.mwan ]; then
+        if ! timeout 8 /usr/libexec/rpcd/doanduy.mwan usage_flush </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- 9>&-; then
+            log_evt "WARN usage_flush_failed_during_cleanup"
+            cleanup_rc=1
+        fi
+    fi
+    # During package upgrade restart while enabled, keep flow_offloading/sys_state intact to avoid double fw4 rebuild!
+    if [ -f /tmp/doanduy_mwan_upgrading ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+        :
+    else
+        restore_mwan_system_state || cleanup_rc=1
+    fi
+    if [ "$cleanup_rc" -eq 0 ]; then
+        rm -f "$STATUS_JSON" "$PID_FILE" "$NFT_FULL" "$NFT_DELTA" "$NFT_V6" "$RUN_DIR/cleanup_pending" \
+              "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
+              "$RUN_DIR/dnsmasq_banking_paths" "$RUN_DIR/need_v6_apply" \
+              "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
+              "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
+              "$RUN_DIR/startup_ft_reconciled" "$RUN_DIR/up_list" "$RUN_DIR/bal_list" "$RUN_DIR/nft_jhash_ok" \
+              "$RUN_DIR/last_rx_sample_ts" \
+              "$RUN_DIR"/wan_* "$RUN_DIR"/psig_* "$RUN_DIR"/dsig_* "$RUN_DIR"/meta_* "$RUN_DIR"/pres_* "$RUN_DIR"/slot_* "$RUN_DIR"/sta_down_*
+        rm -rf "$RUN_DIR"/probe_*
+    else
+        # Keep runtime cleanup state & pending marker whenever nft/rule/route/state cleanup is incomplete!
+        echo "1" > "$RUN_DIR/cleanup_pending" 2>/dev/null || true
+        rm -f "$PID_FILE"
+    fi
+    [ "$had_state" = "1" ] && log_evt "mwan_stopped clean=$([ "$cleanup_rc" = "0" ] && echo yes || echo partial) version=$VERSION"
+    return "$cleanup_rc"
 }
 
-# Wait for daemon instance lock (fd 8) to release BEFORE cleaning up -> ZERO procd stop race!
+# Wait (bounded 25s > procd term_timeout 20s) for daemon instance lock (fd 8) to release BEFORE cleaning up -> ZERO premature timeout!
 wait_and_cleanup() {
     ensure_run_dir
     if [ -f "$PID_FILE" ]; then
@@ -3657,10 +5939,31 @@ wait_and_cleanup() {
             kill -TERM "$dpid" 2>/dev/null || true
         fi
     fi
-    {
-        flock -x 8
+    (
+        exec 8>"$DAEMON_LOCK"
+        if command -v flock >/dev/null 2>&1; then
+            _wc_usleep=0
+            _wc_max=25
+            if usleep 1 >/dev/null 2>&1; then
+                _wc_usleep=1
+                _wc_max=125
+            fi
+            _wc_i=0
+            while ! flock -x -n 8 2>/dev/null; do
+                _wc_i=$((_wc_i + 1))
+                if [ "$_wc_i" -ge "$_wc_max" ]; then
+                    log_evt "ERR wait_and_cleanup_timeout fd8_busy"
+                    exit 75
+                fi
+                if [ "$_wc_usleep" = "1" ]; then
+                    usleep 200000 2>/dev/null || sleep 1
+                else
+                    sleep 1
+                fi
+            done
+        fi
         with_lock cleanup_locked
-    } 8>"$DAEMON_LOCK"
+    )
 }
 
 daemon_init_step() {
@@ -3734,8 +6037,12 @@ EOF_INIT2
     LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
-            uci -q delete doanduy_mwan.main.fw_reload_pending 2>/dev/null || true
-            uci commit doanduy_mwan 2>/dev/null || true
+            _mp=$(mktemp /tmp/dd_mwan_fwp.XXXXXX 2>/dev/null || true)
+            if [ -n "$_mp" ] && [ -f "$_mp" ]; then
+                printf 'delete|main.fw_reload_pending|\n' > "$_mp"
+                _mwan_uci_apply_isolated doanduy_mwan "$_mp" 2>/dev/null || true
+                rm -f "$_mp" 2>/dev/null || true
+            fi
             touch "$RUN_DIR/startup_ft_reconciled"
         fi
         [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
@@ -3769,7 +6076,16 @@ daemon_tick_step() {
         fi
         prepare_mwan_system_state || true
         [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] && echo "1" > "$RUN_DIR/need_fw4_purge"
-        [ "$prev_ipv6" != "$IPV6_MODE" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
+        if [ "$prev_ipv6" != "$IPV6_MODE" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
+            echo "1" > "$RUN_DIR/need_v6_apply"
+            if apply_ipv6_guard; then
+                rm -f "$RUN_DIR/need_v6_apply"
+                echo "1" > "$RUN_DIR/need_fw4_purge"
+            else
+                POLICY_OK=0
+                log_evt "WARN ipv6_mode_apply_pending mode=$IPV6_MODE"
+            fi
+        fi
         setup_dnsmasq_banking || true
         cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
         if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
@@ -3781,7 +6097,7 @@ daemon_tick_step() {
         [ "$SETUP_PHASE" != "shifting_lan_ip" ] && SETUP_PHASE="active"
         log_evt "config_reloaded mode=$MODE ipv6_mode=$IPV6_MODE structural_rebuild=$need_full_rebuild"
     else
-        [ ! -f "$RUN_DIR/dnsmasq_applied_sig" ] && setup_dnsmasq_banking || true
+        setup_dnsmasq_banking || true
     fi
 
     force_topo=0
@@ -3794,9 +6110,20 @@ daemon_tick_step() {
 
     if [ "$force_topo" = "1" ]; then
         cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
-        if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ]; then
-            LAST_V6_SIG="$cur_v6_sig"
-            [ "$IPV6_MODE" = "block_leak" ] && { apply_ipv6_guard || true; echo "1" > "$RUN_DIR/need_fw4_purge"; }
+        if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
+            if [ "$IPV6_MODE" = "block_leak" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
+                echo "1" > "$RUN_DIR/need_v6_apply"
+                if apply_ipv6_guard; then
+                    rm -f "$RUN_DIR/need_v6_apply"
+                    LAST_V6_SIG="$cur_v6_sig"
+                    echo "1" > "$RUN_DIR/need_fw4_purge"
+                else
+                    POLICY_OK=0
+                    echo "1" > "$RUN_DIR/need_update"
+                fi
+            else
+                LAST_V6_SIG="$cur_v6_sig"
+            fi
         fi
 
         auto_attach_orphan_uplinks "$force_topo"
@@ -3914,8 +6241,12 @@ EOF_PROM
     down_slots=""
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
+        if [ ! -r "$RUN_DIR/pres_${idx}" ]; then
+            log_evt "WARN probe_result_missing_skip_transition iface=$iface slot=$idx"
+            continue
+        fi
         verdict="FAIL"; score="0"; rtt="999"
-        [ -r "$RUN_DIR/pres_${idx}" ] && IFS='|' read -r verdict score rtt < "$RUN_DIR/pres_${idx}" 2>/dev/null || true
+        IFS='|' read -r verdict score rtt < "$RUN_DIR/pres_${idx}" 2>/dev/null || true
         [ -n "$verdict" ] || verdict="FAIL"
         [ -n "$score" ] || score="0"
         [ -n "$rtt" ] || rtt="999"
@@ -3973,6 +6304,12 @@ EOF_TK
         echo "$prev_ds" > "$RUN_DIR/pending_flush_slots"
     fi
     read_val "$RUN_DIR/pending_flush_slots" ""; eff_down_slots="$_rv"
+
+    # Never retain a terminal all-down blackhole if evidence supporting all-down became invalid (e.g. probe child failed, conflict WAN came up on main table, or discovery failed)!
+    compute_active_picks
+    if [ "${BAL_COUNT:-0}" -gt 0 ] || ! can_publish_all_down_policy; then
+        withdraw_all_down_blackhole "tick_evidence_check" || POLICY_OK=0
+    fi
 
     # Never apply delta over a pending failed full rebuild!
     if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ]; then
@@ -4033,7 +6370,7 @@ EOF_TK
 
     if [ $((now - ${LAST_USAGE_TICK:-0})) -ge 60 ]; then
         LAST_USAGE_TICK="$now"
-        [ -x /usr/libexec/rpcd/doanduy.mwan ] && /usr/libexec/rpcd/doanduy.mwan usage_tick >/dev/null 2>&1 || true
+        [ -x /usr/libexec/rpcd/doanduy.mwan ] && ( timeout 5 /usr/libexec/rpcd/doanduy.mwan usage_tick </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- 9>&- || true )
     fi
 
     if [ "$status_dirty" = "1" ] || [ $((now - ${LAST_STATUS_TS:-0})) -ge 10 ]; then
@@ -4052,6 +6389,8 @@ run_daemon() {
     fi
 
     SCRIPT_SHA=$(sha256sum "$0" 2>/dev/null | awk '{print $1}')
+    _proc_st=$(awk -F') ' '{split($2,a," "); print a[20]}' /proc/self/stat 2>/dev/null || true)
+    INSTANCE_ID="$$_${_proc_st:-$(mono_ms)}"
     echo "$$" > "$PID_FILE"
 
     trap 'STOP_REQ=1' TERM INT
@@ -4062,6 +6401,9 @@ run_daemon() {
     rc=$?
     if [ "$rc" -eq 2 ]; then
         exit 0
+    elif [ "$rc" -eq 75 ]; then
+        log_evt "ERR daemon_init_lock_busy exiting"
+        exit 1
     fi
     LAST_FULL_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
     LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
@@ -4074,7 +6416,10 @@ run_daemon() {
             FORCE_TOPO_WAKE=1
             WAKE_REQ=0
         fi
-        with_lock daemon_tick_step
+        with_lock daemon_tick_step || {
+            _tick_rc=$?
+            [ "$_tick_rc" -eq 75 ] && log_evt "WARN daemon_tick_lock_busy retrying"
+        }
         [ "$STOP_REQ" = "1" ] && break
         if [ "$WAKE_REQ" = "1" ] || [ "$RELOAD_REQ" = "1" ]; then
             continue
@@ -4090,7 +6435,7 @@ run_daemon() {
         kill "$spid" 2>/dev/null || true
     done
 
-    with_lock cleanup_locked
+    with_lock cleanup_locked || exit $?
     exit 0
 }
 

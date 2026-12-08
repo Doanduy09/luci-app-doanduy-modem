@@ -62,7 +62,7 @@ if restore_quectel_policy /dev/test; then exit 1; fi
 # BusyBox flock must never be called with unsupported -w, and AT output must never be eval'd
 ! grep -q 'flock .*-w' "$source_file"
 ! grep -qE '(^|[[:space:];])eval[[:space:]]' "$source_file"
-grep -q 'nr5g_disable_mode",0' "$source_file"
+grep -qE 'nr5g_disable_mode(",0|=0)' "$source_file"
 
 # Quectel QENG parser handles spaced NR5G-NSA, filters 65535/-32768 placeholders, and resists shell injection
 sed -n '/^parse_quectel_qeng()/,/^}/p' "$source_file" > "$fixture/qeng.sh"
@@ -303,9 +303,16 @@ r_st_b=$(rf_run_call getStatus '{}')
 printf '%s' "$r_st_b" | grep -q '"model":"FM350-GL"'
 ! printf '%s' "$r_st_b" | grep -q '+CNEMIU'
 
+# Squad 2 P1: Missing expected_card_id MUST fail closed before touching modem!
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
+r_noexp=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}')
+printf '%s' "$r_noexp" | grep -q '"success":false'
+printf '%s' "$r_noexp" | grep -q '"code":"expected_card_id_required"'
+[ ! -f "$fixture/rf_tmp/imei_a" ]
+
 # Item #14: Serial-less card with no immutable UID MUST refuse changeIMEI!
 MOCK_RF_PORT="$fixture/rf_dev/ttyNoSN"; MOCK_AT_MODE=card_nosn
-r_nosn=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}')
+r_nosn=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel","expected_card_id":"usb:2c7c:0801:sn=ANY:RM520N-GL"}')
 printf '%s' "$r_nosn" | grep -q '"success":false'
 printf '%s' "$r_nosn" | grep -q '"code":"card_identity_unavailable"'
 [ ! -f "$fixture/rf_tmp/imei_nosn" ]
@@ -313,42 +320,49 @@ printf '%s' "$r_nosn" | grep -q '"code":"card_identity_unavailable"'
 # Item #14: Backup publication failure MUST abort changeIMEI BEFORE writing modem!
 mkdir -p "$fixture/rf_dir_as_file"
 MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
-r_bkfail=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}' "$fixture/rf_dir_as_file")
+r_bkfail=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel","expected_card_id":"usb:2c7c:0801:sn=SN_CARD_A:RM520N-GL"}' "$fixture/rf_dir_as_file")
 printf '%s' "$r_bkfail" | grep -q '"success":false'
 printf '%s' "$r_bkfail" | grep -q '"code":"backup_write_failed"'
 [ ! -f "$fixture/rf_tmp/imei_a" ]
 
 # S03-1 / Item #14: Card A changes IMEI -> saves Card A immutable hardware-keyed backup; Card B restoreIMEI MUST refuse mismatch!
 MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
-r_chg_a=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel"}')
+r_chg_a=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel","expected_card_id":"usb:2c7c:0801:sn=SN_CARD_A:RM520N-GL"}')
 printf '%s' "$r_chg_a" | grep -q '"success":true'
 grep -q '^CARD|usb:2c7c:0801:sn=SN_CARD_A:RM520N-GL|356938035643809$' "$fixture/rf_etc/original_imei.dat"
 
+# Mismatched expected_card_id on Card B MUST refuse before restore!
 MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"; MOCK_AT_MODE=card_b
-r_mis=$(rf_run_call restoreIMEI '{}')
+r_hotmis=$(rf_run_call restoreIMEI '{"expected_card_id":"usb:2c7c:0801:sn=SN_CARD_A:RM520N-GL"}')
+printf '%s' "$r_hotmis" | grep -q '"success":false'
+printf '%s' "$r_hotmis" | grep -q '"code":"card_identity_mismatch"'
+[ ! -f "$fixture/rf_tmp/imei_b" ]
+
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"; MOCK_AT_MODE=card_b
+r_mis=$(rf_run_call restoreIMEI '{"expected_card_id":"usb:0e8d:7127:sn=SN_CARD_B:FM350-GL"}')
 printf '%s' "$r_mis" | grep -q '"success":false'
 printf '%s' "$r_mis" | grep -q '"code":"card_identity_mismatch"'
 [ ! -f "$fixture/rf_tmp/imei_b" ]
 
 # Card A restoreIMEI SUCCEEDS and restores Card A's exact original IMEI
 MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=card_a
-r_ok_a=$(rf_run_call restoreIMEI '{}')
+r_ok_a=$(rf_run_call restoreIMEI '{"expected_card_id":"usb:2c7c:0801:sn=SN_CARD_A:RM520N-GL"}')
 printf '%s' "$r_ok_a" | grep -q '"success":true'
 [ "$(cat "$fixture/rf_tmp/imei_a")" = "356938035643809" ]
 
 # Legacy unbound original_imei.dat: MUST refuse blind restore, allow ONLY with explicit confirm_legacy_card + confirm_legacy_imei
 printf '356938035643809\n' > "$fixture/rf_etc/original_imei.dat"
 MOCK_RF_PORT="$fixture/rf_dev/ttyCardB"; MOCK_AT_MODE=card_b
-r_leg_refuse=$(rf_run_call restoreIMEI '{}')
+r_leg_refuse=$(rf_run_call restoreIMEI '{"expected_card_id":"usb:0e8d:7127:sn=SN_CARD_B:FM350-GL"}')
 printf '%s' "$r_leg_refuse" | grep -q '"success":false'
 printf '%s' "$r_leg_refuse" | grep -q '"code":"legacy_backup_unverified"'
-r_leg_ok=$(rf_run_call restoreIMEI '{"confirm_legacy_card":"usb:0e8d:7127:sn=SN_CARD_B:FM350-GL","confirm_legacy_imei":"356938035643809"}')
+r_leg_ok=$(rf_run_call restoreIMEI '{"expected_card_id":"usb:0e8d:7127:sn=SN_CARD_B:FM350-GL","confirm_legacy_card":"usb:0e8d:7127:sn=SN_CARD_B:FM350-GL","confirm_legacy_imei":"356938035643809"}')
 printf '%s' "$r_leg_ok" | grep -q '"success":true'
 grep -q '^CARD|usb:0e8d:7127:sn=SN_CARD_B:FM350-GL|356938035643809$' "$fixture/rf_etc/original_imei.dat"
 
 # Item #14: Verify LuCI tab_modem.js wires confirm_legacy_card + confirm_legacy_imei
 tab_modem="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$source_file")")")")")/htdocs/luci-static/resources/doanduy/tab_modem.js"
-grep -q "params: \['confirm_legacy_card', 'confirm_legacy_imei'\]" "$tab_modem"
+grep -q "params: \['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'\]" "$tab_modem"
 grep -q "legacy_backup_unverified" "$tab_modem"
 
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, and sendAT transport_rc/terminal tests.'

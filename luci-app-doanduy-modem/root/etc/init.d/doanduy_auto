@@ -5,6 +5,10 @@
 START=95
 STOP=10
 
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
+
 start() {
 	# 1. Tu dong nhan dien phan cung (RAM tier + SoC) va toi uu he thong
 	if [ -x /usr/bin/device_opt.sh ]; then
@@ -24,36 +28,135 @@ start() {
 		[ -e "$_md" ] && { _has_modem=1; break; }
 	done
 
+	local _cron_rc=0 _crc=0
 	mkdir -p /etc/crontabs 2>/dev/null
 	if [ "$_is_l2_node" -eq 1 ] || [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
 		if [ -f /etc/crontabs/root ] && grep -qE '/usr/bin/adshield update|daily_vip_renew\.sh' /etc/crontabs/root 2>/dev/null; then
-			if [ "$_has_modem" -eq 0 ]; then
-				grep -vE '/usr/bin/adshield update|daily_vip_renew\.sh' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+			if command -v doanduy_crontab_update >/dev/null 2>&1; then
+				doanduy_crontab_update "/usr/bin/adshield update" remove 2>/dev/null
+				_crc=$?
+				[ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ] && _cron_rc=1
+				if [ "$_has_modem" -eq 0 ]; then
+					_crc=0
+					doanduy_crontab_update "daily_vip_renew.sh" remove 2>/dev/null
+					_crc=$?
+					[ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ] && _cron_rc=1
+				fi
 			else
-				grep -v '/usr/bin/adshield update' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+				mkdir -p /var/lock 2>/dev/null || true
+				(
+					umask 077
+					if command -v flock >/dev/null 2>&1; then
+						{ command exec 9>/var/lock/doanduy_crontab.lock; } 2>/dev/null || exit 1
+						_ci=0
+						while ! flock -x -n 9 2>/dev/null; do
+							_ci=$((_ci + 1))
+							[ "$_ci" -ge 30 ] && exit 1
+							usleep 200000 2>/dev/null || sleep 1
+						done
+					fi
+					if [ "$_has_modem" -eq 0 ]; then
+						grep -vE '/usr/bin/adshield update|daily_vip_renew\.sh' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+					else
+						grep -v '/usr/bin/adshield update' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+					fi
+					chmod 600 /etc/crontabs/.root.tmp.$$ 2>/dev/null || exit 1
+					mv -f /etc/crontabs/.root.tmp.$$ /etc/crontabs/root 2>/dev/null || exit 1
+					if [ -x /etc/init.d/cron ] && [ -z "${DOANDUY_SKIP_CRON_RELOAD:-}" ]; then
+						/etc/init.d/cron reload >/dev/null 2>&1 9>&- || /etc/init.d/cron restart >/dev/null 2>&1 9>&- || exit 1
+					fi
+				) || _cron_rc=1
 			fi
-			mv -f /etc/crontabs/.root.tmp.$$ /etc/crontabs/root 2>/dev/null && /etc/init.d/cron restart >/dev/null 2>&1 || true
 		fi
-	elif [ -x /usr/bin/adshield ] && ! grep -q '/usr/bin/adshield update' /etc/crontabs/root 2>/dev/null; then
-		echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> /etc/crontabs/root
-		/etc/init.d/cron restart >/dev/null 2>&1
+	elif [ -x /usr/bin/adshield ]; then
+		if command -v doanduy_crontab_update >/dev/null 2>&1; then
+			doanduy_crontab_update "/usr/bin/adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" 2>/dev/null
+			_crc=$?
+			[ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ] && _cron_rc=1
+		else
+			mkdir -p /var/lock 2>/dev/null || true
+			(
+				umask 077
+				if command -v flock >/dev/null 2>&1; then
+					{ command exec 9>/var/lock/doanduy_crontab.lock; } 2>/dev/null || exit 1
+					_ci=0
+					while ! flock -x -n 9 2>/dev/null; do
+						_ci=$((_ci + 1))
+						[ "$_ci" -ge 30 ] && exit 1
+						usleep 200000 2>/dev/null || sleep 1
+					done
+				fi
+				if ! grep -q '/usr/bin/adshield update' /etc/crontabs/root 2>/dev/null; then
+					cp -p /etc/crontabs/root /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+					echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> /etc/crontabs/.root.tmp.$$ || exit 1
+					chmod 600 /etc/crontabs/.root.tmp.$$ 2>/dev/null || exit 1
+					mv -f /etc/crontabs/.root.tmp.$$ /etc/crontabs/root 2>/dev/null || exit 1
+				fi
+				if [ -x /etc/init.d/cron ] && [ -z "${DOANDUY_SKIP_CRON_RELOAD:-}" ]; then
+					/etc/init.d/cron reload >/dev/null 2>&1 9>&- || /etc/init.d/cron restart >/dev/null 2>&1 9>&- || exit 1
+				fi
+			) || _cron_rc=1
+		fi
 	fi
 
 	# 3. Tu dong bat Micro AdShield + Clean DNS trong RAM neu khong bi tat thu cong va khong o che do Mesh Node
+	rm -f /var/run/doanduy_auto.stopped 2>/dev/null || true
+	_da_track_pid() {
+		local _pid="$1" _mode="$2" _st=""
+		[ -n "$_pid" ] || return 0
+		[ -r "/proc/${_pid}/stat" ] && _st=$(awk '{p=$0; sub(/^.*\) /, "", p); split(p, a, " "); print a[20]}' "/proc/${_pid}/stat" 2>/dev/null || true)
+		if [ "$_mode" = "append" ]; then
+			printf '%s|%s\n' "$_pid" "$_st" >> /var/run/doanduy_auto_ad.pid 2>/dev/null || true
+		else
+			printf '%s|%s\n' "$_pid" "$_st" > /var/run/doanduy_auto_ad.pid 2>/dev/null || true
+		fi
+	}
 	[ -f /etc/config/adshield_status ] && ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
 	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ "$_is_l2_node" -eq 0 ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
 		if [ ! -s /tmp/dnsmasq.d/adblock.conf ]; then
-			( sleep 5; /usr/bin/adshield on >/dev/null 2>&1 ) &
+			( sleep 5; [ ! -f /var/run/doanduy_auto.stopped ] && [ -x /usr/bin/adshield ] && /usr/bin/adshield on >/dev/null 2>&1 ) &
+			_da_track_pid "$!" "new"
 		fi
 	fi
 
 	# 4. Tu dong cai & noi Tailscale P2P + Subnet Routing Debian VM neu Vault da co Auth Key
 	if [ -x /usr/bin/doanduy_remote_auto.sh ] && [ ! -f /etc/config/tailscale_disabled ]; then
-		( sleep 15; /usr/bin/doanduy_remote_auto.sh ensure >/dev/null 2>&1 ) &
+		( sleep 15; [ ! -f /var/run/doanduy_auto.stopped ] && [ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh ensure >/dev/null 2>&1 ) &
+		_da_track_pid "$!" "append"
 	fi
+	[ "$_cron_rc" -ne 0 ] && logger -t doanduy_auto -p daemon.err "crontab update or cron reload failed" 2>/dev/null || true
+	return "$_cron_rc"
 }
 
 stop() {
+	: > /var/run/doanduy_auto.stopped 2>/dev/null || true
+	_da_pid_matches() {
+		local _p="$1" _st="$2" _cur_st="" _cmd=""
+		[ -r "/proc/${_p}/stat" ] || return 1
+		if [ -n "$_st" ]; then
+			_cur_st=$(awk '{p=$0; sub(/^.*\) /, "", p); split(p, a, " "); print a[20]}' "/proc/${_p}/stat" 2>/dev/null || true)
+			[ -n "$_cur_st" ] && [ "$_cur_st" = "$_st" ] && return 0
+			return 1
+		fi
+		[ -r "/proc/${_p}/cmdline" ] || return 1
+		_cmd=$(tr '\000' ' ' < "/proc/${_p}/cmdline" 2>/dev/null || true)
+		case "$_cmd" in
+			*adshield*|*doanduy_remote_auto*) return 0 ;;
+			*) return 1 ;;
+		esac
+	}
+	if [ -f /var/run/doanduy_auto_ad.pid ]; then
+		while IFS='|' read -r _p _st; do
+			case "$_p" in ''|*[!0-9]*) continue ;; esac
+			_da_pid_matches "$_p" "$_st" || continue
+			kill -TERM "$_p" 2>/dev/null || true
+			usleep 100000 2>/dev/null || true
+			_da_pid_matches "$_p" "$_st" || continue
+			pkill -TERM -P "$_p" 2>/dev/null || true
+			_da_pid_matches "$_p" "$_st" && kill -KILL "$_p" 2>/dev/null || true
+		done < /var/run/doanduy_auto_ad.pid
+		rm -f /var/run/doanduy_auto_ad.pid 2>/dev/null || true
+	fi
 	return 0
 }
 # [/VERIFIED-GOLDEN]

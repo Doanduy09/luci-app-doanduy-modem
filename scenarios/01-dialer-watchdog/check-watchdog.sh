@@ -56,6 +56,7 @@ sed -n '/^probe_modem_rat_state() {$/,/^HEALTHY_STREAK=0$/p' "$dialer" | sed '$d
 . "$fixture/fn_5g.sh"
 
 LOG_FILE="$fixture/wd.log"
+WD_LOCK_DIR="$fixture"
 WATCHDOG_5G_FORCE_CHECK=1
 WATCHDOG_5G_WAIT=0
 WATCHDOG_META_FILE="$fixture/meta"
@@ -97,14 +98,16 @@ monitor_5g_recovery
 
 # Case C: Sierra EM9190 stuck on 4G at SELRAT=00 with EN-DC tower (+COPS AcT=13) -> Stage A sets SELRAT=0F with 0s drop
 : > "$fixture/at_calls"
-STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_SA_OK=0
+rm -f "$fixture/sa_ok"
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0
 wd_at_cmd() {
     echo "$2" >> "$fixture/at_calls"
     case "$2" in
-        "AT!GSTATUS?") [ "$MOCK_SA_OK" = "1" ] && echo "System mode: ENDC" || echo "System mode: LTE" ;;
+        "AT!GSTATUS?") [ -f "$fixture/sa_ok" ] && echo "System mode: ENDC" || echo "System mode: LTE" ;;
         "AT+COPS?") echo '+COPS: 0,0,"Viettel Viettel",13' ;;
-        "AT!SELRAT?") echo "!SELRAT: 00, Automatic" ;;
-        "AT!SELRAT=0F") MOCK_SA_OK=1; echo "OK" ;;
+        "AT!SELRAT=?") printf '00, Automatic\n04, LTE Only\n05, NR5G Only\n0F, LTE and NR5G only\nOK\n' ;;
+        "AT!SELRAT?") [ -f "$fixture/sa_ok" ] && echo "!SELRAT: 0F, LTE and NR5G only" || echo "!SELRAT: 00, Automatic" ;;
+        "AT!SELRAT=0F") : > "$fixture/sa_ok"; echo "OK" ;;
     esac
 }
 monitor_5g_recovery
@@ -120,6 +123,7 @@ wd_at_cmd() {
     echo "$2" >> "$fixture/at_calls"
     case "$2" in
         "AT!GSTATUS?") echo "System mode: LTE" ;;
+        "AT!SELRAT=?") printf '00, Automatic\n04, LTE Only\n05, NR5G Only\n0F, LTE and NR5G only\nOK\n' ;;
         "AT!SELRAT?") echo "!SELRAT: 0F, LTE and NR5G only" ;;
     esac
 }
@@ -132,12 +136,14 @@ monitor_5g_recovery
 
 # Verify Stage A cooldown blocks repeated RAT writes for 1 hour even after transient 5G sample
 STUCK_4G_STREAK=0; NR_NEXT_TRY_TS=0; MOCK_NOW=2500
+rm -f "$fixture/sa_ok"
 wd_at_cmd() {
     echo "$2" >> "$fixture/at_calls"
     case "$2" in
         "AT!GSTATUS?") echo "System mode: LTE" ;;
-        "AT!SELRAT?") echo "!SELRAT: 00, Automatic" ;;
-        "AT!SELRAT=0F") echo "OK" ;;
+        "AT!SELRAT=?") printf '00, Automatic\n04, LTE Only\n05, NR5G Only\n0F, LTE and NR5G only\nOK\n' ;;
+        "AT!SELRAT?") [ -f "$fixture/sa_ok" ] && echo "!SELRAT: 0F, LTE and NR5G only" || echo "!SELRAT: 00, Automatic" ;;
+        "AT!SELRAT=0F") : > "$fixture/sa_ok"; echo "OK" ;;
     esac
 }
 : > "$fixture/at_calls"
@@ -249,7 +255,7 @@ grep -q 'META_SLOT=' "$dialer_sh"
 grep -q 'META_PDP_IDX=' "$dialer_sh"
 
 # 4. S01-1 & S01-2 & Round-2 (#4,#5,#7,#8,#9,#24): Positive teardown, per-slot recovery lock, netifd-only fallback, renewal lock guard, dnsmasq lock
-mkdir -p "$fixture/t_run" "$fixture/t_lock" "$fixture/t_tmp" "$fixture/t_proc" "$fixture/t_dns" \
+mkdir -p "$fixture/t_run" "$fixture/t_lock" "$fixture/t_tmp" "$fixture/t_proc" "$fixture/t_dns" "$fixture/t_etc" \
          "$fixture/t_sys/class/net/wwanA" "$fixture/t_sys/class/tty/ttyUSB2" \
          "$fixture/t_sys/devices/usb1/1-2/1-2:1.2" "$fixture/t_sys/devices/usb1/1-2/1-2:1.4"
 printf '2c7c\n' > "$fixture/t_sys/devices/usb1/1-2/idVendor"
@@ -304,6 +310,11 @@ grep -q 'doanduy_dnsmasq.lock' "$dialer"
     WD_TMP_DIR="$fixture/t_tmp"
     WD_SYSFS="$fixture/t_sys"
     WD_PROC_DIR="$fixture/t_proc"
+    WD_T3_DIR="$fixture/t_etc"
+    SMS_STATE_FILE="$fixture/t_etc/sms_schedule_state.dat"
+    SMS_LEDGER_FILE="$fixture/t_etc/sms_tx_ledger.tsv"
+    SMS_PKG_ACK_FILE="$fixture/t_etc/sms_pkg_ack.dat"
+    SMS_Y_ACK_FILE="$fixture/t_etc/sms_y_ack.dat"
     WD_TEARDOWN_WAIT=2
     LOG_FILE="$fixture/t_wd.log"
     sleep() { :; }

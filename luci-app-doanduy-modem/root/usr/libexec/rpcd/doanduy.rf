@@ -2,17 +2,40 @@
 # [VERIFIED-GOLDEN: part4-rpcd-rf-imei-ttl | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Universal RF, IMEI, TTL & AT Control RPCD Backend
 . /usr/share/libubox/jshn.sh
+for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+	[ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
+done
 
 AT_LOCK="${RF_AT_LOCK:-/var/lock/modem_at.lock}"
 ORIG_IMEI_FILE="${RF_ORIG_IMEI_FILE:-/etc/config/original_imei.dat}"
 SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
+SMS_RENEW_GRACE_FILE="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
 CUSTOM_TTL_NFT="/etc/nftables.d/10-custom-ttl.nft"
 
 rf_sms_renew_busy() {
-	if [ -e "$SMS_RENEW_GUARD_LOCK" ] && command -v flock >/dev/null 2>&1; then
-		! ( flock -x -n 6 2>/dev/null ) 6>>"$SMS_RENEW_GUARD_LOCK" && return 0
+	if [ -r "$SMS_RENEW_GRACE_FILE" ]; then
+		local _g_until _now_ep
+		_g_until=$(tr -cd '0-9' < "$SMS_RENEW_GRACE_FILE" 2>/dev/null)
+		_now_ep=$(date +%s 2>/dev/null || echo 0)
+		[ -n "$_g_until" ] && [ "$_g_until" -gt "$_now_ep" ] 2>/dev/null && return 0
+	fi
+	if [ -e "$SMS_RENEW_GUARD_LOCK" ]; then
+		command -v flock >/dev/null 2>&1 || return 0
+		! ( flock -s -n 6 2>/dev/null ) 6>>"$SMS_RENEW_GUARD_LOCK" && return 0
 	fi
 	return 1
+}
+
+rf_acquire_renew_shared_lock() {
+	rf_sms_renew_busy && return 1
+	mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || return 1
+	command -v flock >/dev/null 2>&1 || return 1
+	{ command exec 6>>"$SMS_RENEW_GUARD_LOCK"; } 2>/dev/null || return 1
+	if ! flock -s -n 6 2>/dev/null; then
+		{ command exec 6>&-; } 2>/dev/null || true
+		return 1
+	fi
+	return 0
 }
 
 san() {
@@ -34,11 +57,22 @@ extract_at_model() {
 }
 
 classify_at_terminal() {
-	printf '%s\n' "$1" | tr -d '\r' | awk '
+	local resp="$1" cmd="${2:-}" keep_tag=""
+	case "$cmd" in
+		[Aa][Tt]+*|[Aa][Tt]!*)
+			keep_tag=$(printf '%s' "$cmd" | sed -nE 's/^[Aa][Tt][+!]([A-Za-z0-9]+).*/\1/p' | tr 'a-z' 'A-Z')
+			;;
+	esac
+	printf '%s\n' "$resp" | tr -d '\r' | awk -v keep="$keep_tag" '
 		{
 			line = $0
 			gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
 			if (line == "") next
+			# Mirror read_pcie_sms.lua command-aware URC filtering AND ignore trailing URCs after OK (even same-prefix +CEREG: 1)!
+			if (ok_cnt >= 1 || keep == "" || index(toupper(line), "+" keep ":") != 1) {
+				if (line ~ /^\+(CNEMIU|CEREG|CREG|CGREG|C5GREG|CMTI|CDSI|CGEV|QIND|CTZV|CTZE|NITZ):/) next
+				if (line == "RING" || line == "RDY" || line == "Call Ready" || line == "SMS Ready" || line == "+CFUN: 1" || line == "+CPIN: READY") next
+			}
 			last = line
 			if (line == "OK") { ok_cnt++ }
 			else if (line == "ERROR" || line ~ /^\+CME ERROR:/ || line ~ /^\+CMS ERROR:/ || line == "NO CARRIER" || line == "NO DIALTONE" || line == "BUSY" || line == "NO ANSWER" || line == "COMMAND NOT SUPPORT") {
@@ -171,7 +205,23 @@ EOF
 }
 
 read_modem_factory_sn() {
-	local port="$1" cur_im="${2:-}" cmd="" out="" cand=""
+	local port="$1" cur_im="${2:-}" pre_raw="${3:-}" cmd="" out="" cand=""
+	if [ -n "$pre_raw" ]; then
+		cand=$(printf '%s\n' "$pre_raw" | tr -d '\r' | awk '
+			{ line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
+			line == "" || line == "OK" || line ~ /^AT[+!]/ { next }
+			line ~ /^\+EGMR:[[:space:]]*/ { sub(/^\+EGMR:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
+			line ~ /^\+CGSN:[[:space:]]*/ { sub(/^\+CGSN:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
+			line ~ /^[Ss]erial[^:]*:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
+			line ~ /^(\+|\^|\$G)/ { next }
+			{ gsub(/^"|"$/, "", line); print line; exit }
+		' | tr -cd 'A-Za-z0-9._-')
+		if [ "${#cand}" -ge 6 ] && is_valid_hw_uid "$cand" "$cur_im"; then
+			printf '%s' "$cand"
+			return 0
+		fi
+		return 1
+	fi
 	for cmd in "AT+CGSN=0" "AT+EGMR=0,5" "AT!NVSERIAL?"; do
 		out=$(run_at "$port" "$cmd" 2>/dev/null || true)
 		[ -n "$out" ] || continue
@@ -197,8 +247,13 @@ read_modem_factory_sn() {
 }
 
 resolve_card_identity() {
-	local port="$1" ati="$2" cur_im="${3:-}" p="" parent="" bus_tag="" uid="" vid="" pid="" ser="" ven="" dev="" dsn="" m_tag="" raw_id=""
-	p=$(resolve_rf_port_sysfs "$port" 2>/dev/null || true)
+	local port="$1" ati="$2" cur_im="${3:-}" pre_sn="${4:-}" pre_sysfs="${5:-}" no_sn_reprobe="${6:-0}" p="" parent="" bus_tag="" uid="" vid="" pid="" ser="" ven="" dev="" dsn="" m_tag="" raw_id=""
+	if [ -n "$pre_sysfs" ]; then
+		[ -e "$pre_sysfs" ] || return 1
+		p="$pre_sysfs"
+	else
+		p=$(resolve_rf_port_sysfs "$port" 2>/dev/null || true)
+	fi
 	[ -n "$p" ] || return 1
 	while [ -n "$p" ] && [ "$p" != "/" ]; do
 		if [ -r "$p/idVendor" ] && [ -r "$p/idProduct" ]; then
@@ -232,8 +287,8 @@ resolve_card_identity() {
 		p="$parent"
 	done
 	[ -n "$bus_tag" ] || return 1
-	if [ -z "$uid" ]; then
-		ser=$(read_modem_factory_sn "$port" "$cur_im" 2>/dev/null || true)
+	if [ -z "$uid" ] && [ "$no_sn_reprobe" != "1" ]; then
+		ser=$(read_modem_factory_sn "$port" "$cur_im" "$pre_sn" 2>/dev/null || true)
 		[ -n "$ser" ] && uid="atsn=${ser}"
 	fi
 	# Fail closed: refuse mutable slot-only identity (prevents identical serial-less replacement card from inheriting another card's IMEI backup!)
@@ -346,19 +401,66 @@ acquire_at_lock() {
 	return 1
 }
 
+rf_mktemp_file() {
+	local dir="$1" base="$2" tmp="" i=0
+	if command -v mktemp >/dev/null 2>&1; then
+		tmp=$(umask 077 && mktemp "${dir}/.${base}.tmp.XXXXXX" 2>/dev/null || true)
+	fi
+	if [ -z "$tmp" ] || [ -L "$tmp" ] || [ ! -f "$tmp" ]; then
+		[ -n "$tmp" ] && [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+		tmp=""
+		while [ "$i" -lt 8 ]; do
+			i=$((i + 1))
+			tmp="${dir}/.${base}.tmp.$$.${i}"
+			if ( umask 077; set -C; : > "$tmp" ) 2>/dev/null && [ ! -L "$tmp" ] && [ -f "$tmp" ]; then
+				break
+			fi
+			[ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+			tmp=""
+		done
+	fi
+	[ -n "$tmp" ] && [ ! -L "$tmp" ] && [ -f "$tmp" ] || return 1
+	printf '%s\n' "$tmp"
+}
+
+rf_write_safe() {
+	local dst="$1" val="$2" mode="${3:-644}" dir="" tmp=""
+	dir=$(dirname "$dst")
+	mkdir -p "$dir" 2>/dev/null || return 1
+	tmp=$(rf_mktemp_file "$dir" "${dst##*/}") || return 1
+	if ! printf '%s\n' "$val" > "$tmp" 2>/dev/null || ! chmod "$mode" "$tmp" 2>/dev/null || ! mv -f "$tmp" "$dst" 2>/dev/null; then
+		[ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+		return 1
+	fi
+	return 0
+}
+
 find_at_port() {
+	local p="" iface="" dev="" base="" usb_root="" tpath="" cand="" _etc_p=""
 	if [ -x /usr/bin/doanduy-modem-port ]; then
 		local selected="" lookup_status
-		selected=$(/usr/bin/doanduy-modem-port at)
+		selected=$(/usr/bin/doanduy-modem-port at 2>/dev/null)
 		lookup_status=$?
 		case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
 	fi
-	local p="" iface="" dev="" base="" usb_root="" tpath="" cand=""
+	# Fallback only when doanduy-modem-port is absent or no duydoan5g interface is configured (rc=2): validate before mirroring!
+	if [ -r /etc/custom_at_port ]; then
+		_etc_p=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
+		if [ -n "$_etc_p" ]; then
+			if is_allowed_at_port "$_etc_p"; then
+				rf_write_safe /tmp/custom_at_port "$_etc_p" 644 2>/dev/null || true
+				rf_write_safe /tmp/master_sms_port "$_etc_p" 644 2>/dev/null || true
+				echo "$_etc_p"
+				return 0
+			fi
+			return 1
+		fi
+	fi
 	if [ -f /tmp/duydoan5g_modem_meta ]; then
 		META_AT_PORT=$(read_kv_val /tmp/duydoan5g_modem_meta META_AT_PORT)
 		[ -c "$META_AT_PORT" ] && { echo "$META_AT_PORT"; return 0; }
 	fi
-	for p in "$(cat /tmp/custom_at_port 2>/dev/null)" "$(cat /etc/custom_at_port 2>/dev/null)" "$(cat /tmp/master_sms_port 2>/dev/null)"; do
+	for p in "$(cat /tmp/custom_at_port 2>/dev/null)" "$(cat /tmp/master_sms_port 2>/dev/null)"; do
 		[ -c "$p" ] && { echo "$p"; return 0; }
 	done
 	iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
@@ -404,11 +506,19 @@ run_at() {
 	[ -c "$port" ] && [ -n "$cmd" ] || return 1
 	if [ -x /usr/bin/read_pcie_sms.lua ]; then
 		rc=0
-		set -- -p "$port"
+		set -- -p "$port" --at-timeout 4000
 		[ -n "$exp_sysfs" ] && set -- "$@" --expect-sysfs "$exp_sysfs"
 		[ -n "$exp_imei" ] && set -- "$@" --expect-imei "$exp_imei"
 		set -- "$@" --at "$cmd"
-		out=$(timeout 4 /usr/bin/read_pcie_sms.lua "$@" 2>/dev/null) || rc=$?
+		if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+			# Caller holds FD 9 across a multi-command sequence: keep FD 9 directly on the Lua I/O leaf (NO BusyBox timeout!)
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+		elif command -v modem_lock_run >/dev/null 2>&1; then
+			# Standalone single command: close all lock FDs before timeout; modem_lock_run acquires FD 9 inside the exec'd leaf!
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+		else
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_at_lock 9 5 || exit 75; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua "$@" ) 9>"$AT_LOCK" 2>/dev/null ) || rc=$?
+		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
 	fi
@@ -421,13 +531,25 @@ run_at() {
 	fi
 	if command -v sms_tool >/dev/null 2>&1; then
 		rc=0
-		out=$(timeout 4 sms_tool -d "$port" at "$cmd" 2>/dev/null) || rc=$?
+		if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+		elif command -v modem_lock_run >/dev/null 2>&1; then
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+		else
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
 	fi
 	if command -v atinout >/dev/null 2>&1; then
 		rc=0
-		out=$(printf '%s\r\n' "$cmd" | timeout 3 atinout - "$port" - 2>/dev/null) || rc=$?
+		if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec atinout - "$port" - ) 2>/dev/null ) || rc=$?
+		elif command -v modem_lock_run >/dev/null 2>&1; then
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
+		else
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 atinout - "$port" - ) 2>/dev/null ) || rc=$?
+		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
 	fi
@@ -441,15 +563,62 @@ get_modem_imei() {
 	printf '%s\n' "$out" | grep -oE '[0-9]{15}' | head -n 1
 }
 
+# Add P2 #6: Require explicit terminal OK ACK or observed device disappearance before claiming modem reboot is underway!
+verify_modem_reset_cmd() {
+	local p="$1" cmd="$2" exp_sysfs="${3:-}" r_out="" r_rc=0 r_term="" r_kind="" cur_sys="" _w=0
+	r_out=$(run_at "$p" "$cmd" "$exp_sysfs") || r_rc=$?
+	r_term=$(classify_at_terminal "$r_out" "$cmd")
+	r_kind="${r_term%%|*}"
+	if [ -x /usr/bin/read_pcie_sms.lua ]; then
+		if [ "$r_rc" -eq 0 ] && [ -n "$r_out" ]; then
+			r_kind="ok"
+		elif [ "$r_rc" -eq 3 ]; then
+			r_kind="error"
+		fi
+	fi
+	if [ "$r_rc" -eq 3 ] || [ "$r_kind" = "error" ]; then
+		sleep 1
+		if [ ! -c "$p" ] && { [ -z "${WWAN_DEV_ROOT:-}" ] || [ ! -e "$p" ]; }; then
+			return 0
+		fi
+		cur_sys=$(resolve_rf_port_sysfs "$p" 2>/dev/null || true)
+		if [ -z "$cur_sys" ] || { [ -n "$exp_sysfs" ] && [ "$cur_sys" != "$exp_sysfs" ]; }; then
+			return 0
+		fi
+		return 1
+	fi
+	if [ "$r_rc" -eq 0 ] && [ "$r_kind" = "ok" ]; then
+		return 0
+	fi
+	# Ambiguous / sudden USB disconnect right after sending reset: confirm actual device disappearance!
+	while [ "$_w" -lt 4 ]; do
+		if [ ! -c "$p" ] && { [ -z "${WWAN_DEV_ROOT:-}" ] || [ ! -e "$p" ]; }; then
+			return 0
+		fi
+		cur_sys=$(resolve_rf_port_sysfs "$p" 2>/dev/null || true)
+		if [ -z "$cur_sys" ] || { [ -n "$exp_sysfs" ] && [ "$cur_sys" != "$exp_sysfs" ]; }; then
+			return 0
+		fi
+		_w=$((_w + 1))
+		[ "$_w" -lt 4 ] && sleep 1
+	done
+	return 1
+}
+
 detect_vendor() {
-	local port="$1" hint="$2" ati="$3" vid=""
-	[ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
-	vid="$META_USB_VID"
+	local port="$1" hint="$2" ati="$3" vid="" meta_v="" meta_port=""
+	if [ -f /tmp/duydoan5g_modem_meta ] && [ ! -L /tmp/duydoan5g_modem_meta ] && [ -r /tmp/duydoan5g_modem_meta ]; then
+		meta_port=$(read_kv_val /tmp/duydoan5g_modem_meta META_AT_PORT)
+		if [ -n "$meta_port" ] && [ "$meta_port" = "$port" ]; then
+			vid=$(read_kv_val /tmp/duydoan5g_modem_meta META_USB_VID)
+			meta_v=$(read_kv_val /tmp/duydoan5g_modem_meta META_VENDOR)
+		fi
+	fi
 	if [ -n "$hint" ] && [ "$hint" != "auto" ]; then
 		echo "$hint"
 		return 0
 	fi
-	case "${ati}|${META_VENDOR}|${vid}" in
+	case "${ati}|${meta_v}|${vid}" in
 		*Sierra*|*EM91*|*EM75*|*sierra*|*1199*) echo "sierra" ;;
 		*Quectel*|*quectel*|*2c7c*) echo "quectel" ;;
 		*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*fibocom*|*2cb7*|*0e8d*) echo "fibocom" ;;
@@ -482,46 +651,378 @@ get_current_ttl() {
 	sysctl -n net.ipv4.ip_default_ttl 2>/dev/null || echo "64"
 }
 
+rf_handle_set_ttl() {
+	local raw_val="" val="" OFFLOAD_SAVE="/etc/config/.doanduy_offload_saved"
+	local _prev_nft="" _had_offload_save=0 _prev_offload_save=""
+	local _prev_ttl_tmp="" _had_ttl_tmp=0 _prev_ttl_etc="" _had_ttl_etc=0
+	local _prev_v4_ttl="" _prev_v6_all="" _prev_v6_def="" _prev_sw="" _prev_hw=""
+	local saved_of="" sw_of="" hw_of="" _fw_ops="" _nft_line="" _tmp_nft="" cur_sw="" cur_hw="" _mwan_active=0 _tmp_of=""
+	raw_val=$(printf '%s' "$input" | jsonfilter -e '$.ttl' 2>/dev/null | tr -d ' \t\r\n')
+	if ! printf '%s' "$raw_val" | grep -qE '^(0|[1-9][0-9]{0,2})$' || [ "$raw_val" -gt 255 ] 2>/dev/null; then
+		echo '{"success":false,"message":"Giá trị TTL phải là số nguyên từ 1 đến 255 (hoặc 0 để tắt)!"}'
+		exit 0
+	fi
+	val="$raw_val"
+	mkdir -p /var/lock /etc/nftables.d /etc/config
+	exec 203>/var/lock/doanduy_ttl.lock
+	if ! acquire_at_lock 203 10; then
+		echo '{"success":false,"message":"Đang có thao tác đổi TTL khác chạy, vui lòng thử lại sau!"}'
+		exit 0
+	fi
+	# Snapshot pre-mutation state for atomic rollback on commit/reload failure (abort BEFORE mutating if snapshot fails!)
+	if [ -f "$CUSTOM_TTL_NFT" ]; then
+		_prev_nft=$(rf_mktemp_file /tmp ttl_prev_nft) || {
+			echo '{"success":false,"message":"Không thể tạo tệp sao lưu TTL tạm thời — đã hủy an toàn!"}'
+			exit 0
+		}
+		if ! cp -p "$CUSTOM_TTL_NFT" "$_prev_nft" 2>/dev/null; then
+			rm -f "$_prev_nft" 2>/dev/null
+			echo '{"success":false,"message":"Không thể sao lưu quy tắc TTL hiện tại trước khi sửa — đã hủy an toàn!"}'
+			exit 0
+		fi
+	fi
+	if [ -f "$OFFLOAD_SAVE" ]; then
+		_had_offload_save=1
+		_prev_offload_save=$(rf_mktemp_file /tmp ttl_prev_offload) || {
+			rm -f "$_prev_nft" 2>/dev/null
+			echo '{"success":false,"message":"Không thể tạo tệp sao lưu Offload tạm thời — đã hủy an toàn!"}'
+			exit 0
+		}
+		if ! cp -p "$OFFLOAD_SAVE" "$_prev_offload_save" 2>/dev/null; then
+			rm -f "$_prev_nft" "$_prev_offload_save" 2>/dev/null
+			echo '{"success":false,"message":"Không thể sao lưu trạng thái Offload trước khi sửa TTL — đã hủy an toàn!"}'
+			exit 0
+		fi
+	fi
+	if [ -f /tmp/custom_ttl.dat ]; then
+		_had_ttl_tmp=1
+		_prev_ttl_tmp=$(rf_mktemp_file /tmp ttl_prev_tmp) || {
+			rm -f "$_prev_nft" "$_prev_offload_save" 2>/dev/null
+			echo '{"success":false,"message":"Không thể tạo bản sao lưu /tmp/custom_ttl.dat — đã hủy an toàn!"}'
+			exit 0
+		}
+		if ! cp -p /tmp/custom_ttl.dat "$_prev_ttl_tmp" 2>/dev/null; then
+			rm -f "$_prev_nft" "$_prev_offload_save" "$_prev_ttl_tmp" 2>/dev/null
+			echo '{"success":false,"message":"Không thể sao lưu /tmp/custom_ttl.dat — đã hủy an toàn!"}'
+			exit 0
+		fi
+	fi
+	if [ -f /etc/custom_ttl.dat ]; then
+		_had_ttl_etc=1
+		_prev_ttl_etc=$(rf_mktemp_file /tmp ttl_prev_etc) || {
+			rm -f "$_prev_nft" "$_prev_offload_save" "$_prev_ttl_tmp" 2>/dev/null
+			echo '{"success":false,"message":"Không thể tạo bản sao lưu /etc/custom_ttl.dat — đã hủy an toàn!"}'
+			exit 0
+		}
+		if ! cp -p /etc/custom_ttl.dat "$_prev_ttl_etc" 2>/dev/null; then
+			rm -f "$_prev_nft" "$_prev_offload_save" "$_prev_ttl_tmp" "$_prev_ttl_etc" 2>/dev/null
+			echo '{"success":false,"message":"Không thể sao lưu /etc/custom_ttl.dat — đã hủy an toàn!"}'
+			exit 0
+		fi
+	fi
+	_prev_v4_ttl=$(cat /proc/sys/net/ipv4/ip_default_ttl 2>/dev/null || echo 64)
+	_prev_v6_all=$(cat /proc/sys/net/ipv6/conf/all/hop_limit 2>/dev/null || echo 64)
+	_prev_v6_def=$(cat /proc/sys/net/ipv6/conf/default/hop_limit 2>/dev/null || echo 64)
+	_prev_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo "__unset__")
+	_prev_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo "__unset__")
+	_rf_commit_fw_ops() {
+		local _ops_f="$1" _rc=0
+		if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+			doanduy_uci_tx_commit firewall "$_ops_f" >/dev/null 2>&1
+			_rc=$?
+			[ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ]
+			return $?
+		fi
+		return 1
+	}
+	_rollback_ttl_state() {
+		local _rb_ok=1 _rb_ops=""
+		if [ -n "$_prev_nft" ] && [ -f "$_prev_nft" ]; then
+			mv -f "$_prev_nft" "$CUSTOM_TTL_NFT" 2>/dev/null || _rb_ok=0
+		else
+			if [ -e "$CUSTOM_TTL_NFT" ]; then
+				rm -f "$CUSTOM_TTL_NFT" 2>/dev/null || _rb_ok=0
+			fi
+		fi
+		if [ "$_had_offload_save" = "1" ] && [ -n "$_prev_offload_save" ] && [ -f "$_prev_offload_save" ]; then
+			mv -f "$_prev_offload_save" "$OFFLOAD_SAVE" 2>/dev/null || _rb_ok=0
+		else
+			if [ -e "$OFFLOAD_SAVE" ]; then
+				rm -f "$OFFLOAD_SAVE" 2>/dev/null || _rb_ok=0
+			fi
+			rm -f "$_prev_offload_save" 2>/dev/null || true
+		fi
+		if [ "$_had_ttl_tmp" = "1" ] && [ -n "$_prev_ttl_tmp" ] && [ -f "$_prev_ttl_tmp" ]; then
+			mv -f "$_prev_ttl_tmp" /tmp/custom_ttl.dat 2>/dev/null || _rb_ok=0
+		else
+			if [ -e /tmp/custom_ttl.dat ] || [ -L /tmp/custom_ttl.dat ]; then
+				rm -f /tmp/custom_ttl.dat 2>/dev/null || _rb_ok=0
+			fi
+			rm -f "$_prev_ttl_tmp" 2>/dev/null || true
+		fi
+		if [ "$_had_ttl_etc" = "1" ] && [ -n "$_prev_ttl_etc" ] && [ -f "$_prev_ttl_etc" ]; then
+			mv -f "$_prev_ttl_etc" /etc/custom_ttl.dat 2>/dev/null || _rb_ok=0
+		else
+			if [ -e /etc/custom_ttl.dat ] || [ -L /etc/custom_ttl.dat ]; then
+				rm -f /etc/custom_ttl.dat 2>/dev/null || _rb_ok=0
+			fi
+			rm -f "$_prev_ttl_etc" 2>/dev/null || true
+		fi
+		sysctl -w "net.ipv4.ip_default_ttl=${_prev_v4_ttl:-64}" >/dev/null 2>&1 || _rb_ok=0
+		sysctl -w "net.ipv6.conf.all.hop_limit=${_prev_v6_all:-64}" >/dev/null 2>&1 || _rb_ok=0
+		sysctl -w "net.ipv6.conf.default.hop_limit=${_prev_v6_def:-64}" >/dev/null 2>&1 || _rb_ok=0
+		_rb_ops=$(rf_mktemp_file /tmp ttl_rb_fw_ops) || _rb_ok=0
+		if [ -n "$_rb_ops" ]; then
+			: > "$_rb_ops" 2>/dev/null || _rb_ok=0
+			if [ "$_prev_sw" = "__unset__" ]; then
+				printf 'delete @defaults[0].flow_offloading\n' >> "$_rb_ops" || _rb_ok=0
+			else
+				printf 'set @defaults[0].flow_offloading=%s\n' "$_prev_sw" >> "$_rb_ops" || _rb_ok=0
+			fi
+			if [ "$_prev_hw" = "__unset__" ]; then
+				printf 'delete @defaults[0].flow_offloading_hw\n' >> "$_rb_ops" || _rb_ok=0
+			else
+				printf 'set @defaults[0].flow_offloading_hw=%s\n' "$_prev_hw" >> "$_rb_ops" || _rb_ok=0
+			fi
+			_rf_commit_fw_ops "$_rb_ops" || _rb_ok=0
+			rm -f "$_rb_ops" 2>/dev/null || true
+		fi
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+			/usr/bin/doanduy_mwan reload >/dev/null 2>&1 || _rb_ok=0
+		fi
+		/etc/init.d/firewall reload >/dev/null 2>&1 || _rb_ok=0
+		[ "$_rb_ok" -eq 1 ]
+	}
+	_fail_with_ttl_rollback() {
+		local _base_msg="$1"
+		if _rollback_ttl_state; then
+			printf '{"success":false,"rollback_applied":true,"message":"%s (đã hoàn tác trạng thái cũ)!"}\n' "$_base_msg"
+		else
+			printf '{"success":false,"rollback_applied":false,"message":"%s — CẢNH BÁO: hoàn tác tệp TTL/tường lửa cũ cũng thất bại, bản sao lưu còn trong /tmp!"}\n' "$_base_msg"
+		fi
+		exit 0
+	}
+	if [ "$val" = "0" ]; then
+		if [ -e "$CUSTOM_TTL_NFT" ] && ! rm -f "$CUSTOM_TTL_NFT" 2>/dev/null; then
+			_fail_with_ttl_rollback "Lỗi gỡ tệp luật TTL cũ"
+		fi
+		if ! sysctl -w net.ipv4.ip_default_ttl=64 >/dev/null 2>&1 || \
+		   ! sysctl -w net.ipv6.conf.all.hop_limit=64 >/dev/null 2>&1 || \
+		   ! sysctl -w net.ipv6.conf.default.hop_limit=64 >/dev/null 2>&1; then
+			_fail_with_ttl_rollback "Lỗi khôi phục tham số kernel TTL/HopLimit mặc định (64)"
+		fi
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+			if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+				_fail_with_ttl_rollback "Lỗi tải lại tường lửa khi tắt ép TTL"
+			fi
+			if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+				/usr/bin/doanduy_mwan reload >/dev/null 2>&1 || _fail_with_ttl_rollback "Lỗi đồng bộ lại Multi-WAN khi tắt ép TTL"
+			fi
+			if ! rm -f /tmp/custom_ttl.dat /etc/custom_ttl.dat 2>/dev/null || [ -e /tmp/custom_ttl.dat ] || [ -e /etc/custom_ttl.dat ]; then
+				_fail_with_ttl_rollback "Lỗi xóa tệp trạng thái TTL (/tmp hoặc /etc/custom_ttl.dat)"
+			fi
+			rm -f "$_prev_nft" "$_prev_offload_save" "$_prev_ttl_tmp" "$_prev_ttl_etc" 2>/dev/null
+			echo '{"success":true,"ttl":64,"message":"Đã tắt ép TTL, khôi phục TTL (64) & đồng bộ lại Offload Multi-WAN!"}'
+			exit 0
+		fi
+		if [ -f "$OFFLOAD_SAVE" ]; then
+			saved_of=$(cat "$OFFLOAD_SAVE" 2>/dev/null)
+			case "$saved_of" in
+				'1|1'|'1|0'|'1|'|'0|1'|'|1')
+					sw_of="${saved_of%%|*}"
+					hw_of="${saved_of#*|}"
+					_fw_ops=$(rf_mktemp_file /tmp ttl_fw_ops) || _fail_with_ttl_rollback "Lỗi tạo tệp giao dịch tường lửa khi khôi phục Offload"
+					if [ -n "$sw_of" ]; then
+						printf 'set @defaults[0].flow_offloading=%s\n' "$sw_of" >> "$_fw_ops" || { rm -f "$_fw_ops" 2>/dev/null; _fail_with_ttl_rollback "Lỗi ghi giao dịch Flow Offload"; }
+					else
+						printf 'delete @defaults[0].flow_offloading\n' >> "$_fw_ops" || { rm -f "$_fw_ops" 2>/dev/null; _fail_with_ttl_rollback "Lỗi ghi giao dịch Flow Offload"; }
+					fi
+					if [ -n "$hw_of" ]; then
+						printf 'set @defaults[0].flow_offloading_hw=%s\n' "$hw_of" >> "$_fw_ops" || { rm -f "$_fw_ops" 2>/dev/null; _fail_with_ttl_rollback "Lỗi ghi giao dịch HW Flow Offload"; }
+					else
+						printf 'delete @defaults[0].flow_offloading_hw\n' >> "$_fw_ops" || { rm -f "$_fw_ops" 2>/dev/null; _fail_with_ttl_rollback "Lỗi ghi giao dịch HW Flow Offload"; }
+					fi
+					if ! _rf_commit_fw_ops "$_fw_ops" || { rm -f "$_fw_ops" 2>/dev/null; false; } || ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+						rm -f "$_fw_ops" 2>/dev/null || true
+						_fail_with_ttl_rollback "Lỗi khôi phục Flow Offload / tải lại tường lửa khi tắt TTL"
+					fi
+					rm -f "$_fw_ops" 2>/dev/null || true
+					rm -f "$OFFLOAD_SAVE"
+					;;
+				*)
+					if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+						_fail_with_ttl_rollback "Lỗi tải lại tường lửa khi gỡ luật TTL"
+					fi
+					rm -f "$OFFLOAD_SAVE" 2>/dev/null
+					;;
+			esac
+		else
+			if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+				_fail_with_ttl_rollback "Lỗi tải lại tường lửa khi gỡ luật TTL"
+			fi
+		fi
+		if ! rm -f /tmp/custom_ttl.dat /etc/custom_ttl.dat 2>/dev/null || [ -e /tmp/custom_ttl.dat ] || [ -e /etc/custom_ttl.dat ]; then
+			_fail_with_ttl_rollback "Lỗi xóa tệp trạng thái TTL (/tmp hoặc /etc/custom_ttl.dat)"
+		fi
+		rm -f "$_prev_nft" "$_prev_offload_save" "$_prev_ttl_tmp" "$_prev_ttl_etc" 2>/dev/null
+		echo '{"success":true,"ttl":64,"message":"Đã tắt ép TTL, khôi phục TTL (64) & trạng thái Flow Offload ban đầu!"}'
+	else
+		_nft_line="chain set_custom_ttl { type filter hook postrouting priority 300; policy accept; oifname { \"lo\", \"br-lan\" } return; icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-redirect } return; ip ttl set $val; ip6 hoplimit set $val; }"
+		_tmp_nft=$(rf_mktemp_file /etc/nftables.d .10-custom-ttl.nft) || {
+			rm -f "$_prev_nft" "$_prev_offload_save" 2>/dev/null
+			echo '{"success":false,"message":"Lỗi tạo tệp tạm luật TTL!"}'
+			exit 0
+		}
+		if ! printf '%s\n' "$_nft_line" > "$_tmp_nft"; then
+			rm -f "$_tmp_nft" "$_prev_nft" "$_prev_offload_save" 2>/dev/null
+			echo '{"success":false,"message":"Lỗi ghi tệp tạm luật TTL!"}'
+			exit 0
+		fi
+		if command -v nft >/dev/null 2>&1; then
+			if ! printf 'table inet __dd_ttl_check {\n%s\n}\n' "$_nft_line" | nft -c -f - >/dev/null 2>&1; then
+				rm -f "$_tmp_nft" "$_prev_nft" "$_prev_offload_save" 2>/dev/null
+				echo '{"success":false,"message":"Kiểm tra cú pháp nftables cho luật TTL thất bại!"}'
+				exit 0
+			fi
+		fi
+		if ! mv -f "$_tmp_nft" "$CUSTOM_TTL_NFT"; then
+			rm -f "$_tmp_nft" "$_prev_nft" "$_prev_offload_save" 2>/dev/null
+			echo '{"success":false,"message":"Không thể ghi luật TTL vào /etc/nftables.d!"}'
+			exit 0
+		fi
+		if ! sysctl -w "net.ipv4.ip_default_ttl=$val" >/dev/null 2>&1 || \
+		   ! sysctl -w "net.ipv6.conf.all.hop_limit=$val" >/dev/null 2>&1 || \
+		   ! sysctl -w "net.ipv6.conf.default.hop_limit=$val" >/dev/null 2>&1; then
+			_fail_with_ttl_rollback "Lỗi áp dụng tham số kernel TTL/HopLimit = $val"
+		fi
+		cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
+		cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
+		_mwan_active=0
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
+			_mwan_active=1
+			_fw_ops=$(rf_mktemp_file /tmp ttl_fw_ops) || _fail_with_ttl_rollback "Lỗi tạo tệp giao dịch tường lửa khi tạm tắt Offload Multi-WAN"
+			printf 'set @defaults[0].flow_offloading=0\nset @defaults[0].flow_offloading_hw=0\n' > "$_fw_ops" 2>/dev/null || {
+				rm -f "$_fw_ops" 2>/dev/null
+				_fail_with_ttl_rollback "Lỗi ghi giao dịch tạm tắt Offload Multi-WAN"
+			}
+			if ! _rf_commit_fw_ops "$_fw_ops"; then
+				rm -f "$_fw_ops" 2>/dev/null
+				_fail_with_ttl_rollback "Lỗi lưu cấu hình tường lửa khi tạm tắt Offload Multi-WAN"
+			fi
+			rm -f "$_fw_ops" 2>/dev/null || true
+		elif [ "$cur_sw" = "1" ] || [ "$cur_hw" = "1" ]; then
+			if [ ! -f "$OFFLOAD_SAVE" ]; then
+				_tmp_of=$(rf_mktemp_file /etc/config .doanduy_offload_saved) || _fail_with_ttl_rollback "Lỗi tạo tệp sao lưu Flow Offload trước khi bật TTL"
+				if ! printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$_tmp_of" || ! mv -f "$_tmp_of" "$OFFLOAD_SAVE"; then
+					rm -f "$_tmp_of" 2>/dev/null
+					_fail_with_ttl_rollback "Lỗi lưu trạng thái Flow Offload trước khi bật TTL"
+				fi
+			fi
+			_fw_ops=$(rf_mktemp_file /tmp ttl_fw_ops) || _fail_with_ttl_rollback "Lỗi tạo tệp giao dịch tường lửa khi tạm tắt Flow Offload"
+			printf 'set @defaults[0].flow_offloading=0\nset @defaults[0].flow_offloading_hw=0\n' > "$_fw_ops" 2>/dev/null || {
+				rm -f "$_fw_ops" 2>/dev/null
+				_fail_with_ttl_rollback "Lỗi ghi giao dịch tạm tắt Flow Offload"
+			}
+			if ! _rf_commit_fw_ops "$_fw_ops"; then
+				rm -f "$_fw_ops" 2>/dev/null
+				_fail_with_ttl_rollback "Lỗi lưu cấu hình tường lửa khi tạm tắt Flow Offload"
+			fi
+			rm -f "$_fw_ops" 2>/dev/null || true
+		fi
+		if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
+			_fail_with_ttl_rollback "Lỗi tải lại tường lửa sau khi ghi luật TTL"
+		fi
+		if [ "$_mwan_active" = "1" ] && ! /usr/bin/doanduy_mwan reload >/dev/null 2>&1; then
+			_fail_with_ttl_rollback "Lỗi đồng bộ lại Multi-WAN sau khi bật ép TTL"
+		fi
+		if ! rf_write_safe /tmp/custom_ttl.dat "$val" 644 || ! rf_write_safe /etc/custom_ttl.dat "$val" 644; then
+			_fail_with_ttl_rollback "Lỗi lưu trạng thái TTL vào /tmp hoặc /etc/custom_ttl.dat"
+		fi
+		rm -f "$_prev_nft" "$_prev_offload_save" "$_prev_ttl_tmp" "$_prev_ttl_etc" 2>/dev/null
+		json_init
+		json_add_boolean "success" 1
+		json_add_int "ttl" "$val"
+		json_add_string "message" "Đã ghim TTL IPv4 & HopLimit IPv6 = $val (tự tạm tắt Flow Offload để ép TTL/HopLimit chuẩn 100%)!"
+		json_dump
+	fi
+}
+
 case "$1" in
 	list)
-		echo '{"getStatus":{},"changeIMEI":{"imei":"string","brand":"string"},"restoreIMEI":{"confirm_legacy_card":"string","confirm_legacy_imei":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string"}}'
+		echo '{"getStatus":{},"changeIMEI":{"imei":"string","brand":"string","expected_card_id":"string"},"restoreIMEI":{"expected_card_id":"string","confirm_legacy_card":"string","confirm_legacy_imei":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string"}}'
 		;;
 	call)
 		read -r input
+		if command -v doanduy_rpcd_gate_enter >/dev/null 2>&1; then
+			doanduy_rpcd_gate_enter
+			if [ "$?" -eq 2 ]; then
+				echo '{"success":false,"code":"rpcd_refresh_in_progress","retry":true,"message":"Hệ thống đang làm mới dịch vụ RPCD — vui lòng thử lại sau vài giây!"}'
+				exit 0
+			fi
+		fi
 		case "$2" in
 			getStatus)
 				port=$(find_at_port 2>/dev/null || true)
-				model=$(read_kv_val /tmp/duydoan5g_modem_meta META_MODEL)
-				case "$model" in +*:*|^*|'$GP'*|'$GN'*) model="" ;; esac
-				vendor=$(read_kv_val /tmp/duydoan5g_modem_meta META_VENDOR)
-				imei=$(read_kv_val /tmp/duydoan5g_modem_meta META_IMEI)
+				model=""
+				vendor=""
+				imei=""
 				card_id=""
+				_probe_ok=0
 				if [ -c "$port" ] || { [ -n "${WWAN_DEV_ROOT:-}" ] && [ -e "$port" ]; }; then
+					_probe_out=$(rf_mktemp_file /tmp rf_probe) || _probe_out=""
 					(
 						acquire_at_lock 9 4 || exit 1
 						export _MODEM_AT_LOCKED=1
-						ati=$(run_at "$port" "ATI")
-						[ -z "$imei" ] && imei=$(get_modem_imei "$port")
-						vendor=$(detect_vendor "$port" "auto" "$ati")
-						[ -z "$model" ] && model=$(extract_at_model "$ati")
-						[ -z "$model" ] && model=$(extract_at_model "$(run_at "$port" "AT+CGMM")")
-						card_id=$(resolve_card_identity "$port" "$ati" "$imei" 2>/dev/null || true)
-						cat <<EOF > /tmp/duydoan5g_rf_status.cache.tmp.$$
-RF_IMEI='$(san "$imei")'
-RF_VENDOR='$(san "$vendor")'
-RF_MODEL='$(san "$model")'
-RF_CARD_ID='$(san "$card_id")'
-EOF
-						mv -f /tmp/duydoan5g_rf_status.cache.tmp.$$ /tmp/duydoan5g_rf_status.cache 2>/dev/null || rm -f /tmp/duydoan5g_rf_status.cache.tmp.$$
+						_rf_sn_raw=""
+						_rf_cgmm=""
+						_rf_sysfs=""
+						_rf_id_json=""
+						if [ -c "$port" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+							_rf_id_json=$( ( { command exec 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 exec /usr/bin/read_pcie_sms.lua -p "$port" --rf-identity ) 2>/dev/null || true)
+						fi
+						_rf_no_sn_reprobe=0
+						if [ -n "$_rf_id_json" ] && [ "$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.ok' 2>/dev/null || true)" = "true" ]; then
+							_rf_no_sn_reprobe=1
+							ati=$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.ati' 2>/dev/null || true)
+							live_imei=$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.imei' 2>/dev/null | tr -cd '0-9')
+							_rf_cgmm=$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.cgmm' 2>/dev/null || true)
+							_rf_sn_raw=$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.sn_raw' 2>/dev/null || true)
+							_rf_sysfs=$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.sysfs' 2>/dev/null || true)
+						else
+							ati=$(run_at "$port" "ATI")
+							live_imei=$(get_modem_imei "$port")
+						fi
+						[ -n "$live_imei" ] && imei="$live_imei"
+						live_vendor=$(detect_vendor "$port" "auto" "$ati")
+						[ -n "$live_vendor" ] && [ "$live_vendor" != "unknown" ] && vendor="$live_vendor"
+						live_model=$(extract_at_model "$ati")
+						if [ -z "$live_model" ]; then
+							if [ -n "$_rf_cgmm" ]; then
+								live_model=$(extract_at_model "$_rf_cgmm")
+							elif [ -z "$_rf_id_json" ]; then
+								live_model=$(extract_at_model "$(run_at "$port" "AT+CGMM")")
+							fi
+						fi
+						[ -n "$live_model" ] && model="$live_model"
+						[ -n "$ati" ] || [ -n "$live_imei" ] || [ -n "$live_model" ] || exit 1
+						card_id=$(resolve_card_identity "$port" "$ati" "$imei" "$_rf_sn_raw" "$_rf_sysfs" "$_rf_no_sn_reprobe" 2>/dev/null || true)
+						rf_payload=$(printf "RF_PORT='%s'\nRF_IMEI='%s'\nRF_VENDOR='%s'\nRF_MODEL='%s'\nRF_CARD_ID='%s'" "$(san "$port")" "$(san "$imei")" "$(san "$vendor")" "$(san "$model")" "$(san "$card_id")")
+						[ -n "$_probe_out" ] && rf_write_safe "$_probe_out" "$rf_payload" 600 || exit 1
+						rf_write_safe /tmp/duydoan5g_rf_status.cache "$rf_payload" 644 2>/dev/null || true
 					) 9>"$AT_LOCK" 2>/dev/null
-					RF_IMEI=$(read_kv_val /tmp/duydoan5g_rf_status.cache RF_IMEI)
-					RF_VENDOR=$(read_kv_val /tmp/duydoan5g_rf_status.cache RF_VENDOR)
-					RF_MODEL=$(read_kv_val /tmp/duydoan5g_rf_status.cache RF_MODEL)
-					RF_CARD_ID=$(read_kv_val /tmp/duydoan5g_rf_status.cache RF_CARD_ID)
-					[ -n "$RF_IMEI" ] && imei="$RF_IMEI"
-					[ -n "$RF_VENDOR" ] && vendor="$RF_VENDOR"
-					[ -n "$RF_MODEL" ] && model="$RF_MODEL"
-					[ -n "$RF_CARD_ID" ] && card_id="$RF_CARD_ID"
+					if [ "$?" -eq 0 ] && [ -n "$_probe_out" ] && [ -r "$_probe_out" ] && [ "$(read_kv_val "$_probe_out" RF_PORT)" = "$port" ]; then
+						imei=$(read_kv_val "$_probe_out" RF_IMEI)
+						vendor=$(read_kv_val "$_probe_out" RF_VENDOR)
+						model=$(read_kv_val "$_probe_out" RF_MODEL)
+						card_id=$(read_kv_val "$_probe_out" RF_CARD_ID)
+						_probe_ok=1
+					else
+						imei=""
+						card_id=""
+						model=""
+						vendor="unknown"
+					fi
+					rm -f "$_probe_out" 2>/dev/null || true
 				fi
 				orig_imei=$(lookup_card_orig_imei "$card_id")
 				legacy_imei=""
@@ -546,17 +1047,20 @@ EOF
 				json_add_string "at_port" "${port:-none}"
 				json_add_int "ttl" "${ttl_val:-64}"
 				json_add_boolean "ttl_custom" "$ttl_custom"
+				json_add_boolean "at_probe_ok" "${_probe_ok:-0}"
 				json_dump
 				;;
 			changeIMEI|restoreIMEI)
 				op_mode="$2"
 				new_imei=""
 				brand_in="auto"
+				expected_card_id=$(printf '%s' "$input" | jsonfilter -e '$.expected_card_id' 2>/dev/null | tr -cd 'A-Za-z0-9_.:=-')
 				confirm_legacy_card=""
 				confirm_legacy_imei=""
 				if [ "$op_mode" = "restoreIMEI" ]; then
 					confirm_legacy_card=$(printf '%s' "$input" | jsonfilter -e '$.confirm_legacy_card' 2>/dev/null | tr -cd 'A-Za-z0-9_.:=-')
 					confirm_legacy_imei=$(printf '%s' "$input" | jsonfilter -e '$.confirm_legacy_imei' 2>/dev/null | tr -cd '0-9')
+					[ -z "$expected_card_id" ] && [ -n "$confirm_legacy_card" ] && expected_card_id="$confirm_legacy_card"
 				else
 					new_imei=$(echo "$input" | jsonfilter -e '$.imei' 2>/dev/null | tr -cd '0-9')
 					brand_in=$(echo "$input" | jsonfilter -e '$.brand' 2>/dev/null)
@@ -569,23 +1073,37 @@ EOF
 						exit 0
 					fi
 				fi
+				if [ -z "$expected_card_id" ]; then
+					echo '{"success":false,"code":"expected_card_id_required","message":"Thiếu mã định danh card modem (expected_card_id) — vui lòng tải lại trạng thái Modem trước khi đổi/khôi phục IMEI để tránh thao tác nhầm card!"}'
+					exit 0
+				fi
 				port=$(find_at_port 2>/dev/null || true)
 				if [ ! -c "$port" ] && { [ -z "${WWAN_DEV_ROOT:-}" ] || [ ! -e "$port" ]; }; then
 					echo '{"success":false,"message":"Không tìm thấy cổng AT của Modem!"}'
 					exit 0
 				fi
-				META_MODEL=$(read_kv_val /tmp/duydoan5g_modem_meta META_MODEL)
-				if echo "${META_MODEL}|$(cat /tmp/master_m_type 2>/dev/null)" | grep -iq "em9191"; then
-					echo '{"success":false,"message":"Modem Sierra EM9191 khóa phần cứng từ nhà mạng, không hỗ trợ đổi IMEI."}'
-					exit 0
-				fi
-
-				if rf_sms_renew_busy; then
+				if ! rf_acquire_renew_shared_lock; then
 					echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn thao tác IMEI!"}'
 					exit 0
 				fi
-				imei_res_file="/tmp/.imei_op_res.$$"
-				trap 'rm -f "$imei_res_file"' EXIT INT TERM
+				_imei_run_dir="${WWAN_RUN_DIR:-/var/run/doanduy}"
+				imei_res_file=""
+				if mkdir -p "$_imei_run_dir" 2>/dev/null; then
+					chmod 700 "$_imei_run_dir" 2>/dev/null || true
+					imei_res_file=$(rf_mktemp_file "$_imei_run_dir" imei_op_res 2>/dev/null || true)
+				fi
+				if [ -z "$imei_res_file" ] && [ -n "${WWAN_LOCK_DIR:-}" ]; then
+					_imei_run_dir="${WWAN_LOCK_DIR}/.rf_run"
+					if mkdir -p "$_imei_run_dir" 2>/dev/null; then
+						chmod 700 "$_imei_run_dir" 2>/dev/null || true
+						imei_res_file=$(rf_mktemp_file "$_imei_run_dir" imei_op_res 2>/dev/null || true)
+					fi
+				fi
+				[ -n "$imei_res_file" ] || {
+					echo '{"success":false,"message":"Không tạo được tệp kết quả tạm an toàn trong /var/run/doanduy!"}'
+					exit 0
+				}
+				trap '[ -n "$imei_res_file" ] && [ ! -L "$imei_res_file" ] && rm -f "$imei_res_file"' EXIT INT TERM
 				res_msg=""
 				ok_flag=0
 				(
@@ -604,6 +1122,14 @@ EOF
 					brand=$(detect_vendor "$port" "$brand_in" "$ati")
 					old_imei=$(get_modem_imei "$port" "$port_sysfs")
 					card_id=$(resolve_card_identity "$port" "$ati" "$old_imei" 2>/dev/null || true)
+					if [ -z "$card_id" ]; then
+						echo "ERR_NO_CARD_ID|||" > "$imei_res_file"
+						exit 0
+					fi
+					if [ "$card_id" != "$expected_card_id" ]; then
+						echo "ERR_CARD_MISMATCH|${card_id}|${expected_card_id}|" > "$imei_res_file"
+						exit 0
+					fi
 
 					if [ "$op_mode" = "restoreIMEI" ]; then
 						if [ -z "$card_id" ]; then
@@ -675,7 +1201,10 @@ EOF
 							if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
 								need_reboot=0
 							elif printf '%s' "$write_out" | grep -q "OK"; then
-								need_reboot=1; run_at "$port" "AT+CFUN=1,1" "$port_sysfs" >/dev/null
+								need_reboot=1
+								if ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
+									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 							else
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
@@ -687,7 +1216,10 @@ EOF
 							if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
 								need_reboot=0
 							elif printf '%s' "$write_out" | grep -q "OK"; then
-								need_reboot=1; run_at "$port" "AT+CFUN=15" "$port_sysfs" >/dev/null || run_at "$port" "AT!RESET" "$port_sysfs" >/dev/null
+								need_reboot=1
+								if ! verify_modem_reset_cmd "$port" "AT+CFUN=15" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT!RESET" "$port_sysfs"; then
+									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 							else
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
@@ -698,7 +1230,10 @@ EOF
 							if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
 								need_reboot=0
 							elif printf '%s' "$write_out" | grep -q "OK"; then
-								need_reboot=1; run_at "$port" "AT+CFUN=1,1" "$port_sysfs" >/dev/null
+								need_reboot=1
+								if ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
+									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 							else
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
@@ -709,7 +1244,10 @@ EOF
 							if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
 								need_reboot=0
 							elif printf '%s' "$write_out" | grep -q "OK"; then
-								need_reboot=1; run_at "$port" "AT+CFUN=1,1" "$port_sysfs" >/dev/null
+								need_reboot=1
+								if ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
+									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 							else
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
@@ -724,15 +1262,20 @@ EOF
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
 							sleep 2
-							run_at "$port" 'AT!RESET' "$port_sysfs" >/dev/null
+							if ! verify_modem_reset_cmd "$port" 'AT!RESET' "$port_sysfs"; then
+								echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+							fi
 							;;
 						*)
 							write_out=$(run_at "$port" "AT+EGMR=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
 							sleep 1
-							if [ "$(get_modem_imei "$port")" = "$new_imei" ]; then
+							if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
 								need_reboot=0
 							elif printf '%s' "$write_out" | grep -q "OK"; then
-								need_reboot=1; run_at "$port" "AT+CFUN=1,1" >/dev/null
+								need_reboot=1
+								if ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
+									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 							else
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
@@ -745,8 +1288,11 @@ EOF
 						echo "OK_REBOOT|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"
 					fi
 				) 9>"$AT_LOCK" 2>/dev/null
-				op_res=$(cat "$imei_res_file" 2>/dev/null)
-				rm -f "$imei_res_file"
+				op_res=""
+				if [ -n "$imei_res_file" ] && [ -f "$imei_res_file" ] && [ ! -L "$imei_res_file" ] && [ -O "$imei_res_file" ]; then
+					op_res=$(cat "$imei_res_file" 2>/dev/null)
+				fi
+				[ -n "$imei_res_file" ] && [ ! -L "$imei_res_file" ] && rm -f "$imei_res_file"
 				trap - EXIT INT TERM
 				case "$op_res" in
 					ERR_EM9191*)
@@ -797,8 +1343,25 @@ EOF
 						b_lbl=$(echo "$op_res" | cut -d'|' -f2)
 						json_init
 						json_add_boolean "success" 0
+						json_add_string "code" "imei_write_failed"
 						json_add_string "brand" "$b_lbl"
 						json_add_string "message" "Modem ($b_lbl) từ chối lệnh ghi IMEI (trả về ERROR hoặc bị khóa OTP)!"
+						json_dump
+						;;
+					ERR_RESET*)
+						b_lbl=$(echo "$op_res" | cut -d'|' -f2)
+						o_im=$(echo "$op_res" | cut -d'|' -f3)
+						n_im=$(echo "$op_res" | cut -d'|' -f4)
+						json_init
+						json_add_boolean "success" 0
+						json_add_string "code" "imei_reset_failed"
+						json_add_boolean "write_acked" 1
+						json_add_boolean "applied" 0
+						json_add_boolean "reboot_started" 0
+						json_add_string "brand" "$b_lbl"
+						json_add_string "imei" "${o_im:-}"
+						json_add_string "pending_imei" "${n_im:-$new_imei}"
+						json_add_string "message" "Modem ($b_lbl) đã nhận lệnh ghi IMEI nhưng từ chối hoặc không xác nhận lệnh khởi động lại (AT+CFUN=1,1 / RESET thất bại) — IMEI mới chưa được áp dụng!"
 						json_dump
 						;;
 					OK_LIVE*)
@@ -807,6 +1370,8 @@ EOF
 						n_im=$(echo "$op_res" | cut -d'|' -f4)
 						json_init
 						json_add_boolean "success" 1
+						json_add_boolean "applied" 1
+						json_add_boolean "pending_reboot" 0
 						json_add_string "brand" "$b_lbl"
 						json_add_string "imei" "${n_im:-$new_imei}"
 						json_add_string "message" "Đã đổi IMEI ($b_lbl) sang ${n_im:-$new_imei} thành công (Cũ: ${o_im:-N/A}). Không cần khởi động lại!"
@@ -818,9 +1383,14 @@ EOF
 						n_im=$(echo "$op_res" | cut -d'|' -f4)
 						json_init
 						json_add_boolean "success" 1
+						json_add_string "code" "reboot_pending_verification"
+						json_add_boolean "applied" 0
+						json_add_boolean "pending_reboot" 1
+						json_add_boolean "reboot_started" 1
 						json_add_string "brand" "$b_lbl"
 						json_add_string "imei" "${n_im:-$new_imei}"
-						json_add_string "message" "Đã nạp IMEI ($b_lbl) sang ${n_im:-$new_imei} (Cũ: ${o_im:-N/A}). Modem đang tự khởi động lại để áp dụng..."
+						json_add_string "pending_imei" "${n_im:-$new_imei}"
+						json_add_string "message" "Đã nạp IMEI ($b_lbl) và xác nhận modem đang khởi động lại (Cũ: ${o_im:-N/A} -> Chờ áp dụng: ${n_im:-$new_imei}). Vui lòng tải lại trạng thái sau khi modem gắn lại để xác minh!"
 						json_dump
 						;;
 					*)
@@ -829,113 +1399,7 @@ EOF
 				esac
 				;;
 			setTTL)
-				val=$(echo "$input" | jsonfilter -e '$.ttl' 2>/dev/null | tr -cd '0-9')
-				OFFLOAD_SAVE="/etc/config/.doanduy_offload_saved"
-				mkdir -p /var/lock
-				exec 203>/var/lock/doanduy_ttl.lock
-				if ! acquire_at_lock 203 10; then
-					echo '{"success":false,"message":"Đang có thao tác đổi TTL khác chạy, vui lòng thử lại sau!"}'
-					exit 0
-				fi
-				if [ "$val" = "0" ]; then
-					rm -f "$CUSTOM_TTL_NFT" /tmp/custom_ttl.dat /etc/custom_ttl.dat 2>/dev/null
-					sysctl -w net.ipv4.ip_default_ttl=64 >/dev/null 2>&1
-					sysctl -w net.ipv6.conf.all.hop_limit=64 >/dev/null 2>&1
-					sysctl -w net.ipv6.conf.default.hop_limit=64 >/dev/null 2>&1
-					if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
-						/usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true
-						/etc/init.d/firewall reload >/dev/null 2>&1 || true
-						echo '{"success":true,"ttl":64,"message":"Đã tắt ép TTL, khôi phục TTL (64) & đồng bộ lại Offload Multi-WAN!"}'
-						exit 0
-					fi
-					if [ -f "$OFFLOAD_SAVE" ]; then
-						saved_of=$(cat "$OFFLOAD_SAVE" 2>/dev/null)
-						case "$saved_of" in
-							'1|1'|'1|0'|'1|'|'0|1'|'|1')
-								sw_of="${saved_of%%|*}"
-								hw_of="${saved_of#*|}"
-								if [ -n "$sw_of" ]; then
-									uci -q set "firewall.@defaults[0].flow_offloading=$sw_of"
-								else
-									uci -q delete firewall.@defaults[0].flow_offloading
-								fi
-								if [ -n "$hw_of" ]; then
-									uci -q set "firewall.@defaults[0].flow_offloading_hw=$hw_of"
-								else
-									uci -q delete firewall.@defaults[0].flow_offloading_hw
-								fi
-								if uci commit firewall 2>/dev/null; then
-									if /etc/init.d/firewall reload >/dev/null 2>&1; then
-										rm -f "$OFFLOAD_SAVE"
-									else
-										echo '{"success":false,"message":"Đã gỡ luật TTL nhưng lỗi tải lại tường lửa sau khi khôi phục Flow Offload, vui lòng thử lại!"}'
-										exit 0
-									fi
-								else
-									uci revert firewall 2>/dev/null
-									echo '{"success":false,"message":"Đã gỡ luật TTL nhưng lỗi lưu cấu hình tường lửa khi khôi phục Flow Offload, vui lòng thử lại!"}'
-									exit 0
-								fi
-								;;
-							*)
-								rm -f "$OFFLOAD_SAVE" 2>/dev/null
-								if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
-									echo '{"success":false,"message":"Đã gỡ luật TTL nhưng tải lại tường lửa thất bại, vui lòng thử lại!"}'
-									exit 0
-								fi
-								;;
-						esac
-					else
-						if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
-							echo '{"success":false,"message":"Đã gỡ luật TTL nhưng tải lại tường lửa thất bại, vui lòng thử lại!"}'
-							exit 0
-						fi
-					fi
-					echo '{"success":true,"ttl":64,"message":"Đã tắt ép TTL, khôi phục TTL (64) & trạng thái Flow Offload ban đầu!"}'
-				elif [ -n "$val" ] && [ "$val" -ge 1 ] && [ "$val" -le 255 ]; then
-					mkdir -p /etc/nftables.d /etc/config
-					echo "chain set_custom_ttl { type filter hook postrouting priority 300; policy accept; oifname { \"lo\", \"br-lan\" } return; icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-redirect } return; ip ttl set $val; ip6 hoplimit set $val; }" > "$CUSTOM_TTL_NFT"
-					sysctl -w "net.ipv4.ip_default_ttl=$val" >/dev/null 2>&1
-					sysctl -w "net.ipv6.conf.all.hop_limit=$val" >/dev/null 2>&1
-					sysctl -w "net.ipv6.conf.default.hop_limit=$val" >/dev/null 2>&1
-					cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)
-					cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)
-					if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
-						uci -q set firewall.@defaults[0].flow_offloading='0'
-						uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-						uci commit firewall 2>/dev/null || true
-						/usr/bin/doanduy_mwan reload >/dev/null 2>&1 || true
-					elif [ "$cur_sw" = "1" ] || [ "$cur_hw" = "1" ]; then
-						if [ ! -f "$OFFLOAD_SAVE" ]; then
-							_tmp_of="${OFFLOAD_SAVE}.tmp.$$"
-							if ! printf '%s|%s\n' "$cur_sw" "$cur_hw" > "$_tmp_of" || ! mv -f "$_tmp_of" "$OFFLOAD_SAVE"; then
-								rm -f "$_tmp_of" 2>/dev/null
-								echo '{"success":false,"message":"Lỗi lưu trạng thái Flow Offload trước khi bật TTL, vui lòng thử lại!"}'
-								exit 0
-							fi
-						fi
-						uci -q set firewall.@defaults[0].flow_offloading='0'
-						uci -q set firewall.@defaults[0].flow_offloading_hw='0'
-						if ! uci commit firewall 2>/dev/null; then
-							uci revert firewall 2>/dev/null
-							echo '{"success":false,"message":"Lỗi lưu cấu hình tường lửa khi tạm tắt Flow Offload, vui lòng thử lại!"}'
-							exit 0
-						fi
-					fi
-					if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
-						echo '{"success":false,"message":"Đã ghi luật TTL nhưng tải lại tường lửa thất bại, vui lòng thử lại!"}'
-						exit 0
-					fi
-					echo "$val" > /tmp/custom_ttl.dat
-					echo "$val" > /etc/custom_ttl.dat
-					json_init
-					json_add_boolean "success" 1
-					json_add_int "ttl" "$val"
-					json_add_string "message" "Đã ghim TTL IPv4 & HopLimit IPv6 = $val (tự tạm tắt Flow Offload để ép TTL/HopLimit chuẩn 100%)!"
-					json_dump
-				else
-					echo '{"success":false,"message":"Giá trị TTL phải từ 1 đến 255 (hoặc 0 để tắt)!"}'
-				fi
+				rf_handle_set_ttl
 				;;
 			sendAT)
 				cmd=$(echo "$input" | jsonfilter -e '$.cmd' 2>/dev/null | tr -d '\r\n;')
@@ -954,20 +1418,26 @@ EOF
 					echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
 					exit 0
 				fi
-				if rf_sms_renew_busy; then
+				if ! rf_acquire_renew_shared_lock; then
 					echo '{"success":false,"transport_ok":false,"transport_rc":75,"modem_ok":false,"terminal_status":"busy","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn lệnh AT!"}'
 					exit 0
 				fi
 				at_rc=0
-				out=$(
-					acquire_at_lock 9 5 || exit 75
-					export _MODEM_AT_LOCKED=1
-					run_at "$port" "$cmd"
-				) 9>"$AT_LOCK" 2>/dev/null || at_rc=$?
+				out=$(run_at "$port" "$cmd" 2>/dev/null) || at_rc=$?
+				{ command exec 6>&-; } 2>/dev/null || true
 				clean_out=$(printf '%s' "$out" | tr -d '\r')
-				at_term=$(classify_at_terminal "$out")
+				at_term=$(classify_at_terminal "$out" "$cmd")
 				at_kind="${at_term%%|*}"
 				at_err="${at_term#*|}"
+				# Trust Lua AT engine's terminal status (0=OK, 3=ERROR, 4=incomplete) directly while keeping full raw response for display!
+				if [ -x /usr/bin/read_pcie_sms.lua ]; then
+					if [ "$at_rc" -eq 0 ] && [ -n "$out" ]; then
+						at_kind="ok"
+					elif [ "$at_rc" -eq 3 ]; then
+						at_kind="error"
+						[ -z "$at_err" ] && at_err="ERROR"
+					fi
+				fi
 				t_ok=0
 				if [ "$at_rc" -eq 0 ] || [ "$at_rc" -eq 3 ]; then
 					t_ok=1

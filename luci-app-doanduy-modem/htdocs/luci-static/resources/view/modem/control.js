@@ -22,12 +22,21 @@ function withTimeout(promise, ms, fallback) {
     return new Promise(function(resolve) {
         var done = false;
         var timer = setTimeout(function() {
-            if (!done) { done = true; resolve(fallback); }
+            if (!done) {
+                done = true;
+                var fb = (fallback && typeof fallback === 'object') ? Object.assign({ _timed_out: true }, fallback) : fallback;
+                resolve(fb);
+            }
         }, ms);
         Promise.resolve(promise).then(function(val) {
             if (!done) { done = true; clearTimeout(timer); resolve(val || fallback); }
         }).catch(function() {
-            if (!done) { done = true; clearTimeout(timer); resolve(fallback); }
+            if (!done) {
+                done = true;
+                clearTimeout(timer);
+                var fb = (fallback && typeof fallback === 'object') ? Object.assign({ _load_error: true }, fallback) : fallback;
+                resolve(fb);
+            }
         });
     });
 }
@@ -41,7 +50,7 @@ return view.extend({
             withTimeout(callGetPorts(), 3500, {}),
             withTimeout(callSimGetState(), 4500, {}),
             withTimeout(callGetSentinelConfig(), 4500, {}),
-            withTimeout(callRemoteStatus(), 2500, {}),
+            withTimeout(callRemoteStatus(), 4000, { _load_incomplete: true }),
             withTimeout(callRfStatus(), 2500, {})
         ]);
     },

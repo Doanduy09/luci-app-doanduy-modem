@@ -1,4 +1,5 @@
 #!/bin/sh
+case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exit 0 ;; esac
 case "$ACTION" in
     stratum|step)
         touch /var/run/doanduy_ntp_synced 2>/dev/null || true

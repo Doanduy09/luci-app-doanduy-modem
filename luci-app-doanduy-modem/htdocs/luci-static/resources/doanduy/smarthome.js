@@ -20,7 +20,7 @@ var callSHScanLan   = rpc.declare({ object: 'doanduy.smarthome', method: 'scanLa
 var catIcon          = function(c) { return shModal.catIcon(c); };
 var mkBtn            = function(l, s, fn) { return shModal.mkBtn(l, s, fn); };
 var fmtAgo           = function(s) { return shModal.fmtAgo(s); };
-var createActionForm = function(ip, onAdd, onCancel) { return shModal.createActionForm(ip, onAdd, onCancel); };
+var createActionForm = function(ip, onAdd, onCancel, draft) { return shModal.createActionForm(ip, onAdd, onCancel, draft); };
 
 return baseclass.extend({
     renderPane: function() {
@@ -37,6 +37,10 @@ return baseclass.extend({
             learnDevices: {},
             editActionDev: {},
             editDevId: null,
+            pollSeq: 0,
+            mutGen: 0,
+            ctrlGenByDev: {},
+            scanGen: 0,
             showCtrlsPanel: false,
             modalTab: 'auto',
             autoDraft: null,
@@ -82,18 +86,29 @@ return baseclass.extend({
         // =========================================================================
         var devicesGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(305px, 1fr)); gap: 12px; margin-top: 10px;' });
 
+        function bumpDevGen(devId) {
+            var next = (state.ctrlGenByDev[devId] || 0) + 1;
+            state.ctrlGenByDev[devId] = next;
+            return next;
+        }
+
         function sendCtrl(devId, op, val, btnId) {
+            state.mutGen++;
+            var myDevGen = bumpDevGen(devId);
             callSHControl(devId, op || '', val || '', btnId || '', false).then(function(res) {
+                if (state.ctrlGenByDev[devId] !== myDevGen) return;
+                state.mutGen++;
                 if (res && res.device) {
                     for (var i = 0; i < state.devices.length; i++) {
                         if (state.devices[i].id === devId) { state.devices[i] = res.device; break; }
                     }
-                    renderDeviceCards();
+                    if (!state.editDevId && !hasOpenActionDraft()) renderDeviceCards();
                 }
                 if (res && res.message) {
                     ui.addNotification(null, E('p', [res.message]), res.ok ? 'info' : 'warning');
                 }
             }).catch(function(err) {
+                if (state.ctrlGenByDev[devId] !== myDevGen) return;
                 ui.addNotification(null, E('p', ['❌ Lỗi điều khiển: ' + err]), 'error');
             });
         }
@@ -150,12 +165,21 @@ return baseclass.extend({
                     ]),
                     E('div', { style: 'display: flex; gap: 5px; flex-shrink: 0;' }, [
                         mkBtn(isEditingDev ? '✖️' : '✏️ Sửa', 'font-size: 11px; padding: 3px 8px; color: #1d4ed8; border-color: #bfdbfe; background: #eff6ff;', function() {
+                            state.mutGen++;
                             state.editDevId = isEditingDev ? null : dev.id;
                             renderDeviceCards();
                         }),
                         mkBtn('🗑️', 'font-size: 11px; padding: 3px 8px; color: #dc2626; border-color: #fecaca; background: #fef2f2;', function() {
                             if (!confirm('Xóa thiết bị "' + dev.name + '"?')) return;
+                            state.mutGen++;
+                            var rmGen = bumpDevGen(dev.id);
                             callSHRemove(dev.id).then(function(r) {
+                                if (state.ctrlGenByDev[dev.id] !== rmGen) return;
+                                state.mutGen++;
+                                if (r && r.ok) {
+                                    if (state.editActionDev) delete state.editActionDev[dev.id];
+                                    if (state.editDevId === dev.id) state.editDevId = null;
+                                }
                                 if (r && Array.isArray(r.devices)) state.devices = r.devices;
                                 renderDeviceCards();
                             });
@@ -177,13 +201,19 @@ return baseclass.extend({
                         ['security', '🚨 Chống trộm'],
                         ['camera', '📹 Camera'],
                         ['audio', '🔊 Loa'],
+                        ['custom', '🎛️ Tùy chỉnh (Custom IR)'],
                         ['other', '📦 Thiết bị khác']
                     ];
+                    var curCat = (dev.category && String(dev.category).trim()) ? String(dev.category).trim() : 'other';
+                    if (!catOpts.some(function(o) { return o[0] === curCat; })) {
+                        catOpts.push([curCat, '📦 ' + curCat]);
+                    }
                     var edCat = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; padding: 6px 8px;' }, catOpts.map(function(o) {
                         var attrs = { value: o[0] };
-                        if ((dev.category || 'other') === o[0]) attrs.selected = 'selected';
+                        if (curCat === o[0]) attrs.selected = 'selected';
                         return E('option', attrs, o[1]);
                     }));
+                    edCat.value = curCat;
                     var edAliases = E('input', {
                         type: 'text', class: 'cbi-input-text',
                         value: Array.isArray(dev.aliases) ? dev.aliases.join(', ') : '',
@@ -201,7 +231,9 @@ return baseclass.extend({
                             mkBtn('💾 Lưu & Đồng bộ Loa/Hub', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px; padding: 6px 11px;', function() {
                                 var nm = edName.value.trim();
                                 if (!nm) { ui.addNotification(null, E('p', 'Nhập tên thiết bị trước khi lưu!'), 'warning'); return; }
+                                state.mutGen++;
                                 callSHUpdate(dev.id, nm, edRoom.value.trim() || 'Nhà', edCat.value, '', edAliases.value.trim()).then(function(r) {
+                                    state.mutGen++;
                                     ui.addNotification(null, E('p', [(r && r.message) || 'Đã lưu & đồng bộ!']), (r && r.ok) ? 'info' : 'error');
                                     if (r && r.ok) {
                                         state.editDevId = null;
@@ -210,6 +242,7 @@ return baseclass.extend({
                                 });
                             }),
                             mkBtn('Hủy', 'font-size: 12px; padding: 6px 10px;', function() {
+                                state.mutGen++;
                                 state.editDevId = null;
                                 renderDeviceCards();
                             })
@@ -219,58 +252,65 @@ return baseclass.extend({
                 var isPowerSwitch = (drv === 'tuya_switch' || drv === 'http_relay' || drv === 'tasmota' || drv === 'shelly' || drv === 'wled' || drv === 'yeelight' || drv === 'sonoff_diy');
                 if (drv === 'tuya_ir_ac' || dev.type === 'ac') {
                     var st = dev.state || { power: false, temp: 26, mode: 'cool', fan: 'auto', swing: false };
+                    var acUnc = !!(st.state_uncertain || dev.state_uncertain);
+                    var acPowerTxt = acUnc ? '⚠️ Trạng thái chưa rõ (chưa lưu)' : (st.power ? '🟢 Đang BẬT' : '⚪ Đang TẮT');
                     bodyNodes.push(E('div', { style: 'display: flex; align-items: center; justify-content: space-between; background: #f8fafc; padding: 10px 14px; border-radius: 8px; margin-bottom: 10px;' }, [
                         E('div', {}, [
-                            E('div', { style: 'font-size: 26px; font-weight: 850; color: #0284c7; line-height: 1.1;' }, [String(st.temp || 26) + '°C']),
-                            E('div', { style: 'font-size: 11.5px; color: #64748b; margin-top: 2px;' }, [(st.power ? '🟢 Đang BẬT' : '⚪ Đang TẮT') + ' • ' + String(st.mode || 'cool').toUpperCase() + ' • Gió ' + String(st.fan || 'auto')])
+                            E('div', { style: 'font-size: 26px; font-weight: 850; color: ' + (acUnc ? '#94a3b8' : '#0284c7') + '; line-height: 1.1;' }, [acUnc ? '--°C' : (String(st.temp || 26) + '°C')]),
+                            E('div', { style: 'font-size: 11.5px; color: ' + (acUnc ? '#b45309' : '#64748b') + '; margin-top: 2px;' }, [acUnc ? acPowerTxt : (acPowerTxt + ' • ' + String(st.mode || 'cool').toUpperCase() + ' • Gió ' + String(st.fan || 'auto'))])
                         ]),
                         E('div', { style: 'display: flex; gap: 6px;' }, [
-                            mkBtn('❄️ Bật', st.power ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
-                            mkBtn('🛑 Tắt', !st.power ? 'background: #dc2626; color: #fff; border-color: #dc2626;' : '', function() { sendCtrl(dev.id, 'off'); }),
+                            mkBtn('❄️ Bật', (!acUnc && st.power) ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
+                            mkBtn('🛑 Tắt', (!acUnc && !st.power) ? 'background: #dc2626; color: #fff; border-color: #dc2626;' : '', function() { sendCtrl(dev.id, 'off'); }),
                             mkBtn('➖', 'font-size: 14px;', function() { sendCtrl(dev.id, 'temp_down'); }),
                             mkBtn('➕', 'font-size: 14px;', function() { sendCtrl(dev.id, 'temp_up'); })
                         ])
                     ]));
                     var qt = E('div', { style: 'display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px;' });
                     [24, 25, 26, 27, 28].forEach(function(tp) {
-                        var actS = (Number(st.temp) === tp && st.power) ? 'background: #2563eb; color: #fff; border-color: #2563eb;' : '';
+                        var actS = (!acUnc && Number(st.temp) === tp && st.power) ? 'background: #2563eb; color: #fff; border-color: #2563eb;' : '';
                         qt.appendChild(mkBtn(tp + '°C', 'font-size: 11.5px; padding: 4px 9px;' + actS, function() { sendCtrl(dev.id, 'set_temp', String(tp)); }));
                     });
                     bodyNodes.push(qt);
 
                     var mr = E('div', { style: 'display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 8px;' });
                     [['cool','❄ Cool'],['dry','💧 Dry'],['fan','🌀 Fan'],['auto','✨ Auto']].forEach(function(pair) {
-                        var ms = (st.mode === pair[0]) ? 'background: #0284c7; color: #fff; border-color: #0284c7;' : '';
+                        var ms = (!acUnc && st.mode === pair[0]) ? 'background: #0284c7; color: #fff; border-color: #0284c7;' : '';
                         mr.appendChild(mkBtn(pair[1], 'font-size: 11.5px; padding: 4px 8px;' + ms, function() { sendCtrl(dev.id, 'mode', pair[0]); }));
                     });
                     bodyNodes.push(mr);
 
                     var fr = E('div', { style: 'display: flex; gap: 5px; flex-wrap: wrap;' });
                     [['low','🍃 Nhẹ'],['med','💨 Vừa'],['high','🌪 Mạnh'],['auto','Gió Auto']].forEach(function(pair) {
-                        var fs = (st.fan === pair[0]) ? 'background: #0f766e; color: #fff; border-color: #0f766e;' : '';
+                        var fs = (!acUnc && st.fan === pair[0]) ? 'background: #0f766e; color: #fff; border-color: #0f766e;' : '';
                         fr.appendChild(mkBtn(pair[1], 'font-size: 11.5px; padding: 4px 8px;' + fs, function() { sendCtrl(dev.id, 'fan', pair[0]); }));
                     });
-                    fr.appendChild(mkBtn(st.swing ? '↕ Đảo: BẬT' : '↕ Đảo gió', st.swing ? 'background: #7c3aed; color: #fff; border-color: #7c3aed;' : '', function() { sendCtrl(dev.id, 'swing'); }));
+                    fr.appendChild(mkBtn((!acUnc && st.swing) ? '↕ Đảo: BẬT' : '↕ Đảo gió', (!acUnc && st.swing) ? 'background: #7c3aed; color: #fff; border-color: #7c3aed;' : '', function() { sendCtrl(dev.id, 'swing'); }));
                     fr.appendChild(mkBtn('🔄 Đổi mã', '', function() { sendCtrl(dev.id, 'next_variant'); }));
                     bodyNodes.push(fr);
 
                 } else if (isPowerSwitch) {
                     var swOn = !!(dev.state && dev.state.on);
+                    var swUnc = !!(dev.state && dev.state.state_uncertain) || !!dev.state_uncertain;
+                    var swTxt = swUnc ? '⚠️ Trạng thái chưa rõ (chưa lưu)' : (swOn ? '🟢 ĐANG BẬT' : '⚪ ĐANG TẮT');
+                    var swCol = swUnc ? '#b45309' : (swOn ? '#16a34a' : '#64748b');
                     bodyNodes.push(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; background: #f8fafc; padding: 11px 14px; border-radius: 8px; gap: 8px; flex-wrap: wrap;' }, [
-                        E('div', { style: 'font-weight: 800; font-size: 14px; color: ' + (swOn ? '#16a34a' : '#64748b') + ';' }, swOn ? '🟢 ĐANG BẬT' : '⚪ ĐANG TẮT'),
+                        E('div', { style: 'font-weight: 800; font-size: 14px; color: ' + swCol + ';' }, swTxt),
                         E('div', { style: 'display: flex; gap: 6px;' }, [
-                            mkBtn('⚡ BẬT', swOn ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
-                            mkBtn('🛑 TẮT', !swOn ? 'background: #dc2626; color: #fff; border-color: #dc2626;' : '', function() { sendCtrl(dev.id, 'off'); }),
+                            mkBtn('⚡ BẬT', (!swUnc && swOn) ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
+                            mkBtn('🛑 TẮT', (!swUnc && !swOn) ? 'background: #dc2626; color: #fff; border-color: #dc2626;' : '', function() { sendCtrl(dev.id, 'off'); }),
                             mkBtn('🔁 Đảo', '', function() { sendCtrl(dev.id, 'toggle'); })
                         ])
                     ]));
                     var hasBri = Array.isArray(dev.capabilities) && dev.capabilities.indexOf('brightness') !== -1;
                     if (hasBri || drv === 'wled' || drv === 'yeelight') {
                         var curBri = (dev.state && dev.state.brightness) ? Number(dev.state.brightness) : 100;
-                        var briLbl = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: #0284c7;' }, '🔆 Độ sáng: ' + curBri + '%');
+                        var briUnc = swUnc || !!(dev.state && dev.state.brightness_uncertain);
+                        var briTxt = briUnc ? ('⚠️ Độ sáng chưa rõ (lưu cuối: ' + curBri + '%)') : ('🔆 Độ sáng: ' + curBri + '%');
+                        var briLbl = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: ' + (briUnc ? '#b45309;' : '#0284c7;') }, briTxt);
                         var briSlider = E('input', {
                             type: 'range', min: '1', max: '100', value: String(curBri),
-                            style: 'flex: 1; min-width: 110px; cursor: pointer;',
+                            style: 'flex: 1; min-width: 110px; cursor: pointer;' + (briUnc ? ' opacity: 0.55;' : ''),
                             input: function(ev) { briLbl.textContent = '🔆 Độ sáng: ' + ev.target.value + '%'; },
                             change: function(ev) { sendCtrl(dev.id, 'brightness', String(ev.target.value)); }
                         });
@@ -284,8 +324,18 @@ return baseclass.extend({
                     bodyNodes.push(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; background: #f8fafc; padding: 10px 12px; border-radius: 8px; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;' }, [
                         E('span', { style: 'font-weight: 800; font-size: 13px; color: ' + (camOn ? '#047857' : '#b91c1c') + ';' }, camOn ? '📹 Sẵn sàng trên LAN' : '🔴 Chưa phản hồi'),
                         E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap;' }, [
-                            dev.web_url ? mkBtn('🌐 Mở Camera', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() { window.open(dev.web_url, '_blank', 'noopener'); }) : E('span', {}),
+                            dev.web_url ? mkBtn('🌐 Mở Camera', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() {
+                                if (dev.web_url_redacted) {
+                                    ui.addNotification(null, E('p', ['🔒 URL Camera có chứa thông tin xác thực đã bị ẩn — vui lòng chỉnh sửa URL sạch (không chứa token/mật khẩu) trước khi mở!']), 'warning');
+                                    return;
+                                }
+                                window.open(dev.web_url, '_blank', 'noopener');
+                            }) : E('span', {}),
                             dev.rtsp_url ? mkBtn('📋 Copy RTSP', 'font-size: 12px;', function() {
+                                if (dev.rtsp_url_redacted) {
+                                    ui.addNotification(null, E('p', ['🔒 URL RTSP có chứa thông tin xác thực đã bị ẩn — vui lòng chỉnh sửa URL sạch (không chứa token/mật khẩu) trước khi sao chép!']), 'warning');
+                                    return;
+                                }
                                 var safeDisp = String(dev.rtsp_url).replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^@\/\s]+@/, '$1***@');
                                 if (navigator.clipboard && navigator.clipboard.writeText) {
                                     navigator.clipboard.writeText(dev.rtsp_url).then(function() {
@@ -303,10 +353,12 @@ return baseclass.extend({
 
                 } else if (drv === 'smart_actions') {
                     if (dev.category === 'security') {
+                        var secUnc = !!(dev.state && dev.state.state_uncertain) || !!dev.state_uncertain;
                         var am = (dev.state && dev.state.alarm_mode) || 'disarmed';
-                        var secBg = (am === 'sos') ? '#fef2f2; border-color: #fca5a5;' : (am === 'armed' ? '#f0fdf4; border-color: #86efac;' : '#f8fafc; border-color: #cbd5e1;');
-                        var secTxt = (am === 'sos') ? '🚨 ĐANG BÁO ĐỘNG SOS!' : (am === 'armed' ? '🛡️ ĐANG BẢO VỆ (ARMED)' : '🔓 ĐANG TẮT BẢO VỆ');
-                        var secCol = (am === 'sos') ? '#b91c1c' : (am === 'armed' ? '#15803d' : '#475569');
+                        var savedSecLbl = (am === 'sos') ? 'SOS' : (am === 'armed' ? 'Armed' : 'Disarmed');
+                        var secBg = secUnc ? '#fffbeb; border-color: #fcd34d;' : ((am === 'sos') ? '#fef2f2; border-color: #fca5a5;' : (am === 'armed' ? '#f0fdf4; border-color: #86efac;' : '#f8fafc; border-color: #cbd5e1;'));
+                        var secTxt = secUnc ? ('⚠️ Chưa rõ trạng thái bảo vệ (lưu cuối: ' + savedSecLbl + ')') : ((am === 'sos') ? '🚨 ĐANG BÁO ĐỘNG SOS!' : (am === 'armed' ? '🛡️ ĐANG BẢO VỆ (ARMED)' : '🔓 ĐANG TẮT BẢO VỆ'));
+                        var secCol = secUnc ? '#b45309' : ((am === 'sos') ? '#b91c1c' : (am === 'armed' ? '#15803d' : '#475569'));
                         bodyNodes.push(E('div', { style: 'padding: 9px 12px; border-radius: 8px; border: 1.5px solid; background: ' + secBg + ' margin-bottom: 8px; font-weight: 800; font-size: 13px; color: ' + secCol + ';' }, secTxt));
                     }
 
@@ -354,20 +406,24 @@ return baseclass.extend({
                         var bs = inLearn ? 'background: #fff7ed; color: #c2410c; border-color: #fdba74;' : (hasCode ? 'background: #f8fafc; border-color: #86efac;' : 'background: #f8fafc; color: #94a3b8; border-style: dashed;');
                         var bp = inLearn ? '📡 ' : (btn.base64 ? '✅ ' : (btn.proto ? '⚡ ' : '❔ '));
                         kpad.appendChild(mkBtn(bp + btn.label, 'font-size: 12px; padding: 7px 6px;' + bs, function() {
-                            if (inLearn) {
-                                ui.addNotification(null, E('p', ['📡 Chĩa remote vào S06 bấm nút [' + btn.label + '] trong 12s...']), 'info');
-                                callSHLearn(dev.id, btn.id, btn.label).then(function(r) {
-                                    ui.addNotification(null, E('p', [(r && r.message) || 'Xong!']), r && r.ok ? 'info' : 'error');
-                                    if (r && r.device) {
-                                        for (var i = 0; i < state.devices.length; i++) {
-                                            if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
+                                if (inLearn) {
+                                    ui.addNotification(null, E('p', ['📡 Chĩa remote vào S06 bấm nút [' + btn.label + '] trong 12s...']), 'info');
+                                    state.mutGen++;
+                                    var lrnGen = bumpDevGen(dev.id);
+                                    callSHLearn(dev.id, btn.id, btn.label).then(function(r) {
+                                        if (state.ctrlGenByDev[dev.id] !== lrnGen) return;
+                                        state.mutGen++;
+                                        ui.addNotification(null, E('p', [(r && r.message) || 'Xong!']), r && r.ok ? 'info' : 'error');
+                                        if (r && r.device) {
+                                            for (var i = 0; i < state.devices.length; i++) {
+                                                if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
+                                            }
+                                            renderDeviceCards();
                                         }
-                                        renderDeviceCards();
-                                    }
-                                });
-                            } else {
-                                sendCtrl(dev.id, '', '', btn.id);
-                            }
+                                    });
+                                } else {
+                                    sendCtrl(dev.id, '', '', btn.id);
+                                }
                         }));
                     });
                     bodyNodes.push(kpad);
@@ -376,8 +432,10 @@ return baseclass.extend({
                 // Unlimited Actions Grid & Inline Action Adder for all Smart IP Devices
                 if (isPowerSwitch || drv === 'camera_lan' || drv === 'smart_actions') {
                     var acts = Array.isArray(dev.actions) ? dev.actions : [];
-                    var isAddingAct = (state.editActionDev[dev.id] === 'add');
-                    var isManageAct = (state.editActionDev[dev.id] === 'manage');
+                    var actDraft = state.editActionDev[dev.id];
+                    var actMode = (actDraft && typeof actDraft === 'object') ? actDraft.mode : actDraft;
+                    var isAddingAct = (actMode === 'add');
+                    var isManageAct = (actMode === 'manage');
                     if (acts.length > 0) {
                         var aGrid = E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;' });
                         acts.forEach(function(act) {
@@ -387,14 +445,22 @@ return baseclass.extend({
                             else if (act.style === 'info') aSt += 'background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe;';
                             var btnWrap = E('div', { style: 'display: inline-flex; align-items: center; gap: 2px;' }, [
                                 mkBtn((act.icon ? (act.icon + ' ') : '') + act.label, aSt, function() {
-                                    if (act.kind === 'open_url' && act.url) {
-                                        window.open(act.url, '_blank', 'noopener');
+                                    if (act.kind === 'open_url') {
+                                        if (act.url && !act.url_redacted && !act.requires_edit) {
+                                            window.open(act.url, '_blank', 'noopener');
+                                        } else {
+                                            ui.addNotification(null, E('p', ['🔒 URL của nút [' + act.label + '] có chứa thông tin xác thực đã bị ẩn — vui lòng chỉnh sửa nút lệnh bằng URL không chứa mật khẩu/token để mở trực tiếp!']), 'warning');
+                                        }
                                     } else {
                                         sendCtrl(dev.id, 'action', '', act.id);
                                     }
                                 }),
                                 isManageAct ? mkBtn('✕', 'font-size: 10px; padding: 3px 5px; color: #dc2626; border-color: #fecaca;', function() {
+                                    state.mutGen++;
+                                    var rmActGen = bumpDevGen(dev.id);
                                     callSHRmAct(dev.id, act.id).then(function(r) {
+                                        if (state.ctrlGenByDev[dev.id] !== rmActGen) return;
+                                        state.mutGen++;
                                         if (r && r.device) {
                                             for (var i = 0; i < state.devices.length; i++) {
                                                 if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
@@ -410,30 +476,42 @@ return baseclass.extend({
                     }
                     bodyNodes.push(E('div', { style: 'display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap;' }, [
                         mkBtn('➕ Thêm Lệnh', 'font-size: 11px; padding: 3px 8px; background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe;', function() {
-                            state.editActionDev[dev.id] = isAddingAct ? null : 'add';
+                            state.mutGen++;
+                            if (isAddingAct) delete state.editActionDev[dev.id];
+                            else state.editActionDev[dev.id] = { mode: 'add' };
                             renderDeviceCards();
                         }),
                         acts.length > 0 ? mkBtn(isManageAct ? '✅ Xong' : '⚙️ Xóa bớt nút', 'font-size: 11px; padding: 3px 8px;', function() {
-                            state.editActionDev[dev.id] = isManageAct ? null : 'manage';
+                            state.mutGen++;
+                            if (isManageAct) delete state.editActionDev[dev.id];
+                            else state.editActionDev[dev.id] = { mode: 'manage' };
                             renderDeviceCards();
                         }) : E('span', {})
                     ]));
                     if (isAddingAct) {
+                        if (!state.editActionDev[dev.id] || typeof state.editActionDev[dev.id] !== 'object') {
+                            state.editActionDev[dev.id] = { mode: 'add' };
+                        }
                         bodyNodes.push(createActionForm(dev.ip || '', function(newAct) {
+                            state.mutGen++;
+                            var svActGen = bumpDevGen(dev.id);
                             callSHSaveAct(dev.id, newAct.id, newAct.label, newAct.icon, newAct.kind, newAct.url, newAct.body, newAct.ip, newAct.port, newAct.payload, newAct.dp, newAct.dp_val, newAct.style).then(function(r) {
+                                if (state.ctrlGenByDev[dev.id] !== svActGen) return;
+                                state.mutGen++;
                                 ui.addNotification(null, E('p', [(r && r.message) || 'Đã thêm lệnh!']), r && r.ok ? 'info' : 'error');
                                 if (r && r.ok && r.device) {
                                     for (var i = 0; i < state.devices.length; i++) {
                                         if (state.devices[i].id === dev.id) { state.devices[i] = r.device; break; }
                                     }
-                                    state.editActionDev[dev.id] = null;
+                                    delete state.editActionDev[dev.id];
                                     renderDeviceCards();
                                 }
                             });
                         }, function() {
-                            state.editActionDev[dev.id] = null;
+                            state.mutGen++;
+                            delete state.editActionDev[dev.id];
                             renderDeviceCards();
-                        }));
+                        }, state.editActionDev[dev.id]));
                     }
                 }
 
@@ -609,34 +687,73 @@ return baseclass.extend({
             if (autoDiscInFlight) return;
             if (!force && autoDiscLastTs > 0 && (nowMs - autoDiscLastTs) < 45000) return;
             autoDiscInFlight = true;
+            var myScanGen = ++state.scanGen;
             if (state.autoScanItems.length === 0 || force) renderAutoDiscoveryBox([], true);
             callSHScanLan().then(function(r) {
+                if (myScanGen !== state.scanGen) return;
                 autoDiscLastTs = Date.now();
                 var devs = (r && Array.isArray(r.devices)) ? r.devices : [];
                 state.autoScanItems = devs;
                 renderAutoDiscoveryBox(devs, false);
             }).catch(function() {
+                if (myScanGen !== state.scanGen) return;
                 if (state.autoScanItems.length === 0) autoDiscBox.style.display = 'none';
             }).then(function() {
                 autoDiscInFlight = false;
             });
         }
 
+        var statusErrBanner = E('div', {
+            style: 'display: none; background: #fef2f2; color: #991b1b; border: 1.5px solid #fca5a5; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; font-weight: 700;'
+        });
+
+        function pruneStaleDrafts() {
+            var liveIds = {};
+            (state.devices || []).forEach(function(d) { if (d && d.id) liveIds[d.id] = true; });
+            if (state.editDevId && !liveIds[state.editDevId]) state.editDevId = null;
+            var map = state.editActionDev || {};
+            Object.keys(map).forEach(function(k) {
+                if (!map[k] || !liveIds[k]) delete map[k];
+            });
+        }
+
+        function hasOpenActionDraft() {
+            pruneStaleDrafts();
+            var map = state.editActionDev || {};
+            return Object.keys(map).some(function(k) { return !!map[k]; });
+        }
+
         function refreshStatus() {
+            var reqSeq = ++state.pollSeq;
+            var reqMutGen = state.mutGen;
             callSHStatus().then(function(res) {
-                if (!res || !res.ok) return;
+                if (reqSeq < state.pollSeq || reqMutGen !== state.mutGen) {
+                    return;
+                }
+                if (!res || !res.ok) {
+                    statusErrBanner.textContent = '❌ ' + ((res && res.message) || 'Không thể tải cấu hình Smart Home (tệp cấu hình có thể bị lỗi hoặc hệ thống đang bận)!');
+                    statusErrBanner.style.display = 'block';
+                    return;
+                }
+                statusErrBanner.style.display = 'none';
                 state.controllers = Array.isArray(res.controllers) ? res.controllers : [];
                 state.devices = Array.isArray(res.devices) ? res.devices : [];
+                pruneStaleDrafts();
                 state.lan_tvs = Array.isArray(res.lan_tvs) ? res.lan_tvs : [];
                 state.rooms = Array.isArray(res.rooms) ? res.rooms : [];
                 state.voice_hub = res.voice_hub || null;
 
                 if (modalMgr) modalMgr.syncControllers(state.controllers);
                 renderRoomPills();
-                renderDeviceCards();
+                if (!state.editDevId && !hasOpenActionDraft()) {
+                    renderDeviceCards();
+                }
                 renderControllers();
                 if (state.autoScanItems.length > 0 && !autoDiscInFlight) renderAutoDiscoveryBox(state.autoScanItems, false);
-            }).catch(function() {
+            }).catch(function(err) {
+                if (reqSeq < state.pollSeq || reqMutGen !== state.mutGen) return;
+                statusErrBanner.textContent = '⚠️ Lỗi kết nối RPCD Smart Home: ' + err;
+                statusErrBanner.style.display = 'block';
                 ctrlStrip.innerHTML = '<span style="color:#b91c1c;font-weight:700;">⚠️ Lỗi kết nối RPCD Smart Home</span>';
             });
         }
@@ -648,6 +765,7 @@ return baseclass.extend({
             style: 'display: none; padding: 16px; background: #f8fafc; border-radius: 10px; border: 1px solid #e2e8f0;'
         }, [
             headerBar,
+            statusErrBanner,
             roomBar,
             devicesGrid,
             autoDiscBox,
@@ -665,7 +783,7 @@ return baseclass.extend({
             runDashboardAutoScan(false);
         };
         setInterval(function() {
-            if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel && !state.editDevId) {
+            if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel && !state.editDevId && !hasOpenActionDraft()) {
                 refreshStatus();
             }
         }, 15000);

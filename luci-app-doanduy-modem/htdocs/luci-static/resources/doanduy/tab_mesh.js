@@ -4,11 +4,11 @@
 'require rpc';
 'require ui';
 
-var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', expect: { } });
+var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', params: ['op_id'], expect: { } });
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
 var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key', 'enc_2g', 'enc_5g', 'key_2g', 'key_5g', 'keep_key_2g', 'keep_key_5g'], expect: { } });
 var callMeshGetDetails = rpc.declare({ object: 'doanduy.mesh', method: 'getDetails', expect: { } });
-var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key'], expect: { } });
+var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -243,9 +243,13 @@ return baseclass.extend({
             click: function() { toggleMesh('off'); }
         }, 'Tắt');
 
+        var roleDirty = false;
+        var pendingOpId = null;
+
         var selRoleMode = E('select', {
             title: 'Chọn vai trò Mesh',
-            style: 'padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff; color: #0f172a;'
+            style: 'padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff; color: #0f172a;',
+            change: function() { roleDirty = true; }
         }, [
             E('option', { value: 'pair' }, '🔄 Tự động (Auto)'),
             E('option', { value: 'controller' }, '👑 Ép Router Chính'),
@@ -473,6 +477,11 @@ return baseclass.extend({
         inMeshKey.placeholder = 'Để trống giữ nguyên (8-63 ký tự)';
         var defaultKeyHint = E('div', { style: 'font-size: 11.5px; color: #b45309; margin-top: 4px; display: none;' },
             ['⚠️ Đang dùng mã bảo mật mặc định chung — tự động đồng bộ Wi-Fi qua cụm Mesh bị tạm dừng vì lý do bảo mật. Hãy đặt mã cụm Mesh riêng (8-63 ký tự) trên các Router.']);
+        var chkForceRotate = E('input', { type: 'checkbox' });
+        var forceRotateWrap = E('label', { style: 'display: none; align-items: center; gap: 6px; font-size: 11.5px; color: #b91c1c; font-weight: 700; margin-top: 5px; cursor: pointer;' }, [
+            chkForceRotate,
+            E('span', {}, 'Xác nhận xoay khóa Backhaul AP ngay (áp dụng lên sóng phát hiện tại — hãy đổi đồng bộ trên các Router Phụ)')
+        ]);
 
         var clientsBox = E('div', { style: 'font-size: 12.5px; color: #334155;' }, 'Bấm mở rộng hoặc Làm mới để xem thiết bị từng Node...');
         var logPre = E('pre', {
@@ -523,7 +532,8 @@ return baseclass.extend({
                     E('div', {}, [
                         E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Mã bảo mật cụm Mesh (đồng bộ giữa các Router)'),
                         meshKeyField.wrap,
-                        defaultKeyHint
+                        defaultKeyHint,
+                        forceRotateWrap
                     ])
                 ])
             ]),
@@ -621,7 +631,9 @@ return baseclass.extend({
                 chkRelayAp.checked = !!cfg.relay_ap;
                 chkPreferRelay.checked = !!cfg.prefer_relay;
                 inMeshSsid.value = cfg.mesh_ssid || 'DOANDUY_MESH';
-                defaultKeyHint.style.display = cfg.is_default_key ? 'block' : 'none';
+                defaultKeyHint.style.display = (cfg.is_default_key || cfg.live_default_key) ? 'block' : 'none';
+                forceRotateWrap.style.display = (cfg.key_rotation_pending || cfg.live_default_key) ? 'flex' : 'none';
+                if (!cfg.key_rotation_pending && !cfg.live_default_key) chkForceRotate.checked = false;
             }
             renderFilteredClients();
             var logs = Array.isArray(det.logs) ? det.logs : [];
@@ -646,7 +658,7 @@ return baseclass.extend({
             }
             btnSaveCluster.disabled = true;
             btnSaveCluster.textContent = '⏳ Đang lưu...';
-            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true).then(function(res) {
+            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked).then(function(res) {
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
                 if (!res || res.success === false) {
@@ -655,7 +667,8 @@ return baseclass.extend({
                 }
                 advDirty = false;
                 inMeshKey.value = '';
-                ui.addNotification(null, E('p', ['✅ ' + res.message]), 'info');
+                chkForceRotate.checked = false;
+                ui.addNotification(null, E('p', ['✅ ' + res.message]), res.key_rotation_pending ? 'warning' : 'info');
                 setTimeout(refreshMesh, 1500);
                 setTimeout(function() { refreshDetails(true); }, 2000);
             }).catch(function(err) {
@@ -769,8 +782,10 @@ return baseclass.extend({
         function toggleMesh(action) {
             var isOff = (action === 'unmesh' || action === 'off' || action === 'standalone');
             var isOn = !isOff;
+            pendingOpId = null;
             btnOn.disabled = true;
             btnOff.disabled = true;
+            btnApplyRole.disabled = true;
             statusPill.textContent = isOff ? '⏳ Đang tắt Mesh...' : (action === 'controller' ? '⏳ Đang chuyển sang Router Chính...' : (action === 'node' ? '⏳ Đang chuyển sang Router Phụ...' : '⏳ Đang bật Mesh...'));
             statusPill.style.background = '#e0f2fe';
             statusPill.style.color = '#0369a1';
@@ -778,26 +793,76 @@ return baseclass.extend({
             function finish() {
                 btnOn.disabled = false;
                 btnOff.disabled = false;
+                btnApplyRole.disabled = false;
+            }
+
+            function pollOpCompletion(opId, triesLeft) {
+                if (pendingOpId !== opId) return;
+                callMeshStatus(opId).then(function(st) {
+                    if (pendingOpId !== opId) return;
+                    var op = st && st.last_op;
+                    if (op && op.op_id === opId && op.done) {
+                        pendingOpId = null;
+                        finish();
+                        if (op.success) {
+                            roleDirty = false;
+                            if (op.applied_ip && action === 'node') {
+                                ui.addNotification(null, E('p', ['✅ Đã chuyển Router Phụ (IP áp dụng: ' + op.applied_ip + ')']), 'info');
+                            }
+                            renderState(st);
+                        } else {
+                            ui.addNotification(null, E('p', ['❌ ' + (op.message || 'Lệnh đổi chế độ Mesh không thực thi được (đang bận hoặc lỗi khóa)')]), 'error');
+                            renderState(st);
+                        }
+                        return;
+                    }
+                    if (!op || op.op_id !== opId || op.missing) {
+                        if (triesLeft <= 20) {
+                            pendingOpId = null;
+                            finish();
+                            ui.addNotification(null, E('p', ['⚠️ Không tìm thấy bản ghi trạng thái lệnh Mesh (' + opId + ') — kiểm tra lại trạng thái hiện tại.']), 'warning');
+                            refreshMesh();
+                            return;
+                        }
+                    }
+                    if (triesLeft <= 0) {
+                        pendingOpId = null;
+                        finish();
+                        ui.addNotification(null, E('p', ['⚠️ Chưa nhận xác nhận hoàn tất lệnh Mesh trong 25 giây — kiểm tra lại trạng thái hiện tại.']), 'warning');
+                        refreshMesh();
+                        return;
+                    }
+                    setTimeout(function() { pollOpCompletion(opId, triesLeft - 1); }, 1000);
+                }).catch(function() {
+                    if (pendingOpId !== opId) return;
+                    if (triesLeft <= 0) {
+                        pendingOpId = null;
+                        finish();
+                        refreshMesh();
+                        return;
+                    }
+                    setTimeout(function() { pollOpCompletion(opId, triesLeft - 1); }, 1000);
+                });
             }
 
             callMeshSetMode(action, '192.168.1.10').then(function(res) {
-                finish();
                 if (res && res.success === false) {
+                    finish();
                     ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Thao tác Mesh thất bại')]), 'error');
                     refreshMesh();
                     return;
                 }
-                if (isOn) {
-                    statusPill.textContent = '📡 Auto-Mesh Đang Bật (Tự động)';
-                    statusPill.style.background = '#dbeafe';
-                    statusPill.style.color = '#1d4ed8';
-                } else {
-                    statusPill.textContent = '⚪ Đã tắt';
-                    statusPill.style.background = '#f1f5f9';
-                    statusPill.style.color = '#64748b';
+                if (res && res.pending && res.op_id) {
+                    pendingOpId = res.op_id;
+                    statusPill.textContent = '⏳ ' + (res.message || 'Đang áp dụng thay đổi Mesh...');
+                    statusPill.style.background = '#e0f2fe';
+                    statusPill.style.color = '#0369a1';
+                    setTimeout(function() { pollOpCompletion(res.op_id, 25); }, 1000);
+                    return;
                 }
-                setTimeout(refreshMesh, 1000);
-                setTimeout(refreshMesh, 3500);
+                finish();
+                roleDirty = false;
+                refreshMesh();
             }).catch(function(err) {
                 finish();
                 ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
@@ -825,7 +890,11 @@ return baseclass.extend({
             btnOn.style.opacity  = isEnabled ? '1' : '0.88';
             btnOff.style.opacity = (!isEnabled) ? '0.6' : '1';
 
-            if (role === 'controller' && peers.length > 0) {
+            if (pendingOpId) {
+                statusPill.textContent = '⏳ Đang áp dụng thay đổi Mesh...';
+                statusPill.style.background = '#e0f2fe';
+                statusPill.style.color = '#0369a1';
+            } else if (role === 'controller' && peers.length > 0) {
                 statusPill.textContent = '🟢 Đang kết nối ' + peers.length + ' Router Phụ';
                 statusPill.style.background = '#dcfce7';
                 statusPill.style.color = '#15803d';
@@ -869,10 +938,12 @@ return baseclass.extend({
             }
             renderWifiSummary(w);
             customNodeWarn.style.display = (role === 'node' && wMode === 'custom') ? 'block' : 'none';
-            if (st.cfg_mode === 'controller' || st.cfg_mode === 'node') {
-                selRoleMode.value = st.cfg_mode;
-            } else {
-                selRoleMode.value = 'pair';
+            if (!roleDirty) {
+                if (st.cfg_mode === 'controller' || st.cfg_mode === 'node') {
+                    selRoleMode.value = st.cfg_mode;
+                } else {
+                    selRoleMode.value = 'pair';
+                }
             }
 
             if (!formDirty) {
@@ -965,7 +1036,7 @@ return baseclass.extend({
         }
 
         function refreshMesh() {
-            return callMeshStatus().then(renderState).catch(function() {});
+            return callMeshStatus('').then(renderState).catch(function() {});
         }
 
         var pane = E('div', { style: 'display: none;' }, [

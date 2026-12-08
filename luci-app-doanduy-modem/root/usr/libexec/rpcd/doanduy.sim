@@ -2,6 +2,9 @@
 # [VERIFIED-GOLDEN: part4-rpcd-sim-whitelist | 2026-12-04 | DO NOT MODIFY UNLESS TARGETED]
 # DOANDUY 5G Authenticated SIM Whitelist & Golden-Window Auto-Roll RPCD Backend (Zero-Leak SHA-256)
 . /usr/share/libubox/jshn.sh
+for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+	[ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
+done
 export TZ='<+07>-7'
 
 ALLOWED_FILE="/etc/config/allowed_iccids.dat"
@@ -25,6 +28,23 @@ read_snap_kv() {
 	local snap="$1" key="$2"
 	[ -n "$snap" ] || return 0
 	printf '%s\n' "$snap" | awk -F'=' -v k="$key" '$1==k { sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit }'
+}
+
+tx_phase_rank() {
+	case "$1" in
+		renewed) echo 6 ;;
+		submitted) echo 5 ;;
+		uncertain|AMBIGUOUS_HOLD) echo 5 ;;
+		confirm_submitting|y_armed) echo 4 ;;
+		confirm_pending) echo 3 ;;
+		submitting|pkg_armed) echo 2 ;;
+		failed) echo 1 ;;
+		*) echo 0 ;;
+	esac
+}
+
+extract_ledger_tx_id() {
+	printf '%s' "$1" | sed -n 's/.*tx:\([0-9A-Za-z_.-]*\).*/\1/p'
 }
 
 read_ledger_entry() {
@@ -54,14 +74,38 @@ read_state_kv() {
 	awk -F'=' -v k="$key" '$1==k { sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit }' "$STATE_FILE" 2>/dev/null
 }
 
+_sim_mktemp_file() {
+	local dir="$1" base="$2" tmp="" i=0
+	if command -v mktemp >/dev/null 2>&1; then
+		tmp=$(umask 077 && mktemp "${dir}/.${base}.tmp.XXXXXX" 2>/dev/null || true)
+	fi
+	if [ -z "$tmp" ] || [ -L "$tmp" ] || [ ! -f "$tmp" ]; then
+		[ -n "$tmp" ] && [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+		tmp=""
+		while [ "$i" -lt 8 ]; do
+			i=$((i + 1))
+			tmp="${dir}/.${base}.tmp.$$.${i}"
+			if ( umask 077; set -C; : > "$tmp" ) 2>/dev/null && [ ! -L "$tmp" ] && [ -f "$tmp" ]; then
+				break
+			fi
+			[ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+			tmp=""
+		done
+	fi
+	[ -n "$tmp" ] && [ ! -L "$tmp" ] && [ -f "$tmp" ] || return 1
+	printf '%s\n' "$tmp"
+}
+
 write_atomic_600() {
-	local dst="$1" tmp="${1}.tmp.$$" dir
+	local dst="$1" tmp="" dir="" base=""
 	dir=$(dirname "$dst")
+	base="${dst##*/}"
 	mkdir -p "$dir" 2>/dev/null || return 1
+	tmp=$(_sim_mktemp_file "$dir" "$base") || return 1
 	(
 		umask 077
 		cat > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$dst"
-	) || { rm -f "$tmp" 2>/dev/null; return 1; }
+	) || { [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null; return 1; }
 }
 
 update_state_fields() {
@@ -74,7 +118,10 @@ update_state_fields() {
 			[ "$_t" -ge 5 ] && exit 11
 			sleep 1
 		done
-		local tmp="${STATE_FILE}.tmp.$$" line k matched has_time_arg=0 leg_t=""
+		local tmp="" line k matched has_time_arg=0 leg_t="" st_dir=""
+		st_dir=$(dirname "$STATE_FILE")
+		mkdir -p "$st_dir" 2>/dev/null || exit 1
+		tmp=$(_sim_mktemp_file "$st_dir" "${STATE_FILE##*/}") || exit 1
 		for kv in "$@"; do
 			case "$kv" in
 				NEXT_SEND_HHMMSS=*) has_time_arg=1 ;;
@@ -126,7 +173,15 @@ update_state_fields() {
 				[ "$(read_snap_kv "$_ver_snap" "$_vk")" = "$_vv" ] || exit 1
 			done
 		) || { rm -f "$tmp" 2>/dev/null; exit 1; }
-		sync
+		if command -v doanduy_fsync_path >/dev/null 2>&1; then
+			local _df=0
+			doanduy_fsync_path "$STATE_FILE" || _df=$?
+			[ "$_df" -eq 0 ] || [ "$_df" -eq 2 ] || exit 1
+			doanduy_fsync_path "$(dirname "$STATE_FILE")" || _df=$?
+			[ "$_df" -eq 0 ] || [ "$_df" -eq 2 ] || exit 1
+		else
+			sync
+		fi
 	) 8>"$RENEW_LOCK"
 }
 
@@ -171,19 +226,149 @@ write_if_changed() {
 	printf '%s\n' "$content" > "$path"
 }
 
+sim_renew_lease_busy() {
+	local port="${1:-}" ld="" b="" gu="" now="" lf=""
+	for ld in "${WWAN_LOCK_DIR:-/var/lock}" /var/lock; do
+		[ -d "$ld" ] || continue
+		if [ -r "$ld/doanduy_sms_renew.grace_until" ]; then
+			gu=$(tr -cd '0-9' < "$ld/doanduy_sms_renew.grace_until" 2>/dev/null || true)
+			if [ -n "$gu" ]; then
+				now=$(date +%s 2>/dev/null || echo 0)
+				case "$now" in ''|*[!0-9]*) now=0 ;; esac
+				[ "$gu" -gt "$now" ] 2>/dev/null && return 0
+			fi
+		fi
+		if [ -e "$ld/doanduy_sms_renew.lock" ]; then
+			if ! command -v flock >/dev/null 2>&1; then
+				return 0
+			fi
+			( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -s -n 9 2>/dev/null ) 9>>"$ld/doanduy_sms_renew.lock" || return 0
+		fi
+		if [ -n "$port" ]; then
+			b=$(printf '%s' "${port##*/}" | tr -cd 'A-Za-z0-9._-')
+			lf="$ld/doanduy_tty_${b}.lock"
+			if [ -n "$b" ] && [ -e "$lf" ]; then
+				if ! command -v flock >/dev/null 2>&1; then
+					return 0
+				fi
+				( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x -n 9 2>/dev/null ) 9>>"$lf" || return 0
+			fi
+		fi
+	done
+	return 1
+}
+
+sim_legacy_at_cmd() {
+	local p="$1" cmd="$2" tool="$3" tout="${4:-2}" b="" ldir="${WWAN_LOCK_DIR:-/var/lock}"
+	b=$(printf '%s' "${p##*/}" | tr -cd 'A-Za-z0-9._-')
+	(
+		{ command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+		exec timeout "$tout" modem_lock_run sh -c '
+			port="$1"; cmd="$2"; tool="$3"; b="$4"; ldir="$5"
+			for ld in "$ldir" /var/lock; do
+				[ -d "$ld" ] || continue
+				if [ -r "$ld/doanduy_sms_renew.grace_until" ]; then
+					gu=$(tr -cd "0-9" < "$ld/doanduy_sms_renew.grace_until" 2>/dev/null || true)
+					now=$(date +%s 2>/dev/null || echo 0)
+					case "$now" in ""|*[!0-9]*) now=0 ;; esac
+					[ -n "$gu" ] && [ "$gu" -gt "$now" ] 2>/dev/null && exit 75
+				fi
+			done
+			mkdir -p "$ldir" 2>/dev/null || exit 75
+			if command -v flock >/dev/null 2>&1; then
+				if [ -e "$ldir/doanduy_sms_renew.lock" ]; then
+					exec 4>>"$ldir/doanduy_sms_renew.lock" 2>/dev/null || exit 75
+					flock -s -n 4 2>/dev/null || exit 75
+				fi
+				if [ -n "$b" ]; then
+					exec 5>"$ldir/doanduy_tty_${b}.lock" 2>/dev/null || exit 75
+					flock -x -n 5 2>/dev/null || exit 75
+				fi
+			elif [ -e "$ldir/doanduy_sms_renew.lock" ]; then
+				exit 75
+			fi
+			if [ "$tool" = "sms_tool" ]; then
+				exec sms_tool -d "$port" -D at "$cmd"
+			else
+				printf "%s\r\n" "$cmd" | atinout - "$port" -
+			fi
+		' _ "$p" "$cmd" "$tool" "$b" "$ldir"
+	) 2>/dev/null
+}
+
+sim_port_slot() {
+	local p="$1" b="" cls="" rp="" cur="" sub="" bn=""
+	[ -n "$p" ] || return 1
+	b="${p##*/}"
+	for cls in tty usbmisc wwan mhi_uci; do
+		if [ -e "/sys/class/${cls}/${b}/device" ]; then
+			rp=$(readlink -f "/sys/class/${cls}/${b}/device" 2>/dev/null || true)
+			[ -n "$rp" ] && break
+		fi
+	done
+	[ -n "$rp" ] || return 1
+	cur="$rp"
+	while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$cur" != "/sys" ]; do
+		if [ -r "$cur/busnum" ] && [ -r "$cur/devpath" ]; then
+			printf 'usb:%s:%s' "$(cat "$cur/busnum" 2>/dev/null)" "$(cat "$cur/devpath" 2>/dev/null)"
+			return 0
+		fi
+		sub=$(readlink -f "$cur/subsystem" 2>/dev/null || true)
+		bn="${cur##*/}"
+		if [ "${sub##*/}" = "pci" ]; then
+			printf 'pci:%s' "$bn"
+			return 0
+		fi
+		cur="${cur%/*}"
+	done
+	return 1
+}
+
+sim_write_safe_tmp() {
+	local dst="$1" val="$2" dir="" tmp=""
+	dir=$(dirname "$dst")
+	mkdir -p "$dir" 2>/dev/null || return 1
+	if command -v mktemp >/dev/null 2>&1; then
+		tmp=$(mktemp "${dir}/.${dst##*/}.tmp.XXXXXX" 2>/dev/null) || return 1
+	else
+		tmp="${dir}/.${dst##*/}.tmp.$$"
+		[ ! -L "$tmp" ] || return 1
+		if ! ( set -C; : > "$tmp" ) 2>/dev/null; then
+			return 1
+		fi
+	fi
+	if [ -L "$tmp" ] || [ ! -f "$tmp" ]; then
+		rm -f "$tmp" 2>/dev/null || true
+		return 1
+	fi
+	if ! printf '%s\n' "$val" > "$tmp" 2>/dev/null; then
+		rm -f "$tmp" 2>/dev/null || true
+		return 1
+	fi
+	mv -f "$tmp" "$dst" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; return 1; }
+	return 0
+}
+
 probe_iccid_on_port() {
-	local p="$1" cmd="" resp="" iccid="" crsm_hex=""
+	local p="$1" cmd="" resp="" iccid="" crsm_hex="" rc=0
 	[ -c "$p" ] || return 1
+	sim_renew_lease_busy "$p" && return 75
 	case "$p" in
 		/dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
 				for cmd in "AT+ICCID" "AT+CCID" "AT+QCCID"; do
-					resp=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null)
+					sim_renew_lease_busy "$p" && return 75
+					resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" ) 2>/dev/null )
+					rc=$?
+					[ "$rc" -eq 75 ] && return 75
 					iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
 					[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
 					echo "$resp" | grep -qiE 'not inserted|SIM failure|\+CME ERROR:[[:space:]]*10' && { EXPLICIT_ABSENT=1; return 2; }
 				done
-				resp=$(modem_lock_run timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" 2>/dev/null)
+				sim_renew_lease_busy "$p" && return 75
+				resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" ) 2>/dev/null )
+				rc=$?
+				[ "$rc" -eq 75 ] && return 75
 				crsm_hex=$(printf '%s\n' "$resp" | sed -n 's/.*+CRSM:[[:space:]]*[0-9]*,[0-9]*,"\?\([0-9A-Fa-f]\{18,22\}\)"\?.*/\1/p' | head -n 1)
 				if [ -n "$crsm_hex" ]; then
 					iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
@@ -195,22 +380,39 @@ probe_iccid_on_port() {
 		*)
 			for cmd in "AT+ICCID" "AT+CCID" "AT+QCCID"; do
 				resp=""
+				sim_renew_lease_busy "$p" && return 75
 				if [ -x /usr/bin/read_pcie_sms.lua ]; then
-					resp=$(modem_lock_run timeout 2 /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" 2>/dev/null)
+					resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 2 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" ) 2>/dev/null )
+					rc=$?
+					[ "$rc" -eq 75 ] && return 75
 				fi
 				if [ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1; then
-					resp=$(modem_lock_run timeout 2 sms_tool -d "$p" -D at "$cmd" 2>/dev/null)
+					resp=$(sim_legacy_at_cmd "$p" "$cmd" sms_tool 2)
+					rc=$?
+					[ "$rc" -eq 75 ] && return 75
 				fi
+				sim_renew_lease_busy "$p" && return 75
 				if [ -z "$resp" ] && command -v atinout >/dev/null 2>&1; then
-					resp=$(printf '%s\r\n' "$cmd" | modem_lock_run timeout 2 atinout - "$p" - 2>/dev/null)
+					resp=$(sim_legacy_at_cmd "$p" "$cmd" atinout 2)
+					rc=$?
+					[ "$rc" -eq 75 ] && return 75
 				fi
 				iccid=$(printf '%s\n' "$resp" | grep -oE '[0-9]{18,22}' | head -n 1)
 				[ ${#iccid} -ge 18 ] && { printf '%s' "$iccid"; return 0; }
 				echo "$resp" | grep -qiE 'not inserted|SIM failure|\+CME ERROR:[[:space:]]*10' && { EXPLICIT_ABSENT=1; return 2; }
 			done
 			resp=""
-			[ -x /usr/bin/read_pcie_sms.lua ] && resp=$(modem_lock_run timeout 2 /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" 2>/dev/null)
-			[ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1 && resp=$(modem_lock_run timeout 2 sms_tool -d "$p" -D at "AT+CRSM=176,12258,0,0,10" 2>/dev/null)
+			sim_renew_lease_busy "$p" && return 75
+			if [ -x /usr/bin/read_pcie_sms.lua ]; then
+				resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 2 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" ) 2>/dev/null )
+				rc=$?
+				[ "$rc" -eq 75 ] && return 75
+			fi
+			if [ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1; then
+				resp=$(sim_legacy_at_cmd "$p" "AT+CRSM=176,12258,0,0,10" sms_tool 2)
+				rc=$?
+				[ "$rc" -eq 75 ] && return 75
+			fi
 			crsm_hex=$(printf '%s\n' "$resp" | sed -n 's/.*+CRSM:[[:space:]]*[0-9]*,[0-9]*,"\?\([0-9A-Fa-f]\{18,22\}\)"\?.*/\1/p' | head -n 1)
 			if [ -n "$crsm_hex" ]; then
 				iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
@@ -222,51 +424,116 @@ probe_iccid_on_port() {
 }
 
 probe_live_iccid() {
-	local iccid="" wp="" port="" cands="" rc=1 resolved_p="" meta_p="" master_p="" usb_vid="" usb_pid=""
+	local iccid="" wp="" port="" cands="" rc=1 resolved_p="" mp_rc=2 meta_p="" master_p="" usb_vid="" usb_pid="" target_slot="" p_slot="" _etc_cp="" _cp_ok=0
 	EXPLICIT_ABSENT=0
 	add_ic_cand() {
+		local cp_s=""
 		[ -n "$1" ] && [ -c "$1" ] || return 0
+		if [ -n "$target_slot" ]; then
+			cp_s=$(sim_port_slot "$1" 2>/dev/null || true)
+			[ -n "$cp_s" ] && [ "$cp_s" != "$target_slot" ] && return 0
+		fi
 		case " $cands " in *" $1 "*) ;; *) cands="$cands $1" ;; esac
 	}
 
-	# 1. Authoritative modem-port first (prevents USB FM350-GL from hitting dead ttyUSB2!)
 	if [ -x /usr/bin/doanduy-modem-port ]; then
-		resolved_p=$(/usr/bin/doanduy-modem-port at 2>/dev/null || true)
-		add_ic_cand "$resolved_p"
+		mp_rc=0
+		resolved_p=$(/usr/bin/doanduy-modem-port at 2>/dev/null) || mp_rc=$?
+		[ "$mp_rc" -eq 0 ] && [ -n "$resolved_p" ] && target_slot=$(sim_port_slot "$resolved_p" 2>/dev/null || true)
+		[ "$mp_rc" -ne 0 ] && resolved_p=""
 	fi
 	if [ -f /tmp/duydoan5g_modem_meta ]; then
 		meta_p=$(awk -F'=' '$1=="META_AT_PORT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print v; exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
 		usb_vid=$(awk -F'=' '$1=="META_USB_VID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print tolower(v); exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
 		usb_pid=$(awk -F'=' '$1=="META_USB_PID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); print tolower(v); exit}' /tmp/duydoan5g_modem_meta 2>/dev/null)
-		add_ic_cand "$meta_p"
+		[ -z "$target_slot" ] && [ -n "$meta_p" ] && target_slot=$(sim_port_slot "$meta_p" 2>/dev/null || true)
 	fi
-	master_p=$(cat /tmp/master_sms_port 2>/dev/null || true)
-	add_ic_cand "$master_p"
 
-	# 2. PCIe AT ports
-	for wp in /dev/wwan0at0 /dev/mhi_DUN; do
-		add_ic_cand "$wp"
-	done
-
-	# 3. USB AT ports ordered safely for 0e8d:7127 (if 06/03 = ttyUSB3/ttyUSB1) vs generic
-	if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ] || grep -qis '^0e8d$' /sys/bus/usb/devices/*/idVendor 2>/dev/null; then
-		for wp in /dev/ttyUSB3 /dev/ttyUSB1; do add_ic_cand "$wp"; done
-	fi
-	for wp in /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyACM0; do
-		if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ]; then
-			local _ifn="" _rp=""
-			_rp=$(readlink -f "/sys/class/tty/${wp##*/}/device" 2>/dev/null || true)
-			_ifn=$(cat "${_rp}/bInterfaceNumber" 2>/dev/null || cat "${_rp}/../bInterfaceNumber" 2>/dev/null || true)
-			case "$_ifn" in 06|03) ;; *) continue ;; esac
+	# P2-07: /etc/custom_at_port is canonical; strictly validate against shared doanduy-modem-port + active slot + USB 0e8d:7127 interface BEFORE mirroring /tmp!
+	if [ -r /etc/custom_at_port ]; then
+		_etc_cp=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
+		if [ -n "$_etc_cp" ]; then
+			case "$_etc_cp" in
+				*..*) ;;
+				/dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*|/dev/ttyFMI[0-9]*|/dev/wwan*at*|/dev/mhi_DUN*)
+					if [ -c "$_etc_cp" ]; then
+						local _cp_iface_ok=1 _cp_rp="" _cp_ifn="" _cp_up="" _cp_vid="" _cp_pid="" _mp_ok=0
+						_cp_rp=$(readlink -f "/sys/class/tty/${_etc_cp##*/}/device" 2>/dev/null || true)
+						if [ -n "$_cp_rp" ]; then
+							_cp_up="$_cp_rp"
+							while [ -n "$_cp_up" ] && [ "$_cp_up" != "/" ] && [ "$_cp_up" != "/sys" ]; do
+								if [ -r "${_cp_up}/idVendor" ] && [ -r "${_cp_up}/idProduct" ]; then
+									_cp_vid=$(tr 'A-F' 'a-f' < "${_cp_up}/idVendor" 2>/dev/null || true)
+									_cp_pid=$(tr 'A-F' 'a-f' < "${_cp_up}/idProduct" 2>/dev/null || true)
+									break
+								fi
+								_cp_up="${_cp_up%/*}"
+							done
+						fi
+						if [ "${_cp_vid:-$usb_vid}:${_cp_pid:-$usb_pid}" = "0e8d:7127" ]; then
+							_cp_ifn=$(cat "${_cp_rp}/bInterfaceNumber" 2>/dev/null || cat "${_cp_rp}/../bInterfaceNumber" 2>/dev/null || true)
+							case "$_cp_ifn" in 06|03) ;; *) _cp_iface_ok=0 ;; esac
+						fi
+						p_slot=$(sim_port_slot "$_etc_cp" 2>/dev/null || true)
+						if [ -x /usr/bin/doanduy-modem-port ]; then
+							if [ "$mp_rc" -eq 0 ] && [ "$resolved_p" = "$_etc_cp" ]; then
+								_mp_ok=1
+							elif [ "$mp_rc" -eq 2 ]; then
+								_mp_ok=1
+							fi
+						else
+							_mp_ok=1
+						fi
+						if [ "$_cp_iface_ok" -eq 1 ] && [ "$_mp_ok" -eq 1 ] && { [ -z "$target_slot" ] || { [ -n "$p_slot" ] && [ "$p_slot" = "$target_slot" ]; }; }; then
+							sim_write_safe_tmp /tmp/custom_at_port "$_etc_cp" 2>/dev/null || true
+							sim_write_safe_tmp /tmp/master_sms_port "$_etc_cp" 2>/dev/null || true
+							cands="$_etc_cp"
+							_cp_ok=1
+						fi
+					fi
+					;;
+			esac
+			if [ "$_cp_ok" -eq 0 ]; then
+				return 1
+			fi
 		fi
-		add_ic_cand "$wp"
-	done
+	fi
+
+	if [ -z "$cands" ]; then
+		# 1. Authoritative modem-port (prevents USB FM350-GL from hitting dead ttyUSB2!)
+		add_ic_cand "$resolved_p"
+		add_ic_cand "$meta_p"
+		master_p=$(cat /tmp/master_sms_port 2>/dev/null || true)
+		add_ic_cand "$master_p"
+
+		# 2. PCIe AT ports
+		for wp in /dev/wwan0at0 /dev/mhi_DUN; do
+			add_ic_cand "$wp"
+		done
+
+		# 3. USB AT ports ordered safely for 0e8d:7127 (if 06/03 = ttyUSB3/ttyUSB1) vs generic
+		if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ] || grep -qis '^0e8d$' /sys/bus/usb/devices/*/idVendor 2>/dev/null; then
+			for wp in /dev/ttyUSB3 /dev/ttyUSB1; do add_ic_cand "$wp"; done
+		fi
+		for wp in /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyACM0; do
+			if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ]; then
+				local _ifn="" _rp=""
+				_rp=$(readlink -f "/sys/class/tty/${wp##*/}/device" 2>/dev/null || true)
+				_ifn=$(cat "${_rp}/bInterfaceNumber" 2>/dev/null || cat "${_rp}/../bInterfaceNumber" 2>/dev/null || true)
+				case "$_ifn" in 06|03) ;; *) continue ;; esac
+			fi
+			add_ic_cand "$wp"
+		done
+	fi
 
 	for port in $cands; do
 		iccid=$(probe_iccid_on_port "$port")
 		rc=$?
+		if [ "$rc" -eq 75 ]; then
+			return 1
+		fi
 		if [ "$rc" -eq 0 ] && [ ${#iccid} -ge 18 ]; then
-			echo "$port" > /tmp/master_sms_port 2>/dev/null || true
+			[ -z "$_etc_cp" ] && sim_write_safe_tmp /tmp/master_sms_port "$port" 2>/dev/null || true
 			printf '%s' "$iccid"
 			return 0
 		fi
@@ -373,8 +640,9 @@ calc_next_epoch() {
 	[ "$t_s" -le 59 ] 2>/dev/null || t_s=30
 
 	total_sec=$(( t_h * 3600 + t_m * 60 + t_s ))
-	if [ "$total_sec" -lt 1200 ] || [ "$total_sec" -gt 20400 ]; then
-		t_h=1; t_m=25; t_s=30; total_sec=5130
+	# Reserve 90s (1 full 60s cron tick + 30s AT prep & Y recovery margin) before 05:40:00 hard cutoff (valid range: 00:20:00..05:38:30)
+	if [ "$total_sec" -lt 1200 ] || [ "$total_sec" -gt 20310 ]; then
+		return 1
 	fi
 	target_t=$(( midnight + total_sec ))
 	[ "$target_t" -le "$now_ts" ] && target_t=$(( target_t + 86400 ))
@@ -382,6 +650,7 @@ calc_next_epoch() {
 	VALID_SEC="$total_sec"
 	TARGET_EPOCH="$target_t"
 	TARGET_DATE=$(TZ='<+07>-7' date -d "@${target_t}" '+%Y-%m-%d' 2>/dev/null || awk -v e="$target_t" 'BEGIN{print strftime("%Y-%m-%d", e+25200, 1)}')
+	return 0
 }
 
 sync_lock_state() {
@@ -400,10 +669,17 @@ sync_lock_state() {
 
 case "$1" in
 	list)
-		echo '{"getState":{},"detectIccid":{},"saveTime":{"time":"string"},"savePackage":{"package":"string","dest":"string"},"setAutoRoll":{"enabled":"boolean"},"rollNextTime":{},"testSendNow":{"force_override":"boolean","roll_after":"boolean"}}'
+		echo '{"getState":{},"detectIccid":{},"saveTime":{"time":"string"},"savePackage":{"package":"string","dest":"string"},"setAutoRoll":{"enabled":"boolean"},"rollNextTime":{},"testSendNow":{"force_override":"boolean","roll_after":"boolean","expected_package":"string","expected_dest":"string","expected_rev":"string","expected_iccid":"string"}}'
 		;;
 	call)
 		read -r input
+		if command -v doanduy_rpcd_gate_enter >/dev/null 2>&1; then
+			doanduy_rpcd_gate_enter
+			if [ "$?" -eq 2 ]; then
+				echo '{"success":false,"status":"error","busy":true,"code":"rpcd_refresh_in_progress","retry":true,"message":"Hệ thống đang làm mới dịch vụ RPCD — vui lòng thử lại sau vài giây!"}'
+				exit 0
+			fi
+		fi
 		case "$2" in
 			detectIccid)
 				active=$(get_active_iccid 1)
@@ -429,19 +705,25 @@ case "$1" in
 					echo '{"status":"error","message":"Định dạng giờ không hợp lệ (HH:MM:SS)!"}'
 					exit 0
 				fi
-				calc_next_epoch "$new_time"
+				if ! calc_next_epoch "$new_time"; then
+					echo '{"status":"error","message":"Giờ gửi phải nằm trong khung 00:20:00 đến 05:38:30 (chừa 90 giây dự phòng phục hồi & gửi xác nhận Y trước 05:40:00)!"}'
+					exit 0
+				fi
 				mkdir -p /etc/config
 				if ! update_state_fields "NEXT_SEND_SEC=${VALID_SEC}" "NEXT_SEND_HHMMSS=${VALID_TIME}" "NEXT_SEND_EPOCH=${TARGET_EPOCH}" "NEXT_SEND_DATE=${TARGET_DATE}"; then
 					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cấu hình, vui lòng thử lại!"}'
 					exit 0
 				fi
 				printf '%s\n' "$TARGET_EPOCH" > /tmp/sms_custom_send_epoch
-				/usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
+				if ! /usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1; then
+					echo '{"status":"error","message":"Đã lưu giờ vào cấu hình nhưng cập nhật/khởi động lại cron thất bại — lịch chưa được kích hoạt!"}'
+					exit 0
+				fi
 				sync_lock_state 1 "$TARGET_EPOCH"
 				now_srv=$(date +%s 2>/dev/null || echo 0)
 				json_init
 				json_add_string "status" "success"
-				json_add_string "message" "Đã lưu giờ gửi SMS tự động: ${VALID_TIME} (Khung giờ vàng 00h20 - 05h40)"
+				json_add_string "message" "Đã lưu giờ gửi SMS tự động: ${VALID_TIME} (Khung giờ vàng 00:20:00 - 05:38:30)"
 				json_add_string "schedule_time" "$VALID_TIME"
 				json_add_string "next_send_date" "$TARGET_DATE"
 				json_add_int "next_send_epoch" "$TARGET_EPOCH"
@@ -461,12 +743,15 @@ case "$1" in
 					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cấu hình!"}'
 					exit 0
 				fi
-				/usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || true
+				if ! /usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1; then
+					echo '{"status":"error","message":"Đã lưu chế độ quay số nhưng cập nhật cron thất bại!"}'
+					exit 0
+				fi
 				json_init
 				json_add_string "status" "success"
 				json_add_boolean "auto_roll" "$ar"
 				if [ "$ar" -eq 1 ]; then
-					json_add_string "message" "Đã BẬT tự động quay số giờ:phút:giây ngẫu nhiên (00:20–05:40) sau mỗi lần gửi!"
+					json_add_string "message" "Đã BẬT tự động quay số giờ:phút:giây ngẫu nhiên (00:20:00–05:38:00) sau mỗi lần gửi!"
 				else
 					json_add_string "message" "Đã TẮT tự động quay số — giữ nguyên giờ hẹn cố định."
 				fi
@@ -507,16 +792,22 @@ case "$1" in
 				pkg=$(printf '%s' "$input" | jsonfilter -e '$.package' 2>/dev/null | tr -cd 'a-zA-Z0-9 _-' | sed 's/^[ \t]*//;s/[ \t]*$//')
 				dest=$(printf '%s' "$input" | jsonfilter -e '$.dest' 2>/dev/null | tr -cd '0-9+')
 				[ -n "$pkg" ] && [ -n "$dest" ] || { echo '{"status":"error","message":"Cú pháp hoặc số nhận không hợp lệ!"}'; exit 0; }
+				if [ "$dest" != "191" ]; then
+					echo '{"status":"error","message":"Chế độ gia hạn tự động chỉ cho phép tổng đài chuẩn 191 để chống gửi nhầm số!"}'
+					exit 0
+				fi
 				mkdir -p /etc/config
 				if ! update_state_fields "RENEW_PKG=${pkg}" "RENEW_DEST=${dest}"; then
 					echo '{"status":"error","message":"Tiến trình gia hạn đang bận hoặc không ghi được cặp cấu hình cú pháp/số nhận!"}'
 					exit 0
 				fi
+				cfg_rev=$(printf '%s|%s' "$pkg" "$dest" | sha256sum 2>/dev/null | awk '{print substr($1,1,12)}')
 				json_init
 				json_add_string "status" "success"
 				json_add_string "message" "Đã lưu nguyên tử cú pháp gia hạn: ${pkg} gửi ${dest}"
 				json_add_string "package" "$pkg"
 				json_add_string "dest" "$dest"
+				json_add_string "config_rev" "$cfg_rev"
 				json_dump
 				;;
 			testSendNow)
@@ -531,9 +822,63 @@ case "$1" in
 					echo '{"status":"error","message":"Tiến trình gia hạn SMS đang chạy, vui lòng đợi hoàn tất!"}'
 					exit 0
 				fi
+				get_configured_pair
+				pkg="$CFG_PKG"
+				dest="$CFG_DEST"
+				cur_rev=$(printf '%s|%s' "$pkg" "$dest" | sha256sum 2>/dev/null | awk '{print substr($1,1,12)}')
+				exp_pkg=$(printf '%s' "$input" | jsonfilter -e '$.expected_package' 2>/dev/null | tr -cd 'a-zA-Z0-9 _-' | sed 's/^[ \t]*//;s/[ \t]*$//')
+				exp_dest=$(printf '%s' "$input" | jsonfilter -e '$.expected_dest' 2>/dev/null | tr -cd '0-9+')
+				exp_rev=$(printf '%s' "$input" | jsonfilter -e '$.expected_rev' 2>/dev/null | tr -cd 'a-fA-F0-9')
+				exp_iccid=$(printf '%s' "$input" | jsonfilter -e '$.expected_iccid' 2>/dev/null | tr -cd '0-9')
+				if [ -n "$exp_iccid" ] && [ "$exp_iccid" != "$active" ]; then
+					printf '{"status":"error","code":"sim_mismatch","active_iccid":"%s","masked_iccid":"%s","message":"SIM đang gắn (%s) đã thay đổi so với SIM hiển thị trên màn hình (%s) — đã hủy gửi thử để tránh gửi nhầm SIM!"}\n' \
+						"$active" "$(mask_iccid "$active")" "$(mask_iccid "$active")" "$(mask_iccid "$exp_iccid")"
+					exit 0
+				fi
+				if { [ -n "$exp_pkg" ] && [ "$exp_pkg" != "$pkg" ]; } || \
+				   { [ -n "$exp_dest" ] && [ "$exp_dest" != "$dest" ]; } || \
+				   { [ -n "$exp_rev" ] && [ "$exp_rev" != "$cur_rev" ]; }; then
+					printf '{"status":"error","code":"config_mismatch","package":"%s","dest":"%s","config_rev":"%s","message":"Cú pháp đã lưu (%s -> %s) khác với nội dung bạn vừa xác nhận! Hãy bấm Lưu Cú Pháp trước khi gửi thử."}\n' \
+						"$pkg" "$dest" "$cur_rev" "$pkg" "$dest"
+					exit 0
+				fi
+				if [ "$dest" != "191" ]; then
+					echo '{"status":"error","message":"Số nhận tự động phải là 191 — hãy lưu lại cấu hình trước khi gửi!"}'
+					exit 0
+				fi
 				f_ovr=$(printf '%s' "$input" | jsonfilter -e '$.force_override' 2>/dev/null)
 				r_aft=$(printf '%s' "$input" | jsonfilter -e '$.roll_after' 2>/dev/null)
 				today_vn=$(TZ='<+07>-7' date '+%Y-%m-%d')
+				now_ts=$(date +%s 2>/dev/null || echo 0)
+				# Block fresh manual send whenever ANY unexpired pending transaction (even across ICT midnight!) or radio recovery is active
+				st_ph=$(read_state_kv LAST_TX_PHASE)
+				st_ep=$(read_state_kv LAST_TX_EPOCH | tr -cd '0-9')
+				st_dl=$(read_state_kv CONFIRM_DEADLINE | tr -cd '0-9')
+				st_man=$(read_state_kv LAST_TX_MANUAL)
+				st_rif=$(read_state_kv RADIO_REC_IFACE)
+				st_rstg=$(read_state_kv RADIO_REC_STAGE)
+				_pkg_ack_f="${SMS_PKG_ACK_FILE:-/etc/config/.sms_pkg_ack.dat}"
+				_y_ack_f="${SMS_Y_ACK_FILE:-/etc/config/.sms_y_ack.dat}"
+				_inf_pkg_lk="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_inflight_pkg.lock"
+				_inf_y_lk="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_inflight_y.lock"
+				_pending_active=0
+				if [ -n "$st_rif" ] || [ -n "$st_rstg" ] || [ -f "$_y_ack_f" ]; then
+					_pending_active=1
+				elif command -v flock >/dev/null 2>&1 && { { [ -e "$_inf_pkg_lk" ] && ! ( flock -x -n 7 2>/dev/null ) 7>>"$_inf_pkg_lk"; } || { [ -e "$_inf_y_lk" ] && ! ( flock -x -n 7 2>/dev/null ) 7>>"$_inf_y_lk"; }; }; then
+					_pending_active=1
+				elif [ "$st_ph" = "AMBIGUOUS_HOLD" ]; then
+					_pending_active=1
+				elif { [ "$st_ph" = "submitting" ] || [ "$st_ph" = "pkg_armed" ]; } && [ -f "$_pkg_ack_f" ]; then
+					_pending_active=1
+				elif [ "$st_ph" = "confirm_pending" ] && [ "${st_dl:-0}" -gt 0 ] 2>/dev/null && [ "$now_ts" -le "$(( st_dl - 2 ))" ] 2>/dev/null; then
+					_pending_active=1
+				elif { [ "$st_ph" = "submitting" ] || [ "$st_ph" = "pkg_armed" ] || [ "$st_ph" = "confirm_submitting" ] || [ "$st_ph" = "y_armed" ]; } && [ "${st_ep:-0}" -ge 1700000000 ] 2>/dev/null && [ "$(( now_ts - st_ep ))" -ge 0 ] && [ "$(( now_ts - st_ep ))" -lt 120 ]; then
+					_pending_active=1
+				fi
+				if [ "$_pending_active" -eq 1 ]; then
+					echo "{\"status\":\"error\",\"code\":\"pending_transaction_active\",\"message\":\"Đang có giao dịch gia hạn chưa hoàn tất [${st_rstg:-${st_ph:-recovery}}] — vui lòng chờ phiên trước kết thúc trước khi gửi mới!\"}"
+					exit 0
+				fi
 				led_row=$(read_ledger_entry "$today_vn" "$active" || true)
 				if [ -n "$led_row" ]; then
 					tx_d=$(printf '%s' "$led_row" | cut -d'|' -f1)
@@ -546,25 +891,99 @@ case "$1" in
 				fi
 				if [ "$f_ovr" != "true" ] && [ "$f_ovr" != "1" ] && [ "$tx_d" = "$today_vn" ] && [ "$tx_ic" = "$active" ]; then
 					case "$tx_ph" in
-						submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain)
+						submitting|pkg_armed|awaiting_confirmation|confirm_pending|confirm_submitting|y_armed|submitted|renewed|uncertain|AMBIGUOUS_HOLD)
 							echo "{\"status\":\"error\",\"code\":\"already_sent_today\",\"message\":\"SIM này đã có giao dịch trạng thái [${tx_ph}] hôm nay (${today_vn}). Bật xác nhận gửi đè nếu bạn thực sự muốn gửi lại!\"}"
 							exit 0
 							;;
 					esac
 				fi
-				cmd_args="--force"
-				[ "$f_ovr" = "true" ] || [ "$f_ovr" = "1" ] && cmd_args="--force-override"
-				[ "$r_aft" = "true" ] || [ "$r_aft" = "1" ] && cmd_args="$cmd_args --roll-after"
-				if command -v setsid >/dev/null 2>&1; then
-					setsid /usr/bin/daily_vip_renew.sh $cmd_args </dev/null >/tmp/sms_manual_test.log 2>&1 &
-				else
-					( /usr/bin/daily_vip_renew.sh $cmd_args </dev/null >/tmp/sms_manual_test.log 2>&1 ) &
+				set -- --force
+				[ "$f_ovr" = "true" ] || [ "$f_ovr" = "1" ] && set -- --force-override
+				[ "$r_aft" = "true" ] || [ "$r_aft" = "1" ] && set -- "$@" --roll-after
+				set -- "$@" --expect-pkg "$pkg" --expect-dest "$dest" --expect-iccid "$active"
+				_slog=$(umask 077 && mktemp /tmp/.sms_manual_test.XXXXXX 2>/dev/null || true)
+				if [ -z "$_slog" ] || [ -L "$_slog" ] || [ ! -f "$_slog" ]; then
+					[ -n "$_slog" ] && [ ! -L "$_slog" ] && rm -f "$_slog" 2>/dev/null || true
+					echo '{"status":"error","code":"log_create_failed","message":"Không tạo được tệp nhật ký gửi SMS tạm thời an toàn!"}'
+					exit 0
 				fi
-				get_configured_pair
-				pkg="$CFG_PKG"
-				dest="$CFG_DEST"
+				if [ ! -x /usr/bin/daily_vip_renew.sh ]; then
+					rm -f "$_slog" 2>/dev/null || true
+					echo '{"status":"error","code":"runner_missing","message":"Không tìm thấy hoặc thiếu quyền thực thi /usr/bin/daily_vip_renew.sh!"}'
+					exit 0
+				fi
+				_exec_ack=$(umask 077 && mktemp /tmp/.sms_manual_ack.XXXXXX 2>/dev/null || true)
+				_admit_ack=$(umask 077 && mktemp /tmp/.sms_manual_admit.XXXXXX 2>/dev/null || true)
+				if [ -z "$_exec_ack" ] || [ -L "$_exec_ack" ] || [ ! -f "$_exec_ack" ] || [ -z "$_admit_ack" ] || [ -L "$_admit_ack" ] || [ ! -f "$_admit_ack" ]; then
+					[ -n "$_exec_ack" ] && [ ! -L "$_exec_ack" ] && rm -f "$_exec_ack" 2>/dev/null || true
+					[ -n "$_admit_ack" ] && [ ! -L "$_admit_ack" ] && rm -f "$_admit_ack" 2>/dev/null || true
+					rm -f "$_slog" 2>/dev/null || true
+					echo '{"status":"error","code":"ack_create_failed","message":"Không tạo được tệp đồng bộ khởi chạy gửi SMS!"}'
+					exit 0
+				fi
+				if ! printf 'waiting\n' > "$_admit_ack" 2>/dev/null; then
+					rm -f "$_exec_ack" "$_admit_ack" "$_slog" 2>/dev/null || true
+					echo '{"status":"error","code":"ack_create_failed","message":"Không ghi được trạng thái chờ đồng bộ SMS!"}'
+					exit 0
+				fi
+				if command -v setsid >/dev/null 2>&1; then
+					( { command exec 8>&-; } 2>/dev/null || true; SMS_ADMIT_ACK="$_admit_ack" exec setsid /usr/bin/daily_vip_renew.sh "$@" </dev/null >"$_slog" 2>&1 || { [ -n "$_exec_ack" ] && printf 'exec_failed\n' > "$_exec_ack" 2>/dev/null || true; exit 127; } ) &
+				else
+					( { command exec 8>&-; } 2>/dev/null || true; SMS_ADMIT_ACK="$_admit_ack" exec /usr/bin/daily_vip_renew.sh "$@" </dev/null >"$_slog" 2>&1 || { [ -n "$_exec_ack" ] && printf 'exec_failed\n' > "$_exec_ack" 2>/dev/null || true; exit 127; } ) &
+				fi
+				_spawn_pid=$!
+				_ack_w=0
+				_spawn_bad=0
+				_admit_ok=0
+				while [ "$_ack_w" -lt 30 ]; do
+					if [ -n "$_exec_ack" ] && [ -s "$_exec_ack" ]; then
+						_spawn_bad=1
+						break
+					fi
+					if [ -r "$_admit_ack" ] && [ "$(cat "$_admit_ack" 2>/dev/null)" = "admitted" ]; then
+						_admit_ok=1
+						break
+					fi
+					if ! kill -0 "$_spawn_pid" 2>/dev/null; then
+						if [ -r "$_admit_ack" ] && [ "$(cat "$_admit_ack" 2>/dev/null)" = "admitted" ]; then
+							_admit_ok=1
+						else
+							_spawn_bad=1
+						fi
+						break
+					fi
+					usleep 100000 2>/dev/null || sleep 1
+					_ack_w=$((_ack_w + 1))
+				done
+				_child_rc=0
+				if [ "$_admit_ok" -ne 1 ] && [ "$_spawn_bad" -eq 0 ]; then
+					# Acquire exclusive lock on ACK file before declaring abort so worker cannot send after we report spawn_failed!
+					if (
+						if command -v flock >/dev/null 2>&1; then flock -x 7 2>/dev/null || true; fi
+						if [ -r "$_admit_ack" ] && [ "$(cat "$_admit_ack" 2>/dev/null)" = "admitted" ]; then
+							exit 0
+						fi
+						printf 'aborted\n' > "$_admit_ack" 2>/dev/null || true
+						exit 1
+					) 7<"$_admit_ack"; then
+						_admit_ok=1
+					else
+						kill -TERM "$_spawn_pid" "-$_spawn_pid" 2>/dev/null || true
+						wait "$_spawn_pid" 2>/dev/null || _child_rc=$?
+						_spawn_bad=1
+					fi
+				fi
+				[ -n "$_exec_ack" ] && [ ! -L "$_exec_ack" ] && rm -f "$_exec_ack" 2>/dev/null || true
+				[ -n "$_admit_ack" ] && [ ! -L "$_admit_ack" ] && rm -f "$_admit_ack" 2>/dev/null || true
+				if [ "$_spawn_bad" -eq 1 ] || [ "$_admit_ok" -ne 1 ]; then
+					echo '{"status":"error","code":"spawn_failed","message":"Không thể nhận khóa gia hạn SMS (đang có tiến trình gia hạn khác chạy hoặc khởi chạy thất bại)!"}'
+					exit 0
+				fi
 				json_init
 				json_add_string "status" "success"
+				json_add_string "package" "$pkg"
+				json_add_string "dest" "$dest"
+				json_add_string "config_rev" "$cur_rev"
 				json_add_string "message" "Đã phát lệnh gửi SMS an toàn (${pkg} -> ${dest}) cho SIM ($(mask_iccid "$active")) — giữ nguyên lịch quay số ngày mai!"
 				json_dump
 				;;
@@ -630,20 +1049,71 @@ case "$1" in
 				st_next_time=$(read_snap_kv "$state_snap" NEXT_SEND_HHMMSS)
 				st_prev_time=$(read_snap_kv "$state_snap" PREV_SEND_HHMMSS)
 
-				# Per-(ICCID, ICT date) durable ledger takes precedence for active SIM status
+				# Reconcile per-(ICCID, ICT date) ledger and STATE_FILE by TX_ID (preferring higher phase rank within the same TX_ID so crash between save_state & ledger_upsert never leaves getState stuck pending!)
+				tx_epoch=""
+				tx_id=""
+				tx_manual="0"
+				snap_tx_ic=$(read_snap_kv "$state_snap" LAST_TX_ICCID)
+				snap_tx_id=$(read_snap_kv "$state_snap" LAST_TX_ID)
+				snap_tx_date=$(read_snap_kv "$state_snap" LAST_TX_DATE)
+				snap_tx_ph=$(read_snap_kv "$state_snap" LAST_TX_PHASE)
+				snap_tx_ep=$(read_snap_kv "$state_snap" LAST_TX_EPOCH | tr -cd '0-9')
+				snap_tx_man=$(read_snap_kv "$state_snap" LAST_TX_MANUAL)
+				snap_tx_msg=$(read_snap_kv "$state_snap" LAST_TX_MSG)
 				led_row=$(read_ledger_snap_entry "$ledger_snap" "$today" "$active" || true)
 				if [ -n "$led_row" ]; then
-					tx_date=$(printf '%s' "$led_row" | cut -d'|' -f1)
-					tx_iccid=$(printf '%s' "$led_row" | cut -d'|' -f2)
-					tx_phase=$(printf '%s' "$led_row" | cut -d'|' -f3)
-					tx_msg=$(printf '%s' "$led_row" | cut -d'|' -f8-)
-				else
-					snap_tx_ic=$(read_snap_kv "$state_snap" LAST_TX_ICCID)
+					led_date=$(printf '%s' "$led_row" | cut -d'|' -f1)
+					led_iccid=$(printf '%s' "$led_row" | cut -d'|' -f2)
+					led_phase=$(printf '%s' "$led_row" | cut -d'|' -f3)
+					led_epoch=$(printf '%s' "$led_row" | cut -d'|' -f4 | tr -cd '0-9')
+					led_f7=$(printf '%s' "$led_row" | cut -d'|' -f7)
+					led_tx_id=$(extract_ledger_tx_id "$led_f7")
+					led_msg=$(printf '%s' "$led_row" | cut -d'|' -f8-)
+					use_state=0
 					if [ -n "$active" ] && [ "$snap_tx_ic" = "$active" ]; then
-						tx_date=$(read_snap_kv "$state_snap" LAST_TX_DATE)
+						same_tx=0
+						if [ -n "$snap_tx_id" ] && [ -n "$led_tx_id" ] && [ "$snap_tx_id" = "$led_tx_id" ]; then
+							same_tx=1
+						elif [ -z "$led_tx_id" ] && [ "$snap_tx_date" = "$led_date" ] && [ -n "$led_epoch" ] && [ "$snap_tx_ep" = "$led_epoch" ]; then
+							same_tx=1
+						fi
+						if [ "$same_tx" -eq 1 ]; then
+							r_st=$(tx_phase_rank "$snap_tx_ph")
+							r_ld=$(tx_phase_rank "$led_phase")
+							[ "$r_st" -gt "$r_ld" ] && use_state=1
+						elif { [ "$snap_tx_date" = "$today" ] || [ "${snap_tx_man:-0}" = "1" ]; } && [ "${snap_tx_ep:-0}" -gt "${led_epoch:-0}" ] 2>/dev/null; then
+							use_state=1
+						fi
+					fi
+					if [ "$use_state" -eq 1 ]; then
+						tx_date="$snap_tx_date"
 						tx_iccid="$snap_tx_ic"
-						tx_phase=$(read_snap_kv "$state_snap" LAST_TX_PHASE)
-						tx_msg=$(read_snap_kv "$state_snap" LAST_TX_MSG)
+						tx_phase="$snap_tx_ph"
+						tx_epoch="$snap_tx_ep"
+						tx_id="$snap_tx_id"
+						tx_manual="${snap_tx_man:-0}"
+						tx_msg="$snap_tx_msg"
+					else
+						tx_date="$led_date"
+						tx_iccid="$led_iccid"
+						tx_phase="$led_phase"
+						tx_epoch="$led_epoch"
+						tx_id="$led_tx_id"
+						tx_msg="$led_msg"
+						if [ "$snap_tx_ic" = "$active" ] && { { [ -n "$led_tx_id" ] && [ "$snap_tx_id" = "$led_tx_id" ]; } || { [ -z "$led_tx_id" ] && [ -n "$tx_epoch" ] && [ "$snap_tx_ep" = "$tx_epoch" ]; }; }; then
+							[ -z "$tx_id" ] && tx_id="$snap_tx_id"
+							tx_manual="${snap_tx_man:-0}"
+						fi
+					fi
+				else
+					if [ -n "$active" ] && [ "$snap_tx_ic" = "$active" ]; then
+						tx_date="$snap_tx_date"
+						tx_iccid="$snap_tx_ic"
+						tx_phase="$snap_tx_ph"
+						tx_epoch="$snap_tx_ep"
+						tx_id="$snap_tx_id"
+						tx_manual="${snap_tx_man:-0}"
+						tx_msg="$snap_tx_msg"
 					else
 						tx_date=""
 						tx_iccid=""
@@ -660,7 +1130,7 @@ case "$1" in
 						cb_ready=0
 					elif [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ]; then
 						case "$tx_phase" in
-							submitting|awaiting_confirmation|confirm_submitting|submitted|renewed|uncertain) cb_ready=0 ;;
+							submitting|pkg_armed|awaiting_confirmation|confirm_pending|confirm_submitting|y_armed|submitted|renewed|uncertain|AMBIGUOUS_HOLD) cb_ready=0 ;;
 						esac
 					elif [ -f "$LAST_SENT_FILE" ]; then
 						ls_d=$(cut -d'|' -f1 "$LAST_SENT_FILE" 2>/dev/null | tr -d ' \r\n')
@@ -672,20 +1142,28 @@ case "$1" in
 				fi
 
 				if [ "$allowed" -eq 1 ]; then
-					# Apply the EXACT same dispatcher cutoff min(slot + 300, 05:40:00) regardless of transaction phase and NEVER mutate state from getState
+					# Apply the EXACT same legacy normalization (clamp (20310..20400] -> 20310) & cutoff min(slot + 300, 05:38:30) as worker!
 					slot_valid=0
-					if [ -n "$st_next_ep" ] && [ "$st_next_ep" -gt 0 ] 2>/dev/null && [ -n "$st_next_time" ]; then
-						slot_deadline=$(( st_next_ep + 300 ))
-						if [ -n "$st_next_sec" ] && [ "$st_next_sec" -ge 1200 ] 2>/dev/null && [ "$st_next_sec" -le 20400 ] 2>/dev/null; then
-							slot_win_end=$(( st_next_ep - st_next_sec + 20400 ))
+					eff_next_sec="$st_next_sec"
+					eff_next_ep="$st_next_ep"
+					eff_next_time="$st_next_time"
+					if [ -n "$eff_next_ep" ] && [ "$eff_next_ep" -gt 0 ] 2>/dev/null && [ -n "$eff_next_time" ]; then
+						if [ -n "$eff_next_sec" ] && [ "$eff_next_sec" -gt 20310 ] 2>/dev/null && [ "$eff_next_sec" -le 20400 ] 2>/dev/null; then
+							eff_next_ep=$(( st_next_ep - st_next_sec + 20310 ))
+							eff_next_sec=20310
+							eff_next_time=$(sec_to_hhmmss 20310)
+						fi
+						slot_deadline=$(( eff_next_ep + 300 ))
+						if [ -n "$eff_next_sec" ] && [ "$eff_next_sec" -ge 1200 ] 2>/dev/null && [ "$eff_next_sec" -le 20310 ] 2>/dev/null; then
+							slot_win_end=$(( eff_next_ep - eff_next_sec + 20310 ))
 							[ "$slot_win_end" -lt "$slot_deadline" ] && slot_deadline="$slot_win_end"
 						fi
 						[ "$now_srv" -le "$slot_deadline" ] 2>/dev/null && slot_valid=1
 					fi
 					if [ "$slot_valid" -eq 1 ]; then
-						TARGET_EPOCH="$st_next_ep"
+						TARGET_EPOCH="$eff_next_ep"
 						TARGET_DATE="${st_next_date:-$today}"
-						display_sched="$st_next_time"
+						display_sched="$eff_next_time"
 					else
 						TARGET_EPOCH=0
 						TARGET_DATE=""
@@ -709,10 +1187,74 @@ case "$1" in
 				last_resp=""
 				[ -f /tmp/sms_last_response.txt ] && last_resp=$(cat /tmp/sms_last_response.txt 2>/dev/null | tr '\r\n' '  ' | sed 's/^[ \t]*//;s/[ \t]*$//')
 				low_bal=0; grep -q "1" /tmp/sms_insufficient_funds 2>/dev/null && low_bal=1
-				ren_ok=0
-				if [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ] && { [ "$tx_phase" = "renewed" ] || [ "$tx_phase" = "submitted" ]; }; then
-					ren_ok=1
+				# Keep circuit_breaker_ready keyed by $today, while selecting radio recovery result by displayed transaction identity (supports completed manual recovery across midnight!)
+				sms_sub=0
+				if [ "$tx_iccid" = "$active" ] && { [ "$tx_phase" = "renewed" ] || [ "$tx_phase" = "submitted" ]; } && { [ "$tx_date" = "$today" ] || [ "$tx_manual" = "1" ]; }; then
+					sms_sub=1
 				fi
+				p3_cfun_ok=0; p3_ip_rec=0; p3_ip_chg=0; p3_rad_st=""; p3_new_ip=""; p3_matched=0
+				st_rec_stg=$(read_snap_kv "$state_snap" RADIO_REC_STAGE)
+				st_rec_ic=$(read_snap_kv "$state_snap" RADIO_REC_ICCID)
+				st_rec_if=$(read_snap_kv "$state_snap" RADIO_REC_IFACE)
+				active_rec_stg=""
+				if [ -n "$st_rec_stg" ] && { [ -z "$st_rec_ic" ] || [ "$st_rec_ic" = "$active" ]; }; then
+					active_rec_stg="$st_rec_stg"
+				fi
+				if [ "$sms_sub" -eq 1 ]; then
+					p3_rad_st="pending"
+					case "$active_rec_stg" in
+						pre_cfun4|down_done|cfun4_pending|cfun4_ack|cfun1_pending|up_pending|AMBIGUOUS_RESTORED)
+							# Active Phase 3 radio/WWAN recovery obligation (including cfun1_pending): never report completed until journal clears!
+							p3_rad_st="$active_rec_stg"
+							[ "$active_rec_stg" = "up_pending" ] && p3_cfun_ok=1
+							p3_matched=1
+							;;
+					esac
+					if [ "$p3_matched" -eq 0 ] && [ -r /tmp/last_renew_success.json ]; then
+						_p3_snap=$(cat /tmp/last_renew_success.json 2>/dev/null || true)
+						p3_iccid=$(printf '%s' "$_p3_snap" | jsonfilter -e '@.iccid' 2>/dev/null || true)
+						p3_ep=$(printf '%s' "$_p3_snap" | jsonfilter -e '@.tx_epoch' 2>/dev/null | tr -cd '0-9')
+						p3_txid=$(printf '%s' "$_p3_snap" | jsonfilter -e '@.tx_id' 2>/dev/null || true)
+						if [ -n "$p3_iccid" ] && [ "$p3_iccid" = "$active" ] && \
+						   { [ -z "$tx_epoch" ] || [ -z "$p3_ep" ] || [ "$p3_ep" = "$tx_epoch" ]; } && \
+						   { [ -z "$tx_id" ] || [ -z "$p3_txid" ] || [ "$p3_txid" = "$tx_id" ]; }; then
+							p3_matched=1
+							[ "$(printf '%s' "$_p3_snap" | jsonfilter -e '@.cfun_ok' 2>/dev/null)" = "true" ] && p3_cfun_ok=1
+							[ "$(printf '%s' "$_p3_snap" | jsonfilter -e '@.ip_recovered' 2>/dev/null)" = "true" ] && p3_ip_rec=1
+							[ "$(printf '%s' "$_p3_snap" | jsonfilter -e '@.ip_changed' 2>/dev/null)" = "true" ] && p3_ip_chg=1
+							p3_rad_st=$(printf '%s' "$_p3_snap" | jsonfilter -e '@.radio_status' 2>/dev/null || echo "pending")
+							[ -z "$p3_rad_st" ] && p3_rad_st="pending"
+							p3_new_ip=$(printf '%s' "$_p3_snap" | jsonfilter -e '@.new_ip' 2>/dev/null || true)
+						fi
+					fi
+					# Reboot-safe fallback: read persisted LAST_RADIO_* from durable STATE_FILE when /tmp/last_renew_success.json was cleared!
+					if [ "$p3_matched" -eq 0 ]; then
+						sr_ic=$(read_snap_kv "$state_snap" LAST_RADIO_ICCID)
+						sr_tid=$(read_snap_kv "$state_snap" LAST_RADIO_TX_ID)
+						sr_ep=$(read_snap_kv "$state_snap" LAST_RADIO_EPOCH | tr -cd '0-9')
+						sr_st=$(read_snap_kv "$state_snap" LAST_RADIO_STATUS)
+						if [ -n "$sr_st" ] && [ "$sr_ic" = "$active" ] && \
+						   { [ -z "$tx_id" ] || [ -z "$sr_tid" ] || [ "$sr_tid" = "$tx_id" ]; } && \
+						   { [ -z "$tx_epoch" ] || [ -z "$sr_ep" ] || [ "$sr_ep" = "$tx_epoch" ]; }; then
+							p3_rad_st="$sr_st"
+							[ "$(read_snap_kv "$state_snap" LAST_RADIO_CFUN_OK)" = "1" ] && p3_cfun_ok=1
+							[ "$(read_snap_kv "$state_snap" LAST_RADIO_IP_REC)" = "1" ] && p3_ip_rec=1
+							[ "$(read_snap_kv "$state_snap" LAST_RADIO_IP_CHG)" = "1" ] && p3_ip_chg=1
+							p3_new_ip=$(read_snap_kv "$state_snap" LAST_RADIO_NEW_IP)
+						fi
+					fi
+				elif [ -n "$active_rec_stg" ]; then
+					p3_rad_st="$active_rec_stg"
+				fi
+				# Report full recovery honestly: require SMS submitted AND matching radio result confirmed recovered/waiting_ip!
+				ren_ok=0
+				if [ "$sms_sub" -eq 1 ]; then
+					case "$p3_rad_st" in
+						recovered|waiting_ip) ren_ok=1 ;;
+						*) ren_ok=0 ;;
+					esac
+				fi
+				cfg_rev=$(printf '%s|%s' "$pkg" "$dest" | sha256sum 2>/dev/null | awk '{print substr($1,1,12)}')
 				log_tail=$(tail -n 6 /tmp/daily_vip_renew.log 2>/dev/null || tail -n 6 /tmp/daily_auto_renew.log 2>/dev/null || echo "")
 
 				json_init
@@ -741,12 +1283,20 @@ case "$1" in
 				json_add_string "tx_date" "$tx_date"
 				json_add_string "sms_package" "$pkg"
 				json_add_string "sms_recipient" "$dest"
+				json_add_string "config_rev" "$cfg_rev"
 				json_add_string "sms_confirm" "Y (Gửi trực tiếp sau 4s → bật tắt máy bay lấy IP sau 10s, hỗ trợ Multi-SIM)"
 				json_add_boolean "circuit_breaker_ready" "$cb_ready"
 				json_add_string "today" "$today"
 				json_add_string "last_sms_response" "$last_resp"
 				json_add_string "last_renew_log" "$log_tail"
 				json_add_boolean "is_low_balance" "$low_bal"
+				json_add_boolean "sms_submitted" "$sms_sub"
+				json_add_boolean "cfun_ok" "$p3_cfun_ok"
+				json_add_boolean "ip_recovered" "$p3_ip_rec"
+				json_add_boolean "ip_changed" "$p3_ip_chg"
+				json_add_string "radio_status" "$p3_rad_st"
+				json_add_string "radio_recovery_stage" "$active_rec_stg"
+				json_add_string "new_ip" "$p3_new_ip"
 				json_add_boolean "is_renew_success" "$ren_ok"
 				json_dump
 				;;

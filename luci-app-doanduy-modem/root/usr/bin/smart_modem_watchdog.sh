@@ -12,6 +12,49 @@
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export TZ='ICT-7'
 
+for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+    [ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
+done
+
+wd_write_tmp_safe() {
+    local dst="$1" val="$2" dir="" tmp="" i=0
+    dir=$(dirname "$dst")
+    mkdir -p "$dir" 2>/dev/null || return 1
+    if command -v mktemp >/dev/null 2>&1; then
+        tmp=$(umask 077 && mktemp "${dir}/.${dst##*/}.tmp.XXXXXX" 2>/dev/null || true)
+    fi
+    if [ -z "$tmp" ] || [ -L "$tmp" ] || [ ! -f "$tmp" ]; then
+        [ -n "$tmp" ] && [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+        tmp=""
+        while [ "$i" -lt 8 ]; do
+            i=$((i + 1))
+            tmp="${dir}/.${dst##*/}.tmp.$$.${i}"
+            if ( umask 077; set -C; : > "$tmp" ) 2>/dev/null && [ ! -L "$tmp" ] && [ -f "$tmp" ]; then
+                break
+            fi
+            [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+            tmp=""
+        done
+    fi
+    [ -n "$tmp" ] && [ ! -L "$tmp" ] && [ -f "$tmp" ] || return 1
+    printf '%s\n' "$val" > "$tmp" 2>/dev/null && mv -f "$tmp" "$dst" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+}
+
+wd_read_meta_kv() {
+    local mf="$1" key="$2" fuid="" myuid=""
+    [ -n "$mf" ] && [ -n "$key" ] || return 0
+    [ -f "$mf" ] && [ ! -L "$mf" ] && [ -r "$mf" ] || return 0
+    if command -v stat >/dev/null 2>&1; then
+        fuid=$(stat -c '%u' "$mf" 2>/dev/null || true)
+        myuid=$(id -u 2>/dev/null || echo 0)
+        case "$fuid" in ''|*[!0-9]*) return 0 ;; esac
+        [ "$fuid" = "0" ] || [ "$fuid" = "$myuid" ] || return 0
+    fi
+    awk -F= -v k="$key" '$1==k{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$mf" 2>/dev/null
+}
+
 has_physical_modem_present() {
     local n d drv u vid
     for d in /dev/wwan* /dev/mhi_* /dev/ttyFMI* /dev/cdc-wdm* /dev/qcqmi* /dev/ttyUSB* /dev/ttyACM*; do
@@ -48,15 +91,43 @@ echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null
 for p in /sys/bus/usb/devices/*/power/control; do [ -f "$p" ] && echo on > "$p" 2>/dev/null; done
 
 MY_PID=$$
-PID_FILE="/tmp/smart_modem_watchdog.pid"
+WD_RUN_DIR="${WD_RUN_DIR:-/var/run/doanduy}"
+mkdir -p "$WD_RUN_DIR" 2>/dev/null && chmod 700 "$WD_RUN_DIR" 2>/dev/null || true
+PID_FILE="${WD_RUN_DIR}/smart_modem_watchdog.pid"
 LOCK_FILE="/var/lock/smart_modem_watchdog.lock"
-LOG_FILE="/tmp/smart_modem_watchdog.log"
+LOG_FILE="${WD_RUN_DIR}/smart_watchdog.log"
 
 rotate_log_if_needed() {
+    [ -L "$LOG_FILE" ] && { rm -f "$LOG_FILE" 2>/dev/null || return 0; }
     [ ! -f "$LOG_FILE" ] && return 0
     local f_size=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)
     if [ "$f_size" -gt 51200 ]; then
-        tail -n 100 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE" 2>/dev/null
+        local _ldir="" _lbase="" _ltmp="" _i=0
+        _ldir=$(dirname "$LOG_FILE")
+        _lbase="${LOG_FILE##*/}"
+        if command -v mktemp >/dev/null 2>&1; then
+            _ltmp=$(umask 077 && mktemp "${_ldir}/.${_lbase}.tmp.XXXXXX" 2>/dev/null || true)
+        fi
+        if [ -z "$_ltmp" ] || [ -L "$_ltmp" ] || [ ! -f "$_ltmp" ]; then
+            [ -n "$_ltmp" ] && [ ! -L "$_ltmp" ] && rm -f "$_ltmp" 2>/dev/null || true
+            _ltmp=""
+            while [ "$_i" -lt 8 ]; do
+                _i=$((_i + 1))
+                _ltmp="${_ldir}/.${_lbase}.tmp.$$.${_i}"
+                if ( umask 077; set -C; : > "$_ltmp" ) 2>/dev/null && [ ! -L "$_ltmp" ] && [ -f "$_ltmp" ]; then
+                    break
+                fi
+                [ ! -L "$_ltmp" ] && rm -f "$_ltmp" 2>/dev/null || true
+                _ltmp=""
+            done
+        fi
+        if [ -n "$_ltmp" ] && [ ! -L "$_ltmp" ] && [ -f "$_ltmp" ]; then
+            if tail -n 100 "$LOG_FILE" > "$_ltmp" 2>/dev/null && chmod 600 "$_ltmp" 2>/dev/null && mv -f "$_ltmp" "$LOG_FILE" 2>/dev/null; then
+                :
+            else
+                rm -f "$_ltmp" 2>/dev/null || true
+            fi
+        fi
     fi
 }
 
@@ -77,10 +148,62 @@ clean_stale_lock() {
 }
 
 get_at_port() {
-    local p="" cand="" META_AT_PORT="" resp="" tier=""
-    [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
-    for cand in "$META_AT_PORT" "$(cat /tmp/master_sms_port 2>/dev/null)" "$(cat /tmp/custom_at_port 2>/dev/null)"; do
+    local p="" cand="" META_AT_PORT="" etc_p="" resp="" tier="" _mp_rc=2 _etc_ok=0 _etc_rp="" _etc_up="" _etc_vid="" _etc_pid="" _etc_ifn=""
+    # P2-07: /etc/custom_at_port is the single canonical source of truth; ALWAYS validate BEFORE rebuilding /tmp mirrors!
+    etc_p=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
+    if [ -n "$etc_p" ]; then
+        case "$etc_p" in
+            *..*) ;;
+            /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*|/dev/ttyFMI[0-9]*|/dev/wwan*at*|/dev/mhi_DUN*)
+                if [ -c "$etc_p" ]; then
+                    _etc_ok=1
+                    _etc_rp=$(readlink -f "/sys/class/tty/${etc_p##*/}/device" 2>/dev/null || true)
+                    if [ -n "$_etc_rp" ]; then
+                        _etc_up="$_etc_rp"
+                        while [ -n "$_etc_up" ] && [ "$_etc_up" != "/" ] && [ "$_etc_up" != "/sys" ]; do
+                            if [ -r "${_etc_up}/idVendor" ] && [ -r "${_etc_up}/idProduct" ]; then
+                                _etc_vid=$(tr 'A-F' 'a-f' < "${_etc_up}/idVendor" 2>/dev/null || true)
+                                _etc_pid=$(tr 'A-F' 'a-f' < "${_etc_up}/idProduct" 2>/dev/null || true)
+                                break
+                            fi
+                            _etc_up="${_etc_up%/*}"
+                        done
+                    fi
+                    if [ "${_etc_vid}:${_etc_pid}" = "0e8d:7127" ]; then
+                        _etc_ifn=$(cat "${_etc_rp}/bInterfaceNumber" 2>/dev/null || cat "${_etc_rp}/../bInterfaceNumber" 2>/dev/null || true)
+                        case "$_etc_ifn" in 06|03) ;; *) _etc_ok=0 ;; esac
+                    fi
+                    if [ "$_etc_ok" -eq 1 ] && [ -x /usr/bin/doanduy-modem-port ]; then
+                        _mp_rc=0
+                        p=$(/usr/bin/doanduy-modem-port at 2>/dev/null) || _mp_rc=$?
+                        if [ "$_mp_rc" -eq 0 ]; then
+                            [ "$p" = "$etc_p" ] || _etc_ok=0
+                        elif [ "$_mp_rc" -ne 2 ]; then
+                            _etc_ok=0
+                        fi
+                    fi
+                    if [ "$_etc_ok" -eq 1 ]; then
+                        resp=$(wd_at_cmd "$etc_p" "ATI" 2)
+                        if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat|OK' \
+                           && ! printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR'; then
+                            wd_write_tmp_safe /tmp/custom_at_port "$etc_p" 2>/dev/null || true
+                            wd_write_tmp_safe /tmp/master_sms_port "$etc_p" 2>/dev/null || true
+                            echo "$etc_p"
+                            return 0
+                        fi
+                    fi
+                fi
+                ;;
+        esac
+        return 1
+    fi
+    META_AT_PORT=$(wd_read_meta_kv /tmp/duydoan5g_modem_meta META_AT_PORT)
+    for cand in "$META_AT_PORT" "$(tr -d '\r\n' < /tmp/master_sms_port 2>/dev/null || true)" "$(tr -d '\r\n' < /tmp/custom_at_port 2>/dev/null || true)"; do
         [ -n "$cand" ] && [ -c "$cand" ] || continue
+        if [ -x /usr/bin/doanduy-modem-port ] && ! /usr/bin/doanduy-modem-port validate-at "$cand" 2>/dev/null; then
+            _mp_rc=0; /usr/bin/doanduy-modem-port at >/dev/null 2>&1 || _mp_rc=$?
+            [ "$_mp_rc" -ne 2 ] && continue
+        fi
         resp=$(wd_at_cmd "$cand" "ATI" 2)
         if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat' \
            && ! printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR'; then
@@ -92,15 +215,16 @@ get_at_port() {
         for cand in /dev/wwan0at0 /dev/wwan1at0 /dev/mhi_DUN /dev/mhi_DUN0 /dev/ttyFMI0 /dev/ttyFMI1 /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* \
                     /dev/ttyUSB3 /dev/ttyUSB2 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
             [ -c "$cand" ] || continue
+            case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
             resp=$(wd_at_cmd "$cand" "ATI" 2)
             printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR' && continue
             if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat'; then
-                echo "$cand" > /tmp/master_sms_port 2>/dev/null || true
+                wd_write_tmp_safe /tmp/master_sms_port "$cand" 2>/dev/null || true
                 echo "$cand"
                 return 0
             fi
             if [ "$tier" = "ok" ] && printf '%s' "$resp" | grep -q 'OK'; then
-                echo "$cand" > /tmp/master_sms_port 2>/dev/null || true
+                wd_write_tmp_safe /tmp/master_sms_port "$cand" 2>/dev/null || true
                 echo "$cand"
                 return 0
             fi
@@ -133,7 +257,20 @@ is_quectel_modem() {
         [ "$META_VENDOR" = "quectel" ] || [ "$META_USB_VID" = "2c7c" ] && return 0
         return 1
     fi
-    [ -f /tmp/duydoan5g_modem_meta ] && . /tmp/duydoan5g_modem_meta 2>/dev/null
+    if [ -f /tmp/duydoan5g_modem_meta ] && [ ! -L /tmp/duydoan5g_modem_meta ] && [ -r /tmp/duydoan5g_modem_meta ]; then
+        local _m_uid="" _my_uid=""
+        if command -v stat >/dev/null 2>&1; then
+            _m_uid=$(stat -c '%u' /tmp/duydoan5g_modem_meta 2>/dev/null || true)
+            _my_uid=$(id -u 2>/dev/null || echo 0)
+            if [ "$_m_uid" = "0" ] || [ "$_m_uid" = "$_my_uid" ]; then
+                META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+                META_USB_VID=$(awk -F= '$1=="META_USB_VID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+            fi
+        else
+            META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+            META_USB_VID=$(awk -F= '$1=="META_USB_VID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' /tmp/duydoan5g_modem_meta 2>/dev/null)
+        fi
+    fi
     [ "$META_VENDOR" = "quectel" ] || [ "$META_USB_VID" = "2c7c" ] && return 0
     [ -n "$META_VENDOR" ] && [ "$META_VENDOR" != "quectel" ] && return 1
     local m_type
@@ -141,84 +278,161 @@ is_quectel_modem() {
     echo "$m_type" | grep -iqE "quectel|2c7c:"
 }
 
+wd_renew_tty_lease_busy() {
+    local port="${1:-}" base="" ldir="" tlk="" rlk="" rgrace=""
+    wd_sms_renew_busy && return 0
+    for ldir in "${WWAN_LOCK_DIR:-}" "${WD_LOCK_DIR:-}" "/var/lock"; do
+        [ -n "$ldir" ] || continue
+        rgrace="${ldir}/doanduy_sms_renew.grace_until"
+        if [ -r "$rgrace" ]; then
+            local _gu="" _ne=""
+            _gu=$(tr -cd '0-9' < "$rgrace" 2>/dev/null)
+            _ne=$(date +%s 2>/dev/null || echo 0)
+            [ -n "$_gu" ] && [ "$_gu" -gt "$_ne" ] 2>/dev/null && return 0
+        fi
+        rlk="${ldir}/doanduy_sms_renew.lock"
+        if [ -e "$rlk" ] && command -v flock >/dev/null 2>&1; then
+            if ! ( { command exec 8>&-; } 2>/dev/null || true; flock -s -n 6 2>/dev/null ) 6>>"$rlk"; then
+                return 0
+            fi
+        fi
+        if [ -n "$port" ]; then
+            base=$(basename "$port" 2>/dev/null || true)
+            if [ -n "$base" ]; then
+                tlk="${ldir}/doanduy_tty_$(printf '%s' "$base" | tr -cd 'A-Za-z0-9._-').lock"
+                if [ -e "$tlk" ] && command -v flock >/dev/null 2>&1; then
+                    if ! ( { command exec 8>&-; } 2>/dev/null || true; flock -x -n 6 2>/dev/null ) 6>>"$tlk"; then
+                        return 0
+                    fi
+                fi
+            fi
+        fi
+    done
+    return 1
+}
+
+wd_lease_sh_exec='
+_p="$1"; _b=$(basename "$_p" 2>/dev/null | tr -cd "A-Za-z0-9._-"); shift
+_ldir="${WWAN_LOCK_DIR:-${WD_LOCK_DIR:-/var/lock}}"
+mkdir -p "$_ldir" 2>/dev/null || exit 75
+if [ "${_DOANDUY_RENEW_OWNER:-0}" != "1" ]; then
+    if command -v flock >/dev/null 2>&1; then
+        { command exec 6>>"${_ldir}/doanduy_sms_renew.lock"; } 2>/dev/null || exit 75
+        flock -s -n 6 2>/dev/null || exit 75
+    elif [ -e "${_ldir}/doanduy_sms_renew.lock" ]; then
+        exit 75
+    fi
+    if [ -r "${_ldir}/doanduy_sms_renew.grace_until" ]; then
+        _gu=$(tr -cd "0-9" < "${_ldir}/doanduy_sms_renew.grace_until" 2>/dev/null || true)
+        _ne=$(date +%s 2>/dev/null || echo 0)
+        [ -n "$_gu" ] && [ "$_gu" -gt "$_ne" ] 2>/dev/null && exit 75
+    fi
+fi
+if [ -n "$_b" ] && [ "${_DOANDUY_TTY_LEASE_OWNED:-}" != "$_b" ]; then
+    if command -v flock >/dev/null 2>&1; then
+        { command exec 7>>"${_ldir}/doanduy_tty_${_b}.lock"; } 2>/dev/null || exit 75
+        flock -s -n 7 2>/dev/null || exit 75
+    elif [ -e "${_ldir}/doanduy_tty_${_b}.lock" ]; then
+        exit 75
+    fi
+fi
+exec "$@"
+'
+
 wd_at_cmd() {
-    local port="$1" cmd="$2" t="${3:-3}" expect_sysfs="${4:-}" out="" to_pfx="" rc=1
+    local port="$1" cmd="$2" t="${3:-3}" expect_sysfs="${4:-}" out="" to_pfx="" rc=1 t_ms=3000
     [ -c "$port" ] && [ -n "$cmd" ] || return 1
-    command -v timeout >/dev/null 2>&1 && to_pfx="timeout $t"
-    if [ -n "$expect_sysfs" ]; then
-        # Require opened-FD kernel major:minor verification inside read_pcie_sms.lua under AT lock
-        [ -x /usr/bin/read_pcie_sms.lua ] || return 1
-        if command -v modem_lock_run >/dev/null 2>&1 && [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
+    case "$t" in ''|*[!0-9]*) t=3 ;; esac
+    t_ms=$(( t * 1000 ))
+    [ "$t_ms" -lt 1000 ] && t_ms=1000
+    [ "$t_ms" -gt 15000 ] && t_ms=15000
+    command -v timeout >/dev/null 2>&1 && to_pfx="timeout $(( t + 1 ))"
+    # When caller ALREADY holds canonical AT lock FD 9 (_MODEM_AT_LOCKED=1), invoke read_pcie_sms.lua directly with --at-timeout
+    # (KEEPING FD 9 solely on the leaf I/O process, NEVER closing FD 9 and NEVER spawning a BusyBox timeout monitor!).
+    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        if [ -x /usr/bin/read_pcie_sms.lua ]; then
+            set -- -p "$port" --at-timeout "$t_ms"
+            [ -n "$expect_sysfs" ] && set -- "$@" --expect-sysfs "$expect_sysfs"
+            set -- "$@" --at "$cmd"
             rc=0
-            out=$(modem_lock_run $to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$expect_sysfs" --at "$cmd" 2>/dev/null) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+            [ -n "$out" ] && printf '%s\n' "$out"
+            return "$rc"
+        fi
+        [ -n "$expect_sysfs" ] && return 1
+        wd_renew_tty_lease_busy "$port" && return 75
+        if command -v sms_tool >/dev/null 2>&1; then
+            rc=0
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec sh -c "$wd_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+            [ "$rc" -eq 75 ] && return 75
+            [ -n "$out" ] && printf '%s\n' "$out"
+            return "$rc"
+        fi
+        return 1
+    fi
+    # Standalone single-command AT call: close FDs 4..9 BEFORE timeout, and let modem_lock_run acquire FD 9 inside the exec'd leaf!
+    if [ -n "$expect_sysfs" ]; then
+        [ -x /usr/bin/read_pcie_sms.lua ] || return 1
+        if command -v modem_lock_run >/dev/null 2>&1; then
+            rc=0
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 2>/dev/null ) || rc=$?
         else
             rc=0
-            out=$($to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$expect_sysfs" --at "$cmd" 2>/dev/null) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x 9 2>/dev/null || true; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
         fi
         [ -n "$out" ] && printf '%s\n' "$out"
         return "$rc"
     fi
     case "$port" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-            if command -v modem_lock_run >/dev/null 2>&1 && [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
-                if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    rc=0
-                    out=$(modem_lock_run $to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null) || rc=$?
-                    [ -n "$out" ] && printf '%s\n' "$out"
-                    return "$rc"
-                fi
-                return 1
+            [ -x /usr/bin/read_pcie_sms.lua ] || return 1
+            if command -v modem_lock_run >/dev/null 2>&1; then
+                rc=0
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
             else
-                (
-                    [ "${_MODEM_AT_LOCKED:-0}" = "1" ] || flock -x 9 2>/dev/null || true
-                    if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                        rc=0
-                        out=$($to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null) || rc=$?
-                        [ -n "$out" ] && printf '%s\n' "$out"
-                        exit "$rc"
-                    fi
-                    exit 1
-                ) 9>/var/lock/modem_at.lock
-                return $?
+                rc=0
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x 9 2>/dev/null || true; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
             fi
+            [ -n "$out" ] && printf '%s\n' "$out"
+            return "$rc"
             ;;
         *)
-            if command -v modem_lock_run >/dev/null 2>&1 && [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
+            if command -v modem_lock_run >/dev/null 2>&1; then
+                if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                    rc=0
+                    out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
+                    if [ "$rc" -eq 0 ] || [ -n "$out" ]; then
+                        [ -n "$out" ] && printf '%s\n' "$out"
+                        return "$rc"
+                    fi
+                    [ "$rc" -eq 75 ] && return 75
+                fi
+                wd_renew_tty_lease_busy "$port" && return 75
                 if command -v sms_tool >/dev/null 2>&1; then
-                    out=$(modem_lock_run $to_pfx sms_tool -d "$port" at "$cmd" 2>/dev/null)
+                    rc=0
+                    if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                        out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+                    else
+                        out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run sh -c 'printf "\033\r" > "$1" 2>/dev/null || true; exec sms_tool -d "$1" at "$2"' _ "$port" "$cmd" ) 2>/dev/null ) || rc=$?
+                    fi
+                    [ "$rc" -eq 75 ] && return 75
                     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
                 fi
                 if command -v atinout >/dev/null 2>&1; then
-                    out=$(printf '%s\r\n' "$cmd" | modem_lock_run $to_pfx atinout - "$port" - 2>/dev/null)
+                    rc=0
+                    out=$(printf '\033\r\n%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
+                    [ "$rc" -eq 75 ] && return 75
                     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
                 fi
-                if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    rc=0
-                    out=$(modem_lock_run $to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null) || rc=$?
-                    [ -n "$out" ] && printf '%s\n' "$out"
-                    return "$rc"
-                fi
-            else
-                (
-                    [ "${_MODEM_AT_LOCKED:-0}" = "1" ] || flock -x 9 2>/dev/null || true
-                    if command -v sms_tool >/dev/null 2>&1; then
-                        out=$($to_pfx sms_tool -d "$port" at "$cmd" 2>/dev/null)
-                        [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
-                    fi
-                    if command -v atinout >/dev/null 2>&1; then
-                        out=$(printf '%s\r\n' "$cmd" | $to_pfx atinout - "$port" - 2>/dev/null)
-                        [ -n "$out" ] && { printf '%s\n' "$out"; exit 0; }
-                    fi
-                    if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                        rc=0
-                        out=$($to_pfx /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null) || rc=$?
-                        [ -n "$out" ] && printf '%s\n' "$out"
-                        exit "$rc"
-                    fi
-                    exit 1
-                ) 9>/var/lock/modem_at.lock
-                return $?
+                return 1
             fi
+            if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                rc=0
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x 9 2>/dev/null || true; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+                [ -n "$out" ] && printf '%s\n' "$out"
+                return "$rc"
+            fi
+            wd_renew_tty_lease_busy "$port" && return 75
             return 1
             ;;
     esac
@@ -301,6 +515,24 @@ discover_watchdog_ifaces() {
     printf '%s\n' "$ifaces"
 }
 
+discover_journaled_ifaces() {
+    local f="" _if="" _out=""
+    for f in "${WD_T3_DIR:-/etc/config}"/doanduy_wd_t3_*.state; do
+        [ -r "$f" ] || continue
+        _if=$(wd_t3_kv "$f" IFACE 2>/dev/null || true)
+        if [ -z "$_if" ]; then
+            _if="${f##*/doanduy_wd_t3_}"
+            _if="${_if%.state}"
+        fi
+        case "$_if" in ''|*[!A-Za-z0-9_.-]*) continue ;; esac
+        case " $_out " in
+            *" $_if "*) ;;
+            *) _out="${_out:+$_out }$_if" ;;
+        esac
+    done
+    printf '%s\n' "$_out"
+}
+
 get_smart_device() {
     local iface="${1:-$(get_smart_iface)}" dev
     dev=$(ubus call "network.interface.$iface" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
@@ -327,6 +559,16 @@ record_probe_state() {
     WATCHDOG_PROBE_DEVICE=$dev
 }
 
+get_pdp_type_str() {
+    local pdpt
+    pdpt=$(uci -q get network."$1".pdptype 2>/dev/null || true)
+    case "$pdpt" in
+        ip|ipv4) echo "IP" ;;
+        ipv6) echo "IPV6" ;;
+        *) echo "IPV4V6" ;;
+    esac
+}
+
 check_internet_status() {
     local iface="${1:-$(get_smart_iface)}" dev status family address code targets target captive=0
     status=$(ubus call "network.interface.$iface" status 2>/dev/null) || status=''
@@ -338,26 +580,82 @@ check_internet_status() {
         return 1
     fi
 
-    for family in 4 6; do
-        address=$(ip "-$family" addr show dev "$dev" scope global 2>/dev/null)
-        [ -n "$address" ] || continue
-        case "$family" in
-            4) targets='1.1.1.1 9.9.9.9' ;;
-            6) targets='2606:4700:4700::1111 2620:fe::fe' ;;
-        esac
-        code=$(curl --interface "$dev" "-$family" -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+    local pdp_req v4_addr v6_addr v4_ok=0 v6_ok=0 v4_cap=0 v6_cap=0
+    pdp_req=$(get_pdp_type_str "$iface")
+    v4_addr=$(ip -4 addr show dev "$dev" scope global 2>/dev/null)
+    v6_addr=$(ip -6 addr show dev "$dev" scope global 2>/dev/null)
+
+    # Probe IPv4 and IPv6 independently so surviving IPv6 NEVER masks an IPv4 outage on dual-stack!
+    if [ -n "$v4_addr" ]; then
+        code=$(curl --interface "$dev" -4 -sS --max-time 3 -o /dev/null -w '%{http_code}' \
             http://connectivitycheck.gstatic.com/generate_204 2>/dev/null) || code=''
         case "$code" in
-            204) record_probe_state "online_ipv$family" "$iface" "$dev"; return 0 ;;
-            200|301|302|303|307|308|511) captive=1; continue ;;
+            204) v4_ok=2 ;;
+            200|301|302|303|307|308|511) v4_cap=1; captive=1 ;;
+            *)
+                for target in 1.1.1.1 9.9.9.9; do
+                    if ping -4 -I "$dev" -c 1 -W 1 "$target" >/dev/null 2>&1; then
+                        v4_ok=1
+                        break
+                    fi
+                done
+                ;;
         esac
-        for target in $targets; do
-            if ping "-$family" -I "$dev" -c 1 -W 1 "$target" >/dev/null 2>&1; then
-                record_probe_state "reachable_ipv${family}_http_unverified" "$iface" "$dev"
-                return 0
+    fi
+
+    if [ -n "$v6_addr" ] && [ "$pdp_req" != "IP" ]; then
+        code=$(curl --interface "$dev" -6 -sS --max-time 3 -o /dev/null -w '%{http_code}' \
+            http://connectivitycheck.gstatic.com/generate_204 2>/dev/null) || code=''
+        case "$code" in
+            204) v6_ok=2 ;;
+            200|301|302|303|307|308|511) v6_cap=1; captive=1 ;;
+            *)
+                for target in 2606:4700:4700::1111 2620:fe::fe; do
+                    if ping -6 -I "$dev" -c 1 -W 1 "$target" >/dev/null 2>&1; then
+                        v6_ok=1
+                        break
+                    fi
+                done
+                ;;
+        esac
+    fi
+
+    # Require BOTH previously established families on dual-stack so neither IPv4 nor IPv6 masks an outage of the other!
+    if [ "$pdp_req" = "IPV6" ]; then
+        if [ "$v6_ok" -eq 2 ]; then record_probe_state "online_ipv6" "$iface" "$dev"; return 0; fi
+        if [ "$v6_ok" -eq 1 ]; then record_probe_state "reachable_ipv6_http_unverified" "$iface" "$dev"; return 0; fi
+    else
+        local _lsf="/tmp/doanduy-lease-reset-${iface}.state"
+        local _had_v4=0 _had_v6=0
+        [ -r "$_lsf" ] && grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _had_v4=1
+        [ -r "$_lsf" ] && grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _had_v6=1
+        if [ "$v4_ok" -gt 0 ]; then
+            if [ "$pdp_req" != "IP" ]; then
+                if [ -n "$v6_addr" ] && [ "$v6_ok" -eq 0 ] && [ "$v6_cap" -eq 0 ]; then
+                    record_probe_state "ipv6_offline_ipv4_ok" "$iface" "$dev"
+                    return 1
+                elif [ -z "$v6_addr" ] && [ "$_had_v6" -eq 1 ]; then
+                    record_probe_state "ipv6_lost_ipv4_ok" "$iface" "$dev"
+                    return 1
+                fi
             fi
-        done
-    done
+            if [ "$v4_ok" -eq 2 ]; then record_probe_state "online_ipv4" "$iface" "$dev"; return 0; fi
+            record_probe_state "reachable_ipv4_http_unverified" "$iface" "$dev"; return 0
+        fi
+        if [ -n "$v4_addr" ] && [ "$v4_ok" -eq 0 ] && [ "$v4_cap" -eq 0 ]; then
+            if [ "$v6_ok" -gt 0 ]; then
+                record_probe_state "ipv4_offline_ipv6_ok" "$iface" "$dev"
+                return 1
+            fi
+        elif [ -z "$v4_addr" ] && [ "$v6_ok" -gt 0 ]; then
+            if [ "$_had_v4" -eq 1 ]; then
+                record_probe_state "ipv4_lost_ipv6_ok" "$iface" "$dev"
+                return 1
+            fi
+            if [ "$v6_ok" -eq 2 ]; then record_probe_state "online_ipv6" "$iface" "$dev"; return 0; fi
+            record_probe_state "reachable_ipv6_http_unverified" "$iface" "$dev"; return 0
+        fi
+    fi
     if [ "$captive" = 1 ]; then
         record_probe_state captive_portal "$iface" "$dev"
     else
@@ -368,16 +666,6 @@ check_internet_status() {
 
 mono_sec() {
     awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s
-}
-
-get_pdp_type_str() {
-    local pdpt
-    pdpt=$(uci -q get network."$1".pdptype 2>/dev/null)
-    case "$pdpt" in
-        ip|ipv4) echo "IP" ;;
-        ipv6) echo "IPV6" ;;
-        *) echo "IPV4V6" ;;
-    esac
 }
 
 fast_probe_online() {
@@ -478,7 +766,7 @@ heal_tier1_dns_mss() {
         mkdir -p "${WD_LOCK_DIR:-/var/lock}" 2>/dev/null || true
         echo "$(date): [Tầng 1] Làm mới bộ đệm dnsmasq dưới khóa chung..."
         (
-            exec 8>&-
+            { command exec 8>&-; } 2>/dev/null || true
             if command -v flock >/dev/null 2>&1; then
                 _dl=0
                 while ! flock -x -n 6 2>/dev/null; do
@@ -501,7 +789,7 @@ heal_tier1_dns_mss() {
             if [ "$_t1_ok" = "1" ]; then
                 echo "$(date): [Tầng 1 - Graceful DNS] IP ping thông nhưng DNS nhà mạng lỗi. Kích hoạt Quad-Stack DNS dự phòng dưới khóa chung..."
                 (
-                    exec 8>&-
+                    { command exec 8>&-; } 2>/dev/null || true
                     if command -v flock >/dev/null 2>&1; then
                         _dl=0
                         while ! flock -x -n 6 2>/dev/null; do
@@ -564,11 +852,20 @@ wwan_physical_node() {
 }
 
 wwan_card_identity() {
-    local node="$1"
-    if [ -r "$node/idVendor" ] && [ -r "$node/devnum" ]; then
-        printf 'usb:%s:%s:%s:%s\n' "$(cat "$node/idVendor")" "$(cat "$node/idProduct")" "$(cat "$node/busnum")" "$(cat "$node/devnum")"
+    local node="$1" _port="" _vid="" _pid="" _ser="" _ven="" _dev=""
+    if [ -r "$node/idVendor" ] && [ -r "$node/idProduct" ]; then
+        _port="${node##*/}"
+        _vid=$(tr -d '\r\n' < "$node/idVendor" 2>/dev/null)
+        _pid=$(tr -d '\r\n' < "$node/idProduct" 2>/dev/null)
+        [ -r "$node/serial" ] && _ser=$(tr -cd 'A-Za-z0-9._-' < "$node/serial" 2>/dev/null)
+        [ -n "$_port" ] && [ -n "$_vid" ] && [ -n "$_pid" ] || return 1
+        printf 'usb:%s:%s:%s:%s\n' "$_port" "$_vid" "$_pid" "$_ser"
     elif [ -r "$node/vendor" ] && [ -r "$node/device" ]; then
-        printf 'pci:%s:%s\n' "$(cat "$node/vendor")" "$(cat "$node/device")"
+        _port="${node##*/}"
+        _ven=$(tr -d '\r\n' < "$node/vendor" 2>/dev/null)
+        _dev=$(tr -d '\r\n' < "$node/device" 2>/dev/null)
+        [ -n "$_port" ] && [ -n "$_ven" ] && [ -n "$_dev" ] || return 1
+        printf 'pci:%s:%s:%s\n' "$_port" "$_ven" "$_dev"
     else
         return 1
     fi
@@ -617,21 +914,276 @@ watchdog_interface_enabled() {
     [ "$(printf '%s' "$status" | jsonfilter -e '@.autostart' 2>/dev/null)" = true ]
 }
 
+# Compare physical card identities across stable format (usb:<port>:<vid>:<pid>:<serial> / pci:<bdf>:<ven>:<dev>)
+# with one-way legacy migration compatibility (legacy usb:<vid>:<pid>:<bus>:<dev> vs new stable format).
+wd_card_ids_compatible() {
+    local saved="$1" live="$2"
+    [ -n "$saved" ] && [ -n "$live" ] || return 1
+    [ "$saved" = "$live" ] && return 0
+    local _s1 _s2 _s3 _s4 _s5 _l1 _l2 _l3 _l4 _l5
+    IFS=':' read -r _s1 _s2 _s3 _s4 _s5 <<EOF
+$saved
+EOF
+    IFS=':' read -r _l1 _l2 _l3 _l4 _l5 <<EOF
+$live
+EOF
+    if [ "$_s1" = "usb" ] && [ "$_l1" = "usb" ]; then
+        local _s_legacy=0 _l_legacy=0
+        case "$_s2:$_s3:$_s4:$_s5" in
+            [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9]*:[0-9]*)
+                case "$_s4$_s5" in *[!0-9]*) ;; *) _s_legacy=1 ;; esac ;;
+        esac
+        case "$_l2:$_l3:$_l4:$_l5" in
+            [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9]*:[0-9]*)
+                case "$_l4$_l5" in *[!0-9]*) ;; *) _l_legacy=1 ;; esac ;;
+        esac
+        if [ "$_s_legacy" -eq 1 ] && [ "$_l_legacy" -eq 0 ] && [ "$_s2" = "$_l3" ] && [ "$_s3" = "$_l4" ]; then
+            return 0
+        fi
+        if [ "$_l_legacy" -eq 1 ] && [ "$_s_legacy" -eq 0 ] && [ "$_l2" = "$_s3" ] && [ "$_l3" = "$_s4" ]; then
+            return 0
+        fi
+    elif [ "$_s1" = "pci" ] && [ "$_l1" = "pci" ]; then
+        if [ -z "$_s4" ] && [ -n "$_l4" ] && [ "$_s2" = "$_l3" ] && [ "$_s3" = "$_l4" ]; then
+            return 0
+        fi
+        if [ -z "$_l4" ] && [ -n "$_s4" ] && [ "$_l2" = "$_s3" ] && [ "$_l3" = "$_s4" ]; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+WD_T3_DIR="${WD_T3_DIR:-/etc/config}"
+
+wd_t3_state_file() {
+    printf '%s/doanduy_wd_t3_%s.state' "$WD_T3_DIR" "$(printf '%s' "$1" | tr -cd 'A-Za-z0-9._-')"
+}
+
+wd_t3_fsync_path() {
+    local _p="$1" _is_dir="${2:-0}" _rc=0
+    [ -n "$_p" ] && [ -e "$_p" ] && [ ! -L "$_p" ] || return 1
+    if command -v doanduy_fsync_path >/dev/null 2>&1; then
+        doanduy_fsync_path "$_p"
+        return $?
+    fi
+    if command -v lua >/dev/null 2>&1; then
+        _DD_FP="$_p" _DD_FD="$_is_dir" lua -e '
+            local ok, n = pcall(require, "nixio")
+            if not ok or not n then os.exit(42) end
+            local p = os.getenv("_DD_FP")
+            local is_dir = (os.getenv("_DD_FD") == "1")
+            local lst = p and n.fs.lstat(p)
+            if not lst or lst.type == "lnk" then os.exit(1) end
+            local of = n.open_flags("rdonly")
+            local f = n.open(p, of)
+            if not f then os.exit(1) end
+            local r, err = f:sync()
+            f:close()
+            if r ~= nil and r ~= false then os.exit(0) end
+            local en = tonumber(err) or 0
+            if is_dir and (en == 22 or en == 95 or en == 45 or en == 122) then os.exit(2) end
+            os.exit(1)
+        ' 2>/dev/null || _rc=$?
+        [ "$_rc" -eq 0 ] || [ "$_rc" -eq 2 ] || [ "$_rc" -ne 42 ] && return "$_rc"
+    fi
+    command -v sync >/dev/null 2>&1 && sync 2>/dev/null
+}
+
+wd_t3_write_state() {
+    local iface="$1" stage="$2" slot="$3" node="$4" cid="$5" p="$6" psys="$7" need_up="${8:-}" replaced="${9:-0}" sf tmp="" ts _fsrc=0 _i=0
+    sf=$(wd_t3_state_file "$iface")
+    ts=$(date +%s 2>/dev/null || echo 0)
+    if [ -z "$need_up" ]; then
+        case "$stage" in
+            down_done|cfun4_pending|cfun4_ack|cfun1_pending|up_pending) need_up="1" ;;
+            *) need_up=$(wd_t3_kv "$sf" NEED_UP 2>/dev/null || echo "0") ;;
+        esac
+    fi
+    mkdir -p "$WD_T3_DIR" 2>/dev/null || return 1
+    if command -v mktemp >/dev/null 2>&1; then
+        tmp=$(umask 077 && mktemp "${sf}.tmp.XXXXXX" 2>/dev/null || true)
+    fi
+    if [ -z "$tmp" ] || [ -L "$tmp" ] || [ ! -f "$tmp" ]; then
+        [ -n "$tmp" ] && [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+        tmp=""
+        while [ "$_i" -lt 8 ]; do
+            _i=$((_i + 1))
+            tmp="${sf}.tmp.$$.${_i}"
+            if ( umask 077; set -C; : > "$tmp" ) 2>/dev/null && [ ! -L "$tmp" ] && [ -f "$tmp" ]; then
+                break
+            fi
+            [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+            tmp=""
+        done
+    fi
+    [ -n "$tmp" ] && [ ! -L "$tmp" ] && [ -f "$tmp" ] || return 1
+    (
+        umask 077
+        printf 'STAGE=%s\nIFACE=%s\nSLOT=%s\nNODE=%s\nCARD_ID=%s\nPORT=%s\nPORT_SYSFS=%s\nTS=%s\nNEED_UP=%s\nREPLACED=%s\n' \
+            "$stage" "$iface" "$slot" "$node" "$cid" "$p" "$psys" "$ts" "${need_up:-1}" "${replaced:-0}" > "$tmp" && chmod 600 "$tmp"
+    ) || { rm -f "$tmp" 2>/dev/null; return 1; }
+    _fsrc=0
+    wd_t3_fsync_path "$tmp" 0 || _fsrc=$?
+    if [ "$_fsrc" -ne 0 ]; then
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    fi
+    mv -f "$tmp" "$sf" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+    _fsrc=0
+    wd_t3_fsync_path "$WD_T3_DIR" 1 || _fsrc=$?
+    [ "$_fsrc" -eq 0 ] || [ "$_fsrc" -eq 2 ]
+}
+
+wd_t3_clear_state() {
+    rm -f "$(wd_t3_state_file "$1")" 2>/dev/null || true
+    sync 2>/dev/null || true
+}
+
+wd_t3_kv() {
+    local f="$1" k="$2"
+    [ -r "$f" ] || return 0
+    awk -F'=' -v k="$k" '$1==k { sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit }' "$f" 2>/dev/null
+}
+
 wd_lock_is_free() {
     local lf="$1"
     [ -e "$lf" ] || return 0
     command -v flock >/dev/null 2>&1 || return 0
-    ( exec 8>&-; flock -x -n 6 2>/dev/null ) 6>>"$lf"
+    ( { command exec 8>&-; } 2>/dev/null || true; flock -x -n 6 2>/dev/null ) 6>>"$lf"
+}
+
+# P1-04: Read daily_vip_renew.sh's ACTUAL durable schema (LAST_TX_PHASE, CONFIRM_DEADLINE, LAST_TX_EPOCH,
+# RADIO_REC_STAGE, LAST_TX_ID + legacy fallbacks), ACTUAL receipt paths (.sms_pkg_ack.dat / .sms_y_ack.dat),
+# and ACTUAL pipe-delimited ledger (/etc/config/doanduy_sms_tx_ledger) so switch-sim/watchdog NEVER interrupt renewal!
+wd_sms_pending_tx_active() {
+    local ldir="${WD_LOCK_DIR:-/var/lock}"
+    local st_file="${SMS_STATE_FILE:-/etc/config/sms_schedule_state.dat}"
+    local led_file="${SMS_LEDGER_FILE:-/etc/config/doanduy_sms_tx_ledger}"
+    local now_e="" lf="" rf="" _st="" _exp="" _start="" _tx_id="" _rr_if="" _rr_stg="" _rr_ts="" _st_term=0
+    now_e=$(date +%s 2>/dev/null || echo 0)
+    for lf in "${ldir}/doanduy_sms_inflight_pkg.lock" "${ldir}/doanduy_sms_inflight_y.lock"; do
+        if [ -e "$lf" ] && ! wd_lock_is_free "$lf"; then
+            return 0
+        fi
+    done
+    for rf in "${SMS_PKG_ACK_FILE:-/etc/config/.sms_pkg_ack.dat}" "${SMS_Y_ACK_FILE:-/etc/config/.sms_y_ack.dat}" \
+              /etc/config/sms_pkg_ack.dat /etc/config/sms_y_ack.dat /tmp/sms_pkg_ack.dat /tmp/sms_y_ack.dat; do
+        if [ -r "$rf" ]; then
+            local _rts=""
+            # Parse daily_vip_renew.sh pipe-delimited receipt (6-field $5=ack_ts or 4-field $3=ack_ts) OR legacy EPOCH=/TS=
+            _rts=$(awk -F'|' '
+                NF>=5 && $5~/^[0-9]+$/ { print $5; exit }
+                NF>=3 && $3~/^[0-9]+$/ { print $3; exit }
+            ' "$rf" 2>/dev/null || true)
+            [ -z "$_rts" ] && _rts=$(awk -F'=' '$1=="EPOCH"||$1=="TS"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$rf" 2>/dev/null || true)
+            if [ -z "$_rts" ] || [ $(( now_e - _rts )) -lt 1800 ] 2>/dev/null; then
+                return 0
+            fi
+        fi
+    done
+    if [ -r "$st_file" ]; then
+        _st=$(awk -F'=' '$1=="LAST_TX_PHASE"{v=substr($0,index($0,"=")+1); gsub(/\r/,"",v); print v; exit}' "$st_file" 2>/dev/null || true)
+        [ -z "$_st" ] && _st=$(awk -F'=' '$1=="TX_STATE"{v=substr($0,index($0,"=")+1); gsub(/\r/,"",v); print v; exit}' "$st_file" 2>/dev/null || true)
+        _exp=$(awk -F'=' '$1=="CONFIRM_DEADLINE"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$st_file" 2>/dev/null || true)
+        [ -z "$_exp" ] && _exp=$(awk -F'=' '$1=="TX_EXPIRE_AT"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$st_file" 2>/dev/null || true)
+        _start=$(awk -F'=' '$1=="LAST_TX_EPOCH"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$st_file" 2>/dev/null || true)
+        [ -z "$_start" ] && _start=$(awk -F'=' '$1=="TX_STARTED_AT"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$st_file" 2>/dev/null || true)
+        _tx_id=$(awk -F'=' '$1=="LAST_TX_ID"{v=substr($0,index($0,"=")+1); gsub(/\r/,"",v); print v; exit}' "$st_file" 2>/dev/null || true)
+        _rr_if=$(awk -F'=' '$1=="RADIO_REC_IFACE"{v=substr($0,index($0,"=")+1); gsub(/\r/,"",v); print v; exit}' "$st_file" 2>/dev/null || true)
+        _rr_stg=$(awk -F'=' '$1=="RADIO_REC_STAGE"{v=substr($0,index($0,"=")+1); gsub(/\r/,"",v); print v; exit}' "$st_file" 2>/dev/null || true)
+        _rr_ts=$(awk -F'=' '$1=="RADIO_REC_TS"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$st_file" 2>/dev/null || true)
+        if [ -n "$_rr_if" ] && [ -n "$_rr_stg" ]; then
+            case "$_rr_stg" in
+                cfun4_pending|cfun4_ack|cfun1_pending|down_done|up_pending)
+                    # Unresolved radio / WWAN restore obligation NEVER expires by age!
+                    return 0
+                    ;;
+                *)
+                    if [ -z "$_rr_ts" ] || [ "$_rr_ts" = "0" ] || [ $(( now_e - _rr_ts )) -lt 1800 ] 2>/dev/null; then
+                        return 0
+                    fi
+                    ;;
+            esac
+        fi
+        case "$_st" in
+            confirm_pending|y_pending)
+                if [ -n "$_exp" ] && [ "$_exp" -ge "$now_e" ] 2>/dev/null; then
+                    return 0
+                elif [ -z "$_exp" ] && [ -n "$_start" ] && [ $(( now_e - _start )) -lt 1800 ] 2>/dev/null; then
+                    return 0
+                fi
+                ;;
+            submitting|confirm_submitting)
+                if [ -n "$_exp" ] && [ "$_exp" -ge "$now_e" ] 2>/dev/null; then
+                    return 0
+                elif [ -n "$_start" ] && [ $(( now_e - _start )) -lt 600 ] 2>/dev/null; then
+                    return 0
+                fi
+                ;;
+            submitted|renewed|failed|uncertain|idle)
+                _st_term=1
+                ;;
+        esac
+    fi
+    # Pipe-delimited durable ledger (/etc/config/doanduy_sms_tx_ledger): date|iccid|phase|epoch|pkg|dest|bfps,tx:<id>|msg
+    if [ -r "$led_file" ]; then
+        if awk -F'|' -v now="$now_e" -v st_tid="$_tx_id" -v st_term="$_st_term" '
+            NF>=4 {
+                k = $1 "|" $2
+                ph[k] = $3
+                ep[k] = $4 + 0
+                f7[k] = (NF>=7 ? $7 : "")
+            }
+            END {
+                for (k in ph) {
+                    p = ph[k]
+                    e = ep[k]
+                    if (st_term == 1 && st_tid != "" && index(f7[k], "tx:" st_tid) > 0) continue
+                    if ((p == "confirm_pending" || p == "y_pending") && e > 0 && (now - e) < 1800) { found=1; exit }
+                    if ((p == "submitting" || p == "confirm_submitting") && e > 0 && (now - e) < 600) { found=1; exit }
+                }
+                exit found ? 0 : 1
+            }
+        ' "$led_file" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    # Legacy tab-delimited ledger fallback if present
+    if [ -r /etc/config/sms_tx_ledger.tsv ]; then
+        if awk -F'\t' -v now="$now_e" '
+            $3=="confirm_pending" || $3=="y_pending" {
+                exp=$5+0; st=$4+0;
+                if ((exp>0 && now<=exp) || (exp==0 && st>0 && (now-st)<1800)) { found=1; exit }
+            }
+            $3=="submitting" || $3=="confirm_submitting" {
+                exp=$5+0; st=$4+0;
+                if ((exp>0 && now<=exp) || (st>0 && (now-st)<600)) { found=1; exit }
+            }
+            END { exit found ? 0 : 1 }
+        ' /etc/config/sms_tx_ledger.tsv 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
 }
 
 wd_sms_renew_busy() {
     local rlock="${WD_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
+    local rgrace="${WD_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
     [ -f /tmp/sms_sending.lock ] && return 0
+    if [ -r "$rgrace" ]; then
+        local _gu _ne
+        _gu=$(tr -cd '0-9' < "$rgrace" 2>/dev/null)
+        _ne=$(date +%s 2>/dev/null || echo 0)
+        [ -n "$_gu" ] && [ "$_gu" -gt "$_ne" ] 2>/dev/null && return 0
+    fi
     if [ -e "$rlock" ] && command -v flock >/dev/null 2>&1; then
-        if ! ( exec 8>&-; flock -x -n 6 2>/dev/null ) 6>>"$rlock"; then
+        if ! ( { command exec 8>&-; } 2>/dev/null || true; flock -s -n 6 2>/dev/null ) 6>>"$rlock"; then
             return 0
         fi
     fi
+    wd_sms_pending_tx_active && return 0
     return 1
 }
 
@@ -725,7 +1277,8 @@ wd_no_live_proto_procs() {
 }
 
 wd_resolve_iface_slot() {
-    local iface="$1" dev="${2:-}" node="${3:-}" slot="" mf="/tmp/duydoan5g_modem_meta_${iface}"
+    local iface="$1" dev="${2:-}" node="${3:-}" slot=""
+    local mf="/tmp/duydoan5g_modem_meta_${iface}"
     if [ -n "$node" ]; then
         if [ -r "$node/idVendor" ] && [ -r "$node/idProduct" ]; then
             slot="usb:${node##*/}"
@@ -743,6 +1296,60 @@ wd_resolve_iface_slot() {
             fi
         fi
     fi
+    if [ -z "$slot" ]; then
+        local _ucidev="" _ucinode="" _c_net_f="" _c_net_rc=2
+        if command -v doanduy_uci_read_committed >/dev/null 2>&1; then
+            mkdir -p "${WD_RUN_DIR:-/var/run}" 2>/dev/null || true
+            _c_net_f=$(umask 077 && mktemp "${WD_RUN_DIR:-/var/run}/.wd_net_c.$$.XXXXXX" 2>/dev/null || true)
+            if [ -z "$_c_net_f" ] || [ -L "$_c_net_f" ] || [ ! -f "$_c_net_f" ]; then
+                [ -n "$_c_net_f" ] && [ ! -L "$_c_net_f" ] && rm -f "$_c_net_f" 2>/dev/null || true
+                return 1
+            fi
+            doanduy_uci_read_committed network "$_c_net_f" >/dev/null 2>&1
+            _c_net_rc=$?
+            if [ "$_c_net_rc" -eq 0 ]; then
+                _ucidev=$(awk -v sec="$iface" '
+                    /^config[[:space:]]+/ {
+                        cur = ""
+                        if (match($0, /^config[[:space:]]+[^[:space:]]+[[:space:]]+('\''[^'\'']+'\''|"[^"]+"|[^[:space:]#]+)/)) {
+                            cur = $3; gsub(/^'\''|'\''$|^"|"$/, "", cur)
+                        }
+                        next
+                    }
+                    cur == sec && /^[[:space:]]*(option|list)[[:space:]]+device[[:space:]]+/ {
+                        sub(/^[[:space:]]*(option|list)[[:space:]]+device[[:space:]]+/, "")
+                        if (substr($0, 1, 1) == "'\''") { sub(/^'\''/, ""); sub(/'\''.*$/, "") }
+                        else if (substr($0, 1, 1) == "\"") { sub(/^"/, ""); sub(/".*$/, "") }
+                        else { sub(/[[:space:]#].*$/, "") }
+                        val = $0
+                    }
+                    END { printf "%s", val }
+                ' "$_c_net_f" 2>/dev/null || true)
+            fi
+            rm -f "$_c_net_f" 2>/dev/null || true
+            if [ "$_c_net_rc" -eq 1 ]; then
+                return 1
+            fi
+        fi
+        [ "$_c_net_rc" -eq 2 ] && [ -z "$_ucidev" ] && _ucidev=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+        case "$_ucidev" in ''|auto|AUTO) _ucidev="" ;; esac
+        if [ -n "$_ucidev" ]; then
+            if [ -c "$_ucidev" ]; then
+                _ucinode=$(wwan_physical_node "$(wd_resolve_port_sysfs "$_ucidev" 2>/dev/null || true)" 2>/dev/null || true)
+            elif [ -e "/sys/class/net/${_ucidev##*/}/device" ]; then
+                _ucinode=$(wwan_physical_node "/sys/class/net/${_ucidev##*/}/device" 2>/dev/null || true)
+            elif [ -e "$_ucidev" ]; then
+                _ucinode=$(wwan_physical_node "$_ucidev" 2>/dev/null || true)
+            fi
+            if [ -n "$_ucinode" ]; then
+                if [ -r "$_ucinode/idVendor" ] && [ -r "$_ucinode/idProduct" ]; then
+                    slot="usb:${_ucinode##*/}"
+                elif [ -r "$_ucinode/vendor" ] && [ -r "$_ucinode/device" ]; then
+                    case "${_ucinode##*/}" in ????:??:??.?) slot="pci:${_ucinode##*/}" ;; esac
+                fi
+            fi
+        fi
+    fi
     if [ -z "$slot" ] && [ -r "$mf" ]; then
         slot=$(sed -n "s/^META_SLOT='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$mf" 2>/dev/null | head -n 1)
     fi
@@ -752,7 +1359,7 @@ wd_resolve_iface_slot() {
 
 wd_prepare_teardown_marker() {
     local iface="$1" st_pre="${2:-}"
-    local run_dir="${WD_RUN_DIR:-/var/run}" tmp_dir="${WD_TMP_DIR:-/tmp}"
+    local run_dir="${WWAN_RUN_DIR:-${WD_RUN_DIR:-/var/run}}" tmp_dir="${WD_TMP_DIR:-/tmp}"
     local pre_up="" pre_pend="" pre_l3="" pre_dpid="" need=0
     if [ "$(uci -q get "network.${iface}.proto")" = "duydoan5g" ]; then
         pre_up=$(printf '%s' "$st_pre" | jsonfilter -e '@.up' 2>/dev/null || true)
@@ -772,13 +1379,14 @@ wd_prepare_teardown_marker() {
 
 wait_wwan_teardown() {
     local iface="$1" slot="${2:-}" max_wait="${3:-12}" ctrl_dev="${4:-}" l3_dev="${5:-}" need_td_marker="${6:-0}" w=0 st="" up="" pend="" ip4="" ip6="" l3c="" upt="" dpid="" upid="" clean_hits=0 need_hits=2
-    local run_dir="${WD_RUN_DIR:-/var/run}" lock_dir="${WD_LOCK_DIR:-/var/lock}" tmp_dir="${WD_TMP_DIR:-/tmp}"
+    local run_dir="${WWAN_RUN_DIR:-${WD_RUN_DIR:-/var/run}}" lock_dir="${WD_LOCK_DIR:-/var/lock}" tmp_dir="${WD_TMP_DIR:-/tmp}"
     [ "${WD_TEARDOWN_SETTLE:-1}" = "0" ] && need_hits=1
     while [ "$w" -lt "$max_wait" ]; do
+        # Close all lock FDs (4=renew guard, 5/6=recovery/slot, 8=watchdog, 9=AT) before BusyBox timeout so monitor NEVER retains locks!
         if command -v timeout >/dev/null 2>&1 && [ "$(type ubus 2>/dev/null | grep -c function)" -eq 0 ]; then
-            st=$(timeout 3 ubus call "network.interface.${iface}" status 2>/dev/null || true)
+            st=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 ubus call "network.interface.${iface}" status ) 2>/dev/null || true)
         else
-            st=$(ubus call "network.interface.${iface}" status 2>/dev/null || true)
+            st=$(ubus call "network.interface.${iface}" status </dev/null 2>/dev/null 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || true)
         fi
         up=""
         pend=""
@@ -818,24 +1426,134 @@ wait_wwan_teardown() {
 
 wd_restore_intended_up() {
     local iface="$1" was_enabled="${2:-0}"
-    [ "$was_enabled" = "1" ] || return 0
-    [ "$(uci -q get "network.${iface}.disabled")" = "1" ] && return 0
-    [ "$(uci -q get "network.${iface}.auto")" = "0" ] && return 0
-    if command -v ubus >/dev/null 2>&1; then
-        ubus call "network.interface.${iface}" up >/dev/null 2>&1 5>&- 6>&- 8>&- || true
+    if [ "$was_enabled" != "1" ] || [ "$(uci -q get "network.${iface}.disabled")" = "1" ] || [ "$(uci -q get "network.${iface}.auto")" = "0" ]; then
+        wd_t3_clear_state "$iface"
+        return 0
     fi
+    if command -v ubus >/dev/null 2>&1; then
+        if ubus call "network.interface.${iface}" up </dev/null >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- || ifup "$iface" </dev/null >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&-; then
+            wd_t3_clear_state "$iface"
+            return 0
+        fi
+        logger -t doanduy-watchdog "iface=$iface restore_up=rejected retaining_journal"
+        return 1
+    elif command -v ifup >/dev/null 2>&1; then
+        if ifup "$iface" </dev/null >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&-; then
+            wd_t3_clear_state "$iface"
+            return 0
+        fi
+        logger -t doanduy-watchdog "iface=$iface restore_up=rejected retaining_journal"
+        return 1
+    fi
+    return 1
 }
 
 wwan_has_global_address() {
-    local dev="$1"
+    local dev="$1" iface="${2:-}" pdp="" has4=0 has6=0
     case "$dev" in ''|*[!A-Za-z0-9_.-]*) return 1 ;; esac
-    ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet ' ||
-        ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 '
+    ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet ' && has4=1
+    ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 ' && has6=1
+    if [ -n "$iface" ]; then
+        local _pdpt=""
+        _pdpt=$(uci -q get "network.${iface}.pdptype" 2>/dev/null || true)
+        case "$_pdpt" in
+            ip|ipv4) pdp="IP" ;;
+            ipv6)    pdp="IPV6" ;;
+            *)       pdp="IPV4V6" ;;
+        esac
+        case "$pdp" in
+            IP)   [ "$has4" -eq 1 ] && return 0; return 1 ;;
+            IPV6) [ "$has6" -eq 1 ] && return 0; return 1 ;;
+            *)
+                # Dual-stack: losing EITHER previously established family (IPv4 or IPv6) makes the lease incomplete!
+                local _lsf="/tmp/doanduy-lease-reset-${iface}.state"
+                local _hv4=0 _hv6=0
+                [ -r "$_lsf" ] && grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _hv4=1
+                [ -r "$_lsf" ] && grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _hv6=1
+                if [ "$_hv4" -eq 1 ] && [ "$has4" -ne 1 ]; then return 1; fi
+                if [ "$_hv6" -eq 1 ] && [ "$has6" -ne 1 ]; then return 1; fi
+                [ "$has4" -eq 1 ] || [ "$has6" -eq 1 ]
+                return $?
+                ;;
+        esac
+    fi
+    [ "$has4" -eq 1 ] || [ "$has6" -eq 1 ]
+}
+
+# P1-09: Tri-state ownership check distinguishing PROVEN rebind vs UNRESOLVED/re-enumerating endpoint!
+# Returns: 0 = verified match, 2 = unresolved/re-enumerating (NEVER delete WWAN restore journal!), 1 = PROVEN rebind/mismatch!
+wd_profile_matches_card() {
+    local iface="$1" expected_node="$2" expected_id="$3" st_json="${4:-}"
+    local _dev="" _lnode="" _lid="" _cur_id="" _saved_sl="" _uci_dev="" _dev_base="" _dev_sc="" _dev_node="" _meta_sl="" _dsys=""
+    [ -n "$expected_node" ] && [ -n "$expected_id" ] || return 2
+    _cur_id=$(wwan_card_identity "$expected_node" 2>/dev/null || true)
+    if [ -z "$_cur_id" ]; then
+        # Physical slot currently absent / re-enumerating (idVendor/idProduct momentarily unreadable) -> UNRESOLVED (2), NOT proven rebind!
+        return 2
+    fi
+    wd_card_ids_compatible "$expected_id" "$_cur_id" || return 1
+    if [ -n "$st_json" ]; then
+        _dev=$(printf '%s' "$st_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+        [ -z "$_dev" ] && _dev=$(printf '%s' "$st_json" | jsonfilter -e '@.device' 2>/dev/null || true)
+        case "$_dev" in ''|*[!A-Za-z0-9_.-]*) _dev='' ;; esac
+    fi
+    if [ -n "$_dev" ]; then
+        _lnode=$(wwan_physical_node "/sys/class/net/${_dev}/device" 2>/dev/null || true)
+        [ -n "$_lnode" ] || return 2
+        [ "$_lnode" = "$expected_node" ] || return 1
+        _lid=$(wwan_card_identity "$_lnode" 2>/dev/null || true)
+        [ -n "$_lid" ] || return 2
+        wd_card_ids_compatible "$expected_id" "$_lid" || return 1
+    fi
+    _saved_sl=$(wd_resolve_iface_slot "$iface" "" "$expected_node" 2>/dev/null || true)
+    _uci_dev=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+    [ -z "$_uci_dev" ] && _uci_dev=$(uci -q get "network.${iface}.ifname" 2>/dev/null || true)
+    case "$(printf '%s' "$_uci_dev" | tr 'A-Z' 'a-z')" in auto) _uci_dev="" ;; esac
+    if [ -n "$_uci_dev" ]; then
+        case "$_uci_dev" in
+            usb:*|pci:*)
+                [ -n "$_saved_sl" ] || return 2
+                [ "$_uci_dev" = "$_saved_sl" ] || return 1
+                ;;
+            /dev/*)
+                _dev_base="${_uci_dev##*/}"
+                if [ -c "$_uci_dev" ]; then
+                    _dsys=$(wd_resolve_port_sysfs "$_uci_dev" 2>/dev/null || true)
+                    [ -n "$_dsys" ] && _dev_node=$(wwan_physical_node "$_dsys" 2>/dev/null || true)
+                fi
+                if [ -z "$_dev_node" ]; then
+                    for _dev_sc in usbmisc wwan mhi_uci tty; do
+                        if [ -e "/sys/class/${_dev_sc}/${_dev_base}/device" ]; then
+                            _dev_node=$(wwan_physical_node "/sys/class/${_dev_sc}/${_dev_base}/device" 2>/dev/null || true)
+                            [ -n "$_dev_node" ] && break
+                        fi
+                    done
+                fi
+                # Momentarily absent /dev/cdc-wdmX during re-enumeration -> UNRESOLVED (2); different physical node -> PROVEN REBIND (1)!
+                [ -n "$_dev_node" ] || return 2
+                [ "$_dev_node" = "$expected_node" ] || return 1
+                ;;
+            *)
+                # Netdev pin (e.g. wwan0, wwan1, eth2, usb0)
+                if [ -e "/sys/class/net/${_uci_dev}/device" ]; then
+                    _dev_node=$(wwan_physical_node "/sys/class/net/${_uci_dev}/device" 2>/dev/null || true)
+                fi
+                # Momentarily absent wwanX during re-enumeration -> UNRESOLVED (2); different physical node -> PROVEN REBIND (1)!
+                [ -n "$_dev_node" ] || return 2
+                [ "$_dev_node" = "$expected_node" ] || return 1
+                ;;
+        esac
+    fi
+    if [ -r "/tmp/duydoan5g_modem_meta_${iface}" ]; then
+        _meta_sl=$(awk -F= '$1=="META_SLOT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "/tmp/duydoan5g_modem_meta_${iface}" 2>/dev/null)
+        [ -z "$_meta_sl" ] || [ -z "$_saved_sl" ] || [ "$_meta_sl" = "$_saved_sl" ] || return 1
+    fi
+    return 0
 }
 
 reset_wwan_after_ip_loss() {
-    local iface="$1" node="$2" identity="$3" port="" port_sysfs="" model="" method='' bus="" addr="" reply="" result="" status="" dev="" slot_pre='' slot_key='' ctrl_pre='' rec_lock='' slot_lock='' lock_dir="${WD_LOCK_DIR:-/var/lock}"
-    [ "$(wwan_card_identity "$node")" = "$identity" ] || return 1
+    local iface="$1" node="$2" identity="$3" issued_flag="${4:-}" port="" port_sysfs="" model="" method='' bus="" addr="" reply="" result="" status="" dev="" slot_pre='' slot_key='' ctrl_pre='' rec_lock='' slot_lock='' lock_dir="${WD_LOCK_DIR:-/var/lock}"
+    wd_card_ids_compatible "$identity" "$(wwan_card_identity "$node" 2>/dev/null || true)" || return 1
     wd_sms_renew_busy && return 1
     port=$(wwan_bound_port "$iface" "$node" 2>/dev/null) || port=''
     [ -n "$port" ] && port_sysfs=$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)
@@ -854,8 +1572,9 @@ reset_wwan_after_ip_loss() {
     [ -n "$method" ] || return 1
     status=$(ubus call "network.interface.$iface" status 2>/dev/null) || return 1
     watchdog_interface_enabled "$iface" "$status" || return 1
+    wd_profile_matches_card "$iface" "$node" "$identity" "$status" || return 1
     dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
-    if wwan_has_global_address "$dev"; then
+    if wwan_has_global_address "$dev" "$iface"; then
         logger -t doanduy-watchdog "iface=$iface reason=ip-restored recovery=cancelled"
         return 1
     fi
@@ -867,40 +1586,49 @@ reset_wwan_after_ip_loss() {
     rec_lock="${lock_dir}/duydoan5g_recovery_${slot_key}.lock"
     slot_lock="${lock_dir}/duydoan5g-${slot_pre}.lock"
     (
-        exec 8>&-
+        { command exec 8>&-; } 2>/dev/null || true
         if command -v flock >/dev/null 2>&1; then
             flock -s -n 4 2>/dev/null || exit 1
             flock -x -n 5 2>/dev/null || exit 1
         fi
         [ -f /tmp/sms_sending.lock ] && exit 1
-        status=$(ubus call "network.interface.$iface" status 2>/dev/null) || exit 1
+        wd_sms_pending_tx_active && exit 1
+        status=$(ubus call "network.interface.$iface" status </dev/null 2>/dev/null 4>&- 5>&-) || exit 1
         watchdog_interface_enabled "$iface" "$status" || exit 1
+        # Revalidate current profile-to-card binding UNDER recovery lock immediately BEFORE ubus down!
+        wd_profile_matches_card "$iface" "$node" "$identity" "$status" || exit 1
         logger -t doanduy-watchdog "iface=$iface reason=lost-ip recovery=$method"
         need_td=$(wd_prepare_teardown_marker "$iface" "$status")
+        wd_t3_write_state "$iface" "down_done" "$slot_pre" "$node" "$identity" "$port" "$port_sysfs" || exit 1
         if ! ubus call "network.interface.$iface" down >/dev/null 2>&1 4>&- 5>&- && ! ifdown "$iface" >/dev/null 2>&1 4>&- 5>&-; then
+            wd_t3_clear_state "$iface"
             exit 1
         fi
+        _lr_abort_restore() {
+            { command exec 6>&-; } 2>/dev/null || true
+            wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node" "$identity" "$port" "$port_sysfs" || true
+            wd_restore_intended_up "$iface" 1 || true
+            exit 1
+        }
         if ! wait_wwan_teardown "$iface" "$slot_pre" "${WD_TEARDOWN_WAIT:-12}" "$ctrl_pre" "$dev" "$need_td"; then
             logger -t doanduy-watchdog "iface=$iface recovery=$method result=teardown_timeout"
-            wd_restore_intended_up "$iface" 1
-            exit 1
+            _lr_abort_restore
         fi
         # Hold slot lock continuously across reset -> release ONLY at handoff to ubus up
         if [ -n "$slot_pre" ] && command -v flock >/dev/null 2>&1; then
-            exec 6>>"$slot_lock" || { wd_restore_intended_up "$iface" 1; exit 1; }
+            { command exec 6>>"$slot_lock"; } 2>/dev/null || _lr_abort_restore
             if ! flock -x -n 6 2>/dev/null; then
-                exec 6>&-
                 logger -t doanduy-watchdog "iface=$iface recovery=$method result=slot_lock_raced"
-                wd_restore_intended_up "$iface" 1
-                exit 1
+                _lr_abort_restore
             fi
         fi
-        if [ "$(wwan_card_identity "$node")" = "$identity" ]; then
+        if wd_card_ids_compatible "$identity" "$(wwan_card_identity "$node" 2>/dev/null || true)"; then
             case "$method" in
                 quectel-modem-reboot)
                     if [ -n "$port" ] && [ -n "$port_sysfs" ] && [ "$(wwan_bound_port "$iface" "$node" 2>/dev/null)" = "$port" ]; then
+                        _at_rc=0
                         reply=$(
-                            exec 5>&- 6>&-
+                            { command exec 5>&- 6>&-; } 2>/dev/null || true
                             if command -v flock >/dev/null 2>&1; then
                                 _lf=0
                                 while ! flock -x -n 9 2>/dev/null; do
@@ -910,23 +1638,50 @@ reset_wwan_after_ip_loss() {
                                 done
                             fi
                             export _MODEM_AT_LOCKED=1
-                            [ "$(wwan_card_identity "$node")" = "$identity" ] || exit 79
+                            wd_card_ids_compatible "$identity" "$(wwan_card_identity "$node" 2>/dev/null || true)" || exit 79
                             [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ] || exit 79
-                            timeout 6 /usr/bin/read_pcie_sms.lua -p "$port" --expect-sysfs "$port_sysfs" --at 'AT+CFUN=1,1' 2>/dev/null | tr -d '\r'
-                        ) 9>/var/lock/modem_at.lock
+                            _raw_rc=0
+                            # Invoke read_pcie_sms.lua directly with --at-timeout (NO BusyBox timeout!) keeping FD 9 solely on the leaf I/O process!
+                            _raw_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 6000 --expect-sysfs "$port_sysfs" --at 'AT+CFUN=1,1' ) 2>/dev/null ) || _raw_rc=$?
+                            # Pre-write rejection (75=lock, 79=identity mismatch, 1=open/no-response before write, 3=clean ERROR) MUST NOT consume the recovery attempt!
+                            if [ "$_raw_rc" -eq 75 ] || [ "$_raw_rc" -eq 79 ] || [ "$_raw_rc" -eq 1 ] || [ "$_raw_rc" -eq 3 ]; then
+                                exit "$_raw_rc"
+                            fi
+                            [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                            printf '%s' "$_raw_out" | tr -d '\r'
+                            exit 0
+                        ) 9>/var/lock/modem_at.lock || _at_rc=$?
+                        if [ "$_at_rc" -ne 0 ]; then
+                            _lr_abort_restore
+                        fi
                         if printf '%s\n' "$reply" | grep -qx OK; then result=acknowledged; else result=unconfirmed; fi
                         logger -t doanduy-watchdog "iface=$iface modem_reboot=$result"
                         sleep 15
+                    else
+                        _lr_abort_restore
                     fi ;;
                 usb-device-reset)
-                    bus=$(cat "$node/busnum"); addr=$(cat "$node/devnum")
-                    usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1 || true
-                    sleep 5 ;;
-                pci-function-reset) printf '1\n' > "$node/reset" 2>/dev/null || true; sleep 5 ;;
+                    bus=$(cat "$node/busnum" 2>/dev/null); addr=$(cat "$node/devnum" 2>/dev/null)
+                    if [ -n "$bus" ] && [ -n "$addr" ] && usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1; then
+                        [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                        sleep 5
+                    else
+                        _lr_abort_restore
+                    fi ;;
+                pci-function-reset)
+                    if printf '1\n' > "$node/reset" 2>/dev/null; then
+                        [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                        sleep 5
+                    else
+                        _lr_abort_restore
+                    fi ;;
             esac
+        else
+            _lr_abort_restore
         fi
-        exec 6>&- 2>/dev/null || true
-        wd_restore_intended_up "$iface" 1
+        { command exec 6>&-; } 2>/dev/null || true
+        wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node" "$identity" "$port" "$port_sysfs" || true
+        wd_restore_intended_up "$iface" 1 || exit 1
     ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 5>>"$rec_lock" || return 1
     LAST_RECOVER_TS=$(mono_sec)
     if wait_recovery_online 35 "$iface"; then
@@ -938,10 +1693,10 @@ reset_wwan_after_ip_loss() {
 }
 
 lease_state_write() {
-    local f="$1" n="$2" cid="$3" lost="$4" att="$5" tmp="${1}.tmp.$$"
+    local f="$1" n="$2" cid="$3" lost="$4" att="$5" had_v4="${6:-0}" retry_after="${7:-0}" had_v6="${8:-0}" rscope="${9:-none}" lfam="${10:-none}" tmp="${1}.tmp.$$"
     (
         umask 077
-        printf 'NODE=%s\nID=%s\nLOST_AT=%s\nATTEMPTED=%s\n' "$n" "$cid" "$lost" "$att" > "$tmp" && mv -f "$tmp" "$f"
+        printf 'NODE=%s\nID=%s\nLOST_AT=%s\nATTEMPTED=%s\nHAD_V4=%s\nHAD_V6=%s\nRETRY_AFTER=%s\nRESET_SCOPE=%s\nLOST_FAM=%s\n' "$n" "$cid" "$lost" "$att" "$had_v4" "$had_v6" "$retry_after" "$rscope" "$lfam" > "$tmp" && mv -f "$tmp" "$f"
     ) 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
 }
 
@@ -952,12 +1707,14 @@ lease_state_kv() {
 }
 
 monitor_wwan_lease() {
-    local iface="$1" status dev now cooldown lstate last node card_node="" card_id="" lost_at="" reset_att="0"
+    local iface="$1" status dev now cooldown lstate last node card_node="" card_id="" lost_at="" reset_att="0" had_v4="0" had_v6="0" retry_after="0" reset_scope="none" lost_fam="none" has4_now=0 has6_now=0 issued_flag="" live_node="" live_card_id="" saved_id="" saved_node="" _cur_fam="" _pmc_rc=0
     WWAN_IP_LOSS_PENDING=0
     WWAN_INTERFACE_PAUSED=0
     [ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || return 1
     cooldown="/tmp/doanduy-lease-reset-$iface"
     lstate="${cooldown}.state"
+    # Never treat renewal-owned ubus down as an administrative disable or wipe remembered dual-stack state during renewal!
+    wd_sms_renew_busy && return 1
     status=$(ubus call "network.interface.$iface" status 2>/dev/null) || return 1
     if ! watchdog_interface_enabled "$iface" "$status"; then
         rm -f "$lstate" 2>/dev/null || true
@@ -967,15 +1724,28 @@ monitor_wwan_lease() {
     fi
     dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
     case "$dev" in ''|*[!A-Za-z0-9_.-]*) dev='' ;; esac
-    if wwan_has_global_address "$dev"; then
+    # Revalidate physical card ownership BEFORE applying remembered dual-stack family history (handles usb:*, pci:*, /dev/*, AND netdev pins like wwan1!)
+    if [ -r "$lstate" ]; then
+        saved_node=$(lease_state_kv "$lstate" NODE)
+        saved_id=$(lease_state_kv "$lstate" ID)
+        _pmc_rc=0
+        wd_profile_matches_card "$iface" "$saved_node" "$saved_id" "$status" || _pmc_rc=$?
+        if [ "$_pmc_rc" -eq 1 ]; then
+            rm -f "$lstate" 2>/dev/null || true
+            LEASE_CARD_IFACE=''
+        fi
+    fi
+    [ -n "$dev" ] && ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet ' && has4_now=1
+    [ -n "$dev" ] && ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 ' && has6_now=1
+    if wwan_has_global_address "$dev" "$iface"; then
         if grep -qx "META_MODE='phone_dhcp'" "/tmp/duydoan5g_modem_meta_$iface" 2>/dev/null; then
             rm -f "$lstate" 2>/dev/null || true
             LEASE_CARD_IFACE=''
             return 1
         fi
-        node=$(wwan_physical_node "/sys/class/net/$dev/device") || { rm -f "$lstate" 2>/dev/null || true; LEASE_CARD_IFACE=''; return 1; }
-        card_id=$(wwan_card_identity "$node") || { rm -f "$lstate" 2>/dev/null || true; LEASE_CARD_IFACE=''; return 1; }
-        lease_state_write "$lstate" "$node" "$card_id" "" "0" || true
+        node=$(wwan_physical_node "/sys/class/net/$dev/device") || { LEASE_CARD_IFACE=''; return 1; }
+        card_id=$(wwan_card_identity "$node") || { LEASE_CARD_IFACE=''; return 1; }
+        lease_state_write "$lstate" "$node" "$card_id" "" "0" "$has4_now" "0" "$has6_now" "none" "none" || true
         LEASE_CARD_NODE=$node
         LEASE_CARD_ID=$card_id
         LEASE_CARD_IFACE=$iface
@@ -984,19 +1754,50 @@ monitor_wwan_lease() {
         return 1
     fi
     [ -r "$lstate" ] || return 1
+    [ "${_pmc_rc:-0}" -eq 2 ] && return 1
     card_node=$(lease_state_kv "$lstate" NODE)
     card_id=$(lease_state_kv "$lstate" ID)
     lost_at=$(lease_state_kv "$lstate" LOST_AT)
     reset_att=$(lease_state_kv "$lstate" ATTEMPTED)
-    [ -n "$card_node" ] && [ -n "$card_id" ] && [ "${reset_att:-0}" = "0" ] || return 1
-    [ "$(wwan_card_identity "$card_node")" = "$card_id" ] || { rm -f "$lstate" 2>/dev/null || true; LEASE_CARD_IFACE=''; return 1; }
+    had_v4=$(lease_state_kv "$lstate" HAD_V4)
+    had_v6=$(lease_state_kv "$lstate" HAD_V6)
+    retry_after=$(lease_state_kv "$lstate" RETRY_AFTER)
+    reset_scope=$(lease_state_kv "$lstate" RESET_SCOPE)
+    lost_fam=$(lease_state_kv "$lstate" LOST_FAM)
+    [ -n "$card_node" ] && [ -n "$card_id" ] || return 1
+    live_card_id=$(wwan_card_identity "$card_node" 2>/dev/null || true)
+    [ -n "$live_card_id" ] || return 1
+    wd_card_ids_compatible "$card_id" "$live_card_id" || { rm -f "$lstate" 2>/dev/null || true; LEASE_CARD_IFACE=''; return 1; }
     now=$(mono_sec)
+    if [ "$has4_now" -eq 0 ] && [ "$has6_now" -eq 0 ]; then
+        _cur_fam="both"
+    elif [ "$has4_now" -eq 0 ]; then
+        _cur_fam="v4"
+    elif [ "$has6_now" -eq 0 ]; then
+        _cur_fam="v6"
+    else
+        _cur_fam="none"
+    fi
+    # Escalate ONCE from partial single-family reset to total blackout recovery (clearing prior partial cooldown!) if the surviving family ALSO drops!
+    if [ "${reset_att:-0}" = "1" ]; then
+        if [ "${reset_scope:-total}" = "partial" ] && [ "$has4_now" -eq 0 ] && [ "$has6_now" -eq 0 ]; then
+            reset_att="0"
+            lost_at="$now"
+            reset_scope="total"
+            lost_fam="both"
+            rm -f "$cooldown" 2>/dev/null || true
+            lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" "${had_v4:-0}" "0" "${had_v6:-0}" "total" "both" || true
+        else
+            return 1
+        fi
+    fi
     if [ -z "$lost_at" ]; then
         lost_at="$now"
-        lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" || true
+        lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" "${had_v4:-0}" "0" "${had_v6:-0}" "${reset_scope:-none}" "$_cur_fam" || true
     fi
     WWAN_IP_LOSS_PENDING=1
     [ "$((now - lost_at))" -ge 30 ] || return 1
+    [ -n "$retry_after" ] && [ "$now" -lt "$retry_after" ] 2>/dev/null && return 1
     ! wd_sms_renew_busy || return 1
     if [ "$(printf '%s' "$status" | jsonfilter -e '@.pending' 2>/dev/null)" = true ]; then
         [ "$((now - lost_at))" -ge 180 ] || return 1
@@ -1007,14 +1808,27 @@ monitor_wwan_lease() {
         WWAN_IP_LOSS_PENDING=0
         return 1
     fi
-    lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "1" || true
-    LEASE_RESET_ATTEMPTED=1
-    if ! ( umask 077; printf '%s\n' "$now" > "$cooldown" ); then
+    # Record ATTEMPTED=1 and cooldown ONLY AFTER hardware reset actually executes (keep lock-contention / teardown timeouts / pre-write rejections retryable!)
+    issued_flag="/tmp/.wd_reset_issued_${iface}.$$"
+    rm -f "$issued_flag" 2>/dev/null || true
+    reset_wwan_after_ip_loss "$iface" "$card_node" "$card_id" "$issued_flag"
+    local _rst_rc=$?
+    if [ -f "$issued_flag" ] || [ "$_rst_rc" -eq 0 ]; then
+        rm -f "$issued_flag" 2>/dev/null || true
+        # Preserve BOTH remembered family flags across reset so returning only IPv4 after dual loss NEVER falsely marks dual-stack healthy!
+        local _post_scope="total"
+        if [ "$has4_now" -eq 1 ] || [ "$has6_now" -eq 1 ]; then
+            _post_scope="partial"
+        fi
+        lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "1" "${had_v4:-0}" "0" "${had_v6:-0}" "$_post_scope" "$_cur_fam" || true
+        LEASE_RESET_ATTEMPTED=1
+        ( umask 077; printf '%s\n' "$now" > "$cooldown" ) 2>/dev/null || true
         WWAN_IP_LOSS_PENDING=0
-        return 1
+        return "$_rst_rc"
     fi
-    WWAN_IP_LOSS_PENDING=0
-    reset_wwan_after_ip_loss "$iface" "$card_node" "$card_id"
+    rm -f "$issued_flag" 2>/dev/null || true
+    lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" "${had_v4:-0}" "$((now + 15))" "${had_v6:-0}" "${reset_scope:-none}" "$_cur_fam" || true
+    return 1
 }
 
 read_live_iface_meta_field() {
@@ -1102,41 +1916,49 @@ heal_tier2_wwan_session() {
 
     # Retain shared renewal lock FD 4 + exclusive per-slot recovery lock FD 5 continuously across intent check -> down -> teardown -> AT PDP -> up handoff
     (
-        exec 8>&-
+        { command exec 8>&-; } 2>/dev/null || true
         if command -v flock >/dev/null 2>&1; then
             flock -s -n 4 2>/dev/null || exit 1
             flock -x -n 5 2>/dev/null || exit 1
         fi
         [ -f /tmp/sms_sending.lock ] && exit 1
+        wd_sms_pending_tx_active && exit 1
         st_in=$(ubus call "network.interface.${iface}" status 2>/dev/null || true)
         watchdog_interface_enabled "$iface" "$st_in" || exit 1
+        [ -z "$node_pre" ] || [ -z "$card_id_pre" ] || wd_profile_matches_card "$iface" "$node_pre" "$card_id_pre" "$st_in" || exit 1
 
-        # 1. Hạ interface sạch qua netifd và chờ positive teardown barrier
+        # 1. Hạ interface sạch qua netifd và chờ positive teardown barrier (ghi journal trước khi down!)
         need_td=$(wd_prepare_teardown_marker "$iface" "$st_in")
+        wd_t3_write_state "$iface" "down_done" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || exit 1
         if command -v ubus >/dev/null 2>&1; then
             if ! ubus call "network.interface.${iface}" down >/dev/null 2>&1 4>&- 5>&- && ! ifdown "$iface" >/dev/null 2>&1 4>&- 5>&-; then
+                wd_t3_clear_state "$iface"
                 echo "$(date): [Tầng 2] Không hạ được giao diện ${iface} -> Hủy phục hồi PDP!"
                 exit 1
             fi
         elif command -v ifdown >/dev/null 2>&1; then
             if ! ifdown "$iface" >/dev/null 2>&1 4>&- 5>&-; then
+                wd_t3_clear_state "$iface"
                 echo "$(date): [Tầng 2] Không hạ được giao diện ${iface} -> Hủy phục hồi PDP!"
                 exit 1
             fi
         fi
+        _t2_abort_restore() {
+            { command exec 6>&-; } 2>/dev/null || true
+            wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || true
+            wd_restore_intended_up "$iface" "$was_enabled" || true
+            exit 1
+        }
         if ! wait_wwan_teardown "$iface" "$slot_pre" "${WD_TEARDOWN_WAIT:-10}" "$ctrl_pre" "$dev_pre" "$need_td"; then
             echo "$(date): [Tầng 2] Giao diện ${iface} chưa dừng sạch (dialer/proto/slot lock còn giữ) -> Hủy AT PDP an toàn!"
             logger -t doanduy-watchdog "iface=$iface tier=2 result=teardown_timeout"
-            wd_restore_intended_up "$iface" "$was_enabled"
-            exit 1
+            _t2_abort_restore
         fi
         if [ -n "$slot_pre" ] && command -v flock >/dev/null 2>&1; then
-            exec 6>>"$slot_lock" || { wd_restore_intended_up "$iface" "$was_enabled"; exit 1; }
+            { command exec 6>>"$slot_lock"; } 2>/dev/null || _t2_abort_restore
             if ! flock -x -n 6 2>/dev/null; then
-                exec 6>&-
                 logger -t doanduy-watchdog "iface=$iface tier=2 result=slot_lock_raced"
-                wd_restore_intended_up "$iface" "$was_enabled"
-                exit 1
+                _t2_abort_restore
             fi
         fi
 
@@ -1154,7 +1976,7 @@ heal_tier2_wwan_session() {
             apn=$(uci -q get network."$iface".apn 2>/dev/null || echo "v-internet")
             pdp_str=$(get_pdp_type_str "$iface")
             (
-                exec 4>&- 5>&- 6>&-
+                { command exec 4>&- 5>&- 6>&-; } 2>/dev/null || true
                 if command -v flock >/dev/null 2>&1; then
                     _lf=0
                     while ! flock -x -n 9 2>/dev/null; do
@@ -1165,7 +1987,7 @@ heal_tier2_wwan_session() {
                 fi
                 export _MODEM_AT_LOCKED=1
                 # Revalidate live card + bound AT port major:minor INSIDE the AT lock before writing!
-                [ -z "$card_id_pre" ] || [ "$(wwan_card_identity "$node_pre" 2>/dev/null || true)" = "$card_id_pre" ] || exit 79
+                [ -z "$card_id_pre" ] || wd_card_ids_compatible "$card_id_pre" "$(wwan_card_identity "$node_pre" 2>/dev/null || true)" || exit 79
                 [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ] || exit 79
                 [ "$(wwan_bound_port "$iface" "$node_pre" 2>/dev/null || true)" = "$port" ] || exit 79
                 wd_at_cmd "$port" "AT+CGDCONT=${pdp_idx},\"${pdp_str}\",\"${apn}\"" 3 "$port_sysfs" >/dev/null 2>&1 || true
@@ -1177,12 +1999,13 @@ heal_tier2_wwan_session() {
             logger -t doanduy-watchdog "iface=$iface tier=2 mode=netifd_only"
         fi
 
-        exec 6>&- 2>/dev/null || true
-        wd_restore_intended_up "$iface" "$was_enabled"
+        { command exec 6>&-; } 2>/dev/null || true
+        wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || true
+        wd_restore_intended_up "$iface" "$was_enabled" || exit 1
     ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 5>>"$rec_lock" || return 1
 
     clean_stale_lock "/tmp/modem_healing.lock" 60
-    echo "$$" > /tmp/modem_healing.lock
+    wd_write_tmp_safe /tmp/modem_healing.lock "$$" 2>/dev/null || true
     # 3. Vòng lặp thăm dò nhanh theo đồng hồ thực (tối đa 25s, tránh check HTTP nặng gây treo 348s)
     if wait_recovery_online 25 "$iface"; then
         echo "$(date): [Tầng 2] Đã nhận lại IP 5G mới từ nhà mạng thành công (${RECOVERY_ELAPSED}s)!"
@@ -1192,6 +2015,225 @@ heal_tier2_wwan_session() {
     rm -f /tmp/modem_healing.lock
     echo "$(date): [Tầng 2] Làm mới session chưa nhận IP sau ${RECOVERY_ELAPSED}s; nhường Tầng 3 xử lý nếu còn mất mạng." >> "$LOG_FILE"
     return 1
+}
+
+# Add P1 #7: ALWAYS probe preferred tty with AT BEFORE returning it!
+# If preferred tty fails AT probe (e.g. USB function shifted after re-enumeration), probe ALL other candidate ttys in the same verified physical slot!
+wd_t3_find_port_in_slot() {
+    local want_node="$1" pref_port="${2:-}" skip_list="${3:-}" cand="" cs="" cnode="" at_r=""
+    if [ -n "$pref_port" ] && [ -c "$pref_port" ]; then
+        case " $skip_list " in
+            *" $pref_port "*) ;;
+            *)
+                cs=$(wd_resolve_port_sysfs "$pref_port" 2>/dev/null || true)
+                [ -n "$cs" ] && cnode=$(wwan_physical_node "$cs" 2>/dev/null || true)
+                if [ -n "$cnode" ] && [ "$cnode" = "$want_node" ]; then
+                    at_r=$(wd_at_cmd "$pref_port" "AT" 2 "$cs" 2>/dev/null || true)
+                    if wd_at_resp_ok "$at_r"; then
+                        printf '%s\n' "$pref_port"
+                        return 0
+                    fi
+                fi
+                skip_list="${skip_list:+${skip_list} }${pref_port}"
+                ;;
+        esac
+    fi
+    [ -n "$want_node" ] || return 1
+    for cand in /dev/wwan0at0 /dev/wwan*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/mhi*AT* /dev/mhi*at* /dev/ttyFMI* /dev/ttyUSB* /dev/ttyACM*; do
+        [ -c "$cand" ] || continue
+        case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
+        case " $skip_list " in *" $cand "*) continue ;; esac
+        cs=$(wd_resolve_port_sysfs "$cand" 2>/dev/null || true)
+        [ -n "$cs" ] && cnode=$(wwan_physical_node "$cs" 2>/dev/null || true)
+        if [ -n "$cnode" ] && [ "$cnode" = "$want_node" ]; then
+            at_r=$(wd_at_cmd "$cand" "AT" 2 "$cs" 2>/dev/null || true)
+            if wd_at_resp_ok "$at_r"; then
+                printf '%s\n' "$cand"
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
+wd_at_resp_ok() {
+    printf '%s\n' "$1" | tr -d '\r' | awk '
+        {
+            l=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",l); if(l=="") next
+            if (l ~ /^\+(CEREG|CREG|CGREG|C5GREG|CNEMIU|CMTI|CDSI|CGEV|QIND|CTZV|CTZE|NITZ):/) next
+            if (l == "RING" || l == "RDY" || l == "Call Ready" || l == "SMS Ready" || l == "+CFUN: 1" || l == "+CPIN: READY") next
+            last=l; if(l=="OK") ok++; else if(l=="ERROR" || l ~ /^\+CM[ES] ERROR:/ || l=="COMMAND NOT SUPPORT") err++
+        }
+        END { exit (err==0 && ok>=1 && last=="OK") ? 0 : 1 }
+    '
+}
+
+# Resume any durable Tier 3 recovery obligation BEFORE applying the autostart=false administrative-stop gate!
+resume_tier3_recovery() {
+    local iface="$1" sf="" stg="" r_slot="" r_node="" r_cid="" r_port="" r_psys="" r_ts="" r_need_up="" r_replaced="" now_e=0 age=0
+    local lock_dir="${WD_LOCK_DIR:-/var/lock}" slot_key="" rec_lock=""
+    sf=$(wd_t3_state_file "$iface")
+    [ -r "$sf" ] || return 1
+    wd_sms_renew_busy && return 0
+    stg=$(wd_t3_kv "$sf" STAGE)
+    r_slot=$(wd_t3_kv "$sf" SLOT)
+    r_node=$(wd_t3_kv "$sf" NODE)
+    r_cid=$(wd_t3_kv "$sf" CARD_ID)
+    r_port=$(wd_t3_kv "$sf" PORT)
+    r_psys=$(wd_t3_kv "$sf" PORT_SYSFS)
+    r_ts=$(wd_t3_kv "$sf" TS | tr -cd '0-9')
+    r_need_up=$(wd_t3_kv "$sf" NEED_UP)
+    [ -z "$r_need_up" ] && r_need_up="1"
+    r_replaced=$(wd_t3_kv "$sf" REPLACED)
+    [ -z "$r_replaced" ] && r_replaced="0"
+    now_e=$(date +%s 2>/dev/null || echo 0)
+    age=$(( now_e - ${r_ts:-0} ))
+    slot_key=$(wd_slot_key "$iface" "$r_slot")
+    mkdir -p "$lock_dir" 2>/dev/null || true
+    rec_lock="${lock_dir}/duydoan5g_recovery_${slot_key}.lock"
+    (
+        { command exec 8>&-; } 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            flock -s -n 4 2>/dev/null || exit 0
+            flock -x -n 5 2>/dev/null || exit 0
+        fi
+        [ -f /tmp/sms_sending.lock ] && exit 0
+        wd_sms_pending_tx_active && exit 0
+        # 1. Add P1 #1: If modem may be in AT+CFUN=4 (cfun4_pending / cfun4_ack / cfun1_pending), NEVER expire after 30 minutes!
+        # Keep radio obligation alive until bound card's radio is verified restored (+CFUN: 1) OR a verified hardware replacement is recorded!
+        if [ "$stg" = "cfun4_pending" ] || [ "$stg" = "cfun4_ack" ] || [ "$stg" = "cfun1_pending" ]; then
+            if [ -n "$r_node" ] && [ -n "$r_cid" ]; then
+                local _live_cid=""
+                _live_cid=$(wwan_card_identity "$r_node" 2>/dev/null || true)
+                if [ -n "$_live_cid" ]; then
+                    if ! wd_card_ids_compatible "$r_cid" "$_live_cid"; then
+                        logger -t doanduy-watchdog "iface=$iface tier=3 resume=verified_replacement old=$r_cid new=$_live_cid"
+                        # Keep netifd WWAN restore obligation SEPARATE from radio obligation!
+                        if [ "$r_need_up" = "1" ]; then
+                            wd_t3_write_state "$iface" "up_pending" "$r_slot" "$r_node" "$r_cid" "" "" "1" "1" || true
+                            stg="up_pending"
+                            r_replaced="1"
+                        else
+                            wd_t3_clear_state "$iface"
+                            exit 0
+                        fi
+                    fi
+                else
+                    # Node absent or still re-enumerating -> NEVER expire unresolved radio obligation!
+                    logger -t doanduy-watchdog "iface=$iface tier=3 resume=waiting_card_reenum stage=$stg age=$age retaining_radio_obligation"
+                    exit 0
+                fi
+            fi
+        fi
+        if [ "$stg" = "cfun4_pending" ] || [ "$stg" = "cfun4_ack" ] || [ "$stg" = "cfun1_pending" ]; then
+            local cf1_rc=0 _cf1_res="/tmp/.wd_t3_cf1.$$"
+            rm -f "$_cf1_res" 2>/dev/null || true
+            (
+                { command exec 4>&- 5>&- 6>&-; } 2>/dev/null || true
+                if command -v flock >/dev/null 2>&1; then
+                    _lf=0
+                    while ! flock -x -n 9 2>/dev/null; do
+                        _lf=$((_lf + 1))
+                        [ "$_lf" -ge 10 ] && exit 75
+                        sleep 1
+                    done
+                fi
+                export _MODEM_AT_LOCKED=1
+                if [ -n "$r_cid" ] && [ -n "$r_node" ]; then
+                    local _in_cid=""
+                    _in_cid=$(wwan_card_identity "$r_node" 2>/dev/null || true)
+                    [ -n "$_in_cid" ] || exit 72
+                    wd_card_ids_compatible "$r_cid" "$_in_cid" || exit 79
+                fi
+                # Add P1 #7: Probe preferred tty first, and retry ALL verified in-slot candidate AT ports on transport failure!
+                local _tried="" _cand_p="" _cand_sys="" _cf1_out="" _attempt=0
+                while [ "$_attempt" -lt 8 ]; do
+                    _attempt=$((_attempt + 1))
+                    _cand_p=$(wd_t3_find_port_in_slot "$r_node" "$r_port" "$_tried" 2>/dev/null || true)
+                    [ -n "$_cand_p" ] && [ -c "$_cand_p" ] || exit 72
+                    _tried="${_tried:+${_tried} }${_cand_p}"
+                    _cand_sys=$(wd_resolve_port_sysfs "$_cand_p" 2>/dev/null || true)
+                    [ -n "$_cand_sys" ] || continue
+                    _cf1_out=$(wd_at_cmd "$_cand_p" "AT+CFUN=1" 4 "$_cand_sys" 2>/dev/null) || {
+                        local _crc=$?
+                        [ "$_crc" -eq 79 ] && exit 79
+                        continue
+                    }
+                    if wd_at_resp_ok "$_cf1_out"; then
+                        printf '%s|%s\n' "$_cand_p" "$_cand_sys" > "$_cf1_res"
+                        exit 0
+                    fi
+                done
+                exit 72
+            ) 9>/var/lock/modem_at.lock || cf1_rc=$?
+            local found_p="$r_port" found_sys="$r_psys"
+            if [ -f "$_cf1_res" ]; then
+                IFS='|' read -r found_p found_sys < "$_cf1_res"
+                rm -f "$_cf1_res" 2>/dev/null || true
+            fi
+            if [ "$cf1_rc" -eq 79 ]; then
+                if [ "$r_need_up" = "1" ]; then
+                    wd_t3_write_state "$iface" "up_pending" "$r_slot" "$r_node" "$r_cid" "" "" "1" "1" || true
+                    stg="up_pending"
+                    r_replaced="1"
+                else
+                    wd_t3_clear_state "$iface"
+                    exit 0
+                fi
+            elif [ "$cf1_rc" -ne 0 ]; then
+                # NEVER delete unresolved radio obligation on timeout/port-absent!
+                logger -t doanduy-watchdog "iface=$iface tier=3 resume=cfun1_retry rc=$cf1_rc stage=$stg age=$age retaining_radio_obligation"
+                exit 0
+            else
+                wd_t3_write_state "$iface" "up_pending" "$r_slot" "$r_node" "$r_cid" "$found_p" "$found_sys" "$r_need_up" "0" || true
+                stg="up_pending"
+                sleep 3
+            fi
+        fi
+        # 2. P1-09: Bring interface back up — distinguish UNRESOLVED/re-enumerating endpoint (retain journal!) from PROVEN rebind (clear journal)!
+        if [ "$stg" = "down_done" ] || [ "$stg" = "up_pending" ]; then
+            if ! uci -q get "network.${iface}" >/dev/null 2>&1 || [ "$(uci -q get "network.${iface}.disabled")" = "1" ] || [ "$(uci -q get "network.${iface}.auto")" = "0" ]; then
+                wd_t3_clear_state "$iface"
+                exit 0
+            fi
+            if [ -n "$r_node" ] && [ -n "$r_cid" ]; then
+                local _up_uci=""
+                _up_uci=$(uci -q get "network.${iface}.device" 2>/dev/null || true)
+                [ -z "$_up_uci" ] && _up_uci=$(uci -q get "network.${iface}.ifname" 2>/dev/null || true)
+                case "$(printf '%s' "$_up_uci" | tr 'A-Z' 'a-z')" in auto) _up_uci="" ;; esac
+                case "$_up_uci" in
+                    usb:*|pci:*)
+                        if [ -n "$r_slot" ] && [ "$_up_uci" != "$r_slot" ]; then
+                            logger -t doanduy-watchdog "iface=$iface tier=3 resume=proven_rebind_uci skipping up"
+                            wd_t3_clear_state "$iface"
+                            exit 0
+                        fi
+                        ;;
+                esac
+                if [ "$r_replaced" != "1" ]; then
+                    local _pm_rc=0
+                    wd_profile_matches_card "$iface" "$r_node" "$r_cid" "" || _pm_rc=$?
+                    if [ "$_pm_rc" -eq 1 ]; then
+                        logger -t doanduy-watchdog "iface=$iface tier=3 resume=proven_rebind skipping up"
+                        wd_t3_clear_state "$iface"
+                        exit 0
+                    elif [ "$_pm_rc" -ne 0 ]; then
+                        # Endpoint momentarily absent / still re-enumerating -> RETAIN restore obligation!
+                        logger -t doanduy-watchdog "iface=$iface tier=3 resume=endpoint_unresolved stage=$stg age=$age retaining_journal"
+                        exit 0
+                    fi
+                fi
+            fi
+            if wd_restore_intended_up "$iface" 1; then
+                logger -t doanduy-watchdog "iface=$iface tier=3 resume=up_restored"
+            else
+                logger -t doanduy-watchdog "iface=$iface tier=3 resume=up_rejected retaining journal"
+            fi
+        else
+            wd_t3_clear_state "$iface"
+        fi
+    ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 5>>"$rec_lock"
+    return 0
 }
 
 heal_tier3_cfun_cell_failover() {
@@ -1243,90 +2285,154 @@ heal_tier3_cfun_cell_failover() {
     slot_lock="${lock_dir}/duydoan5g-${slot_pre}.lock"
 
     (
-        exec 8>&-
+        { command exec 8>&-; } 2>/dev/null || true
         if command -v flock >/dev/null 2>&1; then
             flock -s -n 4 2>/dev/null || exit 1
             flock -x -n 5 2>/dev/null || exit 1
         fi
         [ -f /tmp/sms_sending.lock ] && exit 1
-        st_in=$(ubus call "network.interface.${iface}" status 2>/dev/null || true)
+        wd_sms_pending_tx_active && exit 1
+        st_in=$(ubus call "network.interface.${iface}" status </dev/null 2>/dev/null 4>&- 5>&- || true)
         watchdog_interface_enabled "$iface" "$st_in" || exit 1
+        [ -z "$node_pre" ] || [ -z "$card_id_pre" ] || wd_profile_matches_card "$iface" "$node_pre" "$card_id_pre" "$st_in" || exit 1
 
         need_td=$(wd_prepare_teardown_marker "$iface" "$st_in")
+        # Journal down_done DURABLY BEFORE calling ubus down so crash after down never leaves autostart=false stranded!
+        wd_t3_write_state "$iface" "down_done" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || exit 1
         if ! ubus call "network.interface.${iface}" down >/dev/null 2>&1 4>&- 5>&- && ! ifdown "$iface" >/dev/null 2>&1 4>&- 5>&-; then
+            wd_t3_clear_state "$iface"
             echo "$(date): [Tầng 3] Không hạ được giao diện ${iface} -> Hủy CFUN để tránh treo MBIM!"
             exit 1
         fi
+        _t3_abort_restore() {
+            { command exec 6>&-; } 2>/dev/null || true
+            wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || true
+            wd_restore_intended_up "$iface" "$was_enabled" || true
+            exit 1
+        }
         if ! wait_wwan_teardown "$iface" "$slot_pre" "${WD_TEARDOWN_WAIT:-12}" "$ctrl_pre" "$dev_pre" "$need_td"; then
             echo "$(date): [Tầng 3] Giao diện ${iface} chưa dừng sạch sau barrier (dialer/proto/slot lock còn giữ) -> Hủy CFUN an toàn!"
             logger -t doanduy-watchdog "iface=$iface tier=3 result=teardown_timeout"
-            wd_restore_intended_up "$iface" "$was_enabled"
-            exit 1
+            _t3_abort_restore
         fi
         if [ -n "$slot_pre" ] && command -v flock >/dev/null 2>&1; then
-            exec 6>>"$slot_lock" || { wd_restore_intended_up "$iface" "$was_enabled"; exit 1; }
+            { command exec 6>>"$slot_lock"; } 2>/dev/null || _t3_abort_restore
             if ! flock -x -n 6 2>/dev/null; then
-                exec 6>&-
                 logger -t doanduy-watchdog "iface=$iface tier=3 result=slot_lock_raced"
-                wd_restore_intended_up "$iface" "$was_enabled"
-                exit 1
+                _t3_abort_restore
             fi
         fi
 
-        # Tự động giải phóng cell lock theo ĐÚNG card vật lý (không xóa nhầm khóa trạm của card khác!)
-        local cl_a="/tmp/cell_lock_active_${slot_key}" cl_m="/etc/config/cell_lock_mode_${slot_key}" cl_g="/etc/config/cell_lock_golden_${slot_key}.json"
+        # Tự động giải phóng cell lock theo ĐÚNG card vật lý (CHỈ xóa marker NGAY TRONG KHÓA AT sau khi xác nhận AT+QNWLOCK=? hợp lệ và mọi lock hỗ trợ readback == 0!)
+        local cl_a="/tmp/cell_lock_active_${slot_key}" cl_m="/etc/config/cell_lock_mode_${slot_key}" cl_m_tmp="/tmp/cell_lock_mode_${slot_key}" cl_g="/etc/config/cell_lock_golden_${slot_key}.json"
         local single_iface=0 _if_cnt=0 _x=""
-        for _x in $(discover_watchdog_ifaces 2>/dev/null); do _if_cnt=$((_if_cnt + 1)); done
+        for _x in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do _if_cnt=$((_if_cnt + 1)); done
         [ "$_if_cnt" -le 1 ] && single_iface=1
         local need_cl_release=0
-        if [ -f "$cl_a" ] || [ -f "$cl_m" ] || [ -f "$cl_g" ]; then
+        if [ -f "$cl_a" ] || [ -f "$cl_m" ] || [ -f "$cl_m_tmp" ] || [ -f "$cl_g" ]; then
             need_cl_release=1
-        elif [ "$single_iface" -eq 1 ] && { [ -f /tmp/cell_lock_active ] || [ -f /etc/config/cell_lock_mode ] || [ -f /etc/config/cell_lock_golden.json ]; }; then
+        elif [ "$single_iface" -eq 1 ] && { [ -f /tmp/cell_lock_active ] || [ -f /etc/config/cell_lock_mode ] || [ -f /tmp/cell_lock_mode ] || [ -f /etc/config/cell_lock_golden.json ]; }; then
             need_cl_release=1
         fi
 
+        local t3_at_rc=0
         if [ -n "$port" ] && [ -c "$port" ] && [ -n "$port_sysfs" ] && [ -n "$node_pre" ]; then
             if [ "$is_mbim" -eq 1 ]; then
                 echo "$(date): [Tầng 3] MBIM Safe RF Reset: Đã hạ sạch session, gửi CFUN 4/1 dưới khóa AT..."
             fi
             (
-                exec 5>&- 6>&-
+                { command exec 4>&- 5>&- 6>&-; } 2>/dev/null || true
                 if command -v flock >/dev/null 2>&1; then
                     _lf=0
                     while ! flock -x -n 9 2>/dev/null; do
                         _lf=$((_lf + 1))
-                        [ "$_lf" -ge 10 ] && exit 1
+                        [ "$_lf" -ge 10 ] && exit 75
                         sleep 1
                     done
                 fi
                 export _MODEM_AT_LOCKED=1
-                [ -z "$card_id_pre" ] || [ "$(wwan_card_identity "$node_pre" 2>/dev/null || true)" = "$card_id_pre" ] || exit 79
+                [ -z "$card_id_pre" ] || wd_card_ids_compatible "$card_id_pre" "$(wwan_card_identity "$node_pre" 2>/dev/null || true)" || exit 79
                 [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ] || exit 79
                 [ "$(wwan_bound_port "$iface" "$node_pre" 2>/dev/null || true)" = "$port" ] || exit 79
                 if [ "$need_cl_release" -eq 1 ] && is_quectel_modem "$iface"; then
-                    wd_at_cmd "$port" 'AT+QNWLOCK="common/4g",0' 3 "$port_sysfs" >/dev/null 2>&1 || true
-                    wd_at_cmd "$port" 'AT+QNWLOCK="common/5g",0' 3 "$port_sysfs" >/dev/null 2>&1 || true
+                    local _cl4_out="" _cl4_rb="" _cl_caps="" _cl5_out="" _cl5_rb="" _cl_rel_ok=1
+                    _cl_caps=$(wd_at_cmd "$port" 'AT+QNWLOCK=?' 4 "$port_sysfs" 2>/dev/null || true)
+                    if ! wd_at_resp_ok "$_cl_caps" || ! printf '%s' "$_cl_caps" | grep -qiE '\+QNWLOCK:.*common/(4g|5g)'; then
+                        _cl_rel_ok=0
+                    else
+                        if printf '%s' "$_cl_caps" | grep -qi 'common/4g'; then
+                            _cl4_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/4g",0' 4 "$port_sysfs" 2>/dev/null || true)
+                            _cl4_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/4g"' 4 "$port_sysfs" 2>/dev/null || true)
+                            if ! wd_at_resp_ok "$_cl4_out" || ! wd_at_resp_ok "$_cl4_rb" || ! printf '%s\n' "$_cl4_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0([^0-9]|$)'; then
+                                _cl_rel_ok=0
+                            fi
+                        fi
+                        if printf '%s' "$_cl_caps" | grep -qi 'common/5g'; then
+                            _cl5_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/5g",0' 4 "$port_sysfs" 2>/dev/null || true)
+                            _cl5_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/5g"' 4 "$port_sysfs" 2>/dev/null || true)
+                            if ! wd_at_resp_ok "$_cl5_out" || ! wd_at_resp_ok "$_cl5_rb" || ! printf '%s\n' "$_cl5_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0([^0-9]|$)'; then
+                                _cl_rel_ok=0
+                            fi
+                        fi
+                    fi
+                    if [ "$_cl_rel_ok" -eq 1 ]; then
+                        rm -f "$cl_a" "$cl_m" "$cl_m_tmp" "$cl_g" 2>/dev/null || true
+                        [ "$single_iface" -eq 1 ] && rm -f /tmp/cell_lock_active /etc/config/cell_lock_mode /tmp/cell_lock_mode /etc/config/cell_lock_golden.json 2>/dev/null || true
+                    fi
                 fi
-                wd_at_cmd "$port" "AT+CFUN=4" 3 "$port_sysfs" >/dev/null 2>&1 || true
+                # Journal cfun4_pending RIGHT BEFORE AT+CFUN=4; advance to cfun4_ack on OK; advance to up_pending ONLY after verified AT+CFUN=1 OK!
+                wd_t3_write_state "$iface" "cfun4_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || exit 73
+                local _t3_cf4="" _t3_cf1="" _t3_p1="" _t3_s1="" _t3_cid1=""
+                _t3_cf4=$(wd_at_cmd "$port" "AT+CFUN=4" 4 "$port_sysfs" 2>/dev/null || true)
+                if wd_at_resp_ok "$_t3_cf4"; then
+                    wd_t3_write_state "$iface" "cfun4_ack" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || true
+                fi
                 sleep 3
-                [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ] || exit 79
-                wd_at_cmd "$port" "AT+CFUN=1" 3 "$port_sysfs" >/dev/null 2>&1 || true
-            ) 9>/var/lock/modem_at.lock || logger -t doanduy-watchdog "iface=$iface tier=3 result=at_or_identity_failed"
-            if [ "$need_cl_release" -eq 1 ]; then
-                rm -f "$cl_a" "$cl_g" 2>/dev/null || true
-                [ "$single_iface" -eq 1 ] && rm -f /tmp/cell_lock_active /etc/config/cell_lock_golden.json 2>/dev/null || true
+                local _t3_tried="" _t3_att=0 _t3_ok=0
+                while [ "$_t3_att" -lt 8 ]; do
+                    _t3_att=$((_t3_att + 1))
+                    _t3_p1=$(wd_t3_find_port_in_slot "$node_pre" "$port" "$_t3_tried" 2>/dev/null || true)
+                    [ -n "$_t3_p1" ] && [ -c "$_t3_p1" ] || exit 72
+                    _t3_tried="${_t3_tried:+${_t3_tried} }${_t3_p1}"
+                    _t3_s1=$(wd_resolve_port_sysfs "$_t3_p1" 2>/dev/null || true)
+                    [ -n "$_t3_s1" ] || continue
+                    if [ -n "$card_id_pre" ]; then
+                        _t3_cid1=$(wwan_card_identity "$node_pre" 2>/dev/null || true)
+                        [ -n "$_t3_cid1" ] || exit 72
+                        wd_card_ids_compatible "$card_id_pre" "$_t3_cid1" || exit 79
+                    fi
+                    _t3_cf1=$(wd_at_cmd "$_t3_p1" "AT+CFUN=1" 4 "$_t3_s1" 2>/dev/null || true)
+                    if wd_at_resp_ok "$_t3_cf1"; then
+                        _t3_ok=1
+                        break
+                    fi
+                done
+                [ "$_t3_ok" -eq 1 ] || exit 72
+                wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$_t3_p1" "$_t3_s1" || true
+                exit 0
+            ) 9>/var/lock/modem_at.lock || t3_at_rc=$?
+            local _post_stg=""
+            _post_stg=$(wd_t3_kv "$(wd_t3_state_file "$iface")" STAGE 2>/dev/null || true)
+            if [ "$t3_at_rc" -eq 72 ] || { [ "$t3_at_rc" -ne 0 ] && [ "$t3_at_rc" -ne 79 ] && { [ "$_post_stg" = "cfun4_pending" ] || [ "$_post_stg" = "cfun4_ack" ]; }; }; then
+                logger -t doanduy-watchdog "iface=$iface tier=3 result=cfun1_pending_retained rc=$t3_at_rc stage=$_post_stg"
+                { command exec 6>&-; } 2>/dev/null || true
+                exit 1
+            elif [ "$t3_at_rc" -ne 0 ]; then
+                logger -t doanduy-watchdog "iface=$iface tier=3 result=at_or_identity_failed rc=$t3_at_rc"
+                wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || true
             fi
             sleep 4
         else
             logger -t doanduy-watchdog "iface=$iface tier=3 mode=netifd_only"
+            wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || true
         fi
 
-        exec 6>&- 2>/dev/null || true
-        wd_restore_intended_up "$iface" "$was_enabled"
+        { command exec 6>&-; } 2>/dev/null || true
+        wd_restore_intended_up "$iface" "$was_enabled" || exit 1
     ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 5>>"$rec_lock" || return 1
 
     clean_stale_lock "/tmp/modem_healing.lock" 60
-    echo "$$" > /tmp/modem_healing.lock
+    wd_write_tmp_safe /tmp/modem_healing.lock "$$" 2>/dev/null || true
     if wait_recovery_online 30 "$iface"; then
         echo "$(date): [Tầng 3 Cứu Hộ] Hard Modem Reset đã phục hồi kết nối thành công (${RECOVERY_ELAPSED}s)!"
         rm -f /tmp/modem_healing.lock
@@ -1429,67 +2535,130 @@ EOF
 }
 
 switch_dual_sim() {
-    # Tính Năng 14: Cellular Dual-SIM Switcher (Tự động đổi SIM dự phòng trong 10 giây)
+    # Tính Năng 14: Cellular Dual-SIM Switcher — giữ khóa gia hạn SMS dùng chung (FD 4) + xác minh readback khay SIM thực!
     local target_slot="$1"
     local port=$(get_at_port)
     local cur_ts=$(date +%s)
-    
-    echo "$(date): [DUAL-SIM] Đang kiểm tra trạng thái khay SIM hiện tại..."
+    local lock_dir="${WD_LOCK_DIR:-/var/lock}"
+    mkdir -p "$lock_dir" 2>/dev/null || true
+    if [ ! -c "$port" ]; then
+        cat << EOF > /tmp/dual_sim_status.json.tmp
+{"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"no_at_port"}
+EOF
+        mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
+        return 1
+    fi
     local m_type=""
     [ -f /tmp/master_m_type ] && m_type=$(cat /tmp/master_m_type 2>/dev/null)
     if [ -z "$m_type" ] && command -v lsusb >/dev/null 2>&1; then
         m_type=$(lsusb 2>/dev/null)
     fi
-
-    local cur_slot="1"
-    if [ -c "$port" ]; then
-        if echo "$m_type" | grep -iqE "sierra|1199:"; then
-            # Sierra Wireless EM919x/EM7565: AT!UIMS? (0: SIM1, 1: SIM2)
-            cur_slot=$(wd_at_cmd "$port" "AT!UIMS?" 3 2>/dev/null | grep -i "!UIMS:" | awk -F':' '{print $2}' | tr -d ' \r\n')
-            case "$cur_slot" in
-                0) cur_slot="1" ;;
-                1) cur_slot="2" ;;
-                *) cur_slot="1" ;;
-            esac
-        elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
-            # Fibocom: AT+GTSETSIM?
-            cur_slot=$(wd_at_cmd "$port" "AT+GTSETSIM?" 3 2>/dev/null | grep -i "+GTSETSIM:" | awk -F':' '{print $2}' | tr -d ' \r\n')
-        else
-            # Quectel standard: AT+QUIMSLOT?
-            cur_slot=$(wd_at_cmd "$port" "AT+QUIMSLOT?" 3 2>/dev/null | grep -i "+QUIMSLOT:" | awk -F':' '{print $2}' | tr -d ' \r\n')
+    local _sw_rc=0
+    (
+        { command exec 8>&-; } 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            if ! flock -s -n 4 2>/dev/null; then
+                cat << EOF > /tmp/dual_sim_status.json.tmp
+{"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"renewal_busy"}
+EOF
+                mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
+                echo "$(date): [DUAL-SIM] Đang có phiên gia hạn SMS giữ khóa — từ chối đổi SIM!"
+                exit 1
+            fi
         fi
-    fi
-    [ -z "$cur_slot" ] && cur_slot="1"
-
-    if [ -z "$target_slot" ]; then
-        if [ "$cur_slot" = "1" ]; then target_slot="2"; else target_slot="1"; fi
-    fi
-
-    echo "$(date): [DUAL-SIM] Khởi động chuyển đổi: SIM $cur_slot -> SIM $target_slot..."
-    if [ -c "$port" ]; then
+        if [ -f /tmp/sms_sending.lock ] || wd_sms_renew_busy || wd_sms_pending_tx_active; then
+            cat << EOF > /tmp/dual_sim_status.json.tmp
+{"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"renewal_busy"}
+EOF
+            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
+            echo "$(date): [DUAL-SIM] Đang có giao dịch gia hạn SMS chờ xác nhận/phục hồi — từ chối đổi SIM!"
+            exit 1
+        fi
+        if command -v flock >/dev/null 2>&1; then
+            _lf=0
+            while ! flock -x -n 9 2>/dev/null; do
+                _lf=$((_lf + 1))
+                [ "$_lf" -ge 10 ] && exit 1
+                sleep 1
+            done
+        fi
+        # Re-check unexpired pending transaction & radio journal under BOTH FD 4 and FD 9 right before mutation!
+        if [ -f /tmp/sms_sending.lock ] || wd_sms_renew_busy || wd_sms_pending_tx_active; then
+            cat << EOF > /tmp/dual_sim_status.json.tmp
+{"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"renewal_busy"}
+EOF
+            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
+            exit 1
+        fi
+        export _MODEM_AT_LOCKED=1
+        _read_sim_slot() {
+            local _r=""
+            if echo "$m_type" | grep -iqE "sierra|1199:"; then
+                _r=$(wd_at_cmd "$port" "AT!UIMS?" 3 2>/dev/null | grep -i "!UIMS:" | awk -F':' '{print $2}' | tr -cd '0-9')
+                case "$_r" in 0) echo "1" ;; 1) echo "2" ;; *) echo "" ;; esac
+            elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
+                wd_at_cmd "$port" "AT+GTSETSIM?" 3 2>/dev/null | grep -i "+GTSETSIM:" | awk -F':' '{print $2}' | tr -cd '0-9'
+            else
+                wd_at_cmd "$port" "AT+QUIMSLOT?" 3 2>/dev/null | grep -i "+QUIMSLOT:" | awk -F':' '{print $2}' | tr -cd '0-9'
+            fi
+        }
+        echo "$(date): [DUAL-SIM] Đang kiểm tra trạng thái khay SIM hiện tại..."
+        local cur_slot="" set_out="" ver_slot="" _try=0
+        cur_slot=$(_read_sim_slot)
+        [ -z "$cur_slot" ] && cur_slot="1"
+        if [ -z "$target_slot" ]; then
+            if [ "$cur_slot" = "1" ]; then target_slot="2"; else target_slot="1"; fi
+        fi
+        echo "$(date): [DUAL-SIM] Khởi động chuyển đổi: SIM $cur_slot -> SIM $target_slot..."
         if echo "$m_type" | grep -iqE "sierra|1199:"; then
             local sierra_slot=0
             [ "$target_slot" = "2" ] && sierra_slot=1
-            wd_at_cmd "$port" "AT!UIMS=$sierra_slot" 3 >/dev/null 2>&1 || true
+            set_out=$(wd_at_cmd "$port" "AT!UIMS=$sierra_slot" 4 2>/dev/null || true)
         elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
-            wd_at_cmd "$port" "AT+GTSETSIM=$target_slot" 3 >/dev/null 2>&1 || true
+            set_out=$(wd_at_cmd "$port" "AT+GTSETSIM=$target_slot" 4 2>/dev/null || true)
         else
-            wd_at_cmd "$port" "AT+QUIMSLOT=$target_slot" 3 >/dev/null 2>&1 || true
+            set_out=$(wd_at_cmd "$port" "AT+QUIMSLOT=$target_slot" 4 2>/dev/null || true)
         fi
-    fi
-
-    cat << EOF > /tmp/dual_sim_status.json.tmp
+        local set_ok=0
+        wd_at_resp_ok "$set_out" && set_ok=1
+        if [ "$set_ok" -eq 1 ]; then
+            while [ "$_try" -lt 3 ]; do
+                ver_slot=$(_read_sim_slot)
+                [ "$ver_slot" = "$target_slot" ] && break
+                _try=$((_try + 1))
+                sleep 1
+            done
+        fi
+        if [ "$set_ok" -eq 1 ] && [ "$ver_slot" = "$target_slot" ]; then
+            cat << EOF > /tmp/dual_sim_status.json.tmp
 {
     "dual_sim_active": true,
-    "current_slot": "$target_slot",
+    "current_slot": "$ver_slot",
     "previous_slot": "$cur_slot",
     "switched_at": $cur_ts,
     "status": "switched_successfully"
 }
 EOF
-    mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
-    echo "$(date): [DUAL-SIM] Đã chuyển sang khay SIM $target_slot hoàn tất!"
-    return 0
+            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
+            echo "$(date): [DUAL-SIM] Đã xác minh chuyển sang khay SIM $ver_slot hoàn tất!"
+            exit 0
+        else
+            cat << EOF > /tmp/dual_sim_status.json.tmp
+{
+    "dual_sim_active": false,
+    "current_slot": "${ver_slot:-$cur_slot}",
+    "previous_slot": "$cur_slot",
+    "target_slot": "$target_slot",
+    "switched_at": $cur_ts,
+    "status": "switch_failed"
+}
+EOF
+            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
+            echo "$(date): [DUAL-SIM] Chuyển khay SIM $cur_slot -> $target_slot thất bại (set_ok=${set_ok}, readback=${ver_slot:-empty})!"
+            exit 1
+        fi
+    ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 9>/var/lock/modem_at.lock || _sw_rc=$?
+    return "$_sw_rc"
 }
 
 # --- CLI DISPATCHER CHO PHÉP TEST TỪNG KỊCH BẢN ĐỘC LẬP ---
@@ -1505,9 +2674,13 @@ case "$1" in
         exit 0
         ;;
     dual-sim|switch-sim)
-        switch_dual_sim "$2"
-        echo ">> KẾT QUẢ: Cellular Dual-SIM Switcher đã kích hoạt thành công."
-        exit 0
+        if switch_dual_sim "$2"; then
+            echo ">> KẾT QUẢ: Cellular Dual-SIM Switcher đã xác minh đổi SIM thành công."
+            exit 0
+        else
+            echo ">> KẾT QUẢ: Cellular Dual-SIM Switcher thất bại hoặc bị chặn bởi khóa gia hạn SMS."
+            exit 1
+        fi
         ;;
     tier1|test-tier1)
         echo "=== BẮT ĐẦU TEST KỊCH BẢN TẦNG 1: DNS & TCP MSS CLAMPING ==="
@@ -1570,19 +2743,23 @@ exec 8>"$LOCK_FILE"
 if ! flock -n 8; then
     exit 0
 fi
-echo "$MY_PID" > "$PID_FILE"
+wd_write_tmp_safe "$PID_FILE" "$MY_PID" || exit 1
 SLEEP_PID=""
-trap '[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null; rm -f "$PID_FILE" 2>/dev/null; flock -u 8 2>/dev/null; exec 8>&-; exit 0' EXIT INT TERM
+trap '[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null; rm -f "$PID_FILE" 2>/dev/null; flock -u 8 2>/dev/null; { command exec 8>&-; } 2>/dev/null || true; exit 0' EXIT INT TERM
 
 FAIL_STREAK=0
 LAST_RECOVER_TS=0
 LAST_PROACTIVE_RENEW_DATE=""
 
-echo "$(date): Bác Sĩ Mạng 5G AI (Smart Self-Healing Watchdog) đã kích hoạt thành công." >> "$LOG_FILE"
+if [ -L "$LOG_FILE" ] || { [ -e "$LOG_FILE" ] && { [ ! -f "$LOG_FILE" ] || [ ! -O "$LOG_FILE" ]; }; }; then
+    mkdir -p /var/run/doanduy 2>/dev/null && chmod 700 /var/run/doanduy 2>/dev/null || true
+    LOG_FILE="/var/run/doanduy/smart_watchdog.log"
+fi
+[ -L "$LOG_FILE" ] || ( umask 077; printf '%s: Bác Sĩ Mạng 5G AI (Smart Self-Healing Watchdog) đã kích hoạt thành công.\n' "$(date)" >> "$LOG_FILE" ) 2>/dev/null || true
 rotate_log_if_needed
 
 sample_wwan_health() {
-    local iface="${1:-$(get_smart_iface)}" tick dev base ram disk counters previous delta log_dir=/tmp/doanduy-wwan-health
+    local iface="${1:-$(get_smart_iface)}" tick dev base ram disk counters previous delta log_dir=/tmp/doanduy-wwan-health _stmp=""
     local hfile="${WD_STATE_DIR:-/tmp/doanduy-wd-state}/health_${iface}" prev_ts="0" prev_dev=""
     tick=$(mono_sec)
     if [ "${WD_MULTI_STATE:-0}" = "1" ] && [ -r "$hfile" ]; then
@@ -1609,19 +2786,31 @@ sample_wwan_health() {
     fi
     LAST_WWAN_SAMPLE_DEVICE=$dev
     if [ "${WD_MULTI_STATE:-0}" = "1" ]; then
-        mkdir -p "${WD_STATE_DIR:-/tmp/doanduy-wd-state}" 2>/dev/null || true
-        printf 'TS=%s\nERR=%s\nDEV=%s\n' "$tick" "$LAST_WWAN_ERRORS" "$dev" > "${hfile}.tmp.$$" 2>/dev/null && mv -f "${hfile}.tmp.$$" "$hfile" 2>/dev/null || rm -f "${hfile}.tmp.$$" 2>/dev/null
+        [ -d "$WD_STATE_DIR" ] && [ ! -L "$WD_STATE_DIR" ] && [ -O "$WD_STATE_DIR" ] && \
+            wd_write_tmp_safe "$hfile" "$(printf 'TS=%s\nERR=%s\nDEV=%s' "$tick" "$LAST_WWAN_ERRORS" "$dev")" >/dev/null 2>&1 || true
     fi
     (
         umask 077
-        mkdir -p "$log_dir" || exit 1
+        if [ -L "$log_dir" ] || { [ -e "$log_dir" ] && { [ ! -d "$log_dir" ] || [ ! -O "$log_dir" ]; }; }; then
+            mkdir -p /var/run/doanduy 2>/dev/null && chmod 700 /var/run/doanduy 2>/dev/null || true
+            log_dir=/var/run/doanduy/wwan-health
+        fi
+        mkdir -p "$log_dir" && chmod 700 "$log_dir" 2>/dev/null || true
+        [ -d "$log_dir" ] && [ ! -L "$log_dir" ] && [ -O "$log_dir" ] || exit 1
+        [ -L "$log_dir/samples.tsv" ] && exit 1
+        if [ -e "$log_dir/samples.tsv" ] && [ ! -O "$log_dir/samples.tsv" ]; then exit 1; fi
         if [ ! -s "$log_dir/samples.tsv" ]; then
-            printf '%s\n' 'epoch uptime interface device state MemAvailable_kB SUnreclaim_kB Shmem_kB tmpUsed_kB rx_bytes tx_bytes rx_dropped tx_dropped tx_errors' > "$log_dir/samples.tsv"
+            _stmp=$(umask 077 && mktemp "${log_dir}/.samples.XXXXXX" 2>/dev/null || true)
+            [ -n "$_stmp" ] && [ ! -L "$_stmp" ] && [ -f "$_stmp" ] || exit 1
+            printf '%s\n' 'epoch uptime interface device state MemAvailable_kB SUnreclaim_kB Shmem_kB tmpUsed_kB rx_bytes tx_bytes rx_dropped tx_dropped tx_errors' > "$_stmp" && \
+                mv -f "$_stmp" "$log_dir/samples.tsv" || { rm -f "$_stmp" 2>/dev/null || true; exit 1; }
         fi
         printf '%s %s %s %s %s %s %s %s\n' "$(date +%s)" "$tick" "$iface" "$dev" "${WATCHDOG_PROBE_STATE:-unknown}" "$ram" "${disk:-0}" "$counters" >> "$log_dir/samples.tsv"
         if [ "$(wc -l < "$log_dir/samples.tsv")" -gt 610 ]; then
-            { head -n 1 "$log_dir/samples.tsv"; tail -n 600 "$log_dir/samples.tsv"; } > "$log_dir/samples.tmp" && \
-                mv -f "$log_dir/samples.tmp" "$log_dir/samples.tsv"
+            _stmp=$(umask 077 && mktemp "${log_dir}/.samples.XXXXXX" 2>/dev/null || true)
+            [ -n "$_stmp" ] && [ ! -L "$_stmp" ] && [ -f "$_stmp" ] || exit 1
+            { head -n 1 "$log_dir/samples.tsv"; tail -n 600 "$log_dir/samples.tsv"; } > "$_stmp" && \
+                mv -f "$_stmp" "$log_dir/samples.tsv" || { rm -f "$_stmp" 2>/dev/null || true; exit 1; }
         fi
     )
 }
@@ -1728,70 +2917,116 @@ probe_modem_rat_state() {
     echo "unknown"
 }
 
+wd_resolve_sierra_selrat_idx() {
+    local caps="$1" mode="$2"
+    printf '%s\n' "$caps" | tr -d '\r' | awk -v m="$mode" '
+        /^[[:space:]]*[0-9A-Fa-f]{2}[[:space:]]*,/ {
+            line = $0
+            gsub(/^[[:space:]]+/, "", line)
+            idx = toupper(substr(line, 1, 2))
+            desc = tolower(line)
+            sub(/^[0-9a-f]{2}[[:space:]]*,[[:space:]]*/, "", desc)
+            has_lte = (desc ~ /(lte|4g)/)
+            has_nr  = (desc ~ /(nr5g|5g|nr)/)
+            has_3g  = (desc ~ /(umts|wcdma|3g|gsm|2g|tds|cdma|evdo)/)
+            if (m == "auto" && desc ~ /auto/) { print idx; exit }
+            if (m == "lte_only" && has_lte && !has_nr && !has_3g) { print idx; exit }
+            if (m == "nr_only" && has_nr && !has_lte && !has_3g) { print idx; exit }
+            if (m == "lte_nr" && has_lte && has_nr && !has_3g) { print idx; exit }
+        }
+    '
+}
+
 enforce_5g_priority_stage_a() {
-    local port="$1" vendor="$2" platform="$3" touched=0
-    case "$vendor" in
-        sierra)
-            local sr
-            sr=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
-            if [ -n "$sr" ] && ! printf '%s' "$sr" | grep -qiE '0F|LTE and NR5G'; then
-                wd_at_cmd "$port" 'AT!SELRAT=0F' 3 >/dev/null 2>&1
-                wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
-                touched=1
-            fi
-            ;;
-        quectel|meig)
-            [ "$platform" = "hisilicon" ] && return 1
-            local mp ndis acq
-            mp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
-            ndis=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="nr5g_disable_mode"' 3 2>/dev/null | tr -d '\r' | grep -i '"nr5g_disable_mode"' | head -n 1)
-            if printf '%s' "$ndis" | grep -qE ',[[:space:]]*[12]([^0-9]|$)'; then
-                wd_at_cmd "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' 3 >/dev/null 2>&1
-                touched=1
-            fi
-            if [ -n "$mp" ] && { printf '%s' "$mp" | grep -q 'AUTO' || ! printf '%s' "$mp" | grep -q 'LTE' || ! printf '%s' "$mp" | grep -q 'NR5G'; }; then
-                wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
-                touched=1
-            fi
-            acq=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order"' 3 2>/dev/null | tr -d '\r' | grep -i '"rat_acq_order"' | head -n 1)
-            if [ -n "$acq" ] && printf '%s' "$acq" | grep -q 'NR5G' && ! printf '%s' "$acq" | grep -qE ',[[:space:]]*"?NR5G'; then
-                wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' 3 >/dev/null 2>&1
-                touched=1
-            fi
-            ;;
-        fibocom)
-            local gt_line rat_num tail_bands
-            gt_line=$(wd_at_cmd "$port" "AT+GTACT?" 3 2>/dev/null | tr -d '\r' | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
-            if [ -n "$gt_line" ]; then
-                rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
-                if [ -n "$rat_num" ] && [ "$rat_num" != "17" ] && [ "$rat_num" != "2" ] && [ "$rat_num" != "14" ]; then
-                    tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
-                    wd_at_cmd "$port" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" 3 >/dev/null 2>&1
+    local port="$1" vendor="$2" platform="$3" b_cfg="${4:-/etc/config/band_lock_mode}" b_tmp="${5:-/tmp/band_lock_mode}"
+    # Serialize policy re-read + query + setter + readback under ONE canonical AT lock FD 9!
+    (
+        { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true
+        local _al_dir="${WD_LOCK_DIR:-/var/lock}"
+        mkdir -p "$_al_dir" 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 9>>"${_al_dir}/modem_at.lock"; } 2>/dev/null || exit 1
+            _lf=0
+            while ! flock -x -n 9 2>/dev/null; do
+                _lf=$((_lf + 1))
+                [ "$_lf" -ge 10 ] && exit 1
+                sleep 1
+            done
+        fi
+        export _MODEM_AT_LOCKED=1
+        local bmode="" touched=0
+        bmode=$(cat "$b_cfg" 2>/dev/null || cat "$b_tmp" 2>/dev/null || echo "")
+        case "$bmode" in
+            auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) exit 1 ;;
+        esac
+        case "$vendor" in
+            sierra)
+                local sr caps target_idx sr_after
+                caps=$(wd_at_cmd "$port" "AT!SELRAT=?" 3 2>/dev/null | tr -d '\r')
+                target_idx=$(wd_resolve_sierra_selrat_idx "$caps" "lte_nr")
+                sr=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
+                if [ -n "$target_idx" ] && [ -n "$sr" ] && ! printf '%s' "$sr" | grep -qiE "(^|[^0-9A-Fa-f])${target_idx}[[:space:]]*,"; then
+                    wd_at_cmd "$port" "AT!SELRAT=${target_idx}" 3 >/dev/null 2>&1
+                    sr_after=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
+                    if printf '%s' "$sr_after" | grep -qiE "(^|[^0-9A-Fa-f])${target_idx}[[:space:]]*,"; then
+                        wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
+                        touched=1
+                    fi
+                fi
+                ;;
+            quectel|meig)
+                [ "$platform" = "hisilicon" ] && exit 1
+                local mp ndis acq
+                mp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
+                ndis=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="nr5g_disable_mode"' 3 2>/dev/null | tr -d '\r' | grep -i '"nr5g_disable_mode"' | head -n 1)
+                if printf '%s' "$ndis" | grep -qE ',[[:space:]]*[12]([^0-9]|$)'; then
+                    wd_at_cmd "$port" 'AT+QNWPREFCFG="nr5g_disable_mode",0' 3 >/dev/null 2>&1
                     touched=1
                 fi
-            else
-                local fmp
-                fmp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
-                if [ -n "$fmp" ] && printf '%s' "$fmp" | grep -q 'AUTO'; then
+                if [ -n "$mp" ] && { printf '%s' "$mp" | grep -q 'AUTO' || ! printf '%s' "$mp" | grep -q 'LTE' || ! printf '%s' "$mp" | grep -q 'NR5G'; }; then
                     wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
                     touched=1
                 fi
-            fi
-            ;;
-        simcom)
-            [ "$platform" = "lte" ] || [ "$platform" = "asrmicro" ] && return 1
-            local cnmp caps
-            cnmp=$(wd_at_cmd "$port" "AT+CNMP?" 3 2>/dev/null | tr -d '\r' | sed -n 's/.*+CNMP:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
-            if [ "$cnmp" = "2" ]; then
-                caps=$(wd_at_cmd "$port" "AT+CNMP=?" 3 2>/dev/null | tr -d '\r')
-                if printf '%s' "$caps" | grep -qE '(^|[^0-9])109([^0-9]|$)'; then
-                    wd_at_cmd "$port" "AT+CNMP=109" 3 >/dev/null 2>&1
+                acq=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order"' 3 2>/dev/null | tr -d '\r' | grep -i '"rat_acq_order"' | head -n 1)
+                if [ -n "$acq" ] && printf '%s' "$acq" | grep -q 'NR5G' && ! printf '%s' "$acq" | grep -qE ',[[:space:]]*"?NR5G'; then
+                    wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' 3 >/dev/null 2>&1
                     touched=1
                 fi
-            fi
-            ;;
-    esac
-    [ "$touched" = "1" ]
+                ;;
+            fibocom)
+                local gt_line rat_num tail_bands
+                gt_line=$(wd_at_cmd "$port" "AT+GTACT?" 3 2>/dev/null | tr -d '\r' | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
+                if [ -n "$gt_line" ]; then
+                    rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
+                    if [ -n "$rat_num" ] && [ "$rat_num" != "17" ] && [ "$rat_num" != "2" ] && [ "$rat_num" != "14" ]; then
+                        tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
+                        wd_at_cmd "$port" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" 3 >/dev/null 2>&1
+                        touched=1
+                    fi
+                else
+                    local fmp
+                    fmp=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref"' 3 2>/dev/null | tr -d '\r' | grep -i '"mode_pref"' | head -n 1)
+                    if [ -n "$fmp" ] && printf '%s' "$fmp" | grep -q 'AUTO'; then
+                        wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
+                        touched=1
+                    fi
+                fi
+                ;;
+            simcom)
+                [ "$platform" = "lte" ] || [ "$platform" = "asrmicro" ] && exit 1
+                local cnmp caps
+                cnmp=$(wd_at_cmd "$port" "AT+CNMP?" 3 2>/dev/null | tr -d '\r' | sed -n 's/.*+CNMP:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
+                if [ "$cnmp" = "2" ]; then
+                    caps=$(wd_at_cmd "$port" "AT+CNMP=?" 3 2>/dev/null | tr -d '\r')
+                    if printf '%s' "$caps" | grep -qE '(^|[^0-9])109([^0-9]|$)'; then
+                        wd_at_cmd "$port" "AT+CNMP=109" 3 >/dev/null 2>&1
+                        touched=1
+                    fi
+                fi
+                ;;
+        esac
+        [ "$touched" = "1" ]
+    )
 }
 
 modem_link_is_idle() {
@@ -1841,22 +3076,21 @@ monitor_5g_recovery() {
     fi
     [ "$META_MODE" = "phone_dhcp" ] && return 0
 
-    if [ -n "${WATCHDOG_BAND_CFG:-}" ] || [ -z "$card_key" ]; then
-        band_cfg="${WATCHDOG_BAND_CFG:-/etc/config/band_lock_mode}"
+    if [ -n "${WATCHDOG_BAND_CFG:-}" ]; then
+        band_cfg="${WATCHDOG_BAND_CFG}"
         band_tmp="${WATCHDOG_BAND_TMP:-/tmp/band_lock_mode}"
-    else
-        band_cfg="/etc/config/band_lock_mode_${card_key}"
-        band_tmp="/tmp/band_lock_mode_${card_key}"
-        [ -f "$band_cfg" ] || [ -f "$band_tmp" ] || {
-            local _ic=0 _ix=""
-            for _ix in $(discover_watchdog_ifaces 2>/dev/null); do _ic=$((_ic + 1)); done
-            if [ "$_ic" -le 1 ]; then
-                band_cfg="/etc/config/band_lock_mode"
-                band_tmp="/tmp/band_lock_mode"
+        bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
+    elif [ -n "$card_key" ]; then
+        if [ -f "/etc/config/band_lock_mode_${card_key}" ] || [ -f "/tmp/band_lock_mode_${card_key}" ]; then
+            bmode=$(cat "/etc/config/band_lock_mode_${card_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${card_key}" 2>/dev/null || echo "")
+        elif [ -f /etc/config/band_lock_mode ] && [ -r /etc/config/.band_lock_owner ]; then
+            local _leg_owner=""
+            _leg_owner=$(tr -d '\r\n' < /etc/config/.band_lock_owner 2>/dev/null || true)
+            if [ -n "$_leg_owner" ] && { [ "$_leg_owner" = "$card_key" ] || [ "$_leg_owner" = "${slot:-}" ]; }; then
+                bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || echo "")
             fi
-        }
+        fi
     fi
-    bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
     case "$bmode" in
         auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*)
             STUCK_4G_STREAK=0
@@ -1923,9 +3157,28 @@ monitor_5g_recovery() {
     [ "$STUCK_4G_STREAK" -lt 2 ] && return 0
     [ "$cur_ts" -lt "${NR_NEXT_TRY_TS:-0}" ] && return 0
 
-    # Stage A ONLY (0s drop): Chi chinh lai cau hinh uu tien 5G+4G khi RAT bi lech ve AUTO/4G.
-    # TUYET DOI KHONG ban SELRAT=04 hoac CFUN=4/1 nong tren duong truyen dang online (3GPP 5G NSA tu tha SCG luc ranh!).
-    if enforce_5g_priority_stage_a "$port" "$vendor" "$platform"; then
+    # Stage A ONLY (0s drop) — hold shared renewal guard FD 4 so Stage A NEVER interleaves with daily_vip_renew.sh!
+    local _st_ld="${WD_LOCK_DIR:-/var/lock}" _sa_locked=0 _sa_rc=1
+    mkdir -p "$_st_ld" 2>/dev/null || true
+    if command -v flock >/dev/null 2>&1; then
+        if ! { command exec 4>>"${_st_ld}/doanduy_sms_renew.lock"; } 2>/dev/null; then
+            STUCK_4G_STREAK=0
+            return 0
+        fi
+        _sa_locked=1
+        if ! flock -s -n 4 2>/dev/null; then
+            { command exec 4>&-; } 2>/dev/null || true
+            STUCK_4G_STREAK=0
+            return 0
+        fi
+    fi
+    if enforce_5g_priority_stage_a "$port" "$vendor" "$platform" "$band_cfg" "$band_tmp" 4>&-; then
+        _sa_rc=0
+    fi
+    if [ "$_sa_locked" = "1" ]; then
+        { command exec 4>&-; } 2>/dev/null || true
+    fi
+    if [ "$_sa_rc" -eq 0 ]; then
         NR_NEXT_TRY_TS=$(( cur_ts + 3600 ))
         sleep "${WATCHDOG_5G_WAIT:-5}"
         if [ "$(probe_modem_rat_state "$port" "$vendor")" = "5g" ]; then
@@ -1947,8 +3200,11 @@ LAST_RX_BYTES=0
 RX_SKIP_STREAK=0
 SLEEP_INTERVAL=20
 WD_MULTI_STATE=1
-WD_STATE_DIR="${WD_STATE_DIR:-/tmp/doanduy-wd-state}"
-mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+WD_STATE_DIR="${WD_STATE_DIR:-${WD_RUN_DIR:-/var/run/doanduy}/wd-state}"
+if [ -L "$WD_STATE_DIR" ] || { [ -e "$WD_STATE_DIR" ] && { [ ! -d "$WD_STATE_DIR" ] || [ ! -O "$WD_STATE_DIR" ]; }; }; then
+    WD_STATE_DIR="${WD_RUN_DIR:-/var/run/doanduy}/wd-state"
+fi
+mkdir -p "$WD_STATE_DIR" 2>/dev/null && chmod 700 "$WD_STATE_DIR" 2>/dev/null || true
 
 load_iface_wd_state() {
     local iface="$1" sf="${WD_STATE_DIR}/iface_${1}" k v
@@ -1977,13 +3233,12 @@ load_iface_wd_state() {
 }
 
 save_iface_wd_state() {
-    local iface="$1" sf="${WD_STATE_DIR}/iface_${1}" tmp="${WD_STATE_DIR}/iface_${1}.tmp.$$"
-    (
-        umask 077
-        printf 'FAIL_STREAK=%s\nSILENT_FREEZE_CNT=%s\nLAST_RECOVER_TS=%s\nHEALTHY_STREAK=%s\nLAST_5G_CHECK_TS=%s\nSTUCK_4G_STREAK=%s\nNR_RETRY_CNT=%s\nNR_NEXT_TRY_TS=%s\n' \
-            "${FAIL_STREAK:-0}" "${SILENT_FREEZE_CNT:-0}" "${LAST_RECOVER_TS:-0}" "${HEALTHY_STREAK:-0}" \
-            "${LAST_5G_CHECK_TS:-0}" "${STUCK_4G_STREAK:-0}" "${NR_RETRY_CNT:-0}" "${NR_NEXT_TRY_TS:-0}" > "$tmp" && mv -f "$tmp" "$sf"
-    ) 2>/dev/null || rm -f "$tmp" 2>/dev/null
+    local iface="$1" sf="${WD_STATE_DIR}/iface_${1}" _payload=""
+    [ -d "$WD_STATE_DIR" ] && [ ! -L "$WD_STATE_DIR" ] && [ -O "$WD_STATE_DIR" ] || return 1
+    _payload=$(printf 'FAIL_STREAK=%s\nSILENT_FREEZE_CNT=%s\nLAST_RECOVER_TS=%s\nHEALTHY_STREAK=%s\nLAST_5G_CHECK_TS=%s\nSTUCK_4G_STREAK=%s\nNR_RETRY_CNT=%s\nNR_NEXT_TRY_TS=%s' \
+        "${FAIL_STREAK:-0}" "${SILENT_FREEZE_CNT:-0}" "${LAST_RECOVER_TS:-0}" "${HEALTHY_STREAK:-0}" \
+        "${LAST_5G_CHECK_TS:-0}" "${STUCK_4G_STREAK:-0}" "${NR_RETRY_CNT:-0}" "${NR_NEXT_TRY_TS:-0}")
+    wd_write_tmp_safe "$sf" "$_payload" >/dev/null 2>&1 || true
 }
 
 process_watchdog_iface() {
@@ -1991,6 +3246,13 @@ process_watchdog_iface() {
     local t4_was_en=0 t4_dev="" t4_node="" t4_slot=""
     IFACE_NEXT_SLEEP=20
     load_iface_wd_state "$ACT_IFACE"
+
+    # Resume any durable Tier 3 recovery obligation BEFORE applying monitor_wwan_lease / autostart=false administrative-stop gate!
+    if resume_tier3_recovery "$ACT_IFACE"; then
+        IFACE_NEXT_SLEEP=5
+        save_iface_wd_state "$ACT_IFACE"
+        return 0
+    fi
 
     if monitor_wwan_lease "$ACT_IFACE"; then
         FAIL_STREAK=0
@@ -2031,7 +3293,7 @@ process_watchdog_iface() {
             _ig_ld="${WD_LOCK_DIR:-/var/lock}"
             mkdir -p "$_ig_ld" 2>/dev/null || true
             (
-                exec 8>&-
+                { command exec 8>&-; } 2>/dev/null || true
                 if command -v flock >/dev/null 2>&1; then
                     flock -s -n 4 2>/dev/null || exit 0
                     flock -x -n 5 2>/dev/null || exit 0
@@ -2198,6 +3460,8 @@ process_watchdog_iface() {
 
         t4_dev=$(printf '%s' "$if_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
         [ -n "$t4_dev" ] && [ -e "/sys/class/net/$t4_dev/device" ] && t4_node=$(wwan_physical_node "/sys/class/net/$t4_dev/device" 2>/dev/null || true)
+        local t4_cid=""
+        [ -n "$t4_node" ] && t4_cid=$(wwan_card_identity "$t4_node" 2>/dev/null || true)
         t4_slot=$(wd_resolve_iface_slot "$ACT_IFACE" "$t4_dev" "$t4_node")
         t4_key=$(wd_slot_key "$ACT_IFACE" "$t4_slot")
         t4_ctrl=$(read_live_iface_meta_field "$ACT_IFACE" META_CTRL_DEV "$t4_slot")
@@ -2206,24 +3470,30 @@ process_watchdog_iface() {
 
         logger -t doanduy-watchdog "iface=$ACT_IFACE recovery=netifd-restart"
         (
-            exec 8>&-
+            { command exec 8>&-; } 2>/dev/null || true
             if command -v flock >/dev/null 2>&1; then
                 flock -s -n 4 2>/dev/null || exit 1
                 flock -x -n 5 2>/dev/null || exit 1
             fi
             [ -f /tmp/sms_sending.lock ] && exit 1
+            wd_sms_pending_tx_active && exit 1
             _t4_st=$(ubus call "network.interface.$ACT_IFACE" status 2>/dev/null || true)
             watchdog_interface_enabled "$ACT_IFACE" "$_t4_st" || exit 1
+            [ -z "$t4_node" ] || [ -z "$t4_cid" ] || wd_profile_matches_card "$ACT_IFACE" "$t4_node" "$t4_cid" "$_t4_st" || exit 1
             _t4_need_td=$(wd_prepare_teardown_marker "$ACT_IFACE" "$_t4_st")
+            wd_t3_write_state "$ACT_IFACE" "down_done" "$t4_slot" "$t4_node" "$t4_cid" "" "" || exit 1
             if ubus call "network.interface.$ACT_IFACE" down 2>/dev/null 4>&- 5>&- || ifdown "$ACT_IFACE" 2>/dev/null 4>&- 5>&-; then
                 if wait_wwan_teardown "$ACT_IFACE" "$t4_slot" "${WD_TEARDOWN_WAIT:-12}" "$t4_ctrl" "$t4_dev" "$_t4_need_td"; then
-                    wd_restore_intended_up "$ACT_IFACE" "$t4_was_en"
+                    wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
+                    wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || exit 1
                 else
                     logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 result=teardown_timeout"
-                    wd_restore_intended_up "$ACT_IFACE" "$t4_was_en"
+                    wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
+                    wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || true
                     exit 1
                 fi
             else
+                wd_t3_clear_state "$ACT_IFACE"
                 exit 1
             fi
         ) 4>>"${t4_lock_dir}/doanduy_sms_renew.lock" 5>>"${t4_lock_dir}/duydoan5g_recovery_${t4_key}.lock" || true
@@ -2259,7 +3529,101 @@ process_watchdog_iface() {
 }
 
 while true; do
+    for _upf in /etc/config/.doanduy_iface_up_pending_* "${WWAN_RUN_DIR:-${WD_RUN_DIR:-/var/run}}"/doanduy_up_pending_*; do
+        [ -f "$_upf" ] || continue
+        if grep -q '^IFACE=' "$_upf" 2>/dev/null; then
+            _up_if=$(awk -F'=' '$1=="IFACE"{gsub(/[^A-Za-z0-9_]/,"",$2); print $2; exit}' "$_upf" 2>/dev/null || true)
+            _up_exp_proto=$(awk -F'=' '$1=="PROTO"{gsub(/[^A-Za-z0-9_]/,"",$2); print $2; exit}' "$_upf" 2>/dev/null || true)
+            _up_need_reload=$(awk -F'=' '$1=="NEEDS_RELOAD"{gsub(/[^0-9]/,"",$2); print $2; exit}' "$_upf" 2>/dev/null || true)
+        else
+            _up_if=$(tr -cd 'A-Za-z0-9_' < "$_upf" 2>/dev/null || true)
+            _up_exp_proto=""
+            _up_need_reload="0"
+        fi
+        [ -n "$_up_if" ] || { rm -f "$_upf" 2>/dev/null || true; continue; }
+        [ "$(uci -q get "network.${_up_if}.disabled" 2>/dev/null)" = "1" ] && continue
+        [ "$(uci -q get "network.${_up_if}.auto" 2>/dev/null)" = "0" ] && continue
+        ! wd_sms_renew_busy || continue
+        _up_slot=$(wd_resolve_iface_slot "$_up_if" "" "")
+        _up_key=$(wd_slot_key "$_up_if" "$_up_slot")
+        _up_ld="${WD_LOCK_DIR:-/var/lock}"
+        mkdir -p "$_up_ld" 2>/dev/null || true
+        (
+            { command exec 8>&-; } 2>/dev/null || true
+            if command -v flock >/dev/null 2>&1; then
+                flock -s -n 4 2>/dev/null || exit 1
+                flock -x -n 5 2>/dev/null || exit 1
+            fi
+            [ -f "$_upf" ] || exit 0
+            _up_slot2=$(wd_resolve_iface_slot "$_up_if" "" "")
+            _up_key2=$(wd_slot_key "$_up_if" "$_up_slot2")
+            [ "$_up_key2" = "$_up_key" ] || exit 1
+            [ -f /tmp/sms_sending.lock ] && exit 1
+            if [ -f /etc/sms_renew_state ]; then
+                case "$(cat /etc/sms_renew_state 2>/dev/null)" in
+                    *down_done*|*cfun4*|*sending*) exit 1 ;;
+                esac
+            fi
+            _up_c_dis="" _up_c_auto="" _up_c_proto="" _up_nc_f="" _up_nc_rc=2
+            if command -v doanduy_uci_read_committed >/dev/null 2>&1; then
+                _up_nc_f=$(umask 077 && mktemp "${WD_RUN_DIR:-/var/run}/.wd_up_nc.$$.XXXXXX" 2>/dev/null || true)
+                if [ -n "$_up_nc_f" ] && [ -f "$_up_nc_f" ] && [ ! -L "$_up_nc_f" ]; then
+                    doanduy_uci_read_committed network "$_up_nc_f" >/dev/null 2>&1
+                    _up_nc_rc=$?
+                    if [ "$_up_nc_rc" -eq 0 ]; then
+                        _up_c_dis=$(awk -v sec="$_up_if" '/^config[[:space:]]+/{cur="";if(match($0,/^config[[:space:]]+[^[:space:]]+[[:space:]]+('\''[^'\'']+'\''|"[^"]+"|[^[:space:]#]+)/)){cur=$3;gsub(/^'\''|'\''$|^"|"$/,"",cur)}next} cur==sec && ($1=="option"||$1=="list") && $2=="disabled"{sub(/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+/,"");gsub(/^'\''|'\''$|^"|"$/,"");v=$0} END{printf "%s",v}' "$_up_nc_f" 2>/dev/null || true)
+                        _up_c_auto=$(awk -v sec="$_up_if" '/^config[[:space:]]+/{cur="";if(match($0,/^config[[:space:]]+[^[:space:]]+[[:space:]]+('\''[^'\'']+'\''|"[^"]+"|[^[:space:]#]+)/)){cur=$3;gsub(/^'\''|'\''$|^"|"$/,"",cur)}next} cur==sec && ($1=="option"||$1=="list") && $2=="auto"{sub(/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+/,"");gsub(/^'\''|'\''$|^"|"$/,"");v=$0} END{printf "%s",v}' "$_up_nc_f" 2>/dev/null || true)
+                        _up_c_proto=$(awk -v sec="$_up_if" '/^config[[:space:]]+/{cur="";if(match($0,/^config[[:space:]]+[^[:space:]]+[[:space:]]+('\''[^'\'']+'\''|"[^"]+"|[^[:space:]#]+)/)){cur=$3;gsub(/^'\''|'\''$|^"|"$/,"",cur)}next} cur==sec && ($1=="option"||$1=="list") && $2=="proto"{sub(/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+/,"");gsub(/^'\''|'\''$|^"|"$/,"");v=$0} END{printf "%s",v}' "$_up_nc_f" 2>/dev/null || true)
+                    fi
+                    rm -f "$_up_nc_f" 2>/dev/null || true
+                    [ "$_up_nc_rc" -eq 1 ] && exit 1
+                else
+                    rm -f "$_up_nc_f" 2>/dev/null || true
+                    exit 1
+                fi
+            fi
+            if [ "$_up_nc_rc" -eq 2 ]; then
+                _up_c_dis=$(uci -q get "network.${_up_if}.disabled" 2>/dev/null || true)
+                _up_c_auto=$(uci -q get "network.${_up_if}.auto" 2>/dev/null || true)
+                _up_c_proto=$(uci -q get "network.${_up_if}.proto" 2>/dev/null || true)
+            fi
+            [ "$_up_c_dis" = "1" ] && exit 1
+            [ "$_up_c_auto" = "0" ] && exit 1
+            [ -n "$_up_c_proto" ] && _up_exp_proto="$_up_c_proto"
+            _up_live_st=$( ( { command exec 4>&- 5>&-; } 2>/dev/null || true; command -v ubus >/dev/null 2>&1 && ubus call "network.interface.${_up_if}" status ) </dev/null 2>/dev/null || true)
+            _up_live_proto=$(printf '%s' "$_up_live_st" | jsonfilter -e '@.proto' 2>/dev/null || true)
+            if [ "$_up_need_reload" = "1" ] || { [ -n "$_up_exp_proto" ] && [ -n "$_up_live_proto" ] && [ "$_up_live_proto" != "$_up_exp_proto" ]; }; then
+                if [ -x /etc/init.d/network ] || [ -f /etc/init.d/network ]; then
+                    ( { command exec 4>&- 5>&-; } 2>/dev/null || true; /etc/init.d/network reload ) </dev/null >/dev/null 2>&1 || exit 1
+                fi
+            fi
+            if ( { command exec 4>&- 5>&-; } 2>/dev/null || true; command -v ubus >/dev/null 2>&1 && ubus call "network.interface.${_up_if}" up >/dev/null 2>&1 ) || \
+               ( { command exec 4>&- 5>&-; } 2>/dev/null || true; command -v ifup >/dev/null 2>&1 && ifup "$_up_if" >/dev/null 2>&1 ); then
+                if [ -n "$_up_exp_proto" ] && command -v ubus >/dev/null 2>&1; then
+                    _up_post_st=$( ( { command exec 4>&- 5>&-; } 2>/dev/null || true; ubus call "network.interface.${_up_if}" status ) </dev/null 2>/dev/null || true)
+                    _up_post_proto=$(printf '%s' "$_up_post_st" | jsonfilter -e '@.proto' 2>/dev/null || true)
+                    if [ -n "$_up_post_proto" ] && [ "$_up_post_proto" != "$_up_exp_proto" ]; then
+                        exit 1
+                    fi
+                fi
+                rm -f "$_upf" 2>/dev/null || true
+                exit 0
+            fi
+            exit 1
+        ) 4>>"${_up_ld}/doanduy_sms_renew.lock" 5>>"${_up_ld}/duydoan5g_recovery_${_up_key}.lock" || true
+    done
+    JOURNAL_LIST=$(discover_journaled_ifaces)
     if ! has_physical_modem_present; then
+        if [ -n "$JOURNAL_LIST" ]; then
+            for J_IFACE in $JOURNAL_LIST; do
+                resume_tier3_recovery "$J_IFACE" || true
+            done
+            sleep 5 8>&- &
+            SLEEP_PID=$!
+            wait "$SLEEP_PID" 2>/dev/null || true
+            SLEEP_PID=""
+            continue
+        fi
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
         sleep 45 8>&- &
@@ -2270,6 +3634,13 @@ while true; do
     fi
 
     IFACE_LIST=$(discover_watchdog_ifaces)
+    # Run any outstanding recovery journals for interfaces NOT in enabled discovery (e.g. admin disabled profile after CFUN=4 -> still restore AT+CFUN=1 before keeping WWAN down!)
+    for J_IFACE in $JOURNAL_LIST; do
+        case " $IFACE_LIST " in
+            *" $J_IFACE "*) ;;
+            *) resume_tier3_recovery "$J_IFACE" || true ;;
+        esac
+    done
     IFACE_COUNT=0
     for ACT_IFACE in $IFACE_LIST; do IFACE_COUNT=$((IFACE_COUNT + 1)); done
     if [ "$IFACE_COUNT" -le 1 ]; then
@@ -2284,7 +3655,7 @@ while true; do
         mkdir -p "${WD_LOCK_DIR:-/var/lock}" 2>/dev/null || true
         for ACT_IFACE in $IFACE_LIST; do
             (
-                exec 8>&-
+                { command exec 8>&-; } 2>/dev/null || true
                 if command -v flock >/dev/null 2>&1; then
                     flock -x -n 3 2>/dev/null || exit 0
                 fi

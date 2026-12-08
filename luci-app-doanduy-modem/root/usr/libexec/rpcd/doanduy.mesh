@@ -1,25 +1,164 @@
 #!/bin/sh
 # DOANDUY Auto-Mesh RPCD Backend
 
+_DD_TX_LIB=""
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../lib/doanduy_uci_tx.sh"; do
+	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; _DD_TX_LIB="$_txl"; break; }
+done
+
 run_bg() {
+	if command -v lua >/dev/null 2>&1; then
+		lua - "$@" << 'LUA_SPAWN_BG' 2>/dev/null
+local ok, n = pcall(require, "nixio")
+if not ok or not n then os.exit(42) end
+local function resolve_exec(prog)
+	if not prog or prog == "" then return nil end
+	if prog:find("/", 1, true) then
+		return n.fs.access(prog, "x") and prog or nil
+	end
+	for dir in tostring(os.getenv("PATH") or "/usr/sbin:/usr/bin:/sbin:/bin"):gmatch("[^:]+") do
+		if dir ~= "" then
+			local cand = dir .. "/" .. prog
+			if n.fs.access(cand, "x") then return cand end
+		end
+	end
+	return nil
+end
+local bin = resolve_exec(arg[1])
+if not bin then os.exit(1) end
+if arg[1] == "env" or bin:match("/env$") then
+	local tgt = nil
+	for i = 2, #arg do
+		local a = arg[i]
+		if a and not a:match("^[A-Za-z_][A-Za-z0-9_]*=") then
+			tgt = a; break
+		end
+	end
+	if tgt and not resolve_exec(tgt) then os.exit(1) end
+end
+local args = {}
+for i = 2, #arg do args[#args + 1] = arg[i] end
+local rfd, wfd = n.pipe()
+if not rfd then os.exit(1) end
+local pid = n.fork()
+if not pid then rfd:close(); wfd:close(); os.exit(1) end
+if pid == 0 then
+	rfd:close()
+	pcall(n.setsid)
+	local p2 = n.fork()
+	if not p2 then wfd:write("ERR"); wfd:close(); os.exit(1) end
+	if p2 == 0 then
+		local ok_clo = pcall(function() return assert(wfd:fcntl("setfd", (n.constant and n.constant.FD_CLOEXEC) or 1)) end)
+		if not ok_clo then pcall(function() wfd:write("ERR"); wfd:close() end); os.exit(1) end
+		local keep_fd = (pcall(function() return wfd:fileno() end) and wfd:fileno()) or -1
+		local dn = n.open("/dev/null", "r+")
+		if not dn then pcall(function() wfd:write("ERR"); wfd:close() end); os.exit(1) end
+		local dn_fd = (pcall(function() return dn:fileno() end) and dn:fileno()) or -1
+		if not n.dup(dn, n.stdin) or not n.dup(dn, n.stdout) or not n.dup(dn, n.stderr) then
+			pcall(function() wfd:write("ERR"); wfd:close() end); os.exit(1)
+		end
+		local d = n.fs and n.fs.dir and n.fs.dir("/proc/self/fd")
+		if d then
+			for fn in d do
+				local fdn = tonumber(fn)
+				if fdn and fdn >= 3 and fdn ~= keep_fd and fdn ~= dn_fd then
+					pcall(function() n.dup(dn, fdn) end)
+				end
+			end
+		else
+			for fd = 3, 64 do
+				if fd ~= keep_fd and fd ~= dn_fd then
+					pcall(function() n.dup(dn, fd) end)
+				end
+			end
+		end
+		dn:close()
+		n.execp(bin, unpack(args))
+		pcall(function() wfd:write("ERR"); wfd:close() end)
+		os.exit(127)
+	end
+	wfd:close()
+	os.exit(0)
+end
+wfd:close()
+local wp, wst, wcode = n.waitpid(pid)
+local msg = rfd:read(16) or ""
+rfd:close()
+if not wp or (wst == "exited" and wcode ~= 0) or (wst ~= "exited") or msg ~= "" then os.exit(1) end
+os.exit(0)
+LUA_SPAWN_BG
+		local _lrc=$?
+		[ "$_lrc" -ne 42 ] && return "$_lrc"
+	fi
 	if command -v setsid >/dev/null 2>&1; then
-		setsid "$@" </dev/null >/dev/null 2>&1 &
+		setsid "$@" </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- &
 	else
-		( "$@" </dev/null >/dev/null 2>&1 & )
+		( "$@" </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- & )
 	fi
 }
 
 case "$1" in
 	list)
-		echo '{"status":{},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
+		echo '{"status":{"op_id":"string"},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
 		;;
 	call)
+		if ! command -v doanduy_rpcd_gate_enter >/dev/null 2>&1 || ! doanduy_rpcd_gate_enter; then
+			echo '{"success":false,"code":"rpcd_refresh_in_progress","retry":true,"message":"Hệ thống đang làm mới dịch vụ RPCD, vui lòng thử lại sau giây lát!"}'
+			exit 0
+		fi
 		input=""
-		read -r -t 2 input 2>/dev/null || true
+		IFS= read -r input || true
 		case "$2" in
 			status)
 				if [ -x /usr/bin/auto_mesh ]; then
-					/usr/bin/auto_mesh status
+					_req_op=$(printf '%s' "$input" | jsonfilter -e '$.op_id' 2>/dev/null | tr -cd 'A-Za-z0-9._-')
+					_st_raw=$(/usr/bin/auto_mesh status)
+					_op_file="/tmp/doanduy_mesh_last_op.json"
+					_op_missing=0
+					if [ -n "$_req_op" ]; then
+						if [ -r "/tmp/doanduy_mesh_op_${_req_op}.json" ]; then
+							_op_file="/tmp/doanduy_mesh_op_${_req_op}.json"
+						else
+							_op_missing=1
+						fi
+					fi
+					if [ "$_op_missing" = "1" ] && command -v lua >/dev/null 2>&1; then
+						_st_merged=$(/usr/bin/lua - "$_st_raw" "$_req_op" << 'LUAOPMISS' 2>/dev/null
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then os.exit(1) end
+local st = cjson.decode(arg[1] or "")
+if type(st) ~= "table" then os.exit(1) end
+st.last_op = { op_id = arg[2], missing = true, done = false }
+local s = cjson.encode(st)
+if s then print(s) else os.exit(1) end
+LUAOPMISS
+)
+						[ -n "$_st_merged" ] && printf '%s\n' "$_st_merged" || printf '%s\n' "$_st_raw"
+					elif [ -r "$_op_file" ] && command -v lua >/dev/null 2>&1; then
+						_st_merged=$(/usr/bin/lua - "$_st_raw" "$_op_file" << 'LUAOPMERGE' 2>/dev/null
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then os.exit(1) end
+local st = cjson.decode(arg[1] or "")
+if type(st) ~= "table" then os.exit(1) end
+local f = io.open(arg[2] or "", "r")
+if f then
+	local raw = f:read("*a") or ""
+	f:close()
+	local op = cjson.decode(raw)
+	if type(op) == "table" then st.last_op = op end
+end
+local s = cjson.encode(st)
+if s then print(s) else os.exit(1) end
+LUAOPMERGE
+)
+						if [ -n "$_st_merged" ]; then
+							printf '%s\n' "$_st_merged"
+						else
+							printf '%s\n' "$_st_raw"
+						fi
+					else
+						printf '%s\n' "$_st_raw"
+					fi
 				else
 					echo '{"success":false,"message":"Chưa cài đặt /usr/bin/auto_mesh"}'
 				fi
@@ -41,12 +180,20 @@ local function encode_safe(t)
 	return s
 end
 local function trim(s) return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
+local function strip_nl(s) return tostring(s or ""):gsub("[\r\n]+$", "") end
 local function uci_get(k)
 	local p = io.popen("/sbin/uci -q get " .. k .. " 2>/dev/null", "r")
 	if not p then return "" end
 	local out = p:read("*a") or ""
 	p:close()
 	return trim(out)
+end
+local function uci_get_raw(k)
+	local p = io.popen("/sbin/uci -q get " .. k .. " 2>/dev/null", "r")
+	if not p then return "" end
+	local out = p:read("*a") or ""
+	p:close()
+	return strip_nl(out)
 end
 local function read_json(path)
 	local f = io.open(path, "r")
@@ -103,11 +250,19 @@ if lf then
 	for i = start_idx, #all do logs[#logs + 1] = all[i] end
 end
 
-local m_key = uci_get("doanduy_mesh.mesh.key")
+local m_key = uci_get_raw("doanduy_mesh.mesh.key")
 local m_ssid = uci_get("doanduy_mesh.mesh.ssid")
 if m_ssid == "" then m_ssid = "DOANDUY_MESH" end
 local m_mode = uci_get("doanduy_mesh.mesh.mode")
 if m_mode == "" then m_mode = "auto" end
+local ap_sec = uci_get("wireless.mesh_backhaul_ap")
+local ap_dis = uci_get("wireless.mesh_backhaul_ap.disabled")
+local ap_key = uci_get_raw("wireless.mesh_backhaul_ap.key")
+local live_ap_active = (ap_sec ~= "" and ap_dis ~= "1")
+local desired_default = (m_key == "" or m_key == "DoanduyMesh@2026!Sec")
+local live_default_key = (live_ap_active and (ap_key == "" or ap_key == "DoanduyMesh@2026!Sec"))
+local key_rotation_pending = (live_ap_active and m_key ~= "" and ap_key ~= "" and ap_key ~= m_key)
+local paired_peers = uci_get("doanduy_mesh.mesh.paired_peers")
 
 print(encode_safe({
 	success = true,
@@ -117,7 +272,10 @@ print(encode_safe({
 		prefer_relay = (uci_get("doanduy_mesh.mesh.prefer_relay") == "1"),
 		mesh_ssid = m_ssid,
 		has_mesh_key = (m_key ~= ""),
-		is_default_key = (m_key == "" or m_key == "DoanduyMesh@2026!Sec")
+		is_default_key = (desired_default or live_default_key),
+		live_default_key = live_default_key,
+		key_rotation_pending = key_rotation_pending,
+		has_paired_peers = (paired_peers ~= "")
 	},
 	node_hosts = as_arr(groups),
 	logs = as_arr(logs)
@@ -129,13 +287,28 @@ LUALOG
 				;;
 			setConfig)
 				if command -v lua >/dev/null 2>&1; then
-					res=$(/usr/bin/lua - "$input" << 'LUASETCFG'
+					mkdir -p /var/lock 2>/dev/null || true
+					{ command exec 7>/var/lock/doanduy_mesh_cfg.lock; } 2>/dev/null || true
+					if command -v flock >/dev/null 2>&1; then
+						_ml_i=0
+						while ! flock -x -n 7 2>/dev/null; do
+							_ml_i=$((_ml_i + 1))
+							if [ "$_ml_i" -ge 15 ]; then
+								echo '{"success":false,"message":"Hệ thống đang lưu cấu hình Mesh khác — vui lòng thử lại sau vài giây!"}'
+								{ command exec 7>&-; } 2>/dev/null || true
+								exit 0
+							fi
+							sleep 1
+						done
+					fi
+					res=$(DOANDUY_UCI_TX_LIB="${_DD_TX_LIB:-/usr/lib/doanduy_uci_tx.sh}" /usr/bin/lua - "$input" << 'LUASETCFG'
 local ok, cjson = pcall(require, "cjson.safe")
 if not ok then
 	print('{"success":false,"message":"Thiếu cjson"}')
 	return
 end
 local function trim(s) return tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "") end
+local function strip_nl(s) return tostring(s or ""):gsub("[\r\n]+$", "") end
 local function shq(s) return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'" end
 local raw = arg[1] or ""
 local req = cjson.decode(raw)
@@ -156,32 +329,119 @@ if key ~= "" and (#key < 8 or #key > 63) then
 	return
 end
 
-os.execute("mkdir -p /etc/config /tmp 2>/dev/null; touch /etc/config/doanduy_mesh")
-local cmds = {}
-local check_sec = io.popen("/sbin/uci -q get doanduy_mesh.mesh 2>/dev/null", "r")
-local sec = check_sec and trim(check_sec:read("*a")) or ""
-if check_sec then check_sec:close() end
-if sec == "" then cmds[#cmds + 1] = "/sbin/uci -q set doanduy_mesh.mesh=mesh" end
+local tx_lib = os.getenv("DOANDUY_UCI_TX_LIB") or "/usr/lib/doanduy_uci_tx.sh"
+local mkp = io.popen("mktemp -d /tmp/dd_mesh_tx.XXXXXX 2>/dev/null", "r")
+local tx_dir = mkp and trim(mkp:read("*a")) or ""
+if mkp then mkp:close() end
+if tx_dir == "" then
+	print('{"success":false,"message":"Không thể tạo thư mục giao dịch UCI tạm cho Mesh!"}')
+	os.exit(0)
+end
+local snap_cfg = tx_dir .. "/cfg/__tx_rd_mesh"
+os.execute("mkdir -p " .. shq(tx_dir .. "/cfg") .. " " .. shq(tx_dir .. "/delta") .. " 2>/dev/null")
+local rd_cmd = "sh -c '. \"$1\" && doanduy_uci_read_committed doanduy_mesh \"$2\"' _ " .. shq(tx_lib) .. " " .. shq(snap_cfg)
+local rd_rc = os.execute(rd_cmd)
+local has_snap = (rd_rc == 0 or rd_rc == true)
+local uci_rd = "/sbin/uci -c " .. shq(tx_dir .. "/cfg") .. " -t " .. shq(tx_dir .. "/delta")
+
+local function uci_read_tx(k, keep_ws)
+	local cmd
+	if k:match("^doanduy_mesh%.") and has_snap then
+		local full_k = k:gsub("^doanduy_mesh%.", "__tx_rd_mesh.")
+		cmd = uci_rd .. " -q get " .. shq(full_k) .. " 2>/dev/null"
+	else
+		cmd = "/sbin/uci -q get " .. shq(k) .. " 2>/dev/null"
+	end
+	local p = io.popen(cmd, "r")
+	if not p then return "" end
+	local o = p:read("*a") or ""
+	p:close()
+	return keep_ws and strip_nl(o) or trim(o)
+end
+local function uci_read(k) return uci_read_tx(k, false) end
+local function uci_read_raw(k) return uci_read_tx(k, true) end
+
+local ops = {}
+local sec = uci_read("doanduy_mesh.mesh")
+if sec == "" then ops[#ops + 1] = "set mesh=mesh" end
 
 if req.relay_ap ~= nil then
 	local v = (tostring(req.relay_ap) == "1" or req.relay_ap == true or tostring(req.relay_ap) == "true") and "1" or "0"
-	cmds[#cmds + 1] = "/sbin/uci -q set doanduy_mesh.mesh.relay_ap=" .. v
+	ops[#ops + 1] = "set mesh.relay_ap=" .. v
 end
 if req.prefer_relay ~= nil then
 	local v = (tostring(req.prefer_relay) == "1" or req.prefer_relay == true or tostring(req.prefer_relay) == "true") and "1" or "0"
-	cmds[#cmds + 1] = "/sbin/uci -q set doanduy_mesh.mesh.prefer_relay=" .. v
+	ops[#ops + 1] = "set mesh.prefer_relay=" .. v
 end
 if ssid ~= "" then
-	cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("doanduy_mesh.mesh.ssid=" .. ssid)
+	ops[#ops + 1] = "set mesh.ssid=" .. ssid
+end
+local function calc_sig(k, s)
+	local cmd = "printf '%s|%s' " .. shq(k) .. " " .. shq(s) .. " | (sha256sum 2>/dev/null || md5sum 2>/dev/null) | awk '{print $1}'"
+	local p = io.popen(cmd, "r")
+	if not p then return "" end
+	local o = p:read("*a") or ""
+	p:close()
+	return trim(o)
+end
+local force_rot = (req.force_rotate == true or tostring(req.force_rotate) == "1" or tostring(req.force_rotate) == "true")
+-- Preserve leading/trailing spaces in stored key when signing two-step rotation!
+local cur_key = (key ~= "") and key or uci_read_raw("doanduy_mesh.mesh.key")
+local cur_ssid = (ssid ~= "") and ssid or uci_read("doanduy_mesh.mesh.ssid")
+if cur_ssid == "" then cur_ssid = "DOANDUY_MESH" end
+if key ~= "" then
+	ops[#ops + 1] = "set mesh.key=" .. key
+end
+if force_rot and cur_key ~= "" and cur_key ~= "DoanduyMesh@2026!Sec" and #cur_key >= 8 then
+	local fsig = calc_sig(cur_key, cur_ssid)
+	if fsig ~= "" then
+		ops[#ops + 1] = "set mesh.force_key_rotate=1"
+		ops[#ops + 1] = "set mesh.force_key_rotate_sig=" .. fsig
+	end
+elseif key ~= "" or ssid ~= "" then
+	ops[#ops + 1] = "delete mesh.force_key_rotate"
+	ops[#ops + 1] = "delete mesh.force_key_rotate_sig"
+end
+
+local ops_file = tx_dir .. "/ops"
+local of = io.open(ops_file, "w")
+if not of then
+	os.execute("rm -rf " .. shq(tx_dir))
+	print('{"success":false,"message":"Không thể ghi tệp giao dịch UCI tạm cho Mesh!"}')
+	os.exit(0)
+end
+for _, line in ipairs(ops) do
+	of:write(line .. "\n")
+end
+of:close()
+
+-- Delegate atomic publication to shared doanduy_uci_tx_commit (stable package lock + inode target lock + dir fsync)
+local exec_cmd = "DOANDUY_UCI_ALLOW_CREATE=1 sh -c '. \"$1\" && doanduy_uci_tx_commit doanduy_mesh \"$2\"' _ " .. shq(tx_lib) .. " " .. shq(ops_file)
+local rc = os.execute(exec_cmd)
+local phist = ""
+if rc == 0 or rc == true then
+	local rd2 = os.execute(rd_cmd)
+	if rd2 == 0 or rd2 == true then has_snap = true end
+	phist = uci_read("doanduy_mesh.mesh.pairing_history")
+end
+os.execute("rm -rf " .. shq(tx_dir))
+if rc ~= 0 and rc ~= true then
+	print('{"success":false,"message":"Lỗi lưu cấu hình cụm Mesh vào UCI (commit thất bại) — chưa áp dụng!"}')
+	os.exit(0)
 end
 if key ~= "" then
-	cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("doanduy_mesh.mesh.key=" .. key)
 	os.remove("/tmp/mesh_wifi_pub_hash")
 	os.remove("/tmp/mesh_wifi_pub_cache.key")
 end
-cmds[#cmds + 1] = "/sbin/uci -q commit doanduy_mesh"
-os.execute(table.concat(cmds, " && "))
-print('{"success":true,"message":"Đã lưu cấu hình cụm Mesh và đang áp dụng!"}')
+local ap_sec = uci_read("wireless.mesh_backhaul_ap")
+local ap_dis = uci_read("wireless.mesh_backhaul_ap.disabled")
+local ap_key = uci_read_raw("wireless.mesh_backhaul_ap.key")
+local live_pending = (ap_sec ~= "" and ap_dis ~= "1" and cur_key ~= "" and ap_key ~= "" and ap_key ~= cur_key and (not force_rot) and phist ~= "unpaired")
+if live_pending then
+	print('{"success":true,"key_rotation_pending":true,"message":"Đã lưu mã cụm Mesh mới, nhưng Backhaul AP hiện giữ khóa cũ để tránh rớt Router Phụ đang ghép. Tick Xác nhận xoay khóa Backhaul AP ngay (sau khi đồng bộ Router Phụ) để áp dụng lên sóng phát!"}')
+else
+	print('{"success":true,"key_rotation_pending":false,"message":"Đã lưu cấu hình cụm Mesh và đang áp dụng!"}')
+end
 LUASETCFG
 )
 					[ -n "$res" ] || res='{"success":false,"message":"Lỗi lưu cấu hình Mesh"}'
@@ -197,6 +457,7 @@ LUASETCFG
 							;;
 					esac
 					printf '%s\n' "$res"
+					{ command exec 7>&-; } 2>/dev/null || true
 				else
 					echo '{"success":false,"message":"Thiếu lua"}'
 				fi
@@ -210,23 +471,87 @@ LUASETCFG
 				fi
 				mode=$(printf '%s' "$input" | jsonfilter -e '$.mode' 2>/dev/null | tr -cd 'a-z_')
 				nip=$(printf '%s' "$input" | jsonfilter -e '$.node_ip' 2>/dev/null | tr -cd '0-9.')
+				op_id="op_$(date +%s 2>/dev/null || echo 0)_$$"
+				[ -x /usr/bin/auto_mesh ] || { echo '{"success":false,"message":"Chưa cài đặt /usr/bin/auto_mesh"}'; exit 0; }
+				_init_op() {
+					local _om="$1" _oip="${2:-}" _opf="/tmp/doanduy_mesh_op_${op_id}.json" _lastf="/tmp/doanduy_mesh_last_op.json" _tmpf="" _ltmp=""
+					[ ! -L "$_opf" ] && [ ! -d "$_opf" ] || return 1
+					_tmpf=$(umask 077 && mktemp /tmp/.doanduy_mesh_op.tmp.XXXXXX 2>/dev/null || true)
+					[ -n "$_tmpf" ] && [ -f "$_tmpf" ] && [ ! -L "$_tmpf" ] || return 1
+					if ! printf '{"op_id":"%s","mode":"%s","pending":true,"done":false,"success":false,"requested_ip":"%s","applied_ip":"","message":"Đang áp dụng chuyển chế độ Mesh..."}\n' "$op_id" "$_om" "$_oip" > "$_tmpf" 2>/dev/null || [ -L "$_opf" ] || ! mv -f "$_tmpf" "$_opf" 2>/dev/null; then
+						rm -f "$_tmpf" 2>/dev/null || true
+						return 1
+					fi
+					chmod 600 "$_opf" 2>/dev/null || true
+					if [ ! -L "$_lastf" ] && [ ! -d "$_lastf" ]; then
+						_ltmp=$(umask 077 && mktemp /tmp/.doanduy_mesh_last.tmp.XXXXXX 2>/dev/null || true)
+						if [ -n "$_ltmp" ] && [ -f "$_ltmp" ] && [ ! -L "$_ltmp" ] && cp -f "$_opf" "$_ltmp" 2>/dev/null && chmod 600 "$_ltmp" 2>/dev/null && [ ! -L "$_lastf" ]; then
+							mv -f "$_ltmp" "$_lastf" 2>/dev/null || rm -f "$_ltmp" 2>/dev/null || true
+						else
+							rm -f "$_ltmp" 2>/dev/null || true
+						fi
+					fi
+					return 0
+				}
+				_fail_op_launch() {
+					local _om="$1" _msg="$2" _opf="/tmp/doanduy_mesh_op_${op_id}.json" _tmpf=""
+					_tmpf=$(umask 077 && mktemp /tmp/.doanduy_mesh_op.tmp.XXXXXX 2>/dev/null || true)
+					if [ -n "$_tmpf" ] && [ -f "$_tmpf" ] && [ ! -L "$_tmpf" ] && [ ! -L "$_opf" ]; then
+						if printf '{"op_id":"%s","mode":"%s","pending":false,"done":true,"success":false,"busy":false,"applied_ip":"","message":"%s"}\n' "$op_id" "$_om" "$_msg" > "$_tmpf" 2>/dev/null && chmod 600 "$_tmpf" 2>/dev/null; then
+							mv -f "$_tmpf" "$_opf" 2>/dev/null || rm -f "$_tmpf" 2>/dev/null || true
+						else
+							rm -f "$_tmpf" 2>/dev/null || true
+						fi
+					fi
+					printf '{"success":false,"op_id":"%s","message":"%s"}\n' "$op_id" "$_msg"
+				}
 				case "$mode" in
 					pair|auto)
-						run_bg /usr/bin/auto_mesh pair
-						echo '{"success":true,"message":"Đã bật Auto-Mesh (tự dò ghép tối đa 10 phút, tự tắt nếu không có Mesh và tự bật lại khi khởi động lại router)!"}'
+						if ! _init_op "pair" ""; then
+							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
+						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh pair ); then
+							_fail_op_launch "pair" "Không thể khởi chạy tiến trình bật Auto-Mesh!"
+						else
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"message\":\"Đã nhận lệnh bật Auto-Mesh — đang áp dụng...\"}"
+						fi
 						;;
 					controller)
-						run_bg /usr/bin/auto_mesh controller
-						echo '{"success":true,"message":"Đang thiết lập cố định làm Router Chính (192.168.1.1, DHCP BẬT, phát sóng Mesh)..."}'
+						if ! _init_op "controller" "192.168.1.1"; then
+							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
+						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh controller ); then
+							_fail_op_launch "controller" "Không thể khởi chạy tiến trình chuyển Router Chính!"
+						else
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"message\":\"Đã nhận lệnh chuyển sang Router Chính — đang áp dụng...\"}"
+						fi
 						;;
 					node)
-						[ -n "$nip" ] || nip="192.168.1.10"
-						run_bg /usr/bin/auto_mesh node "$nip"
-						echo "{\"success\":true,\"new_ip\":\"$nip\",\"message\":\"Đang chuyển làm Router Phụ (IP $nip, nối vào Router Chính 192.168.1.1)...\"}"
+						if [ -n "$nip" ]; then
+							case "$nip" in
+								192.168.1.[1-9][0-9]) ;;
+								*)
+									echo '{"success":false,"message":"IP Router Phụ phải nằm trong dải 192.168.1.10 - 192.168.1.99!"}'
+									exit 0
+									;;
+							esac
+						else
+							nip="192.168.1.10"
+						fi
+						if ! _init_op "node" "$nip"; then
+							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
+						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh node "$nip" ); then
+							_fail_op_launch "node" "Không thể khởi chạy tiến trình chuyển Router Phụ!"
+						else
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"requested_ip\":\"$nip\",\"message\":\"Đã nhận lệnh chuyển sang Router Phụ (ưu tiên IP $nip nếu không trùng) — đang áp dụng...\"}"
+						fi
 						;;
 					unmesh|standalone|off)
-						run_bg /usr/bin/auto_mesh unmesh
-						echo '{"success":true,"new_ip":"192.168.1.1","message":"Đã tắt Mesh! Đang khôi phục IP mặc định 192.168.1.1 và bật lại DHCP..."}'
+						if ! _init_op "unmesh" ""; then
+							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
+						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh unmesh ); then
+							_fail_op_launch "unmesh" "Không thể khởi chạy tiến trình gỡ Mesh!"
+						else
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"message\":\"Đã nhận lệnh tắt Mesh — đang khôi phục cấu hình độc lập...\"}"
+						fi
 						;;
 					*)
 						echo '{"success":false,"message":"Chế độ Mesh không hợp lệ"}'

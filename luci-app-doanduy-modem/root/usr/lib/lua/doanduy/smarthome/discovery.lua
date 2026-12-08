@@ -17,6 +17,7 @@ local tcp_open = net.tcp_open
 local is_esp32_host = store.is_esp32_host
 local is_voice_speaker_host = store.is_voice_speaker_host
 local read_lan_tvs = store.read_lan_tvs
+local sanitize_url = store.sanitize_url
 local HUB_HTTP = net.resolve_hub_http and net.resolve_hub_http() or store.HUB_HTTP
 
 -- =============================================================================
@@ -429,7 +430,7 @@ local function fingerprint_ip(ip, hint_port, open_ports_set, lan_hosts, lan_tvs,
     end
 
     -- 5d. Generic HTTP body (ESPHome, Alarm/Anti-Theft, Camera Web, Generic IoT Web)
-    local root_html = http_request_lan("GET", base .. "/", nil, 2, 4096)
+    local root_html = http_request_lan("GET", base .. "/", nil, 2, 32768)
     if root_html ~= "" then
       local low_html = root_html:lower()
       local title = trim(root_html:match("<title[^>]*>([^<]+)</title>") or "")
@@ -581,6 +582,117 @@ local function fingerprint_ip(ip, hint_port, open_ports_set, lan_hosts, lan_tvs,
 end
 
 
+-- N04: Safe discovery-specific projection stripping URL credentials & secrets while PRESERVING
+-- suggested_driver, target_type, suggested_actions, and safe meta fields required by smarthome_modal.js!
+local DISCOVERY_SCALARS = {
+  "ip", "mac", "hostname", "online", "already_added", "registered_kind", "registered_name",
+  "target_type", "via_node", "confidence", "brand", "detected_kind", "what_it_can_do",
+  "suggested_driver", "suggested_category", "suggested_name", "suggested_room",
+}
+
+local DISCOVERY_META_SCALARS = {
+  "port", "tv_id", "device_id", "tuya_device_id", "tuya_version", "product_key",
+  "shelly_gen", "channels", "has_dimmer", "model", "led_count",
+}
+
+local DISCOVERY_CRED_QUERY_KEYS = {
+  pass = true, password = true, pwd = true, token = true, access_token = true,
+  auth = true, key = true, api_key = true, apikey = true, secret = true,
+  user = true, username = true, sig = true, signature = true, session = true,
+}
+
+local function sanitize_discovery_action_url(raw_u)
+  if type(raw_u) ~= "string" then return nil end
+  local u = trim(raw_u)
+  if u == "" then return "" end
+  local scheme, auth, rest = u:match("^([A-Za-z][A-Za-z0-9+%.%-]*://)([^/%?#]*)(.*)$")
+  if not scheme then return sanitize_url(u) end
+  local last_at = auth:match("^.*()@")
+  if last_at then auth = auth:sub(last_at + 1) end
+  local no_frag = (rest or ""):match("^([^#]*)") or ""
+  local path_part, query_part = no_frag:match("^([^%?]*)(.*)$")
+  if not query_part or query_part == "" then
+    return scheme .. auth .. (path_part or "")
+  end
+  local kept = {}
+  for pair in query_part:sub(2):gmatch("[^&]+") do
+    local k = pair:match("^([^=]*)") or ""
+    if k ~= "" and not DISCOVERY_CRED_QUERY_KEYS[k:lower()] then
+      kept[#kept + 1] = pair
+    end
+  end
+  if #kept == 0 then
+    return scheme .. auth .. (path_part or "")
+  end
+  return scheme .. auth .. (path_part or "") .. "?" .. table.concat(kept, "&")
+end
+
+local function sanitize_discovery_profile(prof)
+  if type(prof) ~= "table" then return prof end
+  local out = {}
+  for _, fk in ipairs(DISCOVERY_SCALARS) do
+    if prof[fk] ~= nil then out[fk] = prof[fk] end
+  end
+  if type(prof.open_ports) == "table" then
+    local op = {}
+    for _, p in ipairs(prof.open_ports) do
+      if type(p) == "number" then op[#op + 1] = p end
+    end
+    out.open_ports = op
+  end
+  if type(prof.needs_fields) == "table" then
+    local nf = {}
+    for _, f in ipairs(prof.needs_fields) do
+      if type(f) == "string" then nf[#nf + 1] = f end
+    end
+    out.needs_fields = nf
+  end
+  if type(prof.capabilities) == "table" then
+    local caps = {}
+    for _, c in ipairs(prof.capabilities) do
+      if type(c) == "string" then caps[#caps + 1] = c end
+    end
+    out.capabilities = caps
+  end
+  if type(prof.meta) == "table" then
+    local m = {}
+    for _, mk in ipairs(DISCOVERY_META_SCALARS) do
+      if prof.meta[mk] ~= nil then m[mk] = prof.meta[mk] end
+    end
+    if type(prof.meta.web_url) == "string" then m.web_url = sanitize_url(prof.meta.web_url) end
+    if type(prof.meta.rtsp_url) == "string" then m.rtsp_url = sanitize_url(prof.meta.rtsp_url) end
+    out.meta = m
+  end
+  if type(prof.suggested_actions) == "table" then
+    local acts = {}
+    for _, a in ipairs(prof.suggested_actions) do
+      if type(a) == "table" then
+        local act = {
+          id = a.id,
+          label = a.label,
+          icon = a.icon,
+          kind = a.kind,
+          style = a.style,
+        }
+        if type(a.url) == "string" then
+          act.url = sanitize_discovery_action_url(a.url)
+        end
+        acts[#acts + 1] = act
+      end
+    end
+    out.suggested_actions = acts
+  end
+  return out
+end
+
+local function sanitize_discovery_profiles(profiles)
+  local out = {}
+  for i, p in ipairs(profiles or {}) do
+    out[i] = sanitize_discovery_profile(p)
+  end
+  return out
+end
+
 local function scan_hubs(cfg, lan_hosts)
   local _res = nil
   local function out_json(t) _res = t end
@@ -644,7 +756,7 @@ local function probe_ip(params, reg, lan_hosts)
     local lan_tvs = read_lan_tvs()
     local voice_st = http_get_json(HUB_HTTP .. "/status", 1)
     local profile = fingerprint_ip(target_ip, hint_port, pset, lan_hosts, lan_tvs, voice_st, tuya_udp, reg)
-    out_json({ ok = true, profile = profile })
+    out_json({ ok = true, profile = sanitize_discovery_profile(profile) })
 
   end)()
   return _res
@@ -704,7 +816,7 @@ local function scan_lan_smart_devices(reg, lan_hosts)
     end)
     out_json({
       ok = true,
-      devices = profiles,
+      devices = sanitize_discovery_profiles(profiles),
       total_lan_hosts = #cand_ips,
       scanned_ms = math.max(1, now_ms() - t0),
     })
@@ -725,6 +837,8 @@ return {
   build_default_actions_for_category = build_default_actions_for_category,
   is_ip_or_mac_registered = is_ip_or_mac_registered,
   fingerprint_ip = fingerprint_ip,
+  sanitize_discovery_profile = sanitize_discovery_profile,
+  sanitize_discovery_profiles = sanitize_discovery_profiles,
   scan_hubs = scan_hubs,
   probe_ip = probe_ip,
   scan_lan_smart_devices = scan_lan_smart_devices,

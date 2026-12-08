@@ -28,7 +28,7 @@ case "$1" in
 		echo '{"status":{},"toggle":{"action":"string"},"family":{"action":"string"},"update":{},"addBlock":{"domain":"string"},"addAllow":{"domain":"string"},"cleanDns":{"action":"string"}}'
 		;;
 	call)
-		read -r input
+		IFS= read -r input || true
 		case "$2" in
 			status)
 				build_status
@@ -36,12 +36,26 @@ case "$1" in
 			toggle)
 				act=$(echo "$input" | jsonfilter -e '$.action' 2>/dev/null)
 				[ "$act" = "off" ] || act="on"
-				/usr/bin/adshield "$act" 2>/dev/null
+				out=$(/usr/bin/adshield "$act" 2>/dev/null)
+				rc=$?
+				if [ -n "$out" ]; then
+					printf '%s\n' "$out"
+				elif [ "$rc" -ne 0 ]; then
+					echo '{"success":false,"message":"Thao tác Micro AdShield thất bại!"}'
+				else
+					echo '{"success":false,"message":"Không nhận được phản hồi từ Micro AdShield!"}'
+				fi
 				;;
 			family)
 				act=$(echo "$input" | jsonfilter -e '$.action' 2>/dev/null)
 				[ "$act" = "on" ] || act="off"
-				/usr/bin/adshield family "$act" 2>/dev/null
+				out=$(/usr/bin/adshield family "$act" 2>/dev/null)
+				rc=$?
+				if [ -n "$out" ]; then
+					printf '%s\n' "$out"
+				else
+					echo '{"success":false,"message":"Thao tác Family SafeSearch thất bại!"}'
+				fi
 				;;
 			update)
 				if [ "$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')" = "0" ]; then
@@ -50,11 +64,11 @@ case "$1" in
 					mkdir -p /var/run 2>/dev/null
 					exec 8>/var/run/adshield.lock
 					if ! flock -n 8 2>/dev/null; then
-						exec 8>&-
+						{ command exec 8>&-; } 2>/dev/null || true
 						echo '{"success":false,"busy":true,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'
 					else
 						ADSHIELD_LOCKED=1 /usr/bin/adshield update </dev/null >/dev/null 2>&1 &
-						exec 8>&-
+						{ command exec 8>&-; } 2>/dev/null || true
 						echo '{"success":true,"message":"Đang tải và cập nhật bộ lọc hostsVN / ABPVN / AdGuardDNS trong nền... Vui lòng làm mới sau 10 giây."}'
 					fi
 				else
@@ -91,8 +105,14 @@ case "$1" in
 			cleanDns)
 				act=$(echo "$input" | jsonfilter -e '$.action' 2>/dev/null)
 				[ "$act" = "off" ] || act="on"
-				if ! out=$(/usr/bin/clean_dns.sh "$act" 2>/dev/null); then
-					echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ — dnsmasq tạm dừng), không bật Clean DNS cục bộ."}'
+				out=$(/usr/bin/clean_dns.sh "$act" 2>/dev/null)
+				rc=$?
+				if [ "$rc" -ne 0 ]; then
+					if [ "$rc" -eq 2 ] || [ "$out" = "MESH_NODE_PAUSED" ]; then
+						echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ — dnsmasq tạm dừng), không bật Clean DNS cục bộ."}'
+					else
+						echo '{"success":false,"message":"Không thể áp dụng Clean DNS (lỗi cấu hình confdir hoặc khởi động lại dnsmasq)."}'
+					fi
 					exit 0
 				fi
 				build_status

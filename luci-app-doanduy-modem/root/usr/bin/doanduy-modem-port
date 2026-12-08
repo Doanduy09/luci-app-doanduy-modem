@@ -1,40 +1,65 @@
 #!/bin/sh
 # Read the per-interface endpoint published by the DoanDuy dialer.
 kind="$1"
-iface="${2:-}"
+validate_p=""
+if [ "$kind" = "validate-at" ]; then
+    validate_p="${2:-}"
+    iface="${3:-}"
+else
+    iface="${2:-}"
+fi
+_is_wwan_iface() {
+    local _if="$1" _p="" _w=""
+    [ -n "$_if" ] || return 1
+    _p=$(uci -q get "network.${_if}.proto" 2>/dev/null || true)
+    _w=$(uci -q get "network.${_if}.doanduy_wwan_profile" 2>/dev/null || true)
+    case "$_p:$_w" in
+        duydoan5g:*|qmi:*|mbim:*|ncm:*|modemmanager:*|*:1) return 0 ;;
+    esac
+    return 1
+}
 if [ -z "$iface" ]; then
     iface=$(cat /tmp/wd_interface 2>/dev/null)
-    if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
-        iface=duydoan_5g
-    fi
-    if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
-        set -- $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p")
-        case $# in 0) exit 2 ;; 1) iface=$1 ;; *) exit 1 ;; esac
+    if [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
+        if ! _is_wwan_iface "$iface"; then
+            iface=duydoan_5g
+        fi
+        if ! _is_wwan_iface "$iface"; then
+            set -- $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='\''duydoan5g'\''$/\1/p")
+            if [ $# -eq 0 ]; then
+                set -- $(uci -q show network | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
+            fi
+            case $# in 0) exit 2 ;; 1) iface=$1 ;; *) exit 1 ;; esac
+        fi
+    else
+        if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
+            iface=duydoan_5g
+        fi
+        if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
+            set -- $(uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='\''duydoan5g'\''$/\1/p")
+            case $# in 0) exit 2 ;; 1) iface=$1 ;; *) exit 1 ;; esac
+        fi
     fi
 fi
 case "$iface" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
-[ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || exit 1
+if [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
+    _is_wwan_iface "$iface" || exit 1
+else
+    [ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || exit 1
+fi
 
 file="/tmp/duydoan5g_modem_meta_$iface"
-field() { [ -r "$file" ] && sed -n "s/^$1='\([A-Za-z0-9_.:/-]*\)'$/\1/p" "$file"; }
+field() { [ -r "$file" ] && sed -n "s/^$1='\([A-Za-z0-9_.:\/-]*\)'$/\1/p" "$file"; }
 status_json=$(ubus call "network.interface.$iface" status 2>/dev/null || true)
 active=$(printf '%s' "$status_json" | jsonfilter -e '@.l3_device' 2>/dev/null)
+[ -z "$active" ] && active=$(printf '%s' "$status_json" | jsonfilter -e '@.device' 2>/dev/null)
+slot_parent=""
 if [ -r "$file" ]; then
     device=$(field META_IFNAME)
-elif [ "$kind" = "at" ] && [ -n "$active" ]; then
+elif { [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; } && [ -n "$active" ]; then
     device="$active"
-else
-    exit 1
 fi
-[ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ] || exit 1
-if [ -n "$active" ]; then
-    [ "$active" = "$device" ] || exit 1
-elif [ "$kind" = "at" ]; then
-    pending=$(printf '%s' "$status_json" | jsonfilter -e '@.pending' 2>/dev/null)
-    [ "$pending" = "true" ] || [ -f "/tmp/duydoan5g_dialing_$iface" ] || exit 1
-else
-    exit 1
-fi
+
 physical_parent_of() {
     local p="$1" rel=""
     [ -n "$p" ] && [ -e "$p" ] || return 1
@@ -96,9 +121,49 @@ EOF
     return 1
 }
 
+resolve_pin_parent() {
+    local pin="" sys_root="${WWAN_SYSFS:-/sys}" cs=""
+    pin=$(uci -q get "network.$iface.device" 2>/dev/null || true)
+    [ -z "$pin" ] && pin=$(uci -q get "network.$iface.ifname" 2>/dev/null || true)
+    case "$(printf '%s' "$pin" | tr 'A-Z' 'a-z')" in ''|auto) return 1 ;; esac
+    case "$pin" in
+        usb:*) [ -e "${sys_root}/bus/usb/devices/${pin#usb:}" ] && readlink -f "${sys_root}/bus/usb/devices/${pin#usb:}" 2>/dev/null && return 0 ;;
+        pci:*) [ -e "${sys_root}/bus/pci/devices/${pin#pci:}" ] && readlink -f "${sys_root}/bus/pci/devices/${pin#pci:}" 2>/dev/null && return 0 ;;
+        /dev/*)
+            cs=$(resolve_char_dev_sysfs "$pin" "$sys_root" 2>/dev/null || true)
+            [ -n "$cs" ] && physical_parent_of "$cs" 2>/dev/null && return 0
+            ;;
+        *)
+            [ -e "${sys_root}/class/net/${pin}/device" ] && physical_parent_of "${sys_root}/class/net/${pin}/device" 2>/dev/null && return 0
+            ;;
+    esac
+    return 1
+}
+
+if [ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ]; then
+    if [ -n "$active" ]; then
+        [ "$active" = "$device" ] || exit 1
+    elif [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
+        pending=$(printf '%s' "$status_json" | jsonfilter -e '@.pending' 2>/dev/null)
+        if [ "$pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_$iface" ]; then
+            slot_parent=$(resolve_pin_parent 2>/dev/null || true)
+            [ -n "$slot_parent" ] || exit 1
+        fi
+    else
+        exit 1
+    fi
+    [ -z "$slot_parent" ] && slot_parent=$(physical_parent_of "${WWAN_SYSFS:-/sys}/class/net/${device}/device" 2>/dev/null || true)
+elif [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
+    slot_parent=$(resolve_pin_parent 2>/dev/null || true)
+    [ -n "$slot_parent" ] || exit 1
+else
+    exit 1
+fi
+[ -n "$slot_parent" ] || exit 1
+
 port_matches_netdev() {
     local p="$1" sys_node="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" base="" net_par="" p_dev="" p_par=""
-    net_par=$(physical_parent_of "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
+    net_par="$slot_parent"
     [ -n "$net_par" ] || return 1
     if [ -z "${WWAN_DEV_ROOT:-}" ]; then
         [ -c "$p" ] || return 1
@@ -146,7 +211,9 @@ port_allowed_for_usb_vidpid() {
 
 resolve_sibling_at_port() {
     local sys_root="${WWAN_SYSFS:-/sys}" dev_root="" parent="" vid="" pid="" ifn_list="" ifn d t cand=""
-    dev_root=$(readlink -f "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
+    dev_root=""
+    [ -n "$device" ] && [ -e "${sys_root}/class/net/${device}/device" ] && dev_root=$(readlink -f "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
+    [ -z "$dev_root" ] && dev_root="$slot_parent"
     [ -n "$dev_root" ] || return 1
     for rel in "" "/.." "/../.."; do
         if [ -r "${dev_root}${rel}/idVendor" ] && [ -r "${dev_root}${rel}/idProduct" ]; then
@@ -185,14 +252,75 @@ resolve_sibling_at_port() {
     return 1
 }
 
+write_safe_mirror() {
+    local dst="$1" val="$2" dir="" tmp="" i=0
+    dir=$(dirname "$dst")
+    mkdir -p "$dir" 2>/dev/null || return 1
+    if command -v mktemp >/dev/null 2>&1; then
+        tmp=$(umask 077 && mktemp "${dir}/.${dst##*/}.tmp.XXXXXX" 2>/dev/null || true)
+    fi
+    if [ -z "$tmp" ] || [ -L "$tmp" ] || [ ! -f "$tmp" ]; then
+        [ -n "$tmp" ] && [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+        tmp=""
+        while [ "$i" -lt 8 ]; do
+            i=$((i + 1))
+            tmp="${dir}/.${dst##*/}.tmp.$$.${i}"
+            if ( umask 077; set -C; : > "$tmp" ) 2>/dev/null && [ ! -L "$tmp" ] && [ -f "$tmp" ]; then
+                break
+            fi
+            [ ! -L "$tmp" ] && rm -f "$tmp" 2>/dev/null || true
+            tmp=""
+        done
+    fi
+    [ -n "$tmp" ] && [ ! -L "$tmp" ] && [ -f "$tmp" ] || return 1
+    printf '%s\n' "$val" > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null && mv -f "$tmp" "$dst" 2>/dev/null && return 0
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+}
+
 case "$kind" in
+    validate-at)
+        custom_p="$validate_p"
+        [ -n "$custom_p" ] || exit 1
+        case "$custom_p" in
+            *..*) exit 1 ;;
+            */ttyUSB[0-9]*|*/ttyACM[0-9]*|*/ttyFMI[0-9]*|*/wwan*at*|*/mhi_DUN*) ;;
+            *) exit 1 ;;
+        esac
+        [ -e "$custom_p" ] || exit 1
+        port_matches_netdev "$custom_p" && port_allowed_for_usb_vidpid "$custom_p" && exit 0
+        exit 1
+        ;;
     at)
+        # P2-07: /etc/custom_at_port is the canonical override (sysfs slot-validated), rebuilding /tmp mirrors ONLY after validation!
+        if [ -r /etc/custom_at_port ]; then
+            custom_p=$(tr -d '\r\n' < /etc/custom_at_port 2>/dev/null || true)
+            if [ -n "$custom_p" ]; then
+                case "$custom_p" in
+                    *..*) exit 1 ;;
+                    */ttyUSB[0-9]*|*/ttyACM[0-9]*|*/ttyFMI[0-9]*|*/wwan*at*|*/mhi_DUN*) ;;
+                    *) exit 1 ;;
+                esac
+                if [ -e "$custom_p" ] && port_matches_netdev "$custom_p" && port_allowed_for_usb_vidpid "$custom_p"; then
+                    write_safe_mirror /tmp/custom_at_port "$custom_p" 2>/dev/null || true
+                    write_safe_mirror /tmp/master_sms_port "$custom_p" 2>/dev/null || true
+                    printf '%s\n' "$custom_p"
+                    exit 0
+                fi
+                exit 1
+            fi
+        fi
         port=$(field META_AT_PORT)
         case "$port" in
             /dev/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;;
             *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;
         esac
         resolve_sibling_at_port && exit 0
+        for cand in "${WWAN_DEV_ROOT:-/dev}"/wwan*at* "${WWAN_DEV_ROOT:-/dev}"/mhi_DUN* "${WWAN_DEV_ROOT:-/dev}"/mhi*AT* "${WWAN_DEV_ROOT:-/dev}"/mhi*at* "${WWAN_DEV_ROOT:-/dev}"/ttyFMI* "${WWAN_DEV_ROOT:-/dev}"/ttyUSB* "${WWAN_DEV_ROOT:-/dev}"/ttyACM*; do
+            [ -e "$cand" ] || continue
+            case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
+            port_matches_netdev "$cand" && port_allowed_for_usb_vidpid "$cand" && { printf '%s\n' "$cand"; exit 0; }
+        done
         exit 1
         ;;
     qmi)

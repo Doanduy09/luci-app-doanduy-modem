@@ -18,7 +18,11 @@ case "$1" in
 				;;
 			toggleOffload)
 				en=$(echo "$input" | jsonfilter -e '$.enable' 2>/dev/null)
-				[ "$en" = "1" ] || [ "$en" = "true" ] && /usr/bin/device_opt.sh offload on || /usr/bin/device_opt.sh offload off
+				if [ "$en" = "1" ] || [ "$en" = "true" ]; then
+					/usr/bin/device_opt.sh offload on
+				else
+					/usr/bin/device_opt.sh offload off
+				fi
 				;;
 			reset)
 				/usr/bin/device_opt.sh reset

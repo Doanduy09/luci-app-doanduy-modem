@@ -2,18 +2,29 @@
 # DOANDUY Per-Device Access Control & WAN Pinning Engine (v1.0.0)
 # Enforces instant dual-stack Internet block/schedule (with fw4 @ft/PPE/ECM eviction)
 
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH="${PATH:+$PATH:}/usr/sbin:/usr/bin:/sbin:/bin"
 umask 022
 [ -z "${TZ:-}" ] && TZ=$(uci -q get system.@system[0].timezone 2>/dev/null || cat /tmp/TZ 2>/dev/null || echo 'ICT-7')
 export TZ
 
 CONF="doanduy_access"
-RUN_DIR="/var/run/doanduy_access"
-LOCK_FILE="/var/lock/doanduy_access.lock"
+RUN_DIR="${DOANDUY_ACCESS_RUN_DIR:-/var/run/doanduy_access}"
+LOCK_FILE="${DOANDUY_ACCESS_LOCK_FILE:-/var/lock/doanduy_access.lock}"
 NFT_FILE="${RUN_DIR}/rules.nft"
 LAST_FILE="${RUN_DIR}/last_blocked"
-CRON_FILE="/etc/crontabs/root"
+LAST_BIND_FILE="${RUN_DIR}/last_bindings"
+RELEASED_FILE="${RUN_DIR}/released_ips"
+LAST_LEASES_FILE="${RUN_DIR}/last_leases"
+CRON_FILE="${DOANDUY_CRONTAB_FILE:-/etc/crontabs/root}"
+CRONTAB_LOCK="${DOANDUY_CRONTAB_LOCK:-/var/lock/doanduy_crontab.lock}"
+DNSMASQ_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
+DNSMASQ_INIT="${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+DHCP_LEASES_FILE="${DOANDUY_DHCP_LEASES_FILE:-/tmp/dhcp.leases}"
 CRON_CMD="/usr/bin/doanduy_access sync >/dev/null 2>&1"
+
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../../lib/doanduy_uci_tx.sh"; do
+    [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
 
 is_mac() {
     echo "$1" | grep -Eiq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'
@@ -105,6 +116,9 @@ collect_protected_ids() {
     for _ip in $(ip -4 addr show 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]}'); do
         _add_pip "$_ip"
     done
+    for _ip in $(ip -6 addr show 2>/dev/null | awk '/inet6 /{split($2,a,"/"); print a[1]}'); do
+        _add_pip "$_ip"
+    done
     for _gw in $(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}'); do
         _add_pip "$_gw"
     done
@@ -137,79 +151,608 @@ is_protected_ip() {
 }
 
 sync_cron() {
-    has_sched="$1"
-    mkdir -p /etc/crontabs
-    cur_has=0
-    grep -Fq "$CRON_CMD" "$CRON_FILE" 2>/dev/null && cur_has=1
-    if [ "$has_sched" = "1" ] && [ "$cur_has" = "0" ]; then
-        echo "* * * * * $CRON_CMD" >> "$CRON_FILE"
-        /etc/init.d/cron reload >/dev/null 2>&1 7>&- || /etc/init.d/cron restart >/dev/null 2>&1 7>&- || true
-    elif [ "$has_sched" = "0" ] && [ "$cur_has" = "1" ]; then
-        grep -Fvx "* * * * * $CRON_CMD" "$CRON_FILE" > "${CRON_FILE}.tmp" 2>/dev/null || true
-        mv -f "${CRON_FILE}.tmp" "$CRON_FILE"
-        /etc/init.d/cron reload >/dev/null 2>&1 7>&- || /etc/init.d/cron restart >/dev/null 2>&1 7>&- || true
+    local _need_cron="$1" _crc=0
+    if command -v doanduy_crontab_update >/dev/null 2>&1; then
+        if [ "$_need_cron" = "1" ]; then
+            DOANDUY_CRONTAB_FILE="$CRON_FILE" doanduy_crontab_update "$CRON_CMD" add "* * * * * $CRON_CMD"
+        else
+            DOANDUY_CRONTAB_FILE="$CRON_FILE" doanduy_crontab_update "$CRON_CMD" remove
+        fi
+        _crc=$?
+        if [ "$_crc" -eq 0 ] || [ "$_crc" -eq 3 ]; then
+            [ "$_crc" -eq 3 ] && logger -t doanduy_access "WARN crontab_dir_fsync_err rc=3" 2>/dev/null || true
+            return 0
+        fi
+        return 1
     fi
+    return 1
+}
+
+_access_ct_del() {
+    local _out="" _rc=0
+    _out=$(conntrack "$@" 2>&1 7>&-) || _rc=$?
+    [ "$_rc" -eq 0 ] && return 0
+    if printf '%s' "$_out" | grep -qiE '0 flow entries|such conntrack doesn.t exist'; then
+        return 0
+    fi
+    return 1
+}
+
+_access_flush_conntrack_ips() {
+    local _v4s="$1" _v6s="$2" _ip="" _ct_fail=0 _out="" _rc=0
+    [ -z "$_v4s" ] && [ -z "$_v6s" ] && return 0
+    command -v conntrack >/dev/null 2>&1 || return 1
+    for _ip in $_v4s; do
+        [ -n "$_ip" ] || continue
+        _access_ct_del -D -s "$_ip" || _ct_fail=1
+        _access_ct_del -D -d "$_ip" || _ct_fail=1
+    done
+    for _ip in $_v6s; do
+        [ -n "$_ip" ] || continue
+        _rc=0
+        _out=$(conntrack -D -f ipv6 -s "$_ip" 2>&1 7>&-) || _rc=$?
+        if [ "$_rc" -ne 0 ] && ! printf '%s' "$_out" | grep -qiE '0 flow entries|such conntrack doesn.t exist'; then
+            if printf '%s' "$_out" | grep -qiE 'unknown|invalid|family'; then
+                _access_ct_del -D -s "$_ip" || _ct_fail=1
+            else
+                _ct_fail=1
+            fi
+        fi
+        _rc=0
+        _out=$(conntrack -D -f ipv6 -d "$_ip" 2>&1 7>&-) || _rc=$?
+        if [ "$_rc" -ne 0 ] && ! printf '%s' "$_out" | grep -qiE '0 flow entries|such conntrack doesn.t exist'; then
+            if printf '%s' "$_out" | grep -qiE 'unknown|invalid|family'; then
+                _access_ct_del -D -d "$_ip" || _ct_fail=1
+            else
+                _ct_fail=1
+            fi
+        fi
+    done
+    [ "$_ct_fail" -eq 0 ]
+}
+
+_access_dnsmasq_needs_dhcp_script_reload() {
+    local _hp="${DOANDUY_ACCESS_DHCP_HOTPLUG:-/etc/hotplug.d/dhcp/25-doanduy-access}" _dp="" _cmd="" _cfg=""
+    [ -x "$_hp" ] || return 1
+    [ -x "$DNSMASQ_INIT" ] || return 1
+    if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null || true)" = "l2_node" ]; then
+        return 1
+    fi
+    for _dp in $(pidof dnsmasq 2>/dev/null || true); do
+        [ -r "/proc/${_dp}/cmdline" ] || continue
+        _cmd=$(tr '\000' ' ' < "/proc/${_dp}/cmdline" 2>/dev/null || true)
+        case " $_cmd " in
+            *" --dhcp-script="*|*" -6 "*) ;;
+            *)
+                _cfg=$(printf '%s\n' "$_cmd" | awk '{for(i=1;i<=NF;i++) if($i=="-C" && i<NF){print $(i+1); exit}}')
+                if [ -n "$_cfg" ] && [ -r "$_cfg" ] && grep -qE '^[[:space:]]*dhcp-script=' "$_cfg" 2>/dev/null; then
+                    continue
+                fi
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+_access_ensure_dnsmasq_dhcp_script() {
+    _access_dnsmasq_needs_dhcp_script_reload || return 0
+    (
+        mkdir -p "$(dirname "$DNSMASQ_LOCK")" 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>"$DNSMASQ_LOCK"; } 2>/dev/null || exit 1
+            _di=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _di=$((_di + 1))
+                [ "$_di" -ge 50 ] && exit 1
+                usleep 100000 2>/dev/null || sleep 1
+            done
+        fi
+        if _access_dnsmasq_needs_dhcp_script_reload; then
+            "$DNSMASQ_INIT" reload </dev/null >/dev/null 2>&1 6>&- 7>&- || "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 6>&- 7>&- || true
+        fi
+    ) || true
+}
+
+_access_collect_odhcpd_v6() {
+    local _now_ts="${1:-0}" _lf="${DOANDUY_ODHCPD_LEASE_FILE:-}" _ub_out="" _err=0 _out_f="" _out_u="" _dh_live=0 _ub_ok=0
+    [ -n "$_lf" ] || _lf=$(uci -q get dhcp.odhcpd.leasefile 2>/dev/null || true)
+    [ -n "$_lf" ] || _lf="/tmp/hosts/odhcpd"
+    if command -v ubus >/dev/null 2>&1 && command -v ucode >/dev/null 2>&1; then
+        if ubus list dhcp >/dev/null 2>&1 || { command -v pidof >/dev/null 2>&1 && pidof odhcpd >/dev/null 2>&1; }; then
+            _dh_live=1
+        fi
+        if [ "$_dh_live" = "1" ] || [ "${DOANDUY_ODHCPD_REQUIRE_UBUS:-0}" = "1" ]; then
+            if _ub_out=$(ubus call dhcp ipv6leases 2>/dev/null) && [ -n "$_ub_out" ]; then
+                if _out_u=$(_DD_UB_V6="$_ub_out" ucode -e '
+                    let raw = getenv("_DD_UB_V6") || "";
+                    let j = null;
+                    try { j = json(raw); } catch(e) { exit(1); }
+                    if (type(j) != "object" || type(j.device) != "object") exit(1);
+                    function d2m(d) {
+                        let s = lc("" + (d ?? ""));
+                        if (match(s, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) return s;
+                        if (match(s, /^000[13]0001[0-9a-f]+$/) && length(s) >= 20) {
+                            let hx = substr(s, length(s) - 12, 12);
+                            return substr(hx,0,2)+":"+substr(hx,2,2)+":"+substr(hx,4,2)+":"+substr(hx,6,2)+":"+substr(hx,8,2)+":"+substr(hx,10,2);
+                        }
+                        return "";
+                    }
+                    for (let dev in keys(j.device)) {
+                        let ls = j.device[dev]?.leases;
+                        if (type(ls) != "array") continue;
+                        for (let i = 0; i < length(ls); i++) {
+                            let l = ls[i];
+                            if (type(l) != "object") continue;
+                            if (l.valid != null && +l.valid <= 0) continue;
+                            let m = d2m(l.mac || l.duid);
+                            if (m == "") continue;
+                            let addrs = l["ipv6-addr"];
+                            if (type(addrs) != "array") continue;
+                            for (let k = 0; k < length(addrs); k++) {
+                                let a = type(addrs[k]) == "object" ? addrs[k].address : addrs[k];
+                                a = lc("" + (a ?? ""));
+                                a = replace(a, /\/.*$/, "");
+                                if (a != "" && index(a, ":") != null && !match(a, /^fe80:/)) printf("%s|%s\n", m, a);
+                            }
+                        }
+                    }
+                ' 2>/dev/null); then
+                    _ub_ok=1
+                else
+                    _err=1
+                fi
+            else
+                _err=1
+            fi
+        fi
+    fi
+    if [ "$_ub_ok" = "1" ]; then
+        # Live ubus inventory succeeded: treat it as authoritative over possibly stale odhcpd lease file!
+        [ -n "$_out_u" ] && printf '%s\n' "$_out_u"
+        return "$_err"
+    fi
+    if [ -e "$_lf" ] || [ -L "$_lf" ]; then
+        if [ -L "$_lf" ] || [ ! -r "$_lf" ]; then
+            _err=1
+        else
+            _out_f=$(awk -v now="$_now_ts" '
+            function duid_to_mac(d,    ld, hx, m) {
+                ld = tolower(d)
+                if (ld ~ /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/) return ld
+                if (ld ~ /^000[13]0001[0-9a-f]+$/ && length(ld) >= 20) {
+                    hx = substr(ld, length(ld) - 11, 12)
+                    m = substr(hx,1,2) ":" substr(hx,3,2) ":" substr(hx,5,2) ":" substr(hx,7,2) ":" substr(hx,9,2) ":" substr(hx,11,2)
+                    return m
+                }
+                return ""
+            }
+            /^[#]/ && NF >= 8 {
+                m = duid_to_mac($3)
+                if (m == "") next
+                vts = $6
+                if (vts ~ /^[0-9]+$/ && vts + 0 > 0 && now + 0 >= 1700000000 && vts + 0 < now + 0) next
+                for (i = 7; i <= NF; i++) {
+                    tok = $i
+                    sub(/\/.*/, "", tok)
+                    if (tok ~ /^[0-9a-fA-F:]+$/ && index(tok, ":") > 0 && tolower(tok) !~ /^fe80:/) {
+                        print m "|" tolower(tok)
+                    }
+                }
+            }' "$_lf" 2>/dev/null) || _err=1
+            [ -n "$_out_f" ] && printf '%s\n' "$_out_f"
+        fi
+    fi
+    return "$_err"
+}
+
+_access_kill_pid_tree() {
+    local _rp="$1" _sig="${2:-TERM}" _stf="" _pp="" _cp="" _pg="" _children=""
+    [ -n "$_rp" ] || return 0
+    for _stf in /proc/[0-9]*/stat; do
+        [ -r "$_stf" ] || continue
+        _cp="${_stf#/proc/}"; _cp="${_cp%/stat}"
+        [ "$_cp" = "$$" ] || [ "$_cp" -le 1 ] 2>/dev/null && continue
+        _pp=$(awk '{print $4}' "$_stf" 2>/dev/null || true)
+        if [ "$_pp" = "$_rp" ]; then
+            _children="${_children} ${_cp}"
+        fi
+    done
+    for _cp in $_children; do
+        _access_kill_pid_tree "$_cp" "$_sig"
+    done
+    kill "-${_sig}" "$_rp" 2>/dev/null || true
+}
+
+_access_stop_odhcpd_watcher() {
+    local _wpf="${RUN_DIR}/odhcpd_watch.pid" _wp="" _upids=""
+    [ -f "$_wpf" ] || return 0
+    _wp=$(cat "$_wpf" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null; then
+        if [ -r "/proc/${_wp}/cmdline" ] && tr '\000' ' ' < "/proc/${_wp}/cmdline" 2>/dev/null | grep -q 'doanduy_access.*watch_v6'; then
+            _access_kill_pid_tree "$_wp" TERM
+            kill -TERM -- "-${_wp}" 2>/dev/null || true
+            usleep 100000 2>/dev/null || true
+            _access_kill_pid_tree "$_wp" KILL
+            kill -KILL -- "-${_wp}" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$_wpf" 2>/dev/null || true
+}
+
+_access_ensure_odhcpd_watcher() {
+    local _wpf="${RUN_DIR}/odhcpd_watch.pid" _wlf="${RUN_DIR}/odhcpd_watch.lock" _wp="" _w="" _newp=""
+    command -v ubus >/dev/null 2>&1 || return 0
+    [ -z "${DOANDUY_ACCESS_NO_WATCHER:-}" ] || return 0
+    mkdir -p "$RUN_DIR" 2>/dev/null || true
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 6>"$_wlf"; } 2>/dev/null && flock -x 6 2>/dev/null || exit 1
+        fi
+        if [ -f "$_wpf" ] && [ ! -L "$_wpf" ]; then
+            _wp=$(cat "$_wpf" 2>/dev/null | tr -dc '0-9')
+            if [ -n "$_wp" ] && kill -0 "$_wp" 2>/dev/null; then
+                if [ ! -r "/proc/${_wp}/cmdline" ] || tr '\000' ' ' < "/proc/${_wp}/cmdline" 2>/dev/null | grep -q 'doanduy_access.*watch_v6'; then
+                    exit 0
+                fi
+            fi
+        fi
+        rm -f "$_wpf" 2>/dev/null || true
+        _child_pid=""
+        if command -v setsid >/dev/null 2>&1; then
+            setsid /usr/bin/doanduy_access watch_v6 </dev/null >/dev/null 2>&1 6>&- 7>&- &
+            _child_pid=$!
+        else
+            ( /usr/bin/doanduy_access watch_v6 </dev/null >/dev/null 2>&1 6>&- 7>&- ) &
+            _child_pid=$!
+        fi
+        _w=0
+        while [ "$_w" -lt 20 ]; do
+            if [ -f "$_wpf" ] && [ ! -L "$_wpf" ] && [ -f "${RUN_DIR}/odhcpd_watch.ready" ] && [ ! -L "${RUN_DIR}/odhcpd_watch.ready" ]; then
+                _newp=$(cat "$_wpf" 2>/dev/null | tr -dc '0-9')
+                if [ -n "$_newp" ] && kill -0 "$_newp" 2>/dev/null; then
+                    exit 0
+                fi
+            fi
+            usleep 100000 2>/dev/null || sleep 1
+            _w=$((_w + 1))
+        done
+        if [ -n "$_child_pid" ]; then
+            kill -TERM "-${_child_pid}" 2>/dev/null || true
+            kill -TERM "$_child_pid" 2>/dev/null || true
+            usleep 100000 2>/dev/null || sleep 1
+            kill -KILL "-${_child_pid}" 2>/dev/null || true
+            kill -KILL "$_child_pid" 2>/dev/null || true
+        fi
+        rm -f "$_wpf" 2>/dev/null || true
+        exit 1
+    )
+}
+
+_access_nft_table_present() {
+    local _tbls="" _rc=0
+    command -v nft >/dev/null 2>&1 || return 1
+    _tbls=$(nft list tables 2>/dev/null) || _rc=$?
+    [ "$_rc" -eq 0 ] || return 2
+    printf '%s\n' "$_tbls" | grep -qx 'table inet doanduy_access' && return 0
+    return 1
+}
+
+cmd_cleanup() {
+    mkdir -p "$RUN_DIR" /var/lock
+    local _tstate=0
+    if command -v nft >/dev/null 2>&1; then
+        _access_nft_table_present || _tstate=$?
+        if [ "$_tstate" -eq 2 ]; then
+            return 1
+        elif [ "$_tstate" -eq 0 ]; then
+            nft delete table inet doanduy_access 2>/dev/null || return 1
+            _tstate=0
+            _access_nft_table_present || _tstate=$?
+            [ "$_tstate" -eq 1 ] || return 1
+        fi
+    fi
+    sync_cron 0 || return 1
+    _access_stop_odhcpd_watcher
+    rm -f "$NFT_FILE" "$LAST_FILE" "$LAST_BIND_FILE" "$RELEASED_FILE" "$LAST_LEASES_FILE" "$RUN_DIR/evict_pending" "$RUN_DIR/odhcpd_watch.pid" 2>/dev/null || true
+    return 0
 }
 
 collect_blocked_and_apply() {
+    [ -f /var/run/doanduy_access.stopped ] && return 0
     mkdir -p "$RUN_DIR" /var/lock /etc/config
     [ -f "/etc/config/${CONF}" ] || echo "config access 'global'" > "/etc/config/${CONF}"
 
     collect_protected_ids
     blocked_macs=""
     has_sched=0
-    for sec in $(uci -q show "$CONF" 2>/dev/null | sed -n "s/^${CONF}\.\([^.=]*\)=device$/\1/p"); do
-        mac=$(uci -q get "${CONF}.${sec}.mac" 2>/dev/null)
+    local _uci_show=""
+    _uci_show=$(uci -q show "$CONF" 2>/dev/null) || return 1
+    [ -n "$_uci_show" ] || return 1
+    _acc_uci_get_opt() {
+        local _sec="$1" _opt="$2" _sec_dump="$3" _val="" _err="" _present=0
+        printf '%s\n' "$_sec_dump" | grep -q "^${CONF}\.${_sec}\.${_opt}=" && _present=1
+        if _val=$(uci -q get "${CONF}.${_sec}.${_opt}" 2>/dev/null); then
+            if [ "$_present" = "1" ] && [ -z "$_val" ]; then
+                return 1
+            fi
+            printf '%s\n' "$_val"
+            return 0
+        fi
+        [ "$_present" = "1" ] && return 1
+        _err=$(uci get "${CONF}.${_sec}.${_opt}" 2>&1 || true)
+        case "$_err" in
+            *"Entry not found"*) return 2 ;;
+            *) return 1 ;;
+        esac
+    }
+    local _sec_dump="" _grc=0
+    for sec in $(printf '%s\n' "$_uci_show" | sed -n "s/^${CONF}\.\([^.=]*\)=device$/\1/p"); do
+        _sec_dump=$(uci -q show "${CONF}.${sec}" 2>/dev/null) || return 1
+        [ -n "$_sec_dump" ] || return 1
+        _grc=0
+        mac=$(_acc_uci_get_opt "$sec" "mac" "$_sec_dump") || _grc=$?
+        [ "$_grc" -eq 1 ] && return 1
         is_mac "$mac" || continue
         mac=$(norm_mac "$mac")
         is_protected_mac "$mac" && continue
-        mode=$(uci -q get "${CONF}.${sec}.mode" 2>/dev/null)
+        _grc=0
+        mode=$(_acc_uci_get_opt "$sec" "mode" "$_sec_dump") || _grc=$?
+        [ "$_grc" -eq 1 ] && return 1
         [ "$mode" = "schedule" ] && has_sched=1
         is_blk=0
         case "$mode" in
             block) is_blk=1 ;;
             schedule)
-                st_t=$(uci -q get "${CONF}.${sec}.sched_start" 2>/dev/null)
-                en_t=$(uci -q get "${CONF}.${sec}.sched_end" 2>/dev/null)
+                _grc=0
+                st_t=$(_acc_uci_get_opt "$sec" "sched_start" "$_sec_dump") || _grc=$?
+                [ "$_grc" -eq 1 ] && return 1
+                _grc=0
+                en_t=$(_acc_uci_get_opt "$sec" "sched_end" "$_sec_dump") || _grc=$?
+                [ "$_grc" -eq 1 ] && return 1
                 is_schedule_active "$st_t" "$en_t" && is_blk=1
                 ;;
         esac
         [ "$is_blk" = "1" ] && case " $blocked_macs " in *" $mac "*) ;; *) blocked_macs="$blocked_macs $mac" ;; esac
     done
-    sync_cron "$has_sched"
-
     blocked_macs=$(printf '%s' "$blocked_macs" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')
     prev_macs=$(cat "$LAST_FILE" 2>/dev/null || true)
 
+    prev_bind=$(cat "$LAST_BIND_FILE" 2>/dev/null || true)
+    local _pb_rest="" prev_v4="" prev_v6=""
+    if [ -n "$prev_bind" ]; then
+        _pb_rest="${prev_bind#*|}"
+        _pb_rest="${_pb_rest#*|}"
+        prev_v4="${_pb_rest%%|*}"
+        prev_v6="${_pb_rest#*|}"
+        [ "$prev_v6" = "$prev_v4" ] && prev_v6=""
+    fi
+
+    # Keep cron armed whenever ANY block is active (for DHCP lease / ARP neighbor turnover), schedules exist, or eviction is pending!
+    cron_ok=1
+    if [ -n "$blocked_macs" ] || [ "$has_sched" = "1" ] || [ -f "$RUN_DIR/evict_pending" ]; then
+        sync_cron 1 || cron_ok=0
+    fi
+    if [ -n "$blocked_macs" ] || [ "$has_sched" = "1" ] || [ -f "$LAST_BIND_FILE" ] || [ -f "$RUN_DIR/evict_pending" ]; then
+        _access_ensure_dnsmasq_dhcp_script
+    fi
+
     if [ -z "$blocked_macs" ]; then
-        nft delete table inet doanduy_access 2>/dev/null || true
-        rm -f "$NFT_FILE" "$LAST_FILE"
+        local _tstate=0
+        _access_nft_table_present || _tstate=$?
+        if [ "$_tstate" -eq 2 ]; then
+            echo "1" > "$RUN_DIR/evict_pending"
+            sync_cron 1 || return 3
+            return 1
+        elif [ "$_tstate" -eq 0 ]; then
+            if ! nft delete table inet doanduy_access 2>/dev/null; then
+                echo "1" > "$RUN_DIR/evict_pending"
+                sync_cron 1 || return 3
+                return 1
+            fi
+            _tstate=0
+            _access_nft_table_present || _tstate=$?
+            if [ "$_tstate" -ne 1 ]; then
+                echo "1" > "$RUN_DIR/evict_pending"
+                sync_cron 1 || return 3
+                return 1
+            fi
+        fi
+        if [ -n "$prev_v4" ] || [ -n "$prev_v6" ]; then
+            if ! _access_flush_conntrack_ips "$prev_v4" "$prev_v6"; then
+                echo "1" > "$RUN_DIR/evict_pending"
+                sync_cron 1 || return 3
+                return 2
+            fi
+        fi
+        _access_stop_odhcpd_watcher
+        rm -f "$NFT_FILE" "$LAST_FILE" "$LAST_BIND_FILE" "$RELEASED_FILE" "$LAST_LEASES_FILE" "$RUN_DIR/evict_pending"
+        sync_cron "$has_sched" || return 3
         return 0
     fi
 
-    # Resolve live IPv4 + global IPv6 addresses bound to blocked MACs (LAN-scoped only)
+    _access_ensure_odhcpd_watcher || return 1
+
+    # Resolve canonical sorted LAN bridge/device set AND live IPv4/IPv6 addresses CURRENTLY owned by blocked MACs.
+    # Including canonical LAN devices in the signature guarantees bridge renames reconcile nft rules immediately!
+    lan_devs_canon=$(get_lan_devs | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')
+    [ -n "$lan_devs_canon" ] || lan_devs_canon="br-lan"
     v4_list=""
     v6_list=""
-    _lan_n4=$(get_lan_neigh_v4)
-    _lan_n6=$(get_lan_neigh_v6)
+    _now_ts=$(date +%s 2>/dev/null || echo 0)
+    _lan_n4=""
+    _lan_n6=""
+    for _ld in $lan_devs_canon; do
+        _lan_n4="${_lan_n4}$(ip -4 neigh show dev "$_ld" 2>/dev/null)
+"
+        _lan_n6="${_lan_n6}$(ip -6 neigh show dev "$_ld" 2>/dev/null)
+"
+    done
+    local _v4_ok=1 _v6_ok=1 _lease_inv_ok=1 _v4_lease_pairs=""
+    _odhcpd_v6=$(_access_collect_odhcpd_v6 "$_now_ts") || _v6_ok=0
+    if [ -e "$DHCP_LEASES_FILE" ] || [ -L "$DHCP_LEASES_FILE" ]; then
+        if [ -L "$DHCP_LEASES_FILE" ] || [ ! -r "$DHCP_LEASES_FILE" ] || \
+           ! _v4_lease_pairs=$(awk -v now="$_now_ts" '$2!="" && $3!="" && ($1==0 || now<1700000000 || $1+0>=now+0) {print tolower($2) "|" $3}' "$DHCP_LEASES_FILE" 2>/dev/null); then
+            _v4_ok=0
+            _v4_lease_pairs=""
+        fi
+    fi
+    [ "$_v4_ok" = "1" ] && [ "$_v6_ok" = "1" ] || _lease_inv_ok=0
+    _cur_lease_pairs="$_v4_lease_pairs"
+    if [ -n "$_odhcpd_v6" ]; then
+        _cur_lease_pairs="${_cur_lease_pairs}
+${_odhcpd_v6}"
+    fi
+    _cur_lease_pairs=$(printf '%s\n' "$_cur_lease_pairs" | awk 'NF && !seen[$0]++')
+    # Only tombstoning / pruning leases when BOTH v4 and v6 lease reads succeeded (NEVER mark valid leases released after a read error!)
+    if [ "$_lease_inv_ok" = "1" ]; then
+        # Detect leases that disappeared since last scan (e.g. DHCPv6 lease release/expiry) so stale REACHABLE neigh entries do not keep them blocked
+        if [ -f "$LAST_LEASES_FILE" ]; then
+            while IFS='|' read -r _lm _lip; do
+                [ -n "$_lm" ] && [ -n "$_lip" ] || continue
+                if ! printf '%s\n' "$_cur_lease_pairs" | grep -Fqx "${_lm}|${_lip}"; then
+                    if [ ! -f "$RELEASED_FILE" ] || ! grep -Fqx "${_lm}|${_lip}" "$RELEASED_FILE" 2>/dev/null; then
+                        printf '%s|%s\n' "$_lm" "$_lip" >> "$RELEASED_FILE" 2>/dev/null || true
+                    fi
+                fi
+            done < "$LAST_LEASES_FILE"
+        fi
+        # Clear release tombstones for any lease that is actively present/reacquired right now before rebuilding block sets!
+        if [ -f "$RELEASED_FILE" ] && [ -n "$_cur_lease_pairs" ]; then
+            _rel_clean=""
+            while IFS='|' read -r _rm _rip; do
+                [ -n "$_rip" ] || continue
+                if [ "$_rm" = "*" ]; then
+                    printf '%s\n' "$_cur_lease_pairs" | awk -F'|' -v ip="$_rip" '$2==ip{f=1; exit} END{exit !f}' && continue
+                else
+                    printf '%s\n' "$_cur_lease_pairs" | grep -Fqx "${_rm}|${_rip}" && continue
+                fi
+                _rel_clean="${_rel_clean}${_rm}|${_rip}
+"
+            done < "$RELEASED_FILE"
+            if [ -n "$_rel_clean" ]; then
+                printf '%s' "$_rel_clean" > "${RELEASED_FILE}.tmp.$$" 2>/dev/null && mv -f "${RELEASED_FILE}.tmp.$$" "$RELEASED_FILE" 2>/dev/null || rm -f "${RELEASED_FILE}.tmp.$$" 2>/dev/null || true
+            else
+                rm -f "$RELEASED_FILE" 2>/dev/null || true
+            fi
+        fi
+    fi
+    _is_released_ip() {
+        local _cm="$1" _cip="$2"
+        [ -f "$RELEASED_FILE" ] || return 1
+        grep -Fqx "${_cm}|${_cip}" "$RELEASED_FILE" 2>/dev/null && return 0
+        grep -Fqx "*|${_cip}" "$RELEASED_FILE" 2>/dev/null && return 0
+        return 1
+    }
+    _ip4_owned_by_unblocked() {
+        local _chk_ip="$1" _om=""
+        if [ -r "$DHCP_LEASES_FILE" ]; then
+            for _om in $(awk -v ip="$_chk_ip" -v now="$_now_ts" '$3==ip && $2!="" && ($1==0 || now<1700000000 || $1+0>=now+0) {print tolower($2)}' "$DHCP_LEASES_FILE" 2>/dev/null); do
+                _is_released_ip "$_om" "$_chk_ip" && continue
+                case " $blocked_macs " in *" $_om "*) ;; *) return 0 ;; esac
+            done
+        fi
+        for _om in $(printf '%s\n' "$_lan_n4" | awk -v ip="$_chk_ip" '$1==ip && $NF!="FAILED" && $NF!="INCOMPLETE" {for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
+            _is_released_ip "$_om" "$_chk_ip" && continue
+            case " $blocked_macs " in *" $_om "*) ;; *) return 0 ;; esac
+        done
+        return 1
+    }
+    _ip6_owned_by_unblocked() {
+        local _chk_ip6="$1" _om=""
+        if [ -n "$_odhcpd_v6" ]; then
+            for _om in $(printf '%s\n' "$_odhcpd_v6" | awk -F'|' -v ip="$_chk_ip6" 'tolower($2)==tolower(ip){print $1}'); do
+                _is_released_ip "$_om" "$_chk_ip6" && continue
+                case " $blocked_macs " in *" $_om "*) ;; *) return 0 ;; esac
+            done
+        fi
+        for _om in $(printf '%s\n' "$_lan_n6" | awk -v ip="$_chk_ip6" '$1==ip && $NF!="FAILED" && $NF!="INCOMPLETE" {for(i=1;i<=NF;i++) if($i=="lladdr") print tolower($(i+1))}'); do
+            _is_released_ip "$_om" "$_chk_ip6" && continue
+            case " $blocked_macs " in *" $_om "*) ;; *) return 0 ;; esac
+        done
+        return 1
+    }
     for m in $blocked_macs; do
-        if [ -r /tmp/dhcp.leases ]; then
-            for ip in $(awk -v m="$m" 'tolower($2)==m && $3!="" {print $3}' /tmp/dhcp.leases 2>/dev/null); do
+        if [ -n "$_v4_lease_pairs" ]; then
+            for ip in $(printf '%s\n' "$_v4_lease_pairs" | awk -F'|' -v m="$m" '$1==m{print $2}'); do
                 is_protected_ip "$ip" && continue
+                _is_released_ip "$m" "$ip" && continue
+                _ip4_owned_by_unblocked "$ip" && continue
                 case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
             done
         fi
-        for ip in $(printf '%s\n' "$_lan_n4" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1}'); do
+        for ip in $(printf '%s\n' "$_lan_n4" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) && ($NF=="REACHABLE" || $NF=="DELAY" || $NF=="PROBE" || $NF=="PERMANENT") {print $1}'); do
             is_protected_ip "$ip" && continue
+            _is_released_ip "$m" "$ip" && continue
+            _ip4_owned_by_unblocked "$ip" && continue
             case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
         done
-        for ip6 in $(printf '%s\n' "$_lan_n6" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) && $1 !~ /^fe80:/ {print $1}'); do
+        if [ -n "$_odhcpd_v6" ]; then
+            for ip6 in $(printf '%s\n' "$_odhcpd_v6" | awk -F'|' -v m="$m" '$1==m{print $2}'); do
+                is_protected_ip "$ip6" && continue
+                _is_released_ip "$m" "$ip6" && continue
+                _ip6_owned_by_unblocked "$ip6" && continue
+                case " $v6_list " in *" $ip6 "*) ;; *) v6_list="$v6_list $ip6" ;; esac
+            done
+        fi
+        for ip6 in $(printf '%s\n' "$_lan_n6" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) && $1 !~ /^fe80:/ && ($NF=="REACHABLE" || $NF=="DELAY" || $NF=="PROBE" || $NF=="PERMANENT") {print $1}'); do
+            is_protected_ip "$ip6" && continue
+            _is_released_ip "$m" "$ip6" && continue
+            _ip6_owned_by_unblocked "$ip6" && continue
             case " $v6_list " in *" $ip6 "*) ;; *) v6_list="$v6_list $ip6" ;; esac
         done
     done
+    # If lease read failed for v4 or v6, preserve previously blocked IPs for that family (unless owned by an unblocked MAC)!
+    if [ "$_v4_ok" = "0" ] && [ -n "$prev_v4" ]; then
+        for ip in $prev_v4; do
+            is_protected_ip "$ip" && continue
+            _ip4_owned_by_unblocked "$ip" && continue
+            case " $v4_list " in *" $ip "*) ;; *) v4_list="$v4_list $ip" ;; esac
+        done
+    fi
+    if [ "$_v6_ok" = "0" ] && [ -n "$prev_v6" ]; then
+        for ip6 in $prev_v6; do
+            is_protected_ip "$ip6" && continue
+            _ip6_owned_by_unblocked "$ip6" && continue
+            case " $v6_list " in *" $ip6 "*) ;; *) v6_list="$v6_list $ip6" ;; esac
+        done
+    fi
+    # Prune stale release tombstones and advance LAST_LEASES_FILE ONLY when full lease inventory succeeded!
+    if [ "$_lease_inv_ok" = "1" ]; then
+        if [ -f "$RELEASED_FILE" ]; then
+            _rel_keep=""
+            while IFS='|' read -r _rm _rip; do
+                [ -n "$_rip" ] || continue
+                _still_present=0
+                if printf '%s\n' "$_cur_lease_pairs" | awk -F'|' -v ip="$_rip" '$2==ip{f=1; exit} END{exit !f}'; then
+                    _still_present=1
+                elif printf '%s\n' "$_lan_n4" "$_lan_n6" | awk -v ip="$_rip" '$1==ip && ($NF=="REACHABLE" || $NF=="DELAY" || $NF=="PROBE" || $NF=="PERMANENT"){f=1; exit} END{exit !f}'; then
+                    _still_present=1
+                fi
+                [ "$_still_present" = "1" ] && _rel_keep="${_rel_keep}${_rm}|${_rip}
+"
+            done < "$RELEASED_FILE"
+            if [ -n "$_rel_keep" ]; then
+                printf '%s' "$_rel_keep" > "${RELEASED_FILE}.tmp.$$" 2>/dev/null && mv -f "${RELEASED_FILE}.tmp.$$" "$RELEASED_FILE" 2>/dev/null || rm -f "${RELEASED_FILE}.tmp.$$" 2>/dev/null || true
+            else
+                rm -f "$RELEASED_FILE" 2>/dev/null || true
+            fi
+        fi
+        printf '%s\n' "$_cur_lease_pairs" > "${LAST_LEASES_FILE}.tmp.$$" 2>/dev/null && mv -f "${LAST_LEASES_FILE}.tmp.$$" "$LAST_LEASES_FILE" 2>/dev/null || rm -f "${LAST_LEASES_FILE}.tmp.$$" 2>/dev/null || true
+    fi
+    v4_list=$(printf '%s' "$v4_list" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')
+    v6_list=$(printf '%s' "$v6_list" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/^ *//;s/ *$//')
+
+    cur_bind="${lan_devs_canon}|${blocked_macs}|${v4_list}|${v6_list}"
+    if [ ! -f "$RUN_DIR/evict_pending" ] && [ -n "$prev_bind" ] && [ "$cur_bind" = "$prev_bind" ] && _access_nft_table_present; then
+        if [ "$cron_ok" != "1" ]; then
+            sync_cron 1 || return 3
+        fi
+        return 0
+    fi
 
     lan_elems=""
-    for d in $(get_lan_devs); do
+    for d in $lan_devs_canon; do
         [ -n "$lan_elems" ] && lan_elems="${lan_elems}, "
         lan_elems="${lan_elems}\"${d}\""
     done
@@ -262,11 +805,16 @@ collect_blocked_and_apply() {
         echo "}"
     } > "$NFT_FILE"
 
-    nft -c -f "$NFT_FILE" >/dev/null 2>&1 || return 1
-    nft -f "$NFT_FILE" >/dev/null 2>&1 || return 1
+    if ! nft -c -f "$NFT_FILE" >/dev/null 2>&1 || ! nft -f "$NFT_FILE" >/dev/null 2>&1; then
+        # Arm automatic retry even for first-time permanent blocks with no schedules; propagate cron setup failure!
+        echo "1" > "$RUN_DIR/evict_pending"
+        sync_cron 1 || return 3
+        return 1
+    fi
 
-    # Detect newly blocked MACs -> instant eviction of offloaded @ft / PPE / ECM / conntrack flows!
+    # Detect newly blocked MACs or previously pending eviction -> instant eviction of offloaded @ft / PPE / ECM / conntrack flows!
     evict=0
+    [ -f "$RUN_DIR/evict_pending" ] && evict=1
     for m in $blocked_macs; do
         case " $prev_macs " in *" $m "*) ;; *) evict=1; break ;; esac
     done
@@ -274,19 +822,106 @@ collect_blocked_and_apply() {
     if [ "$evict" = "1" ]; then
         _fl_on=0
         case "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" in 1|yes|true|on) _fl_on=1 ;; esac
-        if [ "$_fl_on" = "1" ] || [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ]; then
-            fw4 reload >/dev/null 2>&1 7>&- || evict_ok=0
+        _ft_live=0
+        if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+            _ft_live=1
+        fi
+        if [ "$_fl_on" = "1" ] || [ "$_ft_live" = "1" ] || [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ]; then
+            _fw_err="$RUN_DIR/fw4_evict.err"
+            : > "$_fw_err" 2>/dev/null || true
+            # Track ONLY flowtable ft handle when ft exists (so input-chain includes NEVER masquerade as flowtable eviction!)
+            _acc_fw4_gen() {
+                command -v nft >/dev/null 2>&1 || return 0
+                local _fh="" _rh=""
+                if nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                    _fh=$(nft -a list flowtable inet fw4 ft 2>/dev/null | sed -n 's/.*flowtable ft[[:space:]]*{.*# handle \([0-9][0-9]*\).*/\1/p' | head -n 1)
+                    printf 'ft:%s\n' "${_fh:-present}"
+                    return 0
+                fi
+                _rh=$(nft -a list chain inet fw4 input 2>/dev/null | grep -E 'iifname "lo" accept|ct state' | sed -n 's/.*# handle \([0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n 1)
+                [ -n "$_rh" ] || _rh=$(nft -a list chain inet fw4 input 2>/dev/null | grep -v 'chain input {' | sed -n 's/.*# handle \([0-9][0-9]*\)[[:space:]]*$/\1/p' | head -n 1)
+                [ -n "$_rh" ] && printf 'in:%s\n' "$_rh"
+            }
+            _pre_fw4_gen=$(_acc_fw4_gen)
+            _post_fw4_gen=""
+            if command -v fw4 >/dev/null 2>&1; then
+                _fw_rc=0
+                if [ -f /var/run/fw4.state ]; then
+                    fw4 reload >/dev/null 2>"$_fw_err" 7>&- || _fw_rc=$?
+                else
+                    fw4 start >/dev/null 2>"$_fw_err" 7>&- || _fw_rc=$?
+                fi
+                _post_fw4_gen=$(_acc_fw4_gen)
+                _ft_gone_ok=0
+                if [ "$_ft_live" = "1" ] && [ "$_fl_on" = "0" ] && command -v nft >/dev/null 2>&1 && ! nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                    _ft_gone_ok=1
+                fi
+                if [ "$_fw_rc" -ne 0 ] || [ ! -f /var/run/fw4.state ] || \
+                   { [ -s "$_fw_err" ] && grep -qiE '(^|[[:space:]])(Error:|Killed|Terminated|Aborted|Segmentation|failed)' "$_fw_err" 2>/dev/null; } || \
+                   { [ "$_ft_gone_ok" != "1" ] && command -v nft >/dev/null 2>&1 && { [ -z "$_post_fw4_gen" ] || { [ -n "$_pre_fw4_gen" ] && [ "$_post_fw4_gen" = "$_pre_fw4_gen" ]; }; }; }; then
+                    # OpenWrt 25.12 fw4 can mask killed/failed nft apply behind includes -> require destroyed/recreated flowtable or rule handle so evict_pending stays armed!
+                    evict_ok=0
+                fi
+            else
+                /etc/init.d/firewall reload >/dev/null 2>"$_fw_err" 7>&- || evict_ok=0
+                if [ "$evict_ok" = "1" ] && [ -s "$_fw_err" ] && grep -qiE '(^|[[:space:]])(Error:|Killed|Terminated|Aborted|Segmentation|failed)' "$_fw_err" 2>/dev/null; then
+                    evict_ok=0
+                fi
+                if [ "$evict_ok" = "1" ] && command -v nft >/dev/null 2>&1 && [ -n "$_pre_fw4_gen" ]; then
+                    _post_fw4_gen=$(_acc_fw4_gen)
+                    _ft_gone_ok=0
+                    if [ "$_ft_live" = "1" ] && [ "$_fl_on" = "0" ] && ! nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                        _ft_gone_ok=1
+                    fi
+                    if [ "$_ft_gone_ok" != "1" ] && { [ -z "$_post_fw4_gen" ] || [ "$_post_fw4_gen" = "$_pre_fw4_gen" ]; }; then
+                        evict_ok=0
+                    fi
+                fi
+            fi
+            rm -f "$_fw_err" 2>/dev/null || true
         fi
         [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-        if command -v conntrack >/dev/null 2>&1; then
-            for ip in $v4_list; do
-                conntrack -D -s "$ip" >/dev/null 2>&1 7>&- || true
-                conntrack -D -d "$ip" >/dev/null 2>&1 7>&- || true
-            done
-        fi
     fi
-    [ "$evict_ok" = "1" ] && printf '%s' "$blocked_macs" > "$LAST_FILE"
-    return 0
+    # Flush conntrack entries whenever an IP is removed, added, or its block verdict changes (both IPv4 & IPv6)!
+    local _flush_v4="" _flush_v6="" _fip=""
+    if [ "$evict" = "1" ]; then
+        _flush_v4="$v4_list"
+        _flush_v6="$v6_list"
+    fi
+    for _fip in $prev_v4; do
+        case " $v4_list " in *" $_fip "*) ;; *) _flush_v4="$_flush_v4 $_fip" ;; esac
+    done
+    for _fip in $v4_list; do
+        case " $prev_v4 " in *" $_fip "*) ;; *) case " $_flush_v4 " in *" $_fip "*) ;; *) _flush_v4="$_flush_v4 $_fip" ;; esac ;; esac
+    done
+    for _fip in $prev_v6; do
+        case " $v6_list " in *" $_fip "*) ;; *) _flush_v6="$_flush_v6 $_fip" ;; esac
+    done
+    for _fip in $v6_list; do
+        case " $prev_v6 " in *" $_fip "*) ;; *) case " $_flush_v6 " in *" $_fip "*) ;; *) _flush_v6="$_flush_v6 $_fip" ;; esac ;; esac
+    done
+    if [ -n "$_flush_v4" ] || [ -n "$_flush_v6" ]; then
+        _access_flush_conntrack_ips "$_flush_v4" "$_flush_v6" || evict_ok=0
+    fi
+    if [ "$evict_ok" = "1" ]; then
+        if [ "$_lease_inv_ok" = "1" ]; then
+            rm -f "$RUN_DIR/evict_pending"
+        else
+            echo "1" > "$RUN_DIR/evict_pending"
+        fi
+        printf '%s' "$blocked_macs" > "$LAST_FILE"
+        printf '%s\n' "$cur_bind" > "$LAST_BIND_FILE"
+        # Keep cron armed while any MAC block is active so recycled IPs are dropped promptly; surface cron errors!
+        if [ "$cron_ok" != "1" ] || [ "$_lease_inv_ok" != "1" ]; then
+            sync_cron 1 || return 3
+        fi
+        [ "$_lease_inv_ok" = "1" ] || return 1
+        return 0
+    fi
+    # Eviction failed (e.g. fw4 reload failed while flow offload active): schedule cron retry even for permanent blocks & surface retry-scheduling failures!
+    echo "1" > "$RUN_DIR/evict_pending"
+    sync_cron 1 || return 3
+    return 2
 }
 
 cmd_list() {
@@ -297,9 +932,15 @@ cmd_list() {
     # Collect unique normalized MACs from DHCP leases, LAN-scoped IPv4 neigh, and saved UCI rules
     collect_protected_ids
     _lan_n4=$(get_lan_neigh_v4)
+    _odhcpd_v6_list=$(_access_collect_odhcpd_v6 "$(date +%s 2>/dev/null || echo 0)" || true)
     all_macs=""
-    if [ -r /tmp/dhcp.leases ]; then
-        for m in $(awk '{print tolower($2)}' /tmp/dhcp.leases 2>/dev/null); do
+    if [ -r "$DHCP_LEASES_FILE" ]; then
+        for m in $(awk '{print tolower($2)}' "$DHCP_LEASES_FILE" 2>/dev/null); do
+            is_mac "$m" && ! is_protected_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
+        done
+    fi
+    if [ -n "$_odhcpd_v6_list" ]; then
+        for m in $(printf '%s\n' "$_odhcpd_v6_list" | awk -F'|' '{print $1}'); do
             is_mac "$m" && ! is_protected_mac "$m" && case " $all_macs " in *" $m "*) ;; *) all_macs="$all_macs $m" ;; esac
         done
     fi
@@ -333,9 +974,9 @@ cmd_list() {
 
         l_ip=""
         l_host=""
-        if [ -r /tmp/dhcp.leases ]; then
-            l_ip=$(awk -v m="$m" 'tolower($2)==m {print $3; exit}' /tmp/dhcp.leases 2>/dev/null)
-            l_host=$(awk -v m="$m" 'tolower($2)==m {print $4; exit}' /tmp/dhcp.leases 2>/dev/null)
+        if [ -r "$DHCP_LEASES_FILE" ]; then
+            l_ip=$(awk -v m="$m" 'tolower($2)==m {print $3; exit}' "$DHCP_LEASES_FILE" 2>/dev/null)
+            l_host=$(awk -v m="$m" 'tolower($2)==m {print $4; exit}' "$DHCP_LEASES_FILE" 2>/dev/null)
         fi
         if [ -z "$l_ip" ]; then
             l_ip=$(printf '%s\n' "$_lan_n4" | awk -v m="$m" 'tolower($0) ~ ("lladdr " m) {print $1; exit}')
@@ -414,33 +1055,181 @@ cmd_set() {
     uci commit "$CONF" 2>/dev/null || { echo '{"success":false,"message":"Lỗi lưu cấu hình doanduy_access!"}'; exit 0; }
 
     [ -x /etc/init.d/doanduy_access ] && /etc/init.d/doanduy_access enable >/dev/null 2>&1 || true
-    collect_blocked_and_apply || { echo '{"success":false,"message":"Lỗi áp dụng nftables chặn thiết bị!"}'; exit 0; }
+    # Always notify Multi-WAN whenever WAN pin changed (even if an unrelated block eviction is still pending!)
     if [ "$prev_pin" != "$pin" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
         /usr/bin/doanduy_mwan reload >/dev/null 2>&1 7>&- || true
+    fi
+    apply_rc=0
+    collect_blocked_and_apply || apply_rc=$?
+    if [ "$apply_rc" -eq 2 ]; then
+        echo '{"success":false,"apply_pending":true,"message":"Đã nạp luật chặn mới nhưng chưa xả được phiên offload cũ (fw4 lỗi) — đã tự động hẹn thử lại!"}'
+        exit 0
+    elif [ "$apply_rc" -eq 3 ]; then
+        echo '{"success":false,"cron_failed":true,"message":"Cảnh báo: thiết lập lịch cron đồng bộ kiểm soát truy cập thất bại!"}'
+        exit 0
+    elif [ "$apply_rc" -ne 0 ]; then
+        echo '{"success":false,"message":"Lỗi áp dụng nftables chặn thiết bị!"}'
+        exit 0
     fi
     echo '{"success":true,"message":"Đã cập nhật kiểm soát thiết bị tức thì!"}'
 }
 
-mkdir -p /var/lock
+cmd_watch_v6() {
+    mkdir -p "$RUN_DIR"
+    rm -f "${RUN_DIR}/odhcpd_watch.ready" "${RUN_DIR}/odhcpd_watch.pid" 2>/dev/null || true
+    _watch_cleanup() {
+        _access_kill_pid_tree "$$" TERM
+        rm -f "${RUN_DIR}/odhcpd_watch.pid" "${RUN_DIR}/odhcpd_watch.ready" 2>/dev/null || true
+        exit 0
+    }
+    trap '_watch_cleanup' INT TERM EXIT
+    local _fail_streak=0
+    while [ -f "$LAST_FILE" ] || [ -f "$LAST_BIND_FILE" ] || grep -qE "option mode '(block|schedule)'" "/etc/config/${CONF}" 2>/dev/null; do
+        if ! command -v ubus >/dev/null 2>&1; then
+            exit 1
+        fi
+        local _fifo="${RUN_DIR}/.odhcpd_watch.fifo.$$"
+        rm -f "$_fifo" 2>/dev/null || true
+        if ! mkfifo "$_fifo" 2>/dev/null; then
+            exit 1
+        fi
+        _s_pid="" _l_pid="" _sub_ok=1
+        if ubus list dhcp >/dev/null 2>&1; then
+            ubus subscribe dhcp > "$_fifo" 2>/dev/null &
+            _s_pid=$!
+            usleep 50000 2>/dev/null || true
+            kill -0 "$_s_pid" 2>/dev/null || _sub_ok=0
+        fi
+        ubus listen dhcp.hosts.update dhcp.lease6 dhcp.release6 dhcp.expire6 dhcp.ack dhcp.release dhcp.expire >> "$_fifo" 2>/dev/null &
+        _l_pid=$!
+        usleep 50000 2>/dev/null || true
+        if ! kill -0 "$_l_pid" 2>/dev/null || { [ "$_sub_ok" = "0" ] && [ -n "$_s_pid" ]; }; then
+            [ -n "$_s_pid" ] && kill "$_s_pid" 2>/dev/null || true
+            [ -n "$_l_pid" ] && kill "$_l_pid" 2>/dev/null || true
+            rm -f "$_fifo" "${RUN_DIR}/odhcpd_watch.ready" "${RUN_DIR}/odhcpd_watch.pid" 2>/dev/null || true
+            _fail_streak=$((_fail_streak + 1))
+            [ "$_fail_streak" -ge 2 ] && exit 1
+            sleep 2
+            continue
+        fi
+        _wt=$(mktemp "${RUN_DIR}/.odhcpd_watch.pid.XXXXXX" 2>/dev/null || true)
+        if [ -n "$_wt" ] && [ -f "$_wt" ] && [ ! -L "$_wt" ]; then
+            printf '%s\n' "$$" > "$_wt" 2>/dev/null && chmod 600 "$_wt" 2>/dev/null && mv -f "$_wt" "${RUN_DIR}/odhcpd_watch.pid" 2>/dev/null || rm -f "$_wt" 2>/dev/null || true
+        fi
+        _rt=$(mktemp "${RUN_DIR}/.odhcpd_watch.ready.XXXXXX" 2>/dev/null || true)
+        if [ -n "$_rt" ] && [ -f "$_rt" ] && [ ! -L "$_rt" ]; then
+            printf '%s\n' "$$" > "$_rt" 2>/dev/null && chmod 600 "$_rt" 2>/dev/null && mv -f "$_rt" "${RUN_DIR}/odhcpd_watch.ready" 2>/dev/null || rm -f "$_rt" 2>/dev/null || true
+        fi
+        while IFS= read -r _ev; do
+            [ -n "$_ev" ] || continue
+            _fail_streak=0
+            /usr/bin/doanduy_access sync >/dev/null 2>&1 || true
+        done < "$_fifo"
+        [ -n "$_s_pid" ] && kill "$_s_pid" 2>/dev/null || true
+        [ -n "$_l_pid" ] && kill "$_l_pid" 2>/dev/null || true
+        wait "$_s_pid" "$_l_pid" 2>/dev/null || true
+        rm -f "$_fifo" 2>/dev/null || true
+        _fail_streak=$((_fail_streak + 1))
+        [ "$_fail_streak" -ge 3 ] && exit 1
+        sleep 2
+    done
+}
+
+if [ "${1:-}" = "watch_v6" ]; then
+    cmd_watch_v6
+    exit 0
+fi
+
+mkdir -p "$(dirname "$LOCK_FILE")"
 exec 7>"$LOCK_FILE"
 _lk_i=0
-if [ "$1" = "list" ]; then
-    while ! flock -s -n 7 2>/dev/null; do
-        _lk_i=$((_lk_i + 1))
-        [ "$_lk_i" -ge 5 ] && break
-        sleep 1
-    done
-else
-    while ! flock -x -n 7 2>/dev/null; do
-        _lk_i=$((_lk_i + 1))
-        [ "$_lk_i" -ge 15 ] && exit 1
-        sleep 1
-    done
+if command -v flock >/dev/null 2>&1; then
+    if [ "$1" = "list" ]; then
+        while ! flock -s -n 7 2>/dev/null; do
+            _lk_i=$((_lk_i + 1))
+            [ "$_lk_i" -ge 5 ] && break
+            sleep 1
+        done
+    else
+        while ! flock -x -n 7 2>/dev/null; do
+            _lk_i=$((_lk_i + 1))
+            [ "$_lk_i" -ge 15 ] && exit 1
+            sleep 1
+        done
+    fi
+elif [ "${DOANDUY_NO_FLOCK_TEST:-0}" != "1" ]; then
+    exit 1
 fi
+
+_duid_to_mac_arg() {
+    local _raw=""
+    _raw=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+    if is_mac "$_raw"; then
+        printf '%s\n' "$_raw"
+        return 0
+    fi
+    case "$_raw" in
+        00010001*|00030001*)
+            _raw=$(printf '%s' "$_raw" | tr -cd '0-9a-f')
+            if [ "${#_raw}" -ge 20 ]; then
+                printf '%s\n' "$_raw" | awk '{hx=substr($0,length($0)-11,12); printf "%s:%s:%s:%s:%s:%s\n",substr(hx,1,2),substr(hx,3,2),substr(hx,5,2),substr(hx,7,2),substr(hx,9,2),substr(hx,11,2)}'
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
+cmd_release() {
+    [ -f /var/run/doanduy_access.stopped ] && return 0
+    local _rmac="" _rip="${2:-}" _ld=""
+    mkdir -p "$RUN_DIR" /var/lock
+    _rmac=$(_duid_to_mac_arg "${1:-}") || _rmac="*"
+    _rip=$(printf '%s' "$_rip" | cut -d/ -f1 | tr -cd '0-9a-fA-F:.' | tr 'A-F' 'a-f')
+    if [ -n "$_rip" ]; then
+        if [ ! -f "$RELEASED_FILE" ] || ! grep -Fqx "${_rmac}|${_rip}" "$RELEASED_FILE" 2>/dev/null; then
+            printf '%s|%s\n' "$_rmac" "$_rip" >> "$RELEASED_FILE" 2>/dev/null || true
+        fi
+        collect_protected_ids
+        if ! is_protected_ip "$_rip"; then
+            for _ld in $(get_lan_devs); do
+                ip neigh del "$_rip" dev "$_ld" >/dev/null 2>&1 || true
+            done
+        fi
+    fi
+    collect_blocked_and_apply
+}
+
+cmd_event_add() {
+    [ -f /var/run/doanduy_access.stopped ] && return 0
+    local _amac="" _aip="${2:-}" _keep="" _rm="" _rip=""
+    mkdir -p "$RUN_DIR" /var/lock
+    _amac=$(_duid_to_mac_arg "${1:-}") || _amac=""
+    _aip=$(printf '%s' "$_aip" | cut -d/ -f1 | tr -cd '0-9a-fA-F:.' | tr 'A-F' 'a-f')
+    if [ -n "$_aip" ] && [ -f "$RELEASED_FILE" ]; then
+        while IFS='|' read -r _rm _rip; do
+            [ -n "$_rip" ] || continue
+            if [ "$_rip" = "$_aip" ] && { [ -z "$_amac" ] || [ "$_rm" = "*" ] || [ "$_rm" = "$_amac" ]; }; then
+                continue
+            fi
+            _keep="${_keep}${_rm}|${_rip}
+"
+        done < "$RELEASED_FILE"
+        if [ -n "$_keep" ]; then
+            printf '%s' "$_keep" > "${RELEASED_FILE}.tmp.$$" 2>/dev/null && mv -f "${RELEASED_FILE}.tmp.$$" "$RELEASED_FILE" 2>/dev/null || rm -f "${RELEASED_FILE}.tmp.$$" 2>/dev/null || true
+        else
+            rm -f "$RELEASED_FILE" 2>/dev/null || true
+        fi
+    fi
+    collect_blocked_and_apply
+}
 
 case "$1" in
     list)       cmd_list ;;
     set)        cmd_set "$2" "$3" "$4" "$5" "$6" "$7" ;;
-    apply|sync) collect_blocked_and_apply ;;
-    *)          echo "Usage: $0 {list|set <mac> <name> <mode> <start> <end> <pin_wan>|apply|sync}" ;;
+    release)    cmd_release "$2" "$3" ;;
+    event_add)  cmd_event_add "$2" "$3" ;;
+    apply|sync) [ -f /var/run/doanduy_access.stopped ] && exit 0; collect_blocked_and_apply ;;
+    cleanup)    cmd_cleanup ;;
+    *)          echo "Usage: $0 {list|set <mac> <name> <mode> <start> <end> <pin_wan>|release <mac> <ip>|event_add <mac> <ip>|apply|sync|cleanup}" ;;
 esac

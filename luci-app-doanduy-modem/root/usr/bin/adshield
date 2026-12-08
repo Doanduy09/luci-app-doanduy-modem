@@ -5,15 +5,497 @@
 # Kiến trúc: Dnsmasq Hash Table + Nftables Port 53 Redirection + DoH/DoT Blackhole
 # ==============================================================================
 
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../../lib/doanduy_uci_tx.sh"; do
+    [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
+
+_ad_ends_with_lit() {
+    local s="$1" suf="$2"
+    [ -n "$suf" ] || return 1
+    [ "${s%"$suf"}" != "$s" ]
+}
+
+_ad_canon_dir() {
+    local _p="$1" _r=""
+    [ -n "$_p" ] || return 0
+    if [ -e "$_p" ] && command -v readlink >/dev/null 2>&1; then
+        _r=$(readlink -f "$_p" 2>/dev/null || true)
+    fi
+    [ -n "$_r" ] || _r="$_p"
+    while :; do
+        case "$_r" in
+            *//*) _r="${_r%%//*}/${_r#*//}" ;;
+            *) break ;;
+        esac
+    done
+    while [ "${#_r}" -gt 1 ]; do
+        case "$_r" in
+            */) _r="${_r%/}" ;;
+            *) break ;;
+        esac
+    done
+    printf '%s\n' "$_r"
+}
+
+_ad_is_owned_frag() {
+    case "$1" in
+        adblock.conf|clean_dns.conf|doh_shield.conf|doanduy_mwan_banking.conf) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_ad_default_confdir_for_id() {
+    local _rid="$1"
+    case "$_rid" in
+        ''|@*) printf '%s\n' "/tmp/dnsmasq.d" ;;
+        *) printf '/tmp/dnsmasq.%s.d\n' "$_rid" ;;
+    esac
+}
+
+adshield_confdir_accepts_conf() {
+    local raw="$1" fname="${2:-adblock.conf}" rest="" tok="" suf="" has_inc=0 matched_inc=0
+    case "$raw" in
+        *,*) rest="${raw#*,}" ;;
+        *) return 0 ;;
+    esac
+    while :; do
+        case "$rest" in
+            *,*) tok="${rest%%,*}"; rest="${rest#*,}" ;;
+            *) tok="$rest"; rest="" ;;
+        esac
+        if [ -n "$tok" ]; then
+            case "$tok" in
+                '*'*)
+                    suf="${tok#\*}"
+                    # Per dnsmasq option.c:2000, bare "*" is ignored; "*foo" matches only names strictly longer than "foo"
+                    if [ -n "$suf" ]; then
+                        has_inc=1
+                        if [ "${#fname}" -gt "${#suf}" ] && _ad_ends_with_lit "$fname" "$suf"; then
+                            matched_inc=1
+                        fi
+                    fi
+                    ;;
+                *)
+                    if [ "${#fname}" -gt "${#tok}" ] && _ad_ends_with_lit "$fname" "$tok"; then
+                        return 1
+                    fi
+                    ;;
+            esac
+        fi
+        [ -n "$rest" ] || break
+    done
+    [ "$has_inc" = "0" ] || [ "$matched_inc" = "1" ]
+}
+
+# Read committed UCI option from locked inode snapshot via doanduy_uci_tx.sh (NEVER reads /tmp/.uci/dhcp!)
+_ad_uci_get_committed() {
+    local _opt="$1" _tx="" _pkg="__tx_dhcp_$$" _val="" _rc=0
+    _tx=$(mktemp -d /tmp/dd_ad_rd.XXXXXX 2>/dev/null || true)
+    if [ -n "$_tx" ] && [ -d "$_tx" ]; then
+        mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || true
+        if doanduy_uci_read_committed dhcp "$_tx/cfg/${_pkg}"; then
+            _val=$(uci -c "$_tx/cfg" -t "$_tx/delta" -q get "${_pkg}.${_opt}" 2>/dev/null) || _rc=$?
+            rm -rf "$_tx" 2>/dev/null || true
+            [ "$_rc" -eq 0 ] && printf '%s\n' "$_val"
+            return "$_rc"
+        fi
+        _rc=$?
+        rm -rf "$_tx" 2>/dev/null || true
+        [ "$_rc" -eq 2 ] && { uci -q get "dhcp.${_opt}" 2>/dev/null; return $?; }
+    fi
+    uci -q get "dhcp.${_opt}" 2>/dev/null
+}
+
+# Shared transactional isolated UCI commit for dhcp via /usr/lib/doanduy_uci_tx.sh
+_ad_uci_apply_dhcp_isolated() {
+    local _ops_file="$1" _preflight="${2:-}" _tx_ops="" _op="" _k="" _v="" _rc=0
+    [ -r "$_ops_file" ] || return 1
+    _tx_ops=$(mktemp /tmp/dd_ad_txops.XXXXXX 2>/dev/null || true)
+    [ -n "$_tx_ops" ] && [ -f "$_tx_ops" ] || return 1
+    while IFS='|' read -r _op _k _v; do
+        [ -n "$_op" ] && [ -n "$_k" ] || continue
+        case "$_op" in
+            set|add_list|del_list) printf '%s %s=%s\n' "$_op" "$_k" "$_v" >> "$_tx_ops" ;;
+            delete) printf 'delete %s\n' "$_k" >> "$_tx_ops" ;;
+        esac
+    done < "$_ops_file"
+    if [ -n "$_preflight" ]; then
+        DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit dhcp "$_tx_ops" "$_preflight"
+    else
+        DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit dhcp "$_tx_ops"
+    fi
+    _rc=$?
+    rm -f "$_tx_ops" 2>/dev/null || true
+    return "$_rc"
+}
+
+resolve_adshield_dnsmasq_pair() {
+    local _out="" _urc=0 _idx=0 _t="" _dis="" _port="" _ifc="" _nifc="" _ids="" _id="" _first_any="" _first_lan="" _found_any=0
+    local _cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}" _tx="" _pkg="__tx_dhcp_$$"
+    if command -v ucode >/dev/null 2>&1; then
+        local _uc_cfg="" _uc_pkg="dhcp"
+        if [ -f "${_cfg_dir}/dhcp" ]; then
+            _tx=$(mktemp -d /tmp/dd_ad_sec.XXXXXX 2>/dev/null || true)
+            if [ -n "$_tx" ] && [ -d "$_tx" ]; then
+                mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || true
+                if cp -p "${_cfg_dir}/dhcp" "$_tx/cfg/${_pkg}" 2>/dev/null; then
+                    _uc_cfg="$_tx/cfg"
+                    _uc_pkg="$_pkg"
+                fi
+            fi
+        fi
+        _out=$(_UC_CFG="$_uc_cfg" _UC_PKG="$_uc_pkg" ucode -e '
+            let u = null;
+            try { u = require("uci"); } catch(e) {}
+            if (!u || type(u.cursor) != "function") exit(2);
+            let cfg_d = getenv("_UC_CFG") || "";
+            let pkg_n = getenv("_UC_PKG") || "dhcp";
+            let c = (cfg_d != "") ? u.cursor(cfg_d) : u.cursor();
+            let all = c.get_all(pkg_n);
+            if (type(all) != "object") exit(2);
+            let secs = [];
+            for (let k in keys(all)) {
+                let s = all[k];
+                if (type(s) == "object" && s[".type"] == "dnsmasq") push(secs, s);
+            }
+            if (length(secs) == 0) exit(2);
+            secs = sort(secs, (a, b) => (a[".index"] || 0) - (b[".index"] || 0));
+            function is_uci_true(v) {
+                let sv = trim("" + (v ?? "0"));
+                return (sv == "1" || sv == "on" || sv == "true" || sv == "yes" || sv == "enabled");
+            }
+            function list_has(v, item) {
+                if (type(v) == "array") {
+                    for (let i = 0; i < length(v); i++) if (trim("" + v[i]) == item) return true;
+                    return false;
+                }
+                if (v == null || v == "") return false;
+                let parts = split(trim("" + v), /[ \t]+/);
+                for (let i = 0; i < length(parts); i++) if (parts[i] == item) return true;
+                return false;
+            }
+            for (let i = 0; i < length(secs); i++) {
+                let s = secs[i];
+                if (is_uci_true(s.disabled)) continue;
+                let port = trim("" + (s.port ?? ""));
+                if (port == "0") continue;
+                let sel = s[".anonymous"] ? ("@dnsmasq[" + i + "]") : s[".name"];
+                let pair = sel + "|" + (s[".name"] || sel);
+                let has_ifc = (s.interface != null && s.interface != "" && (type(s.interface) != "array" || length(s.interface) > 0));
+                if ((!has_ifc || list_has(s.interface, "lan") || list_has(s.interface, "br-lan")) && !list_has(s.notinterface, "lan") && !list_has(s.notinterface, "br-lan")) {
+                    printf("%s", pair);
+                    exit(0);
+                }
+            }
+            exit(1);
+        ' 2>/dev/null) || _urc=$?
+        [ -n "$_tx" ] && rm -rf "$_tx" 2>/dev/null || true
+        if [ "$_urc" -eq 0 ] && [ -n "$_out" ]; then
+            printf '%s\n' "$_out"
+            return 0
+        elif [ "$_urc" -eq 1 ]; then
+            return 1
+        fi
+    fi
+    if [ -f "${_cfg_dir}/dhcp" ]; then
+        _tx=$(mktemp -d /tmp/dd_ad_sh.XXXXXX 2>/dev/null || true)
+        if [ -n "$_tx" ] && [ -d "$_tx" ]; then
+            mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || true
+            if cp -p "${_cfg_dir}/dhcp" "$_tx/cfg/${_pkg}" 2>/dev/null; then
+                _ids=$(uci -c "$_tx/cfg" -t "$_tx/delta" -X -q show "$_pkg" 2>/dev/null | sed -n "s/^${_pkg}\.\([^.=]*\)=dnsmasq$/\1/p" || true)
+            fi
+            rm -rf "$_tx" 2>/dev/null || true
+        fi
+    else
+        _ids=$(uci -X -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p' || true)
+    fi
+    if [ -n "$_ids" ]; then
+        _found_any=1
+        for _id in $_ids; do
+            _dis=$(_ad_uci_get_committed "${_id}.disabled" 2>/dev/null || true)
+            case "$_dis" in 1|on|true|yes|enabled) continue ;; esac
+            _port=$(_ad_uci_get_committed "${_id}.port" 2>/dev/null | tr -d ' \r\n' || true)
+            [ "$_port" = "0" ] && continue
+            _ifc=$(_ad_uci_get_committed "${_id}.interface" 2>/dev/null || true)
+            _nifc=$(_ad_uci_get_committed "${_id}.notinterface" 2>/dev/null || true)
+            if { [ -z "$_ifc" ] || case " $_ifc " in *" lan "*|*" br-lan "*) true ;; *) false ;; esac; } && \
+               ! case " $_nifc " in *" lan "*|*" br-lan "*) true ;; *) false ;; esac; then
+                _first_lan="${_id}|${_id}"
+                break
+            fi
+        done
+        if [ -n "$_first_lan" ]; then printf '%s\n' "$_first_lan"; return 0; fi
+        return 1
+    fi
+    while [ "$_idx" -lt 8 ]; do
+        _t=$(_ad_uci_get_committed "@dnsmasq[${_idx}]" 2>/dev/null || true)
+        [ "$_t" = "dnsmasq" ] || break
+        _found_any=1
+        _dis=$(_ad_uci_get_committed "@dnsmasq[${_idx}].disabled" 2>/dev/null || true)
+        case "$_dis" in 1|on|true|yes|enabled) _idx=$((_idx + 1)); continue ;; esac
+        _port=$(_ad_uci_get_committed "@dnsmasq[${_idx}].port" 2>/dev/null | tr -d ' \r\n' || true)
+        [ "$_port" = "0" ] && { _idx=$((_idx + 1)); continue; }
+        _ifc=$(_ad_uci_get_committed "@dnsmasq[${_idx}].interface" 2>/dev/null || true)
+        _nifc=$(_ad_uci_get_committed "@dnsmasq[${_idx}].notinterface" 2>/dev/null || true)
+        if { [ -z "$_ifc" ] || case " $_ifc " in *" lan "*|*" br-lan "*) true ;; *) false ;; esac; } && \
+           ! case " $_nifc " in *" lan "*|*" br-lan "*) true ;; *) false ;; esac; then
+            printf '@dnsmasq[%s]|@dnsmasq[%s]\n' "$_idx" "$_idx"
+            return 0
+        fi
+        _idx=$((_idx + 1))
+    done
+    [ "$_found_any" -eq 1 ] && return 1
+    printf '@dnsmasq[0]|@dnsmasq[0]\n'
+}
+
+resolve_adshield_dnsmasq_sec() {
+    local _p=""
+    _p=$(resolve_adshield_dnsmasq_pair) || return 1
+    printf '%s\n' "${_p%%|*}"
+}
+
+adshield_other_dnsmasq_uses_dir() {
+    local tgt_dir="$1" self_sel="$2" self_real="${3:-}" _tgt_c="" _out="" _urc=0 _idx=0 _t="" _dis="" _cd="" _dir="" _dir_c="" _ids="" _id=""
+    local _cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}" _tx="" _pkg="__tx_dhcp_$$"
+    [ -n "$tgt_dir" ] || return 1
+    _tgt_c=$(_ad_canon_dir "$tgt_dir")
+    if command -v ucode >/dev/null 2>&1; then
+        local _uc_cfg="" _uc_pkg="dhcp"
+        if [ -f "${_cfg_dir}/dhcp" ]; then
+            _tx=$(mktemp -d /tmp/dd_ad_od.XXXXXX 2>/dev/null || true)
+            if [ -n "$_tx" ] && [ -d "$_tx" ]; then
+                mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || true
+                if cp -p "${_cfg_dir}/dhcp" "$_tx/cfg/${_pkg}" 2>/dev/null; then
+                    _uc_cfg="$_tx/cfg"
+                    _uc_pkg="$_pkg"
+                fi
+            fi
+        fi
+        _out=$(_UC_CFG="$_uc_cfg" _UC_PKG="$_uc_pkg" _O_DIR="$_tgt_c" _O_SELF="$self_sel" _O_REAL="$self_real" ucode -e '
+            let u = null, fs = null;
+            try { u = require("uci"); } catch(e) {}
+            try { fs = require("fs"); } catch(e) {}
+            if (!u || type(u.cursor) != "function") exit(2);
+            let cfg_d = getenv("_UC_CFG") || "";
+            let pkg_n = getenv("_UC_PKG") || "dhcp";
+            let c = (cfg_d != "") ? u.cursor(cfg_d) : u.cursor();
+            let all = c.get_all(pkg_n);
+            if (type(all) != "object") exit(2);
+            let secs = [];
+            for (let k in keys(all)) {
+                let s = all[k];
+                if (type(s) == "object" && s[".type"] == "dnsmasq") push(secs, s);
+            }
+            secs = sort(secs, (a, b) => (a[".index"] || 0) - (b[".index"] || 0));
+            function canon(p) {
+                if (!p) return "";
+                let rp = (fs && type(fs.realpath) == "function") ? fs.realpath(p) : null;
+                let s = rp || p;
+                s = replace(s, /\/+/g, "/");
+                if (length(s) > 1 && substr(s, -1) == "/") s = substr(s, 0, length(s) - 1);
+                return s;
+            }
+            let tgt = canon(getenv("_O_DIR") || "");
+            let self_sel = getenv("_O_SELF") || "";
+            let self_real = getenv("_O_REAL") || "";
+            function is_uci_true(v) {
+                let sv = trim("" + (v ?? "0"));
+                return (sv == "1" || sv == "on" || sv == "true" || sv == "yes" || sv == "enabled");
+            }
+            for (let i = 0; i < length(secs); i++) {
+                let s = secs[i];
+                if (is_uci_true(s.disabled)) continue;
+                let sel = s[".anonymous"] ? ("@dnsmasq[" + i + "]") : s[".name"];
+                if (sel == self_sel || s[".name"] == self_sel || (self_real != "" && s[".name"] == self_real)) continue;
+                let cd = trim("" + (s.confdir ?? ""));
+                let def_d = (s[".name"] && substr(s[".name"], 0, 1) != "@") ? ("/tmp/dnsmasq." + s[".name"] + ".d") : "/tmp/dnsmasq.d";
+                let dir = (cd != "") ? split(cd, ",")[0] : def_d;
+                if (canon(dir) == tgt) { print("SHARED\n"); exit(0); }
+            }
+            exit(1);
+        ' 2>/dev/null) || _urc=$?
+        [ -n "$_tx" ] && rm -rf "$_tx" 2>/dev/null || true
+        [ "$_urc" -eq 0 ] && return 0
+        [ "$_urc" -eq 1 ] && return 1
+    fi
+    if [ -f "${_cfg_dir}/dhcp" ]; then
+        _tx=$(mktemp -d /tmp/dd_ad_od2.XXXXXX 2>/dev/null || true)
+        if [ -n "$_tx" ] && [ -d "$_tx" ]; then
+            mkdir -p "$_tx/cfg" "$_tx/delta" 2>/dev/null || true
+            if cp -p "${_cfg_dir}/dhcp" "$_tx/cfg/${_pkg}" 2>/dev/null; then
+                _ids=$(uci -c "$_tx/cfg" -t "$_tx/delta" -X -q show "$_pkg" 2>/dev/null | sed -n "s/^${_pkg}\.\([^.=]*\)=dnsmasq$/\1/p" || true)
+            fi
+            rm -rf "$_tx" 2>/dev/null || true
+        fi
+    else
+        _ids=$(uci -X -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p' || true)
+    fi
+    if [ -n "$_ids" ]; then
+        for _id in $_ids; do
+            _dis=$(_ad_uci_get_committed "${_id}.disabled" 2>/dev/null || true)
+            case "$_dis" in 1|on|true|yes|enabled) continue ;; esac
+            if [ "$_id" != "$self_sel" ] && [ "$_id" != "$self_real" ]; then
+                _cd=$(_ad_uci_get_committed "${_id}.confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+                _dir="${_cd%%,*}"
+                [ -n "$_dir" ] || _dir=$(_ad_default_confdir_for_id "$_id")
+                _dir_c=$(_ad_canon_dir "$_dir")
+                [ "$_dir_c" = "$_tgt_c" ] && return 0
+            fi
+        done
+        return 1
+    fi
+    while [ "$_idx" -lt 8 ]; do
+        _t=$(_ad_uci_get_committed "@dnsmasq[${_idx}]" 2>/dev/null || true)
+        [ "$_t" = "dnsmasq" ] || break
+        _dis=$(_ad_uci_get_committed "@dnsmasq[${_idx}].disabled" 2>/dev/null || true)
+        case "$_dis" in
+            1|on|true|yes|enabled) _idx=$((_idx + 1)); continue ;;
+        esac
+        if [ "@dnsmasq[${_idx}]" != "$self_sel" ] && [ "@dnsmasq[${_idx}]" != "$self_real" ]; then
+            _cd=$(_ad_uci_get_committed "@dnsmasq[${_idx}].confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+            _dir="${_cd%%,*}"
+            [ -n "$_dir" ] || _dir="/tmp/dnsmasq.d"
+            _dir_c=$(_ad_canon_dir "$_dir")
+            [ "$_dir_c" = "$_tgt_c" ] && return 0
+        fi
+        _idx=$((_idx + 1))
+    done
+    return 1
+}
+
+_ad_resolve_live_conf_path() {
+    local real_id="$1" _f=""
+    case "$real_id" in
+        ''|@*)
+            for _f in /var/etc/dnsmasq.conf.*; do
+                [ -r "$_f" ] || continue
+                case "$_f" in *.bak|*.tmp*) continue ;; esac
+                printf '%s\n' "$_f"
+                return 0
+            done
+            ;;
+        *)
+            if [ -r "/var/etc/dnsmasq.conf.${real_id}" ]; then
+                printf '%s\n' "/var/etc/dnsmasq.conf.${real_id}"
+                return 0
+            fi
+            ;;
+    esac
+    return 1
+}
+
+_ad_dnsmasq_proc_alive() {
+    local _conf_path="$1" _p="" _cmd=""
+    [ -n "$_conf_path" ] || return 1
+    if [ -n "${DOANDUY_DNSMASQ_INIT:-}" ] && [ "${ADSHIELD_CHECK_LIVE_PROC:-0}" != "1" ]; then
+        return 0
+    fi
+    for _p in /proc/[0-9]*/cmdline; do
+        [ -r "$_p" ] || continue
+        _cmd=$(tr '\0' ' ' < "$_p" 2>/dev/null || true)
+        case " $_cmd " in
+            *dnsmasq*" $_conf_path "*|*dnsmasq*"-C$_conf_path "*)
+                return 0
+                ;;
+        esac
+    done
+    if ps w 2>/dev/null | grep -F "dnsmasq" | grep -F "$_conf_path" | grep -qv grep; then
+        return 0
+    fi
+    return 1
+}
+
+_ad_resolve_listen_port() {
+    local _sel="$1" _rid="$2" _live_conf="" _line="" _port="" _uci_port=""
+    if [ -z "$_sel" ] && [ -z "$_rid" ]; then
+        local _pair=""
+        _pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null) || return 1
+        _sel="${_pair%%|*}"
+        _rid="${_pair#*|}"
+    fi
+    _live_conf=$(_ad_resolve_live_conf_path "$_rid" 2>/dev/null || true)
+    if [ -n "$_live_conf" ] && [ -r "$_live_conf" ]; then
+        while IFS= read -r _line; do
+            case "$_line" in
+                port=*)
+                    _port=$(printf '%s' "${_line#port=}" | tr -d ' \r\n')
+                    ;;
+            esac
+        done < "$_live_conf"
+    fi
+    if [ -z "$_port" ] && [ -n "$_sel" ]; then
+        _uci_port=$(_ad_uci_get_committed "${_sel}.port" 2>/dev/null | tr -d ' \r\n' || true)
+        [ -n "$_uci_port" ] && _port="$_uci_port"
+    fi
+    [ -n "$_port" ] || _port="53"
+    case "$_port" in
+        0|*[!0-9]*) return 1 ;;
+    esac
+    [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || return 1
+    printf '%s\n' "$_port"
+}
+
+verify_adshield_live_confdir() {
+    local real_id="$1" live_conf="" line="" val="" dir="" _want_c="" _dir_c="" _matched=0
+    live_conf=$(_ad_resolve_live_conf_path "$real_id" 2>/dev/null || true)
+    if [ -z "$live_conf" ]; then
+        [ -n "${DOANDUY_DNSMASQ_INIT:-}" ] && return 0
+        return 1
+    fi
+    _ad_dnsmasq_proc_alive "$live_conf" || return 1
+    _want_c=$(_ad_canon_dir "$CONF_DIR")
+    while IFS= read -r line; do
+        case "$line" in
+            port=0)
+                return 1
+                ;;
+            conf-dir=*)
+                val="${line#conf-dir=}"
+                dir="${val%%,*}"
+                _dir_c=$(_ad_canon_dir "$dir")
+                if [ "$_dir_c" = "$_want_c" ] && adshield_confdir_accepts_conf "$val" "adblock.conf"; then
+                    _matched=1
+                fi
+                ;;
+        esac
+    done < "$live_conf"
+    [ "$_matched" -eq 1 ]
+}
+
+resolve_adshield_confdir() {
+    if [ -n "${ADSHIELD_CONF_DIR:-}" ]; then
+        printf '%s\n' "${ADSHIELD_CONF_DIR%%,*}"
+        return 0
+    fi
+    local _pair="" dsec="" drid="" uci_cd="" dir=""
+    _pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null) || { printf '%s\n' "/tmp/dnsmasq.d"; return 1; }
+    dsec="${_pair%%|*}"
+    drid="${_pair#*|}"
+    uci_cd=$(_ad_uci_get_committed "${dsec}.confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+    if [ -n "$uci_cd" ] && adshield_confdir_accepts_conf "$uci_cd" "adblock.conf"; then
+        dir="${uci_cd%%,*}"
+        [ -n "$dir" ] && { printf '%s\n' "$dir"; return 0; }
+    fi
+    _ad_default_confdir_for_id "$drid"
+}
+
 HOSTS_DIR="${ADSHIELD_HOSTS_DIR:-/tmp/hosts}"
 BLOCK_FILE="${HOSTS_DIR}/adblock"
-CONF_DIR="${ADSHIELD_CONF_DIR:-/tmp/dnsmasq.d}"
+CONF_DIR="$(resolve_adshield_confdir)"
 CONF_FILE="${CONF_DIR}/adblock.conf"
 STATUS_FILE="${ADSHIELD_STATUS_FILE:-/etc/config/adshield_status}"
 FAMILY_FILE="${ADSHIELD_FAMILY_FILE:-/etc/config/adshield_family}"
 CUSTOM_FILE="${ADSHIELD_CUSTOM_FILE:-/etc/config/adshield_custom.conf}"
-NFT_FILE="${ADSHIELD_NFT_FILE:-/tmp/adshield_nft.conf}"
+UCI_SNAP_FILE="${ADSHIELD_UCI_SNAP_FILE:-/etc/config/adshield_uci_snap}"
+ADSHIELD_RUN_DIR="${ADSHIELD_RUN_DIR:-/var/run/doanduy}"
+if [ ! -L "$ADSHIELD_RUN_DIR" ] && [ ! -d "$ADSHIELD_RUN_DIR" ]; then
+    mkdir -p "$ADSHIELD_RUN_DIR" 2>/dev/null || true
+    chmod 700 "$ADSHIELD_RUN_DIR" 2>/dev/null || true
+fi
+REDIRECT_PORT_FILE="${ADSHIELD_REDIRECT_PORT_FILE:-${ADSHIELD_RUN_DIR}/adshield_redirect_port}"
+NFT_FILE="${ADSHIELD_NFT_FILE:-${ADSHIELD_RUN_DIR}/adshield_nft.conf}"
 LOCK_FILE="${ADSHIELD_LOCK_FILE:-/var/run/adshield.lock}"
+CRONTAB_LOCK="${DOANDUY_CRONTAB_LOCK:-/var/lock/doanduy_crontab.lock}"
 DNSMASQ_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
 DNSMASQ_INIT="${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
 ODHCPD_INIT="${DOANDUY_ODHCPD_INIT:-/etc/init.d/odhcpd}"
@@ -102,107 +584,517 @@ get_ram_tier_limits() {
     fi
 }
 
-# Đảm bảo cấu hình hệ thống: nạp /tmp/dnsmasq.d, tối ưu cache theo RAM, IPv6 sạch & Cron 04:00 AM
+_ad_is_mesh_paused() {
+    [ -f /tmp/doanduy_mesh_node_paused ] && return 0
+    [ -f /etc/config/doanduy_mesh_saved_svc ] && return 0
+    case "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" in
+        l2_node|l3_node) return 0 ;;
+    esac
+    return 1
+}
+
+_ad_crontab_sync() {
+    local _act="$1"
+    if command -v doanduy_crontab_update >/dev/null 2>&1; then
+        if [ "$_act" = "add" ]; then
+            doanduy_crontab_update "/usr/bin/adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" || true
+        elif [ "$_act" = "remove" ]; then
+            doanduy_crontab_update "adshield update" remove || true
+        fi
+        return 0
+    fi
+    return 1
+}
+
+_ad_snap_write_atomic() {
+    local _dst="$1" _dsec="$2" _cd_chg="$3" _prev_cd="$4" _app_cd="$5" _fa_chg="$6" _prev_fa="$7" _ld_chg="$8" _prev_ld="$9"
+    shift 9
+    local _app_rdnss="${1:-}" _app_rdnss_next="${2:-}" _app_cd_next="${3:-}" _tmp="${_dst}.tmp.$$"
+    mkdir -p "$(dirname "$_dst")" 2>/dev/null || return 1
+    if ! {
+        printf 'dsec=%s\n' "$_dsec"
+        printf 'confdir_changed=%s\n' "$_cd_chg"
+        printf 'prev_confdir=%s\n' "$_prev_cd"
+        printf 'applied_confdir=%s\n' "$_app_cd"
+        printf 'applied_confdir_next=%s\n' "$_app_cd_next"
+        printf 'faaaa_changed=%s\n' "$_fa_chg"
+        printf 'prev_faaaa=%s\n' "$_prev_fa"
+        printf 'ldns_changed=%s\n' "$_ld_chg"
+        printf 'prev_ldns=%s\n' "$_prev_ld"
+        printf 'applied_rdnss=%s\n' "$_app_rdnss"
+        printf 'applied_rdnss_next=%s\n' "$_app_rdnss_next"
+    } > "$_tmp"; then
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    fi
+    if command -v doanduy_fsync_path >/dev/null 2>&1; then
+        if ! doanduy_fsync_path "$_tmp" 2>/dev/null; then
+            rm -f "$_tmp" 2>/dev/null || true
+            return 1
+        fi
+    fi
+    if ! mv -f "$_tmp" "$_dst" 2>/dev/null; then
+        rm -f "$_tmp" 2>/dev/null || true
+        return 1
+    fi
+    if command -v doanduy_fsync_path >/dev/null 2>&1; then
+        local _drc=0
+        doanduy_fsync_path "$(dirname "$_dst")" 2>/dev/null || _drc=$?
+        if [ "$_drc" -ne 0 ] && [ "$_drc" -ne 2 ]; then
+            return 1
+        fi
+    fi
+    return 0
+}
+
+_ad_restore_uci_preflight() {
+    local _tx_cfg="$1" _tx_pkg="$2" _tx_delta="$3" _ops_out="$4"
+    local _cur_val="" _any=0 _d="" _did_fields=""
+    : > "$_ops_out" || return 1
+    if [ "$_REST_FA_CHG" = "1" ]; then
+        _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.${_REST_DSEC}.filter_aaaa" 2>/dev/null || printf '__unset__')
+        if [ "$_cur_val" = "__unset__" ] && [ "$_REST_PREV_FA" != "__unset__" ]; then
+            printf 'set %s.filter_aaaa=%s\n' "$_REST_DSEC" "$_REST_PREV_FA" >> "$_ops_out"
+            _did_fields="${_did_fields} fa"
+            _any=1
+        fi
+    fi
+    if [ "$_REST_LD_CHG" = "1" ]; then
+        _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.dns" 2>/dev/null || printf '__unset__')
+        if { [ -n "$_REST_APP_LD" ] && [ "$_cur_val" = "$_REST_APP_LD" ]; } || \
+           { [ -n "$_REST_APP_LD_NEXT" ] && [ "$_cur_val" = "$_REST_APP_LD_NEXT" ]; }; then
+            printf 'delete lan.dns\n' >> "$_ops_out"
+            if [ "$_REST_PREV_LD" != "__unset__" ]; then
+                for _d in $_REST_PREV_LD; do
+                    printf 'add_list lan.dns=%s\n' "$_d" >> "$_ops_out"
+                done
+            fi
+            _did_fields="${_did_fields} ld"
+            _any=1
+        fi
+    fi
+    if [ "$_REST_CD_CHG" = "1" ]; then
+        _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.${_REST_DSEC}.confdir" 2>/dev/null || printf '__unset__')
+        if { { [ -n "$_REST_APP_CD" ] && [ "$_cur_val" = "$_REST_APP_CD" ]; } || \
+             { [ -n "$_REST_APP_CD_NEXT" ] && [ "$_cur_val" = "$_REST_APP_CD_NEXT" ]; }; } && \
+           [ ! -e "${_cur_val}/clean_dns.conf" ] && [ ! -e "${_cur_val}/doanduy_mwan_banking.conf" ]; then
+            if [ "$_REST_PREV_CD" = "__unset__" ]; then
+                printf 'delete %s.confdir\n' "$_REST_DSEC" >> "$_ops_out"
+            else
+                printf 'set %s.confdir=%s\n' "$_REST_DSEC" "$_REST_PREV_CD" >> "$_ops_out"
+            fi
+            _did_fields="${_did_fields} cd"
+            _any=1
+        fi
+    fi
+    if [ "$_any" -eq 1 ] && [ -n "${_REST_DID_FILE:-}" ]; then
+        printf '%s\n' "$_did_fields" > "$_REST_DID_FILE" 2>/dev/null || return 1
+    fi
+    [ "$_any" -eq 1 ] || return 20
+    return 0
+}
+
+_ad_dis_rollback_uci_preflight() {
+    local _tx_cfg="$1" _tx_pkg="$2" _tx_delta="$3" _ops_out="$4"
+    local _cur_val="" _any=0 _d=""
+    : > "$_ops_out" || return 1
+    if [ -n "$_RB_EXP_FA" ] && { [ -z "$_RB_DID_MASK" ] || case " $_RB_DID_MASK " in *" fa "*) true ;; *) false ;; esac; }; then
+        _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.${_RB_DSEC}.filter_aaaa" 2>/dev/null || printf '__unset__')
+        if [ "$_cur_val" = "$_RB_EXP_FA" ]; then
+            printf 'delete %s.filter_aaaa\n' "$_RB_DSEC" >> "$_ops_out"
+            _any=1
+        fi
+    fi
+    if [ -n "$_RB_APP_LD" ] && { [ -z "$_RB_DID_MASK" ] || case " $_RB_DID_MASK " in *" ld "*) true ;; *) false ;; esac; }; then
+        _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.dns" 2>/dev/null || printf '__unset__')
+        if [ "$_cur_val" = "$_RB_EXP_LD" ]; then
+            printf 'delete lan.dns\n' >> "$_ops_out"
+            for _d in $_RB_APP_LD; do
+                printf 'add_list lan.dns=%s\n' "$_d" >> "$_ops_out"
+            done
+            _any=1
+        fi
+    fi
+    if [ -n "$_RB_APP_CD" ] && { [ -z "$_RB_DID_MASK" ] || case " $_RB_DID_MASK " in *" cd "*) true ;; *) false ;; esac; }; then
+        _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.${_RB_DSEC}.confdir" 2>/dev/null || printf '__unset__')
+        if [ "$_cur_val" = "$_RB_EXP_CD" ]; then
+            printf 'set %s.confdir=%s\n' "$_RB_DSEC" "$_RB_APP_CD" >> "$_ops_out"
+            _any=1
+        fi
+    fi
+    [ "$_any" -eq 1 ] || return 20
+    return 0
+}
+
+_ad_restore_uci_snapshot() {
+    [ -f "$UCI_SNAP_FILE" ] || return 0
+    _REST_DSEC=""
+    _REST_CD_CHG="0"; _REST_PREV_CD="__unset__"; _REST_APP_CD=""; _REST_APP_CD_NEXT=""
+    _REST_FA_CHG="0"; _REST_PREV_FA="__unset__"
+    _REST_LD_CHG="0"; _REST_PREV_LD="__unset__"; _REST_APP_LD=""; _REST_APP_LD_NEXT=""
+    _AD_RESTORED_DID=""
+    local _k="" _v="" _ops="" _rc=0 _odh_pend="0" _did_f=""
+    while IFS='=' read -r _k _v; do
+        case "$_k" in
+            dsec) _REST_DSEC="$_v" ;;
+            confdir_changed) _REST_CD_CHG="$_v" ;;
+            prev_confdir) _REST_PREV_CD="$_v" ;;
+            applied_confdir) _REST_APP_CD="$_v" ;;
+            applied_confdir_next) _REST_APP_CD_NEXT="$_v" ;;
+            faaaa_changed) _REST_FA_CHG="$_v" ;;
+            prev_faaaa) _REST_PREV_FA="$_v" ;;
+            ldns_changed) _REST_LD_CHG="$_v" ;;
+            prev_ldns) _REST_PREV_LD="$_v" ;;
+            applied_ldns|applied_rdnss) _REST_APP_LD="$_v" ;;
+            applied_ldns_next|applied_rdnss_next) _REST_APP_LD_NEXT="$_v" ;;
+            odhcpd_restart_pending) _odh_pend="$_v" ;;
+        esac
+    done < "$UCI_SNAP_FILE"
+    if [ "$_odh_pend" = "1" ]; then
+        _AD_RESTORED_LDNS=1
+    fi
+    [ -n "$_REST_DSEC" ] || return 0
+    if [ "$_REST_LD_CHG" = "1" ] && [ "$_odh_pend" != "1" ]; then
+        local _stmp="" _sdir=""
+        _sdir=$(dirname "$UCI_SNAP_FILE")
+        [ ! -L "$UCI_SNAP_FILE" ] && [ ! -L "$_sdir" ] || return 1
+        _stmp=$(umask 077 && mktemp "${_sdir}/.snap.XXXXXX" 2>/dev/null || true)
+        [ -n "$_stmp" ] && [ -f "$_stmp" ] && [ ! -L "$_stmp" ] || return 1
+        { cat "$UCI_SNAP_FILE" && printf 'odhcpd_restart_pending=1\n'; } > "$_stmp" 2>/dev/null && chmod 600 "$_stmp" 2>/dev/null && mv -f "$_stmp" "$UCI_SNAP_FILE" 2>/dev/null || { rm -f "$_stmp" 2>/dev/null || true; return 1; }
+    fi
+    _ops=$(mktemp /tmp/dd_ad_unapply.XXXXXX 2>/dev/null || true)
+    _did_f=$(mktemp /tmp/dd_ad_did.XXXXXX 2>/dev/null || true)
+    [ -n "$_ops" ] && [ -f "$_ops" ] && [ -n "$_did_f" ] && [ -f "$_did_f" ] || { rm -f "$_ops" "$_did_f" 2>/dev/null || true; return 1; }
+    _REST_DID_FILE="$_did_f" DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit dhcp "$_ops" _ad_restore_uci_preflight
+    _rc=$?
+    _AD_RESTORED_DID=$(cat "$_did_f" 2>/dev/null || true)
+    rm -f "$_ops" "$_did_f" 2>/dev/null || true
+    if [ "$_rc" -eq 20 ]; then
+        if [ "$_REST_LD_CHG" = "1" ] && [ "$_odh_pend" != "1" ]; then
+            local _stmp2=""
+            _stmp2=$(mktemp "$(dirname "$UCI_SNAP_FILE")/.snap.XXXXXX" 2>/dev/null || true)
+            if [ -n "$_stmp2" ]; then
+                grep -vx 'odhcpd_restart_pending=1' "$UCI_SNAP_FILE" > "$_stmp2" 2>/dev/null && mv -f "$_stmp2" "$UCI_SNAP_FILE" 2>/dev/null || rm -f "$_stmp2" 2>/dev/null || true
+            fi
+        fi
+        return 0
+    elif [ "$_rc" -eq 3 ]; then
+        logger -t adshield "WARN dhcp_restore_dir_fsync_err rc=3" 2>/dev/null || true
+    elif [ "$_rc" -ne 0 ]; then
+        return 1
+    fi
+    _AD_RESTORED_UCI=1
+    [ "$_REST_LD_CHG" = "1" ] && _AD_RESTORED_LDNS=1
+    return 0
+}
+
+# Đảm bảo cấu hình hệ thống: nạp confdir hợp lệ, IPv6 RDNSS sạch (có snapshot để khôi phục khi tắt) & Cron 04:00 AM
 ensure_dnsmasq_config() {
     get_ram_tier_limits
     local lan_dev
     lan_dev=$(get_lan_dev)
     _ensure_dnsmasq_config_locked() {
-        local changed=0
-        local prev_confdir prev_faaaa prev_cache prev_all prev_bogus prev_dom prev_min prev_fwd prev_ldns
-        prev_confdir=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || printf '__unset__')
-        prev_faaaa=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || printf '__unset__')
-        prev_cache=$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || printf '__unset__')
-        prev_all=$(uci -q get dhcp.@dnsmasq[0].allservers 2>/dev/null || printf '__unset__')
-        prev_bogus=$(uci -q get dhcp.@dnsmasq[0].boguspriv 2>/dev/null || printf '__unset__')
-        prev_dom=$(uci -q get dhcp.@dnsmasq[0].domainneeded 2>/dev/null || printf '__unset__')
-        prev_min=$(uci -q get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null || printf '__unset__')
-        prev_fwd=$(uci -q get dhcp.@dnsmasq[0].dnsforwardmax 2>/dev/null || printf '__unset__')
-        prev_ldns=$(uci -q get dhcp.lan.dns 2>/dev/null || printf '__unset__')
+        # Recheck Mesh L2/L3 pause state INSIDE the unified dnsmasq lock before mutating UCI or publishing AdShield!
+        _ad_is_mesh_paused && return 2
+        # Always re-resolve target active LAN DNS-serving dnsmasq section & CONF_DIR/CONF_FILE fresh INSIDE the dnsmasq lock!
+        local _dsec_pair="" _dsec="" _dreal=""
+        _dsec_pair=$(resolve_adshield_dnsmasq_pair) || return 1
+        _dsec="${_dsec_pair%%|*}"
+        _dreal="${_dsec_pair#*|}"
+        CONF_DIR="$(resolve_adshield_confdir)" || return 1
+        CONF_FILE="${CONF_DIR}/adblock.conf"
+        mkdir -p "$CONF_DIR" 2>/dev/null || return 1
+        local changed=0 _ad_mig_bk="" _ad_mig_map="" _ad_mig_idx=0 _ad_mig_old_dir="" _fp="" _mf="" _tmp_dst=""
+        local prev_confdir prev_faaaa prev_ldns
+        local _cd_chg=0 _fa_chg=0 _ld_chg=0 _snap_bk=""
+        local _ex_dsec="" _ex_cd_chg="0" _ex_prev_cd="__unset__" _ex_app_cd="" _ex_app_cd_next=""
+        local _ex_fa_chg="0" _ex_prev_fa="__unset__"
+        local _ex_ld_chg="0" _ex_prev_ld="__unset__" _ex_app_ld="" _ex_app_ld_next="" _sk="" _sv=""
+        if [ -f "$UCI_SNAP_FILE" ]; then
+            while IFS='=' read -r _sk _sv; do
+                case "$_sk" in
+                    dsec) _ex_dsec="$_sv" ;;
+                    confdir_changed) _ex_cd_chg="$_sv" ;;
+                    prev_confdir) _ex_prev_cd="$_sv" ;;
+                    applied_confdir) _ex_app_cd="$_sv" ;;
+                    applied_confdir_next) _ex_app_cd_next="$_sv" ;;
+                    faaaa_changed) _ex_fa_chg="$_sv" ;;
+                    prev_faaaa) _ex_prev_fa="$_sv" ;;
+                    ldns_changed) _ex_ld_chg="$_sv" ;;
+                    prev_ldns) _ex_prev_ld="$_sv" ;;
+                    applied_ldns|applied_rdnss) _ex_app_ld="$_sv" ;;
+                    applied_ldns_next|applied_rdnss_next) _ex_app_ld_next="$_sv" ;;
+                esac
+            done < "$UCI_SNAP_FILE"
+        fi
+        prev_confdir=$(_ad_uci_get_committed "${_dsec}.confdir" 2>/dev/null || printf '__unset__')
+        prev_faaaa=$(_ad_uci_get_committed "${_dsec}.filter_aaaa" 2>/dev/null || printf '__unset__')
+        prev_ldns=$(_ad_uci_get_committed "lan.dns" 2>/dev/null || printf '__unset__')
 
-        if ! uci get dhcp.@dnsmasq[0].confdir 2>/dev/null | grep -q '/tmp/dnsmasq.d'; then
-            uci set dhcp.@dnsmasq[0].confdir='/tmp/dnsmasq.d' 2>/dev/null
+        local cur_cd_raw="" _ad_ops=""
+        _ad_ops=$(mktemp /tmp/dd_adshield_ops.XXXXXX 2>/dev/null || true)
+        [ -n "$_ad_ops" ] && [ -f "$_ad_ops" ] || return 1
+        _ad_restore_mig_files() {
+            local _rmi="" _rmf=""
+            if [ -n "$_ad_mig_map" ] && [ -f "$_ad_mig_map" ]; then
+                while IFS='|' read -r _rmi _rmf; do
+                    [ -n "$_rmf" ] || continue
+                    if [ -n "$_ad_mig_bk" ] && [ -e "${_ad_mig_bk}/mig_${_rmi}" ]; then
+                        mv -f "${_ad_mig_bk}/mig_${_rmi}" "${CONF_DIR}/${_rmf}" 2>/dev/null || true
+                    else
+                        rm -f "${CONF_DIR}/${_rmf}" 2>/dev/null || true
+                    fi
+                done < "$_ad_mig_map"
+            fi
+            [ -n "$_ad_mig_bk" ] && rm -rf "$_ad_mig_bk" 2>/dev/null || true
+            rm -f "$_ad_ops" 2>/dev/null || true
+        }
+        cur_cd_raw=$(_ad_uci_get_committed "${_dsec}.confdir" 2>/dev/null | head -n 1 | tr -d '\r')
+        # Only migrate & mutate UCI confdir when an explicit confdir rejects adblock.conf (unset confdir already uses /tmp/dnsmasq.<id>.d!)
+        if [ -z "${ADSHIELD_CONF_DIR:-}" ] && [ -n "$cur_cd_raw" ] && ! adshield_confdir_accepts_conf "$cur_cd_raw" "adblock.conf"; then
+            local old_cd_dir="${cur_cd_raw%%,*}" _old_c="" _new_c=""
+            _old_c=$(_ad_canon_dir "$old_cd_dir")
+            _new_c=$(_ad_canon_dir "$CONF_DIR")
+            # Safe migration: reject destination conflicts, record rollback BEFORE writing, atomic temp-file publish!
+            if [ -n "$old_cd_dir" ] && [ "$_old_c" != "$_new_c" ] && [ -d "$old_cd_dir" ]; then
+                _ad_mig_bk=$(mktemp -d /tmp/adshield_mig.XXXXXX 2>/dev/null || true)
+                if [ -z "$_ad_mig_bk" ] || [ ! -d "$_ad_mig_bk" ]; then
+                    rm -f "$_ad_ops" 2>/dev/null || true
+                    return 1
+                fi
+                _ad_mig_map="${_ad_mig_bk}/mig_map"
+                _ad_mig_old_dir="$old_cd_dir"
+                mkdir -p "$CONF_DIR" 2>/dev/null || { _ad_restore_mig_files; return 1; }
+                for _fp in "$old_cd_dir"/*; do
+                    [ -f "$_fp" ] || continue
+                    _mf="${_fp##*/}"
+                    [ "$_mf" = "adblock.conf" ] && continue
+                    adshield_confdir_accepts_conf "$cur_cd_raw" "$_mf" || continue
+                    if [ -e "${CONF_DIR}/${_mf}" ] || [ -L "${CONF_DIR}/${_mf}" ]; then
+                        if [ -f "${CONF_DIR}/${_mf}" ] && cmp -s "$_fp" "${CONF_DIR}/${_mf}" 2>/dev/null; then
+                            continue
+                        fi
+                        logger -t adshield "ERR migration_dest_conflict file=${CONF_DIR}/${_mf}" 2>/dev/null || true
+                        _ad_restore_mig_files
+                        return 1
+                    fi
+                    _ad_mig_idx=$((_ad_mig_idx + 1))
+                    if ! printf '%s|%s\n' "$_ad_mig_idx" "$_mf" >> "$_ad_mig_map"; then
+                        _ad_restore_mig_files
+                        return 1
+                    fi
+                    _tmp_dst="${CONF_DIR}/.${_mf}.mig.$$"
+                    if ! cp -p "$_fp" "$_tmp_dst" 2>/dev/null || ! mv -f "$_tmp_dst" "${CONF_DIR}/${_mf}" 2>/dev/null; then
+                        rm -f "$_tmp_dst" 2>/dev/null || true
+                        _ad_restore_mig_files
+                        return 1
+                    fi
+                done
+            fi
+            printf 'set|%s.confdir|%s\n' "$_dsec" "$CONF_DIR" >> "$_ad_ops"
+            _cd_chg=1
             changed=1
         fi
-        if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)" = "1" ]; then
-            uci -q delete dhcp.@dnsmasq[0].filter_aaaa
-            changed=1
-        fi
-        local target_cache="$TIER_CACHE"
-        if [ "$(uci get dhcp.@dnsmasq[0].cachesize 2>/dev/null)" != "$target_cache" ]; then
-            uci set dhcp.@dnsmasq[0].cachesize="$target_cache" 2>/dev/null
-            changed=1
-        fi
-        if [ "$(uci get dhcp.@dnsmasq[0].allservers 2>/dev/null)" != "1" ]; then
-            uci set dhcp.@dnsmasq[0].allservers='1' 2>/dev/null
-            changed=1
-        fi
-        if [ "$(uci get dhcp.@dnsmasq[0].boguspriv 2>/dev/null)" != "1" ]; then
-            uci set dhcp.@dnsmasq[0].boguspriv='1' 2>/dev/null
-            changed=1
-        fi
-        if [ "$(uci get dhcp.@dnsmasq[0].domainneeded 2>/dev/null)" != "1" ]; then
-            uci set dhcp.@dnsmasq[0].domainneeded='1' 2>/dev/null
-            changed=1
-        fi
-        if [ "$(uci get dhcp.@dnsmasq[0].min_cache_ttl 2>/dev/null)" != "300" ]; then
-            uci set dhcp.@dnsmasq[0].min_cache_ttl='300' 2>/dev/null
-            changed=1
-        fi
-        if [ "$(uci get dhcp.@dnsmasq[0].dnsforwardmax 2>/dev/null)" != "512" ]; then
-            uci set dhcp.@dnsmasq[0].dnsforwardmax='512' 2>/dev/null
+        # Leave operator resolver tuning (cachesize/allservers/boguspriv/domainneeded/min_cache_ttl/dnsforwardmax) in operator control.
+        # Only snapshot & apply feature-owned filter_aaaa and lan.dns (restored verbatim on `adshield off`)!
+        if [ "$prev_faaaa" = "1" ]; then
+            printf 'delete|%s.filter_aaaa|\n' "$_dsec" >> "$_ad_ops"
+            _fa_chg=1
             changed=1
         fi
         local router_ll=$(ip -6 addr show dev "$lan_dev" scope link 2>/dev/null | grep -o 'fe80::[0-9a-f:]*' | head -n 1)
-        if [ -n "$router_ll" ] && [ "$(uci -q get dhcp.lan.dns)" != "$router_ll" ]; then
-            uci -q delete dhcp.lan.dns
-            uci add_list dhcp.lan.dns="$router_ll" 2>/dev/null
-            changed=1
+        if [ -n "$router_ll" ] && [ "$prev_ldns" != "$router_ll" ]; then
+            # Respect operator edits if a snapshot already owns lan.dns and operator replaced our applied/pending value;
+            # otherwise journal BOTH applied_rdnss (A) and applied_rdnss_next (B) BEFORE commit, then advance applied_rdnss=B AFTER commit!
+            if [ "$_ex_ld_chg" != "1" ] || \
+               { [ -n "$_ex_app_ld" ] && [ "$prev_ldns" = "$_ex_app_ld" ]; } || \
+               { [ -n "$_ex_app_ld_next" ] && [ "$prev_ldns" = "$_ex_app_ld_next" ]; } || \
+               { [ -z "$_ex_app_ld" ] && [ "$prev_ldns" = "$_ex_prev_ld" ]; }; then
+                printf 'delete|lan.dns|\n' >> "$_ad_ops"
+                printf 'add_list|lan.dns|%s\n' "$router_ll" >> "$_ad_ops"
+                _ld_chg=1
+                changed=1
+            fi
         fi
         if [ "$changed" = "1" ]; then
-            _restore_dhcp_opt() {
-                if [ "$2" = "__unset__" ]; then
-                    uci -q delete "$1" 2>/dev/null || true
+            # Two-phase journal: preserve original prev_* AND current applied_*, stage *_next BEFORE committing DHCP!
+            local _new_dsec="${_ex_dsec:-$_dsec}"
+            local _new_cd_chg="$_ex_cd_chg" _new_prev_cd="$_ex_prev_cd" _new_app_cd="$_ex_app_cd" _new_app_cd_next="$_ex_app_cd_next"
+            local _new_fa_chg="$_ex_fa_chg" _new_prev_fa="$_ex_prev_fa"
+            local _new_ld_chg="$_ex_ld_chg" _new_prev_ld="$_ex_prev_ld" _new_app_ld="$_ex_app_ld" _new_app_ld_next="$_ex_app_ld_next"
+            if [ "$_cd_chg" = "1" ]; then
+                if [ "$_ex_cd_chg" != "1" ]; then
+                    _new_cd_chg="1"
+                    _new_prev_cd="$prev_confdir"
+                elif [ -n "$_ex_app_cd_next" ] && [ "$prev_confdir" = "$_ex_app_cd_next" ]; then
+                    _new_app_cd="$_ex_app_cd_next"
+                fi
+                _new_app_cd_next="$CONF_DIR"
+            fi
+            if [ "$_fa_chg" = "1" ]; then
+                if [ "$_ex_fa_chg" != "1" ]; then
+                    _new_fa_chg="1"
+                    _new_prev_fa="$prev_faaaa"
+                fi
+            fi
+            if [ "$_ld_chg" = "1" ]; then
+                if [ "$_ex_ld_chg" != "1" ]; then
+                    _new_ld_chg="1"
+                    _new_prev_ld="$prev_ldns"
+                elif [ -n "$_ex_app_ld_next" ] && [ "$prev_ldns" = "$_ex_app_ld_next" ]; then
+                    _new_app_ld="$_ex_app_ld_next"
+                fi
+                _new_app_ld_next="$router_ll"
+            fi
+            if [ -f "$UCI_SNAP_FILE" ]; then
+                _snap_bk=$(mktemp /tmp/dd_ad_snapbk.XXXXXX 2>/dev/null || true)
+                if [ -z "$_snap_bk" ] || ! cp -p "$UCI_SNAP_FILE" "$_snap_bk" 2>/dev/null; then
+                    rm -f "$_snap_bk" 2>/dev/null || true
+                    _ad_restore_mig_files
+                    return 1
+                fi
+            fi
+            if ! _ad_snap_write_atomic "$UCI_SNAP_FILE" "$_new_dsec" "$_new_cd_chg" "$_new_prev_cd" "$_new_app_cd" "$_new_fa_chg" "$_new_prev_fa" "$_new_ld_chg" "$_new_prev_ld" "$_new_app_ld" "$_new_app_ld_next" "$_new_app_cd_next"; then
+                if [ -n "$_snap_bk" ] && [ -f "$_snap_bk" ]; then
+                    mv -f "$_snap_bk" "$UCI_SNAP_FILE" 2>/dev/null || rm -f "$_snap_bk" 2>/dev/null || true
                 else
-                    uci -q set "${1}=${2}" 2>/dev/null || true
+                    rm -f "$UCI_SNAP_FILE" 2>/dev/null || true
                 fi
-            }
-            if ! uci commit dhcp 2>/dev/null || ! "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || ! {
-                local attempt
-                for attempt in 1 2 3; do
-                    dns_probe_localhost && break
-                    [ "$attempt" -lt 3 ] || exit 1
-                    sleep 1
-                done
-            }; then
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].confdir" "$prev_confdir"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].filter_aaaa" "$prev_faaaa"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].cachesize" "$prev_cache"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].allservers" "$prev_all"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].boguspriv" "$prev_bogus"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].domainneeded" "$prev_dom"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].min_cache_ttl" "$prev_min"
-                _restore_dhcp_opt "dhcp.@dnsmasq[0].dnsforwardmax" "$prev_fwd"
-                uci -q delete dhcp.lan.dns 2>/dev/null || true
-                if [ "$prev_ldns" != "__unset__" ]; then
-                    local _d
-                    for _d in $prev_ldns; do uci -q add_list dhcp.lan.dns="$_d" 2>/dev/null || true; done
-                fi
-                uci commit dhcp 2>/dev/null || true
-                "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || true
-                dns_probe_localhost >/dev/null 2>&1 || true
+                _ad_restore_mig_files
                 return 1
             fi
-            "$ODHCPD_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || true
+            _ad_probe_dns_3x() {
+                local attempt
+                for attempt in 1 2 3; do
+                    dns_probe_instance "$_dreal" "localhost" "0" "$_dsec" && return 0
+                    [ "$attempt" -lt 3 ] && sleep 1
+                done
+                return 1
+            }
+            _ad_ensure_rb_preflight() {
+                local _tx_cfg="$1" _tx_pkg="$2" _tx_delta="$3" _ops_out="$4"
+                local _cur_val="" _any=0 _d=""
+                : > "$_ops_out" || return 1
+                if [ "$_cd_chg" = "1" ]; then
+                    _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.${_dsec}.confdir" 2>/dev/null || printf '__unset__')
+                    if [ "$_cur_val" = "$CONF_DIR" ]; then
+                        if [ "$prev_confdir" = "__unset__" ]; then
+                            printf 'delete %s.confdir\n' "$_dsec" >> "$_ops_out" || return 1
+                        else
+                            printf 'set %s.confdir=%s\n' "$_dsec" "$prev_confdir" >> "$_ops_out" || return 1
+                        fi
+                        _any=1
+                    fi
+                fi
+                if [ "$_fa_chg" = "1" ]; then
+                    _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.${_dsec}.filter_aaaa" 2>/dev/null || printf '__unset__')
+                    if [ "$_cur_val" = "__unset__" ]; then
+                        if [ "$prev_faaaa" = "__unset__" ]; then
+                            printf 'delete %s.filter_aaaa\n' "$_dsec" >> "$_ops_out" || return 1
+                        else
+                            printf 'set %s.filter_aaaa=%s\n' "$_dsec" "$prev_faaaa" >> "$_ops_out" || return 1
+                        fi
+                        _any=1
+                    fi
+                fi
+                if [ "$_ld_chg" = "1" ]; then
+                    _cur_val=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.lan.dns" 2>/dev/null || printf '__unset__')
+                    if [ -n "$router_ll" ] && [ "$_cur_val" = "$router_ll" ]; then
+                        printf 'delete lan.dns\n' >> "$_ops_out" || return 1
+                        if [ "$prev_ldns" != "__unset__" ]; then
+                            for _d in $prev_ldns; do
+                                printf 'add_list lan.dns=%s\n' "$_d" >> "$_ops_out" || return 1
+                            done
+                        fi
+                        _any=1
+                    fi
+                fi
+                [ "$_any" -eq 1 ] || return 20
+                return 0
+            }
+            _rollback_ensure_dnsmasq() {
+                local _rmi="" _rmf="" _rb_ops="" _rb_uci_ok=1 _rb_rc=0
+                if [ -n "$_ad_mig_map" ] && [ -f "$_ad_mig_map" ]; then
+                    while IFS='|' read -r _rmi _rmf; do
+                        [ -n "$_rmf" ] || continue
+                        if [ -n "$_ad_mig_bk" ] && [ -e "${_ad_mig_bk}/mig_${_rmi}" ]; then
+                            mv -f "${_ad_mig_bk}/mig_${_rmi}" "${CONF_DIR}/${_rmf}" 2>/dev/null || true
+                        else
+                            rm -f "${CONF_DIR}/${_rmf}" 2>/dev/null || true
+                        fi
+                    done < "$_ad_mig_map"
+                fi
+                [ -n "$_ad_mig_bk" ] && rm -rf "$_ad_mig_bk" 2>/dev/null || true
+                if [ "${_ad_committed:-0}" = "1" ]; then
+                    _rb_uci_ok=0
+                    _rb_ops=$(mktemp /tmp/dd_adshield_rbops.XXXXXX 2>/dev/null || true)
+                    if [ -n "$_rb_ops" ] && [ -f "$_rb_ops" ]; then
+                        DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit dhcp "$_rb_ops" _ad_ensure_rb_preflight 2>/dev/null || _rb_rc=$?
+                        if [ "$_rb_rc" -eq 0 ] || [ "$_rb_rc" -eq 3 ] || [ "$_rb_rc" -eq 20 ]; then
+                            _rb_uci_ok=1
+                        fi
+                        rm -f "$_rb_ops" 2>/dev/null || true
+                    fi
+                fi
+                if [ "$_rb_uci_ok" = "1" ]; then
+                    if [ -n "$_snap_bk" ] && [ -f "$_snap_bk" ]; then
+                        mv -f "$_snap_bk" "$UCI_SNAP_FILE" 2>/dev/null || rm -f "$_snap_bk" 2>/dev/null || true
+                    else
+                        rm -f "$UCI_SNAP_FILE" 2>/dev/null || true
+                    fi
+                else
+                    [ -n "$_snap_bk" ] && rm -f "$_snap_bk" 2>/dev/null || true
+                fi
+                "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || true
+                _ad_probe_dns_3x >/dev/null 2>&1 || logger -t adshield "WARN dhcp rollback dns probe failed" 2>/dev/null || true
+            }
+            local _ad_committed=0 _tx_rc=0
+            _ad_uci_apply_dhcp_isolated "$_ad_ops" || _tx_rc=$?
+            rm -f "$_ad_ops" 2>/dev/null || true
+            if [ "$_tx_rc" -ne 0 ] && [ "$_tx_rc" -ne 3 ]; then
+                [ "$_tx_rc" -eq 4 ] && _ad_committed=1
+                _rollback_ensure_dnsmasq
+                return 1
+            fi
+            [ "$_tx_rc" -eq 3 ] && logger -t adshield "WARN dhcp_tx_dir_fsync_err rc=3 (published; preserving snapshot)" 2>/dev/null || true
+            _ad_committed=1
+            # Commit succeeded (rc=0 or rc=3): advance applied_rdnss=B / applied_confdir=new while keeping original prev_* intact!
+            [ "$_cd_chg" = "1" ] && { _new_app_cd="$CONF_DIR"; _new_app_cd_next=""; }
+            [ "$_ld_chg" = "1" ] && { _new_app_ld="$router_ll"; _new_app_ld_next=""; }
+            _ad_snap_write_atomic "$UCI_SNAP_FILE" "$_new_dsec" "$_new_cd_chg" "$_new_prev_cd" "$_new_app_cd" "$_new_fa_chg" "$_new_prev_fa" "$_new_ld_chg" "$_new_prev_ld" "$_new_app_ld" "$_new_app_ld_next" "$_new_app_cd_next" || true
+            if ! "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || ! _ad_probe_dns_3x || ! verify_adshield_live_confdir "$_dreal"; then
+                _rollback_ensure_dnsmasq
+                return 1
+            fi
+            # If called inside combined enable transaction, run enable BEFORE finalizing old-dir cleanup so failures roll back confdir too!
+            if [ "${_AD_CHAIN_ENABLE:-0}" = "1" ]; then
+                if ! _apply_tx_locked enable; then
+                    _rollback_ensure_dnsmasq
+                    return 1
+                fi
+            fi
+            # Leave operator-owned source fragments intact; unlink ONLY DOANDUY-owned migrated fragments when NO other enabled instance shares _ad_mig_old_dir!
+            if [ -n "$_ad_mig_old_dir" ] && [ -n "$_ad_mig_map" ] && [ -f "$_ad_mig_map" ] && ! adshield_other_dnsmasq_uses_dir "$_ad_mig_old_dir" "$_dsec" "$_dreal"; then
+                local _umi="" _umf=""
+                while IFS='|' read -r _umi _umf; do
+                    [ -n "$_umf" ] && _ad_is_owned_frag "$_umf" && rm -f "${_ad_mig_old_dir}/${_umf}" 2>/dev/null || true
+                done < "$_ad_mig_map"
+            fi
+            [ -n "$_ad_mig_bk" ] && rm -rf "$_ad_mig_bk" 2>/dev/null || true
+            [ -n "$_snap_bk" ] && rm -f "$_snap_bk" 2>/dev/null || true
+            [ "$_ld_chg" = "1" ] && "$ODHCPD_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || true
+        elif [ "${_AD_CHAIN_ENABLE:-0}" = "1" ]; then
+            rm -f "$_ad_ops" 2>/dev/null || true
+            _apply_tx_locked enable || return $?
+        else
+            rm -f "$_ad_ops" 2>/dev/null || true
         fi
         return 0
     }
-    with_dnsmasq_lock _ensure_dnsmasq_config_locked || return 1
+    with_dnsmasq_lock _ensure_dnsmasq_config_locked || return $?
 
-    # Đảm bảo Cron Job tự động cập nhật lúc 04:00 AM mỗi sáng
-    if ! crontab -l 2>/dev/null | grep -q '/usr/bin/adshield update'; then
-        (crontab -l 2>/dev/null | grep -v 'adshield update'; echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1") | crontab -
-    fi
+    # Đảm bảo Cron Job tự động cập nhật lúc 04:00 AM mỗi sáng (tuần tự hóa bằng flock crontab)
+    _ad_crontab_sync add
 }
 
 is_passwall_active() {
@@ -212,79 +1104,266 @@ is_passwall_active() {
     return 1
 }
 
-## 1. Kích hoạt Nftables Anti-Bypass Firewall (Nhường quyền DNS Hijack khi PassWall đang bật)
-apply_firewall_rules() {
-    if is_passwall_active; then
-        remove_firewall_rules
+_ad_get_lan_ip4() {
+    local _dev="$1" _ip=""
+    _ip=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n 1 || true)
+    if [ -z "$_ip" ] && command -v ip >/dev/null 2>&1; then
+        _ip=$(ip -4 -o addr show dev "$_dev" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || true)
+    fi
+    if [ -z "$_ip" ]; then
+        _ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | awk '{print $1}' || true)
+    fi
+    printf '%s\n' "$_ip"
+}
+
+_ad_get_lan_ip6_ll() {
+    local _dev="$1" _ip=""
+    if command -v ip >/dev/null 2>&1; then
+        _ip=$(ip -6 -o addr show dev "$_dev" scope link 2>/dev/null | awk '!/tentative/{print $4}' | cut -d/ -f1 | head -n 1 || true)
+    fi
+    printf '%s\n' "$_ip"
+}
+
+_ad_get_lan_ip6_global() {
+    local _dev="$1" _ip=""
+    if command -v ip >/dev/null 2>&1; then
+        _ip=$(ip -6 -o addr show dev "$_dev" scope global 2>/dev/null | awk '!/deprecated|tentative/{print $4}' | cut -d/ -f1 | head -n 1 || true)
+    fi
+    printf '%s\n' "$_ip"
+}
+
+_ad_probe_lan_addr() {
+    local _fam="$1" _rid="$2" _sel="$3" _lan_dev="$4" _srv="$5" _host="$6" _req_zero="$7"
+    local _live_conf="" _port="" _line="" _out="" _rc=0 _qtype="A" _has_la=0 _la_match=0 _la=""
+    [ -n "$_srv" ] || return 1
+    [ "$_fam" = "6" ] && _qtype="AAAA"
+    _live_conf=$(_ad_resolve_live_conf_path "$_rid" 2>/dev/null || true)
+    if [ -n "$_live_conf" ] && [ -r "$_live_conf" ]; then
+        _ad_dnsmasq_proc_alive "$_live_conf" || return 1
+        local _srv_plain="${_srv%%%*}"
+        while IFS= read -r _line; do
+            case "$_line" in
+                port=*) _port=$(printf '%s' "${_line#port=}" | tr -d ' \r\n') ;;
+                except-interface="$_lan_dev"|except-interface=lan) return 1 ;;
+                listen-address=*)
+                    _has_la=1
+                    _la=$(printf '%s' "${_line#listen-address=}" | tr -d ' \r\n')
+                    if [ "$_la" = "$_srv_plain" ] || [ "$_la" = "$_srv" ]; then
+                        _la_match=1
+                    elif [ "$_fam" = "4" ] && [ "$_la" = "0.0.0.0" ]; then
+                        _la_match=1
+                    elif [ "$_fam" = "6" ] && [ "$_la" = "::" ]; then
+                        _la_match=1
+                    fi
+                    ;;
+            esac
+        done < "$_live_conf"
+        [ "$_port" = "0" ] && return 1
+        [ "$_has_la" = "1" ] && [ "$_la_match" != "1" ] && return 1
+    elif [ -z "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+        return 1
+    fi
+    if [ -z "$_port" ]; then
+        _port=$(_ad_resolve_listen_port "$_sel" "$_rid" 2>/dev/null) || return 1
+    fi
+    _out=$(_ad_nslookup_exec "$_host" "$_srv" "$_port" "$_qtype") || _rc=$?
+    [ "$_rc" -eq 0 ] || return 1
+    if [ "$_req_zero" = "1" ]; then
+        if [ -n "$_live_conf" ] || [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] || [ -n "$_out" ]; then
+            _ad_nslookup_answer_matches "$_out" "$_qtype" || return 1
+        fi
+    fi
+    return 0
+}
+
+_ad_probe_lan_family() {
+    local _fam="$1" _rid="${2:-}" _sel="${3:-}" _host="${4:-adshield-healthcheck.doanduy.invalid}" _req_zero="${5:-1}"
+    local _lan_dev="" _srv="" _ll="" _gua=""
+    _lan_dev=$(get_lan_dev)
+    if [ -z "$_sel" ] && [ -z "$_rid" ]; then
+        local _pair=""
+        _pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null) || return 1
+        _sel="${_pair%%|*}"
+        _rid="${_pair#*|}"
+    fi
+    if [ "$_fam" = "6" ]; then
+        _AD_VERIFIED_IP6=""
+        _AD_VERIFIED_IP6_GUA=""
+        _ll=$(_ad_get_lan_ip6_ll "$_lan_dev")
+        _gua=$(_ad_get_lan_ip6_global "$_lan_dev")
+        if [ -n "$_ll" ]; then
+            # Explicitly verify link-local listener (never treat a global-only listener as valid for LAN link-local traffic!)
+            _ad_probe_lan_addr 6 "$_rid" "$_sel" "$_lan_dev" "${_ll}%${_lan_dev}" "$_host" "$_req_zero" || return 1
+            _AD_VERIFIED_IP6="$_ll"
+            if [ -n "$_gua" ]; then
+                _ad_probe_lan_addr 6 "$_rid" "$_sel" "$_lan_dev" "$_gua" "$_host" "$_req_zero" && _AD_VERIFIED_IP6_GUA="$_gua" || true
+            fi
+            return 0
+        fi
+        [ -n "$_gua" ] || return 1
+        _ad_probe_lan_addr 6 "$_rid" "$_sel" "$_lan_dev" "$_gua" "$_host" "$_req_zero" || return 1
+        _AD_VERIFIED_IP6="$_gua"
+        _AD_VERIFIED_IP6_GUA="$_gua"
         return 0
     fi
-    local lan_dev
-    lan_dev=$(get_lan_dev)
-    if command -v nft >/dev/null 2>&1; then
-        cat << EOF_NFT > "$NFT_FILE"
-add table inet adshield
-delete table inet adshield
-table inet adshield {
-    chain dstnat {
-        type nat hook prerouting priority -105; policy accept;
-        iifname "${lan_dev}" udp dport 53 redirect to :53
-        iifname "${lan_dev}" tcp dport 53 redirect to :53
-    }
-    chain forward {
-        type filter hook forward priority -5; policy accept;
-        iifname "${lan_dev}" tcp dport 853 reject
-        iifname "${lan_dev}" udp dport 853 reject
-        meta l4proto tcp iifname "${lan_dev}" ip daddr 0.0.0.0 reject with tcp reset
-        meta l4proto tcp iifname "${lan_dev}" ip daddr 127.0.0.1 reject with tcp reset
-        meta l4proto udp iifname "${lan_dev}" ip daddr 0.0.0.0 reject with icmp port-unreachable
-        meta l4proto udp iifname "${lan_dev}" ip daddr 127.0.0.1 reject with icmp port-unreachable
-    }
-}
-EOF_NFT
-        if nft -c -f "$NFT_FILE" >/dev/null 2>&1; then
-            nft -f "$NFT_FILE" 2>/dev/null
-        fi
-        rm -f /etc/nftables.d/adshield.nft "$NFT_FILE" 2>/dev/null
-    elif command -v iptables >/dev/null 2>&1; then
-        remove_firewall_rules
-        iptables -t nat -A PREROUTING -i "$lan_dev" -p udp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
-        iptables -t nat -A PREROUTING -i "$lan_dev" -p tcp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
-        iptables -I FORWARD -i "$lan_dev" -p tcp --dport 853 -j REJECT 2>/dev/null
-        iptables -I FORWARD -i "$lan_dev" -p udp --dport 853 -j REJECT 2>/dev/null
-        iptables -I FORWARD -i "$lan_dev" -d 0.0.0.0 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
-        iptables -I FORWARD -i "$lan_dev" -d 127.0.0.1 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
-        iptables -I FORWARD -i "$lan_dev" -d 0.0.0.0 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
-        iptables -I FORWARD -i "$lan_dev" -d 127.0.0.1 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
+    _AD_VERIFIED_IP4=""
+    _srv=$(_ad_get_lan_ip4 "$_lan_dev")
+    if [ -z "$_srv" ] && [ -n "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+        _srv="127.0.0.1"
     fi
+    _ad_probe_lan_addr 4 "$_rid" "$_sel" "$_lan_dev" "$_srv" "$_host" "$_req_zero" || return 1
+    _AD_VERIFIED_IP4="$_srv"
+    return 0
+}
+
+## 1. Kích hoạt Nftables Anti-Bypass Firewall (Nhường quyền DNS Hijack khi PassWall đang bật; chỉ DNAT tường minh tới endpoint IPv4/IPv6 đã xác minh!)
+apply_firewall_rules() {
+    _apply_fw_rules_locked() {
+        if _ad_is_mesh_paused; then
+            remove_firewall_rules || true
+            return 2
+        fi
+        if is_passwall_active; then
+            remove_firewall_rules
+            return $?
+        fi
+        local lan_dev _fw_rc=0 _ad_port="" _pair="" _sel="" _rid="" _v4_ok=0 _v6_ok=0
+        local _AD_VERIFIED_IP4="" _AD_VERIFIED_IP6="" _AD_VERIFIED_IP6_GUA=""
+        lan_dev=$(get_lan_dev)
+        _pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null) || return 1
+        _sel="${_pair%%|*}"
+        _rid="${_pair#*|}"
+        _ad_port=$(_ad_resolve_listen_port "$_sel" "$_rid" 2>/dev/null) || return 1
+        _ad_probe_lan_family 4 "$_rid" "$_sel" "adshield-healthcheck.doanduy.invalid" 1 && _v4_ok=1
+        _ad_probe_lan_family 6 "$_rid" "$_sel" "adshield-healthcheck.doanduy.invalid" 1 && _v6_ok=1
+        if [ "$_v4_ok" != "1" ] && [ "$_v6_ok" != "1" ]; then
+            remove_firewall_rules || true
+            return 1
+        fi
+        if command -v nft >/dev/null 2>&1; then
+            local _nft_dir="${ADSHIELD_RUN_DIR:-/var/run/doanduy}" _nft_tmp_f=""
+            mkdir -p "$_nft_dir" 2>/dev/null || true
+            chmod 700 "$_nft_dir" 2>/dev/null || true
+            _nft_tmp_f=$(umask 077 && mktemp "${_nft_dir}/.adshield_nft.XXXXXX" 2>/dev/null || true)
+            if [ -z "$_nft_tmp_f" ] || [ -L "$_nft_tmp_f" ] || [ ! -f "$_nft_tmp_f" ]; then
+                rm -f "$_nft_tmp_f" 2>/dev/null || true
+                return 1
+            fi
+            {
+                printf 'add table inet adshield\n'
+                printf 'delete table inet adshield\n'
+                printf 'table inet adshield {\n'
+                printf '    chain dstnat {\n'
+                printf '        type nat hook prerouting priority -105; policy accept;\n'
+                if [ "$_v4_ok" = "1" ] && [ -n "$_AD_VERIFIED_IP4" ]; then
+                    printf '        iifname "%s" meta nfproto ipv4 udp dport 53 dnat ip to %s:%s\n' "$lan_dev" "$_AD_VERIFIED_IP4" "$_ad_port"
+                    printf '        iifname "%s" meta nfproto ipv4 tcp dport 53 dnat ip to %s:%s\n' "$lan_dev" "$_AD_VERIFIED_IP4" "$_ad_port"
+                fi
+                if [ "$_v6_ok" = "1" ] && [ -n "$_AD_VERIFIED_IP6" ]; then
+                    printf '        iifname "%s" meta nfproto ipv6 udp dport 53 dnat ip6 to [%s]:%s\n' "$lan_dev" "$_AD_VERIFIED_IP6" "$_ad_port"
+                    printf '        iifname "%s" meta nfproto ipv6 tcp dport 53 dnat ip6 to [%s]:%s\n' "$lan_dev" "$_AD_VERIFIED_IP6" "$_ad_port"
+                fi
+                printf '    }\n'
+                printf '    chain forward {\n'
+                printf '        type filter hook forward priority -5; policy accept;\n'
+                printf '        iifname "%s" tcp dport 853 reject\n' "$lan_dev"
+                printf '        iifname "%s" udp dport 853 reject\n' "$lan_dev"
+                printf '        meta l4proto tcp iifname "%s" ip daddr 0.0.0.0 reject with tcp reset\n' "$lan_dev"
+                printf '        meta l4proto tcp iifname "%s" ip daddr 127.0.0.1 reject with tcp reset\n' "$lan_dev"
+                printf '        meta l4proto udp iifname "%s" ip daddr 0.0.0.0 reject with icmp port-unreachable\n' "$lan_dev"
+                printf '        meta l4proto udp iifname "%s" ip daddr 127.0.0.1 reject with icmp port-unreachable\n' "$lan_dev"
+                printf '    }\n'
+                printf '}\n'
+            } > "$_nft_tmp_f"
+            if [ -L "$_nft_tmp_f" ] || ! nft -c -f "$_nft_tmp_f" >/dev/null 2>&1 || ! nft -f "$_nft_tmp_f" >/dev/null 2>&1 || ! nft list table inet adshield >/dev/null 2>&1; then
+                _fw_rc=1
+            else
+                printf '%s\n' "$_ad_port" > "$REDIRECT_PORT_FILE" 2>/dev/null || true
+            fi
+            rm -f /etc/nftables.d/adshield.nft "$_nft_tmp_f" 2>/dev/null || true
+            return "$_fw_rc"
+        elif command -v iptables >/dev/null 2>&1; then
+            remove_firewall_rules || true
+            if [ "$_v4_ok" = "1" ]; then
+                iptables -t nat -A PREROUTING -i "$lan_dev" -p udp --dport 53 -j REDIRECT --to-ports "$_ad_port" 2>/dev/null || _fw_rc=1
+                iptables -t nat -A PREROUTING -i "$lan_dev" -p tcp --dport 53 -j REDIRECT --to-ports "$_ad_port" 2>/dev/null || _fw_rc=1
+            else
+                _fw_rc=1
+            fi
+            iptables -I FORWARD -i "$lan_dev" -p tcp --dport 853 -j REJECT 2>/dev/null || true
+            iptables -I FORWARD -i "$lan_dev" -p udp --dport 853 -j REJECT 2>/dev/null || true
+            iptables -I FORWARD -i "$lan_dev" -d 0.0.0.0 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
+            iptables -I FORWARD -i "$lan_dev" -d 127.0.0.1 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
+            iptables -I FORWARD -i "$lan_dev" -d 0.0.0.0 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+            iptables -I FORWARD -i "$lan_dev" -d 127.0.0.1 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+            [ "$_fw_rc" -eq 0 ] && printf '%s\n' "$_ad_port" > "$REDIRECT_PORT_FILE" 2>/dev/null || true
+            return "$_fw_rc"
+        fi
+        return 0
+    }
+    with_dnsmasq_lock _apply_fw_rules_locked
 }
 
 remove_firewall_rules() {
-    local lan_dev d
+    local lan_dev d p _del_rc=0 _saved_p="" _cur_p=""
     lan_dev=$(get_lan_dev)
+    _saved_p=$(cat "$REDIRECT_PORT_FILE" 2>/dev/null | tr -dc '0-9' || true)
+    _cur_p=$(_ad_resolve_listen_port "" "" 2>/dev/null || true)
     if command -v nft >/dev/null 2>&1; then
-        nft delete table inet adshield 2>/dev/null
+        local _nft_tbls="" _nft_rc=0
+        _nft_tbls=$(nft list tables 2>/dev/null) || _nft_rc=$?
+        if [ "$_nft_rc" -ne 0 ]; then
+            _del_rc=1
+        elif printf '%s\n' "$_nft_tbls" | grep -qx 'table inet adshield'; then
+            if ! nft delete table inet adshield >/dev/null 2>&1; then
+                _del_rc=1
+            else
+                _nft_tbls=$(nft list tables 2>/dev/null) || _del_rc=1
+                printf '%s\n' "$_nft_tbls" | grep -qx 'table inet adshield' && _del_rc=1
+            fi
+        fi
     fi
     if command -v iptables >/dev/null 2>&1; then
         for d in "$lan_dev" br-lan; do
-            iptables -t nat -D PREROUTING -i "$d" -p udp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
-            iptables -t nat -D PREROUTING -i "$d" -p tcp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null
-            iptables -D FORWARD -i "$d" -p tcp --dport 853 -j REJECT 2>/dev/null
-            iptables -D FORWARD -i "$d" -p udp --dport 853 -j REJECT 2>/dev/null
-            iptables -D FORWARD -i "$d" -d 0.0.0.0 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
-            iptables -D FORWARD -i "$d" -d 127.0.0.1 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
-            iptables -D FORWARD -i "$d" -d 0.0.0.0 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
-            iptables -D FORWARD -i "$d" -d 127.0.0.1 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null
+            for p in 53 "$_saved_p" "$_cur_p"; do
+                [ -n "$p" ] || continue
+                iptables -t nat -D PREROUTING -i "$d" -p udp --dport 53 -j REDIRECT --to-ports "$p" 2>/dev/null || true
+                iptables -t nat -D PREROUTING -i "$d" -p tcp --dport 53 -j REDIRECT --to-ports "$p" 2>/dev/null || true
+            done
+            iptables -D FORWARD -i "$d" -p tcp --dport 853 -j REJECT 2>/dev/null || true
+            iptables -D FORWARD -i "$d" -p udp --dport 853 -j REJECT 2>/dev/null || true
+            iptables -D FORWARD -i "$d" -d 0.0.0.0 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
+            iptables -D FORWARD -i "$d" -d 127.0.0.1 -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null || true
+            iptables -D FORWARD -i "$d" -d 0.0.0.0 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
+            iptables -D FORWARD -i "$d" -d 127.0.0.1 -p udp -j REJECT --reject-with icmp-port-unreachable 2>/dev/null || true
         done
     fi
-    rm -f /etc/nftables.d/adshield.nft "$NFT_FILE" 2>/dev/null
+    [ "$_del_rc" -eq 0 ] && rm -f /etc/nftables.d/adshield.nft "$NFT_FILE" "$REDIRECT_PORT_FILE" 2>/dev/null || true
+    return "$_del_rc"
 }
 
 # 2. Sinh danh sách tên miền chặn vào RAM (/tmp/dnsmasq.d/adblock.conf & /tmp/hosts/adblock)
 generate_blocklist() {
-    local tmp_conf="/tmp/adshield_conf.tmp"
-    local tmp_hosts="/tmp/adshield_hosts.tmp"
-    local raw_domains="/tmp/adshield_raw.tmp"
-    true > "$raw_domains"
+    local _wdir="" _my_uid="" _du="" _dm=""
+    _wdir=$(mktemp -d /tmp/dd_adgen.XXXXXX 2>/dev/null || true)
+    [ -n "$_wdir" ] && [ -d "$_wdir" ] && [ ! -L "$_wdir" ] || return 1
+    chmod 700 "$_wdir" 2>/dev/null || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
+    _my_uid=$(id -u 2>/dev/null || echo 0)
+    if command -v stat >/dev/null 2>&1; then
+        _du=$(stat -c '%u' "$_wdir" 2>/dev/null || true)
+        _dm=$(stat -c '%a' "$_wdir" 2>/dev/null || true)
+        if [ "$_du" != "$_my_uid" ] || [ "$_dm" != "700" ]; then
+            rm -rf "$_wdir" 2>/dev/null || true
+            return 1
+        fi
+    fi
+    local tmp_conf="${_wdir}/adshield_conf.tmp"
+    local tmp_hosts="${_wdir}/adshield_hosts.tmp"
+    local raw_domains="${_wdir}/adshield_raw.tmp"
+    if ! ( umask 077; : > "$raw_domains" ); then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
 
     cat << 'EOF_RAW_DOMAINS' >> "$raw_domains"
 # CANARY DOMAINS (TỰ ĐỘNG VÔ HIỆU HÓA DOH TRÊN FIREFOX VÀ APPLE PRIVATE RELAY)
@@ -440,10 +1519,13 @@ hitclub.com
 taixiu.io
 linkvaobet88.com
 EOF_RAW_DOMAINS
+    [ "$?" -eq 0 ] || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
 
     # Bổ sung custom blacklist từ /etc/config/adshield_custom.conf (các dòng bắt đầu bằng +)
-    if [ -s "$CUSTOM_FILE" ]; then
-        grep '^[+]' "$CUSTOM_FILE" 2>/dev/null | sed 's/^[+]//' | tr -d ' \r\t' >> "$raw_domains"
+    if [ -s "$CUSTOM_FILE" ] && [ ! -L "$CUSTOM_FILE" ]; then
+        if grep -q '^[+]' "$CUSTOM_FILE" 2>/dev/null; then
+            grep '^[+]' "$CUSTOM_FILE" 2>/dev/null | sed 's/^[+]//' | tr -d ' \r\t' >> "$raw_domains" || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
+        fi
     fi
 
     # Nếu có chế độ bảo vệ trẻ em (Family Protection) -> Thêm web người lớn
@@ -465,6 +1547,7 @@ eporner.com
 hentaihaven.xxx
 rule34.xxx
 EOF_FAMILY
+        [ "$?" -eq 0 ] || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
     fi
 
     # Sinh blocklist song song bằng ĐỘNG CƠ AWK SIÊU TỐC (Single-Pass In-Memory Stream Processing)
@@ -473,19 +1556,22 @@ EOF_FAMILY
     get_ram_tier_limits
     local max_rules="$TIER_MAX_RULES"
 
-    # Bổ sung danh sách tải về hoàn toàn trong RAM (/tmp) -> 0% Flash Wear
-    for fl in /tmp/adshield_hostsvn.list /tmp/adshield_abpvn.list /tmp/adshield_adg.list /tmp/adshield_fb.list; do
-        if [ -s "$fl" ]; then
-            cat "$fl" >> "$raw_domains" 2>/dev/null
+    # Bổ sung danh sách tải về trong thư mục riêng an toàn (0700) -> 0% Flash Wear
+    local _ad_list_dir="${DOANDUY_RUN_DIR:-/var/run/doanduy}/adshield"
+    for fl in "${_ad_list_dir}/hostsvn.list" "${_ad_list_dir}/abpvn.list" "${_ad_list_dir}/adg.list" "${_ad_list_dir}/fb.list"; do
+        if [ -f "$fl" ] && [ ! -L "$fl" ] && [ -s "$fl" ]; then
+            cat "$fl" >> "$raw_domains" 2>/dev/null || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
         fi
     done
 
-    true > "$tmp_conf"
-    true > "$tmp_hosts"
-    echo "# MICRO ADSHIELD DUAL-STACK DNS WILDCARDS" >> "$tmp_conf"
-    echo "# MICRO ADSHIELD DUAL-STACK HOSTS FILTER" >> "$tmp_hosts"
+    if ! ( umask 077; : > "$tmp_conf" && : > "$tmp_hosts" ) || \
+       ! printf '# MICRO ADSHIELD DUAL-STACK DNS WILDCARDS\naddress=/adshield-healthcheck.doanduy.invalid/0.0.0.0\naddress=/adshield-healthcheck.doanduy.invalid/::\n' >> "$tmp_conf" || \
+       ! printf '# MICRO ADSHIELD DUAL-STACK HOSTS FILTER\n' >> "$tmp_hosts"; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
 
-    awk -v cf="$tmp_conf" -v hf="$tmp_hosts" -v custom_file="$CUSTOM_FILE" -v max_r="$max_rules" '
+    if ! awk -v cf="$tmp_conf" -v hf="$tmp_hosts" -v custom_file="$CUSTOM_FILE" -v max_r="$max_rules" '
         BEGIN {
             # 1. Đọc user whitelist từ /etc/config/adshield_custom.conf (các dòng bắt đầu bằng -)
             if (custom_file != "") {
@@ -547,7 +1633,10 @@ EOF_FAMILY
             }
             next
         }
-    ' "$raw_domains"
+    ' "$raw_domains"; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
 
     # Enforce SafeSearch khi Family Mode = 1 (Google, Bing, YouTube, DuckDuckGo)
     if [ "$(cat "$FAMILY_FILE" 2>/dev/null)" = "1" ]; then
@@ -583,6 +1672,7 @@ address=/safe.duckduckgo.com/52.142.124.215
 address=/duckduckgo.com/52.142.124.215
 address=/www.duckduckgo.com/52.142.124.215
 EOF_SAFESEARCH_CONF
+        [ "$?" -eq 0 ] || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
 
         cat << 'EOF_SAFESEARCH_HOSTS' >> "$tmp_hosts"
 # SAFESEARCH IP REWRITES (DUAL-STACK IPv4 & IPv6)
@@ -616,30 +1706,72 @@ EOF_SAFESEARCH_CONF
 52.142.124.215 duckduckgo.com
 52.142.124.215 www.duckduckgo.com
 EOF_SAFESEARCH_HOSTS
+        [ "$?" -eq 0 ] || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
     fi
 
-    chmod 644 "$tmp_conf" "$tmp_hosts" 2>/dev/null
-    if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test --conf-file="$tmp_conf" >/dev/null 2>&1; then
-        rm -f "$tmp_conf" "$tmp_hosts" "$raw_domains"
+    if [ ! -f "$tmp_conf" ] || [ -L "$tmp_conf" ] || [ ! -f "$tmp_hosts" ] || [ -L "$tmp_hosts" ]; then
+        rm -rf "$_wdir" 2>/dev/null || true
         return 1
     fi
-    mv -f "$tmp_conf" "$CONF_FILE" && mv -f "$tmp_hosts" "$BLOCK_FILE" || return 1
-    chmod 644 "$CONF_FILE" "$BLOCK_FILE" 2>/dev/null
-    rm -f "$raw_domains" 2>/dev/null
+    if command -v stat >/dev/null 2>&1; then
+        local _cu="" _hu=""
+        _cu=$(stat -c '%u' "$tmp_conf" 2>/dev/null || true)
+        _hu=$(stat -c '%u' "$tmp_hosts" 2>/dev/null || true)
+        if [ "$_cu" != "$_my_uid" ] || [ "$_hu" != "$_my_uid" ]; then
+            rm -rf "$_wdir" 2>/dev/null || true
+            return 1
+        fi
+    fi
+    if ! chmod 644 "$tmp_conf" "$tmp_hosts" 2>/dev/null; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
+    if command -v dnsmasq >/dev/null 2>&1 && ! dnsmasq --test --conf-file="$tmp_conf" >/dev/null 2>&1; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
+    if ! mkdir -p "$(dirname "$CONF_FILE")" "$(dirname "$BLOCK_FILE")" 2>/dev/null; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
+    if ! mv -f "$tmp_conf" "$CONF_FILE" 2>/dev/null || ! mv -f "$tmp_hosts" "$BLOCK_FILE" 2>/dev/null; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
+    if [ -L "$CONF_FILE" ] || [ ! -f "$CONF_FILE" ] || [ -L "$BLOCK_FILE" ] || [ ! -f "$BLOCK_FILE" ]; then
+        rm -rf "$_wdir" 2>/dev/null || true
+        return 1
+    fi
+    chmod 644 "$CONF_FILE" "$BLOCK_FILE" 2>/dev/null || { rm -rf "$_wdir" 2>/dev/null || true; return 1; }
+    rm -rf "$_wdir" 2>/dev/null || true
 }
 
-dns_probe_localhost() {
+_ad_nslookup_exec() {
+    local _host="$1" _srv="$2" _port="${3:-53}" _qtype="${4:-A}"
+    if [ "$_port" != "53" ] && [ -n "$_port" ]; then
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout 1 true </dev/null >/dev/null 2>&1 7>&- 8>&-; then
+                timeout 3 nslookup "-type=${_qtype}" "-port=${_port}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&-
+                return $?
+            elif timeout -t 1 true </dev/null >/dev/null 2>&1 7>&- 8>&-; then
+                timeout -t 3 nslookup "-type=${_qtype}" "-port=${_port}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&-
+                return $?
+            fi
+        fi
+        nslookup "-type=${_qtype}" "-port=${_port}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&-
+        return $?
+    fi
     if command -v timeout >/dev/null 2>&1; then
         if timeout 1 true </dev/null >/dev/null 2>&1 7>&- 8>&-; then
-            timeout 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&-
+            timeout 3 nslookup "-type=${_qtype}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&-
             return $?
         elif timeout -t 1 true </dev/null >/dev/null 2>&1 7>&- 8>&-; then
-            timeout -t 3 nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&-
+            timeout -t 3 nslookup "-type=${_qtype}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&-
             return $?
         fi
     fi
     if command -v lua >/dev/null 2>&1; then
-        lua - >/dev/null 2>&1 7>&- 8>&- << 'EOF_DNS_PROBE'
+        lua - "$_host" "$_srv" "$_qtype" 2>/dev/null 7>&- 8>&- << 'EOF_DNS_PROBE'
 local ok, nixio = pcall(require, "nixio")
 if not ok then os.exit(125) end
 local pid = nixio.fork()
@@ -648,7 +1780,7 @@ if pid == 0 then
     pcall(nixio.setsid)
     local dn = nixio.open("/dev/null", "r")
     if dn then pcall(nixio.dup, dn, nixio.stdin); dn:close() end
-    nixio.execp("nslookup", "localhost", "127.0.0.1")
+    nixio.execp("nslookup", "-type=" .. (arg[3] or "A"), arg[1] or "localhost", arg[2] or "127.0.0.1")
     os.exit(127)
 end
 for i = 0, 30 do
@@ -669,15 +1801,87 @@ EOF_DNS_PROBE
         local _rc=$?
         [ "$_rc" -ne 125 ] && return "$_rc"
     fi
-    nslookup localhost 127.0.0.1 </dev/null >/dev/null 2>&1 7>&- 8>&-
+    nslookup "-type=${_qtype}" "$_host" "$_srv" </dev/null 2>/dev/null 7>&- 8>&-
+}
+
+_ad_nslookup_answer_matches() {
+    local _out="$1" _qtype="${2:-A}"
+    if printf '%s\n' "$_out" | grep -q '^Name:'; then
+        if [ "$_qtype" = "AAAA" ]; then
+            printf '%s\n' "$_out" | awk '/^Name:/{in_ans=1; next} in_ans && /^Address/{for(i=1;i<=NF;i++) if($i=="::" || $i=="0:0:0:0:0:0:0:0"){found=1}} END{exit !found}'
+        else
+            printf '%s\n' "$_out" | awk '/^Name:/{in_ans=1; next} in_ans && /^Address/{for(i=1;i<=NF;i++) if($i=="0.0.0.0"){found=1}} END{exit !found}'
+        fi
+    else
+        if [ "$_qtype" = "AAAA" ]; then
+            printf '%s\n' "$_out" | grep -Eq '(^|[[:space:]:])(::|0:0:0:0:0:0:0:0)([[:space:]]|$)'
+        else
+            printf '%s\n' "$_out" | grep -Eq '(^|[[:space:]:])0\.0\.0\.0([[:space:]]|$)'
+        fi
+    fi
+}
+
+# Probe the SELECTED active LAN dnsmasq instance (verifying live process, explicit -type=A query, honoring its port & listen-address, optionally verifying sentinel rule response 0.0.0.0!)
+dns_probe_instance() {
+    local _rid="${1:-}" _host="${2:-localhost}" _require_zero="${3:-0}" _sel="${4:-}"
+    local _live_conf="" _port="" _srv="" _no_lo=0 _line="" _out="" _rc=0
+    _live_conf=$(_ad_resolve_live_conf_path "$_rid" 2>/dev/null || true)
+    if [ -n "$_live_conf" ] && [ -r "$_live_conf" ]; then
+        _ad_dnsmasq_proc_alive "$_live_conf" || return 1
+        while IFS= read -r _line; do
+            case "$_line" in
+                port=*)
+                    _port="${_line#port=}"
+                    _port=$(printf '%s' "$_port" | tr -d ' \r\n')
+                    ;;
+                except-interface=lo)
+                    _no_lo=1
+                    ;;
+                listen-address=*)
+                    if [ -z "$_srv" ]; then
+                        local _la="${_line#listen-address=}"
+                        case "$_la" in
+                            [0-9]*.[0-9]*.[0-9]*.[0-9]*) _srv="$_la" ;;
+                        esac
+                    fi
+                    ;;
+            esac
+        done < "$_live_conf"
+        [ "$_port" = "0" ] && return 1
+    elif [ -z "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+        return 1
+    fi
+    if [ -z "$_port" ]; then
+        _port=$(_ad_resolve_listen_port "$_sel" "$_rid" 2>/dev/null) || return 1
+    fi
+    [ -n "$_port" ] || _port="53"
+    if [ -z "$_srv" ] && [ "$_no_lo" = "1" ]; then
+        _srv=$(_ad_get_lan_ip4 "$(get_lan_dev)")
+    fi
+    [ -n "$_srv" ] || _srv="127.0.0.1"
+    _out=$(_ad_nslookup_exec "$_host" "$_srv" "$_port" "A") || _rc=$?
+    [ "$_rc" -eq 0 ] || return 1
+    if [ "$_require_zero" = "1" ]; then
+        if [ -n "$_live_conf" ] || [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] || [ -n "$_out" ]; then
+            _ad_nslookup_answer_matches "$_out" "A" || return 1
+        fi
+    fi
+    return 0
+}
+
+dns_probe_localhost() {
+    dns_probe_instance "" "localhost" "0"
 }
 
 _reload_dns_unlocked() {
-    if [ "${1:-}" = full ]; then
+    local _mode_r="${1:-}" _rid_r="${2:-}" _check_sentinel="${3:-0}"
+    local _probe_host="localhost"
+    [ "$_check_sentinel" = "1" ] && _probe_host="adshield-healthcheck.doanduy.invalid"
+    if [ "$_mode_r" = full ]; then
         "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || return 1
         local attempt
         for attempt in 1 2 3; do
-            dns_probe_localhost && break
+            dns_probe_instance "$_rid_r" "$_probe_host" "$_check_sentinel" && break
             [ "$attempt" -lt 3 ] || return 1
             sleep 1
         done
@@ -696,8 +1900,22 @@ reload_dns() {
     with_dnsmasq_lock _reload_dns_unlocked "$@"
 }
 
-# Transactional publish + dnsmasq reload + rollback covering generated AND persistent state files
+# Transactional publish + dnsmasq reload + rule-specific sentinel verification + rollback covering generated AND persistent state files
 _apply_tx_locked() {
+    # Recheck Mesh L2/L3 pause state INSIDE the unified dnsmasq lock before publishing any non-disable AdShield mutation!
+    if [ "$1" != "disable" ] && _ad_is_mesh_paused; then
+        return 2
+    fi
+    # Always re-resolve target active DNS-serving instance & CONF_DIR/CONF_FILE fresh INSIDE the unified dnsmasq lock!
+    local _tx_pair="" _tx_real=""
+    _tx_pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null) || {
+        [ "$1" = "disable" ] || return 1
+        _tx_pair="@dnsmasq[0]|@dnsmasq[0]"
+    }
+    _tx_real="${_tx_pair#*|}"
+    CONF_DIR="$(resolve_adshield_confdir 2>/dev/null || echo /tmp/dnsmasq.d)"
+    CONF_FILE="${CONF_DIR}/adblock.conf"
+    mkdir -p "$CONF_DIR" 2>/dev/null || true
     local mode="$1" arg1="${2:-}" arg2="${3:-}"
     local backup
     backup=$(mktemp -d /tmp/doanduy-adshield.XXXXXX) || return 1
@@ -788,36 +2006,106 @@ _apply_tx_locked() {
             fi
             ;;
         disable)
-            local _tmp_sd="${STATUS_FILE}.tmp.$$"
+            local _tmp_sd="${STATUS_FILE}.tmp.$$" _AD_RESTORED_UCI=0 _AD_RESTORED_LDNS=0
+            local _rb_snap_dsec="" _rb_snap_cd_chg="0" _rb_snap_app_cd="" _rb_snap_app_cd_next="" _rb_snap_fa_chg="0" _rb_snap_ld_chg="0" _rb_snap_app_ld="" _rb_snap_app_ld_next="" _rk="" _rv=""
+            if [ -f "$UCI_SNAP_FILE" ]; then
+                while IFS='=' read -r _rk _rv; do
+                    case "$_rk" in
+                        dsec) _rb_snap_dsec="$_rv" ;;
+                        confdir_changed) _rb_snap_cd_chg="$_rv" ;;
+                        applied_confdir) _rb_snap_app_cd="$_rv" ;;
+                        applied_confdir_next) _rb_snap_app_cd_next="$_rv" ;;
+                        faaaa_changed) _rb_snap_fa_chg="$_rv" ;;
+                        ldns_changed) _rb_snap_ld_chg="$_rv" ;;
+                        applied_ldns|applied_rdnss) _rb_snap_app_ld="$_rv" ;;
+                        applied_ldns_next|applied_rdnss_next) _rb_snap_app_ld_next="$_rv" ;;
+                    esac
+                done < "$UCI_SNAP_FILE"
+            fi
+            [ -n "$_rb_snap_app_cd" ] || _rb_snap_app_cd="$_rb_snap_app_cd_next"
+            [ -n "$_rb_snap_app_ld" ] || _rb_snap_app_ld="$_rb_snap_app_ld_next"
             if ! printf '0\n' > "$_tmp_sd" || ! mv -f "$_tmp_sd" "$STATUS_FILE"; then
                 rm -f "$_tmp_sd" 2>/dev/null
                 _restore_tx_files
                 rm -rf "$backup"
                 return 1
             fi
-            if ! rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null || [ -e "$BLOCK_FILE" ] || [ -e "$CONF_FILE" ]; then
+            if ! _ad_restore_uci_snapshot; then
                 _restore_tx_files
-                _reload_dns_unlocked full || true
                 rm -rf "$backup"
                 return 1
             fi
-            if [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
-                if ! _reload_dns_unlocked full; then
+            if ! rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null || [ -e "$BLOCK_FILE" ] || [ -e "$CONF_FILE" ]; then
+                _restore_tx_files
+                if [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" != "l2_node" ] && { [ ! -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l3_node" ]; } && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
+                    _reload_dns_unlocked full "$_tx_real" 0 || true
+                fi
+                rm -rf "$backup"
+                return 1
+            fi
+            [ "$CONF_DIR" != "/tmp/dnsmasq.d" ] && rm -f /tmp/dnsmasq.d/adblock.conf 2>/dev/null || true
+            local _ad_svc_mode="" _ad_dm_paused=0
+            _ad_svc_mode=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null || true)
+            if [ "$_ad_svc_mode" = "l2_node" ] || { [ -f /tmp/doanduy_mesh_node_paused ] && [ "$_ad_svc_mode" != "l3_node" ]; }; then
+                _ad_dm_paused=1
+            fi
+            if [ "$_ad_dm_paused" -eq 0 ]; then
+                if ! _reload_dns_unlocked full "$_tx_real" 0; then
                     _restore_tx_files
-                    _reload_dns_unlocked full || true
+                    if [ "$_AD_RESTORED_UCI" = "1" ] && [ -n "$_rb_snap_dsec" ]; then
+                        local _dis_rb_ops=""
+                        _dis_rb_ops=$(mktemp /tmp/dd_ad_disrb.XXXXXX 2>/dev/null || true)
+                        if [ -n "$_dis_rb_ops" ] && [ -f "$_dis_rb_ops" ]; then
+                            _RB_DSEC="$_rb_snap_dsec" \
+                            _RB_DID_MASK="${_AD_RESTORED_DID:-}" \
+                            _RB_EXP_FA=$([ "$_rb_snap_fa_chg" = "1" ] && printf '%s' "${_REST_PREV_FA:-1}" || printf '') \
+                            _RB_EXP_LD="${_REST_PREV_LD:-__unset__}" \
+                            _RB_APP_LD=$([ "$_rb_snap_ld_chg" = "1" ] && printf '%s' "$_rb_snap_app_ld" || printf '') \
+                            _RB_EXP_CD="${_REST_PREV_CD:-__unset__}" \
+                            _RB_APP_CD=$([ "$_rb_snap_cd_chg" = "1" ] && printf '%s' "$_rb_snap_app_cd" || printf '') \
+                            DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit dhcp "$_dis_rb_ops" _ad_dis_rollback_uci_preflight >/dev/null 2>&1 || true
+                            rm -f "$_dis_rb_ops" 2>/dev/null || true
+                        fi
+                    fi
+                    _reload_dns_unlocked full "$_tx_real" 0 || true
                     rm -rf "$backup"
                     return 1
                 fi
             fi
+            local _keep_snap_for_odh=0
+            if [ "$_AD_RESTORED_LDNS" = "1" ]; then
+                if [ "$_ad_dm_paused" -eq 1 ]; then
+                    _keep_snap_for_odh=1
+                elif ! "$ODHCPD_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&-; then
+                    local _sdir2="" _stmp=""
+                    _sdir2=$(dirname "$UCI_SNAP_FILE")
+                    if [ ! -L "$UCI_SNAP_FILE" ] && [ ! -L "$_sdir2" ]; then
+                        _stmp=$(umask 077 && mktemp "${_sdir2}/.snap.XXXXXX" 2>/dev/null || true)
+                        if [ -n "$_stmp" ] && [ -f "$_stmp" ] && [ ! -L "$_stmp" ]; then
+                            if [ -f "$UCI_SNAP_FILE" ] && ! grep -qx 'odhcpd_restart_pending=1' "$UCI_SNAP_FILE" 2>/dev/null; then
+                                { cat "$UCI_SNAP_FILE" && printf 'odhcpd_restart_pending=1\n'; } > "$_stmp" 2>/dev/null && chmod 600 "$_stmp" 2>/dev/null && mv -f "$_stmp" "$UCI_SNAP_FILE" 2>/dev/null || rm -f "$_stmp" 2>/dev/null || true
+                            elif [ ! -f "$UCI_SNAP_FILE" ]; then
+                                printf 'odhcpd_restart_pending=1\n' > "$_stmp" 2>/dev/null && chmod 600 "$_stmp" 2>/dev/null && mv -f "$_stmp" "$UCI_SNAP_FILE" 2>/dev/null || rm -f "$_stmp" 2>/dev/null || true
+                            else
+                                rm -f "$_stmp" 2>/dev/null || true
+                            fi
+                        fi
+                    fi
+                    rm -rf "$backup"
+                    return 1
+                fi
+            fi
+            [ "$_keep_snap_for_odh" = "1" ] || rm -f "$UCI_SNAP_FILE" 2>/dev/null || true
+            _ad_crontab_sync remove
             rm -rf "$backup"
             return 0
             ;;
     esac
 
     if [ "$need_dns" -eq 1 ]; then
-        if ! generate_blocklist || ! _reload_dns_unlocked full; then
+        if ! generate_blocklist || ! _reload_dns_unlocked full "$_tx_real" 1 || ! verify_adshield_live_confdir "$_tx_real"; then
             _restore_tx_files
-            _reload_dns_unlocked full || true
+            _reload_dns_unlocked full "$_tx_real" 0 || true
             rm -rf "$backup"
             return 1
         fi
@@ -840,11 +2128,22 @@ count_rules() {
 }
 
 check_hijack_active() {
-    local lan_dev
+    local lan_dev _ad_port="" _tbl="" _pair="" _sel="" _rid=""
     lan_dev=$(get_lan_dev)
-    if command -v nft >/dev/null 2>&1 && nft list table inet adshield >/dev/null 2>&1; then
-        echo 1
-    elif command -v iptables >/dev/null 2>&1 && iptables -t nat -C PREROUTING -i "$lan_dev" -p udp --dport 53 -j REDIRECT --to-ports 53 2>/dev/null; then
+    _pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null || true)
+    _sel="${_pair%%|*}"
+    _rid="${_pair#*|}"
+    _ad_port=$(_ad_resolve_listen_port "$_sel" "$_rid" 2>/dev/null || printf '53')
+    if command -v nft >/dev/null 2>&1; then
+        _tbl=$(nft -n list table inet adshield 2>/dev/null || nft list table inet adshield 2>/dev/null || true)
+        if [ -n "$_tbl" ] && printf '%s\n' "$_tbl" | grep -Eq "(dnat([[:space:]]+(ip|ip6))?[[:space:]]+to[[:space:]]+[^[:space:]]+:|redirect[[:space:]]+to[[:space:]]+:)(${_ad_port}|domain)([[:space:]]|$)"; then
+            if [ "$_ad_port" = "53" ] || printf '%s\n' "$_tbl" | grep -Eq "(dnat([[:space:]]+(ip|ip6))?[[:space:]]+to[[:space:]]+[^[:space:]]+:|redirect[[:space:]]+to[[:space:]]+:)${_ad_port}([[:space:]]|$)"; then
+                echo 1
+                return 0
+            fi
+        fi
+        echo 0
+    elif command -v iptables >/dev/null 2>&1 && iptables -t nat -C PREROUTING -i "$lan_dev" -p udp --dport 53 -j REDIRECT --to-ports "$_ad_port" 2>/dev/null; then
         echo 1
     else
         echo 0
@@ -872,61 +2171,113 @@ do_update() {
         echo '{"success":false,"message":"Micro AdShield đang tắt, bỏ qua cập nhật tự động."}'
         return 0
     }
-    ensure_dnsmasq_config
+    if ! ensure_dnsmasq_config; then
+        echo '{"success":false,"message":"Lỗi cấu hình & nạp lại dnsmasq cho Micro AdShield (đã khôi phục cài đặt trước đó)!"}'
+        return 1
+    fi
     get_ram_tier_limits
-    local log_file="/tmp/log_chanquangcao"
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🔄 Bắt đầu kiểm tra và cập nhật bộ lọc Micro AdShield Chuyên Gia (04:00 AM)..." | tee -a "$log_file"
+    local _ad_run="${DOANDUY_RUN_DIR:-/var/run/doanduy}/adshield"
+    ( umask 077; mkdir -p "$_ad_run" 2>/dev/null && chmod 700 "$_ad_run" 2>/dev/null ) || true
+    local log_file="${_ad_run}/adshield.log"
+    _ad_log_msg() {
+        [ -d "$_ad_run" ] && [ ! -L "$_ad_run" ] && [ -O "$_ad_run" ] || return 0
+        [ ! -L "$log_file" ] && ( umask 077; printf '%s\n' "$1" >> "$log_file" ) 2>/dev/null || true
+    }
+    _ad_write_list() {
+        local _dst="$1" _ltmp=""
+        [ -d "$_ad_run" ] && [ ! -L "$_ad_run" ] && [ -O "$_ad_run" ] || return 1
+        _ltmp=$(umask 077 && mktemp "${_ad_run}/.${_dst##*/}.XXXXXX" 2>/dev/null || true)
+        [ -n "$_ltmp" ] && [ ! -L "$_ltmp" ] && [ -f "$_ltmp" ] || return 1
+        if cat > "$_ltmp" 2>/dev/null && mv -f "$_ltmp" "$_dst" 2>/dev/null; then
+            return 0
+        fi
+        rm -f "$_ltmp" 2>/dev/null || true
+        return 1
+    }
+    _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] 🔄 Bắt đầu kiểm tra và cập nhật bộ lọc Micro AdShield Chuyên Gia (04:00 AM)..."
     
+    local _feed_write_fail=0
     # 1. Tải danh sách hostsVN (Bộ lọc chuyên sâu số 1 cho người dùng Internet Việt Nam: quảng cáo, mã độc, lừa đảo, web cờ bạc)
-    local hostsvn_tmp="/tmp/adshield_hostsvn.tmp"
-    if fetch_ad_url "https://raw.githubusercontent.com/bigdargon/hostsVN/master/hosts" "$hostsvn_tmp" 25; then
+    local hostsvn_tmp=""
+    hostsvn_tmp=$(umask 077 && mktemp "${_ad_run}/hostsvn.XXXXXX" 2>/dev/null || true)
+    if [ -n "$hostsvn_tmp" ] && fetch_ad_url "https://raw.githubusercontent.com/bigdargon/hostsVN/master/hosts" "$hostsvn_tmp" 25; then
         local h_lines=$(grep -E '^(0\.0\.0\.0|127\.0\.0\.1) ' "$hostsvn_tmp" 2>/dev/null | wc -l)
         if [ "$h_lines" -gt 500 ]; then
-            grep -E '^(0\.0\.0\.0|127\.0\.0\.1) ' "$hostsvn_tmp" 2>/dev/null | awk '{print $2}' | tr -d ' \r\t' | grep -vE '^(localhost|0\.0\.0\.0|::1)$' | grep -v '^$' > /tmp/adshield_hostsvn.list
-            local hostsvn_cnt=$(wc -l < /tmp/adshield_hostsvn.list 2>/dev/null || echo 0)
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc hostsVN ($hostsvn_cnt tên miền Việt Nam)." | tee -a "$log_file"
+            if grep -E '^(0\.0\.0\.0|127\.0\.0\.1) ' "$hostsvn_tmp" 2>/dev/null | awk '{print $2}' | tr -d ' \r\t' | grep -vE '^(localhost|0\.0\.0\.0|::1)$' | grep -v '^$' | _ad_write_list "${_ad_run}/hostsvn.list"; then
+                local hostsvn_cnt=$(wc -l < "${_ad_run}/hostsvn.list" 2>/dev/null || echo 0)
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc hostsVN ($hostsvn_cnt tên miền Việt Nam)."
+            else
+                _feed_write_fail=1
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Lỗi ghi danh sách hostsVN xuống bộ nhớ tạm."
+            fi
         fi
         rm -f "$hostsvn_tmp"
     else
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Không thể kết nối máy chủ tải hostsVN, duy trì danh sách bộ lọc hiện tại." | tee -a "$log_file"
+        rm -f "$hostsvn_tmp" 2>/dev/null || true
+        _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Không thể kết nối máy chủ tải hostsVN, duy trì danh sách bộ lọc hiện tại."
     fi
 
     # 2. Tải danh sách ABPVN (Bộ lọc chuyên sâu cho các website báo chí & TMĐT Việt Nam)
-    local abpvn_tmp="/tmp/adshield_abpvn.tmp"
-    if fetch_ad_url "https://adguardteam.github.io/HostlistsRegistry/assets/filter_16.txt" "$abpvn_tmp" 25; then
+    local abpvn_tmp=""
+    abpvn_tmp=$(umask 077 && mktemp "${_ad_run}/abpvn.XXXXXX" 2>/dev/null || true)
+    if [ -n "$abpvn_tmp" ] && fetch_ad_url "https://adguardteam.github.io/HostlistsRegistry/assets/filter_16.txt" "$abpvn_tmp" 25; then
         local a_lines=$(grep '^0\.0\.0\.0 ' "$abpvn_tmp" 2>/dev/null | wc -l)
         if [ "$a_lines" -gt 100 ]; then
-            grep '^0\.0\.0\.0 ' "$abpvn_tmp" 2>/dev/null | awk '{print $2}' | tr -d ' \r\t' | grep -v '^$' > /tmp/adshield_abpvn.list
-            local abpvn_cnt=$(wc -l < /tmp/adshield_abpvn.list 2>/dev/null || echo 0)
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc ABPVN ($abpvn_cnt tên miền Việt Nam)." | tee -a "$log_file"
+            if grep '^0\.0\.0\.0 ' "$abpvn_tmp" 2>/dev/null | awk '{print $2}' | tr -d ' \r\t' | grep -v '^$' | _ad_write_list "${_ad_run}/abpvn.list"; then
+                local abpvn_cnt=$(wc -l < "${_ad_run}/abpvn.list" 2>/dev/null || echo 0)
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc ABPVN ($abpvn_cnt tên miền Việt Nam)."
+            else
+                _feed_write_fail=1
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Lỗi ghi danh sách ABPVN xuống bộ nhớ tạm."
+            fi
         fi
         rm -f "$abpvn_tmp"
     else
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Không thể kết nối máy chủ tải ABPVN, duy trì danh sách bộ lọc hiện tại." | tee -a "$log_file"
+        rm -f "$abpvn_tmp" 2>/dev/null || true
+        _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Không thể kết nối máy chủ tải ABPVN, duy trì danh sách bộ lọc hiện tại."
     fi
 
     # 3. Tải danh sách AdGuardDNS (Bộ lọc quảng cáo quốc tế, tracking & mobile ads - giới hạn theo RAM tier)
-    local adg_tmp="/tmp/adshield_adg.tmp"
-    if fetch_ad_url "https://v.firebog.net/hosts/AdguardDNS.txt" "$adg_tmp" 25; then
+    local adg_tmp=""
+    adg_tmp=$(umask 077 && mktemp "${_ad_run}/adg.XXXXXX" 2>/dev/null || true)
+    if [ -n "$adg_tmp" ] && fetch_ad_url "https://v.firebog.net/hosts/AdguardDNS.txt" "$adg_tmp" 25; then
         local g_lines=$(grep -v '^[#[:space:]]' "$adg_tmp" 2>/dev/null | wc -l)
         if [ "$g_lines" -gt 500 ]; then
-            grep -v '^[#[:space:]]' "$adg_tmp" 2>/dev/null | tr -d ' \r\t' | grep -v '^$' | head -n "$TIER_ADG_CAP" > /tmp/adshield_adg.list
-            local adg_cnt=$(wc -l < /tmp/adshield_adg.list 2>/dev/null || echo 0)
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc AdGuardDNS ($adg_cnt tên miền quốc tế)." | tee -a "$log_file"
+            if grep -v '^[#[:space:]]' "$adg_tmp" 2>/dev/null | tr -d ' \r\t' | grep -v '^$' | head -n "$TIER_ADG_CAP" | _ad_write_list "${_ad_run}/adg.list"; then
+                local adg_cnt=$(wc -l < "${_ad_run}/adg.list" 2>/dev/null || echo 0)
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc AdGuardDNS ($adg_cnt tên miền quốc tế)."
+            else
+                _feed_write_fail=1
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Lỗi ghi danh sách AdGuardDNS xuống bộ nhớ tạm."
+            fi
         fi
         rm -f "$adg_tmp"
+    else
+        rm -f "$adg_tmp" 2>/dev/null || true
     fi
 
     # 4. Tải danh sách chuyên sâu Facebook/Meta Ad Telemetry & Tracking (hostsVN-FB)
-    local fb_tmp="/tmp/adshield_fb.tmp"
-    if fetch_ad_url "https://raw.githubusercontent.com/bigdargon/hostsVN/master/option/hostsVN-surge-FB.conf" "$fb_tmp" 20; then
+    local fb_tmp=""
+    fb_tmp=$(umask 077 && mktemp "${_ad_run}/fb.XXXXXX" 2>/dev/null || true)
+    if [ -n "$fb_tmp" ] && fetch_ad_url "https://raw.githubusercontent.com/bigdargon/hostsVN/master/option/hostsVN-surge-FB.conf" "$fb_tmp" 20; then
         local f_lines=$(grep '^DOMAIN-SUFFIX,' "$fb_tmp" 2>/dev/null | wc -l)
         if [ "$f_lines" -gt 10 ]; then
-            grep '^DOMAIN-SUFFIX,' "$fb_tmp" 2>/dev/null | cut -d',' -f2 | tr -d ' \r\t' | grep -v '^$' > /tmp/adshield_fb.list
-            local fb_cnt=$(wc -l < /tmp/adshield_fb.list 2>/dev/null || echo 0)
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc Facebook/Meta Ad Telemetry ($fb_cnt quy tắc)." | tee -a "$log_file"
+            if grep '^DOMAIN-SUFFIX,' "$fb_tmp" 2>/dev/null | cut -d',' -f2 | tr -d ' \r\t' | grep -v '^$' | _ad_write_list "${_ad_run}/fb.list"; then
+                local fb_cnt=$(wc -l < "${_ad_run}/fb.list" 2>/dev/null || echo 0)
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 Tải thành công bộ lọc Facebook/Meta Ad Telemetry ($fb_cnt quy tắc)."
+            else
+                _feed_write_fail=1
+                _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] ⚠️ Lỗi ghi danh sách Facebook/Meta Ad xuống bộ nhớ tạm."
+            fi
         fi
         rm -f "$fb_tmp"
+    else
+        rm -f "$fb_tmp" 2>/dev/null || true
+    fi
+
+    if [ "$_feed_write_fail" = "1" ]; then
+        echo '{"success":false,"message":"Lỗi ghi tệp danh sách bộ lọc mới xuống bộ nhớ tạm — chưa hoàn tất cập nhật."}'
+        return 1
     fi
 
     if ! run_dns_tx generate_only; then
@@ -945,47 +2296,128 @@ do_update() {
     ov_avail=$(df -Pk /overlay 2>/dev/null | awk 'NR==2{print $4}')
     [ "${ov_avail:-0}" -lt 15000 ] && rm -f /etc/config/adshield_cached.list 2>/dev/null
 
-    apply_firewall_rules
+    if ! apply_firewall_rules; then
+        local cnt=$(count_rules)
+        local hijack=$(check_hijack_active)
+        echo "{\"success\":false,\"partial\":true,\"rules\":$cnt,\"dns_hijack\":$hijack,\"message\":\"Đã cập nhật bộ lọc DNS ($cnt quy tắc) nhưng áp dụng tường lửa nftables chống bypass DNS thất bại!\"}"
+        return 1
+    fi
     local cnt=$(count_rules)
-    echo "$(date '+%Y-%m-%d %H:%M:%S')|$cnt" > /tmp/adshield_last_update.txt
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🎉 Cập nhật hoàn tất! Đang bảo vệ toàn mạng với $cnt quy tắc (0% RAM tiêu thụ thừa, 0 Flash wear, Dnsmasq Cache ${TIER_CACHE})." | tee -a "$log_file"
+    if [ ! -L /tmp/adshield_last_update.txt ]; then
+        _upd_tmp=$(mktemp /tmp/.adshield_upd.XXXXXX 2>/dev/null || true)
+        if [ -n "$_upd_tmp" ] && [ -f "$_upd_tmp" ]; then
+            printf '%s|%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$cnt" > "$_upd_tmp" 2>/dev/null && chmod 644 "$_upd_tmp" 2>/dev/null && mv -f "$_upd_tmp" /tmp/adshield_last_update.txt 2>/dev/null || rm -f "$_upd_tmp" 2>/dev/null || true
+        fi
+    fi
+    _ad_log_msg "[$(date '+%Y-%m-%d %H:%M:%S')] 🎉 Cập nhật hoàn tất! Đang bảo vệ toàn mạng với $cnt quy tắc (0% RAM tiêu thụ thừa, 0 Flash wear, Dnsmasq Cache ${TIER_CACHE})."
     echo "{\"success\":true,\"rules\":$cnt,\"message\":\"Đã cập nhật tự động Micro AdShield thành công ($cnt quy tắc)!\"}"
+}
+
+_ad_run_serialized() {
+    local _fn="$1" _lf="/var/lock/doanduy_adshield.lock" _rc=0
+    mkdir -p /var/lock 2>/dev/null || true
+    (
+        if command -v flock >/dev/null 2>&1; then
+            { command exec 4>"$_lf"; } 2>/dev/null || exit 1
+            local _wi=0
+            while ! flock -x -n 4 2>/dev/null; do
+                _wi=$((_wi + 1))
+                [ "$_wi" -ge 100 ] && exit 1
+                usleep 200000 2>/dev/null || sleep 1
+            done
+        fi
+        "$_fn"
+    ) || _rc=$?
+    return "$_rc"
+}
+
+_ad_cmd_on() {
+    if [ -f /var/run/doanduy_auto.stopped ]; then
+        echo '{"success":false,"message":"Hệ thống đang gỡ bỏ hoặc tạm dừng dịch vụ DoanDuy — từ chối bật Micro AdShield!"}'
+        exit 0
+    fi
+    if _ad_is_mesh_paused; then
+        echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), không bật Micro AdShield để tránh xung đột DNS."}'
+        exit 0
+    fi
+    _on_rc=0
+    _AD_CHAIN_ENABLE=1 ensure_dnsmasq_config || _on_rc=$?
+    if [ "$_on_rc" -eq 2 ]; then
+        echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), không bật Micro AdShield để tránh xung đột DNS."}'
+        exit 0
+    elif [ "$_on_rc" -ne 0 ]; then
+        echo '{"success":false,"message":"Lỗi cấu hình hoặc nạp dnsmasq cho Micro AdShield (đã khôi phục toàn bộ cài đặt trước đó)!"}'
+        exit 1
+    fi
+    CONF_DIR="$(resolve_adshield_confdir)"
+    CONF_FILE="${CONF_DIR}/adblock.conf"
+    cnt=$(count_rules)
+    fam=$(cat "$FAMILY_FILE" 2>/dev/null || echo 0)
+    _fw_rc=0
+    apply_firewall_rules || _fw_rc=$?
+    if [ "$_fw_rc" -eq 2 ]; then
+        echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), đã bỏ qua luật DNS Hijack."}'
+        exit 0
+    elif [ "$_fw_rc" -ne 0 ]; then
+        hijack=$(check_hijack_active)
+        echo "{\"success\":false,\"partial\":true,\"status\":\"partial\",\"rules\":$cnt,\"family\":$fam,\"dns_hijack\":$hijack,\"message\":\"Đã nạp bộ lọc DNS nhưng áp dụng luật tường lửa nftables chống bypass DNS thất bại!\"}"
+        exit 1
+    fi
+    hijack=$(check_hijack_active)
+    echo "{\"success\":true,\"status\":\"active\",\"rules\":$cnt,\"family\":$fam,\"dns_hijack\":$hijack,\"message\":\"Đã kích hoạt Micro AdShield & Chống Bypass DNS thành công!\"}"
+}
+
+_ad_cmd_off() {
+    if ! run_dns_tx disable; then
+        echo '{"success":false,"message":"Lỗi nạp lại dnsmasq khi tắt Micro AdShield (đã khôi phục trạng thái trước đó)!"}'
+        exit 1
+    fi
+    if ! remove_firewall_rules; then
+        hijack=$(check_hijack_active)
+        echo "{\"success\":false,\"partial\":true,\"status\":\"partial\",\"rules\":0,\"family\":0,\"dns_hijack\":$hijack,\"message\":\"Đã tắt bộ lọc DNS nhưng gỡ bỏ bảng tường lửa nftables inet adshield thất bại!\"}"
+        exit 1
+    fi
+    echo '{"success":true,"status":"inactive","rules":0,"family":0,"dns_hijack":0,"message":"Đã tắt Micro AdShield, gỡ bỏ quy tắc DNS Hijack."}'
 }
 
 case "$1" in
     on|start)
-        if [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
-            echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), không bật Micro AdShield để tránh xung đột DNS."}'
-            exit 0
-        fi
-        if ! ensure_dnsmasq_config; then
-            echo '{"success":false,"message":"Lỗi cấu hình & nạp lại dnsmasq cho Micro AdShield (đã khôi phục cài đặt trước đó)!"}'
-            exit 1
-        fi
-        if ! run_dns_tx enable; then
-            echo '{"success":false,"message":"Lỗi kiểm tra cú pháp hoặc nạp dnsmasq cho Micro AdShield (đã khôi phục trạng thái trước đó)!"}'
-            exit 1
-        fi
-        apply_firewall_rules
-        cnt=$(count_rules)
-        fam=$(cat "$FAMILY_FILE" 2>/dev/null || echo 0)
-        hijack=$(check_hijack_active)
-        echo "{\"success\":true,\"status\":\"active\",\"rules\":$cnt,\"family\":$fam,\"dns_hijack\":$hijack,\"message\":\"Đã kích hoạt Micro AdShield & Chống Bypass DNS thành công!\"}"
+        _ad_run_serialized _ad_cmd_on
+        exit $?
         ;;
     off|stop)
-        if ! run_dns_tx disable; then
-            echo '{"success":false,"message":"Lỗi nạp lại dnsmasq khi tắt Micro AdShield (đã khôi phục trạng thái trước đó)!"}'
-            exit 1
-        fi
-        remove_firewall_rules
-        echo '{"success":true,"status":"inactive","rules":0,"family":0,"dns_hijack":0,"message":"Đã tắt Micro AdShield, gỡ bỏ quy tắc DNS Hijack."}'
+        _ad_run_serialized _ad_cmd_off
+        exit $?
         ;;
     status)
         is_act=0
         rules=0
-        if [ -f "$CONF_FILE" ] && [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-            is_act=1
-            rules=$(count_rules)
+        _st_pair=$(resolve_adshield_dnsmasq_pair 2>/dev/null || true)
+        _st_sel="${_st_pair%%|*}"
+        _st_real="${_st_pair#*|}"
+        if [ -n "$_st_pair" ] && [ -f "$CONF_FILE" ] && [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ] && verify_adshield_live_confdir "$_st_real"; then
+            _st_v4=0; _st_v6=0
+            _AD_VERIFIED_IP4=""; _AD_VERIFIED_IP6=""; _AD_VERIFIED_IP6_GUA=""
+            _ad_probe_lan_family 4 "$_st_real" "$_st_sel" "adshield-healthcheck.doanduy.invalid" 1 && _st_v4=1
+            _ad_probe_lan_family 6 "$_st_real" "$_st_sel" "adshield-healthcheck.doanduy.invalid" 1 && _st_v6=1
+            if [ "$_st_v4" = "1" ] || [ "$_st_v6" = "1" ]; then
+                _st_tbl=""
+                command -v nft >/dev/null 2>&1 && _st_tbl=$(nft -n list table inet adshield 2>/dev/null || nft list table inet adshield 2>/dev/null || true)
+                _st_ok=1
+                if printf '%s\n' "$_st_tbl" | grep -Eq 'meta nfproto ipv6.*(dnat|redirect)'; then
+                    [ "$_st_v6" = "1" ] || _st_ok=0
+                fi
+                if printf '%s\n' "$_st_tbl" | grep -Eq 'meta nfproto ipv4.*(dnat|redirect)'; then
+                    [ "$_st_v4" = "1" ] || _st_ok=0
+                fi
+                if printf '%s\n' "$_st_tbl" | grep -E 'dport (53|domain) (dnat|redirect)' | grep -qv 'meta nfproto ipv[46]'; then
+                    [ "$_st_v4" = "1" ] && [ "$_st_v6" = "1" ] || _st_ok=0
+                fi
+                if [ "$_st_ok" = "1" ]; then
+                    is_act=1
+                    rules=$(count_rules)
+                fi
+            fi
         fi
         fam=0
         [ "$(cat "$FAMILY_FILE" 2>/dev/null)" = "1" ] && fam=1
@@ -1004,7 +2436,11 @@ case "$1" in
                     exit 1
                 fi
                 if [ -f "$CONF_FILE" ] || [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-                    apply_firewall_rules
+                    if ! apply_firewall_rules; then
+                        cnt=$(count_rules)
+                        echo "{\"success\":false,\"partial\":true,\"family\":1,\"rules\":$cnt,\"message\":\"Đã bật SafeSearch DNS nhưng áp dụng luật tường lửa nftables thất bại!\"}"
+                        exit 1
+                    fi
                 fi
                 cnt=$(count_rules)
                 echo "{\"success\":true,\"family\":1,\"rules\":$cnt,\"message\":\"Đã kích hoạt Bảo Vệ Trẻ Em (Family SafeSearch)!\"}"
@@ -1062,12 +2498,19 @@ case "$1" in
             exit 0
         fi
         if [ "$(cat "$STATUS_FILE" 2>/dev/null)" = "1" ]; then
-            ensure_dnsmasq_config
+            if ! ensure_dnsmasq_config; then
+                echo '{"success":false,"message":"Lỗi cấu hình & nạp lại dnsmasq cho Micro AdShield (đã khôi phục cài đặt trước đó)!"}'
+                exit 1
+            fi
             if ! run_dns_tx generate_only; then
                 echo '{"success":false,"message":"Lỗi nạp lại dnsmasq cho Micro AdShield (đã khôi phục bộ lọc trước đó)!"}'
                 exit 1
             fi
-            apply_firewall_rules
+            if ! apply_firewall_rules; then
+                cnt=$(count_rules)
+                echo "{\"success\":false,\"partial\":true,\"rules\":$cnt,\"message\":\"Đã làm mới bộ lọc DNS nhưng áp dụng luật tường lửa nftables thất bại!\"}"
+                exit 1
+            fi
             cnt=$(count_rules)
             echo "{\"success\":true,\"rules\":$cnt,\"message\":\"Đã làm mới bộ lọc Micro AdShield!\"}"
         else

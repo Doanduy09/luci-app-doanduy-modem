@@ -22,13 +22,13 @@ local function read_stdin_json()
   return (ok and type(dec) == "table") and dec or {}
 end
 
-local EMPTY_ARR_TOK = "__DD_SH_EA__"
+local EMPTY_ARR_TOK = "__DD_SH_EA_" .. tostring({}):gsub("[^%w]", "") .. "_" .. tostring(os.time()) .. "__"
 local EMPTY_ARR = (cjson.empty_array ~= nil) and cjson.empty_array or EMPTY_ARR_TOK
 local ARR_KEYS = {
   lan_tvs = true, devices = true, controllers = true, rooms = true,
   results = true, hubs = true, tuya_devices = true, esp32_nodes = true,
   open_ports = true, needs_fields = true, suggested_actions = true,
-  aliases = true, buttons = true, actions = true,
+  aliases = true, capabilities = true, buttons = true, actions = true,
 }
 
 local function normalize_arrays(v)
@@ -46,7 +46,8 @@ local function normalize_arrays(v)
 end
 
 local function out_json(tbl)
-  local payload = normalize_arrays(tbl or { ok = false, message = "empty_response" })
+  local payload = tbl or { ok = false, message = "empty_response" }
+  payload = normalize_arrays(payload)
   local s = cjson.encode(payload) or '{"ok":false}'
   if cjson.empty_array == nil then
     s = s:gsub('"' .. EMPTY_ARR_TOK .. '"', "[]")
@@ -54,7 +55,10 @@ local function out_json(tbl)
   io.write(s)
 end
 
-local function build_status(reg, cfg, lan_hosts)
+-- Pure live-lock RPCD refresh gate (zero /tmp/dd_postinst_draining marker):
+-- Uses non-blocking shared flock on ${DOANDUY_UCI_LOCK_DIR}/dd_rpcd_inflight.lock held across RPC lifetime.
+
+local function build_status(reg, cfg, lan_hosts, cfg_err)
   local _res = nil
   local function out_json(t) _res = t end
   ;(function()
@@ -82,11 +86,12 @@ local function build_status(reg, cfg, lan_hosts)
     out_json({
       ok = not (reg._corrupt == true),
       registry_corrupt = (reg._corrupt == true) or nil,
+      s06_cfg_error = cfg_err or nil,
       code = (reg._corrupt == true) and (reg._error or "registry_corrupt") or nil,
       message = (reg._corrupt == true) and reg._message or nil,
       hub = primary,
       controllers = ctrls,
-      devices = reg.devices or {},
+      devices = store.sanitize_public_devices(reg.devices or {}),
       lan_tvs = read_lan_tvs(),
       rooms = rooms,
       voice_hub_ok = voice_ok,
@@ -141,10 +146,14 @@ if cmd == "call" then
   if os.getenv("DOANDUY_SMARTHOME_LOCKED") ~= "1" then
     local safe_method = tostring(method):match("^[A-Za-z0-9_]+$") or ""
     if safe_method ~= "" then
-      local lock_flag = mutations[method] and "-x" or "-s"
+      local want_x = mutations[method] and "1" or "0"
+      local jfile = tostring(store.JOURNAL_FILE or "/etc/config/doanduy_smarthome.json.journal"):gsub("'", "'\\''")
+      local cfile = tostring(store.COMMIT_FILE or (tostring(store.JOURNAL_FILE or "/etc/config/doanduy_smarthome.json.journal") .. ".commit")):gsub("'", "'\\''")
+      local lfile = tostring(os.getenv("DOANDUY_SMARTHOME_LOCK_FILE") or "/var/lock/doanduy-smarthome.lock"):gsub("'", "'\\''")
+      local gdir  = tostring(os.getenv("DOANDUY_UCI_LOCK_DIR") or "/var/lock"):gsub("'", "'\\''")
       local lock_cmd = string.format(
-        [[DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'exec 9>/var/lock/doanduy-smarthome.lock; i=0; while command -v flock >/dev/null 2>&1 && ! flock %s -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s']],
-        lock_flag, safe_method
+        [[DOANDUY_SMARTHOME_LOCKED=1 /bin/sh -c 'JFILE='\''%s'\''; CFILE='\''%s'\''; LFILE='\''%s'\''; GDIR='\''%s'\''; WANT_X=%s; DRAIN_JSON='\''{"ok":false,"success":false,"code":"rpcd_reloading","message":"Hệ thống đang làm mới dịch vụ RPCD, vui lòng thử lại sau vài giây!"}'\''; mkdir -p "$GDIR" "$(dirname "$LFILE")" 2>/dev/null || { printf '\''%%s'\'' "$DRAIN_JSON"; exit 0; }; if command -v flock >/dev/null 2>&1; then if ! { command exec 8>"${GDIR}/dd_rpcd_inflight.lock"; } 2>/dev/null; then printf '\''%%s'\'' "$DRAIN_JSON"; exit 0; fi; if ! flock -s -n 8 2>/dev/null; then { command exec 8>&-; } 2>/dev/null || true; printf '\''%%s'\'' "$DRAIN_JSON"; exit 0; fi; elif [ "${DOANDUY_NO_FLOCK_TEST:-0}" != "1" ]; then printf '\''%%s'\'' "$DRAIN_JSON"; exit 0; fi; export DOANDUY_SMARTHOME_GATE_HELD=1; { command exec 9>"$LFILE"; } 2>/dev/null || exit 1; LMODE="s"; if [ "$WANT_X" = "1" ] || [ -e "$JFILE" ] || [ -e "$CFILE" ]; then LMODE="x"; fi; i=0; while command -v flock >/dev/null 2>&1 && ! flock "-$LMODE" -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done; if [ "$LMODE" = "s" ] && { [ -e "$JFILE" ] || [ -e "$CFILE" ]; }; then flock -u 9 2>/dev/null || true; LMODE="x"; i=0; while command -v flock >/dev/null 2>&1 && ! flock -x -n 9 2>/dev/null; do i=$((i+1)); [ $i -ge 80 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done; fi; export DOANDUY_SMARTHOME_LOCK_MODE="$LMODE"; exec /usr/bin/lua /usr/libexec/rpcd/doanduy.smarthome call %s']],
+        jfile, cfile, lfile, gdir, want_x, safe_method
       )
       local rc = os.execute(lock_cmd)
       if rc ~= 0 and rc ~= true then out_json({ ok = false, message = "SmartHome đang bận hoặc không lưu được cấu hình" }) end
@@ -152,15 +161,24 @@ if cmd == "call" then
     end
   end
   local params = read_stdin_json()
-  local cfg = store.load_s06_cfg()
+  -- If exclusive lock was acquired (including reader escalation for pending journal), recover journal BEFORE reading snapshot!
+  if os.getenv("DOANDUY_SMARTHOME_LOCK_MODE") == "x" then
+    local rok, rerr = store.recover_pending_journal()
+    if not rok then
+      out_json({ ok = false, code = rerr or "journal_recovery_failed", registry_corrupt = true, message = "Không thể khôi phục nhật ký giao dịch SmartHome trước đó (" .. tostring(rerr) .. ")!" })
+      return
+    end
+  end
+  local cfg, cfg_err = store.load_s06_cfg()
+  local cfg_view = cfg or {}
   local lan_hosts = store.read_lan_hosts()
   local readonly = (not mutations[method]) or (method == "controlDevice" and params.dry_run == true)
-  local reg = store.load_registry(cfg, lan_hosts, readonly)
+  local reg = store.load_registry(cfg_view, lan_hosts, readonly)
 
   if method == "status" then
-    out_json(build_status(reg, cfg, lan_hosts))
+    out_json(build_status(reg, cfg_view, lan_hosts, cfg_err))
   elseif method == "scanHubs" then
-    out_json(discovery.scan_hubs(cfg, lan_hosts))
+    out_json(discovery.scan_hubs(cfg_view, lan_hosts))
   elseif method == "probeIp" then
     out_json(discovery.probe_ip(params, reg, lan_hosts))
   elseif method == "scanLanSmartDevices" then
@@ -174,7 +192,7 @@ if cmd == "call" then
   elseif method == "searchCatalog" then
     out_json(catalog.search_catalog(params))
   elseif method == "testCatalogItem" then
-    out_json(catalog.test_catalog_item(params, reg, lan_hosts, cfg))
+    out_json(catalog.test_catalog_item(params, reg, lan_hosts, cfg_view))
   elseif method == "addDevice" then
     out_json(drivers.add_device(params, reg))
   elseif method == "removeDevice" then
@@ -186,9 +204,9 @@ if cmd == "call" then
   elseif method == "removeDeviceAction" then
     out_json(drivers.remove_device_action(params, reg))
   elseif method == "controlDevice" then
-    out_json(drivers.control_device(params, reg, lan_hosts, cfg))
+    out_json(drivers.control_device(params, reg, lan_hosts, cfg_view))
   elseif method == "learnButton" then
-    out_json(drivers.learn_button(params, reg, lan_hosts, cfg))
+    out_json(drivers.learn_button(params, reg, lan_hosts, cfg_view))
   else
     out_json({ ok = false, message = "Unknown method: " .. tostring(method) })
   end

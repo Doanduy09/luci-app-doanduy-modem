@@ -89,8 +89,12 @@ jobs:
           echo ">> [2/5] Validating POSIX/ash shell syntax across root/..."
           for shf in \
             luci-app-doanduy-modem/root/usr/bin/* \
+            luci-app-doanduy-modem/root/usr/lib/*.sh \
             luci-app-doanduy-modem/root/etc/hotplug.d/iface/* \
             luci-app-doanduy-modem/root/etc/hotplug.d/net/* \
+            luci-app-doanduy-modem/root/etc/hotplug.d/ntp/* \
+            luci-app-doanduy-modem/root/etc/hotplug.d/neigh/* \
+            luci-app-doanduy-modem/root/etc/hotplug.d/dhcp/* \
             luci-app-doanduy-modem/root/etc/init.d/* \
             luci-app-doanduy-modem/root/etc/rc.button/* \
             luci-app-doanduy-modem/root/etc/uci-defaults/* \
@@ -196,12 +200,15 @@ jobs:
           find build_staging/base -type d -exec chmod 755 {} +
           find build_staging/base -type f -exec chmod 644 {} +
           chmod 755 build_staging/base/usr/bin/* 2>/dev/null || true
+          chmod 644 build_staging/base/usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
+          chmod 755 build_staging/base/usr/lib/doanduy_pkg_hooks.sh 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/rpcd/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/*.sh build_staging/base/usr/libexec/*.lua build_staging/base/etc/rc.button/* 2>/dev/null || true
-          chmod 755 build_staging/base/etc/hotplug.d/iface/* build_staging/base/etc/hotplug.d/ntp/* 2>/dev/null || true
+          chmod 755 build_staging/base/etc/hotplug.d/iface/* build_staging/base/etc/hotplug.d/ntp/* build_staging/base/etc/hotplug.d/neigh/* build_staging/base/etc/hotplug.d/dhcp/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/init.d/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/uci-defaults/* 2>/dev/null || true
           chmod 755 build_staging/base/lib/netifd/proto/* 2>/dev/null || true
+          chmod 755 build_staging/base/www/cgi-bin/* 2>/dev/null || true
 
           # Single source of truth: extract canonical conffiles list directly from Makefile
           awk '/^define Package\/\$\(PKG_NAME\)\/conffiles/{flag=1;next}/^endef/{flag=0}flag' \
@@ -210,32 +217,13 @@ jobs:
           cp -f build_staging/conffiles.txt build_staging/base/lib/upgrade/keep.d/luci-app-doanduy-modem
           chmod 644 build_staging/base/lib/upgrade/keep.d/luci-app-doanduy-modem
 
+          # Unified lifecycle hooks: BOTH standalone CI builds and native OpenWrt Makefile delegate to /usr/lib/doanduy_pkg_hooks.sh!
           cat << 'EOF' > build_staging/postinst_common.sh
           #!/bin/sh
           [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          for _apkn in /etc/uci-defaults/99-luci-app-doanduy-modem.apk-new /etc/init.d/doanduy_mesh.apk-new /etc/init.d/doanduy_mwan.apk-new /etc/init.d/doanduy_access.apk-new /etc/init.d/doanduy_auto.apk-new /etc/init.d/doanduy_ts_recover.apk-new /etc/init.d/smart_modem_watchdog.apk-new /etc/init.d/cloud_cam_nvr.apk-new /etc/hotplug.d/iface/95-doanduy-mwan.apk-new /etc/hotplug.d/iface/98-doanduy-wwan-rps.apk-new /etc/hotplug.d/iface/99-doanduy-tailscale.apk-new /etc/hotplug.d/ntp/25-doanduy-access.apk-new /etc/rc.button/BTN_0.apk-new /etc/rc.button/BTN_9.apk-new; do
-              [ -f "$_apkn" ] && mv -f "$_apkn" "${_apkn%.apk-new}" && chmod 755 "${_apkn%.apk-new}"
-          done
-          if [ -f /etc/uci-defaults/99-luci-app-doanduy-modem ]; then
-              DOANDUY_POSTINST_RUNNING=1 /bin/sh /etc/uci-defaults/99-luci-app-doanduy-modem >/dev/null 2>&1 </dev/null && rm -f /etc/uci-defaults/99-luci-app-doanduy-modem
-          fi
-          rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
-          rm -f /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh /tmp/luci-indexcache* 2>/dev/null || true
-          rm -rf /tmp/luci-modulecache 2>/dev/null || true
-          /etc/init.d/rpcd restart >/dev/null 2>&1 </dev/null || true
-          /etc/init.d/doanduy_mesh restart >/dev/null 2>&1 </dev/null || true
-          if [ -x /etc/init.d/doanduy_access ] && /etc/init.d/doanduy_access enabled 2>/dev/null; then
-              /etc/init.d/doanduy_access restart >/dev/null 2>&1 </dev/null || true
-          fi
-          if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
-              /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 </dev/null || true
-          fi
-          if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
-              /etc/init.d/cloud_cam_nvr restart >/dev/null 2>&1 </dev/null || true
-          fi
-          /etc/init.d/uhttpd restart >/dev/null 2>&1 </dev/null || true
+          [ -r /usr/lib/doanduy_pkg_hooks.sh ] && exec /bin/sh /usr/lib/doanduy_pkg_hooks.sh postinst "$@"
           exit 0
           EOF
           sed -i 's/^[[:space:]]*//' build_staging/postinst_common.sh
@@ -246,14 +234,7 @@ jobs:
           [ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0
           [ -n "${IPKG_INSTROOT:-}" ] && exit 0
           [ -n "${APK_INSTALL_ROOT:-}" ] && exit 0
-          /etc/init.d/doanduy_mwan stop >/dev/null 2>&1 || true
-          /etc/init.d/doanduy_access stop >/dev/null 2>&1 || true
-          [ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || true
-          /etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
-          [ -x /usr/bin/remote_web_tunnel.sh ] && /usr/bin/remote_web_tunnel.sh stop silent >/dev/null 2>&1 || true
-          /etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true
-          /etc/init.d/doanduy_mesh stop >/dev/null 2>&1 || true
-          /etc/init.d/doanduy_auto stop >/dev/null 2>&1 || true
+          [ -r /usr/lib/doanduy_pkg_hooks.sh ] && exec /bin/sh /usr/lib/doanduy_pkg_hooks.sh prerm "$@"
           exit 0
           EOF
           sed -i 's/^[[:space:]]*//' build_staging/prerm_common.sh
@@ -319,8 +300,17 @@ jobs:
             echo "export PKG_UPGRADE=1"
             sed '1{/^#!/d}' build_staging/postinst_common.sh
           } > build_staging/apk/scripts/post-upgrade
+          {
+            echo "#!/bin/sh"
+            echo "export PKG_UPGRADE=1"
+            echo '[ "${IPKG_NO_SCRIPT:-0}" = "1" ] && exit 0'
+            echo '[ -n "${IPKG_INSTROOT:-}" ] && exit 0'
+            echo '[ -n "${APK_INSTALL_ROOT:-}" ] && exit 0'
+            echo '[ -r /usr/lib/doanduy_pkg_hooks.sh ] && exec /bin/sh /usr/lib/doanduy_pkg_hooks.sh prerm upgrade "$@"'
+            echo "exit 0"
+          } > build_staging/apk/scripts/pre-upgrade
           cp -f build_staging/prerm_common.sh build_staging/apk/scripts/pre-deinstall
-          chmod 755 build_staging/apk/scripts/post-install build_staging/apk/scripts/post-upgrade build_staging/apk/scripts/pre-deinstall
+          chmod 755 build_staging/apk/scripts/post-install build_staging/apk/scripts/post-upgrade build_staging/apk/scripts/pre-upgrade build_staging/apk/scripts/pre-deinstall
 
           sudo bash -c '
             chown -R 0:0 build_staging/apk
@@ -335,6 +325,7 @@ jobs:
               --info "maintainer:DOANDUY <doanduy09@gmail.com>" \
               --script "post-install:build_staging/apk/scripts/post-install" \
               --script "post-upgrade:build_staging/apk/scripts/post-upgrade" \
+              --script "pre-upgrade:build_staging/apk/scripts/pre-upgrade" \
               --script "pre-deinstall:build_staging/apk/scripts/pre-deinstall" \
               --info "depends:'"$PKG_DEPS $APK_CONFLICTS"'" \
               --files "build_staging/apk/data" \
@@ -370,6 +361,10 @@ jobs:
           test -x verify_ipk/data/usr/bin/cloud_cam_recorder_daemon.sh
           test -x verify_ipk/data/etc/init.d/cloud_cam_nvr
           test -x verify_ipk/data/etc/hotplug.d/iface/98-doanduy-wwan-rps
+          test -x verify_ipk/data/etc/hotplug.d/neigh/25-doanduy-access
+          test -x verify_ipk/data/etc/hotplug.d/dhcp/25-doanduy-access
+          test -f verify_ipk/data/usr/lib/doanduy_uci_tx.sh
+          test -x verify_ipk/data/usr/lib/doanduy_pkg_hooks.sh
           test -f verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mwan' verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
 
@@ -391,6 +386,10 @@ jobs:
           test -x verify_apk/usr/bin/cloud_cam_recorder_daemon.sh
           test -x verify_apk/etc/init.d/cloud_cam_nvr
           test -x verify_apk/etc/hotplug.d/iface/98-doanduy-wwan-rps
+          test -x verify_apk/etc/hotplug.d/neigh/25-doanduy-access
+          test -x verify_apk/etc/hotplug.d/dhcp/25-doanduy-access
+          test -f verify_apk/usr/lib/doanduy_uci_tx.sh
+          test -x verify_apk/usr/lib/doanduy_pkg_hooks.sh
           test -f verify_apk/lib/apk/packages/luci-app-doanduy-modem.list
           test -f verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mesh_orig_wifi.json' verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
