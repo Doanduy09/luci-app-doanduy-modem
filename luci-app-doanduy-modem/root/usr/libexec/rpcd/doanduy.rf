@@ -619,9 +619,10 @@ detect_vendor() {
 		return 0
 	fi
 	case "${ati}|${meta_v}|${vid}" in
-		*Sierra*|*EM91*|*EM75*|*sierra*|*1199*) echo "sierra" ;;
+		*Sierra*|*EM91*|*EM75*|*EM74*|*MC74*|*sierra*|*1199*) echo "sierra" ;;
 		*Quectel*|*quectel*|*2c7c*) echo "quectel" ;;
-		*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*fibocom*|*2cb7*|*0e8d*) echo "fibocom" ;;
+		*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*L850*|*L860*|*NL668*|*fibocom*|*2cb7*|*0e8d*) echo "fibocom" ;;
+		*Foxconn*|*foxconn*|*Dell*|*DW58*|*DW59*|*T77W*|*T99W*|*413c*|*0489*) echo "foxconn" ;;
 		*SIMCOM*|*Simcom*|*simcom*|*1e0e*|*1a0e*) echo "simcom" ;;
 		*MeiG*|*Meig*|*MEIG*|*meig*|*2dee*) echo "meig" ;;
 		*Huawei*|*HUAWEI*|*huawei*|*12d1*|*3466*) echo "huawei" ;;

@@ -275,6 +275,10 @@ resolve_sibling_at_port() {
             case "${vid}:${pid}" in
                 0e8d:7127) ifn_list="06 03" ;;
                 0e8d:7126) ifn_list="06 03 04" ;;
+                413c:*|0489:*) ifn_list="02 03 04" ;;
+                2cb7:0007|2cb7:0009) ifn_list="00 02" ;;
+                1199:*) ifn_list="02 03" ;;
+                1bc7:*|1e0e:9001|2c7c:*) ifn_list="02 03" ;;
                 1e0e:9011) ifn_list="04 05" ;;
                 305a:1421|305a:1404|2dee:4d23|3763:3c93) ifn_list="01" ;;
                 2dee:4d38) ifn_list="03" ;;

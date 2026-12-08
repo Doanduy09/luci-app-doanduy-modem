@@ -184,7 +184,7 @@ get_at_port() {
                     fi
                     if [ "$_etc_ok" -eq 1 ]; then
                         resp=$(wd_at_cmd "$etc_p" "ATI" 2)
-                        if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat|OK' \
+                        if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat|OK' \
                            && ! printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR'; then
                             wd_write_tmp_safe /tmp/custom_at_port "$etc_p" 2>/dev/null || true
                             wd_write_tmp_safe /tmp/master_sms_port "$etc_p" 2>/dev/null || true
@@ -2994,14 +2994,23 @@ enforce_5g_priority_stage_a() {
                 fi
                 ;;
             fibocom)
-                local gt_line rat_num tail_bands
+                [ "$platform" = "intel" ] || [ "$platform" = "lte" ] && exit 1
+                local gt_line gt_caps rat_num tail_bands _gt_has_17=0
                 gt_line=$(wd_at_cmd "$port" "AT+GTACT?" 3 2>/dev/null | tr -d '\r' | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
                 if [ -n "$gt_line" ]; then
                     rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
                     if [ -n "$rat_num" ] && [ "$rat_num" != "17" ] && [ "$rat_num" != "2" ] && [ "$rat_num" != "14" ]; then
-                        tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
-                        wd_at_cmd "$port" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" 3 >/dev/null 2>&1
-                        touched=1
+                        gt_caps=$(wd_at_cmd "$port" "AT+GTACT=?" 3 2>/dev/null | tr -d '\r')
+                        if [ -n "$gt_caps" ]; then
+                            printf '%s' "$gt_caps" | grep -qE '(^|[^0-9])17([^0-9]|$)' && _gt_has_17=1
+                        elif [ "$platform" = "mediatek" ] || [ "$rat_num" = "20" ]; then
+                            _gt_has_17=1
+                        fi
+                        if [ "$_gt_has_17" -eq 1 ]; then
+                            tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
+                            wd_at_cmd "$port" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" 3 >/dev/null 2>&1
+                            touched=1
+                        fi
                     fi
                 else
                     local fmp

@@ -574,7 +574,7 @@ local function score_ati_resp(resp)
         "Manufacturer:", "Model:", "Revision:", "IMEI:",
         "Quectel", "Fibocom", "FIBOCOM", "FM350", "RM5", "EM0", "EM1", "RG5",
         "Sierra", "Huawei", "HUAWEI", "Simcom", "SIMCOM", "MeiG", "Neoway",
-        "Gosuncn", "Telit", "Thales", "Cinterion", "Foxconn", "T99W", "DW593", "Air724", "OpenLuat"
+        "Gosuncn", "Telit", "Thales", "Cinterion", "Foxconn", "Dell", "DW58", "DW59", "T77W", "T99W", "Air724", "OpenLuat"
     }) do
         if resp:find(kw, 1, true) then return 2 end
     end
@@ -3476,6 +3476,153 @@ local function mbim_close_cli(mdev, base_tid, expect_tgen)
     return ok_close and 0 or 1
 end
 
+local function fcc_unlock_cli(ctrl_dev, tmode)
+    if not ctrl_dev or not ctrl_dev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    if nixio.fs.stat(ctrl_dev, "type") ~= "chr" then return 1 end
+    if not ensure_qmi_device_flock(ctrl_dev) then return 75 end
+    local fd = nixio.open(ctrl_dev, nixio.open_flags("rdwr", "nonblock"))
+    if not fd then return 1 end
+
+    local tx = 1
+    local function next_tx()
+        tx = tx + 1
+        if tx > 65000 then tx = 2 end
+        return tx
+    end
+
+    local txn_fn = nil
+    local mbim_tid = 1
+    local uuid_qmux = "\209\163\11\194\249\122\110\67\191\101\199\226\79\176\240\211"
+
+    local function mbim_write_pkt(pkt)
+        local pos, total, elapsed = 1, #pkt, 0
+        local fds = {{fd = fd, events = nixio.poll_flags("out")}}
+        while pos <= total do
+            local n = fd:write(pkt:sub(pos))
+            if n and n > 0 then
+                pos = pos + n
+            else
+                if elapsed >= 1500 then return false end
+                nixio.poll(fds, 50)
+                elapsed = elapsed + 50
+            end
+        end
+        return true
+    end
+
+    local function mbim_read_msg(want_type, want_tid, timeout_ms)
+        local fds = {{fd = fd, events = nixio.poll_flags("in")}}
+        local start_ms, elapsed, rxbuf = read_mono_ms(), 0, ""
+        while elapsed < timeout_ms do
+            local ready = nixio.poll(fds, 100)
+            if ready == true or (type(ready) == "number" and ready > 0) then
+                local chunk = fd:read(8192)
+                if chunk and #chunk > 0 then
+                    rxbuf = rxbuf .. chunk
+                    while #rxbuf >= 12 do
+                        local mtype = qmi_rd32le(rxbuf, 1)
+                        local mlen = qmi_rd32le(rxbuf, 5)
+                        local mtid = qmi_rd32le(rxbuf, 9)
+                        if not mlen or mlen < 12 or mlen > 65536 then rxbuf = ""; break end
+                        if #rxbuf < mlen then break end
+                        local pkt = rxbuf:sub(1, mlen)
+                        rxbuf = rxbuf:sub(mlen + 1)
+                        if mtype == want_type and mtid == want_tid then
+                            return pkt
+                        end
+                    end
+                end
+            end
+            local now_ms = read_mono_ms()
+            elapsed = (start_ms > 0 and now_ms >= start_ms) and math.max(elapsed + 100, now_ms - start_ms) or (elapsed + 100)
+        end
+        return nil
+    end
+
+    if tmode == "mbim" then
+        local open_pkt = qmi_u32le(0x00000001) .. qmi_u32le(16) .. qmi_u32le(1) .. qmi_u32le(4096)
+        local open_ok = false
+        if mbim_write_pkt(open_pkt) then
+            local rep = mbim_read_msg(0x80000001, 1, 2000)
+            if rep and #rep >= 16 and qmi_rd32le(rep, 13) == 0 then open_ok = true end
+        end
+        if not open_ok then
+            pcall(function() fd:close() end)
+            return 1
+        end
+        txn_fn = function(svc, cid, req_tx, mid, tlvs_str, to_ms)
+            tlvs_str = tlvs_str or ""
+            local sdu
+            if svc == 0x00 then
+                sdu = string.char(0x00, band(req_tx, 0xFF)) .. qmi_u16le(mid) .. qmi_u16le(#tlvs_str) .. tlvs_str
+            else
+                sdu = string.char(0x00) .. qmi_u16le(req_tx) .. qmi_u16le(mid) .. qmi_u16le(#tlvs_str) .. tlvs_str
+            end
+            local info = string.char(0x01) .. qmi_u16le(5 + #sdu) .. string.char(0x00, band(svc, 0xFF), band(cid, 0xFF)) .. sdu
+            mbim_tid = mbim_tid + 1
+            local cmd_pkt = qmi_u32le(0x00000003) .. qmi_u32le(48 + #info) .. qmi_u32le(mbim_tid)
+                .. qmi_u32le(1) .. qmi_u32le(0) .. uuid_qmux .. qmi_u32le(1) .. qmi_u32le(1) .. qmi_u32le(#info) .. info
+            if not mbim_write_pkt(cmd_pkt) then return nil end
+            local rep = mbim_read_msg(0x80000003, mbim_tid, to_ms or 2500)
+            if not rep or #rep < 48 or qmi_rd32le(rep, 41) ~= 0 then return nil end
+            local ilen = qmi_rd32le(rep, 45)
+            if not ilen or ilen < 12 or #rep < (48 + ilen) then return nil end
+            local qf = rep:sub(49, 48 + ilen)
+            if #qf < 12 or qf:byte(1) ~= 0x01 or qf:byte(5) ~= band(svc, 0xFF) or qf:byte(6) ~= band(cid, 0xFF) then return nil end
+            local sdu_pos = 7
+            local hdr_sz = (svc == 0x00) and 6 or 7
+            if #qf < (sdu_pos + hdr_sz - 1) then return nil end
+            local r_mid = qmi_rd16le(qf, sdu_pos + ((svc == 0x00) and 2 or 3))
+            local r_tlen = qmi_rd16le(qf, sdu_pos + ((svc == 0x00) and 4 or 5))
+            local tlv_start = sdu_pos + ((svc == 0x00) and 6 or 7)
+            if r_mid ~= mid or not r_tlen or (tlv_start + r_tlen - 1) > #qf then return nil end
+            return qmi_parse_tlvs(qf, tlv_start, tlv_start + r_tlen - 1)
+        end
+    else
+        txn_fn = function(svc, cid, req_tx, mid, tlvs_str, to_ms)
+            return qmi_txn(fd, svc, cid, req_tx, mid, tlvs_str, to_ms or 2500)
+        end
+    end
+
+    local dms_cid = nil
+    local at = txn_fn(0x00, 0x00, 1, 0x0022, qmi_tlv(0x01, string.char(0x02)), 2500)
+    if at and at[0x01] and #at[0x01] >= 2 and at[0x01]:byte(1) == 0x02 then
+        dms_cid = at[0x01]:byte(2)
+    end
+    local ok_res = false
+    if dms_cid then
+        local om = txn_fn(0x02, dms_cid, next_tx(), 0x002D, "", 2000)
+        if om and om[0x01] and #om[0x01] >= 1 and om[0x01]:byte(1) == 0x00 then
+            ok_res = true
+        else
+            local f1 = txn_fn(0x02, dms_cid, next_tx(), 0x555F, "", 2500)
+            local r1, e1 = qmi_result_code(f1)
+            local f2 = txn_fn(0x02, dms_cid, next_tx(), 0x5571, qmi_tlv(0x01, string.char(0x00)), 2500)
+            local r2, e2 = qmi_result_code(f2)
+            local f3 = txn_fn(0x02, dms_cid, next_tx(), 0x002E, qmi_tlv(0x01, string.char(0x00)), 2500)
+            local r3, e3 = qmi_result_code(f3)
+            if (r1 == 0 and e1 == 0) or (r2 == 0 and e2 == 0) or (r3 == 0 and e3 == 0) then
+                ok_res = true
+            else
+                local om2 = txn_fn(0x02, dms_cid, next_tx(), 0x002D, "", 2000)
+                if om2 and om2[0x01] and #om2[0x01] >= 1 and om2[0x01]:byte(1) == 0x00 then
+                    ok_res = true
+                end
+            end
+        end
+        txn_fn(0x00, 0x00, next_tx(), 0x0023, qmi_tlv(0x01, string.char(0x02, dms_cid)), 1500)
+    end
+    if tmode == "mbim" then
+        mbim_tid = mbim_tid + 1
+        local close_pkt = qmi_u32le(0x00000002) .. qmi_u32le(12) .. qmi_u32le(mbim_tid)
+        if mbim_write_pkt(close_pkt) then
+            mbim_read_msg(0x80000002, mbim_tid, 1500)
+        end
+    end
+    pcall(function() fd:close() end)
+    return ok_res and 0 or 1
+end
+
 local function run_qmi_session(qdev, expect_sysfs, expect_iccid, op_fn, require_iccid)
     -- P1-10: Refuse direct Lua QMI on endpoints owned by an uncoordinated stock proto=qmi interface!
     if is_uncoordinated_stock_qmi(qdev, false) then return 74 end
@@ -4003,7 +4150,7 @@ end
 -- Parse CLI arguments
 local mode = "read"
 local emit_rpc_json_arg = false
-local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg, expect_iserial_arg, expect_fp_arg, ack_marker_arg, ack_tx_id_arg, at_timeout_arg, ctl_rel_dev, ctl_rel_svc, ctl_rel_cid, mbim_close_dev, mbim_close_tid, wds_alloc_dev, qmi_gen_dev, qmi_rec_dev, wds_stop_dev, wds_stop_cid, wds_stop_hdl
+local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg, expect_iserial_arg, expect_fp_arg, ack_marker_arg, ack_tx_id_arg, at_timeout_arg, ctl_rel_dev, ctl_rel_svc, ctl_rel_cid, mbim_close_dev, mbim_close_tid, fcc_dev, fcc_mode, wds_alloc_dev, qmi_gen_dev, qmi_rec_dev, wds_stop_dev, wds_stop_cid, wds_stop_hdl
 local i = 1
 while i <= #arg do
     local a = arg[i]
@@ -4069,6 +4216,16 @@ while i <= #arg do
             i = i + 4
         else
             i = i + 3
+        end
+    elseif a == "--fcc-unlock" then
+        mode = "fcc_unlock"
+        fcc_dev = arg[i + 1]
+        if arg[i + 2] and arg[i + 2]:sub(1, 1) ~= "-" then
+            fcc_mode = arg[i + 2]
+            i = i + 3
+        else
+            fcc_mode = "qmi"
+            i = i + 2
         end
     elseif a == "--emit-rpc-json" then emit_rpc_json_arg = true; i = i + 1
     elseif a == "--expect-iccid" then expect_iccid_arg = arg[i + 1]; i = i + 2
@@ -4183,6 +4340,8 @@ elseif mode == "qmi_reconcile" then
     os.exit(qmi_reconcile_cli(qmi_rec_dev or port_arg, expect_tgen_arg))
 elseif mode == "mbim_close" then
     os.exit(mbim_close_cli(mbim_close_dev or port_arg, mbim_close_tid, expect_tgen_arg))
+elseif mode == "fcc_unlock" then
+    os.exit(fcc_unlock_cli(fcc_dev or port_arg, fcc_mode or "qmi"))
 elseif mode == "wds_stop" then
     os.exit(wds_stop_cli(wds_stop_dev or port_arg, wds_stop_cid, wds_stop_hdl, expect_tgen_arg))
 elseif mode == "rf_identity" then

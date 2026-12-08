@@ -732,10 +732,14 @@ find_working_at_port() {
         2c7c:0457) prio_ifnums="02 07" ;;
         2c7c:0800|2c7c:0900|2c7c:0125|2c7c:0121|2c7c:0306|2c7c:0512|2c7c:0620|2c7c:030b|2c7c:030e|2c7c:0316|2c7c:0435|2c7c:6005) prio_ifnums="02 03" ;;
         2c7c:0801) prio_ifnums="02 03 04" ;;
-        1199:9071|1199:9079|1199:9091|1199:90b1|1199:90d2|1199:90d3) prio_ifnums="02 03" ;;
+        1199:68c0|1199:9041|1199:9051|1199:9055|1199:9071|1199:9079|1199:9091|1199:90b1|1199:90d2|1199:90d3) prio_ifnums="02 03" ;;
+        2cb7:0007|2cb7:0009) prio_ifnums="00 02" ;;
         2cb7:0104|2cb7:0105|2cb7:0106|2cb7:010a|2cb7:010d|2cb7:0112) prio_ifnums="02 03" ;;
-        413c:81e0|413c:81e4|413c:81e6|413c:8213|413c:8215) prio_ifnums="02 03 04" ;;
+        413c:81d7|413c:81d8|413c:81e0|413c:81e4|413c:81e5|413c:81e6|413c:81e7|413c:81eb|413c:81ec|413c:8213|413c:8215|0489:e0b4|0489:e0b5|0489:e0c3) prio_ifnums="02 03 04" ;;
+        1e0e:9001) prio_ifnums="02 03" ;;
         1e0e:9011) prio_ifnums="04 05" ;;
+        1bc7:1040|1bc7:1041|1bc7:1201) prio_ifnums="02 03" ;;
+        2c7c:0296) prio_ifnums="02 03" ;;
         1782:4e00) prio_ifnums="00 03" ;;
         305a:1421|305a:1404) prio_ifnums="01" ;;
         2dee:4d23) prio_ifnums="01" ;;
@@ -823,7 +827,7 @@ find_working_at_port() {
         [ -c "$p" ] || continue
         out=$(safe_at_once "$p" "ATI" | head -c 512)
         printf '%s' "$out" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR' && continue
-        if printf '%s' "$out" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Sierra|Quectel|Fibocom|FIBOCOM|FM350|Huawei|HUAWEI|Simcom|SIMCOM|Meig|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat'; then
+        if printf '%s' "$out" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Sierra|Quectel|Fibocom|FIBOCOM|FM350|Huawei|HUAWEI|Simcom|SIMCOM|Meig|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat'; then
             AT_PORT="$p"; ATI_INFO="$out"
             [ -n "$custom_port" ] || dialer_write_synced /tmp/master_sms_port "${AT_PORT}
 " 2>/dev/null || true
@@ -868,7 +872,8 @@ detect_modem_profile() {
             ;;
         2cb7:*|1508:*|*Fibocom*|*FIBOCOM*)
             MODEM_VENDOR="fibocom"
-            case "$ATI_INFO" in
+            case "${USB_PID}|${ATI_INFO}" in
+                0007*|0009*|*L850*|*L860*) MODEM_PLATFORM="intel" ;;
                 *FM350*|*T700*|*MTK*)
                     MODEM_PLATFORM="mediatek"
                     [ "$NET_DRV" = "mtk_t7xx" ] && MODEM_PDP_IDX="0" || MODEM_PDP_IDX="1"
@@ -881,7 +886,7 @@ detect_modem_profile() {
             MODEM_VENDOR="sierra"
             MODEM_PLATFORM="qualcomm"
             ;;
-        0489:*|413c:*|05c6:*|*Foxconn*|*T99W*|*DW593*)
+        0489:*|413c:*|05c6:*|*Foxconn*|*T99W*|*T77W*|*DW5821*|*DW593*|*Dell*)
             MODEM_VENDOR="foxconn"
             MODEM_PLATFORM="qualcomm"
             ;;
@@ -1176,14 +1181,23 @@ ensure_5g_priority_rat() {
                 fi
                 ;;
             fibocom)
-                local gt_line rat_num tail_bands
+                [ "$MODEM_PLATFORM" = "intel" ] || [ "$MODEM_PLATFORM" = "lte" ] && exit 0
+                local gt_line gt_caps rat_num tail_bands _gt_has_17=0
                 gt_line=$(safe_at_once "$AT_PORT" "AT+GTACT?" | tr -d '\r' | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
                 if [ -n "$gt_line" ]; then
                     rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
                     if [ -n "$rat_num" ] && [ "$rat_num" != "17" ] && [ "$rat_num" != "2" ] && [ "$rat_num" != "14" ]; then
-                        tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
-                        safe_at_once "$AT_PORT" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" >/dev/null
-                        logger -t duydoan5g "Fibocom GTACT -> 17,6,3 on $AT_PORT"
+                        gt_caps=$(safe_at_once "$AT_PORT" "AT+GTACT=?" | tr -d '\r')
+                        if [ -n "$gt_caps" ]; then
+                            printf '%s' "$gt_caps" | grep -qE '(^|[^0-9])17([^0-9]|$)' && _gt_has_17=1
+                        elif [ "$MODEM_PLATFORM" = "mediatek" ] || [ "$rat_num" = "20" ]; then
+                            _gt_has_17=1
+                        fi
+                        if [ "$_gt_has_17" -eq 1 ]; then
+                            tail_bands=$(printf '%s' "$gt_line" | cut -d',' -f4-)
+                            safe_at_once "$AT_PORT" "AT+GTACT=17,6,3${tail_bands:+,$tail_bands}" >/dev/null
+                            logger -t duydoan5g "Fibocom GTACT -> 17,6,3 on $AT_PORT"
+                        fi
                     fi
                 else
                     local fmp
@@ -2213,16 +2227,79 @@ native_qmi_start() {
     return 0
 }
 
+ensure_modem_radio_online() {
+    local tmode="${1:-qmi}" is_qcom_fcc=0 rf_state="" op_mode="" woke=0 _fcc_rc=0
+    [ -c "$CTRL_DEV" ] || return 0
+    read_usb_ids_for_netdev >/dev/null 2>&1 || true
+    case "${USB_VID}:${USB_PID}|${NET_DRV}" in
+        413c:*|0489:*|05c6:*|1199:*|2c7c:*|1bc7:*|1e0e:*|2dee:*|1e2d:*) is_qcom_fcc=1 ;;
+        2cb7:010*|2cb7:011*|1508:*) is_qcom_fcc=1 ;;
+    esac
+    if [ "$tmode" = "mbim" ]; then
+        rf_state=$(mbim_run_to 4 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
+        if [ "$rf_state" = "off" ]; then
+            logger -t duydoan5g "Waking MBIM radio (swradiostate=off on $CTRL_DEV)"
+            mbim_run_to 4 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
+            woke=1
+        fi
+        if [ "$is_qcom_fcc" -eq 1 ] && [ "$MODE" != "mtk_pcie" ]; then
+            if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                mbim_run_to 8 /usr/bin/read_pcie_sms.lua --fcc-unlock "$CTRL_DEV" mbim >/dev/null 2>&1 || _fcc_rc=$?
+            else
+                _fcc_rc=1
+            fi
+            rf_state=$(mbim_run_to 4 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
+            if [ "$rf_state" = "off" ] || [ "$_fcc_rc" -ne 0 ]; then
+                op_mode=$(qmi_run -s -m -d "$CTRL_DEV" -t 2000 --get-device-operating-mode 2>/dev/null || true)
+                case "$op_mode" in
+                    *low_power*|*offline*)
+                        logger -t duydoan5g "Unlocking FCC / waking MBIM QMUX ($op_mode -> online on $CTRL_DEV)"
+                        qmi_run -s -m -d "$CTRL_DEV" -t 2500 --fcc-auth >/dev/null 2>&1 || true
+                        qmi_run -s -m -d "$CTRL_DEV" -t 2500 --set-device-operating-mode online >/dev/null 2>&1 || true
+                        mbim_run_to 4 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
+                        woke=1
+                        ;;
+                esac
+            fi
+        fi
+        if [ "$rf_state" = "off" ] && [ -c "$AT_PORT" ]; then
+            safe_at_once "$AT_PORT" "AT+CFUN=1" >/dev/null 2>&1 || true
+            woke=1
+        fi
+        [ "$woke" -eq 1 ] && sleep 2
+        return 0
+    fi
+    op_mode=$(qmi_run -s -d "$CTRL_DEV" -t 2000 --get-device-operating-mode 2>/dev/null || true)
+    case "$op_mode" in
+        '"online"'|"") return 0 ;;
+        *)
+            logger -t duydoan5g "Waking QMI radio ($op_mode -> online on $CTRL_DEV)"
+            [ -x /usr/bin/read_pcie_sms.lua ] && /usr/bin/read_pcie_sms.lua --fcc-unlock "$CTRL_DEV" qmi >/dev/null 2>&1 || true
+            qmi_run -s -d "$CTRL_DEV" -t 2500 --fcc-auth >/dev/null 2>&1 || true
+            qmi_run -s -d "$CTRL_DEV" -t 2500 --set-device-operating-mode online >/dev/null 2>&1 || true
+            [ -c "$AT_PORT" ] && safe_at_once "$AT_PORT" "AT+CFUN=1" >/dev/null 2>&1 || true
+            sleep 2
+            ;;
+    esac
+    return 0
+}
+
 check_qmi_pin() {
     [ -n "$pincode" ] || return 0
-    local state status tries method=--verify-pin1
-    state=$(qmi_run -s -d "$CTRL_DEV" -t 1500 --get-pin-status 2>/dev/null)
-    status=$(printf '%s' "$state" | jsonfilter -e '@.pin1_status' 2>/dev/null)
-    if [ -z "$status" ]; then
-        state=$(qmi_run -s -d "$CTRL_DEV" -t 1500 --uim-get-sim-state 2>/dev/null)
+    local state="" status="" tries="" method=--verify-pin1 _pw=0
+    while [ "$_pw" -lt 3 ]; do
+        method=--verify-pin1
+        state=$(qmi_run -s -d "$CTRL_DEV" -t 1500 --get-pin-status 2>/dev/null)
         status=$(printf '%s' "$state" | jsonfilter -e '@.pin1_status' 2>/dev/null)
-        method=--uim-verify-pin1
-    fi
+        if [ -z "$status" ]; then
+            state=$(qmi_run -s -d "$CTRL_DEV" -t 1500 --uim-get-sim-state 2>/dev/null)
+            status=$(printf '%s' "$state" | jsonfilter -e '@.pin1_status' 2>/dev/null)
+            method=--uim-verify-pin1
+        fi
+        [ -n "$status" ] && break
+        _pw=$((_pw + 1))
+        sleep 1
+    done
     case "$status" in
         disabled|verified) return 0 ;;
         not_verified)
@@ -2260,6 +2337,7 @@ run_native_qmi() {
     qmi_run -s -d "$CTRL_DEV" -t 1000 --wda-set-data-format raw-ip >/dev/null 2>&1 || true
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up || return 1
+    ensure_modem_radio_online qmi
     check_qmi_pin || return 1
     if [ "$force_apn" = "1" ]; then
         local family="$pdptype"
@@ -2755,6 +2833,9 @@ run_native_mbim() {
     logger -t duydoan5g "Opening MBIM session on $CTRL_DEV ($IFNAME)"
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true
+    if command -v ensure_modem_radio_online >/dev/null 2>&1; then
+        ensure_modem_radio_online mbim
+    fi
     mbim_reconcile_unresolved_session || { mbim_setup_failed reconcile 1; return 1; }
 
     local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig auth_modes m_auth rc=1
@@ -2796,7 +2877,7 @@ run_native_mbim() {
     done
     [ "$ok" = "1" ] || { mbim_setup_failed subscriber "$rc"; return 1; }
     tries=0; ok=0
-    while [ "$tries" -lt 10 ] && [ "$STOP_REQ" = "0" ]; do
+    while [ "$tries" -lt 20 ] && [ "$STOP_REQ" = "0" ]; do
         mbim_run_to 4 umbim -n -t "$tid" -d "$CTRL_DEV" registration >/dev/null 2>&1
         rc=$?
         tid=$((tid + 1))
@@ -2807,7 +2888,12 @@ run_native_mbim() {
     mbim_run_to 4 umbim -n -t "$tid" -d "$CTRL_DEV" attach >/dev/null 2>&1 || true
     tid=$((tid + 1))
 
-    case "$pdptype" in ip|ipv4) pdp_req="ipv4:" ;; ipv6) pdp_req="ipv6:" ;; *) pdp_req="ipv4v6:" ;; esac
+    local pdp_candidates="" _cand_pdp=""
+    case "$pdptype" in
+        ip|ipv4) pdp_candidates="ipv4:" ;;
+        ipv6) pdp_candidates="ipv6:" ;;
+        *) pdp_candidates="ipv4v6: ipv4:" ;;
+    esac
     auth_modes="none"
     if [ -n "$username$password" ]; then
         case "$auth" in
@@ -2829,27 +2915,30 @@ run_native_mbim() {
             ''|v2:weak:*) mbim_setup_failed gen_tag 1; return 1 ;;
         esac
     fi
-    for m_auth in $auth_modes; do
-        [ "$STOP_REQ" = "0" ] || break
-        UMBIM_TID="$tid"
-        if ! mbim_persist_session "connecting" "$tid" "$MBIM_SESSION_GEN"; then
-            mbim_setup_failed persist 1
-            return 1
-        fi
-        set -- -n -t "$tid" -d "$CTRL_DEV" connect "$pdp_req$apn"
-        [ "$m_auth" = "none" ] || set -- "$@" "$m_auth" "$username" "$password"
-        mbim_run_to 8 umbim "$@" >/dev/null 2>&1
-        rc=$?
-        [ "$rc" -ne 0 ] || ok=1
-        tid=$((tid + 1))
-        # Post-connect generation re-check so re-enumeration during umbim connect never binds active session to replacement hardware!
-        local _post_mgen="" _mg_conn_rc=0
-        _post_mgen=$(dialer_qmi_gen_tag "$CTRL_DEV")
-        dialer_qmi_gen_matches "$MBIM_SESSION_GEN" "$_post_mgen" || _mg_conn_rc=$?
-        if [ "$ok" = "1" ] && [ "$_mg_conn_rc" -ne 0 ]; then
-            mbim_setup_failed gen_mismatch 79
-            return 1
-        fi
+    for _cand_pdp in $pdp_candidates; do
+        for m_auth in $auth_modes; do
+            [ "$STOP_REQ" = "0" ] || break
+            UMBIM_TID="$tid"
+            if ! mbim_persist_session "connecting" "$tid" "$MBIM_SESSION_GEN"; then
+                mbim_setup_failed persist 1
+                return 1
+            fi
+            set -- -n -t "$tid" -d "$CTRL_DEV" connect "${_cand_pdp}${apn}"
+            [ "$m_auth" = "none" ] || set -- "$@" "$m_auth" "$username" "$password"
+            mbim_run_to 8 umbim "$@" >/dev/null 2>&1
+            rc=$?
+            [ "$rc" -ne 0 ] || ok=1
+            tid=$((tid + 1))
+            # Post-connect generation re-check so re-enumeration during umbim connect never binds active session to replacement hardware!
+            local _post_mgen="" _mg_conn_rc=0
+            _post_mgen=$(dialer_qmi_gen_tag "$CTRL_DEV")
+            dialer_qmi_gen_matches "$MBIM_SESSION_GEN" "$_post_mgen" || _mg_conn_rc=$?
+            if [ "$ok" = "1" ] && [ "$_mg_conn_rc" -ne 0 ]; then
+                mbim_setup_failed gen_mismatch 79
+                return 1
+            fi
+            [ "$ok" = "0" ] || break
+        done
         [ "$ok" = "0" ] || break
     done
     [ "$ok" = "1" ] || { mbim_setup_failed connect "$rc"; return 1; }

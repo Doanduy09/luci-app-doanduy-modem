@@ -794,7 +794,7 @@ has_modem_hardware() {
 is_sierra_modem() {
     local mt=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)" | grep -iqE "sierra|em919|em75|1199"
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)" | grep -iqE "sierra|em919|em75|em74|mc74|1199"
 }
 
 is_fibocom_modem() {
@@ -806,7 +806,7 @@ is_fibocom_modem() {
             [ -r "${rp}${_rel}/idVendor" ] && { vid=$(tr 'A-F' 'a-f' < "${rp}${_rel}/idVendor" 2>/dev/null); break; }
         done
     fi
-    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)|${vid}" | grep -iqE "fibocom|fm350|fm150|2cb7|0e8d|1508"
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)|${vid}" | grep -iqE "fibocom|fm350|fm150|l850|l860|nl668|2cb7|0e8d|1508"
 }
 
 get_modem_meta_str() {
@@ -849,7 +849,7 @@ probe_at_tier() {
             ;;
     esac
     printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR' && return 1
-    if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5[02]|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|T99W|DW593|Air724|OpenLuat'; then
+    if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5[02]|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat'; then
         return 0
     fi
     [ "$tier" = "ok" ] && printf '%s' "$resp" | grep -q 'OK' && return 0

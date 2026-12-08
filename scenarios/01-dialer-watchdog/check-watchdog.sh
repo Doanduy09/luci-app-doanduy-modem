@@ -204,6 +204,19 @@ monitor_5g_recovery
 grep -qx 'AT+GTACT=17,6,3,101,103,5041,5078' "$fixture/at_calls"
 ! grep -q 'AT+CFUN=4' "$fixture/at_calls"
 
+# Case F2: 4G Fibocom (no 17 in AT+GTACT=?) must NOT be pushed AT+GTACT=17,6,3
+: > "$fixture/at_calls"
+sed -i "s/META_PLATFORM='mediatek'/META_PLATFORM='qualcomm'/" "$fixture/meta"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT+GTACT?") echo '+GTACT: 4,2,1,101,103' ;;
+        "AT+GTACT=?") echo '+GTACT: (1,2,4),(1,2,3)' ;;
+    esac
+}
+enforce_5g_priority_stage_a /dev/ttyUSB2 fibocom qualcomm "$fixture/band_cfg" "$fixture/band_tmp" && exit 1
+! grep -q 'AT+GTACT=17' "$fixture/at_calls"
+
 # Case G: SIMCom 5G (SIM8200) switches CNMP=2 -> CNMP=109 when supported, Foxconn uses universal Stage B CFUN=4/1
 cat > "$fixture/meta" << 'EOF'
 META_MODE='cm_mbim'
