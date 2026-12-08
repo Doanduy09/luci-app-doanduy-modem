@@ -142,6 +142,21 @@ if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
     set -- at
     . "'"$fixture/port_test.sh"'"
 '; then exit 1; fi
+standby_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *show\ network*) echo "network.duydoan_5g.proto='\''duydoan5g'\''" ;; *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"pending\":false}"; }
+    jsonfilter() { case "$2" in "@.l3_device") ;; "@.pending") echo "false" ;; esac; }
+    set -- at --allow-standby
+    . "'"$fixture/port_test.sh"'"
+')
+[ "$standby_at" = "$fixture/dev/ttyUSB2" ]
+if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *show\ network*) printf "network.duydoan_5g.proto='\''duydoan5g'\''\nnetwork.wwan_b.proto='\''duydoan5g'\''\n" ;; *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"pending\":false}"; }
+    jsonfilter() { case "$2" in "@.l3_device") ;; "@.pending") echo "false" ;; esac; }
+    set -- at --allow-standby
+    . "'"$fixture/port_test.sh"'"
+'; then exit 1; fi
 
 # S01-6: doanduy-modem-port qmi must validate physical parent against data link (reject stale cross-card QMI node!)
 mkdir -p "$fixture/sys/devices/usb2/2-1/2-1:1.4/usbmisc/cdc-wdm0" \

@@ -439,7 +439,7 @@ find_at_port() {
 	local p="" iface="" dev="" base="" usb_root="" tpath="" cand="" _etc_p=""
 	if [ -x /usr/bin/doanduy-modem-port ]; then
 		local selected="" lookup_status
-		selected=$(/usr/bin/doanduy-modem-port at 2>/dev/null)
+		selected=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null)
 		lookup_status=$?
 		case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
 	fi

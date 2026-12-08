@@ -1496,7 +1496,7 @@ get_active_modem_port() {
         fi
         if [ -x /usr/bin/doanduy-modem-port ]; then
             _mp_rc=0
-            _mp_sel=$(/usr/bin/doanduy-modem-port at 2>/dev/null) || _mp_rc=$?
+            _mp_sel=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null) || _mp_rc=$?
             if [ "$_mp_rc" -eq 0 ]; then
                 [ "$_mp_sel" = "$custom_p" ] || return 1
             elif [ "$_mp_rc" -ne 2 ]; then
@@ -1513,7 +1513,7 @@ get_active_modem_port() {
 
     if [ -x /usr/bin/doanduy-modem-port ]; then
         local selected="" lookup_status
-        selected=$(/usr/bin/doanduy-modem-port at)
+        selected=$(/usr/bin/doanduy-modem-port at --allow-standby)
         lookup_status=$?
         case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
     fi
@@ -1951,7 +1951,7 @@ case "$1" in
                 for p in /dev/ttyFMI0 /dev/ttyFMI1 /dev/ttyFMI2 /dev/ttyFMI3 /dev/wwan0at0 /dev/wwan1at0 /dev/mhi_DUN /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyUSB4 /dev/ttyACM0 /dev/ttyACM1; do
                     is_allowed_modem_port "$p" || continue
                     if [ -x /usr/bin/doanduy-modem-port ]; then
-                        /usr/bin/doanduy-modem-port validate-at "$p" >/dev/null 2>&1 || continue
+                        /usr/bin/doanduy-modem-port validate-at "$p" --allow-standby >/dev/null 2>&1 || continue
                     fi
                     case "$ports_json" in
                         *"\"$p\""*) continue ;;
@@ -1961,7 +1961,7 @@ case "$1" in
                 done
                 cur_p=""
                 _canon_p=$(read_canonical_custom_at_port 2>/dev/null || true)
-                [ -x /usr/bin/doanduy-modem-port ] && cur_p=$(/usr/bin/doanduy-modem-port at 2>/dev/null || true)
+                [ -x /usr/bin/doanduy-modem-port ] && cur_p=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null || true)
                 if [ -z "$_canon_p" ]; then
                     [ -c "$cur_p" ] || cur_p=$(read_meta_kv META_AT_PORT)
                     [ -c "$cur_p" ] || cur_p=$(cat /tmp/master_sms_port 2>/dev/null || true)
@@ -1975,7 +1975,7 @@ case "$1" in
                 _sel_valid=0
                 if [ -n "$sel_port" ] && is_allowed_modem_port "$sel_port"; then
                     if [ -x /usr/bin/doanduy-modem-port ]; then
-                        /usr/bin/doanduy-modem-port validate-at "$sel_port" >/dev/null 2>&1 && _sel_valid=1
+                        /usr/bin/doanduy-modem-port validate-at "$sel_port" --allow-standby >/dev/null 2>&1 && _sel_valid=1
                     else
                         _sel_valid=1
                     fi

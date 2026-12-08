@@ -2,12 +2,18 @@
 # Read the per-interface endpoint published by the DoanDuy dialer.
 kind="$1"
 validate_p=""
-if [ "$kind" = "validate-at" ]; then
-    validate_p="${2:-}"
-    iface="${3:-}"
-else
-    iface="${2:-}"
-fi
+iface=""
+allow_standby=0
+shift || true
+for _arg in "$@"; do
+    if [ "$_arg" = "--allow-standby" ]; then
+        allow_standby=1
+    elif [ "$kind" = "validate-at" ] && [ -z "$validate_p" ]; then
+        validate_p="$_arg"
+    elif [ -z "$iface" ]; then
+        iface="$_arg"
+    fi
+done
 _is_wwan_iface() {
     local _if="$1" _p="" _w=""
     [ -n "$_if" ] || return 1
@@ -140,6 +146,46 @@ resolve_pin_parent() {
     return 1
 }
 
+resolve_standby_parent() {
+    local sys_root="${WWAN_SYSFS:-/sys}" _wwan_ifaces="" _if_cnt=0 _p="" _par="" _uniq="" _cnt=0 _meta_slot="" _slot_par=""
+    _wwan_ifaces=$(uci -q show network 2>/dev/null | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
+    for _p in $_wwan_ifaces; do
+        _if_cnt=$((_if_cnt + 1))
+        [ "$_p" = "$iface" ] || return 1
+    done
+    [ "$_if_cnt" -le 1 ] || return 1
+    for _p in "${sys_root}"/class/net/wwan*/device "${sys_root}"/class/net/mhi_hwip*/device "${sys_root}"/class/net/rmnet*/device "${sys_root}"/class/wwan/*/device "${sys_root}"/class/usbmisc/*/device "${sys_root}"/class/GobiQMI/*/device "${sys_root}"/class/mhi_uci/*/device "${sys_root}"/class/mhi/*/device; do
+        [ -e "$_p" ] || continue
+        _par=$(physical_parent_of "$_p" 2>/dev/null || true)
+        [ -n "$_par" ] || continue
+        case " $_uniq " in
+            *" $_par "*) ;;
+            *) _uniq="${_uniq} ${_par}"; _cnt=$((_cnt + 1)) ;;
+        esac
+    done
+    [ "$_cnt" -eq 1 ] || return 1
+    _uniq="${_uniq# }"
+    if [ -n "$device" ] && [ -e "${sys_root}/class/net/${device}/device" ]; then
+        _par=$(physical_parent_of "${sys_root}/class/net/${device}/device" 2>/dev/null || true)
+        [ "$_par" = "$_uniq" ] || return 1
+    fi
+    _meta_slot=$(field META_SLOT)
+    case "$_meta_slot" in
+        usb:*)
+            [ -e "${sys_root}/bus/usb/devices/${_meta_slot#usb:}" ] || return 1
+            _slot_par=$(readlink -f "${sys_root}/bus/usb/devices/${_meta_slot#usb:}" 2>/dev/null || true)
+            [ "$_slot_par" = "$_uniq" ] || return 1
+            ;;
+        pci:*)
+            [ -e "${sys_root}/bus/pci/devices/${_meta_slot#pci:}" ] || return 1
+            _slot_par=$(readlink -f "${sys_root}/bus/pci/devices/${_meta_slot#pci:}" 2>/dev/null || true)
+            [ "$_slot_par" = "$_uniq" ] || return 1
+            ;;
+    esac
+    printf '%s\n' "$_uniq"
+    return 0
+}
+
 if [ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ]; then
     if [ -n "$active" ]; then
         [ "$active" = "$device" ] || exit 1
@@ -147,6 +193,9 @@ if [ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ]; then
         pending=$(printf '%s' "$status_json" | jsonfilter -e '@.pending' 2>/dev/null)
         if [ "$pending" != "true" ] && [ ! -f "/tmp/duydoan5g_dialing_$iface" ]; then
             slot_parent=$(resolve_pin_parent 2>/dev/null || true)
+            if [ -z "$slot_parent" ] && [ "$allow_standby" -eq 1 ]; then
+                slot_parent=$(resolve_standby_parent 2>/dev/null || true)
+            fi
             [ -n "$slot_parent" ] || exit 1
         fi
     else
@@ -155,6 +204,9 @@ if [ -n "$device" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$device" ]; then
     [ -z "$slot_parent" ] && slot_parent=$(physical_parent_of "${WWAN_SYSFS:-/sys}/class/net/${device}/device" 2>/dev/null || true)
 elif [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
     slot_parent=$(resolve_pin_parent 2>/dev/null || true)
+    if [ -z "$slot_parent" ] && [ "$allow_standby" -eq 1 ]; then
+        slot_parent=$(resolve_standby_parent 2>/dev/null || true)
+    fi
     [ -n "$slot_parent" ] || exit 1
 else
     exit 1

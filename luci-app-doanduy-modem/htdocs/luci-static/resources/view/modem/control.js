@@ -51,7 +51,7 @@ return view.extend({
             withTimeout(callSimGetState(), 4500, {}),
             withTimeout(callGetSentinelConfig(), 4500, {}),
             withTimeout(callRemoteStatus(), 4000, { _load_incomplete: true }),
-            withTimeout(callRfStatus(), 2500, {})
+            withTimeout(callRfStatus(), 4500, {})
         ]);
     },
 

@@ -14,6 +14,7 @@ var callGetBandState    = rpc.declare({ object: 'luci.sms-status', method: 'getB
 var callSetCustomBands  = rpc.declare({ object: 'luci.sms-status', method: 'setCustomBands', params: ['rat', 'lte_bands', 'nr_bands'], expect: { } });
 var callSetCard         = rpc.declare({ object: 'luci.sms-status', method: 'setCardMode', params: ['mode', 'iface_name', 'profile_id', 'device'], expect: { } });
 var callRenameInterface = rpc.declare({ object: 'luci.sms-status', method: 'renameInterface', params: ['new_name'], expect: { } });
+var callGetRfStatus     = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
 var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
 var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
 var callSetTTL          = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
@@ -251,20 +252,43 @@ return baseclass.extend({
             }
         }, '🎲 Tạo IMEI');
 
+        var refreshRfStatus = function(btn, idleLabel, onReady, missingMsg) {
+            var liveCard = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
+            if (liveCard) { onReady(liveCard); return; }
+            btn.disabled = true;
+            btn.textContent = '⏳ Đang nhận diện...';
+            callGetRfStatus().then(function(fresh) {
+                btn.disabled = false;
+                btn.textContent = idleLabel;
+                if (fresh && typeof fresh === 'object') {
+                    rfStatus = fresh;
+                    ctx.rfStatus = fresh;
+                    if (fresh.imei && !imeiInput.value) imeiInput.placeholder = 'IMEI hiện tại: ' + fresh.imei;
+                }
+                var cardNow = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
+                if (!cardNow) { alert(missingMsg); return; }
+                onReady(cardNow);
+            }).catch(function() {
+                btn.disabled = false;
+                btn.textContent = idleLabel;
+                alert(missingMsg);
+            });
+        };
+
         var applyImeiBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
             style: 'font-weight: 750; font-size: 12.5px; padding: 6px 16px; border-radius: 6px;',
             click: function() {
                 var im = imeiInput.value.trim();
-                var liveCard = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
                 if (!im.match(/^[0-9]{15}$/)) { alert('IMEI phải đủ 15 chữ số!'); return; }
-                if (!liveCard) { alert('Chưa xác định được danh tính phần cứng (card_id) của Modem hiện tại. Vui lòng tải lại trang trước khi đổi IMEI!'); return; }
-                if (!confirm("Xác nhận đổi IMEI cho card [" + liveCard + "] sang: " + im + "? Modem sẽ khởi động lại sóng.")) return;
-                callChangeIMEI(im, 'auto', liveCard).then(function(r) {
-                    ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã đổi IMEI thành công!']), r && r.success === false ? 'error' : 'info');
-                }).catch(function(err) {
-                    ui.addNotification(null, E('p', ['❌ Lỗi đổi IMEI: ' + err]), 'error');
-                });
+                refreshRfStatus(applyImeiBtn, '📲 Đổi IMEI', function(liveCard) {
+                    if (!confirm("Xác nhận đổi IMEI cho card [" + liveCard + "] sang: " + im + "? Modem sẽ khởi động lại sóng.")) return;
+                    callChangeIMEI(im, 'auto', liveCard).then(function(r) {
+                        ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã đổi IMEI thành công!']), r && r.success === false ? 'error' : 'info');
+                    }).catch(function(err) {
+                        ui.addNotification(null, E('p', ['❌ Lỗi đổi IMEI: ' + err]), 'error');
+                    });
+                }, 'Chưa xác định được danh tính phần cứng (card_id) của Modem hiện tại. Vui lòng kiểm tra cổng AT Modem và tải lại trang trước khi đổi IMEI!');
             }
         }, '📲 Đổi IMEI');
 
@@ -272,11 +296,6 @@ return baseclass.extend({
             class: 'btn cbi-button',
             style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; cursor: pointer;',
             click: function() {
-                var orig = (rfStatus && rfStatus.original_imei) ? rfStatus.original_imei : '';
-                var liveCard = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
-                var legacyUnbound = Boolean(rfStatus && rfStatus.legacy_unbound && rfStatus.legacy_original_imei);
-                var legacyIm = (rfStatus && rfStatus.legacy_original_imei) ? rfStatus.legacy_original_imei : '';
-
                 var runRestore = function(expCard, cCard, cImei) {
                     callRestoreIMEI(expCard || '', cCard || '', cImei || '').then(function(r) {
                         if (r && r.success === false && r.code === 'legacy_backup_unverified' && r.card_id && r.legacy_original_imei && !cCard) {
@@ -293,22 +312,23 @@ return baseclass.extend({
                     });
                 };
 
-                if (!liveCard) {
-                    alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng tải lại trang trước khi khôi phục IMEI gốc!');
-                    return;
-                }
+                refreshRfStatus(restoreImeiBtn, '🔄 Khôi Phục IMEI Gốc', function(liveCard) {
+                    var orig = (rfStatus && rfStatus.original_imei) ? rfStatus.original_imei : '';
+                    var legacyUnbound = Boolean(rfStatus && rfStatus.legacy_unbound && rfStatus.legacy_original_imei);
+                    var legacyIm = (rfStatus && rfStatus.legacy_original_imei) ? rfStatus.legacy_original_imei : '';
 
-                if (legacyUnbound && liveCard && legacyIm) {
-                    var legMsg = 'Phát hiện bản sao lưu IMEI cũ (' + legacyIm + ') chưa gắn danh tính card.\n\n' +
-                        'Xác nhận IMEI gốc này thuộc ĐÚNG card hiện tại (' + liveCard + ') để khôi phục và chuyển sang định dạng gắn thẻ?';
-                    if (!confirm(legMsg)) return;
-                    runRestore(liveCard, liveCard, legacyIm);
-                    return;
-                }
+                    if (legacyUnbound && liveCard && legacyIm) {
+                        var legMsg = 'Phát hiện bản sao lưu IMEI cũ (' + legacyIm + ') chưa gắn danh tính card.\n\n' +
+                            'Xác nhận IMEI gốc này thuộc ĐÚNG card hiện tại (' + liveCard + ') để khôi phục và chuyển sang định dạng gắn thẻ?';
+                        if (!confirm(legMsg)) return;
+                        runRestore(liveCard, liveCard, legacyIm);
+                        return;
+                    }
 
-                var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ') cho card ' + liveCard + '?') : ('Khôi phục lại IMEI gốc đã sao lưu cho card ' + liveCard + '?');
-                if (!confirm(msg)) return;
-                runRestore(liveCard, '', '');
+                    var msg = orig ? ('Khôi phục lại IMEI gốc (' + orig + ') cho card ' + liveCard + '?') : ('Khôi phục lại IMEI gốc đã sao lưu cho card ' + liveCard + '?');
+                    if (!confirm(msg)) return;
+                    runRestore(liveCard, '', '');
+                }, 'Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng kiểm tra cổng AT Modem và tải lại trang trước khi khôi phục IMEI gốc!');
             }
         }, '🔄 Khôi Phục IMEI Gốc');
 

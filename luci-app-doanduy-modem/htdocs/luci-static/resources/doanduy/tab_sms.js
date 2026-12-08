@@ -16,6 +16,7 @@ var callSimSavePackage   = rpc.declare({ object: 'doanduy.sim', method: 'savePac
 var callSimSetAutoRoll   = rpc.declare({ object: 'doanduy.sim', method: 'setAutoRoll', params: ['enabled'], expect: { } });
 var callSimRollNextTime  = rpc.declare({ object: 'doanduy.sim', method: 'rollNextTime', expect: { } });
 var callSimTestSendNow   = rpc.declare({ object: 'doanduy.sim', method: 'testSendNow', params: ['force_override', 'roll_after', 'expected_package', 'expected_dest', 'expected_rev', 'expected_iccid'], expect: { } });
+var callGetRfStatus      = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
 var callChangeIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
 
 function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
@@ -882,17 +883,42 @@ return baseclass.extend({
                     alert('Số IMEI phải gồm đúng 15 chữ số!');
                     return;
                 }
-                if (!liveCard) {
-                    alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng tải lại trang trước khi đổi IMEI!');
+                var submitVipImei = function(cardId) {
+                    saveVipImeiBtn.disabled = true;
+                    saveVipImeiBtn.textContent = '⏳ Đang lưu...';
+                    callChangeIMEI(im, 'auto', cardId).then(function(res) {
+                        saveVipImeiBtn.disabled = false;
+                        saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
+                        ui.addNotification(null, E('p', [(res && res.success ? '✅ ' : '❌ ') + ((res && res.message) || 'Đã cập nhật số IMEI thiết bị!')]), (res && res.success) ? 'info' : 'error');
+                    }).catch(function(err) {
+                        saveVipImeiBtn.disabled = false;
+                        saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
+                        alert('Lỗi: ' + err);
+                    });
+                };
+                if (liveCard) {
+                    submitVipImei(liveCard);
                     return;
                 }
-                saveVipImeiBtn.textContent = '⏳ Đang lưu...';
-                callChangeIMEI(im, 'auto', liveCard).then(function(res) {
+                saveVipImeiBtn.disabled = true;
+                saveVipImeiBtn.textContent = '⏳ Đang nhận diện...';
+                callGetRfStatus().then(function(fresh) {
+                    saveVipImeiBtn.disabled = false;
                     saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                    ui.addNotification(null, E('p', [(res && res.success ? '✅ ' : '❌ ') + ((res && res.message) || 'Đã cập nhật số IMEI thiết bị!')]), (res && res.success) ? 'info' : 'error');
-                }).catch(function(err) {
+                    if (fresh && typeof fresh === 'object') {
+                        rfStatus = fresh;
+                        ctx.rfStatus = fresh;
+                    }
+                    var cardNow = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
+                    if (!cardNow) {
+                        alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng kiểm tra cổng AT và tải lại trang trước khi đổi IMEI!');
+                        return;
+                    }
+                    submitVipImei(cardNow);
+                }).catch(function() {
+                    saveVipImeiBtn.disabled = false;
                     saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                    alert('Lỗi: ' + err);
+                    alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng kiểm tra cổng AT và tải lại trang trước khi đổi IMEI!');
                 });
             }
         }, '💾 Lưu Số IMEI');
