@@ -460,4 +460,17 @@ grep -q '"master_ip": "192.168.2.1"' "$CACHE_FILE"
 grep -q '"peer_count": 0' "$CACHE_FILE"
 grep -q '"peers": \[\]' "$CACHE_FILE"
 
+# Case 8: RPCD run_bg avoids broken nixio wfd:fcntl, _fail_op_launch updates last_op, UI/auto_mesh surface r1_lan_tunnel & disconnected node
+! grep -q 'fcntl(' "$mesh_rpcd"
+grep -q 'msg ~= "OK"' "$mesh_rpcd"
+grep -q '_lastf="/tmp/doanduy_mesh_last_op.json"' "$mesh_rpcd"
+grep -q '"r1_lan_tunnel_active":' "$auto_mesh"
+grep -q 'mesh_uplink_allow_gw.proto=all' "$auto_mesh"
+grep -q 'mesh_uplink_allow_lan_mgmt' "$auto_mesh"
+grep -q 'cgi-bin/mesh_probe?nonce=' "$auto_mesh"
+grep -q 'doanduy_mesh_wps_searching' "$auto_mesh"
+grep -q 'doanduy_mesh_led_orig' "$auto_mesh"
+grep -q 'r1_lan_tunnel_active' "$mesh_js"
+grep -q 'Chờ kết nối lại Router Chính' "$mesh_js"
+
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, and cross-mesh checks."

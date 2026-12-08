@@ -48,8 +48,6 @@ if pid == 0 then
 	local p2 = n.fork()
 	if not p2 then wfd:write("ERR"); wfd:close(); os.exit(1) end
 	if p2 == 0 then
-		local ok_clo = pcall(function() return assert(wfd:fcntl("setfd", (n.constant and n.constant.FD_CLOEXEC) or 1)) end)
-		if not ok_clo then pcall(function() wfd:write("ERR"); wfd:close() end); os.exit(1) end
 		local keep_fd = (pcall(function() return wfd:fileno() end) and wfd:fileno()) or -1
 		local dn = n.open("/dev/null", "r+")
 		if not dn then pcall(function() wfd:write("ERR"); wfd:close() end); os.exit(1) end
@@ -73,8 +71,8 @@ if pid == 0 then
 			end
 		end
 		dn:close()
+		pcall(function() wfd:write("OK"); wfd:close() end)
 		n.execp(bin, unpack(args))
-		pcall(function() wfd:write("ERR"); wfd:close() end)
 		os.exit(127)
 	end
 	wfd:close()
@@ -84,7 +82,7 @@ wfd:close()
 local wp, wst, wcode = n.waitpid(pid)
 local msg = rfd:read(16) or ""
 rfd:close()
-if not wp or (wst == "exited" and wcode ~= 0) or (wst ~= "exited") or msg ~= "" then os.exit(1) end
+if not wp or (wst == "exited" and wcode ~= 0) or (wst ~= "exited") or msg ~= "OK" then os.exit(1) end
 os.exit(0)
 LUA_SPAWN_BG
 		local _lrc=$?
@@ -494,11 +492,18 @@ LUASETCFG
 					return 0
 				}
 				_fail_op_launch() {
-					local _om="$1" _msg="$2" _opf="/tmp/doanduy_mesh_op_${op_id}.json" _tmpf=""
+					local _om="$1" _msg="$2" _opf="/tmp/doanduy_mesh_op_${op_id}.json" _lastf="/tmp/doanduy_mesh_last_op.json" _tmpf="" _ltmp=""
 					_tmpf=$(umask 077 && mktemp /tmp/.doanduy_mesh_op.tmp.XXXXXX 2>/dev/null || true)
 					if [ -n "$_tmpf" ] && [ -f "$_tmpf" ] && [ ! -L "$_tmpf" ] && [ ! -L "$_opf" ]; then
 						if printf '{"op_id":"%s","mode":"%s","pending":false,"done":true,"success":false,"busy":false,"applied_ip":"","message":"%s"}\n' "$op_id" "$_om" "$_msg" > "$_tmpf" 2>/dev/null && chmod 600 "$_tmpf" 2>/dev/null; then
-							mv -f "$_tmpf" "$_opf" 2>/dev/null || rm -f "$_tmpf" 2>/dev/null || true
+							if mv -f "$_tmpf" "$_opf" 2>/dev/null && [ ! -L "$_lastf" ] && [ ! -d "$_lastf" ]; then
+								_ltmp=$(umask 077 && mktemp /tmp/.doanduy_mesh_last.tmp.XXXXXX 2>/dev/null || true)
+								if [ -n "$_ltmp" ] && [ -f "$_ltmp" ] && [ ! -L "$_ltmp" ] && cp -f "$_opf" "$_ltmp" 2>/dev/null && chmod 600 "$_ltmp" 2>/dev/null && [ ! -L "$_lastf" ]; then
+									mv -f "$_ltmp" "$_lastf" 2>/dev/null || rm -f "$_ltmp" 2>/dev/null || true
+								else
+									rm -f "$_ltmp" 2>/dev/null || true
+								fi
+							fi
 						else
 							rm -f "$_tmpf" 2>/dev/null || true
 						fi

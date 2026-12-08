@@ -265,6 +265,14 @@ return baseclass.extend({
 
         var treeStage = E('div', { class: 'dd-tree-stage' }, '');
 
+        var r1TunnelBanner = E('div', {
+            style: 'display: none; margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: #eff6ff; border: 1px solid #93c5fd; color: #1e40af; font-size: 12.5px; font-weight: 700;'
+        }, '🔵 Router đang bật r1_lan_tunnel (L2 Bridge 172.31.252.x) nên nút Bật/Tắt/Đổi vai trò Auto-Mesh & nút WPS tạm khóa. Hãy tắt r1_lan_tunnel nếu muốn chuyển về Auto-Mesh chuẩn, hoặc kiểm tra khóa DOANDUY_MESH nếu backhaul đang mất kết nối.');
+
+        var opErrorBanner = E('div', {
+            style: 'display: none; margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: #fef2f2; border: 1px solid #fca5a5; color: #b91c1c; font-size: 12.5px; font-weight: 700;'
+        }, '');
+
         // --- Wi-Fi Mesh Sync / Custom Override Card ---
         var wifiSummaryEl = E('div', {
             style: 'display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: #334155;'
@@ -783,6 +791,8 @@ return baseclass.extend({
             var isOff = (action === 'unmesh' || action === 'off' || action === 'standalone');
             var isOn = !isOff;
             pendingOpId = null;
+            opErrorBanner.style.display = 'none';
+            opErrorBanner.textContent = '';
             btnOn.disabled = true;
             btnOff.disabled = true;
             btnApplyRole.disabled = true;
@@ -794,6 +804,13 @@ return baseclass.extend({
                 btnOn.disabled = false;
                 btnOff.disabled = false;
                 btnApplyRole.disabled = false;
+            }
+
+            function showOpError(msg) {
+                var txt = msg || 'Thao tác Mesh thất bại';
+                opErrorBanner.textContent = '❌ ' + txt;
+                opErrorBanner.style.display = 'block';
+                ui.addNotification(null, E('p', ['❌ ' + txt]), 'error');
             }
 
             function pollOpCompletion(opId, triesLeft) {
@@ -811,7 +828,7 @@ return baseclass.extend({
                             }
                             renderState(st);
                         } else {
-                            ui.addNotification(null, E('p', ['❌ ' + (op.message || 'Lệnh đổi chế độ Mesh không thực thi được (đang bận hoặc lỗi khóa)')]), 'error');
+                            showOpError(op.message || 'Lệnh đổi chế độ Mesh không thực thi được (đang bận hoặc lỗi khóa)');
                             renderState(st);
                         }
                         return;
@@ -848,7 +865,7 @@ return baseclass.extend({
             callMeshSetMode(action, '192.168.1.10').then(function(res) {
                 if (res && res.success === false) {
                     finish();
-                    ui.addNotification(null, E('p', ['❌ ' + (res.message || 'Thao tác Mesh thất bại')]), 'error');
+                    showOpError(res.message || 'Thao tác Mesh thất bại');
                     refreshMesh();
                     return;
                 }
@@ -865,7 +882,7 @@ return baseclass.extend({
                 refreshMesh();
             }).catch(function(err) {
                 finish();
-                ui.addNotification(null, E('p', ['❌ ' + err]), 'error');
+                showOpError(err);
                 refreshMesh();
             });
         }
@@ -883,10 +900,12 @@ return baseclass.extend({
             var role        = st.role || 'searching_node';
             var isSearching = !!st.searching;
             var isAutoIdle  = !!st.auto_idle;
+            var isR1Tunnel  = !!st.r1_lan_tunnel_active;
             var remSec      = Number(st.search_remaining) || 0;
             var remTxt      = remSec > 0 ? (' (' + Math.floor(remSec / 60) + 'p' + (remSec % 60 < 10 ? '0' : '') + (remSec % 60) + 's)') : '';
-            var isEnabled   = !!st.enabled && !isAutoIdle && role !== 'standalone';
+            var isEnabled   = (!!st.enabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
 
+            r1TunnelBanner.style.display = isR1Tunnel ? 'block' : 'none';
             btnOn.style.opacity  = isEnabled ? '1' : '0.88';
             btnOff.style.opacity = (!isEnabled) ? '0.6' : '1';
 
@@ -902,6 +921,10 @@ return baseclass.extend({
                 statusPill.textContent = '🟢 Đã kết nối Router Chính';
                 statusPill.style.background = '#dcfce7';
                 statusPill.style.color = '#15803d';
+            } else if (isR1Tunnel) {
+                statusPill.textContent = '🔵 Đang chạy L2 Tunnel (r1_lan_tunnel)';
+                statusPill.style.background = '#e0e7ff';
+                statusPill.style.color = '#3730a3';
             } else if (isAutoIdle) {
                 statusPill.textContent = '⚪ Tự tắt sau 10p (Không có Mesh • Tự bật khi reboot)';
                 statusPill.style.background = '#f1f5f9';
@@ -914,6 +937,10 @@ return baseclass.extend({
                 statusPill.textContent = '📡 Đang tìm Router Chính...' + remTxt;
                 statusPill.style.background = '#dbeafe';
                 statusPill.style.color = '#1d4ed8';
+            } else if (role === 'node') {
+                statusPill.textContent = '🟡 Chờ kết nối lại Router Chính';
+                statusPill.style.background = '#fef3c7';
+                statusPill.style.color = '#b45309';
             } else {
                 statusPill.textContent = '⚪ Đã tắt';
                 statusPill.style.background = '#f1f5f9';
@@ -1017,6 +1044,19 @@ return baseclass.extend({
                 });
             });
 
+            if (role === 'node' && sortedPeers.length === 0 && currentIp !== masterIp) {
+                childrenMap[masterIp] = childrenMap[masterIp] || [];
+                childrenMap[masterIp].push({
+                    isPrimary: false,
+                    isSearching: false,
+                    isActive: false,
+                    roleText: 'ROUTER PHỤ',
+                    model: st.board_model || 'Router Phụ',
+                    ip: currentIp,
+                    signal: isR1Tunnel ? 'L2 Tunnel (chưa thông)' : 'Chờ kết nối'
+                });
+            }
+
             var rootNode = {
                 isPrimary: true,
                 isSearching: isSearching && peers.length === 0,
@@ -1058,6 +1098,8 @@ return baseclass.extend({
                         btnOff
                     ])
                 ]),
+                r1TunnelBanner,
+                opErrorBanner,
                 treeStage,
                 wifiCard,
                 advCard
