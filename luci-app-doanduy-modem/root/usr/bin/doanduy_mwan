@@ -2948,7 +2948,16 @@ _ip_route_fold_lines() {
     {
         flush_cur()
         line = $0
-        sub(/^[ \t]*unicast[ \t]+/, "", line)
+        sub(/^[ \t]*(unicast|1)[ \t]+/, "", line)
+        sub(/^[ \t]*2[ \t]+/, "local ", line)
+        sub(/^[ \t]*3[ \t]+/, "broadcast ", line)
+        sub(/^[ \t]*4[ \t]+/, "anycast ", line)
+        sub(/^[ \t]*5[ \t]+/, "multicast ", line)
+        sub(/^[ \t]*6[ \t]+/, "blackhole ", line)
+        sub(/^[ \t]*7[ \t]+/, "unreachable ", line)
+        sub(/^[ \t]*8[ \t]+/, "prohibit ", line)
+        sub(/^[ \t]*9[ \t]+/, "throw ", line)
+        sub(/^[ \t]*10[ \t]+/, "nat ", line)
         if (allmode == "1") {
             n = split(line, a, /[ \t]+/)
             tt = ""
@@ -3027,6 +3036,16 @@ route_line_extract_key() {
     # Canonical identity key for collision & presence checks including metric AND prefsrc (src)
     awk -v line="$1" '
     BEGIN {
+        sub(/^[ \t]*(unicast|1)[ \t]+/, "", line)
+        sub(/^[ \t]*2[ \t]+/, "local ", line)
+        sub(/^[ \t]*3[ \t]+/, "broadcast ", line)
+        sub(/^[ \t]*4[ \t]+/, "anycast ", line)
+        sub(/^[ \t]*5[ \t]+/, "multicast ", line)
+        sub(/^[ \t]*6[ \t]+/, "blackhole ", line)
+        sub(/^[ \t]*7[ \t]+/, "unreachable ", line)
+        sub(/^[ \t]*8[ \t]+/, "prohibit ", line)
+        sub(/^[ \t]*9[ \t]+/, "throw ", line)
+        sub(/^[ \t]*10[ \t]+/, "nat ", line)
         n = split(line, a, /[ \t]+/)
         if (n < 1) exit 0
         dev = ""; via = "0.0.0.0"; scp = "global"; met = "0"; psrc = ""
@@ -3068,7 +3087,7 @@ route_line_match_key() {
         n = split(line, a, /[ \t]+/)
         if (n < 1) exit 0
         dst = a[1]
-        if (dst ~ /^(unicast|local|broadcast|throw|unreachable|prohibit|blackhole|nat)$/ && n >= 2) {
+        if (dst ~ /^(unicast|local|broadcast|anycast|multicast|throw|unreachable|prohibit|blackhole|nat|1|2|3|4|5|6|7|8|9|10)$/ && n >= 2) {
             dst = a[2]
         }
         if (dst == "default") dst = "0.0.0.0/0"

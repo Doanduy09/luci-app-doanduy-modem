@@ -282,4 +282,32 @@ purge_fw4_flowtable "missing_state_heal"
 grep -q 'fw4_flowtable_purged ok=1 reason=missing_state_heal' "$LOG_FILE"
 unset -f fw4
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, and fw4.state self-heal."
+# Step G: Verify `ip -d -N` numeric RTN route prefixes (1=unicast, 7=unreachable) normalize cleanly across fold & verify helpers!
+ip() {
+    case "$*" in
+        *"route show table 202"*)
+            printf '1 default via 11.102.201.1 dev eth2 proto 199 scope 0 src 11.102.201.214 \n'
+            printf '7 default proto 199 scope 0 metric 9999 \n'
+            printf '1 11.102.201.0/24 dev eth2 proto 199 scope 253 src 11.102.201.214 \n'
+            return 0
+            ;;
+        *"route show table 115"*)
+            printf '7 default proto 199 scope 0 \n'
+            printf '1 192.168.2.0/24 dev br-lan proto 199 scope 253 src 192.168.2.1 \n'
+            return 0
+            ;;
+    esac
+    return 1
+}
+_live_202=$(_ip_route_dump_table 202)
+verify_owned_route_present 202 "wan_net|11.102.201.0/24|eth2|11.102.201.214" "$_live_202"
+verify_owned_route_present 202 "default|eth2|11.102.201.214|11.102.201.1|0" "$_live_202"
+verify_owned_route_present 202 "unreach|9999" "$_live_202"
+_live_115=$(_ip_route_dump_table 115)
+verify_owned_route_present 115 "lan|192.168.2.0/24|br-lan|192.168.2.1" "$_live_115"
+verify_owned_route_present 115 "unreach|0" "$_live_115"
+[ "$(route_line_extract_key '1 default via 10.0.0.1 dev eth1 proto 199 src 10.0.0.2')" = "default|eth1|10.0.0.1|0|10.0.0.2" ]
+[ "$(route_line_extract_key '7 default proto 199 metric 9999')" = "unreach:9999" ]
+unset -f ip
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, and ip -d -N RTN normalization."
