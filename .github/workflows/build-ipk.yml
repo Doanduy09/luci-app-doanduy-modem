@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   feed-check:
@@ -434,4 +435,45 @@ jobs:
           fi
           gh release create "$TAG_NAME" "$IPK_FILE" "$APK_FILE" sha256sums.txt \
             --target "$SOURCE_SHA" --title "LuCI App DoanDuy Modem $TAG_NAME (Dual .ipk + .apk)" --notes "$NOTES"
+
+      - name: Purge Obsolete Workflow Runs & Artifacts (Giữ 1 bản build mới nhất)
+        if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CUR_RUN_ID: ${{ github.run_id }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, subprocess
+
+          repo = os.environ.get("REPO", "")
+          cur_id = int(os.environ.get("CUR_RUN_ID", "0"))
+          if not repo:
+              raise SystemExit(0)
+
+          def ghj(args):
+              out = subprocess.check_output(["gh", *args], text=True)
+              return json.loads(out) if out.strip() else []
+
+          runs = ghj(["run", "list", "--repo", repo, "--limit", "100", "--json", "databaseId,status"])
+          active_ids = {int(r["databaseId"]) for r in runs if r.get("status") != "completed"}
+          if cur_id > 0:
+              active_ids.add(cur_id)
+
+          art_raw = subprocess.check_output(["gh", "api", f"repos/{repo}/actions/artifacts?per_page=100", "--paginate"], text=True).strip()
+          dec, idx = json.JSONDecoder(), 0
+          while idx < len(art_raw):
+              obj, idx = dec.raw_decode(art_raw, idx)
+              for a in obj.get("artifacts", []):
+                  wr = int((a.get("workflow_run") or {}).get("id") or 0)
+                  if wr > 0 and wr not in active_ids:
+                      subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/artifacts/{a['id']}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              while idx < len(art_raw) and art_raw[idx].isspace():
+                  idx += 1
+
+          for r in runs:
+              rid = int(r["databaseId"])
+              if rid != cur_id and r.get("status") == "completed":
+                  subprocess.run(["gh", "run", "delete", str(rid), "--repo", repo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+          PYEOF
 # [/VERIFIED-GOLDEN]

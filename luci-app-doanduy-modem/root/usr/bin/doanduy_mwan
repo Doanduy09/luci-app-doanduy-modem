@@ -1296,6 +1296,11 @@ compute_mwan_offload_target() {
         TARGET_FLOW_REASON="custom_ttl"
         return 0
     fi
+    if { [ -x /etc/init.d/xray_tproxy ] && /etc/init.d/xray_tproxy enabled 2>/dev/null; } || \
+       { [ -x /etc/init.d/mihomo ] && /etc/init.d/mihomo enabled 2>/dev/null; }; then
+        TARGET_FLOW_REASON="tproxy_service"
+        return 0
+    fi
     if [ -d /sys/kernel/debug/ecm ] || [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || \
        [ -d /sys/module/mt_wifi ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/kernel/debug/hnat ]; then
         TARGET_FLOW_REASON="vendor_fastpath"
@@ -3853,11 +3858,11 @@ EOF_DL
     pdir="${RUN_DIR}/probe_${idx}"
     [ -d "$pdir" ] || mkdir -p "$pdir"
 
-    # Explicit host!/if! curl prefix avoids Linux kernel request_module("netdev-<ip>") modprobe storm!
-    if [ "$bind_if" = "$ip4" ]; then
+    # Prefer explicit if!<dev> (SO_BINDTODEVICE) when dev egress resolves cleanly so local TProxy (fwmark 1 -> lo) cannot hijack WAN probes!
+    if [ "$bind_if" = "$ip4" ] && ! ip route get 8.8.8.8 oif "$dev" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
         curl_if="host!${bind_if}"
     else
-        curl_if="if!${bind_if}"
+        curl_if="if!${dev}"
     fi
 
     # Cache ping_if per (dev|ip4|bind_if) to avoid 2x ip-route-get forks every 3s; re-verify route on probe failure!
@@ -4056,10 +4061,10 @@ check_duplicate_public_ips() {
             else
                 ip route get 1.1.1.1 from "$ip4" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)" && route_ok=1
             fi
-            if is_ipv4 "$bind_if"; then
-                curl_if="host!${bind_if}"
+            if [ "${dup_local:-0}" -gt 1 ] || ip route get 1.1.1.1 oif "$dev" 2>/dev/null | grep -Eq "dev ${dev}([[:space:]]|$)"; then
+                curl_if="if!${dev}"
             else
-                curl_if="if!${bind_if}"
+                curl_if="host!${bind_if}"
             fi
             # Mesh/Loop Self-ID check against RFC1918 gateway
             if [ -n "$SELF_ID" ] && [ "$gw4" != "0.0.0.0" ]; then
@@ -4847,6 +4852,8 @@ EOF_WL6
             echo "        iifname != @lan_devs return"
             echo "        oifname != @wan_devs return"
             echo "        meta mark ${PASSWALL_MARK} return"
+            echo "        meta mark 0x00000001 return"
+            echo "        meta mark & 0x00ffffff == 0x00000001 return"
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
             echo "        ip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited"
             echo "    }"
@@ -5355,6 +5362,8 @@ EOF_S2R
         echo "        type filter hook prerouting priority mangle + 5; policy accept;"
         echo "        iifname != @lan_devs return"
         echo "        meta mark ${PASSWALL_MARK} return"
+        echo "        meta mark 0x00000001 return"
+        echo "        meta mark & 0x00ffffff == 0x00000001 return"
         echo "        meta mark & 0x00ff0000 == 0x00080000 return"
         echo "        ip daddr @wg_endpoints return"
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
@@ -5396,6 +5405,8 @@ EOF_PINS
         echo "    chain mwan_output {"
         echo "        type route hook output priority mangle + 5; policy accept;"
         echo "        meta mark ${PASSWALL_MARK} return"
+        echo "        meta mark 0x00000001 return"
+        echo "        meta mark & 0x00ffffff == 0x00000001 return"
         echo "        meta mark & 0x00ff0000 == 0x00080000 return"
         echo "        ip daddr @wg_endpoints return"
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do

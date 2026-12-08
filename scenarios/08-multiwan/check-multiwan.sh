@@ -310,4 +310,29 @@ verify_owned_route_present 115 "unreach|0" "$_live_115"
 [ "$(route_line_extract_key '7 default proto 199 metric 9999')" = "unreach:9999" ]
 unset -f ip
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, and ip -d -N RTN normalization."
+# Step H: Verify TProxy fwmark 0x00000001 exemption in mwan_prerouting/mwan_output/doanduy_mwan6 and SO_BINDTODEVICE if!<dev> probe selection
+curl() {
+    printf '%s\n' "$*" > "$RUN_DIR/curl_args.log"
+    printf '204'
+    return 0
+}
+ping() { return 1; }
+ip() {
+    case "$*" in
+        *"route get 8.8.8.8 oif lo"*) printf '8.8.8.8 dev lo src 10.0.0.2\n'; return 0 ;;
+        *"route get 8.8.8.8 from 10.0.0.2"*) printf '8.8.8.8 via 10.0.0.1 dev lo src 10.0.0.2\n'; return 0 ;;
+    esac
+    return 0
+}
+rm -f "$RUN_DIR/curl_args.log" "$RUN_DIR/pres_h"
+mkdir -p "$RUN_DIR/probe_1"
+WAN_LIST="1|wan|lo|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5101|5201|1|1"
+probe_one_wan "1" "lo" "10.0.0.2" "1" "$RUN_DIR/pres_h" "100"
+grep -q -- '--interface if!lo' "$RUN_DIR/curl_args.log"
+! grep -q -- 'host!10.0.0.2' "$RUN_DIR/curl_args.log"
+unset -f curl ping ip
+grep -q 'meta mark 0x00000001 return' "$fixture/mwan_lib.sh"
+grep -q 'meta mark & 0x00ffffff == 0x00000001 return' "$fixture/mwan_lib.sh"
+grep -q 'tproxy_service' "$fixture/mwan_lib.sh"
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, and TProxy SO_BINDTODEVICE/fwmark-1 safety."
