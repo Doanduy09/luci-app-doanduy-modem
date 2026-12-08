@@ -60,7 +60,17 @@ if not pcall(require, "nixio") then
     return {
       gettimeofday = function() return os.time(), 0 end,
       open_flags = function() return 0 end,
-      open = function() return nil end,
+      open = function(path)
+        if not path or path == "" then return nil end
+        local q = "'" .. tostring(path):gsub("'", "'\\''") .. "'"
+        return {
+          sync = function()
+            local rc = os.execute("python3 -c \"import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)\" " .. q .. " >/dev/null 2>&1 || sync >/dev/null 2>&1")
+            return (rc == 0 or rc == true)
+          end,
+          close = function() end,
+        }
+      end,
       poll_flags = function() return 0 end,
       poll = function() return 0 end,
       socket = function() return nil end,
@@ -85,9 +95,9 @@ os.remove(tmp .. "/devices.json")
 local reg, err = store.load_registry(cfg, {}, false)
 assert(err == nil and not reg._corrupt, "expected clean seed on ENOENT")
 reg.controllers[#reg.controllers + 1] = { id = "s06_room2", kind = "tuya_ir", name = "S06 Room 2", ip = "192.168.1.131" }
-store.set_entity_key("s06_room2", "0123456789abcdef")
+assert(store.set_entity_key("s06_room2", "0123456789abcdef"))
 reg.devices[#reg.devices + 1] = { id = "ir_tv_2", driver = "tuya_ir_remote", type = "tv", controller_id = "s06_room2", name = "TV Room 2" }
-store.save_registry(reg)
+assert(store.save_registry(reg))
 
 -- 3. remove_controller refuses while device references s06_room2, and keeps key
 local r_ref = drivers.remove_controller({ id = "s06_room2" }, reg)
