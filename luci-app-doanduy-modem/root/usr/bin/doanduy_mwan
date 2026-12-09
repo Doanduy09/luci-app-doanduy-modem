@@ -5242,19 +5242,21 @@ emit_balanced_rule_expr() {
 }
 
 emit_hybrid_split_expr() {
-    local want_web="${1:-0}" pw_bdev="" dir_wt=0 pw_wt=0 h_slot=0 h_vmap="" h_c=0 dir_best_rtt=999
+    local want_web="${1:-0}" pw_bdev="" dir_wt=0 pw_wt=0 h_slot=0 h_vmap="" h_c=0 dir_best_rtt=999 pw_best_rtt=999
     [ -r "${RUN_DIR}/pw_bind_dev" ] && pw_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
     [ -f "$RUN_DIR/bal_list" ] || return 0
     while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
         [ -z "$uidx" ] && continue
         is_uint "$uwt" || uwt=1
+        local _ri="${urtt%%.*}"
         if [ -n "$pw_bdev" ] && [ "$udev" = "$pw_bdev" ]; then
             pw_wt=$((pw_wt + uwt))
+            is_uint "$_ri" && [ "$_ri" -gt 0 ] && [ "$_ri" -lt "$pw_best_rtt" ] && pw_best_rtt="$_ri"
         elif [ -f "$RUN_DIR/wan_${uidx}.tunnel_only" ]; then
             pw_wt=$((pw_wt + uwt))
+            is_uint "$_ri" && [ "$_ri" -gt 0 ] && [ "$_ri" -lt "$pw_best_rtt" ] && pw_best_rtt="$_ri"
         else
             dir_wt=$((dir_wt + uwt))
-            local _ri="${urtt%%.*}"
             is_uint "$_ri" && [ "$_ri" -gt 0 ] && [ "$_ri" -lt "$dir_best_rtt" ] && dir_best_rtt="$_ri"
         fi
     done < "$RUN_DIR/bal_list"
@@ -5266,8 +5268,8 @@ emit_hybrid_split_expr() {
         [ "${_pw_ms:-0}" = "0" ] && _pw_alive=0
     fi
 
-    if [ "$want_web" = "1" ] && [ "$_pw_alive" = "1" ] && [ "$dir_best_rtt" -gt 110 ]; then
-        # Direct non-PassWall WAN has high RTT (>110ms): favor fast PassWall tunnel 3:1 for instant Web TTFB
+    if [ "$want_web" = "1" ] && [ "$_pw_alive" = "1" ] && [ "$dir_best_rtt" -gt 160 ] && [ "$dir_best_rtt" -gt $((pw_best_rtt + 40)) ]; then
+        # Direct non-PassWall WAN is seriously degraded (>160ms & >40ms slower than PassWall): favor PassWall 3:1
         dir_wt=1
         pw_wt=3
     elif [ "$want_web" = "1" ] && [ "$_pw_alive" = "0" ]; then
@@ -6707,6 +6709,7 @@ daemon_init_step() {
     fi
     SETUP_PHASE="discovering_wans"
     init_self_id
+    [ -x /usr/lib/doanduy_passwall_sync.sh ] && [ -r /etc/config/doanduy_pw_mode ] && /bin/sh /usr/lib/doanduy_passwall_sync.sh flags >/dev/null 2>&1 || true
     prepare_mwan_system_state
     wake_idle_wan_ifaces
     auto_attach_orphan_uplinks
