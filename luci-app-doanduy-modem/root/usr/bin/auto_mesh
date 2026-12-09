@@ -3896,7 +3896,8 @@ _mesh_resolve_adshield_confdirs() {
 # Tắt/mở dịch vụ tối ưu theo vai trò Router Phụ (L2 Bridge / L3 Mesh) và tự khôi phục 100% khi về Router Chính/Standalone
 sync_node_services() {
 	local mode="${1:-l3_node}" s ad_cur gw key val restore_err=0 want_adshield=0
-	local pause_svcs="odhcpd sqm passwall passwall2 doanduy_mwan"
+	local pause_svcs="odhcpd sqm passwall passwall2"
+	[ "$mode" = "l2_node" ] && pause_svcs="odhcpd sqm passwall passwall2 doanduy_mwan"
 	local snap_svcs="dnsmasq odhcpd sqm passwall passwall2 smart_modem_watchdog doanduy_mwan"
 
 	if [ "$mode" = "l2_node" ] || [ "$mode" = "l3_node" ]; then
@@ -8193,7 +8194,9 @@ reconcile_once() {
 		[ "$(uci -q get network.lan.ipaddr)" != "192.168.1.1" ] && flush_brlan_master_subnet
 		up_gw=$(get_upstream_gateway)
 		local up_ok=0 up_dev up_st_up up_st_ip
-		if ping -c 2 -W 1 "$up_gw" >/dev/null 2>&1; then
+		up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+		[ -n "$up_dev" ] || up_dev=$(get_mesh_sta_ifname 2>/dev/null || true)
+		if ping -c 2 -W 1 ${up_dev:+-I "$up_dev"} "$up_gw" >/dev/null 2>&1; then
 			up_ok=1
 		else
 			up_st_up=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)
@@ -8201,13 +8204,13 @@ reconcile_once() {
 			if [ "$up_st_up" != "true" ] || [ -z "$up_st_ip" ]; then
 				ifup mesh_uplink >/dev/null 2>&1 || true
 				sleep 2
-				ping -c 1 -W 1 "$up_gw" >/dev/null 2>&1 && up_ok=1
+				up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || echo "$up_dev")
+				ping -c 1 -W 1 ${up_dev:+-I "$up_dev"} "$up_gw" >/dev/null 2>&1 && up_ok=1
 			fi
 			if [ "$up_ok" = "0" ]; then
-				up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 				if [ -n "$up_dev" ] && [ "$(cat "/sys/class/net/${up_dev}/carrier" 2>/dev/null)" = "1" ]; then
 					command -v arping >/dev/null 2>&1 && arping -U -I "$up_dev" -c 2 "$(get_node_ip)" >/dev/null 2>&1 || true
-					ping -c 1 -W 1 "$up_gw" >/dev/null 2>&1 && up_ok=1
+					ping -c 1 -W 1 ${up_dev:+-I "$up_dev"} "$up_gw" >/dev/null 2>&1 && up_ok=1
 				fi
 			fi
 		fi
@@ -8275,7 +8278,7 @@ reconcile_once() {
 			fi
 		else
 			is_epoch_current "$my_epoch" || return 0
-			local wired_up_dev wired_car=1 wired_timeout=60
+			local wired_up_dev wired_car=1 wired_timeout=85
 			wired_up_dev=$(uci -q get network.mesh_uplink.device 2>/dev/null || true)
 			if [ -n "$wired_up_dev" ]; then
 				wired_car=$(cat "/sys/class/net/${wired_up_dev}/carrier" 2>/dev/null || echo 0)

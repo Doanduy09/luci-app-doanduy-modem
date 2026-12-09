@@ -515,4 +515,18 @@ fi
 grep -q '_mwan_sync_passwall_dnsmasq_banking' "$MWAN_BIN"
 grep -q 'apply_mwan_rps_tuning "reconcile"' "$MWAN_BIN"
 
+# I7. Verify mesh_uplink L3 aggregation allowlist + mesh_join exclusion + classify_wan_kind
+[ "$(classify_wan_kind "mesh_uplink" "phy2-sta0")" = "wifi_sta" ]
+ALLOW_MESH_WAN=1
+INCLUDE_IFACES=""
+EXCLUDE_IFACES=""
+LAN_IFACES="lan"
+cat() { [ "$1" = "/tmp/doanduy_mesh_svc_mode" ] && echo "l3_node" || command cat "$@"; }
+! is_excluded_iface "mesh_uplink" "static"
+is_excluded_iface "mesh_join" "static"
+ALLOW_MESH_WAN=0
+is_excluded_iface "mesh_uplink" "static"
+unset -f cat
+ALLOW_MESH_WAN=1
+
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, and Hybrid Direct/Game routing."

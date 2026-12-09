@@ -37,6 +37,7 @@ ENABLED="0"
 MODE="balance"            # balance | pcc_ports | pcc | failover | sticky
 WEIGHT_MODE="auto"        # auto | manual
 ALLOW_WG_WANS="0"
+ALLOW_MESH_WAN="1"
 IPV6_MODE="block_leak"    # block_leak | passthrough
 PROBE_INTERVAL=3
 PROBE_TIMEOUT=2
@@ -783,6 +784,7 @@ load_cfg() {
     MODE="balance"
     WEIGHT_MODE="auto"
     ALLOW_WG_WANS="0"
+    ALLOW_MESH_WAN="1"
     IPV6_MODE="block_leak"
     PROBE_INTERVAL=2
     PROBE_TIMEOUT=2
@@ -812,6 +814,9 @@ load_cfg() {
 
         v=$(uci -q get doanduy_mwan.main.allow_wg_wans)
         [ "$v" = "1" ] && ALLOW_WG_WANS="1"
+
+        v=$(uci -q get doanduy_mwan.main.allow_mesh_wan)
+        [ "$v" = "0" ] && ALLOW_MESH_WAN="0"
 
         v=$(uci -q get doanduy_mwan.main.ipv6_mode)
         case "$v" in block_leak|passthrough) IPV6_MODE="$v" ;; esac
@@ -916,7 +921,7 @@ classify_wan_kind() {
     ifc="$1"; dev="$2"
     case "$ifc" in
         wg*|wireguard*) echo "wireguard"; return ;;
-        mwan_wifi*) echo "wifi_sta"; return ;;
+        mesh_uplink|mwan_wifi*) echo "wifi_sta"; return ;;
         duydoan_5g*|modem*|wwan*|lte*|5g*) echo "5g_modem"; return ;;
     esac
     case "$dev" in
@@ -1590,6 +1595,7 @@ ensure_wan_ifaces_in_zone() {
 
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
             [ -z "$idx" ] || [ "$ubus_up" != "1" ] && continue
+            [ "$iface" = "mesh_uplink" ] && continue
             is_safe_name "$iface" || continue
             case " $all_zone_nets " in
                 *" $iface "*) continue ;;
@@ -2048,7 +2054,13 @@ is_excluded_iface() {
             ;;
     esac
     case "$ifc" in
-        lan_*|wan6|*_6|wan6_4|*_6_4|clat*|tailscale*|tun*|tap*|gre*|vxlan*|docker*|passwall*|singbox*|r1backhaul|mesh_uplink|mesh_*)
+        mesh_uplink)
+            _svc_m=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n' || true)
+            [ "$_svc_m" = "l2_node" ] && return 0
+            [ "${ALLOW_MESH_WAN:-1}" = "0" ] && return 0
+            return 1
+            ;;
+        lan_*|wan6|*_6|wan6_4|*_6_4|clat*|tailscale*|tun*|tap*|gre*|vxlan*|docker*|passwall*|singbox*|r1backhaul|mesh_*)
             return 0
             ;;
         wg*)

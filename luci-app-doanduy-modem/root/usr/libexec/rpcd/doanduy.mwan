@@ -492,6 +492,9 @@ local function discover_preview_wans()
 		has_incl = true
 	end
 	local allow_wg = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
+	local allow_mesh_wan = (uci_get("doanduy_mwan.main.allow_mesh_wan") ~= "0")
+	local mesh_svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or "")
+	local mesh_l2_only = (mesh_svc_mode == "l2_node")
 	local items = {}
 	for _, it in ipairs(dump.interface) do
 		if type(it) == "table" and tostring(it.interface or "") ~= "" then
@@ -526,7 +529,9 @@ local function discover_preview_wans()
 					or iface:match("^lan_") or iface == "wan6" or iface:match("_6$") or iface == "wan6_4" or iface:match("_6_4$") or iface:match("^clat")
 					or iface:match("^tailscale") or ((not allow_wg) and iface:match("^wg")) or iface:match("^tun") or iface:match("^tap")
 					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker") or iface:match("^passwall") or iface:match("^singbox")
-					or iface == "r1backhaul" or iface == "mesh_uplink" or iface:match("^mesh_")
+					or iface == "r1backhaul"
+					or (iface == "mesh_uplink" and (mesh_l2_only or not allow_mesh_wan))
+					or (iface ~= "mesh_uplink" and iface:match("^mesh_"))
 			end
 		end
 		if not is_excl and item.up == true then
@@ -1104,7 +1109,7 @@ end
 
 local function resolve_primary_dns_v4()
 	local svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or "")
-	local l2_paused = (svc_mode == "l2_node") or (nixio_fs.stat("/tmp/doanduy_mesh_node_paused") ~= nil)
+	local l2_paused = (svc_mode == "l2_node") or (nixio_fs.stat("/tmp/doanduy_mesh_node_paused") ~= nil and svc_mode ~= "l3_node")
 	if not l2_paused then
 		return "127.0.0.1", "Router DNS"
 	end
@@ -2059,9 +2064,9 @@ local function handle_fix_subnet(req)
 			"{ command exec 7>/var/lock/doanduy_dnsmasq.lock; } 2>/dev/null || exit 1; " ..
 			"_i=0; while ! flock -x -n 7 2>/dev/null; do _i=$((_i+1)); [ \"$_i\" -ge 50 ] && exit 1; usleep 200000 2>/dev/null || sleep 1; done; " ..
 			"fi; " ..
-			"[ -f /tmp/doanduy_mesh_node_paused ] && exit 0; " ..
-			"[ -f /etc/config/doanduy_mesh_saved_svc ] && exit 0; " ..
-			"[ \"$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \\r\\n')\" = 'l2_node' ] && exit 0; " ..
+			"_dm_s=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \\r\\n'); " ..
+			"[ \"$_dm_s\" = 'l2_node' ] && exit 0; " ..
+			"[ -f /tmp/doanduy_mesh_node_paused ] && [ \"$_dm_s\" != 'l3_node' ] && exit 0; " ..
 			"[ \"$(uci -q get dhcp.lan.ignore 2>/dev/null)\" = '1' ] && exit 0; " ..
 			"if [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enabled 2>/dev/null; then " ..
 			"/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&-; fi ) || _dm_rc=$?; " ..
