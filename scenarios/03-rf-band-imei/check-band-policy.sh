@@ -200,8 +200,11 @@ if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
 
 # S03-1 & S03-2 & S01-4 & Round-2 (#14, #15): doanduy.rf immutable hardware identity, fail-closed durable backup, sendAT transport_rc & final terminal result
 rf_rpcd="$(dirname "$source_file")/doanduy.rf"
+sierra_lua="$(dirname "$rf_rpcd")/../../lib/lua/doanduy/sierra_openlock.lua"
 mkdir -p "$fixture/rf_sys/class/tty/ttyCardA" "$fixture/rf_sys/class/tty/ttyCardB" "$fixture/rf_sys/class/tty/ttyNoSN" \
+         "$fixture/rf_sys/class/tty/ttySierra7565" "$fixture/rf_sys/class/tty/ttySierra9190" \
          "$fixture/rf_sys/devices/usb1/1-1/1-1:1.2" "$fixture/rf_sys/devices/usb1/1-2/1-2:1.2" "$fixture/rf_sys/devices/usb1/1-3/1-3:1.2" \
+         "$fixture/rf_sys/devices/usb1/1-4/1-4:1.2" "$fixture/rf_sys/devices/usb1/1-5/1-5:1.2" \
          "$fixture/rf_dev" "$fixture/rf_bin" "$fixture/rf_tmp" "$fixture/rf_etc"
 printf '2c7c\n' > "$fixture/rf_sys/devices/usb1/1-1/idVendor"
 printf '0801\n' > "$fixture/rf_sys/devices/usb1/1-1/idProduct"
@@ -214,7 +217,15 @@ ln -s "$fixture/rf_sys/devices/usb1/1-2/1-2:1.2" "$fixture/rf_sys/class/tty/ttyC
 printf '2c7c\n' > "$fixture/rf_sys/devices/usb1/1-3/idVendor"
 printf '0801\n' > "$fixture/rf_sys/devices/usb1/1-3/idProduct"
 ln -s "$fixture/rf_sys/devices/usb1/1-3/1-3:1.2" "$fixture/rf_sys/class/tty/ttyNoSN/device"
-touch "$fixture/rf_dev/ttyCardA" "$fixture/rf_dev/ttyCardB" "$fixture/rf_dev/ttyNoSN"
+printf '1199\n' > "$fixture/rf_sys/devices/usb1/1-4/idVendor"
+printf '9091\n' > "$fixture/rf_sys/devices/usb1/1-4/idProduct"
+printf 'SN_EM7565\n' > "$fixture/rf_sys/devices/usb1/1-4/serial"
+ln -s "$fixture/rf_sys/devices/usb1/1-4/1-4:1.2" "$fixture/rf_sys/class/tty/ttySierra7565/device"
+printf '1199\n' > "$fixture/rf_sys/devices/usb1/1-5/idVendor"
+printf '90d3\n' > "$fixture/rf_sys/devices/usb1/1-5/idProduct"
+printf 'SN_EM9190\n' > "$fixture/rf_sys/devices/usb1/1-5/serial"
+ln -s "$fixture/rf_sys/devices/usb1/1-5/1-5:1.2" "$fixture/rf_sys/class/tty/ttySierra9190/device"
+touch "$fixture/rf_dev/ttyCardA" "$fixture/rf_dev/ttyCardB" "$fixture/rf_dev/ttyNoSN" "$fixture/rf_dev/ttySierra7565" "$fixture/rf_dev/ttySierra9190"
 
 cat > "$fixture/rf_jshn.sh" << 'EOF'
 json_init() { _J=""; }
@@ -245,7 +256,7 @@ sed -e "s|/tmp/|$fixture/rf_tmp/|g" \
 rf_run_call() {
     local method="$1" payload="$2" orig_file="${3:-$fixture/rf_etc/original_imei.dat}"
     printf '%s\n' "$payload" | PATH="$fixture/rf_bin:$PATH" WWAN_SYSFS="$fixture/rf_sys" WWAN_DEV_ROOT="$fixture/rf_dev" WWAN_LOCK_DIR="$fixture/rf_tmp" \
-        RF_AT_LOCK="$fixture/rf_tmp/at.lock" RF_ORIG_IMEI_FILE="$orig_file" \
+        RF_AT_LOCK="$fixture/rf_tmp/at.lock" RF_ORIG_IMEI_FILE="$orig_file" SIERRA_OPENLOCK_LUA="$sierra_lua" \
         MOCK_RF_PORT="$MOCK_RF_PORT" MOCK_AT_MODE="$MOCK_AT_MODE" sh -c '
             rf_mock_at() {
                 case "$MOCK_AT_MODE:$2" in
@@ -265,6 +276,17 @@ rf_run_call() {
                     card_nosn:AT+CGSN) echo "356938035643809"; return 0 ;;
                     card_nosn:AT+CGSN=0|card_nosn:AT+EGMR=0,5|card_nosn:AT!NVSERIAL?) echo "ERROR"; return 3 ;;
                     card_nosn:AT+EGMR=1,*) echo "WROTE_NOSN" > "'"$fixture/rf_tmp/imei_nosn"'"; echo "OK"; return 0 ;;
+                    sierra_7565:ATI) printf "Manufacturer: Sierra Wireless, Incorporated\r\nModel: EM7565\r\nRevision: SWI9X50C_01.14.03.00\r\nIMEI: 359988081234561\r\nOK\r\n"; return 0 ;;
+                    sierra_7565:AT+CGSN) echo "359988081234561"; return 0 ;;
+                    sierra_7565:AT!OPENLOCK\?) printf "0001,!OPENLOCK,BE96CBBEE0829BCA,0001,1234\r\nOK\r\n"; return 0 ;;
+                    sierra_7565:AT!OPENLOCK=\"32AB617DB4B1C205\") : > "'"$fixture/rf_tmp/sierra_unlocked"'"; echo "OK"; return 0 ;;
+                    sierra_7565:AT!NVIMEIUNLOCK) [ -f "'"$fixture/rf_tmp/sierra_unlocked"'" ] && : > "'"$fixture/rf_tmp/sierra_nvunlocked"'" && echo "OK" && return 0; echo "ERROR"; return 3 ;;
+                    sierra_7565:AT!NVENCRYPTIMEI=49,01,54,20,32,37,51,80) [ -f "'"$fixture/rf_tmp/sierra_nvunlocked"'" ] && : > "'"$fixture/rf_tmp/sierra_wrote"'" && echo "OK" && return 0; echo "ERROR"; return 3 ;;
+                    sierra_ecdsa:ATI) printf "Manufacturer: Sierra Wireless, Incorporated\r\nModel: EM9190\r\nRevision: SWIX55C_02.08.01.00\r\nIMEI: 030537611972346\r\nOK\r\n"; return 0 ;;
+                    sierra_ecdsa:AT+CGSN) echo "030537611972346"; return 0 ;;
+                    sierra_ecdsa:AT!OPENLOCK\?) printf "0001,!OPENLOCK,0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF,0001,ABCD\r\nOK\r\n"; return 0 ;;
+                    sierra_ecdsa:AT!NVRESTORE*) : > "'"$fixture/rf_tmp/sierra_nvrestore_called"'"; echo "ERROR"; return 3 ;;
+                    sierra_ecdsa:AT!NVENCRYPTIMEI*) echo "ERROR"; return 3 ;;
                     *) echo "OK"; return 0 ;;
                 esac
             }
@@ -380,4 +402,21 @@ tab_modem="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$source_file")
 grep -q "params: \['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'\]" "$tab_modem"
 grep -q "legacy_backup_unverified" "$tab_modem"
 
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, and sendAT transport_rc/terminal tests.'
+# Sierra ECDSA-256 lock (EM9190/EM9191) reports sierra_ecdsa_locked cleanly and MUST NOT run destructive AT!NVRESTORE=0
+MOCK_RF_PORT="$fixture/rf_dev/ttySierra9190"; MOCK_AT_MODE=sierra_ecdsa
+r_sierra_ecdsa=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"auto","expected_card_id":"usb:1199:90d3:sn=SN_EM9190:EM9190"}')
+printf '%s' "$r_sierra_ecdsa" | grep -q '"success":false'
+printf '%s' "$r_sierra_ecdsa" | grep -q '"code":"sierra_ecdsa_locked"'
+[ ! -f "$fixture/rf_tmp/sierra_nvrestore_called" ]
+
+# Sierra symmetric Level-3 unlock (EM7565/MC7455) solves 16-hex !OPENLOCK, calls AT!NVIMEIUNLOCK & AT!NVENCRYPTIMEI
+if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
+    _lua_t=$(command -v lua 2>/dev/null || command -v lua5.1)
+    "$_lua_t" "$sierra_lua" --selftest >/dev/null
+    MOCK_RF_PORT="$fixture/rf_dev/ttySierra7565"; MOCK_AT_MODE=sierra_7565
+    r_sierra_sym=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"auto","expected_card_id":"usb:1199:9091:sn=SN_EM7565:EM7565"}')
+    printf '%s' "$r_sierra_sym" | grep -q '"success":true'
+    [ -f "$fixture/rf_tmp/sierra_wrote" ]
+fi
+
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, and sendAT transport_rc/terminal tests.'

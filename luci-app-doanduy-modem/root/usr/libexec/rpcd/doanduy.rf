@@ -11,6 +11,7 @@ ORIG_IMEI_FILE="${RF_ORIG_IMEI_FILE:-/etc/config/original_imei.dat}"
 SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
 SMS_RENEW_GRACE_FILE="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
 CUSTOM_TTL_NFT="/etc/nftables.d/10-custom-ttl.nft"
+SIERRA_OPENLOCK_LUA="${SIERRA_OPENLOCK_LUA:-/usr/lib/lua/doanduy/sierra_openlock.lua}"
 
 rf_sms_renew_busy() {
 	if [ -r "$SMS_RENEW_GRACE_FILE" ]; then
@@ -619,7 +620,7 @@ detect_vendor() {
 		return 0
 	fi
 	case "${ati}|${meta_v}|${vid}" in
-		*Sierra*|*EM91*|*EM75*|*EM74*|*MC74*|*sierra*|*1199*) echo "sierra" ;;
+		*Sierra*|*EM91*|*EM92*|*EM75*|*EM74*|*EM73*|*MC74*|*MC73*|*DW5811*|*DW5820*|*DW5808*|*DW5809*|*sierra*|*1199*) echo "sierra" ;;
 		*Quectel*|*quectel*|*2c7c*) echo "quectel" ;;
 		*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*L850*|*L860*|*NL668*|*fibocom*|*2cb7*|*0e8d*) echo "fibocom" ;;
 		*Foxconn*|*foxconn*|*Dell*|*DW58*|*DW59*|*T77W*|*T99W*|*413c*|*0489*) echo "foxconn" ;;
@@ -1116,10 +1117,6 @@ case "$1" in
 						exit 0
 					fi
 					ati=$(run_at "$port" "ATI" "$port_sysfs")
-					if printf '%s' "$ati" | grep -iq "em9191"; then
-						echo "ERR_EM9191|||" > "$imei_res_file"
-						exit 0
-					fi
 					brand=$(detect_vendor "$port" "$brand_in" "$ati")
 					old_imei=$(get_modem_imei "$port" "$port_sysfs")
 					card_id=$(resolve_card_identity "$port" "$ati" "$old_imei" 2>/dev/null || true)
@@ -1218,7 +1215,7 @@ case "$1" in
 								need_reboot=0
 							elif printf '%s' "$write_out" | grep -q "OK"; then
 								need_reboot=1
-								if ! verify_modem_reset_cmd "$port" "AT+CFUN=15" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT!RESET" "$port_sysfs"; then
+								if ! verify_modem_reset_cmd "$port" "AT+CFUN=15" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT!RESET" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
 									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 								fi
 							else
@@ -1255,11 +1252,42 @@ case "$1" in
 							;;
 						sierra)
 							need_reboot=1
+							sierra_ecdsa=0
+							openlock_hex=""
+							openlock_key=""
 							hex_sierra=$(encode_sierra_imei "$new_imei")
 							run_at "$port" 'AT!ENTERCND="A710"' "$port_sysfs" "$old_imei" >/dev/null
-							sleep 1
+							openlock_out=$(run_at "$port" 'AT!OPENLOCK?' "$port_sysfs" "$old_imei" 2>/dev/null || true)
+							openlock_hex=$(printf '%s\n' "$openlock_out" | tr -d '\r' | awk '
+								/!OPENLOCK,/ {
+									n = split($0, a, ",")
+									if (n >= 3) {
+										gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[3])
+										if (a[3] ~ /^[0-9A-Fa-f]{8,64}$/) { print a[3]; exit }
+									}
+								}
+								/^[[:space:]]*[0-9A-Fa-f]{8,64}[[:space:]]*$/ {
+									gsub(/^[[:space:]]+|[[:space:]]+$/, "", $0)
+									print $0; exit
+								}
+							')
+							if [ "${#openlock_hex}" -gt 16 ]; then
+								sierra_ecdsa=1
+							elif [ -n "$openlock_hex" ] && [ -r "$SIERRA_OPENLOCK_LUA" ]; then
+								_lua_bin=$(command -v lua 2>/dev/null || command -v lua5.1 2>/dev/null || true)
+								if [ -n "$_lua_bin" ]; then
+									openlock_key=$(printf '%s' "$ati" | "$_lua_bin" "$SIERRA_OPENLOCK_LUA" "$openlock_hex" - 2>/dev/null | tr -cd '0-9A-Fa-f')
+									if [ -n "$openlock_key" ]; then
+										run_at "$port" "AT!OPENLOCK=\"$openlock_key\"" "$port_sysfs" "$old_imei" >/dev/null
+										run_at "$port" 'AT!NVIMEIUNLOCK' "$port_sysfs" "$old_imei" >/dev/null
+									fi
+								fi
+							fi
 							write_out=$(run_at "$port" "AT!NVENCRYPTIMEI=$hex_sierra" "$port_sysfs" "$old_imei")
 							if ! printf '%s' "$write_out" | grep -q "OK"; then
+								if [ "$sierra_ecdsa" -eq 1 ]; then
+									echo "ERR_SIERRA_ECDSA|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 							fi
 							sleep 2
@@ -1296,6 +1324,9 @@ case "$1" in
 				[ -n "$imei_res_file" ] && [ ! -L "$imei_res_file" ] && rm -f "$imei_res_file"
 				trap - EXIT INT TERM
 				case "$op_res" in
+					ERR_SIERRA_ECDSA*)
+						echo '{"success":false,"code":"sierra_ecdsa_locked","brand":"sierra","message":"Modem Sierra (EM9190/EM9191/EM929x) khóa bảo mật ECDSA-256 (!OPENLOCK 64-hex), firmware hãng từ chối AT!NVENCRYPTIMEI — không thể ghi IMEI qua lệnh AT!"}'
+						;;
 					ERR_EM9191*)
 						echo '{"success":false,"message":"Modem Sierra EM9191 khóa phần cứng từ nhà mạng, không hỗ trợ đổi IMEI."}'
 						;;

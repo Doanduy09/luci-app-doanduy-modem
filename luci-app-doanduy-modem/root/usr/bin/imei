@@ -33,7 +33,9 @@ if [ -n "$1" ]; then
 	fi
 	BRAND=$(printf '%s' "${2:-auto}" | tr -cd 'a-zA-Z0-9_-')
 	[ -n "$BRAND" ] || BRAND="auto"
-	ubus call doanduy.rf changeIMEI "{\"imei\":\"$1\",\"brand\":\"$BRAND\"}"
+	CARD_ID=$(printf '%s' "${3:-}" | tr -cd 'A-Za-z0-9_.:=-')
+	[ -n "$CARD_ID" ] || CARD_ID=$(ubus call doanduy.rf getStatus '{}' 2>/dev/null | jsonfilter -e '$.card_id' 2>/dev/null | tr -cd 'A-Za-z0-9_.:=-')
+	ubus call doanduy.rf changeIMEI "{\"imei\":\"$1\",\"brand\":\"$BRAND\",\"expected_card_id\":\"$CARD_ID\"}"
 else
 	ubus call doanduy.rf getStatus '{}'
 fi
