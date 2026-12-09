@@ -22,39 +22,35 @@ passwall_is_active() {
 }
 
 _pw_apply_rps() {
-	local ncpu mask q
-	ncpu=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
-	[ "$ncpu" -ge 2 ] 2>/dev/null || return 0
-	[ "$ncpu" -gt 16 ] && ncpu=16
-	mask=$(awk -v n="$ncpu" 'BEGIN{printf "%x", (2^n)-1}')
-	for q in /sys/class/net/*/queues/rx-*/rps_cpus; do
-		[ -w "$q" ] || continue
-		case "$q" in
-			*/lo/*|*/dummy*|*/sit*|*/gre*|*/ip6*) continue ;;
-		esac
-		echo "$mask" > "$q" 2>/dev/null || true
-	done
+	if [ -x /usr/bin/doanduy_mwan ]; then
+		/usr/bin/doanduy_mwan apply_rps >/dev/null 2>&1 && return 0
+	fi
+	return 0
 }
 
 _pw_ensure_nft_bypass() {
 	command -v nft >/dev/null 2>&1 || return 0
-	nft list table inet passwall2 >/dev/null 2>&1 || return 0
-	local _ch=""
-	for _ch in PSW2_MANGLE PSW2_NAT; do
-		nft list chain inet passwall2 "$_ch" >/dev/null 2>&1 || continue
-		if ! nft list chain inet passwall2 "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
-			nft insert rule inet passwall2 "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
-		fi
+	local _tbl="" _ch=""
+	for _tbl in passwall2 passwall; do
+		nft list table inet "$_tbl" >/dev/null 2>&1 || continue
+		for _ch in PSW2_MANGLE PSW2_NAT PSW_MANGLE PSW_NAT; do
+			nft list chain inet "$_tbl" "$_ch" >/dev/null 2>&1 || continue
+			if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
+				nft insert rule inet "$_tbl" "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
+			fi
+		done
 	done
 }
 
 _pw_remove_nft_bypass() {
 	command -v nft >/dev/null 2>&1 || return 0
-	nft list table inet passwall2 >/dev/null 2>&1 || return 0
-	local _ch="" _h=""
-	for _ch in PSW2_MANGLE PSW2_NAT; do
-		for _h in $(nft -a list chain inet passwall2 "$_ch" 2>/dev/null | awk '/DD_DIRECT_BYPASS/{print $NF}'); do
-			nft delete rule inet passwall2 "$_ch" handle "$_h" 2>/dev/null || true
+	local _tbl="" _ch="" _h=""
+	for _tbl in passwall2 passwall; do
+		nft list table inet "$_tbl" >/dev/null 2>&1 || continue
+		for _ch in PSW2_MANGLE PSW2_NAT PSW_MANGLE PSW_NAT; do
+			for _h in $(nft -a list chain inet "$_tbl" "$_ch" 2>/dev/null | awk '/DD_DIRECT_BYPASS/{print $NF}'); do
+				nft delete rule inet "$_tbl" "$_ch" handle "$_h" 2>/dev/null || true
+			done
 		done
 	done
 }
@@ -132,13 +128,35 @@ passwall_sync_runtime_flags() {
 		rm -f "$PW_BIND_DEV_FILE" 2>/dev/null || true
 	fi
 	if passwall_is_active; then
-		local nid="" phost="" pport="" psni=""
-		nid=$(uci -q get passwall2.@global[0].node 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
-		if [ -n "$nid" ]; then
-			phost=$(uci -q get "passwall2.${nid}.address" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
-			pport=$(uci -q get "passwall2.${nid}.port" 2>/dev/null | tr -cd '0-9')
-			psni=$(uci -q get "passwall2.${nid}.tls_serverName" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
-			[ -z "$psni" ] && psni=$(uci -q get "passwall2.${nid}.ws_host" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+		local _eng="" nid="" phost="" pport="" psni="" _unodes=""
+		if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || true)" = "1" ]; then
+			_eng="passwall2"
+			nid=$(uci -q get passwall2.@global[0].node 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
+		elif [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || true)" = "1" ]; then
+			_eng="passwall"
+			nid=$(uci -q get passwall.@global[0].tcp_node 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
+		elif [ -x /etc/init.d/homeproxy ] && pgrep -f "homeproxy|sing-box.*homeproxy" >/dev/null 2>&1; then
+			_eng="homeproxy"
+			nid=$(uci -q get homeproxy.config.main_node 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
+		fi
+		if [ -n "$_eng" ] && [ -n "$nid" ]; then
+			if [ "$_eng" = "passwall2" ] || [ "$_eng" = "passwall" ]; then
+				local _proto=""
+				_proto=$(uci -q get "${_eng}.${nid}.protocol" 2>/dev/null || true)
+				if [ "$_proto" = "_urltest" ] || [ "$nid" = "dd_vless_urltest" ]; then
+					_unodes=$(uci -q get "${_eng}.${nid}.urltest_node" 2>/dev/null | awk '{print $1}' | tr -cd 'A-Za-z0-9_.-')
+					[ -n "$_unodes" ] && nid="$_unodes" || nid="dd_node_1"
+				fi
+				phost=$(uci -q get "${_eng}.${nid}.address" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+				pport=$(uci -q get "${_eng}.${nid}.port" 2>/dev/null | tr -cd '0-9')
+				psni=$(uci -q get "${_eng}.${nid}.tls_serverName" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+				[ -z "$psni" ] && psni=$(uci -q get "${_eng}.${nid}.ws_host" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+			elif [ "$_eng" = "homeproxy" ]; then
+				phost=$(uci -q get "homeproxy.${nid}.address" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+				pport=$(uci -q get "homeproxy.${nid}.port" 2>/dev/null | tr -cd '0-9')
+				psni=$(uci -q get "homeproxy.${nid}.tls_sni" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+				[ -z "$psni" ] && psni=$(uci -q get "homeproxy.${nid}.ws_host" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+			fi
 			[ -z "$psni" ] && psni="$phost"
 		fi
 		if [ -n "$phost" ]; then

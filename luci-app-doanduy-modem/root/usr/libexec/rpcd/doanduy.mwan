@@ -492,17 +492,38 @@ local function discover_preview_wans()
 		has_incl = true
 	end
 	local allow_wg = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
+	local items = {}
+	for _, it in ipairs(dump.interface) do
+		if type(it) == "table" and tostring(it.interface or "") ~= "" then
+			items[#items + 1] = it
+		end
+	end
+	table.sort(items, function(a, b)
+		local ia = tostring(a.interface or "")
+		local ib = tostring(b.interface or "")
+		local ma = tonumber(uci_get("network." .. ia .. ".metric")) or 0
+		local mb = tonumber(uci_get("network." .. ib .. ".metric")) or 0
+		if ma ~= mb then return ma < mb end
+		local wa = (ia == "wan" or ia:match("^wan[0-9]+$") or ia:match("^wan_")) and 0 or 1
+		local wb = (ib == "wan" or ib:match("^wan[0-9]+$") or ib:match("^wan_")) and 0 or 1
+		if wa ~= wb then return wa < wb end
+		return ia < ib
+	end)
 	local seen_dev = {}
 	local out = {}
 	local idx = 0
-	for _, item in ipairs(dump.interface) do
+	for _, item in ipairs(items) do
 		local iface = tostring(item.interface or "")
+		local proto = tostring(item.proto or "")
 		local is_excl = lan_set[iface] or excl_set[iface]
 		if not is_excl then
 			if has_incl then
 				is_excl = not incl_set[iface]
 			else
-				is_excl = iface:match("^lan_") or iface == "wan6" or iface:match("_6$") or iface:match("_4$")
+				is_excl = proto == "464xlat" or proto == "tailscale" or proto == "openvpn" or proto == "tun" or proto == "tap"
+					or proto:match("^gre") or proto:match("^vxlan")
+					or ((not allow_wg) and (proto == "wireguard" or proto == "wg"))
+					or iface:match("^lan_") or iface == "wan6" or iface:match("_6$") or iface == "wan6_4" or iface:match("_6_4$") or iface:match("^clat")
 					or iface:match("^tailscale") or ((not allow_wg) and iface:match("^wg")) or iface:match("^tun") or iface:match("^tap")
 					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker") or iface:match("^passwall") or iface:match("^singbox")
 					or iface == "r1backhaul" or iface == "mesh_uplink" or iface:match("^mesh_")
@@ -549,6 +570,7 @@ local function discover_preview_wans()
 					probe_score = 3,
 					rtt_ms = "-",
 					pub_ip = "",
+					proxy_exit_ip = "",
 					mark = "-",
 					rx_bytes = trim(read_file("/sys/class/net/" .. dev .. "/statistics/rx_bytes") or "0"),
 					tx_bytes = trim(read_file("/sys/class/net/" .. dev .. "/statistics/tx_bytes") or "0")
@@ -1192,6 +1214,26 @@ local function handle_net_matrix()
 						if wfd then wfd:close() end
 					end
 				end
+				do
+					local rfd, wfd = nixio.pipe()
+					local pid = rfd and nixio.fork() or nil
+					if pid == 0 then
+						if GATE_HOLD_FD then pcall(function() GATE_HOLD_FD:close() end) end
+						rfd:close()
+						nixio.dup(wfd, nixio.stdout)
+						local dn = nixio.open("/dev/null", "w")
+						if dn then nixio.dup(dn, nixio.stderr); dn:close() end
+						wfd:close()
+						nixio.execp("curl", "-4", "--interface", "if!" .. bind_if, "-s", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "2", "-w", "%{http_code} %{time_starttransfer}", "https://cp.cloudflare.com/generate_204")
+						os.exit(127)
+					elseif pid and pid > 0 then
+						wfd:close()
+						tasks[#tasks + 1] = { kind = "wan_https", idx = i, tgt = "https", pid = pid, rfd = rfd }
+					else
+						if rfd then rfd:close() end
+						if wfd then wfd:close() end
+					end
+				end
 			end
 		end
 	end
@@ -1208,7 +1250,7 @@ local function handle_net_matrix()
 	end
 	local wan_res = {}
 	for i = 1, max_w do
-		wan_res[i] = { iface = wans[i].iface, dev = wans[i].dev, ping_1111_ms = cjson.null, ping_8888_ms = cjson.null, ok = false }
+		wan_res[i] = { iface = wans[i].iface, dev = wans[i].dev, ping_1111_ms = cjson.null, ping_8888_ms = cjson.null, https_ms = cjson.null, http_status = cjson.null, probe_method = "icmp", ok = false }
 	end
 	for _, t in ipairs(tasks) do
 		local chunks = {}
@@ -1228,13 +1270,30 @@ local function handle_net_matrix()
 				local ms = math.floor(ttfb * 1000 * 10 + 0.5) / 10
 				wan_res[t.idx].ok = true
 				wan_res[t.idx].via_proxy = true
+				wan_res[t.idx].probe_method = "proxy_https"
+				wan_res[t.idx].https_ms = ms
+				wan_res[t.idx].http_status = hcode
 				wan_res[t.idx].ping_1111_ms = ms
+			end
+		elseif t.kind == "wan_https" then
+			local hcode_s, ttfb_s = trim(out):match("^(%d+)%s+([0-9%.]+)$")
+			local hcode = tonumber(hcode_s) or 0
+			local ttfb = tonumber(ttfb_s)
+			if code == 0 and (hcode == 200 or hcode == 204 or hcode == 301 or hcode == 302) and ttfb then
+				local ms = math.floor(ttfb * 1000 * 10 + 0.5) / 10
+				wan_res[t.idx].https_ms = ms
+				wan_res[t.idx].http_status = hcode
+				if not wan_res[t.idx].ok then
+					wan_res[t.idx].ok = true
+					wan_res[t.idx].probe_method = "https"
+				end
 			end
 		else
 			local ms_s = (code == 0) and out:match("time=([0-9%.]+)") or nil
 			local ms = ms_s and tonumber(ms_s) or nil
 			if ms then
 				wan_res[t.idx].ok = true
+				wan_res[t.idx].probe_method = "icmp"
 				if t.tgt == "1.1.1.1" then wan_res[t.idx].ping_1111_ms = ms else wan_res[t.idx].ping_8888_ms = ms end
 			end
 		end
@@ -1290,7 +1349,7 @@ local function handle_benchmark_wans()
 					os.exit(127)
 				elseif pid and pid > 0 then
 					wfd:close()
-					tasks[#tasks + 1] = { idx = i, iface = w.iface, via_proxy = (is_tun and pw_owns), pid = pid, rfd = rfd }
+					tasks[#tasks + 1] = { idx = i, iface = w.iface, sig = tostring(dev) .. "|" .. tostring(w.gw or "0.0.0.0"), via_proxy = (is_tun and pw_owns), pid = pid, rfd = rfd }
 				else
 					if rfd then rfd:close() end
 					if wfd then wfd:close() end
@@ -1320,13 +1379,17 @@ local function handle_benchmark_wans()
 				local safe_k = tostring(t.iface):gsub("[^A-Za-z0-9_]", "_")
 				if uci_set("doanduy_mwan.wan_" .. safe_k .. "=wan") and
 				   uci_set("doanduy_mwan.wan_" .. safe_k .. ".speed_mbps=" .. tostring(mbps)) then
+					uci_set("doanduy_mwan.wan_" .. safe_k .. ".speed_ts=" .. tostring(os.time()))
+					uci_set("doanduy_mwan.wan_" .. safe_k .. ".speed_sig=" .. tostring(t.sig or ""))
 					any_saved = true
 				end
 			end
 		end
 		if any_saved then
 			uci_set("doanduy_mwan.main=mwan")
-			uci_set("doanduy_mwan.main.weight_mode=auto")
+			if uci_get("doanduy_mwan.main.weight_mode") ~= "manual" then
+				uci_set("doanduy_mwan.main.weight_mode=auto")
+			end
 			uci_commit("doanduy_mwan")
 			if uci_get("doanduy_mwan.main.enabled") == "1" then
 				exec_argv("/etc/init.d/doanduy_mwan", { "reload" })

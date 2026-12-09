@@ -119,10 +119,14 @@ return baseclass.extend({
                     var fmtMs = function(v) { return (v == null || v === '') ? '❌ Timeout' : (String(v) + ' ms'); };
                     var colMs = function(v) { return (v == null || v === '') ? '#dc2626' : (Number(v) < 45 ? '#059669' : (Number(v) < 100 ? '#d97706' : '#dc2626')); };
                     (Array.isArray(res && res.wans) ? res.wans : []).forEach(function(w) {
+                        var p1Txt = w.via_proxy ? ('Proxy 204: ' + fmtMs(w.ping_1111_ms)) : (w.ping_1111_ms != null ? ('1.1.1.1: ' + fmtMs(w.ping_1111_ms)) : (w.https_ms != null ? ('HTTPS: ' + fmtMs(w.https_ms) + ' (ICMP chặn)') : '1.1.1.1: ❌ Timeout'));
+                        var p1Col = colMs(w.ping_1111_ms != null ? w.ping_1111_ms : w.https_ms);
+                        var p2Txt = w.via_proxy ? (w.ok ? '✅ Tunnel OK' : '❌ Tunnel Lỗi') : ('8.8.8.8: ' + fmtMs(w.ping_8888_ms));
+                        var p2Col = w.via_proxy ? (w.ok ? '#059669' : '#dc2626') : colMs(w.ping_8888_ms);
                         rows.push(E('tr', {}, [
                             E('td', { style: 'padding: 6px 10px; font-weight: 700;' }, [ txt('WAN: ' + w.iface + ' (' + w.dev + ')') ]),
-                            E('td', { style: 'padding: 6px 10px; font-weight: 700; color: ' + colMs(w.ping_1111_ms) + ';' }, [ txt('1.1.1.1: ' + fmtMs(w.ping_1111_ms)) ]),
-                            E('td', { style: 'padding: 6px 10px; font-weight: 700; color: ' + colMs(w.ping_8888_ms) + ';' }, [ txt('8.8.8.8: ' + fmtMs(w.ping_8888_ms)) ])
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700; color: ' + p1Col + ';' }, [ txt(p1Txt) ]),
+                            E('td', { style: 'padding: 6px 10px; font-weight: 700; color: ' + p2Col + ';' }, [ txt(p2Txt) ])
                         ]));
                     });
                     (Array.isArray(res && res.dns) ? res.dns : []).forEach(function(d) {
@@ -867,7 +871,7 @@ return baseclass.extend({
                         E('span', { style: 'font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: ' + bgBadge + '; color: ' + colBadge + '; flex-shrink: 0;' }, [ txt(badgeText) ])
                     ]),
                     E('div', { style: 'font-size: 12.5px; color: #334155; line-height: 1.7;' }, [
-                        E('div', {}, [ txt('🌐 Public IP: ' + (w.pub_ip || 'Đang dò...') + '  |  IP/GW: ' + (w.ip || '-') + ' → ' + (w.gw || '-')) ]),
+                        E('div', {}, [ txt((w.tunnel_only && !w.pub_ip ? ('🛡️ Proxy Exit: ' + (w.proxy_exit_ip || 'Chỉ qua Proxy (SIM 0đ)')) : ('🌐 Public IP: ' + (w.pub_ip || 'Đang dò...'))) + '  |  IP/GW: ' + (w.ip || '-') + ' → ' + (w.gw || '-')) ]),
                         E('div', {}, [ txt('⏱ Ping: ' + (w.rtt_ms || '-') + ' ms  |  Sức khỏe: ' + (w.probe_score || 0) + '/3  |  Mark: ' + (w.mark || '-')) ]),
                         E('div', { style: 'font-weight: 700; color: #0369a1; margin-top: 4px;' }, [ txt('⬇️ ' + fmtRateTxt(rxMbps) + ' Mbps  •  ⬆️ ' + fmtRateTxt(txMbps) + ' Mbps  (Dữ liệu: ⬇️' + fmtBytes(w.rx_bytes) + ' / ⬆️' + fmtBytes(w.tx_bytes) + ')') ])
                     ]),

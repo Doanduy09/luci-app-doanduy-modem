@@ -286,8 +286,29 @@ function M.parse_any_uri(uri, cjson_mod)
 			tls_allowInsecure = (params.allow_insecure == "0") and "0" or "1",
 			timeout = "60",
 		}
+	elseif low:sub(1, 8) == "socks://" or low:sub(1, 9) == "socks5://" then
+		local plen = (low:sub(1, 8) == "socks://") and 8 or 9
+		local up, addr, port, _, frag = split_uri_core(uri, plen)
+		if not addr then return nil, "Link SOCKS không hợp lệ!" end
+		local user, pwd = "", ""
+		if up ~= "" then
+			local u, p = up:match("^([^:]+):(.*)$")
+			if u then user, pwd = u, p else user = up end
+			if not user:find(":", 1, true) and pwd == "" then
+				local dec = b64_decode(user)
+				local du, dp = dec:match("^([^:]+):(.*)$")
+				if du then user, pwd = du, dp end
+			end
+		end
+		return {
+			remarks = sanitize_remarks(frag, "DD-SOCKS"),
+			type = "sing-box", protocol = "socks",
+			address = addr, port = port,
+			username = trim(user), password = pwd,
+			timeout = "60",
+		}
 	end
-	return nil, "Định dạng node chưa hỗ trợ (hỗ trợ vless/vmess/trojan/ss/hy2/tuic hoặc sub http/https)!"
+	return nil, "Định dạng node chưa hỗ trợ (hỗ trợ vless/vmess/trojan/ss/hy2/tuic/socks hoặc sub http/https)!"
 end
 
 function M.parse_uri_list(text, cjson_mod)
@@ -675,6 +696,46 @@ local function apply_nikki(ctx, nodes, sub_url, bdev)
 	return "nikki_mixin", nil
 end
 
+local function resolve_smart_mode(ctx, bmode, biface)
+	local mwan_on = (trim(ctx.uci_get("doanduy_mwan.main.enabled") or "") == "1")
+	local wans = (type(ctx.discover_wans) == "function") and (ctx.discover_wans() or {}) or {}
+	local tun_iface, cell_iface, dir_cnt, up_cnt = "", "", 0, 0
+	for _, w in ipairs(wans) do
+		local st = tostring(w.state or "")
+		if w.ubus_up == 1 and (st == "UP" or st == "READY") then
+			up_cnt = up_cnt + 1
+			local is_tun = (w.tunnel_only == true or tonumber(w.tunnel_only) == 1)
+			local is_cell = (tostring(w.wan_kind or "") == "5g_modem")
+			if is_tun and tun_iface == "" then tun_iface = tostring(w.iface or "") end
+			if is_cell and cell_iface == "" then cell_iface = tostring(w.iface or "") end
+			if not is_tun then dir_cnt = dir_cnt + 1 end
+		end
+	end
+	if mwan_on and (tun_iface ~= "" or cell_iface ~= "") and dir_cnt >= 1 then
+		local chosen = (biface ~= "" and biface) or (tun_iface ~= "" and tun_iface) or cell_iface
+		return "hybrid", chosen
+	elseif up_cnt >= 1 and (tun_iface ~= "" or cell_iface ~= "") then
+		local chosen = (biface ~= "" and biface) or (tun_iface ~= "" and tun_iface) or cell_iface
+		return "specific", chosen
+	elseif mwan_on and up_cnt >= 2 then
+		return "multiwan", ""
+	end
+	return "auto", ""
+end
+
+local function fetch_sub_nodes(sub_url, ctx)
+	if sub_url == "" then return {} end
+	local ok_f, raw = ctx.exec_argv("curl", { "-4", "-fsSL", "-m", "8", sub_url })
+	if not ok_f or type(raw) ~= "string" or raw == "" then return {} end
+	local text = trim(raw)
+	if not text:find("://", 1, true) then
+		local dec = b64_decode(text:gsub("%s+", ""))
+		if dec ~= "" and dec:find("://", 1, true) then text = dec end
+	end
+	local parsed = M.parse_uri_list(text, ctx.cjson)
+	return parsed or {}
+end
+
 function M.quick_setup(req, ctx)
 	local engines = detect_engines(ctx)
 	if #engines == 0 then
@@ -683,17 +744,26 @@ function M.quick_setup(req, ctx)
 	local _, _, _, saved_eng = read_pw_mode(ctx)
 	local eng = pick_engine(req.engine, engines, ctx, saved_eng)
 	local uri_text = trim(req.uri or "")
-	local bmode = trim(req.bind_mode or "auto"):lower()
-	if bmode ~= "auto" and bmode ~= "specific" and bmode ~= "multiwan" and bmode ~= "hybrid" then
-		bmode = "auto"
+	local bmode = trim(req.bind_mode or "smart"):lower()
+	if bmode ~= "smart" and bmode ~= "auto" and bmode ~= "specific" and bmode ~= "multiwan" and bmode ~= "hybrid" then
+		bmode = "smart"
 	end
 	local biface = trim(req.bind_iface or "")
+	if bmode == "smart" then
+		bmode, biface = resolve_smart_mode(ctx, bmode, biface)
+	end
 	local pmode = (trim(req.proxy_mode or "global"):lower() == "chnroute") and "chnroute" or "global"
 	local pway = (trim(req.tcp_proxy_way or "tproxy"):lower() == "redirect") and "redirect" or "tproxy"
 
 	local nodes, sub_url, errs = M.parse_uri_list(uri_text, ctx.cjson)
+	if #nodes == 0 and sub_url ~= "" and eng ~= "nikki" then
+		nodes = fetch_sub_nodes(sub_url, ctx)
+	end
 	if uri_text ~= "" and #nodes == 0 and sub_url == "" then
 		return { success = false, message = errs[1] or "Không phân tích được node nào từ danh sách đã dán!" }
+	end
+	if uri_text ~= "" and #nodes == 0 and sub_url ~= "" and eng ~= "nikki" then
+		return { success = false, message = "Không tải hoặc giải mã được node nào từ link Subscription!" }
 	end
 
 	local bdev = ""
@@ -724,9 +794,30 @@ function M.quick_setup(req, ctx)
 	if eng == "nikki" and sub_url ~= "" then
 		ctx.exec_argv(init_path_for(eng), { "update_subscription" })
 	end
-	ctx.exec_argv(init_path_for(eng), { "restart" })
+	local ok_rst = ctx.exec_argv(init_path_for(eng), { "restart" })
 	ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "flags" })
 	reload_mwan_if_enabled(ctx)
+	local running = is_engine_running(ctx, eng)
+	if not running then
+		for _ = 1, 2 do
+			ctx.exec_argv("sleep", { "1" })
+			running = is_engine_running(ctx, eng)
+			if running then break end
+		end
+	end
+	if not running then
+		return {
+			success = false,
+			engine = eng,
+			node_id = target_node,
+			bind_mode = bmode,
+			bind_iface = biface,
+			bind_dev = bdev,
+			running = false,
+			message = string.format("[%s] Đã ghi cấu hình nhưng tiến trình Proxy chưa chạy (init=%s) — hãy kiểm tra log hoặc node!",
+				ENGINE_LABELS[eng] or eng, tostring(ok_rst))
+		}
+	end
 
 	local socks_port = tonumber(ctx.uci_get(eng .. ".@global[0].node_socks_port")) or (eng == "nikki" and 7893 or 1070)
 	local ok_p, ip_out = ctx.exec_argv("curl", { "-4", "-sS", "-m", "6", "--socks5-hostname", "127.0.0.1:" .. tostring(socks_port), "https://api.ipify.org" })
@@ -749,7 +840,7 @@ function M.quick_setup(req, ctx)
 		bind_dev = bdev,
 		tcp_proxy_way = pway,
 		exit_ip = exit_ip,
-		running = is_engine_running(ctx, eng),
+		running = true,
 		message = string.format("[%s] Đã kích hoạt %s (%s)%s!%s",
 			ENGINE_LABELS[eng] or eng, rmk, route_desc, (exit_ip ~= "") and (" — IP ra: " .. exit_ip) or "", mwan_hint)
 	}

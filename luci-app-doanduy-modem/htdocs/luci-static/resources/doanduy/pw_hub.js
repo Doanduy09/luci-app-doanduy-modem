@@ -36,6 +36,7 @@ return baseclass.extend({
             placeholder: 'Dán 1 hoặc nhiều dòng Node (vless://, vmess://, trojan://, ss://, hy2://, tuic:// hoặc link sub)... Để trống nếu giữ node cũ.'
         });
         var modeSel = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; font-weight: 650;' }, [
+            E('option', { value: 'smart' }, [ txt('🧠 Thông minh (Tự phân tích SIM/WAN để Hybrid / Ghim / Gộp)') ]),
             E('option', { value: 'hybrid' }, [ txt('⚡ Hybrid: V2Ray đúng 1 đường SIM + Direct đi WAN + Game Ping thấp nhất') ]),
             E('option', { value: 'specific' }, [ txt('🎯 Chỉ chạy 1 Interface (Khóa cứng Proxy vào 1 đường)') ]),
             E('option', { value: 'multiwan' }, [ txt('🚀 Gộp Multi-WWAN (Mọi SIM/WAN chạy chung Proxy)') ]),
@@ -125,7 +126,7 @@ return baseclass.extend({
             }
             syncIfaceOptions(res.wan_candidates || [], res.bind_iface || '');
             if (!userTouched && document.activeElement !== modeSel) {
-                modeSel.value = res.bind_mode || 'specific';
+                modeSel.value = res.bind_mode || 'smart';
                 syncIfaceVisibility();
             }
             if (!userTouched && res.tcp_proxy_way && res.tcp_proxy_mode && document.activeElement !== waySel) {
@@ -159,7 +160,7 @@ return baseclass.extend({
             class: 'btn',
             style: 'padding: 8px 16px; font-weight: 800; font-size: 13px; border-radius: 9px; border: none; cursor: pointer; background: #0f766e; color: #ffffff;',
             click: function() {
-                var bm = modeSel.value || 'auto';
+                var bm = modeSel.value || 'smart';
                 var bif = (bm === 'hybrid' || bm === 'specific') ? (ifaceSel.value || '') : '';
                 var wv = String(waySel.value || 'tproxy|global').split('|');
                 var eng = engineSel.value || 'auto';
