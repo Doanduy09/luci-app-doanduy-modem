@@ -621,11 +621,11 @@ detect_vendor() {
 	fi
 	case "${ati}|${meta_v}|${vid}" in
 		*Sierra*|*EM91*|*EM92*|*EM75*|*EM74*|*EM73*|*MC74*|*MC73*|*DW5811*|*DW5820*|*DW5808*|*DW5809*|*sierra*|*1199*) echo "sierra" ;;
-		*Quectel*|*quectel*|*2c7c*) echo "quectel" ;;
-		*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*L850*|*L860*|*NL668*|*fibocom*|*2cb7*|*0e8d*) echo "fibocom" ;;
+		*Quectel*|*quectel*|*RM50*|*RM52*|*RM55*|*RG50*|*RG52*|*EC25*|*EC20*|*EP06*|*EM12*|*EM16*|*EM20*|*2c7c*) echo "quectel" ;;
+		*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*FM160*|*L850*|*L860*|*NL668*|*fibocom*|*2cb7*|*0e8d*|*1782*|*2fb8*) echo "fibocom" ;;
 		*Foxconn*|*foxconn*|*Dell*|*DW58*|*DW59*|*T77W*|*T99W*|*413c*|*0489*) echo "foxconn" ;;
-		*SIMCOM*|*Simcom*|*simcom*|*1e0e*|*1a0e*) echo "simcom" ;;
-		*MeiG*|*Meig*|*MEIG*|*meig*|*2dee*) echo "meig" ;;
+		*SIMCOM*|*Simcom*|*simcom*|*SIM82*|*SIM76*|*SIM83*|*1e0e*|*1a0e*) echo "simcom" ;;
+		*MeiG*|*Meig*|*MEIG*|*meig*|*SLM*|*SRM8*|*2dee*|*2e04*) echo "meig" ;;
 		*Huawei*|*HUAWEI*|*huawei*|*12d1*|*3466*) echo "huawei" ;;
 		*Telit*|*telit*|*1bc7*) echo "telit" ;;
 		*Neoway*|*neoway*|*3763*) echo "neoway" ;;

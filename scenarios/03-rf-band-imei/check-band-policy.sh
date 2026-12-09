@@ -419,6 +419,18 @@ r_sierra_ecdsa=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"auto
 printf '%s' "$r_sierra_ecdsa" | grep -q '"success":false'
 printf '%s' "$r_sierra_ecdsa" | grep -q '"code":"sierra_ecdsa_locked"'
 
+# Verify vendor auto-detection covers MeiG SLM/2e04, Fibocom FM160/1782/2fb8, Dell Sierra DW5820e vs Foxconn DW5821e
+sh -c '
+    . "'"$fixture/rf_test.sh"'" >/dev/null 2>&1 || true
+    [ "$(detect_vendor /dev/null auto "SLM820")" = "meig" ]
+    [ "$(detect_vendor /dev/null auto "2e04")" = "meig" ]
+    [ "$(detect_vendor /dev/null auto "FM160-EAU")" = "fibocom" ]
+    [ "$(detect_vendor /dev/null auto "1782")" = "fibocom" ]
+    [ "$(detect_vendor /dev/null auto "DW5820e")" = "sierra" ]
+    [ "$(detect_vendor /dev/null auto "DW5821e")" = "foxconn" ]
+    [ "$(detect_vendor /dev/null auto "SIM8202G-M2")" = "simcom" ]
+'
+
 # Sierra symmetric Level-3 unlock (EM7565/MC7455) solves 16-hex !OPENLOCK, calls AT!NVIMEIUNLOCK & AT!NVENCRYPTIMEI
 if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     _lua_t=$(command -v lua 2>/dev/null || command -v lua5.1)
