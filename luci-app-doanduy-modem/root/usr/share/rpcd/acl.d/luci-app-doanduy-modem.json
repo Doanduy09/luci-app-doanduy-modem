@@ -12,7 +12,7 @@
 			"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 			"doanduy.opt": [ "status" ],
 			"doanduy.mesh": [ "status", "getDetails" ],
-			"doanduy.mwan": [ "status", "diagBundle", "netMatrix" ],
+			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus" ],
 			"doanduy.smarthome": [ "status" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
@@ -30,7 +30,7 @@
 				"doanduy.vault": [ "get", "save", "scanCameras", "scanNas", "testNas", "testTelegram" ],
 				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
 				"doanduy.mesh": [ "status", "getDetails", "setMode", "setConfig", "setWifi" ],
-				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage" ],
+				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction" ],
 				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
 				"uci": [ "set", "commit", "apply" ]
 			},

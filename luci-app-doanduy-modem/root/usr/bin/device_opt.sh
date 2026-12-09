@@ -415,6 +415,10 @@ cmd_offload() {
 			return 0
 		fi
 		if [ "$act" = "on" ] || [ "$act" = "1" ]; then
+			if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ]; then
+				echo '{"success":false,"message":"PassWall/PassWall 2 đang bật! Đã chặn bật Flow Offload để tránh xuyên TProxy & đứt kết nối proxy."}'
+				return 0
+			fi
 			if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
 				echo "{\"success\":false,\"message\":\"Router đang chạy tăng tốc phần cứng độc quyền (${SOC_LABEL})! Đã chặn bật Flow Offload phần mềm để tránh xung đột.\"}"
 				return 0

@@ -1571,7 +1571,9 @@ EOF_FAMILY
         return 1
     fi
 
-    if ! awk -v cf="$tmp_conf" -v hf="$tmp_hosts" -v custom_file="$CUSTOM_FILE" -v max_r="$max_rules" '
+    local _pw_act="0"
+    is_passwall_active && _pw_act="1"
+    if ! awk -v cf="$tmp_conf" -v hf="$tmp_hosts" -v custom_file="$CUSTOM_FILE" -v max_r="$max_rules" -v passwall_active="$_pw_act" '
         BEGIN {
             # 1. Đọc user whitelist từ /etc/config/adshield_custom.conf (các dòng bắt đầu bằng -)
             if (custom_file != "") {
@@ -1603,7 +1605,7 @@ EOF_FAMILY
                 is_ad_domain = 1
             }
             if (dom == "use-application-dns.net" || dom == "mask.icloud.com" || dom == "mask-h2.icloud.com" || dom == "mask-api.fe.apple-dns.net" || dom == "mask-api.icloud.com" || dom == "mask.apple-dns.net" || dom == "cloudflare-dns.com" || dom == "dns.google" || dom == "dns.google.com") {
-                is_ad_domain = 1
+                if (passwall_active != "1") is_ad_domain = 1
             }
 
             # 2. Kiểm tra User Whitelist

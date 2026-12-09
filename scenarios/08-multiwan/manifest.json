@@ -34,6 +34,21 @@
       "mode": "755"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/device_opt.sh",
+      "router": "/usr/bin/device_opt.sh",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh",
+      "router": "/usr/lib/doanduy_passwall_sync.sh",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/passwall_vless.lua",
+      "router": "/usr/lib/lua/doanduy/passwall_vless.lua",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js",
       "router": "/www/luci-static/resources/doanduy/tab_mwan.js",
       "mode": "644"

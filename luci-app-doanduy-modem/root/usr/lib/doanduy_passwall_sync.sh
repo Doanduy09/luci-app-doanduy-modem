@@ -1,0 +1,217 @@
+#!/bin/sh
+# [VERIFIED-GOLDEN] PassWall2 Conflict-Resolver, Interface Sync & Default State Restorer
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+PW_SYNC_SNAP="${PW_SYNC_SNAP:-/etc/config/doanduy_pw_snapshot}"
+PW_SYNC_CLEAN_BAK="${PW_SYNC_CLEAN_BAK:-/etc/config/doanduy_pw_clean_dns.bak}"
+PW_MODE_CONF="${PW_MODE_CONF:-/etc/config/doanduy_pw_mode}"
+PW_MULTIWAN_FLAG="${PW_MULTIWAN_FLAG:-/var/run/doanduy_mwan/pw_multiwan.flag}"
+PW_BIND_DEV_FILE="${PW_BIND_DEV_FILE:-/var/run/doanduy_mwan/pw_bind_dev}"
+PW_PROBE_FILE="${PW_PROBE_FILE:-/var/run/doanduy_mwan/pw_probe_target}"
+PW_SYNC_LOCK="${PW_SYNC_LOCK:-/var/lock/doanduy_pw_sync.lock}"
+PW_FW_LOCK="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
+PW_DNS_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
+
+passwall_is_active() {
+	[ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || true)" = "1" ] && return 0
+	[ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || true)" = "1" ] && return 0
+	return 1
+}
+
+_pw_with_lock() {
+	local lf="$1"; shift
+	mkdir -p "$(dirname "$lf")" 2>/dev/null || true
+	(
+		if command -v flock >/dev/null 2>&1; then
+			local _w=0
+			while ! flock -x -n 9 2>/dev/null; do
+				_w=$((_w + 1))
+				[ "$_w" -ge 15 ] && return 1
+				sleep 1
+			done
+		fi
+		"$@"
+	) 9>"$lf"
+}
+
+_pw_ecm_active() {
+	[ -d /sys/module/ecm ] && return 0
+	lsmod 2>/dev/null | grep -q '^ecm[[:space:]]' && return 0
+	return 1
+}
+
+_pw_set_offload_locked() {
+	local want_sw="$1" want_hw="$2" cur_sw cur_hw
+	cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
+	cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+	[ "$cur_sw" = "$want_sw" ] && [ "$cur_hw" = "$want_hw" ] && return 0
+	uci -q set "firewall.@defaults[0].flow_offloading=$want_sw" 2>/dev/null || return 1
+	uci -q set "firewall.@defaults[0].flow_offloading_hw=$want_hw" 2>/dev/null || return 1
+	uci commit firewall 2>/dev/null || return 1
+	if command -v fw4 >/dev/null 2>&1; then
+		fw4 check >/dev/null 2>&1 && fw4 reload >/dev/null 2>&1 || true
+	else
+		/etc/init.d/firewall reload >/dev/null 2>&1 || true
+	fi
+}
+
+_pw_strip_clean_dns_locked() {
+	local changed=0 f=""
+	for f in /tmp/dnsmasq.d/clean_dns.conf /tmp/dnsmasq.d/doh_shield.conf \
+	         /tmp/dnsmasq.d/upstream_failover.conf /tmp/dnsmasq.*.d/clean_dns.conf \
+	         /tmp/dnsmasq.*.d/doh_shield.conf /tmp/dnsmasq.*.d/upstream_failover.conf; do
+		[ -e "$f" ] || [ -L "$f" ] || continue
+		rm -f "$f" 2>/dev/null && changed=1
+	done
+	if [ "$changed" = "1" ] && [ -x /etc/init.d/dnsmasq ]; then
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	fi
+}
+
+passwall_sync_runtime_flags() {
+	local bmode="" bdev="" mwan_dir=""
+	mwan_dir=$(dirname "$PW_MULTIWAN_FLAG")
+	mkdir -p "$mwan_dir" 2>/dev/null || true
+	if passwall_is_active && [ -r "$PW_MODE_CONF" ]; then
+		bmode=$(sed -n 's/^PW_BIND_MODE=//p' "$PW_MODE_CONF" 2>/dev/null | head -n 1 | tr -cd 'a-z')
+		bdev=$(sed -n 's/^PW_BIND_DEV=//p' "$PW_MODE_CONF" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9_.-')
+	fi
+	if passwall_is_active && [ "$bmode" = "multiwan" ]; then
+		printf '1\n' > "$PW_MULTIWAN_FLAG" 2>/dev/null || true
+	else
+		rm -f "$PW_MULTIWAN_FLAG" 2>/dev/null || true
+	fi
+	if passwall_is_active && [ "$bmode" = "specific" ] && [ -n "$bdev" ]; then
+		printf '%s\n' "$bdev" > "$PW_BIND_DEV_FILE" 2>/dev/null || true
+	else
+		rm -f "$PW_BIND_DEV_FILE" 2>/dev/null || true
+	fi
+	if passwall_is_active; then
+		local nid="" phost="" pport="" psni=""
+		nid=$(uci -q get passwall2.@global[0].node 2>/dev/null | tr -cd 'A-Za-z0-9_.-')
+		if [ -n "$nid" ]; then
+			phost=$(uci -q get "passwall2.${nid}.address" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+			pport=$(uci -q get "passwall2.${nid}.port" 2>/dev/null | tr -cd '0-9')
+			psni=$(uci -q get "passwall2.${nid}.tls_serverName" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+			[ -z "$psni" ] && psni=$(uci -q get "passwall2.${nid}.ws_host" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
+			[ -z "$psni" ] && psni="$phost"
+		fi
+		if [ -n "$phost" ]; then
+			printf '%s|%s|%s\n' "$phost" "${pport:-443}" "${psni:-$phost}" > "$PW_PROBE_FILE" 2>/dev/null || true
+		else
+			rm -f "$PW_PROBE_FILE" 2>/dev/null || true
+		fi
+	else
+		rm -f "$PW_PROBE_FILE" 2>/dev/null || true
+	fi
+}
+
+_pw_sync_on_locked() {
+	# 1. Capture pre-PassWall defaults once (preserve original user baseline across node switches)
+	if [ ! -f "$PW_SYNC_SNAP" ]; then
+		local s_ad="0" s_cd="0" s_sw="0" s_hw="0" s_ecm="0" s_fa="0" tmp_s=""
+		s_ad=$(tr -cd '01' < /etc/config/adshield_status 2>/dev/null | head -c 1)
+		[ -n "$s_ad" ] || s_ad="0"
+		[ -s /etc/config/clean_dns.conf ] && s_cd="1"
+		[ -s /etc/config/clean_dns.conf ] && cp -p /etc/config/clean_dns.conf "$PW_SYNC_CLEAN_BAK" 2>/dev/null || true
+		s_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
+		s_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+		_pw_ecm_active && s_ecm="1"
+		s_fa=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo 0)
+		mkdir -p "$(dirname "$PW_SYNC_SNAP")" 2>/dev/null || true
+		tmp_s="${PW_SYNC_SNAP}.tmp.$$"
+		(
+			umask 077
+			printf 'SAVED_ADSHIELD=%s\nSAVED_CLEAN_DNS=%s\nSAVED_FLOW_SW=%s\nSAVED_FLOW_HW=%s\nSAVED_ECM=%s\nSAVED_FILTER_AAAA=%s\n' \
+				"$s_ad" "$s_cd" "$s_sw" "$s_hw" "$s_ecm" "$s_fa" > "$tmp_s" && mv -f "$tmp_s" "$PW_SYNC_SNAP"
+		) 2>/dev/null || rm -f "$tmp_s" 2>/dev/null || true
+	fi
+
+	# 2. Deconflict AdShield (nft table priority -105 overrides PassWall DNS hijack; DoH blocklist breaks DoH)
+	if [ -x /usr/bin/adshield ]; then
+		if [ "$(tr -cd '01' < /etc/config/adshield_status 2>/dev/null | head -c 1)" = "1" ] || \
+		   { command -v nft >/dev/null 2>&1 && nft list tables 2>/dev/null | grep -qx 'table inet adshield'; }; then
+			/usr/bin/adshield off >/dev/null 2>&1 || true
+		fi
+	elif command -v nft >/dev/null 2>&1; then
+		nft delete table inet adshield >/dev/null 2>&1 || true
+	fi
+
+	# 3. Deconflict CleanDNS / Watchdog upstream_failover (prevents plaintext DNS leak bypassing 2003->2002)
+	_pw_with_lock "$PW_DNS_LOCK" _pw_strip_clean_dns_locked || true
+
+	# 4. Deconflict software/hardware offload & QCA NSS ECM (prevents TProxy/Redirect bypass & doubles VLESS speed)
+	_pw_with_lock "$PW_FW_LOCK" _pw_set_offload_locked 0 0 || true
+	if _pw_ecm_active && [ -x /etc/init.d/qca-nss-ecm ]; then
+		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+	fi
+
+	# 5. Prevent dead cellular IPv6 15s browser hang when ipv6_tproxy=0
+	if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
+		if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo 0)" != "1" ]; then
+			uci -q set dhcp.@dnsmasq[0].filter_aaaa='1' 2>/dev/null && uci commit dhcp 2>/dev/null || true
+		fi
+	fi
+
+	passwall_sync_runtime_flags
+}
+
+_pw_sync_off_locked() {
+	passwall_sync_runtime_flags
+	if passwall_is_active; then
+		return 0
+	fi
+	[ -f "$PW_SYNC_SNAP" ] || return 0
+
+	local s_ad="0" s_cd="0" s_sw="0" s_hw="0" s_ecm="0" s_fa="0" has_ttl=0 mwan_on=0
+	s_ad=$(sed -n 's/^SAVED_ADSHIELD=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+	s_cd=$(sed -n 's/^SAVED_CLEAN_DNS=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+	s_sw=$(sed -n 's/^SAVED_FLOW_SW=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+	s_hw=$(sed -n 's/^SAVED_FLOW_HW=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+	s_ecm=$(sed -n 's/^SAVED_ECM=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+	s_fa=$(sed -n 's/^SAVED_FILTER_AAAA=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+
+	[ -f /etc/nftables.d/10-custom-ttl.nft ] || [ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ] && has_ttl=1
+	[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ] && mwan_on=1
+
+	# 1. Restore AAAA filter
+	if [ -n "$s_fa" ]; then
+		uci -q set "dhcp.@dnsmasq[0].filter_aaaa=${s_fa}" 2>/dev/null && uci commit dhcp 2>/dev/null || true
+	fi
+
+	# 2. Restore CleanDNS first, then AdShield (matching boot order)
+	if [ "$s_cd" = "1" ] && [ -x /usr/bin/clean_dns.sh ]; then
+		if [ ! -s /etc/config/clean_dns.conf ] && [ -s "$PW_SYNC_CLEAN_BAK" ]; then
+			cp -p "$PW_SYNC_CLEAN_BAK" /etc/config/clean_dns.conf 2>/dev/null || true
+		fi
+		/usr/bin/clean_dns.sh restore_boot >/dev/null 2>&1 || /usr/bin/clean_dns.sh on >/dev/null 2>&1 || true
+	fi
+	if [ "$s_ad" = "1" ] && [ -x /usr/bin/adshield ]; then
+		/usr/bin/adshield on >/dev/null 2>&1 || true
+	fi
+
+	# 3. Restore ECM & fw4 flow offload only when safe (respecting MWAN ownership & Custom TTL)
+	if [ "$s_ecm" = "1" ] && [ "$has_ttl" = "0" ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+		/etc/init.d/qca-nss-ecm start >/dev/null 2>&1 || true
+	fi
+	if [ "$s_sw" = "1" ] && [ "$mwan_on" = "0" ] && [ "$has_ttl" = "0" ] && ! _pw_ecm_active; then
+		_pw_with_lock "$PW_FW_LOCK" _pw_set_offload_locked 1 "${s_hw:-0}" || true
+	fi
+
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	rm -f "$PW_SYNC_SNAP" "$PW_SYNC_CLEAN_BAK" 2>/dev/null || true
+}
+
+passwall_sync_on() {
+	_pw_with_lock "$PW_SYNC_LOCK" _pw_sync_on_locked
+}
+
+passwall_sync_off() {
+	_pw_with_lock "$PW_SYNC_LOCK" _pw_sync_off_locked
+}
+
+case "${1:-}" in
+	on|enable|start) passwall_sync_on ;;
+	off|disable|stop) passwall_sync_off ;;
+	flags) passwall_sync_runtime_flags ;;
+esac

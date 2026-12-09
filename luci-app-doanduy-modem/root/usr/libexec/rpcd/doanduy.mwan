@@ -5,6 +5,23 @@
 local cjson = require("cjson.safe")
 local nixio = require("nixio")
 local nixio_fs = require("nixio.fs")
+if not package.path:find("/usr/lib/lua/%?.lua", 1, true) then
+	package.path = "/usr/lib/lua/?.lua;" .. package.path
+end
+local passwall_vless
+do
+	local env_lua = os.getenv("DOANDUY_PW_VLESS_LUA")
+	if env_lua and env_lua ~= "" then
+		local fn = loadfile(env_lua)
+		if fn then
+			local ok_m, mod_m = pcall(fn)
+			if ok_m and type(mod_m) == "table" then passwall_vless = mod_m end
+		end
+	else
+		local ok_pw, mod_pw = pcall(require, "doanduy.passwall_vless")
+		if ok_pw and type(mod_pw) == "table" then passwall_vless = mod_pw end
+	end
+end
 
 local VERSION = "2.9.0"
 local RUN_DIR = "/var/run/doanduy_mwan"
@@ -487,7 +504,7 @@ local function discover_preview_wans()
 			else
 				is_excl = iface:match("^lan_") or iface == "wan6" or iface:match("_6$") or iface:match("_4$")
 					or iface:match("^tailscale") or ((not allow_wg) and iface:match("^wg")) or iface:match("^tun") or iface:match("^tap")
-					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker")
+					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker") or iface:match("^passwall") or iface:match("^singbox")
 					or iface == "r1backhaul" or iface == "mesh_uplink" or iface:match("^mesh_")
 			end
 		end
@@ -545,6 +562,51 @@ local function discover_preview_wans()
 	end
 	if #out == 0 then return EMPTY_ARR end
 	return out
+end
+
+local function pw_ctx()
+	return {
+		uci_get = uci_get,
+		read_file = read_file,
+		write_atomic = write_file_atomic,
+		file_exists = function(p) return nixio_fs.access(p) == true end,
+		exec_argv = exec_argv,
+		is_safe_name = is_safe_name,
+		cjson = cjson,
+		discover_wans = function()
+			local st = read_json_file(STATUS_FILE)
+			if type(st) == "table" and st.running == true and type(st.wans) == "table" and #st.wans > 0 then
+				return st.wans
+			end
+			local raw = discover_preview_wans()
+			return (type(raw) == "table") and raw or {}
+		end
+	}
+end
+
+local function handle_pw_status()
+	if not passwall_vless then
+		return { success = false, installed = false, message = "Thiếu module passwall_vless!" }
+	end
+	return passwall_vless.status(pw_ctx())
+end
+
+local function handle_pw_quick_setup(req)
+	if not passwall_vless then
+		return { success = false, message = "Thiếu module passwall_vless!" }
+	end
+	return with_rpcd_lock(function()
+		return passwall_vless.quick_setup(req or {}, pw_ctx())
+	end)
+end
+
+local function handle_pw_action(req)
+	if not passwall_vless then
+		return { success = false, message = "Thiếu module passwall_vless!" }
+	end
+	return with_rpcd_lock(function()
+		return passwall_vless.action(req or {}, pw_ctx())
+	end)
 end
 
 local function collect_link_warnings()
@@ -2034,7 +2096,10 @@ if cmd == "list" then
 		netMatrix = {},
 		benchmarkWans = {},
 		setUsageLimit = { iface = "string", daily_limit_gb = "string", monthly_limit_gb = "string" },
-		resetUsage = { iface = "string", scope = "string" }
+		resetUsage = { iface = "string", scope = "string" },
+		pwStatus = {},
+		pwQuickSetup = { uri = "string", bind_mode = "string", bind_iface = "string", proxy_mode = "string", tcp_proxy_way = "string" },
+		pwAction = { action = "string" }
 	})
 elseif cmd == "usage_tick" or cmd == "usage_flush" then
 	local st = read_json_file(STATUS_FILE)
@@ -2082,6 +2147,12 @@ elseif cmd == "call" then
 			return handle_set_usage_limit(req)
 		elseif method == "resetUsage" then
 			return handle_reset_usage(req)
+		elseif method == "pwStatus" then
+			return handle_pw_status()
+		elseif method == "pwQuickSetup" then
+			return handle_pw_quick_setup(req)
+		elseif method == "pwAction" then
+			return handle_pw_action(req)
 		else
 			return { success = false, message = "Unknown method" }
 		end

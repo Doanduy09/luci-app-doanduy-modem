@@ -1333,6 +1333,9 @@ case "$1" in
         ;;
     restore_boot)
         is_mesh_l2_paused && exit 0
+        if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null)" = "1" ]; then
+            exit 0
+        fi
         mkdir -p "$CONF_DIR" 2>/dev/null
         if [ -f "$PERM_CONF" ] && ! grep -Eq '^(cache-size|min-cache-ttl|dns-forward-max|no-negcache)([= ]|$)' "$PERM_CONF" 2>/dev/null; then
             _restore_boot_locked() {

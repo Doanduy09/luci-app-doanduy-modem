@@ -786,7 +786,7 @@ heal_tier1_dns_mss() {
             else
                 ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 && _t1_ok=1
             fi
-            if [ "$_t1_ok" = "1" ]; then
+            if [ "$_t1_ok" = "1" ] && [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" != "1" ] && [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" != "1" ]; then
                 echo "$(date): [Tầng 1 - Graceful DNS] IP ping thông nhưng DNS nhà mạng lỗi. Kích hoạt Quad-Stack DNS dự phòng dưới khóa chung..."
                 (
                     { command exec 8>&-; } 2>/dev/null || true

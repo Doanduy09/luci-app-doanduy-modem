@@ -1297,7 +1297,9 @@ compute_mwan_offload_target() {
         return 0
     fi
     if { [ -x /etc/init.d/xray_tproxy ] && /etc/init.d/xray_tproxy enabled 2>/dev/null; } || \
-       { [ -x /etc/init.d/mihomo ] && /etc/init.d/mihomo enabled 2>/dev/null; }; then
+       { [ -x /etc/init.d/mihomo ] && /etc/init.d/mihomo enabled 2>/dev/null; } || \
+       [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+       [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ]; then
         TARGET_FLOW_REASON="tproxy_service"
         return 0
     fi
@@ -1650,7 +1652,13 @@ restore_mwan_system_state() {
                 zi=$((zi + 1))
             done
         fi
-        if [ "$flow_owned" = "1" ]; then
+        local _keep_no_offload=0
+        if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+           [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+           [ -f /etc/nftables.d/10-custom-ttl.nft ] || [ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ]; then
+            _keep_no_offload=1
+        fi
+        if [ "$flow_owned" = "1" ] && [ "$_keep_no_offload" = "0" ]; then
             sw=$(_mwan_uci_get_committed doanduy_mwan main.saved_flow_sw 2>/dev/null || true)
             hw=$(_mwan_uci_get_committed doanduy_mwan main.saved_flow_hw 2>/dev/null || true)
             cur_sw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || true)
@@ -1977,7 +1985,7 @@ is_excluded_iface() {
         case " $INCLUDE_IFACES " in *" $ifc "*) return 1 ;; *) return 0 ;; esac
     fi
     case "$ifc" in
-        lan_*|wan6|*_6|wan6_4|*_4|tailscale*|tun*|tap*|gre*|vxlan*|docker*|r1backhaul|mesh_uplink|mesh_*)
+        lan_*|wan6|*_6|wan6_4|*_4|tailscale*|tun*|tap*|gre*|vxlan*|docker*|passwall*|singbox*|r1backhaul|mesh_uplink|mesh_*)
             return 0
             ;;
         wg*)
@@ -3932,6 +3940,32 @@ EOF_DL
         if [ "$h_code" = "204" ] && [ "$s_ok" = "1" ]; then
             [ "$score" -lt 2 ] && score=2
             echo "0" > "$pdir/l7_fail"
+        elif [ -r "$RUN_DIR/pw_probe_target" ]; then
+            # Zero-balance / HTTP-gated SIM fallback: verify direct reachability to active PassWall node via this WAN
+            IFS='|' read -r _pw_h _pw_p _pw_s < "$RUN_DIR/pw_probe_target" 2>/dev/null || true
+            _pw_h=$(printf '%s' "${_pw_h:-}" | tr -cd 'A-Za-z0-9.:_-')
+            _pw_p=$(printf '%s' "${_pw_p:-443}" | tr -cd '0-9')
+            _pw_s=$(printf '%s' "${_pw_s:-$_pw_h}" | tr -cd 'A-Za-z0-9.:_-')
+            if [ -n "$_pw_h" ]; then
+                _pw_ok=0
+                if ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" "$_pw_h" > "$pdir/p_pw" 2>/dev/null 8>&- 9>&-; then
+                    _pw_ok=$((_pw_ok + 1))
+                else
+                    rm -f "$pdir/p_pw" 2>/dev/null || true
+                fi
+                if is_ipv4 "$_pw_h" && [ -n "$_pw_p" ]; then
+                    _pw_hc=$(curl -4 --interface "$curl_if" --resolve "${_pw_s}:${_pw_p}:${_pw_h}" -sk -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" "https://${_pw_s}:${_pw_p}/" 2>/dev/null || true)
+                else
+                    _pw_hc=$(curl -4 --interface "$curl_if" -sk -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" "https://${_pw_h}:${_pw_p:-443}/" 2>/dev/null || true)
+                fi
+                case "$_pw_hc" in
+                    [245][0-9][0-9]) _pw_ok=$((_pw_ok + 1)) ;;
+                esac
+                if [ "$_pw_ok" -ge 1 ]; then
+                    [ "$score" -lt 2 ] && score=2
+                    echo "0" > "$pdir/l7_fail"
+                fi
+            fi
         fi
     elif [ $((now_p - last_l7)) -ge 30 ]; then
         h_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000")
@@ -3956,7 +3990,7 @@ EOF_DL
 
     # Pure-shell RTT parser (0 awk forks!)
     rtt=""
-    for _pf in "$pdir/p0" "$pdir/p1" "$pdir/p2"; do
+    for _pf in "$pdir/p0" "$pdir/p1" "$pdir/p2" "$pdir/p_pw"; do
         [ -r "$_pf" ] || continue
         while IFS= read -r _pl; do
             case "$_pl" in
@@ -5404,17 +5438,29 @@ EOF_PINS
 
         echo "    chain mwan_output {"
         echo "        type route hook output priority mangle + 5; policy accept;"
+        echo "        oifname \"lo\" return"
         echo "        meta mark ${PASSWALL_MARK} return"
         echo "        meta mark 0x00000001 return"
         echo "        meta mark & 0x00ffffff == 0x00000001 return"
         echo "        meta mark & 0x00ff0000 == 0x00080000 return"
         echo "        ip daddr @wg_endpoints return"
+        echo "        ip daddr @private_v4 return"
+        local _pw_bdev="" _pw_bind_mark="" _pw_multiwan="0"
+        [ -r "${RUN_DIR}/pw_bind_dev" ] && _pw_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
+        [ -f "${RUN_DIR}/pw_multiwan.flag" ] && _pw_multiwan="1"
         while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
             [ -z "$idx" ] && continue
-            echo "        ct direction reply ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
+            [ -n "$_pw_bdev" ] && [ "$dev" = "$_pw_bdev" ] && _pw_bind_mark="$mark_hex"
+            echo "        ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
         done <<EOF_S4
 $WAN_LIST
 EOF_S4
+        if [ -n "$_pw_bind_mark" ]; then
+            echo "        oifname \"${_pw_bdev}\" counter meta mark set meta mark & 0xf0ffffff | ${_pw_bind_mark} return"
+        elif [ "$_pw_multiwan" = "1" ]; then
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter jump pick_balanced"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter jump pick_balanced"
+        fi
         echo "    }"
 
         if [ "$MSS_CLAMP" = "1" ]; then
@@ -6064,7 +6110,8 @@ EOF_INIT2
     fi
     setup_dnsmasq_banking || true
     LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
-    LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
+    local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0)"
+    LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_sig}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
             _mp=$(mktemp /tmp/dd_mwan_fwp.XXXXXX 2>/dev/null || true)
@@ -6117,7 +6164,8 @@ daemon_tick_step() {
             fi
         fi
         setup_dnsmasq_banking || true
-        cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${LAST_SLOT_DEV_SIG}"
+        local _pw_csig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0)"
+        cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_csig}|${LAST_SLOT_DEV_SIG}"
         if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
             need_full_rebuild=1
         else
@@ -6169,7 +6217,8 @@ daemon_tick_step() {
 $WAN_LIST
 EOF_SIG
         LAST_FULL_SIG="$cur_full_sig"
-        LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${cur_slot_dev_sig}"
+        local _pw_fsig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0)"
+        LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_fsig}|${cur_slot_dev_sig}"
     else
         cur_full_sig="$LAST_FULL_SIG"
         cur_slot_dev_sig="$LAST_SLOT_DEV_SIG"

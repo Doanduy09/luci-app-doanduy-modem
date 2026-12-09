@@ -9,6 +9,8 @@ MWAN_RPCD="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan"
 MWAN_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js"
 AUTO_MESH="$ROOT/luci-app-doanduy-modem/root/usr/bin/auto_mesh"
 DEV_OPT="$ROOT/luci-app-doanduy-modem/root/usr/bin/device_opt.sh"
+PW_SYNC="$ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh"
+PW_LUA="$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/doanduy/passwall_vless.lua"
 
 # 1. Syntax checks
 sh -n "$MWAN_BIN"
@@ -16,8 +18,10 @@ sh -n "$MWAN_INIT"
 sh -n "$MWAN_HP"
 sh -n "$AUTO_MESH"
 sh -n "$DEV_OPT"
+sh -n "$PW_SYNC"
 if command -v luac5.1 >/dev/null 2>&1; then
     luac5.1 -p "$MWAN_RPCD"
+    luac5.1 -p "$PW_LUA"
 fi
 if command -v node >/dev/null 2>&1; then
     node --check "$MWAN_JS"
@@ -335,4 +339,128 @@ grep -q 'meta mark 0x00000001 return' "$fixture/mwan_lib.sh"
 grep -q 'meta mark & 0x00ffffff == 0x00000001 return' "$fixture/mwan_lib.sh"
 grep -q 'tproxy_service' "$fixture/mwan_lib.sh"
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, and TProxy SO_BINDTODEVICE/fwmark-1 safety."
+# Step I: Verify PassWall2 VLESS Parser, Offload Conflict Guard, Multi-WWAN Output Hooks, & Snapshot Restore
+# I1. Check PassWall2 guards in compute_mwan_offload_target, restore_mwan_system_state, is_excluded_iface, and device_opt.sh
+is_excluded_iface "passwall0"
+is_excluded_iface "singbox1"
+uci() {
+    case "$*" in
+        *"passwall2.@global[0].enabled"*) echo "1"; return 0 ;;
+        *"doanduy_mwan.main.saved_flow_sw"*) echo "1"; return 0 ;;
+        *"firewall.@defaults[0].flow_offloading"*) echo "0"; return 0 ;;
+    esac
+    return 1
+}
+compute_mwan_offload_target
+[ "$TARGET_FLOW_SW" = "0" ]
+[ "$TARGET_FLOW_REASON" = "tproxy_service" ]
+unset -f uci
+grep -q 'passwall2.@global\[0\].enabled' "$DEV_OPT"
+grep -q 'pwQuickSetup' "$MWAN_RPCD"
+grep -q 'pwQuickSetup' "$MWAN_JS"
+grep -q 'pw_multiwan.flag' "$fixture/mwan_lib.sh"
+grep -q 'meta skgid 9912 counter jump pick_balanced' "$fixture/mwan_lib.sh"
+grep -q 'pw_bind_dev' "$fixture/mwan_lib.sh"
+
+# I2. Check doanduy_passwall_sync.sh snapshot capture + clean deconflict/restore (using isolated mock env)
+pw_box="$fixture/pw_box"
+mkdir -p "$pw_box/etc/config" "$pw_box/tmp/dnsmasq.d" "$pw_box/var/run/doanduy_mwan" "$pw_box/var/lock" "$pw_box/bin"
+printf '1\n' > "$pw_box/etc/config/adshield_status"
+printf 'server=1.1.1.1\n' > "$pw_box/etc/config/clean_dns.conf"
+printf 'server=1.1.1.1\n' > "$pw_box/tmp/dnsmasq.d/clean_dns.conf"
+printf 'PW_BIND_MODE=multiwan\nPW_BIND_IFACE=\nPW_BIND_DEV=\n' > "$pw_box/etc/config/doanduy_pw_mode"
+pw_uci_db="$pw_box/uci"
+printf 'firewall.@defaults[0].flow_offloading=1\nfirewall.@defaults[0].flow_offloading_hw=0\ndhcp.@dnsmasq[0].filter_aaaa=0\npasswall2.@global[0].enabled=1\npasswall2.@global_forwarding[0].ipv6_tproxy=0\ndoanduy_mwan.main.enabled=0\n' > "$pw_uci_db"
+PW_SYNC_SNAP="$pw_box/etc/config/doanduy_pw_snapshot"
+PW_SYNC_CLEAN_BAK="$pw_box/etc/config/doanduy_pw_clean_dns.bak"
+PW_MODE_CONF="$pw_box/etc/config/doanduy_pw_mode"
+PW_MULTIWAN_FLAG="$pw_box/var/run/doanduy_mwan/pw_multiwan.flag"
+PW_BIND_DEV_FILE="$pw_box/var/run/doanduy_mwan/pw_bind_dev"
+sed -e "s|/etc/config/adshield_status|$pw_box/etc/config/adshield_status|g" \
+    -e "s|/etc/config/clean_dns.conf|$pw_box/etc/config/clean_dns.conf|g" \
+    -e "s|/tmp/dnsmasq\.d|$pw_box/tmp/dnsmasq.d|g" \
+    -e "s|/etc/nftables.d/|$pw_box/nonexistent_|g" \
+    -e '/^case "\${1:-}" in$/,$d' "$PW_SYNC" > "$fixture/pw_sync_lib.sh"
+uci() {
+    while [ $# -gt 0 ]; do case "$1" in -q) shift ;; -P|-t|-c) shift 2 ;; *) break ;; esac; done
+    case "$1" in
+        get) awk -F= -v k="$2" '$1==k {print $2; f=1; exit} END{exit !f}' "$pw_uci_db" ;;
+        set)
+            k="${2%%=*}"; v="${2#*=}"
+            awk -F= -v k="$k" '$1!=k' "$pw_uci_db" > "${pw_uci_db}.t" 2>/dev/null || true
+            printf '%s=%s\n' "$k" "$v" >> "${pw_uci_db}.t"
+            mv "${pw_uci_db}.t" "$pw_uci_db"
+            ;;
+        commit) return 0 ;;
+    esac
+}
+. "$fixture/pw_sync_lib.sh"
+_pw_ecm_active() { return 1; }
+_pw_with_lock() { shift; "$@"; }
+passwall_sync_on
+[ -f "$PW_SYNC_SNAP" ]
+[ -f "$PW_MULTIWAN_FLAG" ]
+[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "0" ]
+[ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)" = "1" ]
+[ ! -e "$pw_box/tmp/dnsmasq.d/clean_dns.conf" ]
+uci set passwall2.@global[0].enabled=0
+passwall_sync_off
+[ ! -f "$PW_SYNC_SNAP" ]
+[ ! -f "$PW_MULTIWAN_FLAG" ]
+[ "$(uci -q get firewall.@defaults[0].flow_offloading)" = "1" ]
+[ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa)" = "0" ]
+unset -f uci _pw_ecm_active _pw_with_lock
+
+# I3. Verify Lua VLESS parser (TLS/WS + Reality/Vision + rejection of control chars/bad scheme)
+if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
+    LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
+    PW_LUA_PATH="$PW_LUA" "$LUA_BIN" -e '
+        local M = assert(loadfile(os.getenv("PW_LUA_PATH")))()
+        local n1, e1 = M.parse_vless_uri("vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?encryption=none&security=tls&sni=cdn.example.com&fp=chrome&type=ws&host=cdn.example.com&path=%2Fws#MyNode%201")
+        assert(n1 and n1.address == "198.51.100.10" and n1.port == "443" and n1.transport == "ws" and n1.ws_path == "/ws" and n1.tls == "1" and n1.utls == "1" and n1.fingerprint == "chrome" and n1.mux == "0" and n1.remarks == "MyNode 1", e1 or "n1 failed")
+        local n2, e2 = M.parse_vless_uri("vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@203.0.113.5:8443?security=reality&flow=xtls-rprx-vision&pbk=PUBKEY123&sid=abcd&sni=www.example.org&type=tcp#RealityTest")
+        assert(n2 and n2.reality == "1" and n2.reality_publicKey == "PUBKEY123" and n2.flow == "xtls-rprx-vision" and n2.tcp_guise == "none", e2 or "n2 failed")
+        local n3 = M.parse_vless_uri("vmess://bad")
+        assert(n3 == nil)
+        local n4 = M.parse_vless_uri("vless://uuid@1.2.3.4:443?sni=bad" .. string.char(10) .. "line")
+        assert(n4 == nil)
+    '
+fi
+
+# I4. Verify zero-balance 5G SIM fallback probe in probe_one_wan when PassWall2 node responds despite public ICMP/204 block
+printf '198.51.100.77|443|cdn.example.com\n' > "$RUN_DIR/pw_probe_target"
+ping() {
+    case "$*" in
+        *"198.51.100.77"*) printf '64 bytes from 198.51.100.77: seq=0 ttl=58 time=60.950 ms\n'; return 0 ;;
+        *) return 1 ;;
+    esac
+}
+curl() {
+    case "$*" in
+        *"connectivitycheck"*) printf '302'; return 0 ;;
+        *"cdn.example.com:443:198.51.100.77"*) printf '404'; return 0 ;;
+        *) printf '000'; return 1 ;;
+    esac
+}
+ip() {
+    case "$*" in
+        *"route get 8.8.8.8 oif lo"*) printf '8.8.8.8 dev lo src 10.0.0.2\n'; return 0 ;;
+        *"route get 8.8.8.8 from 10.0.0.2"*) printf '8.8.8.8 via 10.0.0.1 dev lo src 10.0.0.2\n'; return 0 ;;
+    esac
+    return 0
+}
+rm -rf "$RUN_DIR/probe_1" "$RUN_DIR/pres_i4"
+mkdir -p "$RUN_DIR/probe_1"
+WAN_LIST="1|duydoan_5g|lo|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5101|5201|1|1"
+probe_one_wan "1" "lo" "10.0.0.2" "1" "$RUN_DIR/pres_i4" "200"
+grep -q '^OK|2|60\.9$' "$RUN_DIR/pres_i4"
+ping() { return 1; }
+curl() { printf '000'; return 1; }
+rm -rf "$RUN_DIR/probe_1" "$RUN_DIR/pres_i4_dead"
+mkdir -p "$RUN_DIR/probe_1"
+probe_one_wan "1" "lo" "10.0.0.2" "1" "$RUN_DIR/pres_i4_dead" "240"
+grep -q '^FAIL|0|' "$RUN_DIR/pres_i4_dead"
+rm -f "$RUN_DIR/pw_probe_target"
+unset -f ping curl ip
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, and PassWall2 VLESS integration."
