@@ -656,6 +656,28 @@ check_internet_status() {
             record_probe_state "reachable_ipv6_http_unverified" "$iface" "$dev"; return 0
         fi
     fi
+    # Tunnel-only SIM 0đ (blocks HTTP-80 & ICMP): prove real L3/L4/TLS cellular data-plane directly via --interface $dev!
+    if [ -n "$v4_addr" ] && [ -r /var/run/doanduy_mwan/pw_probe_target ]; then
+        local _is_tun=0 _pt="" _pt_ip="" _pt_port="" _pt_sni="" _tls_c=""
+        for _tf in /var/run/doanduy_mwan/wan_*.tunnel_only; do
+            [ -r "$_tf" ] && grep -qx '1' "$_tf" 2>/dev/null && _is_tun=1
+        done
+        [ "$(cat /var/run/doanduy_mwan/pw_bind_dev 2>/dev/null || true)" = "$dev" ] && _is_tun=1
+        if [ "$_is_tun" -eq 1 ]; then
+            IFS='|' read -r _pt_ip _pt_port _pt_sni < /var/run/doanduy_mwan/pw_probe_target 2>/dev/null || true
+            case "$_pt_port" in ''|*[!0-9]*) _pt_port="443" ;; esac
+            if [ -n "$_pt_ip" ] && [ -n "$_pt_sni" ]; then
+                _tls_c=$(curl --interface "$dev" --resolve "${_pt_sni}:${_pt_port}:${_pt_ip}" -4 -k -sS --connect-timeout 3 --max-time 4 -o /dev/null -w '%{http_code}' "https://${_pt_sni}:${_pt_port}/" 2>/dev/null || true)
+                case "$_tls_c" in
+                    [234][0-9][0-9])
+                        record_probe_state "online_tunnel_only" "$iface" "$dev"
+                        return 0
+                        ;;
+                esac
+            fi
+        fi
+    fi
+
     if [ "$captive" = 1 ]; then
         record_probe_state captive_portal "$iface" "$dev"
     else
@@ -1796,6 +1818,15 @@ monitor_wwan_lease() {
         lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" "${had_v4:-0}" "0" "${had_v6:-0}" "${reset_scope:-none}" "$_cur_fam" || true
     fi
     WWAN_IP_LOSS_PENDING=1
+    # Never cut off an active in-progress dialer whose process is alive!
+    if [ -f "/tmp/duydoan5g_dialing_${iface}" ] || [ -f /tmp/duydoan5g_dialing ]; then
+        local _dpid=""
+        _dpid=$(cat "${WD_RUN_DIR:-/var/run}/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+        [ -z "$_dpid" ] && _dpid=$(cat "/var/run/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+        if { [ -n "$_dpid" ] && kill -0 "$_dpid" 2>/dev/null; } || [ "$((now - lost_at))" -lt 60 ]; then
+            return 1
+        fi
+    fi
     [ "$((now - lost_at))" -ge 30 ] || return 1
     [ -n "$retry_after" ] && [ "$now" -lt "$retry_after" ] 2>/dev/null && return 1
     ! wd_sms_renew_busy || return 1

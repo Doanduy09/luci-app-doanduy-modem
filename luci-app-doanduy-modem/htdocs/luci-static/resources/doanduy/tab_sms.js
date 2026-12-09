@@ -497,6 +497,7 @@ return baseclass.extend({
    NẾU KHÔNG CÓ SIM HOẶC SIM NGOÀI DANH MỤC -> isWhitelisted = false -> ẨN 100% CẤU HÌNH TỰ ĐỘNG!
    ============================================================================== */
         var hasValidIccid = !!(simMgrData.active_iccid && simMgrData.active_iccid !== 'Chưa phát hiện' && simMgrData.active_iccid !== 'Chua phat hien' && simMgrData.active_iccid.trim() !== '');
+        var hasPhysicalSim = !!(hasValidIccid || (simMgrData.masked_iccid && /[0-9]{4}/.test(simMgrData.masked_iccid)) || smsRes.sim_detected === 1 || smsRes.sim_detected === true || (smsRes.inbox_data && smsRes.inbox_data.iccid && String(smsRes.inbox_data.iccid).length >= 18));
         var isWhitelisted = (typeof simMgrData.is_whitelisted === 'boolean') ? !!(simMgrData.is_whitelisted && hasValidIccid) : !!(smsRes && smsRes.is_authenticated === 1 && hasValidIccid);
 
         var iccidTextSpan = E('span', {
@@ -1250,7 +1251,7 @@ return baseclass.extend({
         var simTabStatusCard = E('div', { style: 'background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
                 E('div', {}, [
                     E('span', { style: 'font-weight: 700; color: #475569; font-size: 13px;' }, '📱 Trạng thái SIM: '),
-                    E('span', { style: 'font-weight: 800; color: ' + (hasValidIccid ? '#15803d' : '#475569') + '; font-size: 14px;' }, [isWhitelisted ? (smsRes.sim_info || 'SIM Viettel (Hoạt động)') : (hasValidIccid ? (smsRes.sim_info || 'SIM Di Động (Đang hoạt động)') : 'Chưa gắn SIM / Chưa phát hiện')]),
+                    E('span', { style: 'font-weight: 800; color: ' + (hasPhysicalSim ? '#15803d' : '#475569') + '; font-size: 14px;' }, [isWhitelisted ? (smsRes.sim_info || 'SIM Viettel (Hoạt động)') : (hasPhysicalSim ? (smsRes.sim_info || 'SIM Di Động (Đang hoạt động)') : 'Chưa gắn SIM / Chưa phát hiện')]),
                     portBadgeSub
                 ]),
                 E('div', { style: 'display: flex; gap: 8px;' }, [

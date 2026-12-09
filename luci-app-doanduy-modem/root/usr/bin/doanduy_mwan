@@ -1376,12 +1376,34 @@ compute_mwan_rps_mask() {
         done
         [ "$smt_mask" -gt 0 ] && mask_int="$smt_mask"
     fi
+    # Spare xHCI/MHI IRQ CPUs and CPU0 on 4+ core routers (matches 98-doanduy-wwan-rps)
+    local _irq_mask=0 _irq="" _aff="" _aff_dec=0 _clean_mask=0
+    if [ -r /proc/interrupts ]; then
+        for _irq in $(awk '/xhci-hcd|mhi/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
+            _aff=$(cat "/proc/irq/${_irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${_irq}/smp_affinity" 2>/dev/null || true)
+            _aff=$(printf '%s' "$_aff" | tr -cd '0-9a-fA-F')
+            [ -n "$_aff" ] || continue
+            _aff_dec=$(( (0x${_aff}) & online_mask ))
+            [ "$_aff_dec" -gt 0 ] && [ "$_aff_dec" -lt "$online_mask" ] && _irq_mask=$((_irq_mask | _aff_dec))
+        done
+    fi
+    _clean_mask=$((mask_int & ~_irq_mask))
+    [ "$_clean_mask" -gt 0 ] && mask_int="$_clean_mask"
+    if [ "$nprocs" -ge 4 ] && [ $((mask_int & ~1)) -ne 0 ]; then
+        mask_int=$((mask_int & ~1))
+    fi
     [ "$mask_int" -gt 0 ] && printf '%x' "$mask_int"
 }
 
 apply_mwan_rps_tuning() {
+    local mode="${1:-}"
     ensure_run_dir
-    mask=$(compute_mwan_rps_mask)
+    if [ -n "${_MWAN_RPS_MASK:-}" ]; then
+        mask="$_MWAN_RPS_MASK"
+    else
+        mask=$(compute_mwan_rps_mask)
+        _MWAN_RPS_MASK="$mask"
+    fi
     [ -n "$mask" ] || return 0
     rps_file="${RUN_DIR}/saved_rps"
     changed=0
@@ -1408,7 +1430,7 @@ apply_mwan_rps_tuning() {
             fi
         done
     done
-    [ "$changed" -gt 0 ] && log_evt "rps_multicore_applied mask=0x${mask} queues=$changed"
+    [ "$changed" -gt 0 ] && [ "$mode" != "reconcile" ] && log_evt "rps_multicore_applied mask=0x${mask} queues=$changed"
 }
 
 restore_mwan_rps_tuning() {
@@ -4207,6 +4229,65 @@ _mwan_banking_set_has_entries() {
     nft list set ip doanduy_mwan banking_v4 2>/dev/null | grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}'
 }
 
+_mwan_passwall_dnsmasq_needs_sync() {
+    local _src="${1:-}" _pwd=""
+    [ -s "$_src" ] || return 1
+    for _pwd in /tmp/etc/passwall2/acl/*_dnsmasq.d /tmp/etc/passwall/acl/*_dnsmasq.d; do
+        [ -d "$_pwd" ] || continue
+        if [ ! -f "${_pwd}/${DNSMASQ_CONF_NAME}" ] || ! cmp -s "$_src" "${_pwd}/${DNSMASQ_CONF_NAME}" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+_mwan_sync_passwall_dnsmasq_banking() {
+    local _mode="${1:-apply}" _src="${2:-}" _pwd="" _dst="" _changed=0 _acl_base="" _acl_name="" _pw_cmd="" _sf="" _pidf="" _opid=""
+    for _pwd in /tmp/etc/passwall2/acl/*_dnsmasq.d /tmp/etc/passwall/acl/*_dnsmasq.d; do
+        [ -d "$_pwd" ] || continue
+        _dst="${_pwd}/${DNSMASQ_CONF_NAME}"
+        _changed=0
+        if [ "$_mode" = "remove" ]; then
+            if [ -e "$_dst" ] || [ -L "$_dst" ]; then
+                rm -f "$_dst" 2>/dev/null && _changed=1
+            fi
+        elif [ -s "$_src" ]; then
+            if [ ! -f "$_dst" ] || ! cmp -s "$_src" "$_dst" 2>/dev/null; then
+                if cp -f "$_src" "${_dst}.tmp.$$" 2>/dev/null && mv -f "${_dst}.tmp.$$" "$_dst" 2>/dev/null; then
+                    _changed=1
+                else
+                    rm -f "${_dst}.tmp.$$" 2>/dev/null || true
+                fi
+            fi
+        fi
+        [ "$_changed" = "1" ] || continue
+        _acl_base="${_pwd##*/}"
+        _acl_name="${_acl_base%_dnsmasq.d}"
+        _pidf="${_pwd%/*}/${_acl_name}_dnsmasq.pid"
+        _pw_cmd=""
+        for _sf in "${_pwd%/*/*}"/script_func/*; do
+            [ -r "$_sf" ] || continue
+            case "$(cat "$_sf" 2>/dev/null || true)" in
+                *"${_acl_name}_dnsmasq.conf"*)
+                    _pw_cmd=$(cat "$_sf" 2>/dev/null || true)
+                    break
+                    ;;
+            esac
+        done
+        if [ -n "$_pw_cmd" ]; then
+            _opid=$(cat "$_pidf" 2>/dev/null | tr -cd '0-9' || true)
+            if [ -n "$_opid" ] && [ "$_opid" -gt 1 ] 2>/dev/null; then
+                kill "$_opid" 2>/dev/null || true
+                usleep 200000 2>/dev/null || sleep 1
+                kill -0 "$_opid" 2>/dev/null && kill -9 "$_opid" 2>/dev/null || true
+            fi
+            ( exec sh -c "$_pw_cmd" </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- 9>&- ) &
+            usleep 400000 2>/dev/null || sleep 1
+        fi
+    done
+    return 0
+}
+
 setup_dnsmasq_banking() {
     [ -f "$RUN_DIR/dnsmasq_nftset_unsupported" ] && return 0
     if _mwan_is_mesh_l2_paused; then
@@ -4237,7 +4318,7 @@ setup_dnsmasq_banking() {
     [ -n "$_fast_live_conf" ] && _fast_pgen=$(_mwan_dnsmasq_proc_gen "$_fast_live_conf" 2>/dev/null || true)
     _fast_sig="${_fast_id}|${_fast_raw}|${_fast_live_conf}|${_fast_pgen}|${_frag_content_hash}"
     applied_sig=$(cat "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true)
-    if [ -n "$_fast_pgen" ] && [ "$applied_sig" = "$_fast_sig" ] && [ -s "${_fast_cd}/${DNSMASQ_CONF_NAME}" ] && _mwan_verify_live_confdir "$_fast_id" "$_fast_cd" && _mwan_banking_set_has_entries; then
+    if [ -n "$_fast_pgen" ] && [ "$applied_sig" = "$_fast_sig" ] && [ -s "${_fast_cd}/${DNSMASQ_CONF_NAME}" ] && _mwan_verify_live_confdir "$_fast_id" "$_fast_cd" && _mwan_banking_set_has_entries && ! _mwan_passwall_dnsmasq_needs_sync "${_fast_cd}/${DNSMASQ_CONF_NAME}"; then
         return 0
     fi
     # Resolve active DNS-serving instance, journal path persistently, publish, verify live process generation + probe + exact banking_v4 population, and retire stale unshared fragments ALL inside unified lock!
@@ -4269,7 +4350,7 @@ setup_dnsmasq_banking() {
         [ -n "$_live_conf" ] && _pgen=$(_mwan_dnsmasq_proc_gen "$_live_conf" 2>/dev/null || true)
         _want_sig="${_real_id}|${_raw_cd}|${_live_conf}|${_pgen}|${_frag_content_hash}"
         _prev_sig=$(cat "$RUN_DIR/dnsmasq_applied_sig" 2>/dev/null || true)
-        if [ -n "$_pgen" ] && [ "$_prev_sig" = "$_want_sig" ] && [ -s "$conf_file" ] && _mwan_verify_live_confdir "$_real_id" "$confdir" && _mwan_banking_set_has_entries; then
+        if [ -n "$_pgen" ] && [ "$_prev_sig" = "$_want_sig" ] && [ -s "$conf_file" ] && _mwan_verify_live_confdir "$_real_id" "$confdir" && _mwan_banking_set_has_entries && ! _mwan_passwall_dnsmasq_needs_sync "$conf_file"; then
             return 0
         fi
         if ! _mwan_dnsmasq_confdir_accepts "$_raw_cd" "$DNSMASQ_CONF_NAME"; then
@@ -4356,6 +4437,10 @@ setup_dnsmasq_banking() {
             fi
             rm -f "${RUN_DIR}/bank_journal_dir_unsynced" 2>/dev/null || true
         fi
+        # Sync PassWall ACL dnsmasq fragments BEFORE probing live DNS so main dnsmasq doesn't needlessly restart
+        if [ -f "$conf_file" ] && cmp -s "$test_conf" "$conf_file" 2>/dev/null; then
+            _mwan_sync_passwall_dnsmasq_banking "apply" "$conf_file" || true
+        fi
         # Skip dnsmasq restart if the exact fragment is already loaded and answering on the selected live dnsmasq instance!
         if [ -f "$conf_file" ] && cmp -s "$test_conf" "$conf_file" 2>/dev/null && _mwan_verify_live_confdir "$_real_id" "$confdir"; then
             _ep=$(_mwan_dnsmasq_listen_endpoint "$_real_id" "$_dsec" 2>/dev/null || true)
@@ -4405,6 +4490,7 @@ setup_dnsmasq_banking() {
         else
             rm -f "$test_conf"
         fi
+        _mwan_sync_passwall_dnsmasq_banking "apply" "$conf_file" || true
         # Capture post-restart live config & process generation BEFORE latching signature!
         _live_conf=$(_mwan_resolve_live_conf "$_real_id" 2>/dev/null || true)
         _pgen=""
@@ -5449,6 +5535,17 @@ EOF_S1
         done
         echo "    }"
 
+        echo "    chain pick_hybrid_dispatch {"
+        if [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ -n "$hybrid_expr" ]; then
+            echo "        udp dport 443 jump pick_hybrid_direct"
+            printf '%s\n' "$hybrid_expr" | while IFS= read -r hline; do
+                [ -n "$hline" ] && echo "        ${hline}"
+            done
+        elif [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ "${BAL_DIRECT_COUNT:-0}" -ge 1 ]; then
+            echo "        jump pick_hybrid_direct"
+        fi
+        echo "    }"
+
         echo "    chain pick_hybrid_direct {"
         echo "        jump pick_balanced"
         echo "        meta mark set meta mark | 0x00000044"
@@ -5479,7 +5576,7 @@ EOF_S2
         done <<EOF_S2R
 $WAN_LIST
 EOF_S2R
-        if [ -r "${RUN_DIR}/pw_probe_target" ] && [ "${BAL_DIRECT_COUNT:-0}" -ge 1 ]; then
+        if [ -r "${RUN_DIR}/pw_probe_target" ] || [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
             echo "        iifname != @lan_devs return"
             echo "        ip daddr @private_v4 return"
             echo "        meta l4proto { tcp, udp } th dport 53 return"
@@ -5497,8 +5594,9 @@ EOF_S2R
             echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
             echo "        ct mark & 0x0f000000 != 0 meta mark set meta mark | 0x00000044"
             echo "        ct mark & 0x0f000000 != 0 ct mark set ct mark | 0x00000044 return"
-            if [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ -n "$hybrid_expr" ]; then
-                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ${hybrid_expr}"
+            if [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
+                echo "        ct mark & 0x000000ff != 0 return"
+                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 counter jump pick_hybrid_dispatch"
             fi
         fi
         echo "    }"
@@ -5676,7 +5774,7 @@ update_policy_atomic() {
     hybrid_expr=$(emit_hybrid_split_expr)
     wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
 
-    if ! nft list table ip doanduy_mwan >/dev/null 2>&1 || ! nft list chain ip doanduy_mwan pick_pw_balanced >/dev/null 2>&1; then
+    if ! nft list table ip doanduy_mwan >/dev/null 2>&1 || ! nft list chain ip doanduy_mwan pick_pw_balanced >/dev/null 2>&1 || ! nft list chain ip doanduy_mwan pick_hybrid_dispatch >/dev/null 2>&1; then
         build_and_apply_nft || return 1
         [ "$was_down_event" = "1" ] && purge_dead_wan_flows "$reason" "$down_slots" "$soft_bh" || true
         return 0
@@ -5689,6 +5787,7 @@ update_policy_atomic() {
         echo "flush chain ip doanduy_mwan pick_game"
         echo "flush chain ip doanduy_mwan pick_balanced"
         echo "flush chain ip doanduy_mwan pick_pw_balanced"
+        echo "flush chain ip doanduy_mwan pick_hybrid_dispatch"
         echo "flush set ip doanduy_mwan wg_endpoints"
         [ -n "$wg_ep_elems" ] && echo "add element ip doanduy_mwan wg_endpoints { ${wg_ep_elems} }"
 
@@ -5746,6 +5845,14 @@ EOF_PDELTA
         printf '%s\n' "$pw_bal_expr" | while IFS= read -r bline; do
             [ -n "$bline" ] && echo "add rule ip doanduy_mwan pick_pw_balanced ${bline}"
         done
+        if [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ -n "$hybrid_expr" ]; then
+            echo "add rule ip doanduy_mwan pick_hybrid_dispatch udp dport 443 jump pick_hybrid_direct"
+            printf '%s\n' "$hybrid_expr" | while IFS= read -r hline; do
+                [ -n "$hline" ] && echo "add rule ip doanduy_mwan pick_hybrid_dispatch ${hline}"
+            done
+        elif [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ "${BAL_DIRECT_COUNT:-0}" -ge 1 ]; then
+            echo "add rule ip doanduy_mwan pick_hybrid_dispatch jump pick_hybrid_direct"
+        fi
     } > "$NFT_DELTA"
 
     if nft -c -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
@@ -6097,6 +6204,7 @@ EOF_CFILES
         return 1
     }
     with_dnsmasq_lock _cleanup_mwan_dnsmasq_locked || cleanup_rc=1
+    _mwan_sync_passwall_dnsmasq_banking "remove" "" || true
     # Flush RAM usage counters BEFORE removing STATUS_JSON so usage_flush sees the active WAN list!
     if [ -x /usr/libexec/rpcd/doanduy.mwan ]; then
         if ! timeout 8 /usr/libexec/rpcd/doanduy.mwan usage_flush </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- 9>&-; then
@@ -6579,6 +6687,7 @@ EOF_TK
         LAST_STATUS_TS="$now"
         write_status_json
     fi
+    apply_mwan_rps_tuning "reconcile"
 }
 
 run_daemon() {

@@ -2769,6 +2769,18 @@ mbim_reconcile_unresolved_session() {
                     rm -f "$sf" 2>/dev/null || true
                     return 0
                 else
+                    # If no live IPv4/IPv6 exists and a fresh MBIM_OPEN caps + disconnect succeeds, the prior kernel session was already closed.
+                    local _has_ip=0
+                    if [ -n "${IFNAME:-}" ]; then
+                        ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | grep -q 'inet ' && _has_ip=1
+                        ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | grep -q 'inet6 ' && _has_ip=1
+                    fi
+                    if [ "$_has_ip" -eq 0 ] && command -v umbim >/dev/null 2>&1 && mbim_run_to 6 umbim -d "$CTRL_DEV" caps >/dev/null 2>&1; then
+                        mbim_run_to 4 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+                        logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile recovered already-closed session on $CTRL_DEV"
+                        rm -f "$sf" 2>/dev/null || true
+                        return 0
+                    fi
                     mbim_persist_session "session_unresolved" "$deact_tid" "$gen" || true
                     return 1
                 fi

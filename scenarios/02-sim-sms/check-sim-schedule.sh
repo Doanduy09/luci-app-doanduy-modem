@@ -281,7 +281,7 @@ sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
 # Run end-to-end: attempt 1 returns rc=75 (retried cleanly!), sends PKG + Y, keeps owned doanduy_sms_renew.lock (lock=1) during Phase 3, bounces ONLY wwan_b!
 # Verify production delay floors (>=4s after PKG ACK, >=10s after Y ACK) CANNOT be bypassed even if SMS_CONFIRM_DELAY=0 / SMS_POST_Y_DELAY=0 are set in env (harness uses mock sleep stub instead!).
 : > "$FIXTURE/r_sleep_log"
-PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_DELAY=0 SMS_CONFIRM_DELAY=0 SMS_POST_Y_DELAY=0 SMS_CFUN_GAP=0 SMS_POST_CFUN_DELAY=0 SMS_IP_WAIT=1 \
     sh "$FIXTURE/r_renew_e2e.sh" --manual
 # Verify PKG retried after rc=75 and succeeded, hard delay floors 4s and 10s were enforced, then Y sent, then CFUN 4/1 with --expect-sysfs (+ --expect-iccid on CFUN=4)
@@ -303,10 +303,10 @@ grep -q '"radio_status":"recovered"' "$FIXTURE/r_tmp/last_renew_success.json"
 grep -q '"radio_iface":"wwan_b"' "$FIXTURE/r_tmp/last_renew_success.json"
 
 # Item #11: When AT+CFUN=4 returns ERROR (exit 3) and IP returns after ubus up, cfun_ack=cfun4_failed and radio_status MUST NOT be recovered!
-rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_p1_cnt"
+rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"* "$FIXTURE/r_p1_cnt"
 printf '2\n' > "$FIXTURE/r_p1_cnt"
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
-MOCK_CFUN4_ERR=1 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+MOCK_CFUN4_ERR=1 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_DELAY=0 SMS_CFUN_GAP=0 SMS_POST_CFUN_DELAY=0 SMS_IP_WAIT=1 \
     sh "$FIXTURE/r_renew_e2e.sh" --manual
 grep -q '"cfun_ack":"cfun4_failed"' "$FIXTURE/r_tmp/last_renew_success.json"
@@ -323,19 +323,19 @@ esac
 exit 0
 EOF
 chmod +x "$FIXTURE/r_bin/mock_lua_sender"
-rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"*
+rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"*
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
 p75_rc=0
-MOCK_SEND_RC=75 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+MOCK_SEND_RC=75 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p75_rc=$?
 [ "$p75_rc" -eq 75 ]
 grep -qx 'LAST_TX_PHASE=failed' "$FIXTURE/r_etc/sms_schedule_state.dat"
 ! grep -qx 'LAST_TX_PHASE=uncertain' "$FIXTURE/r_etc/sms_schedule_state.dat"
 
-rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"*
+rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"*
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
 p124_rc=0
-MOCK_SEND_RC=124 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+MOCK_SEND_RC=124 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p124_rc=$?
 [ "$p124_rc" -ne 0 ]
 grep -qx 'LAST_TX_PHASE=AMBIGUOUS_HOLD' "$FIXTURE/r_etc/sms_schedule_state.dat"
@@ -423,7 +423,28 @@ const legBtns = findButtons(sandbox.parseAndRenderSMS('[ THẺ SIM (SM) ]\nMSG: 
 if (!legBtns.find(b => b.attrs.disabled === true) || legBtns.some(b => !b.attrs.disabled && String(b.children).includes('Xóa'))) {
   console.error('Legacy plain-text SMS must not have active delete button'); process.exit(1);
 }
+if (!src.includes('hasPhysicalSim')) {
+  console.error('Missing hasPhysicalSim check in tab_sms.js'); process.exit(1);
+}
 NODEEOF
 fi
 
-echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, and structured SMS delete guard tests."
+# S02-5: Verify read_pcie_sms.lua compute_sms_fingerprint handles values >= 2^31 on Lua 5.1 int32 AND VinaPhone carrier detection works in getSMSInfo
+READ_LUA="$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua"
+if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
+    LUA_CHK=$(command -v lua5.1 2>/dev/null || command -v lua)
+    LUA_SRC="$READ_LUA" "$LUA_CHK" -e '
+        local f = assert(io.open(os.getenv("LUA_SRC"), "r"))
+        local s = f:read("*a"); f:close()
+        local blk = assert(s:match("(local function fmt_u32_hex.-return fmt_u32_hex%(h1%) %.%. fmt_u32_hex%(h2%)\nend)"), "fmt_u32_hex block missing")
+        local chunk = "local function norm_store_code(x) return tostring(x or \"\") end\n" .. blk .. "\nreturn compute_sms_fingerprint\n"
+        local fn = assert(loadstring(chunk))()
+        local fp = fn("SM", "888", "2026/12/09 09:32:46", "Quy khach hien khong dang ky su dung goi cuoc VinaPhone")
+        assert(type(fp) == "string" and #fp == 16 and fp:match("^[0-9a-f]+$"), "bad fp: " .. tostring(fp))
+        assert(not s:match("string%.format%(\"%%08x%%08x\""), "unsafe %08x found")
+    '
+fi
+grep -q 'sim_detected' "$SMS_RPCD"
+grep -q '898402\*) carrier_name="VinaPhone"' "$SMS_RPCD"
+
+echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, and structured SMS delete guard tests."

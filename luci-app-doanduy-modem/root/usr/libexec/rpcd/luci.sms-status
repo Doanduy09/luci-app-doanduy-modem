@@ -870,7 +870,7 @@ json_esc_multiline() {
         {
             gsub(/\r/, "")
             gsub(/\\/, "\\\\")
-            gsub(/"/, "\\\"")
+            gsub(/"/, "\\\\\"")
             gsub(/\t/, "\\t")
             gsub(/[\001-\037]/, "")
             if (NR > 1) printf "\\n"
@@ -1129,8 +1129,18 @@ resolve_sierra_selrat_idx() {
             if (m == "lte_only" && has_lte && !has_nr && !has_3g) { print idx; exit }
             if (m == "nr_only" && has_nr && !has_lte && !has_3g) { print idx; exit }
             if (m == "lte_nr" && has_lte && has_nr && !has_3g) { print idx; exit }
+            if (m == "auto_fb" && desc ~ /auto/) { print idx; exit }
+        }
+        END {
+            # On Sierra modems without an explicit LTE+NR5G AT!SELRAT entry (e.g. EM9190), use Automatic paired with AT!SELACQ
+            if (m == "lte_nr") {
+                # handled by caller fallback
+            }
         }
     '
+    if [ "$mode" = "lte_nr" ] && ! printf '%s\n' "$caps" | tr -d '\r' | awk '/^[[:space:]]*[0-9A-Fa-f]{2}[[:space:]]*,/{d=tolower($0); if(d~/(lte|4g)/ && d~/(nr5g|5g|nr)/ && !(d~/(umts|wcdma|3g)/)){f=1; exit}} END{exit !f}'; then
+        resolve_sierra_selrat_idx "$caps" "auto"
+    fi
 }
 
 # Atomic verified Quectel multi-field writer under ONE AT lock with snapshot + readback + rollback + serialized policy save!
@@ -1225,7 +1235,19 @@ apply_sierra_band_verified() (
     if [ -n "$selacq" ]; then
         r=$(send_at_direct "$port" "AT!SELACQ?") || return 1
         printf '%s\n' "$r" | tr -d '\r' | grep -qx 'OK' || return 1
-        prev_acq=$(printf '%s\n' "$r" | tr -d '\r' | awk '/^!SELACQ:/{sub(/^!SELACQ:[[:space:]]*/,""); print; exit}')
+        prev_acq=$(printf '%s\n' "$r" | tr -d '\r' | awk '
+            /^!SELACQ:/ {
+                s=$0; sub(/^!SELACQ:[[:space:]]*/, "", s); gsub(/[[:space:]]+/, "", s)
+                if (s != "") out = s
+                in_b = 1; next
+            }
+            in_b {
+                t=$0; gsub(/[[:space:]]+/, "", t)
+                if (t == "OK" || t == "ERROR" || t == "") { if (t != "") exit; next }
+                out = (out == "") ? t : (out "," t)
+            }
+            END { printf "%s", out }
+        ')
         [ -n "$prev_acq" ] || return 1
     fi
     if [ -n "$band" ]; then
@@ -1250,7 +1272,19 @@ apply_sierra_band_verified() (
             printf '%s\n' "$_rr" | tr -d '\r' | grep -qx 'OK' || _rb_ok=1
             _rr=$(send_at_direct "$port" "AT!SELACQ?") || _rb_ok=1
             printf '%s\n' "$_rr" | tr -d '\r' | grep -qx 'OK' || _rb_ok=1
-            _got=$(printf '%s\n' "$_rr" | tr -d '\r' | awk '/^!SELACQ:/{sub(/^!SELACQ:[[:space:]]*/,""); gsub(/[[:space:]]+/,""); print toupper($0); exit}')
+            _got=$(printf '%s\n' "$_rr" | tr -d '\r' | awk '
+                /^!SELACQ:/ {
+                    s=$0; sub(/^!SELACQ:[[:space:]]*/, "", s); gsub(/[[:space:]]+/, "", s)
+                    if (s != "") out = toupper(s)
+                    in_b = 1; next
+                }
+                in_b {
+                    t=$0; gsub(/[[:space:]]+/, "", t)
+                    if (t == "OK" || t == "ERROR" || t == "") { if (t != "") exit; next }
+                    out = (out == "") ? toupper(t) : (out "," toupper(t))
+                }
+                END { printf "%s", out }
+            ')
             _want=$(printf '%s' "$prev_acq" | tr -d ' \t\r\n' | tr 'a-z' 'A-Z')
             [ -n "$_got" ] && [ "$_got" = "$_want" ] || _rb_ok=1
         fi
@@ -2575,17 +2609,27 @@ case "$1" in
                         "$(json_esc "$act_iface")" "$(json_esc "$cur_band")"
                     exit 0
                 fi
-                sim_info=$(cat /tmp/master_sim_info_luci 2>/dev/null || echo "SIM Viettel")
+                sim_info=$(cat /tmp/master_sim_info_luci 2>/dev/null || true)
                 sim_status=$(cat /tmp/master_sim_status 2>/dev/null || echo "LOCKED")
                 
                 # Authoritative SIM auth & schedule epoch from doanduy.sim / sms_schedule_state.dat (never prefer stale compat epoch!)
                 is_auth=0
                 epoch="0"
+                sim_st_json=""
+                sim_detected=0
+                iccid_hint=""
                 if [ -x /usr/libexec/rpcd/doanduy.sim ]; then
                     sim_st_json=$(/usr/libexec/rpcd/doanduy.sim call getState </dev/null 2>/dev/null || true)
                     if [ -n "$sim_st_json" ]; then
                         st_code=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.status' 2>/dev/null || true)
                         wl=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.is_whitelisted' 2>/dev/null || true)
+                        st_ic=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.active_iccid' 2>/dev/null | tr -cd '0-9')
+                        st_masked=$(printf '%s' "$sim_st_json" | jsonfilter -e '@.masked_iccid' 2>/dev/null || true)
+                        [ "${#st_ic}" -ge 18 ] && { sim_detected=1; iccid_hint="$st_ic"; }
+                        if [ "$sim_detected" -eq 0 ] && printf '%s' "$st_masked" | grep -qE '[0-9]{4,}'; then
+                            sim_detected=1
+                            [ -z "$iccid_hint" ] && iccid_hint="$st_masked"
+                        fi
                         if [ "$st_code" = "success" ]; then
                             if [ "$wl" = "true" ] || [ "$wl" = "1" ]; then
                                 is_auth=1
@@ -2614,13 +2658,48 @@ case "$1" in
 
                 inbox="\"Hộp thư trống hoặc nhấn Làm Mới SMS để đọc tin nhắn.\""
                 v2_snap=$(read_atomic_inbox_v2 || true)
-                inbox_mid="" inbox_imei="" inbox_tgen="" inbox_iserial="" v2_fmt=""
+                inbox_mid="" inbox_imei="" inbox_tgen="" inbox_iserial="" inbox_iccid="" v2_fmt=""
                 if [ -n "$v2_snap" ]; then
                     inbox_mid=$(printf '%s' "$v2_snap" | jsonfilter -e '@.modem_id' 2>/dev/null || true)
+                    inbox_iccid=$(printf '%s' "$v2_snap" | jsonfilter -e '@.iccid' 2>/dev/null | tr -cd '0-9')
                     inbox_imei=$(printf '%s' "$v2_snap" | jsonfilter -e '@.imei' 2>/dev/null | tr -cd '0-9')
                     inbox_tgen=$(printf '%s' "$v2_snap" | jsonfilter -e '@.transport_gen' 2>/dev/null || true)
                     inbox_iserial=$(printf '%s' "$v2_snap" | jsonfilter -e '@.iserial' 2>/dev/null || true)
                     v2_fmt=$(printf '%s' "$v2_snap" | jsonfilter -e '@.formatted_text' 2>/dev/null || true)
+                    [ "${#inbox_iccid}" -ge 18 ] && { sim_detected=1; [ -z "$iccid_hint" ] && iccid_hint="$inbox_iccid"; }
+                fi
+                if [ -z "$iccid_hint" ]; then
+                    for _ic_f in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
+                        [ -r "$_ic_f" ] || continue
+                        _ic_tmp=$(grep -oE '[0-9]{18,22}' "$_ic_f" 2>/dev/null | head -n 1)
+                        [ "${#_ic_tmp}" -ge 18 ] && { sim_detected=1; iccid_hint="$_ic_tmp"; break; }
+                    done
+                fi
+                carrier_preset=$(cat /tmp/carrier_data_preset.json 2>/dev/null || true)
+                carrier_name=""
+                if [ -n "$carrier_preset" ]; then
+                    carrier_name=$(printf '%s' "$carrier_preset" | jsonfilter -e '@.carrier' 2>/dev/null || true)
+                fi
+                if [ -z "$carrier_name" ] && [ -n "$iccid_hint" ]; then
+                    case "$iccid_hint" in
+                        898401*) carrier_name="MobiFone"; carrier_preset='{"carrier":"MobiFone","dest":"999","syntax":"KT DATA","status":"STANDBY"}' ;;
+                        898402*) carrier_name="VinaPhone"; carrier_preset='{"carrier":"VinaPhone","dest":"888","syntax":"DATA","status":"STANDBY"}' ;;
+                        898403*) carrier_name="Gmobile" ;;
+                        898404*) carrier_name="Viettel"; carrier_preset='{"carrier":"Viettel","dest":"191","syntax":"KTTK","status":"STANDBY"}' ;;
+                        898405*) carrier_name="Vietnamobile"; carrier_preset='{"carrier":"Vietnamobile","dest":"123","syntax":"KT","status":"STANDBY"}' ;;
+                        898407*) carrier_name="Wintel"; carrier_preset='{"carrier":"Wintel","dest":"559","syntax":"DATA","status":"STANDBY"}' ;;
+                        898408*) carrier_name="Itel"; carrier_preset='{"carrier":"Itel","dest":"8968","syntax":"TRACUU","status":"STANDBY"}' ;;
+                    esac
+                fi
+                if [ "$sim_detected" -eq 0 ] && [ "$is_auth" -eq 0 ]; then
+                    sim_status="NO_SIM"
+                    sim_info="Chưa gắn SIM / Chưa phát hiện"
+                elif [ -z "$sim_info" ]; then
+                    if [ -n "$carrier_name" ]; then
+                        sim_info="SIM ${carrier_name} (Đang hoạt động)"
+                    else
+                        sim_info="SIM Di Động (Đang hoạt động)"
+                    fi
                 fi
                 if [ -n "$v2_fmt" ]; then
                     inbox="\"$(json_esc_multiline "$v2_fmt")\""
@@ -2628,10 +2707,9 @@ case "$1" in
                     inbox=$(cat /tmp/sms_inbox.json 2>/dev/null)
                 fi
                 [ -z "$inbox" ] && inbox="\"Hộp thư trống.\""
-                carrier_preset=$(cat /tmp/carrier_data_preset.json 2>/dev/null)
                 [ -z "$carrier_preset" ] && carrier_preset='{"carrier":"Viettel","dest":"191","syntax":"KTTK","status":"STANDBY"}'
-                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
-                    "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
+                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
+                    "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
                 ;;
             sendSMS)
                 target=$(printf '%s' "$input" | jsonfilter -e '$.target' 2>/dev/null)
@@ -3053,12 +3131,20 @@ case "$1" in
                     sr_cur_idx=$(printf '%s\n' "$sr_out" | sed -nE 's/.*!SELRAT:[[:space:]]*([0-9A-Fa-f]{2}).*/\1/p' | head -n 1 | tr 'a-f' 'A-F')
                     sr_caps=$(send_at_direct "$port" "AT!SELRAT=?" | tr -d '\r')
                     if [ -n "$sr_cur_idx" ] && [ -n "$sr_caps" ]; then
-                        if [ "$sr_cur_idx" = "$(resolve_sierra_selrat_idx "$sr_caps" "lte_nr")" ]; then
-                            rat="lte_nr"
-                        elif [ "$sr_cur_idx" = "$(resolve_sierra_selrat_idx "$sr_caps" "lte_only")" ]; then
+                        _sr_lt=$(resolve_sierra_selrat_idx "$sr_caps" "lte_only")
+                        _sr_nr=$(resolve_sierra_selrat_idx "$sr_caps" "nr_only")
+                        _sr_au=$(resolve_sierra_selrat_idx "$sr_caps" "auto")
+                        if [ -n "$_sr_lt" ] && [ "$sr_cur_idx" = "$_sr_lt" ]; then
                             rat="lte_only"
-                        elif [ "$sr_cur_idx" = "$(resolve_sierra_selrat_idx "$sr_caps" "nr_only")" ]; then
+                        elif [ -n "$_sr_nr" ] && [ "$sr_cur_idx" = "$_sr_nr" ]; then
                             rat="nr_only"
+                        elif [ -n "$_sr_au" ] && [ "$sr_cur_idx" = "$_sr_au" ]; then
+                            case "$saved_mode" in
+                                *_5g|5g_max) rat="lte_nr" ;;
+                                *) rat="auto" ;;
+                            esac
+                        elif [ "$sr_cur_idx" = "$(resolve_sierra_selrat_idx "$sr_caps" "lte_nr")" ]; then
+                            rat="lte_nr"
                         else
                             rat="auto"
                         fi

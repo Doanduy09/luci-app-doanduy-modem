@@ -1139,13 +1139,20 @@ local function handle_net_matrix()
 	local st = read_json_file(STATUS_FILE)
 	local wans = (type(st) == "table" and st.running == true and type(st.wans) == "table" and #st.wans > 0) and st.wans or discover_preview_wans()
 	if type(wans) ~= "table" then wans = {} end
+	local pw_st = passwall_vless.status(pw_ctx())
+	local pw_socks_port = tonumber(uci_get("passwall2.@global[0].node_socks_port")) or tonumber(uci_get("passwall.@global[0].node_socks_port")) or 1070
 	local tasks = {}
 	local max_w = math.min(#wans, 14)
 	for i = 1, max_w do
 		local w = wans[i]
 		local bind_if = tostring(w.dev or "")
+		local is_tun = (w.tunnel_only == true or tonumber(w.tunnel_only) == 1)
+		local pw_owns = (type(pw_st) == "table" and pw_st.running == true and (pw_st.bind_dev == bind_if or pw_st.bind_mode == "multiwan" or pw_st.bind_mode == "auto"))
+		if not is_tun and pw_owns and (pw_st.bind_mode == "hybrid" or pw_st.bind_mode == "specific") and pw_st.bind_dev == bind_if then
+			is_tun = true
+		end
 		if bind_if ~= "" then
-			for _, tgt in ipairs({ "1.1.1.1", "8.8.8.8" }) do
+			if is_tun and pw_owns then
 				local rfd, wfd = nixio.pipe()
 				local pid = rfd and nixio.fork() or nil
 				if pid == 0 then
@@ -1155,14 +1162,35 @@ local function handle_net_matrix()
 					local dn = nixio.open("/dev/null", "w")
 					if dn then nixio.dup(dn, nixio.stderr); dn:close() end
 					wfd:close()
-					nixio.execp("ping", "-4", "-I", bind_if, "-c", "1", "-W", "1", tgt)
+					nixio.execp("curl", "-4", "--socks5-hostname", "127.0.0.1:" .. tostring(pw_socks_port), "-s", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "4", "-w", "%{http_code} %{time_starttransfer}", "http://connectivitycheck.gstatic.com/generate_204")
 					os.exit(127)
 				elseif pid and pid > 0 then
 					wfd:close()
-					tasks[#tasks + 1] = { kind = "wan", idx = i, tgt = tgt, pid = pid, rfd = rfd }
+					tasks[#tasks + 1] = { kind = "wan_proxy", idx = i, tgt = "proxy", pid = pid, rfd = rfd }
 				else
 					if rfd then rfd:close() end
 					if wfd then wfd:close() end
+				end
+			else
+				for _, tgt in ipairs({ "1.1.1.1", "8.8.8.8" }) do
+					local rfd, wfd = nixio.pipe()
+					local pid = rfd and nixio.fork() or nil
+					if pid == 0 then
+						if GATE_HOLD_FD then pcall(function() GATE_HOLD_FD:close() end) end
+						rfd:close()
+						nixio.dup(wfd, nixio.stdout)
+						local dn = nixio.open("/dev/null", "w")
+						if dn then nixio.dup(dn, nixio.stderr); dn:close() end
+						wfd:close()
+						nixio.execp("ping", "-4", "-I", bind_if, "-c", "1", "-W", "1", tgt)
+						os.exit(127)
+					elseif pid and pid > 0 then
+						wfd:close()
+						tasks[#tasks + 1] = { kind = "wan", idx = i, tgt = tgt, pid = pid, rfd = rfd }
+					else
+						if rfd then rfd:close() end
+						if wfd then wfd:close() end
+					end
 				end
 			end
 		end
@@ -1192,11 +1220,23 @@ local function handle_net_matrix()
 		t.rfd:close()
 		local _, _, code = nixio.waitpid(t.pid)
 		local out = table.concat(chunks)
-		local ms_s = (code == 0) and out:match("time=([0-9%.]+)") or nil
-		local ms = ms_s and tonumber(ms_s) or nil
-		if ms then
-			wan_res[t.idx].ok = true
-			if t.tgt == "1.1.1.1" then wan_res[t.idx].ping_1111_ms = ms else wan_res[t.idx].ping_8888_ms = ms end
+		if t.kind == "wan_proxy" then
+			local hcode_s, ttfb_s = trim(out):match("^(%d+)%s+([0-9%.]+)$")
+			local hcode = tonumber(hcode_s) or 0
+			local ttfb = tonumber(ttfb_s)
+			if code == 0 and hcode >= 200 and hcode < 400 and ttfb then
+				local ms = math.floor(ttfb * 1000 * 10 + 0.5) / 10
+				wan_res[t.idx].ok = true
+				wan_res[t.idx].via_proxy = true
+				wan_res[t.idx].ping_1111_ms = ms
+			end
+		else
+			local ms_s = (code == 0) and out:match("time=([0-9%.]+)") or nil
+			local ms = ms_s and tonumber(ms_s) or nil
+			if ms then
+				wan_res[t.idx].ok = true
+				if t.tgt == "1.1.1.1" then wan_res[t.idx].ping_1111_ms = ms else wan_res[t.idx].ping_8888_ms = ms end
+			end
 		end
 	end
 	local t1s, t1u = nixio.gettimeofday()
@@ -1218,14 +1258,21 @@ local function handle_benchmark_wans()
 			return { success = false, results = EMPTY_ARR, message = "Không tìm thấy WAN nào đang hoạt động để đo tốc độ!" }
 		end
 		local max_w = math.min(#wans, 14)
+		local pw_st = passwall_vless.status(pw_ctx())
+		local pw_socks_port = tonumber(uci_get("passwall2.@global[0].node_socks_port")) or tonumber(uci_get("passwall.@global[0].node_socks_port")) or 1070
 		local tasks = {}
 		local results = {}
 		for i = 1, max_w do
 			local w = wans[i]
 			local dev = tostring(w.dev or "")
 			local is_up = (w.ubus_up == 1 and (w.state == "UP" or w.state == "READY"))
+			local is_tun = (w.tunnel_only == true or tonumber(w.tunnel_only) == 1)
+			local pw_owns = (type(pw_st) == "table" and pw_st.running == true and (pw_st.bind_dev == dev or pw_st.bind_mode == "multiwan" or pw_st.bind_mode == "auto"))
+			if not is_tun and pw_owns and (pw_st.bind_mode == "hybrid" or pw_st.bind_mode == "specific") and pw_st.bind_dev == dev then
+				is_tun = true
+			end
 			results[i] = { iface = w.iface, dev = dev, mbps = 0, ok = false }
-			if is_up and is_safe_name(dev) then
+			if is_up and is_safe_name(dev) and ((not is_tun) or pw_owns) then
 				local rfd, wfd = nixio.pipe()
 				local pid = rfd and nixio.fork() or nil
 				if pid == 0 then
@@ -1235,11 +1282,15 @@ local function handle_benchmark_wans()
 					local dn = nixio.open("/dev/null", "w")
 					if dn then nixio.dup(dn, nixio.stderr); dn:close() end
 					wfd:close()
-					nixio.execp("curl", "-4", "--interface", dev, "-s", "-L", "--fail", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "3", "-w", "%{http_code} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=25000000")
+					if is_tun and pw_owns then
+						nixio.execp("curl", "-4", "--socks5-hostname", "127.0.0.1:" .. tostring(pw_socks_port), "-s", "-L", "--fail", "-o", "/dev/null", "--connect-timeout", "3", "--max-time", "5", "-w", "%{http_code} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=10000000")
+					else
+						nixio.execp("curl", "-4", "--interface", dev, "-s", "-L", "--fail", "-o", "/dev/null", "--connect-timeout", "2", "--max-time", "3", "-w", "%{http_code} %{speed_download}", "https://speed.cloudflare.com/__down?bytes=25000000")
+					end
 					os.exit(127)
 				elseif pid and pid > 0 then
 					wfd:close()
-					tasks[#tasks + 1] = { idx = i, iface = w.iface, pid = pid, rfd = rfd }
+					tasks[#tasks + 1] = { idx = i, iface = w.iface, via_proxy = (is_tun and pw_owns), pid = pid, rfd = rfd }
 				else
 					if rfd then rfd:close() end
 					if wfd then wfd:close() end
@@ -1265,6 +1316,7 @@ local function handle_benchmark_wans()
 				if mbps > 10000 then mbps = 10000 end
 				results[t.idx].mbps = mbps
 				results[t.idx].ok = true
+				if t.via_proxy then results[t.idx].via_proxy = true end
 				local safe_k = tostring(t.iface):gsub("[^A-Za-z0-9_]", "_")
 				if uci_set("doanduy_mwan.wan_" .. safe_k .. "=wan") and
 				   uci_set("doanduy_mwan.wan_" .. safe_k .. ".speed_mbps=" .. tostring(mbps)) then

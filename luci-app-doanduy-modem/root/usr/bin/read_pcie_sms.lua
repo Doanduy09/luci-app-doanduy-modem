@@ -952,6 +952,14 @@ local function norm_store_code(st)
     return "UNKNOWN"
 end
 
+local function fmt_u32_hex(v)
+    local n = math.floor(tonumber(v) or 0) % 4294967296
+    if n < 0 then n = n + 4294967296 end
+    local hi = math.floor(n / 65536)
+    local lo = n - hi * 65536
+    return string.format("%04x%04x", hi, lo)
+end
+
 -- Deterministic 64-bit split fingerprint (pure Lua, portable across 32/64-bit MIPS/ARM/x86)
 local function compute_sms_fingerprint(store, sender, ts, body)
     local norm_body = tostring(body or ""):gsub("\r", ""):gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
@@ -964,7 +972,7 @@ local function compute_sms_fingerprint(store, sender, ts, body)
         h1 = (h1 * 33 + c) % 4294967296
         h2 = (h2 * 131 + c + i) % 4294967296
     end
-    return string.format("%08x%08x", h1, h2)
+    return fmt_u32_hex(h1) .. fmt_u32_hex(h2)
 end
 
 local _tmp_write_gen = 0
@@ -1119,20 +1127,20 @@ local function write_inbox_json(final_list, meta)
         table.insert(formatted, string.format("%s\nMSG: %d\nFrom: %s\nDate/Time: %s\n%s",
             st_label, tonumber(m.id, 10) or 1, m.sender or "?", m.timestamp or "", m.body or ""))
         table.insert(msg_objs, string.format(
-            '{"indices":"%s","store":"%s","backend":"%s","from":"%s","datetime":"%s","utc_epoch":%d,"body":"%s","fingerprint":"%s","loose_multipart":%s%s}',
+            '{"indices":"%s","store":"%s","backend":"%s","from":"%s","datetime":"%s","utc_epoch":%.0f,"body":"%s","fingerprint":"%s","loose_multipart":%s%s}',
             json_esc_str(idx_csv), json_esc_str(st_code), json_esc_str(backend),
             json_esc_str(m.sender or "?"), json_esc_str(m.timestamp or ""),
-            tonumber(m.utc_epoch, 10) or 0, json_esc_str(m.body or ""), json_esc_str(fp),
+            math.floor(tonumber(m.utc_epoch, 10) or 0), json_esc_str(m.body or ""), json_esc_str(fp),
             m.loose_multipart and "true" or "false", ps_json
         ))
     end
     local combined = (#formatted > 0) and table.concat(formatted, "\n\n") or "Hộp thư trống hoặc chưa có tin nhắn mới."
     local payload = '"' .. json_esc_str(combined) .. '"'
     local v2_payload = string.format(
-        '{"version":2,"backend":"%s","modem_id":"%s","iccid":"%s","imei":"%s","iserial":"%s","transport_gen":"%s","fetched_at":%d,"formatted_text":%s,"messages":[%s]}',
+        '{"version":2,"backend":"%s","modem_id":"%s","iccid":"%s","imei":"%s","iserial":"%s","transport_gen":"%s","fetched_at":%.0f,"formatted_text":%s,"messages":[%s]}',
         json_esc_str(backend), json_esc_str(modem_id), json_esc_str(iccid),
         json_esc_str(imei), json_esc_str(iserial), json_esc_str(transport_gen),
-        os.time(), payload, table.concat(msg_objs, ",")
+        math.floor(tonumber(os.time()) or 0), payload, table.concat(msg_objs, ",")
     )
     local v2_path = os.getenv("SMS_INBOX_V2_PATH") or "/tmp/sms_inbox_v2.json"
     local v1_path = os.getenv("SMS_INBOX_V1_PATH") or "/tmp/sms_inbox.json"
@@ -1898,11 +1906,11 @@ local function publish_cmgs_ack(expect_iccid, sub_ts, ack_ctx)
         ack_ctx.ack_mono_ms = ack_mono_ms
         ack_ctx.boot_id = ack_boot_id
         if ack_ctx.path and #ack_ctx.path > 0 then
-            local payload = string.format("%s|%s|%s|%d|%d|%.0f|%d\n",
+            local payload = string.format("%s|%s|%s|%.0f|%.0f|%.0f|%.0f\n",
                 tostring(expect_iccid or ""):gsub("[|\r\n]", ""),
                 tostring(ack_ctx.tx_id or ""):gsub("[|\r\n]", ""),
                 tostring(ack_boot_id or ""):gsub("[|\r\n]", ""),
-                tonumber(sub_ts, 10) or 0, ack_ts, ack_mono_ms, anchor_cs)
+                math.floor(tonumber(sub_ts, 10) or 0), math.floor(tonumber(ack_ts) or 0), math.floor(tonumber(ack_mono_ms) or 0), math.floor(tonumber(anchor_cs) or 0))
             published = write_atomic_synced(ack_ctx.path, payload)
         end
         ack_ctx.published = published
@@ -2200,7 +2208,7 @@ local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sy
         local anchor_cs = ack_ctx.anchor_cs
         local ack_bid = (ack_ctx.boot_id and #ack_ctx.boot_id > 0) and ack_ctx.boot_id or read_boot_id()
         local cmgs = res:match("(%+CMGS:[^\r\n]+)") or "OK"
-        io.write(string.format("sms sent: %s ts=%d ack_ts=%d ack_msec=%d ack_mono_ms=%.0f ack_mono_cs=%d anchor_cs=%d boot_id=%s\n", cmgs, sub_ts, ack_ts, ack_msec, ack_mono_ms, ack_mono_cs, anchor_cs, ack_bid))
+        io.write(string.format("sms sent: %s ts=%.0f ack_ts=%.0f ack_msec=%.0f ack_mono_ms=%.0f ack_mono_cs=%.0f anchor_cs=%.0f boot_id=%s\n", cmgs, math.floor(tonumber(sub_ts) or 0), math.floor(tonumber(ack_ts) or 0), math.floor(tonumber(ack_msec) or 0), math.floor(tonumber(ack_mono_ms) or 0), math.floor(tonumber(ack_mono_cs) or 0), math.floor(tonumber(anchor_cs) or 0), ack_bid))
         io.stdout:flush()
         return 0
     end
@@ -3248,7 +3256,7 @@ local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, 
     local gc3 = check_gen()
     pcall(function() qfd:close() end)
     if gc3 ~= 0 or not handle then return (gc3 ~= 0) and gc3 or 1 end
-    io.write(string.format("%u\n", handle))
+    io.write(string.format("%.0f\n", math.floor(tonumber(handle) or 0)))
     return 0
 end
 
