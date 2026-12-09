@@ -5057,6 +5057,50 @@ EOF_ZS
                 }
             }' "$cap_tmp" > "$raw_wt_file"
             rm -f "$cap_tmp"
+            if [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
+                local _hb_bdev="" _hb_tmp="${raw_wt_file}.hb" _hb_tonly=""
+                [ -r "${RUN_DIR}/pw_bind_dev" ] && _hb_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
+                while IFS='|' read -r _hi _hif _hd _hm _hdp _hw _hrt; do
+                    [ -z "$_hi" ] && continue
+                    [ -f "$RUN_DIR/wan_${_hi}.tunnel_only" ] && _hb_tonly="${_hb_tonly} ${_hi}"
+                done < "$raw_wt_file"
+                if [ -n "$_hb_bdev" ] || [ -n "$_hb_tonly" ]; then
+                    awk -F'|' -v pdev="$_hb_bdev" -v tlist="$_hb_tonly" '
+                    BEGIN {
+                        split(tlist, ta, " ")
+                        for (k in ta) if (ta[k] != "") tmap[ta[k]] = 1
+                    }
+                    {
+                        rows[NR] = $0
+                        is_pw[NR] = ((pdev != "" && $3 == pdev) || ($1 in tmap)) ? 1 : 0
+                        wt[NR] = $6 + 0
+                        rtt[NR] = $7 + 0
+                        if (is_pw[NR]) { pwc++; pws += wt[NR] }
+                        else {
+                            dirc++; dirs += wt[NR]
+                            if (rtt[NR] > 0 && rtt[NR] < 150) dir_fast = 1
+                        }
+                    }
+                    END {
+                        if (dirc > 0 && pwc > 0 && dir_fast == 1 && dirs < pws * 3) {
+                            target_dir = pwc * 3
+                            for (i = 1; i <= NR; i++) {
+                                if (is_pw[i]) { wt[i] = 1 }
+                                else {
+                                    nw = (dirs > 0) ? int((wt[i] * target_dir / dirs) + 0.5) : 3
+                                    if (nw < 3) nw = 3
+                                    if (nw > 20) nw = 20
+                                    wt[i] = nw
+                                }
+                            }
+                        }
+                        for (i = 1; i <= NR; i++) {
+                            split(rows[i], f, "|")
+                            printf "%s|%s|%s|%s|%s|%d|%s\n", f[1], f[2], f[3], f[4], f[5], wt[i], f[7]
+                        }
+                    }' "$raw_wt_file" > "$_hb_tmp" && mv "$_hb_tmp" "$raw_wt_file"
+                fi
+            fi
         fi
         sum_raw=$(awk -F'|' '{s+=$6} END{print s+0}' "$raw_wt_file")
 
@@ -5111,15 +5155,17 @@ EOF_ZS
         [ -s "$PICK_DIRECT_LIST" ] && BAL_DIRECT_COUNT=$(wc -l < "$PICK_DIRECT_LIST")
         _pick_src="$tmp_bal"
         [ -s "$PICK_GAME_LIST" ] && _pick_src="$PICK_GAME_LIST"
+        _bank_src="$_pick_src"
+        [ -s "$PICK_DIRECT_LIST" ] && _bank_src="$PICK_DIRECT_LIST"
 
         if [ -n "$BANK_WAN" ]; then
             BEST_BANK_IDX=$(awk -F'|' -v w="$BANK_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
-        [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$_pick_src" | cut -d'|' -f1)
-        if [ "$(wc -l < "$_pick_src")" -gt 1 ]; then
+        [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+        if [ "$(wc -l < "$_bank_src")" -gt 1 ]; then
             rec_ts=$(cat "$RUN_DIR/wan_${BEST_BANK_IDX}.up_since" 2>/dev/null || echo 0)
             if is_uint "$rec_ts" && [ "$rec_ts" -gt 0 ] && [ $((now - rec_ts)) -lt "$BANKING_HOLD_SEC" ]; then
-                alt_idx=$(awk -F'|' -v b="$BEST_BANK_IDX" '$1!=b {print $1; exit}' "$_pick_src")
+                alt_idx=$(awk -F'|' -v b="$BEST_BANK_IDX" '$1!=b {print $1; exit}' "$_bank_src")
                 [ -n "$alt_idx" ] && BEST_BANK_IDX="$alt_idx"
             fi
         fi
@@ -5128,9 +5174,18 @@ EOF_ZS
             BEST_GAME_IDX=$(awk -F'|' -v w="$GAME_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
         if [ -z "$BEST_GAME_IDX" ]; then
-            BEST_GAME_IDX=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1}} END{print best}' "$_pick_src")
+            local _g_all="" _g_dir=""
+            _g_all=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1 "|" br}} END{print best}' "$_pick_src")
+            if [ -s "$PICK_DIRECT_LIST" ]; then
+                _g_dir=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1 "|" br}} END{print best}' "$PICK_DIRECT_LIST")
+            fi
+            if [ -n "$_g_dir" ] && [ -n "$_g_all" ]; then
+                BEST_GAME_IDX=$(awk -v da="$_g_dir" -v aa="$_g_all" 'BEGIN{split(da,d,"|"); split(aa,a,"|"); if((d[2]+0) <= (a[2]+25) && (d[2]+0) < 120) print d[1]; else print a[1]}')
+            elif [ -n "$_g_all" ]; then
+                BEST_GAME_IDX="${_g_all%%|*}"
+            fi
         fi
-        [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$_pick_src" | cut -d'|' -f1)
+        [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
         local _pw_socks_ok=1 _pw_sm=""
         if [ -r "${RUN_DIR}/pw_socks_ms" ]; then
             _pw_sm=$(cat "${RUN_DIR}/pw_socks_ms" 2>/dev/null | tr -cd '0-9')

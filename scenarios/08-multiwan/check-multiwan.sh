@@ -496,7 +496,18 @@ hyb_bias=$(emit_hybrid_split_expr)
 _dir_c=$(printf '%s\n' "$hyb_bias" | grep -o 'pick_hybrid_direct' | wc -l | tr -d ' ')
 _pw_c=$(printf '%s\n' "$hyb_bias" | grep -o 'pick_hybrid_pw' | wc -l | tr -d ' ')
 [ "${_dir_c:-0}" -gt "${_pw_c:-0}" ]
-rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/pw_bind_dev"
+# Verify Hybrid Auto-Weight boosts healthy Direct WAN >= 3x PassWall WAN (75% vs 25%) and avoids Bank/Game flip
+printf 'wwan0\n' > "$RUN_DIR/pw_bind_dev"
+: > "$RUN_DIR/pw_hybrid.flag"
+rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/wan_2.tunnel_only"
+echo "300" > "$RUN_DIR/wan_1.cap_mbps"; echo "192" > "$RUN_DIR/wan_2.cap_mbps"
+echo "55.0" > "$RUN_DIR/wan_1.rtt"; echo "70.0" > "$RUN_DIR/wan_2.rtt"
+compute_active_picks
+[ "$BEST_BANK_IDX" = "2" ]
+[ "$BEST_GAME_IDX" = "2" ]
+[ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -ge 75 ]
+[ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -le 25 ]
+rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/pw_bind_dev" "$RUN_DIR/pw_hybrid.flag"
 
 if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
