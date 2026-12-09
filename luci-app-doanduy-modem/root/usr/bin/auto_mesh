@@ -269,13 +269,14 @@ EOS
 }
 
 _mesh_save_onboarded_creds() {
-	local _resp="$1" _ok="" _ss="" _kk="" _cc="" _ip="" _ops=""
+	local _resp="$1" _ok="" _ss="" _kk="" _cc="" _ip="" _used="" _ops=""
 	_ok=$(printf '%s' "$_resp" | jsonfilter -e '@.ok' 2>/dev/null || true)
 	[ "$_ok" = "true" ] || return 1
 	_ss=$(printf '%s' "$_resp" | jsonfilter -e '@.ssid' 2>/dev/null | tr -d '\r\n')
 	_kk=$(printf '%s' "$_resp" | jsonfilter -e '@.key' 2>/dev/null | tr -d '\r\n')
 	_cc=$(printf '%s' "$_resp" | jsonfilter -e '@.cluster_id' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
 	_ip=$(printf '%s' "$_resp" | jsonfilter -e '@.controller_ip' 2>/dev/null | tr -cd '0-9.')
+	_used=$(printf '%s' "$_resp" | jsonfilter -e '@.used_ips' 2>/dev/null | tr -cd '0-9.,')
 	[ -n "$_ss" ] && [ "${#_kk}" -ge 8 ] && [ "$_kk" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] || return 1
 	_ops=$(mktemp /tmp/dd_mesh_ob.XXXXXX 2>/dev/null || true)
 	[ -n "$_ops" ] && [ -f "$_ops" ] || return 1
@@ -290,6 +291,7 @@ _mesh_save_onboarded_creds() {
 	fi
 	rm -f "$_ops" 2>/dev/null || true
 	[ -n "$_ip" ] && printf '%s\n' "$_ip" > "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" 2>/dev/null || true
+	[ -n "$_used" ] && printf '%s\n' "$_used" | tr ',' ' ' > /tmp/doanduy_mesh_used_ips 2>/dev/null || true
 	get_mesh_cfg
 	log_mesh "Đã nhận khóa Mesh tự động từ Controller (${_ip:-unknown}) -> Tự động kết nối cụm ${_ss}!"
 	return 0
@@ -3065,21 +3067,47 @@ scan_for_master_mesh() {
 	return 1
 }
 
-# Cấp phát IP không đụng hàng: ưu tiên CFG_NODE_IP người dùng yêu cầu (nếu hợp lệ .10..99 và không trùng), rồi IP đang giữ, rồi .10..49, cuối cùng .50..99 băm theo MAC
+# Cấp phát IP không đụng hàng: ưu tiên CFG_NODE_IP người dùng yêu cầu (nếu hợp lệ .10..99, uplink đã thông & không trùng), tránh used_ips từ Controller, rồi .10..49, cuối cùng .50..99 băm theo MAC
 pick_free_node_ip() {
 	local pfx="${1:-192.168.1}" cur_lan my_macs arp_mac oct cand seed req_ip="${CFG_NODE_IP:-}"
+	local up_dev real_lan used_hint="" mtopo_raw="" owner_mac=""
 	printf '%s' "$pfx" | grep -qE '^([0-9]{1,3}\.){2}[0-9]{1,3}$' || pfx="192.168.1"
 	cur_lan=$(get_node_ip)
 	my_macs=$(get_all_local_macs | tr 'A-Z' 'a-z')
+	up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+	[ -n "$up_dev" ] || up_dev=$(get_mesh_sta_ifname 2>/dev/null || true)
+	[ -r /tmp/doanduy_mesh_used_ips ] && used_hint=" $(cat /tmp/doanduy_mesh_used_ips 2>/dev/null) "
+	if [ -n "$up_dev" ] && ping -I "$up_dev" -c 1 -W 1 "${pfx}.1" >/dev/null 2>&1; then
+		mtopo_raw=$(fetch_http_fast "http://${pfx}.1/mesh_topology.json" 2>/dev/null || true)
+	fi
 
 	_ip_is_free_for_us() {
-		local _c="$1" _am=""
+		local _c="$1" _am="" _om=""
+		[ "$_c" = "${pfx}.1" ] && return 1
+		if [ -n "$mtopo_raw" ]; then
+			_om=$(printf '%s' "$mtopo_raw" | jsonfilter -e "@.peers[@.ip='${_c}'].mac" 2>/dev/null | tr 'A-Z' 'a-z' | head -n 1)
+			if [ -n "$_om" ]; then
+				case "$my_macs" in
+					*,"${_om}",*) ;;
+					*) return 1 ;;
+				esac
+			fi
+		elif [ -n "$used_hint" ]; then
+			case "$used_hint" in
+				*" ${_c} "*)
+					[ "$_c" = "$cur_lan" ] || return 1
+					;;
+			esac
+		fi
 		_am=$(awk -v ip="$_c" '$1==ip && $3!="0x0" {print tolower($4)}' /proc/net/arp 2>/dev/null | head -n 1)
 		if [ -n "$_am" ]; then
 			case "$my_macs" in
 				*,"${_am}",*) return 0 ;;
 				*) return 1 ;;
 			esac
+		fi
+		if [ -n "$up_dev" ] && [ -d "/sys/class/net/$up_dev" ] && command -v arping >/dev/null 2>&1; then
+			arping -D -I "$up_dev" -c 1 -w 1 "$_c" >/dev/null 2>&1 || return 1
 		fi
 		if ping -c 1 -W 1 "$_c" >/dev/null 2>&1; then
 			_am=$(awk -v ip="$_c" '$1==ip && $3!="0x0" {print tolower($4)}' /proc/net/arp 2>/dev/null | head -n 1)
@@ -3091,7 +3119,7 @@ pick_free_node_ip() {
 		return 0
 	}
 
-	# Honor explicit requested CFG_NODE_IP (${pfx}.10..99) when collision checks pass!
+	# Honor explicit requested CFG_NODE_IP (${pfx}.10..99) when NOT colliding with used_ips/topology
 	case "$req_ip" in
 		"${pfx}."[1-9][0-9])
 			if _ip_is_free_for_us "$req_ip"; then
@@ -3103,21 +3131,15 @@ pick_free_node_ip() {
 
 	case "$cur_lan" in
 		"${pfx}."[1-4][0-9])
-			arp_mac=$(awk -v ip="$cur_lan" '$1==ip && $3!="0x0" {print tolower($4)}' /proc/net/arp 2>/dev/null | head -n 1)
-			case "$my_macs" in
-				*,"${arp_mac}",*) echo "$cur_lan"; return 0 ;;
-			esac
-			if [ -z "$arp_mac" ]; then
+			if _ip_is_free_for_us "$cur_lan"; then
 				echo "$cur_lan"
 				return 0
 			fi
 			;;
 	esac
 
-	local up_dev real_lan
 	real_lan=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
-	up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-	if [ "$real_lan" != "${pfx}.1" ] && [ -n "$up_dev" ] && ping -I "$up_dev" -c 1 -W 1 "${pfx}.1" >/dev/null 2>&1; then
+	if [ "$real_lan" != "${pfx}.1" ]; then
 		for oct in $(seq 10 49); do
 			cand="${pfx}.${oct}"
 			if _ip_is_free_for_us "$cand"; then
@@ -4534,11 +4556,11 @@ apply_controller_role() {
 	_mesh_sync_node_upstream_hosts "controller" "" "${target_ip:-192.168.1.1}" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
 	sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
-	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
+	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
 		local _cfw_ops=""
 		_cfw_ops=$(mktemp /tmp/dd_mesh_cfw.XXXXXX 2>/dev/null || true)
 		if [ -n "$_cfw_ops" ] && [ -f "$_cfw_ops" ]; then
-			printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_voice_dnat\n' > "$_cfw_ops"
+			printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_uplink_allow_lan_icmp\ndelete mesh_voice_dnat\n' > "$_cfw_ops"
 			_mesh_uci_apply_isolated firewall "$_cfw_ops" && /etc/init.d/firewall reload >/dev/null 2>&1 || true
 			rm -f "$_cfw_ops" 2>/dev/null || true
 		fi
@@ -4949,6 +4971,7 @@ verify_unique_node_ip() {
 				esac
 			fi
 		fi
+		if ! command -v arping >/dev/null 2>&1 || arping -D -I "$up_dev" -c 1 -w 1 "$new_ip" >/dev/null 2>&1; then
 		if ! ping -c 1 -W 1 "$new_ip" >/dev/null 2>&1; then
 			local _vn_ops=""
 			_vn_ops=$(mktemp /tmp/dd_mesh_vn.XXXXXX 2>/dev/null || true)
@@ -4956,6 +4979,13 @@ verify_unique_node_ip() {
 				printf 'set mesh_uplink.ipaddr=%s\nset lan.ipaddr=192.168.%s.1\n' "$new_ip" "$oct" > "$_vn_ops"
 				if _mesh_uci_apply_isolated network "$_vn_ops"; then
 					rm -f "$_vn_ops" /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
+					local _vm_ops=""
+					_vm_ops=$(mktemp /tmp/dd_mesh_vnm.XXXXXX 2>/dev/null || true)
+					if [ -n "$_vm_ops" ] && [ -f "$_vm_ops" ]; then
+						printf 'set mesh.node_ip=%s\n' "$new_ip" > "$_vm_ops"
+						_mesh_uci_apply_isolated "$MESH_UCI" "$_vm_ops" 2>/dev/null || true
+						rm -f "$_vm_ops" 2>/dev/null || true
+					fi
 					/etc/init.d/network reload >/dev/null 2>&1 || true
 					dnsmasq_ctl_locked restart || true
 					log_mesh "Cấp phát IP tuần tự chính thức: $new_ip (LAN 192.168.${oct}.1)!"
@@ -4963,6 +4993,7 @@ verify_unique_node_ip() {
 				fi
 				rm -f "$_vn_ops" 2>/dev/null || true
 			fi
+		fi
 		fi
 	done
 }
@@ -5729,7 +5760,7 @@ apply_wired_node_role() {
 			else
 				_rb_fw=$(mktemp /tmp/dd_mesh_wn_rbfw.XXXXXX 2>/dev/null || true)
 				if [ -n "$_rb_fw" ] && [ -f "$_rb_fw" ]; then
-					printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_voice_dnat\n' > "$_rb_fw"
+					printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_uplink_allow_lan_icmp\ndelete mesh_voice_dnat\n' > "$_rb_fw"
 					_mesh_uci_apply_isolated firewall "$_rb_fw" 2>/dev/null || _rb_err=1
 					rm -f "$_rb_fw" 2>/dev/null || true
 					[ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || _rb_err=1; }
@@ -6003,10 +6034,11 @@ apply_wired_node_role() {
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan.src 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.src_ip 2>/dev/null)" != "$target_gw" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.proto 2>/dev/null)" != "all" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "${target_gw%.*}.0/24" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.dest_ip 2>/dev/null)" != "$target_gw" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.src_dip 2>/dev/null)" != "$sub_lan_ip" ]; then
-		if ! _wn_pre_fw_file=$(_wn_capture_uci_secs_rb firewall "mesh_uplink_zone mesh_lan_to_uplink mesh_uplink_to_lan mesh_uplink_allow_gw mesh_uplink_allow_lan_mgmt mesh_voice_dnat" 2>/dev/null) || [ -z "$_wn_pre_fw_file" ] || [ ! -s "$_wn_pre_fw_file" ]; then
+		if ! _wn_pre_fw_file=$(_wn_capture_uci_secs_rb firewall "mesh_uplink_zone mesh_lan_to_uplink mesh_uplink_to_lan mesh_uplink_allow_gw mesh_uplink_allow_lan_mgmt mesh_uplink_allow_lan_icmp mesh_voice_dnat" 2>/dev/null) || [ -z "$_wn_pre_fw_file" ] || [ ! -s "$_wn_pre_fw_file" ]; then
 			_wn_rollback_all
 			return 1
 		fi
@@ -6022,6 +6054,7 @@ delete mesh_lan_to_uplink
 delete mesh_uplink_to_lan
 delete mesh_uplink_allow_gw
 delete mesh_uplink_allow_lan_mgmt
+delete mesh_uplink_allow_lan_icmp
 delete mesh_voice_dnat
 set mesh_uplink_zone=zone
 set mesh_uplink_zone.name=mesh_uplink
@@ -6047,10 +6080,17 @@ set mesh_uplink_allow_gw.target=ACCEPT
 set mesh_uplink_allow_lan_mgmt=rule
 set mesh_uplink_allow_lan_mgmt.name=DoanDuy-Mesh-LAN-Mgmt
 set mesh_uplink_allow_lan_mgmt.src=mesh_uplink
-set mesh_uplink_allow_lan_mgmt.src_ip=${target_gw%.*}.0/24
+set mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
 set mesh_uplink_allow_lan_mgmt.proto=tcp
 set mesh_uplink_allow_lan_mgmt.dest_port=80 443 22
 set mesh_uplink_allow_lan_mgmt.target=ACCEPT
+set mesh_uplink_allow_lan_icmp=rule
+set mesh_uplink_allow_lan_icmp.name=DoanDuy-Mesh-LAN-ICMP
+set mesh_uplink_allow_lan_icmp.src=mesh_uplink
+set mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+set mesh_uplink_allow_lan_icmp.proto=icmp
+set mesh_uplink_allow_lan_icmp.icmp_type=echo-request
+set mesh_uplink_allow_lan_icmp.target=ACCEPT
 set mesh_voice_dnat=redirect
 set mesh_voice_dnat.name=DoanDuy-Mesh-Voice-8995
 set mesh_voice_dnat.src=lan
@@ -6368,7 +6408,7 @@ apply_node_role() {
 		dhcp_changed=1
 	fi
 
-	local dnat_tgt="${target_gw:-$(get_upstream_gateway 2>/dev/null)}"
+	local dnat_tgt="${_up_gw:-$(get_upstream_gateway 2>/dev/null)}"
 	echo "$dnat_tgt" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || dnat_tgt="192.168.1.1"
 	if [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.name 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.input 2>/dev/null)" != "REJECT" ] || \
@@ -6377,7 +6417,8 @@ apply_node_role() {
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan.src 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.src_ip 2>/dev/null)" != "$dnat_tgt" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.proto 2>/dev/null)" != "all" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "${dnat_tgt%.*}.0/24" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.dest_ip 2>/dev/null)" != "$dnat_tgt" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.src_dip 2>/dev/null)" != "$sub_lan_ip" ]; then
 		local _nfw_ops=""
@@ -6389,6 +6430,7 @@ delete mesh_lan_to_uplink
 delete mesh_uplink_to_lan
 delete mesh_uplink_allow_gw
 delete mesh_uplink_allow_lan_mgmt
+delete mesh_uplink_allow_lan_icmp
 delete mesh_voice_dnat
 set mesh_uplink_zone=zone
 set mesh_uplink_zone.name=mesh_uplink
@@ -6414,10 +6456,17 @@ set mesh_uplink_allow_gw.target=ACCEPT
 set mesh_uplink_allow_lan_mgmt=rule
 set mesh_uplink_allow_lan_mgmt.name=DoanDuy-Mesh-LAN-Mgmt
 set mesh_uplink_allow_lan_mgmt.src=mesh_uplink
-set mesh_uplink_allow_lan_mgmt.src_ip=${dnat_tgt%.*}.0/24
+set mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
 set mesh_uplink_allow_lan_mgmt.proto=tcp
 set mesh_uplink_allow_lan_mgmt.dest_port=80 443 22
 set mesh_uplink_allow_lan_mgmt.target=ACCEPT
+set mesh_uplink_allow_lan_icmp=rule
+set mesh_uplink_allow_lan_icmp.name=DoanDuy-Mesh-LAN-ICMP
+set mesh_uplink_allow_lan_icmp.src=mesh_uplink
+set mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+set mesh_uplink_allow_lan_icmp.proto=icmp
+set mesh_uplink_allow_lan_icmp.icmp_type=echo-request
+set mesh_uplink_allow_lan_icmp.target=ACCEPT
 set mesh_voice_dnat=redirect
 set mesh_voice_dnat.name=DoanDuy-Mesh-Voice-8995
 set mesh_voice_dnat.src=lan
@@ -6429,7 +6478,7 @@ set mesh_voice_dnat.dest_ip=${dnat_tgt}
 set mesh_voice_dnat.dest_port=8995
 set mesh_voice_dnat.target=DNAT
 EOF_NFW
-			_mesh_uci_apply_isolated firewall "$_nfw_ops" && fw_changed=1 || true
+			_mesh_uci_apply_isolated firewall "$_nfw_ops" && fw_changed=1 || log_mesh "WARN khong ap dung duoc firewall mesh_uplink"
 			rm -f "$_nfw_ops" 2>/dev/null || true
 		fi
 	fi
@@ -6560,14 +6609,14 @@ restore_default_standalone() {
 	stop_mesh_udp_relay
 	_mesh_sync_node_upstream_hosts "off" "" "" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
-	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
+	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
 		if ! ( umask 077; mkdir -p "$(dirname "$UNMESH_FW_RELOAD_PENDING")" 2>/dev/null && : > "$UNMESH_FW_RELOAD_PENDING" ) 2>/dev/null || [ ! -f "$UNMESH_FW_RELOAD_PENDING" ]; then
 			_fw_ok=0
 		else
 			local _rfw_ops="" _rfw_rc=0
 			_rfw_ops=$(mktemp /tmp/dd_mesh_rfw.XXXXXX 2>/dev/null || true)
 			if [ -n "$_rfw_ops" ] && [ -f "$_rfw_ops" ]; then
-				printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_voice_dnat\n' > "$_rfw_ops"
+				printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_uplink_allow_lan_icmp\ndelete mesh_voice_dnat\n' > "$_rfw_ops"
 				_mesh_uci_apply_isolated firewall "$_rfw_ops" || _rfw_rc=$?
 				rm -f "$_rfw_ops" 2>/dev/null || true
 				if [ "$_rfw_rc" -eq 0 ]; then

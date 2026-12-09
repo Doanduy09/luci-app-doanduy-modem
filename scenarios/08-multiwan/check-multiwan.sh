@@ -366,7 +366,7 @@ grep -q 'pwHub' "$MWAN_JS"
 grep -q 'pwHub' "$MODEM_JS"
 grep -q 'pw_multiwan.flag' "$fixture/mwan_lib.sh"
 grep -q 'pw_hybrid.flag' "$fixture/mwan_lib.sh"
-grep -q 'meta skgid 9912 counter jump pick_pw_balanced' "$fixture/mwan_lib.sh"
+grep -q 'meta skgid 9912 counter goto pick_pw_balanced' "$fixture/mwan_lib.sh"
 grep -q 'pw_bind_dev' "$fixture/mwan_lib.sh"
 
 # I2. Check doanduy_passwall_sync.sh snapshot capture + clean deconflict/restore (using isolated mock env)

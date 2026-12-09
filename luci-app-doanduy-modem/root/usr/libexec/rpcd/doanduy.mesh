@@ -538,15 +538,13 @@ LUASETCFG
 									exit 0
 									;;
 							esac
-						else
-							nip="192.168.1.10"
 						fi
 						if ! _init_op "node" "$nip"; then
 							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
 						elif ! ( MESH_OP_ID="$op_id"; export MESH_OP_ID; run_bg /usr/bin/auto_mesh node "$nip" ); then
 							_fail_op_launch "node" "Không thể khởi chạy tiến trình chuyển Router Phụ!"
 						else
-							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"requested_ip\":\"$nip\",\"message\":\"Đã nhận lệnh chuyển sang Router Phụ (ưu tiên IP $nip nếu không trùng) — đang áp dụng...\"}"
+							echo "{\"success\":true,\"pending\":true,\"op_id\":\"$op_id\",\"requested_ip\":\"$nip\",\"message\":\"Đã nhận lệnh chuyển sang Router Phụ${nip:+ (ưu tiên IP $nip nếu không trùng)} — đang áp dụng...\"}"
 						fi
 						;;
 					unmesh|standalone|off)

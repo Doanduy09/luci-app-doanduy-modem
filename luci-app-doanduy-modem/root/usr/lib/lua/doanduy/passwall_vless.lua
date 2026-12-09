@@ -7,7 +7,7 @@ local PW_MODE_CONF = os.getenv("DOANDUY_PW_MODE_CONF") or "/etc/config/doanduy_p
 local PW_SYNC_BIN = os.getenv("DOANDUY_PW_SYNC_BIN") or "/usr/lib/doanduy_passwall_sync.sh"
 local PW_INIT_BIN = os.getenv("DOANDUY_PW_INIT_BIN") or "/etc/init.d/passwall2"
 local PW_NODE_ID = "dd_vless_auto"
-local MAX_BATCH_NODES = 30
+local MAX_BATCH_NODES = 64
 
 local function trim(s)
 	return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
@@ -325,7 +325,11 @@ function M.parse_uri_list(text, cjson_mod)
 			else
 				local n, err = M.parse_any_uri(line, cjson_mod)
 				if n then
-					if #nodes < MAX_BATCH_NODES then nodes[#nodes + 1] = n end
+					if #nodes < MAX_BATCH_NODES then
+						nodes[#nodes + 1] = n
+					else
+						errs[#errs + 1] = "Vượt quá giới hạn " .. tostring(MAX_BATCH_NODES) .. " node mỗi lần dán!"
+					end
 				else
 					errs[#errs + 1] = err
 				end
@@ -431,13 +435,132 @@ local function pick_engine(req_eng, engines, ctx, saved_eng)
 	return engines[1] and engines[1].id or ""
 end
 
+local function collect_uci_dd_sections(ctx, pkg, sec_type)
+	local ok_u, out_u = ctx.exec_argv("uci", { "-q", "show", pkg })
+	local secs, map = {}, {}
+	if not ok_u or type(out_u) ~= "string" then return secs end
+	for line in out_u:gmatch("[^\r\n]+") do
+		local sid, val = line:match("^[^.]+%.([A-Za-z0-9_]+)=" .. sec_type .. "$")
+		if sid and (sid == PW_NODE_ID or sid:match("^dd_node_%d+$")) and not map[sid] then
+			map[sid] = { id = sid, fields = {} }
+			secs[#secs + 1] = map[sid]
+		else
+			local s2, k2, v2 = line:match("^[^.]+%.([A-Za-z0-9_]+)%.([A-Za-z0-9_]+)=(.*)$")
+			if s2 and map[s2] and k2 then
+				local cleaned = trim(v2):gsub("^'(.*)'$", "%1")
+				map[s2].fields[k2] = cleaned
+			end
+		end
+	end
+	table.sort(secs, function(a, b)
+		if a.id == PW_NODE_ID and b.id ~= PW_NODE_ID then return true end
+		if b.id == PW_NODE_ID and a.id ~= PW_NODE_ID then return false end
+		local na = tonumber(a.id:match("^dd_node_(%d+)$")) or 9999
+		local nb = tonumber(b.id:match("^dd_node_(%d+)$")) or 9999
+		if na ~= nb then return na < nb end
+		return a.id < b.id
+	end)
+	return secs
+end
+
+local function node_dedup_key(proto, addr, port, cred)
+	return string.lower(trim(proto or "")) .. "|" .. string.lower(trim(addr or "")) .. "|" .. tostring(port or "") .. "|" .. trim(cred or "")
+end
+
+local function list_nikki_proxies(ctx)
+	local raw = ctx.read_file and ctx.read_file("/etc/nikki/mixin.yaml") or ""
+	if raw == "" then return {} end
+	local items, cur = {}, nil
+	for line in (raw .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+		if line:match("^proxy%-groups:") then break end
+		if line:match("^%s*%-%s+") then
+			local idx = #items + 1
+			local fallback = "proxy_" .. tostring(idx)
+			cur = { id = fallback, remarks = fallback, protocol = "", address = "", port = "", cred = "", lines = {} }
+			items[idx] = cur
+		end
+		if cur and line ~= "" then
+			if not line:match("^%s*interface%-name:") then
+				cur.lines[#cur.lines + 1] = line
+			end
+			local nm = line:match('^%s*%-%s*name:%s*"?(.-)"?%s*$') or line:match('^%s*name:%s*"?(.-)"?%s*$')
+			if nm and nm ~= "" then
+				cur.id = nm
+				cur.remarks = nm
+			end
+			local k, v = line:match("^%s*%-?%s*([A-Za-z0-9_-]+):%s*(.-)%s*$")
+			if k and v then
+				v = v:gsub('^"(.*)"$', "%1")
+				if k == "type" then cur.protocol = v
+				elseif k == "server" then cur.address = v
+				elseif k == "port" then cur.port = v
+				elseif k == "uuid" or k == "password" then cur.cred = v
+				end
+			end
+		end
+	end
+	return items
+end
+
+local function list_saved_nodes(ctx, eng)
+	local res = {}
+	if eng == "passwall2" or eng == "passwall" then
+		local opt_node = (eng == "passwall") and "tcp_node" or "node"
+		local active_id = trim(ctx.uci_get(eng .. ".@global[0]." .. opt_node) or "")
+		for _, s in ipairs(collect_uci_dd_sections(ctx, eng, "nodes")) do
+			local f = s.fields
+			res[#res + 1] = {
+				id = s.id,
+				remarks = f.remarks or s.id,
+				protocol = f.protocol or "",
+				address = f.address or "",
+				port = f.port or "",
+				outbound_iface = f.outbound_iface or "",
+				active = (active_id == s.id or active_id == "dd_vless_urltest"),
+				pinned = (active_id == s.id)
+			}
+		end
+	elseif eng == "homeproxy" then
+		local active_id = trim(ctx.uci_get("homeproxy.config.main_node") or "")
+		for _, s in ipairs(collect_uci_dd_sections(ctx, "homeproxy", "node")) do
+			local f = s.fields
+			res[#res + 1] = {
+				id = s.id,
+				remarks = f.label or s.id,
+				protocol = f.type or "",
+				address = f.address or "",
+				port = f.port or "",
+				outbound_iface = f.outbound_interface or "",
+				active = (active_id == s.id),
+				pinned = (active_id == s.id)
+			}
+		end
+	elseif eng == "nikki" then
+		local active = (trim(ctx.uci_get("nikki.config.enabled") or "") == "1")
+		for _, it in ipairs(list_nikki_proxies(ctx)) do
+			res[#res + 1] = {
+				id = it.id,
+				remarks = it.remarks,
+				protocol = it.protocol,
+				address = it.address,
+				port = it.port,
+				outbound_iface = "",
+				active = active,
+				pinned = false
+			}
+		end
+	end
+	return res
+end
+
 function M.status(ctx)
 	local engines = detect_engines(ctx)
 	local bmode, biface, bdev, saved_eng = read_pw_mode(ctx)
 	local eng = pick_engine("", engines, ctx, saved_eng)
 	local inst = (#engines > 0)
 	local enabled, running, node_id, remarks, addr, port, proto, proxy_way, proxy_mode = false, false, "", "", "", "", "", "tproxy", "global"
-	local nodes_count = 0
+	local nodes = (eng ~= "") and list_saved_nodes(ctx, eng) or {}
+	local nodes_count = #nodes
 
 	if eng == "passwall2" or eng == "passwall" then
 		enabled = (trim(ctx.uci_get(eng .. ".@global[0].enabled") or "") == "1")
@@ -450,13 +573,12 @@ function M.status(ctx)
 		proto = (node_id ~= "") and trim(ctx.uci_get(eng .. "." .. node_id .. ".protocol") or "") or ""
 		proxy_way = trim(ctx.uci_get(eng .. ".@global_forwarding[0].tcp_proxy_way") or "redirect")
 		proxy_mode = trim(ctx.uci_get(eng .. ".@global[0].tcp_proxy_mode") or "global")
-		if node_id == "dd_vless_urltest" then
-			local ut = trim(ctx.uci_get(eng .. ".dd_vless_urltest.urltest_node") or "")
-			for _ in ut:gmatch("%S+") do nodes_count = nodes_count + 1 end
-		elseif node_id ~= "" and node_id ~= "rulenode" and node_id ~= "examplenode" then
+		if node_id == "dd_vless_urltest" and #nodes > 0 then
+			nodes_count = #nodes
+		elseif nodes_count == 0 and node_id ~= "" and node_id ~= "rulenode" and node_id ~= "examplenode" then
 			nodes_count = 1
 		end
-		local chk_id = (nodes_count >= 2) and "dd_node_1" or node_id
+		local chk_id = (node_id == "dd_vless_urltest" and nodes[1]) and nodes[1].id or node_id
 		local out_dev = (chk_id ~= "") and trim(ctx.uci_get(eng .. "." .. chk_id .. ".outbound_iface") or "") or ""
 		local cproxy = (chk_id ~= "") and trim(ctx.uci_get(eng .. "." .. chk_id .. ".chain_proxy") or "") or ""
 		if cproxy == "3" and out_dev ~= "" and bmode ~= "hybrid" then
@@ -470,13 +592,13 @@ function M.status(ctx)
 		addr = (node_id ~= "") and trim(ctx.uci_get("homeproxy." .. node_id .. ".address") or "") or ""
 		port = (node_id ~= "") and trim(ctx.uci_get("homeproxy." .. node_id .. ".port") or "") or ""
 		proto = (node_id ~= "") and trim(ctx.uci_get("homeproxy." .. node_id .. ".type") or "") or ""
-		nodes_count = (addr ~= "") and 1 or 0
+		if nodes_count == 0 and addr ~= "" then nodes_count = 1 end
 	elseif eng == "nikki" then
 		enabled = (trim(ctx.uci_get("nikki.config.enabled") or "") == "1")
 		running = is_engine_running(ctx, "nikki")
 		node_id = "nikki_mixin"
 		remarks = trim(ctx.uci_get("nikki.dd_sub.name") or "Nikki Config")
-		nodes_count = enabled and 1 or 0
+		if nodes_count == 0 and enabled then nodes_count = 1 end
 	end
 
 	local wans = ctx.discover_wans and ctx.discover_wans() or {}
@@ -503,6 +625,7 @@ function M.status(ctx)
 		port = port,
 		protocol = proto,
 		nodes_count = nodes_count,
+		nodes = nodes,
 		bind_mode = bmode,
 		bind_iface = biface,
 		bind_dev = bdev,
@@ -522,80 +645,103 @@ end
 local function clear_passwall_dd_nodes(ctx, pkg)
 	ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. PW_NODE_ID })
 	ctx.exec_argv("uci", { "-q", "delete", pkg .. ".dd_vless_urltest" })
+	for _, s in ipairs(collect_uci_dd_sections(ctx, pkg, "nodes")) do
+		ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. s.id })
+	end
 	for i = 1, MAX_BATCH_NODES do
 		ctx.exec_argv("uci", { "-q", "delete", pkg .. ".dd_node_" .. tostring(i) })
 	end
 end
 
-local function apply_passwall_family(ctx, pkg, nodes, bmode, bdev, pmode, pway)
-	local target_node = ""
+local function rebuild_pw_urltest(ctx, pkg, node_ids, bmode, bdev)
+	ctx.exec_argv("uci", { "-q", "delete", pkg .. ".dd_vless_urltest" })
+	for _, nid in ipairs(node_ids) do
+		ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".mux=0" })
+		if bmode == "specific" or bmode == "hybrid" then
+			ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".chain_proxy=3" })
+			ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".outbound_iface=" .. bdev })
+		else
+			ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. nid .. ".chain_proxy" })
+			ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. nid .. ".outbound_iface" })
+		end
+	end
+	local has_singbox = file_has_exec(ctx, "/usr/bin/sing-box")
+	if #node_ids >= 2 and (pkg == "passwall2" or has_singbox) then
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest=nodes" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.remarks=DD-Auto-BestPing (" .. tostring(#node_ids) .. ")" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.type=sing-box" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.protocol=_urltest" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_url=https://www.gstatic.com/generate_204" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_interval=30s" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_tolerance=50" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_idle_timeout=10m" })
+		ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_interrupt_exist_connections=0" })
+		for _, nid in ipairs(node_ids) do
+			ctx.exec_argv("uci", { "add_list", pkg .. ".dd_vless_urltest.urltest_node=" .. nid })
+		end
+		return "dd_vless_urltest"
+	end
+	return node_ids[1]
+end
+
+local function apply_passwall_family(ctx, pkg, nodes, bmode, bdev, pmode, pway, force_node)
+	local existing = collect_uci_dd_sections(ctx, pkg, "nodes")
+	local existing_by_key, existing_set, max_idx = {}, {}, 0
+	local node_ids = {}
+	for _, s in ipairs(existing) do
+		local f = s.fields
+		local k = node_dedup_key(f.protocol, f.address, f.port, f.uuid or f.password or f.username)
+		if k ~= "|||" then existing_by_key[k] = s.id end
+		existing_set[s.id] = true
+		node_ids[#node_ids + 1] = s.id
+		local num = tonumber(s.id:match("^dd_node_(%d+)$"))
+		if num and num > max_idx then max_idx = num end
+	end
+
+	local added_ids = {}
 	if #nodes > 0 then
-		clear_passwall_dd_nodes(ctx, pkg)
-		local node_ids = {}
-		for i, n in ipairs(nodes) do
-			local nid = (#nodes == 1) and PW_NODE_ID or ("dd_node_" .. tostring(i))
-			node_ids[#node_ids + 1] = nid
+		for _, n in ipairs(nodes) do
+			local dk = node_dedup_key(n.protocol, n.address, n.port, n.uuid or n.password or n.username)
+			local nid = existing_by_key[dk]
+			if not nid then
+				if #node_ids == 0 and #nodes == 1 then
+					nid = PW_NODE_ID
+				else
+					max_idx = max_idx + 1
+					nid = "dd_node_" .. tostring(max_idx)
+				end
+				existing_by_key[dk] = nid
+				existing_set[nid] = true
+				node_ids[#node_ids + 1] = nid
+				added_ids[#added_ids + 1] = nid
+			end
 			ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. "=nodes" })
 			for k, v in pairs(n) do
 				if v ~= nil and v ~= "" then
 					ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. "." .. k .. "=" .. tostring(v) })
 				end
 			end
-			ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".mux=0" })
-			if bmode == "specific" or bmode == "hybrid" then
-				ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".chain_proxy=3" })
-				ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".outbound_iface=" .. bdev })
-			else
-				ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. nid .. ".chain_proxy" })
-				ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. nid .. ".outbound_iface" })
-			end
 		end
-		if #node_ids >= 2 then
-			target_node = "dd_vless_urltest"
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest=nodes" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.remarks=DD-Auto-BestPing (" .. tostring(#node_ids) .. ")" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.type=" .. (pkg == "passwall2" and "sing-box" or "Xray") })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.protocol=_urltest" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_url=https://www.gstatic.com/generate_204" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_interval=30s" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_tolerance=50" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_idle_timeout=10m" })
-			ctx.exec_argv("uci", { "set", pkg .. ".dd_vless_urltest.urltest_interrupt_exist_connections=0" })
-			for _, nid in ipairs(node_ids) do
-				ctx.exec_argv("uci", { "add_list", pkg .. ".dd_vless_urltest.urltest_node=" .. nid })
-			end
-		else
-			target_node = node_ids[1]
-		end
-	else
+	end
+
+	if #node_ids == 0 then
 		local opt_node = (pkg == "passwall") and "tcp_node" or "node"
 		local cur = trim(ctx.uci_get(pkg .. ".@global[0]." .. opt_node) or "")
 		if cur ~= "" and cur ~= "rulenode" and cur ~= "examplenode" then
-			target_node = cur
-		elseif trim(ctx.uci_get(pkg .. "." .. PW_NODE_ID) or "") ~= "" then
-			target_node = PW_NODE_ID
+			node_ids[1] = cur
 		else
 			return nil, "Vui lòng dán ít nhất 1 link node (hoặc danh sách nhiều dòng) trước khi kích hoạt!"
 		end
-		local rebind_list = { target_node }
-		if target_node == "dd_vless_urltest" then
-			rebind_list = {}
-			for i = 1, MAX_BATCH_NODES do
-				local nid = "dd_node_" .. tostring(i)
-				if trim(ctx.uci_get(pkg .. "." .. nid) or "") ~= "" then
-					rebind_list[#rebind_list + 1] = nid
-				end
-			end
-		end
-		for _, nid in ipairs(rebind_list) do
-			if bmode == "specific" or bmode == "hybrid" then
-				ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".chain_proxy=3" })
-				ctx.exec_argv("uci", { "set", pkg .. "." .. nid .. ".outbound_iface=" .. bdev })
-			else
-				ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. nid .. ".chain_proxy" })
-				ctx.exec_argv("uci", { "-q", "delete", pkg .. "." .. nid .. ".outbound_iface" })
-			end
-		end
+	end
+
+	local opt_node = (pkg == "passwall") and "tcp_node" or "node"
+	local cur_global = trim(ctx.uci_get(pkg .. ".@global[0]." .. opt_node) or "")
+	local best_target = rebuild_pw_urltest(ctx, pkg, node_ids, bmode, bdev)
+	local target_node = best_target
+	if force_node and force_node ~= "" and existing_set[force_node] then
+		target_node = force_node
+	elseif #nodes == 0 and cur_global ~= "" and cur_global ~= "rulenode" and cur_global ~= "examplenode" and (existing_set[cur_global] or cur_global == "dd_vless_urltest") then
+		target_node = (cur_global == "dd_vless_urltest" and best_target ~= "dd_vless_urltest") and best_target or cur_global
 	end
 
 	ctx.exec_argv("uci", { "set", pkg .. ".@global[0].enabled=1" })
@@ -612,52 +758,117 @@ local function apply_passwall_family(ctx, pkg, nodes, bmode, bdev, pmode, pway)
 	ctx.exec_argv("uci", { "set", pkg .. ".@global[0].direct_dns_query_strategy=UseIPv4" })
 	ctx.exec_argv("uci", { "set", pkg .. ".@global[0].remote_dns_query_strategy=UseIPv4" })
 	ctx.exec_argv("uci", { "set", pkg .. ".@global_delay[0].start_delay=5" })
-	ctx.exec_argv("uci", { "set", pkg .. ".@global_xray[0].sniffing_override_dest=1" })
+	if pkg == "passwall2" then
+		ctx.exec_argv("uci", { "set", pkg .. ".@global_singbox[0].sniff_override_destination=1" })
+	else
+		ctx.exec_argv("uci", { "set", pkg .. ".@global_xray[0].sniffing_override_dest=1" })
+	end
 	ctx.exec_argv("uci", { "set", pkg .. ".@global_forwarding[0].ipv6_tproxy=0" })
 	ctx.exec_argv("uci", { "set", pkg .. ".@global_forwarding[0].tcp_proxy_way=" .. pway })
-	ctx.exec_argv("uci", { "commit", pkg })
-	return target_node, nil
+	local ok_cmt = ctx.exec_argv("uci", { "commit", pkg })
+	if not ok_cmt then return nil, "Lỗi lưu cấu hình UCI cho " .. pkg end
+	return target_node, nil, #node_ids
 end
 
 local function apply_homeproxy(ctx, nodes, bmode, bdev, pmode)
-	if #nodes == 0 and trim(ctx.uci_get("homeproxy.dd_node_1") or "") == "" then
+	local existing = collect_uci_dd_sections(ctx, "homeproxy", "node")
+	local existing_by_key, existing_set, max_idx = {}, {}, 0
+	local node_ids = {}
+	for _, s in ipairs(existing) do
+		local f = s.fields
+		local k = node_dedup_key(f.type, f.address, f.port, f.uuid or f.password)
+		if k ~= "|||" then existing_by_key[k] = s.id end
+		existing_set[s.id] = true
+		node_ids[#node_ids + 1] = s.id
+		local num = tonumber(s.id:match("^dd_node_(%d+)$"))
+		if num and num > max_idx then max_idx = num end
+	end
+	if #nodes == 0 and #node_ids == 0 then
 		return nil, "Vui lòng dán ít nhất 1 link node để cấu hình HomeProxy!"
 	end
-	if #nodes > 0 then
-		for i = 1, MAX_BATCH_NODES do
-			ctx.exec_argv("uci", { "-q", "delete", "homeproxy.dd_node_" .. tostring(i) })
+	for _, n in ipairs(nodes) do
+		local dk = node_dedup_key(n.protocol or "vless", n.address, n.port, n.uuid or n.password)
+		local nid = existing_by_key[dk]
+		if not nid then
+			max_idx = max_idx + 1
+			nid = "dd_node_" .. tostring(max_idx)
+			existing_by_key[dk] = nid
+			existing_set[nid] = true
+			node_ids[#node_ids + 1] = nid
 		end
-		for i, n in ipairs(nodes) do
-			local nid = "dd_node_" .. tostring(i)
-			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. "=node" })
-			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".label=" .. (n.remarks or ("DD-" .. i)) })
-			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".type=" .. (n.protocol or "vless") })
-			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".address=" .. n.address })
-			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".port=" .. n.port })
-			if n.uuid then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".uuid=" .. n.uuid }) end
-			if n.password then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".password=" .. n.password }) end
-			if n.flow and n.flow ~= "" then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".flow=" .. n.flow }) end
-			if n.tls == "1" then
-				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".security=" .. (n.reality == "1" and "reality" or "tls") })
-				if n.tls_serverName then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".sni=" .. n.tls_serverName }) end
-				if n.fingerprint then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".fp=" .. n.fingerprint }) end
-				if n.reality_publicKey then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".pbk=" .. n.reality_publicKey }) end
-				if n.reality_shortId then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".sid=" .. n.reality_shortId }) end
+		ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. "=node" })
+		ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".label=" .. (n.remarks or ("DD-" .. nid)) })
+		ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".type=" .. (n.protocol or "vless") })
+		ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".address=" .. n.address })
+		ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".port=" .. n.port })
+		if n.uuid then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".uuid=" .. n.uuid }) end
+		if n.password then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".password=" .. n.password }) end
+		if n.flow and n.flow ~= "" then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".flow=" .. n.flow }) end
+		if n.tls == "1" then
+			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".tls=1" })
+			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".security=" .. (n.reality == "1" and "reality" or "tls") })
+			if n.tls_serverName then
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".sni=" .. n.tls_serverName })
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".tls_sni=" .. n.tls_serverName })
 			end
-			if n.transport then
-				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".transport=" .. n.transport })
-				if n.ws_path then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".ws_path=" .. n.ws_path }) end
-				if n.ws_host then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".ws_host=" .. n.ws_host }) end
+			if n.fingerprint then
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".fp=" .. n.fingerprint })
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".utls_fp=" .. n.fingerprint })
 			end
-			if (bmode == "specific" or bmode == "hybrid") and bdev ~= "" then
-				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".outbound_interface=" .. bdev })
+			if n.reality_publicKey then
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".pbk=" .. n.reality_publicKey })
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".reality_public_key=" .. n.reality_publicKey })
 			end
+			if n.reality_shortId then
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".sid=" .. n.reality_shortId })
+				ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".reality_short_id=" .. n.reality_shortId })
+			end
+		end
+		if n.transport then
+			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".transport=" .. n.transport })
+			if n.ws_path then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".ws_path=" .. n.ws_path }) end
+			if n.ws_host then ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".ws_host=" .. n.ws_host }) end
 		end
 	end
-	ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=dd_node_1" })
+	for _, nid in ipairs(node_ids) do
+		if (bmode == "specific" or bmode == "hybrid") and bdev ~= "" then
+			ctx.exec_argv("uci", { "set", "homeproxy." .. nid .. ".outbound_interface=" .. bdev })
+		else
+			ctx.exec_argv("uci", { "-q", "delete", "homeproxy." .. nid .. ".outbound_interface" })
+		end
+	end
+	local cur_main = trim(ctx.uci_get("homeproxy.config.main_node") or "")
+	local chosen = (cur_main ~= "" and existing_set[cur_main]) and cur_main or node_ids[1]
+	ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=" .. chosen })
 	ctx.exec_argv("uci", { "set", "homeproxy.config.routing_mode=" .. (pmode == "chnroute" and "bypass_mainland_china" or "global") })
 	ctx.exec_argv("uci", { "commit", "homeproxy" })
-	return "dd_node_1", nil
+	return chosen, nil, #node_ids
+end
+
+local function nikki_format_proxy(nm, n, bdev)
+	local iface_line = (bdev ~= "") and string.format('    interface-name: "%s"\n', bdev) or ""
+	if n.protocol == "vless" then
+		return string.format(
+			'  - name: "%s"\n    type: vless\n    server: %s\n    port: %s\n    uuid: "%s"\n    tls: %s\n    servername: "%s"\n    network: %s\n%s',
+			nm, n.address, n.port, n.uuid or "", (n.tls == "1" and "true" or "false"), n.tls_serverName or n.address, n.transport or "tcp", iface_line)
+	elseif n.protocol == "trojan" then
+		return string.format(
+			'  - name: "%s"\n    type: trojan\n    server: %s\n    port: %s\n    password: "%s"\n    sni: "%s"\n%s',
+			nm, n.address, n.port, n.password or "", n.tls_serverName or n.address, iface_line)
+	end
+	return nil
+end
+
+local function nikki_format_stored_proxy(it, bdev)
+	if it and it.lines and #it.lines > 0 then
+		local out = {}
+		for _, ln in ipairs(it.lines) do out[#out + 1] = ln end
+		if bdev and bdev ~= "" then
+			out[#out + 1] = string.format('    interface-name: "%s"', bdev)
+		end
+		return table.concat(out, "\n")
+	end
+	return nil
 end
 
 local function apply_nikki(ctx, nodes, sub_url, bdev)
@@ -666,34 +877,56 @@ local function apply_nikki(ctx, nodes, sub_url, bdev)
 		ctx.exec_argv("uci", { "set", "nikki.dd_sub.name=DOANDUY-Auto" })
 		ctx.exec_argv("uci", { "set", "nikki.dd_sub.url=" .. sub_url })
 		ctx.exec_argv("uci", { "set", "nikki.dd_sub.enabled=1" })
-	elseif #nodes > 0 then
-		local yaml = { "proxies:" }
-		local names = {}
-		for i, n in ipairs(nodes) do
-			local nm = string.format("%s-%d", n.remarks or "DD", i):gsub("[\"']", "")
-			names[#names + 1] = nm
-			local iface_line = (bdev ~= "") and string.format('    interface-name: "%s"\n', bdev) or ""
-			if n.protocol == "vless" then
-				yaml[#yaml + 1] = string.format(
-					'  - name: "%s"\n    type: vless\n    server: %s\n    port: %s\n    uuid: "%s"\n    tls: %s\n    servername: "%s"\n    network: %s\n%s',
-					nm, n.address, n.port, n.uuid, (n.tls == "1" and "true" or "false"), n.tls_serverName or n.address, n.transport or "tcp", iface_line)
-			elseif n.protocol == "trojan" then
-				yaml[#yaml + 1] = string.format(
-					'  - name: "%s"\n    type: trojan\n    server: %s\n    port: %s\n    password: "%s"\n    sni: "%s"\n%s',
-					nm, n.address, n.port, n.password, n.tls_serverName or n.address, iface_line)
+		ctx.exec_argv("uci", { "set", "nikki.config.enabled=1" })
+		ctx.exec_argv("uci", { "set", "nikki.config.test_profile=0" })
+		ctx.exec_argv("uci", { "commit", "nikki" })
+		return "nikki_mixin", nil, 1
+	end
+	local merged, by_key = {}, {}
+	for _, it in ipairs(list_nikki_proxies(ctx)) do
+		local dk = node_dedup_key(it.protocol, it.address, it.port, it.cred)
+		local idx = #merged + 1
+		merged[idx] = { name = it.remarks, raw_item = it }
+		if dk ~= "|||" then by_key[dk] = idx end
+	end
+	for _, n in ipairs(nodes) do
+		if n.protocol == "vless" or n.protocol == "trojan" then
+			local dk = node_dedup_key(n.protocol, n.address, n.port, n.uuid or n.password)
+			local nm = sanitize_remarks(n.remarks, "DD-" .. tostring(#merged + 1)):gsub("[\"']", "")
+			if by_key[dk] then
+				merged[by_key[dk]] = { name = nm, node = n }
+			else
+				local idx = #merged + 1
+				local used_nm = {}
+				for _, m in ipairs(merged) do used_nm[m.name] = true end
+				if used_nm[nm] then nm = nm .. "-" .. tostring(idx) end
+				merged[idx] = { name = nm, node = n }
+				by_key[dk] = idx
 			end
 		end
-		yaml[#yaml + 1] = 'proxy-groups:\n  - name: PROXY\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n    interval: 30\n    tolerance: 50\n    proxies:'
-		for _, nm in ipairs(names) do yaml[#yaml + 1] = string.format('      - "%s"', nm) end
-		if ctx.write_atomic then ctx.write_atomic("/etc/nikki/mixin.yaml", table.concat(yaml, "\n") .. "\n") end
-		ctx.exec_argv("uci", { "set", "nikki.mixin.mixin_file_content=1" })
-	else
-		return nil, "Vui lòng dán link node hoặc link subscription https://... cho Nikki!"
 	end
+	if #merged == 0 then
+		return nil, "Vui lòng dán link node (vless/trojan) hoặc link subscription https://... cho Nikki!"
+	end
+	local yaml = { "proxies:" }
+	local names = {}
+	for _, item in ipairs(merged) do
+		local block = item.raw_item and nikki_format_stored_proxy(item.raw_item, bdev) or nikki_format_proxy(item.name, item.node, bdev)
+		if block then
+			yaml[#yaml + 1] = block:gsub("\n$", "")
+			names[#names + 1] = item.name
+		end
+	end
+	yaml[#yaml + 1] = 'proxy-groups:\n  - name: PROXY\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n    interval: 30\n    tolerance: 50\n    proxies:'
+	for _, nm in ipairs(names) do yaml[#yaml + 1] = string.format('      - "%s"', nm) end
+	if not ctx.write_atomic or not ctx.write_atomic("/etc/nikki/mixin.yaml", table.concat(yaml, "\n") .. "\n") then
+		return nil, "Không ghi được /etc/nikki/mixin.yaml!"
+	end
+	ctx.exec_argv("uci", { "set", "nikki.mixin.mixin_file_content=1" })
 	ctx.exec_argv("uci", { "set", "nikki.config.enabled=1" })
 	ctx.exec_argv("uci", { "set", "nikki.config.test_profile=0" })
 	ctx.exec_argv("uci", { "commit", "nikki" })
-	return "nikki_mixin", nil
+	return "nikki_mixin", nil, #names
 end
 
 local function resolve_smart_mode(ctx, bmode, biface)
@@ -777,24 +1010,25 @@ function M.quick_setup(req, ctx)
 		end
 	end
 
-	local target_node, a_err
+	local target_node, a_err, total_cnt
 	if eng == "passwall2" or eng == "passwall" then
-		target_node, a_err = apply_passwall_family(ctx, eng, nodes, bmode, bdev, pmode, pway)
+		target_node, a_err, total_cnt = apply_passwall_family(ctx, eng, nodes, bmode, bdev, pmode, pway)
 	elseif eng == "homeproxy" then
-		target_node, a_err = apply_homeproxy(ctx, nodes, bmode, bdev, pmode)
+		target_node, a_err, total_cnt = apply_homeproxy(ctx, nodes, bmode, bdev, pmode)
 	elseif eng == "nikki" then
-		target_node, a_err = apply_nikki(ctx, nodes, sub_url, bdev)
+		target_node, a_err, total_cnt = apply_nikki(ctx, nodes, sub_url, bdev)
 	end
 	if not target_node then
 		return { success = false, message = a_err or "Cấu hình thất bại!" }
 	end
 
 	write_pw_mode(ctx, bmode, biface, bdev, eng)
-	ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "on" })
 	if eng == "nikki" and sub_url ~= "" then
 		ctx.exec_argv(init_path_for(eng), { "update_subscription" })
 	end
+	-- Restart proxy BEFORE sync + flags so PassWall's recreated nftables table keeps DD_DIRECT_BYPASS intact
 	local ok_rst = ctx.exec_argv(init_path_for(eng), { "restart" })
+	ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "on" })
 	ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "flags" })
 	reload_mwan_if_enabled(ctx)
 	local running = is_engine_running(ctx, eng)
@@ -822,8 +1056,9 @@ function M.quick_setup(req, ctx)
 	local socks_port = tonumber(ctx.uci_get(eng .. ".@global[0].node_socks_port")) or (eng == "nikki" and 7893 or 1070)
 	local ok_p, ip_out = ctx.exec_argv("curl", { "-4", "-sS", "-m", "6", "--socks5-hostname", "127.0.0.1:" .. tostring(socks_port), "https://api.ipify.org" })
 	local exit_ip = ok_p and trim(ip_out) or ""
-	local rmk = (#nodes >= 2) and ("Auto-BestPing (" .. tostring(#nodes) .. " node)")
-		or (nodes[1] and nodes[1].remarks or trim(ctx.uci_get(eng .. "." .. target_node .. ".remarks") or target_node))
+	local eff_cnt = total_cnt or ((#nodes > 0) and #nodes or 1)
+	local rmk = (target_node == "dd_vless_urltest") and ("Auto-BestPing (" .. tostring(eff_cnt) .. " node)")
+		or trim(ctx.uci_get(eng .. "." .. target_node .. ".remarks") or ctx.uci_get(eng .. "." .. target_node .. ".label") or (nodes[1] and nodes[1].remarks) or target_node)
 	local route_desc = (bmode == "hybrid") and ("Hybrid: V2Ray qua " .. biface .. " (" .. bdev .. ") + WAN Direct + Game Ping thấp nhất")
 		or ((bmode == "specific") and ("cố định " .. biface .. " (" .. bdev .. ")")
 		or ((bmode == "multiwan") and "gộp băng thông Multi-WWAN" or "tự động theo gateway chính"))
@@ -833,7 +1068,7 @@ function M.quick_setup(req, ctx)
 		success = true,
 		engine = eng,
 		node_id = target_node,
-		nodes_count = (#nodes > 0) and #nodes or 1,
+		nodes_count = eff_cnt,
 		remarks = rmk,
 		bind_mode = bmode,
 		bind_iface = biface,
@@ -841,8 +1076,8 @@ function M.quick_setup(req, ctx)
 		tcp_proxy_way = pway,
 		exit_ip = exit_ip,
 		running = true,
-		message = string.format("[%s] Đã kích hoạt %s (%s)%s!%s",
-			ENGINE_LABELS[eng] or eng, rmk, route_desc, (exit_ip ~= "") and (" — IP ra: " .. exit_ip) or "", mwan_hint)
+		message = string.format("[%s] Đã nạp & giữ tổng %d node (%s — %s)%s!%s",
+			ENGINE_LABELS[eng] or eng, eff_cnt, rmk, route_desc, (exit_ip ~= "") and (" — IP ra: " .. exit_ip) or "", mwan_hint)
 	}
 end
 
@@ -851,9 +1086,10 @@ function M.action(req, ctx)
 	if #engines == 0 then
 		return { success = false, message = "Router chưa cài đặt PassWall 2, PassWall, HomeProxy hay Nikki!" }
 	end
-	local _, _, _, saved_eng = read_pw_mode(ctx)
+	local bmode, biface, bdev, saved_eng = read_pw_mode(ctx)
 	local eng = pick_engine(req.engine, engines, ctx, saved_eng)
 	local act = trim(req.action or ""):lower()
+	local nid_req = trim(req.node_id or "")
 
 	local function disable_engine(e)
 		if e == "passwall2" or e == "passwall" then
@@ -869,6 +1105,13 @@ function M.action(req, ctx)
 		ctx.exec_argv(init_path_for(e), { "stop" })
 	end
 
+	local function apply_live_sync(e)
+		ctx.exec_argv(init_path_for(e), { "restart" })
+		ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "on" })
+		ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "flags" })
+		reload_mwan_if_enabled(ctx)
+	end
+
 	if act == "stop" then
 		disable_engine(eng)
 		ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "off" })
@@ -882,11 +1125,132 @@ function M.action(req, ctx)
 			ctx.exec_argv("uci", { "set", "nikki.config.enabled=1" })
 			ctx.exec_argv("uci", { "commit", "nikki" })
 		end
-		ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "on" })
-		ctx.exec_argv(init_path_for(eng), { "restart" })
-		ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "flags" })
-		reload_mwan_if_enabled(ctx)
+		apply_live_sync(eng)
 		return { success = true, engine = eng, enabled = true, running = is_engine_running(ctx, eng), message = "Đã bật lại Proxy và đồng bộ chống xung đột!" }
+	elseif act == "select_node" then
+		if nid_req == "" or not ctx.is_safe_name(nid_req) then
+			return { success = false, message = "Node ID không hợp lệ!" }
+		end
+		if eng == "passwall2" or eng == "passwall" then
+			local secs = collect_uci_dd_sections(ctx, eng, "nodes")
+			local valid = (nid_req == "dd_vless_urltest" and #secs >= 2 and trim(ctx.uci_get(eng .. ".dd_vless_urltest") or "") == "nodes")
+			for _, s in ipairs(secs) do if s.id == nid_req then valid = true break end end
+			if not valid then return { success = false, message = "Không tìm thấy node: " .. nid_req } end
+			if eng == "passwall" then
+				ctx.exec_argv("uci", { "set", eng .. ".@global[0].tcp_node=" .. nid_req })
+				ctx.exec_argv("uci", { "set", eng .. ".@global[0].udp_node=" .. nid_req })
+			else
+				ctx.exec_argv("uci", { "set", eng .. ".@global[0].node=" .. nid_req })
+			end
+			ctx.exec_argv("uci", { "set", eng .. ".@global[0].enabled=1" })
+			ctx.exec_argv("uci", { "commit", eng })
+		elseif eng == "homeproxy" then
+			local hp_valid = false
+			for _, s in ipairs(collect_uci_dd_sections(ctx, "homeproxy", "node")) do
+				if s.id == nid_req then hp_valid = true break end
+			end
+			if not hp_valid then
+				return { success = false, message = "Không tìm thấy node HomeProxy: " .. nid_req }
+			end
+			ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=" .. nid_req })
+			ctx.exec_argv("uci", { "commit", "homeproxy" })
+		else
+			return { success = false, message = "Engine này tự động dùng nhóm PROXY!" }
+		end
+		apply_live_sync(eng)
+		local rmk = trim(ctx.uci_get(eng .. "." .. nid_req .. ".remarks") or ctx.uci_get(eng .. "." .. nid_req .. ".label") or nid_req)
+		return { success = true, engine = eng, node_id = nid_req, running = is_engine_running(ctx, eng), message = "Đã chuyển sang chạy node: " .. rmk }
+	elseif act == "delete_node" then
+		if nid_req == "" or has_ctrl(nid_req) then
+			return { success = false, message = "Node ID xóa không hợp lệ!" }
+		end
+		local was_enabled = (eng == "passwall2" or eng == "passwall") and (trim(ctx.uci_get(eng .. ".@global[0].enabled") or "") == "1")
+			or (eng == "homeproxy" and is_engine_running(ctx, "homeproxy"))
+			or (eng == "nikki" and trim(ctx.uci_get("nikki.config.enabled") or "") == "1")
+		local eff_bdev = (bmode == "specific" or bmode == "hybrid") and resolve_iface_dev(ctx, biface) or ""
+		if eng == "passwall2" or eng == "passwall" then
+			if not ctx.is_safe_name(nid_req) then return { success = false, message = "Node ID không hợp lệ!" } end
+			local found_managed = false
+			for _, s in ipairs(collect_uci_dd_sections(ctx, eng, "nodes")) do
+				if s.id == nid_req then found_managed = true break end
+			end
+			if not found_managed then return { success = false, message = "Node không thuộc danh sách quản lý: " .. nid_req } end
+			ctx.exec_argv("uci", { "-q", "delete", eng .. "." .. nid_req })
+			local rem_secs = collect_uci_dd_sections(ctx, eng, "nodes")
+			local rem_ids = {}
+			for _, s in ipairs(rem_secs) do rem_ids[#rem_ids + 1] = s.id end
+			local opt_node = (eng == "passwall") and "tcp_node" or "node"
+			if #rem_ids == 0 then
+				ctx.exec_argv("uci", { "-q", "delete", eng .. ".dd_vless_urltest" })
+				ctx.exec_argv("uci", { "set", eng .. ".@global[0]." .. opt_node .. "=rulenode" })
+				disable_engine(eng)
+				os.remove(PW_MODE_CONF)
+				ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "off" })
+				reload_mwan_if_enabled(ctx)
+				return { success = true, engine = eng, enabled = false, running = false, message = "Đã xóa node cuối cùng và khôi phục cấu hình mặc định!" }
+			end
+			local cur = trim(ctx.uci_get(eng .. ".@global[0]." .. opt_node) or "")
+			local next_ut = rebuild_pw_urltest(ctx, eng, rem_ids, bmode, eff_bdev)
+			if cur == nid_req or cur == "dd_vless_urltest" or cur == "" or cur == "rulenode" then
+				local new_sel = next_ut
+				if eng == "passwall" then
+					ctx.exec_argv("uci", { "set", eng .. ".@global[0].tcp_node=" .. new_sel })
+					ctx.exec_argv("uci", { "set", eng .. ".@global[0].udp_node=" .. new_sel })
+				else
+					ctx.exec_argv("uci", { "set", eng .. ".@global[0].node=" .. new_sel })
+				end
+			end
+			ctx.exec_argv("uci", { "commit", eng })
+		elseif eng == "homeproxy" then
+			if not ctx.is_safe_name(nid_req) then return { success = false, message = "Node ID không hợp lệ!" } end
+			local found_hp = false
+			for _, s in ipairs(collect_uci_dd_sections(ctx, "homeproxy", "node")) do
+				if s.id == nid_req then found_hp = true break end
+			end
+			if not found_hp then return { success = false, message = "Node không thuộc danh sách quản lý: " .. nid_req } end
+			ctx.exec_argv("uci", { "-q", "delete", "homeproxy." .. nid_req })
+			local rem_secs = collect_uci_dd_sections(ctx, "homeproxy", "node")
+			if #rem_secs == 0 then
+				disable_engine("homeproxy")
+				os.remove(PW_MODE_CONF)
+				ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "off" })
+				reload_mwan_if_enabled(ctx)
+				return { success = true, engine = eng, enabled = false, running = false, message = "Đã xóa node cuối cùng trên HomeProxy!" }
+			end
+			local cur_m = trim(ctx.uci_get("homeproxy.config.main_node") or "")
+			if cur_m == nid_req then
+				ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=" .. rem_secs[1].id })
+			end
+			ctx.exec_argv("uci", { "commit", "homeproxy" })
+		elseif eng == "nikki" then
+			local rem, found_nikki = {}, false
+			for _, it in ipairs(list_nikki_proxies(ctx)) do
+				if it.id == nid_req then found_nikki = true else rem[#rem + 1] = it end
+			end
+			if not found_nikki then return { success = false, message = "Không tìm thấy node Nikki: " .. nid_req } end
+			if #rem == 0 then
+				os.remove("/etc/nikki/mixin.yaml")
+				disable_engine("nikki")
+				os.remove(PW_MODE_CONF)
+				ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "off" })
+				reload_mwan_if_enabled(ctx)
+				return { success = true, engine = eng, enabled = false, running = false, message = "Đã xóa node cuối cùng trên Nikki!" }
+			end
+			local yaml = { "proxies:" }
+			local names = {}
+			for _, it in ipairs(rem) do
+				local blk = nikki_format_stored_proxy(it, eff_bdev)
+				if blk then
+					yaml[#yaml + 1] = blk:gsub("\n$", "")
+					names[#names + 1] = it.remarks
+				end
+			end
+			yaml[#yaml + 1] = 'proxy-groups:\n  - name: PROXY\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n    interval: 30\n    tolerance: 50\n    proxies:'
+			for _, nm in ipairs(names) do yaml[#yaml + 1] = string.format('      - "%s"', nm) end
+			if ctx.write_atomic then ctx.write_atomic("/etc/nikki/mixin.yaml", table.concat(yaml, "\n") .. "\n") end
+		end
+		if was_enabled then apply_live_sync(eng) end
+		return { success = true, engine = eng, enabled = was_enabled, message = "Đã xóa node " .. nid_req .. " (các node khác vẫn giữ nguyên)!" }
 	elseif act == "clear" then
 		disable_engine(eng)
 		if eng == "passwall2" or eng == "passwall" then
@@ -894,13 +1258,22 @@ function M.action(req, ctx)
 			local opt_node = (eng == "passwall") and "tcp_node" or "node"
 			ctx.exec_argv("uci", { "set", eng .. ".@global[0]." .. opt_node .. "=rulenode" })
 			ctx.exec_argv("uci", { "commit", eng })
+		elseif eng == "homeproxy" then
+			for _, s in ipairs(collect_uci_dd_sections(ctx, "homeproxy", "node")) do
+				ctx.exec_argv("uci", { "-q", "delete", "homeproxy." .. s.id })
+			end
+			ctx.exec_argv("uci", { "commit", "homeproxy" })
+		elseif eng == "nikki" then
+			ctx.exec_argv("uci", { "-q", "delete", "nikki.dd_sub" })
+			ctx.exec_argv("uci", { "commit", "nikki" })
+			os.remove("/etc/nikki/mixin.yaml")
 		end
 		os.remove(PW_MODE_CONF)
 		ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "off" })
 		reload_mwan_if_enabled(ctx)
-		return { success = true, engine = eng, enabled = false, running = false, message = "Đã xóa danh sách node tự động và trả cấu hình về mặc định!" }
+		return { success = true, engine = eng, enabled = false, running = false, message = "Đã xóa toàn bộ danh sách node và trả cấu hình về mặc định!" }
 	end
-	return { success = false, message = "Hành động không hợp lệ (chỉ hỗ trợ start/stop/restart/clear)!" }
+	return { success = false, message = "Hành động không hợp lệ!" }
 end
 
 return M

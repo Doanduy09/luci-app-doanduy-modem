@@ -591,6 +591,35 @@ local function discover_preview_wans()
 	return out
 end
 
+local function write_file_atomic(path, content)
+	local tmp = path .. ".tmp." .. tostring(nixio.getpid())
+	local f = io.open(tmp, "wb")
+	if not f then return false end
+	local w_ok = f:write(content)
+	local fl_ok = w_ok and f:flush()
+	local cl_ok = f:close()
+	if not w_ok or not fl_ok or not cl_ok then
+		os.remove(tmp)
+		return false
+	end
+	if nixio and nixio.open and nixio.open_flags then
+		local df = nixio.open(tmp, nixio.open_flags("rdonly"))
+		if df then
+			local s_ok = df:sync()
+			df:close()
+			if not s_ok then
+				os.remove(tmp)
+				return false
+			end
+		end
+	end
+	if os.rename(tmp, path) ~= true then
+		os.remove(tmp)
+		return false
+	end
+	return true
+end
+
 local function pw_ctx()
 	return {
 		uci_get = uci_get,
@@ -658,35 +687,6 @@ local function collect_link_warnings()
 	end
 	if #warns == 0 then return EMPTY_ARR end
 	return warns
-end
-
-local function write_file_atomic(path, content)
-	local tmp = path .. ".tmp." .. tostring(nixio.getpid())
-	local f = io.open(tmp, "wb")
-	if not f then return false end
-	local w_ok = f:write(content)
-	local fl_ok = w_ok and f:flush()
-	local cl_ok = f:close()
-	if not w_ok or not fl_ok or not cl_ok then
-		os.remove(tmp)
-		return false
-	end
-	if nixio and nixio.open and nixio.open_flags then
-		local df = nixio.open(tmp, nixio.open_flags("rdonly"))
-		if df then
-			local s_ok = df:sync()
-			df:close()
-			if not s_ok then
-				os.remove(tmp)
-				return false
-			end
-		end
-	end
-	if os.rename(tmp, path) ~= true then
-		os.remove(tmp)
-		return false
-	end
-	return true
 end
 
 local function with_usage_lock(fn)
@@ -2219,7 +2219,7 @@ if cmd == "list" then
 		resetUsage = { iface = "string", scope = "string" },
 		pwStatus = {},
 		pwQuickSetup = { uri = "string", bind_mode = "string", bind_iface = "string", proxy_mode = "string", tcp_proxy_way = "string", engine = "string" },
-		pwAction = { action = "string", engine = "string" }
+		pwAction = { action = "string", engine = "string", node_id = "string" }
 	})
 elseif cmd == "usage_tick" or cmd == "usage_flush" then
 	local st = read_json_file(STATUS_FILE)

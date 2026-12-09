@@ -33,7 +33,7 @@ _pw_ensure_nft_bypass() {
 	local _tbl="" _ch=""
 	for _tbl in passwall2 passwall; do
 		nft list table inet "$_tbl" >/dev/null 2>&1 || continue
-		for _ch in PSW2_MANGLE PSW2_NAT PSW_MANGLE PSW_NAT; do
+		for _ch in PSW2_MANGLE PSW2_NAT PSW2_OUTPUT_MANGLE PSW2_OUTPUT_NAT PSW_MANGLE PSW_NAT PSW_OUTPUT_MANGLE PSW_OUTPUT_NAT; do
 			nft list chain inet "$_tbl" "$_ch" >/dev/null 2>&1 || continue
 			if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
 				nft insert rule inet "$_tbl" "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
@@ -47,7 +47,7 @@ _pw_remove_nft_bypass() {
 	local _tbl="" _ch="" _h=""
 	for _tbl in passwall2 passwall; do
 		nft list table inet "$_tbl" >/dev/null 2>&1 || continue
-		for _ch in PSW2_MANGLE PSW2_NAT PSW_MANGLE PSW_NAT; do
+		for _ch in PSW2_MANGLE PSW2_NAT PSW2_OUTPUT_MANGLE PSW2_OUTPUT_NAT PSW_MANGLE PSW_NAT PSW_OUTPUT_MANGLE PSW_OUTPUT_NAT; do
 			for _h in $(nft -a list chain inet "$_tbl" "$_ch" 2>/dev/null | awk '/DD_DIRECT_BYPASS/{print $NF}'); do
 				nft delete rule inet "$_tbl" "$_ch" handle "$_h" 2>/dev/null || true
 			done
@@ -169,10 +169,39 @@ passwall_sync_runtime_flags() {
 	fi
 }
 
+_pw_inject_v4_dns_conf() {
+	local _d="" _f=""
+	for _d in /tmp/dnsmasq.d /tmp/dnsmasq.*.d /tmp/etc/passwall2/acl /tmp/etc/passwall2_tmp/dnsmasq_acl_*; do
+		[ -d "$_d" ] || continue
+		case "$_d" in
+			*/acl)
+				for _sd in "$_d"/*; do
+					[ -d "$_sd" ] || continue
+					_f="${_sd}/99-doanduy-v4.conf"
+					printf 'filter-AAAA\n' > "$_f" 2>/dev/null || true
+				done
+				;;
+			*)
+				_f="${_d}/99-doanduy-v4.conf"
+				printf 'filter-AAAA\n' > "$_f" 2>/dev/null || true
+				;;
+		esac
+	done
+}
+
+_pw_remove_v4_dns_conf() {
+	rm -f /tmp/dnsmasq.d/99-doanduy-v4.conf /tmp/dnsmasq.*.d/99-doanduy-v4.conf /tmp/etc/passwall2/acl/*/99-doanduy-v4.conf /tmp/etc/passwall2_tmp/dnsmasq_acl_*/99-doanduy-v4.conf 2>/dev/null || true
+}
+
+_pw_reload_dns_ra() {
+	[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd reload >/dev/null 2>&1 || true
+	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+}
+
 _pw_sync_on_locked() {
 	# 1. Capture pre-PassWall defaults once (preserve original user baseline across node switches)
 	if [ ! -f "$PW_SYNC_SNAP" ]; then
-		local s_ad="0" s_cd="0" s_sw="0" s_hw="0" s_ecm="0" s_fa="0" tmp_s=""
+		local s_ad="0" s_cd="0" s_sw="0" s_hw="0" s_ecm="0" s_fa="__unset__" s_ra="__unset__" tmp_s=""
 		s_ad=$(tr -cd '01' < /etc/config/adshield_status 2>/dev/null | head -c 1)
 		[ -n "$s_ad" ] || s_ad="0"
 		[ -s /etc/config/clean_dns.conf ] && s_cd="1"
@@ -180,13 +209,14 @@ _pw_sync_on_locked() {
 		s_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
 		s_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
 		_pw_ecm_active && s_ecm="1"
-		s_fa=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo 0)
+		s_fa=$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo __unset__)
+		s_ra=$(uci -q get dhcp.lan.ra_default 2>/dev/null || echo __unset__)
 		mkdir -p "$(dirname "$PW_SYNC_SNAP")" 2>/dev/null || true
 		tmp_s="${PW_SYNC_SNAP}.tmp.$$"
 		(
 			umask 077
-			printf 'SAVED_ADSHIELD=%s\nSAVED_CLEAN_DNS=%s\nSAVED_FLOW_SW=%s\nSAVED_FLOW_HW=%s\nSAVED_ECM=%s\nSAVED_FILTER_AAAA=%s\n' \
-				"$s_ad" "$s_cd" "$s_sw" "$s_hw" "$s_ecm" "$s_fa" > "$tmp_s" && mv -f "$tmp_s" "$PW_SYNC_SNAP"
+			printf 'SAVED_ADSHIELD=%s\nSAVED_CLEAN_DNS=%s\nSAVED_FLOW_SW=%s\nSAVED_FLOW_HW=%s\nSAVED_ECM=%s\nSAVED_FILTER_AAAA=%s\nSAVED_RA_DEFAULT=%s\n' \
+				"$s_ad" "$s_cd" "$s_sw" "$s_hw" "$s_ecm" "$s_fa" "$s_ra" > "$tmp_s" && mv -f "$tmp_s" "$PW_SYNC_SNAP"
 		) 2>/dev/null || rm -f "$tmp_s" 2>/dev/null || true
 	fi
 
@@ -209,11 +239,19 @@ _pw_sync_on_locked() {
 		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
 	fi
 
-	# 5. Prevent dead cellular IPv6 15s browser hang when ipv6_tproxy=0
-	if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
+	# 5. Prevent dead cellular IPv6 / Happy-Eyeballs browser stall when ipv6_tproxy=0
+	if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ] && \
+	   [ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
+		local _need_dns_ra_reload=0
 		if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo 0)" != "1" ]; then
-			uci -q set dhcp.@dnsmasq[0].filter_aaaa='1' 2>/dev/null && uci commit dhcp 2>/dev/null || true
+			uci -q set dhcp.@dnsmasq[0].filter_aaaa='1' 2>/dev/null && _need_dns_ra_reload=1 || true
 		fi
+		if [ "$(uci -q get dhcp.lan.ra_default 2>/dev/null || echo 0)" != "0" ]; then
+			uci -q set dhcp.lan.ra_default='0' 2>/dev/null && _need_dns_ra_reload=1 || true
+		fi
+		[ "$_need_dns_ra_reload" = "1" ] && uci commit dhcp 2>/dev/null || true
+		_pw_inject_v4_dns_conf
+		_pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true
 	fi
 
 	# 6. Enable TCP PMTU blackhole probing for TProxy over 5G/LTE links (mtu 1460)
@@ -230,45 +268,58 @@ _pw_sync_off_locked() {
 	if passwall_is_active; then
 		return 0
 	fi
-	[ -f "$PW_SYNC_SNAP" ] || return 0
+	_pw_remove_v4_dns_conf
+	[ -f "$PW_SYNC_SNAP" ] || {
+		_pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true
+		return 0
+	}
 
-	local s_ad="0" s_cd="0" s_sw="0" s_hw="0" s_ecm="0" s_fa="0" has_ttl=0 mwan_on=0
+	local s_ad="0" s_cd="0" s_sw="0" s_hw="0" s_ecm="0" s_fa="" s_ra="" has_ttl=0 mwan_on=0 restore_ok=1
 	s_ad=$(sed -n 's/^SAVED_ADSHIELD=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
 	s_cd=$(sed -n 's/^SAVED_CLEAN_DNS=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
 	s_sw=$(sed -n 's/^SAVED_FLOW_SW=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
 	s_hw=$(sed -n 's/^SAVED_FLOW_HW=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
 	s_ecm=$(sed -n 's/^SAVED_ECM=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
-	s_fa=$(sed -n 's/^SAVED_FILTER_AAAA=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01')
+	s_fa=$(sed -n 's/^SAVED_FILTER_AAAA=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '01A-Za-z_')
+	s_ra=$(sed -n 's/^SAVED_RA_DEFAULT=//p' "$PW_SYNC_SNAP" 2>/dev/null | head -n 1 | tr -cd '012A-Za-z_')
 
 	[ -f /etc/nftables.d/10-custom-ttl.nft ] || [ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ] && has_ttl=1
 	[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ] && mwan_on=1
 
-	# 1. Restore AAAA filter
-	if [ -n "$s_fa" ]; then
-		uci -q set "dhcp.@dnsmasq[0].filter_aaaa=${s_fa}" 2>/dev/null && uci commit dhcp 2>/dev/null || true
+	# 1. Restore AAAA filter & LAN RA default
+	if [ "$s_fa" = "__unset__" ]; then
+		uci -q delete dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || true
+	elif [ -n "$s_fa" ]; then
+		uci -q set "dhcp.@dnsmasq[0].filter_aaaa=${s_fa}" 2>/dev/null || restore_ok=0
 	fi
+	if [ "$s_ra" = "__unset__" ]; then
+		uci -q delete dhcp.lan.ra_default 2>/dev/null || true
+	elif [ -n "$s_ra" ]; then
+		uci -q set "dhcp.lan.ra_default=${s_ra}" 2>/dev/null || restore_ok=0
+	fi
+	uci commit dhcp 2>/dev/null || restore_ok=0
 
 	# 2. Restore CleanDNS first, then AdShield (matching boot order)
 	if [ "$s_cd" = "1" ] && [ -x /usr/bin/clean_dns.sh ]; then
 		if [ ! -s /etc/config/clean_dns.conf ] && [ -s "$PW_SYNC_CLEAN_BAK" ]; then
 			cp -p "$PW_SYNC_CLEAN_BAK" /etc/config/clean_dns.conf 2>/dev/null || true
 		fi
-		/usr/bin/clean_dns.sh restore_boot >/dev/null 2>&1 || /usr/bin/clean_dns.sh on >/dev/null 2>&1 || true
+		/usr/bin/clean_dns.sh restore_boot >/dev/null 2>&1 || /usr/bin/clean_dns.sh on >/dev/null 2>&1 || restore_ok=0
 	fi
 	if [ "$s_ad" = "1" ] && [ -x /usr/bin/adshield ]; then
-		/usr/bin/adshield on >/dev/null 2>&1 || true
+		/usr/bin/adshield on >/dev/null 2>&1 || restore_ok=0
 	fi
 
 	# 3. Restore ECM & fw4 flow offload only when safe (respecting MWAN ownership & Custom TTL)
-	if [ "$s_ecm" = "1" ] && [ "$has_ttl" = "0" ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+	if [ "$s_ecm" = "1" ] && [ "$has_ttl" = "0" ] && [ "$mwan_on" = "0" ] && [ -x /etc/init.d/qca-nss-ecm ]; then
 		/etc/init.d/qca-nss-ecm start >/dev/null 2>&1 || true
 	fi
 	if [ "$s_sw" = "1" ] && [ "$mwan_on" = "0" ] && [ "$has_ttl" = "0" ] && ! _pw_ecm_active; then
-		_pw_with_lock "$PW_FW_LOCK" _pw_set_offload_locked 1 "${s_hw:-0}" || true
+		_pw_with_lock "$PW_FW_LOCK" _pw_set_offload_locked 1 "${s_hw:-0}" || restore_ok=0
 	fi
 
-	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-	rm -f "$PW_SYNC_SNAP" "$PW_SYNC_CLEAN_BAK" 2>/dev/null || true
+	_pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true
+	[ "$restore_ok" = "1" ] && rm -f "$PW_SYNC_SNAP" "$PW_SYNC_CLEAN_BAK" 2>/dev/null || true
 }
 
 passwall_sync_on() {
@@ -282,5 +333,14 @@ passwall_sync_off() {
 case "${1:-}" in
 	on|enable|start) passwall_sync_on ;;
 	off|disable|stop) passwall_sync_off ;;
-	flags) passwall_sync_runtime_flags ;;
+	flags)
+		passwall_sync_runtime_flags
+		if passwall_is_active; then
+			_pw_ensure_nft_bypass
+			if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ] && \
+			   [ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
+				_pw_inject_v4_dns_conf
+			fi
+		fi
+		;;
 esac

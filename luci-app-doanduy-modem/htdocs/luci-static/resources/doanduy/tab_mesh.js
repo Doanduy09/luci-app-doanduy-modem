@@ -862,7 +862,7 @@ return baseclass.extend({
                 });
             }
 
-            callMeshSetMode(action, '192.168.1.10').then(function(res) {
+            callMeshSetMode(action, '').then(function(res) {
                 if (res && res.success === false) {
                     finish();
                     showOpError(res.message || 'Thao tác Mesh thất bại');

@@ -6,7 +6,7 @@
 
 var callPwStatus     = rpc.declare({ object: 'doanduy.mwan', method: 'pwStatus', expect: {} });
 var callPwQuickSetup = rpc.declare({ object: 'doanduy.mwan', method: 'pwQuickSetup', params: ['uri', 'bind_mode', 'bind_iface', 'proxy_mode', 'tcp_proxy_way', 'engine'], expect: {} });
-var callPwAction     = rpc.declare({ object: 'doanduy.mwan', method: 'pwAction', params: ['action', 'engine'], expect: {} });
+var callPwAction     = rpc.declare({ object: 'doanduy.mwan', method: 'pwAction', params: ['action', 'engine', 'node_id'], expect: {} });
 
 function txt(s) {
     return document.createTextNode(String(s == null ? '' : s));
@@ -33,7 +33,7 @@ return baseclass.extend({
             rows: '3',
             class: 'cbi-input-textarea',
             style: 'width: 100%; font-family: monospace; font-size: 11.5px; resize: vertical; line-height: 1.4;',
-            placeholder: 'Dán 1 hoặc nhiều dòng Node (vless://, vmess://, trojan://, ss://, hy2://, tuic:// hoặc link sub)... Để trống nếu giữ node cũ.'
+            placeholder: 'Dán 1 hoặc nhiều dòng Node (vless://, vmess://, trojan://, ss://, hy2://, tuic:// hoặc link sub)... Hệ thống giữ nguyên các Node đã nạp & chỉ thêm Node mới.'
         });
         var modeSel = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; font-weight: 650;' }, [
             E('option', { value: 'smart' }, [ txt('🧠 Thông minh (Tự phân tích SIM/WAN để Hybrid / Ghim / Gộp)') ]),
@@ -52,7 +52,10 @@ return baseclass.extend({
             txt('Dán danh sách node → chọn chế độ đường đi → bấm 1 nút là tự nạp, chống xung đột AdShield/Offload/ECM & tối ưu Đa nhân CPU.')
         ]);
 
-        var userTouched = false;
+        var nodesBox = E('div', { style: 'margin-top: 10px;' });
+
+        var dirty = { engine: false, mode: false, iface: false, way: false };
+        var isMutating = false;
         var lastEngSig = '';
         var lastIfaceSig = '';
 
@@ -60,29 +63,33 @@ return baseclass.extend({
             var m = modeSel.value;
             ifaceSel.style.display = (m === 'hybrid' || m === 'specific') ? 'block' : 'none';
         }
-        modeSel.addEventListener('change', function() { userTouched = true; syncIfaceVisibility(); });
-        ifaceSel.addEventListener('change', function() { userTouched = true; });
-        engineSel.addEventListener('change', function() { userTouched = true; });
+        modeSel.addEventListener('change', function() { dirty.mode = true; syncIfaceVisibility(); });
+        ifaceSel.addEventListener('change', function() { dirty.iface = true; });
+        engineSel.addEventListener('change', function() { dirty.engine = true; });
+        waySel.addEventListener('change', function() { dirty.way = true; });
         syncIfaceVisibility();
 
         function syncEngines(engines, curEng) {
             var list = Array.isArray(engines) ? engines : [];
             var sig = list.map(function(e) { return e.id; }).join(',');
             if (sig === lastEngSig) {
-                if (!userTouched && curEng && document.activeElement !== engineSel) engineSel.value = curEng;
+                if (!dirty.engine && curEng && document.activeElement !== engineSel) engineSel.value = curEng;
                 return;
             }
             lastEngSig = sig;
-            var keep = userTouched ? engineSel.value : (curEng || 'auto');
+            var keep = dirty.engine ? engineSel.value : (curEng || 'auto');
             clearEl(engineSel);
             if (!list.length) {
                 engineSel.appendChild(E('option', { value: 'auto' }, [ txt('⚪ Chưa cài PassWall/HomeProxy/Nikki') ]));
                 return;
             }
+            var hasKeep = false;
             list.forEach(function(e) {
+                if (e.id === keep) hasKeep = true;
                 engineSel.appendChild(E('option', { value: e.id }, [ txt('⚡ Đã nhận diện: ' + e.label) ]));
             });
-            engineSel.value = keep || list[0].id;
+            engineSel.value = hasKeep ? keep : list[0].id;
+            if (!hasKeep) dirty.engine = false;
         }
 
         function syncIfaceOptions(cands, curIface) {
@@ -90,11 +97,11 @@ return baseclass.extend({
             var sig = list.map(function(c) { return String(c.iface || '') + ':' + String(c.dev || '') + ':' + (c.tunnel_only ? 't' : 'd'); }).join(',');
             if (curIface && sig.indexOf(curIface + ':') === -1) sig += '|cur:' + curIface;
             if (sig === lastIfaceSig) {
-                if (!userTouched && curIface && document.activeElement !== ifaceSel) ifaceSel.value = curIface;
+                if (!dirty.iface && curIface && document.activeElement !== ifaceSel) ifaceSel.value = curIface;
                 return;
             }
             lastIfaceSig = sig;
-            var keep = userTouched ? ifaceSel.value : (curIface || ifaceSel.value || '');
+            var keep = dirty.iface ? ifaceSel.value : (curIface || ifaceSel.value || '');
             clearEl(ifaceSel);
             var seen = {};
             list.forEach(function(c) {
@@ -115,6 +122,71 @@ return baseclass.extend({
             ifaceSel.value = (keep && seen[keep]) ? keep : ifaceSel.options[0].value;
         }
 
+        function setControlsBusy(busy) {
+            isMutating = !!busy;
+            applyBtn.disabled = isMutating;
+            stopBtn.disabled = isMutating;
+            clearBtn.disabled = isMutating;
+            var btns = nodesBox.querySelectorAll('button');
+            for (var i = 0; i < btns.length; i++) btns[i].disabled = isMutating;
+        }
+
+        function runNodeAction(act, nodeId, label, targetEng) {
+            if (isMutating) return;
+            setControlsBusy(true);
+            setText(infoText, '⏳ ' + label + '...');
+            callPwAction(act, targetEng || engineSel.value || 'auto', nodeId || '').then(function(r) {
+                setControlsBusy(false);
+                var ok = !!(r && r.success);
+                ui.addNotification(null, E('p', {}, [ txt((r && r.message) || (ok ? 'Xong!' : 'Thất bại!')) ]), ok ? 'info' : 'danger');
+                setTimeout(function() { refresh(); onActionDone(); }, 600);
+            }).catch(function(e) {
+                setControlsBusy(false);
+                ui.addNotification(null, E('p', {}, [ txt('Lỗi thao tác Node: ' + (e && e.message || e)) ]), 'danger');
+                refresh();
+            });
+        }
+
+        function renderNodesList(res) {
+            clearEl(nodesBox);
+            var list = Array.isArray(res.nodes) ? res.nodes : [];
+            if (!list.length) return;
+            var rowEng = res.engine || currentEng || engineSel.value || 'auto';
+            var isUrlTest = (res.node_id === 'dd_vless_urltest');
+            var hdr = E('div', { style: 'font-size: 11.5px; font-weight: 800; color: #334155; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;' }, [
+                txt('📋 Danh sách Node đang lưu (' + list.length + ') — Thêm mới sẽ giữ nguyên danh sách này:')
+            ]);
+            nodesBox.appendChild(hdr);
+            var wrap = E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' });
+            list.forEach(function(n) {
+                var activeMark = n.pinned ? '🟢 Đang ghim' : (isUrlTest ? '⚡ URLTest Auto' : '⚪ Dự phòng');
+                var row = E('div', {
+                    style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 8px; border: 1px solid ' + (n.active ? '#86efac' : '#e2e8f0') + '; background: ' + (n.active ? '#f0fdf4' : '#f8fafc') + ';'
+                }, [
+                    E('div', { style: 'font-size: 11.5px; color: #0f172a; min-width: 180px;' }, [
+                        E('strong', {}, [ txt(n.remarks || n.id) ]),
+                        txt(' • ' + String(n.protocol || '').toUpperCase() + ' (' + (n.address || '-') + ':' + (n.port || '-') + ') • ' + activeMark)
+                    ]),
+                    E('div', { style: 'display: flex; gap: 6px;' }, [
+                        E('button', {
+                            class: 'btn',
+                            disabled: isMutating || !!n.pinned,
+                            style: 'padding: 3px 9px; font-size: 11px; font-weight: 700; border-radius: 6px; border: 1px solid #0f766e; background: ' + (n.pinned ? '#ccfbf1' : '#ffffff') + '; color: #0f766e; cursor: pointer;',
+                            click: function() { runNodeAction('select_node', n.id, 'Đang chuyển sang ' + (n.remarks || n.id), rowEng); }
+                        }, [ txt(n.pinned ? 'Đang chạy' : 'Chọn chạy') ]),
+                        E('button', {
+                            class: 'btn',
+                            disabled: isMutating,
+                            style: 'padding: 3px 9px; font-size: 11px; font-weight: 700; border-radius: 6px; border: 1px solid #ef4444; background: #fef2f2; color: #b91c1c; cursor: pointer;',
+                            click: function() { runNodeAction('delete_node', n.id, 'Đang xóa node ' + (n.remarks || n.id), rowEng); }
+                        }, [ txt('Xóa') ])
+                    ])
+                ]);
+                wrap.appendChild(row);
+            });
+            nodesBox.appendChild(wrap);
+        }
+
         function renderStatus(res) {
             if (!res || !res.success) return;
             syncEngines(res.engines || [], res.engine || '');
@@ -122,17 +194,19 @@ return baseclass.extend({
                 setText(statusPill, '⚪ ROM chưa cài app V2Ray');
                 statusPill.style.background = '#f1f5f9'; statusPill.style.color = '#64748b';
                 setText(infoText, 'Trình quay số tự ẩn/chờ khi ROM không tích hợp PassWall 2, PassWall, HomeProxy hoặc Nikki.');
+                clearEl(nodesBox);
                 return;
             }
             syncIfaceOptions(res.wan_candidates || [], res.bind_iface || '');
-            if (!userTouched && document.activeElement !== modeSel) {
+            if (!dirty.mode && document.activeElement !== modeSel) {
                 modeSel.value = res.bind_mode || 'smart';
                 syncIfaceVisibility();
             }
-            if (!userTouched && res.tcp_proxy_way && res.tcp_proxy_mode && document.activeElement !== waySel) {
+            if (!dirty.way && res.tcp_proxy_way && res.tcp_proxy_mode && document.activeElement !== waySel) {
                 var wk = String(res.tcp_proxy_way) + '|' + String(res.tcp_proxy_mode === 'chnroute' ? 'chnroute' : 'global');
                 if (wk === 'tproxy|global' || wk === 'tproxy|chnroute' || wk === 'redirect|global') waySel.value = wk;
             }
+            renderNodesList(res);
             if (res.enabled && res.running) {
                 var rDesc = res.bind_mode === 'hybrid'
                     ? ('Hybrid: V2Ray ' + (res.bind_iface || res.bind_dev || '?') + ' + Direct + Game Ping thấp')
@@ -160,54 +234,63 @@ return baseclass.extend({
             class: 'btn',
             style: 'padding: 8px 16px; font-weight: 800; font-size: 13px; border-radius: 9px; border: none; cursor: pointer; background: #0f766e; color: #ffffff;',
             click: function() {
+                if (isMutating) return;
                 var bm = modeSel.value || 'smart';
                 var bif = (bm === 'hybrid' || bm === 'specific') ? (ifaceSel.value || '') : '';
                 var wv = String(waySel.value || 'tproxy|global').split('|');
                 var eng = engineSel.value || 'auto';
-                applyBtn.disabled = true;
-                setText(applyBtn, '⏳ Đang nạp Node & Tối ưu...');
+                setControlsBusy(true);
+                setText(applyBtn, '⏳ Đang thêm Node & Tối ưu...');
                 callPwQuickSetup(uriInput.value.trim(), bm, bif, wv[1] || 'global', wv[0] || 'tproxy', eng).then(function(r) {
-                    applyBtn.disabled = false;
-                    setText(applyBtn, '🚀 Nạp List Node, Tối Ưu & Chạy Ngay');
+                    setControlsBusy(false);
+                    setText(applyBtn, '🚀 Thêm / Áp Dụng & Chạy Ngay');
                     var ok = !!(r && r.success);
                     ui.addNotification(null, E('p', {}, [ txt((r && r.message) || (ok ? 'Đã kích hoạt!' : 'Thất bại!')) ]), ok ? 'info' : 'danger');
                     if (ok) {
-                        userTouched = false;
+                        dirty.engine = dirty.mode = dirty.iface = dirty.way = false;
                         uriInput.value = '';
                         setTimeout(function() { refresh(); onActionDone(); }, 900);
                     }
                 }).catch(function(e) {
-                    applyBtn.disabled = false;
-                    setText(applyBtn, '🚀 Nạp List Node, Tối Ưu & Chạy Ngay');
+                    setControlsBusy(false);
+                    setText(applyBtn, '🚀 Thêm / Áp Dụng & Chạy Ngay');
                     ui.addNotification(null, E('p', {}, [ txt('Lỗi cấu hình Proxy: ' + (e && e.message || e)) ]), 'danger');
                 });
             }
-        }, [ txt('🚀 Nạp List Node, Tối Ưu & Chạy Ngay') ]);
+        }, [ txt('🚀 Thêm / Áp Dụng & Chạy Ngay') ]);
 
         var stopBtn = E('button', {
             class: 'btn',
             style: 'padding: 8px 14px; font-weight: 750; font-size: 12.5px; border-radius: 9px; border: 1.5px solid #dc2626; cursor: pointer; background: #fef2f2; color: #b91c1c;',
             click: function() {
-                stopBtn.disabled = true;
+                if (isMutating) return;
+                setControlsBusy(true);
                 setText(stopBtn, '⏳ Đang khôi phục...');
-                callPwAction('stop', engineSel.value || 'auto').then(function(r) {
-                    stopBtn.disabled = false;
+                callPwAction('stop', engineSel.value || 'auto', '').then(function(r) {
+                    setControlsBusy(false);
                     setText(stopBtn, '⏹ Tắt & Trả Mặc Định');
                     var ok = !!(r && r.success);
                     ui.addNotification(null, E('p', {}, [ txt((r && r.message) || 'Đã tắt Proxy!') ]), ok ? 'info' : 'danger');
                     if (ok) setTimeout(function() { refresh(); onActionDone(); }, 900);
-                }).catch(function() {
-                    stopBtn.disabled = false;
+                }).catch(function(e) {
+                    setControlsBusy(false);
                     setText(stopBtn, '⏹ Tắt & Trả Mặc Định');
+                    ui.addNotification(null, E('p', {}, [ txt('Lỗi tắt Proxy: ' + (e && e.message || e)) ]), 'danger');
                 });
             }
         }, [ txt('⏹ Tắt & Trả Mặc Định') ]);
+
+        var clearBtn = E('button', {
+            class: 'btn',
+            style: 'padding: 8px 12px; font-weight: 700; font-size: 12px; border-radius: 9px; border: 1px solid #cbd5e1; cursor: pointer; background: #f8fafc; color: #475569;',
+            click: function() { runNodeAction('clear', '', 'Đang xóa tất cả Node'); }
+        }, [ txt('🗑️ Xóa Hết Node') ]);
 
         var card = E('div', { style: 'background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 12px; padding: 14px 16px; margin-bottom: 16px;' }, [
             E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' }, [
                 E('div', {}, [
                     E('div', { style: 'font-size: 14.5px; font-weight: 850; color: #0f172a;' }, [ txt('🛡️ Auto-Proxy Hub (PassWall 2 / PassWall / HomeProxy / Nikki • Đa Node & Hybrid)') ]),
-                    E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 2px;' }, [ txt('Tự nhận diện App trên ROM, nhập cả danh sách Node, giữ Game/Bank đi WAN Ping thấp nhất & hoàn nguyên 100% khi tắt.') ])
+                    E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 2px;' }, [ txt('Tự nhận diện App trên ROM, thêm node không mất node cũ, giữ Game/Bank đi WAN Ping thấp nhất & hoàn nguyên 100% khi tắt.') ])
                 ]),
                 statusPill
             ]),
@@ -218,8 +301,9 @@ return baseclass.extend({
                 ifaceSel,
                 waySel
             ]),
-            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center;' }, [ applyBtn, stopBtn ]),
-            infoText
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center;' }, [ applyBtn, stopBtn, clearBtn ]),
+            infoText,
+            nodesBox
         ]);
 
         card._refresh = refresh;
