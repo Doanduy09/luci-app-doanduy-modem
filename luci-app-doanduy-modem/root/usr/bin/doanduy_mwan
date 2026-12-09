@@ -1418,7 +1418,14 @@ apply_mwan_rps_tuning() {
     ensure_run_dir
     mkdir -p /var/lock 2>/dev/null || true
     (
-        flock -w 2 6 2>/dev/null || exit 0
+        if command -v flock >/dev/null 2>&1; then
+            _rl_i=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _rl_i=$((_rl_i + 1))
+                [ "$_rl_i" -ge 10 ] && exit 0
+                usleep 200000 2>/dev/null || sleep 1
+            done
+        fi
         if [ -n "${_MWAN_RPS_MASK:-}" ]; then
             mask="$_MWAN_RPS_MASK"
         else
@@ -4015,7 +4022,12 @@ EOF_DL
             echo "0" > "$pdir/l7_fail"
             rm -f "$RUN_DIR/wan_${idx}.tunnel_only" 2>/dev/null || true
             https_rtt=$(awk -v t="$h_ttfb" 'BEGIN{v=(t+0)*1000; if(v>=1 && v<5000) printf "%.1f", v}')
-        elif [ -r "$RUN_DIR/pw_probe_target" ] && { [ "$(classify_wan_kind "" "$dev")" = "5g_modem" ] || [ "$(classify_wan_kind "" "$dev")" = "usb_tether" ]; }; then
+        elif [ -r "$RUN_DIR/pw_probe_target" ]; then
+            _pw_ifc=$(printf '%s\n' "$WAN_LIST" | awk -F'|' -v s="$idx" '$1==s {print $2; exit}')
+            _pw_wk=$(classify_wan_kind "${_pw_ifc:-}" "$dev")
+            _pw_bdev=""
+            [ -r "$RUN_DIR/pw_bind_dev" ] && _pw_bdev=$(tr -d ' \r\n' < "$RUN_DIR/pw_bind_dev" 2>/dev/null || true)
+            if [ "$_pw_wk" = "5g_modem" ] || [ "$_pw_wk" = "usb_tether" ] || { [ -n "$_pw_bdev" ] && [ "$_pw_bdev" = "$dev" ]; }; then
             # Zero-balance / HTTP-gated SIM fallback: verify direct reachability to active PassWall node via this cellular/USB WAN
             IFS='|' read -r _pw_h _pw_p _pw_s < "$RUN_DIR/pw_probe_target" 2>/dev/null || true
             _pw_h=$(printf '%s' "${_pw_h:-}" | tr -cd 'A-Za-z0-9.:_-')
@@ -4035,6 +4047,7 @@ EOF_DL
                 fi
                 _pw_hc="${_pw_out%% *}"
                 _pw_ht="${_pw_out#* }"
+                [ "$_pw_ht" = "$_pw_hc" ] && _pw_ht="0"
                 case "$_pw_hc" in
                     [245][0-9][0-9])
                         _pw_ok=$((_pw_ok + 1))
@@ -4046,6 +4059,7 @@ EOF_DL
                     echo "0" > "$pdir/l7_fail"
                     echo "1" > "$RUN_DIR/wan_${idx}.tunnel_only"
                 fi
+            fi
             fi
         fi
     elif [ $((now_p - last_l7)) -ge 30 ]; then

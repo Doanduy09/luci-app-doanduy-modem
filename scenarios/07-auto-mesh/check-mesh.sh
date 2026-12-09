@@ -473,4 +473,68 @@ grep -q 'doanduy_mesh_led_orig' "$auto_mesh"
 grep -q 'r1_lan_tunnel_active' "$mesh_js"
 grep -q 'Chờ kết nối lại Router Chính' "$mesh_js"
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, and cross-mesh checks."
+# Case 9: UDP relay single-instance lock, nixio.open_flags, dhcpv4 heal, /32 host-route signing & expiry normalization
+udp_lua="$mod_dir/root/usr/lib/lua/doanduy/mesh_udp_relay.lua"
+mesh_probe="$mod_dir/root/www/cgi-bin/mesh_probe"
+if command -v luac5.1 >/dev/null 2>&1; then
+  luac5.1 -p "$udp_lua"
+fi
+grep -q 'doanduy_mesh_udp_relay.lock' "$udp_lua"
+grep -q 'printf '\''%s\\n'\'' "\$keep_pid" > "\$UDP_RELAY_PID"' "$auto_mesh"
+grep -q 'n\.open_flags("wronly", "creat", "excl")' "$auto_mesh"
+! grep -q 'n\.open(_hfn, {"wronly"' "$auto_mesh"
+grep -q 'pre_mesh_dhcp_dhcpv4' "$auto_mesh"
+grep -q 'lan\.dhcpv4=server' "$auto_mesh"
+grep -q '|hr:' "$mesh_probe"
+grep -q '_mesh_sync_node_upstream_hosts' "$auto_mesh"
+grep -q '_mesh_sync_ctrl_marp' "$auto_mesh"
+
+_sig_no_hr=$(_mesh_peer_auth_sig "$_gen_k" "DOANDUY_MESH" "node" "192.168.1.10" "AA:BB:CC:DD:EE:10" "192.168.10.0/24" "" "1796750000" "nonce123")
+_sig_empty_hr=$(_mesh_peer_auth_sig "$_gen_k" "DOANDUY_MESH" "node" "192.168.1.10" "AA:BB:CC:DD:EE:10" "192.168.10.0/24" "" "1796750000" "nonce123" "")
+_sig_with_hr=$(_mesh_peer_auth_sig "$_gen_k" "DOANDUY_MESH" "node" "192.168.1.10" "AA:BB:CC:DD:EE:10" "192.168.10.0/24" "" "1796750000" "nonce123" "192.168.1.145")
+[ "$_sig_no_hr" = "$_sig_empty_hr" ]
+[ "$_sig_no_hr" != "$_sig_with_hr" ]
+
+sed -n '/^_mesh_expire_stale_peer_routes() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_exp.sh"
+. "$fixture/fn_exp.sh"
+: > "$fixture/deleted_routes"
+ip() {
+  if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "show" ]; then
+    echo "192.168.1.145 dev br-lan scope link"
+    echo "192.168.1.99 dev br-lan scope link"
+  elif [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "del" ]; then
+    echo "$4" >> "$fixture/deleted_routes"
+  fi
+}
+_mesh_expire_stale_peer_routes " 192.168.1.145/32| "
+unset -f ip
+! grep -qxF "192.168.1.145" "$fixture/deleted_routes"
+grep -qxF "192.168.1.99" "$fixture/deleted_routes"
+
+# Case 10: Multi-Node onboarding window + Multi-WAN shifted subnet 192.168.2.x support + node preservation
+mesh_join="$mod_dir/root/www/cgi-bin/mesh_join"
+[ -f "$mesh_join" ]
+sh -n "$mesh_join"
+grep -q 'join_window_closed' "$mesh_join"
+grep -q 'sync_mesh_join_ap' "$auto_mesh"
+grep -q 'pick_free_node_ip "\$_up_pfx"' "$auto_mesh"
+grep -q 'probe_tier2_gateway' "$auto_mesh"
+sed -n '/^pick_free_node_ip() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_pick_ip.sh"
+. "$fixture/fn_pick_ip.sh"
+get_node_ip() { echo "192.168.2.1"; }
+get_all_local_macs() { echo ",AA:BB:CC:DD:EE:01,"; }
+get_mac_seed_oct() { echo "12"; }
+uci() {
+  case "$*" in
+    "-q get network.lan.ipaddr") echo "192.168.2.1" ;;
+    *) echo "" ;;
+  esac
+}
+ubus() { echo '{"l3_device":"wlan0"}'; }
+jsonfilter() { echo "wlan0"; }
+ping() { return 0; }
+_picked_2=$(pick_free_node_ip "192.168.2")
+printf '%s' "$_picked_2" | grep -qE '^192\.168\.2\.[1-9][0-9]$'
+unset -f ping ubus jsonfilter uci get_node_ip get_all_local_macs get_mac_seed_oct
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, and Multi-WAN subnet sync."

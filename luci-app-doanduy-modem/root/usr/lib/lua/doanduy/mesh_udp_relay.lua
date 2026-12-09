@@ -3,6 +3,12 @@
 -- Runs on L3 NAT Mesh Node: answers broadcast __DISCOVER_HUB__/__PING__ & forwards Tuya UDP beacons to Master
 local nixio = require("nixio")
 
+local lock_f = nixio.open("/var/lock/doanduy_mesh_udp_relay.lock", nixio.open_flags("wronly", "creat"), "0600")
+if lock_f and not lock_f:lock("tlock") then
+	pcall(function() lock_f:close() end)
+	os.exit(0)
+end
+
 local up_gw = arg[1] or "192.168.1.1"
 local node_lan = arg[2] or "192.168.10.1"
 local poll_in = nixio.poll_flags("in")

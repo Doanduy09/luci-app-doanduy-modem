@@ -42,6 +42,7 @@ case "$_role" in controller|node) ;; *) echo '{"error":"inactive_role"}'; exit 0
 _ip=$(printf '%s' "$_info_raw" | jsonfilter -e '@.ip' 2>/dev/null)
 _mac=$(printf '%s' "$_info_raw" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z')
 _sub=$(printf '%s' "$_info_raw" | jsonfilter -e '@.lan_subnet' 2>/dev/null)
+_hroutes=$(printf '%s' "$_info_raw" | jsonfilter -e '@.host_routes' 2>/dev/null | tr -cd '0-9.,')
 _csubs=""
 if command -v ucode >/dev/null 2>&1; then
 	_csubs=$(printf '%s' "$_info_raw" | ucode -e '
@@ -72,10 +73,12 @@ EOF_CS
 )
 fi
 _ts=$(date +%s 2>/dev/null || echo 0)
+_auth_in=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce")
+[ -n "$_hroutes" ] && _auth_in="${_auth_in}|hr:${_hroutes}"
 if command -v sha256sum >/dev/null 2>&1; then
-	_auth=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce" | sha256sum 2>/dev/null | awk '{print $1}')
+	_auth=$(printf '%s' "$_auth_in" | sha256sum 2>/dev/null | awk '{print $1}')
 else
-	_auth=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce" | md5sum 2>/dev/null | awk '{print $1}')
+	_auth=$(printf '%s' "$_auth_in" | md5sum 2>/dev/null | awk '{print $1}')
 fi
 [ -n "$_auth" ] || { echo '{"error":"sign_failed"}'; exit 0; }
 
@@ -89,6 +92,6 @@ if command -v ucode >/dev/null 2>&1; then
 		print(sprintf("%J", d));
 	' "$_ts" "$_nonce" "$_auth" 2>/dev/null
 else
-	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","mac":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s"}\n' \
-		"$_role" "$_ip" "$_sub" "$_mac" "$_ts" "$_nonce" "$_auth"
+	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s"}\n' \
+		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_ts" "$_nonce" "$_auth"
 fi

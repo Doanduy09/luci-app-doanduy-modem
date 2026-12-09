@@ -36,6 +36,8 @@ NUDGE_DONE_FILE="/tmp/doanduy_mesh_nudge_done"
 SCAN_MISS_FILE="/tmp/doanduy_mesh_scan_miss"
 DIRECT_OK_STREAK_FILE="/tmp/doanduy_mesh_direct_streak"
 PAIR_UNTIL_FILE="/tmp/doanduy_mesh_pair_until"
+JOIN_UNTIL_FILE="/tmp/doanduy_mesh_join_until_epoch"
+ONBOARD_GW_FILE="/tmp/doanduy_mesh_onboard_gw"
 IDLE_FLAG_FILE="/tmp/doanduy_mesh_auto_idle"
 HAD_PEER_FILE="/tmp/doanduy_mesh_had_peer"
 PAUSED_APS_FILE="/etc/config/doanduy_mesh_paused_aps"
@@ -59,8 +61,11 @@ WIFI_HELPER="/usr/lib/lua/doanduy/mesh_wifi.lua"
 UDP_RELAY_HELPER="/usr/lib/lua/doanduy/mesh_udp_relay.lua"
 UDP_RELAY_PID="/tmp/doanduy_mesh_udp_relay.pid"
 PAIR_WINDOW_SEC=600
+JOIN_WINDOW_SEC=180
 DEFAULT_MESH_SSID="DOANDUY_MESH"
 DEFAULT_MESH_KEY="DoanduyMesh@2026!Sec"
+JOIN_MESH_SSID="DOANDUY_MESH_JOIN"
+JOIN_MESH_KEY="DDMeshJoin#2026"
 LEGACY_MESH_SSID="SysMesh_Athena"
 DEFAULT_NODE_IP="192.168.1.10"
 RESCUE_IP="192.168.1.254"
@@ -87,6 +92,268 @@ save_mesh_mode_file() {
 
 export_mesh_svc_mode_placeholder() {
 	:
+}
+
+_mesh_open_join_window() {
+	local _dur="${1:-${JOIN_WINDOW_SEC:-180}}" _now_e=""
+	_now_e=$(date +%s 2>/dev/null || echo 0)
+	[ "${_now_e:-0}" -gt 0 ] 2>/dev/null || return 0
+	printf '%s\n' "$((_now_e + _dur))" > "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" 2>/dev/null || true
+}
+
+_mesh_is_join_window_open() {
+	local _u="" _now_e=""
+	[ -r "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" ] || return 1
+	_u=$(tr -cd '0-9' < "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" 2>/dev/null || echo 0)
+	_now_e=$(date +%s 2>/dev/null || echo 0)
+	[ -n "$_u" ] && [ "${_now_e:-0}" -ge 100000 ] 2>/dev/null && [ "$_now_e" -le "$_u" ] 2>/dev/null
+}
+
+_mesh_close_join_window() {
+	rm -f "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" 2>/dev/null || true
+}
+
+_mesh_pick_join_radio() {
+	local _bh_r="" _r="" _band="" _fb=""
+	_bh_r=$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null || true)
+	for _r in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		[ "$(_mesh_uci_get_committed wireless "${_r}.disabled" 2>/dev/null)" = "1" ] && continue
+		[ -z "$_fb" ] && _fb="$_r"
+		if [ "$_r" != "$_bh_r" ]; then
+			_band=$(_mesh_uci_get_committed wireless "${_r}.band" 2>/dev/null || true)
+			if [ "$_band" = "5g" ] || [ "$_band" = "6g" ]; then
+				echo "$_r"; return 0
+			fi
+			_fb="$_r"
+		fi
+	done
+	echo "${_fb:-$_bh_r}"
+}
+
+teardown_mesh_join_ap() {
+	local _w_ch=0 _n_ch=0 _d_ch=0 _f_ch=0 _ops=""
+	if [ -n "$(_mesh_uci_get_committed wireless mesh_join_ap 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed wireless mesh_join_sta 2>/dev/null)" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jw.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			printf 'delete mesh_join_ap\ndelete mesh_join_sta\n' > "$_ops"
+			_mesh_uci_apply_isolated wireless "$_ops" 2>/dev/null && _w_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	if [ -n "$(_mesh_uci_get_committed network mesh_join 2>/dev/null)" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jn.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			printf 'delete mesh_join\n' > "$_ops"
+			_mesh_uci_apply_isolated network "$_ops" 2>/dev/null && _n_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	if [ -n "$(_mesh_uci_get_committed dhcp mesh_join 2>/dev/null)" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jd.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			printf 'delete mesh_join\n' > "$_ops"
+			_mesh_uci_apply_isolated dhcp "$_ops" 2>/dev/null && _d_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	if [ -n "$(_mesh_uci_get_committed firewall mesh_join_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_join_http 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_join_dhcp 2>/dev/null)" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jf.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			printf 'delete mesh_join_zone\ndelete mesh_join_http\ndelete mesh_join_dhcp\n' > "$_ops"
+			_mesh_uci_apply_isolated firewall "$_ops" 2>/dev/null && _f_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	[ "$_w_ch" = "1" ] && safe_wifi_reload 0 || true
+	[ "$_n_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+	[ "$_d_ch" = "1" ] && command -v dnsmasq_ctl_locked >/dev/null 2>&1 && dnsmasq_ctl_locked restart >/dev/null 2>&1 || true
+	[ "$_f_ch" = "1" ] && [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+}
+
+sync_mesh_join_ap() {
+	local _cur_r="${1:-}"
+	if ! _mesh_is_join_window_open || [ "$CFG_ENABLED" != "1" ] || { [ "$_cur_r" != "controller" ] && ! { [ "$_cur_r" = "node" ] && [ "$CFG_RELAY_AP" = "1" ]; }; }; then
+		teardown_mesh_join_ap
+		return 0
+	fi
+	local _jr="" _ops="" _w_ch=0 _n_ch=0 _d_ch=0 _f_ch=0
+	_jr=$(_mesh_pick_join_radio)
+	[ -n "$_jr" ] || return 0
+	if [ "$(_mesh_uci_get_committed network mesh_join.ipaddr 2>/dev/null)" != "192.168.252.1" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jn.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			printf 'delete mesh_join\nset mesh_join=interface\nset mesh_join.proto=static\nset mesh_join.ipaddr=192.168.252.1\nset mesh_join.netmask=255.255.255.0\nset mesh_join.force_link=1\n' > "$_ops"
+			_mesh_uci_apply_isolated network "$_ops" 2>/dev/null && _n_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	if [ "$(_mesh_uci_get_committed dhcp mesh_join.interface 2>/dev/null)" != "mesh_join" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jd.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			printf 'delete mesh_join\nset mesh_join=dhcp\nset mesh_join.interface=mesh_join\nset mesh_join.start=10\nset mesh_join.limit=20\nset mesh_join.leasetime=10m\nset mesh_join.force=1\n' > "$_ops"
+			_mesh_uci_apply_isolated dhcp "$_ops" 2>/dev/null && _d_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	if [ "$(_mesh_uci_get_committed firewall mesh_join_zone.name 2>/dev/null)" != "mesh_join" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jf.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			cat << 'EOF_JF' > "$_ops"
+delete mesh_join_zone
+delete mesh_join_http
+delete mesh_join_dhcp
+set mesh_join_zone=zone
+set mesh_join_zone.name=mesh_join
+add_list mesh_join_zone.network=mesh_join
+set mesh_join_zone.input=REJECT
+set mesh_join_zone.output=ACCEPT
+set mesh_join_zone.forward=REJECT
+set mesh_join_http=rule
+set mesh_join_http.name=DoanDuy-Mesh-Join-HTTP
+set mesh_join_http.src=mesh_join
+set mesh_join_http.proto=tcp
+set mesh_join_http.dest_port=80
+set mesh_join_http.target=ACCEPT
+set mesh_join_dhcp=rule
+set mesh_join_dhcp.name=DoanDuy-Mesh-Join-DHCP
+set mesh_join_dhcp.src=mesh_join
+set mesh_join_dhcp.proto=udp
+set mesh_join_dhcp.dest_port=67-68
+set mesh_join_dhcp.target=ACCEPT
+EOF_JF
+			_mesh_uci_apply_isolated firewall "$_ops" 2>/dev/null && _f_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	if [ "$(_mesh_uci_get_committed wireless mesh_join_ap.ssid 2>/dev/null)" != "$JOIN_MESH_SSID" ] || \
+	   [ "$(_mesh_uci_get_committed wireless mesh_join_ap.device 2>/dev/null)" != "$_jr" ] || \
+	   [ "$(_mesh_uci_get_committed wireless mesh_join_ap.key 2>/dev/null)" != "$JOIN_MESH_KEY" ]; then
+		_ops=$(mktemp /tmp/dd_mesh_jw.XXXXXX 2>/dev/null || true)
+		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
+			{
+				printf 'delete mesh_join_ap\nset mesh_join_ap=wifi-iface\n'
+				printf 'set mesh_join_ap.device=%s\nset mesh_join_ap.mode=ap\nset mesh_join_ap.network=mesh_join\n' "$_jr"
+				printf 'set mesh_join_ap.ssid=%s\nset mesh_join_ap.encryption=psk2\nset mesh_join_ap.key=%s\nset mesh_join_ap.isolate=1\nset mesh_join_ap.wds=0\nset mesh_join_ap.hidden=0\nset mesh_join_ap.disabled=0\n' "$JOIN_MESH_SSID" "$JOIN_MESH_KEY"
+			} > "$_ops"
+			_mesh_uci_apply_isolated wireless "$_ops" 2>/dev/null && _w_ch=1 || true
+			rm -f "$_ops" 2>/dev/null || true
+		fi
+	fi
+	[ "$_n_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+	[ "$_f_ch" = "1" ] && [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+	[ "$_d_ch" = "1" ] && command -v dnsmasq_ctl_locked >/dev/null 2>&1 && dnsmasq_ctl_locked restart >/dev/null 2>&1 || true
+	[ "$_w_ch" = "1" ] && safe_wifi_reload 0 || true
+}
+
+_mesh_discover_upstream_gw_on_dev() {
+	local _dev="$1" _pdir="" _ps="" _pf="" _gw=""
+	[ -n "$_dev" ] && [ -d "/sys/class/net/${_dev}" ] || return 1
+	command -v udhcpc >/dev/null 2>&1 || return 1
+	_pdir=$(mktemp -d "${MESH_RUN_DIR:-/tmp}/gw_probe.XXXXXX" 2>/dev/null || true)
+	[ -n "$_pdir" ] && [ -d "$_pdir" ] || return 1
+	_ps="${_pdir}/p.sh"
+	_pf="${_pdir}/gw"
+	cat << EOS > "$_ps"
+#!/bin/sh
+[ "\$1" = "bound" ] || [ "\$1" = "renew" ] || exit 0
+printf '%s\n' "\${router%% *}" > '${_pf}'
+exit 0
+EOS
+	chmod 700 "$_ps" 2>/dev/null || true
+	timeout 3 udhcpc -n -q -t 2 -T 1 -i "$_dev" -s "$_ps" >/dev/null 2>&1 || true
+	_gw=$(tr -cd '0-9.' < "$_pf" 2>/dev/null || true)
+	rm -rf "$_pdir" 2>/dev/null || true
+	printf '%s' "$_gw" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+	echo "$_gw"
+	return 0
+}
+
+_mesh_save_onboarded_creds() {
+	local _resp="$1" _ok="" _ss="" _kk="" _cc="" _ip="" _ops=""
+	_ok=$(printf '%s' "$_resp" | jsonfilter -e '@.ok' 2>/dev/null || true)
+	[ "$_ok" = "true" ] || return 1
+	_ss=$(printf '%s' "$_resp" | jsonfilter -e '@.ssid' 2>/dev/null | tr -d '\r\n')
+	_kk=$(printf '%s' "$_resp" | jsonfilter -e '@.key' 2>/dev/null | tr -d '\r\n')
+	_cc=$(printf '%s' "$_resp" | jsonfilter -e '@.cluster_id' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+	_ip=$(printf '%s' "$_resp" | jsonfilter -e '@.controller_ip' 2>/dev/null | tr -cd '0-9.')
+	[ -n "$_ss" ] && [ "${#_kk}" -ge 8 ] && [ "$_kk" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] || return 1
+	_ops=$(mktemp /tmp/dd_mesh_ob.XXXXXX 2>/dev/null || true)
+	[ -n "$_ops" ] && [ -f "$_ops" ] || return 1
+	{
+		printf 'set mesh.ssid=%s\n' "$_ss"
+		printf 'set mesh.key=%s\n' "$_kk"
+		[ -n "$_cc" ] && printf 'set mesh.cluster_id=%s\n' "$_cc"
+	} > "$_ops"
+	if ! _mesh_uci_apply_isolated "$MESH_UCI" "$_ops" 2>/dev/null; then
+		rm -f "$_ops" 2>/dev/null || true
+		return 1
+	fi
+	rm -f "$_ops" 2>/dev/null || true
+	[ -n "$_ip" ] && printf '%s\n' "$_ip" > "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" 2>/dev/null || true
+	get_mesh_cfg
+	log_mesh "Đã nhận khóa Mesh tự động từ Controller (${_ip:-unknown}) -> Tự động kết nối cụm ${_ss}!"
+	return 0
+}
+
+_mesh_try_join_onboarding() {
+	local _wgw="${1:-}" _resp=""
+	if [ -n "$_wgw" ]; then
+		_resp=$(fetch_http_fast "http://${_wgw}/cgi-bin/mesh_join" || true)
+		_mesh_save_onboarded_creds "$_resp" && return 0
+		return 1
+	fi
+	# Wireless onboarding via DOANDUY_MESH_JOIN (only when scanned nearby)
+	local _cand="" _jr="" _jchan="" _jbss="" _line="" _ops="" _w=0 _jip=""
+	for _if in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+		_line=$(iwinfo "$_if" scan 2>/dev/null | awk -v s="$JOIN_MESH_SSID" '
+			BEGIN { bss=""; ss=""; ch=""; sig=-95; best=-9999; out="" }
+			function fl() { if (ss == s && bss != "" && sig+0 > best) { best=sig+0; out=(ch!=""?ch:"36")"|"bss } }
+			/^Cell / { fl(); bss=toupper($NF); ss=""; ch=""; sig=-95 }
+			/ESSID:/ { p=index($0,"\""); if(p>0){ r=substr($0,p+1); q=index(r,"\""); if(q>0) ss=substr(r,1,q-1) } }
+			/Channel:/ { ch=$NF; gsub(/[^0-9]/,"",ch) }
+			/Signal:/ { for(i=1;i<=NF;i++) if($i=="Signal:"){ sig=$(i+1); gsub(/[^0-9-]/,"",sig) } }
+			END { fl(); if(out!="") print out }')
+		if [ -n "$_line" ]; then
+			_jchan="${_line%%|*}"
+			_jbss="${_line#*|}"
+			_jr=$(get_radio_for_ifname "$_if")
+			break
+		fi
+	done
+	[ -n "$_jr" ] && [ -n "$_jbss" ] || return 1
+	_ops=$(mktemp /tmp/dd_mesh_jsn.XXXXXX 2>/dev/null || true)
+	[ -n "$_ops" ] && [ -f "$_ops" ] || return 1
+	printf 'delete mesh_join\nset mesh_join=interface\nset mesh_join.proto=dhcp\nset mesh_join.defaultroute=0\nset mesh_join.peerdns=0\n' > "$_ops"
+	_mesh_uci_apply_isolated network "$_ops" 2>/dev/null || true
+	rm -f "$_ops" 2>/dev/null || true
+	_ops=$(mktemp /tmp/dd_mesh_jsw.XXXXXX 2>/dev/null || true)
+	[ -n "$_ops" ] && [ -f "$_ops" ] || { teardown_mesh_join_ap; return 1; }
+	{
+		printf 'delete mesh_join_sta\nset mesh_join_sta=wifi-iface\n'
+		printf 'set mesh_join_sta.device=%s\nset mesh_join_sta.mode=sta\nset mesh_join_sta.network=mesh_join\n' "$_jr"
+		printf 'set mesh_join_sta.ssid=%s\nset mesh_join_sta.bssid=%s\nset mesh_join_sta.encryption=psk2\nset mesh_join_sta.key=%s\nset mesh_join_sta.disabled=0\n' "$JOIN_MESH_SSID" "$_jbss" "$JOIN_MESH_KEY"
+		[ -n "$_jchan" ] && printf 'set %s.channel=%s\n' "$_jr" "$_jchan"
+	} > "$_ops"
+	_mesh_uci_apply_isolated wireless "$_ops" 2>/dev/null || true
+	rm -f "$_ops" 2>/dev/null || true
+	[ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+	safe_wifi_reload_sync >/dev/null 2>&1 || true
+	while [ "$_w" -lt 8 ]; do
+		_jip=$(ubus call network.interface.mesh_join status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
+		[ -n "$_jip" ] && break
+		_w=$((_w + 1))
+		sleep 1
+	done
+	local _ok_ob=1
+	if [ -n "$_jip" ]; then
+		_resp=$(fetch_http_fast "http://192.168.252.1/cgi-bin/mesh_join" || true)
+		if _mesh_save_onboarded_creds "$_resp"; then
+			_ok_ob=0
+			rm -f /tmp/doanduy_mesh_ddscan_ts 2>/dev/null || true
+		fi
+	fi
+	teardown_mesh_join_ap
+	return "$_ok_ob"
 }
 
 ensure_mesh_run_dir() {
@@ -969,26 +1236,54 @@ get_upstream_gateway() {
 }
 
 stop_mesh_udp_relay() {
-	if [ -f "$UDP_RELAY_PID" ]; then
-		local rpid
-		rpid=$(cat "$UDP_RELAY_PID" 2>/dev/null | tr -cd '0-9')
-		[ -n "$rpid" ] && kill "$rpid" 2>/dev/null || true
-		rm -f "$UDP_RELAY_PID"
+	local pf rpid p
+	for pf in "$UDP_RELAY_RUN_PID" "$UDP_RELAY_PID"; do
+		if [ -f "$pf" ]; then
+			rpid=$(cat "$pf" 2>/dev/null | tr -cd '0-9')
+			[ -n "$rpid" ] && kill "$rpid" 2>/dev/null || true
+			rm -f "$pf"
+		fi
+	done
+	if command -v pgrep >/dev/null 2>&1; then
+		for p in $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
+			[ -n "$p" ] && [ "$p" != "$$" ] && kill "$p" 2>/dev/null || true
+		done
 	fi
+	rm -f /var/lock/doanduy_mesh_udp_relay.lock 2>/dev/null || true
 }
 
 ensure_mesh_udp_relay() {
-	local up_gw="$1" lan_ip="$2" cur_pid=""
+	local up_gw="$1" lan_ip="$2" cur_pid="" pf="" keep_pid="" p=""
 	[ -f "$UDP_RELAY_HELPER" ] && command -v lua >/dev/null 2>&1 || return 0
 	[ -n "$up_gw" ] && [ -n "$lan_ip" ] || return 0
-	if [ -f "$UDP_RELAY_PID" ]; then
-		cur_pid=$(cat "$UDP_RELAY_PID" 2>/dev/null | tr -cd '0-9')
-		if [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null; then
-			return 0
+	for pf in "$UDP_RELAY_RUN_PID" "$UDP_RELAY_PID"; do
+		if [ -f "$pf" ]; then
+			cur_pid=$(cat "$pf" 2>/dev/null | tr -cd '0-9')
+			if [ -n "$cur_pid" ] && kill -0 "$cur_pid" 2>/dev/null && grep -qa "mesh_udp_relay\.lua" "/proc/${cur_pid}/cmdline" 2>/dev/null; then
+				keep_pid="$cur_pid"
+				break
+			fi
 		fi
+	done
+	if command -v pgrep >/dev/null 2>&1; then
+		for p in $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
+			[ -n "$p" ] || continue
+			if [ -z "$keep_pid" ]; then
+				keep_pid="$p"
+			elif [ "$p" != "$keep_pid" ]; then
+				kill "$p" 2>/dev/null || true
+			fi
+		done
+	fi
+	if [ -n "$keep_pid" ]; then
+		_hf=$(_mesh_write_run_file "$UDP_RELAY_RUN_PID" "$keep_pid") || true
+		printf '%s\n' "$keep_pid" > "$UDP_RELAY_PID" 2>/dev/null || true
+		return 0
 	fi
 	lua "$UDP_RELAY_HELPER" "$up_gw" "$lan_ip" </dev/null >/dev/null 2>&1 8>&- 9>&- &
-	_hf=$(_mesh_write_run_file "$UDP_RELAY_RUN_PID" "$!") || true
+	keep_pid="$!"
+	_hf=$(_mesh_write_run_file "$UDP_RELAY_RUN_PID" "$keep_pid") || true
+	printf '%s\n' "$keep_pid" > "$UDP_RELAY_PID" 2>/dev/null || true
 }
 
 export_mesh_lan_hosts_json() {
@@ -1033,29 +1328,39 @@ if pgw then
 	pgw:close()
 end
 
+local lease_macs = {}
 local fl = io.open("/tmp/dhcp.leases", "r")
 if fl then
 	for line in fl:lines() do
 		local _, mac, ip, hname = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
 		if ip and mac and is_lan_v4(ip) and not skip[ip] then
-			hosts[ip] = { ip = ip, mac = mac:lower(), name = (hname ~= "*") and hname or "", online = false }
+			local mlc = mac:lower()
+			hosts[ip] = { ip = ip, mac = mlc, name = (hname ~= "*") and hname or "", online = false }
+			lease_macs[mlc] = ip
 		end
 	end
 	fl:close()
 end
 
+local lan_pfx = (lan_ip or ""):match("^(%d+%.%d+%.%d+)%.%d+$")
 local pn = io.popen("ip -4 neigh show dev " .. lan_dev .. " 2>/dev/null")
 if pn then
 	for line in pn:lines() do
 		local nip, nmac, nst = line:match("^(%d+%.%d+%.%d+%.%d+)%s+dev%s+%S+%s+lladdr%s+([%x:]+)%s+(%u+)")
 		if not nip then nip, nmac, nst = line:match("^(%d+%.%d+%.%d+%.%d+)%s+lladdr%s+([%x:]+)%s+(%u+)") end
 		if nip and nmac and nmac ~= "" and is_lan_v4(nip) and not skip[nip] then
-			local cur = hosts[nip] or { ip = nip, mac = "", name = "", online = false }
-			cur.mac = nmac:lower()
-			if nst == "REACHABLE" or nst == "DELAY" or nst == "PROBE" or nst == "STALE" then
-				cur.online = true
+			local mlc = nmac:lower()
+			local lip_m = lease_macs[mlc]
+			if lip_m and lip_m ~= nip and lan_pfx and not nip:match("^" .. lan_pfx .. "%.") then
+				-- Skip stale old-subnet ARP entry for a device that already holds a live local DHCP lease
+			else
+				local cur = hosts[nip] or { ip = nip, mac = "", name = "", online = false }
+				cur.mac = mlc
+				if nst == "REACHABLE" or nst == "DELAY" or nst == "PROBE" or nst == "STALE" then
+					cur.online = true
+				end
+				hosts[nip] = cur
 			end
-			hosts[nip] = cur
 		end
 	end
 	pn:close()
@@ -1103,7 +1408,7 @@ if payload then
 	if _rnd == "" then _rnd = tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999)) end
 	local _rdir = os.getenv("MESH_RUN_DIR") or "/var/run/doanduy_mesh"
 	local _hfn = _rdir .. "/.mesh_lan_hosts." .. _rnd .. ".tmp"
-	local _hf = (n and n.open) and n.open(_hfn, {"wronly", "creat", "excl"}, 420) or nil
+	local _hf = (n and n.open) and n.open(_hfn, n.open_flags("wronly", "creat", "excl"), "0644") or nil
 	if _hf then
 		if _hf.write then _hf:write(payload) end
 		_hf:close()
@@ -2461,6 +2766,15 @@ probe_wired_mesh_upstream() {
 	fi
 
 	if [ -z "$meta" ]; then
+		if [ "$_http_auth_fail" = "1" ] && [ "${MESH_IN_ONBOARDING:-0}" != "1" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1; then
+			local _wjoin_tgt="$gw_ip"
+			if [ "$gw_ip" = "192.168.1.1" ] || [ "$gw_ip" = "$lan_ip" ]; then
+				_wjoin_tgt=""
+			fi
+			if [ -n "$_wjoin_tgt" ] && MESH_IN_ONBOARDING=1 _mesh_try_join_onboarding "$_wjoin_tgt"; then
+				MESH_IN_ONBOARDING=1 probe_wired_mesh_upstream && return 0
+			fi
+		fi
 		if [ "$_probe_iface" = "mesh_uplink" ] && [ "$_http_auth_fail" = "0" ] && ping -c 1 -W 1 -I "$wan_dev" "$gw_ip" >/dev/null 2>&1; then
 			WIRED_MESH_TRANSIENT_TIMEOUT=1
 			WIRED_MESH_DEV="$wan_dev"
@@ -2592,7 +2906,7 @@ scan_for_master_mesh() {
 	FOUND_MESH_RADIO=""
 	FOUND_MESH_TIER="1"
 	local cand_ifs="" dev w_if raw my_macs best_line best_score=-9999 best_out="" best_wif="" score
-	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier scan_5g_ok=0 w_band
+	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier scan_5g_ok=0 empty_5g_fb=0 w_band
 	my_macs=$(get_all_local_macs)
 
 	for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
@@ -2659,8 +2973,12 @@ scan_for_master_mesh() {
 
 		r_ok=$(get_radio_for_ifname "$w_if")
 		[ -n "$r_ok" ] && w_band=$(uci -q get "wireless.${r_ok}.band") || w_band=""
-		if [ -n "$raw" ] && { [ "$w_band" = "5g" ] || [ "$w_band" = "6g" ]; }; then
-			scan_5g_ok=1
+		if [ "$w_band" = "5g" ] || [ "$w_band" = "6g" ]; then
+			if [ -n "$raw" ]; then
+				scan_5g_ok=1
+			else
+				empty_5g_fb=1
+			fi
 		fi
 		if [ -n "$best_line" ]; then
 			[ -n "$r_ok" ] && found_mesh_radios="${found_mesh_radios}${r_ok} "
@@ -2675,11 +2993,13 @@ scan_for_master_mesh() {
 
 	need_fb=0
 	if [ -z "$best_out" ]; then
-		[ "$scan_5g_ok" != "1" ] && need_fb=1
+		if [ "$scan_5g_ok" != "1" ] || [ "$empty_5g_fb" = "1" ]; then
+			need_fb=1
+		fi
 	else
 		b_ch=$(printf '%s' "$best_out" | cut -d'|' -f2)
 		b_tier=$(printf '%s' "$best_out" | cut -d'|' -f5)
-		if [ "$scan_5g_ok" != "1" ] && { [ "${b_ch:-0}" -ge 149 ] 2>/dev/null || { [ "$CFG_PREFER_RELAY" != "1" ] && [ "${b_tier:-2}" != "1" ]; }; }; then
+		if { [ "$scan_5g_ok" != "1" ] || [ "$empty_5g_fb" = "1" ]; } && { [ "${b_ch:-0}" -ge 149 ] 2>/dev/null || { [ "$CFG_PREFER_RELAY" != "1" ] && [ "${b_tier:-2}" != "1" ]; }; }; then
 			need_fb=1
 		fi
 	fi
@@ -2747,7 +3067,8 @@ scan_for_master_mesh() {
 
 # Cấp phát IP không đụng hàng: ưu tiên CFG_NODE_IP người dùng yêu cầu (nếu hợp lệ .10..99 và không trùng), rồi IP đang giữ, rồi .10..49, cuối cùng .50..99 băm theo MAC
 pick_free_node_ip() {
-	local cur_lan my_macs arp_mac oct cand seed req_ip="${CFG_NODE_IP:-}"
+	local pfx="${1:-192.168.1}" cur_lan my_macs arp_mac oct cand seed req_ip="${CFG_NODE_IP:-}"
+	printf '%s' "$pfx" | grep -qE '^([0-9]{1,3}\.){2}[0-9]{1,3}$' || pfx="192.168.1"
 	cur_lan=$(get_node_ip)
 	my_macs=$(get_all_local_macs | tr 'A-Z' 'a-z')
 
@@ -2770,9 +3091,9 @@ pick_free_node_ip() {
 		return 0
 	}
 
-	# Honor explicit requested CFG_NODE_IP (192.168.1.10..99) when collision checks pass!
+	# Honor explicit requested CFG_NODE_IP (${pfx}.10..99) when collision checks pass!
 	case "$req_ip" in
-		192.168.1.[1-9][0-9])
+		"${pfx}."[1-9][0-9])
 			if _ip_is_free_for_us "$req_ip"; then
 				echo "$req_ip"
 				return 0
@@ -2781,7 +3102,7 @@ pick_free_node_ip() {
 	esac
 
 	case "$cur_lan" in
-		192.168.1.[1-4][0-9])
+		"${pfx}."[1-4][0-9])
 			arp_mac=$(awk -v ip="$cur_lan" '$1==ip && $3!="0x0" {print tolower($4)}' /proc/net/arp 2>/dev/null | head -n 1)
 			case "$my_macs" in
 				*,"${arp_mac}",*) echo "$cur_lan"; return 0 ;;
@@ -2796,9 +3117,9 @@ pick_free_node_ip() {
 	local up_dev real_lan
 	real_lan=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
 	up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-	if [ "$real_lan" != "192.168.1.1" ] && [ -n "$up_dev" ] && ping -I "$up_dev" -c 1 -W 1 192.168.1.1 >/dev/null 2>&1; then
+	if [ "$real_lan" != "${pfx}.1" ] && [ -n "$up_dev" ] && ping -I "$up_dev" -c 1 -W 1 "${pfx}.1" >/dev/null 2>&1; then
 		for oct in $(seq 10 49); do
-			cand="192.168.1.${oct}"
+			cand="${pfx}.${oct}"
 			if _ip_is_free_for_us "$cand"; then
 				echo "$cand"
 				return 0
@@ -2807,7 +3128,7 @@ pick_free_node_ip() {
 	fi
 
 	seed=$(get_mac_seed_oct)
-	echo "192.168.1.$((50 + (seed % 50)))"
+	echo "${pfx}.$((50 + (seed % 50)))"
 }
 
 is_r1_lan_tunnel_active() {
@@ -3575,8 +3896,8 @@ _mesh_resolve_adshield_confdirs() {
 # Tắt/mở dịch vụ tối ưu theo vai trò Router Phụ (L2 Bridge / L3 Mesh) và tự khôi phục 100% khi về Router Chính/Standalone
 sync_node_services() {
 	local mode="${1:-l3_node}" s ad_cur gw key val restore_err=0 want_adshield=0
-	local pause_svcs="odhcpd sqm passwall passwall2"
-	local snap_svcs="dnsmasq odhcpd sqm passwall passwall2 smart_modem_watchdog"
+	local pause_svcs="odhcpd sqm passwall passwall2 doanduy_mwan"
+	local snap_svcs="dnsmasq odhcpd sqm passwall passwall2 smart_modem_watchdog doanduy_mwan"
 
 	if [ "$mode" = "l2_node" ] || [ "$mode" = "l3_node" ]; then
 		local _dm_still_up=0 _ad_leaked=0 _chk_d=""
@@ -3720,7 +4041,7 @@ sync_node_services() {
 							}
 							with_dnsmasq_lock _mesh_restore_dm_locked || restore_err=1
 							;;
-						odhcpd|sqm|passwall|passwall2|smart_modem_watchdog)
+						odhcpd|sqm|passwall|passwall2|smart_modem_watchdog|doanduy_mwan)
 							[ -x "/etc/init.d/$key" ] || continue
 							if [ "$val" = "1" ]; then
 								/etc/init.d/"$key" enable >/dev/null 2>&1 || restore_err=1
@@ -3824,11 +4145,12 @@ get_mwan_target_lan() {
 # Snapshot ALL operator dhcp.lan fields mutated by Mesh (ignore, start, leasetime, ra, dhcpv6, ra_default, ra_flags + type) ONCE before first mutation!
 _record_pre_mesh_dhcp_snapshot() {
 	[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] && return 0
-	local _p_ign _p_st _p_lt _p_ra _p_dv6 _p_rad _cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}" _etx="" _tgt="" _dexp="" _rf_type="__unset__" _rf_vals="" _mops="" _v=""
+	local _p_ign _p_st _p_lt _p_ra _p_dv4 _p_dv6 _p_rad _cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}" _etx="" _tgt="" _dexp="" _rf_type="__unset__" _rf_vals="" _mops="" _v=""
 	_p_ign=$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || printf '__unset__')
 	_p_st=$(_mesh_uci_get_committed dhcp lan.start 2>/dev/null || printf '__unset__')
 	_p_lt=$(_mesh_uci_get_committed dhcp lan.leasetime 2>/dev/null || printf '__unset__')
 	_p_ra=$(_mesh_uci_get_committed dhcp lan.ra 2>/dev/null || printf '__unset__')
+	_p_dv4=$(_mesh_uci_get_committed dhcp lan.dhcpv4 2>/dev/null || printf '__unset__')
 	_p_dv6=$(_mesh_uci_get_committed dhcp lan.dhcpv6 2>/dev/null || printf '__unset__')
 	_p_rad=$(_mesh_uci_get_committed dhcp lan.ra_default 2>/dev/null || printf '__unset__')
 	_tgt=$(_mesh_uci_canon_target "${_cfg_dir}/dhcp")
@@ -3876,6 +4198,7 @@ _record_pre_mesh_dhcp_snapshot() {
 		printf 'set mesh.pre_mesh_dhcp_start=%s\n' "$_p_st"
 		printf 'set mesh.pre_mesh_dhcp_leasetime=%s\n' "$_p_lt"
 		printf 'set mesh.pre_mesh_dhcp_ra=%s\n' "$_p_ra"
+		printf 'set mesh.pre_mesh_dhcp_dhcpv4=%s\n' "$_p_dv4"
 		printf 'set mesh.pre_mesh_dhcp_dhcpv6=%s\n' "$_p_dv6"
 		printf 'set mesh.pre_mesh_dhcp_ra_default=%s\n' "$_p_rad"
 		printf 'set mesh.pre_mesh_dhcp_ra_flags_type=%s\n' "$_rf_type"
@@ -4207,6 +4530,7 @@ apply_controller_role() {
 		fi
 	fi
 	stop_mesh_udp_relay
+	_mesh_sync_node_upstream_hosts "controller" "" "${target_ip:-192.168.1.1}" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
 	sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
 	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
@@ -5102,6 +5426,7 @@ apply_wired_node_role() {
 	_my_role_ep=$(_bump_role_epoch)
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
+	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	set_bridge_stp_prio 32768
 	local wan_dev="$1" target_gw="${2:-192.168.1.1}" target_tier="${3:-1}"
 	[ -n "$wan_dev" ] || return 1
@@ -5125,8 +5450,10 @@ apply_wired_node_role() {
 		seed=$(get_mac_seed_oct)
 		sub_lan_ip="192.168.$((120 + (seed % 70))).1"
 	else
+		local _wgw_pfx="${target_gw%.*}"
+		printf '%s' "$_wgw_pfx" | grep -qE '^([0-9]{1,3}\.){2}[0-9]{1,3}$' || _wgw_pfx="192.168.1"
 		# Ưu tiên IP Node người dùng cấu hình (CFG_NODE_IP) nếu hợp lệ .10..99 và không trùng trên nhánh wired!
-		if printf '%s' "${CFG_NODE_IP:-}" | grep -qE '^192\.168\.1\.([1-9][0-9])$'; then
+		if printf '%s' "${CFG_NODE_IP:-}" | grep -qE "^${_wgw_pfx//./\\.}\\.([1-9][0-9])$"; then
 			case "$WIRED_MESH_TOPO" in
 				*"\"${CFG_NODE_IP}\""*) ;;
 				*)
@@ -5142,7 +5469,7 @@ apply_wired_node_role() {
 			local cand
 			oct=10
 			while [ "$oct" -le 49 ]; do
-				cand="192.168.1.${oct}"
+				cand="${_wgw_pfx}.${oct}"
 				case "$WIRED_MESH_TOPO" in *"\"${cand}\""*) oct=$((oct + 1)); continue ;; esac
 				if command -v arping >/dev/null 2>&1; then
 					arping -D -I "$wan_dev" -c 1 -w 1 "$cand" >/dev/null 2>&1 || { oct=$((oct + 1)); continue; }
@@ -5150,9 +5477,10 @@ apply_wired_node_role() {
 				target_ip="$cand"
 				break
 			done
-			[ -n "$target_ip" ] || { seed=$(get_mac_seed_oct); oct=$((50 + (seed % 50))); target_ip="192.168.1.${oct}"; }
+			[ -n "$target_ip" ] || { seed=$(get_mac_seed_oct); oct=$((50 + (seed % 50))); target_ip="${_wgw_pfx}.${oct}"; }
 		fi
 		sub_lan_ip="192.168.${oct}.1"
+		[ "$sub_lan_ip" = "$target_gw" ] && sub_lan_ip="192.168.$(( (oct + 50) % 200 + 20 )).1"
 	fi
 
 	cur_up_ip=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null || true)
@@ -5567,7 +5895,7 @@ apply_wired_node_role() {
 				return 1
 			fi
 		fi
-	elif [ "$_need_wan_dis" = "1" ] || [ "$_has_lres" = "1" ] || [ "$cur_up_ip" != "$target_ip" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ] || [ "$_cur_up_dev" != "$wan_dev" ] || [ "$_cur_up_proto" != "static" ]; then
+	elif [ "$_need_wan_dis" = "1" ] || [ "$_has_lres" = "1" ] || [ "$cur_up_ip" != "$target_ip" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ] || [ "$_cur_up_dev" != "$wan_dev" ] || [ "$_cur_up_proto" != "static" ] || [ "$(_mesh_uci_get_committed network mesh_uplink.gateway 2>/dev/null || true)" != "$target_gw" ]; then
 		if ! record_pre_mesh_lan; then
 			log_mesh "⚠️ Không thể lưu snapshot LAN gốc — hủy chuyển Wired Node!"
 			return 1
@@ -5638,7 +5966,8 @@ apply_wired_node_role() {
 	fi
 
 	local _wn_ign=$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || true)
-	if _is_uci_bool_true "$_wn_ign" || [ "$(_mesh_uci_get_committed dhcp lan.leasetime 2>/dev/null)" != "2h" ]; then
+	local _wn_dv4=$(_mesh_uci_get_committed dhcp lan.dhcpv4 2>/dev/null || true)
+	if _is_uci_bool_true "$_wn_ign" || [ "$_wn_dv4" = "disabled" ] || [ "$(_mesh_uci_get_committed dhcp lan.leasetime 2>/dev/null)" != "2h" ]; then
 		_wn_pre_ign=$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || printf '__unset__')
 		_wn_pre_lt=$(_mesh_uci_get_committed dhcp lan.leasetime 2>/dev/null || printf '__unset__')
 		_wired_dhcp_locked() {
@@ -5646,7 +5975,10 @@ apply_wired_node_role() {
 			_record_pre_mesh_dhcp_snapshot || return 1
 			_dops=$(mktemp /tmp/dd_mesh_wdhcp.XXXXXX 2>/dev/null || true)
 			[ -n "$_dops" ] && [ -f "$_dops" ] || return 1
-			printf 'set lan.ignore=0\nset lan.leasetime=2h\n' > "$_dops"
+			{
+				printf 'set lan.ignore=0\nset lan.leasetime=2h\n'
+				[ "$_wn_dv4" = "disabled" ] && printf 'set lan.dhcpv4=server\n'
+			} > "$_dops"
 			_mesh_uci_apply_isolated dhcp "$_dops" || _rc=$?
 			rm -f "$_dops" 2>/dev/null || true
 			return "$_rc"
@@ -5835,10 +6167,11 @@ apply_node_role() {
 	_my_role_ep=$(_bump_role_epoch)
 	get_mesh_cfg
 	clear_mesh_mgmt_aliases
+	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	set_bridge_stp_prio 32768
 	local target_ssid="${1:-$CFG_SSID}" target_chan="${2:-36}" target_bssid="$3" target_radio="$4" target_tier="${5:-$FOUND_MESH_TIER}"
 	[ -n "$target_tier" ] || target_tier="1"
-	local radio target_ip cur_up_ip cur_lan_ip oct sub_lan_ip wifi_changed=0 net_changed=0 dhcp_changed=0 fw_changed=0 target_key="$CFG_KEY" seed
+	local radio target_ip cur_up_ip cur_lan_ip oct sub_lan_ip wifi_changed=0 net_changed=0 dhcp_changed=0 fw_changed=0 target_key="$CFG_KEY" seed _up_gw="" _up_pfx="192.168.1"
 	[ "$target_ssid" = "$LEGACY_MESH_SSID" ] && target_key="SysMeshKey@2026!Sec"
 	if [ -n "$target_radio" ] && radio_supports_channel "$target_radio" "$target_chan"; then
 		radio="$target_radio"
@@ -5846,14 +6179,32 @@ apply_node_role() {
 		radio=$(get_best_mesh_radio "$target_chan")
 	fi
 
+	if [ -r "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" ]; then
+		_up_gw=$(tr -cd '0-9.' < "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" 2>/dev/null || true)
+		printf '%s' "$_up_gw" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || _up_gw=""
+	fi
+	if [ -z "$_up_gw" ]; then
+		local _cgw=""
+		_cgw=$(get_upstream_gateway)
+		if [ -n "$_cgw" ] && ping -c 1 -W 1 "$_cgw" >/dev/null 2>&1; then
+			_up_gw="$_cgw"
+		elif [ "$target_tier" != "2" ] && _mesh_sta_is_associated "$target_bssid" "$target_ssid" && command -v _mesh_discover_upstream_gw_on_dev >/dev/null 2>&1; then
+			_up_gw=$(_mesh_discover_upstream_gw_on_dev "$(get_mesh_sta_ifname)" 2>/dev/null || true)
+		fi
+	fi
+	[ -n "$_up_gw" ] || _up_gw="192.168.1.1"
+	_up_pfx="${_up_gw%.*}"
+	printf '%s' "$_up_pfx" | grep -qE '^([0-9]{1,3}\.){2}[0-9]{1,3}$' || _up_pfx="192.168.1"
+
 	if [ "$target_tier" = "2" ]; then
 		seed=$(get_mac_seed_oct)
 		sub_lan_ip="192.168.$((120 + (seed % 70))).1"
 		target_ip=""
 	else
-		target_ip=$(pick_free_node_ip)
+		target_ip=$(pick_free_node_ip "$_up_pfx")
 		oct="${target_ip##*.}"
 		sub_lan_ip="192.168.${oct}.1"
+		[ "$sub_lan_ip" = "$_up_gw" ] && sub_lan_ip="192.168.$(( (oct + 50) % 200 + 20 )).1"
 	fi
 	cur_up_ip=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null || true)
 	cur_lan_ip=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null || true)
@@ -5973,7 +6324,7 @@ apply_node_role() {
 			fi
 			rm -f "$_nn_ops" 2>/dev/null || true
 		fi
-	elif [ "$_has_lres" = "1" ] || [ "$cur_up_ip" != "$target_ip" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ] || [ "$_cur_up_proto" != "static" ] || [ "$_cur_up_gw" != "192.168.1.1" ] || [ -n "$_cur_lan_gw" ]; then
+	elif [ "$_has_lres" = "1" ] || [ "$cur_up_ip" != "$target_ip" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ] || [ "$_cur_up_proto" != "static" ] || [ "$_cur_up_gw" != "$_up_gw" ] || [ -n "$_cur_lan_gw" ]; then
 		if ! record_pre_mesh_lan; then
 			log_mesh "⚠️ Không thể lưu snapshot LAN gốc — hủy chuyển Node!"
 			return 1
@@ -5983,7 +6334,7 @@ apply_node_role() {
 		[ -n "$_nn_ops" ] && [ -f "$_nn_ops" ] || return 1
 		{
 			[ "$_has_lres" = "1" ] && printf 'delete lan_rescue\n'
-			printf 'delete mesh_uplink\nset mesh_uplink=interface\nset mesh_uplink.proto=static\nset mesh_uplink.ipaddr=%s\nset mesh_uplink.netmask=255.255.255.0\nset mesh_uplink.gateway=192.168.1.1\nadd_list mesh_uplink.dns=192.168.1.1\nadd_list mesh_uplink.dns=1.1.1.1\nset mesh_uplink.metric=50\nset mesh_uplink.force_link=1\ndelete lan.gateway\ndelete lan.dns\ndelete lan.metric\nset lan.ipaddr=%s\nset lan.netmask=255.255.255.0\nset lan.force_link=1\n' "$target_ip" "$sub_lan_ip"
+			printf 'delete mesh_uplink\nset mesh_uplink=interface\nset mesh_uplink.proto=static\nset mesh_uplink.ipaddr=%s\nset mesh_uplink.netmask=255.255.255.0\nset mesh_uplink.gateway=%s\nadd_list mesh_uplink.dns=%s\nadd_list mesh_uplink.dns=1.1.1.1\nset mesh_uplink.metric=50\nset mesh_uplink.force_link=1\ndelete lan.gateway\ndelete lan.dns\ndelete lan.metric\nset lan.ipaddr=%s\nset lan.netmask=255.255.255.0\nset lan.force_link=1\n' "$target_ip" "$_up_gw" "$_up_gw" "$sub_lan_ip"
 		} > "$_nn_ops"
 		if _mesh_uci_apply_isolated network "$_nn_ops"; then
 			net_changed=1
@@ -5995,13 +6346,17 @@ apply_node_role() {
 	fi
 
 	local _wn_ign=$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || true)
-	if _is_uci_bool_true "$_wn_ign" || [ "$(_mesh_uci_get_committed dhcp lan.leasetime 2>/dev/null)" != "2h" ]; then
+	local _wn_dv4=$(_mesh_uci_get_committed dhcp lan.dhcpv4 2>/dev/null || true)
+	if _is_uci_bool_true "$_wn_ign" || [ "$_wn_dv4" = "disabled" ] || [ "$(_mesh_uci_get_committed dhcp lan.leasetime 2>/dev/null)" != "2h" ]; then
 		_node_dhcp_locked() {
 			local _dops="" _rc=0
 			_record_pre_mesh_dhcp_snapshot || return 1
 			_dops=$(mktemp /tmp/dd_mesh_ndhcp.XXXXXX 2>/dev/null || true)
 			[ -n "$_dops" ] && [ -f "$_dops" ] || return 1
-			printf 'set lan.ignore=0\nset lan.leasetime=2h\n' > "$_dops"
+			{
+				printf 'set lan.ignore=0\nset lan.leasetime=2h\n'
+				[ "$_wn_dv4" = "disabled" ] && printf 'set lan.dhcpv4=server\n'
+			} > "$_dops"
 			_mesh_uci_apply_isolated dhcp "$_dops" || _rc=$?
 			rm -f "$_dops" 2>/dev/null || true
 			return "$_rc"
@@ -6167,7 +6522,8 @@ restore_default_standalone() {
 	export _MESH_WOPS_FILE
 	ensure_mesh_uci
 	clear_mesh_mgmt_aliases
-	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
+	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
+	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	local _rp_out=""
 	_rp_out=$(restore_paused_user_aps) || _wifi_commit_ok=0
 	[ "$_rp_out" = "1" ] && wifi_changed=1
@@ -6201,6 +6557,8 @@ restore_default_standalone() {
 	fi
 
 	stop_mesh_udp_relay
+	_mesh_sync_node_upstream_hosts "off" "" "" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
+	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
 		if ! ( umask 077; mkdir -p "$(dirname "$UNMESH_FW_RELOAD_PENDING")" 2>/dev/null && : > "$UNMESH_FW_RELOAD_PENDING" ) 2>/dev/null || [ ! -f "$UNMESH_FW_RELOAD_PENDING" ]; then
 			_fw_ok=0
@@ -6392,12 +6750,13 @@ restore_default_standalone() {
 	fi
 
 	# Remove Mesh-owned dhcp.mesh_uplink AND restore ALL snapshotted dhcp.lan fields (ignore, start, leasetime, ra, dhcpv6, ra_default, ra_flags)!
-	local _pre_mesh_saved="" _pre_mesh_ign="" _pre_mesh_st="" _pre_mesh_lt="" _pre_mesh_ra="" _pre_mesh_dv6="" _pre_mesh_rad="" _pre_mesh_rft="" _pre_mesh_rfv="" _dhcp_pend=0 _odhcpd_need=0
+	local _pre_mesh_saved="" _pre_mesh_ign="" _pre_mesh_st="" _pre_mesh_lt="" _pre_mesh_ra="" _pre_mesh_dv4="" _pre_mesh_dv6="" _pre_mesh_rad="" _pre_mesh_rft="" _pre_mesh_rfv="" _dhcp_pend=0 _odhcpd_need=0
 	_pre_mesh_saved=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)
 	_pre_mesh_ign=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)
 	_pre_mesh_st=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_start 2>/dev/null || true)
 	_pre_mesh_lt=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_leasetime 2>/dev/null || true)
 	_pre_mesh_ra=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ra 2>/dev/null || true)
+	_pre_mesh_dv4=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_dhcpv4 2>/dev/null || true)
 	_pre_mesh_dv6=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_dhcpv6 2>/dev/null || true)
 	_pre_mesh_rad=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ra_default 2>/dev/null || true)
 	_pre_mesh_rft=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ra_flags_type 2>/dev/null || true)
@@ -6433,6 +6792,7 @@ restore_default_standalone() {
 					_sd_opt lan.start "$_pre_mesh_st"
 					_sd_opt lan.leasetime "$_pre_mesh_lt"
 					_sd_opt lan.ra "$_pre_mesh_ra"
+					_sd_opt lan.dhcpv4 "$_pre_mesh_dv4"
 					_sd_opt lan.dhcpv6 "$_pre_mesh_dv6"
 					_sd_opt lan.ra_default "$_pre_mesh_rad"
 					case "$_pre_mesh_rft" in
@@ -6494,7 +6854,7 @@ restore_default_standalone() {
 		local _dc_ops=""
 		_dc_ops=$(mktemp /tmp/dd_mesh_dclr.XXXXXX 2>/dev/null || true)
 		if [ -n "$_dc_ops" ] && [ -f "$_dc_ops" ]; then
-			printf 'delete mesh.pre_mesh_dhcp_saved\ndelete mesh.pre_mesh_dhcp_ignore\ndelete mesh.pre_mesh_dhcp_start\ndelete mesh.pre_mesh_dhcp_leasetime\ndelete mesh.pre_mesh_dhcp_ra\ndelete mesh.pre_mesh_dhcp_dhcpv6\ndelete mesh.pre_mesh_dhcp_ra_default\ndelete mesh.pre_mesh_dhcp_ra_flags_type\ndelete mesh.pre_mesh_dhcp_ra_flags\ndelete mesh.dhcp_restore_pending\n' > "$_dc_ops"
+			printf 'delete mesh.pre_mesh_dhcp_saved\ndelete mesh.pre_mesh_dhcp_ignore\ndelete mesh.pre_mesh_dhcp_start\ndelete mesh.pre_mesh_dhcp_leasetime\ndelete mesh.pre_mesh_dhcp_ra\ndelete mesh.pre_mesh_dhcp_dhcpv4\ndelete mesh.pre_mesh_dhcp_dhcpv6\ndelete mesh.pre_mesh_dhcp_ra_default\ndelete mesh.pre_mesh_dhcp_ra_flags_type\ndelete mesh.pre_mesh_dhcp_ra_flags\ndelete mesh.dhcp_restore_pending\n' > "$_dc_ops"
 			_mesh_uci_apply_isolated "$MESH_UCI" "$_dc_ops" 2>/dev/null || true
 			rm -f "$_dc_ops" 2>/dev/null || true
 		fi
@@ -6824,9 +7184,10 @@ fetch_http_fast() {
 
 # Thu thập các Router Phụ tầng dưới đang gắn vào Relay AP (DOANDUY_MESH_R) trên node này
 collect_relay_children_json() {
+	local _relay_active_p198="${1:-}"
 	local relay_if="" w_if w_info dump="" macs="" smac sig_num rate_num sig_txt cip cmeta cmodel chost cmac csig out="" item
 	if ! command -v iw >/dev/null 2>&1; then
-		_mesh_expire_stale_peer_routes "" 2>/dev/null || true
+		_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
 		echo "[]"
 		return 0
 	fi
@@ -6838,19 +7199,19 @@ collect_relay_children_json() {
 		fi
 	done
 	if [ -z "$relay_if" ]; then
-		_mesh_expire_stale_peer_routes "" 2>/dev/null || true
+		_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
 		echo "[]"
 		return 0
 	fi
 	dump=$(iw dev "$relay_if" station dump 2>/dev/null)
 	macs=$(printf '%s\n' "$dump" | awk '/^Station /{print tolower($2)}')
 	if [ -z "$macs" ]; then
-		_mesh_expire_stale_peer_routes "" 2>/dev/null || true
+		_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
 		echo "[]"
 		return 0
 	fi
 
-	local _relay_active_p198="" _now_r_ts
+	local _now_r_ts
 	_now_r_ts=$(date +%s 2>/dev/null || echo 0)
 	for smac in $macs; do
 		cip=""
@@ -6925,6 +7286,7 @@ get_mesh_peers_json() {
 	local role="$1" lip="$2" master_bssid="$3" peer_count=0 auth_peer_count=0 peer_list="" up_gw
 	up_gw=$(get_upstream_gateway)
 	if [ "$role" = "node" ]; then
+		_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 		if ping -c 1 -W 1 "$up_gw" >/dev/null 2>&1; then
 			local mtopo mpeers mcnt macnt
 			mtopo=$(fetch_http_fast "http://${up_gw}/mesh_topology.json")
@@ -6955,7 +7317,7 @@ get_mesh_peers_json() {
 		return 0
 	fi
 
-	[ "$role" = "controller" ] || { echo "0|0|[]"; return 0; }
+	[ "$role" = "controller" ] || { _mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""; echo "0|0|[]"; return 0; }
 
 	local mesh_if="" w_if wds_dump="" wds_cnt=0 wds_auth_macs=""
 	if command -v iw >/dev/null 2>&1; then
@@ -6994,6 +7356,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 
 	if [ "${wds_cnt:-0}" -eq 0 ] && [ "$arp_cnt" -eq 0 ]; then
 		_mesh_expire_stale_peer_routes ""
+		_mesh_sync_ctrl_marp "$lan_dev" ""
 		clear_mesh_mgmt_aliases
 		echo "0|0|[]"
 		return 0
@@ -7019,7 +7382,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 	sorted_ips=$(awk -v pfx="$lan_prefix" -v ldev="$lan_dev" 'NR>1 && $3!="0x0" && $6==ldev && index($1, pfx ".")==1 {split($1,a,"."); if (a[4] ~ /^[1-9][0-9]$/) printf "%03d %s\n", a[4], $1}' "$arp_file" 2>/dev/null | sort -u | awk '{print $2}')
 
 	# Derive ALL directly connected IPv4 networks dynamically via shared helper (netifd + ip route scope link + ip addr)
-	local connected_cidrs="" _active_p198="" _now_p_ts=""
+	local connected_cidrs="" _active_p198="" _now_p_ts="" _ctrl_marp_ips=""
 	connected_cidrs=$(mesh_collect_connected_cidrs "$lip")
 	_now_p_ts=$(date +%s 2>/dev/null || echo 0)
 
@@ -7053,7 +7416,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		[ "$rrole" = "controller" ] && continue
 		# Require live wireless backhaul STA association OR cryptographically authenticated fresh Mesh membership (NEVER trust stale/unsigned HTTP records!)
 		# Separate authorized membership count (Carryover 7): ONLY _peer_auth_ok=1 or authorized:yes WDS counts for pairing!
-		local _is_live_wds=0 _is_live_wds_auth=0 _peer_auth_ok=0 _peer_verified=0 _j_ip="" _j_mac="" _j_sub="" _j_auth="" _j_ts="" _j_nonce="" _j_ch_subs="" _exp_auth="" _p_fresh=1 _p_diff=0
+		local _is_live_wds=0 _is_live_wds_auth=0 _peer_auth_ok=0 _peer_verified=0 _j_ip="" _j_mac="" _j_sub="" _j_hr="" _j_auth="" _j_ts="" _j_nonce="" _j_ch_subs="" _exp_auth="" _p_fresh=1 _p_diff=0
 		if [ "${wds_cnt:-0}" -gt 0 ] && [ -n "$nmac" ] && printf '%s\n' "$wds_dump" | grep -qiF "$nmac"; then
 			_is_live_wds=1
 			if [ -n "$wds_auth_macs" ] && printf '%s\n' "$wds_auth_macs" | grep -qxF "$nmac"; then
@@ -7065,6 +7428,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 				_j_ip=$(printf '%s' "$pmeta" | jsonfilter -e '@.ip' 2>/dev/null || true)
 				_j_mac=$(printf '%s' "$pmeta" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z')
 				_j_sub=$(printf '%s' "$pmeta" | jsonfilter -e '@.lan_subnet' 2>/dev/null || true)
+				_j_hr=$(printf '%s' "$pmeta" | jsonfilter -e '@.host_routes' 2>/dev/null | tr -cd '0-9.,')
 				_j_auth=$(printf '%s' "$pmeta" | jsonfilter -e '@.mesh_auth' 2>/dev/null || true)
 				_j_ts=$(printf '%s' "$pmeta" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9')
 				_j_nonce=$(printf '%s' "$pmeta" | jsonfilter -e '@.nonce' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
@@ -7082,7 +7446,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 					fi
 					if [ "$_p_fresh" = "1" ]; then
 						_j_ch_subs=$(_mesh_extract_children_subs "$pmeta")
-						_exp_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$rrole" "$nip" "$nmac" "$_j_sub" "$_j_ch_subs" "${_j_ts:-0}" "$_used_nonce")
+						_exp_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$rrole" "$nip" "$nmac" "$_j_sub" "$_j_ch_subs" "${_j_ts:-0}" "$_used_nonce" "$_j_hr")
 						[ -n "$_exp_auth" ] && [ "$_j_auth" = "$_exp_auth" ] && _peer_auth_ok=1
 					fi
 				fi
@@ -7102,11 +7466,21 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		rusig=$(printf '%s' "$pmeta" | jsonfilter -e '@.uplink_signal' 2>/dev/null)
 		local rsub ap_m ap_s ap_r
 		rsub="$_j_sub"
-		# Install peer subnet route ONLY for cryptographically authenticated fresh Mesh members!
+		# Install peer subnet route + upstream-subnet /32 static host routes ONLY for cryptographically authenticated fresh Mesh members!
 		if [ "$_peer_auth_ok" = "1" ] && [ -n "$rsub" ] && [ ! -e /sys/class/net/r1lan_tun ]; then
 			if mesh_safe_install_peer_route "$rsub" "$nip" "$lan_dev" "$connected_cidrs"; then
 				_active_p198="${_active_p198} ${rsub}|${nip}"
 			fi
+		fi
+		if [ "$_peer_auth_ok" = "1" ] && [ -n "$_j_hr" ] && [ ! -e /sys/class/net/r1lan_tun ]; then
+			local _hip=""
+			for _hip in $(printf '%s' "$_j_hr" | tr ',' ' '); do
+				[ -n "$_hip" ] || continue
+				if _mesh_safe_install_host_route "$lan_dev" "$_hip" "$nip" "$lip" "$nmac"; then
+					_active_p198="${_active_p198} ${_hip}/32|${nip}"
+					_ctrl_marp_ips="${_ctrl_marp_ips} ${_hip}"
+				fi
+			done
 		fi
 		ap_m=$(parse_dump_peer_metrics "$wds_dump" "$nmac")
 		ap_s="${ap_m%|*}"
@@ -7150,6 +7524,7 @@ EOF_CH_L
 
 	# Expire ANY previously installed proto 198 peer route whose verified peer has disappeared or changed!
 	_mesh_expire_stale_peer_routes "$_active_p198"
+	_mesh_sync_ctrl_marp "$lan_dev" "$_ctrl_marp_ips"
 
 	if [ -f "$tmp_nodes" ]; then
 		while IFS='|' read -r nip nmac rhost rmodel rmbssid rubssid rusig; do
@@ -7196,21 +7571,210 @@ EOF_CH_L
 }
 
 _mesh_peer_auth_sig() {
-	local _k="$1" _s="$2" _role="$3" _ip="$4" _mac="$5" _sub="$6" _csubs="$7" _ts="$8" _nonce="${9:-}"
+	local _k="$1" _s="$2" _role="$3" _ip="$4" _mac="$5" _sub="$6" _csubs="$7" _ts="$8" _nonce="${9:-}" _hr="${10:-}" _base=""
 	[ -n "$_k" ] && [ "$_k" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] && [ "${#_k}" -ge 8 ] || return 0
-	if [ -n "$_nonce" ]; then
-		if command -v sha256sum >/dev/null 2>&1; then
-			printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_k" "$_s" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce" | sha256sum 2>/dev/null | awk '{print $1}'
-		else
-			printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_k" "$_s" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce" | md5sum 2>/dev/null | awk '{print $1}'
+	_base="ddmesh-v2|${_k}|${_s}|${_role}|${_ip}|${_mac}|${_sub}|${_csubs}|${_ts}"
+	[ -n "$_nonce" ] && _base="${_base}|${_nonce}"
+	[ -n "$_hr" ] && _base="${_base}|hr:${_hr}"
+	if command -v sha256sum >/dev/null 2>&1; then
+		printf '%s' "$_base" | sha256sum 2>/dev/null | awk '{print $1}'
+	else
+		printf '%s' "$_base" | md5sum 2>/dev/null | awk '{print $1}'
+	fi
+}
+
+_mesh_sync_node_upstream_hosts() {
+	local _role="$1" _up_gw="${2:-}" _lip="${3:-}" _lan_ip="${4:-}" _lan_dev="${5:-}"
+	NODE_HOST_ROUTES=""
+	NODE_HOST_ROUTE_KEEP=""
+	command -v ip >/dev/null 2>&1 || return 0
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
+	[ -n "$_lan_dev" ] || _lan_dev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+	local _pa_mark="/tmp/doanduy_mesh_node_proxy_arp" _sn_mark="/tmp/doanduy_mesh_snat_state"
+	if [ "$_role" != "node" ] || [ -e /sys/class/net/r1lan_tun ] || [ -z "$_up_gw" ] || [ -z "$_lan_ip" ] || [ "$_lan_ip" = "$_up_gw" ]; then
+		if [ -f "$_pa_mark" ]; then
+			local _old_gw
+			_old_gw=$(cat "$_pa_mark" 2>/dev/null || true)
+			[ -n "$_old_gw" ] && ip neigh del proxy "$_old_gw" dev "$_lan_dev" 2>/dev/null || true
+			sysctl -w "net.ipv4.conf.${_lan_dev}.proxy_arp=0" "net.ipv4.conf.${_lan_dev}.arp_accept=0" >/dev/null 2>&1 || true
+			rm -f "$_pa_mark" 2>/dev/null || true
 		fi
+		if command -v nft >/dev/null 2>&1; then
+			local _h
+			for _h in $(nft -a list chain inet fw4 srcnat 2>/dev/null | awk '/dd_mesh_cam_snat/{for(i=1;i<=NF;i++) if($i=="handle"){print $(i+1)}}'); do
+				nft delete rule inet fw4 srcnat handle "$_h" 2>/dev/null || true
+			done
+		fi
+		rm -f "$_sn_mark" 2>/dev/null || true
 		return 0
 	fi
-	if command -v sha256sum >/dev/null 2>&1; then
-		printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s' "$_k" "$_s" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" | sha256sum 2>/dev/null | awk '{print $1}'
-	else
-		printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s' "$_k" "$_s" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" | md5sum 2>/dev/null | awk '{print $1}'
+
+	printf '%s' "$_up_gw" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 0
+	local _up_pfx="${_up_gw%.*}" _up_dev="" _amacs="" _wif="" _wifs="" _hlist="" _nip=""
+	_up_dev=$(ip -4 route get "$_up_gw" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+	[ -n "$_up_dev" ] || _up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+
+	sysctl -w "net.ipv4.conf.${_lan_dev}.proxy_arp=1" "net.ipv4.conf.${_lan_dev}.arp_accept=1" "net.ipv4.conf.${_lan_dev}.rp_filter=0" >/dev/null 2>&1 || true
+	ip neigh replace proxy "$_up_gw" dev "$_lan_dev" 2>/dev/null || true
+	printf '%s\n' "$_up_gw" > "$_pa_mark" 2>/dev/null || true
+
+	if command -v iw >/dev/null 2>&1; then
+		for _wif in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
+			[ "$_wif" = "$_up_dev" ] && continue
+			_amacs="${_amacs} $(iw dev "$_wif" station dump 2>/dev/null | awk '/^Station /{print tolower($2)}' | tr '\n' ' ')"
+		done
 	fi
+	if command -v brctl >/dev/null 2>&1; then
+		_amacs="${_amacs} $(brctl showmacs "$_lan_dev" 2>/dev/null | awk 'NR>1 && $3=="no" && $4+0 < 180 {print tolower($2)}' | tr '\n' ' ')"
+	fi
+	_amacs=$(printf '%s' "$_amacs" | tr '\n\r\t' '   ')
+	local _lmacs=" " _lan_pfx="${_lan_ip%.*}"
+	[ -f /tmp/dhcp.leases ] && _lmacs="${_lmacs}$(awk '{print tolower($2)}' /tmp/dhcp.leases 2>/dev/null | tr '\n' ' ') "
+
+	_hlist=$(ip -4 neigh show dev "$_lan_dev" 2>/dev/null | awk -v pfx="$_up_pfx" -v lpfx="$_lan_pfx" -v gw="$_up_gw" -v lip="$_lip" -v lanip="$_lan_ip" -v am=" $_amacs " -v lm="$_lmacs" '
+		{
+			ip = $1; mac = ""; st = toupper($NF)
+			for (i = 1; i <= NF; i++) if ($i == "lladdr" && (i+1) <= NF) { mac = tolower($(i+1)); break }
+			if (mac == "" || !(st == "REACHABLE" || st == "DELAY" || st == "PROBE" || st == "STALE")) next
+			if (index(ip, lpfx ".") == 1 && (st == "REACHABLE" || st == "DELAY" || st == "PROBE")) { lm = lm " " mac " "; next }
+			if (index(ip, pfx ".") != 1 || ip == gw || ip == lip || ip == lanip) next
+			split(ip, o, ".")
+			if (o[4]+0 < 1 || o[4]+0 > 254) next
+			rows[++n] = ip "|" mac
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				split(rows[i], r, "|")
+				ip = r[1]; mac = r[2]
+				if (index(lm, " " mac " ") > 0) continue
+				if (index(am, " " mac " ") > 0) seen[ip] = 1
+			}
+			for (ip in seen) print ip
+		}' | sort -u)
+
+	for _nip in $_hlist; do
+		ip route replace "${_nip}/32" dev "$_lan_dev" proto 198 2>/dev/null || continue
+		NODE_HOST_ROUTE_KEEP="${NODE_HOST_ROUTE_KEEP} ${_nip}/32|"
+		[ -z "$NODE_HOST_ROUTES" ] && NODE_HOST_ROUTES="$_nip" || NODE_HOST_ROUTES="${NODE_HOST_ROUTES},${_nip}"
+	done
+
+	if command -v nft >/dev/null 2>&1 && nft list chain inet fw4 srcnat >/dev/null 2>&1; then
+		local _want_sn="${_up_dev}|${_lan_dev}|${_up_gw}|${_lan_ip}|${NODE_HOST_ROUTES}"
+		local _cur_sn="" _has_rule=0 _h=""
+		[ -f "$_sn_mark" ] && _cur_sn=$(cat "$_sn_mark" 2>/dev/null || true)
+		nft list chain inet fw4 srcnat 2>/dev/null | grep -q 'dd_mesh_cam_snat' && _has_rule=1
+		if [ -z "$NODE_HOST_ROUTES" ] || [ -z "$_up_dev" ] || [ -z "$_lan_ip" ]; then
+			if [ "$_has_rule" = "1" ]; then
+				for _h in $(nft -a list chain inet fw4 srcnat 2>/dev/null | awk '/dd_mesh_cam_snat/{for(i=1;i<=NF;i++) if($i=="handle"){print $(i+1)}}'); do
+					nft delete rule inet fw4 srcnat handle "$_h" 2>/dev/null || true
+				done
+			fi
+			rm -f "$_sn_mark" 2>/dev/null || true
+		elif [ "$_cur_sn" != "$_want_sn" ] || [ "$_has_rule" = "0" ]; then
+			for _h in $(nft -a list chain inet fw4 srcnat 2>/dev/null | awk '/dd_mesh_cam_snat/{for(i=1;i<=NF;i++) if($i=="handle"){print $(i+1)}}'); do
+				nft delete rule inet fw4 srcnat handle "$_h" 2>/dev/null || true
+			done
+			nft insert rule inet fw4 srcnat iifname "$_up_dev" oifname "$_lan_dev" ip saddr "${_up_pfx}.0/24" ip saddr != "$_up_gw" ip daddr { $NODE_HOST_ROUTES } counter snat to "$_lan_ip" comment "dd_mesh_cam_snat" 2>/dev/null && \
+				printf '%s\n' "$_want_sn" > "$_sn_mark" 2>/dev/null || true
+		fi
+	fi
+}
+
+_mesh_safe_install_host_route() {
+	local _ldev="$1" _hip="$2" _gw="$3" _lip="$4" _nmac="${5:-}"
+	printf '%s' "$_hip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
+	local _pfx="${_lip%.*}" _oct="${_hip##*.}"
+	[ "${_hip%.*}" = "$_pfx" ] || return 1
+	[ "$_oct" -ge 1 ] 2>/dev/null && [ "$_oct" -le 254 ] 2>/dev/null || return 1
+	[ "$_hip" != "$_lip" ] && [ "$_hip" != "$_gw" ] || return 1
+	if ip -4 addr show dev "$_ldev" 2>/dev/null | awk '$1=="inet"{sub(/\/.*/,"",$2); print $2}' | grep -qxF "$_hip"; then
+		return 1
+	fi
+	# Conflict guard: never hijack an IP actively REACHABLE/DELAY/PROBE directly on Controller br-lan under another MAC
+	local _nline="" _nst="" _lmac=""
+	_nline=$(ip -4 neigh show to "$_hip" dev "$_ldev" 2>/dev/null | head -n 1 || true)
+	if [ -n "$_nline" ]; then
+		_nst=$(printf '%s' "$_nline" | awk '{print toupper($NF)}')
+		_lmac=$(printf '%s' "$_nline" | awk '{for(i=1;i<=NF;i++) if($i=="lladdr"){print toupper($(i+1)); exit}}')
+		case "$_nst" in
+			REACHABLE|DELAY|PROBE)
+				[ -z "$_lmac" ] || [ "$_lmac" = "$_nmac" ] || return 1
+				;;
+		esac
+	fi
+	ip route replace "${_hip}/32" via "$_gw" dev "$_ldev" proto 198 2>/dev/null
+}
+
+_mesh_sync_ctrl_marp() {
+	local _ldev="${1:-br-lan}" _ips="$2" _mark="/tmp/doanduy_mesh_marp_state" _ip="" _h="" _norm=""
+	command -v ip >/dev/null 2>&1 || return 0
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
+	_norm=$(printf '%s\n' $_ips | awk 'NF' | sort -u | tr '\n' ' ')
+	_norm="${_norm% }"
+	if [ -z "$_norm" ]; then
+		for _ip in $(ip -4 neigh show proxy dev "$_ldev" 2>/dev/null | awk '{print $1}'); do
+			ip neigh del proxy "$_ip" dev "$_ldev" 2>/dev/null || true
+		done
+		for _ri in 1 2 3 4 5 6 7 8; do ip rule del pref 197 2>/dev/null || break; done
+		for _ri in 1 2 3 4 5 6 7 8; do ip rule del pref 198 2>/dev/null || break; done
+		ip route flush table 198 2>/dev/null || true
+		ip link del dd_marp0 2>/dev/null || true
+		if command -v nft >/dev/null 2>&1; then
+			for _h in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '/dd_mesh_marp/{for(i=1;i<=NF;i++) if($i=="handle"){print $(i+1)}}'); do
+				nft delete rule inet fw4 forward handle "$_h" 2>/dev/null || true
+			done
+		fi
+		rm -f "$_mark" 2>/dev/null || true
+		return 0
+	fi
+
+	if [ ! -d /sys/class/net/dd_marp0 ] || [ ! -d /sys/class/net/dd_marp1 ]; then
+		command -v modprobe >/dev/null 2>&1 && modprobe veth 2>/dev/null || true
+		ip link del dd_marp0 2>/dev/null || true
+		ip link add dd_marp0 type veth peer name dd_marp1 2>/dev/null || return 0
+	fi
+	ip link set dd_marp0 up 2>/dev/null || true
+	ip link set dd_marp1 up 2>/dev/null || true
+	ip addr show dev dd_marp0 2>/dev/null | grep -q '169\.254\.198\.1/30' || ip addr replace 169.254.198.1/30 dev dd_marp0 2>/dev/null || true
+	ip addr show dev dd_marp1 2>/dev/null | grep -q '169\.254\.198\.2/30' || ip addr replace 169.254.198.2/30 dev dd_marp1 2>/dev/null || true
+	sysctl -w net.ipv4.conf.dd_marp0.forwarding=1 net.ipv4.conf.dd_marp1.forwarding=1 net.ipv4.conf.dd_marp0.rp_filter=0 net.ipv4.conf.dd_marp1.rp_filter=0 >/dev/null 2>&1 || true
+	local _m1=""
+	_m1=$(cat /sys/class/net/dd_marp1/address 2>/dev/null || true)
+	[ -n "$_m1" ] && ip neigh replace 169.254.198.2 lladdr "$_m1" dev dd_marp0 nud permanent 2>/dev/null || true
+
+	if command -v nft >/dev/null 2>&1 && nft list chain inet fw4 forward >/dev/null 2>&1; then
+		local _fwc=0
+		_fwc=$(nft list chain inet fw4 forward 2>/dev/null | grep -c 'dd_mesh_marp' || true)
+		if [ "${_fwc:-0}" -lt 3 ]; then
+			for _h in $(nft -a list chain inet fw4 forward 2>/dev/null | awk '/dd_mesh_marp/{for(i=1;i<=NF;i++) if($i=="handle"){print $(i+1)}}'); do
+				nft delete rule inet fw4 forward handle "$_h" 2>/dev/null || true
+			done
+			nft insert rule inet fw4 forward oifname "dd_marp0" accept comment "dd_mesh_marp" 2>/dev/null || true
+			nft insert rule inet fw4 forward iifname "dd_marp0" accept comment "dd_mesh_marp" 2>/dev/null || true
+			nft insert rule inet fw4 forward iifname "dd_marp1" accept comment "dd_mesh_marp" 2>/dev/null || true
+		fi
+	fi
+
+	ip -4 rule show 2>/dev/null | grep -q '^197:.*iif dd_marp1 lookup main' || ip rule add pref 197 iif dd_marp1 lookup main 2>/dev/null || true
+	ip -4 rule show 2>/dev/null | grep -q "^198:.*iif ${_ldev} lookup 198" || {
+		for _ri in 1 2 3 4 5 6 7 8; do ip rule del pref 198 2>/dev/null || break; done
+		ip rule add pref 198 iif "$_ldev" lookup 198 2>/dev/null || true
+	}
+
+	local _cur_t198=" $(ip -4 route show table 198 proto 198 2>/dev/null | awk '{print $1}' | sed 's|/32$||' | tr '\n' ' ') "
+	local _cur_prx=" $(ip -4 neigh show proxy dev "$_ldev" 2>/dev/null | awk '{print $1}' | tr '\n' ' ') "
+	local _want_sp=" ${_norm} "
+	for _ip in $_norm; do
+		ip route replace "${_ip}/32" via 169.254.198.2 dev dd_marp0 proto 198 table 198 2>/dev/null || true
+		ip neigh replace proxy "$_ip" dev "$_ldev" 2>/dev/null || true
+	done
+	for _ip in $_cur_t198; do
+		case "$_want_sp" in *" $_ip "*) ;; *) ip route del "${_ip}/32" table 198 2>/dev/null || true ;; esac
+	done
+	for _ip in $_cur_prx; do
+		case "$_want_sp" in *" $_ip "*) ;; *) ip neigh del proxy "$_ip" dev "$_ldev" 2>/dev/null || true ;; esac
+	done
+	printf '%s\n' "$_norm" > "$_mark" 2>/dev/null || true
 }
 
 _mesh_extract_children_subs() {
@@ -7234,15 +7798,17 @@ _mesh_extract_children_subs() {
 }
 
 _mesh_expire_stale_peer_routes() {
-	local _keep=" $1 " _line="" _dst="" _gw=""
+	local _keep=" $1 " _line="" _dst="" _dst_k="" _gw=""
 	command -v ip >/dev/null 2>&1 || return 0
 	ip -4 route show proto 198 2>/dev/null | while IFS= read -r _line; do
 		[ -n "$_line" ] || continue
 		_dst=$(printf '%s\n' "$_line" | awk '{print $1}')
 		_gw=$(printf '%s\n' "$_line" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
 		[ -n "$_dst" ] || continue
+		_dst_k="$_dst"
+		case "$_dst_k" in */*) ;; *) _dst_k="${_dst_k}/32" ;; esac
 		case "$_keep" in
-			*" ${_dst}|${_gw} "*) ;;
+			*" ${_dst}|${_gw} "*|*" ${_dst_k}|${_gw} "*) ;;
 			*)
 				if [ -n "$_gw" ]; then
 					ip -4 route del "$_dst" via "$_gw" proto 198 2>/dev/null || ip -4 route del "$_dst" proto 198 2>/dev/null || true
@@ -7295,17 +7861,22 @@ refresh_status_cache() {
 		has_dir=true
 	fi
 
-	[ "$role" = "node" ] && children_js=$(collect_relay_children_json)
+	local _rsc_ldev=""
+	_rsc_ldev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+	[ -n "$_rsc_ldev" ] || _rsc_ldev="br-lan"
+	_mesh_sync_node_upstream_hosts "$role" "$up_gw" "$lip" "$lan_ip" "$_rsc_ldev"
+
+	[ "$role" = "node" ] && children_js=$(collect_relay_children_json "$NODE_HOST_ROUTE_KEEP")
 	[ -n "$children_js" ] || children_js="[]"
 
-	local _ni_ts="" _ni_csubs="" _ni_auth="" _ni_tmp=""
+	local _ni_ts="" _ni_csubs="" _ni_hroutes="$NODE_HOST_ROUTES" _ni_auth="" _ni_tmp=""
 	_ni_ts=$(date +%s 2>/dev/null || echo 0)
 	_ni_csubs=$(_mesh_extract_children_subs "{\"children\":${children_js}}")
-	_ni_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$role" "$lip" "$lmac" "$lan_sub" "$_ni_csubs" "$_ni_ts")
+	_ni_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$role" "$lip" "$lmac" "$lan_sub" "$_ni_csubs" "$_ni_ts" "" "$_ni_hroutes")
 	_ni_tmp=$(mktemp /tmp/mesh_node_info.XXXXXX 2>/dev/null || true)
 	if [ -n "$_ni_tmp" ] && [ ! -L "$_ni_tmp" ] && [ -f "$_ni_tmp" ] && [ ! -L /tmp/mesh_node_info.json ]; then
 		cat <<EOF > "$_ni_tmp"
-{"role":"$(json_esc "$role")","hostname":"$(json_esc "$lname")","model":"$(json_esc "$bmodel")","ip":"$(json_esc "$lip")","lan_subnet":"$(json_esc "$lan_sub")","mac":"$(json_esc "$lmac")","mesh_bssid":"$(json_esc "$mbssid")","uplink_bssid":"$(json_esc "$ubssid")","uplink_signal":"$(json_esc "$usig_lbl")","ts":${_ni_ts:-0},"mesh_auth":"$(json_esc "$_ni_auth")","children":$children_js}
+{"role":"$(json_esc "$role")","hostname":"$(json_esc "$lname")","model":"$(json_esc "$bmodel")","ip":"$(json_esc "$lip")","lan_subnet":"$(json_esc "$lan_sub")","host_routes":"$(json_esc "$_ni_hroutes")","mac":"$(json_esc "$lmac")","mesh_bssid":"$(json_esc "$mbssid")","uplink_bssid":"$(json_esc "$ubssid")","uplink_signal":"$(json_esc "$usig_lbl")","ts":${_ni_ts:-0},"mesh_auth":"$(json_esc "$_ni_auth")","children":$children_js}
 EOF
 		chmod 644 "$_ni_tmp" 2>/dev/null || true
 		mv -f "$_ni_tmp" /tmp/mesh_node_info.json 2>/dev/null || rm -f "$_ni_tmp" 2>/dev/null || true
@@ -7429,7 +8000,8 @@ EOF
 enter_auto_idle() {
 	local reason="$1"
 	touch "$IDLE_FLAG_FILE"
-	rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$HAD_PEER_FILE" "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching
+	rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$HAD_PEER_FILE" "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}"
+	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	restore_default_standalone "idle"
 	log_mesh "$reason"
 	refresh_status_cache
@@ -7537,7 +8109,18 @@ reconcile_once() {
 		ctrl_auth_pcnt=$(jsonfilter -i "$CACHE_FILE" -e '@.authorized_peer_count' 2>/dev/null || echo 0)
 		if [ "${ctrl_auth_pcnt:-0}" -gt 0 ] 2>/dev/null; then
 			touch "$HAD_PEER_FILE"
-			rm -f "$PAIR_UNTIL_FILE"
+			if [ -f /tmp/doanduy_mesh_wps_searching ]; then
+				local _wbase_r=0
+				_wbase_r=$(tr -cd '0-9' < /tmp/doanduy_mesh_wps_searching 2>/dev/null || echo 0)
+				_wbase_r="${_wbase_r:-0}"
+				if [ "${ctrl_auth_pcnt:-0}" -gt "$_wbase_r" ] || [ "$(get_pairing_remaining)" -le 0 ] 2>/dev/null; then
+					rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
+					command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
+				fi
+			else
+				rm -f "$PAIR_UNTIL_FILE"
+				command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
+			fi
 			# Only persist wireless pairing_history=paired when a REAL authorized wireless backhaul station is associated!
 			if [ "$(count_live_backhaul_stas)" -gt 0 ] && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" != "paired" ]; then
 				local _ph_ops=""
@@ -7559,6 +8142,7 @@ reconcile_once() {
 				enter_auto_idle "Hết 10 phút không có Router Phụ kết nối -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
 			fi
 		fi
+		command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
 		return 0
 	fi
 
@@ -7569,6 +8153,7 @@ reconcile_once() {
 		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
 			rm -f "$CTRL_LOST_TS_FILE"
 			is_epoch_current "$my_epoch" || return 0
+			command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
 			refresh_status_cache
 			return 0
 		fi
@@ -7578,6 +8163,7 @@ reconcile_once() {
 		c_elapsed=$((now_s - c_first))
 		if [ "$c_elapsed" -lt 90 ] || [ "$CFG_MODE" = "controller" ]; then
 			is_epoch_current "$my_epoch" || return 0
+			command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
 			refresh_status_cache
 			return 0
 		fi
@@ -7590,6 +8176,7 @@ reconcile_once() {
 			return 0
 		fi
 		is_epoch_current "$my_epoch" || return 0
+		command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
 		refresh_status_cache
 		return 0
 	fi
@@ -7660,6 +8247,24 @@ reconcile_once() {
 			fi
 			_MESH_WOPS_FILE=""
 			disable_mesh_sta_powersave
+			if [ "$(_mesh_uci_get_committed dhcp lan.dhcpv4 2>/dev/null || true)" = "disabled" ] || _is_uci_bool_true "$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || true)"; then
+				_heal_l3_dhcp_locked() {
+					local _hdo="" _hrc=0
+					_record_pre_mesh_dhcp_snapshot || return 1
+					_hdo=$(mktemp /tmp/dd_mesh_hdhcp.XXXXXX 2>/dev/null || true)
+					[ -n "$_hdo" ] && [ -f "$_hdo" ] || return 1
+					printf 'set lan.ignore=0\nset lan.dhcpv4=server\nset lan.leasetime=2h\n' > "$_hdo"
+					_mesh_uci_apply_isolated dhcp "$_hdo" || _hrc=$?
+					rm -f "$_hdo" 2>/dev/null || true
+					[ "$_hrc" -eq 0 ] || return "$_hrc"
+					if [ -x /etc/init.d/dnsmasq ]; then
+						/etc/init.d/dnsmasq enable </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+						/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+					fi
+					return 0
+				}
+				with_dnsmasq_lock _heal_l3_dhcp_locked || true
+			fi
 			ensure_mesh_udp_relay "$up_gw" "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
 			touch "$HAD_PEER_FILE"
 			if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
@@ -7684,15 +8289,23 @@ reconcile_once() {
 				restore_default_standalone "auto"
 				start_pairing_window "$PAIR_WINDOW_SEC"
 				log_mesh "Mất kết nối Mesh quá 60s -> Khôi phục IP mặc định 192.168.1.1 và mở lại cửa sổ dò 10 phút!"
-			elif [ "$elapsed" -ge 20 ] && [ ! -f "$NUDGE_DONE_FILE" ]; then
+			elif [ "$elapsed" -ge 5 ] && [ ! -f "$NUDGE_DONE_FILE" ]; then
 				touch "$NUDGE_DONE_FILE"
 				ifup mesh_uplink >/dev/null 2>&1 || true
 				uinfo=$(get_local_uplink_info)
 				ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
-				[ -n "$ubssid" ] && probe_tier2_gateway >/dev/null 2>&1 || true
+				if [ -n "$ubssid" ]; then
+					probe_tier2_gateway >/dev/null 2>&1 || true
+				elif [ -z "$wired_up_dev" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding; then
+					if scan_for_master_mesh; then
+						apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || true
+						rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE"
+					fi
+				fi
 				log_mesh "Tạm gián đoạn Uplink (${elapsed}s) -> Thử làm mới kết nối mesh_uplink..."
 			fi
 		fi
+		command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "node" || true
 		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
 		return 0
@@ -7739,6 +8352,10 @@ reconcile_once() {
 		log_mesh "Phát hiện sóng tối ưu ($FOUND_MESH_SSID tầng $FOUND_MESH_TIER kênh $FOUND_MESH_CHAN trên ${FOUND_MESH_RADIO:-auto} BSSID $FOUND_MESH_BSSID) -> Tự động ghép làm Router Phụ!"
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
+	elif { [ "$CFG_MODE" = "node" ] || ! has_local_modem_hw; } && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding && scan_for_master_mesh; then
+		is_epoch_current "$my_epoch" || return 0
+		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
+		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
 	else
 		is_epoch_current "$my_epoch" || return 0
 		if [ "$(get_pairing_remaining)" -le 0 ] 2>/dev/null; then
@@ -7766,24 +8383,33 @@ handle_pair_cmd() {
 		refresh_status_cache
 		return 1
 	fi
-	local prev_role _pops=""
+	local prev_role _pops="" _cur_auth=0
 	ensure_mesh_uci
 	prev_role=$(get_active_role)
 	_pops=$(mktemp /tmp/dd_mesh_pair.XXXXXX 2>/dev/null || true)
 	[ -n "$_pops" ] && [ -f "$_pops" ] || return 1
-	printf 'set mesh.enabled=1\nset mesh.mode=auto\n' > "$_pops"
+	if [ "$prev_role" = "node" ] && [ -f "$HAD_PEER_FILE" ] && [ ! -f "$LOST_TS_FILE" ]; then
+		printf 'set mesh.enabled=1\n' > "$_pops"
+	else
+		printf 'set mesh.enabled=1\nset mesh.mode=auto\n' > "$_pops"
+	fi
 	if ! _mesh_uci_apply_isolated "$MESH_UCI" "$_pops"; then
 		rm -f "$_pops" 2>/dev/null || true
 		return 1
 	fi
 	rm -f "$_pops" 2>/dev/null || true
+	if [ "$prev_role" = "controller" ] || [ "$prev_role" = "node" ] || [ -n "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null)" ]; then
+		[ -s "${CACHE_FILE:-}" ] && command -v jsonfilter >/dev/null 2>&1 && _cur_auth=$(jsonfilter -i "$CACHE_FILE" -e '@.authorized_peer_count' 2>/dev/null | tr -cd '0-9')
+		echo "${_cur_auth:-0}" > /tmp/doanduy_mesh_wps_searching 2>/dev/null || true
+	fi
 	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
 	start_pairing_window "$PAIR_WINDOW_SEC"
+	command -v _mesh_open_join_window >/dev/null 2>&1 && _mesh_open_join_window "${JOIN_WINDOW_SEC:-180}" || true
 	if [ "$prev_role" != "controller" ] && [ "$prev_role" != "node" ]; then
 		rm -f "$HAD_PEER_FILE"
 		write_instant_status_cache
 	fi
-	log_mesh "Bật Auto-Mesh (cửa sổ dò 10 phút) -> Phát sóng công suất tối đa & tự động ghép nối!"
+	log_mesh "Bật Auto-Mesh (giữ Mesh hiện tại & mở cửa sổ ghép thêm Node)!"
 	reconcile_once
 }
 
@@ -7805,7 +8431,9 @@ handle_controller_cmd() {
 	rm -f "$_cops" 2>/dev/null || true
 	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts
 	start_pairing_window "$PAIR_WINDOW_SEC"
+	command -v _mesh_open_join_window >/dev/null 2>&1 && _mesh_open_join_window "${JOIN_WINDOW_SEC:-180}" || true
 	apply_controller_role || _rc=$?
+	command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
 	refresh_status_cache
 	return "$_rc"
 }
@@ -7819,9 +8447,9 @@ handle_node_cmd() {
 	local nip="${1:-}" _nops="" _rc=0 _applied_ip="" _wt=0 _exp_uip=""
 	if [ -n "$nip" ]; then
 		case "$nip" in
-			192.168.1.[1-9][0-9]) ;;
+			192.168.[0-9]*.[1-9][0-9]) ;;
 			*)
-				log_mesh "⚠️ IP Router Phụ yêu cầu không hợp lệ ($nip) — yêu cầu 192.168.1.10..99!"
+				log_mesh "⚠️ IP Router Phụ yêu cầu không hợp lệ ($nip) — yêu cầu 192.168.x.10..99!"
 				return 1
 				;;
 		esac
@@ -7837,13 +8465,29 @@ handle_node_cmd() {
 		return 1
 	fi
 	rm -f "$_nops" 2>/dev/null || true
-	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
+	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_ddscan_ts
 	if probe_wired_mesh_upstream; then
 		apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER" || _rc=$?
 	elif [ "${WIRED_MESH_TRANSIENT_TIMEOUT:-0}" = "1" ]; then
 		log_mesh "⚠️ Hết thời gian chờ HTTP metadata tạm thời từ peer có dây nhưng $WIRED_MESH_DEV -> $WIRED_MESH_GW vẫn thông — bảo toàn mesh_uplink!"
 		_rc=0
 	elif scan_for_master_mesh; then
+		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || _rc=$?
+		if [ "$_rc" -eq 0 ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1; then
+			local _w_sta=0 _sta_ok=0
+			while [ "$_w_sta" -lt 5 ]; do
+				if _mesh_sta_is_associated "$FOUND_MESH_BSSID" "$FOUND_MESH_SSID"; then
+					_sta_ok=1
+					break
+				fi
+				_w_sta=$((_w_sta + 1))
+				[ "$_w_sta" -lt 5 ] && sleep 1
+			done
+			if [ "$_sta_ok" -eq 0 ] && _mesh_try_join_onboarding && scan_for_master_mesh; then
+				apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || _rc=$?
+			fi
+		fi
+	elif command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding && scan_for_master_mesh; then
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || _rc=$?
 	else
 		local _cur_mu_dev="" _cur_mu_gw=""
@@ -7872,7 +8516,7 @@ handle_node_cmd() {
 			refresh_status_cache || true
 			return 2
 		fi
-		if printf '%s' "$_applied_ip" | grep -qE '^192\.168\.1\.([1-9][0-9])$' && [ "$_applied_ip" != "$(_mesh_uci_get_committed "$MESH_UCI" mesh.node_ip 2>/dev/null || true)" ]; then
+		if printf '%s' "$_applied_ip" | grep -qE '^192\.168\.[0-9]+\.([1-9][0-9])$' && [ "$_applied_ip" != "$(_mesh_uci_get_committed "$MESH_UCI" mesh.node_ip 2>/dev/null || true)" ]; then
 			_nops=$(mktemp /tmp/dd_mesh_nip.XXXXXX 2>/dev/null || true)
 			if [ -n "$_nops" ] && [ -f "$_nops" ]; then
 				printf 'set mesh.node_ip=%s\n' "$_applied_ip" > "$_nops"
@@ -7892,7 +8536,8 @@ handle_unmesh_cmd() {
 		return 1
 	fi
 	local _rc=0
-	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching
+	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}"
+	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	restore_default_standalone "disabled" || _rc=$?
 	refresh_status_cache || true
 	return "$_rc"

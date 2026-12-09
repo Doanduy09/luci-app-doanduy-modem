@@ -1,0 +1,31 @@
+#!/bin/sh
+# Timed onboarding credential endpoint active ONLY while user-initiated pairing/add-node window is open
+_until_f="/tmp/doanduy_mesh_join_until_epoch"
+_until=$(cat "$_until_f" 2>/dev/null | tr -cd '0-9')
+_now=$(date +%s 2>/dev/null || echo 0)
+_en=$(uci -q get doanduy_mesh.mesh.enabled 2>/dev/null || echo 0)
+
+if [ "$_en" != "1" ] || [ -z "$_until" ] || [ "$_now" -le 100000 ] 2>/dev/null || [ "$_now" -gt "$_until" ] 2>/dev/null; then
+	printf 'Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+	echo '{"ok":false,"error":"join_window_closed"}'
+	exit 0
+fi
+
+_ssid=$(uci -q get doanduy_mesh.mesh.ssid 2>/dev/null || echo "DOANDUY_MESH")
+_key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+_cid=$(uci -q get doanduy_mesh.mesh.cluster_id 2>/dev/null || true)
+_ctrl_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+[ -n "$_ctrl_ip" ] || _ctrl_ip="192.168.1.1"
+_role=$(jsonfilter -i /tmp/mesh_node_info.json -e '@.role' 2>/dev/null || echo "controller")
+
+if [ -z "$_key" ] || [ "$_key" = "DoanduyMesh@2026!Sec" ]; then
+	printf 'Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+	echo '{"ok":false,"error":"unconfigured_mesh_key"}'
+	exit 0
+fi
+
+_je() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+printf '{"ok":true,"ssid":"%s","key":"%s","cluster_id":"%s","controller_ip":"%s","role":"%s","ttl":%d}\n' \
+	"$(_je "$_ssid")" "$(_je "$_key")" "$(_je "$_cid")" "$(_je "$_ctrl_ip")" "$(_je "$_role")" "$((_until - _now))"

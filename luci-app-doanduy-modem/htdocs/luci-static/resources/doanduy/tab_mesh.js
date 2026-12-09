@@ -906,6 +906,7 @@ return baseclass.extend({
             var isEnabled   = (!!st.enabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
 
             r1TunnelBanner.style.display = isR1Tunnel ? 'block' : 'none';
+            btnOn.textContent  = (peers.length > 0 && isEnabled) ? '➕ Thêm Node' : 'Bật';
             btnOn.style.opacity  = isEnabled ? '1' : '0.88';
             btnOff.style.opacity = (!isEnabled) ? '0.6' : '1';
 
@@ -913,6 +914,10 @@ return baseclass.extend({
                 statusPill.textContent = '⏳ Đang áp dụng thay đổi Mesh...';
                 statusPill.style.background = '#e0f2fe';
                 statusPill.style.color = '#0369a1';
+            } else if (role === 'controller' && peers.length > 0 && isSearching) {
+                statusPill.textContent = '📡 Giữ ' + peers.length + ' phụ • Tìm thêm Node' + remTxt;
+                statusPill.style.background = '#dbeafe';
+                statusPill.style.color = '#1d4ed8';
             } else if (role === 'controller' && peers.length > 0) {
                 statusPill.textContent = '🟢 Đang kết nối ' + peers.length + ' Router Phụ';
                 statusPill.style.background = '#dcfce7';
