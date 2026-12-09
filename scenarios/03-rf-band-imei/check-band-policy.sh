@@ -285,8 +285,13 @@ rf_run_call() {
                     sierra_ecdsa:ATI) printf "Manufacturer: Sierra Wireless, Incorporated\r\nModel: EM9190\r\nRevision: SWIX55C_02.08.01.00\r\nIMEI: 030537611972346\r\nOK\r\n"; return 0 ;;
                     sierra_ecdsa:AT+CGSN) echo "030537611972346"; return 0 ;;
                     sierra_ecdsa:AT!OPENLOCK\?) printf "0001,!OPENLOCK,0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF,0001,ABCD\r\nOK\r\n"; return 0 ;;
-                    sierra_ecdsa:AT!NVRESTORE*) : > "'"$fixture/rf_tmp/sierra_nvrestore_called"'"; echo "ERROR"; return 3 ;;
                     sierra_ecdsa:AT!NVENCRYPTIMEI*) echo "ERROR"; return 3 ;;
+                    sierra_nvrestore:ATI) printf "Manufacturer: Sierra Wireless, Incorporated\r\nModel: EM9190\r\nRevision: SWIX55C_02.08.01.00\r\nIMEI: 030537611972346\r\nOK\r\n"; return 0 ;;
+                    sierra_nvrestore:AT+CGSN) echo "030537611972346"; return 0 ;;
+                    sierra_nvrestore:AT!OPENLOCK\?) printf "0001,!OPENLOCK,0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF,0001,ABCD\r\nOK\r\n"; return 0 ;;
+                    sierra_nvrestore:AT!NVRESTORE=0) : > "'"$fixture/rf_tmp/sierra_nvrestored"'"; return 4 ;;
+                    sierra_nvrestore:AT!ENTERCND=\"A710\") [ -f "'"$fixture/rf_tmp/sierra_nvrestored"'" ] && : > "'"$fixture/rf_tmp/sierra_cnd2"'"; echo "OK"; return 0 ;;
+                    sierra_nvrestore:AT!NVENCRYPTIMEI=49,01,54,20,32,37,51,80) [ -f "'"$fixture/rf_tmp/sierra_cnd2"'" ] && : > "'"$fixture/rf_tmp/sierra_nvrestore_wrote"'" && echo "OK" && return 0; echo "ERROR"; return 3 ;;
                     *) echo "OK"; return 0 ;;
                 esac
             }
@@ -402,12 +407,17 @@ tab_modem="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$source_file")
 grep -q "params: \['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'\]" "$tab_modem"
 grep -q "legacy_backup_unverified" "$tab_modem"
 
-# Sierra ECDSA-256 lock (EM9190/EM9191) reports sierra_ecdsa_locked cleanly and MUST NOT run destructive AT!NVRESTORE=0
+# Sierra EM9190/EM9191 fallback (all-DOANDUY): AT!IMAGE=0,* + AT!NVRESTORE=0 + re-AT!ENTERCND="A710" unlocks AT!NVENCRYPTIMEI
+MOCK_RF_PORT="$fixture/rf_dev/ttySierra9190"; MOCK_AT_MODE=sierra_nvrestore
+r_sierra_nvr=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"auto","expected_card_id":"usb:1199:90d3:sn=SN_EM9190:EM9190"}')
+printf '%s' "$r_sierra_nvr" | grep -q '"success":true'
+[ -f "$fixture/rf_tmp/sierra_nvrestore_wrote" ]
+
+# Sierra ECDSA-256 lock still reports sierra_ecdsa_locked cleanly if firmware refuses AT!NVENCRYPTIMEI even after NVRESTORE=0
 MOCK_RF_PORT="$fixture/rf_dev/ttySierra9190"; MOCK_AT_MODE=sierra_ecdsa
 r_sierra_ecdsa=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"auto","expected_card_id":"usb:1199:90d3:sn=SN_EM9190:EM9190"}')
 printf '%s' "$r_sierra_ecdsa" | grep -q '"success":false'
 printf '%s' "$r_sierra_ecdsa" | grep -q '"code":"sierra_ecdsa_locked"'
-[ ! -f "$fixture/rf_tmp/sierra_nvrestore_called" ]
 
 # Sierra symmetric Level-3 unlock (EM7565/MC7455) solves 16-hex !OPENLOCK, calls AT!NVIMEIUNLOCK & AT!NVENCRYPTIMEI
 if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then

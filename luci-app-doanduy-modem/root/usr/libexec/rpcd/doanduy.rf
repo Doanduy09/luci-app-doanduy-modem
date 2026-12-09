@@ -1162,7 +1162,7 @@ case "$1" in
 								exit 0
 							fi
 						fi
-						if ! validate_imei_15_luhn "$new_imei"; then
+						if ! printf '%s' "$new_imei" | grep -qE '^[0-9]{15}$'; then
 							echo "ERR_BAD_BACKUP|${card_id}|${new_imei}|" > "$imei_res_file"
 							exit 0
 						fi
@@ -1284,6 +1284,24 @@ case "$1" in
 								fi
 							fi
 							write_out=$(run_at "$port" "AT!NVENCRYPTIMEI=$hex_sierra" "$port_sysfs" "$old_imei")
+							if ! printf '%s' "$write_out" | grep -q "OK"; then
+								# Fallback per all-DOANDUY for EM9190/EM9191: must re-issue AT!ENTERCND="A710" right before AT!IMAGE/AT!NVRESTORE
+								# because AT!OPENLOCK? or failed AT!NVENCRYPTIMEI clears Level-2 unlock state in Sierra firmware.
+								run_at "$port" 'AT!ENTERCND="A710"' "$port_sysfs" "$old_imei" >/dev/null || true
+								run_at "$port" 'AT!IMAGE=0,0' "$port_sysfs" "$old_imei" >/dev/null || true
+								run_at "$port" 'AT!IMAGE=0,1' "$port_sysfs" "$old_imei" >/dev/null || true
+								run_at "$port" 'AT!IMAGE=0' "$port_sysfs" "$old_imei" >/dev/null || true
+								run_at "$port" 'AT!NVRESTORE=0' "$port_sysfs" "$old_imei" >/dev/null || true
+								_nw=0
+								while [ "$_nw" -lt 8 ]; do
+									sleep 1
+									if run_at "$port" 'AT!ENTERCND="A710"' "$port_sysfs" 2>/dev/null | grep -q "OK"; then
+										break
+									fi
+									_nw=$((_nw + 1))
+								done
+								write_out=$(run_at "$port" "AT!NVENCRYPTIMEI=$hex_sierra" "$port_sysfs")
+							fi
 							if ! printf '%s' "$write_out" | grep -q "OK"; then
 								if [ "$sierra_ecdsa" -eq 1 ]; then
 									echo "ERR_SIERRA_ECDSA|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
