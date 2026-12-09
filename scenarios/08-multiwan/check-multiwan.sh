@@ -490,6 +490,12 @@ printf 'wwan0\n' > "$RUN_DIR/pw_bind_dev"
 hyb=$(emit_hybrid_split_expr)
 printf '%s\n' "$hyb" | grep -q 'pick_hybrid_direct'
 printf '%s\n' "$hyb" | grep -q 'pick_hybrid_pw'
+# Verify Direct (non-PassWall) slots outnumber PassWall slots even if weights start equal
+printf '1|duydoan_5g|wwan0|0x01000000|0|3|50\n2|wan|eth0|0x02000000|0|1|20\n' > "$RUN_DIR/bal_list"
+hyb_bias=$(emit_hybrid_split_expr)
+_dir_c=$(printf '%s\n' "$hyb_bias" | grep -o 'pick_hybrid_direct' | wc -l | tr -d ' ')
+_pw_c=$(printf '%s\n' "$hyb_bias" | grep -o 'pick_hybrid_pw' | wc -l | tr -d ' ')
+[ "${_dir_c:-0}" -gt "${_pw_c:-0}" ]
 rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/pw_bind_dev"
 
 if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then

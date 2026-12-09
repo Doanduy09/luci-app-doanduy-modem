@@ -5123,10 +5123,15 @@ emit_hybrid_split_expr() {
         fi
     done < "$RUN_DIR/bal_list"
     [ "$dir_wt" -gt 0 ] && [ "$pw_wt" -gt 0 ] || return 0
+    # Prioritize non-PassWall direct WANs over proxy-tunnel WANs so new connections stay low-latency
+    local _min_dir=$((pw_wt * 3))
+    [ "$dir_wt" -lt "$_min_dir" ] && dir_wt="$_min_dir"
     while [ $((dir_wt + pw_wt)) -gt 16 ]; do
         dir_wt=$(( (dir_wt + 1) / 2 ))
         pw_wt=$(( (pw_wt + 1) / 2 ))
     done
+    [ "$pw_wt" -lt 1 ] && pw_wt=1
+    [ "$dir_wt" -lt 3 ] && dir_wt=3
     h_c=0
     while [ "$h_c" -lt "$dir_wt" ]; do
         [ -n "$h_vmap" ] && h_vmap="${h_vmap}, "
