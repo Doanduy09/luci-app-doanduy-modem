@@ -630,15 +630,6 @@ check_internet_status() {
         [ -r "$_lsf" ] && grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _had_v4=1
         [ -r "$_lsf" ] && grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _had_v6=1
         if [ "$v4_ok" -gt 0 ]; then
-            if [ "$pdp_req" != "IP" ]; then
-                if [ -n "$v6_addr" ] && [ "$v6_ok" -eq 0 ] && [ "$v6_cap" -eq 0 ]; then
-                    record_probe_state "ipv6_offline_ipv4_ok" "$iface" "$dev"
-                    return 1
-                elif [ -z "$v6_addr" ] && [ "$_had_v6" -eq 1 ]; then
-                    record_probe_state "ipv6_lost_ipv4_ok" "$iface" "$dev"
-                    return 1
-                fi
-            fi
             if [ "$v4_ok" -eq 2 ]; then record_probe_state "online_ipv4" "$iface" "$dev"; return 0; fi
             record_probe_state "reachable_ipv4_http_unverified" "$iface" "$dev"; return 0
         fi

@@ -6709,7 +6709,7 @@ daemon_init_step() {
     fi
     SETUP_PHASE="discovering_wans"
     init_self_id
-    [ -x /usr/lib/doanduy_passwall_sync.sh ] && [ -r /etc/config/doanduy_pw_mode ] && /bin/sh /usr/lib/doanduy_passwall_sync.sh flags >/dev/null 2>&1 || true
+    [ -r /usr/lib/doanduy_passwall_sync.sh ] && /bin/sh /usr/lib/doanduy_passwall_sync.sh flags >/dev/null 2>&1 || true
     prepare_mwan_system_state
     wake_idle_wan_ifaces
     auto_attach_orphan_uplinks
@@ -7138,13 +7138,13 @@ EOF_TK
         write_status_json
     fi
     apply_mwan_rps_tuning "reconcile"
-    if [ -r /etc/config/doanduy_pw_mode ] && [ -x /usr/lib/doanduy_passwall_sync.sh ] && [ $((now - ${LAST_PW_SELF_HEAL_TS:-0})) -ge 15 ]; then
+    if [ -r /usr/lib/doanduy_passwall_sync.sh ] && [ $((now - ${LAST_PW_SELF_HEAL_TS:-0})) -ge 15 ]; then
         local _exp_bm="" _pw_up=0 _need_heal=0
         [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
         [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
         [ "$(uci -q get nikki.config.enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
         [ "$_pw_up" = "0" ] && pgrep -f "homeproxy|sing-box.*homeproxy" >/dev/null 2>&1 && _pw_up=1
-        if [ "$_pw_up" = "1" ]; then
+        if [ "$_pw_up" = "1" ] && [ -r /etc/config/doanduy_pw_mode ]; then
             _exp_bm=$(sed -n 's/^PW_BIND_MODE=//p' /etc/config/doanduy_pw_mode 2>/dev/null | head -n 1 | tr -cd 'a-z')
             case "$_exp_bm" in
                 hybrid)   [ ! -f "${RUN_DIR}/pw_hybrid.flag" ] && _need_heal=1 ;;
@@ -7154,6 +7154,17 @@ EOF_TK
             if [ "$_need_heal" = "1" ]; then
                 LAST_PW_SELF_HEAL_TS="$now"
                 if /bin/sh /usr/lib/doanduy_passwall_sync.sh flags_nowait >/dev/null 2>&1; then
+                    FORCE_TOPO_WAKE=1
+                fi
+            fi
+        elif [ "$_pw_up" = "0" ]; then
+            if [ -f "${RUN_DIR}/pw_hybrid.flag" ] || [ -f "${RUN_DIR}/pw_multiwan.flag" ] || \
+               [ -r "${RUN_DIR}/pw_bind_dev" ] || [ -r "${RUN_DIR}/pw_probe_target" ] || \
+               [ -f /etc/config/doanduy_pw_snapshot ]; then
+                LAST_PW_SELF_HEAL_TS="$now"
+                if /bin/sh /usr/lib/doanduy_passwall_sync.sh off_nowait >/dev/null 2>&1; then
+                    rm -f "${RUN_DIR}/pw_socks_ms" "${RUN_DIR}/last_pw_socks_probe" 2>/dev/null || true
+                    echo "1" > "$RUN_DIR/need_full_rebuild"
                     FORCE_TOPO_WAKE=1
                 fi
             fi

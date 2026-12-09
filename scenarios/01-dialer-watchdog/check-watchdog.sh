@@ -14,12 +14,12 @@ jsonfilter() { case "$2" in '@.up') echo true ;; '@.l3_device') echo wwan0 ;; es
 logger() { :; }
 ip() {
     case "$1:$scenario" in
-        -6:ipv6|-4:alternate|-4:portal) printf 'fixture address\n' ;;
+        -6:ipv6|-4:alternate|-4:portal|-4:dual_v6_fail|-6:dual_v6_fail) printf 'fixture address\n' ;;
     esac
 }
 ping() {
     [ "$2" = -I ] && [ "$3" = wwan0 ] || { echo unbound >> "$fixture/errors"; return 1; }
-    [ "$scenario" = ipv6 ] && [ "$1" = -6 ]
+    { [ "$scenario" = ipv6 ] && [ "$1" = -6 ]; } || { [ "$scenario" = dual_v6_fail ] && [ "$1" = -4 ]; }
 }
 curl() {
     if [ "$1" != --interface ] || [ "$2" != wwan0 ]; then
@@ -32,6 +32,9 @@ curl() {
     fi
 }
 
+scenario=dual_v6_fail
+check_internet_status
+[ "$WATCHDOG_PROBE_STATE" = reachable_ipv4_http_unverified ]
 scenario=ipv6
 check_internet_status
 [ "$WATCHDOG_PROBE_STATE" = reachable_ipv6_http_unverified ]

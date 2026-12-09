@@ -268,6 +268,7 @@ _pw_sync_off_locked() {
 	if passwall_is_active; then
 		return 0
 	fi
+	rm -f /var/run/doanduy_mwan/wan_*.tunnel_only 2>/dev/null || true
 	_pw_remove_v4_dns_conf
 	[ -f "$PW_SYNC_SNAP" ] || {
 		_pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true
@@ -355,6 +356,7 @@ _pw_with_lock_nowait() {
 case "${1:-}" in
 	on|enable|start) passwall_sync_on ;;
 	off|disable|stop) passwall_sync_off ;;
+	off_nowait) _pw_with_lock_nowait "$PW_SYNC_LOCK" _pw_sync_off_locked ;;
 	flags) _pw_with_lock "$PW_SYNC_LOCK" _pw_sync_flags_locked ;;
 	flags_nowait) _pw_with_lock_nowait "$PW_SYNC_LOCK" _pw_sync_flags_locked ;;
 esac

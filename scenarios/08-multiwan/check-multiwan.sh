@@ -531,9 +531,12 @@ if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     '
 fi
 
-# I6. Verify PassWall ACL dnsmasq banking sync & daemon RPS reconcile helpers
+# I6. Verify PassWall ACL dnsmasq banking sync, readable sync guard & off_nowait orphan heal
 grep -q '_mwan_sync_passwall_dnsmasq_banking' "$MWAN_BIN"
 grep -q 'apply_mwan_rps_tuning "reconcile"' "$MWAN_BIN"
+grep -q '\[ -r /usr/lib/doanduy_passwall_sync.sh \]' "$MWAN_BIN"
+grep -q 'doanduy_passwall_sync.sh off_nowait' "$MWAN_BIN"
+grep -q 'off_nowait)' "$PW_SYNC"
 
 # I7. Verify mesh_uplink L3 aggregation allowlist + mesh_join exclusion + classify_wan_kind
 [ "$(classify_wan_kind "mesh_uplink" "phy2-sta0")" = "wifi_sta" ]
