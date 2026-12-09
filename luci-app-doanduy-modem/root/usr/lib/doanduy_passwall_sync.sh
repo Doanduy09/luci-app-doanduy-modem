@@ -6,6 +6,7 @@ PW_SYNC_SNAP="${PW_SYNC_SNAP:-/etc/config/doanduy_pw_snapshot}"
 PW_SYNC_CLEAN_BAK="${PW_SYNC_CLEAN_BAK:-/etc/config/doanduy_pw_clean_dns.bak}"
 PW_MODE_CONF="${PW_MODE_CONF:-/etc/config/doanduy_pw_mode}"
 PW_MULTIWAN_FLAG="${PW_MULTIWAN_FLAG:-/var/run/doanduy_mwan/pw_multiwan.flag}"
+PW_HYBRID_FLAG="${PW_HYBRID_FLAG:-/var/run/doanduy_mwan/pw_hybrid.flag}"
 PW_BIND_DEV_FILE="${PW_BIND_DEV_FILE:-/var/run/doanduy_mwan/pw_bind_dev}"
 PW_PROBE_FILE="${PW_PROBE_FILE:-/var/run/doanduy_mwan/pw_probe_target}"
 PW_SYNC_LOCK="${PW_SYNC_LOCK:-/var/lock/doanduy_pw_sync.lock}"
@@ -15,7 +16,47 @@ PW_DNS_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
 passwall_is_active() {
 	[ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || true)" = "1" ] && return 0
 	[ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || true)" = "1" ] && return 0
+	[ -x /etc/init.d/homeproxy ] && [ "$(uci -q get homeproxy.config.routing_mode 2>/dev/null || echo bypass_mainland_china)" != "" ] && pgrep -f "homeproxy|sing-box.*homeproxy" >/dev/null 2>&1 && return 0
+	[ "$(uci -q get nikki.config.enabled 2>/dev/null || true)" = "1" ] && return 0
 	return 1
+}
+
+_pw_apply_rps() {
+	local ncpu mask q
+	ncpu=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+	[ "$ncpu" -ge 2 ] 2>/dev/null || return 0
+	[ "$ncpu" -gt 16 ] && ncpu=16
+	mask=$(awk -v n="$ncpu" 'BEGIN{printf "%x", (2^n)-1}')
+	for q in /sys/class/net/*/queues/rx-*/rps_cpus; do
+		[ -w "$q" ] || continue
+		case "$q" in
+			*/lo/*|*/dummy*|*/sit*|*/gre*|*/ip6*) continue ;;
+		esac
+		echo "$mask" > "$q" 2>/dev/null || true
+	done
+}
+
+_pw_ensure_nft_bypass() {
+	command -v nft >/dev/null 2>&1 || return 0
+	nft list table inet passwall2 >/dev/null 2>&1 || return 0
+	local _ch=""
+	for _ch in PSW2_MANGLE PSW2_NAT; do
+		nft list chain inet passwall2 "$_ch" >/dev/null 2>&1 || continue
+		if ! nft list chain inet passwall2 "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
+			nft insert rule inet passwall2 "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
+		fi
+	done
+}
+
+_pw_remove_nft_bypass() {
+	command -v nft >/dev/null 2>&1 || return 0
+	nft list table inet passwall2 >/dev/null 2>&1 || return 0
+	local _ch="" _h=""
+	for _ch in PSW2_MANGLE PSW2_NAT; do
+		for _h in $(nft -a list chain inet passwall2 "$_ch" 2>/dev/null | awk '/DD_DIRECT_BYPASS/{print $NF}'); do
+			nft delete rule inet passwall2 "$_ch" handle "$_h" 2>/dev/null || true
+		done
+	done
 }
 
 _pw_with_lock() {
@@ -78,10 +119,14 @@ passwall_sync_runtime_flags() {
 	fi
 	if passwall_is_active && [ "$bmode" = "multiwan" ]; then
 		printf '1\n' > "$PW_MULTIWAN_FLAG" 2>/dev/null || true
-	else
+		rm -f "$PW_HYBRID_FLAG" 2>/dev/null || true
+	elif passwall_is_active && [ "$bmode" = "hybrid" ]; then
+		printf '1\n' > "$PW_HYBRID_FLAG" 2>/dev/null || true
 		rm -f "$PW_MULTIWAN_FLAG" 2>/dev/null || true
+	else
+		rm -f "$PW_MULTIWAN_FLAG" "$PW_HYBRID_FLAG" 2>/dev/null || true
 	fi
-	if passwall_is_active && [ "$bmode" = "specific" ] && [ -n "$bdev" ]; then
+	if passwall_is_active && { [ "$bmode" = "specific" ] || [ "$bmode" = "hybrid" ]; } && [ -n "$bdev" ]; then
 		printf '%s\n' "$bdev" > "$PW_BIND_DEV_FILE" 2>/dev/null || true
 	else
 		rm -f "$PW_BIND_DEV_FILE" 2>/dev/null || true
@@ -153,11 +198,14 @@ _pw_sync_on_locked() {
 		fi
 	fi
 
+	_pw_apply_rps
 	passwall_sync_runtime_flags
+	_pw_ensure_nft_bypass
 }
 
 _pw_sync_off_locked() {
 	passwall_sync_runtime_flags
+	_pw_remove_nft_bypass
 	if passwall_is_active; then
 		return 0
 	fi

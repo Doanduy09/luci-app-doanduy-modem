@@ -4,6 +4,7 @@
 'require baseclass';
 'require rpc';
 'require ui';
+'require doanduy.pw_hub as pwHub';
 
 var callSendAT          = rpc.declare({ object: 'luci.sms-status', method: 'sendAT', params: ['cmd', 'port'] });
 var callSetPort         = rpc.declare({ object: 'luci.sms-status', method: 'setCustomAtPort', params: ['port'] });
@@ -150,6 +151,8 @@ return baseclass.extend({
                 E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Mặc định: duydoan_5g (Tự động gán Firewall WAN và NAT khi đổi tên)')
             ])
         ]);
+
+        var pwHubCard = pwHub.renderCard();
 
         // 4. Cổng AT Modem
         var savedActivePort = activePort;
@@ -756,6 +759,7 @@ return baseclass.extend({
             ttlSection,
             ifaceSection,
             ifaceNameSection,
+            pwHubCard,
             atPortSection,
             E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
                 E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '📲 Tự Đổi IMEI Modem (Kháng Chặn & Né Giới Hạn):'),
@@ -788,6 +792,7 @@ return baseclass.extend({
                 cellLoaded = true;
                 fetchCellSafe();
             }
+            if (pwHubCard && pwHubCard._refresh) pwHubCard._refresh();
         };
         return modemTabContent;
     }

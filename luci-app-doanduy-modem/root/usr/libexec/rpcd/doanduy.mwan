@@ -2098,8 +2098,8 @@ if cmd == "list" then
 		setUsageLimit = { iface = "string", daily_limit_gb = "string", monthly_limit_gb = "string" },
 		resetUsage = { iface = "string", scope = "string" },
 		pwStatus = {},
-		pwQuickSetup = { uri = "string", bind_mode = "string", bind_iface = "string", proxy_mode = "string", tcp_proxy_way = "string" },
-		pwAction = { action = "string" }
+		pwQuickSetup = { uri = "string", bind_mode = "string", bind_iface = "string", proxy_mode = "string", tcp_proxy_way = "string", engine = "string" },
+		pwAction = { action = "string", engine = "string" }
 	})
 elseif cmd == "usage_tick" or cmd == "usage_flush" then
 	local st = read_json_file(STATUS_FILE)

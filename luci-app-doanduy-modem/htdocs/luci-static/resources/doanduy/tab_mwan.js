@@ -3,6 +3,7 @@
 'require baseclass';
 'require rpc';
 'require ui';
+'require doanduy.pw_hub as pwHub';
 
 var callMwanStatus    = rpc.declare({ object: 'doanduy.mwan', method: 'status', expect: {} });
 var callMwanToggle    = rpc.declare({ object: 'doanduy.mwan', method: 'toggle', params: ['enabled'], expect: {} });
@@ -20,9 +21,6 @@ var callMwanNetMatrix  = rpc.declare({ object: 'doanduy.mwan', method: 'netMatri
 var callMwanBenchWans  = rpc.declare({ object: 'doanduy.mwan', method: 'benchmarkWans', expect: {} });
 var callMwanSetUsage   = rpc.declare({ object: 'doanduy.mwan', method: 'setUsageLimit', params: ['iface', 'daily_limit_gb', 'monthly_limit_gb'], expect: {} });
 var callMwanResetUsage = rpc.declare({ object: 'doanduy.mwan', method: 'resetUsage', params: ['iface', 'scope'], expect: {} });
-var callPwStatus       = rpc.declare({ object: 'doanduy.mwan', method: 'pwStatus', expect: {} });
-var callPwQuickSetup   = rpc.declare({ object: 'doanduy.mwan', method: 'pwQuickSetup', params: ['uri', 'bind_mode', 'bind_iface', 'proxy_mode', 'tcp_proxy_way'], expect: {} });
-var callPwAction       = rpc.declare({ object: 'doanduy.mwan', method: 'pwAction', params: ['action'], expect: {} });
 
 function svgEl(tag, attrs) {
     var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -1097,160 +1095,7 @@ return baseclass.extend({
             callAccessList().then(renderAccessDevices).catch(function() {});
         }
 
-        // 1-Click PassWall 2 / VLESS Card (Auto-Deconflict & Single-Interface / Multi-WWAN Binder)
-        var pwStatusPill = E('span', { style: 'font-size: 11.5px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: #f1f5f9; color: #475569;' }, [ txt('⚪ Đang kiểm tra...') ]);
-        var pwUriInput = E('input', {
-            type: 'text',
-            class: 'cbi-input-text',
-            style: 'width: 100%; font-family: monospace; font-size: 12px;',
-            placeholder: 'Dán link vless://uuid@ip:443?...#Tên (để trống nếu dùng lại node đã lưu)'
-        });
-        var pwRouteSel = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; font-weight: 600;' }, [
-            E('option', { value: 'auto' }, [ txt('🤖 Tự động theo đường mạng chính') ]),
-            E('option', { value: 'multiwan' }, [ txt('⚡ Gộp Băng Thông Multi-WWAN (Cộng tốc độ nhiều WAN)') ])
-        ]);
-        var pwWaySel = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px;' }, [
-            E('option', { value: 'tproxy|global' }, [ txt('⚡ TPROXY Toàn Mạng (Khuyên dùng - Max tốc độ)') ]),
-            E('option', { value: 'tproxy|chnroute' }, [ txt('🌐 TPROXY + Giữ IP VN nội địa') ]),
-            E('option', { value: 'redirect|global' }, [ txt('🔒 Redirect TCP Toàn Mạng') ])
-        ]);
-        var pwInfoText = E('div', { style: 'font-size: 12px; color: #475569; margin-top: 8px; line-height: 1.5;' }, [
-            txt('Chỉ cần dán link VLESS, chọn chạy 1 Interface cố định hoặc Multi-WWAN rồi bấm nút dưới.')
-        ]);
-        var pwLastCandSig = '';
-        var pwUserTouchedRoute = false;
-        pwRouteSel.addEventListener('change', function() { pwUserTouchedRoute = true; });
-
-        function syncPwRouteOptions(cands, curVal) {
-            var list = Array.isArray(cands) ? cands : [];
-            var sig = list.map(function(c) { return String(c.iface || '') + ':' + String(c.dev || ''); }).join(',');
-            if (curVal && curVal.indexOf('spec:') === 0 && sig.indexOf(curVal.slice(5) + ':') === -1) {
-                sig += '|cur:' + curVal;
-            }
-            if (sig === pwLastCandSig) {
-                if (!pwUserTouchedRoute && curVal && document.activeElement !== pwRouteSel) pwRouteSel.value = curVal;
-                return;
-            }
-            pwLastCandSig = sig;
-            var keepVal = pwUserTouchedRoute ? pwRouteSel.value : (curVal || pwRouteSel.value || 'auto');
-            clearEl(pwRouteSel);
-            pwRouteSel.appendChild(E('option', { value: 'auto' }, [ txt('🤖 Tự động theo đường mạng chính') ]));
-            pwRouteSel.appendChild(E('option', { value: 'multiwan' }, [ txt('⚡ Gộp Băng Thông Multi-WWAN (Cộng tốc độ nhiều WAN)') ]));
-            var seen = {};
-            list.forEach(function(c) {
-                var ifn = String(c.iface || '');
-                if (!ifn || seen[ifn]) return;
-                seen[ifn] = true;
-                var devLbl = c.dev ? (' (' + c.dev + (c.state === 'UP' || c.state === 'READY' ? ' • Sống' : '') + ')') : '';
-                pwRouteSel.appendChild(E('option', { value: 'spec:' + ifn }, [ txt('🎯 Chỉ chạy 1 Interface: ' + ifn + devLbl) ]));
-            });
-            if (keepVal && keepVal.indexOf('spec:') === 0 && !seen[keepVal.slice(5)]) {
-                var missIf = keepVal.slice(5);
-                pwRouteSel.appendChild(E('option', { value: keepVal }, [ txt('🎯 Chỉ chạy 1 Interface: ' + missIf) ]));
-            }
-            pwRouteSel.value = keepVal || 'auto';
-        }
-
-        function renderPwStatus(res) {
-            if (!res || !res.success) return;
-            if (!res.installed) {
-                setText(pwStatusPill, '⚠️ Chưa cài PassWall 2');
-                pwStatusPill.style.background = '#fef3c7'; pwStatusPill.style.color = '#92400e';
-                setText(pwInfoText, 'Router chưa cài đặt gói luci-app-passwall2.');
-                return;
-            }
-            var curBind = (res.bind_mode === 'specific' && res.bind_iface)
-                ? ('spec:' + res.bind_iface)
-                : (res.bind_mode === 'multiwan' ? 'multiwan' : 'auto');
-            syncPwRouteOptions(res.wan_candidates || [], curBind);
-            if (!pwUserTouchedRoute && res.tcp_proxy_way && res.tcp_proxy_mode && document.activeElement !== pwWaySel) {
-                var wKey = String(res.tcp_proxy_way) + '|' + String(res.tcp_proxy_mode === 'chnroute' ? 'chnroute' : 'global');
-                if (wKey === 'tproxy|global' || wKey === 'tproxy|chnroute' || wKey === 'redirect|global') pwWaySel.value = wKey;
-            }
-            if (res.enabled && res.running) {
-                var rDesc = res.bind_mode === 'specific'
-                    ? ('Ghim ' + (res.bind_iface || res.bind_dev || '?') + (res.bind_dev ? (' [' + res.bind_dev + ']') : ''))
-                    : (res.bind_mode === 'multiwan' ? 'Gộp Multi-WWAN' : 'Tự động');
-                setText(pwStatusPill, '🟢 ĐANG CHẠY • ' + rDesc);
-                pwStatusPill.style.background = '#dcfce7'; pwStatusPill.style.color = '#166534';
-                setText(pwInfoText, 'Node: ' + (res.remarks || res.node_id || 'VLESS') + ' (' + (res.address || '-') + ':' + (res.port || '-') + ')  •  Chế độ: ' + String(res.tcp_proxy_way || 'tproxy').toUpperCase() + '  •  Đã tự tắt AdShield/Offload/ECM tránh xung đột.');
-            } else if (res.enabled) {
-                setText(pwStatusPill, '🟡 Đang bật (chờ tiến trình)');
-                pwStatusPill.style.background = '#fef3c7'; pwStatusPill.style.color = '#92400e';
-            } else {
-                setText(pwStatusPill, '⚪ Đang Tắt (Chế độ mặc định)');
-                pwStatusPill.style.background = '#f1f5f9'; pwStatusPill.style.color = '#475569';
-                setText(pwInfoText, (res.address ? ('Đã lưu sẵn node: ' + (res.remarks || res.node_id) + ' (' + res.address + ':' + res.port + '). ') : '') + 'AdShield / Offload / CleanDNS đang chạy ở trạng thái mặc định.');
-            }
-        }
-
-        function refreshPwStatus() {
-            callPwStatus().then(renderPwStatus).catch(function() {});
-        }
-
-        var pwApplyBtn = E('button', {
-            class: 'btn',
-            style: 'padding: 8px 16px; font-weight: 800; font-size: 13px; border-radius: 9px; border: none; cursor: pointer; background: #0f766e; color: #ffffff;',
-            click: function() {
-                var rv = String(pwRouteSel.value || 'auto');
-                var bmode = (rv === 'multiwan') ? 'multiwan' : (rv.indexOf('spec:') === 0 ? 'specific' : 'auto');
-                var biface = (bmode === 'specific') ? rv.slice(5) : '';
-                var wv = String(pwWaySel.value || 'tproxy|global').split('|');
-                var pway = wv[0] || 'tproxy';
-                var pmode = wv[1] || 'global';
-                pwApplyBtn.disabled = true;
-                setText(pwApplyBtn, '⏳ Đang cài & kiểm tra IP...');
-                callPwQuickSetup(pwUriInput.value.trim(), bmode, biface, pmode, pway).then(function(r) {
-                    pwApplyBtn.disabled = false;
-                    setText(pwApplyBtn, '🚀 Lưu, Tối ưu & Chạy Ngay');
-                    if (notifyRpc(r, 'Đã kích hoạt VLESS thành công!')) {
-                        pwUserTouchedRoute = false;
-                        pwUriInput.value = '';
-                        setTimeout(function() { refreshPwStatus(); refreshStatus(); }, 1000);
-                    }
-                }).catch(function(e) {
-                    pwApplyBtn.disabled = false;
-                    setText(pwApplyBtn, '🚀 Lưu, Tối ưu & Chạy Ngay');
-                    ui.addNotification(null, E('p', {}, [ txt('Lỗi cấu hình PassWall: ' + (e && e.message || e)) ]), 'danger');
-                });
-            }
-        }, [ txt('🚀 Lưu, Tối ưu & Chạy Ngay') ]);
-
-        var pwStopBtn = E('button', {
-            class: 'btn',
-            style: 'padding: 8px 14px; font-weight: 750; font-size: 12.5px; border-radius: 9px; border: 1.5px solid #dc2626; cursor: pointer; background: #fef2f2; color: #b91c1c;',
-            click: function() {
-                pwStopBtn.disabled = true;
-                setText(pwStopBtn, '⏳ Đang khôi phục mặc định...');
-                callPwAction('stop').then(function(r) {
-                    pwStopBtn.disabled = false;
-                    setText(pwStopBtn, '⏹ Tắt & Trả Mặc Định');
-                    if (notifyRpc(r, 'Đã tắt PassWall 2 & khôi phục mặc định!')) {
-                        setTimeout(function() { refreshPwStatus(); refreshStatus(); }, 1000);
-                    }
-                }).catch(function() {
-                    pwStopBtn.disabled = false;
-                    setText(pwStopBtn, '⏹ Tắt & Trả Mặc Định');
-                });
-            }
-        }, [ txt('⏹ Tắt & Trả Mặc Định') ]);
-
-        var passwallCard = E('div', { style: 'background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 14px 16px; margin-bottom: 16px;' }, [
-            E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' }, [
-                E('div', {}, [
-                    E('div', { style: 'font-size: 14.5px; font-weight: 850; color: #0f172a;' }, [ txt('🛡️ PassWall 2 / VLESS 1-Chạm (Ghim 1 Interface hoặc Gộp Multi-WWAN)') ]),
-                    E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 2px;' }, [ txt('Dán link VLESS & bấm 1 nút: tự tắt AdShield/Offload/ECM tránh xung đột khi chạy và tự khôi phục 100% khi tắt.') ])
-                ]),
-                pwStatusPill
-            ]),
-            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-bottom: 10px;' }, [
-                E('div', { style: 'grid-column: 1 / -1;' }, [ pwUriInput ]),
-                pwRouteSel,
-                pwWaySel
-            ]),
-            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center;' }, [ pwApplyBtn, pwStopBtn ]),
-            pwInfoText
-        ]);
+        var passwallCard = pwHub.renderCard({ onActionDone: refreshStatus });
 
         pane.appendChild(E('div', {
             style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 16px 18px; margin-bottom: 16px;'
@@ -1277,7 +1122,7 @@ return baseclass.extend({
 
         pane._onShow = function() {
             refreshStatus();
-            refreshPwStatus();
+            if (passwallCard && passwallCard._refresh) passwallCard._refresh();
             refreshAccessList();
             if (!pollTimer) {
                 pollTimer = setInterval(function() {

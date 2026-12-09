@@ -49,6 +49,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/pw_hub.js",
+      "router": "/www/luci-static/resources/doanduy/pw_hub.js",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js",
       "router": "/www/luci-static/resources/doanduy/tab_mwan.js",
       "mode": "644"

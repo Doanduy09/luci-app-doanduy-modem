@@ -2168,7 +2168,7 @@ discover_wans() {
                 tbl_d=$((100 + ex_idx))
                 tbl_p=$((200 + ex_idx))
                 prio_s=$((5280 + ex_idx))
-                prio_m=$((5300 + ex_idx))
+                prio_m=$((5260 + ex_idx))
                 wt=$(get_wan_weight "$iface")
                 WAN_LIST="${WAN_LIST}${ex_idx}|${iface}|${M_DEV}|${M_IP}|${M_MASK}|${M_GW}|${M_WNET}|${M_ONLINK}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|0
 "
@@ -2219,7 +2219,7 @@ discover_wans() {
                 tbl_d=$((100 + ex_idx))
                 tbl_p=$((200 + ex_idx))
                 prio_s=$((5280 + ex_idx))
-                prio_m=$((5300 + ex_idx))
+                prio_m=$((5260 + ex_idx))
                 wt=$(get_wan_weight "$iface")
                 WAN_LIST="${WAN_LIST}${ex_idx}|${iface}|${M_DEV}|${M_IP}|${M_MASK}|${M_GW}|${M_WNET}|${M_ONLINK}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|0
 "
@@ -2239,7 +2239,7 @@ discover_wans() {
         tbl_d=$((100 + idx))
         tbl_p=$((200 + idx))
         prio_s=$((5280 + idx))
-        prio_m=$((5300 + idx))
+        prio_m=$((5260 + idx))
         wt=$(get_wan_weight "$iface")
         WAN_LIST="${WAN_LIST}${idx}|${iface}|${dev}|${ip4}|${mask}|${gw4}|${wnet}|${onlink}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|1
 "
@@ -2255,7 +2255,7 @@ discover_wans() {
                     tbl_d=$((100 + p_id))
                     tbl_p=$((200 + p_id))
                     prio_s=$((5280 + p_id))
-                    prio_m=$((5300 + p_id))
+                    prio_m=$((5260 + p_id))
                     wt=$(get_wan_weight "$p_ifc")
                     WAN_LIST="${WAN_LIST}${p_id}|${p_ifc}|${M_DEV}|${M_IP}|${M_MASK}|${M_GW}|${M_WNET}|${M_ONLINK}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|0
 "
@@ -3940,6 +3940,7 @@ EOF_DL
         if [ "$h_code" = "204" ] && [ "$s_ok" = "1" ]; then
             [ "$score" -lt 2 ] && score=2
             echo "0" > "$pdir/l7_fail"
+            rm -f "$RUN_DIR/wan_${idx}.tunnel_only" 2>/dev/null || true
         elif [ -r "$RUN_DIR/pw_probe_target" ]; then
             # Zero-balance / HTTP-gated SIM fallback: verify direct reachability to active PassWall node via this WAN
             IFS='|' read -r _pw_h _pw_p _pw_s < "$RUN_DIR/pw_probe_target" 2>/dev/null || true
@@ -3964,10 +3965,12 @@ EOF_DL
                 if [ "$_pw_ok" -ge 1 ]; then
                     [ "$score" -lt 2 ] && score=2
                     echo "0" > "$pdir/l7_fail"
+                    echo "1" > "$RUN_DIR/wan_${idx}.tunnel_only"
                 fi
             fi
         fi
     elif [ $((now_p - last_l7)) -ge 30 ]; then
+        rm -f "$RUN_DIR/wan_${idx}.tunnel_only" 2>/dev/null || true
         h_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000")
         echo "$now_p" > "$pdir/last_l7"
         if [ "$h_code" = "204" ]; then
@@ -3981,6 +3984,8 @@ EOF_DL
         else
             echo "0" > "$pdir/l7_fail"
         fi
+    else
+        rm -f "$RUN_DIR/wan_${idx}.tunnel_only" 2>/dev/null || true
     fi
     read_val "$pdir/l7_fail" "0"
     if [ "$_rv" = "1" ]; then
@@ -4753,40 +4758,56 @@ EOF_ZS
 
     BEST_BANK_IDX=""
     BEST_GAME_IDX=""
+    BAL_DIRECT_COUNT=0
+    PICK_DIRECT_LIST="${RUN_DIR}/bal_direct_list"
+    rm -f "$PICK_DIRECT_LIST"
     now=$(mono_s)
 
     if [ "$BAL_COUNT" -gt 0 ]; then
+        while IFS='|' read -r uidx uiface udev umark udup ew urtt; do
+            [ -z "$uidx" ] && continue
+            [ -f "$RUN_DIR/wan_${uidx}.tunnel_only" ] && continue
+            printf '%s|%s|%s|%s|%s|%s|%s\n' "$uidx" "$uiface" "$udev" "$umark" "$udup" "$ew" "$urtt" >> "$PICK_DIRECT_LIST"
+        done < "$tmp_bal"
+        [ -s "$PICK_DIRECT_LIST" ] && BAL_DIRECT_COUNT=$(wc -l < "$PICK_DIRECT_LIST")
+        _pick_src="$tmp_bal"
+        [ "$BAL_DIRECT_COUNT" -gt 0 ] && _pick_src="$PICK_DIRECT_LIST"
+
         if [ -n "$BANK_WAN" ]; then
-            BEST_BANK_IDX=$(awk -F'|' -v w="$BANK_WAN" '$2==w {print $1; exit}' "$tmp_bal")
+            BEST_BANK_IDX=$(awk -F'|' -v w="$BANK_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
-        [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$tmp_bal" | cut -d'|' -f1)
-        if [ "$BAL_COUNT" -gt 1 ]; then
+        [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$_pick_src" | cut -d'|' -f1)
+        if [ "$(wc -l < "$_pick_src")" -gt 1 ]; then
             rec_ts=$(cat "$RUN_DIR/wan_${BEST_BANK_IDX}.up_since" 2>/dev/null || echo 0)
             if is_uint "$rec_ts" && [ "$rec_ts" -gt 0 ] && [ $((now - rec_ts)) -lt "$BANKING_HOLD_SEC" ]; then
-                alt_idx=$(awk -F'|' -v b="$BEST_BANK_IDX" '$1!=b {print $1; exit}' "$tmp_bal")
+                alt_idx=$(awk -F'|' -v b="$BEST_BANK_IDX" '$1!=b {print $1; exit}' "$_pick_src")
                 [ -n "$alt_idx" ] && BEST_BANK_IDX="$alt_idx"
             fi
         fi
 
         if [ -n "$GAME_WAN" ]; then
-            BEST_GAME_IDX=$(awk -F'|' -v w="$GAME_WAN" '$2==w {print $1; exit}' "$tmp_bal")
+            BEST_GAME_IDX=$(awk -F'|' -v w="$GAME_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
         if [ -z "$BEST_GAME_IDX" ]; then
-            BEST_GAME_IDX=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1}} END{print best}' "$tmp_bal")
+            BEST_GAME_IDX=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1}} END{print best}' "$_pick_src")
         fi
-        [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$tmp_bal" | cut -d'|' -f1)
+        [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$_pick_src" | cut -d'|' -f1)
     fi
+    return 0
 }
 
 emit_balanced_rule_expr() {
+    local src_list="${1:-$RUN_DIR/bal_list}" force_select="${2:-0}"
+    local cnt=0
+    [ -f "$src_list" ] && cnt=$(wc -l < "$src_list")
     target_prefix="select_wan"
-    [ "$MODE" = "sticky" ] && target_prefix="stick_wan"
-    if [ "$BAL_COUNT" -eq 0 ]; then
+    [ "$force_select" != "1" ] && [ "$MODE" = "sticky" ] && target_prefix="stick_wan"
+    if [ "$cnt" -eq 0 ]; then
         echo "jump select_all_down"
         return
     fi
-    if [ "$BAL_COUNT" -eq 1 ] || [ "$MODE" = "failover" ]; then
-        first_idx=$(head -n1 "$RUN_DIR/bal_list" | cut -d'|' -f1)
+    if [ "$cnt" -eq 1 ] || [ "$MODE" = "failover" ]; then
+        first_idx=$(head -n1 "$src_list" | cut -d'|' -f1)
         echo "jump ${target_prefix}${first_idx}"
         return
     fi
@@ -4804,7 +4825,7 @@ emit_balanced_rule_expr() {
             slot=$((slot + 1))
             c=$((c + 1))
         done
-    done < "$RUN_DIR/bal_list"
+    done < "$src_list"
     if [ "$slot" -gt 1 ]; then
         if [ "$MODE" = "pcc" ] && nft_supports_jhash; then
             echo "jhash ip saddr . ip daddr mod ${slot} vmap { ${vmap_entries} }"
@@ -4815,9 +4836,57 @@ emit_balanced_rule_expr() {
             echo "numgen inc mod ${slot} vmap { ${vmap_entries} }"
         fi
     else
-        first_idx=$(head -n1 "$RUN_DIR/bal_list" | cut -d'|' -f1)
+        first_idx=$(head -n1 "$src_list" | cut -d'|' -f1)
         echo "jump ${target_prefix}${first_idx}"
     fi
+}
+
+emit_hybrid_split_expr() {
+    local pw_bdev="" dir_wt=0 pw_wt=0 h_slot=0 h_vmap="" h_c=0
+    [ -r "${RUN_DIR}/pw_bind_dev" ] && pw_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
+    [ -f "$RUN_DIR/bal_list" ] || return 0
+    while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
+        [ -z "$uidx" ] && continue
+        is_uint "$uwt" || uwt=1
+        if [ -n "$pw_bdev" ] && [ "$udev" = "$pw_bdev" ]; then
+            pw_wt=$((pw_wt + uwt))
+        elif [ -f "$RUN_DIR/wan_${uidx}.tunnel_only" ]; then
+            pw_wt=$((pw_wt + uwt))
+        else
+            dir_wt=$((dir_wt + uwt))
+        fi
+    done < "$RUN_DIR/bal_list"
+    [ "$dir_wt" -gt 0 ] && [ "$pw_wt" -gt 0 ] || return 0
+    while [ $((dir_wt + pw_wt)) -gt 16 ]; do
+        dir_wt=$(( (dir_wt + 1) / 2 ))
+        pw_wt=$(( (pw_wt + 1) / 2 ))
+    done
+    h_c=0
+    while [ "$h_c" -lt "$dir_wt" ]; do
+        [ -n "$h_vmap" ] && h_vmap="${h_vmap}, "
+        h_vmap="${h_vmap}${h_slot} : jump pick_hybrid_direct"
+        h_slot=$((h_slot + 1)); h_c=$((h_c + 1))
+    done
+    h_c=0
+    while [ "$h_c" -lt "$pw_wt" ]; do
+        [ -n "$h_vmap" ] && h_vmap="${h_vmap}, "
+        h_vmap="${h_vmap}${h_slot} : jump pick_hybrid_pw"
+        h_slot=$((h_slot + 1)); h_c=$((h_c + 1))
+    done
+    [ "$h_slot" -ge 2 ] && echo "numgen inc mod ${h_slot} vmap { ${h_vmap} }"
+    return 0
+}
+
+_pw_ensure_nft_bypass() {
+    command -v nft >/dev/null 2>&1 || return 0
+    nft list table inet passwall2 >/dev/null 2>&1 || return 0
+    local _ch=""
+    for _ch in PSW2_MANGLE PSW2_NAT; do
+        nft list chain inet passwall2 "$_ch" >/dev/null 2>&1 || continue
+        if ! nft list chain inet passwall2 "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
+            nft insert rule inet passwall2 "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
+        fi
+    done
 }
 
 format_ifname_set() {
@@ -5115,7 +5184,11 @@ build_and_apply_nft() {
     game_elems=$(format_ip_set "$GAME_HOSTS")
     bank_elems=$(format_ip_set "$BANKING_HOSTS")
     wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
-    bal_expr=$(emit_balanced_rule_expr)
+    _bal_dir_src="$RUN_DIR/bal_list"
+    [ "${BAL_DIRECT_COUNT:-0}" -gt 0 ] && _bal_dir_src="$RUN_DIR/bal_direct_list"
+    bal_expr=$(emit_balanced_rule_expr "$_bal_dir_src" 0)
+    pw_bal_expr=$(emit_balanced_rule_expr "$RUN_DIR/bal_list" 1)
+    hybrid_expr=$(emit_hybrid_split_expr)
 
     saved_bank_ips=""
     local _in_place_nft=0 _cur_tbl_dump=""
@@ -5370,6 +5443,22 @@ EOF_S1
         done
         echo "    }"
 
+        echo "    chain pick_pw_balanced {"
+        printf '%s\n' "$pw_bal_expr" | while IFS= read -r bline; do
+            [ -n "$bline" ] && echo "        ${bline}"
+        done
+        echo "    }"
+
+        echo "    chain pick_hybrid_direct {"
+        echo "        jump pick_balanced"
+        echo "        meta mark set meta mark | 0x00000044"
+        echo "        ct mark set ct mark | 0x00000044"
+        echo "    }"
+
+        echo "    chain pick_hybrid_pw {"
+        echo "        ct mark set ct mark | 0x00000088"
+        echo "    }"
+
         echo "    chain mwan_inbound {"
         echo "        type filter hook prerouting priority mangle - 5; policy accept;"
         seen_devs=""
@@ -5390,6 +5479,28 @@ EOF_S2
         done <<EOF_S2R
 $WAN_LIST
 EOF_S2R
+        if [ -r "${RUN_DIR}/pw_probe_target" ] && [ "${BAL_DIRECT_COUNT:-0}" -ge 1 ]; then
+            echo "        iifname != @lan_devs return"
+            echo "        ip daddr @private_v4 return"
+            echo "        meta l4proto { tcp, udp } th dport 53 return"
+            echo "        ct mark & 0x000000ff == 0x00000044 counter meta mark set meta mark | 0x00000044 return"
+            echo "        ct mark & 0x000000ff == 0x00000088 counter return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @banking_hosts counter jump pick_banking"
+            echo "        ct mark & 0x0f000000 != 0 meta mark set meta mark | 0x00000044"
+            echo "        ct mark & 0x0f000000 != 0 ct mark set ct mark | 0x00000044 return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
+            echo "        ct mark & 0x0f000000 != 0 meta mark set meta mark | 0x00000044"
+            echo "        ct mark & 0x0f000000 != 0 ct mark set ct mark | 0x00000044 return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @game_hosts counter jump pick_game"
+            echo "        ct mark & 0x0f000000 != 0 meta mark set meta mark | 0x00000044"
+            echo "        ct mark & 0x0f000000 != 0 ct mark set ct mark | 0x00000044 return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
+            echo "        ct mark & 0x0f000000 != 0 meta mark set meta mark | 0x00000044"
+            echo "        ct mark & 0x0f000000 != 0 ct mark set ct mark | 0x00000044 return"
+            if [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ -n "$hybrid_expr" ]; then
+                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ${hybrid_expr}"
+            fi
+        fi
         echo "    }"
 
         echo "    chain mwan_prerouting {"
@@ -5458,8 +5569,8 @@ EOF_S4
         if [ -n "$_pw_bind_mark" ]; then
             echo "        oifname \"${_pw_bdev}\" counter meta mark set meta mark & 0xf0ffffff | ${_pw_bind_mark} return"
         elif [ "$_pw_multiwan" = "1" ]; then
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter jump pick_balanced"
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter jump pick_balanced"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter jump pick_pw_balanced"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter jump pick_pw_balanced"
         fi
         echo "    }"
 
@@ -5519,6 +5630,7 @@ EOF_S4
                 rm -f "$RUN_DIR/all_down_active"
             fi
             log_evt "policy_commit_full ok=1 mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
+            [ -r "${RUN_DIR}/pw_probe_target" ] && _pw_ensure_nft_bypass || true
         else
             POLICY_OK=0
             log_evt "ERROR nft_apply_full_failed"
@@ -5557,10 +5669,14 @@ update_policy_atomic() {
         log_evt "WARN defer_all_down_delta_policy reason=$reason discovery_ok=${WAN_DISCOVERY_OK:-0} probe_ok=${PROBE_RUN_OK:-0} total_wans=${TOTAL_WANS:-0} conflict_up=${CONFLICT_UP_WANS:-0} route_err=${ROUTE_INVENTORY_ERR:-0}"
         return 1
     fi
-    bal_expr=$(emit_balanced_rule_expr)
+    _bal_dir_src="$RUN_DIR/bal_list"
+    [ "${BAL_DIRECT_COUNT:-0}" -gt 0 ] && _bal_dir_src="$RUN_DIR/bal_direct_list"
+    bal_expr=$(emit_balanced_rule_expr "$_bal_dir_src" 0)
+    pw_bal_expr=$(emit_balanced_rule_expr "$RUN_DIR/bal_list" 1)
+    hybrid_expr=$(emit_hybrid_split_expr)
     wg_ep_elems=$(format_ip_set "$(get_wg_endpoint_ips)")
 
-    if ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
+    if ! nft list table ip doanduy_mwan >/dev/null 2>&1 || ! nft list chain ip doanduy_mwan pick_pw_balanced >/dev/null 2>&1; then
         build_and_apply_nft || return 1
         [ "$was_down_event" = "1" ] && purge_dead_wan_flows "$reason" "$down_slots" "$soft_bh" || true
         return 0
@@ -5572,6 +5688,7 @@ update_policy_atomic() {
         echo "flush chain ip doanduy_mwan pick_banking"
         echo "flush chain ip doanduy_mwan pick_game"
         echo "flush chain ip doanduy_mwan pick_balanced"
+        echo "flush chain ip doanduy_mwan pick_pw_balanced"
         echo "flush set ip doanduy_mwan wg_endpoints"
         [ -n "$wg_ep_elems" ] && echo "add element ip doanduy_mwan wg_endpoints { ${wg_ep_elems} }"
 
@@ -5626,6 +5743,9 @@ EOF_PDELTA
         printf '%s\n' "$bal_expr" | while IFS= read -r bline; do
             [ -n "$bline" ] && echo "add rule ip doanduy_mwan pick_balanced ${bline}"
         done
+        printf '%s\n' "$pw_bal_expr" | while IFS= read -r bline; do
+            [ -n "$bline" ] && echo "add rule ip doanduy_mwan pick_pw_balanced ${bline}"
+        done
     } > "$NFT_DELTA"
 
     if nft -c -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
@@ -5652,6 +5772,7 @@ EOF_PDELTA
                 rm -f "$RUN_DIR/all_down_active"
             fi
             log_evt "policy_commit_atomic ok=1 reason=$reason mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
+            [ -r "${RUN_DIR}/pw_probe_target" ] && _pw_ensure_nft_bypass || true
         else
             POLICY_OK=0
             log_evt "ERROR nft_apply_delta_failed reason=$reason"
@@ -5804,6 +5925,8 @@ write_status_json() {
         json_add_string "state" "$st"
         json_add_int "ubus_up" "${ubus_up:-0}"
         json_add_int "probe_score" "${sc:-0}"
+        _w_tun=0; [ -f "$RUN_DIR/wan_${idx}.tunnel_only" ] && _w_tun=1
+        json_add_boolean "tunnel_only" "$_w_tun"
         json_add_string "rtt_ms" "$rtt"
         json_add_string "rx_bytes" "$rxb"
         json_add_string "tx_bytes" "$txb"
@@ -6110,7 +6233,7 @@ EOF_INIT2
     fi
     setup_dnsmasq_banking || true
     LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
-    local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0)"
+    local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true)"
     LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_sig}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
@@ -6164,7 +6287,7 @@ daemon_tick_step() {
             fi
         fi
         setup_dnsmasq_banking || true
-        local _pw_csig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0)"
+        local _pw_csig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true)"
         cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_csig}|${LAST_SLOT_DEV_SIG}"
         if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
             need_full_rebuild=1
@@ -6217,7 +6340,7 @@ daemon_tick_step() {
 $WAN_LIST
 EOF_SIG
         LAST_FULL_SIG="$cur_full_sig"
-        local _pw_fsig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0)"
+        local _pw_fsig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true)"
         LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_fsig}|${cur_slot_dev_sig}"
     else
         cur_full_sig="$LAST_FULL_SIG"

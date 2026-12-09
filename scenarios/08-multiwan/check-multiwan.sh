@@ -7,6 +7,8 @@ MWAN_INIT="$ROOT/luci-app-doanduy-modem/root/etc/init.d/doanduy_mwan"
 MWAN_HP="$ROOT/luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan"
 MWAN_RPCD="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan"
 MWAN_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js"
+PW_HUB_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/pw_hub.js"
+MODEM_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js"
 AUTO_MESH="$ROOT/luci-app-doanduy-modem/root/usr/bin/auto_mesh"
 DEV_OPT="$ROOT/luci-app-doanduy-modem/root/usr/bin/device_opt.sh"
 PW_SYNC="$ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh"
@@ -25,6 +27,8 @@ if command -v luac5.1 >/dev/null 2>&1; then
 fi
 if command -v node >/dev/null 2>&1; then
     node --check "$MWAN_JS"
+    node --check "$PW_HUB_JS"
+    node --check "$MODEM_JS"
 fi
 
 # 2. Functional fixture tests for CIDR overlap, safe LAN picker (192.168.2.1 -> .x.1), and non-revert invariant
@@ -357,9 +361,12 @@ compute_mwan_offload_target
 unset -f uci
 grep -q 'passwall2.@global\[0\].enabled' "$DEV_OPT"
 grep -q 'pwQuickSetup' "$MWAN_RPCD"
-grep -q 'pwQuickSetup' "$MWAN_JS"
+grep -q 'pwQuickSetup' "$PW_HUB_JS"
+grep -q 'pwHub' "$MWAN_JS"
+grep -q 'pwHub' "$MODEM_JS"
 grep -q 'pw_multiwan.flag' "$fixture/mwan_lib.sh"
-grep -q 'meta skgid 9912 counter jump pick_balanced' "$fixture/mwan_lib.sh"
+grep -q 'pw_hybrid.flag' "$fixture/mwan_lib.sh"
+grep -q 'meta skgid 9912 counter jump pick_pw_balanced' "$fixture/mwan_lib.sh"
 grep -q 'pw_bind_dev' "$fixture/mwan_lib.sh"
 
 # I2. Check doanduy_passwall_sync.sh snapshot capture + clean deconflict/restore (using isolated mock env)
@@ -463,4 +470,45 @@ grep -q '^FAIL|0|' "$RUN_DIR/pres_i4_dead"
 rm -f "$RUN_DIR/pw_probe_target"
 unset -f ping curl ip
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, and PassWall2 VLESS integration."
+# I5. Verify tunnel_only exclusion from Game/Bank lowest-ping selection + Hybrid weight split + multi-protocol URI batch list
+WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5281|5261|1|1
+2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5282|5262|1|1"
+echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
+echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
+echo "35.0" > "$RUN_DIR/wan_1.rtt"; echo "60.0" > "$RUN_DIR/wan_2.rtt"
+echo "300" > "$RUN_DIR/wan_1.cap_mbps"; echo "1000" > "$RUN_DIR/wan_2.cap_mbps"
+echo "1" > "$RUN_DIR/wan_1.tunnel_only"
+rm -f "$RUN_DIR/wan_2.tunnel_only"
+MODE="balance"; WEIGHT_MODE="auto"; BANK_WAN=""; GAME_WAN=""; BANKING_HOLD_SEC=0
+compute_active_picks
+[ "$BEST_GAME_IDX" = "2" ]
+[ "$BEST_BANK_IDX" = "2" ]
+[ "$BAL_COUNT" = "2" ]
+[ "$BAL_DIRECT_COUNT" = "1" ]
+printf 'wwan0\n' > "$RUN_DIR/pw_bind_dev"
+hyb=$(emit_hybrid_split_expr)
+printf '%s\n' "$hyb" | grep -q 'pick_hybrid_direct'
+printf '%s\n' "$hyb" | grep -q 'pick_hybrid_pw'
+rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/pw_bind_dev"
+
+if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
+    LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
+    PW_LUA_PATH="$PW_LUA" "$LUA_BIN" -e '
+        local M = assert(loadfile(os.getenv("PW_LUA_PATH")))()
+        local batch = table.concat({
+            "# comment",
+            "vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?security=tls&type=ws&path=%2Fws#N1",
+            "trojan://secretpass@198.51.100.11:443?sni=tj.example.com#N2",
+            "ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@198.51.100.12:8388#N3",
+            "hy2://mypw@198.51.100.13:443?sni=hy.example.com#N4",
+            "tuic://11111111-2222-3333-4444-555555555555:tuicpw@198.51.100.14:443?sni=t.example.com#N5"
+        }, "\n")
+        local list, sub, errs = M.parse_uri_list(batch)
+        assert(#list == 5 and sub == "" and #errs == 0, "batch parse count failed: " .. tostring(#list))
+        assert(list[1].protocol == "vless" and list[2].protocol == "trojan" and list[3].protocol == "shadowsocks" and list[4].protocol == "hysteria2" and list[5].protocol == "tuic")
+        assert(list[3].method == "aes-256-gcm" and list[3].password == "password")
+    '
+fi
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, and Hybrid Direct/Game routing."
