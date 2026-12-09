@@ -1484,6 +1484,7 @@ restore_mwan_rps_tuning() {
 # Transactional offload & firewall zone manager (locked under /var/lock/doanduy_firewall.lock from ownership check through reload & verified rollback)
 prepare_mwan_system_state() {
     SETUP_PHASE="preparing_firewall_offload"
+    [ "$MSS_CLAMP" = "1" ] && command -v sysctl >/dev/null 2>&1 && sysctl -w net.ipv4.tcp_mtu_probing=1 net.ipv4.tcp_base_mss=1024 >/dev/null 2>&1 || true
     MWAN_FW_RELOAD_NEEDED=0
     rm -f "$RUN_DIR/fw_reload_needed" 2>/dev/null || true
     compute_mwan_offload_target

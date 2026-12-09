@@ -61,7 +61,7 @@ WIFI_HELPER="/usr/lib/lua/doanduy/mesh_wifi.lua"
 UDP_RELAY_HELPER="/usr/lib/lua/doanduy/mesh_udp_relay.lua"
 UDP_RELAY_PID="/tmp/doanduy_mesh_udp_relay.pid"
 PAIR_WINDOW_SEC=600
-JOIN_WINDOW_SEC=180
+JOIN_WINDOW_SEC=600
 DEFAULT_MESH_SSID="DOANDUY_MESH"
 DEFAULT_MESH_KEY="DoanduyMesh@2026!Sec"
 JOIN_MESH_SSID="DOANDUY_MESH_JOIN"
@@ -8297,7 +8297,7 @@ reconcile_once() {
 				ifup mesh_uplink >/dev/null 2>&1 || true
 				uinfo=$(get_local_uplink_info)
 				ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
-				if [ -n "$ubssid" ]; then
+				if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID"; then
 					probe_tier2_gateway >/dev/null 2>&1 || true
 				elif [ -z "$wired_up_dev" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding; then
 					if scan_for_master_mesh; then
@@ -8350,6 +8350,11 @@ reconcile_once() {
 	fi
 
 	# Chưa ghép Mesh -> Luôn sẵn sàng dò sóng Router Chính (Always-Ready)
+	if [ "$CFG_MODE" = "node" ] && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)" != "paired" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1; then
+		if _mesh_try_join_onboarding; then
+			get_mesh_cfg
+		fi
+	fi
 	if { [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && has_local_modem_hw && MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$FOUND_MESH_TIER" = "1" ]; } || 	   { { [ "$CFG_MODE" = "node" ] || ! has_local_modem_hw; } && scan_for_master_mesh; }; then
 		is_epoch_current "$my_epoch" || return 0
 		log_mesh "Phát hiện sóng tối ưu ($FOUND_MESH_SSID tầng $FOUND_MESH_TIER kênh $FOUND_MESH_CHAN trên ${FOUND_MESH_RADIO:-auto} BSSID $FOUND_MESH_BSSID) -> Tự động ghép làm Router Phụ!"

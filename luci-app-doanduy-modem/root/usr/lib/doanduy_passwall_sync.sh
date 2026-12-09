@@ -216,6 +216,9 @@ _pw_sync_on_locked() {
 		fi
 	fi
 
+	# 6. Enable TCP PMTU blackhole probing for TProxy over 5G/LTE links (mtu 1460)
+	command -v sysctl >/dev/null 2>&1 && sysctl -w net.ipv4.tcp_mtu_probing=1 net.ipv4.tcp_base_mss=1024 >/dev/null 2>&1 || true
+
 	_pw_apply_rps
 	passwall_sync_runtime_flags
 	_pw_ensure_nft_bypass
