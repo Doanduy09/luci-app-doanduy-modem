@@ -7138,6 +7138,27 @@ EOF_TK
         write_status_json
     fi
     apply_mwan_rps_tuning "reconcile"
+    if [ -r /etc/config/doanduy_pw_mode ] && [ -x /usr/lib/doanduy_passwall_sync.sh ] && [ $((now - ${LAST_PW_SELF_HEAL_TS:-0})) -ge 15 ]; then
+        local _exp_bm="" _pw_up=0 _need_heal=0
+        [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
+        [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
+        [ "$(uci -q get nikki.config.enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
+        [ "$_pw_up" = "0" ] && pgrep -f "homeproxy|sing-box.*homeproxy" >/dev/null 2>&1 && _pw_up=1
+        if [ "$_pw_up" = "1" ]; then
+            _exp_bm=$(sed -n 's/^PW_BIND_MODE=//p' /etc/config/doanduy_pw_mode 2>/dev/null | head -n 1 | tr -cd 'a-z')
+            case "$_exp_bm" in
+                hybrid)   [ ! -f "${RUN_DIR}/pw_hybrid.flag" ] && _need_heal=1 ;;
+                multiwan) [ ! -f "${RUN_DIR}/pw_multiwan.flag" ] && _need_heal=1 ;;
+                specific) [ ! -r "${RUN_DIR}/pw_bind_dev" ] && _need_heal=1 ;;
+            esac
+            if [ "$_need_heal" = "1" ]; then
+                LAST_PW_SELF_HEAL_TS="$now"
+                if /bin/sh /usr/lib/doanduy_passwall_sync.sh flags_nowait >/dev/null 2>&1; then
+                    FORCE_TOPO_WAKE=1
+                fi
+            fi
+        fi
+    fi
     if [ -r "${RUN_DIR}/pw_probe_target" ] || [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
         _pw_ensure_nft_bypass
     fi

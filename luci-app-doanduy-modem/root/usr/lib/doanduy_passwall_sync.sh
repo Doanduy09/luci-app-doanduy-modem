@@ -330,17 +330,31 @@ passwall_sync_off() {
 	_pw_with_lock "$PW_SYNC_LOCK" _pw_sync_off_locked
 }
 
+_pw_sync_flags_locked() {
+	passwall_sync_runtime_flags
+	if passwall_is_active; then
+		_pw_ensure_nft_bypass
+		if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ] && \
+		   [ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
+			_pw_inject_v4_dns_conf
+		fi
+	fi
+}
+
+_pw_with_lock_nowait() {
+	local lf="$1"; shift
+	mkdir -p "$(dirname "$lf")" 2>/dev/null || true
+	(
+		if command -v flock >/dev/null 2>&1; then
+			flock -x -n 9 2>/dev/null || return 1
+		fi
+		"$@"
+	) 9>"$lf"
+}
+
 case "${1:-}" in
 	on|enable|start) passwall_sync_on ;;
 	off|disable|stop) passwall_sync_off ;;
-	flags)
-		passwall_sync_runtime_flags
-		if passwall_is_active; then
-			_pw_ensure_nft_bypass
-			if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ] && \
-			   [ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
-				_pw_inject_v4_dns_conf
-			fi
-		fi
-		;;
+	flags) _pw_with_lock "$PW_SYNC_LOCK" _pw_sync_flags_locked ;;
+	flags_nowait) _pw_with_lock_nowait "$PW_SYNC_LOCK" _pw_sync_flags_locked ;;
 esac

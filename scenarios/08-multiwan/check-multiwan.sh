@@ -382,7 +382,10 @@ PW_SYNC_SNAP="$pw_box/etc/config/doanduy_pw_snapshot"
 PW_SYNC_CLEAN_BAK="$pw_box/etc/config/doanduy_pw_clean_dns.bak"
 PW_MODE_CONF="$pw_box/etc/config/doanduy_pw_mode"
 PW_MULTIWAN_FLAG="$pw_box/var/run/doanduy_mwan/pw_multiwan.flag"
+PW_HYBRID_FLAG="$pw_box/var/run/doanduy_mwan/pw_hybrid.flag"
 PW_BIND_DEV_FILE="$pw_box/var/run/doanduy_mwan/pw_bind_dev"
+PW_PROBE_FILE="$pw_box/var/run/doanduy_mwan/pw_probe_target"
+PW_SYNC_LOCK="$pw_box/var/lock/doanduy_pw_sync.lock"
 sed -e "s|/etc/config/adshield_status|$pw_box/etc/config/adshield_status|g" \
     -e "s|/etc/config/clean_dns.conf|$pw_box/etc/config/clean_dns.conf|g" \
     -e "s|/tmp/dnsmasq\.d|$pw_box/tmp/dnsmasq.d|g" \
