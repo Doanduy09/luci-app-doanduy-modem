@@ -205,8 +205,12 @@ bind_usb_option_driver() {
 
 wake_hardware() {
     local f
-    for f in /sys/bus/pci/devices/*/power/control /sys/bus/mhi/devices/*/power/control; do
+    echo -1 > /sys/module/usbcore/parameters/autosuspend 2>/dev/null || true
+    for f in /sys/bus/pci/devices/*/power/control /sys/bus/mhi/devices/*/power/control /sys/bus/usb/devices/*/power/control; do
         [ -f "$f" ] && echo on > "$f" 2>/dev/null || true
+    done
+    for f in /sys/bus/usb/devices/*/power/autosuspend_delay_ms; do
+        [ -f "$f" ] && echo -1 > "$f" 2>/dev/null || true
     done
     for f in /sys/bus/usb/devices/*/bConfigurationValue; do
         [ -f "$f" ] && [ -z "$(cat "$f" 2>/dev/null)" ] && echo 1 > "$f" 2>/dev/null || true
@@ -2626,6 +2630,11 @@ recover_stalled_mbim_caps() {
         if [ -c "$CTRL_DEV" ]; then
             _rc=0
             mbim_run_to 2 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || _rc=$?
+            if [ "$_rc" -ne 0 ]; then
+                usb_soft_reset_ctrl >/dev/null 2>&1 && _rc=0
+            else
+                sleep 1
+            fi
         else
             _rc=1
         fi
@@ -2741,13 +2750,13 @@ _mbim_disconnect_once() {
     local close_tid="$1" expect_gen="${2:-}" _mc_rc=0 _cur_g=""
     [ -n "$close_tid" ] && [ -n "${CTRL_DEV:-}" ] && [ -n "$expect_gen" ] || return 1
     if [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$CTRL_DEV" ]; then
-        mbim_run_to 5 /usr/bin/read_pcie_sms.lua --mbim-close "$CTRL_DEV" "$close_tid" "$expect_gen" >/dev/null 2>&1 || _mc_rc=$?
+        mbim_run_to 3 /usr/bin/read_pcie_sms.lua --mbim-close "$CTRL_DEV" "$close_tid" "$expect_gen" >/dev/null 2>&1 || _mc_rc=$?
         return "$_mc_rc"
     fi
     [ -e "$CTRL_DEV" ] || return 79
     _cur_g=$(dialer_qmi_gen_tag "$CTRL_DEV")
     dialer_qmi_gen_matches "$expect_gen" "$_cur_g" || return 79
-    mbim_run_to 4 umbim -t "$close_tid" -d "$CTRL_DEV" disconnect >/dev/null 2>&1
+    mbim_run_to 3 umbim -t "$close_tid" -d "$CTRL_DEV" disconnect >/dev/null 2>&1
 }
 
 mbim_reconcile_unresolved_session() {
@@ -2787,7 +2796,8 @@ mbim_reconcile_unresolved_session() {
                         ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | grep -q 'inet6 ' && _has_ip=1
                     fi
                     if [ "$_has_ip" -eq 0 ] && command -v umbim >/dev/null 2>&1 && mbim_run_to 6 umbim -d "$CTRL_DEV" caps >/dev/null 2>&1; then
-                        mbim_run_to 4 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+                        mbim_run_to 3 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 || true
+                        sleep 1
                         logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile recovered already-closed session on $CTRL_DEV"
                         rm -f "$sf" 2>/dev/null || true
                         return 0
@@ -3011,10 +3021,12 @@ run_native_mbim() {
     MBIM_RECON_MISSING_FAM=0
 
     local missed_addresses=0 missed_v4=0 missed_v6=0 missing_v4_ticks=0 missing_v4_req=0 missing_v6_ticks=0 missing_v6_req=0 want_v4=1 want_v6=1
+    local _ka_ticks=0 _ka_prev_rx=0 _ka_cur_rx=0
     case "$pdptype" in
         ip|ipv4) want_v6=0 ;;
         ipv6)    want_v4=0 ;;
     esac
+    _ka_prev_rx=$(cat "/sys/class/net/$IFNAME/statistics/rx_bytes" 2>/dev/null || echo 0)
     while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
         clamp_mtu
         local live4 live6 has_any=0
@@ -3097,6 +3109,20 @@ run_native_mbim() {
                 missing_v6_ticks=0
                 missing_v6_req=0
             fi
+        fi
+        # Lightweight idle keepalive every 20s prevents 60m carrier/MBIM bearer sleep when idle
+        _ka_ticks=$((_ka_ticks + 1))
+        if [ "$_ka_ticks" -ge 4 ]; then
+            _ka_ticks=0
+            _ka_cur_rx=$(cat "/sys/class/net/$IFNAME/statistics/rx_bytes" 2>/dev/null || echo 0)
+            if [ $(( _ka_cur_rx - _ka_prev_rx )) -lt 2048 ] 2>/dev/null; then
+                if [ -n "$live4" ]; then
+                    ping -4 -I "$IFNAME" -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || true
+                elif [ -n "$live6" ]; then
+                    ping -6 -I "$IFNAME" -c 1 -W 1 2606:4700:4700::1111 >/dev/null 2>&1 || true
+                fi
+            fi
+            _ka_prev_rx="$_ka_cur_rx"
         fi
         sleep 5
     done

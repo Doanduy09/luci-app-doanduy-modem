@@ -1971,7 +1971,7 @@ heal_tier2_wwan_session() {
             wd_restore_intended_up "$iface" "$was_enabled" || true
             exit 1
         }
-        if ! wait_wwan_teardown "$iface" "$slot_pre" "${WD_TEARDOWN_WAIT:-10}" "$ctrl_pre" "$dev_pre" "$need_td"; then
+        if ! wait_wwan_teardown "$iface" "$slot_pre" "${WD_TEARDOWN_WAIT:-12}" "$ctrl_pre" "$dev_pre" "$need_td"; then
             echo "$(date): [Tầng 2] Giao diện ${iface} chưa dừng sạch (dialer/proto/slot lock còn giữ) -> Hủy AT PDP an toàn!"
             logger -t doanduy-watchdog "iface=$iface tier=2 result=teardown_timeout"
             _t2_abort_restore
@@ -2865,7 +2865,7 @@ check_silent_pdp_freeze() {
     tx_diff=$(( tx_after - tx_before ))
     rx_diff=$(( rx_after - rx_before ))
 
-    if [ "$tx_diff" -gt 0 ] && [ "$rx_diff" -eq 0 ]; then
+    if [ "$tx_diff" -gt 0 ] && [ "$rx_diff" -le 2 ]; then
         return 1 # Bị nghẽn gateway / đơ PDP ảo
     fi
     return 0
@@ -3375,9 +3375,9 @@ process_watchdog_iface() {
         SILENT_FREEZE_CNT=0
         HEALTHY_STREAK=$(( ${HEALTHY_STREAK:-0} + 1 ))
         if [ "$HEALTHY_STREAK" -ge 3 ]; then
-            IFACE_NEXT_SLEEP=45
-        else
             IFACE_NEXT_SLEEP=20
+        else
+            IFACE_NEXT_SLEEP=15
         fi
         monitor_5g_recovery "$ACT_IFACE"
         reconcile_wwan_rps "$ACT_IFACE"
@@ -3418,8 +3418,8 @@ process_watchdog_iface() {
     # Kiểm tra Silent PDP Freeze (TX > 0 nhưng RX = 0)
     if ! check_silent_pdp_freeze "$ACT_IFACE"; then
         SILENT_FREEZE_CNT=$(( ${SILENT_FREEZE_CNT:-0} + 1 ))
-        if [ "$SILENT_FREEZE_CNT" -ge 5 ]; then
-            echo "$(date): [SILENT FREEZE] Xác nhận nghẽn gateway 5 lần liên tiếp trên ${ACT_IFACE} (TX tăng nhưng RX=0)! Tự hồi sinh PDP Context..." >> "$LOG_FILE"
+        if [ "$SILENT_FREEZE_CNT" -ge 3 ]; then
+            echo "$(date): [SILENT FREEZE] Xác nhận nghẽn gateway 3 lần liên tiếp trên ${ACT_IFACE} (TX tăng, không có phản hồi)! Tự hồi sinh PDP Context..." >> "$LOG_FILE"
             SILENT_FREEZE_CNT=0
             if heal_tier2_wwan_session "$ACT_IFACE"; then
                 FAIL_STREAK=0
@@ -3438,8 +3438,8 @@ process_watchdog_iface() {
     echo "$(date): [Thăm dò ${ACT_IFACE}] Sóng/Ping chậm hoặc gián đoạn lần ${FAIL_STREAK}..." >> "$LOG_FILE"
     rotate_log_if_needed
 
-    if [ "$FAIL_STREAK" -lt 3 ]; then
-        IFACE_NEXT_SLEEP=5
+    if [ "$FAIL_STREAK" -lt 2 ]; then
+        IFACE_NEXT_SLEEP=2
         save_iface_wd_state "$ACT_IFACE"
         return 0
     fi
@@ -3447,7 +3447,7 @@ process_watchdog_iface() {
     echo "$(date): === 🩺 KHỞI ĐỘNG BÁC SĨ 5G TỰ ĐỘNG CHỮA LÀNH MẠNG (${ACT_IFACE}, FAIL_STREAK=${FAIL_STREAK}) ===" >> "$LOG_FILE"
     START_HEAL_S=$(mono_sec)
 
-    if [ "$FAIL_STREAK" -ge 3 ] && [ "$FAIL_STREAK" -lt 6 ]; then
+    if [ "$FAIL_STREAK" -eq 2 ]; then
         if heal_tier1_dns_mss "$ACT_IFACE"; then
             DUR=$(( $(mono_sec) - START_HEAL_S ))
             [ "$DUR" -lt 1 ] && DUR=1
@@ -3462,9 +3462,10 @@ process_watchdog_iface() {
 🌐 <b>Trạng thái:</b> Đã thông mạng Internet hoàn toàn
 📶 Wi-Fi & LAN nội bộ giữ nguyên kết nối 100%!"
         else
-            IFACE_NEXT_SLEEP=8
+            FAIL_STREAK=5
+            IFACE_NEXT_SLEEP=2
         fi
-    elif [ "$FAIL_STREAK" -ge 6 ] && [ "$FAIL_STREAK" -lt 8 ]; then
+    elif [ "$FAIL_STREAK" -ge 3 ] && [ "$FAIL_STREAK" -lt 8 ]; then
         if heal_tier2_wwan_session "$ACT_IFACE"; then
             LAST_RECOVER_TS=$(mono_sec)
             DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
