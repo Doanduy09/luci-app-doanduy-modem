@@ -689,7 +689,7 @@ start_service() {
 	if ! [ -d /sys/devices/virtual/misc/tun ] && ! lsmod 2>/dev/null | grep -q '^tun '; then
 		procd_append_param command --tun=userspace-networking
 	fi
-	procd_set_param respawn 3600 5 0
+	procd_set_param respawn 3600 5 5
 	procd_set_param stdout "$std_out"
 	procd_set_param stderr "$std_err"
 	procd_close_instance

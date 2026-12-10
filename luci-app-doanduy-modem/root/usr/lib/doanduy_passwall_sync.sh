@@ -79,14 +79,33 @@ _pw_ecm_active() {
 	return 1
 }
 
+_pw_tx_commit_pkg() {
+	local _pkg="$1"; shift
+	if ! command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1 && [ -r /usr/lib/doanduy_uci_tx.sh ]; then
+		. /usr/lib/doanduy_uci_tx.sh
+	fi
+	if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+		doanduy_uci_tx_ops_argv "$_pkg" "$@" && return 0
+		return 1
+	fi
+	local _op=""
+	for _op in "$@"; do
+		case "$_op" in
+			set\ *) uci -q set "${_pkg}.${_op#set }" 2>/dev/null || return 1 ;;
+			delete\ *) uci -q delete "${_pkg}.${_op#delete }" 2>/dev/null || true ;;
+		esac
+	done
+	uci commit "$_pkg" 2>/dev/null || return 1
+}
+
 _pw_set_offload_locked() {
 	local want_sw="$1" want_hw="$2" cur_sw cur_hw
 	cur_sw=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
 	cur_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
 	[ "$cur_sw" = "$want_sw" ] && [ "$cur_hw" = "$want_hw" ] && return 0
-	uci -q set "firewall.@defaults[0].flow_offloading=$want_sw" 2>/dev/null || return 1
-	uci -q set "firewall.@defaults[0].flow_offloading_hw=$want_hw" 2>/dev/null || return 1
-	uci commit firewall 2>/dev/null || return 1
+	_pw_tx_commit_pkg firewall \
+		"set @defaults[0].flow_offloading=${want_sw}" \
+		"set @defaults[0].flow_offloading_hw=${want_hw}" || return 1
 	if command -v fw4 >/dev/null 2>&1; then
 		fw4 check >/dev/null 2>&1 && fw4 reload >/dev/null 2>&1 || true
 	else
@@ -244,14 +263,24 @@ _pw_sync_on_locked() {
 	# 5. Prevent dead cellular IPv6 / Happy-Eyeballs browser stall when ipv6_tproxy=0
 	if [ "$(uci -q get passwall2.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ] && \
 	   [ "$(uci -q get passwall.@global_forwarding[0].ipv6_tproxy 2>/dev/null || echo 0)" != "1" ]; then
-		local _need_dns_ra_reload=0
+		local _need_dns_ra_reload=0 _dhcp_op1="" _dhcp_op2=""
 		if [ "$(uci -q get dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || echo 0)" != "1" ]; then
-			uci -q set dhcp.@dnsmasq[0].filter_aaaa='1' 2>/dev/null && _need_dns_ra_reload=1 || true
+			_dhcp_op1="set @dnsmasq[0].filter_aaaa=1"
+			_need_dns_ra_reload=1
 		fi
 		if [ "$(uci -q get dhcp.lan.ra_default 2>/dev/null || echo 0)" != "0" ]; then
-			uci -q set dhcp.lan.ra_default='0' 2>/dev/null && _need_dns_ra_reload=1 || true
+			_dhcp_op2="set lan.ra_default=0"
+			_need_dns_ra_reload=1
 		fi
-		[ "$_need_dns_ra_reload" = "1" ] && uci commit dhcp 2>/dev/null || true
+		if [ "$_need_dns_ra_reload" = "1" ]; then
+			if [ -n "$_dhcp_op1" ] && [ -n "$_dhcp_op2" ]; then
+				_pw_tx_commit_pkg dhcp "$_dhcp_op1" "$_dhcp_op2" || true
+			elif [ -n "$_dhcp_op1" ]; then
+				_pw_tx_commit_pkg dhcp "$_dhcp_op1" || true
+			else
+				_pw_tx_commit_pkg dhcp "$_dhcp_op2" || true
+			fi
+		fi
 		_pw_inject_v4_dns_conf
 		_pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true
 	fi
@@ -290,17 +319,24 @@ _pw_sync_off_locked() {
 	[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ] && mwan_on=1
 
 	# 1. Restore AAAA filter & LAN RA default
+	local _r_op1="" _r_op2=""
 	if [ "$s_fa" = "__unset__" ]; then
-		uci -q delete dhcp.@dnsmasq[0].filter_aaaa 2>/dev/null || true
+		_r_op1="delete @dnsmasq[0].filter_aaaa"
 	elif [ -n "$s_fa" ]; then
-		uci -q set "dhcp.@dnsmasq[0].filter_aaaa=${s_fa}" 2>/dev/null || restore_ok=0
+		_r_op1="set @dnsmasq[0].filter_aaaa=${s_fa}"
 	fi
 	if [ "$s_ra" = "__unset__" ]; then
-		uci -q delete dhcp.lan.ra_default 2>/dev/null || true
+		_r_op2="delete lan.ra_default"
 	elif [ -n "$s_ra" ]; then
-		uci -q set "dhcp.lan.ra_default=${s_ra}" 2>/dev/null || restore_ok=0
+		_r_op2="set lan.ra_default=${s_ra}"
 	fi
-	uci commit dhcp 2>/dev/null || restore_ok=0
+	if [ -n "$_r_op1" ] && [ -n "$_r_op2" ]; then
+		_pw_tx_commit_pkg dhcp "$_r_op1" "$_r_op2" || restore_ok=0
+	elif [ -n "$_r_op1" ]; then
+		_pw_tx_commit_pkg dhcp "$_r_op1" || restore_ok=0
+	elif [ -n "$_r_op2" ]; then
+		_pw_tx_commit_pkg dhcp "$_r_op2" || restore_ok=0
+	fi
 
 	# 2. Restore CleanDNS first, then AdShield (matching boot order)
 	if [ "$s_cd" = "1" ] && [ -x /usr/bin/clean_dns.sh ]; then

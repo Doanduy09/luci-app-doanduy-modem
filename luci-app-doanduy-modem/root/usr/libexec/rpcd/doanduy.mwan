@@ -31,6 +31,9 @@ local USAGE_RAM_FILE = RUN_DIR .. "/usage.json"
 local USAGE_FLASH_FILE = "/etc/doanduy_mwan.usage"
 local RPCD_LOCK = "/var/lock/doanduy_mwan_rpcd.lock"
 local USAGE_LOCK = "/var/lock/doanduy_mwan_usage.lock"
+local SAFEMODE_STATE = os.getenv("DOANDUY_SAFEMODE_STATE") or "/etc/config/doanduy_subnet_safemode"
+local SAFEMODE_RB_SH = os.getenv("DOANDUY_SAFEMODE_RB") or "/etc/config/doanduy_subnet_rb.sh"
+local SAFEMODE_SESSION_MARK = RUN_DIR .. "/safemode_in_session"
 local GATE_HOLD_FD = nil
 local GATE_PID = nil
 
@@ -757,6 +760,7 @@ local function sample_usage(wans, force_flush)
 	if type(wans) ~= "table" then return nil, true end
 	local sample_ms = nil
 	local persist_ok = true
+	local quota_flipped = false
 	local lock_ok, lock_err = with_usage_lock(function()
 	nixio_fs.mkdirr(RUN_DIR)
 	local snaps = {}
@@ -860,6 +864,15 @@ local function sample_usage(wans, force_flush)
 				monthly_limit_gb = mlim,
 				warn_level = wl
 			}
+			local q_flag = RUN_DIR .. "/wan_" .. safe_k .. ".quota_exceeded"
+			local q_was = (nixio_fs.stat(q_flag) ~= nil)
+			if wl == "exceeded" then
+				if not q_was then quota_flipped = true end
+				write_file_atomic(q_flag, "1\n")
+			elseif q_was then
+				quota_flipped = true
+				pcall(nixio_fs.unlink, q_flag)
+			end
 		end
 	end
 	db.pending_bytes = (tonumber(db.pending_bytes) or 0) + delta_total
@@ -888,6 +901,8 @@ local function sample_usage(wans, force_flush)
 	end)
 	if not lock_ok then
 		persist_ok = false
+	elseif quota_flipped and uci_get("doanduy_mwan.main.enabled") == "1" then
+		spawn_bg_argv("/usr/bin/doanduy_mwan", { "wake" })
 	end
 	return sample_ms, persist_ok
 end
@@ -922,6 +937,36 @@ local function read_fix_subnet_result()
 		net_rc = net_rc,
 		dm_rc = dm_rc,
 		wake_rc = wake_rc
+	}
+end
+
+local function parse_kv_file(path)
+	local raw = read_file(path)
+	if not raw or raw == "" then return nil end
+	local kv = {}
+	for line in raw:gmatch("[^\r\n]+") do
+		local k, v = line:match("^([A-Za-z0-9_]+)=(.*)$")
+		if k then kv[k] = v end
+	end
+	return kv
+end
+
+local function read_safemode_status()
+	local kv = parse_kv_file(SAFEMODE_STATE)
+	if not kv or not kv.req_id or kv.req_id == "" then
+		return { active = false }
+	end
+	local now = os.time() or 0
+	local arm = tonumber(kv.arm_epoch) or 0
+	local ttl = tonumber(kv.ttl) or 150
+	local rem = (arm > 0) and math.max(0, (arm + ttl) - now) or ttl
+	return {
+		active = true,
+		req_id = kv.req_id,
+		prev_ip = kv.prev_ip or "",
+		new_ip = kv.new_ip or "",
+		remaining_sec = rem,
+		ttl = ttl
 	}
 end
 
@@ -1004,6 +1049,7 @@ local function handle_status()
 		},
 		link_warnings = collect_link_warnings(),
 		fix_subnet_result = read_fix_subnet_result(),
+		safe_mode = read_safemode_status(),
 		logs = logs
 	}
 	if sample_ms ~= nil then resp.sample_ms = sample_ms end
@@ -1198,6 +1244,15 @@ local function handle_set_usage_limit(req)
 			uci_revert("doanduy_mwan")
 			return { success = false, message = "Lỗi lưu hạn mức dung lượng!" }
 		end
+		if dlim == 0 and mlim == 0 then
+			local q_flag = RUN_DIR .. "/wan_" .. safe_k .. ".quota_exceeded"
+			if nixio_fs.stat(q_flag) then
+				pcall(nixio_fs.unlink, q_flag)
+				if uci_get("doanduy_mwan.main.enabled") == "1" then
+					spawn_bg_argv("/usr/bin/doanduy_mwan", { "wake" })
+				end
+			end
+		end
 		return { success = true, message = "Đã lưu hạn mức dữ liệu cho " .. iface .. "!" }
 	end)
 end
@@ -1226,6 +1281,19 @@ local function handle_reset_usage(req)
 		local enc = encode_json(db)
 		if not write_file_atomic(USAGE_RAM_FILE, enc) or not write_file_atomic(USAGE_FLASH_FILE, enc) then
 			return { success = false, message = "Lỗi ghi file lưu đồng hồ dung lượng!" }
+		end
+		local q_cleared = false
+		if iface ~= "" then
+			local q_flag = RUN_DIR .. "/wan_" .. iface:gsub("[^A-Za-z0-9_]", "_") .. ".quota_exceeded"
+			if nixio_fs.stat(q_flag) then pcall(nixio_fs.unlink, q_flag); q_cleared = true end
+		else
+			for k, _ in pairs(db.ifaces) do
+				local q_flag = RUN_DIR .. "/wan_" .. tostring(k):gsub("[^A-Za-z0-9_]", "_") .. ".quota_exceeded"
+				if nixio_fs.stat(q_flag) then pcall(nixio_fs.unlink, q_flag); q_cleared = true end
+			end
+		end
+		if q_cleared and uci_get("doanduy_mwan.main.enabled") == "1" then
+			spawn_bg_argv("/usr/bin/doanduy_mwan", { "wake" })
 		end
 		return { success = true, message = "Đã đặt lại đồng hồ dung lượng!" }
 	end)
@@ -2259,8 +2327,46 @@ local function handle_fix_subnet(req)
 			local rb_ok = (rb_nrc == 0 or rb_nrc == 3) and (rb_mrc == 0 or rb_mrc == 3)
 			return { success = false, req_id = req_id, rollback_applied = rb_ok, message = "Không thể lưu trạng thái tác vụ đổi IP LAN" .. (rb_ok and " — đã hoàn tác IP LAN cũ!" or " — hoàn tác cấu hình thất bại!") }
 		end
-		local launched = spawn_bg_argv("/bin/sh", { "-c", worker_cmd })
+		local sm_ttl = 150
+		local sm_arm = os.time() or 0
+		local net_rb_list = build_net_rb_ops()
+		local mwan_rb_list = build_mwan_rb_ops()
+		local uci_tx_lib_p = os.getenv("DOANDUY_UCI_TX_LIB") or "/usr/lib/doanduy_uci_tx.sh"
+		local function write_ops_block(pkg_name, ops_arr)
+			local lines = { "_ops_f=$(mktemp /tmp/dd_sm_ops.XXXXXX 2>/dev/null || true)", "if [ -n \"$_ops_f\" ] && [ -f \"$_ops_f\" ]; then", "cat <<'EOF_SM_OPS' > \"$_ops_f\"" }
+			for _, op in ipairs(ops_arr) do lines[#lines + 1] = op end
+			lines[#lines + 1] = "EOF_SM_OPS"
+			lines[#lines + 1] = "doanduy_uci_tx_commit " .. pkg_name .. " \"$_ops_f\" >/dev/null 2>&1 || true"
+			lines[#lines + 1] = "rm -f \"$_ops_f\" 2>/dev/null || true"
+			lines[#lines + 1] = "fi"
+			return table.concat(lines, "\n")
+		end
+		local sm_state_txt = string.format("req_id=%s\nprev_ip=%s\nnew_ip=%s\narm_epoch=%d\nttl=%d\n", req_id, cur_ip, new_ip, sm_arm, sm_ttl)
+		write_file_atomic(SAFEMODE_STATE, sm_state_txt)
+		local sm_rb_script = "#!/bin/sh\n" ..
+			"[ -r " .. sh_sq(SAFEMODE_STATE) .. " ] || exit 0\n" ..
+			"rm -f " .. sh_sq(SAFEMODE_STATE) .. " " .. sh_sq(SAFEMODE_RB_SH) .. " " .. sh_sq(SAFEMODE_SESSION_MARK) .. " 2>/dev/null || true\n" ..
+			"[ -r " .. sh_sq(uci_tx_lib_p) .. " ] && . " .. sh_sq(uci_tx_lib_p) .. "\n" ..
+			"if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then\n" ..
+			write_ops_block("network", net_rb_list) .. "\n" ..
+			write_ops_block("doanduy_mwan", mwan_rb_list) .. "\n" ..
+			"fi\n" ..
+			"/etc/init.d/network reload >/dev/null 2>&1 || true\n" ..
+			"( mkdir -p /var/lock 2>/dev/null || true; if command -v doanduy_flock_wait_fd >/dev/null 2>&1; then { command exec 7>/var/lock/doanduy_dnsmasq.lock; } 2>/dev/null && doanduy_flock_wait_fd 7 x 30 || exit 0; fi; _dm_s=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \\r\\n'); [ \"$_dm_s\" = 'l2_node' ] && exit 0; [ -f /tmp/doanduy_mesh_node_paused ] && [ \"$_dm_s\" != 'l3_node' ] && exit 0; [ \"$(uci -q get dhcp.lan.ignore 2>/dev/null)\" = '1' ] && exit 0; if [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enabled 2>/dev/null; then /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&- || true; fi ) || true\n" ..
+			"[ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true\n" ..
+			"mkdir -p " .. RUN_DIR .. " 2>/dev/null || true\n" ..
+			"printf 'req_id=" .. req_id .. "\\nstate=rolled_back\\ntarget_ip=" .. cur_ip .. "\\n' > " .. RUN_DIR .. "/fix_subnet_result 2>/dev/null || true\n" ..
+			"sync 2>/dev/null || true\n"
+		write_file_atomic(SAFEMODE_RB_SH, sm_rb_script)
+		write_file_atomic(SAFEMODE_SESSION_MARK, "1\n")
+		exec_argv("sync", {})
+		local safemode_tail = "; sleep " .. tostring(sm_ttl) .. "; if [ -f " .. sh_sq(SAFEMODE_STATE) .. " ] && grep -Fqx \"req_id=${_rid}\" " .. sh_sq(SAFEMODE_STATE) .. " 2>/dev/null && [ -r " .. sh_sq(SAFEMODE_RB_SH) .. " ]; then /bin/sh " .. sh_sq(SAFEMODE_RB_SH) .. " >/dev/null 2>&1 || true; fi"
+		local launched = spawn_bg_argv("/bin/sh", { "-c", worker_cmd .. safemode_tail })
 		if not launched then
+			pcall(nixio_fs.unlink, SAFEMODE_STATE)
+			pcall(nixio_fs.unlink, SAFEMODE_RB_SH)
+			pcall(nixio_fs.unlink, SAFEMODE_SESSION_MARK)
+			exec_argv("sync", {})
 			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
 			local rb_mrc = uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
 			local rb_ok = (rb_nrc == 0 or rb_nrc == 3) and (rb_mrc == 0 or rb_mrc == 3)
@@ -2272,9 +2378,46 @@ local function handle_fix_subnet(req)
 			req_id = req_id,
 			async_reload = true,
 			worker_launched = true,
+			safe_mode_sec = sm_ttl,
+			prev_ip = cur_ip,
 			new_ip = new_ip,
 			redirect_url = "http://" .. new_ip .. "/cgi-bin/luci/admin/modem/control",
-			message = "Đã lưu IP LAN mới " .. new_ip .. " và tự động nạp lại mạng sau 2 giây. Trình duyệt sẽ chuyển sang địa chỉ mới sau 6 giây (nếu dùng máy tính hãy kết nối lại Wi-Fi/DHCP)."
+			message = "Đã lưu IP LAN mới " .. new_ip .. " (Safe-Mode " .. tostring(sm_ttl) .. "s: tự hoàn tác về " .. cur_ip .. " nếu không xác nhận!). Tự chuyển trang sau 6 giây."
+		}
+	end)
+end
+
+local function handle_confirm_subnet()
+	return with_rpcd_lock(function()
+		local sm = read_safemode_status()
+		pcall(nixio_fs.unlink, SAFEMODE_STATE)
+		pcall(nixio_fs.unlink, SAFEMODE_RB_SH)
+		pcall(nixio_fs.unlink, SAFEMODE_SESSION_MARK)
+		exec_argv("sync", {})
+		if sm.active then
+			return { success = true, confirmed = true, message = "Đã xác nhận giữ IP LAN mới " .. (sm.new_ip ~= "" and sm.new_ip or "") .. " và tắt đồng hồ hoàn tác!" }
+		end
+		return { success = true, confirmed = false, message = "Không có phiên Safe-Mode đổi IP LAN đang chờ." }
+	end)
+end
+
+local function handle_rollback_subnet()
+	return with_rpcd_lock(function()
+		local sm = read_safemode_status()
+		if not sm.active or not nixio_fs.stat(SAFEMODE_RB_SH) then
+			return { success = false, message = "Không tìm thấy snapshot Safe-Mode để hoàn tác!" }
+		end
+		local prev_ip = (sm.prev_ip ~= "") and sm.prev_ip or "192.168.1.1"
+		local launched = spawn_bg_argv("/bin/sh", { "-c", "sleep 2; /bin/sh '" .. SAFEMODE_RB_SH:gsub("'", "'\\''") .. "' >/dev/null 2>&1 || true" })
+		if not launched then
+			return { success = false, message = "Không thể khởi chạy tiến trình hoàn tác IP LAN!" }
+		end
+		return {
+			success = true,
+			rolling_back = true,
+			prev_ip = prev_ip,
+			redirect_url = "http://" .. prev_ip .. "/cgi-bin/luci/admin/modem/control",
+			message = "Đang hoàn tác IP LAN về " .. prev_ip .. " sau 2 giây..."
 		}
 	end)
 end
@@ -2353,6 +2496,8 @@ if cmd == "list" then
 		scanWifi = {},
 		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string", channel = "string" },
 		fixSubnet = { new_lan_ip = "string" },
+		confirmSubnet = {},
+		rollbackSubnet = {},
 		fixSubnetStatus = {},
 		accessList = {},
 		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" },
@@ -2395,6 +2540,10 @@ elseif cmd == "call" then
 			return handle_set_wifi_uplink(req)
 		elseif method == "fixSubnet" then
 			return handle_fix_subnet(req)
+		elseif method == "confirmSubnet" then
+			return handle_confirm_subnet()
+		elseif method == "rollbackSubnet" then
+			return handle_rollback_subnet()
 		elseif method == "fixSubnetStatus" then
 			return handle_fix_subnet_status()
 		elseif method == "accessList" then

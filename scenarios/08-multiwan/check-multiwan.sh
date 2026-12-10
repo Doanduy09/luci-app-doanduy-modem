@@ -692,4 +692,63 @@ grep -q 'th dport 53 counter jump pick_game' "$MWAN_BIN"
 grep -q 'xray_tproxy' "$PW_SYNC"
 ! grep -q 'qdisc="fq"' "$DEV_OPT"
 
+# I11: Quota spillover (with all-exceeded fallback), Safe-Mode confirm/rollback contracts, and AT/procd hardening
+MODE="balance"; WEIGHT_MODE="auto"; GAME_WAN=""; BANK_WAN=""
+echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
+echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
+echo "35.0" > "$RUN_DIR/wan_1.rtt"; echo "40.0" > "$RUN_DIR/wan_2.rtt"
+echo "1" > "$RUN_DIR/wan_duydoan_5g.quota_exceeded"
+rm -f "$RUN_DIR/wan_wan.quota_exceeded" "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/wan_2.tunnel_only"
+compute_active_picks
+[ "$BAL_COUNT" -eq 1 ]
+[ "$(cat "$RUN_DIR/wan_1.target_share_pct")" = "0" ]
+[ "$(cat "$RUN_DIR/wan_2.target_share_pct")" = "100" ]
+echo "1" > "$RUN_DIR/wan_wan.quota_exceeded"
+compute_active_picks
+[ "$BAL_COUNT" -eq 2 ]
+rm -f "$RUN_DIR/wan_duydoan_5g.quota_exceeded" "$RUN_DIR/wan_wan.quota_exceeded"
+grep -q 'confirmSubnet' "$MWAN_RPCD"
+grep -q 'rollbackSubnet' "$MWAN_RPCD"
+grep -q 'safemode_in_session' "$MWAN_RPCD"
+grep -q 'callMwanConfirmSubnet' "$MWAN_JS"
+grep -q 'callMwanRollbackSubnet' "$MWAN_JS"
+grep -q 'doanduy_uci_tx_ops_argv' "$PW_SYNC"
+grep -q 'doanduy_uci_tx_ops_argv' "$DEV_OPT"
+! grep -q 'flock -x 9 2>/dev/null || true' "$ROOT/luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
+    LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
+    DOANDUY_PW_MODE_CONF="$fixture/pw_mode_r132" DOANDUY_PW_SYNC_BIN="/bin/true" PW_LUA_PATH="$PW_LUA" "$LUA_BIN" -e '
+        local M = assert(loadfile(os.getenv("PW_LUA_PATH")))()
+        local store = { ["passwall2.@global[0].enabled"] = "0", ["passwall2.@global[0].node_socks_port"] = "1070", ["network.duydoan_5g.proto"] = "duydoan5g" }
+        local ctx = {
+            cjson = { decode = function(s) if type(s)=="string" and s:find("wwan0", 1, true) then return { up = true, l3_device = "wwan0" } end return nil end },
+            file_exists = function(p) return p == "/etc/init.d/passwall2" end,
+            is_safe_name = function(s) return type(s)=="string" and s:match("^[A-Za-z0-9_]+$") ~= nil end,
+            uci_get = function(k) return store[k] or "" end,
+            read_file = function() return nil end,
+            detect_wans = function() return {} end,
+            uci_list_type = function() return {} end,
+            exec_argv = function(cmd, args)
+                local a = table.concat(args or {}, " ")
+                if cmd == "ubus" then return true, "{\"up\":true,\"l3_device\":\"wwan0\"}" end
+                if cmd == "pgrep" then return true, "1234" end
+                if cmd == "curl" and a:find("socks5%-hostname", 1) then return false, "" end
+                if cmd == "curl" then return true, "204" end
+                if cmd == "uci" and args[1] == "set" then
+                    local k, v = args[2]:match("^([^=]+)=(.*)$")
+                    if k then store[k] = v end
+                elseif cmd == "uci" and args[1] == "show" then return true, "" end
+                return true, ""
+            end
+        }
+        local r = M.quick_setup({
+            engine = "passwall2", bind_mode = "specific", bind_iface = "duydoan_5g",
+            uri = "vless://146be487-786d-4072-aede-fc4933f13c26@172.67.168.158:443?encryption=none&security=tls&sni=edge-m0.saigonjsc.com&type=ws#TestNode"
+        }, ctx)
+        assert(r.success == false and r.rolled_back == true and store["passwall2.@global[0].enabled"] == "0", "dead SOCKS should roll back cleanly")
+    '
+    rm -f "$fixture/pw_mode_r132"
+fi
+
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, and Down-Slot Probe & Auto-Enable."

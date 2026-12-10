@@ -14,6 +14,25 @@ mwan_owns_offload() {
 	[ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]
 }
 
+_opt_tx_commit_pkg() {
+	local _pkg="$1"; shift
+	if ! command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1 && [ -r /usr/lib/doanduy_uci_tx.sh ]; then
+		. /usr/lib/doanduy_uci_tx.sh
+	fi
+	if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+		doanduy_uci_tx_ops_argv "$_pkg" "$@" && return 0
+		return 1
+	fi
+	local _op=""
+	for _op in "$@"; do
+		case "$_op" in
+			set\ *) uci -q set "${_pkg}.${_op#set }" 2>/dev/null || return 1 ;;
+			delete\ *) uci -q delete "${_pkg}.${_op#delete }" 2>/dev/null || true ;;
+		esac
+	done
+	uci commit "$_pkg" 2>/dev/null || return 1
+}
+
 with_firewall_lock() {
 	mkdir -p "$(dirname "$FIREWALL_LOCK")" 2>/dev/null || true
 	(
@@ -210,8 +229,7 @@ apply_soc_tuning() {
 		if [ -n "$algo" ]; then
 			cur_algo=$(uci -q get system.@system[0].zram_comp_algo 2>/dev/null || true)
 			if [ "$cur_algo" != "$algo" ]; then
-				uci -q set "system.@system[0].zram_comp_algo=$algo"
-				uci commit system 2>/dev/null || true
+				_opt_tx_commit_pkg system "set @system[0].zram_comp_algo=$algo" || true
 			fi
 		fi
 	fi
@@ -221,9 +239,7 @@ apply_soc_tuning() {
 		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
 		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
 			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
-				uci -q set network.globals=globals
-				uci -q set network.globals.packet_steering='0'
-				uci commit network 2>/dev/null || true
+				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
 			fi
 			for ifpath in /sys/class/net/*; do
 				ifn="${ifpath##*/}"
@@ -336,8 +352,7 @@ apply_soc_tuning() {
 
 cmd_apply() {
 	detect_hw
-	uci -q delete system.@system[0].doanduy_opt_disabled 2>/dev/null || true
-	uci commit system 2>/dev/null || true
+	_opt_tx_commit_pkg system "delete @system[0].doanduy_opt_disabled" || true
 	mkdir -p "$(dirname "$OPT_CONF")"
 	local cc="cubic" qdisc="fq_codel"
 	if echo "$AVAIL_CC" | grep -qw bbr; then
@@ -453,11 +468,8 @@ cmd_offload() {
 cmd_reset() {
 	local q wifc link
 	rm -f "$OPT_CONF" "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
-	uci -q set system.@system[0].doanduy_opt_disabled='1' 2>/dev/null || true
-	uci -q delete system.@system[0].zram_comp_algo 2>/dev/null || true
-	uci commit system 2>/dev/null || true
-	uci -q delete network.globals.packet_steering 2>/dev/null || true
-	uci commit network 2>/dev/null || true
+	_opt_tx_commit_pkg system "set @system[0].doanduy_opt_disabled=1" "delete @system[0].zram_comp_algo" || true
+	_opt_tx_commit_pkg network "delete globals.packet_steering" || true
 	for q in /sys/class/net/r1lan_tun/queues/rx-*/rps_cpus; do
 		[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 	done

@@ -14,6 +14,8 @@ var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig
 var callMwanScanWifi  = rpc.declare({ object: 'doanduy.mwan', method: 'scanWifi', expect: {} });
 var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption', 'bssid', 'channel'], expect: {} });
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
+var callMwanConfirmSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'confirmSubnet', expect: {} });
+var callMwanRollbackSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'rollbackSubnet', expect: {} });
 var callAccessList    = rpc.declare({ object: 'doanduy.mwan', method: 'accessList', expect: {} });
 var callAccessSet     = rpc.declare({ object: 'doanduy.mwan', method: 'accessSet', params: ['mac', 'name', 'mode', 'sched_start', 'sched_end', 'pin_wan'], expect: {} });
 var callMwanDiagBundle = rpc.declare({ object: 'doanduy.mwan', method: 'diagBundle', expect: {} });
@@ -185,6 +187,7 @@ return baseclass.extend({
         var collisionBanner = E('div', { style: 'display: none; margin-bottom: 16px; padding: 14px 16px; border-radius: 12px; background: #fef2f2; border: 1.5px solid #ef4444; color: #991b1b;' });
         var redirectBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; background: #dcfce7; border: 2px solid #059669; color: #064e3b; font-size: 13px; font-weight: 700;' });
         var shiftInfoBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #ecfdf5; border: 1.5px solid #10b981; color: #065f46; font-size: 12.5px; font-weight: 700;' });
+        var safeModeBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 12px 16px; border-radius: 12px; background: #fffbeb; border: 2px solid #d97706; color: #78350f; font-size: 12.5px;' });
         var linkWarnBanner = E('div', { style: 'display: none; margin-bottom: 14px; padding: 11px 15px; border-radius: 12px; background: #fffbeb; border: 1.5px solid #f59e0b; color: #92400e; font-size: 12.5px; font-weight: 700;' });
         var redirectTargetUrl = '';
 
@@ -774,6 +777,44 @@ return baseclass.extend({
                 shiftInfoBanner.style.display = 'none';
             }
 
+            var sm = (res && res.safe_mode) ? res.safe_mode : null;
+            if (sm && sm.active) {
+                safeModeBanner.style.display = 'block';
+                clearEl(safeModeBanner);
+                safeModeBanner.appendChild(E('div', { style: 'font-weight: 800;' }, [
+                    txt('⏳ SAFE-MODE ĐỔI IP LAN: ' + (sm.prev_ip || '?') + ' → ' + (sm.new_ip || '?') + ' (còn ' + (sm.remaining_sec || 0) + 's sẽ tự hoàn tác về IP cũ nếu không xác nhận!)')
+                ]));
+                safeModeBanner.appendChild(E('div', { style: 'margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;' }, [
+                    E('button', {
+                        type: 'button',
+                        style: 'padding: 6px 14px; border-radius: 8px; border: none; background: #059669; color: #fff; font-weight: 800; cursor: pointer;',
+                        click: function() {
+                            callMwanConfirmSubnet().then(function(cr) {
+                                notifyRpc(cr, 'Đã xác nhận giữ IP LAN mới!');
+                                refresh();
+                            }).catch(function(e) {
+                                ui.addNotification(null, E('p', {}, [ txt('Lỗi xác nhận Safe-Mode: ' + (e && e.message || e)) ]), 'danger');
+                            });
+                        }
+                    }, [ txt('✅ Xác nhận Giữ IP Mới') ]),
+                    E('button', {
+                        type: 'button',
+                        style: 'padding: 6px 14px; border-radius: 8px; border: none; background: #dc2626; color: #fff; font-weight: 800; cursor: pointer;',
+                        click: function() {
+                            callMwanRollbackSubnet().then(function(rr) {
+                                if (notifyRpc(rr, 'Đang hoàn tác về IP LAN cũ...') && rr && rr.redirect_url) {
+                                    setTimeout(function() { window.location.href = rr.redirect_url; }, 4500);
+                                }
+                            }).catch(function(e) {
+                                ui.addNotification(null, E('p', {}, [ txt('Lỗi hoàn tác IP LAN: ' + (e && e.message || e)) ]), 'danger');
+                            });
+                        }
+                    }, [ txt('↩️ Hoàn tác ngay về ' + (sm.prev_ip || 'IP cũ')) ])
+                ]));
+            } else {
+                safeModeBanner.style.display = 'none';
+            }
+
             if (Array.isArray(res.link_warnings) && res.link_warnings.length) {
                 linkWarnBanner.style.display = 'block';
                 setText(linkWarnBanner, '⚠️ CẢNH BÁO DÂY MẠNG CHẬM: ' + res.link_warnings.map(function(w) { return w.dev + ' (' + w.speed_mbps + ' Mbps)'; }).join(', ') + ' — Hãy kiểm tra lại dây mạng bấm đủ 8 sợi Cat5e/Cat6!');
@@ -1260,6 +1301,7 @@ return baseclass.extend({
         ]));
         pane.appendChild(aggStateBanner);
         pane.appendChild(redirectBanner);
+        pane.appendChild(safeModeBanner);
         pane.appendChild(shiftInfoBanner);
         pane.appendChild(linkWarnBanner);
         pane.appendChild(collisionBanner);

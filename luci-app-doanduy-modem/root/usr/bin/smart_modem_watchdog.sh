@@ -378,7 +378,7 @@ wd_at_cmd() {
             out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 2>/dev/null ) || rc=$?
         else
             rc=0
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x 9 2>/dev/null || true; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
         fi
         [ -n "$out" ] && printf '%s\n' "$out"
         return "$rc"
@@ -391,7 +391,7 @@ wd_at_cmd() {
                 out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
             else
                 rc=0
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x 9 2>/dev/null || true; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
             fi
             [ -n "$out" ] && printf '%s\n' "$out"
             return "$rc"
@@ -428,7 +428,7 @@ wd_at_cmd() {
             fi
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
                 rc=0
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; flock -x 9 2>/dev/null || true; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
                 [ -n "$out" ] && printf '%s\n' "$out"
                 return "$rc"
             fi

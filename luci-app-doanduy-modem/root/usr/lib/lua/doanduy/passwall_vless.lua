@@ -1044,6 +1044,64 @@ function M.quick_setup(req, ctx)
 		end
 	end
 
+	local prev_bmode, prev_biface, prev_bdev, prev_eng = read_pw_mode(ctx)
+	local prev_en = "0"
+	local prev_node = ""
+	if eng == "passwall2" or eng == "passwall" then
+		local _nopt = (eng == "passwall") and "tcp_node" or "node"
+		prev_en = trim(ctx.uci_get(eng .. ".@global[0].enabled") or "0")
+		prev_node = trim(ctx.uci_get(eng .. ".@global[0]." .. _nopt) or "")
+	elseif eng == "homeproxy" then
+		prev_node = trim(ctx.uci_get("homeproxy.config.main_node") or "nil")
+		prev_en = (prev_node ~= "" and prev_node ~= "nil") and "1" or "0"
+	elseif eng == "nikki" then
+		prev_en = trim(ctx.uci_get("nikki.config.enabled") or "0")
+	end
+
+	local function rollback_proxy_state()
+		local function disable_one(e)
+			if e == "passwall2" or e == "passwall" then
+				ctx.exec_argv("uci", { "set", e .. ".@global[0].enabled=0" })
+				ctx.exec_argv("uci", { "commit", e })
+			elseif e == "homeproxy" then
+				ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=nil" })
+				ctx.exec_argv("uci", { "commit", "homeproxy" })
+			elseif e == "nikki" then
+				ctx.exec_argv("uci", { "set", "nikki.config.enabled=0" })
+				ctx.exec_argv("uci", { "commit", "nikki" })
+			end
+			ctx.exec_argv(init_path_for(e), { "stop" })
+		end
+		if prev_en == "1" then
+			local target_prev = (prev_eng ~= "") and prev_eng or eng
+			if target_prev ~= eng then disable_one(eng) end
+			if (target_prev == "passwall2" or target_prev == "passwall") and prev_node ~= "" then
+				ctx.exec_argv("uci", { "set", target_prev .. ".@global[0]." .. ((target_prev == "passwall") and "tcp_node" or "node") .. "=" .. prev_node })
+				if target_prev == "passwall" then
+					ctx.exec_argv("uci", { "set", target_prev .. ".@global[0].udp_node=" .. prev_node })
+				end
+				ctx.exec_argv("uci", { "set", target_prev .. ".@global[0].enabled=1" })
+				ctx.exec_argv("uci", { "commit", target_prev })
+			elseif target_prev == "homeproxy" and prev_node ~= "" and prev_node ~= "nil" then
+				ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=" .. prev_node })
+				ctx.exec_argv("uci", { "commit", "homeproxy" })
+			elseif target_prev == "nikki" then
+				ctx.exec_argv("uci", { "set", "nikki.config.enabled=1" })
+				ctx.exec_argv("uci", { "commit", "nikki" })
+			end
+			if prev_eng ~= "" and prev_bmode ~= "" then
+				write_pw_mode(ctx, prev_bmode, prev_biface, prev_bdev, prev_eng)
+			end
+			ctx.exec_argv(init_path_for(target_prev), { "restart" })
+			ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "on" })
+			ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "flags" })
+		else
+			disable_one(eng)
+			ctx.exec_argv("/bin/sh", { PW_SYNC_BIN, "off" })
+		end
+		reload_mwan_if_enabled(ctx)
+	end
+
 	local target_node, a_err, total_cnt
 	if eng == "passwall2" or eng == "passwall" then
 		target_node, a_err, total_cnt = apply_passwall_family(ctx, eng, nodes, bmode, bdev, pmode, pway)
@@ -1074,15 +1132,17 @@ function M.quick_setup(req, ctx)
 		end
 	end
 	if not running then
+		rollback_proxy_state()
 		return {
 			success = false,
+			rolled_back = true,
 			engine = eng,
 			node_id = target_node,
 			bind_mode = bmode,
 			bind_iface = biface,
 			bind_dev = bdev,
 			running = false,
-			message = string.format("[%s] Đã ghi cấu hình nhưng tiến trình Proxy chưa chạy (init=%s) — hãy kiểm tra log hoặc node!",
+			message = string.format("[%s] Tiến trình Proxy không khởi chạy được (init=%s) — đã tự hoàn tác về trạng thái an toàn trước đó!",
 				ENGINE_LABELS[eng] or eng, tostring(ok_rst))
 		}
 	end
@@ -1090,6 +1150,28 @@ function M.quick_setup(req, ctx)
 	local socks_port = tonumber(ctx.uci_get(eng .. ".@global[0].node_socks_port")) or (eng == "nikki" and 7893 or 1070)
 	local ok_p, ip_out = ctx.exec_argv("curl", { "-4", "-sS", "-m", "6", "--socks5-hostname", "127.0.0.1:" .. tostring(socks_port), "https://api.ipify.org" })
 	local exit_ip = ok_p and trim(ip_out) or ""
+	if exit_ip == "" and (eng == "passwall2" or eng == "passwall") then
+		local ok_h, hcode = ctx.exec_argv("curl", { "-4", "-sS", "-m", "5", "--socks5-hostname", "127.0.0.1:" .. tostring(socks_port), "-o", "/dev/null", "-w", "%{http_code}", "https://cp.cloudflare.com/generate_204" })
+		if not (ok_h and trim(hcode) == "204") then
+			-- Verify whether direct WAN is online before rejecting/rolling back dead proxy
+			local ok_wan, wcode = ctx.exec_argv("curl", { "-4", "-sS", "-m", "3", "-o", "/dev/null", "-w", "%{http_code}", "https://cp.cloudflare.com/generate_204" })
+			if ok_wan and trim(wcode) == "204" then
+				rollback_proxy_state()
+				return {
+					success = false,
+					rolled_back = true,
+					engine = eng,
+					node_id = target_node,
+					bind_mode = bmode,
+					bind_iface = biface,
+					bind_dev = bdev,
+					running = false,
+					message = string.format("[%s] Proxy chạy nhưng không thông mạng qua SOCKS:%d dù WAN trực tiếp vẫn online — đã tự hoàn tác để tránh mất mạng LAN!",
+						ENGINE_LABELS[eng] or eng, socks_port)
+				}
+			end
+		end
+	end
 	local eff_cnt = total_cnt or ((#nodes > 0) and #nodes or 1)
 	local rmk = (target_node == "dd_vless_urltest") and ("Auto-BestPing (" .. tostring(eff_cnt) .. " node)")
 		or trim(ctx.uci_get(eng .. "." .. target_node .. ".remarks") or ctx.uci_get(eng .. "." .. target_node .. ".label") or (nodes[1] and nodes[1].remarks) or target_node)

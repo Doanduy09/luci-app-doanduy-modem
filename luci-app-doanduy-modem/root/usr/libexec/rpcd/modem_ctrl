@@ -165,28 +165,39 @@ find_at_port_for_dev() {
 safe_at_query() {
 	local port="$1" cmd="$2"
 	[ -c "$port" ] && [ -n "$cmd" ] || return 1
+	local _run="" _rc=0 _out=""
+	if [ "${_MODEM_AT_LOCKED:-0}" != "1" ] && command -v modem_lock_run >/dev/null 2>&1; then
+		_run="modem_lock_run"
+	fi
 	case "$port" in
 		/dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
-				timeout 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null && return 0
+				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" ) 2>/dev/null ) && { printf '%s\n' "$_out"; return 0; } || _rc=$?
+				[ "$_rc" -eq 75 ] && return 75
 			fi
 			if command -v sms_tool >/dev/null 2>&1; then
-				timeout 3 sms_tool -d "$port" at "$cmd" 2>/dev/null && return 0
+				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) && { printf '%s\n' "$_out"; return 0; } || _rc=$?
+				[ "$_rc" -eq 75 ] && return 75
 			fi
 			;;
 		*)
-			local out=""
 			if command -v sms_tool >/dev/null 2>&1; then
-				out=$(timeout 3 sms_tool -d "$port" at "$cmd" 2>/dev/null)
-				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null )
+				_rc=$?
+				[ "$_rc" -eq 75 ] && return 75
+				[ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
 			fi
 			if command -v atinout >/dev/null 2>&1; then
-				out=$(printf '%s\r\n' "$cmd" | timeout 2 atinout - "$port" - 2>/dev/null)
-				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+				_out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 $_run atinout - "$port" - ) 2>/dev/null )
+				_rc=$?
+				[ "$_rc" -eq 75 ] && return 75
+				[ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
 			fi
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
-				out=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$port" --at "$cmd" 2>/dev/null)
-				[ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
+				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" ) 2>/dev/null )
+				_rc=$?
+				[ "$_rc" -eq 75 ] && return 75
+				[ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
 			fi
 			;;
 	esac
@@ -313,9 +324,25 @@ read_rf_telemetry_cached() {
 		[ -f "$cache_file" ] && load_safe_kv "$cache_file"
 		return 0
 	fi
+	if command -v flock >/dev/null 2>&1; then
+		if [ -f /var/lock/doanduy_sms_renew.lock ] && ! ( flock -s -n 6 ) 6</var/lock/doanduy_sms_renew.lock 2>/dev/null; then
+			[ -f "$cache_file" ] && load_safe_kv "$cache_file"
+			return 0
+		fi
+		local _pt_b="${port##*/}"
+		if [ -f "/var/lock/doanduy_tty_${_pt_b}.lock" ] && ! ( flock -s -n 7 ) 7<"/var/lock/doanduy_tty_${_pt_b}.lock" 2>/dev/null; then
+			[ -f "$cache_file" ] && load_safe_kv "$cache_file"
+			return 0
+		fi
+	fi
 
 	(
-		flock -x -n 9 2>/dev/null || exit 1
+		local _al_i=0
+		while ! flock -x -n 9 2>/dev/null; do
+			_al_i=$((_al_i + 1))
+			[ "$_al_i" -ge 5 ] && exit 1
+			usleep 150000 2>/dev/null || sleep 1
+		done
 		export _MODEM_AT_LOCKED=1
 		local cops_out act_num cgmm_out cgsn_out rf_out lte_line nr_line temp_out max_t
 		local rsrp="" rsrq="" sinr="" band="" rat="" csq="" pct="" op="" model="" imei="" extra=""

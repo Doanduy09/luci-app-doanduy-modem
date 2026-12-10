@@ -1190,3 +1190,34 @@ doanduy_rpcd_gate_enter() {
 	fi
 	return 0
 }
+
+# Convenience transactional helper for short op lists ("set <k=v>" / "delete <k>") with mock-uci test fallback.
+doanduy_uci_tx_ops_argv() {
+	local _pkg="$1"; shift
+	[ "$#" -gt 0 ] || return 0
+	local _is_mock=0 _op="" _ops_f="" _rc=0
+	case "$(LC_ALL=C type uci 2>/dev/null || true)" in
+		*function*) _is_mock=1 ;;
+	esac
+	if [ "$_is_mock" = "0" ] && [ -f "${DOANDUY_UCI_CFG_DIR:-/etc/config}/${_pkg}" ]; then
+		_ops_f=$(mktemp "/tmp/dd_uci_ops.${_pkg}.XXXXXX" 2>/dev/null || true)
+		if [ -n "$_ops_f" ] && [ -f "$_ops_f" ]; then
+			: > "$_ops_f"
+			for _op in "$@"; do
+				printf '%s\n' "$_op" >> "$_ops_f"
+			done
+			doanduy_uci_tx_commit "$_pkg" "$_ops_f"
+			_rc=$?
+			rm -f "$_ops_f" 2>/dev/null || true
+			[ "$_rc" -eq 0 ] || [ "$_rc" -eq 3 ] && return 0
+			return 1
+		fi
+	fi
+	for _op in "$@"; do
+		case "$_op" in
+			set\ *) uci -q set "${_pkg}.${_op#set }" 2>/dev/null || return 1 ;;
+			delete\ *) uci -q delete "${_pkg}.${_op#delete }" 2>/dev/null || true ;;
+		esac
+	done
+	uci commit "$_pkg" 2>/dev/null || return 1
+}

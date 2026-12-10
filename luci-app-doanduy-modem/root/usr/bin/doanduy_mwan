@@ -5115,9 +5115,30 @@ $WAN_LIST
 EOF_WL4
 
     UP_COUNT=0; [ -f "$tmp_up" ] && UP_COUNT=$(wc -l < "$tmp_up")
+    _quota_sig=""
     if [ -f "$tmp_up" ]; then
         awk -F'|' '$5=="0"' "$tmp_up" > "$tmp_bal"
         [ ! -s "$tmp_bal" ] && cp "$tmp_up" "$tmp_bal"
+        # Quota spillover: if any UP WAN hit >=100% quota AND >=1 non-exceeded non-tunnel WAN is available, stop pushing new flows to exceeded WANs.
+        _q_clean_cnt=0
+        _q_tmp="${RUN_DIR}/bal_list.quota"
+        : > "$_q_tmp"
+        while IFS='|' read -r _qi _qif _qd _qm _qdp _qwt _qrtt; do
+            [ -z "$_qi" ] && continue
+            [ -f "$RUN_DIR/wan_${_qi}.tunnel_only" ] && continue
+            _qs=$(printf '%s' "$_qif" | tr -c 'A-Za-z0-9_' '_')
+            if [ -f "$RUN_DIR/wan_${_qs}.quota_exceeded" ]; then
+                _quota_sig="${_quota_sig}${_qi},"
+            else
+                _q_clean_cnt=$((_q_clean_cnt + 1))
+                printf '%s|%s|%s|%s|%s|%s|%s\n' "$_qi" "$_qif" "$_qd" "$_qm" "$_qdp" "$_qwt" "$_qrtt" >> "$_q_tmp"
+            fi
+        done < "$tmp_bal"
+        if [ -n "$_quota_sig" ] && [ "$_q_clean_cnt" -ge 1 ] && [ -s "$_q_tmp" ]; then
+            mv -f "$_q_tmp" "$tmp_bal"
+        else
+            rm -f "$_q_tmp"
+        fi
     fi
     BAL_COUNT=0; [ -f "$tmp_bal" ] && BAL_COUNT=$(wc -l < "$tmp_bal")
 
@@ -5411,7 +5432,7 @@ EOF_ZS
             _pw_sm=$(cat "${RUN_DIR}/pw_socks_ms" 2>/dev/null | tr -cd '0-9')
             [ "${_pw_sm:-0}" = "0" ] && _pw_socks_ok=0
         fi
-        NEW_WEIGHT_SIG="${NEW_WEIGHT_SIG}|B:${BEST_BANK_IDX:-0}|G:${BEST_GAME_IDX:-0}|D:${BAL_DIRECT_COUNT:-0}|P:${_pw_socks_ok}"
+        NEW_WEIGHT_SIG="${NEW_WEIGHT_SIG}|B:${BEST_BANK_IDX:-0}|G:${BEST_GAME_IDX:-0}|D:${BAL_DIRECT_COUNT:-0}|P:${_pw_socks_ok}|Q:${_quota_sig:-none}"
     fi
     return 0
 }
@@ -7129,6 +7150,7 @@ daemon_tick_step() {
                 log_evt "WARN ipv6_mode_apply_pending mode=$IPV6_MODE"
             fi
         fi
+        LAST_DNS_BANK_TS="$now"
         setup_dnsmasq_banking || true
         local _psus_c=""
         _psus_c=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
@@ -7142,7 +7164,8 @@ daemon_tick_step() {
         LAST_STRUCT_SIG="$cur_struct_sig"
         [ "$SETUP_PHASE" != "shifting_lan_ip" ] && SETUP_PHASE="active"
         log_evt "config_reloaded mode=$MODE ipv6_mode=$IPV6_MODE structural_rebuild=$need_full_rebuild"
-    else
+    elif [ "$need_full_rebuild" = "1" ] || [ $((now - ${LAST_DNS_BANK_TS:-0})) -ge 30 ]; then
+        LAST_DNS_BANK_TS="$now"
         setup_dnsmasq_banking || true
     fi
 
@@ -7446,7 +7469,10 @@ EOF_TK
         LAST_STATUS_TS="$now"
         write_status_json
     fi
-    apply_mwan_rps_tuning "reconcile"
+    if [ "$force_topo" = "1" ] || [ "$need_full_rebuild" = "1" ] || [ "$_reload_dirty" = "1" ] || [ $((now - ${LAST_RPS_RECONCILE_TS:-0})) -ge 60 ]; then
+        LAST_RPS_RECONCILE_TS="$now"
+        apply_mwan_rps_tuning "reconcile"
+    fi
     if [ -r /usr/lib/doanduy_passwall_sync.sh ] && [ $((now - ${LAST_PW_SELF_HEAL_TS:-0})) -ge 15 ]; then
         local _exp_bm="" _pw_up=0 _need_heal=0
         [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
@@ -7481,7 +7507,9 @@ EOF_TK
             fi
         fi
     fi
-    if [ -r "${RUN_DIR}/pw_probe_target" ] || [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
+    if { [ -r "${RUN_DIR}/pw_probe_target" ] || [ -f "${RUN_DIR}/pw_hybrid.flag" ]; } && \
+       { [ "$force_topo" = "1" ] || [ "$need_full_rebuild" = "1" ] || [ "$_reload_dirty" = "1" ] || [ "${FORCE_TOPO_WAKE:-0}" = "1" ] || [ $((now - ${LAST_PW_NFT_TS:-0})) -ge 15 ]; }; then
+        LAST_PW_NFT_TS="$now"
         _pw_ensure_nft_bypass
     fi
 }
