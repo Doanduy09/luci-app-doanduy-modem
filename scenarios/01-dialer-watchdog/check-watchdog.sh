@@ -160,6 +160,26 @@ monitor_5g_recovery
 monitor_5g_recovery
 ! grep -qE 'SELRAT=|CFUN=' "$fixture/at_calls"
 
+# Case D2: Sierra EM9190 02.08 (no 0F) with bmode=auto & LTE,NR5G enforces AT!SELACQ=NR5G,LTE via Stage A
+printf 'auto\n' > "$fixture/band_cfg"
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=3500; MOCK_S02_OK=0
+: > "$fixture/at_calls"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT!GSTATUS?") [ "$MOCK_S02_OK" = "1" ] && printf 'System mode:   ENDC\nLTE band:      B3\nNR5G RSRP (dBm): -79\n' || printf 'System mode:   LTE\nLTE band:      B3\n' ;;
+        "AT!SELRAT?") printf '00, Automatic\n' ;;
+        "AT!SELRAT=?") printf '00, Automatic\n01, UMTS 3G Only\n04, LTE Only\n05, 5G Only\n0E, UMTS and LTE Only\n' ;;
+        "AT!SELACQ?") [ "$MOCK_S02_OK" = "1" ] && printf '!SELACQ:\nNR5G\nLTE\nWCDMA\n' || printf '!SELACQ:\nLTE\nNR5G\nWCDMA\n' ;;
+        "AT!SELACQ=NR5G,LTE") MOCK_S02_OK=1; printf 'OK\n' ;;
+    esac
+}
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT!SELACQ=NR5G,LTE' "$fixture/at_calls"
+! grep -q 'CFUN=' "$fixture/at_calls"
+rm -f "$fixture/band_cfg"
+
 
 # Case E: Quectel stuck in LTE/AUTO restores mode_pref + rat_acq_order in Stage A (0s drop)
 cat > "$fixture/meta" << 'EOF'

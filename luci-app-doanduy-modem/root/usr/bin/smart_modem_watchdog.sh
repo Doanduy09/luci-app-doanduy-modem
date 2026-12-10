@@ -2979,21 +2979,32 @@ enforce_5g_priority_stage_a() {
         local bmode="" touched=0
         bmode=$(cat "$b_cfg" 2>/dev/null || cat "$b_tmp" 2>/dev/null || echo "")
         case "$bmode" in
-            auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) exit 1 ;;
+            4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) exit 1 ;;
         esac
         case "$vendor" in
             sierra)
-                local sr caps target_idx sr_after
+                local sr caps target_idx sr_after acq acq_after
                 caps=$(wd_at_cmd "$port" "AT!SELRAT=?" 3 2>/dev/null | tr -d '\r')
+                printf '%s' "$caps" | grep -qiE '5G|NR5G' || exit 1
                 target_idx=$(wd_resolve_sierra_selrat_idx "$caps" "lte_nr")
                 sr=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
                 if [ -n "$target_idx" ] && [ -n "$sr" ] && ! printf '%s' "$sr" | grep -qiE "(^|[^0-9A-Fa-f])${target_idx}[[:space:]]*,"; then
+                    wd_at_cmd "$port" 'AT!ENTERCND="A710"' 3 >/dev/null 2>&1
                     wd_at_cmd "$port" "AT!SELRAT=${target_idx}" 3 >/dev/null 2>&1
                     sr_after=$(wd_at_cmd "$port" "AT!SELRAT?" 3 2>/dev/null | tr -d '\r')
                     if printf '%s' "$sr_after" | grep -qiE "(^|[^0-9A-Fa-f])${target_idx}[[:space:]]*,"; then
-                        wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
                         touched=1
                     fi
+                fi
+                acq=$(wd_at_cmd "$port" "AT!SELACQ?" 3 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+                if printf '%s' "$acq" | grep -qi '!SELACQ:' && ! printf '%s' "$acq" | grep -qiE '!SELACQ:[[:space:]]*NR5G'; then
+                    wd_at_cmd "$port" 'AT!ENTERCND="A710"' 3 >/dev/null 2>&1
+                    wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE' 3 >/dev/null 2>&1
+                    acq_after=$(wd_at_cmd "$port" "AT!SELACQ?" 3 2>/dev/null | tr -d '\r' | tr '\n' ' ')
+                    if ! printf '%s' "$acq_after" | grep -qiE '!SELACQ:[[:space:]]*NR5G'; then
+                        wd_at_cmd "$port" 'AT!SELACQ=NR5G,LTE,WCDMA' 3 >/dev/null 2>&1
+                    fi
+                    touched=1
                 fi
                 ;;
             quectel|meig)
@@ -3123,7 +3134,7 @@ monitor_5g_recovery() {
         fi
     fi
     case "$bmode" in
-        auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*)
+        4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*)
             STUCK_4G_STREAK=0
             NR_RETRY_CNT=0
             return 0

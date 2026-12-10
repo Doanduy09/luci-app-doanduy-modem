@@ -2971,10 +2971,10 @@ case "$1" in
                             msg="Sierra EM9190: Đã khóa 4G LTE ALL (B1+B3+B7+B8+B28+B40+B41 CA) gộp sóng ổn định!"
                         else
                             save_mode="auto"
-                            BAND_POLICY_SAVE_MODE="auto" BAND_POLICY_CARD_KEY="$band_card_key" apply_sierra_band_verified "$port" "auto" "LTE,NR5G,WCDMA" "00"
+                            BAND_POLICY_SAVE_MODE="auto" BAND_POLICY_CARD_KEY="$band_card_key" apply_sierra_band_verified "$port" "auto" "NR5G,LTE,WCDMA" "00"
                             s_rc=$?
                             s_err_ctx="khôi phục băng tần Auto"
-                            msg="Sierra EM9190: Đã khôi phục chế độ Băng Tần Tự Động (Auto RAT + Toàn bộ băng tần)!"
+                            msg="Sierra EM9190: Đã khôi phục chế độ Băng Tần Tự Động (Auto RAT ưu tiên 5G + Toàn bộ băng tần)!"
                         fi
                         if [ "$s_rc" -eq 4 ]; then
                             printf '{"success":true,"published_unconfirmed":true,"message":"%s (cảnh báo: fsync thư mục cấu hình chưa xác nhận)"}\n' "$msg"

@@ -1145,23 +1145,34 @@ ensure_5g_priority_rat() {
             fi
         fi
         case "$bmode" in
-            auto|4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) exit 0 ;;
+            4g_ca|vietnamobile|lte_only|custom_rat:lte_only|custom_rat:nr_only|custom:lte_only:*|custom:nr_only:*) exit 0 ;;
         esac
         case "$MODEM_VENDOR" in
             sierra)
-                local sr caps target_idx sr_after
+                local sr caps target_idx sr_after acq acq_after
                 sr=$(safe_at_once "$AT_PORT" "AT!SELRAT?" | tr -d '\r')
+                caps=$(safe_at_once "$AT_PORT" "AT!SELRAT=?" | tr -d '\r')
+                printf '%s' "$caps" | grep -qiE '5G|NR5G' || exit 0
                 if printf '%s' "$sr" | grep -qiE '00,[[:space:]]*Automatic'; then
-                    caps=$(safe_at_once "$AT_PORT" "AT!SELRAT=?" | tr -d '\r')
                     target_idx=$(resolve_sierra_selrat_idx "$caps" "lte_nr")
                     if [ -n "$target_idx" ]; then
+                        safe_at_once "$AT_PORT" 'AT!ENTERCND="A710"' >/dev/null
                         safe_at_once "$AT_PORT" "AT!SELRAT=${target_idx}" >/dev/null
                         sr_after=$(safe_at_once "$AT_PORT" "AT!SELRAT?" | tr -d '\r')
                         if printf '%s' "$sr_after" | grep -qiE "(^|[^0-9A-Fa-f])${target_idx}[[:space:]]*,"; then
-                            safe_at_once "$AT_PORT" 'AT!SELACQ=NR5G,LTE' >/dev/null
                             logger -t duydoan5g "Sierra 5G+4G priority enforced (AT!SELRAT=${target_idx} verified on $AT_PORT)"
                         fi
                     fi
+                fi
+                acq=$(safe_at_once "$AT_PORT" "AT!SELACQ?" | tr -d '\r' | tr '\n' ' ')
+                if printf '%s' "$acq" | grep -qi '!SELACQ:' && ! printf '%s' "$acq" | grep -qiE '!SELACQ:[[:space:]]*NR5G'; then
+                    safe_at_once "$AT_PORT" 'AT!ENTERCND="A710"' >/dev/null
+                    safe_at_once "$AT_PORT" 'AT!SELACQ=NR5G,LTE' >/dev/null
+                    acq_after=$(safe_at_once "$AT_PORT" "AT!SELACQ?" | tr -d '\r' | tr '\n' ' ')
+                    if ! printf '%s' "$acq_after" | grep -qiE '!SELACQ:[[:space:]]*NR5G'; then
+                        safe_at_once "$AT_PORT" 'AT!SELACQ=NR5G,LTE,WCDMA' >/dev/null
+                    fi
+                    logger -t duydoan5g "Sierra 5G acquisition priority enforced on $AT_PORT"
                 fi
                 ;;
             quectel|meig)

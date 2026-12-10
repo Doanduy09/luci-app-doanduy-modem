@@ -62,6 +62,13 @@ assert_equal "$C_RSRP" '-82'
 sierra="$sierra_save"
 read_rf_telemetry_cached sier1 /dev/null sierra "" "" 0
 assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" '5G NSA|B7|B3 + B3|n78'
+sierra='System mode:   ENDC        	PS state:    Attached
+LTE band:      B3     		LTE bw:      20 MHz
+NR5G band:       No band	NR5G bw:         5 MHz
+NR5G Rx chan:    510000		NR5G Tx chan:    510000
+NR5G RSRP (dBm): -79		NR5G RSRQ (dB):  -11'
+read_rf_telemetry_cached sier_0208 /dev/null sierra "" "" 0
+assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_NR" '5G NSA|B3||n41'
 
 fibocom_serving='1,9,452,04,1,10,518400,20,501,25,86,45,55,50
 2,9,452,04,1,11,629000,21,5078,25,86,45,55,50'

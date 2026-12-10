@@ -245,6 +245,18 @@ read_carrier_bands() {
 			}
 		}
 		vendor == "sierra" {
+			if ($0 ~ /^[[:space:]]*System mode:[[:space:]]*(ENDC|NR5G)/) {
+				sierra_nr_mode = 1
+			}
+			if ($0 ~ /NR5G RSRP \(dBm\):[[:space:]]*-[0-9]+/) {
+				sierra_nr_rsrp = 1
+			}
+			if ($0 ~ /NR5G Rx chan:[[:space:]]*[0-9]+/) {
+				line_ch = $0
+				sub(/.*NR5G Rx chan:[[:space:]]*/, "", line_ch)
+				sub(/[^0-9].*/, "", line_ch)
+				if (line_ch ~ /^[0-9]+$/ && (line_ch + 0) > 0) sierra_nr_arfcn = line_ch + 0
+			}
 			if (sub(/^[[:space:]]*LTE band:[[:space:]]*/, "")) {
 				sub(/[[:space:]].*/, "")
 				emit("primary", $0)
@@ -256,7 +268,23 @@ read_carrier_bands() {
 				if ($0 ~ /^[Nn]?[1-9][0-9]*$/) {
 					sub(/^[Nn]/, "")
 					emit("nr-serving", "n" $0)
+					sierra_nr_emitted = 1
 				}
+			}
+		}
+		END {
+			if (vendor == "sierra" && !sierra_nr_emitted && sierra_nr_mode && sierra_nr_rsrp && sierra_nr_arfcn > 0) {
+				b = ""
+				if (sierra_nr_arfcn >= 499200 && sierra_nr_arfcn <= 537999) b = "n41"
+				else if (sierra_nr_arfcn >= 620000 && sierra_nr_arfcn <= 653333) b = "n78"
+				else if (sierra_nr_arfcn >= 653334 && sierra_nr_arfcn <= 693333) b = "n77"
+				else if (sierra_nr_arfcn >= 693334 && sierra_nr_arfcn <= 733333) b = "n79"
+				else if (sierra_nr_arfcn >= 422000 && sierra_nr_arfcn <= 434000) b = "n1"
+				else if (sierra_nr_arfcn >= 361000 && sierra_nr_arfcn <= 376000) b = "n3"
+				else if (sierra_nr_arfcn >= 460000 && sierra_nr_arfcn <= 480000) b = "n40"
+				else if (sierra_nr_arfcn >= 185000 && sierra_nr_arfcn <= 192000) b = "n8"
+				else if (sierra_nr_arfcn >= 151600 && sierra_nr_arfcn <= 160600) b = "n28"
+				if (b != "") emit("nr-serving", b)
 			}
 		}
 	'
