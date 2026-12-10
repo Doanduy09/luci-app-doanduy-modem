@@ -537,4 +537,9 @@ _picked_2=$(pick_free_node_ip "192.168.2")
 printf '%s' "$_picked_2" | grep -qE '^192\.168\.2\.[1-9][0-9]$'
 unset -f ping ubus jsonfilter uci get_node_ip get_all_local_macs get_mac_seed_oct
 
+# Case 11: Dormant /sys/class/net/r1lan_tun must NOT block L3 peer subnet/host routes when is_r1_lan_tunnel_active is false
+rc=0
+grep -qE '(\[ ! -e /sys/class/net/r1lan_tun \]|\[ -e /sys/class/net/r1lan_tun \])' "$auto_mesh" || rc=$?
+[ "$rc" -eq 1 ]
+
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, and Multi-WAN subnet sync."

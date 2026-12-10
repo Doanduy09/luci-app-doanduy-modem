@@ -1344,6 +1344,42 @@ lookup_ip_for_mac() {
 			fi
 		fi
 	fi
+	if [ -z "$ip" ] && [ -r "${CCTV_MESH_STATUS:-/tmp/auto_mesh_status.json}" ] && command -v lua >/dev/null 2>&1; then
+		local _mesh_st="${CCTV_MESH_STATUS:-/tmp/auto_mesh_status.json}" _peers="" _pip="" _hjson=""
+		_peers=$(CCTV_MESH_ST="$_mesh_st" lua -e '
+			local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+			local f=io.open(os.getenv("CCTV_MESH_ST") or "","r"); if not f then return end
+			local d=c.decode(f:read("*a") or ""); f:close()
+			if d and type(d.peers)=="table" then
+				for _,p in ipairs(d.peers) do
+					if type(p.ip)=="string" and p.ip:match("^%d+%.%d+%.%d+%.%d+$") then print(p.ip) end
+				end
+			end
+		' 2>/dev/null || true)
+		for _pip in $_peers; do
+			if command -v uclient-fetch >/dev/null 2>&1; then
+				_hjson=$(uclient-fetch -q -T 1 -O - "http://${_pip}/mesh_lan_hosts.json" 2>/dev/null || true)
+			elif command -v curl >/dev/null 2>&1; then
+				_hjson=$(curl -fsSL --max-time 1 "http://${_pip}/mesh_lan_hosts.json" 2>/dev/null || true)
+			fi
+			[ -n "$_hjson" ] || continue
+			ip=$(printf '%s' "$_hjson" | CCTV_WANT_MAC="$mac" lua -e '
+				local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+				local want=string.lower(os.getenv("CCTV_WANT_MAC") or ""); if want=="" then return end
+				local d=c.decode(io.read("*a") or ""); if not d or type(d.hosts)~="table" then return end
+				local sub=(type(d.lan_subnet)=="string" and d.lan_subnet:match("^(%d+%.%d+%.%d+%.)0/24$")) or ""
+				local fb=""
+				for _,h in ipairs(d.hosts) do
+					if h.online ~= false and type(h.mac)=="string" and type(h.ip)=="string" and string.lower(h.mac)==want and h.ip:match("^%d+%.%d+%.%d+%.%d+$") then
+						if sub~="" and h.ip:sub(1,#sub)==sub then io.write(h.ip); return end
+						if fb=="" then fb=h.ip end
+					end
+				end
+				if fb~="" then io.write(fb) end
+			' 2>/dev/null || true)
+			[ -n "$ip" ] && break
+		done
+	fi
 	printf '%s' "$ip"
 }
 

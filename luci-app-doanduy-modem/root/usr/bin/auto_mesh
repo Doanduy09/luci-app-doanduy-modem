@@ -7517,12 +7517,12 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 		local rsub ap_m ap_s ap_r
 		rsub="$_j_sub"
 		# Install peer subnet route + upstream-subnet /32 static host routes ONLY for cryptographically authenticated fresh Mesh members!
-		if [ "$_peer_auth_ok" = "1" ] && [ -n "$rsub" ] && [ ! -e /sys/class/net/r1lan_tun ]; then
+		if [ "$_peer_auth_ok" = "1" ] && [ -n "$rsub" ] && ! is_r1_lan_tunnel_active; then
 			if mesh_safe_install_peer_route "$rsub" "$nip" "$lan_dev" "$connected_cidrs"; then
 				_active_p198="${_active_p198} ${rsub}|${nip}"
 			fi
 		fi
-		if [ "$_peer_auth_ok" = "1" ] && [ -n "$_j_hr" ] && [ ! -e /sys/class/net/r1lan_tun ]; then
+		if [ "$_peer_auth_ok" = "1" ] && [ -n "$_j_hr" ] && ! is_r1_lan_tunnel_active; then
 			local _hip=""
 			for _hip in $(printf '%s' "$_j_hr" | tr ',' ' '); do
 				[ -n "$_hip" ] || continue
@@ -7641,7 +7641,7 @@ _mesh_sync_node_upstream_hosts() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	[ -n "$_lan_dev" ] || _lan_dev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
 	local _pa_mark="/tmp/doanduy_mesh_node_proxy_arp" _sn_mark="/tmp/doanduy_mesh_snat_state"
-	if [ "$_role" != "node" ] || [ -e /sys/class/net/r1lan_tun ] || [ -z "$_up_gw" ] || [ -z "$_lan_ip" ] || [ "$_lan_ip" = "$_up_gw" ]; then
+	if [ "$_role" != "node" ] || is_r1_lan_tunnel_active || [ -z "$_up_gw" ] || [ -z "$_lan_ip" ] || [ "$_lan_ip" = "$_up_gw" ]; then
 		if [ -f "$_pa_mark" ]; then
 			local _old_gw
 			_old_gw=$(cat "$_pa_mark" 2>/dev/null || true)

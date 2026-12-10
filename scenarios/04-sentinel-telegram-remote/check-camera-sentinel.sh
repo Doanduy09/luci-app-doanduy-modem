@@ -796,4 +796,20 @@ echo "$_rem_out" | grep -q '"rollback_applied":true'
 [ ! -e "$TMP_T/rtest/nft.d/input_wan/95-doanduy-wan-luci.nft" ]
 [ ! -e "$TMP_T/rtest/nft.d/dstnat_wan/95-doanduy-wan-luci.nft" ]
 
+# 4f. Verify lookup_ip_for_mac falls back to Mesh peer mesh_lan_hosts.json when camera sits behind a leaf node
+if command -v lua >/dev/null 2>&1; then
+	mkdir -p "$TMP_T/mtest/bin"
+	cat > "$TMP_T/mtest/mesh_status.json" << 'EOF'
+{"peers":[{"ip":"192.168.1.11"}]}
+EOF
+	cat > "$TMP_T/mtest/bin/uclient-fetch" << 'EOF'
+#!/bin/sh
+echo '{"lan_subnet":"192.168.11.0/24","hosts":[{"mac":"a0:bd:1d:d5:2e:e6","ip":"192.168.11.227","online":true}]}'
+EOF
+	chmod +x "$TMP_T/mtest/bin/uclient-fetch"
+	_mip=$(PATH="$TMP_T/mtest/bin:$PATH" CCTV_MESH_STATUS="$TMP_T/mtest/mesh_status.json" ARP_FILE="$TMP_T/mtest/noarp" DHCP_LEASES="$TMP_T/mtest/nolease" \
+		sh -c 'sed -n "/^lookup_live_neigh_mac_for_ip() {/,/^lookup_mac_for_ip() {/p" "$1" | sed "\$d" > "$2"; . "$2"; lookup_ip_for_mac "a0:bd:1d:d5:2e:e6"' _ "$REC" "$TMP_T/mtest/fn.sh")
+	[ "$_mip" = "192.168.11.227" ]
+fi
+
 echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback)."
