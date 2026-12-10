@@ -673,4 +673,23 @@ if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     '
 fi
 
+# I10: Low-ping auto-switch during aggregation, FakeIP private_v4, ECM stop, DoH canary & DNS priority
+now_t=$(mono_s)
+MODE="balance"; WEIGHT_MODE="auto"; GAME_WAN=""; BANK_WAN=""
+echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+echo "160.0" > "$RUN_DIR/wan_1.rtt"; echo "160.0" > "$RUN_DIR/wan_1.rtt_ewma"
+echo "45.0" > "$RUN_DIR/wan_2.rtt"; echo "45.0" > "$RUN_DIR/wan_2.rtt_ewma"
+echo "$now_t" > "$RUN_DIR/wan_2.up_since"
+echo "1|$((now_t - 20))" > "$RUN_DIR/game_latch"
+compute_active_picks
+[ "$BEST_BANK_IDX" = "2" ]
+[ "$BEST_GAME_IDX" = "2" ]
+rm -f "$RUN_DIR/wan_2.up_since" "$RUN_DIR/game_latch"
+grep -q '198\.18\.0\.0/15' "$MWAN_BIN"
+grep -q 'use-application-dns\.net' "$MWAN_BIN"
+grep -q 'qca-nss-ecm stop' "$MWAN_BIN"
+grep -q 'th dport 53 counter jump pick_game' "$MWAN_BIN"
+grep -q 'xray_tproxy' "$ROOT_DIR/root/usr/lib/doanduy_passwall_sync.sh"
+! grep -q 'qdisc="fq"' "$ROOT_DIR/root/usr/bin/device_opt.sh"
+
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, and Down-Slot Probe & Auto-Enable."

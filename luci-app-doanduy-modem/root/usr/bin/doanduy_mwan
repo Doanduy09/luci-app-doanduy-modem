@@ -1519,12 +1519,18 @@ prepare_mwan_system_state() {
         _prior_sw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || printf '__unset__')
         _prior_hw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || printf '__unset__')
         if [ "$_prev_owned" != "1" ]; then
+            _prior_ecm="0"
+            if { [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; } || \
+               { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]'; } || [ -d /sys/kernel/debug/ecm ]; then
+                _prior_ecm="1"
+            fi
             _mops=$(mktemp /tmp/dd_mwan_ops.XXXXXX 2>/dev/null || true)
             [ -n "$_mops" ] && [ -f "$_mops" ] || return 1
             {
                 printf 'set|main|mwan\n'
                 printf 'set|main.saved_flow_sw|%s\n' "$_prior_sw"
                 printf 'set|main.saved_flow_hw|%s\n' "$_prior_hw"
+                printf 'set|main.saved_ecm|%s\n' "$_prior_ecm"
                 printf 'set|main.flow_owned|1\n'
             } > "$_mops"
             _mwan_uci_apply_isolated doanduy_mwan "$_mops"
@@ -1581,6 +1587,11 @@ prepare_mwan_system_state() {
     }
     if ! with_firewall_lock _prep_mwan_fw_locked; then
         return 1
+    fi
+    if [ -x /etc/init.d/qca-nss-ecm ] && { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]' || [ -d /sys/kernel/debug/ecm ]; }; then
+        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+        /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+        log_evt "offload_ecm_stopped_for_mwan"
     fi
     [ -f "$RUN_DIR/fw_reload_needed" ] && MWAN_FW_RELOAD_NEEDED=1
     rm -f "$RUN_DIR/fw_reload_needed" 2>/dev/null || true
@@ -1749,6 +1760,7 @@ restore_mwan_system_state() {
         if [ "$flow_owned" = "1" ] && [ "$_keep_no_offload" = "0" ]; then
             sw=$(_mwan_uci_get_committed doanduy_mwan main.saved_flow_sw 2>/dev/null || true)
             hw=$(_mwan_uci_get_committed doanduy_mwan main.saved_flow_hw 2>/dev/null || true)
+            ecm_sv=$(_mwan_uci_get_committed doanduy_mwan main.saved_ecm 2>/dev/null || true)
             cur_sw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || true)
             cur_hw=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || true)
             if [ "$sw" = "__unset__" ]; then
@@ -1768,6 +1780,9 @@ restore_mwan_system_state() {
             elif [ -n "$hw" ] && [ "$cur_hw" != "$hw" ]; then
                 printf 'set|@defaults[0].flow_offloading_hw|%s\n' "$hw" >> "$_rt"
                 fw_touched=1
+            fi
+            if [ "$ecm_sv" = "1" ] && [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; then
+                /etc/init.d/qca-nss-ecm start >/dev/null 2>&1 || true
             fi
         fi
 
@@ -1802,6 +1817,7 @@ restore_mwan_system_state() {
                     printf 'delete|main.flow_owned|\n'
                     printf 'delete|main.saved_flow_sw|\n'
                     printf 'delete|main.saved_flow_hw|\n'
+                    printf 'delete|main.saved_ecm|\n'
                     printf 'delete|main.fw_reload_pending|\n'
                 } > "$_mc"
                 _mwan_uci_apply_isolated doanduy_mwan "$_mc" 2>/dev/null || true
@@ -3929,13 +3945,24 @@ EOF_SR
     fi
     echo "$TBL115_OWNED" > "$RUN_DIR/tbl115_owned"
 
-    # Router-originated OUTPUT Soft-Blackhole Failover (keeps dnsmasq/router DNS & apps alive on dead primary WAN!)
+    # Router-originated OUTPUT Soft-Blackhole Failover (keeps dnsmasq/router DNS & apps alive on lowest-RTT healthy WAN!)
     any_down=0
     best_out_tbl=""
+    _best_out_rank=99
+    _best_out_rtt=999999
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
         st=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "PENDING")
         if [ "$ubus_up" = "1" ] && [ "$st" = "UP" ] && [ ! -f "$RUN_DIR/wan_${idx}.tbl_conflict" ]; then
+            _bo_rk=0
+            [ -f "$RUN_DIR/wan_${idx}.tunnel_only" ] && _bo_rk=2
+            [ "$_bo_rk" = "0" ] && [ -f "$RUN_DIR/wan_${idx}.proxy_suspected" ] && _bo_rk=1
+            _bo_ew=$(cat "$RUN_DIR/wan_${idx}.rtt_ewma" 2>/dev/null || cat "$RUN_DIR/wan_${idx}.rtt" 2>/dev/null || echo 999)
+            if awk -v rk="$_bo_rk" -v br="$_best_out_rank" -v r="$_bo_ew" -v bt="$_best_out_rtt" 'BEGIN{rv=r+0; if(rv<=0) rv=999; exit !(rk<br || (rk==br && rv<bt))}' 2>/dev/null; then
+                _best_out_rank="$_bo_rk"
+                _best_out_rtt=$(awk -v r="$_bo_ew" 'BEGIN{rv=r+0; printf "%.1f", (rv>0)?rv:999}')
+                best_out_tbl="$tbl_d"
+            fi
             [ -z "$best_out_tbl" ] && best_out_tbl="$tbl_d"
         else
             any_down=1
@@ -4009,17 +4036,20 @@ probe_one_wan() {
         return 0
     fi
     if [ "$ubus_up" != "1" ] || ! is_ipv4 "$ip4"; then
+        rm -f "${RUN_DIR}/probe_${idx}/l7_fail" "${RUN_DIR}/probe_${idx}/last_l7" "$RUN_DIR/wan_${idx}.tunnel_only" "$RUN_DIR/wan_${idx}.proxy_suspected" 2>/dev/null || true
         echo "LINK_DOWN|0|999" > "$out_file"
         return 0
     fi
     read_val "/sys/class/net/${dev}/flags" "0"; _if_fl="$_rv"
     if [ ! -d "/sys/class/net/${dev}" ] || [ $((_if_fl & 1)) -eq 0 ] 2>/dev/null; then
+        rm -f "${RUN_DIR}/probe_${idx}/l7_fail" "${RUN_DIR}/probe_${idx}/last_l7" "$RUN_DIR/wan_${idx}.tunnel_only" "$RUN_DIR/wan_${idx}.proxy_suspected" 2>/dev/null || true
         echo "LINK_DOWN|0|999" > "$out_file"
         return 0
     fi
     if [ -r "/sys/class/net/${dev}/carrier" ]; then
         read_val "/sys/class/net/${dev}/carrier" "1"
         if [ "$_rv" = "0" ]; then
+            rm -f "${RUN_DIR}/probe_${idx}/l7_fail" "${RUN_DIR}/probe_${idx}/last_l7" "$RUN_DIR/wan_${idx}.tunnel_only" "$RUN_DIR/wan_${idx}.proxy_suspected" 2>/dev/null || true
             echo "CARRIER_DOWN|0|999" > "$out_file"
             return 0
         fi
@@ -4103,6 +4133,7 @@ EOF_DL
     # Slow-cadence L7 captive-portal/HTTPS verification (every 30s) OR immediate fallback when ICMP < 2
     read_val "$pdir/last_l7" "0"; last_l7="$_rv"
     is_uint "$last_l7" || last_l7=0
+    read_val "$pdir/l7_fail" "0"; _prev_l7f="$_rv"
     https_rtt=""
     if [ "$score" -lt 2 ]; then
         h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://cp.cloudflare.com/generate_204 2>/dev/null || echo "000 0 0")
@@ -4128,6 +4159,8 @@ EOF_DL
                     case "$h_code" in 200|204|301|302) s_ok=1 ;; esac
                 elif [ "$h2_code" = "301" ] || [ "$h2_code" = "302" ] || [ "$h2_code" = "303" ] || [ "$h2_code" = "307" ]; then
                     echo "1" > "$pdir/l7_fail"
+                else
+                    echo "0" > "$pdir/l7_fail"
                 fi
                 ;;
         esac
@@ -4182,7 +4215,7 @@ EOF_DL
             fi
             fi
         fi
-    elif [ $((now_p - last_l7)) -ge 30 ]; then
+    elif [ "$_prev_l7f" = "1" ] || [ $((now_p - last_l7)) -ge 30 ]; then
         rm -f "$RUN_DIR/wan_${idx}.tunnel_only" "$RUN_DIR/wan_${idx}.proxy_suspected" 2>/dev/null || true
         # Query 1.1.1.1 direct (in @psw2_direct) + measure direct L7 TTFB ms without PassWall output hijack
         h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://1.1.1.1/cdn-cgi/trace 2>/dev/null || echo "000 0")
@@ -4555,6 +4588,8 @@ setup_dnsmasq_banking() {
         fi
     done
     [ -n "$dom_path" ] && new_lines="${new_lines}nftset=${dom_path}/4#ip#doanduy_mwan#banking_v4
+"
+    new_lines="${new_lines}address=/use-application-dns.net/
 "
     probe_line="address=/mwan-banking-probe.doanduy.invalid/198.51.100.254"
     _bank_paths_file="$BANK_PATHS_FILE"
@@ -5286,6 +5321,17 @@ EOF_ZS
         if [ -z "$BANK_WAN" ] && [ "$(wc -l < "$_bank_src")" -gt 1 ]; then
             rec_ts=$(cat "$RUN_DIR/wan_${BEST_BANK_IDX}.up_since" 2>/dev/null || echo 0)
             if is_uint "$rec_ts" && [ "$rec_ts" -gt 0 ] && [ $((now - rec_ts)) -lt "$BANKING_HOLD_SEC" ]; then
+                _best_row_b=$(while IFS='|' read -r _bi _bif _bdv _bmk _bdp _bwt _brtt; do
+                    [ "$_bi" = "$BEST_BANK_IDX" ] || continue
+                    _bew=$(cat "$RUN_DIR/wan_${_bi}.rtt_ewma" 2>/dev/null || true)
+                    _brank=0
+                    if [ -f "$RUN_DIR/wan_${_bi}.tunnel_only" ]; then _brank=2
+                    elif [ -n "$_pw_bdev_cmp" ] && [ "$_bdv" = "$_pw_bdev_cmp" ]; then _brank=1
+                    elif [ -f "$RUN_DIR/wan_${_bi}.proxy_suspected" ]; then _brank=1
+                    fi
+                    awk -v rk="$_brank" -v ew="$_bew" -v raw="$_brtt" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); printf "%d|%.1f\n", rk, v}'
+                done < "$_pick_src")
+                _best_brk="${_best_row_b%%|*}"; _best_brtt="${_best_row_b#*|}"
                 alt_idx=$(while IFS='|' read -r _abi _abif _abdv _abmk _abdp _abwt _abrtt; do
                     [ -z "$_abi" ] || [ "$_abi" = "$BEST_BANK_IDX" ] && continue
                     _abew=$(cat "$RUN_DIR/wan_${_abi}.rtt_ewma" 2>/dev/null || true)
@@ -5294,7 +5340,7 @@ EOF_ZS
                     elif [ -n "$_pw_bdev_cmp" ] && [ "$_abdv" = "$_pw_bdev_cmp" ]; then _abrk=1
                     elif [ -f "$RUN_DIR/wan_${_abi}.proxy_suspected" ]; then _abrk=1
                     fi
-                    awk -v id="$_abi" -v rk="$_abrk" -v ew="$_abew" -v raw="$_abrtt" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); printf "%s|%d|%.1f\n", id, rk, v}'
+                    awk -v id="$_abi" -v rk="$_abrk" -v ew="$_abew" -v raw="$_abrtt" -v brk="${_best_brk:-0}" -v brt="${_best_brtt:-999}" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); if(rk>brk || v>brt+30 || v>=250) exit; printf "%s|%d|%.1f\n", id, rk, v}'
                 done < "$_bank_src" | awk -F'|' 'BEGIN{b=""; brk=99; br=999999} {k=$2+0; r=$3+0; if(k<brk || (k==brk && r<br)){brk=k; br=r; b=$1}} END{print b}')
                 [ -n "$alt_idx" ] && BEST_BANK_IDX="$alt_idx"
             fi
@@ -5339,7 +5385,7 @@ EOF_ZS
                         _keep_inc=$(awk -v ir="$_inc_row" -v cr="$_cand_row" -v age="$_g_age" 'BEGIN{
                             split(ir,i,"|"); split(cr,c,"|");
                             irtt=i[3]+0; crtt=c[3]+0; irk=i[4]+0; crk=c[4]+0;
-                            if(irtt<=0 || irtt>=250) {print 0; exit}
+                            if(irtt<=0 || irtt>=150) {print 0; exit}
                             if(irk>crk) {print 0; exit}
                             if(age<120 || (irtt-crtt)<20) print 1; else print 0
                         }')
@@ -5819,6 +5865,10 @@ EOF_S4
         echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter goto pick_pw_balanced"
         echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter goto pick_pw_balanced"
     fi
+    if [ "$_pw_multiwan" != "1" ] && [ -n "$BEST_GAME_IDX" ]; then
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto { udp, tcp } th dport 53 counter jump pick_game"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    fi
     local _om_seen="" _ost_o=""
     while IFS='|' read -r _oidx _oifc _odev _oip4 _omask _ogw _ownet _oonl _otd _otp _omark _ops _opm _owt _oubus; do
         [ -z "$_oidx" ] && continue
@@ -5915,6 +5965,7 @@ EOF_WDEVS
             fi
             _has_fd_set=1
             nft_supports_first_dst && ! printf '%s\n' "$_cur_tbl_dump" | grep -q 'set first_dst_v4' && _has_fd_set=0
+            printf '%s\n' "$_cur_tbl_dump" | grep -q '198\.18\.0\.0/15' || _has_fd_set=0
             if [ "$_has_fd_set" = "1" ] && \
                printf '%s\n' "$_cur_tbl_dump" | grep -q 'set banking_v4' && \
                printf '%s\n' "$_cur_tbl_dump" | grep -q 'set lan_devs' && \
@@ -6016,7 +6067,7 @@ EOF_FL_W
         echo "        type ipv4_addr"
         echo "        flags interval"
         if [ "$_in_place_nft" != "1" ]; then
-            echo "        elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4 }"
+            echo "        elements = { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4 }"
         fi
         echo "    }"
         echo "    set wg_endpoints {"
@@ -6272,6 +6323,8 @@ EOF_PINS
         echo "        ct mark & 0x0f000000 != 0 return"
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto icmp counter jump pick_game"
         echo "        ct mark & 0x0f000000 != 0 return"
+        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto { udp, tcp } th dport 53 counter jump pick_game"
+        echo "        ct mark & 0x0f000000 != 0 return"
         local _has_psus=0 _ps_f=""
         for _ps_f in "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only; do
             [ -f "$_ps_f" ] && { _has_psus=1; break; }
@@ -6349,14 +6402,9 @@ EOF_PINS
             if [ "$_in_place_nft" != "1" ]; then rm -f "$RUN_DIR/dnsmasq_applied_sig"; fi
             [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
             if command -v conntrack >/dev/null 2>&1; then
-                while IFS='|' read -r _ci _cif _cdv _cip4 _cmk _cgw _crst; do
-                    is_ipv4 "$_cip4" || continue
-                    for _cln in $LAN_NETS; do
-                        conntrack -D -f ipv4 -s "$_cln" -q "$_cip4" -m "0/0x0f000000" >/dev/null 2>&1 || true
-                    done
-                done <<EOF_CTZ
-$WAN_LIST
-EOF_CTZ
+                for _cln in $LAN_NETS; do
+                    conntrack -D -f ipv4 -s "$_cln" -m "0/0x0f000000" >/dev/null 2>&1 || true
+                done
             fi
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
@@ -6519,6 +6567,11 @@ EOF_PDELTA
     if nft -c -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
         if nft -f "$NFT_DELTA" 2>>"$LOG_FILE"; then
             [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+            if command -v conntrack >/dev/null 2>&1; then
+                for _cln in $LAN_NETS; do
+                    conntrack -D -f ipv4 -s "$_cln" -m "0/0x0f000000" >/dev/null 2>&1 || true
+                done
+            fi
             if [ -f "$RUN_DIR/need_v6_apply" ]; then
                 if apply_ipv6_guard; then
                     rm -f "$RUN_DIR/need_v6_apply"
@@ -7365,8 +7418,8 @@ EOF_TK
         fi
     done
 
-    # Auto-weight damped policy commit (only when passive weights refreshed AND >=30s cooldown)
-    if { [ "$status_dirty" = "1" ] || [ "$_weights_refreshed" = "1" ]; } && [ "$WEIGHT_MODE" = "auto" ] && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 30 ]; then
+    # Auto-weight & dynamic lowest-RTT policy commit (only when passive weights/RTT refreshed AND >=30s cooldown)
+    if { [ "$status_dirty" = "1" ] || [ "$_weights_refreshed" = "1" ]; } && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 30 ]; then
         LAST_WEIGHT_UPDATE_TS="$now"
         compute_active_picks
         if [ -n "$NEW_WEIGHT_SIG" ] && [ "$NEW_WEIGHT_SIG" != "$LAST_WEIGHT_SIG" ]; then
@@ -7400,6 +7453,8 @@ EOF_TK
         [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
         [ "$(uci -q get nikki.config.enabled 2>/dev/null || echo 0)" = "1" ] && _pw_up=1
         [ "$_pw_up" = "0" ] && pgrep -f "homeproxy|sing-box.*homeproxy" >/dev/null 2>&1 && _pw_up=1
+        [ "$_pw_up" = "0" ] && [ -x /etc/init.d/xray_tproxy ] && /etc/init.d/xray_tproxy enabled 2>/dev/null && pgrep -f "xray_tproxy|xray.*tproxy" >/dev/null 2>&1 && _pw_up=1
+        [ "$_pw_up" = "0" ] && [ -x /etc/init.d/mihomo ] && /etc/init.d/mihomo enabled 2>/dev/null && pgrep -x mihomo >/dev/null 2>&1 && _pw_up=1
         if [ "$_pw_up" = "1" ] && [ -r /etc/config/doanduy_pw_mode ]; then
             _exp_bm=$(sed -n 's/^PW_BIND_MODE=//p' /etc/config/doanduy_pw_mode 2>/dev/null | head -n 1 | tr -cd 'a-z')
             case "$_exp_bm" in

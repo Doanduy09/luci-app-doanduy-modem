@@ -342,7 +342,6 @@ cmd_apply() {
 	local cc="cubic" qdisc="fq_codel"
 	if echo "$AVAIL_CC" | grep -qw bbr; then
 		cc="bbr"
-		lsmod 2>/dev/null | grep -q sch_fq && qdisc="fq"
 	fi
 	rm -f "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
 	cat <<EOF > "$OPT_CONF"

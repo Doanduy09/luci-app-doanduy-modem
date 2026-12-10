@@ -18,6 +18,8 @@ passwall_is_active() {
 	[ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || true)" = "1" ] && return 0
 	[ -x /etc/init.d/homeproxy ] && [ "$(uci -q get homeproxy.config.routing_mode 2>/dev/null || echo bypass_mainland_china)" != "" ] && pgrep -f "homeproxy|sing-box.*homeproxy" >/dev/null 2>&1 && return 0
 	[ "$(uci -q get nikki.config.enabled 2>/dev/null || true)" = "1" ] && return 0
+	{ [ -x /etc/init.d/xray_tproxy ] && /etc/init.d/xray_tproxy enabled 2>/dev/null; } && pgrep -f "xray_tproxy|xray.*tproxy" >/dev/null 2>&1 && return 0
+	{ [ -x /etc/init.d/mihomo ] && /etc/init.d/mihomo enabled 2>/dev/null; } && pgrep -x mihomo >/dev/null 2>&1 && return 0
 	return 1
 }
 
