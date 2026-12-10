@@ -848,12 +848,14 @@ return baseclass.extend({
             wans.forEach(function(w) {
                 var isThisPin = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '');
                 var hasPw = !!(w.tunnel_only || (pwBdev && w.dev === pwBdev));
+                var isPsus = !!(!hasPw && w.proxy_suspected);
                 var pingStr = (w.rtt_ms && w.rtt_ms !== '999' && w.rtt_ms !== '0') ? (w.rtt_ms + 'ms') : 'Chờ';
-                var btnLbl = (isThisPin ? '⭐ ' : (hasPw ? '🛡️ ' : '⚡ ')) + w.iface + ' (' + pingStr + (hasPw ? ' • Đang chạy PassWall' : ' • Sạch') + ')';
+                var stateTag = hasPw ? ' • Đang chạy PassWall' : (isPsus ? ' • Qua Proxy/Ping cao' : ' • Sạch');
+                var btnLbl = (isThisPin ? '⭐ ' : ((hasPw || isPsus) ? '🛡️ ' : '⚡ ')) + w.iface + ' (' + pingStr + stateTag + ')';
                 prioBtnRow.appendChild(E('button', {
                     type: 'button',
                     class: 'btn',
-                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isThisPin ? '#2563eb' : (hasPw ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
+                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isThisPin ? '#2563eb' : ((hasPw || isPsus) ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
                     click: function() { applyLowPingWan(w.iface); }
                 }, [ txt(btnLbl) ]));
             });

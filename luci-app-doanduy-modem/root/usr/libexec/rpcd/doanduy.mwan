@@ -1545,9 +1545,24 @@ local function handle_toggle(req)
 	end
 	return with_rpcd_lock(function()
 		local enable = (req.enabled == "1")
+		local off_sig = ""
+		if not enable then
+			local st_pre = read_json_file(STATUS_FILE)
+			if type(st_pre) == "table" and type(st_pre.wans) == "table" then
+				local parts = {}
+				for _, w in ipairs(st_pre.wans) do
+					if type(w) == "table" and w.ubus_up == 1 and type(w.iface) == "string" and w.iface ~= "" then
+						parts[#parts + 1] = w.iface
+					end
+				end
+				table.sort(parts)
+				off_sig = table.concat(parts, ",")
+			end
+		end
 		if not uci_set("doanduy_mwan.main=mwan") or
 		   not uci_set("doanduy_mwan.main.enabled=" .. (enable and "1" or "0")) or
-		   not uci_set("doanduy_mwan.main.manual_off=" .. (enable and "0" or "1")) then
+		   not uci_set("doanduy_mwan.main.manual_off=" .. (enable and "0" or "1")) or
+		   not uci_set("doanduy_mwan.main.manual_off_sig=" .. off_sig) then
 			uci_revert("doanduy_mwan")
 			return { success = false, message = "Lỗi thiết lập UCI doanduy_mwan!" }
 		end

@@ -616,20 +616,33 @@ printf 'eth0\n' > "$RUN_DIR/pw_bind_dev"
 compute_active_picks
 [ "$BEST_BANK_IDX" = "1" ]
 [ "$BEST_GAME_IDX" = "1" ]
-# High-latency degradation (>600ms vs <150ms peer) damps high-ping WAN even without cong_since, and explicit GAME_WAN takes >= majority share in balance
+# High-latency proxy-suspected WAN (blocked ICMP, 820ms HTTPS) must lose Auto Game/Bank Priority to clean 55ms WAN,
+# while pick_balanced weights STILL scale strictly by real measured throughput (760M vs 220M)!
 echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
 echo "55.0" > "$RUN_DIR/wan_1.rtt"; echo "820.0" > "$RUN_DIR/wan_2.rtt"
 echo "3" > "$RUN_DIR/wan_1.score"; echo "2" > "$RUN_DIR/wan_2.score"
-rm -f "$RUN_DIR/wan_1.cap_mbps" "$RUN_DIR/wan_2.cap_mbps" "$RUN_DIR/wan_1.cong_since" "$RUN_DIR/wan_2.cong_since" "$RUN_DIR/wan_1.base_rtt" "$RUN_DIR/wan_2.base_rtt"
+: > "$RUN_DIR/wan_2.proxy_suspected"
+echo "220" > "$RUN_DIR/wan_1.peak_mbps"; echo "760" > "$RUN_DIR/wan_2.peak_mbps"
+rm -f "$RUN_DIR/wan_1.cap_mbps" "$RUN_DIR/wan_2.cap_mbps" "$RUN_DIR/wan_1.cong_since" "$RUN_DIR/wan_2.cong_since" "$RUN_DIR/wan_1.base_rtt" "$RUN_DIR/wan_2.base_rtt" "$RUN_DIR/game_latch"
 get_wan_bench_mbps() { echo "0"; }
 estimate_hw_prior_mbps() { [ "$1" = "5g_modem" ] && echo "300" || echo "1000"; }
 update_passive_throughput_and_weights
 unset -f get_wan_bench_mbps estimate_hw_prior_mbps
-[ "$(cat "$RUN_DIR/wan_2.cap_mbps")" -lt 300 ]
-grep -q 'high_rtt' "$RUN_DIR/wan_2.weight_source"
-MODE="balance"; WEIGHT_MODE="auto"; GAME_WAN="duydoan_5g"; BANK_WAN="duydoan_5g"
+[ "$(cat "$RUN_DIR/wan_1.cap_mbps")" = "220" ]
+[ "$(cat "$RUN_DIR/wan_2.cap_mbps")" = "760" ]
+[ "$(cat "$RUN_DIR/wan_2.weight_source")" = "passive_peak" ]
+MODE="balance"; WEIGHT_MODE="auto"; GAME_WAN=""; BANK_WAN=""
 compute_active_picks
-[ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -gt "$(cat "$RUN_DIR/wan_2.target_share_pct")" ]
+[ "$BEST_GAME_IDX" = "1" ]
+[ "$BEST_BANK_IDX" = "1" ]
+[ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -gt "$(cat "$RUN_DIR/wan_1.target_share_pct")" ]
+rm -f "$RUN_DIR/wan_2.proxy_suspected" "$RUN_DIR/wan_1.peak_mbps" "$RUN_DIR/wan_2.peak_mbps"
+# Verify VoIP/WebRTC/Social/DSCP & auto-rearm keywords
+grep -q '19302-19309' "$MWAN_BIN"
+grep -q 'ip dscp set cs4' "$MWAN_BIN"
+grep -q 'zalo.me' "$MWAN_BIN"
+grep -q 'manual_off_sig' "$MWAN_BIN"
+grep -q 'manual_off_sig' "$MWAN_RPCD"
 # Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
 MODE="failover"; GAME_WAN="wan"; rm -f "$RUN_DIR/pw_bind_dev"
 compute_active_picks
