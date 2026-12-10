@@ -4076,6 +4076,7 @@ sync_node_services() {
 		fi
 
 		_mesh_write_public_tmp_safe "$mode" || true
+		[ "$mode" = "l3_node" ] && [ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" != "1" ] && /usr/bin/doanduy_mwan auto_check </dev/null >/dev/null 2>&1 &
 		log_mesh "Tối ưu dịch vụ Router Phụ (${mode}): đã tạm dừng dịch vụ thừa và bảo toàn cấu hình gốc."
 	elif [ "$mode" = "restore" ]; then
 		rm -f "$NODE_PAUSED_FLAG" "$NODE_SVC_MODE_FILE" 2>/dev/null || true

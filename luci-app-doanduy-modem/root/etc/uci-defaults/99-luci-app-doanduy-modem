@@ -543,6 +543,8 @@ if [ "$is_l2_tunnel_node" -eq 0 ]; then
     if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
         /etc/init.d/doanduy_mwan enable 2>/dev/null
         [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_mwan restart >/dev/null 2>&1 || true
+    elif [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" != "1" ] && [ -x /usr/bin/doanduy_mwan ]; then
+        [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /usr/bin/doanduy_mwan auto_check </dev/null >/dev/null 2>&1 &
     fi
 fi
 /etc/init.d/doanduy_ts_recover enable 2>/dev/null

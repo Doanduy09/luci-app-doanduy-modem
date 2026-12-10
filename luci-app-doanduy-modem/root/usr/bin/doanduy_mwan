@@ -921,11 +921,13 @@ classify_wan_kind() {
     ifc="$1"; dev="$2"
     case "$ifc" in
         wg*|wireguard*) echo "wireguard"; return ;;
+        ppp*|pppoe*) echo "pppoe"; return ;;
         mesh_uplink|mwan_wifi*) echo "wifi_sta"; return ;;
         duydoan_5g*|modem*|wwan*|lte*|5g*) echo "5g_modem"; return ;;
     esac
     case "$dev" in
         wg*) echo "wireguard"; return ;;
+        ppp*) echo "pppoe"; return ;;
         wwan*|rmnet*|mhi_hwip*|qmi*|mbim*) echo "5g_modem"; return ;;
         wlan*|wl*|phy*|ra*|rax*|rai*|apcli*) echo "wifi_sta"; return ;;
     esac
@@ -963,6 +965,7 @@ estimate_hw_prior_mbps() {
             fi
             ;;
         usb_tether) echo "100" ;;
+        pppoe) echo "300" ;;
         wireguard) echo "100" ;;
         *)
             spd=$(cat "/sys/class/net/${dev}/speed" 2>/dev/null || echo "")
@@ -2239,6 +2242,13 @@ discover_wans() {
         gw4=$(echo "$st" | jsonfilter -e '@.route[@.target="0.0.0.0" && @.mask=0].nexthop' 2>/dev/null | head -n1)
         [ -z "$gw4" ] && gw4=$(echo "$st" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
         has_def=$(echo "$st" | jsonfilter -e '@.route[@.target="0.0.0.0"].target' 2>/dev/null | head -n1)
+        if [ -z "$has_def" ] && [ "$up" = "true" ] && is_safe_name "$dev"; then
+            _kdef=$(ip -4 route show default dev "$dev" 2>/dev/null | head -n1 || true)
+            if [ -n "$_kdef" ]; then
+                has_def="0.0.0.0"
+                [ -z "$gw4" ] && gw4=$(printf '%s' "$_kdef" | awk '{for(i=1;i<=NF;i++) if($i=="via" && i<NF){print $(i+1); exit}}')
+            fi
+        fi
 
         if [ "$up" != "true" ] || ! is_ipv4 "$ip4" || [ -z "$has_def" ] || ! is_safe_name "$dev"; then
             ex_idx=$(get_slot_if_exists "$iface")
@@ -5139,10 +5149,7 @@ EOF_ZS
         [ -f "$tmp_bal2" ] && mv "$tmp_bal2" "$tmp_bal"
         rm -f "$raw_wt_file"
 
-        if [ "$MODE" = "failover" ]; then
-            first_fo=$(head -n1 "$tmp_bal" | cut -d'|' -f1)
-            [ -n "$first_fo" ] && echo "100" > "$RUN_DIR/wan_${first_fo}.target_share_pct"
-        elif [ "$tot_eff" -gt 0 ]; then
+        if [ "$MODE" != "failover" ] && [ "$tot_eff" -gt 0 ]; then
             while IFS='|' read -r uidx uiface udev umark udup ew urtt; do
                 [ -z "$uidx" ] && continue
                 pct=$(awk -v w="$ew" -v t="$tot_eff" 'BEGIN{printf "%d", (w*100/t)+0.5}')
@@ -5199,7 +5206,8 @@ EOF_ZS
             BEST_GAME_IDX=$(awk -F'|' -v w="$GAME_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
         if [ -z "$BEST_GAME_IDX" ]; then
-            local _ge_file="${RUN_DIR}/game_eval_tmp" _g_cand="" _g_latch="" _g_lidx="" _g_lts=0 _g_age=0
+            local _ge_file="${RUN_DIR}/game_eval_tmp" _g_cand="" _g_latch="" _g_lidx="" _g_lts=0 _g_age=0 _game_src="$_pick_src"
+            [ -s "$PICK_DIRECT_LIST" ] && _game_src="$PICK_DIRECT_LIST"
             : > "$_ge_file"
             while IFS='|' read -r _gi _gif _gdv _gmk _gdp _gwt _grtt; do
                 [ -z "$_gi" ] && continue
@@ -5208,7 +5216,7 @@ EOF_ZS
                 _gr=$(awk -v ew="$_ge_ew" -v raw="$_grtt" 'BEGIN{e=ew+0; r=raw+0; if(e>0 && e<999) printf "%.1f", e; else if(r>0 && r<999) printf "%.1f", r; else print "999"}')
                 [ -s "$PICK_DIRECT_LIST" ] && grep -q "^${_gi}|" "$PICK_DIRECT_LIST" 2>/dev/null && _gdir=1
                 awk -v id="$_gi" -v dr="$_gdir" -v rr="$_gr" 'BEGIN{adj=(dr==1 && rr<120) ? (rr-25) : rr; printf "%s|%d|%.1f|%.1f\n", id, dr, rr, adj}' >> "$_ge_file"
-            done < "$_pick_src"
+            done < "$_game_src"
             _g_cand=$(awk -F'|' 'BEGIN{best=""; ba=999999; bd=-1} {r=$3+0; a=$4+0; d=$2+0; if(r>0 && r<999 && (a<ba || (a==ba && d>bd))){ba=a; bd=d; best=$1}} END{print best}' "$_ge_file")
             [ -z "$_g_cand" ] && _g_cand=$(head -n1 "$_bank_src" | cut -d'|' -f1)
             BEST_GAME_IDX="$_g_cand"
@@ -5241,6 +5249,16 @@ EOF_ZS
             rm -f "$_ge_file"
         fi
         [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+        if [ "$MODE" = "failover" ] && [ -n "$BEST_GAME_IDX" ]; then
+            while IFS='|' read -r _fidx _frest; do
+                [ -z "$_fidx" ] && continue
+                if [ "$_fidx" = "$BEST_GAME_IDX" ]; then
+                    echo "100" > "$RUN_DIR/wan_${_fidx}.target_share_pct"
+                else
+                    echo "0" > "$RUN_DIR/wan_${_fidx}.target_share_pct"
+                fi
+            done < "$tmp_bal"
+        fi
         local _pw_socks_ok=1 _pw_sm=""
         if [ -r "${RUN_DIR}/pw_socks_ms" ]; then
             _pw_sm=$(cat "${RUN_DIR}/pw_socks_ms" 2>/dev/null | tr -cd '0-9')
@@ -5262,7 +5280,12 @@ emit_balanced_rule_expr() {
         return
     fi
     if [ "$cnt" -eq 1 ] || [ "$MODE" = "failover" ]; then
-        first_idx=$(head -n1 "$src_list" | cut -d'|' -f1)
+        first_idx=""
+        if [ "$MODE" = "failover" ] && [ -n "$BEST_GAME_IDX" ] && awk -F'|' -v s="$BEST_GAME_IDX" '$1==s{f=1} END{exit !f}' "$src_list" 2>/dev/null; then
+            first_idx="$BEST_GAME_IDX"
+        else
+            first_idx=$(head -n1 "$src_list" | cut -d'|' -f1)
+        fi
         echo "jump ${target_prefix}${first_idx}"
         return
     fi
@@ -6423,6 +6446,9 @@ write_status_json() {
         sched="jhash_l4"
     fi
     read_val "$RUN_DIR/bal_list" ""; first_bal_idx="${_rv%%|*}"
+    if [ "$MODE" = "failover" ] && [ -n "$BEST_GAME_IDX" ] && [ -f "$RUN_DIR/bal_list" ] && awk -F'|' -v s="$BEST_GAME_IDX" '$1==s{f=1} END{exit !f}' "$RUN_DIR/bal_list" 2>/dev/null; then
+        first_bal_idx="$BEST_GAME_IDX"
+    fi
     _awg=0; [ "$ALLOW_WG_WANS" = "1" ] && _awg=1
     _als=0; [ "$AUTO_LAN_SHIFT" = "1" ] && _als=1
     _t_devs="$LAN_DEVS"; _t_devs="${_t_devs#"${_t_devs%%[![:space:]]*}"}"; _t_devs="${_t_devs%"${_t_devs##*[![:space:]]}"}"
@@ -6465,6 +6491,8 @@ write_status_json() {
     json_add_int "bal_wans" "${BAL_COUNT:-0}"
     json_add_string "bank_wan_slot" "${BEST_BANK_IDX:-none}"
     json_add_string "game_wan_slot" "${BEST_GAME_IDX:-none}"
+    read_val "$RUN_DIR/pw_bind_dev" ""; _pj_bdev="$_rv"
+    json_add_string "pw_bind_dev" "$_pj_bdev"
     json_add_array "wans"
     while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
         [ -z "$idx" ] && continue
@@ -7354,6 +7382,9 @@ _count_auto_wans() {
         [ -z "$_dev" ] && _dev=$(echo "$_st" | jsonfilter -e '@.device' 2>/dev/null)
         _ip4=$(echo "$_st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
         _hasdef=$(echo "$_st" | jsonfilter -e '@.route[@.target="0.0.0.0"].target' 2>/dev/null | head -n1)
+        if [ -z "$_hasdef" ] && [ "$_up" = "true" ] && is_safe_name "$_dev"; then
+            ip -4 route show default dev "$_dev" 2>/dev/null | grep -q '^default' && _hasdef="0.0.0.0"
+        fi
         [ "$_up" = "true" ] && is_ipv4 "$_ip4" && [ -n "$_hasdef" ] && is_safe_name "$_dev" || continue
         case " $_seen " in *" $_dev "*) continue ;; esac
         if [ "${AUTO_LAN_SHIFT:-1}" != "1" ]; then

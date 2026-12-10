@@ -602,7 +602,8 @@ grep -q 'auto_check)' "$MWAN_BIN"
 grep -q 'auto_check' "$MWAN_HP"
 grep -q 'manual_off' "$MWAN_RPCD"
 
-# I9. Verify Auto-Bank picks lowest RTT and Smart Proxy spares game_wan (e.g. Viettel low-ping SIM)
+# I9. Verify Auto-Bank/Game prefer non-PassWall lowest RTT, Failover uses BEST_GAME_IDX, ifupdate triggers auto_check, and Smart Proxy spares lowest-ping WAN
+echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
 echo "180.0" > "$RUN_DIR/wan_1.rtt"; echo "42.0" > "$RUN_DIR/wan_2.rtt"
 echo "1" > "$RUN_DIR/wan_1.up_since"; echo "1" > "$RUN_DIR/wan_2.up_since"
 rm -f "$RUN_DIR/wan_1.rtt_ewma" "$RUN_DIR/wan_2.rtt_ewma" "$RUN_DIR/pw_bind_dev"
@@ -610,6 +611,36 @@ MODE="balance"; BANK_WAN=""; GAME_WAN=""; BANKING_HOLD_SEC=0
 compute_active_picks
 [ "$BEST_BANK_IDX" = "2" ]
 [ "$BEST_GAME_IDX" = "2" ]
-grep -q 'local low_wan' "$PW_LUA"
+# Even if PassWall WAN (slot 2) has lower RTT (42ms) than clean WAN (slot 1, 180ms), Auto Game/Bank must prefer clean WAN (slot 1) first!
+printf 'eth0\n' > "$RUN_DIR/pw_bind_dev"
+compute_active_picks
+[ "$BEST_BANK_IDX" = "1" ]
+[ "$BEST_GAME_IDX" = "1" ]
+# Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
+MODE="failover"; GAME_WAN="wan"; rm -f "$RUN_DIR/pw_bind_dev"
+compute_active_picks
+[ "$BEST_GAME_IDX" = "2" ]
+fo_expr=$(emit_balanced_rule_expr)
+printf '%s\n' "$fo_expr" | grep -q 'select_wan2'
+grep -q 'ifup|ifupdate)' "$MWAN_HP"
+if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
+    LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
+    PW_LUA_PATH="$PW_LUA" "$LUA_BIN" -e '
+        local src = io.open(os.getenv("PW_LUA_PATH")):read("*a")
+        local chunk = src:gsub("\nreturn M%s*$", "\nM.resolve_smart_mode = resolve_smart_mode\nreturn M")
+        local M = assert(loadstring(chunk))()
+        local ctx = {
+            uci_get = function(k) return k == "doanduy_mwan.main.enabled" and "1" or "" end,
+            discover_wans = function()
+                return {
+                    { iface = "duydoan_5g", state = "UP", ubus_up = 1, wan_kind = "5g_modem", tunnel_only = false, rtt_ms = "35.0" },
+                    { iface = "wan", state = "UP", ubus_up = 1, wan_kind = "ethernet", tunnel_only = false, rtt_ms = "180.0" }
+                }
+            end
+        }
+        local mode, iface = M.resolve_smart_mode(ctx, "smart", "")
+        assert(mode == "hybrid" and iface == "wan", "smart mode should spare auto lowest-ping duydoan_5g, got " .. tostring(mode) .. " " .. tostring(iface))
+    '
+fi
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, and Down-Slot Probe & Auto-Enable."

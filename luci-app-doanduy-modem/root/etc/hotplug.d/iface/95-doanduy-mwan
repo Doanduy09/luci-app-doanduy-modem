@@ -7,7 +7,7 @@ case "${INTERFACE:-}" in
 esac
 
 case "$ACTION" in
-    ifup)
+    ifup|ifupdate)
         if [ -x /usr/bin/doanduy_mwan ]; then
             if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ]; then
                 /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
@@ -16,7 +16,7 @@ case "$ACTION" in
             fi
         fi
         ;;
-    ifdown|ifupdate)
+    ifdown)
         [ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
         ;;
 esac

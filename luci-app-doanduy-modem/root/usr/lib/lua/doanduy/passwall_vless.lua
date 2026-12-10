@@ -940,6 +940,25 @@ local function resolve_smart_mode(ctx, bmode, biface)
 	if low_wan == "" then low_wan = trim(ctx.uci_get("doanduy_mwan.main.bank_wan") or "") end
 	local wans = (type(ctx.discover_wans) == "function") and (ctx.discover_wans() or {}) or {}
 	local tun_iface, cell_iface, alt_iface, dir_cnt, up_cnt = "", "", "", 0, 0
+	local auto_low_wan, best_dir_rtt = "", 999999
+	for _, w in ipairs(wans) do
+		local st = tostring(w.state or "")
+		if w.ubus_up == 1 and (st == "UP" or st == "READY") then
+			local is_tun = (w.tunnel_only == true or tonumber(w.tunnel_only) == 1)
+			if not is_tun then
+				dir_cnt = dir_cnt + 1
+				local rnum = tonumber(w.rtt_ms)
+				if rnum and rnum > 0 and rnum < 999 and rnum < best_dir_rtt then
+					best_dir_rtt = rnum
+					auto_low_wan = tostring(w.iface or "")
+				end
+			end
+		end
+	end
+	if low_wan == "" and dir_cnt >= 2 and auto_low_wan ~= "" then
+		low_wan = auto_low_wan
+	end
+	dir_cnt = 0
 	for _, w in ipairs(wans) do
 		local st = tostring(w.state or "")
 		if w.ubus_up == 1 and (st == "UP" or st == "READY") then

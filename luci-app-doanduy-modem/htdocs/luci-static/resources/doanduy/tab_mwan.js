@@ -35,6 +35,7 @@ function wanKindBadge(kind) {
         case '5g_modem':   return '📶 5G/LTE';
         case 'wifi_sta':   return '📡 Wi-Fi/Mesh';
         case 'usb_tether': return '📱 USB';
+        case 'pppoe':      return '🌐 PPPoE';
         case 'wireguard':  return '🔒 VPN';
         default:           return '🔌 Cáp/LAN';
     }
@@ -203,6 +204,7 @@ return baseclass.extend({
             }
         }
         var modeBar = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px;' });
+        var prioWanBar = E('div', { style: 'background: #ffffff; border: 1.5px solid #99f6e4; border-radius: 14px; padding: 11px 14px; margin-bottom: 14px;' });
         var flowDiagramCard = E('div', { style: 'background: linear-gradient(135deg, #f8fafc 0%, #ffffff 100%); border: 1.5px solid #cbd5e1; border-radius: 14px; padding: 14px 16px; margin-bottom: 16px;' });
         var summaryRow = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px;' });
         var wanGrid = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; margin-bottom: 18px;' });
@@ -827,6 +829,39 @@ return baseclass.extend({
                 ]));
             });
 
+            clearEl(prioWanBar);
+            var pwBdev = String(st.pw_bind_dev || '');
+            var autoPickW = null;
+            wans.forEach(function(w) { if (String(w.id || '') === String(st.game_wan_slot || '')) autoPickW = w; });
+            var prioHeaderTxt = cfg.game_wan
+                ? ('Đang ghim thủ công: ' + cfg.game_wan + ' đi trước (Game / Bank / Failover #1)')
+                : ('Mặc định Tự động: Đường không PassWall Ping thấp nhất' + (autoPickW ? (' → đang chọn ' + autoPickW.iface + (autoPickW.rtt_ms && autoPickW.rtt_ms !== '999' ? (' (' + autoPickW.rtt_ms + ' ms)') : '')) : ''));
+            var prioBtnRow = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;' });
+            var isAutoPrio = !cfg.game_wan;
+            prioBtnRow.appendChild(E('button', {
+                type: 'button',
+                class: 'btn',
+                style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isAutoPrio ? '#0f766e' : '#cbd5e1') + '; background: ' + (isAutoPrio ? '#f0fdfa' : '#f8fafc') + '; color: ' + (isAutoPrio ? '#0f766e' : '#475569') + ';',
+                click: function() { applyLowPingWan(''); }
+            }, [ txt('🤖 Tự động (Không PassWall • Ping thấp nhất)') ]));
+            wans.forEach(function(w) {
+                var isThisPin = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '');
+                var hasPw = !!(w.tunnel_only || (pwBdev && w.dev === pwBdev));
+                var pingStr = (w.rtt_ms && w.rtt_ms !== '999' && w.rtt_ms !== '0') ? (w.rtt_ms + 'ms') : 'Chờ';
+                var btnLbl = (isThisPin ? '⭐ ' : (hasPw ? '🛡️ ' : '⚡ ')) + w.iface + ' (' + pingStr + (hasPw ? ' • Đang chạy PassWall' : ' • Sạch') + ')';
+                prioBtnRow.appendChild(E('button', {
+                    type: 'button',
+                    class: 'btn',
+                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isThisPin ? '#2563eb' : (hasPw ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
+                    click: function() { applyLowPingWan(w.iface); }
+                }, [ txt(btnLbl) ]));
+            });
+            prioWanBar.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
+                E('div', { style: 'font-size: 12.5px; font-weight: 850; color: #0f766e;' }, [ txt('🎯 Chọn Đường Ưu Tiên Đi Trước (Ping Thấp • Không PassWall)') ]),
+                E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569;' }, [ txt(prioHeaderTxt) ])
+            ]));
+            prioWanBar.appendChild(prioBtnRow);
+
             var totRxSum = 0, totTxSum = 0;
             var totComplete = (wans.length > 0);
             var seenIfaces = {};
@@ -960,7 +995,7 @@ return baseclass.extend({
                     style: 'background: #ffffff; border: 2px solid ' + borderCol + '; border-radius: 14px; padding: 14px 16px; box-shadow: 0 4px 14px rgba(15,23,42,0.05);'
                 }, [
                     E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px;' }, [
-                        E('div', { style: 'font-weight: 850; font-size: 14.5px; color: #0f172a;' }, [ txt(wanKindBadge(w.wan_kind) + ' • WAN #' + w.id + ' • ' + w.iface + ' (' + w.dev + ')') ]),
+                        E('div', { style: 'font-weight: 850; font-size: 14.5px; color: #0f172a;' }, [ txt(wanKindBadge(w.wan_kind) + ' • WAN #' + w.id + ' • ' + w.iface + ' (' + w.dev + ')' + ((st.pw_bind_dev && w.dev === st.pw_bind_dev) ? ' 🛡️ PassWall' : '')) ]),
                         E('span', { style: 'font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: ' + bgBadge + '; color: ' + colBadge + '; flex-shrink: 0;' }, [ txt(badgeText) ])
                     ]),
                     E('div', { style: 'font-size: 12.5px; color: #334155; line-height: 1.7;' }, [
@@ -1226,6 +1261,7 @@ return baseclass.extend({
         pane.appendChild(linkWarnBanner);
         pane.appendChild(collisionBanner);
         pane.appendChild(modeBar);
+        pane.appendChild(prioWanBar);
         pane.appendChild(flowDiagramCard);
         pane.appendChild(summaryRow);
         pane.appendChild(wanGrid);
