@@ -602,4 +602,14 @@ grep -q 'auto_check)' "$MWAN_BIN"
 grep -q 'auto_check' "$MWAN_HP"
 grep -q 'manual_off' "$MWAN_RPCD"
 
+# I9. Verify Auto-Bank picks lowest RTT and Smart Proxy spares game_wan (e.g. Viettel low-ping SIM)
+echo "180.0" > "$RUN_DIR/wan_1.rtt"; echo "42.0" > "$RUN_DIR/wan_2.rtt"
+echo "1" > "$RUN_DIR/wan_1.up_since"; echo "1" > "$RUN_DIR/wan_2.up_since"
+rm -f "$RUN_DIR/wan_1.rtt_ewma" "$RUN_DIR/wan_2.rtt_ewma" "$RUN_DIR/pw_bind_dev"
+MODE="balance"; BANK_WAN=""; GAME_WAN=""; BANKING_HOLD_SEC=0
+compute_active_picks
+[ "$BEST_BANK_IDX" = "2" ]
+[ "$BEST_GAME_IDX" = "2" ]
+grep -q 'local low_wan' "$PW_LUA"
+
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, and Down-Slot Probe & Auto-Enable."

@@ -5179,7 +5179,14 @@ EOF_ZS
         if [ -n "$BANK_WAN" ]; then
             BEST_BANK_IDX=$(awk -F'|' -v w="$BANK_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
-        [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+        if [ -z "$BEST_BANK_IDX" ]; then
+            BEST_BANK_IDX=$(while IFS='|' read -r _bi _bif _bdv _bmk _bdp _bwt _brtt; do
+                [ -z "$_bi" ] && continue
+                _bew=$(cat "$RUN_DIR/wan_${_bi}.rtt_ewma" 2>/dev/null || true)
+                awk -v id="$_bi" -v ew="$_bew" -v raw="$_brtt" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); printf "%s|%.1f\n", id, v}'
+            done < "$_bank_src" | awk -F'|' 'BEGIN{b=""; br=999999} {r=$2+0; if(r<br){br=r; b=$1}} END{print b}')
+            [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+        fi
         if [ "$(wc -l < "$_bank_src")" -gt 1 ]; then
             rec_ts=$(cat "$RUN_DIR/wan_${BEST_BANK_IDX}.up_since" 2>/dev/null || echo 0)
             if is_uint "$rec_ts" && [ "$rec_ts" -gt 0 ] && [ $((now - rec_ts)) -lt "$BANKING_HOLD_SEC" ]; then

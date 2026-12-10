@@ -936,21 +936,28 @@ end
 
 local function resolve_smart_mode(ctx, bmode, biface)
 	local mwan_on = (trim(ctx.uci_get("doanduy_mwan.main.enabled") or "") == "1")
+	local low_wan = trim(ctx.uci_get("doanduy_mwan.main.game_wan") or "")
+	if low_wan == "" then low_wan = trim(ctx.uci_get("doanduy_mwan.main.bank_wan") or "") end
 	local wans = (type(ctx.discover_wans) == "function") and (ctx.discover_wans() or {}) or {}
-	local tun_iface, cell_iface, dir_cnt, up_cnt = "", "", 0, 0
+	local tun_iface, cell_iface, alt_iface, dir_cnt, up_cnt = "", "", "", 0, 0
 	for _, w in ipairs(wans) do
 		local st = tostring(w.state or "")
 		if w.ubus_up == 1 and (st == "UP" or st == "READY") then
 			up_cnt = up_cnt + 1
+			local wname = tostring(w.iface or "")
 			local is_tun = (w.tunnel_only == true or tonumber(w.tunnel_only) == 1)
 			local is_cell = (tostring(w.wan_kind or "") == "5g_modem")
-			if is_tun and tun_iface == "" then tun_iface = tostring(w.iface or "") end
-			if is_cell and cell_iface == "" then cell_iface = tostring(w.iface or "") end
+			local is_low = (low_wan ~= "" and wname == low_wan)
+			if is_tun and tun_iface == "" then tun_iface = wname end
+			if not is_low then
+				if alt_iface == "" then alt_iface = wname end
+				if is_cell and cell_iface == "" then cell_iface = wname end
+			end
 			if not is_tun then dir_cnt = dir_cnt + 1 end
 		end
 	end
-	if mwan_on and (tun_iface ~= "" or cell_iface ~= "") and dir_cnt >= 1 then
-		local chosen = (biface ~= "" and biface) or (tun_iface ~= "" and tun_iface) or cell_iface
+	if mwan_on and (tun_iface ~= "" or cell_iface ~= "" or (low_wan ~= "" and alt_iface ~= "")) and dir_cnt >= 1 then
+		local chosen = (biface ~= "" and biface) or (tun_iface ~= "" and tun_iface) or (cell_iface ~= "" and cell_iface) or alt_iface
 		return "hybrid", chosen
 	elseif up_cnt >= 1 and (tun_iface ~= "" or cell_iface ~= "") then
 		local chosen = (biface ~= "" and biface) or (tun_iface ~= "" and tun_iface) or cell_iface

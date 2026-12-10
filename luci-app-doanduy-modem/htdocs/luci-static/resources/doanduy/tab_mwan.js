@@ -235,8 +235,65 @@ return baseclass.extend({
             E('option', { value: '1' }, [ txt('Bật — Tự đổi LAN sang 192.168.2.1 -> .x.1 nếu trùng WAN') ]),
             E('option', { value: '0' }, [ txt('Tắt — Chỉ cảnh báo & hiện nút 1-Click') ])
         ]);
-        var inpGameWan = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'Để trống = Tự chọn WAN ping thấp nhất' });
-        var inpBankWan = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'Để trống = WAN chính ổn định nhất' });
+        var inpGameWan = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
+            E('option', { value: '' }, [ txt('🤖 Tự động (WAN không PassWall Ping thấp nhất)') ])
+        ]);
+        var inpBankWan = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
+            E('option', { value: '' }, [ txt('🤖 Tự động (WAN không PassWall Ping thấp nhất)') ])
+        ]);
+        var quickPingSel = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12px; font-weight: 750; margin-top: 4px; padding: 3px 6px;' }, [
+            E('option', { value: '' }, [ txt('🤖 Tự động (Ping thấp nhất)') ])
+        ]);
+        function syncWanPickSelects(sel, wans, curVal) {
+            var list = Array.isArray(wans) ? wans : [];
+            var sig = list.map(function(w) { return String(w.iface || '') + ':' + String(w.rtt_ms || ''); }).join(',');
+            if (sel.dataset && sel.dataset.wsig === sig) {
+                if (document.activeElement !== sel && curVal !== undefined) sel.value = curVal || '';
+                return;
+            }
+            if (sel.dataset) sel.dataset.wsig = sig;
+            var keep = (curVal !== undefined) ? (curVal || '') : (sel.value || '');
+            clearEl(sel);
+            sel.appendChild(E('option', { value: '' }, [ txt('🤖 Tự động (Ping thấp không PassWall)') ]));
+            var seen = {};
+            list.forEach(function(w) {
+                if (!w.iface || seen[w.iface]) return;
+                seen[w.iface] = true;
+                var lbl = w.iface + ' (' + (w.dev || '') + (w.rtt_ms && w.rtt_ms !== '999' ? (' • ' + w.rtt_ms + 'ms') : '') + ')';
+                sel.appendChild(E('option', { value: w.iface }, [ txt(lbl) ]));
+            });
+            if (keep && !seen[keep]) sel.appendChild(E('option', { value: keep }, [ txt(keep) ]));
+            sel.value = keep || '';
+        }
+        function applyLowPingWan(ifaceName) {
+            var mode = (currentData && currentData.config) ? currentData.config.mode : 'balance';
+            inpGameWan.value = ifaceName || '';
+            inpBankWan.value = ifaceName || '';
+            quickPingSel.disabled = true;
+            callMwanSetConfig(
+                mode,
+                selWeightMode.value,
+                selAllowWg.value,
+                selIpv6.value,
+                selMss.value,
+                selAutoShift.value,
+                ifaceName || '',
+                ifaceName || '',
+                String(inpHoldSec.value || '20'),
+                inpGameHosts.value.trim(),
+                inpBankHosts.value.trim(),
+                buildWeightsStr()
+            ).then(function(res) {
+                quickPingSel.disabled = false;
+                if (notifyRpc(res, ifaceName ? ('Đã đặt ' + ifaceName + ' làm đường ưu tiên Ping thấp!') : 'Đã chuyển về Tự động chọn WAN Ping thấp nhất!')) {
+                    setTimeout(refreshStatus, 1200);
+                }
+            }).catch(function(e) {
+                quickPingSel.disabled = false;
+                ui.addNotification(null, E('p', {}, [ txt('Lỗi đổi WAN ưu tiên Ping: ' + (e && e.message || e)) ]), 'danger');
+            });
+        }
+        quickPingSel.addEventListener('change', function() { applyLowPingWan(quickPingSel.value); });
         var inpHoldSec = E('input', { type: 'number', min: '0', max: '300', class: 'cbi-input-text', style: 'width: 100%;', value: '20' });
         var inpGameHosts = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'VD: 192.168.2.50 192.168.2.51' });
         var inpBankHosts = E('input', { type: 'text', class: 'cbi-input-text', style: 'width: 100%;', placeholder: 'VD: 192.168.2.60 (Ghim cứng 1 IP)' });
@@ -914,7 +971,19 @@ return baseclass.extend({
                     usageEl || E('span', {}),
                     E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #e2e8f0;' }, [
                         E('span', { style: 'font-size: 11.5px; color: #64748b;' }, [ txt('Tỷ lệ chia luồng (' + sharePct + '%):') ]),
-                        wtCtrl
+                        E('div', { style: 'display: flex; align-items: center; gap: 6px; flex-wrap: wrap;' }, [
+                            (function() {
+                                var isLowPrio = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '') || (String(cfg.game_wan || '') === '' && String(st.game_wan_slot || '') === String(w.id || ''));
+                                var isPinnedThis = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '');
+                                return E('button', {
+                                    type: 'button',
+                                    class: 'btn',
+                                    style: 'padding: 2px 8px; font-size: 11px; border-radius: 999px; font-weight: 800; cursor: pointer; border: 1px solid ' + (isPinnedThis ? '#0f766e' : (isLowPrio ? '#14b8a6' : '#cbd5e1')) + '; background: ' + (isPinnedThis ? '#0f766e' : (isLowPrio ? '#f0fdfa' : '#f8fafc')) + '; color: ' + (isPinnedThis ? '#ffffff' : (isLowPrio ? '#0f766e' : '#475569')) + ';',
+                                    click: function() { applyLowPingWan(isPinnedThis ? '' : w.iface); }
+                                }, [ txt(isPinnedThis ? '⭐ Đang ghim Ping thấp (Bấm bỏ)' : (isLowPrio ? '⚡ Đang ưu tiên Ping thấp' : '🎯 Chọn làm Ping thấp')) ]);
+                            })(),
+                            wtCtrl
+                        ])
                     ])
                 ]));
             });
@@ -940,13 +1009,15 @@ return baseclass.extend({
             [
                 { k: 'Lưu lượng cổng WAN (Tải xuống)', v: fmtRateTxt(totRxMbps) + ' Mbps', c: '#0284c7' },
                 { k: 'Lưu lượng cổng WAN (Tải lên)', v: fmtRateTxt(totTxMbps) + ' Mbps', c: '#7c3aed' },
-                { k: 'WAN Ngân Hàng / Game', v: 'Slot #' + (st.bank_wan_slot || '-') + ' / #' + (st.game_wan_slot || '-'), c: '#0f766e' },
+                { k: 'Ưu tiên Ping Thấp (Game / Bank)', v: 'Slot #' + (st.game_wan_slot || '-') + (cfg.game_wan ? (' (' + cfg.game_wan + ')') : ' (Auto)'), c: '#0f766e', extra: quickPingSel },
                 { k: 'Offload (Cấu hình UCI)', v: (sys.flow_hw && sys.flow_sw) ? '🚀 HW + SW Bật' : (sys.flow_sw ? '⚡ SW Bật' : (sys.flow_hw ? '🚀 HW Bật' : '🛡️ Tắt (CPU)')), c: '#334155' }
             ].forEach(function(tile) {
-                summaryRow.appendChild(E('div', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 12px 14px;' }, [
+                var ch = [
                     E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #64748b;' }, [ txt(tile.k) ]),
                     E('div', { style: 'font-size: 17px; font-weight: 850; color: ' + tile.c + '; margin-top: 3px;' }, [ txt(tile.v) ])
-                ]));
+                ];
+                if (tile.extra) ch.push(tile.extra);
+                summaryRow.appendChild(E('div', { style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 12px; padding: 12px 14px;' }, ch));
             });
 
             var activeUplinks = Array.isArray(sys.wifi_uplinks) ? sys.wifi_uplinks : [];
@@ -981,6 +1052,9 @@ return baseclass.extend({
                 wifiDiscBtn.style.display = 'none';
             }
 
+            syncWanPickSelects(quickPingSel, wans, cfg.game_wan || '');
+            syncWanPickSelects(inpGameWan, wans, advHydrated ? undefined : (cfg.game_wan || ''));
+            syncWanPickSelects(inpBankWan, wans, advHydrated ? undefined : (cfg.bank_wan || ''));
             if (!advHydrated) {
                 advHydrated = true;
                 selWeightMode.value = cfg.weight_mode || 'auto';
