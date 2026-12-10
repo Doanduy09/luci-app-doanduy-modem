@@ -542,4 +542,37 @@ rc=0
 grep -qE '(\[ ! -e /sys/class/net/r1lan_tun \]|\[ -e /sys/class/net/r1lan_tun \])' "$auto_mesh" || rc=$?
 [ "$rc" -eq 1 ]
 
+# Case 12: _mesh_kick_stale_ap_clients prunes stale-subnet leases & deauths only out-of-subnet AP clients (skipping mesh_ap)
+sed -n '/^_mesh_kick_stale_ap_clients() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_kick.sh"
+. "$fixture/fn_kick.sh"
+cat > "$fixture/dhcp.leases" << 'EOF'
+1796886239 a0:bd:1d:d5:2e:e6 192.168.11.227 IPC 01:a0:bd:1d:d5:2e:e6
+1796886240 30:24:50:92:c7:2c 192.168.10.249 CAM2 01:30:24:50:92:c7:2c
+EOF
+: > "$fixture/kicked_stas"
+ubus() {
+  case "$1 $2" in
+    "list hostapd.*") printf 'hostapd.phy0-ap0\nhostapd.phy1-ap9\n' ;;
+    "call network.wireless") echo '{"radio1":{"interfaces":[{"section":"mesh_ap","ifname":"phy1-ap9"}]}}' ;;
+    "call hostapd.phy0-ap0")
+      if [ "$3" = "get_clients" ]; then
+        printf '{\n  "clients": {\n    "a0:bd:1d:d5:2e:e6": {"assoc": true},\n    "30:24:50:92:c7:2c": {"assoc": true}\n  }\n}\n'
+      elif [ "$3" = "del_client" ]; then
+        echo "$2|$4" >> "$fixture/kicked_stas"
+      fi
+      ;;
+    "call hostapd.phy1-ap9")
+      echo "$2|$3|$4" >> "$fixture/kicked_stas"
+      ;;
+  esac
+}
+jsonfilter() { echo "phy1-ap9"; }
+MESH_DHCP_LEASES="$fixture/dhcp.leases" _mesh_kick_stale_ap_clients "192.168.10.1"
+unset -f ubus jsonfilter
+! grep -q '192\.168\.11\.227' "$fixture/dhcp.leases"
+grep -q '192\.168\.10\.249' "$fixture/dhcp.leases"
+grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
+! grep -q '30:24:50:92:c7:2c' "$fixture/kicked_stas"
+! grep -q 'hostapd\.phy1-ap9' "$fixture/kicked_stas"
+
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, and Multi-WAN subnet sync."

@@ -3193,6 +3193,36 @@ flush_brlan_master_subnet() {
 	done
 }
 
+# Clean stale out-of-subnet DHCP leases and deauth zombie AP clients on LAN IP subnet transition
+_mesh_kick_stale_ap_clients() {
+	local _lan_ip="${1:-$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null | cut -d/ -f1)}"
+	case "$_lan_ip" in
+		[0-9]*.[0-9]*.[0-9]*.[0-9]*) ;;
+		*) return 0 ;;
+	esac
+	local _keep_pfx="${_lan_ip%.*}." _lf="${MESH_DHCP_LEASES:-/tmp/dhcp.leases}" _ap="" _mac="" _lip=""
+	local _mesh_ap_if="" _tmp_lf=""
+	if [ -s "$_lf" ]; then
+		_tmp_lf=$(mktemp "${_lf}.clean.XXXXXX" 2>/dev/null || true)
+		if [ -n "$_tmp_lf" ]; then
+			awk -v p="$_keep_pfx" 'substr($3,1,length(p))==p' "$_lf" > "$_tmp_lf" 2>/dev/null && mv -f "$_tmp_lf" "$_lf" 2>/dev/null || rm -f "$_tmp_lf" 2>/dev/null
+		fi
+	fi
+	command -v ubus >/dev/null 2>&1 || return 0
+	_mesh_ap_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e '@.*.interfaces[@.section="mesh_ap"].ifname' 2>/dev/null | head -n 1 || true)
+	for _ap in $(ubus list 'hostapd.*' 2>/dev/null); do
+		[ -n "$_mesh_ap_if" ] && [ "$_ap" = "hostapd.${_mesh_ap_if}" ] && continue
+		for _mac in $(ubus call "$_ap" get_clients 2>/dev/null | grep -oE '"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}"' | tr -d '"' | tr 'A-Z' 'a-z' | sort -u); do
+			_lip=""
+			[ -s "$_lf" ] && _lip=$(awk -v m="$_mac" 'tolower($2)==m {print $3; exit}' "$_lf" 2>/dev/null)
+			case "$_lip" in
+				"${_keep_pfx}"*) continue ;;
+			esac
+			ubus call "$_ap" del_client "{\"addr\":\"$_mac\",\"reason\":5,\"deauth\":true,\"ban_time\":1000}" >/dev/null 2>&1 || true
+		done
+	done
+}
+
 _mesh_sta_is_associated() {
 	local _want_bssid="$1" _want_ssid="$2" _wif="" _b="" _lnk="" _cs="" _ci=""
 	if command -v ubus >/dev/null 2>&1; then
@@ -3247,7 +3277,11 @@ _spawn_delayed_node_net_worker() {
 			_is_role_epoch_current "$_w_ep" || return 1
 			flush_brlan_master_subnet
 			if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then
-				dnsmasq_ctl_locked restart || true
+				dnsmasq_ctl_locked stop || true
+				_mesh_kick_stale_ap_clients || true
+				dnsmasq_ctl_locked start || true
+			else
+				_mesh_kick_stale_ap_clients || true
 			fi
 			/etc/init.d/dropbear restart >/dev/null 2>&1 || true
 			return 0
@@ -6178,11 +6212,15 @@ EOF_WFW
 		fi
 		flush_brlan_master_subnet
 		if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then
-			if ! dnsmasq_ctl_locked restart; then
+			dnsmasq_ctl_locked stop || true
+			_mesh_kick_stale_ap_clients "$sub_lan_ip" || true
+			if ! dnsmasq_ctl_locked start; then
 				log_mesh "⚠️ Lỗi khởi động lại dnsmasq khi bật Wired Node — khôi phục trạng thái WAN trước đó!"
 				_wn_rollback_all
 				return 1
 			fi
+		else
+			_mesh_kick_stale_ap_clients "$sub_lan_ip" || true
 		fi
 		[ -x /etc/init.d/dropbear ] && /etc/init.d/dropbear restart >/dev/null 2>&1 || true
 		log_mesh "Thiết lập ROUTER PHỤ MESH DÂY ($wan_dev -> Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, GW $target_gw)."
@@ -6943,7 +6981,9 @@ restore_default_standalone() {
 		if [ "$_odhcpd_need" = "1" ] && [ -x /etc/init.d/odhcpd ]; then
 			/etc/init.d/odhcpd restart >/dev/null 2>&1 || _odhcpd_ok=0
 		fi
-		dnsmasq_ctl_locked restart || _dm_ok=0
+		dnsmasq_ctl_locked stop || true
+		_mesh_kick_stale_ap_clients "$target_ip_only" || true
+		dnsmasq_ctl_locked start || _dm_ok=0
 		if [ "$_dhcp_pend" = "1" ]; then
 			if [ "$dhcp_commit_ok" = "1" ] && [ "$_dm_ok" = "1" ] && [ "$_odhcpd_ok" = "1" ]; then
 				_clear_dhcp_restore_markers
@@ -6959,7 +6999,9 @@ restore_default_standalone() {
 		if [ "$_odhcpd_need" = "1" ] && [ -x /etc/init.d/odhcpd ]; then
 			/etc/init.d/odhcpd restart >/dev/null 2>&1 || _odhcpd_ok=0
 		fi
-		dnsmasq_ctl_locked restart || _dm_ok=0
+		dnsmasq_ctl_locked stop || true
+		_mesh_kick_stale_ap_clients "$target_ip_only" || true
+		dnsmasq_ctl_locked start || _dm_ok=0
 		if [ "$dhcp_commit_ok" = "1" ] && [ "$_dm_ok" = "1" ] && [ "$_odhcpd_ok" = "1" ]; then
 			_clear_dhcp_restore_markers
 		else
