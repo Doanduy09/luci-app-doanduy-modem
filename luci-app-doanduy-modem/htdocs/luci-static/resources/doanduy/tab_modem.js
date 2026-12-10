@@ -10,6 +10,7 @@ var callSendAT          = rpc.declare({ object: 'luci.sms-status', method: 'send
 var callSetPort         = rpc.declare({ object: 'luci.sms-status', method: 'setCustomAtPort', params: ['port'] });
 var callSetBandLock     = rpc.declare({ object: 'luci.sms-status', method: 'setBandLock', params: ['mode'] });
 var callGetCellInfo     = rpc.declare({ object: 'luci.sms-status', method: 'getCellInfo', expect: { } });
+var callGetNeighbours   = rpc.declare({ object: 'luci.sms-status', method: 'getNeighbours', expect: { } });
 var callSetCellLock     = rpc.declare({ object: 'luci.sms-status', method: 'setCellLock', params: ['action'], expect: { } });
 var callGetBandState    = rpc.declare({ object: 'luci.sms-status', method: 'getBandState', expect: { } });
 var callSetCustomBands  = rpc.declare({ object: 'luci.sms-status', method: 'setCustomBands', params: ['rat', 'lte_bands', 'nr_bands'], expect: { } });
@@ -483,12 +484,70 @@ return baseclass.extend({
 
         // 5.2. Live Serving Cell Telemetry Card + Pure-SVG RF Sparkline & Thermal Guard
         var cellGridBox = E('div', {});
+        var neighbourBox = E('div', { style: 'margin-top: 8px;' });
         var cellActionBox = E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px;' });
         var cellReqGen = 0;
+        var aimActive = false, aimSessionId = 0, aimTimer = null, aimInFlight = false, aimCount = 0;
+        var aimCellKey = '', aimRsrpHist = [], aimSinrHist = [];
+        var aimPeakRsrp = null, aimPeakSinr = null, aimPeakTs = 0;
+        var lastCellData = null;
+
+        function calcMedian(arr) {
+            if (!arr || !arr.length) return null;
+            var sorted = arr.slice().sort(function(a, b) { return a - b; });
+            return sorted[Math.floor(sorted.length / 2)];
+        }
+
+        function stopAiming() {
+            aimActive = false;
+            aimSessionId++;
+            aimInFlight = false;
+            if (aimTimer) { clearInterval(aimTimer); aimTimer = null; }
+        }
+
+        document.addEventListener('visibilitychange', function() {
+            if (document.hidden && aimActive) {
+                stopAiming();
+                if (lastCellData) renderCellGrid(lastCellData);
+            }
+        });
+
+        function updateAimingStats(ci) {
+            if (!ci || ci.success === false) return;
+            var cellKey = [ci.lte_cellid || '', ci.lte_band || '', ci.nr_band || '', ci.nr_arfcn || ''].join('|');
+            if (cellKey !== aimCellKey) {
+                aimCellKey = cellKey;
+                aimRsrpHist = [];
+                aimSinrHist = [];
+                aimPeakRsrp = null;
+                aimPeakSinr = null;
+                aimPeakTs = 0;
+            }
+            var rVal = parseFloat((ci.nr_rsrp && ci.nr_rsrp !== '--') ? ci.nr_rsrp : ci.lte_rsrp);
+            var sVal = parseFloat((ci.nr_sinr && ci.nr_sinr !== '--') ? ci.nr_sinr : ci.lte_sinr);
+            var nowMs = Date.now();
+            if (aimPeakTs && (nowMs - aimPeakTs) > 15000) {
+                if (aimPeakRsrp !== null) aimPeakRsrp = Math.round((aimPeakRsrp - 1) * 10) / 10;
+                if (aimPeakSinr !== null) aimPeakSinr = Math.round((aimPeakSinr - 0.5) * 10) / 10;
+                aimPeakTs = nowMs;
+            }
+            if (isFinite(rVal)) {
+                aimRsrpHist.push(rVal);
+                if (aimRsrpHist.length > 3) aimRsrpHist.shift();
+                if (aimPeakRsrp === null || rVal >= aimPeakRsrp) { aimPeakRsrp = rVal; aimPeakTs = nowMs; }
+            }
+            if (isFinite(sVal)) {
+                aimSinrHist.push(sVal);
+                if (aimSinrHist.length > 3) aimSinrHist.shift();
+                if (aimPeakSinr === null || sVal >= aimPeakSinr) { aimPeakSinr = sVal; aimPeakTs = nowMs; }
+            }
+        }
 
         function fetchCellSafe() {
             var myGen = ++cellReqGen;
             return callGetCellInfo().then(function(ci) {
+                lastCellData = ci;
+                if (aimActive) updateAimingStats(ci);
                 if (myGen === cellReqGen) renderCellGrid(ci);
                 return ci;
             });
@@ -556,9 +615,98 @@ return baseclass.extend({
             }
         }, '🔄 Làm Mới Cell');
 
+        var aimBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7; cursor: pointer;',
+            click: function() {
+                if (aimActive) {
+                    stopAiming();
+                    if (lastCellData) renderCellGrid(lastCellData);
+                    return;
+                }
+                aimActive = true;
+                aimCount = 0;
+                aimRsrpHist = [];
+                aimSinrHist = [];
+                aimPeakRsrp = null;
+                aimPeakSinr = null;
+                aimPeakTs = Date.now();
+                var mySid = ++aimSessionId;
+                var runTick = function() {
+                    if (!aimActive || mySid !== aimSessionId || !document.body.contains(cellGridBox) || document.hidden) {
+                        stopAiming();
+                        return;
+                    }
+                    if (aimInFlight) return;
+                    if (aimCount >= 20) {
+                        stopAiming();
+                        if (lastCellData) renderCellGrid(lastCellData);
+                        return;
+                    }
+                    aimInFlight = true;
+                    aimCount++;
+                    callGetCellInfo().then(function(ci) {
+                        aimInFlight = false;
+                        if (!aimActive || mySid !== aimSessionId) return;
+                        lastCellData = ci;
+                        updateAimingStats(ci);
+                        if (aimCount >= 20) stopAiming();
+                        renderCellGrid(ci);
+                    }).catch(function() {
+                        aimInFlight = false;
+                    });
+                };
+                runTick();
+                aimTimer = setInterval(runTick, 3000);
+            }
+        }, '📡 Canh Sóng 5G (60s)');
+
+        var scanNbrBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #eff6ff; color: #1e40af; border: 1px solid #93c5fd; cursor: pointer;',
+            click: function() {
+                if (aimActive) {
+                    stopAiming();
+                    if (lastCellData) renderCellGrid(lastCellData);
+                }
+                scanNbrBtn.disabled = true;
+                scanNbrBtn.textContent = '⏳ Đang quét trạm...';
+                callGetNeighbours().then(function(r) {
+                    scanNbrBtn.disabled = false;
+                    scanNbrBtn.textContent = '🔍 Quét Trạm Lân Cận';
+                    neighbourBox.innerHTML = '';
+                    if (!r || !r.success) {
+                        neighbourBox.appendChild(E('div', { style: 'padding: 8px 10px; border-radius: 6px; background: #fff7ed; border: 1px solid #fdba74; font-size: 11.5px; color: #9a3412;' }, [(r && r.message) || 'Không quét được trạm lân cận!']));
+                        return;
+                    }
+                    var list = Array.isArray(r.cells) ? r.cells : [];
+                    if (!list.length) {
+                        neighbourBox.appendChild(E('div', { style: 'padding: 8px 10px; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 11.5px; color: #475569;' }, ['Chưa ghi nhận trạm hàng xóm nào quanh vị trí này.']));
+                        return;
+                    }
+                    var lines = list.slice(0, 8).map(function(c) {
+                        return (c.rat || 'LTE') + ' (' + (c.scope || '-') + ') • PCI ' + (c.pci || '--') + ' • Kênh ' + (c.earfcn || '--') + ' • RSRP ' + (c.rsrp || '--') + ' dBm | RSRQ ' + (c.rsrq || '--');
+                    }).join('\n');
+                    neighbourBox.appendChild(E('div', { style: 'padding: 8px 12px; border-radius: 8px; background: #f8fafc; border: 1px solid #cbd5e1; font-size: 11.5px; font-family: monospace; white-space: pre-line; color: #0f172a;' }, [
+                        '📡 Trạm lân cận (' + list.length + '):\n' + lines
+                    ]));
+                }).catch(function(err) {
+                    scanNbrBtn.disabled = false;
+                    scanNbrBtn.textContent = '🔍 Quét Trạm Lân Cận';
+                    ui.addNotification(null, E('p', ['❌ Lỗi quét trạm lân cận: ' + err]), 'error');
+                });
+            }
+        }, '🔍 Quét Trạm Lân Cận');
+
         function renderCellActions(ci) {
             cellActionBox.innerHTML = '';
+            aimBtn.textContent = aimActive ? ('⏹ Dừng Canh Sóng (' + aimCount + '/20)') : '📡 Canh Sóng 5G (60s)';
+            aimBtn.style.background = aimActive ? '#fef2f2' : '#ecfdf5';
+            aimBtn.style.color = aimActive ? '#b91c1c' : '#065f46';
+            aimBtn.style.borderColor = aimActive ? '#fca5a5' : '#6ee7b7';
             cellActionBox.appendChild(refreshCellBtn);
+            cellActionBox.appendChild(aimBtn);
+            cellActionBox.appendChild(scanNbrBtn);
             if (ci && ci.supports_cell_lock === true) {
                 cellActionBox.appendChild(E('button', {
                     class: 'btn cbi-button cbi-button-action',
@@ -659,6 +807,15 @@ return baseclass.extend({
             } else if (rfAnchorA) {
                 abCmpTxt = 'Đã lưu Mốc A (' + rfAnchorA.band + ': RSRP ' + rfAnchorA.rsrp + ' dBm, SINR ' + rfAnchorA.sinr + ' dB) — Hãy xoay ăng-ten và bấm "Lưu Mốc B"!';
             }
+            if (aimActive || aimRsrpHist.length > 0) {
+                var medR = calcMedian(aimRsrpHist);
+                var medS = calcMedian(aimSinrHist);
+                cellGridBox.appendChild(E('div', { style: 'margin-top: 8px; padding: 8px 12px; border-radius: 8px; background: #ecfdf5; border: 1px solid #6ee7b7; font-size: 11.5px; color: #065f46; font-weight: 700;' }, [
+                    (aimActive ? ('📡 Canh Sóng (' + aimCount + '/20 • 3s/lượt): ') : '📡 Kết quả Canh Sóng: ') +
+                    'Trung vị 3 mẫu: RSRP ' + (medR !== null ? medR : '--') + ' dBm | SINR ' + (medS !== null ? medS : '--') + ' dB' +
+                    '  •  Đỉnh (15s): RSRP ' + (aimPeakRsrp !== null ? aimPeakRsrp : '--') + ' dBm | SINR ' + (aimPeakSinr !== null ? aimPeakSinr : '--') + ' dB'
+                ]));
+            }
             cellGridBox.appendChild(E('div', { style: 'margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 11.5px;' }, [
                 E('span', { style: 'color: #334155; font-weight: 700;' }, '📍 So sánh Ăng-ten A/B: ' + abCmpTxt),
                 E('span', { style: 'display: inline-flex; gap: 6px;' }, [
@@ -666,6 +823,7 @@ return baseclass.extend({
                     E('button', { class: 'btn', style: 'padding: 3px 9px; font-size: 11px; font-weight: 700;', click: function() { rfAnchorB = curSnap; renderCellGrid(ci); } }, '📌 Lưu Mốc B')
                 ])
             ]));
+            if (neighbourBox.childNodes.length > 0) cellGridBox.appendChild(neighbourBox);
             renderCellActions(ci);
         }
         renderCellGrid(cellRes);

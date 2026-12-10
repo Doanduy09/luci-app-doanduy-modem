@@ -660,6 +660,10 @@ local function handle_pw_action(req)
 	if not passwall_vless then
 		return { success = false, message = "Thiếu module passwall_vless!" }
 	end
+	local act = trim(type(req) == "table" and req.action or ""):lower()
+	if act == "ping_nodes" then
+		return passwall_vless.action(req or {}, pw_ctx())
+	end
 	return with_rpcd_lock(function()
 		return passwall_vless.action(req or {}, pw_ctx())
 	end)
@@ -1006,26 +1010,148 @@ local function handle_status()
 	return resp
 end
 
+local function is_secret_log_line(line)
+	if type(line) ~= "string" then return true end
+	local low = line:lower()
+	return low:find("vless://", 1, true) or low:find("vmess://", 1, true)
+		or low:find("trojan://", 1, true) or low:find("hy2://", 1, true)
+		or low:find("tuic://", 1, true) or low:find("ss://", 1, true)
+		or low:find("password=", 1, true) or low:find("token=", 1, true)
+		or low:find("private_key", 1, true) or low:find("sub_url", 1, true)
+end
+
+local function df_used_pct(path)
+	local ok, out = exec_argv("df", { "-P", path })
+	if not ok or not out then return nil end
+	for line in tostring(out):gmatch("[^\r\n]+") do
+		local pct = line:match("(%d+)%%%s+" .. path:gsub("%-", "%%-") .. "%s*$")
+		if pct then return tonumber(pct) end
+	end
+	return nil
+end
+
+local function collect_sys_health(st)
+	local clock_now = os.time() or 0
+	local clock_ok = (clock_now >= 1704067200)
+	local ovl_pct = df_used_pct("/overlay")
+	local tmp_pct = df_used_pct("/tmp")
+	local ct_cur = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_count") or ""))
+	local ct_max = tonumber(trim(read_file("/proc/sys/net/netfilter/nf_conntrack_max") or ""))
+	local ct_pct = (ct_cur and ct_max and ct_max > 0) and math.floor((ct_cur * 100) / ct_max) or nil
+
+	local modem_ok, modem_txt = "unknown", "Chưa phát hiện meta modem"
+	local it = nixio_fs.dir("/tmp")
+	if it then
+		for fn in it do
+			if fn:match("^duydoan5g_modem_meta") then
+				local meta = read_file("/tmp/" .. fn) or ""
+				local mv = meta:match("META_VENDOR='([^']+)'") or ""
+				local mm = meta:match("META_MODE='([^']+)'") or ""
+				if mv ~= "" then
+					modem_ok = "ok"
+					modem_txt = mv .. (mm ~= "" and (" (" .. mm .. ")") or "")
+					break
+				end
+			end
+		end
+	end
+
+	local mwan_ok, mwan_txt = "off", "Đang tắt"
+	if uci_get("doanduy_mwan.main.enabled") == "1" then
+		if type(st) == "table" and st.running == true then
+			mwan_ok = (st.policy_ok == false) and "warn" or "ok"
+			mwan_txt = string.format("%s • %d/%d WAN UP", tostring(st.agg_state or "running"), tonumber(st.up_wans) or 0, tonumber(st.bal_wans) or 0)
+		else
+			mwan_ok = "warn"
+			mwan_txt = "Đã bật nhưng daemon chưa chạy"
+		end
+	end
+
+	local mesh_ok, mesh_txt = "off", "Chưa kích hoạt"
+	local mst = read_json_file("/tmp/auto_mesh_status.json")
+	if type(mst) == "table" and mst.enabled == true then
+		mesh_ok = "ok"
+		mesh_txt = tostring(mst.role or "node") .. " • " .. tostring(mst.authorized_peer_count or mst.peer_count or 0) .. " peers"
+	end
+
+	local proxy_ok, proxy_txt = "off", "Đang tắt"
+	if passwall_vless then
+		local pst = passwall_vless.status(pw_ctx())
+		if type(pst) == "table" and pst.installed then
+			if pst.enabled then
+				proxy_ok = pst.running and "ok" or "warn"
+				proxy_txt = tostring(pst.engine or "proxy") .. (pst.running and " đang chạy" or " chờ chạy")
+			else
+				proxy_txt = tostring(pst.engine or "proxy") .. " (tắt)"
+			end
+		else
+			proxy_txt = "Không cài trong ROM"
+		end
+	end
+
+	return {
+		clock_ok = clock_ok,
+		epoch = clock_now,
+		overlay_pct = ovl_pct,
+		overlay_state = ovl_pct == nil and "unknown" or (ovl_pct >= 85 and "warn" or "ok"),
+		tmp_pct = tmp_pct,
+		tmp_state = tmp_pct == nil and "unknown" or (tmp_pct >= 85 and "warn" or "ok"),
+		conntrack_count = ct_cur,
+		conntrack_max = ct_max,
+		conntrack_pct = ct_pct,
+		conntrack_state = ct_pct == nil and "unknown" or (ct_pct >= 80 and "warn" or "ok"),
+		pillars = {
+			modem = { state = modem_ok, detail = modem_txt },
+			mwan = { state = mwan_ok, detail = mwan_txt },
+			mesh = { state = mesh_ok, detail = mesh_txt },
+			proxy = { state = proxy_ok, detail = proxy_txt }
+		}
+	}
+end
+
 local function handle_diag_bundle()
 	local st = read_json_file(STATUS_FILE)
-	if type(st) ~= "table" then
-		st = {}
-	elseif type(st.wans) == "table" and #st.wans == 0 then
-		st.wans = EMPTY_ARR
+	if type(st) ~= "table" then st = {} end
+	local safe_wans = {}
+	if type(st.wans) == "table" then
+		for _, w in ipairs(st.wans) do
+			safe_wans[#safe_wans + 1] = {
+				iface = w.iface, dev = w.dev, wan_kind = w.wan_kind,
+				state = w.state, role = w.role, rtt_ms = w.rtt_ms,
+				cap_mbps = w.cap_mbps, eff_weight = w.eff_weight
+			}
+		end
 	end
+	if #safe_wans == 0 then safe_wans = EMPTY_ARR end
+	local safe_st = {
+		running = (st.running == true),
+		mode = st.mode,
+		agg_state = st.agg_state,
+		up_wans = st.up_wans,
+		bal_wans = st.bal_wans,
+		policy_ok = st.policy_ok,
+		ipv6_ok = st.ipv6_ok,
+		weight_mode = st.weight_mode,
+		wans = safe_wans
+	}
 	local _, rules_out = exec_argv("ip", { "-4", "rule", "show" })
 	local _, acc_out = exec_argv("/usr/bin/doanduy_access", { "list" })
 	local acc_tbl = (trim(acc_out) ~= "") and cjson.decode(acc_out) or nil
 	local logs = {}
 	local lf = io.open(LOG_FILE, "r")
 	if lf then
+		local sz = lf:seek("end") or 0
+		if sz > 8192 then lf:seek("set", sz - 8192) else lf:seek("set", 0) end
 		local all = {}
-		for line in lf:lines() do all[#all + 1] = line end
+		for line in lf:lines() do
+			if not is_secret_log_line(line) then all[#all + 1] = line end
+		end
 		lf:close()
 		local s_idx = math.max(1, #all - 49)
 		for i = s_idx, #all do logs[#logs + 1] = all[i] end
 	end
 	if #logs == 0 then logs = EMPTY_ARR end
+	local health = collect_sys_health(st)
 	local bundle = {
 		version = VERSION,
 		generated_utc = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -1039,14 +1165,16 @@ local function handle_diag_bundle()
 			flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw")),
 			wed_enable = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
 		},
+		health = health,
 		link_warnings = collect_link_warnings(),
-		status = st,
+		status = safe_st,
 		access_summary = (type(acc_tbl) == "table" and acc_tbl.nft_active ~= nil) and { nft_active = acc_tbl.nft_active, count = type(acc_tbl.devices) == "table" and #acc_tbl.devices or 0 } or {},
 		ip_rules_v4 = trim(rules_out or ""),
 		logs = logs
 	}
 	return {
 		success = true,
+		health = health,
 		bundle_text = encode_json(bundle)
 	}
 end

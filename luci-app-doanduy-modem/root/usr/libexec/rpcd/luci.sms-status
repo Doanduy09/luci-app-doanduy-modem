@@ -1886,7 +1886,7 @@ do_send_sms() {
 
 case "$1" in
     list)
-        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"}}'
+        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"getNeighbours":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"}}'
         ;;
     call)
         input=""
@@ -3348,8 +3348,8 @@ case "$1" in
 
                     lte_sinr=$(printf '%s\n' "$gstatus" | grep -i "SINR (dB):" | grep -vi "NR5G" | head -n 1 | sed 's/.*SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
-                    nr_band=$(printf '%s\n' "$gstatus" | grep -i "SCC1 NR5G band:" | sed 's/.*SCC1 NR5G band:[[:space:]]*//' | awk '{print $1}' | tr -d 'n\r\n ')
-                    [ -z "$nr_band" ] && nr_band=$(printf '%s\n' "$nrinfo" | grep -i "NR5G band:" | sed 's/.*NR5G band:[[:space:]]*//' | awk '{print $1}' | tr -d 'n\r\n ')
+                    nr_band=$(printf '%s\n' "$gstatus" | grep -i "SCC1 NR5G band:" | sed 's/.*SCC1 NR5G band:[[:space:]]*//' | awk '{print $1}' | grep -oiE '^[Nn]?[1-9][0-9]*$' | sed 's/^[Nn]//' | head -n 1)
+                    [ -z "$nr_band" ] && nr_band=$(printf '%s\n' "$nrinfo" | grep -i "NR5G band:" | sed 's/.*NR5G band:[[:space:]]*//' | awk '{print $1}' | grep -oiE '^[Nn]?[1-9][0-9]*$' | sed 's/^[Nn]//' | head -n 1)
 
                     nr_pci=$(printf '%s\n' "$nrinfo" | grep -i "NR5G PCI:" | sed 's/.*NR5G PCI:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
                     if [ -z "$nr_pci" ]; then
@@ -3360,12 +3360,25 @@ case "$1" in
                         esac
                     fi
 
-                    nr_arfcn=$(printf '%s\n' "$gstatus" | grep -i "SCC1 NR5G Rx chan:" | sed 's/.*SCC1 NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
-                    [ -z "$nr_arfcn" ] && nr_arfcn=$(printf '%s\n' "$nrinfo" | grep -i "NR5G Rx chan:" | sed 's/.*NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    nr_arfcn=$(printf '%s\n' "$gstatus" | grep -i "SCC1 NR5G Rx chan:" | sed 's/.*SCC1 NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | grep -oE '^[0-9]+$' | head -n 1)
+                    [ -z "$nr_arfcn" ] && nr_arfcn=$(printf '%s\n' "$nrinfo" | grep -i "NR5G Rx chan:" | sed 's/.*NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | grep -oE '^[0-9]+$' | head -n 1)
+                    [ -z "$nr_arfcn" ] && nr_arfcn=$(printf '%s\n' "$gstatus" | grep -i "NR5G Rx chan:" | sed 's/.*NR5G Rx chan:[[:space:]]*//' | awk '{print $1}' | grep -oE '^[0-9]+$' | head -n 1)
 
                     nr_rsrp=$(printf '%s\n' "$gstatus" | grep -i "NR5G RSRP" | sed 's/.*NR5G RSRP (dBm):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
 
                     nr_sinr=$(printf '%s\n' "$gstatus" | grep -i "NR5G SINR" | sed 's/.*NR5G SINR (dB):[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                    if [ -z "$nr_band" ] && printf '%s\n' "$gstatus" | grep -qiE 'System mode:[[:space:]]*(ENDC|NR5G)' && printf '%s' "$nr_rsrp" | grep -qE '^-[0-9]+' && [ -n "$nr_arfcn" ] && [ "$nr_arfcn" -gt 0 ] 2>/dev/null; then
+                        if [ "$nr_arfcn" -ge 499200 ] && [ "$nr_arfcn" -le 537999 ]; then nr_band="41"
+                        elif [ "$nr_arfcn" -ge 620000 ] && [ "$nr_arfcn" -le 653333 ]; then nr_band="78"
+                        elif [ "$nr_arfcn" -ge 653334 ] && [ "$nr_arfcn" -le 693333 ]; then nr_band="77"
+                        elif [ "$nr_arfcn" -ge 693334 ] && [ "$nr_arfcn" -le 733333 ]; then nr_band="79"
+                        elif [ "$nr_arfcn" -ge 422000 ] && [ "$nr_arfcn" -le 434000 ]; then nr_band="1"
+                        elif [ "$nr_arfcn" -ge 361000 ] && [ "$nr_arfcn" -le 376000 ]; then nr_band="3"
+                        elif [ "$nr_arfcn" -ge 460000 ] && [ "$nr_arfcn" -le 480000 ]; then nr_band="40"
+                        elif [ "$nr_arfcn" -ge 185000 ] && [ "$nr_arfcn" -le 192000 ]; then nr_band="8"
+                        elif [ "$nr_arfcn" -ge 151600 ] && [ "$nr_arfcn" -le 160600 ]; then nr_band="28"
+                        fi
+                    fi
                     modem_temp=$(printf '%s\n' "$gstatus" | sed -n 's/.*Temperature:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
                 elif is_fibocom_modem "$port"; then
                     # Fibocom FM350-GL Parser (AT+GTCCINFO? + AT+GTCAINFO? fallback + AT+CESQ)
@@ -3489,6 +3502,94 @@ EOF
                     "$(json_esc "${nr_band:---}")" "$(json_esc "${nr_pci:---}")" "$(json_esc "${nr_arfcn:---}")" "$(json_esc "${nr_rsrp:---}")" "$(json_esc "${nr_sinr:---}")" \
                     "$(json_esc "${modem_temp:-}")" "$thermal_state" "$rf_hist_json" \
                     "$is_locked" "$(json_esc "$locked_details")" "$supports_cell_lock" "$(json_esc "$carrier_name")"
+                ;;
+            getNeighbours)
+                port=$(get_active_modem_port)
+                if [ ! -c "$port" ]; then
+                    echo '{"success":false,"code":"no_at_port","cells":[],"message":"Không tìm thấy cổng AT Modem!"}'
+                    exit 0
+                fi
+                cells_json="[]"
+                _old_mlt="${MODEM_LOCK_TRIES:-}"
+                export MODEM_LOCK_TRIES=5
+                if is_sierra_modem; then
+                    nb_raw=$(send_at_direct "$port" "AT!LTEINFO?" 2>/dev/null)
+                    _nb_rc=$?
+                    if [ "$_nb_rc" -eq 75 ]; then
+                        if [ -n "$_old_mlt" ]; then export MODEM_LOCK_TRIES="$_old_mlt"; else unset MODEM_LOCK_TRIES; fi
+                        echo '{"success":false,"code":"at_busy","cells":[],"message":"Cổng AT đang bận (Dialer/Watchdog), vui lòng thử lại sau 2 giây!"}'
+                        exit 0
+                    fi
+                    cells_json=$(printf '%s\n' "$nb_raw" | tr -d '\r' | awk '
+                        BEGIN { sec=""; n=0; printf "[" }
+                        /^[[:space:]]*IntraFreq:/ { sec="intra"; next }
+                        /^[[:space:]]*InterFreq:/ { sec="inter"; next }
+                        /^[[:space:]]*(CA SCell|WCDMA|GSM|Serving):/ { sec=""; next }
+                        sec=="intra" && $1 ~ /^[0-9]+$/ && NF >= 4 {
+                            if (n > 0) printf ",";
+                            printf "{\"rat\":\"LTE\",\"scope\":\"Intra\",\"earfcn\":\"--\",\"pci\":\"%s\",\"rsrq\":\"%s\",\"rsrp\":\"%s\"}", $1, $2, $3;
+                            n++
+                        }
+                        sec=="inter" && $1 ~ /^[0-9]+$/ && NF >= 7 {
+                            if (n > 0) printf ",";
+                            printf "{\"rat\":\"LTE\",\"scope\":\"Inter\",\"earfcn\":\"%s\",\"pci\":\"%s\",\"rsrq\":\"%s\",\"rsrp\":\"%s\"}", $1, $5, $6, $7;
+                            n++
+                        }
+                        END { printf "]" }
+                    ')
+                elif is_fibocom_modem "$port"; then
+                    nb_raw=$(send_at_direct "$port" "AT+GTCCINFO?" 2>/dev/null)
+                    _nb_rc=$?
+                    if [ "$_nb_rc" -eq 75 ]; then
+                        if [ -n "$_old_mlt" ]; then export MODEM_LOCK_TRIES="$_old_mlt"; else unset MODEM_LOCK_TRIES; fi
+                        echo '{"success":false,"code":"at_busy","cells":[],"message":"Cổng AT đang bận (Dialer/Watchdog), vui lòng thử lại sau 2 giây!"}'
+                        exit 0
+                    fi
+                    cells_json=$(printf '%s\n' "$nb_raw" | tr -d '\r' | awk -F',' '
+                        BEGIN { n=0; printf "[" }
+                        { sub(/^[[:space:]]*(\+GTCCINFO:[[:space:]]*)?/, "") }
+                        /^0,(4|9),/ && NF >= 8 {
+                            rat = ($2 == "9") ? "5G NR" : "LTE";
+                            ear = $7; gsub(/[^0-9]/, "", ear);
+                            pci = $8; gsub(/[^0-9]/, "", pci);
+                            rsrp = (NF >= 13) ? $13 : ""; gsub(/[^0-9-]/, "", rsrp);
+                            if (pci != "") {
+                                if (n > 0) printf ",";
+                                printf "{\"rat\":\"%s\",\"scope\":\"Neighbor\",\"earfcn\":\"%s\",\"pci\":\"%s\",\"rsrq\":\"--\",\"rsrp\":\"%s\"}", rat, (ear!=""?ear:"--"), pci, (rsrp!=""?rsrp:"--");
+                                n++;
+                            }
+                        }
+                        END { printf "]" }
+                    ')
+                else
+                    nb_raw=$(send_at_direct "$port" 'AT+QENG="neighbourcell"' 2>/dev/null)
+                    _nb_rc=$?
+                    if [ "$_nb_rc" -eq 75 ]; then
+                        if [ -n "$_old_mlt" ]; then export MODEM_LOCK_TRIES="$_old_mlt"; else unset MODEM_LOCK_TRIES; fi
+                        echo '{"success":false,"code":"at_busy","cells":[],"message":"Cổng AT đang bận (Dialer/Watchdog), vui lòng thử lại sau 2 giây!"}'
+                        exit 0
+                    fi
+                    cells_json=$(printf '%s\n' "$nb_raw" | tr -d '\r' | awk -F',' '
+                        BEGIN { n=0; printf "[" }
+                        /^\+QENG:[[:space:]]*"neighbourcell/ && NF >= 6 {
+                            scope = ($1 ~ /inter/) ? "Inter" : "Intra";
+                            rat = $2; gsub(/[^A-Za-z0-9-]/, "", rat);
+                            ear = $3; gsub(/[^0-9]/, "", ear);
+                            pci = $4; gsub(/[^0-9]/, "", pci);
+                            rsrq = $5; gsub(/[^0-9.-]/, "", rsrq);
+                            rsrp = $6; gsub(/[^0-9.-]/, "", rsrp);
+                            if (pci != "") {
+                                if (n > 0) printf ",";
+                                printf "{\"rat\":\"%s\",\"scope\":\"%s\",\"earfcn\":\"%s\",\"pci\":\"%s\",\"rsrq\":\"%s\",\"rsrp\":\"%s\"}", (rat!=""?rat:"LTE"), scope, (ear!=""?ear:"--"), pci, (rsrq!=""?rsrq:"--"), (rsrp!=""?rsrp:"--");
+                                n++;
+                            }
+                        }
+                        END { printf "]" }
+                    ')
+                fi
+                if [ -n "$_old_mlt" ]; then export MODEM_LOCK_TRIES="$_old_mlt"; else unset MODEM_LOCK_TRIES; fi
+                [ -z "$cells_json" ] && cells_json="[]"
+                printf '{"success":true,"cells":%s}\n' "$cells_json"
                 ;;
             setCellLock)
                 if ! acquire_sms_renew_shared_lock; then

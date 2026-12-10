@@ -8,6 +8,11 @@ local PW_SYNC_BIN = os.getenv("DOANDUY_PW_SYNC_BIN") or "/usr/lib/doanduy_passwa
 local PW_INIT_BIN = os.getenv("DOANDUY_PW_INIT_BIN") or "/etc/init.d/passwall2"
 local PW_NODE_ID = "dd_vless_auto"
 local MAX_BATCH_NODES = 64
+local CLOCK_MIN_EPOCH = 1704067200
+
+local function is_clock_valid()
+	return (os.time() or 0) >= CLOCK_MIN_EPOCH
+end
 
 local function trim(s)
 	return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
@@ -989,6 +994,9 @@ function M.quick_setup(req, ctx)
 	local pway = (trim(req.tcp_proxy_way or "tproxy"):lower() == "redirect") and "redirect" or "tproxy"
 
 	local nodes, sub_url, errs = M.parse_uri_list(uri_text, ctx.cjson)
+	if sub_url ~= "" and (eng == "nikki" or #nodes == 0) and not is_clock_valid() then
+		return { success = false, code = "clock_not_ready", message = "Đồng hồ hệ thống chưa đồng bộ NTP (< 2024) — chưa thể tải link Subscription an toàn! Hãy đợi mạng ổn định rồi thử lại." }
+	end
 	if #nodes == 0 and sub_url ~= "" and eng ~= "nikki" then
 		nodes = fetch_sub_nodes(sub_url, ctx)
 	end
@@ -1152,7 +1160,76 @@ function M.action(req, ctx)
 			ctx.exec_argv("uci", { "commit", "nikki" })
 		end
 		apply_live_sync(eng)
-		return { success = true, engine = eng, enabled = true, running = is_engine_running(ctx, eng), message = "Đã bật " .. (ENGINE_LABELS[eng] or eng) .. " và đồng bộ chống xung đột!" }
+		local clk_note = is_clock_valid() and "" or " (Lưu ý: đồng hồ chưa đồng bộ NTP)"
+		return { success = true, engine = eng, enabled = true, running = is_engine_running(ctx, eng), message = "Đã bật " .. (ENGINE_LABELS[eng] or eng) .. " và đồng bộ chống xung đột!" .. clk_note }
+	elseif act == "ping_nodes" then
+		local ok_nx, nix = pcall(require, "nixio")
+		local nfs = ok_nx and nix.fs or nil
+		local probe_lock = "/tmp/dd_pw_probe.lock.d"
+		if nfs then
+			local st_lk = nfs.stat(probe_lock)
+			if st_lk and st_lk.mtime and (os.time() - st_lk.mtime) > 25 then
+				nfs.rmdir(probe_lock)
+			end
+			if not nfs.mkdir(probe_lock) then
+				return { success = false, code = "probe_busy", message = "Đang có lượt đo TCP tới Node khác đang chạy, vui lòng đợi!" }
+			end
+		end
+		local function cleanup_probe_lock()
+			if nfs then nfs.rmdir(probe_lock) end
+		end
+		local ok_p, res_p = pcall(function()
+			local all_nodes = list_saved_nodes(ctx, eng) or {}
+			local cand = {}
+			for _, n in ipairs(all_nodes) do
+				local addr = trim(n.address or "")
+				local port = tonumber(trim(n.port or ""))
+				if n.id ~= "dd_vless_urltest" and addr ~= "" and not addr:find("[%s%c]") and port and port >= 1 and port <= 65535 then
+					cand[#cand + 1] = { id = n.id, remarks = n.remarks or n.id, address = addr, port = tostring(math.floor(port)) }
+					if #cand >= 4 then break end
+				end
+			end
+			if #cand == 0 then
+				return { success = false, message = "Chưa có Node có địa chỉ/port hợp lệ để đo TCP!" }
+			end
+			local rc_to = ctx.exec_argv("which", { "timeout" })
+			local rc_lua = ctx.exec_argv("which", { "lua" })
+			local rc_env = ctx.exec_argv("which", { "env" })
+			if not rc_to or not rc_lua or not rc_env then
+				return { success = false, code = "unsupported", message = "Router thiếu công cụ env/timeout/lua để đo TCP!" }
+			end
+			local probe_lua = [[local n=require("nixio");local a,p=os.getenv("DD_A"),tonumber(os.getenv("DD_P"));local r=n.getaddrinfo(a,"any");local ip=r and r[1] and r[1].address;if not ip then os.exit(1) end;local s=n.socket(ip:find(":") and "inet6" or "inet","stream");if not s then os.exit(1) end;s:setblocking(false);local ok,c=s:connect(ip,p);local ein=(n.const and n.const.EINPROGRESS) or 115;if not ok and c~=ein then s:close();os.exit(1) end;local rd=ok or n.poll({{fd=s,events=n.poll_flags("out")}},1800);local er=s:getsockopt("socket","error");s:close();os.exit((rd and er==0) and 0 or 1)]]
+			local t_start = os.time()
+			local out, partial = {}, false
+			for _, n in ipairs(cand) do
+				if (os.time() - t_start) >= 10 then
+					partial = true
+					break
+				end
+				local s0, u0 = nix.gettimeofday()
+				local ok_tcp = ctx.exec_argv("env", { "DD_A=" .. n.address, "DD_P=" .. n.port, "timeout", "2", "lua", "-e", probe_lua })
+				local s1, u1 = nix.gettimeofday()
+				local ms = math.max(1, math.floor(((s1 - s0) * 1000) + ((u1 - u0) / 1000)))
+				out[#out + 1] = {
+					id = n.id,
+					remarks = n.remarks,
+					status = ok_tcp and "ok" or "inconclusive",
+					ms = ok_tcp and ms or -1
+				}
+			end
+			return {
+				success = true,
+				engine = eng,
+				partial = partial,
+				results = out,
+				message = partial and "Đã đo một phần TCP tới máy chủ Node (đạt giới hạn 10s)." or ("Đã đo TCP tới " .. tostring(#out) .. " máy chủ Node (không gửi lưu lượng proxy).")
+			}
+		end)
+		cleanup_probe_lock()
+		if not ok_p then
+			return { success = false, message = "Lỗi đo TCP tới Node: " .. tostring(res_p) }
+		end
+		return res_p
 	elseif act == "select_node" then
 		if nid_req == "" or not ctx.is_safe_name(nid_req) then
 			return { success = false, message = "Node ID không hợp lệ!" }

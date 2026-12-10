@@ -3,7 +3,7 @@
 		"description": "Grant access to DOANDUY 5G Modem suite RPCD methods",
 		"read": {
 			"ubus": {
-			"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo" ],
+			"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours" ],
 			"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 			"doanduy.sim": [ "getState" ],
 			"doanduy.rf": [ "getStatus" ],
@@ -21,7 +21,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "sendAT", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "setCellLock", "setCardMode", "renameInterface" ],
+				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "sendAT", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface" ],
 				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 				"doanduy.sim": [ "getState", "detectIccid", "saveTime", "savePackage", "setAutoRoll", "rollNextTime", "testSendNow" ],
 				"doanduy.rf": [ "getStatus", "changeIMEI", "restoreIMEI", "setTTL", "sendAT" ],

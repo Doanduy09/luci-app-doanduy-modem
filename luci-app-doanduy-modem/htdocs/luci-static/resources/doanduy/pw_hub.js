@@ -163,11 +163,14 @@ return baseclass.extend({
             ifaceSel.value = (keep && seen[keep]) ? keep : ifaceSel.options[0].value;
         }
 
+        var probeMap = {};
+
         function setControlsBusy(busy) {
             isMutating = !!busy;
             toggleBtn.disabled = isMutating;
             applyBtn.disabled = isMutating;
             stopBtn.disabled = isMutating;
+            pingNodesBtn.disabled = isMutating;
             clearBtn.disabled = isMutating;
             var btns = nodesBox.querySelectorAll('button');
             for (var i = 0; i < btns.length; i++) btns[i].disabled = isMutating;
@@ -202,12 +205,14 @@ return baseclass.extend({
             var wrap = E('div', { style: 'display: flex; flex-direction: column; gap: 6px;' });
             list.forEach(function(n) {
                 var activeMark = n.pinned ? '🟢 Đang ghim' : (isUrlTest ? '⚡ URLTest Auto' : '⚪ Dự phòng');
+                var pr = probeMap[n.id];
+                var probeTxt = pr ? (pr.status === 'ok' ? (' • 🟢 ~' + pr.ms + 'ms TCP') : ' • 🟡 Chưa kết nối TCP') : '';
                 var row = E('div', {
                     style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 10px; border-radius: 8px; border: 1px solid ' + (n.active ? '#86efac' : '#e2e8f0') + '; background: ' + (n.active ? '#f0fdf4' : '#f8fafc') + ';'
                 }, [
                     E('div', { style: 'font-size: 11.5px; color: #0f172a; min-width: 180px;' }, [
                         E('strong', {}, [ txt(n.remarks || n.id) ]),
-                        txt(' • ' + String(n.protocol || '').toUpperCase() + ' (' + (n.address || '-') + ':' + (n.port || '-') + ') • ' + activeMark)
+                        txt(' • ' + String(n.protocol || '').toUpperCase() + ' (' + (n.address || '-') + ':' + (n.port || '-') + ') • ' + activeMark + probeTxt)
                     ]),
                     E('div', { style: 'display: flex; gap: 6px;' }, [
                         E('button', {
@@ -337,6 +342,30 @@ return baseclass.extend({
             }
         }, [ txt('⏹ Tắt & Trả Mặc Định') ]);
 
+        var pingNodesBtn = E('button', {
+            class: 'btn',
+            style: 'padding: 8px 12px; font-weight: 700; font-size: 12px; border-radius: 9px; border: 1px solid #93c5fd; cursor: pointer; background: #eff6ff; color: #1e40af;',
+            click: function() {
+                if (isMutating) return;
+                setControlsBusy(true);
+                setText(pingNodesBtn, '⏳ Đang đo TCP...');
+                callPwAction('ping_nodes', engineSel.value || 'auto', '').then(function(r) {
+                    setControlsBusy(false);
+                    setText(pingNodesBtn, '📶 Đo TCP tới Node');
+                    if (r && r.success && Array.isArray(r.results)) {
+                        probeMap = {};
+                        r.results.forEach(function(item) { probeMap[item.id] = item; });
+                        refresh();
+                    }
+                    ui.addNotification(null, E('p', {}, [ txt((r && r.message) || 'Đã đo TCP xong!') ]), (r && r.success) ? 'info' : 'danger');
+                }).catch(function(e) {
+                    setControlsBusy(false);
+                    setText(pingNodesBtn, '📶 Đo TCP tới Node');
+                    ui.addNotification(null, E('p', {}, [ txt('Lỗi đo TCP tới Node: ' + (e && e.message || e)) ]), 'danger');
+                });
+            }
+        }, [ txt('📶 Đo TCP tới Node') ]);
+
         var clearBtn = E('button', {
             class: 'btn',
             style: 'padding: 8px 12px; font-weight: 700; font-size: 12px; border-radius: 9px; border: 1px solid #cbd5e1; cursor: pointer; background: #f8fafc; color: #475569;',
@@ -358,7 +387,7 @@ return baseclass.extend({
                 ifaceSel,
                 waySel
             ]),
-            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center;' }, [ applyBtn, stopBtn, clearBtn ]),
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; align-items: center;' }, [ applyBtn, stopBtn, pingNodesBtn, clearBtn ]),
             infoText,
             nodesBox
         ]);

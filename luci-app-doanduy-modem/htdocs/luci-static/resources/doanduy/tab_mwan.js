@@ -290,9 +290,45 @@ return baseclass.extend({
             }
         }, [ txt('📋 Sao Chép Bệnh Án Cho Thợ') ]);
 
+        var healthCheckBtn = E('button', {
+            class: 'btn cbi-button-action',
+            style: 'padding: 7px 14px; font-weight: 700; border-radius: 8px; margin-top: 14px; margin-left: 8px; background: #ecfdf5; color: #065f46; border: 1px solid #6ee7b7;',
+            click: function() {
+                healthCheckBtn.disabled = true;
+                setText(healthCheckBtn, '⏳ Đang kiểm tra...');
+                callMwanDiagBundle().then(function(res) {
+                    healthCheckBtn.disabled = false;
+                    setText(healthCheckBtn, '🩺 Tự Kiểm Tra 4 Trục');
+                    var h = (res && res.health) ? res.health : {};
+                    var p = h.pillars || {};
+                    function badge(state, label) {
+                        var icon = (state === 'ok') ? '🟢' : ((state === 'warn') ? '🟠' : ((state === 'off') ? '⚪' : '🟡'));
+                        return E('div', { style: 'padding: 7px 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0; font-size: 12px;' }, [ txt(icon + ' ' + label) ]);
+                    }
+                    var rows = [
+                        badge(h.overlay_state || 'unknown', '/overlay (Flash): ' + (h.overlay_pct != null ? (h.overlay_pct + '%') : 'Chưa rõ')),
+                        badge(h.tmp_state || 'unknown', '/tmp (RAM): ' + (h.tmp_pct != null ? (h.tmp_pct + '%') : 'Chưa rõ')),
+                        badge(h.conntrack_state || 'unknown', 'Conntrack: ' + (h.conntrack_pct != null ? (h.conntrack_count + '/' + h.conntrack_max + ' (' + h.conntrack_pct + '%)') : 'Chưa rõ')),
+                        badge(h.clock_ok ? 'ok' : 'warn', 'Đồng hồ NTP: ' + (h.clock_ok ? 'Đã đồng bộ' : 'Chưa đồng bộ (< 2024)')),
+                        badge((p.modem && p.modem.state) || 'unknown', 'Modem 5G: ' + ((p.modem && p.modem.detail) || 'Chưa rõ')),
+                        badge((p.mwan && p.mwan.state) || 'unknown', 'Multi-WAN: ' + ((p.mwan && p.mwan.detail) || 'Chưa rõ')),
+                        badge((p.mesh && p.mesh.state) || 'unknown', 'Auto-Mesh: ' + ((p.mesh && p.mesh.detail) || 'Chưa rõ')),
+                        badge((p.proxy && p.proxy.state) || 'unknown', 'Proxy Hub: ' + ((p.proxy && p.proxy.detail) || 'Chưa rõ'))
+                    ];
+                    ui.showModal(_('🩺 Kiểm Tra Sức Khỏe Hệ Thống (Chỉ đọc)'), [
+                        E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; margin-bottom: 12px;' }, rows),
+                        E('div', { class: 'right' }, [ E('button', { class: 'btn', click: ui.hideModal }, [ txt('Đóng') ]) ])
+                    ]);
+                }).catch(function() {
+                    healthCheckBtn.disabled = false;
+                    setText(healthCheckBtn, '🩺 Tự Kiểm Tra 4 Trục');
+                });
+            }
+        }, [ txt('🩺 Tự Kiểm Tra 4 Trục') ]);
+
         advWrap.appendChild(E('summary', { style: 'font-weight: 800; font-size: 14px; color: #1e293b; cursor: pointer;' }, [ txt('⚙️ Cấu Hình Nâng Cao (IPv6 Guard, Gaming Pin, Banking Pin & Nhật Ký)') ]));
         advWrap.appendChild(advBody);
-        advWrap.appendChild(E('div', { style: 'display: flex; flex-wrap: wrap; align-items: center;' }, [ saveAdvBtn, copyDiagBtn ]));
+        advWrap.appendChild(E('div', { style: 'display: flex; flex-wrap: wrap; align-items: center;' }, [ saveAdvBtn, copyDiagBtn, healthCheckBtn ]));
         advWrap.appendChild(E('div', { style: 'margin-top: 14px; font-size: 12.5px; font-weight: 700; color: #475569;' }, [ txt('📜 Nhật ký hoạt động trực tiếp (/var/run/doanduy_mwan/mwan.log):') ]));
         advWrap.appendChild(logPre);
 
