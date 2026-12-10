@@ -4,33 +4,65 @@
 
 ---
 
-## Phiên bản 2.9.0-r16
+## Phiên bản mã nguồn 2.9.0-r114
 
-- LuCI hiển thị theo từng modem: băng LTE chính, sóng mang phụ đang hoạt động và băng 5G NR có dữ liệu xác nhận.
-- Trình quay số ghi bước thất bại của MBIM và mã thoát trong log `duydoan5g`. Nó thử lại khi modem chưa sẵn sàng hoặc chưa trả địa chỉ.
-- Trên ASUS TUF-AX6000 với Quectel RM502Q-GL, r15 đã chạy watchdog và phần hiển thị. Trình quay số MBIM r15 chưa lấy lại được IP trong lần thử, nên router đang sử dụng trình quay số trước đó. Cần kiểm tra lại r16 trên phần cứng trước khi triển khai rộng.
+- **r114** thêm nút bật/tắt nhanh ở đầu bảng Auto-Proxy Hub. Xem gói `.ipk` và `.apk` đã phát hành trong [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases).
+- **r113** ưu tiên 5G trong chế độ tự động và bổ sung nhận diện băng NR khi Sierra chạy 5G NSA (EN-DC).
+- **r112** sửa watchdog để giữ kết nối khi phép dò IPv6 thất bại nhưng IPv4 vẫn hoạt động.
+
+### Bảng kiểm thử modem và phục hồi kết nối
+
+| Router | Modem | Firmware router | Giao thức | Bản đã thử | Kết quả phục hồi / giữ kết nối |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| ASUS TUF-AX6000 | Quectel RM502Q-GL | Chưa ghi bản firmware | MBIM | r15, phần cứng thật | Watchdog và phần hiển thị đã chạy. Dialer r15 không lấy lại IP trong lần thử. Thiết bị thử nghiệm đã quay về dialer trước đó. |
+| ASUS TUF-AX6000 | Quectel RM502Q-GL | Chưa ghi bản firmware | MBIM | r114, chờ thử trên phần cứng | Chưa có kết quả xác nhận lấy lại IP sau mất sóng trong repo. |
+| Mô phỏng watchdog | — | — | IPv4/IPv6 dual-stack | r112, [test hồi quy](./scenarios/01-dialer-watchdog/check-watchdog.sh) | Với cả hai họ địa chỉ đã được cấp, ping IPv6 thất bại và ping IPv4 thành công, test yêu cầu watchdog báo IPv4 còn truy cập được (`reachable_ipv4_http_unverified`). |
+| Router thử nghiệm dual-stack | Ghi model khi thử | Ghi bản firmware khi thử | Ghi QMI hoặc MBIM khi thử | r114, chờ thử trên phần cứng | Cần xác nhận IPv4 tiếp tục truyền dữ liệu và watchdog không reset modem do riêng phép dò IPv6 thất bại. |
+
+### Xác nhận r114 trên router thử nghiệm
+
+1. **RM502Q-GL qua MBIM.** Ghi model router, bản firmware router và modem, APN, giao diện WWAN và phiên bản gói. Khi đường MBIM đang hoạt động, tạo một đợt mất sóng có kiểm soát. Từ lúc sóng trở lại, đo thời gian đến khi WWAN có IP và truyền dữ liệu lại. Ghi IPv4 và IPv6 riêng theo cấu hình PDP, cùng hành động watchdog đã thực hiện nếu có.
+2. **IPv6 lỗi, IPv4 vẫn chạy.** Trên một phiên dual-stack đã có cả hai họ địa chỉ, tạo lỗi ở đường dò IPv6 và giữ một luồng IPv4 đang chạy qua đúng giao diện WWAN. Xác nhận luồng IPv4 tiếp tục hoạt động trong thời gian lỗi và log watchdog không ghi nhận reset modem do phép dò IPv6 đó.
+3. **Ghi kết quả.** Lưu trạng thái trước, trong và sau phép thử bằng `ifstatus <giao_diện_WWAN>` và `logread | grep -E 'duydoan5g|doanduy-watchdog'`. Ghi `đạt`, `không đạt` hoặc `chưa thử` cùng thời gian phục hồi nếu đo được. Che IP công cộng, ICCID và IMEI trước khi chia sẻ log.
 
 ## 🗂️ Cấu Trúc Tách Kịch Bản Độc Lập
 
-Toàn bộ mã nguồn được **tách thành 7 nhóm kịch bản độc lập** (xem bản đồ chi tiết tại [`SCENARIO_INDEX.md`](./SCENARIO_INDEX.md) và thư mục [`scenarios/`](./scenarios/)):
+Repo có 8 nhóm kịch bản. Xem [bản đồ module và kiểm thử](./SCENARIO_INDEX.md) để biết tệp và lệnh tương ứng từng nhóm.
 
-| Nhóm | Thư Mục Kịch Bản | Chức Năng & Module Phụ Trách |
+| Nhóm | Thư mục kịch bản | Chức năng |
 | :--- | :--- | :--- |
-| **01** | [`scenarios/01-dialer-watchdog/`](./scenarios/01-dialer-watchdog/README.md) | Trình quay số siêu tốc `duydoan5g` (~1.5s QMI/MBIM Fast-Path, chống rò khóa FD) & Watchdog tự phục hồi |
-| **02** | [`scenarios/02-sim-sms/`](./scenarios/02-sim-sms/README.md) | Quản lý SIM, giải mã/gửi SMS tiếng Việt UCS2, hẹn giờ SMS (`doanduy/tab_sms.js`) |
-| **03** | [`scenarios/03-rf-band-imei/`](./scenarios/03-rf-band-imei/README.md) | Sóng 5G, Khóa Băng Tần/PCI, Đổi IMEI, TTL & Lệnh AT (`doanduy/tab_modem.js`) |
-| **04** | [`scenarios/04-sentinel-telegram-remote/`](./scenarios/04-sentinel-telegram-remote/README.md) | Đa Bot Telegram, AI Sentinel, Két Key & Camera/Tailscale (`doanduy/tab_sentinel.js`) |
-| **05** | [`scenarios/05-adshield-optimizer/`](./scenarios/05-adshield-optimizer/README.md) | AdShield tương thích PassWall, Auto-Optimizer NSS/HNAT/WED & Khung điều phối LuCI |
-| **06** | [`scenarios/06-smarthome/`](./scenarios/06-smarthome/README.md) | Nhà thông minh tự nhận diện qua IP, không giới hạn loại thiết bị & nút lệnh (5 module Lua + 2 module JS) |
-| **07** | [`scenarios/07-auto-mesh/`](./scenarios/07-auto-mesh/README.md) | Auto-Mesh Đa Chip tự động: có mạng làm Chính (`192.168.1.1`), không mạng làm Phụ (`192.168.1.10`), hết Mesh tự về mặc định |
+| **01** | [Dialer và Watchdog](./scenarios/01-dialer-watchdog/README.md) | Quay số QMI, MBIM hoặc AT/DHCP cho modem USB và PCIe, giám sát và phục hồi kết nối. |
+| **02** | [SIM và SMS](./scenarios/02-sim-sms/README.md) | Quản lý SIM, gửi/đọc SMS tiếng Việt và hẹn giờ gia hạn. |
+| **03** | [RF, băng tần và IMEI](./scenarios/03-rf-band-imei/README.md) | Theo dõi sóng LTE/5G NR, khóa băng tần hoặc trạm, TTL và lệnh AT. |
+| **04** | [Sentinel, Telegram và truy cập từ xa](./scenarios/04-sentinel-telegram-remote/README.md) | Telegram, camera, AI Sentinel, kho khóa và Tailscale. |
+| **05** | [AdShield và tối ưu hệ thống](./scenarios/05-adshield-optimizer/README.md) | DNS, chặn quảng cáo, tối ưu phần cứng và log. |
+| **06** | [Nhà thông minh](./scenarios/06-smarthome/README.md) | Phát hiện thiết bị trong LAN, quản lý điều khiển và hành động. |
+| **07** | [Auto-Mesh](./scenarios/07-auto-mesh/README.md) | Ghép node đa chipset, cấu hình vai trò và đường uplink. |
+| **08** | [Multi-WAN](./scenarios/08-multiwan/manifest.json) | Cân bằng tải theo luồng, chuyển tuyến khi WAN lỗi, kiểm tra Ping/DNS, giới hạn dung lượng theo WAN và tích hợp PassWall. |
 
-### ⚡ Kiểm Tra Hoặc Nạp Riêng Từng Kịch Bản (Windows PowerShell & Linux/CI)
+### Kiểm tra theo nhóm
+
+Trên Windows, chạy từ thư mục gốc của repo:
+
 ```powershell
-# Kiểm tra cú pháp + chuẩn LF riêng Kịch bản 06 (hoặc all cho cả 6 nhóm):
-.\scenarios\run_scenario.ps1 -Group 06 -Action check
+.\scenarios\run_scenario.ps1 -Action list
+.\scenarios\run_scenario.ps1 -Group 01-dialer-watchdog -Action check
+.\scenarios\run_scenario.ps1 -Group 08-multiwan -Action check
+```
 
-# Nạp nóng riêng Kịch bản 06 lên Router 192.168.1.1 (không đụng 5 nhóm còn lại):
-.\scenarios\run_scenario.ps1 -Group 06 -Action deploy -RouterIp 192.168.1.1
+Có thể dùng `-Group all` để kiểm tra nhanh cả 8 nhóm. Trên Linux hoặc CI, chạy kiểm thử hành vi với BusyBox `ash`:
+
+```sh
+busybox ash scenarios/01-dialer-watchdog/check-mbim.sh
+busybox ash scenarios/01-dialer-watchdog/check-watchdog.sh
+busybox ash scenarios/01-dialer-watchdog/check-ip-loss.sh
+busybox ash scenarios/08-multiwan/check-multiwan.sh
+```
+
+Để nạp riêng một nhóm lên router thử nghiệm, dùng tên thư mục đầy đủ và địa chỉ thực tế của router:
+
+```powershell
+.\scenarios\run_scenario.ps1 -Group 06-smarthome -Action deploy -Router 192.168.1.1
 ```
 
 ---
@@ -51,7 +83,7 @@ Toàn bộ mã nguồn được **tách thành 7 nhóm kịch bản độc lập
 
 ### Watchdog phục hồi khi mất IP WAN
 
-- Watchdog theo dõi giao diện WWAN đã chọn. Nếu giao diện từng có IP rồi mất cả IPv4 lẫn IPv6, watchdog xác nhận khoảng 30 giây. Khi netifd đang kết nối lại, nó chờ tối đa 180 giây từ lúc phát hiện mất IP.
+- Watchdog theo dõi giao diện WWAN đã chọn. Khi cấu hình dual-stack, phép dò IPv6 thất bại trong lúc IPv4 còn hoạt động không kích hoạt reset modem. Nếu giao diện từng có IP rồi mất cả IPv4 lẫn IPv6, watchdog xác nhận khoảng 30 giây. Khi netifd đang kết nối lại, nó chờ tối đa 180 giây từ lúc phát hiện mất IP.
 - Sau khi nhận diện đúng thiết bị, watchdog thử khởi động lại modem Quectel USB được hỗ trợ hoặc dùng cơ chế reset USB/PCIe mà driver cung cấp. Mỗi đợt thử một lần và cách đợt thử trước ít nhất 15 phút.
 - Reset giúp thiết lập lại phiên dữ liệu. Số liệu theo dõi trên router gồm trạng thái kết nối và bộ đếm mạng. RAM nội bộ modem chưa có số đo từ cơ chế này.
 
@@ -82,7 +114,7 @@ make menuconfig
 make defconfig
 grep '^CONFIG_PACKAGE_luci-app-doanduy-modem=y$' .config
 ```
-Repo modem là một feed cho OpenWrt, ImmortalWrt và các fork dùng chung hệ thống build. Giữ các feed `luci` và `packages` của đúng nhánh firmware đã chọn. Feed này cung cấp thêm recipe `atinout`. Trình quay số DoanDuy quản lý phiên QMI, MBIM hoặc AT/DHCP bằng công cụ của OpenWrt. Chọn duy nhất trình quay số DoanDuy cho modem. Nếu router đang có QModem, gỡ trình quay số và dịch vụ QModem trước khi cài r11.
+Repo modem là một feed cho OpenWrt, ImmortalWrt và các fork dùng chung hệ thống build. Giữ các feed `luci` và `packages` của đúng nhánh firmware đã chọn. Feed này cung cấp thêm recipe `atinout`. Trình quay số DoanDuy quản lý phiên QMI, MBIM hoặc AT/DHCP bằng công cụ của OpenWrt. Chọn duy nhất trình quay số DoanDuy cho modem. Nếu router đang dùng QModem, gỡ trình quay số và dịch vụ QModem trước khi chuyển sang trình quay số DoanDuy.
 
 - **Build lặp lại theo commit.** Thêm hậu tố `^<commit-đã-kiểm-thử>` vào URL của dòng `src-git` để ghim phiên bản feed.
 - **Chọn card WWAN.** Để trống mục Thiết bị Modem để tự dò. Khi dùng nhiều card, có thể chọn cổng điều khiển hoặc khe vật lý như `usb:1-2` hay `pci:0000:01:00.0`. Các mã này lấy từ `/sys/bus/usb/devices` và `/sys/bus/pci/devices`. Khi card đã chọn bị rút, trình quay số đợi đúng card.
