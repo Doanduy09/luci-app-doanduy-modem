@@ -512,6 +512,40 @@ compute_active_picks
 [ "$(cat "$RUN_DIR/wan_1.target_share_pct")" -le 25 ]
 rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/pw_bind_dev" "$RUN_DIR/pw_hybrid.flag"
 
+# I5b. Verify upward-only passive_peak (19 Mbps idle burst must NOT drag 5g_modem 300M prior down) + Game hysteresis/dwell
+rm -f "$RUN_DIR/wan_1.cap_mbps" "$RUN_DIR/wan_2.cap_mbps" "$RUN_DIR/wan_1.weight_source" "$RUN_DIR/wan_2.weight_source" "$RUN_DIR/wan_1.cong_since" "$RUN_DIR/wan_2.cong_since" "$RUN_DIR/game_latch"
+echo "19" > "$RUN_DIR/wan_1.peak_mbps"
+echo "28" > "$RUN_DIR/wan_2.peak_mbps"
+get_wan_bench_mbps() { [ "$1" = "wan" ] && echo "192" || echo "0"; }
+estimate_hw_prior_mbps() { [ "$1" = "5g_modem" ] && echo "300" || echo "150"; }
+WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5281|5261|1|1
+2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5282|5262|1|1"
+echo "3" > "$RUN_DIR/wan_1.score"; echo "3" > "$RUN_DIR/wan_2.score"
+echo "55.0" > "$RUN_DIR/wan_1.rtt"; echo "55.0" > "$RUN_DIR/wan_2.rtt"
+echo "0" > "$RUN_DIR/wan_1.prev_rx"; echo "0" > "$RUN_DIR/wan_2.prev_rx"
+update_passive_throughput_and_weights
+unset -f get_wan_bench_mbps estimate_hw_prior_mbps
+[ "$(cat "$RUN_DIR/wan_1.cap_mbps")" = "300" ]
+[ "$(cat "$RUN_DIR/wan_1.weight_source")" = "hw_prior" ]
+[ "$(cat "$RUN_DIR/wan_2.cap_mbps")" = "192" ]
+# Game latch holds slot 1 across 15ms jitter and <120s dwell, switches at >=120s & >=20ms gain, or immediately when pw_bind_dev added
+_now_l=$(mono_s)
+printf '1|%s\n' "$((_now_l - 30))" > "$RUN_DIR/game_latch"
+echo "65.0" > "$RUN_DIR/wan_1.rtt_ewma"; echo "50.0" > "$RUN_DIR/wan_2.rtt_ewma"
+compute_active_picks
+[ "$BEST_GAME_IDX" = "1" ]
+echo "30.0" > "$RUN_DIR/wan_2.rtt_ewma"
+compute_active_picks
+[ "$BEST_GAME_IDX" = "1" ]
+printf '1|%s\n' "$((_now_l - 130))" > "$RUN_DIR/game_latch"
+compute_active_picks
+[ "$BEST_GAME_IDX" = "2" ]
+printf '1|%s\n' "$((_now_l - 10))" > "$RUN_DIR/game_latch"
+printf 'wwan0\n' > "$RUN_DIR/pw_bind_dev"
+compute_active_picks
+[ "$BEST_GAME_IDX" = "2" ]
+rm -f "$RUN_DIR/game_latch" "$RUN_DIR/wan_1.rtt_ewma" "$RUN_DIR/wan_2.rtt_ewma" "$RUN_DIR/pw_bind_dev" "$RUN_DIR/wan_1.peak_mbps" "$RUN_DIR/wan_2.peak_mbps" "$RUN_DIR/wan_1.prev_rx" "$RUN_DIR/wan_2.prev_rx"
+
 if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
     PW_LUA_PATH="$PW_LUA" "$LUA_BIN" -e '

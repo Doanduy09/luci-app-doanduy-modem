@@ -345,13 +345,6 @@ cmd_apply() {
 		lsmod 2>/dev/null | grep -q sch_fq && qdisc="fq"
 	fi
 	rm -f "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
-	local _min_usecs="" _usecs_line=""
-	if [ -w /proc/sys/net/core/netdev_budget_usecs ]; then
-		_min_usecs=$(cat /proc/sys/net/core/netdev_budget_usecs 2>/dev/null | tr -cd '0-9')
-		# Kernel builds with HZ=100 enforce >= 20000 us; never emit an invalid lower value that aborts sysctl -p
-		[ -n "$_min_usecs" ] && [ "$_min_usecs" -ge 8000 ] 2>/dev/null || _min_usecs="8000"
-		_usecs_line="net.core.netdev_budget_usecs = ${_min_usecs}"
-	fi
 	cat <<EOF > "$OPT_CONF"
 # DOANDUY 5G Hardware-Adaptive Sysctl (${RAM_TIER} / ${SOC_TYPE})
 net.netfilter.nf_conntrack_max = ${CFG_CONNTRACK}
@@ -363,7 +356,6 @@ net.ipv4.tcp_rmem = 4096 131072 ${CFG_BUF}
 net.ipv4.tcp_wmem = 4096 65536 ${CFG_BUF}
 net.core.netdev_max_backlog = ${CFG_BACKLOG}
 net.core.netdev_budget = 600
-${_usecs_line}
 net.core.rps_sock_flow_entries = 16384
 net.core.somaxconn = ${CFG_SOMAX}
 net.core.default_qdisc = ${qdisc}
@@ -380,6 +372,13 @@ vm.vfs_cache_pressure = 60
 vm.page-cluster = 0
 EOF
 	if ! sysctl -e -p "$OPT_CONF" >/dev/null 2>&1; then
+		local _sk="" _sv=""
+		while IFS='=' read -r _sk _sv; do
+			_sk=$(printf '%s' "$_sk" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			_sv=$(printf '%s' "$_sv" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+			case "$_sk" in ''|'#'*) continue ;; esac
+			sysctl -w "${_sk}=${_sv}" >/dev/null 2>&1 || true
+		done < "$OPT_CONF"
 		local _cur_rmem _cur_mtup _cur_accl
 		_cur_rmem=$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)
 		_cur_mtup=$(cat /proc/sys/net/ipv4/tcp_mtu_probing 2>/dev/null || echo 0)

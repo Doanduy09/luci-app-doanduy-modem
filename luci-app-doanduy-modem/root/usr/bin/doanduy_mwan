@@ -4923,7 +4923,7 @@ update_passive_throughput_and_weights() {
                 cap_mbps="$bench_mbps"
                 wsrc="benchmark"
             fi
-        elif [ "$peak_mbps" -ge 15 ]; then
+        elif [ "$peak_mbps" -ge 15 ] && [ $((peak_mbps * 100)) -gt $((prior_mbps * 120)) ]; then
             cap_mbps="$peak_mbps"
             wsrc="passive_peak"
         fi
@@ -4940,6 +4940,24 @@ update_passive_throughput_and_weights() {
     done <<EOF_AWT
 $WAN_LIST
 EOF_AWT
+}
+
+_update_wan_rtt_ewma() {
+    local _uidx="$1" _urtt="$2" _uv="$3" _prev="" _new=""
+    [ "$_uv" = "OK" ] || return 0
+    awk -v r="$_urtt" 'BEGIN{exit !(r+0 > 0 && r+0 < 999)}' || return 0
+    _prev=$(cat "$RUN_DIR/wan_${_uidx}.rtt_ewma" 2>/dev/null || echo "")
+    _new=$(awk -v r="$_urtt" -v p="$_prev" 'BEGIN{rv=r+0; pv=p+0; if(pv<=0 || pv>=999) printf "%.1f", rv; else printf "%.1f", rv*0.25 + pv*0.75}')
+    echo "$_new" > "$RUN_DIR/wan_${_uidx}.rtt_ewma"
+}
+
+_commit_game_latch() {
+    local _gidx="${BEST_GAME_IDX:-0}" _prev_line="" _prev_idx=""
+    [ -r "$RUN_DIR/game_latch" ] && _prev_line=$(cat "$RUN_DIR/game_latch" 2>/dev/null || true)
+    _prev_idx="${_prev_line%%|*}"
+    if [ "$_gidx" != "$_prev_idx" ]; then
+        printf '%s|%s\n' "$_gidx" "$(mono_s)" > "$RUN_DIR/game_latch"
+    fi
 }
 
 compute_active_picks() {
@@ -5174,16 +5192,46 @@ EOF_ZS
             BEST_GAME_IDX=$(awk -F'|' -v w="$GAME_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
         if [ -z "$BEST_GAME_IDX" ]; then
-            local _g_all="" _g_dir=""
-            _g_all=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1 "|" br}} END{print best}' "$_pick_src")
-            if [ -s "$PICK_DIRECT_LIST" ]; then
-                _g_dir=$(awk -F'|' 'BEGIN{best=""; br=999999} {r=$7+0; if(r>0 && r<999 && r<br){br=r; best=$1 "|" br}} END{print best}' "$PICK_DIRECT_LIST")
+            local _ge_file="${RUN_DIR}/game_eval_tmp" _g_cand="" _g_latch="" _g_lidx="" _g_lts=0 _g_age=0
+            : > "$_ge_file"
+            while IFS='|' read -r _gi _gif _gdv _gmk _gdp _gwt _grtt; do
+                [ -z "$_gi" ] && continue
+                local _ge_ew="" _gr="" _gdir=0
+                _ge_ew=$(cat "$RUN_DIR/wan_${_gi}.rtt_ewma" 2>/dev/null || true)
+                _gr=$(awk -v ew="$_ge_ew" -v raw="$_grtt" 'BEGIN{e=ew+0; r=raw+0; if(e>0 && e<999) printf "%.1f", e; else if(r>0 && r<999) printf "%.1f", r; else print "999"}')
+                [ -s "$PICK_DIRECT_LIST" ] && grep -q "^${_gi}|" "$PICK_DIRECT_LIST" 2>/dev/null && _gdir=1
+                awk -v id="$_gi" -v dr="$_gdir" -v rr="$_gr" 'BEGIN{adj=(dr==1 && rr<120) ? (rr-25) : rr; printf "%s|%d|%.1f|%.1f\n", id, dr, rr, adj}' >> "$_ge_file"
+            done < "$_pick_src"
+            _g_cand=$(awk -F'|' 'BEGIN{best=""; ba=999999; bd=-1} {r=$3+0; a=$4+0; d=$2+0; if(r>0 && r<999 && (a<ba || (a==ba && d>bd))){ba=a; bd=d; best=$1}} END{print best}' "$_ge_file")
+            [ -z "$_g_cand" ] && _g_cand=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+            BEST_GAME_IDX="$_g_cand"
+            if [ -n "$_g_cand" ] && [ -r "$RUN_DIR/game_latch" ]; then
+                _g_latch=$(cat "$RUN_DIR/game_latch" 2>/dev/null || true)
+                _g_lidx="${_g_latch%%|*}"; _g_lts="${_g_latch#*|}"
+                is_uint "$_g_lts" || _g_lts=0
+                if [ -n "$_g_lidx" ] && [ "$_g_lidx" != "$_g_cand" ] && grep -q "^${_g_lidx}|" "$_ge_file" 2>/dev/null; then
+                    local _inc_row="" _cand_row="" _inc_cong=0 _keep_inc=0
+                    _inc_row=$(awk -F'|' -v i="$_g_lidx" '$1==i{print;exit}' "$_ge_file")
+                    _cand_row=$(awk -F'|' -v i="$_g_cand" '$1==i{print;exit}' "$_ge_file")
+                    if [ -f "$RUN_DIR/wan_${_g_lidx}.cong_since" ]; then
+                        local _cs0
+                        _cs0=$(cat "$RUN_DIR/wan_${_g_lidx}.cong_since" 2>/dev/null || echo 0)
+                        is_uint "$_cs0" && [ "$((now - _cs0))" -ge 20 ] && _inc_cong=1
+                    fi
+                    if [ "$_inc_cong" -eq 0 ]; then
+                        _g_age=$((now - _g_lts))
+                        _keep_inc=$(awk -v ir="$_inc_row" -v cr="$_cand_row" -v age="$_g_age" 'BEGIN{
+                            split(ir,i,"|"); split(cr,c,"|");
+                            irtt=i[3]+0; crtt=c[3]+0; idir=i[2]+0; cdir=c[2]+0; iadj=i[4]+0; cadj=c[4]+0;
+                            if(irtt<=0 || irtt>=300) {print 0; exit}
+                            if(idir==0 && cdir==1 && crtt<120 && cadj<=iadj) {print 0; exit}
+                            if(age<120 || (iadj-cadj)<20) print 1; else print 0
+                        }')
+                        [ "$_keep_inc" = "1" ] && BEST_GAME_IDX="$_g_lidx"
+                    fi
+                fi
             fi
-            if [ -n "$_g_dir" ] && [ -n "$_g_all" ]; then
-                BEST_GAME_IDX=$(awk -v da="$_g_dir" -v aa="$_g_all" 'BEGIN{split(da,d,"|"); split(aa,a,"|"); if((d[2]+0) <= (a[2]+25) && (d[2]+0) < 120) print d[1]; else print a[1]}')
-            elif [ -n "$_g_all" ]; then
-                BEST_GAME_IDX="${_g_all%%|*}"
-            fi
+            rm -f "$_ge_file"
         fi
         [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
         local _pw_socks_ok=1 _pw_sm=""
@@ -6129,6 +6177,7 @@ EOF_S4O
             [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            _commit_game_latch
             if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
                 echo "1" > "$RUN_DIR/all_down_active"
             else
@@ -6298,6 +6347,7 @@ EOF_PDELTA
             APPLIED_CONFIG_GEN="$CONFIG_GEN"
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
+            _commit_game_latch
             if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
                 echo "1" > "$RUN_DIR/all_down_active"
             else
@@ -6708,6 +6758,7 @@ daemon_init_step() {
         return 2
     fi
     SETUP_PHASE="discovering_wans"
+    rm -f "$RUN_DIR/game_latch"
     init_self_id
     [ -r /usr/lib/doanduy_passwall_sync.sh ] && /bin/sh /usr/lib/doanduy_passwall_sync.sh flags >/dev/null 2>&1 || true
     prepare_mwan_system_state
@@ -6748,6 +6799,7 @@ EOF_INIT
         rtt=$(echo "$res" | cut -d'|' -f3)
         echo "$sc" > "$RUN_DIR/wan_${idx}.score"
         echo "$rtt" > "$RUN_DIR/wan_${idx}.rtt"
+        _update_wan_rtt_ewma "$idx" "$rtt" "$verdict"
         # FAIL-CLOSED AT STARTUP: only probe-verified OK WANs enter initial pool!
         if [ "$verdict" != "OK" ]; then
             echo "DOWN" > "$RUN_DIR/wan_${idx}.state"
@@ -6960,6 +7012,7 @@ EOF_PEND
             rtt=$(echo "$res" | cut -d'|' -f3)
             echo "$sc" > "$RUN_DIR/wan_${idx}.score"
             echo "$rtt" > "$RUN_DIR/wan_${idx}.rtt"
+            _update_wan_rtt_ewma "$idx" "$rtt" "$verdict"
             if [ "$verdict" = "OK" ]; then
                 echo "UP" > "$RUN_DIR/wan_${idx}.state"
                 echo "0" > "$RUN_DIR/wan_${idx}.fails"
@@ -7002,6 +7055,7 @@ EOF_PROM
         [ -n "$rtt" ] || rtt="999"
         echo "$score" > "$RUN_DIR/wan_${idx}.score"
         echo "$rtt" > "$RUN_DIR/wan_${idx}.rtt"
+        _update_wan_rtt_ewma "$idx" "$rtt" "$verdict"
         read_val "$RUN_DIR/wan_${idx}.state" "UP"; cur_st="$_rv"
         read_val "$RUN_DIR/wan_${idx}.fails" "0"; fails="$_rv"
         read_val "$RUN_DIR/wan_${idx}.oks" "0"; oks="$_rv"
@@ -7012,6 +7066,7 @@ EOF_PROM
             echo "$FAIL_THRESHOLD" > "$RUN_DIR/wan_${idx}.fails"
             if [ "$cur_st" != "DOWN" ]; then
                 echo "DOWN" > "$RUN_DIR/wan_${idx}.state"
+                rm -f "$RUN_DIR/wan_${idx}.rtt_ewma"
                 echo "1" > "$RUN_DIR/need_update"
                 echo "1" > "$RUN_DIR/was_down"
                 [ "$verdict" = "LINK_DOWN" ] && echo "1" > "$RUN_DIR/was_soft_bh"
@@ -7034,6 +7089,7 @@ EOF_PROM
             echo "0" > "$RUN_DIR/wan_${idx}.oks"
             if [ "$cur_st" != "DOWN" ] && [ "$fails" -ge "$FAIL_THRESHOLD" ]; then
                 echo "DOWN" > "$RUN_DIR/wan_${idx}.state"
+                rm -f "$RUN_DIR/wan_${idx}.rtt_ewma"
                 echo "1" > "$RUN_DIR/need_update"
                 echo "1" > "$RUN_DIR/was_down"
                 echo "1" > "$RUN_DIR/was_soft_bh"

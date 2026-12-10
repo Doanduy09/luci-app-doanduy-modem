@@ -3283,6 +3283,23 @@ save_iface_wd_state() {
     wd_write_tmp_safe "$sf" "$_payload" >/dev/null 2>&1 || true
 }
 
+reconcile_wwan_rps() {
+    local ifc="$1" dev="" q="" v=""
+    [ -x /etc/hotplug.d/iface/98-doanduy-wwan-rps ] || return 0
+    [ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && return 0
+    [ "$(uci -q get "network.${ifc}.proto" 2>/dev/null)" = "duydoan5g" ] || return 0
+    dev=$(ifstatus "$ifc" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    [ -n "$dev" ] && [ -d "/sys/class/net/${dev}/queues" ] || return 0
+    for q in "/sys/class/net/${dev}"/queues/rx-*/rps_cpus; do
+        [ -r "$q" ] || continue
+        v=$(tr -cd '0-9a-fA-F' < "$q" 2>/dev/null || true)
+        if [ -z "$v" ] || [ -z "$(printf '%s' "$v" | tr -d '0')" ]; then
+            ACTION=ifup INTERFACE="$ifc" sh /etc/hotplug.d/iface/98-doanduy-wwan-rps >/dev/null 2>&1 || true
+            break
+        fi
+    done
+}
+
 process_watchdog_iface() {
     local ACT_IFACE="$1" up_sec if_json if_state if_pending CUR_TS START_HEAL_S DUR SIG_INFO _rat _rsrp
     local t4_was_en=0 t4_dev="" t4_node="" t4_slot=""
@@ -3363,6 +3380,7 @@ process_watchdog_iface() {
             IFACE_NEXT_SLEEP=20
         fi
         monitor_5g_recovery "$ACT_IFACE"
+        reconcile_wwan_rps "$ACT_IFACE"
         sample_wwan_health "$ACT_IFACE"
         save_iface_wd_state "$ACT_IFACE"
         return 0
@@ -3547,6 +3565,7 @@ process_watchdog_iface() {
             echo "$(date): [Tầng 4 Thành Công] Khởi động lại giao diện WWAN (${ACT_IFACE}) đã khôi phục kết nối sau ${DUR}s!" >> "$LOG_FILE"
             rotate_log_if_needed
             FAIL_STREAK=0
+            reconcile_wwan_rps "$ACT_IFACE"
             send_tg_alert "🚀 <b>BÁC SĨ 5G: TỰ CHỮA LÀNH CỨNG THÀNH CÔNG! (Tầng 4 - ${ACT_IFACE})</b>
 ━━━━━━━━━━━━━━━━━━━
 ⚡ <b>Thời gian xử lý:</b> ~${DUR} giây
