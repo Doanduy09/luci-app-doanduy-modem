@@ -43,10 +43,11 @@ function wanKindBadge(kind) {
 
 function weightSourceLabel(src) {
     var s = String(src || '');
-    if (s.indexOf('benchmark') === 0) return 'Đo thực tế' + (s.indexOf('damped') !== -1 ? ' (đang nghẽn)' : '');
-    if (s.indexOf('passive_peak') === 0) return 'Tự học lưu lượng' + (s.indexOf('damped') !== -1 ? ' (đang nghẽn)' : '');
+    var tag = (s.indexOf('damped') !== -1) ? ' (đang nghẽn)' : (s.indexOf('high_rtt') !== -1 ? ' (giảm do ping cao)' : '');
+    if (s.indexOf('benchmark') === 0) return 'Đo thực tế' + tag;
+    if (s.indexOf('passive_peak') === 0) return 'Tự học lưu lượng' + tag;
     if (s === 'manual') return 'Thủ công';
-    return 'Cấu hình cổng' + (s.indexOf('damped') !== -1 ? ' (đang nghẽn)' : '');
+    return 'Cấu hình cổng' + tag;
 }
 
 function ensureMwanFlowStyle() {
