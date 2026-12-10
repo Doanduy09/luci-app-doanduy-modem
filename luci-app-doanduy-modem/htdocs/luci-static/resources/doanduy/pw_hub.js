@@ -25,7 +25,48 @@ return baseclass.extend({
         opts = opts || {};
         var onActionDone = (typeof opts.onActionDone === 'function') ? opts.onActionDone : function() {};
 
+        var ENGINE_NAMES = { passwall2: 'PassWall 2', passwall: 'PassWall', homeproxy: 'HomeProxy', nikki: 'Nikki' };
+        var currentStatus = { installed: false, enabled: false, engine: '' };
         var statusPill = E('span', { style: 'font-size: 11.5px; font-weight: 800; padding: 3px 10px; border-radius: 999px; background: #f1f5f9; color: #475569;' }, [ txt('⚪ Đang dò Proxy...') ]);
+        var toggleBtn = E('button', {
+            type: 'button',
+            class: 'btn',
+            style: 'display: none; padding: 4px 12px; font-size: 12px; font-weight: 800; border-radius: 999px; border: 1.5px solid #0f766e; background: #0f766e; color: #ffffff; cursor: pointer;',
+            click: function() {
+                if (isMutating || !currentStatus.installed) return;
+                var eng = engineSel.value || currentStatus.engine || 'auto';
+                var engName = ENGINE_NAMES[eng] || ENGINE_NAMES[currentStatus.engine] || 'Proxy';
+                if (currentStatus.enabled) {
+                    setControlsBusy(true);
+                    setText(toggleBtn, '⏳ Đang tắt...');
+                    callPwAction('stop', eng, '').then(function(r) {
+                        setControlsBusy(false);
+                        var ok = !!(r && r.success);
+                        ui.addNotification(null, E('p', {}, [ txt((r && r.message) || ('Đã tắt ' + engName + '!')) ]), ok ? 'info' : 'danger');
+                        setTimeout(function() { refresh(); onActionDone(); }, 700);
+                    }).catch(function(e) {
+                        setControlsBusy(false);
+                        ui.addNotification(null, E('p', {}, [ txt('Lỗi tắt ' + engName + ': ' + (e && e.message || e)) ]), 'danger');
+                        refresh();
+                    });
+                } else if (uriInput.value.trim()) {
+                    applyBtn.click();
+                } else {
+                    setControlsBusy(true);
+                    setText(toggleBtn, '⏳ Đang bật...');
+                    callPwAction('start', eng, '').then(function(r) {
+                        setControlsBusy(false);
+                        var ok = !!(r && r.success);
+                        ui.addNotification(null, E('p', {}, [ txt((r && r.message) || (ok ? ('Đã bật ' + engName + '!') : 'Không thể bật!')) ]), ok ? 'info' : 'danger');
+                        setTimeout(function() { refresh(); onActionDone(); }, 700);
+                    }).catch(function(e) {
+                        setControlsBusy(false);
+                        ui.addNotification(null, E('p', {}, [ txt('Lỗi bật ' + engName + ': ' + (e && e.message || e)) ]), 'danger');
+                        refresh();
+                    });
+                }
+            }
+        }, [ txt('▶ Bật PassWall 2') ]);
         var engineSel = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; font-weight: 700;' }, [
             E('option', { value: 'auto' }, [ txt('🤖 Tự nhận diện App Proxy trong ROM') ])
         ]);
@@ -124,6 +165,7 @@ return baseclass.extend({
 
         function setControlsBusy(busy) {
             isMutating = !!busy;
+            toggleBtn.disabled = isMutating;
             applyBtn.disabled = isMutating;
             stopBtn.disabled = isMutating;
             clearBtn.disabled = isMutating;
@@ -189,13 +231,28 @@ return baseclass.extend({
 
         function renderStatus(res) {
             if (!res || !res.success) return;
+            currentStatus = { installed: !!res.installed, enabled: !!res.enabled, engine: res.engine || '' };
             syncEngines(res.engines || [], res.engine || '');
             if (!res.installed) {
+                toggleBtn.style.display = 'none';
                 setText(statusPill, '⚪ ROM chưa cài app V2Ray');
                 statusPill.style.background = '#f1f5f9'; statusPill.style.color = '#64748b';
                 setText(infoText, 'Trình quay số tự ẩn/chờ khi ROM không tích hợp PassWall 2, PassWall, HomeProxy hoặc Nikki.');
                 clearEl(nodesBox);
                 return;
+            }
+            var engName = ENGINE_NAMES[res.engine] || 'Proxy';
+            toggleBtn.style.display = 'inline-flex';
+            if (res.enabled) {
+                setText(toggleBtn, '⏻ Tắt ' + engName);
+                toggleBtn.style.background = '#fef2f2';
+                toggleBtn.style.color = '#b91c1c';
+                toggleBtn.style.borderColor = '#dc2626';
+            } else {
+                setText(toggleBtn, '▶ Bật ' + engName);
+                toggleBtn.style.background = '#0f766e';
+                toggleBtn.style.color = '#ffffff';
+                toggleBtn.style.borderColor = '#0f766e';
             }
             syncIfaceOptions(res.wan_candidates || [], res.bind_iface || '');
             if (!dirty.mode && document.activeElement !== modeSel) {
@@ -292,7 +349,7 @@ return baseclass.extend({
                     E('div', { style: 'font-size: 14.5px; font-weight: 850; color: #0f172a;' }, [ txt('🛡️ Auto-Proxy Hub (PassWall 2 / PassWall / HomeProxy / Nikki • Đa Node & Hybrid)') ]),
                     E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 2px;' }, [ txt('Tự nhận diện App trên ROM, thêm node không mất node cũ, giữ Game/Bank đi WAN Ping thấp nhất & hoàn nguyên 100% khi tắt.') ])
                 ]),
-                statusPill
+                E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [ toggleBtn, statusPill ])
             ]),
             E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-bottom: 10px;' }, [
                 E('div', { style: 'grid-column: 1 / -1;' }, [ uriInput ]),

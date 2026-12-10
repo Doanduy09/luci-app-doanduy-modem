@@ -1119,14 +1119,40 @@ function M.action(req, ctx)
 		return { success = true, engine = eng, enabled = false, running = false, message = "Đã TẮT Proxy và khôi phục hoàn toàn AdShield/CleanDNS/Offload về mặc định!" }
 	elseif act == "start" or act == "restart" then
 		if eng == "passwall2" or eng == "passwall" then
+			local opt_node = (eng == "passwall") and "tcp_node" or "node"
+			local cur_node = trim(ctx.uci_get(eng .. ".@global[0]." .. opt_node) or "")
+			if cur_node == "" or cur_node == "nil" or cur_node == "rulenode" or cur_node == "examplenode" then
+				local secs = collect_uci_dd_sections(ctx, eng, "nodes")
+				if #secs >= 2 and trim(ctx.uci_get(eng .. ".dd_vless_urltest") or "") == "nodes" then
+					cur_node = "dd_vless_urltest"
+				elseif #secs >= 1 then
+					cur_node = secs[1].id
+				else
+					return { success = false, message = "Chưa có Node nào được cấu hình! Hãy dán link Node bên dưới trước khi bật." }
+				end
+				ctx.exec_argv("uci", { "set", eng .. ".@global[0]." .. opt_node .. "=" .. cur_node })
+				if eng == "passwall" then
+					ctx.exec_argv("uci", { "set", eng .. ".@global[0].udp_node=" .. cur_node })
+				end
+			end
 			ctx.exec_argv("uci", { "set", eng .. ".@global[0].enabled=1" })
 			ctx.exec_argv("uci", { "commit", eng })
+		elseif eng == "homeproxy" then
+			local cur_main = trim(ctx.uci_get("homeproxy.config.main_node") or "")
+			if cur_main == "" or cur_main == "nil" then
+				local hsecs = collect_uci_dd_sections(ctx, "homeproxy", "node")
+				if #hsecs == 0 then
+					return { success = false, message = "HomeProxy chưa có Node nào! Hãy dán link Node trước khi bật." }
+				end
+				ctx.exec_argv("uci", { "set", "homeproxy.config.main_node=" .. hsecs[1].id })
+				ctx.exec_argv("uci", { "commit", "homeproxy" })
+			end
 		elseif eng == "nikki" then
 			ctx.exec_argv("uci", { "set", "nikki.config.enabled=1" })
 			ctx.exec_argv("uci", { "commit", "nikki" })
 		end
 		apply_live_sync(eng)
-		return { success = true, engine = eng, enabled = true, running = is_engine_running(ctx, eng), message = "Đã bật lại Proxy và đồng bộ chống xung đột!" }
+		return { success = true, engine = eng, enabled = true, running = is_engine_running(ctx, eng), message = "Đã bật " .. (ENGINE_LABELS[eng] or eng) .. " và đồng bộ chống xung đột!" }
 	elseif act == "select_node" then
 		if nid_req == "" or not ctx.is_safe_name(nid_req) then
 			return { success = false, message = "Node ID không hợp lệ!" }
