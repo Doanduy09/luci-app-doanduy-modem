@@ -4900,7 +4900,7 @@ update_passive_throughput_and_weights() {
             echo "$new_base" > "$RUN_DIR/wan_${idx}.base_rtt"
             base_rtt="$new_base"
         fi
-        is_cong_now=$(awk -v sc="$sc" -v exp="$exp_sc" -v r="$rtt" -v b="$base_rtt" 'BEGIN{rv=r+0; bv=b+0; thr=(bv*3 > 180) ? bv*3 : 180; if((sc+0) < (exp+0) || (bv>0 && rv>thr && rv<900)) print 1; else print 0}')
+        is_cong_now=$(awk -v sc="$sc" -v ex="$exp_sc" -v r="$rtt" -v b="$base_rtt" 'BEGIN{rv=r+0; bv=b+0; thr=(bv*3 > 180) ? bv*3 : 180; if((sc+0) < (ex+0) || (bv>0 && rv>thr && rv<900)) print 1; else print 0}')
         cong_flag=0
         if [ "$is_cong_now" = "1" ]; then
             cs0=$(cat "$RUN_DIR/wan_${idx}.cong_since" 2>/dev/null || echo 0)
