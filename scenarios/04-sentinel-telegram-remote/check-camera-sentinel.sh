@@ -797,7 +797,8 @@ echo "$_rem_out" | grep -q '"rollback_applied":true'
 [ ! -e "$TMP_T/rtest/nft.d/dstnat_wan/95-doanduy-wan-luci.nft" ]
 
 # 4f. Verify lookup_ip_for_mac falls back to Mesh peer mesh_lan_hosts.json when camera sits behind a leaf node
-if command -v lua >/dev/null 2>&1; then
+grep -q 'mesh_lan_hosts\.json' "$REC"
+if command -v lua >/dev/null 2>&1 && lua -e 'require("cjson.safe")' >/dev/null 2>&1; then
 	mkdir -p "$TMP_T/mtest/bin"
 	cat > "$TMP_T/mtest/mesh_status.json" << 'EOF'
 {"peers":[{"ip":"192.168.1.11"}]}

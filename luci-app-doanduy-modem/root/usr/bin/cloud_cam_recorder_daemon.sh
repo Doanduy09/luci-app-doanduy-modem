@@ -1403,6 +1403,8 @@ resolve_cam_endpoint() {
 	RESOLVED_UCI_IP=""
 	RESOLVED_UCI_RTSP=""
 	RESOLVED_UCI_AUTO="0"
+	RESOLVED_UCI_MAC=""
+	RESOLVED_UCI_MAC_RAW=""
 
 	local orig_rev="" orig_ip="" orig_rtsp="" orig_auto="" _snap_f="" _snap_rc=0
 	local _cfg_port="" uci_mac_raw="" uci_mac_cleared=""
@@ -1473,7 +1475,8 @@ resolve_cam_endpoint() {
 					RESOLVED_UCI_IP="$dyn_ip"
 					RESOLVED_UCI_RTSP="$new_rtsp"
 					RESOLVED_UCI_AUTO="$orig_auto"
-					RESOLVED_UCI_MAC="$uci_mac_raw"
+					RESOLVED_UCI_MAC="${uci_mac_raw:-$cam_mac}"
+					RESOLVED_UCI_MAC_RAW="$uci_mac_raw"
 					return 0
 				fi
 			fi
@@ -1518,7 +1521,8 @@ resolve_cam_endpoint() {
 				RESOLVED_UCI_IP="$orig_ip"
 				RESOLVED_UCI_RTSP="$orig_rtsp"
 				RESOLVED_UCI_AUTO="$orig_auto"
-				RESOLVED_UCI_MAC="$uci_mac_raw"
+				RESOLVED_UCI_MAC="${uci_mac_raw:-$cam_mac}"
+				RESOLVED_UCI_MAC_RAW="$uci_mac_raw"
 				return 0
 			fi
 		fi
@@ -1558,7 +1562,8 @@ resolve_cam_endpoint() {
 				RESOLVED_UCI_IP="$orig_ip"
 				RESOLVED_UCI_RTSP="$aligned_rtsp"
 				RESOLVED_UCI_AUTO="$orig_auto"
-				RESOLVED_UCI_MAC="$uci_mac_raw"
+				RESOLVED_UCI_MAC="${uci_mac_raw:-$cam_mac}"
+				RESOLVED_UCI_MAC_RAW="$uci_mac_raw"
 				return 0
 			fi
 		fi
@@ -1700,6 +1705,7 @@ run_camera_loop() {
 		local cas_uci_rtsp="$RESOLVED_UCI_RTSP"
 		local cas_uci_auto="$RESOLVED_UCI_AUTO"
 		local cas_uci_mac="$RESOLVED_UCI_MAC"
+		local cas_uci_raw_mac="$RESOLVED_UCI_MAC_RAW"
 		# Hash the committed UCI RTSP URL (not runtime IP-pinned URL) to match reload_daemon_locked!
 		_write_cam_loop_url_hash "$cam_id" "${cas_uci_rtsp:-$r_url}" || true
 		fail_count=0
@@ -1955,7 +1961,7 @@ exec "$@"
 					[ "$MNT_ABORTED" -eq 1 ] && break
 					sz=$(wc -c < "$part_file" 2>/dev/null || echo 0)
 					if [ "$sz" -gt 10240 ]; then
-						if commit_recorder_cam_update "$cam_id" "$loop_rev" "$cas_uci_ip" "$cas_uci_rtsp" "$cam_ip" "$try_url" 1 "$cas_uci_auto" "$cas_uci_mac" "1"; then
+						if commit_recorder_cam_update "$cam_id" "$loop_rev" "$cas_uci_ip" "$cas_uci_rtsp" "$cam_ip" "$try_url" 1 "$cas_uci_auto" "$cas_uci_raw_mac" "1"; then
 							cas_uci_rtsp="$try_url"
 							_write_cam_loop_url_hash "$cam_id" "$cas_uci_rtsp" || true
 							logger -t cloud_cam "✅ Tự nhận đúng luồng RTSP cho ${cname}: ${p_path}"
