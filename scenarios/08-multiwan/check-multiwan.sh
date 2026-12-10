@@ -644,7 +644,7 @@ grep -q 'zalo.me' "$MWAN_BIN"
 grep -q 'manual_off_sig' "$MWAN_BIN"
 grep -q 'manual_off_sig' "$MWAN_RPCD"
 grep -q 'first_dst_v4' "$MWAN_BIN"
-grep -q 'limit rate 4/minute burst 4 packets' "$MWAN_BIN"
+grep -q 'ip saddr . ip daddr != @first_dst_v4' "$MWAN_BIN"
 grep -q 'www\.speedtest\.net' "$MWAN_BIN"
 # Explicit Failover priority must route primary through BEST_GAME_IDX (not blind row #1)
 MODE="failover"; GAME_WAN="wan"; rm -f "$RUN_DIR/pw_bind_dev"
