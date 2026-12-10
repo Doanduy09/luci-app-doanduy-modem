@@ -3703,34 +3703,41 @@ optimize_hw_offload() {
 		local has_nss=0 has_hw=0 cur_fo cur_hw want_fo="" want_hw="" changed=0 tx_d="" rb_d=""
 		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
 		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
-			if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
-				has_nss=1
-			elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
-				has_nss=2
-			elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
-			     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
-			     [ -d /sys/kernel/debug/ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
-				has_hw=1
-			fi
-
 			cur_fo=$(_mesh_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || printf '__unset__')
 			cur_hw=$(_mesh_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || printf '__unset__')
 
-			if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
+			if command -v doanduy_is_offload_blocked >/dev/null 2>&1 && doanduy_is_offload_blocked; then
 				if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
 					want_fo="0"; want_hw="0"; changed=1
-					if [ "$has_nss" = "2" ]; then
-						log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
-					else
-						log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
-					fi
+					log_mesh "Phát hiện PassWall/Proxy hoặc Custom TTL -> Giữ tắt fw4 flow_offloading tránh xung đột."
 				fi
 			else
-				local target_hw="0"
-				[ "$has_hw" = "1" ] && target_hw="1"
-				if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
-					want_fo="1"; want_hw="$target_hw"; changed=1
-					log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
+				if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
+					has_nss=1
+				elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
+					has_nss=2
+				elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
+				     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
+				     [ -d /sys/kernel/debug/ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
+					has_hw=1
+				fi
+
+				if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
+					if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
+						want_fo="0"; want_hw="0"; changed=1
+						if [ "$has_nss" = "2" ]; then
+							log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
+						else
+							log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
+						fi
+					fi
+				else
+					local target_hw="0"
+					[ "$has_hw" = "1" ] && target_hw="1"
+					if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
+						want_fo="1"; want_hw="$target_hw"; changed=1
+						log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
+					fi
 				fi
 			fi
 
@@ -4144,8 +4151,19 @@ sync_node_services() {
 				dnsmasq_ctl_locked enable || restore_err=1
 				dnsmasq_ctl_locked start || restore_err=1
 			fi
-			if pidof dnsmasq >/dev/null 2>&1 && grep -qE '^nameserver[[:space:]]+192\.168\.1\.1$' /tmp/resolv.conf 2>/dev/null; then
-				printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > /tmp/resolv.conf 2>/dev/null || true
+			local _cur_lan_ip4="" _rsv_match=0
+			_cur_lan_ip4=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | awk '{print $1}' || true)
+			if pidof dnsmasq >/dev/null 2>&1 && [ -r /tmp/resolv.conf ]; then
+				if grep -qE '^nameserver[[:space:]]+192\.168\.1\.1$' /tmp/resolv.conf 2>/dev/null; then
+					_rsv_match=1
+				elif [ -n "$_cur_lan_ip4" ] && grep -qxF "nameserver ${_cur_lan_ip4}" /tmp/resolv.conf 2>/dev/null; then
+					_rsv_match=1
+				fi
+				if [ "$_rsv_match" = "1" ]; then
+					local _rsv_tmp="/tmp/.resolv.conf.mesh.$$"
+					printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > "$_rsv_tmp" 2>/dev/null && \
+						mv -f "$_rsv_tmp" /tmp/resolv.conf 2>/dev/null || rm -f "$_rsv_tmp" 2>/dev/null || true
+				fi
 			fi
 		fi
 		[ "$restore_err" -eq 0 ] && [ ! -f "$NODE_PAUSED_FLAG" ] && [ ! -f "$NODE_SVC_MODE_FILE" ] || return 1

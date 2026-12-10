@@ -756,6 +756,41 @@ local function collect_pinned_clients()
 	return order
 end
 
+local function read_iface_meta_iccid(iface)
+	if not is_safe_name(iface) then return "" end
+	local raw = read_file("/tmp/duydoan5g_modem_meta_" .. iface)
+	if not raw then return "" end
+	local ic = raw:match("META_ICCID='([0-9]+)'") or raw:match('META_ICCID="([0-9]+)"') or ""
+	if #ic >= 15 then return ic end
+	return ""
+end
+
+local function compute_cycle_key(ict_ts, billing_day)
+	local b = math.floor(tonumber(billing_day) or 1)
+	if b < 1 then b = 1 elseif b > 28 then b = 28 end
+	local d = os.date("!*t", ict_ts)
+	if not d then return "" end
+	local y, m = d.year, d.month
+	if d.day < b then
+		m = m - 1
+		if m < 1 then m = 12; y = y - 1 end
+	end
+	return string.format("%04d-%02d", y, m)
+end
+
+local function record_hist7(htab, ict_day, delta)
+	if type(htab) ~= "table" or not ict_day or ict_day == "" then return end
+	if delta > 0 then
+		htab[ict_day] = (tonumber(htab[ict_day]) or 0) + delta
+	end
+	local keys = {}
+	for k, _ in pairs(htab) do keys[#keys + 1] = k end
+	if #keys > 7 then
+		table.sort(keys)
+		for i = 1, (#keys - 7) do htab[keys[i]] = nil end
+	end
+end
+
 local function sample_usage(wans, force_flush)
 	if type(wans) ~= "table" then return nil, true end
 	local sample_ms = nil
@@ -781,6 +816,7 @@ local function sample_usage(wans, force_flush)
 	local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE)
 	if type(db) ~= "table" then db = {} end
 	if type(db.ifaces) ~= "table" then db.ifaces = {} end
+	if type(db.sims) ~= "table" then db.sims = {} end
 	local now = os.time()
 	local valid_clock = (now >= 1735689600)
 	local ict_day = valid_clock and os.date("!%Y-%m-%d", now + 25200) or (db.day or "")
@@ -789,10 +825,13 @@ local function sample_usage(wans, force_flush)
 	if valid_clock then
 		if db.day and db.day ~= "" and db.day ~= ict_day then
 			for _, rec in pairs(db.ifaces) do rec.daily_bytes = 0 end
+			for _, srec in pairs(db.sims) do if type(srec) == "table" then srec.daily_bytes = 0 end end
 			rolled = true
 		end
 		if db.month and db.month ~= "" and db.month ~= ict_mon then
-			for _, rec in pairs(db.ifaces) do rec.monthly_bytes = 0 end
+			for _, rec in pairs(db.ifaces) do
+				if not rec.cycle_key or rec.cycle_key == "" then rec.monthly_bytes = 0 end
+			end
 			rolled = true
 		end
 		db.day = ict_day
@@ -816,6 +855,7 @@ local function sample_usage(wans, force_flush)
 			local cur_rx = (sn and sn.rx_n) or tonumber(w.rx_bytes) or 0
 			local cur_tx = (sn and sn.tx_n) or tonumber(w.tx_bytes) or 0
 			local cur_ifindex = (sn and sn.ifindex) or nil
+			local delta_iface = 0
 			local rec = db.ifaces[iface]
 			if type(rec) ~= "table" then
 				rec = { last_dev = dev, last_ifindex = cur_ifindex, prev_rx = cur_rx, prev_tx = cur_tx, daily_bytes = 0, monthly_bytes = 0 }
@@ -833,6 +873,7 @@ local function sample_usage(wans, force_flush)
 					return 0
 				end
 				local d = calc_delta(cur_rx, rec.prev_rx) + calc_delta(cur_tx, rec.prev_tx)
+				delta_iface = d
 				if d > 0 then
 					rec.daily_bytes = (tonumber(rec.daily_bytes) or 0) + d
 					rec.monthly_bytes = (tonumber(rec.monthly_bytes) or 0) + d
@@ -847,10 +888,66 @@ local function sample_usage(wans, force_flush)
 				rec.prev_tx = cur_tx
 			end
 			local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
+			local bday = math.floor(tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".billing_day")) or 1)
+			if bday < 1 then bday = 1 elseif bday > 28 then bday = 28 end
+			local ckey = valid_clock and compute_cycle_key(now + 25200, bday) or (rec.cycle_key or "")
+			if valid_clock and rec.cycle_key and rec.cycle_key ~= "" and ckey ~= "" and rec.cycle_key ~= ckey then
+				rec.monthly_bytes = 0
+				rolled = true
+			end
+			if ckey ~= "" then rec.cycle_key = ckey end
+
+			local iccid = read_iface_meta_iccid(iface)
+			local srec = (iccid ~= "") and db.sims[iccid] or nil
+			if iccid ~= "" then
+				if type(srec) ~= "table" then
+					local inherit = (not rec.last_iccid or rec.last_iccid == "")
+					srec = {
+						daily_bytes = inherit and (tonumber(rec.daily_bytes) or 0) or 0,
+						monthly_bytes = inherit and (tonumber(rec.monthly_bytes) or 0) or 0,
+						cycle_key = ckey,
+						hist7 = (inherit and type(rec.hist7) == "table") and rec.hist7 or {}
+					}
+					db.sims[iccid] = srec
+				end
+				if type(srec.hist7) ~= "table" then srec.hist7 = {} end
+				if valid_clock and srec.cycle_key and srec.cycle_key ~= "" and ckey ~= "" and srec.cycle_key ~= ckey then
+					srec.monthly_bytes = 0
+					rolled = true
+				end
+				if ckey ~= "" then srec.cycle_key = ckey end
+				if rec.last_iccid and rec.last_iccid ~= "" and rec.last_iccid ~= iccid then
+					rec.daily_bytes = tonumber(srec.daily_bytes) or 0
+					rec.monthly_bytes = tonumber(srec.monthly_bytes) or 0
+					baseline_changed = true
+				end
+				rec.last_iccid = iccid
+				if delta_iface > 0 then
+					srec.daily_bytes = (tonumber(srec.daily_bytes) or 0) + delta_iface
+					srec.monthly_bytes = (tonumber(srec.monthly_bytes) or 0) + delta_iface
+				end
+				record_hist7(srec.hist7, ict_day, delta_iface)
+			else
+				if type(rec.hist7) ~= "table" then rec.hist7 = {} end
+				record_hist7(rec.hist7, ict_day, delta_iface)
+			end
+
 			local dlim = tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".daily_limit_gb")) or 0
 			local mlim = tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".monthly_limit_gb")) or 0
-			local d_b = tonumber(rec.daily_bytes) or 0
-			local m_b = tonumber(rec.monthly_bytes) or 0
+			local d_b = (srec and tonumber(srec.daily_bytes)) or tonumber(rec.daily_bytes) or 0
+			local m_b = (srec and tonumber(srec.monthly_bytes)) or tonumber(rec.monthly_bytes) or 0
+			local htab = (srec and srec.hist7) or rec.hist7 or {}
+			local hsum, hcnt = 0, 0
+			for _, bv in pairs(htab) do
+				local n = tonumber(bv) or 0
+				if n > 0 then hsum = hsum + n; hcnt = hcnt + 1 end
+			end
+			local avg_daily_b = (hcnt > 0) and (hsum / hcnt) or 0
+			local avg_daily_mb = (avg_daily_b > 0) and math.floor(avg_daily_b / 1048576 + 0.5) or 0
+			local est_days_left = nil
+			if mlim > 0 and avg_daily_b > 0 then
+				est_days_left = math.floor(math.max(0, mlim * 1073741824 - m_b) / avg_daily_b)
+			end
 			local wl = "none"
 			if (dlim > 0 and d_b >= dlim * 1073741824) or (mlim > 0 and m_b >= mlim * 1073741824) then
 				wl = "exceeded"
@@ -862,6 +959,10 @@ local function sample_usage(wans, force_flush)
 				monthly_bytes = m_b,
 				daily_limit_gb = dlim,
 				monthly_limit_gb = mlim,
+				billing_day = bday,
+				iccid = (iccid ~= "") and iccid or nil,
+				avg_daily_mb = (avg_daily_mb > 0) and avg_daily_mb or nil,
+				est_days_left = est_days_left,
 				warn_level = wl
 			}
 			local q_flag = RUN_DIR .. "/wan_" .. safe_k .. ".quota_exceeded"
@@ -1232,14 +1333,17 @@ local function handle_set_usage_limit(req)
 	local iface = trim(req.iface)
 	local dlim = tonumber(trim(req.daily_limit_gb or "0"))
 	local mlim = tonumber(trim(req.monthly_limit_gb or "0"))
+	local bday = tonumber(trim(req.billing_day or "1"))
 	if not dlim or dlim < 0 or dlim > 100000 or not mlim or mlim < 0 or mlim > 100000 then
 		return { success = false, message = "Hạn mức dung lượng (GB) phải từ 0 đến 100000!" }
 	end
+	if not bday or bday < 1 or bday > 28 then bday = 1 else bday = math.floor(bday) end
 	return with_rpcd_lock(function()
 		local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
 		local ok = uci_set("doanduy_mwan.wan_" .. safe_k .. "=wan")
 			and uci_set("doanduy_mwan.wan_" .. safe_k .. ".daily_limit_gb=" .. tostring(dlim))
 			and uci_set("doanduy_mwan.wan_" .. safe_k .. ".monthly_limit_gb=" .. tostring(mlim))
+			and uci_set("doanduy_mwan.wan_" .. safe_k .. ".billing_day=" .. tostring(bday))
 		if not ok or not uci_commit("doanduy_mwan") then
 			uci_revert("doanduy_mwan")
 			return { success = false, message = "Lỗi lưu hạn mức dung lượng!" }
@@ -1272,7 +1376,12 @@ local function handle_reset_usage(req)
 		for k, rec in pairs(db.ifaces) do
 			if iface == "" or k == iface then
 				if scope == "daily" or scope == "all" then rec.daily_bytes = 0 end
-				if scope == "monthly" or scope == "all" then rec.monthly_bytes = 0 end
+				if scope == "monthly" or scope == "all" then rec.monthly_bytes = 0; rec.hist7 = (scope == "all") and {} or rec.hist7 end
+				if type(db.sims) == "table" and rec.last_iccid and type(db.sims[rec.last_iccid]) == "table" then
+					local srec = db.sims[rec.last_iccid]
+					if scope == "daily" or scope == "all" then srec.daily_bytes = 0 end
+					if scope == "monthly" or scope == "all" then srec.monthly_bytes = 0; srec.hist7 = (scope == "all") and {} or srec.hist7 end
+				end
 			end
 		end
 		db.last_flash_ts = os.time()
@@ -2504,7 +2613,7 @@ if cmd == "list" then
 		diagBundle = {},
 		netMatrix = {},
 		benchmarkWans = {},
-		setUsageLimit = { iface = "string", daily_limit_gb = "string", monthly_limit_gb = "string" },
+		setUsageLimit = { iface = "string", daily_limit_gb = "string", monthly_limit_gb = "string", billing_day = "string" },
 		resetUsage = { iface = "string", scope = "string" },
 		pwStatus = {},
 		pwQuickSetup = { uri = "string", bind_mode = "string", bind_iface = "string", proxy_mode = "string", tcp_proxy_way = "string", engine = "string" },

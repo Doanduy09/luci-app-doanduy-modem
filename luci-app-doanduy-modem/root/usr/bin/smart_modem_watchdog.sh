@@ -759,22 +759,73 @@ firewall_enabled() {
     return 1
 }
 
+_wd_cleanup_failover_dns() {
+    local _cf="" _removed=0 _dns_lock="${WD_LOCK_DIR:-/var/lock}/doanduy_dnsmasq.lock"
+    for _cf in "${WD_DNSMASQ_DIR:-/tmp/dnsmasq.d}/upstream_failover.conf" /tmp/dnsmasq.d/upstream_failover.conf /tmp/dnsmasq.*.d/upstream_failover.conf; do
+        [ -e "$_cf" ] && { _removed=1; break; }
+    done
+    [ "$_removed" = "0" ] && return 0
+    _removed=0
+    (
+        { command exec 8>&-; } 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            _dl=0
+            while ! flock -x -n 6 2>/dev/null; do
+                _dl=$((_dl + 1))
+                [ "$_dl" -ge 15 ] && exit 1
+                usleep 200000 2>/dev/null || sleep 1
+            done
+        fi
+        for _cf in "${WD_DNSMASQ_DIR:-/tmp/dnsmasq.d}/upstream_failover.conf" /tmp/dnsmasq.d/upstream_failover.conf /tmp/dnsmasq.*.d/upstream_failover.conf; do
+            if [ -e "$_cf" ] || [ -L "$_cf" ]; then
+                rm -f "$_cf" 2>/dev/null && _removed=1 || true
+            fi
+        done
+        if [ "$_removed" = "1" ]; then
+            killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq reload >/dev/null 2>&1 6>&- || true
+        fi
+    ) 6>>"$_dns_lock" || true
+}
+
 heal_tier1_dns_mss() {
     local iface="${1:-$(get_smart_iface)}"
+    local _fw_lock="${WD_LOCK_DIR:-/var/lock}/${DOANDUY_FIREWALL_LOCK##*/}"
+    [ -n "${DOANDUY_FIREWALL_LOCK:-}" ] && _fw_lock="$DOANDUY_FIREWALL_LOCK"
+    [ -z "$_fw_lock" ] && _fw_lock="${WD_LOCK_DIR:-/var/lock}/doanduy_firewall.lock"
     echo "$(date): [Tầng 1] Sửa lỗi DNS & TCP MSS PMTU Clamping (${iface})..."
-    # 0. Bảo vệ tường lửa Firewall & NAT Masquerade (Chống rớt mạng LAN/Wi-Fi)
+    # 0. Bảo vệ tường lửa Firewall & NAT Masquerade (Chống rớt mạng LAN/Wi-Fi) dưới firewall lock chung
     if command -v nft >/dev/null 2>&1; then
         if ! nft list table inet fw4 >/dev/null 2>&1 || ! firewall_enabled; then
-            echo "$(date): [Tầng 1] Phát hiện Firewall/NAT bị ngắt hoặc thiếu symlink S19. Kích hoạt lại Firewall..."
-            /etc/init.d/firewall enable >/dev/null 2>&1 8>&-
-            /etc/init.d/firewall restart >/dev/null 2>&1 8>&-
+            mkdir -p "$(dirname "$_fw_lock")" 2>/dev/null || true
+            (
+                { command exec 8>&-; } 2>/dev/null || true
+                if command -v flock >/dev/null 2>&1; then
+                    _fl=0
+                    while ! flock -x -n 7 2>/dev/null; do
+                        _fl=$((_fl + 1))
+                        [ "$_fl" -ge 20 ] && exit 1
+                        usleep 250000 2>/dev/null || sleep 1
+                    done
+                fi
+                if ! nft list table inet fw4 >/dev/null 2>&1 || ! firewall_enabled; then
+                    echo "$(date): [Tầng 1] Phát hiện Firewall/NAT bị ngắt hoặc thiếu symlink S19. Kích hoạt lại Firewall..."
+                    /etc/init.d/firewall enable >/dev/null 2>&1 7>&-
+                    /etc/init.d/firewall restart >/dev/null 2>&1 7>&-
+                fi
+            ) 7>>"$_fw_lock" || true
             sleep 1
         fi
     fi
     apply_mss_clamping
     if ! check_dns_status; then
         local _dns_lock="${WD_LOCK_DIR:-/var/lock}/doanduy_dnsmasq.lock"
-        local _dns_dir="${WD_DNSMASQ_DIR:-/tmp/dnsmasq.d}"
+        local _dns_dir="${WD_DNSMASQ_DIR:-}"
+        if [ -z "$_dns_dir" ]; then
+            if command -v doanduy_dnsmasq_resolve_confdir >/dev/null 2>&1; then
+                _dns_dir=$(doanduy_dnsmasq_resolve_confdir 2>/dev/null || true)
+            fi
+            [ -n "$_dns_dir" ] || _dns_dir="/tmp/dnsmasq.d"
+        fi
         local _dns_conf="${_dns_dir}/upstream_failover.conf"
         mkdir -p "${WD_LOCK_DIR:-/var/lock}" 2>/dev/null || true
         echo "$(date): [Tầng 1] Làm mới bộ đệm dnsmasq dưới khóa chung..."
@@ -784,8 +835,8 @@ heal_tier1_dns_mss() {
                 _dl=0
                 while ! flock -x -n 6 2>/dev/null; do
                     _dl=$((_dl + 1))
-                    [ "$_dl" -ge 10 ] && exit 1
-                    sleep 1
+                    [ "$_dl" -ge 20 ] && exit 1
+                    usleep 250000 2>/dev/null || sleep 1
                 done
             fi
             killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-
@@ -807,8 +858,8 @@ heal_tier1_dns_mss() {
                         _dl=0
                         while ! flock -x -n 6 2>/dev/null; do
                             _dl=$((_dl + 1))
-                            [ "$_dl" -ge 10 ] && exit 1
-                            sleep 1
+                            [ "$_dl" -ge 20 ] && exit 1
+                            usleep 250000 2>/dev/null || sleep 1
                         done
                     fi
                     mkdir -p "$_dns_dir" 2>/dev/null || exit 1
@@ -3371,6 +3422,7 @@ process_watchdog_iface() {
     fi
 
     if check_internet_status "$ACT_IFACE"; then
+        _wd_cleanup_failover_dns
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
         HEALTHY_STREAK=$(( ${HEALTHY_STREAK:-0} + 1 ))

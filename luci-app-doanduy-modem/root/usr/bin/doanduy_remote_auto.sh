@@ -1666,16 +1666,15 @@ configure_vm_routing() {
 	fi
 	# Never add global main-table 100.64.0.0/10 route (hijacks Viettel/VNPT/MobiFone 4G/5G CGNAT WANs; tailscaled owns table 52!)
 	if [ -n "$(uci -q get network.tailscale_cgnat 2>/dev/null)" ]; then
-		uci -q delete network.tailscale_cgnat
-		net_chg=1
+		doanduy_uci_tx_ops_argv network "delete tailscale_cgnat" >/dev/null 2>&1 && net_chg=1
 	fi
 	if [ "$(uci -q get network.tailscale_cgnat6.target)" != "fd7a:115c:a1e0::/48" ]; then
-		uci set network.tailscale_cgnat6=route6
-		uci set network.tailscale_cgnat6.interface='tailscale'
-		uci set network.tailscale_cgnat6.target='fd7a:115c:a1e0::/48'
-		net_chg=1
+		doanduy_uci_tx_ops_argv network \
+			"set tailscale_cgnat6=route6" \
+			"set tailscale_cgnat6.interface=tailscale" \
+			"set tailscale_cgnat6.target=fd7a:115c:a1e0::/48" >/dev/null 2>&1 && net_chg=1
 	fi
-	[ "$net_chg" = "1" ] && { uci commit network; /etc/init.d/network reload </dev/null >/dev/null 2>&1 || true; }
+	[ "$net_chg" = "1" ] && { /etc/init.d/network reload </dev/null >/dev/null 2>&1 || true; }
 
 	ts_zone=$(uci show firewall 2>/dev/null | grep -i "\.name='tailscale'" | cut -d'.' -f2 | head -n 1)
 	if [ -z "$ts_zone" ]; then
@@ -1697,12 +1696,47 @@ configure_vm_routing() {
 		f3=$(uci add firewall forwarding); uci set "firewall.${f3}.src=tailscale"; uci set "firewall.${f3}.dest=wan"
 		fw_chg=1
 	fi
-	[ "$fw_chg" = "1" ] && { uci commit firewall; /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 || true; }
+	if [ "$fw_chg" = "1" ]; then
+		uci -q changes firewall >/dev/null 2>&1 && uci -q revert firewall >/dev/null 2>&1 || true
+		local _fw_ops="" _fw_rc=0
+		_fw_ops=$(mktemp /tmp/dd_ts_fw_ops.XXXXXX 2>/dev/null || true)
+		if [ -n "$_fw_ops" ] && [ -f "$_fw_ops" ]; then
+			: > "$_fw_ops"
+			if [ -z "$(uci show firewall 2>/dev/null | grep -i "\.name='tailscale'")" ]; then
+				cat >> "$_fw_ops" << 'EOF_TSFW'
+add zone
+set @zone[-1].name=tailscale
+set @zone[-1].input=ACCEPT
+set @zone[-1].output=ACCEPT
+set @zone[-1].forward=ACCEPT
+set @zone[-1].masq=1
+set @zone[-1].mtu_fix=1
+set @zone[-1].device=tailscale0
+add_list @zone[-1].network=tailscale
+EOF_TSFW
+			fi
+			if ! uci show firewall 2>/dev/null | grep -q "\.src='tailscale'"; then
+				cat >> "$_fw_ops" << 'EOF_TSFWD'
+add forwarding
+set @forwarding[-1].src=tailscale
+set @forwarding[-1].dest=lan
+add forwarding
+set @forwarding[-1].src=lan
+set @forwarding[-1].dest=tailscale
+add forwarding
+set @forwarding[-1].src=tailscale
+set @forwarding[-1].dest=wan
+EOF_TSFWD
+			fi
+			DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_commit firewall "$_fw_ops" >/dev/null 2>&1 || _fw_rc=$?
+			rm -f "$_fw_ops" 2>/dev/null || true
+			[ "$_fw_rc" -eq 0 ] || [ "$_fw_rc" -eq 3 ] && /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 || true
+		fi
+	fi
 
 	if [ "$(uci -q get uhttpd.main.rfc1918_filter)" = "1" ]; then
-		uci set uhttpd.main.rfc1918_filter='0'
-		uci commit uhttpd
-		/etc/init.d/uhttpd reload </dev/null >/dev/null 2>&1 || true
+		doanduy_uci_tx_ops_argv uhttpd "set main.rfc1918_filter=0" >/dev/null 2>&1 && \
+			/etc/init.d/uhttpd reload </dev/null >/dev/null 2>&1 || true
 	fi
 }
 

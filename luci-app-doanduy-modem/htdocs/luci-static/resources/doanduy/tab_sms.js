@@ -10,6 +10,9 @@ var callDeleteAllSMS     = rpc.declare({ object: 'luci.sms-status', method: 'del
 var callDeleteSingleSMS  = rpc.declare({ object: 'luci.sms-status', method: 'deleteSingleSMS', params: ['indices', 'storage', 'modem_id', 'iccid', 'fingerprint', 'backend'], expect: { } });
 var callSendSMS          = rpc.declare({ object: 'luci.sms-status', method: 'sendSMS', params: ['target', 'msg'] });
 var callCheckDataBalance = rpc.declare({ object: 'luci.sms-status', method: 'checkDataBalance', expect: { } });
+var callSetSmsTgMirror   = rpc.declare({ object: 'luci.sms-status', method: 'setSmsTgMirror', params: ['enabled'], expect: { } });
+var callGetSimLockState  = rpc.declare({ object: 'luci.sms-status', method: 'getSimLockState', expect: { } });
+var callUnlockSimPinPuk  = rpc.declare({ object: 'luci.sms-status', method: 'unlockSimPinPuk', params: ['pin', 'puk'], expect: { } });
 var callSimGetState      = rpc.declare({ object: 'doanduy.sim', method: 'getState', expect: { } });
 var callSimSaveTime      = rpc.declare({ object: 'doanduy.sim', method: 'saveTime', params: ['time'], expect: { } });
 var callSimSavePackage   = rpc.declare({ object: 'doanduy.sim', method: 'savePackage', params: ['package', 'dest'], expect: { } });
@@ -1187,38 +1190,53 @@ return baseclass.extend({
                         if (failNeedRef) syncInboxIdentity.triggerPostDeleteRefresh();
                         return;
                     }
-                    ui.addNotification(null, E('p', ['📨 Đã gửi lệnh tra cước tới tổng đài ' + ((res && res.dst) || '') + ' (' + ((res && res.carrier) || '') + '), đang làm mới hộp thư...']), 'info');
-                    callFetchSMS().then(function(rep) {
-                        var needPostRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
-                        fastCheckDataBtn.disabled = false;
-                        fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
+                    var waitMs = (res && typeof res.wait_ms === 'number' && res.wait_ms > 0) ? res.wait_ms : 0;
+                    ui.addNotification(null, E('p', ['📨 Đã gửi lệnh tra cước tới tổng đài ' + ((res && res.dst) || '') + ' (' + ((res && res.carrier) || '') + ')' + (waitMs > 0 ? ', đang chờ ' + Math.round(waitMs / 1000) + 's đọc tin...' : ', đang làm mới hộp thư...')]), 'info');
+                    var doFetchBalanceReply = function() {
                         if (!syncInboxIdentity.isRequestCurrent(reqGen)) {
-                            if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
+                            var lateNeedRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
+                            fastCheckDataBtn.disabled = false;
+                            fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
+                            if (lateNeedRef) syncInboxIdentity.triggerPostDeleteRefresh();
                             return;
                         }
-                        if (!rep || rep.success === false) {
-                            ui.addNotification(null, E('p', ['⚠️ Đã gửi lệnh tra cước nhưng làm mới hộp thư thất bại: ' + ((rep && rep.message) || 'modem bận')]), 'warning');
+                        callFetchSMS().then(function(rep) {
+                            var needPostRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
+                            fastCheckDataBtn.disabled = false;
+                            fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
+                            if (!syncInboxIdentity.isRequestCurrent(reqGen)) {
+                                if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
+                                return;
+                            }
+                            if (!rep || rep.success === false) {
+                                ui.addNotification(null, E('p', ['⚠️ Đã gửi lệnh tra cước nhưng làm mới hộp thư thất bại: ' + ((rep && rep.message) || 'modem bận')]), 'warning');
+                                if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
+                                return;
+                            }
+                            var nextMid = (rep && typeof rep.modem_id === 'string') ? rep.modem_id : '';
+                            var nextPayload = (rep && rep.inbox_data && rep.inbox_data.version === 2) ? rep.inbox_data : ((rep && rep.inbox) || '');
+                            syncInboxIdentity(nextPayload, nextMid, (ctx && typeof ctx.getActivePort === 'function') ? ctx.getActivePort() : activePort, rep, scanCtx.commitSeq);
+                            inboxContainer.innerHTML = '';
+                            parseAndRenderSMS(nextPayload, inboxModemId, syncInboxIdentity).forEach(function(n) { inboxContainer.appendChild(n); });
                             if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
-                            return;
-                        }
-                        var nextMid = (rep && typeof rep.modem_id === 'string') ? rep.modem_id : '';
-                        var nextPayload = (rep && rep.inbox_data && rep.inbox_data.version === 2) ? rep.inbox_data : ((rep && rep.inbox) || '');
-                        syncInboxIdentity(nextPayload, nextMid, (ctx && typeof ctx.getActivePort === 'function') ? ctx.getActivePort() : activePort, rep, scanCtx.commitSeq);
-                        inboxContainer.innerHTML = '';
-                        parseAndRenderSMS(nextPayload, inboxModemId, syncInboxIdentity).forEach(function(n) { inboxContainer.appendChild(n); });
-                        if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
-                    }).catch(function(e2) {
-                        var needPostRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
-                        fastCheckDataBtn.disabled = false;
-                        fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
-                        if (!syncInboxIdentity.isRequestCurrent(reqGen)) {
+                        }).catch(function(e2) {
+                            var needPostRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
+                            fastCheckDataBtn.disabled = false;
+                            fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
+                            if (!syncInboxIdentity.isRequestCurrent(reqGen)) {
+                                if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
+                                return;
+                            }
+                            inboxContainer.innerHTML = '';
+                            inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b45309; font-weight: 700;' }, ['⚠️ Đã gửi lệnh tra cước nhưng đọc hộp thư gặp lỗi: ' + e2]));
                             if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
-                            return;
-                        }
-                        inboxContainer.innerHTML = '';
-                        inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b45309; font-weight: 700;' }, ['⚠️ Đã gửi lệnh tra cước nhưng đọc hộp thư gặp lỗi: ' + e2]));
-                        if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
-                    });
+                        });
+                    };
+                    if (waitMs > 0) {
+                        setTimeout(doFetchBalanceReply, waitMs);
+                    } else {
+                        doFetchBalanceReply();
+                    }
                 }).catch(function(err) {
                     var needPostRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
                     fastCheckDataBtn.disabled = false;
@@ -1254,7 +1272,66 @@ return baseclass.extend({
                     E('span', { style: 'font-weight: 800; color: ' + (hasPhysicalSim ? '#15803d' : '#475569') + '; font-size: 14px;' }, [isWhitelisted ? (smsRes.sim_info || 'SIM Viettel (Hoạt động)') : (hasPhysicalSim ? (smsRes.sim_info || 'SIM Di Động (Đang hoạt động)') : 'Chưa gắn SIM / Chưa phát hiện')]),
                     portBadgeSub
                 ]),
-                E('div', { style: 'display: flex; gap: 8px;' }, [
+                E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }, [
+                    E('button', {
+                        class: 'btn cbi-button',
+                        style: 'font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1; background: ' + (smsRes.sms_tg_mirror ? '#ecfdf5' : '#f8fafc') + '; color: ' + (smsRes.sms_tg_mirror ? '#065f46' : '#475569') + ';',
+                        click: function(ev) {
+                            var btn = ev.currentTarget || ev.target;
+                            var nextOn = !(btn.dataset.tgOn === '1');
+                            callSetSmsTgMirror(nextOn ? '1' : '0').then(function(r) {
+                                if (r && r.success) {
+                                    var isOn = (r.enabled === 1);
+                                    btn.dataset.tgOn = isOn ? '1' : '0';
+                                    btn.style.background = isOn ? '#ecfdf5' : '#f8fafc';
+                                    btn.style.color = isOn ? '#065f46' : '#475569';
+                                    btn.textContent = isOn ? '📩 SMS Nhà Mạng→TG: BẬT' : '📩 SMS Nhà Mạng→TG: TẮT';
+                                    ui.addNotification(null, E('p', [r.message || 'Đã cập nhật!']), 'info');
+                                } else {
+                                    ui.addNotification(null, E('p', ['❌ ' + ((r && r.message) || 'Lỗi lưu!')]), 'error');
+                                }
+                            });
+                        },
+                        'data-tg-on': smsRes.sms_tg_mirror ? '1' : '0'
+                    }, smsRes.sms_tg_mirror ? '📩 SMS Nhà Mạng→TG: BẬT' : '📩 SMS Nhà Mạng→TG: TẮT'),
+                    E('button', {
+                        class: 'btn cbi-button',
+                        style: 'font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid ' + (smsRes.pin_halted ? '#fca5a5' : '#cbd5e1') + '; background: ' + (smsRes.pin_halted ? '#fef2f2' : '#fff7ed') + '; color: ' + (smsRes.pin_halted ? '#991b1b' : '#9a3412') + ';',
+                        click: function() {
+                            callGetSimLockState().then(function(st) {
+                                var ls = (st && st.lock_state) || 'UNKNOWN';
+                                var inpPin = E('input', { type: 'password', placeholder: 'PIN 4–8 số', class: 'cbi-input-text', style: 'width: 140px;' });
+                                var inpPuk = E('input', { type: 'text', placeholder: 'PUK 8 số (nếu cần)', class: 'cbi-input-text', style: 'width: 160px;' });
+                                var bodyNodes = [
+                                    E('div', { style: 'font-size: 12.5px; margin-bottom: 10px;' }, [
+                                        'Trạng thái SIM: ', E('strong', {}, [ls]),
+                                        ' • Còn lượt PIN: ', E('strong', {}, [String((st && st.pin_retries) || '?')]),
+                                        ' | PUK: ', E('strong', {}, [String((st && st.puk_retries) || '?')])
+                                    ])
+                                ];
+                                if (st && st.pin_halted) {
+                                    bodyNodes.push(E('div', { style: 'padding: 8px 10px; border-radius: 6px; background: #fef2f2; color: #991b1b; font-size: 12px; margin-bottom: 10px;' }, '⛔ Tự động nhập PIN đã tạm dừng sau lần sai đầu tiên để bảo vệ chống khóa PUK!'));
+                                }
+                                if (ls === 'SIM PUK') {
+                                    bodyNodes.push(E('div', { style: 'margin-bottom: 8px;' }, [E('label', {}, ['PUK (8 số): ', inpPuk])]));
+                                }
+                                if (ls !== 'READY' && ls !== 'ABSENT') {
+                                    bodyNodes.push(E('div', { style: 'margin-bottom: 10px;' }, [E('label', {}, [(ls === 'SIM PUK' ? 'Mã PIN mới (4–8 số): ' : 'Mã PIN (4–8 số): '), inpPin])]));
+                                }
+                                var modalBtns = [ E('button', { class: 'btn', click: ui.hideModal }, 'Đóng') ];
+                                if (ls !== 'READY' && ls !== 'ABSENT') {
+                                    modalBtns.push(E('button', { class: 'btn cbi-button-save', click: function() {
+                                        callUnlockSimPinPuk(String(inpPin.value || ''), String(inpPuk.value || '')).then(function(ur) {
+                                            ui.hideModal();
+                                            ui.addNotification(null, E('p', [(ur && ur.message) || 'Xong!']), (ur && ur.success) ? 'info' : 'error');
+                                        });
+                                    } }, '🔓 Mở Khóa SIM'));
+                                }
+                                bodyNodes.push(E('div', { class: 'right', style: 'display: flex; gap: 8px; justify-content: flex-end;' }, modalBtns));
+                                ui.showModal('🔐 Quản Lý PIN / PUK Thẻ SIM', bodyNodes);
+                            });
+                        }
+                    }, smsRes.pin_halted ? '⛔ SIM PIN Bị Chặn' : '🔐 SIM PIN / PUK'),
                     E('button', {
                         class: 'btn cbi-button cbi-button-action',
                         style: 'font-weight: 700; font-size: 12px; padding: 6px 14px; border-radius: 6px;',

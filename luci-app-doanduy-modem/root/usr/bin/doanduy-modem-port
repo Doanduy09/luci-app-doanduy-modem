@@ -84,48 +84,9 @@ physical_parent_of() {
     printf '%s\n' "${p%/*}"
 }
 
-resolve_char_dev_sysfs() {
-    local p="$1" sys_root="${2:-/sys}" r="" st_hex="" mj="" mn=""
-    if command -v lua >/dev/null 2>&1; then
-        r=$(lua - "$p" "$sys_root" << 'EOF' 2>/dev/null
-local ok, n = pcall(require, "nixio")
-if not ok then os.exit(2) end
-local st = n.fs.stat(arg[1])
-if not st or st.type ~= "chr" or type(st.rdev) ~= "number" then os.exit(1) end
-local b = n.bit
-local hi = math.floor(st.rdev / 4294967296)
-local maj = b.bor(b.band(b.rshift(st.rdev, 8), 0xFFF), b.band(hi, 0xFFFFF000))
-local min = b.bor(b.band(st.rdev, 0xFF), b.band(b.rshift(st.rdev, 12), 0xFFF00))
-local res = n.fs.realpath(string.format("%s/dev/char/%d:%d/device", arg[2], maj, min))
-if not res or #res == 0 then
-    res = n.fs.realpath(string.format("%s/dev/char/%d:%d", arg[2], maj, min))
-end
-if res and #res > 0 then io.write(res) else os.exit(1) end
-EOF
-        )
-        if [ -n "$r" ]; then
-            printf '%s\n' "$r"
-            return 0
-        fi
-    fi
-    st_hex=$(stat -Lc '%t %T' "$p" 2>/dev/null || true)
-    case "$st_hex" in
-        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
-            case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
-            mj=$((0x${st_hex%% *}))
-            mn=$((0x${st_hex##* }))
-            if [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ]; then
-                readlink -f "${sys_root}/dev/char/${mj}:${mn}/device" 2>/dev/null
-                return $?
-            elif [ -e "${sys_root}/dev/char/${mj}:${mn}" ]; then
-                readlink -f "${sys_root}/dev/char/${mj}:${mn}" 2>/dev/null
-                return $?
-            fi
-            return 1
-            ;;
-    esac
-    return 1
-}
+for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../lib/doanduy_modem_common.sh"; do
+    [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
+done
 
 resolve_pin_parent() {
     local pin="" sys_root="${WWAN_SYSFS:-/sys}" cs=""

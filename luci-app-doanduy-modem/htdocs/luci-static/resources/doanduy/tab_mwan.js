@@ -21,7 +21,7 @@ var callAccessSet     = rpc.declare({ object: 'doanduy.mwan', method: 'accessSet
 var callMwanDiagBundle = rpc.declare({ object: 'doanduy.mwan', method: 'diagBundle', expect: {} });
 var callMwanNetMatrix  = rpc.declare({ object: 'doanduy.mwan', method: 'netMatrix', expect: {} });
 var callMwanBenchWans  = rpc.declare({ object: 'doanduy.mwan', method: 'benchmarkWans', expect: {} });
-var callMwanSetUsage   = rpc.declare({ object: 'doanduy.mwan', method: 'setUsageLimit', params: ['iface', 'daily_limit_gb', 'monthly_limit_gb'], expect: {} });
+var callMwanSetUsage   = rpc.declare({ object: 'doanduy.mwan', method: 'setUsageLimit', params: ['iface', 'daily_limit_gb', 'monthly_limit_gb', 'billing_day'], expect: {} });
 var callMwanResetUsage = rpc.declare({ object: 'doanduy.mwan', method: 'resetUsage', params: ['iface', 'scope'], expect: {} });
 
 function svgEl(tag, attrs) {
@@ -992,6 +992,7 @@ return baseclass.extend({
                 if (u) {
                     var dLim = Number(u.daily_limit_gb || 0);
                     var mLim = Number(u.monthly_limit_gb || 0);
+                    var bDay = Math.max(1, Math.min(28, Number(u.billing_day || 1)));
                     var pct = 0;
                     if (dLim > 0) pct = Math.max(pct, Math.min(100, (Number(u.daily_bytes || 0) / (dLim * 1073741824)) * 100));
                     if (mLim > 0) pct = Math.max(pct, Math.min(100, (Number(u.monthly_bytes || 0) / (mLim * 1073741824)) * 100));
@@ -1000,13 +1001,15 @@ return baseclass.extend({
                         class: 'btn',
                         style: 'padding: 2px 7px; font-size: 11px; border-radius: 6px; border: 1px solid #cbd5e1; background: #f8fafc; cursor: pointer;',
                         click: function() {
-                            var inpD = E('input', { type: 'number', step: '0.5', min: '0', value: String(dLim), class: 'cbi-input-text', style: 'width: 100px;' });
-                            var inpM = E('input', { type: 'number', step: '1', min: '0', value: String(mLim), class: 'cbi-input-text', style: 'width: 100px;' });
+                            var inpD = E('input', { type: 'number', step: '0.5', min: '0', value: String(dLim), class: 'cbi-input-text', style: 'width: 90px;' });
+                            var inpM = E('input', { type: 'number', step: '1', min: '0', value: String(mLim), class: 'cbi-input-text', style: 'width: 90px;' });
+                            var inpB = E('input', { type: 'number', step: '1', min: '1', max: '28', value: String(bDay), class: 'cbi-input-text', style: 'width: 70px;' });
                             ui.showModal(_('📊 Hạn Mức Dung Lượng WAN: ' + w.iface), [
-                                E('div', { style: 'font-size: 12px; color: #475569; margin-bottom: 10px;' }, [ txt('Đo trực tiếp tại bộ đếm giao diện Router (0 = tắt cảnh báo).') ]),
+                                E('div', { style: 'font-size: 12px; color: #475569; margin-bottom: 10px;' }, [ txt('Theo dõi riêng theo từng thẻ SIM ICCID' + (u.iccid ? (' (' + u.iccid + ')') : '') + ' & chu kỳ ngày chốt cước (0 = tắt cảnh báo).') ]),
                                 E('div', { style: 'display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;' }, [
                                     E('label', {}, [ txt('Hạn mức Ngày (GB): '), inpD ]),
-                                    E('label', {}, [ txt('Hạn mức Tháng (GB): '), inpM ])
+                                    E('label', {}, [ txt('Hạn mức Tháng (GB): '), inpM ]),
+                                    E('label', {}, [ txt('Ngày chốt chu kỳ (1–28): '), inpB ])
                                 ]),
                                 E('div', { class: 'right', style: 'display: flex; gap: 8px; justify-content: flex-end;' }, [
                                     E('button', { class: 'btn cbi-button-reset', click: function() {
@@ -1014,19 +1017,26 @@ return baseclass.extend({
                                     } }, [ txt('↺ Reset Bộ Đếm') ]),
                                     E('button', { class: 'btn', click: ui.hideModal }, [ txt('Hủy') ]),
                                     E('button', { class: 'btn cbi-button-save', click: function() {
-                                        callMwanSetUsage(w.iface, String(inpD.value || '0'), String(inpM.value || '0')).then(function(r) { ui.hideModal(); notifyRpc(r, 'Đã lưu hạn mức!'); refreshStatus(); });
+                                        callMwanSetUsage(w.iface, String(inpD.value || '0'), String(inpM.value || '0'), String(inpB.value || '1')).then(function(r) { ui.hideModal(); notifyRpc(r, 'Đã lưu hạn mức!'); refreshStatus(); });
                                     } }, [ txt('💾 Lưu Hạn Mức') ])
                                 ])
                             ]);
                         }
                     }, [ txt('⚙️ Hạn mức') ]);
-                    var uTxt = '📊 Ngày: ' + fmtBytes(u.daily_bytes) + (dLim > 0 ? (' / ' + dLim + ' GB') : '') + '  •  Tháng: ' + fmtBytes(u.monthly_bytes) + (mLim > 0 ? (' / ' + mLim + ' GB') : '');
+                    var uTxt = '📊 Ngày: ' + fmtBytes(u.daily_bytes) + (dLim > 0 ? (' / ' + dLim + ' GB') : '') + '  •  Chu kỳ (N' + bDay + '): ' + fmtBytes(u.monthly_bytes) + (mLim > 0 ? (' / ' + mLim + ' GB') : '');
+                    if (u.iccid) uTxt += '  •  SIM ..' + String(u.iccid).slice(-6);
                     var uChildren = [
                         E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 6px;' }, [
                             E('span', { style: 'font-size: 11.5px; font-weight: 700; color: ' + (u.warn_level === 'none' ? '#475569' : barCol) + ';' }, [ txt(uTxt) ]),
                             qBtn
                         ])
                     ];
+                    if (u.est_days_left !== undefined && u.est_days_left !== null) {
+                        var burnGb = u.avg_daily_mb ? (u.avg_daily_mb >= 1024 ? (u.avg_daily_mb / 1024).toFixed(2) + ' GB' : u.avg_daily_mb + ' MB') : '';
+                        uChildren.push(E('div', { style: 'font-size: 11px; color: #64748b; margin-top: 3px;' }, [
+                            txt('⏱️ Dự báo: Còn ~' + String(u.est_days_left) + ' ngày' + (burnGb ? (' (TB 7 ngày: ' + burnGb + '/ngày)') : ''))
+                        ]));
+                    }
                     if (dLim > 0 || mLim > 0) {
                         uChildren.push(E('div', { style: 'height: 4px; background: #e2e8f0; border-radius: 99px; overflow: hidden; margin-top: 4px;' }, [
                             E('div', { style: 'height: 100%; width: ' + pct.toFixed(1) + '%; background: ' + barCol + ';' })

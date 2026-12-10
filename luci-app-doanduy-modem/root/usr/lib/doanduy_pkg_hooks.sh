@@ -1057,7 +1057,7 @@ _ensure_dm_pending() {
 }
 for _d in /tmp/dnsmasq.d /tmp/dnsmasq.*.d; do
 	[ -d "$_d" ] || continue
-	for _fn in adblock.conf clean_dns.conf doh_shield.conf 99-doanduy-clean-dns.conf doanduy_mwan_banking.conf 99-doanduy-mwan-banking.conf; do
+	for _fn in adblock.conf clean_dns.conf doh_shield.conf 99-doanduy-clean-dns.conf doanduy_mwan_banking.conf 99-doanduy-mwan-banking.conf upstream_failover.conf; do
 		if [ -e "${_d}/${_fn}" ] || [ -L "${_d}/${_fn}" ]; then
 			if ! _ensure_dm_pending; then
 				_remain=1

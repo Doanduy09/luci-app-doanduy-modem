@@ -43,6 +43,7 @@ load_safe_kv() {
 			META_MODE) META_MODE="$_v" ;; META_VENDOR) META_VENDOR="$_v" ;; META_PLATFORM) META_PLATFORM="$_v" ;;
 			META_AT_PORT) META_AT_PORT="$_v" ;; META_CTRL_DEV) META_CTRL_DEV="$_v" ;;
 			META_USB_VID) META_USB_VID="$_v" ;; META_USB_PID) META_USB_PID="$_v" ;;
+			META_USB_SPEED) META_USB_SPEED="$_v" ;; META_USB_BCD) META_USB_BCD="$_v" ;;
 			META_MODEL) META_MODEL="$_v" ;; META_REV) META_REV="$_v" ;; META_IMEI) META_IMEI="$_v" ;;
 		esac
 	done < "$1"
@@ -98,7 +99,7 @@ is_wwan_netdev() {
 
 netdev_bus_info() {
 	local dev="$1" base rel d vid pid mfg prod pcie_slot=""
-	BUS_TYPE=""; USB_VID=""; USB_PID=""; SYS_MFG=""; SYS_PROD=""; USB_ROOT=""; PCIE_SLOT=""
+	BUS_TYPE=""; USB_VID=""; USB_PID=""; SYS_MFG=""; SYS_PROD=""; USB_ROOT=""; PCIE_SLOT=""; USB_SPEED=""; USB_BCD=""
 	[ -n "$dev" ] && base=$(readlink -f "/sys/class/net/$dev/device" 2>/dev/null)
 	[ -d "$base" ] || return 0
 	for rel in "" "/.." "/../.."; do
@@ -110,6 +111,8 @@ netdev_bus_info() {
 			USB_PID=$(tr 'A-F' 'a-f' < "$d/idProduct" 2>/dev/null)
 			[ -r "$d/manufacturer" ] && SYS_MFG=$(san "$(cat "$d/manufacturer" 2>/dev/null)")
 			[ -r "$d/product" ] && SYS_PROD=$(san "$(cat "$d/product" 2>/dev/null)")
+			[ -r "$d/speed" ] && USB_SPEED=$(tr -cd '0-9' < "$d/speed" 2>/dev/null)
+			[ -r "$d/bcdUSB" ] && USB_BCD=$(tr -cd '0-9a-fA-F.' < "$d/bcdUSB" 2>/dev/null)
 			return 0
 		fi
 	done
@@ -656,14 +659,14 @@ EOF
 append_modem_entry() {
 	local iface="$1" dev_hint="$2"
 	local META_IFACE="" META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM=""
-	local META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_MODEL="" META_REV="" META_IMEI=""
+	local META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_USB_SPEED="" META_USB_BCD="" META_MODEL="" META_REV="" META_IMEI=""
 
 	if [ -n "$iface" ] && [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then
 		load_safe_kv "/tmp/duydoan5g_modem_meta_${iface}"
 	elif [ -n "$iface" ] && [ -f /tmp/duydoan5g_modem_meta ]; then
 		load_safe_kv /tmp/duydoan5g_modem_meta
 		if [ "$META_IFACE" != "$iface" ]; then
-			META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM="" META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_MODEL="" META_REV="" META_IMEI=""
+			META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM="" META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_USB_SPEED="" META_USB_BCD="" META_MODEL="" META_REV="" META_IMEI=""
 		fi
 	fi
 
@@ -715,6 +718,8 @@ append_modem_entry() {
 	netdev_bus_info "$dev"
 	[ -n "$META_USB_VID" ] && [ -z "$USB_VID" ] && USB_VID="$META_USB_VID"
 	[ -n "$META_USB_PID" ] && [ -z "$USB_PID" ] && USB_PID="$META_USB_PID"
+	[ -n "$META_USB_SPEED" ] && [ -z "$USB_SPEED" ] && USB_SPEED="$META_USB_SPEED"
+	[ -n "$META_USB_BCD" ] && [ -z "$USB_BCD" ] && USB_BCD="$META_USB_BCD"
 
 	local at_port=""
 	if [ -n "$iface" ] && [ -x /usr/bin/doanduy-modem-port ]; then
@@ -794,7 +799,29 @@ append_modem_entry() {
 	[ -n "$C_OP" ] && net_str="$C_OP"
 	[ -n "$C_RAT" ] && net_str="${net_str:+${net_str} • }${C_RAT}"
 
+	local usb_warn="" temp_str="" usb_downgrade=0
+	if [ "$BUS_TYPE" = "USB" ] && [ "$USB_SPEED" = "480" ]; then
+		local _u3_cap=0
+		case "$USB_BCD" in 03*|3.*) _u3_cap=1 ;; esac
+		case "${USB_VID}:${USB_PID}" in 1199:9091|1199:90d3|2c7c:0800|2c7c:0801|2c7c:0900|2cb7:0a05|0e8d:7127) _u3_cap=1 ;; esac
+		case "$model_full" in *EM919*|*EM75*|*RM50*|*RM52*|*FM350*|*FM150*|*FM160*|*SIM82*) _u3_cap=1 ;; esac
+		if [ "$_u3_cap" = "1" ]; then
+			usb_downgrade=1
+			usb_warn="⚠️ Đang chạy USB 2.0 (480 Mbps) — Cắm sang cổng USB 3.0 để đạt tốc độ tối đa"
+		fi
+	fi
+	if [ -n "$C_TEMP" ]; then
+		if [ "$C_TEMP" -ge 78 ] 2>/dev/null; then
+			temp_str="${C_TEMP}°C (🔥 CẢNH BÁO QUÁ NHIỆT >78°C — Kiểm tra tản nhiệt)"
+		else
+			temp_str="${C_TEMP}°C"
+		fi
+	fi
+
 	json_add_object
+		[ -n "$USB_SPEED" ] && json_add_string "usb_speed" "$USB_SPEED"
+		json_add_boolean "usb_downgrade" "$usb_downgrade"
+		[ -n "$C_TEMP" ] && json_add_string "temp_c" "$C_TEMP"
 		json_add_array "modem_info"
 			add_item() {
 				[ -n "$3" ] || return 0
@@ -806,9 +833,10 @@ append_modem_entry() {
 			}
 			add_item "Base Information" "Mã Modem / Thiết bị" "$model_full"
 			add_item "Base Information" "Giao tiếp & Phần cứng" "$hw_str"
+			[ -n "$usb_warn" ] && add_item "Base Information" "Cảnh báo Cổng USB" "$usb_warn"
 			add_item "Base Information" "Trạng thái WAN" "$state_str"
 			[ -n "$imei" ] && add_item "Base Information" "Số IMEI" "$imei"
-			[ -n "$C_TEMP" ] && add_item "Base Information" "Nhiệt độ Modem" "${C_TEMP}°C"
+			[ -n "$temp_str" ] && add_item "Base Information" "Nhiệt độ Modem" "$temp_str"
 			[ -n "$traffic_str" ] && add_item "Base Information" "Lưu lượng phiên" "$traffic_str"
 			[ -n "$net_str" ] && add_item "SIM Information" "Nhà mạng & Sóng" "$net_str"
 			add_item "Cell Information" "LTE chính" "$C_LTE_PRIMARY"

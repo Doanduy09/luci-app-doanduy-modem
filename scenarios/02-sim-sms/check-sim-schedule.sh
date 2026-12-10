@@ -342,6 +342,7 @@ grep -qx 'LAST_TX_PHASE=AMBIGUOUS_HOLD' "$FIXTURE/r_etc/sms_schedule_state.dat"
 
 # S02-4 & Item #9 & #12: luci.sms-status deleteSingleSMS rejects MT, empty storage, missing modem_id, missing fingerprint, renewal lock, and modem_id mismatch
 SMS_RPCD="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+export DOANDUY_MODEM_COMMON_LIB="$ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh"
 sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
     -e "s|/etc/custom_at_port|$FIXTURE/r_etc/custom_at_port|g" \
     -e "s|/usr/bin/read_pcie_sms.lua|$FIXTURE/r_bin/mock_lua_sender|g" \

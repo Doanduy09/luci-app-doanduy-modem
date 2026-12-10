@@ -1423,10 +1423,10 @@ compute_mwan_rps_mask() {
         done
         [ "$smt_mask" -gt 0 ] && mask_int="$smt_mask"
     fi
-    # Spare xHCI/MHI IRQ CPUs and CPU0 on 4+ core routers (matches 98-doanduy-wwan-rps; avoid trapping MT798x on CPU0!)
+    # Spare xHCI/MHI/t7xx IRQ CPUs and CPU0 on 4+ core routers (matches 98-doanduy-wwan-rps; avoid trapping MT798x on CPU0!)
     local _irq_mask=0 _irq="" _aff="" _aff_dec=0 _clean_mask=0
     if [ -r /proc/interrupts ]; then
-        for _irq in $(awk '/xhci-hcd|mhi/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
+        for _irq in $(awk '/xhci-hcd|xhci_hcd|mhi|t7xx/{gsub(/:/,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
             _aff=$(cat "/proc/irq/${_irq}/effective_affinity" 2>/dev/null || cat "/proc/irq/${_irq}/smp_affinity" 2>/dev/null || true)
             _aff=$(printf '%s' "$_aff" | tr -cd '0-9a-fA-F')
             [ -n "$_aff" ] || continue
@@ -1466,11 +1466,17 @@ apply_mwan_rps_tuning() {
         [ -n "$mask" ] || exit 0
         rps_file="${RUN_DIR}/saved_rps"
         changed=0
+        local _pkt_steer
+        _pkt_steer=$(uci -q get network.@globals[0].packet_steering 2>/dev/null || echo "")
         all_cpu_mask=$(awk -v n="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)" 'BEGIN{if(n>16)n=16; printf "%x", (2^n)-1}')
         for ifpath in /sys/class/net/*; do
             ifn="${ifpath##*/}"
             case "$ifn" in
-                eth*|wan*|usb*|wwan*|rmnet*|lan[0-9]*|sfp*|en*|phy*-sta*|wlan*|wl*|apcli*|ra*|rax*) ;;
+                eth*|wan*|lan[0-9]*|sfp*|en*)
+                    # Respect device_opt.sh MT798x HNAT/WED packet_steering=0 ownership (rps_cpus stays 0 on wired switch ports)
+                    [ "$_pkt_steer" = "0" ] && continue
+                    ;;
+                usb*|wwan*|rmnet*|phy*-sta*|wlan*|wl*|apcli*|ra*|rax*) ;;
                 *) continue ;;
             esac
             for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -1489,6 +1495,7 @@ apply_mwan_rps_tuning() {
             done
         done
         [ "$changed" -gt 0 ] && [ "$mode" != "reconcile" ] && log_evt "rps_multicore_applied mask=0x${mask} queues=$changed"
+        exit 0
     ) 6>/var/lock/doanduy_rps.lock
 }
 
@@ -7665,15 +7672,26 @@ _auto_enable_locked() {
         fi
     fi
     if [ "${AUTO_WAN_COUNT:-0}" -ge 2 ]; then
-        uci -q batch <<'EOF_AE'
+        set -- \
+            "set main=mwan" \
+            "set main.enabled=1" \
+            "set main.manual_off=0" \
+            "delete main.manual_off_sig"
+        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && set -- "$@" "set main.mode=balance"
+        [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && set -- "$@" "set main.ipv6_mode=block_leak"
+        if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+            doanduy_uci_tx_ops_argv doanduy_mwan "$@" || return 1
+        else
+            uci -q batch <<'EOF_AE'
 set doanduy_mwan.main=mwan
 set doanduy_mwan.main.enabled='1'
 set doanduy_mwan.main.manual_off='0'
 EOF_AE
-        uci -q delete doanduy_mwan.main.manual_off_sig 2>/dev/null || true
-        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='balance'
-        [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.ipv6_mode='block_leak'
-        uci commit doanduy_mwan 2>/dev/null || return 1
+            uci -q delete doanduy_mwan.main.manual_off_sig 2>/dev/null || true
+            [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='balance'
+            [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.ipv6_mode='block_leak'
+            uci commit doanduy_mwan 2>/dev/null || return 1
+        fi
         log_evt "auto_enabled_mwan count=${AUTO_WAN_COUNT} wans=[${AUTO_WAN_NAMES}]"
         logger -t doanduy_mwan "Phát hiện ${AUTO_WAN_COUNT} đường mạng (${AUTO_WAN_NAMES}) -> Tự động bật Gộp Băng Thông!"
         NEED_AUTO_START=1

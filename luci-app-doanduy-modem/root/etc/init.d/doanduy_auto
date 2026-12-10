@@ -69,8 +69,16 @@ start() {
 			fi
 		fi
 	elif [ -x /usr/bin/adshield ]; then
-		if command -v doanduy_crontab_update >/dev/null 2>&1; then
-			doanduy_crontab_update "/usr/bin/adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" 2>/dev/null
+		local _boot_ad_st=""
+		[ -f /etc/config/adshield_status ] && _boot_ad_st=$(tr -cd '01' < /etc/config/adshield_status 2>/dev/null | head -c1)
+		if [ "$_boot_ad_st" = "0" ]; then
+			if [ -f /etc/crontabs/root ] && grep -q 'adshield update' /etc/crontabs/root 2>/dev/null; then
+				if command -v doanduy_crontab_update >/dev/null 2>&1; then
+					doanduy_crontab_update "adshield update" remove 2>/dev/null || true
+				fi
+			fi
+		elif command -v doanduy_crontab_update >/dev/null 2>&1; then
+			doanduy_crontab_update "adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" 2>/dev/null
 			_crc=$?
 			[ "$_crc" -ne 0 ] && [ "$_crc" -ne 3 ] && _cron_rc=1
 		else
@@ -86,7 +94,7 @@ start() {
 						usleep 200000 2>/dev/null || sleep 1
 					done
 				fi
-				if ! grep -q '/usr/bin/adshield update' /etc/crontabs/root 2>/dev/null; then
+				if ! grep -q 'adshield update' /etc/crontabs/root 2>/dev/null; then
 					cp -p /etc/crontabs/root /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
 					echo "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" >> /etc/crontabs/.root.tmp.$$ || exit 1
 					chmod 600 /etc/crontabs/.root.tmp.$$ 2>/dev/null || exit 1
@@ -113,7 +121,12 @@ start() {
 	}
 	[ -f /etc/config/adshield_status ] && ad_st=$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')
 	if [ "$ad_st" != "0" ] && [ -x /usr/bin/adshield ] && [ "$_is_l2_node" -eq 0 ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
-		if [ ! -s /tmp/dnsmasq.d/adblock.conf ]; then
+		local _ad_has_conf=0 _ad_cf="" _ad_cdir=""
+		command -v doanduy_dnsmasq_resolve_confdir >/dev/null 2>&1 && _ad_cdir=$(doanduy_dnsmasq_resolve_confdir 2>/dev/null || true)
+		for _ad_cf in "${_ad_cdir:-/tmp/dnsmasq.d}/adblock.conf" /tmp/dnsmasq.d/adblock.conf /tmp/dnsmasq.*.d/adblock.conf; do
+			[ -s "$_ad_cf" ] && { _ad_has_conf=1; break; }
+		done
+		if [ "$_ad_has_conf" = "0" ]; then
 			( sleep 5; [ ! -f /var/run/doanduy_auto.stopped ] && [ -x /usr/bin/adshield ] && /usr/bin/adshield on >/dev/null 2>&1 ) &
 			_da_track_pid "$!" "new"
 		fi

@@ -1023,11 +1023,13 @@ wait_modem_ready() {
 }
 
 write_modem_meta() {
-    local usb_root="" usb_mfg="" usb_prod="" m_model="" m_rev="" m_imei=""
+    local usb_root="" usb_mfg="" usb_prod="" usb_spd="" usb_bcd="" m_model="" m_rev="" m_imei=""
     usb_root=$(find_usb_root_for_netdev 2>/dev/null || true)
     if [ -n "$usb_root" ] && [ -d "$usb_root" ]; then
         [ -r "$usb_root/manufacturer" ] && usb_mfg=$(cat "$usb_root/manufacturer" 2>/dev/null)
         [ -r "$usb_root/product" ] && usb_prod=$(cat "$usb_root/product" 2>/dev/null)
+        [ -r "$usb_root/speed" ] && usb_spd=$(tr -cd '0-9' < "$usb_root/speed" 2>/dev/null)
+        [ -r "$usb_root/bcdUSB" ] && usb_bcd=$(tr -cd '0-9a-fA-F.' < "$usb_root/bcdUSB" 2>/dev/null)
     fi
     if [ -n "$ATI_INFO" ]; then
         m_rev=$(printf '%s\n' "$ATI_INFO" | tr -d '\r' | sed -n 's/.*Revision:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)
@@ -1067,9 +1069,12 @@ META_AT_PORT='$(san_meta "$AT_PORT")'
 META_CTRL_DEV='$(san_meta "$CTRL_DEV")'
 META_USB_VID='$(san_meta "$USB_VID")'
 META_USB_PID='$(san_meta "$USB_PID")'
+META_USB_SPEED='$(san_meta "$usb_spd")'
+META_USB_BCD='$(san_meta "$usb_bcd")'
 META_MODEL='$(san_meta "${m_model:-$usb_mfg}")'
 META_REV='$(san_meta "$m_rev")'
 META_IMEI='$(san_meta "$m_imei")'
+META_ICCID='$(san_meta "$MODEM_ICCID")'
 META_SLOT='$(san_meta "${slot:-}")'
 META_PDP_IDX='$(san_meta "${MODEM_PDP_IDX:-1}")'
 EOF
@@ -1361,22 +1366,36 @@ pre_dial_prepare() {
     fi
 
     if [ -n "$pincode" ]; then
-        local pin_hash
+        local pin_hash safe_if_pin pin_halt_run pin_halt_cfg pin_out=""
         pin_hash=$(printf '%s' "$pincode" | sha256sum 2>/dev/null | awk '{print $1}')
-        if [ ! -f "$PIN_FLAG" ] || [ "$(cat "$PIN_FLAG" 2>/dev/null)" != "$pin_hash" ]; then
+        safe_if_pin=$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_')
+        pin_halt_run="/tmp/duydoan5g_pin_halt_${safe_if_pin}"
+        pin_halt_cfg="/etc/config/.duydoan5g_pin_halt_${safe_if_pin}"
+        if { [ -f "$PIN_FLAG" ] && [ "$(cat "$PIN_FLAG" 2>/dev/null)" = "$pin_hash" ]; } || \
+           { [ -f "$pin_halt_cfg" ] && [ "$(cat "$pin_halt_cfg" 2>/dev/null)" = "$pin_hash" ]; }; then
+            logger -t duydoan5g "SIM PIN auto-unlock HALTED on $interface (previous PIN failed; unlock safely via LuCI SIM PIN/PUK wizard)"
+        else
             cpin_res=$(safe_at_once "$AT_PORT" "AT+CPIN?")
             if echo "$cpin_res" | grep -qi "SIM PIN"; then
-                printf '%s\n' "$pin_hash" > "$PIN_FLAG"
-                if safe_at_once "$AT_PORT" "AT+CPIN=\"$pincode\"" | grep -q "OK"; then
-                    rm -f "$PIN_FLAG"
+                printf '%s\n' "$pin_hash" > "$PIN_FLAG" 2>/dev/null || true
+                pin_out=$(safe_at_once "$AT_PORT" "AT+CPIN=\"$pincode\"")
+                if printf '%s' "$pin_out" | grep -q "OK"; then
+                    rm -f "$PIN_FLAG" "$pin_halt_run" "$pin_halt_cfg" 2>/dev/null || true
+                else
+                    printf '%s\n' "$pin_hash" > "$pin_halt_run" 2>/dev/null || true
+                    printf '%s\n' "$pin_hash" > "$pin_halt_cfg" 2>/dev/null || true
+                    logger -t duydoan5g "CRITICAL: SIM PIN unlock FAILED on $interface ($AT_PORT) — halted auto-retry to protect against PUK lock!"
                 fi
                 sleep 2
+            elif echo "$cpin_res" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
+                rm -f "$PIN_FLAG" "$pin_halt_run" "$pin_halt_cfg" 2>/dev/null || true
             fi
         fi
     fi
 
     wait_modem_ready
     sync_sim_status
+    [ -n "${MODEM_ICCID:-}" ] && write_modem_meta
 
     # R8 Add P2 #4: Hold FD 9 across record resolution, canonical JSON re-read, and AT+QNWLOCK replay (discard pre-lock cache; skip AT if absent!)
     (

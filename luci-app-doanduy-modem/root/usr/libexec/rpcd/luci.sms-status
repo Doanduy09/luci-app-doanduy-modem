@@ -4,6 +4,9 @@
 for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
     [ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
 done
+for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../../lib/doanduy_modem_common.sh"; do
+    [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
+done
 
 SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
 SMS_RENEW_GRACE_FILE="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
@@ -1659,80 +1662,6 @@ send_at_direct() {
     return "$rc"
 }
 
-classify_at_terminal() {
-    local resp="$1" cmd="${2:-}" keep_tag=""
-    case "$cmd" in
-        [Aa][Tt]+*|[Aa][Tt]!*)
-            keep_tag=$(printf '%s' "$cmd" | sed -nE 's/^[Aa][Tt][+!]([A-Za-z0-9]+).*/\1/p' | tr 'a-z' 'A-Z')
-            ;;
-    esac
-    printf '%s\n' "$resp" | tr -d '\r' | awk -v keep="$keep_tag" '
-        {
-            line = $0
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-            if (line == "") next
-            # Once terminal OK has already arrived, skip ANY trailing URC (even same-prefix +CEREG: 1)!
-            if (ok_cnt >= 1 || keep == "" || index(toupper(line), "+" keep ":") != 1) {
-                if (line ~ /^\+(CNEMIU|CEREG|CREG|CGREG|C5GREG|CMTI|CDSI|CGEV|QIND|CTZV|CTZE|NITZ):/) next
-                if (line == "RING" || line == "RDY" || line == "Call Ready" || line == "SMS Ready" || line == "+CFUN: 1" || line == "+CPIN: READY") next
-            }
-            last = line
-            if (line == "OK") { ok_cnt++ }
-            else if (line == "ERROR" || line ~ /^\+CME ERROR:/ || line ~ /^\+CMS ERROR:/ || line == "NO CARRIER" || line == "NO DIALTONE" || line == "BUSY" || line == "NO ANSWER" || line == "COMMAND NOT SUPPORT") {
-                err_cnt++
-                err_line = line
-            }
-        }
-        END {
-            if (err_cnt > 0) print "error|" err_line
-            else if (ok_cnt == 1 && last == "OK") print "ok|"
-            else print "incomplete|"
-        }
-    '
-}
-
-resolve_char_dev_sysfs() {
-    local p="$1" sys_root="${WWAN_SYSFS:-/sys}" r="" st_hex="" mj="" mn=""
-    [ -n "$p" ] && [ -c "$p" ] || return 1
-    if command -v lua >/dev/null 2>&1; then
-        r=$(lua - "$p" "$sys_root" << 'EOF' 2>/dev/null
-local ok, n = pcall(require, "nixio")
-if not ok then os.exit(2) end
-local st = n.fs.stat(arg[1])
-if not st or st.type ~= "chr" or type(st.rdev) ~= "number" then os.exit(1) end
-local b = n.bit
-local hi = math.floor(st.rdev / 4294967296)
-local maj = b.bor(b.band(b.rshift(st.rdev, 8), 0xFFF), b.band(hi, 0xFFFFF000))
-local min = b.bor(b.band(st.rdev, 0xFF), b.band(b.rshift(st.rdev, 12), 0xFFF00))
-local res = n.fs.realpath(string.format("%s/dev/char/%d:%d/device", arg[2], maj, min))
-if not res or #res == 0 then res = n.fs.realpath(string.format("%s/dev/char/%d:%d", arg[2], maj, min)) end
-if res and #res > 0 then io.write(res) else os.exit(1) end
-EOF
-        )
-        if [ -n "$r" ]; then
-            printf '%s\n' "$r"
-            return 0
-        fi
-    fi
-    st_hex=$(stat -Lc '%t %T' "$p" 2>/dev/null || true)
-    case "$st_hex" in
-        [0-9A-Fa-f]*' '[0-9A-Fa-f]*)
-            case "$st_hex" in *[!0-9A-Fa-f\ ]*) return 1 ;; esac
-            mj=$((0x${st_hex%% *}))
-            mn=$((0x${st_hex##* }))
-            if [ -e "${sys_root}/dev/char/${mj}:${mn}/device" ]; then
-                readlink -f "${sys_root}/dev/char/${mj}:${mn}/device" 2>/dev/null
-                return $?
-            elif [ -e "${sys_root}/dev/char/${mj}:${mn}" ]; then
-                readlink -f "${sys_root}/dev/char/${mj}:${mn}" 2>/dev/null
-                return $?
-            fi
-            return 1
-            ;;
-    esac
-    return 1
-}
-
 read_atomic_inbox_v2() {
     local raw=""
     [ -r /tmp/sms_inbox_v2.json ] || return 1
@@ -1886,7 +1815,7 @@ do_send_sms() {
 
 case "$1" in
     list)
-        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"getNeighbours":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"}}'
+        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"getNeighbours":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{},"unlockSimPinPuk":{"pin":"string","puk":"string"}}'
         ;;
     call)
         input=""
@@ -2227,6 +2156,49 @@ case "$1" in
                     inbox_tgen=$(printf '%s' "$v2_snap" | jsonfilter -e '@.transport_gen' 2>/dev/null || true)
                     inbox_iserial=$(printf '%s' "$v2_snap" | jsonfilter -e '@.iserial' 2>/dev/null || true)
                     v2_fmt=$(printf '%s' "$v2_snap" | jsonfilter -e '@.formatted_text' 2>/dev/null || true)
+                fi
+                # Post-lock async OTP-safe carrier SMS -> Telegram mirror (strict allowlist + 4-8 digit OTP redaction)
+                if [ "$(tr -cd '01' < /etc/config/doanduy_sms_tg_mirror 2>/dev/null | head -c1)" = "1" ] && [ -x /usr/bin/send_telegram ] && [ -n "$v2_snap" ]; then
+                    (
+                        { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+                        command -v lua >/dev/null 2>&1 || exit 0
+                        lua - /tmp/sms_inbox_v2.json "${WWAN_TMP_DIR:-/tmp}/sms_tg_seen.dat" << 'EOFTG'
+local ok_j, json = pcall(require, "cjson.safe")
+if not ok_j or not json then ok_j, json = pcall(require, "luci.jsonc") end
+if not ok_j or not json then os.exit(0) end
+local f = io.open(arg[1], "r")
+if not f then os.exit(0) end
+local raw = f:read("*a"); f:close()
+local doc = json.decode and json.decode(raw) or (json.parse and json.parse(raw))
+if type(doc) ~= "table" or type(doc.messages) ~= "table" then os.exit(0) end
+local allow = { ["191"]=true, ["888"]=true, ["999"]=true, ["123"]=true, ["559"]=true, ["8968"]=true, ["900"]=true, ["198"]=true, ["18001090"]=true, VIETTEL=true, VINAPHONE=true, MOBIFONE=true, VIETNAMOBILE=true, WINTEL=true, ITEL=true }
+local seen, order = {}, {}
+local sf = io.open(arg[2], "r")
+if sf then for ln in sf:lines() do ln = ln:match("^%s*(.-)%s*$"); if #ln > 0 and not seen[ln] then seen[ln] = true; order[#order+1] = ln end end; sf:close() end
+local changed = false
+for i = #doc.messages, 1, -1 do
+    local m = doc.messages[i]
+    local sender = tostring(m.from or ""):gsub("%s+", ""):upper()
+    local fp = tostring(m.fingerprint or "")
+    if fp ~= "" and not seen[fp] and allow[sender] then
+        seen[fp] = true; order[#order+1] = fp; changed = true
+        local body = tostring(m.body or ""):gsub("%f[%d]%d%d%d%d%d?%d?%d?%d?%f[%D]", "[OTP-AN]")
+        if #body > 480 then body = body:sub(1, 477) .. "..." end
+        local txt = string.format("📩 [SMS Nhà Mạng: %s]\n%s", sender, body):gsub("'", "'\\''")
+        os.execute("/usr/bin/send_telegram '" .. txt .. "' >/dev/null 2>&1 &")
+    end
+end
+if changed then
+    local wf = io.open(arg[2] .. ".tmp", "w")
+    if wf then
+        local start_i = math.max(1, #order - 79)
+        for j = start_i, #order do wf:write(order[j] .. "\n") end
+        wf:close()
+        os.rename(arg[2] .. ".tmp", arg[2])
+    end
+end
+EOFTG
+                    ) </dev/null >/dev/null 2>&1 &
                 fi
                 inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
                 if [ -n "$v2_fmt" ]; then
@@ -2708,8 +2680,16 @@ case "$1" in
                 fi
                 [ -z "$inbox" ] && inbox="\"Hộp thư trống.\""
                 [ -z "$carrier_preset" ] && carrier_preset='{"carrier":"Viettel","dest":"191","syntax":"KTTK","status":"STANDBY"}'
-                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
-                    "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
+                _tg_mir=0; _pin_hlt=0; _phf=""
+                [ "$(tr -cd '01' < /etc/config/doanduy_sms_tg_mirror 2>/dev/null | head -c1)" = "1" ] && _tg_mir=1
+                for _phf in /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_*; do
+                    [ -f "$_phf" ] && { _pin_hlt=1; break; }
+                done
+                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"sms_tg_mirror":%s,"pin_halted":%s,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
+                    "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" \
+                    "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" \
+                    "$([ "$_tg_mir" = "1" ] && echo true || echo false)" "$([ "$_pin_hlt" = "1" ] && echo true || echo false)" \
+                    "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
                 ;;
             sendSMS)
                 target=$(printf '%s' "$input" | jsonfilter -e '$.target' 2>/dev/null)
@@ -2873,20 +2853,20 @@ case "$1" in
                     sent_p="${SMS_SENT_PORT:-$port}"
                     case "$sent_p" in
                         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-                            sleep 5
                             if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                                if command -v modem_lock_run >/dev/null 2>&1; then
-                                    modem_lock_run /usr/bin/read_pcie_sms.lua -p "$sent_p" --read >/dev/null 2>&1
-                                else
-                                    /usr/bin/read_pcie_sms.lua -p "$sent_p" --read >/dev/null 2>&1
-                                fi
+                                (
+                                    { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+                                    sleep 5
+                                    if command -v modem_lock_run >/dev/null 2>&1; then
+                                        modem_lock_run /usr/bin/read_pcie_sms.lua -p "$sent_p" --read </dev/null >/dev/null 2>&1
+                                    else
+                                        /usr/bin/read_pcie_sms.lua -p "$sent_p" --read </dev/null >/dev/null 2>&1
+                                    fi
+                                ) </dev/null >/dev/null 2>&1 &
                             fi
                             ;;
-                        *)
-                            sleep 6
-                            ;;
                     esac
-                    printf '{"success":true,"carrier":"%s","dst":"%s"}\n' "$(json_esc "$carrier")" "$s_dst"
+                    printf '{"success":true,"carrier":"%s","dst":"%s","wait_ms":5000}\n' "$(json_esc "$carrier")" "$s_dst"
                 else
                     printf '{"success":false,"carrier":"%s","dst":"%s","message":"Gửi lệnh tra cước thất bại (%s)"}\n' "$(json_esc "$carrier")" "$s_dst" "$(json_esc "$SMS_SEND_ERR")"
                 fi
@@ -4924,6 +4904,162 @@ EOF
                     fi
                     _rn_unlock_same
                     printf '{"success":true,"committed":true,"handoff_ok":true,"handoff_status":"unchanged","new_name":"%s","message":"Tên interface đã là %s!"}\n' "$new_name" "$new_name"
+                fi
+                ;;
+            setSmsTgMirror)
+                _tm_en=$(printf '%s' "$input" | jsonfilter -e '$.enabled' 2>/dev/null | tr -cd '01truefalseTRUEFALSE')
+                _tm_v="0"
+                case "$_tm_en" in 1|true|TRUE) _tm_v="1" ;; esac
+                mkdir -p /etc/config 2>/dev/null || true
+                _tm_rc=0
+                _write_file_fsync /etc/config/doanduy_sms_tg_mirror "$_tm_v" || _tm_rc=$?
+                if [ "$_tm_rc" -eq 0 ] || [ "$_tm_rc" -eq 3 ]; then
+                    printf '{"success":true,"enabled":%d,"message":"%s"}\n' "$_tm_v" "$([ "$_tm_v" = "1" ] && echo "Đã bật chuyển tiếp SMS nhà mạng sang Telegram (tự động che mã OTP)." || echo "Đã tắt chuyển tiếp SMS nhà mạng sang Telegram.")"
+                else
+                    echo '{"success":false,"message":"Không thể lưu trạng thái chuyển tiếp SMS Telegram!"}'
+                fi
+                ;;
+            rotateModemIP)
+                if [ -f /tmp/is_phone_tethering ]; then
+                    echo '{"success":false,"code":"phone_tether_unsupported","message":"Đổi IP 1-click chỉ hỗ trợ Card Modem 4G/5G (không dùng cho điện thoại USB Tethering)!"}'
+                    exit 0
+                fi
+                if ! acquire_sms_renew_shared_lock; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn đổi IP!"}'
+                    exit 0
+                fi
+                _rot_if=$(printf '%s' "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_')
+                [ -n "$_rot_if" ] || _rot_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(duydoan5g\|qmi\|mbim\|ncm\)'$/\1/p" | head -n 1)
+                [ -n "$_rot_if" ] || _rot_if=$(read_meta_kv META_IFACE 2>/dev/null || true)
+                [ -n "$_rot_if" ] || _rot_if="duydoan_5g"
+                if [ -z "$(uci -q get "network.${_rot_if}" 2>/dev/null || true)" ]; then
+                    printf '{"success":false,"code":"iface_not_found","message":"Không tìm thấy giao diện modem (%s)!"}\n' "$(json_esc "$_rot_if")"
+                    exit 0
+                fi
+                _rot_lock="${WWAN_LOCK_DIR:-/var/lock}/doanduy_rotate.lock"
+                mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+                (
+                    if command -v flock >/dev/null 2>&1; then
+                        flock -x -n 7 2>/dev/null || { echo '{"success":false,"code":"rotate_busy","message":"Đang có thao tác đổi IP khác đang chạy!"}'; exit 0; }
+                    fi
+                    _old_ip=""
+                    if command -v ubus >/dev/null 2>&1; then
+                        _old_st=$( ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_rot_if}" status ) </dev/null 2>/dev/null || true)
+                        _old_ip=$(printf '%s' "$_old_st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n 1 || true)
+                    fi
+                    _rport=$(get_active_modem_port 2>/dev/null || true)
+                    if command -v ubus >/dev/null 2>&1; then
+                        ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_rot_if}" down ) </dev/null >/dev/null 2>&1 || true
+                    fi
+                    if [ -n "$_rport" ] && [ -c "$_rport" ]; then
+                        send_at_direct "$_rport" "AT+CFUN=4" >/dev/null 2>&1 || true
+                        sleep 1
+                        send_at_direct "$_rport" "AT+CFUN=1" >/dev/null 2>&1 || true
+                        sleep 2
+                    else
+                        sleep 1
+                    fi
+                    if command -v ubus >/dev/null 2>&1; then
+                        ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_rot_if}" up ) </dev/null >/dev/null 2>&1 || true
+                    fi
+                    _new_ip="" _rw=0
+                    while [ "$_rw" -lt 12 ]; do
+                        sleep 1
+                        _rw=$((_rw + 1))
+                        if command -v ubus >/dev/null 2>&1; then
+                            _new_st=$( ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_rot_if}" status ) </dev/null 2>/dev/null || true)
+                            _new_ip=$(printf '%s' "$_new_st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n 1 || true)
+                            [ -n "$_new_ip" ] && break
+                        fi
+                    done
+                    # Scoped conntrack purge ONLY for stale old_ip flows (never whole-router flush; never SIGHUP proxy engines!)
+                    if [ -n "$_old_ip" ] && command -v conntrack >/dev/null 2>&1; then
+                        conntrack -D -s "$_old_ip" >/dev/null 2>&1 || true
+                        conntrack -D -d "$_old_ip" >/dev/null 2>&1 || true
+                    fi
+                    if [ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+                        /usr/bin/doanduy_mwan wake >/dev/null 2>&1 7>&- 6>&- || true
+                    fi
+                    _ip_chg=false
+                    [ -n "$_new_ip" ] && [ "$_new_ip" != "$_old_ip" ] && _ip_chg=true
+                    _is_cgnat=false
+                    if [ -n "$_new_ip" ]; then
+                        _o1="${_new_ip%%.*}"
+                        _rest="${_new_ip#*.}"
+                        _o2="${_rest%%.*}"
+                        if [ "$_o1" = "100" ] && [ "$_o2" -ge 64 ] 2>/dev/null && [ "$_o2" -le 127 ] 2>/dev/null; then
+                            _is_cgnat=true
+                        fi
+                    fi
+                    _rmsg="Đã làm mới IP modem (${_rot_if}): ${_new_ip:-Đang xin cấp IP mới}"
+                    [ -n "$_old_ip" ] && [ -n "$_new_ip" ] && _rmsg="Đổi IP ${_rot_if}: ${_old_ip} → ${_new_ip}"
+                    printf '{"success":true,"iface":"%s","old_ip":"%s","new_ip":"%s","ip_changed":%s,"is_cgnat":%s,"message":"%s"}\n' \
+                        "$(json_esc "$_rot_if")" "$(json_esc "$_old_ip")" "$(json_esc "$_new_ip")" "$_ip_chg" "$_is_cgnat" "$(json_esc "$_rmsg")"
+                ) 7>>"$_rot_lock"
+                ;;
+            getSimLockState)
+                if ! acquire_sms_renew_shared_lock; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn kiểm tra SIM PIN!"}'
+                    exit 0
+                fi
+                _sl_port=$(get_active_modem_port 2>/dev/null || true)
+                [ -n "$_sl_port" ] && [ -c "$_sl_port" ] || { echo '{"success":false,"lock_state":"NO_PORT","message":"Không tìm thấy cổng AT Modem!"}'; exit 0; }
+                _sl_cpin=$(send_at_direct "$_sl_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
+                _sl_qpinc=$(send_at_direct "$_sl_port" "AT+QPINC?" 2>/dev/null | tr -d '\r' || true)
+                [ -z "$_sl_qpinc" ] && _sl_qpinc=$(send_at_direct "$_sl_port" "AT+CPINR" 2>/dev/null | tr -d '\r' || true)
+                _sl_state="UNKNOWN"
+                if printf '%s' "$_sl_cpin" | grep -qiE '\+CPIN:[[:space:]]*READY'; then _sl_state="READY"
+                elif printf '%s' "$_sl_cpin" | grep -qi "SIM PUK"; then _sl_state="SIM PUK"
+                elif printf '%s' "$_sl_cpin" | grep -qi "SIM PIN"; then _sl_state="SIM PIN"
+                elif printf '%s' "$_sl_cpin" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*10'; then _sl_state="ABSENT"
+                fi
+                _pin_ret=$(printf '%s\n' "$_sl_qpinc" | sed -nE 's/.*\+QPINC:[[:space:]]*"SC",[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\1/p; s/.*\+CPINR:[[:space:]]*SIM PIN,[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
+                _puk_ret=$(printf '%s\n' "$_sl_qpinc" | sed -nE 's/.*\+QPINC:[[:space:]]*"SC",[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\2/p; s/.*\+CPINR:[[:space:]]*SIM PUK,[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
+                _sl_halt=false _hf=""
+                for _hf in /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_*; do [ -f "$_hf" ] && { _sl_halt=true; break; }; done
+                printf '{"success":true,"lock_state":"%s","pin_retries":"%s","puk_retries":"%s","pin_halted":%s,"port":"%s"}\n' \
+                    "$_sl_state" "${_pin_ret:-?}" "${_puk_ret:-?}" "$_sl_halt" "$(json_esc "$_sl_port")"
+                ;;
+            unlockSimPinPuk)
+                if ! acquire_sms_renew_shared_lock; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn mở khóa SIM!"}'
+                    exit 0
+                fi
+                _ul_pin=$(printf '%s' "$input" | jsonfilter -e '$.pin' 2>/dev/null | tr -cd '0-9')
+                _ul_puk=$(printf '%s' "$input" | jsonfilter -e '$.puk' 2>/dev/null | tr -cd '0-9')
+                if [ "${#_ul_pin}" -lt 4 ] || [ "${#_ul_pin}" -gt 8 ]; then
+                    echo '{"success":false,"message":"Mã PIN phải gồm 4 đến 8 chữ số!"}'
+                    exit 0
+                fi
+                _ul_port=$(get_active_modem_port 2>/dev/null || true)
+                [ -n "$_ul_port" ] && [ -c "$_ul_port" ] || { echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'; exit 0; }
+                _ul_cpin=$(send_at_direct "$_ul_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
+                if printf '%s' "$_ul_cpin" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
+                    rm -f /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_* 2>/dev/null || true
+                    echo '{"success":true,"lock_state":"READY","message":"SIM đã sẵn sàng (READY), không bị khóa PIN/PUK!"}'
+                    exit 0
+                elif printf '%s' "$_ul_cpin" | grep -qi "SIM PUK"; then
+                    if [ "${#_ul_puk}" -ne 8 ]; then
+                        echo '{"success":false,"lock_state":"SIM PUK","message":"SIM đang khóa PUK! Cần nhập đúng mã PUK 8 chữ số kèm PIN mới."}'
+                        exit 0
+                    fi
+                    _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_puk}\",\"${_ul_pin}\"" 2>/dev/null || true)
+                else
+                    _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_pin}\"" 2>/dev/null || true)
+                fi
+                if printf '%s' "$_ul_resp" | grep -q "OK"; then
+                    rm -f /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_* 2>/dev/null || true
+                    _ul_if=$(read_meta_kv META_IFACE 2>/dev/null || true)
+                    [ -z "$_ul_if" ] && _ul_if="duydoan_5g"
+                    command -v ubus >/dev/null 2>&1 && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_ul_if}" up ) </dev/null >/dev/null 2>&1 || true
+                    echo '{"success":true,"lock_state":"READY","message":"Đã mở khóa SIM thành công! Modem đang đăng ký mạng lại."}'
+                else
+                    _h_hash=$(printf '%s' "$_ul_pin" | sha256sum 2>/dev/null | awk '{print $1}')
+                    _h_if=$(read_meta_kv META_IFACE 2>/dev/null || echo "duydoan_5g")
+                    _h_safe=$(printf '%s' "$_h_if" | tr -cd 'A-Za-z0-9_')
+                    printf '%s\n' "${_h_hash:-err}" > "/tmp/duydoan5g_pin_halt_${_h_safe}" 2>/dev/null || true
+                    printf '%s\n' "${_h_hash:-err}" > "/etc/config/.duydoan5g_pin_halt_${_h_safe}" 2>/dev/null || true
+                    printf '{"success":false,"message":"Mở khóa SIM thất bại (%s) — đã bật chốt chống thử lại tự động tránh khóa PUK!"}\n' "$(json_esc "$(printf '%s' "$_ul_resp" | tr '\r\n' ' ' | head -c 100)")"
                 fi
                 ;;
         esac

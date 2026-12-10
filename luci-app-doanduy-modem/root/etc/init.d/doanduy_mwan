@@ -5,16 +5,23 @@ USE_PROCD=1
 START=95
 STOP=10
 
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+    [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
+
 start_service() {
-    [ -x /usr/bin/doanduy_access ] && /usr/bin/doanduy_access apply >/dev/null 2>&1 || true
     mkdir -p /var/run/doanduy_mwan 2>/dev/null || true
     if [ ! -f /var/run/doanduy_mwan/.boot_checked ]; then
         : > /var/run/doanduy_mwan/.boot_checked 2>/dev/null || true
         # Clear any previous runtime manual_off on cold boot so >=2 WANs always auto-merge A-to-Z
         if [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null)" = "1" ]; then
-            uci -q delete doanduy_mwan.main.manual_off 2>/dev/null || true
-            uci -q delete doanduy_mwan.main.manual_off_sig 2>/dev/null || true
-            uci -q commit doanduy_mwan 2>/dev/null || true
+            if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+                doanduy_uci_tx_ops_argv doanduy_mwan "delete main.manual_off" "delete main.manual_off_sig" >/dev/null 2>&1 || true
+            else
+                uci -q delete doanduy_mwan.main.manual_off 2>/dev/null || true
+                uci -q delete doanduy_mwan.main.manual_off_sig 2>/dev/null || true
+                uci -q commit doanduy_mwan 2>/dev/null || true
+            fi
         fi
     fi
     local enabled

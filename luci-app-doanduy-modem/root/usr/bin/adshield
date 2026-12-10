@@ -597,7 +597,7 @@ _ad_crontab_sync() {
     local _act="$1"
     if command -v doanduy_crontab_update >/dev/null 2>&1; then
         if [ "$_act" = "add" ]; then
-            doanduy_crontab_update "/usr/bin/adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" || true
+            doanduy_crontab_update "adshield update" add "0 4 * * * /usr/bin/adshield update >/dev/null 2>&1" || true
         elif [ "$_act" = "remove" ]; then
             doanduy_crontab_update "adshield update" remove || true
         fi
@@ -1062,13 +1062,14 @@ ensure_dnsmasq_config() {
             [ "$_cd_chg" = "1" ] && { _new_app_cd="$CONF_DIR"; _new_app_cd_next=""; }
             [ "$_ld_chg" = "1" ] && { _new_app_ld="$router_ll"; _new_app_ld_next=""; }
             _ad_snap_write_atomic "$UCI_SNAP_FILE" "$_new_dsec" "$_new_cd_chg" "$_new_prev_cd" "$_new_app_cd" "$_new_fa_chg" "$_new_prev_fa" "$_new_ld_chg" "$_new_prev_ld" "$_new_app_ld" "$_new_app_ld_next" "$_new_app_cd_next" || true
-            if ! "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || ! _ad_probe_dns_3x || ! verify_adshield_live_confdir "$_dreal"; then
-                _rollback_ensure_dnsmasq
-                return 1
-            fi
-            # If called inside combined enable transaction, run enable BEFORE finalizing old-dir cleanup so failures roll back confdir too!
+            # Coalesce double dnsmasq restart when invoked inside combined enable chain (_apply_tx_locked runs restart+probe)
             if [ "${_AD_CHAIN_ENABLE:-0}" = "1" ]; then
-                if ! _apply_tx_locked enable; then
+                if ! _apply_tx_locked enable || ! verify_adshield_live_confdir "$_dreal"; then
+                    _rollback_ensure_dnsmasq
+                    return 1
+                fi
+            else
+                if ! "$DNSMASQ_INIT" restart </dev/null >/dev/null 2>&1 7>&- 8>&- || ! _ad_probe_dns_3x || ! verify_adshield_live_confdir "$_dreal"; then
                     _rollback_ensure_dnsmasq
                     return 1
                 fi

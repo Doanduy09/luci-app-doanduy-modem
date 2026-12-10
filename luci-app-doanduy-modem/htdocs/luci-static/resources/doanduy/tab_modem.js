@@ -16,6 +16,7 @@ var callGetBandState    = rpc.declare({ object: 'luci.sms-status', method: 'getB
 var callSetCustomBands  = rpc.declare({ object: 'luci.sms-status', method: 'setCustomBands', params: ['rat', 'lte_bands', 'nr_bands'], expect: { } });
 var callSetCard         = rpc.declare({ object: 'luci.sms-status', method: 'setCardMode', params: ['mode', 'iface_name', 'profile_id', 'device'], expect: { } });
 var callRenameInterface = rpc.declare({ object: 'luci.sms-status', method: 'renameInterface', params: ['new_name'], expect: { } });
+var callRotateModemIP   = rpc.declare({ object: 'luci.sms-status', method: 'rotateModemIP', params: ['iface'], expect: { } });
 var callGetRfStatus     = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
 var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
 var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
@@ -698,6 +699,26 @@ return baseclass.extend({
             }
         }, '🔍 Quét Trạm Lân Cận');
 
+        var rotateIpBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;',
+            click: function() {
+                if (!confirm('Tạm ngắt phiên dữ liệu 2–5 giây để xin cấp IP mới (tự xả conntrack cũ)?')) return;
+                rotateIpBtn.disabled = true;
+                rotateIpBtn.textContent = '⏳ Đang đổi IP...';
+                callRotateModemIP(smsRes.act_iface || '').then(function(r) {
+                    rotateIpBtn.disabled = false;
+                    rotateIpBtn.textContent = '🔄 Đổi IP Mới';
+                    var cgnatTag = (r && r.is_cgnat) ? ' • ⚠️ CGNAT (100.64.x.x)' : ((r && r.new_ip) ? ' • 🌐 Public/Routable IP' : '');
+                    ui.addNotification(null, E('p', [((r && r.message) || 'Đã làm mới IP!') + cgnatTag]), (r && r.success === false) ? 'error' : 'info');
+                }).catch(function(err) {
+                    rotateIpBtn.disabled = false;
+                    rotateIpBtn.textContent = '🔄 Đổi IP Mới';
+                    ui.addNotification(null, E('p', ['❌ Lỗi đổi IP: ' + err]), 'error');
+                });
+            }
+        }, '🔄 Đổi IP Mới');
+
         function renderCellActions(ci) {
             cellActionBox.innerHTML = '';
             aimBtn.textContent = aimActive ? ('⏹ Dừng Canh Sóng (' + aimCount + '/20)') : '📡 Canh Sóng 5G (60s)';
@@ -705,6 +726,7 @@ return baseclass.extend({
             aimBtn.style.color = aimActive ? '#b91c1c' : '#065f46';
             aimBtn.style.borderColor = aimActive ? '#fca5a5' : '#6ee7b7';
             cellActionBox.appendChild(refreshCellBtn);
+            cellActionBox.appendChild(rotateIpBtn);
             cellActionBox.appendChild(aimBtn);
             cellActionBox.appendChild(scanNbrBtn);
             if (ci && ci.supports_cell_lock === true) {
@@ -749,10 +771,11 @@ return baseclass.extend({
                 }, ['📌 Đang khóa Cell: ' + (ci.locked_details || 'Active')]));
             }
             if (ci.modem_temp && String(ci.modem_temp).trim() !== '') {
-                var th = ci.thermal_state || 'normal';
+                var tNum = Number(ci.modem_temp);
+                var th = (tNum >= 78 || ci.thermal_state === 'hot') ? 'hot' : (ci.thermal_state || 'normal');
                 var tBg = (th === 'hot') ? '#fee2e2' : ((th === 'warm') ? '#fef3c7' : '#dcfce7');
                 var tFg = (th === 'hot') ? '#991b1b' : ((th === 'warm') ? '#92400e' : '#166534');
-                var tLbl = (th === 'hot') ? '🔥 Nóng — cần kiểm tra tản nhiệt' : ((th === 'warm') ? '🟡 Ấm' : '🟢 Bình thường');
+                var tLbl = (tNum >= 78) ? '🔥 QUÁ NHIỆT (>78°C) — Kiểm tra tản nhiệt ngay' : ((th === 'hot') ? '🔥 Nóng — cần kiểm tra tản nhiệt' : ((th === 'warm') ? '🟡 Ấm' : '🟢 Bình thường'));
                 badgeRow.appendChild(E('span', {
                     style: 'display: inline-block; padding: 3px 9px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: ' + tBg + '; color: ' + tFg + ';'
                 }, ['🌡️ Nhiệt độ Modem: ' + ci.modem_temp + '°C • ' + tLbl]));

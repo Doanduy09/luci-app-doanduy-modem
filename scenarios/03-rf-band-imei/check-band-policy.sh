@@ -200,6 +200,7 @@ if WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
 
 # S03-1 & S03-2 & S01-4 & Round-2 (#14, #15): doanduy.rf immutable hardware identity, fail-closed durable backup, sendAT transport_rc & final terminal result
 rf_rpcd="$(dirname "$source_file")/doanduy.rf"
+rf_common_lib="$(dirname "$rf_rpcd")/../../lib/doanduy_modem_common.sh"
 sierra_lua="$(dirname "$rf_rpcd")/../../lib/lua/doanduy/sierra_openlock.lua"
 mkdir -p "$fixture/rf_sys/class/tty/ttyCardA" "$fixture/rf_sys/class/tty/ttyCardB" "$fixture/rf_sys/class/tty/ttyNoSN" \
          "$fixture/rf_sys/class/tty/ttySierra7565" "$fixture/rf_sys/class/tty/ttySierra9190" \
@@ -256,7 +257,7 @@ sed -e "s|/tmp/|$fixture/rf_tmp/|g" \
 rf_run_call() {
     local method="$1" payload="$2" orig_file="${3:-$fixture/rf_etc/original_imei.dat}"
     printf '%s\n' "$payload" | PATH="$fixture/rf_bin:$PATH" WWAN_SYSFS="$fixture/rf_sys" WWAN_DEV_ROOT="$fixture/rf_dev" WWAN_LOCK_DIR="$fixture/rf_tmp" \
-        RF_AT_LOCK="$fixture/rf_tmp/at.lock" RF_ORIG_IMEI_FILE="$orig_file" SIERRA_OPENLOCK_LUA="$sierra_lua" \
+        RF_AT_LOCK="$fixture/rf_tmp/at.lock" RF_ORIG_IMEI_FILE="$orig_file" SIERRA_OPENLOCK_LUA="$sierra_lua" DOANDUY_MODEM_COMMON_LIB="$rf_common_lib" \
         MOCK_RF_PORT="$MOCK_RF_PORT" MOCK_AT_MODE="$MOCK_AT_MODE" sh -c '
             rf_mock_at() {
                 case "$MOCK_AT_MODE:$2" in
@@ -420,7 +421,7 @@ printf '%s' "$r_sierra_ecdsa" | grep -q '"success":false'
 printf '%s' "$r_sierra_ecdsa" | grep -q '"code":"sierra_ecdsa_locked"'
 
 # Verify vendor auto-detection covers MeiG SLM/2e04, Fibocom FM160/1782/2fb8, Dell Sierra DW5820e vs Foxconn DW5821e
-sh -c '
+DOANDUY_MODEM_COMMON_LIB="$rf_common_lib" sh -c '
     . "'"$fixture/rf_test.sh"'" >/dev/null 2>&1 || true
     [ "$(detect_vendor /dev/null auto "SLM820")" = "meig" ]
     [ "$(detect_vendor /dev/null auto "2e04")" = "meig" ]

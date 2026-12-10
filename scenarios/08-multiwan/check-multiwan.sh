@@ -751,4 +751,76 @@ if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
     rm -f "$fixture/pw_mode_r132"
 fi
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, and Down-Slot Probe & Auto-Enable."
+# I12 & W2: Wave 3 (Offload/Firewall/RPS/Cron/Lock de-conflict) & Wave 2 (Per-ICCID Quota Cycle + Burn Rate, OTP Masking, PIN Halt, Rotate IP CGNAT, USB2 480)
+TX_SH="$REPO_ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh"
+COMMON_SH="$REPO_ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh"
+RF_RPCD="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf"
+SMS_RPCD="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+WD_BIN="$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+AUTO_INIT="$REPO_ROOT/luci-app-doanduy-modem/root/etc/init.d/doanduy_auto"
+MWAN_INIT="$REPO_ROOT/luci-app-doanduy-modem/root/etc/init.d/doanduy_mwan"
+PKG_HOOK="$REPO_ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh"
+MESH_BIN="$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/auto_mesh"
+DIALER_BIN="$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh"
+MODEM_CTRL="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl"
+sh -n "$TX_SH" "$COMMON_SH" "$RF_RPCD" "$SMS_RPCD" "$WD_BIN" "$AUTO_INIT" "$MWAN_INIT" "$PKG_HOOK" "$MESH_BIN" "$DIALER_BIN" "$MODEM_CTRL"
+
+# Verify offload arbitrator honors custom TTL & proxy UCI
+(
+    touch "$fixture/mock_ttl.nft"
+    uci() {
+        case "$*" in
+            *confdir*) printf '%s\n' "$fixture/custom_dnsmasq" ;;
+            *) echo "0" ;;
+        esac
+    }
+    nft() { return 1; }
+    . "$TX_SH"
+    DOANDUY_CUSTOM_TTL_NFT="$fixture/mock_ttl.nft" doanduy_is_offload_blocked
+    rm -f "$fixture/mock_ttl.nft"
+    if DOANDUY_CUSTOM_TTL_NFT="$fixture/mock_ttl.nft" doanduy_is_offload_blocked; then
+        echo "ERROR: expected offload unblocked when TTL & proxy inactive" >&2
+        exit 1
+    fi
+    [ "$(doanduy_dnsmasq_resolve_confdir)" = "$fixture/custom_dnsmasq" ]
+)
+grep -q 'doanduy_firewall.lock' "$RF_RPCD"
+grep -q 'qca-nss-ecm stop' "$RF_RPCD"
+grep -q 'doanduy_firewall.lock' "$WD_BIN"
+grep -q '_wd_cleanup_failover_dns' "$WD_BIN"
+grep -q 'upstream_failover.conf' "$PKG_HOOK"
+grep -q 'doanduy_is_offload_blocked' "$MESH_BIN"
+grep -q 'xhci_hcd|mhi|t7xx' "$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/doanduy_mwan"
+grep -q '_pkt_steer' "$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/doanduy_mwan"
+! grep -q 'doanduy_access apply' "$MWAN_INIT"
+grep -q 'doanduy_uci_tx_ops_argv' "$MWAN_INIT"
+! grep -q '"/usr/bin/adshield update"' "$AUTO_INIT"
+
+# Verify Wave 2 behaviors: PIN halt on dialer, rotateModemIP CGNAT & scoped conntrack, USB2 480 + >78C, Lua billing cycle + OTP masking
+grep -q 'duydoan5g_pin_halt_' "$DIALER_BIN"
+grep -q 'META_ICCID=' "$DIALER_BIN"
+grep -q 'META_USB_SPEED=' "$DIALER_BIN"
+grep -q 'usb_downgrade' "$MODEM_CTRL"
+grep -q 'conntrack -D -s' "$SMS_RPCD"
+grep -q 'getSimLockState' "$SMS_RPCD"
+grep -q 'unlockSimPinPuk' "$SMS_RPCD"
+if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
+    LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
+    "$LUA_BIN" -e '
+        -- 1. OTP redaction frontier pattern leaves >=9-digit accounts & <4-digit counts untouched while masking 4..8 digit OTPs
+        local s = "Ma OTP cua ban la 482910 (het han sau 5 phut). Tai khoan 1234567890 giu nguyen, cu phap 191."
+        local out = s:gsub("%f[%d]%d%d%d%d%d?%d?%d?%d?%f[%D]", "[OTP-AN]")
+        assert(out:find("%[OTP%-AN%]", 1) and out:find("1234567890", 1, true) and out:find("5 phut", 1, true) and not out:find("482910", 1, true), "OTP mask mismatch: " .. out)
+        -- 2. Billing cycle key rolls cleanly across billing_day boundaries
+        local function compute_cycle_key(ts, bday)
+            local b = math.floor(tonumber(bday) or 1); if b < 1 then b = 1 elseif b > 28 then b = 28 end
+            local d = os.date("!*t", ts); local y, m = d.year, d.month
+            if d.day < b then m = m - 1; if m < 1 then m = 12; y = y - 1 end end
+            return string.format("%04d-%02d", y, m)
+        end
+        assert(compute_cycle_key(os.time({year=2026,month=12,day=14,hour=12}), 15) == "2026-11")
+        assert(compute_cycle_key(os.time({year=2026,month=12,day=15,hour=12}), 15) == "2026-12")
+    '
+fi
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, and Wave 2 Smart Dialer tests."

@@ -1221,3 +1221,47 @@ doanduy_uci_tx_ops_argv() {
 	done
 	uci commit "$_pkg" 2>/dev/null || return 1
 }
+
+# Arbitration helper: returns 0 when fw4 flow_offloading MUST stay disabled
+# (active custom TTL rules OR active transparent/TProxy VPN such as PassWall/Nikki/HomeProxy).
+doanduy_is_offload_blocked() {
+	local _ttl_nft="${DOANDUY_CUSTOM_TTL_NFT:-/etc/nftables.d/10-custom-ttl.nft}"
+	[ -f "$_ttl_nft" ] && return 0
+	[ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ] && return 0
+	[ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null)" = "1" ] && return 0
+	[ "$(uci -q get passwall.@global[0].enabled 2>/dev/null)" = "1" ] && return 0
+	[ "$(uci -q get nikki.config.enabled 2>/dev/null)" = "1" ] && return 0
+	[ "$(uci -q get homeproxy.config.enabled 2>/dev/null)" = "1" ] && return 0
+	if command -v nft >/dev/null 2>&1 && nft list tables 2>/dev/null | grep -qiE 'passwall|homeproxy|nikki|mihomo'; then
+		return 0
+	fi
+	return 1
+}
+
+# Resolves the active primary dnsmasq conf-dir safely across custom UCI confdir & OpenWrt named instances.
+doanduy_dnsmasq_resolve_confdir() {
+	local _cd="" _sec="" _dis="" _port="" _f=""
+	for _sec in $(uci -X -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\([^.=]*\)=dnsmasq$/\1/p'); do
+		_dis=$(uci -q get "dhcp.${_sec}.disabled" 2>/dev/null || true)
+		case "$_dis" in 1|on|true|yes|enabled) continue ;; esac
+		_port=$(uci -q get "dhcp.${_sec}.port" 2>/dev/null | tr -d ' \r\n' || true)
+		[ "$_port" = "0" ] && continue
+		_cd=$(uci -q get "dhcp.${_sec}.confdir" 2>/dev/null | tr -d ' \r\n' || true)
+		[ -n "$_cd" ] && { printf '%s\n' "$_cd"; return 0; }
+		break
+	done
+	[ -n "$_cd" ] || _cd=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null | tr -d ' \r\n' || true)
+	if [ -z "$_cd" ]; then
+		for _f in /var/etc/dnsmasq.conf.*; do
+			[ -r "$_f" ] || continue
+			_cd=$(sed -n 's/^conf-dir=//p' "$_f" 2>/dev/null | head -n 1)
+			[ -n "$_cd" ] && break
+		done
+	fi
+	if [ -z "$_cd" ]; then
+		for _f in /tmp/dnsmasq.*.d /tmp/dnsmasq.d; do
+			[ -d "$_f" ] && { _cd="$_f"; break; }
+		done
+	fi
+	printf '%s\n' "${_cd:-/tmp/dnsmasq.d}"
+}
