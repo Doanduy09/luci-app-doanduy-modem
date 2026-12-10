@@ -529,6 +529,7 @@ unset -f get_wan_bench_mbps estimate_hw_prior_mbps
 [ "$(cat "$RUN_DIR/wan_1.weight_source")" = "hw_prior" ]
 [ "$(cat "$RUN_DIR/wan_2.cap_mbps")" = "192" ]
 # Game latch holds slot 1 across 15ms jitter and <120s dwell, switches at >=120s & >=20ms gain, or immediately when pw_bind_dev added
+mono_s() { echo 1000; }
 _now_l=$(mono_s)
 printf '1|%s\n' "$((_now_l - 30))" > "$RUN_DIR/game_latch"
 echo "65.0" > "$RUN_DIR/wan_1.rtt_ewma"; echo "50.0" > "$RUN_DIR/wan_2.rtt_ewma"
