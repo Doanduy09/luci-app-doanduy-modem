@@ -3307,6 +3307,7 @@ _spawn_delayed_node_net_worker() {
 			fi
 			_is_role_epoch_current "$_w_ep" || return 1
 			flush_brlan_master_subnet
+			[ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" != "1" ] && /usr/bin/doanduy_mwan auto_check </dev/null >/dev/null 2>&1 &
 			return 0
 		}
 		run_locked _step2 || exit 0
@@ -6236,6 +6237,7 @@ EOF_WFW
 	if [ "$wifi_changed" = "1" ]; then
 		safe_wifi_reload 1
 	fi
+	[ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" != "1" ] && /usr/bin/doanduy_mwan auto_check </dev/null >/dev/null 2>&1 &
 	rm -f "$_wn_wpre_file" "$_wn_pre_lres_file" "$_wn_pre_fw_file" 2>/dev/null || true
 	return 0
 }

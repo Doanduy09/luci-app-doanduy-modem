@@ -2246,8 +2246,8 @@ discover_wans() {
                 mark_hex=$(printf '0x%02x000000' "$ex_idx")
                 tbl_d=$((100 + ex_idx))
                 tbl_p=$((200 + ex_idx))
-                prio_s=$((5280 + ex_idx))
-                prio_m=$((5260 + ex_idx))
+                prio_s=$((5260 + ex_idx))
+                prio_m=$((5280 + ex_idx))
                 wt=$(get_wan_weight "$iface")
                 WAN_LIST="${WAN_LIST}${ex_idx}|${iface}|${M_DEV}|${M_IP}|${M_MASK}|${M_GW}|${M_WNET}|${M_ONLINK}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|0
 "
@@ -2297,8 +2297,8 @@ discover_wans() {
                 mark_hex=$(printf '0x%02x000000' "$ex_idx")
                 tbl_d=$((100 + ex_idx))
                 tbl_p=$((200 + ex_idx))
-                prio_s=$((5280 + ex_idx))
-                prio_m=$((5260 + ex_idx))
+                prio_s=$((5260 + ex_idx))
+                prio_m=$((5280 + ex_idx))
                 wt=$(get_wan_weight "$iface")
                 WAN_LIST="${WAN_LIST}${ex_idx}|${iface}|${M_DEV}|${M_IP}|${M_MASK}|${M_GW}|${M_WNET}|${M_ONLINK}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|0
 "
@@ -2317,8 +2317,8 @@ discover_wans() {
         mark_hex=$(printf '0x%02x000000' "$idx")
         tbl_d=$((100 + idx))
         tbl_p=$((200 + idx))
-        prio_s=$((5280 + idx))
-        prio_m=$((5260 + idx))
+        prio_s=$((5260 + idx))
+        prio_m=$((5280 + idx))
         wt=$(get_wan_weight "$iface")
         WAN_LIST="${WAN_LIST}${idx}|${iface}|${dev}|${ip4}|${mask}|${gw4}|${wnet}|${onlink}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|1
 "
@@ -2333,8 +2333,8 @@ discover_wans() {
                     mark_hex=$(printf '0x%02x000000' "$p_id")
                     tbl_d=$((100 + p_id))
                     tbl_p=$((200 + p_id))
-                    prio_s=$((5280 + p_id))
-                    prio_m=$((5260 + p_id))
+                    prio_s=$((5260 + p_id))
+                    prio_m=$((5280 + p_id))
                     wt=$(get_wan_weight "$p_ifc")
                     WAN_LIST="${WAN_LIST}${p_id}|${p_ifc}|${M_DEV}|${M_IP}|${M_MASK}|${M_GW}|${M_WNET}|${M_ONLINK}|${tbl_d}|${tbl_p}|${mark_hex}|${prio_s}|${prio_m}|${wt}|0
 "
@@ -5657,6 +5657,52 @@ withdraw_all_down_blackhole() {
     return 1
 }
 
+# Shared emitter for mwan_output (reused cleanly by both full nft rebuild and atomic delta transitions; skips DOWN slots so health probes never hit unreachable table 10x!)
+_emit_mwan_output_rules() {
+    local _rp="$1"
+    local _p="${_rp:+${_rp} }"
+    local _ind="        "
+    [ -n "$_rp" ] && _ind=""
+    echo "${_ind}${_p}oifname \"lo\" return"
+    echo "${_ind}${_p}meta mark ${PASSWALL_MARK} return"
+    echo "${_ind}${_p}meta mark 0x00000001 return"
+    echo "${_ind}${_p}meta mark & 0x00ffffff == 0x00000001 return"
+    echo "${_ind}${_p}meta mark & 0x00ff0000 == 0x00080000 return"
+    echo "${_ind}${_p}ip daddr @wg_endpoints return"
+    echo "${_ind}${_p}ip daddr @private_v4 return"
+    local _pw_bdev="" _pw_bind_mark="" _pw_multiwan="0" _ost=""
+    [ -r "${RUN_DIR}/pw_bind_dev" ] && _pw_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
+    [ -f "${RUN_DIR}/pw_multiwan.flag" ] && _pw_multiwan="1"
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] && continue
+        _ost=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
+        [ -n "$_pw_bdev" ] && [ "$dev" = "$_pw_bdev" ] && [ "$ubus_up" = "1" ] && [ "$_ost" = "UP" ] && _pw_bind_mark="$mark_hex"
+        [ "$ubus_up" = "1" ] && [ "$_ost" = "UP" ] || continue
+        echo "${_ind}${_p}ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
+    done <<EOF_S4
+$WAN_LIST
+EOF_S4
+    if [ -n "$_pw_bind_mark" ]; then
+        echo "${_ind}${_p}oifname \"${_pw_bdev}\" counter meta mark set meta mark & 0xf0ffffff | ${_pw_bind_mark} return"
+    elif [ "$_pw_multiwan" = "1" ]; then
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter goto pick_pw_balanced"
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter goto pick_pw_balanced"
+    fi
+    local _om_seen="" _ost_o=""
+    while IFS='|' read -r _oidx _oifc _odev _oip4 _omask _ogw _ownet _oonl _otd _otp _omark _ops _opm _owt _oubus; do
+        [ -z "$_oidx" ] && continue
+        [ "$_oubus" = "1" ] || continue
+        _ost_o=$(cat "$RUN_DIR/wan_${_oidx}.state" 2>/dev/null || echo "UP")
+        [ "$_ost_o" = "UP" ] || continue
+        is_safe_name "$_odev" || continue
+        case " $_om_seen " in *" $_odev "*) continue ;; esac
+        _om_seen="$_om_seen $_odev"
+        echo "${_ind}${_p}oifname \"${_odev}\" counter meta mark set meta mark & 0xf0ffffff | ${_omark} ct mark set ct mark & 0xf0ffffff | ${_omark} return"
+    done <<EOF_S4O
+$WAN_LIST
+EOF_S4O
+}
+
 build_and_apply_nft() {
     get_lan_info
     compute_active_picks
@@ -6087,40 +6133,7 @@ EOF_PINS
 
         echo "    chain mwan_output {"
         echo "        type route hook output priority mangle + 5; policy accept;"
-        echo "        oifname \"lo\" return"
-        echo "        meta mark ${PASSWALL_MARK} return"
-        echo "        meta mark 0x00000001 return"
-        echo "        meta mark & 0x00ffffff == 0x00000001 return"
-        echo "        meta mark & 0x00ff0000 == 0x00080000 return"
-        echo "        ip daddr @wg_endpoints return"
-        echo "        ip daddr @private_v4 return"
-        local _pw_bdev="" _pw_bind_mark="" _pw_multiwan="0"
-        [ -r "${RUN_DIR}/pw_bind_dev" ] && _pw_bdev=$(tr -cd 'A-Za-z0-9_.-' < "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true)
-        [ -f "${RUN_DIR}/pw_multiwan.flag" ] && _pw_multiwan="1"
-        while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
-            [ -z "$idx" ] && continue
-            [ -n "$_pw_bdev" ] && [ "$dev" = "$_pw_bdev" ] && _pw_bind_mark="$mark_hex"
-            echo "        ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
-        done <<EOF_S4
-$WAN_LIST
-EOF_S4
-        if [ -n "$_pw_bind_mark" ]; then
-            echo "        oifname \"${_pw_bdev}\" counter meta mark set meta mark & 0xf0ffffff | ${_pw_bind_mark} return"
-        elif [ "$_pw_multiwan" = "1" ]; then
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter goto pick_pw_balanced"
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter goto pick_pw_balanced"
-        fi
-        local _om_seen=""
-        while IFS='|' read -r _oidx _oifc _odev _oip4 _omask _ogw _ownet _oonl _otd _otp _omark _ops _opm _owt _oubus; do
-            [ -z "$_oidx" ] && continue
-            [ "$_oubus" = "1" ] || continue
-            is_safe_name "$_odev" || continue
-            case " $_om_seen " in *" $_odev "*) continue ;; esac
-            _om_seen="$_om_seen $_odev"
-            echo "        oifname \"${_odev}\" counter meta mark set meta mark & 0xf0ffffff | ${_omark} ct mark set ct mark & 0xf0ffffff | ${_omark} return"
-        done <<EOF_S4O
-$WAN_LIST
-EOF_S4O
+        _emit_mwan_output_rules ""
         echo "    }"
 
         if [ "$MSS_CLAMP" = "1" ]; then
@@ -6254,6 +6267,8 @@ EOF_WDEVS2
         echo "flush chain ip doanduy_mwan pick_balanced"
         echo "flush chain ip doanduy_mwan pick_pw_balanced"
         echo "flush chain ip doanduy_mwan pick_hybrid_dispatch"
+        echo "flush chain ip doanduy_mwan mwan_output"
+        _emit_mwan_output_rules "add rule ip doanduy_mwan mwan_output"
         echo "flush set ip doanduy_mwan wg_endpoints"
         echo "flush set ip doanduy_mwan wan_devs"
         [ -n "$wg_ep_elems" ] && echo "add element ip doanduy_mwan wg_endpoints { ${wg_ep_elems} }"
@@ -7313,12 +7328,87 @@ wake_daemon() {
     return 1
 }
 
+_count_auto_wans() {
+    local _udump="" _all="" _ifc="" _st="" _proto="" _up="" _dev="" _ip4="" _hasdef="" _seen="" _cnt=0 _mesh_mode=""
+    AUTO_WAN_NAMES=""
+    _udump=$(ubus call network.interface dump 2>/dev/null) || return 1
+    _all=$(printf '%s' "$_udump" | jsonfilter -e '@.interface[*].interface' 2>/dev/null) || return 1
+    get_lan_info
+    [ -r /tmp/doanduy_mesh_svc_mode ] && _mesh_mode=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n' || true)
+    for _ifc in $_all; do
+        is_safe_name "$_ifc" || continue
+        _st=$(ubus call "network.interface.${_ifc}" status 2>/dev/null) || continue
+        _proto=$(echo "$_st" | jsonfilter -e '@.proto' 2>/dev/null)
+        is_excluded_iface "$_ifc" "$_proto" && continue
+        # Skip mesh_uplink unless auto_mesh has settled as l3_node to avoid transient election races
+        [ "$_ifc" = "mesh_uplink" ] && [ "$_mesh_mode" != "l3_node" ] && continue
+        _up=$(echo "$_st" | jsonfilter -e '@.up' 2>/dev/null)
+        _dev=$(echo "$_st" | jsonfilter -e '@.l3_device' 2>/dev/null)
+        [ -z "$_dev" ] && _dev=$(echo "$_st" | jsonfilter -e '@.device' 2>/dev/null)
+        _ip4=$(echo "$_st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)
+        _hasdef=$(echo "$_st" | jsonfilter -e '@.route[@.target="0.0.0.0"].target' 2>/dev/null | head -n1)
+        [ "$_up" = "true" ] && is_ipv4 "$_ip4" && [ -n "$_hasdef" ] && is_safe_name "$_dev" || continue
+        case " $_seen " in *" $_dev "*) continue ;; esac
+        if [ "${AUTO_LAN_SHIFT:-1}" != "1" ]; then
+            local _wmk="" _wc="" _ov=0 _ln=""
+            _wmk=$(echo "$_st" | jsonfilter -e '@["ipv4-address"][0].mask' 2>/dev/null)
+            _wc=$(calc_cidr "$_ip4" "${_wmk:-32}")
+            for _ln in $LAN_NETS; do
+                cidrs_overlap "$_wc" "$_ln" && _ov=1 && break
+            done
+            [ "$_ov" = "1" ] && continue
+        fi
+        _seen="$_seen $_dev"
+        _cnt=$((_cnt + 1))
+        AUTO_WAN_NAMES="${AUTO_WAN_NAMES:+${AUTO_WAN_NAMES}, }${_ifc}(${_dev})"
+    done
+    AUTO_WAN_COUNT="$_cnt"
+    return 0
+}
+
+_auto_enable_locked() {
+    load_cfg
+    if [ "$ENABLED" = "1" ]; then
+        wake_daemon >/dev/null 2>&1 || true
+        return 0
+    fi
+    [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" = "1" ] && return 0
+    _count_auto_wans || return 0
+    if [ "${AUTO_WAN_COUNT:-0}" -ge 2 ]; then
+        uci -q batch <<'EOF_AE'
+set doanduy_mwan.main=mwan
+set doanduy_mwan.main.enabled='1'
+set doanduy_mwan.main.manual_off='0'
+EOF_AE
+        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='balance'
+        [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.ipv6_mode='block_leak'
+        uci commit doanduy_mwan 2>/dev/null || return 1
+        log_evt "auto_enabled_mwan count=${AUTO_WAN_COUNT} wans=[${AUTO_WAN_NAMES}]"
+        logger -t doanduy_mwan "Phát hiện ${AUTO_WAN_COUNT} đường mạng (${AUTO_WAN_NAMES}) -> Tự động bật Gộp Băng Thông!"
+        if [ -x /etc/init.d/doanduy_mwan ]; then
+            /etc/init.d/doanduy_mwan enable >/dev/null 2>&1 || true
+            /etc/init.d/doanduy_mwan start >/dev/null 2>&1 || true
+        fi
+    fi
+    return 0
+}
+
+auto_enable_if_multiwan() {
+    if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ]; then
+        wake_daemon >/dev/null 2>&1 || true
+        return 0
+    fi
+    [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" = "1" ] && return 0
+    with_lock _auto_enable_locked || true
+}
+
 case "$1" in
     daemon)       run_daemon ;;
     stop)         wait_and_cleanup ;;
     cleanup)      wait_and_cleanup ;;
     reload)       reload_daemon ;;
     wake)         wake_daemon ;;
+    auto_check)   auto_enable_if_multiwan ;;
     suggest_lan)  pick_safe_lan_ip ;;
     check_lan_ip) check_candidate_lan_ip "$2" ;;
     apply_rps)    apply_mwan_rps_tuning "reconcile" ;;

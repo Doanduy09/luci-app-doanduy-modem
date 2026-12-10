@@ -1546,7 +1546,8 @@ local function handle_toggle(req)
 	return with_rpcd_lock(function()
 		local enable = (req.enabled == "1")
 		if not uci_set("doanduy_mwan.main=mwan") or
-		   not uci_set("doanduy_mwan.main.enabled=" .. (enable and "1" or "0")) then
+		   not uci_set("doanduy_mwan.main.enabled=" .. (enable and "1" or "0")) or
+		   not uci_set("doanduy_mwan.main.manual_off=" .. (enable and "0" or "1")) then
 			uci_revert("doanduy_mwan")
 			return { success = false, message = "Lỗi thiết lập UCI doanduy_mwan!" }
 		end

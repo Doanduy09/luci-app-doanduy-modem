@@ -7,7 +7,16 @@ case "${INTERFACE:-}" in
 esac
 
 case "$ACTION" in
-    ifup|ifdown|ifupdate)
+    ifup)
+        if [ -x /usr/bin/doanduy_mwan ]; then
+            if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ]; then
+                /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
+            elif [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" != "1" ]; then
+                /usr/bin/doanduy_mwan auto_check </dev/null >/dev/null 2>&1 &
+            fi
+        fi
+        ;;
+    ifdown|ifupdate)
         [ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true
         ;;
 esac

@@ -474,8 +474,8 @@ rm -f "$RUN_DIR/pw_probe_target"
 unset -f ping curl ip
 
 # I5. Verify tunnel_only exclusion from Game/Bank lowest-ping selection + Hybrid weight split + multi-protocol URI batch list
-WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5281|5261|1|1
-2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5282|5262|1|1"
+WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5262|5282|1|1"
 echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
 echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
 echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
@@ -518,8 +518,8 @@ echo "19" > "$RUN_DIR/wan_1.peak_mbps"
 echo "28" > "$RUN_DIR/wan_2.peak_mbps"
 get_wan_bench_mbps() { [ "$1" = "wan" ] && echo "192" || echo "0"; }
 estimate_hw_prior_mbps() { [ "$1" = "5g_modem" ] && echo "300" || echo "150"; }
-WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5281|5261|1|1
-2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5282|5262|1|1"
+WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5262|5282|1|1"
 echo "3" > "$RUN_DIR/wan_1.score"; echo "3" > "$RUN_DIR/wan_2.score"
 echo "55.0" > "$RUN_DIR/wan_1.rtt"; echo "55.0" > "$RUN_DIR/wan_2.rtt"
 echo "0" > "$RUN_DIR/wan_1.prev_rx"; echo "0" > "$RUN_DIR/wan_2.prev_rx"
@@ -587,4 +587,19 @@ is_excluded_iface "mesh_uplink" "static"
 unset -f cat
 ALLOW_MESH_WAN=1
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, and Hybrid Direct/Game routing."
+# I8. Verify prio_s < prio_m, DOWN slot exclusion in mwan_output, and auto_check for WAN + settled Mesh L3
+echo "UP" > "$RUN_DIR/wan_1.state"; echo "DOWN" > "$RUN_DIR/wan_2.state"
+WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|wan|eth0|192.168.1.2|24|192.168.1.1|192.168.1.0/24|0|102|202|0x02000000|5262|5282|1|1"
+PASSWALL_MARK="0x50005732"
+_mo=$(_emit_mwan_output_rules "")
+printf '%s\n' "$_mo" | grep -q 'oifname "wwan0"'
+! printf '%s\n' "$_mo" | grep -q 'oifname "eth0"'
+! printf '%s\n' "$_mo" | grep -q '0x02000000'
+grep -q 'prio_s=$((5260 +' "$MWAN_BIN"
+grep -q 'prio_m=$((5280 +' "$MWAN_BIN"
+grep -q 'auto_check)' "$MWAN_BIN"
+grep -q 'auto_check' "$MWAN_HP"
+grep -q 'manual_off' "$MWAN_RPCD"
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, and Down-Slot Probe & Auto-Enable."
