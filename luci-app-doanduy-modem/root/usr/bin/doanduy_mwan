@@ -1006,23 +1006,23 @@ nft_supports_jhash() {
 }
 
 nft_supports_first_dst() {
-    if [ -f "$RUN_DIR/nft_first_dst_ok" ]; then
-        read_val "$RUN_DIR/nft_first_dst_ok" "0"
+    if [ -f "$RUN_DIR/nft_first_dst_meter_ok" ]; then
+        read_val "$RUN_DIR/nft_first_dst_meter_ok" "0"
         [ "$_rv" = "1" ] && return 0 || return 1
     fi
     local _fchk="${RUN_DIR}/first_dst_chk.nft"
     {
         echo "table ip _dd_fdst_chk {"
-        echo "    set s { type ipv4_addr . ipv4_addr; flags dynamic, timeout; timeout 15s; size 64; }"
-        echo "    chain t { ip saddr . ip daddr != @s add @s { ip saddr . ip daddr } accept; }"
+        echo "    set s { type ipv4_addr . ipv4_addr; flags dynamic, timeout; timeout 30s; size 64; }"
+        echo "    chain t { add @s { ip saddr . ip daddr limit rate 4/minute burst 4 packets } accept; }"
         echo "}"
     } > "$_fchk"
     if nft -c -f "$_fchk" >/dev/null 2>&1; then
-        echo "1" > "$RUN_DIR/nft_first_dst_ok"
+        echo "1" > "$RUN_DIR/nft_first_dst_meter_ok"
         rm -f "$_fchk"
         return 0
     else
-        echo "0" > "$RUN_DIR/nft_first_dst_ok"
+        echo "0" > "$RUN_DIR/nft_first_dst_meter_ok"
         rm -f "$_fchk"
         return 1
     fi
@@ -4975,10 +4975,6 @@ update_passive_throughput_and_weights() {
                 if [ "$peak_mbps" -eq 0 ] || [ "$cur_mbps" -gt "$peak_mbps" ]; then
                     peak_mbps=$(awk -v c="$cur_mbps" -v p="$peak_mbps" 'BEGIN{if(p==0) printf "%d", c; else printf "%d", c*0.50 + p*0.50}')
                     echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
-                elif [ $((cur_mbps * 100)) -ge $((peak_mbps * 45)) ]; then
-                    # Gently track sustained active rate down/up when link is heavily utilized
-                    peak_mbps=$(awk -v c="$cur_mbps" -v p="$peak_mbps" 'BEGIN{printf "%d", c*0.15 + p*0.85}')
-                    echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
                 fi
             fi
         fi
@@ -6056,7 +6052,7 @@ EOF_FL_W
             echo "    set first_dst_v4 {"
             echo "        type ipv4_addr . ipv4_addr"
             echo "        flags dynamic, timeout"
-            echo "        timeout 15s"
+            echo "        timeout 30s"
             echo "        size 8192"
             echo "    }"
         fi
@@ -6276,11 +6272,20 @@ EOF_PINS
         echo "        ct mark & 0x0f000000 != 0 return"
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto icmp counter jump pick_game"
         echo "        ct mark & 0x0f000000 != 0 return"
+        local _has_psus=0 _ps_f=""
+        for _ps_f in "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only; do
+            [ -f "$_ps_f" ] && { _has_psus=1; break; }
+        done
+        [ -r "${RUN_DIR}/pw_bind_dev" ] && _has_psus=1
+        if [ "$_has_psus" = "1" ] && [ "$MODE" != "sticky" ] && [ "${BAL_COUNT:-0}" -ge 2 ]; then
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport { 443, 8080 } counter jump pick_game"
+            echo "        ct mark & 0x0f000000 != 0 return"
+        fi
         if [ "$MODE" = "sticky" ]; then
             echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 jump pick_sticky"
             echo "        ct mark & 0x0f000000 != 0 return"
         elif [ "$MODE" != "failover" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr . ip daddr != @first_dst_v4 add @first_dst_v4 { ip saddr . ip daddr } counter jump pick_game"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 add @first_dst_v4 { ip saddr . ip daddr limit rate 4/minute burst 4 packets } counter jump pick_game"
             echo "        ct mark & 0x0f000000 != 0 return"
         fi
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 counter jump pick_balanced"
@@ -7011,7 +7016,9 @@ EOF_INIT2
     fi
     setup_dnsmasq_banking || true
     LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
-    local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true)"
+    local _psus_i=""
+    _psus_i=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
+    local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_i}"
     LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_sig}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
@@ -7070,7 +7077,9 @@ daemon_tick_step() {
             fi
         fi
         setup_dnsmasq_banking || true
-        local _pw_csig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true)"
+        local _psus_c=""
+        _psus_c=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
+        local _pw_csig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_c}"
         cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_csig}|${LAST_SLOT_DEV_SIG}"
         if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
             need_full_rebuild=1
@@ -7123,7 +7132,9 @@ daemon_tick_step() {
 $WAN_LIST
 EOF_SIG
         LAST_FULL_SIG="$cur_full_sig"
-        local _pw_fsig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true)"
+        local _psus_f=""
+        _psus_f=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
+        local _pw_fsig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_f}"
         local _next_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_fsig}|${cur_slot_dev_sig}"
         if [ -n "${LAST_STRUCT_SIG:-}" ] && [ "$_next_struct_sig" != "$LAST_STRUCT_SIG" ]; then
             need_full_rebuild=1
