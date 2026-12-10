@@ -811,7 +811,7 @@ append_modem_entry() {
 		fi
 	fi
 	if [ -n "$C_TEMP" ]; then
-		if [ "$C_TEMP" -ge 78 ] 2>/dev/null; then
+		if [ "${C_TEMP%%.*}" -ge 78 ] 2>/dev/null; then
 			temp_str="${C_TEMP}°C (🔥 CẢNH BÁO QUÁ NHIỆT >78°C — Kiểm tra tản nhiệt)"
 		else
 			temp_str="${C_TEMP}°C"

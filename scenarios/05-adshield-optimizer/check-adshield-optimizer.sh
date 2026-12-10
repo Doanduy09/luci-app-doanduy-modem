@@ -19,7 +19,7 @@ grep -q '/var/lock/doanduy_dnsmasq.lock' "$MWAN"
 
 TMP_T="/tmp/s05_adshield_opt_test_$$"
 trap 'rm -rf "$TMP_T"' EXIT INT TERM
-mkdir -p "$TMP_T/bin" "$TMP_T/etc" "$TMP_T/hosts" "$TMP_T/dnsmasq.d" "$TMP_T/lock" "$TMP_T/sysctl.d"
+mkdir -p "$TMP_T/bin" "$TMP_T/etc" "$TMP_T/cfg" "$TMP_T/var_etc" "$TMP_T/hosts" "$TMP_T/dnsmasq.d" "$TMP_T/lock" "$TMP_T/sysctl.d"
 
 cat > "$TMP_T/jshn.sh" << 'EOF'
 json_init() { _J="{"; _JC=0; }
@@ -177,6 +177,8 @@ if command -v flock >/dev/null 2>&1; then
 	CLEAN_DNS_CONF_DIR="$TMP_T/dnsmasq.d" \
 	CLEAN_DNS_PERM_CONF="$TMP_T/etc/clean_dns.conf" \
 	CLEAN_DNS_NO_PREFETCH=1 \
+	DOANDUY_UCI_CFG_DIR="$TMP_T/cfg" \
+	DOANDUY_DNSMASQ_VAR_DIR="$TMP_T/var_etc" \
 	DOANDUY_DNSMASQ_LOCK="$TMP_T/lock/doanduy_dnsmasq.lock" \
 	DOANDUY_DNSMASQ_INIT="$TMP_T/bin/dnsmasq_init" \
 	TEST_DNSMASQ_LOG="$TMP_T/dnsmasq.log" \

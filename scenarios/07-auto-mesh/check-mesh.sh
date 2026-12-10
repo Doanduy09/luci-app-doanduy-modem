@@ -32,19 +32,26 @@ chmod +x "$fixture/mock_auto_mesh"
 rc=0
 ACTION=pressed sh "$fixture/btn.sh" || rc=$?
 [ "$rc" -eq 10 ]
+wait_btn_calls() {
+  _bw=0
+  while [ ! -s "$fixture/btn_calls" ] && [ "$_bw" -lt 20 ]; do
+    usleep 200000 2>/dev/null || sleep 1
+    _bw=$((_bw + 1))
+  done
+}
 ACTION=released SEEN=2 sh "$fixture/btn.sh"
-sleep 1
+wait_btn_calls
 grep -qx 'button_toggle' "$fixture/btn_calls"
 
 rm -f "$fixture/ts" "$fixture/btn_calls"
 ACTION=pressed sh "$fixture/btn.sh" || true
 ACTION=released SEEN=10 sh "$fixture/btn.sh"
-sleep 1
+wait_btn_calls
 grep -qx 'button_unmesh' "$fixture/btn_calls"
 
 rm -f "$fixture/ts" "$fixture/btn_calls"
 ACTION=timeout sh "$fixture/btn.sh"
-sleep 1
+wait_btn_calls
 grep -qx 'button_unmesh' "$fixture/btn_calls"
 [ -f "$fixture/timeout" ]
 ACTION=released SEEN=11 sh "$fixture/btn.sh"
@@ -216,8 +223,8 @@ if command -v node >/dev/null 2>&1; then
   node --check "$mesh_js"
 fi
 sh -n "$mesh_rpcd"
-"$mesh_rpcd" list | grep -q '"getDetails"'
-"$mesh_rpcd" list | grep -q '"setConfig"'
+sh "$mesh_rpcd" list | grep -q '"getDetails"'
+sh "$mesh_rpcd" list | grep -q '"setConfig"'
 grep -q 'wireless.mesh_backhaul_ap.key' "$auto_mesh"
 grep -q 'wireless.mesh_sta.key' "$auto_mesh"
 grep -q 'callMeshSetConfig' "$mesh_js"

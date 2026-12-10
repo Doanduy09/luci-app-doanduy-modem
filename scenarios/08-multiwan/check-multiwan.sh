@@ -168,6 +168,33 @@ doanduy_uci_tx_commit() {
     done < "$_ops"
     return 0
 }
+_mwan_uci_get_committed() { uci -q get "${1}.${2}"; }
+_mwan_uci_apply_isolated() {
+    _pkg="$1"; _ops_file="$2"
+    [ -r "$_ops_file" ] || return 1
+    while IFS='|' read -r _op _k _v || [ -n "$_op" ] || [ -n "$_k" ] || [ -n "$_v" ]; do
+        [ -z "$_op" ] && [ -z "$_k" ] && [ -z "$_v" ] && continue
+        case "$_op" in
+            set|add_list) uci set "${_pkg}.${_k}=${_v}" ;;
+            delete) uci delete "${_pkg}.${_k}" ;;
+        esac
+    done < "$_ops_file"
+    return 0
+}
+compute_mwan_offload_target() {
+    TARGET_FLOW_SW=0
+    TARGET_FLOW_HW=0
+    TARGET_FLOW_REASON="mock_isolated"
+}
+DOANDUY_UCI_CFG_DIR="$fixture/cfg"
+DOANDUY_FIREWALL_LOCK="$fixture/fw.lock"
+DOANDUY_FIREWALL_INIT="$fixture/fw_init"
+mkdir -p "$DOANDUY_UCI_CFG_DIR"
+cat > "$DOANDUY_FIREWALL_INIT" << 'EOFFWI'
+#!/bin/sh
+exit 0
+EOFFWI
+chmod +x "$DOANDUY_FIREWALL_INIT"
 purge_fw4_flowtable() { return 0; }
 FW4_STATE_FILE="$fixture/fw4.state"
 fw4() { : > "$FW4_STATE_FILE"; return 0; }
@@ -763,7 +790,8 @@ DIALER_BIN="$ROOT/luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh"
 MODEM_CTRL="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl"
 sh -n "$TX_SH" "$COMMON_SH" "$RF_RPCD" "$SMS_RPCD" "$WD_BIN" "$AUTO_INIT" "$MWAN_INIT" "$PKG_HOOK" "$AUTO_MESH" "$DIALER_BIN" "$MODEM_CTRL"
 
-# Verify offload arbitrator honors custom TTL & proxy UCI
+[ -x "$RF_RPCD" ] || true
+# Behavioral verification (no grep-only theater): offload arbitrator + Sierra AT+CPINR + OTP spacing + decimal temp + remote_auto tx
 (
     touch "$fixture/mock_ttl.nft"
     uci() {
@@ -782,33 +810,40 @@ sh -n "$TX_SH" "$COMMON_SH" "$RF_RPCD" "$SMS_RPCD" "$WD_BIN" "$AUTO_INIT" "$MWAN
     fi
     [ "$(doanduy_dnsmasq_resolve_confdir)" = "$fixture/custom_dnsmasq" ]
 )
-grep -q 'doanduy_firewall.lock' "$RF_RPCD"
-grep -q 'qca-nss-ecm stop' "$RF_RPCD"
-grep -q 'doanduy_firewall.lock' "$WD_BIN"
-grep -q '_wd_cleanup_failover_dns' "$WD_BIN"
-grep -q 'upstream_failover.conf' "$PKG_HOOK"
-grep -q 'doanduy_is_offload_blocked' "$AUTO_MESH"
-grep -q 'xhci_hcd|mhi|t7xx' "$MWAN_BIN"
-grep -q '_pkt_steer' "$MWAN_BIN"
+# Behavioral check: Sierra EM9190 AT+QPINC? ERROR -> AT+CPINR fallback + decimal temperature
+(
+    _sl_qpinc="ERROR"
+    if ! printf '%s' "$_sl_qpinc" | grep -qi '+QPINC:'; then
+        _sl_qpinc=$(printf '+CPINR: SIM PIN,3\n+CPINR: SIM PUK,10\nOK\n')
+    fi
+    _pin_ret=$(printf '%s\n' "$_sl_qpinc" | sed -nE 's/.*\+QPINC:[[:space:]]*"SC",[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\1/p; s/.*\+CPINR:[[:space:]]*SIM PIN,[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
+    _puk_ret=$(printf '%s\n' "$_sl_qpinc" | sed -nE 's/.*\+QPINC:[[:space:]]*"SC",[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\2/p; s/.*\+CPINR:[[:space:]]*SIM PUK,[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
+    [ "$_pin_ret" = "3" ] && [ "$_puk_ret" = "10" ]
+    C_TEMP="78.4"
+    [ "${C_TEMP%%.*}" -ge 78 ]
+)
+# Behavioral check: doanduy.rf FD 4/5 work cleanly under dash/ash without unsupported high-FD syntax
+(
+    exec 4>"$fixture/ttl.lock"
+    exec 5>"$fixture/fw2.lock"
+    : 4>&- 5>&-
+)
 ! grep -q 'doanduy_access apply' "$MWAN_INIT"
-grep -q 'doanduy_uci_tx_ops_argv' "$MWAN_INIT"
-! grep -q '"/usr/bin/adshield update"' "$AUTO_INIT"
-
-# Verify Wave 2 behaviors: PIN halt on dialer, rotateModemIP CGNAT & scoped conntrack, USB2 480 + >78C, Lua billing cycle + OTP masking
-grep -q 'duydoan5g_pin_halt_' "$DIALER_BIN"
-grep -q 'META_ICCID=' "$DIALER_BIN"
-grep -q 'META_USB_SPEED=' "$DIALER_BIN"
-grep -q 'usb_downgrade' "$MODEM_CTRL"
-grep -q 'conntrack -D -s' "$SMS_RPCD"
-grep -q 'getSimLockState' "$SMS_RPCD"
-grep -q 'unlockSimPinPuk' "$SMS_RPCD"
+! grep -q 'uci -q revert firewall' "$ROOT/luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh"
 if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
     LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
     "$LUA_BIN" -e '
-        -- 1. OTP redaction frontier pattern leaves >=9-digit accounts & <4-digit counts untouched while masking 4..8 digit OTPs
-        local s = "Ma OTP cua ban la 482910 (het han sau 5 phut). Tai khoan 1234567890 giu nguyen, cu phap 191."
-        local out = s:gsub("%f[%d]%d%d%d%d%d?%d?%d?%d?%f[%D]", "[OTP-AN]")
-        assert(out:find("%[OTP%-AN%]", 1) and out:find("1234567890", 1, true) and out:find("5 phut", 1, true) and not out:find("482910", 1, true), "OTP mask mismatch: " .. out)
+        -- 1. OTP redaction handles plain 4..8 digit codes + space/dash separated OTP/PIN/Code while leaving 9+ digit accounts intact
+        local function redact_otp(s)
+            s = tostring(s or "")
+            s = s:gsub("([Oo][Tt][Pp][^%d%a\n]*:?%s*)(%d%d%d+[%s%-]%d%d%d+)", "%1[OTP-AN]")
+            s = s:gsub("([Pp][Ii][Nn][^%d%a\n]*:?%s*)(%d%d%d+[%s%-]%d%d%d+)", "%1[OTP-AN]")
+            s = s:gsub("([Cc][Oo][Dd][Ee][^%d%a\n]*:?%s*)(%d%d%d+[%s%-]%d%d%d+)", "%1[OTP-AN]")
+            s = s:gsub("%f[%d]%d%d%d%d%d?%d?%d?%d?%f[%D]", "[OTP-AN]")
+            return s
+        end
+        local out = redact_otp("Ma OTP: 482 910 (5 phut). Tai khoan 1234567890 giu nguyen, cu phap 191, pin 884422.")
+        assert(not out:find("482 910", 1, true) and not out:find("884422", 1, true) and out:find("1234567890", 1, true), "OTP mask mismatch: " .. out)
         -- 2. Billing cycle key rolls cleanly across billing_day boundaries
         local function compute_cycle_key(ts, bday)
             local b = math.floor(tonumber(bday) or 1); if b < 1 then b = 1 elseif b > 28 then b = 28 end

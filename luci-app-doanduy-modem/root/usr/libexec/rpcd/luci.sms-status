@@ -2159,10 +2159,24 @@ case "$1" in
                 fi
                 # Post-lock async OTP-safe carrier SMS -> Telegram mirror (strict allowlist + 4-8 digit OTP redaction)
                 if [ "$(tr -cd '01' < /etc/config/doanduy_sms_tg_mirror 2>/dev/null | head -c1)" = "1" ] && [ -x /usr/bin/send_telegram ] && [ -n "$v2_snap" ]; then
-                    (
-                        { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
-                        command -v lua >/dev/null 2>&1 || exit 0
-                        lua - /tmp/sms_inbox_v2.json "${WWAN_TMP_DIR:-/tmp}/sms_tg_seen.dat" << 'EOFTG'
+                    _tg_hr=$(date +%H 2>/dev/null | sed 's/^0*//')
+                    _tg_hr="${_tg_hr:-12}"
+                    if [ "$_tg_hr" -ge 7 ] 2>/dev/null && [ "$_tg_hr" -lt 23 ] 2>/dev/null; then
+                        (
+                            { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+                            command -v lua >/dev/null 2>&1 || exit 0
+                            _tg_lock="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_tg.lock"
+                            mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+                            (
+                                if command -v flock >/dev/null 2>&1; then
+                                    _tl=0
+                                    while ! flock -x -n 6 2>/dev/null; do
+                                        _tl=$((_tl + 1))
+                                        [ "$_tl" -ge 20 ] && exit 1
+                                        usleep 150000 2>/dev/null || sleep 1
+                                    done
+                                fi
+                                lua - /tmp/sms_inbox_v2.json "${WWAN_TMP_DIR:-/tmp}/sms_tg_seen.dat" "$$" << 'EOFTG'
 local ok_j, json = pcall(require, "cjson.safe")
 if not ok_j or not json then ok_j, json = pcall(require, "luci.jsonc") end
 if not ok_j or not json then os.exit(0) end
@@ -2176,29 +2190,42 @@ local seen, order = {}, {}
 local sf = io.open(arg[2], "r")
 if sf then for ln in sf:lines() do ln = ln:match("^%s*(.-)%s*$"); if #ln > 0 and not seen[ln] then seen[ln] = true; order[#order+1] = ln end end; sf:close() end
 local changed = false
+local function redact_otp(s)
+    s = tostring(s or "")
+    s = s:gsub("([Oo][Tt][Pp][^%d%a\n]*:?%s*)(%d%d%d+[%s%-]%d%d%d+)", "%1[OTP-AN]")
+    s = s:gsub("([Pp][Ii][Nn][^%d%a\n]*:?%s*)(%d%d%d+[%s%-]%d%d%d+)", "%1[OTP-AN]")
+    s = s:gsub("([Cc][Oo][Dd][Ee][^%d%a\n]*:?%s*)(%d%d%d+[%s%-]%d%d%d+)", "%1[OTP-AN]")
+    s = s:gsub("%f[%d]%d%d%d%d%d?%d?%d?%d?%f[%D]", "[OTP-AN]")
+    return s
+end
 for i = #doc.messages, 1, -1 do
     local m = doc.messages[i]
     local sender = tostring(m.from or ""):gsub("%s+", ""):upper()
     local fp = tostring(m.fingerprint or "")
     if fp ~= "" and not seen[fp] and allow[sender] then
-        seen[fp] = true; order[#order+1] = fp; changed = true
-        local body = tostring(m.body or ""):gsub("%f[%d]%d%d%d%d%d?%d?%d?%d?%f[%D]", "[OTP-AN]")
+        local body = redact_otp(m.body or "")
         if #body > 480 then body = body:sub(1, 477) .. "..." end
         local txt = string.format("📩 [SMS Nhà Mạng: %s]\n%s", sender, body):gsub("'", "'\\''")
-        os.execute("/usr/bin/send_telegram '" .. txt .. "' >/dev/null 2>&1 &")
+        local ok_send = os.execute("/usr/bin/send_telegram '" .. txt .. "' >/dev/null 2>&1 6>&-")
+        if ok_send == true or ok_send == 0 then
+            seen[fp] = true; order[#order+1] = fp; changed = true
+        end
     end
 end
 if changed then
-    local wf = io.open(arg[2] .. ".tmp", "w")
+    local tmpf = arg[2] .. ".tmp." .. tostring(arg[3] or "0")
+    local wf = io.open(tmpf, "w")
     if wf then
         local start_i = math.max(1, #order - 79)
         for j = start_i, #order do wf:write(order[j] .. "\n") end
         wf:close()
-        os.rename(arg[2] .. ".tmp", arg[2])
+        os.rename(tmpf, arg[2])
     end
 end
 EOFTG
-                    ) </dev/null >/dev/null 2>&1 &
+                            ) 6>>"$_tg_lock"
+                        ) </dev/null >/dev/null 2>&1 &
+                    fi
                 fi
                 inbox="\"Hộp thư trống hoặc chưa nhận được tin nhắn mới.\""
                 if [ -n "$v2_fmt" ]; then
@@ -4952,10 +4979,24 @@ EOF
                         ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_rot_if}" down ) </dev/null >/dev/null 2>&1 || true
                     fi
                     if [ -n "$_rport" ] && [ -c "$_rport" ]; then
-                        send_at_direct "$_rport" "AT+CFUN=4" >/dev/null 2>&1 || true
-                        sleep 1
-                        send_at_direct "$_rport" "AT+CFUN=1" >/dev/null 2>&1 || true
-                        sleep 2
+                        _at_l="${WWAN_LOCK_DIR:-/var/lock}/modem_at.lock"
+                        (
+                            if command -v flock >/dev/null 2>&1; then
+                                _ai=0
+                                while ! flock -x -n 9 2>/dev/null; do
+                                    _ai=$((_ai + 1))
+                                    [ "$_ai" -ge 40 ] && exit 1
+                                    usleep 150000 2>/dev/null || sleep 1
+                                done
+                            fi
+                            export _MODEM_AT_LOCKED=1
+                            trap 'send_at_direct "$_rport" "AT+CFUN=1" >/dev/null 2>&1 || true' INT TERM
+                            send_at_direct "$_rport" "AT+CFUN=4" >/dev/null 2>&1 || true
+                            sleep 1
+                            send_at_direct "$_rport" "AT+CFUN=1" >/dev/null 2>&1 || true
+                            trap - INT TERM
+                            sleep 2
+                        ) 9>>"$_at_l" 7>&- 8>&- || true
                     else
                         sleep 1
                     fi
@@ -4974,11 +5015,13 @@ EOF
                     done
                     # Scoped conntrack purge ONLY for stale old_ip flows (never whole-router flush; never SIGHUP proxy engines!)
                     if [ -n "$_old_ip" ] && command -v conntrack >/dev/null 2>&1; then
-                        conntrack -D -s "$_old_ip" >/dev/null 2>&1 || true
-                        conntrack -D -d "$_old_ip" >/dev/null 2>&1 || true
+                        ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+                          conntrack -D -j "$_old_ip" >/dev/null 2>&1 || true
+                          conntrack -D -s "$_old_ip" >/dev/null 2>&1 || true
+                          conntrack -D -d "$_old_ip" >/dev/null 2>&1 || true )
                     fi
                     if [ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
-                        /usr/bin/doanduy_mwan wake >/dev/null 2>&1 7>&- 6>&- || true
+                        ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec /usr/bin/doanduy_mwan wake ) >/dev/null 2>&1 || true
                     fi
                     _ip_chg=false
                     [ -n "$_new_ip" ] && [ "$_new_ip" != "$_old_ip" ] && _ip_chg=true
@@ -5006,7 +5049,9 @@ EOF
                 [ -n "$_sl_port" ] && [ -c "$_sl_port" ] || { echo '{"success":false,"lock_state":"NO_PORT","message":"Không tìm thấy cổng AT Modem!"}'; exit 0; }
                 _sl_cpin=$(send_at_direct "$_sl_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
                 _sl_qpinc=$(send_at_direct "$_sl_port" "AT+QPINC?" 2>/dev/null | tr -d '\r' || true)
-                [ -z "$_sl_qpinc" ] && _sl_qpinc=$(send_at_direct "$_sl_port" "AT+CPINR" 2>/dev/null | tr -d '\r' || true)
+                if ! printf '%s' "$_sl_qpinc" | grep -qi '+QPINC:'; then
+                    _sl_qpinc=$(send_at_direct "$_sl_port" "AT+CPINR" 2>/dev/null | tr -d '\r' || true)
+                fi
                 _sl_state="UNKNOWN"
                 if printf '%s' "$_sl_cpin" | grep -qiE '\+CPIN:[[:space:]]*READY'; then _sl_state="READY"
                 elif printf '%s' "$_sl_cpin" | grep -qi "SIM PUK"; then _sl_state="SIM PUK"
@@ -5016,7 +5061,7 @@ EOF
                 _pin_ret=$(printf '%s\n' "$_sl_qpinc" | sed -nE 's/.*\+QPINC:[[:space:]]*"SC",[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\1/p; s/.*\+CPINR:[[:space:]]*SIM PIN,[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
                 _puk_ret=$(printf '%s\n' "$_sl_qpinc" | sed -nE 's/.*\+QPINC:[[:space:]]*"SC",[[:space:]]*([0-9]+),[[:space:]]*([0-9]+).*/\2/p; s/.*\+CPINR:[[:space:]]*SIM PUK,[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
                 _sl_halt=false _hf=""
-                for _hf in /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_*; do [ -f "$_hf" ] && { _sl_halt=true; break; }; done
+                for _hf in /var/run/duydoan5g_pin_* /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_*; do [ -f "$_hf" ] && { _sl_halt=true; break; }; done
                 printf '{"success":true,"lock_state":"%s","pin_retries":"%s","puk_retries":"%s","pin_halted":%s,"port":"%s"}\n' \
                     "$_sl_state" "${_pin_ret:-?}" "${_puk_ret:-?}" "$_sl_halt" "$(json_esc "$_sl_port")"
                 ;;
@@ -5035,7 +5080,7 @@ EOF
                 [ -n "$_ul_port" ] && [ -c "$_ul_port" ] || { echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'; exit 0; }
                 _ul_cpin=$(send_at_direct "$_ul_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
                 if printf '%s' "$_ul_cpin" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
-                    rm -f /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_* 2>/dev/null || true
+                    rm -f /var/run/duydoan5g_pin_* /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_* 2>/dev/null || true
                     echo '{"success":true,"lock_state":"READY","message":"SIM đã sẵn sàng (READY), không bị khóa PIN/PUK!"}'
                     exit 0
                 elif printf '%s' "$_ul_cpin" | grep -qi "SIM PUK"; then
@@ -5048,7 +5093,7 @@ EOF
                     _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_pin}\"" 2>/dev/null || true)
                 fi
                 if printf '%s' "$_ul_resp" | grep -q "OK"; then
-                    rm -f /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_* 2>/dev/null || true
+                    rm -f /var/run/duydoan5g_pin_* /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_* 2>/dev/null || true
                     _ul_if=$(read_meta_kv META_IFACE 2>/dev/null || true)
                     [ -z "$_ul_if" ] && _ul_if="duydoan_5g"
                     command -v ubus >/dev/null 2>&1 && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_ul_if}" up ) </dev/null >/dev/null 2>&1 || true

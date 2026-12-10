@@ -237,6 +237,8 @@ json_dump() { printf '{%s}\n' "$_J"; }
 EOF
 cat > "$fixture/rf_bin/jsonfilter" << 'EOF'
 #!/bin/sh
+[ -x /usr/bin/jsonfilter ] && exec /usr/bin/jsonfilter "$@"
+[ -x /bin/jsonfilter ] && exec /bin/jsonfilter "$@"
 python3 -c '
 import json, sys
 d = json.loads(sys.stdin.read() or "{}")

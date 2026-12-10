@@ -782,7 +782,7 @@ _wd_cleanup_failover_dns() {
             fi
         done
         if [ "$_removed" = "1" ]; then
-            killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq reload >/dev/null 2>&1 6>&- || true
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&- || killall -SIGHUP dnsmasq 2>/dev/null || true
         fi
     ) 6>>"$_dns_lock" || true
 }
@@ -839,7 +839,9 @@ heal_tier1_dns_mss() {
                     usleep 250000 2>/dev/null || sleep 1
                 done
             fi
-            killall -SIGHUP dnsmasq 2>/dev/null || /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-
+            if ! /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-; then
+                killall -SIGHUP dnsmasq 2>/dev/null || true
+            fi
         ) 6>>"$_dns_lock" || true
         sleep 1
         if ! check_dns_status; then
@@ -873,13 +875,13 @@ heal_tier1_dns_mss() {
                         rm -f "$_tmp" "$_bak" 2>/dev/null
                         exit 1
                     fi
-                    if ! /etc/init.d/dnsmasq reload >/dev/null 2>&1 6>&- && ! /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-; then
+                    if ! /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-; then
                         if [ "$_had_prev" = "1" ]; then
                             mv -f "$_bak" "$_dns_conf" 2>/dev/null || true
                         else
                             rm -f "$_dns_conf" 2>/dev/null || true
                         fi
-                        /etc/init.d/dnsmasq reload >/dev/null 2>&1 6>&- || /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&- || true
+                        /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&- || true
                         exit 1
                     fi
                     rm -f "$_bak" 2>/dev/null || true

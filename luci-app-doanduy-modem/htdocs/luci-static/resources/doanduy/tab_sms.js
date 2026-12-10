@@ -1193,7 +1193,7 @@ return baseclass.extend({
                     var waitMs = (res && typeof res.wait_ms === 'number' && res.wait_ms > 0) ? res.wait_ms : 0;
                     ui.addNotification(null, E('p', ['📨 Đã gửi lệnh tra cước tới tổng đài ' + ((res && res.dst) || '') + ' (' + ((res && res.carrier) || '') + ')' + (waitMs > 0 ? ', đang chờ ' + Math.round(waitMs / 1000) + 's đọc tin...' : ', đang làm mới hộp thư...')]), 'info');
                     var doFetchBalanceReply = function() {
-                        if (!syncInboxIdentity.isRequestCurrent(reqGen)) {
+                        if (!syncInboxIdentity.isRequestCurrent(reqGen) || !inboxContainer || !inboxContainer.isConnected) {
                             var lateNeedRef = syncInboxIdentity.endNonDeleteScan(scanCtx);
                             fastCheckDataBtn.disabled = false;
                             fastCheckDataBtn.textContent = '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)';
@@ -1290,6 +1290,8 @@ return baseclass.extend({
                                 } else {
                                     ui.addNotification(null, E('p', ['❌ ' + ((r && r.message) || 'Lỗi lưu!')]), 'error');
                                 }
+                            }).catch(function(err) {
+                                ui.addNotification(null, E('p', ['❌ Lỗi bật/tắt SMS Telegram: ' + String(err && err.message || err)]), 'error');
                             });
                         },
                         'data-tg-on': smsRes.sms_tg_mirror ? '1' : '0'
@@ -1324,11 +1326,16 @@ return baseclass.extend({
                                         callUnlockSimPinPuk(String(inpPin.value || ''), String(inpPuk.value || '')).then(function(ur) {
                                             ui.hideModal();
                                             ui.addNotification(null, E('p', [(ur && ur.message) || 'Xong!']), (ur && ur.success) ? 'info' : 'error');
+                                        }).catch(function(err) {
+                                            ui.hideModal();
+                                            ui.addNotification(null, E('p', ['❌ Lỗi mở khóa SIM: ' + String(err && err.message || err)]), 'error');
                                         });
                                     } }, '🔓 Mở Khóa SIM'));
                                 }
                                 bodyNodes.push(E('div', { class: 'right', style: 'display: flex; gap: 8px; justify-content: flex-end;' }, modalBtns));
                                 ui.showModal('🔐 Quản Lý PIN / PUK Thẻ SIM', bodyNodes);
+                            }).catch(function(err) {
+                                ui.addNotification(null, E('p', ['❌ Lỗi đọc trạng thái PIN/PUK: ' + String(err && err.message || err)]), 'error');
                             });
                         }
                     }, smsRes.pin_halted ? '⛔ SIM PIN Bị Chặn' : '🔐 SIM PIN / PUK'),

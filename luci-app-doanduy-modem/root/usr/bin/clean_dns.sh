@@ -541,12 +541,12 @@ other_dnsmasq_uses_dir() {
 }
 
 resolve_dnsmasq_live_conf() {
-    local pair="" real_id="" f=""
+    local pair="" real_id="" f="" _var_dir="${DOANDUY_DNSMASQ_VAR_DIR:-/var/etc}"
     pair=$(resolve_target_dnsmasq_sec 2>/dev/null) || return 1
     real_id="${pair#*|}"
     case "$real_id" in
         ''|@*)
-            for f in /var/etc/dnsmasq.conf.*; do
+            for f in "${_var_dir}"/dnsmasq.conf.*; do
                 [ -r "$f" ] || continue
                 case "$f" in *.bak|*.tmp*) continue ;; esac
                 printf '%s\n' "$f"
@@ -554,8 +554,8 @@ resolve_dnsmasq_live_conf() {
             done
             ;;
         *)
-            if [ -r "/var/etc/dnsmasq.conf.${real_id}" ]; then
-                printf '%s\n' "/var/etc/dnsmasq.conf.${real_id}"
+            if [ -r "${_var_dir}/dnsmasq.conf.${real_id}" ]; then
+                printf '%s\n' "${_var_dir}/dnsmasq.conf.${real_id}"
                 return 0
             fi
             ;;

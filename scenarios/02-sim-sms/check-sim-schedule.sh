@@ -104,6 +104,8 @@ rmdir "$FIXTURE/at_mk.lock.d" 2>/dev/null || true
 mkdir -p "$FIXTURE/sim_etc" "$FIXTURE/sim_lock" "$FIXTURE/sim_tmp" "$FIXTURE/sim_bin"
 cat > "$FIXTURE/sim_bin/jsonfilter" << 'EOF'
 #!/bin/sh
+[ -x /usr/bin/jsonfilter ] && exec /usr/bin/jsonfilter "$@"
+[ -x /bin/jsonfilter ] && exec /bin/jsonfilter "$@"
 python3 -c '
 import json, sys
 d = json.loads(sys.stdin.read() or "{}")
@@ -260,7 +262,7 @@ awk -v add="\$_us" '{printf "%.2f %.2f\n", \$1 + (add / 1000000.0), \$2}' "$FIXT
 exit 0
 EOF
 chmod +x "$FIXTURE/r_bin/"*
-mkdir -p "$FIXTURE/r_proc"
+mkdir -p "$FIXTURE/r_proc" "$FIXTURE/r_cfg"
 sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
     -e "s|^export PATH=.*|export PATH=$FIXTURE/r_bin:/usr/sbin:/usr/bin:/sbin:/bin|" \
     -e "s|/etc/custom_at_port|$FIXTURE/r_etc/custom_at_port|g" \
@@ -281,7 +283,7 @@ sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
 # Run end-to-end: attempt 1 returns rc=75 (retried cleanly!), sends PKG + Y, keeps owned doanduy_sms_renew.lock (lock=1) during Phase 3, bounces ONLY wwan_b!
 # Verify production delay floors (>=4s after PKG ACK, >=10s after Y ACK) CANNOT be bypassed even if SMS_CONFIRM_DELAY=0 / SMS_POST_Y_DELAY=0 are set in env (harness uses mock sleep stub instead!).
 : > "$FIXTURE/r_sleep_log"
-PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_DELAY=0 SMS_CONFIRM_DELAY=0 SMS_POST_Y_DELAY=0 SMS_CFUN_GAP=0 SMS_POST_CFUN_DELAY=0 SMS_IP_WAIT=1 \
     sh "$FIXTURE/r_renew_e2e.sh" --manual
 # Verify PKG retried after rc=75 and succeeded, hard delay floors 4s and 10s were enforced, then Y sent, then CFUN 4/1 with --expect-sysfs (+ --expect-iccid on CFUN=4)
@@ -306,7 +308,7 @@ grep -q '"radio_iface":"wwan_b"' "$FIXTURE/r_tmp/last_renew_success.json"
 rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"* "$FIXTURE/r_p1_cnt"
 printf '2\n' > "$FIXTURE/r_p1_cnt"
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
-MOCK_CFUN4_ERR=1 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+MOCK_CFUN4_ERR=1 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_DELAY=0 SMS_CFUN_GAP=0 SMS_POST_CFUN_DELAY=0 SMS_IP_WAIT=1 \
     sh "$FIXTURE/r_renew_e2e.sh" --manual
 grep -q '"cfun_ack":"cfun4_failed"' "$FIXTURE/r_tmp/last_renew_success.json"
@@ -326,7 +328,7 @@ chmod +x "$FIXTURE/r_bin/mock_lua_sender"
 rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"*
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
 p75_rc=0
-MOCK_SEND_RC=75 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+MOCK_SEND_RC=75 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p75_rc=$?
 [ "$p75_rc" -eq 75 ]
 grep -qx 'LAST_TX_PHASE=failed' "$FIXTURE/r_etc/sms_schedule_state.dat"
@@ -335,7 +337,7 @@ grep -qx 'LAST_TX_PHASE=failed' "$FIXTURE/r_etc/sms_schedule_state.dat"
 rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"*
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"
 p124_rc=0
-MOCK_SEND_RC=124 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
+MOCK_SEND_RC=124 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" DOANDUY_UPTIME_FILE="$FIXTURE/r_uptime" WWAN_SYSFS="$FIXTURE/r_sys" WWAN_LOCK_DIR="$FIXTURE/r_lock" WWAN_RUN_DIR="$FIXTURE/r_run" DOANDUY_RUN_DIR="$FIXTURE/r_run" WWAN_TMP_DIR="$FIXTURE/r_tmp" WWAN_PROC_DIR="$FIXTURE/r_proc" \
     SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p124_rc=$?
 [ "$p124_rc" -ne 0 ]
 grep -qx 'LAST_TX_PHASE=AMBIGUOUS_HOLD' "$FIXTURE/r_etc/sms_schedule_state.dat"
@@ -352,27 +354,32 @@ sed -e "s|/tmp/|$FIXTURE/r_tmp/|g" \
     -e 's|\[ -c "\$auth_p" \]|[ -e "$auth_p" ]|g' \
     -e 's|\[ ! -c "\$port" \]|[ ! -e "$port" ]|g' \
     -e "s|/sys/class/|$FIXTURE/r_sys/class/|g" "$SMS_RPCD" > "$FIXTURE/sms_rpcd_test.sh"
-del_mt=$(printf '{"indices":"7","storage":"MT","modem_id":"/sys/x","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+cat > "$FIXTURE/sim_bin/uci" << 'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$FIXTURE/sim_bin/uci"
+del_mt=$(printf '{"indices":"7","storage":"MT","modem_id":"/sys/x","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
 printf '%s' "$del_mt" | grep -q '"success":false'
 printf '%s' "$del_mt" | grep -q 'aggregate_store_delete_unsupported'
-del_empty=$(printf '{"indices":"7","storage":"","modem_id":"/sys/x","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+del_empty=$(printf '{"indices":"7","storage":"","modem_id":"/sys/x","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
 printf '%s' "$del_empty" | grep -q '"success":false'
 printf '%s' "$del_empty" | grep -q 'invalid_storage'
-del_nomid=$(printf '{"indices":"7","storage":"SM","modem_id":"","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+del_nomid=$(printf '{"indices":"7","storage":"SM","modem_id":"","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
 printf '%s' "$del_nomid" | grep -q 'missing_modem_identity'
-del_nofp=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/x","fingerprint":""}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+del_nofp=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/x","fingerprint":""}\n' | PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
 printf '%s' "$del_nofp" | grep -q 'missing_fingerprint'
-del_noic=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/devices/wrong_card","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+del_noic=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/devices/wrong_card","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
 printf '%s' "$del_noic" | grep -q '"success":false'
 printf '%s' "$del_noic" | grep -q 'missing_sim_identity'
-del_mm=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/devices/wrong_card","iccid":"8984048000000000001","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
+del_mm=$(printf '{"indices":"7","storage":"SM","modem_id":"/sys/devices/wrong_card","iccid":"8984048000000000001","fingerprint":"abcd1234"}\n' | PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call deleteSingleSMS)
 printf '%s' "$del_mm" | grep -q '"success":false'
 printf '%s' "$del_mm" | grep -q 'modem_identity_mismatch'
 # Held renewal lock rejects fetchSMSNow cleanly without deleting renewal lock!
 ( flock -x 7; sleep 5 ) 7>"$FIXTURE/r_lock/doanduy_sms_renew.lock" &
 sms_rh=$!
 sleep 0.2 2>/dev/null || sleep 1
-f_busy=$(PATH="$FIXTURE/sim_bin:$PATH" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call fetchSMSNow < /dev/null)
+f_busy=$(PATH="$FIXTURE/sim_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_rpcd_test.sh" call fetchSMSNow < /dev/null)
 kill "$sms_rh" 2>/dev/null || true; wait "$sms_rh" 2>/dev/null || true
 printf '%s' "$f_busy" | grep -q 'renewal_in_progress'
 

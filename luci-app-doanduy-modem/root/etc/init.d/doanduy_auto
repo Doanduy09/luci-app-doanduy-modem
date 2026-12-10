@@ -75,6 +75,26 @@ start() {
 			if [ -f /etc/crontabs/root ] && grep -q 'adshield update' /etc/crontabs/root 2>/dev/null; then
 				if command -v doanduy_crontab_update >/dev/null 2>&1; then
 					doanduy_crontab_update "adshield update" remove 2>/dev/null || true
+				else
+					mkdir -p /var/lock 2>/dev/null || true
+					(
+						umask 077
+						if command -v flock >/dev/null 2>&1; then
+							{ command exec 9>/var/lock/doanduy_crontab.lock; } 2>/dev/null || exit 1
+							_ci=0
+							while ! flock -x -n 9 2>/dev/null; do
+								_ci=$((_ci + 1))
+								[ "$_ci" -ge 30 ] && exit 1
+								usleep 200000 2>/dev/null || sleep 1
+							done
+						fi
+						grep -v 'adshield update' /etc/crontabs/root > /etc/crontabs/.root.tmp.$$ 2>/dev/null || : > /etc/crontabs/.root.tmp.$$
+						chmod 600 /etc/crontabs/.root.tmp.$$ 2>/dev/null || exit 1
+						mv -f /etc/crontabs/.root.tmp.$$ /etc/crontabs/root 2>/dev/null || exit 1
+						if [ -x /etc/init.d/cron ] && [ -z "${DOANDUY_SKIP_CRON_RELOAD:-}" ]; then
+							/etc/init.d/cron reload >/dev/null 2>&1 9>&- || /etc/init.d/cron restart >/dev/null 2>&1 9>&- || exit 1
+						fi
+					) || _cron_rc=1
 				fi
 			fi
 		elif command -v doanduy_crontab_update >/dev/null 2>&1; then

@@ -1257,7 +1257,7 @@ async_populate_modem_meta() {
         done
         kill -0 "$_owner_pid" 2>/dev/null || exit 0
         detect_modem_profile
-        [ -c "$AT_PORT" ] && { wait_modem_ready; sync_sim_status; }
+        [ -c "$AT_PORT" ] && { sync_sim_status; write_modem_meta; wait_modem_ready; sync_sim_status; }
         kill -0 "$_owner_pid" 2>/dev/null || exit 0
         write_modem_meta
         log_ca_aggregation_status
@@ -2337,15 +2337,20 @@ check_qmi_pin() {
     case "$status" in
         disabled|verified) return 0 ;;
         not_verified)
-            [ ! -f "$PIN_FLAG" ] || return 1
+            local _safe_pin_if _pin_halt_cfg _pin_halt_run
+            _safe_pin_if=$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_')
+            _pin_halt_cfg="/etc/config/.duydoan5g_pin_halt_${_safe_pin_if}"
+            _pin_halt_run="/tmp/duydoan5g_pin_halt_${_safe_pin_if}"
+            [ ! -f "$PIN_FLAG" ] && [ ! -f "$_pin_halt_cfg" ] || return 1
             tries=$(printf '%s' "$state" | jsonfilter -e '@.pin1_verify_tries' 2>/dev/null)
             case "$tries" in ''|*[!0-9]*) return 1 ;; esac
             [ "$tries" -ge 2 ] || return 1
             touch "$PIN_FLAG" || return 1
             if qmi_run -s -d "$CTRL_DEV" -t 2500 "$method" "$pincode" >/dev/null 2>&1; then
-                rm -f "$PIN_FLAG"
+                rm -f "$PIN_FLAG" "$_pin_halt_run" "$_pin_halt_cfg" 2>/dev/null || true
                 return 0
             fi
+            touch "$_pin_halt_run" "$_pin_halt_cfg" 2>/dev/null || true
             return 1
             ;;
         *) return 1 ;;
@@ -2908,12 +2913,20 @@ run_native_mbim() {
     pin_info=$(mbim_run_to 4 umbim -n -t "$tid" -d "$CTRL_DEV" pinstate 2>&1)
     pin_rc=$?
     tid=$((tid + 1))
-    if [ "$pin_rc" -eq 2 ] && [ -n "$pincode" ] && [ ! -f "$PIN_FLAG" ]; then
+    local _safe_mbim_pin_if _mbim_halt_cfg _mbim_halt_run
+    _safe_mbim_pin_if=$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_')
+    _mbim_halt_cfg="/etc/config/.duydoan5g_pin_halt_${_safe_mbim_pin_if}"
+    _mbim_halt_run="/tmp/duydoan5g_pin_halt_${_safe_mbim_pin_if}"
+    if [ "$pin_rc" -eq 2 ] && [ -n "$pincode" ] && [ ! -f "$PIN_FLAG" ] && [ ! -f "$_mbim_halt_cfg" ]; then
         pin_tries=$(printf '%s\n' "$pin_info" | sed -n 's/.*remaining attempts: \([0-9][0-9]*\).*/\1/p')
         if [ "${pin_tries:-0}" -ge 2 ] && touch "$PIN_FLAG"; then
             mbim_run_to 4 umbim -n -t "$tid" -d "$CTRL_DEV" unlock "$pincode" >/dev/null 2>&1
             pin_rc=$?
-            [ "$pin_rc" -eq 0 ] && rm -f "$PIN_FLAG"
+            if [ "$pin_rc" -eq 0 ]; then
+                rm -f "$PIN_FLAG" "$_mbim_halt_run" "$_mbim_halt_cfg" 2>/dev/null || true
+            else
+                touch "$_mbim_halt_run" "$_mbim_halt_cfg" 2>/dev/null || true
+            fi
             tid=$((tid + 1))
         fi
     fi

@@ -902,11 +902,15 @@ local function sample_usage(wans, force_flush)
 			if iccid ~= "" then
 				if type(srec) ~= "table" then
 					local inherit = (not rec.last_iccid or rec.last_iccid == "")
+					local cp_h = {}
+					if inherit and type(rec.hist7) == "table" then
+						for hk, hv in pairs(rec.hist7) do cp_h[hk] = hv end
+					end
 					srec = {
 						daily_bytes = inherit and (tonumber(rec.daily_bytes) or 0) or 0,
 						monthly_bytes = inherit and (tonumber(rec.monthly_bytes) or 0) or 0,
 						cycle_key = ckey,
-						hist7 = (inherit and type(rec.hist7) == "table") and rec.hist7 or {}
+						hist7 = cp_h
 					}
 					db.sims[iccid] = srec
 				end
@@ -1348,9 +1352,26 @@ local function handle_set_usage_limit(req)
 			uci_revert("doanduy_mwan")
 			return { success = false, message = "Lỗi lưu hạn mức dung lượng!" }
 		end
-		if dlim == 0 and mlim == 0 then
-			local q_flag = RUN_DIR .. "/wan_" .. safe_k .. ".quota_exceeded"
-			if nixio_fs.stat(q_flag) then
+		local q_flag = RUN_DIR .. "/wan_" .. safe_k .. ".quota_exceeded"
+		if nixio_fs.stat(q_flag) then
+			local should_clear = (dlim == 0 and mlim == 0)
+			if not should_clear then
+				local d_b, m_b = 0, 0
+				with_usage_lock(function()
+					local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE)
+					if type(db) == "table" then
+						local rec = type(db.ifaces) == "table" and db.ifaces[iface] or nil
+						local iccid = read_iface_meta_iccid(iface)
+						local srec = (iccid ~= "" and type(db.sims) == "table") and db.sims[iccid] or nil
+						d_b = (srec and tonumber(srec.daily_bytes)) or (rec and tonumber(rec.daily_bytes)) or 0
+						m_b = (srec and tonumber(srec.monthly_bytes)) or (rec and tonumber(rec.monthly_bytes)) or 0
+					end
+				end)
+				local over_d = (dlim > 0 and d_b >= dlim * 1073741824)
+				local over_m = (mlim > 0 and m_b >= mlim * 1073741824)
+				should_clear = (not over_d and not over_m)
+			end
+			if should_clear then
 				pcall(nixio_fs.unlink, q_flag)
 				if uci_get("doanduy_mwan.main.enabled") == "1" then
 					spawn_bg_argv("/usr/bin/doanduy_mwan", { "wake" })

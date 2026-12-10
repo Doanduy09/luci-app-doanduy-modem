@@ -296,7 +296,7 @@ kill "$_writer_pid" 2>/dev/null || true
 wait "$_writer_pid" 2>/dev/null || true
 
 # 8. Verify ICMP-silent RTSP camera resolution, MAC-bound lease repair with implicit port, and NO patchCamera when unchanged
-mkdir -p "$TMP_T/s04_icmp/bin"
+mkdir -p "$TMP_T/s04_icmp/bin" "$TMP_T/s04_icmp/cfg"
 cat > "$TMP_T/s04_icmp/bin/ping" << 'EOF'
 #!/bin/sh
 exit 1
@@ -318,6 +318,8 @@ cat > "$TMP_T/s04_icmp/bin/probe_tcp" << 'EOF'
 EOF
 cat > "$TMP_T/s04_icmp/bin/jsonfilter" << 'EOF'
 #!/bin/sh
+[ -x /usr/bin/jsonfilter ] && exec /usr/bin/jsonfilter "$@"
+[ -x /bin/jsonfilter ] && exec /bin/jsonfilter "$@"
 if command -v python3 >/dev/null 2>&1; then
 	python3 -c '
 import json, re, sys
@@ -364,6 +366,7 @@ rm -f "$TMP_T/s04_icmp/patch.json"
 : > "$TMP_T/s04_icmp/leases"
 _got_ip=$(TEST_CAM_IP="192.168.1.229" TEST_CAM_RTSP="rtsp://admin:pass@192.168.1.229/cam/realmonitor?channel=1" \
 	TEST_LIVE_RTSP_IP="192.168.1.229" TEST_PATCH_PAYLOAD="$TMP_T/s04_icmp/patch.json" \
+	DOANDUY_UCI_CFG_DIR="$TMP_T/s04_icmp/cfg" CCTV_UCI_CONFDIR="$TMP_T/s04_icmp/cfg" VAULT_MULTI_FILE="$TMP_T/s04_icmp/vault.json" \
 	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_VAULT_BIN="$TMP_T/s04_icmp/bin/mock_vault" \
 	CCTV_TCP_PROBE_CMD="$TMP_T/s04_icmp/bin/probe_tcp" CCTV_DHCP_LEASES="$TMP_T/s04_icmp/leases" \
 	CCTV_ARP_FILE="$TMP_T/s04_icmp/leases" CCTV_PATH_PREFIX="$TMP_T/s04_icmp/bin" PATH="$TMP_T/s04_icmp/bin:$PATH" \
@@ -375,6 +378,7 @@ _got_ip=$(TEST_CAM_IP="192.168.1.229" TEST_CAM_RTSP="rtsp://admin:pass@192.168.1
 printf '9999 a0:bd:1d:d5:2e:e6 192.168.1.235 cam1 *\n9999 11:22:33:44:55:66 192.168.1.229 phone *\n' > "$TMP_T/s04_icmp/leases"
 _got_ip=$(TEST_CAM_IP="192.168.1.229" TEST_CAM_RTSP="rtsp://admin:pass@192.168.1.229/cam/realmonitor?channel=1" \
 	TEST_LIVE_RTSP_IP="192.168.1.235" TEST_PATCH_PAYLOAD="$TMP_T/s04_icmp/patch.json" \
+	DOANDUY_UCI_CFG_DIR="$TMP_T/s04_icmp/cfg" CCTV_UCI_CONFDIR="$TMP_T/s04_icmp/cfg" VAULT_MULTI_FILE="$TMP_T/s04_icmp/vault.json" \
 	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_VAULT_BIN="$TMP_T/s04_icmp/bin/mock_vault" \
 	CCTV_TCP_PROBE_CMD="$TMP_T/s04_icmp/bin/probe_tcp" CCTV_DHCP_LEASES="$TMP_T/s04_icmp/leases" \
 	CCTV_ARP_FILE="$TMP_T/s04_icmp/leases" CCTV_PATH_PREFIX="$TMP_T/s04_icmp/bin" PATH="$TMP_T/s04_icmp/bin:$PATH" \
@@ -695,23 +699,23 @@ EOF
 
 	# 9a. patchCamera on UCI-only camera hydrates multi.cameras and writes non-empty sentinel_cameras.conf (both cam1 & cam2!)
 	_p1=$(printf '{"expected_revision":5,"cam_id":"cam1","expected_ip":"192.168.1.229","expected_rtsp":"rtsp://admin:secret@192.168.1.229:554/stream1","new_ip":"192.168.1.230","new_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
-	echo "$_p1" | grep -q '"success":true'
-	echo "$_p1" | grep -q '"revision":6'
+	echo "$_p1" | grep -Eq '"success":[[:space:]]*true'
+	echo "$_p1" | grep -Eq '"revision":[[:space:]]*6'
 	grep -q '192.168.1.230' "$TMP_T/vtest/etc/sentinel_cameras.conf"
 	grep -q '192.168.1.240' "$TMP_T/vtest/etc/sentinel_cameras.conf"
-	grep -q '"id":"cam1"' "$TMP_T/vtest/etc/multi.json"
+	grep -Eq '"id":[[:space:]]*"cam1"' "$TMP_T/vtest/etc/multi.json"
 
 	# 9b. Identical no-op patchCamera does NOT increment revision (stays 6)
 	_p2=$(printf '{"expected_revision":6,"cam_id":"cam1","expected_ip":"192.168.1.230","expected_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","new_ip":"192.168.1.230","new_rtsp":"rtsp://admin:secret@192.168.1.230:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
-	echo "$_p2" | grep -q '"unchanged":true'
-	echo "$_p2" | grep -q '"revision":6'
+	echo "$_p2" | grep -Eq '"unchanged":[[:space:]]*true'
+	echo "$_p2" | grep -Eq '"revision":[[:space:]]*6'
 
 	# 9c. Stale rev=5 WITHOUT expected_mac MUST be rejected (even when current MAC is empty); explicit expected_mac="" allows independent cam2 patch!
 	_p3_stale=$(printf '{"expected_revision":5,"cam_id":"cam2","expected_ip":"192.168.1.240","expected_rtsp":"rtsp://admin:secret@192.168.1.240:554/stream1","new_ip":"192.168.1.241","new_rtsp":"rtsp://admin:secret@192.168.1.241:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
-	echo "$_p3_stale" | grep -q '"code":"revision_conflict"'
+	echo "$_p3_stale" | grep -Eq '"code":[[:space:]]*"revision_conflict"'
 	_p3=$(printf '{"expected_revision":5,"cam_id":"cam2","expected_ip":"192.168.1.240","expected_rtsp":"rtsp://admin:secret@192.168.1.240:554/stream1","expected_mac":"","new_ip":"192.168.1.241","new_rtsp":"rtsp://admin:secret@192.168.1.241:554/stream1","clear_auto":0}\n' | run_vault patchCamera)
-	echo "$_p3" | grep -q '"success":true'
-	echo "$_p3" | grep -q '"revision":7'
+	echo "$_p3" | grep -Eq '"success":[[:space:]]*true'
+	echo "$_p3" | grep -Eq '"revision":[[:space:]]*7'
 	grep -q '192.168.1.241' "$TMP_T/vtest/etc/sentinel_cameras.conf"
 
 	# 9d. Malformed Vault refusal: get, save, and patchCamera ALL return vault_corrupt and preserve exact original bytes!

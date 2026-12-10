@@ -3983,7 +3983,7 @@ sync_node_services() {
 			if [ "$mode" = "l2_node" ] && grep -qE '^nameserver[[:space:]]+(127\.0\.0\.1|::1)$' /tmp/resolv.conf 2>/dev/null; then
 				gw=$(get_upstream_gateway)
 				[ -n "$gw" ] || gw="192.168.1.1"
-				printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
+				printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/.resolv.conf.mesh.$$ 2>/dev/null && chmod 644 /tmp/.resolv.conf.mesh.$$ 2>/dev/null && mv -f /tmp/.resolv.conf.mesh.$$ /tmp/resolv.conf 2>/dev/null || rm -f /tmp/.resolv.conf.mesh.$$ 2>/dev/null || true
 			fi
 			return 0
 		fi
@@ -4058,7 +4058,7 @@ sync_node_services() {
 				fi
 				gw=$(get_upstream_gateway)
 				[ -n "$gw" ] || gw="192.168.1.1"
-				printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/resolv.conf 2>/dev/null || true
+				printf 'nameserver %s\nnameserver 1.1.1.1\n' "$gw" > /tmp/.resolv.conf.mesh.$$ 2>/dev/null && chmod 644 /tmp/.resolv.conf.mesh.$$ 2>/dev/null && mv -f /tmp/.resolv.conf.mesh.$$ /tmp/resolv.conf 2>/dev/null || rm -f /tmp/.resolv.conf.mesh.$$ 2>/dev/null || true
 				_mesh_write_public_tmp_safe "$mode" || return 1
 			elif [ "$mode" = "l3_node" ]; then
 				_mesh_write_run_file "$NODE_SVC_L3_PENDING" "1" || return 1
@@ -4122,7 +4122,7 @@ sync_node_services() {
 				want_adshield=1
 			fi
 			if pidof dnsmasq >/dev/null 2>&1; then
-				printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > /tmp/resolv.conf 2>/dev/null || true
+				printf 'search lan\nnameserver 127.0.0.1\nnameserver ::1\n' > /tmp/.resolv.conf.mesh.$$ 2>/dev/null && chmod 644 /tmp/.resolv.conf.mesh.$$ 2>/dev/null && mv -f /tmp/.resolv.conf.mesh.$$ /tmp/resolv.conf 2>/dev/null || rm -f /tmp/.resolv.conf.mesh.$$ 2>/dev/null || true
 			fi
 			if [ "$restore_err" -eq 0 ]; then
 				if [ "$want_adshield" -eq 1 ] && [ -x /usr/bin/adshield ]; then

@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=133
+PKG_RELEASE:=134
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
@@ -60,6 +60,7 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/sms_renew_dest.dat
 /etc/config/sms_schedule_state.dat
 /etc/config/doanduy_sms_tx_ledger
+/etc/config/doanduy_sms_tg_mirror
 /etc/config/sms_roll_history.dat
 /etc/config/sim_last_sent.dat
 /etc/config/tailscale_authkey

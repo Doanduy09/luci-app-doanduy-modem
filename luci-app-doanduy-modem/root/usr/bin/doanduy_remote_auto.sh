@@ -1657,19 +1657,19 @@ resolve_subnet() {
 }
 
 configure_vm_routing() {
-	local net_chg=0 fw_chg=0 uh_chg=0 dh_chg=0 ts_zone=""
+	local net_chg=0 ts_zone=""
 	if [ "$(uci -q get network.tailscale.device)" != "tailscale0" ]; then
-		uci set network.tailscale=interface
-		uci set network.tailscale.proto='none'
-		uci set network.tailscale.device='tailscale0'
-		net_chg=1
+		DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv network \
+			"set tailscale=interface" \
+			"set tailscale.proto=none" \
+			"set tailscale.device=tailscale0" >/dev/null 2>&1 && net_chg=1
 	fi
 	# Never add global main-table 100.64.0.0/10 route (hijacks Viettel/VNPT/MobiFone 4G/5G CGNAT WANs; tailscaled owns table 52!)
 	if [ -n "$(uci -q get network.tailscale_cgnat 2>/dev/null)" ]; then
 		doanduy_uci_tx_ops_argv network "delete tailscale_cgnat" >/dev/null 2>&1 && net_chg=1
 	fi
 	if [ "$(uci -q get network.tailscale_cgnat6.target)" != "fd7a:115c:a1e0::/48" ]; then
-		doanduy_uci_tx_ops_argv network \
+		DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv network \
 			"set tailscale_cgnat6=route6" \
 			"set tailscale_cgnat6.interface=tailscale" \
 			"set tailscale_cgnat6.target=fd7a:115c:a1e0::/48" >/dev/null 2>&1 && net_chg=1
@@ -1677,27 +1677,7 @@ configure_vm_routing() {
 	[ "$net_chg" = "1" ] && { /etc/init.d/network reload </dev/null >/dev/null 2>&1 || true; }
 
 	ts_zone=$(uci show firewall 2>/dev/null | grep -i "\.name='tailscale'" | cut -d'.' -f2 | head -n 1)
-	if [ -z "$ts_zone" ]; then
-		ts_zone=$(uci add firewall zone)
-		uci set "firewall.${ts_zone}.name=tailscale"
-		uci set "firewall.${ts_zone}.input=ACCEPT"
-		uci set "firewall.${ts_zone}.output=ACCEPT"
-		uci set "firewall.${ts_zone}.forward=ACCEPT"
-		uci set "firewall.${ts_zone}.masq=1"
-		uci set "firewall.${ts_zone}.mtu_fix=1"
-		uci set "firewall.${ts_zone}.device=tailscale0"
-		uci add_list "firewall.${ts_zone}.network=tailscale" 2>/dev/null
-		fw_chg=1
-	fi
-	if ! uci show firewall 2>/dev/null | grep -q "\.src='tailscale'"; then
-		local f1 f2 f3
-		f1=$(uci add firewall forwarding); uci set "firewall.${f1}.src=tailscale"; uci set "firewall.${f1}.dest=lan"
-		f2=$(uci add firewall forwarding); uci set "firewall.${f2}.src=lan";       uci set "firewall.${f2}.dest=tailscale"
-		f3=$(uci add firewall forwarding); uci set "firewall.${f3}.src=tailscale"; uci set "firewall.${f3}.dest=wan"
-		fw_chg=1
-	fi
-	if [ "$fw_chg" = "1" ]; then
-		uci -q changes firewall >/dev/null 2>&1 && uci -q revert firewall >/dev/null 2>&1 || true
+	if [ -z "$ts_zone" ] || ! uci show firewall 2>/dev/null | grep -q "\.src='tailscale'"; then
 		local _fw_ops="" _fw_rc=0
 		_fw_ops=$(mktemp /tmp/dd_ts_fw_ops.XXXXXX 2>/dev/null || true)
 		if [ -n "$_fw_ops" ] && [ -f "$_fw_ops" ]; then
