@@ -1339,7 +1339,7 @@ compute_mwan_offload_target() {
     TARGET_FLOW_SW=0
     TARGET_FLOW_HW=0
     TARGET_FLOW_REASON="no_flowtable"
-    if [ -f /etc/nftables.d/10-custom-ttl.nft ] || [ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ]; then
+    if [ -f "${DOANDUY_TTL_NFT_FILE:-/etc/nftables.d/10-custom-ttl.nft}" ] || [ -f "${DOANDUY_TTL_CUSTOM_NFT_FILE:-/etc/nftables.d/99-doanduy-custom-ttl.nft}" ]; then
         TARGET_FLOW_REASON="custom_ttl"
         return 0
     fi
@@ -1761,7 +1761,7 @@ restore_mwan_system_state() {
         local _keep_no_offload=0
         if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
            [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
-           [ -f /etc/nftables.d/10-custom-ttl.nft ] || [ -f /etc/nftables.d/99-doanduy-custom-ttl.nft ]; then
+           [ -f "${DOANDUY_TTL_NFT_FILE:-/etc/nftables.d/10-custom-ttl.nft}" ] || [ -f "${DOANDUY_TTL_CUSTOM_NFT_FILE:-/etc/nftables.d/99-doanduy-custom-ttl.nft}" ]; then
             _keep_no_offload=1
         fi
         if [ "$flow_owned" = "1" ] && [ "$_keep_no_offload" = "0" ]; then

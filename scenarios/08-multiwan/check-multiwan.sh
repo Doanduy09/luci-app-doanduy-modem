@@ -189,6 +189,8 @@ compute_mwan_offload_target() {
 DOANDUY_UCI_CFG_DIR="$fixture/cfg"
 DOANDUY_FIREWALL_LOCK="$fixture/fw.lock"
 DOANDUY_FIREWALL_INIT="$fixture/fw_init"
+DOANDUY_TTL_NFT_FILE="$fixture/no_ttl10.nft"
+DOANDUY_TTL_CUSTOM_NFT_FILE="$fixture/no_ttl99.nft"
 mkdir -p "$DOANDUY_UCI_CFG_DIR"
 cat > "$DOANDUY_FIREWALL_INIT" << 'EOFFWI'
 #!/bin/sh

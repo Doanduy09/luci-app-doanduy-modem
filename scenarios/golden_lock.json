@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T00:22:10.568Z",
-      "verified_on": "AX6600-192.168.1.1-12of12-v2.9.0-r134",
+      "verified_at": "2026-12-11T02:56:02.172Z",
+      "verified_on": "All3Routers-AX6600+NR3053+DOANDUY-R3-12of12-v2.9.0-r137",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "3faf789e7104ffde5c12a11b0d14281e5eef0ce2127e697f165cded957fbef88",
+          "sha256": "cdb6478cf2635c72975a6c84148d5bf81de5fd146f9b52c05a057925959cb689",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -529,7 +529,7 @@
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "387a686e79488fc6e8e6601127fac0718c10d7eb79108d20db5354b9b3a20e95",
+          "sha256": "dcb62773109c7199904e4794be37ce293888f7722f6e1ca2b007816a47fa3b14",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T02:34:34.815Z",
-      "verified_on": "AX6600+NR3053-12of12-v2.9.0-r136",
+      "verified_at": "2026-12-11T02:56:02.307Z",
+      "verified_on": "All3Routers-AX6600+NR3053+DOANDUY-R3-12of12-v2.9.0-r137",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "74c2270548a05444317764a23c23e754b9313751385c001e3eea27ecc2182433",
+          "sha256": "a731adb87f4ca3219af986a388539160bd446f066046b4f807ddcdd0c02388f9",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
