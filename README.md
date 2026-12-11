@@ -4,11 +4,10 @@
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r114
+## Phiên bản mã nguồn 2.9.0-r138
 
-- **r114** thêm nút bật/tắt nhanh ở đầu bảng Auto-Proxy Hub. Xem gói `.ipk` và `.apk` đã phát hành trong [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases).
-- **r113** ưu tiên 5G trong chế độ tự động và bổ sung nhận diện băng NR khi Sierra chạy 5G NSA (EN-DC).
-- **r112** sửa watchdog để giữ kết nối khi phép dò IPv6 thất bại nhưng IPv4 vẫn hoạt động.
+- **r138** sửa lỗi P1/P2 từ rà soát an toàn: kiểm tra và giữ snapshot Safe-Mode đổi IP LAN trước khi commit & hoàn tác có khóa/xác minh kết quả; bảo vệ WAN QMI/MBIM & APN tùy chỉnh đang chạy khi cài/nâng cấp (chỉ chuyển dialer khi cấu hình mới hoặc bật di chuyển); cô lập chốt SIM PIN/PUK theo từng modem; bổ sung đủ 9 method thiếu vào `acl.d`; chặn lệnh AT phá hủy (`CFUN`/`EGMR=1`/`CLCK`/`CPWD`/`&F`) trong Terminal; đặt lại chu kỳ quota trước khi cộng mẫu đầu kỳ; chuyển CI dọn release về sau khi phát hành thành công và giữ tối thiểu 3 bản gần nhất; bổ sung `LICENSE` GPL-3.0.
+- **r114–r137** bổ sung nút bật/tắt nhanh Auto-Proxy Hub, tách 8 nhóm kịch bản Golden Lock SHA256 và sửa nhiều lỗi Multi-WAN/Mesh/Watchdog. Xem gói `.ipk` và `.apk` đã phát hành trong [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases).
 
 ### Bảng kiểm thử modem và phục hồi kết nối
 

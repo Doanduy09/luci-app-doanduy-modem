@@ -857,11 +857,23 @@ local function sample_usage(wans, force_flush)
 			local cur_ifindex = (sn and sn.ifindex) or nil
 			local delta_iface = 0
 			local rec = db.ifaces[iface]
+			local rec_is_new = false
 			if type(rec) ~= "table" then
 				rec = { last_dev = dev, last_ifindex = cur_ifindex, prev_rx = cur_rx, prev_tx = cur_tx, daily_bytes = 0, monthly_bytes = 0 }
 				db.ifaces[iface] = rec
 				baseline_changed = true
-			elseif sn and sn.rx_n and sn.tx_n then
+				rec_is_new = true
+			end
+			local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
+			local bday = math.floor(tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".billing_day")) or 1)
+			if bday < 1 then bday = 1 elseif bday > 28 then bday = 28 end
+			local ckey = valid_clock and compute_cycle_key(now + 25200, bday) or (rec.cycle_key or "")
+			if valid_clock and rec.cycle_key and rec.cycle_key ~= "" and ckey ~= "" and rec.cycle_key ~= ckey then
+				rec.monthly_bytes = 0
+				rolled = true
+			end
+			if ckey ~= "" then rec.cycle_key = ckey end
+			if sn and sn.rx_n and sn.tx_n and not rec_is_new then
 				local ifindex_changed = (cur_ifindex ~= nil and rec.last_ifindex ~= nil and tonumber(rec.last_ifindex) ~= tonumber(cur_ifindex))
 				local ifindex_adopted = (cur_ifindex ~= nil and rec.last_ifindex == nil)
 				local dev_changed = (rec.last_dev ~= dev) or ifindex_changed
@@ -887,15 +899,6 @@ local function sample_usage(wans, force_flush)
 				rec.prev_rx = cur_rx
 				rec.prev_tx = cur_tx
 			end
-			local safe_k = iface:gsub("[^A-Za-z0-9_]", "_")
-			local bday = math.floor(tonumber(uci_get("doanduy_mwan.wan_" .. safe_k .. ".billing_day")) or 1)
-			if bday < 1 then bday = 1 elseif bday > 28 then bday = 28 end
-			local ckey = valid_clock and compute_cycle_key(now + 25200, bday) or (rec.cycle_key or "")
-			if valid_clock and rec.cycle_key and rec.cycle_key ~= "" and ckey ~= "" and rec.cycle_key ~= ckey then
-				rec.monthly_bytes = 0
-				rolled = true
-			end
-			if ckey ~= "" then rec.cycle_key = ckey end
 
 			local iccid = read_iface_meta_iccid(iface)
 			local srec = (iccid ~= "") and db.sims[iccid] or nil
@@ -2354,6 +2357,87 @@ local function handle_fix_subnet(req)
 			'[ "$_c_ip" = "' .. new_ip .. '" ] && [ "$_c_nm" = "255.255.255.0" ]' ..
 			(has_rescue and (' && [ "$_c_rip" = "' .. a .. '.' .. b .. '.' .. c .. '.254" ] && [ "$_c_rnm" = "255.255.255.0" ]') or '') ..
 			' || return 20'
+		local _exp_sf = (cur_ip ~= "" and cur_ip ~= new_ip) and cur_ip or prev_shifted_from
+		local mwan_rb_preflight = '_c_mw=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.managed_lan_ip" 2>/dev/null || true); ' ..
+			'_c_sf=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.lan_shifted_from" 2>/dev/null || true); ' ..
+			'[ "$_c_mw" = "' .. new_ip .. '" ] && [ "$_c_sf" = "' .. _exp_sf .. '" ] || return 20'
+		local sm_ttl = 150
+		local sm_arm = os.time() or 0
+		local net_rb_list = build_net_rb_ops()
+		local mwan_rb_list = build_mwan_rb_ops()
+		local uci_tx_lib_p = os.getenv("DOANDUY_UCI_TX_LIB") or "/usr/lib/doanduy_uci_tx.sh"
+		local function write_ops_block(rc_var, pkg_name, ops_arr, preflight_sh)
+			local lines = {
+				rc_var .. "=1",
+				"_ops_f=$(mktemp /tmp/dd_sm_ops.XXXXXX 2>/dev/null || true)",
+				"if [ -n \"$_ops_f\" ] && [ -f \"$_ops_f\" ]; then",
+				"cat <<'EOF_SM_OPS' > \"$_ops_f\""
+			}
+			for _, op in ipairs(ops_arr) do lines[#lines + 1] = op end
+			lines[#lines + 1] = "EOF_SM_OPS"
+			lines[#lines + 1] = rc_var .. "=0"
+			lines[#lines + 1] = "DOANDUY_UCI_PREFLIGHT=" .. sh_sq(preflight_sh) .. " doanduy_uci_tx_commit " .. pkg_name .. " \"$_ops_f\" >/dev/null 2>&1 || " .. rc_var .. "=$?"
+			lines[#lines + 1] = "rm -f \"$_ops_f\" 2>/dev/null || true"
+			lines[#lines + 1] = "fi"
+			return table.concat(lines, "\n")
+		end
+		local sm_state_txt = string.format("req_id=%s\nprev_ip=%s\nnew_ip=%s\narm_epoch=%d\nttl=%d\n", req_id, cur_ip, new_ip, sm_arm, sm_ttl)
+		local sm_rb_script = "#!/bin/sh\n" ..
+			"_rb_rid=" .. sh_sq(req_id) .. "\n" ..
+			"_sm_st=" .. sh_sq(SAFEMODE_STATE) .. "\n" ..
+			"_sm_rb=" .. sh_sq(SAFEMODE_RB_SH) .. "\n" ..
+			"_sm_mk=" .. sh_sq(SAFEMODE_SESSION_MARK) .. "\n" ..
+			"mkdir -p /var/lock " .. RUN_DIR .. " 2>/dev/null || true\n" ..
+			"_rb_do_reload=0; _rb_res_st=''; _rb_res_ip=''\n" ..
+			"{\n" ..
+			"  if command -v flock >/dev/null 2>&1; then flock -x 6 2>/dev/null || exit 1; fi\n" ..
+			"  [ -r \"$_sm_st\" ] && grep -Fqx \"req_id=${_rb_rid}\" \"$_sm_st\" 2>/dev/null || exit 0\n" ..
+			"  [ -r " .. sh_sq(uci_tx_lib_p) .. " ] && . " .. sh_sq(uci_tx_lib_p) .. "\n" ..
+			"  _rb_nrc=127; _rb_mrc=127\n" ..
+			"  if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then\n" ..
+			write_ops_block("_rb_nrc", "network", net_rb_list, net_rb_preflight) .. "\n" ..
+			write_ops_block("_rb_mrc", "doanduy_mwan", mwan_rb_list, mwan_rb_preflight) .. "\n" ..
+			"  fi\n" ..
+			"  if { [ \"$_rb_nrc\" -eq 0 ] || [ \"$_rb_nrc\" -eq 3 ]; } && { [ \"$_rb_mrc\" -eq 0 ] || [ \"$_rb_mrc\" -eq 3 ]; }; then\n" ..
+			"    rm -f \"$_sm_st\" \"$_sm_rb\" \"$_sm_mk\" 2>/dev/null || true\n" ..
+			"    _rb_do_reload=1; _rb_res_st='rolled_back'; _rb_res_ip=" .. sh_sq(cur_ip) .. "\n" ..
+			"  elif [ \"$_rb_nrc\" -eq 20 ] || [ \"$_rb_mrc\" -eq 20 ]; then\n" ..
+			"    rm -f \"$_sm_st\" \"$_sm_rb\" \"$_sm_mk\" 2>/dev/null || true\n" ..
+			"    _rb_res_st='conflict'; _rb_res_ip=''\n" ..
+			"  else\n" ..
+			"    _rb_res_st='rollback_failed'; _rb_res_ip=" .. sh_sq(new_ip) .. "\n" ..
+			"  fi\n" ..
+			"  _rtmp=" .. RUN_DIR .. "/fix_subnet_result.tmp.$$\n" ..
+			"  if printf 'req_id=%s\\nstate=%s\\ntarget_ip=%s\\nnet_rc=%s\\nmwan_rc=%s\\n' \"$_rb_rid\" \"$_rb_res_st\" \"$_rb_res_ip\" \"$_rb_nrc\" \"$_rb_mrc\" > \"$_rtmp\" 2>/dev/null; then\n" ..
+			"    mv -f \"$_rtmp\" " .. RUN_DIR .. "/fix_subnet_result 2>/dev/null || rm -f \"$_rtmp\" 2>/dev/null || true\n" ..
+			"  fi\n" ..
+			"  sync 2>/dev/null || true\n" ..
+			"} 6>/var/lock/doanduy_fix_subnet.lock\n" ..
+			"[ \"$_rb_do_reload\" -eq 1 ] || exit 0\n" ..
+			"_net_rl_rc=0; /etc/init.d/network reload </dev/null >/dev/null 2>&1 6>&- || _net_rl_rc=$?\n" ..
+			"( mkdir -p /var/lock 2>/dev/null || true; if command -v doanduy_flock_wait_fd >/dev/null 2>&1; then { command exec 7>/var/lock/doanduy_dnsmasq.lock; } 2>/dev/null && doanduy_flock_wait_fd 7 x 30 || exit 0; fi; _dm_s=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \\r\\n'); [ \"$_dm_s\" = 'l2_node' ] && exit 0; [ -f /tmp/doanduy_mesh_node_paused ] && [ \"$_dm_s\" != 'l3_node' ] && exit 0; [ \"$(uci -q get dhcp.lan.ignore 2>/dev/null)\" = '1' ] && exit 0; if [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enabled 2>/dev/null; then /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 6>&- 7>&- || true; fi ) || true\n" ..
+			"[ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan wake </dev/null >/dev/null 2>&1 6>&- || true\n" ..
+			"if [ \"$_net_rl_rc\" -ne 0 ]; then\n" ..
+			"  { if command -v flock >/dev/null 2>&1; then flock -x 6 2>/dev/null || true; fi; _rtmp=" .. RUN_DIR .. "/fix_subnet_result.tmp.$$; printf 'req_id=%s\\nstate=rollback_reload_failed\\ntarget_ip=%s\\n' \"$_rb_rid\" " .. sh_sq(cur_ip) .. " > \"$_rtmp\" 2>/dev/null && mv -f \"$_rtmp\" " .. RUN_DIR .. "/fix_subnet_result 2>/dev/null || rm -f \"$_rtmp\" 2>/dev/null || true; } 6>/var/lock/doanduy_fix_subnet.lock\n" ..
+			"fi\n"
+		local function clear_safemode_files()
+			pcall(nixio_fs.unlink, SAFEMODE_STATE)
+			pcall(nixio_fs.unlink, SAFEMODE_RB_SH)
+			pcall(nixio_fs.unlink, SAFEMODE_SESSION_MARK)
+			exec_argv("sync", {})
+		end
+		-- Prepare and verify Safe-Mode snapshot BEFORE committing any UCI network/mwan change!
+		local snap_ok = write_file_atomic(SAFEMODE_STATE, sm_state_txt)
+			and write_file_atomic(SAFEMODE_RB_SH, sm_rb_script)
+			and write_file_atomic(SAFEMODE_SESSION_MARK, "1\n")
+		if snap_ok then
+			exec_argv("sync", {})
+			snap_ok = (nixio_fs.stat(SAFEMODE_STATE) ~= nil) and (nixio_fs.stat(SAFEMODE_RB_SH) ~= nil)
+		end
+		if not snap_ok then
+			clear_safemode_files()
+			return { success = false, req_id = req_id, message = "Không thể lưu hoặc xác minh snapshot Safe-Mode trước khi đổi IP LAN — giữ nguyên IP cũ!" }
+		end
 		local net_ops = {
 			"set lan.ipaddr=" .. new_ip,
 			"set lan.netmask=255.255.255.0"
@@ -2365,6 +2449,7 @@ local function handle_fix_subnet(req)
 		end
 		local nrc = uci_tx_commit_pkg("network", net_ops, false, net_fwd_preflight)
 		if nrc ~= 0 and nrc ~= 3 then
+			clear_safemode_files()
 			if nrc == 20 then
 				return { success = false, message = "Cấu hình LAN vừa thay đổi từ phiên khác trước khi ghi — vui lòng tải lại và thử lại!" }
 			end
@@ -2424,15 +2509,12 @@ local function handle_fix_subnet(req)
 			"if ! { printf 'req_id=%s\\nstate=%s\\ntarget_ip=" .. new_ip .. "\\nnet=%s\\ndm=%s\\nwake=%s\\n' \"$_rid\" \"$_st\" \"$_net_rc\" \"$_dm_rc\" \"$_wk_rc\" > \"$_rtmp\" 2>/dev/null && mv -f \"$_rtmp\" \"$_rf\" 2>/dev/null; }; then " ..
 			"rm -f \"$_rtmp\" 2>/dev/null || true; exit 1; fi; " ..
 			"fi ) 6>/var/lock/doanduy_fix_subnet.lock || logger -t doanduy_mwan -p daemon.err \"fix_subnet worker failed persisting result for req_id=${_rid}\" 2>/dev/null || true"
-		local _exp_sf = (cur_ip ~= "" and cur_ip ~= new_ip) and cur_ip or prev_shifted_from
 		local mwan_fwd_preflight = '_f_mw=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.managed_lan_ip" 2>/dev/null || true); ' ..
 			'_f_sf=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.lan_shifted_from" 2>/dev/null || true); ' ..
 			'[ "$_f_mw" = ' .. sh_sq(prev_managed_ip) .. ' ] && [ "$_f_sf" = ' .. sh_sq(prev_shifted_from) .. ' ] || return 20'
-		local mwan_rb_preflight = '_c_mw=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.managed_lan_ip" 2>/dev/null || true); ' ..
-			'_c_sf=$(uci -c "$_tx_cfg" -t "$_tx_delta" -q get "${_tx_pkg}.main.lan_shifted_from" 2>/dev/null || true); ' ..
-			'[ "$_c_mw" = "' .. new_ip .. '" ] && [ "$_c_sf" = "' .. _exp_sf .. '" ] || return 20'
 		local mrc = uci_tx_commit_pkg("doanduy_mwan", mwan_ops, true, mwan_fwd_preflight)
 		if mrc ~= 0 and mrc ~= 3 then
+			clear_safemode_files()
 			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
 			if mrc == 4 then
 				uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
@@ -2452,51 +2534,16 @@ local function handle_fix_subnet(req)
 		end
 		-- Single serialized delayed reload so HTTP 200 JSON reaches browser cleanly BEFORE IP changes!
 		if not write_fix_subnet_result_locked("req_id=" .. req_id .. "\nstate=pending\ntarget_ip=" .. new_ip .. "\n") then
+			clear_safemode_files()
 			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
 			local rb_mrc = uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
 			local rb_ok = (rb_nrc == 0 or rb_nrc == 3) and (rb_mrc == 0 or rb_mrc == 3)
 			return { success = false, req_id = req_id, rollback_applied = rb_ok, message = "Không thể lưu trạng thái tác vụ đổi IP LAN" .. (rb_ok and " — đã hoàn tác IP LAN cũ!" or " — hoàn tác cấu hình thất bại!") }
 		end
-		local sm_ttl = 150
-		local sm_arm = os.time() or 0
-		local net_rb_list = build_net_rb_ops()
-		local mwan_rb_list = build_mwan_rb_ops()
-		local uci_tx_lib_p = os.getenv("DOANDUY_UCI_TX_LIB") or "/usr/lib/doanduy_uci_tx.sh"
-		local function write_ops_block(pkg_name, ops_arr)
-			local lines = { "_ops_f=$(mktemp /tmp/dd_sm_ops.XXXXXX 2>/dev/null || true)", "if [ -n \"$_ops_f\" ] && [ -f \"$_ops_f\" ]; then", "cat <<'EOF_SM_OPS' > \"$_ops_f\"" }
-			for _, op in ipairs(ops_arr) do lines[#lines + 1] = op end
-			lines[#lines + 1] = "EOF_SM_OPS"
-			lines[#lines + 1] = "doanduy_uci_tx_commit " .. pkg_name .. " \"$_ops_f\" >/dev/null 2>&1 || true"
-			lines[#lines + 1] = "rm -f \"$_ops_f\" 2>/dev/null || true"
-			lines[#lines + 1] = "fi"
-			return table.concat(lines, "\n")
-		end
-		local sm_state_txt = string.format("req_id=%s\nprev_ip=%s\nnew_ip=%s\narm_epoch=%d\nttl=%d\n", req_id, cur_ip, new_ip, sm_arm, sm_ttl)
-		write_file_atomic(SAFEMODE_STATE, sm_state_txt)
-		local sm_rb_script = "#!/bin/sh\n" ..
-			"[ -r " .. sh_sq(SAFEMODE_STATE) .. " ] || exit 0\n" ..
-			"rm -f " .. sh_sq(SAFEMODE_STATE) .. " " .. sh_sq(SAFEMODE_RB_SH) .. " " .. sh_sq(SAFEMODE_SESSION_MARK) .. " 2>/dev/null || true\n" ..
-			"[ -r " .. sh_sq(uci_tx_lib_p) .. " ] && . " .. sh_sq(uci_tx_lib_p) .. "\n" ..
-			"if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then\n" ..
-			write_ops_block("network", net_rb_list) .. "\n" ..
-			write_ops_block("doanduy_mwan", mwan_rb_list) .. "\n" ..
-			"fi\n" ..
-			"/etc/init.d/network reload >/dev/null 2>&1 || true\n" ..
-			"( mkdir -p /var/lock 2>/dev/null || true; if command -v doanduy_flock_wait_fd >/dev/null 2>&1; then { command exec 7>/var/lock/doanduy_dnsmasq.lock; } 2>/dev/null && doanduy_flock_wait_fd 7 x 30 || exit 0; fi; _dm_s=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \\r\\n'); [ \"$_dm_s\" = 'l2_node' ] && exit 0; [ -f /tmp/doanduy_mesh_node_paused ] && [ \"$_dm_s\" != 'l3_node' ] && exit 0; [ \"$(uci -q get dhcp.lan.ignore 2>/dev/null)\" = '1' ] && exit 0; if [ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq enabled 2>/dev/null; then /etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&- || true; fi ) || true\n" ..
-			"[ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan wake >/dev/null 2>&1 || true\n" ..
-			"mkdir -p " .. RUN_DIR .. " 2>/dev/null || true\n" ..
-			"printf 'req_id=" .. req_id .. "\\nstate=rolled_back\\ntarget_ip=" .. cur_ip .. "\\n' > " .. RUN_DIR .. "/fix_subnet_result 2>/dev/null || true\n" ..
-			"sync 2>/dev/null || true\n"
-		write_file_atomic(SAFEMODE_RB_SH, sm_rb_script)
-		write_file_atomic(SAFEMODE_SESSION_MARK, "1\n")
-		exec_argv("sync", {})
 		local safemode_tail = "; sleep " .. tostring(sm_ttl) .. "; if [ -f " .. sh_sq(SAFEMODE_STATE) .. " ] && grep -Fqx \"req_id=${_rid}\" " .. sh_sq(SAFEMODE_STATE) .. " 2>/dev/null && [ -r " .. sh_sq(SAFEMODE_RB_SH) .. " ]; then /bin/sh " .. sh_sq(SAFEMODE_RB_SH) .. " >/dev/null 2>&1 || true; fi"
 		local launched = spawn_bg_argv("/bin/sh", { "-c", worker_cmd .. safemode_tail })
 		if not launched then
-			pcall(nixio_fs.unlink, SAFEMODE_STATE)
-			pcall(nixio_fs.unlink, SAFEMODE_RB_SH)
-			pcall(nixio_fs.unlink, SAFEMODE_SESSION_MARK)
-			exec_argv("sync", {})
+			clear_safemode_files()
 			local rb_nrc = uci_tx_commit_pkg("network", build_net_rb_ops(), false, net_rb_preflight)
 			local rb_mrc = uci_tx_commit_pkg("doanduy_mwan", build_mwan_rb_ops(), true, mwan_rb_preflight)
 			local rb_ok = (rb_nrc == 0 or rb_nrc == 3) and (rb_mrc == 0 or rb_mrc == 3)

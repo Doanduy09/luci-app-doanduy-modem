@@ -192,53 +192,126 @@ _dd_def_tx_commit() {
 }
 
 if uci -c /dev/null -q get >/dev/null 2>&1; then :; fi
+_dd_exist_cell_if=""
+_dd_exist_cell_proto=""
+for _cif in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(qmi\|mbim\|ncm\|modemmanager\)'$/\1/p"); do
+    _cdis=$(uci -q get "network.${_cif}.disabled" 2>/dev/null || echo 0)
+    _cauto=$(uci -q get "network.${_cif}.auto" 2>/dev/null || echo 1)
+    if [ "$_cdis" != "1" ] && [ "$_cauto" != "0" ]; then
+        _dd_exist_cell_if="$_cif"
+        _dd_exist_cell_proto=$(uci -q get "network.${_cif}.proto" 2>/dev/null || true)
+        break
+    fi
+done
+_dd_prev_dd_proto=$(uci -q get network.duydoan_5g.proto 2>/dev/null || true)
+_dd_prev_dd_dis=$(uci -q get network.duydoan_5g.disabled 2>/dev/null || echo 0)
+_dd_migrate="${DOANDUY_MIGRATE_DIALER:-0}"
+[ "$_dd_migrate" = "1" ] || _dd_migrate=$(uci -q get doanduy_mwan.main.migrate_dialer 2>/dev/null || echo 0)
+
+# Preserve active stock QMI/MBIM/NCM cellular WAN & custom APN unless upgrading active duydoan5g or explicitly migrating!
+_dd_monitor_only=0
+if [ -n "$_dd_exist_cell_if" ] && [ "$_dd_prev_dd_proto" != "duydoan5g" ] && [ "$_dd_migrate" != "1" ]; then
+    _dd_monitor_only=1
+fi
+if [ -f /etc/config/network ] && [ ! -f /etc/config/.network.pre_doanduy.bak ]; then
+    uci export network > /etc/config/.network.pre_doanduy.bak 2>/dev/null || true
+    chmod 600 /etc/config/.network.pre_doanduy.bak 2>/dev/null || true
+fi
+
+_dd_src_if="$_dd_exist_cell_if"
+[ -z "$_dd_src_if" ] && [ -n "$(uci -q get network.Modem 2>/dev/null || true)" ] && _dd_src_if="Modem"
+[ -z "$_dd_src_if" ] && [ -n "$(uci -q get network.wwan0 2>/dev/null || true)" ] && _dd_src_if="wwan0"
+_dd_inh_apn=$(uci -q get network.duydoan_5g.apn 2>/dev/null || true)
+[ -z "$_dd_inh_apn" ] && [ -n "$_dd_src_if" ] && _dd_inh_apn=$(uci -q get "network.${_dd_src_if}.apn" 2>/dev/null || true)
+[ -z "$_dd_inh_apn" ] && _dd_inh_apn="v-internet"
+_dd_inh_pdp=$(uci -q get network.duydoan_5g.pdptype 2>/dev/null || true)
+[ -z "$_dd_inh_pdp" ] && [ -n "$_dd_src_if" ] && _dd_inh_pdp=$(uci -q get "network.${_dd_src_if}.pdptype" 2>/dev/null || true)
+[ -z "$_dd_inh_pdp" ] && _dd_inh_pdp="ipv4v6"
+_dd_inh_mtu=$(uci -q get network.duydoan_5g.mtu 2>/dev/null || true)
+[ -z "$_dd_inh_mtu" ] && [ -n "$_dd_src_if" ] && _dd_inh_mtu=$(uci -q get "network.${_dd_src_if}.mtu" 2>/dev/null || true)
+[ -z "$_dd_inh_mtu" ] && _dd_inh_mtu="1460"
+_dd_inh_pin=""; _dd_inh_user=""; _dd_inh_pass=""; _dd_inh_auth=""
+if [ -n "$_dd_src_if" ]; then
+    [ -z "$(uci -q get network.duydoan_5g.pincode 2>/dev/null || true)" ] && _dd_inh_pin=$(uci -q get "network.${_dd_src_if}.pincode" 2>/dev/null || true)
+    [ -z "$(uci -q get network.duydoan_5g.username 2>/dev/null || true)" ] && _dd_inh_user=$(uci -q get "network.${_dd_src_if}.username" 2>/dev/null || true)
+    [ -z "$(uci -q get network.duydoan_5g.password 2>/dev/null || true)" ] && _dd_inh_pass=$(uci -q get "network.${_dd_src_if}.password" 2>/dev/null || true)
+    [ -z "$(uci -q get network.duydoan_5g.auth 2>/dev/null || true)" ] && _dd_inh_auth=$(uci -q get "network.${_dd_src_if}.auth" 2>/dev/null || true)
+fi
+
 if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
     _dd_net_ops=$(mktemp /tmp/dd_def_net.XXXXXX 2>/dev/null || true)
     if [ -n "$_dd_net_ops" ] && [ -f "$_dd_net_ops" ]; then
         {
-            printf 'delete wwan0\ndelete wwan0_4\ndelete wwan0_6\n'
-            if [ "$(uci -q get network.Modem.proto)" = "mbim" ] || [ "$(uci -q get network.Modem.proto)" = "qmi" ]; then
-                printf 'set Modem.auto=0\nset Modem.disabled=1\n'
+            if [ "$_dd_migrate" = "1" ] && [ -n "$_dd_exist_cell_if" ]; then
+                printf 'set %s.auto=0\nset %s.disabled=1\n' "$_dd_exist_cell_if" "$_dd_exist_cell_if"
             fi
-            prev_proto=$(uci -q get network.duydoan_5g.proto)
-            printf 'set duydoan_5g=interface\nset duydoan_5g.proto=duydoan5g\n'
-            [ "$prev_proto" = "duydoan5g" ] || printf 'delete duydoan_5g.device\n'
-            [ -z "$(uci -q get network.duydoan_5g.apn)" ] && printf 'set duydoan_5g.apn=v-internet\n'
-            [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && printf 'set duydoan_5g.pdptype=ipv4v6\n'
-            [ -z "$(uci -q get network.duydoan_5g.mtu)" ] && printf 'set duydoan_5g.mtu=1460\n'
-            [ -z "$(uci -q get network.duydoan_5g.metric)" ] && printf 'set duydoan_5g.metric=10\n'
+            if [ "$_dd_monitor_only" -eq 0 ]; then
+                printf 'set duydoan_5g=interface\nset duydoan_5g.proto=duydoan5g\n'
+                [ "$_dd_prev_dd_proto" = "duydoan5g" ] || printf 'delete duydoan_5g.device\n'
+                [ -z "$(uci -q get network.duydoan_5g.apn)" ] && printf 'set duydoan_5g.apn=%s\n' "$_dd_inh_apn"
+                [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && printf 'set duydoan_5g.pdptype=%s\n' "$_dd_inh_pdp"
+                [ -z "$(uci -q get network.duydoan_5g.mtu)" ] && printf 'set duydoan_5g.mtu=%s\n' "$_dd_inh_mtu"
+                [ -z "$(uci -q get network.duydoan_5g.metric)" ] && printf 'set duydoan_5g.metric=10\n'
+                [ -n "$_dd_inh_pin" ] && printf 'set duydoan_5g.pincode=%s\n' "$_dd_inh_pin"
+                [ -n "$_dd_inh_user" ] && printf 'set duydoan_5g.username=%s\n' "$_dd_inh_user"
+                [ -n "$_dd_inh_pass" ] && printf 'set duydoan_5g.password=%s\n' "$_dd_inh_pass"
+                [ -n "$_dd_inh_auth" ] && printf 'set duydoan_5g.auth=%s\n' "$_dd_inh_auth"
+            elif [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ]; then
+                printf 'set duydoan_5g=interface\nset duydoan_5g.proto=duydoan5g\nset duydoan_5g.auto=0\nset duydoan_5g.disabled=1\n'
+                printf 'set duydoan_5g.apn=%s\nset duydoan_5g.pdptype=%s\nset duydoan_5g.mtu=%s\nset duydoan_5g.metric=10\n' "$_dd_inh_apn" "$_dd_inh_pdp" "$_dd_inh_mtu"
+                [ -n "$_dd_inh_pin" ] && printf 'set duydoan_5g.pincode=%s\n' "$_dd_inh_pin"
+                [ -n "$_dd_inh_user" ] && printf 'set duydoan_5g.username=%s\n' "$_dd_inh_user"
+                [ -n "$_dd_inh_pass" ] && printf 'set duydoan_5g.password=%s\n' "$_dd_inh_pass"
+                [ -n "$_dd_inh_auth" ] && printf 'set duydoan_5g.auth=%s\n' "$_dd_inh_auth"
+            fi
         } > "$_dd_net_ops" 2>/dev/null || true
         net_commit_fail=0
-        _dd_def_tx_commit network "$_dd_net_ops" 0 || net_commit_fail=1
+        if [ -s "$_dd_net_ops" ]; then
+            _dd_def_tx_commit network "$_dd_net_ops" 0 || net_commit_fail=1
+        fi
         rm -f "$_dd_net_ops" 2>/dev/null || true
     else
         net_commit_fail=1
     fi
 else
-    uci -q delete network.wwan0
-    uci -q delete network.wwan0_4
-    uci -q delete network.wwan0_6
-    if [ "$(uci -q get network.Modem.proto)" = "mbim" ] || [ "$(uci -q get network.Modem.proto)" = "qmi" ]; then
-        uci -q set network.Modem.auto='0'
-        uci -q set network.Modem.disabled='1'
+    if [ "$_dd_migrate" = "1" ] && [ -n "$_dd_exist_cell_if" ]; then
+        uci -q set "network.${_dd_exist_cell_if}.auto=0"
+        uci -q set "network.${_dd_exist_cell_if}.disabled=1"
     fi
-    prev_proto=$(uci -q get network.duydoan_5g.proto)
-    uci set network.duydoan_5g=interface
-    uci set network.duydoan_5g.proto='duydoan5g'
-    [ "$prev_proto" = "duydoan5g" ] || uci -q delete network.duydoan_5g.device
     net_commit_fail=0
-    [ -z "$(uci -q get network.duydoan_5g.apn)" ] && uci set network.duydoan_5g.apn='v-internet'
-    [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && uci set network.duydoan_5g.pdptype='ipv4v6'
-    [ -z "$(uci -q get network.duydoan_5g.mtu)" ] && uci set network.duydoan_5g.mtu='1460'
-    [ -z "$(uci -q get network.duydoan_5g.metric)" ] && uci set network.duydoan_5g.metric='10'
-    uci commit network || net_commit_fail=1
+    if [ "$_dd_monitor_only" -eq 0 ]; then
+        uci set network.duydoan_5g=interface
+        uci set network.duydoan_5g.proto='duydoan5g'
+        [ "$_dd_prev_dd_proto" = "duydoan5g" ] || uci -q delete network.duydoan_5g.device
+        [ -z "$(uci -q get network.duydoan_5g.apn)" ] && uci set "network.duydoan_5g.apn=$_dd_inh_apn"
+        [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && uci set "network.duydoan_5g.pdptype=$_dd_inh_pdp"
+        [ -z "$(uci -q get network.duydoan_5g.mtu)" ] && uci set "network.duydoan_5g.mtu=$_dd_inh_mtu"
+        [ -z "$(uci -q get network.duydoan_5g.metric)" ] && uci set network.duydoan_5g.metric='10'
+        [ -n "$_dd_inh_pin" ] && uci set "network.duydoan_5g.pincode=$_dd_inh_pin"
+        [ -n "$_dd_inh_user" ] && uci set "network.duydoan_5g.username=$_dd_inh_user"
+        [ -n "$_dd_inh_pass" ] && uci set "network.duydoan_5g.password=$_dd_inh_pass"
+        [ -n "$_dd_inh_auth" ] && uci set "network.duydoan_5g.auth=$_dd_inh_auth"
+        uci commit network || net_commit_fail=1
+    elif [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ]; then
+        uci set network.duydoan_5g=interface
+        uci set network.duydoan_5g.proto='duydoan5g'
+        uci set network.duydoan_5g.auto='0'
+        uci set network.duydoan_5g.disabled='1'
+        uci set "network.duydoan_5g.apn=$_dd_inh_apn"
+        uci set "network.duydoan_5g.pdptype=$_dd_inh_pdp"
+        uci set "network.duydoan_5g.mtu=$_dd_inh_mtu"
+        uci set network.duydoan_5g.metric='10'
+        uci commit network || net_commit_fail=1
+    fi
 fi
 
-# Tranh ModemManager tranh chap cac cong cua trinh quay so DoanDuy.
-/etc/init.d/modemmanager stop 2>/dev/null
-/etc/init.d/modemmanager disable 2>/dev/null
+# Chi dung ModemManager khi duydoan5g thuc su duoc kich hoat (khong pha QMI/MBIM/ModemManager dang chay o che do giam sat).
+if [ "$_dd_monitor_only" -eq 0 ] && [ "$(uci -q get network.duydoan_5g.disabled 2>/dev/null || echo 0)" != "1" ]; then
+    /etc/init.d/modemmanager stop 2>/dev/null
+    /etc/init.d/modemmanager disable 2>/dev/null
+fi
 
-# Gan duydoan_5g vao Firewall Zone WAN dong (tuong thich moi bo cuc router OpenWrt)
+# Gan duydoan_5g vao Firewall Zone WAN dong (giu nguyen interface WAN cu neu dang chay che do giam sat)
 if [ -f /etc/config/firewall ]; then
     wan_zone=""
     for zi in 0 1 2 3 4 5 6 7 8 9; do
@@ -249,7 +322,12 @@ if [ -f /etc/config/firewall ]; then
             _dd_fw_ops=$(mktemp /tmp/dd_def_fw.XXXXXX 2>/dev/null || true)
             if [ -n "$_dd_fw_ops" ] && [ -f "$_dd_fw_ops" ]; then
                 {
-                    for old_if in wwan0 wwan0_4 wwan0_6 duydoan_5g duydoan_5g_6; do
+                    if [ "$_dd_migrate" = "1" ]; then
+                        for old_if in wwan0 wwan0_4 wwan0_6; do
+                            printf 'del_list %s.network=%s\n' "$wan_zone" "$old_if"
+                        done
+                    fi
+                    for old_if in duydoan_5g duydoan_5g_6; do
                         printf 'del_list %s.network=%s\n' "$wan_zone" "$old_if"
                     done
                     printf 'add_list %s.network=duydoan_5g\n' "$wan_zone"
@@ -262,7 +340,12 @@ if [ -f /etc/config/firewall ]; then
                 net_commit_fail=1
             fi
         else
-            for old_if in wwan0 wwan0_4 wwan0_6 duydoan_5g duydoan_5g_6; do
+            if [ "$_dd_migrate" = "1" ]; then
+                for old_if in wwan0 wwan0_4 wwan0_6; do
+                    uci del_list "firewall.${wan_zone}.network=$old_if" 2>/dev/null
+                done
+            fi
+            for old_if in duydoan_5g duydoan_5g_6; do
                 uci del_list "firewall.${wan_zone}.network=$old_if" 2>/dev/null
             done
             uci add_list "firewall.${wan_zone}.network=duydoan_5g"

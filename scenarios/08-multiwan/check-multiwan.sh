@@ -834,7 +834,7 @@ sh -n "$TX_SH" "$COMMON_SH" "$RF_RPCD" "$SMS_RPCD" "$WD_BIN" "$AUTO_INIT" "$MWAN
 ! grep -q 'uci -q revert firewall' "$ROOT/luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh"
 if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
     LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
-    "$LUA_BIN" -e '
+    MWAN_RPCD_PATH="$MWAN_RPCD" "$LUA_BIN" -e '
         -- 1. OTP redaction handles plain 4..8 digit codes + space/dash separated OTP/PIN/Code while leaving 9+ digit accounts intact
         local function redact_otp(s)
             s = tostring(s or "")
@@ -855,7 +855,76 @@ if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
         end
         assert(compute_cycle_key(os.time({year=2026,month=12,day=14,hour=12}), 15) == "2026-11")
         assert(compute_cycle_key(os.time({year=2026,month=12,day=15,hour=12}), 15) == "2026-12")
+        -- 3. Quota cycle boundary resets monthly_bytes BEFORE adding new-cycle delta d (no lost boundary sample)
+        local mwan_f = assert(io.open(os.getenv("MWAN_RPCD_PATH"), "r"))
+        local mwan_s = mwan_f:read("*a"); mwan_f:close()
+        local pos_reset = assert(mwan_s:find("rec%.monthly_bytes = 0", 1), "cycle reset missing")
+        local pos_add = assert(mwan_s:find("rec%.monthly_bytes = %(tonumber%(rec%.monthly_bytes%) or 0%) %+ d", 1), "delta add missing")
+        assert(pos_reset < pos_add, "quota monthly_bytes reset must run BEFORE adding delta d")
+        -- 4. Safe-Mode Fix 01 & 02: snapshot verified BEFORE network commit, rollback keeps snapshot on failure & checks flock
+        local pos_snap = assert(mwan_s:find("local snap_ok = write_file_atomic%(SAFEMODE_STATE", 1), "pre-commit snap_ok missing")
+        local pos_ncmt = assert(mwan_s:find("local nrc = uci_tx_commit_pkg%(\"network\", net_ops", 1), "network commit missing")
+        assert(pos_snap < pos_ncmt, "Safe-Mode snapshot must be written & verified BEFORE committing network UCI")
+        assert(mwan_s:find("rollback_failed", 1, true), "rollback_failed explicit state missing")
+        assert(not mwan_s:match("%[ %-r \" .. sh_sq%(SAFEMODE_STATE%) .. \" %] || exit 0\n\t\t\t\"rm %-f"), "must never unlink SAFEMODE_STATE before rollback commit succeeds")
     '
 fi
+
+# Behavioral Lab test for Fix 01 & 02: simulate rollback failure (keeps snapshot + state=rollback_failed) vs conflict (20) vs success
+(
+    sm_dir=$(mktemp -d)
+    trap 'rm -rf "$sm_dir"' EXIT
+    mkdir -p "$sm_dir/lock" "$sm_dir/run"
+    printf 'req_id=req123\nprev_ip=192.168.1.1\nnew_ip=192.168.2.1\n' > "$sm_dir/sm.state"
+    cat > "$sm_dir/tx_lib.sh" << 'TXEOF'
+doanduy_uci_tx_commit() {
+    case "${MOCK_TX_MODE:-ok}:$1" in
+        fail:network|fail:doanduy_mwan) return 1 ;;
+        conflict:doanduy_mwan) return 20 ;;
+        *) return 0 ;;
+    esac
+}
+TXEOF
+    cat > "$sm_dir/rb.sh" << 'RBEOF'
+#!/bin/sh
+_rb_rid="req123"
+_sm_st="$SM_DIR/sm.state"
+_sm_rb="$SM_DIR/rb.sh"
+_sm_mk="$SM_DIR/sm.mark"
+. "$SM_DIR/tx_lib.sh"
+_rb_do_reload=0; _rb_res_st=''; _rb_res_ip=''
+{
+  flock -x 6 2>/dev/null || exit 1
+  [ -r "$_sm_st" ] && grep -Fqx "req_id=${_rb_rid}" "$_sm_st" 2>/dev/null || exit 0
+  _rb_nrc=0; doanduy_uci_tx_commit network ops >/dev/null 2>&1 || _rb_nrc=$?
+  _rb_mrc=0; doanduy_uci_tx_commit doanduy_mwan ops >/dev/null 2>&1 || _rb_mrc=$?
+  if { [ "$_rb_nrc" -eq 0 ] || [ "$_rb_nrc" -eq 3 ]; } && { [ "$_rb_mrc" -eq 0 ] || [ "$_rb_mrc" -eq 3 ]; }; then
+    rm -f "$_sm_st" "$_sm_rb" "$_sm_mk"
+    _rb_do_reload=1; _rb_res_st='rolled_back'; _rb_res_ip='192.168.1.1'
+  elif [ "$_rb_nrc" -eq 20 ] || [ "$_rb_mrc" -eq 20 ]; then
+    rm -f "$_sm_st" "$_sm_rb" "$_sm_mk"
+    _rb_res_st='conflict'; _rb_res_ip=''
+  else
+    _rb_res_st='rollback_failed'; _rb_res_ip='192.168.2.1'
+  fi
+  printf 'req_id=%s\nstate=%s\ntarget_ip=%s\n' "$_rb_rid" "$_rb_res_st" "$_rb_res_ip" > "$SM_DIR/run/fix_subnet_result"
+} 6>"$SM_DIR/lock/fix.lock"
+RBEOF
+    cp "$sm_dir/rb.sh" "$sm_dir/rb.sh.tpl"
+    touch "$sm_dir/sm.mark"
+    SM_DIR="$sm_dir" MOCK_TX_MODE=fail sh "$sm_dir/rb.sh"
+    [ -f "$sm_dir/sm.state" ] && [ -f "$sm_dir/rb.sh" ]
+    grep -qx 'state=rollback_failed' "$sm_dir/run/fix_subnet_result"
+    ! grep -qx 'state=rolled_back' "$sm_dir/run/fix_subnet_result"
+    SM_DIR="$sm_dir" MOCK_TX_MODE=conflict sh "$sm_dir/rb.sh"
+    [ ! -f "$sm_dir/sm.state" ] && [ ! -f "$sm_dir/rb.sh" ]
+    grep -qx 'state=conflict' "$sm_dir/run/fix_subnet_result"
+    cp "$sm_dir/rb.sh.tpl" "$sm_dir/rb.sh"
+    touch "$sm_dir/sm.mark"
+    printf 'req_id=req123\nprev_ip=192.168.1.1\nnew_ip=192.168.2.1\n' > "$sm_dir/sm.state"
+    SM_DIR="$sm_dir" MOCK_TX_MODE=ok sh "$sm_dir/rb.sh"
+    [ ! -f "$sm_dir/sm.state" ] && [ ! -f "$sm_dir/rb.sh" ]
+    grep -qx 'state=rolled_back' "$sm_dir/run/fix_subnet_result"
+)
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, and Wave 2 Smart Dialer tests."

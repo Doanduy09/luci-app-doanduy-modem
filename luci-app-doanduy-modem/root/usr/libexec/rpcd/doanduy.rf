@@ -1447,6 +1447,15 @@ case "$1" in
 				cmd=$(echo "$input" | jsonfilter -e '$.cmd' 2>/dev/null | tr -d '\r\n;')
 				req_port=$(echo "$input" | jsonfilter -e '$.port' 2>/dev/null | tr -cd 'a-zA-Z0-9/_-')
 				[ -n "$cmd" ] || cmd="ATI"
+				case "$cmd" in
+					[Aa][Tt]*) ;;
+					*) echo '{"success":false,"message":"Lệnh AT phải bắt đầu bằng AT!"}'; exit 0 ;;
+				esac
+				_at_norm=$(printf '%s' "$cmd" | tr -d ' \t\r\n' | tr 'a-z' 'A-Z')
+				if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|1,1)([^0-9]|$)|\+EGMR=1,|\+QPRTPARA|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
+					echo '{"success":false,"blocked":true,"message":"Lệnh AT bị chặn trong Terminal (AT+CFUN=0/4/1,1, ghi IMEI +EGMR=1, khóa/đổi PIN +CLCK/+CPWD, hoặc reset gốc) — vui lòng dùng mục chức năng chuyên biệt!"}'
+					exit 0
+				fi
 				if [ -n "$req_port" ]; then
 					if ! is_allowed_at_port "$req_port"; then
 						echo '{"success":false,"message":"Cổng AT không nằm trong danh sách cho phép!"}'

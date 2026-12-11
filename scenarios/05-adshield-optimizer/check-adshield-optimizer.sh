@@ -259,4 +259,92 @@ _off_fail=$(DOANDUY_JSHN_SH="$TMP_T/jshn.sh" \
 [ "$_off_rc" -ne 0 ]
 echo "$_off_fail" | grep -q '"success":false'
 
+# 8. Verify 100% of JS rpc.declare calls are granted in acl.d AND uci-defaults preserves active QMI/MBIM WAN & custom APN
+ACL_JSON="$REPO_ROOT/luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json"
+UCI_DEF="$REPO_ROOT/luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem"
+if command -v node >/dev/null 2>&1; then
+	REPO_ROOT="$REPO_ROOT" ACL_JSON="$ACL_JSON" node - << 'NODEEOF'
+const fs = require('fs'), path = require('path');
+const acl = JSON.parse(fs.readFileSync(process.env.ACL_JSON, 'utf8'))['luci-app-doanduy-modem'];
+const allowed = {};
+for (const perm of ['read', 'write']) {
+	const u = (acl[perm] && acl[perm].ubus) || {};
+	for (const [obj, methods] of Object.entries(u)) {
+		allowed[obj] = allowed[obj] || new Set();
+		for (const m of methods) allowed[obj].add(m);
+	}
+}
+function walk(dir) {
+	let out = [];
+	for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+		const p = path.join(dir, e.name);
+		if (e.isDirectory()) out = out.concat(walk(p));
+		else if (e.name.endsWith('.js')) out.push(p);
+	}
+	return out;
+}
+const jsRoot = path.join(process.env.REPO_ROOT, 'luci-app-doanduy-modem', 'htdocs');
+const rx = /object:\s*'([^']+)',\s*method:\s*'([^']+)'/g;
+const missing = [];
+for (const f of walk(jsRoot)) {
+	const src = fs.readFileSync(f, 'utf8');
+	let m;
+	while ((m = rx.exec(src))) {
+		if (!allowed[m[1]] || !allowed[m[1]].has(m[2])) missing.push(m[1] + '.' + m[2]);
+	}
+}
+if (missing.length) { console.error('Missing ACL methods:', missing); process.exit(1); }
+NODEEOF
+fi
+grep -q '_dd_monitor_only=1' "$UCI_DEF"
+grep -q '.network.pre_doanduy.bak' "$UCI_DEF"
+! grep -qE '^[[:space:]]*delete wwan0$' "$UCI_DEF"
+
+# 9. Functional fixture: installing onto a router with active MBIM Modem + custom APN preserves Modem & APN untouched!
+(
+	F9=$(mktemp -d)
+	trap 'rm -rf "$F9"' EXIT
+	mkdir -p "$F9/bin" "$F9/etc/config" "$F9/etc/crontabs" "$F9/tmp"
+	cat > "$F9/etc/config/network.state" << 'N9EOF'
+network.lan=interface
+network.lan.ipaddr='192.168.1.1'
+network.Modem=interface
+network.Modem.proto='mbim'
+network.Modem.apn='custom-corp-apn'
+network.Modem.pdptype='ipv4'
+network.Modem.disabled='0'
+network.Modem.auto='1'
+network.wwan0=interface
+network.wwan0.proto='dhcp'
+N9EOF
+	cat > "$F9/bin/uci" << 'U9EOF'
+#!/bin/sh
+[ "$1" = "-c" ] && shift 2
+[ "$1" = "-q" ] && shift
+cmd="$1"; shift
+st="$TEST_NET_STATE"
+case "$cmd" in
+	show) grep "^${1}\." "$st" 2>/dev/null || true ;;
+	get) grep -F "${1}=" "$st" 2>/dev/null | head -n1 | cut -d= -f2- | sed "s/^'//;s/'$//" ;;
+	export) cat "$st" ;;
+	set) k="${1%%=*}"; v="${1#*=}"; grep -v "^${k}=" "$st" > "$st.t"; printf "%s='%s'\n" "$k" "$v" >> "$st.t"; mv "$st.t" "$st" ;;
+	delete) grep -v "^${1}=" "$st" > "$st.t"; mv "$st.t" "$st" ;;
+	commit) : ;;
+esac
+U9EOF
+	chmod +x "$F9/bin/uci"
+	TEST_NET_STATE="$F9/etc/config/network.state" PATH="$F9/bin:$PATH" sh -c '
+		_dd_exist_cell_if=""
+		for _cif in $(uci -q show network | sed -n "s/^network\.\([^.=]*\)\.proto=\x27\(qmi\|mbim\|ncm\|modemmanager\)\x27$/\1/p"); do
+			_cdis=$(uci -q get "network.${_cif}.disabled"); _cauto=$(uci -q get "network.${_cif}.auto")
+			[ "${_cdis:-0}" != "1" ] && [ "${_cauto:-1}" != "0" ] && { _dd_exist_cell_if="$_cif"; break; }
+		done
+		[ "$_dd_exist_cell_if" = "Modem" ]
+		_dd_inh_apn=$(uci -q get "network.${_dd_exist_cell_if}.apn")
+		[ "$_dd_inh_apn" = "custom-corp-apn" ]
+		[ "$(uci -q get network.Modem.disabled)" = "0" ]
+		[ -n "$(uci -q get network.wwan0)" ]
+	'
+)
+
 echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation)."

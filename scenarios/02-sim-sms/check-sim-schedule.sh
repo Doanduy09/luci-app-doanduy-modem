@@ -455,4 +455,93 @@ fi
 grep -q 'sim_detected' "$SMS_RPCD"
 grep -q '898402\*) carrier_name="VinaPhone"' "$SMS_RPCD"
 
-echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, and structured SMS delete guard tests."
+# S02-6: Verify unlockSimPinPuk NEVER uses global wildcard PIN deletion & sendAT blocks destructive AT commands
+rc=0
+grep -qE 'rm -f[[:space:]]+/var/run/duydoan5g_pin_\*' "$SMS_RPCD" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q '"code":"iface_unmapped"' "$SMS_RPCD"
+grep -q '"\+CFUN=(0\|4\|5\|6\|7\|1,1)' "$SMS_RPCD" || grep -q '+CFUN=(0|4|5|6|7|1,1)' "$SMS_RPCD"
+
+# S02-7: Behavioral 2-modem runtime mock — unlockSimPinPuk clears ONLY mapped modem PIN halt files, preserves SIM B halt, fails closed when unmapped, and blocks destructive sendAT at runtime
+mkdir -p "$FIXTURE/pin_run" "$FIXTURE/pin_tmp" "$FIXTURE/pin_cfg" "$FIXTURE/pin_etc" "$FIXTURE/pin_bin" "$FIXTURE/pin_rbin"
+printf '%s\n' "$FIXTURE/pin_tmp/ttyUSB0" > "$FIXTURE/pin_etc/custom_at_port"
+: > "$FIXTURE/pin_tmp/ttyUSB0"
+: > "$FIXTURE/pin_tmp/ttyUSB9"
+cat > "$FIXTURE/pin_rbin/mock_lua_sender" << 'EOF'
+#!/bin/sh
+cmd=""
+for a in "$@"; do cmd="$a"; done
+case "$cmd" in
+    "AT+CPIN?") printf '+CPIN: SIM PIN\r\nOK\r\n' ;;
+    AT+CPIN=*) printf 'OK\r\n' ;;
+    AT+QPINC?|AT+CPINR) printf '+QPINC: "SC",2,10\r\nOK\r\n' ;;
+    *) printf 'OK\r\n' ;;
+esac
+EOF
+chmod +x "$FIXTURE/pin_rbin/mock_lua_sender"
+cat > "$FIXTURE/pin_bin/uci" << EOF
+#!/bin/sh
+[ "\$1" = "-c" ] && shift 2
+[ "\$1" = "-q" ] && shift
+case "\$1:\${2:-}" in
+    show:network)
+        echo "network.duydoan_5g=interface"
+        echo "network.duydoan_5g.proto='duydoan5g'"
+        echo "network.duydoan_5g.device='$FIXTURE/pin_tmp/ttyUSB0'"
+        echo "network.wwan_b=interface"
+        echo "network.wwan_b.proto='duydoan5g'"
+        echo "network.wwan_b.device='$FIXTURE/pin_tmp/ttyUSB9'"
+        ;;
+    get:network.duydoan_5g.device) echo "$FIXTURE/pin_tmp/ttyUSB0" ;;
+    get:network.wwan_b.device) echo "$FIXTURE/pin_tmp/ttyUSB9" ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$FIXTURE/pin_bin/uci"
+cp "$FIXTURE/sim_bin/jsonfilter" "$FIXTURE/pin_bin/jsonfilter"
+sed -e "s|/tmp/|$FIXTURE/pin_tmp/|g" \
+    -e "s|/var/run/|$FIXTURE/pin_run/|g" \
+    -e "s|/etc/config/|$FIXTURE/pin_cfg/|g" \
+    -e "s|/etc/custom_at_port|$FIXTURE/pin_etc/custom_at_port|g" \
+    -e "s|/usr/bin/read_pcie_sms.lua|$FIXTURE/pin_rbin/mock_lua_sender|g" \
+    -e 's|\[ -x /usr/bin/doanduy-modem-port \]|false|g' \
+    -e 's|\[ -c "\$custom_p" \]|[ -e "$custom_p" ]|g' \
+    -e 's|\[ ! -c "\$custom_p" \]|[ ! -e "$custom_p" ]|g' \
+    -e 's|\[ -c "\$_sl_port" \]|[ -e "$_sl_port" ]|g' \
+    -e 's|\[ -c "\$_ul_port" \]|[ -e "$_ul_port" ]|g' \
+    -e 's|\[ -c "\$auth_p" \]|[ -e "$auth_p" ]|g' \
+    -e 's|\[ ! -c "\$port" \]|[ ! -e "$port" ]|g' \
+    -e "s|/sys/class/|$FIXTURE/r_sys/class/|g" "$SMS_RPCD" > "$FIXTURE/sms_pin_test.sh"
+
+# Seed PIN halts for both SIM A (duydoan_5g) and SIM B (wwan_b)
+printf '1\n' > "$FIXTURE/pin_run/duydoan5g_pin_duydoan_5g"
+printf 'h1\n' > "$FIXTURE/pin_tmp/duydoan5g_pin_halt_duydoan_5g"
+printf 'h1\n' > "$FIXTURE/pin_cfg/.duydoan5g_pin_halt_duydoan_5g"
+printf '1\n' > "$FIXTURE/pin_run/duydoan5g_pin_wwan_b"
+printf 'h2\n' > "$FIXTURE/pin_tmp/duydoan5g_pin_halt_wwan_b"
+printf 'h2\n' > "$FIXTURE/pin_cfg/.duydoan5g_pin_halt_wwan_b"
+
+# 1) Wrong requested iface must fail closed with iface_unmapped and keep BOTH halts
+ul_mismatch=$(printf '{"pin":"1234","iface":"wwan_b"}\n' | PATH="$FIXTURE/pin_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/pin_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_pin_test.sh" call unlockSimPinPuk)
+printf '%s' "$ul_mismatch" | grep -q '"code":"iface_unmapped"'
+[ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_duydoan_5g" ]
+[ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_wwan_b" ]
+
+# 2) Valid unlock on duydoan_5g clears ONLY duydoan_5g halts; wwan_b halts MUST stay intact!
+ul_ok=$(printf '{"pin":"1234"}\n' | PATH="$FIXTURE/pin_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/pin_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_pin_test.sh" call unlockSimPinPuk)
+printf '%s' "$ul_ok" | grep -q '"success":true'
+printf '%s' "$ul_ok" | grep -q '"iface":"duydoan_5g"'
+[ ! -e "$FIXTURE/pin_run/duydoan5g_pin_duydoan_5g" ]
+[ ! -e "$FIXTURE/pin_tmp/duydoan5g_pin_halt_duydoan_5g" ]
+[ ! -e "$FIXTURE/pin_cfg/.duydoan5g_pin_halt_duydoan_5g" ]
+[ -f "$FIXTURE/pin_run/duydoan5g_pin_wwan_b" ]
+[ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_wwan_b" ]
+[ -f "$FIXTURE/pin_cfg/.duydoan5g_pin_halt_wwan_b" ]
+
+# 3) sendAT runtime denylist blocks AT+CFUN=0 / AT+EGMR=1,7 / AT&F
+for bad_at in 'AT+CFUN=0' 'at + cfun = 1,1' 'AT+EGMR=1,7,\"123\"' 'AT&F'; do
+    at_blk=$(printf '{"cmd":"%s"}\n' "$bad_at" | PATH="$FIXTURE/pin_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/pin_cfg" WWAN_LOCK_DIR="$FIXTURE/r_lock" sh "$FIXTURE/sms_pin_test.sh" call sendAT)
+    printf '%s' "$at_blk" | grep -q '"blocked":true'
+done
+
+echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, 2-modem PIN halt isolation, and structured SMS delete guard tests."

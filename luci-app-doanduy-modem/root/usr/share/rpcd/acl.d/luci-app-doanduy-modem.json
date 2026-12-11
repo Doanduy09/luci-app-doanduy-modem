@@ -3,7 +3,7 @@
 		"description": "Grant access to DOANDUY 5G Modem suite RPCD methods",
 		"read": {
 			"ubus": {
-			"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours" ],
+			"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours", "getSimLockState" ],
 			"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 			"doanduy.sim": [ "getState" ],
 			"doanduy.rf": [ "getStatus" ],
@@ -12,7 +12,7 @@
 			"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 			"doanduy.opt": [ "status" ],
 			"doanduy.mesh": [ "status", "getDetails" ],
-			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus" ],
+			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
 			"doanduy.smarthome": [ "status" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
@@ -21,7 +21,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "sendAT", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface" ],
+				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "sendAT", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface", "setSmsTgMirror", "getSimLockState", "unlockSimPinPuk", "rotateModemIP" ],
 				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 				"doanduy.sim": [ "getState", "detectIccid", "saveTime", "savePackage", "setAutoRoll", "rollNextTime", "testSendNow" ],
 				"doanduy.rf": [ "getStatus", "changeIMEI", "restoreIMEI", "setTTL", "sendAT" ],
@@ -30,8 +30,8 @@
 				"doanduy.vault": [ "get", "save", "scanCameras", "scanNas", "testNas", "testTelegram" ],
 				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
 				"doanduy.mesh": [ "status", "getDetails", "setMode", "setConfig", "setWifi" ],
-				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction" ],
-				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
+				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction" ],
+				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton", "saveScene", "removeScene", "runScene" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
 			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access" ]

@@ -72,58 +72,6 @@ jobs:
       - name: Checkout Source Code
         uses: actions/checkout@v5
 
-      - name: Pre-Build GitHub Clean (Purge Old Releases, Tags, Runs & Artifacts)
-        if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          CUR_RUN_ID: ${{ github.run_id }}
-        run: |
-          PKG_VER=$(sed -n 's/^PKG_VERSION:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
-          PKG_REL=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
-          EXPECTED_TAG="v${PKG_VER}-r${PKG_REL:-1}"
-          python3 - "$EXPECTED_TAG" << 'PYEOF'
-          import json, os, subprocess, sys
-
-          repo = os.environ.get("REPO", "")
-          cur_id = int(os.environ.get("CUR_RUN_ID", "0"))
-          cur_tag = sys.argv[1] if len(sys.argv) > 1 else ""
-          if not repo:
-              raise SystemExit(0)
-
-          def ghj(args):
-              out = subprocess.check_output(["gh", *args], text=True)
-              return json.loads(out) if out.strip() else []
-
-          # 1. Purge all old releases + tags before building the new release
-          for rel in ghj(["release", "list", "--repo", repo, "--limit", "100", "--json", "tagName"]):
-              tag = str(rel.get("tagName") or "")
-              if tag and tag != cur_tag:
-                  subprocess.run(["gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag"], capture_output=True, text=True)
-
-          # 2. Purge all completed old workflow runs & non-active artifacts
-          runs = ghj(["run", "list", "--repo", repo, "--limit", "100", "--json", "databaseId,status"])
-          active_ids = {int(r["databaseId"]) for r in runs if r.get("status") != "completed"}
-          if cur_id > 0:
-              active_ids.add(cur_id)
-
-          art_raw = subprocess.check_output(["gh", "api", f"repos/{repo}/actions/artifacts?per_page=100", "--paginate"], text=True).strip()
-          dec, idx = json.JSONDecoder(), 0
-          while idx < len(art_raw):
-              obj, idx = dec.raw_decode(art_raw, idx)
-              for a in obj.get("artifacts", []):
-                  wr = int((a.get("workflow_run") or {}).get("id") or 0)
-                  if wr > 0 and wr not in active_ids:
-                      subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/actions/artifacts/{a['id']}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-              while idx < len(art_raw) and art_raw[idx].isspace():
-                  idx += 1
-
-          for r in runs:
-              rid = int(r["databaseId"])
-              if rid != cur_id and r.get("status") == "completed":
-                  subprocess.run(["gh", "run", "delete", str(rid), "--repo", repo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-          PYEOF
-
       - name: 3-Axis Pre-Flight Static & Syntax Audit
         run: |
           set -euo pipefail
@@ -494,19 +442,34 @@ jobs:
           fi
           gh release create "$TAG_NAME" "$IPK_FILE" "$APK_FILE" sha256sums.txt \
             --target "$SOURCE_SHA" --title "LuCI App DoanDuy Modem $TAG_NAME (Dual .ipk + .apk)" --notes "$NOTES"
+          # Verify published release actually holds IPK, APK, and sha256sums.txt before any retention cleanup
+          ASSETS=$(gh release view "$TAG_NAME" --json assets --jq '[.assets[].name] | join(" ")')
+          echo "Published release assets for $TAG_NAME: $ASSETS"
+          for req_a in "$(basename "$IPK_FILE")" "$(basename "$APK_FILE")" "sha256sums.txt"; do
+            case " $ASSETS " in
+              *" $req_a "*) ;;
+              *) echo "::error::Missing published asset $req_a on $TAG_NAME"; exit 1 ;;
+            esac
+          done
 
-      - name: Purge Obsolete Workflow Runs & Artifacts (Giữ 1 bản build mới nhất)
-        if: github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)
+      - name: Post-Publish Retention Cleanup (Giữ >= 3 release ổn định & dọn run cũ)
+        if: (github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)) && needs.feed-check.result == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           CUR_RUN_ID: ${{ github.run_id }}
+          KEEP_RELEASES: "3"
         run: |
-          python3 - << 'PYEOF'
-          import json, os, subprocess
+          PKG_VER=$(sed -n 's/^PKG_VERSION:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
+          PKG_REL=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
+          CUR_TAG="v${PKG_VER}-r${PKG_REL:-1}"
+          python3 - "$CUR_TAG" << 'PYEOF'
+          import json, os, subprocess, sys
 
           repo = os.environ.get("REPO", "")
           cur_id = int(os.environ.get("CUR_RUN_ID", "0"))
+          keep_n = max(3, int(os.environ.get("KEEP_RELEASES", "3")))
+          cur_tag = sys.argv[1] if len(sys.argv) > 1 else ""
           if not repo:
               raise SystemExit(0)
 
@@ -514,6 +477,19 @@ jobs:
               out = subprocess.check_output(["gh", *args], text=True)
               return json.loads(out) if out.strip() else []
 
+          # 1. Keep at least the newest 3 releases + tags (plus current tag); prune only older excess releases
+          rels = ghj(["release", "list", "--repo", repo, "--limit", "100", "--json", "tagName,createdAt,isDraft"])
+          published = [r for r in rels if not r.get("isDraft")]
+          published.sort(key=lambda r: str(r.get("createdAt") or ""), reverse=True)
+          keep_tags = {str(r.get("tagName") or "") for r in published[:keep_n]}
+          if cur_tag:
+              keep_tags.add(cur_tag)
+          for r in rels:
+              tag = str(r.get("tagName") or "")
+              if tag and tag not in keep_tags:
+                  subprocess.run(["gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag"], capture_output=True, text=True)
+
+          # 2. Purge completed older workflow runs & non-active artifacts
           runs = ghj(["run", "list", "--repo", repo, "--limit", "100", "--json", "databaseId,status"])
           active_ids = {int(r["databaseId"]) for r in runs if r.get("status") != "completed"}
           if cur_id > 0:

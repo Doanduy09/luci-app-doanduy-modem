@@ -444,4 +444,16 @@ if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     [ -f "$fixture/rf_tmp/sierra_wrote" ]
 fi
 
+# S03-3: sendAT terminal must block destructive AT commands (CFUN=0/4/1,1, EGMR=1, AT&F) while allowing safe queries
+MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=at_ok
+r_blk_cfun=$(rf_run_call sendAT '{"cmd":"AT +CFUN = 4"}')
+printf '%s' "$r_blk_cfun" | grep -q '"success":false'
+printf '%s' "$r_blk_cfun" | grep -q '"blocked":true'
+r_blk_egmr=$(rf_run_call sendAT '{"cmd":"AT+EGMR=1,7,\"356938035643809\""}')
+printf '%s' "$r_blk_egmr" | grep -q '"blocked":true'
+r_blk_atf=$(rf_run_call sendAT '{"cmd":"AT&F"}')
+printf '%s' "$r_blk_atf" | grep -q '"blocked":true'
+r_ok_ati=$(rf_run_call sendAT '{"cmd":"ATI"}')
+printf '%s' "$r_ok_ati" | grep -q '"success":true'
+
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, and sendAT transport_rc/terminal tests.'
