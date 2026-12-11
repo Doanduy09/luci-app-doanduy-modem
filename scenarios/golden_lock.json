@@ -434,8 +434,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T00:22:35.187Z",
-      "verified_on": "AX6600-192.168.1.1-12of12-v2.9.0-r134",
+      "verified_at": "2026-12-11T14:32:12.357Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -449,7 +449,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "f7c8bf8d1e1482c0432a7e3c2bf2c6c98f16b6a323c046fff06bd9136bd584c5",
+          "sha256": "8f5e44a63006d3c504936356a20514f430817045d32b8bd5aeb756151cb63903",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -465,7 +465,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "bc78728557057816fa8e0a6ef5bdfd2d164813748910ce53c6ebf896c4f44c7d",
+          "sha256": "019da8965e27fbc2c53ba1d689f2ec81ac23baf6bc040d019540e4d542247671",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T10:17:12.237Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r140",
+      "verified_at": "2026-12-11T14:32:12.510Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -489,7 +489,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js": {
-          "sha256": "278d72635019f356756ef367869018878383fb43e70af01298d31931e2c54a2b",
+          "sha256": "12da18cf3accaf26aa9586106a1a6827fa903a62f593a1feef7035175f9f447f",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/config/doanduy_mwan": {
@@ -497,7 +497,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan": {
-          "sha256": "0d90560841d19779cdadd3d72f6be88c823fd090246032acad7a5db86b688999",
+          "sha256": "24c43af34a0ac887b119db054ea7586d08f467f84508325560081908dbb8fc69",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_mwan": {
@@ -505,7 +505,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "f7c8bf8d1e1482c0432a7e3c2bf2c6c98f16b6a323c046fff06bd9136bd584c5",
+          "sha256": "8f5e44a63006d3c504936356a20514f430817045d32b8bd5aeb756151cb63903",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "cdb6478cf2635c72975a6c84148d5bf81de5fd146f9b52c05a057925959cb689",
+          "sha256": "8b7aafcefccfe14a0e7d341da1093eb0a55ef07da7d465a836a8a575f6a37b6d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -529,7 +529,7 @@
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "2fde28cc20547b846ba20ba1ec64a6ec18bb709cb7d1e1d9184779b586b5901e",
+          "sha256": "8b64b77cb27a9a10a0b95a1c9eae2cbe0b583dce22a644c4d1d8a7da7230b9d7",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T10:17:12.357Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r140",
+      "verified_at": "2026-12-11T14:32:12.654Z",
+      "verified_on": "manual-verified",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "e358024abf9e6a3810d0d02741e20a4bbd27f43e5a0350ca7166379b528cf985",
+          "sha256": "f8283741dba468db5fab646fd5a3e097d0e09f1207ff261c950ba3dedc620fca",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

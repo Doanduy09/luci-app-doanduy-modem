@@ -877,7 +877,26 @@ if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
     '
     grep -q 'nss_ecm' "$MWAN_JS"
     grep -q 'offload_reason' "$MWAN_JS"
+    grep -q 'pollSeq' "$MWAN_JS"
+    grep -q 'lowPingPending' "$MWAN_JS"
+    grep -q 'data-prio-status' "$MWAN_JS"
 fi
+
+# Verify manual low-ping selection supports mesh_uplink alongside wan (Node + Mesh + WAN bonding)
+(
+    echo "1|wan|eth0|0x01000000|0|1|884.9" > "$tmp_bal"
+    echo "2|mesh_uplink|phy1-sta0|0x02000000|0|1|51.9" >> "$tmp_bal"
+    BAL_COUNT=2; BAL_DIRECT_COUNT=0; MODE="balance"; WEIGHT_MODE="auto"
+    GAME_WAN="mesh_uplink"; BANK_WAN="mesh_uplink"
+    rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/wan_2.tunnel_only" "$RUN_DIR/wan_1.quota_exceeded" "$RUN_DIR/wan_2.quota_exceeded" "$RUN_DIR/pw_bind_dev"
+    echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "884.9" > "$RUN_DIR/wan_1.rtt"; echo "51.9" > "$RUN_DIR/wan_2.rtt"
+    compute_active_picks
+    [ "$BEST_GAME_IDX" = "2" ]
+    [ "$BEST_BANK_IDX" = "2" ]
+    grep -q '/etc/init.d/doanduy_mwan start' "$MWAN_BIN"
+    grep -q 'doanduy_mwan wake .* doanduy_mwan auto_check' "$MWAN_HP"
+)
 
 # Behavioral Lab test for Fix 01 & 02: simulate rollback failure (keeps snapshot + state=rollback_failed) vs conflict (20) vs success
 (

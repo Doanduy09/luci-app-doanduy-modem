@@ -8178,9 +8178,29 @@ reconcile_once() {
 	cur_role=$(get_active_role)
 	now_s=$(mono_now)
 
-	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (trừ khi user khóa cứng CFG_MODE=node)
-	if [ "$CFG_MODE" != "node" ] && check_direct_internet; then
+	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (trừ khi đang làm Node ghép Mesh + WAN hoặc user khóa CFG_MODE=node)
+	if [ "$CFG_MODE" != "node" ] && { [ "$cur_role" != "node" ] || [ "$CFG_MODE" = "controller" ] || has_local_modem_hw; } && check_direct_internet; then
 		is_epoch_current "$my_epoch" || return 0
+		if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" = "auto" ] && ! has_local_modem_hw; then
+			local _ca_pcnt _saved_mb _rjt_now _rjt_prev=0
+			_ca_pcnt=$(count_live_backhaul_stas 2>/dev/null || echo 0)
+			_saved_mb=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			if [ "${_ca_pcnt:-0}" -eq 0 ] && [ -n "$_saved_mb" ]; then
+				[ -r /tmp/doanduy_mesh_rejoin_probe_ts ] && _rjt_prev=$(tr -cd '0-9' < /tmp/doanduy_mesh_rejoin_probe_ts 2>/dev/null || echo 0)
+				_rjt_now=$(mono_now)
+				if [ $((_rjt_now - ${_rjt_prev:-0})) -ge 45 ]; then
+					echo "$_rjt_now" > /tmp/doanduy_mesh_rejoin_probe_ts 2>/dev/null || true
+					if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" = "$_saved_mb" ]; then
+						is_epoch_current "$my_epoch" || return 0
+						rm -f "$CTRL_LOST_TS_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_nudge_ts
+						log_mesh "Phát hiện Router Chính cũ ($_saved_mb) đã hoạt động trở lại -> Tự quay về Router Phụ (192.168.1.1x) tránh trùng IP 192.168.1.1!"
+						apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
+						refresh_status_cache
+						return 0
+					fi
+				fi
+			fi
+		fi
 		if [ "$cur_role" = "node" ]; then
 			streak=$(cat "$DIRECT_OK_STREAK_FILE" 2>/dev/null || echo 0)
 			streak=$((streak + 1))
@@ -8251,8 +8271,13 @@ reconcile_once() {
 			fi
 			ctrl_rem=$(get_pairing_remaining)
 			if [ "${ctrl_rem:-0}" -le 0 ] 2>/dev/null; then
-				is_epoch_current "$my_epoch" || return 0
-				enter_auto_idle "Hết 10 phút không có Router Phụ kết nối -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
+				if [ "$CFG_MODE" = "controller" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ]; then
+					rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
+					command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
+				else
+					is_epoch_current "$my_epoch" || return 0
+					enter_auto_idle "Hết 10 phút không có Router Phụ kết nối -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
+				fi
 			fi
 		fi
 		command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
@@ -8261,9 +8286,9 @@ reconcile_once() {
 
 	rm -f "$DIRECT_OK_STREAK_FILE"
 
-	# Chống rớt cụm Mesh khi Router Chính tạm mất WAN/5G: giữ Controller nếu chưa thấy Router Chính tầng 1 khác (chống bám ngược Relay Tầng 2 gây mất LAN)
+	# Chống rớt cụm Mesh khi Router Chính tạm mất WAN/5G: giữ Controller nếu có modem 5G+MWAN hoặc chưa thấy Router Chính tầng 1 khác (chống bám ngược Relay Tầng 2 gây mất LAN)
 	if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" != "node" ]; then
-		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+		if has_local_modem_hw && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
 			rm -f "$CTRL_LOST_TS_FILE"
 			is_epoch_current "$my_epoch" || return 0
 			command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
@@ -8294,10 +8319,10 @@ reconcile_once() {
 		return 0
 	fi
 
-	# 2. Thiết bị KHÔNG CÓ MẠNG gốc -> Tự động làm ROUTER PHỤ (192.168.1.10, 11, 12...)
+	# 2. Thiết bị KHÔNG CÓ MẠNG gốc (hoặc đang làm Router Phụ gộp Mesh + WAN) -> Tự động giữ ROUTER PHỤ (192.168.1.10, 11, 12...)
 	if [ "$cur_role" = "node" ]; then
-		if [ "$CFG_MODE" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
-			rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$CTRL_LOST_TS_FILE"
+		if [ "$CFG_MODE" = "controller" ] && check_direct_internet; then
+			rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_nudge_ts
 			apply_controller_role
 			is_epoch_current "$my_epoch" || return 0
 			refresh_status_cache
@@ -8334,8 +8359,24 @@ reconcile_once() {
 				refresh_status_cache
 				return 0
 			fi
-			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE"
+			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts
 			verify_unique_node_ip
+			local _node_up_bssid="" _cur_np_hist="" _cur_mbssid=""
+			_node_up_bssid=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z')
+			[ -n "$_node_up_bssid" ] || _node_up_bssid=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			printf '%s' "$_node_up_bssid" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || _node_up_bssid=""
+			_cur_np_hist=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
+			_cur_mbssid=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			if [ "$_cur_np_hist" != "paired" ] || { [ -n "$_node_up_bssid" ] && [ "$_cur_mbssid" != "$_node_up_bssid" ]; }; then
+				local _nph_ops=""
+				_nph_ops=$(mktemp /tmp/dd_mesh_nph.XXXXXX 2>/dev/null || true)
+				if [ -n "$_nph_ops" ] && [ -f "$_nph_ops" ]; then
+					[ "$_cur_np_hist" != "paired" ] && printf 'set mesh.pairing_history=paired\n' >> "$_nph_ops"
+					[ -n "$_node_up_bssid" ] && [ "$_cur_mbssid" != "$_node_up_bssid" ] && printf 'set mesh.last_master_bssid=%s\n' "$_node_up_bssid" >> "$_nph_ops"
+					_mesh_uci_apply_isolated "$MESH_UCI" "$_nph_ops" 2>/dev/null || true
+					rm -f "$_nph_ops" 2>/dev/null || true
+				fi
+			fi
 			[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
 			if [ ! -f /tmp/doanduy_mesh_2g_opt_done ]; then
 				local opt_w=0 _MESH_WOPS_FILE=""
@@ -8390,34 +8431,49 @@ reconcile_once() {
 			fi
 		else
 			is_epoch_current "$my_epoch" || return 0
-			local wired_up_dev wired_car=1 wired_timeout=85
+			local wired_up_dev wired_car=1 wired_timeout=210 _n_paired="" _last_nudge=0 _cur_sb="" _cur_sr="" _cur_sc=""
+			_n_paired=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
 			wired_up_dev=$(uci -q get network.mesh_uplink.device 2>/dev/null || true)
 			if [ -n "$wired_up_dev" ]; then
 				wired_car=$(cat "/sys/class/net/${wired_up_dev}/carrier" 2>/dev/null || echo 0)
-				[ "$wired_car" = "0" ] && wired_timeout=20 || wired_timeout=150
+				if [ "$wired_car" = "0" ]; then
+					[ "$_n_paired" = "paired" ] && wired_timeout=120 || wired_timeout=30
+				else
+					wired_timeout=210
+				fi
 			fi
 			[ -f "$LOST_TS_FILE" ] || echo "$now_s" > "$LOST_TS_FILE"
 			lost_first=$(cat "$LOST_TS_FILE" 2>/dev/null || echo "$now_s")
 			elapsed=$((now_s - lost_first))
 			if [ "$elapsed" -ge "$wired_timeout" ]; then
-				rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE"
+				rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts
 				restore_default_standalone "auto"
 				start_pairing_window "$PAIR_WINDOW_SEC"
-				log_mesh "Mất kết nối Mesh quá 60s -> Khôi phục IP mặc định 192.168.1.1 và mở lại cửa sổ dò 10 phút!"
-			elif [ "$elapsed" -ge 5 ] && [ ! -f "$NUDGE_DONE_FILE" ]; then
-				touch "$NUDGE_DONE_FILE"
-				ifup mesh_uplink >/dev/null 2>&1 || true
-				uinfo=$(get_local_uplink_info)
-				ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
-				if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID"; then
-					probe_tier2_gateway >/dev/null 2>&1 || true
-				elif [ -z "$wired_up_dev" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding; then
-					if scan_for_master_mesh; then
-						apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || true
-						rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE"
+				log_mesh "Mất kết nối Mesh quá ${wired_timeout}s -> Khôi phục IP mặc định 192.168.1.1 và mở lại cửa sổ dò 10 phút!"
+			else
+				[ -r /tmp/doanduy_mesh_nudge_ts ] && _last_nudge=$(tr -cd '0-9' < /tmp/doanduy_mesh_nudge_ts 2>/dev/null || echo 0)
+				if [ "$elapsed" -ge 5 ] && { [ "${_last_nudge:-0}" -eq 0 ] || [ $((now_s - _last_nudge)) -ge 45 ]; }; then
+					echo "$now_s" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
+					touch "$NUDGE_DONE_FILE"
+					ifup mesh_uplink >/dev/null 2>&1 || true
+					uinfo=$(get_local_uplink_info)
+					ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
+					if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID"; then
+						probe_tier2_gateway >/dev/null 2>&1 || true
+					elif [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 15 ]; then
+						if command -v _mesh_try_join_onboarding >/dev/null 2>&1; then _mesh_try_join_onboarding || true; fi
+						if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh; then
+							_cur_sb=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+							_cur_sr=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
+							_cur_sc=$([ -n "$_cur_sr" ] && _mesh_uci_get_committed wireless "${_cur_sr}.channel" 2>/dev/null || true)
+							if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ]; then
+								apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || true
+								rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+							fi
+						fi
 					fi
+					log_mesh "Tạm gián đoạn Uplink (${elapsed}s/${wired_timeout}s) -> Đang giữ cấu hình Node & làm mới kết nối mesh_uplink..."
 				fi
-				log_mesh "Tạm gián đoạn Uplink (${elapsed}s) -> Thử làm mới kết nối mesh_uplink..."
 			fi
 		fi
 		command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "node" || true
@@ -8426,8 +8482,8 @@ reconcile_once() {
 		return 0
 	fi
 
-	# Nếu Router đang chạy Multi-WAN (chế độ auto), không bao giờ tự hạ cấp xuống Router Phụ Mesh!
-	if [ "$CFG_MODE" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+	# Nếu Router có Modem 5G đang chạy Multi-WAN (chế độ auto), không tự hạ cấp xuống Router Phụ Mesh!
+	if [ "$CFG_MODE" != "node" ] && has_local_modem_hw && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
 		rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$CTRL_LOST_TS_FILE"
 		[ "$cur_role" != "controller" ] && start_pairing_window "$PAIR_WINDOW_SEC"
 		apply_controller_role
@@ -8479,8 +8535,12 @@ reconcile_once() {
 	else
 		is_epoch_current "$my_epoch" || return 0
 		if [ "$(get_pairing_remaining)" -le 0 ] 2>/dev/null; then
-			enter_auto_idle "Hết 10 phút dò không thấy Router Chính -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
-			return 0
+			if [ "$CFG_MODE" = "node" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ]; then
+				rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
+			else
+				enter_auto_idle "Hết 10 phút dò không thấy Router Chính -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
+				return 0
+			fi
 		fi
 		misses=$(get_scan_misses)
 		echo $((misses + 1)) > "$SCAN_MISS_FILE"

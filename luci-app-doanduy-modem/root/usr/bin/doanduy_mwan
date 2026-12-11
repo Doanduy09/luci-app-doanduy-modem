@@ -7701,7 +7701,13 @@ EOF_AE
 
 auto_enable_if_multiwan() {
     if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" = "1" ]; then
-        wake_daemon >/dev/null 2>&1 || true
+        if ! wake_daemon >/dev/null 2>&1; then
+            _mwan_is_mesh_l2_paused && return 0
+            if [ -x /etc/init.d/doanduy_mwan ]; then
+                /etc/init.d/doanduy_mwan enabled >/dev/null 2>&1 || /etc/init.d/doanduy_mwan enable >/dev/null 2>&1 || true
+                /etc/init.d/doanduy_mwan start >/dev/null 2>&1 || true
+            fi
+        fi
         return 0
     fi
     _mwan_is_mesh_l2_paused && return 0

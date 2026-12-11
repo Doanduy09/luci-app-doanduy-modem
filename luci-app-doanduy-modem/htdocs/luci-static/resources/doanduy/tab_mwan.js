@@ -96,6 +96,9 @@ return baseclass.extend({
     renderPane: function() {
         var pollTimer = null;
         var polling = false;
+        var pollSeq = 0;
+        var lowPingPending = false;
+        var lowPingTarget = '';
         var lastStats = {};
         var lastSampleMs = null;
         var lastKnownTotal = { rx: null, tx: null };
@@ -272,31 +275,50 @@ return baseclass.extend({
             sel.value = keep || '';
         }
         function applyLowPingWan(ifaceName) {
-            var mode = (currentData && currentData.config) ? currentData.config.mode : 'balance';
-            inpGameWan.value = ifaceName || '';
-            inpBankWan.value = ifaceName || '';
+            var cfg0 = (currentData && currentData.config) ? currentData.config : {};
+            var mode = cfg0.mode || 'balance';
+            var tgt = String(ifaceName || '');
+            lowPingPending = true;
+            lowPingTarget = tgt;
+            pollSeq += 1;
+            var mySeq = pollSeq;
+            inpGameWan.value = tgt;
+            inpBankWan.value = tgt;
             quickPingSel.disabled = true;
+            var oldBtns = prioWanBar.querySelectorAll('button');
+            for (var bi = 0; bi < oldBtns.length; bi++) oldBtns[bi].disabled = true;
+            var hdrStatus = prioWanBar.querySelector('[data-prio-status="1"]');
+            if (hdrStatus) setText(hdrStatus, '⏳ Đang lưu ưu tiên: ' + (tgt || 'Tự động (Ping thấp nhất)') + '...');
             callMwanSetConfig(
                 mode,
-                selWeightMode.value,
-                selAllowWg.value,
-                selIpv6.value,
-                selMss.value,
-                selAutoShift.value,
-                ifaceName || '',
-                ifaceName || '',
-                String(inpHoldSec.value || '20'),
-                inpGameHosts.value.trim(),
-                inpBankHosts.value.trim(),
+                advHydrated ? selWeightMode.value : (cfg0.weight_mode || 'auto'),
+                advHydrated ? selAllowWg.value : (cfg0.allow_wg_wans ? '1' : '0'),
+                advHydrated ? selIpv6.value : (cfg0.ipv6_mode || 'block_leak'),
+                advHydrated ? selMss.value : (cfg0.mss_clamp === false ? '0' : '1'),
+                advHydrated ? selAutoShift.value : (cfg0.auto_lan_shift === false ? '0' : '1'),
+                tgt,
+                tgt,
+                String((advHydrated ? inpHoldSec.value : (cfg0.banking_hold_sec != null ? cfg0.banking_hold_sec : 20)) || '20'),
+                advHydrated ? inpGameHosts.value.trim() : String(cfg0.game_hosts || '').trim(),
+                advHydrated ? inpBankHosts.value.trim() : String(cfg0.banking_hosts || '').trim(),
                 buildWeightsStr()
             ).then(function(res) {
+                if (mySeq !== pollSeq) return;
+                lowPingPending = false;
                 quickPingSel.disabled = false;
-                if (notifyRpc(res, ifaceName ? ('Đã đặt ' + ifaceName + ' làm đường ưu tiên Ping thấp!') : 'Đã chuyển về Tự động chọn WAN Ping thấp nhất!')) {
-                    setTimeout(refreshStatus, 1200);
+                if (notifyRpc(res, tgt ? ('Đã đặt ' + tgt + ' làm đường ưu tiên Ping thấp!') : 'Đã chuyển về Tự động chọn WAN Ping thấp nhất!')) {
+                    if (currentData && currentData.config) {
+                        currentData.config.game_wan = tgt;
+                        currentData.config.bank_wan = tgt;
+                    }
                 }
+                refreshStatus();
             }).catch(function(e) {
+                if (mySeq !== pollSeq) return;
+                lowPingPending = false;
                 quickPingSel.disabled = false;
                 ui.addNotification(null, E('p', {}, [ txt('Lỗi đổi WAN ưu tiên Ping: ' + (e && e.message || e)) ]), 'danger');
+                refreshStatus();
             });
         }
         quickPingSel.addEventListener('change', function() { applyLowPingWan(quickPingSel.value); });
@@ -871,40 +893,42 @@ return baseclass.extend({
                 ]));
             });
 
-            clearEl(prioWanBar);
-            var pwBdev = String(st.pw_bind_dev || '');
-            var autoPickW = null;
-            wans.forEach(function(w) { if (String(w.id || '') === String(st.game_wan_slot || '')) autoPickW = w; });
-            var prioHeaderTxt = cfg.game_wan
-                ? ('Đang ghim thủ công: ' + cfg.game_wan + ' đi trước (Game / Bank / Failover #1)')
-                : ('Mặc định Tự động: Đường không PassWall Ping thấp nhất' + (autoPickW ? (' → đang chọn ' + autoPickW.iface + (autoPickW.rtt_ms && autoPickW.rtt_ms !== '999' ? (' (' + autoPickW.rtt_ms + ' ms)') : '')) : ''));
-            var prioBtnRow = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;' });
-            var isAutoPrio = !cfg.game_wan;
-            prioBtnRow.appendChild(E('button', {
-                type: 'button',
-                class: 'btn',
-                style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isAutoPrio ? '#0f766e' : '#cbd5e1') + '; background: ' + (isAutoPrio ? '#f0fdfa' : '#f8fafc') + '; color: ' + (isAutoPrio ? '#0f766e' : '#475569') + ';',
-                click: function() { applyLowPingWan(''); }
-            }, [ txt('🤖 Tự động (Không PassWall • Ping thấp nhất)') ]));
-            wans.forEach(function(w) {
-                var isThisPin = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '');
-                var hasPw = !!(w.tunnel_only || (pwBdev && w.dev === pwBdev));
-                var isPsus = !!(!hasPw && w.proxy_suspected);
-                var pingStr = (w.rtt_ms && w.rtt_ms !== '999' && w.rtt_ms !== '0') ? (w.rtt_ms + 'ms') : 'Chờ';
-                var stateTag = hasPw ? ' • Đang chạy PassWall' : (isPsus ? ' • Qua Proxy/Ping cao' : ' • Sạch');
-                var btnLbl = (isThisPin ? '⭐ ' : ((hasPw || isPsus) ? '🛡️ ' : '⚡ ')) + w.iface + ' (' + pingStr + stateTag + ')';
+            if (!lowPingPending) {
+                clearEl(prioWanBar);
+                var pwBdev = String(st.pw_bind_dev || '');
+                var autoPickW = null;
+                wans.forEach(function(w) { if (String(w.id || '') === String(st.game_wan_slot || '')) autoPickW = w; });
+                var prioHeaderTxt = cfg.game_wan
+                    ? ('Đang ghim thủ công: ' + cfg.game_wan + ' đi trước (Game / Bank / Failover #1)')
+                    : ('Mặc định Tự động: Đường không PassWall Ping thấp nhất' + (autoPickW ? (' → đang chọn ' + autoPickW.iface + (autoPickW.rtt_ms && autoPickW.rtt_ms !== '999' ? (' (' + autoPickW.rtt_ms + ' ms)') : '')) : ''));
+                var prioBtnRow = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px;' });
+                var isAutoPrio = !cfg.game_wan;
                 prioBtnRow.appendChild(E('button', {
                     type: 'button',
                     class: 'btn',
-                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isThisPin ? '#2563eb' : ((hasPw || isPsus) ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
-                    click: function() { applyLowPingWan(w.iface); }
-                }, [ txt(btnLbl) ]));
-            });
-            prioWanBar.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
-                E('div', { style: 'font-size: 12.5px; font-weight: 850; color: #0f766e;' }, [ txt('🎯 Chọn Đường Ưu Tiên Đi Trước (Ping Thấp • Không PassWall)') ]),
-                E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569;' }, [ txt(prioHeaderTxt) ])
-            ]));
-            prioWanBar.appendChild(prioBtnRow);
+                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isAutoPrio ? '#0f766e' : '#cbd5e1') + '; background: ' + (isAutoPrio ? '#f0fdfa' : '#f8fafc') + '; color: ' + (isAutoPrio ? '#0f766e' : '#475569') + ';',
+                    click: function() { applyLowPingWan(''); }
+                }, [ txt('🤖 Tự động (Không PassWall • Ping thấp nhất)') ]));
+                wans.forEach(function(w) {
+                    var isThisPin = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '');
+                    var hasPw = !!(w.tunnel_only || (pwBdev && w.dev === pwBdev));
+                    var isPsus = !!(!hasPw && w.proxy_suspected);
+                    var pingStr = (w.rtt_ms && w.rtt_ms !== '999' && w.rtt_ms !== '0') ? (w.rtt_ms + 'ms') : 'Chờ';
+                    var stateTag = hasPw ? ' • Đang chạy PassWall' : (isPsus ? ' • Qua Proxy/Ping cao' : ' • Sạch');
+                    var btnLbl = (isThisPin ? '⭐ ' : ((hasPw || isPsus) ? '🛡️ ' : '⚡ ')) + w.iface + ' (' + pingStr + stateTag + ')';
+                    prioBtnRow.appendChild(E('button', {
+                        type: 'button',
+                        class: 'btn',
+                        style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isThisPin ? '#2563eb' : ((hasPw || isPsus) ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
+                        click: function() { applyLowPingWan(w.iface); }
+                    }, [ txt(btnLbl) ]));
+                });
+                prioWanBar.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
+                    E('div', { style: 'font-size: 12.5px; font-weight: 850; color: #0f766e;' }, [ txt('🎯 Chọn Đường Ưu Tiên Đi Trước (Ping Thấp • Không PassWall)') ]),
+                    E('div', { 'data-prio-status': '1', style: 'font-size: 11.5px; font-weight: 700; color: #475569;' }, [ txt(prioHeaderTxt) ])
+                ]));
+                prioWanBar.appendChild(prioBtnRow);
+            }
 
             var totRxSum = 0, totTxSum = 0;
             var totComplete = (wans.length > 0);
@@ -1159,7 +1183,8 @@ return baseclass.extend({
                 wifiDiscBtn.style.display = 'none';
             }
 
-            syncWanPickSelects(quickPingSel, wans, cfg.game_wan || '');
+            syncWanPickSelects(quickPingSel, wans, lowPingPending ? lowPingTarget : (cfg.game_wan || ''));
+            quickPingSel.disabled = !!lowPingPending;
             syncWanPickSelects(inpGameWan, wans, advHydrated ? undefined : (cfg.game_wan || ''));
             syncWanPickSelects(inpBankWan, wans, advHydrated ? undefined : (cfg.bank_wan || ''));
             if (!advHydrated) {
@@ -1182,6 +1207,7 @@ return baseclass.extend({
         function refreshStatus() {
             if (polling) return;
             polling = true;
+            var reqSeq = pollSeq;
             var settled = false;
             var guardTimer = setTimeout(function() {
                 if (!settled) {
@@ -1199,6 +1225,7 @@ return baseclass.extend({
                 settled = true;
                 clearTimeout(guardTimer);
                 polling = false;
+                if (reqSeq !== pollSeq) return;
                 if (res && res.success) {
                     renderData(res);
                 } else if (!currentData) {

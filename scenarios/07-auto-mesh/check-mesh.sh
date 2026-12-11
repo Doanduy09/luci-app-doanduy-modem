@@ -582,4 +582,120 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
 ! grep -q '30:24:50:92:c7:2c' "$fixture/kicked_stas"
 ! grep -q 'hostapd\.phy1-ap9' "$fixture/kicked_stas"
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, and Multi-WAN subnet sync."
+# Case 13: Bonded Mesh Node (wan + mesh_uplink) preserves 192.168.1.1x role & bidirectional reboot-rejoin durability
+(
+  sed -n '/^enter_auto_idle() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_reconcile.sh"
+  sed -i "s|/tmp/doanduy_mesh_rejoin_probe_ts|$fixture/rejoin_probe_ts|g; s|/tmp/doanduy_mesh_nudge_ts|$fixture/nudge_ts|g; s|/tmp/doanduy_mesh_wps_searching|$fixture/wps_s|g; s|/tmp/doanduy_mesh_ctrl_ts|$fixture/ctrl_ts|g; s|/tmp/doanduy_mesh_offload_done|$fixture/off_done|g; s|/tmp/doanduy_mesh_2g_opt_done|$fixture/opt2g|g; s|/tmp/doanduy_mesh_hygiene_done|$fixture/hyg|g" "$fixture/fn_reconcile.sh"
+  . "$fixture/fn_reconcile.sh"
+  MESH_UCI="doanduy_mesh"
+  CACHE_FILE="$fixture/r141_status.json"
+  IDLE_FLAG_FILE="$fixture/r141_idle"
+  PAIR_UNTIL_FILE="$fixture/r141_pair"
+  HAD_PEER_FILE="$fixture/r141_had_peer"
+  SCAN_MISS_FILE="$fixture/r141_miss"
+  DIRECT_OK_STREAK_FILE="$fixture/r141_streak"
+  NUDGE_DONE_FILE="$fixture/r141_nudge"
+  LOST_TS_FILE="$fixture/r141_lost"
+  CTRL_LOST_TS_FILE="$fixture/r141_clost"
+  ACTION_EPOCH_FILE="$fixture/r141_ep"
+  PAIR_WINDOW_SEC=600
+  NODE_SVC_STATE_FILE="$fixture/r141_svc"
+  NODE_PAUSED_FLAG="$fixture/r141_paused"
+  NODE_SVC_MODE_FILE="$fixture/r141_svcmode"
+  WIRED_WAN_MARKER="$fixture/r141_wwan"
+  AP_ROAM_SNAP_FILE="$fixture/r141_apram"
+  UNMESH_FW_RELOAD_PENDING="$fixture/r141_fw"
+  echo "1" > "$ACTION_EPOCH_FILE"
+  echo "500" > "$LOST_TS_FILE"
+
+  ctrl_called=0; idle_called=0; stand_called=0; join_closed=0; uci_writes=0
+  apply_controller_role() { ctrl_called=$((ctrl_called + 1)); }
+  enter_auto_idle() { idle_called=$((idle_called + 1)); }
+  restore_default_standalone() { stand_called=$((stand_called + 1)); }
+  _mesh_close_join_window() { join_closed=$((join_closed + 1)); }
+  is_epoch_current() { return 0; }
+  is_r1_lan_tunnel_active() { return 1; }
+  get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE="auto"; CFG_SSID="DOANDUY_MESH"; CFG_KEY="k"; CFG_RELAY_AP=0; CFG_PREFER_RELAY=0; CFG_WIFI_SYNC_MODE="custom"; }
+  get_active_role() { echo "${MOCK_ROLE:-node}"; }
+  mono_now() { echo "${MOCK_NOW:-600}"; }
+  has_local_modem_hw() { return 1; }
+  check_direct_internet() { return "${MOCK_INET:-0}"; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  get_mesh_sta_ifname() { echo "phy1-sta0"; }
+  ubus() { echo '{"l3_device":"phy1-sta0","up":true,"ipv4-address":[{"address":"192.168.1.10"}]}'; }
+  jsonfilter() {
+    case "$*" in
+      *"l3_device"*) echo "phy1-sta0" ;;
+      *"ipv4"*) echo "192.168.1.10" ;;
+      *"@.up"*) echo "true" ;;
+      *"authorized_peer_count"*) echo "0" ;;
+      *) echo "0" ;;
+    esac
+  }
+  ping() { return "${MOCK_PING:-0}"; }
+  probe_wired_mesh_upstream() { return 1; }
+  verify_unique_node_ip() { :; }
+  optimize_hw_offload() { :; }
+  configure_roaming_on_user_aps() { echo 0; }
+  optimize_2g_channel() { echo 0; }
+  ensure_node_system_hygiene() { :; }
+  ensure_node_relay_ap() { :; }
+  maximize_all_5g_radios() { echo 0; }
+  disable_mesh_sta_powersave() { :; }
+  ensure_mesh_udp_relay() { :; }
+  get_local_uplink_info() { echo "DE:D8:7C:54:8C:D8|"; }
+  sync_mesh_join_ap() { :; }
+  refresh_status_cache() { :; }
+  flush_brlan_master_subnet() { :; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network mesh_uplink.device") echo "" ;;
+      "network lan.ipaddr") echo "192.168.10.1" ;;
+      "dhcp lan.dhcpv4") echo "server" ;;
+      "dhcp lan.ignore") echo "0" ;;
+      "doanduy_mesh mesh.pairing_history") echo "${MOCK_PH:-paired}" ;;
+      "doanduy_mesh mesh.last_master_bssid") echo "DE:D8:7C:54:8C:D8" ;;
+    esac
+  }
+  _mesh_uci_apply_isolated() { uci_writes=$((uci_writes + 1)); return 0; }
+  uci() {
+    case "$*" in
+      "-q get doanduy_mwan.main.enabled") echo "1" ;;
+      "-q get network.lan.ipaddr") echo "192.168.10.1" ;;
+      *) echo "" ;;
+    esac
+  }
+  touch "$fixture/r141_2g"; touch "$fixture/opt2g"; touch "$fixture/off_done"; touch "$fixture/hyg"
+
+  # 13a: Node bonding wan + mesh_uplink (doanduy_mwan=1 + direct internet) stays node & never calls apply_controller_role
+  MOCK_ROLE=node MOCK_INET=0 MOCK_PING=0 reconcile_once
+  [ "$ctrl_called" = "0" ]
+  [ "$stand_called" = "0" ]
+
+  # 13b: Controller rebooting for 100s (up_ok=0) keeps paired node intact instead of wiping at 85s
+  _mesh_sta_is_associated() { return 0; }
+  probe_tier2_gateway() { :; }
+  scan_for_master_mesh() { return 1; }
+  ifup() { :; }
+  MOCK_ROLE=node MOCK_INET=1 MOCK_PING=1 MOCK_NOW=600 reconcile_once
+  [ "$ctrl_called" = "0" ]
+  [ "$stand_called" = "0" ]
+  [ "$idle_called" = "0" ]
+
+  # 13c: Paired controller with 0 peers & ctrl_rem=0 keeps DOANDUY_MESH alive (closes join window, never enter_auto_idle)
+  rm -f "$HAD_PEER_FILE" "$PAIR_UNTIL_FILE"
+  get_pairing_remaining() { echo 0; }
+  count_live_backhaul_stas() { echo 0; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "doanduy_mesh mesh.pairing_history") echo "paired" ;;
+      "doanduy_mesh mesh.last_master_bssid") echo "" ;;
+      *) echo "" ;;
+    esac
+  }
+  MOCK_ROLE=controller MOCK_INET=0 reconcile_once
+  [ "$idle_called" = "0" ]
+  [ "$join_closed" -ge 1 ]
+)
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, and bonded-node reboot rejoin."
