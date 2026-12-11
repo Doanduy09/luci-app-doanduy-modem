@@ -1099,7 +1099,25 @@ return baseclass.extend({
                 { k: 'Lưu lượng cổng WAN (Tải xuống)', v: fmtRateTxt(totRxMbps) + ' Mbps', c: '#0284c7' },
                 { k: 'Lưu lượng cổng WAN (Tải lên)', v: fmtRateTxt(totTxMbps) + ' Mbps', c: '#7c3aed' },
                 { k: 'Ưu tiên Ping Thấp (Game / Bank)', v: 'Slot #' + (st.game_wan_slot || '-') + (cfg.game_wan ? (' (' + cfg.game_wan + ')') : ' (Auto)'), c: '#0f766e', extra: quickPingSel },
-                { k: 'Offload (Cấu hình UCI)', v: (sys.flow_hw && sys.flow_sw) ? '🚀 HW + SW Bật' : (sys.flow_sw ? '⚡ SW Bật' : (sys.flow_hw ? '🚀 HW Bật' : '🛡️ Tắt (CPU)')), c: '#334155' }
+                (function() {
+                    var om = sys.offload_mode || '';
+                    if (om === 'nss_ecm' || sys.nss_ecm) {
+                        var nf = (typeof sys.nss_flows === 'number') ? (' (' + sys.nss_flows + ' flows)') : '';
+                        return { k: 'Tăng tốc Offload', v: '🚀 NSS/ECM Bật' + nf, c: '#059669' };
+                    }
+                    if (om === 'mtk_hnat' || sys.mtk_hnat) {
+                        return { k: 'Tăng tốc Offload', v: '🚀 HNAT Bật', c: '#059669' };
+                    }
+                    if (sys.flow_hw && sys.flow_sw) return { k: 'Tăng tốc Offload', v: '🚀 HW + SW Bật (fw4)', c: '#0284c7' };
+                    if (sys.flow_sw) return { k: 'Tăng tốc Offload', v: '⚡ SW Bật (fw4)', c: '#0284c7' };
+                    if (sys.flow_hw) return { k: 'Tăng tốc Offload', v: '🚀 HW Bật (fw4)', c: '#0284c7' };
+                    var rMap = { passwall: 'PassWall', mwan: 'Multi-WAN', ttl: 'TTL' };
+                    var parts = String(sys.offload_reason || '').split('+').filter(Boolean).map(function(x) { return rMap[x] || x; });
+                    var vTxt = '🛡️ CPU';
+                    if (parts.length) vTxt += (sys.nss_drv ? ' (Dừng NSS: ' : ' (Tắt Offload: ') + parts.join(' + ') + ')';
+                    else if (sys.nss_drv) vTxt += ' (Tạm dừng NSS)';
+                    return { k: 'Tăng tốc Offload', v: vTxt, c: '#334155' };
+                })()
             ].forEach(function(tile) {
                 var ch = [
                     E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #64748b;' }, [ txt(tile.k) ]),

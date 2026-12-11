@@ -174,6 +174,26 @@ detect_hw() {
 	AVAIL_CC=$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || echo "cubic")
 	FLOW_SW=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)
 	FLOW_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)
+	NSS_ECM_ON=0
+	if [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ]; then
+		NSS_ECM_ON=1
+	fi
+	MTK_HNAT_ON=0
+	if [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mediatek_hnat ]; then
+		MTK_HNAT_ON=1
+	fi
+	OFFLOAD_MODE="cpu"
+	if [ "$NSS_ECM_ON" = "1" ]; then
+		OFFLOAD_MODE="nss_ecm"
+	elif [ "$MTK_HNAT_ON" = "1" ]; then
+		OFFLOAD_MODE="mtk_hnat"
+	elif [ "$FLOW_HW" = "1" ] && [ "$FLOW_SW" = "1" ]; then
+		OFFLOAD_MODE="fw4_hw_sw"
+	elif [ "$FLOW_SW" = "1" ]; then
+		OFFLOAD_MODE="fw4_sw"
+	elif [ "$FLOW_HW" = "1" ]; then
+		OFFLOAD_MODE="fw4_hw"
+	fi
 	ZRAM_MB=$(awk 'NR>1 && $1 ~ /zram/ {sum += $3} END {printf "%d", sum/1024}' /proc/swaps 2>/dev/null || echo 0)
 	OPT_APPLIED=0
 	[ -f "$OPT_CONF" ] && OPT_APPLIED=1
@@ -211,6 +231,9 @@ cmd_status() {
 	json_add_boolean "bbr_supported" "$(echo "$AVAIL_CC" | grep -q bbr && echo 1 || echo 0)"
 	json_add_boolean "flow_offload" "$([ "$FLOW_SW" = "1" ] && echo 1 || echo 0)"
 	json_add_boolean "flow_offload_hw" "$([ "$FLOW_HW" = "1" ] && echo 1 || echo 0)"
+	json_add_boolean "nss_ecm" "$NSS_ECM_ON"
+	json_add_boolean "mtk_hnat" "$MTK_HNAT_ON"
+	json_add_string "offload_mode" "$OFFLOAD_MODE"
 	json_add_int "zram_mb" "${ZRAM_MB:-0}"
 	json_add_boolean "optimized" "$OPT_APPLIED"
 	json_dump

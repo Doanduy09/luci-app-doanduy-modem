@@ -871,8 +871,12 @@ if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
         assert(mwan_s:find("safemode_active", 1, true), "concurrent safemode_active guard missing")
         assert(mwan_s:find("sim_inherited", 1, true), "ICCID inherit double-count guard missing")
         assert(mwan_s:find("clear_flag_if_under_limit", 1, true), "partial reset quota limit recheck missing")
+        assert(mwan_s:find("read_offload_runtime", 1, true), "honest offload runtime reader missing")
+        assert(mwan_s:find("offload_reason", 1, true), "offload_reason telemetry missing")
         assert(not mwan_s:match("%[ %-r \" .. sh_sq%(SAFEMODE_STATE%) .. \" %] || exit 0\n\t\t\t\"rm %-f"), "must never unlink SAFEMODE_STATE before rollback commit succeeds")
     '
+    grep -q 'nss_ecm' "$MWAN_JS"
+    grep -q 'offload_reason' "$MWAN_JS"
 fi
 
 # Behavioral Lab test for Fix 01 & 02: simulate rollback failure (keeps snapshot + state=rollback_failed) vs conflict (20) vs success

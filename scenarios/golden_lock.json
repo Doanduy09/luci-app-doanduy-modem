@@ -282,8 +282,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T09:50:46.508Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
+      "verified_at": "2026-12-11T10:17:12.107Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r140",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -305,7 +305,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "1d3efe90b52b0434b436332d9795d241419f1784fce2fd57ceb1ad32b2fae634",
+          "sha256": "af5847fce3138b0480009a1d1f2c8ccc2fce1d3da01f68080678f8a1e95e63c7",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
@@ -341,7 +341,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "ec206955ed149bfeffe3977736337474a671f856cd4eb6874f87ab405e1fcb7c",
+          "sha256": "ff0e03ade3b73b6fedf36c725f4aeb07d6dd2df37421ab93a61b13a83423e291",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T09:50:46.631Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
+      "verified_at": "2026-12-11T10:17:12.237Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r140",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -489,7 +489,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js": {
-          "sha256": "a2f9bd70be28b7e8257dcc81b9e449090d3d449dc412fd9e0af7b7d0b9ad2d48",
+          "sha256": "278d72635019f356756ef367869018878383fb43e70af01298d31931e2c54a2b",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/config/doanduy_mwan": {
@@ -509,7 +509,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "1d3efe90b52b0434b436332d9795d241419f1784fce2fd57ceb1ad32b2fae634",
+          "sha256": "af5847fce3138b0480009a1d1f2c8ccc2fce1d3da01f68080678f8a1e95e63c7",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
@@ -525,11 +525,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan": {
-          "sha256": "979b51f9bb5c44a157e5200174899d2f2f9ec7c1969d4b3539a3a50dccd649ff",
+          "sha256": "e03789f185adcecad75d3bd90583707dacf75fcdd003db7c5b6b722f6b24a814",
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "9c29e27a845f41486685a80c853ddd1c9fc5ecdd2e49aa4590b6095b17616206",
+          "sha256": "2fde28cc20547b846ba20ba1ec64a6ec18bb709cb7d1e1d9184779b586b5901e",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T09:50:46.754Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
+      "verified_at": "2026-12-11T10:17:12.357Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r140",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "78982df4fba9fa5cffd38887514eec9c9f12d51b9a9d32666a617bec37529da5",
+          "sha256": "e358024abf9e6a3810d0d02741e20a4bbd27f43e5a0350ca7166379b528cf985",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

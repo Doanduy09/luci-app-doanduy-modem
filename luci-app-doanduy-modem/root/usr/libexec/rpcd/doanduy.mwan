@@ -1082,6 +1082,61 @@ local function read_safemode_status()
 	}
 end
 
+local function read_offload_runtime(mwan_enabled)
+	local flow_sw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading"))
+	local flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw"))
+	local nss_ecm = (nixio_fs.stat("/sys/module/ecm") ~= nil) or (nixio_fs.stat("/sys/kernel/debug/ecm") ~= nil)
+	local nss_drv = (nixio_fs.stat("/sys/module/qca_nss_drv") ~= nil) or (nixio_fs.stat("/sys/kernel/debug/qca-nss-drv") ~= nil)
+	local mtk_hnat = (nixio_fs.stat("/sys/kernel/debug/mtkhnat") ~= nil)
+		or (nixio_fs.stat("/sys/module/mtkhnat") ~= nil)
+		or (nixio_fs.stat("/sys/module/mediatek_hnat") ~= nil)
+	local v4_c = tonumber(trim(read_file("/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count") or ""))
+	local v6_c = tonumber(trim(read_file("/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count") or ""))
+	local nss_flows = (v4_c ~= nil or v6_c ~= nil) and ((v4_c or 0) + (v6_c or 0)) or nil
+
+	local offload_mode = "cpu"
+	if nss_ecm then
+		offload_mode = "nss_ecm"
+	elseif mtk_hnat then
+		offload_mode = "mtk_hnat"
+	elseif flow_hw and flow_sw then
+		offload_mode = "fw4_hw_sw"
+	elseif flow_sw then
+		offload_mode = "fw4_sw"
+	elseif flow_hw then
+		offload_mode = "fw4_hw"
+	end
+
+	local reasons = {}
+	if offload_mode == "cpu" then
+		if uci_get("passwall2.@global[0].enabled") == "1"
+			or uci_get("passwall.@global[0].enabled") == "1"
+			or uci_get("nikki.config.enabled") == "1"
+			or nixio_fs.stat("/etc/config/doanduy_pw_snapshot") ~= nil then
+			reasons[#reasons + 1] = "passwall"
+		end
+		if mwan_enabled or uci_get("doanduy_mwan.main.enabled") == "1" or uci_get("doanduy_mwan.main.saved_ecm") == "1" then
+			reasons[#reasons + 1] = "mwan"
+		end
+		if nixio_fs.stat("/etc/nftables.d/10-custom-ttl.nft") ~= nil
+			or nixio_fs.stat("/etc/nftables.d/99-doanduy-custom-ttl.nft") ~= nil
+			or nixio_fs.stat("/var/run/doanduy_ecm_ttl_stopped") ~= nil then
+			reasons[#reasons + 1] = "ttl"
+		end
+	end
+
+	return {
+		flow_sw = flow_sw,
+		flow_hw = flow_hw,
+		nss_ecm = nss_ecm,
+		nss_drv = nss_drv,
+		mtk_hnat = mtk_hnat,
+		nss_flows = nss_flows,
+		offload_mode = offload_mode,
+		offload_reason = table.concat(reasons, "+")
+	}
+end
+
 local function handle_status()
 	local st = read_json_file(STATUS_FILE)
 	if type(st) ~= "table" then
@@ -1128,6 +1183,8 @@ local function handle_status()
 	end
 	if #logs == 0 then logs = EMPTY_ARR end
 
+	local offload = read_offload_runtime(enabled)
+
 	local resp = {
 		success = true,
 		enabled = enabled,
@@ -1152,8 +1209,14 @@ local function handle_status()
 			suggested_lan_ip = suggested_lan,
 			managed_lan_ip = uci_get("doanduy_mwan.main.managed_lan_ip"),
 			lan_shifted_from = uci_get("doanduy_mwan.main.lan_shifted_from"),
-			flow_sw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading")),
-			flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw")),
+			flow_sw = offload.flow_sw,
+			flow_hw = offload.flow_hw,
+			nss_ecm = offload.nss_ecm,
+			nss_drv = offload.nss_drv,
+			mtk_hnat = offload.mtk_hnat,
+			nss_flows = offload.nss_flows,
+			offload_mode = offload.offload_mode,
+			offload_reason = offload.offload_reason,
 			wed_enable = wed_raw,
 			wifi_uplink_ssid = primary_wifi and primary_wifi.ssid or "",
 			wifi_uplink_device = primary_wifi and primary_wifi.device or "",
@@ -1310,6 +1373,7 @@ local function handle_diag_bundle()
 	end
 	if #logs == 0 then logs = EMPTY_ARR end
 	local health = collect_sys_health(st)
+	local diag_offload = read_offload_runtime(uci_get("doanduy_mwan.main.enabled") == "1")
 	local bundle = {
 		version = VERSION,
 		generated_utc = os.date("!%Y-%m-%dT%H:%M:%SZ"),
@@ -1319,8 +1383,12 @@ local function handle_diag_bundle()
 		mwan_mode = uci_get("doanduy_mwan.main.mode"),
 		ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode"),
 		offload = {
-			flow_sw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading")),
-			flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw")),
+			flow_sw = diag_offload.flow_sw,
+			flow_hw = diag_offload.flow_hw,
+			nss_ecm = diag_offload.nss_ecm,
+			mtk_hnat = diag_offload.mtk_hnat,
+			offload_mode = diag_offload.offload_mode,
+			offload_reason = diag_offload.offload_reason,
 			wed_enable = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
 		},
 		health = health,
