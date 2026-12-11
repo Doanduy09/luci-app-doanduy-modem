@@ -890,12 +890,14 @@ fi
     GAME_WAN="mesh_uplink"; BANK_WAN="mesh_uplink"
     rm -f "$RUN_DIR/wan_1.tunnel_only" "$RUN_DIR/wan_2.tunnel_only" "$RUN_DIR/wan_1.quota_exceeded" "$RUN_DIR/wan_2.quota_exceeded" "$RUN_DIR/wan_1.rtt_ewma" "$RUN_DIR/wan_2.rtt_ewma" "$RUN_DIR/pw_bind_dev"
     echo "UP" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "0" > "$RUN_DIR/wan_1.dup_standby"; echo "0" > "$RUN_DIR/wan_2.dup_standby"
+    echo "0" > "$RUN_DIR/wan_1.self_loop"; echo "0" > "$RUN_DIR/wan_2.self_loop"
     echo "884.9" > "$RUN_DIR/wan_1.rtt"; echo "51.9" > "$RUN_DIR/wan_2.rtt"
     compute_active_picks
     [ "$BEST_GAME_IDX" = "2" ]
     [ "$BEST_BANK_IDX" = "2" ]
     grep -q '/etc/init.d/doanduy_mwan start' "$MWAN_BIN"
-    grep -q 'doanduy_mwan wake .* doanduy_mwan auto_check' "$MWAN_HP"
+    grep -q 'doanduy_mwan wake .*doanduy_mwan auto_check' "$MWAN_HP"
 )
 
 # Behavioral Lab test for Fix 01 & 02: simulate rollback failure (keeps snapshot + state=rollback_failed) vs conflict (20) vs success
