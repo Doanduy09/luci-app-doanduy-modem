@@ -499,6 +499,9 @@ CRONTAB_LOCK="${DOANDUY_CRONTAB_LOCK:-/var/lock/doanduy_crontab.lock}"
 DNSMASQ_LOCK="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
 DNSMASQ_INIT="${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
 ODHCPD_INIT="${DOANDUY_ODHCPD_INIT:-/etc/init.d/odhcpd}"
+MESH_PAUSED_FILE="${ADSHIELD_MESH_PAUSED_FILE:-/tmp/doanduy_mesh_node_paused}"
+MESH_SVC_MODE_FILE="${ADSHIELD_MESH_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}"
+MESH_SAVED_SVC_FILE="${ADSHIELD_MESH_SAVED_SVC_FILE:-/etc/config/doanduy_mesh_saved_svc}"
 
 # 0. Singleton Lock Guard (supports inherited lock FD 8 from doanduy.adshield RPC)
 mkdir -p "$(dirname "$LOCK_FILE")" "$(dirname "$DNSMASQ_LOCK")" 2>/dev/null
@@ -585,9 +588,9 @@ get_ram_tier_limits() {
 }
 
 _ad_is_mesh_paused() {
-    [ -f /tmp/doanduy_mesh_node_paused ] && return 0
-    [ -f /etc/config/doanduy_mesh_saved_svc ] && return 0
-    case "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" in
+    [ -f "$MESH_PAUSED_FILE" ] && return 0
+    [ -f "$MESH_SAVED_SVC_FILE" ] && return 0
+    case "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null | tr -d ' \r\n')" in
         l2_node|l3_node) return 0 ;;
     esac
     return 1
@@ -2040,7 +2043,7 @@ _apply_tx_locked() {
             fi
             if ! rm -f "$BLOCK_FILE" "$CONF_FILE" 2>/dev/null || [ -e "$BLOCK_FILE" ] || [ -e "$CONF_FILE" ]; then
                 _restore_tx_files
-                if [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" != "l2_node" ] && { [ ! -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l3_node" ]; } && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
+                if [ "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null)" != "l2_node" ] && { [ ! -f "$MESH_PAUSED_FILE" ] || [ "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null)" = "l3_node" ]; } && [ ! -f "$MESH_SAVED_SVC_FILE" ]; then
                     _reload_dns_unlocked full "$_tx_real" 0 || true
                 fi
                 rm -rf "$backup"
@@ -2048,8 +2051,8 @@ _apply_tx_locked() {
             fi
             [ "$CONF_DIR" != "/tmp/dnsmasq.d" ] && rm -f /tmp/dnsmasq.d/adblock.conf 2>/dev/null || true
             local _ad_svc_mode="" _ad_dm_paused=0
-            _ad_svc_mode=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null || true)
-            if [ "$_ad_svc_mode" = "l2_node" ] || { [ -f /tmp/doanduy_mesh_node_paused ] && [ "$_ad_svc_mode" != "l3_node" ]; }; then
+            _ad_svc_mode=$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null || true)
+            if [ "$_ad_svc_mode" = "l2_node" ] || { [ -f "$MESH_PAUSED_FILE" ] && [ "$_ad_svc_mode" != "l3_node" ]; }; then
                 _ad_dm_paused=1
             fi
             if [ "$_ad_dm_paused" -eq 0 ]; then
@@ -2166,7 +2169,7 @@ fetch_ad_url() {
 # [/VERIFIED-GOLDEN]
 
 do_update() {
-    if [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
+    if [ -f "$MESH_PAUSED_FILE" ] || [ -f "$MESH_SAVED_SVC_FILE" ]; then
         echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), bỏ qua cập nhật AdShield."}'
         return 0
     fi
@@ -2428,7 +2431,7 @@ case "$1" in
         echo "{\"active\":$is_act,\"rules\":$rules,\"family\":$fam,\"dns_hijack\":$hijack}"
         ;;
     family)
-        if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ]; then
+        if [ -f "$MESH_PAUSED_FILE" ] || [ "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null)" = "l2_node" ]; then
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), bỏ qua thay đổi Family SafeSearch cục bộ."}'
             exit 0
         fi
@@ -2464,7 +2467,7 @@ case "$1" in
         esac
         ;;
     add_block)
-        if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ]; then
+        if [ -f "$MESH_PAUSED_FILE" ] || [ "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null)" = "l2_node" ]; then
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), hãy cấu hình danh sách chặn trên Router Chính."}'
             exit 0
         fi
@@ -2480,7 +2483,7 @@ case "$1" in
         fi
         ;;
     add_allow)
-        if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null)" = "l2_node" ]; then
+        if [ -f "$MESH_PAUSED_FILE" ] || [ "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null)" = "l2_node" ]; then
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), hãy cấu hình danh sách cho phép trên Router Chính."}'
             exit 0
         fi
@@ -2496,7 +2499,7 @@ case "$1" in
         fi
         ;;
     reload|refresh)
-        if [ -f /tmp/doanduy_mesh_node_paused ] || [ -f /etc/config/doanduy_mesh_saved_svc ]; then
+        if [ -f "$MESH_PAUSED_FILE" ] || [ -f "$MESH_SAVED_SVC_FILE" ]; then
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), bỏ qua làm mới Micro AdShield."}'
             exit 0
         fi

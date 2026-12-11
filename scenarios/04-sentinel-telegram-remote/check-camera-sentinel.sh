@@ -301,6 +301,10 @@ cat > "$TMP_T/s04_icmp/bin/ping" << 'EOF'
 #!/bin/sh
 exit 1
 EOF
+cat > "$TMP_T/s04_icmp/bin/ip" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
 cat > "$TMP_T/s04_icmp/bin/uci" << 'EOF'
 #!/bin/sh
 [ "$1" = "-q" ] && shift
@@ -359,7 +363,7 @@ cat > "$TMP_T/s04_icmp/bin/mock_vault" << 'EOF'
 cat > "$TEST_PATCH_PAYLOAD"
 echo '{"success":true,"revision":2}'
 EOF
-chmod +x "$TMP_T/s04_icmp/bin/ping" "$TMP_T/s04_icmp/bin/uci" "$TMP_T/s04_icmp/bin/probe_tcp" "$TMP_T/s04_icmp/bin/jsonfilter" "$TMP_T/s04_icmp/bin/mock_vault"
+chmod +x "$TMP_T/s04_icmp/bin/ping" "$TMP_T/s04_icmp/bin/ip" "$TMP_T/s04_icmp/bin/uci" "$TMP_T/s04_icmp/bin/probe_tcp" "$TMP_T/s04_icmp/bin/jsonfilter" "$TMP_T/s04_icmp/bin/mock_vault"
 
 # 8a. ICMP-silent camera at unchanged IP .229 -> succeeds WITHOUT calling patchCamera!
 rm -f "$TMP_T/s04_icmp/patch.json"
@@ -811,7 +815,11 @@ EOF
 #!/bin/sh
 echo '{"lan_subnet":"192.168.11.0/24","hosts":[{"mac":"a0:bd:1d:d5:2e:e6","ip":"192.168.11.227","online":true}]}'
 EOF
-	chmod +x "$TMP_T/mtest/bin/uclient-fetch"
+	cat > "$TMP_T/mtest/bin/ip" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+	chmod +x "$TMP_T/mtest/bin/uclient-fetch" "$TMP_T/mtest/bin/ip"
 	_mip=$(PATH="$TMP_T/mtest/bin:$PATH" CCTV_MESH_STATUS="$TMP_T/mtest/mesh_status.json" ARP_FILE="$TMP_T/mtest/noarp" DHCP_LEASES="$TMP_T/mtest/nolease" \
 		sh -c 'sed -n "/^lookup_live_neigh_mac_for_ip() {/,/^lookup_mac_for_ip() {/p" "$1" | sed "\$d" > "$2"; . "$2"; lookup_ip_for_mac "a0:bd:1d:d5:2e:e6"' _ "$REC" "$TMP_T/mtest/fn.sh")
 	[ "$_mip" = "192.168.11.227" ]

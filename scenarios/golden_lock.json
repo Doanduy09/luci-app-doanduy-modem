@@ -210,8 +210,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T00:22:10.568Z",
-      "verified_on": "AX6600-192.168.1.1-12of12-v2.9.0-r134",
+      "verified_at": "2026-12-11T02:34:34.565Z",
+      "verified_on": "AX6600+NR3053-12of12-v2.9.0-r136",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -261,7 +261,7 @@
           "mode": "100644"
         },
         "scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh": {
-          "sha256": "3e1153c4d2a11e7763e2ab2330bdb80e65802b37178eebc2e5b88e1943ca9f5f",
+          "sha256": "dbad66c2346560072813d84b4629eb61538de482be6481c0b7242a36fcd55a01",
           "mode": "100755"
         },
         "scenarios/04-sentinel-telegram-remote/check.ps1": {
@@ -282,8 +282,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T00:22:10.568Z",
-      "verified_on": "AX6600-192.168.1.1-12of12-v2.9.0-r134",
+      "verified_at": "2026-12-11T02:34:34.698Z",
+      "verified_on": "AX6600+NR3053-12of12-v2.9.0-r136",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -297,7 +297,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
-          "sha256": "4859247e9838fbb9fbac9861a1265a5edc658c94101d9ddb3e078c71a69dc367",
+          "sha256": "b513f0b4ea466173f25610b31e38d389f99af05a818bc63de57d5065270cd47d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/clean_dns.sh": {
@@ -341,7 +341,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "2c462b83b84d112035365d5eab940bf76407e403b3be6b5e5dc406a02bb8f28b",
+          "sha256": "d7930cfd655a0368ffc6d265e0244157d4a97c537323e587f99772a51d8b8240",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T00:22:10.568Z",
-      "verified_on": "AX6600-192.168.1.1-12of12-v2.9.0-r134",
+      "verified_at": "2026-12-11T02:34:34.815Z",
+      "verified_on": "AX6600+NR3053-12of12-v2.9.0-r136",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "1a641309a203aafa87706fe4a09586c4976f554896d2ebf1ef8da9d6de530c54",
+          "sha256": "74c2270548a05444317764a23c23e754b9313751385c001e3eea27ecc2182433",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

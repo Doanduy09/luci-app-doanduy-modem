@@ -123,6 +123,9 @@ run_adshield() {
 	ADSHIELD_NFT_FILE="$TMP_T/adshield_nft.conf" \
 	ADSHIELD_LOCK_FILE="$TMP_T/lock/adshield.lock" \
 	ADSHIELD_NO_PREFETCH=1 \
+	ADSHIELD_MESH_PAUSED_FILE="$TMP_T/mesh_paused" \
+	ADSHIELD_MESH_SVC_MODE_FILE="$TMP_T/mesh_svc_mode" \
+	ADSHIELD_MESH_SAVED_SVC_FILE="$TMP_T/mesh_saved_svc" \
 	DOANDUY_DNSMASQ_LOCK="$TMP_T/lock/doanduy_dnsmasq.lock" \
 	DOANDUY_DNSMASQ_INIT="$TMP_T/bin/dnsmasq_init" \
 	TEST_DNSMASQ_LOG="$TMP_T/dnsmasq.log" \
