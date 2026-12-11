@@ -599,6 +599,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   CTRL_LOST_TS_FILE="$fixture/r141_clost"
   ACTION_EPOCH_FILE="$fixture/r141_ep"
   PAIR_WINDOW_SEC=600
+  WIFI_HELPER=""
   NODE_SVC_STATE_FILE="$fixture/r141_svc"
   NODE_PAUSED_FLAG="$fixture/r141_paused"
   NODE_SVC_MODE_FILE="$fixture/r141_svcmode"
@@ -647,6 +648,10 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   sync_mesh_join_ap() { :; }
   refresh_status_cache() { :; }
   flush_brlan_master_subnet() { :; }
+  _is_uci_bool_true() { return 1; }
+  sync_node_services() { :; }
+  _mesh_wops_begin() { :; }
+  _mesh_wops_commit() { return 1; }
   _mesh_uci_get_committed() {
     case "$1 $2" in
       "network mesh_uplink.device") echo "" ;;
