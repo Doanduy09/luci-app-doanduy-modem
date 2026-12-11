@@ -48,11 +48,40 @@ if [ ! -s /etc/config/sms_renew_dest.dat ]; then
     echo "191" > /etc/config/sms_renew_dest.dat
 fi
 
-# 3. Dang ky cron gia han tu dong & cap nhat AdShield moi dem (bo qua tren Mesh L2 node khong gan modem)
+# 3. Sua cronloglevel truoc khi dong bo cron & khoi dong crond neu chet; dang ky cron gia han tu dong & AdShield
 CRON_FILE="/etc/crontabs/root"
 mkdir -p /etc/crontabs
 cron_changed=0
 cron_fail=0
+_cur_cl=$(uci -q get system.@system[0].cronloglevel 2>/dev/null || true)
+_cl_dirty=0
+case "$_cur_cl" in
+    ''|*[!0-9]*) _cl_dirty=1; _cur_cl=0 ;;
+esac
+if [ "$_cl_dirty" = "1" ] || [ "$_cur_cl" -lt 9 ]; then
+    if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+        _sys_ops=$(mktemp /tmp/dd_def_sys.XXXXXX 2>/dev/null || true)
+        if [ -n "$_sys_ops" ] && [ -f "$_sys_ops" ]; then
+            printf 'set @system[0].cronloglevel=9\n' > "$_sys_ops"
+            _sys_rc=0
+            doanduy_uci_tx_commit system "$_sys_ops" || _sys_rc=$?
+            rm -f "$_sys_ops" 2>/dev/null || true
+            if [ "$_sys_rc" -eq 0 ] || [ "$_sys_rc" -eq 3 ]; then
+                cron_changed=1
+            else
+                cron_fail=1
+            fi
+        else
+            cron_fail=1
+        fi
+    else
+        if uci -q set system.@system[0].cronloglevel=9 2>/dev/null && uci commit system 2>/dev/null; then
+            cron_changed=1
+        else
+            cron_fail=1
+        fi
+    fi
+fi
 _is_l2_inst=0
 _has_modem_inst=0
 if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
@@ -150,26 +179,11 @@ elif [ "$_has_modem_inst" -eq 0 ] && [ -f "$CRON_FILE" ]; then
         fi
     fi
 fi
-_cur_cl=$(uci -q get system.@system[0].cronloglevel 2>/dev/null || true)
-case "$_cur_cl" in
-    ''|*[!0-9]*) _cur_cl=0 ;;
-esac
-if [ "$_cur_cl" -lt 9 ]; then
-    if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
-        _sys_ops=$(mktemp /tmp/dd_def_sys.XXXXXX 2>/dev/null || true)
-        if [ -n "$_sys_ops" ] && [ -f "$_sys_ops" ]; then
-            printf "set @system[0].cronloglevel='9'\n" > "$_sys_ops"
-            doanduy_uci_tx_commit system "$_sys_ops"
-            _sys_rc=$?
-            rm -f "$_sys_ops" 2>/dev/null || true
-            [ "$_sys_rc" -eq 0 ] && cron_changed=1
-        fi
-    else
-        uci -q set system.@system[0].cronloglevel='9' 2>/dev/null && uci commit system 2>/dev/null && cron_changed=1
-    fi
+if [ -s "$CRON_FILE" ] && command -v pidof >/dev/null 2>&1 && ! pidof crond >/dev/null 2>&1; then
+    cron_changed=1
 fi
 if [ "$cron_changed" = "1" ]; then
-    if [ ! -x /etc/init.d/cron ] || ! { /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1; }; then
+    if [ ! -x /etc/init.d/cron ] || ! { /etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron reload >/dev/null 2>&1; }; then
         cron_fail=1
     fi
 fi
@@ -247,6 +261,7 @@ if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
             fi
             if [ "$_dd_monitor_only" -eq 0 ]; then
                 printf 'set duydoan_5g=interface\nset duydoan_5g.proto=duydoan5g\n'
+                [ "$_dd_migrate" = "1" ] && printf 'set duydoan_5g.auto=1\ndelete duydoan_5g.disabled\n'
                 [ "$_dd_prev_dd_proto" = "duydoan5g" ] || printf 'delete duydoan_5g.device\n'
                 [ -z "$(uci -q get network.duydoan_5g.apn)" ] && printf 'set duydoan_5g.apn=%s\n' "$_dd_inh_apn"
                 [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && printf 'set duydoan_5g.pdptype=%s\n' "$_dd_inh_pdp"
@@ -282,6 +297,10 @@ else
     if [ "$_dd_monitor_only" -eq 0 ]; then
         uci set network.duydoan_5g=interface
         uci set network.duydoan_5g.proto='duydoan5g'
+        if [ "$_dd_migrate" = "1" ]; then
+            uci set network.duydoan_5g.auto='1'
+            uci -q delete network.duydoan_5g.disabled
+        fi
         [ "$_dd_prev_dd_proto" = "duydoan5g" ] || uci -q delete network.duydoan_5g.device
         [ -z "$(uci -q get network.duydoan_5g.apn)" ] && uci set "network.duydoan_5g.apn=$_dd_inh_apn"
         [ -z "$(uci -q get network.duydoan_5g.pdptype)" ] && uci set "network.duydoan_5g.pdptype=$_dd_inh_pdp"

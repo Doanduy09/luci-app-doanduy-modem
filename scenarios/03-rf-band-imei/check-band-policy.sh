@@ -444,15 +444,13 @@ if command -v lua >/dev/null 2>&1 || command -v lua5.1 >/dev/null 2>&1; then
     [ -f "$fixture/rf_tmp/sierra_wrote" ]
 fi
 
-# S03-3: sendAT terminal must block destructive AT commands (CFUN=0/4/1,1, EGMR=1, AT&F) while allowing safe queries
+# S03-3: sendAT terminal must block destructive AT commands (CFUN=0/4/15/1,1, vendor IMEI writes, CPIN=, AT&F) while allowing safe queries
 MOCK_RF_PORT="$fixture/rf_dev/ttyCardA"; MOCK_AT_MODE=at_ok
-r_blk_cfun=$(rf_run_call sendAT '{"cmd":"AT +CFUN = 4"}')
-printf '%s' "$r_blk_cfun" | grep -q '"success":false'
-printf '%s' "$r_blk_cfun" | grep -q '"blocked":true'
-r_blk_egmr=$(rf_run_call sendAT '{"cmd":"AT+EGMR=1,7,\"356938035643809\""}')
-printf '%s' "$r_blk_egmr" | grep -q '"blocked":true'
-r_blk_atf=$(rf_run_call sendAT '{"cmd":"AT&F"}')
-printf '%s' "$r_blk_atf" | grep -q '"blocked":true'
+for bad_rf_at in 'AT +CFUN = 4' 'AT+CFUN=15' 'AT+EGMR=1,7,\"356938035643809\"' 'AT+EGMREXT=1,7,\"356938035643809\"' 'AT+SIMEI=356938035643809' 'AT+MODIMEI=356938035643809' 'AT!NVENCRYPTIMEI=1' 'AT+CPIN=\"1234\"' 'AT&F'; do
+    r_blk=$(rf_run_call sendAT "$(printf '{"cmd":"%s"}' "$bad_rf_at")")
+    printf '%s' "$r_blk" | grep -q '"success":false'
+    printf '%s' "$r_blk" | grep -q '"blocked":true'
+done
 r_ok_ati=$(rf_run_call sendAT '{"cmd":"ATI"}')
 printf '%s' "$r_ok_ati" | grep -q '"success":true'
 

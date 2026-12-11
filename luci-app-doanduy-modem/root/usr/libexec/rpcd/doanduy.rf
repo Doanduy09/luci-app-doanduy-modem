@@ -770,7 +770,7 @@ rf_handle_set_ttl() {
 			/usr/bin/doanduy_mwan reload >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- || _rb_ok=0
 		fi
 		/etc/init.d/firewall reload >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- || _rb_ok=0
-		if [ -f /var/run/doanduy_ecm_ttl_stopped ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+		if [ "${_prev_ecm_marker:-0}" -eq 0 ] && [ -f /var/run/doanduy_ecm_ttl_stopped ] && [ -x /etc/init.d/qca-nss-ecm ]; then
 			/etc/init.d/qca-nss-ecm start >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- && rm -f /var/run/doanduy_ecm_ttl_stopped 2>/dev/null || _rb_ok=0
 		fi
 		[ "$_rb_ok" -eq 1 ]
@@ -800,7 +800,7 @@ rf_handle_set_ttl() {
 			if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]; then
 				/usr/bin/doanduy_mwan reload >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- || _fail_with_ttl_rollback "Lỗi đồng bộ lại Multi-WAN khi tắt ép TTL"
 			fi
-			if [ -f /var/run/doanduy_ecm_ttl_stopped ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+			if [ "${_prev_ecm_marker:-0}" -eq 0 ] && [ -f /var/run/doanduy_ecm_ttl_stopped ] && [ -x /etc/init.d/qca-nss-ecm ]; then
 				/etc/init.d/qca-nss-ecm start >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- && rm -f /var/run/doanduy_ecm_ttl_stopped 2>/dev/null || true
 			fi
 			if ! rm -f /tmp/custom_ttl.dat /etc/custom_ttl.dat 2>/dev/null || [ -e /tmp/custom_ttl.dat ] || [ -e /etc/custom_ttl.dat ]; then
@@ -846,7 +846,7 @@ rf_handle_set_ttl() {
 				_fail_with_ttl_rollback "Lỗi tải lại tường lửa khi gỡ luật TTL"
 			fi
 		fi
-		if [ -f /var/run/doanduy_ecm_ttl_stopped ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+		if [ "${_prev_ecm_marker:-0}" -eq 0 ] && [ -f /var/run/doanduy_ecm_ttl_stopped ] && [ -x /etc/init.d/qca-nss-ecm ]; then
 			/etc/init.d/qca-nss-ecm start >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- && rm -f /var/run/doanduy_ecm_ttl_stopped 2>/dev/null || true
 		fi
 		if ! rm -f /tmp/custom_ttl.dat /etc/custom_ttl.dat 2>/dev/null || [ -e /tmp/custom_ttl.dat ] || [ -e /etc/custom_ttl.dat ]; then
@@ -917,6 +917,8 @@ rf_handle_set_ttl() {
 			fi
 			rm -f "$_fw_ops" 2>/dev/null || true
 		fi
+		_prev_ecm_marker=0
+		[ -f /var/run/doanduy_ecm_ttl_stopped ] && _prev_ecm_marker=1
 		if [ -x /etc/init.d/qca-nss-ecm ]; then
 			if /etc/init.d/qca-nss-ecm status >/dev/null 2>&1 4>&- 5>&- 6>&- 8>&- || [ -d /sys/kernel/debug/ecm ]; then
 				touch /var/run/doanduy_ecm_ttl_stopped 2>/dev/null || true
@@ -1002,7 +1004,7 @@ case "$1" in
 						card_id=$(resolve_card_identity "$port" "$ati" "$imei" "$_rf_sn_raw" "$_rf_sysfs" "$_rf_no_sn_reprobe" 2>/dev/null || true)
 						rf_payload=$(printf "RF_PORT='%s'\nRF_IMEI='%s'\nRF_VENDOR='%s'\nRF_MODEL='%s'\nRF_CARD_ID='%s'" "$(san "$port")" "$(san "$imei")" "$(san "$vendor")" "$(san "$model")" "$(san "$card_id")")
 						[ -n "$_probe_out" ] && rf_write_safe "$_probe_out" "$rf_payload" 600 || exit 1
-						rf_write_safe /tmp/duydoan5g_rf_status.cache "$rf_payload" 644 2>/dev/null || true
+						rf_write_safe /tmp/duydoan5g_rf_status.cache "$rf_payload" 600 2>/dev/null || true
 					) 9>"$AT_LOCK" 2>/dev/null
 					if [ "$?" -eq 0 ] && [ -n "$_probe_out" ] && [ -r "$_probe_out" ] && [ "$(read_kv_val "$_probe_out" RF_PORT)" = "$port" ]; then
 						imei=$(read_kv_val "$_probe_out" RF_IMEI)
@@ -1452,7 +1454,7 @@ case "$1" in
 					*) echo '{"success":false,"message":"Lệnh AT phải bắt đầu bằng AT!"}'; exit 0 ;;
 				esac
 				_at_norm=$(printf '%s' "$cmd" | tr -d ' \t\r\n' | tr 'a-z' 'A-Z')
-				if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|1,1)([^0-9]|$)|\+EGMR=1,|\+QPRTPARA|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
+				if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|15|1,1)([^0-9]|$)|\+EGMR=1,|\+EGMREXT=|\+SIMEI=|\+MODIMEI=|\+QPRTP|!NVENCRYPTIMEI|!NVIMEIUNLOCK|!NVRESTORE|!OPENLOCK|!IMAGE=|\+CPIN=|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
 					echo '{"success":false,"blocked":true,"message":"Lệnh AT bị chặn trong Terminal (AT+CFUN=0/4/1,1, ghi IMEI +EGMR=1, khóa/đổi PIN +CLCK/+CPWD, hoặc reset gốc) — vui lòng dùng mục chức năng chuyên biệt!"}'
 					exit 0
 				fi

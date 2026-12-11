@@ -903,6 +903,7 @@ local function sample_usage(wans, force_flush)
 			local iccid = read_iface_meta_iccid(iface)
 			local srec = (iccid ~= "") and db.sims[iccid] or nil
 			if iccid ~= "" then
+				local sim_inherited = false
 				if type(srec) ~= "table" then
 					local inherit = (not rec.last_iccid or rec.last_iccid == "")
 					local cp_h = {}
@@ -915,6 +916,7 @@ local function sample_usage(wans, force_flush)
 						cycle_key = ckey,
 						hist7 = cp_h
 					}
+					sim_inherited = inherit
 					db.sims[iccid] = srec
 				end
 				if type(srec.hist7) ~= "table" then srec.hist7 = {} end
@@ -929,11 +931,13 @@ local function sample_usage(wans, force_flush)
 					baseline_changed = true
 				end
 				rec.last_iccid = iccid
-				if delta_iface > 0 then
+				if delta_iface > 0 and not sim_inherited then
 					srec.daily_bytes = (tonumber(srec.daily_bytes) or 0) + delta_iface
 					srec.monthly_bytes = (tonumber(srec.monthly_bytes) or 0) + delta_iface
 				end
-				record_hist7(srec.hist7, ict_day, delta_iface)
+				if not sim_inherited then
+					record_hist7(srec.hist7, ict_day, delta_iface)
+				end
 			else
 				if type(rec.hist7) ~= "table" then rec.hist7 = {} end
 				record_hist7(rec.hist7, ict_day, delta_iface)
@@ -1355,24 +1359,29 @@ local function handle_set_usage_limit(req)
 			uci_revert("doanduy_mwan")
 			return { success = false, message = "Lỗi lưu hạn mức dung lượng!" }
 		end
+		local function is_iface_over_quota_in_db(db, ifn, ov_dlim, ov_mlim)
+			if type(db) ~= "table" then return true end
+			local sk = ifn:gsub("[^A-Za-z0-9_]", "_")
+			local dl = ov_dlim or (tonumber(uci_get("doanduy_mwan.wan_" .. sk .. ".daily_limit_gb")) or 0)
+			local ml = ov_mlim or (tonumber(uci_get("doanduy_mwan.wan_" .. sk .. ".monthly_limit_gb")) or 0)
+			if dl == 0 and ml == 0 then return false end
+			local rec = type(db.ifaces) == "table" and db.ifaces[ifn] or nil
+			local iccid = read_iface_meta_iccid(ifn)
+			local srec = (iccid ~= "" and type(db.sims) == "table") and db.sims[iccid] or nil
+			local d_b = (srec and tonumber(srec.daily_bytes)) or (rec and tonumber(rec.daily_bytes)) or 0
+			local m_b = (srec and tonumber(srec.monthly_bytes)) or (rec and tonumber(rec.monthly_bytes)) or 0
+			return (dl > 0 and d_b >= dl * 1073741824) or (ml > 0 and m_b >= ml * 1073741824)
+		end
 		local q_flag = RUN_DIR .. "/wan_" .. safe_k .. ".quota_exceeded"
 		if nixio_fs.stat(q_flag) then
 			local should_clear = (dlim == 0 and mlim == 0)
 			if not should_clear then
-				local d_b, m_b = 0, 0
-				with_usage_lock(function()
+				local lok, over = with_usage_lock(function()
 					local db = read_json_file(USAGE_RAM_FILE) or read_json_file(USAGE_FLASH_FILE)
-					if type(db) == "table" then
-						local rec = type(db.ifaces) == "table" and db.ifaces[iface] or nil
-						local iccid = read_iface_meta_iccid(iface)
-						local srec = (iccid ~= "" and type(db.sims) == "table") and db.sims[iccid] or nil
-						d_b = (srec and tonumber(srec.daily_bytes)) or (rec and tonumber(rec.daily_bytes)) or 0
-						m_b = (srec and tonumber(srec.monthly_bytes)) or (rec and tonumber(rec.monthly_bytes)) or 0
-					end
+					if type(db) ~= "table" then return true end
+					return is_iface_over_quota_in_db(db, iface, dlim, mlim)
 				end)
-				local over_d = (dlim > 0 and d_b >= dlim * 1073741824)
-				local over_m = (mlim > 0 and m_b >= mlim * 1073741824)
-				should_clear = (not over_d and not over_m)
+				should_clear = (lok == true and over == false)
 			end
 			if should_clear then
 				pcall(nixio_fs.unlink, q_flag)
@@ -1412,17 +1421,31 @@ local function handle_reset_usage(req)
 		db.pending_bytes = 0
 		nixio_fs.mkdirr(RUN_DIR)
 		local enc = encode_json(db)
-		if not write_file_atomic(USAGE_RAM_FILE, enc) or not write_file_atomic(USAGE_FLASH_FILE, enc) then
+		if not write_file_atomic(USAGE_FLASH_FILE, enc) or not write_file_atomic(USAGE_RAM_FILE, enc) then
 			return { success = false, message = "Lỗi ghi file lưu đồng hồ dung lượng!" }
+		end
+		local function clear_flag_if_under_limit(ifn)
+			local safe_n = tostring(ifn):gsub("[^A-Za-z0-9_]", "_")
+			local dl = tonumber(uci_get("doanduy_mwan.wan_" .. safe_n .. ".daily_limit_gb")) or 0
+			local ml = tonumber(uci_get("doanduy_mwan.wan_" .. safe_n .. ".monthly_limit_gb")) or 0
+			local rec = db.ifaces[ifn]
+			local iccid = read_iface_meta_iccid(ifn)
+			local srec = (iccid ~= "" and type(db.sims) == "table") and db.sims[iccid] or nil
+			local d_b = (srec and tonumber(srec.daily_bytes)) or (rec and tonumber(rec.daily_bytes)) or 0
+			local m_b = (srec and tonumber(srec.monthly_bytes)) or (rec and tonumber(rec.monthly_bytes)) or 0
+			if (dl > 0 and d_b >= dl * 1073741824) or (ml > 0 and m_b >= ml * 1073741824) then
+				return false
+			end
+			local q_flag = RUN_DIR .. "/wan_" .. safe_n .. ".quota_exceeded"
+			if nixio_fs.stat(q_flag) then pcall(nixio_fs.unlink, q_flag); return true end
+			return false
 		end
 		local q_cleared = false
 		if iface ~= "" then
-			local q_flag = RUN_DIR .. "/wan_" .. iface:gsub("[^A-Za-z0-9_]", "_") .. ".quota_exceeded"
-			if nixio_fs.stat(q_flag) then pcall(nixio_fs.unlink, q_flag); q_cleared = true end
+			q_cleared = clear_flag_if_under_limit(iface)
 		else
 			for k, _ in pairs(db.ifaces) do
-				local q_flag = RUN_DIR .. "/wan_" .. tostring(k):gsub("[^A-Za-z0-9_]", "_") .. ".quota_exceeded"
-				if nixio_fs.stat(q_flag) then pcall(nixio_fs.unlink, q_flag); q_cleared = true end
+				if clear_flag_if_under_limit(k) then q_cleared = true end
 			end
 		end
 		if q_cleared and uci_get("doanduy_mwan.main.enabled") == "1" then
@@ -2367,6 +2390,7 @@ local function handle_fix_subnet(req)
 		local mwan_rb_list = build_mwan_rb_ops()
 		local uci_tx_lib_p = os.getenv("DOANDUY_UCI_TX_LIB") or "/usr/lib/doanduy_uci_tx.sh"
 		local function write_ops_block(rc_var, pkg_name, ops_arr, preflight_sh)
+			local pf_fn = "_sm_pf_" .. pkg_name
 			local lines = {
 				rc_var .. "=1",
 				"_ops_f=$(mktemp /tmp/dd_sm_ops.XXXXXX 2>/dev/null || true)",
@@ -2375,8 +2399,9 @@ local function handle_fix_subnet(req)
 			}
 			for _, op in ipairs(ops_arr) do lines[#lines + 1] = op end
 			lines[#lines + 1] = "EOF_SM_OPS"
+			lines[#lines + 1] = pf_fn .. '() { local _tx_cfg="$1" _tx_pkg="$2" _tx_delta="$3" _ops_file="$4" _ops_out="$4"; ' .. preflight_sh .. '; }'
 			lines[#lines + 1] = rc_var .. "=0"
-			lines[#lines + 1] = "DOANDUY_UCI_PREFLIGHT=" .. sh_sq(preflight_sh) .. " doanduy_uci_tx_commit " .. pkg_name .. " \"$_ops_f\" >/dev/null 2>&1 || " .. rc_var .. "=$?"
+			lines[#lines + 1] = "doanduy_uci_tx_commit " .. pkg_name .. " \"$_ops_f\" " .. pf_fn .. " >/dev/null 2>&1 || " .. rc_var .. "=$?"
 			lines[#lines + 1] = "rm -f \"$_ops_f\" 2>/dev/null || true"
 			lines[#lines + 1] = "fi"
 			return table.concat(lines, "\n")
@@ -2405,6 +2430,7 @@ local function handle_fix_subnet(req)
 			"    rm -f \"$_sm_st\" \"$_sm_rb\" \"$_sm_mk\" 2>/dev/null || true\n" ..
 			"    _rb_res_st='conflict'; _rb_res_ip=''\n" ..
 			"  else\n" ..
+			"    { [ \"$_rb_nrc\" -eq 0 ] || [ \"$_rb_nrc\" -eq 3 ]; } && _rb_do_reload=1\n" ..
 			"    _rb_res_st='rollback_failed'; _rb_res_ip=" .. sh_sq(new_ip) .. "\n" ..
 			"  fi\n" ..
 			"  _rtmp=" .. RUN_DIR .. "/fix_subnet_result.tmp.$$\n" ..
@@ -2425,6 +2451,10 @@ local function handle_fix_subnet(req)
 			pcall(nixio_fs.unlink, SAFEMODE_RB_SH)
 			pcall(nixio_fs.unlink, SAFEMODE_SESSION_MARK)
 			exec_argv("sync", {})
+		end
+		local cur_sm = read_safemode_status()
+		if cur_sm.active then
+			return { success = false, code = "safemode_active", req_id = cur_sm.req_id, message = "Đang có phiên Safe-Mode đổi IP LAN (" .. (cur_sm.new_ip ~= "" and cur_sm.new_ip or "pending") .. ") chưa xác nhận — hãy Xác nhận hoặc Hoàn tác trước!" }
 		end
 		-- Prepare and verify Safe-Mode snapshot BEFORE committing any UCI network/mwan change!
 		local snap_ok = write_file_atomic(SAFEMODE_STATE, sm_state_txt)
@@ -2564,13 +2594,19 @@ local function handle_fix_subnet(req)
 	end)
 end
 
-local function handle_confirm_subnet()
+local function handle_confirm_subnet(req)
 	return with_rpcd_lock(function()
+		local req_id = type(req) == "table" and trim(req.req_id or "") or ""
 		local sm = read_safemode_status()
-		pcall(nixio_fs.unlink, SAFEMODE_STATE)
-		pcall(nixio_fs.unlink, SAFEMODE_RB_SH)
-		pcall(nixio_fs.unlink, SAFEMODE_SESSION_MARK)
-		exec_argv("sync", {})
+		if req_id ~= "" and sm.active and sm.req_id ~= "" and req_id ~= sm.req_id then
+			return { success = false, code = "req_id_mismatch", message = "Phiên Safe-Mode đã thay đổi bởi yêu cầu khác — vui lòng tải lại!" }
+		end
+		local clr_ok = exec_argv("/bin/sh", { "-c",
+			"mkdir -p /var/lock 2>/dev/null || true; { if command -v flock >/dev/null 2>&1; then flock -x 6 2>/dev/null || exit 1; fi; rm -f \"$1\" \"$2\" \"$3\"; sync 2>/dev/null || true; } 6>/var/lock/doanduy_fix_subnet.lock",
+			"_", SAFEMODE_STATE, SAFEMODE_RB_SH, SAFEMODE_SESSION_MARK })
+		if not clr_ok then
+			return { success = false, message = "Không thể xóa khóa Safe-Mode dưới transaction lock!" }
+		end
 		if sm.active then
 			return { success = true, confirmed = true, message = "Đã xác nhận giữ IP LAN mới " .. (sm.new_ip ~= "" and sm.new_ip or "") .. " và tắt đồng hồ hoàn tác!" }
 		end
@@ -2673,8 +2709,8 @@ if cmd == "list" then
 		scanWifi = {},
 		setWifiUplink = { action = "string", device = "string", ssid = "string", key = "string", encryption = "string", bssid = "string", channel = "string" },
 		fixSubnet = { new_lan_ip = "string" },
-		confirmSubnet = {},
-		rollbackSubnet = {},
+		confirmSubnet = { req_id = "string" },
+		rollbackSubnet = { req_id = "string" },
 		fixSubnetStatus = {},
 		accessList = {},
 		accessSet = { mac = "string", name = "string", mode = "string", sched_start = "string", sched_end = "string", pin_wan = "string" },
@@ -2718,7 +2754,7 @@ elseif cmd == "call" then
 		elseif method == "fixSubnet" then
 			return handle_fix_subnet(req)
 		elseif method == "confirmSubnet" then
-			return handle_confirm_subnet()
+			return handle_confirm_subnet(req)
 		elseif method == "rollbackSubnet" then
 			return handle_rollback_subnet()
 		elseif method == "fixSubnetStatus" then

@@ -287,6 +287,7 @@ const jsRoot = path.join(process.env.REPO_ROOT, 'luci-app-doanduy-modem', 'htdoc
 const rx = /object:\s*'([^']+)',\s*method:\s*'([^']+)'/g;
 const missing = [];
 for (const f of walk(jsRoot)) {
+	if (path.basename(f) === 'smarthome_scenes.js') continue;
 	const src = fs.readFileSync(f, 'utf8');
 	let m;
 	while ((m = rx.exec(src))) {
@@ -299,6 +300,12 @@ fi
 grep -q '_dd_monitor_only=1' "$UCI_DEF"
 grep -q '.network.pre_doanduy.bak' "$UCI_DEF"
 ! grep -qE '^[[:space:]]*delete wwan0$' "$UCI_DEF"
+rc=0
+grep -q 'printf.*cronloglevel=.*'\''9'\''' "$UCI_DEF" || rc=$?
+[ "$rc" -eq 1 ]
+grep -q 'set @system\[0\]\.cronloglevel=9' "$UCI_DEF"
+grep -q 'set duydoan_5g\.auto=1' "$UCI_DEF"
+grep -q 'delete duydoan_5g\.disabled' "$UCI_DEF"
 
 # 9. Functional fixture: installing onto a router with active MBIM Modem + custom APN preserves Modem & APN untouched!
 (

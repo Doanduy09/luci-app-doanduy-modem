@@ -11,8 +11,8 @@ var callDeleteSingleSMS  = rpc.declare({ object: 'luci.sms-status', method: 'del
 var callSendSMS          = rpc.declare({ object: 'luci.sms-status', method: 'sendSMS', params: ['target', 'msg'] });
 var callCheckDataBalance = rpc.declare({ object: 'luci.sms-status', method: 'checkDataBalance', expect: { } });
 var callSetSmsTgMirror   = rpc.declare({ object: 'luci.sms-status', method: 'setSmsTgMirror', params: ['enabled'], expect: { } });
-var callGetSimLockState  = rpc.declare({ object: 'luci.sms-status', method: 'getSimLockState', expect: { } });
-var callUnlockSimPinPuk  = rpc.declare({ object: 'luci.sms-status', method: 'unlockSimPinPuk', params: ['pin', 'puk'], expect: { } });
+var callGetSimLockState  = rpc.declare({ object: 'luci.sms-status', method: 'getSimLockState', params: ['iface'], expect: { } });
+var callUnlockSimPinPuk  = rpc.declare({ object: 'luci.sms-status', method: 'unlockSimPinPuk', params: ['pin', 'puk', 'iface'], expect: { } });
 var callSimGetState      = rpc.declare({ object: 'doanduy.sim', method: 'getState', expect: { } });
 var callSimSaveTime      = rpc.declare({ object: 'doanduy.sim', method: 'saveTime', params: ['time'], expect: { } });
 var callSimSavePackage   = rpc.declare({ object: 'doanduy.sim', method: 'savePackage', params: ['package', 'dest'], expect: { } });
@@ -1300,7 +1300,7 @@ return baseclass.extend({
                         class: 'btn cbi-button',
                         style: 'font-weight: 700; font-size: 12px; padding: 6px 10px; border-radius: 6px; border: 1px solid ' + (smsRes.pin_halted ? '#fca5a5' : '#cbd5e1') + '; background: ' + (smsRes.pin_halted ? '#fef2f2' : '#fff7ed') + '; color: ' + (smsRes.pin_halted ? '#991b1b' : '#9a3412') + ';',
                         click: function() {
-                            callGetSimLockState().then(function(st) {
+                            callGetSimLockState(smsRes.act_iface || '').then(function(st) {
                                 var ls = (st && st.lock_state) || 'UNKNOWN';
                                 var inpPin = E('input', { type: 'password', placeholder: 'PIN 4–8 số', class: 'cbi-input-text', style: 'width: 140px;' });
                                 var inpPuk = E('input', { type: 'text', placeholder: 'PUK 8 số (nếu cần)', class: 'cbi-input-text', style: 'width: 160px;' });
@@ -1323,7 +1323,7 @@ return baseclass.extend({
                                 var modalBtns = [ E('button', { class: 'btn', click: ui.hideModal }, 'Đóng') ];
                                 if (ls !== 'READY' && ls !== 'ABSENT') {
                                     modalBtns.push(E('button', { class: 'btn cbi-button-save', click: function() {
-                                        callUnlockSimPinPuk(String(inpPin.value || ''), String(inpPuk.value || '')).then(function(ur) {
+                                        callUnlockSimPinPuk(String(inpPin.value || ''), String(inpPuk.value || ''), (st && st.iface) || smsRes.act_iface || '').then(function(ur) {
                                             ui.hideModal();
                                             ui.addNotification(null, E('p', [(ur && ur.message) || 'Xong!']), (ur && ur.success) ? 'info' : 'error');
                                         }).catch(function(err) {

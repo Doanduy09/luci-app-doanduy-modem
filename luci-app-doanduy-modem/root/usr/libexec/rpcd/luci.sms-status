@@ -1815,7 +1815,7 @@ do_send_sms() {
 
 case "$1" in
     list)
-        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"getNeighbours":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{},"unlockSimPinPuk":{"pin":"string","puk":"string"}}'
+        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{},"setCustomAtPort":{"port":"string"},"fetchSMSNow":{},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string"},"getBandState":{},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string"},"getCellInfo":{},"getNeighbours":{},"setCellLock":{"action":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{"iface":"string"},"unlockSimPinPuk":{"pin":"string","puk":"string","iface":"string"}}'
         ;;
     call)
         input=""
@@ -1886,7 +1886,7 @@ case "$1" in
                     *) echo '{"success":false,"message":"Lệnh AT phải bắt đầu bằng AT!"}'; exit 0 ;;
                 esac
                 _at_norm=$(printf '%s' "$cmd" | tr -d ' \t\r\n' | tr 'a-z' 'A-Z')
-                if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|1,1)([^0-9]|$)|\+EGMR=1,|\+QPRTPARA|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
+                if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|15|1,1)([^0-9]|$)|\+EGMR=1,|\+EGMREXT=|\+SIMEI=|\+MODIMEI=|\+QPRTP|!NVENCRYPTIMEI|!NVIMEIUNLOCK|!NVRESTORE|!OPENLOCK|!IMAGE=|\+CPIN=|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
                     echo '{"success":false,"blocked":true,"message":"Lệnh AT bị chặn trong Terminal (AT+CFUN=0/4/1,1, ghi IMEI +EGMR=1, khóa/đổi PIN +CLCK/+CPWD, hoặc reset gốc) — vui lòng dùng mục chức năng chuyên biệt!"}'
                     exit 0
                 fi
@@ -2756,9 +2756,15 @@ EOFTG
                 [ -z "$carrier_preset" ] && carrier_preset='{"carrier":"Viettel","dest":"191","syntax":"KTTK","status":"STANDBY"}'
                 _tg_mir=0; _pin_hlt=0; _phf=""
                 [ "$(tr -cd '01' < /etc/config/doanduy_sms_tg_mirror 2>/dev/null | head -c1)" = "1" ] && _tg_mir=1
-                for _phf in /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_*; do
-                    [ -f "$_phf" ] && { _pin_hlt=1; break; }
-                done
+                if [ -n "$act_iface" ]; then
+                    for _phf in "/var/run/duydoan5g_pin_${act_iface}" "/tmp/duydoan5g_pin_halt_${act_iface}" "/etc/config/.duydoan5g_pin_halt_${act_iface}"; do
+                        [ -f "$_phf" ] && { _pin_hlt=1; break; }
+                    done
+                else
+                    for _phf in /tmp/duydoan5g_pin_halt_* /etc/config/.duydoan5g_pin_halt_*; do
+                        [ -f "$_phf" ] && { _pin_hlt=1; break; }
+                    done
+                fi
                 printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"sms_tg_mirror":%s,"pin_halted":%s,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
                     "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" \
                     "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" \
@@ -5096,6 +5102,10 @@ EOF
                 _sl_port=$(get_active_modem_port 2>/dev/null || true)
                 [ -n "$_sl_port" ] && [ -c "$_sl_port" ] || { echo '{"success":false,"lock_state":"NO_PORT","message":"Không tìm thấy cổng AT Modem!"}'; exit 0; }
                 _sl_if=$(_resolve_pin_iface_for_port "$_sl_port" "$_sl_req_if" 2>/dev/null || true)
+                if [ -n "$_sl_req_if" ] && [ -z "$_sl_if" ]; then
+                    echo '{"success":false,"code":"iface_unmapped","message":"Không ánh xạ được cổng AT tới interface modem được chọn!"}'
+                    exit 0
+                fi
                 _sl_cpin=$(send_at_direct "$_sl_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
                 _sl_qpinc=$(send_at_direct "$_sl_port" "AT+QPINC?" 2>/dev/null | tr -d '\r' || true)
                 if ! printf '%s' "$_sl_qpinc" | grep -qi '+QPINC:'; then
@@ -5137,30 +5147,47 @@ EOF
                     echo '{"success":false,"code":"iface_unmapped","message":"Không ánh xạ được cổng AT tới interface modem — giữ nguyên các chốt PIN hiện có để bảo vệ SIM khác!"}'
                     exit 0
                 fi
-                _ul_cpin=$(send_at_direct "$_ul_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
-                if printf '%s' "$_ul_cpin" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
-                    rm -f "/var/run/duydoan5g_pin_${_ul_if}" "/tmp/duydoan5g_pin_halt_${_ul_if}" "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
-                    printf '{"success":true,"lock_state":"READY","iface":"%s","message":"SIM đã sẵn sàng (READY), không bị khóa PIN/PUK!"}\n' "$(json_esc "$_ul_if")"
-                    exit 0
-                elif printf '%s' "$_ul_cpin" | grep -qi "SIM PUK"; then
-                    if [ "${#_ul_puk}" -ne 8 ]; then
-                        echo '{"success":false,"lock_state":"SIM PUK","message":"SIM đang khóa PUK! Cần nhập đúng mã PUK 8 chữ số kèm PIN mới."}'
+                _pin_lock="${WWAN_LOCK_DIR:-/var/lock}/doanduy_pin_${_ul_if}.lock"
+                mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+                (
+                    if command -v flock >/dev/null 2>&1; then
+                        flock -x -n 6 2>/dev/null || { echo '{"success":false,"code":"pin_busy","message":"Đang có thao tác mở khóa SIM khác cho modem này!"}'; exit 0; }
+                    fi
+                    _ul_cpin=$(send_at_direct "$_ul_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
+                    if printf '%s' "$_ul_cpin" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
+                        rm -f "/var/run/duydoan5g_pin_${_ul_if}" "/tmp/duydoan5g_pin_halt_${_ul_if}" "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
+                        printf '{"success":true,"lock_state":"READY","iface":"%s","message":"SIM đã sẵn sàng (READY), không bị khóa PIN/PUK!"}\n' "$(json_esc "$_ul_if")"
+                        exit 0
+                    elif printf '%s' "$_ul_cpin" | grep -qi "SIM PUK"; then
+                        if [ "${#_ul_puk}" -ne 8 ]; then
+                            echo '{"success":false,"lock_state":"SIM PUK","message":"SIM đang khóa PUK! Cần nhập đúng mã PUK 8 chữ số kèm PIN mới."}'
+                            exit 0
+                        fi
+                        _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_puk}\",\"${_ul_pin}\"" 2>/dev/null | tr -d '\r' || true)
+                    elif printf '%s' "$_ul_cpin" | grep -qi "SIM PIN"; then
+                        _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_pin}\"" 2>/dev/null | tr -d '\r' || true)
+                    else
+                        printf '{"success":false,"lock_state":"UNKNOWN","iface":"%s","message":"Không xác định được trạng thái SIM (+CPIN?) — từ chối gửi PIN để tránh trừ lượt vô ích!"}\n' "$(json_esc "$_ul_if")"
                         exit 0
                     fi
-                    _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_puk}\",\"${_ul_pin}\"" 2>/dev/null || true)
-                else
-                    _ul_resp=$(send_at_direct "$_ul_port" "AT+CPIN=\"${_ul_pin}\"" 2>/dev/null || true)
-                fi
-                if printf '%s' "$_ul_resp" | grep -q "OK"; then
-                    rm -f "/var/run/duydoan5g_pin_${_ul_if}" "/tmp/duydoan5g_pin_halt_${_ul_if}" "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
-                    command -v ubus >/dev/null 2>&1 && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_ul_if}" up ) </dev/null >/dev/null 2>&1 || true
-                    printf '{"success":true,"lock_state":"READY","iface":"%s","message":"Đã mở khóa SIM thành công! Modem đang đăng ký mạng lại."}\n' "$(json_esc "$_ul_if")"
-                else
-                    _h_hash=$(printf '%s' "$_ul_pin" | sha256sum 2>/dev/null | awk '{print $1}')
-                    printf '%s\n' "${_h_hash:-err}" > "/tmp/duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
-                    printf '%s\n' "${_h_hash:-err}" > "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
-                    printf '{"success":false,"iface":"%s","message":"Mở khóa SIM thất bại (%s) — đã bật chốt chống thử lại tự động tránh khóa PUK!"}\n' "$(json_esc "$_ul_if")" "$(json_esc "$(printf '%s' "$_ul_resp" | tr '\r\n' ' ' | head -c 100)")"
-                fi
+                    _ul_ok=0
+                    if printf '%s\n' "$_ul_resp" | grep -qxE '[[:space:]]*OK[[:space:]]*'; then
+                        _ul_verify=$(send_at_direct "$_ul_port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
+                        if printf '%s' "$_ul_verify" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
+                            _ul_ok=1
+                        fi
+                    fi
+                    if [ "$_ul_ok" -eq 1 ]; then
+                        rm -f "/var/run/duydoan5g_pin_${_ul_if}" "/tmp/duydoan5g_pin_halt_${_ul_if}" "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
+                        command -v ubus >/dev/null 2>&1 && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_ul_if}" up ) </dev/null >/dev/null 2>&1 || true
+                        printf '{"success":true,"lock_state":"READY","iface":"%s","message":"Đã mở khóa SIM thành công! Modem đang đăng ký mạng lại."}\n' "$(json_esc "$_ul_if")"
+                    else
+                        _h_hash=$(printf '%s' "$_ul_pin" | sha256sum 2>/dev/null | awk '{print $1}')
+                        printf '%s\n' "${_h_hash:-err}" > "/tmp/duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
+                        printf '%s\n' "${_h_hash:-err}" > "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
+                        printf '{"success":false,"iface":"%s","message":"Mở khóa SIM thất bại (%s) — đã bật chốt chống thử lại tự động tránh khóa PUK!"}\n' "$(json_esc "$_ul_if")" "$(json_esc "$(printf '%s' "$_ul_resp" | tr '\r\n' ' ' | head -c 100)")"
+                    fi
+                ) 6>>"$_pin_lock"
                 ;;
         esac
         ;;

@@ -89,14 +89,14 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T09:04:24.588Z",
-      "verified_on": "Lab-Debian-NonRoot-BusyBoxAsh-MMIsolated-v2.9.0-r138",
+      "verified_at": "2026-12-11T09:50:46.240Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sms.js": {
-          "sha256": "0c5c58cc09c05babfc4800f780c743b204c6efc560049488a3649aa907ffd178",
+          "sha256": "4358e74bf7cff2cc90c83acb10521b7e5e6263b7d01bf4f272314c3c8a033b4a",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh": {
@@ -116,7 +116,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "0eef6f60815fe37f3b3f34537c6c3ad51b0c8b68a3ddc4bc8b896d5992d8bebe",
+          "sha256": "4cc6fefc564d456e546451a4fa60dabacf3cfe632005ab7cba6fdd74a14e4ee7",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -124,7 +124,7 @@
           "mode": "100644"
         },
         "scenarios/02-sim-sms/check-sim-schedule.sh": {
-          "sha256": "0ec107198832d7cdc71ba126f9cb70d19856834fc5a23570f145d374f5ae449c",
+          "sha256": "19bfe0f5547a10a26dcdd80b83a6e240ce3c69d5baab9d5275db06407a909977",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check.ps1": {
@@ -145,8 +145,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T08:42:12.011Z",
-      "verified_on": "Lab-Debian-Syntax+Scenarios-v2.9.0-r138",
+      "verified_at": "2026-12-11T09:50:46.380Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -173,7 +173,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf": {
-          "sha256": "bde73354aca9962d3a882b1752ce108a405a558d57c1f64d4e60a32cbe56ad1a",
+          "sha256": "b1ecfaf1015738e4866bb58ce0578e97779ecc022751fc67ab2f15c06ed2c463",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
@@ -185,7 +185,7 @@
           "mode": "100644"
         },
         "scenarios/03-rf-band-imei/check-band-policy.sh": {
-          "sha256": "29262d3ac1060469bec8feb1172cf9cbad2fe2bbdec75a0aad438aedd995291c",
+          "sha256": "f439d70e4cc9ec01a030a5f1c973d5d4a2224395aca5f03349b1c4c7fc3c740f",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {
@@ -282,8 +282,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T08:42:12.151Z",
-      "verified_on": "Lab-Debian-Syntax+Scenarios-v2.9.0-r138",
+      "verified_at": "2026-12-11T09:50:46.508Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -293,7 +293,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
-          "sha256": "64a07e3fdeb73ecc044e55ca056df80b02d6563540afb7273fc0bf3aaa0fc810",
+          "sha256": "ec302d46a7208a83f4042f5a9a0ce9c1e823f74e914442b17821af1c2395df68",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
@@ -333,7 +333,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json": {
-          "sha256": "1a8965cc1ab85f473c852ab4d7cf3d2645218a89fbd777efce1f19da19ae66d5",
+          "sha256": "6adb014c430cf46a7c56434c699b4607d5c7b48381abdf81772dcad81bd0d34d",
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/README.md": {
@@ -341,7 +341,7 @@
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/check-adshield-optimizer.sh": {
-          "sha256": "d990f2fbec5b97640226a4f4413298aab7c73e89b840609a0e878eb409198440",
+          "sha256": "ec206955ed149bfeffe3977736337474a671f856cd4eb6874f87ab405e1fcb7c",
           "mode": "100755"
         },
         "scenarios/05-adshield-optimizer/check.ps1": {
@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T08:42:12.276Z",
-      "verified_on": "Lab-Debian-Syntax+Scenarios-v2.9.0-r138",
+      "verified_at": "2026-12-11T09:50:46.631Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -525,11 +525,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan": {
-          "sha256": "d46c0be811908aa58f3d4d7ac4ecf7f1067c73b8d026c3d8ef7ec9a119658025",
+          "sha256": "979b51f9bb5c44a157e5200174899d2f2f9ec7c1969d4b3539a3a50dccd649ff",
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "b63aefb388ad01ca53e604cac9546765809604c2e780cd9537b63515722e877a",
+          "sha256": "9c29e27a845f41486685a80c853ddd1c9fc5ecdd2e49aa4590b6095b17616206",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T08:42:12.406Z",
-      "verified_on": "Lab-Debian-Syntax+Scenarios-v2.9.0-r138",
+      "verified_at": "2026-12-11T09:50:46.754Z",
+      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "0ffd76a7a82449877ba2525ac78f6d0287d10f4285d8d8847040a17246bf082d",
+          "sha256": "78982df4fba9fa5cffd38887514eec9c9f12d51b9a9d32666a617bec37529da5",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

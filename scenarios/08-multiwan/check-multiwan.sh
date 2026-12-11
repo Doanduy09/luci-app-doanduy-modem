@@ -861,11 +861,16 @@ if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
         local pos_reset = assert(mwan_s:find("rec%.monthly_bytes = 0", 1), "cycle reset missing")
         local pos_add = assert(mwan_s:find("rec%.monthly_bytes = %(tonumber%(rec%.monthly_bytes%) or 0%) %+ d", 1), "delta add missing")
         assert(pos_reset < pos_add, "quota monthly_bytes reset must run BEFORE adding delta d")
-        -- 4. Safe-Mode Fix 01 & 02: snapshot verified BEFORE network commit, rollback keeps snapshot on failure & checks flock
+        -- 4. Safe-Mode Fix 01 & 02 + r139 fixes: snapshot verified BEFORE network commit, positional preflight fn, active safemode guard, non-double-count ICCID, partial quota reset guard
         local pos_snap = assert(mwan_s:find("local snap_ok = write_file_atomic%(SAFEMODE_STATE", 1), "pre-commit snap_ok missing")
         local pos_ncmt = assert(mwan_s:find("local nrc = uci_tx_commit_pkg%(\"network\", net_ops", 1), "network commit missing")
         assert(pos_snap < pos_ncmt, "Safe-Mode snapshot must be written & verified BEFORE committing network UCI")
         assert(mwan_s:find("rollback_failed", 1, true), "rollback_failed explicit state missing")
+        assert(mwan_s:find("doanduy_uci_tx_commit .* pf_fn", 1) or mwan_s:find("local pf_fn = \"_sm_pf_\"", 1, true), "positional preflight fn missing in sm_rb_script")
+        assert(not mwan_s:find("DOANDUY_UCI_PREFLIGHT=", 1, true), "stale DOANDUY_UCI_PREFLIGHT env var must not be used")
+        assert(mwan_s:find("safemode_active", 1, true), "concurrent safemode_active guard missing")
+        assert(mwan_s:find("sim_inherited", 1, true), "ICCID inherit double-count guard missing")
+        assert(mwan_s:find("clear_flag_if_under_limit", 1, true), "partial reset quota limit recheck missing")
         assert(not mwan_s:match("%[ %-r \" .. sh_sq%(SAFEMODE_STATE%) .. \" %] || exit 0\n\t\t\t\"rm %-f"), "must never unlink SAFEMODE_STATE before rollback commit succeeds")
     '
 fi

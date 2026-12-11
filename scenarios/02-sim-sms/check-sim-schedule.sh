@@ -460,20 +460,31 @@ rc=0
 grep -qE 'rm -f[[:space:]]+/var/run/duydoan5g_pin_\*' "$SMS_RPCD" || rc=$?
 [ "$rc" -eq 1 ]
 grep -q '"code":"iface_unmapped"' "$SMS_RPCD"
-grep -q '"\+CFUN=(0\|4\|5\|6\|7\|1,1)' "$SMS_RPCD" || grep -q '+CFUN=(0|4|5|6|7|1,1)' "$SMS_RPCD"
+grep -q '"\+CFUN=(0\|4\|5\|6\|7\|15\|1,1)' "$SMS_RPCD" || grep -q '+CFUN=(0|4|5|6|7|15|1,1)' "$SMS_RPCD"
+grep -q '"getSimLockState":{"iface":"string"}' "$SMS_RPCD"
+grep -q '"unlockSimPinPuk":{"pin":"string","puk":"string","iface":"string"}' "$SMS_RPCD"
 
 # S02-7: Behavioral 2-modem runtime mock — unlockSimPinPuk clears ONLY mapped modem PIN halt files, preserves SIM B halt, fails closed when unmapped, and blocks destructive sendAT at runtime
 mkdir -p "$FIXTURE/pin_run" "$FIXTURE/pin_tmp" "$FIXTURE/pin_cfg" "$FIXTURE/pin_etc" "$FIXTURE/pin_bin" "$FIXTURE/pin_rbin" "$FIXTURE/pin_lock"
 printf '%s\n' "$FIXTURE/pin_tmp/ttyUSB0" > "$FIXTURE/pin_etc/custom_at_port"
 : > "$FIXTURE/pin_tmp/ttyUSB0"
 : > "$FIXTURE/pin_tmp/ttyUSB9"
-cat > "$FIXTURE/pin_rbin/mock_lua_sender" << 'EOF'
+cat > "$FIXTURE/pin_rbin/mock_lua_sender" << EOF
 #!/bin/sh
 cmd=""
-for a in "$@"; do cmd="$a"; done
-case "$cmd" in
-    "AT+CPIN?") printf '+CPIN: SIM PIN\r\nOK\r\n' ;;
-    AT+CPIN=*) printf 'OK\r\n' ;;
+for a in "\$@"; do cmd="\$a"; done
+if [ "\${MOCK_CPIN_UNKNOWN:-0}" = "1" ] && [ "\$cmd" = "AT+CPIN?" ]; then
+    printf 'ERROR\r\n'; exit 1
+fi
+case "\$cmd" in
+    "AT+CPIN?")
+        if [ -f "$FIXTURE/pin_tmp/mock_sim_ready" ]; then
+            printf '+CPIN: READY\r\nOK\r\n'
+        else
+            printf '+CPIN: SIM PIN\r\nOK\r\n'
+        fi
+        ;;
+    AT+CPIN=*) : > "$FIXTURE/pin_tmp/mock_sim_ready"; printf 'OK\r\n' ;;
     AT+QPINC?|AT+CPINR) printf '+QPINC: "SC",2,10\r\nOK\r\n' ;;
     *) printf 'OK\r\n' ;;
 esac
@@ -536,6 +547,11 @@ printf '%s' "$ul_mismatch" | grep -q '"code":"iface_unmapped"' || { echo "S02-7 
 [ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_duydoan_5g" ]
 [ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_wwan_b" ]
 
+# 1b) Unknown/+CPIN? timeout MUST fail closed without mutating or clearing halts
+ul_unk=$(printf '{"pin":"1234","iface":"duydoan_5g"}\n' | MOCK_CPIN_UNKNOWN=1 PATH="$FIXTURE/pin_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/pin_cfg" WWAN_LOCK_DIR="$FIXTURE/pin_lock" WWAN_RUN_DIR="$FIXTURE/pin_run" sh "$FIXTURE/sms_pin_test.sh" call unlockSimPinPuk)
+printf '%s' "$ul_unk" | grep -q '"lock_state":"UNKNOWN"' || { echo "S02-7 unknown fail-closed error: $ul_unk" >&2; exit 1; }
+[ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_duydoan_5g" ]
+
 # 2) Valid unlock on duydoan_5g clears ONLY duydoan_5g halts; wwan_b halts MUST stay intact!
 ul_ok=$(printf '{"pin":"1234"}\n' | PATH="$FIXTURE/pin_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/pin_cfg" WWAN_LOCK_DIR="$FIXTURE/pin_lock" WWAN_RUN_DIR="$FIXTURE/pin_run" sh "$FIXTURE/sms_pin_test.sh" call unlockSimPinPuk)
 printf '%s' "$ul_ok" | grep -q '"success":true' || { echo "S02-7 unlock failed: $ul_ok" >&2; exit 1; }
@@ -547,8 +563,8 @@ printf '%s' "$ul_ok" | grep -q '"iface":"duydoan_5g"' || { echo "S02-7 iface fai
 [ -f "$FIXTURE/pin_tmp/duydoan5g_pin_halt_wwan_b" ]
 [ -f "$FIXTURE/pin_cfg/.duydoan5g_pin_halt_wwan_b" ]
 
-# 3) sendAT runtime denylist blocks AT+CFUN=0 / AT+EGMR=1,7 / AT&F
-for bad_at in 'AT+CFUN=0' 'at + cfun = 1,1' 'AT+EGMR=1,7,\"123\"' 'AT&F'; do
+# 3) sendAT runtime denylist blocks AT+CFUN=0 / AT+EGMR=1,7 / vendor IMEI writes / AT+CPIN= / AT&F
+for bad_at in 'AT+CFUN=0' 'at + cfun = 1,1' 'AT+CFUN=15' 'AT+EGMR=1,7,\"123\"' 'AT+EGMREXT=1,7,\"123\"' 'AT+SIMEI=123' 'AT+MODIMEI=123' 'AT!NVENCRYPTIMEI=1' 'AT+CPIN=\"1234\"' 'AT&F'; do
     at_blk=$(printf '{"cmd":"%s"}\n' "$bad_at" | PATH="$FIXTURE/pin_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/pin_cfg" WWAN_LOCK_DIR="$FIXTURE/pin_lock" WWAN_RUN_DIR="$FIXTURE/pin_run" sh "$FIXTURE/sms_pin_test.sh" call sendAT)
     printf '%s' "$at_blk" | grep -q '"blocked":true' || { echo "S02-7 sendAT block failed ($bad_at): $at_blk" >&2; exit 1; }
 done

@@ -4,9 +4,10 @@
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r138
+## Phiên bản mã nguồn 2.9.0-r139
 
-- **r138** sửa lỗi P1/P2 từ rà soát an toàn: kiểm tra và giữ snapshot Safe-Mode đổi IP LAN trước khi commit & hoàn tác có khóa/xác minh kết quả; bảo vệ WAN QMI/MBIM & APN tùy chỉnh đang chạy khi cài/nâng cấp (chỉ chuyển dialer khi cấu hình mới hoặc bật di chuyển); cô lập chốt SIM PIN/PUK theo từng modem; bổ sung đủ 9 method thiếu vào `acl.d`; chặn lệnh AT phá hủy (`CFUN`/`EGMR=1`/`CLCK`/`CPWD`/`&F`) trong Terminal; đặt lại chu kỳ quota trước khi cộng mẫu đầu kỳ; chuyển CI dọn release về sau khi phát hành thành công và giữ tối thiểu 3 bản gần nhất; bổ sung `LICENSE` GPL-3.0.
+- **r139** sửa tiếp các lỗi sâu sau kiểm tra hội đồng (Codex + Grok + Gemini Pool) và 3 router live: sửa lỗi `cronloglevel='9'` gây chết `crond` trên `192.168.2.1` và đưa sửa cron lên trước bước ghi crontab; bật `duydoan_5g` sạch khi chuyển dialer tường minh; thêm `"iface"` vào schema `list()` & UI `tab_sms.js`, bắt buộc trạng thái `SIM PIN`/`SIM PUK` tường minh + xác nhận `READY` dưới khóa trước khi xóa chốt PIN; mở rộng danh sách chặn `sendAT` (`EGMREXT`/`SIMEI`/`MODIMEI`/`!NVENCRYPTIMEI`/`+CPIN=`); hạ quyền cache RF xuống `0600` và bảo toàn trạng thái ECM khi rollback TTL; truyền preflight callback đúng tham số thứ 3 cho `doanduy_uci_tx_commit` trong Safe-Mode rollback, chặn ghi đè phiên Safe-Mode đang chờ, tránh đếm trùng delta khi ICCID mới xuất hiện và giữ cờ `.quota_exceeded` khi chỉ reset một phần (`daily`/`monthly`).
+- **r138** sửa lỗi P1/P2 từ rà soát an toàn: kiểm tra và giữ snapshot Safe-Mode đổi IP LAN trước khi commit & hoàn tác có khóa/xác minh kết quả; bảo vệ WAN QMI/MBIM & APN tùy chỉnh đang chạy khi cài/nâng cấp (chỉ chuyển dialer khi cấu hình mới hoặc bật di chuyển); cô lập chốt SIM PIN/PUK theo từng modem; bổ sung đủ các method thiếu vào `acl.d`; chặn lệnh AT phá hủy trong Terminal; đặt lại chu kỳ quota trước khi cộng mẫu đầu kỳ; chuyển CI dọn release về sau khi phát hành thành công và giữ tối thiểu 3 bản gần nhất; bổ sung `LICENSE` GPL-3.0.
 - **r114–r137** bổ sung nút bật/tắt nhanh Auto-Proxy Hub, tách 8 nhóm kịch bản Golden Lock SHA256 và sửa nhiều lỗi Multi-WAN/Mesh/Watchdog. Xem gói `.ipk` và `.apk` đã phát hành trong [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases).
 
 ### Bảng kiểm thử modem và phục hồi kết nối
