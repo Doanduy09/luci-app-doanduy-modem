@@ -498,6 +498,15 @@ case "\$1:\${2:-}" in
 esac
 EOF
 chmod +x "$FIXTURE/pin_bin/uci"
+cat > "$FIXTURE/pin_bin/pidof" << 'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$FIXTURE/pin_bin/killall" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$FIXTURE/pin_bin/pidof" "$FIXTURE/pin_bin/killall"
 cp "$FIXTURE/sim_bin/jsonfilter" "$FIXTURE/pin_bin/jsonfilter"
 sed -e "s|/tmp/|$FIXTURE/pin_tmp/|g" \
     -e "s|/var/run/|$FIXTURE/pin_run/|g" \

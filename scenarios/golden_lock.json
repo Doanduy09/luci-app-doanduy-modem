@@ -89,8 +89,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T08:57:17.872Z",
-      "verified_on": "Lab-Debian-NonRoot-BusyBoxAsh-v2.9.0-r138",
+      "verified_at": "2026-12-11T09:04:24.588Z",
+      "verified_on": "Lab-Debian-NonRoot-BusyBoxAsh-MMIsolated-v2.9.0-r138",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
@@ -124,7 +124,7 @@
           "mode": "100644"
         },
         "scenarios/02-sim-sms/check-sim-schedule.sh": {
-          "sha256": "b2d18899f444619eadc83a4ff4da69d3c7be168c648cc9658bafacb1a9f7c353",
+          "sha256": "0ec107198832d7cdc71ba126f9cb70d19856834fc5a23570f145d374f5ae449c",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check.ps1": {
