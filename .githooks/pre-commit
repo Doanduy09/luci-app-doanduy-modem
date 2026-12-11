@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+if command -v node >/dev/null 2>&1 && [ -f "$REPO_ROOT/scenarios/golden_lock.mjs" ] && [ -f "$REPO_ROOT/scenarios/golden_lock.json" ]; then
+  exec node "$REPO_ROOT/scenarios/golden_lock.mjs" check --staged
+fi
+exit 0

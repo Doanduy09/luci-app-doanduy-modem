@@ -64,6 +64,13 @@ if [ "$ACTION" = "check" ]; then
       fi
     done
     echo "Static checks passed for $count scenario groups."
+    if command -v node >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/golden_lock.mjs" ] && [ -f "$SCRIPT_DIR/golden_lock.json" ]; then
+      if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; then
+        node "$SCRIPT_DIR/golden_lock.mjs" check --ci
+      else
+        node "$SCRIPT_DIR/golden_lock.mjs" check
+      fi
+    fi
   else
     check_one_group "$SCRIPT_DIR/$TARGET_GROUP"
   fi
