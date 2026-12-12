@@ -1,10 +1,9 @@
-// [VERIFIED-GOLDEN: luci-mod-tab-modem-v250 | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
-// Scenario 03 (Modem RF, Band & IMEI) — LuCI Tab 2: Modem 5G, Khóa Băng Tần, Trạm BTS, IMEI & Lệnh AT
+// [VERIFIED-GOLDEN: luci-mod-tab-modem-v251 | 2026-12-12 | DO NOT MODIFY UNLESS TARGETED]
+// Scenario 03 (Modem RF, Band & IMEI) — LuCI Tab 1B: Modem 5G, Khóa Băng Tần, Trạm BTS, IMEI & Lệnh AT
 'use strict';
 'require baseclass';
 'require rpc';
 'require ui';
-'require doanduy.pw_hub as pwHub';
 
 var callSendAT          = rpc.declare({ object: 'luci.sms-status', method: 'sendAT', params: ['cmd', 'port'] });
 var callSetPort         = rpc.declare({ object: 'luci.sms-status', method: 'setCustomAtPort', params: ['port'] });
@@ -54,12 +53,12 @@ return baseclass.extend({
             }
         }, '🚀 Đổi TTL');
 
-        var ttlSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 8px; color: #1e293b;' }, '⚡ Đổi TTL Né Bóp Băng Thông Hotspot:'),
+        var ttlSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '⚡ Đổi TTL Né Bóp Băng Thông Hotspot:'),
             E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;' }, [
                 ttlInput,
                 saveTtlBtn,
-                E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Mặc định né bóp: 65 (chống nhà mạng phát hiện chia sẻ phát Wi-Fi Hotspot)')
+                E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Mặc định: 65')
             ])
         ]);
 
@@ -101,13 +100,13 @@ return baseclass.extend({
             }
         }, '🚀 Áp Dụng Interface');
 
-        var ifaceSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 8px; color: #1e293b;' }, '🌐 Giao Thức Interface Modem:'),
+        var ifaceSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '🌐 Giao Thức Interface Modem:'),
             E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;' }, [
                 ifaceSelect,
                 saveIfaceBtn
             ]),
-            E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 6px;' }, '• Tự động nhận diện: Sierra Wireless EM919x/EM7565 -> Giao thức MBIM (wwan0) & Cổng AT /dev/ttyUSB0')
+            E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 6px;' }, '• Sierra EM919x -> MBIM (wwan0) & AT /dev/ttyUSB0')
         ]);
 
         // 3.1. Đổi Tên Giao Diện WAN / Modem
@@ -145,16 +144,27 @@ return baseclass.extend({
             }
         }, '💾 Đổi Tên Interface');
 
-        var ifaceNameSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 8px; color: #1e293b;' }, '🏷️ Tùy Chỉnh Tên Interface WAN Modem:'),
+        var ifaceNameSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '🏷️ Tùy Chỉnh Tên Interface WAN Modem:'),
             E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;' }, [
                 ifaceNameInput,
                 saveIfaceNameBtn,
-                E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Mặc định: duydoan_5g (Tự động gán Firewall WAN và NAT khi đổi tên)')
+                E('span', { style: 'font-size: 12px; color: #64748b;' }, '• Mặc định: duydoan_5g')
             ])
         ]);
 
-        var pwHubCard = pwHub.renderCard();
+        var pwRedirectBanner = E('div', {
+            style: 'border: 1px solid #dbeafe; border-radius: 8px; padding: 10px 14px; background: #f8fafc; margin-top: 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;'
+        }, [
+            E('span', { style: 'font-size: 12.5px; color: #334155; font-weight: 650;' }, '🛡️ PassWall 2 / Auto-Proxy Hub đã được gom gọn về 1 vị trí duy nhất tại tab Gộp Băng Thông.'),
+            E('button', {
+                class: 'btn cbi-button',
+                style: 'font-size: 12px; font-weight: 750; padding: 4px 12px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;',
+                click: function() {
+                    if (ctx && typeof ctx.switchTab === 'function') ctx.switchTab('mwan');
+                }
+            }, '🚀 Mở Gộp Băng Thông & Proxy →')
+        ]);
 
         // 4. Cổng AT Modem
         var savedActivePort = activePort;
@@ -224,15 +234,15 @@ return baseclass.extend({
             }
         }, '💾 Lưu Cổng');
 
-        var atPortSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 8px; color: #1e293b;' }, '📍 Cổng AT Modem:'),
-            E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px;' }, [
+        var atPortSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '📍 Cổng AT Modem:'),
+            E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;' }, [
                 atPortSelect,
                 savePortBtn
             ]),
-            E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; padding: 8px 12px; border-radius: 6px; font-size: 12px; line-height: 1.6; color: #475569;' }, [
-                E('b', {}, '💡 Cổng AT Tiêu Chuẩn: '),
-                E('span', {}, '• Fibocom FM350-GL: /dev/ttyUSB3 (USB) | /dev/wwan0at0 (PCIe) | • Quectel/SIMCOM: /dev/ttyUSB2 | • Sierra (EM919x): /dev/ttyUSB0')
+            E('div', { style: 'font-size: 11.5px; line-height: 1.5; color: #64748b;' }, [
+                E('b', {}, 'Gợi ý: '),
+                E('span', {}, 'FM350: /dev/ttyUSB3 | wwan0at0 • Quectel: /dev/ttyUSB2 • Sierra: /dev/ttyUSB0')
             ])
         ]);
 
@@ -934,23 +944,17 @@ return baseclass.extend({
             atRespBox
         ]);
 
-        var modemTabContent = E('div', { class: 'cbi-section', style: 'display: none; padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;' }, [
-            E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, '📶 Modem 5G, Băng Tần & Lệnh AT'),
+        var modemChildren = ctx.embeddedInMergedTab ? [] : [
+            E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, '📶 Modem 5G, Băng Tần & Lệnh AT')
+        ];
+        modemChildren.push(
             modemOverviewHeader,
-            ttlSection,
-            ifaceSection,
-            ifaceNameSection,
-            pwHubCard,
-            atPortSection,
-            E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
-                E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '📲 Tự Đổi IMEI Modem (Kháng Chặn & Né Giới Hạn):'),
-                E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [ imeiInput, genImeiBtn, applyImeiBtn, restoreImeiBtn ])
-            ]),
-            E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 16px;' }, [
+            cellInfoSection,
+            E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 14px;' }, [
                 E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '⚡ Khóa Băng Tần 5G/4G Tối Ưu Tốc Độ:'),
                 bandPresetSelect,
                 applyBandBtn,
-                E('div', { style: 'border-top: 1px dashed #cbd5e1; margin: 14px 0 12px 0; padding-top: 12px;' }, [
+                E('div', { style: 'border-top: 1px dashed #cbd5e1; margin: 12px 0 10px 0; padding-top: 10px;' }, [
                     E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #0f172a;' }, '🎛️ Chọn Chế Độ Mạng & Băng Tần Thủ Công (Band Picker):'),
                     E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;' }, [
                         E('span', { style: 'font-size: 12.5px; font-weight: 700; color: #334155;' }, 'Chế độ RAT:'),
@@ -964,16 +968,30 @@ return baseclass.extend({
                     E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }, [ readBandBtn, applyCustomBandBtn, resetAllBandBtn ])
                 ])
             ]),
-            cellInfoSection,
-            atTerminalSection
-        ]);
+            E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa; margin-bottom: 14px;' }, [
+                E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '📲 Tự Đổi IMEI Modem (Kháng Chặn & Né Giới Hạn):'),
+                E('div', { style: 'display: flex; gap: 8px; align-items: center; flex-wrap: wrap;' }, [ imeiInput, genImeiBtn, applyImeiBtn, restoreImeiBtn ])
+            ]),
+            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin-bottom: 14px;' }, [
+                ttlSection,
+                ifaceNameSection,
+                ifaceSection,
+                atPortSection
+            ]),
+            atTerminalSection,
+            pwRedirectBanner
+        );
+
+        var modemTabContent = E('div', {
+            class: ctx.embeddedInMergedTab ? '' : 'cbi-section',
+            style: ctx.embeddedInMergedTab ? 'display: none;' : 'display: none; padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;'
+        }, modemChildren);
         var cellLoaded = false;
         modemTabContent._onShow = function() {
             if (!cellLoaded) {
                 cellLoaded = true;
                 fetchCellSafe();
             }
-            if (pwHubCard && pwHubCard._refresh) pwHubCard._refresh();
         };
         return modemTabContent;
     }

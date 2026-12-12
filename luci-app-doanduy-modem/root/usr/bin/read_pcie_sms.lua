@@ -949,6 +949,7 @@ local function norm_store_code(st)
     if u == "SM" or u == "SIM" then return "SM" end
     if u == "ME" then return "ME" end
     if u == "MT" then return "MT" end
+    if u == "MIXED" then return "MIXED" end
     return "UNKNOWN"
 end
 
@@ -1101,7 +1102,7 @@ local function write_inbox_json(final_list, meta)
     local msg_objs = {}
     for _, m in ipairs(final_list) do
         local st_code = norm_store_code(m.storage)
-        local st_label = (st_code == "SM") and "[ THẺ SIM (SM) ]" or ((st_code == "ME") and "[ BỘ NHỚ MODEM (ME) ]" or "[ KHO TỔNG HỢP (MT) ]")
+        local st_label = (st_code == "SM") and "[ THẺ SIM (SM) ]" or ((st_code == "ME") and "[ BỘ NHỚ MODEM (ME) ]" or ((st_code == "MIXED") and "[ ME + SM ]" or "[ KHO TỔNG HỢP (MT) ]"))
         local ids_list = m.ids
         if type(ids_list) ~= "table" or #ids_list == 0 then ids_list = { tonumber(m.id, 10) or 1 } end
         local id_strs = {}
@@ -1112,10 +1113,12 @@ local function write_inbox_json(final_list, meta)
         if type(m.part_slots) == "table" and #m.part_slots > 0 then
             local p_items = {}
             for _, ps in ipairs(m.part_slots) do
-                local pfp = compute_sms_fingerprint(st_code, ps.sender or m.sender, ps.timestamp or "", ps.body or "")
+                local ps_st = norm_store_code(ps.storage or st_code)
+                local pfp = compute_sms_fingerprint(ps_st, ps.sender or m.sender, ps.timestamp or "", ps.body or "")
                 p_items[#p_items + 1] = string.format(
-                    '{"id":"%s","part":%d,"datetime":"%s","fingerprint":"%s","body":"%s"}',
+                    '{"id":"%s","store":"%s","part":%d,"datetime":"%s","fingerprint":"%s","body":"%s"}',
                     json_esc_str(tostring(ps.id or "")),
+                    json_esc_str(ps_st),
                     tonumber(ps.part, 10) or 0,
                     json_esc_str(ps.timestamp or ""),
                     json_esc_str(pfp),
@@ -1124,14 +1127,20 @@ local function write_inbox_json(final_list, meta)
             end
             ps_json = ',"part_slots":[' .. table.concat(p_items, ",") .. ']'
         end
+        local miss_json = ""
+        if type(m.missing_parts) == "table" and #m.missing_parts > 0 then
+            local ms = {}
+            for _, mp in ipairs(m.missing_parts) do ms[#ms + 1] = tostring(tonumber(mp, 10) or 0) end
+            miss_json = string.format(',"parts_total":%d,"missing_parts":[%s]', tonumber(m.total_parts, 10) or 0, table.concat(ms, ","))
+        end
         table.insert(formatted, string.format("%s\nMSG: %d\nFrom: %s\nDate/Time: %s\n%s",
             st_label, tonumber(m.id, 10) or 1, m.sender or "?", m.timestamp or "", m.body or ""))
         table.insert(msg_objs, string.format(
-            '{"indices":"%s","store":"%s","backend":"%s","from":"%s","datetime":"%s","utc_epoch":%.0f,"body":"%s","fingerprint":"%s","loose_multipart":%s%s}',
+            '{"indices":"%s","store":"%s","backend":"%s","from":"%s","datetime":"%s","utc_epoch":%.0f,"body":"%s","fingerprint":"%s","loose_multipart":%s%s%s}',
             json_esc_str(idx_csv), json_esc_str(st_code), json_esc_str(backend),
             json_esc_str(m.sender or "?"), json_esc_str(m.timestamp or ""),
             math.floor(tonumber(m.utc_epoch, 10) or 0), json_esc_str(m.body or ""), json_esc_str(fp),
-            m.loose_multipart and "true" or "false", ps_json
+            m.loose_multipart and "true" or "false", ps_json, miss_json
         ))
     end
     local combined = (#formatted > 0) and table.concat(formatted, "\n\n") or "Hộp thư trống hoặc chưa có tin nhắn mới."
@@ -1190,7 +1199,6 @@ local function group_messages(raw_messages)
         local p_total = tonumber(msg.parts, 10) or 0
         if msg.ref and p_total > 1 then
             local key = table.concat({
-                tostring(msg.storage or ""),
                 tostring(msg.sender or ""),
                 tostring(msg.sca or ""),
                 tostring(msg.udh_iei or ""),
@@ -1207,9 +1215,9 @@ local function group_messages(raw_messages)
             table.insert(final_list, msg)
         end
     end
-    -- Partition each strict (storage, sender, smsc, udh_iei, alphabet, ref, total) bucket into time-clustered sessions
-    -- (<=300s consecutive gap, <=600s span) so valid SMSC-delayed parts (e.g. 61s apart) assemble cleanly for reading,
-    -- while grouped multi-slot deletion is ONLY allowed when parts are complete and tightly synchronous (<=5s span)!
+    -- Partition each strict (sender, smsc, udh_iei, alphabet, ref, total) bucket into time-clustered sessions
+    -- (even across ME/SM overflow!) so multi-part SMS assemble cleanly for reading,
+    -- while deletion uses explicit per-slot (store, id, fingerprint) verification!
     for _, key in ipairs(bucket_order) do
         local recs = buckets[key]
         table.sort(recs, function(a, b)
@@ -1236,7 +1244,7 @@ local function group_messages(raw_messages)
             end
             if not join then
                 cur = {
-                    id = msg.id, storage = msg.storage or "me", sender = msg.sender,
+                    id = msg.id, storage = msg.storage or "me", stores_seen = {}, sender = msg.sender,
                     timestamp = msg.timestamp, utc_epoch = m_ep,
                     min_epoch = m_ep, max_epoch = m_ep, ts_min = m_min,
                     total_parts = tonumber(msg.parts, 10) or 0, parts = {}, ids = {}, raw_records = {},
@@ -1245,6 +1253,7 @@ local function group_messages(raw_messages)
                 clusters[#clusters + 1] = cur
             end
             cur.raw_records[#cur.raw_records + 1] = msg
+            cur.stores_seen[norm_store_code(msg.storage)] = true
             if m_ep > 0 then
                 if cur.min_epoch == 0 or m_ep < cur.min_epoch then cur.min_epoch = m_ep end
                 if m_ep > cur.max_epoch then cur.max_epoch = m_ep end
@@ -1275,20 +1284,30 @@ local function group_messages(raw_messages)
                 end
             else
                 local full_body = {}
-                local max_p = g.total_parts or 16
-                if max_p < 16 then max_p = 16 end
+                local missing_parts = {}
+                local tot_p = tonumber(g.total_parts, 10) or 0
+                local max_p = tot_p > 16 and tot_p or 16
                 for i = 1, max_p do
-                    if g.parts[i] then full_body[#full_body + 1] = g.parts[i] end
+                    if g.parts[i] then
+                        full_body[#full_body + 1] = g.parts[i]
+                    elseif tot_p > 1 and i <= tot_p then
+                        missing_parts[#missing_parts + 1] = i
+                    end
                 end
+                local store_list = {}
+                for sk, _ in pairs(g.stores_seen or {}) do
+                    if sk ~= "UNKNOWN" then store_list[#store_list + 1] = sk end
+                end
+                local out_storage = (#store_list > 1) and "MIXED" or (store_list[1] or g.storage)
                 table.sort(g.ids, function(a, b) return (tonumber(a, 10) or 0) < (tonumber(b, 10) or 0) end)
-                -- Always mark multi-slot multipart assemblies as loose_multipart so reading displays 1 coherent message (up to 300s gap),
-                -- while deletion ALWAYS requires explicit per-slot confirmation (NEVER heuristic multi-slot grouped deletion!)
-                local is_loose = (#g.ids > 1)
+                -- Track per-slot part metadata (store + id + fingerprint) whenever multi-slot or cross-storage!
+                local is_loose = (#g.ids > 1) or (#missing_parts > 0)
                 local p_slots = {}
-                if #g.raw_records > 1 then
+                if #g.raw_records > 1 or (#missing_parts > 0 and #g.raw_records >= 1) then
                     for _, rec in ipairs(g.raw_records) do
                         p_slots[#p_slots + 1] = {
                             id = tonumber(rec.id, 10) or 0,
+                            storage = norm_store_code(rec.storage),
                             part = tonumber(rec.part, 10) or 0,
                             sender = rec.sender,
                             timestamp = rec.timestamp,
@@ -1303,12 +1322,14 @@ local function group_messages(raw_messages)
                 table.insert(final_list, {
                     id = g.ids[1] or g.id or 1,
                     ids = g.ids,
-                    storage = g.storage,
+                    storage = out_storage,
                     sender = g.sender,
                     timestamp = g.timestamp,
                     utc_epoch = g.utc_epoch,
                     body = table.concat(full_body),
                     loose_multipart = is_loose,
+                    total_parts = tot_p,
+                    missing_parts = missing_parts,
                     part_slots = p_slots
                 })
             end

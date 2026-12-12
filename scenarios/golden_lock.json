@@ -89,14 +89,14 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T09:50:46.240Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
+      "verified_at": "2026-12-12T01:55:25.133Z",
+      "verified_on": "AX6600+AX4200-live-ME+SM-and-DebianLab",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sms.js": {
-          "sha256": "4358e74bf7cff2cc90c83acb10521b7e5e6263b7d01bf4f272314c3c8a033b4a",
+          "sha256": "549ee40a05331cc1e9a1ac3279a83e379c3d97ed406d672ea00ac11e4c0b1b88",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh": {
@@ -108,7 +108,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua": {
-          "sha256": "518fafa5eb8bacad7259aa4a55c236b1fc6c93422518015121e64bb8cac6dbfc",
+          "sha256": "f94f53773b160c27cef20d27ad260dd1e751cdd298e5a89d24df24f534cfb50a",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.sim": {
@@ -145,15 +145,15 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T09:50:46.380Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r139",
+      "verified_at": "2026-12-12T01:55:25.272Z",
+      "verified_on": "AX6600+AX4200-live-and-DebianLab",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js": {
-          "sha256": "74cbec8abfc5c1d194684e630df3ab4245385ebd7a8f290d0e9ace42865cb260",
+          "sha256": "1900eb04dec2cdbbd3da1ce269f636d83e37d92ee2bea3b9abaafd03e23d8c38",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
@@ -282,14 +282,14 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T10:17:12.107Z",
-      "verified_on": "Lab-Debian-BusyBoxAsh+Council-v2.9.0-r140",
+      "verified_at": "2026-12-12T01:55:25.411Z",
+      "verified_on": "ControlJS-merged-tab-E2E-and-DebianLab",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js": {
-          "sha256": "c87577bded343473ba04c7271cc6205fb7fae20c64a74ea79f57ce6f9794536a",
+          "sha256": "6d9e49b2ed78a538c322bb53292ae452254211322a09326be1bc9b5709e92a75",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T00:56:25.993Z",
-      "verified_on": "NR3053-live-mwan-bypass-5240-r142",
+      "verified_at": "2026-12-12T01:55:25.545Z",
+      "verified_on": "DebianLab-check-multiwan-single-pwHub",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -529,7 +529,7 @@
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "49fc2a13f529fe454c2c390cdbd375e99658e8ab4bbf84c68b5026321aa6a922",
+          "sha256": "7d4928af8b810f028d06a0d19b831f50b77123f3455fe2ab725b4488de111805",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

@@ -1,5 +1,5 @@
-// [VERIFIED-GOLDEN: luci-mod-tab-sms-v250 | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
-// Scenario 02 (SIM & SMS) — LuCI Tab 1: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (Router ME & SIM SM)
+// [VERIFIED-GOLDEN: luci-mod-tab-sms-v251 | 2026-12-12 | DO NOT MODIFY UNLESS TARGETED]
+// Scenario 02 (SIM & SMS) — LuCI Tab 1: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS 1-Dòng (Router ME & SIM SM)
 'use strict';
 'require baseclass';
 'require rpc';
@@ -19,8 +19,6 @@ var callSimSavePackage   = rpc.declare({ object: 'doanduy.sim', method: 'savePac
 var callSimSetAutoRoll   = rpc.declare({ object: 'doanduy.sim', method: 'setAutoRoll', params: ['enabled'], expect: { } });
 var callSimRollNextTime  = rpc.declare({ object: 'doanduy.sim', method: 'rollNextTime', expect: { } });
 var callSimTestSendNow   = rpc.declare({ object: 'doanduy.sim', method: 'testSendNow', params: ['force_override', 'roll_after', 'expected_package', 'expected_dest', 'expected_rev', 'expected_iccid'], expect: { } });
-var callGetRfStatus      = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
-var callChangeIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
 
 function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
     var finalSMSList = [];
@@ -34,36 +32,42 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
         snapIccid = (typeof rawOrStructured.iccid === 'string') ? rawOrStructured.iccid : '';
         snapBackend = (typeof rawOrStructured.backend === 'string') ? rawOrStructured.backend : 'at';
         if (rawOrStructured.messages.length === 0) {
-            return [ E('div', { style: 'padding: 24px; text-align: center; color: #475569; font-size: 14px; background: #f8fafc; border-radius: 10px; border: 1px dashed #cbd5e1;' }, '📭 Hộp thư trống hoặc chưa có tin nhắn mới.') ];
+            return [ E('div', { style: 'padding: 18px; text-align: center; color: #475569; font-size: 13.5px; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1;' }, '📭 Hộp thư trống hoặc chưa có tin nhắn mới.') ];
         }
         var snapPort = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getInboxPort === 'function') ? onInboxRefresh.getInboxPort() : '';
         rawOrStructured.messages.forEach(function(m) {
             if (!m || typeof m !== 'object') return;
-            var stCode = (m.store === 'SM' || m.store === 'ME' || m.store === 'MT') ? m.store : 'UNKNOWN';
+            var stCode = (m.store === 'SM' || m.store === 'ME' || m.store === 'MT' || m.store === 'MIXED') ? m.store : 'UNKNOWN';
             var rawIds = String(m.indices || '').split(',').map(function(x) { return x.trim(); }).filter(function(x) { return /^[0-9]+$/.test(x); });
             var partSlots = Array.isArray(m.part_slots) ? m.part_slots : [];
             if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.isDeleted === 'function') {
-                if (m.loose_multipart === true && partSlots.length > 0) {
+                if (partSlots.length > 0) {
                     partSlots = partSlots.filter(function(ps) {
                         var pid = ps && String(ps.id || '');
-                        return pid ? !onInboxRefresh.isDeleted(stCode, [pid], snapPort, snapIccid, String(ps.fingerprint || m.fingerprint || '')) : true;
+                        var pSt = (ps && (ps.store === 'SM' || ps.store === 'ME')) ? ps.store : stCode;
+                        return pid ? !onInboxRefresh.isDeleted(pSt, [pid], snapPort, snapIccid, String((ps && ps.fingerprint) || m.fingerprint || '')) : true;
                     });
                     if (partSlots.length === 0) return;
                 } else if (rawIds.length > 0 && onInboxRefresh.isDeleted(stCode, rawIds, snapPort, snapIccid, String(m.fingerprint || ''))) {
                     return;
                 }
             }
+            var bodyJoined = (partSlots.length > 0)
+                ? partSlots.map(function(ps) { return String((ps && ps.body) || ''); }).join('').replace(/\\n/g, '\n').replace(/\\r/g, '').trim()
+                : String(m.body || '').replace(/\\n/g, '\n').replace(/\\r/g, '').trim();
             finalSMSList.push({
                 from: String(m.from || 'Không xác định'),
-                storage: stCode === 'SM' ? 'Thẻ SIM (SM)' : (stCode === 'ME' ? 'Router (ME)' : (stCode === 'MT' ? 'Kho tổng hợp (MT)' : 'Không rõ kho')),
+                storage: stCode === 'SM' ? 'Thẻ SIM (SM)' : (stCode === 'ME' ? 'Router (ME)' : (stCode === 'MIXED' ? 'ME + SM' : (stCode === 'MT' ? 'Kho tổng hợp (MT)' : 'Không rõ kho'))),
                 storageCode: stCode,
                 datetime: String(m.datetime || ''),
                 ts: Number(m.utc_epoch) || 0,
                 rawIds: rawIds,
-                fullBody: String(m.body || '').replace(/\\n/g, '\n').replace(/\\r/g, '').trim(),
+                fullBody: bodyJoined,
                 fingerprint: String(m.fingerprint || ''),
                 looseMultipart: m.loose_multipart === true && partSlots.length > 1,
                 partSlots: partSlots,
+                partsTotal: Number(m.parts_total) || 0,
+                missingParts: Array.isArray(m.missing_parts) ? m.missing_parts : [],
                 backend: String(m.backend || snapBackend || 'at'),
                 modemId: snapModemId,
                 iccid: snapIccid
@@ -72,7 +76,7 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
     } else {
         var rawText = rawOrStructured;
         if (!rawText || typeof rawText !== 'string' || (!rawText.match(/MSG:\s*[0-9]+/i) && !rawText.match(/Tin nhắn\s*#[0-9]+/i))) {
-            return [ E('div', { style: 'padding: 24px; text-align: center; color: #475569; font-size: 14px; background: #f8fafc; border-radius: 10px; border: 1px dashed #cbd5e1;' }, '📭 Hộp thư trống hoặc chưa có tin nhắn mới.') ];
+            return [ E('div', { style: 'padding: 18px; text-align: center; color: #475569; font-size: 13.5px; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1;' }, '📭 Hộp thư trống hoặc chưa có tin nhắn mới.') ];
         }
         // Legacy text fallback is STRICTLY read-only (no display-text guessing for delete target!)
         var lines = rawText.split('\n'), rawMessages = [], curMsg = null;
@@ -111,6 +115,9 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
                     rawIds: [m.id],
                     fullBody: cleanText,
                     fingerprint: '',
+                    partSlots: [],
+                    partsTotal: 0,
+                    missingParts: [],
                     backend: '',
                     modemId: '',
                     iccid: ''
@@ -122,7 +129,7 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
     finalSMSList.sort(function(a, b) { return b.ts - a.ts; });
 
     if (finalSMSList.length === 0) {
-        return [ E('div', { style: 'padding: 24px; text-align: center; color: #475569; font-size: 14px; background: #f8fafc; border-radius: 10px; border: 1px dashed #cbd5e1;' }, '📭 Hộp thư trống hoặc chưa có tin nhắn mới.') ];
+        return [ E('div', { style: 'padding: 18px; text-align: center; color: #475569; font-size: 13.5px; background: #f8fafc; border-radius: 8px; border: 1px dashed #cbd5e1;' }, '📭 Hộp thư trống hoặc chưa có tin nhắn mới.') ];
     }
 
     var copyTextWithFeedback = function(textToCopy, toastText) {
@@ -145,262 +152,140 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
         }
     };
 
+    var runInboxRefreshAfterDelete = function(snapAtClick) {
+        var box = document.getElementById('modem-ctrl-sms-inbox');
+        if (!box) return;
+        if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && onInboxRefresh.hasNonDeleteInFlight()) {
+            if (typeof onInboxRefresh.markPendingRefreshAfterScan === 'function') onInboxRefresh.markPendingRefreshAfterScan();
+            return;
+        }
+        var reqGen = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.beginRequest === 'function') ? onInboxRefresh.beginRequest(true) : null;
+        var fetchCommitSeq = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getDeleteCommitSeq === 'function') ? onInboxRefresh.getDeleteCommitSeq() : null;
+        callFetchSMS().then(function(rep) {
+            if (reqGen !== null && typeof onInboxRefresh === 'function' && typeof onInboxRefresh.isRequestCurrent === 'function' && !onInboxRefresh.isRequestCurrent(reqGen)) return;
+            if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.hasSingleDeleteInFlight === 'function' && onInboxRefresh.hasSingleDeleteInFlight(snapAtClick)) return;
+            if (!rep || rep.success !== true) {
+                ui.addNotification(null, E('p', ['⚠️ Đã xóa tin nhắn, nhưng không làm mới được hộp thư (' + ((rep && rep.message) || 'modem bận') + ') — giữ nguyên các tin còn lại!']), 'warning');
+                return;
+            }
+            var nextMid = (typeof rep.modem_id === 'string') ? rep.modem_id : '';
+            var nextData = (rep.inbox_data && rep.inbox_data.version === 2) ? rep.inbox_data : (rep.inbox || '');
+            if (typeof onInboxRefresh === 'function') onInboxRefresh(nextData, nextMid, null, rep, fetchCommitSeq);
+            var renderMid = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getInboxModemId === 'function') ? onInboxRefresh.getInboxModemId() : nextMid;
+            box.innerHTML = '';
+            parseAndRenderSMS(nextData, renderMid, onInboxRefresh).forEach(function(n) { box.appendChild(n); });
+        }).catch(function() {
+            if (reqGen !== null && typeof onInboxRefresh === 'function' && typeof onInboxRefresh.isRequestCurrent === 'function' && !onInboxRefresh.isRequestCurrent(reqGen)) return;
+            ui.addNotification(null, E('p', ['⚠️ Đã xóa tin nhắn, nhưng lỗi làm mới hộp thư — giữ nguyên các tin còn lại!']), 'warning');
+        });
+    };
+
     var cards = [];
     finalSMSList.forEach(function(item) {
         var stCode = item.storageCode || 'UNKNOWN';
         var isSim = (stCode === 'SM');
         var isMe = (stCode === 'ME');
+        var isMixed = (stCode === 'MIXED');
         var isMt = (stCode === 'MT');
-        var canDeleteSingle = (isSim || isMe) && Boolean(item.modemId) && Boolean(item.fingerprint) && item.rawIds.length > 0;
-        var badgeColor = isSim ? '#2563eb' : (isMe ? '#d97706' : (isMt ? '#7c3aed' : '#475569'));
-        var badgeBg = isSim ? '#eff6ff' : (isMe ? '#fffbeb' : (isMt ? '#f5f3ff' : '#f1f5f9'));
-        var badgeBorder = isSim ? '#bfdbfe' : (isMe ? '#fde68a' : (isMt ? '#ddd6fe' : '#cbd5e1'));
-        var badgeIcon = isSim ? '📱' : (isMe ? '💾' : (isMt ? '📦' : '📄'));
-        var badgeText = isSim ? 'Thẻ SIM (SM)' : (isMe ? 'Router (ME)' : (isMt ? 'Kho tổng hợp (MT)' : (item.storage || 'Chỉ đọc')));
+        var validPartSlots = (Array.isArray(item.partSlots) ? item.partSlots : []).filter(function(ps) {
+            var pst = (ps && (ps.store === 'SM' || ps.store === 'ME')) ? ps.store : stCode;
+            return ps && ps.id && ps.fingerprint && (pst === 'SM' || pst === 'ME');
+        });
+        var useSlotSeqDelete = Boolean(item.modemId && validPartSlots.length > 0 && (isMixed || item.looseMultipart || validPartSlots.length > 1));
+        var canDeleteSingle = useSlotSeqDelete || Boolean((isSim || isMe) && item.modemId && item.fingerprint && item.rawIds.length > 0);
+        var badgeColor = isSim ? '#2563eb' : (isMe ? '#d97706' : (isMixed ? '#0f766e' : (isMt ? '#7c3aed' : '#475569')));
+        var badgeBg = isSim ? '#eff6ff' : (isMe ? '#fffbeb' : (isMixed ? '#f0fdfa' : (isMt ? '#f5f3ff' : '#f1f5f9')));
+        var badgeBorder = isSim ? '#bfdbfe' : (isMe ? '#fde68a' : (isMixed ? '#99f6e4' : (isMt ? '#ddd6fe' : '#cbd5e1')));
+        var badgeIcon = isSim ? '📱' : (isMe ? '💾' : (isMixed ? '🔀' : (isMt ? '📦' : '📄')));
+        var badgeText = isSim ? 'SIM (SM)' : (isMe ? 'Router (ME)' : (isMixed ? 'ME + SM' : (isMt ? 'Tổng hợp (MT)' : (item.storage || 'Chỉ đọc'))));
 
-        var isLooseMulti = Boolean(item.looseMultipart && item.partSlots && item.partSlots.length > 1);
-        var bodyContentNode;
-        var deleteBtnNode;
+        var missingBadge = null;
+        if (Array.isArray(item.missingParts) && item.missingParts.length > 0) {
+            missingBadge = E('span', {
+                title: 'Tin nhiều phần chưa nhận đủ từ nhà mạng (đã tự động nối phần hiện có)',
+                style: 'flex-shrink: 0; font-size: 11px; font-weight: 700; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 5px; padding: 1px 6px; white-space: nowrap;'
+            }, ['…thiếu phần ' + item.missingParts.join(',') + '/' + (item.partsTotal || '?')]);
+        }
+
+        var rowKey = stCode + '|' + item.rawIds.join(',') + '|' + (item.fingerprint || '');
+        var isExpandedInit = Boolean(typeof onInboxRefresh === 'function' && typeof onInboxRefresh.isExpanded === 'function' && onInboxRefresh.isExpanded(rowKey));
+        var oneLineText = String(item.fullBody || '(Không có nội dung)').replace(/[\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
         var row = null;
-        if (isLooseMulti) {
-            var segNodes = item.partSlots.map(function(ps) {
-                var sid = String(ps.id || '');
-                var sfp = String(ps.fingerprint || '');
-                var sbody = String(ps.body || '').replace(/\\n/g, '\n').replace(/\\r/g, '').trim();
-                var canDelPart = (isSim || isMe) && Boolean(item.modemId) && Boolean(sid) && Boolean(sfp);
-                var segNode = null;
-                var partCopyBtn = E('button', {
-                    class: 'btn cbi-button',
-                    title: 'Sao chép riêng nội dung gốc của phần này',
-                    style: 'font-size: 11px; padding: 2px 8px; font-weight: 700; border-radius: 6px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: pointer;',
-                    click: function() {
-                        copyTextWithFeedback(sbody, '📋 Đã sao chép phần #' + (ps.part || sid) + ' (ô #' + (sid || '?') + ')!');
-                    }
-                }, '📋 Sao chép phần #' + (ps.part || ps.id));
-                var partDelBtn = canDelPart
-                    ? E('button', {
-                        class: 'btn cbi-button cbi-button-remove',
-                        title: 'Xóa riêng ô lưu này sau khi xác minh ICCID & dấu vân tay',
-                        style: 'font-size: 11px; padding: 2px 8px; font-weight: 700; border-radius: 6px;',
-                        click: function(ev) {
-                            if (!confirm('Xóa riêng phần #' + (ps.part || sid) + ' (ô ' + sid + ' / ' + stCode + ')?')) return;
-                            var btn = ev.currentTarget || ev.target;
-                            if (btn) btn.disabled = true;
-                            var snapPort = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getInboxPort === 'function') ? onInboxRefresh.getInboxPort() : '';
-                            var snapAtClick = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getSnapshotGen === 'function') ? onInboxRefresh.getSnapshotGen() : null;
-                            if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.beginSingleDelete === 'function') onInboxRefresh.beginSingleDelete(snapAtClick);
-                            callDeleteSingleSMS(sid, stCode, item.modemId, item.iccid || '', sfp, item.backend || 'at').then(function(res) {
-                                var delState = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.endSingleDelete === 'function') ? onInboxRefresh.endSingleDelete(snapAtClick, Boolean(res && res.success === true)) : { active: 0, dirty: Boolean(res && res.success === true), globalActive: 0, sameSnapshot: true };
-                                var sameSnap = (snapAtClick === null || typeof onInboxRefresh.getSnapshotGen !== 'function' || snapAtClick === onInboxRefresh.getSnapshotGen());
-                                if (!res || res.success !== true) {
-                                    if (sameSnap && btn) btn.disabled = false;
-                                    if (sameSnap) ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Xóa phần tin thất bại!')]), 'error');
-                                    if (delState.dirty && delState.active === 0 && typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && !onInboxRefresh.hasNonDeleteInFlight()) {
-                                        if (typeof onInboxRefresh.triggerPostDeleteRefresh === 'function') onInboxRefresh.triggerPostDeleteRefresh();
-                                    }
-                                    return;
-                                }
-                                var curMid = (typeof onInboxRefresh.getInboxModemId === 'function') ? onInboxRefresh.getInboxModemId() : item.modemId;
-                                var curIccid = (typeof onInboxRefresh.getInboxIccid === 'function') ? onInboxRefresh.getInboxIccid() : (item.iccid || '');
-                                var sameIdentity = sameSnap || (curMid === item.modemId && (!curIccid || !item.iccid || curIccid === item.iccid));
-                                if (sameIdentity && typeof onInboxRefresh === 'function' && typeof onInboxRefresh.markDeleted === 'function') onInboxRefresh.markDeleted(stCode, [sid], snapPort);
-                                if (sameSnap) {
-                                    if (segNode && segNode.remove) segNode.remove();
-                                    var remSegs = bodyContentNode && bodyContentNode.querySelectorAll ? bodyContentNode.querySelectorAll('[data-loose-seg="1"]') : null;
-                                    if (remSegs && remSegs.length === 0 && row && row.remove) row.remove();
-                                    if (delState.active > 0 || !delState.dirty) return;
-                                } else {
-                                    var curBox = document.getElementById('modem-ctrl-sms-inbox');
-                                    if (sameIdentity && curBox && curBox.querySelectorAll) {
-                                        var segTargetKey = stCode + '|' + sid;
-                                        Array.prototype.forEach.call(curBox.querySelectorAll('[data-loose-seg="1"]'), function(el) {
-                                            var elRow = el.closest ? el.closest('[data-sms-row-key]') : null;
-                                            var elIccid = el.getAttribute('data-sms-iccid') || (elRow && elRow.getAttribute('data-sms-iccid')) || '';
-                                            if (el.getAttribute('data-sms-seg-key') === segTargetKey && el.getAttribute('data-sms-modem') === (item.modemId || '') && elIccid === (item.iccid || '')) {
-                                                if (el.remove) el.remove();
-                                                if (elRow && elRow.querySelectorAll && elRow.querySelectorAll('[data-loose-seg="1"]').length === 0 && elRow.remove) elRow.remove();
-                                            }
-                                        });
-                                    }
-                                    if (!sameIdentity || delState.globalActive > 0) {
-                                        if (sameIdentity && typeof onInboxRefresh.markPendingRefreshAfterScan === 'function') onInboxRefresh.markPendingRefreshAfterScan();
-                                        return;
-                                    }
-                                }
-                                if (typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && onInboxRefresh.hasNonDeleteInFlight()) {
-                                    if (typeof onInboxRefresh.markPendingRefreshAfterScan === 'function') onInboxRefresh.markPendingRefreshAfterScan();
-                                    return;
-                                }
-                                var box = document.getElementById('modem-ctrl-sms-inbox');
-                                if (box) {
-                                    var reqGen = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.beginRequest === 'function') ? onInboxRefresh.beginRequest(true) : null;
-                                    var fetchCommitSeq = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getDeleteCommitSeq === 'function') ? onInboxRefresh.getDeleteCommitSeq() : null;
-                                    callFetchSMS().then(function(rep) {
-                                        if (reqGen !== null && typeof onInboxRefresh.isRequestCurrent === 'function' && !onInboxRefresh.isRequestCurrent(reqGen)) return;
-                                        if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.hasSingleDeleteInFlight === 'function' && onInboxRefresh.hasSingleDeleteInFlight(snapAtClick)) return;
-                                        if (!rep || rep.success !== true) {
-                                            ui.addNotification(null, E('p', ['⚠️ Đã xóa ô #' + sid + ', nhưng không làm mới được hộp thư (' + ((rep && rep.message) || 'modem bận') + ') — giữ nguyên danh sách hiện tại!']), 'warning');
-                                            return;
-                                        }
-                                        var nextMid = (typeof rep.modem_id === 'string') ? rep.modem_id : '';
-                                        var nextData = (rep.inbox_data && rep.inbox_data.version === 2) ? rep.inbox_data : (rep.inbox || '');
-                                        if (typeof onInboxRefresh === 'function') onInboxRefresh(nextData, nextMid, null, rep, fetchCommitSeq);
-                                        var renderMid = (typeof onInboxRefresh.getInboxModemId === 'function') ? onInboxRefresh.getInboxModemId() : nextMid;
-                                        box.innerHTML = '';
-                                        parseAndRenderSMS(nextData, renderMid, onInboxRefresh).forEach(function(n) { box.appendChild(n); });
-                                    }).catch(function() {
-                                        if (reqGen !== null && typeof onInboxRefresh.isRequestCurrent === 'function' && !onInboxRefresh.isRequestCurrent(reqGen)) return;
-                                        ui.addNotification(null, E('p', ['⚠️ Đã xóa ô #' + sid + ', nhưng lỗi làm mới hộp thư — giữ nguyên danh sách hiện tại!']), 'warning');
-                                    });
-                                }
-                            }).catch(function(err) {
-                                var delState = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.endSingleDelete === 'function') ? onInboxRefresh.endSingleDelete(snapAtClick, false) : { active: 0, dirty: false, globalActive: 0 };
-                                var sameSnap = (snapAtClick === null || typeof onInboxRefresh.getSnapshotGen !== 'function' || snapAtClick === onInboxRefresh.getSnapshotGen());
-                                if (sameSnap) {
-                                    if (btn) btn.disabled = false;
-                                    ui.addNotification(null, E('p', ['❌ Lỗi xóa tin nhắn: ' + err]), 'error');
-                                }
-                                if (delState.dirty && delState.active === 0 && typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && !onInboxRefresh.hasNonDeleteInFlight()) {
-                                    if (typeof onInboxRefresh.triggerPostDeleteRefresh === 'function') onInboxRefresh.triggerPostDeleteRefresh();
-                                }
-                            });
-                        }
-                    }, '🗑️ Xóa phần #' + (ps.part || ps.id))
-                    : E('button', {
-                        class: 'btn cbi-button',
-                        disabled: true,
-                        style: 'font-size: 11px; padding: 2px 8px; font-weight: 700; border-radius: 6px; opacity: 0.55; cursor: not-allowed;'
-                    }, '🔒 Không xóa lẻ');
-                segNode = E('div', {
-                    'data-loose-seg': '1',
-                    'data-sms-seg-key': stCode + '|' + sid,
-                    'data-sms-modem': item.modemId || '',
-                    'data-sms-iccid': item.iccid || '',
-                    'data-sms-fp': String(ps.fingerprint || item.fingerprint || ''),
-                    style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;'
-                }, [
-                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
-                        E('span', { style: 'font-size: 11.5px; font-weight: 750; color: #334155;' }, [
-                            '🧩 Phần #' + (ps.part || '?') + ' • Ô lưu #' + (sid || '?') + ' (' + stCode + ')' + (ps.datetime ? (' • ' + ps.datetime) : '')
-                        ]),
-                        E('div', { style: 'display: flex; align-items: center; gap: 6px;' }, [
-                            partCopyBtn,
-                            partDelBtn
-                        ])
-                    ]),
-                    E('div', {
-                        style: 'font-size: 13px; color: #1e293b; line-height: 1.55; white-space: pre-wrap; word-break: break-word; font-weight: 550;'
-                    }, [sbody || '(Không có nội dung phần này)'])
-                ]);
-                return segNode;
-            });
-            bodyContentNode = E('div', {
-                style: 'display: flex; flex-direction: column; gap: 8px; background: #fffbeb; padding: 10px 12px; border-radius: 6px; border: 1px solid #fde68a;'
-            }, [
-                E('div', { style: 'font-size: 11.5px; font-weight: 750; color: #92400e;' }, [
-                    '⚠️ Nhóm nhiều phần dự đoán (chưa xác thực — có thể trùng mã tham chiếu UDH giữa hai tin khác nhau). Hiển thị từng đoạn gốc và nút sao chép/xóa theo từng ô lưu:'
-                ])
-            ].concat(segNodes));
-            deleteBtnNode = E('span', {
-                style: 'font-size: 11px; color: #92400e; font-weight: 700; align-self: center;'
-            }, '🔒 Xóa riêng từng phần ở trên');
-        } else {
-            bodyContentNode = E('div', {
-                style: 'font-size: 13.5px; color: #1e293b; line-height: 1.6; white-space: pre-wrap; word-break: break-word; background: #f8fafc; padding: 12px 14px; border-radius: 6px; border: 1px solid #f1f5f9; font-weight: 550;'
-            }, [item.fullBody || '(Không có nội dung)']);
-            deleteBtnNode = canDeleteSingle
+        var detailDrawer = null;
+        var expandChev = E('span', {
+            style: 'font-size: 11px; color: #64748b; width: 14px; text-align: center; flex-shrink: 0; user-select: none;'
+        }, isExpandedInit ? '▴' : '▾');
+
+        var deleteBtnNode = canDeleteSingle
             ? E('button', {
                 class: 'btn cbi-button cbi-button-remove',
-                style: 'font-size: 11.5px; padding: 3px 10px; font-weight: 700; border-radius: 6px;',
+                title: 'Xóa tin nhắn này',
+                style: 'font-size: 11.5px; padding: 3px 9px; font-weight: 700; border-radius: 6px; flex-shrink: 0;',
                 click: function(ev) {
+                    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
                     var idStr = item.rawIds.join(',');
                     var storeCode = stCode;
-                    if (!confirm('Xóa tin nhắn này (' + idStr + ' / ' + storeCode + ')?')) return;
-                    var btn = ev.currentTarget || ev.target;
+                    var slotDesc = useSlotSeqDelete
+                        ? validPartSlots.map(function(ps) { return (ps.store || stCode) + '#' + ps.id; }).join(', ')
+                        : (idStr + ' / ' + storeCode);
+                    if (!confirm('Xóa tin nhắn này (' + slotDesc + ')?')) return;
+                    var btn = (ev && (ev.currentTarget || ev.target)) || null;
                     if (btn) btn.disabled = true;
                     var snapPort = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getInboxPort === 'function') ? onInboxRefresh.getInboxPort() : '';
                     var snapAtClick = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getSnapshotGen === 'function') ? onInboxRefresh.getSnapshotGen() : null;
                     if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.beginSingleDelete === 'function') onInboxRefresh.beginSingleDelete(snapAtClick);
-                    callDeleteSingleSMS(idStr, storeCode, item.modemId, item.iccid || '', item.fingerprint, item.backend || 'at').then(function(res) {
-                        var delState = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.endSingleDelete === 'function') ? onInboxRefresh.endSingleDelete(snapAtClick, Boolean(res && res.success === true)) : { active: 0, dirty: Boolean(res && res.success === true), globalActive: 0 };
-                        var sameSnap = (snapAtClick === null || typeof onInboxRefresh.getSnapshotGen !== 'function' || snapAtClick === onInboxRefresh.getSnapshotGen());
-                        if (!res || res.success !== true) {
-                            if (sameSnap && btn) btn.disabled = false;
-                            if (sameSnap) ui.addNotification(null, E('p', ['❌ ' + ((res && res.message) || 'Xóa tin nhắn thất bại!')]), 'error');
-                            if (delState.dirty && delState.active === 0 && typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && !onInboxRefresh.hasNonDeleteInFlight()) {
-                                if (typeof onInboxRefresh.triggerPostDeleteRefresh === 'function') onInboxRefresh.triggerPostDeleteRefresh();
-                            }
-                            return;
-                        }
-                        var curMid = (typeof onInboxRefresh.getInboxModemId === 'function') ? onInboxRefresh.getInboxModemId() : item.modemId;
-                        var curIccid = (typeof onInboxRefresh.getInboxIccid === 'function') ? onInboxRefresh.getInboxIccid() : (item.iccid || '');
-                        var sameIdentity = sameSnap || (curMid === item.modemId && curIccid === (item.iccid || ''));
-                        if (sameIdentity && typeof onInboxRefresh === 'function' && typeof onInboxRefresh.markDeleted === 'function') onInboxRefresh.markDeleted(storeCode, item.rawIds, snapPort, item.iccid || '', item.fingerprint || '');
-                        if (sameSnap) {
-                            if (row && row.remove) row.remove();
-                            if (delState.active > 0 || !delState.dirty) return;
-                        } else {
-                            var curBox = document.getElementById('modem-ctrl-sms-inbox');
-                            if (sameIdentity && curBox && curBox.querySelectorAll) {
-                                var rowTargetKey = storeCode + '|' + item.rawIds.join(',');
-                                var delIdMap = {};
-                                item.rawIds.forEach(function(id) { var sid = String(id || '').trim(); if (sid) delIdMap[sid] = true; });
-                                Array.prototype.forEach.call(curBox.querySelectorAll('[data-sms-row-key]'), function(el) {
-                                    if (el.getAttribute('data-sms-modem') !== (item.modemId || '')) return;
-                                    if ((el.getAttribute('data-sms-iccid') || '') !== (item.iccid || '')) return;
-                                    var elStore = el.getAttribute('data-sms-store') || '';
-                                    if (elStore && elStore !== storeCode) return;
-                                    var elFp = el.getAttribute('data-sms-fp') || '';
-                                    var elKey = el.getAttribute('data-sms-row-key') || '';
-                                    var elIds = String(el.getAttribute('data-sms-ids') || '').split(',').map(function(x) { return x.trim(); }).filter(Boolean);
-                                    var exactIdsMatch = (elKey === rowTargetKey) || (elIds.length > 0 && elIds.every(function(sid) { return Boolean(delIdMap[sid]); }));
-                                    var fpMatch = Boolean(item.fingerprint && elFp && elFp === item.fingerprint);
-                                    if (exactIdsMatch || fpMatch) {
-                                        if (el.remove) el.remove();
-                                    }
-                                });
-                            }
-                            if (!sameIdentity || delState.globalActive > 0) {
-                                if (sameIdentity && typeof onInboxRefresh.markPendingRefreshAfterScan === 'function') onInboxRefresh.markPendingRefreshAfterScan();
-                                return;
-                            }
-                        }
-                        if (typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && onInboxRefresh.hasNonDeleteInFlight()) {
-                            if (typeof onInboxRefresh.markPendingRefreshAfterScan === 'function') onInboxRefresh.markPendingRefreshAfterScan();
-                            return;
-                        }
-                        var box = document.getElementById('modem-ctrl-sms-inbox');
-                        if (box) {
-                            var reqGen = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.beginRequest === 'function') ? onInboxRefresh.beginRequest(true) : null;
-                            var fetchCommitSeq = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.getDeleteCommitSeq === 'function') ? onInboxRefresh.getDeleteCommitSeq() : null;
-                            callFetchSMS().then(function(rep) {
-                                if (reqGen !== null && typeof onInboxRefresh.isRequestCurrent === 'function' && !onInboxRefresh.isRequestCurrent(reqGen)) return;
-                                if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.hasSingleDeleteInFlight === 'function' && onInboxRefresh.hasSingleDeleteInFlight(snapAtClick)) return;
-                                if (!rep || rep.success !== true) {
-                                    ui.addNotification(null, E('p', ['⚠️ Đã xóa tin nhắn (' + idStr + '), nhưng không làm mới được hộp thư (' + ((rep && rep.message) || 'modem bận') + ') — giữ nguyên các tin còn lại!']), 'warning');
-                                    return;
+
+                    var targets = useSlotSeqDelete
+                        ? validPartSlots.map(function(ps) {
+                            return { id: String(ps.id), store: (ps.store === 'SM' || ps.store === 'ME') ? ps.store : stCode, fp: String(ps.fingerprint || item.fingerprint || '') };
+                        })
+                        : [{ id: idStr, store: storeCode, fp: String(item.fingerprint || '') }];
+
+                    var deletedAny = false;
+                    var failedMsg = '';
+                    var runSlotSeq = function(idx) {
+                        if (idx >= targets.length) return Promise.resolve();
+                        var tgt = targets[idx];
+                        return callDeleteSingleSMS(tgt.id, tgt.store, item.modemId, item.iccid || '', tgt.fp, item.backend || 'at').then(function(res) {
+                            if (res && res.success === true) {
+                                deletedAny = true;
+                                if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.markDeleted === 'function') {
+                                    onInboxRefresh.markDeleted(tgt.store, tgt.id.split(','), snapPort, item.iccid || '', tgt.fp);
                                 }
-                                var nextMid = (typeof rep.modem_id === 'string') ? rep.modem_id : '';
-                                var nextData = (rep.inbox_data && rep.inbox_data.version === 2) ? rep.inbox_data : (rep.inbox || '');
-                                if (typeof onInboxRefresh === 'function') onInboxRefresh(nextData, nextMid, null, rep, fetchCommitSeq);
-                                var renderMid = (typeof onInboxRefresh.getInboxModemId === 'function') ? onInboxRefresh.getInboxModemId() : nextMid;
-                                box.innerHTML = '';
-                                parseAndRenderSMS(nextData, renderMid, onInboxRefresh).forEach(function(n) { box.appendChild(n); });
-                            }).catch(function() {
-                                if (reqGen !== null && typeof onInboxRefresh.isRequestCurrent === 'function' && !onInboxRefresh.isRequestCurrent(reqGen)) return;
-                                ui.addNotification(null, E('p', ['⚠️ Đã xóa tin nhắn (' + idStr + '), nhưng lỗi làm mới hộp thư — giữ nguyên các tin còn lại!']), 'warning');
-                            });
+                            } else if (!failedMsg) {
+                                failedMsg = (res && res.message) || 'Xóa tin nhắn thất bại!';
+                            }
+                            return runSlotSeq(idx + 1);
+                        });
+                    };
+
+                    runSlotSeq(0).then(function() {
+                        var allSucceeded = deletedAny && !failedMsg;
+                        var delState = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.endSingleDelete === 'function')
+                            ? onInboxRefresh.endSingleDelete(snapAtClick, deletedAny)
+                            : { active: 0, dirty: deletedAny, globalActive: 0 };
+                        var sameSnap = (snapAtClick === null || typeof onInboxRefresh !== 'function' || typeof onInboxRefresh.getSnapshotGen !== 'function' || snapAtClick === onInboxRefresh.getSnapshotGen());
+                        if (!allSucceeded) {
+                            if (sameSnap && btn) btn.disabled = false;
+                            if (sameSnap) ui.addNotification(null, E('p', ['❌ ' + (failedMsg || 'Xóa tin nhắn thất bại!')]), 'error');
+                            if (delState.dirty && delState.active === 0) runInboxRefreshAfterDelete(snapAtClick);
+                            return;
                         }
+                        if (sameSnap && row && row.remove) row.remove();
+                        if (sameSnap && (delState.active > 0 || !delState.dirty)) return;
+                        if (!sameSnap && delState.globalActive > 0) {
+                            if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.markPendingRefreshAfterScan === 'function') onInboxRefresh.markPendingRefreshAfterScan();
+                            return;
+                        }
+                        runInboxRefreshAfterDelete(snapAtClick);
                     }).catch(function(err) {
-                        var delState = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.endSingleDelete === 'function') ? onInboxRefresh.endSingleDelete(snapAtClick, false) : { active: 0, dirty: false, globalActive: 0 };
-                        var sameSnap = (snapAtClick === null || typeof onInboxRefresh.getSnapshotGen !== 'function' || snapAtClick === onInboxRefresh.getSnapshotGen());
+                        var delState = (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.endSingleDelete === 'function') ? onInboxRefresh.endSingleDelete(snapAtClick, deletedAny) : { active: 0, dirty: deletedAny, globalActive: 0 };
+                        var sameSnap = (snapAtClick === null || typeof onInboxRefresh !== 'function' || typeof onInboxRefresh.getSnapshotGen !== 'function' || snapAtClick === onInboxRefresh.getSnapshotGen());
                         if (sameSnap) {
                             if (btn) btn.disabled = false;
                             ui.addNotification(null, E('p', ['❌ Lỗi xóa tin nhắn: ' + err]), 'error');
                         }
-                        if (delState.dirty && delState.active === 0 && typeof onInboxRefresh.hasNonDeleteInFlight === 'function' && !onInboxRefresh.hasNonDeleteInFlight()) {
-                            if (typeof onInboxRefresh.triggerPostDeleteRefresh === 'function') onInboxRefresh.triggerPostDeleteRefresh();
-                        }
+                        if (delState.dirty && delState.active === 0) runInboxRefreshAfterDelete(snapAtClick);
                     });
                 }
             }, '🗑️ Xóa')
@@ -408,9 +293,37 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
                 class: 'btn cbi-button',
                 disabled: true,
                 title: 'Chỉ cho phép xóa lẻ khi có dữ liệu hộp thư có cấu trúc (SM/ME + modem_id + fingerprint). Hãy bấm Quét Lại Tin!',
-                style: 'font-size: 11.5px; padding: 3px 10px; font-weight: 700; border-radius: 6px; opacity: 0.55; cursor: not-allowed;'
+                style: 'font-size: 11px; padding: 3px 8px; font-weight: 700; border-radius: 6px; opacity: 0.55; cursor: not-allowed; flex-shrink: 0;',
+                click: function(ev) { if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation(); }
             }, isMt ? '🔒 Không xóa lẻ (MT)' : '🔒 Không xóa lẻ');
-        }
+
+        var copyBtnNode = E('button', {
+            class: 'btn cbi-button',
+            title: 'Sao chép toàn bộ nội dung tin nhắn',
+            style: 'font-size: 11.5px; padding: 3px 9px; font-weight: 700; border-radius: 6px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: pointer; flex-shrink: 0;',
+            click: function(ev) {
+                if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+                copyTextWithFeedback(item.fullBody || '', '📋 Đã sao chép nội dung tin nhắn!');
+            }
+        }, '📋 Sao Chép');
+
+        var slotSummary = (validPartSlots.length > 0)
+            ? validPartSlots.map(function(ps) { return (ps.store || stCode) + ' #' + ps.id + ' (P' + (ps.part || '?') + ')'; }).join(' + ')
+            : (stCode + ' #' + (item.rawIds.join(',') || '?'));
+
+        detailDrawer = E('div', {
+            style: 'display: ' + (isExpandedInit ? 'block' : 'none') + '; padding: 10px 12px; margin-top: 6px; background: #f8fafc; border-radius: 6px; border: 1px solid #e2e8f0;'
+        }, [
+            E('div', {
+                style: 'font-size: 13px; color: #0f172a; line-height: 1.6; white-space: pre-wrap; word-break: break-word; font-weight: 550;'
+            }, [item.fullBody || '(Không có nội dung)']),
+            E('div', {
+                style: 'margin-top: 6px; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px;'
+            }, [
+                E('span', {}, ['🕒 ' + (item.datetime || 'Vừa xong')]),
+                E('span', {}, ['📦 Ô lưu: ' + slotSummary])
+            ])
+        ]);
 
         row = E('div', {
             'data-sms-row-key': stCode + '|' + item.rawIds.join(','),
@@ -419,38 +332,44 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
             'data-sms-fp': item.fingerprint || '',
             'data-sms-store': stCode,
             'data-sms-ids': item.rawIds.join(','),
-            style: 'background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 10px; padding: 14px 18px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); margin-bottom: 8px;'
+            'class': 'dd-sms-row',
+            style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px; cursor: pointer; transition: border-color 0.15s;',
+            click: function() {
+                var openNow = detailDrawer.style.display === 'none';
+                detailDrawer.style.display = openNow ? 'block' : 'none';
+                expandChev.textContent = openNow ? '▴' : '▾';
+                if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.setExpanded === 'function') {
+                    onInboxRefresh.setExpanded(rowKey, openNow);
+                }
+            }
         }, [
-            E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;' }, [
-                E('div', { style: 'display: flex; align-items: center; gap: 8px;' }, [
+            E('div', { class: 'dd-sms-line', style: 'display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: nowrap;' }, [
+                E('span', {
+                    style: 'flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 5px; font-size: 11px; font-weight: 750; background: ' + badgeBg + '; color: ' + badgeColor + '; border: 1px solid ' + badgeBorder + '; white-space: nowrap;'
+                }, [ badgeIcon + ' ' + badgeText ]),
+                E('span', {
+                    title: 'Từ: ' + item.from,
+                    style: 'flex-shrink: 0; font-weight: 800; font-size: 13px; color: #0f172a; max-width: 115px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;'
+                }, [item.from]),
+                E('div', {
+                    class: 'dd-sms-preview-wrap',
+                    style: 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden;'
+                }, [
+                    missingBadge,
                     E('span', {
-                        style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 750; background: ' + badgeBg + '; color: ' + badgeColor + '; border: 1px solid ' + badgeBorder + ';'
-                    }, [ badgeIcon + ' ' + badgeText ]),
-                    E('span', { style: 'font-weight: 850; font-size: 14px; color: #0f172a;' }, ['Từ: ' + item.from])
-                ]),
-                E('span', { style: 'font-size: 12px; color: #64748b; font-weight: 600;' }, [item.datetime || 'Vừa xong'])
+                        title: oneLineText,
+                        style: 'flex: 1; min-width: 0; font-size: 13px; color: #334155; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;'
+                    }, [oneLineText])
+                ].filter(Boolean)),
+                E('span', {
+                    class: 'dd-sms-time',
+                    style: 'flex-shrink: 0; font-size: 11.5px; color: #64748b; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums;'
+                }, [item.datetime || 'Vừa xong']),
+                copyBtnNode,
+                deleteBtnNode,
+                expandChev
             ]),
-            bodyContentNode,
-            E('div', { style: 'display: flex; justify-content: flex-end; gap: 8px;' }, [
-                E('button', {
-                    class: 'btn cbi-button',
-                    style: 'font-size: 11.5px; padding: 3px 10px; font-weight: 700; border-radius: 6px; background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: pointer;',
-                    click: function() {
-                        if (isLooseMulti) {
-                            var labeledList = item.partSlots.map(function(ps, idx) {
-                                var pNum = ps.part || (idx + 1);
-                                var pId = ps.id || '?';
-                                var pBody = String(ps.body || '').replace(/\\n/g, '\n').replace(/\\r/g, '').trim();
-                                return '[Phần #' + pNum + ' • Ô lưu #' + pId + ' (' + stCode + ')' + (ps.datetime ? (' • ' + ps.datetime) : '') + ']\n' + pBody;
-                            }).join('\n\n---\n\n');
-                            copyTextWithFeedback(labeledList, '📋 Đã sao chép danh sách từng phần gốc!');
-                        } else {
-                            copyTextWithFeedback(item.fullBody || '', '📋 Đã sao chép nội dung tin nhắn!');
-                        }
-                    }
-                }, isLooseMulti ? '📋 Sao Chép Danh Sách Phần' : '📋 Sao Chép'),
-                deleteBtnNode
-            ])
+            detailDrawer
         ]);
         cards.push(row);
     });
@@ -472,7 +391,6 @@ return baseclass.extend({
         var inboxPort = activePort || '';
         var inboxSnapshotGen = 0;
         var inboxReqGen = 0;
-        var portBadgeTop = E('span', { style: 'font-size: 12px; color: #64748b; font-weight: 600;' }, ['Cổng AT: ' + activePort]);
         var portBadgeSub = E('span', { style: 'margin-left: 10px; font-weight: 600; color: #64748b; font-size: 12px;' }, ['• Cổng AT: ' + activePort]);
         ctx.onPortChange(function(newP) {
             activePort = newP || '';
@@ -486,7 +404,6 @@ return baseclass.extend({
             inboxIserial = '';
             deletedSmsKeys = {};
             singleDeleteState = { snapGen: inboxSnapshotGen, active: 0, dirty: false };
-            portBadgeTop.textContent = 'Cổng AT: ' + newP;
             portBadgeSub.textContent = '• Cổng AT: ' + newP;
         });
 
@@ -869,86 +786,33 @@ return baseclass.extend({
             });
         }
 
-        var vipImeiInput = E('input', {
-            type: 'text',
-            class: 'cbi-input-text',
-            value: (rfStatus && rfStatus.imei) ? rfStatus.imei : '',
-            placeholder: 'Nhập 15 số IMEI',
-            style: 'width: 190px; height: 34px; font-weight: 800; font-family: monospace; border-radius: 6px; font-size: 13px;'
-        });
-
-        var saveVipImeiBtn = E('button', {
-            class: 'btn cbi-button cbi-button-action',
-            style: 'font-size: 12px; font-weight: 750; padding: 5px 14px; border-radius: 6px;',
-            click: function() {
-                var im = vipImeiInput.value.trim();
-                var liveCard = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
-                if (!im.match(/^[0-9]{15}$/)) {
-                    alert('Số IMEI phải gồm đúng 15 chữ số!');
-                    return;
-                }
-                var submitVipImei = function(cardId) {
-                    saveVipImeiBtn.disabled = true;
-                    saveVipImeiBtn.textContent = '⏳ Đang lưu...';
-                    callChangeIMEI(im, 'auto', cardId).then(function(res) {
-                        saveVipImeiBtn.disabled = false;
-                        saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                        ui.addNotification(null, E('p', [(res && res.success ? '✅ ' : '❌ ') + ((res && res.message) || 'Đã cập nhật số IMEI thiết bị!')]), (res && res.success) ? 'info' : 'error');
-                    }).catch(function(err) {
-                        saveVipImeiBtn.disabled = false;
-                        saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                        alert('Lỗi: ' + err);
-                    });
-                };
-                if (liveCard) {
-                    submitVipImei(liveCard);
-                    return;
-                }
-                saveVipImeiBtn.disabled = true;
-                saveVipImeiBtn.textContent = '⏳ Đang nhận diện...';
-                callGetRfStatus().then(function(fresh) {
-                    saveVipImeiBtn.disabled = false;
-                    saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                    if (fresh && typeof fresh === 'object') {
-                        rfStatus = fresh;
-                        ctx.rfStatus = fresh;
-                    }
-                    var cardNow = (rfStatus && rfStatus.card_id) ? rfStatus.card_id : '';
-                    if (!cardNow) {
-                        alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng kiểm tra cổng AT và tải lại trang trước khi đổi IMEI!');
-                        return;
-                    }
-                    submitVipImei(cardNow);
-                }).catch(function() {
-                    saveVipImeiBtn.disabled = false;
-                    saveVipImeiBtn.textContent = '💾 Lưu Số IMEI';
-                    alert('Chưa xác định được danh tính card modem hiện tại (card_id). Vui lòng kiểm tra cổng AT và tải lại trang trước khi đổi IMEI!');
-                });
-            }
-        }, '💾 Lưu Số IMEI');
-
         var simIccidSection = null;
         if (isWhitelisted) {
+            var curImeiText = (rfStatus && rfStatus.imei) ? rfStatus.imei : 'Chưa đọc IMEI';
+            var imeiNavBtn = E('button', {
+                class: 'btn cbi-button',
+                style: 'font-size: 11.5px; font-weight: 700; padding: 3px 10px; border-radius: 6px; background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe;',
+                click: function() {
+                    if (ctx && typeof ctx.switchModemSubTab === 'function') ctx.switchModemSubTab('rf');
+                }
+            }, '📲 Đổi IMEI → Modem 5G');
             simIccidSection = E('div', {
-                style: 'background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; margin-bottom: 16px;'
+                style: 'background: #ffffff; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; margin-bottom: 14px;'
             }, [
-                E('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;' }, [
+                E('div', { style: 'display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 8px; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;' }, [
                     E('div', { style: 'display: flex; align-items: center; gap: 8px;' }, [
-                        E('span', { style: 'font-size: 18px;' }, '💳'),
-                        E('span', { style: 'font-weight: 800; font-size: 15px; color: #0f172a;' }, 'Thông Tin SIM & Thiết Bị')
-                    ]),
-                    portBadgeTop
-                ]),
-                E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;' }, [
-                    E('div', {}, [
-                        E('div', { style: 'font-size: 12.5px; font-weight: 700; color: #475569; margin-bottom: 4px;' }, '📱 Mã ICCID Đang Gắn:'),
-                        E('div', { style: 'display: flex; align-items: center; gap: 8px;' }, [ iccidTextSpan, toggleMaskBtn ])
+                        E('span', { style: 'font-size: 16px;' }, '💳'),
+                        E('span', { style: 'font-weight: 800; font-size: 14px; color: #0f172a;' }, 'Thông Tin SIM & Thiết Bị')
                     ]),
                     E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
-                        E('span', { style: 'font-size: 12.5px; font-weight: 750; color: #1e293b;' }, '📱 Số IMEI Thiết Bị:'),
-                        vipImeiInput,
-                        saveVipImeiBtn
+                        E('span', { style: 'font-size: 12px; color: #475569; font-family: monospace; font-weight: 700;' }, ['IMEI: ' + curImeiText]),
+                        imeiNavBtn
                     ])
+                ]),
+                E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;' }, [
+                    E('span', { style: 'font-size: 12.5px; font-weight: 700; color: #475569;' }, '📱 Mã ICCID Đang Gắn:'),
+                    iccidTextSpan,
+                    toggleMaskBtn
                 ])
             ]);
         } else {
@@ -1115,6 +979,12 @@ return baseclass.extend({
                 parseAndRenderSMS(nextData, inboxModemId, syncInboxIdentity).forEach(function(n) { box.appendChild(n); });
             }).catch(function() {});
         };
+        var expandedSmsKeys = {};
+        syncInboxIdentity.isExpanded = function(k) { return !!expandedSmsKeys[k]; };
+        syncInboxIdentity.setExpanded = function(k, v) {
+            if (v) expandedSmsKeys[k] = true;
+            else delete expandedSmsKeys[k];
+        };
         var initialInboxPayload = (smsRes && smsRes.inbox_data && smsRes.inbox_data.version === 2)
             ? smsRes.inbox_data
             : (typeof smsRes.inbox === 'string' ? smsRes.inbox : JSON.stringify(smsRes.inbox));
@@ -1122,7 +992,7 @@ return baseclass.extend({
         syncInboxIdentity(initialInboxPayload, (smsRes && typeof smsRes.modem_id === 'string') ? smsRes.modem_id : '', activePort, smsRes);
         var inboxContainer = E('div', {
             id: 'modem-ctrl-sms-inbox',
-            style: 'height: auto; max-height: 520px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box; margin-top: 10px;'
+            style: 'height: auto; max-height: 520px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; width: 100%; box-sizing: border-box; margin-top: 10px;'
         }, parseAndRenderSMS(initialInboxPayload, inboxModemId, syncInboxIdentity));
 
         var smsTargetInput = E('input', { type: 'text', class: 'cbi-input-text', placeholder: 'Người nhận (vd: 191 hoặc số điện thoại)', style: 'width: 100%; margin-bottom: 8px; font-weight: 700; height: 38px; border-radius: 6px;' });
@@ -1251,7 +1121,7 @@ return baseclass.extend({
             }
         }, '🔍 Kiểm Tra Data Nhanh (Tự Động Đọc Tin)');
 
-        var simTabChildren = [
+        var simTabChildren = ctx.embeddedInMergedTab ? [] : [
             E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, isWhitelisted ? '📬 Quản Lý SIM & Hộp Thư SMS (Router & SIM)' : '📬 Hộp Thư Tin Nhắn SMS (Router & SIM)')
         ];
 
@@ -1441,15 +1311,18 @@ return baseclass.extend({
                 quickPresets,
                 smsTargetInput,
                 smsMsgInput,
-                E('div', { style: 'display: flex; gap: 10px;' }, [ sendSmsBtn, fastCheckDataBtn ])
+                E('div', { style: 'display: flex; gap: 10px; flex-wrap: wrap;' }, [ sendSmsBtn, fastCheckDataBtn ])
             ]));
             simTabChildren.push(E('div', { style: 'border-top: 1px solid #f1f5f9; padding-top: 12px;' }, [
-                E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '📥 Hộp Thư Đến Trực Tiếp:'),
+                E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '📥 Hộp Thư Đến Trực Tiếp (Bấm vào tin để xem chi tiết):'),
                 inboxContainer
             ]));
 
         var selfView = this;
-        var simTabContent = E('div', { class: 'cbi-section', style: 'padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;' }, simTabChildren);
+        var simTabContent = E('div', {
+            class: ctx.embeddedInMergedTab ? '' : 'cbi-section',
+            style: ctx.embeddedInMergedTab ? '' : 'padding: 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;'
+        }, simTabChildren);
         var retryCount = Number(ctx._simRetryCount || 0);
         var needSimRetry = (!simMgrData || !simMgrData.status || simMgrData.busy === true || simMgrData.status === 'error');
         if (retryCount < 3 && needSimRetry) {

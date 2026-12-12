@@ -71,6 +71,43 @@ return view.extend({
                 : 'Chưa tìm thấy cổng AT');
         var portListeners = [];
 
+        if (typeof document !== 'undefined' && document.head && !document.getElementById('dd-luci-compact-css')) {
+            var st = document.createElement('style');
+            st.id = 'dd-luci-compact-css';
+            st.textContent = [
+                '.main-left .sidenav-header .brand, .main-left .nav li a[href*="admin/modem"] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: keep-all; }',
+                '.dd-sms-row:hover { border-color: #93c5fd !important; background: #f8fafc !important; }',
+                '@media (max-width: 640px) { .dd-sms-line { flex-wrap: wrap !important; gap: 6px !important; } .dd-sms-preview-wrap { flex-basis: 100% !important; order: 10 !important; } }'
+            ].join('\n');
+            document.head.appendChild(st);
+        }
+
+        var currentMainTab = 'modem_sim';
+        var currentSubTab = 'sms';
+        var subBtnSms = null;
+        var subBtnRf = null;
+        var smsPaneNode = null;
+        var modemPaneNode = null;
+
+        function switchModemSubTab(subKey) {
+            currentSubTab = (subKey === 'rf') ? 'rf' : 'sms';
+            if (currentMainTab !== 'modem_sim') switchSubTab('modem_sim');
+            var isSms = (currentSubTab === 'sms');
+            if (smsPaneNode) smsPaneNode.style.display = isSms ? 'block' : 'none';
+            if (modemPaneNode) modemPaneNode.style.display = isSms ? 'none' : 'block';
+            if (subBtnSms) {
+                subBtnSms.style.background = isSms ? '#2563eb' : 'transparent';
+                subBtnSms.style.color = isSms ? '#ffffff' : '#475569';
+            }
+            if (subBtnRf) {
+                subBtnRf.style.background = !isSms ? '#2563eb' : 'transparent';
+                subBtnRf.style.color = !isSms ? '#ffffff' : '#475569';
+            }
+            if (!isSms && modemPaneNode && typeof modemPaneNode._onShow === 'function') {
+                try { modemPaneNode._onShow(); } catch (e) {}
+            }
+        }
+
         var sharedCtx = {
             smsRes: smsRes,
             portsData: portsData,
@@ -79,6 +116,7 @@ return view.extend({
             sentinelConfig: sentinelConfig,
             remoteState: remoteState,
             rfStatus: rfStatus,
+            embeddedInMergedTab: true,
             getActivePort: function() { return activePort; },
             setActivePort: function(newP) {
                 activePort = newP;
@@ -86,12 +124,50 @@ return view.extend({
             },
             onPortChange: function(fn) {
                 if (typeof fn === 'function') portListeners.push(fn);
+            },
+            switchTab: function(k) { switchSubTab(k); },
+            switchModemSubTab: switchModemSubTab
+        };
+
+        smsPaneNode = tabSms.renderPane(sharedCtx);
+        modemPaneNode = tabModem.renderPane(sharedCtx);
+
+        subBtnSms = E('button', {
+            type: 'button',
+            class: 'btn',
+            style: 'padding: 7px 14px; font-weight: 750; font-size: 13px; border-radius: 7px; border: none; cursor: pointer; background: #2563eb; color: #ffffff;',
+            click: function() { switchModemSubTab('sms'); }
+        }, '📬 SIM & Tin Nhắn SMS');
+
+        subBtnRf = E('button', {
+            type: 'button',
+            class: 'btn',
+            style: 'padding: 7px 14px; font-weight: 750; font-size: 13px; border-radius: 7px; border: none; cursor: pointer; background: transparent; color: #475569;',
+            click: function() { switchModemSubTab('rf'); }
+        }, '📶 Modem 5G, Băng Tần & Lệnh AT');
+
+        var mergedModemSimPane = E('div', {
+            class: 'cbi-section',
+            style: 'display: block; padding: 18px 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;'
+        }, [
+            E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 12px; margin-bottom: 14px;' }, [
+                E('h3', { style: 'margin: 0; font-size: 17.5px; font-weight: 800; color: #1e293b;' }, '📶 Quản Lý SIM, SMS & Modem 5G'),
+                E('div', { style: 'display: inline-flex; gap: 4px; padding: 3px; background: #f1f5f9; border-radius: 9px; border: 1px solid #e2e8f0; flex-wrap: wrap;' }, [
+                    subBtnSms,
+                    subBtnRf
+                ])
+            ]),
+            smsPaneNode,
+            modemPaneNode
+        ]);
+        mergedModemSimPane._onShow = function() {
+            if (currentSubTab === 'rf' && modemPaneNode && typeof modemPaneNode._onShow === 'function') {
+                try { modemPaneNode._onShow(); } catch (e) {}
             }
         };
 
         var tabButtons = [
-            { id: 'tab-btn-sms',       key: 'sms',       icon: '📬', title: 'Quản Lý SIM & Tin Nhắn SMS' },
-            { id: 'tab-btn-modem',     key: 'modem',     icon: '📶', title: 'Modem 5G, Băng Tần & Lệnh AT' },
+            { id: 'tab-btn-modem-sim', key: 'modem_sim', icon: '📶', title: 'SIM, SMS & Modem 5G' },
             { id: 'tab-btn-mwan',      key: 'mwan',      icon: '🚀', title: 'Gộp Băng Thông' },
             { id: 'tab-btn-mesh',      key: 'mesh',      icon: '🌐', title: 'Auto-Mesh Đa Chip' },
             { id: 'tab-btn-sentinel',  key: 'sentinel',  icon: '🤖', title: 'Telegram, AI & Từ Xa' },
@@ -99,8 +175,7 @@ return view.extend({
         ];
 
         var tabPanes = {
-            sms:       tabSms.renderPane(sharedCtx),
-            modem:     tabModem.renderPane(sharedCtx),
+            modem_sim: mergedModemSimPane,
             mwan:      tabMwan.renderPane(sharedCtx),
             mesh:      tabMesh.renderPane(sharedCtx),
             sentinel:  tabSentinel.renderPane(sharedCtx),
@@ -108,6 +183,9 @@ return view.extend({
         };
 
         function switchSubTab(targetKey) {
+            if (targetKey === 'sms') { switchModemSubTab('sms'); return; }
+            if (targetKey === 'modem') { switchModemSubTab('rf'); return; }
+            currentMainTab = targetKey;
             tabButtons.forEach(function(b) {
                 var btnEl = document.getElementById(b.id);
                 var paneEl = tabPanes[b.key];
@@ -141,8 +219,7 @@ return view.extend({
 
         return E('div', { class: 'cbi-map', style: 'padding: 10px 0;' }, [
             navBar,
-            tabPanes.sms,
-            tabPanes.modem,
+            tabPanes.modem_sim,
             tabPanes.mwan,
             tabPanes.mesh,
             tabPanes.sentinel,
