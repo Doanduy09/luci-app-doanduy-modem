@@ -3234,8 +3234,14 @@ pick_free_node_ip() {
 				*) return 1 ;;
 			esac
 		fi
-		if [ -n "$up_dev" ] && [ -d "/sys/class/net/$up_dev" ] && command -v arping >/dev/null 2>&1; then
-			arping -D -I "$up_dev" -c 1 -w 1 "$_c" >/dev/null 2>&1 || return 1
+		local _cur_mu_ip="" _arp_dev="$up_dev"
+		_cur_mu_ip=$(uci -q get network.mesh_uplink.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+		_mesh_is_l2_mode_active && _arp_dev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+		if [ "$_c" = "$cur_lan" ] || { [ -n "$_cur_mu_ip" ] && [ "$_c" = "$_cur_mu_ip" ]; }; then
+			return 0
+		fi
+		if [ -n "$_arp_dev" ] && [ -d "/sys/class/net/$_arp_dev" ] && command -v arping >/dev/null 2>&1; then
+			arping -D -I "$_arp_dev" -c 1 -w 1 "$_c" >/dev/null 2>&1 || return 1
 		fi
 		if ping -c 1 -W 1 "$_c" >/dev/null 2>&1; then
 			_am=$(awk -v ip="$_c" '$1==ip && $3!="0x0" {print tolower($4)}' /proc/net/arp 2>/dev/null | head -n 1)
@@ -3467,16 +3473,19 @@ _mesh_teardown_l2_tunnels() {
 
 _mesh_ensure_gretap_link() {
 	local _ifn="$1" _loc="$2" _rem="$3" _dev="$4" _ldev="${5:-br-lan}"
+	local _snet="${MESH_SYS_NET:-/sys/class/net}"
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	[ -n "$_ifn" ] && [ -n "$_loc" ] && [ -n "$_rem" ] && [ -n "$_dev" ] || return 1
-	[ -d "/sys/class/net/${_dev}" ] && [ -d "/sys/class/net/${_ldev}" ] || return 1
+	[ -d "${_snet}/${_dev}" ] && [ -d "${_snet}/${_ldev}" ] || return 1
 	local _need=0 _cur_d="" _cur_mtu=""
-	if [ ! -d "/sys/class/net/${_ifn}" ]; then
+	if [ ! -d "${_snet}/${_ifn}" ]; then
 		_need=1
 	else
 		_cur_d=$(ip -d link show dev "$_ifn" 2>/dev/null || true)
 		printf '%s' "$_cur_d" | grep -q "gretap.*remote ${_rem} .*local ${_loc} " || _need=1
-		_cur_mtu=$(cat "/sys/class/net/${_ifn}/mtu" 2>/dev/null || echo 0)
+		printf '%s' "$_cur_d" | grep -q " dev ${_dev} " || _need=1
+		[ -e "${_snet}/${_ifn}/lower_${_dev}" ] || _need=1
+		_cur_mtu=$(cat "${_snet}/${_ifn}/mtu" 2>/dev/null || echo 0)
 		[ "$_cur_mtu" = "1500" ] || _need=1
 	fi
 	if [ "$_need" = "1" ]; then
@@ -3485,7 +3494,7 @@ _mesh_ensure_gretap_link() {
 		ip link add "$_ifn" type gretap local "$_loc" remote "$_rem" dev "$_dev" nopmtudisc ignore-df tos 0x00 2>/dev/null || return 1
 	fi
 	ip link set dev "$_ifn" mtu 1500 2>/dev/null || true
-	if [ ! -e "/sys/class/net/${_ldev}/brif/${_ifn}" ] && [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
+	if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
 		ip link set dev "$_ifn" master "$_ldev" 2>/dev/null || return 1
 	fi
 	ip link set dev "$_ifn" up 2>/dev/null || return 1
@@ -7113,7 +7122,8 @@ EOF_NFW
 				release_wired_wan_uplink || true
 			fi
 		fi
-	if [ "$_n_flat_l2" = "1" ] && [ "$net_changed" = "0" ]; then
+	if [ "$_n_flat_l2" = "1" ]; then
+		stop_mesh_udp_relay
 		_mesh_ensure_node_l2_tunnel || true
 	fi
 }
@@ -9048,7 +9058,11 @@ reconcile_once() {
 				}
 				with_dnsmasq_lock _heal_l3_dhcp_locked || true
 			fi
-			_mesh_is_l2_mode_active || ensure_mesh_udp_relay "$up_gw" "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
+			if _mesh_is_l2_mode_active; then
+				stop_mesh_udp_relay
+			else
+				ensure_mesh_udp_relay "$up_gw" "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
+			fi
 			touch "$HAD_PEER_FILE"
 			if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
 				mwhash=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.wifi_hash' 2>/dev/null)

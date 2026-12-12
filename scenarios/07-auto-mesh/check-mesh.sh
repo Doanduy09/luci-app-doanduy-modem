@@ -895,6 +895,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   get_best_mesh_radio() { echo "radio0"; }
   pick_free_node_ip() { echo "192.168.1.10"; }
   get_local_uplink_info() { echo ""; }
+  stop_mesh_udp_relay() { :; }
   _mesh_sta_is_associated() { return 0; }
   heal_invalid_radio_channels() { echo "0"; }
   maximize_mesh_radio_perf() { echo "0"; }
@@ -959,9 +960,55 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   verify_unique_node_ip() { :; }
   ensure_mesh_udp_relay() { :; }
   disable_mesh_sta_powersave() { :; }
+  stop_mesh_udp_relay() { :; }
   reconcile_once
   [ ! -f "$FLAT_L2_RESCUE_FLAG" ]
   [ "$(cat "$fixture/f14_svc_called")" = "l2_node" ]
+
+  # 14g: _mesh_ensure_gretap_link recreates dd_l2_tun when lower dev changed (e.g. dev if18 after wifi reload)
+  DOANDUY_MESH_TEST_SKIP_KERNEL=""
+  MESH_SYS_NET="$fixture/snet"
+  mkdir -p "$MESH_SYS_NET/phy1-sta0" "$MESH_SYS_NET/br-lan/brif" "$MESH_SYS_NET/dd_l2_tun"
+  echo 1500 > "$MESH_SYS_NET/dd_l2_tun/mtu"
+  : > "$fixture/f14_gre_cmds"
+  ip() {
+    if [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ]; then
+      echo "21: dd_l2_tun@if18: <UP> mtu 1500 gretap remote 172.31.253.1 local 172.31.253.10 dev if18 ttl inherit"
+      return 0
+    fi
+    echo "ip $*" >> "$fixture/f14_gre_cmds"
+    return 0
+  }
+  _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
+  grep -q 'ip link del dev dd_l2_tun' "$fixture/f14_gre_cmds"
+  grep -q 'ip link add dd_l2_tun type gretap local 172.31.253.10 remote 172.31.253.1 dev phy1-sta0' "$fixture/f14_gre_cmds"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=1
+
+  # 14h: pick_free_node_ip honors own CFG_NODE_IP=192.168.1.10 even if old mesh_uplink held 192.168.1.10
+  sed -n '/^pick_free_node_ip() {$/,/^}/p' "$auto_mesh" > "$fixture/fn_pick14.sh"
+  . "$fixture/fn_pick14.sh"
+  CFG_NODE_IP="192.168.1.10"
+  get_node_ip() { echo "192.168.10.1"; }
+  get_all_local_macs() { echo ",04:5F:A6:3B:64:82,06:5F:A6:3B:64:83,"; }
+  ubus() { echo '{"l3_device":"phy1-sta0"}'; }
+  jsonfilter() {
+    local _raw=""; _raw=$(cat)
+    case "$*" in
+      *"l3_device"*) echo "phy1-sta0" ;;
+      *"mac"*) echo "06:5F:A6:3B:64:83" ;;
+    esac
+  }
+  fetch_http_fast() { echo '{"peers":[{"ip":"192.168.1.10","mac":"06:5F:A6:3B:64:83"}]}'; }
+  ping() { return 0; }
+  arping() { return 1; }
+  uci() {
+    case "$*" in
+      "-q get network.mesh_uplink.ipaddr") echo "192.168.1.10" ;;
+      "-q get network.lan.ipaddr") echo "192.168.10.1" ;;
+      *) echo "" ;;
+    esac
+  }
+  [ "$(pick_free_node_ip 192.168.1)" = "192.168.1.10" ]
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, and Flat L2 192.168.1.x unified LAN."
