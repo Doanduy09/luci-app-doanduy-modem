@@ -1845,24 +1845,24 @@ exec "$@"
 						setsid sh -c "$_pin_sh" _ "$mnt_mp" "$mnt_mp_real" "$mnt_dev" "$parent_mnt_dev" "$root_mnt_dev" "$rel_sub" "${CCTV_PROC_MOUNTS:-/proc/mounts}" "$_mi_arg" "${CCTV_ALLOW_UNMOUNTED_LOCAL:-0}" \
 							timeout -s TERM -k 5 "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					else
 						setsid sh -c "$_pin_sh" _ "$mnt_mp" "$mnt_mp_real" "$mnt_dev" "$parent_mnt_dev" "$root_mnt_dev" "$rel_sub" "${CCTV_PROC_MOUNTS:-/proc/mounts}" "$_mi_arg" "${CCTV_ALLOW_UNMOUNTED_LOCAL:-0}" \
 							timeout -s TERM "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					fi
 				else
 					if [ "$_has_to_k" = "1" ]; then
 						sh -c "$_pin_sh" _ "$mnt_mp" "$mnt_mp_real" "$mnt_dev" "$parent_mnt_dev" "$root_mnt_dev" "$rel_sub" "${CCTV_PROC_MOUNTS:-/proc/mounts}" "$_mi_arg" "${CCTV_ALLOW_UNMOUNTED_LOCAL:-0}" \
 							timeout -s TERM -k 5 "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					else
 						sh -c "$_pin_sh" _ "$mnt_mp" "$mnt_mp_real" "$mnt_dev" "$parent_mnt_dev" "$root_mnt_dev" "$rel_sub" "${CCTV_PROC_MOUNTS:-/proc/mounts}" "$_mi_arg" "${CCTV_ALLOW_UNMOUNTED_LOCAL:-0}" \
 							timeout -s TERM "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "./${p_base}" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					fi
 				fi
 			else
@@ -1870,21 +1870,21 @@ exec "$@"
 					if [ "$_has_to_k" = "1" ]; then
 						setsid timeout -s TERM -k 5 "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					else
 						setsid timeout -s TERM "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					fi
 				else
 					if [ "$_has_to_k" = "1" ]; then
 						timeout -s TERM -k 5 "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					else
 						timeout -s TERM "$to_s" nice -n 10 "$FFMPEG_BIN" -hide_banner -loglevel error \
 							-f concat -safe 0 -protocol_whitelist file,rtsp,tcp,udp,rtp,tls -i "$concat_file" \
-							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
+							-t "$dur_s" -fs "${max_fs:-47185920}" -c copy -flush_packets 1 -cluster_time_limit 5000 -f matroska "$out_p" </dev/null >/dev/null 2>&1 6>&- 7>&- &
 					fi
 				fi
 			fi
@@ -2277,6 +2277,14 @@ stop_single_loop() {
 }
 
 start_daemon_locked() {
+	local _fw_try=0
+	if ! ensure_ffmpeg && [ -z "${CCTV_FFMPEG_BIN:-}" ]; then
+		while [ "$_fw_try" -lt 12 ]; do
+			sleep 2
+			ensure_ffmpeg && break
+			_fw_try=$((_fw_try + 1))
+		done
+	fi
 	ensure_ffmpeg || {
 		logger -t cloud_cam_nvr "ffmpeg not present; NVR daemon skipped."
 		return 0

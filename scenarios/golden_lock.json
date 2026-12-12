@@ -210,8 +210,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T02:34:34.565Z",
-      "verified_on": "AX6600+NR3053-12of12-v2.9.0-r136",
+      "verified_at": "2026-12-12T00:56:25.715Z",
+      "verified_on": "AX6600+NR3053-overnight-live-4cams-r142",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -233,7 +233,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cloud_cam_recorder_daemon.sh": {
-          "sha256": "c40cd5cd54621f894b87993e325a83995d62c157248fa5a62337fa5f6a11340a",
+          "sha256": "86a927641b6567c41f366859c6edab25ac414d4d115e1757743451e5651667b4",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh": {
@@ -434,8 +434,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T14:41:23.643Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-12T00:56:25.853Z",
+      "verified_on": "BusyBoxAsh-check-mesh+NR3053-live-r142",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -449,7 +449,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "8f5e44a63006d3c504936356a20514f430817045d32b8bd5aeb756151cb63903",
+          "sha256": "c2f58ddd6710b73fc5cd6d38213740229ed7b324b8721d68986b2ebb63c07cfc",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T14:54:39.450Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-12T00:56:25.993Z",
+      "verified_on": "NR3053-live-mwan-bypass-5240-r142",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -505,7 +505,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "8f5e44a63006d3c504936356a20514f430817045d32b8bd5aeb756151cb63903",
+          "sha256": "c2f58ddd6710b73fc5cd6d38213740229ed7b324b8721d68986b2ebb63c07cfc",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T14:32:12.654Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-12T00:56:26.124Z",
+      "verified_on": "Makefile-r142-CI-pending",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "f8283741dba468db5fab646fd5a3e097d0e09f1207ff261c950ba3dedc620fca",
+          "sha256": "303a664ee2883784fc23ce7981efc6e82a534826b18896c677a5bb351b5c6336",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

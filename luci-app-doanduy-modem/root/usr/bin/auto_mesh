@@ -7718,6 +7718,9 @@ _mesh_sync_node_upstream_hosts() {
 				nft delete rule inet fw4 srcnat handle "$_h" 2>/dev/null || true
 			done
 		fi
+		ip -4 rule show 2>/dev/null | awk '/^5240:.*proto 198 /{for(i=1;i<=NF;i++) if($i=="to"){print $(i+1); break}}' | while IFS= read -r _rrip; do
+			[ -n "$_rrip" ] && ip rule del pref 5240 to "$_rrip" lookup main proto 198 2>/dev/null || true
+		done
 		rm -f "$_sn_mark" 2>/dev/null || true
 		return 0
 	fi
@@ -7767,8 +7770,19 @@ _mesh_sync_node_upstream_hosts() {
 
 	for _nip in $_hlist; do
 		ip route replace "${_nip}/32" dev "$_lan_dev" proto 198 2>/dev/null || continue
+		# Bypass doanduy_mwan WAN marks/tables (5250..5298) for off-subnet static cameras directly behind node br-lan
+		ip -4 rule show 2>/dev/null | grep -qE "^5240:.*to ${_nip}(/32)? lookup main .*proto 198" || \
+			ip rule add pref 5240 to "${_nip}/32" lookup main proto 198 2>/dev/null || true
 		NODE_HOST_ROUTE_KEEP="${NODE_HOST_ROUTE_KEEP} ${_nip}/32|"
 		[ -z "$NODE_HOST_ROUTES" ] && NODE_HOST_ROUTES="$_nip" || NODE_HOST_ROUTES="${NODE_HOST_ROUTES},${_nip}"
+	done
+
+	ip -4 rule show 2>/dev/null | awk '/^5240:.*proto 198 /{for(i=1;i<=NF;i++) if($i=="to"){print $(i+1); break}}' | while IFS= read -r _rrip; do
+		[ -n "$_rrip" ] || continue
+		case ",${NODE_HOST_ROUTES}," in
+			*",${_rrip%/32},"*) ;;
+			*) ip rule del pref 5240 to "$_rrip" lookup main proto 198 2>/dev/null || true ;;
+		esac
 	done
 
 	if command -v nft >/dev/null 2>&1 && nft list chain inet fw4 srcnat >/dev/null 2>&1; then
