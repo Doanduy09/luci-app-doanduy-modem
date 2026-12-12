@@ -118,7 +118,9 @@ handle_pair_cmd
 [ -f "$fixture/instant_wiped" ]
 
 # Scenario C: reconcile_once Controller->Node guard blocks Tier-2 Relay demotion when WAN drops >90s
-sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_rec.sh"
+sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_rec.sh"
+sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_rec.sh"
+sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_rec.sh"
 . "$fixture/fn_rec.sh"
 ACTION_EPOCH_FILE="$fixture/epoch"
 CTRL_LOST_TS_FILE="$fixture/ctrl_lost"
@@ -379,7 +381,8 @@ release_wired_wan_uplink
 grep -q 'wan=0' "$fixture/wan_restored"
 
 # Case 5: r1_lan_tunnel active protects br-lan IP (192.168.1.10) from flush_brlan_master_subnet & reconcile
-sed -n '/^flush_brlan_master_subnet() {$/,/^}/p' "$auto_mesh" > "$fixture/fn_flush.sh"
+sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_flush.sh"
+sed -n '/^flush_brlan_master_subnet() {$/,/^}/p' "$auto_mesh" >> "$fixture/fn_flush.sh"
 . "$fixture/fn_flush.sh"
 ip_del_called=0
 ip() {
@@ -423,7 +426,8 @@ is_shared_default_key "$DEFAULT_MESH_KEY"
 is_shared_default_key ""
 
 # Case 7: ZX7981PD Controller (192.168.2.1 behind WAN 192.168.1.1) reports master_ip=192.168.2.1 & ignores WAN ARP 192.168.1.10
-sed -n '/^get_mesh_peers_json() {$/,/^enter_auto_idle() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_status.sh"
+sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_status.sh"
+sed -n '/^get_mesh_peers_json() {$/,/^enter_auto_idle() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_status.sh"
 sed -i "s|/tmp/mesh_node_info.json|$fixture/mesh_node_info.json|g; s|/www/mesh_node_info.json|$fixture/www_node_info.json|g; s|/www/mesh_topology.json|$fixture/www_topo.json|g" "$fixture/fn_status.sh"
 . "$fixture/fn_status.sh"
 CACHE_FILE="$fixture/zx_status.json"
@@ -584,7 +588,9 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
 
 # Case 13: Bonded Mesh Node (wan + mesh_uplink) preserves 192.168.1.1x role & bidirectional reboot-rejoin durability
 (
-  sed -n '/^enter_auto_idle() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_reconcile.sh"
+  sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_reconcile.sh"
+  sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_reconcile.sh"
+  sed -n '/^enter_auto_idle() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_reconcile.sh"
   sed -i "s|/tmp/doanduy_mesh_rejoin_probe_ts|$fixture/rejoin_probe_ts|g; s|/tmp/doanduy_mesh_nudge_ts|$fixture/nudge_ts|g; s|/tmp/doanduy_mesh_wps_searching|$fixture/wps_s|g; s|/tmp/doanduy_mesh_ctrl_ts|$fixture/ctrl_ts|g; s|/tmp/doanduy_mesh_offload_done|$fixture/off_done|g; s|/tmp/doanduy_mesh_2g_opt_done|$fixture/opt2g|g; s|/tmp/doanduy_mesh_hygiene_done|$fixture/hyg|g" "$fixture/fn_reconcile.sh"
   . "$fixture/fn_reconcile.sh"
   MESH_UCI="doanduy_mesh"
@@ -703,4 +709,259 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   [ "$join_closed" -ge 1 ]
 )
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, and bonded-node reboot rejoin."
+# Scenario M (Case 14): Flat L2 Unified LAN (192.168.1.x across Controller & Nodes, GRETAP + Wired Bridge + L2 Rescue DHCP)
+(
+  set -eu
+  f14="$fixture/fn_flat_l2.sh"
+  sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$f14"
+  sed -n '/^_mesh_get_underlay_gateway() {$/,/^}$/p' "$auto_mesh" >> "$f14"
+  sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$f14"
+  sed -n '/^_mesh_get_brlan_dev_sec() {$/,/^_spawn_delayed_node_net_worker() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
+  sed -n '/^flush_brlan_master_subnet() {$/,/^}/p' "$auto_mesh" >> "$f14"
+  sed -n '/^release_wired_wan_uplink() {$/,/^check_direct_internet() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
+  sed -n '/^apply_wired_node_role() {$/,/^apply_node_role() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
+  sed -n '/^apply_node_role() {$/,/^_mesh_unmesh_wireless_preflight() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
+  sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
+
+  NODE_SVC_MODE_FILE="$fixture/f14_svc_mode"
+  WIRED_WAN_MARKER="$fixture/f14_wired_mk"
+  FLAT_L2_RESCUE_FLAG="$fixture/f14_l2_rescue"
+  FLAT_L2_TUN_PREFIX="dd_l2_"
+  FLAT_L2_NODE_TUN="dd_l2_tun"
+  FLAT_BH_NET="mesh_bh"
+  FLAT_BH_DEV="br-meshbh"
+  FLAT_BH_PFX="172.31.253"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=1
+  MESH_UCI="doanduy_mesh"
+  CFG_SSID="DOANDUY_MESH"
+  LEGACY_MESH_SSID="SysMesh_Backhaul"
+  FOUND_MESH_TIER="1"
+  PAIR_WINDOW_SEC=600
+  NODE_HOST_ROUTES=""
+  NODE_HOST_ROUTE_KEEP=""
+  WIFI_HELPER=""
+  WIRED_MESH_GW=""
+  WIRED_MESH_TIER="1"
+  WIRED_MESH_DEV=""
+  WIRED_MESH_MAC=""
+  CFG_KEY="TestMeshKey#2026!"
+  CFG_MODE="auto"
+  CFG_ENABLED="1"
+  CFG_TOPOLOGY="auto"
+  LOST_TS_FILE="$fixture/f14_lost_ts"
+  HAD_PEER_FILE="$fixture/f14_had_peer"
+  NUDGE_DONE_FILE="$fixture/f14_nudge"
+  PAIR_UNTIL_FILE="$fixture/f14_pair_until"
+  SCAN_MISS_FILE="$fixture/f14_scan_miss"
+  CTRL_LOST_TS_FILE="$fixture/f14_ctrl_lost"
+  IDLE_FLAG_FILE="$fixture/f14_idle"
+  NODE_SVC_STATE_FILE="$fixture/f14_svc_state"
+  AP_ROAM_SNAP_FILE="$fixture/f14_roam_snap"
+  MOCK_MWAN_EN=0
+  MOCK_INET=1
+  MOCK_FL_CALLS=0
+  log_mesh() { echo "$*" >> "$fixture/f14_logs"; }
+  . "$f14"
+  is_r1_lan_tunnel_active() { return 1; }
+  check_direct_internet() { return "${MOCK_INET:-0}"; }
+  uci() {
+    case "$*" in
+      "-q get doanduy_mwan.main.enabled") echo "$MOCK_MWAN_EN" ;;
+      "-q get network.lan.ipaddr") cat "$fixture/f14_lan_ip" 2>/dev/null || echo "192.168.1.10" ;;
+      "-q get network.mesh_uplink.device"|"-q get network.mesh_uplink") echo "" ;;
+      "-q get wireless.mesh_sta"|"-q get wireless.mesh_sta.device") echo "" ;;
+      *) echo "" ;;
+    esac
+  }
+  ip() {
+    if [ "$1" = "addr" ] && [ "$2" = "del" ]; then MOCK_FL_CALLS=$((MOCK_FL_CALLS + 1)); fi
+    case "$*" in
+      *"addr show dev br-lan"*) echo "    inet 192.168.1.1/24" ;;
+    esac
+    return 0
+  }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network lan.ipaddr") echo "192.168.10.1" ;;
+      *) echo "" ;;
+    esac
+  }
+  _get_lan_l3_device() { echo "br-lan"; }
+
+  # 14a: _mesh_should_use_flat_l2 rules (MOCK_INET=0 means direct WAN UP, MOCK_INET=1 means WAN DOWN)
+  CFG_TOPOLOGY="auto"; MOCK_MWAN_EN=0; MOCK_INET=0
+  _mesh_should_use_flat_l2
+  CFG_TOPOLOGY="auto"; MOCK_MWAN_EN=1; MOCK_INET=0
+  if _mesh_should_use_flat_l2; then exit 1; fi
+  CFG_TOPOLOGY="auto"; MOCK_MWAN_EN=1; MOCK_INET=1
+  _mesh_should_use_flat_l2
+  CFG_TOPOLOGY="flat_l2"; MOCK_MWAN_EN=1; MOCK_INET=0
+  _mesh_should_use_flat_l2
+  CFG_TOPOLOGY="l3_bonded"; MOCK_MWAN_EN=0; MOCK_INET=1
+  if _mesh_should_use_flat_l2; then exit 1; fi
+
+  # 14b: flush_brlan_master_subnet skips in l2_node, runs in l3_node
+  echo "l2_node" > "$NODE_SVC_MODE_FILE"
+  flush_brlan_master_subnet
+  [ "$MOCK_FL_CALLS" = "0" ]
+  echo "l3_node" > "$NODE_SVC_MODE_FILE"
+  flush_brlan_master_subnet
+  [ "$MOCK_FL_CALLS" -ge 1 ]
+
+  # 14c: _mesh_ensure_ctrl_bh_net creates mesh_bh on 172.31.253.1 + firewall GRE proto 47
+  : > "$fixture/f14_uci_ops"
+  _mesh_uci_get_committed() { echo ""; }
+  _mesh_uci_apply_isolated() { echo "PKG:$1" >> "$fixture/f14_uci_ops"; cat "$2" >> "$fixture/f14_uci_ops"; return 0; }
+  _mesh_ensure_ctrl_bh_net "172.31.253.1"
+  grep -q 'set mesh_bh.ipaddr=172.31.253.1' "$fixture/f14_uci_ops"
+  grep -q 'set mesh_bh_allow_gre.proto=47' "$fixture/f14_uci_ops"
+
+  # 14d: apply_wired_node_role Flat L2 bridges eth0 into br-lan dev, sets 192.168.1.10, l2_node, and rollback unbridges
+  CFG_TOPOLOGY="auto"; MOCK_MWAN_EN=0; MOCK_INET=0
+  WIRED_MESH_TOPO=""
+  rm -f "$WIRED_WAN_MARKER" "$fixture/f14_uci_ops" "$fixture/f14_logs"
+  _bump_role_epoch() { echo "1"; }
+  get_mesh_cfg() { CFG_TOPOLOGY="auto"; CFG_NODE_IP="192.168.1.10"; }
+  clear_mesh_mgmt_aliases() { :; }
+  _mesh_sync_ctrl_marp() { :; }
+  set_bridge_stp_prio() { :; }
+  get_mac_seed_oct() { echo "10"; }
+  arping() { return 0; }
+  ifup() { return 0; }
+  ubus() { return 0; }
+  record_pre_mesh_lan() { return 0; }
+  doanduy_uci_read_committed() { printf "config wifi-iface 'ap0'
+	option mode 'ap'
+" > "$2"; return 0; }
+  uci() {
+    case "$*" in
+      "-q get doanduy_mwan.main.enabled") echo "0" ;;
+      "-q get network.lan.ipaddr") echo "192.168.1.1" ;;
+      *-q\ show\ __tx_w*) echo "__tx_w.ap0=wifi-iface" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network wan") echo "interface" ;;
+      "network wan.disabled") echo "0" ;;
+      "network lan.ipaddr") echo "192.168.1.1" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_get_brlan_dev_sec() { echo "cfg_brlan"; }
+  _mesh_list_has_tok() {
+    grep -q "^add_list $2.$3=$4$" "$fixture/f14_uci_ops" 2>/dev/null
+  }
+  _mesh_wops_begin() { echo "$fixture/f14_wops"; }
+  _mesh_wops_emit() { :; }
+  _mesh_wops_commit() { return 0; }
+  maximize_all_5g_radios() { echo "0"; }
+  sync_node_services() { echo "$1" > "$NODE_SVC_MODE_FILE"; return 0; }
+  _verify_brlan_has_ip() { return 0; }
+  safe_wifi_reload() { :; }
+  _mesh_kick_stale_ap_clients() { :; }
+  apply_wired_node_role "eth0" "192.168.1.1" "1"
+  [ "$(cat "$NODE_SVC_MODE_FILE")" = "l2_node" ]
+  grep -q 'add_list cfg_brlan.ports=eth0' "$fixture/f14_uci_ops"
+  grep -q 'set lan.ipaddr=192.168.1.10' "$fixture/f14_uci_ops"
+  grep -q 'set lan.gateway=192.168.1.1' "$fixture/f14_uci_ops"
+  grep -q 'delete mesh_uplink' "$fixture/f14_uci_ops"
+  grep -q '1-MẠNG PHẲNG L2 DÂY' "$fixture/f14_logs"
+  # Verify release_wired_wan_uplink unbridges eth0 from cfg_brlan
+  : > "$fixture/f14_uci_ops"
+  _mesh_list_has_tok() { [ "$2" = "cfg_brlan" ] && [ "$4" = "eth0" ]; }
+  _mesh_uci_get_committed() { echo ""; }
+  release_wired_wan_uplink
+  grep -q 'del_list cfg_brlan.ports=eth0' "$fixture/f14_uci_ops"
+
+  # 14e: apply_node_role Flat L2 wireless puts mesh_uplink on 172.31.253.x, br-lan on 192.168.1.x, l2_node & GRE proto 47
+  rm -f "$WIRED_WAN_MARKER" "$fixture/f14_uci_ops"
+  uci() {
+    case "$*" in
+      "-q get doanduy_mwan.main.enabled") echo "0" ;;
+      "-q get network.lan.ipaddr") echo "192.168.1.1" ;;
+      "-q get wireless."*|"-q get network.mesh_uplink.device") echo "" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network lan.ipaddr") echo "192.168.1.1" ;;
+      *) echo "" ;;
+    esac
+  }
+  radio_supports_channel() { return 0; }
+  get_best_mesh_radio() { echo "radio0"; }
+  pick_free_node_ip() { echo "192.168.1.10"; }
+  get_local_uplink_info() { echo ""; }
+  _mesh_sta_is_associated() { return 0; }
+  heal_invalid_radio_channels() { echo "0"; }
+  maximize_mesh_radio_perf() { echo "0"; }
+  isolate_nss_offload_sta_radio() { echo "0"; }
+  sync_mesh_join_ap() { :; }
+  ensure_node_system_hygiene() { :; }
+  optimize_hw_offload() { :; }
+  configure_roaming_on_user_aps() { echo "0"; }
+  optimize_2g_channel() { echo "0"; }
+  ensure_node_relay_ap() { :; }
+  _record_pre_mesh_dhcp_snapshot() { return 0; }
+  disable_mesh_sta_powersave() { :; }
+  _spawn_delayed_node_net_worker() { :; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  apply_node_role "DOANDUY_MESH" "36" "AA:BB:CC:DD:EE:FF" "radio0" "1"
+  [ "$(cat "$NODE_SVC_MODE_FILE")" = "l2_node" ]
+  grep -q 'set mesh_uplink.ipaddr=172.31.253.10' "$fixture/f14_uci_ops"
+  grep -q 'set mesh_uplink.gateway=172.31.253.1' "$fixture/f14_uci_ops"
+  grep -q 'set lan.ipaddr=192.168.1.10' "$fixture/f14_uci_ops"
+  grep -q 'set lan.gateway=192.168.1.1' "$fixture/f14_uci_ops"
+  grep -q 'set mesh_uplink_allow_gre.proto=47' "$fixture/f14_uci_ops"
+
+  # 14f: reconcile_once L2 rescue DHCP guard at elapsed >= 45 and auto-stop on Main recovery
+  echo "l2_node" > "$NODE_SVC_MODE_FILE"
+  rm -f "$FLAT_L2_RESCUE_FLAG" "$LOST_TS_FILE" "$fixture/f14_uci_ops" "$fixture/f14_logs"
+  echo "500" > "$LOST_TS_FILE"
+  echo "1" > "$HAD_PEER_FILE"
+  has_local_modem_hw() { return 1; }
+  get_active_role() { echo "node"; }
+  get_pairing_remaining() { echo "0"; }
+  get_local_uplink_info() { echo ""; }
+  get_mesh_sta_ifname() { echo "phy1-sta0"; }
+  _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
+  udhcpc() { return 1; }
+  ping() { return 1; }
+  ifup() { :; }
+  _mesh_sta_is_associated() { return 0; }
+  scan_for_master_mesh() { return 1; }
+  is_epoch_current() { return 0; }
+  refresh_status_cache() { :; }
+  with_dnsmasq_lock() { "$@"; }
+  sync_node_services() { echo "$1" > "$fixture/f14_svc_called"; return 0; }
+  date() { [ "$1" = "+%s" ] && echo "560" || echo "0"; }
+  mono_now() { echo "560"; }
+  check_direct_internet() { return 1; }
+  restore_called=0
+  restore_default_standalone() { restore_called=1; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "doanduy_mesh mesh.pairing_history") echo "paired" ;;
+      "network lan.ipaddr") echo "192.168.1.10" ;;
+      *) echo "" ;;
+    esac
+  }
+  reconcile_once
+  [ "$restore_called" = "0" ]
+  [ -f "$FLAT_L2_RESCUE_FLAG" ]
+  grep -q 'set lan.start=200' "$fixture/f14_uci_ops"
+  # Recovery when Main returns
+  ping() { return 0; }
+  probe_wired_mesh_upstream() { return 1; }
+  verify_unique_node_ip() { :; }
+  ensure_mesh_udp_relay() { :; }
+  disable_mesh_sta_powersave() { :; }
+  reconcile_once
+  [ ! -f "$FLAT_L2_RESCUE_FLAG" ]
+  [ "$(cat "$fixture/f14_svc_called")" = "l2_node" ]
+)
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, and Flat L2 192.168.1.x unified LAN."

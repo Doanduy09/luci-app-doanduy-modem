@@ -8,7 +8,7 @@ var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', pa
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
 var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key', 'enc_2g', 'enc_5g', 'key_2g', 'key_5g', 'keep_key_2g', 'keep_key_5g'], expect: { } });
 var callMeshGetDetails = rpc.declare({ object: 'doanduy.mesh', method: 'getDetails', expect: { } });
-var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate'], expect: { } });
+var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate', 'topology'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -256,6 +256,10 @@ return baseclass.extend({
             E('option', { value: 'node' }, '📡 Ép Router Phụ')
         ]);
 
+        var topoPill = E('span', {
+            style: 'display: none; font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc;'
+        }, '');
+
         var btnApplyRole = E('button', {
             type: 'button',
             class: 'btn cbi-button',
@@ -475,6 +479,14 @@ return baseclass.extend({
         var advDirty = false;
         var chkRelayAp = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
         var chkPreferRelay = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
+        var selTopology = E('select', {
+            style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12.5px; background: #fff; color: #0f172a;',
+            change: function() { advDirty = true; }
+        }, [
+            E('option', { value: 'auto' }, '🔄 Tự động (1 Mạng Phẳng 192.168.1.x — giữ L3 nếu có WAN riêng)'),
+            E('option', { value: 'flat_l2' }, '🌐 Luôn 1 Mạng Phẳng L2 (192.168.1.x thông suốt mọi Router)'),
+            E('option', { value: 'l3_bonded' }, '🔀 Chia Mạng Riêng L3 (Router Phụ chạy DHCP & gộp WAN riêng)')
+        ]);
         var inMeshSsid = E('input', {
             type: 'text', maxlength: '32', placeholder: 'DOANDUY_MESH',
             style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; background: #fff; color: #0f172a;',
@@ -529,6 +541,10 @@ return baseclass.extend({
                     ]),
                     E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;' }, [
                         chkPreferRelay, E('span', {}, 'Ưu tiên nối tiếp qua Relay (_R) thay vì bắt sóng Chính yếu')
+                    ]),
+                    E('div', { style: 'margin-top: 4px;' }, [
+                        E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Kiểu kết nối LAN giữa Router Chính & Phụ'),
+                        selTopology
                     ])
                 ]),
                 E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' }, [
@@ -638,6 +654,7 @@ return baseclass.extend({
             if (!advDirty) {
                 chkRelayAp.checked = !!cfg.relay_ap;
                 chkPreferRelay.checked = !!cfg.prefer_relay;
+                selTopology.value = cfg.topology || 'auto';
                 inMeshSsid.value = cfg.mesh_ssid || 'DOANDUY_MESH';
                 defaultKeyHint.style.display = (cfg.is_default_key || cfg.live_default_key) ? 'block' : 'none';
                 forceRotateWrap.style.display = (cfg.key_rotation_pending || cfg.live_default_key) ? 'flex' : 'none';
@@ -666,7 +683,7 @@ return baseclass.extend({
             }
             btnSaveCluster.disabled = true;
             btnSaveCluster.textContent = '⏳ Đang lưu...';
-            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked).then(function(res) {
+            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked, selTopology.value || 'auto').then(function(res) {
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
                 if (!res || res.success === false) {
@@ -906,6 +923,16 @@ return baseclass.extend({
             var isEnabled   = (!!st.enabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
 
             r1TunnelBanner.style.display = isR1Tunnel ? 'block' : 'none';
+            if (isEnabled && !isAutoIdle && !isR1Tunnel) {
+                var isL2Active = (st.svc_mode === 'l2_node') || (role === 'controller' && (st.topology || 'auto') !== 'l3_bonded');
+                topoPill.style.display = 'inline-block';
+                topoPill.textContent = isL2Active ? '🌐 1 Mạng Phẳng 192.168.1.x' : '🔀 Mạng Riêng L3';
+                topoPill.style.background = isL2Active ? '#ecfeff' : '#fef3c7';
+                topoPill.style.color = isL2Active ? '#0e7490' : '#b45309';
+                topoPill.style.borderColor = isL2Active ? '#a5f3fc' : '#fcd34d';
+            } else {
+                topoPill.style.display = 'none';
+            }
             btnOn.textContent  = (peers.length > 0 && isEnabled) ? '➕ Thêm Node' : 'Bật';
             btnOn.style.opacity  = isEnabled ? '1' : '0.88';
             btnOff.style.opacity = (!isEnabled) ? '0.6' : '1';
@@ -1094,7 +1121,8 @@ return baseclass.extend({
                 }, [
                     E('div', { style: 'display: flex; align-items: center; gap: 10px;' }, [
                         E('span', { style: 'font-weight: 900; font-size: 15.5px; color: #0f172a;' }, '🌐 Auto-Mesh'),
-                        statusPill
+                        statusPill,
+                        topoPill
                     ]),
                     E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
                         selRoleMode,

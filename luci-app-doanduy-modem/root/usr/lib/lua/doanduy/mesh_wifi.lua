@@ -700,10 +700,20 @@ local function cmd_sync(master_ip, expected_hash)
 		os.exit(0)
 	end
 
-	local url = "http://" .. master_ip .. "/mesh_wifi_profile.enc"
-	local raw = exec_read("uclient-fetch -q -T 2 -O - " .. shq(url) .. " 2>/dev/null | head -c " .. tostring(MAX_ENC_BYTES + 1))
+	local function fetch_enc(ip)
+		local u = "http://" .. ip .. "/mesh_wifi_profile.enc"
+		local r = exec_read("uclient-fetch -q -T 2 -O - " .. shq(u) .. " 2>/dev/null | head -c " .. tostring(MAX_ENC_BYTES + 1))
+		if r == "" then
+			r = exec_read("curl -fsSL --max-time 2 " .. shq(u) .. " 2>/dev/null | head -c " .. tostring(MAX_ENC_BYTES + 1))
+		end
+		return r
+	end
+	local raw = fetch_enc(master_ip)
 	if raw == "" then
-		raw = exec_read("curl -fsSL --max-time 2 " .. shq(url) .. " 2>/dev/null | head -c " .. tostring(MAX_ENC_BYTES + 1))
+		local u_gw = trim(uci_get(MESH_UCI .. ".mesh.underlay_gw"))
+		if u_gw ~= "" and u_gw ~= master_ip then
+			raw = fetch_enc(u_gw)
+		end
 	end
 	if raw == "" or #raw > MAX_ENC_BYTES then os.exit(1) end
 

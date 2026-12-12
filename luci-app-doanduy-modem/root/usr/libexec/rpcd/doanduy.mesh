@@ -97,7 +97,7 @@ LUA_SPAWN_BG
 
 case "$1" in
 	list)
-		echo '{"status":{"op_id":"string"},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
+		echo '{"status":{"op_id":"string"},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
 		;;
 	call)
 		if ! command -v doanduy_rpcd_gate_enter >/dev/null 2>&1 || ! doanduy_rpcd_gate_enter; then
@@ -253,6 +253,11 @@ local m_ssid = uci_get("doanduy_mesh.mesh.ssid")
 if m_ssid == "" then m_ssid = "DOANDUY_MESH" end
 local m_mode = uci_get("doanduy_mesh.mesh.mode")
 if m_mode == "" then m_mode = "auto" end
+local m_topo = uci_get("doanduy_mesh.mesh.topology")
+if m_topo == "" then m_topo = "auto" end
+local svc_mode = ""
+local sf = io.open("/tmp/doanduy_mesh_svc_mode", "r")
+if sf then svc_mode = trim(sf:read("*a") or ""); sf:close() end
 local ap_sec = uci_get("wireless.mesh_backhaul_ap")
 local ap_dis = uci_get("wireless.mesh_backhaul_ap.disabled")
 local ap_key = uci_get_raw("wireless.mesh_backhaul_ap.key")
@@ -266,6 +271,8 @@ print(encode_safe({
 	success = true,
 	config = {
 		mode = m_mode,
+		topology = m_topo,
+		svc_mode = svc_mode,
 		relay_ap = (uci_get("doanduy_mesh.mesh.relay_ap") == "1"),
 		prefer_relay = (uci_get("doanduy_mesh.mesh.prefer_relay") == "1"),
 		mesh_ssid = m_ssid,
@@ -370,6 +377,15 @@ end
 if req.prefer_relay ~= nil then
 	local v = (tostring(req.prefer_relay) == "1" or req.prefer_relay == true or tostring(req.prefer_relay) == "true") and "1" or "0"
 	ops[#ops + 1] = "set mesh.prefer_relay=" .. v
+end
+if req.topology ~= nil then
+	local tv = trim(req.topology)
+	if tv == "auto" or tv == "flat_l2" or tv == "l3_bonded" then
+		ops[#ops + 1] = "set mesh.topology=" .. tv
+	else
+		print('{"success":false,"message":"Kiểu mạng Mesh (topology) không hợp lệ!"}')
+		return
+	end
 end
 if ssid ~= "" then
 	ops[#ops + 1] = "set mesh.ssid=" .. ssid
