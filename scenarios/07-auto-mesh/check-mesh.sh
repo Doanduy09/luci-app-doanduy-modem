@@ -982,6 +982,19 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
   grep -q 'ip link del dev dd_l2_tun' "$fixture/f14_gre_cmds"
   grep -q 'ip link add dd_l2_tun type gretap local 172.31.253.10 remote 172.31.253.1 dev phy1-sta0' "$fixture/f14_gre_cmds"
+  : > "$fixture/f14_gre_cmds"
+  touch "$MESH_SYS_NET/br-lan/brif/dd_l2_tun"
+  ip() {
+    if [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ]; then
+      echo "21: dd_l2_tun@phy1-sta0: <UP> mtu 1500 gretap remote 172.31.253.1 local 172.31.253.10 dev phy1-sta0 ttl inherit"
+      return 0
+    fi
+    echo "ip $*" >> "$fixture/f14_gre_cmds"
+    return 0
+  }
+  _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
+  ! grep -q 'ip link del' "$fixture/f14_gre_cmds"
+  ! grep -q 'ip link add' "$fixture/f14_gre_cmds"
   DOANDUY_MESH_TEST_SKIP_KERNEL=1
 
   # 14h: pick_free_node_ip honors own CFG_NODE_IP=192.168.1.10 even if old mesh_uplink held 192.168.1.10

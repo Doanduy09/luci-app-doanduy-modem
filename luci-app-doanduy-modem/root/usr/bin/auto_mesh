@@ -3484,7 +3484,6 @@ _mesh_ensure_gretap_link() {
 		_cur_d=$(ip -d link show dev "$_ifn" 2>/dev/null || true)
 		printf '%s' "$_cur_d" | grep -q "gretap.*remote ${_rem} .*local ${_loc} " || _need=1
 		printf '%s' "$_cur_d" | grep -q " dev ${_dev} " || _need=1
-		[ -e "${_snet}/${_ifn}/lower_${_dev}" ] || _need=1
 		_cur_mtu=$(cat "${_snet}/${_ifn}/mtu" 2>/dev/null || echo 0)
 		[ "$_cur_mtu" = "1500" ] || _need=1
 	fi

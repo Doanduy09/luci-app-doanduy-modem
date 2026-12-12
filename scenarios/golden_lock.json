@@ -434,7 +434,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T10:26:51.920Z",
+      "verified_at": "2026-12-12T11:09:29.589Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -449,7 +449,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "51a7fa4767bfcc6e8030620548a8c0790d919d14097823281b32d7fa3e4d009f",
+          "sha256": "41b133a74590942e6ba078bf89972be7836bf24ec269c04c43f145cdc68356cd",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -465,7 +465,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "2d60ef4047b48bd31df639348f1db21819b30171948d29d0a962ec91266970ed",
+          "sha256": "5750e9067f8f37990de4e64773056743c80da0444dee25270451300846af6ab4",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -478,7 +478,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T10:26:51.987Z",
+      "verified_at": "2026-12-12T11:09:29.660Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -505,7 +505,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "51a7fa4767bfcc6e8030620548a8c0790d919d14097823281b32d7fa3e4d009f",
+          "sha256": "41b133a74590942e6ba078bf89972be7836bf24ec269c04c43f145cdc68356cd",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -628,7 +628,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T10:26:52.054Z",
+      "verified_at": "2026-12-12T11:09:29.728Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "036d934c0a9f83cdb9e7abde65b55e90ee2a52531fff1a6b1728115aabde7d6b",
+          "sha256": "f4a8ed93b1d322d7ac56ee146c687aca2a7a51950b20ef6f6fbb2979428486df",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
