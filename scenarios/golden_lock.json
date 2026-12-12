@@ -282,8 +282,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T02:01:02.402Z",
-      "verified_on": "ControlJS-r143-DOANDUY-brand-fit",
+      "verified_at": "2026-12-12T07:13:23.209Z",
+      "verified_on": "QEMU-OpenWrt-R15-MODEM_DIS=1-and-check-adshield-v2.9.0-r144",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -293,7 +293,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
-          "sha256": "ec302d46a7208a83f4042f5a9a0ce9c1e823f74e914442b17821af1c2395df68",
+          "sha256": "bdbe6b8c3de7f1b6665688bb96b8d73ce3325e41124af514f1330b19434a2e7f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
@@ -542,8 +542,8 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-11T00:22:10.568Z",
-      "verified_on": "AX6600-192.168.1.1-12of12-v2.9.0-r134",
+      "verified_at": "2026-12-12T07:13:19.943Z",
+      "verified_on": "QEMU-OpenWrt-R13-R14-R15-without-stat-v2.9.0-r144",
       "checks": [],
       "files": {
         "luci-app-doanduy-modem/root/etc/config/doanduy_access": {
@@ -599,7 +599,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
-          "sha256": "af7abd7405cfeae47962dd7a313ad5925ce9448ce6f36760e22ae31f9aad4665",
+          "sha256": "9d17fcc9e7ca9b1873087cfe8e728af83cdad029543ac0ab94a849a0d5587360",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_udp_relay.lua": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T02:01:02.547Z",
-      "verified_on": "Makefile-r143",
+      "verified_at": "2026-12-12T07:13:23.276Z",
+      "verified_on": "Makefile-r144",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "830111bb22a0e89f4799862c58c6ed0c74280393d7cfcdedd523dfca1a0d1877",
+          "sha256": "34fc19a95b4748a99492e32d0ddd5ade09196595e587705d3b941c04ac86f228",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

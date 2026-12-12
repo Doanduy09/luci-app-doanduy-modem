@@ -256,7 +256,7 @@ if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
     _dd_net_ops=$(mktemp /tmp/dd_def_net.XXXXXX 2>/dev/null || true)
     if [ -n "$_dd_net_ops" ] && [ -f "$_dd_net_ops" ]; then
         {
-            if [ "$_dd_migrate" = "1" ] && [ -n "$_dd_exist_cell_if" ]; then
+            if { [ "$_dd_migrate" = "1" ] || { [ "$_dd_prev_dd_proto" = "duydoan5g" ] && [ "$_dd_prev_dd_dis" != "1" ]; }; } && [ -n "$_dd_exist_cell_if" ]; then
                 printf 'set %s.auto=0\nset %s.disabled=1\n' "$_dd_exist_cell_if" "$_dd_exist_cell_if"
             fi
             if [ "$_dd_monitor_only" -eq 0 ]; then

@@ -200,10 +200,37 @@ doanduy_uci_canon_target() {
 	return 0
 }
 
+doanduy_uci_stat_mode() {
+	local _p="$1" _m=""
+	[ -n "$_p" ] || return 1
+	if command -v stat >/dev/null 2>&1; then
+		_m=$(stat -L -c '%a' "$_p" 2>/dev/null || true)
+	fi
+	if [ -z "$_m" ] && command -v ucode >/dev/null 2>&1; then
+		_m=$(ucode -e 'import { stat } from "fs"; let s = stat(ARGV[0]); if (s) printf("%o\n", s.mode & 07777);' "$_p" 2>/dev/null || true)
+	fi
+	if [ -z "$_m" ] && command -v lua >/dev/null 2>&1; then
+		_m=$(_DD_ST_P="$_p" lua -e 'local ok,n=pcall(require,"nixio"); if ok and n then local s=n.fs.stat(os.getenv("_DD_ST_P") or ""); if s and s.modestr then local function oct(t) local m=0; if t:sub(1,1)=="r" then m=m+4 end; if t:sub(2,2)=="w" then m=m+2 end; local x=t:sub(3,3); if x=="x" or x=="s" or x=="t" then m=m+1 end; return m end; local ms=s.modestr; local sp=0; if ms:sub(4,4)=="s" or ms:sub(4,4)=="S" then sp=sp+4 end; if ms:sub(7,7)=="s" or ms:sub(7,7)=="S" then sp=sp+2 end; if ms:sub(10,10)=="t" or ms:sub(10,10)=="T" then sp=sp+1 end; print((sp>0 and tostring(sp) or "")..tostring(oct(ms:sub(2,4)))..tostring(oct(ms:sub(5,7)))..tostring(oct(ms:sub(8,10)))) end end' 2>/dev/null || true)
+	fi
+	case "$_m" in
+		''|*[!0-7]*) return 1 ;;
+	esac
+	printf '%s\n' "$_m"
+	return 0
+}
+
 doanduy_uci_stat_devino() {
 	local _p="$1" _out=""
 	[ -n "$_p" ] || return 1
-	_out=$(stat -L -c '%d:%i' "$_p" 2>/dev/null || true)
+	if command -v stat >/dev/null 2>&1; then
+		_out=$(stat -L -c '%d:%i' "$_p" 2>/dev/null || true)
+	fi
+	if [ -z "$_out" ] && command -v lua >/dev/null 2>&1; then
+		_out=$(_DD_ST_P="$_p" lua -e 'local ok,n=pcall(require,"nixio"); if ok and n then local s=n.fs.stat(os.getenv("_DD_ST_P") or ""); if s then print(tostring(s.dev)..":"..tostring(s.ino)) end end' 2>/dev/null || true)
+	fi
+	if [ -z "$_out" ] && command -v ucode >/dev/null 2>&1; then
+		_out=$(ucode -e 'import { stat } from "fs"; let s = stat(ARGV[0]); if (s) printf("%d:%d\n", (s.dev.major * 256) + s.dev.minor, s.inode);' "$_p" 2>/dev/null || true)
+	fi
 	case "$_out" in
 		[0-9]*:[0-9]*) printf '%s\n' "$_out"; return 0 ;;
 	esac
@@ -230,7 +257,7 @@ _doanduy_inode_open_in_proc() {
 	[ -n "$_want" ] && [ -d /proc ] || return 1
 	for _fd in /proc/[0-9]*/fd/*; do
 		[ -e "$_fd" ] || continue
-		_st=$(stat -L -c '%d:%i' "$_fd" 2>/dev/null || true)
+		_st=$(doanduy_uci_stat_devino "$_fd" 2>/dev/null || true)
 		[ "$_st" = "$_want" ] && return 0
 	done
 	return 1
@@ -258,7 +285,15 @@ doanduy_uci_has_live_libuci_tmp() {
 			if [ -n "$_st" ] && _doanduy_inode_open_in_proc "$_st"; then
 				return 0
 			fi
-			_mt=$(stat -c '%Y' "$_f" 2>/dev/null || echo 0)
+			if command -v stat >/dev/null 2>&1; then
+				_mt=$(stat -c '%Y' "$_f" 2>/dev/null || echo 0)
+			elif command -v lua >/dev/null 2>&1; then
+				_mt=$(_DD_ST_P="$_f" lua -e 'local ok,n=pcall(require,"nixio"); if ok and n then local s=n.fs.lstat(os.getenv("_DD_ST_P") or ""); if s and s.mtime then print(tostring(s.mtime)) end end' 2>/dev/null || echo 0)
+			elif command -v ucode >/dev/null 2>&1; then
+				_mt=$(ucode -e 'import { lstat } from "fs"; let s = lstat(ARGV[0]); print(s ? s.mtime : 0);' "$_f" 2>/dev/null || echo 0)
+			else
+				_mt=0
+			fi
 			case "$_mt" in
 				''|*[!0-9]*) return 0 ;;
 			esac
@@ -367,13 +402,25 @@ _doanduy_uci_dir_trusted() {
 	local _d="$1" _my_uid="" _cur="" _prev="" _du="" _dm="" _allow_sticky=0
 	case "$_d" in /*) ;; *) return 1 ;; esac
 	[ -d "$_d" ] && [ ! -L "$_d" ] || return 1
-	command -v stat >/dev/null 2>&1 || return 1
 	_my_uid=$(id -u 2>/dev/null || echo 0)
 	_cur="$_d"
 	while [ -n "$_cur" ] && [ "$_cur" != "$_prev" ]; do
 		[ -d "$_cur" ] && [ ! -L "$_cur" ] || return 1
-		_du=$(stat -c '%u' "$_cur" 2>/dev/null || true)
-		_dm=$(stat -c '%a' "$_cur" 2>/dev/null || true)
+		_du=""; _dm=""
+		if command -v stat >/dev/null 2>&1; then
+			_du=$(stat -c '%u' "$_cur" 2>/dev/null || true)
+			_dm=$(stat -c '%a' "$_cur" 2>/dev/null || true)
+		elif command -v ucode >/dev/null 2>&1; then
+			_st_ua=$(ucode -e 'import { lstat } from "fs"; let s = lstat(ARGV[0]); if (s && s.type == "directory") printf("%d %o\n", s.uid, s.mode & 07777);' "$_cur" 2>/dev/null || true)
+			_du="${_st_ua%% *}"
+			_dm="${_st_ua#* }"
+		elif command -v lua >/dev/null 2>&1; then
+			_st_ua=$(_DD_ST_P="$_cur" lua -e 'local ok,n=pcall(require,"nixio"); if ok and n then local s=n.fs.lstat(os.getenv("_DD_ST_P") or ""); if s and s.type=="dir" and s.modestr then local function oct(t) local m=0; if t:sub(1,1)=="r" then m=m+4 end; if t:sub(2,2)=="w" then m=m+2 end; local x=t:sub(3,3); if x=="x" or x=="s" or x=="t" then m=m+1 end; return m end; local ms=s.modestr; local sp=0; if ms:sub(4,4)=="s" or ms:sub(4,4)=="S" then sp=sp+4 end; if ms:sub(7,7)=="s" or ms:sub(7,7)=="S" then sp=sp+2 end; if ms:sub(10,10)=="t" or ms:sub(10,10)=="T" then sp=sp+1 end; print(tostring(s.uid).." "..(sp>0 and tostring(sp) or "")..tostring(oct(ms:sub(2,4)))..tostring(oct(ms:sub(5,7)))..tostring(oct(ms:sub(8,10)))) end end' 2>/dev/null || true)
+			_du="${_st_ua%% *}"
+			_dm="${_st_ua#* }"
+		else
+			return 1
+		fi
 		case "$_du" in ''|*[!0-9]*) return 1 ;; esac
 		case "$_dm" in ''|*[!0-7]*) return 1 ;; esac
 		[ "$_du" = "0" ] || [ "$_du" = "$_my_uid" ] || return 1
@@ -716,9 +763,9 @@ doanduy_uci_tx_commit() {
 			_omode=""
 			if [ "$_existed" = "1" ]; then
 				if [ "$_fd_locked" = "1" ] && [ -e /proc/self/fd/5 ]; then
-					_omode=$(stat -L -c '%a' /proc/self/fd/5 2>/dev/null || true)
+					_omode=$(doanduy_uci_stat_mode /proc/self/fd/5 2>/dev/null || true)
 				fi
-				[ -n "$_omode" ] || _omode=$(stat -c '%a' "$_target" 2>/dev/null || true)
+				[ -n "$_omode" ] || _omode=$(doanduy_uci_stat_mode "$_target" 2>/dev/null || true)
 				case "$_omode" in
 					''|*[!0-7]*)
 						rm -rf "$_tx"
@@ -929,8 +976,8 @@ doanduy_uci_tx_commit() {
 			fi
 			if [ -e /proc/self/fd/6 ]; then
 				_pub_fd_id=$(doanduy_uci_stat_devino /proc/self/fd/6 2>/dev/null || true)
-				_pub_path_id=$(stat -c '%d:%i' "$_pub" 2>/dev/null || true)
-				_pub_mode=$(stat -L -c '%a' /proc/self/fd/6 2>/dev/null || true)
+				_pub_path_id=$(doanduy_uci_stat_devino "$_pub" 2>/dev/null || true)
+				_pub_mode=$(doanduy_uci_stat_mode /proc/self/fd/6 2>/dev/null || true)
 				if [ -z "$_pub_fd_id" ] || [ "$_pub_fd_id" != "$_pub_path_id" ] || [ "$_pub_mode" != "$_omode" ]; then
 					{ command exec 6>&-; } 2>/dev/null || true
 					rm -f "$_pub" 2>/dev/null || true
@@ -939,7 +986,7 @@ doanduy_uci_tx_commit() {
 					_tx_exit_err 2
 				fi
 			else
-				_pub_mode=$(stat -c '%a' "$_pub" 2>/dev/null || true)
+				_pub_mode=$(doanduy_uci_stat_mode "$_pub" 2>/dev/null || true)
 				if [ "$_pub_mode" != "$_omode" ]; then
 					{ command exec 6>&-; } 2>/dev/null || true
 					rm -f "$_pub" 2>/dev/null || true
