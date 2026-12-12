@@ -282,14 +282,14 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T01:55:25.411Z",
-      "verified_on": "ControlJS-merged-tab-E2E-and-DebianLab",
+      "verified_at": "2026-12-12T02:01:02.402Z",
+      "verified_on": "ControlJS-r143-DOANDUY-brand-fit",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js": {
-          "sha256": "6d9e49b2ed78a538c322bb53292ae452254211322a09326be1bc9b5709e92a75",
+          "sha256": "d8b2c5948827e155e28cfc002bd63f44371e767a84c4ce6e883fbbe76309eb00",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-12T00:56:26.124Z",
-      "verified_on": "Makefile-r142-CI-pending",
+      "verified_at": "2026-12-12T02:01:02.547Z",
+      "verified_on": "Makefile-r143",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "303a664ee2883784fc23ce7981efc6e82a534826b18896c677a5bb351b5c6336",
+          "sha256": "830111bb22a0e89f4799862c58c6ed0c74280393d7cfcdedd523dfca1a0d1877",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

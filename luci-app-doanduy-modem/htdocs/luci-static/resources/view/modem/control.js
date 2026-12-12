@@ -76,6 +76,7 @@ return view.extend({
             st.id = 'dd-luci-compact-css';
             st.textContent = [
                 '.main-left .sidenav-header .brand, .main-left .nav li a[href*="admin/modem"] { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: keep-all; }',
+                '.main-left .sidenav-header .brand { font-size: 16px !important; letter-spacing: 0.4px !important; padding-left: 10px !important; padding-right: 10px !important; }',
                 '.dd-sms-row:hover { border-color: #93c5fd !important; background: #f8fafc !important; }',
                 '@media (max-width: 640px) { .dd-sms-line { flex-wrap: wrap !important; gap: 6px !important; } .dd-sms-preview-wrap { flex-basis: 100% !important; order: 10 !important; } }'
             ].join('\n');
