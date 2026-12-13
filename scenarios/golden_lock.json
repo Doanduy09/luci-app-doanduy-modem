@@ -282,7 +282,7 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:10:01.588Z",
+      "verified_at": "2026-12-13T14:26:12.500Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
@@ -293,7 +293,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
-          "sha256": "7376c1b21888d67ce0b859b0e4398d59d817d458b6c83a8517d08a6a2db1b13b",
+          "sha256": "496c8d537f8f30cc838beff0544d61a0951c04c680280720ab6936a9c62e75d2",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
@@ -542,7 +542,7 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:10:01.327Z",
+      "verified_at": "2026-12-13T14:26:29.342Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -595,7 +595,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
-          "sha256": "b997f2470d69497523c4c50aa669b7d48388f27f40496c90bcac2166269cfd17",
+          "sha256": "83d0baf65ea20afd5f8993dbf36f3a95aa710ead2f44eaf7a60e35cf0e8b540f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
@@ -628,7 +628,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:10:01.840Z",
+      "verified_at": "2026-12-13T14:26:12.660Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "450285c5d4c24e6429d48387000616f240eee2c3be04f7cb1e21e129b88a6c66",
+          "sha256": "6f216cb0af3f508b075e7000c5a11395521ac6a4778daedb333ab4783c781632",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

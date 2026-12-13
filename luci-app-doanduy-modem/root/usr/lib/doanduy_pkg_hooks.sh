@@ -564,6 +564,20 @@ do_postinst() {
 	fi
 	rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
 	rm -f /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh /tmp/luci-indexcache* 2>/dev/null || true
+	# Retire legacy sysfixtine/all monolith installer so reboots NEVER overwrite packaged files back to legacy snapshots.
+	local _leg_sv=""
+	for _leg_sv in /etc/init.d/sysfixtine /etc/init.d/sysfixtine_mesh; do
+		if [ -x "$_leg_sv" ]; then
+			"$_leg_sv" stop >/dev/null 2>&1 || true
+			"$_leg_sv" disable >/dev/null 2>&1 || true
+		fi
+		rm -f "$_leg_sv" 2>/dev/null || true
+	done
+	rm -f /etc/rc.d/*sysfixtine* /usr/bin/sysfixtine /usr/bin/all /tmp/combined_core.sh /tmp/combined_all.pid /tmp/combined_core.pid \
+	      /usr/share/luci/menu.d/luci-app-all-control.json /usr/share/luci/menu.d/luci-app-modem-control.json 2>/dev/null || true
+	if [ -f /etc/rc.local ] && grep -qE '/usr/bin/(sysfixtine|all)' /etc/rc.local 2>/dev/null; then
+		grep -vE '/usr/bin/(sysfixtine|all)' /etc/rc.local > /tmp/.rc.local.clean.$$ 2>/dev/null && mv -f /tmp/.rc.local.clean.$$ /etc/rc.local 2>/dev/null || rm -f /tmp/.rc.local.clean.$$ 2>/dev/null
+	fi
 	rm -rf /tmp/luci-modulecache 2>/dev/null || true
 
 	# Carryover 10: Enable & restart doanduy_mesh on ALL topologies including fresh L2 tunnel nodes (so reboot always starts sync_l2_daemon)!
