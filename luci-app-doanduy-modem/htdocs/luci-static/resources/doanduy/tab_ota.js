@@ -6,8 +6,8 @@
 var callOtaStatus      = rpc.declare({ object: 'doanduy.ota', method: 'status', expect: {} });
 var callOtaCheck       = rpc.declare({ object: 'doanduy.ota', method: 'check', expect: {} });
 var callOtaSetConfig   = rpc.declare({ object: 'doanduy.ota', method: 'setConfig', params: ['mode', 'night_time', 'check_interval_hours', 'telegram_notify', 'auto_mesh_leaves'], expect: {} });
-var callOtaUpgradeApp  = rpc.declare({ object: 'doanduy.ota', method: 'upgradeApp', expect: {} });
-var callOtaUpgradeRom  = rpc.declare({ object: 'doanduy.ota', method: 'upgradeRom', expect: {} });
+var callOtaUpgradeApp  = rpc.declare({ object: 'doanduy.ota', method: 'upgradeApp', params: ['force'], expect: {} });
+var callOtaUpgradeRom  = rpc.declare({ object: 'doanduy.ota', method: 'upgradeRom', params: ['force'], expect: {} });
 var callOtaMeshCheck   = rpc.declare({ object: 'doanduy.ota', method: 'meshCheck', expect: {} });
 var callOtaMeshUpgrade = rpc.declare({ object: 'doanduy.ota', method: 'meshUpgrade', params: ['kind'], expect: {} });
 
@@ -23,12 +23,12 @@ return baseclass.extend({
 		var meshBox   = E('div', { style: 'margin-bottom:16px;' });
 		var logBox    = E('div', { style: 'padding:10px 14px; border-radius:8px; background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:12px; display:none;' });
 
-		var selMode   = E('select', { class: 'cbi-input-select', style: 'min-width:260px;' }, [
+		var selMode   = E('select', { class: 'cbi-input-select', style: 'min-width:260px;', change: function() { inpTime.disabled = (selMode.value === 'manual'); } }, [
 			E('option', { value: 'manual' },   '🔔 Chỉ thông báo (Chủ máy tự bấm cập nhật)'),
 			E('option', { value: 'auto_app' }, '🌙 Tự cập nhật App ban đêm (Không reboot, giữ 5G/Mesh)'),
 			E('option', { value: 'auto_all' }, '🚀 Tự cập nhật cả App + ROM ban đêm (Cùng nhánh)')
 		]);
-		var inpTime   = E('input', { type: 'text', class: 'cbi-input-text', value: '03:30', style: 'width:90px;', placeholder: '03:30' });
+		var inpTime   = E('input', { type: 'text', class: 'cbi-input-text', value: '04:45', style: 'width:90px;', placeholder: '04:45' });
 		var chkTg     = E('input', { type: 'checkbox', checked: true });
 		var chkMesh   = E('input', { type: 'checkbox', checked: true });
 		var pollTimer = null;
@@ -63,7 +63,8 @@ return baseclass.extend({
 			var job = res.job || {};
 
 			selMode.value = cfg.mode || 'manual';
-			inpTime.value = cfg.night_time || '03:30';
+			inpTime.value = cfg.night_time || '04:45';
+			inpTime.disabled = (selMode.value === 'manual');
 			chkTg.checked = (cfg.telegram_notify !== '0');
 			chkMesh.checked = (cfg.auto_mesh_leaves !== '0');
 
@@ -122,7 +123,7 @@ return baseclass.extend({
 						disabled: !app.ok,
 						click: function() {
 							setBannerLog('starting', 'Đang khởi chạy cập nhật App...');
-							callOtaUpgradeApp().then(startPoll);
+							callOtaUpgradeApp(!appNew).then(startPoll);
 						}
 					}, appNew ? ('⬆️ Cập nhật App lên ' + app.latest) : '🔄 Cài lại App mới nhất')
 				])
@@ -145,7 +146,7 @@ return baseclass.extend({
 						click: function() {
 							if (!confirm('Xác nhận nâng cấp ROM lên ' + (rom.latest_version || 'bản mới') + '?\nHệ thống sẽ kiểm tra SHA-256 + sysupgrade -T rồi khởi động lại (giữ nguyên cấu hình 5G/Mesh).')) return;
 							setBannerLog('starting', 'Đang bắt đầu kiểm tra & nạp ROM...');
-							callOtaUpgradeRom().then(startPoll);
+							callOtaUpgradeRom(!romNew).then(startPoll);
 						}
 					}, romNew ? ('🚀 Nâng ROM lên ' + rom.latest_version) : '💿 Tải & Nạp lại ROM mới nhất')
 				])
@@ -199,8 +200,9 @@ return baseclass.extend({
 				E('button', {
 					class: 'btn cbi-button-save',
 					click: function(ev) {
+						if (selMode.value !== 'manual' && !/^([01]\d|2[0-3]):[0-5]\d$/.test((inpTime.value || '').trim())) { ui.addNotification(null, E('p', 'Giờ chạy ban đêm phải đúng dạng HH:MM (ví dụ 04:45)!'), 'error'); return; }
 						var b = ev.currentTarget; b.disabled = true;
-						callOtaSetConfig(selMode.value, inpTime.value, 6, chkTg.checked ? '1' : '0', chkMesh.checked ? '1' : '0').then(function() {
+						callOtaSetConfig(selMode.value, (inpTime.value || '04:45').trim(), 6, chkTg.checked ? '1' : '0', chkMesh.checked ? '1' : '0').then(function() {
 							b.disabled = false;
 							ui.addNotification(null, E('p', 'Đã lưu cấu hình OTA!'), 'info');
 						}).catch(function() { b.disabled = false; });

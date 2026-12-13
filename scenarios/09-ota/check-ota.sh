@@ -125,4 +125,16 @@ printf '10910+1 records out
 _got_blk2=$(sh -c '. "$1"; _ddlog="$2"; _drc=0; _emmc_checked_tar_dd' _ "$TD/emmc.sh" "$TD/ddlog")
 [ "$_got_blk2" = "10911" ]
 
+
+# Verify ROM version numeric comparison (r49000000000 < r1000000000000 across digit boundary)
+awk -v r="2026.12.13-0900-r1000000000000-a1" -v l="2026.12.13-0900-r49000000000-a1" '
+  function split_v(s, a, d, rn, att) {
+    d = s; sub(/-r[0-9]+.*$/, "", d); gsub(/[^0-9]/, "", d)
+    rn = 0; att = 0
+    if (match(s, /-r[0-9]+/)) rn = substr(s, RSTART + 2, RLENGTH - 2) + 0
+    if (match(s, /-a[0-9]+$/)) att = substr(s, RSTART + 2, RLENGTH - 2) + 0
+    a[1] = sprintf("%016s", d); a[2] = rn; a[3] = att
+  }
+  BEGIN { split_v(r, rv); split_v(l, lv); exit (rv[1] == lv[1] && rv[2] > lv[2]) ? 0 : 1 }'
+
 echo "PASS: 09-ota static + mock checksum guard passed."

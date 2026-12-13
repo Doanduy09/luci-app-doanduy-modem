@@ -7,7 +7,7 @@ OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 
 case "$1" in
 	list)
-		echo '{"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{},"upgradeRom":{},"meshCheck":{},"meshUpgrade":{"kind":"str"}}'
+		echo '{"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -37,10 +37,14 @@ case "$1" in
 				echo '{"ok":true}'
 				;;
 			upgradeApp)
-				exec "$OTA_BIN" upgrade_app --bg
+				read -r input || true
+				f=$(printf '%s' "${input:-}" | jsonfilter -e '@.force' 2>/dev/null || echo false)
+				exec "$OTA_BIN" upgrade_app --bg $([ "$f" = "true" ] && echo --force)
 				;;
 			upgradeRom)
-				exec "$OTA_BIN" upgrade_rom --bg
+				read -r input || true
+				f=$(printf '%s' "${input:-}" | jsonfilter -e '@.force' 2>/dev/null || echo false)
+				exec "$OTA_BIN" upgrade_rom --bg $([ "$f" = "true" ] && echo --force)
 				;;
 			meshCheck)
 				exec "$OTA_BIN" mesh_check

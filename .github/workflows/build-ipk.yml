@@ -515,7 +515,7 @@ jobs:
 
           # 1. Keep at least the newest 3 releases + tags (plus current tag); prune only older excess releases
           rels = ghj(["release", "list", "--repo", repo, "--limit", "100", "--json", "tagName,createdAt,isDraft"])
-          published = [r for r in rels if not r.get("isDraft")]
+          published = [r for r in rels if not r.get("isDraft") and str(r.get("tagName") or "") != "app-manifest"]
           published.sort(key=lambda r: str(r.get("createdAt") or ""), reverse=True)
           keep_tags = {str(r.get("tagName") or "") for r in published[:keep_n]}
           keep_tags.add("app-manifest")

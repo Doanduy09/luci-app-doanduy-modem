@@ -14,8 +14,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.086Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.802Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
         "sh scenarios/01-dialer-watchdog/check-mbim.sh",
@@ -89,8 +89,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.095Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.810Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
@@ -145,8 +145,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.097Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.813Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -210,8 +210,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.102Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.818Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -282,8 +282,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.116Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.832Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -293,7 +293,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
-          "sha256": "7f80b38778c21b911d81b7ed3fb380f9cec169c1fbbbe2dfcd864edabcdaee8f",
+          "sha256": "7376c1b21888d67ce0b859b0e4398d59d817d458b6c83a8517d08a6a2db1b13b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
@@ -362,8 +362,8 @@
       "title": "Nhóm 06: Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.121Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.835Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/06-smarthome/check-smarthome.sh"
       ],
@@ -434,8 +434,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.124Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.841Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -478,8 +478,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.129Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.846Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -542,8 +542,8 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.131Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.848Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [],
       "files": {
         "luci-app-doanduy-modem/root/etc/config/doanduy_access": {
@@ -628,8 +628,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.132Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.849Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -637,11 +637,11 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "d98fbe609d7ab88129e9c32cc1ee39a201839b31d67a2c98de6c41ab5822cf8f",
+          "sha256": "f0b96183c4400d4693f374eb70bb8239e9a79fa0d5de55b6ebb7a56f3fba7ad9",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "ff74731b7ea0a408e965121f6fba7493d83caf4abf0a336d51925873e615caa5",
+          "sha256": "1645510b745d86bb5683ccf192845027376d45d15aca233efb8a1a3a2d2133d1",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -662,18 +662,18 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T12:08:29.133Z",
-      "verified_on": "debian-ash-emmc-heal-r150",
+      "verified_at": "2026-12-13T12:31:28.850Z",
+      "verified_on": "debian-ash-ota-hardened-r151",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js": {
-          "sha256": "cf4d0a374c209ba3d58da9863de97766bf23b4bf93da5301148970256c33f1fc",
+          "sha256": "03eee80b1105992e204ed418c96a018c7a39ef4ce259ea07ac989587c8586c49",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/config/doanduy_ota": {
-          "sha256": "fd93c3463e95dff83a9702cd16d8adf6279496872b1d1b630da6a1a448c5ca7c",
+          "sha256": "1d053a94023a900ab31401d88cdb103a31dea24da52e7b3cd239c57f96d69af7",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_ota": {
@@ -681,11 +681,11 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "9a0578f720c81d8632a9eaa3fbe1e6f441a140c1073da8c0a44b19ed030c0493",
+          "sha256": "e620673f11d7ce238e3ab433e72d410b2dfc645d881dd42204d29251c7999bfb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
-          "sha256": "bd5ecd3b12e741fce298bdc98f3d47c39f59c6ccd16e22aea83c9d002f59b4c4",
+          "sha256": "92e39097144aed34b9b00e1d077e217346aa63464985c3239a1b337ac1e2a3da",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota": {
@@ -697,7 +697,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "43f6df54f527bb290b0bc992bc381bca1fc360e1d561a905ac4c8b0757bb83d1",
+          "sha256": "ad8f476942db47a2f86ee7d7e0aa8351cee55963eea4056e09fb6d9118f3fa70",
           "mode": "100755"
         },
         "scenarios/09-ota/manifest.json": {

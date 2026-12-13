@@ -655,6 +655,7 @@ fi
 /etc/init.d/doanduy_ota enable 2>/dev/null || true
 /etc/init.d/doanduy_ota restart </dev/null >/dev/null 2>&1 || true
 /usr/bin/doanduy_ota heal_emmc >/dev/null 2>&1 || true
+[ -f /rom/etc/doanduy_ota ] && [ -f /etc/doanduy_ota ] && ! cmp -s /rom/etc/doanduy_ota /etc/doanduy_ota && rm -f /etc/doanduy_ota || true
 if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
     [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/cloud_cam_nvr start </dev/null >/dev/null 2>&1 || true
 fi
