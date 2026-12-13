@@ -168,16 +168,34 @@ return baseclass.extend({
         ]);
 
         // 4. Cổng AT Modem (khóa theo danh tính card WWAN & thẩm định ATI thực tế)
-        var savedActivePort = activePort;
-        var activePortDisplay = E('span', { style: 'font-weight: 800; color: #166534; font-family: monospace;' }, [savedActivePort]);
         var portsMetaMap = {};
+        var initialVerifiedMeta = null;
         if (portsData && Array.isArray(portsData.ports_meta)) {
             portsData.ports_meta.forEach(function(m) {
-                if (m && m.port) portsMetaMap[m.port] = m;
+                if (m && m.port) {
+                    portsMetaMap[m.port] = m;
+                    if (!initialVerifiedMeta && m.ati_ok === true) initialVerifiedMeta = m;
+                }
             });
         }
+        var savedActivePort = activePort;
+        var initialSavedInvalid = (savedActivePort.indexOf('/dev/') !== 0)
+            || (portsMetaMap[savedActivePort] && portsMetaMap[savedActivePort].ati_ok === false && !(rfStatus && rfStatus.at_probe_ok === true && rfStatus.at_port === savedActivePort));
+        if (initialSavedInvalid) {
+            var upgradedPort = (rfStatus && rfStatus.at_probe_ok === true && rfStatus.at_port && rfStatus.at_port.indexOf('/dev/') === 0)
+                ? rfStatus.at_port
+                : (initialVerifiedMeta && initialVerifiedMeta.port)
+                    ? initialVerifiedMeta.port
+                    : ((portsData && portsData.current_port && portsData.current_port.indexOf('/dev/') === 0 && !(portsMetaMap[portsData.current_port] && portsMetaMap[portsData.current_port].ati_ok === false)) ? portsData.current_port : '');
+            if (upgradedPort) {
+                savedActivePort = upgradedPort;
+                activePort = upgradedPort;
+                if (typeof ctx.setActivePort === 'function') ctx.setActivePort(upgradedPort);
+            }
+        }
+        var activePortDisplay = E('span', { style: 'font-weight: 800; color: #166534; font-family: monospace;' }, [savedActivePort]);
         var currentCardId = (rfStatus && rfStatus.card_id) || (portsData && portsData.card_id) || (smsRes && smsRes.card_id) || '';
-        var currentCardModel = (rfStatus && rfStatus.model) || '';
+        var currentCardModel = (rfStatus && rfStatus.model) || (initialVerifiedMeta && initialVerifiedMeta.model) || '';
         var atProbeVerified = Boolean((rfStatus && rfStatus.at_probe_ok === true && rfStatus.at_port === savedActivePort) || (portsMetaMap[savedActivePort] && portsMetaMap[savedActivePort].ati_ok === true) || (portsData && portsData.current_port_ati_ok === true && portsData.current_port === savedActivePort));
         var cardIdentityEl = E('div', { style: 'font-size: 12px; color: #334155; font-family: monospace; margin-top: 3px;' }, [
             currentCardId
@@ -207,7 +225,9 @@ return baseclass.extend({
                 var tags = [];
                 if (meta.model) tags.push(meta.model);
                 if (meta.ifnum) tags.push('if#' + meta.ifnum);
-                tags.push(meta.ati_ok ? 'ATI ✓' : 'Không phải AT');
+                if (meta.ati_ok) tags.push('ATI ✓');
+                else if (meta.allowed === false) tags.push('Không phải AT (DM/NMEA)');
+                else tags.push('Chưa phản hồi AT');
                 label += ' (' + tags.join(' · ') + ')';
             } else {
                 if (p === '/dev/ttyUSB3') label += ' (FM350-GL AT / PPP Quectel)';
@@ -221,15 +241,31 @@ return baseclass.extend({
             }
             return label + (p === savedActivePort ? ' (Đang dùng)' : '');
         }
+        function buildPortOption(p) {
+            var attrs = { value: p };
+            if (p === savedActivePort) attrs.selected = 'selected';
+            var meta = portsMetaMap[p];
+            if (meta && meta.allowed === false && p !== savedActivePort) attrs.disabled = 'disabled';
+            return E('option', attrs, [formatPortLabel(p)]);
+        }
+        function syncPortSelectValue() {
+            if (savedActivePort && savedActivePort.indexOf('/dev/') === 0) {
+                atPortSelect.value = savedActivePort;
+            }
+        }
         function refreshPortOptionLabels() {
             for (var oi = 0; oi < atPortSelect.options.length; oi++) {
                 var opt = atPortSelect.options[oi];
                 opt.textContent = formatPortLabel(opt.value);
+                opt.selected = (opt.value === savedActivePort);
             }
+            syncPortSelectValue();
         }
         availablePorts.forEach(function(p) {
-            atPortSelect.appendChild(E('option', { value: p, selected: (p === savedActivePort) }, [formatPortLabel(p)]));
+            atPortSelect.appendChild(buildPortOption(p));
         });
+        syncPortSelectValue();
+        var onRfModelChanged = null;
         function populatePortsFromResult(pdata, freshRf) {
             if (freshRf && typeof freshRf === 'object') {
                 rfStatus = freshRf;
@@ -248,9 +284,12 @@ return baseclass.extend({
                 }
                 if (!currentCardId && pdata.card_id) currentCardId = pdata.card_id;
                 var nextList = (pdata.ports && pdata.ports.length > 0) ? pdata.ports : (pdata.available_ports || []);
+                var verifiedMeta = Array.isArray(pdata.ports_meta) ? pdata.ports_meta.find(function(m) { return m && m.ati_ok === true; }) : null;
                 var curP = (freshRf && freshRf.at_probe_ok === true && freshRf.at_port && freshRf.at_port.indexOf('/dev/') === 0)
                     ? freshRf.at_port
-                    : ((pdata.current_port && pdata.current_port.indexOf('/dev/') === 0) ? pdata.current_port : '');
+                    : ((pdata.current_port && pdata.current_port.indexOf('/dev/') === 0)
+                        ? pdata.current_port
+                        : (verifiedMeta ? verifiedMeta.port : ''));
                 if (curP) {
                     savedActivePort = curP;
                     activePort = curP;
@@ -262,7 +301,7 @@ return baseclass.extend({
                     availablePorts = nextList;
                     while (atPortSelect.firstChild) atPortSelect.removeChild(atPortSelect.firstChild);
                     availablePorts.forEach(function(p) {
-                        atPortSelect.appendChild(E('option', { value: p, selected: (p === savedActivePort) }, [formatPortLabel(p)]));
+                        atPortSelect.appendChild(buildPortOption(p));
                     });
                 }
             }
@@ -274,6 +313,7 @@ return baseclass.extend({
                 cardIdentityEl.textContent = '🪪 Card WWAN: ' + (currentCardModel ? (currentCardModel + ' · ') : '') + currentCardId;
             }
             refreshPortOptionLabels();
+            if (typeof onRfModelChanged === 'function') onRfModelChanged();
         }
         if (availablePorts.length === 0 || (portsData && portsData._timed_out) || (rfStatus && rfStatus._timed_out)) {
             Promise.all([
@@ -326,6 +366,7 @@ return baseclass.extend({
                             if (fresh.card_id) currentCardId = fresh.card_id;
                             if (currentCardId) cardIdentityEl.textContent = '🪪 Card WWAN: ' + (currentCardModel ? (currentCardModel + ' · ') : '') + currentCardId;
                             if (fresh.imei && !imeiInput.value) imeiInput.placeholder = 'IMEI hiện tại: ' + fresh.imei;
+                            if (typeof onRfModelChanged === 'function') onRfModelChanged();
                         }
                     }).catch(function() {});
                     ui.addNotification(null, E('p', ['✅ ' + (res.message || ('Đã thẩm định ATI & ghim cổng ' + savedActivePort + ' theo card WWAN!'))]), 'info');
@@ -1026,18 +1067,128 @@ return baseclass.extend({
             click: function() { executeAtCommand('ATI'); }
         }, '🔍 Kiểm Tra ATI (Thông Tin Modem)');
 
-        var atQuickCmds = E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px;' }, [
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('ATI'); } }, '🔍 ATI (Thông tin modem)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+CSQ'); } }, '📶 AT+CSQ (Cường độ sóng)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+CPIN?'); } }, '📱 AT+CPIN? (Trạng thái SIM)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+CEREG?'); } }, '📡 AT+CEREG? (Đăng ký mạng 4G/5G)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+CGDCONT?'); } }, '🌐 AT+CGDCONT? (Cấu hình APN)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #f8fafc; border: 1px solid #cbd5e1; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+COPS?'); } }, '⚡ AT+COPS? (Nhà mạng đang kết nối)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #fdf4ff; color: #86198f; border: 1px solid #f0abfc; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+GTCCINFO?'); } }, '🔬 AT+GTCCINFO? (Fibocom Cell/Band)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #fdf4ff; color: #86198f; border: 1px solid #f0abfc; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT+QENG="servingcell"'); } }, '🔬 AT+QENG (Quectel Serving Cell)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #fdf4ff; color: #86198f; border: 1px solid #f0abfc; cursor: pointer; border-radius: 6px;', click: function() { executeAtCommand('AT!GSTATUS?'); } }, '🔬 AT!GSTATUS? (Sierra Status)'),
-            E('button', { class: 'btn', style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #fff1f2; color: #9f1239; border: 1px solid #fecdd3; cursor: pointer; border-radius: 6px;', click: function() { if (confirm("Khởi động lại sóng modem (AT+CFUN=1,1)?")) executeAtCommand('AT+CFUN=1,1'); } }, '🔄 Reset Sóng Modem')
+        function detectCardVendorKey() {
+            var v = ((rfStatus && rfStatus.vendor) || '').toLowerCase();
+            var m = ((rfStatus && rfStatus.model) || currentCardModel || '').toLowerCase();
+            var cid = (currentCardId || (rfStatus && rfStatus.card_id) || '').toLowerCase();
+            var hint = v + ' ' + m + ' ' + cid;
+            if (hint.indexOf('quectel') !== -1 || hint.indexOf('2c7c') !== -1 || /rm5|rg5|em1|em0|ec2/.test(hint)) return 'quectel';
+            if (hint.indexOf('fibocom') !== -1 || hint.indexOf('fm350') !== -1 || hint.indexOf('fm150') !== -1 || hint.indexOf('fm160') !== -1 || hint.indexOf('0e8d:712') !== -1 || hint.indexOf('2cb7') !== -1 || hint.indexOf('1782') !== -1) return 'fibocom';
+            if (hint.indexOf('sierra') !== -1 || hint.indexOf('1199') !== -1 || /em91|em75|mc74|dw58/.test(hint)) return 'sierra';
+            if (hint.indexOf('simcom') !== -1 || hint.indexOf('1e0e') !== -1 || hint.indexOf('sim8') !== -1) return 'simcom';
+            if (hint.indexOf('meig') !== -1 || hint.indexOf('2dee') !== -1 || hint.indexOf('slm') !== -1 || hint.indexOf('srm') !== -1 || hint.indexOf('foxconn') !== -1 || hint.indexOf('t99w') !== -1) return 'meig';
+            return 'generic';
+        }
+        var vendorPresetLabels = {
+            quectel: 'Quectel (RM50x/RM52x/RG50x/EC2x)',
+            fibocom: 'Fibocom (FM350-GL / FM150 / FM160)',
+            sierra:  'Sierra Wireless (EM919x / EM7565 / DW58)',
+            simcom:  'SIMCom (SIM8200 / SIM8202 / SIM7600)',
+            meig:    'MeiG / Foxconn (SLM / SRM / T99W)',
+            generic: 'Chuẩn 3GPP Chung (Mọi Card)'
+        };
+        var vendorCmdCatalog = {
+            quectel: [
+                { cmd: 'AT+QENG="servingcell"', label: '🔬 AT+QENG Serving Cell (4G/5G)' },
+                { cmd: 'AT+QENG="neighbourcell"', label: '📡 AT+QENG Neighbour Cell' },
+                { cmd: 'AT+QNWPREFCFG="mode_pref"', label: '📶 Mode 4G/5G (QNWPREFCFG)' },
+                { cmd: 'AT+QNWPREFCFG="nr5g_band"', label: '⚡ Band 5G NR (Quectel)' },
+                { cmd: 'AT+QNWPREFCFG="lte_band"', label: '⚡ Band 4G LTE (Quectel)' },
+                { cmd: 'AT+QCAINFO', label: '🚀 AT+QCAINFO (Cộng gộp CA)' },
+                { cmd: 'AT+QTEMP', label: '🌡️ AT+QTEMP (Nhiệt độ)' },
+                { cmd: 'AT+QCFG="usbnet"', label: '🔌 USB Mode (QMI/MBIM/ECM)' },
+                { cmd: 'AT+EGMR=0,5', label: '🪪 Serial Gốc (AT+EGMR=0,5)' }
+            ],
+            fibocom: [
+                { cmd: 'AT+GTCCINFO?', label: '🔬 AT+GTCCINFO? (Cell 4G/5G)' },
+                { cmd: 'AT+GTCAINFO?', label: '🚀 AT+GTCAINFO? (CA Fibocom)' },
+                { cmd: 'AT+GTRAT?', label: '📶 AT+GTRAT? (Chế độ mạng)' },
+                { cmd: 'AT+GTUSBMODE?', label: '🔌 AT+GTUSBMODE? (XMM/MBIM)' },
+                { cmd: 'AT+MTSM=1', label: '🌡️ AT+MTSM=1 (Nhiệt độ)' },
+                { cmd: 'AT+CFSN', label: '🪪 AT+CFSN (Serial Fibocom)' },
+                { cmd: 'AT+CGPADDR', label: '🌐 AT+CGPADDR (IP WAN)' }
+            ],
+            sierra: [
+                { cmd: 'AT!GSTATUS?', label: '🔬 AT!GSTATUS? (Trạng thái RF)' },
+                { cmd: 'AT!NRINFO?', label: '🚀 AT!NRINFO? (Thông số 5G NR)' },
+                { cmd: 'AT!LTECA?', label: '📶 AT!LTECA? (Cộng gộp LTE CA)' },
+                { cmd: 'AT!BAND?', label: '⚡ AT!BAND? (Profile băng tần)' },
+                { cmd: 'AT!USBCOMP?', label: '🔌 AT!USBCOMP? (USB Mode)' },
+                { cmd: 'AT!PCINFO?', label: '🌡️ AT!PCINFO? (Nguồn & Nhiệt)' },
+                { cmd: 'AT!NVSERIAL?', label: '🪪 AT!NVSERIAL? (Serial gốc)' }
+            ],
+            simcom: [
+                { cmd: 'AT+CPSI?', label: '🔬 AT+CPSI? (Cell 4G/5G)' },
+                { cmd: 'AT+CNMP?', label: '📶 AT+CNMP? (Mode 4G/5G)' },
+                { cmd: 'AT+CNBP?', label: '⚡ AT+CNBP? (Band Config)' },
+                { cmd: 'AT+CPMUTEMP', label: '🌡️ AT+CPMUTEMP (Nhiệt độ)' },
+                { cmd: 'AT+CUSBPIDSWITCH?', label: '🔌 AT+CUSBPIDSWITCH? (USB)' }
+            ],
+            meig: [
+                { cmd: 'AT+SGCELLINFO?', label: '🔬 AT+SGCELLINFO? (Cell Info)' },
+                { cmd: 'AT+CGPADDR', label: '🌐 AT+CGPADDR (IP WAN)' },
+                { cmd: 'AT+TEMP', label: '🌡️ AT+TEMP (Nhiệt độ)' }
+            ],
+            generic: [
+                { cmd: 'AT+CGPADDR', label: '🌐 AT+CGPADDR (IP WAN)' },
+                { cmd: 'AT+CREG?', label: '📡 AT+CREG? (Đăng ký mạng)' }
+            ]
+        };
+        var vendorFilterSelect = E('select', {
+            class: 'cbi-input-select',
+            style: 'height: 30px; font-size: 12px; font-weight: 700; border-radius: 6px; max-width: 100%;'
+        }, [
+            E('option', { value: 'auto' }, '🔄 Tự động theo Card WWAN'),
+            E('option', { value: 'quectel' }, 'Quectel (RM502Q / RM520N / RG500Q)'),
+            E('option', { value: 'fibocom' }, 'Fibocom (FM350-GL / FM160)'),
+            E('option', { value: 'sierra' }, 'Sierra Wireless (EM919x / EM7565)'),
+            E('option', { value: 'simcom' }, 'SIMCom (SIM8200 / SIM8202)'),
+            E('option', { value: 'meig' }, 'MeiG / Foxconn (SLM / T99W)')
         ]);
+        var vendorCardBadge = E('span', { style: 'font-size: 12px; font-weight: 800; color: #0f766e; background: #ccfbf1; padding: 3px 10px; border-radius: 999px;' }, []);
+        var atQuickCmds = E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px;' }, []);
+        function makeAtBtn(cmdStr, label, bg, fg, bd) {
+            return E('button', {
+                class: 'btn',
+                style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: ' + (bg || '#f8fafc') + '; color: ' + (fg || '#1e293b') + '; border: 1px solid ' + (bd || '#cbd5e1') + '; cursor: pointer; border-radius: 6px;',
+                click: function() { executeAtCommand(cmdStr); }
+            }, label);
+        }
+        function renderVendorQuickCmds() {
+            var autoVendor = detectCardVendorKey();
+            var activeVendor = (vendorFilterSelect.value && vendorFilterSelect.value !== 'auto') ? vendorFilterSelect.value : autoVendor;
+            var cardTitle = currentCardModel ? (vendorPresetLabels[autoVendor].split(' ')[0] + ' ' + currentCardModel) : vendorPresetLabels[autoVendor];
+            vendorCardBadge.textContent = '🏷️ Card đang gắn: ' + cardTitle;
+            while (atQuickCmds.firstChild) atQuickCmds.removeChild(atQuickCmds.firstChild);
+            var commonList = [
+                ['ATI', '🔍 ATI (Hãng & FW)', '#ecfdf5', '#065f46', '#a7f3d0'],
+                ['AT+CGMM', '🪪 AT+CGMM (Model)', '#ecfdf5', '#065f46', '#a7f3d0'],
+                ['AT+CGMR', '🧬 AT+CGMR (Firmware)', '#ecfdf5', '#065f46', '#a7f3d0'],
+                ['AT+CGSN', '🔢 AT+CGSN (IMEI)', '#ecfdf5', '#065f46', '#a7f3d0'],
+                ['AT+ICCID', '💳 AT+ICCID (SIM)', '#eff6ff', '#1e40af', '#bfdbfe'],
+                ['AT+CSQ', '📶 AT+CSQ (Sóng)', '#eff6ff', '#1e40af', '#bfdbfe'],
+                ['AT+CPIN?', '📱 AT+CPIN? (PIN)', '#f8fafc', '#1e293b', '#cbd5e1'],
+                ['AT+CEREG?', '📡 AT+CEREG? (4G)', '#f8fafc', '#1e293b', '#cbd5e1'],
+                ['AT+C5GREG?', '📡 AT+C5GREG? (5G)', '#f8fafc', '#1e293b', '#cbd5e1'],
+                ['AT+CGDCONT?', '🌐 AT+CGDCONT? (APN)', '#f8fafc', '#1e293b', '#cbd5e1'],
+                ['AT+COPS?', '⚡ AT+COPS? (Nhà mạng)', '#f8fafc', '#1e293b', '#cbd5e1']
+            ];
+            commonList.forEach(function(item) {
+                atQuickCmds.appendChild(makeAtBtn(item[0], item[1], item[2], item[3], item[4]));
+            });
+            var vCmds = vendorCmdCatalog[activeVendor] || vendorCmdCatalog.generic;
+            vCmds.forEach(function(vc) {
+                atQuickCmds.appendChild(makeAtBtn(vc.cmd, vc.label, '#fdf4ff', '#86198f', '#f0abfc'));
+            });
+            atQuickCmds.appendChild(E('button', {
+                class: 'btn',
+                style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #fff1f2; color: #9f1239; border: 1px solid #fecdd3; cursor: pointer; border-radius: 6px;',
+                click: function() { if (confirm("Khởi động lại sóng modem (AT+CFUN=1,1)?")) executeAtCommand('AT+CFUN=1,1'); }
+            }, '🔄 Reset Sóng Modem'));
+        }
+        vendorFilterSelect.addEventListener('change', renderVendorQuickCmds);
+        onRfModelChanged = renderVendorQuickCmds;
+        renderVendorQuickCmds();
 
         var modemOverviewHeader = E('div', {
             style: (savedActivePort.indexOf('/dev/') === -1)
@@ -1058,8 +1209,14 @@ return baseclass.extend({
         ]);
 
         var atTerminalSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-top: 16px;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '💻 Console Gửi Lệnh AT Trực Tiếp:'),
-            E('div', { style: 'font-size: 12.5px; color: #64748b; font-weight: 600; margin-bottom: 8px;' }, 'Phím tắt lệnh thông dụng (1-Click gửi ngay):'),
+            E('div', { style: 'display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;' }, [
+                E('div', { style: 'font-weight: 800; font-size: 14px; color: #1e293b;' }, '💻 Console Gửi Lệnh AT & ATI Theo Card WWAN:'),
+                E('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' }, [
+                    vendorCardBadge,
+                    vendorFilterSelect
+                ])
+            ]),
+            E('div', { style: 'font-size: 12.5px; color: #64748b; font-weight: 600; margin-bottom: 8px;' }, 'Phím tắt lệnh ATI chung & lệnh chuyên sâu tương ứng với card WWAN đang gắn (1-Click gửi ngay):'),
             atQuickCmds,
             atCmdInput,
             E('div', { style: 'display: flex; gap: 8px; margin-bottom: 14px;' }, [ sendAtActionBtn ]),

@@ -145,7 +145,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:10:15.475Z",
+      "verified_at": "2026-12-13T14:40:57.011Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -153,7 +153,7 @@
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js": {
-          "sha256": "de097c0bcd888f980106baf861447777b975290b25da99b2a47b80c8f39b80d6",
+          "sha256": "34715c9ea2f0bab7cbf3990bae16f612a022511cb2ac0e971b626af28b51ed7b",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
@@ -628,7 +628,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:26:12.660Z",
+      "verified_at": "2026-12-13T14:40:57.140Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "6f216cb0af3f508b075e7000c5a11395521ac6a4778daedb333ab4783c781632",
+          "sha256": "374afe853f82fd298d2f1a0090879c301265523e50b1127f645dcff325a696cc",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
