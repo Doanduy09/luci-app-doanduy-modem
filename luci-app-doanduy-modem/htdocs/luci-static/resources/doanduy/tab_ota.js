@@ -16,12 +16,26 @@ function fmtMB(bytes) {
 	return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
 }
 
+function fmtRomBuild(ver, sha) {
+	if (!ver) return 'Chưa có';
+	var m = String(ver).match(/-r(\d+)(?:-a\d+)?$/);
+	var extra = [];
+	if (m && m[1]) extra.push('Build #' + m[1]);
+	if (sha) extra.push('Commit ' + String(sha).slice(0, 7));
+	return extra.length ? (ver + ' (' + extra.join(' · ') + ')') : ver;
+}
+
+function shortSha(s) {
+	if (!s || s.length < 16) return s || '—';
+	return s.slice(0, 12) + '…' + s.slice(-6);
+}
+
 return baseclass.extend({
 	renderPane: function(sharedCtx) {
 		var statusBox = E('div', { style: 'margin-bottom:14px;' }, '⏳ Đang tải trạng thái OTA...');
 		var cardsRow  = E('div', { style: 'display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; margin-bottom:16px;' });
 		var meshBox   = E('div', { style: 'margin-bottom:16px;' });
-		var logBox    = E('div', { style: 'padding:10px 14px; border-radius:8px; background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:12px; display:none;' });
+		var logBox    = E('div', { style: 'padding:10px 14px; border-radius:8px; background:#0f172a; color:#e2e8f0; font-family:monospace; font-size:12px; margin-bottom:14px; display:none;' });
 
 		var selMode   = E('select', { class: 'cbi-input-select', style: 'min-width:260px;', change: function() { inpTime.disabled = (selMode.value === 'manual'); } }, [
 			E('option', { value: 'manual' },   '🔔 Chỉ thông báo (Chủ máy tự bấm cập nhật)'),
@@ -32,6 +46,7 @@ return baseclass.extend({
 		var chkTg     = E('input', { type: 'checkbox', checked: true });
 		var chkMesh   = E('input', { type: 'checkbox', checked: true });
 		var pollTimer = null;
+		var autoCheckDone = false;
 
 		function setBannerLog(st, msg) {
 			logBox.style.display = msg ? 'block' : 'none';
@@ -62,6 +77,11 @@ return baseclass.extend({
 			var rom = st.rom || {};
 			var job = res.job || {};
 
+			if (!st.checked_at && !autoCheckDone) {
+				autoCheckDone = true;
+				callOtaCheck().then(function() { return callOtaStatus(); }).then(renderAll).catch(function() {});
+			}
+
 			selMode.value = cfg.mode || 'manual';
 			inpTime.value = cfg.night_time || '04:45';
 			inpTime.disabled = (selMode.value === 'manual');
@@ -72,6 +92,12 @@ return baseclass.extend({
 
 			var appNew = !!app.update_available;
 			var romNew = !!rom.update_available;
+			var curAppVer = app.current || res.app_version || '—';
+			var latAppVer = app.latest || (app.ok === false ? ('Lỗi: ' + (app.error || 'chưa kiểm tra')) : 'Đang kiểm tra...');
+			var curRomVer = rom.current_version || res.rom_version || '';
+			var curRomSha = rom.current_sha || '';
+			var latRomVer = rom.latest_version || '';
+			var latRomSha = rom.latest_sha || '';
 
 			statusBox.innerHTML = '';
 			statusBox.appendChild(E('div', {
@@ -80,7 +106,9 @@ return baseclass.extend({
 				E('div', {}, [
 					E('div', { style: 'font-weight:800; font-size:14.5px; color:#1e293b;' },
 						(appNew || romNew) ? '✨ Phát hiện bản cập nhật mới từ GitHub!' : '✅ Router đang chạy phiên bản mới nhất'),
-					E('div', { style: 'font-size:12.5px; color:#475569; margin-top:3px;' },
+					E('div', { style: 'font-size:12.5px; color:#334155; margin-top:4px; font-weight:600;' },
+						'App: ' + curAppVer + '  |  ROM Build: ' + (curRomVer || 'Chưa gắn tem OTA') + (curRomSha ? (' (' + curRomSha.slice(0, 7) + ')') : '')),
+					E('div', { style: 'font-size:12px; color:#64748b; margin-top:2px;' },
 						'Máy: ' + (res.hostname || 'Router') + ' (' + (res.board_name || 'unknown') + ') · Trình gói: ' + (res.pkg_mgr || '?') + ' · RAM trống: ' + Math.round((res.mem_avail_kb || 0) / 1024) + ' MB')
 				]),
 				E('div', { style: 'display:flex; gap:8px; flex-wrap:wrap;' }, [
@@ -110,45 +138,47 @@ return baseclass.extend({
 			cardsRow.innerHTML = '';
 			// Card 1: App Channel
 			cardsRow.appendChild(E('div', { style: 'padding:15px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc;' }, [
-				E('div', { style: 'font-weight:800; font-size:14px; color:#0f172a; margin-bottom:6px;' }, '📦 Kênh 1: App Quản Trị (luci-app-doanduy-modem)'),
-				E('div', { style: 'font-size:12.5px; color:#475569; line-height:1.6;' }, [
-					E('div', {}, '• Phiên bản đang chạy: ', E('b', {}, app.current || res.app_version || '—')),
-					E('div', {}, '• Mới nhất trên GitHub: ', E('b', { style: 'color:' + (appNew ? '#d97706' : '#16a34a') }, app.latest || (app.ok === false ? ('Lỗi: ' + (app.error || 'chưa kiểm tra')) : '—'))),
-					E('div', {}, '• Gói cài (' + (res.pkg_mgr || 'apk/ipk') + '): ', app.file ? (app.file + ' (' + fmtMB(app.size) + ')') : '—'),
+				E('div', { style: 'font-weight:800; font-size:14px; color:#0f172a; margin-bottom:8px;' }, '📦 Kênh 1: App Quản Trị (luci-app-doanduy-modem)'),
+				E('div', { style: 'font-size:12.5px; color:#334155; line-height:1.75;' }, [
+					E('div', {}, ['• Bản App đang chạy: ', E('b', { style: 'color:#0f172a;' }, curAppVer + ' (' + (res.pkg_mgr || 'apk/ipk') + ')')]),
+					E('div', {}, ['• Bản App mới nhất (GitHub): ', E('b', { style: 'color:' + (appNew ? '#d97706' : '#16a34a') + ';' }, latAppVer + (app.tag ? (' · Tag ' + app.tag) : ''))]),
+					E('div', {}, ['• Gói cài (' + (res.pkg_mgr || 'apk/ipk') + '): ', E('span', { style: 'font-family:monospace; font-size:11.5px;' }, app.file ? (app.file + ' (' + fmtMB(app.size) + ')') : '—')]),
+					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(app.sha256))]),
 					E('div', { style: 'color:#64748b; font-size:11.5px; margin-top:4px;' }, '⚡ Cập nhật nóng ~5 giây, KHÔNG reboot, giữ nguyên 5G/Mesh/Camera.')
 				]),
 				E('div', { style: 'margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;' }, [
 					E('button', {
 						class: 'btn cbi-button-apply',
-						disabled: !app.ok,
+						disabled: (!app.ok || !app.url) ? true : null,
 						click: function() {
 							setBannerLog('starting', 'Đang khởi chạy cập nhật App...');
 							callOtaUpgradeApp(!appNew).then(startPoll);
 						}
-					}, appNew ? ('⬆️ Cập nhật App lên ' + app.latest) : '🔄 Cài lại App mới nhất')
+					}, appNew ? ('⬆️ Cập nhật App lên ' + app.latest) : ('🔄 Cài lại App ' + (app.latest || curAppVer)))
 				])
 			]));
 
 			// Card 2: ROM Channel
-			var romBtnDisabled = (!rom.ok || !rom.image);
+			var romBtnDisabled = (!rom.ok || !rom.image || !rom.url);
 			cardsRow.appendChild(E('div', { style: 'padding:15px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc;' }, [
-				E('div', { style: 'font-weight:800; font-size:14px; color:#0f172a; margin-bottom:6px;' }, '💿 Kênh 2: Firmware ROM (Duydoan-IPQ-MDT)'),
-				E('div', { style: 'font-size:12.5px; color:#475569; line-height:1.6;' }, [
-					E('div', {}, '• Nhóm ROM hiện tại: ', E('b', {}, rom.group || res.rom_group || 'Chưa gắn tem OTA')),
-					E('div', {}, '• Bản đang chạy: ', E('b', {}, rom.current_version || res.rom_version || '—')),
-					E('div', {}, '• Bản mới nhất: ', E('b', { style: 'color:' + (romNew ? '#d97706' : '#16a34a') }, rom.latest_version || (rom.blocked_reason || '—'))),
-					E('div', {}, '• Ảnh khớp board: ', rom.image ? (rom.image + ' (' + fmtMB(rom.size) + ')') : '—')
+				E('div', { style: 'font-weight:800; font-size:14px; color:#0f172a; margin-bottom:8px;' }, '💿 Kênh 2: Firmware ROM (Duydoan-IPQ-MDT)'),
+				E('div', { style: 'font-size:12.5px; color:#334155; line-height:1.75;' }, [
+					E('div', {}, ['• Nhóm ROM (nhánh): ', E('b', { style: 'color:#0f172a;' }, (rom.group || res.rom_group || 'Chưa gắn tem OTA') + ((rom.branch || res.rom_branch) ? (' (' + (rom.branch || res.rom_branch) + ' · ' + (rom.stack || res.rom_stack || 'std') + ')') : ''))]),
+					E('div', {}, ['• Mã build đang chạy: ', E('b', { style: 'color:#0f172a;' }, fmtRomBuild(curRomVer, curRomSha))]),
+					E('div', {}, ['• Mã build mới nhất: ', E('b', { style: 'color:' + (romNew ? '#d97706' : '#16a34a') + ';' }, latRomVer ? fmtRomBuild(latRomVer, latRomSha) : (rom.blocked_reason || (rom.error || 'Đang kiểm tra...')))]),
+					E('div', {}, ['• Ảnh khớp board: ', E('span', { style: 'font-family:monospace; font-size:11.5px; word-break:break-all;' }, rom.image ? (rom.image + ' (' + fmtMB(rom.size) + ')') : '—')]),
+					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(rom.sha256))])
 				]),
 				E('div', { style: 'margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;' }, [
 					E('button', {
 						class: 'btn cbi-button-negative',
-						disabled: romBtnDisabled,
+						disabled: romBtnDisabled ? true : null,
 						click: function() {
 							if (!confirm('Xác nhận nâng cấp ROM lên ' + (rom.latest_version || 'bản mới') + '?\nHệ thống sẽ kiểm tra SHA-256 + sysupgrade -T rồi khởi động lại (giữ nguyên cấu hình 5G/Mesh).')) return;
 							setBannerLog('starting', 'Đang bắt đầu kiểm tra & nạp ROM...');
 							callOtaUpgradeRom(!romNew).then(startPoll);
 						}
-					}, romNew ? ('🚀 Nâng ROM lên ' + rom.latest_version) : '💿 Tải & Nạp lại ROM mới nhất')
+					}, romNew ? ('🚀 Nâng ROM lên ' + rom.latest_version) : ('💿 Nạp lại ROM ' + (rom.latest_version || '')))
 				])
 			]));
 		}
@@ -165,7 +195,7 @@ return baseclass.extend({
 				var rApp = (d.app && d.app.latest) ? (d.app.current + ' → ' + d.app.latest) : (d.error || '—');
 				var rRom = (d.rom && d.rom.latest_version) ? (d.rom.current_version + ' → ' + d.rom.latest_version) : (d.error || '—');
 				return E('tr', { class: 'tr' }, [
-					E('td', { class: 'td' }, E('b', {}, p.ip)),
+					E('td', { class: 'td' }, [E('b', {}, p.ip)]),
 					E('td', { class: 'td' }, (d.board_name || '—')),
 					E('td', { class: 'td' }, rApp),
 					E('td', { class: 'td' }, rRom)

@@ -137,4 +137,10 @@ awk -v r="2026.12.13-0900-r1000000000000-a1" -v l="2026.12.13-0900-r49000000000-
   }
   BEGIN { split_v(r, rv); split_v(l, lv); exit (rv[1] == lv[1] && rv[2] > lv[2]) ? 0 : 1 }'
 
+
+# Verify LuCI E() array wrapping and disabled: ... ? true : null in tab_ota.js
+! grep -qE "E\('div', \{\}, '•" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+! grep -q "disabled: !" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+grep -q "fmtRomBuild" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+
 echo "PASS: 09-ota static + mock checksum guard passed."
