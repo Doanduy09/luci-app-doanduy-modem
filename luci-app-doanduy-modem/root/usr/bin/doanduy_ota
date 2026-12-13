@@ -545,6 +545,49 @@ guard_emmc_upgrade_script() {
 	return 0
 }
 
+guard_procd_init_locks() {
+	local lock_dirs="/tmp/lock /var/lock"
+	[ -n "${DOANDUY_OTA_PROCD_LOCK_DIR:-}" ] && lock_dirs="$DOANDUY_OTA_PROCD_LOCK_DIR"
+	local ld="" lf="" svc_name="" pid_d="" link_t="" s=""
+	for ld in $lock_dirs; do
+		[ -d "$ld" ] || continue
+		for lf in "$ld"/procd_*.lock; do
+			[ -e "$lf" ] || continue
+			if command -v flock >/dev/null 2>&1; then
+				if ! flock -n "$lf" true 2>/dev/null; then
+					svc_name=$(basename "$lf" .lock)
+					svc_name="${svc_name#procd_}"
+					rm -f "$lf" 2>/dev/null || true
+					logger -t doanduy_ota "Unlinked held rc.common lock $lf ($svc_name) before sysupgrade" 2>/dev/null || true
+				fi
+			fi
+		done
+	done
+	if [ -z "${DOANDUY_OTA_PROCD_LOCK_DIR:-}" ]; then
+		for pid_d in /proc/[0-9]*/fd/1000; do
+			[ -e "$pid_d" ] || continue
+			link_t=$(readlink "$pid_d" 2>/dev/null || true)
+			case "$link_t" in
+				*/procd_*.lock*)
+					rm -f "$link_t" 2>/dev/null || true
+					;;
+			esac
+		done
+		for s in "${DOANDUY_OTA_INITD_DIR:-/etc/init.d}"/*; do
+			[ -x "$s" ] || continue
+			if command -v timeout >/dev/null 2>&1; then
+				timeout 2 "$s" enabled >/dev/null 2>&1
+				if [ "$?" -eq 124 ]; then
+					svc_name=$(basename "$s")
+					rm -f "/tmp/lock/procd_${svc_name}.lock" "/var/lock/procd_${svc_name}.lock" 2>/dev/null || true
+					logger -t doanduy_ota "Cleared stalled init lock for $svc_name (enabled timed out)" 2>/dev/null || true
+				fi
+			fi
+		done
+	fi
+	return 0
+}
+
 cmd_upgrade_rom() {
 	local bg=0 force=0 is_auto=0 skip_app_pre=0
 	for a in "$@"; do
@@ -561,7 +604,7 @@ cmd_upgrade_rom() {
 			return 1
 		fi
 		set_job_state "starting" "Đang khởi chạy kiểm tra & nạp ROM..." "rom" 5
-		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 6>&- 7>&- 8>&- & )
+		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 6>&- 7>&- 8>&- 1000>&- & )
 		echo '{"started":true,"channel":"rom"}'
 		return 0
 	fi
@@ -684,10 +727,11 @@ cmd_upgrade_rom() {
 		fi
 	fi
 
+	guard_procd_init_locks
 	set_job_state "flashing" "Đã kiểm tra an toàn 100%! Đang ghi Firmware & khởi động lại (giữ cài đặt)..." "rom" 95
 	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
-		( sleep 2; sysupgrade "$fw_path" ) </dev/null >/dev/null 2>&1 &
+		( sleep 2; exec 1000>&-; sysupgrade "$fw_path" ) </dev/null >/dev/null 2>&1 &
 	fi
 	release_lock
 	echo "{\"ok\":true,\"flashing\":true,\"version\":\"$new_v\"}"
@@ -887,6 +931,7 @@ case "${1:-}" in
 	mesh_check) cmd_mesh_check ;;
 	mesh_upgrade) shift; cmd_mesh_upgrade "$@" ;;
 	heal_emmc) guard_emmc_upgrade_script ;;
+	guard_procd) guard_procd_init_locks ;;
 	cron_tick) cmd_cron_tick ;;
 	*) echo "Usage: $0 {status|check|notify|upgrade_app|upgrade_rom|mesh_check|mesh_upgrade|cron_tick|heal_emmc}" >&2; exit 1 ;;
 esac

@@ -154,6 +154,21 @@ _got_pipe=$(sh -c '. "$1"; _emmc_pipe_dd "$2"; printf "%s" "$EMMC_ROOTFS_BLOCKS"
 # Makefile must not hard-depend on +kmod-gre (breaks standalone App OTA on routers built without kmod-gre)
 ! grep -q '+kmod-gre' luci-app-doanduy-modem/Makefile
 
+# Verify guard_procd unlinks a procd_*.lock held by a background daemon while keeping unlocked locks
+if command -v flock >/dev/null 2>&1; then
+  mkdir -p "$TD/procd_locks"
+  : > "$TD/procd_locks/procd_clean.lock"
+  : > "$TD/procd_locks/procd_duytv-direct-hub.lock"
+  ( exec 9>"$TD/procd_locks/procd_duytv-direct-hub.lock"; flock -x 9; sleep 4 ) &
+  _holder=$!
+  sleep 1
+  DOANDUY_OTA_PROCD_LOCK_DIR="$TD/procd_locks" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota guard_procd
+  kill "$_holder" >/dev/null 2>&1 || true
+  wait "$_holder" 2>/dev/null || true
+  [ ! -e "$TD/procd_locks/procd_duytv-direct-hub.lock" ]
+  [ -e "$TD/procd_locks/procd_clean.lock" ]
+fi
+
 
 # Verify ROM version numeric comparison (r49000000000 < r1000000000000 across digit boundary)
 awk -v r="2026.12.13-0900-r1000000000000-a1" -v l="2026.12.13-0900-r49000000000-a1" '
