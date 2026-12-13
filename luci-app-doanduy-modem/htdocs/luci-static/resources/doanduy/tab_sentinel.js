@@ -1119,7 +1119,13 @@ return baseclass.extend({
                 var intervalMs = (fastEnroll || expiringTunnel) ? 4000 : 15000;
                 tsPollTimer = setTimeout(function() {
                     if (scheduledGen !== statusReqGen) return;
-                    if (typeof sentinelTabContent !== 'undefined' && document.body && !document.body.contains(sentinelTabContent)) return;
+                    if (typeof sentinelTabContent !== 'undefined') {
+                        if (document.body && !document.body.contains(sentinelTabContent)) return;
+                        if (document.hidden || (sentinelTabContent.style && sentinelTabContent.style.display === 'none')) {
+                            scheduleTsPoll(st);
+                            return;
+                        }
+                    }
                     refreshRemotePanel();
                 }, intervalMs);
             }

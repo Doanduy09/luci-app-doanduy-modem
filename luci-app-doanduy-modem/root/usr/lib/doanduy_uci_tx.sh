@@ -393,7 +393,7 @@ doanduy_uci_read_committed() {
 
 _doanduy_uci_default_mode() {
 	case "${1:-}" in
-		wireless|camera|cctv_bot|doanduy_vault|doanduy_mesh|dropbear) printf '600\n' ;;
+		wireless|camera|cctv_bot|doanduy_vault|doanduy_mesh|dropbear|doanduy_5g_stash) printf '600\n' ;;
 		*) printf '644\n' ;;
 	esac
 }

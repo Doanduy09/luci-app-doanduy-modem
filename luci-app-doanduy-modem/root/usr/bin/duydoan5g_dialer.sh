@@ -3389,6 +3389,14 @@ wait_for_sim_if_missing() {
     proto_init_update "$IFNAME" 0
     proto_send_update "$interface"
 
+    if [ "${DOANDUY_DIALER_SKIP_PARK:-0}" != "1" ] && [ -r "${DOANDUY_STASH_LIB:-/usr/lib/doanduy_dialer_stash.sh}" ]; then
+        . "${DOANDUY_STASH_LIB:-/usr/lib/doanduy_dialer_stash.sh}"
+        if dd_dialer_park_iface "$interface" "no_sim"; then
+            sleep 5
+            return 0
+        fi
+    fi
+
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ] && [ -c "$AT_PORT" ]; do
         if [ "$_logged" -eq 0 ]; then
             logger -t duydoan5g "No SIM inserted on $IFNAME ($AT_PORT); idling dialer until SIM hot-insert"
@@ -3535,6 +3543,7 @@ run_fm350_usb_dial() {
 
 run_at_dhcp_monitor() {
     [ "$MODE" = "phone_dhcp" ] || wait_for_sim_if_missing || at_dial_activate
+    [ "$STOP_REQ" = "0" ] && [ -n "$(uci -q get "network.${interface}" 2>/dev/null || true)" ] || return 0
     detach_bridge_master
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true

@@ -813,7 +813,7 @@ return baseclass.extend({
                         click: function() {
                             callMwanConfirmSubnet().then(function(cr) {
                                 notifyRpc(cr, 'Đã xác nhận giữ IP LAN mới!');
-                                refresh();
+                                refreshStatus();
                             }).catch(function(e) {
                                 ui.addNotification(null, E('p', {}, [ txt('Lỗi xác nhận Safe-Mode: ' + (e && e.message || e)) ]), 'danger');
                             });
@@ -1381,7 +1381,7 @@ return baseclass.extend({
                         pollTimer = null;
                         return;
                     }
-                    if (pane.style.display !== 'none') refreshStatus();
+                    if (!document.hidden && pane.style.display !== 'none') refreshStatus();
                 }, 4000);
             }
         };

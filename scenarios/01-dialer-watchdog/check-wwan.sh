@@ -67,4 +67,57 @@ reject_control /dev/wwan0mbim0
 user_device=wwan2
 [ "$(resolve_netdev_from_ctrl /dev/wwan0mbim0)" = wwan2 ]
 
+# Dialer auto-park / unpark (r163): hide proto=duydoan5g on NO_SIM or no-modem routers, restore on SIM insert
+stash_lib="luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh"
+unpark_hp="luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark"
+[ -f "$stash_lib" ] && sh -n "$stash_lib"
+[ -f "$unpark_hp" ] && sh -n "$unpark_hp"
+if command -v uci >/dev/null 2>&1; then
+  (
+    st_cfg="$fixture/uci_cfg"
+    mkdir -p "$st_cfg" "$fixture/locks"
+    cat << 'EOF_NET' > "$st_cfg/network"
+config interface 'lan'
+	option proto 'static'
+	option ipaddr '192.168.1.10'
+
+config interface 'wan'
+	option proto 'dhcp'
+
+config interface 'duydoan_5g'
+	option proto 'duydoan5g'
+	option apn 'v-internet'
+	option pdptype 'ipv4v6'
+	option mtu '1460'
+	option metric '20'
+	option pincode '1234'
+EOF_NET
+    cat << 'EOF_FW' > "$st_cfg/firewall"
+config zone 'wan'
+	option name 'wan'
+	list network 'wan'
+	list network 'duydoan_5g'
+EOF_FW
+    DOANDUY_UCI_CFG_DIR="$st_cfg" \
+    DOANDUY_STASH_LOCK="$fixture/locks/stash.lock" \
+    DOANDUY_STASH_NO_RELOAD=1 \
+    WWAN_SYSFS="$WWAN_SYSFS" \
+    sh -c '
+      set -eu
+      . "$1"
+      [ "$(dd_dialer_list_stashed)" = "" ]
+      dd_dialer_park_iface "duydoan_5g" "no_sim"
+      [ -z "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g 2>/dev/null || true)" ]
+      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.lan.ipaddr)" = "192.168.1.10" ]
+      [ "$(dd_dialer_list_stashed)" = "duydoan_5g" ]
+      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get doanduy_5g_stash.duydoan_5g.pincode)" = "1234" ]
+      dd_dialer_unpark_iface "duydoan_5g"
+      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.proto)" = "duydoan5g" ]
+      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.pincode)" = "1234" ]
+      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.metric)" = "20" ]
+      [ ! -s "$DOANDUY_UCI_CFG_DIR/doanduy_5g_stash" ]
+    ' _ "$stash_lib"
+  )
+fi
+
 echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug and ambiguous link checks passed.'

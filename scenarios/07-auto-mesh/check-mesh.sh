@@ -63,6 +63,7 @@ grep -q 'Uplink \${target_ip:-DHCP}' "$auto_mesh"
 grep -q 'ensure_mesh_buttons' "$init_sh"
 grep -q 'handle_controller_cmd' "$auto_mesh"
 grep -q 'handle_node_cmd' "$auto_mesh"
+! grep -qE '\$\{[A-Za-z0-9_]+//' "$auto_mesh"
 
 # Extract & run handle_pair_cmd + reconcile_once controller->node guard in isolated harness
 sed -n '/^handle_pair_cmd() {$/,/^handle_controller_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_pair.sh"
@@ -604,6 +605,8 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   LOST_TS_FILE="$fixture/r141_lost"
   CTRL_LOST_TS_FILE="$fixture/r141_clost"
   ACTION_EPOCH_FILE="$fixture/r141_ep"
+  MESH_SYS_NET="$fixture/snet_empty"
+  mkdir -p "$MESH_SYS_NET"
   PAIR_WINDOW_SEC=600
   WIFI_HELPER=""
   NODE_SVC_STATE_FILE="$fixture/r141_svc"
@@ -732,6 +735,8 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   FLAT_BH_DEV="br-meshbh"
   FLAT_BH_PFX="172.31.253"
   DOANDUY_MESH_TEST_SKIP_KERNEL=1
+  MESH_SYS_NET="$fixture/snet_empty"
+  mkdir -p "$MESH_SYS_NET"
   MESH_UCI="doanduy_mesh"
   CFG_SSID="DOANDUY_MESH"
   LEGACY_MESH_SSID="SysMesh_Backhaul"
@@ -1012,6 +1017,8 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   ! _mesh_ensure_gretap_link "dd_l2_new" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
   grep -q 'add:dd_l2_new:RTNETLINK answers: Not supported' "$fixture/gretap.err"
   DOANDUY_MESH_TEST_SKIP_KERNEL=1
+  MESH_SYS_NET="$fixture/snet_empty"
+  mkdir -p "$MESH_SYS_NET"
 
   # 14h: pick_free_node_ip honors own CFG_NODE_IP=192.168.1.10 even if old mesh_uplink held 192.168.1.10
   sed -n '/^pick_free_node_ip() {$/,/^}/p' "$auto_mesh" > "$fixture/fn_pick14.sh"
@@ -1030,6 +1037,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   fetch_http_fast() { echo '{"peers":[{"ip":"192.168.1.10","mac":"06:5F:A6:3B:64:83"}]}'; }
   ping() { return 0; }
   arping() { return 1; }
+  awk() { case "$*" in *"/proc/net/arp"*) return 0 ;; *) command awk "$@" ;; esac; }
   uci() {
     case "$*" in
       "-q get network.mesh_uplink.ipaddr") echo "192.168.1.10" ;;
@@ -1038,6 +1046,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
     esac
   }
   [ "$(pick_free_node_ip 192.168.1)" = "192.168.1.10" ]
+  unset -f awk
 
   # 14i (r162): Rebooted L2 node without /tmp svc_mode or dd_l2_tun keeps 192.168.1.10 on br-lan (not flushed by line 9023)
   rm -f "$NODE_SVC_MODE_FILE"

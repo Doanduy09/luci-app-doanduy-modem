@@ -20,6 +20,9 @@ trap '_mesh_cleanup_secret_tmps; exit 129' HUP
 for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../../lib/doanduy_uci_tx.sh"; do
 	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
 done
+for _stl in "${DOANDUY_STASH_LIB:-}" /usr/lib/doanduy_dialer_stash.sh "$(dirname "$0")/../lib/doanduy_dialer_stash.sh"; do
+	[ -n "$_stl" ] && [ -r "$_stl" ] && { . "$_stl"; break; }
+done
 
 MESH_UCI="doanduy_mesh"
 MESH_RUN_DIR="${DOANDUY_RUN_DIR:-/var/run/doanduy}"
@@ -1251,7 +1254,7 @@ _mesh_is_l2_mode_active() {
 	local _sm="" _uip="" _lip="" _lgw=""
 	_sm=$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null || true)
 	[ "$_sm" = "l2_node" ] && return 0
-	[ -d "/sys/class/net/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] && return 0
+	[ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] && return 0
 	if [ "$_sm" != "l3_node" ] && command -v _mesh_uci_get_committed >/dev/null 2>&1; then
 		_uip=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null | cut -d/ -f1 || true)
 		_lip=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
@@ -2662,7 +2665,39 @@ has_local_modem_hw() {
 }
 
 _mesh_local_modem_all_no_sim() {
-	local _if="" _st="" _m="" _ic="" _sf="" _saw_st=0
+	local _if="" _st="" _m="" _ic="" _sf="" _stashed="" _now_p=0 _last_p=0 _prc=1 _unparked=0 _saw_confirmed_nosim=0 _has_unknown=0
+	if command -v dd_dialer_list_stashed >/dev/null 2>&1; then
+		_stashed=$(dd_dialer_list_stashed)
+		if [ -n "$_stashed" ]; then
+			if has_local_modem_hw; then
+				_now_p=$(mono_now 2>/dev/null || echo 0)
+				[ -r /tmp/doanduy_mesh_stash_probe_ts ] && _last_p=$(tr -cd '0-9' < /tmp/doanduy_mesh_stash_probe_ts 2>/dev/null || echo 0)
+				if [ "${_last_p:-0}" -eq 0 ] || [ $((_now_p - _last_p)) -ge 20 ]; then
+					echo "$_now_p" > /tmp/doanduy_mesh_stash_probe_ts 2>/dev/null || true
+					for _if in $_stashed; do
+						_prc=1
+						dd_dialer_probe_sim_present "" "$_if" || _prc=$?
+						if [ "$_prc" -eq 0 ]; then
+							dd_dialer_unpark_iface "$_if" >/dev/null 2>&1 && _unparked=1 || true
+						elif [ "$_prc" -eq 2 ]; then
+							_saw_confirmed_nosim=1
+						else
+							_has_unknown=1
+						fi
+					done
+					[ "$_unparked" -eq 1 ] && return 1
+					if [ "$_saw_confirmed_nosim" -eq 1 ] && [ "$_has_unknown" -eq 0 ]; then
+						printf 'NO_SIM\n' > /tmp/master_sim_status 2>/dev/null || true
+					fi
+					[ "$_has_unknown" -eq 1 ] && return 1
+					return 0
+				fi
+				[ "$(tr -cd 'A-Za-z0-9_' < /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ] && return 0
+				return 1
+			fi
+			return 0
+		fi
+	fi
 	if command -v ubus >/dev/null 2>&1; then
 		for _if in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do
 			[ "$(uci -q get "network.${_if}.disabled" 2>/dev/null)" = "1" ] && continue
@@ -2755,7 +2790,7 @@ release_wired_wan_uplink() {
 		_mesh_uci_apply_isolated network "$_rops" || _rw_rc=$?
 		rm -f "$_rops" 2>/dev/null || true
 		if [ "$_rw_rc" -eq 0 ] || [ "$_rw_rc" -eq 3 ]; then
-			if [ -x /etc/init.d/network ] && ! /etc/init.d/network reload >/dev/null 2>&1; then
+			if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/network ] && ! /etc/init.d/network reload >/dev/null 2>&1; then
 				log_mesh "⚠️ Lỗi network reload khi khôi phục WAN (release_wired_wan_uplink) — giữ snapshot marker để thử lại!"
 				return 1
 			fi
@@ -3726,7 +3761,6 @@ _spawn_delayed_node_net_worker() {
 			else
 				_mesh_kick_stale_ap_clients || true
 			fi
-			/etc/init.d/dropbear restart >/dev/null 2>&1 || true
 			return 0
 		}
 		run_locked _step1 || exit 0
@@ -5092,7 +5126,9 @@ apply_controller_role() {
 		_cdb_ops=$(mktemp /tmp/dd_mesh_cdb.XXXXXX 2>/dev/null || true)
 		if [ -n "$_cdb_ops" ] && [ -f "$_cdb_ops" ]; then
 			printf 'delete main.DirectInterface\n' > "$_cdb_ops"
-			_mesh_uci_apply_isolated dropbear "$_cdb_ops" && /etc/init.d/dropbear restart >/dev/null 2>&1 || true
+			if _mesh_uci_apply_isolated dropbear "$_cdb_ops"; then
+				[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/dropbear ] && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+			fi
 			rm -f "$_cdb_ops" 2>/dev/null || true
 		fi
 	fi
@@ -6008,10 +6044,11 @@ apply_wired_node_role() {
 		seed=$(get_mac_seed_oct)
 		sub_lan_ip="192.168.$((120 + (seed % 70))).1"
 	else
-		local _wgw_pfx="${target_gw%.*}"
+		local _wgw_pfx="${target_gw%.*}" _wgw_pfx_re=""
 		printf '%s' "$_wgw_pfx" | grep -qE '^([0-9]{1,3}\.){2}[0-9]{1,3}$' || _wgw_pfx="192.168.1"
+		_wgw_pfx_re=$(printf '%s' "$_wgw_pfx" | sed 's/\./\\./g')
 		# Ưu tiên IP Node người dùng cấu hình (CFG_NODE_IP) nếu hợp lệ .10..99 và không trùng trên nhánh wired!
-		if printf '%s' "${CFG_NODE_IP:-}" | grep -qE "^${_wgw_pfx//./\\.}\\.([1-9][0-9])$"; then
+		if printf '%s' "${CFG_NODE_IP:-}" | grep -qE "^${_wgw_pfx_re}\\.([1-9][0-9])$"; then
 			case "$WIRED_MESH_TOPO" in
 				*"\"${CFG_NODE_IP}\""*) ;;
 				*)
@@ -6282,14 +6319,14 @@ apply_wired_node_role() {
 		if [ "$fw_changed" = "1" ]; then
 			if [ -n "$_wn_pre_fw_file" ] && [ -s "$_wn_pre_fw_file" ]; then
 				_mesh_uci_apply_isolated firewall "$_wn_pre_fw_file" 2>/dev/null || _rb_err=1
-				[ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || _rb_err=1; }
+				[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || _rb_err=1; }
 			else
 				_rb_fw=$(mktemp /tmp/dd_mesh_wn_rbfw.XXXXXX 2>/dev/null || true)
 				if [ -n "$_rb_fw" ] && [ -f "$_rb_fw" ]; then
 					printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_uplink_allow_lan_icmp\ndelete mesh_voice_dnat\n' > "$_rb_fw"
 					_mesh_uci_apply_isolated firewall "$_rb_fw" 2>/dev/null || _rb_err=1
 					rm -f "$_rb_fw" 2>/dev/null || true
-					[ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || _rb_err=1; }
+					[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || _rb_err=1; }
 				else
 					_rb_err=1
 				fi
@@ -6360,7 +6397,7 @@ apply_wired_node_role() {
 				rm -f "$_rb_net" "$_wn_pre_lres_file" 2>/dev/null || true
 				_wn_pre_lres_file=""
 				if [ "$_rb_net_rc" -eq 0 ]; then
-					if [ -x /etc/init.d/network ] && ! /etc/init.d/network reload >/dev/null 2>&1; then
+					if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/network ] && ! /etc/init.d/network reload >/dev/null 2>&1; then
 						_rb_err=1
 					else
 						local _rb_clr=""
@@ -6373,7 +6410,7 @@ apply_wired_node_role() {
 					fi
 				else
 					_rb_err=1
-					[ -x /etc/init.d/network ] && { /etc/init.d/network reload >/dev/null 2>&1 || true; }
+					[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/network ] && { /etc/init.d/network reload >/dev/null 2>&1 || true; }
 				fi
 			else
 				_rb_err=1
@@ -6596,7 +6633,7 @@ apply_wired_node_role() {
 				rm -f "$_wfw_cops" 2>/dev/null || true
 			fi
 		fi
-		[ "$_wfw_clr" = "1" ] && [ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || true; }
+		[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ "$_wfw_clr" = "1" ] && [ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || true; }
 		sync_node_services l2_node || { _wn_rollback_all; return 1; }
 		if [ "$_need_wan_dis" = "1" ] && command -v ubus >/dev/null 2>&1; then
 			ubus call network.interface.wan down >/dev/null 2>&1 || true
@@ -6605,14 +6642,13 @@ apply_wired_node_role() {
 		local _w_need_net=0
 		[ "$net_changed" = "1" ] && _w_need_net=1
 		_verify_brlan_has_ip "$sub_lan_ip" || _w_need_net=1
-		if [ "$_w_need_net" = "1" ] && [ -x /etc/init.d/network ]; then
+		if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ "$_w_need_net" = "1" ] && [ -x /etc/init.d/network ]; then
 			if ! /etc/init.d/network reload >/dev/null 2>&1; then
 				_wn_rollback_all
 				return 1
 			fi
 			flush_brlan_master_subnet
 			_mesh_kick_stale_ap_clients "$sub_lan_ip" || true
-			[ -x /etc/init.d/dropbear ] && /etc/init.d/dropbear restart >/dev/null 2>&1 || true
 		fi
 		[ "$wifi_changed" = "1" ] && safe_wifi_reload 1
 		_mesh_apply_l2_runtime_guards "$wan_dev"
@@ -6738,17 +6774,18 @@ EOF_WFW
 	fi
 
 	if [ -n "$(_mesh_uci_get_committed dropbear main.Interface 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed dropbear main.DirectInterface 2>/dev/null)" ]; then
-		local _wdb_ops=""
+		local _wdb_ops="" _wdb_ch=0
 		_wdb_ops=$(mktemp /tmp/dd_mesh_wdb.XXXXXX 2>/dev/null || true)
 		if [ -n "$_wdb_ops" ] && [ -f "$_wdb_ops" ]; then
 			printf 'delete main.Interface\ndelete main.DirectInterface\n' > "$_wdb_ops"
-			_mesh_uci_apply_isolated dropbear "$_wdb_ops" 2>/dev/null || true
+			_mesh_uci_apply_isolated dropbear "$_wdb_ops" && _wdb_ch=1 || true
 			rm -f "$_wdb_ops" 2>/dev/null || true
+			[ "$_wdb_ch" = "1" ] && [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/dropbear ] && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 		fi
 	fi
 
 	# Phase 3: Commit AND reload firewall BEFORE bringing live wan/wan6 down & flushing LAN IP (R7 New 6)!
-	if [ "$fw_changed" = "1" ] && [ -x /etc/init.d/firewall ]; then
+	if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ "$fw_changed" = "1" ] && [ -x /etc/init.d/firewall ]; then
 		if ! /etc/init.d/firewall reload >/dev/null 2>&1; then
 			log_mesh "⚠️ Lỗi reload firewall khi bật Wired Node — khôi phục trạng thái WAN trước đó!"
 			_wn_rollback_all
@@ -6781,7 +6818,7 @@ EOF_WFW
 	fi
 	if [ "$net_changed" = "1" ] || [ "$_need_live_net_reload" = "1" ]; then
 		_MU_EXPECT_RELOAD="1"
-		if [ -x /etc/init.d/network ] && ! /etc/init.d/network reload >/dev/null 2>&1; then
+		if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/network ] && ! /etc/init.d/network reload >/dev/null 2>&1; then
 			log_mesh "⚠️ Lỗi network reload khi bật Wired Node — khôi phục trạng thái WAN trước đó!"
 			_wn_rollback_all
 			return 1
@@ -6811,7 +6848,6 @@ EOF_WFW
 		else
 			_mesh_kick_stale_ap_clients "$sub_lan_ip" || true
 		fi
-		[ -x /etc/init.d/dropbear ] && /etc/init.d/dropbear restart >/dev/null 2>&1 || true
 		log_mesh "Thiết lập ROUTER PHỤ MESH DÂY ($wan_dev -> Uplink ${target_ip:-DHCP}, LAN ${sub_lan_ip}, GW $target_gw)."
 	elif [ "$dhcp_changed" = "1" ]; then
 		if ! grep -q '^dnsmasq=0$' "$NODE_SVC_STATE_FILE" 2>/dev/null && [ "$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null)" != "1" ] && /etc/init.d/dnsmasq enabled >/dev/null 2>&1; then
@@ -7170,16 +7206,17 @@ EOF_NFW
 	fi
 
 	if [ -n "$(_mesh_uci_get_committed dropbear main.Interface 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed dropbear main.DirectInterface 2>/dev/null)" ]; then
-		local _ndb_ops=""
+		local _ndb_ops="" _ndb_ch=0
 		_ndb_ops=$(mktemp /tmp/dd_mesh_ndb.XXXXXX 2>/dev/null || true)
 		if [ -n "$_ndb_ops" ] && [ -f "$_ndb_ops" ]; then
 			printf 'delete main.Interface\ndelete main.DirectInterface\n' > "$_ndb_ops"
-			_mesh_uci_apply_isolated dropbear "$_ndb_ops" 2>/dev/null || true
+			_mesh_uci_apply_isolated dropbear "$_ndb_ops" && _ndb_ch=1 || true
 			rm -f "$_ndb_ops" 2>/dev/null || true
+			[ "$_ndb_ch" = "1" ] && [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/dropbear ] && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; sleep 2; /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 		fi
 	fi
 
-	if [ "$fw_changed" = "1" ]; then
+	if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ "$fw_changed" = "1" ]; then
 		/etc/init.d/firewall reload >/dev/null 2>&1 || true
 	fi
 
@@ -9169,7 +9206,7 @@ reconcile_once() {
 				local _cur_mu_dev=""
 				_cur_mu_dev=$(_mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)
 				if [ -n "$_cur_mu_dev" ] && probe_wired_mesh_upstream >/dev/null 2>&1; then
-					apply_wired_node_role "$WIRED_MESH_GW" "${WIRED_MESH_TIER:-1}" "$WIRED_MESH_DEV" "$WIRED_MESH_MAC"
+					apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "${WIRED_MESH_TIER:-1}"
 					refresh_status_cache
 					return 0
 				else
@@ -9211,19 +9248,24 @@ reconcile_once() {
 					_dhcp_seen=1
 				fi
 				if [ "$_dhcp_seen" = "0" ] && { [ -x /etc/init.d/dnsmasq ] || [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; }; then
-					: > "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
-					[ -d "/sys/class/net/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] && ip link set dev "${FLAT_L2_NODE_TUN:-dd_l2_tun}" nomaster 2>/dev/null || true
 					_l2_rescue_dhcp_locked() {
-						local _rdops=""
+						local _rdops="" _rrc=0
 						_rdops=$(mktemp /tmp/dd_mesh_l2rd.XXXXXX 2>/dev/null || true)
 						[ -n "$_rdops" ] && [ -f "$_rdops" ] || return 1
 						printf 'set lan.ignore=0\nset lan.dhcpv4=server\nset lan.start=200\nset lan.limit=40\nset lan.leasetime=2m\n' > "$_rdops"
-						_mesh_uci_apply_isolated dhcp "$_rdops" || true
+						_mesh_uci_apply_isolated dhcp "$_rdops" || _rrc=$?
 						rm -f "$_rdops" 2>/dev/null || true
-						/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 7>&- 8>&- 9>&- || true
+						[ "$_rrc" -eq 0 ] || [ "$_rrc" -eq 3 ] || return 1
+						if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/dnsmasq ]; then
+							/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || return 1
+						fi
+						return 0
 					}
-					with_dnsmasq_lock _l2_rescue_dhcp_locked || true
-					log_mesh "Router Chính tạm mất >45s -> Kích hoạt DHCP dự phòng cục bộ (.200-.240, lease 2p) giữ truy cập LAN!"
+					if with_dnsmasq_lock _l2_rescue_dhcp_locked; then
+						: > "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
+						[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] && ip link set dev "${FLAT_L2_NODE_TUN:-dd_l2_tun}" nomaster 2>/dev/null || true
+						log_mesh "Router Chính tạm mất >45s -> Kích hoạt DHCP dự phòng cục bộ (.200-.240, lease 2p) giữ truy cập LAN!"
+					fi
 				fi
 			fi
 			if _mesh_is_l2_mode_active && [ "$_n_paired" = "paired" ] && ! check_direct_internet >/dev/null 2>&1; then

@@ -7,6 +7,9 @@ done
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../../lib/doanduy_modem_common.sh"; do
     [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
+for _dd_st_lib in "${DOANDUY_STASH_LIB:-}" /usr/lib/doanduy_dialer_stash.sh "$(dirname "$0")/../../lib/doanduy_dialer_stash.sh"; do
+    [ -n "$_dd_st_lib" ] && [ -r "$_dd_st_lib" ] && { . "$_dd_st_lib"; break; }
+done
 
 SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
 SMS_RENEW_GRACE_FILE="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
@@ -1534,8 +1537,10 @@ get_active_modem_port() {
         esac
     fi
     [ -z "$_act_if" ] && _act_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+    [ -z "$_act_if" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && _act_if=$(dd_dialer_list_stashed | head -n 1)
     if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && [ -n "$_act_if" ]; then
         _uci_dev=$(uci -q get "network.${_act_if}.device" 2>/dev/null || true)
+        [ -n "$_uci_dev" ] || _uci_dev=$(uci -q get "doanduy_5g_stash.${_act_if}.device" 2>/dev/null || true)
         _cur_cid=$(dd_resolve_card_uid_sysfs "$_uci_dev" 2>/dev/null || true)
     fi
     if [ -n "$_cur_cid" ] && command -v dd_card_pin_port >/dev/null 2>&1; then
@@ -1912,6 +1917,26 @@ case "$1" in
                     _auto_sec="$_sec"
                 fi
             done
+            if [ -z "$_match" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1; then
+                for _sec in $(dd_dialer_list_stashed); do
+                    [ -n "$_sec" ] || continue
+                    if [ -n "${DOANDUY_UCI_CFG_DIR:-}" ]; then
+                        _sdev=$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get "doanduy_5g_stash.${_sec}.device" 2>/dev/null || true)
+                    else
+                        _sdev=$(uci -q get "doanduy_5g_stash.${_sec}.device" 2>/dev/null || true)
+                    fi
+                    if [ -n "$_sdev" ]; then
+                        if [ "$_sdev" = "$_tp" ]; then _match="$_sec"; break; fi
+                        if [ -n "$_tp_slot" ]; then
+                            _sslot=$(_resolve_selector_to_slot "$_sdev" 2>/dev/null || true)
+                            [ -n "$_sslot" ] && [ "$_sslot" = "$_tp_slot" ] && { _match="$_sec"; break; }
+                        fi
+                    else
+                        _auto_cnt=$((_auto_cnt + 1))
+                        [ -n "$_auto_sec" ] || _auto_sec="$_sec"
+                    fi
+                done
+            fi
             if [ -z "$_match" ]; then
                 _meta_if=$(read_meta_kv META_IFACE 2>/dev/null | tr -cd 'A-Za-z0-9_' || true)
                 _meta_pt=$(read_meta_kv META_AT_PORT 2>/dev/null || true)
@@ -2824,6 +2849,7 @@ EOFTG
             getSMSInfo)
                 port=$(get_active_modem_port || true)
                 act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                [ -z "$act_iface" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && act_iface=$(dd_dialer_list_stashed | awk '{print $1; exit}')
                 [ -z "$act_iface" ] && act_iface="duydoan_5g"
                 cur_band=$(read_scoped_band_policy "$port" "auto_carrier")
                 if [ -z "$port" ] && ! has_modem_hardware; then
@@ -2925,14 +2951,38 @@ EOFTG
                         898408*) carrier_name="Itel"; carrier_preset='{"carrier":"Itel","dest":"8968","syntax":"TRACUU","status":"STANDBY"}' ;;
                     esac
                 fi
+                _is_parked_if=0
+                _park_reason=""
+                if [ -s /etc/config/doanduy_5g_stash ] && command -v dd_dialer_list_stashed >/dev/null 2>&1; then
+                    _st_chk="${act_iface:-}"
+                    [ -n "$_st_chk" ] || _st_chk=$(dd_dialer_list_stashed | head -n 1)
+                    if [ -n "$_st_chk" ] && dd_dialer_list_stashed | grep -qxF "$_st_chk"; then
+                        _is_parked_if=1
+                        _park_reason=$(uci -q get "doanduy_5g_stash.${_st_chk}.reason" 2>/dev/null || echo "no_sim")
+                        [ -z "$act_iface" ] && act_iface="$_st_chk"
+                    fi
+                fi
                 if [ "$sim_detected" -eq 0 ] && [ "$is_auth" -eq 0 ]; then
-                    sim_status="NO_SIM"
-                    sim_info="Chưa gắn SIM / Chưa phát hiện"
-                elif [ -z "$sim_info" ]; then
-                    if [ -n "$carrier_name" ]; then
-                        sim_info="SIM ${carrier_name} (Đang hoạt động)"
+                    if [ "$_is_parked_if" -eq 1 ] && [ -n "$port" ] && [ -c "$port" ] && command -v dd_dialer_probe_sim_present >/dev/null 2>&1 && dd_dialer_probe_sim_present "$port" "$act_iface"; then
+                        _pk_cpin=$(send_at_direct "$port" "AT+CPIN?" 2>/dev/null | tr -d '\r' || true)
+                        if printf '%s' "$_pk_cpin" | grep -qi "SIM PUK"; then
+                            sim_status="SIM_PUK"; sim_info="SIM đang bị khóa PUK — nhập mã PUK để mở"
+                        elif printf '%s' "$_pk_cpin" | grep -qi "SIM PIN"; then
+                            sim_status="SIM_PIN"; sim_info="SIM đang khóa mã PIN — nhập PIN ở dưới"
+                        else
+                            sim_status="VALID"; sim_info="SIM đã sẵn sàng"
+                        fi
                     else
-                        sim_info="SIM Di Động (Đang hoạt động)"
+                        sim_status="NO_SIM"
+                        sim_info="Chưa gắn SIM / Chưa phát hiện"
+                    fi
+                else
+                    if [ -z "$sim_info" ]; then
+                        if [ -n "$carrier_name" ]; then
+                            sim_info="SIM ${carrier_name} (Đang hoạt động)"
+                        else
+                            sim_info="SIM Di Động (Đang hoạt động)"
+                        fi
                     fi
                 fi
                 if [ -n "$v2_fmt" ]; then
@@ -4131,9 +4181,12 @@ EOF
                 case "$(printf '%s' "$if_in" | tr 'A-Z' 'a-z')" in auto) if_in="auto" ;; esac
                 case "$(printf '%s' "$dev_in" | tr 'A-Z' 'a-z')" in auto) dev_in="auto" ;; esac
                 cur_iface="$prof_in"
+                _st_cm=""
                 [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.doanduy_wwan_profile='1'$/\1/p" | head -n 1)
                 [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
                 [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(mbim\|qmi\|ncm\|modemmanager\)'$/\1/p" | head -n 1)
+                [ -z "$cur_iface" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && _st_cm=$(dd_dialer_list_stashed | awk '{print $1; exit}')
+                [ -n "$_st_cm" ] && cur_iface="$_st_cm"
                 [ -z "$cur_iface" ] && cur_iface="duydoan_5g"
                 case "$mode" in
                     wwan_smart|"") target_proto="duydoan5g" ;;
@@ -4145,6 +4198,9 @@ EOF
                     ecm|rndis|dhcp) target_proto="dhcp" ;;
                     *) echo '{"success":false,"message":"Giao thức không hợp lệ!"}'; exit 0 ;;
                 esac
+                if [ -n "$_st_cm" ] && [ -z "$(uci -q get "network.${_st_cm}" 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
+                    DOANDUY_STASH_NO_RELOAD=1 dd_dialer_unpark_iface "$_st_cm" >/dev/null 2>&1 || true
+                fi
                 # Resolve & validate control endpoint strictly from COMMITTED UCI + live netifd state BEFORE mutating UCI!
                 _cm_net_cfg=""
                 _cm_net_ok=0
@@ -4786,10 +4842,16 @@ EOF
                         ;;
                 esac
                 old_name=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                _st_rn=""
+                [ -z "$old_name" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && _st_rn=$(dd_dialer_list_stashed | awk '{print $1; exit}')
+                [ -n "$_st_rn" ] && old_name="$_st_rn"
                 [ -z "$old_name" ] && old_name="duydoan_5g"
-                if [ "$old_name" != "$new_name" ] && [ -n "$(uci -q get "network.${new_name}" 2>/dev/null)" ]; then
+                if [ "$old_name" != "$new_name" ] && { [ -n "$(uci -q get "network.${new_name}" 2>/dev/null)" ] || [ -n "$(uci -q get "doanduy_5g_stash.${new_name}" 2>/dev/null)" ]; }; then
                     printf '{"success":false,"message":"Interface %s đã tồn tại trong /etc/config/network!"}\n' "$new_name"
                     exit 0
+                fi
+                if [ -n "$_st_rn" ] && [ "$old_name" != "$new_name" ] && [ -z "$(uci -q get "network.${_st_rn}" 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
+                    DOANDUY_STASH_NO_RELOAD=1 dd_dialer_unpark_iface "$_st_rn" >/dev/null 2>&1 || true
                 fi
                 if [ "$old_name" != "$new_name" ]; then
                     # Resolve old interface's physical slot so we lock the EXACT same duydoan5g_recovery_<slot>.lock used by daily_vip_renew.sh & smart_modem_watchdog.sh!
@@ -5213,6 +5275,19 @@ EOF
                 [ -n "$_rot_if" ] || _rot_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(duydoan5g\|qmi\|mbim\|ncm\)'$/\1/p" | head -n 1)
                 [ -n "$_rot_if" ] || _rot_if=$(read_meta_kv META_IFACE 2>/dev/null || true)
                 [ -n "$_rot_if" ] || _rot_if="duydoan_5g"
+                if [ -z "$(uci -q get "network.${_rot_if}" 2>/dev/null || true)" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && dd_dialer_list_stashed | grep -qxF "$_rot_if"; then
+                    _rot_prc=1
+                    dd_dialer_probe_sim_present "" "$_rot_if" || _rot_prc=$?
+                    if [ "$_rot_prc" -eq 0 ]; then
+                        dd_dialer_unpark_iface "$_rot_if" >/dev/null 2>&1 || true
+                    elif [ "$_rot_prc" -eq 2 ]; then
+                        echo '{"success":false,"code":"no_sim","message":"Modem chưa gắn SIM — đã ẩn giao diện quay số 5G!"}'
+                        exit 0
+                    else
+                        echo '{"success":false,"code":"at_busy","message":"Cổng AT modem đang bận hoặc chưa đọc được trạng thái SIM — thử lại sau giây lát!"}'
+                        exit 0
+                    fi
+                fi
                 if [ -z "$(uci -q get "network.${_rot_if}" 2>/dev/null || true)" ]; then
                     printf '{"success":false,"code":"iface_not_found","message":"Không tìm thấy giao diện modem (%s)!"}\n' "$(json_esc "$_rot_if")"
                     exit 0
@@ -5380,7 +5455,10 @@ EOF
                     fi
                     if [ "$_ul_ok" -eq 1 ]; then
                         rm -f "/var/run/duydoan5g_pin_${_ul_if}" "/tmp/duydoan5g_pin_halt_${_ul_if}" "/etc/config/.duydoan5g_pin_halt_${_ul_if}" 2>/dev/null || true
-                        command -v ubus >/dev/null 2>&1 && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_ul_if}" up ) </dev/null >/dev/null 2>&1 || true
+                        if [ -z "$(uci -q get "network.${_ul_if}" 2>/dev/null || true)" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && dd_dialer_list_stashed | grep -qxF "$_ul_if"; then
+                            dd_dialer_unpark_iface "$_ul_if" >/dev/null 2>&1 || true
+                        fi
+                        command -v ubus >/dev/null 2>&1 && ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus -t 5 call "network.interface.${_ul_if}" up ) </dev/null >/dev/null 2>&1 || true
                         printf '{"success":true,"lock_state":"READY","iface":"%s","message":"Đã mở khóa SIM thành công! Modem đang đăng ký mạng lại."}\n' "$(json_esc "$_ul_if")"
                     else
                         _h_hash=$(printf '%s' "$_ul_pin" | sha256sum 2>/dev/null | awk '{print $1}')

@@ -1140,11 +1140,15 @@ return baseclass.extend({
         ]);
 
         var meshMountedOnce = false;
+        var meshInFlight = false;
         var meshPollTimer = setInterval(function() {
             var inDom = document.body.contains(pane);
             if (inDom) {
                 meshMountedOnce = true;
-                if (pane.style.display !== 'none') refreshMesh();
+                if (!document.hidden && pane.style.display !== 'none' && !meshInFlight) {
+                    meshInFlight = true;
+                    Promise.resolve(refreshMesh()).then(function() { meshInFlight = false; }, function() { meshInFlight = false; });
+                }
             } else if (meshMountedOnce) {
                 clearInterval(meshPollTimer);
             }

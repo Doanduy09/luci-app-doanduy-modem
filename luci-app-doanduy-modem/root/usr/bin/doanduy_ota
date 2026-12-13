@@ -201,6 +201,8 @@ fetch_file() {
 	return 1
 }
 
+LOCK_OWNED=0
+
 acquire_lock() {
 	mkdir -p /var/lock 2>/dev/null || true
 	local tries=0 old_pid=""
@@ -217,11 +219,18 @@ acquire_lock() {
 		sleep 1
 	done
 	printf '%s\n' "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
+	LOCK_OWNED=1
 	return 0
 }
 
 release_lock() {
-	rm -rf "$LOCK_DIR" 2>/dev/null || true
+	[ "${LOCK_OWNED:-0}" -eq 1 ] || return 0
+	local cur_pid=""
+	[ -r "${LOCK_DIR}/pid" ] && cur_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
+	if [ -z "$cur_pid" ] || [ "$cur_pid" = "$$" ]; then
+		rm -rf "$LOCK_DIR" 2>/dev/null || true
+	fi
+	LOCK_OWNED=0
 }
 
 lock_is_busy() {
@@ -677,13 +686,14 @@ guard_procd_init_locks() {
 }
 
 cmd_upgrade_rom() {
-	local bg=0 force=0 is_auto=0 skip_app_pre=0
+	local bg=0 force=0 is_auto=0 skip_app_pre=0 lock_held=0
 	for a in "$@"; do
 		case "$a" in
 			--bg) bg=1 ;;
 			--force) force=1 ;;
 			--auto) is_auto=1 ;;
 			--skip-app-pre) skip_app_pre=1 ;;
+			--lock-held) lock_held=1 ;;
 		esac
 	done
 	if [ "$bg" -eq 1 ]; then
@@ -696,11 +706,15 @@ cmd_upgrade_rom() {
 		echo '{"started":true,"channel":"rom"}'
 		return 0
 	fi
-	if ! acquire_lock; then
-		echo '{"ok":false,"error":"ota_locked"}'
-		return 1
+	if [ "$lock_held" -eq 0 ]; then
+		if ! acquire_lock; then
+			echo '{"ok":false,"error":"ota_locked"}'
+			return 1
+		fi
+		trap 'release_lock' EXIT INT TERM
+	else
+		LOCK_OWNED=1
 	fi
-	trap 'release_lock' EXIT INT TERM
 
 	set_job_state "checking" "Đang đối chiếu tem ROM (/rom/etc/doanduy_ota) & board..." "rom" 10
 	cmd_check >/dev/null
@@ -744,12 +758,16 @@ cmd_upgrade_rom() {
 
 	app_av_pre=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
 	if [ "$skip_app_pre" -eq 0 ] && [ "$app_av_pre" = "true" ]; then
-		if cmd_upgrade_app --lock-held --rom-pre >/dev/null 2>&1; then
-			if [ -x "$OTA_BIN" ] && [ -z "${DOANDUY_OTA_NO_EXEC:-}" ]; then
-				release_lock
-				trap - EXIT INT TERM
-				exec "$OTA_BIN" upgrade_rom --skip-app-pre $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto)
-			fi
+		if ! cmd_upgrade_app --lock-held --rom-pre >/dev/null 2>&1; then
+			set_job_state "error" "Cập nhật App bảo vệ trước khi nạp ROM thất bại — hủy nạp ROM để bảo vệ router!" "rom" 0
+			[ "$lock_held" -eq 0 ] && release_lock
+			echo '{"ok":false,"error":"app_pre_failed"}'
+			return 1
+		fi
+		if [ -x "$OTA_BIN" ] && [ -z "${DOANDUY_OTA_NO_EXEC:-}" ]; then
+			trap - EXIT INT TERM
+			LOCK_OWNED=0
+			exec "$OTA_BIN" upgrade_rom --skip-app-pre --lock-held $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto)
 		fi
 	fi
 
@@ -771,7 +789,7 @@ cmd_upgrade_rom() {
 		return 1
 	fi
 
-	local fw_path="/tmp/ota_fw.img"
+	local fw_path="/tmp/ota_fw_${$}.img"
 	set_job_state "downloading" "Đang tải Firmware ${img} (${new_v})..." "rom" 35
 	if ! fetch_file "$url" "$fw_path" 240; then
 		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
@@ -819,9 +837,22 @@ cmd_upgrade_rom() {
 	set_job_state "flashing" "Đã kiểm tra an toàn 100%! Đang ghi Firmware & khởi động lại (giữ cài đặt)..." "rom" 95
 	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
-		( sleep 2; exec 1000>&-; sysupgrade "$fw_path" ) </dev/null >/dev/null 2>&1 &
+		trap - EXIT INT TERM
+		LOCK_OWNED=0
+		(
+			sleep 2
+			printf '%s\n' "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
+			exec 1000>&-
+			if ! sysupgrade "$fw_path" >/tmp/doanduy_ota_sysup_run.log 2>&1; then
+				rm -f "$fw_path"
+				set_job_state "error" "sysupgrade thất bại khi ghi Firmware — kiểm tra /tmp/doanduy_ota_sysup_run.log!" "rom" 0
+			fi
+			rm -rf "$LOCK_DIR" 2>/dev/null || true
+		) </dev/null >/dev/null 2>&1 &
+	else
+		rm -f "$fw_path"
+		[ "$lock_held" -eq 0 ] && release_lock
 	fi
-	release_lock
 	echo "{\"ok\":true,\"flashing\":true,\"version\":\"$new_v\"}"
 	return 0
 }
@@ -831,7 +862,10 @@ mesh_sign_call() {
 	mkey=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
 	[ -n "$mkey" ] && [ "$mkey" != "DoanduyMesh@2026!Sec" ] || return 1
 	ts=$(date +%s)
-	nonce=$(awk 'BEGIN{srand(); printf "%08x%08x", int(rand()*2147483647), int(rand()*2147483647)}')
+	nonce=""
+	[ -r /proc/sys/kernel/random/uuid ] && nonce=$(tr -cd 'A-Za-z0-9' < /proc/sys/kernel/random/uuid 2>/dev/null | head -c 16)
+	[ "${#nonce}" -ge 8 ] || nonce=$(dd if=/dev/urandom bs=8 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"' 2>/dev/null || true)
+	[ "${#nonce}" -ge 8 ] || nonce=$(awk -v s="$(date +%s)$$" 'BEGIN{srand(s); printf "%08x%08x", int(rand()*2147483647), int(rand()*2147483647)}')
 	sig=$(printf 'ddota-v1|%s|%s|%s|%s' "$mkey" "$act" "$ts" "$nonce" | sha256sum | awk '{print $1}')
 	fetch_file "http://${ip}/cgi-bin/mesh_ota?action=${act}&ts=${ts}&nonce=${nonce}&sig=${sig}" "/tmp/.mesh_ota_${ip}.json" 12 || return 1
 	cat "/tmp/.mesh_ota_${ip}.json"
@@ -872,6 +906,11 @@ cmd_mesh_upgrade() {
 		echo "{\"started\":true,\"channel\":\"mesh_${kind}\"}"
 		return 0
 	fi
+	if ! acquire_lock; then
+		echo "{\"ok\":false,\"channel\":\"mesh_${kind}\",\"error\":\"ota_locked\"}"
+		return 1
+	fi
+	trap 'release_lock' EXIT INT TERM
 	local peers_ips="" ip resp ok_leaf app_av rom_av l_app_ok l_rom_ok w
 	if [ -r /tmp/auto_mesh_status.json ]; then
 		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
@@ -926,9 +965,9 @@ cmd_mesh_upgrade() {
 	done
 
 	if [ "$kind" = "app" ]; then
-		cmd_upgrade_app
+		cmd_upgrade_app --lock-held
 	else
-		cmd_upgrade_rom $([ "$is_auto" -eq 1 ] && echo --auto)
+		cmd_upgrade_rom --lock-held $([ "$is_auto" -eq 1 ] && echo --auto)
 	fi
 }
 
@@ -994,14 +1033,15 @@ cmd_cron_tick() {
 	rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
 	[ -r /tmp/auto_mesh_status.json ] && [ "$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.role' 2>/dev/null)" = "controller" ] && is_ctrl=1
 
+	local _app_up_ok=1
 	if [ "$app_av" = "true" ]; then
 		if [ "$CFG_MESH" = "1" ] && [ "$is_ctrl" -eq 1 ]; then
-			cmd_mesh_upgrade app --auto || true
+			cmd_mesh_upgrade app --auto || _app_up_ok=0
 		else
-			cmd_upgrade_app || true
+			cmd_upgrade_app || _app_up_ok=0
 		fi
 	fi
-	if [ "$CFG_MODE" = "auto_all" ] && [ "$rom_av" = "true" ]; then
+	if [ "$_app_up_ok" -eq 1 ] && [ "$CFG_MODE" = "auto_all" ] && [ "$rom_av" = "true" ]; then
 		if [ "$CFG_MESH" = "1" ] && [ "$is_ctrl" -eq 1 ]; then
 			cmd_mesh_upgrade rom --auto || true
 		else

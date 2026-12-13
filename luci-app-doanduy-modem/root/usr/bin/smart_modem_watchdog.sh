@@ -18,6 +18,9 @@ done
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh; do
     [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
+for _dd_st_lib in "${DOANDUY_STASH_LIB:-}" /usr/lib/doanduy_dialer_stash.sh; do
+    [ -n "$_dd_st_lib" ] && [ -r "$_dd_st_lib" ] && { . "$_dd_st_lib"; break; }
+done
 
 wd_write_tmp_safe() {
     local dst="$1" val="$2" dir="" tmp="" i=0
@@ -557,7 +560,11 @@ discover_watchdog_ifaces() {
             *) ifaces="${ifaces:+$ifaces }$i" ;;
         esac
     done
-    [ -n "$ifaces" ] || ifaces=$(get_smart_iface)
+    if [ -z "$ifaces" ]; then
+        if [ ! -s /etc/config/doanduy_5g_stash ] || [ -z "$(dd_dialer_list_stashed 2>/dev/null || true)" ]; then
+            ifaces=$(get_smart_iface)
+        fi
+    fi
     printf '%s\n' "$ifaces"
 }
 
@@ -3459,8 +3466,9 @@ wd_iface_no_sim() {
         _port=$(/usr/bin/doanduy-modem-port at "$_iface" --allow-standby 2>/dev/null || true)
     fi
     if [ ! -c "${_port:-}" ]; then
-        _if_cnt=$(uci -q show network 2>/dev/null | grep -c "\.proto='duydoan5g'$" || echo 0)
-        [ "${_if_cnt:-0}" -le 1 ] && command -v get_at_port >/dev/null 2>&1 && _port=$(get_at_port 2>/dev/null || true)
+        _if_cnt=$(uci -q show network 2>/dev/null | grep -c "\.proto='duydoan5g'$" || true)
+        _if_cnt="${_if_cnt:-0}"
+        [ "$_if_cnt" -le 1 ] && command -v get_at_port >/dev/null 2>&1 && _port=$(get_at_port 2>/dev/null || true)
     fi
     if [ ! -c "${_port:-}" ]; then
         [ "$_sim_st" = "NO_SIM" ] && return 0
@@ -3549,6 +3557,9 @@ process_watchdog_iface() {
                 record_probe_state "no_sim" "$ACT_IFACE" ""
                 IFACE_NEXT_SLEEP=30
                 save_iface_wd_state "$ACT_IFACE"
+                if [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && command -v dd_dialer_park_iface >/dev/null 2>&1; then
+                    dd_dialer_park_iface "$ACT_IFACE" "no_sim" >/dev/null 2>&1 || true
+                fi
                 return 0
             fi
             _ig_dev=$(printf '%s' "$if_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
@@ -3600,6 +3611,9 @@ process_watchdog_iface() {
         record_probe_state "no_sim" "$ACT_IFACE" ""
         IFACE_NEXT_SLEEP=30
         save_iface_wd_state "$ACT_IFACE"
+        if [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && command -v dd_dialer_park_iface >/dev/null 2>&1; then
+            dd_dialer_park_iface "$ACT_IFACE" "no_sim" >/dev/null 2>&1 || true
+        fi
         return 0
     fi
     if [ "$WATCHDOG_PROBE_STATE" = captive_portal ]; then
@@ -3891,6 +3905,11 @@ while true; do
     done
     JOURNAL_LIST=$(discover_journaled_ifaces)
     if ! has_physical_modem_present; then
+        if [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && command -v dd_dialer_park_iface >/dev/null 2>&1 && [ "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)" -ge 45 ]; then
+            for _pk_if in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do
+                dd_dialer_park_iface "$_pk_if" "no_modem" >/dev/null 2>&1 || true
+            done
+        fi
         if [ -n "$JOURNAL_LIST" ]; then
             for J_IFACE in $JOURNAL_LIST; do
                 resume_tier3_recovery "$J_IFACE" || true
@@ -3911,6 +3930,24 @@ while true; do
     fi
 
     IFACE_LIST=$(discover_watchdog_ifaces)
+    if [ "${DOANDUY_WD_SKIP_PARK:-0}" != "1" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1; then
+        _st_ifs=$(dd_dialer_list_stashed)
+        if [ -n "$_st_ifs" ]; then
+            _wd_now_sp=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+            _wd_last_sp=0
+            [ -r /tmp/doanduy_wd_stash_probe_ts ] && _wd_last_sp=$(tr -cd '0-9' < /tmp/doanduy_wd_stash_probe_ts 2>/dev/null || echo 0)
+            if [ "${_wd_last_sp:-0}" -eq 0 ] || [ $((_wd_now_sp - _wd_last_sp)) -ge 20 ]; then
+                printf '%s\n' "$_wd_now_sp" > /tmp/doanduy_wd_stash_probe_ts 2>/dev/null || true
+                _wd_unparked_any=0
+                for _st_i in $_st_ifs; do
+                    if dd_dialer_probe_sim_present "" "$_st_i"; then
+                        dd_dialer_unpark_iface "$_st_i" >/dev/null 2>&1 && _wd_unparked_any=1 || true
+                    fi
+                done
+                [ "$_wd_unparked_any" -eq 1 ] && IFACE_LIST=$(discover_watchdog_ifaces)
+            fi
+        fi
+    fi
     # Run any outstanding recovery journals for interfaces NOT in enabled discovery (e.g. admin disabled profile after CFUN=4 -> still restore AT+CFUN=1 before keeping WWAN down!)
     for J_IFACE in $JOURNAL_LIST; do
         case " $IFACE_LIST " in

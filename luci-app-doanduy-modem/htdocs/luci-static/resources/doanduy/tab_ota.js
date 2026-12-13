@@ -55,9 +55,18 @@ return baseclass.extend({
 			logBox.textContent = '[' + (st || 'info').toUpperCase() + '] ' + (msg || '');
 		}
 
+		function handleStartRes(r) {
+			if (r && r.started === false) {
+				setBannerLog('error', r.error === 'ota_locked' ? 'Đang có tiến trình OTA khác đang chạy — vui lòng đợi xong!' : (r.error || 'Không khởi chạy được OTA.'));
+				return;
+			}
+			startPoll();
+		}
+
 		function startPoll() {
 			if (pollTimer) clearInterval(pollTimer);
 			pollTimer = setInterval(function() {
+				if (document.hidden) return;
 				callOtaStatus().then(function(res) {
 					renderAll(res);
 					var j = res && res.job || {};
@@ -69,6 +78,12 @@ return baseclass.extend({
 			}, 2500);
 		}
 
+		var cfgSynced = false, cfgDirty = false, curIntervalHours = 6;
+		selMode.addEventListener('change', function() { cfgDirty = true; });
+		inpTime.addEventListener('input', function() { cfgDirty = true; });
+		chkTg.addEventListener('change', function() { cfgDirty = true; });
+		chkMesh.addEventListener('change', function() { cfgDirty = true; });
+
 		function renderAll(res) {
 			if (!res) return;
 			var cfg = res.config || {};
@@ -77,18 +92,25 @@ return baseclass.extend({
 			var rom = st.rom || {};
 			var job = res.job || {};
 
+			if (cfg.check_interval_hours) curIntervalHours = parseInt(cfg.check_interval_hours, 10) || 6;
 			if (!st.checked_at && !autoCheckDone) {
 				autoCheckDone = true;
 				callOtaCheck().then(function() { return callOtaStatus(); }).then(renderAll).catch(function() {});
 			}
 
-			selMode.value = cfg.mode || 'manual';
-			inpTime.value = cfg.night_time || '04:45';
-			inpTime.disabled = (selMode.value === 'manual');
-			chkTg.checked = (cfg.telegram_notify !== '0');
-			chkMesh.checked = (cfg.auto_mesh_leaves !== '0');
+			if (!cfgSynced || !cfgDirty) {
+				selMode.value = cfg.mode || 'manual';
+				inpTime.value = cfg.night_time || '04:45';
+				inpTime.disabled = (selMode.value === 'manual');
+				chkTg.checked = (cfg.telegram_notify !== '0');
+				chkMesh.checked = (cfg.auto_mesh_leaves !== '0');
+				cfgSynced = true;
+			}
 
 			if (job.message) setBannerLog(job.state, job.message);
+			if (!pollTimer && /^(starting|checking|downloading|verifying|installing|testing|app_pre|mesh_leaf)$/.test(job.state || '')) {
+				startPoll();
+			}
 
 			var appNew = !!app.update_available;
 			var romNew = !!rom.update_available;
@@ -152,7 +174,7 @@ return baseclass.extend({
 						disabled: (!app.ok || !app.url) ? true : null,
 						click: function() {
 							setBannerLog('starting', 'Đang khởi chạy cập nhật App...');
-							callOtaUpgradeApp(!appNew).then(startPoll);
+							callOtaUpgradeApp(!appNew).then(handleStartRes).catch(function(e) { setBannerLog('error', String(e && e.message || e || 'Lỗi RPC OTA')); });
 						}
 					}, appNew ? ('⬆️ Cập nhật App lên ' + app.latest) : ('🔄 Cài lại App ' + (app.latest || curAppVer)))
 				])
@@ -176,7 +198,7 @@ return baseclass.extend({
 						click: function() {
 							if (!confirm('Xác nhận nâng cấp ROM lên ' + (rom.latest_version || 'bản mới') + '?\nHệ thống sẽ kiểm tra SHA-256 + sysupgrade -T rồi khởi động lại (giữ nguyên cấu hình 5G/Mesh).')) return;
 							setBannerLog('starting', 'Đang bắt đầu kiểm tra & nạp ROM...');
-							callOtaUpgradeRom(!romNew).then(startPoll);
+							callOtaUpgradeRom(!romNew).then(handleStartRes).catch(function(e) { setBannerLog('error', String(e && e.message || e || 'Lỗi RPC OTA')); });
 						}
 					}, romNew ? ('🚀 Nâng ROM lên ' + rom.latest_version) : ('💿 Nạp lại ROM ' + (rom.latest_version || '')))
 				])
@@ -205,8 +227,8 @@ return baseclass.extend({
 				E('div', { style: 'display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;' }, [
 					E('strong', { style: 'color:#1e293b;' }, '🌐 Cụm Mesh (Nâng Node phụ trước → Router chính sau):'),
 					E('div', { style: 'display:flex; gap:8px;' }, [
-						E('button', { class: 'btn cbi-button-apply', click: function() { setBannerLog('starting', 'Đang nâng App toàn cụm Mesh...'); callOtaMeshUpgrade('app').then(startPoll); } }, '📦 Nâng App cả Mesh'),
-						E('button', { class: 'btn cbi-button-negative', click: function() { if (!confirm('Nâng cấp ROM toàn cụm Mesh (Node phụ lên trước, Router chính lên sau)?')) return; setBannerLog('starting', 'Đang nâng ROM toàn cụm Mesh...'); callOtaMeshUpgrade('rom').then(startPoll); } }, '🚀 Nâng ROM cả Mesh')
+						E('button', { class: 'btn cbi-button-apply', click: function() { setBannerLog('starting', 'Đang nâng App toàn cụm Mesh...'); callOtaMeshUpgrade('app').then(handleStartRes).catch(function(e) { setBannerLog('error', String(e && e.message || e || 'Lỗi RPC OTA')); }); } }, '📦 Nâng App cả Mesh'),
+						E('button', { class: 'btn cbi-button-negative', click: function() { if (!confirm('Nâng cấp ROM toàn cụm Mesh (Node phụ lên trước, Router chính lên sau)?')) return; setBannerLog('starting', 'Đang nâng ROM toàn cụm Mesh...'); callOtaMeshUpgrade('rom').then(handleStartRes).catch(function(e) { setBannerLog('error', String(e && e.message || e || 'Lỗi RPC OTA')); }); } }, '🚀 Nâng ROM cả Mesh')
 					])
 				]),
 				E('table', { class: 'table' }, [
@@ -232,8 +254,9 @@ return baseclass.extend({
 					click: function(ev) {
 						if (selMode.value !== 'manual' && !/^([01]\d|2[0-3]):[0-5]\d$/.test((inpTime.value || '').trim())) { ui.addNotification(null, E('p', 'Giờ chạy ban đêm phải đúng dạng HH:MM (ví dụ 04:45)!'), 'error'); return; }
 						var b = ev.currentTarget; b.disabled = true;
-						callOtaSetConfig(selMode.value, (inpTime.value || '04:45').trim(), 6, chkTg.checked ? '1' : '0', chkMesh.checked ? '1' : '0').then(function() {
+						callOtaSetConfig(selMode.value, (inpTime.value || '04:45').trim(), curIntervalHours, chkTg.checked ? '1' : '0', chkMesh.checked ? '1' : '0').then(function() {
 							b.disabled = false;
+							cfgDirty = false;
 							ui.addNotification(null, E('p', 'Đã lưu cấu hình OTA!'), 'info');
 						}).catch(function() { b.disabled = false; });
 					}

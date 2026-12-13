@@ -10,6 +10,9 @@ case "${file:-${script:-$0}}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/nu
 for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
     [ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
 done
+for _stl in "${DOANDUY_STASH_LIB:-}" /usr/lib/doanduy_dialer_stash.sh; do
+    [ -n "$_stl" ] && [ -r "$_stl" ] && { . "$_stl"; break; }
+done
 
 # 1. Cap quyen thuc thi cho toan bo script he thong
 chmod +x /usr/bin/daily_vip_renew.sh 2>/dev/null
@@ -22,7 +25,8 @@ chmod +x /usr/bin/logall /usr/bin/imei /usr/bin/restart_wwan /usr/bin/logchan 2>
 chmod +x /usr/libexec/rpcd/luci.sms-status 2>/dev/null
 chmod +x /usr/libexec/rpcd/modem_ctrl 2>/dev/null
 chmod +x /usr/libexec/rpcd/doanduy.sim /usr/libexec/rpcd/doanduy.rf /usr/libexec/rpcd/doanduy.adshield /usr/libexec/rpcd/doanduy.remote /usr/libexec/rpcd/doanduy.vault /usr/libexec/rpcd/doanduy.opt /usr/libexec/rpcd/doanduy.mesh /usr/libexec/rpcd/doanduy.mwan /usr/libexec/rpcd/doanduy.smarthome /usr/libexec/rpcd/doanduy.ota /usr/bin/doanduy_ota 2>/dev/null
-chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ota /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /usr/lib/doanduy_pkg_hooks.sh 2>/dev/null
+chmod +x /etc/init.d/doanduy_auto /etc/init.d/doanduy_ota /etc/init.d/doanduy_ts_recover /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/tty/98-doanduy-modem-unpark /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /usr/lib/doanduy_pkg_hooks.sh 2>/dev/null
+chmod 644 /usr/lib/doanduy_dialer_stash.sh 2>/dev/null
 /etc/init.d/doanduy_access enable >/dev/null 2>&1 || true
 /etc/init.d/cloud_cam_nvr enable >/dev/null 2>&1 || true
 chmod +x /lib/netifd/proto/duydoan5g.sh 2>/dev/null
@@ -94,6 +98,7 @@ fi
 for _mdi in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB*; do
     [ -e "$_mdi" ] && { _has_modem_inst=1; break; }
 done
+[ "$_has_modem_inst" -eq 0 ] && command -v dd_dialer_has_modem_hw >/dev/null 2>&1 && dd_dialer_has_modem_hw && _has_modem_inst=1
 if [ "$_is_l2_inst" -eq 0 ] && [ ! -f /tmp/doanduy_mesh_node_paused ] && [ ! -f /etc/config/doanduy_mesh_saved_svc ]; then
     if [ -x /usr/bin/daily_vip_renew.sh ]; then
         /usr/bin/daily_vip_renew.sh --sync-cron >/dev/null 2>&1 || cron_fail=1
@@ -252,7 +257,57 @@ if [ -n "$_dd_src_if" ]; then
     [ -z "$(uci -q get network.duydoan_5g.auth 2>/dev/null || true)" ] && _dd_inh_auth=$(uci -q get "network.${_dd_src_if}.auth" 2>/dev/null || true)
 fi
 
-if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+_dd_no_sim_now=0
+_dd_pr_rc=1
+_dd_sim_ready_cnt=0
+if [ "$_has_modem_inst" -eq 1 ]; then
+    _dd_sim_nosim_cnt=0
+    for _sf_i in /tmp/duydoan5g_sim_status_*; do
+        [ -r "$_sf_i" ] || continue
+        case "$(tr -cd 'A-Za-z0-9_' < "$_sf_i" 2>/dev/null || true)" in
+            READY|SIM_PIN|SIM_PUK) _dd_sim_ready_cnt=$((_dd_sim_ready_cnt + 1)) ;;
+            NO_SIM) _dd_sim_nosim_cnt=$((_dd_sim_nosim_cnt + 1)) ;;
+        esac
+    done
+    if [ "$_dd_sim_ready_cnt" -eq 0 ] && { [ "$_dd_sim_nosim_cnt" -gt 0 ] || [ "$(tr -cd 'A-Za-z0-9_' < /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ]; }; then
+        _dd_no_sim_now=1
+    elif [ "$_dd_sim_ready_cnt" -eq 0 ] && command -v dd_dialer_probe_sim_present >/dev/null 2>&1; then
+        _dd_pr_rc=0
+        dd_dialer_probe_sim_present "" "duydoan_5g" >/dev/null 2>&1 || _dd_pr_rc=$?
+        [ "$_dd_pr_rc" -eq 2 ] && _dd_no_sim_now=1
+    fi
+fi
+
+if [ "$_dd_monitor_only" -eq 0 ] && [ "$_has_modem_inst" -eq 1 ] && { [ "$_dd_sim_ready_cnt" -gt 0 ] || [ "$_dd_pr_rc" -eq 0 ]; } && [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
+    DOANDUY_STASH_NO_RELOAD=1 dd_dialer_unpark_iface "duydoan_5g" >/dev/null 2>&1 || true
+    _dd_prev_dd_proto=$(uci -q get network.duydoan_5g.proto 2>/dev/null || true)
+    _dd_prev_dd_dis=$(uci -q get network.duydoan_5g.disabled 2>/dev/null || true)
+fi
+
+if [ "$_dd_monitor_only" -eq 0 ] && { [ "$_has_modem_inst" -eq 0 ] || [ "$_dd_no_sim_now" -eq 1 ]; } && command -v dd_dialer_park_iface >/dev/null 2>&1; then
+    _dd_park_reason="no_sim"
+    [ "$_has_modem_inst" -eq 0 ] && _dd_park_reason="no_modem"
+    if [ "$_dd_prev_dd_proto" = "duydoan5g" ]; then
+        DOANDUY_STASH_NO_RELOAD=0 dd_dialer_park_iface "duydoan_5g" "$_dd_park_reason" >/dev/null 2>&1 || net_commit_fail=1
+    elif [ -z "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ]; then
+        mkdir -p /etc/config 2>/dev/null || true
+        [ -f /etc/config/doanduy_5g_stash ] || : > /etc/config/doanduy_5g_stash
+        chmod 600 /etc/config/doanduy_5g_stash 2>/dev/null || true
+        _dd_st_ops=$(mktemp /tmp/dd_def_st.XXXXXX 2>/dev/null || true)
+        if [ -n "$_dd_st_ops" ] && [ -f "$_dd_st_ops" ]; then
+            {
+                printf 'set duydoan_5g=stash\nset duydoan_5g.reason=%s\n' "$_dd_park_reason"
+                printf 'set duydoan_5g.apn=%s\nset duydoan_5g.pdptype=%s\nset duydoan_5g.mtu=%s\nset duydoan_5g.metric=10\n' "$_dd_inh_apn" "$_dd_inh_pdp" "$_dd_inh_mtu"
+                [ -n "$_dd_inh_pin" ] && printf 'set duydoan_5g.pincode=%s\n' "$_dd_inh_pin"
+                [ -n "$_dd_inh_user" ] && printf 'set duydoan_5g.username=%s\n' "$_dd_inh_user"
+                [ -n "$_dd_inh_pass" ] && printf 'set duydoan_5g.password=%s\n' "$_dd_inh_pass"
+                [ -n "$_dd_inh_auth" ] && printf 'set duydoan_5g.auth=%s\n' "$_dd_inh_auth"
+            } > "$_dd_st_ops" 2>/dev/null || true
+            _dd_def_tx_commit doanduy_5g_stash "$_dd_st_ops" 0 || net_commit_fail=1
+            rm -f "$_dd_st_ops" 2>/dev/null || true
+        fi
+    fi
+elif command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
     _dd_net_ops=$(mktemp /tmp/dd_def_net.XXXXXX 2>/dev/null || true)
     if [ -n "$_dd_net_ops" ] && [ -f "$_dd_net_ops" ]; then
         {

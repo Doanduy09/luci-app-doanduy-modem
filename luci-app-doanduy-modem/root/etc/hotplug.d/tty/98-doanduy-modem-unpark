@@ -1,0 +1,27 @@
+#!/bin/sh
+# Wake parked duydoan5g dialer automatically when a cellular ttyUSB/wwan AT port attaches with a valid SIM
+[ "$ACTION" = "add" ] || exit 0
+case "$DEVNAME" in
+	ttyUSB*|wwan*at*|mhi_DUN*|ttyFMI*|cdc-wdm*) ;;
+	*) exit 0 ;;
+esac
+[ -s /etc/config/doanduy_5g_stash ] || exit 0
+[ -r /usr/lib/doanduy_dialer_stash.sh ] || exit 0
+[ -r /usr/lib/doanduy_modem_common.sh ] && . /usr/lib/doanduy_modem_common.sh 2>/dev/null || true
+if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+	dd_port_allowed_for_usb "/dev/${DEVNAME}" >/dev/null 2>&1 || exit 0
+fi
+(
+	{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+	mkdir -p /var/lock 2>/dev/null || true
+	{ command exec 6>"/var/lock/dd_unpark_hotplug.lock"; } 2>/dev/null || exit 0
+	command -v flock >/dev/null 2>&1 && { flock -n 6 || exit 0; }
+	. /usr/lib/doanduy_dialer_stash.sh
+	sleep 2
+	for _if in $(dd_dialer_list_stashed); do
+		if dd_dialer_probe_sim_present "/dev/${DEVNAME}" "$_if"; then
+			dd_dialer_unpark_iface "$_if"
+		fi
+	done
+) </dev/null >/dev/null 2>&1 &
+exit 0

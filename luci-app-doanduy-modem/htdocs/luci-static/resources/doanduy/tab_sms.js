@@ -518,7 +518,7 @@ return baseclass.extend({
             }
 
             function triggerPeriodicSync(nowMono) {
-                if (syncInFlight || (document && document.hidden)) return;
+                if (syncInFlight || (document && document.hidden) || (countdownSpan && countdownSpan.offsetParent === null)) return;
                 syncInFlight = true;
                 lastSyncMono = nowMono;
                 callSimGetState().then(function(st) {

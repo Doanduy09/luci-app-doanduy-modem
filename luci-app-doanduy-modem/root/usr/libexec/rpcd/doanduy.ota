@@ -39,12 +39,14 @@ case "$1" in
 			upgradeApp)
 				read -r input || true
 				f=$(printf '%s' "${input:-}" | jsonfilter -e '@.force' 2>/dev/null || echo false)
-				exec "$OTA_BIN" upgrade_app --bg $([ "$f" = "true" ] && echo --force)
+				out=$("$OTA_BIN" upgrade_app --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
+				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
 				;;
 			upgradeRom)
 				read -r input || true
 				f=$(printf '%s' "${input:-}" | jsonfilter -e '@.force' 2>/dev/null || echo false)
-				exec "$OTA_BIN" upgrade_rom --bg $([ "$f" = "true" ] && echo --force)
+				out=$("$OTA_BIN" upgrade_rom --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
+				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
 				;;
 			meshCheck)
 				exec "$OTA_BIN" mesh_check
@@ -53,7 +55,8 @@ case "$1" in
 				read -r input
 				kind=$(printf '%s' "$input" | jsonfilter -e '@.kind' 2>/dev/null || echo "rom")
 				case "$kind" in app|rom) ;; *) kind="rom" ;; esac
-				exec "$OTA_BIN" mesh_upgrade "$kind" --bg
+				out=$("$OTA_BIN" mesh_upgrade "$kind" --bg 2>/dev/null) || true
+				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
 				;;
 			*)
 				echo '{"error":"unknown_method"}'
