@@ -3,6 +3,9 @@
 # DOANDUY 5G Supervised Netifd Dialer (MBIM/QMI/DHCP)
 . /lib/functions.sh
 . /lib/netifd/netifd-proto.sh
+for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../lib/doanduy_modem_common.sh"; do
+    [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
+done
 
 interface="$1"
 apn="${2:-v-internet}"
@@ -787,13 +790,34 @@ find_working_at_port() {
         fi
     fi
 
-    local custom_port="" if_slot="" cp_slot="" cp_base="" cp_cls="" cp_sys="" cp_vid="" cp_pid="" cp_ifn="" _new_cands="" _c=""
+    local custom_port="" if_slot="" cp_slot="" cp_base="" cp_cls="" cp_sys="" cp_vid="" cp_pid="" cp_ifn="" _new_cands="" _c="" _cp_owner="" _live_uid="" _live_ck="" _pin_row="" _pin_ifn="" _pin_port=""
+    if [ -n "$usb_root" ] && [ -d "$usb_root" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        _live_uid=$(dd_resolve_card_uid_sysfs "$usb_root" 2>/dev/null || true)
+        _live_ck=$(dd_sanitize_card_key "$_live_uid")
+    elif [ -n "$pci_root" ] && [ -d "$pci_root" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        _live_uid=$(dd_resolve_card_uid_sysfs "$pci_root" 2>/dev/null || true)
+        _live_ck=$(dd_sanitize_card_key "$_live_uid")
+    fi
+    if [ -n "$_live_ck" ] && command -v dd_card_pin_read >/dev/null 2>&1; then
+        _pin_row=$(dd_card_pin_read "$_live_ck" 2>/dev/null || true)
+        if [ -n "$_pin_row" ]; then
+            _pin_ifn="${_pin_row%%|*}"; _pin_port="${_pin_row#*|}"; _pin_port="${_pin_port%%|*}"
+            if [ -n "$_pin_port" ] && [ -c "$_pin_port" ]; then
+                _new_cands="$_pin_port"
+                for _c in $CAND_PORTS; do
+                    [ "$_c" = "$_pin_port" ] || _new_cands="${_new_cands} $_c"
+                done
+                CAND_PORTS="$_new_cands"
+            fi
+        fi
+    fi
     if [ -r /etc/custom_at_port ]; then
         custom_port=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
+        [ -r /etc/config/.custom_at_port_owner ] && _cp_owner=$(tr -d ' \r\n\t' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
         case "$custom_port" in
             *..*) ;;
             /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*|/dev/ttyFMI[0-9]*|/dev/wwan*at*|/dev/mhi_DUN*)
-                if [ -c "$custom_port" ]; then
+                if [ -c "$custom_port" ] && { [ -z "$_cp_owner" ] || [ -z "$_live_ck" ] || [ "$_cp_owner" = "$_live_ck" ]; }; then
                     if_slot=$(netdev_slot "$IFNAME" 2>/dev/null || true)
                     cp_base="${custom_port##*/}"
                     for cp_cls in tty usbmisc wwan mhi_uci; do
@@ -804,15 +828,9 @@ find_working_at_port() {
                         fi
                     done
                     if [ -n "$if_slot" ] && [ -n "$cp_slot" ] && [ "$cp_slot" = "$if_slot" ]; then
-                        local _cp_ok=1 _cp_par=""
-                        [ -n "$cp_sys" ] && _cp_par=$(readlink -f "${cp_sys}/.." 2>/dev/null || true)
-                        if [ -n "$_cp_par" ] && [ -r "${_cp_par}/idVendor" ] && [ -r "${_cp_par}/idProduct" ]; then
-                            cp_vid=$(tr 'A-F' 'a-f' < "${_cp_par}/idVendor" 2>/dev/null || true)
-                            cp_pid=$(tr 'A-F' 'a-f' < "${_cp_par}/idProduct" 2>/dev/null || true)
-                            if [ "${cp_vid}:${cp_pid}" = "0e8d:7127" ]; then
-                                cp_ifn=$(cat "${cp_sys}/bInterfaceNumber" 2>/dev/null || cat "${cp_sys}/../bInterfaceNumber" 2>/dev/null || true)
-                                case "$cp_ifn" in 06|03) ;; *) _cp_ok=0 ;; esac
-                            fi
+                        local _cp_ok=1
+                        if [ -n "$cp_sys" ] && command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+                            dd_port_allowed_for_usb "$cp_sys" || _cp_ok=0
                         fi
                         if [ "$_cp_ok" -eq 1 ]; then
                             _new_cands="$custom_port"
@@ -833,11 +851,13 @@ find_working_at_port() {
         printf '%s' "$out" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR' && continue
         if printf '%s' "$out" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Sierra|Quectel|Fibocom|FIBOCOM|FM350|Huawei|HUAWEI|Simcom|SIMCOM|Meig|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat'; then
             AT_PORT="$p"; ATI_INFO="$out"
+            dialer_write_synced "/tmp/duydoan5g_at_port_${interface}" "${AT_PORT}
+" 2>/dev/null || true
             [ -n "$custom_port" ] || dialer_write_synced /tmp/master_sms_port "${AT_PORT}
 " 2>/dev/null || true
             return 0
         fi
-        if [ -z "$ok_port" ] && printf '%s' "$out" | grep -qE '(^|[[:space:]])OK([[:space:]]|$)'; then
+        if [ -z "$ok_port" ] && printf '%s' "$out" | tr -d '\r' | grep -qE '^OK$'; then
             ok_port="$p"; ok_out="$out"
         fi
     done
@@ -979,7 +999,16 @@ sync_sim_status() {
             iccid=$(printf '%s' "$crsm_hex" | awk '{ s=""; for(i=1;i<=length($0);i+=2){ s=s substr($0,i+1,1) substr($0,i,1) } gsub(/[Ff]+$/,"",s); print s }' | grep -oE '^[0-9]{18,22}$' || true)
         fi
     fi
-    [ -n "$iccid" ] || return 0
+    if [ -z "$iccid" ]; then
+        local _cp_chk=""
+        _cp_chk=$(safe_at_once "$AT_PORT" "AT+CPIN?" 2>/dev/null || true)
+        if printf '%s' "$_cp_chk" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*(10|13)'; then
+            MODEM_ICCID=""
+            rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null || true
+            echo "NO_SIM" > /tmp/master_sim_status 2>/dev/null || true
+        fi
+        return 0
+    fi
     MODEM_ICCID="$iccid"
     echo "$iccid" > /tmp/sms_current_iccid 2>/dev/null || true
     echo "$iccid" > /tmp/current_sim_iccid 2>/dev/null || true
@@ -1049,6 +1078,15 @@ write_modem_meta() {
     if [ "$MODE" != "phone_dhcp" ] && [ -c "$AT_PORT" ]; then
         m_imei=$(safe_at_once "$AT_PORT" "AT+CGSN" | grep -oE '[0-9]{15}' | head -n 1)
     fi
+    local m_card_id="" m_card_key="" _id_src=""
+    _id_src="${usb_root:-$(find_pci_root_for_netdev 2>/dev/null || true)}"
+    if [ -n "$_id_src" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        m_card_id=$(dd_resolve_card_uid_sysfs "$_id_src" 2>/dev/null || true)
+        [ -n "$m_card_id" ] && m_card_key=$(dd_sanitize_card_key "$m_card_id")
+    fi
+    [ -n "$m_card_key" ] || m_card_key=$(printf '%s' "${slot:-}" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-')
+    MODEM_CARD_ID="$m_card_id"
+    MODEM_CARD_KEY="$m_card_key"
     san_meta() { printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044'; }
     local meta_tmp="" meta_tmp2=""
     if command -v mktemp >/dev/null 2>&1; then
@@ -1076,6 +1114,8 @@ META_REV='$(san_meta "$m_rev")'
 META_IMEI='$(san_meta "$m_imei")'
 META_ICCID='$(san_meta "$MODEM_ICCID")'
 META_SLOT='$(san_meta "${slot:-}")'
+META_CARD_ID='$(san_meta "$m_card_id")'
+META_CARD_KEY='$(san_meta "$m_card_key")'
 META_PDP_IDX='$(san_meta "${MODEM_PDP_IDX:-1}")'
 EOF
     chmod 644 "$meta_tmp" 2>/dev/null || true
@@ -1133,10 +1173,21 @@ resolve_sierra_selrat_idx() {
 
 ensure_5g_priority_rat() {
     [ -c "$AT_PORT" ] || return 0
-    local card_key="" _slot_raw="${MODEM_SLOT:-${slot:-}}"
+    local card_key="" slot_key="" _slot_raw="${MODEM_SLOT:-${slot:-}}" _cid_raw=""
     [ -z "$_slot_raw" ] && [ -n "${IFNAME:-}" ] && _slot_raw=$(netdev_slot "$IFNAME" 2>/dev/null || true)
     if [ -n "$_slot_raw" ]; then
-        card_key=$(printf '%s' "$_slot_raw" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-')
+        slot_key=$(printf '%s' "$_slot_raw" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-')
+    fi
+    _cid_raw="${MODEM_CARD_ID:-}"
+    if [ -z "$_cid_raw" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        _cid_raw=$(dd_resolve_card_uid_sysfs "${usb_root:-/sys/class/net/${IFNAME}/device}" 2>/dev/null || true)
+    fi
+    if [ -n "${MODEM_CARD_KEY:-}" ]; then
+        card_key="$MODEM_CARD_KEY"
+    elif [ -n "$_cid_raw" ] && command -v dd_sanitize_card_key >/dev/null 2>&1; then
+        card_key=$(dd_sanitize_card_key "$_cid_raw")
+    else
+        card_key="$slot_key"
     fi
     # Serialize policy re-read + query + setter + readback under ONE canonical AT lock FD 9 (prevents policy/snapshot races!)
     (
@@ -1144,12 +1195,14 @@ ensure_5g_priority_rat() {
         acquire_fd_lock 9 10 || exit 0
         export _MODEM_AT_LOCKED=1
         local bmode="" _leg_owner=""
-        # Add P2 #9: Resolve band policy strictly from per-slot scoped record; use unscoped legacy global ONLY when hardware owner identity is explicitly established!
+        # Resolve band policy strictly by card_key first (follows WWAN card across slots!), then slot_key legacy fallback!
         if [ -n "$card_key" ] && { [ -f "/etc/config/band_lock_mode_${card_key}" ] || [ -f "/tmp/band_lock_mode_${card_key}" ]; }; then
             bmode=$(cat "/etc/config/band_lock_mode_${card_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${card_key}" 2>/dev/null || echo "")
+        elif [ -n "$slot_key" ] && { [ -f "/etc/config/band_lock_mode_${slot_key}" ] || [ -f "/tmp/band_lock_mode_${slot_key}" ]; }; then
+            bmode=$(cat "/etc/config/band_lock_mode_${slot_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${slot_key}" 2>/dev/null || echo "")
         elif [ -f /etc/config/band_lock_mode ] && [ -r /etc/config/.band_lock_owner ]; then
             _leg_owner=$(tr -d '\r\n' < /etc/config/.band_lock_owner 2>/dev/null || true)
-            if [ -n "$_leg_owner" ] && [ -n "$card_key" ] && { [ "$_leg_owner" = "$card_key" ] || [ "$_leg_owner" = "$_slot_raw" ]; }; then
+            if [ -n "$_leg_owner" ] && { { [ -n "$card_key" ] && [ "$_leg_owner" = "$card_key" ]; } || { [ -n "$slot_key" ] && [ "$_leg_owner" = "$slot_key" ]; } || { [ -n "$_slot_raw" ] && [ "$_leg_owner" = "$_slot_raw" ]; }; }; then
                 bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || echo "")
             fi
         fi
@@ -1267,8 +1320,22 @@ async_populate_modem_meta() {
 # P1-14: Slot-scoped Quectel cell-lock golden file resolver.
 # NEVER migrate/replay untagged legacy records solely based on profile/slot count; REQUIRE saved hardware owner evidence (slot/IMEI/ICCID/card_id)!
 resolve_slot_cell_lock_golden() {
-    local probe_at="${1:-0}" cl_slot="${MODEM_SLOT:-${slot:-}}" cl_key="" scoped="" legacy="/etc/config/cell_lock_golden.json"
+    local probe_at="${1:-0}" cl_slot="${MODEM_SLOT:-${slot:-}}" cl_key="" card_key="" scoped="" c_scoped="" legacy="/etc/config/cell_lock_golden.json"
     [ -z "$cl_slot" ] && [ -n "${IFNAME:-}" ] && cl_slot=$(netdev_slot "$IFNAME" 2>/dev/null || true)
+    if [ -n "${MODEM_CARD_KEY:-}" ]; then
+        card_key="$MODEM_CARD_KEY"
+    elif command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        local _ck_uid=""
+        _ck_uid=$(dd_resolve_card_uid_sysfs "/sys/class/net/${IFNAME:-none}/device" 2>/dev/null || true)
+        [ -n "$_ck_uid" ] && card_key=$(dd_sanitize_card_key "$_ck_uid")
+    fi
+    if [ -n "$card_key" ]; then
+        c_scoped="/etc/config/cell_lock_golden_${card_key}.json"
+        if [ -f "$c_scoped" ]; then
+            printf '%s\n' "$c_scoped"
+            return 0
+        fi
+    fi
     [ -n "$cl_slot" ] || return 1
     cl_key=$(printf '%s' "$cl_slot" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-')
     [ -n "$cl_key" ] || return 1
@@ -1344,7 +1411,11 @@ pre_dial_prepare() {
     fi
     local cl_golden=""
     cl_golden=$(resolve_slot_cell_lock_golden 2>/dev/null || true)
-    # Start the binary control channel without waiting for the AT metadata probe.
+    # Populate non-blocking sysfs AT_PORT before writing initial metadata so Watchdog/UI never see META_AT_PORT=''!
+    if [ -z "$AT_PORT" ] && [ -x /usr/bin/doanduy-modem-port ]; then
+        AT_PORT=$(/usr/bin/doanduy-modem-port at "$interface" --allow-standby 2>/dev/null || true)
+    fi
+    # Start the binary control channel without waiting for full AT metadata probe.
     if [ -z "$pincode" ] && [ "$force_apn" = "0" ] && [ -z "$cl_golden" ]; then
         case "$MODE" in
             cm_usb|cm_qmi|cm_mbim|mtk_pcie)

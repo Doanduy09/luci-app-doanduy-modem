@@ -15,6 +15,9 @@ export TZ='ICT-7'
 for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
     [ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
 done
+for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh; do
+    [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
+done
 
 wd_write_tmp_safe() {
     local dst="$1" val="$2" dir="" tmp="" i=0
@@ -149,7 +152,28 @@ clean_stale_lock() {
 
 get_at_port() {
     local p="" cand="" META_AT_PORT="" etc_p="" resp="" tier="" _mp_rc=2 _etc_ok=0 _etc_rp="" _etc_up="" _etc_vid="" _etc_pid="" _etc_ifn=""
-    # P2-07: /etc/custom_at_port is the single canonical source of truth; ALWAYS validate BEFORE rebuilding /tmp mirrors!
+    local _act_if="" _uci_dev="" _cur_cid="" _cp_owner="" _pin_p=""
+    _act_if=$(cat /tmp/wd_interface 2>/dev/null || true)
+    [ -z "$_act_if" ] && _act_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+    if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && [ -n "$_act_if" ]; then
+        _uci_dev=$(uci -q get "network.${_act_if}.device" 2>/dev/null || true)
+        _cur_cid=$(dd_resolve_card_uid_sysfs "$_uci_dev" 2>/dev/null || true)
+    fi
+    if [ -n "$_cur_cid" ] && command -v dd_card_pin_port >/dev/null 2>&1; then
+        _pin_p=$(dd_card_pin_port "$_cur_cid" "/etc/config/doanduy_at_pins.dat" 2>/dev/null || true)
+        if [ -n "$_pin_p" ] && [ -c "$_pin_p" ]; then
+            if ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || dd_port_allowed_for_usb "$_pin_p"; then
+                resp=$(wd_at_cmd "$_pin_p" "ATI" 2)
+                if command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$resp" "ok"; then
+                    wd_write_tmp_safe /tmp/master_sms_port "$_pin_p" 2>/dev/null || true
+                    echo "$_pin_p"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+
+    # Validate /etc/custom_at_port against current card owner + allowed USB interface; stale/foreign pins fall through instead of failing!
     etc_p=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
     if [ -n "$etc_p" ]; then
         case "$etc_p" in
@@ -157,25 +181,20 @@ get_at_port() {
             /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*|/dev/ttyFMI[0-9]*|/dev/wwan*at*|/dev/mhi_DUN*)
                 if [ -c "$etc_p" ]; then
                     _etc_ok=1
-                    _etc_rp=$(readlink -f "/sys/class/tty/${etc_p##*/}/device" 2>/dev/null || true)
-                    if [ -n "$_etc_rp" ]; then
-                        _etc_up="$_etc_rp"
-                        while [ -n "$_etc_up" ] && [ "$_etc_up" != "/" ] && [ "$_etc_up" != "/sys" ]; do
-                            if [ -r "${_etc_up}/idVendor" ] && [ -r "${_etc_up}/idProduct" ]; then
-                                _etc_vid=$(tr 'A-F' 'a-f' < "${_etc_up}/idVendor" 2>/dev/null || true)
-                                _etc_pid=$(tr 'A-F' 'a-f' < "${_etc_up}/idProduct" 2>/dev/null || true)
-                                break
-                            fi
-                            _etc_up="${_etc_up%/*}"
-                        done
+                    [ -r /etc/config/.custom_at_port_owner ] && _cp_owner=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
+                    if [ -n "$_cp_owner" ] && [ -n "$_cur_cid" ] && [ "$_cp_owner" != "$_cur_cid" ]; then
+                        _etc_ok=0
                     fi
-                    if [ "${_etc_vid}:${_etc_pid}" = "0e8d:7127" ]; then
-                        _etc_ifn=$(cat "${_etc_rp}/bInterfaceNumber" 2>/dev/null || cat "${_etc_rp}/../bInterfaceNumber" 2>/dev/null || true)
-                        case "$_etc_ifn" in 06|03) ;; *) _etc_ok=0 ;; esac
+                    if [ "$_etc_ok" -eq 1 ] && command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+                        [ ! -e "/sys/class/tty/${etc_p##*/}/device" ] || dd_port_allowed_for_usb "$etc_p" || _etc_ok=0
                     fi
                     if [ "$_etc_ok" -eq 1 ] && [ -x /usr/bin/doanduy-modem-port ]; then
                         _mp_rc=0
-                        p=$(/usr/bin/doanduy-modem-port at 2>/dev/null) || _mp_rc=$?
+                        if [ -n "$_act_if" ]; then
+                            p=$(/usr/bin/doanduy-modem-port at "$_act_if" --allow-standby --probe-ati 2>/dev/null) || _mp_rc=$?
+                        else
+                            p=$(/usr/bin/doanduy-modem-port at --allow-standby --probe-ati 2>/dev/null) || _mp_rc=$?
+                        fi
                         if [ "$_mp_rc" -eq 0 ]; then
                             [ "$p" = "$etc_p" ] || _etc_ok=0
                         elif [ "$_mp_rc" -ne 2 ]; then
@@ -184,8 +203,7 @@ get_at_port() {
                     fi
                     if [ "$_etc_ok" -eq 1 ]; then
                         resp=$(wd_at_cmd "$etc_p" "ATI" 2)
-                        if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat|OK' \
-                           && ! printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR'; then
+                        if if command -v dd_at_resp_valid >/dev/null 2>&1; then dd_at_resp_valid "$resp" "ok"; else wd_at_resp_ok "$resp"; fi; then
                             wd_write_tmp_safe /tmp/custom_at_port "$etc_p" 2>/dev/null || true
                             wd_write_tmp_safe /tmp/master_sms_port "$etc_p" 2>/dev/null || true
                             echo "$etc_p"
@@ -195,45 +213,67 @@ get_at_port() {
                 fi
                 ;;
         esac
-        return 1
+    fi
+    if [ -x /usr/bin/doanduy-modem-port ]; then
+        _mp_rc=0
+        if [ -n "$_act_if" ]; then
+            p=$(/usr/bin/doanduy-modem-port at "$_act_if" --allow-standby --probe-ati 2>/dev/null) || _mp_rc=$?
+        else
+            p=$(/usr/bin/doanduy-modem-port at --allow-standby --probe-ati 2>/dev/null) || _mp_rc=$?
+        fi
+        if [ "$_mp_rc" -eq 0 ] && [ -n "$p" ] && [ -c "$p" ]; then
+            wd_write_tmp_safe /tmp/master_sms_port "$p" 2>/dev/null || true
+            echo "$p"
+            return 0
+        fi
     fi
     META_AT_PORT=$(wd_read_meta_kv /tmp/duydoan5g_modem_meta META_AT_PORT)
     for cand in "$META_AT_PORT" "$(tr -d '\r\n' < /tmp/master_sms_port 2>/dev/null || true)" "$(tr -d '\r\n' < /tmp/custom_at_port 2>/dev/null || true)"; do
         [ -n "$cand" ] && [ -c "$cand" ] || continue
+        if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+            [ ! -e "/sys/class/tty/${cand##*/}/device" ] || dd_port_allowed_for_usb "$cand" || continue
+        fi
         if [ -x /usr/bin/doanduy-modem-port ] && ! /usr/bin/doanduy-modem-port validate-at "$cand" 2>/dev/null; then
-            _mp_rc=0; /usr/bin/doanduy-modem-port at >/dev/null 2>&1 || _mp_rc=$?
+            _mp_rc=0; /usr/bin/doanduy-modem-port at "${_act_if:-}" --allow-standby >/dev/null 2>&1 || _mp_rc=$?
             [ "$_mp_rc" -ne 2 ] && continue
         fi
         resp=$(wd_at_cmd "$cand" "ATI" 2)
-        if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat' \
-           && ! printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR'; then
+        if if command -v dd_at_resp_valid >/dev/null 2>&1; then dd_at_resp_valid "$resp" "strong"; else printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat' && wd_at_resp_ok "$resp"; fi; then
             echo "$cand"
             return 0
         fi
     done
     for tier in strong ok; do
         for cand in /dev/wwan0at0 /dev/wwan1at0 /dev/mhi_DUN /dev/mhi_DUN0 /dev/ttyFMI0 /dev/ttyFMI1 /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* \
-                    /dev/ttyUSB3 /dev/ttyUSB2 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
+                    /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
             [ -c "$cand" ] || continue
             case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
+            if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+                [ ! -e "/sys/class/tty/${cand##*/}/device" ] || dd_port_allowed_for_usb "$cand" || continue
+            fi
             resp=$(wd_at_cmd "$cand" "ATI" 2)
+            if command -v dd_at_resp_valid >/dev/null 2>&1; then
+                if dd_at_resp_valid "$resp" "$tier"; then
+                    wd_write_tmp_safe /tmp/master_sms_port "$cand" 2>/dev/null || true
+                    echo "$cand"
+                    return 0
+                fi
+                continue
+            fi
             printf '%s' "$resp" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR' && continue
             if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Air724|OpenLuat'; then
                 wd_write_tmp_safe /tmp/master_sms_port "$cand" 2>/dev/null || true
                 echo "$cand"
                 return 0
             fi
-            if [ "$tier" = "ok" ] && printf '%s' "$resp" | grep -q 'OK'; then
+            if [ "$tier" = "ok" ] && wd_at_resp_ok "$resp"; then
                 wd_write_tmp_safe /tmp/master_sms_port "$cand" 2>/dev/null || true
                 echo "$cand"
                 return 0
             fi
         done
     done
-    for cand in /dev/wwan0at0 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB3 /dev/ttyUSB2 /dev/ttyUSB1 /dev/ttyUSB0; do
-        [ -c "$cand" ] && { echo "$cand"; return 0; }
-    done
-    echo "/dev/ttyUSB3"
+    return 1
 }
 
 read_iface_meta_field() {
@@ -941,6 +981,9 @@ wwan_bound_port() {
     local iface="$1" node="$2" meta port source st_hex="" mj="" mn=""
     meta="/tmp/duydoan5g_modem_meta_$iface"
     port=$(sed -n "s/^META_AT_PORT='\(\/dev\/[A-Za-z0-9_.-]*\)'$/\1/p" "$meta" 2>/dev/null)
+    if [ ! -c "$port" ] && [ -x /usr/bin/doanduy-modem-port ]; then
+        port=$(/usr/bin/doanduy-modem-port at "$iface" 2>/dev/null || true)
+    fi
     [ -c "$port" ] || return 1
     st_hex=$(stat -Lc '%t %T' "$port" 2>/dev/null || true)
     case "$st_hex" in
@@ -2398,13 +2441,30 @@ heal_tier3_cfun_cell_failover() {
             fi
         fi
 
-        # Tự động giải phóng cell lock theo ĐÚNG card vật lý (CHỈ xóa marker NGAY TRONG KHÓA AT sau khi xác nhận AT+QNWLOCK=? hợp lệ và mọi lock hỗ trợ readback == 0!)
+        # Tự động giải phóng cell lock theo ĐÚNG card vật lý (ưu tiên card_key, giữ tương thích slot_key)
+        local _t3_hw_cid="" _t3_hw_key=""
+        [ -n "$card_id_pre" ] && _t3_hw_cid="$card_id_pre"
+        if [ -z "$_t3_hw_cid" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+            _t3_hw_cid=$(dd_resolve_card_uid_sysfs "$port" 2>/dev/null || dd_resolve_card_uid_sysfs "$dev_pre" 2>/dev/null || true)
+        fi
+        if [ -n "$_t3_hw_cid" ] && command -v dd_sanitize_card_key >/dev/null 2>&1; then
+            _t3_hw_key=$(dd_sanitize_card_key "$_t3_hw_cid" 2>/dev/null || true)
+        fi
         local cl_a="/tmp/cell_lock_active_${slot_key}" cl_m="/etc/config/cell_lock_mode_${slot_key}" cl_m_tmp="/tmp/cell_lock_mode_${slot_key}" cl_g="/etc/config/cell_lock_golden_${slot_key}.json"
+        local cl_ca="" cl_cm="" cl_cm_tmp="" cl_cg=""
+        if [ -n "$_t3_hw_key" ]; then
+            cl_ca="/tmp/cell_lock_active_${_t3_hw_key}"
+            cl_cm="/etc/config/cell_lock_mode_${_t3_hw_key}"
+            cl_cm_tmp="/tmp/cell_lock_mode_${_t3_hw_key}"
+            cl_cg="/etc/config/cell_lock_golden_${_t3_hw_key}.json"
+        fi
         local single_iface=0 _if_cnt=0 _x=""
         for _x in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do _if_cnt=$((_if_cnt + 1)); done
         [ "$_if_cnt" -le 1 ] && single_iface=1
         local need_cl_release=0
-        if [ -f "$cl_a" ] || [ -f "$cl_m" ] || [ -f "$cl_m_tmp" ] || [ -f "$cl_g" ]; then
+        if [ -n "$cl_ca" ] && { [ -f "$cl_ca" ] || [ -f "$cl_cm" ] || [ -f "$cl_cm_tmp" ] || [ -f "$cl_cg" ]; }; then
+            need_cl_release=1
+        elif [ -f "$cl_a" ] || [ -f "$cl_m" ] || [ -f "$cl_m_tmp" ] || [ -f "$cl_g" ]; then
             need_cl_release=1
         elif [ "$single_iface" -eq 1 ] && { [ -f /tmp/cell_lock_active ] || [ -f /etc/config/cell_lock_mode ] || [ -f /tmp/cell_lock_mode ] || [ -f /etc/config/cell_lock_golden.json ]; }; then
             need_cl_release=1
@@ -2451,6 +2511,7 @@ heal_tier3_cfun_cell_failover() {
                         fi
                     fi
                     if [ "$_cl_rel_ok" -eq 1 ]; then
+                        [ -n "$cl_ca" ] && rm -f "$cl_ca" "$cl_cm" "$cl_cm_tmp" "$cl_cg" 2>/dev/null || true
                         rm -f "$cl_a" "$cl_m" "$cl_m_tmp" "$cl_g" 2>/dev/null || true
                         [ "$single_iface" -eq 1 ] && rm -f /tmp/cell_lock_active /etc/config/cell_lock_mode /tmp/cell_lock_mode /etc/config/cell_lock_golden.json 2>/dev/null || true
                     fi
@@ -3154,11 +3215,17 @@ monitor_5g_recovery() {
         return 0
     fi
 
-    local card_key="" _m_dev="" _m_slot=""
+    local card_key="" hw_card_key="" _m_dev="" _m_slot="" _m_cid=""
     if [ "${WD_MULTI_STATE:-0}" = "1" ] && command -v wd_resolve_iface_slot >/dev/null 2>&1; then
         _m_dev=$(get_smart_device "$iface" 2>/dev/null || true)
         _m_slot=$(wd_resolve_iface_slot "$iface" "$_m_dev" "" 2>/dev/null || true)
         card_key=$(wd_slot_key "$iface" "$_m_slot")
+    fi
+    if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        [ -z "$_m_dev" ] && _m_dev=$(get_smart_device "$iface" 2>/dev/null || true)
+        _m_cid=$(dd_resolve_card_uid_sysfs "$_m_dev" 2>/dev/null || true)
+        [ -z "$_m_cid" ] && _m_cid=$(uci -q get "network.${iface}.device" 2>/dev/null | while read -r _d; do dd_resolve_card_uid_sysfs "$_d" 2>/dev/null || true; done)
+        [ -n "$_m_cid" ] && hw_card_key=$(dd_sanitize_card_key "$_m_cid" 2>/dev/null || true)
     fi
 
     meta_file="${WATCHDOG_META_FILE:-/tmp/duydoan5g_modem_meta_${iface}}"
@@ -3175,13 +3242,15 @@ monitor_5g_recovery() {
         band_cfg="${WATCHDOG_BAND_CFG}"
         band_tmp="${WATCHDOG_BAND_TMP:-/tmp/band_lock_mode}"
         bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
+    elif [ -n "$hw_card_key" ] && { [ -f "/etc/config/band_lock_mode_${hw_card_key}" ] || [ -f "/tmp/band_lock_mode_${hw_card_key}" ]; }; then
+        bmode=$(cat "/etc/config/band_lock_mode_${hw_card_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${hw_card_key}" 2>/dev/null || echo "")
     elif [ -n "$card_key" ]; then
         if [ -f "/etc/config/band_lock_mode_${card_key}" ] || [ -f "/tmp/band_lock_mode_${card_key}" ]; then
             bmode=$(cat "/etc/config/band_lock_mode_${card_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${card_key}" 2>/dev/null || echo "")
         elif [ -f /etc/config/band_lock_mode ] && [ -r /etc/config/.band_lock_owner ]; then
             local _leg_owner=""
             _leg_owner=$(tr -d '\r\n' < /etc/config/.band_lock_owner 2>/dev/null || true)
-            if [ -n "$_leg_owner" ] && { [ "$_leg_owner" = "$card_key" ] || [ "$_leg_owner" = "${slot:-}" ]; }; then
+            if [ -n "$_leg_owner" ] && { [ "$_leg_owner" = "$hw_card_key" ] || [ "$_leg_owner" = "$_m_cid" ] || [ "$_leg_owner" = "$card_key" ] || [ "$_leg_owner" = "${slot:-}" ]; }; then
                 bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || echo "")
             fi
         fi
@@ -3213,12 +3282,14 @@ monitor_5g_recovery() {
     fi
     [ -c "$port" ] || return 0
 
-    if [ -n "${WATCHDOG_SEEN_5G_TMP:-}" ] || [ -z "$card_key" ]; then
+    local _seen_k=""
+    _seen_k="${hw_card_key:-$card_key}"
+    if [ -n "${WATCHDOG_SEEN_5G_TMP:-}" ] || [ -z "$_seen_k" ]; then
         seen_tmp="${WATCHDOG_SEEN_5G_TMP:-/tmp/duydoan5g_seen_5g}"
         seen_cfg="${WATCHDOG_SEEN_5G_CFG:-/etc/config/duydoan5g_seen_5g}"
     else
-        seen_tmp="/tmp/duydoan5g_seen_5g_${card_key}"
-        seen_cfg="/etc/config/duydoan5g_seen_5g_${card_key}"
+        seen_tmp="/tmp/duydoan5g_seen_5g_${_seen_k}"
+        seen_cfg="/etc/config/duydoan5g_seen_5g_${_seen_k}"
     fi
     rat=$(probe_modem_rat_state "$port" "$vendor")
 

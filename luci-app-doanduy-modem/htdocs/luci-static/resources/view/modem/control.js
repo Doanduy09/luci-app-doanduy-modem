@@ -68,11 +68,13 @@ return view.extend({
         var rfStatus       = data[5] || {};
         var otaStatus      = data[6] || {};
 
-        var activePort = (portsData && portsData.current_port && portsData.current_port.indexOf('/dev/') !== -1)
-            ? portsData.current_port
-            : ((smsRes && smsRes.port && smsRes.port.indexOf('/dev/') !== -1)
-                ? smsRes.port
-                : 'Chưa tìm thấy cổng AT');
+        var activePort = (rfStatus && rfStatus.at_probe_ok === true && rfStatus.at_port && rfStatus.at_port.indexOf('/dev/') !== -1)
+            ? rfStatus.at_port
+            : ((portsData && portsData.current_port && portsData.current_port.indexOf('/dev/') !== -1)
+                ? portsData.current_port
+                : ((smsRes && smsRes.port && smsRes.port.indexOf('/dev/') !== -1)
+                    ? smsRes.port
+                    : 'Chưa tìm thấy cổng AT'));
         var portListeners = [];
 
         if (typeof document !== 'undefined' && document.head && !document.getElementById('dd-luci-compact-css')) {

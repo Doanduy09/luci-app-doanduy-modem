@@ -7,6 +7,7 @@ export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
 [ -r "${DOANDUY_UCI_TX_LIB:-/usr/lib/doanduy_uci_tx.sh}" ] && . "${DOANDUY_UCI_TX_LIB:-/usr/lib/doanduy_uci_tx.sh}"
+[ -r "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}" ] && . "${DOANDUY_MODEM_COMMON_LIB:-/usr/lib/doanduy_modem_common.sh}"
 
 STATE_FILE="${SMS_STATE_FILE:-/etc/config/sms_schedule_state.dat}"
 LEDGER_FILE="${SMS_LEDGER_FILE:-/etc/config/doanduy_sms_tx_ledger}"
@@ -1487,27 +1488,54 @@ find_at_port_in_slot() {
         fi
     fi
     [ -n "$want_slot" ] || return 1
-    # Check /etc/custom_at_port FIRST (P2-07), then probe_renew_port / /tmp mirror if in the saved slot
+    # Check card-scoped /etc/config/doanduy_at_pins.dat FIRST if live card in saved slot resolves
+    if [ -n "$want_card" ] && command -v dd_card_pin_port >/dev/null 2>&1; then
+        local _pin_c=""
+        _pin_c=$(dd_card_pin_port "$want_card" "/etc/config/doanduy_at_pins.dat" 2>/dev/null || true)
+        if [ -n "$_pin_c" ] && [ -c "$_pin_c" ]; then
+            cs=$(resolve_port_sysfs "$_pin_c" 2>/dev/null || true)
+            csl=$(physical_slot_of "$cs" 2>/dev/null || true)
+            ccid=$(physical_card_id_of "$cs" 2>/dev/null || true)
+            if [ -n "$cs" ] && [ "$csl" = "$want_slot" ] && card_ids_compatible "$want_card" "$ccid" && { ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || dd_port_allowed_for_usb "$_pin_c"; }; then
+                if probe_at_tier "$_pin_c" "ok"; then
+                    printf '%s\n' "$_pin_c"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    # Check /etc/custom_at_port (if not owned by another card), then probe_renew_port / /tmp mirror if in the saved slot
+    local _cp_owner=""
+    [ -r /etc/config/.custom_at_port_owner ] && _cp_owner=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
     for auth_p in "$(tr -d '\r\n' < /etc/custom_at_port 2>/dev/null || true)" "$(probe_renew_port 2>/dev/null || true)" "$(tr -d '\r\n' < /tmp/custom_at_port 2>/dev/null || true)"; do
         [ -n "$auth_p" ] && [ -c "$auth_p" ] || continue
+        if [ "$auth_p" = "$(tr -d '\r\n' < /etc/custom_at_port 2>/dev/null || true)" ] && [ -n "$_cp_owner" ] && [ -n "$want_card" ] && ! card_ids_compatible "$_cp_owner" "$want_card"; then
+            continue
+        fi
         cs=$(resolve_port_sysfs "$auth_p" 2>/dev/null || true)
         csl=$(physical_slot_of "$cs" 2>/dev/null || true)
         ccid=$(physical_card_id_of "$cs" 2>/dev/null || true)
         if [ -n "$cs" ] && [ "$csl" = "$want_slot" ] && card_ids_compatible "$want_card" "$ccid"; then
+            if command -v dd_port_allowed_for_usb >/dev/null 2>&1 && [ -e "/sys/class/tty/${auth_p##*/}/device" ]; then
+                dd_port_allowed_for_usb "$auth_p" || continue
+            fi
             if probe_at_tier "$auth_p" "ok"; then
                 printf '%s\n' "$auth_p"
                 return 0
             fi
         fi
     done
-    # Scan returning AT nodes strictly inside the saved physical slot
-    for cand in /dev/wwan*at* /dev/mhi*AT* /dev/mhi*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB* /dev/ttyACM*; do
+    # Scan returning AT nodes strictly inside the saved physical slot (ttyUSB2 before ttyUSB3 for Quectel)
+    for cand in /dev/wwan*at* /dev/mhi*AT* /dev/mhi*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyUSB* /dev/ttyACM*; do
         [ -c "$cand" ] || continue
         [ "$cand" = "$pref_port" ] && continue
         cs=$(resolve_port_sysfs "$cand" 2>/dev/null || true)
         csl=$(physical_slot_of "$cs" 2>/dev/null || true)
         ccid=$(physical_card_id_of "$cs" 2>/dev/null || true)
         if [ -n "$cs" ] && [ "$csl" = "$want_slot" ] && card_ids_compatible "$want_card" "$ccid"; then
+            if command -v dd_port_allowed_for_usb >/dev/null 2>&1 && [ -e "/sys/class/tty/${cand##*/}/device" ]; then
+                dd_port_allowed_for_usb "$cand" || continue
+            fi
             if probe_at_tier "$cand" "ok"; then
                 printf '%s\n' "$cand"
                 return 0
@@ -2771,12 +2799,30 @@ run_phase3_radio_cycle() {
 }
 
 probe_renew_port() {
-    local p="" custom_p="" meta_port="" pin_slot="" c_sys="" c_slot="" c_node="" c_vid="" c_pid="" c_ifn="" mp_rc=2 cand="" cs="" csl="" m_slot=""
+    local p="" custom_p="" meta_port="" pin_slot="" c_sys="" c_slot="" c_node="" c_vid="" c_pid="" c_ifn="" mp_rc=2 cand="" cs="" csl="" m_slot="" _pr_cid="" _pr_pin="" _cp_owner=""
     pin_slot=$(resolve_unique_configured_pin_slot 2>/dev/null || true)
-    # P2-07: /etc/custom_at_port is the single canonical source of truth; ALWAYS check it FIRST and rebuild /tmp mirrors!
-    if [ -r /etc/custom_at_port ]; then
+    if [ -n "$pin_slot" ] && command -v dd_card_pin_port >/dev/null 2>&1; then
+        _pr_cid=$(probe_saved_slot_card_id "$pin_slot" 2>/dev/null || true)
+        if [ -n "$_pr_cid" ]; then
+            _pr_pin=$(dd_card_pin_port "$_pr_cid" "/etc/config/doanduy_at_pins.dat" 2>/dev/null || true)
+            if [ -n "$_pr_pin" ] && [ -c "$_pr_pin" ]; then
+                c_sys=$(resolve_port_sysfs "$_pr_pin" 2>/dev/null || true)
+                c_slot=$(physical_slot_of "$c_sys" 2>/dev/null || true)
+                if [ -n "$c_sys" ] && [ "$c_slot" = "$pin_slot" ] && { ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || [ ! -e "/sys/class/tty/${_pr_pin##*/}/device" ] || dd_port_allowed_for_usb "$_pr_pin"; }; then
+                    printf '%s\n' "$_pr_pin"
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    # P2-07: /etc/custom_at_port is checked if not owned by a different card; stale/broken pins still fail closed unless foreign-card owned!
+    [ -r /etc/config/.custom_at_port_owner ] && _cp_owner=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
+    if [ -n "$_cp_owner" ] && [ -n "$_pr_cid" ] && ! card_ids_compatible "$_cp_owner" "$_pr_cid"; then
+        custom_p=""
+    elif [ -r /etc/custom_at_port ]; then
         custom_p=$(tr -d '\r\n' < /etc/custom_at_port 2>/dev/null || true)
-        if [ -n "$custom_p" ]; then
+    fi
+    if [ -n "$custom_p" ]; then
             case "$custom_p" in
                 *..*) return 1 ;;
                 /dev/ttyUSB[0-9]*|/dev/ttyACM[0-9]*|/dev/ttyFMI[0-9]*|/dev/wwan*at*|/dev/mhi_DUN*) ;;
@@ -2830,7 +2876,6 @@ probe_renew_port() {
             # Non-empty stale /etc/custom_at_port after renumbering MUST NOT silently fall back to old /tmp mirror or metadata!
             return 1
         fi
-    fi
     if [ -x /usr/bin/doanduy-modem-port ]; then
         p=$(/usr/bin/doanduy-modem-port at 2>/dev/null || true)
         if [ -n "$p" ] && [ -c "$p" ]; then
@@ -2865,11 +2910,11 @@ probe_renew_port() {
     # Add P1 #4: Offline pinned profile with no dialer metadata and no /etc/custom_at_port:
     # Probe AT candidates STRICTLY inside the unique configured pin's physical slot!
     if [ -n "$pin_slot" ]; then
-        for cand in /dev/wwan*at* /dev/mhi*AT* /dev/mhi*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB* /dev/ttyACM*; do
+        for cand in /dev/wwan*at* /dev/mhi*AT* /dev/mhi*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyUSB* /dev/ttyACM*; do
             [ -c "$cand" ] || continue
             cs=$(resolve_port_sysfs "$cand" 2>/dev/null || true)
             csl=$(physical_slot_of "$cs" 2>/dev/null || true)
-            if [ -n "$cs" ] && [ "$csl" = "$pin_slot" ] && probe_at_tier "$cand" "ok"; then
+            if [ -n "$cs" ] && [ "$csl" = "$pin_slot" ] && { ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || [ ! -e "/sys/class/tty/${cand##*/}/device" ] || dd_port_allowed_for_usb "$cand"; } && probe_at_tier "$cand" "ok"; then
                 echo "$cand"
                 return 0
             fi

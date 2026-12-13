@@ -578,7 +578,8 @@ local function score_ati_resp(resp)
     }) do
         if resp:find(kw, 1, true) then return 2 end
     end
-    if resp:find("OK", 1, true) then return 1 end
+    local clean = resp:gsub("\r", "")
+    if clean == "OK" or clean:match("^OK\n") or clean:match("\nOK$") or clean:match("\nOK\n") then return 1 end
     return 0
 end
 
@@ -613,7 +614,7 @@ local function find_at_port(preferred)
     local seen = {}
     local candidates = {
         "/dev/wwan0at0", "/dev/wwan1at0", "/dev/mhi_DUN", "/dev/mhi_DUN0", "/dev/ttyFMI0", "/dev/ttyFMI1",
-        "/dev/ttyUSB3", "/dev/ttyUSB2", "/dev/ttyUSB1", "/dev/ttyUSB0", "/dev/ttyACM0", "/dev/ttyACM1"
+        "/dev/ttyUSB2", "/dev/ttyUSB3", "/dev/ttyUSB1", "/dev/ttyUSB0", "/dev/ttyACM0", "/dev/ttyACM1"
     }
     for _, c in ipairs(candidates) do seen[c] = true end
     local dir_iter = nixio.fs.dir("/dev")
@@ -629,16 +630,15 @@ local function find_at_port(preferred)
         table.sort(extra)
         for _, p in ipairs(extra) do candidates[#candidates + 1] = p end
     end
-    local ok_fallback, chr_fallback = nil, nil
+    local ok_fallback = nil
     for _, p in ipairs(candidates) do
         if nixio.fs.stat(p, "type") == "chr" then
-            if not chr_fallback then chr_fallback = p end
             local s = probe_port_ati(p)
             if s >= 2 then return p end
             if s == 1 and not ok_fallback then ok_fallback = p end
         end
     end
-    return ok_fallback or chr_fallback
+    return ok_fallback
 end
 
 -- GSM-7 default alphabet + common extension subset to UTF-8
@@ -3380,7 +3380,7 @@ local function rf_identity_cli(port)
     local cgmm = send_raw_at(fd, "AT+CGMM", 1200) or ""
     local sn_resp = ""
     if is_terminal_ok(ati) or #imei == 15 or is_terminal_ok(cgmm) then
-        for _, scmd in ipairs({"AT+CGSN=0", "AT+EGMR=0,5", "AT!NVSERIAL?"}) do
+        for _, scmd in ipairs({"AT+EGMR=0,5", "AT!NVSERIAL?", "AT+CGSN=0"}) do
             local r = send_raw_at(fd, scmd, 1200) or ""
             if is_terminal_ok(r) then
                 sn_resp = sn_resp .. scmd .. "\n" .. r .. "\n"

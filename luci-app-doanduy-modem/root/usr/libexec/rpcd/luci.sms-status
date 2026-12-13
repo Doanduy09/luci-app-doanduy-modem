@@ -813,9 +813,15 @@ is_fibocom_modem() {
 }
 
 get_modem_meta_str() {
-    local mt=""
+    local mt="" mf="/tmp/duydoan5g_modem_meta" act_if=""
+    act_if=$(cat /tmp/wd_interface 2>/dev/null || true)
+    [ -n "$act_if" ] && [ -r "/tmp/duydoan5g_modem_meta_${act_if}" ] && mf="/tmp/duydoan5g_modem_meta_${act_if}"
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)"
+    if [ -r "$mf" ]; then
+        printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|${mf}|$(awk -F= '$1~/^(META_VENDOR|META_MODEL|META_USB_VID|META_CARD_ID)$/{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); printf "|%s", v}' "$mf" 2>/dev/null)"
+    else
+        printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)"
+    fi
 }
 
 probe_at_tier() {
@@ -855,7 +861,7 @@ probe_at_tier() {
     if printf '%s' "$resp" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Quectel|Fibocom|FIBOCOM|FM350|RM5[02]|EM0|EM1|RG5|Sierra|Huawei|HUAWEI|Simcom|SIMCOM|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat'; then
         return 0
     fi
-    [ "$tier" = "ok" ] && printf '%s' "$resp" | grep -q 'OK' && return 0
+    [ "$tier" = "ok" ] && printf '%s\n' "$resp" | tr -d '\r' | grep -qE '^[[:space:]]*OK[[:space:]]*$' && return 0
     return 1
 }
 
@@ -1042,8 +1048,8 @@ read_quectel_field_value() {
 }
 
 # Atomic verified per-card & global band policy persistence (MUST be invoked while holding FD 9 AT lock!)
-resolve_band_card_key() {
-    local p="$1" ps="" node="" cur="" parent=""
+resolve_band_slot_key() {
+    local p="$1" ps="" cur="" parent=""
     [ -n "$p" ] && [ -c "$p" ] || return 1
     if command -v resolve_char_dev_sysfs >/dev/null 2>&1; then
         ps=$(resolve_char_dev_sysfs "$p" 2>/dev/null || true)
@@ -1064,6 +1070,23 @@ resolve_band_card_key() {
         cur="$parent"
     done
     return 1
+}
+
+resolve_band_card_key() {
+    local p="$1" ps="" uid="" ck=""
+    [ -n "$p" ] && [ -c "$p" ] || return 1
+    if command -v resolve_char_dev_sysfs >/dev/null 2>&1; then
+        ps=$(resolve_char_dev_sysfs "$p" 2>/dev/null || true)
+    fi
+    [ -n "$ps" ] || return 1
+    if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        uid=$(dd_resolve_card_uid_sysfs "$ps" 2>/dev/null || true)
+        if [ -n "$uid" ]; then
+            ck=$(dd_sanitize_card_key "$uid")
+            [ -n "$ck" ] && { printf '%s' "$ck"; return 0; }
+        fi
+    fi
+    resolve_band_slot_key "$p"
 }
 
 write_band_policy_atomic() {
@@ -1096,19 +1119,24 @@ write_band_policy_atomic() {
 # Add P2 #9: Resolve saved band policy strictly from per-slot scoped record (matching duydoan5g_dialer.sh);
 # use unscoped legacy /etc/config/band_lock_mode ONLY when /etc/config/.band_lock_owner establishes its hardware owner!
 read_scoped_band_policy() {
-    local port="$1" default_val="${2:-auto}" card_key="" leg_owner="" leg_norm="" val=""
+    local port="$1" default_val="${2:-auto}" card_key="" slot_key="" leg_owner="" leg_norm="" val=""
     if [ -n "$port" ] && [ -c "$port" ]; then
         card_key=$(resolve_band_card_key "$port" 2>/dev/null || true)
+        slot_key=$(resolve_band_slot_key "$port" 2>/dev/null || true)
     fi
     if [ -n "$card_key" ]; then
         if [ -f "/etc/config/band_lock_mode_${card_key}" ]; then
             val=$(tr -d '\r\n' < "/etc/config/band_lock_mode_${card_key}" 2>/dev/null || true)
         elif [ -f "/tmp/band_lock_mode_${card_key}" ]; then
             val=$(tr -d '\r\n' < "/tmp/band_lock_mode_${card_key}" 2>/dev/null || true)
+        elif [ -n "$slot_key" ] && [ -f "/etc/config/band_lock_mode_${slot_key}" ]; then
+            val=$(tr -d '\r\n' < "/etc/config/band_lock_mode_${slot_key}" 2>/dev/null || true)
+        elif [ -n "$slot_key" ] && [ -f "/tmp/band_lock_mode_${slot_key}" ]; then
+            val=$(tr -d '\r\n' < "/tmp/band_lock_mode_${slot_key}" 2>/dev/null || true)
         elif [ -f /etc/config/band_lock_mode ] && [ -r /etc/config/.band_lock_owner ]; then
             leg_owner=$(tr -d '\r\n' < /etc/config/.band_lock_owner 2>/dev/null || true)
             leg_norm=$(printf '%s' "$leg_owner" | tr ':/' '__' | tr -cd 'A-Za-z0-9._-')
-            if [ -n "$leg_norm" ] && [ "$leg_norm" = "$card_key" ]; then
+            if [ -n "$leg_norm" ] && { [ "$leg_norm" = "$card_key" ] || { [ -n "$slot_key" ] && [ "$leg_norm" = "$slot_key" ]; }; }; then
                 val=$(tr -d '\r\n' < /etc/config/band_lock_mode 2>/dev/null || true)
             fi
         fi
@@ -1495,70 +1523,96 @@ restore_quectel_policy() (
 )
 
 get_active_modem_port() {
-    local custom_p="" _exp_slot="" _cp_slot="" _act_if="" _uci_dev="" _cp_rp="" _cp_up="" _cp_vid="" _cp_pid="" _cp_ifn="" _mp_rc=2 _mp_sel="" _cur_t="" _cur_m=""
-    # Add P2 #7: /etc/custom_at_port is canonical; ALWAYS check it FIRST (validated against active slot/vidpid/modem-port) BEFORE rebuilding /tmp mirrors!
+    local req_iface="${1:-}" custom_p="" _exp_slot="" _cp_slot="" _act_if="" _uci_dev="" _cp_rp="" _cp_up="" _cp_vid="" _cp_pid="" _cp_ifn="" _mp_rc=2 _mp_sel="" _cur_t="" _cur_m="" _cur_cid="" _cp_owner="" _pin_p=""
+    local _pin_file="/etc/config/doanduy_at_pins.dat"
+    _act_if="$req_iface"
+    [ -z "$_act_if" ] && _act_if=$(cat /tmp/wd_interface 2>/dev/null || true)
+    [ -z "$_act_if" ] && _act_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+    if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && [ -n "$_act_if" ]; then
+        _uci_dev=$(uci -q get "network.${_act_if}.device" 2>/dev/null || true)
+        _cur_cid=$(dd_resolve_card_uid_sysfs "$_uci_dev" 2>/dev/null || true)
+    fi
+    if [ -n "$_cur_cid" ] && command -v dd_card_pin_port >/dev/null 2>&1; then
+        _pin_p=$(dd_card_pin_port "$_cur_cid" "$_pin_file" 2>/dev/null || true)
+        if [ -n "$_pin_p" ] && [ -c "$_pin_p" ]; then
+            if command -v dd_port_allowed_for_usb >/dev/null 2>&1 && ! dd_port_allowed_for_usb "$_pin_p"; then
+                _pin_p=""
+            elif probe_at_tier "$_pin_p" "ok"; then
+                _write_file_fsync /tmp/master_sms_port "$_pin_p" >/dev/null 2>&1 || true
+                printf '%s\n' "$_pin_p"
+                return 0
+            fi
+        fi
+    fi
+
+    # Check canonical /etc/custom_at_port ONLY if it exists, matches active iface/card owner, and passes USB AT interface whitelist; stale/foreign pins fall through instead of failing all AT lookups.
     custom_p=$(read_canonical_custom_at_port 2>/dev/null || true)
-    if [ -n "$custom_p" ]; then
-        if [ ! -c "$custom_p" ]; then
-            return 1
+    if [ -n "$custom_p" ] && [ -c "$custom_p" ]; then
+        local _custom_ok=1
+        [ -r /etc/config/.custom_at_port_owner ] && _cp_owner=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
+        if [ -n "$_cp_owner" ] && [ -n "$_cur_cid" ] && [ "$_cp_owner" != "$_cur_cid" ]; then
+            _custom_ok=0
         fi
-        _cp_rp=$(readlink -f "/sys/class/tty/${custom_p##*/}/device" 2>/dev/null || true)
-        if [ -n "$_cp_rp" ]; then
-            _cp_up="$_cp_rp"
-            while [ -n "$_cp_up" ] && [ "$_cp_up" != "/" ] && [ "$_cp_up" != "/sys" ]; do
-                if [ -r "${_cp_up}/idVendor" ] && [ -r "${_cp_up}/idProduct" ]; then
-                    _cp_vid=$(tr 'A-F' 'a-f' < "${_cp_up}/idVendor" 2>/dev/null || true)
-                    _cp_pid=$(tr 'A-F' 'a-f' < "${_cp_up}/idProduct" 2>/dev/null || true)
-                    break
-                fi
-                _cp_up="${_cp_up%/*}"
-            done
+        if [ "$_custom_ok" -eq 1 ] && command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+            [ ! -e "/sys/class/tty/${custom_p##*/}/device" ] || dd_port_allowed_for_usb "$custom_p" || _custom_ok=0
         fi
-        if [ "${_cp_vid}:${_cp_pid}" = "0e8d:7127" ]; then
-            _cp_ifn=$(cat "${_cp_rp}/bInterfaceNumber" 2>/dev/null || cat "${_cp_rp}/../bInterfaceNumber" 2>/dev/null || true)
-            case "$_cp_ifn" in 06|03) ;; *) return 1 ;; esac
-        fi
-        _act_if=$(cat /tmp/wd_interface 2>/dev/null || true)
-        [ -z "$_act_if" ] && _act_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
-        if [ -n "$_act_if" ]; then
-            _uci_dev=$(uci -q get "network.${_act_if}.device" 2>/dev/null || true)
+        if [ "$_custom_ok" -eq 1 ] && [ -n "$_act_if" ]; then
+            [ -z "$_uci_dev" ] && _uci_dev=$(uci -q get "network.${_act_if}.device" 2>/dev/null || true)
             _exp_slot=$(_resolve_selector_to_slot "$_uci_dev" 2>/dev/null || true)
             if [ -z "$_exp_slot" ] && [ -r "/tmp/duydoan5g_modem_meta_${_act_if}" ]; then
                 _exp_slot=$(awk -F= '$1=="META_SLOT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "/tmp/duydoan5g_modem_meta_${_act_if}" 2>/dev/null || true)
             fi
             if [ -n "$_exp_slot" ]; then
                 _cp_slot=$(_resolve_selector_to_slot "$custom_p" 2>/dev/null || true)
-                [ -n "$_cp_slot" ] && [ "$_cp_slot" = "$_exp_slot" ] || return 1
+                [ -n "$_cp_slot" ] && [ "$_cp_slot" = "$_exp_slot" ] || _custom_ok=0
             fi
         fi
-        if [ -x /usr/bin/doanduy-modem-port ]; then
+        if [ "$_custom_ok" -eq 1 ] && [ -x /usr/bin/doanduy-modem-port ]; then
             _mp_rc=0
-            _mp_sel=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null) || _mp_rc=$?
+            if [ -n "$_act_if" ]; then
+                _mp_sel=$(/usr/bin/doanduy-modem-port at "$_act_if" --allow-standby --probe-ati 2>/dev/null) || _mp_rc=$?
+            else
+                _mp_sel=$(/usr/bin/doanduy-modem-port at --allow-standby --probe-ati 2>/dev/null) || _mp_rc=$?
+            fi
             if [ "$_mp_rc" -eq 0 ]; then
-                [ "$_mp_sel" = "$custom_p" ] || return 1
+                [ "$_mp_sel" = "$custom_p" ] || _custom_ok=0
             elif [ "$_mp_rc" -ne 2 ]; then
-                return 1
+                _custom_ok=0
             fi
         fi
-        _cur_t=$(tr -d '\r\n' < /tmp/custom_at_port 2>/dev/null || true)
-        [ "$_cur_t" = "$custom_p" ] || _write_file_fsync /tmp/custom_at_port "$custom_p" >/dev/null 2>&1 || true
-        _cur_m=$(tr -d '\r\n' < /tmp/master_sms_port 2>/dev/null || true)
-        [ "$_cur_m" = "$custom_p" ] || _write_file_fsync /tmp/master_sms_port "$custom_p" >/dev/null 2>&1 || true
-        echo "$custom_p"
-        return 0
+        if [ "$_custom_ok" -eq 1 ]; then
+            _cur_t=$(tr -d '\r\n' < /tmp/custom_at_port 2>/dev/null || true)
+            [ "$_cur_t" = "$custom_p" ] || _write_file_fsync /tmp/custom_at_port "$custom_p" >/dev/null 2>&1 || true
+            _cur_m=$(tr -d '\r\n' < /tmp/master_sms_port 2>/dev/null || true)
+            [ "$_cur_m" = "$custom_p" ] || _write_file_fsync /tmp/master_sms_port "$custom_p" >/dev/null 2>&1 || true
+            echo "$custom_p"
+            return 0
+        fi
     fi
 
     if [ -x /usr/bin/doanduy-modem-port ]; then
         local selected="" lookup_status
-        selected=$(/usr/bin/doanduy-modem-port at --allow-standby)
+        if [ -n "$_act_if" ]; then
+            selected=$(/usr/bin/doanduy-modem-port at "$_act_if" --allow-standby --probe-ati)
+        else
+            selected=$(/usr/bin/doanduy-modem-port at --allow-standby --probe-ati)
+        fi
         lookup_status=$?
-        case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
+        case "$lookup_status" in
+            0) _write_file_fsync /tmp/master_sms_port "$selected" >/dev/null 2>&1 || true; printf '%s\n' "$selected"; return 0 ;;
+            2) ;;
+            *) return 1 ;;
+        esac
     fi
 
     local META_AT_PORT=""
     META_AT_PORT=$(read_meta_kv META_AT_PORT)
     for cached_p in "$META_AT_PORT" "$(cat /tmp/master_sms_port 2>/dev/null)"; do
-        if [ -n "$cached_p" ] && [ -c "$cached_p" ] && probe_at_tier "$cached_p" "strong"; then
+        [ -n "$cached_p" ] && [ -c "$cached_p" ] || continue
+        if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+            [ ! -e "/sys/class/tty/${cached_p##*/}/device" ] || dd_port_allowed_for_usb "$cached_p" || continue
+        fi
+        if probe_at_tier "$cached_p" "strong"; then
             _write_file_fsync /tmp/master_sms_port "$cached_p" >/dev/null 2>&1 || true
             echo "$cached_p"
             return 0
@@ -1579,6 +1633,9 @@ get_active_modem_port() {
     add_cand_port() {
         local p="$1"
         [ -n "$p" ] && [ -c "$p" ] || return 0
+        if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+            [ ! -e "/sys/class/tty/${p##*/}/device" ] || dd_port_allowed_for_usb "$p" || return 0
+        fi
         case "$cand_ports" in
             *" $p "*) ;;
             *) cand_ports="${cand_ports}${p} " ;;
@@ -1602,7 +1659,7 @@ get_active_modem_port() {
         done
     fi
 
-    for p in /dev/ttyUSB3 /dev/ttyUSB2 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
+    for p in /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
         add_cand_port "$p"
     done
 
@@ -1614,12 +1671,6 @@ get_active_modem_port() {
                 return 0
             fi
         done
-    done
-
-    for p in $cand_ports; do
-        _write_file_fsync /tmp/master_sms_port "$p" >/dev/null 2>&1 || true
-        echo "$p"
-        return 0
     done
 
     return 1
@@ -1957,37 +2008,119 @@ case "$1" in
                 fi
                 ;;
             getAvailablePorts)
-                ports_json=""
-                for p in /dev/ttyFMI0 /dev/ttyFMI1 /dev/ttyFMI2 /dev/ttyFMI3 /dev/wwan0at0 /dev/wwan1at0 /dev/mhi_DUN /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyUSB4 /dev/ttyACM0 /dev/ttyACM1; do
+                ports_ok_json=""
+                ports_other_json=""
+                ports_meta_json=""
+                _scan_list=" "
+                for p in /dev/ttyFMI[0-9]* /dev/wwan*at* /dev/mhi_DUN* /dev/ttyUSB[0-9]* /dev/ttyACM[0-9]*; do
                     is_allowed_modem_port "$p" || continue
                     if [ -x /usr/bin/doanduy-modem-port ]; then
-                        /usr/bin/doanduy-modem-port validate-at "$p" --allow-standby >/dev/null 2>&1 || continue
+                        if ! /usr/bin/doanduy-modem-port validate-at "$p" --allow-standby >/dev/null 2>&1; then
+                            _p_sys=$(resolve_char_dev_sysfs "$p" 2>/dev/null || true)
+                            _p_par=""
+                            [ -n "$_p_sys" ] && command -v dd_physical_parent >/dev/null 2>&1 && _p_par=$(dd_physical_parent "$_p_sys" 2>/dev/null || true)
+                            [ -n "$_p_par" ] || continue
+                            _ref_p=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null || true)
+                            if [ -n "$_ref_p" ]; then
+                                _r_sys=$(resolve_char_dev_sysfs "$_ref_p" 2>/dev/null || true)
+                                _r_par=""
+                                [ -n "$_r_sys" ] && _r_par=$(dd_physical_parent "$_r_sys" 2>/dev/null || true)
+                                [ -n "$_r_par" ] && [ "$_r_par" != "$_p_par" ] && continue
+                            fi
+                        fi
                     fi
-                    case "$ports_json" in
-                        *"\"$p\""*) continue ;;
-                    esac
-                    [ -n "$ports_json" ] && ports_json="${ports_json},"
-                    ports_json="${ports_json}\"${p}\""
+                    case "$_scan_list" in *" $p "*) continue ;; esac
+                    _scan_list="${_scan_list}${p} "
                 done
+                _card_uid=""
+                _card_key=""
+                for p in $_scan_list; do
+                    _p_sys=$(resolve_char_dev_sysfs "$p" 2>/dev/null || true)
+                    _p_ifn=""
+                    [ -n "$_p_sys" ] && command -v dd_port_ifnum >/dev/null 2>&1 && _p_ifn=$(dd_port_ifnum "$_p_sys" 2>/dev/null || true)
+                    if [ -z "$_card_uid" ] && [ -n "$_p_sys" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+                        _card_uid=$(dd_resolve_card_uid_sysfs "$_p_sys" 2>/dev/null || true)
+                        _card_key=$(dd_sanitize_card_key "$_card_uid")
+                    fi
+                    _if_allowed=1
+                    if [ -n "$_p_sys" ] && command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+                        dd_port_allowed_for_usb "$_p_sys" || _if_allowed=0
+                    fi
+                    _ati_ok=0
+                    _p_model=""
+                    if [ "$_if_allowed" -eq 1 ]; then
+                        _ati_raw=""
+                        if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                            _ati_raw=$(mm_lease_run timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null || true)
+                        else
+                            _ati_raw=$(send_at_direct "$p" "ATI" 2>/dev/null || true)
+                        fi
+                        if command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$_ati_raw" "strong"; then
+                            _ati_ok=1
+                        elif command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$_ati_raw" "ok"; then
+                            _ati_ok=1
+                        fi
+                        if [ "$_ati_ok" -eq 1 ]; then
+                            _p_model=$(printf '%s\n' "$_ati_raw" | tr -d '\r' | awk '
+                                { l=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",l) }
+                                l=="" || l~/^(AT|ATI|OK|ERROR|Revision:|Manufacturer:|IMEI:|GCAP:)/ { next }
+                                l~/^[Mm]odel:[[:space:]]*/ { sub(/^[Mm]odel:[[:space:]]*/,"",l); gsub(/^"|"$/,"",l); print l; exit }
+                                { print l; exit }
+                            ')
+                        fi
+                    fi
+                    _role="non_at"
+                    [ "$_ati_ok" -eq 1 ] && _role="ati_verified" || { [ "$_if_allowed" -eq 1 ] && _role="no_response"; }
+                    if [ "$_ati_ok" -eq 1 ]; then
+                        [ -n "$ports_ok_json" ] && ports_ok_json="${ports_ok_json},"
+                        ports_ok_json="${ports_ok_json}\"${p}\""
+                    else
+                        [ -n "$ports_other_json" ] && ports_other_json="${ports_other_json},"
+                        ports_other_json="${ports_other_json}\"${p}\""
+                    fi
+                    _pm_entry=$(printf '{"port":"%s","ifnum":"%s","ati_ok":%s,"allowed":%s,"role":"%s","model":"%s"}' \
+                        "$(json_esc "$p")" "$(json_esc "$_p_ifn")" \
+                        "$([ "$_ati_ok" -eq 1 ] && echo true || echo false)" \
+                        "$([ "$_if_allowed" -eq 1 ] && echo true || echo false)" \
+                        "$(json_esc "$_role")" "$(json_esc "$_p_model")")
+                    [ -n "$ports_meta_json" ] && ports_meta_json="${ports_meta_json},"
+                    ports_meta_json="${ports_meta_json}${_pm_entry}"
+                done
+                ports_json="$ports_ok_json"
+                [ -n "$ports_other_json" ] && ports_json="${ports_json:+${ports_json},}${ports_other_json}"
                 cur_p=""
-                _canon_p=$(read_canonical_custom_at_port 2>/dev/null || true)
-                [ -x /usr/bin/doanduy-modem-port ] && cur_p=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null || true)
-                if [ -z "$_canon_p" ]; then
+                if [ -n "$ports_ok_json" ]; then
+                    _first_ok=$(printf '%s' "$ports_ok_json" | cut -d',' -f1 | tr -d '"')
+                    cur_p=$(get_active_modem_port 2>/dev/null || true)
+                    case ",${ports_ok_json}," in
+                        *",\"${cur_p}\","*) ;;
+                        *) cur_p="$_first_ok" ;;
+                    esac
+                else
+                    [ -x /usr/bin/doanduy-modem-port ] && cur_p=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null || true)
                     [ -c "$cur_p" ] || cur_p=$(read_meta_kv META_AT_PORT)
                     [ -c "$cur_p" ] || cur_p=$(cat /tmp/master_sms_port 2>/dev/null || true)
                     [ -c "$cur_p" ] || cur_p=$(cat /tmp/custom_at_port 2>/dev/null || true)
                 fi
                 [ -c "$cur_p" ] || cur_p=""
-                printf '{"current_port":"%s","available_ports":[%s],"ports":[%s]}\n' "$cur_p" "$ports_json" "$ports_json"
+                printf '{"current_port":"%s","card_id":"%s","card_key":"%s","available_ports":[%s],"ports":[%s],"ports_meta":[%s]}\n' \
+                    "$(json_esc "$cur_p")" "$(json_esc "$_card_uid")" "$(json_esc "$_card_key")" "$ports_json" "$ports_json" "$ports_meta_json"
                 ;;
             setCustomAtPort)
                 sel_port=$(printf '%s' "$input" | jsonfilter -e '$.port' 2>/dev/null | tr -cd 'a-zA-Z0-9/_-')
                 _sel_valid=0
+                _sel_reason=""
                 if [ -n "$sel_port" ] && is_allowed_modem_port "$sel_port"; then
                     if [ -x /usr/bin/doanduy-modem-port ]; then
-                        /usr/bin/doanduy-modem-port validate-at "$sel_port" --allow-standby >/dev/null 2>&1 && _sel_valid=1
+                        /usr/bin/doanduy-modem-port validate-at "$sel_port" --allow-standby >/dev/null 2>&1 && _sel_valid=1 || _sel_reason="Cổng không thuộc card WWAN hiện tại hoặc là cổng DM/NMEA không phải AT!"
                     else
                         _sel_valid=1
+                    fi
+                    if [ "$_sel_valid" -eq 1 ]; then
+                        if ! probe_at_tier "$sel_port" "ok"; then
+                            _sel_valid=0
+                            _sel_reason="Cổng ${sel_port} không phản hồi lệnh ATI — vui lòng chọn đúng cổng AT của card WWAN!"
+                        fi
                     fi
                 fi
                 if [ "$_sel_valid" -eq 1 ]; then
@@ -2002,6 +2135,17 @@ case "$1" in
                                 [ "$_apw" -ge 25 ] && { echo '{"success":false,"message":"Cổng AT đang được lưu bởi tiến trình khác — vui lòng thử lại!"}'; exit 0; }
                                 usleep 200000 2>/dev/null || sleep 1
                             done
+                        fi
+                        _sel_sys=$(resolve_char_dev_sysfs "$sel_port" 2>/dev/null || true)
+                        _sel_ifn=""
+                        _sel_slot=""
+                        _sel_cid=""
+                        _sel_ck=""
+                        [ -n "$_sel_sys" ] && command -v dd_port_ifnum >/dev/null 2>&1 && _sel_ifn=$(dd_port_ifnum "$_sel_sys" 2>/dev/null || true)
+                        _sel_slot=$(_resolve_selector_to_slot "$sel_port" 2>/dev/null || true)
+                        if [ -n "$_sel_sys" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+                            _sel_cid=$(dd_resolve_card_uid_sysfs "$_sel_sys" 2>/dev/null || true)
+                            _sel_ck=$(dd_sanitize_card_key "$_sel_cid")
                         fi
                         _old_etc="" _had_etc=0 _old_tmp="" _had_tmp=0 _old_mst="" _had_mst=0 _old_uci="" _had_uci=0
                         [ -f /etc/custom_at_port ] && { _had_etc=1; _old_etc=$(cat /etc/custom_at_port 2>/dev/null || true); }
@@ -2021,9 +2165,12 @@ case "$1" in
                             fi
                             [ ! -L "$_t" ] && [ -f "$_t" ] && printf '%s\n' "$_val" > "$_t" && mv -f "$_t" "$_dst" || { rm -f "$_t" 2>/dev/null; return 1; }
                         }
-                        # Add P2 #7: Commit canonical /etc/custom_at_port with fsync FIRST under lock, then rebuild ALL /tmp mirrors from it!
+                        if [ -n "$_sel_ck" ] && command -v dd_card_pin_write >/dev/null 2>&1; then
+                            dd_card_pin_write "$_sel_ck" "$_sel_ifn" "$sel_port" "$_sel_slot" || _save_port_ok=0
+                            _write_file_fsync /etc/config/.custom_at_port_owner "$_sel_ck" >/dev/null 2>&1 || true
+                        fi
                         _wcp_rc=0
-                        _write_file_fsync /etc/custom_at_port "$sel_port" || _wcp_rc=$?
+                        [ "$_save_port_ok" -eq 1 ] && { _write_file_fsync /etc/custom_at_port "$sel_port" || _wcp_rc=$?; }
                         [ "$_wcp_rc" -eq 0 ] || [ "$_wcp_rc" -eq 3 ] || _save_port_ok=0
                         _auth_port=""
                         if [ "$_save_port_ok" -eq 1 ]; then
@@ -2047,9 +2194,9 @@ case "$1" in
                         fi
                         if [ "$_save_port_ok" -eq 1 ]; then
                             sync 2>/dev/null || true
-                            printf '{"success":true,"port":"%s","message":"Đã cập nhật cổng AT thành công!"}\n' "$(json_esc "$_auth_port")"
+                            printf '{"success":true,"port":"%s","card_id":"%s","ifnum":"%s","message":"Đã xác minh ATI và gắn cổng AT theo card WWAN (%s)!"}\n' \
+                                "$(json_esc "$_auth_port")" "$(json_esc "$_sel_cid")" "$(json_esc "$_sel_ifn")" "$(json_esc "${_sel_cid:-$_auth_port}")"
                         else
-                            # Roll back atomically under the SAME lock so concurrent callers never leave split persistent/cache/UCI values!
                             if [ "$_had_etc" -eq 1 ]; then _write_file_fsync /etc/custom_at_port "$_old_etc" 2>/dev/null || true; else rm -f /etc/custom_at_port 2>/dev/null || true; fi
                             if [ "$_had_tmp" -eq 1 ]; then _p_atomic /tmp/custom_at_port "$_old_tmp" 2>/dev/null || true; else rm -f /tmp/custom_at_port 2>/dev/null || true; fi
                             if [ "$_had_mst" -eq 1 ]; then _p_atomic /tmp/master_sms_port "$_old_mst" 2>/dev/null || true; else rm -f /tmp/master_sms_port 2>/dev/null || true; fi
@@ -2065,7 +2212,7 @@ case "$1" in
                         fi
                     ) 7>>"$_at_port_lock"
                 else
-                    echo '{"success":false,"message":"Cổng không hợp lệ hoặc không tồn tại!"}'
+                    printf '{"success":false,"message":"%s"}\n' "$(json_esc "${_sel_reason:-Cổng không hợp lệ hoặc không tồn tại!}")"
                 fi
                 ;;
             fetchSMSNow)
@@ -2713,6 +2860,18 @@ EOFTG
                     inbox_iserial=$(printf '%s' "$v2_snap" | jsonfilter -e '@.iserial' 2>/dev/null || true)
                     v2_fmt=$(printf '%s' "$v2_snap" | jsonfilter -e '@.formatted_text' 2>/dev/null || true)
                     [ "${#inbox_iccid}" -ge 18 ] && { sim_detected=1; [ -z "$iccid_hint" ] && iccid_hint="$inbox_iccid"; }
+                fi
+                _sms_cid=""
+                [ -z "$inbox_imei" ] && inbox_imei=$(read_meta_kv META_IMEI 2>/dev/null || true)
+                [ -z "$inbox_imei" ] && [ -r /tmp/duydoan5g_rf_status.cache ] && inbox_imei=$(awk -F= '$1=="RF_IMEI"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' /tmp/duydoan5g_rf_status.cache 2>/dev/null || true)
+                [ -z "$inbox_mid" ] && _sms_cid=$(read_meta_kv META_CARD_ID 2>/dev/null || true)
+                if [ -z "$_sms_cid" ] && [ -n "$port" ] && [ -c "$port" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+                    _sms_cid=$(dd_resolve_card_uid_sysfs "$(resolve_char_dev_sysfs "$port" 2>/dev/null || true)" 2>/dev/null || true)
+                fi
+                [ -z "$inbox_mid" ] && inbox_mid="$_sms_cid"
+                if [ -z "$inbox_iserial" ] && [ -n "$port" ] && [ -c "$port" ] && command -v dd_physical_parent >/dev/null 2>&1; then
+                    _sms_par=$(dd_physical_parent "$(resolve_char_dev_sysfs "$port" 2>/dev/null || true)" 2>/dev/null || true)
+                    [ -n "$_sms_par" ] && [ -r "$_sms_par/serial" ] && inbox_iserial=$(tr -cd 'A-Za-z0-9._-' < "$_sms_par/serial" 2>/dev/null || true)
                 fi
                 if [ -z "$iccid_hint" ]; then
                     for _ic_f in /tmp/sms_current_iccid /tmp/current_sim_iccid; do
@@ -3512,21 +3671,30 @@ EOF
                 is_locked=0
                 locked_details=""
                 cl_card_key=$(resolve_band_card_key "$port" 2>/dev/null || true)
-                if [ -n "$cl_card_key" ] && [ -f "/etc/config/cell_lock_golden_${cl_card_key}.json" ]; then
+                cl_slot_key=$(resolve_band_slot_key "$port" 2>/dev/null || true)
+                _cl_hit_key=""
+                for _ck_try in "$cl_card_key" "$cl_slot_key"; do
+                    [ -n "$_ck_try" ] || continue
+                    if [ -f "/etc/config/cell_lock_golden_${_ck_try}.json" ] || [ -f "/etc/config/cell_lock_mode_${_ck_try}" ] || [ -f "/tmp/cell_lock_mode_${_ck_try}" ]; then
+                        _cl_hit_key="$_ck_try"; break
+                    fi
+                done
+                [ -z "$_cl_hit_key" ] && _cl_hit_key="$cl_card_key"
+                if [ -n "$_cl_hit_key" ] && [ -f "/etc/config/cell_lock_golden_${_cl_hit_key}.json" ]; then
                     is_locked=1
-                    locked_details=$(jsonfilter -i "/etc/config/cell_lock_golden_${cl_card_key}.json" -e '@.details' 2>/dev/null || true)
+                    locked_details=$(jsonfilter -i "/etc/config/cell_lock_golden_${_cl_hit_key}.json" -e '@.details' 2>/dev/null || true)
                     if [ -z "$locked_details" ]; then
-                        _cl_e=$(jsonfilter -i "/etc/config/cell_lock_golden_${cl_card_key}.json" -e '@.earfcn' 2>/dev/null || true)
-                        _cl_p=$(jsonfilter -i "/etc/config/cell_lock_golden_${cl_card_key}.json" -e '@.pci' 2>/dev/null || true)
-                        _cl_b=$(jsonfilter -i "/etc/config/cell_lock_golden_${cl_card_key}.json" -e '@.band' 2>/dev/null || true)
+                        _cl_e=$(jsonfilter -i "/etc/config/cell_lock_golden_${_cl_hit_key}.json" -e '@.earfcn' 2>/dev/null || true)
+                        _cl_p=$(jsonfilter -i "/etc/config/cell_lock_golden_${_cl_hit_key}.json" -e '@.pci' 2>/dev/null || true)
+                        _cl_b=$(jsonfilter -i "/etc/config/cell_lock_golden_${_cl_hit_key}.json" -e '@.band' 2>/dev/null || true)
                         [ -n "$_cl_e" ] && [ -n "$_cl_p" ] && locked_details="LTE B${_cl_b:---} (EARFCN ${_cl_e}, PCI ${_cl_p})"
                     fi
-                elif [ -n "$cl_card_key" ] && [ -f "/etc/config/cell_lock_mode_${cl_card_key}" ]; then
+                elif [ -n "$_cl_hit_key" ] && [ -f "/etc/config/cell_lock_mode_${_cl_hit_key}" ]; then
                     is_locked=1
-                    locked_details=$(cat "/etc/config/cell_lock_mode_${cl_card_key}" 2>/dev/null || echo "")
-                elif [ -n "$cl_card_key" ] && [ -f "/tmp/cell_lock_mode_${cl_card_key}" ]; then
+                    locked_details=$(cat "/etc/config/cell_lock_mode_${_cl_hit_key}" 2>/dev/null || echo "")
+                elif [ -n "$_cl_hit_key" ] && [ -f "/tmp/cell_lock_mode_${_cl_hit_key}" ]; then
                     is_locked=1
-                    locked_details=$(cat "/tmp/cell_lock_mode_${cl_card_key}" 2>/dev/null || echo "")
+                    locked_details=$(cat "/tmp/cell_lock_mode_${_cl_hit_key}" 2>/dev/null || echo "")
                 fi
 
                 # Positive capability match: Quectel USB/MHI modems support AT+QNWLOCK; exclude Sierra/Fibocom/unknown
@@ -3773,8 +3941,12 @@ EOF
 
                             lock_info="LTE B${lte_band:---} (EARFCN ${lte_earfcn}, PCI ${lte_pci}, Cell ID ${lte_cellid:---}, RSRP ${lte_rsrp:---}dBm)"
                             esc_lock_info=$(json_esc "$lock_info")
+                            _cl_cid_val=""
+                            if [ -n "$port" ] && [ -c "$port" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+                                _cl_cid_val=$(dd_resolve_card_uid_sysfs "$(resolve_char_dev_sysfs "$port" 2>/dev/null || true)" 2>/dev/null || true)
+                            fi
                             canon_golden="/etc/config/cell_lock_golden_${cl_card_key}.json"
-                            golden_json="{\"slot\":\"${cl_card_key}\",\"earfcn\":\"${lte_earfcn}\",\"pci\":\"${lte_pci}\",\"band\":\"${lte_band:-}\",\"details\":\"${esc_lock_info}\"}"
+                            golden_json="{\"slot\":\"${cl_card_key}\",\"card_id\":\"$(json_esc "$_cl_cid_val")\",\"earfcn\":\"${lte_earfcn}\",\"pci\":\"${lte_pci}\",\"band\":\"${lte_band:-}\",\"details\":\"${esc_lock_info}\"}"
                             # Single checked canonical commit with fsync STILL UNDER FD 9 (R8 #5: 3=published_unconfirmed -> keep modem locked, do NOT roll back!)
                             _cl_wrc=0
                             _write_file_fsync "$canon_golden" "$golden_json" || _cl_wrc=$?

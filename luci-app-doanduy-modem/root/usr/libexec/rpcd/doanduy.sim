@@ -5,6 +5,9 @@
 for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
 	[ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
 done
+for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh; do
+	[ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
+done
 export TZ='<+07>-7'
 
 ALLOWED_FILE="/etc/config/allowed_iccids.dat"
@@ -449,9 +452,26 @@ probe_live_iccid() {
 		[ -z "$target_slot" ] && [ -n "$meta_p" ] && target_slot=$(sim_port_slot "$meta_p" 2>/dev/null || true)
 	fi
 
-	# P2-07: /etc/custom_at_port is canonical; strictly validate against shared doanduy-modem-port + active slot + USB 0e8d:7127 interface BEFORE mirroring /tmp!
-	if [ -r /etc/custom_at_port ]; then
+	# Check card-scoped pin first when current modem UID resolves
+	local _sim_cid="" _sim_pin="" _cp_owner=""
+	if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+		_sim_cid=$(dd_resolve_card_uid_sysfs "${resolved_p:-$meta_p}" 2>/dev/null || true)
+		if [ -n "$_sim_cid" ] && command -v dd_card_pin_port >/dev/null 2>&1; then
+			_sim_pin=$(dd_card_pin_port "$_sim_cid" "/etc/config/doanduy_at_pins.dat" 2>/dev/null || true)
+			if [ -n "$_sim_pin" ] && [ -c "$_sim_pin" ]; then
+				cands="$_sim_pin"
+				_cp_ok=1
+			fi
+		fi
+	fi
+
+	# P2-07: /etc/custom_at_port is checked ONLY if not owned by a different card; validate against doanduy-modem-port + active slot + allowed USB interface
+	if [ -z "$cands" ] && [ -r /etc/custom_at_port ]; then
 		_etc_cp=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
+		[ -r /etc/config/.custom_at_port_owner ] && _cp_owner=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
+		if [ -n "$_etc_cp" ] && [ -n "$_cp_owner" ] && [ -n "$_sim_cid" ] && [ "$_cp_owner" != "$_sim_cid" ]; then
+			_etc_cp=""
+		fi
 		if [ -n "$_etc_cp" ]; then
 			case "$_etc_cp" in
 				*..*) ;;
@@ -511,12 +531,14 @@ probe_live_iccid() {
 			add_ic_cand "$wp"
 		done
 
-		# 3. USB AT ports ordered safely for 0e8d:7127 (if 06/03 = ttyUSB3/ttyUSB1) vs generic
+		# 3. USB AT ports ordered safely (0e8d:7127 -> if 06/03; generic -> ttyUSB2 before ttyUSB3)
 		if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ] || grep -qis '^0e8d$' /sys/bus/usb/devices/*/idVendor 2>/dev/null; then
 			for wp in /dev/ttyUSB3 /dev/ttyUSB1; do add_ic_cand "$wp"; done
 		fi
-		for wp in /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyACM0; do
-			if [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ]; then
+		for wp in /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0; do
+			if command -v dd_port_allowed_for_usb >/dev/null 2>&1 && [ -e "/sys/class/tty/${wp##*/}/device" ]; then
+				dd_port_allowed_for_usb "$wp" || continue
+			elif [ "${usb_vid}:${usb_pid}" = "0e8d:7127" ]; then
 				local _ifn="" _rp=""
 				_rp=$(readlink -f "/sys/class/tty/${wp##*/}/device" 2>/dev/null || true)
 				_ifn=$(cat "${_rp}/bInterfaceNumber" 2>/dev/null || cat "${_rp}/../bInterfaceNumber" 2>/dev/null || true)

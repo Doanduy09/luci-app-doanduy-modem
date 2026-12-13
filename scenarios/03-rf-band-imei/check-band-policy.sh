@@ -114,6 +114,9 @@ META_AT_PORT=''
 MPF
 sed -e "s|/tmp/duydoan5g_modem_meta_|$fixture/meta_|g" \
     -e "s|/tmp/wd_interface|$fixture/wd_iface|g" \
+    -e "s|/tmp/duydoan5g_dialing_|$fixture/dial_|g" \
+    -e "s|/etc/custom_at_port|$fixture/custom_at_port|g" \
+    -e "s|/etc/config/doanduy_at_pins.dat|$fixture/at_pins.dat|g" \
     -e "s|uci |mock_uci |g" \
     -e "s|ubus |mock_ubus |g" "$port_bin" > "$fixture/port_test.sh"
 chmod +x "$fixture/port_test.sh"
@@ -454,4 +457,38 @@ done
 r_ok_ati=$(rf_run_call sendAT '{"cmd":"ATI"}')
 printf '%s' "$r_ok_ati" | grep -q '"success":true'
 
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, and sendAT transport_rc/terminal tests.'
+# S03-4: Card-scoped WWAN AT pin, strict ATI validation, USB interface whitelist, and ttyUSB renumbering rebind
+(
+    . "$rf_common_lib"
+    _c_sys="$fixture/c_sys"
+    mkdir -p "$_c_sys/bus/usb/devices/2-1" "$_c_sys/bus/usb/devices/2-1/2-1:1.0/ttyUSB0" "$_c_sys/bus/usb/devices/2-1/2-1:1.2/ttyUSB2" \
+             "$_c_sys/class/tty/ttyUSB0" "$_c_sys/class/tty/ttyUSB2" \
+             "$_c_sys/bus/usb/devices/1-2" "$_c_sys/bus/usb/devices/1-2/1-2:1.6/ttyUSB5" "$_c_sys/class/tty/ttyUSB5"
+    printf '2c7c\n' > "$_c_sys/bus/usb/devices/2-1/idVendor"
+    printf '0800\n' > "$_c_sys/bus/usb/devices/2-1/idProduct"
+    printf '6ae59394\n' > "$_c_sys/bus/usb/devices/2-1/serial"
+    printf '00\n' > "$_c_sys/bus/usb/devices/2-1/2-1:1.0/bInterfaceNumber"
+    printf '02\n' > "$_c_sys/bus/usb/devices/2-1/2-1:1.2/bInterfaceNumber"
+    ln -sf "../../devices/2-1/2-1:1.0" "$_c_sys/class/tty/ttyUSB0/device"
+    ln -sf "../../devices/2-1/2-1:1.2" "$_c_sys/class/tty/ttyUSB2/device"
+    printf '0e8d\n' > "$_c_sys/bus/usb/devices/1-2/idVendor"
+    printf '7127\n' > "$_c_sys/bus/usb/devices/1-2/idProduct"
+    printf 'FM350SER\n' > "$_c_sys/bus/usb/devices/1-2/serial"
+    printf '06\n' > "$_c_sys/bus/usb/devices/1-2/1-2:1.6/bInterfaceNumber"
+    ln -sf "../../devices/1-2/1-2:1.6" "$_c_sys/class/tty/ttyUSB5/device"
+    # Verify strict dd_at_resp_valid rejects NOK/NMEA/trailing-junk and accepts real ATI+OK
+    ! dd_at_resp_valid 'NOK' 'ok'
+    ! dd_at_resp_valid '$GPGGA,1234' 'ok'
+    ! dd_at_resp_valid 'ERROR' 'ok'
+    dd_at_resp_valid "$(printf 'Quectel\r\nRM502Q-GL\r\nOK\r\n')" 'strong'
+    dd_at_resp_valid "$(printf 'AT\r\nOK\r\n')" 'ok'
+    # Verify dd_card_pin_write/read isolates cards cleanly
+    _pin_db="$fixture/doanduy_at_pins.dat"
+    dd_card_pin_write "usb:2c7c:0800:sn=6ae59394" "02" "/dev/ttyUSB2" "usb:2-1" "$_pin_db"
+    dd_card_pin_write "usb:0e8d:7127:sn=FM350SER" "06" "/dev/ttyUSB5" "usb:1-2" "$_pin_db"
+    [ "$(dd_card_pin_port "usb:2c7c:0800:sn=6ae59394" "$_pin_db")" = "/dev/ttyUSB2" ]
+    [ "$(dd_card_pin_port "usb:0e8d:7127:sn=FM350SER" "$_pin_db")" = "/dev/ttyUSB5" ]
+    [ "$(dd_card_pin_read "usb:2c7c:0800:sn=6ae59394" "$_pin_db")" = "02|/dev/ttyUSB2|usb:2-1" ]
+)
+
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, and card-bound WWAN/ATI tests.'

@@ -4,10 +4,13 @@ kind="$1"
 validate_p=""
 iface=""
 allow_standby=0
+probe_ati=0
 shift || true
 for _arg in "$@"; do
     if [ "$_arg" = "--allow-standby" ]; then
         allow_standby=1
+    elif [ "$_arg" = "--probe-ati" ]; then
+        probe_ati=1
     elif [ "$kind" = "validate-at" ] && [ -z "$validate_p" ]; then
         validate_p="$_arg"
     elif [ -z "$iface" ]; then
@@ -212,6 +215,10 @@ port_allowed_for_usb_vidpid() {
         [ -z "$p_dev" ] && [ -n "$sys_node" ] && [ -e "$sys_node" ] && p_dev="$sys_node"
     fi
     [ -n "$p_dev" ] || return 0
+    if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
+        dd_port_allowed_for_usb "$p_dev"
+        return $?
+    fi
     p_par=$(physical_parent_of "$p_dev" 2>/dev/null || true)
     [ -r "${p_par}/idVendor" ] && [ -r "${p_par}/idProduct" ] || return 0
     vid=$(tr 'A-F' 'a-f' < "${p_par}/idVendor" 2>/dev/null)
@@ -219,6 +226,42 @@ port_allowed_for_usb_vidpid() {
     [ "${vid}:${pid}" = "0e8d:7127" ] || return 0
     ifn=$(cat "${p_dev}/bInterfaceNumber" 2>/dev/null || cat "${p_dev}/../bInterfaceNumber" 2>/dev/null || true)
     case "$ifn" in 06|03) return 0 ;; esac
+    return 1
+}
+
+port_passes_ati_probe() {
+    local p="$1" p_sys="" p_par="" cid="" ck="" cache_f="" now_s="" c_ts="" c_ok="" resp=""
+    [ "$probe_ati" -eq 1 ] || return 0
+    [ -z "${WWAN_DEV_ROOT:-}" ] && [ -c "$p" ] || return 0
+    [ -x /usr/bin/read_pcie_sms.lua ] || return 0
+    p_sys=$(resolve_char_dev_sysfs "$p" "${WWAN_SYSFS:-/sys}" 2>/dev/null || true)
+    p_par=$(dd_physical_parent "${p_sys:-$slot_parent}" 2>/dev/null || printf '%s' "$slot_parent")
+    if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+        cid=$(dd_resolve_card_uid_sysfs "$p_par" 2>/dev/null || true)
+        ck=$(dd_sanitize_card_key "$cid")
+    fi
+    cache_f="/tmp/doanduy_ati_ok_${ck:-slot}_${p##*/}"
+    now_s=$(date +%s 2>/dev/null || echo 0)
+    if [ -r "$cache_f" ]; then
+        IFS='|' read -r c_ts c_ok < "$cache_f" 2>/dev/null || true
+        case "$c_ts" in ''|*[!0-9]*) c_ts=0 ;; esac
+        if [ $((now_s - c_ts)) -ge 0 ] && [ $((now_s - c_ts)) -le 90 ]; then
+            [ "$c_ok" = "1" ] && return 0 || return 1
+        fi
+    fi
+    if command -v modem_lock_run >/dev/null 2>&1; then
+        resp=$(timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null || true)
+    else
+        resp=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null || true)
+    fi
+    if command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$resp" "strong"; then
+        write_safe_mirror "$cache_f" "${now_s}|1" 2>/dev/null || true
+        return 0
+    elif command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$resp" "ok"; then
+        write_safe_mirror "$cache_f" "${now_s}|1" 2>/dev/null || true
+        return 0
+    fi
+    write_safe_mirror "$cache_f" "${now_s}|0" 2>/dev/null || true
     return 1
 }
 
@@ -250,21 +293,21 @@ resolve_sibling_at_port() {
                     [ -r "$d/bInterfaceNumber" ] && [ "$(cat "$d/bInterfaceNumber" 2>/dev/null)" = "$ifn" ] || continue
                     for t in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
                         cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
-                        [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && { printf '%s\n' "$cand"; return 0; }
+                        [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && port_passes_ati_probe "$cand" && { printf '%s\n' "$cand"; return 0; }
                     done
                 done
             done
             [ "${vid}:${pid}" = "0e8d:7127" ] && return 1
             for t in $(find "$parent" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
                 cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
-                [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && { printf '%s\n' "$cand"; return 0; }
+                [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && port_allowed_for_usb_vidpid "$cand" "$t" && port_passes_ati_probe "$cand" && { printf '%s\n' "$cand"; return 0; }
             done
             return 1
         fi
     done
     for t in $(find "$dev_root" "${dev_root%/*}" -maxdepth 4 \( -name 'wwan*at*' -o -name 'mhi_DUN*' -o -name 'ttyFMI*' \) 2>/dev/null | sort); do
         cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
-        [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && { printf '%s\n' "$cand"; return 0; }
+        [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && port_passes_ati_probe "$cand" && { printf '%s\n' "$cand"; return 0; }
     done
     return 1
 }
@@ -309,34 +352,77 @@ case "$kind" in
         exit 1
         ;;
     at)
-        # P2-07: /etc/custom_at_port is the canonical override (sysfs slot-validated), rebuilding /tmp mirrors ONLY after validation!
+        # P2-07: Card-scoped pin (/etc/config/doanduy_at_pins.dat) first, then /etc/custom_at_port ONLY if matching this card (never bleed across cards!)
+        live_uid=""
+        live_ck=""
+        if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+            live_uid=$(dd_resolve_card_uid_sysfs "$slot_parent" 2>/dev/null || true)
+            live_ck=$(dd_sanitize_card_key "$live_uid")
+        fi
+        if [ -n "$live_ck" ] && command -v dd_card_pin_read >/dev/null 2>&1; then
+            pin_row=$(dd_card_pin_read "$live_ck" 2>/dev/null || true)
+            if [ -n "$pin_row" ]; then
+                pin_ifn="${pin_row%%|*}"; rest="${pin_row#*|}"
+                pin_port="${rest%%|*}"
+                if [ -n "$pin_port" ] && [ -e "$pin_port" ] && port_matches_netdev "$pin_port" && port_allowed_for_usb_vidpid "$pin_port"; then
+                    if [ -z "$pin_ifn" ] || [ "$(dd_port_ifnum "$(resolve_char_dev_sysfs "$pin_port" "${WWAN_SYSFS:-/sys}" 2>/dev/null || true)" 2>/dev/null || true)" = "$pin_ifn" ]; then
+                        if port_passes_ati_probe "$pin_port"; then
+                            write_safe_mirror /tmp/custom_at_port "$pin_port" 2>/dev/null || true
+                            write_safe_mirror /tmp/master_sms_port "$pin_port" 2>/dev/null || true
+                            printf '%s\n' "$pin_port"
+                            exit 0
+                        fi
+                    fi
+                fi
+                if [ -n "$pin_ifn" ] && [ -d "$slot_parent" ]; then
+                    for d in "$slot_parent"/*; do
+                        [ -r "$d/bInterfaceNumber" ] && [ "$(tr 'A-F' 'a-f' < "$d/bInterfaceNumber" 2>/dev/null)" = "$pin_ifn" ] || continue
+                        for t in $(find "$d" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+                            cand="${WWAN_DEV_ROOT:-/dev}/${t##*/}"
+                            if [ -e "$cand" ] && port_matches_netdev "$cand" "$t" && port_allowed_for_usb_vidpid "$cand" "$t" && port_passes_ati_probe "$cand"; then
+                                dd_card_pin_write "$live_ck" "$pin_ifn" "$cand" "$(physical_parent_of "$slot_parent" 2>/dev/null || true)" 2>/dev/null || true
+                                printf '%s\n' "$cand"
+                                exit 0
+                            fi
+                        done
+                    done
+                fi
+            fi
+        fi
         if [ -r /etc/custom_at_port ]; then
             custom_p=$(tr -d '\r\n' < /etc/custom_at_port 2>/dev/null || true)
-            if [ -n "$custom_p" ]; then
+            _owner_ck=""
+            [ -r /etc/config/.custom_at_port_owner ] && _owner_ck=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
+            if [ -n "$custom_p" ] && { [ -z "$_owner_ck" ] || [ -z "$live_ck" ] || [ "$_owner_ck" = "$live_ck" ]; }; then
                 case "$custom_p" in
                     *..*) exit 1 ;;
                     */ttyUSB[0-9]*|*/ttyACM[0-9]*|*/ttyFMI[0-9]*|*/wwan*at*|*/mhi_DUN*) ;;
                     *) exit 1 ;;
                 esac
-                if [ -e "$custom_p" ] && port_matches_netdev "$custom_p" && port_allowed_for_usb_vidpid "$custom_p"; then
+                if [ -e "$custom_p" ] && port_matches_netdev "$custom_p" && port_allowed_for_usb_vidpid "$custom_p" && port_passes_ati_probe "$custom_p"; then
+                    if [ -n "$live_ck" ] && command -v dd_card_pin_write >/dev/null 2>&1; then
+                        _c_ifn=""
+                        _c_sys=$(resolve_char_dev_sysfs "$custom_p" "${WWAN_SYSFS:-/sys}" 2>/dev/null || true)
+                        [ -n "$_c_sys" ] && _c_ifn=$(dd_port_ifnum "$_c_sys" 2>/dev/null || true)
+                        [ -n "$_c_ifn" ] && dd_card_pin_write "$live_ck" "$_c_ifn" "$custom_p" "" 2>/dev/null || true
+                    fi
                     write_safe_mirror /tmp/custom_at_port "$custom_p" 2>/dev/null || true
                     write_safe_mirror /tmp/master_sms_port "$custom_p" 2>/dev/null || true
                     printf '%s\n' "$custom_p"
                     exit 0
                 fi
-                exit 1
             fi
         fi
         port=$(field META_AT_PORT)
         case "$port" in
-            /dev/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;;
-            *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;
+            /dev/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && port_passes_ati_probe "$port" && { printf '%s\n' "$port"; exit 0; } ;;
+            *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && port_allowed_for_usb_vidpid "$port" && port_passes_ati_probe "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;
         esac
         resolve_sibling_at_port && exit 0
         for cand in "${WWAN_DEV_ROOT:-/dev}"/wwan*at* "${WWAN_DEV_ROOT:-/dev}"/mhi_DUN* "${WWAN_DEV_ROOT:-/dev}"/mhi*AT* "${WWAN_DEV_ROOT:-/dev}"/mhi*at* "${WWAN_DEV_ROOT:-/dev}"/ttyFMI* "${WWAN_DEV_ROOT:-/dev}"/ttyUSB* "${WWAN_DEV_ROOT:-/dev}"/ttyACM*; do
             [ -e "$cand" ] || continue
             case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
-            port_matches_netdev "$cand" && port_allowed_for_usb_vidpid "$cand" && { printf '%s\n' "$cand"; exit 0; }
+            port_matches_netdev "$cand" && port_allowed_for_usb_vidpid "$cand" && port_passes_ati_probe "$cand" && { printf '%s\n' "$cand"; exit 0; }
         done
         exit 1
         ;;

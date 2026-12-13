@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=152
+PKG_RELEASE:=153
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
@@ -52,6 +52,8 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/doanduy_vault_multi.json
 /etc/config/telegram_bot.conf
 /etc/config/original_imei.dat
+/etc/config/doanduy_at_pins.dat
+/etc/config/.custom_at_port_owner
 /etc/config/adshield_status
 /etc/config/adshield_family
 /etc/config/adshield_custom.conf

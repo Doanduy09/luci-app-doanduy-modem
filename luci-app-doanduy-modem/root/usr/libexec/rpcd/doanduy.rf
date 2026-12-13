@@ -180,22 +180,24 @@ EOF
 read_modem_factory_sn() {
 	local port="$1" cur_im="${2:-}" pre_raw="${3:-}" cmd="" out="" cand=""
 	if [ -n "$pre_raw" ]; then
-		cand=$(printf '%s\n' "$pre_raw" | tr -d '\r' | awk '
+		for cand in $(printf '%s\n' "$pre_raw" | tr -d '\r' | awk '
 			{ line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
-			line == "" || line == "OK" || line ~ /^AT[+!]/ { next }
-			line ~ /^\+EGMR:[[:space:]]*/ { sub(/^\+EGMR:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
-			line ~ /^\+CGSN:[[:space:]]*/ { sub(/^\+CGSN:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
-			line ~ /^[Ss]erial[^:]*:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
+			line == "" || line == "OK" || line == "ERROR" || line ~ /^AT[+!]/ { next }
+			line ~ /^\+EGMR:[[:space:]]*/ { sub(/^\+EGMR:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
+			line ~ /^\+CGSN:[[:space:]]*/ { sub(/^\+CGSN:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
+			line ~ /^[Ss]erial[^:]*:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
 			line ~ /^(\+|\^|\$G)/ { next }
-			{ gsub(/^"|"$/, "", line); print line; exit }
-		' | tr -cd 'A-Za-z0-9._-')
-		if [ "${#cand}" -ge 6 ] && is_valid_hw_uid "$cand" "$cur_im"; then
-			printf '%s' "$cand"
-			return 0
-		fi
+			{ gsub(/^"|"$/, "", line); print line }
+		'); do
+			cand=$(printf '%s' "$cand" | tr -cd 'A-Za-z0-9._-')
+			if [ "${#cand}" -ge 6 ] && is_valid_hw_uid "$cand" "$cur_im"; then
+				printf '%s' "$cand"
+				return 0
+			fi
+		done
 		return 1
 	fi
-	for cmd in "AT+CGSN=0" "AT+EGMR=0,5" "AT!NVSERIAL?"; do
+	for cmd in "AT+EGMR=0,5" "AT!NVSERIAL?" "AT+CGSN=0"; do
 		out=$(run_at "$port" "$cmd" 2>/dev/null || true)
 		[ -n "$out" ] || continue
 		case "$(classify_at_terminal "$out")" in
@@ -235,7 +237,7 @@ resolve_card_identity() {
 			bus_tag="usb:${vid}:${pid}"
 			if [ -r "$p/serial" ]; then
 				ser=$(cat "$p/serial" 2>/dev/null | tr -cd 'A-Za-z0-9._-')
-				if is_valid_hw_uid "$ser" "$cur_im"; then
+				if is_valid_hw_uid "$ser"; then
 					uid="sn=${ser}"
 				fi
 			fi
@@ -409,34 +411,43 @@ rf_write_safe() {
 }
 
 find_at_port() {
-	local p="" iface="" dev="" base="" usb_root="" tpath="" cand="" _etc_p=""
+	local req_iface="${1:-}" p="" iface="" dev="" base="" usb_root="" tpath="" cand="" _etc_p="" _owner_ck="" _live_ck=""
 	if [ -x /usr/bin/doanduy-modem-port ]; then
 		local selected="" lookup_status
-		selected=$(/usr/bin/doanduy-modem-port at --allow-standby 2>/dev/null)
+		if [ -n "$req_iface" ]; then
+			selected=$(/usr/bin/doanduy-modem-port at "$req_iface" --allow-standby --probe-ati 2>/dev/null)
+		else
+			selected=$(/usr/bin/doanduy-modem-port at --allow-standby --probe-ati 2>/dev/null)
+		fi
 		lookup_status=$?
-		case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; 2) ;; *) return 1 ;; esac
+		case "$lookup_status" in 0) printf '%s\n' "$selected"; return 0 ;; esac
 	fi
-	# Fallback only when doanduy-modem-port is absent or no duydoan5g interface is configured (rc=2): validate before mirroring!
+	# Fallback only when doanduy-modem-port is absent or no duydoan5g interface is configured: validate card ownership BEFORE mirroring!
 	if [ -r /etc/custom_at_port ]; then
 		_etc_p=$(tr -d ' \r\n\t' < /etc/custom_at_port 2>/dev/null || true)
-		if [ -n "$_etc_p" ]; then
-			if is_allowed_at_port "$_etc_p"; then
+		if [ -n "$_etc_p" ] && is_allowed_at_port "$_etc_p"; then
+			_owner_ck=""
+			[ -r /etc/config/.custom_at_port_owner ] && _owner_ck=$(tr -d ' \r\n\t' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
+			if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+				_live_ck=$(dd_sanitize_card_key "$(dd_resolve_card_uid_sysfs "$(resolve_rf_port_sysfs "$_etc_p" 2>/dev/null || true)" 2>/dev/null || true)")
+			fi
+			if { [ -z "$_owner_ck" ] || [ -z "$_live_ck" ] || [ "$_owner_ck" = "$_live_ck" ]; } && \
+			   { ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || dd_port_allowed_for_usb "$(resolve_rf_port_sysfs "$_etc_p" 2>/dev/null || true)"; }; then
 				rf_write_safe /tmp/custom_at_port "$_etc_p" 644 2>/dev/null || true
 				rf_write_safe /tmp/master_sms_port "$_etc_p" 644 2>/dev/null || true
 				echo "$_etc_p"
 				return 0
 			fi
-			return 1
 		fi
 	fi
-	if [ -f /tmp/duydoan5g_modem_meta ]; then
+	if [ -n "$req_iface" ] && [ -f "/tmp/duydoan5g_modem_meta_${req_iface}" ]; then
+		META_AT_PORT=$(read_kv_val "/tmp/duydoan5g_modem_meta_${req_iface}" META_AT_PORT)
+		[ -c "$META_AT_PORT" ] && { echo "$META_AT_PORT"; return 0; }
+	elif [ -f /tmp/duydoan5g_modem_meta ]; then
 		META_AT_PORT=$(read_kv_val /tmp/duydoan5g_modem_meta META_AT_PORT)
 		[ -c "$META_AT_PORT" ] && { echo "$META_AT_PORT"; return 0; }
 	fi
-	for p in "$(cat /tmp/custom_at_port 2>/dev/null)" "$(cat /tmp/master_sms_port 2>/dev/null)"; do
-		[ -c "$p" ] && { echo "$p"; return 0; }
-	done
-	iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+	iface="${req_iface:-$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)}"
 	[ -n "$iface" ] && dev=$(ubus call "network.interface.${iface}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 	[ -n "$dev" ] && base=$(readlink -f "/sys/class/net/$dev/device" 2>/dev/null)
 	if [ -d "$base" ]; then
@@ -451,10 +462,14 @@ find_at_port() {
 		local _vid="" _pid="" _ifn_list="02 03 06 04" _ifn="" _d=""
 		[ -r "$usb_root/idVendor" ] && _vid=$(tr 'A-F' 'a-f' < "$usb_root/idVendor" 2>/dev/null)
 		[ -r "$usb_root/idProduct" ] && _pid=$(tr 'A-F' 'a-f' < "$usb_root/idProduct" 2>/dev/null)
-		case "${_vid}:${_pid}" in
-			0e8d:7127) _ifn_list="06 03" ;;
-			0e8d:7126) _ifn_list="06 03 04" ;;
-		esac
+		if command -v dd_allowed_usb_at_ifnums >/dev/null 2>&1; then
+			_ifn_list=$(dd_allowed_usb_at_ifnums "$_vid" "$_pid" 2>/dev/null || printf '02 03 06 04')
+		else
+			case "${_vid}:${_pid}" in
+				0e8d:7127) _ifn_list="06 03" ;;
+				0e8d:7126) _ifn_list="06 03 04" ;;
+			esac
+		fi
 		for _ifn in $_ifn_list; do
 			for _d in "$usb_root"/*; do
 				[ -r "$_d/bInterfaceNumber" ] && [ "$(cat "$_d/bInterfaceNumber" 2>/dev/null)" = "$_ifn" ] || continue
@@ -463,12 +478,12 @@ find_at_port() {
 			done
 		done
 		[ "${_vid}:${_pid}" = "0e8d:7127" ] && return 1
-		for cand in ttyUSB3 ttyUSB1 ttyUSB2 ttyUSB0 ttyACM0 ttyACM1; do
+		for cand in ttyUSB2 ttyUSB3 ttyUSB1 ttyUSB0 ttyACM0 ttyACM1; do
 			tpath=$(find "$usb_root" -maxdepth 4 -name "$cand" 2>/dev/null | head -n 1)
 			[ -n "$tpath" ] && [ -c "/dev/$cand" ] && { echo "/dev/$cand"; return 0; }
 		done
 	fi
-	for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyACM0; do
+	for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0; do
 		[ -c "$p" ] && { echo "$p"; return 0; }
 	done
 	return 1
@@ -579,17 +594,37 @@ verify_modem_reset_cmd() {
 }
 
 detect_vendor() {
-	local port="$1" hint="$2" ati="$3" vid="" meta_v="" meta_port=""
-	if [ -f /tmp/duydoan5g_modem_meta ] && [ ! -L /tmp/duydoan5g_modem_meta ] && [ -r /tmp/duydoan5g_modem_meta ]; then
+	local port="$1" hint="$2" ati="$3" vid="" meta_v="" meta_port="" p_sys="" p_par=""
+	if [ -n "$hint" ] && [ "$hint" != "auto" ]; then
+		echo "$hint"
+		return 0
+	fi
+	if [ -n "$ati" ]; then
+		case "$ati" in
+			*Sierra*|*EM91*|*EM92*|*EM75*|*EM74*|*EM73*|*MC74*|*MC73*|*DW5811*|*DW5820*|*DW5808*|*DW5809*|*sierra*) echo "sierra"; return 0 ;;
+			*Quectel*|*quectel*|*RM50*|*RM52*|*RM55*|*RG50*|*RG52*|*EC25*|*EC20*|*EP06*|*EM12*|*EM16*|*EM20*) echo "quectel"; return 0 ;;
+			*Fibocom*|*FIBOCOM*|*FM350*|*FM150*|*FM160*|*L850*|*L860*|*NL668*|*fibocom*) echo "fibocom"; return 0 ;;
+			*Foxconn*|*foxconn*|*Dell*|*DW58*|*DW59*|*T77W*|*T99W*) echo "foxconn"; return 0 ;;
+			*SIMCOM*|*Simcom*|*simcom*|*SIM82*|*SIM76*|*SIM83*) echo "simcom"; return 0 ;;
+			*MeiG*|*Meig*|*MEIG*|*meig*|*SLM*|*SRM8*) echo "meig"; return 0 ;;
+			*Huawei*|*HUAWEI*|*huawei*) echo "huawei"; return 0 ;;
+			*Telit*|*telit*) echo "telit"; return 0 ;;
+			*Neoway*|*neoway*) echo "neoway"; return 0 ;;
+			*Gosuncn*|*gosuncn*) echo "gosuncn"; return 0 ;;
+			*Thales*|*Cinterion*|*thales*) echo "thales"; return 0 ;;
+		esac
+	fi
+	p_sys=$(resolve_rf_port_sysfs "$port" 2>/dev/null || true)
+	if [ -n "$p_sys" ] && command -v dd_physical_parent >/dev/null 2>&1; then
+		p_par=$(dd_physical_parent "$p_sys" 2>/dev/null || true)
+		[ -r "${p_par}/idVendor" ] && vid=$(tr 'A-F' 'a-f' < "${p_par}/idVendor" 2>/dev/null)
+	fi
+	if [ -z "$vid" ] && [ -f /tmp/duydoan5g_modem_meta ] && [ ! -L /tmp/duydoan5g_modem_meta ] && [ -r /tmp/duydoan5g_modem_meta ]; then
 		meta_port=$(read_kv_val /tmp/duydoan5g_modem_meta META_AT_PORT)
 		if [ -n "$meta_port" ] && [ "$meta_port" = "$port" ]; then
 			vid=$(read_kv_val /tmp/duydoan5g_modem_meta META_USB_VID)
 			meta_v=$(read_kv_val /tmp/duydoan5g_modem_meta META_VENDOR)
 		fi
-	fi
-	if [ -n "$hint" ] && [ "$hint" != "auto" ]; then
-		echo "$hint"
-		return 0
 	fi
 	case "${ati}|${meta_v}|${vid}" in
 		*Sierra*|*EM91*|*EM92*|*EM75*|*EM74*|*EM73*|*MC74*|*MC73*|*DW5811*|*DW5820*|*DW5808*|*DW5809*|*sierra*|*1199*) echo "sierra" ;;
@@ -958,7 +993,13 @@ case "$1" in
 		fi
 		case "$2" in
 			getStatus)
-				port=$(find_at_port 2>/dev/null || true)
+				req_iface=$(printf '%s' "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+				req_port=$(printf '%s' "$input" | jsonfilter -e '$.port' 2>/dev/null | tr -cd 'a-zA-Z0-9/_-')
+				if [ -n "$req_port" ] && is_allowed_at_port "$req_port"; then
+					port="$req_port"
+				else
+					port=$(find_at_port "$req_iface" 2>/dev/null || true)
+				fi
 				model=""
 				vendor=""
 				imei=""
@@ -1031,11 +1072,16 @@ case "$1" in
 				ttl_custom=0
 				[ -f "$CUSTOM_TTL_NFT" ] && ttl_custom=1
 
+				card_key=""
+				if [ -n "$card_id" ] && command -v dd_sanitize_card_key >/dev/null 2>&1; then
+					card_key=$(dd_sanitize_card_key "$card_id")
+				fi
 				json_init
 				json_add_boolean "success" 1
 				json_add_string "imei" "${imei:-}"
 				json_add_string "original_imei" "${orig_imei:-}"
 				json_add_string "card_id" "${card_id:-}"
+				json_add_string "card_key" "${card_key:-}"
 				[ "$legacy_unbound" -eq 1 ] && json_add_string "legacy_original_imei" "$legacy_imei"
 				json_add_boolean "legacy_unbound" "$legacy_unbound"
 				json_add_string "vendor" "${vendor:-unknown}"
