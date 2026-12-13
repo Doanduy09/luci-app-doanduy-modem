@@ -434,7 +434,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T16:35:31.740Z",
+      "verified_at": "2026-12-13T17:02:40.982Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -449,7 +449,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "20764f1bbdb26bdd1c9d5f5704b8c64b2655b7c9d03d96704ae7798f579b536d",
+          "sha256": "5daebc86a7f8fb03aa1b8a9e1dd4692ba5cea405c90c120e16fde491f4e77304",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -465,7 +465,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "9be060653aa54f3310d0842f65bcdd91fae31290fa918a9abe2973ec57f0c35e",
+          "sha256": "abeb45713dde275423bdc9345a4d92db0d7d51372ceb31060be5af6c976270f9",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -478,7 +478,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T16:35:31.865Z",
+      "verified_at": "2026-12-13T17:02:41.255Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -505,7 +505,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "20764f1bbdb26bdd1c9d5f5704b8c64b2655b7c9d03d96704ae7798f579b536d",
+          "sha256": "5daebc86a7f8fb03aa1b8a9e1dd4692ba5cea405c90c120e16fde491f4e77304",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -542,7 +542,7 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:26:29.342Z",
+      "verified_at": "2026-12-13T17:02:32.534Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -615,7 +615,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_join": {
-          "sha256": "f7b680bb9537ea003fe72702298ad0cd07ca6c00e1ca21b36e47fdb648dffbcc",
+          "sha256": "6145684bc3933278a454056651d77bc489192d68771b22b9ed385faf9f49370c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe": {
@@ -628,7 +628,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T16:35:31.986Z",
+      "verified_at": "2026-12-13T17:02:41.544Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "2cbe1d1e9db64f1a0caa62a4fcc05d18439e8fbb0d400253a2ab204862096b03",
+          "sha256": "7b80f0c41366bb28191452451598e2ae58892af059cdefccc1bf5b0d7a84d88f",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

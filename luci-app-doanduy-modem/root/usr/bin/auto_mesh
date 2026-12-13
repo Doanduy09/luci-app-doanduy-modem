@@ -38,6 +38,7 @@ DIRECT_OK_STREAK_FILE="/tmp/doanduy_mesh_direct_streak"
 PAIR_UNTIL_FILE="/tmp/doanduy_mesh_pair_until"
 JOIN_UNTIL_FILE="/tmp/doanduy_mesh_join_until_epoch"
 ONBOARD_GW_FILE="/tmp/doanduy_mesh_onboard_gw"
+ONBOARD_BSSID_FILE="/tmp/doanduy_mesh_onboard_bssid"
 IDLE_FLAG_FILE="/tmp/doanduy_mesh_auto_idle"
 HAD_PEER_FILE="/tmp/doanduy_mesh_had_peer"
 PAUSED_APS_FILE="/etc/config/doanduy_mesh_paused_aps"
@@ -193,10 +194,11 @@ sync_mesh_join_ap() {
 			rm -f "$_ops" 2>/dev/null || true
 		fi
 	fi
-	if [ "$(_mesh_uci_get_committed dhcp mesh_join.interface 2>/dev/null)" != "mesh_join" ]; then
+	if [ "$(_mesh_uci_get_committed dhcp mesh_join.interface 2>/dev/null)" != "mesh_join" ] || \
+	   [ "$(_mesh_uci_get_committed dhcp mesh_join.dhcpv4 2>/dev/null)" != "server" ]; then
 		_ops=$(mktemp /tmp/dd_mesh_jd.XXXXXX 2>/dev/null || true)
 		if [ -n "$_ops" ] && [ -f "$_ops" ]; then
-			printf 'delete mesh_join\nset mesh_join=dhcp\nset mesh_join.interface=mesh_join\nset mesh_join.start=10\nset mesh_join.limit=20\nset mesh_join.leasetime=10m\nset mesh_join.force=1\n' > "$_ops"
+			printf 'delete mesh_join\nset mesh_join=dhcp\nset mesh_join.interface=mesh_join\nset mesh_join.dhcpv4=server\nset mesh_join.start=10\nset mesh_join.limit=20\nset mesh_join.leasetime=10m\nset mesh_join.force=1\n' > "$_ops"
 			_mesh_uci_apply_isolated dhcp "$_ops" 2>/dev/null && _d_ch=1 || true
 			rm -f "$_ops" 2>/dev/null || true
 		fi
@@ -247,8 +249,13 @@ EOF_JF
 	fi
 	[ "$_n_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
 	[ "$_f_ch" = "1" ] && [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
-	[ "$_d_ch" = "1" ] && command -v dnsmasq_ctl_locked >/dev/null 2>&1 && dnsmasq_ctl_locked restart >/dev/null 2>&1 || true
 	[ "$_w_ch" = "1" ] && safe_wifi_reload 0 || true
+	if [ "$_d_ch" != "1" ] && ! grep -q 'dhcp-range=set:mesh_join,' /var/etc/dnsmasq.conf* 2>/dev/null; then
+		if command -v ubus >/dev/null 2>&1 && [ -n "$(ubus call network.interface.mesh_join status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)" ]; then
+			_d_ch=1
+		fi
+	fi
+	[ "$_d_ch" = "1" ] && command -v dnsmasq_ctl_locked >/dev/null 2>&1 && dnsmasq_ctl_locked restart >/dev/null 2>&1 || true
 }
 
 _mesh_discover_upstream_gw_on_dev() {
@@ -275,13 +282,14 @@ EOS
 }
 
 _mesh_save_onboarded_creds() {
-	local _resp="$1" _ok="" _ss="" _kk="" _cc="" _ip="" _used="" _ops=""
+	local _resp="$1" _ok="" _ss="" _kk="" _cc="" _ip="" _mb="" _used="" _ops=""
 	_ok=$(printf '%s' "$_resp" | jsonfilter -e '@.ok' 2>/dev/null || true)
 	[ "$_ok" = "true" ] || return 1
 	_ss=$(printf '%s' "$_resp" | jsonfilter -e '@.ssid' 2>/dev/null | tr -d '\r\n')
 	_kk=$(printf '%s' "$_resp" | jsonfilter -e '@.key' 2>/dev/null | tr -d '\r\n')
 	_cc=$(printf '%s' "$_resp" | jsonfilter -e '@.cluster_id' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
 	_ip=$(printf '%s' "$_resp" | jsonfilter -e '@.controller_ip' 2>/dev/null | tr -cd '0-9.')
+	_mb=$(printf '%s' "$_resp" | jsonfilter -e '@.mesh_bssid' 2>/dev/null | tr 'a-z' 'A-Z' | tr -cd '0-9A-F:')
 	_used=$(printf '%s' "$_resp" | jsonfilter -e '@.used_ips' 2>/dev/null | tr -cd '0-9.,')
 	[ -n "$_ss" ] && [ "${#_kk}" -ge 8 ] && [ "$_kk" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] || return 1
 	_ops=$(mktemp /tmp/dd_mesh_ob.XXXXXX 2>/dev/null || true)
@@ -297,6 +305,11 @@ _mesh_save_onboarded_creds() {
 	fi
 	rm -f "$_ops" 2>/dev/null || true
 	[ -n "$_ip" ] && printf '%s\n' "$_ip" > "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" 2>/dev/null || true
+	if printf '%s' "$_mb" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'; then
+		printf '%s\n' "$_mb" > "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" 2>/dev/null || true
+	else
+		rm -f "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" 2>/dev/null || true
+	fi
 	[ -n "$_used" ] && printf '%s\n' "$_used" | tr ',' ' ' > /tmp/doanduy_mesh_used_ips 2>/dev/null || true
 	get_mesh_cfg
 	log_mesh "Đã nhận khóa Mesh tự động từ Controller (${_ip:-unknown}) -> Tự động kết nối cụm ${_ss}!"
@@ -346,7 +359,7 @@ _mesh_try_join_onboarding() {
 	rm -f "$_ops" 2>/dev/null || true
 	[ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
 	safe_wifi_reload_sync >/dev/null 2>&1 || true
-	while [ "$_w" -lt 8 ]; do
+	while [ "$_w" -lt 15 ]; do
 		_jip=$(ubus call network.interface.mesh_join status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
 		[ -n "$_jip" ] && break
 		_w=$((_w + 1))
@@ -3037,18 +3050,21 @@ get_mac_seed_oct() {
 }
 
 parse_iw_scan_mesh() {
-	local relay_ssid="$1" my_macs="$2"
-	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" '
+	local relay_ssid="$1" my_macs="$2" ob_bss=""
+	[ -r "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" ] && ob_bss=$(tr 'a-z' 'A-Z' < "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" 2>/dev/null | tr -cd '0-9A-F:' || true)
+	printf '%s' "$ob_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || ob_bss=""
+	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" '
 		BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
 		function flush_bss() {
 			if ((essid == s1 || essid == s2 || essid == s3) && bssid != "" && index(own, "," bssid ",") == 0) {
 				s = sig + 0
 				wbon = (chan+0 >= 36 && chan+0 < 149) ? 40 : 0
-				if (pref_r == "1" && essid == s3) {
+				obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
+				if (pref_r == "1" && essid == s3 && obon == 0) {
 					tier = 2; sc = 2000 + wbon + s
 				} else {
-					tier = ((essid == s1 || essid == s2) && s >= -78) ? 1 : 2
-					sc = (tier == 1 ? 1000 : 0) + wbon + s
+					tier = (obon > 0 || ((essid == s1 || essid == s2) && s >= -78)) ? 1 : 2
+					sc = obon + (tier == 1 ? 1000 : 0) + wbon + s
 				}
 				if (sc > best_score) {
 					best_score = sc
@@ -3073,7 +3089,9 @@ scan_for_master_mesh() {
 	FOUND_MESH_RADIO=""
 	FOUND_MESH_TIER="1"
 	local cand_ifs="" dev w_if raw my_macs best_line best_score=-9999 best_out="" best_wif="" score
-	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier scan_5g_ok=0 empty_5g_fb=0 w_band
+	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier scan_5g_ok=0 empty_5g_fb=0 w_band ob_bss=""
+	[ -r "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" ] && ob_bss=$(tr 'a-z' 'A-Z' < "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" 2>/dev/null | tr -cd '0-9A-F:' || true)
+	printf '%s' "$ob_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || ob_bss=""
 	my_macs=$(get_all_local_macs)
 
 	for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
@@ -3094,17 +3112,18 @@ scan_for_master_mesh() {
 		if command -v iwinfo >/dev/null 2>&1; then
 			raw=$(iwinfo "$w_if" scan 2>/dev/null)
 			if [ -n "$raw" ]; then
-				best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" '
+				best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" '
 					BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
 					function flush_cell() {
 						if ((essid == s1 || essid == s2 || essid == s3) && bssid != "" && index(own, "," bssid ",") == 0) {
 							s = sig + 0
 							wbon = (chan+0 >= 36 && chan+0 < 149) ? 40 : 0
-							if (pref_r == "1" && essid == s3) {
+							obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
+							if (pref_r == "1" && essid == s3 && obon == 0) {
 								tier = 2; sc = 2000 + wbon + s
 							} else {
-								tier = ((essid == s1 || essid == s2) && s >= -78) ? 1 : 2
-								sc = (tier == 1 ? 1000 : 0) + wbon + s
+								tier = (obon > 0 || ((essid == s1 || essid == s2) && s >= -78)) ? 1 : 2
+								sc = obon + (tier == 1 ? 1000 : 0) + wbon + s
 							}
 							if (sc > best_score) {
 								best_score = sc
@@ -7222,7 +7241,7 @@ restore_default_standalone() {
 	export _MESH_WOPS_FILE
 	ensure_mesh_uci
 	clear_mesh_mgmt_aliases
-	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
+	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
 	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	local _rp_out=""
 	_rp_out=$(restore_paused_user_aps) || _wifi_commit_ok=0
@@ -9209,7 +9228,7 @@ reconcile_once() {
 							_cur_sb=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
 							_cur_sr=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
 							_cur_sc=$([ -n "$_cur_sr" ] && _mesh_uci_get_committed wireless "${_cur_sr}.channel" 2>/dev/null || true)
-							if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ]; then
+							if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.key 2>/dev/null || true)" != "$CFG_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)" != "$FOUND_MESH_SSID" ]; then
 								apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || true
 								rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
 							fi

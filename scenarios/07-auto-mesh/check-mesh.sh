@@ -1040,4 +1040,144 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   [ "$(pick_free_node_ip 192.168.1)" = "192.168.1.10" ]
 )
 
+# Case 15 (r160): mesh_join dhcpv4=server + dnsmasq range self-heal, mesh_bssid affinity (+5000), and key/ssid mismatch trigger in reconcile_once
+(
+  c15="$fixture/c15_funcs.sh"
+  mkdir -p "$fixture/c15_run"
+  grep -q '"mesh_bssid":"%s"' "$mod_dir/root/www/cgi-bin/mesh_join"
+  {
+    sed -n '/^sync_mesh_join_ap() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_save_onboarded_creds() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^parse_iw_scan_mesh() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^reconcile_once() {$/,/^}$/p' "$auto_mesh"
+  } > "$c15"
+  . "$c15"
+
+  CFG_ENABLED="1"
+  CFG_RELAY_AP="0"
+  CFG_SSID="DOANDUY_MESH"
+  LEGACY_MESH_SSID="SysMesh_Backhaul"
+  JOIN_MESH_SSID="DOANDUY_MESH_JOIN"
+  JOIN_MESH_KEY="DDMeshJoin#2026"
+  CFG_KEY="ddm_50021275def8b4733f6b48c9"
+  CFG_PREFER_RELAY="0"
+  ONBOARD_BSSID_FILE="$fixture/c15_onboard_bssid"
+  ONBOARD_GW_FILE="$fixture/c15_onboard_gw"
+
+  # 15a: sync_mesh_join_ap sets dhcp.mesh_join.dhcpv4=server and restarts dnsmasq
+  _mesh_is_join_window_open() { return 0; }
+  _mesh_pick_join_radio() { echo "radio0"; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network mesh_join.ipaddr") echo "192.168.252.1" ;;
+      "firewall mesh_join_zone.name") echo "mesh_join" ;;
+      "wireless mesh_join_ap.ssid") echo "DOANDUY_MESH_JOIN" ;;
+      "wireless mesh_join_ap.device") echo "radio0" ;;
+      "wireless mesh_join_ap.key") echo "DDMeshJoin#2026" ;;
+      *) echo "" ;;
+    esac
+  }
+  : > "$fixture/c15_dhcp_ops"
+  _mesh_uci_apply_isolated() {
+    [ "$1" = "dhcp" ] && cat "$2" >> "$fixture/c15_dhcp_ops"
+    return 0
+  }
+  dnsmasq_ctl_locked() { echo "$1" > "$fixture/c15_dnsmasq_ctl"; }
+  safe_wifi_reload() { :; }
+  teardown_mesh_join_ap() { :; }
+  sync_mesh_join_ap "controller"
+  grep -q 'set mesh_join\.dhcpv4=server' "$fixture/c15_dhcp_ops"
+  [ "$(cat "$fixture/c15_dnsmasq_ctl")" = "restart" ]
+
+  # 15b: _mesh_save_onboarded_creds saves mesh_bssid to ONBOARD_BSSID_FILE
+  get_mesh_cfg() { :; }
+  log_mesh() { :; }
+  jsonfilter() {
+    local _raw=""; _raw=$(cat)
+    case "$*" in
+      *"@.ok"*) echo "true" ;;
+      *"@.ssid"*) echo "DOANDUY_MESH" ;;
+      *"@.key"*) echo "ddm_50021275def8b4733f6b48c9" ;;
+      *"@.cluster_id"*) echo "2425a46ddbea3976" ;;
+      *"@.controller_ip"*) echo "192.168.1.1" ;;
+      *"@.mesh_bssid"*) echo "ca:7f:54:bc:aa:88" ;;
+      *"@.used_ips"*) echo "192.168.1.1" ;;
+    esac
+  }
+  _mesh_save_onboarded_creds '{"ok":true}'
+  [ "$(cat "$ONBOARD_BSSID_FILE")" = "CA:7F:54:BC:AA:88" ]
+
+  # 15c: parse_iw_scan_mesh prefers ONBOARD_BSSID (-60 dBm) over louder neighbor (-40 dBm)
+  _best=$(printf 'BSS de:d8:7c:54:8c:d8(on phy1-sta0)\n\tprimary channel: 36\n\tsignal: -40.00 dBm\n\tSSID: DOANDUY_MESH\nBSS ca:7f:54:bc:aa:88(on phy1-sta0)\n\tprimary channel: 36\n\tsignal: -60.00 dBm\n\tSSID: DOANDUY_MESH\n' | parse_iw_scan_mesh "DOANDUY_MESH_R" ",00:11:22:33:44:55,")
+  printf '%s' "$_best" | grep -q '|CA:7F:54:BC:AA:88|-60|1|'
+
+  # 15d: reconcile_once invokes apply_node_role when mesh_sta.key mismatches CFG_KEY even if BSSID/channel match
+  CFG_MODE="node"
+  LOST_TS_FILE="$fixture/c15_lost"
+  HAD_PEER_FILE="$fixture/c15_had"
+  NUDGE_DONE_FILE="$fixture/c15_nudge"
+  PAIR_UNTIL_FILE="$fixture/c15_pair"
+  SCAN_MISS_FILE="$fixture/c15_miss"
+  CTRL_LOST_TS_FILE="$fixture/c15_clost"
+  IDLE_FLAG_FILE="$fixture/c15_idle"
+  NODE_SVC_STATE_FILE="$fixture/c15_svc"
+  NODE_SVC_MODE_FILE="$fixture/c15_mode"
+  WIRED_WAN_MARKER="$fixture/c15_wired"
+  AP_ROAM_SNAP_FILE="$fixture/c15_roam"
+  rm -f "$fixture/c15_mode" "$fixture/c15_wired" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+  echo "500" > "$LOST_TS_FILE"
+  mkdir -p "$fixture/c15_nudge_dir"
+  is_r1_lan_tunnel_active() { return 1; }
+  ensure_mesh_uci() { :; }
+  get_mesh_cfg() { :; }
+  _mesh_local_modem_all_no_sim() { return 1; }
+  has_local_modem_hw() { return 1; }
+  get_active_role() { echo "node"; }
+  get_local_uplink_info() { echo ""; }
+  _mesh_is_l2_mode_active() { return 1; }
+  flush_brlan_master_subnet() { :; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  get_node_ip() { echo "192.168.1.10"; }
+  get_pairing_remaining() { echo "0"; }
+  verify_unique_node_ip() { :; }
+  uci() { echo ""; }
+  ubus() { echo ""; }
+  jsonfilter() { echo ""; }
+  ping() { return 1; }
+  arping() { return 1; }
+  sleep() { :; }
+  get_wired_wan_uplink_if() { echo ""; }
+  probe_wired_mesh_upstream() { return 1; }
+  mono_now() { echo "520"; }
+  get_mesh_sta_ifname() { echo "phy1-sta0"; }
+  _mesh_sta_is_associated() { return 1; }
+  ifup() { :; }
+  _mesh_try_join_onboarding() { return 1; }
+  scan_for_master_mesh() {
+    FOUND_MESH_SSID="DOANDUY_MESH"
+    FOUND_MESH_CHAN="36"
+    FOUND_MESH_BSSID="CA:7F:54:BC:AA:88"
+    FOUND_MESH_RADIO="radio1"
+    FOUND_MESH_TIER="1"
+    return 0
+  }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "wireless mesh_sta.bssid") echo "CA:7F:54:BC:AA:88" ;;
+      "wireless mesh_sta.device") echo "radio1" ;;
+      "wireless radio1.channel") echo "36" ;;
+      "wireless mesh_sta.key") echo "OLD_WRONG_KEY" ;;
+      "wireless mesh_sta.ssid") echo "DOANDUY_MESH" ;;
+      *) echo "" ;;
+    esac
+  }
+  : > "$fixture/c15_applied"
+  apply_node_role() { echo "$1|$3|$CFG_KEY" > "$fixture/c15_applied"; return 0; }
+  sync_mesh_join_ap() { :; }
+  is_epoch_current() { return 0; }
+  refresh_status_cache() { :; }
+  reconcile_once
+  grep -q '^DOANDUY_MESH|CA:7F:54:BC:AA:88|ddm_50021275def8b4733f6b48c9$' "$fixture/c15_applied"
+)
+
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, and Flat L2 192.168.1.x unified LAN."
