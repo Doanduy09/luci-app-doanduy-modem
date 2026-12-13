@@ -3430,6 +3430,72 @@ reconcile_wwan_rps() {
     done
 }
 
+wd_iface_no_sim() {
+    local _iface="$1" _meta="" _mode="" _simf="" _sim_st="" _last_p="" _now_p="" _port="" _cp1="" _cp2="" _if_cnt=""
+    [ -n "$_iface" ] || return 1
+    wd_sms_renew_busy && return 1
+    [ -f /tmp/sms_sending.lock ] && return 1
+    [ -d "/tmp/duydoan5g_modem_meta_${_iface}" ] && return 1
+    _meta="/tmp/duydoan5g_modem_meta_${_iface}"
+    if [ -r "$_meta" ]; then
+        _mode=$(awk -F= '$1=="META_MODE"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "$_meta" 2>/dev/null || true)
+        [ "$_mode" = "phone_dhcp" ] && return 1
+    fi
+    _simf="/tmp/duydoan5g_sim_status_${_iface}"
+    [ -r "$_simf" ] && _sim_st=$(tr -cd 'A-Za-z0-9_' < "$_simf" 2>/dev/null || true)
+    case "$_sim_st" in
+        READY|SIM_PIN|SIM_PUK) return 1 ;;
+    esac
+    mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+    _now_p=$(mono_sec)
+    [ -r "${WD_STATE_DIR}/sim_probe_${_iface}" ] && _last_p=$(tr -cd '0-9' < "${WD_STATE_DIR}/sim_probe_${_iface}" 2>/dev/null || echo 0)
+    if [ "$_sim_st" = "NO_SIM" ] && [ "${_last_p:-0}" -gt 0 ] && [ $((_now_p - _last_p)) -lt 30 ]; then
+        return 0
+    fi
+    if command -v read_iface_meta_field >/dev/null 2>&1; then
+        _port=$(read_iface_meta_field "$_iface" META_AT_PORT "" 2>/dev/null || true)
+    fi
+    if [ ! -c "${_port:-}" ] && [ -x /usr/bin/doanduy-modem-port ]; then
+        _port=$(/usr/bin/doanduy-modem-port at "$_iface" --allow-standby 2>/dev/null || true)
+    fi
+    if [ ! -c "${_port:-}" ]; then
+        _if_cnt=$(uci -q show network 2>/dev/null | grep -c "\.proto='duydoan5g'$" || echo 0)
+        [ "${_if_cnt:-0}" -le 1 ] && command -v get_at_port >/dev/null 2>&1 && _port=$(get_at_port 2>/dev/null || true)
+    fi
+    if [ ! -c "${_port:-}" ]; then
+        [ "$_sim_st" = "NO_SIM" ] && return 0
+        return 1
+    fi
+    _cp1=$(wd_at_cmd "$_port" "AT+CPIN?" 3 2>/dev/null || true)
+    if [ -n "$_cp1" ] && ! printf '%s' "$_cp1" | grep -qiE '\+CPIN:|\+CME ERROR:' && printf '%s' "$_cp1" | grep -qiE 'ERROR'; then
+        wd_at_cmd "$_port" "AT+CMEE=1" 3 >/dev/null 2>&1 || true
+        _cp1=$(wd_at_cmd "$_port" "AT+CPIN?" 3 2>/dev/null || true)
+    fi
+    printf '%s\n' "$_now_p" > "${WD_STATE_DIR}/sim_probe_${_iface}" 2>/dev/null || true
+    if printf '%s' "$_cp1" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
+        printf 'READY\n' > "$_simf" 2>/dev/null || true
+        return 1
+    elif printf '%s' "$_cp1" | grep -qiE 'SIM PIN'; then
+        printf 'SIM_PIN\n' > "$_simf" 2>/dev/null || true
+        return 1
+    elif printf '%s' "$_cp1" | grep -qiE 'SIM PUK'; then
+        printf 'SIM_PUK\n' > "$_simf" 2>/dev/null || true
+        return 1
+    elif printf '%s' "$_cp1" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*10([^0-9]|$)|not inserted|no SIM'; then
+        if [ "$_sim_st" != "NO_SIM" ]; then
+            sleep 2
+            _cp2=$(wd_at_cmd "$_port" "AT+CPIN?" 3 2>/dev/null || true)
+            if ! printf '%s' "$_cp2" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*10([^0-9]|$)|not inserted|no SIM'; then
+                return 1
+            fi
+        fi
+        printf 'NO_SIM\n' > "$_simf" 2>/dev/null || true
+        return 0
+    fi
+    [ "$_sim_st" = "NO_SIM" ] && return 0
+    return 1
+}
+
 process_watchdog_iface() {
     local ACT_IFACE="$1" up_sec if_json if_state if_pending CUR_TS START_HEAL_S DUR SIG_INFO _rat _rsrp
     local t4_was_en=0 t4_dev="" t4_node="" t4_slot=""
@@ -3476,6 +3542,15 @@ process_watchdog_iface() {
             return 0
         fi
         if watchdog_interface_enabled "$ACT_IFACE" "$if_json" && [ "$up_sec" -ge 90 ] && [ "$if_state" = "false" ] && [ "$if_pending" = "false" ] && [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && ! wd_sms_renew_busy; then
+            if wd_iface_no_sim "$ACT_IFACE"; then
+                FAIL_STREAK=0
+                SILENT_FREEZE_CNT=0
+                HEALTHY_STREAK=0
+                record_probe_state "no_sim" "$ACT_IFACE" ""
+                IFACE_NEXT_SLEEP=30
+                save_iface_wd_state "$ACT_IFACE"
+                return 0
+            fi
             _ig_dev=$(printf '%s' "$if_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
             _ig_slot=$(wd_resolve_iface_slot "$ACT_IFACE" "$_ig_dev" "")
             _ig_key=$(wd_slot_key "$ACT_IFACE" "$_ig_slot")
@@ -3518,6 +3593,15 @@ process_watchdog_iface() {
     fi
 
     sample_wwan_health "$ACT_IFACE"
+    if wd_iface_no_sim "$ACT_IFACE"; then
+        FAIL_STREAK=0
+        SILENT_FREEZE_CNT=0
+        HEALTHY_STREAK=0
+        record_probe_state "no_sim" "$ACT_IFACE" ""
+        IFACE_NEXT_SLEEP=30
+        save_iface_wd_state "$ACT_IFACE"
+        return 0
+    fi
     if [ "$WATCHDOG_PROBE_STATE" = captive_portal ]; then
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0

@@ -1255,6 +1255,11 @@ is_lan_auto_shift_eligible() {
     [ "$(uci -q get dhcp.lan.ignore 2>/dev/null)" != "1" ] || return 1
     # Never auto-shift a Mesh Node or L2 tunnel node!
     [ -z "$(uci -q get network.mesh_uplink 2>/dev/null)" ] || return 1
+    case "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" in
+        l2_node) return 1 ;;
+        l3_node) ;;
+        *) [ -f /tmp/doanduy_mesh_node_paused ] && return 1 ;;
+    esac
     if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
         _r1=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)
         [ "$_r1" = "172.31.252.2" ] && return 1
@@ -7029,6 +7034,11 @@ daemon_init_step() {
     load_cfg
     if [ "$ENABLED" != "1" ]; then
         log_evt "daemon_disabled_in_uci exiting"
+        cleanup_locked
+        return 2
+    fi
+    if [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" = "l2_node" ]; then
+        log_evt "mesh_l2_node_paused skipping_mwan"
         cleanup_locked
         return 2
     fi

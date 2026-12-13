@@ -984,6 +984,45 @@ detect_modem_profile() {
     fi
 }
 
+probe_cpin_cmee() {
+    [ -c "$AT_PORT" ] || return 1
+    local out=""
+    out=$(safe_at_once "$AT_PORT" "AT+CPIN?" 2>/dev/null || true)
+    if [ -n "$out" ] && ! printf '%s' "$out" | grep -qiE '\+CPIN:|\+CME ERROR:' && printf '%s' "$out" | grep -qiE 'ERROR'; then
+        safe_at_once "$AT_PORT" "AT+CMEE=1" >/dev/null 2>&1 || true
+        out=$(safe_at_once "$AT_PORT" "AT+CPIN?" 2>/dev/null || true)
+    fi
+    printf '%s' "$out"
+}
+
+is_cpin_no_sim() {
+    printf '%s' "$1" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*10([^0-9]|$)|not inserted|no SIM'
+}
+
+other_iface_has_sim() {
+    local _m="" _ic="" _sf="" _st=""
+    for _m in /tmp/duydoan5g_modem_meta_*; do
+        [ -r "$_m" ] || continue
+        [ "$_m" = "/tmp/duydoan5g_modem_meta_${interface}" ] && continue
+        _ic=$(awk -F= '$1=="META_ICCID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "$_m" 2>/dev/null || true)
+        [ -n "$_ic" ] && return 0
+    done
+    for _sf in /tmp/duydoan5g_sim_status_*; do
+        [ -r "$_sf" ] || continue
+        [ "$_sf" = "/tmp/duydoan5g_sim_status_${interface}" ] && continue
+        _st=$(tr -cd 'A-Za-z0-9_' < "$_sf" 2>/dev/null || true)
+        case "$_st" in READY|SIM_PIN|SIM_PUK) return 0 ;; esac
+    done
+    return 1
+}
+
+write_iface_sim_status() {
+    local _st="$1"
+    [ -n "${interface:-}" ] || return 0
+    dialer_write_synced "/tmp/duydoan5g_sim_status_${interface}" "${_st}
+" 2>/dev/null || printf '%s\n' "$_st" > "/tmp/duydoan5g_sim_status_${interface}" 2>/dev/null || true
+}
+
 sync_sim_status() {
     [ -c "$AT_PORT" ] || return 0
     local iccid="" cmd out crsm_hex=""
@@ -1001,15 +1040,28 @@ sync_sim_status() {
     fi
     if [ -z "$iccid" ]; then
         local _cp_chk=""
-        _cp_chk=$(safe_at_once "$AT_PORT" "AT+CPIN?" 2>/dev/null || true)
-        if printf '%s' "$_cp_chk" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*(10|13)'; then
+        _cp_chk=$(probe_cpin_cmee)
+        if is_cpin_no_sim "$_cp_chk"; then
             MODEM_ICCID=""
-            rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null || true
-            echo "NO_SIM" > /tmp/master_sim_status 2>/dev/null || true
+            write_iface_sim_status "NO_SIM"
+            if ! other_iface_has_sim; then
+                rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null || true
+                echo "NO_SIM" > /tmp/master_sim_status 2>/dev/null || true
+            fi
+        elif printf '%s' "$_cp_chk" | grep -qiE 'SIM PIN'; then
+            write_iface_sim_status "SIM_PIN"
+            [ "$(cat /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ] && echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
+        elif printf '%s' "$_cp_chk" | grep -qiE 'SIM PUK'; then
+            write_iface_sim_status "SIM_PUK"
+            [ "$(cat /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ] && echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
+        elif printf '%s' "$_cp_chk" | grep -qiE '\+CPIN:[[:space:]]*READY'; then
+            write_iface_sim_status "READY"
+            [ "$(cat /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ] && echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
         fi
         return 0
     fi
     MODEM_ICCID="$iccid"
+    write_iface_sim_status "READY"
     echo "$iccid" > /tmp/sms_current_iccid 2>/dev/null || true
     echo "$iccid" > /tmp/current_sim_iccid 2>/dev/null || true
     if [ -x /usr/bin/sms_security_guardian ]; then
@@ -1020,6 +1072,8 @@ sync_sim_status() {
         else
             echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
         fi
+    elif [ "$(cat /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ]; then
+        echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
     fi
 }
 
@@ -1027,9 +1081,10 @@ wait_modem_ready() {
     [ -c "$AT_PORT" ] || return 0
     local w=0 cpin_out reg_out cmd
     while [ "$w" -lt 6 ] && [ "$STOP_REQ" = "0" ]; do
-        cpin_out=$(safe_at_once "$AT_PORT" "AT+CPIN?")
+        cpin_out=$(probe_cpin_cmee)
         echo "$cpin_out" | grep -qiE '\+CPIN:[[:space:]]*READY' && break
-        if echo "$cpin_out" | grep -qiE 'SIM not inserted|\+CME ERROR:[[:space:]]*10'; then
+        if is_cpin_no_sim "$cpin_out"; then
+            write_iface_sim_status "NO_SIM"
             logger -t duydoan5g "SIM missing on $AT_PORT ($cpin_out)"
             return 0
         fi
@@ -1446,7 +1501,7 @@ pre_dial_prepare() {
            { [ -f "$pin_halt_cfg" ] && [ "$(cat "$pin_halt_cfg" 2>/dev/null)" = "$pin_hash" ]; }; then
             logger -t duydoan5g "SIM PIN auto-unlock HALTED on $interface (previous PIN failed; unlock safely via LuCI SIM PIN/PUK wizard)"
         else
-            cpin_res=$(safe_at_once "$AT_PORT" "AT+CPIN?")
+            cpin_res=$(probe_cpin_cmee)
             if echo "$cpin_res" | grep -qi "SIM PIN"; then
                 printf '%s\n' "$pin_hash" > "$PIN_FLAG" 2>/dev/null || true
                 pin_out=$(safe_at_once "$AT_PORT" "AT+CPIN=\"$pincode\"")
@@ -3276,6 +3331,7 @@ run_mtk_pcie_dial() {
     logger -t duydoan5g "Starting MTK PCIe MBIM dialer on $IFNAME (Ctrl: $CTRL_DEV, APN: $apn)"
     local rf_state mtk_caps_streak=0
     while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+        [ -c "$AT_PORT" ] && wait_for_sim_if_missing && continue
         detach_bridge_master
         rf_state=$(mbim_run_to 5 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
         [ "$rf_state" = "off" ] && mbim_run_to 5 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
@@ -3316,10 +3372,53 @@ ensure_dynamic_dhcpv6() {
     ubus call network add_dynamic "$(json_dump)" >/dev/null 2>&1 || true
 }
 
+wait_for_sim_if_missing() {
+    [ "$MODE" = "phone_dhcp" ] && return 1
+    [ -c "${AT_PORT:-}" ] || return 1
+    local _cp1="" _cp2="" _logged=0 _ticks=0 _sim_back=0
+    _cp1=$(probe_cpin_cmee)
+    is_cpin_no_sim "$_cp1" || return 1
+    sleep 2
+    [ "$STOP_REQ" = "0" ] || return 0
+    _cp2=$(probe_cpin_cmee)
+    is_cpin_no_sim "$_cp2" || return 1
+
+    rm -f "$DIALING_FLAG" 2>/dev/null || true
+    sync_sim_status
+    write_modem_meta
+    proto_init_update "$IFNAME" 0
+    proto_send_update "$interface"
+
+    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ] && [ -c "$AT_PORT" ]; do
+        if [ "$_logged" -eq 0 ]; then
+            logger -t duydoan5g "No SIM inserted on $IFNAME ($AT_PORT); idling dialer until SIM hot-insert"
+            _logged=1
+        fi
+        _ticks=0
+        while [ "$_ticks" -lt 15 ] && [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+            sleep 1
+            _ticks=$((_ticks + 1))
+        done
+        [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ] && [ -c "$AT_PORT" ] || break
+        _cp2=$(probe_cpin_cmee)
+        if printf '%s' "$_cp2" | grep -qiE '\+CPIN:[[:space:]]*(READY|SIM PIN|SIM PUK)'; then
+            _sim_back=1
+            break
+        fi
+        is_cpin_no_sim "$_cp2" && sync_sim_status
+    done
+    if [ "$_sim_back" -eq 1 ] && [ "$STOP_REQ" = "0" ]; then
+        logger -t duydoan5g "SIM detected on $IFNAME ($AT_PORT); resuming 5G dialer"
+        pre_dial_prepare
+    fi
+    return 0
+}
+
 run_fm350_usb_dial() {
     local cid="$MODEM_PDP_IDX" active_cid="$MODEM_PDP_IDX" cgp v4 v6 gw4 gtdns_out dns4 dns6 dns_all sig last_sig=""
     logger -t duydoan5g "Starting FM350 USB static IP dialer on $IFNAME (pdp=$cid, APN=$apn)"
     while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+        wait_for_sim_if_missing && continue
         detach_bridge_master
         ip link set dev "$IFNAME" arp off 2>/dev/null || true
         ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
@@ -3435,7 +3534,7 @@ run_fm350_usb_dial() {
 }
 
 run_at_dhcp_monitor() {
-    [ "$MODE" = "phone_dhcp" ] || at_dial_activate
+    [ "$MODE" = "phone_dhcp" ] || wait_for_sim_if_missing || at_dial_activate
     detach_bridge_master
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true
@@ -3483,6 +3582,13 @@ run_at_dhcp_monitor() {
             pdp_miss=$((pdp_miss + 1))
             [ "$pdp_miss" -lt 3 ] && continue
             pdp_miss=0
+            if wait_for_sim_if_missing; then
+                stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START"
+                stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START"
+                UDHCPC_PID=""; UDHCPC_START=""
+                ODHCP6C_PID=""; ODHCP6C_START=""
+                [ "$STOP_REQ" = "0" ] || break
+            fi
             logger -t duydoan5g "PDP $check_cid dropped on $IFNAME; re-dialing AT"
             at_dial_activate
             [ -n "$UDHCPC_PID" ] && kill -USR1 "$UDHCPC_PID" 2>/dev/null || true
@@ -3573,6 +3679,9 @@ MBIM_V4_RECON_COOLDOWN_UNTIL=0
 MBIM_RECON_MISSING_FAM=0
 while [ "$STOP_REQ" = "0" ]; do
     reexec_on_vanish
+    if [ -c "${AT_PORT:-}" ] && wait_for_sim_if_missing; then
+        continue
+    fi
     touch "$DIALING_FLAG"
     connected=1
     MBIM_RECON_MISSING_FAM=0

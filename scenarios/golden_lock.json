@@ -14,7 +14,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T13:56:08.873Z",
+      "verified_at": "2026-12-13T16:35:31.614Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -36,7 +36,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "ae6747542017d03e7dadf8e85131459ec66b14d5f279a62e280c8f2ffeea6121",
+          "sha256": "2821dfee2cca7841a5cbf717fe85095add9f0c5cdf7088798f7ed89e5ff64fff",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -48,7 +48,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "8ee4f6a41ab191e7e6ea3bad61f5c92db0c9686be86801c0020d03b1b8a81cb9",
+          "sha256": "60ea87651ad6a274030568ee2e6c71fd32d9c313421f118c6981cb3e25e3918c",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -434,7 +434,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:10:01.715Z",
+      "verified_at": "2026-12-13T16:35:31.740Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -449,7 +449,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "95146a6a658b5d4d88d9cbfbe666ef475e966ecbfa71ae5a44fab5d6d1f259ed",
+          "sha256": "20764f1bbdb26bdd1c9d5f5704b8c64b2655b7c9d03d96704ae7798f579b536d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -478,7 +478,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:10:15.596Z",
+      "verified_at": "2026-12-13T16:35:31.865Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -505,7 +505,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "95146a6a658b5d4d88d9cbfbe666ef475e966ecbfa71ae5a44fab5d6d1f259ed",
+          "sha256": "20764f1bbdb26bdd1c9d5f5704b8c64b2655b7c9d03d96704ae7798f579b536d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "8b7aafcefccfe14a0e7d341da1093eb0a55ef07da7d465a836a8a575f6a37b6d",
+          "sha256": "79c3a2cc9689fe534b7758023a61e316e280217d2864df8fadc3b84832f097fb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -628,7 +628,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T15:12:15.045Z",
+      "verified_at": "2026-12-13T16:35:31.986Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "47e000e348753e235feae45ba7bf15e299f32c2b47bb22ad3de318d03352c196",
+          "sha256": "2cbe1d1e9db64f1a0caa62a4fcc05d18439e8fbb0d400253a2ab204862096b03",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

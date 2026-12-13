@@ -2638,6 +2638,43 @@ has_local_modem_hw() {
 	return 1
 }
 
+_mesh_local_modem_all_no_sim() {
+	local _if="" _st="" _m="" _ic="" _sf="" _saw_st=0
+	if command -v ubus >/dev/null 2>&1; then
+		for _if in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p"); do
+			[ "$(uci -q get "network.${_if}.disabled" 2>/dev/null)" = "1" ] && continue
+			[ -f "/tmp/duydoan5g_dialing_${_if}" ] && return 1
+			_st=$(ubus call "network.interface.${_if}" status 2>/dev/null || true)
+			[ "$(printf '%s' "$_st" | jsonfilter -e '@.up' 2>/dev/null || true)" = "true" ] && return 1
+		done
+	fi
+	[ -f /tmp/duydoan5g_dialing ] && return 1
+	for _m in /tmp/duydoan5g_modem_meta /tmp/duydoan5g_modem_meta_*; do
+		[ -r "$_m" ] || continue
+		_ic=$(awk -F= '$1=="META_ICCID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "$_m" 2>/dev/null || true)
+		[ -n "$_ic" ] && return 1
+	done
+	for _sf in /tmp/duydoan5g_sim_status_*; do
+		[ -r "$_sf" ] || continue
+		_saw_st=1
+		case "$(tr -cd 'A-Za-z0-9_' < "$_sf" 2>/dev/null || true)" in
+			NO_SIM) ;;
+			*) return 1 ;;
+		esac
+	done
+	[ "$_saw_st" = "1" ] && return 0
+	if [ -r /tmp/master_sim_status ] && [ "$(tr -cd 'A-Za-z0-9_' < /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ] && [ ! -s /tmp/sms_current_iccid ]; then
+		return 0
+	fi
+	return 1
+}
+
+_mesh_has_usable_modem() {
+	has_local_modem_hw || return 1
+	command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim && return 1
+	return 0
+}
+
 release_wired_wan_uplink() {
 	local net_ch=0 cur_up_dev _rops="" _pw="" _pw6="" _k="" _v="" _has_snap=0
 	cur_up_dev=$(_mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)
@@ -2738,7 +2775,7 @@ probe_wired_mesh_upstream() {
 	WIRED_MESH_MAC=""
 	WIRED_MESH_TOPO=""
 	[ -n "${CFG_KEY:-}" ] || get_mesh_cfg
-	if [ "${CFG_MODE:-auto}" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+	if [ "${CFG_MODE:-auto}" != "node" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && ! { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; then
 		return 1
 	fi
 	command -v ubus >/dev/null 2>&1 || return 1
@@ -2930,7 +2967,7 @@ check_direct_internet() {
 	local iface st up l3 d
 	if command -v ubus >/dev/null 2>&1; then
 		local wired_mesh_on_wan=0
-		if [ "${CFG_MODE:-auto}" != "controller" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && probe_wired_mesh_upstream >/dev/null 2>&1; then
+		if [ "${CFG_MODE:-auto}" != "controller" ] && { [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] || { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; } && probe_wired_mesh_upstream >/dev/null 2>&1; then
 			wired_mesh_on_wan=1
 		fi
 		for iface in duydoan_5g wan wan6 wan2 mwan_wifi modem wwan; do
@@ -4396,7 +4433,7 @@ sync_node_services() {
 			/etc/init.d/"$s" disable >/dev/null 2>&1 || true
 		done
 
-		if ! has_local_modem_hw && [ -x /etc/init.d/smart_modem_watchdog ]; then
+		if [ -x /etc/init.d/smart_modem_watchdog ] && { ! has_local_modem_hw || [ "$mode" = "l2_node" ] || { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; }; then
 			/etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true
 			/etc/init.d/smart_modem_watchdog disable >/dev/null 2>&1 || true
 		fi
@@ -4581,6 +4618,7 @@ set_bridge_stp_prio() {
 
 is_mwan_lan_managed() {
 	local cur_lan mwan_en mwan_ip
+	[ -f /tmp/doanduy_mesh_node_paused ] && return 1
 	[ -n "$(uci -q get network.mesh_uplink 2>/dev/null)" ] && return 1
 	cur_lan=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
 	[ -n "$cur_lan" ] && [ "$cur_lan" != "192.168.1.1" ] || return 1
@@ -8808,10 +8846,15 @@ reconcile_once() {
 	cur_role=$(get_active_role)
 	now_s=$(mono_now)
 
+	local _has_usable_hw=0
+	if has_local_modem_hw && ! { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; then
+		_has_usable_hw=1
+	fi
+
 	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (trừ khi đang làm Node ghép Mesh + WAN hoặc user khóa CFG_MODE=node)
-	if [ "$CFG_MODE" != "node" ] && { [ "$cur_role" != "node" ] || [ "$CFG_MODE" = "controller" ] || has_local_modem_hw; } && check_direct_internet; then
+	if [ "$CFG_MODE" != "node" ] && { [ "$cur_role" != "node" ] || [ "$CFG_MODE" = "controller" ] || [ "$_has_usable_hw" = "1" ]; } && check_direct_internet; then
 		is_epoch_current "$my_epoch" || return 0
-		if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" = "auto" ] && ! has_local_modem_hw; then
+		if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" = "auto" ] && [ "$_has_usable_hw" != "1" ]; then
 			local _ca_pcnt _saved_mb _rjt_now _rjt_prev=0
 			_ca_pcnt=$(count_live_backhaul_stas 2>/dev/null || echo 0)
 			_saved_mb=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
@@ -8918,7 +8961,7 @@ reconcile_once() {
 
 	# Chống rớt cụm Mesh khi Router Chính tạm mất WAN/5G: giữ Controller nếu có modem 5G+MWAN hoặc chưa thấy Router Chính tầng 1 khác (chống bám ngược Relay Tầng 2 gây mất LAN)
 	if [ "$cur_role" = "controller" ] && [ "$CFG_MODE" != "node" ]; then
-		if has_local_modem_hw && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+		if [ "$_has_usable_hw" = "1" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
 			rm -f "$CTRL_LOST_TS_FILE"
 			is_epoch_current "$my_epoch" || return 0
 			command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
@@ -9182,8 +9225,8 @@ reconcile_once() {
 		return 0
 	fi
 
-	# Nếu Router có Modem 5G đang chạy Multi-WAN (chế độ auto), không tự hạ cấp xuống Router Phụ Mesh!
-	if [ "$CFG_MODE" != "node" ] && has_local_modem_hw && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
+	# Nếu Router có Modem 5G đang chạy Multi-WAN (chế độ auto), không tự hạ cấp xuống Router Phụ Mesh (trừ khi xác nhận toàn bộ modem đều NO_SIM)!
+	if [ "$CFG_MODE" != "node" ] && [ "$_has_usable_hw" = "1" ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; then
 		rm -f "$LOST_TS_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$CTRL_LOST_TS_FILE"
 		[ "$cur_role" != "controller" ] && start_pairing_window "$PAIR_WINDOW_SEC"
 		apply_controller_role
@@ -9193,7 +9236,7 @@ reconcile_once() {
 	fi
 
 	# Chống Router có Modem 5G bị tụt xuống Router Phụ khi modem đang quay số/reset khi mới boot
-	if [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && has_local_modem_hw; then
+	if [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && [ "$_has_usable_hw" = "1" ]; then
 		local modem_pend=""
 		command -v ubus >/dev/null 2>&1 && modem_pend=$(ubus call network.interface.duydoan_5g status 2>/dev/null | jsonfilter -e '@.pending' 2>/dev/null || true)
 		if [ "$now_s" -lt 180 ] 2>/dev/null || [ "$modem_pend" = "true" ] || [ -f /tmp/duydoan5g_dialing ] || [ -f /tmp/duydoan5g_dialing_duydoan_5g ]; then
@@ -9223,24 +9266,20 @@ reconcile_once() {
 			get_mesh_cfg
 		fi
 	fi
-	if { [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && has_local_modem_hw && MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$FOUND_MESH_TIER" = "1" ]; } || 	   { { [ "$CFG_MODE" = "node" ] || ! has_local_modem_hw; } && scan_for_master_mesh; }; then
+	if { [ "$cur_role" != "node" ] && [ "$CFG_MODE" != "node" ] && [ "$_has_usable_hw" = "1" ] && MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$FOUND_MESH_TIER" = "1" ]; } || 	   { { [ "$CFG_MODE" = "node" ] || [ "$_has_usable_hw" != "1" ]; } && scan_for_master_mesh; }; then
 		is_epoch_current "$my_epoch" || return 0
 		log_mesh "Phát hiện sóng tối ưu ($FOUND_MESH_SSID tầng $FOUND_MESH_TIER kênh $FOUND_MESH_CHAN trên ${FOUND_MESH_RADIO:-auto} BSSID $FOUND_MESH_BSSID) -> Tự động ghép làm Router Phụ!"
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
-	elif { [ "$CFG_MODE" = "node" ] || ! has_local_modem_hw; } && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding && scan_for_master_mesh; then
+	elif { [ "$CFG_MODE" = "node" ] || [ "$_has_usable_hw" != "1" ]; } && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding && scan_for_master_mesh; then
 		is_epoch_current "$my_epoch" || return 0
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
 	else
 		is_epoch_current "$my_epoch" || return 0
 		if [ "$(get_pairing_remaining)" -le 0 ] 2>/dev/null; then
-			if [ "$CFG_MODE" = "node" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ]; then
-				rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
-			else
-				enter_auto_idle "Hết 10 phút dò không thấy Router Chính -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
-				return 0
-			fi
+			rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
+			command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
 		fi
 		misses=$(get_scan_misses)
 		echo $((misses + 1)) > "$SCAN_MISS_FILE"
