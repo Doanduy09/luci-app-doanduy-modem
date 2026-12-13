@@ -153,7 +153,13 @@ clean_stale_lock() {
 get_at_port() {
     local p="" cand="" META_AT_PORT="" etc_p="" resp="" tier="" _mp_rc=2 _etc_ok=0 _etc_rp="" _etc_up="" _etc_vid="" _etc_pid="" _etc_ifn=""
     local _act_if="" _uci_dev="" _cur_cid="" _cp_owner="" _pin_p=""
-    _act_if=$(cat /tmp/wd_interface 2>/dev/null || true)
+    [ -r /tmp/wd_interface ] && _act_if=$(tr -d ' \r\n\t' < /tmp/wd_interface 2>/dev/null || true)
+    if [ -n "$_act_if" ]; then
+        case "$(uci -q get "network.${_act_if}.proto" 2>/dev/null || true):$(uci -q get "network.${_act_if}.doanduy_wwan_profile" 2>/dev/null || true)" in
+            duydoan5g:*|qmi:*|mbim:*|ncm:*|modemmanager:*|*:1) ;;
+            *) _act_if="" ;;
+        esac
+    fi
     [ -z "$_act_if" ] && _act_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
     if command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && [ -n "$_act_if" ]; then
         _uci_dev=$(uci -q get "network.${_act_if}.device" 2>/dev/null || true)

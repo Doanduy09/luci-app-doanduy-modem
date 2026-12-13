@@ -74,11 +74,42 @@ EOF
 	return 1
 }
 
+dd_to_sysfs() {
+	local p="$1" sys_root="${WWAN_SYSFS:-/sys}" b="" cls="" r=""
+	[ -n "$p" ] || return 1
+	case "$p" in
+		"${sys_root}"/*|/sys/*)
+			[ -e "$p" ] || return 1
+			readlink -f "$p" 2>/dev/null || printf '%s\n' "$p"
+			return 0
+			;;
+		/dev/*)
+			if [ -c "$p" ]; then
+				r=$(resolve_char_dev_sysfs "$p" "$sys_root" 2>/dev/null || true)
+				[ -n "$r" ] && { printf '%s\n' "$r"; return 0; }
+			fi
+			b="${p##*/}"
+			for cls in tty wwan usbmisc GobiQMI mhi_uci mhi; do
+				[ -e "${sys_root}/class/${cls}/${b}/device" ] && { readlink -f "${sys_root}/class/${cls}/${b}/device" 2>/dev/null || printf '%s\n' "${sys_root}/class/${cls}/${b}/device"; return 0; }
+				[ -e "${sys_root}/class/${cls}/${b}" ] && { readlink -f "${sys_root}/class/${cls}/${b}" 2>/dev/null || printf '%s\n' "${sys_root}/class/${cls}/${b}"; return 0; }
+			done
+			return 1
+			;;
+		*)
+			if [ -e "${sys_root}/class/net/${p}/device" ]; then
+				readlink -f "${sys_root}/class/net/${p}/device" 2>/dev/null || printf '%s\n' "${sys_root}/class/net/${p}/device"
+				return 0
+			fi
+			[ -e "$p" ] && { readlink -f "$p" 2>/dev/null || printf '%s\n' "$p"; return 0; }
+			return 1
+			;;
+	esac
+}
+
 dd_physical_parent() {
 	local p="$1" rel=""
+	p=$(dd_to_sysfs "$p" 2>/dev/null || true)
 	[ -n "$p" ] && [ -e "$p" ] || return 1
-	p=$(readlink -f "$p" 2>/dev/null || printf '%s' "$p")
-	[ -n "$p" ] || return 1
 	for rel in "" "/.." "/../.." "/../../.."; do
 		if [ -r "${p}${rel}/idVendor" ] && [ -r "${p}${rel}/idProduct" ]; then
 			[ "$(cat "${p}${rel}/bDeviceClass" 2>/dev/null || true)" = "09" ] && continue
@@ -125,6 +156,7 @@ dd_allowed_usb_at_ifnums() {
 
 dd_port_ifnum() {
 	local p_dev="$1" ifn=""
+	p_dev=$(dd_to_sysfs "$p_dev" 2>/dev/null || printf '%s' "$p_dev")
 	[ -n "$p_dev" ] || return 1
 	ifn=$(cat "${p_dev}/bInterfaceNumber" 2>/dev/null || cat "${p_dev}/../bInterfaceNumber" 2>/dev/null || true)
 	ifn=$(printf '%s' "$ifn" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
@@ -134,6 +166,7 @@ dd_port_ifnum() {
 
 dd_port_allowed_for_usb() {
 	local p_dev="$1" vid="${2:-}" pid="${3:-}" p_par="" allowed="" ifn=""
+	p_dev=$(dd_to_sysfs "$p_dev" 2>/dev/null || printf '%s' "$p_dev")
 	[ -n "$p_dev" ] || return 0
 	if [ -z "$vid" ] || [ -z "$pid" ]; then
 		p_par=$(dd_physical_parent "$p_dev" 2>/dev/null || true)

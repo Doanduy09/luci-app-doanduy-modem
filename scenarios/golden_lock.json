@@ -14,7 +14,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T13:51:37.628Z",
+      "verified_at": "2026-12-13T13:56:08.873Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -48,7 +48,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "50050d0e997c616e3133765f18a1f70526ceeab51aa1acd5e1a0a9b8c569002a",
+          "sha256": "8ee4f6a41ab191e7e6ea3bad61f5c92db0c9686be86801c0020d03b1b8a81cb9",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -89,7 +89,7 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T13:51:37.753Z",
+      "verified_at": "2026-12-13T13:56:08.995Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
@@ -116,7 +116,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "da2932fbaf4c6bcb686984b7c21c91f455886a590f15345b9558d4449a0d5fbe",
+          "sha256": "4feadc2f19d34b4d1bbdabf6a47b73d394221f94787cc90c9fdfc64476045adf",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -145,7 +145,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T13:51:37.892Z",
+      "verified_at": "2026-12-13T13:56:09.134Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -542,7 +542,7 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T13:51:37.499Z",
+      "verified_at": "2026-12-13T13:56:08.742Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -591,7 +591,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
-          "sha256": "ef3232b1afff12ff3bcb447de71904fd27b90a2058ba092ed084024d7aa8b4cb",
+          "sha256": "5b4fba434638a7442a1bb05e37aa9cb0e596bbce7ef65a63a0e6f6f53539ad72",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
