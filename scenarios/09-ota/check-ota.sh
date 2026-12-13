@@ -100,4 +100,8 @@ if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 |
     exit 1
   fi
 fi
+
+# Verify init.d/doanduy_ota uses add (never invalid set) with doanduy_crontab_update
+grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" add' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
+! grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" set' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
 echo "PASS: 09-ota static + mock checksum guard passed."

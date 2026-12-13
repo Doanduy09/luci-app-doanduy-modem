@@ -653,7 +653,7 @@ fi
 [ -x /usr/bin/doanduy_remote_auto.sh ] && /usr/bin/doanduy_remote_auto.sh install_guard >/dev/null 2>&1 || true
 /etc/init.d/doanduy_auto enable 2>/dev/null
 /etc/init.d/doanduy_ota enable 2>/dev/null || true
-[ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/doanduy_ota start </dev/null >/dev/null 2>&1 || true
+/etc/init.d/doanduy_ota restart </dev/null >/dev/null 2>&1 || true
 if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
     [ "${DOANDUY_POSTINST_RUNNING:-0}" = "1" ] || /etc/init.d/cloud_cam_nvr start </dev/null >/dev/null 2>&1 || true
 fi

@@ -14,7 +14,7 @@ CRON_LINE="*/30 * * * * /usr/bin/doanduy_ota cron_tick >/dev/null 2>&1"
 start() {
 	mkdir -p /etc/crontabs 2>/dev/null || true
 	if command -v doanduy_crontab_update >/dev/null 2>&1; then
-		doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" set "$CRON_LINE" >/dev/null 2>&1 || true
+		doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" add "$CRON_LINE" >/dev/null 2>&1 || true
 	else
 		grep -v "/usr/bin/doanduy_ota cron_tick" /etc/crontabs/root > /etc/crontabs/.root.ota.$$ 2>/dev/null || : > /etc/crontabs/.root.ota.$$
 		printf '%s\n' "$CRON_LINE" >> /etc/crontabs/.root.ota.$$
