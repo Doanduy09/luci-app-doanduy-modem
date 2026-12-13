@@ -628,7 +628,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T14:40:57.140Z",
+      "verified_at": "2026-12-13T14:59:26.791Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -641,7 +641,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "374afe853f82fd298d2f1a0090879c301265523e50b1127f645dcff325a696cc",
+          "sha256": "0b31e44632d259e8d913593d116271c632db7ab8e2335899e23a3763a2d6d824",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -662,8 +662,8 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-13T13:01:08.222Z",
-      "verified_on": "debian-ash-ui-fix-r152",
+      "verified_at": "2026-12-13T14:59:26.644Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -681,7 +681,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "e620673f11d7ce238e3ab433e72d410b2dfc645d881dd42204d29251c7999bfb",
+          "sha256": "70dd845b44b7908912ecb471daa20454a20d0617c2845dd65d84fd78dfdfd63f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
@@ -697,7 +697,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "7594fcab8fc047181d828eb99985d14b5f0731a38a3273f42055d50bd57b1788",
+          "sha256": "1239974fa17f2a79a2f7f332941c4bef0ae254e363e20b2dbb6b1fd5507fb76e",
           "mode": "100755"
         },
         "scenarios/09-ota/manifest.json": {

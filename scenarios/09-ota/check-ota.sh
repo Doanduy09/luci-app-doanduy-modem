@@ -99,31 +99,60 @@ if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 |
     echo "Expected upgrade_rom to abort on bad sha256!" >&2
     exit 1
   fi
+  # Fetch failed must fail with check_failed instead of claiming up-to-date
+  if DOANDUY_APP_MANIFEST_URL="file://$TD/missing.json" PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_app >"$TD/err_app.out" 2>&1; then
+    echo "Expected upgrade_app to fail on fetch_failed!" >&2
+    exit 1
+  fi
+  grep -q 'check_failed' "$TD/err_app.out"
+  if DOANDUY_ROM_MANIFEST_BASE="file://$TD/missing_dir" PATH="$TD/mocks:$PATH" DOANDUY_OTA_SKIP_SYSUPGRADE=1 sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_rom >"$TD/err_rom.out" 2>&1; then
+    echo "Expected upgrade_rom to fail on fetch_failed!" >&2
+    exit 1
+  fi
+  grep -q 'check_failed' "$TD/err_rom.out"
+  # --bg sets starting state synchronously and refuses when lock pid is live
+  DOANDUY_OTA_BIN=/bin/true PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_app --bg >"$TD/bg.out"
+  grep -q '"started":true' "$TD/bg.out"
+  grep -q '"state":"starting"' "$DOANDUY_OTA_JOB_FILE"
+  mkdir -p "$DOANDUY_OTA_LOCK_DIR"
+  printf '%s\n' "$$" > "$DOANDUY_OTA_LOCK_DIR/pid"
+  if DOANDUY_OTA_BIN=/bin/true PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_app --bg >"$TD/bg_lk.out" 2>&1; then
+    echo "Expected --bg to reject when lock is live!" >&2
+    exit 1
+  fi
+  grep -q 'ota_locked' "$TD/bg_lk.out"
+  rm -rf "$DOANDUY_OTA_LOCK_DIR"
 fi
 
 # Verify init.d/doanduy_ota uses add (never invalid set) with doanduy_crontab_update
 grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" add' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
 ! grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" set' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
 
-# Verify heal_emmc repairs buggy cut -d' ' -f1 in /lib/upgrade/emmc.sh safely
+# Verify heal_emmc repairs BOTH _ddlog form and standard pipe form (cut -d' ' -f1) safely
 cat << 'EOF_EMMC' > "$TD/emmc.sh"
 _emmc_checked_tar_dd() {
 	_blks=$(grep "records out" "$_ddlog" 2>/dev/null | cut -d' ' -f1)
 	[ "$_drc" -eq 0 ] && case "$_blks" in ''|*[!0-9]*|0) return 1 ;; esac || return 1
 	printf '%s' "$_blks"
 }
+_emmc_pipe_dd() {
+	export EMMC_ROOTFS_BLOCKS=$(($(cat "$1" 2>&1 | grep "records out" | cut -d' ' -f1)))
+}
 EOF_EMMC
 DOANDUY_OTA_EMMC_SCRIPT="$TD/emmc.sh" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota heal_emmc
 ! grep -q "records out.*cut -d' ' -f1" "$TD/emmc.sh"
 sh -n "$TD/emmc.sh"
-printf '72320+0 records out
-' > "$TD/ddlog"
+printf '72320+0 records out\n' > "$TD/ddlog"
 _got_blk=$(sh -c '. "$1"; _ddlog="$2"; _drc=0; _emmc_checked_tar_dd' _ "$TD/emmc.sh" "$TD/ddlog")
 [ "$_got_blk" = "72320" ]
-printf '10910+1 records out
-' > "$TD/ddlog"
+printf '10910+1 records out\n' > "$TD/ddlog"
 _got_blk2=$(sh -c '. "$1"; _ddlog="$2"; _drc=0; _emmc_checked_tar_dd' _ "$TD/emmc.sh" "$TD/ddlog")
 [ "$_got_blk2" = "10911" ]
+_got_pipe=$(sh -c '. "$1"; _emmc_pipe_dd "$2"; printf "%s" "$EMMC_ROOTFS_BLOCKS"' _ "$TD/emmc.sh" "$TD/ddlog")
+[ "$_got_pipe" = "10911" ]
+
+# Makefile must not hard-depend on +kmod-gre (breaks standalone App OTA on routers built without kmod-gre)
+! grep -q '+kmod-gre' luci-app-doanduy-modem/Makefile
 
 
 # Verify ROM version numeric comparison (r49000000000 < r1000000000000 across digit boundary)

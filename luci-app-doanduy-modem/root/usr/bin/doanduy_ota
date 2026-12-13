@@ -115,17 +115,38 @@ fetch_file() {
 
 acquire_lock() {
 	mkdir -p /var/lock 2>/dev/null || true
-	local tries=0
+	local tries=0 old_pid=""
 	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		if [ -r "${LOCK_DIR}/pid" ]; then
+			old_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
+			if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+				rm -rf "$LOCK_DIR" 2>/dev/null || true
+				continue
+			fi
+		fi
 		tries=$((tries + 1))
 		[ "$tries" -ge 30 ] && return 1
 		sleep 1
 	done
+	printf '%s\n' "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
 	return 0
 }
 
 release_lock() {
-	rmdir "$LOCK_DIR" 2>/dev/null || true
+	rm -rf "$LOCK_DIR" 2>/dev/null || true
+}
+
+lock_is_busy() {
+	[ -d "$LOCK_DIR" ] || return 1
+	if [ -r "${LOCK_DIR}/pid" ]; then
+		local old_pid
+		old_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
+		if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+			rm -rf "$LOCK_DIR" 2>/dev/null || true
+			return 1
+		fi
+	fi
+	return 0
 }
 
 set_job_state() {
@@ -378,27 +399,42 @@ EOF
 }
 
 cmd_upgrade_app() {
-	local bg=0 force=0
+	local bg=0 force=0 lock_held=0 rom_pre=0
 	for a in "$@"; do
 		case "$a" in
 			--bg) bg=1 ;;
 			--force) force=1 ;;
+			--lock-held) lock_held=1 ;;
+			--rom-pre) rom_pre=1 ;;
 		esac
 	done
 	if [ "$bg" -eq 1 ]; then
-		( "$OTA_BIN" upgrade_app $([ "$force" -eq 1 ] && echo --force) </dev/null >/tmp/doanduy_ota_app.log 2>&1 & )
+		if lock_is_busy; then
+			echo '{"started":false,"channel":"app","error":"ota_locked"}'
+			return 1
+		fi
+		set_job_state "starting" "Đang khởi chạy cập nhật App..." "app" 5
+		( "$OTA_BIN" upgrade_app $([ "$force" -eq 1 ] && echo --force) </dev/null >/tmp/doanduy_ota_app.log 2>&1 6>&- 7>&- 8>&- & )
 		echo '{"started":true,"channel":"app"}'
 		return 0
 	fi
-	if ! acquire_lock; then
-		echo '{"ok":false,"error":"ota_locked"}'
-		return 1
+	if [ "$lock_held" -eq 0 ]; then
+		if ! acquire_lock; then
+			echo '{"ok":false,"error":"ota_locked"}'
+			return 1
+		fi
+		trap 'release_lock' EXIT INT TERM
 	fi
-	trap 'release_lock' EXIT INT TERM
 
-	set_job_state "checking" "Đang kiểm tra phiên bản App mới..." "app" 10
+	if [ "$rom_pre" -eq 1 ]; then
+		set_job_state "app_pre" "Đang kiểm tra & cập nhật App bảo vệ trước khi nạp ROM..." "rom" 15
+	else
+		set_job_state "checking" "Đang kiểm tra phiên bản App mới..." "app" 10
+	fi
 	cmd_check >/dev/null
-	local avail url sha size fname cur new_v
+	local app_ok_chk app_err_msg avail url sha size fname cur new_v
+	app_ok_chk=$(jsonfilter -i "$STATE_FILE" -e '@.app.ok' 2>/dev/null || echo false)
+	app_err_msg=$(jsonfilter -i "$STATE_FILE" -e '@.app.error' 2>/dev/null || true)
 	avail=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
 	url=$(jsonfilter -i "$STATE_FILE" -e '@.app.url' 2>/dev/null || true)
 	sha=$(jsonfilter -i "$STATE_FILE" -e '@.app.sha256' 2>/dev/null | tr 'A-Z' 'a-z')
@@ -407,47 +443,73 @@ cmd_upgrade_app() {
 	cur=$(jsonfilter -i "$STATE_FILE" -e '@.app.current' 2>/dev/null || true)
 	new_v=$(jsonfilter -i "$STATE_FILE" -e '@.app.latest' 2>/dev/null || true)
 
+	if [ "$app_ok_chk" != "true" ]; then
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Không thể kiểm tra App từ GitHub (${app_err_msg:-fetch_failed})." "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
+		echo "{\"ok\":false,\"error\":\"check_failed\",\"detail\":\"${app_err_msg:-fetch_failed}\"}"
+		return 1
+	fi
 	if [ "$avail" != "true" ] && [ "$force" -ne 1 ]; then
-		set_job_state "idle" "App đã ở phiên bản mới nhất ($cur)." "app" 100
+		[ "$rom_pre" -eq 1 ] || set_job_state "idle" "App đã ở phiên bản mới nhất ($cur)." "app" 100
+		[ "$lock_held" -eq 1 ] || release_lock
 		echo "{\"ok\":true,\"changed\":false,\"version\":\"$cur\"}"
 		return 0
 	fi
 	if [ -z "$url" ] || [ -z "$sha" ] || [ -z "$fname" ]; then
-		set_job_state "error" "Thiếu thông tin gói App trong app-manifest." "app" 0
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Thiếu thông tin gói App trong app-manifest." "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"invalid_manifest"}'
 		return 1
 	fi
 
 	local tmp_pkg="/tmp/dd_ota_${fname}"
-	set_job_state "downloading" "Đang tải ${fname} (${new_v})..." "app" 35
+	if [ "$rom_pre" -eq 1 ]; then
+		set_job_state "app_pre" "Đang tải App bảo vệ ${fname} (${new_v})..." "rom" 18
+	else
+		set_job_state "downloading" "Đang tải ${fname} (${new_v})..." "app" 35
+	fi
 	if ! fetch_file "$url" "$tmp_pkg" 60; then
-		set_job_state "error" "Tải gói App thất bại từ GitHub CDN." "app" 0
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Tải gói App thất bại từ GitHub CDN." "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"download_failed"}'
 		return 1
 	fi
 
-	set_job_state "verifying" "Đang đối chiếu SHA-256 & kích thước gói..." "app" 65
+	if [ "$rom_pre" -eq 1 ]; then
+		set_job_state "app_pre" "Đang kiểm tra SHA-256 gói App bảo vệ..." "rom" 21
+	else
+		set_job_state "verifying" "Đang đối chiếu SHA-256 & kích thước gói..." "app" 65
+	fi
 	local got_sha got_size
 	got_sha=$(sha256sum "$tmp_pkg" 2>/dev/null | awk '{print tolower($1)}')
 	got_size=$(wc -c < "$tmp_pkg" 2>/dev/null | tr -dc '0-9')
 	if [ "$got_sha" != "$sha" ] || { [ "${size:-0}" -gt 0 ] && [ "$got_size" != "$size" ]; }; then
 		rm -f "$tmp_pkg"
-		set_job_state "error" "Sai SHA-256 hoặc dung lượng gói tải về!" "app" 0
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Sai SHA-256 hoặc dung lượng gói tải về!" "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"checksum_mismatch"}'
 		return 1
 	fi
 
-	set_job_state "installing" "Đang cài đặt ${new_v} (giữ nguyên cấu hình WAN 5G/Mesh)..." "app" 85
+	if [ "$rom_pre" -eq 1 ]; then
+		set_job_state "app_pre" "Đang cài App bảo vệ ${new_v} trước khi tải ROM..." "rom" 24
+	else
+		set_job_state "installing" "Đang cài đặt ${new_v} (giữ nguyên cấu hình WAN 5G/Mesh)..." "app" 85
+	fi
 	if ! /usr/bin/doanduy_pkg_helper.sh install "$tmp_pkg" 0 >/tmp/doanduy_ota_install.log 2>&1; then
 		rm -f "$tmp_pkg"
-		set_job_state "error" "Cài đặt gói thất bại — xem /tmp/doanduy_ota_install.log" "app" 0
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Cài đặt gói thất bại — xem /tmp/doanduy_ota_install.log" "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"install_failed"}'
 		return 1
 	fi
 	rm -f "$tmp_pkg"
 	cmd_check >/dev/null || true
-	set_job_state "done" "Đã nâng cấp App lên ${new_v} thành công (không cần reboot)!" "app" 100
-	send_tg_note "✅ <b>[OTA App Thành Công]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã tự cập nhật <code>luci-app-doanduy-modem</code>: <code>${cur}</code> → <code>${new_v}</code>."
+	if [ "$rom_pre" -ne 1 ]; then
+		set_job_state "done" "Đã nâng cấp App lên ${new_v} thành công (không cần reboot)!" "app" 100
+		send_tg_note "✅ <b>[OTA App Thành Công]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã tự cập nhật <code>luci-app-doanduy-modem</code>: <code>${cur}</code> → <code>${new_v}</code>."
+	fi
+	[ "$lock_held" -eq 1 ] || release_lock
 	echo "{\"ok\":true,\"changed\":true,\"version\":\"$new_v\"}"
 	return 0
 }
@@ -455,21 +517,25 @@ cmd_upgrade_app() {
 guard_emmc_upgrade_script() {
 	local emmc_f="${DOANDUY_OTA_EMMC_SCRIPT:-/lib/upgrade/emmc.sh}" tmp_f=""
 	[ -f "$emmc_f" ] || return 0
-	if ! grep -q "records out.*cut -d' ' -f1" "$emmc_f" 2>/dev/null; then
+	if ! grep -q "records out.*cut -d[[:space:]]*' ' -f1" "$emmc_f" 2>/dev/null; then
 		return 0
 	fi
 	tmp_f="${emmc_f}.ddtmp.$$"
 	awk -v sq="'" '
 	{
-		old = "grep \"records out\" \"$_ddlog\" 2>/dev/null | cut -d" sq " " sq " -f1"
-		rep = "awk " sq "/records out/{split($1,a,\"+\"); print (a[1]+0)+((a[2]+0>0)?1:0); exit}" sq " \"$_ddlog\" 2>/dev/null"
-		pos = index($0, old)
-		if (pos > 0) {
-			$0 = substr($0, 1, pos - 1) rep substr($0, pos + length(old))
+		old1 = "grep \"records out\" \"$_ddlog\" 2>/dev/null | cut -d" sq " " sq " -f1"
+		rep1 = "awk " sq "/records out/{split($1,a,\"+\"); print (a[1]+0)+((a[2]+0>0)?1:0); exit}" sq " \"$_ddlog\" 2>/dev/null"
+		old2 = "grep \"records out\" | cut -d" sq " " sq " -f1"
+		rep2 = "awk " sq "/records out/{split($1,a,\"+\"); print (a[1]+0)+((a[2]+0>0)?1:0); exit}" sq
+		while ((pos = index($0, old1)) > 0) {
+			$0 = substr($0, 1, pos - 1) rep1 substr($0, pos + length(old1))
+		}
+		while ((pos = index($0, old2)) > 0) {
+			$0 = substr($0, 1, pos - 1) rep2 substr($0, pos + length(old2))
 		}
 		print
 	}' "$emmc_f" > "$tmp_f" 2>/dev/null || { rm -f "$tmp_f" 2>/dev/null || true; return 1; }
-	if ! sh -n "$tmp_f" 2>/dev/null || grep -q "records out.*cut -d' ' -f1" "$tmp_f" 2>/dev/null; then
+	if ! sh -n "$tmp_f" 2>/dev/null || grep -q "records out.*cut -d[[:space:]]*' ' -f1" "$tmp_f" 2>/dev/null; then
 		rm -f "$tmp_f" 2>/dev/null || true
 		return 1
 	fi
@@ -480,16 +546,22 @@ guard_emmc_upgrade_script() {
 }
 
 cmd_upgrade_rom() {
-	local bg=0 force=0 is_auto=0
+	local bg=0 force=0 is_auto=0 skip_app_pre=0
 	for a in "$@"; do
 		case "$a" in
 			--bg) bg=1 ;;
 			--force) force=1 ;;
 			--auto) is_auto=1 ;;
+			--skip-app-pre) skip_app_pre=1 ;;
 		esac
 	done
 	if [ "$bg" -eq 1 ]; then
-		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 & )
+		if lock_is_busy; then
+			echo '{"started":false,"channel":"rom","error":"ota_locked"}'
+			return 1
+		fi
+		set_job_state "starting" "Đang khởi chạy kiểm tra & nạp ROM..." "rom" 5
+		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 6>&- 7>&- 8>&- & )
 		echo '{"started":true,"channel":"rom"}'
 		return 0
 	fi
@@ -501,15 +573,9 @@ cmd_upgrade_rom() {
 
 	set_job_state "checking" "Đang đối chiếu tem ROM (/rom/etc/doanduy_ota) & board..." "rom" 10
 	cmd_check >/dev/null
-	local app_av_pre=""
-	app_av_pre=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
-	if [ "$app_av_pre" = "true" ]; then
-		set_job_state "app_pre" "Đang cập nhật App bảo vệ (emmc/OTA) trước khi nạp ROM..." "rom" 15
-		if cmd_upgrade_app >/dev/null 2>&1; then
-			cmd_check >/dev/null
-		fi
-	fi
-	local avail url sha size img cur_v new_v can_auto blk_reason
+	local rom_ok_chk rom_err_msg avail url sha size img cur_v new_v can_auto blk_reason app_av_pre
+	rom_ok_chk=$(jsonfilter -i "$STATE_FILE" -e '@.rom.ok' 2>/dev/null || echo false)
+	rom_err_msg=$(jsonfilter -i "$STATE_FILE" -e '@.rom.error' 2>/dev/null || true)
 	avail=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
 	url=$(jsonfilter -i "$STATE_FILE" -e '@.rom.url' 2>/dev/null || true)
 	sha=$(jsonfilter -i "$STATE_FILE" -e '@.rom.sha256' 2>/dev/null | tr 'A-Z' 'a-z')
@@ -520,30 +586,56 @@ cmd_upgrade_rom() {
 	can_auto=$(jsonfilter -i "$STATE_FILE" -e '@.rom.can_auto' 2>/dev/null || echo false)
 	blk_reason=$(jsonfilter -i "$STATE_FILE" -e '@.rom.blocked_reason' 2>/dev/null || true)
 
+	if [ "$rom_ok_chk" != "true" ]; then
+		set_job_state "error" "${blk_reason:-Không thể kiểm tra ROM từ GitHub (${rom_err_msg:-check_failed}).}" "rom" 0
+		release_lock
+		echo "{\"ok\":false,\"error\":\"check_failed\",\"detail\":\"${rom_err_msg:-check_failed}\"}"
+		return 1
+	fi
 	if [ "$avail" != "true" ] && [ "$force" -ne 1 ]; then
 		set_job_state "idle" "Firmware ROM đã ở bản mới nhất (${cur_v})." "rom" 100
+		release_lock
 		echo "{\"ok\":true,\"changed\":false,\"version\":\"$cur_v\"}"
 		return 0
 	fi
 	if [ -z "$url" ] || [ -z "$sha" ] || [ -z "$img" ]; then
 		set_job_state "error" "${blk_reason:-Không khớp bản ROM tương thích trong ota-manifest.}" "rom" 0
+		release_lock
 		echo '{"ok":false,"error":"incompatible_or_missing_rom"}'
 		return 1
 	fi
 	if [ "$is_auto" -eq 1 ] && [ "$can_auto" != "true" ]; then
 		set_job_state "error" "Bị chặn Auto ROM: ${blk_reason}" "rom" 0
+		release_lock
 		echo '{"ok":false,"error":"auto_blocked"}'
 		return 1
 	fi
 
+	app_av_pre=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
+	if [ "$skip_app_pre" -eq 0 ] && [ "$app_av_pre" = "true" ]; then
+		if cmd_upgrade_app --lock-held --rom-pre >/dev/null 2>&1; then
+			if [ -x "$OTA_BIN" ] && [ -z "${DOANDUY_OTA_NO_EXEC:-}" ]; then
+				release_lock
+				trap - EXIT INT TERM
+				exec "$OTA_BIN" upgrade_rom --skip-app-pre $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto)
+			fi
+		fi
+	fi
+
 	# Free caches & safely pause heavy NVR daemon if running so /tmp has maximum room
-	[ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
+	local nvr_was_running=0
+	if [ -x /etc/init.d/cloud_cam_nvr ] && pgrep -f cloud_cam_recorder_daemon >/dev/null 2>&1; then
+		nvr_was_running=1
+		/etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
+	fi
 	sync
 	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 	ram_info
 	local size_kb=$(( (${size:-0} + 1023) / 1024 ))
 	if [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 8192)) ] && [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb + 16384)) ]; then
+		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 		set_job_state "error" "Không đủ RAM/tmpfs trống để tải ROM (${size_kb} KB) an toàn." "rom" 0
+		release_lock
 		echo '{"ok":false,"error":"insufficient_ram"}'
 		return 1
 	fi
@@ -551,7 +643,9 @@ cmd_upgrade_rom() {
 	local fw_path="/tmp/ota_fw.img"
 	set_job_state "downloading" "Đang tải Firmware ${img} (${new_v})..." "rom" 35
 	if ! fetch_file "$url" "$fw_path" 240; then
+		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 		set_job_state "error" "Tải Firmware thất bại hoặc đứt mạng giữa chừng." "rom" 0
+		release_lock
 		echo '{"ok":false,"error":"download_failed"}'
 		return 1
 	fi
@@ -562,14 +656,18 @@ cmd_upgrade_rom() {
 	got_size=$(wc -c < "$fw_path" 2>/dev/null | tr -dc '0-9')
 	if [ "$got_sha" != "$sha" ] || { [ "${size:-0}" -gt 0 ] && [ "$got_size" != "$size" ]; }; then
 		rm -f "$fw_path"
+		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 		set_job_state "error" "Sai SHA-256 hoặc kích thước ảnh firmware! Đã hủy để bảo vệ router." "rom" 0
+		release_lock
 		echo '{"ok":false,"error":"checksum_mismatch"}'
 		return 1
 	fi
 
 	if ! guard_emmc_upgrade_script; then
 		rm -f "$fw_path"
+		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 		set_job_state "error" "Lỗi /lib/upgrade/emmc.sh (cut -d' ' -f1) chưa được vá; đã hủy flash để bảo vệ router!" "rom" 0
+		release_lock
 		echo '{"ok":false,"error":"emmc_guard_failed"}'
 		return 1
 	fi
@@ -578,7 +676,9 @@ cmd_upgrade_rom() {
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
 		if ! sysupgrade -T "$fw_path" >/tmp/doanduy_ota_sysup.log 2>&1; then
 			rm -f "$fw_path"
+			[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 			set_job_state "error" "sysupgrade -T từ chối ảnh (sai board hoặc ảnh hỏng). Đã hủy!" "rom" 0
+			release_lock
 			echo '{"ok":false,"error":"sysupgrade_test_failed"}'
 			return 1
 		fi
@@ -589,6 +689,7 @@ cmd_upgrade_rom() {
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
 		( sleep 2; sysupgrade "$fw_path" ) </dev/null >/dev/null 2>&1 &
 	fi
+	release_lock
 	echo "{\"ok\":true,\"flashing\":true,\"version\":\"$new_v\"}"
 	return 0
 }
@@ -630,11 +731,16 @@ cmd_mesh_upgrade() {
 		esac
 	done
 	if [ "$bg" -eq 1 ]; then
-		( "$OTA_BIN" mesh_upgrade "$kind" $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_mesh.log 2>&1 & )
+		if lock_is_busy; then
+			echo "{\"started\":false,\"channel\":\"mesh_${kind}\",\"error\":\"ota_locked\"}"
+			return 1
+		fi
+		set_job_state "starting" "Đang khởi chạy cập nhật toàn cụm Mesh..." "mesh" 5
+		( "$OTA_BIN" mesh_upgrade "$kind" $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_mesh.log 2>&1 6>&- 7>&- 8>&- & )
 		echo "{\"started\":true,\"channel\":\"mesh_${kind}\"}"
 		return 0
 	fi
-	local peers_ips="" ip resp ok_leaf app_av rom_av w
+	local peers_ips="" ip resp ok_leaf app_av rom_av l_app_ok l_rom_ok w
 	if [ -r /tmp/auto_mesh_status.json ]; then
 		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
 	fi
@@ -644,6 +750,8 @@ cmd_mesh_upgrade() {
 		resp=$(mesh_sign_call "$ip" "check" 2>/dev/null || echo "")
 		[ -n "$resp" ] || { set_job_state "error" "Node phụ ${ip} không phản hồi — dừng nâng cấp Mesh để bảo vệ cụm!" "mesh" 0; return 1; }
 		local l_app_av l_rom_av l_tgt_ver l_st l_cur_v l_job_st l_job_msg
+		l_app_ok=$(printf '%s' "$resp" | jsonfilter -e '@.app.ok' 2>/dev/null || echo false)
+		[ "$l_app_ok" = "true" ] || { set_job_state "error" "Node phụ ${ip} lỗi kiểm tra App manifest — dừng bảo vệ cụm Mesh!" "mesh" 0; return 1; }
 		l_app_av=$(printf '%s' "$resp" | jsonfilter -e '@.app.update_available' 2>/dev/null || echo false)
 		if [ "$l_app_av" = "true" ]; then
 			set_job_state "mesh_leaf" "Đang nâng App (bảo vệ hệ thống) trên Node phụ ${ip}..." "mesh" 30
@@ -651,6 +759,8 @@ cmd_mesh_upgrade() {
 			sleep 8
 		fi
 		if [ "$kind" = "rom" ]; then
+			l_rom_ok=$(printf '%s' "$resp" | jsonfilter -e '@.rom.ok' 2>/dev/null || echo false)
+			[ "$l_rom_ok" = "true" ] || { set_job_state "error" "Node phụ ${ip} lỗi kiểm tra ROM manifest — dừng bảo vệ cụm Mesh!" "mesh" 0; return 1; }
 			l_rom_av=$(printf '%s' "$resp" | jsonfilter -e '@.rom.update_available' 2>/dev/null || echo false)
 			l_tgt_ver=$(printf '%s' "$resp" | jsonfilter -e '@.rom.latest_version' 2>/dev/null || true)
 			if [ "$l_rom_av" = "true" ]; then
