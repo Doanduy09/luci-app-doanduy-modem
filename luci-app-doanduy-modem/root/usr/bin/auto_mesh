@@ -1248,8 +1248,18 @@ run_locked_try() {
 }
 
 _mesh_is_l2_mode_active() {
-	[ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null || true)" = "l2_node" ] && return 0
+	local _sm="" _uip="" _lip="" _lgw=""
+	_sm=$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null || true)
+	[ "$_sm" = "l2_node" ] && return 0
 	[ -d "/sys/class/net/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] && return 0
+	if [ "$_sm" != "l3_node" ] && command -v _mesh_uci_get_committed >/dev/null 2>&1; then
+		_uip=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+		_lip=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+		_lgw=$(_mesh_uci_get_committed network lan.gateway 2>/dev/null | cut -d/ -f1 || true)
+		case "$_uip:$_lip:$_lgw" in
+			${FLAT_BH_PFX:-172.31.253}.*:192.168.[0-9]*.[1-9][0-9]:?*) return 0 ;;
+		esac
+	fi
 	return 1
 }
 
@@ -3582,6 +3592,17 @@ _mesh_ensure_node_l2_tunnel() {
 	fi
 	[ -n "$_udev" ] || _udev=$(get_mesh_sta_ifname 2>/dev/null || true)
 	_ldev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+	if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
+		local _expect_lip=""
+		_expect_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+		case "$_expect_lip" in
+			192.168.[0-9]*.[1-9][0-9])
+				if ! ip -4 addr show dev "$_ldev" 2>/dev/null | grep -q "inet ${_expect_lip}/"; then
+					/sbin/ifup lan >/dev/null 2>&1 || true
+				fi
+				;;
+		esac
+	fi
 	case "$_loc:$_rem:$_udev" in
 		${FLAT_BH_PFX:-172.31.253}.*:${FLAT_BH_PFX:-172.31.253}.*:?*)
 			_mesh_ensure_gretap_link "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev" || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true

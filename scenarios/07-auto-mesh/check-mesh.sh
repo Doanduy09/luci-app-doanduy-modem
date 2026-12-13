@@ -1038,6 +1038,26 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
     esac
   }
   [ "$(pick_free_node_ip 192.168.1)" = "192.168.1.10" ]
+
+  # 14i (r162): Rebooted L2 node without /tmp svc_mode or dd_l2_tun keeps 192.168.1.10 on br-lan (not flushed by line 9023)
+  rm -f "$NODE_SVC_MODE_FILE"
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network mesh_uplink.ipaddr") echo "172.31.253.10" ;;
+      "network lan.ipaddr") echo "192.168.1.10" ;;
+      "network lan.gateway") echo "192.168.1.1" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_is_l2_mode_active
+  : > "$fixture/f14_flushed"
+  flush_brlan_master_subnet() { echo "FLUSHED" > "$fixture/f14_flushed"; }
+  ping() { return 0; }
+  _mesh_ensure_node_l2_tunnel() { :; }
+  _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
+  _mesh_kick_stale_ap_clients() { :; }
+  reconcile_once
+  ! grep -q 'FLUSHED' "$fixture/f14_flushed"
 )
 
 # Case 15 (r160): mesh_join dhcpv4=server + dnsmasq range self-heal, mesh_bssid affinity (+5000), and key/ssid mismatch trigger in reconcile_once
