@@ -52,6 +52,94 @@ read_rom_stamp() {
 	fi
 	BOARD_NAME=$(cat "${DOANDUY_BOARD_NAME_FILE:-/tmp/sysinfo/board_name}" 2>/dev/null | tr -d '\r\n')
 	[ -n "$BOARD_NAME" ] || BOARD_NAME=$(ubus call system board 2>/dev/null | jsonfilter -e '@.board_name' 2>/dev/null || true)
+	if [ -z "$OTA_GROUP" ]; then
+		infer_legacy_rom_stamp
+	fi
+}
+
+infer_legacy_rom_stamp() {
+	local rel_f="${DOANDUY_OPENWRT_RELEASE_FILE:-/etc/openwrt_release}" did="" dtgt="" drev="" kver="" compat="" has_pw=0 has_mt_wifi=0 pw_sfx="" pw_mid=""
+	if [ -r "$rel_f" ]; then
+		while IFS='=' read -r k v; do
+			k=$(printf '%s' "$k" | tr -d ' \r\t')
+			v=$(printf '%s' "$v" | sed "s/^['\"]//; s/['\"]$//" | tr -d '\r')
+			case "$k" in
+				DISTRIB_ID) did="$v" ;;
+				DISTRIB_TARGET) dtgt="$v" ;;
+				DISTRIB_REVISION) drev="$v" ;;
+			esac
+		done < "$rel_f"
+	fi
+	case "$(printf '%s' "$did" | tr 'A-Z' 'a-z')" in
+		doanduy) ;;
+		*) return 0 ;;
+	esac
+	kver="${DOANDUY_OTA_TEST_KVER:-$(uname -r 2>/dev/null || true)}"
+	compat=$(cat "${DOANDUY_DT_COMPAT_FILE:-/proc/device-tree/compatible}" 2>/dev/null | tr '\0' ' ' | tr 'A-Z' 'a-z')
+	if [ -n "${DOANDUY_OTA_TEST_HAS_PASSWALL:-}" ]; then
+		[ "$DOANDUY_OTA_TEST_HAS_PASSWALL" = "1" ] && has_pw=1
+	elif [ -d /usr/share/passwall2 ] || [ -d /usr/share/passwall ] || [ -x /etc/init.d/passwall2 ] || [ -x /etc/init.d/passwall ]; then
+		has_pw=1
+	fi
+	[ "$has_pw" -eq 1 ] && { pw_sfx="-Passwall"; pw_mid="-Passwall"; OTA_PASSWALL="true"; }
+	if [ -n "${DOANDUY_OTA_TEST_MT_WIFI:-}" ]; then
+		[ "$DOANDUY_OTA_TEST_MT_WIFI" = "1" ] && has_mt_wifi=1
+	elif [ -d /sys/module/mt_wifi ] || grep -qE '^mt_wifi[[:space:]]' /proc/modules 2>/dev/null || [ -n "$(find /lib/modules -name 'mt_wifi.ko*' 2>/dev/null | head -n 1)" ]; then
+		has_mt_wifi=1
+	fi
+	case "$dtgt" in
+		mediatek/filogic)
+			if [ "$has_mt_wifi" -eq 1 ]; then
+				case "$kver" in
+					6.12.*)
+						case "$compat" in
+							*mediatek,mt7986*) OTA_GROUP="Duydoan-6.12-Filogic-MT7986-HNAT-WED${pw_sfx}"; OTA_BRANCH="filogic-wed-25.12"; OTA_STACK="filogic-wed" ;;
+							*mediatek,mt7981*) OTA_GROUP="Duydoan-6.12-Filogic-MT7981-HNAT-WED${pw_sfx}"; OTA_BRANCH="filogic-wed-25.12"; OTA_STACK="filogic-wed" ;;
+						esac
+						;;
+				esac
+			else
+				case "$kver" in
+					6.18.*)
+						OTA_GROUP="Duydoan-Master${pw_mid}-MediaTek-Filogic-All"
+						OTA_BRANCH=$([ "$has_pw" -eq 1 ] && echo "master-passwall" || echo "master")
+						OTA_STACK="filogic"
+						;;
+				esac
+			fi
+			;;
+		qualcommbe/*|ipq95xx/*|ipq53xx/*)
+			case "$compat" in
+				*ipq95*) OTA_GROUP="Duydoan-WiFi7-QualcommBE-IPQ95xx${pw_sfx}"; OTA_BRANCH="qualcommbe-wifi7"; OTA_STACK="qualcommbe-wifi7" ;;
+				*ipq53*) OTA_GROUP="Duydoan-WiFi7-QualcommBE-IPQ53xx${pw_sfx}"; OTA_BRANCH="qualcommbe-wifi7"; OTA_STACK="qualcommbe-wifi7" ;;
+			esac
+			;;
+		qualcomm/ipq807x|ipq807x/*)
+			case "$kver" in
+				6.12.*) OTA_GROUP="Duydoan-6.12-FullNSS-IPQ807x${pw_sfx}"; OTA_BRANCH="qualcomm-nss-25.12"; OTA_STACK="ipq807x-nss" ;;
+			esac
+			;;
+		qualcomm/ipq60xx|ipq60xx/*)
+			case "$kver" in
+				6.12.*) OTA_GROUP="Duydoan-6.12-FullNSS-IPQ60xx${pw_sfx}"; OTA_BRANCH="qualcomm-nss-25.12"; OTA_STACK="ipq60xx-nss" ;;
+			esac
+			;;
+		rockchip/*)
+			OTA_GROUP="Duydoan-Master-Rockchip-ARMv8-All"; OTA_BRANCH="rockchip"; OTA_STACK="rockchip"; OTA_PASSWALL="false"
+			;;
+		ramips/mt7621)
+			OTA_GROUP="Duydoan-Master${pw_mid}-Ramips-MT7621"; OTA_BRANCH=$([ "$has_pw" -eq 1 ] && echo "master-passwall" || echo "master"); OTA_STACK="ramips-mt7621"
+			;;
+		ipq40xx/*)
+			OTA_GROUP="Duydoan-Master${pw_mid}-IPQ40xx"; OTA_BRANCH=$([ "$has_pw" -eq 1 ] && echo "master-passwall" || echo "master"); OTA_STACK="ipq40xx"
+			;;
+		x86/64)
+			OTA_GROUP="Duydoan-Master${pw_mid}-x86-64"; OTA_BRANCH=$([ "$has_pw" -eq 1 ] && echo "master-passwall" || echo "master"); OTA_STACK="x86-64"
+			;;
+	esac
+	if [ -n "$OTA_GROUP" ] && [ -z "$OTA_VERSION" ]; then
+		OTA_VERSION="0000.00.00-0000-${drev:-legacy}"
+	fi
 }
 
 detect_app_info() {

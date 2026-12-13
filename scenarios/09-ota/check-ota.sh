@@ -187,4 +187,56 @@ awk -v r="2026.12.13-0900-r1000000000000-a1" -v l="2026.12.13-0900-r49000000000-
 ! grep -q "disabled: !" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
 grep -q "fmtRomBuild" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
 
+# Verify legacy untagged Doanduy ROM group auto-detection (ZX7981PD master 6.18 no-passwall + MT7981 6.12 mt_wifi + stock OpenWrt stays empty)
+if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then
+  cat << 'EOF_REL' > "$TD/openwrt_rel"
+DISTRIB_ID='Doanduy'
+DISTRIB_RELEASE='SNAPSHOT'
+DISTRIB_REVISION='r0-8218e93'
+DISTRIB_TARGET='mediatek/filogic'
+EOF_REL
+  printf 'wirelesstag,zx7981pd\0mediatek,mt7981\0' > "$TD/dt_compat"
+  printf 'wirelesstag,zx7981pd\n' > "$TD/zx_board"
+  cat << EOF > "$TD/www/ota-manifest/Duydoan-Master-MediaTek-Filogic-All.json"
+{"v":1,"group":"Duydoan-Master-MediaTek-Filogic-All","version":"2026.12.13-1400-r49078885648-a1","source_sha":"b502b0ccdaa04b42090b6c388032dbaa12ae29f4","tag":"t_zx","profiles":{"wirelesstag_zx7981pd":{"supported":["wirelesstag,zx7981pd"],"image":"zx.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
+EOF
+  DOANDUY_OTA_ROM_STAMP="$TD/missing_stamp" \
+  DOANDUY_OTA_ETC_STAMP="$TD/missing_stamp2" \
+  DOANDUY_OPENWRT_RELEASE_FILE="$TD/openwrt_rel" \
+  DOANDUY_DT_COMPAT_FILE="$TD/dt_compat" \
+  DOANDUY_BOARD_NAME_FILE="$TD/zx_board" \
+  DOANDUY_OTA_TEST_KVER="6.18.60" \
+  DOANDUY_OTA_TEST_HAS_PASSWALL="0" \
+  DOANDUY_OTA_TEST_MT_WIFI="0" \
+  PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/leg_zx.out"
+  grep -q '"group": "Duydoan-Master-MediaTek-Filogic-All"' "$TD/leg_zx.out"
+  grep -q '"current_version": "0000.00.00-0000-r0-8218e93"' "$TD/leg_zx.out"
+  grep -q '"update_available": true' "$TD/leg_zx.out"
+
+  # MT7981 mt_wifi 6.12 + PassWall must pick MT7981-HNAT-WED-Passwall; non-Doanduy DISTRIB_ID must stay blocked
+  cat << EOF > "$TD/www/ota-manifest/Duydoan-6.12-Filogic-MT7981-HNAT-WED-Passwall.json"
+{"v":1,"group":"Duydoan-6.12-Filogic-MT7981-HNAT-WED-Passwall","version":"2026.12.13-1401-r49078882649-a1","source_sha":"cccccccccccccccccccccccccccccccccccccccc","tag":"t_wed","profiles":{"wirelesstag_zx7981pd":{"supported":["wirelesstag,zx7981pd"],"image":"zxwed.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
+EOF
+  DOANDUY_OTA_ROM_STAMP="$TD/missing_stamp" \
+  DOANDUY_OTA_ETC_STAMP="$TD/missing_stamp2" \
+  DOANDUY_OPENWRT_RELEASE_FILE="$TD/openwrt_rel" \
+  DOANDUY_DT_COMPAT_FILE="$TD/dt_compat" \
+  DOANDUY_BOARD_NAME_FILE="$TD/zx_board" \
+  DOANDUY_OTA_TEST_KVER="6.12.58" \
+  DOANDUY_OTA_TEST_HAS_PASSWALL="1" \
+  DOANDUY_OTA_TEST_MT_WIFI="1" \
+  PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/leg_wed.out"
+  grep -q '"group": "Duydoan-6.12-Filogic-MT7981-HNAT-WED-Passwall"' "$TD/leg_wed.out"
+
+  sed "s/DISTRIB_ID='Doanduy'/DISTRIB_ID='OpenWrt'/" "$TD/openwrt_rel" > "$TD/openwrt_stock"
+  DOANDUY_OTA_ROM_STAMP="$TD/missing_stamp" \
+  DOANDUY_OTA_ETC_STAMP="$TD/missing_stamp2" \
+  DOANDUY_OPENWRT_RELEASE_FILE="$TD/openwrt_stock" \
+  DOANDUY_DT_COMPAT_FILE="$TD/dt_compat" \
+  DOANDUY_BOARD_NAME_FILE="$TD/zx_board" \
+  DOANDUY_OTA_TEST_KVER="6.18.60" \
+  PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/leg_stock.out"
+  grep -q '"error": "no_ota_stamp"' "$TD/leg_stock.out"
+fi
+
 echo "PASS: 09-ota static + mock checksum guard passed."
