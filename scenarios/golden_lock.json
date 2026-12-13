@@ -657,6 +657,54 @@
           "mode": "100755"
         }
       }
+    },
+    "09-ota": {
+      "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
+      "status": "FROZEN",
+      "reason": null,
+      "verified_at": "2026-12-13T01:13:41.878Z",
+      "verified_on": "debian-ash-e2e-ota-r148",
+      "checks": [
+        "sh scenarios/09-ota/check-ota.sh"
+      ],
+      "files": {
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js": {
+          "sha256": "cf4d0a374c209ba3d58da9863de97766bf23b4bf93da5301148970256c33f1fc",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/root/etc/config/doanduy_ota": {
+          "sha256": "fd93c3463e95dff83a9702cd16d8adf6279496872b1d1b630da6a1a448c5ca7c",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/root/etc/init.d/doanduy_ota": {
+          "sha256": "e666bf331c250b9f826583cbeb47258fc3fbfc4a7b473e5f04caae8627a2a4ff",
+          "mode": "100755"
+        },
+        "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
+          "sha256": "aea52ada8487c54ca35fc676884adb010f2194a9fbeeddf011331f1d5a327780",
+          "mode": "100755"
+        },
+        "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
+          "sha256": "bd5ecd3b12e741fce298bdc98f3d47c39f59c6ccd16e22aea83c9d002f59b4c4",
+          "mode": "100755"
+        },
+        "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota": {
+          "sha256": "6c395303de9eae9279720ab0ff7d7e09cf8ddc05d7d915411a17f564bc0b23bf",
+          "mode": "100755"
+        },
+        "scenarios/09-ota/README.md": {
+          "sha256": "6b35d5288b1623782aaf7a9a7fe805b066e43e79b735d10ebfa0250bfe342373",
+          "mode": "100644"
+        },
+        "scenarios/09-ota/check-ota.sh": {
+          "sha256": "8218ac29987750cf33dcfabe2c7895640d9edce707d8a6d60afedd8ec0eaa57d",
+          "mode": "100755"
+        },
+        "scenarios/09-ota/manifest.json": {
+          "sha256": "a1600e4a6ba743a343f59be1500530291cf9ce31e96e6767c615cb9b1fd33c93",
+          "mode": "100644"
+        }
+      }
     }
   }
 }
