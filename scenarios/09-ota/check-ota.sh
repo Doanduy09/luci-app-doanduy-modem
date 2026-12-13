@@ -104,4 +104,25 @@ fi
 # Verify init.d/doanduy_ota uses add (never invalid set) with doanduy_crontab_update
 grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" add' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
 ! grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" set' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
+
+# Verify heal_emmc repairs buggy cut -d' ' -f1 in /lib/upgrade/emmc.sh safely
+cat << 'EOF_EMMC' > "$TD/emmc.sh"
+_emmc_checked_tar_dd() {
+	_blks=$(grep "records out" "$_ddlog" 2>/dev/null | cut -d' ' -f1)
+	[ "$_drc" -eq 0 ] && case "$_blks" in ''|*[!0-9]*|0) return 1 ;; esac || return 1
+	printf '%s' "$_blks"
+}
+EOF_EMMC
+DOANDUY_OTA_EMMC_SCRIPT="$TD/emmc.sh" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota heal_emmc
+! grep -q "records out.*cut -d' ' -f1" "$TD/emmc.sh"
+sh -n "$TD/emmc.sh"
+printf '72320+0 records out
+' > "$TD/ddlog"
+_got_blk=$(sh -c '. "$1"; _ddlog="$2"; _drc=0; _emmc_checked_tar_dd' _ "$TD/emmc.sh" "$TD/ddlog")
+[ "$_got_blk" = "72320" ]
+printf '10910+1 records out
+' > "$TD/ddlog"
+_got_blk2=$(sh -c '. "$1"; _ddlog="$2"; _drc=0; _emmc_checked_tar_dd' _ "$TD/emmc.sh" "$TD/ddlog")
+[ "$_got_blk2" = "10911" ]
+
 echo "PASS: 09-ota static + mock checksum guard passed."

@@ -439,6 +439,33 @@ cmd_upgrade_app() {
 	return 0
 }
 
+guard_emmc_upgrade_script() {
+	local emmc_f="${DOANDUY_OTA_EMMC_SCRIPT:-/lib/upgrade/emmc.sh}" tmp_f=""
+	[ -f "$emmc_f" ] || return 0
+	if ! grep -q "records out.*cut -d' ' -f1" "$emmc_f" 2>/dev/null; then
+		return 0
+	fi
+	tmp_f="${emmc_f}.ddtmp.$$"
+	awk -v sq="'" '
+	{
+		old = "grep \"records out\" \"$_ddlog\" 2>/dev/null | cut -d" sq " " sq " -f1"
+		rep = "awk " sq "/records out/{split($1,a,\"+\"); print (a[1]+0)+((a[2]+0>0)?1:0); exit}" sq " \"$_ddlog\" 2>/dev/null"
+		pos = index($0, old)
+		if (pos > 0) {
+			$0 = substr($0, 1, pos - 1) rep substr($0, pos + length(old))
+		}
+		print
+	}' "$emmc_f" > "$tmp_f" 2>/dev/null || { rm -f "$tmp_f" 2>/dev/null || true; return 1; }
+	if ! sh -n "$tmp_f" 2>/dev/null || grep -q "records out.*cut -d' ' -f1" "$tmp_f" 2>/dev/null; then
+		rm -f "$tmp_f" 2>/dev/null || true
+		return 1
+	fi
+	chmod 644 "$tmp_f" 2>/dev/null || true
+	mv -f "$tmp_f" "$emmc_f" 2>/dev/null || { rm -f "$tmp_f" 2>/dev/null || true; return 1; }
+	logger -t doanduy_ota "Auto-patched /lib/upgrade/emmc.sh BusyBox dd N+M parser for safe eMMC sysupgrade" 2>/dev/null || true
+	return 0
+}
+
 cmd_upgrade_rom() {
 	local bg=0 force=0 is_auto=0
 	for a in "$@"; do
@@ -516,6 +543,13 @@ cmd_upgrade_rom() {
 		rm -f "$fw_path"
 		set_job_state "error" "Sai SHA-256 hoặc kích thước ảnh firmware! Đã hủy để bảo vệ router." "rom" 0
 		echo '{"ok":false,"error":"checksum_mismatch"}'
+		return 1
+	fi
+
+	if ! guard_emmc_upgrade_script; then
+		rm -f "$fw_path"
+		set_job_state "error" "Lỗi /lib/upgrade/emmc.sh (cut -d' ' -f1) chưa được vá; đã hủy flash để bảo vệ router!" "rom" 0
+		echo '{"ok":false,"error":"emmc_guard_failed"}'
 		return 1
 	fi
 
@@ -708,6 +742,7 @@ case "${1:-}" in
 	upgrade_rom) shift; cmd_upgrade_rom "$@" ;;
 	mesh_check) cmd_mesh_check ;;
 	mesh_upgrade) shift; cmd_mesh_upgrade "$@" ;;
+	heal_emmc) guard_emmc_upgrade_script ;;
 	cron_tick) cmd_cron_tick ;;
-	*) echo "Usage: $0 {status|check|notify|upgrade_app|upgrade_rom|mesh_check|mesh_upgrade|cron_tick}" >&2; exit 1 ;;
+	*) echo "Usage: $0 {status|check|notify|upgrade_app|upgrade_rom|mesh_check|mesh_upgrade|cron_tick|heal_emmc}" >&2; exit 1 ;;
 esac
