@@ -160,6 +160,7 @@ jobs:
           $ASH_RUN scenarios/06-smarthome/check-smarthome.sh
           $ASH_RUN scenarios/07-auto-mesh/check-mesh.sh
           $ASH_RUN scenarios/08-multiwan/check-multiwan.sh
+          $ASH_RUN scenarios/09-ota/check-ota.sh
 
       - name: Extract Package Metadata
         run: |
@@ -403,6 +404,8 @@ jobs:
           grep -qx '/etc/config/doanduy_mesh_orig_wifi.json' verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mwan' verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
 
+          test -x verify_ipk/data/usr/bin/doanduy_ota
+          test -x verify_apk/usr/bin/doanduy_ota
           sha256sum "$IPK_FILE" "$APK_FILE" | tee sha256sums.txt
           rm -rf verify_ipk verify_apk
 
@@ -452,6 +455,39 @@ jobs:
             esac
           done
 
+          python3 - << 'PYAPPJSON'
+          import datetime, hashlib, json, os
+          pkg_ver = os.environ["PKG_VER"]
+          pkg_rel = int(os.environ["PKG_REL"])
+          tag = f"v{pkg_ver}-r{pkg_rel}"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.popen("git rev-parse HEAD").read().strip()
+          ipk_f = os.environ["IPK_FILE"]
+          apk_f = os.environ["APK_FILE"]
+          def meta(fn):
+              h = hashlib.sha256(open(fn, "rb").read()).hexdigest()
+              sz = os.path.getsize(fn)
+              return {"file": fn, "sha256": h, "size": sz, "url": f"https://github.com/{repo}/releases/download/{tag}/{fn}"}
+          out = {
+              "v": 1,
+              "package": "luci-app-doanduy-modem",
+              "version": f"{pkg_ver}-r{pkg_rel}",
+              "pkg_ver": pkg_ver,
+              "pkg_rel": pkg_rel,
+              "tag": tag,
+              "source_sha": sha,
+              "ipk": meta(ipk_f),
+              "apk": meta(apk_f),
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          open("latest.json", "w", encoding="utf-8", newline="\n").write(json.dumps(out, indent=2) + "\n")
+          PYAPPJSON
+          if ! gh release view app-manifest >/dev/null 2>&1; then
+            gh release create app-manifest latest.json --title "App OTA Manifest (Rolling)" --notes "Rolling latest.json for router OTA checks" --target main
+          else
+            gh release upload app-manifest latest.json --clobber
+          fi
+
       - name: Post-Publish Retention Cleanup (Giữ >= 3 release ổn định & dọn run cũ)
         if: (github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)) && needs.feed-check.result == 'success'
         env:
@@ -482,6 +518,7 @@ jobs:
           published = [r for r in rels if not r.get("isDraft")]
           published.sort(key=lambda r: str(r.get("createdAt") or ""), reverse=True)
           keep_tags = {str(r.get("tagName") or "") for r in published[:keep_n]}
+          keep_tags.add("app-manifest")
           if cur_tag:
               keep_tags.add(cur_tag)
           for r in rels:

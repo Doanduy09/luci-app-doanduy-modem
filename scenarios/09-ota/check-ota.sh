@@ -1,0 +1,103 @@
+#!/bin/sh
+# BusyBox ash mock regression test for /usr/bin/doanduy_ota
+set -eu
+
+TD=$(mktemp -d /tmp/dd_ota_test.XXXXXX)
+trap 'rm -rf "$TD"' EXIT
+
+mkdir -p "$TD/bin" "$TD/www/app-manifest" "$TD/www/ota-manifest"
+cat << 'EOF' > "$TD/stamp"
+OTA_GROUP=Duydoan-6.12-FullNSS-IPQ60xx
+OTA_BRANCH=qualcomm-nss-25.12
+OTA_STACK=ipq60xx-nss
+OTA_PASSWALL=true
+OTA_SOURCE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+OTA_VERSION=2026.12.12-0011-r100-a1
+EOF
+printf 'jdcloud,re-cs-02\n' > "$TD/board"
+
+printf 'FAKE_APK_PAYLOAD_123456' > "$TD/www/luci-app-doanduy-modem-2.9.0-r149.apk"
+APK_SHA=$(sha256sum "$TD/www/luci-app-doanduy-modem-2.9.0-r149.apk" | awk '{print $1}')
+APK_SZ=$(wc -c < "$TD/www/luci-app-doanduy-modem-2.9.0-r149.apk" | tr -d ' ')
+
+printf 'FAKE_ROM_IMAGE_DATA_987654' > "$TD/www/test-rom-sysupgrade.bin"
+ROM_SHA=$(sha256sum "$TD/www/test-rom-sysupgrade.bin" | awk '{print $1}')
+ROM_SZ=$(wc -c < "$TD/www/test-rom-sysupgrade.bin" | tr -d ' ')
+
+cat << EOF > "$TD/www/app-manifest/latest.json"
+{"v":1,"version":"2.9.0-r149","tag":"v2.9.0-r149","apk":{"file":"luci-app-doanduy-modem-2.9.0-r149.apk","sha256":"$APK_SHA","size":$APK_SZ,"url":"file://$TD/www/luci-app-doanduy-modem-2.9.0-r149.apk"}}
+EOF
+cat << EOF > "$TD/www/ota-manifest/Duydoan-6.12-FullNSS-IPQ60xx.json"
+{"v":1,"group":"Duydoan-6.12-FullNSS-IPQ60xx","version":"2026.12.13-0011-r200-a1","source_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tag":"t2","profiles":{"jdcloud_re-cs-02":{"supported":["jdcloud,re-cs-02"],"image":"test-rom-sysupgrade.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
+EOF
+
+export DOANDUY_OTA_ROM_STAMP="$TD/stamp"
+export DOANDUY_BOARD_NAME_FILE="$TD/board"
+export DOANDUY_OTA_STATE_FILE="$TD/state.json"
+export DOANDUY_OTA_JOB_FILE="$TD/job.json"
+export DOANDUY_OTA_LOCK_DIR="$TD/ota.lock"
+export DOANDUY_OTA_TEST_APP_VER="2.9.0-r148"
+export DOANDUY_APP_MANIFEST_URL="file://$TD/www/app-manifest/latest.json"
+export DOANDUY_ROM_MANIFEST_BASE="file://$TD/www/ota-manifest"
+
+# Test script syntax under BusyBox ash
+sh -n luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+sh -n luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota
+sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
+sh -n luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
+
+# Test version detection + check under mock curl/jsonfilter/sysinfo
+mkdir -p "$TD/mocks"
+cat << 'EOF' > "$TD/mocks/curl"
+#!/bin/sh
+out=""; url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -*) shift ;;
+    --connect-timeout|--max-time|--retry) shift 2 ;;
+    *) url="$1"; shift ;;
+  esac
+done
+# Fallback parse properly across flags with values
+EOF
+cat << 'EOF' > "$TD/mocks/curl"
+#!/bin/sh
+out=""; url=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; prev=""; continue; fi
+  if [ "$prev" = "--connect-timeout" ] || [ "$prev" = "--max-time" ] || [ "$prev" = "--retry" ]; then prev=""; continue; fi
+  case "$a" in
+    -o|--connect-timeout|--max-time|--retry) prev="$a" ;;
+    -*) ;;
+    *) url="$a" ;;
+  esac
+done
+src="${url#file://}"
+[ -f "$src" ] && [ -n "$out" ] && cp -f "$src" "$out"
+EOF
+chmod 755 "$TD/mocks/curl"
+
+# Test syntax & bad command on every shell & BusyBox ash
+sh -n luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+sh -n luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota
+sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
+sh -n luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
+if sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota invalid_cmd 2>/dev/null; then
+  echo "Expected non-zero on invalid_cmd" >&2
+  exit 1
+fi
+
+# Run live check test when jsonfilter + ucode/lua are present
+if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then
+  PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/chk.out"
+  grep -q '"update_available": true' "$TD/chk.out"
+  # Corrupt checksum & verify upgrade_rom refuses to flash
+  sed -i "s/$ROM_SHA/0000000000000000000000000000000000000000000000000000000000000000/" "$TD/www/ota-manifest/Duydoan-6.12-FullNSS-IPQ60xx.json"
+  if DOANDUY_OTA_SKIP_SYSUPGRADE=1 PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_rom >/dev/null 2>&1; then
+    echo "Expected upgrade_rom to abort on bad sha256!" >&2
+    exit 1
+  fi
+fi
+echo "PASS: 09-ota static + mock checksum guard passed."

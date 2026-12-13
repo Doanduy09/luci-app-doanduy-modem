@@ -10,6 +10,7 @@
 'require doanduy.smarthome as smarthome';
 'require doanduy.tab_mesh as tabMesh';
 'require doanduy.tab_mwan as tabMwan';
+'require doanduy.tab_ota as tabOta';
 
 var callSMSInfo           = rpc.declare({ object: 'luci.sms-status', method: 'getSMSInfo', expect: { } });
 var callGetPorts          = rpc.declare({ object: 'luci.sms-status', method: 'getAvailablePorts', expect: { } });
@@ -17,6 +18,7 @@ var callSimGetState       = rpc.declare({ object: 'doanduy.sim', method: 'getSta
 var callGetSentinelConfig = rpc.declare({ object: 'doanduy.vault', method: 'get', expect: { } });
 var callRemoteStatus      = rpc.declare({ object: 'doanduy.remote', method: 'status', expect: { } });
 var callRfStatus          = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
+var callOtaStatus         = rpc.declare({ object: 'doanduy.ota', method: 'status', expect: { } });
 
 function withTimeout(promise, ms, fallback) {
     return new Promise(function(resolve) {
@@ -51,7 +53,8 @@ return view.extend({
             withTimeout(callSimGetState(), 4500, {}),
             withTimeout(callGetSentinelConfig(), 4500, {}),
             withTimeout(callRemoteStatus(), 4000, { _load_incomplete: true }),
-            withTimeout(callRfStatus(), 4500, {})
+            withTimeout(callRfStatus(), 4500, {}),
+            withTimeout(callOtaStatus(), 2500, {})
         ]);
     },
 
@@ -63,6 +66,7 @@ return view.extend({
         var sentinelConfig = data[3] || {};
         var remoteState    = data[4] || {};
         var rfStatus       = data[5] || {};
+        var otaStatus      = data[6] || {};
 
         var activePort = (portsData && portsData.current_port && portsData.current_port.indexOf('/dev/') !== -1)
             ? portsData.current_port
@@ -172,7 +176,8 @@ return view.extend({
             { id: 'tab-btn-mwan',      key: 'mwan',      icon: '🚀', title: 'Gộp Băng Thông' },
             { id: 'tab-btn-mesh',      key: 'mesh',      icon: '🌐', title: 'Auto-Mesh Đa Chip' },
             { id: 'tab-btn-sentinel',  key: 'sentinel',  icon: '🤖', title: 'Telegram, AI & Từ Xa' },
-            { id: 'tab-btn-smarthome', key: 'smarthome', icon: '🏠', title: 'Thiết Bị Điều Khiển Nhà' }
+            { id: 'tab-btn-smarthome', key: 'smarthome', icon: '🏠', title: 'Thiết Bị Điều Khiển Nhà' },
+            { id: 'tab-btn-ota',       key: 'ota',       icon: '🔄', title: 'Cập Nhật OTA' }
         ];
 
         var tabPanes = {
@@ -180,7 +185,8 @@ return view.extend({
             mwan:      tabMwan.renderPane(sharedCtx),
             mesh:      tabMesh.renderPane(sharedCtx),
             sentinel:  tabSentinel.renderPane(sharedCtx),
-            smarthome: smarthome.renderPane()
+            smarthome: smarthome.renderPane(),
+            ota:       tabOta.renderPane(sharedCtx)
         };
 
         function switchSubTab(targetKey) {
@@ -218,13 +224,29 @@ return view.extend({
             navBar.appendChild(btn);
         });
 
+        var otaState = otaStatus && otaStatus.state || {};
+        var hasAppUpd = !!(otaState.app && otaState.app.update_available);
+        var hasRomUpd = !!(otaState.rom && otaState.rom.update_available);
+        var otaTopBanner = (hasAppUpd || hasRomUpd) ? E('div', {
+            style: 'margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid #f59e0b; background: #fffbeb; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;'
+        }, [
+            E('span', { style: 'font-weight: 700; color: #92400e; font-size: 13px;' },
+                '🔔 Có bản cập nhật mới: ' + [hasAppUpd ? ('App ' + otaState.app.latest) : '', hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''].filter(Boolean).join(' • ')),
+            E('button', {
+                class: 'btn cbi-button-apply',
+                click: function() { switchSubTab('ota'); }
+            }, '🔄 Mở trang Cập Nhật OTA')
+        ]) : E('span');
+
         return E('div', { class: 'cbi-map', style: 'padding: 10px 0;' }, [
+            otaTopBanner,
             navBar,
             tabPanes.modem_sim,
             tabPanes.mwan,
             tabPanes.mesh,
             tabPanes.sentinel,
-            tabPanes.smarthome
+            tabPanes.smarthome,
+            tabPanes.ota
         ]);
     },
 

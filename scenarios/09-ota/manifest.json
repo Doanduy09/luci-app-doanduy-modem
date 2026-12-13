@@ -1,0 +1,24 @@
+{
+  "id": "09-ota",
+  "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
+  "files": [
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/config/doanduy_ota"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/init.d/doanduy_ota"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/doanduy_ota"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js"
+    }
+  ]
+}

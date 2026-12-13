@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# HMAC-authenticated Mesh OTA endpoint for DoanDuy Leaf Nodes
+
+printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+
+_qs="${QUERY_STRING:-}"
+_act=""; _ts=""; _nonce=""; _sig=""
+_rest="$_qs"
+while [ -n "$_rest" ]; do
+	_kv="${_rest%%&*}"
+	case "$_kv" in
+		action=*) _act="${_kv#action=}" ;;
+		ts=*) _ts="${_kv#ts=}" ;;
+		nonce=*) _nonce="${_kv#nonce=}" ;;
+		sig=*) _sig="${_kv#sig=}" ;;
+	esac
+	[ "$_kv" = "$_rest" ] && break
+	_rest="${_rest#*&}"
+done
+
+_act=$(printf '%s' "$_act" | tr -cd 'a-z_')
+_ts=$(printf '%s' "$_ts" | tr -dc '0-9')
+_nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
+_sig=$(printf '%s' "$_sig" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')
+
+case "$_act" in check|status|upgrade_app|upgrade_rom) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
+[ -n "$_ts" ] && [ "${#_nonce}" -ge 8 ] && [ "${#_sig}" -eq 64 ] || { echo '{"error":"bad_auth_params"}'; exit 0; }
+
+_key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+[ -n "$_key" ] && [ "$_key" != "DoanduyMesh@2026!Sec" ] || { echo '{"error":"unconfigured_mesh_key"}'; exit 0; }
+
+_now=$(date +%s)
+_diff=$((_now - _ts))
+[ "$_diff" -lt 0 ] && _diff=$((- _diff))
+[ "$_diff" -le 90 ] || { echo '{"error":"stale_timestamp"}'; exit 0; }
+
+_exp=$(printf 'ddota-v1|%s|%s|%s|%s' "$_key" "$_act" "$_ts" "$_nonce" | sha256sum | awk '{print tolower($1)}')
+[ "$_exp" = "$_sig" ] || { echo '{"error":"invalid_sig"}'; exit 0; }
+
+mkdir -p /tmp/ddota_nonces 2>/dev/null || true
+find /tmp/ddota_nonces -type f -mmin +5 -delete 2>/dev/null || true
+[ ! -e "/tmp/ddota_nonces/${_nonce}" ] || { echo '{"error":"replay_detected"}'; exit 0; }
+: > "/tmp/ddota_nonces/${_nonce}" 2>/dev/null || true
+
+_ota_bin="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
+case "$_act" in
+	status) exec "$_ota_bin" status ;;
+	check) exec "$_ota_bin" check ;;
+	upgrade_app) exec "$_ota_bin" upgrade_app --bg ;;
+	upgrade_rom) exec "$_ota_bin" upgrade_rom --bg ;;
+esac

@@ -1,0 +1,59 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# RPCD handler for DOANDUY Dual-Channel OTA (App + ROM + Mesh)
+
+. /usr/share/libubox/jshn.sh 2>/dev/null || true
+OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
+
+case "$1" in
+	list)
+		echo '{"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{},"upgradeRom":{},"meshCheck":{},"meshUpgrade":{"kind":"str"}}'
+		;;
+	call)
+		case "$2" in
+			status)
+				exec "$OTA_BIN" status
+				;;
+			check)
+				out=$("$OTA_BIN" check 2>/dev/null)
+				"$OTA_BIN" notify >/dev/null 2>&1 || true
+				printf '%s\n' "${out:-{}}"
+				;;
+			setConfig)
+				read -r input
+				mode=$(printf '%s' "$input" | jsonfilter -e '@.mode' 2>/dev/null || true)
+				nt=$(printf '%s' "$input" | jsonfilter -e '@.night_time' 2>/dev/null || true)
+				iv=$(printf '%s' "$input" | jsonfilter -e '@.check_interval_hours' 2>/dev/null | tr -dc '0-9')
+				tg=$(printf '%s' "$input" | jsonfilter -e '@.telegram_notify' 2>/dev/null || true)
+				ml=$(printf '%s' "$input" | jsonfilter -e '@.auto_mesh_leaves' 2>/dev/null || true)
+				[ -f /etc/config/doanduy_ota ] || touch /etc/config/doanduy_ota
+				uci -q get doanduy_ota.settings >/dev/null 2>&1 || uci -q set doanduy_ota.settings='ota'
+				case "$mode" in manual|auto_app|auto_all) uci -q set doanduy_ota.settings.mode="$mode" ;; esac
+				case "$nt" in [0-2][0-9]:[0-5][0-9]) uci -q set doanduy_ota.settings.night_time="$nt" ;; esac
+				[ "${iv:-0}" -ge 1 ] 2>/dev/null && uci -q set doanduy_ota.settings.check_interval_hours="$iv"
+				case "$tg" in 0|1) uci -q set doanduy_ota.settings.telegram_notify="$tg" ;; esac
+				case "$ml" in 0|1) uci -q set doanduy_ota.settings.auto_mesh_leaves="$ml" ;; esac
+				uci -q commit doanduy_ota
+				echo '{"ok":true}'
+				;;
+			upgradeApp)
+				exec "$OTA_BIN" upgrade_app --bg
+				;;
+			upgradeRom)
+				exec "$OTA_BIN" upgrade_rom --bg
+				;;
+			meshCheck)
+				exec "$OTA_BIN" mesh_check
+				;;
+			meshUpgrade)
+				read -r input
+				kind=$(printf '%s' "$input" | jsonfilter -e '@.kind' 2>/dev/null || echo "rom")
+				case "$kind" in app|rom) ;; *) kind="rom" ;; esac
+				exec "$OTA_BIN" mesh_upgrade "$kind" --bg
+				;;
+			*)
+				echo '{"error":"unknown_method"}'
+				;;
+		esac
+		;;
+esac

@@ -14,10 +14,11 @@
 			"doanduy.mesh": [ "status", "getDetails" ],
 			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
 			"doanduy.smarthome": [ "status" ],
+			"doanduy.ota": [ "status", "check", "meshCheck" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota" ]
 		},
 		"write": {
 			"ubus": {
@@ -32,9 +33,10 @@
 				"doanduy.mesh": [ "status", "getDetails", "setMode", "setConfig", "setWifi" ],
 				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction" ],
 				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
+				"doanduy.ota": [ "status", "check", "setConfig", "upgradeApp", "upgradeRom", "meshCheck", "meshUpgrade" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota" ]
 		}
 	}
 }

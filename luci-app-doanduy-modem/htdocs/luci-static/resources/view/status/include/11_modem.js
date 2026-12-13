@@ -7,6 +7,10 @@ var callModemInfo = rpc.declare({
 	object: 'modem_ctrl',
 	method: 'info'
 });
+var callOtaQuick = rpc.declare({
+	object: 'doanduy.ota',
+	method: 'status'
+});
 
 function progressbar(value, max, min, unit) {
 	var val = parseInt(value, 10) || 0,
@@ -30,7 +34,8 @@ return baseclass.extend({
 
 	load: function() {
 		return Promise.all([
-			L.resolveDefault(callModemInfo(), {})
+			L.resolveDefault(callModemInfo(), {}),
+			L.resolveDefault(callOtaQuick(), {})
 		]);
 	},
 
@@ -80,6 +85,19 @@ return baseclass.extend({
 				}
 			}
 
+			var otaSt = (data && data[1] && data[1].state) ? data[1].state : {};
+			var appUp = otaSt.app && otaSt.app.update_available ? ('App ' + otaSt.app.latest) : '';
+			var romUp = otaSt.rom && otaSt.rom.update_available ? ('ROM ' + otaSt.rom.latest_version) : '';
+			if (appUp || romUp) {
+				table.appendChild(E('tr', { 'class': 'tr' }, [
+					E('td', { 'class': 'td left', 'width': '33%' }, [ _('Cập nhật OTA') ]),
+					E('td', { 'class': 'td left', 'style': 'font-weight:700; color:#b45309;' }, [
+						'🔔 Có bản mới: ' + [appUp, romUp].filter(Boolean).join(' • ') + ' ',
+						E('a', { 'href': L.url('admin/modem/control') }, _('Mở Modem/OTA'))
+					])
+				]));
+				hasRows = true;
+			}
 			if (!hasRows) {
 				table.appendChild(E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td left', 'width': '100%' }, [ _('Chưa phát hiện thiết bị Modem 4G/5G') ])

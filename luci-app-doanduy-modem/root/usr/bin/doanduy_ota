@@ -1,0 +1,713 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# DOANDUY Dual-Channel OTA Engine (App IPK/APK + ROM Sysupgrade + Mesh Leaf-First)
+
+case ":${PATH:-}:" in
+	*":/usr/sbin:"*) ;;
+	*) PATH="/usr/sbin:/usr/bin:/sbin:/bin${PATH:+:$PATH}" ;;
+esac
+export PATH
+STATE_FILE="${DOANDUY_OTA_STATE_FILE:-/tmp/doanduy_ota_state.json}"
+JOB_FILE="${DOANDUY_OTA_JOB_FILE:-/tmp/doanduy_ota_job.json}"
+LOCK_DIR="${DOANDUY_OTA_LOCK_DIR:-/var/lock/doanduy_ota.lock}"
+OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
+APP_MANIFEST_URL="${DOANDUY_APP_MANIFEST_URL:-https://github.com/Doanduy09/luci-app-doanduy-modem/releases/download/app-manifest/latest.json}"
+ROM_MANIFEST_BASE="${DOANDUY_ROM_MANIFEST_BASE:-https://github.com/Doanduy09/Duydoan-IPQ-MDT/releases/download/ota-manifest}"
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr '\r\n' '  '
+}
+
+read_rom_stamp() {
+	local sf="" f=""
+	for f in "${DOANDUY_OTA_ROM_STAMP:-/rom/etc/doanduy_ota}" "${DOANDUY_OTA_ETC_STAMP:-/etc/doanduy_ota}"; do
+		if [ -r "$f" ]; then
+			sf="$f"
+			break
+		fi
+	done
+	OTA_GROUP=""
+	OTA_BRANCH=""
+	OTA_STACK=""
+	OTA_PASSWALL="false"
+	OTA_SOURCE_SHA=""
+	OTA_VERSION=""
+	OTA_BUILD_DATE=""
+	OTA_REPO="Doanduy09/Duydoan-IPQ-MDT"
+	if [ -n "$sf" ]; then
+		while IFS='=' read -r k v; do
+			k=$(printf '%s' "$k" | tr -d ' \r\t')
+			v=$(printf '%s' "$v" | sed 's/^["'\'']//; s/["'\'']$//' | tr -d '\r')
+			case "$k" in
+				OTA_GROUP) OTA_GROUP="$v" ;;
+				OTA_BRANCH) OTA_BRANCH="$v" ;;
+				OTA_STACK) OTA_STACK="$v" ;;
+				OTA_PASSWALL) OTA_PASSWALL="$v" ;;
+				OTA_SOURCE_SHA) OTA_SOURCE_SHA="$v" ;;
+				OTA_VERSION) OTA_VERSION="$v" ;;
+				OTA_BUILD_DATE) OTA_BUILD_DATE="$v" ;;
+				OTA_REPO) [ -n "$v" ] && OTA_REPO="$v" ;;
+			esac
+		done < "$sf"
+	fi
+	BOARD_NAME=$(cat "${DOANDUY_BOARD_NAME_FILE:-/tmp/sysinfo/board_name}" 2>/dev/null | tr -d '\r\n')
+	[ -n "$BOARD_NAME" ] || BOARD_NAME=$(ubus call system board 2>/dev/null | jsonfilter -e '@.board_name' 2>/dev/null || true)
+}
+
+detect_app_info() {
+	if [ -n "${DOANDUY_OTA_TEST_PKG_MGR:-}" ]; then
+		PKG_MGR="$DOANDUY_OTA_TEST_PKG_MGR"
+	elif [ -x /usr/bin/doanduy_pkg_helper.sh ]; then
+		PKG_MGR=$(/usr/bin/doanduy_pkg_helper.sh manager 2>/dev/null | tr -d '\r\n')
+	elif command -v apk >/dev/null 2>&1 && [ -d /lib/apk/db ]; then
+		PKG_MGR="apk"
+	elif command -v opkg >/dev/null 2>&1; then
+		PKG_MGR="opkg"
+	else
+		PKG_MGR="none"
+	fi
+	APP_VERSION=""
+	if [ -n "${DOANDUY_OTA_TEST_APP_VER:-}" ]; then
+		APP_VERSION="$DOANDUY_OTA_TEST_APP_VER"
+	elif [ "$PKG_MGR" = "apk" ]; then
+		APP_VERSION=$(apk list -I luci-app-doanduy-modem 2>/dev/null | sed -n 's/^luci-app-doanduy-modem-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
+	elif [ "$PKG_MGR" = "opkg" ]; then
+		APP_VERSION=$(opkg status luci-app-doanduy-modem 2>/dev/null | sed -n 's/^Version:[[:space:]]*//p' | head -n 1 | tr -d '\r')
+	fi
+	[ -n "$APP_VERSION" ] || APP_VERSION="2.9.0-r148"
+}
+
+norm_ver_tuple() {
+	# Outputs comparable integer "<major*1000000000 + minor*1000000 + patch*10000 + rel>"
+	local v="$1" base rel maj min pat
+	base=$(printf '%s' "$v" | sed 's/-[rR]\?[0-9]*$//')
+	rel=$(printf '%s' "$v" | sed -n 's/^.*-[rR]\?\([0-9][0-9]*\)$/\1/p')
+	[ -n "$rel" ] || rel=0
+	maj=$(printf '%s' "$base" | awk -F. '{print ($1+0)}')
+	min=$(printf '%s' "$base" | awk -F. '{print ($2+0)}')
+	pat=$(printf '%s' "$base" | awk -F. '{print ($3+0)}')
+	awk -v a="$maj" -v b="$min" -v c="$pat" -v r="$rel" 'BEGIN{printf "%.0f", a*10000000000 + b*10000000 + c*10000 + r}'
+}
+
+version_gt() {
+	local remote_v="$1" local_v="$2" rt lt
+	[ -n "$remote_v" ] && [ -n "$local_v" ] || return 1
+	rt=$(norm_ver_tuple "$remote_v")
+	lt=$(norm_ver_tuple "$local_v")
+	awk -v r="$rt" -v l="$lt" 'BEGIN{exit (r > l) ? 0 : 1}'
+}
+
+fetch_file() {
+	local url="$1" out="$2" tout="${3:-15}"
+	rm -f "$out"
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 8 --max-time "$tout" --retry 1 -o "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+	fi
+	if command -v uclient-fetch >/dev/null 2>&1; then
+		uclient-fetch -q -T "$tout" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+	fi
+	if command -v wget >/dev/null 2>&1; then
+		wget -q -T "$tout" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+	fi
+	rm -f "$out"
+	return 1
+}
+
+acquire_lock() {
+	mkdir -p /var/lock 2>/dev/null || true
+	local tries=0
+	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -ge 30 ] && return 1
+		sleep 1
+	done
+	return 0
+}
+
+release_lock() {
+	rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+
+set_job_state() {
+	local st="$1" msg="$2" ch="$3" pct="$4"
+	printf '{"state":"%s","channel":"%s","progress":%d,"message":"%s","ts":%d}\n' \
+		"$(json_escape "$st")" "$(json_escape "$ch")" "${pct:-0}" "$(json_escape "$msg")" "$(date +%s)" > "${JOB_FILE}.tmp"
+	mv -f "${JOB_FILE}.tmp" "$JOB_FILE"
+}
+
+read_uci_cfg() {
+	CFG_MODE=$(uci -q get doanduy_ota.settings.mode 2>/dev/null || echo "manual")
+	case "$CFG_MODE" in manual|auto_app|auto_all) ;; *) CFG_MODE="manual" ;; esac
+	CFG_NIGHT=$(uci -q get doanduy_ota.settings.night_time 2>/dev/null || echo "03:30")
+	CFG_INTERVAL=$(uci -q get doanduy_ota.settings.check_interval_hours 2>/dev/null | tr -dc '0-9')
+	[ "${CFG_INTERVAL:-0}" -ge 1 ] 2>/dev/null || CFG_INTERVAL=6
+	CFG_TG=$(uci -q get doanduy_ota.settings.telegram_notify 2>/dev/null || echo "1")
+	CFG_MESH=$(uci -q get doanduy_ota.settings.auto_mesh_leaves 2>/dev/null || echo "1")
+	LAST_NOTIF_APP=$(uci -q get doanduy_ota.settings.last_notified_app 2>/dev/null || true)
+	LAST_NOTIF_ROM=$(uci -q get doanduy_ota.settings.last_notified_rom 2>/dev/null || true)
+	LAST_AUTO_DATE=$(uci -q get doanduy_ota.settings.last_auto_date 2>/dev/null || true)
+}
+
+ram_info() {
+	MEM_AVAIL_KB=$(awk '/MemAvailable/ {print $2; exit}' /proc/meminfo 2>/dev/null | tr -dc '0-9')
+	[ -n "$MEM_AVAIL_KB" ] || MEM_AVAIL_KB=$(awk '/MemFree/ {print $2; exit}' /proc/meminfo 2>/dev/null | tr -dc '0-9')
+	[ -n "$MEM_AVAIL_KB" ] || MEM_AVAIL_KB=0
+	MEM_TOTAL_KB=$(awk '/MemTotal/ {print $2; exit}' /proc/meminfo 2>/dev/null | tr -dc '0-9')
+	[ -n "$MEM_TOTAL_KB" ] || MEM_TOTAL_KB=0
+	TMP_FREE_KB=$(df -k /tmp 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9')
+	[ -n "$TMP_FREE_KB" ] || TMP_FREE_KB=0
+}
+
+send_tg_note() {
+	local msg="$1"
+	read_uci_cfg
+	[ "$CFG_TG" = "1" ] || return 0
+	[ -x /usr/bin/send_telegram ] || return 0
+	/usr/bin/send_telegram "$msg" >/dev/null 2>&1 || true
+}
+
+cmd_check() {
+	read_rom_stamp
+	detect_app_info
+	read_uci_cfg
+	ram_info
+
+	local now app_tmp="/tmp/.dd_ota_app.$$.json" rom_tmp="/tmp/.dd_ota_rom.$$.json"
+	now=$(date +%s)
+
+	local app_ok=0 app_new=0 app_latest="" app_tag="" app_url="" app_sha="" app_size=0 app_file="" app_err=""
+	if fetch_file "$APP_MANIFEST_URL" "$app_tmp" 15; then
+		app_latest=$(jsonfilter -i "$app_tmp" -e '@.version' 2>/dev/null || true)
+		app_tag=$(jsonfilter -i "$app_tmp" -e '@.tag' 2>/dev/null || true)
+		if [ "$PKG_MGR" = "opkg" ]; then
+			app_file=$(jsonfilter -i "$app_tmp" -e '@.ipk.file' 2>/dev/null || true)
+			app_sha=$(jsonfilter -i "$app_tmp" -e '@.ipk.sha256' 2>/dev/null || true)
+			app_size=$(jsonfilter -i "$app_tmp" -e '@.ipk.size' 2>/dev/null | tr -dc '0-9')
+			app_url=$(jsonfilter -i "$app_tmp" -e '@.ipk.url' 2>/dev/null || true)
+		else
+			app_file=$(jsonfilter -i "$app_tmp" -e '@.apk.file' 2>/dev/null || true)
+			app_sha=$(jsonfilter -i "$app_tmp" -e '@.apk.sha256' 2>/dev/null || true)
+			app_size=$(jsonfilter -i "$app_tmp" -e '@.apk.size' 2>/dev/null | tr -dc '0-9')
+			app_url=$(jsonfilter -i "$app_tmp" -e '@.apk.url' 2>/dev/null || true)
+		fi
+		if [ -n "$app_latest" ] && [ -n "$app_url" ] && [ -n "$app_sha" ]; then
+			app_ok=1
+			if version_gt "$app_latest" "$APP_VERSION"; then
+				app_new=1
+			fi
+		else
+			app_err="manifest_invalid"
+		fi
+	else
+		app_err="fetch_failed"
+	fi
+	rm -f "$app_tmp"
+
+	local rom_ok=0 rom_new=0 rom_ver="" rom_tag="" rom_sha_src="" rom_prof="" rom_img="" rom_url="" rom_sha="" rom_size=0 rom_err="" rom_can_auto=0 rom_block=""
+	if [ -z "$OTA_GROUP" ]; then
+		rom_err="no_ota_stamp"
+		rom_block="ROM chưa gắn tem /rom/etc/doanduy_ota"
+	elif fetch_file "${ROM_MANIFEST_BASE}/${OTA_GROUP}.json" "$rom_tmp" 15; then
+		rom_ver=$(jsonfilter -i "$rom_tmp" -e '@.version' 2>/dev/null || true)
+		rom_tag=$(jsonfilter -i "$rom_tmp" -e '@.tag' 2>/dev/null || true)
+		rom_sha_src=$(jsonfilter -i "$rom_tmp" -e '@.source_sha' 2>/dev/null || true)
+		# Find exact board match inside profiles.<pid>.supported[] or profile key == board
+		local match_line=""
+		if command -v ucode >/dev/null 2>&1; then
+			match_line=$(ucode -e '
+				import { readfile } from "fs";
+				let d = {}; try { d = json(readfile("'"$rom_tmp"'") || "{}"); } catch(e) {}
+				let b = "'"$BOARD_NAME"'";
+				let b_u = replace(b, ",", "_");
+				let profs = d.profiles || {};
+				for (let pid in keys(profs)) {
+					let p = profs[pid] || {};
+					let sup = p.supported || [];
+					let hit = (pid == b || pid == b_u);
+					if (!hit && type(sup) == "array") {
+						for (let s in sup) if (s == b) { hit = true; break; }
+					}
+					if (hit && p.image && p.sha256 && p.url) {
+						print(pid + "\t" + p.image + "\t" + p.sha256 + "\t" + (p.size || 0) + "\t" + p.url);
+						exit(0);
+					}
+				}
+			' 2>/dev/null || true)
+		elif command -v lua >/dev/null 2>&1; then
+			match_line=$(lua - "$rom_tmp" "$BOARD_NAME" 2>/dev/null << 'PYLUA'
+local ok, cj = pcall(require, "cjson")
+if not ok then return end
+local f = io.open(arg[1], "r"); if not f then return end
+local d = cj.decode(f:read("*a") or "{}") or {}; f:close()
+local b = arg[2]; local b_u = b:gsub(",", "_")
+for pid, p in pairs(d.profiles or {}) do
+	local hit = (pid == b or pid == b_u)
+	if not hit and type(p.supported) == "table" then
+		for _, s in ipairs(p.supported) do if s == b then hit = true break end end
+	end
+	if hit and p.image and p.sha256 and p.url then
+		io.write(string.format("%s\t%s\t%s\t%s\t%s", pid, p.image, p.sha256, tostring(p.size or 0), p.url))
+		return
+	end
+end
+PYLUA
+			)
+		fi
+		if [ -n "$match_line" ]; then
+			rom_prof=$(printf '%s' "$match_line" | awk -F'\t' '{print $1}')
+			rom_img=$(printf '%s' "$match_line" | awk -F'\t' '{print $2}')
+			rom_sha=$(printf '%s' "$match_line" | awk -F'\t' '{print $3}')
+			rom_size=$(printf '%s' "$match_line" | awk -F'\t' '{print $4}' | tr -dc '0-9')
+			rom_url=$(printf '%s' "$match_line" | awk -F'\t' '{print $5}')
+			rom_ok=1
+			if [ -n "$rom_ver" ] && [ "$rom_ver" != "$OTA_VERSION" ]; then
+				# Compare version/date lexicographically using awk (POSIX ash safe)
+				if [ -z "$OTA_VERSION" ] || awk -v r="$rom_ver" -v l="$OTA_VERSION" 'BEGIN{exit (r > l) ? 0 : 1}'; then
+					rom_new=1
+				fi
+			fi
+			# RAM & Flash safety gate for ROM
+			local size_kb=$(( (${rom_size:-0} + 1023) / 1024 ))
+			if [ "${MEM_TOTAL_KB:-0}" -lt 98304 ]; then
+				rom_can_auto=0
+				rom_block="Thiết bị RAM nhỏ (<96MB), chỉ hỗ trợ nạp tay qua LuCI"
+			elif [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 16384)) ] && [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb * 2 + 24576)) ]; then
+				rom_can_auto=0
+				rom_block="RAM/tmpfs hiện tại thiếu chỗ cho ảnh (${size_kb} KB)"
+			else
+				rom_can_auto=1
+			fi
+		else
+			rom_err="board_not_in_manifest"
+			rom_block="Không tìm thấy profile cho board ${BOARD_NAME} trong nhóm ${OTA_GROUP}"
+		fi
+	else
+		rom_err="fetch_failed"
+	fi
+	rm -f "$rom_tmp"
+
+	cat << EOF > "${STATE_FILE}.tmp"
+{
+  "checked_at": $now,
+  "board_name": "$(json_escape "$BOARD_NAME")",
+  "pkg_mgr": "$(json_escape "$PKG_MGR")",
+  "app": {
+    "ok": $([ "$app_ok" -eq 1 ] && echo true || echo false),
+    "current": "$(json_escape "$APP_VERSION")",
+    "latest": "$(json_escape "$app_latest")",
+    "tag": "$(json_escape "$app_tag")",
+    "file": "$(json_escape "$app_file")",
+    "sha256": "$(json_escape "$app_sha")",
+    "size": ${app_size:-0},
+    "url": "$(json_escape "$app_url")",
+    "update_available": $([ "$app_new" -eq 1 ] && echo true || echo false),
+    "error": "$(json_escape "$app_err")"
+  },
+  "rom": {
+    "ok": $([ "$rom_ok" -eq 1 ] && echo true || echo false),
+    "group": "$(json_escape "$OTA_GROUP")",
+    "branch": "$(json_escape "$OTA_BRANCH")",
+    "stack": "$(json_escape "$OTA_STACK")",
+    "passwall": "$(json_escape "$OTA_PASSWALL")",
+    "current_version": "$(json_escape "$OTA_VERSION")",
+    "current_sha": "$(json_escape "$OTA_SOURCE_SHA")",
+    "latest_version": "$(json_escape "$rom_ver")",
+    "latest_sha": "$(json_escape "$rom_sha_src")",
+    "tag": "$(json_escape "$rom_tag")",
+    "profile": "$(json_escape "$rom_prof")",
+    "image": "$(json_escape "$rom_img")",
+    "sha256": "$(json_escape "$rom_sha")",
+    "size": ${rom_size:-0},
+    "url": "$(json_escape "$rom_url")",
+    "update_available": $([ "$rom_new" -eq 1 ] && echo true || echo false),
+    "can_auto": $([ "$rom_can_auto" -eq 1 ] && echo true || echo false),
+    "blocked_reason": "$(json_escape "$rom_block")",
+    "error": "$(json_escape "$rom_err")"
+  }
+}
+EOF
+	mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+	cat "$STATE_FILE"
+}
+
+cmd_status() {
+	read_rom_stamp
+	detect_app_info
+	read_uci_cfg
+	ram_info
+	local state_json="{}" job_json="{}"
+	[ -r "$STATE_FILE" ] && state_json=$(cat "$STATE_FILE" 2>/dev/null || echo "{}")
+	[ -r "$JOB_FILE" ] && job_json=$(cat "$JOB_FILE" 2>/dev/null || echo "{}")
+	cat << EOF
+{
+  "hostname": "$(json_escape "$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)")",
+  "board_name": "$(json_escape "$BOARD_NAME")",
+  "pkg_mgr": "$(json_escape "$PKG_MGR")",
+  "app_version": "$(json_escape "$APP_VERSION")",
+  "rom_group": "$(json_escape "$OTA_GROUP")",
+  "rom_version": "$(json_escape "$OTA_VERSION")",
+  "rom_branch": "$(json_escape "$OTA_BRANCH")",
+  "rom_stack": "$(json_escape "$OTA_STACK")",
+  "rom_passwall": "$(json_escape "$OTA_PASSWALL")",
+  "mem_avail_kb": ${MEM_AVAIL_KB:-0},
+  "tmp_free_kb": ${TMP_FREE_KB:-0},
+  "config": {
+    "mode": "$(json_escape "$CFG_MODE")",
+    "night_time": "$(json_escape "$CFG_NIGHT")",
+    "check_interval_hours": ${CFG_INTERVAL:-6},
+    "telegram_notify": "$CFG_TG",
+    "auto_mesh_leaves": "$CFG_MESH"
+  },
+  "state": $state_json,
+  "job": $job_json
+}
+EOF
+}
+
+cmd_upgrade_app() {
+	local bg=0 force=0
+	for a in "$@"; do
+		case "$a" in
+			--bg) bg=1 ;;
+			--force) force=1 ;;
+		esac
+	done
+	if [ "$bg" -eq 1 ]; then
+		( "$OTA_BIN" upgrade_app $([ "$force" -eq 1 ] && echo --force) </dev/null >/tmp/doanduy_ota_app.log 2>&1 & )
+		echo '{"started":true,"channel":"app"}'
+		return 0
+	fi
+	if ! acquire_lock; then
+		echo '{"ok":false,"error":"ota_locked"}'
+		return 1
+	fi
+	trap 'release_lock' EXIT INT TERM
+
+	set_job_state "checking" "Đang kiểm tra phiên bản App mới..." "app" 10
+	cmd_check >/dev/null
+	local avail url sha size fname cur new_v
+	avail=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
+	url=$(jsonfilter -i "$STATE_FILE" -e '@.app.url' 2>/dev/null || true)
+	sha=$(jsonfilter -i "$STATE_FILE" -e '@.app.sha256' 2>/dev/null | tr 'A-Z' 'a-z')
+	size=$(jsonfilter -i "$STATE_FILE" -e '@.app.size' 2>/dev/null | tr -dc '0-9')
+	fname=$(jsonfilter -i "$STATE_FILE" -e '@.app.file' 2>/dev/null || true)
+	cur=$(jsonfilter -i "$STATE_FILE" -e '@.app.current' 2>/dev/null || true)
+	new_v=$(jsonfilter -i "$STATE_FILE" -e '@.app.latest' 2>/dev/null || true)
+
+	if [ "$avail" != "true" ] && [ "$force" -ne 1 ]; then
+		set_job_state "idle" "App đã ở phiên bản mới nhất ($cur)." "app" 100
+		echo "{\"ok\":true,\"changed\":false,\"version\":\"$cur\"}"
+		return 0
+	fi
+	if [ -z "$url" ] || [ -z "$sha" ] || [ -z "$fname" ]; then
+		set_job_state "error" "Thiếu thông tin gói App trong app-manifest." "app" 0
+		echo '{"ok":false,"error":"invalid_manifest"}'
+		return 1
+	fi
+
+	local tmp_pkg="/tmp/dd_ota_${fname}"
+	set_job_state "downloading" "Đang tải ${fname} (${new_v})..." "app" 35
+	if ! fetch_file "$url" "$tmp_pkg" 60; then
+		set_job_state "error" "Tải gói App thất bại từ GitHub CDN." "app" 0
+		echo '{"ok":false,"error":"download_failed"}'
+		return 1
+	fi
+
+	set_job_state "verifying" "Đang đối chiếu SHA-256 & kích thước gói..." "app" 65
+	local got_sha got_size
+	got_sha=$(sha256sum "$tmp_pkg" 2>/dev/null | awk '{print tolower($1)}')
+	got_size=$(wc -c < "$tmp_pkg" 2>/dev/null | tr -dc '0-9')
+	if [ "$got_sha" != "$sha" ] || { [ "${size:-0}" -gt 0 ] && [ "$got_size" != "$size" ]; }; then
+		rm -f "$tmp_pkg"
+		set_job_state "error" "Sai SHA-256 hoặc dung lượng gói tải về!" "app" 0
+		echo '{"ok":false,"error":"checksum_mismatch"}'
+		return 1
+	fi
+
+	set_job_state "installing" "Đang cài đặt ${new_v} (giữ nguyên cấu hình WAN 5G/Mesh)..." "app" 85
+	if ! /usr/bin/doanduy_pkg_helper.sh install "$tmp_pkg" 0 >/tmp/doanduy_ota_install.log 2>&1; then
+		rm -f "$tmp_pkg"
+		set_job_state "error" "Cài đặt gói thất bại — xem /tmp/doanduy_ota_install.log" "app" 0
+		echo '{"ok":false,"error":"install_failed"}'
+		return 1
+	fi
+	rm -f "$tmp_pkg"
+	cmd_check >/dev/null || true
+	set_job_state "done" "Đã nâng cấp App lên ${new_v} thành công (không cần reboot)!" "app" 100
+	send_tg_note "✅ <b>[OTA App Thành Công]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã tự cập nhật <code>luci-app-doanduy-modem</code>: <code>${cur}</code> → <code>${new_v}</code>."
+	echo "{\"ok\":true,\"changed\":true,\"version\":\"$new_v\"}"
+	return 0
+}
+
+cmd_upgrade_rom() {
+	local bg=0 force=0 is_auto=0
+	for a in "$@"; do
+		case "$a" in
+			--bg) bg=1 ;;
+			--force) force=1 ;;
+			--auto) is_auto=1 ;;
+		esac
+	done
+	if [ "$bg" -eq 1 ]; then
+		( "$OTA_BIN" upgrade_rom $([ "$force" -eq 1 ] && echo --force) $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_rom.log 2>&1 & )
+		echo '{"started":true,"channel":"rom"}'
+		return 0
+	fi
+	if ! acquire_lock; then
+		echo '{"ok":false,"error":"ota_locked"}'
+		return 1
+	fi
+	trap 'release_lock' EXIT INT TERM
+
+	set_job_state "checking" "Đang đối chiếu tem ROM (/rom/etc/doanduy_ota) & board..." "rom" 10
+	cmd_check >/dev/null
+	local avail url sha size img cur_v new_v can_auto blk_reason
+	avail=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
+	url=$(jsonfilter -i "$STATE_FILE" -e '@.rom.url' 2>/dev/null || true)
+	sha=$(jsonfilter -i "$STATE_FILE" -e '@.rom.sha256' 2>/dev/null | tr 'A-Z' 'a-z')
+	size=$(jsonfilter -i "$STATE_FILE" -e '@.rom.size' 2>/dev/null | tr -dc '0-9')
+	img=$(jsonfilter -i "$STATE_FILE" -e '@.rom.image' 2>/dev/null || true)
+	cur_v=$(jsonfilter -i "$STATE_FILE" -e '@.rom.current_version' 2>/dev/null || true)
+	new_v=$(jsonfilter -i "$STATE_FILE" -e '@.rom.latest_version' 2>/dev/null || true)
+	can_auto=$(jsonfilter -i "$STATE_FILE" -e '@.rom.can_auto' 2>/dev/null || echo false)
+	blk_reason=$(jsonfilter -i "$STATE_FILE" -e '@.rom.blocked_reason' 2>/dev/null || true)
+
+	if [ "$avail" != "true" ] && [ "$force" -ne 1 ]; then
+		set_job_state "idle" "Firmware ROM đã ở bản mới nhất (${cur_v})." "rom" 100
+		echo "{\"ok\":true,\"changed\":false,\"version\":\"$cur_v\"}"
+		return 0
+	fi
+	if [ -z "$url" ] || [ -z "$sha" ] || [ -z "$img" ]; then
+		set_job_state "error" "${blk_reason:-Không khớp bản ROM tương thích trong ota-manifest.}" "rom" 0
+		echo '{"ok":false,"error":"incompatible_or_missing_rom"}'
+		return 1
+	fi
+	if [ "$is_auto" -eq 1 ] && [ "$can_auto" != "true" ]; then
+		set_job_state "error" "Bị chặn Auto ROM: ${blk_reason}" "rom" 0
+		echo '{"ok":false,"error":"auto_blocked"}'
+		return 1
+	fi
+
+	# Free caches & safely pause heavy NVR daemon if running so /tmp has maximum room
+	[ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+	ram_info
+	local size_kb=$(( (${size:-0} + 1023) / 1024 ))
+	if [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 8192)) ] && [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb + 16384)) ]; then
+		set_job_state "error" "Không đủ RAM/tmpfs trống để tải ROM (${size_kb} KB) an toàn." "rom" 0
+		echo '{"ok":false,"error":"insufficient_ram"}'
+		return 1
+	fi
+
+	local fw_path="/tmp/ota_fw.img"
+	set_job_state "downloading" "Đang tải Firmware ${img} (${new_v})..." "rom" 35
+	if ! fetch_file "$url" "$fw_path" 240; then
+		set_job_state "error" "Tải Firmware thất bại hoặc đứt mạng giữa chừng." "rom" 0
+		echo '{"ok":false,"error":"download_failed"}'
+		return 1
+	fi
+
+	set_job_state "verifying" "Đang kiểm tra SHA-256 & kích thước ảnh..." "rom" 65
+	local got_sha got_size
+	got_sha=$(sha256sum "$fw_path" 2>/dev/null | awk '{print tolower($1)}')
+	got_size=$(wc -c < "$fw_path" 2>/dev/null | tr -dc '0-9')
+	if [ "$got_sha" != "$sha" ] || { [ "${size:-0}" -gt 0 ] && [ "$got_size" != "$size" ]; }; then
+		rm -f "$fw_path"
+		set_job_state "error" "Sai SHA-256 hoặc kích thước ảnh firmware! Đã hủy để bảo vệ router." "rom" 0
+		echo '{"ok":false,"error":"checksum_mismatch"}'
+		return 1
+	fi
+
+	set_job_state "testing" "Đang kiểm tra tương thích phần cứng (sysupgrade -T)..." "rom" 85
+	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
+		if ! sysupgrade -T "$fw_path" >/tmp/doanduy_ota_sysup.log 2>&1; then
+			rm -f "$fw_path"
+			set_job_state "error" "sysupgrade -T từ chối ảnh (sai board hoặc ảnh hỏng). Đã hủy!" "rom" 0
+			echo '{"ok":false,"error":"sysupgrade_test_failed"}'
+			return 1
+		fi
+	fi
+
+	set_job_state "flashing" "Đã kiểm tra an toàn 100%! Đang ghi Firmware & khởi động lại (giữ cài đặt)..." "rom" 95
+	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
+	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
+		( sleep 2; sysupgrade "$fw_path" ) </dev/null >/dev/null 2>&1 &
+	fi
+	echo "{\"ok\":true,\"flashing\":true,\"version\":\"$new_v\"}"
+	return 0
+}
+
+mesh_sign_call() {
+	local ip="$1" act="$2" mkey ts nonce sig
+	mkey=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+	[ -n "$mkey" ] && [ "$mkey" != "DoanduyMesh@2026!Sec" ] || return 1
+	ts=$(date +%s)
+	nonce=$(awk 'BEGIN{srand(); printf "%08x%08x", int(rand()*2147483647), int(rand()*2147483647)}')
+	sig=$(printf 'ddota-v1|%s|%s|%s|%s' "$mkey" "$act" "$ts" "$nonce" | sha256sum | awk '{print $1}')
+	fetch_file "http://${ip}/cgi-bin/mesh_ota?action=${act}&ts=${ts}&nonce=${nonce}&sig=${sig}" "/tmp/.mesh_ota_${ip}.json" 12 || return 1
+	cat "/tmp/.mesh_ota_${ip}.json"
+	rm -f "/tmp/.mesh_ota_${ip}.json"
+}
+
+cmd_mesh_check() {
+	local local_st peers_ips="" out_items="" ip resp
+	local_st=$(cmd_check 2>/dev/null || cmd_status)
+	if [ -r /tmp/auto_mesh_status.json ]; then
+		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
+	fi
+	for ip in $peers_ips; do
+		[ -n "$ip" ] || continue
+		resp=$(mesh_sign_call "$ip" "check" 2>/dev/null || printf '{"error":"unreachable"}')
+		[ -n "$out_items" ] && out_items="${out_items},"
+		out_items="${out_items}{\"ip\":\"$(json_escape "$ip")\",\"data\":${resp}}"
+	done
+	printf '{"local":%s,"peers":[%s]}\n' "$local_st" "$out_items"
+}
+
+cmd_mesh_upgrade() {
+	local kind="${1:-rom}" bg=0 is_auto=0
+	for a in "$@"; do
+		case "$a" in
+			--bg) bg=1 ;;
+			--auto) is_auto=1 ;;
+			app|rom) kind="$a" ;;
+		esac
+	done
+	if [ "$bg" -eq 1 ]; then
+		( "$OTA_BIN" mesh_upgrade "$kind" $([ "$is_auto" -eq 1 ] && echo --auto) </dev/null >/tmp/doanduy_ota_mesh.log 2>&1 & )
+		echo "{\"started\":true,\"channel\":\"mesh_${kind}\"}"
+		return 0
+	fi
+	local peers_ips="" ip resp ok_leaf app_av rom_av w
+	if [ -r /tmp/auto_mesh_status.json ]; then
+		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
+	fi
+	for ip in $peers_ips; do
+		[ -n "$ip" ] || continue
+		set_job_state "mesh_leaf" "Đang kiểm tra Node phụ ${ip} trước Router chính..." "mesh" 20
+		resp=$(mesh_sign_call "$ip" "check" 2>/dev/null || echo "")
+		[ -n "$resp" ] || { set_job_state "error" "Node phụ ${ip} không phản hồi — dừng nâng cấp Mesh để bảo vệ cụm!" "mesh" 0; return 1; }
+		if [ "$kind" = "app" ]; then
+			app_av=$(printf '%s' "$resp" | jsonfilter -e '@.app.update_available' 2>/dev/null || echo false)
+			if [ "$app_av" = "true" ]; then
+				set_job_state "mesh_leaf" "Đang nâng App trên Node phụ ${ip}..." "mesh" 40
+				mesh_sign_call "$ip" "upgrade_app" >/dev/null || { set_job_state "error" "Nâng App Node phụ ${ip} thất bại!" "mesh" 0; return 1; }
+				sleep 6
+			fi
+		else
+			rom_av=$(printf '%s' "$resp" | jsonfilter -e '@.rom.update_available' 2>/dev/null || echo false)
+			if [ "$rom_av" = "true" ]; then
+				set_job_state "mesh_leaf" "Đang tải & nạp ROM cho Node phụ ${ip} (giữ WAN chính chạy)..." "mesh" 45
+				mesh_sign_call "$ip" "upgrade_rom" >/dev/null || { set_job_state "error" "Nâng ROM Node phụ ${ip} lỗi — dừng bảo vệ Router chính!" "mesh" 0; return 1; }
+				w=0; ok_leaf=0
+				while [ "$w" -lt 40 ]; do
+					sleep 5
+					w=$((w + 1))
+					if ping -c 1 -W 1 "$ip" >/dev/null 2>&1 && mesh_sign_call "$ip" "status" >/dev/null 2>&1; then
+						ok_leaf=1
+						break
+					fi
+				done
+				[ "$ok_leaf" -eq 1 ] || { set_job_state "error" "Node phụ ${ip} chưa lên lại sau 200s — giữ nguyên Router chính!" "mesh" 0; return 1; }
+			fi
+		fi
+	done
+
+	if [ "$kind" = "app" ]; then
+		cmd_upgrade_app
+	else
+		cmd_upgrade_rom $([ "$is_auto" -eq 1 ] && echo --auto)
+	fi
+}
+
+cmd_notify() {
+	read_uci_cfg
+	[ -r "$STATE_FILE" ] || cmd_check >/dev/null
+	local app_av app_v rom_av rom_v hn changed=0 msg=""
+	hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)
+	app_av=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
+	app_v=$(jsonfilter -i "$STATE_FILE" -e '@.app.latest' 2>/dev/null || true)
+	rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
+	rom_v=$(jsonfilter -i "$STATE_FILE" -e '@.rom.latest_version' 2>/dev/null || true)
+
+	if [ "$app_av" = "true" ] && [ -n "$app_v" ] && [ "$app_v" != "$LAST_NOTIF_APP" ]; then
+		msg="${msg}\n• <b>Modem App mới:</b> <code>${app_v}</code> (cài ~5s, không reboot)"
+		uci -q set doanduy_ota.settings.last_notified_app="$app_v"
+		changed=1
+	fi
+	if [ "$rom_av" = "true" ] && [ -n "$rom_v" ] && [ "$rom_v" != "$LAST_NOTIF_ROM" ]; then
+		msg="${msg}\n• <b>Firmware ROM mới:</b> <code>${rom_v}</code>"
+		uci -q set doanduy_ota.settings.last_notified_rom="$rom_v"
+		changed=1
+	fi
+	if [ "$changed" -eq 1 ]; then
+		uci -q commit doanduy_ota
+		send_tg_note "🔔 <b>[Có Bản Cập Nhật Mới — ${hn}]</b>${msg}\n👉 Chế độ hiện tại: <code>${CFG_MODE}</code> — mở LuCI → <b>Cập Nhật OTA</b> để bấm nâng cấp hoặc bật Auto ban đêm."
+	fi
+}
+
+cmd_cron_tick() {
+	read_uci_cfg
+	local now checked_at=0 interval_sec=$((CFG_INTERVAL * 3600))
+	now=$(date +%s)
+	if [ -r "$STATE_FILE" ]; then
+		checked_at=$(jsonfilter -i "$STATE_FILE" -e '@.checked_at' 2>/dev/null | tr -dc '0-9')
+	fi
+	if [ $((now - ${checked_at:-0})) -ge "$interval_sec" ]; then
+		cmd_check >/dev/null || true
+		cmd_notify || true
+	fi
+
+	[ "$CFG_MODE" = "manual" ] && return 0
+
+	# Check night window match (±20 min around night_time HH:MM)
+	local nh nm cur_h cur_m target_m now_m diff today
+	nh=$(printf '%s' "$CFG_NIGHT" | awk -F: '{print ($1+0)}')
+	nm=$(printf '%s' "$CFG_NIGHT" | awk -F: '{print ($2+0)}')
+	cur_h=$(date +%H | sed 's/^0//'); [ -n "$cur_h" ] || cur_h=0
+	cur_m=$(date +%M | sed 's/^0//'); [ -n "$cur_m" ] || cur_m=0
+	target_m=$((nh * 60 + nm))
+	now_m=$((cur_h * 60 + cur_m))
+	diff=$((now_m - target_m))
+	[ "$diff" -lt 0 ] && diff=$((-diff))
+	[ "$diff" -le 20 ] || return 0
+
+	today=$(date +%Y-%m-%d)
+	[ "$LAST_AUTO_DATE" = "$today" ] && return 0
+	uci -q set doanduy_ota.settings.last_auto_date="$today"
+	uci -q commit doanduy_ota
+
+	cmd_check >/dev/null || true
+	local app_av rom_av is_ctrl=0
+	app_av=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
+	rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
+	[ -r /tmp/auto_mesh_status.json ] && [ "$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.role' 2>/dev/null)" = "controller" ] && is_ctrl=1
+
+	if [ "$app_av" = "true" ]; then
+		if [ "$CFG_MESH" = "1" ] && [ "$is_ctrl" -eq 1 ]; then
+			cmd_mesh_upgrade app --auto || true
+		else
+			cmd_upgrade_app || true
+		fi
+	fi
+	if [ "$CFG_MODE" = "auto_all" ] && [ "$rom_av" = "true" ]; then
+		if [ "$CFG_MESH" = "1" ] && [ "$is_ctrl" -eq 1 ]; then
+			cmd_mesh_upgrade rom --auto || true
+		else
+			cmd_upgrade_rom --auto || true
+		fi
+	fi
+}
+
+case "${1:-}" in
+	status) cmd_status ;;
+	check) cmd_check ;;
+	notify) cmd_notify ;;
+	upgrade_app) shift; cmd_upgrade_app "$@" ;;
+	upgrade_rom) shift; cmd_upgrade_rom "$@" ;;
+	mesh_check) cmd_mesh_check ;;
+	mesh_upgrade) shift; cmd_mesh_upgrade "$@" ;;
+	cron_tick) cmd_cron_tick ;;
+	*) echo "Usage: $0 {status|check|notify|upgrade_app|upgrade_rom|mesh_check|mesh_upgrade|cron_tick}" >&2; exit 1 ;;
+esac
