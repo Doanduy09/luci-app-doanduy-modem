@@ -2055,24 +2055,47 @@ case "$1" in
                     _ati_ok=0
                     _p_model=""
                     if [ "$_if_allowed" -eq 1 ]; then
-                        _ati_raw=""
-                        if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                            _ati_raw=$(mm_lease_run timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null || true)
-                        else
-                            _ati_raw=$(send_at_direct "$p" "ATI" 2>/dev/null || true)
+                        _ati_cache="/tmp/doanduy_ati_ok_${_card_key:-slot}_${p##*/}"
+                        _now_s="" _c_ts="" _c_ok="" _c_mdl="" _used_cache=0 _ati_rc=0
+                        _now_s=$(date +%s 2>/dev/null || echo 0)
+                        if [ -r "$_ati_cache" ]; then
+                            IFS='|' read -r _c_ts _c_ok _c_mdl < "$_ati_cache" 2>/dev/null || true
+                            case "$_c_ts" in ''|*[!0-9]*) _c_ts=0 ;; esac
+                            if [ $((_now_s - _c_ts)) -ge 0 ] && [ $((_now_s - _c_ts)) -le 90 ]; then
+                                _used_cache=1
+                                [ "$_c_ok" = "1" ] && _ati_ok=1
+                                [ -n "$_c_mdl" ] && _p_model="$_c_mdl"
+                            fi
                         fi
-                        if command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$_ati_raw" "strong"; then
-                            _ati_ok=1
-                        elif command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$_ati_raw" "ok"; then
-                            _ati_ok=1
-                        fi
-                        if [ "$_ati_ok" -eq 1 ]; then
-                            _p_model=$(printf '%s\n' "$_ati_raw" | tr -d '\r' | awk '
-                                { l=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",l) }
-                                l=="" || l~/^(AT|ATI|OK|ERROR|Revision:|Manufacturer:|IMEI:|GCAP:)/ { next }
-                                l~/^[Mm]odel:[[:space:]]*/ { sub(/^[Mm]odel:[[:space:]]*/,"",l); gsub(/^"|"$/,"",l); print l; exit }
-                                { print l; exit }
-                            ')
+                        if [ "$_used_cache" -eq 0 ]; then
+                            _ati_raw=""
+                            if [ -x /usr/bin/read_pcie_sms.lua ]; then
+                                _ati_raw=$(mm_lease_run timeout 2 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 600 --at "ATI" 2>/dev/null) || _ati_rc=$?
+                            else
+                                _ati_raw=$(send_at_direct "$p" "ATI" 2>/dev/null) || _ati_rc=$?
+                            fi
+                            if command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$_ati_raw" "strong"; then
+                                _ati_ok=1
+                            elif command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$_ati_raw" "ok"; then
+                                _ati_ok=1
+                            elif [ "$_ati_rc" -eq 75 ] || [ "$_ati_rc" -eq 124 ]; then
+                                # Avoid mislabeling a known AT pin as no_response when lock contended briefly.
+                                [ "$p" = "$(read_meta_kv META_AT_PORT 2>/dev/null || true)" ] && _ati_ok=1
+                            fi
+                            if [ "$_ati_ok" -eq 1 ]; then
+                                _p_model=$(printf '%s\n' "$_ati_raw" | tr -d '\r' | awk '
+                                    { l=$0; gsub(/^[[:space:]]+|[[:space:]]+$/,"",l) }
+                                    l=="" || l~/^(AT|ATI|OK|ERROR|Revision:|Manufacturer:|IMEI:|GCAP:)/ { next }
+                                    l~/^[Mm]odel:[[:space:]]*/ { sub(/^[Mm]odel:[[:space:]]*/,"",l); gsub(/^"|"$/,"",l); print l; exit }
+                                    { print l; exit }
+                                ')
+                                [ -z "$_p_model" ] && _p_model=$(read_meta_kv META_MODEL 2>/dev/null || true)
+                                _write_file_fsync "$_ati_cache" "${_now_s}|1|${_p_model}" >/dev/null 2>&1 || true
+                            elif [ "$_ati_rc" -ne 75 ] && [ "$_ati_rc" -ne 124 ]; then
+                                _write_file_fsync "$_ati_cache" "${_now_s}|0|" >/dev/null 2>&1 || true
+                            fi
+                        elif [ "$_ati_ok" -eq 1 ] && [ -z "$_p_model" ]; then
+                            _p_model=$(read_meta_kv META_MODEL 2>/dev/null || true)
                         fi
                     fi
                     _role="non_at"

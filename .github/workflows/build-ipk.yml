@@ -142,7 +142,7 @@ jobs:
             node --check "$jsf"
           done
 
-          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..08) under BusyBox ash..."
+          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..09) under BusyBox ash..."
           ASH_RUN="sh"
           if command -v busybox >/dev/null 2>&1; then
             ASH_RUN="busybox ash"

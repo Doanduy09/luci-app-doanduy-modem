@@ -909,6 +909,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   _record_pre_mesh_dhcp_snapshot() { return 0; }
   disable_mesh_sta_powersave() { :; }
   _spawn_delayed_node_net_worker() { :; }
+  fetch_http_fast() { echo ""; }
   get_upstream_gateway() { echo "192.168.1.1"; }
   apply_node_role "DOANDUY_MESH" "36" "AA:BB:CC:DD:EE:FF" "radio0" "1"
   [ "$(cat "$NODE_SVC_MODE_FILE")" = "l2_node" ]
@@ -995,6 +996,21 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
   ! grep -q 'ip link del' "$fixture/f14_gre_cmds"
   ! grep -q 'ip link add' "$fixture/f14_gre_cmds"
+  # Only MTU drift fixes MTU in-place without recreating healthy GRETAP tunnel; failed add records error marker
+  echo 1400 > "$MESH_SYS_NET/dd_l2_tun/mtu"
+  : > "$fixture/f14_gre_cmds"
+  _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
+  ! grep -q 'ip link del' "$fixture/f14_gre_cmds"
+  grep -q 'ip link set dev dd_l2_tun mtu 1500' "$fixture/f14_gre_cmds"
+  FLAT_L2_GRETAP_ERR_FILE="$fixture/gretap.err"
+  ip() {
+    case "$1:$2:$3" in
+      link:add:*) echo "RTNETLINK answers: Not supported"; return 2 ;;
+      *) return 0 ;;
+    esac
+  }
+  ! _mesh_ensure_gretap_link "dd_l2_new" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
+  grep -q 'add:dd_l2_new:RTNETLINK answers: Not supported' "$fixture/gretap.err"
   DOANDUY_MESH_TEST_SKIP_KERNEL=1
 
   # 14h: pick_free_node_ip honors own CFG_NODE_IP=192.168.1.10 even if old mesh_uplink held 192.168.1.10

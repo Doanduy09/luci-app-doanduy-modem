@@ -3473,30 +3473,43 @@ _mesh_teardown_l2_tunnels() {
 
 _mesh_ensure_gretap_link() {
 	local _ifn="$1" _loc="$2" _rem="$3" _dev="$4" _ldev="${5:-br-lan}"
-	local _snet="${MESH_SYS_NET:-/sys/class/net}"
+	local _snet="${MESH_SYS_NET:-/sys/class/net}" _err_file="${FLAT_L2_GRETAP_ERR_FILE:-/tmp/doanduy_mesh_gretap_err}"
+	local _gre_err=""
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
-	[ -n "$_ifn" ] && [ -n "$_loc" ] && [ -n "$_rem" ] && [ -n "$_dev" ] || return 1
-	[ -d "${_snet}/${_dev}" ] && [ -d "${_snet}/${_ldev}" ] || return 1
-	local _need=0 _cur_d="" _cur_mtu=""
+	[ -n "$_ifn" ] && [ -n "$_loc" ] && [ -n "$_rem" ] && [ -n "$_dev" ] || { printf 'invalid_args\n' > "$_err_file" 2>/dev/null || true; return 1; }
+	[ -d "${_snet}/${_dev}" ] && [ -d "${_snet}/${_ldev}" ] || { printf 'missing_dev:%s:%s\n' "$_dev" "$_ldev" > "$_err_file" 2>/dev/null || true; return 1; }
+	local _need=0 _cur_d=""
 	if [ ! -d "${_snet}/${_ifn}" ]; then
 		_need=1
 	else
 		_cur_d=$(ip -d link show dev "$_ifn" 2>/dev/null || true)
 		printf '%s' "$_cur_d" | grep -q "gretap.*remote ${_rem} .*local ${_loc} " || _need=1
 		printf '%s' "$_cur_d" | grep -q " dev ${_dev} " || _need=1
-		_cur_mtu=$(cat "${_snet}/${_ifn}/mtu" 2>/dev/null || echo 0)
-		[ "$_cur_mtu" = "1500" ] || _need=1
 	fi
 	if [ "$_need" = "1" ]; then
+		command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
 		ip link set dev "$_ifn" nomaster 2>/dev/null || true
 		ip link del dev "$_ifn" 2>/dev/null || true
-		ip link add "$_ifn" type gretap local "$_loc" remote "$_rem" dev "$_dev" nopmtudisc ignore-df tos 0x00 2>/dev/null || return 1
+		if ! _gre_err=$(ip link add "$_ifn" type gretap local "$_loc" remote "$_rem" dev "$_dev" nopmtudisc ignore-df tos 0x00 2>&1); then
+			printf 'add:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
+			logger -t doanduy-mesh "GRETAP add failed ($_ifn local=$_loc remote=$_rem dev=$_dev): ${_gre_err:-unknown}" 2>/dev/null || true
+			return 1
+		fi
 	fi
 	ip link set dev "$_ifn" mtu 1500 2>/dev/null || true
 	if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
-		ip link set dev "$_ifn" master "$_ldev" 2>/dev/null || return 1
+		if ! _gre_err=$(ip link set dev "$_ifn" master "$_ldev" 2>&1); then
+			printf 'master:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
+			logger -t doanduy-mesh "GRETAP master bind failed ($_ifn -> $_ldev): ${_gre_err:-unknown}" 2>/dev/null || true
+			return 1
+		fi
 	fi
-	ip link set dev "$_ifn" up 2>/dev/null || return 1
+	if ! _gre_err=$(ip link set dev "$_ifn" up 2>&1); then
+		printf 'up:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
+		logger -t doanduy-mesh "GRETAP link up failed ($_ifn): ${_gre_err:-unknown}" 2>/dev/null || true
+		return 1
+	fi
+	rm -f "$_err_file" 2>/dev/null || true
 	_mesh_apply_l2_runtime_guards "$_ifn"
 	return 0
 }
@@ -3515,7 +3528,7 @@ _mesh_ensure_node_l2_tunnel() {
 	_ldev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
 	case "$_loc:$_rem:$_udev" in
 		${FLAT_BH_PFX:-172.31.253}.*:${FLAT_BH_PFX:-172.31.253}.*:?*)
-			_mesh_ensure_gretap_link "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev" || true
+			_mesh_ensure_gretap_link "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev" || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
 			;;
 	esac
 }
@@ -8043,7 +8056,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 				fi
 			fi
 			if [ "$_bh_ok" = "1" ]; then
-				_mesh_ensure_gretap_link "${FLAT_L2_TUN_PREFIX:-dd_l2_}n${_bh_oct}" "${FLAT_BH_PFX:-172.31.253}.1" "$_bh_ip" "${FLAT_BH_DEV:-br-meshbh}" "$lan_dev" || true
+				_mesh_ensure_gretap_link "${FLAT_L2_TUN_PREFIX:-dd_l2_}n${_bh_oct}" "${FLAT_BH_PFX:-172.31.253}.1" "$_bh_ip" "${FLAT_BH_DEV:-br-meshbh}" "$lan_dev" || logger -t doanduy-mesh "ctrl GRETAP ensure failed (peer=$_bh_ip)" 2>/dev/null || true
 				_bh_live_octs="${_bh_live_octs}n${_bh_oct} "
 				ping -c 1 -W 1 -I "$lan_dev" "$_bh_pr_ip" </dev/null >/dev/null 2>&1 8>&- 9>&- &
 			fi

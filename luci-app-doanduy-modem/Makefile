@@ -8,14 +8,14 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=153
+PKG_RELEASE:=154
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
 
 LUCI_TITLE:=Quản Trị Modem 5G PCIe & USB, Multi-WAN Gộp Băng Thông, Auto-Mesh, SMS & AI Sentinel
 # OpenWrt 24.10 requires coreutils to be selected before coreutils-timeout is available.
-LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-iwinfo +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils +coreutils-timeout +flock +iw +conntrack +(!PACKAGE_iwinfo-ucode):iwinfo +(!PACKAGE_ip-full):ip-tiny +(!PACKAGE_nftables-nojson):nftables-json +uqmi +umbim +comgt +sms-tool +atinout +USB_SUPPORT:kmod-usb-net-qmi-wwan +USB_SUPPORT:kmod-usb-net-cdc-mbim +USB_SUPPORT:kmod-usb-serial-option +USB_SUPPORT:kmod-usb-net-cdc-ncm +USB_SUPPORT:kmod-usb-net-rndis
+LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-iwinfo +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils +coreutils-timeout +flock +iw +conntrack +kmod-gre +(!PACKAGE_iwinfo-ucode):iwinfo +(!PACKAGE_ip-full):ip-tiny +(!PACKAGE_nftables-nojson):nftables-json +uqmi +umbim +comgt +sms-tool +atinout +USB_SUPPORT:kmod-usb-net-qmi-wwan +USB_SUPPORT:kmod-usb-net-cdc-mbim +USB_SUPPORT:kmod-usb-serial-option +USB_SUPPORT:kmod-usb-net-cdc-ncm +USB_SUPPORT:kmod-usb-net-rndis
 LUCI_DEPENDS+=@!PACKAGE_qmodem @!PACKAGE_luci-app-qmodem @!PACKAGE_luci-app-qmodem-next @!PACKAGE_quectel-cm-5g @!PACKAGE_quectel_CM_5G_M @!PACKAGE_quectel-CM-5G-M
 # New OpenWrt trees make evdev conditional on the input-support feature.
 # Keep the LuCI package selectable even when a board does not enable that feature.

@@ -5,6 +5,7 @@
 'require rpc';
 'require ui';
 
+var callGetPorts        = rpc.declare({ object: 'luci.sms-status', method: 'getAvailablePorts', expect: { } });
 var callSendAT          = rpc.declare({ object: 'luci.sms-status', method: 'sendAT', params: ['cmd', 'port'] });
 var callSetPort         = rpc.declare({ object: 'luci.sms-status', method: 'setCustomAtPort', params: ['port'] });
 var callSetBandLock     = rpc.declare({ object: 'luci.sms-status', method: 'setBandLock', params: ['mode'] });
@@ -63,7 +64,7 @@ return baseclass.extend({
         ]);
 
         // 3. Giao thức Interface Modem
-        var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 360px; height: 38px; font-weight: 700; border-radius: 6px;' }, [
+        var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; max-width: 360px; height: 38px; font-weight: 700; border-radius: 6px;' }, [
             E('option', { value: 'wwan_smart|auto' }, '⭐ WWAN Smart Tự Động (Tất Cả Modem 4G/5G, PCIe, USB, Điện thoại)'),
             E('option', { value: 'xmm|wwan0' }, 'Fibocom FM350-GL USB (proto: xmm / wwan0)'),
             E('option', { value: 'mbim|wwan0' }, 'MBIM / Sierra EM919x / PCIe 5G (proto: mbim / wwan0)'),
@@ -229,6 +230,59 @@ return baseclass.extend({
         availablePorts.forEach(function(p) {
             atPortSelect.appendChild(E('option', { value: p, selected: (p === savedActivePort) }, [formatPortLabel(p)]));
         });
+        function populatePortsFromResult(pdata, freshRf) {
+            if (freshRf && typeof freshRf === 'object') {
+                rfStatus = freshRf;
+                ctx.rfStatus = freshRf;
+                if (freshRf.model) currentCardModel = freshRf.model;
+                if (freshRf.card_id) currentCardId = freshRf.card_id;
+                if (freshRf.imei && !imeiInput.value) imeiInput.placeholder = 'IMEI hiện tại: ' + freshRf.imei;
+            }
+            if (pdata && typeof pdata === 'object') {
+                portsData = pdata;
+                ctx.portsData = pdata;
+                if (Array.isArray(pdata.ports_meta)) {
+                    pdata.ports_meta.forEach(function(m) {
+                        if (m && m.port) portsMetaMap[m.port] = m;
+                    });
+                }
+                if (!currentCardId && pdata.card_id) currentCardId = pdata.card_id;
+                var nextList = (pdata.ports && pdata.ports.length > 0) ? pdata.ports : (pdata.available_ports || []);
+                var curP = (freshRf && freshRf.at_probe_ok === true && freshRf.at_port && freshRf.at_port.indexOf('/dev/') === 0)
+                    ? freshRf.at_port
+                    : ((pdata.current_port && pdata.current_port.indexOf('/dev/') === 0) ? pdata.current_port : '');
+                if (curP) {
+                    savedActivePort = curP;
+                    activePort = curP;
+                    ctx.setActivePort(curP);
+                    if (activePortDisplay) activePortDisplay.textContent = curP;
+                    if (nextList.indexOf(curP) === -1) nextList.unshift(curP);
+                }
+                if (nextList.length > 0) {
+                    availablePorts = nextList;
+                    while (atPortSelect.firstChild) atPortSelect.removeChild(atPortSelect.firstChild);
+                    availablePorts.forEach(function(p) {
+                        atPortSelect.appendChild(E('option', { value: p, selected: (p === savedActivePort) }, [formatPortLabel(p)]));
+                    });
+                }
+            }
+            var verifiedNow = Boolean((rfStatus && rfStatus.at_probe_ok === true && rfStatus.at_port === savedActivePort) || (portsMetaMap[savedActivePort] && portsMetaMap[savedActivePort].ati_ok === true));
+            if (savedActivePort.indexOf('/dev/') === 0) {
+                headerStatusTitle.textContent = verifiedNow ? '🟢 Cổng AT Đã Thẩm Định ATI: ' : '🟡 Cổng AT Chưa Xác Thực ATI: ';
+            }
+            if (currentCardId) {
+                cardIdentityEl.textContent = '🪪 Card WWAN: ' + (currentCardModel ? (currentCardModel + ' · ') : '') + currentCardId;
+            }
+            refreshPortOptionLabels();
+        }
+        if (availablePorts.length === 0 || (portsData && portsData._timed_out) || (rfStatus && rfStatus._timed_out)) {
+            Promise.all([
+                callGetPorts().catch(function() { return null; }),
+                callGetRfStatus().catch(function() { return null; })
+            ]).then(function(resArr) {
+                populatePortsFromResult(resArr[0], resArr[1]);
+            });
+        }
 
         var savePortBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
@@ -935,8 +989,10 @@ return baseclass.extend({
             var c = (cmd || atCmdInput.value).trim();
             if (!c) { alert('Vui lòng nhập lệnh AT!'); return; }
             atCmdInput.value = c;
-            var targetP = atPortSelect.value || activePort;
-            atRespBox.textContent = '⏳ Đang gửi: ' + c + ' tới modem qua cổng ' + targetP + '...';
+            var selVal = (atPortSelect && atPortSelect.value && atPortSelect.value.indexOf('/dev/') === 0) ? atPortSelect.value : '';
+            var actVal = (activePort && activePort.indexOf('/dev/') === 0) ? activePort : '';
+            var targetP = selVal || actVal || '';
+            atRespBox.textContent = '⏳ Đang gửi: ' + c + ' tới modem' + (targetP ? (' qua cổng ' + targetP) : ' (tự nhận diện cổng AT)') + '...';
             callSendAT(c, targetP).then(function(r) {
                 if (r && r.response) {
                     atRespBox.textContent = r.response;
@@ -944,6 +1000,14 @@ return baseclass.extend({
                     atRespBox.textContent = 'Phản hồi: ' + r.message;
                 } else {
                     atRespBox.textContent = JSON.stringify(r, null, 2);
+                }
+                if (r && r.success === true && (!availablePorts || availablePorts.length === 0 || savedActivePort.indexOf('/dev/') !== 0)) {
+                    Promise.all([
+                        callGetPorts().catch(function() { return null; }),
+                        callGetRfStatus().catch(function() { return null; })
+                    ]).then(function(resArr) {
+                        populatePortsFromResult(resArr[0], resArr[1]);
+                    });
                 }
             }).catch(function(err) {
                 atRespBox.textContent = '❌ Lỗi gửi lệnh AT: ' + err;

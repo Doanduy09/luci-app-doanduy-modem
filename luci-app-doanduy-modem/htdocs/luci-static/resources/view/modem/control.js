@@ -48,13 +48,13 @@ return view.extend({
 
     load: function() {
         return Promise.all([
-            withTimeout(callSMSInfo(), 4500, {}),
-            withTimeout(callGetPorts(), 3500, {}),
-            withTimeout(callSimGetState(), 4500, {}),
+            withTimeout(callSMSInfo(), 8500, {}),
+            withTimeout(callGetPorts(), 8500, {}),
+            withTimeout(callSimGetState(), 6500, {}),
             withTimeout(callGetSentinelConfig(), 4500, {}),
             withTimeout(callRemoteStatus(), 4000, { _load_incomplete: true }),
-            withTimeout(callRfStatus(), 4500, {}),
-            withTimeout(callOtaStatus(), 2500, {})
+            withTimeout(callRfStatus(), 8500, {}),
+            withTimeout(callOtaStatus(), 3500, {})
         ]);
     },
 
