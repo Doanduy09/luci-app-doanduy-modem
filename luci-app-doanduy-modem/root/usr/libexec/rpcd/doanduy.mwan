@@ -429,6 +429,7 @@ local function collect_own_and_child_macs()
 end
 
 local function classify_wan_kind_lua(iface, dev)
+	if iface:match("^mesh_donor_") or dev:match("^dd_dw") then return "mesh_donor" end
 	if iface:match("^wg") or iface:match("^wireguard") or dev:match("^wg") then return "wireguard" end
 	if iface:match("^mwan_wifi") or dev:match("^wlan") or dev:match("^wl") or dev:match("^phy") or dev:match("^ra") or dev:match("^apcli") then return "wifi_sta" end
 	if iface:match("^duydoan_5g") or iface:match("^modem") or iface:match("^wwan") or dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") then return "5g_modem" end
@@ -496,6 +497,8 @@ local function discover_preview_wans()
 	end
 	local allow_wg = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
 	local allow_mesh_wan = (uci_get("doanduy_mwan.main.allow_mesh_wan") ~= "0")
+	local allow_mesh_donor_wans = (uci_get("doanduy_mwan.main.allow_mesh_donor_wans") ~= "0")
+	local is_donor_self = (uci_get("doanduy_mesh.mesh.donor_uplink") == "1")
 	local mesh_svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or "")
 	local mesh_l2_only = (mesh_svc_mode == "l2_node")
 	local items = {}
@@ -534,7 +537,8 @@ local function discover_preview_wans()
 					or iface:match("^gre") or iface:match("^vxlan") or iface:match("^docker") or iface:match("^passwall") or iface:match("^singbox")
 					or iface == "r1backhaul"
 					or (iface == "mesh_uplink" and (mesh_l2_only or not allow_mesh_wan))
-					or (iface ~= "mesh_uplink" and iface:match("^mesh_"))
+					or (iface:match("^mesh_donor_") and (not allow_mesh_donor_wans or is_donor_self))
+					or (iface ~= "mesh_uplink" and not iface:match("^mesh_donor_") and iface:match("^mesh_"))
 			end
 		end
 		if not is_excl and item.up == true then
@@ -1158,6 +1162,7 @@ local function handle_status()
 	local weight_mode = uci_get("doanduy_mwan.main.weight_mode")
 	if weight_mode ~= "auto" and weight_mode ~= "manual" then weight_mode = "auto" end
 	local allow_wg_wans = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
+	local allow_mesh_donor_wans = (uci_get("doanduy_mwan.main.allow_mesh_donor_wans") ~= "0")
 	local ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode")
 	if ipv6_mode ~= "block_leak" and ipv6_mode ~= "passthrough" then ipv6_mode = "block_leak" end
 	local mss_clamp = (uci_get("doanduy_mwan.main.mss_clamp") ~= "0")
@@ -1195,6 +1200,7 @@ local function handle_status()
 			mode = mode,
 			weight_mode = weight_mode,
 			allow_wg_wans = allow_wg_wans,
+			allow_mesh_donor_wans = allow_mesh_donor_wans,
 			ipv6_mode = ipv6_mode,
 			mss_clamp = mss_clamp,
 			auto_lan_shift = auto_lan_shift,
@@ -1943,6 +1949,11 @@ local function handle_set_config(req)
 			return { success = false, message = "Tham số allow_wg_wans không hợp lệ!" }
 		end
 	end
+	if req.allow_mesh_donor_wans ~= nil and req.allow_mesh_donor_wans ~= "" then
+		if req.allow_mesh_donor_wans ~= "0" and req.allow_mesh_donor_wans ~= "1" then
+			return { success = false, message = "Tham số allow_mesh_donor_wans không hợp lệ!" }
+		end
+	end
 	if req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then
 		if req.ipv6_mode ~= "block_leak" and req.ipv6_mode ~= "passthrough" then
 			return { success = false, message = "Chế độ ipv6_mode không hợp lệ!" }
@@ -2016,6 +2027,7 @@ local function handle_set_config(req)
 		if ok_all and req.mode ~= nil and req.mode ~= "" then ok_all = uci_set("doanduy_mwan.main.mode=" .. req.mode) end
 		if ok_all and req.weight_mode ~= nil and req.weight_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.weight_mode=" .. req.weight_mode) end
 		if ok_all and req.allow_wg_wans ~= nil and req.allow_wg_wans ~= "" then ok_all = uci_set("doanduy_mwan.main.allow_wg_wans=" .. req.allow_wg_wans) end
+		if ok_all and req.allow_mesh_donor_wans ~= nil and req.allow_mesh_donor_wans ~= "" then ok_all = uci_set("doanduy_mwan.main.allow_mesh_donor_wans=" .. req.allow_mesh_donor_wans) end
 		if ok_all and req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then ok_all = uci_set("doanduy_mwan.main.ipv6_mode=" .. req.ipv6_mode) end
 		if ok_all and req.mss_clamp ~= nil and req.mss_clamp ~= "" then ok_all = uci_set("doanduy_mwan.main.mss_clamp=" .. req.mss_clamp) end
 		if ok_all and req.auto_lan_shift ~= nil and req.auto_lan_shift ~= "" then ok_all = uci_set("doanduy_mwan.main.auto_lan_shift=" .. req.auto_lan_shift) end
@@ -2769,7 +2781,7 @@ if cmd == "list" then
 		status = {},
 		toggle = { enabled = "string" },
 		setConfig = {
-			mode = "string", weight_mode = "string", allow_wg_wans = "string",
+			mode = "string", weight_mode = "string", allow_wg_wans = "string", allow_mesh_donor_wans = "string",
 			ipv6_mode = "string", mss_clamp = "string", auto_lan_shift = "string",
 			game_wan = "string", bank_wan = "string", banking_hold_sec = "string",
 			game_hosts = "string", banking_hosts = "string", weights = "string"

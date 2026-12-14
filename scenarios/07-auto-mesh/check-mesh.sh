@@ -1159,6 +1159,12 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   is_r1_lan_tunnel_active() { return 1; }
   ensure_mesh_uci() { :; }
   get_mesh_cfg() { :; }
+  is_r1_lan_tunnel_active() { return 1; }
+  _mesh_wops_begin() { echo "$fixture/c17_wops"; : > "$fixture/c17_wops"; }
+  _mesh_wops_commit() { rm -f "${1:-}"; return 0; }
+  WIFI_HELPER="$fixture/no_wifi_helper"
+  stop_mesh_udp_relay() { :; }
+  _mesh_uci_apply_isolated() { return 0; }
   _mesh_local_modem_all_no_sim() { return 1; }
   has_local_modem_hw() { return 1; }
   get_active_role() { echo "node"; }
@@ -1209,4 +1215,107 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   grep -q '^DOANDUY_MESH|CA:7F:54:BC:AA:88|ddm_50021275def8b4733f6b48c9$' "$fixture/c15_applied"
 )
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, and Flat L2 192.168.1.x unified LAN."
+# Behavioral test 16: mt_wifi SiteSurvey parser & apclix0/rax0 driver abstraction
+sh -n "$mod_dir/root/www/cgi-bin/mesh_join"
+sh -n "$mod_dir/root/www/cgi-bin/mesh_probe"
+(
+  grep -q '_mesh_radio_drv_type' "$auto_mesh"
+  grep -q 'get_site_survey' "$auto_mesh"
+  grep -q 'apclix0' "$auto_mesh"
+  grep -q '_mesh_sync_node_donor_uplink' "$auto_mesh"
+  grep -q 'donor_uplink' "$mesh_js"
+  grep -q 'donor_uplink' "$mesh_rpcd"
+  sed -n '/^_mesh_radio_drv_type() {$/,/^get_local_uplink_info() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_mtw.sh"
+  sed -i "s|/sys/class/net/|$fixture/sys16/|g" "$fixture/fn_mtw.sh"
+  mkdir -p "$fixture/sys16/rax0"
+  uci() {
+    case "$*" in
+      "-q get wireless.radio1.type") echo "mtwifi" ;;
+      "-q get wireless.radio0.type") echo "mac80211" ;;
+      "-q get wireless.radio1.phy") echo "rax0" ;;
+      *) echo "" ;;
+    esac
+  }
+  get_radio_for_ifname() { echo "radio1"; }
+  sleep() { :; }
+  iwpriv() {
+    case "$2" in
+      get_site_survey)
+        printf 'No  Ch   SSID                             BSSID               Security               Siganl(%%) W-Mode\n'
+        printf '1   149  DOANDUY_MESH                     ca:7f:54:bc:aa:88   WPA2PSK/AES            92        11a/n/ac/ax\n'
+        printf '2   36   Other_AP                         11:22:33:44:55:66   OPEN/NONE              40        11a\n'
+        ;;
+    esac
+  }
+  . "$fixture/fn_mtw.sh"
+  get_radio_for_ifname() { echo "radio1"; }
+  [ "$(_mesh_radio_drv_type radio1)" = "mtwifi" ]
+  [ "$(_mesh_radio_drv_type radio0)" = "mac80211" ]
+  _raw=$(_mesh_scan_wifi_raw "apclix0")
+  echo "$_raw" | grep -q 'Address: CA:7F:54:BC:AA:88'
+  echo "$_raw" | grep -q 'ESSID: "DOANDUY_MESH"'
+  echo "$_raw" | grep -q 'Channel: 149'
+)
+
+# Behavioral test 17: donor_uplink=1 stays node even with local 5G + direct internet
+(
+  . "$fixture/fn_reconcile.sh"
+  CFG_ENABLED="1"; CFG_MODE="auto"; CFG_DONOR_UPLINK="1"
+  CFG_SSID="DOANDUY_MESH"; CFG_KEY="ddm_50021275def8b4733f6b48c9"
+  CFG_WIFI_SYNC_MODE="custom"; CFG_RELAY_AP="0"; CFG_PREFER_RELAY="0"; CFG_TOPOLOGY="flat_l2"
+  PAIR_UNTIL_FILE="$fixture/c17_pair"
+  HAD_PEER_FILE="$fixture/c17_had"
+  SCAN_MISS_FILE="$fixture/c17_miss"
+  DIRECT_OK_STREAK_FILE="$fixture/c17_streak"
+  NUDGE_DONE_FILE="$fixture/c17_nudge"
+  LOST_TS_FILE="$fixture/c17_lost"
+  CTRL_LOST_TS_FILE="$fixture/c17_clost"
+  IDLE_FLAG_FILE="$fixture/c17_idle"
+  NODE_SVC_STATE_FILE="$fixture/c17_svc_state"
+  NODE_PAUSED_FLAG="$fixture/c17_paused"
+  AP_ROAM_SNAP_FILE="$fixture/c17_roam"
+  UNMESH_FW_RELOAD_PENDING="$fixture/c17_fw"
+  WIRED_WAN_MARKER="$fixture/c17_wired"
+  ensure_mesh_uci() { :; }
+  get_mesh_cfg() { :; }
+  is_r1_lan_tunnel_active() { return 1; }
+  _mesh_wops_begin() { echo "$fixture/c17_wops"; : > "$fixture/c17_wops"; }
+  _mesh_wops_commit() { rm -f "${1:-}"; return 0; }
+  WIFI_HELPER="$fixture/no_wifi_helper"
+  stop_mesh_udp_relay() { :; }
+  _mesh_uci_apply_isolated() { return 0; }
+  _mesh_local_modem_all_no_sim() { return 1; }
+  has_local_modem_hw() { return 0; }
+  get_active_role() { echo "node"; }
+  get_local_uplink_info() { echo "CA:7F:54:BC:AA:88|DOANDUY_MESH|-45"; }
+  _mesh_is_l2_mode_active() { return 0; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
+  get_mesh_sta_ifname() { echo "phy1-sta0"; }
+  check_direct_internet() { return 0; }
+  ping() { return 0; }
+  uci() { echo ""; }
+  ubus() { echo '{"l3_device":"phy1-sta0"}'; }
+  jsonfilter() { echo "phy1-sta0"; }
+  mono_now() { echo "520"; }
+  verify_unique_node_ip() { :; }
+  _mesh_ensure_node_l2_tunnel() { :; }
+  _mesh_sync_node_donor_uplink() { echo "donor_synced" > "$fixture/c17_donor"; return 0; }
+  _mesh_teardown_node_donor_uplink() { :; }
+  apply_controller_role() { echo "bad_ctrl" > "$fixture/c17_ctrl"; return 0; }
+  ensure_node_system_hygiene() { :; }
+  ensure_node_relay_ap() { :; }
+  maximize_all_5g_radios() { echo "0"; }
+  disable_mesh_sta_powersave() { :; }
+  sync_mesh_join_ap() { :; }
+  is_epoch_current() { return 0; }
+  refresh_status_cache() { :; }
+  touch "$fixture/off_done" "$fixture/opt2g" "$fixture/hyg" 2>/dev/null || true
+  : > "$fixture/c17_ctrl"
+  : > "$fixture/c17_donor"
+  reconcile_once
+  [ ! -s "$fixture/c17_ctrl" ]
+  grep -q 'donor_synced' "$fixture/c17_donor"
+)
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, and Dual-Master Donor bonding."

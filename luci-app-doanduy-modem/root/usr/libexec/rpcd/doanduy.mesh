@@ -97,7 +97,7 @@ LUA_SPAWN_BG
 
 case "$1" in
 	list)
-		echo '{"status":{"op_id":"string"},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
+		echo '{"status":{"op_id":"string"},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string","donor_uplink":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
 		;;
 	call)
 		if ! command -v doanduy_rpcd_gate_enter >/dev/null 2>&1 || ! doanduy_rpcd_gate_enter; then
@@ -237,7 +237,7 @@ if st.role == "controller" and type(st.peers) == "table" then
 end
 
 local logs = {}
-local lf = io.open("/tmp/auto_mesh.log", "r")
+local lf = io.open("/var/run/doanduy/auto_mesh.log", "r") or io.open("/tmp/auto_mesh.log", "r")
 if lf then
 	local all = {}
 	for line in lf:lines() do
@@ -272,6 +272,7 @@ print(encode_safe({
 	config = {
 		mode = m_mode,
 		topology = m_topo,
+		donor_uplink = (uci_get("doanduy_mesh.mesh.donor_uplink") == "1"),
 		svc_mode = svc_mode,
 		relay_ap = (uci_get("doanduy_mesh.mesh.relay_ap") == "1"),
 		prefer_relay = (uci_get("doanduy_mesh.mesh.prefer_relay") == "1"),
@@ -385,6 +386,13 @@ if req.topology ~= nil then
 	else
 		print('{"success":false,"message":"Kiểu mạng Mesh (topology) không hợp lệ!"}')
 		return
+	end
+end
+if req.donor_uplink ~= nil then
+	local dv = (tostring(req.donor_uplink) == "1" or req.donor_uplink == true or tostring(req.donor_uplink) == "true") and "1" or "0"
+	ops[#ops + 1] = "set mesh.donor_uplink=" .. dv
+	if dv == "1" and uci_read("doanduy_mesh.mesh.mode") == "controller" then
+		ops[#ops + 1] = "set mesh.mode=auto"
 	end
 end
 if ssid ~= "" then

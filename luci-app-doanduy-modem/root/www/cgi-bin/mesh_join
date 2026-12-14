@@ -1,11 +1,38 @@
 #!/bin/sh
 # Timed onboarding credential endpoint active ONLY while user-initiated pairing/add-node window is open
 _until_f="/tmp/doanduy_mesh_join_until_epoch"
+_mono_f="/tmp/doanduy_mesh_join_mono_until"
 _until=$(cat "$_until_f" 2>/dev/null | tr -cd '0-9')
+_mono_until=$(cat "$_mono_f" 2>/dev/null | tr -cd '0-9')
 _now=$(date +%s 2>/dev/null || echo 0)
+IFS='. ' read -r _mono_now _ < /proc/uptime 2>/dev/null || _mono_now=0
+case "$_mono_now" in ''|*[!0-9]*) _mono_now=0 ;; esac
 _en=$(uci -q get doanduy_mesh.mesh.enabled 2>/dev/null || echo 0)
 
-if [ "$_en" != "1" ] || [ -z "$_until" ] || [ "$_now" -le 100000 ] 2>/dev/null || [ "$_now" -gt "$_until" ] 2>/dev/null; then
+_win_ok=0
+_ttl=0
+if [ "$_en" = "1" ]; then
+	if [ -n "$_mono_until" ] && [ "$_mono_now" -gt 0 ] 2>/dev/null && [ "$_mono_now" -le "$_mono_until" ] 2>/dev/null; then
+		_ttl=$((_mono_until - _mono_now))
+		if [ "$_ttl" -le 900 ]; then
+			_win_ok=1
+		fi
+	fi
+	if [ "$_win_ok" = "0" ] && [ -n "$_until" ] && [ "$_now" -gt 100000 ] 2>/dev/null && [ "$_now" -le "$_until" ] 2>/dev/null; then
+		_ttl=$((_until - _now))
+		[ "$_ttl" -le 900 ] && _win_ok=1
+	fi
+fi
+
+# Restrict onboarding secret export to local onboarding subnet, private LAN, or wired fe80:: link-local peers
+_raddr="${REMOTE_ADDR:-}"
+_raddr_clean="${_raddr%%\%*}"
+case "$_raddr_clean" in
+	127.*|192.168.*|172.31.253.*|10.*|fe80:*|::1|"") ;;
+	*) _win_ok=0 ;;
+esac
+
+if [ "$_win_ok" != "1" ]; then
 	printf 'Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 	echo '{"ok":false,"error":"join_window_closed"}'
 	exit 0
@@ -34,11 +61,12 @@ if [ -r /tmp/auto_mesh_status.json ] && command -v jsonfilter >/dev/null 2>&1; t
 		[ -n "$_pip" ] && _used_ips="${_used_ips}${_pip} "
 	done
 fi
-for _aip in $(awk '$1 ~ /^192\.168\.1\.[1-9][0-9]$/ && $3!="0x0" {print $1}' /proc/net/arp 2>/dev/null); do
+_ctrl_pfx="${_ctrl_ip%.*}."
+for _aip in $(awk -v p="$_ctrl_pfx" 'substr($1,1,length(p))==p && $3!="0x0" {print $1}' /proc/net/arp 2>/dev/null); do
 	_used_ips="${_used_ips}${_aip} "
 done
 _used_csv=$(printf '%s\n' $_used_ips | awk 'NF && !seen[$1]++ {out = (out=="" ? $1 : out "," $1)} END{printf "%s", out}')
 
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 printf '{"ok":true,"ssid":"%s","key":"%s","cluster_id":"%s","controller_ip":"%s","mesh_bssid":"%s","role":"%s","used_ips":"%s","ttl":%d}\n' \
-	"$(_je "$_ssid")" "$(_je "$_key")" "$(_je "$_cid")" "$(_je "$_ctrl_ip")" "$(_je "$_mbssid")" "$(_je "$_role")" "$(_je "$_used_csv")" "$((_until - _now))"
+	"$(_je "$_ssid")" "$(_je "$_key")" "$(_je "$_cid")" "$(_je "$_ctrl_ip")" "$(_je "$_mbssid")" "$(_je "$_role")" "$(_je "$_used_csv")" "${_ttl:-0}"

@@ -958,4 +958,32 @@ RBEOF
     grep -qx 'state=rolled_back' "$sm_dir/run/fix_subnet_result"
 )
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, and Wave 2 Smart Dialer tests."
+# Behavioral test: Dual-Master Mesh Donor WAN classification/exclusion & wired marker parser
+(
+    dm_dir=$(mktemp -d)
+    trap 'rm -rf "$dm_dir"' EXIT
+    sed -n '/^classify_wan_kind() {$/,/^}/p' "$MWAN_BIN" > "$dm_dir/fn.sh"
+    sed -n '/^is_lan_iface() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/fn.sh"
+    sed -n '/^is_excluded_iface() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/fn.sh"
+    sed -n '/^_mwan_read_wired_mesh_dev() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/fn.sh"
+    . "$dm_dir/fn.sh"
+    printf 'dev=eth1\ngw=192.168.1.1\n' > "$dm_dir/wired_marker"
+    [ "$(_mwan_read_wired_mesh_dev "$dm_dir/wired_marker")" = "eth1" ]
+    [ "$(classify_wan_kind "mesh_donor_1" "dd_dw_1")" = "mesh_donor" ]
+    ALLOW_MESH_DONOR_WANS="1" ALLOW_WG_WANS="0" ALLOW_MESH_WAN="1" EXCLUDE_IFACES="" INCLUDE_IFACES=""
+    uci() {
+        case "$*" in
+            "-q get doanduy_mesh.mesh.donor_uplink"*) echo "${MOCK_DONOR_SELF:-0}" ;;
+            *) echo "" ;;
+        esac
+    }
+    ! is_excluded_iface "mesh_donor_1" "static"
+    MOCK_DONOR_SELF="1"
+    is_excluded_iface "mesh_donor_1" "static"
+    MOCK_DONOR_SELF="0" ALLOW_MESH_DONOR_WANS="0"
+    is_excluded_iface "mesh_donor_1" "static"
+    grep -q 'allow_mesh_donor_wans' "$MWAN_RPCD"
+    grep -q 'allow_mesh_donor_wans' "$MWAN_JS"
+)
+
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."

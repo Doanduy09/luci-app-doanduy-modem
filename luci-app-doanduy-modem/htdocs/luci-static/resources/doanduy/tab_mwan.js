@@ -10,7 +10,7 @@ var callMwanToggle    = rpc.declare({ object: 'doanduy.mwan', method: 'toggle', 
 var callMwanSetMode   = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode'], expect: {} });
 var callMwanSetWMode  = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weight_mode'], expect: {} });
 var callMwanSetWeights = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['weight_mode', 'weights'], expect: {} });
-var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'weight_mode', 'allow_wg_wans', 'ipv6_mode', 'mss_clamp', 'auto_lan_shift', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights'], expect: {} });
+var callMwanSetConfig = rpc.declare({ object: 'doanduy.mwan', method: 'setConfig', params: ['mode', 'weight_mode', 'allow_wg_wans', 'ipv6_mode', 'mss_clamp', 'auto_lan_shift', 'game_wan', 'bank_wan', 'banking_hold_sec', 'game_hosts', 'banking_hosts', 'weights', 'allow_mesh_donor_wans'], expect: {} });
 var callMwanScanWifi  = rpc.declare({ object: 'doanduy.mwan', method: 'scanWifi', expect: {} });
 var callMwanSetWifi   = rpc.declare({ object: 'doanduy.mwan', method: 'setWifiUplink', params: ['action', 'device', 'ssid', 'key', 'encryption', 'bssid', 'channel'], expect: {} });
 var callMwanFixSubnet = rpc.declare({ object: 'doanduy.mwan', method: 'fixSubnet', params: ['new_lan_ip'], expect: {} });
@@ -39,6 +39,7 @@ function wanKindBadge(kind) {
         case 'usb_tether': return '📱 USB';
         case 'pppoe':      return '🌐 PPPoE';
         case 'wireguard':  return '🔒 VPN';
+        case 'mesh_donor': return '🚀 Mesh Donor';
         default:           return '🔌 Cáp/LAN';
     }
 }
@@ -232,6 +233,10 @@ return baseclass.extend({
             E('option', { value: '0' }, [ txt('Tắt — Chỉ gộp WAN vật lý / 5G / Wi-Fi / USB (Mặc định)') ]),
             E('option', { value: '1' }, [ txt('Bật — Cho phép gộp thêm đường hầm WireGuard (Tự chống lặp)') ])
         ]);
+        var selAllowDonor = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
+            E('option', { value: '1' }, [ txt('Bật — Tự động gộp WAN từ Router Phụ góp mạng (Dual-Master)') ]),
+            E('option', { value: '0' }, [ txt('Tắt — Chỉ dùng WAN gắn trực tiếp trên Router Chính') ])
+        ]);
         var selIpv6 = E('select', { class: 'cbi-input-select', style: 'width: 100%;' }, [
             E('option', { value: 'block_leak' }, [ txt('Chặn rò rỉ IPv6 (Khuyên dùng cho Banking/Multi-WAN)') ]),
             E('option', { value: 'passthrough' }, [ txt('Cho phép IPv6 đi qua (Passthrough)') ])
@@ -301,7 +306,8 @@ return baseclass.extend({
                 String((advHydrated ? inpHoldSec.value : (cfg0.banking_hold_sec != null ? cfg0.banking_hold_sec : 20)) || '20'),
                 advHydrated ? inpGameHosts.value.trim() : String(cfg0.game_hosts || '').trim(),
                 advHydrated ? inpBankHosts.value.trim() : String(cfg0.banking_hosts || '').trim(),
-                buildWeightsStr()
+                buildWeightsStr(),
+                advHydrated ? selAllowDonor.value : (cfg0.allow_mesh_donor_wans === false ? '0' : '1')
             ).then(function(res) {
                 if (mySeq !== pollSeq) return;
                 lowPingPending = false;
@@ -335,6 +341,7 @@ return baseclass.extend({
 
         advBody.appendChild(fieldBox('Chế độ chia trọng số giữa các WAN', selWeightMode));
         advBody.appendChild(fieldBox('Gộp thêm đường hầm VPN WireGuard', selAllowWg));
+        advBody.appendChild(fieldBox('Gộp WAN từ Node Mesh phụ góp mạng (Dual-Master)', selAllowDonor));
         advBody.appendChild(fieldBox('Bảo vệ rò rỉ IPv6 (Dual-Stack)', selIpv6));
         advBody.appendChild(fieldBox('Cân bằng MTU/MSS (PPPoE + 5G)', selMss));
         advBody.appendChild(fieldBox('Tự tránh trùng IP LAN với Router nguồn', selAutoShift));
@@ -471,7 +478,8 @@ return baseclass.extend({
                 String(inpHoldSec.value || '20'),
                 inpGameHosts.value.trim(),
                 inpBankHosts.value.trim(),
-                buildWeightsStr()
+                buildWeightsStr(),
+                selAllowDonor.value
             ).then(function(res) {
                 ui.hideModal();
                 if (notifyRpc(res, 'Đã lưu cấu hình thành công!')) {
@@ -1191,6 +1199,7 @@ return baseclass.extend({
                 advHydrated = true;
                 selWeightMode.value = cfg.weight_mode || 'auto';
                 selAllowWg.value = cfg.allow_wg_wans ? '1' : '0';
+                selAllowDonor.value = (cfg.allow_mesh_donor_wans === false) ? '0' : '1';
                 selIpv6.value = cfg.ipv6_mode || 'block_leak';
                 selMss.value = cfg.mss_clamp === false ? '0' : '1';
                 selAutoShift.value = cfg.auto_lan_shift === false ? '0' : '1';

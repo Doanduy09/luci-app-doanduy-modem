@@ -787,6 +787,19 @@ is_mbim_proto_active() {
 }
 
 check_dns_status() {
+    local _svc_m=""
+    [ -r /tmp/doanduy_mesh_svc_mode ] && _svc_m=$(tr -d ' \r\n' < /tmp/doanduy_mesh_svc_mode 2>/dev/null || true)
+    if [ "$_svc_m" = "l2_node" ]; then
+        if command -v nslookup >/dev/null 2>&1; then
+            if command -v timeout >/dev/null 2>&1; then
+                timeout 3 nslookup connectivitycheck.gstatic.com 1.1.1.1 >/dev/null 2>&1 && return 0
+            else
+                nslookup connectivitycheck.gstatic.com 1.1.1.1 >/dev/null 2>&1 && return 0
+            fi
+        fi
+        ping -c 1 -W 2 1.1.1.1 >/dev/null 2>&1 && return 0
+        return 1
+    fi
     if command -v nslookup >/dev/null 2>&1; then
         if command -v timeout >/dev/null 2>&1; then
             timeout 3 nslookup connectivitycheck.gstatic.com 127.0.0.1 >/dev/null 2>&1 && return 0

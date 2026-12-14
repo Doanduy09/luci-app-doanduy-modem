@@ -73,6 +73,15 @@ EOF_CS
 )
 fi
 _ts=$(date +%s 2>/dev/null || echo 0)
+IFS='. ' read -r _mono_up _ < /proc/uptime 2>/dev/null || _mono_up=0
+case "$_mono_up" in ''|*[!0-9]*) _mono_up=0 ;; esac
+_boot_id=$(tr -cd 'A-Za-z0-9-' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+_tier_depth=$(cat /tmp/doanduy_mesh_tier_depth 2>/dev/null | tr -cd '0-9' || true)
+[ -n "$_tier_depth" ] || { [ "$_role" = "controller" ] && _tier_depth="0" || _tier_depth="1"; }
+_ancestors=$(cat /tmp/doanduy_mesh_ancestors 2>/dev/null | tr -cd 'A-Za-z0-9:,-' || true)
+_donor_en=$(uci -q get doanduy_mesh.mesh.donor_uplink 2>/dev/null || echo 0)
+_donor_slot=$(uci -q get doanduy_mesh.mesh.donor_slot_id 2>/dev/null | tr -cd '0-9' || true)
+[ -n "$_donor_slot" ] || _donor_slot=$(cat /tmp/doanduy_mesh_donor_slot_active 2>/dev/null | tr -cd '0-9' || true)
 _auth_in=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce")
 [ -n "$_hroutes" ] && _auth_in="${_auth_in}|hr:${_hroutes}"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -89,9 +98,15 @@ if command -v ucode >/dev/null 2>&1; then
 		d.ts = +ARGV[0];
 		d.nonce = ARGV[1];
 		d.mesh_auth = ARGV[2];
+		d.mono_uptime = +ARGV[3];
+		d.boot_id = ARGV[4];
+		d.tier_depth = +ARGV[5];
+		d.ancestor_ids = ARGV[6];
+		d.donor_uplink = (ARGV[7] == "1");
+		if (ARGV[8] != "") d.donor_slot_id = +ARGV[8];
 		print(sprintf("%J", d));
-	' "$_ts" "$_nonce" "$_auth" 2>/dev/null
+	' "$_ts" "$_nonce" "$_auth" "$_mono_up" "$_boot_id" "$_tier_depth" "$_ancestors" "$_donor_en" "$_donor_slot" 2>/dev/null
 else
-	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s"}\n' \
-		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_ts" "$_nonce" "$_auth"
+	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s}\n' \
+		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
 fi

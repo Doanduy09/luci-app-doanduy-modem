@@ -145,7 +145,7 @@ is_protected_mac() {
 
 is_protected_ip() {
     [ -n "$1" ] || return 1
-    case "$1" in 172.31.252.*) return 0 ;; esac
+    case "$1" in 172.31.252.*|172.31.250.*) return 0 ;; esac
     case " $PROT_IPS " in *" $1 "*) return 0 ;; esac
     return 1
 }

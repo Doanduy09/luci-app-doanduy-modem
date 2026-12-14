@@ -8,7 +8,7 @@ var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', pa
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
 var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key', 'enc_2g', 'enc_5g', 'key_2g', 'key_5g', 'keep_key_2g', 'keep_key_5g'], expect: { } });
 var callMeshGetDetails = rpc.declare({ object: 'doanduy.mesh', method: 'getDetails', expect: { } });
-var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate', 'topology'], expect: { } });
+var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate', 'topology', 'donor_uplink'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -479,6 +479,7 @@ return baseclass.extend({
         var advDirty = false;
         var chkRelayAp = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
         var chkPreferRelay = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
+        var chkDonorUplink = E('input', { type: 'checkbox', change: function() { advDirty = true; } });
         var selTopology = E('select', {
             style: 'width: 100%; padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12.5px; background: #fff; color: #0f172a;',
             change: function() { advDirty = true; }
@@ -541,6 +542,9 @@ return baseclass.extend({
                     ]),
                     E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;' }, [
                         chkPreferRelay, E('span', {}, 'Ưu tiên nối tiếp qua Relay (_R) thay vì bắt sóng Chính yếu')
+                    ]),
+                    E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: #0f766e; cursor: pointer;' }, [
+                        chkDonorUplink, E('span', {}, '🚀 Góp 5G/WAN máy này vào Router Chính (Gộp 2 Mesh Chủ = 1 Mesh + Gộp Băng Thông)')
                     ]),
                     E('div', { style: 'margin-top: 4px;' }, [
                         E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Kiểu kết nối LAN giữa Router Chính & Phụ'),
@@ -654,6 +658,7 @@ return baseclass.extend({
             if (!advDirty) {
                 chkRelayAp.checked = !!cfg.relay_ap;
                 chkPreferRelay.checked = !!cfg.prefer_relay;
+                chkDonorUplink.checked = !!cfg.donor_uplink;
                 selTopology.value = cfg.topology || 'auto';
                 inMeshSsid.value = cfg.mesh_ssid || 'DOANDUY_MESH';
                 defaultKeyHint.style.display = (cfg.is_default_key || cfg.live_default_key) ? 'block' : 'none';
@@ -683,7 +688,7 @@ return baseclass.extend({
             }
             btnSaveCluster.disabled = true;
             btnSaveCluster.textContent = '⏳ Đang lưu...';
-            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked, selTopology.value || 'auto').then(function(res) {
+            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked, selTopology.value || 'auto', chkDonorUplink.checked ? '1' : '0').then(function(res) {
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
                 if (!res || res.success === false) {
