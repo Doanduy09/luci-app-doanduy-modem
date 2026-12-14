@@ -97,8 +97,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T14:26:48.290Z",
-      "verified_on": "Scenario 02 passed on live AX6000 BusyBox ash + Lua 5.1 syntax OK",
+      "verified_at": "2026-12-14T14:36:06.072Z",
+      "verified_on": "doanduy-modem-port stash fix verified with Scenario 02+03",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
@@ -112,7 +112,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
-          "sha256": "6b01450e1a0a1726b8099ca8bbea2fbf9c46c14e2e972f277e9c8abcfb3a5131",
+          "sha256": "10ee374364110b5cfa056d82e135b7f97781417bdda493c7a70ac714e08a738e",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua": {
@@ -153,8 +153,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T14:26:48.413Z",
-      "verified_on": "Scenario 03 (including serial-less slot= & NO_SIM stash) passed on live AX6000",
+      "verified_at": "2026-12-14T14:36:06.191Z",
+      "verified_on": "Scenario 03 passed with real stash format on OpenWrt",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -169,7 +169,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
-          "sha256": "6b01450e1a0a1726b8099ca8bbea2fbf9c46c14e2e972f277e9c8abcfb3a5131",
+          "sha256": "10ee374364110b5cfa056d82e135b7f97781417bdda493c7a70ac714e08a738e",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/imei": {
@@ -193,7 +193,7 @@
           "mode": "100644"
         },
         "scenarios/03-rf-band-imei/check-band-policy.sh": {
-          "sha256": "d0f5455e63ee1e52e6f783f3185f98f6907796588788168f445c00f3f220f0f1",
+          "sha256": "c6f6f566bf499369584dea2b4287e704c78f5790ad796fd7580ca5a7ce059ea4",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T14:26:48.540Z",
-      "verified_on": "PKG_RELEASE=167 version bump",
+      "verified_at": "2026-12-14T14:36:06.323Z",
+      "verified_on": "PKG_RELEASE=168 version bump",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "56637e35a81a9a9d7ab4848ecdb246c27949d8b97ce8461b30839c9c45e91d47",
+          "sha256": "8764e784c03e3a4864e54b2066c21befd096c7bceca6b77fc3a56d96a79f9212",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

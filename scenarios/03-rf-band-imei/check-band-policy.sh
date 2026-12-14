@@ -528,13 +528,12 @@ sed -e "s|/tmp/|$_st_fix/|g" -e 's|uci |mock_uci |g' -e 's|ubus |mock_ubus |g' \
 _st_res=$(WWAN_SYSFS="$_st_fix/sys" WWAN_DEV_ROOT="$_st_fix/dev" DOANDUY_MODEM_COMMON_LIB="$rf_common_lib" sh -c '
     mock_uci() {
         case "$*" in
-            *doanduy_5g_stash.duydoan_5g.proto*) echo "duydoan5g" ;;
-            *"-q show doanduy_5g_stash"*) printf "doanduy_5g_stash.duydoan_5g.proto=\047duydoan5g\047\n" ;;
-            *doanduy_5g_stash.duydoan_5g.device*) echo "usb:2-1" ;;
+            "-q get doanduy_5g_stash.duydoan_5g") echo "stash" ;;
+            *"-q show doanduy_5g_stash"*) printf "doanduy_5g_stash.duydoan_5g=stash\ndoanduy_5g_stash.duydoan_5g.reason=\047no_sim\047\n" ;;
         esac
     }
     mock_ubus() { :; }
-    set -- at --allow-standby
+    set -- at duydoan_5g --allow-standby
     . "'"$_st_fix/port_stash.sh"'"
 ')
 [ "$_st_res" = "$_st_fix/dev/ttyUSB3" ]

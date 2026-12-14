@@ -23,6 +23,7 @@ _is_wwan_iface() {
     _p=$(uci -q get "network.${_if}.proto" 2>/dev/null || true)
     _w=$(uci -q get "network.${_if}.doanduy_wwan_profile" 2>/dev/null || true)
     if [ -z "$_p" ] && [ -z "$_w" ] && [ "$allow_standby" -eq 1 ]; then
+        [ "$(uci -q get "doanduy_5g_stash.${_if}" 2>/dev/null || true)" = "stash" ] && return 0
         _p=$(uci -q get "doanduy_5g_stash.${_if}.proto" 2>/dev/null || true)
         _w=$(uci -q get "doanduy_5g_stash.${_if}.doanduy_wwan_profile" 2>/dev/null || true)
     fi
@@ -43,7 +44,7 @@ if [ -z "$iface" ]; then
                 set -- $(uci -q show network | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
             fi
             if [ $# -eq 0 ] && [ "$allow_standby" -eq 1 ]; then
-                set -- $(uci -q show doanduy_5g_stash 2>/dev/null | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
+                set -- $(uci -q show doanduy_5g_stash 2>/dev/null | awk -F'[.=]' '/=stash$/ || /\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
             fi
             case $# in
                 0) [ "$allow_standby" -eq 1 ] && iface="" || exit 2 ;;
@@ -62,7 +63,7 @@ if [ -z "$iface" ]; then
     fi
 fi
 if [ -n "$iface" ]; then
-    case "$iface" in *[!\ A-Za-z0-9_-]*|*[[:space:]]*) exit 1 ;; esac
+    case "$iface" in *[!A-Za-z0-9_-]*) exit 1 ;; esac
     if [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
         _is_wwan_iface "$iface" || exit 1
     else
