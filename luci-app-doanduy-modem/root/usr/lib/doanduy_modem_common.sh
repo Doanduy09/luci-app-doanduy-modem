@@ -247,9 +247,10 @@ EOF
 }
 
 dd_resolve_card_uid_sysfs() {
-	local node="$1" vid="" pid="" ser="" ven="" dev="" dsn=""
+	local node="$1" vid="" pid="" ser="" ven="" dev="" dsn="" _slot_id=""
 	node=$(dd_physical_parent "$node" 2>/dev/null || readlink -f "$node" 2>/dev/null || printf '%s' "$node")
 	[ -n "$node" ] && [ -e "$node" ] || return 1
+	_slot_id=$(printf '%s' "${node##*/}" | tr ':' '_' | tr -cd 'A-Za-z0-9._-')
 	if [ -r "$node/idVendor" ] && [ -r "$node/idProduct" ]; then
 		vid=$(tr 'A-F' 'a-f' < "$node/idVendor" 2>/dev/null | tr -cd '0-9a-f')
 		pid=$(tr 'A-F' 'a-f' < "$node/idProduct" 2>/dev/null | tr -cd '0-9a-f')
@@ -259,6 +260,10 @@ dd_resolve_card_uid_sysfs() {
 			printf 'usb:%s:%s:sn=%s\n' "$vid" "$pid" "$ser"
 			return 0
 		fi
+		if [ -n "$vid" ] && [ -n "$pid" ] && [ -n "$_slot_id" ]; then
+			printf 'usb:%s:%s:slot=%s\n' "$vid" "$pid" "$_slot_id"
+			return 0
+		fi
 		return 1
 	elif [ -r "$node/vendor" ] && [ -r "$node/device" ]; then
 		ven=$(tr 'A-F' 'a-f' < "$node/vendor" 2>/dev/null | tr -cd '0-9a-fx')
@@ -266,6 +271,10 @@ dd_resolve_card_uid_sysfs() {
 		dsn=$(dd_read_pcie_dsn "$node" 2>/dev/null || true)
 		if dd_valid_hw_uid "$dsn"; then
 			printf 'pci:%s:%s:dsn=%s\n' "$ven" "$dev" "$dsn"
+			return 0
+		fi
+		if [ -n "$ven" ] && [ -n "$dev" ] && [ -n "$_slot_id" ]; then
+			printf 'pci:%s:%s:slot=%s\n' "$ven" "$dev" "$_slot_id"
 			return 0
 		fi
 		return 1

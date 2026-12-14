@@ -22,6 +22,10 @@ _is_wwan_iface() {
     [ -n "$_if" ] || return 1
     _p=$(uci -q get "network.${_if}.proto" 2>/dev/null || true)
     _w=$(uci -q get "network.${_if}.doanduy_wwan_profile" 2>/dev/null || true)
+    if [ -z "$_p" ] && [ -z "$_w" ] && [ "$allow_standby" -eq 1 ]; then
+        _p=$(uci -q get "doanduy_5g_stash.${_if}.proto" 2>/dev/null || true)
+        _w=$(uci -q get "doanduy_5g_stash.${_if}.doanduy_wwan_profile" 2>/dev/null || true)
+    fi
     case "$_p:$_w" in
         duydoan5g:*|qmi:*|mbim:*|ncm:*|modemmanager:*|*:1) return 0 ;;
     esac
@@ -38,7 +42,14 @@ if [ -z "$iface" ]; then
             if [ $# -eq 0 ]; then
                 set -- $(uci -q show network | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
             fi
-            case $# in 0) exit 2 ;; 1) iface=$1 ;; *) exit 1 ;; esac
+            if [ $# -eq 0 ] && [ "$allow_standby" -eq 1 ]; then
+                set -- $(uci -q show doanduy_5g_stash 2>/dev/null | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
+            fi
+            case $# in
+                0) [ "$allow_standby" -eq 1 ] && iface="" || exit 2 ;;
+                1) iface=$1 ;;
+                *) exit 1 ;;
+            esac
         fi
     else
         if [ "$(uci -q get "network.$iface.proto")" != duydoan5g ]; then
@@ -50,11 +61,15 @@ if [ -z "$iface" ]; then
         fi
     fi
 fi
-case "$iface" in ''|*[!A-Za-z0-9_-]*) exit 1 ;; esac
-if [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
-    _is_wwan_iface "$iface" || exit 1
-else
-    [ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || exit 1
+if [ -n "$iface" ]; then
+    case "$iface" in *[!\ A-Za-z0-9_-]*|*[[:space:]]*) exit 1 ;; esac
+    if [ "$kind" = "at" ] || [ "$kind" = "validate-at" ]; then
+        _is_wwan_iface "$iface" || exit 1
+    else
+        [ "$(uci -q get "network.$iface.proto")" = duydoan5g ] || exit 1
+    fi
+elif [ "$allow_standby" -ne 1 ] || { [ "$kind" != "at" ] && [ "$kind" != "validate-at" ]; }; then
+    exit 1
 fi
 
 file="/tmp/duydoan5g_modem_meta_$iface"
@@ -93,8 +108,13 @@ done
 
 resolve_pin_parent() {
     local pin="" sys_root="${WWAN_SYSFS:-/sys}" cs=""
+    [ -n "$iface" ] || return 1
     pin=$(uci -q get "network.$iface.device" 2>/dev/null || true)
     [ -z "$pin" ] && pin=$(uci -q get "network.$iface.ifname" 2>/dev/null || true)
+    if [ -z "$pin" ] && [ "$allow_standby" -eq 1 ]; then
+        pin=$(uci -q get "doanduy_5g_stash.$iface.device" 2>/dev/null || true)
+        [ -z "$pin" ] && pin=$(uci -q get "doanduy_5g_stash.$iface.ifname" 2>/dev/null || true)
+    fi
     case "$(printf '%s' "$pin" | tr 'A-Z' 'a-z')" in ''|auto) return 1 ;; esac
     case "$pin" in
         usb:*) [ -e "${sys_root}/bus/usb/devices/${pin#usb:}" ] && readlink -f "${sys_root}/bus/usb/devices/${pin#usb:}" 2>/dev/null && return 0 ;;
@@ -115,13 +135,30 @@ resolve_standby_parent() {
     _wwan_ifaces=$(uci -q show network 2>/dev/null | awk -F'[.=]' '/\.proto='\''(duydoan5g|qmi|mbim|ncm|modemmanager)'\''$/ || /\.doanduy_wwan_profile='\''1'\''$/ { if ($2 != "" && !seen[$2]++) print $2 }')
     for _p in $_wwan_ifaces; do
         _if_cnt=$((_if_cnt + 1))
-        [ "$_p" = "$iface" ] || return 1
+        [ -z "$iface" ] || [ "$_p" = "$iface" ] || return 1
     done
     [ "$_if_cnt" -le 1 ] || return 1
     for _p in "${sys_root}"/class/net/wwan*/device "${sys_root}"/class/net/mhi_hwip*/device "${sys_root}"/class/net/rmnet*/device "${sys_root}"/class/wwan/*/device "${sys_root}"/class/usbmisc/*/device "${sys_root}"/class/GobiQMI/*/device "${sys_root}"/class/mhi_uci/*/device "${sys_root}"/class/mhi/*/device; do
         [ -e "$_p" ] || continue
         _par=$(physical_parent_of "$_p" 2>/dev/null || true)
         [ -n "$_par" ] || continue
+        case " $_uniq " in
+            *" $_par "*) ;;
+            *) _uniq="${_uniq} ${_par}"; _cnt=$((_cnt + 1)) ;;
+        esac
+    done
+    for _p in "${sys_root}"/class/tty/ttyUSB*/device "${sys_root}"/class/tty/ttyACM*/device "${sys_root}"/class/tty/ttyFMI*/device; do
+        [ -e "$_p" ] || continue
+        _par=$(physical_parent_of "$_p" 2>/dev/null || true)
+        [ -n "$_par" ] || continue
+        if [ -r "${_par}/idVendor" ]; then
+            case "$(tr 'A-F' 'a-f' < "${_par}/idVendor" 2>/dev/null)" in
+                0e8d|2c7c|1199|2cb7|1bc7|1e0e|2dee|1782|305a|3763|413c|0489) ;;
+                *) continue ;;
+            esac
+        elif [ ! -r "${_par}/vendor" ]; then
+            continue
+        fi
         case " $_uniq " in
             *" $_par "*) ;;
             *) _uniq="${_uniq} ${_par}"; _cnt=$((_cnt + 1)) ;;

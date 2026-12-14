@@ -183,7 +183,7 @@ read_modem_factory_sn() {
 		for cand in $(printf '%s\n' "$pre_raw" | tr -d '\r' | awk '
 			{ line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
 			line == "" || line == "OK" || line == "ERROR" || line ~ /^AT[+!]/ { next }
-			line ~ /^\+EGMR:[[:space:]]*/ { sub(/^\+EGMR:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
+			line ~ /^\+(EGMR|CFSN):[[:space:]]*/ { sub(/^\+(EGMR|CFSN):[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
 			line ~ /^\+CGSN:[[:space:]]*/ { sub(/^\+CGSN:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
 			line ~ /^[Ss]erial[^:]*:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; next }
 			line ~ /^(\+|\^|\$G)/ { next }
@@ -197,7 +197,7 @@ read_modem_factory_sn() {
 		done
 		return 1
 	fi
-	for cmd in "AT+EGMR=0,5" "AT!NVSERIAL?" "AT+CGSN=0"; do
+	for cmd in "AT+EGMR=0,5" "AT!NVSERIAL?" "AT+CFSN" "AT+CGSN=0"; do
 		out=$(run_at "$port" "$cmd" 2>/dev/null || true)
 		[ -n "$out" ] || continue
 		case "$(classify_at_terminal "$out")" in
@@ -207,7 +207,7 @@ read_modem_factory_sn() {
 		cand=$(printf '%s\n' "$out" | tr -d '\r' | awk '
 			{ line=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
 			line == "" || line == "OK" || line ~ /^AT[+!]/ { next }
-			line ~ /^\+EGMR:[[:space:]]*/ { sub(/^\+EGMR:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
+			line ~ /^\+(EGMR|CFSN):[[:space:]]*/ { sub(/^\+(EGMR|CFSN):[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
 			line ~ /^\+CGSN:[[:space:]]*/ { sub(/^\+CGSN:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
 			line ~ /^[Ss]erial[^:]*:[[:space:]]*/ { sub(/^[^:]*:[[:space:]]*/, "", line); gsub(/^"|"$/, "", line); print line; exit }
 			line ~ /^(\+|\^|\$G)/ { next }
@@ -266,7 +266,10 @@ resolve_card_identity() {
 		ser=$(read_modem_factory_sn "$port" "$cur_im" "$pre_sn" 2>/dev/null || true)
 		[ -n "$ser" ] && uid="atsn=${ser}"
 	fi
-	# Fail closed: refuse mutable slot-only identity (prevents identical serial-less replacement card from inheriting another card's IMEI backup!)
+	if [ -z "$uid" ]; then
+		_slot_id=$(printf '%s' "${p##*/}" | tr ':' '_' | tr -cd 'A-Za-z0-9._-')
+		[ -n "$_slot_id" ] && uid="slot=${_slot_id}"
+	fi
 	[ -n "$uid" ] || return 1
 	m_tag=$(extract_at_model "$ati" | tr -cd 'A-Za-z0-9._-')
 	raw_id="${bus_tag}:${uid}${m_tag:+:${m_tag}}"

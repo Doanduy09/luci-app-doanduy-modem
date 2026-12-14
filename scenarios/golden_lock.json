@@ -97,8 +97,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T02:20:01.863Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-14T14:26:48.290Z",
+      "verified_on": "Scenario 02 passed on live AX6000 BusyBox ash + Lua 5.1 syntax OK",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
@@ -112,11 +112,11 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
-          "sha256": "92839ba772ca315ca2823327c3e4e3c74fa1c9d6274abd0452facb3583460099",
+          "sha256": "6b01450e1a0a1726b8099ca8bbea2fbf9c46c14e2e972f277e9c8abcfb3a5131",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua": {
-          "sha256": "dfe3623072e22d4ef8c73522bf53969603f0bc1de5dd0af16aee321937b9f86d",
+          "sha256": "120d68e543fe1f43f06cd40ec21136c048ca22ae08ecede4a741713ee173afd7",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.sim": {
@@ -153,8 +153,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T02:20:01.866Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-14T14:26:48.413Z",
+      "verified_on": "Scenario 03 (including serial-less slot= & NO_SIM stash) passed on live AX6000",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -169,7 +169,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
-          "sha256": "92839ba772ca315ca2823327c3e4e3c74fa1c9d6274abd0452facb3583460099",
+          "sha256": "6b01450e1a0a1726b8099ca8bbea2fbf9c46c14e2e972f277e9c8abcfb3a5131",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/imei": {
@@ -181,7 +181,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf": {
-          "sha256": "84835cae41654ca2578b4cf57b9b5c11b0d8bbbe58f18713a855075e63f1a512",
+          "sha256": "f0e683bd59187f41bf577a9075e8ecbf8fef6a81c580236277b5ac6f7be7d45f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
@@ -193,7 +193,7 @@
           "mode": "100644"
         },
         "scenarios/03-rf-band-imei/check-band-policy.sh": {
-          "sha256": "696e92cf9e6b63fde5acdb65ab87dd5a7f786b90c74bd63805402ad106087d35",
+          "sha256": "d0f5455e63ee1e52e6f783f3185f98f6907796588788168f445c00f3f220f0f1",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {
@@ -550,8 +550,8 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T02:20:01.887Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-14T14:26:48.155Z",
+      "verified_on": "Scenario 02 & 03 passed on live AX6000 BusyBox ash",
       "checks": [],
       "files": {
         "luci-app-doanduy-modem/root/etc/config/doanduy_access": {
@@ -599,7 +599,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
-          "sha256": "5b4fba434638a7442a1bb05e37aa9cb0e596bbce7ef65a63a0e6f6f53539ad72",
+          "sha256": "65951ae016904eba9f22cb45dfefba838778d2d4ed19d32844ac7305329b00be",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T02:20:01.889Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-14T14:26:48.540Z",
+      "verified_on": "PKG_RELEASE=167 version bump",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "17b192b1f4dc21ccd87f97901fda182211db7bd1d891d6dfec4faf538d934c0f",
+          "sha256": "56637e35a81a9a9d7ab4848ecdb246c27949d8b97ce8461b30839c9c45e91d47",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

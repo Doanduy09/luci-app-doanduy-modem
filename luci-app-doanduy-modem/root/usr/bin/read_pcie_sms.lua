@@ -3380,7 +3380,7 @@ local function rf_identity_cli(port)
     local cgmm = send_raw_at(fd, "AT+CGMM", 1200) or ""
     local sn_resp = ""
     if is_terminal_ok(ati) or #imei == 15 or is_terminal_ok(cgmm) then
-        for _, scmd in ipairs({"AT+EGMR=0,5", "AT!NVSERIAL?", "AT+CGSN=0"}) do
+        for _, scmd in ipairs({"AT+EGMR=0,5", "AT!NVSERIAL?", "AT+CFSN", "AT+CGSN=0"}) do
             local r = send_raw_at(fd, scmd, 1200) or ""
             if is_terminal_ok(r) then
                 sn_resp = sn_resp .. scmd .. "\n" .. r .. "\n"

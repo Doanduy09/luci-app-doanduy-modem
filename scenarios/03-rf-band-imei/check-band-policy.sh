@@ -280,7 +280,7 @@ rf_run_call() {
                     card_b:AT+EGMR*) printf "%s\n" "$2" | grep -oE "[0-9]{15}" > "'"$fixture/rf_tmp/imei_b"'"; echo "OK"; return 0 ;;
                     card_nosn:ATI) printf "Quectel\r\nRM520N-GL\r\nOK\r\n"; return 0 ;;
                     card_nosn:AT+CGSN) echo "356938035643809"; return 0 ;;
-                    card_nosn:AT+CGSN=0|card_nosn:AT+EGMR=0,5|card_nosn:AT!NVSERIAL?) echo "ERROR"; return 3 ;;
+                    card_nosn:AT+CGSN=0|card_nosn:AT+EGMR=0,5|card_nosn:AT!NVSERIAL?|card_nosn:AT+CFSN) echo "ERROR"; return 3 ;;
                     card_nosn:AT+EGMR=1,*) echo "WROTE_NOSN" > "'"$fixture/rf_tmp/imei_nosn"'"; echo "OK"; return 0 ;;
                     sierra_7565:ATI) printf "Manufacturer: Sierra Wireless, Incorporated\r\nModel: EM7565\r\nRevision: SWI9X50C_01.14.03.00\r\nIMEI: 359988081234561\r\nOK\r\n"; return 0 ;;
                     sierra_7565:AT+CGSN) echo "359988081234561"; return 0 ;;
@@ -358,12 +358,22 @@ printf '%s' "$r_noexp" | grep -q '"success":false'
 printf '%s' "$r_noexp" | grep -q '"code":"expected_card_id_required"'
 [ ! -f "$fixture/rf_tmp/imei_a" ]
 
-# Item #14: Serial-less card with no immutable UID MUST refuse changeIMEI!
+# Serial-less card (like Fibocom FM350-GL without USB serial/CFSN):
+# 1) Mismatched expected_card_id STILL fails closed with card_identity_mismatch
+# 2) Matching physical slot identity (slot=1-3) SUCCEEDS in getStatus, changeIMEI, backup, and restoreIMEI (works offline / NO SIM!)
 MOCK_RF_PORT="$fixture/rf_dev/ttyNoSN"; MOCK_AT_MODE=card_nosn
-r_nosn=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel","expected_card_id":"usb:2c7c:0801:sn=ANY:RM520N-GL"}')
-printf '%s' "$r_nosn" | grep -q '"success":false'
-printf '%s' "$r_nosn" | grep -q '"code":"card_identity_unavailable"'
+r_nosn_st=$(rf_run_call getStatus '{}')
+printf '%s' "$r_nosn_st" | grep -q '"card_id":"usb:2c7c:0801:slot=1-3:RM520N-GL"'
+r_nosn_mis=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel","expected_card_id":"usb:2c7c:0801:sn=ANY:RM520N-GL"}')
+printf '%s' "$r_nosn_mis" | grep -q '"success":false'
+printf '%s' "$r_nosn_mis" | grep -q '"code":"card_identity_mismatch"'
 [ ! -f "$fixture/rf_tmp/imei_nosn" ]
+r_nosn_ok=$(rf_run_call changeIMEI '{"imei":"490154203237518","brand":"quectel","expected_card_id":"usb:2c7c:0801:slot=1-3:RM520N-GL"}')
+printf '%s' "$r_nosn_ok" | grep -q '"success":true'
+grep -q '^CARD|usb:2c7c:0801:slot=1-3:RM520N-GL|356938035643809$' "$fixture/rf_etc/original_imei.dat"
+[ -f "$fixture/rf_tmp/imei_nosn" ]
+r_nosn_rst=$(rf_run_call restoreIMEI '{"expected_card_id":"usb:2c7c:0801:slot=1-3:RM520N-GL"}')
+printf '%s' "$r_nosn_rst" | grep -q '"success":true'
 
 # Item #14: Backup publication failure MUST abort changeIMEI BEFORE writing modem!
 mkdir -p "$fixture/rf_dir_as_file"
@@ -489,6 +499,51 @@ printf '%s' "$r_ok_ati" | grep -q '"success":true'
     [ "$(dd_card_pin_port "usb:2c7c:0800:sn=6ae59394" "$_pin_db")" = "/dev/ttyUSB2" ]
     [ "$(dd_card_pin_port "usb:0e8d:7127:sn=FM350SER" "$_pin_db")" = "/dev/ttyUSB5" ]
     [ "$(dd_card_pin_read "usb:2c7c:0800:sn=6ae59394" "$_pin_db")" = "02|/dev/ttyUSB2|usb:2-1" ]
+    # Verify dd_resolve_card_uid_sysfs deterministic slot= fallback for serial-less USB & PCIe (colons sanitized to _)
+    _ns_sys="$fixture/nosn_sys"
+    mkdir -p "$_ns_sys/bus/usb/devices/2-1/2-1:1.3" "$_ns_sys/class/tty/ttyUSB3" "$_ns_sys/bus/pci/devices/0000:01:00.0/mhi0" "$_ns_sys/class/tty/mhi_DUN"
+    printf '0e8d\n' > "$_ns_sys/bus/usb/devices/2-1/idVendor"
+    printf '7127\n' > "$_ns_sys/bus/usb/devices/2-1/idProduct"
+    printf '06\n' > "$_ns_sys/bus/usb/devices/2-1/2-1:1.3/bInterfaceNumber"
+    ln -sf "../../../bus/usb/devices/2-1/2-1:1.3" "$_ns_sys/class/tty/ttyUSB3/device"
+    printf '0x14c3\n' > "$_ns_sys/bus/pci/devices/0000:01:00.0/vendor"
+    printf '0x4d75\n' > "$_ns_sys/bus/pci/devices/0000:01:00.0/device"
+    ln -sf "../../../bus/pci/devices/0000:01:00.0" "$_ns_sys/class/tty/mhi_DUN/device"
+    [ "$(WWAN_SYSFS="$_ns_sys" dd_resolve_card_uid_sysfs "$_ns_sys/class/tty/ttyUSB3/device")" = "usb:0e8d:7127:slot=2-1" ]
+    [ "$(WWAN_SYSFS="$_ns_sys" dd_resolve_card_uid_sysfs "$_ns_sys/class/tty/mhi_DUN/device")" = "pci:0x14c3:0x4d75:slot=0000_01_00.0" ]
 )
+
+# Verify doanduy-modem-port --allow-standby finds AT port when duydoan_5g is parked in doanduy_5g_stash (NO_SIM) or unconfigured
+_st_fix="$fixture/stash_port_fix"
+mkdir -p "$_st_fix/sys/bus/usb/devices/2-1/2-1:1.3/ttyUSB3" "$_st_fix/sys/class/tty/ttyUSB3" "$_st_fix/dev" "$_st_fix/bin"
+printf '0e8d\n' > "$_st_fix/sys/bus/usb/devices/2-1/idVendor"
+printf '7127\n' > "$_st_fix/sys/bus/usb/devices/2-1/idProduct"
+printf '06\n' > "$_st_fix/sys/bus/usb/devices/2-1/2-1:1.3/bInterfaceNumber"
+ln -sf "$_st_fix/sys/bus/usb/devices/2-1/2-1:1.3" "$_st_fix/sys/class/tty/ttyUSB3/device"
+: > "$_st_fix/dev/ttyUSB3"
+sed -e "s|/tmp/|$_st_fix/|g" -e 's|uci |mock_uci |g' -e 's|ubus |mock_ubus |g' \
+    -e "s|resolve_char_dev_sysfs \"\$p\" \"\$sys_root\"|echo \"$_st_fix/sys/class/tty/ttyUSB3/device\"|g" \
+    -e "s|resolve_char_dev_sysfs \"\$p\" \"\${WWAN_SYSFS:-/sys}\"|echo \"$_st_fix/sys/class/tty/ttyUSB3/device\"|g" \
+    -e 's|\[ -c "\$p" \]|[ -e "\$p" ]|g' "$port_bin" > "$_st_fix/port_stash.sh"
+_st_res=$(WWAN_SYSFS="$_st_fix/sys" WWAN_DEV_ROOT="$_st_fix/dev" DOANDUY_MODEM_COMMON_LIB="$rf_common_lib" sh -c '
+    mock_uci() {
+        case "$*" in
+            *doanduy_5g_stash.duydoan_5g.proto*) echo "duydoan5g" ;;
+            *"-q show doanduy_5g_stash"*) printf "doanduy_5g_stash.duydoan_5g.proto=\047duydoan5g\047\n" ;;
+            *doanduy_5g_stash.duydoan_5g.device*) echo "usb:2-1" ;;
+        esac
+    }
+    mock_ubus() { :; }
+    set -- at --allow-standby
+    . "'"$_st_fix/port_stash.sh"'"
+')
+[ "$_st_res" = "$_st_fix/dev/ttyUSB3" ]
+_bare_res=$(WWAN_SYSFS="$_st_fix/sys" WWAN_DEV_ROOT="$_st_fix/dev" DOANDUY_MODEM_COMMON_LIB="$rf_common_lib" sh -c '
+    mock_uci() { :; }
+    mock_ubus() { :; }
+    set -- at --allow-standby
+    . "'"$_st_fix/port_stash.sh"'"
+')
+[ "$_bare_res" = "$_st_fix/dev/ttyUSB3" ]
 
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, and card-bound WWAN/ATI tests.'
