@@ -25,6 +25,39 @@ function fmtRomBuild(ver, sha) {
 	return extra.length ? (ver + ' (' + extra.join(' · ') + ')') : ver;
 }
 
+function fmtPubTime(iso) {
+	if (!iso) return '';
+	var d = new Date(iso);
+	if (isNaN(d.getTime())) return String(iso);
+	try {
+		return d.toLocaleString('vi-VN', { hour12: false });
+	} catch (e) {
+		return String(iso);
+	}
+}
+
+function renderChangelogBox(items, publishedAt, accentColor) {
+	var arr = Array.isArray(items) ? items.filter(function(x) { return typeof x === 'string' && x.trim().length > 0; }).slice(0, 6) : [];
+	var pubStr = fmtPubTime(publishedAt);
+	if (!arr.length && !pubStr) {
+		return E('div', { style: 'font-size:11.5px; color:#94a3b8; margin-bottom:10px; font-style:italic;' }, ['ℹ️ Chưa có ghi chú thay đổi từ bản cũ này (sẽ tự hiển thị từ bản build mới).']);
+	}
+	var headKids = [
+		E('span', { style: 'font-weight:700; font-size:12px; color:' + (accentColor || '#1e40af') + ';' }, ['✨ Cải tiến ở bản này'])
+	];
+	if (pubStr) {
+		headKids.push(E('span', { style: 'font-size:11px; color:#64748b;' }, ['🕒 ' + pubStr]));
+	}
+	var body = arr.length
+		? E('ul', { style: 'margin:5px 0 0 16px; padding:0; font-size:12px; color:#334155; line-height:1.45;' },
+			arr.map(function(line) { return E('li', { style: 'margin-bottom:2px;' }, [String(line)]); }))
+		: E('div', { style: 'font-size:11.5px; color:#64748b; margin-top:4px;' }, ['Bản build mới nhất đã phát hành — chưa có tóm tắt commit riêng.']);
+	return E('div', { style: 'margin-bottom:10px; padding:8px 10px; border-radius:8px; background:#ffffff; border:1px solid #e2e8f0; border-left:3px solid ' + (accentColor || '#2563eb') + ';' }, [
+		E('div', { style: 'display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;' }, headKids),
+		body
+	]);
+}
+
 function shortSha(s) {
 	if (!s || s.length < 16) return s || '—';
 	return s.slice(0, 12) + '…' + s.slice(-6);
@@ -168,6 +201,7 @@ return baseclass.extend({
 					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(app.sha256))]),
 					E('div', { style: 'color:#64748b; font-size:11.5px; margin-top:4px;' }, '⚡ Cập nhật nóng ~5 giây, KHÔNG reboot, giữ nguyên 5G/Mesh/Camera.')
 				]),
+				renderChangelogBox(app.changelog, app.published_at, '#2563eb'),
 				E('div', { style: 'margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;' }, [
 					E('button', {
 						class: 'btn cbi-button-apply',
@@ -191,6 +225,7 @@ return baseclass.extend({
 					E('div', {}, ['• Ảnh khớp board: ', E('span', { style: 'font-family:monospace; font-size:11.5px; word-break:break-all;' }, rom.image ? (rom.image + ' (' + fmtMB(rom.size) + ')') : '—')]),
 					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(rom.sha256))])
 				]),
+				renderChangelogBox(rom.changelog, rom.published_at, '#dc2626'),
 				E('div', { style: 'margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;' }, [
 					E('button', {
 						class: 'btn cbi-button-negative',

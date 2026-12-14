@@ -24,11 +24,11 @@ printf 'FAKE_ROM_IMAGE_DATA_987654' > "$TD/www/test-rom-sysupgrade.bin"
 ROM_SHA=$(sha256sum "$TD/www/test-rom-sysupgrade.bin" | awk '{print $1}')
 ROM_SZ=$(wc -c < "$TD/www/test-rom-sysupgrade.bin" | tr -d ' ')
 
-cat << EOF > "$TD/www/app-manifest/latest.json"
-{"v":1,"version":"2.9.0-r149","tag":"v2.9.0-r149","apk":{"file":"luci-app-doanduy-modem-2.9.0-r149.apk","sha256":"$APK_SHA","size":$APK_SZ,"url":"file://$TD/www/luci-app-doanduy-modem-2.9.0-r149.apk"}}
-EOF
+cat << 'EOF_APP' | sed "s|__APK_SHA__|$APK_SHA|g; s|__APK_SZ__|$APK_SZ|g; s|__TD__|$TD|g" > "$TD/www/app-manifest/latest.json"
+{"v":1,"version":"2.9.0-r149","tag":"v2.9.0-r149","published_at":"2026-12-14T16:00:00Z","changelog":["Fix FM350 IMEI & <test> \"quoted\"\\slash","Toi uu Auto-Mesh đa chip"],"apk":{"file":"luci-app-doanduy-modem-2.9.0-r149.apk","sha256":"__APK_SHA__","size":__APK_SZ__,"url":"file://__TD__/www/luci-app-doanduy-modem-2.9.0-r149.apk"}}
+EOF_APP
 cat << EOF > "$TD/www/ota-manifest/Duydoan-6.12-FullNSS-IPQ60xx.json"
-{"v":1,"group":"Duydoan-6.12-FullNSS-IPQ60xx","version":"2026.12.13-0011-r200-a1","source_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tag":"t2","profiles":{"jdcloud_re-cs-02":{"supported":["jdcloud,re-cs-02"],"image":"test-rom-sysupgrade.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
+{"v":1,"group":"Duydoan-6.12-FullNSS-IPQ60xx","version":"2026.12.13-0011-r200-a1","source_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tag":"t2","published_at":"2026-12-14T15:30:00Z","changelog":["Patch WHNAT=1 & NSS hardware offload","Nang cap kernel 6.12 & driver mt_wifi"],"profiles":{"jdcloud_re-cs-02":{"supported":["jdcloud,re-cs-02"],"image":"test-rom-sysupgrade.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
 EOF
 
 export DOANDUY_OTA_ROM_STAMP="$TD/stamp"
@@ -93,6 +93,28 @@ fi
 if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then
   PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/chk.out"
   grep -q '"update_available": true' "$TD/chk.out"
+  grep -q '"published_at": "2026-12-14T16:00:00Z"' "$TD/chk.out"
+  grep -q 'Fix FM350 IMEI' "$TD/chk.out"
+  grep -q 'Patch WHNAT=1' "$TD/chk.out"
+  if command -v ucode >/dev/null 2>&1; then
+    ucode -e 'import { readfile } from "fs"; let d = json(readfile(ARGV[0])); if (!d || !d.app || !d.app.changelog || length(d.app.changelog) != 2 || !d.rom || length(d.rom.changelog) != 2) exit(1);' "$TD/chk.out"
+  fi
+  sed '/^case "\${1:-}" in/,$d' luci-app-doanduy-modem/root/usr/bin/doanduy_ota > "$TD/ota_lib.sh"
+  TG_BULLETS=$(sh -c '. "$1" "" >/dev/null 2>&1 || true; _extract_tg_bullets "$2" "app"' sh "$TD/ota_lib.sh" "$TD/chk.out")
+  printf '%s' "$TG_BULLETS" | grep -q 'Fix FM350 IMEI &amp; &lt;test&gt; "quoted" slash'
+  printf '%s' "$TG_BULLETS" | grep -q 'Toi uu Auto-Mesh đa chip'
+  ! printf '%s' "$TG_BULLETS" | grep -q '<test>'
+  # Missing / malformed changelog must safely fall back to []
+  printf '{"v":1,"version":"2.9.0-r150","tag":"v2.9.0-r150","changelog":null,"apk":{"file":"a.apk","sha256":"%s","size":%s,"url":"file://%s/www/luci-app-doanduy-modem-2.9.0-r149.apk"}}' "$APK_SHA" "$APK_SZ" "$TD" > "$TD/www/app-manifest/latest.json"
+  PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/chk_null.out"
+  grep -qE '"changelog": \[ *\]' "$TD/chk_null.out"
+  if command -v ucode >/dev/null 2>&1; then
+    ucode -e 'import { readfile } from "fs"; let d = json(readfile(ARGV[0])); if (!d || !d.app || type(d.app.changelog) != "array" || length(d.app.changelog) != 0) exit(1);' "$TD/chk_null.out"
+  fi
+  # Restore rich latest.json for downstream checks
+  cat << 'EOF_APP2' | sed "s|__APK_SHA__|$APK_SHA|g; s|__APK_SZ__|$APK_SZ|g; s|__TD__|$TD|g" > "$TD/www/app-manifest/latest.json"
+{"v":1,"version":"2.9.0-r149","tag":"v2.9.0-r149","published_at":"2026-12-14T16:00:00Z","changelog":["Fix FM350 IMEI & <test> \"quoted\"\\slash","Toi uu Auto-Mesh đa chip"],"apk":{"file":"luci-app-doanduy-modem-2.9.0-r149.apk","sha256":"__APK_SHA__","size":__APK_SZ__,"url":"file://__TD__/www/luci-app-doanduy-modem-2.9.0-r149.apk"}}
+EOF_APP2
   # Corrupt checksum & verify upgrade_rom refuses to flash
   sed -i "s/$ROM_SHA/0000000000000000000000000000000000000000000000000000000000000000/" "$TD/www/ota-manifest/Duydoan-6.12-FullNSS-IPQ60xx.json"
   if DOANDUY_OTA_SKIP_SYSUPGRADE=1 PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_rom >/dev/null 2>&1; then
@@ -186,6 +208,11 @@ awk -v r="2026.12.13-0900-r1000000000000-a1" -v l="2026.12.13-0900-r49000000000-
 ! grep -qE "E\('div', \{\}, '•" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
 ! grep -q "disabled: !" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
 grep -q "fmtRomBuild" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+grep -q "renderChangelogBox" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+grep -q "Cải tiến ở bản này" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+if command -v node >/dev/null 2>&1; then
+  node --check luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+fi
 
 # Verify legacy untagged Doanduy ROM group auto-detection (ZX7981PD master 6.18 no-passwall + MT7981 6.12 mt_wifi + stock OpenWrt stays empty)
 if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then

@@ -284,6 +284,88 @@ send_tg_note() {
 	/usr/bin/send_telegram "$msg" >/dev/null 2>&1 || true
 }
 
+_tg_escape() {
+	printf '%s' "$1" | tr '\r\n\t\\' '    ' | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+
+_extract_changelog_json() {
+	local f="$1" out=""
+	[ -s "$f" ] || { printf '[]'; return; }
+	if command -v ucode >/dev/null 2>&1; then
+		out=$(ucode - "$f" 2>/dev/null << 'UCODEOF'
+import { readfile } from "fs";
+let raw = readfile(ARGV[0]);
+let data = raw ? json(raw) : null;
+let arr = (type(data) == "object" && type(data.changelog) == "array") ? data.changelog : [];
+let out = [];
+for (let item in arr) {
+	if (type(item) != "string") continue;
+	let s = replace(item, /[[:cntrl:]]+/g, " ");
+	s = trim(replace(s, / +/g, " "));
+	if (length(s) > 220) {
+		let cut = 217;
+		while (cut > 0 && ord(s, cut) >= 128 && ord(s, cut) < 192) cut--;
+		s = substr(s, 0, cut) + "...";
+	}
+	if (length(s) > 0) push(out, s);
+	if (length(out) >= 8) break;
+}
+printf("%J", out);
+UCODEOF
+)
+	elif command -v lua >/dev/null 2>&1; then
+		out=$(lua - "$f" 2>/dev/null << 'LUAEOF'
+local ok, cjson = pcall(require, "cjson")
+if not ok then
+	local ok2, ljson = pcall(require, "luci.jsonc")
+	if not ok2 then io.write("[]") return end
+	cjson = { decode = ljson.parse, encode = ljson.stringify }
+end
+local fh = io.open(arg[1], "r")
+if not fh then io.write("[]") return end
+local raw = fh:read("*a") fh:close()
+local okd, data = pcall(cjson.decode, raw)
+if not okd or type(data) ~= "table" or type(data.changelog) ~= "table" then io.write("[]") return end
+local out = {}
+for _, v in ipairs(data.changelog) do
+	if type(v) == "string" then
+		local s = v:gsub("[%c]+", " "):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+		if #s > 220 then
+			local cut = 217
+			while cut > 0 and s:byte(cut + 1) >= 128 and s:byte(cut + 1) < 192 do cut = cut - 1 end
+			s = s:sub(1, cut) .. "..."
+		end
+		if #s > 0 then
+			out[#out + 1] = s
+			if #out >= 8 then break end
+		end
+	end
+end
+if #out == 0 then io.write("[]") else io.write(cjson.encode(out)) end
+LUAEOF
+)
+	fi
+	case "$out" in
+		\[*\]) printf '%s' "$out" ;;
+		*) printf '[]' ;;
+	esac
+}
+
+_extract_tg_bullets() {
+	local f="$1" sec="$2" line esc out="" n=0 tmp_b=""
+	[ -s "$f" ] || return 0
+	tmp_b=$(jsonfilter -i "$f" -e "@.${sec}.changelog[*]" 2>/dev/null || true)
+	[ -n "$tmp_b" ] || return 0
+	out=$(printf '%s\n' "$tmp_b" | while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		n=$((n + 1))
+		[ "$n" -gt 3 ] && break
+		esc=$(_tg_escape "$line")
+		[ -n "$esc" ] && printf '   ↳ %s\\n' "$esc"
+	done)
+	printf '%s' "${out%\\n}"
+}
+
 cmd_check() {
 	read_rom_stamp
 	detect_app_info
@@ -293,7 +375,7 @@ cmd_check() {
 	local now app_tmp="/tmp/.dd_ota_app.$$.json" rom_tmp="/tmp/.dd_ota_rom.$$.json"
 	now=$(date +%s)
 
-	local app_ok=0 app_new=0 app_latest="" app_tag="" app_url="" app_sha="" app_size=0 app_file="" app_err=""
+	local app_ok=0 app_new=0 app_latest="" app_tag="" app_url="" app_sha="" app_size=0 app_file="" app_err="" app_pub="" app_changelog="[]"
 	if fetch_file "$APP_MANIFEST_URL" "$app_tmp" 15; then
 		app_latest=$(jsonfilter -i "$app_tmp" -e '@.version' 2>/dev/null || true)
 		app_tag=$(jsonfilter -i "$app_tmp" -e '@.tag' 2>/dev/null || true)
@@ -319,9 +401,13 @@ cmd_check() {
 	else
 		app_err="fetch_failed"
 	fi
+	if [ "$app_ok" -eq 1 ]; then
+		app_pub=$(jsonfilter -i "$app_tmp" -e '@.published_at' 2>/dev/null || true)
+		app_changelog=$(_extract_changelog_json "$app_tmp")
+	fi
 	rm -f "$app_tmp"
 
-	local rom_ok=0 rom_new=0 rom_ver="" rom_tag="" rom_sha_src="" rom_prof="" rom_img="" rom_url="" rom_sha="" rom_size=0 rom_err="" rom_can_auto=0 rom_block=""
+	local rom_ok=0 rom_new=0 rom_ver="" rom_tag="" rom_sha_src="" rom_prof="" rom_img="" rom_url="" rom_sha="" rom_size=0 rom_err="" rom_can_auto=0 rom_block="" rom_pub="" rom_changelog="[]"
 	if [ -z "$OTA_GROUP" ]; then
 		rom_err="no_ota_stamp"
 		rom_block="ROM chưa gắn tem /rom/etc/doanduy_ota"
@@ -415,6 +501,10 @@ PYLUA
 	else
 		rom_err="fetch_failed"
 	fi
+	if [ "$rom_ok" -eq 1 ]; then
+		rom_pub=$(jsonfilter -i "$rom_tmp" -e '@.published_at' 2>/dev/null || true)
+		rom_changelog=$(_extract_changelog_json "$rom_tmp")
+	fi
 	rm -f "$rom_tmp"
 
 	cat << EOF > "${STATE_FILE}.tmp"
@@ -432,6 +522,8 @@ PYLUA
     "size": ${app_size:-0},
     "url": "$(json_escape "$app_url")",
     "update_available": $([ "$app_new" -eq 1 ] && echo true || echo false),
+    "published_at": "$(json_escape "$app_pub")",
+    "changelog": ${app_changelog},
     "error": "$(json_escape "$app_err")"
   },
   "rom": {
@@ -453,6 +545,8 @@ PYLUA
     "update_available": $([ "$rom_new" -eq 1 ] && echo true || echo false),
     "can_auto": $([ "$rom_can_auto" -eq 1 ] && echo true || echo false),
     "blocked_reason": "$(json_escape "$rom_block")",
+    "published_at": "$(json_escape "$rom_pub")",
+    "changelog": ${rom_changelog},
     "error": "$(json_escape "$rom_err")"
   }
 }
@@ -974,26 +1068,31 @@ cmd_mesh_upgrade() {
 cmd_notify() {
 	read_uci_cfg
 	[ -r "$STATE_FILE" ] || cmd_check >/dev/null
-	local app_av app_v rom_av rom_v hn changed=0 msg=""
-	hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)
+	local app_av app_v rom_av rom_v hn mode_esc changed=0 msg="" app_notes="" rom_notes=""
+	hn=$(_tg_escape "$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)")
+	mode_esc=$(_tg_escape "$CFG_MODE")
 	app_av=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
 	app_v=$(jsonfilter -i "$STATE_FILE" -e '@.app.latest' 2>/dev/null || true)
 	rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
 	rom_v=$(jsonfilter -i "$STATE_FILE" -e '@.rom.latest_version' 2>/dev/null || true)
 
 	if [ "$app_av" = "true" ] && [ -n "$app_v" ] && [ "$app_v" != "$LAST_NOTIF_APP" ]; then
-		msg="${msg}\n• <b>Modem App mới:</b> <code>${app_v}</code> (cài ~5s, không reboot)"
+		msg="${msg}\n• <b>Modem App mới:</b> <code>$(_tg_escape "$app_v")</code> (cài ~5s, không reboot)"
+		app_notes=$(_extract_tg_bullets "$STATE_FILE" "app")
+		[ -n "$app_notes" ] && msg="${msg}\n${app_notes}"
 		uci -q set doanduy_ota.settings.last_notified_app="$app_v"
 		changed=1
 	fi
 	if [ "$rom_av" = "true" ] && [ -n "$rom_v" ] && [ "$rom_v" != "$LAST_NOTIF_ROM" ]; then
-		msg="${msg}\n• <b>Firmware ROM mới:</b> <code>${rom_v}</code>"
+		msg="${msg}\n• <b>Firmware ROM mới:</b> <code>$(_tg_escape "$rom_v")</code>"
+		rom_notes=$(_extract_tg_bullets "$STATE_FILE" "rom")
+		[ -n "$rom_notes" ] && msg="${msg}\n${rom_notes}"
 		uci -q set doanduy_ota.settings.last_notified_rom="$rom_v"
 		changed=1
 	fi
 	if [ "$changed" -eq 1 ]; then
 		uci -q commit doanduy_ota
-		send_tg_note "🔔 <b>[Có Bản Cập Nhật Mới — ${hn}]</b>${msg}\n👉 Chế độ hiện tại: <code>${CFG_MODE}</code> — mở LuCI → <b>Cập Nhật OTA</b> để bấm nâng cấp hoặc bật Auto ban đêm."
+		send_tg_note "🔔 <b>[Có Bản Cập Nhật Mới — ${hn}]</b>${msg}\n👉 Chế độ hiện tại: <code>${mode_esc}</code> — mở LuCI → <b>Cập Nhật OTA</b> để bấm nâng cấp hoặc bật Auto ban đêm."
 	fi
 }
 

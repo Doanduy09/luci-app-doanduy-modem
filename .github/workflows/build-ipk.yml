@@ -71,6 +71,8 @@ jobs:
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 30
 
       - name: 3-Axis Pre-Flight Static & Syntax Audit
         run: |
@@ -427,10 +429,115 @@ jobs:
           set -euo pipefail
           TAG_NAME="v${PKG_VER}-r${PKG_REL}"
           SOURCE_SHA=$(git rev-parse HEAD)
-          NOTES="### LuCI App DoanDuy Modem v${PKG_VER} (Dual Package Standard: OPKG .ipk & OpenWrt 25.12/26+ APK .apk)
-          - **OpenWrt / ImmortalWrt <= 24.10 (\`opkg\`)**: \`opkg install ${IPK_FILE}\`
-          - **OpenWrt / ImmortalWrt 25.12 / 26+ (\`apk\`)**: \`apk add --allow-untrusted ${APK_FILE}\`
-          - Tích hợp SMS PDU USB/PCIe, trình quay số DoanDuy qua QMI, MBIM hoặc AT/DHCP, Universal Cross-Chip Auto-Mesh (Chính 192.168.1.1 <-> Phụ 192.168.1.10), Dual Package Helper (\`doanduy_pkg_helper.sh\`), Smart Home Hub & AI Sentinel."
+          PREV_MF=""
+          if gh release download app-manifest -p latest.json -O /tmp/prev_app_latest.json --repo "$GITHUB_REPOSITORY" 2>/dev/null; then
+            PREV_MF="/tmp/prev_app_latest.json"
+          fi
+          export PREV_MF SOURCE_SHA TAG_NAME GITHUB_REPOSITORY
+          python3 - << 'PYAPPJSON'
+          import datetime, hashlib, json, os, re, subprocess, urllib.request
+
+          pkg_ver = os.environ["PKG_VER"]
+          pkg_rel = int(os.environ["PKG_REL"])
+          tag = os.environ["TAG_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["SOURCE_SHA"]
+          ipk_f = os.environ["IPK_FILE"]
+          apk_f = os.environ["APK_FILE"]
+          prev_mf_p = os.environ.get("PREV_MF", "")
+
+          prev_sha = ""
+          prev_cl = []
+          if prev_mf_p and os.path.isfile(prev_mf_p):
+              try:
+                  pm = json.load(open(prev_mf_p, "r", encoding="utf-8"))
+                  prev_sha = str(pm.get("source_sha") or "").strip()
+                  if isinstance(pm.get("changelog"), list):
+                      prev_cl = [str(x).strip() for x in pm["changelog"] if str(x).strip()]
+              except Exception:
+                  pass
+
+          def clean_subject(s):
+              s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(s or "")).strip()
+              s = re.sub(r"\s*\[skip ci\]\s*", " ", s, flags=re.IGNORECASE).strip()
+              return s[:137] + "..." if len(s) > 140 else s
+
+          changelog = []
+          if prev_sha == sha and prev_cl:
+              changelog = prev_cl[:8]
+          else:
+              subjects = []
+              if re.fullmatch(r"[0-9a-f]{40}", prev_sha):
+                  try:
+                      out = subprocess.check_output(
+                          ["git", "log", "--no-merges", "--pretty=format:%s", f"{prev_sha}..{sha}"],
+                          text=True, stderr=subprocess.DEVNULL
+                      )
+                      subjects = [l for l in out.splitlines() if l.strip()]
+                  except Exception:
+                      subjects = []
+                  if not subjects:
+                      try:
+                          cmp_raw = subprocess.check_output(
+                              ["gh", "api", f"repos/{repo}/compare/{prev_sha}...{sha}", "--jq", ".commits[].commit.message"],
+                              text=True, stderr=subprocess.DEVNULL
+                          )
+                          subjects = [blk.splitlines()[0] for blk in cmp_raw.split("\n") if blk.strip()]
+                      except Exception:
+                          subjects = []
+              if not subjects:
+                  try:
+                      out = subprocess.check_output(
+                          ["git", "log", "--no-merges", "-n", "6", "--pretty=format:%s", sha],
+                          text=True, stderr=subprocess.DEVNULL
+                      )
+                      subjects = [l for l in out.splitlines() if l.strip()]
+                  except Exception:
+                      subjects = []
+              seen = set()
+              for subj in subjects:
+                  c = clean_subject(subj)
+                  if not c or c in seen:
+                      continue
+                  seen.add(c)
+                  changelog.append(c)
+                  if len(changelog) >= 8:
+                      break
+
+          notes_lines = [
+              f"### LuCI App DoanDuy Modem v{pkg_ver}-r{pkg_rel} (Dual Package: OPKG `.ipk` & OpenWrt 25.12/26+ `.apk`)",
+              "",
+              f"- **OpenWrt / ImmortalWrt <= 24.10 (`opkg`)**: `opkg install {os.path.basename(ipk_f)}`",
+              f"- **OpenWrt / ImmortalWrt 25.12 / 26+ (`apk`)**: `apk add --allow-untrusted {os.path.basename(apk_f)}`",
+              "- Tích hợp SMS PDU USB/PCIe, trình quay số DoanDuy qua QMI/MBIM/AT/DHCP, Auto-Mesh Đa Chip, Smart Home Hub, AI Sentinel & OTA Kép.",
+          ]
+          if changelog:
+              notes_lines.extend(["", "### ✨ Cải tiến trong phiên bản này"])
+              notes_lines.extend([f"- {item}" for item in changelog])
+          with open("release_notes.md", "w", encoding="utf-8", newline="\n") as nf:
+              nf.write("\n".join(notes_lines) + "\n")
+
+          def meta(fn):
+              h = hashlib.sha256(open(fn, "rb").read()).hexdigest()
+              sz = os.path.getsize(fn)
+              return {"file": fn, "sha256": h, "size": sz, "url": f"https://github.com/{repo}/releases/download/{tag}/{fn}"}
+
+          out = {
+              "v": 1,
+              "package": "luci-app-doanduy-modem",
+              "version": f"{pkg_ver}-r{pkg_rel}",
+              "pkg_ver": pkg_ver,
+              "pkg_rel": pkg_rel,
+              "tag": tag,
+              "source_sha": sha,
+              "changelog": changelog,
+              "ipk": meta(ipk_f),
+              "apk": meta(apk_f),
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+          }
+          open("latest.json", "w", encoding="utf-8", newline="\n").write(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
+          PYAPPJSON
+
           EXISTING_TAG=$(git ls-remote origin "refs/tags/$TAG_NAME" "refs/tags/$TAG_NAME^{}")
           if [ -n "$EXISTING_TAG" ]; then
             TAG_SHA=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG_NAME" --jq .sha)
@@ -444,7 +551,7 @@ jobs:
             fi
           fi
           gh release create "$TAG_NAME" "$IPK_FILE" "$APK_FILE" sha256sums.txt \
-            --target "$SOURCE_SHA" --title "LuCI App DoanDuy Modem $TAG_NAME (Dual .ipk + .apk)" --notes "$NOTES"
+            --target "$SOURCE_SHA" --title "LuCI App DoanDuy Modem $TAG_NAME (Dual .ipk + .apk)" --notes-file release_notes.md
           # Verify published release actually holds IPK, APK, and sha256sums.txt before any retention cleanup
           ASSETS=$(gh release view "$TAG_NAME" --json assets --jq '[.assets[].name] | join(" ")')
           echo "Published release assets for $TAG_NAME: $ASSETS"
@@ -455,33 +562,6 @@ jobs:
             esac
           done
 
-          python3 - << 'PYAPPJSON'
-          import datetime, hashlib, json, os
-          pkg_ver = os.environ["PKG_VER"]
-          pkg_rel = int(os.environ["PKG_REL"])
-          tag = f"v{pkg_ver}-r{pkg_rel}"
-          repo = os.environ["GITHUB_REPOSITORY"]
-          sha = os.popen("git rev-parse HEAD").read().strip()
-          ipk_f = os.environ["IPK_FILE"]
-          apk_f = os.environ["APK_FILE"]
-          def meta(fn):
-              h = hashlib.sha256(open(fn, "rb").read()).hexdigest()
-              sz = os.path.getsize(fn)
-              return {"file": fn, "sha256": h, "size": sz, "url": f"https://github.com/{repo}/releases/download/{tag}/{fn}"}
-          out = {
-              "v": 1,
-              "package": "luci-app-doanduy-modem",
-              "version": f"{pkg_ver}-r{pkg_rel}",
-              "pkg_ver": pkg_ver,
-              "pkg_rel": pkg_rel,
-              "tag": tag,
-              "source_sha": sha,
-              "ipk": meta(ipk_f),
-              "apk": meta(apk_f),
-              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-          }
-          open("latest.json", "w", encoding="utf-8", newline="\n").write(json.dumps(out, indent=2) + "\n")
-          PYAPPJSON
           if ! gh release view app-manifest >/dev/null 2>&1; then
             gh release create app-manifest latest.json --title "App OTA Manifest (Rolling)" --notes "Rolling latest.json for router OTA checks" --target main
           else

@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T14:36:06.323Z",
-      "verified_on": "PKG_RELEASE=168 version bump",
+      "verified_at": "2026-12-14T16:08:50.528Z",
+      "verified_on": "manual-verified",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -645,11 +645,11 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "2e2ae1905ba14207bfdcfde1bb9c98fe62a6b795e64e15be927b5bc232b3fca8",
+          "sha256": "27f92e13fde0e4013724eeb602b401247c484b17c35e3e29731a037f00bd2e46",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "8764e784c03e3a4864e54b2066c21befd096c7bceca6b77fc3a56d96a79f9212",
+          "sha256": "cd6be48763e3895e70d6f7cc50f0bc8d46e5a07ca8a892bb550feaf74a14182b",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -670,14 +670,14 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T02:20:01.890Z",
+      "verified_at": "2026-12-14T16:08:50.383Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js": {
-          "sha256": "baa07e2624c1825727bc866ead2cb7ee8ed9e8aaa89f2f770df7eb5be1bd152d",
+          "sha256": "55dff2530e3c55acb2a67eb80718fd307c14355844cf72c3e04b0ef6bd0e0080",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/config/doanduy_ota": {
@@ -689,7 +689,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "7c0eb223950c42b83f66ed6c64ee78cc88b5b40ac30aa0588c5d349c7fe06258",
+          "sha256": "45ceb35adbeed6b6cbad8ba8bf6f98abf68dfe56d37548e18422528a332d044a",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
@@ -705,7 +705,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "fdf5265677c937ef73e872c0792cadf3218760fae32a1328f2d1c9ad384daadb",
+          "sha256": "16cf675ed16828bf27be5254086227320069df1cef3a6829e4545b4eccffa864",
           "mode": "100755"
         },
         "scenarios/09-ota/manifest.json": {
