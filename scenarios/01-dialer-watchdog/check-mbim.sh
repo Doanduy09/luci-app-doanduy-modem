@@ -148,7 +148,8 @@ mkfifo "$fixture/hang_fifo"
 ) 7>"$fixture/run_to.lock"
 
 # S01-b3: mbim_reconcile_unresolved_session with stale IP and failing close MUST withdraw L3 and avoid infinite deadlock
-sed -n '/^mbim_session_file() {$/,/^mbim_close_session() {$/p' "$dialer" | sed '$d' > "$fixture/rec_mbim.sh"
+sed -n '/^mbim_session_file() {$/,/^mbim_close_session() {$/p' "$dialer" | sed '$d;s|/sys/class/net/|$fixture/sys/|g' > "$fixture/rec_mbim.sh"
+mkdir -p "$fixture/sys/${IFNAME}"
 . "$fixture/rec_mbim.sh"
 WWAN_TMP_DIR="$fixture"
 _mbim_boot_id() { echo "boot-1"; }
@@ -156,7 +157,7 @@ dialer_qmi_gen_tag() { echo "v2:b=boot-1;dev=cdc0"; }
 dialer_qmi_gen_matches() { [ "$1" = "$2" ] && return 0 || return 1; }
 _mbim_disconnect_once() { return 1; }
 umbim() { case " $* " in *" caps "*) return 0 ;; *) return 1 ;; esac; }
-timeout() { [ "$1" = "-k" ] && shift 2; shift; "$@"; }
+timeout() { if [ "${1:-}" = "-k" ]; then shift 2; fi; shift; "$@"; }
 : > "$fixture/ip_flushes"
 ip() {
     case "$*" in
