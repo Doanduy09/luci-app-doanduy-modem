@@ -319,6 +319,9 @@ if [ "$_dd_monitor_only" -eq 0 ] && [ "$_dd_live_bearer_up" -eq 0 ] && [ ! -e /v
             rm -f "$_dd_st_ops" 2>/dev/null || true
         fi
     fi
+elif [ -z "$_dd_prev_dd_proto" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ]; then
+    # Already cleanly parked in doanduy_5g_stash without an unpark signal -> preserve parked state even under upgrade_inhibit
+    :
 elif command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
     _dd_net_ops=$(mktemp /tmp/dd_def_net.XXXXXX 2>/dev/null || true)
     if [ -n "$_dd_net_ops" ] && [ -f "$_dd_net_ops" ]; then
