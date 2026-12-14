@@ -432,7 +432,7 @@ find_at_port() {
 				_live_ck=$(dd_sanitize_card_key "$(dd_resolve_card_uid_sysfs "$(resolve_rf_port_sysfs "$_etc_p" 2>/dev/null || true)" 2>/dev/null || true)")
 			fi
 			if { [ -z "$_owner_ck" ] || [ -z "$_live_ck" ] || [ "$_owner_ck" = "$_live_ck" ]; } && \
-			   { ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || dd_port_allowed_for_usb "$(resolve_rf_port_sysfs "$_etc_p" 2>/dev/null || true)"; }; then
+			   { _rf_sys=$(resolve_rf_port_sysfs "$_etc_p" 2>/dev/null || true); [ -n "$_rf_sys" ] && { ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || dd_port_allowed_for_usb "$_rf_sys"; }; }; then
 				rf_write_safe /tmp/custom_at_port "$_etc_p" 644 2>/dev/null || true
 				rf_write_safe /tmp/master_sms_port "$_etc_p" 644 2>/dev/null || true
 				echo "$_etc_p"
@@ -980,7 +980,7 @@ rf_handle_set_ttl() {
 
 case "$1" in
 	list)
-		echo '{"getStatus":{},"changeIMEI":{"imei":"string","brand":"string","expected_card_id":"string"},"restoreIMEI":{"expected_card_id":"string","confirm_legacy_card":"string","confirm_legacy_imei":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string"}}'
+		echo '{"getStatus":{"iface":"string","port":"string"},"changeIMEI":{"imei":"string","brand":"string","expected_card_id":"string","iface":"string"},"restoreIMEI":{"expected_card_id":"string","confirm_legacy_card":"string","confirm_legacy_imei":"string","iface":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string","iface":"string"}}'
 		;;
 	call)
 		read -r input
@@ -1015,7 +1015,9 @@ case "$1" in
 						_rf_sysfs=""
 						_rf_id_json=""
 						if [ -c "$port" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-							_rf_id_json=$( ( { command exec 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 exec /usr/bin/read_pcie_sms.lua -p "$port" --rf-identity ) 2>/dev/null || true)
+							_rf_id_rc=0
+							_rf_id_json=$( ( { command exec 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 exec timeout 5 /usr/bin/read_pcie_sms.lua -p "$port" --rf-identity ) 2>/dev/null ) || _rf_id_rc=$?
+							[ "$_rf_id_rc" -eq 75 ] && exit 75
 						fi
 						_rf_no_sn_reprobe=0
 						if [ -n "$_rf_id_json" ] && [ "$(printf '%s' "$_rf_id_json" | jsonfilter -e '@.ok' 2>/dev/null || true)" = "true" ]; then
@@ -1119,7 +1121,8 @@ case "$1" in
 					echo '{"success":false,"code":"expected_card_id_required","message":"Thiếu mã định danh card modem (expected_card_id) — vui lòng tải lại trạng thái Modem trước khi đổi/khôi phục IMEI để tránh thao tác nhầm card!"}'
 					exit 0
 				fi
-				port=$(find_at_port 2>/dev/null || true)
+				req_iface=$(echo "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+				port=$(find_at_port "$req_iface" 2>/dev/null || true)
 				if [ ! -c "$port" ] && { [ -z "${WWAN_DEV_ROOT:-}" ] || [ ! -e "$port" ]; }; then
 					echo '{"success":false,"message":"Không tìm thấy cổng AT của Modem!"}'
 					exit 0
@@ -1511,7 +1514,8 @@ case "$1" in
 					fi
 					port="$req_port"
 				else
-					port=$(find_at_port 2>/dev/null || true)
+					req_iface=$(echo "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+				port=$(find_at_port "$req_iface" 2>/dev/null || true)
 				fi
 				if ! is_allowed_at_port "$port"; then
 					echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'

@@ -3403,6 +3403,7 @@ local function mbim_close_cli(mdev, base_tid, expect_tgen)
     if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
     local tid = tonumber(base_tid, 10)
     if not tid or tid < 1 then tid = 2 end
+    if nixio.fs.stat(mdev, "type") == "chr" and not ensure_qmi_device_flock(mdev) then return 75 end
     local fd = nixio.open(mdev, nixio.open_flags("rdwr", "nonblock"))
     if not fd then return 1 end
     local live_sysfs = resolve_fd_sysfs(fd) or ""

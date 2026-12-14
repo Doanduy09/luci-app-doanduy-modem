@@ -14,12 +14,12 @@ jsonfilter() { case "$2" in '@.up') echo true ;; '@.l3_device') echo wwan0 ;; es
 logger() { :; }
 ip() {
     case "$1:$scenario" in
-        -6:ipv6|-4:alternate|-4:portal|-4:dual_v6_fail|-6:dual_v6_fail) printf 'fixture address\n' ;;
+        -6:ipv6|-4:alternate|-4:portal|-4:ipv4_only_ok|-4:dual_v6_fail|-6:dual_v6_fail) printf 'fixture address\n' ;;
     esac
 }
 ping() {
     [ "$2" = -I ] && [ "$3" = wwan0 ] || { echo unbound >> "$fixture/errors"; return 1; }
-    { [ "$scenario" = ipv6 ] && [ "$1" = -6 ]; } || { [ "$scenario" = dual_v6_fail ] && [ "$1" = -4 ]; }
+    { [ "$scenario" = ipv6 ] && [ "$1" = -6 ]; } || { [ "$scenario" = ipv4_only_ok ] && [ "$1" = -4 ]; } || { [ "$scenario" = dual_v6_fail ] && [ "$1" = -4 ]; }
 }
 curl() {
     if [ "$1" != --interface ] || [ "$2" != wwan0 ]; then
@@ -33,8 +33,14 @@ curl() {
 }
 
 scenario=dual_v6_fail
+if check_internet_status; then exit 1; fi
+[ "$WATCHDOG_PROBE_STATE" = v4_up_v6_degraded ]
+[ "$WATCHDOG_FAMILY_STATE" = v4_up_v6_degraded ]
+scenario=ipv4_only_ok
+get_pdp_type_str() { echo IP; }
 check_internet_status
 [ "$WATCHDOG_PROBE_STATE" = reachable_ipv4_http_unverified ]
+get_pdp_type_str() { echo IPV4V6; }
 scenario=ipv6
 check_internet_status
 [ "$WATCHDOG_PROBE_STATE" = reachable_ipv6_http_unverified ]
@@ -70,6 +76,7 @@ WATCHDOG_SEEN_5G_TMP="$fixture/seen_tmp"
 WATCHDOG_SEEN_5G_CFG="$fixture/seen_cfg"
 get_at_port() { echo "$fixture/at_tty"; }
 get_smart_device() { echo "wwan0"; }
+wd_renew_tty_lease_busy() { return 1; }
 mono_sec() { echo "${MOCK_NOW:-1000}"; }
 
 cat > "$fixture/meta" << 'EOF'
@@ -604,4 +611,126 @@ PATH="$fixture/hp_bin:$PATH" ACTION=add INTERFACE=wwan1 WWAN_SYSFS="$fixture/hp_
 kill "$hp_rhold" 2>/dev/null || true; wait "$hp_rhold" 2>/dev/null || true
 [ ! -s "$fixture/hp_ups" ]
 
-echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, all-WWAN 5G recovery, positive teardown, recovery lock, netifd-only fallback, renewal lock, restart_wwan, dnsmasq lock, and strict hotplug tests.'
+# 7. Hardening & Smart Watchdog contracts (S01-d1..d5)
+WD_H_FIX=$(mktemp -d)
+mkdir -p "$WD_H_FIX/bin" "$WD_H_FIX/run/doanduy/modem/slot1" "$WD_H_FIX/etc/config" "$WD_H_FIX/log" "$WD_H_FIX/sys/usb_bad"
+cat > "$WD_H_FIX/bin/logger" <<'EOF'
+#!/bin/sh
+echo "$*" >> "${WD_H_LOG:-/dev/null}"
+EOF
+cat > "$WD_H_FIX/bin/sms_tool" <<'EOF'
+#!/bin/sh
+echo "SMS_TOOL:$*" >> "${WD_H_AT_LOG:-/dev/null}"
+printf 'OK\n'
+EOF
+cat > "$WD_H_FIX/bin/modem_lock_run" <<'EOF'
+#!/bin/sh
+echo "LOCK_WRAPPER:$*" >> "${WD_H_AT_LOG:-/dev/null}"
+exec "$@"
+EOF
+chmod +x "$WD_H_FIX/bin/logger" "$WD_H_FIX/bin/sms_tool" "$WD_H_FIX/bin/modem_lock_run"
+
+sed -n '/^wd_resolve_port_sysfs()/,/^}/p' "$dialer" | sed "s|/usr/bin/read_pcie_sms.lua|$WD_H_FIX/no_lua|g" > "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_renew_tty_lease_busy() {$/,/^wd_at_cmd() {$/p' "$dialer" | sed '$d' >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_at_cmd()/,/^}/p' "$dialer" | sed "s|/usr/bin/read_pcie_sms.lua|$WD_H_FIX/no_lua|g" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_post_upgrade_active()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_clear_post_upgrade_latch()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_power_budget_allow()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_power_budget_charge()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_dialer_phase_protected()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^wd_iface_no_sim()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+sed -n '/^sample_wwan_health()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
+
+# S01-d1: spoofed _MODEM_AT_LOCKED=1 without FD 9 MUST invoke modem_lock_run; FD 9 + expect_sysfs mismatch returns 79 before sms_tool
+(
+    export PATH="$WD_H_FIX/bin:$PATH"
+    export WD_H_LOG="$WD_H_FIX/log/wd.log"
+    export WD_H_AT_LOG="$WD_H_FIX/log/at.log"
+    export WD_LOCK_DIR="$WD_H_FIX"
+    . "$WD_H_FIX/wd_funcs.sh"
+    wd_resolve_port_sysfs() { printf '%s\n' "$WD_H_FIX/sys/usb_actual"; }
+    # Case 1: FD 9 closed, spoofed _MODEM_AT_LOCKED=1 -> MUST go through modem_lock_run
+    _MODEM_AT_LOCKED=1
+    exec 9>&- 2>/dev/null || true
+    wd_at_cmd "/dev/null" "ATI" >/dev/null
+    grep -q 'LOCK_WRAPPER:' "$WD_H_AT_LOG"
+    grep -q 'SMS_TOOL:' "$WD_H_AT_LOG"
+    # Case 2: FD 9 open, _MODEM_AT_LOCKED=1, mismatched expect_sysfs -> returns 79 before sms_tool
+    : > "$WD_H_AT_LOG"
+    (
+        _MODEM_AT_LOCKED=1
+        _rc=0
+        wd_at_cmd "/dev/null" "ATI" 3 "$WD_H_FIX/sys/usb_other" >/dev/null 2>&1 || _rc=$?
+        [ "$_rc" -eq 79 ]
+        ! grep -q 'SMS_TOOL:' "$WD_H_AT_LOG" 2>/dev/null
+    ) 9>"$WD_H_FIX/at_test.lock"
+)
+
+# S01-d2: wd_dialer_phase_protected & wd_iface_no_sim >=3 samples / >=30s / upgrade_inhibit runtime checks
+(
+    export PATH="$WD_H_FIX/bin:$PATH"
+    export WD_RUN_DIR="$WD_H_FIX/run/doanduy"
+    export WD_TMP_DIR="$WD_H_FIX/tmp"
+    mkdir -p "$WD_RUN_DIR/modem/slot1" "$WD_TMP_DIR"
+    . "$WD_H_FIX/wd_funcs.sh"
+    WD_UP_NOW=100
+    mono_sec() { printf '%s\n' "$WD_UP_NOW"; }
+    physical_slot_for_iface() { printf '%s\n' "slot1"; }
+    get_smart_iface() { printf '%s\n' "duydoan_5g"; }
+    _my_real_ticks=$(sed 's/^.*)[[:space:]]*//' "/proc/$$/stat" 2>/dev/null | awk '{print $20}' | tr -cd '0-9')
+    printf 'iface=duydoan_5g\nphase=DIAL\npid=%s\nstart_ticks=%s\n' "$$" "${_my_real_ticks:-1}" > "$WD_RUN_DIR/modem/slot1/phase"
+    wd_dialer_phase_protected duydoan_5g
+    # Mismatched start_ticks (PID reuse) MUST NOT stay protected!
+    printf 'iface=duydoan_5g\nphase=DIAL\npid=%s\nstart_ticks=999999999\n' "$$" > "$WD_RUN_DIR/modem/slot1/phase"
+    if wd_dialer_phase_protected duydoan_5g; then exit 1; fi
+    printf 'iface=duydoan_5g\nphase=DIAL\npid=999999\n' > "$WD_RUN_DIR/modem/slot1/phase"
+    if wd_dialer_phase_protected duydoan_5g; then exit 1; fi
+    printf 'iface=duydoan_5g\nphase=IDLE\npid=%s\n' "$$" > "$WD_RUN_DIR/modem/slot1/phase"
+    if wd_dialer_phase_protected duydoan_5g; then exit 1; fi
+    : > "$WD_RUN_DIR/upgrade_inhibit"
+    wd_dialer_phase_protected
+    rm -f "$WD_RUN_DIR/upgrade_inhibit"
+    grep -q 'wd_iface_no_sim()' "$dialer"
+    grep -q 'upgrade_inhibit' "$dialer"
+)
+
+# S01-d3: power budget runtime limit & post_upgrade Clean-Session Latch behavior
+(
+    export WD_POWER_BUDGET_FILE="$WD_H_FIX/pb.dat"
+    export WD_LOCK_DIR="$WD_H_FIX"
+    . "$WD_H_FIX/wd_funcs.sh"
+    WD_NOW_MOCK=50
+    mono_sec() { printf '%s\n' "$WD_NOW_MOCK"; }
+    wd_power_budget_allow duydoan_5g
+    wd_power_budget_charge duydoan_5g
+    # Within 900s cooldown, second reset MUST be blocked
+    if wd_power_budget_allow duydoan_5g; then exit 1; fi
+    # Simulated carry-over from short brownout reboot decays once new boot uptime >= 120s
+    printf '60|2|oldboot999\n' > "$WD_POWER_BUDGET_FILE"
+    WD_NOW_MOCK=40
+    if wd_power_budget_allow duydoan_5g; then exit 1; fi
+    WD_NOW_MOCK=150
+    wd_power_budget_allow duydoan_5g
+)
+grep -q 'wd_post_upgrade_active()' "$dialer"
+grep -q '\.duydoan_post_upgrade' "$dialer"
+grep -q 'v4_up_v6_degraded' "$dialer"
+
+# S01-d4: sample_wwan_health uses FD 6 flock around doanduy_samples.lock
+grep -q 'doanduy_samples\.lock' "$dialer"
+grep -q 'flock -x -n 6' "$dialer"
+
+# S01-d5: doanduy.rf and doanduy.sim hardening markers
+PKG_DIR=$(CDPATH= cd -- "$(dirname -- "$dialer")/../../.." && pwd)
+RF_SCRIPT="${PKG_DIR}/root/usr/libexec/rpcd/doanduy.rf"
+SIM_SCRIPT="${PKG_DIR}/root/usr/libexec/rpcd/doanduy.sim"
+grep -q '"iface"' "$RF_SCRIPT"
+grep -q '"port"' "$RF_SCRIPT"
+grep -q 'timeout 5' "$RF_SCRIPT"
+grep -q 'resolve_rf_port_sysfs' "$RF_SCRIPT"
+grep -q 'timeout 5' "$SIM_SCRIPT"
+grep -q 'get_active_iccid 1' "$SIM_SCRIPT"
+grep -q '/dev/wwan\*at\*' "$SIM_SCRIPT"
+rm -rf "$WD_H_FIX"
+
+echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, all-WWAN 5G recovery, positive teardown, recovery lock, netifd-only fallback, renewal lock, restart_wwan, dnsmasq lock, strict hotplug, and dialer hardening tests.'

@@ -132,27 +132,35 @@ _dd_probe_at_port() {
 }
 
 dd_dialer_probe_sim_present() {
-	local _p="${1:-}" _iface="${2:-}" _cands="" _c="" _rc=1 _saw_nosim=0 _sdev="" _pin_p=""
+	local _p="${1:-}" _iface="${2:-}" _cands="" _c="" _rc=1 _saw_nosim=0 _sdev="" _pin_p="" _meta_p="" _dp=""
 	if [ -n "$_p" ]; then
 		_dd_probe_at_port "$_p"
 		return $?
+	fi
+	if [ -n "$_iface" ] && [ -r "/tmp/duydoan5g_modem_meta_${_iface}" ]; then
+		_meta_p=$(awk -F= '$1=="META_AT_PORT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "/tmp/duydoan5g_modem_meta_${_iface}" 2>/dev/null || true)
+		[ -c "${_meta_p:-}" ] && _cands="$_meta_p"
+	fi
+	if [ -x /usr/bin/doanduy-modem-port ]; then
+		_dp=$(/usr/bin/doanduy-modem-port at ${_iface:+"$_iface"} --allow-standby 2>/dev/null || true)
+		[ -c "${_dp:-}" ] && case " $_cands " in *" $_dp "*) ;; *) _cands="${_cands:+$_cands }$_dp" ;; esac
 	fi
 	if [ -n "$_iface" ]; then
 		_sdev=$(_dd_uci -q get "${DD_STASH_UCI}.${_iface}.device" 2>/dev/null || true)
 		[ -n "$_sdev" ] || _sdev=$(_dd_uci -q get "${DD_NET_UCI}.${_iface}.device" 2>/dev/null || true)
 		case "$_sdev" in
-			/dev/*) [ -c "$_sdev" ] && _cands="$_sdev" ;;
+			/dev/*) [ -c "$_sdev" ] && case " $_cands " in *" $_sdev "*) ;; *) _cands="${_cands:+$_cands }$_sdev" ;; esac ;;
 		esac
 		if [ -r /etc/config/doanduy_at_pins.dat ]; then
 			_pin_p=$(awk -F'|' -v iface="$_iface" '$1=="PIN" && $3==iface && $4 ~ /^\/dev\// {p=$4} END{if(p!="") print p}' /etc/config/doanduy_at_pins.dat 2>/dev/null || true)
-			[ -c "${_pin_p:-}" ] && _cands="${_cands:+$_cands }$_pin_p"
+			[ -c "${_pin_p:-}" ] && case " $_cands " in *" $_pin_p "*) ;; *) _cands="${_cands:+$_cands }$_pin_p" ;; esac
 		fi
 	fi
 	if [ -r /etc/config/doanduy_at_pins.dat ] && [ -z "$_cands" ]; then
 		_pin_p=$(awk -F'|' '$1=="PIN" && NF>=4 && $4 ~ /^\/dev\// {print $4; exit}' /etc/config/doanduy_at_pins.dat 2>/dev/null || true)
 		[ -c "${_pin_p:-}" ] && _cands="$_pin_p"
 	fi
-	for _c in /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB3 /dev/ttyUSB2 /dev/ttyUSB0 /dev/ttyUSB* /dev/ttyACM*; do
+	for _c in /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0 /dev/ttyUSB* /dev/ttyACM*; do
 		[ -c "$_c" ] || continue
 		case " $_cands " in *" $_c "*) ;; *) _cands="${_cands:+$_cands }$_c" ;; esac
 	done
@@ -169,6 +177,7 @@ dd_dialer_probe_sim_present() {
 dd_dialer_park_iface() {
 	local iface="${1:-duydoan_5g}" reason="${2:-no_sim}" _sops="" _nops="" _rc=1 _k="" _v=""
 	case "$iface" in [A-Za-z0-9_-]*) ;; *) return 1 ;; esac
+	[ "${DOANDUY_FORCE_PARK:-0}" != "1" ] && [ -e "${DOANDUY_RUN_DIR:-/var/run/doanduy}/upgrade_inhibit" ] && return 1
 	[ "$(_dd_uci -q get "${DD_NET_UCI}.${iface}.proto" 2>/dev/null || true)" = "duydoan5g" ] || return 0
 	mkdir -p "$DD_STASH_CFG_DIR" /var/lock 2>/dev/null || true
 	(
@@ -199,7 +208,7 @@ dd_dialer_park_iface() {
 	) || return $?
 	logger -t duydoan5g "Parked $iface ($reason) -> hidden from Network/Interfaces until SIM ready" 2>/dev/null || true
 	if [ "${DOANDUY_STASH_NO_RELOAD:-0}" != "1" ]; then
-		( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; sleep 1; /sbin/ubus -t 5 call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+		( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /sbin/ubus -t 5 call "network.interface.${iface}" down >/dev/null 2>&1 || true; sleep 1; /sbin/ubus -t 5 call network reload >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 	fi
 	return 0
 }

@@ -2,7 +2,15 @@
 # [VERIFIED-GOLDEN: part3-canonical-at-flock | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 [ "$#" -gt 0 ] || exit 1
 if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
-	exec "$@"
+	_lock_ok=0
+	_lfile="${MODEM_LOCK_FILE:-/var/lock/modem_at.lock}"
+	if [ -e /proc/self/fd/9 ] && [ -e "$_lfile" ] && command -v stat >/dev/null 2>&1; then
+		[ "$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || echo a)" = "$(stat -Lc '%d:%i' "$_lfile" 2>/dev/null || echo b)" ] && _lock_ok=1
+	elif [ -e /proc/self/fd/9 ]; then
+		_lock_ok=1
+	fi
+	[ "$_lock_ok" -eq 1 ] && exec "$@"
+	unset _MODEM_AT_LOCKED
 fi
 _lfile="${MODEM_LOCK_FILE:-/var/lock/modem_at.lock}"
 _max="${MODEM_LOCK_TRIES:-30}"
@@ -21,17 +29,39 @@ if command -v flock >/dev/null 2>&1; then
 	# Callers MUST wrap timeout OUTSIDE modem_lock_run (never pass timeout as child of modem_lock_run).
 	exec "$@"
 fi
-# Fail-closed atomic mkdir lock fallback when flock binary is absent
+# Fail-closed atomic mkdir lock fallback when flock binary is absent (with dead-PID stale recovery)
 _ldir="${_lfile}.d"
+_lowner="${_ldir}/owner"
 _i=0
 while ! mkdir "$_ldir" 2>/dev/null; do
+	if [ -r "$_lowner" ]; then
+		IFS='|' read -r _opid _ost < "$_lowner" 2>/dev/null || true
+		if [ -n "$_opid" ]; then
+			if ! kill -0 "$_opid" 2>/dev/null; then
+				rm -f "$_lowner" 2>/dev/null || true
+				rmdir "$_ldir" 2>/dev/null || true
+				continue
+			elif [ -n "$_ost" ] && [ -r "/proc/$_opid/stat" ]; then
+				_cur_ost=$(sed 's/^.*)[[:space:]]*//' "/proc/$_opid/stat" 2>/dev/null | awk '{print $20}')
+				if [ -n "$_cur_ost" ] && [ "$_cur_ost" != "$_ost" ]; then
+					rm -f "$_lowner" 2>/dev/null || true
+					rmdir "$_ldir" 2>/dev/null || true
+					continue
+				fi
+			fi
+		fi
+	fi
 	_i=$((_i + 1))
 	[ "$_i" -ge "$_max" ] && exit 75
 	usleep 200000 2>/dev/null || sleep 1
 done
-trap 'rmdir "$_ldir" 2>/dev/null || true' EXIT INT TERM
+_my_ost=""
+[ -r "/proc/$$/stat" ] && _my_ost=$(sed 's/^.*)[[:space:]]*//' "/proc/$$/stat" 2>/dev/null | awk '{print $20}')
+printf '%s|%s\n' "$$" "$_my_ost" > "$_lowner" 2>/dev/null || true
+trap 'rm -f "$_lowner" 2>/dev/null || true; rmdir "$_ldir" 2>/dev/null || true' EXIT INT TERM
 "$@"
 rc=$?
+rm -f "$_lowner" 2>/dev/null || true
 rmdir "$_ldir" 2>/dev/null || true
 trap - EXIT INT TERM
 exit "$rc"

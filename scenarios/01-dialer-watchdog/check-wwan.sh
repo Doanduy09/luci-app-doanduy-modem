@@ -98,26 +98,78 @@ config zone 'wan'
 	list network 'wan'
 	list network 'duydoan_5g'
 EOF_FW
-    DOANDUY_UCI_CFG_DIR="$st_cfg" \
-    DOANDUY_STASH_LOCK="$fixture/locks/stash.lock" \
-    DOANDUY_STASH_NO_RELOAD=1 \
-    WWAN_SYSFS="$WWAN_SYSFS" \
-    sh -c '
-      set -eu
-      . "$1"
-      [ "$(dd_dialer_list_stashed)" = "" ]
-      dd_dialer_park_iface "duydoan_5g" "no_sim"
-      [ -z "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g 2>/dev/null || true)" ]
-      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.lan.ipaddr)" = "192.168.1.10" ]
-      [ "$(dd_dialer_list_stashed)" = "duydoan_5g" ]
-      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get doanduy_5g_stash.duydoan_5g.pincode)" = "1234" ]
-      dd_dialer_unpark_iface "duydoan_5g"
-      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.proto)" = "duydoan5g" ]
-      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.pincode)" = "1234" ]
-      [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.metric)" = "20" ]
-      [ ! -s "$DOANDUY_UCI_CFG_DIR/doanduy_5g_stash" ]
-    ' _ "$stash_lib"
+      DOANDUY_UCI_CFG_DIR="$st_cfg" \
+      DOANDUY_STASH_LOCK="$fixture/locks/stash.lock" \
+      DOANDUY_STASH_NO_RELOAD=1 \
+      DOANDUY_RUN_DIR="$fixture/dd_run" \
+      WWAN_SYSFS="$WWAN_SYSFS" \
+      sh -c '
+        set -eu
+        . "$1"
+        mkdir -p "$DOANDUY_RUN_DIR"
+        [ "$(dd_dialer_list_stashed)" = "" ]
+        # upgrade_inhibit MUST block dd_dialer_park_iface unless forced!
+        : > "$DOANDUY_RUN_DIR/upgrade_inhibit"
+        if dd_dialer_park_iface "duydoan_5g" "no_sim"; then exit 1; fi
+        [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.proto)" = "duydoan5g" ]
+        rm -f "$DOANDUY_RUN_DIR/upgrade_inhibit"
+        dd_dialer_park_iface "duydoan_5g" "no_sim"
+        [ -z "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g 2>/dev/null || true)" ]
+        [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.lan.ipaddr)" = "192.168.1.10" ]
+        [ "$(dd_dialer_list_stashed)" = "duydoan_5g" ]
+        [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get doanduy_5g_stash.duydoan_5g.pincode)" = "1234" ]
+        dd_dialer_unpark_iface "duydoan_5g"
+        [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.proto)" = "duydoan5g" ]
+        [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.pincode)" = "1234" ]
+        [ "$(uci -c "$DOANDUY_UCI_CFG_DIR" -q get network.duydoan_5g.metric)" = "20" ]
+        [ ! -s "$DOANDUY_UCI_CFG_DIR/doanduy_5g_stash" ]
+      ' _ "$stash_lib"
   )
 fi
 
-echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug and ambiguous link checks passed.'
+# S01-a2..a6: PCI EM919x detection, smart APN MCC-MNC fallback, proc_start_ticks space-in-comm, modem_lock_run spoof guard, and RPS non-XPS
+mkdir -p "$fixture/pci_sys/class/net/wwan_em" "$fixture/pci_sys/devices/0000:03:00.0"
+printf '0x1199\n' > "$fixture/pci_sys/devices/0000:03:00.0/vendor"
+printf '0x0308\n' > "$fixture/pci_sys/devices/0000:03:00.0/device"
+ln -s "$fixture/pci_sys/devices/0000:03:00.0" "$fixture/pci_sys/class/net/wwan_em/device"
+WWAN_SYSFS="$fixture/pci_sys"
+IFNAME=wwan_em; NET_DRV=mhi_net; MODE=""; AT_PORT=""; CTRL_DEV=""; ATI_INFO=""; user_pdp_index=""
+read_usb_ids_for_netdev() { USB_VID=""; USB_PID=""; return 1; }
+sed -n '/^find_pci_root_for_netdev() {$/,/^}$/p' "$dialer" | sed "s|/sys/class/net/|$fixture/pci_sys/class/net/|g" > "$fixture/pci_prof.sh"
+sed -n '/^read_pci_ids_for_netdev() {$/,/^sync_sim_status() {$/p' "$dialer" | sed '$d' >> "$fixture/pci_prof.sh"
+. "$fixture/pci_prof.sh"
+detect_modem_profile
+[ "$MODEM_VENDOR" = "sierra" ]
+[ "$PCI_VID" = "1199" ]
+
+# Test proc_start_ticks with spaces & parentheses in comm + spoofed _MODEM_AT_LOCKED=1 rejection
+mkdir -p "$fixture/fake_proc/4242" "$fixture/mlr_lock"
+printf '4242 (my worker (1)) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 9876543 0 0\n' > "$fixture/fake_proc/4242/stat"
+_parsed_ticks=$(sed 's/^.*)[[:space:]]*//' "$fixture/fake_proc/4242/stat" | awk '{print $20}')
+[ "$_parsed_ticks" = "9876543" ]
+if command -v flock >/dev/null 2>&1; then
+    mlr=luci-app-doanduy-modem/root/usr/bin/modem_lock_run
+    (
+        flock -x 7
+        ( _MODEM_AT_LOCKED=1 MODEM_LOCK_FILE="$fixture/mlr.lock" MODEM_LOCK_TRIES=2 sh "$mlr" true ) 2>/dev/null && exit 1
+        exit 0
+    ) 7>"$fixture/mlr.lock"
+fi
+
+# Verify no bare xps_cpus writes in RPS hook and smart_mccmnc_default_apn mappings
+rps_hook="luci-app-doanduy-modem/root/etc/hotplug.d/iface/98-doanduy-wwan-rps"
+[ -f "$rps_hook" ] && sh -n "$rps_hook" && ! grep -q 'xps_cpus' "$rps_hook"
+sed -n '/^smart_mccmnc_default_apn() {$/,/^smart_classify_fail_cause() {$/p' "$dialer" | sed '$d' > "$fixture/smart_apn.sh"
+. "$fixture/smart_apn.sh"
+[ "$(smart_mccmnc_default_apn 452040001)" = "v-internet" ]
+[ "$(smart_mccmnc_default_apn 452010001)" = "m-wap" ]
+[ "$(smart_mccmnc_default_apn 452020001)" = "m3-world" ]
+
+# 19-digit ICCIDs differing only in low digits (same IEEE-754 double) MUST NOT collide in BusyBox awk
+_ic_a="8984010000000000001"
+_ic_b="8984010000000000002"
+printf '%s|v-internet|5\n%s|iot-apn|4\n' "$_ic_a" "$_ic_b" > "$fixture/apn_cache.dat"
+_hit_b=$(awk -F'|' -v ic="$_ic_b" '($1 "~") == (ic "~") && ($3+0)>=3 {print $2; exit}' "$fixture/apn_cache.dat")
+[ "$_hit_b" = "iot-apn" ]
+
+echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, and ambiguous link checks passed.'

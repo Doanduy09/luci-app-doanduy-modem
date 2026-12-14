@@ -385,18 +385,18 @@ probe_iccid_on_port() {
 				resp=""
 				sim_renew_lease_busy "$p" && return 75
 				if [ -x /usr/bin/read_pcie_sms.lua ]; then
-					resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 2 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" ) 2>/dev/null )
+					resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "$cmd" ) 2>/dev/null )
 					rc=$?
 					[ "$rc" -eq 75 ] && return 75
 				fi
-				if [ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1; then
-					resp=$(sim_legacy_at_cmd "$p" "$cmd" sms_tool 2)
+				if [ -z "$resp" ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && [ "$rc" -ne 143 ] && command -v sms_tool >/dev/null 2>&1; then
+					resp=$(sim_legacy_at_cmd "$p" "$cmd" sms_tool 3)
 					rc=$?
 					[ "$rc" -eq 75 ] && return 75
 				fi
 				sim_renew_lease_busy "$p" && return 75
-				if [ -z "$resp" ] && command -v atinout >/dev/null 2>&1; then
-					resp=$(sim_legacy_at_cmd "$p" "$cmd" atinout 2)
+				if [ -z "$resp" ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && [ "$rc" -ne 143 ] && command -v atinout >/dev/null 2>&1; then
+					resp=$(sim_legacy_at_cmd "$p" "$cmd" atinout 3)
 					rc=$?
 					[ "$rc" -eq 75 ] && return 75
 				fi
@@ -407,12 +407,12 @@ probe_iccid_on_port() {
 			resp=""
 			sim_renew_lease_busy "$p" && return 75
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
-				resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 2 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" ) 2>/dev/null )
+				resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at "AT+CRSM=176,12258,0,0,10" ) 2>/dev/null )
 				rc=$?
 				[ "$rc" -eq 75 ] && return 75
 			fi
-			if [ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1; then
-				resp=$(sim_legacy_at_cmd "$p" "AT+CRSM=176,12258,0,0,10" sms_tool 2)
+			if [ -z "$resp" ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && [ "$rc" -ne 143 ] && command -v sms_tool >/dev/null 2>&1; then
+				resp=$(sim_legacy_at_cmd "$p" "AT+CRSM=176,12258,0,0,10" sms_tool 3)
 				rc=$?
 				[ "$rc" -eq 75 ] && return 75
 			fi
@@ -591,7 +591,13 @@ get_active_iccid() {
 	elif [ "$EXPLICIT_ABSENT" = "1" ]; then
 		rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid 2>/dev/null
 		printf ''
-	elif [ ${#cached_iccid} -ge 18 ] && [ -c /dev/wwan0at0 -o -c /dev/mhi_DUN -o -c /dev/ttyUSB1 -o -c /dev/ttyUSB2 -o -c /dev/ttyUSB3 -o -c /dev/ttyACM0 ]; then
+	elif [ ${#cached_iccid} -ge 18 ] && {
+		_has_at_dev=0
+		for _dp in /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB* /dev/ttyACM*; do
+			[ -c "$_dp" ] && { _has_at_dev=1; break; }
+		done
+		[ "$_has_at_dev" -eq 1 ]
+	}; then
 		# Transient AT lock busy / timeout: preserve verified cached ICCID instead of falsely hiding SIM!
 		printf '%s' "$cached_iccid"
 	else
@@ -833,7 +839,7 @@ case "$1" in
 				json_dump
 				;;
 			testSendNow)
-				active=$(get_active_iccid 0)
+				active=$(get_active_iccid 1)
 				if ! is_iccid_allowed "$active"; then
 					echo '{"status":"error","message":"SIM ngoài danh mục đã bị KHÓA CHẶT 100%! Không cho phép gửi bất kỳ SMS nào."}'
 					exit 0

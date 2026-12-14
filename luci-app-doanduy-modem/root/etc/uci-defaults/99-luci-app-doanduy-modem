@@ -260,7 +260,17 @@ fi
 _dd_no_sim_now=0
 _dd_pr_rc=1
 _dd_sim_ready_cnt=0
-if [ "$_has_modem_inst" -eq 1 ]; then
+_dd_live_bearer_up=0
+if command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+    _dd_live_st=$(ubus -t 2 call network.interface.duydoan_5g status 2>/dev/null || true)
+    [ "$(printf '%s' "$_dd_live_st" | jsonfilter -e '@.up' 2>/dev/null || true)" = "true" ] && _dd_live_bearer_up=1
+fi
+if [ "$_dd_live_bearer_up" -eq 0 ] && [ -f /tmp/duydoan5g_dialing_duydoan_5g ]; then
+    _dd_dl_mt=$(stat -c %Y /tmp/duydoan5g_dialing_duydoan_5g 2>/dev/null || echo 0)
+    _dd_dl_now=$(date +%s 2>/dev/null || echo 0)
+    case "$_dd_dl_mt:$_dd_dl_now" in ''|*[!0-9:]*) ;; *) [ "$_dd_dl_mt" -gt 0 ] && [ $((_dd_dl_now - _dd_dl_mt)) -lt 120 ] && _dd_live_bearer_up=1 ;; esac
+fi
+if [ "$_has_modem_inst" -eq 1 ] && [ "$_dd_live_bearer_up" -eq 0 ]; then
     _dd_sim_nosim_cnt=0
     for _sf_i in /tmp/duydoan5g_sim_status_*; do
         [ -r "$_sf_i" ] || continue
@@ -269,22 +279,24 @@ if [ "$_has_modem_inst" -eq 1 ]; then
             NO_SIM) _dd_sim_nosim_cnt=$((_dd_sim_nosim_cnt + 1)) ;;
         esac
     done
-    if [ "$_dd_sim_ready_cnt" -eq 0 ] && { [ "$_dd_sim_nosim_cnt" -gt 0 ] || [ "$(tr -cd 'A-Za-z0-9_' < /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ]; }; then
+    if [ ! -e /var/run/doanduy/upgrade_inhibit ] && [ "$_dd_sim_ready_cnt" -eq 0 ] && [ -n "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ] && \
+       [ ! -r /tmp/duydoan5g_modem_meta_duydoan_5g ] && \
+       { [ "$_dd_sim_nosim_cnt" -gt 0 ] || [ "$(tr -cd 'A-Za-z0-9_' < /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ]; }; then
         _dd_no_sim_now=1
     elif [ "$_dd_sim_ready_cnt" -eq 0 ] && command -v dd_dialer_probe_sim_present >/dev/null 2>&1; then
         _dd_pr_rc=0
         dd_dialer_probe_sim_present "" "duydoan_5g" >/dev/null 2>&1 || _dd_pr_rc=$?
-        [ "$_dd_pr_rc" -eq 2 ] && _dd_no_sim_now=1
+        [ "$_dd_pr_rc" -eq 2 ] && [ ! -e /var/run/doanduy/upgrade_inhibit ] && _dd_no_sim_now=1
     fi
 fi
 
-if [ "$_dd_monitor_only" -eq 0 ] && [ "$_has_modem_inst" -eq 1 ] && { [ "$_dd_sim_ready_cnt" -gt 0 ] || [ "$_dd_pr_rc" -eq 0 ]; } && [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
+if [ "$_dd_monitor_only" -eq 0 ] && [ "$_has_modem_inst" -eq 1 ] && { [ "$_dd_live_bearer_up" -eq 1 ] || [ "$_dd_sim_ready_cnt" -gt 0 ] || [ "$_dd_pr_rc" -eq 0 ]; } && [ -z "$(uci -q get network.duydoan_5g 2>/dev/null || true)" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ] && command -v dd_dialer_unpark_iface >/dev/null 2>&1; then
     DOANDUY_STASH_NO_RELOAD=1 dd_dialer_unpark_iface "duydoan_5g" >/dev/null 2>&1 || true
     _dd_prev_dd_proto=$(uci -q get network.duydoan_5g.proto 2>/dev/null || true)
     _dd_prev_dd_dis=$(uci -q get network.duydoan_5g.disabled 2>/dev/null || true)
 fi
 
-if [ "$_dd_monitor_only" -eq 0 ] && { [ "$_has_modem_inst" -eq 0 ] || [ "$_dd_no_sim_now" -eq 1 ]; } && command -v dd_dialer_park_iface >/dev/null 2>&1; then
+if [ "$_dd_monitor_only" -eq 0 ] && [ "$_dd_live_bearer_up" -eq 0 ] && [ ! -e /var/run/doanduy/upgrade_inhibit ] && { [ "$_has_modem_inst" -eq 0 ] || [ "$_dd_no_sim_now" -eq 1 ]; } && command -v dd_dialer_park_iface >/dev/null 2>&1; then
     _dd_park_reason="no_sim"
     [ "$_has_modem_inst" -eq 0 ] && _dd_park_reason="no_modem"
     if [ "$_dd_prev_dd_proto" = "duydoan5g" ]; then

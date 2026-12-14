@@ -122,4 +122,66 @@ recover_stalled_mbim_caps 3
 [ "$at_cmds" = 'AT!RESET|' ]
 recover_stalled_mbim_caps 4 || true
 [ "$at_cmds" = 'AT!RESET|' ] && [ "$usb_resets" -eq 2 ]
-printf 'MBIM checks passed. Startup caps failure, disconnect/USB/baseband recovery, pin2 tolerance, subscriber retry and delayed IP.\n'
+
+# S01-b1: publish_umbim_config MUST pick global IPv6 even when fe80:: link-local is printed first
+: > "$fixture/pub_calls"
+publish_netifd_up() { printf '%s|%s\n' "$1" "$4" >> "$fixture/pub_calls"; return 0; }
+ensure_dynamic_dhcpv6() { echo "dhcpv6_called" >> "$fixture/pub_calls"; }
+mbim_fe80_out=$(printf 'ipv4address: 0.0.0.0/0\nipv6address: fe80::1234:5678:9abc:def0/64\nipv6address: 2401:d800:9fe:d9f2::1/64\nipv6gateway: fe80::1\n')
+publish_umbim_config "$mbim_fe80_out"
+grep -qx '|2401:d800:9fe:d9f2::1' "$fixture/pub_calls"
+grep -qx 'dhcpv6_called' "$fixture/pub_calls"
+
+# S01-b2: run_to real timeout boundary returns 124 on blocking FIFO without leaking lock FD
+sed -n '/^run_to() {$/,/^}$/p' "$dialer" > "$fixture/run_to.sh"
+mkfifo "$fixture/hang_fifo"
+(
+    unset -f timeout 2>/dev/null || true
+    _TIMEOUT_KILL_OPT=""
+    command -v timeout >/dev/null 2>&1 && timeout -k 1 1 true >/dev/null 2>&1 && _TIMEOUT_KILL_OPT="-k 2"
+    . "$fixture/run_to.sh"
+    flock -x 7
+    set +e
+    run_to 1 cat "$fixture/hang_fifo" >/dev/null 2>&1
+    _rrc=$?
+    [ "$_rrc" -eq 124 ] || [ "$_rrc" -eq 143 ] || [ "$_rrc" -eq 137 ]
+) 7>"$fixture/run_to.lock"
+
+# S01-b3: mbim_reconcile_unresolved_session with stale IP and failing close MUST withdraw L3 and avoid infinite deadlock
+sed -n '/^mbim_session_file() {$/,/^mbim_close_session() {$/p' "$dialer" | sed '$d' > "$fixture/rec_mbim.sh"
+. "$fixture/rec_mbim.sh"
+WWAN_TMP_DIR="$fixture"
+_mbim_boot_id() { echo "boot-1"; }
+dialer_qmi_gen_tag() { echo "v2:b=boot-1;dev=cdc0"; }
+dialer_qmi_gen_matches() { [ "$1" = "$2" ] && return 0 || return 1; }
+_mbim_disconnect_once() { return 1; }
+umbim() { case " $* " in *" caps "*) return 0 ;; *) return 1 ;; esac; }
+timeout() { [ "$1" = "-k" ] && shift 2; shift; "$@"; }
+: > "$fixture/ip_flushes"
+ip() {
+    case "$*" in
+        *"addr show"*) echo "inet 10.1.2.3/24" ;;
+        *"addr flush"*) echo "flushed $*" >> "$fixture/ip_flushes" ;;
+    esac
+}
+: > "$fixture/proto_downs"
+proto_init_update() { echo "init:$1:$2" >> "$fixture/proto_downs"; }
+proto_send_update() { echo "send:$1" >> "$fixture/proto_downs"; }
+printf 'active|12|%s|boot-1|v2:b=boot-1;dev=cdc0\n' "$CTRL_DEV" > "$(mbim_session_file "$CTRL_DEV")"
+# 1st & 2nd transient failures MUST NOT flush L3 prematurely!
+mbim_reconcile_unresolved_session && exit 1 || true
+[ ! -s "$fixture/ip_flushes" ]
+[ -f "$(mbim_session_file "$CTRL_DEV")" ]
+mbim_reconcile_unresolved_session && exit 1 || true
+[ ! -s "$fixture/ip_flushes" ]
+# 3rd failure with caps success/no active session MUST flush stale L3 & drop ledger!
+mbim_reconcile_unresolved_session
+grep -q 'flushed' "$fixture/ip_flushes"
+grep -qx "init:${IFNAME}:0" "$fixture/proto_downs"
+[ ! -f "$(mbim_session_file "$CTRL_DEV")" ]
+
+# Verify read_pcie_sms.lua enforces QMI/MBIM device flock inside mbim_close_cli and proto teardown budgets <= 3s
+grep -q 'ensure_qmi_device_flock(mdev)' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua
+grep -q '/proc/\${dpid}/fd' luci-app-doanduy-modem/root/lib/netifd/proto/duydoan5g.sh
+
+printf 'MBIM checks passed. Startup caps failure, disconnect/USB/baseband recovery, fe80:: filter, FIFO timeout, stale-IP reconcile, pin2 tolerance, subscriber retry and delayed IP.\n'

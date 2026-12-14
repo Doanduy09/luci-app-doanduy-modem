@@ -40,14 +40,55 @@ proto_duydoan5g_setup() {
 }
 
 proto_duydoan5g_teardown() {
-	local interface="$1" dpid="" w=0
+	local interface="$1" dpid="" dstart="" cur_start="" w=0 holds_wdm=0 fdp="" lkp="" dd_run="${WWAN_RUN_DIR:-/var/run/doanduy}"
 	logger -t duydoan5g "Gracefully stopping 5G dialer for $interface..."
-	proto_kill_command "$interface" 15
 	dpid=$(cat "/var/run/duydoan5g_${interface}.pid" 2>/dev/null | tr -cd '0-9')
-	while [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null && [ "$w" -lt 6 ]; do
-		sleep 1
+	dstart=$(awk -F'|' 'NR==1{print $2}' "${dd_run}/duydoan5g_${interface}.id" 2>/dev/null | tr -cd '0-9')
+	# Record stop token before signaling so delayed setup transitions stay fenced against stale teardown
+	mkdir -p "$dd_run" 2>/dev/null && chmod 700 "$dd_run" 2>/dev/null || true
+	printf '%s|%s\n' "${dpid:-0}" "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)" >> "${dd_run}/stop_${interface}" 2>/dev/null || true
+	if [ -f "${dd_run}/stop_${interface}" ] && [ "$(wc -l < "${dd_run}/stop_${interface}" 2>/dev/null || echo 0)" -gt 12 ]; then
+		tail -n 8 "${dd_run}/stop_${interface}" > "${dd_run}/stop_${interface}.tmp.$$" 2>/dev/null && mv -f "${dd_run}/stop_${interface}.tmp.$$" "${dd_run}/stop_${interface}" 2>/dev/null || true
+	fi
+	proto_kill_command "$interface" 15
+	# Poll within 3s (< upstream netifd 5s teardown timer); verify start_ticks to avoid PID-reuse false checks (spaces in comm safe)
+	while [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null && [ "$w" -lt 15 ]; do
+		if [ -n "$dstart" ] && [ -r "/proc/${dpid}/stat" ]; then
+			cur_start=$(sed 's/^.*)[[:space:]]*//' "/proc/${dpid}/stat" 2>/dev/null | awk '{print $20}')
+			[ -n "$cur_start" ] && [ "$cur_start" != "$dstart" ] && { dpid=""; break; }
+		fi
+		usleep 200000 2>/dev/null || { sleep 1; w=$((w + 4)); }
 		w=$((w + 1))
 	done
+	if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+		if [ -n "$dstart" ] && [ -r "/proc/${dpid}/stat" ]; then
+			cur_start=$(sed 's/^.*)[[:space:]]*//' "/proc/${dpid}/stat" 2>/dev/null | awk '{print $20}')
+			[ -n "$cur_start" ] && [ "$cur_start" != "$dstart" ] && dpid=""
+		fi
+	fi
+	if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+		# NEVER SIGKILL a process holding an open /dev/cdc-wdm*, MBIM/QMI/MHI, or usbfs FD (prevents kernel URB -EIO wedge)!
+		for fdp in "/proc/${dpid}/fd/"*; do
+			[ -L "$fdp" ] || continue
+			lkp=$(readlink "$fdp" 2>/dev/null || true)
+			case "$lkp" in
+				/dev/cdc-wdm*|/dev/wwan*mbim*|/dev/wwan*qmi*|/dev/mhi*|/dev/bus/usb/*) holds_wdm=1; break ;;
+			esac
+		done
+		if [ "$holds_wdm" -eq 0 ]; then
+			kill -9 "$dpid" 2>/dev/null || true
+			sleep 1
+			if ! kill -0 "$dpid" 2>/dev/null; then
+				dpid=""
+			fi
+		fi
+		if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
+			printf '%s|%s|dirty\n' "$dpid" "${dstart:-0}" > "${dd_run}/dirty_${interface}" 2>/dev/null || true
+			logger -t duydoan5g "Dialer $interface ($dpid) holding active device FD past 3s teardown budget; marked dirty without SIGKILL"
+			return 1
+		fi
+	fi
+	rm -f "${dd_run}/dirty_${interface}" 2>/dev/null || true
 	date +%s > "/var/run/duydoan5g_teardown_done_${interface}" 2>/dev/null || true
 }
 

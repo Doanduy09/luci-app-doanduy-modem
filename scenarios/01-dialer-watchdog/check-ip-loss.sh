@@ -114,4 +114,13 @@ monitor_wwan_lease iface_a || true
 monitor_wwan_lease iface_b || true
 [ "$reset_ifaces" = "iface_b " ]
 
-echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, pending session, one reset, manual down, device replacement, and dual-WWAN per-interface isolation.'
+# S01-c1: Active dialer BACKOFF phase (wd_dialer_phase_protected) MUST defer monitor_wwan_lease even after 30s
+reset_ifaces=""
+wd_dialer_phase_protected() { [ "$1" = "iface_c" ] && return 0 || return 1; }
+v4_c=1
+monitor_wwan_lease iface_c || true
+v4_c=0; fixture_tick=6000; monitor_wwan_lease iface_c || true
+fixture_tick=6045; monitor_wwan_lease iface_c || true
+[ -z "$reset_ifaces" ]
+
+echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, phase guard, pending session, one reset, manual down, device replacement, and dual-WWAN per-interface isolation.'

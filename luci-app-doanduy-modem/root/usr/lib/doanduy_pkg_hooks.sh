@@ -526,6 +526,9 @@ do_postinst() {
 
 	local _bak_dir="/etc/config/.doanduy_upgrade_backups" _owned_dispatch="" _tgt="" _apkn="" _safe_name=""
 	_dd_ensure_run_dir || true
+	: > "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true
+	date +%s > /etc/config/.duydoan_post_upgrade 2>/dev/null && chmod 600 /etc/config/.duydoan_post_upgrade 2>/dev/null || true
+	rm -f /tmp/doanduy-wd-state/nosim_streak_* /tmp/doanduy-wd-state/state_* 2>/dev/null || true
 	mkdir -p "$_bak_dir" "$DD_LOCK_DIR" /var/run 2>/dev/null || true
 	_owned_dispatch="/etc/uci-defaults/99-luci-app-doanduy-modem /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /etc/rc.button/BTN_0 /etc/rc.button/BTN_9 /usr/lib/doanduy_pkg_hooks.sh"
 	for _tgt in $_owned_dispatch; do
@@ -619,6 +622,7 @@ do_postinst() {
 
 	do_enqueue_rpcd
 	_enq_rc=$?
+	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; sleep 20; rm -f "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true ) </dev/null >/dev/null 2>&1 &
 	[ "$_defaults_fail" -ne 0 ] && return 1
 	return "$_enq_rc"
 }
@@ -1275,6 +1279,7 @@ do_prerm() {
 
 	# On upgrade (opkg `prerm upgrade <ver>`, APK `PKG_UPGRADE=1`, or APK multi-arg upgrade `$# >= 2`), preserve live filtering across upgrade!
 	if [ "${1:-}" = "upgrade" ] || [ "${PKG_UPGRADE:-0}" = "1" ] || [ "$#" -ge 2 ]; then
+		: > "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true
 		/etc/init.d/doanduy_access stop >/dev/null 2>&1 || true
 		/etc/init.d/cloud_cam_nvr stop >/dev/null 2>&1 || true
 		[ -x /usr/bin/remote_web_tunnel.sh ] && /usr/bin/remote_web_tunnel.sh stop silent >/dev/null 2>&1 || true
