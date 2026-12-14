@@ -148,15 +148,19 @@ mkfifo "$fixture/hang_fifo"
 ) 7>"$fixture/run_to.lock"
 
 # S01-b3: mbim_reconcile_unresolved_session with stale IP and failing close MUST withdraw L3 and avoid infinite deadlock
-sed -n '/^mbim_session_file() {$/,/^mbim_close_session() {$/p' "$dialer" | sed '$d;s|/sys/class/net/|$fixture/sys/|g' > "$fixture/rec_mbim.sh"
+sed -n '/^mbim_session_file() {$/,/^mbim_close_session() {$/p' "$dialer" | sed '$d;s|/sys/class/net/|'"$fixture"'/sys/|g' > "$fixture/rec_mbim.sh"
 mkdir -p "$fixture/sys/${IFNAME}"
+printf '1\n' > "$fixture/sys/${IFNAME}/carrier"
 . "$fixture/rec_mbim.sh"
 WWAN_TMP_DIR="$fixture"
 _mbim_boot_id() { echo "boot-1"; }
+qmi_lock_file() { echo "$fixture/qmi_ctrl.lock"; }
+modem_lock_run() { "$@"; }
 dialer_qmi_gen_tag() { echo "v2:b=boot-1;dev=cdc0"; }
 dialer_qmi_gen_matches() { [ "$1" = "$2" ] && return 0 || return 1; }
 _mbim_disconnect_once() { return 1; }
-umbim() { case " $* " in *" caps "*) return 0 ;; *) return 1 ;; esac; }
+CAPS_FAIL_MOCK=0
+umbim() { case " $* " in *" caps "*) [ "$CAPS_FAIL_MOCK" = "0" ] && return 0 || return 1 ;; *) return 1 ;; esac; }
 timeout() { if [ "${1:-}" = "-k" ]; then shift 2; fi; shift; "$@"; }
 : > "$fixture/ip_flushes"
 ip() {
@@ -175,11 +179,34 @@ mbim_reconcile_unresolved_session && exit 1 || true
 [ -f "$(mbim_session_file "$CTRL_DEV")" ]
 mbim_reconcile_unresolved_session && exit 1 || true
 [ ! -s "$fixture/ip_flushes" ]
-# 3rd failure with caps success/no active session MUST flush stale L3 & drop ledger!
+# 3rd failure with caps ok + disconnect ok -> flushes L3 & deletes ledger!
+CAPS_FAIL_MOCK=0; DISC_OK_MOCK=1
+umbim() { case " $* " in *" caps "*) [ "$CAPS_FAIL_MOCK" = "0" ] && return 0 || return 1 ;; *" disconnect "*) [ "$DISC_OK_MOCK" = "1" ] && return 0 || return 1 ;; *) return 1 ;; esac; }
 mbim_reconcile_unresolved_session
 grep -q 'flushed' "$fixture/ip_flushes"
 grep -qx "init:${IFNAME}:0" "$fixture/proto_downs"
 [ ! -f "$(mbim_session_file "$CTRL_DEV")" ]
+
+# Caps ok BUT disconnect fails -> keeps unresolved ledger + flags caps reset (never drops ledger while disconnect failed!)
+: > "$fixture/ip_flushes"; : > "$fixture/proto_downs"
+DISC_OK_MOCK=0; CAPS_FAIL_MOCK=0; MBIM_LAST_FAIL_STAGE=""
+printf 'active|16|%s|boot-1|v2:b=boot-1;dev=cdc0\n' "$CTRL_DEV" > "$(mbim_session_file "$CTRL_DEV")"
+printf '2\n' > "$fixture/doanduy_mbim_rec_tries_control"
+mbim_reconcile_unresolved_session && exit 1 || true
+grep -q 'flushed' "$fixture/ip_flushes"
+[ -f "$(mbim_session_file "$CTRL_DEV")" ]
+[ "$MBIM_LAST_FAIL_STAGE" = "caps" ]
+
+# Wedged modem (caps fail & disconnect fail & carrier=1): at >=5 tries withdraws L3, keeps unresolved ledger, flags caps reset!
+CAPS_FAIL_MOCK=1; MBIM_LAST_FAIL_STAGE=""
+: > "$fixture/ip_flushes"; : > "$fixture/proto_downs"
+printf 'active|20|%s|boot-1|v2:b=boot-1;dev=cdc0\n' "$CTRL_DEV" > "$(mbim_session_file "$CTRL_DEV")"
+printf '4\n' > "$fixture/doanduy_mbim_rec_tries_control"
+mbim_reconcile_unresolved_session && exit 1 || true
+grep -q 'flushed' "$fixture/ip_flushes"
+grep -qx "init:${IFNAME}:0" "$fixture/proto_downs"
+[ -f "$(mbim_session_file "$CTRL_DEV")" ]
+[ "$MBIM_LAST_FAIL_STAGE" = "caps" ]
 
 # Verify read_pcie_sms.lua enforces QMI/MBIM device flock inside mbim_close_cli and proto teardown budgets <= 3s
 grep -q 'ensure_qmi_device_flock(mdev)' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua

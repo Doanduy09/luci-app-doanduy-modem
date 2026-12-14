@@ -1811,7 +1811,7 @@ reset_wwan_after_ip_loss() {
                             if [ "$_raw_rc" -eq 75 ] || [ "$_raw_rc" -eq 79 ] || [ "$_raw_rc" -eq 1 ] || [ "$_raw_rc" -eq 3 ]; then
                                 exit "$_raw_rc"
                             fi
-                            command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" || true
+                            command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" force || true
                             [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
                             printf '%s' "$_raw_out" | tr -d '\r'
                             exit 0
@@ -1828,8 +1828,7 @@ reset_wwan_after_ip_loss() {
                 usb-device-reset)
                     bus=$(cat "$node/busnum" 2>/dev/null); addr=$(cat "$node/devnum" 2>/dev/null)
                     if [ -n "$bus" ] && [ -n "$addr" ]; then
-                        command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" || true
-                        if usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1; then
+                        if { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1; then
                             [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
                             sleep 5
                         else
@@ -1840,8 +1839,7 @@ reset_wwan_after_ip_loss() {
                     fi ;;
                 usb-authorized-reset)
                     if [ -w "$node/authorized" ]; then
-                        command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" || true
-                        if echo 0 > "$node/authorized" 2>/dev/null && { sleep 1; echo 1 > "$node/authorized" 2>/dev/null; }; then
+                        if { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && echo 0 > "$node/authorized" 2>/dev/null && { sleep 1; echo 1 > "$node/authorized" 2>/dev/null; }; then
                             [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
                             sleep 5
                         else
@@ -1851,8 +1849,7 @@ reset_wwan_after_ip_loss() {
                         _lr_abort_restore
                     fi ;;
                 pci-function-reset)
-                    command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" || true
-                    if printf '1\n' > "$node/reset" 2>/dev/null; then
+                    if { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && printf '1\n' > "$node/reset" 2>/dev/null; then
                         [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
                         sleep 5
                     else
@@ -2593,7 +2590,10 @@ heal_tier3_cfun_cell_failover() {
                         [ "$single_iface" -eq 1 ] && rm -f /tmp/cell_lock_active /etc/config/cell_lock_mode /tmp/cell_lock_mode /etc/config/cell_lock_golden.json 2>/dev/null || true
                     fi
                 fi
-                # Journal cfun4_pending RIGHT BEFORE AT+CFUN=4; advance to cfun4_ack on OK; advance to up_pending ONLY after verified AT+CFUN=1 OK!
+                # Journal cfun4_pending RIGHT BEFORE AT+CFUN=4; charge power budget once locks & identity checks succeeded!
+                if command -v wd_power_budget_charge >/dev/null 2>&1; then
+                    wd_power_budget_charge "$iface" || exit 73
+                fi
                 wd_t3_write_state "$iface" "cfun4_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$port" "$port_sysfs" || exit 73
                 local _t3_cf4="" _t3_cf1="" _t3_p1="" _t3_s1="" _t3_cid1=""
                 _t3_cf4=$(wd_at_cmd "$port" "AT+CFUN=4" 4 "$port_sysfs" 2>/dev/null || true)
@@ -3512,19 +3512,26 @@ reconcile_wwan_rps() {
 }
 
 wd_post_upgrade_active() {
-    local _uf="${WD_POST_UPGRADE_FLAG:-/etc/config/.duydoan_post_upgrade}" _uts="" _now_e=""
+    local _uf="${WD_POST_UPGRADE_FLAG:-/etc/config/.duydoan_post_upgrade}" _ubid="" _uup="" _cbid="" _cup=0 _uline=""
     [ -f "$_uf" ] || return 1
-    _uts=$(tr -cd '0-9' < "$_uf" 2>/dev/null || echo 0)
-    _now_e=$(date +%s 2>/dev/null || echo 0)
-    case "$_uts:$_now_e" in
-        ''|*:|*[!0-9:]*) ;;
-        *)
-            if [ "$_uts" -gt 1000000000 ] && [ "$_now_e" -gt "$_uts" ] && [ $((_now_e - _uts)) -ge 180 ]; then
-                rm -f "$_uf" 2>/dev/null || true
-                return 1
-            fi
-            ;;
+    _cbid=$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+    _cup=$(mono_sec)
+    case "$_cup" in ''|*[!0-9]*) _cup=0 ;; esac
+    read -r _uline < "$_uf" 2>/dev/null || _uline=""
+    case "$_uline" in
+        *"|"*) _ubid="${_uline%%|*}"; _uup="${_uline#*|}" ;;
     esac
+    if [ -n "$_ubid" ] && [ -n "$_cbid" ] && [ -n "$_uup" ]; then
+        case "$_uup" in ''|*[!0-9]*) _uup=0 ;; esac
+        # Expire cleanly across reboot (boot_id changed), corrupt future ts (_uup>_cup), or >=180s monotonic uptime
+        if [ "$_ubid" != "$_cbid" ] || [ "$_cup" -lt "$_uup" ] || [ $((_cup - _uup)) -ge 180 ]; then
+            rm -f "$_uf" 2>/dev/null || true
+            return 1
+        fi
+        return 0
+    fi
+    # Legacy single-number latch: clear once monotonic uptime >= 180s so pre-NTP timestamps never stick forever
+    [ "$_cup" -ge 180 ] && { rm -f "$_uf" 2>/dev/null || true; return 1; }
     return 0
 }
 
@@ -3533,47 +3540,83 @@ wd_clear_post_upgrade_latch() {
 }
 
 wd_power_budget_allow() {
-    local _if="${1:-duydoan_5g}" _bf="${WD_POWER_BUDGET_FILE:-/etc/config/.duydoan_power_budget}" _now="" _bid="" _l_up=0 _b_cnt=0 _b_id="" _short=0
+    local _if="${1:-duydoan_5g}" _bf="${WD_POWER_BUDGET_FILE:-/etc/config/.duydoan_power_budget}" _now="" _bid="" _l_up=0 _b_cnt=0 _b_id="" _short=0 _bline="" _brest=""
     wd_post_upgrade_active && return 1
     [ -r "$_bf" ] || return 0
     _now=$(mono_sec)
-    _bid=$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo "0")
-    IFS='|' read -r _l_up _b_cnt _b_id < "$_bf" 2>/dev/null || true
+    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+    _bid=$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
+    read -r _bline < "$_bf" 2>/dev/null || _bline=""
+    case "$_bline" in
+        *"|"*)
+            _l_up="${_bline%%|*}"
+            _brest="${_bline#*|}"
+            case "$_brest" in
+                *"|"*) _b_cnt="${_brest%%|*}"; _b_id="${_brest#*|}" ;;
+                *) _b_cnt="$_brest"; _b_id="" ;;
+            esac
+            ;;
+    esac
     case "$_l_up" in ''|*[!0-9]*) _l_up=0 ;; esac
     case "$_b_cnt" in ''|*[!0-9]*) _b_cnt=0 ;; esac
     # Persist count across <120s brownout reboots ONLY until THIS boot stays healthy >= 120s (time-decay!)
-    if [ -n "$_b_id" ] && [ "$_b_id" != "$_bid" ]; then
-        [ "$_l_up" -gt 0 ] && [ "$_l_up" -lt 120 ] && [ "${_now:-0}" -lt 120 ] && _short=1
+    if [ -n "$_b_id" ] && { [ -z "$_bid" ] || [ "$_b_id" != "$_bid" ]; }; then
+        [ "$_l_up" -gt 0 ] && [ "$_l_up" -lt 120 ] && [ "$_now" -lt 120 ] && _short=1
         [ "$_short" -eq 0 ] && return 0
         [ "$_b_cnt" -ge 2 ] && return 1
         return 0
     fi
-    [ "$_b_cnt" -ge 2 ] && return 1
+    if [ "$_l_up" -gt "$_now" ]; then
+        return 0
+    fi
     [ "$_l_up" -gt 0 ] && [ $((_now - _l_up)) -lt 900 ] && return 1
+    # Decay per-boot brownout count after 1 hour of stable operation so morning resets don't lock out evening recovery!
+    [ "$_l_up" -gt 0 ] && [ $((_now - _l_up)) -ge 3600 ] && return 0
+    [ "$_b_cnt" -ge 2 ] && return 1
     return 0
 }
 
 wd_power_budget_charge() {
-    local _if="${1:-duydoan_5g}" _bf="${WD_POWER_BUDGET_FILE:-/etc/config/.duydoan_power_budget}" _now="" _bid="" _l_up=0 _b_cnt=0 _b_id="" _tmp="" _lk="" _safe_if=""
+    local _if="${1:-duydoan_5g}" _mode="${2:-}" _bf="${WD_POWER_BUDGET_FILE:-/etc/config/.duydoan_power_budget}" _now="" _bid="" _l_up=0 _b_cnt=0 _b_id="" _tmp="" _lk="" _safe_if="" _bline="" _brest=""
     _now=$(mono_sec)
-    _bid=$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo "0")
+    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+    _bid=$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
     _safe_if=$(printf '%s' "$_if" | tr -cd 'A-Za-z0-9._-')
     _lk="${WD_LOCK_DIR:-/var/lock}/doanduy_power_budget.lock"
     mkdir -p "$(dirname "$_bf")" "$(dirname "$_lk")" 2>/dev/null || true
     (
         if command -v flock >/dev/null 2>&1; then
-            _wi=0; while ! flock -x -n 6 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 10 ] && exit 0; usleep 100000 2>/dev/null || sleep 1; done
+            _wi=0; while ! flock -x -n 6 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 50 ] && exit 1; usleep 100000 2>/dev/null || sleep 1; done
+        fi
+        if [ "$_mode" != "force" ]; then
+            wd_power_budget_allow "$_if" || exit 1
         fi
         if [ -r "$_bf" ]; then
-            IFS='|' read -r _l_up _b_cnt _b_id < "$_bf" 2>/dev/null || true
+            read -r _bline < "$_bf" 2>/dev/null || _bline=""
+            case "$_bline" in
+                *"|"*)
+                    _l_up="${_bline%%|*}"
+                    _brest="${_bline#*|}"
+                    case "$_brest" in
+                        *"|"*) _b_cnt="${_brest%%|*}"; _b_id="${_brest#*|}" ;;
+                        *) _b_cnt="$_brest"; _b_id="" ;;
+                    esac
+                    ;;
+            esac
+            case "$_l_up" in ''|*[!0-9]*) _l_up=0 ;; esac
             case "$_b_cnt" in ''|*[!0-9]*) _b_cnt=0 ;; esac
-            if [ -n "$_b_id" ] && [ "$_b_id" != "$_bid" ] && { [ "${_l_up:-0}" -ge 120 ] || [ "${_now:-0}" -ge 120 ]; }; then
+            if [ -n "$_b_id" ] && { [ -z "$_bid" ] || [ "$_b_id" != "$_bid" ]; }; then
+                [ "$_l_up" -gt 0 ] && [ "$_l_up" -lt 120 ] && [ "$_now" -lt 120 ] || _b_cnt=0
+            elif [ "$_l_up" -gt "$_now" ] || { [ "$_l_up" -gt 0 ] && [ $((_now - _l_up)) -ge 3600 ]; }; then
                 _b_cnt=0
             fi
         fi
         _b_cnt=$((_b_cnt + 1))
         _tmp="${_bf}.${_safe_if:-pb}.tmp.$$"
-        printf '%s|%s|%s\n' "$_now" "$_b_cnt" "$_bid" > "$_tmp" 2>/dev/null && chmod 600 "$_tmp" && mv -f "$_tmp" "$_bf" || rm -f "$_tmp" 2>/dev/null || true
+        if ! { printf '%s|%s|%s\n' "$_now" "$_b_cnt" "$_bid" > "$_tmp" 2>/dev/null && chmod 600 "$_tmp" && mv -f "$_tmp" "$_bf"; }; then
+            rm -f "$_tmp" 2>/dev/null || true
+            exit 1
+        fi
     ) 6>>"$_lk"
 }
 
@@ -3973,8 +4016,8 @@ process_watchdog_iface() {
             [ -z "$t4_node" ] || [ -z "$t4_cid" ] || wd_profile_matches_card "$ACT_IFACE" "$t4_node" "$t4_cid" "$_t4_st" || exit 1
             _t4_need_td=$(wd_prepare_teardown_marker "$ACT_IFACE" "$_t4_st")
             wd_t3_write_state "$ACT_IFACE" "down_done" "$t4_slot" "$t4_node" "$t4_cid" "" "" || exit 1
-            wd_power_budget_charge "$ACT_IFACE"
             if ubus call "network.interface.$ACT_IFACE" down 2>/dev/null 4>&- 5>&- || ifdown "$ACT_IFACE" 2>/dev/null 4>&- 5>&-; then
+                wd_power_budget_charge "$ACT_IFACE" force || true
                 if wait_wwan_teardown "$ACT_IFACE" "$t4_slot" "${WD_TEARDOWN_WAIT:-12}" "$t4_ctrl" "$t4_dev" "$_t4_need_td"; then
                     wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
                     wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || exit 1

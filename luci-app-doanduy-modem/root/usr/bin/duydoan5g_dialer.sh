@@ -65,7 +65,11 @@ run_to() {
     local secs="$1" close_to=9
     shift
     # Keep FD 9 open when caller genuinely holds modem_at.lock (prevents self-deadlock inside read_pcie_sms.lua)
-    [ "${_MODEM_AT_LOCKED:-0}" = "1" ] && [ -e /proc/self/fd/9 ] && close_to=8
+    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        case "$(readlink /proc/self/fd/9 2>/dev/null || true)" in
+            /var/lock/modem_at.lock|*/modem_at.lock) close_to=8 ;;
+        esac
+    fi
     if command -v timeout >/dev/null 2>&1; then
         if [ "$close_to" -eq 8 ]; then
             if [ "$(type timeout 2>/dev/null | grep -c function)" -gt 0 ]; then
@@ -261,7 +265,7 @@ cleanup_and_exit() {
         mbim_close_session "$UMBIM_TID" || logger -t duydoan5g "Failed to close MBIM session cleanly on $IFNAME"
     fi
     if [ "$AT_DIAL_ACTIVE" = "1" ]; then
-        run_to 2 at_hangup >/dev/null 2>&1 || true
+        SAFE_AT_TIMEOUT=2 at_hangup >/dev/null 2>&1 || true
     fi
     dd_phase_set "IDLE" "stopped" 2>/dev/null || true
     rm -f "$UDHCPC_PID_FILE" "$PID_FILE" "$ID_FILE" "${WWAN_RUN_DIR}/dirty_${interface}"
@@ -650,14 +654,29 @@ exec "$@"
 '
 
 safe_at_once() {
-    local port="$1" cmd="$2" out="" rc=1
+    local port="$1" cmd="$2" out="" rc=1 _at_to="" _lua_ms=3000 _lk_ticks=15
+    local _fd9_sh='exec 9>/var/lock/modem_at.lock || exit 11; _lk="${1:-15}"; _set="${2:-0}"; shift 2; _w=0; while command -v flock >/dev/null 2>&1 && ! flock -x -n 9 2>/dev/null; do _w=$((_w+1)); [ "$_w" -ge "$_lk" ] && exit 11; usleep 200000 2>/dev/null || sleep 1; done; [ "$_set" = "1" ] && export _MODEM_AT_LOCKED=1; exec "$@"'
     [ -c "$port" ] && [ -n "$cmd" ] || return 1
+    case "${SAFE_AT_TIMEOUT:-}" in
+        ""|*[!0-9]*) ;;
+        *)
+            _at_to="$SAFE_AT_TIMEOUT"
+            _lk_ticks=5
+            [ "$_at_to" -gt 1 ] && _lua_ms=$(( (_at_to - 1) * 1000 )) || _lua_ms=800
+            ;;
+    esac
     dialer_renew_lease_busy "$port" && return 75
     # Even when caller holds canonical AT lock FD 9 (_MODEM_AT_LOCKED=1), ALWAYS wrap leaf I/O in bounded timeout
     # while parent subshell retains FD 9; verify FD 9 is actually open on modem_at.lock before trusting _MODEM_AT_LOCKED=1!
-    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ] && [ -e /proc/self/fd/9 ]; then
+    local _fd9_locked=0
+    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        case "$(readlink /proc/self/fd/9 2>/dev/null || true)" in
+            /var/lock/modem_at.lock|*/modem_at.lock) _fd9_locked=1 ;;
+        esac
+    fi
+    if [ "$_fd9_locked" -eq 1 ]; then
         if [ -x /usr/bin/read_pcie_sms.lua ]; then
-            out=$(run_to 5 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" 2>/dev/null)
+            out=$(run_to "${_at_to:-5}" /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
             rc=$?
             [ "$rc" -eq 75 ] && return 75
             [ -n "$out" ] && printf '%s\n' "$out" | strip_at_urcs "$cmd"
@@ -665,7 +684,7 @@ safe_at_once() {
         fi
         dialer_renew_lease_busy "$port" && return 75
         if command -v sms_tool >/dev/null 2>&1; then
-            out=$(run_to 4 sh -c "$dialer_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" 2>/dev/null)
+            out=$(run_to "${_at_to:-4}" sh -c "$dialer_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" 2>/dev/null)
             rc=$?
             [ "$rc" -eq 75 ] && return 75
             [ -n "$out" ] && printf '%s\n' "$out" | strip_at_urcs "$cmd"
@@ -679,10 +698,10 @@ safe_at_once() {
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    out=$(run_to 4 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" 2>/dev/null)
+                    out=$(run_to "${_at_to:-4}" modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
                     rc=$?
                 else
-                    out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_fd_lock 9 3 || exit 11; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null )
+                    out=$(run_to "${_at_to:-4}" sh -c "$_fd9_sh" _ "$_lk_ticks" 1 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
                     rc=$?
                 fi
                 [ "$rc" -eq 75 ] && return 75
@@ -692,10 +711,10 @@ safe_at_once() {
             dialer_renew_lease_busy "$port" && return 75
             if command -v sms_tool >/dev/null 2>&1; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    out=$(run_to 3 sh -c "$dialer_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" 2>/dev/null)
+                    out=$(run_to "${_at_to:-3}" sh -c "$dialer_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" 2>/dev/null)
                     rc=$?
                 else
-                    out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_fd_lock 9 3 || exit 11; exec sh -c "$dialer_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null )
+                    out=$(run_to "${_at_to:-3}" sh -c "$_fd9_sh" _ "$_lk_ticks" 0 sh -c "$dialer_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" 2>/dev/null)
                     rc=$?
                 fi
                 [ "$rc" -eq 75 ] && return 75
@@ -707,24 +726,24 @@ safe_at_once() {
         *)
             if command -v modem_lock_run >/dev/null 2>&1; then
                 if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                    out=$(run_to 4 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" 2>/dev/null)
+                    out=$(run_to "${_at_to:-4}" modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
                     rc=$?
                     [ "$rc" -eq 75 ] && return 75
-                    if [ "$rc" -eq 0 ] || [ -n "$out" ]; then
+                    if [ "$rc" -eq 0 ] || [ -n "$out" ] || [ -n "$_at_to" ]; then
                         [ -n "$out" ] && printf '%s\n' "$out" | strip_at_urcs "$cmd"
                         return "$rc"
                     fi
                 fi
                 dialer_renew_lease_busy "$port" && return 75
                 if command -v sms_tool >/dev/null 2>&1; then
-                    out=$(run_to 3 sh -c "$dialer_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" 2>/dev/null)
+                    out=$(run_to "${_at_to:-3}" sh -c "$dialer_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" 2>/dev/null)
                     rc=$?
                     [ "$rc" -eq 75 ] && return 75
                     [ -n "$out" ] && { printf '%s\n' "$out" | strip_at_urcs "$cmd"; return "$rc"; }
                     return 1
                 fi
                 if command -v atinout >/dev/null 2>&1; then
-                    out=$(printf '%s\r\n' "$cmd" | run_to 3 sh -c "$dialer_lease_sh_exec" _ "$port" modem_lock_run atinout - "$port" - 2>/dev/null)
+                    out=$(printf '%s\r\n' "$cmd" | run_to "${_at_to:-3}" sh -c "$dialer_lease_sh_exec" _ "$port" modem_lock_run atinout - "$port" - 2>/dev/null)
                     rc=$?
                     [ "$rc" -eq 75 ] && return 75
                     [ -n "$out" ] && { printf '%s\n' "$out" | strip_at_urcs "$cmd"; return "$rc"; }
@@ -732,7 +751,7 @@ safe_at_once() {
                 return 1
             fi
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_fd_lock 9 3 || exit 11; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null )
+                out=$(run_to "${_at_to:-4}" sh -c "$_fd9_sh" _ "$_lk_ticks" 1 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
                 rc=$?
                 [ "$rc" -eq 75 ] && return 75
                 [ -n "$out" ] && printf '%s\n' "$out" | strip_at_urcs "$cmd"
@@ -1945,7 +1964,6 @@ publish_netifd_up() {
     fi
     proto_send_update "$interface" || return 1
     dd_phase_set "ONLINE" "connected" 2>/dev/null || true
-    smart_record_golden_apn 2>/dev/null || true
     if [ -n "$v6" ] || [ -n "$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
         apply_carrier_ipv6_route_mtu "$gw6" "$v6_mtu"
     fi
@@ -2715,6 +2733,7 @@ run_native_qmi() {
         return 1
     fi
     rm -f "$DIALING_FLAG"
+    smart_record_golden_apn 2>/dev/null || true
     [ -z "$v4" ] && [ -n "$v6" ] && ensure_dynamic_dhcpv6
     logger -t duydoan5g "Connected via QMI. IPv4: $v4, IPv6: $v6"
 
@@ -3076,7 +3095,7 @@ _mbim_disconnect_once() {
 }
 
 mbim_reconcile_unresolved_session() {
-    local sf="" st="" tid="" dev="" bid="" gen="" cur_bid="" cur_gen="" deact_tid="" _d_rc=0 _rt_f="" _rt_n=0 _has_l3=""
+    local sf="" st="" tid="" dev="" bid="" gen="" cur_bid="" cur_gen="" deact_tid="" _d_rc=0 _rt_f="" _rt_n=0 _has_l3="" _caps_ok=0 _disc_ok=0 _car=""
     [ -n "${CTRL_DEV:-}" ] || return 0
     sf=$(mbim_session_file "$CTRL_DEV")
     [ -r "$sf" ] || return 0
@@ -3111,26 +3130,73 @@ mbim_reconcile_unresolved_session() {
                     [ -r "$_rt_f" ] && _rt_n=$(tr -cd '0-9' < "$_rt_f" 2>/dev/null || echo 0) || _rt_n=0
                     _rt_n=$(( ${_rt_n:-0} + 1 ))
                     printf '%s\n' "$_rt_n" > "$_rt_f" 2>/dev/null || true
-                    # Only flush stale L3 & clear ledger after >=3 consecutive failures when caps/no-L3 confirms session dead
                     if [ "$_rt_n" -ge 3 ]; then
                         _has_l3="$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)"
-                        if [ -z "$_has_l3" ] || { command -v umbim >/dev/null 2>&1 && mbim_run_to 6 umbim -d "$CTRL_DEV" caps >/dev/null 2>&1; }; then
-                            if [ -n "${IFNAME:-}" ] && [ -d "/sys/class/net/${IFNAME}" ]; then
-                                ip -4 addr flush dev "$IFNAME" scope global 2>/dev/null || true
-                                ip -6 addr flush dev "$IFNAME" scope global 2>/dev/null || true
+                        _car=$(cat "/sys/class/net/${IFNAME}/carrier" 2>/dev/null || true)
+                        if command -v umbim >/dev/null 2>&1; then
+                            if command -v modem_lock_run >/dev/null 2>&1; then
+                                MODEM_LOCK_FILE="$(qmi_lock_file "$CTRL_DEV")" mbim_run_to 6 modem_lock_run umbim -d "$CTRL_DEV" caps >/dev/null 2>&1 && _caps_ok=1
+                            else
+                                mbim_run_to 6 umbim -d "$CTRL_DEV" caps >/dev/null 2>&1 && _caps_ok=1
                             fi
-                            proto_init_update "$IFNAME" 0
-                            proto_send_update "$interface"
-                            if command -v umbim >/dev/null 2>&1 && mbim_run_to 4 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1; then
-                                logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile closed stale session on $CTRL_DEV (tries=${_rt_n})"
-                                rm -f "$sf" "$_rt_f" 2>/dev/null || true
+                        fi
+                        # Acquire exclusive flock on qmi_lock_file BEFORE _cur_g2 (fail closed if flock missing) and hold across disconnect, _cur_g3, and L3 flush!
+                        if [ -z "$_has_l3" ] || [ "$_car" = "0" ] || [ "$_caps_ok" -eq 1 ] || [ "$_rt_n" -ge 5 ]; then
+                            local _qlock="" _sub_rc=0
+                            _qlock=$(qmi_lock_file "$CTRL_DEV")
+                            mkdir -p "$(dirname "$_qlock")" 2>/dev/null || true
+                            (
+                                local _disc_ok=0 _cur_g2="" _mg2_rc=0 _cur_g3="" _mg3_rc=0 _w=0 _sl=""
+                                command -v flock >/dev/null 2>&1 || exit 75
+                                while ! flock -x -n 6 2>/dev/null; do
+                                    _w=$((_w + 1))
+                                    [ "$_w" -ge 30 ] && exit 75
+                                    usleep 200000 2>/dev/null || sleep 1
+                                done
+                                _cur_g2=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                                dialer_qmi_gen_matches "$gen" "$_cur_g2" || _mg2_rc=$?
+                                if [ "$_mg2_rc" -eq 1 ]; then
+                                    if [ -r "$sf" ]; then read -r _sl < "$sf" 2>/dev/null || _sl=""; [ "${_sl##*|}" = "$gen" ] && rm -f "$sf" "$_rt_f" 2>/dev/null || true; fi
+                                    exit 79
+                                elif [ "$_mg2_rc" -ne 0 ]; then
+                                    exit 1
+                                fi
+                                if command -v umbim >/dev/null 2>&1; then
+                                    mbim_run_to 6 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 && _disc_ok=1
+                                fi
+                                _cur_g3=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                                dialer_qmi_gen_matches "$gen" "$_cur_g3" || _mg3_rc=$?
+                                if [ "$_mg3_rc" -eq 1 ]; then
+                                    if [ -r "$sf" ]; then read -r _sl < "$sf" 2>/dev/null || _sl=""; [ "${_sl##*|}" = "$gen" ] && rm -f "$sf" "$_rt_f" 2>/dev/null || true; fi
+                                    exit 79
+                                elif [ "$_mg3_rc" -ne 0 ]; then
+                                    exit 1
+                                fi
+                                if [ -n "${IFNAME:-}" ] && [ -d "/sys/class/net/${IFNAME}" ]; then
+                                    ip -4 addr flush dev "$IFNAME" scope global 2>/dev/null || true
+                                    ip -6 addr flush dev "$IFNAME" scope global 2>/dev/null || true
+                                fi
+                                proto_init_update "$IFNAME" 0
+                                proto_send_update "$interface"
+                                if [ "$_disc_ok" -eq 1 ]; then
+                                    rm -f "$sf" "$_rt_f" 2>/dev/null || true
+                                    exit 0
+                                fi
+                                exit 80
+                            ) 6>>"$_qlock" || _sub_rc=$?
+                            if [ "$_sub_rc" -eq 0 ]; then
+                                logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile closed session on $CTRL_DEV (tries=${_rt_n})"
                                 return 0
+                            elif [ "$_sub_rc" -ne 80 ]; then
+                                return 1
                             fi
-                            logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile flushed stale L3 on $CTRL_DEV after ${_rt_n} tries"
-                            rm -f "$sf" "$_rt_f" 2>/dev/null || true
-                            return 0
+                            # Close still failed: keep unresolved ledger & escalate to caps reset so USB/modem reset can clear wedge!
+                            MBIM_LAST_FAIL_STAGE="caps"
+                            mbim_persist_session "session_unresolved" "$deact_tid" "$gen" || true
+                            return 1
                         fi
                     fi
+                    [ "$_caps_ok" -eq 0 ] && [ "$_rt_n" -ge 3 ] && MBIM_LAST_FAIL_STAGE="caps"
                     mbim_persist_session "session_unresolved" "$deact_tid" "$gen" || true
                     return 1
                 fi
@@ -3198,7 +3264,7 @@ run_native_mbim() {
     if command -v ensure_modem_radio_online >/dev/null 2>&1; then
         ensure_modem_radio_online mbim
     fi
-    mbim_reconcile_unresolved_session || { mbim_setup_failed reconcile 1; return 1; }
+    mbim_reconcile_unresolved_session || { [ "$MBIM_LAST_FAIL_STAGE" = "caps" ] || mbim_setup_failed reconcile 1; return 1; }
 
     local tid=2 tries=0 ok=0 pdp_req="ipv4v6:" mbimconfig auth_modes m_auth rc=1
     UMBIM_ACTIVE=0
@@ -3346,6 +3412,7 @@ run_native_mbim() {
             mbim_setup_failed persist 1
             return 1
         fi
+        smart_record_golden_apn 2>/dev/null || true
     else
         mbim_close_session "$UMBIM_TID" || true
         UMBIM_ACTIVE=0
@@ -3844,6 +3911,7 @@ run_fm350_usb_dial() {
                     dns_all="$dns4 $dns6"
                 fi
                 if publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"; then
+                    smart_record_golden_apn 2>/dev/null || true
                     [ -z "$v6" ] && ensure_dynamic_dhcpv6
                     last_sig="$sig"
                 fi

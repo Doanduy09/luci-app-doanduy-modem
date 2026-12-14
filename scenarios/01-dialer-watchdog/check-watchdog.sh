@@ -694,17 +694,30 @@ sed -n '/^sample_wwan_health()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
     grep -q 'upgrade_inhibit' "$dialer"
 )
 
-# S01-d3: power budget runtime limit & post_upgrade Clean-Session Latch behavior
+# S01-d3: power budget runtime limit & monotonic post_upgrade Clean-Session Latch behavior
 (
     export WD_POWER_BUDGET_FILE="$WD_H_FIX/pb.dat"
+    export WD_POST_UPGRADE_FLAG="$WD_H_FIX/post_upg.latch"
     export WD_LOCK_DIR="$WD_H_FIX"
     . "$WD_H_FIX/wd_funcs.sh"
     WD_NOW_MOCK=50
     mono_sec() { printf '%s\n' "$WD_NOW_MOCK"; }
+    _cur_bid=$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo 0)
+    printf '%s|%s\n' "$_cur_bid" "10" > "$WD_POST_UPGRADE_FLAG"
+    wd_post_upgrade_active
+    if wd_power_budget_allow duydoan_5g; then exit 1; fi
+    # Monotonic uptime >= 180s since latch clears post_upgrade latch regardless of wall-clock NTP!
+    WD_NOW_MOCK=200
+    if wd_post_upgrade_active; then exit 1; fi
+    WD_NOW_MOCK=50
     wd_power_budget_allow duydoan_5g
     wd_power_budget_charge duydoan_5g
     # Within 900s cooldown, second reset MUST be blocked
     if wd_power_budget_allow duydoan_5g; then exit 1; fi
+    # Same-boot >= 3600s healthy decay resets count cleanly
+    printf '50|2|%s\n' "$_cur_bid" > "$WD_POWER_BUDGET_FILE"
+    WD_NOW_MOCK=3700
+    wd_power_budget_allow duydoan_5g
     # Simulated carry-over from short brownout reboot decays once new boot uptime >= 120s
     printf '60|2|oldboot999\n' > "$WD_POWER_BUDGET_FILE"
     WD_NOW_MOCK=40

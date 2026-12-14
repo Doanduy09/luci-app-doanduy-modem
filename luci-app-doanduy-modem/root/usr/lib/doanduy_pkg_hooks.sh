@@ -527,7 +527,7 @@ do_postinst() {
 	local _bak_dir="/etc/config/.doanduy_upgrade_backups" _owned_dispatch="" _tgt="" _apkn="" _safe_name=""
 	_dd_ensure_run_dir || true
 	: > "${DD_RUN_DIR}/upgrade_inhibit" 2>/dev/null || true
-	date +%s > /etc/config/.duydoan_post_upgrade 2>/dev/null && chmod 600 /etc/config/.duydoan_post_upgrade 2>/dev/null || true
+	printf '%s|%s\n' "$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo 0)" "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)" > /etc/config/.duydoan_post_upgrade 2>/dev/null && chmod 600 /etc/config/.duydoan_post_upgrade 2>/dev/null || true
 	rm -f /tmp/doanduy-wd-state/nosim_streak_* /tmp/doanduy-wd-state/state_* 2>/dev/null || true
 	mkdir -p "$_bak_dir" "$DD_LOCK_DIR" /var/run 2>/dev/null || true
 	_owned_dispatch="/etc/uci-defaults/99-luci-app-doanduy-modem /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /etc/rc.button/BTN_0 /etc/rc.button/BTN_9 /usr/lib/doanduy_pkg_hooks.sh"

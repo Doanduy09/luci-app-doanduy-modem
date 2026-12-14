@@ -296,12 +296,14 @@ if [ "$_dd_monitor_only" -eq 0 ] && [ "$_has_modem_inst" -eq 1 ] && { [ "$_dd_li
     _dd_prev_dd_dis=$(uci -q get network.duydoan_5g.disabled 2>/dev/null || true)
 fi
 
+_dd_preserve_parked=0
 if [ "$_dd_monitor_only" -eq 0 ] && [ "$_dd_live_bearer_up" -eq 0 ] && [ ! -e /var/run/doanduy/upgrade_inhibit ] && { [ "$_has_modem_inst" -eq 0 ] || [ "$_dd_no_sim_now" -eq 1 ]; } && command -v dd_dialer_park_iface >/dev/null 2>&1; then
+    _dd_preserve_parked=1
     _dd_park_reason="no_sim"
     [ "$_has_modem_inst" -eq 0 ] && _dd_park_reason="no_modem"
     if [ "$_dd_prev_dd_proto" = "duydoan5g" ]; then
         DOANDUY_STASH_NO_RELOAD=0 dd_dialer_park_iface "duydoan_5g" "$_dd_park_reason" >/dev/null 2>&1 || net_commit_fail=1
-    elif [ -z "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ]; then
+    elif [ -z "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ] && ! grep -qE "config[[:space:]]+stash[[:space:]]+['\"]?duydoan_5g['\"]?" /etc/config/doanduy_5g_stash 2>/dev/null; then
         mkdir -p /etc/config 2>/dev/null || true
         [ -f /etc/config/doanduy_5g_stash ] || : > /etc/config/doanduy_5g_stash
         chmod 600 /etc/config/doanduy_5g_stash 2>/dev/null || true
@@ -319,17 +321,25 @@ if [ "$_dd_monitor_only" -eq 0 ] && [ "$_dd_live_bearer_up" -eq 0 ] && [ ! -e /v
             rm -f "$_dd_st_ops" 2>/dev/null || true
         fi
     fi
-elif [ -z "$_dd_prev_dd_proto" ] && [ -n "$(uci -q get doanduy_5g_stash.duydoan_5g 2>/dev/null || true)" ]; then
-    # Already cleanly parked in doanduy_5g_stash without an unpark signal -> preserve parked state even under upgrade_inhibit
-    :
 elif command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+    _dd_preserve_parked=0
+    if [ -z "$_dd_prev_dd_proto" ] && [ -s /etc/config/doanduy_5g_stash ]; then
+        if _dd_st_rsn=$(uci -q get doanduy_5g_stash.duydoan_5g.reason 2>/dev/null); then
+            [ -n "$_dd_st_rsn" ] && _dd_preserve_parked=1
+        elif grep -qE "config[[:space:]]+stash[[:space:]]+['\"]?duydoan_5g['\"]?" /etc/config/doanduy_5g_stash 2>/dev/null; then
+            # Fail closed on UCI lock/parse error when stash file clearly holds a parked duydoan_5g section
+            _dd_preserve_parked=1
+        fi
+    fi
     _dd_net_ops=$(mktemp /tmp/dd_def_net.XXXXXX 2>/dev/null || true)
     if [ -n "$_dd_net_ops" ] && [ -f "$_dd_net_ops" ]; then
         {
-            if { [ "$_dd_migrate" = "1" ] || { [ "$_dd_prev_dd_proto" = "duydoan5g" ] && [ "$_dd_prev_dd_dis" != "1" ]; }; } && [ -n "$_dd_exist_cell_if" ]; then
+            if [ "$_dd_preserve_parked" -eq 0 ] && { [ "$_dd_migrate" = "1" ] || { [ "$_dd_prev_dd_proto" = "duydoan5g" ] && [ "$_dd_prev_dd_dis" != "1" ]; }; } && [ -n "$_dd_exist_cell_if" ]; then
                 printf 'set %s.auto=0\nset %s.disabled=1\n' "$_dd_exist_cell_if" "$_dd_exist_cell_if"
             fi
-            if [ "$_dd_monitor_only" -eq 0 ]; then
+            if [ "$_dd_preserve_parked" -eq 1 ]; then
+                :
+            elif [ "$_dd_monitor_only" -eq 0 ]; then
                 printf 'set duydoan_5g=interface\nset duydoan_5g.proto=duydoan5g\n'
                 [ "$_dd_migrate" = "1" ] && printf 'set duydoan_5g.auto=1\ndelete duydoan_5g.disabled\n'
                 [ "$_dd_prev_dd_proto" = "duydoan5g" ] || printf 'delete duydoan_5g.device\n'
@@ -359,12 +369,23 @@ elif command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
         net_commit_fail=1
     fi
 else
-    if [ "$_dd_migrate" = "1" ] && [ -n "$_dd_exist_cell_if" ]; then
+    _dd_leg_preserve=0
+    if [ -z "$_dd_prev_dd_proto" ] && [ -s /etc/config/doanduy_5g_stash ]; then
+        if _dd_st_rsn=$(uci -q get doanduy_5g_stash.duydoan_5g.reason 2>/dev/null); then
+            [ -n "$_dd_st_rsn" ] && _dd_leg_preserve=1
+        elif grep -qE "config[[:space:]]+stash[[:space:]]+['\"]?duydoan_5g['\"]?" /etc/config/doanduy_5g_stash 2>/dev/null; then
+            _dd_leg_preserve=1
+        fi
+    fi
+    if [ "$_dd_leg_preserve" -eq 0 ] && [ "$_dd_migrate" = "1" ] && [ -n "$_dd_exist_cell_if" ]; then
         uci -q set "network.${_dd_exist_cell_if}.auto=0"
         uci -q set "network.${_dd_exist_cell_if}.disabled=1"
     fi
+    _dd_preserve_parked="$_dd_leg_preserve"
     net_commit_fail=0
-    if [ "$_dd_monitor_only" -eq 0 ]; then
+    if [ "$_dd_leg_preserve" -eq 1 ]; then
+        :
+    elif [ "$_dd_monitor_only" -eq 0 ]; then
         uci set network.duydoan_5g=interface
         uci set network.duydoan_5g.proto='duydoan5g'
         if [ "$_dd_migrate" = "1" ]; then
@@ -411,7 +432,7 @@ if [ -f /etc/config/firewall ]; then
             _dd_fw_ops=$(mktemp /tmp/dd_def_fw.XXXXXX 2>/dev/null || true)
             if [ -n "$_dd_fw_ops" ] && [ -f "$_dd_fw_ops" ]; then
                 {
-                    if [ "$_dd_migrate" = "1" ]; then
+                    if [ "$_dd_migrate" = "1" ] && [ "${_dd_preserve_parked:-0}" -eq 0 ]; then
                         for old_if in wwan0 wwan0_4 wwan0_6; do
                             printf 'del_list %s.network=%s\n' "$wan_zone" "$old_if"
                         done
@@ -429,7 +450,7 @@ if [ -f /etc/config/firewall ]; then
                 net_commit_fail=1
             fi
         else
-            if [ "$_dd_migrate" = "1" ]; then
+            if [ "$_dd_migrate" = "1" ] && [ "${_dd_preserve_parked:-0}" -eq 0 ]; then
                 for old_if in wwan0 wwan0_4 wwan0_6; do
                     uci del_list "firewall.${wan_zone}.network=$old_if" 2>/dev/null
                 done

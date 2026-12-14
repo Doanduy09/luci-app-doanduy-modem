@@ -40,10 +40,39 @@ proto_duydoan5g_setup() {
 }
 
 proto_duydoan5g_teardown() {
-	local interface="$1" dpid="" dstart="" cur_start="" w=0 holds_wdm=0 fdp="" lkp="" dd_run="${WWAN_RUN_DIR:-/var/run/doanduy}"
+	local interface="$1" dpid="" id_pid="" dstart="" cur_start="" w=0 holds_wdm=0 fdp="" lkp="" dd_run="${WWAN_RUN_DIR:-/var/run/doanduy}" _id_line="" _id_rest=""
 	logger -t duydoan5g "Gracefully stopping 5G dialer for $interface..."
 	dpid=$(cat "/var/run/duydoan5g_${interface}.pid" 2>/dev/null | tr -cd '0-9')
-	dstart=$(awk -F'|' 'NR==1{print $2}' "${dd_run}/duydoan5g_${interface}.id" 2>/dev/null | tr -cd '0-9')
+	if [ -r "${dd_run}/duydoan5g_${interface}.id" ]; then
+		read -r _id_line < "${dd_run}/duydoan5g_${interface}.id" 2>/dev/null || _id_line=""
+		case "$_id_line" in
+			*"|"*)
+				id_pid="${_id_line%%|*}"
+				_id_rest="${_id_line#*|}"
+				dstart="${_id_rest%%|*}"
+				;;
+		esac
+		id_pid=$(printf '%s' "$id_pid" | tr -cd '0-9')
+		dstart=$(printf '%s' "$dstart" | tr -cd '0-9')
+		if [ -n "$dpid" ] && [ -n "$id_pid" ] && [ "$id_pid" != "$dpid" ]; then
+			if [ -n "$dstart" ] && [ -r "/proc/${id_pid}/stat" ] && [ -r "/proc/${id_pid}/cmdline" ]; then
+				cur_start=$(sed 's/^.*)[[:space:]]*//' "/proc/${id_pid}/stat" 2>/dev/null | awk '{print $20}')
+				if [ -n "$cur_start" ] && [ "$cur_start" = "$dstart" ] && tr '\0' ' ' < "/proc/${id_pid}/cmdline" 2>/dev/null | grep -q 'duydoan5g_dialer'; then
+					dpid="$id_pid"
+				elif tr '\0' ' ' < "/proc/${dpid}/cmdline" 2>/dev/null | grep -q 'duydoan5g_dialer'; then
+					dstart=""
+				else
+					dpid=""
+				fi
+			elif tr '\0' ' ' < "/proc/${dpid}/cmdline" 2>/dev/null | grep -q 'duydoan5g_dialer'; then
+				dstart=""
+			else
+				dpid=""
+			fi
+		elif [ -z "$dpid" ] && [ -n "$id_pid" ]; then
+			dpid="$id_pid"
+		fi
+	fi
 	# Record stop token before signaling so delayed setup transitions stay fenced against stale teardown
 	mkdir -p "$dd_run" 2>/dev/null && chmod 700 "$dd_run" 2>/dev/null || true
 	printf '%s|%s\n' "${dpid:-0}" "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)" >> "${dd_run}/stop_${interface}" 2>/dev/null || true
@@ -75,16 +104,23 @@ proto_duydoan5g_teardown() {
 				/dev/cdc-wdm*|/dev/wwan*mbim*|/dev/wwan*qmi*|/dev/mhi*|/dev/bus/usb/*) holds_wdm=1; break ;;
 			esac
 		done
-		if [ "$holds_wdm" -eq 0 ]; then
-			kill -9 "$dpid" 2>/dev/null || true
-			sleep 1
-			if ! kill -0 "$dpid" 2>/dev/null; then
-				dpid=""
+		if [ "$holds_wdm" -eq 0 ] && [ -n "$dstart" ] && [ -r "/proc/${dpid}/stat" ] && [ -r "/proc/${dpid}/cmdline" ]; then
+			cur_start=$(sed 's/^.*)[[:space:]]*//' "/proc/${dpid}/stat" 2>/dev/null | awk '{print $20}')
+			if [ -n "$cur_start" ] && [ "$cur_start" = "$dstart" ] && tr '\0' ' ' < "/proc/${dpid}/cmdline" 2>/dev/null | grep -q 'duydoan5g_dialer'; then
+				# Signal through netifd's tracked task table (C waitpid-fenced, zero bare-PID reuse race!)
+				proto_kill_command "$interface" 9
+				sleep 1
+				if ! kill -0 "$dpid" 2>/dev/null; then
+					dpid=""
+				elif [ -r "/proc/${dpid}/stat" ]; then
+					cur_start=$(sed 's/^.*)[[:space:]]*//' "/proc/${dpid}/stat" 2>/dev/null | awk '{print $20}')
+					[ -n "$cur_start" ] && [ "$cur_start" != "$dstart" ] && dpid=""
+				fi
 			fi
 		fi
 		if [ -n "$dpid" ] && kill -0 "$dpid" 2>/dev/null; then
 			printf '%s|%s|dirty\n' "$dpid" "${dstart:-0}" > "${dd_run}/dirty_${interface}" 2>/dev/null || true
-			logger -t duydoan5g "Dialer $interface ($dpid) holding active device FD past 3s teardown budget; marked dirty without SIGKILL"
+			logger -t duydoan5g "Dialer $interface ($dpid) teardown left dirty without SIGKILL (holds_wdm=$holds_wdm)"
 			return 1
 		fi
 	fi
