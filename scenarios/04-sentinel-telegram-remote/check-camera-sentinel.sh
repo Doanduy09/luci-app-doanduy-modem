@@ -825,4 +825,199 @@ EOF
 	[ "$_mip" = "192.168.11.227" ]
 fi
 
-echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback)."
+# 11. Verify init.d stop preserves camera.settings.record_247=1 via stop_service and cron watchdog lifecycle
+grep -q 'stop_service' "$INITF"
+grep -q 'watchdog_tick' "$INITF"
+grep -q 'service_start' "$INITF"
+mkdir -p "$TMP_T/stop_svc/etc" "$TMP_T/stop_svc/lock" "$TMP_T/stop_svc/run"
+cat > "$TMP_T/stop_svc/etc/camera" << 'EOF'
+config settings 'settings'
+	option enabled '1'
+	option record_247 '1'
+EOF
+DOANDUY_UCI_CFG_DIR="$TMP_T/stop_svc/etc" CCTV_UCI_CONFDIR="$TMP_T/stop_svc/etc" \
+CCTV_LOCK_DIR="$TMP_T/stop_svc/lock" CCTV_RUN_DIR="$TMP_T/stop_svc/run" \
+sh "$REC" stop_service
+grep -q "option record_247 '1'" "$TMP_T/stop_svc/etc/camera"
+
+# 12. Verify Old-prerm immunity (record_247=0 without user_paused=1 self-heals), explicit stop honors user_paused=1, and stalled ffmpeg reaper
+mkdir -p "$TMP_T/wd_test/etc" "$TMP_T/wd_test/lock" "$TMP_T/wd_test/run" "$TMP_T/wd_test/bin" "$TMP_T/wd_test/cache"
+cat > "$TMP_T/wd_test/bin/uci" << 'EOF'
+#!/usr/bin/env python3
+import os, re, sys
+
+args = sys.argv[1:]
+cfg_dir = os.environ.get("DOANDUY_UCI_CFG_DIR", "/etc/config")
+delta_dir = None
+i = 0
+while i < len(args):
+    a = args[i]
+    if a == "-c" and i + 1 < len(args):
+        cfg_dir = args[i + 1]; i += 2
+    elif a == "-t" and i + 1 < len(args):
+        delta_dir = args[i + 1]; i += 2
+    elif a.startswith("-"):
+        i += 1
+    else:
+        break
+
+if i >= len(args):
+    sys.exit(0)
+cmd = args[i]
+rest = args[i + 1:]
+
+def parse_file(p):
+    secs = []
+    cur = None
+    if os.path.exists(p):
+        with open(p, "r", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                m = re.match(r"^config\s+(\S+)(?:\s+['\"]?([^'\"\s]+)['\"]?)?", s)
+                if m:
+                    cur = {"type": m.group(1), "name": m.group(2) or "", "opts": {}}
+                    secs.append(cur)
+                    continue
+                m = re.match(r"^option\s+(\S+)\s+(.*)$", s)
+                if m and cur is not None:
+                    v = m.group(2).strip()
+                    if len(v) >= 2 and v[0] in ("'", '"') and v[-1] == v[0]:
+                        v = v[1:-1]
+                    cur["opts"][m.group(1)] = v
+    return secs
+
+def dump_file(p, secs):
+    out = []
+    for sec in secs:
+        hdr = f"config {sec['type']} '{sec['name']}'" if sec["name"] else f"config {sec['type']}"
+        out.append(hdr)
+        for k, v in sec["opts"].items():
+            out.append(f"\toption {k} '{v}'")
+        out.append("")
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out))
+
+if cmd == "set" and rest:
+    spec = rest[0]
+    lhs, _, val = spec.partition("=")
+    parts = lhs.split(".", 2)
+    if len(parts) >= 2:
+        pkg, sec = parts[0], parts[1]
+        opt = parts[2] if len(parts) == 3 else None
+        stage_p = os.path.join(delta_dir or cfg_dir, pkg)
+        src_p = stage_p if os.path.exists(stage_p) else os.path.join(cfg_dir, pkg)
+        secs = parse_file(src_p)
+        found = next((x for x in secs if x["name"] == sec), None)
+        if opt is None:
+            if found is None:
+                secs.append({"type": val or sec, "name": sec, "opts": {}})
+        else:
+            if found is None:
+                found = {"type": sec, "name": sec, "opts": {}}
+                secs.append(found)
+            found["opts"][opt] = val
+        dump_file(stage_p, secs)
+elif cmd == "commit" and rest:
+    pkg = rest[0]
+    if delta_dir:
+        sp = os.path.join(delta_dir, pkg)
+        dp = os.path.join(cfg_dir, pkg)
+        if os.path.exists(sp):
+            os.replace(sp, dp)
+sys.exit(0)
+EOF
+cat > "$TMP_T/wd_test/etc/camera" << 'EOF'
+config settings 'settings'
+	option enabled '1'
+	option record_247 '0'
+	option cache_dir '/tmp/wd_cache_unused'
+
+config camera 'cam1'
+	option name 'Cam Watchdog'
+	option ip '192.168.1.237'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.237:554/stream1'
+	option enabled '1'
+	option record_247 '1'
+EOF
+cat > "$TMP_T/wd_test/bin/mock_ffmpeg" << 'EOF'
+#!/bin/sh
+sleep 10
+exit 0
+EOF
+cat > "$TMP_T/wd_test/bin/mock_bot" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$TMP_T/wd_test/bin/uci" "$TMP_T/wd_test/bin/mock_ffmpeg" "$TMP_T/wd_test/bin/mock_bot"
+
+DOANDUY_UCI_CFG_DIR="$TMP_T/wd_test/etc" CCTV_UCI_CONFDIR="$TMP_T/wd_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/wd_test/lock" DOANDUY_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_LOCK_DIR="$TMP_T/wd_test/lock" CCTV_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_VAULT_LOCK="$TMP_T/wd_test/lock/vault.lock" VAULT_COMMIT_JOURNAL="$TMP_T/wd_test/etc/.commit.json" \
+CCTV_PATH_PREFIX="$TMP_T/wd_test/bin" PATH="$TMP_T/wd_test/bin:$PATH" \
+CCTV_SELF_BIN="$REC" CCTV_BOT_BIN="$TMP_T/wd_test/bin/mock_bot" CCTV_FFMPEG_BIN="$TMP_T/wd_test/bin/mock_ffmpeg" \
+CCTV_ALLOW_UNMOUNTED_LOCAL=1 sh "$REC" watchdog_tick >/dev/null 2>&1
+sed -n "/^config settings /,/^config /p" "$TMP_T/wd_test/etc/camera" | grep -q "option record_247 '1'"
+sed -n "/^config settings /,/^config /p" "$TMP_T/wd_test/etc/camera" | grep -q "option user_paused '0'"
+
+# Explicit stop sets record_247=0 and user_paused=1; subsequent watchdog_tick MUST stay stopped!
+DOANDUY_UCI_CFG_DIR="$TMP_T/wd_test/etc" CCTV_UCI_CONFDIR="$TMP_T/wd_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/wd_test/lock" DOANDUY_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_LOCK_DIR="$TMP_T/wd_test/lock" CCTV_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_VAULT_LOCK="$TMP_T/wd_test/lock/vault.lock" VAULT_COMMIT_JOURNAL="$TMP_T/wd_test/etc/.commit.json" \
+CCTV_PATH_PREFIX="$TMP_T/wd_test/bin" PATH="$TMP_T/wd_test/bin:$PATH" \
+CCTV_SELF_BIN="$REC" CCTV_BOT_BIN="$TMP_T/wd_test/bin/mock_bot" CCTV_FFMPEG_BIN="$TMP_T/wd_test/bin/mock_ffmpeg" \
+CCTV_ALLOW_UNMOUNTED_LOCAL=1 sh "$REC" stop >/dev/null 2>&1
+sed -n "/^config settings /,/^config /p" "$TMP_T/wd_test/etc/camera" | grep -q "option record_247 '0'"
+sed -n "/^config settings /,/^config /p" "$TMP_T/wd_test/etc/camera" | grep -q "option user_paused '1'"
+
+DOANDUY_UCI_CFG_DIR="$TMP_T/wd_test/etc" CCTV_UCI_CONFDIR="$TMP_T/wd_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/wd_test/lock" DOANDUY_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_LOCK_DIR="$TMP_T/wd_test/lock" CCTV_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_VAULT_LOCK="$TMP_T/wd_test/lock/vault.lock" VAULT_COMMIT_JOURNAL="$TMP_T/wd_test/etc/.commit.json" \
+CCTV_PATH_PREFIX="$TMP_T/wd_test/bin" PATH="$TMP_T/wd_test/bin:$PATH" \
+CCTV_SELF_BIN="$REC" CCTV_BOT_BIN="$TMP_T/wd_test/bin/mock_bot" CCTV_FFMPEG_BIN="$TMP_T/wd_test/bin/mock_ffmpeg" \
+CCTV_ALLOW_UNMOUNTED_LOCAL=1 sh "$REC" watchdog_tick >/dev/null 2>&1
+sed -n "/^config settings /,/^config /p" "$TMP_T/wd_test/etc/camera" | grep -q "option record_247 '0'"
+
+# Stalled ffmpeg detection terminates only the frozen recorder process
+cat > "$TMP_T/wd_test/etc/camera" << 'EOF'
+config settings 'settings'
+	option enabled '1'
+	option record_247 '1'
+	option user_paused '0'
+EOF
+: > "$TMP_T/wd_test/cache/Clip_stalled.mkv.part"
+printf '%s\n' "$TMP_T/wd_test/cache/Clip_stalled.mkv.part" > "$TMP_T/wd_test/run/cctv_active_cam99.out"
+sleep 2
+sleep 20 &
+_stall_pid=$!
+_stall_st=$(awk '{sub(/^.*\) /, ""); print $20}' "/proc/${_stall_pid}/stat" 2>/dev/null || true)
+printf '%s %s\n' "$_stall_pid" "$_stall_st" > "$TMP_T/wd_test/run/cctv_ffmpeg_cam99.pid"
+DOANDUY_UCI_CFG_DIR="$TMP_T/wd_test/etc" CCTV_UCI_CONFDIR="$TMP_T/wd_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/wd_test/lock" DOANDUY_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_LOCK_DIR="$TMP_T/wd_test/lock" CCTV_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_VAULT_LOCK="$TMP_T/wd_test/lock/vault.lock" VAULT_COMMIT_JOURNAL="$TMP_T/wd_test/etc/.commit.json" \
+CCTV_PATH_PREFIX="$TMP_T/wd_test/bin" PATH="$TMP_T/wd_test/bin:$PATH" \
+CCTV_SELF_BIN="$REC" CCTV_BOT_BIN="$TMP_T/wd_test/bin/mock_bot" CCTV_FFMPEG_BIN="$TMP_T/wd_test/bin/mock_ffmpeg" \
+CCTV_ALLOW_UNMOUNTED_LOCAL=1 CCTV_STALE_PART_SEC=1 sh "$REC" watchdog_tick >/dev/null 2>&1
+sleep 1
+! kill -0 "$_stall_pid" 2>/dev/null
+rm -f "$TMP_T/wd_test/run/cctv_ffmpeg_cam99.pid" "$TMP_T/wd_test/run/cctv_active_cam99.out"
+
+# Clean stop of wd_test workers before exit
+DOANDUY_UCI_CFG_DIR="$TMP_T/wd_test/etc" CCTV_UCI_CONFDIR="$TMP_T/wd_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/wd_test/lock" DOANDUY_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_LOCK_DIR="$TMP_T/wd_test/lock" CCTV_RUN_DIR="$TMP_T/wd_test/run" \
+CCTV_VAULT_LOCK="$TMP_T/wd_test/lock/vault.lock" VAULT_COMMIT_JOURNAL="$TMP_T/wd_test/etc/.commit.json" \
+CCTV_PATH_PREFIX="$TMP_T/wd_test/bin" PATH="$TMP_T/wd_test/bin:$PATH" \
+sh "$REC" stop_service >/dev/null 2>&1 || true
+
+# Verify curl OOM & socket stall hardening flags in cctv_bot_daemon.sh
+grep -q -- '--http1\.1' "$BOT"
+grep -q -- '--speed-limit 10240' "$BOT"
+grep -q -- '--speed-time 30' "$BOT"
+
+echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback, NVR Watchdog)."

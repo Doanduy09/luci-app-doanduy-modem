@@ -2,18 +2,55 @@
 START=99
 STOP=10
 
+for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh; do
+	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
+done
+
+NVR_CRON_MARKER="/usr/bin/cloud_cam_recorder_daemon.sh watchdog_tick"
+NVR_CRON_LINE="* * * * * [ -x /usr/bin/cloud_cam_recorder_daemon.sh ] && /usr/bin/cloud_cam_recorder_daemon.sh watchdog_tick >/dev/null 2>&1"
+
+_arm_nvr_cron() {
+	mkdir -p /etc/crontabs 2>/dev/null || true
+	if command -v doanduy_crontab_update >/dev/null 2>&1; then
+		doanduy_crontab_update "$NVR_CRON_MARKER" add "$NVR_CRON_LINE" >/dev/null 2>&1 || true
+		return 0
+	fi
+	if ! grep -Fq "$NVR_CRON_MARKER" /etc/crontabs/root 2>/dev/null; then
+		grep -Fv "$NVR_CRON_MARKER" /etc/crontabs/root > /etc/crontabs/.root.nvr.$$ 2>/dev/null || : > /etc/crontabs/.root.nvr.$$
+		printf '%s\n' "$NVR_CRON_LINE" >> /etc/crontabs/.root.nvr.$$
+		mv -f /etc/crontabs/.root.nvr.$$ /etc/crontabs/root 2>/dev/null || rm -f /etc/crontabs/.root.nvr.$$ 2>/dev/null || true
+		[ -z "${DOANDUY_SKIP_CRON_RELOAD:-}" ] && { /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true; }
+	fi
+}
+
+_disarm_nvr_cron() {
+	if command -v doanduy_crontab_update >/dev/null 2>&1; then
+		doanduy_crontab_update "$NVR_CRON_MARKER" remove >/dev/null 2>&1 || true
+		return 0
+	fi
+	if [ -f /etc/crontabs/root ] && grep -Fq "$NVR_CRON_MARKER" /etc/crontabs/root 2>/dev/null; then
+		grep -Fv "$NVR_CRON_MARKER" /etc/crontabs/root > /etc/crontabs/.root.nvr.$$ 2>/dev/null || : > /etc/crontabs/.root.nvr.$$
+		mv -f /etc/crontabs/.root.nvr.$$ /etc/crontabs/root 2>/dev/null || rm -f /etc/crontabs/.root.nvr.$$ 2>/dev/null || true
+		[ -z "${DOANDUY_SKIP_CRON_RELOAD:-}" ] && { /etc/init.d/cron reload >/dev/null 2>&1 || /etc/init.d/cron restart >/dev/null 2>&1 || true; }
+	fi
+}
+
 start() {
-	/usr/bin/cloud_cam_recorder_daemon.sh start
+	_arm_nvr_cron
+	/usr/bin/cloud_cam_recorder_daemon.sh service_start
 }
 
 reload() {
+	_arm_nvr_cron
 	/usr/bin/cloud_cam_recorder_daemon.sh reload
 }
 
 restart() {
+	_arm_nvr_cron
 	/usr/bin/cloud_cam_recorder_daemon.sh restart
 }
 
 stop() {
-	/usr/bin/cloud_cam_recorder_daemon.sh stop
+	_disarm_nvr_cron
+	/usr/bin/cloud_cam_recorder_daemon.sh stop_service
 }

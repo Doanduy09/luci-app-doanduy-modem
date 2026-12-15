@@ -7,8 +7,20 @@ for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0"
 	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
 done
 LOCK_DIR="${CCTV_LOCK_DIR:-/var/lock}"
-MAX_CONCURRENT_UPLOADS="${CCTV_MAX_CONCURRENT:-2}"
-SLOT_WAIT_SEC="${CCTV_SLOT_WAIT:-30}"
+if [ -n "${CCTV_MAX_CONCURRENT:-}" ]; then
+	MAX_CONCURRENT_UPLOADS="$CCTV_MAX_CONCURRENT"
+elif [ "$(awk '/^MemTotal:/ {print $2+0; exit}' /proc/meminfo 2>/dev/null || echo 2097152)" -lt 1258291 ]; then
+	MAX_CONCURRENT_UPLOADS=1
+else
+	MAX_CONCURRENT_UPLOADS=2
+fi
+if [ -n "${CCTV_SLOT_WAIT:-}" ]; then
+	SLOT_WAIT_SEC="$CCTV_SLOT_WAIT"
+elif [ "$MAX_CONCURRENT_UPLOADS" -le 1 ]; then
+	SLOT_WAIT_SEC=120
+else
+	SLOT_WAIT_SEC=30
+fi
 CURL_BIN="${CCTV_CURL_BIN:-curl}"
 ADB_BIN="${CCTV_ADB_BIN:-adb}"
 
@@ -3148,7 +3160,12 @@ dispatch_video_internal() {
 		local safe_btok="" _mbim_pace="" _def_dev="" _tg_cfg="" _tg_res_f="" _old_umask="" _tg_trc=0
 		safe_btok=$(curl_cfg_escape "$b_token")
 		_def_dev=$(ip -4 route get 149.154.167.220 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
-		case "$_def_dev" in wwan*|usb*|rmnet*) _mbim_pace="--limit-rate 2500k" ;; esac
+		case "$_def_dev" in
+			wwan*|usb*|rmnet*|mhi*) _mbim_pace="--limit-rate 2500k" ;;
+		esac
+		if [ -z "$_mbim_pace" ] && [ "$MAX_CONCURRENT_UPLOADS" -le 1 ]; then
+			_mbim_pace="--limit-rate 4000k"
+		fi
 		# Grok A2: Store Telegram bot token in a mode-0600 curl -K temp config file created under umask 077 and cleaned in trap!
 		_old_umask=$(umask)
 		umask 077
@@ -3165,7 +3182,7 @@ dispatch_video_internal() {
 		printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$safe_btok" > "$_tg_cfg"
 		_tg_do_post() {
 			local _field="$1"
-			printf '# %s\n' "$_field" | "$CURL_BIN" -4 -sS --connect-timeout 15 -m 180 --retry 1 $_mbim_pace -K "$_tg_cfg" -K - \
+			printf '# %s\n' "$_field" | "$CURL_BIN" -4 -sS --http1.1 --no-buffer --connect-timeout 15 --speed-limit 10240 --speed-time 30 -m 240 --retry 1 $_mbim_pace -K "$_tg_cfg" -K - \
 				--form-string "chat_id=${c_id}" \
 				-F "${_field}=@${video_file}" \
 				--form-string "caption=${cap}" \

@@ -14,7 +14,13 @@ SELF_BIN="${CCTV_SELF_BIN:-/usr/bin/cloud_cam_recorder_daemon.sh}"
 FFMPEG_BIN="${CCTV_FFMPEG_BIN:-/usr/bin/ffmpeg}"
 DHCP_LEASES="${CCTV_DHCP_LEASES:-/tmp/dhcp.leases}"
 ARP_FILE="${CCTV_ARP_FILE:-/proc/net/arp}"
-MAX_CONCURRENT_UPLOADS="${CCTV_MAX_CONCURRENT:-2}"
+if [ -n "${CCTV_MAX_CONCURRENT:-}" ]; then
+	MAX_CONCURRENT_UPLOADS="$CCTV_MAX_CONCURRENT"
+elif [ "$(awk '/^MemTotal:/ {print $2+0; exit}' /proc/meminfo 2>/dev/null || echo 2097152)" -lt 1258291 ]; then
+	MAX_CONCURRENT_UPLOADS=1
+else
+	MAX_CONCURRENT_UPLOADS=2
+fi
 
 read_vault_rev() {
 	local rv="1"
@@ -364,15 +370,18 @@ LUA_TCP_PROBE
 }
 
 ensure_ffmpeg() {
-	if [ ! -x "$FFMPEG_BIN" ] && [ "$FFMPEG_BIN" = "/usr/bin/ffmpeg" ] && [ -x /mnt/mmcblk0p27/bin/ffmpeg ] && [ ! -L /mnt/mmcblk0p27/bin/ffmpeg ]; then
-		local _ow _perm
-		_ow=$(stat -c '%u' /mnt/mmcblk0p27/bin/ffmpeg 2>/dev/null || echo "")
-		_perm=$(stat -c '%a' /mnt/mmcblk0p27/bin/ffmpeg 2>/dev/null || echo "")
-		case "${_ow}:${_perm}" in
-			0:755|0:750|0:700|0:555|0:500)
-				ln -sf /mnt/mmcblk0p27/bin/ffmpeg /usr/bin/ffmpeg 2>/dev/null
-				;;
-		esac
+	if [ ! -x "$FFMPEG_BIN" ] && [ "$FFMPEG_BIN" = "/usr/bin/ffmpeg" ]; then
+		local _cand="" _ow="" _perm=""
+		for _cand in /mnt/mmcblk0p27/bin/ffmpeg /mnt/*/bin/ffmpeg; do
+			[ -f "$_cand" ] && [ -x "$_cand" ] && [ ! -L "$_cand" ] || continue
+			_ow=$(stat -c '%u' "$_cand" 2>/dev/null || echo "")
+			_perm=$(stat -c '%a' "$_cand" 2>/dev/null || echo "")
+			case "${_ow}:${_perm}" in
+				0:755|0:750|0:700|0:555|0:500)
+					ln -sf "$_cand" /usr/bin/ffmpeg 2>/dev/null && break
+					;;
+			esac
+		done
 	fi
 	[ -x "$FFMPEG_BIN" ] || command -v ffmpeg >/dev/null 2>&1
 }
@@ -1148,9 +1157,9 @@ trigger_pending_uploads() {
 						flock -x -n 9 2>/dev/null || exit 0
 						if [ -f "$clip" ]; then
 							_n_att=$((rcnt + 1))
-							_exp=$_n_att; [ "$_exp" -gt 6 ] && _exp=6
+							_exp=$_n_att; [ "$_exp" -gt 4 ] && _exp=4
 							_delay=$(( 60 << _exp ))
-							[ "$_delay" -gt 3600 ] && _delay=3600
+							[ "$_delay" -gt 300 ] && _delay=300
 							_now2=$(date +%s 2>/dev/null || echo 0)
 							if [ ! -L "$RETRY_DIR" ] && (umask 077; mkdir -m 700 -p "$RETRY_DIR") 2>/dev/null && [ -d "$RETRY_DIR" ] && [ ! -L "$RETRY_DIR" ]; then
 								_rtmp=$(umask 077 && mktemp "${RETRY_DIR}/.nvr_retry_${ckey}.tmp.XXXXXX" 2>/dev/null || true)
@@ -2171,7 +2180,13 @@ EOF_MR
 # N08: Serialize persistent camera.settings.record_247 writes under VAULT_LOCK + /var/lock/doanduy_uci_camera.lock
 # via isolated doanduy_uci_tx_commit (100% isolated from /tmp/.uci/camera — NEVER call bare `uci commit camera`)!
 set_camera_record_247_atomic() {
-	local val="$1" vlock="${CCTV_VAULT_LOCK:-${LOCK_DIR}/doanduy_vault.lock}" vjournal="${VAULT_COMMIT_JOURNAL:-/etc/config/.doanduy_vault_commit.json}" vbin="${CCTV_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}"
+	local val="$1" paused="${2:-}" vlock="${CCTV_VAULT_LOCK:-${LOCK_DIR}/doanduy_vault.lock}" vjournal="${VAULT_COMMIT_JOURNAL:-/etc/config/.doanduy_vault_commit.json}" vbin="${CCTV_VAULT_BIN:-/usr/libexec/rpcd/doanduy.vault}"
+	local cur_rec="" cur_paused=""
+	cur_rec=$(cam_uci_get settings record_247 2>/dev/null || true)
+	cur_paused=$(cam_uci_get settings user_paused 2>/dev/null || true)
+	if [ "$cur_rec" = "$val" ] && { [ -z "$paused" ] || [ "${cur_paused:-0}" = "$paused" ]; }; then
+		return 0
+	fi
 	mkdir -p "$(dirname "$vlock")" 2>/dev/null || true
 	(
 		{ command exec 6>&- 7>&- 8>&-; } 2>/dev/null || true
@@ -2195,12 +2210,45 @@ set_camera_record_247_atomic() {
 		fi
 		_ops_f=$(mktemp /tmp/dd_nvr_ops.XXXXXX 2>/dev/null || true)
 		[ -n "$_ops_f" ] || exit 1
-		printf 'set settings=settings\nset settings.record_247=%s\n' "$val" > "$_ops_f" || { rm -f "$_ops_f" 2>/dev/null || true; exit 1; }
+		{
+			printf 'set settings=settings\nset settings.record_247=%s\n' "$val"
+			[ -n "$paused" ] && printf 'set settings.user_paused=%s\n' "$paused"
+		} > "$_ops_f" || { rm -f "$_ops_f" 2>/dev/null || true; exit 1; }
 		_tx_rc=0
 		DOANDUY_UCI_ALLOW_CREATE=1 DOANDUY_UCI_LOCK_DIR="${DOANDUY_UCI_LOCK_DIR:-$LOCK_DIR}" doanduy_uci_tx_commit camera "$_ops_f" || _tx_rc=$?
 		rm -f "$_ops_f" 2>/dev/null || true
+		[ "$_tx_rc" -eq 0 ] || [ "$_tx_rc" -eq 3 ] && exit 0
 		exit "$_tx_rc"
 	) 4>>"$vlock"
+}
+
+has_active_enabled_camera() {
+	local _cams="" _s="" _en="" _rec="" _en_rc=0 _rec_rc=0
+	_cams=$(cam_uci_list_cams 2>/dev/null || true)
+	for _s in $_cams; do
+		_en_rc=0; _rec_rc=0
+		_en=$(cam_uci_get "$_s" enabled) || _en_rc=$?
+		_rec=$(cam_uci_get "$_s" record_247) || _rec_rc=$?
+		[ "$_en_rc" -ne 0 ] && _en="0"
+		[ "$_rec_rc" -ne 0 ] && _rec="1"
+		if [ "$_en" = "1" ] && [ "$_rec" != "0" ]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+should_run_nvr_auto() {
+	local _up="" _gr=""
+	_up=$(cam_uci_get settings user_paused 2>/dev/null || echo "0")
+	[ "$_up" = "1" ] && return 1
+	_gr=$(cam_uci_get settings record_247 2>/dev/null || true)
+	[ "$_gr" = "1" ] && return 0
+	if has_active_enabled_camera; then
+		logger -t cloud_cam_nvr "Auto-healing camera.settings.record_247=1 (enabled cameras present and user_paused!=1)"
+		return 0
+	fi
+	return 1
 }
 
 # Identify ANY process (including legacy r89 `ffmpeg -i pipe:0` or orphaned backoff sleep) currently holding the camera lockfile inode via /proc/<pid>/fd!
@@ -2292,7 +2340,7 @@ start_daemon_locked() {
 	mkdir -p "$LOCK_DIR" "$RUN_DIR"
 	ensure_cache_dir_safe "$CACHE_DIR" || { CACHE_DIR="/tmp/cctv_cache"; mkdir -p "$CACHE_DIR"; }
 	record_cache_root "$CACHE_DIR"
-	set_camera_record_247_atomic 1 || return 1
+	set_camera_record_247_atomic 1 0 || return 1
 	local started=0 s="" en="" rec=""
 	for s in $(cam_uci_list_cams); do
 		en=$(cam_uci_get "$s" enabled || echo "0")
@@ -2397,7 +2445,7 @@ stop_daemon_locked() {
 	local keep_uci="${1:-0}"
 	local mpid="" mst="" pidf="" lk="" cid="" all_cids="" stop_rc=0 i=0 still_held=0
 	if [ "$keep_uci" != "1" ]; then
-		if ! set_camera_record_247_atomic 0; then
+		if ! set_camera_record_247_atomic 0 1; then
 			logger -t cloud_cam_nvr "ERROR stop_daemon: failed to persist camera.settings.record_247=0"
 			stop_rc=1
 		fi
@@ -2460,6 +2508,93 @@ stop_daemon() {
 	with_control_lock wait stop_daemon_locked
 }
 
+stop_service_daemon() {
+	with_control_lock wait stop_daemon_locked 1
+}
+
+service_start_locked() {
+	if should_run_nvr_auto; then
+		start_daemon_locked
+		return $?
+	fi
+	logger -t cloud_cam_nvr "service_start: user_paused or no active cameras; staying stopped"
+	return 0
+}
+
+service_start_daemon() {
+	with_control_lock wait service_start_locked
+}
+
+kill_stalled_ffmpeg_locked() {
+	local stale_sec="${CCTV_STALE_PART_SEC:-120}" pidf="" cid="" fpid="" fst="" act_out="" act_p="" chk_f="" now_ts=0 mt=0 age=0 _c=""
+	case "$stale_sec" in ''|*[!0-9]*) stale_sec=120 ;; esac
+	[ "$stale_sec" -gt 0 ] || return 0
+	now_ts=$(date +%s 2>/dev/null || echo 0)
+	case "$now_ts" in ''|*[!0-9]*) now_ts=0 ;; esac
+	[ "$now_ts" -gt 0 ] || return 0
+	for pidf in "${RUN_DIR}"/cctv_ffmpeg_*.pid; do
+		[ -f "$pidf" ] || continue
+		cid="${pidf#${RUN_DIR}/cctv_ffmpeg_}"
+		cid="${cid%.pid}"
+		read -r fpid fst < "$pidf" 2>/dev/null || continue
+		pid_matches_identity "$fpid" "$fst" "" || continue
+		act_out="${RUN_DIR}/cctv_active_${cid}.out"
+		act_p=""
+		[ -f "$act_out" ] && [ ! -L "$act_out" ] && act_p=$(head -n 1 "$act_out" 2>/dev/null || true)
+		chk_f=""
+		if [ -n "$act_p" ] && [ -e "$act_p" ] && [ ! -L "$act_p" ]; then
+			chk_f="$act_p"
+		elif [ -f "$act_out" ]; then
+			chk_f="$act_out"
+		fi
+		[ -n "$chk_f" ] || continue
+		mt=$(stat -c '%Y' "$chk_f" 2>/dev/null || date -r "$chk_f" '+%s' 2>/dev/null || echo 0)
+		case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+		[ "$mt" -gt 0 ] || continue
+		age=$(( now_ts - mt ))
+		if [ "$age" -gt "$stale_sec" ]; then
+			logger -t cloud_cam_nvr "⚠️ Stalled ffmpeg detected for ${cid} (no growth for ${age}s > ${stale_sec}s); restarting recorder PID ${fpid}"
+			kill -TERM -- "-${fpid}" 2>/dev/null || true
+			kill -TERM "$fpid" 2>/dev/null || true
+			for _c in $(pgrep -P "$fpid" 2>/dev/null || true); do
+				kill -TERM "$_c" 2>/dev/null || true
+			done
+		fi
+	done
+}
+
+watchdog_tick_locked() {
+	ensure_ffmpeg || return 0
+	mkdir -p "$LOCK_DIR" "$RUN_DIR" 2>/dev/null || true
+	local _up="" _gr=""
+	_up=$(cam_uci_get settings user_paused 2>/dev/null || echo "0")
+	[ "$_up" = "1" ] && return 0
+	_gr=$(cam_uci_get settings record_247 2>/dev/null || true)
+	if [ "$_gr" != "1" ]; then
+		if has_active_enabled_camera; then
+			logger -t cloud_cam_nvr "Watchdog auto-healing camera.settings.record_247=1 after unpaused stop"
+			start_daemon_locked
+			return $?
+		fi
+		return 0
+	fi
+	CACHE_DIR=$(get_cache_dir)
+	ensure_cache_dir_safe "$CACHE_DIR" || { CACHE_DIR="/tmp/cctv_cache"; mkdir -p "$CACHE_DIR"; }
+	record_cache_root "$CACHE_DIR"
+	kill_stalled_ffmpeg_locked
+	reconcile_workers_locked || true
+	if has_active_enabled_camera && ! is_master_running; then
+		logger -t cloud_cam_nvr "⚠️ Watchdog respawning dead master NVR loop"
+		"$SELF_BIN" master </dev/null >/dev/null 2>&1 6>&- 7>&- 8>&- &
+	fi
+	trigger_pending_uploads "$MAX_CONCURRENT_UPLOADS" || true
+	return 0
+}
+
+watchdog_tick() {
+	with_control_lock try watchdog_tick_locked
+}
+
 restart_daemon() {
 	mkdir -p "$LOCK_DIR" "$RUN_DIR" 2>/dev/null || true
 	(
@@ -2469,17 +2604,15 @@ restart_daemon() {
 			[ "$_rl_i" -ge 30 ] && exit 1
 			sleep 1
 		done
-		local prev_rec=""
-		prev_rec=$(cam_uci_get settings record_247 2>/dev/null || echo "1")
 		if ! stop_daemon_locked 1; then
 			logger -t cloud_cam_nvr "ERR restart_daemon aborted: stop_daemon_locked failed (camera locks still held)"
 			exit 1
 		fi
 		sleep 1
-		if [ "$prev_rec" = "1" ]; then
+		if should_run_nvr_auto; then
 			start_daemon_locked
 		else
-			logger -t cloud_cam_nvr "restart_daemon: record_247=${prev_rec}; staying stopped"
+			logger -t cloud_cam_nvr "restart_daemon: user_paused=1 or no active cameras; staying stopped"
 			exit 0
 		fi
 	) 6>"${LOCK_DIR}/cctv_control.lock"
@@ -2498,9 +2631,12 @@ case "$1" in
 	sweep_orphans) sweep_orphan_parts ;;
 	reconcile) reconcile_workers ;;
 	start) start_daemon ;;
+	service_start) service_start_daemon ;;
+	watchdog_tick) watchdog_tick ;;
 	reload) reload_daemon ;;
 	stop) stop_daemon ;;
+	stop_service) stop_service_daemon ;;
 	restart) restart_daemon ;;
 	status) status_daemon ;;
-	*) echo "Usage: $0 {start|reload|stop|restart|status|loop|master}"; exit 1 ;;
+	*) echo "Usage: $0 {start|reload|stop|stop_service|restart|status|loop|master}"; exit 1 ;;
 esac

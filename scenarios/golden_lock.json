@@ -218,8 +218,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-14T02:20:01.869Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-15T23:40:58.432Z",
+      "verified_on": "debian-sh-and-busybox-ash-r182",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -229,7 +229,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/init.d/cloud_cam_nvr": {
-          "sha256": "662395484c8e5a82a4099cdf6e4ccadc42365dde477f5dcf1a545c8eaecf2deb",
+          "sha256": "0cd294184f9d5e8dea74fa4db27b50dc3bb987fe819d1c3e85387abbdbc98bf7",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_auto": {
@@ -237,11 +237,11 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cctv_bot_daemon.sh": {
-          "sha256": "fe5c0ac6bb58cc297525d118c1c338b60a31ef42550f05f53b595f433b6a2304",
+          "sha256": "469fbb239207e352f29b9a1061dde1e7ca43f7189fa2be8bc82a7bf37fea74b0",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cloud_cam_recorder_daemon.sh": {
-          "sha256": "86a927641b6567c41f366859c6edab25ac414d4d115e1757743451e5651667b4",
+          "sha256": "3e3f7ec1b7e1543c339eb31b652ec437d8d3864202a5ffe043609471bbc268d2",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh": {
@@ -269,7 +269,7 @@
           "mode": "100644"
         },
         "scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh": {
-          "sha256": "dbad66c2346560072813d84b4629eb61538de482be6481c0b7242a36fcd55a01",
+          "sha256": "39109cf9035d623b8a74ea82ef76d40e2122090e3734a62a8618f131e5c367d9",
           "mode": "100755"
         },
         "scenarios/04-sentinel-telegram-remote/check.ps1": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T19:09:38.778Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-15T23:40:58.493Z",
+      "verified_on": "PKG_RELEASE=182",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "f5dfb3a5e5e722f18339cf8f06607131a1b6c0d8db73ea315c0f2e1a9bbc0343",
+          "sha256": "c0ded3468fff237714e0bddd0b3c0bb2a71ecaf3150438ed94a392e3dfa85514",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
