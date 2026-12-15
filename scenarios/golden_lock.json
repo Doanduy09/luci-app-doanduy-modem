@@ -486,7 +486,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T09:49:56.136Z",
+      "verified_at": "2026-12-15T10:39:17.119Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -537,7 +537,7 @@
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "a6451aae9f72d4d71914768395de3ae7d7581b355d85e78c4b88aa24478cecce",
+          "sha256": "2e32b0721679105c677685d8f1620473675f5bef283aca142767787ce1b47d9a",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

@@ -1026,6 +1026,41 @@ EOF_UB
             *) echo '{}' ;;
         esac
     }
+    if ! command -v jsonfilter >/dev/null 2>&1; then
+        jsonfilter() {
+            local _expr=""
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    -e) shift; _expr="${1:-}" ;;
+                esac
+                shift
+            done
+            python3 -c '
+import json, sys
+expr = sys.argv[1]
+data = json.load(sys.stdin)
+if expr == "@.interface[*].interface":
+    for it in data.get("interface", []):
+        print(it.get("interface", ""))
+elif expr == "@.proto":
+    if data.get("proto"): print(data["proto"])
+elif expr == "@.up":
+    if "up" in data: print("true" if data["up"] else "false")
+elif expr == "@.l3_device":
+    if data.get("l3_device"): print(data["l3_device"])
+elif expr == "@.device":
+    if data.get("device"): print(data["device"])
+elif expr == "@[\"ipv4-address\"][0].address":
+    addrs = data.get("ipv4-address") or []
+    if addrs and addrs[0].get("address"): print(addrs[0]["address"])
+elif expr == "@.route[@.target=\"0.0.0.0\"].target":
+    for r in data.get("route") or []:
+        if r.get("target") == "0.0.0.0":
+            print("0.0.0.0")
+            break
+' "$_expr"
+        }
+    fi
     _count_auto_wans
     [ "$AUTO_WAN_COUNT" -eq 2 ] && [ "$AUTO_HAS_DONOR" -eq 1 ]
     grep -q '204' "$MWAN_BIN"
