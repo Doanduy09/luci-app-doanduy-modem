@@ -442,7 +442,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T14:04:20.685Z",
+      "verified_at": "2026-12-15T14:14:28.097Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -457,7 +457,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "c6f6721b5a934b81135ebb97b532ec448ec80d4a5ff63481af34f484fdd7bb69",
+          "sha256": "5029ec38ba3e8d41979cb45fc3c107138716a7364c6f41b118404953f9f1eaeb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -486,7 +486,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T14:04:20.844Z",
+      "verified_at": "2026-12-15T14:14:28.448Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "c6f6721b5a934b81135ebb97b532ec448ec80d4a5ff63481af34f484fdd7bb69",
+          "sha256": "5029ec38ba3e8d41979cb45fc3c107138716a7364c6f41b118404953f9f1eaeb",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -636,7 +636,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T14:04:21.004Z",
+      "verified_at": "2026-12-15T14:14:28.605Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "53d85f9ababcb2b39a0880b1da414167745a0a501e3c0582fc45dd986118c13b",
+          "sha256": "0904da9db7eafaeccdb95d69a82c687189d5a2e4e286934f71e130cfe735d339",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

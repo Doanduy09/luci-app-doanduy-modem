@@ -6546,8 +6546,18 @@ EOF_NBHN
 			[ -n "$_udev" ] || _udev=$(get_mesh_sta_ifname 2>/dev/null || true)
 		fi
 		if [ -n "$_loc" ] && [ -n "$_rem" ] && [ -n "$_udev" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_bh_dev}" ]; then
+			local _bh_need=0 _bh_cur=""
 			if [ ! -d "${MESH_SYS_NET:-/sys/class/net}/dd_bh_tun" ]; then
+				_bh_need=1
+			else
+				_bh_cur=$(ip -d link show dev dd_bh_tun 2>/dev/null || true)
+				printf '%s' "$_bh_cur" | grep -q "gretap.*remote ${_rem} .*local ${_loc} " || _bh_need=1
+				printf '%s' "$_bh_cur" | grep -q " dev ${_udev} " || _bh_need=1
+			fi
+			if [ "$_bh_need" = "1" ]; then
 				command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
+				ip link set dev dd_bh_tun nomaster 2>/dev/null || true
+				ip link del dev dd_bh_tun 2>/dev/null || true
 				ip link add dd_bh_tun type gretap local "$_loc" remote "$_rem" dev "$_udev" ikey 253 okey 253 nopmtudisc ignore-df tos 0x00 2>/dev/null || true
 			fi
 			ip link set dev dd_bh_tun mtu 1500 master "${_bh_dev}" up 2>/dev/null || true
@@ -9219,9 +9229,21 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 			fi
 			if [ "$_bh_ok" = "1" ]; then
 				_mesh_ensure_gretap_link "${FLAT_L2_TUN_PREFIX:-dd_l2_}n${_bh_oct}" "${FLAT_BH_PFX:-172.31.253}.1" "$_bh_ip" "${FLAT_BH_DEV:-br-meshbh}" "$lan_dev" || logger -t doanduy-mesh "ctrl GRETAP ensure failed (peer=$_bh_ip)" 2>/dev/null || true
-				if [ ! -d "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_BH_DEV:-br-meshbh}" ]; then
-					ip link add "dd_bh_n${_bh_oct}" type gretap local "${FLAT_BH_PFX:-172.31.253}.1" remote "$_bh_ip" dev "${FLAT_BH_DEV:-br-meshbh}" ikey 253 okey 253 nopmtudisc ignore-df tos 0x00 2>/dev/null || true
-					ip link set dev "dd_bh_n${_bh_oct}" mtu 1500 master "${FLAT_BH_DEV:-br-meshbh}" up 2>/dev/null || true
+				if [ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_BH_DEV:-br-meshbh}" ]; then
+					local _cbh_need=0 _cbh_cur="" _cbh_loc="${FLAT_BH_PFX:-172.31.253}.1" _cbh_dev="${FLAT_BH_DEV:-br-meshbh}"
+					if [ ! -d "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}" ]; then
+						_cbh_need=1
+					else
+						_cbh_cur=$(ip -d link show dev "dd_bh_n${_bh_oct}" 2>/dev/null || true)
+						printf '%s' "$_cbh_cur" | grep -q "gretap.*remote ${_bh_ip} .*local ${_cbh_loc} " || _cbh_need=1
+						printf '%s' "$_cbh_cur" | grep -q " dev ${_cbh_dev} " || _cbh_need=1
+					fi
+					if [ "$_cbh_need" = "1" ]; then
+						ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
+						ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
+						ip link add "dd_bh_n${_bh_oct}" type gretap local "$_cbh_loc" remote "$_bh_ip" dev "$_cbh_dev" ikey 253 okey 253 nopmtudisc ignore-df tos 0x00 2>/dev/null || true
+					fi
+					ip link set dev "dd_bh_n${_bh_oct}" mtu 1500 master "$_cbh_dev" up 2>/dev/null || true
 				fi
 				_bh_live_octs="${_bh_live_octs}n${_bh_oct} "
 				[ "$_bh_pr_dn" = "true" ] && [ -n "$_bh_pr_mac" ] && _bh_d_map="${_bh_d_map}${_bh_pr_mac}|${_bh_ip} "
