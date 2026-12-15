@@ -3450,6 +3450,11 @@ local function mbim_close_cli(mdev, base_tid, expect_tgen)
                         if #rxbuf < mlen then break end
                         local pkt = rxbuf:sub(1, mlen)
                         rxbuf = rxbuf:sub(mlen + 1)
+                        if mtype == 0x80000004 and mtid == want_tid and #pkt >= 16 then
+                            if qmi_rd32le(pkt, 13) == 2 then
+                                return "not_opened"
+                            end
+                        end
                         if mtype == want_type and mtid == want_tid then
                             if check_cid12 then
                                 if #pkt >= 48 and qmi_rd32le(pkt, 13) == 1 and qmi_rd32le(pkt, 17) == 0 and pkt:sub(21, 36) == uuid_bc and qmi_rd32le(pkt, 37) == 12 then
@@ -3491,12 +3496,15 @@ local function mbim_close_cli(mdev, base_tid, expect_tgen)
     local ok_close = false
     if mbim_write_all(cmd_pkt) then
         local st1 = mbim_wait_reply(0x80000003, tid, 2500, true)
-        if st1 == 0 or st1 == 15 then
+        if st1 == "not_opened" then
+            pcall(function() fd:close() end)
+            return 79
+        elseif st1 == 0 or st1 == 15 then
             local close_tid = tid + 1
             local close_pkt = qmi_u32le(0x00000002) .. qmi_u32le(12) .. qmi_u32le(close_tid)
             if mbim_write_all(close_pkt) then
                 local st2 = mbim_wait_reply(0x80000002, close_tid, 2000, false)
-                if st2 == 0 then
+                if st2 == 0 or st2 == "not_opened" then
                     ok_close = true
                 end
             end

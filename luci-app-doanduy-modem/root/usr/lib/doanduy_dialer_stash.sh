@@ -108,14 +108,14 @@ _dd_probe_at_port() {
 		{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true
 		_r=""
 		if [ -x /usr/bin/read_pcie_sms.lua ]; then
-			_r=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$_p" --at-timeout 1500 --at "AT+CPIN?" 2>/dev/null || true)
+			_r=$(_AT_FLOCKED=1 _MODEM_AT_LOCKED=1 timeout 3 /usr/bin/read_pcie_sms.lua -p "$_p" --at-timeout 1500 --at "AT+CPIN?" 2>/dev/null || true)
 		elif command -v atinout >/dev/null 2>&1; then
 			_r=$(printf 'AT+CPIN?\r' | timeout 2 atinout - "$_p" - 2>/dev/null || true)
 		fi
 		if [ -n "$_r" ] && ! printf '%s' "$_r" | grep -qiE '\+CPIN:|\+CME ERROR:' && printf '%s' "$_r" | grep -qi 'ERROR'; then
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
-				timeout 3 /usr/bin/read_pcie_sms.lua -p "$_p" --at-timeout 1500 --at "AT+CMEE=1" >/dev/null 2>&1 || true
-				_r=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$_p" --at-timeout 1500 --at "AT+CPIN?" 2>/dev/null || true)
+				_AT_FLOCKED=1 _MODEM_AT_LOCKED=1 timeout 3 /usr/bin/read_pcie_sms.lua -p "$_p" --at-timeout 1500 --at "AT+CMEE=1" >/dev/null 2>&1 || true
+				_r=$(_AT_FLOCKED=1 _MODEM_AT_LOCKED=1 timeout 3 /usr/bin/read_pcie_sms.lua -p "$_p" --at-timeout 1500 --at "AT+CPIN?" 2>/dev/null || true)
 			elif command -v atinout >/dev/null 2>&1; then
 				printf 'AT+CMEE=1\r' | timeout 2 atinout - "$_p" - >/dev/null 2>&1 || true
 				_r=$(printf 'AT+CPIN?\r' | timeout 2 atinout - "$_p" - 2>/dev/null || true)
@@ -165,10 +165,12 @@ dd_dialer_probe_sim_present() {
 		case " $_cands " in *" $_c "*) ;; *) _cands="${_cands:+$_cands }$_c" ;; esac
 	done
 	for _c in $_cands; do
-		_rc=1
-		_dd_probe_at_port "$_c" || _rc=$?
-		[ "$_rc" -eq 0 ] && return 0
-		[ "$_rc" -eq 2 ] && _saw_nosim=1
+		if _dd_probe_at_port "$_c"; then
+			return 0
+		else
+			_rc=$?
+			[ "$_rc" -eq 2 ] && _saw_nosim=1
+		fi
 	done
 	[ "$_saw_nosim" -eq 1 ] && return 2
 	return 1

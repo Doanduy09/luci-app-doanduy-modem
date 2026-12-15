@@ -1963,6 +1963,12 @@ publish_netifd_up() {
         [ "$has_v6_dns" = 1 ] || proto_add_dns_server "2001:4860:4860::8888"
     fi
     proto_send_update "$interface" || return 1
+    if [ -w /sys/kernel/debug/hnat/hook_toggle ] && grep -qE "^DRIVER=(cdc_mbim|qmi_wwan)$" "/sys/class/net/${IFNAME}/device/uevent" 2>/dev/null; then
+        if grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
+            echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null && \
+                logger -t duydoan5g "Disabled mtk_hnat hook_toggle for ${IFNAME} (cdc_mbim/qmi_wwan)" || true
+        fi
+    fi
     dd_phase_set "ONLINE" "connected" 2>/dev/null || true
     if [ -n "$v6" ] || [ -n "$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
         apply_carrier_ipv6_route_mtu "$gw6" "$v6_mtu"
