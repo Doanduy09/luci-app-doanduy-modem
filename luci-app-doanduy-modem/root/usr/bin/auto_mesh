@@ -4016,6 +4016,7 @@ _mesh_node_has_verified_wan() {
 			[ "$_cok" = "1" ] && return 0 || return 1
 		fi
 	fi
+	_vdevs=""
 	if command -v curl >/dev/null 2>&1; then
 		for _d in $_devs; do
 			_code=$(curl -4 -s -o /dev/null -w '%{http_code}' --interface "$_d" --connect-timeout 2 --max-time 3 "https://cp.cloudflare.com/generate_204" 2>/dev/null || true)
@@ -9936,6 +9937,23 @@ enter_auto_idle() {
 	refresh_status_cache
 }
 
+_mesh_maybe_trigger_mwan_autocheck() {
+	local _cnt=0 _now_ac=0 _last_ac=0
+	[ -r /tmp/doanduy_mesh_donor_cands_count ] || return 0
+	_cnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_donor_cands_count 2>/dev/null || echo 0)
+	[ "${_cnt:-0}" -gt 0 ] 2>/dev/null || return 0
+	[ -x /usr/bin/doanduy_mwan ] || return 0
+	[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" != "1" ] || return 0
+	_now_ac=$(_mesh_mono_uptime_int 2>/dev/null || date +%s)
+	_last_ac=$(cat /tmp/doanduy_mesh_mwan_ac_ts 2>/dev/null | tr -cd '0-9' || echo 0)
+	[ -n "$_last_ac" ] || _last_ac=0
+	if [ "$_now_ac" -ge "$_last_ac" ] && [ $((_now_ac - _last_ac)) -lt 15 ]; then
+		return 0
+	fi
+	printf '%s\n' "$_now_ac" > /tmp/doanduy_mesh_mwan_ac_ts 2>/dev/null || true
+	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /usr/bin/doanduy_mwan auto_check >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+}
+
 reconcile_once() {
 	local my_epoch
 	my_epoch=$(cat "$ACTION_EPOCH_FILE" 2>/dev/null || echo 0)
@@ -10058,9 +10076,7 @@ reconcile_once() {
 		fi
 		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
-		if [ -r /tmp/doanduy_mesh_donor_cands_count ] && [ "$(tr -cd '0-9' < /tmp/doanduy_mesh_donor_cands_count 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null && [ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" != "1" ] && [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" != "1" ]; then
-			( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /usr/bin/doanduy_mwan auto_check >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-		fi
+		_mesh_maybe_trigger_mwan_autocheck
 		local ctrl_auth_pcnt ctrl_rem
 		# Carryover 7: Use strictly authorized membership count (NEVER display peer_count or synthetic WDS fallback!) for pairing decisions!
 		ctrl_auth_pcnt=$(jsonfilter -i "$CACHE_FILE" -e '@.authorized_peer_count' 2>/dev/null || echo 0)
@@ -10117,9 +10133,7 @@ reconcile_once() {
 			if [ -z "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || true)" ]; then
 				apply_controller_role
 			fi
-			if [ -r /tmp/doanduy_mesh_donor_cands_count ] && [ "$(tr -cd '0-9' < /tmp/doanduy_mesh_donor_cands_count 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null && [ -x /usr/bin/doanduy_mwan ] && [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo 0)" != "1" ] && [ "$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)" != "1" ]; then
-				( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /usr/bin/doanduy_mwan auto_check >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-			fi
+			_mesh_maybe_trigger_mwan_autocheck
 			command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
 			refresh_status_cache
 			return 0
@@ -10214,11 +10228,23 @@ reconcile_once() {
 			else
 				command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 			fi
-			if _mesh_is_l2_mode_active && [ -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
-				rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
-				sync_node_services l2_node || true
-				_mesh_ensure_node_l2_tunnel || true
-				_mesh_kick_stale_ap_clients "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)" || true
+			if _mesh_is_l2_mode_active; then
+				if [ -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
+					rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
+					sync_node_services l2_node || true
+					_mesh_ensure_node_l2_tunnel || true
+					_mesh_kick_stale_ap_clients "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)" || true
+				else
+					local _l2_svc_now=0 _l2_svc_last=0 _l2_svc_cur=""
+					_l2_svc_cur=$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null || true)
+					_l2_svc_now=$(_mesh_mono_uptime_int 2>/dev/null || echo "$now_s")
+					_l2_svc_last=$(cat /tmp/doanduy_mesh_l2_svc_chk_ts 2>/dev/null | tr -cd '0-9' || echo 0)
+					[ -n "$_l2_svc_last" ] || _l2_svc_last=0
+					if [ ! -f "${NODE_PAUSED_FLAG:-/tmp/doanduy_mesh_node_paused}" ] || [ "$_l2_svc_cur" != "l2_node" ] || [ "$_l2_svc_now" -lt "$_l2_svc_last" ] || [ $((_l2_svc_now - _l2_svc_last)) -ge 15 ]; then
+						printf '%s\n' "$_l2_svc_now" > /tmp/doanduy_mesh_l2_svc_chk_ts 2>/dev/null || true
+						sync_node_services l2_node || true
+					fi
+				fi
 			fi
 			is_epoch_current "$my_epoch" || return 0
 			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && probe_wired_mesh_upstream; then
