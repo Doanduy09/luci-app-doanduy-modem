@@ -7948,11 +7948,20 @@ apply_node_role() {
 	rm -f "$LOST_TS_FILE"
 
 	# Decide STA preservation BEFORE any channel/radio healing or tuning so a live wireless uplink is NEVER disrupted!
-	local preserve_existing_sta=0
+	local preserve_existing_sta=0 _cur_sta_ssid="" _cur_sta_bss="" _tgt_bss_up="" _cur_sta_bl=0
+	_cur_sta_ssid=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+	_cur_sta_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+	_tgt_bss_up=$(printf '%s' "$target_bssid" | tr 'a-z' 'A-Z')
+	if [ -n "$_cur_sta_bss" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+		local _bln_p; _bln_p=$(_mesh_mono_uptime_int)
+		[ "$(awk -v n="$_bln_p" -v b="$_cur_sta_bss" 'toupper($1)==b && $2+0>n {print 1; exit}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true)" = "1" ] && _cur_sta_bl=1
+	fi
 	local _MESH_WOPS_FILE=""
 	_MESH_WOPS_FILE=$(_mesh_wops_begin)
 	export _MESH_WOPS_FILE
-	if has_existing_active_sta && ! is_key_rotation_acknowledged && ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
+	if has_existing_active_sta && ! is_key_rotation_acknowledged && [ "$_cur_sta_bl" != "1" ] && \
+	   [ "$_cur_sta_ssid" = "$target_ssid" ] && { [ -z "$_tgt_bss_up" ] || [ "$_cur_sta_bss" = "$_tgt_bss_up" ]; } && \
+	   ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
 		preserve_existing_sta=1
 		log_mesh "Bảo toàn liên kết mesh_sta đang thông sóng trong apply_node_role (không ghi đè STA/radio)."
 	fi
@@ -10320,6 +10329,30 @@ reconcile_once() {
 			fi
 			_MESH_WOPS_FILE=""
 			disable_mesh_sta_powersave
+			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ]; then
+				local _dp_need=0 _dp_cur_ssid="" _dp_cur_bss="" _dp_last=0 _dp_now=0
+				_dp_cur_ssid=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+				_dp_cur_bss=$(printf '%s' "${_node_up_bssid:-$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null || true)}" | tr 'a-z' 'A-Z')
+				if [ -n "$_dp_cur_bss" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+					_dp_now=$(_mesh_mono_uptime_int)
+					[ "$(awk -v n="$_dp_now" -v b="$_dp_cur_bss" 'toupper($1)==b && $2+0>n {print 1; exit}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true)" = "1" ] && _dp_need=1
+				fi
+				[ "$CFG_PREFER_RELAY" = "1" ] && [ "$_dp_cur_ssid" != "${CFG_SSID}_R" ] && _dp_need=1
+				if [ "$_dp_need" = "1" ]; then
+					_dp_now=$(_mesh_mono_uptime_int)
+					_dp_last=$(cat /tmp/doanduy_mesh_prefr_scan_ts 2>/dev/null | tr -cd '0-9' || echo 0)
+					[ -n "$_dp_last" ] || _dp_last=0
+					if [ "$_dp_now" -lt "$_dp_last" ] || [ $((_dp_now - _dp_last)) -ge 20 ]; then
+						printf '%s\n' "$_dp_now" > /tmp/doanduy_mesh_prefr_scan_ts 2>/dev/null || true
+						if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ -n "$FOUND_MESH_BSSID" ] && [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_dp_cur_bss" ]; then
+							log_mesh "Dynamic Path: tự chuyển uplink Mesh sang ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, Tier ${FOUND_MESH_TIER:-1})."
+							apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
+							refresh_status_cache
+							return 0
+						fi
+					fi
+				fi
+			fi
 			if ! _mesh_is_l2_mode_active && { [ "$(_mesh_uci_get_committed dhcp lan.dhcpv4 2>/dev/null || true)" = "disabled" ] || _is_uci_bool_true "$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || true)"; }; then
 				_heal_l3_dhcp_locked() {
 					local _hdo="" _hrc=0
