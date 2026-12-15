@@ -6561,6 +6561,11 @@ EOF_NBHN
 				ip link add dd_bh_tun type gretap local "$_loc" remote "$_rem" dev "$_udev" ikey 253 okey 253 nopmtudisc ignore-df tos 0x00 2>/dev/null || true
 			fi
 			ip link set dev dd_bh_tun mtu 1500 master "${_bh_dev}" up 2>/dev/null || true
+			if command -v ethtool >/dev/null 2>&1; then
+				# Prevent GRO from coalescing nested GRETAP SKBs >1500B on Relay STA underlay before forwarding out Relay AP
+				ethtool -K dd_bh_tun gro off >/dev/null 2>&1 || true
+				ethtool -K "$_udev" gro off >/dev/null 2>&1 || true
+			fi
 		fi
 	else
 		if [ "$(_mesh_uci_get_committed network "${FLAT_BH_NET:-mesh_bh}.ipaddr" 2>/dev/null || true)" != "172.31.252.1" ]; then
