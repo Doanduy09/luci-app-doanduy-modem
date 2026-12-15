@@ -1525,6 +1525,17 @@ restore_mwan_rps_tuning() {
     log_evt "rps_multicore_restored"
 }
 
+_mwan_quiesce_ecm() {
+    [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || return 0
+    if { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]'; } || [ -d /sys/kernel/debug/ecm ]; then
+        [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ] && echo 1 > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true
+        [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ] && echo 1 > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true
+        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+        [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+        log_evt "offload_ecm_stopped_for_mwan"
+    fi
+}
+
 # Transactional offload & firewall zone manager (locked under /var/lock/doanduy_firewall.lock from ownership check through reload & verified rollback)
 prepare_mwan_system_state() {
     SETUP_PHASE="preparing_firewall_offload"
@@ -1606,11 +1617,7 @@ prepare_mwan_system_state() {
     if ! with_firewall_lock _prep_mwan_fw_locked; then
         return 1
     fi
-    if [ -x /etc/init.d/qca-nss-ecm ] && { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]' || [ -d /sys/kernel/debug/ecm ]; }; then
-        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-        /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
-        log_evt "offload_ecm_stopped_for_mwan"
-    fi
+    _mwan_quiesce_ecm
     [ -f "$RUN_DIR/fw_reload_needed" ] && MWAN_FW_RELOAD_NEEDED=1
     rm -f "$RUN_DIR/fw_reload_needed" 2>/dev/null || true
     return 0
@@ -7310,6 +7317,7 @@ daemon_tick_step() {
     fi
 
     if [ "$force_topo" = "1" ]; then
+        _mwan_quiesce_ecm
         cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
         if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
             if [ "$IPV6_MODE" = "block_leak" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then

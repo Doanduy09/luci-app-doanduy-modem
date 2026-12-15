@@ -486,7 +486,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T14:14:28.448Z",
+      "verified_at": "2026-12-15T14:31:37.030Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -521,7 +521,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "416e6c633ec3522d4a7176606f96c695df3cf8e6de8d32679dbf4d14c6fb1fb0",
+          "sha256": "2081e610d8c2c272dc0320c4401d01ef4be10201d81fd4829bb9d0a2f65c7e7c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -636,7 +636,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-15T14:14:28.605Z",
+      "verified_at": "2026-12-15T14:31:37.215Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "0904da9db7eafaeccdb95d69a82c687189d5a2e4e286934f71e130cfe735d339",
+          "sha256": "295640bdedc62a15410f100ca8742542f909530929e7c7379655d317601f9637",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
