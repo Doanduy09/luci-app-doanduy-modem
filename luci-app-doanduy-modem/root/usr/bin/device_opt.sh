@@ -10,6 +10,7 @@ FIREWALL_INIT="${DOANDUY_FIREWALL_INIT:-/etc/init.d/firewall}"
 FIREWALL_LOCK="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
 
 mwan_owns_offload() {
+	[ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" = "l2_node" ] && return 1
 	[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] || \
 	[ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ]
 }
@@ -263,8 +264,7 @@ apply_soc_tuning() {
 
 	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean)
 	if { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -eq 2 ]; then
-		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
-		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+		if ! mwan_owns_offload; then
 			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
 			fi
@@ -277,7 +277,7 @@ apply_soc_tuning() {
 							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 						done
 						;;
-					r1lan_tun|dd_l2_*|dd_dw_*)
+					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo 2 > "$q" 2>/dev/null || true
 						done
@@ -296,8 +296,7 @@ apply_soc_tuning() {
 			done < /proc/interrupts
 		fi
 	elif { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -ge 4 ]; then
-		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
-		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+		if ! mwan_owns_offload; then
 			for ifpath in /sys/class/net/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
@@ -307,7 +306,7 @@ apply_soc_tuning() {
 							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 						done
 						;;
-					r1lan_tun|dd_l2_*|dd_dw_*)
+					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
 						done
@@ -328,8 +327,7 @@ apply_soc_tuning() {
 			done < /proc/interrupts
 		fi
 	elif [ "$SOC_TYPE" = "qualcomm_ipq_nss" ]; then
-		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
-		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+		if ! mwan_owns_offload; then
 			for ifpath in /sys/class/net/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
@@ -339,7 +337,7 @@ apply_soc_tuning() {
 							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 						done
 						;;
-					r1lan_tun|dd_l2_*|dd_dw_*)
+					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
 						done

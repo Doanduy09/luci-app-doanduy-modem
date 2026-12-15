@@ -170,6 +170,14 @@ function createVisualNodeBox(opts) {
             style: 'margin-top: -2px; padding: 5px 18px; border-radius: 999px; font-size: 12.5px; font-weight: 900; letter-spacing: 0.5px; color: #ffffff; background: ' + badgeGrad + '; box-shadow: 0 2px 8px rgba(15,23,42,0.18);'
         }, [opts.roleText || (isPrimary ? 'ROUTER CHÍNH' : 'ROUTER PHỤ')]),
 
+        (opts.tierDepth >= 2 || opts.relayAp || opts.donorSlotId > 0) ? E('div', {
+            style: 'display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 6px;'
+        }, [
+            opts.tierDepth >= 2 ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #ede9fe; color: #6d28d9; border: 1px solid #c4b5fd;' }, ['📶 Tầng ' + opts.tierDepth]) : E('span'),
+            opts.relayAp ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc;' }, ['📡 Relay Tầng 1']) : E('span'),
+            opts.donorSlotId > 0 ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #dcfce7; color: #15803d; border: 1px solid #86efac;' }, ['🚀 Góp 5G #' + opts.donorSlotId]) : E('span')
+        ]) : E('span'),
+
         E('div', {
             style: 'font-size: 14px; font-weight: 800; color: #0f172a; margin-top: 8px;'
         }, [opts.model || (isPrimary ? 'Router Chính' : 'Router Phụ')]),
@@ -202,6 +210,9 @@ function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed) {
             model: nodeData.model,
             ip: ip,
             signal: nodeData.signal || '',
+            tierDepth: Number(nodeData.tierDepth || 0),
+            donorSlotId: Number(nodeData.donorSlotId || 0),
+            relayAp: !!nodeData.relayAp || ((childrenMap[ip] || []).length > 0 && !nodeData.isPrimary),
             clickableUrl: (ip && ip !== currentIp) ? ('http://' + ip) : '',
             uid: idxSeed + '_' + ip.replace(/\./g, '_')
         })
@@ -1077,10 +1088,13 @@ return baseclass.extend({
                     isPrimary: false,
                     isSearching: false,
                     isActive: true,
-                    roleText: 'ROUTER PHỤ',
+                    roleText: (par !== masterIp || Number(p.tier_depth || 0) >= 2) ? 'ROUTER PHỤ TẦNG 2' : 'ROUTER PHỤ',
                     model: p.model || 'Router Phụ',
                     ip: p.ip,
-                    signal: p.signal || ''
+                    signal: p.signal || '',
+                    tierDepth: (par !== masterIp) ? Math.max(2, Number(p.tier_depth || 2)) : Number(p.tier_depth || 1),
+                    donorSlotId: Number(p.donor_slot_id || 0),
+                    relayAp: !!p.relay_ap
                 });
             });
 

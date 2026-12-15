@@ -279,7 +279,22 @@ return baseclass.extend({
             if (keep && !seen[keep]) sel.appendChild(E('option', { value: keep }, [ txt(keep) ]));
             sel.value = keep || '';
         }
+        function validMasterIp(ip) {
+            var s = String(ip || '');
+            var p = s.split('.');
+            if (p.length !== 4) return '192.168.1.1';
+            for (var i = 0; i < 4; i++) {
+                if (!/^\d{1,3}$/.test(p[i])) return '192.168.1.1';
+                var n = parseInt(p[i], 10);
+                if (n < 0 || n > 255) return '192.168.1.1';
+            }
+            return s;
+        }
+        function isCurClusterReadOnly() {
+            return !!(currentData && currentData.system && currentData.system.mesh_svc_mode === 'l2_node' && !(currentData.enabled && currentData.status && currentData.status.running));
+        }
         function applyLowPingWan(ifaceName) {
+            if (isCurClusterReadOnly()) return;
             var cfg0 = (currentData && currentData.config) ? currentData.config : {};
             var mode = cfg0.mode || 'balance';
             var tgt = String(ifaceName || '');
@@ -311,7 +326,7 @@ return baseclass.extend({
             ).then(function(res) {
                 if (mySeq !== pollSeq) return;
                 lowPingPending = false;
-                quickPingSel.disabled = false;
+                quickPingSel.disabled = isCurClusterReadOnly();
                 if (notifyRpc(res, tgt ? ('Đã đặt ' + tgt + ' làm đường ưu tiên Ping thấp!') : 'Đã chuyển về Tự động chọn WAN Ping thấp nhất!')) {
                     if (currentData && currentData.config) {
                         currentData.config.game_wan = tgt;
@@ -322,7 +337,7 @@ return baseclass.extend({
             }).catch(function(e) {
                 if (mySeq !== pollSeq) return;
                 lowPingPending = false;
-                quickPingSel.disabled = false;
+                quickPingSel.disabled = isCurClusterReadOnly();
                 ui.addNotification(null, E('p', {}, [ txt('Lỗi đổi WAN ưu tiên Ping: ' + (e && e.message || e)) ]), 'danger');
                 refreshStatus();
             });
@@ -494,6 +509,11 @@ return baseclass.extend({
         saveAdvBtn.addEventListener('click', saveAllConfig);
 
         toggleBtn.addEventListener('click', function() {
+            if (isCurClusterReadOnly()) {
+                var mIp = validMasterIp(currentData && currentData.system && currentData.system.mesh_master_ip);
+                window.open('http://' + mIp + '/cgi-bin/luci/admin/modem/control', '_blank', 'noopener,noreferrer');
+                return;
+            }
             var nextEn = !(currentData && currentData.enabled);
             toggleBtn.disabled = true;
             ui.showModal(nextEn ? _('Đang tự động thiết lập Gộp Băng Thông A–Z') : _('Đang tắt Gộp Băng Thông'), [
@@ -602,7 +622,7 @@ return baseclass.extend({
             return (v === null || v === undefined || isNaN(v)) ? '—' : v.toFixed(1);
         }
 
-        function renderFlowDiagram(en, st, cfg, wanRows, totRx, totTx, aggState, pinnedClients) {
+        function renderFlowDiagram(en, st, cfg, wanRows, totRx, totTx, aggState, pinnedClients, isClusterView) {
             ensureMwanFlowStyle();
             clearEl(flowDiagramCard);
             var isRun = !!(en && st.running);
@@ -625,14 +645,16 @@ return baseclass.extend({
                 : '🔌 Sơ Đồ Các Nguồn Mạng Đã Phát Hiện (Sẵn Sàng Bật Gộp A–Z)';
             var wModePill = E('button', {
                 class: 'btn',
-                style: 'padding: 3px 10px; font-size: 11.5px; font-weight: 750; border-radius: 999px; border: 1px solid #94a3b8; background: #ffffff; color: #334155; cursor: pointer;',
+                disabled: isClusterView ? true : null,
+                style: 'padding: 3px 10px; font-size: 11.5px; font-weight: 750; border-radius: 999px; border: 1px solid #94a3b8; background: #ffffff; color: #334155; cursor: ' + (isClusterView ? 'default' : 'pointer') + ';',
                 click: function() {
+                    if (isClusterView) return;
                     var nextWm = (cfg.weight_mode === 'manual') ? 'auto' : 'manual';
                     callMwanSetWMode(nextWm).then(function(r) {
                         if (notifyRpc(r, 'Đã đổi chế độ chia trọng số!')) setTimeout(refreshStatus, 1000);
                     }).catch(function() {});
                 }
-            }, [ txt(cfg.weight_mode === 'manual' ? '⚖️ Trọng số: Thủ công (bấm để Tự động)' : '⚖️ Trọng số: Tự động theo tốc độ (bấm đổi Thủ công)') ]);
+            }, [ txt(isClusterView ? ('⚖️ Trọng số cụm: ' + (cfg.weight_mode === 'manual' ? 'Thủ công' : 'Tự động theo tốc độ')) : (cfg.weight_mode === 'manual' ? '⚖️ Trọng số: Thủ công (bấm để Tự động)' : '⚖️ Trọng số: Tự động theo tốc độ (bấm đổi Thủ công)')) ]);
 
             flowDiagramCard.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' }, [
                 E('div', { style: 'font-size: 13.5px; font-weight: 850; color: #0f172a;' }, [ txt(titleLeft) ]),
@@ -678,7 +700,7 @@ return baseclass.extend({
                 }, [
                     E('div', { style: 'min-width: 0;' }, [
                         E('div', { style: 'font-weight: 800; font-size: 12px; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;' }, [
-                            txt(wanKindBadge(w.wan_kind) + ' • ' + w.iface)
+                            txt(wanKindBadge(w.wan_kind) + ' • ' + w.iface + (w._isThisNode ? ' ⭐ [Máy này]' : ''))
                         ]),
                         E('div', { style: 'font-size: 11px; color: #475569;' }, [
                             txt('⬇️' + fmtRateTxt(item.rxMbps) + ' / ⬆️' + fmtRateTxt(item.txMbps) + ' Mbps' + (w.cap_mbps ? (' • Ước tính ' + w.cap_mbps + 'M') : ''))
@@ -738,7 +760,20 @@ return baseclass.extend({
             var st = res.status || {};
             var cfg = res.config || {};
             var sys = res.system || {};
+            var cm = res.cluster_mwan || null;
+            var isClusterView = (sys.mesh_svc_mode === 'l2_node' && !(en && st.running) && cm && cm.running && Array.isArray(cm.wans) && cm.wans.length > 0);
+            var myDonorSlot = Number(sys.donor_slot_id || 0);
+            if (isClusterView) {
+                en = true;
+                st = cm;
+                cfg = Object.assign({}, cfg, { mode: cm.mode || cfg.mode || 'sticky', weight_mode: cm.weight_mode || cfg.weight_mode || 'auto' });
+            }
             var wans = Array.isArray(st.wans) && st.wans.length ? st.wans : (Array.isArray(res.preview_wans) ? res.preview_wans : []);
+            if (isClusterView && myDonorSlot > 0) {
+                wans = wans.map(function(w) {
+                    return Object.assign({}, w, { _isThisNode: (Number(w.donor_slot || 0) === myDonorSlot) });
+                });
+            }
             var isPreview = !(en && st.running) && !(Array.isArray(st.wans) && st.wans.length) && wans.length > 0;
             var hasSrvMs = (typeof res.sample_ms === 'number' && isFinite(res.sample_ms) && res.sample_ms >= 0);
             var curSampleMs = hasSrvMs ? res.sample_ms : null;
@@ -757,7 +792,28 @@ return baseclass.extend({
                 : 'stopped');
 
             var phaseTxt = (st.setup_phase === 'shifting_lan_ip') ? ' • Đang đổi IP LAN chống trùng...' : ((st.setup_phase === 'discovering_wans' || st.setup_phase === 'preparing_firewall_offload') ? ' • Đang tự cấu hình...' : '');
-            if (en && st.running) {
+            if (isClusterView) {
+                var cMip = validMasterIp(sys.mesh_master_ip);
+                var staleTxt = cm.stale ? (' • ⚠️ Đồng bộ cũ ' + String(cm.age_sec || 0) + 's') : '';
+                setText(headerStatus, sys.donor_verified_wan
+                    ? ('🟢 CỤM MESH ĐANG GỘP ' + (st.bal_wans || st.up_wans || 0) + ' WAN (Chính ' + cMip + (myDonorSlot > 0 ? (' • Máy này góp Donor #' + myDonorSlot) : ' • Máy này đang góp WAN') + ')' + staleTxt)
+                    : ('🟢 CỤM MESH ĐANG GỘP ' + (st.bal_wans || st.up_wans || 0) + ' WAN (Nhận mạng từ Chính ' + cMip + ')' + staleTxt));
+                headerStatus.style.background = '#dcfce7'; headerStatus.style.color = '#166534';
+                aggStateBanner.style.display = 'block';
+                aggStateBanner.style.background = '#ecfdf5'; aggStateBanner.style.border = '1.5px solid #10b981'; aggStateBanner.style.color = '#065f46';
+                clearEl(aggStateBanner);
+                aggStateBanner.appendChild(E('span', {}, [
+                    txt('🚀 ' + (sys.donor_verified_wan
+                        ? ('Router Phụ này ĐANG TỰ ĐỘNG GÓP 5G/WAN (Slot Donor #' + (myDonorSlot || '?') + ') vào bộ Gộp Băng Thông tổng ' + (st.bal_wans || st.up_wans || 0) + ' đường mạng trên Router Chính (' + cMip + ')! ')
+                        : ('Router Phụ Mesh L2 đang sử dụng chung bộ Gộp Băng Thông tổng ' + (st.bal_wans || st.up_wans || 0) + ' đường mạng từ Router Chính (' + cMip + '). ')))
+                ]));
+                aggStateBanner.appendChild(E('a', {
+                    href: 'http://' + cMip + '/cgi-bin/luci/admin/modem/control',
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    style: 'font-weight: 800; color: #047857; text-decoration: underline;'
+                }, [ txt('Mở Điều Khiển Trên Router Chính →') ]));
+            } else if (en && st.running) {
                 if (aggState === 'aggregating') {
                     setText(headerStatus, '🟢 ĐANG GỘP ' + (st.bal_wans || 0) + ' ĐƯỜNG MẠNG (v' + (st.version || '2.9.0') + ' • ' + (st.up_wans || 0) + ' WAN Sống)' + phaseTxt);
                     headerStatus.style.background = '#dcfce7'; headerStatus.style.color = '#166534';
@@ -778,7 +834,7 @@ return baseclass.extend({
                     aggStateBanner.style.display = 'none';
                 }
             } else if (sys.mesh_svc_mode === 'l2_node') {
-                var mIp = sys.mesh_master_ip || '192.168.1.1';
+                var mIp = validMasterIp(sys.mesh_master_ip);
                 setText(headerStatus, sys.donor_verified_wan
                     ? ('🌉 NODE MESH L2 • Đang góp WAN lên Chính (' + mIp + ')')
                     : ('🌉 NODE MESH L2 • Đang nhận mạng từ Chính (' + mIp + ')'));
@@ -795,6 +851,7 @@ return baseclass.extend({
                 aggStateBanner.appendChild(E('a', {
                     href: 'http://' + mIp + '/cgi-bin/luci/admin/modem/control',
                     target: '_blank',
+                    rel: 'noopener noreferrer',
                     style: 'font-weight: 800; color: #0284c7; text-decoration: underline;'
                 }, [ txt('Mở Gộp Băng Thông Router Chính →') ]));
             } else {
@@ -811,8 +868,20 @@ return baseclass.extend({
                 lanAddrBadge.style.display = 'none';
             }
 
-            setText(toggleBtn, en ? '⏹ Tắt Gộp Băng Thông' : '⚡ Bật Gộp Băng Thông');
-            toggleBtn.style.background = en ? '#dc2626' : '#2563eb';
+            if (sys.mesh_svc_mode === 'l2_node' && !(res.enabled && res.status && res.status.running)) {
+                var btnMip = validMasterIp(sys.mesh_master_ip);
+                setText(toggleBtn, '👑 Quản Lý Tại Chính (' + btnMip + ')');
+                toggleBtn.style.background = '#0f766e';
+                benchBtn.style.display = 'none';
+            } else {
+                setText(toggleBtn, en ? '⏹ Tắt Gộp Băng Thông' : '⚡ Bật Gộp Băng Thông');
+                toggleBtn.style.background = en ? '#dc2626' : '#2563eb';
+                benchBtn.style.display = '';
+            }
+            advWrap.style.display = isClusterView ? 'none' : '';
+            wifiCard.style.display = isClusterView ? 'none' : '';
+            accessCard.style.display = isClusterView ? 'none' : '';
+            if (passwallCard) passwallCard.style.display = isClusterView ? 'none' : '';
 
             // Auto-shifted LAN notification banner + polling-driven redirect when shift occurs after Wi-Fi DHCP!
             var curHost = String(window.location.hostname || '');
@@ -828,7 +897,7 @@ return baseclass.extend({
             }
 
             var sm = (res && res.safe_mode) ? res.safe_mode : null;
-            if (sm && sm.active) {
+            if (!isClusterView && sm && sm.active) {
                 safeModeBanner.style.display = 'block';
                 clearEl(safeModeBanner);
                 safeModeBanner.appendChild(E('div', { style: 'font-weight: 800;' }, [
@@ -904,17 +973,19 @@ return baseclass.extend({
             // Mode quick buttons (clean DOANDUY Auto A-Z naming — send ONLY mode!)
             clearEl(modeBar);
             [
-                { k: 'balance',   t: '⚡ Gộp Tốc Độ Tối Đa (1+1=N)',       desc: 'Cộng dồn mọi luồng + tự ghim Ngân hàng & Game' },
-                { k: 'pcc_ports', t: '🚀 Gộp Đa Luồng Tốc Độ Cao',          desc: 'Băm theo luồng/cổng, giữ ổn định kết nối & kéo max tốc độ' },
-                { k: 'pcc',       t: '🏦 Cân Bằng Thông Minh (Giữ Phiên)', desc: 'Giữ nguyên IP theo từng máy chủ Web/App/Ngân hàng' },
-                { k: 'sticky',    t: '🔒 Cố Định IP Theo Thiết Bị',         desc: 'Mỗi thiết bị 1 WAN cố định, nhiều máy chia đều N WAN' },
-                { k: 'failover',  t: '🛡️ Chỉ Dự Phòng (Failover)',          desc: 'Chạy 1 WAN chính, tự chuyển nhanh khi đứt mạng' }
+                { k: 'sticky',    t: '🔒 Cố Định IP Theo Thiết Bị (Khuyên dùng)', desc: 'Mỗi máy 1 IP vào/ra cố định (không đổi IP), nhiều máy tự gộp N WAN' },
+                { k: 'pcc',       t: '🏦 Cân Bằng Thông Minh (Giữ Phiên)',        desc: 'Giữ nguyên IP theo từng máy chủ Web/App/Ngân hàng' },
+                { k: 'pcc_ports', t: '🚀 Gộp Đa Luồng Tốc Độ Cao',                 desc: 'Băm theo luồng/cổng, giữ ổn định kết nối & kéo max tốc độ' },
+                { k: 'balance',   t: '⚡ Gộp Tốc Độ Tối Đa (1+1=N)',               desc: 'Cộng dồn mọi luồng Speedtest/IDM + tự ghim Ngân hàng & Game' },
+                { k: 'failover',  t: '🛡️ Chỉ Dự Phòng (Failover)',                 desc: 'Chạy 1 WAN chính, tự chuyển nhanh khi đứt mạng' }
             ].forEach(function(m) {
                 var act = (cfg.mode === m.k);
                 modeBar.appendChild(E('button', {
                     type: 'button',
-                    style: 'display: flex; flex-direction: column; justify-content: flex-start; width: 100%; height: auto; min-height: 68px; white-space: normal; line-height: 1.35; box-sizing: border-box; text-align: left; padding: 10px 12px; border-radius: 12px; cursor: pointer; border: 2px solid ' + (act ? '#2563eb' : '#cbd5e1') + '; background: ' + (act ? '#eff6ff' : '#ffffff') + '; color: #0f172a;',
-                    click: function() { saveModeOnly(m.k); }
+                    disabled: isClusterView ? true : null,
+                    title: isClusterView ? 'Quản lý tập trung tại Router Chính' : '',
+                    style: 'display: flex; flex-direction: column; justify-content: flex-start; width: 100%; height: auto; min-height: 68px; white-space: normal; line-height: 1.35; box-sizing: border-box; text-align: left; padding: 10px 12px; border-radius: 12px; cursor: ' + (isClusterView ? 'default' : 'pointer') + '; opacity: ' + (isClusterView && !act ? '0.6' : '1') + '; border: 2px solid ' + (act ? '#2563eb' : '#cbd5e1') + '; background: ' + (act ? '#eff6ff' : '#ffffff') + '; color: #0f172a;',
+                    click: function() { if (!isClusterView) saveModeOnly(m.k); }
                 }, [
                     E('div', { style: 'font-weight: 800; font-size: 13px; line-height: 1.3; color: ' + (act ? '#1d4ed8' : '#0f172a') + ';' }, [ txt(m.t) ]),
                     E('div', { style: 'font-size: 11px; line-height: 1.35; color: #64748b; margin-top: 4px; white-space: normal;' }, [ txt(m.desc) ])
@@ -934,8 +1005,9 @@ return baseclass.extend({
                 prioBtnRow.appendChild(E('button', {
                     type: 'button',
                     class: 'btn',
-                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isAutoPrio ? '#0f766e' : '#cbd5e1') + '; background: ' + (isAutoPrio ? '#f0fdfa' : '#f8fafc') + '; color: ' + (isAutoPrio ? '#0f766e' : '#475569') + ';',
-                    click: function() { applyLowPingWan(''); }
+                    disabled: isClusterView ? true : null,
+                    style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: ' + (isClusterView ? 'default' : 'pointer') + '; border: 2px solid ' + (isAutoPrio ? '#0f766e' : '#cbd5e1') + '; background: ' + (isAutoPrio ? '#f0fdfa' : '#f8fafc') + '; color: ' + (isAutoPrio ? '#0f766e' : '#475569') + ';',
+                    click: function() { if (!isClusterView) applyLowPingWan(''); }
                 }, [ txt('🤖 Tự động (Không PassWall • Ping thấp nhất)') ]));
                 wans.forEach(function(w) {
                     var isThisPin = (String(cfg.game_wan || '') === String(w.iface || '') && String(w.iface || '') !== '');
@@ -947,8 +1019,9 @@ return baseclass.extend({
                     prioBtnRow.appendChild(E('button', {
                         type: 'button',
                         class: 'btn',
-                        style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: pointer; border: 2px solid ' + (isThisPin ? '#2563eb' : ((hasPw || isPsus) ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
-                        click: function() { applyLowPingWan(w.iface); }
+                        disabled: isClusterView ? true : null,
+                        style: 'padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 800; cursor: ' + (isClusterView ? 'default' : 'pointer') + '; border: 2px solid ' + (isThisPin ? '#2563eb' : ((hasPw || isPsus) ? '#f59e0b' : '#cbd5e1')) + '; background: ' + (isThisPin ? '#eff6ff' : '#ffffff') + '; color: ' + (isThisPin ? '#1d4ed8' : '#0f172a') + ';',
+                        click: function() { if (!isClusterView) applyLowPingWan(w.iface); }
                     }, [ txt(btnLbl) ]));
                 });
                 prioWanBar.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
@@ -1016,7 +1089,7 @@ return baseclass.extend({
                     badgeText = '⛔ CHẶN VÒNG LẶP MESH'; borderCol = '#dc2626'; bgBadge = '#fee2e2'; colBadge = '#991b1b';
                 }
 
-                var isAutoWt = (cfg.weight_mode !== 'manual');
+                var isAutoWt = (cfg.weight_mode !== 'manual') || isClusterView;
                 var wtCtrl;
                 if (isAutoWt) {
                     wtCtrl = E('span', { style: 'font-size: 11.5px; font-weight: 800; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; padding: 3px 9px; border-radius: 999px;' }, [
@@ -1080,7 +1153,7 @@ return baseclass.extend({
                     var uChildren = [
                         E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 6px;' }, [
                             E('span', { style: 'font-size: 11.5px; font-weight: 700; color: ' + (u.warn_level === 'none' ? '#475569' : barCol) + ';' }, [ txt(uTxt) ]),
-                            qBtn
+                            isClusterView ? E('span') : qBtn
                         ])
                     ];
                     if (u.est_days_left !== undefined && u.est_days_left !== null) {
@@ -1101,7 +1174,7 @@ return baseclass.extend({
                     style: 'background: #ffffff; border: 2px solid ' + borderCol + '; border-radius: 14px; padding: 14px 16px; box-shadow: 0 4px 14px rgba(15,23,42,0.05);'
                 }, [
                     E('div', { style: 'display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; gap: 6px;' }, [
-                        E('div', { style: 'font-weight: 850; font-size: 14.5px; color: #0f172a;' }, [ txt(wanKindBadge(w.wan_kind) + ' • WAN #' + w.id + ' • ' + w.iface + ' (' + w.dev + ')' + ((st.pw_bind_dev && w.dev === st.pw_bind_dev) ? ' 🛡️ PassWall' : '')) ]),
+                        E('div', { style: 'font-weight: 850; font-size: 14.5px; color: #0f172a;' }, [ txt(wanKindBadge(w.wan_kind) + ' • WAN #' + w.id + ' • ' + w.iface + ' (' + w.dev + ')' + (w._isThisNode ? ' ⭐ [Máy này đang góp]' : '') + ((st.pw_bind_dev && w.dev === st.pw_bind_dev) ? ' 🛡️ PassWall' : '')) ]),
                         E('span', { style: 'font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: ' + bgBadge + '; color: ' + colBadge + '; flex-shrink: 0;' }, [ txt(badgeText) ])
                     ]),
                     E('div', { style: 'font-size: 12.5px; color: #334155; line-height: 1.7;' }, [
@@ -1119,9 +1192,10 @@ return baseclass.extend({
                                 return E('button', {
                                     type: 'button',
                                     class: 'btn',
-                                    style: 'padding: 2px 8px; font-size: 11px; border-radius: 999px; font-weight: 800; cursor: pointer; border: 1px solid ' + (isPinnedThis ? '#0f766e' : (isLowPrio ? '#14b8a6' : '#cbd5e1')) + '; background: ' + (isPinnedThis ? '#0f766e' : (isLowPrio ? '#f0fdfa' : '#f8fafc')) + '; color: ' + (isPinnedThis ? '#ffffff' : (isLowPrio ? '#0f766e' : '#475569')) + ';',
-                                    click: function() { applyLowPingWan(isPinnedThis ? '' : w.iface); }
-                                }, [ txt(isPinnedThis ? '⭐ Đang ghim Ping thấp (Bấm bỏ)' : (isLowPrio ? '⚡ Đang ưu tiên Ping thấp' : '🎯 Chọn làm Ping thấp')) ]);
+                                    disabled: isClusterView ? true : null,
+                                    style: 'padding: 2px 8px; font-size: 11px; border-radius: 999px; font-weight: 800; cursor: ' + (isClusterView ? 'default' : 'pointer') + '; border: 1px solid ' + (isPinnedThis ? '#0f766e' : (isLowPrio ? '#14b8a6' : '#cbd5e1')) + '; background: ' + (isPinnedThis ? '#0f766e' : (isLowPrio ? '#f0fdfa' : '#f8fafc')) + '; color: ' + (isPinnedThis ? '#ffffff' : (isLowPrio ? '#0f766e' : '#475569')) + ';',
+                                    click: function() { if (!isClusterView) applyLowPingWan(isPinnedThis ? '' : w.iface); }
+                                }, [ txt(isPinnedThis ? '⭐ Đang ghim Ping thấp' + (isClusterView ? '' : ' (Bấm bỏ)') : (isLowPrio ? '⚡ Đang ưu tiên Ping thấp' : (isClusterView ? 'WAN Phụ' : '🎯 Chọn làm Ping thấp'))) ]);
                             })(),
                             wtCtrl
                         ])
@@ -1137,7 +1211,7 @@ return baseclass.extend({
             if (totComplete) { lastKnownTotal.rx = totRxSum; lastKnownTotal.tx = totTxSum; }
             else if (acceptTick) { lastKnownTotal.rx = null; lastKnownTotal.tx = null; }
 
-            renderFlowDiagram(en, st, cfg, wanRows, totRxMbps, totTxMbps, aggState, res.pinned_clients);
+            renderFlowDiagram(en, st, cfg, wanRows, totRxMbps, totTxMbps, aggState, res.pinned_clients, isClusterView);
 
             if (!wans.length) {
                 wanGrid.appendChild(E('div', { style: 'padding: 16px; color: #64748b; background: #f8fafc; border-radius: 12px;' }, [ txt('Chưa phát hiện WAN nào đang hoạt động. Bật Gộp Băng Thông sau khi cắm dây WAN, SIM 5G hoặc ghép sóng Wi-Fi phía dưới.') ]));
@@ -1212,7 +1286,7 @@ return baseclass.extend({
             }
 
             syncWanPickSelects(quickPingSel, wans, lowPingPending ? lowPingTarget : (cfg.game_wan || ''));
-            quickPingSel.disabled = !!lowPingPending;
+            quickPingSel.disabled = !!lowPingPending || isClusterView;
             syncWanPickSelects(inpGameWan, wans, advHydrated ? undefined : (cfg.game_wan || ''));
             syncWanPickSelects(inpBankWan, wans, advHydrated ? undefined : (cfg.bank_wan || ''));
             if (!advHydrated) {

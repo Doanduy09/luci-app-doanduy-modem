@@ -4,16 +4,25 @@ printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 
 _qs="${QUERY_STRING:-}"
 _nonce=""
+_action=""
+_req_auth=""
+_req_ts=""
 _rest="$_qs"
 while [ -n "$_rest" ]; do
 	_kv="${_rest%%&*}"
 	case "$_kv" in
-		nonce=*) _nonce="${_kv#nonce=}"; break ;;
+		nonce=*) _nonce="${_kv#nonce=}" ;;
+		action=*) _action="${_kv#action=}" ;;
+		auth=*) _req_auth="${_kv#auth=}" ;;
+		ts=*) _req_ts="${_kv#ts=}" ;;
 	esac
 	[ "$_kv" = "$_rest" ] && break
 	_rest="${_rest#*&}"
 done
 _nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
+_action=$(printf '%s' "$_action" | tr -cd 'a-z0-9_')
+_req_auth=$(printf '%s' "$_req_auth" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')
+_req_ts=$(printf '%s' "$_req_ts" | tr -cd '0-9')
 if [ "${#_nonce}" -lt 8 ] || [ "${#_nonce}" -gt 64 ]; then
 	echo '{"error":"invalid_nonce"}'
 	exit 0
@@ -39,6 +48,149 @@ _info_raw=$(cat "$_info" 2>/dev/null || true)
 
 _role=$(printf '%s' "$_info_raw" | jsonfilter -e '@.role' 2>/dev/null)
 case "$_role" in controller|node) ;; *) echo '{"error":"inactive_role"}'; exit 0 ;; esac
+
+if [ "$_action" = "mwan_status" ]; then
+	[ "$_role" = "controller" ] || { echo '{"error":"not_controller"}'; exit 0; }
+	_m_now=$(date +%s 2>/dev/null || echo 0)
+	if [ -z "$_req_ts" ] || [ "${_m_now:-0}" -le 0 ] 2>/dev/null; then
+		echo '{"error":"invalid_ts"}'
+		exit 0
+	fi
+	_dt=$((_m_now - _req_ts))
+	if [ "$_dt" -lt -120 ] || [ "$_dt" -gt 120 ]; then
+		echo '{"error":"expired"}'
+		exit 0
+	fi
+	_exp_req_in=$(printf 'ddmesh-mwan-req-v2|%s|%s|%s' "$_key" "$_nonce" "$_req_ts")
+	if command -v sha256sum >/dev/null 2>&1; then
+		_exp_req=$(printf '%s' "$_exp_req_in" | sha256sum 2>/dev/null | awk '{print $1}')
+	else
+		_exp_req=$(printf '%s' "$_exp_req_in" | md5sum 2>/dev/null | awk '{print $1}')
+	fi
+	if [ -z "$_req_auth" ] || [ -z "$_exp_req" ] || [ "$_req_auth" != "$_exp_req" ]; then
+		echo '{"error":"unauthorized"}'
+		exit 0
+	fi
+	_ndir="/tmp/.dd_mwan_nonces.d"
+	mkdir -p "$_ndir" 2>/dev/null || { echo '{"error":"nonce_store_err"}'; exit 0; }
+	if ! mkdir "${_ndir}/${_nonce}" 2>/dev/null; then
+		[ -d "${_ndir}/${_nonce}" ] && { echo '{"error":"replay"}'; exit 0; }
+		echo '{"error":"nonce_store_err"}'
+		exit 0
+	fi
+	_m_now=$(date +%s 2>/dev/null || echo 0)
+	_dt=$((_m_now - _req_ts))
+	if [ "${_m_now:-0}" -le 0 ] || [ "$_dt" -lt -120 ] || [ "$_dt" -gt 120 ]; then
+		echo '{"error":"expired"}'
+		exit 0
+	fi
+	find "$_ndir" -mindepth 1 -maxdepth 1 -type d -mmin +5 -exec rmdir {} + 2>/dev/null || true
+	_mst="/var/run/doanduy_mwan/status.json"
+	_m_ip=$(printf '%s' "$_info_raw" | jsonfilter -e '@.ip' 2>/dev/null | tr -cd '0-9.')
+	_m_alive=0
+	if [ -r "$_mst" ] && pgrep -f "/usr/bin/doanduy_mwan daemon" >/dev/null 2>&1; then
+		_m_alive=1
+	fi
+	_payload=""
+	if [ "$_m_alive" != "1" ]; then
+		_payload="{\"running\":false,\"mode\":\"sticky\",\"agg_state\":\"stopped\",\"weight_mode\":\"auto\",\"scheduler\":\"primary\",\"game_wan_slot\":\"\",\"up_wans\":0,\"bal_wans\":0,\"version\":\"\",\"master_ip\":\"${_m_ip}\",\"ts\":${_m_now},\"wans\":[]}"
+	elif command -v ucode >/dev/null 2>&1; then
+		_payload=$(ucode -e '
+			import { readfile, stat } from "fs";
+			let si = stat(ARGV[0]);
+			let now = +ARGV[2];
+			let fresh = !!(si && si.mtime && si.mtime <= (now + 5) && (now - si.mtime) <= 60);
+			let raw = fresh ? (readfile(ARGV[0]) || "{}") : "{}";
+			let st = {}; try { st = json(raw); } catch(e) {}
+			let wans = [];
+			if (fresh && type(st.wans) == "array") {
+				for (let w in st.wans) {
+					if (type(w) != "object") continue;
+					let dslot = 0;
+					let m = match(w.iface || "", /^mesh_donor_([0-9]+)$/);
+					if (m) dslot = +m[1];
+					push(wans, {
+						id: +(w.id || 0), iface: "" + (w.iface || ""), dev: "" + (w.dev || ""),
+						wan_kind: "" + (w.wan_kind || "ethernet"), state: "" + (w.state || "DOWN"),
+						role: "" + (w.role || ""), ubus_up: +(w.ubus_up || 0),
+						target_share_pct: +(w.target_share_pct || 0), rtt_ms: "" + (w.rtt_ms || "-"),
+						weight: +(w.weight || 1), eff_weight: +(w.eff_weight || 1),
+						cap_mbps: +(w.cap_mbps || 0), weight_source: "" + (w.weight_source || "hw_prior"),
+						probe_score: +(w.probe_score || 0),
+						rx_bytes: "" + (w.rx_bytes || "0"), tx_bytes: "" + (w.tx_bytes || "0"),
+						donor_slot: dslot
+					});
+				}
+			}
+			let up = fresh ? +(st.up_wans || 0) : 0, bal = fresh ? +(st.bal_wans || 0) : 0;
+			print(sprintf("%J", {
+				running: fresh && !!st.running, mode: "" + (st.mode || "sticky"),
+				agg_state: fresh ? ("" + (st.agg_state || "stopped")) : "stopped", weight_mode: "" + (st.weight_mode || "auto"),
+				scheduler: "" + (st.scheduler || "sticky"), game_wan_slot: fresh ? (st.game_wan_slot || "") : "",
+				up_wans: up, bal_wans: bal, version: "" + (st.version || ""),
+				master_ip: ARGV[1], ts: now, wans: wans
+			}));
+		' "$_mst" "$_m_ip" "$_m_now" 2>/dev/null | tr -d '\r\n')
+	elif command -v lua >/dev/null 2>&1; then
+		_payload=$(lua - "$_mst" "$_m_ip" "$_m_now" 2>/dev/null << 'EOF_MW' | tr -d '\r\n'
+local ok, cj = pcall(require, "cjson.safe")
+if not ok then return end
+local okfs, nfs = pcall(require, "nixio.fs")
+local now = tonumber(arg[3]) or 0
+local fresh = false
+if okfs and nfs and nfs.stat then
+	local si = nfs.stat(arg[1])
+	fresh = (si and si.mtime and si.mtime <= (now + 5) and (now - si.mtime) <= 60) or false
+end
+local st = {}
+if fresh then
+	local f = io.open(arg[1], "r")
+	st = f and cj.decode(f:read("*a") or "{}") or {}
+	if f then f:close() end
+end
+local wans = {}
+if fresh and type(st.wans) == "table" then
+	for _, w in ipairs(st.wans) do
+		if type(w) == "table" then
+			local ds = tonumber(tostring(w.iface or ""):match("^mesh_donor_(%d+)$")) or 0
+			wans[#wans + 1] = {
+				id = tonumber(w.id) or 0, iface = tostring(w.iface or ""), dev = tostring(w.dev or ""),
+				wan_kind = tostring(w.wan_kind or "ethernet"), state = tostring(w.state or "DOWN"),
+				role = tostring(w.role or ""), ubus_up = tonumber(w.ubus_up) or 0,
+				target_share_pct = tonumber(w.target_share_pct) or 0, rtt_ms = tostring(w.rtt_ms or "-"),
+				weight = tonumber(w.weight) or 1, eff_weight = tonumber(w.eff_weight) or 1,
+				cap_mbps = tonumber(w.cap_mbps) or 0, weight_source = tostring(w.weight_source or "hw_prior"),
+				probe_score = tonumber(w.probe_score) or 0,
+				rx_bytes = tostring(w.rx_bytes or "0"), tx_bytes = tostring(w.tx_bytes or "0"),
+				donor_slot = ds
+			}
+		end
+	end
+end
+io.write(cj.encode({
+	running = (fresh and st.running == true), mode = tostring(st.mode or "sticky"),
+	agg_state = fresh and tostring(st.agg_state or "stopped") or "stopped", weight_mode = tostring(st.weight_mode or "auto"),
+	scheduler = tostring(st.scheduler or "sticky"), game_wan_slot = fresh and (st.game_wan_slot or "") or "",
+	up_wans = fresh and (tonumber(st.up_wans) or 0) or 0, bal_wans = fresh and (tonumber(st.bal_wans) or 0) or 0,
+	version = tostring(st.version or ""), master_ip = arg[2], ts = now,
+	wans = wans
+}) or "")
+EOF_MW
+		)
+	fi
+	if [ -z "$_payload" ]; then
+		echo '{"error":"no_runtime"}'
+		exit 0
+	fi
+	_resp_in=$(printf 'ddmesh-mwan-resp-v2|%s|%s|%s' "$_key" "$_nonce" "$_payload")
+	if command -v sha256sum >/dev/null 2>&1; then
+		_resp_auth=$(printf '%s' "$_resp_in" | sha256sum 2>/dev/null | awk '{print $1}')
+	else
+		_resp_auth=$(printf '%s' "$_resp_in" | md5sum 2>/dev/null | awk '{print $1}')
+	fi
+	printf '{"nonce":"%s","resp_auth":"%s","data":\n%s\n}\n' "$_nonce" "$_resp_auth" "$_payload"
+	exit 0
+fi
 _ip=$(printf '%s' "$_info_raw" | jsonfilter -e '@.ip' 2>/dev/null)
 _mac=$(printf '%s' "$_info_raw" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z')
 _sub=$(printf '%s' "$_info_raw" | jsonfilter -e '@.lan_subnet' 2>/dev/null)

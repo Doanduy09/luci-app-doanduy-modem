@@ -34,7 +34,7 @@ for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0"
 done
 
 ENABLED="0"
-MODE="balance"            # balance | pcc_ports | pcc | failover | sticky
+MODE="sticky"             # sticky | pcc | pcc_ports | balance | failover
 WEIGHT_MODE="auto"        # auto | manual
 ALLOW_WG_WANS="0"
 ALLOW_MESH_WAN="1"
@@ -781,7 +781,7 @@ fw4_reload_safe() {
 
 load_cfg() {
     ENABLED="0"
-    MODE="balance"
+    MODE="sticky"
     WEIGHT_MODE="auto"
     ALLOW_WG_WANS="0"
     ALLOW_MESH_WAN="1"
@@ -5601,7 +5601,9 @@ emit_balanced_rule_expr() {
         done
     done < "$src_list"
     if [ "$slot" -gt 1 ]; then
-        if [ "$MODE" = "pcc" ] && nft_supports_jhash; then
+        if [ "$MODE" = "sticky" ] && [ "$force_select" != "1" ] && nft_supports_jhash; then
+            echo "jhash ip saddr mod ${slot} seed 0x517cc1b7 vmap { ${vmap_entries} }"
+        elif [ "$MODE" = "pcc" ] && nft_supports_jhash; then
             echo "jhash ip saddr . ip daddr mod ${slot} vmap { ${vmap_entries} }"
         elif [ "$MODE" = "pcc_ports" ] && nft_supports_jhash; then
             printf 'meta l4proto { tcp, udp } jhash ip saddr . ip daddr . th sport . th dport mod %s vmap { %s }\n' "$slot" "$vmap_entries"
@@ -6168,7 +6170,13 @@ EOF_WDEVS
             while IFS='|' read -r _fidx _frest; do
                 [ -z "$_fidx" ] && continue
                 printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*set dev_pin_wan${_fidx}([[:space:]\{]|$)" && echo "flush set ip doanduy_mwan dev_pin_wan${_fidx}"
-                printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*set sticky_wan${_fidx}([[:space:]\{]|$)" && echo "flush set ip doanduy_mwan sticky_wan${_fidx}"
+                _st_wup=0
+                _st_elig="$RUN_DIR/bal_list"
+                [ -s "$_st_elig" ] || _st_elig="$RUN_DIR/up_list"
+                [ -f "$_st_elig" ] && awk -F'|' -v s="$_fidx" '$1==s {f=1} END{exit !f}' "$_st_elig" 2>/dev/null && _st_wup=1
+                if [ "$_st_wup" != "1" ]; then
+                    printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*set sticky_wan${_fidx}([[:space:]\{]|$)" && echo "flush set ip doanduy_mwan sticky_wan${_fidx}"
+                fi
                 for _fc in select_wan stick_wan pick_pin_wan; do
                     printf '%s\n' "$_cur_tbl_dump" | grep -qE "^[[:space:]]*chain ${_fc}${_fidx}([[:space:]\{]|$)" && echo "flush chain ip doanduy_mwan ${_fc}${_fidx}"
                 done
@@ -6268,7 +6276,7 @@ EOF_FL_W
             echo "    set sticky_wan${idx} {"
             echo "        type ipv4_addr"
             echo "        flags dynamic, timeout"
-            echo "        timeout 10m"
+            echo "        timeout 1h"
             echo "        size 4096"
             echo "    }"
             echo "    chain select_wan${idx} {"
@@ -6464,16 +6472,29 @@ $WAN_LIST
 EOF_PINS
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @banking_hosts counter jump pick_banking"
         echo "        ct mark & 0x0f000000 != 0 return"
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
-        echo "        ct mark & 0x0f000000 != 0 return"
         echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @game_hosts counter jump pick_game"
         echo "        ct mark & 0x0f000000 != 0 return"
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
-        echo "        ct mark & 0x0f000000 != 0 return"
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto icmp counter jump pick_game"
-        echo "        ct mark & 0x0f000000 != 0 return"
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto { udp, tcp } th dport 53 counter jump pick_game"
-        echo "        ct mark & 0x0f000000 != 0 return"
+        if [ "$MODE" = "sticky" ]; then
+            if [ -n "$BANK_WAN" ]; then
+                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
+                echo "        ct mark & 0x0f000000 != 0 return"
+            fi
+            if [ -n "$GAME_WAN" ]; then
+                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
+                echo "        ct mark & 0x0f000000 != 0 return"
+            fi
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 jump pick_sticky"
+            echo "        ct mark & 0x0f000000 != 0 return"
+        else
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
+            echo "        ct mark & 0x0f000000 != 0 return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
+            echo "        ct mark & 0x0f000000 != 0 return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto icmp counter jump pick_game"
+            echo "        ct mark & 0x0f000000 != 0 return"
+            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto { udp, tcp } th dport 53 counter jump pick_game"
+            echo "        ct mark & 0x0f000000 != 0 return"
+        fi
         local _has_psus=0 _ps_f=""
         for _ps_f in "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only; do
             [ -f "$_ps_f" ] && { _has_psus=1; break; }
@@ -6483,10 +6504,7 @@ EOF_PINS
             echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport { 443, 8080 } counter jump pick_game"
             echo "        ct mark & 0x0f000000 != 0 return"
         fi
-        if [ "$MODE" = "sticky" ]; then
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 jump pick_sticky"
-            echo "        ct mark & 0x0f000000 != 0 return"
-        elif [ "$MODE" != "failover" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
+        if [ "$MODE" = "balance" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
             echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr . ip daddr != @first_dst_v4 add @first_dst_v4 { ip saddr . ip daddr } counter jump pick_game"
             echo "        ct mark & 0x0f000000 != 0 return"
         fi
@@ -6543,6 +6561,43 @@ EOF_PINS
             if [ -n "$_late_bank_elems" ]; then
                 printf 'add element ip doanduy_mwan banking_v4 { %s }\n' "$_late_bank_elems" >> "$NFT_FULL"
             fi
+        fi
+        local _st_elig_full="$RUN_DIR/bal_list"
+        [ -s "$_st_elig_full" ] || _st_elig_full="$RUN_DIR/up_list"
+        if [ "$MODE" = "sticky" ] && [ -f "$_st_elig_full" ]; then
+            while IFS='|' read -r _sidx _srest; do
+                [ -z "$_sidx" ] && continue
+                local _st_dump="" _st_elems=""
+                if _st_dump=$(nft list set ip doanduy_mwan "sticky_wan${_sidx}" 2>/dev/null); then
+                    _st_elems=$(printf '%s\n' "$_st_dump" | awk '
+                        {
+                            for (i = 1; i <= NF; i++) {
+                                tok = $i; gsub(/[,{}]/, "", tok)
+                                if (tok ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) {
+                                    ip = tok; expv = ""
+                                    for (j = i + 1; j <= NF && j <= i + 6; j++) {
+                                        t2 = $j; gsub(/[,{}]/, "", t2)
+                                        if (t2 == "expires" && j + 1 <= NF) {
+                                            ev = $(j + 1); gsub(/[,{}]/, "", ev)
+                                            sub(/[0-9]+ms$/, "", ev)
+                                            if (ev == "" || ev ~ /^0+$/) ev = "1s"
+                                            if (ev ~ /^[0-9]+[dhms]/) expv = ev
+                                            break
+                                        }
+                                        if (t2 ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/) break
+                                    }
+                                    if (!(ip in seen)) {
+                                        seen[ip] = 1
+                                        out = (out == "" ? "" : out ", ") ip (expv != "" ? (" timeout " expv) : "")
+                                    }
+                                }
+                            }
+                        }
+                        END { printf "%s", out }
+                    ')
+                    [ -n "$_st_elems" ] && printf 'add element ip doanduy_mwan sticky_wan%s { %s }\n' "$_sidx" "$_st_elems" >> "$NFT_FULL"
+                fi
+            done < "$_st_elig_full"
         fi
     fi
 
@@ -6656,6 +6711,11 @@ EOF_WDEVS2
 
         while IFS='|' read -r idx iface dev rest; do
             [ -z "$idx" ] && continue
+            _st_elig_d="$RUN_DIR/bal_list"
+            [ -s "$_st_elig_d" ] || _st_elig_d="$RUN_DIR/up_list"
+            if ! { [ -f "$_st_elig_d" ] && awk -F'|' -v s="$idx" '$1==s {f=1} END{exit !f}' "$_st_elig_d" 2>/dev/null; }; then
+                echo "flush set ip doanduy_mwan sticky_wan${idx}"
+            fi
             echo "flush set ip doanduy_mwan dev_pin_wan${idx}"
             pin_elems=$(format_ip_set "$(get_slot_pinned_ips "$iface")")
             [ -n "$pin_elems" ] && echo "add element ip doanduy_mwan dev_pin_wan${idx} { ${pin_elems} }"
@@ -6784,6 +6844,8 @@ write_status_json() {
     sched="numgen"
     if [ "$MODE" = "failover" ] || [ "${BAL_COUNT:-0}" -le 1 ]; then
         sched="primary"
+    elif [ "$MODE" = "sticky" ]; then
+        sched="sticky"
     elif [ "$MODE" = "pcc" ] && [ "$jhash_ok" = "1" ]; then
         sched="jhash_l3"
     elif [ "$MODE" = "pcc_ports" ] && [ "$jhash_ok" = "1" ]; then
@@ -7232,7 +7294,7 @@ EOF_INIT2
     local _psus_i=""
     _psus_i=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
     local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_i}"
-    LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_sig}|${LAST_SLOT_DEV_SIG}"
+    LAST_STRUCT_SIG="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${BANK_WAN}|${GAME_WAN}|${PASSWALL_MARK}|${_pw_sig}|${LAST_SLOT_DEV_SIG}"
     if [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] || [ -n "$startup_down_slots" ]; then
         if purge_fw4_flowtable "mwan_startup_reconcile"; then
             _mp=$(mktemp /tmp/dd_mwan_fwp.XXXXXX 2>/dev/null || true)
@@ -7294,7 +7356,7 @@ daemon_tick_step() {
         local _psus_c=""
         _psus_c=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
         local _pw_csig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_c}"
-        cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_csig}|${LAST_SLOT_DEV_SIG}"
+        cur_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${BANK_WAN}|${GAME_WAN}|${PASSWALL_MARK}|${_pw_csig}|${LAST_SLOT_DEV_SIG}"
         if [ "$cur_struct_sig" != "$prev_struct_sig" ] || ! nft list table ip doanduy_mwan >/dev/null 2>&1; then
             need_full_rebuild=1
         else
@@ -7351,7 +7413,7 @@ EOF_SIG
         local _psus_f=""
         _psus_f=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
         local _pw_fsig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_f}"
-        local _next_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${PASSWALL_MARK}|${_pw_fsig}|${cur_slot_dev_sig}"
+        local _next_struct_sig="${MODE}|${WEIGHT_MODE}|${ALLOW_WG_WANS}|${LAN_DEVS}|${MSS_CLAMP}|${BANKING_HOSTS}|${GAME_HOSTS}|${BANK_WAN}|${GAME_WAN}|${PASSWALL_MARK}|${_pw_fsig}|${cur_slot_dev_sig}"
         if [ -n "${LAST_STRUCT_SIG:-}" ] && [ "$_next_struct_sig" != "$LAST_STRUCT_SIG" ]; then
             need_full_rebuild=1
         fi
@@ -7813,7 +7875,7 @@ _auto_enable_locked() {
             "set main.enabled=1" \
             "set main.manual_off=0" \
             "delete main.manual_off_sig"
-        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && set -- "$@" "set main.mode=balance"
+        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && set -- "$@" "set main.mode=sticky"
         [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && set -- "$@" "set main.ipv6_mode=block_leak"
         if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
             doanduy_uci_tx_ops_argv doanduy_mwan "$@" || return 1
@@ -7824,7 +7886,7 @@ set doanduy_mwan.main.enabled='1'
 set doanduy_mwan.main.manual_off='0'
 EOF_AE
             uci -q delete doanduy_mwan.main.manual_off_sig 2>/dev/null || true
-            [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='balance'
+            [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='sticky'
             [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.ipv6_mode='block_leak'
             uci commit doanduy_mwan 2>/dev/null || return 1
         fi

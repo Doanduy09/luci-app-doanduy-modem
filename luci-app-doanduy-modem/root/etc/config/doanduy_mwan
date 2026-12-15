@@ -1,6 +1,6 @@
 config mwan 'main'
 	option enabled '0'
-	option mode 'balance'
+	option mode 'sticky'
 	option ipv6_mode 'block_leak'
 	option probe_interval '2'
 	option probe_timeout '2'

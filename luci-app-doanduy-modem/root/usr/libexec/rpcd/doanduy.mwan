@@ -1159,7 +1159,7 @@ local function handle_status()
 
 	local enabled = (uci_get("doanduy_mwan.main.enabled") == "1")
 	local mode = uci_get("doanduy_mwan.main.mode")
-	if mode ~= "balance" and mode ~= "pcc" and mode ~= "pcc_ports" and mode ~= "failover" and mode ~= "sticky" then mode = "balance" end
+	if mode ~= "balance" and mode ~= "pcc" and mode ~= "pcc_ports" and mode ~= "failover" and mode ~= "sticky" then mode = "sticky" end
 	local weight_mode = uci_get("doanduy_mwan.main.weight_mode")
 	if weight_mode ~= "auto" and weight_mode ~= "manual" then weight_mode = "auto" end
 	local allow_wg_wans = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
@@ -1190,11 +1190,29 @@ local function handle_status()
 	if #logs == 0 then logs = EMPTY_ARR end
 
 	local offload = read_offload_runtime(enabled)
+	local mesh_svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or "")
+	local mesh_master_ip = (uci_get("doanduy_mesh.mesh.master_lan_ip") ~= "" and uci_get("doanduy_mesh.mesh.master_lan_ip") or "192.168.1.1")
+	local donor_slot_id = tonumber(trim(read_file("/tmp/doanduy_mesh_donor_slot_active") or "")) or tonumber(uci_get("doanduy_mesh.mesh.donor_slot_id")) or 0
+	local cluster_mwan = nil
+	if mesh_svc_mode == "l2_node" then
+		local cm_raw = read_json_file("/tmp/doanduy_cluster_mwan.json")
+		if type(cm_raw) == "table" and type(cm_raw.wans) == "table" then
+			local st_info = nixio_fs.stat("/tmp/doanduy_cluster_mwan.json")
+			local age = (st_info and st_info.mtime) and math.max(0, (os.time() or 0) - st_info.mtime) or 999
+			local cm_mip = type(cm_raw.master_ip) == "string" and cm_raw.master_ip or ""
+			if age <= 180 and cm_mip ~= "" and cm_mip == mesh_master_ip then
+				cm_raw.age_sec = age
+				cm_raw.stale = (age > 60)
+				cluster_mwan = cm_raw
+			end
+		end
+	end
 
 	local resp = {
 		success = true,
 		enabled = enabled,
 		status = st,
+		cluster_mwan = cluster_mwan,
 		preview_wans = preview_wans,
 		pinned_clients = collect_pinned_clients(),
 		config = {
@@ -1216,9 +1234,10 @@ local function handle_status()
 			suggested_lan_ip = suggested_lan,
 			managed_lan_ip = uci_get("doanduy_mwan.main.managed_lan_ip"),
 			lan_shifted_from = uci_get("doanduy_mwan.main.lan_shifted_from"),
-			mesh_svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or ""),
+			mesh_svc_mode = mesh_svc_mode,
 			mesh_master_ip = (uci_get("doanduy_mesh.mesh.master_lan_ip") ~= "" and uci_get("doanduy_mesh.mesh.master_lan_ip") or "192.168.1.1"),
 			donor_verified_wan = ((uci_get("doanduy_mesh.mesh.donor_uplink") ~= "0") and (trim(read_file("/tmp/doanduy_mesh_donor_verified_wan") or "") == "1")),
+			donor_slot_id = donor_slot_id,
 			flow_sw = offload.flow_sw,
 			flow_hw = offload.flow_hw,
 			nss_ecm = offload.nss_ecm,
