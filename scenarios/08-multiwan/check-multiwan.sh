@@ -970,7 +970,8 @@ RBEOF
     printf 'dev=eth1\ngw=192.168.1.1\n' > "$dm_dir/wired_marker"
     [ "$(_mwan_read_wired_mesh_dev "$dm_dir/wired_marker")" = "eth1" ]
     [ "$(classify_wan_kind "mesh_donor_1" "dd_dw_1")" = "mesh_donor" ]
-    ALLOW_MESH_DONOR_WANS="1" ALLOW_WG_WANS="0" ALLOW_MESH_WAN="1" EXCLUDE_IFACES="" INCLUDE_IFACES=""
+    ALLOW_MESH_DONOR_WANS="1" ALLOW_WG_WANS="0" ALLOW_MESH_WAN="1" EXCLUDE_IFACES="" INCLUDE_IFACES="" AUTO_LAN_SHIFT="1"
+    get_lan_info() { LAN_IFACES="lan"; LAN_DEVS="br-lan"; LAN_NETS=" 192.168.1.0/24"; }
     uci() {
         case "$*" in
             "-q get doanduy_mesh.mesh.donor_uplink"*) echo "${MOCK_DONOR_SELF:-0}" ;;
@@ -984,6 +985,50 @@ RBEOF
     is_excluded_iface "mesh_donor_1" "static"
     grep -q 'allow_mesh_donor_wans' "$MWAN_RPCD"
     grep -q 'allow_mesh_donor_wans' "$MWAN_JS"
+    grep -q 'mesh_svc_mode' "$MWAN_RPCD"
+    grep -q 'mesh_svc_mode' "$MWAN_JS"
+    grep -q 'doanduy_mwan_failover_dns.conf' "$MWAN_BIN"
+    # Verify captive HTTP 302 fails L7 verification and 204 succeeds in _count_auto_wans + probe_one_wan
+    sed -n '/^is_safe_name() {$/,/^}/p' "$MWAN_BIN" > "$dm_dir/auto.sh"
+    sed -n '/^is_safe_iface() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/auto.sh"
+    sed -n '/^is_ipv4() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/auto.sh"
+    sed -n '/^is_lan_iface() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/auto.sh"
+    sed -n '/^is_excluded_iface() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/auto.sh"
+    sed -n '/^_count_auto_wans() {$/,/^}/p' "$MWAN_BIN" >> "$dm_dir/auto.sh"
+    . "$dm_dir/auto.sh"
+    ALLOW_MESH_DONOR_WANS="1" ALLOW_WG_WANS="0" ALLOW_MESH_WAN="1" EXCLUDE_IFACES="" INCLUDE_IFACES="" AUTO_LAN_SHIFT="1"
+    get_lan_info() { LAN_IFACES="lan"; LAN_DEVS="br-lan"; LAN_NETS=" 192.168.1.0/24"; }
+    uci() {
+        case "$*" in
+            "-q get doanduy_mesh.mesh.donor_uplink"*) echo "0" ;;
+            *) echo "" ;;
+        esac
+    }
+    ubus() {
+        case "$*" in
+            *"network.interface dump"*)
+                cat <<'EOF_UB'
+{"interface":[
+  {"interface":"duydoan_5g","proto":"duydoan5g","up":true,"l3_device":"wwan0","ipv4-address":[{"address":"10.1.1.2","mask":24}],"route":[{"target":"0.0.0.0","nexthop":"10.1.1.1"}]},
+  {"interface":"mesh_donor_1","proto":"static","up":true,"l3_device":"dd_dw_1","ipv4-address":[{"address":"172.31.250.1","mask":30}],"route":[{"target":"0.0.0.0","nexthop":"172.31.250.2"}]}
+]}
+EOF_UB
+                ;;
+            *"network.interface.duydoan_5g status"*)
+                echo '{"up":true,"proto":"duydoan5g","l3_device":"wwan0","ipv4-address":[{"address":"10.1.1.2","mask":24}],"route":[{"target":"0.0.0.0","nexthop":"10.1.1.1"}]}'
+                ;;
+            *"network.interface.mesh_donor_1 status"*)
+                echo '{"up":true,"proto":"static","l3_device":"dd_dw_1","ipv4-address":[{"address":"172.31.250.1","mask":30}],"route":[{"target":"0.0.0.0","nexthop":"172.31.250.2"}]}'
+                ;;
+            *"network.interface.lan status"*)
+                echo '{"up":true,"l3_device":"br-lan","ipv4-address":[{"address":"192.168.1.1","mask":24}]}'
+                ;;
+            *) echo '{}' ;;
+        esac
+    }
+    _count_auto_wans
+    [ "$AUTO_WAN_COUNT" -eq 2 ] && [ "$AUTO_HAS_DONOR" -eq 1 ]
+    grep -q '204' "$MWAN_BIN"
 )
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."

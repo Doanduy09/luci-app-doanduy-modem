@@ -342,7 +342,7 @@ get_dnsmasq_confdir_raw() {
 
 get_dnsmasq_confdir() {
     local _raw="" _dir=""
-    _raw=$(get_dnsmasq_confdir_raw 2>/dev/null) || { printf '%s\n' "/tmp/dnsmasq.d"; return 1; }
+    _raw=$(get_dnsmasq_confdir_raw 2>/dev/null | head -n 1) || { printf '%s\n' "/tmp/dnsmasq.d"; return 1; }
     _dir="${_raw%%,*}"
     [ -n "$_dir" ] || _dir="/tmp/dnsmasq.d"
     printf '%s\n' "$_dir"
@@ -2145,7 +2145,17 @@ is_excluded_iface() {
             return 1
             ;;
         mesh_donor_*)
-            [ "${ALLOW_MESH_DONOR_WANS:-1}" = "1" ] && [ "$(uci -q get doanduy_mesh.mesh.donor_uplink 2>/dev/null || echo 0)" != "1" ] && return 1
+            if [ "${ALLOW_MESH_DONOR_WANS:-1}" = "1" ]; then
+                _du_cfg=$(uci -q get doanduy_mesh.mesh.donor_uplink 2>/dev/null || true)
+                _svc_d=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n' || true)
+                case "$_du_cfg" in
+                    1) return 0 ;;
+                    auto|"")
+                        [ "$_svc_d" = "l2_node" ] || [ "$_svc_d" = "l3_node" ] || [ "$(uci -q get doanduy_mesh.mesh.mode 2>/dev/null || true)" = "node" ] && return 0
+                        ;;
+                esac
+                return 1
+            fi
             return 0
             ;;
         lan_*|wan6|*_6|wan6_4|*_6_4|clat*|tailscale*|tun*|tap*|gre*|vxlan*|docker*|passwall*|singbox*|r1backhaul|mesh_*)
@@ -4040,6 +4050,7 @@ EOF_RO
                     if ip rule add prio 5298 proto 199 $_spec5298 2>/dev/null || \
                        ip rule add prio 5298 $_spec5298 2>/dev/null; then
                         printf '%s\n' "$_want_ro_sig" > "$RUN_DIR/owned_ro_sig" 2>/dev/null || true
+                        command -v conntrack >/dev/null 2>&1 && conntrack -D -f ipv4 -p udp --dport 53 >/dev/null 2>&1 || true
                     else
                         _clear_owned_ro_rules || true
                     fi
@@ -4053,6 +4064,91 @@ EOF_RO
     elif [ "$_ro_live_ok" != "1" ]; then
         printf '%s\n' "$_want_ro_sig" > "$RUN_DIR/owned_ro_sig" 2>/dev/null || true
     fi
+    if [ "$any_down" = "1" ] && [ -n "$best_out_tbl" ]; then
+        _sync_failover_dns_conf 1
+    else
+        _sync_failover_dns_conf 0
+    fi
+}
+
+_sync_failover_dns_locked() {
+    local _want="${MWAN_FDNS_WANT:-0}" _cd="" _cf="" _tmpf="" _ch=0 _sig_f="${RUN_DIR}/failover_dns_applied" _paths_f="${RUN_DIR}/failover_dns_paths" _prev="" _old_cf="" _pf=""
+    _cd=$(get_dnsmasq_confdir 2>/dev/null | head -n 1 || echo "/tmp/dnsmasq.d")
+    [ -n "$_cd" ] || _cd="/tmp/dnsmasq.d"
+    _cf="${_cd}/doanduy_mwan_failover_dns.conf"
+    _prev=$(cat "$_sig_f" 2>/dev/null || true)
+    _old_cf=$(printf '%s' "$_prev" | cut -d'|' -f2)
+    if _mwan_is_mesh_l2_paused; then
+        [ -n "$_old_cf" ] && [ -e "$_old_cf" ] && { rm -f "$_old_cf" 2>/dev/null || return 1; }
+        if [ -r "$_paths_f" ]; then
+            while IFS= read -r _pf; do [ -n "$_pf" ] && [ -e "$_pf" ] && { rm -f "$_pf" 2>/dev/null || return 1; }; done < "$_paths_f"
+        fi
+        [ -e "$_cf" ] && { rm -f "$_cf" 2>/dev/null || return 1; }
+        [ -e "/tmp/dnsmasq.d/doanduy_mwan_failover_dns.conf" ] && { rm -f "/tmp/dnsmasq.d/doanduy_mwan_failover_dns.conf" 2>/dev/null || return 1; }
+        rm -f "$_sig_f" "$_paths_f" 2>/dev/null || true
+        return 0
+    fi
+    if [ -r "$_paths_f" ]; then
+        while IFS= read -r _pf; do
+            [ -n "$_pf" ] && [ "$_pf" != "$_cf" ] && [ -f "$_pf" ] && { rm -f "$_pf" 2>/dev/null && _ch=1 || return 1; }
+        done < "$_paths_f"
+    fi
+    if [ -n "$_old_cf" ] && [ "$_old_cf" != "$_cf" ] && [ -f "$_old_cf" ]; then
+        rm -f "$_old_cf" 2>/dev/null && _ch=1 || return 1
+    fi
+    if [ "$_want" = "1" ]; then
+        mkdir -p "$_cd" "$RUN_DIR" 2>/dev/null || return 1
+        grep -Fqx "$_cf" "$_paths_f" 2>/dev/null || printf '%s\n' "$_cf" >> "$_paths_f" 2>/dev/null || return 1
+        grep -Fqx "$_cf" "$_paths_f" 2>/dev/null || return 1
+        _tmpf="${_cf}.tmp.$$"
+        printf 'server=1.1.1.1\nserver=8.8.8.8\n' > "$_tmpf" 2>/dev/null || { rm -f "$_tmpf" 2>/dev/null || true; return 1; }
+        if [ ! -f "$_cf" ] || ! cmp -s "$_tmpf" "$_cf" 2>/dev/null; then
+            mv -f "$_tmpf" "$_cf" 2>/dev/null && _ch=1 || { rm -f "$_tmpf" 2>/dev/null || true; return 1; }
+        else
+            rm -f "$_tmpf" 2>/dev/null || true
+        fi
+        [ "$_prev" = "1|${_cf}" ] || _ch=1
+    else
+        if [ -f "$_cf" ]; then
+            rm -f "$_cf" 2>/dev/null && _ch=1 || return 1
+        fi
+        [ -n "$_prev" ] && _ch=1
+    fi
+    if [ "$_ch" = "1" ]; then
+        command -v conntrack >/dev/null 2>&1 && conntrack -D -f ipv4 -p udp --dport 53 >/dev/null 2>&1 || true
+        if [ -x "$DNSMASQ_INIT" ]; then
+            if ! _dnsmasq_restart_and_probe_locked; then
+                printf '%s|%s|pending\n' "$_want" "$_cf" > "$_sig_f" 2>/dev/null || true
+                return 1
+            fi
+        fi
+    fi
+    if [ "$_want" = "1" ]; then
+        printf '1|%s\n' "$_cf" > "$_sig_f" 2>/dev/null || true
+        printf '%s\n' "$_cf" > "$_paths_f" 2>/dev/null || true
+    else
+        rm -f "$_sig_f" "$_paths_f" 2>/dev/null || true
+    fi
+    return 0
+}
+
+_sync_failover_dns_conf() {
+    MWAN_FDNS_WANT="${1:-0}"
+    local _sig_f="${RUN_DIR}/failover_dns_applied" _paths_f="${RUN_DIR}/failover_dns_paths" _prev="" _cd=""
+    _cd=$(get_dnsmasq_confdir 2>/dev/null | head -n 1 || echo "/tmp/dnsmasq.d")
+    [ -n "$_cd" ] || _cd="/tmp/dnsmasq.d"
+    if _mwan_is_mesh_l2_paused; then
+        [ ! -e "$_sig_f" ] && [ ! -e "$_paths_f" ] && [ ! -f "${_cd}/doanduy_mwan_failover_dns.conf" ] && [ ! -e "/tmp/dnsmasq.d/doanduy_mwan_failover_dns.conf" ] && return 0
+    else
+        _prev=$(cat "$_sig_f" 2>/dev/null || true)
+        if [ "$MWAN_FDNS_WANT" = "0" ] && [ -z "$_prev" ] && [ ! -e "$_sig_f" ] && [ ! -e "$_paths_f" ] && [ ! -f "${_cd}/doanduy_mwan_failover_dns.conf" ]; then
+            return 0
+        fi
+        if [ "$MWAN_FDNS_WANT" = "1" ] && [ "$_prev" = "1|${_cd}/doanduy_mwan_failover_dns.conf" ] && [ -f "${_cd}/doanduy_mwan_failover_dns.conf" ]; then
+            return 0
+        fi
+    fi
+    with_dnsmasq_lock _sync_failover_dns_locked || true
 }
 
 probe_one_wan() {
@@ -4171,22 +4267,20 @@ EOF_DL
         [ "$h_tcp" = "$h_ttfb" ] && h_tcp="0"
         s_ok=0
         case "$h_code" in
-            200|204|301|302) s_ok=1 ;;
+            204) s_ok=1 ;;
             *)
                 h2_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000")
                 if [ "$h2_code" = "204" ]; then
-                    h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null || echo "000 0 0")
+                    h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://www.gstatic.com/generate_204 2>/dev/null || echo "000 0 0")
                     h_code="${h_out%% *}"
                     _h_rest="${h_out#* }"
                     [ "$_h_rest" = "$h_out" ] && _h_rest="0 0"
                     h_ttfb="${_h_rest%% *}"
                     h_tcp="${_h_rest#* }"
                     [ "$h_tcp" = "$h_ttfb" ] && h_tcp="0"
-                    case "$h_code" in 200|204|301|302) s_ok=1 ;; esac
-                elif [ "$h2_code" = "301" ] || [ "$h2_code" = "302" ] || [ "$h2_code" = "303" ] || [ "$h2_code" = "307" ]; then
+                    case "$h_code" in 204) s_ok=1 ;; 200|301|302|303|307|511) echo "1" > "$pdir/l7_fail" ;; esac
+                elif [ "$h2_code" = "200" ] || [ "$h2_code" = "301" ] || [ "$h2_code" = "302" ] || [ "$h2_code" = "303" ] || [ "$h2_code" = "307" ] || [ "$h2_code" = "511" ]; then
                     echo "1" > "$pdir/l7_fail"
-                else
-                    echo "0" > "$pdir/l7_fail"
                 fi
                 ;;
         esac
@@ -4243,23 +4337,24 @@ EOF_DL
         fi
     elif [ "$_prev_l7f" = "1" ] || [ $((now_p - last_l7)) -ge 30 ]; then
         rm -f "$RUN_DIR/wan_${idx}.tunnel_only" "$RUN_DIR/wan_${idx}.proxy_suspected" 2>/dev/null || true
-        # Query 1.1.1.1 direct (in @psw2_direct) + measure direct L7 TTFB ms without PassWall output hijack
-        h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://1.1.1.1/cdn-cgi/trace 2>/dev/null || echo "000 0")
+        # Query Cloudflare 204 endpoint directly (MUST return exact 204; captive portals returning 302/200/511 stay failed!)
+        h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://cp.cloudflare.com/generate_204 2>/dev/null || echo "000 0")
         h_code="${h_out%% *}"
         h_ttfb="${h_out#* }"
         [ "$h_ttfb" = "$h_code" ] && h_ttfb="0"
         echo "$now_p" > "$pdir/last_l7"
-        if [ "$h_code" = "200" ] || [ "$h_code" = "204" ]; then
+        if [ "$h_code" = "204" ]; then
             echo "0" > "$pdir/l7_fail"
             awk -v t="$h_ttfb" 'BEGIN{v=(t+0)*1000; if(v>=1 && v<5000) printf "%.0f\n", v}' > "$pdir/l7_rtt_ms" 2>/dev/null || true
-        elif [ "$h_code" = "301" ] || [ "$h_code" = "302" ] || [ "$h_code" = "303" ] || [ "$h_code" = "307" ]; then
-            if ! curl -4 --interface "$curl_if" -s -o /dev/null --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://1.1.1.1/ 2>/dev/null; then
-                echo "1" > "$pdir/l7_fail"
-            else
-                echo "0" > "$pdir/l7_fail"
-            fi
+        elif [ "$h_code" = "200" ] || [ "$h_code" = "301" ] || [ "$h_code" = "302" ] || [ "$h_code" = "303" ] || [ "$h_code" = "307" ] || [ "$h_code" = "511" ]; then
+            echo "1" > "$pdir/l7_fail"
         else
-            echo "0" > "$pdir/l7_fail"
+            _fb_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://www.gstatic.com/generate_204 2>/dev/null || echo "000")
+            if [ "$_fb_code" = "204" ]; then
+                echo "0" > "$pdir/l7_fail"
+            elif [ "$_fb_code" = "200" ] || [ "$_fb_code" = "301" ] || [ "$_fb_code" = "302" ] || [ "$_fb_code" = "303" ] || [ "$_fb_code" = "307" ] || [ "$_fb_code" = "511" ] || [ "$_prev_l7f" = "1" ]; then
+                echo "1" > "$pdir/l7_fail"
+            fi
         fi
     else
         rm -f "$RUN_DIR/wan_${idx}.tunnel_only" "$RUN_DIR/wan_${idx}.proxy_suspected" 2>/dev/null || true
@@ -6883,8 +6978,13 @@ cleanup_locked() {
         }
         for _cd in "$_cd_cur" "$_cd_prev" "/tmp/dnsmasq.d"; do
             [ -n "$_cd" ] && _cand_files="${_cand_files}${_cd}/${DNSMASQ_CONF_NAME}
+${_cd}/doanduy_mwan_failover_dns.conf
 "
         done
+        [ -r "${RUN_DIR}/failover_dns_paths" ] && _cand_files="${_cand_files}$(cat "${RUN_DIR}/failover_dns_paths" 2>/dev/null || true)
+"
+        [ -r "${RUN_DIR}/failover_dns_applied" ] && _cand_files="${_cand_files}$(cut -d'|' -f2 "${RUN_DIR}/failover_dns_applied" 2>/dev/null || true)
+"
         if [ -e "$BANK_PATHS_FILE" ] || [ -L "$BANK_PATHS_FILE" ]; then
             local _bp_raw1=""
             [ -f "$BANK_PATHS_FILE" ] && [ ! -L "$BANK_PATHS_FILE" ] && [ -r "$BANK_PATHS_FILE" ] && _bp_raw1=$(cat "$BANK_PATHS_FILE" 2>/dev/null) || { rm -rf "$_bk_dir" 2>/dev/null || true; return 1; }
@@ -6992,6 +7092,7 @@ EOF_CFILES
     if [ "$cleanup_rc" -eq 0 ]; then
         rm -f "$STATUS_JSON" "$PID_FILE" "$NFT_FULL" "$NFT_DELTA" "$NFT_V6" "$RUN_DIR/cleanup_pending" \
               "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
+              "$RUN_DIR/failover_dns_applied" "$RUN_DIR/failover_dns_paths" \
               "$RUN_DIR/dnsmasq_banking_paths" "$RUN_DIR/need_v6_apply" \
               "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
               "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
@@ -7631,6 +7732,7 @@ _count_auto_wans() {
     local _udump="" _all="" _ifc="" _st="" _proto="" _up="" _dev="" _ip4="" _hasdef="" _seen="" _cnt=0 _mesh_mode="" _raw_ifaces=""
     AUTO_WAN_NAMES=""
     AUTO_WAN_SIG=""
+    AUTO_HAS_DONOR=0
     _udump=$(ubus call network.interface dump 2>/dev/null) || return 1
     _all=$(printf '%s' "$_udump" | jsonfilter -e '@.interface[*].interface' 2>/dev/null) || return 1
     get_lan_info
@@ -7662,6 +7764,7 @@ _count_auto_wans() {
             done
             [ "$_ov" = "1" ] && continue
         fi
+        case "$_ifc" in mesh_donor_*) AUTO_HAS_DONOR=1 ;; esac
         _seen="$_seen $_dev"
         _cnt=$((_cnt + 1))
         _raw_ifaces="${_raw_ifaces}${_ifc}
@@ -7684,18 +7787,19 @@ _auto_enable_locked() {
     wake_idle_wan_ifaces
     auto_attach_orphan_uplinks "1"
     _count_auto_wans || return 0
-    local _moff="" _moff_sig=""
+    local _moff="" _moff_sig="" _need_donor_ctrl=0
+    [ "${AUTO_HAS_DONOR:-0}" = "1" ] && [ "${AUTO_WAN_COUNT:-0}" -ge 1 ] && _need_donor_ctrl=1
     _moff=$(uci -q get doanduy_mwan.main.manual_off 2>/dev/null || echo 0)
     _moff_sig=$(uci -q get doanduy_mwan.main.manual_off_sig 2>/dev/null || true)
     if [ "$_moff" = "1" ]; then
         # Only honor manual_off for the exact WAN topology when user paused; new WAN/dialer/mesh re-arms auto-merge!
-        if [ "${AUTO_WAN_COUNT:-0}" -ge 2 ] && [ -n "$_moff_sig" ] && [ -n "$AUTO_WAN_SIG" ] && [ "$AUTO_WAN_SIG" != "$_moff_sig" ]; then
+        if { [ "${AUTO_WAN_COUNT:-0}" -ge 2 ] || [ "$_need_donor_ctrl" = "1" ]; } && [ -n "$_moff_sig" ] && [ -n "$AUTO_WAN_SIG" ] && [ "$AUTO_WAN_SIG" != "$_moff_sig" ]; then
             log_evt "INFO auto_enable_topology_changed prev=[${_moff_sig}] cur=[${AUTO_WAN_SIG}]"
         else
             return 0
         fi
     fi
-    if [ "${AUTO_WAN_COUNT:-0}" -ge 2 ]; then
+    if [ "${AUTO_WAN_COUNT:-0}" -ge 2 ] || [ "$_need_donor_ctrl" = "1" ]; then
         set -- \
             "set main=mwan" \
             "set main.enabled=1" \

@@ -926,7 +926,9 @@ heal_tier1_dns_mss() {
                     usleep 250000 2>/dev/null || sleep 1
                 done
             fi
-            if ! /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-; then
+            if [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" = "l2_node" ] || [ -f /tmp/doanduy_mesh_node_paused ]; then
+                :
+            elif ! /etc/init.d/dnsmasq restart >/dev/null 2>&1 6>&-; then
                 killall -SIGHUP dnsmasq 2>/dev/null || true
             fi
         ) 6>>"$_dns_lock" || true

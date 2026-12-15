@@ -544,7 +544,7 @@ return baseclass.extend({
                         chkPreferRelay, E('span', {}, 'Ưu tiên nối tiếp qua Relay (_R) thay vì bắt sóng Chính yếu')
                     ]),
                     E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: #0f766e; cursor: pointer;' }, [
-                        chkDonorUplink, E('span', {}, '🚀 Góp 5G/WAN máy này vào Router Chính (Gộp 2 Mesh Chủ = 1 Mesh + Gộp Băng Thông)')
+                        chkDonorUplink, E('span', {}, '🚀 Tự động góp 5G/WAN máy này vào Router Chính (Mesh 2 chiều + Gộp Băng Thông)')
                     ]),
                     E('div', { style: 'margin-top: 4px;' }, [
                         E('div', { style: 'font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 3px;' }, 'Kiểu kết nối LAN giữa Router Chính & Phụ'),
@@ -659,6 +659,7 @@ return baseclass.extend({
                 chkRelayAp.checked = !!cfg.relay_ap;
                 chkPreferRelay.checked = !!cfg.prefer_relay;
                 chkDonorUplink.checked = !!cfg.donor_uplink;
+                chkDonorUplink.dataset.donorMode = cfg.donor_mode || (cfg.donor_uplink ? '1' : '0');
                 selTopology.value = cfg.topology || 'auto';
                 inMeshSsid.value = cfg.mesh_ssid || 'DOANDUY_MESH';
                 defaultKeyHint.style.display = (cfg.is_default_key || cfg.live_default_key) ? 'block' : 'none';
@@ -688,7 +689,9 @@ return baseclass.extend({
             }
             btnSaveCluster.disabled = true;
             btnSaveCluster.textContent = '⏳ Đang lưu...';
-            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked, selTopology.value || 'auto', chkDonorUplink.checked ? '1' : '0').then(function(res) {
+            var curDonorMode = chkDonorUplink.dataset.donorMode || 'auto';
+            var nextDonorVal = chkDonorUplink.checked ? (curDonorMode === '1' ? '1' : 'auto') : '0';
+            callMeshSetConfig(chkRelayAp.checked ? '1' : '0', chkPreferRelay.checked ? '1' : '0', ssid, key, true, !!chkForceRotate.checked, selTopology.value || 'auto', nextDonorVal).then(function(res) {
                 btnSaveCluster.disabled = false;
                 btnSaveCluster.textContent = '💾 Lưu cấu hình cụm Mesh';
                 if (!res || res.success === false) {

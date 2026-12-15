@@ -175,11 +175,15 @@ detect_hw() {
 	FLOW_SW=$(uci -q get firewall.@defaults[0].flow_offloading || echo 0)
 	FLOW_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo 0)
 	NSS_ECM_ON=0
-	if [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ]; then
+	if [ -d /sys/module/ecm ] || { command -v lsmod >/dev/null 2>&1 && lsmod 2>/dev/null | grep -qE '^ecm([[:space:]]|$)'; }; then
+		NSS_ECM_ON=1
+	elif [ ! -d /sys/module ] && [ -d /sys/kernel/debug/ecm ]; then
 		NSS_ECM_ON=1
 	fi
 	MTK_HNAT_ON=0
-	if [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mediatek_hnat ]; then
+	if [ -r /sys/kernel/debug/hnat/hook_toggle ]; then
+		grep -qi "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null && MTK_HNAT_ON=1
+	elif [ -d /sys/kernel/debug/hnat ] || [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/module/mtk_hnat ]; then
 		MTK_HNAT_ON=1
 	fi
 	OFFLOAD_MODE="cpu"
@@ -258,21 +262,22 @@ apply_soc_tuning() {
 	fi
 
 	# 2. SoC-specific IRQ/RPS steering (avoid IPI storms & keep hardware fast-path clean)
-	if [ "$SOC_TYPE" = "mediatek_filogic" ] && [ "$HW_CORES" -eq 2 ]; then
+	if { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -eq 2 ]; then
 		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
 		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
 			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
 			fi
 			for ifpath in /sys/class/net/*; do
+				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
 				case "$ifn" in
-					br-*|lan*|wan*|eth0|eth1|phy*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
+					br-*|lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 						done
 						;;
-					r1lan_tun)
+					r1lan_tun|dd_l2_*|dd_dw_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
 							[ -w "$q" ] && echo 2 > "$q" 2>/dev/null || true
 						done
@@ -285,8 +290,80 @@ apply_soc_tuning() {
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
 				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
 				case "$irq_line" in
-					*mt7915e*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*15100000.ethernet*|*xhci-hcd*|*mtk_eth*|*mhi*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*mt7915e*|*mt_wifi*|*wed*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*15100000.ethernet*|*xhci-hcd*|*xhci_hcd*|*mtk_eth*|*mhi*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				esac
+			done < /proc/interrupts
+		fi
+	elif { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -ge 4 ]; then
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
+		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+			for ifpath in /sys/class/net/*; do
+				[ -e "$ifpath" ] || continue
+				ifn="${ifpath##*/}"
+				case "$ifn" in
+					br-*|lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+						done
+						;;
+					r1lan_tun|dd_l2_*|dd_dw_*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
+						done
+						;;
+				esac
+			done
+		fi
+		if [ -r /proc/interrupts ]; then
+			while IFS= read -r irq_line; do
+				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
+				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				case "$irq_line" in
+					*wed0*|*mt7986*band0*|*mt7915e*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*wed1*|*mt7986*band1*|*mt_wifi*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*15100000.ethernet*|*mtk_eth*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				esac
+			done < /proc/interrupts
+		fi
+	elif [ "$SOC_TYPE" = "qualcomm_ipq_nss" ]; then
+		if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" != "1" ] && \
+		   [ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" != "1" ]; then
+			for ifpath in /sys/class/net/*; do
+				[ -e "$ifpath" ] || continue
+				ifn="${ifpath##*/}"
+				case "$ifn" in
+					br-*|phy*|wlan*|ath*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
+						done
+						;;
+					r1lan_tun|dd_l2_*|dd_dw_*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
+						done
+						;;
+					eth*|wan*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo "$([ "$NSS_ECM_ON" = "1" ] && echo 0 || echo e)" > "$q" 2>/dev/null || true
+						done
+						;;
+				esac
+			done
+		elif [ -x /usr/bin/doanduy_mwan ]; then
+			/usr/bin/doanduy_mwan apply_rps >/dev/null 2>&1 || true
+		fi
+		if [ -r /proc/interrupts ]; then
+			while IFS= read -r irq_line; do
+				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
+				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				case "$irq_line" in
+					*nss_queue0*|*nss*0*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue1*|*nss*1*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue2*|*nss*2*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue3*|*nss*3*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
 			done < /proc/interrupts
 		fi

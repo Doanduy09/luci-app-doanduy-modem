@@ -498,9 +498,10 @@ local function discover_preview_wans()
 	local allow_wg = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
 	local allow_mesh_wan = (uci_get("doanduy_mwan.main.allow_mesh_wan") ~= "0")
 	local allow_mesh_donor_wans = (uci_get("doanduy_mwan.main.allow_mesh_donor_wans") ~= "0")
-	local is_donor_self = (uci_get("doanduy_mesh.mesh.donor_uplink") == "1")
+	local du_cfg = uci_get("doanduy_mesh.mesh.donor_uplink")
 	local mesh_svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or "")
 	local mesh_l2_only = (mesh_svc_mode == "l2_node")
+	local is_donor_self = (du_cfg == "1") or (du_cfg ~= "0" and mesh_l2_only)
 	local items = {}
 	for _, it in ipairs(dump.interface) do
 		if type(it) == "table" and tostring(it.interface or "") ~= "" then
@@ -1215,6 +1216,9 @@ local function handle_status()
 			suggested_lan_ip = suggested_lan,
 			managed_lan_ip = uci_get("doanduy_mwan.main.managed_lan_ip"),
 			lan_shifted_from = uci_get("doanduy_mwan.main.lan_shifted_from"),
+			mesh_svc_mode = trim(read_file("/tmp/doanduy_mesh_svc_mode") or ""),
+			mesh_master_ip = (uci_get("doanduy_mesh.mesh.master_lan_ip") ~= "" and uci_get("doanduy_mesh.mesh.master_lan_ip") or "192.168.1.1"),
+			donor_verified_wan = ((uci_get("doanduy_mesh.mesh.donor_uplink") ~= "0") and (trim(read_file("/tmp/doanduy_mesh_donor_verified_wan") or "") == "1")),
 			flow_sw = offload.flow_sw,
 			flow_hw = offload.flow_hw,
 			nss_ecm = offload.nss_ecm,

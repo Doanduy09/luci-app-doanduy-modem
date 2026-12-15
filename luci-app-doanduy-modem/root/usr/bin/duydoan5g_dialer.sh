@@ -1964,9 +1964,11 @@ publish_netifd_up() {
     fi
     proto_send_update "$interface" || return 1
     if [ -w /sys/kernel/debug/hnat/hook_toggle ] && grep -qE "^DRIVER=(cdc_mbim|qmi_wwan)$" "/sys/class/net/${IFNAME}/device/uevent" 2>/dev/null; then
-        if grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
-            echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null && \
-                logger -t duydoan5g "Disabled mtk_hnat hook_toggle for ${IFNAME} (cdc_mbim/qmi_wwan)" || true
+        if [ ! -r /sys/kernel/debug/hnat/external_interface ] || awk -v n="$IFNAME" '$1=="ext" && $4==n{f=1} END{exit !f}' /sys/kernel/debug/hnat/external_interface 2>/dev/null; then
+            if grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
+                echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null && \
+                    logger -t duydoan5g "Disabled mtk_hnat hook_toggle for ${IFNAME} (unpatched kernel cdc_mbim/qmi_wwan)" || true
+            fi
         fi
     fi
     dd_phase_set "ONLINE" "connected" 2>/dev/null || true

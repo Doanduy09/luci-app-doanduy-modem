@@ -355,6 +355,10 @@ U9EOF
 	_st_out=$(DOANDUY_JSHN_SH="$TMP_T/jshn.sh" TEST_UCI_STATE="$TMP_T/uci_opt.state" PATH="$TMP_T/bin:$PATH" sh "$DEV_OPT" status)
 	echo "$_st_out" | grep -q '"nss_ecm":'
 	echo "$_st_out" | grep -q '"offload_mode":'
+	grep -q 'mediatek_mtwifi_hnat' "$DEV_OPT"
+	grep -q 'qualcomm_ipq_nss' "$DEV_OPT"
+	grep -q '/sys/kernel/debug/hnat/hook_toggle' "$DEV_OPT"
+	grep -q '/sys/kernel/debug/hnat/external_interface' "$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh"
 )
 
 echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation)."

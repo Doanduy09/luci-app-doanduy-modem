@@ -777,6 +777,26 @@ return baseclass.extend({
                     headerStatus.style.background = '#fee2e2'; headerStatus.style.color = '#991b1b';
                     aggStateBanner.style.display = 'none';
                 }
+            } else if (sys.mesh_svc_mode === 'l2_node') {
+                var mIp = sys.mesh_master_ip || '192.168.1.1';
+                setText(headerStatus, sys.donor_verified_wan
+                    ? ('🌉 NODE MESH L2 • Đang góp WAN lên Chính (' + mIp + ')')
+                    : ('🌉 NODE MESH L2 • Đang nhận mạng từ Chính (' + mIp + ')'));
+                headerStatus.style.background = '#e0f2fe'; headerStatus.style.color = '#075985';
+                aggStateBanner.style.display = 'block';
+                aggStateBanner.style.background = '#f0f9ff'; aggStateBanner.style.border = '1.5px solid #38bdf8'; aggStateBanner.style.color = '#0c4a6e';
+                clearEl(aggStateBanner);
+                aggStateBanner.appendChild(E('span', {}, [
+                    txt('🌉 Thiết bị đang là Router Phụ Auto-Mesh L2 — bộ Gộp Băng Thông tổng chạy tập trung trên Router Chính (' + mIp + '). ' +
+                        (sys.donor_verified_wan
+                            ? 'WAN/5G trên máy này đã đạt chuẩn Internet (HTTP 204) và đang tự động đẩy lên Router Chính qua tunnel dd_dw.'
+                            : 'Nếu cắm thêm WAN/5G có Internet thật (không bị trang nạp cước/captive) vào máy này, hệ thống sẽ tự động góp lên Router Chính.') + ' ')
+                ]));
+                aggStateBanner.appendChild(E('a', {
+                    href: 'http://' + mIp + '/cgi-bin/luci/admin/modem/control',
+                    target: '_blank',
+                    style: 'font-weight: 800; color: #0284c7; text-decoration: underline;'
+                }, [ txt('Mở Gộp Băng Thông Router Chính →') ]));
             } else {
                 setText(headerStatus, en ? '🟡 Đang khởi động...' : ('⚪ Đang Tắt' + (isPreview ? (' • Phát hiện ' + wans.length + ' WAN sẵn sàng gộp') : ' (An toàn mặc định)')));
                 headerStatus.style.background = '#f1f5f9'; headerStatus.style.color = '#475569';

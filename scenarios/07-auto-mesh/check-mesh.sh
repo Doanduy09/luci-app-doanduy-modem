@@ -121,9 +121,13 @@ handle_pair_cmd
 # Scenario C: reconcile_once Controller->Node guard blocks Tier-2 Relay demotion when WAN drops >90s
 sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_rec.sh"
 sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_rec.sh"
+sed -n '/^_mesh_is_donor_enabled() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_rec.sh"
+sed -n '/^_mesh_controller_has_donor_internet() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_rec.sh"
 sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_rec.sh"
 . "$fixture/fn_rec.sh"
 ACTION_EPOCH_FILE="$fixture/epoch"
+DOANDUY_MWAN_STATUS_FILE="$fixture/no_mwan.json"
+MESH_SYS_NET="$fixture/no_net"
 CTRL_LOST_TS_FILE="$fixture/ctrl_lost"
 PAIR_UNTIL_FILE="$fixture/pair_until"
 DIRECT_OK_STREAK_FILE="$fixture/streak"
@@ -591,6 +595,8 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
 (
   sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_reconcile.sh"
   sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_reconcile.sh"
+  sed -n '/^_mesh_is_donor_enabled() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_reconcile.sh"
+  sed -n '/^_mesh_controller_has_donor_internet() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_reconcile.sh"
   sed -n '/^enter_auto_idle() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_reconcile.sh"
   sed -i "s|/tmp/doanduy_mesh_rejoin_probe_ts|$fixture/rejoin_probe_ts|g; s|/tmp/doanduy_mesh_nudge_ts|$fixture/nudge_ts|g; s|/tmp/doanduy_mesh_wps_searching|$fixture/wps_s|g; s|/tmp/doanduy_mesh_ctrl_ts|$fixture/ctrl_ts|g; s|/tmp/doanduy_mesh_offload_done|$fixture/off_done|g; s|/tmp/doanduy_mesh_2g_opt_done|$fixture/opt2g|g; s|/tmp/doanduy_mesh_hygiene_done|$fixture/hyg|g" "$fixture/fn_reconcile.sh"
   . "$fixture/fn_reconcile.sh"
@@ -719,6 +725,8 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$f14"
   sed -n '/^_mesh_get_underlay_gateway() {$/,/^}$/p' "$auto_mesh" >> "$f14"
   sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$f14"
+  sed -n '/^_mesh_is_donor_enabled() {$/,/^}$/p' "$auto_mesh" >> "$f14"
+  sed -n '/^_mesh_controller_has_donor_internet() {$/,/^}$/p' "$auto_mesh" >> "$f14"
   sed -n '/^_mesh_get_brlan_dev_sec() {$/,/^_spawn_delayed_node_net_worker() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
   sed -n '/^flush_brlan_master_subnet() {$/,/^}/p' "$auto_mesh" >> "$f14"
   sed -n '/^release_wired_wan_uplink() {$/,/^check_direct_internet() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
@@ -1078,6 +1086,8 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
     sed -n '/^sync_mesh_join_ap() {$/,/^}$/p' "$auto_mesh"
     sed -n '/^_mesh_save_onboarded_creds() {$/,/^}$/p' "$auto_mesh"
     sed -n '/^parse_iw_scan_mesh() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_is_donor_enabled() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_controller_has_donor_internet() {$/,/^}$/p' "$auto_mesh"
     sed -n '/^reconcile_once() {$/,/^}$/p' "$auto_mesh"
   } > "$c15"
   . "$c15"
@@ -1317,5 +1327,82 @@ sh -n "$mod_dir/root/www/cgi-bin/mesh_probe"
   [ ! -s "$fixture/c17_ctrl" ]
   grep -q 'donor_synced' "$fixture/c17_donor"
 )
+
+# Behavioral test 18: donor_uplink=auto on l2_node stays node + syncs donor; Controller stays controller on WAN loss when donor internet UP
+(
+  . "$fixture/fn_reconcile.sh"
+  CFG_ENABLED="1"; CFG_MODE="auto"; CFG_DONOR_UPLINK="auto"
+  CFG_SSID="DOANDUY_MESH"; CFG_KEY="ddm_50021275def8b4733f6b48c9"
+  CFG_WIFI_SYNC_MODE="custom"; CFG_RELAY_AP="0"; CFG_PREFER_RELAY="0"; CFG_TOPOLOGY="flat_l2"
+  PAIR_UNTIL_FILE="$fixture/c18_pair"; HAD_PEER_FILE="$fixture/c18_had"; SCAN_MISS_FILE="$fixture/c18_miss"
+  DIRECT_OK_STREAK_FILE="$fixture/c18_streak"; NUDGE_DONE_FILE="$fixture/c18_nudge"; LOST_TS_FILE="$fixture/c18_lost"
+  CTRL_LOST_TS_FILE="$fixture/c18_clost"; IDLE_FLAG_FILE="$fixture/c18_idle"; NODE_SVC_STATE_FILE="$fixture/c18_svc_state"
+  NODE_PAUSED_FLAG="$fixture/c18_paused"; AP_ROAM_SNAP_FILE="$fixture/c18_roam"; UNMESH_FW_RELOAD_PENDING="$fixture/c18_fw"
+  WIRED_WAN_MARKER="$fixture/c18_wired"; WIFI_HELPER="$fixture/no_wifi_helper"
+  ensure_mesh_uci() { :; }
+  get_mesh_cfg() { :; }
+  is_r1_lan_tunnel_active() { return 1; }
+  _mesh_wops_begin() { echo "$fixture/c18_wops"; : > "$fixture/c18_wops"; }
+  _mesh_wops_commit() { rm -f "${1:-}"; return 0; }
+  stop_mesh_udp_relay() { :; }
+  _mesh_uci_apply_isolated() { return 0; }
+  _mesh_local_modem_all_no_sim() { return 1; }
+  has_local_modem_hw() { return 0; }
+  get_active_role() { echo "node"; }
+  get_local_uplink_info() { echo "CA:7F:54:BC:AA:88|DOANDUY_MESH|-45"; }
+  _mesh_is_l2_mode_active() { return 0; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
+  get_mesh_sta_ifname() { echo "phy1-sta0"; }
+  check_direct_internet() { return 0; }
+  ping() { return 0; }
+  uci() { echo ""; }
+  ubus() { echo '{"l3_device":"phy1-sta0"}'; }
+  jsonfilter() { echo "phy1-sta0"; }
+  mono_now() { echo "620"; }
+  verify_unique_node_ip() { :; }
+  _mesh_ensure_node_l2_tunnel() { :; }
+  _mesh_is_donor_enabled() { [ "${CFG_DONOR_UPLINK:-auto}" != "0" ]; }
+  _mesh_sync_node_donor_uplink() { echo "auto_donor_synced" > "$fixture/c18_donor"; return 0; }
+  _mesh_teardown_node_donor_uplink() { :; }
+  _mesh_controller_has_donor_internet() { return 0; }
+  apply_controller_role() { echo "bad_ctrl" > "$fixture/c18_ctrl"; return 0; }
+  ensure_node_system_hygiene() { :; }
+  ensure_node_relay_ap() { :; }
+  maximize_all_5g_radios() { echo "0"; }
+  disable_mesh_sta_powersave() { :; }
+  sync_mesh_join_ap() { :; }
+  is_epoch_current() { return 0; }
+  refresh_status_cache() { :; }
+  touch "$fixture/off_done" "$fixture/opt2g" "$fixture/hyg" 2>/dev/null || true
+  : > "$fixture/c18_ctrl"; : > "$fixture/c18_donor"
+  reconcile_once
+  [ ! -s "$fixture/c18_ctrl" ]
+  grep -q 'auto_donor_synced' "$fixture/c18_donor"
+
+  # Controller direct WAN down past 90s MUST stay controller when donor internet is UP!
+  get_active_role() { echo "controller"; }
+  check_direct_internet() { return 1; }
+  apply_node_role() { echo "bad_demote" > "$fixture/c18_demote"; return 0; }
+  apply_controller_role() { :; }
+  scan_for_master_mesh() { FOUND_MESH_TIER="1"; FOUND_MESH_SSID="OTHER"; FOUND_MESH_CHAN="36"; FOUND_MESH_BSSID="00:11:22:33:44:55"; return 0; }
+  uci() {
+    case "$*" in
+      *"mesh_backhaul_ap"*) echo "mesh_backhaul_ap" ;;
+      *) echo "" ;;
+    esac
+  }
+  echo "1" > "$fixture/c18_clost"
+  : > "$fixture/c18_demote"
+  reconcile_once
+  [ ! -s "$fixture/c18_demote" ]
+  [ ! -f "$fixture/c18_clost" ]
+)
+
+# Static & Behavioral test 19: RFC1918 blackhole in table 299, MSS output hook, L7 non-captive check & tier_depth >= 2 relay cap
+grep -q '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 0.0.0.0/8' "$auto_mesh"
+grep -q 'chain output' "$auto_mesh"
+grep -q '_mesh_node_has_verified_wan' "$auto_mesh"
+grep -Fq '${_td_cur:-1}" -ge 2' "$auto_mesh"
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, and Dual-Master Donor bonding."

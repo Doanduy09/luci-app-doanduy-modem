@@ -267,12 +267,15 @@ local live_default_key = (live_ap_active and (ap_key == "" or ap_key == "Doanduy
 local key_rotation_pending = (live_ap_active and m_key ~= "" and ap_key ~= "" and ap_key ~= m_key)
 local paired_peers = uci_get("doanduy_mesh.mesh.paired_peers")
 
+local du_cfg = uci_get("doanduy_mesh.mesh.donor_uplink")
+if du_cfg == "" then du_cfg = "auto" end
 print(encode_safe({
 	success = true,
 	config = {
 		mode = m_mode,
 		topology = m_topo,
-		donor_uplink = (uci_get("doanduy_mesh.mesh.donor_uplink") == "1"),
+		donor_uplink = (du_cfg ~= "0"),
+		donor_mode = du_cfg,
 		svc_mode = svc_mode,
 		relay_ap = (uci_get("doanduy_mesh.mesh.relay_ap") == "1"),
 		prefer_relay = (uci_get("doanduy_mesh.mesh.prefer_relay") == "1"),
@@ -389,9 +392,11 @@ if req.topology ~= nil then
 	end
 end
 if req.donor_uplink ~= nil then
-	local dv = (tostring(req.donor_uplink) == "1" or req.donor_uplink == true or tostring(req.donor_uplink) == "true") and "1" or "0"
+	local raw_dv = tostring(req.donor_uplink)
+	local cur_dv = uci_read("doanduy_mesh.mesh.donor_uplink")
+	local dv = (raw_dv == "auto") and "auto" or ((raw_dv == "1" or req.donor_uplink == true or raw_dv == "true") and "1" or "0")
 	ops[#ops + 1] = "set mesh.donor_uplink=" .. dv
-	if dv == "1" and uci_read("doanduy_mesh.mesh.mode") == "controller" then
+	if dv == "1" and cur_dv ~= "1" and uci_read("doanduy_mesh.mesh.mode") == "controller" then
 		ops[#ops + 1] = "set mesh.mode=auto"
 	end
 end

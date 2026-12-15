@@ -78,8 +78,14 @@ case "$_mono_up" in ''|*[!0-9]*) _mono_up=0 ;; esac
 _boot_id=$(tr -cd 'A-Za-z0-9-' < /proc/sys/kernel/random/boot_id 2>/dev/null || true)
 _tier_depth=$(cat /tmp/doanduy_mesh_tier_depth 2>/dev/null | tr -cd '0-9' || true)
 [ -n "$_tier_depth" ] || { [ "$_role" = "controller" ] && _tier_depth="0" || _tier_depth="1"; }
-_ancestors=$(cat /tmp/doanduy_mesh_ancestors 2>/dev/null | tr -cd 'A-Za-z0-9:,-' || true)
-_donor_en=$(uci -q get doanduy_mesh.mesh.donor_uplink 2>/dev/null || echo 0)
+_ancestors=$(cat /tmp/doanduy_mesh_ancestor_ids 2>/dev/null | tr -cd 'A-Za-z0-9:,-' || true)
+_donor_cfg=$(uci -q get doanduy_mesh.mesh.donor_uplink 2>/dev/null || true)
+[ -n "$_donor_cfg" ] || _donor_cfg="auto"
+_donor_vw=$(cat /tmp/doanduy_mesh_donor_verified_wan 2>/dev/null | tr -cd '01' || true)
+_donor_en="0"
+if [ "$_donor_cfg" = "1" ] || { [ "$_donor_cfg" != "0" ] && [ "$_role" = "node" ]; }; then
+	[ "$_donor_vw" = "1" ] && _donor_en="1"
+fi
 _donor_slot=$(uci -q get doanduy_mesh.mesh.donor_slot_id 2>/dev/null | tr -cd '0-9' || true)
 [ -n "$_donor_slot" ] || _donor_slot=$(cat /tmp/doanduy_mesh_donor_slot_active 2>/dev/null | tr -cd '0-9' || true)
 _auth_in=$(printf 'ddmesh-v2|%s|%s|%s|%s|%s|%s|%s|%s|%s' "$_key" "$_ssid" "$_role" "$_ip" "$_mac" "$_sub" "$_csubs" "$_ts" "$_nonce")
