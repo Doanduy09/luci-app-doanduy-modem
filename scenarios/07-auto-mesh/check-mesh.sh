@@ -181,7 +181,7 @@ iw() { printf 'Interface wlan_other\n\ttype managed\n'; }
 [ "$(get_mesh_sta_ifname)" = "phy1-sta0" ]
 
 # Scenario E: Relay AP gated behind relay_ap=1 (clean up leftover mesh_backhaul_ap once, zero reload when absent)
-sed -n '/^ensure_node_relay_ap() {$/,/^get_mesh_sta_ifname() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_relay.sh"
+sed -n '/^ensure_node_relay_ap() {$/,/^get_mesh_sta_ifname() {$/p' "$auto_mesh" | sed "\$d; s|/var/run/doanduy_mesh|$fixture/run_mesh|g; s|/var/lock/doanduy_mesh_relay.lock|$fixture/relay.lock|g" > "$fixture/fn_relay.sh"
 . "$fixture/fn_relay.sh"
 rm -f "$fixture/uci_del" "$fixture/relay_reload"
 get_mesh_cfg() { CFG_RELAY_AP=0; CFG_SSID=DOANDUY_MESH; }

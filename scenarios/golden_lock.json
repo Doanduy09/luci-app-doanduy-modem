@@ -442,7 +442,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-16T14:03:26.685Z",
+      "verified_at": "2026-12-16T15:06:25.440Z",
       "verified_on": "lab-76-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -473,7 +473,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "01c6091a7c10cba74f5c6f51bbb5d2b070a87c103c3aeaddb1173507649ef9f3",
+          "sha256": "163f23bcce1609c1d4b8ce44056cda9203c44068558f5a6e6d58498ac1c0064f",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
