@@ -287,10 +287,11 @@ port_passes_ati_probe() {
             [ "$c_ok" = "1" ] && return 0 || return 1
         fi
     fi
+    local _ati_rc=0
     if command -v modem_lock_run >/dev/null 2>&1; then
-        resp=$(timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null || true)
+        resp=$(timeout 3 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null) || _ati_rc=$?
     else
-        resp=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null || true)
+        resp=$(timeout 3 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 900 --at "ATI" 2>/dev/null) || _ati_rc=$?
     fi
     if command -v dd_at_resp_valid >/dev/null 2>&1 && dd_at_resp_valid "$resp" "strong"; then
         write_safe_mirror "$cache_f" "${now_s}|1" 2>/dev/null || true
@@ -299,6 +300,9 @@ port_passes_ati_probe() {
         write_safe_mirror "$cache_f" "${now_s}|1" 2>/dev/null || true
         return 0
     fi
+    case "$_ati_rc" in
+        75|124|137|143) return 1 ;;
+    esac
     write_safe_mirror "$cache_f" "${now_s}|0" 2>/dev/null || true
     return 1
 }
@@ -433,16 +437,16 @@ case "$kind" in
             [ -r /etc/config/.custom_at_port_owner ] && _owner_ck=$(tr -d '\r\n' < /etc/config/.custom_at_port_owner 2>/dev/null || true)
             if [ -n "$custom_p" ] && { [ -z "$_owner_ck" ] || [ -z "$live_ck" ] || [ "$_owner_ck" = "$live_ck" ]; }; then
                 case "$custom_p" in
-                    *..*) exit 1 ;;
+                    *..*) custom_p="" ;;
                     */ttyUSB[0-9]*|*/ttyACM[0-9]*|*/ttyFMI[0-9]*|*/wwan*at*|*/mhi_DUN*) ;;
-                    *) exit 1 ;;
+                    *) custom_p="" ;;
                 esac
-                if [ -e "$custom_p" ] && port_matches_netdev "$custom_p" && port_allowed_for_usb_vidpid "$custom_p" && port_passes_ati_probe "$custom_p"; then
+                if [ -n "$custom_p" ] && [ -e "$custom_p" ] && port_matches_netdev "$custom_p" && port_allowed_for_usb_vidpid "$custom_p" && port_passes_ati_probe "$custom_p"; then
                     if [ -n "$live_ck" ] && command -v dd_card_pin_write >/dev/null 2>&1; then
                         _c_ifn=""
                         _c_sys=$(resolve_char_dev_sysfs "$custom_p" "${WWAN_SYSFS:-/sys}" 2>/dev/null || true)
                         [ -n "$_c_sys" ] && _c_ifn=$(dd_port_ifnum "$_c_sys" 2>/dev/null || true)
-                        [ -n "$_c_ifn" ] && dd_card_pin_write "$live_ck" "$_c_ifn" "$custom_p" "" 2>/dev/null || true
+                        dd_card_pin_write "$live_ck" "$_c_ifn" "$custom_p" "" 2>/dev/null || true
                     fi
                     write_safe_mirror /tmp/custom_at_port "$custom_p" 2>/dev/null || true
                     write_safe_mirror /tmp/master_sms_port "$custom_p" 2>/dev/null || true

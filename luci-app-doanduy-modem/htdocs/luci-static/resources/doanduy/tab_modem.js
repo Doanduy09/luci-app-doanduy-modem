@@ -32,7 +32,7 @@ return baseclass.extend({
 
         // ---------------- TAB 2: MODEM 5G & BĂNG TẦN ----------------
         // 1. Đổi TTL Né Bóp Băng Thông
-        var ttlInput = E('input', { type: 'number', class: 'cbi-input-text', value: String((rfStatus && rfStatus.ttl) ? rfStatus.ttl : 65), style: 'width: 80px; height: 36px; text-align: center; font-weight: 800; border-radius: 6px;' });
+        var ttlInput = E('input', { type: 'number', class: 'cbi-input-text', value: String((rfStatus && rfStatus.ttl !== undefined && rfStatus.ttl !== null && rfStatus.ttl !== '') ? rfStatus.ttl : 65), style: 'width: 80px; height: 36px; text-align: center; font-weight: 800; border-radius: 6px;' });
         var saveTtlBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
             style: 'font-weight: 750; font-size: 12.5px; padding: 6px 16px; border-radius: 6px;',
@@ -613,9 +613,10 @@ return baseclass.extend({
                 applyCustomBandBtn.textContent = '⏳ Đang khóa...';
                 callSetCustomBands(rat, lteSel.join(','), nrSel.join(',')).then(function(r) {
                     applyCustomBandBtn.textContent = '✅ Áp Dụng Band Tự Chọn';
-                    var ok = !(r && r.success === false);
-                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã cập nhật băng tần tùy chọn!']), ok ? 'info' : 'error');
-                    if (ok) bandStateInfo.textContent = '✅ ' + r.message;
+                    var ok = Boolean(r && r.success !== false);
+                    var msg = (r && r.message) || 'Đã cập nhật băng tần tùy chọn!';
+                    ui.addNotification(null, E('p', [msg]), ok ? 'info' : 'error');
+                    if (ok) bandStateInfo.textContent = '✅ ' + msg;
                 }).catch(function(err) {
                     applyCustomBandBtn.textContent = '✅ Áp Dụng Band Tự Chọn';
                     ui.addNotification(null, E('p', ['❌ Lỗi áp dụng band: ' + err]), 'error');
@@ -1183,7 +1184,16 @@ return baseclass.extend({
             atQuickCmds.appendChild(E('button', {
                 class: 'btn',
                 style: 'font-size: 11.5px; padding: 4px 10px; font-weight: 700; background: #fff1f2; color: #9f1239; border: 1px solid #fecdd3; cursor: pointer; border-radius: 6px;',
-                click: function() { if (confirm("Khởi động lại sóng modem (AT+CFUN=1,1)?")) executeAtCommand('AT+CFUN=1,1'); }
+                click: function() {
+                    if (!confirm('Khởi động lại sóng & làm mới kết nối modem an toàn?')) return;
+                    ui.addNotification(null, E('p', ['⏳ Đang yêu cầu khởi động lại sóng modem an toàn...']), 'info');
+                    callRotateModemIP('').then(function(r) {
+                        var ok = Boolean(r && r.success !== false);
+                        ui.addNotification(null, E('p', [(r && r.message) || (ok ? '✅ Đã gửi lệnh khởi động lại sóng modem!' : '❌ Không thể reset sóng modem')]), ok ? 'info' : 'error');
+                    }).catch(function(err) {
+                        ui.addNotification(null, E('p', ['❌ Lỗi reset sóng modem: ' + err]), 'error');
+                    });
+                }
             }, '🔄 Reset Sóng Modem'));
         }
         vendorFilterSelect.addEventListener('change', renderVendorQuickCmds);

@@ -506,6 +506,31 @@ resolve_netdev_from_ctrl() {
     fi
 }
 
+dialer_stat_devino() {
+    local follow="$1" path="$2"
+    [ -n "$path" ] || return 1
+    if command -v stat >/dev/null 2>&1; then
+        if [ "$follow" = "L" ]; then
+            stat -L -c '%d:%i' "$path" 2>/dev/null
+        else
+            stat -c '%d:%i' "$path" 2>/dev/null
+        fi
+        return $?
+    fi
+    if command -v lua >/dev/null 2>&1; then
+        lua -e '
+            local ok, fs = pcall(require, "nixio.fs")
+            if not ok then os.exit(1) end
+            local fn = arg[1] == "L" and fs.stat or fs.lstat
+            local st = fn(arg[2])
+            if not st or not st.dev or not st.ino then os.exit(1) end
+            io.write(tostring(st.dev) .. ":" .. tostring(st.ino) .. "\n")
+        ' "$follow" "$path" 2>/dev/null
+        return $?
+    fi
+    return 1
+}
+
 detect_endpoint() {
     local det_tries=0
     while [ "$STOP_REQ" = "0" ]; do
@@ -521,14 +546,14 @@ detect_endpoint() {
             local _du_slot="" _du_root="" _du_if="" _du_net2="" _du_auth_id="" _du_csys="" _du_csys2="" _du_c_id="" _du_n_id="" _du_drv2=""
             _du_slot=$(netdev_slot "$net" 2>/dev/null || true)
             _du_csys=$(control_sysfs "$d" 2>/dev/null || true)
-            [ -n "$_du_csys" ] && _du_c_id=$(stat -L -c '%d:%i' "$_du_csys" 2>/dev/null || true)
-            _du_n_id=$(stat -L -c '%d:%i' "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)
+            [ -n "$_du_csys" ] && _du_c_id=$(dialer_stat_devino L "$_du_csys" 2>/dev/null || true)
+            _du_n_id=$(dialer_stat_devino L "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)
             [ -n "$_du_c_id" ] && [ -n "$_du_n_id" ] || continue
             case "$_du_slot" in
                 usb:*)
                     _du_root=$(IFNAME="$net" find_usb_root_for_netdev 2>/dev/null || true)
                     [ -n "$_du_root" ] && [ ! -L "$_du_root/authorized" ] && [ -f "$_du_root/authorized" ] || continue
-                    _du_auth_id=$(stat -c '%d:%i' "$_du_root/authorized" 2>/dev/null || true)
+                    _du_auth_id=$(dialer_stat_devino P "$_du_root/authorized" 2>/dev/null || true)
                     [ -n "$_du_auth_id" ] || continue
                     drv=$(netdev_driver "$net" 2>/dev/null) || continue
                     [ -n "$drv" ] || continue
@@ -540,9 +565,9 @@ detect_endpoint() {
                         "${_du_root}/"*)
                             if [ "$_du_net2" != "$net" ] || [ "$_du_drv2" != "$drv" ] || [ -z "$_du_csys2" ] || \
                                [ "$(netdev_slot "$net" 2>/dev/null || true)" != "$_du_slot" ] || \
-                               [ "$(stat -c '%d:%i' "$_du_root/authorized" 2>/dev/null || true)" != "$_du_auth_id" ] || \
-                               [ "$(stat -L -c '%d:%i' "$_du_csys2" 2>/dev/null || true)" != "$_du_c_id" ] || \
-                               [ "$(stat -L -c '%d:%i' "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)" != "$_du_n_id" ]; then
+                               [ "$(dialer_stat_devino P "$_du_root/authorized" 2>/dev/null || true)" != "$_du_auth_id" ] || \
+                               [ "$(dialer_stat_devino L "$_du_csys2" 2>/dev/null || true)" != "$_du_c_id" ] || \
+                               [ "$(dialer_stat_devino L "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)" != "$_du_n_id" ]; then
                                 continue
                             fi
                             ;;
@@ -557,8 +582,8 @@ detect_endpoint() {
                     [ "$(resolve_netdev_from_ctrl "$d" 2>/dev/null || true)" = "$net" ] || continue
                     [ "$(netdev_slot "$net" 2>/dev/null || true)" = "$_du_slot" ] || continue
                     [ "$(netdev_driver "$net" 2>/dev/null || true)" = "$drv" ] || continue
-                    [ "$(stat -L -c '%d:%i' "$_du_csys2" 2>/dev/null || true)" = "$_du_c_id" ] || continue
-                    [ "$(stat -L -c '%d:%i' "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)" = "$_du_n_id" ] || continue
+                    [ "$(dialer_stat_devino L "$_du_csys2" 2>/dev/null || true)" = "$_du_c_id" ] || continue
+                    [ "$(dialer_stat_devino L "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)" = "$_du_n_id" ] || continue
                     ;;
                 *)
                     continue
@@ -1176,7 +1201,7 @@ detect_modem_profile() {
             MODEM_VENDOR="thales"
             MODEM_PLATFORM="qualcomm"
             ;;
-        3763:*|*Neoway*)
+        *#3763:*|*Neoway*)
             MODEM_VENDOR="neoway"
             MODEM_PLATFORM="unisoc"
             ;;
@@ -2517,7 +2542,7 @@ native_qmi_stop_call() {
         [ "$rc" -eq 79 ] && return 79
         return 1
     fi
-    [ -c "$CTRL_DEV" ] && return 1
+    [ -n "$CTRL_DEV" ] && [ -c "$CTRL_DEV" ] || return 79
     _QMI_EXPECT_GEN="$saved_gen"
     out=$(qmi_run -s -d "$CTRL_DEV" -t 1500 --set-client-id "wds,$cid" --stop-network "$handle" --keep-client-id wds 2>&1) || rc=$?
     [ "$rc" -eq 0 ] && return 0
@@ -4784,7 +4809,11 @@ run_fm350_usb_dial() {
 }
 
 run_at_dhcp_monitor() {
-    [ "$MODE" = "phone_dhcp" ] || wait_for_sim_if_missing || at_dial_activate
+    if [ "$MODE" != "phone_dhcp" ]; then
+        wait_for_sim_if_missing || true
+        [ "$STOP_REQ" = "0" ] && [ -n "$(uci -q get "network.${interface}" 2>/dev/null || true)" ] || return 0
+        at_dial_activate
+    fi
     [ "$STOP_REQ" = "0" ] && [ -n "$(uci -q get "network.${interface}" 2>/dev/null || true)" ] || return 0
     detach_bridge_master
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
@@ -4906,8 +4935,8 @@ run_phone_dhcp_monitor() {
     run_at_dhcp_monitor
 }
 
-wake_hardware
 detect_endpoint || { rm -f "$UDHCPC_PID_FILE" "$PID_FILE" "$ID_FILE"; exit 1; }
+wake_hardware
 if is_usb_phone_tether; then
     MODE="phone_dhcp"
 fi

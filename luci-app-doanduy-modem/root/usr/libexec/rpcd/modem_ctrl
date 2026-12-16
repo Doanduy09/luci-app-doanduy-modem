@@ -48,6 +48,7 @@ load_safe_kv() {
 			META_USB_VID) META_USB_VID="$_v" ;; META_USB_PID) META_USB_PID="$_v" ;;
 			META_USB_SPEED) META_USB_SPEED="$_v" ;; META_USB_BCD) META_USB_BCD="$_v" ;;
 			META_MODEL) META_MODEL="$_v" ;; META_REV) META_REV="$_v" ;; META_IMEI) META_IMEI="$_v" ;;
+			META_CARD_ID) META_CARD_ID="$_v" ;;
 		esac
 	done < "$1"
 }
@@ -119,11 +120,12 @@ netdev_bus_info() {
 			return 0
 		fi
 	done
-	for rel in "" "/.."; do
+	for rel in "" "/.." "/../.."; do
 		d=$(readlink -f "${base}${rel}" 2>/dev/null)
 		pcie_slot="${d##*/}"
 		case "$pcie_slot" in
 			[0-9][0-9][0-9][0-9]:[0-9a-f][0-9a-f]:*)
+				[ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
 				BUS_TYPE="PCIe"
 				PCIE_SLOT="$pcie_slot"
 				return 0
@@ -168,7 +170,7 @@ find_at_port_for_dev() {
 		return 1
 	fi
 	[ -n "$PCIE_SLOT" ] || return 1
-	for tpath in /sys/class/wwan/wwan*at* /sys/class/wwan/*DUN* /sys/class/tty/ttyFMI*; do
+	for tpath in /sys/class/wwan/wwan*at* /sys/class/wwan/*DUN* /sys/class/mhi_uci/mhi_DUN* /sys/class/tty/ttyFMI*; do
 		cand="/dev/${tpath##*/}"
 		[ -c "$cand" ] || continue
 		path=$(readlink -f "$tpath" 2>/dev/null) || continue
@@ -479,7 +481,7 @@ EOF
 				rsrp=$(printf '%s\n' "$rf_out" | sed -n 's/.*NR5G RSRP (dBm):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1 | cut -d'.' -f1)
 				[ -n "$rsrp" ] || rsrp=$(printf '%s\n' "$rf_out" | sed -n 's/.*RSRP[^:]*:[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1 | cut -d'.' -f1)
 				rsrq=$(printf '%s\n' "$rf_out" | sed -n 's/.*RSRQ (dB):[[:space:]]*\(-[0-9][0-9.]*\).*/\1/p' | head -n 1)
-				sinr=$(printf '%s\n' "$rf_out" | sed -n 's/.*SINR (dB):[[:space:]]*\(-\?[0-9][0-9.]*\).*/\1/p' | head -n 1)
+				sinr=$(printf '%s\n' "$rf_out" | sed -nE 's/.*SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p' | head -n 1)
 				max_t=$(printf '%s\n' "$rf_out" | sed -n 's/.*Temperature:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
 			}
 		elif [ "$vendor" = "fibocom" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ] || [ "$USB_VID" = "1508" ]; then
@@ -677,14 +679,14 @@ EOF
 append_modem_entry() {
 	local iface="$1" dev_hint="$2"
 	local META_IFACE="" META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM=""
-	local META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_USB_SPEED="" META_USB_BCD="" META_MODEL="" META_REV="" META_IMEI=""
+	local META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_USB_SPEED="" META_USB_BCD="" META_MODEL="" META_REV="" META_IMEI="" META_CARD_ID=""
 
 	if [ -n "$iface" ] && [ -f "/tmp/duydoan5g_modem_meta_${iface}" ]; then
 		load_safe_kv "/tmp/duydoan5g_modem_meta_${iface}"
 	elif [ -n "$iface" ] && [ -f /tmp/duydoan5g_modem_meta ]; then
 		load_safe_kv /tmp/duydoan5g_modem_meta
 		if [ "$META_IFACE" != "$iface" ]; then
-			META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM="" META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_USB_SPEED="" META_USB_BCD="" META_MODEL="" META_REV="" META_IMEI=""
+			META_IFNAME="" META_DRV="" META_MODE="" META_VENDOR="" META_PLATFORM="" META_AT_PORT="" META_CTRL_DEV="" META_USB_VID="" META_USB_PID="" META_USB_SPEED="" META_USB_BCD="" META_MODEL="" META_REV="" META_IMEI="" META_CARD_ID=""
 		fi
 	fi
 
@@ -895,7 +897,7 @@ build_info_json() {
 	json_init
 	json_add_array "info"
 
-	iface_list=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(duydoan5g\|qmi\|mbim\|ncm\|modemmanager\|3g\)'$/\1/p")
+	iface_list=$(uci show network 2>/dev/null | sed -nE "s/^network\.([^.=]*)\.proto='(duydoan5g|qmi|mbim|ncm|modemmanager|3g)'$/\1/p")
 	for iface in $iface_list; do
 		if append_modem_entry "$iface" ""; then
 			count=$((count + 1))

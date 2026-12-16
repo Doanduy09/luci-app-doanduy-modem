@@ -334,9 +334,9 @@ ip() { :; }
 sysctl() { :; }
 ping() { :; }
 curl() {
-  local _rn=""
-  case "$*" in *nonce=*) _rn="${*#*nonce=}"; _rn="${_rn%%[&\" ]*}" ;; esac
-  case "$*" in
+  local _rn="" _args="$*"
+  case "$_args" in *nonce=*) _rn="${_args#*nonce=}"; _rn="${_rn%%[&\" ]*}" ;; esac
+  case "$_args" in
     *"fe80::0211:22ff:fe33:4455%25lo"*)
       local _s2=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "controller" "192.168.1.1" "00:11:22:33:44:55" "" "" "$_t_ts" "$_rn")
       echo "{\"role\":\"controller\",\"mac\":\"00:11:22:33:44:55\",\"ip\":\"192.168.1.1\",\"ts\":${_t_ts},\"nonce\":\"${_rn}\",\"mesh_auth\":\"${_s2}\"}"
@@ -358,9 +358,9 @@ sysctl() { :; }
 ping() { :; }
 _t_ts3=$((_t_ts + 1))
 curl() {
-  local _rn=""
-  case "$*" in *nonce=*) _rn="${*#*nonce=}"; _rn="${_rn%%[&\" ]*}" ;; esac
-  case "$*" in
+  local _rn="" _args="$*"
+  case "$_args" in *nonce=*) _rn="${_args#*nonce=}"; _rn="${_rn%%[&\" ]*}" ;; esac
+  case "$_args" in
     *"fe80::0211:22ff:fe33:4455%25lo]/cgi-bin/mesh_probe"*)
       local _s3=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "controller" "192.168.1.1" "00:11:22:33:44:55" "" "" "$_t_ts3" "$_rn")
       echo "{\"role\":\"controller\",\"mac\":\"00:11:22:33:44:55\",\"ip\":\"192.168.1.1\",\"ts\":${_t_ts3},\"nonce\":\"${_rn}\",\"mesh_auth\":\"${_s3}\"}"

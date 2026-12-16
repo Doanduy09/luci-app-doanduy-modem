@@ -2,7 +2,7 @@
 # Wake parked duydoan5g dialer automatically when a cellular ttyUSB/wwan AT port attaches with a valid SIM
 [ "$ACTION" = "add" ] || exit 0
 case "$DEVNAME" in
-	ttyUSB*|wwan*at*|mhi_DUN*|ttyFMI*|cdc-wdm*) ;;
+	ttyUSB*|wwan*at*|mhi_DUN*|ttyFMI*) ;;
 	*) exit 0 ;;
 esac
 [ -s /etc/config/doanduy_5g_stash ] || exit 0

@@ -875,9 +875,7 @@ _wd_cleanup_failover_dns() {
 
 heal_tier1_dns_mss() {
     local iface="${1:-$(get_smart_iface)}"
-    local _fw_lock="${WD_LOCK_DIR:-/var/lock}/${DOANDUY_FIREWALL_LOCK##*/}"
-    [ -n "${DOANDUY_FIREWALL_LOCK:-}" ] && _fw_lock="$DOANDUY_FIREWALL_LOCK"
-    [ -z "$_fw_lock" ] && _fw_lock="${WD_LOCK_DIR:-/var/lock}/doanduy_firewall.lock"
+    local _fw_lock="${DOANDUY_FIREWALL_LOCK:-${WD_LOCK_DIR:-/var/lock}/doanduy_firewall.lock}"
     echo "$(date): [Tầng 1] Sửa lỗi DNS & TCP MSS PMTU Clamping (${iface})..."
     # 0. Bảo vệ tường lửa Firewall & NAT Masquerade (Chống rớt mạng LAN/Wi-Fi) dưới firewall lock chung
     if command -v nft >/dev/null 2>&1; then
@@ -1517,7 +1515,8 @@ wd_resolve_iface_slot() {
 
 wd_prepare_teardown_marker() {
     local iface="$1" st_pre="${2:-}"
-    local run_dir="${WWAN_RUN_DIR:-${WD_RUN_DIR:-/var/run}}" tmp_dir="${WD_TMP_DIR:-/tmp}"
+    local run_dir="${WWAN_RUN_DIR:-/var/run}" tmp_dir="${WD_TMP_DIR:-/tmp}"
+    [ -z "${WWAN_RUN_DIR:-}" ] && [ "${WD_RUN_DIR:-/var/run/doanduy}" != "/var/run/doanduy" ] && run_dir="$WD_RUN_DIR"
     local pre_up="" pre_pend="" pre_l3="" pre_dpid="" need=0
     if [ "$(uci -q get "network.${iface}.proto")" = "duydoan5g" ]; then
         pre_up=$(printf '%s' "$st_pre" | jsonfilter -e '@.up' 2>/dev/null || true)
@@ -1537,7 +1536,8 @@ wd_prepare_teardown_marker() {
 
 wait_wwan_teardown() {
     local iface="$1" slot="${2:-}" max_wait="${3:-12}" ctrl_dev="${4:-}" l3_dev="${5:-}" need_td_marker="${6:-0}" w=0 st="" up="" pend="" ip4="" ip6="" l3c="" upt="" dpid="" upid="" clean_hits=0 need_hits=2
-    local run_dir="${WWAN_RUN_DIR:-${WD_RUN_DIR:-/var/run}}" lock_dir="${WD_LOCK_DIR:-/var/lock}" tmp_dir="${WD_TMP_DIR:-/tmp}"
+    local run_dir="${WWAN_RUN_DIR:-/var/run}" lock_dir="${WD_LOCK_DIR:-/var/lock}" tmp_dir="${WD_TMP_DIR:-/tmp}"
+    [ -z "${WWAN_RUN_DIR:-}" ] && [ "${WD_RUN_DIR:-/var/run/doanduy}" != "/var/run/doanduy" ] && run_dir="$WD_RUN_DIR"
     [ "${WD_TEARDOWN_SETTLE:-1}" = "0" ] && need_hits=1
     while [ "$w" -lt "$max_wait" ]; do
         # Close all lock FDs (4=renew guard, 5/6=recovery/slot, 8=watchdog, 9=AT) before BusyBox timeout so monitor NEVER retains locks!
@@ -3345,14 +3345,20 @@ monitor_5g_recovery() {
         band_tmp="${WATCHDOG_BAND_TMP:-/tmp/band_lock_mode}"
         bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
     elif [ -n "$hw_card_key" ] && { [ -f "/etc/config/band_lock_mode_${hw_card_key}" ] || [ -f "/tmp/band_lock_mode_${hw_card_key}" ]; }; then
-        bmode=$(cat "/etc/config/band_lock_mode_${hw_card_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${hw_card_key}" 2>/dev/null || echo "")
+        band_cfg="/etc/config/band_lock_mode_${hw_card_key}"
+        band_tmp="/tmp/band_lock_mode_${hw_card_key}"
+        bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
     elif [ -n "$card_key" ]; then
         if [ -f "/etc/config/band_lock_mode_${card_key}" ] || [ -f "/tmp/band_lock_mode_${card_key}" ]; then
-            bmode=$(cat "/etc/config/band_lock_mode_${card_key}" 2>/dev/null || cat "/tmp/band_lock_mode_${card_key}" 2>/dev/null || echo "")
+            band_cfg="/etc/config/band_lock_mode_${card_key}"
+            band_tmp="/tmp/band_lock_mode_${card_key}"
+            bmode=$(cat "$band_cfg" 2>/dev/null || cat "$band_tmp" 2>/dev/null || echo "")
         elif [ -f /etc/config/band_lock_mode ] && [ -r /etc/config/.band_lock_owner ]; then
             local _leg_owner=""
             _leg_owner=$(tr -d '\r\n' < /etc/config/.band_lock_owner 2>/dev/null || true)
-            if [ -n "$_leg_owner" ] && { [ "$_leg_owner" = "$hw_card_key" ] || [ "$_leg_owner" = "$_m_cid" ] || [ "$_leg_owner" = "$card_key" ] || [ "$_leg_owner" = "${slot:-}" ]; }; then
+            if [ -n "$_leg_owner" ] && { [ "$_leg_owner" = "$hw_card_key" ] || [ "$_leg_owner" = "$_m_cid" ] || [ "$_leg_owner" = "$card_key" ] || [ "$_leg_owner" = "${_m_slot:-}" ]; }; then
+                band_cfg="/etc/config/band_lock_mode"
+                band_tmp="/tmp/band_lock_mode"
                 bmode=$(cat /etc/config/band_lock_mode 2>/dev/null || echo "")
             fi
         fi
@@ -4088,7 +4094,7 @@ process_watchdog_iface() {
 }
 
 while true; do
-    for _upf in /etc/config/.doanduy_iface_up_pending_* "${WWAN_RUN_DIR:-${WD_RUN_DIR:-/var/run}}"/doanduy_up_pending_*; do
+    for _upf in /etc/config/.doanduy_iface_up_pending_* "${WWAN_RUN_DIR:-/var/run}"/doanduy_up_pending_* "${WD_RUN_DIR:-/var/run/doanduy}"/doanduy_up_pending_*; do
         [ -f "$_upf" ] || continue
         if grep -q '^IFACE=' "$_upf" 2>/dev/null; then
             _up_if=$(awk -F'=' '$1=="IFACE"{gsub(/[^A-Za-z0-9_]/,"",$2); print $2; exit}' "$_upf" 2>/dev/null || true)

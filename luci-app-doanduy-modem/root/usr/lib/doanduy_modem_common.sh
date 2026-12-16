@@ -305,7 +305,7 @@ dd_card_pin_read() {
 	local card_key="$1" pins_file="${2:-${DOANDUY_AT_PINS_FILE:-/etc/config/doanduy_at_pins.dat}}"
 	card_key=$(dd_sanitize_card_key "$card_key")
 	[ -n "$card_key" ] && [ -r "$pins_file" ] || return 1
-	awk -F'|' -v ck="$card_key" '$1=="PIN" && $2==ck && $3!="" { val=$3 "|" $4 "|" $5 } END { if (val != "") print val }' "$pins_file" 2>/dev/null
+	awk -F'|' -v ck="$card_key" '$1=="PIN" && $2==ck && $4!="" { val=$3 "|" $4 "|" $5 } END { if (val != "") print val }' "$pins_file" 2>/dev/null
 }
 
 dd_card_pin_port() {

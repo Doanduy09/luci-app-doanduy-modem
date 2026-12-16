@@ -84,8 +84,20 @@ dd_dialer_list_stashed() {
 }
 
 _dd_probe_at_port() {
-	local _p="$1" _out="" _gr="" _now=""
+	local _p="$1" _out="" _gr="" _now="" _bn="" _wtype=""
 	[ -c "${_p:-}" ] || return 1
+	case "$_p" in
+		*cdc-wdm*|*mbim*|*qmi*|*MBIM*|*QMI*) return 1 ;;
+		/dev/wwan*)
+			_bn="${_p##*/}"
+			if [ -r "${DD_STASH_SYS}/class/wwan/${_bn}/type" ]; then
+				_wtype=$(tr -d '\r\n' < "${DD_STASH_SYS}/class/wwan/${_bn}/type" 2>/dev/null || true)
+				[ "$_wtype" = "AT" ] || return 1
+			else
+				case "$_bn" in *at*|*AT*|*DUN*) ;; *) return 1 ;; esac
+			fi
+			;;
+	esac
 	if ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 && [ -r /usr/lib/doanduy_modem_common.sh ]; then
 		. /usr/lib/doanduy_modem_common.sh 2>/dev/null || true
 	fi
@@ -149,10 +161,16 @@ dd_dialer_probe_sim_present() {
 		_sdev=$(_dd_uci -q get "${DD_STASH_UCI}.${_iface}.device" 2>/dev/null || true)
 		[ -n "$_sdev" ] || _sdev=$(_dd_uci -q get "${DD_NET_UCI}.${_iface}.device" 2>/dev/null || true)
 		case "$_sdev" in
-			/dev/*) [ -c "$_sdev" ] && case " $_cands " in *" $_sdev "*) ;; *) _cands="${_cands:+$_cands }$_sdev" ;; esac ;;
+			/dev/ttyUSB*|/dev/ttyACM*|/dev/ttyFMI*|/dev/wwan*at*|/dev/mhi_DUN*)
+				[ -c "$_sdev" ] && case " $_cands " in *" $_sdev "*) ;; *) _cands="${_cands:+$_cands }$_sdev" ;; esac
+				;;
 		esac
 		if [ -r /etc/config/doanduy_at_pins.dat ]; then
-			_pin_p=$(awk -F'|' -v iface="$_iface" '$1=="PIN" && $3==iface && $4 ~ /^\/dev\// {p=$4} END{if(p!="") print p}' /etc/config/doanduy_at_pins.dat 2>/dev/null || true)
+			_pin_p=""
+			if [ -n "$_sdev" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && command -v dd_card_pin_port >/dev/null 2>&1; then
+				_s_ck=$(dd_resolve_card_uid_sysfs "$_sdev" 2>/dev/null || true)
+				[ -n "$_s_ck" ] && _pin_p=$(dd_card_pin_port "$_s_ck" /etc/config/doanduy_at_pins.dat 2>/dev/null || true)
+			fi
 			[ -c "${_pin_p:-}" ] && case " $_cands " in *" $_pin_p "*) ;; *) _cands="${_cands:+$_cands }$_pin_p" ;; esac
 		fi
 	fi

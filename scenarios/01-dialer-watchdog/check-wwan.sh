@@ -172,4 +172,22 @@ printf '%s|v-internet|5\n%s|iot-apn|4\n' "$_ic_a" "$_ic_b" > "$fixture/apn_cache
 _hit_b=$(awk -F'|' -v ic="$_ic_b" '($1 "~") == (ic "~") && ($3+0)>=3 {print $2; exit}' "$fixture/apn_cache.dat")
 [ "$_hit_b" = "iot-apn" ]
 
-echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, and ambiguous link checks passed.'
+# r186 dialer/watchdog hardening assertions:
+# 1. PCIe AT pin with empty USB ifnum ($3="") MUST read back cleanly
+. luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+dd_card_pin_write "pci_0000_01_00_0" "" "/dev/wwan0at0" "pci:0000:01:00.0" "$fixture/at_pins.dat"
+[ "$(dd_card_pin_port "pci_0000_01_00_0" "$fixture/at_pins.dat")" = "/dev/wwan0at0" ]
+# 2. Stash probe MUST refuse binary QMI/MBIM endpoints and unpark hotplug MUST NOT match cdc-wdm*
+! grep -q 'cdc-wdm\*' luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark
+grep -q '\*cdc-wdm\*|\*mbim\*|\*qmi\*' luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh
+# 3. Watchdog _fw_lock MUST NOT evaluate to /var/lock/ directory; teardown default MUST target /var/run
+grep -q 'local _fw_lock="\${DOANDUY_FIREWALL_LOCK:-\${WD_LOCK_DIR:-/var/lock}/doanduy_firewall.lock}"' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
+grep -q 'local run_dir="\${WWAN_RUN_DIR:-/var/run}"' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
+# 4. Dialer native_qmi_stop_call MUST NOT have inverted `[ -c "$CTRL_DEV" ] && return 1`, and Neoway VID MUST match
+! grep -q '\[ -c "\$CTRL_DEV" \] && return 1' "$dialer"
+grep -q '\*#3763:\*' "$dialer"
+# 5. modem_ctrl POSIX sed -nE MUST match multi-WWAN protos and negative Sierra SINR
+[ "$(printf "network.wan5g.proto='duydoan5g'\nnetwork.wwan2.proto='mbim'\n" | sed -nE "s/^network\.([^.=]*)\.proto='(duydoan5g|qmi|mbim|ncm|modemmanager|3g)'$/\1/p" | tr '\n' ' ')" = "wan5g wwan2 " ]
+[ "$(printf 'SINR (dB): -3.5\n' | sed -nE 's/.*SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p')" = "-3.5" ]
+
+echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, and ambiguous link checks passed.'
