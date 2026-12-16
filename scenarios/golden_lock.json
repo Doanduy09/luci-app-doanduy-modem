@@ -14,8 +14,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-16T14:17:22.205Z",
-      "verified_on": "lab-76-verified",
+      "verified_at": "2026-12-16T14:35:00.947Z",
+      "verified_on": "diag-pr",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
         "sh scenarios/01-dialer-watchdog/check-mbim.sh",
@@ -68,7 +68,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-mbim.sh": {
-          "sha256": "0fa27c1635b0f6cb3c072cb78aa77212301ac29405dc03ef8d7b25c1acdc4f9d",
+          "sha256": "f7f4dbc180f73b9917abd635251a92fa989ab16e0f61da3ae970afb049087255",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-watchdog.sh": {
