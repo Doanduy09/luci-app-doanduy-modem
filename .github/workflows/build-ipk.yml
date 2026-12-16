@@ -79,7 +79,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lua5.1 fakeroot busybox >/dev/null
+          sudo apt-get install -y -qq lua5.1 fakeroot busybox busybox-static- >/dev/null
+          echo ">> [0/5] Toolchain: $(busybox --help 2>&1 | head -n1) | $(timeout --version 2>&1 | head -n1) | ash-timeout=$(busybox ash -c 'command -v timeout')"
 
           echo ">> [1/4] Checking LF line endings..."
           python3 - << 'PYEOF'

@@ -419,7 +419,14 @@ EOF_USLP
 
     # 3b) Newline-only bConfigurationValue ("\n") and fd-4 read error on authorized=1 MUST NOT reset healthy modem!
     # Both must leave authorized=1 (and mtime unchanged), keep fallback_trace empty, and increment retry counter.
-    _real_cat=$(PATH=/usr/bin:/bin command -v cat)
+    _find_real_bin() {
+        for _bd in /usr/bin /bin /usr/local/bin; do
+            [ -x "$_bd/$1" ] && { printf '%s\n' "$_bd/$1"; return 0; }
+        done
+        unset -f "$1" 2>/dev/null || true
+        command -v "$1"
+    }
+    _real_cat=$(_find_real_bin cat)
     printf '1\n' > "$_utmp_dir/sysdev/usb2-uncfg/authorized"
     printf '\n' > "$_utmp_dir/sysdev/usb2-uncfg/bConfigurationValue"
     TZ=UTC0 touch -t 202001010000.00 "$_utmp_dir/sysdev/usb2-uncfg/authorized"
@@ -471,7 +478,7 @@ EOF_FD4CAT
     _sat_id=$(stat -c '%d:%i' "$_utmp_dir/sysdev/usb2-sat/authorized")
     printf '%s|4|%s|%s\n' "$_cbid" "$_sat_id" "$_utmp_dir/sysdev/usb2-sat/authorized" > "$_usat_dir/state/doanduy_usb_reauth_sat"
     chmod 0600 "$_usat_dir/state/doanduy_usb_reauth_sat"
-    _real_sleep=$(unset -f sleep 2>/dev/null || true; command -v sleep)
+    _real_sleep=$(_find_real_bin sleep)
     cat > "$_usat_dir/bin/sleep" <<EOF_SATSLP
 #!/bin/sh
 cat "$_utmp_dir/sysdev/usb2-sat/authorized" >> "$_usat_dir/sat_trace"
@@ -593,7 +600,7 @@ EOF_SATNOSLP
     _tmo_id=$(stat -c '%d:%i' "$_utmp_dir/sysdev/usb2-tmo/authorized")
     printf '%s|0|%s|%s\n' "$_cbid" "$_tmo_id" "$_utmp_dir/sysdev/usb2-tmo/authorized" > "$_utmo_dir/state/doanduy_usb_reauth_tmo"
     chmod 0600 "$_utmo_dir/state/doanduy_usb_reauth_tmo"
-    _real_timeout=$(unset -f timeout 2>/dev/null || true; command -v timeout)
+    _real_timeout=$(_find_real_bin timeout)
     cat > "$_utmo_dir/bin/timeout" <<EOF_TMOWRAP
 #!/bin/sh
 printf '%s %s\n' "\${1:-}" "\${2:-}" >> "$_utmo_dir/tmo_sig"

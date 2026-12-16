@@ -14,7 +14,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-16T14:17:22.205Z",
+      "verified_at": "2026-12-16T14:56:49.646Z",
       "verified_on": "lab-76-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -68,7 +68,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-mbim.sh": {
-          "sha256": "0fa27c1635b0f6cb3c072cb78aa77212301ac29405dc03ef8d7b25c1acdc4f9d",
+          "sha256": "e3eebea2f211ee05a50137fae8ab2aa24681e4b0e986a285387f65db6f52f7e9",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-watchdog.sh": {
@@ -636,7 +636,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-16T14:42:45.434Z",
+      "verified_at": "2026-12-16T14:56:50.064Z",
       "verified_on": "lab-76-verified",
       "checks": [],
       "files": {
@@ -645,7 +645,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "6b3b3d81599e3a030dccd579f275a43531d8b6e86aab04ceb72b851b8dc86152",
+          "sha256": "bc038ca28bf541a3e10e95fd05429f739543f84ee44a41a7a94a4d71a6dfdf07",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
