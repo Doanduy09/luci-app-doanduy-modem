@@ -66,7 +66,8 @@ jobs:
 
   build:
     name: Validate, Package (.ipk + .apk) & Publish Release
-    runs-on: ubuntu-latest
+    # Pin to ubuntu-24.04 (GNU coreutils): Ubuntu 26.04 uutils timeout -s KILL misses child pgrp (uutils#15768).
+    runs-on: ubuntu-24.04
     needs: feed-check
     steps:
       - name: Checkout Source Code

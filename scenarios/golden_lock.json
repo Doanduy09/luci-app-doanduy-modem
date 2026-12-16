@@ -636,7 +636,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-16T14:03:45.102Z",
+      "verified_at": "2026-12-16T14:42:45.434Z",
       "verified_on": "lab-76-verified",
       "checks": [],
       "files": {
@@ -645,7 +645,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "27f92e13fde0e4013724eeb602b401247c484b17c35e3e29731a037f00bd2e46",
+          "sha256": "6b3b3d81599e3a030dccd579f275a43531d8b6e86aab04ceb72b851b8dc86152",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
