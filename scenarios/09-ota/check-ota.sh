@@ -266,4 +266,5 @@ EOF
   grep -q '"error": "no_ota_stamp"' "$TD/leg_stock.out"
 fi
 
+grep -q 'pre_cross_stack.bak' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
 echo "PASS: 09-ota static + mock checksum guard passed."

@@ -28,7 +28,7 @@ permissions:
 jobs:
   feed-check:
     name: OpenWrt ${{ matrix.openwrt }} feed configuration
-    # OpenWrt 24.10.0 expects GNU install on the build host.
+    # OpenWrt 24.10 retired: validate directly against OpenWrt 25.12.0 on GNU coreutils.
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        openwrt: [v24.10.0, v25.12.0]
+        openwrt: [v25.12.0]
     steps:
       - uses: actions/checkout@v5
 

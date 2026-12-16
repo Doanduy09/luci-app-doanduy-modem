@@ -3905,10 +3905,13 @@ _mesh_apply_l2_runtime_guards() {
 	fi
 	[ -w "/sys/class/net/${_ldev}/bridge/ageing_time" ] && echo 3000 > "/sys/class/net/${_ldev}/bridge/ageing_time" 2>/dev/null || true
 	if [ -w "/sys/class/net/${_ldev}/bridge/multicast_querier" ]; then
-		case "$_tun_if" in
-			*_n[0-9]*) echo 1 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true ;;
-			*) echo 0 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true ;;
-		esac
+		local _mq_role=""
+		command -v get_active_role >/dev/null 2>&1 && _mq_role=$(get_active_role 2>/dev/null || true)
+		if [ "$_mq_role" = "controller" ]; then
+			echo 1 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true
+		else
+			echo 0 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true
+		fi
 	fi
 	if [ "${MESH_SYS_NET:-/sys/class/net}" = "/sys/class/net" ] && [ -n "$_udev" ] && [ -d "/sys/class/net/${_udev}" ]; then
 		_umtu=$(cat "/sys/class/net/${_udev}/mtu" 2>/dev/null || echo 1500)
@@ -4339,7 +4342,7 @@ _mesh_sync_node_donor_uplink() {
 		ip link set dev "$_old_t" down 2>/dev/null || true
 		ip link del dev "$_old_t" 2>/dev/null || true
 	done
-	sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
+	sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
 	ip link set dev "$_tun" mtu 1472 up 2>/dev/null || true
 	_mesh_apply_tun_rps "$_tun"
 	ip -4 addr show dev "$_tun" 2>/dev/null | grep -q "inet ${_tun_ip}/30" || {
@@ -4504,7 +4507,7 @@ EOF_DC
 			ip link add "$_tun" type gre local "$_cloc" remote "$_crem" dev "$_cdev" ikey "$_kno" okey "$_kno" nopmtudisc ignore-df tos inherit 2>/dev/null || continue
 			_wake=1
 		fi
-		sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
+		sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
 		ip link set dev "$_tun" mtu 1472 up 2>/dev/null || true
 		_mesh_apply_tun_rps "$_tun"
 		if [ "$(_mesh_uci_get_committed network "mesh_donor_${_slot}.ipaddr" 2>/dev/null || true)" != "$_loc_ip" ] || \
@@ -6237,7 +6240,7 @@ apply_controller_role() {
 	stop_mesh_udp_relay
 	_mesh_sync_node_upstream_hosts "controller" "" "${target_ip:-192.168.1.1}" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
-	sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null 2>&1 || true
+	sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
 	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
 		local _cfw_ops=""
 		_cfw_ops=$(mktemp /tmp/dd_mesh_cfw.XXXXXX 2>/dev/null || true)

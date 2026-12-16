@@ -37,6 +37,13 @@ _pw_ensure_nft_bypass() {
 		nft list table inet "$_tbl" >/dev/null 2>&1 || continue
 		for _ch in PSW2_MANGLE PSW2_NAT PSW2_OUTPUT_MANGLE PSW2_OUTPUT_NAT PSW_MANGLE PSW_NAT PSW_OUTPUT_MANGLE PSW_OUTPUT_NAT; do
 			nft list chain inet "$_tbl" "$_ch" >/dev/null 2>&1 || continue
+			if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_MESH_DONOR_BYPASS'; then
+				nft insert rule inet "$_tbl" "$_ch" ip daddr 172.31.253.0/24 counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true
+				case "$_ch" in
+					*OUTPUT*) nft insert rule inet "$_tbl" "$_ch" oifname \"dd_dw_*\" counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true ;;
+					*) nft insert rule inet "$_tbl" "$_ch" iifname \"dd_dw_*\" counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true ;;
+				esac
+			fi
 			if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
 				nft insert rule inet "$_tbl" "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
 			fi
@@ -50,7 +57,7 @@ _pw_remove_nft_bypass() {
 	for _tbl in passwall2 passwall; do
 		nft list table inet "$_tbl" >/dev/null 2>&1 || continue
 		for _ch in PSW2_MANGLE PSW2_NAT PSW2_OUTPUT_MANGLE PSW2_OUTPUT_NAT PSW_MANGLE PSW_NAT PSW_OUTPUT_MANGLE PSW_OUTPUT_NAT; do
-			for _h in $(nft -a list chain inet "$_tbl" "$_ch" 2>/dev/null | awk '/DD_DIRECT_BYPASS/{print $NF}'); do
+			for _h in $(nft -a list chain inet "$_tbl" "$_ch" 2>/dev/null | awk '/DD_DIRECT_BYPASS|DD_MESH_DONOR_BYPASS/{print $NF}'); do
 				nft delete rule inet "$_tbl" "$_ch" handle "$_h" 2>/dev/null || true
 			done
 		done
@@ -165,8 +172,15 @@ passwall_sync_runtime_flags() {
 				local _proto=""
 				_proto=$(uci -q get "${_eng}.${nid}.protocol" 2>/dev/null || true)
 				if [ "$_proto" = "_urltest" ] || [ "$nid" = "dd_vless_urltest" ]; then
-					_unodes=$(uci -q get "${_eng}.${nid}.urltest_node" 2>/dev/null | awk '{print $1}' | tr -cd 'A-Za-z0-9_.-')
-					[ -n "$_unodes" ] && nid="$_unodes" || nid="dd_node_1"
+					local _ucand="" _upick=""
+					for _ucand in $(uci -q get "${_eng}.${nid}.urltest_node" 2>/dev/null); do
+						_ucand=$(printf '%s' "$_ucand" | tr -cd 'A-Za-z0-9_.-')
+						[ -n "$_ucand" ] || continue
+						if [ -n "$(uci -q get "${_eng}.${_ucand}.address" 2>/dev/null || true)" ]; then
+							_upick="$_ucand"; break
+						fi
+					done
+					[ -n "$_upick" ] && nid="$_upick" || nid="dd_node_1"
 				fi
 				phost=$(uci -q get "${_eng}.${nid}.address" 2>/dev/null | tr -cd 'A-Za-z0-9.:_-')
 				pport=$(uci -q get "${_eng}.${nid}.port" 2>/dev/null | tr -cd '0-9')
@@ -254,7 +268,8 @@ _pw_sync_on_locked() {
 	# 3. Deconflict CleanDNS / Watchdog upstream_failover (prevents plaintext DNS leak bypassing 2003->2002)
 	_pw_with_lock "$PW_DNS_LOCK" _pw_strip_clean_dns_locked || true
 
-	# 4. Deconflict software/hardware offload & QCA NSS ECM (prevents TProxy/Redirect bypass & doubles VLESS speed)
+	# 4. Deconflict software/hardware offload, loose RPF for Multi-WAN/Donor & QCA NSS ECM (prevents TProxy/Redirect bypass & doubles VLESS speed)
+	sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
 	_pw_with_lock "$PW_FW_LOCK" _pw_set_offload_locked 0 0 || true
 	if _pw_ecm_active && [ -x /etc/init.d/qca-nss-ecm ]; then
 		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true

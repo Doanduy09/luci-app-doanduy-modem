@@ -1080,4 +1080,10 @@ elif expr == "@.route[@.target=\"0.0.0.0\"].target":
     ! printf '%s\n' "$_mp" | grep -q 'ct state new ct mark & 0x0f000000 == 0x02000000'
 )
 
+# r185 regressions: PassWall2 Mesh/Donor TProxy bypass, multi-node _urltest scan, rp_filter=2 & /overlay ENOSPC guard
+grep -q 'DD_MESH_DONOR_BYPASS' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
+grep -q 'net.ipv4.conf.default.rp_filter=2' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
+grep -q '_upick=' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
+grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh
+
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."

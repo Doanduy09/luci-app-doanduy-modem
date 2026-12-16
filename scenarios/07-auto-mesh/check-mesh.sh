@@ -1736,8 +1736,10 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   # Verify multi-tier dd_bh_n* bridge ports enable brport/isolated=1 & hairpin_mode=0 (cuts multi-tier GRE-in-GRE broadcast reflection by ~64%)
   grep -q 'dd_bh_n${_bh_oct}/brport/isolated' "$auto_mesh"
   grep -q 'dd_bh_n${_bh_oct}/brport/hairpin_mode' "$auto_mesh"
-  # Verify 24/7 SmartHome IGMP querier on controller br-lan, two-way CS6 mesh_probe reply, and safe >1400 bridge MSS clamp
+  # Verify 24/7 SmartHome IGMP querier strictly on controller br-lan (0 on nodes/relays), two-way CS6 mesh_probe reply, default.rp_filter=2, and safe >1400 bridge MSS clamp
   grep -q 'bridge/multicast_querier' "$auto_mesh"
+  grep -q '\[ "\$_mq_role" = "controller" \]' "$auto_mesh"
+  grep -q 'net.ipv4.conf.default.rp_filter=2' "$auto_mesh"
   grep -q 'tcp sport 80 ip dscp set cs6' "$auto_mesh"
   grep -q 'tcp option maxseg size > 1400 tcp option maxseg size set 1400' "$auto_mesh"
 )

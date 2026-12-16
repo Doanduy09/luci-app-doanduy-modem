@@ -927,6 +927,17 @@ cmd_upgrade_rom() {
 		fi
 	fi
 
+	# Cross-stack Wi-Fi guard: backup /etc/config/wireless when jumping between mt_wifi (K6.12) and mac80211 (K6.18)
+	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}"
+	if [ -f "$_wcfg" ] && grep -q "option type 'mtwifi'" "$_wcfg" 2>/dev/null; then
+		case "${new_v}${OTA_GROUP}" in
+			*Master*|*master*|*6.18*|*K6.18*)
+				cp -f "$_wcfg" "${_wcfg}.pre_cross_stack.bak" 2>/dev/null || true
+				logger -t doanduy_ota "Cross-stack upgrade (mt_wifi -> mac80211) detected; backed up $_wcfg to ${_wcfg}.pre_cross_stack.bak"
+				send_tg_note "⚠️ <b>[OTA Cross-Stack]</b> Phát hiện nâng cấp từ mt_wifi sang K6.18 mac80211; đã sao lưu wireless vào pre_cross_stack.bak trước khi flash."
+				;;
+		esac
+	fi
 	guard_procd_init_locks
 	set_job_state "flashing" "Đã kiểm tra an toàn 100%! Đang ghi Firmware & khởi động lại (giữ cài đặt)..." "rom" 95
 	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
