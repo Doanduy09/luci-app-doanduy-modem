@@ -45,10 +45,18 @@ _cam_uci_parse_file() {
 			if (kw == "config" && ntok >= 2) {
 				t = toks[2]
 				n = (ntok >= 3) ? toks[3] : ""
-				cur = n; cur_t = t
+				cur = n; cur_t = t; cur_idx++
 				if (mode == "list_cams" && cur_t == "camera" && cur != "") {
 					cam_list[++n_cams] = cur
+				} else if (mode == "dump") {
+					printf "S\t%d\t%s\t%s\n", cur_idx, cur_t, cur
 				}
+				return
+			}
+			if (mode == "dump" && (kw == "option" || kw == "list") && ntok >= 3) {
+				v_s = toks[3]
+				gsub(/[\t\r\n]/, " ", v_s)
+				printf "O\t%d\t%s\t%s\t%s\t%s\n", cur_idx, cur_t, cur, toks[2], v_s
 				return
 			}
 			if (kw == "option" && ntok >= 3) {
@@ -60,7 +68,7 @@ _cam_uci_parse_file() {
 			}
 		}
 		BEGIN {
-			cur = ""; cur_t = ""; found = 0; val = ""
+			cur = ""; cur_t = ""; cur_idx = 0; found = 0; val = ""
 			reset_tok_state()
 			if (mode == "get") {
 				dot = index(arg1, ".")
@@ -1450,6 +1458,7 @@ resolve_cam_endpoint() {
 		[ "$cam_id" = "cam_cong" ] && cam_mac="30:24:50:92:c7:2c"
 		[ "$cam_id" = "cam_cong_fixed" ] && cam_mac="30:24:50:92:c7:2c"
 		[ "$cam_id" = "cam_192_168_1_144" ] && cam_mac="1c:4d:89:68:75:db"
+		[ -z "$cam_mac" ] && cam_mac=$(lookup_learned_dhcp_mac_for_cam "$cam_id" "${orig_ip:-$url_host}" 2>/dev/null || true)
 	fi
 
 	local cam_mac_lc="" dyn_ip="" url_host_mac="" orig_ip_mac=""
@@ -2324,6 +2333,402 @@ stop_single_loop() {
 	return 0
 }
 
+_is_valid_unicast_nonlocal_mac() {
+	local m="" af="" lm=""
+	m=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+	case "$m" in
+		[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]) ;;
+		*) return 1 ;;
+	esac
+	[ "$m" = "00:00:00:00:00:00" ] && return 1
+	[ "$m" = "ff:ff:ff:ff:ff:ff" ] && return 1
+	# Reject IEEE 802 multicast group bit (bit 0 of first octet = odd second hex nibble)
+	case "$m" in
+		[0-9a-f][13579bdf]:*) return 1 ;;
+	esac
+	for af in "${CCTV_SYS_NET_DIR:-/sys/class/net}"/*/address; do
+		[ -r "$af" ] || continue
+		read -r lm < "$af" 2>/dev/null || continue
+		lm=$(printf '%s' "$lm" | tr 'A-Z' 'a-z')
+		[ -n "$lm" ] && [ "$lm" != "00:00:00:00:00:00" ] && [ "$lm" = "$m" ] && return 1
+	done
+	return 0
+}
+
+_is_lan_camera_ipv4() {
+	local cand_ip="${1:-}" lan_ip="${2:-}" lan_mask="${3:-}"
+	awk -v cip="$cand_ip" -v lip="$lan_ip" -v lmask="$lan_mask" '
+		function ip2u32(ip,    n, p, i, v, u) {
+			n = split(ip, p, ".")
+			if (n != 4) return -1
+			u = 0
+			for (i = 1; i <= 4; i++) {
+				if (p[i] !~ /^[0-9]+$/) return -1
+				v = p[i] + 0
+				if (v < 0 || v > 255) return -1
+				u = u * 256 + v
+			}
+			return u
+		}
+		function cidr2mask(bits,    i, u, b) {
+			if (bits < 1 || bits > 32) return -1
+			u = 0; b = 2147483648
+			for (i = 1; i <= 32; i++) {
+				if (i <= bits) u += b
+				b = int(b / 2)
+			}
+			return u
+		}
+		BEGIN {
+			cu = ip2u32(cip)
+			if (cu < 0) exit 1
+			if (lip != "") {
+				slash = index(lip, "/")
+				if (slash > 0) {
+					if (lmask == "") lmask = substr(lip, slash + 1)
+					lip = substr(lip, 1, slash - 1)
+				}
+				lu = ip2u32(lip)
+				if (lu < 0) exit 1
+				if (lmask == "") lmask = "255.255.255.0"
+				if (lmask ~ /^[0-9]+$/) mu = cidr2mask(lmask + 0)
+				else mu = ip2u32(lmask)
+				if (mu < 0 || mu >= 4294967295) exit 1
+				blk = 4294967296 - mu
+				if (blk < 2) exit 1
+				tb = blk
+				while (tb > 1 && (tb % 2) == 0) tb = int(tb / 2)
+				if (tb != 1) exit 1
+				cnet = int(cu / blk) * blk
+				lnet = int(lu / blk) * blk
+				if (cnet != lnet || cu == lu) exit 1
+				if (blk > 2 && (cu == lnet || cu == (lnet + blk - 1))) exit 1
+				exit 0
+			}
+			split(cip, o, ".")
+			o1 = o[1] + 0; o2 = o[2] + 0; o4 = o[4] + 0
+			if (o4 == 0 || o4 == 255) exit 1
+			if (o1 == 10) exit 0
+			if (o1 == 172 && o2 >= 16 && o2 <= 31) exit 0
+			if (o1 == 192 && o2 == 168 && cip != "192.168.1.1") exit 0
+			exit 1
+		}
+	' >/dev/null 2>&1
+}
+
+lookup_learned_dhcp_mac_for_cam() {
+	local cam_id="${1:-}" cam_ip="${2:-}" cfg_dir="${DOANDUY_UCI_CFG_DIR:-${CCTV_UCI_CONFDIR:-/etc/config}}"
+	local snap_f="" rc=0 mac=""
+	type doanduy_uci_read_committed >/dev/null 2>&1 || return 0
+	snap_f=$(mktemp /tmp/dd_nvr_lmac.XXXXXX 2>/dev/null || true)
+	[ -n "$snap_f" ] || return 0
+	if [ -n "$cam_id" ]; then
+		rc=0
+		DOANDUY_UCI_LOCK_DIR="${DOANDUY_UCI_LOCK_DIR:-$LOCK_DIR}" DOANDUY_UCI_CFG_DIR="$cfg_dir" doanduy_uci_read_committed cctv_bot "$snap_f" || rc=$?
+		if [ "$rc" -eq 0 ]; then
+			mac=$(_cam_uci_parse_file "$snap_f" get "${cam_id}.mac" 2>/dev/null | tr 'A-Z' 'a-z' || true)
+			if [ -n "$mac" ] && _is_valid_unicast_nonlocal_mac "$mac"; then
+				rm -f "$snap_f" 2>/dev/null || true
+				printf '%s' "$mac"
+				return 0
+			fi
+		fi
+	fi
+	if [ -n "$cam_ip" ]; then
+		rc=0
+		DOANDUY_UCI_LOCK_DIR="${DOANDUY_UCI_LOCK_DIR:-$LOCK_DIR}" DOANDUY_UCI_CFG_DIR="$cfg_dir" doanduy_uci_read_committed dhcp "$snap_f" || rc=$?
+		if [ "$rc" -eq 0 ]; then
+			mac=$(_cam_uci_parse_file "$snap_f" dump 2>/dev/null | awk -F'\t' -v want_ip="$cam_ip" '
+				$1 == "S" && $3 == "host" && $4 ~ /^dd_cam_/ { hsec[$2] = $4; next }
+				$1 == "O" && ($2 in hsec) {
+					if ($5 == "mac") hmac[$2] = tolower($6)
+					else if ($5 == "ip") hip[$2] = $6
+				}
+				END {
+					for (idx in hsec) {
+						if (hip[idx] == want_ip && hmac[idx] != "") {
+							print hmac[idx]
+							exit
+						}
+					}
+				}
+			' 2>/dev/null || true)
+			if [ -n "$mac" ] && _is_valid_unicast_nonlocal_mac "$mac"; then
+				rm -f "$snap_f" 2>/dev/null || true
+				printf '%s' "$mac"
+				return 0
+			fi
+		fi
+	fi
+	rm -f "$snap_f" 2>/dev/null || true
+	return 0
+}
+
+sync_camera_dhcp_leases() {
+	local cfg_dir="${DOANDUY_UCI_CFG_DIR:-${CCTV_UCI_CONFDIR:-/etc/config}}"
+	local lock_d="${DOANDUY_UCI_LOCK_DIR:-$LOCK_DIR}"
+	local mesh_mode=""
+	if [ -f "${DOANDUY_MESH_PAUSED_FLAG:-/tmp/doanduy_mesh_node_paused}" ]; then
+		return 0
+	fi
+	mesh_mode=$(cat "${DOANDUY_MESH_SVC_MODE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null || true)
+	[ "$mesh_mode" = "l2_node" ] && return 0
+	type doanduy_uci_tx_commit >/dev/null 2>&1 || return 0
+	type doanduy_uci_read_committed >/dev/null 2>&1 || return 0
+
+	local cam_snap="" dhcp_snap="" bot_snap="" net_snap="" dhcp_dump="" cam_dump="" bot_dump="" ops_f=""
+	local cam_rc=0 dhcp_rc=0 bot_rc=0 net_rc=0
+	cam_uci_snapshot_open || cam_rc=$?
+	if [ "$cam_rc" -ne 0 ]; then
+		return 0
+	fi
+	cam_snap="$CAM_UCI_SNAP_FILE"
+
+	dhcp_snap=$(mktemp /tmp/dd_nvr_dhcp.XXXXXX 2>/dev/null || true)
+	bot_snap=$(mktemp /tmp/dd_nvr_bot.XXXXXX 2>/dev/null || true)
+	net_snap=$(mktemp /tmp/dd_nvr_net.XXXXXX 2>/dev/null || true)
+	ops_f=$(mktemp /tmp/dd_nvr_dhcp_ops.XXXXXX 2>/dev/null || true)
+	if [ -z "$dhcp_snap" ] || [ -z "$bot_snap" ] || [ -z "$net_snap" ] || [ -z "$ops_f" ]; then
+		rm -f "$cam_snap" "$dhcp_snap" "$bot_snap" "$net_snap" "$ops_f" 2>/dev/null || true
+		return 1
+	fi
+
+	DOANDUY_UCI_LOCK_DIR="$lock_d" DOANDUY_UCI_CFG_DIR="$cfg_dir" doanduy_uci_read_committed dhcp "$dhcp_snap" || dhcp_rc=$?
+	if [ "$dhcp_rc" -eq 1 ]; then
+		rm -f "$cam_snap" "$dhcp_snap" "$bot_snap" "$net_snap" "$ops_f" 2>/dev/null || true
+		return 0
+	fi
+	[ "$dhcp_rc" -eq 2 ] && : > "$dhcp_snap"
+
+	DOANDUY_UCI_LOCK_DIR="$lock_d" DOANDUY_UCI_CFG_DIR="$cfg_dir" doanduy_uci_read_committed cctv_bot "$bot_snap" || bot_rc=$?
+	[ "$bot_rc" -eq 0 ] || : > "$bot_snap"
+
+	local lan_ip="${CCTV_LAN_IP:-}" lan_mask="${CCTV_LAN_NETMASK:-}" dhcp_ignore=""
+	DOANDUY_UCI_LOCK_DIR="$lock_d" DOANDUY_UCI_CFG_DIR="$cfg_dir" doanduy_uci_read_committed network "$net_snap" || net_rc=$?
+	if [ "$net_rc" -eq 0 ]; then
+		local net_dump=""
+		net_dump=$(_cam_uci_parse_file "$net_snap" dump 2>/dev/null || true)
+		if [ -z "$lan_ip" ]; then
+			lan_ip=$(printf '%s\n' "$net_dump" | awk -F'\t' '$1=="O" && $4=="lan" && $5=="ipaddr" && $6 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ {print $6; exit}')
+		fi
+		if [ -z "$lan_mask" ]; then
+			lan_mask=$(printf '%s\n' "$net_dump" | awk -F'\t' '$1=="O" && $4=="lan" && $5=="netmask" {print $6; exit}')
+		fi
+	fi
+	dhcp_dump=$(_cam_uci_parse_file "$dhcp_snap" dump 2>/dev/null || true)
+	dhcp_ignore=$(printf '%s\n' "$dhcp_dump" | awk -F'\t' '$1=="O" && $3=="dhcp" && $4=="lan" && $5=="ignore" {print $6; exit}')
+	if [ "$dhcp_ignore" = "1" ]; then
+		rm -f "$cam_snap" "$dhcp_snap" "$bot_snap" "$net_snap" "$ops_f" 2>/dev/null || true
+		return 0
+	fi
+
+	cam_dump=$(_cam_uci_parse_file "$cam_snap" dump 2>/dev/null || true)
+	bot_dump=$(_cam_uci_parse_file "$bot_snap" dump 2>/dev/null || true)
+
+	# Build fast index tables of existing foreign static hosts and managed dd_cam_* leases from committed dhcp
+	local _us="" fmac_list="" fip_list="" m_recs=""
+	_us=$(printf '\037')
+	fmac_list=$(printf '%s\n' "$dhcp_dump" | awk -F'\t' '
+		$1 == "S" && $3 == "host" { is_h[$2] = 1; is_m[$2] = ($4 ~ /^dd_cam_/) ? 1 : 0; next }
+		$1 == "O" && ($2 in is_h) && !is_m[$2] && $5 == "mac" {
+			n = split($6, arr, /[ \t]+/)
+			for (i = 1; i <= n; i++) if (arr[i] != "") printf "%s\n", tolower(arr[i])
+		}
+	')
+	fip_list=$(printf '%s\n' "$dhcp_dump" | awk -F'\t' '
+		$1 == "S" && $3 == "host" { is_h[$2] = 1; is_m[$2] = ($4 ~ /^dd_cam_/) ? 1 : 0; next }
+		$1 == "O" && ($2 in is_h) && !is_m[$2] && $5 == "ip" && $6 != "" { print $6 }
+	')
+	m_recs=$(printf '%s\n' "$dhcp_dump" | awk -F'\t' -v us="$_us" '
+		$1 == "S" && $3 == "host" && $4 ~ /^dd_cam_/ { ord[++n] = $2; sec[$2] = $4; next }
+		$1 == "O" && ($2 in sec) {
+			if ($5 == "mac") hmac[$2] = tolower($6)
+			else if ($5 == "ip") hip[$2] = $6
+			else if ($5 == "name") hname[$2] = $6
+			else if ($5 == "leasetime") hlease[$2] = $6
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				idx = ord[i]
+				printf "%s%s%s%s%s%s%s%s%s\n", sec[idx], us, hmac[idx], us, hip[idx], us, hname[idx], us, hlease[idx]
+			}
+		}
+	')
+
+	local cam_rows="" cfg_macs="" cfg_ips="" want_recs="" seen_secs="" seen_ips=""
+	cam_rows=$(printf '%s\n' "$cam_dump" | awk -F'\t' -v us="$_us" '
+		$1 == "S" && $3 == "camera" && $4 != "" { ord[++n] = $4; en[$4] = "1"; next }
+		$1 == "O" && $3 == "camera" && $4 != "" {
+			if ($5 == "enabled") en[$4] = $6
+			else if ($5 == "ip") cip[$4] = $6
+			else if ($5 == "port") cport[$4] = $6
+			else if ($5 == "mac") cmac[$4] = tolower($6)
+			else if ($5 == "mac_cleared") cmc[$4] = $6
+			else if ($5 == "rtsp_url") crtsp[$4] = $6
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				s = ord[i]
+				printf "%s%s%s%s%s%s%s%s%s%s%s%s%s\n", s, us, en[s], us, cip[s], us, cport[s], us, cmac[s], us, cmc[s], us, crtsp[s]
+			}
+		}
+	')
+
+	local s="" c_en="" c_ip="" c_port="" c_mac="" c_mc="" c_rtsp="" ep="" ep_h="" ep_p="" mac12="" sec_id="" dns_slug="" dns_name="" b_mac=""
+	while IFS="$_us" read -r s c_en c_ip c_port c_mac c_mc c_rtsp; do
+		[ -n "$s" ] || continue
+		ep=""
+		if [ -n "$c_rtsp" ]; then
+			ep=$(parse_rtsp_endpoint "$c_rtsp" 2>/dev/null || true)
+		fi
+		ep_h=$(printf '%s' "$ep" | awk '{print $1}')
+		ep_p=$(printf '%s' "$ep" | awk '{print $2}')
+		[ -z "$c_ip" ] && c_ip="$ep_h"
+		c_ip="${c_ip#[}"; c_ip="${c_ip%]}"
+		[ -z "$c_port" ] && c_port="$ep_p"
+		case "$c_port" in ''|*[!0-9]*) c_port="554" ;; esac
+		[ -n "$c_ip" ] && cfg_ips="${cfg_ips}${c_ip}
+"
+		[ -n "$c_mac" ] && cfg_macs="${cfg_macs}${c_mac}
+"
+		[ "$c_en" = "0" ] && continue
+		[ -n "$c_ip" ] || continue
+		_is_lan_camera_ipv4 "$c_ip" "$lan_ip" "$lan_mask" || continue
+
+		if [ -z "$c_mac" ] && [ "$c_mc" != "1" ]; then
+			b_mac=$(printf '%s\n' "$bot_dump" | awk -F'\t' -v cs="$s" '$1=="O" && $4==cs && $5=="mac" {print tolower($6); exit}')
+			c_mac="$b_mac"
+		fi
+		if [ -z "$c_mac" ]; then
+			# Require live RTSP TCP port acceptance before trusting ARP/lease MAC so non-camera hosts cannot be pinned!
+			if probe_rtsp_tcp "$c_ip" "$c_port" >/dev/null 2>&1; then
+				c_mac=$(lookup_mac_for_ip "$c_ip" | tr 'A-Z' 'a-z')
+			fi
+		fi
+		if [ -z "$c_mac" ]; then
+			c_mac=$(printf '%s\n' "$m_recs" | awk -F"$_us" -v wip="$c_ip" '$3==wip && $2!="" {print $2; exit}')
+		fi
+		if [ -z "$c_mac" ] && [ "$c_mc" != "1" ] && [ "$s" = "cam1" ] && [ "$c_ip" = "192.168.1.237" ]; then
+			c_mac="a0:bd:1d:d5:2e:e6"
+		fi
+		c_mac=$(printf '%s' "$c_mac" | tr 'A-Z' 'a-z')
+		_is_valid_unicast_nonlocal_mac "$c_mac" || continue
+		cfg_macs="${cfg_macs}${c_mac}
+"
+
+		# Never overwrite user-defined static hosts matching either MAC or IP
+		if printf '%s\n' "$fmac_list" | grep -Fqx "$c_mac" 2>/dev/null; then
+			continue
+		fi
+		if printf '%s\n' "$fip_list" | grep -Fqx "$c_ip" 2>/dev/null; then
+			logger -t cloud_cam_nvr "WARN sync_camera_dhcp_leases: skipping ${s} (${c_ip}) due to foreign static DHCP host conflict"
+			continue
+		fi
+
+		mac12=$(printf '%s' "$c_mac" | tr -d ':')
+		sec_id="dd_cam_${mac12}"
+		case "$seen_secs" in
+			*"|${sec_id}|"*) continue ;;
+		esac
+		case "$seen_ips" in
+			*"|${c_ip}|"*)
+				logger -t cloud_cam_nvr "WARN sync_camera_dhcp_leases: duplicate IP ${c_ip} on distinct MAC ${c_mac}; skipping ${s}"
+				continue
+				;;
+		esac
+		seen_secs="${seen_secs}|${sec_id}|"
+		seen_ips="${seen_ips}|${c_ip}|"
+
+		dns_slug=$(printf '%s' "$s" | tr 'A-Z_' 'a-z-' | tr -cd 'a-z0-9-' | sed 's/-\+/-/g; s/^-//; s/-$//' | cut -c1-40)
+		[ -n "$dns_slug" ] || dns_slug="$mac12"
+		dns_name="dd-cam-${dns_slug}"
+		want_recs="${want_recs}${sec_id}${_us}${c_mac}${_us}${c_ip}${_us}${dns_name}${_us}infinite
+"
+	done <<EOF_CR
+$cam_rows
+EOF_CR
+
+	: > "$ops_f"
+	local w_sec="" w_mac="" w_ip="" w_name="" w_lease="" cur_line="" cur_mac="" cur_ip="" cur_name="" cur_lease=""
+	while IFS="$_us" read -r w_sec w_mac w_ip w_name w_lease; do
+		[ -n "$w_sec" ] || continue
+		cur_line=$(printf '%s\n' "$m_recs" | awk -F"$_us" -v ws="$w_sec" '$1==ws {print; exit}')
+		if [ -z "$cur_line" ]; then
+			printf 'set %s=host\nset %s.name=%s\nset %s.mac=%s\nset %s.ip=%s\nset %s.leasetime=%s\n' \
+				"$w_sec" "$w_sec" "$w_name" "$w_sec" "$w_mac" "$w_sec" "$w_ip" "$w_sec" "$w_lease" >> "$ops_f"
+		else
+			cur_mac=$(printf '%s' "$cur_line" | awk -F"$_us" '{print $2}')
+			cur_ip=$(printf '%s' "$cur_line" | awk -F"$_us" '{print $3}')
+			cur_name=$(printf '%s' "$cur_line" | awk -F"$_us" '{print $4}')
+			cur_lease=$(printf '%s' "$cur_line" | awk -F"$_us" '{print $5}')
+			if [ "$cur_mac" != "$w_mac" ] || [ "$cur_ip" != "$w_ip" ] || [ "$cur_name" != "$w_name" ] || [ "$cur_lease" != "$w_lease" ]; then
+				[ "$cur_name" != "$w_name" ] && printf 'set %s.name=%s\n' "$w_sec" "$w_name" >> "$ops_f"
+				[ "$cur_mac" != "$w_mac" ] && printf 'set %s.mac=%s\n' "$w_sec" "$w_mac" >> "$ops_f"
+				[ "$cur_ip" != "$w_ip" ] && printf 'set %s.ip=%s\n' "$w_sec" "$w_ip" >> "$ops_f"
+				[ "$cur_lease" != "$w_lease" ] && printf 'set %s.leasetime=%s\n' "$w_sec" "$w_lease" >> "$ops_f"
+			fi
+		fi
+	done <<EOF_WR
+$want_recs
+EOF_WR
+
+	# Prune stale dd_cam_* leases ONLY when deleted from /etc/config/camera OR overtaken by foreign host / new active hardware at that IP
+	local e_sec="" e_mac="" e_ip="" e_name="" e_lease=""
+	while IFS="$_us" read -r e_sec e_mac e_ip e_name e_lease; do
+		[ -n "$e_sec" ] || continue
+		case "$seen_secs" in
+			*"|${e_sec}|"*) continue ;;
+		esac
+		if printf '%s\n' "$fmac_list" | grep -Fqx "$e_mac" 2>/dev/null; then
+			printf 'delete %s\n' "$e_sec" >> "$ops_f"
+			continue
+		fi
+		case "$seen_ips" in
+			*"|${e_ip}|"*)
+				printf 'delete %s\n' "$e_sec" >> "$ops_f"
+				continue
+				;;
+		esac
+		if { [ -n "$e_mac" ] && printf '%s\n' "$cfg_macs" | grep -Fqx "$e_mac" 2>/dev/null; } || \
+		   { [ -n "$e_ip" ] && printf '%s\n' "$cfg_ips" | grep -Fqx "$e_ip" 2>/dev/null; }; then
+			continue
+		fi
+		printf 'delete %s\n' "$e_sec" >> "$ops_f"
+	done <<EOF_MR_DHCP
+$m_recs
+EOF_MR_DHCP
+
+	# Zero-op fast path: zero flash writes, zero dnsmasq reloads!
+	if [ ! -s "$ops_f" ]; then
+		rm -f "$cam_snap" "$dhcp_snap" "$bot_snap" "$net_snap" "$ops_f" 2>/dev/null || true
+		return 0
+	fi
+
+	local tx_rc=0
+	DOANDUY_UCI_ALLOW_CREATE=1 DOANDUY_UCI_LOCK_DIR="$lock_d" doanduy_uci_tx_commit dhcp "$ops_f" || tx_rc=$?
+	rm -f "$cam_snap" "$dhcp_snap" "$bot_snap" "$net_snap" "$ops_f" 2>/dev/null || true
+	if [ "$tx_rc" -ne 0 ] && [ "$tx_rc" -ne 3 ]; then
+		logger -t cloud_cam_nvr "WARN sync_camera_dhcp_leases: doanduy_uci_tx_commit dhcp failed (rc=${tx_rc})"
+		return 1
+	fi
+
+	local dnsmasq_init="${CCTV_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+	local dm_lock="${lock_d}/doanduy_dnsmasq.lock"
+	(
+		{ command exec 6>&- 7>&- 8>&-; } 2>/dev/null || true
+		if [ -f "${DOANDUY_MESH_PAUSED_FLAG:-/tmp/doanduy_mesh_node_paused}" ] || \
+		   [ "$(cat "${DOANDUY_MESH_SVC_MODE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null || true)" = "l2_node" ]; then
+			exit 0
+		fi
+		if command -v flock >/dev/null 2>&1; then
+			flock -x 9 2>/dev/null || true
+		fi
+		[ -x "$dnsmasq_init" ] && "$dnsmasq_init" reload >/dev/null 2>&1 || true
+	) 9>"$dm_lock"
+	logger -t cloud_cam_nvr "Synced static DHCP camera leases (infinite) and reloaded dnsmasq"
+	return 0
+}
+
 start_daemon_locked() {
 	local _fw_try=0
 	if ! ensure_ffmpeg && [ -z "${CCTV_FFMPEG_BIN:-}" ]; then
@@ -2341,6 +2746,7 @@ start_daemon_locked() {
 	ensure_cache_dir_safe "$CACHE_DIR" || { CACHE_DIR="/tmp/cctv_cache"; mkdir -p "$CACHE_DIR"; }
 	record_cache_root "$CACHE_DIR"
 	set_camera_record_247_atomic 1 0 || return 1
+	sync_camera_dhcp_leases || true
 	local started=0 s="" en="" rec=""
 	for s in $(cam_uci_list_cams); do
 		en=$(cam_uci_get "$s" enabled || echo "0")
@@ -2367,6 +2773,7 @@ reload_daemon_locked() {
 	mkdir -p "$LOCK_DIR" "$RUN_DIR"
 	ensure_cache_dir_safe "$CACHE_DIR" || { CACHE_DIR="/tmp/cctv_cache"; mkdir -p "$CACHE_DIR"; }
 	record_cache_root "$CACHE_DIR"
+	sync_camera_dhcp_leases || true
 	local global_rec="" s="" en="" rec="" r_url="" old_url="" cid="" active_cnt=0 pidf="" reload_rc=0
 	# Preserve explicit NVR stopped state AND unset record_247 (keep_uci=1!) so empty-camera reload NEVER stamps record_247=0 over an unset default!
 	if ! global_rec=$(cam_uci_get settings record_247 2>/dev/null); then
@@ -2566,6 +2973,7 @@ kill_stalled_ffmpeg_locked() {
 watchdog_tick_locked() {
 	ensure_ffmpeg || return 0
 	mkdir -p "$LOCK_DIR" "$RUN_DIR" 2>/dev/null || true
+	sync_camera_dhcp_leases || true
 	local _up="" _gr=""
 	_up=$(cam_uci_get settings user_paused 2>/dev/null || echo "0")
 	[ "$_up" = "1" ] && return 0
@@ -2632,6 +3040,7 @@ case "$1" in
 	reconcile) reconcile_workers ;;
 	start) start_daemon ;;
 	service_start) service_start_daemon ;;
+	sync_dhcp) with_control_lock wait sync_camera_dhcp_leases ;;
 	watchdog_tick) watchdog_tick ;;
 	reload) reload_daemon ;;
 	stop) stop_daemon ;;

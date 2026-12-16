@@ -695,6 +695,8 @@ EOF
 		VAULT_TS_KEY_FILE="$TMP_T/vtest/etc/ts.key" \
 		VAULT_EMG_PHONE_FILE="$TMP_T/vtest/etc/emg.txt" \
 		VAULT_LOCK="$TMP_T/vtest/lock/vault.lock" \
+		DOANDUY_UCI_LOCK_DIR="$TMP_T/vtest/lock" \
+		DOANDUY_UCI_CFG_DIR="$TMP_T/vtest/etc" \
 		VAULT_COMMIT_JOURNAL="$TMP_T/vtest/etc/.commit.json" \
 		VAULT_TEST_NO_DAEMON=1 \
 		PATH="$TMP_T/vtest/bin:$PATH" \
@@ -793,6 +795,7 @@ printf 'root:$6$testhash:19000:0:99999:7:::\n' > "$TMP_T/rtest/shadow"
 _rem_out=$(printf '{"service":"luci","enable":true,"port":8080}\n' | \
 	DOANDUY_SHADOW_FILE="$TMP_T/rtest/shadow" \
 	DOANDUY_FIREWALL_LOCK="$TMP_T/rtest/fw.lock" \
+	DOANDUY_UCI_LOCK_DIR="$TMP_T/rtest/lock" \
 	DOANDUY_NFT_PRE_DIR="$TMP_T/rtest/nft.d" \
 	DOANDUY_RUN_DIR="$TMP_T/rtest/run" \
 	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" DOANDUY_FIREWALL_INIT="$TMP_T/rtest/bin/fw_init" \
@@ -899,7 +902,75 @@ def dump_file(p, secs):
     with open(p, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(out))
 
-if cmd == "set" and rest:
+if cmd == "show" and rest:
+    parts = rest[0].split(".", 2)
+    pkg = parts[0]
+    sec = parts[1] if len(parts) >= 2 else None
+    opt = parts[2] if len(parts) == 3 else None
+    stage_p = os.path.join(delta_dir or cfg_dir, pkg)
+    src_p = stage_p if os.path.exists(stage_p) else os.path.join(cfg_dir, pkg)
+    if not os.path.exists(src_p):
+        sys.exit(1)
+    secs = parse_file(src_p)
+    if sec is None:
+        for s in secs:
+            print(f"{pkg}.{s['name']}={s['type']}")
+        sys.exit(0)
+    found = next((x for x in secs if x["name"] == sec), None)
+    if found is None:
+        sys.exit(1)
+    if opt is None:
+        print(f"{pkg}.{sec}={found['type']}")
+        sys.exit(0)
+    if opt not in found["opts"]:
+        sys.exit(1)
+    print(f"{pkg}.{sec}.{opt}='{found['opts'][opt]}'")
+    sys.exit(0)
+elif cmd == "get" and rest:
+    parts = rest[0].split(".", 2)
+    if len(parts) < 2:
+        sys.exit(1)
+    pkg, sec = parts[0], parts[1]
+    opt = parts[2] if len(parts) == 3 else None
+    stage_p = os.path.join(delta_dir or cfg_dir, pkg)
+    src_p = stage_p if os.path.exists(stage_p) else os.path.join(cfg_dir, pkg)
+    if not os.path.exists(src_p):
+        sys.exit(1)
+    secs = parse_file(src_p)
+    found = next((x for x in secs if x["name"] == sec), None)
+    if found is None:
+        sys.exit(1)
+    if opt is None:
+        print(found["type"])
+        sys.exit(0)
+    if opt not in found["opts"]:
+        sys.exit(1)
+    print(found["opts"][opt])
+    sys.exit(0)
+elif cmd == "delete" and rest:
+    parts = rest[0].split(".", 2)
+    if len(parts) < 2:
+        sys.exit(1)
+    pkg, sec = parts[0], parts[1]
+    opt = parts[2] if len(parts) == 3 else None
+    stage_p = os.path.join(delta_dir or cfg_dir, pkg)
+    src_p = stage_p if os.path.exists(stage_p) else os.path.join(cfg_dir, pkg)
+    secs = parse_file(src_p)
+    if opt is None:
+        new_secs = [x for x in secs if x["name"] != sec]
+        if len(new_secs) == len(secs):
+            sys.stderr.write("Entry not found\n")
+            sys.exit(1)
+        dump_file(stage_p, new_secs)
+    else:
+        found = next((x for x in secs if x["name"] == sec), None)
+        if found is None or opt not in found["opts"]:
+            sys.stderr.write("Entry not found\n")
+            sys.exit(1)
+        del found["opts"][opt]
+        dump_file(stage_p, secs)
+    sys.exit(0)
+elif cmd == "set" and rest:
     spec = rest[0]
     lhs, _, val = spec.partition("=")
     parts = lhs.split(".", 2)
@@ -1020,4 +1091,169 @@ grep -q -- '--http1\.1' "$BOT"
 grep -q -- '--speed-limit 10240' "$BOT"
 grep -q -- '--speed-time 30' "$BOT"
 
-echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback, NVR Watchdog)."
+# 13. Verify automatic unlimited-camera static DHCP lease pinning (MAC discovery, RTSP guard, dual-lens dedup, foreign conflict safety, idempotency, orphan pruning)
+mkdir -p "$TMP_T/dhcp_test/etc" "$TMP_T/dhcp_test/lock" "$TMP_T/dhcp_test/run" "$TMP_T/dhcp_test/bin" "$TMP_T/dhcp_test/sysnet/eth0"
+cp "$TMP_T/wd_test/bin/uci" "$TMP_T/dhcp_test/bin/uci"
+printf 'dc:d8:7b:54:8c:d4\n' > "$TMP_T/dhcp_test/sysnet/eth0/address"
+cat > "$TMP_T/dhcp_test/bin/ip" << 'EOF'
+#!/bin/sh
+if [ "$1" = "neigh" ] && [ "$2" = "show" ]; then
+	if [ "$3" = "to" ] && [ "$4" = "192.168.1.188" ]; then
+		echo "192.168.1.188 dev br-lan lladdr 54:ef:44:aa:bb:cc REACHABLE"
+	elif [ "$3" = "to" ] && [ "$4" = "192.168.1.199" ]; then
+		echo "192.168.1.199 dev br-lan lladdr 66:77:88:99:aa:bb REACHABLE"
+	elif [ "$3" = "to" ] && [ "$4" = "192.168.1.219" ]; then
+		echo "192.168.1.219 dev br-lan lladdr 30:24:50:92:c7:2c REACHABLE"
+	fi
+fi
+exit 0
+EOF
+cat > "$TMP_T/dhcp_test/bin/probe_tcp" << 'EOF'
+#!/bin/sh
+[ "$1" = "192.168.1.188" ] && [ "$2" = "554" ] && exit 0
+[ "$1" = "192.168.1.219" ] && [ "$2" = "554" ] && exit 0
+exit 1
+EOF
+cat > "$TMP_T/dhcp_test/bin/mock_dnsmasq" << 'EOF'
+#!/bin/sh
+[ "$1" = "reload" ] || exit 0
+echo "reload" >> "$TMP_T/dhcp_test/dnsmasq_reload.count"
+exit 0
+EOF
+chmod +x "$TMP_T/dhcp_test/bin/ip" "$TMP_T/dhcp_test/bin/probe_tcp" "$TMP_T/dhcp_test/bin/mock_dnsmasq"
+: > "$TMP_T/dhcp_test/dnsmasq_reload.count"
+: > "$TMP_T/dhcp_test/leases"
+: > "$TMP_T/dhcp_test/arp"
+cat > "$TMP_T/dhcp_test/etc/network" << 'EOF'
+config interface 'lan'
+	option proto 'static'
+	option ipaddr '192.168.1.1'
+	option netmask '255.255.255.0'
+EOF
+cat > "$TMP_T/dhcp_test/etc/dhcp" << 'EOF'
+config dhcp 'lan'
+	option interface 'lan'
+	option ignore '0'
+
+config host 'r1_d751'
+	option name 'phicomm-r1-d751'
+	option mac 'FC:7C:02:C7:D7:51'
+	option ip '192.168.1.227'
+EOF
+cat > "$TMP_T/dhcp_test/etc/camera" << 'EOF'
+config settings 'settings'
+	option enabled '1'
+	option record_247 '1'
+
+config camera 'cam_new'
+	option name 'Cam Moi Khong Can Nhap MAC'
+	option ip '192.168.1.188'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.188:554/s1'
+	option enabled '1'
+
+config camera 'cam_phone_collision'
+	option name 'IP Khong Phai Camera'
+	option ip '192.168.1.199'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.199:554/s1'
+	option enabled '1'
+
+config camera 'cam_dual_1'
+	option name 'Cong Dual 1'
+	option ip '192.168.1.219'
+	option mac '30:24:50:92:c7:2c'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.219:554/ch1'
+	option enabled '1'
+
+config camera 'cam_dual_2'
+	option name 'Cong Dual 2'
+	option ip '192.168.1.219'
+	option mac '30:24:50:92:c7:2c'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.219:554/ch2'
+	option enabled '1'
+
+config camera 'cam_conflict_foreign'
+	option name 'Trung IP Loa'
+	option ip '192.168.1.227'
+	option mac 'aa:bb:cc:11:22:33'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.227:554/s1'
+	option enabled '1'
+
+config camera 'cam_wan_outside'
+	option name 'Cam Ngoai Subnet'
+	option ip '10.99.99.50'
+	option mac '44:55:66:77:88:99'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@10.99.99.50:554/s1'
+	option enabled '1'
+EOF
+
+# 13a. Auto-discover MAC for cam_new, dedup dual-lens, reject phone on .199, reject foreign IP conflict on .227 and outside-subnet IP
+DOANDUY_UCI_CFG_DIR="$TMP_T/dhcp_test/etc" CCTV_UCI_CONFDIR="$TMP_T/dhcp_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/dhcp_test/lock" DOANDUY_RUN_DIR="$TMP_T/dhcp_test/run" \
+CCTV_LOCK_DIR="$TMP_T/dhcp_test/lock" CCTV_RUN_DIR="$TMP_T/dhcp_test/run" \
+CCTV_PATH_PREFIX="$TMP_T/dhcp_test/bin" PATH="$TMP_T/dhcp_test/bin:$PATH" \
+CCTV_TCP_PROBE_CMD="$TMP_T/dhcp_test/bin/probe_tcp" CCTV_DNSMASQ_INIT="$TMP_T/dhcp_test/bin/mock_dnsmasq" \
+CCTV_DHCP_LEASES="$TMP_T/dhcp_test/leases" CCTV_ARP_FILE="$TMP_T/dhcp_test/arp" \
+CCTV_SYS_NET_DIR="$TMP_T/dhcp_test/sysnet" TMP_T="$TMP_T" \
+sh "$REC" sync_dhcp
+grep -q "^config host 'dd_cam_54ef44aabbcc'" "$TMP_T/dhcp_test/etc/dhcp"
+sed -n "/^config host 'dd_cam_54ef44aabbcc'/,/^config /p" "$TMP_T/dhcp_test/etc/dhcp" | grep -q "option ip '192.168.1.188'"
+sed -n "/^config host 'dd_cam_54ef44aabbcc'/,/^config /p" "$TMP_T/dhcp_test/etc/dhcp" | grep -q "option mac '54:ef:44:aa:bb:cc'"
+sed -n "/^config host 'dd_cam_54ef44aabbcc'/,/^config /p" "$TMP_T/dhcp_test/etc/dhcp" | grep -q "option leasetime 'infinite'"
+[ "$(grep -c "^config host 'dd_cam_30245092c72c'" "$TMP_T/dhcp_test/etc/dhcp")" -eq 1 ]
+! grep -q "dd_cam_66778899aabb" "$TMP_T/dhcp_test/etc/dhcp"
+! grep -q "dd_cam_aabbcc112233" "$TMP_T/dhcp_test/etc/dhcp"
+! grep -q "dd_cam_445566778899" "$TMP_T/dhcp_test/etc/dhcp"
+grep -q "^config host 'r1_d751'" "$TMP_T/dhcp_test/etc/dhcp"
+[ "$(wc -l < "$TMP_T/dhcp_test/dnsmasq_reload.count" | tr -dc '0-9')" -eq 1 ]
+
+# 13b. Zero-write idempotency + offline camera preservation when ARP/TCP temporarily unreachable
+cat > "$TMP_T/dhcp_test/bin/ip" << 'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$TMP_T/dhcp_test/bin/ip"
+DOANDUY_UCI_CFG_DIR="$TMP_T/dhcp_test/etc" CCTV_UCI_CONFDIR="$TMP_T/dhcp_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/dhcp_test/lock" DOANDUY_RUN_DIR="$TMP_T/dhcp_test/run" \
+CCTV_LOCK_DIR="$TMP_T/dhcp_test/lock" CCTV_RUN_DIR="$TMP_T/dhcp_test/run" \
+CCTV_PATH_PREFIX="$TMP_T/dhcp_test/bin" PATH="$TMP_T/dhcp_test/bin:$PATH" \
+CCTV_TCP_PROBE_CMD="$TMP_T/dhcp_test/bin/probe_tcp" CCTV_DNSMASQ_INIT="$TMP_T/dhcp_test/bin/mock_dnsmasq" \
+CCTV_DHCP_LEASES="$TMP_T/dhcp_test/leases" CCTV_ARP_FILE="$TMP_T/dhcp_test/arp" \
+CCTV_SYS_NET_DIR="$TMP_T/dhcp_test/sysnet" TMP_T="$TMP_T" \
+sh "$REC" sync_dhcp
+grep -q "^config host 'dd_cam_54ef44aabbcc'" "$TMP_T/dhcp_test/etc/dhcp"
+[ "$(wc -l < "$TMP_T/dhcp_test/dnsmasq_reload.count" | tr -dc '0-9')" -eq 1 ]
+
+# 13c. Automatic orphan cleanup when cam_new is deleted from /etc/config/camera
+cat > "$TMP_T/dhcp_test/etc/camera" << 'EOF'
+config settings 'settings'
+	option enabled '1'
+	option record_247 '1'
+
+config camera 'cam_dual_1'
+	option name 'Cong Dual 1'
+	option ip '192.168.1.219'
+	option mac '30:24:50:92:c7:2c'
+	option port '554'
+	option rtsp_url 'rtsp://admin:pass@192.168.1.219:554/ch1'
+	option enabled '1'
+EOF
+DOANDUY_UCI_CFG_DIR="$TMP_T/dhcp_test/etc" CCTV_UCI_CONFDIR="$TMP_T/dhcp_test/etc" \
+DOANDUY_UCI_LOCK_DIR="$TMP_T/dhcp_test/lock" DOANDUY_RUN_DIR="$TMP_T/dhcp_test/run" \
+CCTV_LOCK_DIR="$TMP_T/dhcp_test/lock" CCTV_RUN_DIR="$TMP_T/dhcp_test/run" \
+CCTV_PATH_PREFIX="$TMP_T/dhcp_test/bin" PATH="$TMP_T/dhcp_test/bin:$PATH" \
+CCTV_TCP_PROBE_CMD="$TMP_T/dhcp_test/bin/probe_tcp" CCTV_DNSMASQ_INIT="$TMP_T/dhcp_test/bin/mock_dnsmasq" \
+CCTV_DHCP_LEASES="$TMP_T/dhcp_test/leases" CCTV_ARP_FILE="$TMP_T/dhcp_test/arp" \
+CCTV_SYS_NET_DIR="$TMP_T/dhcp_test/sysnet" TMP_T="$TMP_T" \
+sh "$REC" sync_dhcp
+! grep -q "dd_cam_54ef44aabbcc" "$TMP_T/dhcp_test/etc/dhcp"
+grep -q "^config host 'dd_cam_30245092c72c'" "$TMP_T/dhcp_test/etc/dhcp"
+grep -q "^config host 'r1_d751'" "$TMP_T/dhcp_test/etc/dhcp"
+[ "$(wc -l < "$TMP_T/dhcp_test/dnsmasq_reload.count" | tr -dc '0-9')" -eq 2 ]
+
+echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback, NVR Watchdog, Auto DHCP Pinning)."
