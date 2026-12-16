@@ -878,11 +878,11 @@ EOF_USBSIG
     mkdir -p -m 0755 "$_ov_dir/run"
     mkdir -p -m 0700 "$_ov_dir/run/doanduy_usb_reauth"
     _ov_stat() {
-        if [ "$2" = "/" ]; then echo "0:777"
-        elif [ "$2" = "$_ov_dir" ]; then echo "0:1777"
-        elif [ "$2" = "$_ov_dir/run" ]; then echo "0:755"
-        elif [ "$2" = "$_ov_dir/run/doanduy_usb_reauth" ]; then echo "0:700"
-        else command stat "$@"; fi
+        _ov_p="${3:-}"
+        if [ "$_ov_p" = "/" ]; then echo "0:777"
+        elif [ "$_ov_p" = "$_ov_dir/run/doanduy_usb_reauth" ]; then echo "0:700"
+        elif [ "$_ov_p" = "$_ov_dir/run" ]; then echo "0:755"
+        else echo "0:1777"; fi
     }
     (
         stat() { _ov_stat "$@"; }
@@ -890,6 +890,10 @@ EOF_USBSIG
         ! _usb_reauth_dir_trusted "$_ov_dir/run/doanduy_usb_reauth/" 0 2
         ! _usb_reauth_dir_trusted "${_ov_dir}//run/doanduy_usb_reauth" 0 2
         ! _usb_reauth_dir_trusted "$_ov_dir/run/.." 0 2
+        # Verify non-root owner on '/' with 777 is strictly rejected!
+        _ov_stat_bad() { [ "${3:-}" = "/" ] && echo "1001:777" || _ov_stat "$@"; }
+        stat() { _ov_stat_bad "$@"; }
+        ! _usb_reauth_dir_trusted "$_ov_dir/run/doanduy_usb_reauth" 0 2
     )
     rm -rf "$_ov_dir"
 )
