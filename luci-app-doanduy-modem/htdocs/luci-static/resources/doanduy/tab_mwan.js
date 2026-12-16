@@ -1235,7 +1235,7 @@ return baseclass.extend({
                         return { k: 'Tăng tốc Offload', v: '🚀 HNAT Bật', c: '#059669' };
                     }
                     if (sys.flow_hw && sys.flow_sw) return { k: 'Tăng tốc Offload', v: '🚀 HW + SW Bật (fw4)', c: '#0284c7' };
-                    if (sys.flow_sw) return { k: 'Tăng tốc Offload', v: '⚡ SW Bật (fw4)', c: '#0284c7' };
+                    if (sys.flow_sw) return { k: 'Tăng tốc Offload', v: sys.nss_drv ? (st.enabled ? '🚀 NSS Wi-Fi/DP + fw4 SW (ECM nhường Multi-WAN)' : '🚀 NSS Wi-Fi/DP + fw4 SW') : '⚡ SW Bật (fw4)', c: sys.nss_drv ? '#059669' : '#0284c7' };
                     if (sys.flow_hw) return { k: 'Tăng tốc Offload', v: '🚀 HW Bật (fw4)', c: '#0284c7' };
                     var rMap = { passwall: 'PassWall', mwan: 'Multi-WAN', ttl: 'TTL' };
                     var parts = String(sys.offload_reason || '').split('+').filter(Boolean).map(function(x) { return rMap[x] || x; });

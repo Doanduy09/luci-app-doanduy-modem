@@ -1399,10 +1399,347 @@ sh -n "$mod_dir/root/www/cgi-bin/mesh_probe"
   [ ! -f "$fixture/c18_clost" ]
 )
 
-# Static & Behavioral test 19: RFC1918 blackhole in table 299, MSS output hook, L7 non-captive check & tier_depth >= 2 relay cap
+# Static & Behavioral test 19: RFC1918 blackhole in table 299, MSS output hook, L7 non-captive check & multi-tier (up to MAX_MESH_TIER=5) relay + 4-tier tree walk
 grep -q '10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 0.0.0.0/8' "$auto_mesh"
 grep -q 'chain output' "$auto_mesh"
 grep -q '_mesh_node_has_verified_wan' "$auto_mesh"
-grep -Fq '${_td_cur:-1}" -ge 2' "$auto_mesh"
+grep -Fq '${_td_cur:-1}" -ge "${MAX_MESH_TIER:-5}"' "$auto_mesh"
+grep -Fq 'MAX_MESH_TIER="${MAX_MESH_TIER:-5}"' "$auto_mesh"
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2 guard, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, and Dual-Master Donor bonding."
+# Behavioral test 20: Production _mesh_resolve_peer_tree against 4-hop chain, 2-node cycle, AND 9-node ring + relay_auth HMAC binding
+cat > "$fixture/c20_nodes" <<'C20_EOF'
+192.168.1.10|AA:00:00:00:00:10|N10|M10|BB:00:00:00:00:10|CC:00:00:00:00:01|-40|1|0
+192.168.1.11|AA:00:00:00:00:11|N11|M11|BB:00:00:00:00:11|BB:00:00:00:00:10|-45|2|1
+192.168.1.12|AA:00:00:00:00:12|N12|M12|BB:00:00:00:00:12|BB:00:00:00:00:11|-50|2|0
+192.168.1.14|AA:00:00:00:00:14|N14|M14|BB:00:00:00:00:14|BB:00:00:00:00:12|-55|2|2
+C20_EOF
+cat > "$fixture/c20_cycle" <<'C20C_EOF'
+192.168.1.20|AA:00:00:00:00:20|N20|M20|BB:00:00:00:00:20|BB:00:00:00:00:21|-40|2|0
+192.168.1.21|AA:00:00:00:00:21|N21|M21|BB:00:00:00:00:21|BB:00:00:00:00:20|-42|2|0
+C20C_EOF
+cat > "$fixture/c20_ring9" <<'C20R_EOF'
+192.168.1.31|AA:00:00:00:00:31|N31|M31|BB:00:00:00:00:31|BB:00:00:00:00:32|-40|2|0
+192.168.1.32|AA:00:00:00:00:32|N32|M32|BB:00:00:00:00:32|BB:00:00:00:00:33|-40|2|0
+192.168.1.33|AA:00:00:00:00:33|N33|M33|BB:00:00:00:00:33|BB:00:00:00:00:34|-40|2|0
+192.168.1.34|AA:00:00:00:00:34|N34|M34|BB:00:00:00:00:34|BB:00:00:00:00:35|-40|2|0
+192.168.1.35|AA:00:00:00:00:35|N35|M35|BB:00:00:00:00:35|BB:00:00:00:00:36|-40|2|0
+192.168.1.36|AA:00:00:00:00:36|N36|M36|BB:00:00:00:00:36|BB:00:00:00:00:37|-40|2|0
+192.168.1.37|AA:00:00:00:00:37|N37|M37|BB:00:00:00:00:37|BB:00:00:00:00:38|-40|2|0
+192.168.1.38|AA:00:00:00:00:38|N38|M38|BB:00:00:00:00:38|BB:00:00:00:00:39|-40|2|0
+192.168.1.39|AA:00:00:00:00:39|N39|M39|BB:00:00:00:00:39|BB:00:00:00:00:31|-40|2|0
+C20R_EOF
+sed -n '/^_mesh_hmac_sha256() {$/,/^_mesh_topo_kfp() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_tree.sh"
+sed -n '/^_mesh_resolve_peer_tree() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_tree.sh"
+(
+  # shellcheck disable=SC1090
+  . "$fixture/fn_tree.sh"
+  _c20_out=$(_mesh_resolve_peer_tree "$fixture/c20_nodes" "192.168.1.1" "CC:00:00:00:00:01" 5)
+  printf '%s\n' "$_c20_out" | awk -F'|' '{print $1 "|" $2 "|" $8 "|" $11}' | grep -qx '192.168.1.10|192.168.1.1|1|0'
+  printf '%s\n' "$_c20_out" | awk -F'|' '{print $1 "|" $2 "|" $8 "|" $11}' | grep -qx '192.168.1.11|192.168.1.10|2|0'
+  printf '%s\n' "$_c20_out" | awk -F'|' '{print $1 "|" $2 "|" $8 "|" $11}' | grep -qx '192.168.1.12|192.168.1.11|3|0'
+  printf '%s\n' "$_c20_out" | awk -F'|' '{print $1 "|" $2 "|" $8 "|" $11}' | grep -qx '192.168.1.14|192.168.1.12|4|0'
+  _c20_cyc=$(_mesh_resolve_peer_tree "$fixture/c20_cycle" "192.168.1.1" "CC:00:00:00:00:01" 5)
+  printf '%s\n' "$_c20_cyc" | awk -F'|' '{print $1 "|" $2 "|" $8 "|" $11}' | grep -qx '192.168.1.20|192.168.1.1|1|1'
+  printf '%s\n' "$_c20_cyc" | awk -F'|' '{print $1 "|" $2 "|" $8 "|" $11}' | grep -qx '192.168.1.21|192.168.1.1|1|1'
+  _c20_r9=$(_mesh_resolve_peer_tree "$fixture/c20_ring9" "192.168.1.1" "CC:00:00:00:00:01" 5)
+  [ "$(printf '%s\n' "$_c20_r9" | awk -F'|' '$2=="192.168.1.1" && $8=="1" && $11=="1"' | wc -l | tr -cd '0-9')" -eq 9 ]
+  # Unresolved wireless parent BSSID (missing parent relay) MUST also emit cyc=1!
+  printf '192.168.1.40|AA:00:00:00:00:40|N40|M40|BB:00:00:00:00:40|DE:AD:BE:EF:00:99|-45|2|0\n' > "$fixture/c20_unres"
+  _c20_ur=$(_mesh_resolve_peer_tree "$fixture/c20_unres" "192.168.1.1" "CC:00:00:00:00:01" 5)
+  printf '%s\n' "$_c20_ur" | awk -F'|' '{print $1 "|" $2 "|" $11}' | grep -qx '192.168.1.40|192.168.1.1|1'
+  if command -v lua >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
+    _ra1=$(_mesh_relay_auth_sig "ClusterKey#2026!" "DOANDUY_MESH" "node" "192.168.1.10" "AA:00:00:00:00:10" "1797390000" "nonce99" "BB:00:00:00:00:10" "false" "CC:00:00:00:00:01" "2" "false")
+    _ra2=$(_mesh_relay_auth_sig "ClusterKey#2026!" "DOANDUY_MESH" "node" "192.168.1.10" "AA:00:00:00:00:10" "1797390000" "nonce99" "" "true" "CC:00:00:00:00:01" "2" "false")
+    _ra3=$(_mesh_relay_auth_sig "ClusterKey#2026!" "DOANDUY_MESH" "node" "192.168.1.10" "AA:00:00:00:00:10" "1797390000" "nonce99" "BB:00:00:00:00:10" "false" "CC:00:00:00:00:02" "2" "false")
+    _ra4=$(_mesh_relay_auth_sig "ClusterKey#2026!" "DOANDUY_MESH" "node" "192.168.1.10" "AA:00:00:00:00:10" "1797390000" "nonce99" "BB:00:00:00:00:10" "false" "CC:00:00:00:00:01" "4" "false")
+    _ra5=$(_mesh_relay_auth_sig "ClusterKey#2026!" "DOANDUY_MESH" "node" "192.168.1.10" "AA:00:00:00:00:10" "1797390000" "nonce99" "BB:00:00:00:00:10" "false" "CC:00:00:00:00:01" "2" "true")
+    [ "${#_ra1}" -eq 64 ] && [ "${#_ra2}" -eq 64 ] && [ "${#_ra3}" -eq 64 ] && [ "${#_ra4}" -eq 64 ] && [ "${#_ra5}" -eq 64 ] && [ "$_ra1" != "$_ra2" ] && [ "$_ra1" != "$_ra3" ] && [ "$_ra1" != "$_ra4" ] && [ "$_ra1" != "$_ra5" ]
+    # Producer test: collect_relay_children_json MUST signal incomplete=1 on unverified station, child reporting children_incomplete=true, or tampered children_incomplete=false without valid ddmesh-rel-v3 relay_auth; and incomplete=0 only when relay_auth authenticates false!
+    sed -n '/^collect_relay_children_json() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_rc20.sh"
+    sed -n '/^_mesh_peer_auth_sig() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_rc20.sh"
+    sed -i "s|/tmp/dhcp.leases|$fixture/c20_leases|g; s|/proc/net/arp|$fixture/c20_arp|g" "$fixture/fn_rc20.sh"
+    (
+      . "$fixture/fn_rc20.sh"
+      CFG_KEY="ClusterKey#2026!"; CFG_SSID="DOANDUY_MESH"
+      resolve_mesh_backhaul_ap_ifname() { echo "phy1-ap1"; }
+      _mesh_radio_drv_type() { echo "mac80211"; }
+      _mesh_expire_stale_peer_routes() { :; }
+      _mesh_extract_children_subs() { echo ""; }
+      parse_dump_peer_metrics() { echo "-45|866 Mbps"; }
+      merge_mesh_signal_label() { echo "-45 dBm"; }
+      json_esc() { printf '%s' "$1"; }
+      iw() {
+        case "$*" in
+          "dev phy1-ap1 info") return 0 ;;
+          *) printf 'Station aa:00:00:00:00:cc (on phy1-ap1)\n' ;;
+        esac
+      }
+      printf '0 aa:00:00:00:00:cc 192.168.14.10 C *\n' > "$fixture/c20_leases"
+      : > "$fixture/c20_arp"
+      # 1) Unreachable/failed child probe -> MUST return 1|[]
+      fetch_http_fast() { echo ""; }
+      _rc_fail=$(collect_relay_children_json "")
+      [ "$_rc_fail" = "1|[]" ]
+      # 2) Verified live nonce-bound child with children_incomplete:true -> MUST propagate 1|[...]
+      _c20_ts=$(date +%s)
+      jsonfilter() {
+        _jf_in=$(cat)
+        case "$2" in
+          '@.model') echo "M" ;; '@.hostname') echo "H" ;; '@.mac') echo "AA:00:00:00:00:CC" ;;
+          '@.role') echo "node" ;; '@.ip') echo "192.168.14.10" ;;
+          '@.mesh_auth') printf '%s' "$_jf_in" | sed -n 's/.*"mesh_auth":"\([^"]*\)".*/\1/p' ;;
+          '@.nonce') printf '%s' "$_jf_in" | sed -n 's/.*"nonce":"\([^"]*\)".*/\1/p' ;;
+          '@.ts') echo "$_c20_ts" ;; '@.children_incomplete') printf '%s' "$_jf_in" | sed -n 's/.*"children_incomplete":\([a-z]*\).*/\1/p' ;;
+          *) echo "" ;;
+        esac
+      }
+      fetch_http_fast() {
+        _fn_n="${1#*nonce=}"
+        _fn_sig=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "" "" "$_c20_ts" "$_fn_n" "")
+        _fn_ra=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "$_c20_ts" "$_fn_n" "" "true" "BB:00:00:00:00:10" "2" "true")
+        printf '{"role":"node","ip":"192.168.14.10","mac":"AA:00:00:00:00:CC","ts":%s,"nonce":"%s","mesh_auth":"%s","mesh_bssid":"","uplink_bssid":"BB:00:00:00:00:10","tier_depth":2,"relay_ap_off":true,"relay_auth":"%s","children_incomplete":true,"children":[]}' "$_c20_ts" "$_fn_n" "$_fn_sig" "$_fn_ra"
+      }
+      _rc_prop=$(collect_relay_children_json "")
+      [ "${_rc_prop%%|*}" = "1" ]
+      # 3) Tampered child (children_incomplete flipped to false while relay_auth still signed for true!) -> MUST reject and return 1|[...]
+      fetch_http_fast() {
+        _fn_n="${1#*nonce=}"
+        _fn_sig=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "" "" "$_c20_ts" "$_fn_n" "")
+        _fn_ra=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "$_c20_ts" "$_fn_n" "" "true" "BB:00:00:00:00:10" "2" "true")
+        printf '{"role":"node","ip":"192.168.14.10","mac":"AA:00:00:00:00:CC","ts":%s,"nonce":"%s","mesh_auth":"%s","mesh_bssid":"","uplink_bssid":"BB:00:00:00:00:10","tier_depth":2,"relay_ap_off":true,"relay_auth":"%s","children_incomplete":false,"children":[]}' "$_c20_ts" "$_fn_n" "$_fn_sig" "$_fn_ra"
+      }
+      _rc_tamper=$(collect_relay_children_json "")
+      [ "${_rc_tamper%%|*}" = "1" ]
+      # 4) Properly live nonce-signed child with children_incomplete:false (when cjson.safe present) -> MUST return 0|[...]
+      if lua -e 'require("cjson.safe")' 2>/dev/null; then
+        fetch_http_fast() {
+          _fn_n="${1#*nonce=}"
+          _fn_sig=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "" "" "$_c20_ts" "$_fn_n" "")
+          _fn_ra=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "$_c20_ts" "$_fn_n" "" "true" "BB:00:00:00:00:10" "2" "false")
+          printf '{"role":"node","ip":"192.168.14.10","mac":"AA:00:00:00:00:CC","ts":%s,"nonce":"%s","mesh_auth":"%s","mesh_bssid":"","uplink_bssid":"BB:00:00:00:00:10","tier_depth":2,"relay_ap_off":true,"relay_auth":"%s","children_incomplete":false,"children":[]}' "$_c20_ts" "$_fn_n" "$_fn_sig" "$_fn_ra"
+        }
+        _rc_ok=$(collect_relay_children_json "")
+        [ "${_rc_ok%%|*}" = "0" ]
+        # 5) Child with routed lan_subnet whose route install fails (e.g. foreign blackhole) -> MUST set incomplete=1!
+        mesh_collect_connected_cidrs() { echo "192.168.10.0/24"; }
+        mesh_safe_install_peer_route() { return 1; }
+        uci() { case "$*" in *lan.ipaddr*) echo "192.168.10.1" ;; esac; }
+        ubus() { echo '{"l3_device":"br-lan"}'; }
+        jsonfilter() {
+          _jf_in=$(cat)
+          case "$2" in
+            '@.l3_device') echo "br-lan" ;;
+            '@.model') echo "M" ;; '@.hostname') echo "H" ;; '@.mac') echo "AA:00:00:00:00:CC" ;;
+            '@.role') echo "node" ;; '@.ip') echo "192.168.14.10" ;; '@.lan_subnet') echo "192.168.60.0/24" ;;
+            '@.mesh_auth') printf '%s' "$_jf_in" | sed -n 's/.*"mesh_auth":"\([^"]*\)".*/\1/p' ;;
+            '@.nonce') printf '%s' "$_jf_in" | sed -n 's/.*"nonce":"\([^"]*\)".*/\1/p' ;;
+            '@.ts') echo "$_c20_ts" ;; '@.children_incomplete') printf '%s' "$_jf_in" | sed -n 's/.*"children_incomplete":\([a-z]*\).*/\1/p' ;;
+            *) echo "" ;;
+          esac
+        }
+        fetch_http_fast() {
+          _fn_n="${1#*nonce=}"
+          _fn_sig=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "192.168.60.0/24" "" "$_c20_ts" "$_fn_n" "")
+          _fn_ra=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.14.10" "AA:00:00:00:00:CC" "$_c20_ts" "$_fn_n" "" "true" "BB:00:00:00:00:10" "2" "false")
+          printf '{"role":"node","ip":"192.168.14.10","mac":"AA:00:00:00:00:CC","lan_subnet":"192.168.60.0/24","ts":%s,"nonce":"%s","mesh_auth":"%s","mesh_bssid":"","uplink_bssid":"BB:00:00:00:00:10","tier_depth":2,"relay_ap_off":true,"relay_auth":"%s","children_incomplete":false,"children":[]}' "$_c20_ts" "$_fn_n" "$_fn_sig" "$_fn_ra"
+        }
+        _rc_rfail=$(collect_relay_children_json "")
+        [ "${_rc_rfail%%|*}" = "1" ]
+      fi
+    )
+    # Verify _mesh_show_exact_route BusyBox fallback catches blackhole /32 when `ip -4 route show exact` fails!
+    sed -n '/^_mesh_show_exact_route() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_exr.sh"
+    (
+      . "$fixture/fn_exr.sh"
+      ip() {
+        case "$*" in
+          "-4 route show exact "*) return 1 ;;
+          "-4 route show 192.168.14.10/32") printf '192.168.14.0/24 via 192.168.1.10\nblackhole 192.168.14.10\n'; return 0 ;;
+        esac
+        return 1
+      }
+      _ex_out=$(_mesh_show_exact_route "192.168.14.10/32" "192.168.14.10")
+      [ "$_ex_out" = "blackhole 192.168.14.10" ]
+      ip() {
+        case "$*" in
+          "-4 route show exact "*) return 1 ;;
+          "-4 route show 192.168.14.10/32") printf 'unrecognized_garbage_line\n'; return 0 ;;
+        esac
+        return 1
+      }
+      if _mesh_show_exact_route "192.168.14.10/32" "192.168.14.10" >/dev/null; then exit 1; fi
+      ip() { return 1; }
+      if _mesh_show_exact_route "192.168.14.10/32" "192.168.14.10" >/dev/null; then exit 1; fi
+    )
+    # Verify _mesh_show_table_197 (cold-boot ENOENT safe!), _mesh_show_probe_rules (pref 196 + ANY pref referencing table 197!), _mesh_cleanup_owned_probe_policy & _mesh_routes_all_p198 preserve pre-existing foreign rules & table-197 routes!
+    sed -n '/^_mesh_routes_all_p198() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_pol.sh"
+    sed -n '/^_mesh_rules_all_owned_probe() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_pol.sh"
+    sed -n '/^_mesh_show_table_197() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_pol.sh"
+    sed -n '/^_mesh_show_probe_rules() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_pol.sh"
+    sed -n '/^_mesh_cleanup_owned_probe_policy() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_pol.sh"
+    (
+      . "$fixture/fn_pol.sh"
+      : > "$fixture/pol_ops"
+      ip() {
+        case "$*" in
+          "-N -4 rule show"|"-4 rule show")
+            printf '196:\tfrom 192.168.1.0/24 lookup 197\n'
+            printf '196:\tfrom all to 192.168.14.10 iif lo ipproto tcp dport 80 lookup 197 proto 198\n'
+            printf '500:\tfrom all lookup 197\n'
+            return 0 ;;
+          "-N -4 route show table all"|"-4 route show table all")
+            printf '10.0.0.0/24 via 192.168.1.2 dev wg0 table 197\n'
+            printf '192.168.14.10 via 192.168.1.10 dev br-lan table 197 proto 198\n'
+            return 0 ;;
+          "-4 route show table 197") return 2 ;;
+          *) printf '%s\n' "$*" >> "$fixture/pol_ops"; return 0 ;;
+        esac
+      }
+      if _mesh_rules_all_owned_probe "$(_mesh_show_probe_rules)"; then exit 1; fi
+      if _mesh_routes_all_p198 "$(_mesh_show_table_197)"; then exit 1; fi
+      # Ambiguous/foreign rules or routes MUST skip all deletions cleanly!
+      _mesh_cleanup_owned_probe_policy
+      [ ! -s "$fixture/pol_ops" ]
+      # Clean owned-only probe rule & table-197 route MUST be deleted with exact selectors (never blanket flush)!
+      ip() {
+        case "$*" in
+          "-N -4 rule show"|"-4 rule show")
+            printf '196:\tfrom all to 192.168.14.10 iif lo ipproto tcp dport 80 lookup 197 proto 198\n'
+            return 0 ;;
+          "-N -4 route show table all"|"-4 route show table all")
+            printf '192.168.14.10 via 192.168.1.10 dev br-lan table 197 proto 198\n'
+            return 0 ;;
+          *) printf '%s\n' "$*" >> "$fixture/pol_ops"; return 0 ;;
+        esac
+      }
+      _mesh_cleanup_owned_probe_policy
+      grep -qxF -- '-4 rule del pref 196 iif lo to 192.168.14.10 ipproto tcp dport 80 lookup 197 protocol 198' "$fixture/pol_ops"
+      grep -qxF -- '-4 route del 192.168.14.10 via 192.168.1.10 proto 198 table 197' "$fixture/pol_ops"
+      if grep -qE 'route flush|^-4 rule del pref 196$' "$fixture/pol_ops"; then exit 1; fi
+      # Cold-boot first-probe + foreign-rule (pref 500 proto 198 + marked pref 196 alone & alongside owned rule!) in a fresh network namespace
+      if [ "$(id -u)" = "0" ] && command -v unshare >/dev/null 2>&1 && unshare -rn true 2>/dev/null; then
+        unshare -rn sh -c '
+          set -eu
+          . "'"$fixture/fn_pol.sh"'"
+          ip link set lo up
+          # 1) Foreign rule at pref 500 referencing empty table 197 (even tagged proto 198!) MUST fail preflight & stay untouched!
+          ip -4 rule add pref 500 from all lookup 197 protocol 198
+          _rf=$(_mesh_show_probe_rules) && [ -n "$_rf" ]
+          if _mesh_rules_all_owned_probe "$_rf"; then exit 1; fi
+          _mesh_cleanup_owned_probe_policy
+          _rf_after=$(_mesh_show_probe_rules) && [ -n "$_rf_after" ]
+          ip -4 rule del pref 500 from all lookup 197 protocol 198
+          # 2) Marked pref-196 rule ALONE & ALONGSIDE an owned probe rule MUST fail preflight and NEVER be deleted by cleanup!
+          ip -4 rule add pref 196 from all to 192.168.99.99/32 fwmark 0x55 iif lo ipproto tcp dport 80 lookup 197 protocol 198
+          _rm1=$(_mesh_show_probe_rules) && [ -n "$_rm1" ]
+          if _mesh_rules_all_owned_probe "$_rm1"; then exit 1; fi
+          _mesh_cleanup_owned_probe_policy
+          _rm1_after=$(_mesh_show_probe_rules) && printf "%s\n" "$_rm1_after" | grep -q "fwmark 0x55"
+          ip -4 rule add pref 196 iif lo to 192.168.99.99/32 ipproto tcp dport 80 lookup 197 protocol 198
+          _rm2=$(_mesh_show_probe_rules)
+          if _mesh_rules_all_owned_probe "$_rm2"; then exit 1; fi
+          _mesh_cleanup_owned_probe_policy
+          _rm2_after=$(_mesh_show_probe_rules) && printf "%s\n" "$_rm2_after" | grep -q "fwmark 0x55"
+          ip -4 rule del pref 196 from all to 192.168.99.99/32 fwmark 0x55 iif lo ipproto tcp dport 80 lookup 197 protocol 198
+          # 3) Now only the owned pref-196 probe rule remains -> cleanup deletes it cleanly to empty!
+          _mesh_cleanup_owned_probe_policy
+          _rm3=$(_mesh_show_probe_rules) && [ -z "$_rm3" ]
+          # 4) Clean cold-boot (empty table 197, no foreign rules): preflight passes, installs probe, cleanup returns to empty!
+          _r=$(_mesh_show_probe_rules) && [ -z "$_r" ] && _mesh_rules_all_owned_probe "$_r"
+          _t=$(_mesh_show_table_197) && [ -z "$_t" ] && _mesh_routes_all_p198 "$_t"
+          ip -4 route add 192.168.99.99/32 dev lo proto 198 table 197
+          ip -4 rule add pref 196 iif lo to 192.168.99.99/32 ipproto tcp dport 80 lookup 197 protocol 198
+          _r_live=$(_mesh_show_probe_rules) && [ -n "$_r_live" ] && _mesh_rules_all_owned_probe "$_r_live"
+          _mesh_cleanup_owned_probe_policy
+          _r2=$(_mesh_show_probe_rules) && [ -z "$_r2" ]
+          _t2=$(_mesh_show_table_197) && [ -z "$_t2" ]
+        '
+      fi
+    )
+    # Verify cjson.null relay_ap on a detached peer triggers __DENY_RELAY__, while valid relay_ap=false (+ authenticated L3 management alias with real_ip) produces NO denial!
+    if lua -e 'require("cjson.safe")' 2>/dev/null; then
+      sed -n '/^_mesh_topo_kfp() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_guard.sh"
+      sed -n '/^_mesh_get_scan_descendant_guard() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_guard.sh"
+      sed -i "s|/tmp/master_topo_auth.json|$fixture/mta_c20.json|g" "$fixture/fn_guard.sh"
+      . "$fixture/fn_guard.sh"
+      CFG_KEY="ClusterKey#2026!"; CFG_SSID="DOANDUY_MESH"
+      _k20=$(_mesh_topo_kfp)
+      _mesh_mono_uptime_int() { echo "1000"; }
+      get_upstream_gateway() { echo "192.168.1.1"; }
+      get_node_ip() { echo "192.168.1.10"; }
+      _mesh_get_live_direct_child_macs() { echo ""; return 0; }
+      # Positive control: routed_incomplete=false + relay_ap=false + authenticated L3 management alias -> NO __DENY_RELAY__ (explicit fail on match so set -e cannot ignore!)
+      printf '{"mono":995,"gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1797390000,"kfp":"%s","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","parent_ip":"192.168.1.1","mac":"AA:00:00:00:00:10","mesh_bssid":"BB:00:00:00:00:10","relay_ap":true},{"ip":"192.168.1.14","parent_ip":"192.168.1.1","mac":"AA:00:00:00:00:14","mesh_bssid":"","relay_ap":false},{"ip":"192.168.1.250","real_ip":"192.168.14.10","parent_ip":"192.168.1.10","mac":"AA:00:00:00:00:FA","mesh_bssid":"","tier_depth":2,"relay_ap":false}]}\n' "$_k20" > "$fixture/mta_c20.json"
+      _g_ok=$(_mesh_get_scan_descendant_guard)
+      if printf '%s\n' "$_g_ok" | grep -qx '__DENY_RELAY__'; then exit 1; fi
+      # Negative test 1: routed_incomplete=true (failed/unattached routed child dropped from peers) -> MUST emit __DENY_RELAY__
+      printf '{"mono":995,"gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1797390000,"kfp":"%s","routed_incomplete":true,"peers":[{"ip":"192.168.1.10","parent_ip":"192.168.1.1","mac":"AA:00:00:00:00:10","mesh_bssid":"BB:00:00:00:00:10","relay_ap":true}]}\n' "$_k20" > "$fixture/mta_c20.json"
+      _g_inc=$(_mesh_get_scan_descendant_guard)
+      printf '%s\n' "$_g_inc" | grep -qx '__DENY_RELAY__'
+      # Negative test 2: detached peer with relay_ap:null (cjson.null) -> MUST emit __DENY_RELAY__
+      printf '{"mono":995,"gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1797390000,"kfp":"%s","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","parent_ip":"192.168.1.1","mac":"AA:00:00:00:00:10","mesh_bssid":"BB:00:00:00:00:10","relay_ap":true},{"ip":"192.168.1.14","parent_ip":"192.168.1.1","mac":"AA:00:00:00:00:14","mesh_bssid":"","relay_ap":null}]}\n' "$_k20" > "$fixture/mta_c20.json"
+      _g_out=$(_mesh_get_scan_descendant_guard)
+      printf '%s\n' "$_g_out" | grep -qx '__DENY_RELAY__'
+    fi
+  fi
+)
+grep -q 'ddmesh-rel-v3' "$mod_dir/root/www/cgi-bin/mesh_probe"
+grep -q 'relay_auth' "$mod_dir/root/www/cgi-bin/mesh_probe"
+# Case 21 (r184): MTK mt_wifi Relay AP BSSID zero-MAC sysfs fallback, disabled-AP fail-closed, mesh_probe apcli* skip, and fw4 dd_dw_+ donor zone
+grep -q 'add_list mesh_donor_zone.device=dd_dw_+' "$auto_mesh"
+grep -q 'add_list mesh_donor_wan_zone.device=dd_dw_+' "$auto_mesh"
+! grep -q 'set mesh_donor_wan_to_lan=forwarding' "$auto_mesh"
+grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
+(
+  _mtk_d=$(mktemp -d)
+  trap 'rm -rf "$_mtk_d"' EXIT
+  mkdir -p "$_mtk_d/sys/rax0" "$_mtk_d/sys/rax2" "$_mtk_d/sys/apclix0"
+  printf '0x1003\n' > "$_mtk_d/sys/rax0/flags"
+  printf '0x1003\n' > "$_mtk_d/sys/rax2/flags"
+  printf '0x1003\n' > "$_mtk_d/sys/apclix0/flags"
+  printf '04:5F:A6:3B:64:80\n' > "$_mtk_d/sys/rax0/address"
+  printf '06:5F:A6:3B:64:82\n' > "$_mtk_d/sys/rax2/address"
+  printf '02:5F:A6:3B:64:99\n' > "$_mtk_d/sys/apclix0/address"
+  sed -n '/^resolve_mesh_backhaul_ap_ifname() {$/,/^}/p' "$auto_mesh" | sed "s|/sys/class/net|$_mtk_d/sys|g" > "$_mtk_d/fn_mtk.sh"
+  sed -n '/^get_local_mesh_ap_bssid() {$/,/^}/p' "$auto_mesh" | sed "s|/sys/class/net|$_mtk_d/sys|g" >> "$_mtk_d/fn_mtk.sh"
+  . "$_mtk_d/fn_mtk.sh"
+  CFG_SSID="DOANDUY_MESH"; LEGACY_MESH_SSID=""
+  ubus() { echo '{}'; }
+  iw() { return 1; }
+  _mesh_radio_drv_type() { echo "mtwifi"; }
+  _mesh_uci_get_committed() {
+    case "$2" in
+      mesh_backhaul_ap.device) echo "MT7981_1_2" ;;
+      mesh_backhaul_ap.disabled) echo "${MOCK_BH_DIS:-0}" ;;
+      mesh_backhaul_ap.ssid) echo "DOANDUY_MESH_R" ;;
+      MT7981_1_2.phy) echo "rax0" ;;
+      *) echo "" ;;
+    esac
+  }
+  iwinfo() {
+    case "$1" in
+      rax0) printf 'rax0 ESSID: "TPT Lam 5G"\n Access Point: 04:5F:A6:3B:64:80\n Mode: Master\n' ;;
+      rax2) printf 'rax2 ESSID: "DOANDUY_MESH_R"\n Access Point: 00:00:00:00:00:00\n Mode: Master\n' ;;
+      apclix0) exit 1 ;;
+    esac
+  }
+  # Must resolve exact rax2 (not rax0/rax1!) and fall back from 00:00:00:00:00:00 to UP Master sysfs unicast MAC 06:5F:A6:3B:64:82!
+  [ "$(resolve_mesh_backhaul_ap_ifname)" = "rax2" ]
+  [ "$(get_local_mesh_ap_bssid)" = "06:5F:A6:3B:64:82" ]
+  # When mesh_backhaul_ap is disabled=1, resolve_mesh_backhaul_ap_ifname MUST fail closed!
+  MOCK_BH_DIS=1
+  ! resolve_mesh_backhaul_ap_ifname >/dev/null
+  # Reject multicast MAC in sysfs fallback
+  MOCK_BH_DIS=0
+  printf '07:5F:A6:3B:64:82\n' > "$_mtk_d/sys/rax2/address"
+  [ -z "$(get_local_mesh_ap_bssid)" ]
+  # Verify multi-tier dd_bh_n* bridge ports enable brport/isolated=1 & hairpin_mode=0 (cuts multi-tier GRE-in-GRE broadcast reflection by ~64%)
+  grep -q 'dd_bh_n${_bh_oct}/brport/isolated' "$auto_mesh"
+  grep -q 'dd_bh_n${_bh_oct}/brport/hairpin_mode' "$auto_mesh"
+  # Verify 24/7 SmartHome IGMP querier on controller br-lan, two-way CS6 mesh_probe reply, and safe >1400 bridge MSS clamp
+  grep -q 'bridge/multicast_querier' "$auto_mesh"
+  grep -q 'tcp sport 80 ip dscp set cs6' "$auto_mesh"
+  grep -q 'tcp option maxseg size > 1400 tcp option maxseg size set 1400' "$auto_mesh"
+)
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, and Dual-Master Donor bonding."

@@ -7,10 +7,20 @@ case "${script:-$0}" in *.apk-new|*.pre-upgrade.bak) return 0 2>/dev/null || exi
 [ -n "$INTERFACE" ] && [ "$(uci -q get "network.$INTERFACE.proto")" = duydoan5g ] || exit 0
 link=$(ifstatus "$INTERFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 case "$link" in ''|*[!A-Za-z0-9_.-]*) exit 0 ;; esac
+[ -n "${DOANDUY_EXPECT_DEV:-}" ] && [ "$link" != "$DOANDUY_EXPECT_DEV" ] && exit 0
 orig_sysdir=$(readlink -f "/sys/class/net/$link" 2>/dev/null || true)
 [ -n "$orig_sysdir" ] && cd "$orig_sysdir" 2>/dev/null && [ -d "./queues" ] || exit 0
 orig_ifindex=$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')
 [ -n "$orig_ifindex" ] || exit 0
+[ -n "${DOANDUY_EXPECT_IFINDEX:-}" ] && [ "$orig_ifindex" != "$DOANDUY_EXPECT_IFINDEX" ] && exit 0
+if [ "${DOANDUY_IN_OPT_LOCK:-0}" != "1" ] && command -v flock >/dev/null 2>&1; then
+    _hplock="${DOANDUY_HOTPLUG_RPS_LOCK:-/var/lock/mtk_smp_hotplug.lock}"
+    mkdir -p "$(dirname "$_hplock")" 2>/dev/null || true
+    exec 6>>"$_hplock" 2>/dev/null || exit 0
+    flock -x 6 2>/dev/null || exit 0
+    [ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && exit 0
+    [ "$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')" = "$orig_ifindex" ] || exit 0
+fi
 
 # Discover actual online CPU IDs (supports sparse/hot-unplugged CPU IDs and CPUs > 15!) and big.LITTLE metric
 metric_rel="cpufreq/cpuinfo_max_freq"
@@ -211,6 +221,7 @@ fi
 mask=$(cpus_to_sysfs_mask "$target_cpus")
 [ -n "$mask" ] && [ "$mask" != "0" ] || exit 0
 # Revalidate live netdev identity & interface binding via CWD-pinned kernfs inode (immune to driver unbind/rebind path reuse!)
+[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && exit 0
 live_link=$(ifstatus "$INTERFACE" 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
 [ "$live_link" = "$link" ] || exit 0
 live_sysdir=$(readlink -f "/sys/class/net/$link" 2>/dev/null || true)

@@ -408,9 +408,26 @@ local function get_local_profile()
 	if not p5 and p2 then p5 = { ssid = p2.ssid, enc = p2.enc, key = p2.key } end
 	if not p2 then p2 = { ssid = "DOANDUY_2.4G", enc = "none", key = "" } end
 	if not p5 then p5 = { ssid = "DOANDUY_5G", enc = "none", key = "" } end
+	local country = ""
+	local rnames = {}
+	for rn in pairs(radios) do rnames[#rnames + 1] = rn end
+	table.sort(rnames)
+	for _, rn in ipairs(rnames) do
+		local r = radios[rn]
+		if r.disabled ~= "1" then
+			local c = trim(r.country):upper()
+			if c:match("^[A-Z][A-Z]$") and c ~= "00" then
+				if r.band == "5g" or r.band == "6g" or country == "" then
+					country = c
+					if r.band == "5g" or r.band == "6g" then break end
+				end
+			end
+		end
+	end
 	return {
 		ssid_2g = p2.ssid, enc_2g = p2.enc, key_2g = p2.key,
-		ssid_5g = p5.ssid, enc_5g = p5.enc, key_5g = p5.key
+		ssid_5g = p5.ssid, enc_5g = p5.enc, key_5g = p5.key,
+		country = country
 	}
 end
 
@@ -422,13 +439,51 @@ local function profile_hash(prof)
 	return to_hex(sha256_raw(canon)):sub(1, 16)
 end
 
+local function capture_radio_countries()
+	local radios = parse_wireless()
+	local rc = {}
+	for rname, r in pairs(radios) do
+		rc[rname] = trim(r.country or "")
+	end
+	return rc
+end
+
+local function enabled_radios_match_country(t_country)
+	local tc = trim(t_country):upper()
+	if not tc:match("^[A-Z][A-Z]$") or tc == "00" then return true end
+	local radios = parse_wireless()
+	for _, r in pairs(radios) do
+		if r.disabled ~= "1" and trim(r.country):upper() ~= tc then
+			return false
+		end
+	end
+	return true
+end
+
+local function read_applied_state()
+	local raw = trim(read_file(APP_HASH_FILE) or "")
+	local rev, c = raw:match("^([^|]+)|([A-Z][A-Z])$")
+	if rev then return rev, c end
+	return raw, ""
+end
+
 local function backup_orig_wifi_once()
 	if nixio.fs.stat(ORIG_BACKUP) then
 		if not (nixio.fs and nixio.fs.chmod) then return false end
 		local pok, cok = pcall(nixio.fs.chmod, ORIG_BACKUP, "rw-------")
-		return pok and (cok == true)
+		if not (pok and cok == true) then return false end
+		local raw = read_file(ORIG_BACKUP)
+		local okd, existing = pcall(cjson.decode, raw or "")
+		if okd and type(existing) == "table" and existing.radio_countries == nil then
+			existing.radio_countries = capture_radio_countries()
+			local js = cjson.encode(existing)
+			if not js then return false end
+			return write_atomic(ORIG_BACKUP, js .. "\n", "rw-------") == true
+		end
+		return true
 	end
 	local prof = get_local_profile()
+	prof.radio_countries = capture_radio_countries()
 	local js = cjson.encode(prof)
 	if not js then return false end
 	os.execute("mkdir -p /etc/config 2>/dev/null")
@@ -436,10 +491,36 @@ local function backup_orig_wifi_once()
 	return ok == true
 end
 
-local function apply_profile_to_local(prof)
-	local _, aps = parse_wireless()
+local function apply_profile_to_local(prof, is_restore)
+	local radios, aps = parse_wireless()
 	local cmds = {}
 	local wpa3_ok = has_wpa3_support()
+
+	if is_restore and type(prof.radio_countries) == "table" then
+		for rname, r in pairs(radios) do
+			local saved = prof.radio_countries[rname]
+			if type(saved) == "string" then
+				local cur_c = trim(r.country or "")
+				local want_c = trim(saved)
+				if want_c == "" then
+					if cur_c ~= "" then
+						cmds[#cmds + 1] = "/sbin/uci -q delete " .. shq("wireless." .. rname .. ".country")
+					end
+				elseif want_c:upper():match("^[A-Z0-9][A-Z0-9]$") and cur_c ~= want_c then
+					cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. rname .. ".country=" .. want_c)
+				end
+			end
+		end
+	else
+		local t_country = trim(prof.country):upper()
+		if t_country:match("^[A-Z][A-Z]$") and t_country ~= "00" then
+			for rname, r in pairs(radios) do
+				if r.disabled ~= "1" and trim(r.country):upper() ~= t_country then
+					cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. rname .. ".country=" .. t_country)
+				end
+			end
+		end
+	end
 
 	for _, ap in ipairs(aps) do
 		local t_ssid, t_enc, t_key
@@ -634,7 +715,7 @@ local function cmd_publish()
 	local prof = get_local_profile()
 	local h = profile_hash(prof)
 	local key_fp = to_hex(sha256_raw(k)):sub(1, 16)
-	local cache_key = "v2|" .. key_fp .. "|" .. h
+	local cache_key = "v2|" .. key_fp .. "|" .. h .. "|" .. tostring(prof.country or "")
 	local prev_cache = trim(read_file(PUB_CACHE_KEY_FILE) or "")
 	local pub_rev = trim(read_file(PUB_HASH_FILE) or "")
 	if prev_cache ~= cache_key or pub_rev == "" or not nixio.fs.stat(ENC_TMP) then
@@ -695,8 +776,8 @@ local function cmd_sync(master_ip, expected_hash)
 	master_ip = trim(master_ip)
 	if master_ip == "" then os.exit(1) end
 	expected_hash = trim(expected_hash)
-	local app_hash = trim(read_file(APP_HASH_FILE) or "")
-	if expected_hash ~= "" and app_hash == expected_hash and synced_h ~= "" and cur_h == synced_h then
+	local app_hash, app_country = read_applied_state()
+	if expected_hash ~= "" and app_hash == expected_hash and synced_h ~= "" and cur_h == synced_h and enabled_radios_match_country(app_country) then
 		os.exit(0)
 	end
 
@@ -727,7 +808,9 @@ local function cmd_sync(master_ip, expected_hash)
 	local changed = apply_profile_to_local(prof)
 	if changed == nil then os.exit(1) end
 	local post_h = profile_hash(get_local_profile())
-	if not write_atomic(APP_HASH_FILE, rev) then os.exit(1) end
+	local pc = trim(prof.country):upper()
+	local app_rec = (pc:match("^[A-Z][A-Z]$") and pc ~= "00") and (rev .. "|" .. pc) or rev
+	if not write_atomic(APP_HASH_FILE, app_rec) then os.exit(1) end
 	if synced_h ~= post_h then
 		os.execute("/sbin/uci -q set " .. shq(MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT .. "=" .. post_h) .. " && /sbin/uci -q commit " .. MESH_UCI)
 	end
@@ -740,7 +823,7 @@ local function cmd_summary()
 	local prof = get_local_profile()
 	local h = profile_hash(prof)
 	local pub_h = trim(read_file(PUB_HASH_FILE) or "")
-	local app_h = trim(read_file(APP_HASH_FILE) or "")
+	local app_h, app_c = read_applied_state()
 	local synced_h = trim(uci_get(MESH_UCI .. ".mesh." .. SYNCED_HASH_OPT))
 	local enc = prof.enc_5g ~= "" and prof.enc_5g or prof.enc_2g
 	local has_key = (prof.key_5g ~= "" or prof.key_2g ~= "")
@@ -757,7 +840,7 @@ local function cmd_summary()
 		has_key_5g       = (prof.key_5g ~= ""),
 		wifi_hash        = opaque_rev,
 		default_mesh_key = is_default_mesh_key(uci_get(MESH_UCI .. ".mesh.key")),
-		synced           = (sync_mode == "master" and (pub_h ~= "" or (app_h ~= "" and synced_h == h)))
+		synced           = (sync_mode == "master" and ((app_h ~= "" and synced_h == h and enabled_radios_match_country(app_c)) or (app_h == "" and pub_h ~= "")))
 	}))
 end
 
@@ -887,7 +970,8 @@ local function cmd_restore_orig()
 	if type(prof) ~= "table" or (not prof.ssid_2g and not prof.ssid_5g) then
 		os.exit(0)
 	end
-	local changed = apply_profile_to_local(prof)
+	local changed = apply_profile_to_local(prof, true)
+	if changed == nil then os.exit(1) end
 	os.remove(ORIG_BACKUP)
 	os.remove(APP_HASH_FILE)
 	os.exit(changed and 2 or 0)

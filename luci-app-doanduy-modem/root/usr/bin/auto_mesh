@@ -80,6 +80,7 @@ FLAT_BH_DEV="br-meshbh"
 FLAT_L2_TUN_PREFIX="dd_l2_"
 FLAT_L2_NODE_TUN="dd_l2_tun"
 FLAT_L2_RESCUE_FLAG="/tmp/doanduy_mesh_l2_rescue_dhcp"
+MAX_MESH_TIER="${MAX_MESH_TIER:-5}"
 
 _mesh_write_public_tmp_safe() {
 	local _rtmp=""
@@ -1146,6 +1147,52 @@ EOF_VAP
 	return 1
 }
 
+_mesh_mtwifi_sta_query() {
+	local _if="$1" _need_bssid="${2:-0}" _out="" _b="" _op="" _car=""
+	[ -n "$_if" ] && [ -d "/sys/class/net/${_if}" ] || return 1
+	case "$_if" in
+		apcli*)
+			_op=$(cat "/sys/class/net/${_if}/operstate" 2>/dev/null || true)
+			_car=$(cat "/sys/class/net/${_if}/carrier" 2>/dev/null || echo 0)
+			[ "$_op" != "up" ] && [ "$_car" != "1" ] && return 1
+			if command -v iwconfig >/dev/null 2>&1; then
+				_out=$(iwconfig "$_if" 2>/dev/null || true)
+				if printf '%s\n' "$_out" | grep -qE 'Access Point:|ESSID:'; then
+					_b=$(printf '%s\n' "$_out" | _mesh_parse_wifi_bssid)
+					if [ -n "$_b" ] || [ "$_need_bssid" != "1" ]; then
+						printf '%s\n' "$_out"
+						return 0
+					fi
+				fi
+			fi
+			# Never fall through to iwinfo on MTK apcli* STA interfaces (triggers kernel 'Invalid wdev for cmd 6403')
+			return 1
+			;;
+	esac
+	if command -v iwinfo >/dev/null 2>&1; then
+		_out=$(iwinfo "$_if" info 2>/dev/null || true)
+		if printf '%s\n' "$_out" | grep -qE 'Access Point:|ESSID:'; then
+			_b=$(printf '%s\n' "$_out" | _mesh_parse_wifi_bssid)
+			if [ -n "$_b" ] || [ "$_need_bssid" != "1" ]; then
+				printf '%s\n' "$_out"
+				return 0
+			fi
+		fi
+	fi
+	if command -v iwconfig >/dev/null 2>&1; then
+		_out=$(iwconfig "$_if" 2>/dev/null || true)
+		if printf '%s\n' "$_out" | grep -qE 'Access Point:|ESSID:'; then
+			printf '%s\n' "$_out"
+			return 0
+		fi
+	fi
+	return 1
+}
+
+_mesh_parse_wifi_bssid() {
+	awk '{l=$0; gsub(/ESSID:[[:space:]]*"[^"]*"/,"",l); if(match(l,/Access Point:[[:space:]]*[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]([[:space:]]|$)/)){m=substr(l,RSTART,RLENGTH); sub(/^Access Point:[[:space:]]*/,"",m); sub(/[[:space:]]*$/,"",m); m=toupper(m); if(m!="00:00:00:00:00:00"){print m; exit}}}'
+}
+
 # Verify wireless.mesh_sta actually associated with the NEW key to the expected BSSID with an OBSERVED generation change (Carryover 1)!
 verify_mesh_sta_associated() {
 	local _want_ssid="$1" _want_key="$2" _want_bssid="${3:-}" _pre_conn_sec="${4:-}" _reload_start_mono="${5:-}" _require_fresh="${6:-1}" _pre_bssid="${7:-}" _pre_disconn="${8:-0}" _pre_wpa_proc="${9:-}"
@@ -1228,9 +1275,8 @@ EOF_VSTA
 			if [ -d "/sys/class/net/${_sta_if}" ] && { [ -z "$_want_ssid" ] || [ "$_ms_ssid" = "$_want_ssid" ] || [ "$_ms_ssid" = "${_want_ssid}_R" ]; } && { [ -z "$_want_key" ] || [ "$_ms_key" = "$_want_key" ]; }; then
 				_ms_car=$(cat "/sys/class/net/${_sta_if}/carrier" 2>/dev/null || echo 0)
 				_ms_op=$(cat "/sys/class/net/${_sta_if}/operstate" 2>/dev/null || true)
-				command -v iwinfo >/dev/null 2>&1 && _ms_iwi=$(iwinfo "$_sta_if" info 2>/dev/null || true)
-				_l_bssid=$(printf '%s\n' "$_ms_iwi" | awk '/Access Point:/{if($3!="00:00:00:00:00:00") print toupper($3); exit}')
-				[ -z "$_l_bssid" ] && command -v iwconfig >/dev/null 2>&1 && _l_bssid=$(iwconfig "$_sta_if" 2>/dev/null | sed -n 's/.*Access Point:[[:space:]]*\([0-9A-Fa-f:]\{17\}\).*/\1/p' | tr 'a-z' 'A-Z' | head -n 1)
+				_ms_iwi=$(_mesh_mtwifi_sta_query "$_sta_if" 1 || true)
+				_l_bssid=$(printf '%s\n' "$_ms_iwi" | _mesh_parse_wifi_bssid)
 				if [ -n "$_l_bssid" ] && { [ "$_ms_car" = "1" ] || [ "$_ms_op" = "up" ]; } && { [ -z "$_want_bssid" ] || [ "$_l_bssid" = "$_want_bssid" ]; }; then
 					if [ "$_require_fresh" != "1" ] || [ "$_saw_disconn" = "1" ] || [ "$_pre_disconn" = "1" ] || { [ -n "$_pre_bssid" ] && [ "$_l_bssid" != "$_pre_bssid" ]; } || [ "$_try" -ge 3 ]; then
 						return 0
@@ -1625,22 +1671,36 @@ if pn then
 end
 
 local assoc_macs = {}
-local piw = io.popen("iwinfo 2>/dev/null")
-if piw then
-	local ifaces = {}
-	for line in piw:lines() do
-		local ifn = line:match("^(%S+)%s+ESSID:")
-		if ifn then ifaces[#ifaces + 1] = ifn end
+local pnet = io.popen("ls -d /sys/class/net/*/wireless /sys/class/net/*/phy80211 2>/dev/null")
+if pnet then
+	local ifaces, seen = {}, {}
+	for wpath in pnet:lines() do
+		local ifn = wpath:match("^/sys/class/net/([^/]+)/")
+		-- Skip MTK apcli* STA interfaces before invoking iwinfo (avoids kernel 'Invalid wdev for cmd 6403' spam)
+		if ifn and not seen[ifn] and ifn:match("^[%w._%-]+$") and not ifn:match("^apcli") then
+			seen[ifn] = true
+			ifaces[#ifaces + 1] = ifn
+		end
 	end
-	piw:close()
+	pnet:close()
 	for _, ifn in ipairs(ifaces) do
-		local pa = io.popen("iwinfo " .. ifn .. " assoclist 2>/dev/null")
-		if pa then
-			for aline in pa:lines() do
-				local am = aline:match("^([%x:]+)%s+[%-0-9]+%s+dBm")
-				if am then assoc_macs[am:lower()] = true end
+		local is_ap = false
+		local pi = io.popen("iwinfo '" .. ifn .. "' info 2>/dev/null")
+		if pi then
+			for iline in pi:lines() do
+				if iline:match("^%s*Mode:%s*Master%s") or iline:match("^%s*Mode:%s*Master$") then is_ap = true; break end
 			end
-			pa:close()
+			pi:close()
+		end
+		if is_ap then
+			local pa = io.popen("iwinfo '" .. ifn .. "' assoclist 2>/dev/null")
+			if pa then
+				for aline in pa:lines() do
+					local am = aline:match("^([%x:]+)%s+[%-0-9]+%s+dBm")
+					if am then assoc_macs[am:lower()] = true end
+				end
+				pa:close()
+			end
 		end
 	end
 end
@@ -2256,19 +2316,43 @@ resolve_mesh_backhaul_ap_ifname() {
 			' 2>/dev/null || true)
 		fi
 	fi
+	[ -n "$ifn" ] && [ ! -d "/sys/class/net/$ifn" ] && ifn=""
 	if [ -z "$ifn" ]; then
-		local _bh_d="" _bh_dt="" _bh_phy=""
+		local _bh_d="" _bh_dt="" _bh_phy="" _bh_ssid="" _bh_cand="" _bh_fb="" _bh_info="" _bh_fl="" _bh_mac="" _bh_glob=""
 		_bh_d=$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null || true)
+		[ -n "$_bh_d" ] || return 1
+		[ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.disabled 2>/dev/null || echo 0)" = "1" ] && return 1
 		_bh_dt=$(command -v _mesh_radio_drv_type >/dev/null 2>&1 && _mesh_radio_drv_type "$_bh_d" || echo mac80211)
-		ifn=$(uci -q get wireless.mesh_backhaul_ap.ifname 2>/dev/null || true)
+		ifn=$(_mesh_uci_get_committed wireless mesh_backhaul_ap.ifname 2>/dev/null || true)
+		[ -n "$ifn" ] && [ ! -d "/sys/class/net/$ifn" ] && ifn=""
 		if [ -z "$ifn" ] && [ "$_bh_dt" = "mtwifi" ]; then
-			_bh_phy=$(uci -q get "wireless.${_bh_d}.phy" 2>/dev/null || true)
+			_bh_phy=$(_mesh_uci_get_committed wireless "${_bh_d}.phy" 2>/dev/null || true)
+			_bh_ssid=$(_mesh_uci_get_committed wireless mesh_backhaul_ap.ssid 2>/dev/null || true)
 			case "$_bh_phy" in
-				ra0) [ -d /sys/class/net/ra1 ] && ifn="ra1" || ifn="ra0" ;;
-				rax0) [ -d /sys/class/net/rax1 ] && ifn="rax1" || ifn="rax0" ;;
-				rai0) [ -d /sys/class/net/rai1 ] && ifn="rai1" || ifn="rai0" ;;
-				*) ifn="$_bh_phy" ;;
+				rax*) _bh_glob="/sys/class/net/rax[0-9]*" ;;
+				rai*) _bh_glob="/sys/class/net/rai[0-9]*" ;;
+				ra*) _bh_glob="/sys/class/net/ra[0-9]*" ;;
+				*) _bh_glob="/sys/class/net/rax[0-9]* /sys/class/net/rai[0-9]* /sys/class/net/ra[0-9]*" ;;
 			esac
+			if [ -n "$_bh_ssid" ] && command -v iwinfo >/dev/null 2>&1; then
+				for _bh_cand in $_bh_glob; do
+					[ -d "$_bh_cand" ] || continue
+					_bh_cand="${_bh_cand##*/}"
+					case "$_bh_cand" in apcli*) continue ;; esac
+					_bh_fl=$(cat "/sys/class/net/${_bh_cand}/flags" 2>/dev/null || echo 0)
+					[ $(( ${_bh_fl:-0} & 1 )) -eq 1 ] 2>/dev/null || continue
+					_bh_info=$(iwinfo "$_bh_cand" info 2>/dev/null || true)
+					printf '%s\n' "$_bh_info" | grep -q 'Mode: Master' || continue
+					printf '%s\n' "$_bh_info" | grep -Fq "ESSID: \"${_bh_ssid}\"" || continue
+					_bh_mac=$(printf '%s\n' "$_bh_info" | awk '/Access Point:/{print toupper($3); exit}')
+					if printf '%s' "$_bh_mac" | grep -qE '^[0-9A-F][02468ACE]:([0-9A-F]{2}:){4}[0-9A-F]{2}$' && [ "$_bh_mac" != "00:00:00:00:00:00" ] && [ "$_bh_mac" != "FF:FF:FF:FF:FF:FF" ]; then
+						ifn="$_bh_cand"
+						break
+					fi
+					[ -z "$_bh_fb" ] && _bh_fb="$_bh_cand"
+				done
+				[ -z "$ifn" ] && [ -n "$_bh_fb" ] && ifn="$_bh_fb"
+			fi
 		fi
 	fi
 	case "$ifn" in
@@ -3331,12 +3415,26 @@ parse_iw_scan_mesh() {
 	local relay_ssid="$1" my_macs="$2" ob_bss=""
 	[ -r "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" ] && ob_bss=$(tr 'a-z' 'A-Z' < "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" 2>/dev/null | tr -cd '0-9A-F:' || true)
 	printf '%s' "$ob_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || ob_bss=""
-	[ -r /tmp/doanduy_mesh_descendant_macs ] && my_macs="${my_macs}$(tr 'a-z\n' 'A-Z,' < /tmp/doanduy_mesh_descendant_macs 2>/dev/null)"
-	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" '
+	if command -v _mesh_get_scan_descendant_guard >/dev/null 2>&1; then
+		local _piw_gd=""
+		_piw_gd=$(_mesh_get_scan_descendant_guard 2>/dev/null || true)
+		case "$_piw_gd" in *__DENY_RELAY__*) relay_ssid="" ;; esac
+		_piw_gd=$(printf '%s\n' "$_piw_gd" | grep -E '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' | tr 'a-z\n' 'A-Z,' || true)
+		[ -n "$_piw_gd" ] && my_macs="${my_macs}${_piw_gd},"
+	fi
+	if [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+		local _piw_now=0 _piw_bl=""
+		_piw_now=$(_mesh_mono_uptime_int 2>/dev/null || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+		_piw_bl=$(awk -v n="$_piw_now" 'BEGIN{o=","} $2+0 > n {o = o toupper($1) ","} END{print o}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || echo ",")
+		my_macs="${my_macs}${_piw_bl}"
+	fi
+	[ -n "${MESH_SCAN_EXCLUDE_BSSID:-}" ] && my_macs="${my_macs},$(printf '%s' "$MESH_SCAN_EXCLUDE_BSSID" | tr 'a-z' 'A-Z'),"
+	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
 		BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
 		function flush_bss() {
-			if ((essid == s1 || essid == s2 || essid == s3) && bssid != "" && index(own, "," bssid ",") == 0) {
+			if ((essid == s1 || essid == s2 || (s3 != "" && essid == s3)) && bssid != "" && index(own, "," bssid ",") == 0) {
 				s = sig + 0
+				if (min_s != "" && s < min_s + 0) return
 				wbon = (chan+0 >= 36 && chan+0 < 149) ? 40 : 0
 				obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
 				if (pref_r == "1" && essid == s3 && obon == 0) {
@@ -3366,6 +3464,7 @@ scan_for_master_mesh() {
 	FOUND_MESH_CHAN=""
 	FOUND_MESH_BSSID=""
 	FOUND_MESH_RADIO=""
+	FOUND_MESH_SIG=""
 	FOUND_MESH_TIER="1"
 	local cand_ifs="" dev w_if raw my_macs best_line best_score=-9999 best_out="" best_wif="" score
 	local relay_ssid="${CFG_SSID}_R" found_mesh_radios=" " r_ok need_fb b_ch b_tier scan_5g_ok=0 empty_5g_fb=0 w_band ob_bss=""
@@ -3389,7 +3488,14 @@ scan_for_master_mesh() {
 	if [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
 		_bl_bss=$(awk -v n="$_bl_now" 'BEGIN{o=","} $2+0 > n {o = o toupper($1) ","} END{print o}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || echo ",")
 	fi
-	[ -r /tmp/doanduy_mesh_descendant_macs ] && _bl_bss="${_bl_bss}$(tr 'a-z\n' 'A-Z,' < /tmp/doanduy_mesh_descendant_macs 2>/dev/null),"
+	if command -v _mesh_get_scan_descendant_guard >/dev/null 2>&1; then
+		local _sfm_gd=""
+		_sfm_gd=$(_mesh_get_scan_descendant_guard 2>/dev/null || true)
+		case "$_sfm_gd" in *__DENY_RELAY__*) relay_ssid="" ;; esac
+		_sfm_gd=$(printf '%s\n' "$_sfm_gd" | grep -E '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' | tr 'a-z\n' 'A-Z,' || true)
+		[ -n "$_sfm_gd" ] && _bl_bss="${_bl_bss}${_sfm_gd},"
+	fi
+	[ -n "${MESH_SCAN_EXCLUDE_BSSID:-}" ] && _bl_bss="${_bl_bss}$(printf '%s' "$MESH_SCAN_EXCLUDE_BSSID" | tr 'a-z' 'A-Z'),"
 
 	for w_if in $cand_ifs; do
 		[ -n "$w_if" ] || continue
@@ -3397,11 +3503,12 @@ scan_for_master_mesh() {
 		best_line=""
 		raw=$(_mesh_scan_wifi_raw "$w_if")
 		if [ -n "$raw" ]; then
-			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" '
+			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
 				BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
 				function flush_cell() {
-					if ((essid == s1 || essid == s2 || essid == s3) && bssid != "" && index(own, "," bssid ",") == 0 && index(bl, "," bssid ",") == 0) {
+					if ((essid == s1 || essid == s2 || (s3 != "" && essid == s3)) && bssid != "" && index(own, "," bssid ",") == 0 && index(bl, "," bssid ",") == 0) {
 						s = sig + 0
+						if (min_s != "" && s < min_s + 0) return
 						wbon = (chan+0 >= 36 && chan+0 < 149) ? 40 : 0
 						obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
 						if (pref_r == "1" && essid == s3 && obon == 0) {
@@ -3525,6 +3632,7 @@ scan_for_master_mesh() {
 		FOUND_MESH_SSID=$(printf '%s' "$best_out" | cut -d'|' -f1)
 		FOUND_MESH_CHAN=$(printf '%s' "$best_out" | cut -d'|' -f2)
 		FOUND_MESH_BSSID=$(printf '%s' "$best_out" | cut -d'|' -f3)
+		FOUND_MESH_SIG=$(printf '%s' "$best_out" | cut -d'|' -f4)
 		FOUND_MESH_TIER=$(printf '%s' "$best_out" | cut -d'|' -f5)
 		[ -z "$FOUND_MESH_TIER" ] && FOUND_MESH_TIER="1"
 		case "$best_wif" in
@@ -3745,9 +3853,9 @@ _mesh_sta_is_associated() {
 			return 0
 		fi
 	fi
-	if [ -n "$_wif" ] && command -v iwinfo >/dev/null 2>&1; then
-		_ci=$(iwinfo "$_wif" info 2>/dev/null || true)
-		_b=$(printf '%s\n' "$_ci" | awk '/Access Point:/{print toupper($3); exit}')
+	if [ -n "$_wif" ]; then
+		_ci=$(_mesh_mtwifi_sta_query "$_wif" 1 || true)
+		_b=$(printf '%s\n' "$_ci" | _mesh_parse_wifi_bssid)
 		_cs=$(printf '%s\n' "$_ci" | sed -n 's/^.*ESSID:[[:space:]]*"\(.*\)".*$/\1/p' | head -n 1)
 		case "$_b" in
 			''|NOT-ASSOCIATED*|00:00:00:00:00:00) ;;
@@ -3796,6 +3904,12 @@ _mesh_apply_l2_runtime_guards() {
 		[ -w "/sys/class/net/${_tun_if}/queues/rx-0/rps_cpus" ] && echo "$_rps" > "/sys/class/net/${_tun_if}/queues/rx-0/rps_cpus" 2>/dev/null || true
 	fi
 	[ -w "/sys/class/net/${_ldev}/bridge/ageing_time" ] && echo 3000 > "/sys/class/net/${_ldev}/bridge/ageing_time" 2>/dev/null || true
+	if [ -w "/sys/class/net/${_ldev}/bridge/multicast_querier" ]; then
+		case "$_tun_if" in
+			*_n[0-9]*) echo 1 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true ;;
+			*) echo 0 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true ;;
+		esac
+	fi
 	if [ "${MESH_SYS_NET:-/sys/class/net}" = "/sys/class/net" ] && [ -n "$_udev" ] && [ -d "/sys/class/net/${_udev}" ]; then
 		_umtu=$(cat "/sys/class/net/${_udev}/mtu" 2>/dev/null || echo 1500)
 		if [ "${_umtu:-1500}" -lt 1550 ] 2>/dev/null; then
@@ -3839,7 +3953,7 @@ NFT_MSS
 		fi
 	fi
 	if command -v nft >/dev/null 2>&1; then
-		if ! nft list chain ip dd_mesh_gre_ecn output >/dev/null 2>&1; then
+		if ! nft list chain ip dd_mesh_gre_ecn output 2>/dev/null | grep -q 'sport 80'; then
 			nft -f - << 'NFT_GRE' 2>/dev/null || true
 table ip dd_mesh_gre_ecn
 delete table ip dd_mesh_gre_ecn
@@ -3848,6 +3962,7 @@ table ip dd_mesh_gre_ecn {
 		type filter hook output priority mangle; policy accept;
 		ip daddr { 172.31.253.0/24, 172.31.250.0/24 } meta l4proto icmp ip dscp set cs6
 		ip daddr 172.31.253.0/24 tcp dport 80 ip dscp set cs6
+		ip daddr 172.31.253.0/24 tcp sport 80 ip dscp set cs6
 	}
 	chain postrouting {
 		type filter hook postrouting priority mangle; policy accept;
@@ -3856,7 +3971,8 @@ table ip dd_mesh_gre_ecn {
 }
 NFT_GRE
 		fi
-		if ! nft list table bridge dd_mesh_l2_guard >/dev/null 2>&1; then
+		if ! nft list table bridge dd_mesh_l2_guard 2>/dev/null | grep -q 'size > 1400'; then
+			nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
 			_lm=$(cat "/sys/class/net/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
 			{
 				printf 'table bridge dd_mesh_l2_guard {\n'
@@ -3866,8 +3982,8 @@ NFT_GRE
 				printf '\t\tmeta ibrname "%s" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_ldev" "${FLAT_BH_PFX:-172.31.253}"
 				printf '\t\tmeta ibrname "%s" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_ldev" "${FLAT_BH_PFX:-172.31.253}"
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
-				printf '\t\tmeta oifname "dd_l2_*" tcp flags syn tcp option maxseg size set 1400\n'
-				printf '\t\tmeta iifname "dd_l2_*" tcp flags syn tcp option maxseg size set 1400\n'
+				printf '\t\tmeta oifname "dd_l2_*" tcp flags syn / syn,rst tcp option maxseg size > 1400 tcp option maxseg size set 1400\n'
+				printf '\t\tmeta iifname "dd_l2_*" tcp flags syn / syn,rst tcp option maxseg size > 1400 tcp option maxseg size set 1400\n'
 				printf '\t}\n'
 				printf '}\n'
 			} | nft -f - 2>/dev/null || true
@@ -4066,19 +4182,25 @@ _mesh_node_has_verified_wan() {
 _mesh_ensure_donor_mss() {
 	command -v nft >/dev/null 2>&1 || return 0
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
-	if ! nft list chain inet dd_mesh_donor_mss output >/dev/null 2>&1; then
-		nft delete table inet dd_mesh_donor_mss >/dev/null 2>&1 || true
-		nft -f - >/dev/null 2>&1 <<'EOF_DMSS' || true
+	local _dmss=1380 _dmss_td=1 _nft_out=""
+	[ -r /tmp/doanduy_mesh_tier_depth ] && _dmss_td=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || echo 1)
+	[ "${_dmss_td:-1}" -ge 2 ] 2>/dev/null && _dmss=1320
+	_nft_out=$(nft list chain inet dd_mesh_donor_mss output 2>/dev/null || true)
+	if ! printf '%s\n' "$_nft_out" | grep -q "size > ${_dmss}.*size set ${_dmss}"; then
+		nft -f - >/dev/null 2>&1 <<EOF_DMSS || true
+table inet dd_mesh_donor_mss {
+}
+flush table inet dd_mesh_donor_mss
 table inet dd_mesh_donor_mss {
 	chain forward {
 		type filter hook forward priority mangle - 5; policy accept;
-		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size set 1380
-		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size set 1380
+		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
+		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
 	}
 	chain output {
 		type filter hook output priority mangle - 5; policy accept;
-		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size set 1380
-		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size set 1380
+		oifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
+		iifname "dd_dw_*" tcp flags syn / syn,rst tcp option maxseg size > ${_dmss} tcp option maxseg size set ${_dmss}
 	}
 }
 EOF_DMSS
@@ -4217,7 +4339,7 @@ _mesh_sync_node_donor_uplink() {
 		ip link set dev "$_old_t" down 2>/dev/null || true
 		ip link del dev "$_old_t" 2>/dev/null || true
 	done
-	sysctl -w "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
+	sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
 	ip link set dev "$_tun" mtu 1472 up 2>/dev/null || true
 	_mesh_apply_tun_rps "$_tun"
 	ip -4 addr show dev "$_tun" 2>/dev/null | grep -q "inet ${_tun_ip}/30" || {
@@ -4225,7 +4347,7 @@ _mesh_sync_node_donor_uplink() {
 		ip -4 addr add "${_tun_ip}/30" peer "${_peer_ip}/30" dev "$_tun" 2>/dev/null || ip -4 addr add "${_tun_ip}/30" dev "$_tun" 2>/dev/null || true
 	}
 
-	local _n_ch=0 _f_ch=0 _nops="" _fops=""
+	local _n_ch=0 _f_ch=0 _nops="" _fops="" _mdz_devs=""
 	if [ "$(_mesh_uci_get_committed network mesh_donor_tun.device 2>/dev/null || true)" != "$_tun" ] || [ "$(_mesh_uci_get_committed network mesh_donor_tun.proto 2>/dev/null || true)" != "none" ]; then
 		_nops=$(mktemp /tmp/dd_mesh_dnt.XXXXXX 2>/dev/null || true)
 		if [ -n "$_nops" ] && [ -f "$_nops" ]; then
@@ -4234,7 +4356,10 @@ _mesh_sync_node_donor_uplink() {
 			rm -f "$_nops" 2>/dev/null || true
 		fi
 	fi
-	if [ "$(_mesh_uci_get_committed firewall mesh_donor_zone.name 2>/dev/null || true)" != "mesh_donor" ] || [ "$(_mesh_uci_get_committed firewall mesh_donor_to_wan.dest 2>/dev/null || true)" != "wan" ]; then
+	_mdz_devs=" $(_mesh_uci_get_committed firewall mesh_donor_zone.device 2>/dev/null || true) "
+	if [ "$(_mesh_uci_get_committed firewall mesh_donor_zone.name 2>/dev/null || true)" != "mesh_donor" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_donor_to_wan.dest 2>/dev/null || true)" != "wan" ] || \
+	   case "$_mdz_devs" in *" dd_dw_+ "*) false ;; *) true ;; esac; then
 		_fops=$(mktemp /tmp/dd_mesh_dft.XXXXXX 2>/dev/null || true)
 		if [ -n "$_fops" ] && [ -f "$_fops" ]; then
 			cat << EOF_DF > "$_fops"
@@ -4242,6 +4367,7 @@ delete mesh_donor_zone
 delete mesh_donor_to_wan
 set mesh_donor_zone=zone
 set mesh_donor_zone.name=mesh_donor
+add_list mesh_donor_zone.device=dd_dw_+
 add_list mesh_donor_zone.network=mesh_donor_tun
 set mesh_donor_zone.input=ACCEPT
 set mesh_donor_zone.output=ACCEPT
@@ -4259,8 +4385,11 @@ EOF_DF
 	[ "$_n_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
 	{ [ "$_f_ch" = "1" ] || [ "$_n_ch" = "1" ]; } && [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
 
-	local _nh_args="" _nh_cnt=0 _sig="" _old_sig="" _vdevs=""
+	local _nh_args="" _nh_cnt=0 _sig="" _old_sig="" _vdevs="" _vd_rp=""
 	[ -r /tmp/doanduy_mesh_donor_verified_devs ] && _vdevs=" $(cat /tmp/doanduy_mesh_donor_verified_devs 2>/dev/null | tr '\n' ' ') "
+	for _vd_rp in $_vdevs; do
+		[ -n "$_vd_rp" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_vd_rp}" ] && sysctl -w "net.ipv4.conf.${_vd_rp}.rp_filter=2" >/dev/null 2>&1 || true
+	done
 	if command -v ubus >/dev/null 2>&1 && command -v lua >/dev/null 2>&1; then
 		_nh_args=$(ubus call network.interface dump 2>/dev/null | DOANDUY_VDEVS="$_vdevs" lua -e '
 			local ok,c=pcall(require,"cjson.safe"); if not ok then return end
@@ -4375,7 +4504,7 @@ EOF_DC
 			ip link add "$_tun" type gre local "$_cloc" remote "$_crem" dev "$_cdev" ikey "$_kno" okey "$_kno" nopmtudisc ignore-df tos inherit 2>/dev/null || continue
 			_wake=1
 		fi
-		sysctl -w "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
+		sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
 		ip link set dev "$_tun" mtu 1472 up 2>/dev/null || true
 		_mesh_apply_tun_rps "$_tun"
 		if [ "$(_mesh_uci_get_committed network "mesh_donor_${_slot}.ipaddr" 2>/dev/null || true)" != "$_loc_ip" ] || \
@@ -4401,23 +4530,34 @@ EOF_CDN
 				rm -f "$_nops" 2>/dev/null || true
 			fi
 		fi
+		local _cdz_devs="" _cdz_nets="" _cdz_need=0
+		_cdz_devs=" $(_mesh_uci_get_committed firewall mesh_donor_wan_zone.device 2>/dev/null || true) "
+		_cdz_nets=" $(_mesh_uci_get_committed firewall mesh_donor_wan_zone.network 2>/dev/null || true) "
 		if [ -z "$(_mesh_uci_get_committed firewall mesh_donor_wan_zone 2>/dev/null || true)" ] || \
-		   ! uci -q get firewall.mesh_donor_wan_zone.network 2>/dev/null | grep -qw "mesh_donor_${_slot}"; then
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_donor_zone 2>/dev/null || true)" ] || \
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_donor_wan_to_lan 2>/dev/null || true)" ]; then
+			_cdz_need=1
+		else
+			case "$_cdz_devs" in *" dd_dw_+ "*) ;; *) _cdz_need=1 ;; esac
+			case "$_cdz_nets" in *" mesh_donor_${_slot} "*) ;; *) _cdz_need=1 ;; esac
+		fi
+		if [ "$_cdz_need" = "1" ]; then
 			local _fops=""
 			_fops=$(mktemp /tmp/dd_mesh_cdf.XXXXXX 2>/dev/null || true)
 			if [ -n "$_fops" ] && [ -f "$_fops" ]; then
+				# Remove any lingering node-side mesh_donor_zone or unsolicited mesh_donor_wan->lan forwarding on Controller
+				[ -n "$(_mesh_uci_get_committed firewall mesh_donor_zone 2>/dev/null || true)" ] && printf 'delete mesh_donor_zone\ndelete mesh_donor_to_wan\n' >> "$_fops"
+				[ -n "$(_mesh_uci_get_committed firewall mesh_donor_wan_to_lan 2>/dev/null || true)" ] && printf 'delete mesh_donor_wan_to_lan\n' >> "$_fops"
 				if [ -z "$(_mesh_uci_get_committed firewall mesh_donor_wan_zone 2>/dev/null || true)" ]; then
-					cat << 'EOF_CDF' > "$_fops"
+					cat << 'EOF_CDF' >> "$_fops"
 set mesh_donor_wan_zone=zone
 set mesh_donor_wan_zone.name=mesh_donor_wan
+add_list mesh_donor_wan_zone.device=dd_dw_+
 set mesh_donor_wan_zone.input=REJECT
 set mesh_donor_wan_zone.output=ACCEPT
 set mesh_donor_wan_zone.forward=REJECT
 set mesh_donor_wan_zone.masq=1
 set mesh_donor_wan_zone.mtu_fix=1
-set mesh_donor_wan_to_lan=forwarding
-set mesh_donor_wan_to_lan.src=mesh_donor_wan
-set mesh_donor_wan_to_lan.dest=lan
 set mesh_lan_to_donor_wan=forwarding
 set mesh_lan_to_donor_wan.src=lan
 set mesh_lan_to_donor_wan.dest=mesh_donor_wan
@@ -4431,9 +4571,13 @@ set mesh_donor_allow_icmp.proto=icmp
 set mesh_donor_allow_icmp.icmp_type=echo-request
 set mesh_donor_allow_icmp.target=ACCEPT
 EOF_CDF
+				else
+					case "$_cdz_devs" in *" dd_dw_+ "*) ;; *) printf 'add_list mesh_donor_wan_zone.device=dd_dw_+\n' >> "$_fops" ;; esac
 				fi
-				printf 'add_list mesh_donor_wan_zone.network=mesh_donor_%s\n' "$_slot" >> "$_fops"
-				_mesh_uci_apply_isolated firewall "$_fops" && { _f_ch=1; _wake=1; } || true
+				case "$_cdz_nets" in *" mesh_donor_${_slot} "*) ;; *) printf 'add_list mesh_donor_wan_zone.network=mesh_donor_%s\n' "$_slot" >> "$_fops" ;; esac
+				if [ -s "$_fops" ]; then
+					_mesh_uci_apply_isolated firewall "$_fops" && { _f_ch=1; _wake=1; } || true
+				fi
 				rm -f "$_fops" 2>/dev/null || true
 			fi
 		fi
@@ -4444,7 +4588,13 @@ EOF_CDF
 
 	for _s in 1 2 3 4 5 6 7 8; do
 		case " $_live_slots " in
-			*" ${_s} "*) continue ;;
+			*" ${_s} "*)
+				local _lb=$(( (_s - 1) * 4 ))
+				if ! ip -4 addr show dev "dd_dw_${_s}" 2>/dev/null | grep -q "inet 172\.31\.250\.$((_lb + 1))/30"; then
+					command -v ifup >/dev/null 2>&1 && ifup "mesh_donor_${_s}" >/dev/null 2>&1 || true
+				fi
+				continue
+				;;
 		esac
 		if [ -d "${MESH_SYS_NET:-/sys/class/net}/dd_dw_${_s}" ] || [ -n "$(_mesh_uci_get_committed network "mesh_donor_${_s}" 2>/dev/null || true)" ]; then
 			local _mc=0
@@ -4781,7 +4931,7 @@ sync_mesh_mgmt_aliases() {
 				;;
 		esac
 		if [ "$real_valid" = "0" ]; then
-			echo "${cip}|${cip}|${cpar}|${cmac}|${chost}|${cmodel}|${csig}" >> "$resolved_file"
+			printf '%s|%s|%s|%s|%s|%s|%s\n' "$cip" "$cip" "$cpar" "$cmac" "$chost" "$cmodel" "$csig" >> "$resolved_file"
 			continue
 		fi
 
@@ -4819,9 +4969,9 @@ sync_mesh_mgmt_aliases() {
 		[ -n "$alias_ip" ] || alias_ip="$cip"
 		used_ips="${used_ips}${alias_ip} "
 		if [ "$alias_ip" != "$cip" ]; then
-			echo "${cmac_u}|${alias_ip}|${cip}|${cpar}" >> "$new_map"
+			printf '%s|%s|%s|%s\n' "$cmac_u" "$alias_ip" "$cip" "$cpar" >> "$new_map"
 		fi
-		echo "${alias_ip}|${cip}|${cpar}|${cmac}|${chost}|${cmodel}|${csig}" >> "$resolved_file"
+		printf '%s|%s|%s|%s|%s|%s|%s\n' "$alias_ip" "$cip" "$cpar" "$cmac" "$chost" "$cmodel" "$csig" >> "$resolved_file"
 	done < "$children_file"
 
 	if [ ! -s "$new_map" ]; then
@@ -5082,7 +5232,7 @@ optimize_hw_offload() {
 			else
 				if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
 					has_nss=1
-				elif [ -d /sys/module/mtkhnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mediatek_hnat)[[:space:]]'; then
+				elif [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mtk_hnat|mediatek_hnat)([[:space:]]|$)'; then
 					has_nss=2
 				elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
 				     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
@@ -5144,6 +5294,36 @@ optimize_hw_offload() {
 	done
 
 	touch /tmp/doanduy_mesh_offload_done 2>/dev/null || true
+	command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
+}
+
+_mesh_guard_mtk_wed_rps() {
+	[ -d /sys/module/mtk_warp ] || [ -d /sys/module/mt_wifi ] || return 0
+	[ -x /usr/bin/device_opt.sh ] || return 0
+	[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && return 0
+	if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null | tr -d ' \r\n')" != "l2_node" ]; then
+		[ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && return 0
+		[ "$(uci -q get doanduy_mwan.main.flow_owned 2>/dev/null)" = "1" ] && return 0
+	fi
+	local _wif="" _q="" _dirty=0
+	for _wif in /sys/class/net/ra* /sys/class/net/apcli*; do
+		[ -d "$_wif" ] || continue
+		for _q in "${_wif}"/queues/rx-*/rps_cpus; do
+			[ -r "$_q" ] || continue
+			if [ -n "$(tr -d '0,\n\r ' < "$_q" 2>/dev/null)" ]; then
+				_dirty=1
+				break 2
+			fi
+		done
+	done
+	if [ "$_dirty" = "1" ] && command -v flock >/dev/null 2>&1; then
+		local _hplock="${DOANDUY_HOTPLUG_RPS_LOCK:-/var/lock/mtk_smp_hotplug.lock}"
+		mkdir -p "$(dirname "$_hplock")" 2>/dev/null || true
+		(
+			flock -n 6 2>/dev/null || exit 0
+			DOANDUY_IN_HP_LOCK=1 /usr/bin/device_opt.sh apply_boot 6>&- >/dev/null 2>&1 || true
+		) 6>>"$_hplock"
+	fi
 }
 
 # Khôi phục các AP bị tạm ẩn khi chuyển sang Router Chính hoặc Unmesh (đánh giá trong transaction wireless khóa)
@@ -5359,7 +5539,26 @@ sync_node_services() {
 		if [ "$_ad_leaked" = "0" ] && command -v nft >/dev/null 2>&1; then
 			nft list tables 2>/dev/null | grep -qx 'table inet adshield' && _ad_leaked=1
 		fi
-		if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" = "$mode" ] && [ "$_dm_still_up" = "0" ] && [ "$_mwan_still_up" = "0" ] && [ "$_ad_leaked" = "0" ] && [ -f "$NODE_PAUSED_FLAG" ] && { [ "$mode" != "l3_node" ] || [ ! -f "$NODE_SVC_L3_PENDING" ]; }; then
+		local _wd_mismatch=0 _wd_act="keep" _wd_up=0 _wd_en=0
+		if [ -x /etc/init.d/smart_modem_watchdog ]; then
+			if { ! command -v _mesh_is_donor_enabled >/dev/null 2>&1 || ! _mesh_is_donor_enabled "node"; } && { ! has_local_modem_hw || [ "$mode" = "l2_node" ] || { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; }; then
+				_wd_act="stop"
+			elif { [ "${CFG_DONOR_UPLINK:-0}" = "1" ] || { command -v _mesh_is_donor_enabled >/dev/null 2>&1 && _mesh_is_donor_enabled "node"; }; } && has_local_modem_hw && { ! command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 || ! _mesh_local_modem_all_no_sim; }; then
+				_wd_act="start"
+			fi
+			if [ "$_wd_act" != "keep" ]; then
+				if /etc/init.d/smart_modem_watchdog running >/dev/null 2>&1; then
+					_wd_up=1
+				elif ps w 2>/dev/null | grep -q '[s]mart_modem_watchdog\.sh'; then
+					_wd_up=1
+				fi
+				/etc/init.d/smart_modem_watchdog enabled >/dev/null 2>&1 && _wd_en=1
+				if { [ "$_wd_act" = "start" ] && { [ "$_wd_up" = "0" ] || [ "$_wd_en" = "0" ]; }; } || { [ "$_wd_act" = "stop" ] && { [ "$_wd_up" = "1" ] || [ "$_wd_en" = "1" ]; }; }; then
+					_wd_mismatch=1
+				fi
+			fi
+		fi
+		if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" = "$mode" ] && [ "$_dm_still_up" = "0" ] && [ "$_mwan_still_up" = "0" ] && [ "$_ad_leaked" = "0" ] && [ "$_wd_mismatch" = "0" ] && [ -f "$NODE_PAUSED_FLAG" ] && { [ "$mode" != "l3_node" ] || [ ! -f "$NODE_SVC_L3_PENDING" ]; }; then
 			if [ "$mode" = "l2_node" ] && grep -qE '^nameserver[[:space:]]+(127\.0\.0\.1|::1)$' /tmp/resolv.conf 2>/dev/null; then
 				gw=$(get_upstream_gateway)
 				[ -n "$gw" ] || gw="192.168.1.1"
@@ -5404,10 +5603,10 @@ sync_node_services() {
 			fi
 		fi
 
-		if { ! command -v _mesh_is_donor_enabled >/dev/null 2>&1 || ! _mesh_is_donor_enabled "node"; } && [ -x /etc/init.d/smart_modem_watchdog ] && { ! has_local_modem_hw || [ "$mode" = "l2_node" ] || { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; }; then
+		if [ "$_wd_act" = "stop" ]; then
 			/etc/init.d/smart_modem_watchdog stop >/dev/null 2>&1 || true
 			/etc/init.d/smart_modem_watchdog disable >/dev/null 2>&1 || true
-		elif [ -x /etc/init.d/smart_modem_watchdog ] && { [ "${CFG_DONOR_UPLINK:-0}" = "1" ] || { command -v _mesh_is_donor_enabled >/dev/null 2>&1 && _mesh_is_donor_enabled "node"; }; } && has_local_modem_hw && { ! command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 || ! _mesh_local_modem_all_no_sim; }; then
+		elif [ "$_wd_act" = "start" ]; then
 			/etc/init.d/smart_modem_watchdog enable >/dev/null 2>&1 || true
 			/etc/init.d/smart_modem_watchdog start >/dev/null 2>&1 || true
 		fi
@@ -6365,6 +6564,7 @@ EOF_RBMU
 		[ "$(configure_roaming_on_user_aps)" = "1" ] && wifi_changed=1
 		[ "$(optimize_2g_channel controller)" = "1" ] && wifi_changed=1
 	fi
+	rm -f /tmp/doanduy_mesh_applied_wifi_hash /tmp/master_topo_auth.json /tmp/master_topo_auth.meta 2>/dev/null || true
 	optimize_hw_offload
 
 	if [ "$net_changed" = "1" ]; then
@@ -6624,38 +6824,183 @@ EOF_NBH3
 	fi
 }
 
+_mesh_live_relay_ap_active() {
+	local _ss="${1:-${CFG_SSID:-}}" _wi="" _wd="" _w_out="" _iw_out="" _iw_ifs=" " _iw_checked=0 _iwi_checked=0 _is_w=0
+	if command -v resolve_mesh_backhaul_ap_ifname >/dev/null 2>&1; then
+		[ -n "$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)" ] && return 0
+	fi
+	[ -n "$_ss" ] || return 0
+	if command -v iw >/dev/null 2>&1; then
+		if ! _iw_out=$(iw dev 2>/dev/null); then
+			return 0
+		fi
+		for _wi in $(printf '%s\n' "$_iw_out" | awk '/Interface/{print $2}'); do
+			if ! _w_out=$(iw dev "$_wi" info 2>/dev/null); then
+				return 0
+			fi
+			_iw_checked=$((_iw_checked + 1))
+			_iw_ifs="${_iw_ifs}${_wi} "
+			if printf '%s\n' "$_w_out" | awk -v s="${_ss}_R" '/type AP$/{ap=1} /^[[:space:]]*ssid /{sub(/^[[:space:]]*ssid /,""); if($0==s) hit=1} END{exit !(ap && hit)}'; then
+				return 0
+			fi
+		done
+	fi
+	for _wd in /sys/class/net/*; do
+		[ -e "$_wd" ] || continue
+		_wi="${_wd##*/}"
+		_is_w=0
+		if [ -d "$_wd/wireless" ] || [ -e "$_wd/phy80211" ]; then
+			_is_w=1
+		else
+			case "$_wi" in ra*|ap*|ath*|wl*|phy*) _is_w=1 ;; esac
+		fi
+		[ "$_is_w" = "1" ] || continue
+		case "$_wi" in
+			apcli*)
+				# MTK apcli* is always a STA client interface (never a Master relay AP); skip without probing iwinfo (cmd 6403) or inflating AP check count
+				continue
+				;;
+		esac
+		if ! command -v iwinfo >/dev/null 2>&1; then
+			case "$_iw_ifs" in *" ${_wi} "*) continue ;; esac
+			return 0
+		fi
+		if ! _w_out=$(iwinfo "$_wi" info 2>/dev/null); then
+			return 0
+		fi
+		_iwi_checked=$((_iwi_checked + 1))
+		if printf '%s\n' "$_w_out" | grep -q 'Mode: Master' && printf '%s\n' "$_w_out" | grep -Fq "ESSID: \"${_ss}_R\""; then
+			return 0
+		fi
+	done
+	# Fail closed if neither iw nor iwinfo successfully enumerated ANY wireless interface
+	[ "$_iw_checked" -gt 0 ] || [ "$_iwi_checked" -gt 0 ] || return 0
+	return 1
+}
+
 ensure_node_relay_ap() {
+	local _rlk="${MESH_RELAY_LOCK:-/var/lock/doanduy_mesh_relay.lock}"
+	if mkdir -p "$(dirname "$_rlk")" 2>/dev/null && command -v flock >/dev/null 2>&1; then
+		(
+			flock -x 5 2>/dev/null || exit 75
+			_ensure_node_relay_ap_locked 1
+		) 5>>"$_rlk"
+		return $?
+	fi
+	_ensure_node_relay_ap_locked 0
+}
+
+_ensure_node_relay_ap_locked() {
+	local _have_lock="${1:-0}"
 	get_mesh_cfg
-	local _td_cur=1
-	[ -r /tmp/doanduy_mesh_tier_depth ] && _td_cur=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || echo 1)
+	local _td_cur=1 _sta_ss_rel=""
+	[ -f /tmp/doanduy_mesh_tier_depth ] && [ ! -L /tmp/doanduy_mesh_tier_depth ] && _td_cur=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || echo 1)
 	case "$_td_cur" in ''|*[!0-9]*) _td_cur=1 ;; esac
-	# Mac dinh tat Relay AP (_R) tren Router Phu de khong phat du them 1 song Mesh; chi bat khi relay_ap=1 va tier_depth < 2
-	if [ "$CFG_RELAY_AP" != "1" ] || [ "${_td_cur:-1}" -ge 2 ] 2>/dev/null; then
-		local _cur_mbap=""
+	if command -v _mesh_uci_get_committed >/dev/null 2>&1; then
+		_sta_ss_rel=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+	else
+		_sta_ss_rel=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
+	fi
+	if [ "$CFG_RELAY_AP" = "1" ] && { [ "${_td_cur:-1}" -ge 2 ] 2>/dev/null || [ "$_sta_ss_rel" = "${CFG_SSID}_R" ]; } && command -v _mesh_auth_lookup_self_tier >/dev/null 2>&1; then
+		local _rel_gw="" _rel_lip="" _rel_atd=""
+		_rel_gw=$(get_upstream_gateway 2>/dev/null || true)
+		_rel_lip=$(get_node_ip 2>/dev/null || uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+		_rel_atd=$(_mesh_auth_lookup_self_tier "$_rel_gw" "$_rel_lip" "${MAX_MESH_TIER:-5}" 2>/dev/null | tr -cd '0-9' || true)
+		if [ -n "$_rel_atd" ] && [ "$_rel_atd" -ge 2 ] 2>/dev/null && [ "$_rel_atd" -le "${MAX_MESH_TIER:-5}" ] 2>/dev/null; then
+			_td_cur="$_rel_atd"
+		else
+			_td_cur="${MAX_MESH_TIER:-5}"
+		fi
+	fi
+	# Mac dinh tat Relay AP (_R) tren Router Phu de khong phat du them 1 song Mesh; chi bat khi relay_ap=1 va tier_depth < MAX_MESH_TIER (mac dinh 5 tang)
+	if [ "$CFG_RELAY_AP" != "1" ] || [ "${_td_cur:-1}" -ge "${MAX_MESH_TIER:-5}" ] 2>/dev/null; then
+		local _cur_mbap="" _reload_ok=1 _need_reload=0
 		if command -v _mesh_uci_get_committed >/dev/null 2>&1; then
 			_cur_mbap=$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || true)
 		else
 			_cur_mbap=$(uci -q get wireless.mesh_backhaul_ap 2>/dev/null || true)
 		fi
+		[ -e /var/run/doanduy_mesh/relay_reload_pending ] && _need_reload=1
 		if [ -n "$_cur_mbap" ]; then
-			if command -v _mesh_wops_commit >/dev/null 2>&1; then
+			# Crash-safe durability: clear tier_gate and persist reload obligation BEFORE committing UCI deletion!
+			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
+			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
+			local _rp_tmp="" _rp_ok=0
+			if [ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ]; then
+				_rp_tmp=$(mktemp /var/run/doanduy_mesh/.rp.XXXXXX 2>/dev/null || true)
+				if [ -n "$_rp_tmp" ] && [ -f "$_rp_tmp" ] && [ ! -L "$_rp_tmp" ]; then
+					printf '1\n' > "$_rp_tmp" 2>/dev/null && chmod 644 "$_rp_tmp" 2>/dev/null && mv -f "$_rp_tmp" /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null && _rp_ok=1 || rm -f "$_rp_tmp" 2>/dev/null || true
+				fi
+			fi
+			if [ "$_rp_ok" != "1" ]; then
+				_reload_ok=0
+			elif command -v _mesh_wops_commit >/dev/null 2>&1; then
 				local _ro_f=""
 				_ro_f=$(_mesh_wops_begin)
 				if [ -n "$_ro_f" ] && [ -f "$_ro_f" ]; then
 					printf 'delete mesh_backhaul_ap\n' > "$_ro_f"
 					if _mesh_wops_commit "$_ro_f"; then
-						safe_wifi_reload 0
+						_need_reload=1
 						log_mesh "Tắt trạm tiếp sóng phụ (${CFG_SSID}_R) để tránh phát dư thừa thêm 1 sóng Mesh trên Router Phụ."
+					else
+						_reload_ok=0
 					fi
+				else
+					_reload_ok=0
 				fi
 			else
-				uci -q delete wireless.mesh_backhaul_ap
-				safe_wifi_reload 0
+				uci -q delete wireless.mesh_backhaul_ap && uci -q commit wireless 2>/dev/null || true
+				_need_reload=1
 				log_mesh "Tắt trạm tiếp sóng phụ (${CFG_SSID}_R) để tránh phát dư thừa thêm 1 sóng Mesh trên Router Phụ."
 			fi
 		fi
+		if [ "$_reload_ok" = "1" ] && [ "$_need_reload" = "1" ]; then
+			if command -v safe_wifi_reload_sync >/dev/null 2>&1; then
+				safe_wifi_reload_sync || _reload_ok=0
+			else
+				safe_wifi_reload 1
+			fi
+		fi
+		local _rel_ap_live=0
+		if command -v _mesh_live_relay_ap_active >/dev/null 2>&1; then
+			_mesh_live_relay_ap_active "$CFG_SSID" && _rel_ap_live=1
+		fi
+		if [ "$_reload_ok" = "1" ] && [ "$_rel_ap_live" = "1" ] && [ "$_need_reload" = "0" ]; then
+			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
+			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
+			[ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ] && printf '1\n' > /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
+			if command -v safe_wifi_reload_sync >/dev/null 2>&1; then
+				safe_wifi_reload_sync || _reload_ok=0
+			else
+				safe_wifi_reload 1
+			fi
+			_rel_ap_live=0
+			if command -v _mesh_live_relay_ap_active >/dev/null 2>&1; then
+				_mesh_live_relay_ap_active "$CFG_SSID" && _rel_ap_live=1
+			fi
+		fi
+		if [ "$_reload_ok" != "1" ] || [ "$_rel_ap_live" = "1" ]; then
+			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
+			[ "$_reload_ok" != "1" ] && [ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ] && printf '1\n' > /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
+			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
+			return 0
+		fi
+		rm -f /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
+		if [ "$CFG_RELAY_AP" = "1" ] && [ "$_have_lock" = "1" ]; then
+			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
+			if [ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ]; then
+				local _rs_tmp=""
+				_rs_tmp=$(mktemp /var/run/doanduy_mesh/.rs.XXXXXX 2>/dev/null || true)
+				if [ -n "$_rs_tmp" ] && [ -f "$_rs_tmp" ] && [ ! -L "$_rs_tmp" ]; then
+					printf 'tier_gate\n' > "$_rs_tmp" 2>/dev/null && chmod 644 "$_rs_tmp" 2>/dev/null && mv -f "$_rs_tmp" /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || rm -f "$_rs_tmp" 2>/dev/null || true
+				fi
+			fi
+		else
+			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
+		fi
 		return 0
 	fi
+	rm -f /var/run/doanduy_mesh/relay_suppressed /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
 	local uplink_radio radio target_ssid target_key relay_ch changed=0
 	local _MESH_WOPS_FILE=""
 	_MESH_WOPS_FILE=$(_mesh_wops_begin)
@@ -7154,7 +7499,6 @@ apply_wired_node_role() {
 	_cur_up_proto=$(_mesh_uci_get_committed network mesh_uplink.proto 2>/dev/null || true)
 	_cur_up_dev=$(_mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)
 	[ -n "$(_mesh_uci_get_committed network lan_rescue 2>/dev/null)" ] && _has_lres=1
-	rm -f "$LOST_TS_FILE"
 
 	# Phase 2: Durable snapshots & isolated UCI publications BEFORE touching live WAN/WAN6 or br-lan!
 	_wn_write_marker() {
@@ -7945,6 +8289,7 @@ apply_node_role() {
 	clear_mesh_mgmt_aliases
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	set_bridge_stp_prio 32768
+	rm -f /tmp/master_topo_auth.json /tmp/master_topo_auth.meta 2>/dev/null || true
 	local target_ssid="${1:-$CFG_SSID}" target_chan="${2:-36}" target_bssid="$3" target_radio="$4" target_tier="${5:-$FOUND_MESH_TIER}"
 	case "$target_tier" in ''|*[!0-9]*) target_tier=1 ;; esac
 	printf '%s\n' "$target_tier" > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
@@ -7991,7 +8336,6 @@ apply_node_role() {
 	fi
 	cur_up_ip=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null || true)
 	cur_lan_ip=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null || true)
-	rm -f "$LOST_TS_FILE"
 
 	# Decide STA preservation BEFORE any channel/radio healing or tuning so a live wireless uplink is NEVER disrupted!
 	local preserve_existing_sta=0 _cur_sta_ssid="" _cur_sta_bss="" _tgt_bss_up="" _cur_sta_bl=0
@@ -8383,7 +8727,7 @@ restore_default_standalone() {
 	export _MESH_WOPS_FILE
 	ensure_mesh_uci
 	clear_mesh_mgmt_aliases
-	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
+	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/master_topo_auth.json /tmp/master_topo_auth.meta /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
 	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	local _rp_out=""
 	_rp_out=$(restore_paused_user_aps) || _wifi_commit_ok=0
@@ -8850,24 +9194,56 @@ restore_default_standalone() {
 }
 
 get_local_mesh_ap_bssid() {
-	local w_if w_info bssid=""
+	local w_if w_info bssid="" cand="" fb_bssid="" _cands="" _fl="" _sys_mac="" _resolved=""
 	if command -v iw >/dev/null 2>&1; then
 		for w_if in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do
-			w_info=$(iw dev "$w_if" info 2>/dev/null)
-			if printf '%s\n' "$w_info" | grep -qE "type AP$" && printf '%s\n' "$w_info" | grep -qE "ssid (${CFG_SSID}|${CFG_SSID}_R|${LEGACY_MESH_SSID})$"; then
-				bssid=$(printf '%s\n' "$w_info" | awk '/addr /{print toupper($2); exit}')
-				[ -n "$bssid" ] && break
+			w_info=$(iw dev "$w_if" info 2>/dev/null || true)
+			if printf '%s\n' "$w_info" | awk -v s1="$CFG_SSID" -v s2="${CFG_SSID}_R" -v s3="$LEGACY_MESH_SSID" '
+				/type AP$/ { ap=1 }
+				/^[[:space:]]*ssid / { sub(/^[[:space:]]*ssid /, ""); if ($0==s1 || $0==s2 || (s3!="" && $0==s3)) ok=1 }
+				END { exit !(ap && ok) }
+			'; then
+				cand=$(printf '%s\n' "$w_info" | awk '/addr /{print toupper($2); exit}')
+				if printf '%s' "$cand" | grep -qE '^[0-9A-F][02468ACE]:([0-9A-F]{2}:){4}[0-9A-F]{2}$' && [ "$cand" != "00:00:00:00:00:00" ] && [ "$cand" != "FF:FF:FF:FF:FF:FF" ]; then
+					bssid="$cand"
+					break
+				fi
 			fi
 		done
 	fi
 	if [ -z "$bssid" ] && command -v iwinfo >/dev/null 2>&1; then
-		for w_if in rax1 rax2 rax0 ra1 ra0; do
+		_resolved=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
+		[ -n "$_resolved" ] && _cands="$_resolved"
+		for w_if in /sys/class/net/rax[0-9]* /sys/class/net/rai[0-9]* /sys/class/net/ra[0-9]*; do
+			[ -d "$w_if" ] || continue
+			w_if="${w_if##*/}"
+			case " $_cands " in *" $w_if "*) continue ;; esac
+			_cands="${_cands}${_cands:+ }${w_if}"
+		done
+		for w_if in $_cands; do
+			case "$w_if" in apcli*) continue ;; esac
 			[ -d "/sys/class/net/$w_if" ] || continue
-			if iwinfo "$w_if" info 2>/dev/null | grep -qE "ESSID: \"(${CFG_SSID}|${CFG_SSID}_R|${LEGACY_MESH_SSID})\""; then
-				bssid=$(iwinfo "$w_if" info 2>/dev/null | awk '/Access Point:/{print toupper($3); exit}')
-				[ -n "$bssid" ] && break
+			_fl=$(cat "/sys/class/net/${w_if}/flags" 2>/dev/null || echo 0)
+			[ $(( ${_fl:-0} & 1 )) -eq 1 ] 2>/dev/null || continue
+			w_info=$(iwinfo "$w_if" info 2>/dev/null || true)
+			printf '%s\n' "$w_info" | grep -q 'Mode: Master' || continue
+			if printf '%s\n' "$w_info" | grep -Fq "ESSID: \"${CFG_SSID}\"" || \
+			   printf '%s\n' "$w_info" | grep -Fq "ESSID: \"${CFG_SSID}_R\"" || \
+			   { [ -n "$LEGACY_MESH_SSID" ] && printf '%s\n' "$w_info" | grep -Fq "ESSID: \"${LEGACY_MESH_SSID}\""; }; then
+				cand=$(printf '%s\n' "$w_info" | awk '/Access Point:/{print toupper($3); exit}')
+				if printf '%s' "$cand" | grep -qE '^[0-9A-F][02468ACE]:([0-9A-F]{2}:){4}[0-9A-F]{2}$' && [ "$cand" != "00:00:00:00:00:00" ] && [ "$cand" != "FF:FF:FF:FF:FF:FF" ]; then
+					bssid="$cand"
+					break
+				fi
+				if [ -z "$fb_bssid" ] && [ -r "/sys/class/net/${w_if}/address" ]; then
+					_sys_mac=$(tr 'a-z' 'A-Z' < "/sys/class/net/${w_if}/address" 2>/dev/null | tr -cd '0-9A-F:')
+					if printf '%s' "$_sys_mac" | grep -qE '^[0-9A-F][02468ACE]:([0-9A-F]{2}:){4}[0-9A-F]{2}$' && [ "$_sys_mac" != "00:00:00:00:00:00" ] && [ "$_sys_mac" != "FF:FF:FF:FF:FF:FF" ]; then
+						fb_bssid="$_sys_mac"
+					fi
+				fi
 			fi
 		done
+		[ -z "$bssid" ] && bssid="$fb_bssid"
 	fi
 	echo "$bssid"
 }
@@ -8979,21 +9355,162 @@ mesh_cidr_overlaps_connected() {
 	}'
 }
 
+_mesh_show_exact_route() {
+	local _pfx="$1" _alt="${2:-}" _out="" _filt=""
+	if _out=$(ip -4 route show exact "$_pfx" 2>/dev/null); then
+		[ -n "$_out" ] && printf '%s\n' "$_out"
+		return 0
+	fi
+	if _out=$(ip -4 route show "$_pfx" 2>/dev/null); then
+		[ -z "$_out" ] && return 0
+		_filt=$(printf '%s\n' "$_out" | awk -v s="$_pfx" -v a="$_alt" '
+			function is_dst(x) { return (x == "default" || x ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) }
+			NF == 0 { next }
+			$1 == "nexthop" && seen { if (keep) print; next }
+			is_dst($1) { seen=1; keep=($1 == s || (a != "" && $1 == a)); if (keep) print; next }
+			$1 ~ /^[a-z]+$/ && NF >= 2 && is_dst($2) { seen=1; keep=($2 == s || (a != "" && $2 == a)); if (keep) print; next }
+			{ exit 1 }
+		') || return 1
+		[ -n "$_filt" ] && printf '%s\n' "$_filt"
+		return 0
+	fi
+	return 1
+}
+
+_mesh_routes_all_p198() {
+	[ -n "$1" ] || return 0
+	printf '%s\n' "$1" | awk '
+		NF == 0 { next }
+		$0 !~ /(^|[[:space:]])proto[[:space:]]+198([[:space:]]|$)/ { bad=1 }
+		END { exit (bad ? 1 : 0) }
+	'
+}
+
+_mesh_show_table_197() {
+	local _all="" _out=""
+	if ! _all=$(ip -N -4 route show table all 2>/dev/null); then
+		_all=$(ip -4 route show table all 2>/dev/null) || return 1
+	fi
+	[ -z "$_all" ] && return 0
+	_out=$(printf '%s\n' "$_all" | awk '/(^|[[:space:]])table[[:space:]]+197([[:space:]]|$)/') || return 1
+	[ -n "$_out" ] && printf '%s\n' "$_out"
+	return 0
+}
+
+_mesh_rules_all_owned_probe() {
+	[ -n "$1" ] || return 0
+	printf '%s\n' "$1" | awk '
+		NF == 0 { next }
+		$0 !~ /^196:[[:space:]]+from all to [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/32)? iif lo ipproto (tcp|ipproto-6|6) dport 80 lookup 197 proto 198[[:space:]]*$/ { bad=1 }
+		END { exit (bad ? 1 : 0) }
+	'
+}
+
+_mesh_show_probe_rules() {
+	local _all="" _out=""
+	if ! _all=$(ip -N -4 rule show 2>/dev/null); then
+		_all=$(ip -4 rule show 2>/dev/null) || return 1
+	fi
+	[ -z "$_all" ] && return 0
+	_out=$(printf '%s\n' "$_all" | awk '/^196:/ || /(^|[[:space:]])lookup[[:space:]]+197([[:space:]]|$)/') || return 1
+	[ -n "$_out" ] && printf '%s\n' "$_out"
+	return 0
+}
+
+_mesh_cleanup_owned_probe_policy() {
+	# Strictly delete ONLY when ALL matching rules at pref 196 / lookup 197 match exact mesh probe shape (never risk ambiguous fib_rules delete against a marked/foreign rule!) and ALL table-197 routes are proto 198!
+	local _r196="" _t197="" _rline="" _rdst="" _tline="" _tdst="" _tgw=""
+	if _r196=$(_mesh_show_probe_rules) && [ -n "$_r196" ] && _mesh_rules_all_owned_probe "$_r196"; then
+		printf '%s\n' "$_r196" | while IFS= read -r _rline; do
+			_rdst=$(printf '%s\n' "$_rline" | awk '{for(i=1;i<NF;i++) if($i=="to"){print $(i+1); exit}}')
+			if [ -n "$_rdst" ]; then
+				ip -4 rule del pref 196 iif lo to "$_rdst" ipproto tcp dport 80 lookup 197 protocol 198 2>/dev/null || true
+			fi
+		done
+	fi
+	if _t197=$(_mesh_show_table_197) && [ -n "$_t197" ] && _mesh_routes_all_p198 "$_t197"; then
+		printf '%s\n' "$_t197" | while IFS= read -r _tline; do
+			_tdst=$(printf '%s\n' "$_tline" | awk '{print $1}')
+			_tgw=$(printf '%s\n' "$_tline" | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')
+			if [ -n "$_tdst" ] && [ -n "$_tgw" ]; then
+				ip -4 route del "$_tdst" via "$_tgw" proto 198 table 197 2>/dev/null || ip -4 route del "$_tdst" proto 198 table 197 2>/dev/null || true
+			elif [ -n "$_tdst" ]; then
+				ip -4 route del "$_tdst" proto 198 table 197 2>/dev/null || true
+			fi
+		done
+	fi
+}
+
+_mesh_atomic_install_p198_route() {
+	local _pfx="$1" _alt="$2" _gw="$3" _dev="$4" _ex="" _ogw="" _odev="" _omet="" _post=""
+	_ex=$(_mesh_show_exact_route "$_pfx" "$_alt") || return 1
+	_mesh_routes_all_p198 "$_ex" || return 1
+	if [ -n "$_ex" ]; then
+		_ogw=$(printf '%s\n' "$_ex" | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')
+		_odev=$(printf '%s\n' "$_ex" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+		_omet=$(printf '%s\n' "$_ex" | awk '{for(i=1;i<NF;i++) if($i=="metric"){print $(i+1); exit}}')
+		if [ "$_ogw" = "$_gw" ] && { [ -z "$_dev" ] || [ "$_odev" = "$_dev" ]; } && [ "${_omet:-0}" = "512" ]; then
+			return 0
+		fi
+		if [ "${_omet:-0}" != "512" ]; then
+			if [ -n "$_dev" ]; then
+				ip -4 route add "$_pfx" via "$_gw" dev "$_dev" proto 198 metric 512 2>/dev/null || return 1
+			else
+				ip -4 route add "$_pfx" via "$_gw" proto 198 metric 512 2>/dev/null || return 1
+			fi
+			if [ -n "$_ogw" ]; then
+				ip -4 route del "$_pfx" via "$_ogw" proto 198 metric "${_omet:-0}" 2>/dev/null || ip -4 route del "$_pfx" via "$_ogw" proto 198 2>/dev/null || true
+			fi
+		else
+			# Make-before-break: install metric 513 BEFORE touching working metric 512 so failed/unreachable next-hop NEVER drops a live path!
+			if [ -n "$_dev" ]; then
+				ip -4 route add "$_pfx" via "$_gw" dev "$_dev" proto 198 metric 513 2>/dev/null || return 1
+				ip -4 route del "$_pfx" via "$_ogw" proto 198 metric 512 2>/dev/null || ip -4 route del "$_pfx" proto 198 metric 512 2>/dev/null || true
+				if ip -4 route add "$_pfx" via "$_gw" dev "$_dev" proto 198 metric 512 2>/dev/null; then
+					ip -4 route del "$_pfx" via "$_gw" dev "$_dev" proto 198 metric 513 2>/dev/null || true
+				else
+					if [ -n "$_ogw" ] && [ -n "$_odev" ]; then
+						ip -4 route add "$_pfx" via "$_ogw" dev "$_odev" proto 198 metric 512 2>/dev/null || true
+					elif [ -n "$_ogw" ]; then
+						ip -4 route add "$_pfx" via "$_ogw" proto 198 metric 512 2>/dev/null || true
+					fi
+					ip -4 route del "$_pfx" via "$_gw" dev "$_dev" proto 198 metric 513 2>/dev/null || true
+					return 1
+				fi
+			else
+				ip -4 route add "$_pfx" via "$_gw" proto 198 metric 513 2>/dev/null || return 1
+				ip -4 route del "$_pfx" via "$_ogw" proto 198 metric 512 2>/dev/null || ip -4 route del "$_pfx" proto 198 metric 512 2>/dev/null || true
+				if ip -4 route add "$_pfx" via "$_gw" proto 198 metric 512 2>/dev/null; then
+					ip -4 route del "$_pfx" via "$_gw" proto 198 metric 513 2>/dev/null || true
+				else
+					[ -n "$_ogw" ] && ip -4 route add "$_pfx" via "$_ogw" proto 198 metric 512 2>/dev/null || true
+					ip -4 route del "$_pfx" via "$_gw" proto 198 metric 513 2>/dev/null || true
+					return 1
+				fi
+			fi
+		fi
+	else
+		if [ -n "$_dev" ]; then
+			ip -4 route add "$_pfx" via "$_gw" dev "$_dev" proto 198 metric 512 2>/dev/null || return 1
+		else
+			ip -4 route add "$_pfx" via "$_gw" proto 198 metric 512 2>/dev/null || return 1
+		fi
+	fi
+	# Post-add ownership check: fail closed if our route disappeared (empty) OR ANY foreign route raced in at ANY metric!
+	if ! _post=$(_mesh_show_exact_route "$_pfx" "$_alt") || [ -z "$_post" ] || ! _mesh_routes_all_p198 "$_post"; then
+		ip -4 route del "$_pfx" via "$_gw" proto 198 metric 512 2>/dev/null || ip -4 route del "$_pfx" proto 198 metric 512 2>/dev/null || true
+		return 1
+	fi
+	return 0
+}
+
 mesh_safe_install_peer_route() {
-	local sub="$1" gw="$2" dev="$3" conn_list="${4:-}" existing_r=""
+	local sub="$1" gw="$2" dev="$3" conn_list="${4:-}"
 	printf '%s' "$sub" | grep -qE '^192\.168\.[0-9]{1,3}\.0/24$' || return 1
 	[ -n "$conn_list" ] || conn_list=$(mesh_collect_connected_cidrs "$(uci -q get network.lan.ipaddr 2>/dev/null || true)")
 	mesh_cidr_overlaps_connected "$sub" "$conn_list" && return 1
-	# Never allow plain-HTTP peer metadata to overwrite ANY existing non-mesh route (including typed routes like unreachable/blackhole/prohibit!)
-	existing_r=$(ip -4 route show exact "$sub" 2>/dev/null || ip -4 route show "$sub" 2>/dev/null | awk -v s="$sub" '$1==s || ($1 ~ /^(unreachable|blackhole|prohibit|throw|local|broadcast|anycast|multicast|nat|unicast)$/ && $2==s)' || true)
-	if [ -n "$existing_r" ] && printf '%s\n' "$existing_r" | awk 'NF > 0 && $0 !~ /(^|[[:space:]])proto[[:space:]]+198([[:space:]]|$)/ { foreign=1 } END { exit !foreign }'; then
-		return 1
-	fi
-	if [ -n "$dev" ]; then
-		ip route replace "$sub" via "$gw" dev "$dev" proto 198 2>/dev/null || true
-	else
-		ip route replace "$sub" via "$gw" proto 198 2>/dev/null || true
-	fi
+	_mesh_atomic_install_p198_route "$sub" "" "$gw" "$dev"
+	return $?
 }
 
 get_local_uplink_info() {
@@ -9028,13 +9545,30 @@ get_local_uplink_info() {
 			[ -n "$urate_num" ] && urate="${urate_num} Mbps"
 		fi
 	fi
-	if [ -z "$ubssid" ] && command -v iwinfo >/dev/null 2>&1; then
+	if [ -z "$ubssid" ]; then
+		local _si_out=""
 		for sta_if in apclix0 apclii0 apcli0; do
 			[ -d "/sys/class/net/$sta_if" ] || continue
-			ubssid=$(iwinfo "$sta_if" info 2>/dev/null | awk '/Access Point:/{if($3!="00:00:00:00:00:00") print toupper($3); exit}')
+			_si_out=$(_mesh_mtwifi_sta_query "$sta_if" 1 || true)
+			ubssid=$(printf '%s\n' "$_si_out" | _mesh_parse_wifi_bssid)
 			if [ -n "$ubssid" ]; then
-				usig=$(iwinfo "$sta_if" info 2>/dev/null | awk '/Signal:/{for(i=1;i<=NF;i++) if($i=="Signal:"){print $(i+1); exit}} /Signal level:/{match($0,/Signal level:[-0-9]+/); if(RSTART>0){print substr($0,RSTART+13,RLENGTH-13); exit}}')
-				urate=$(iwinfo "$sta_if" info 2>/dev/null | awk '/Bit Rate:/{for(i=1;i<=NF;i++) if($i=="Rate:"){v=$(i+1); sub(/[:a-zA-Z]+/,"",v); if($0~/Gb\/s/) v=v*1000; printf "%.0f Mbps", v+0; exit}}')
+				usig=$(printf '%s\n' "$_si_out" | awk '{l=$0; gsub(/ESSID:[[:space:]]*"[^"]*"/,"",l); if(match(l,/Signal( level)?[:=][[:space:]]*-[0-9]+/)){s=substr(l,RSTART,RLENGTH); sub(/^Signal( level)?[:=][[:space:]]*/,"",s); v=s+0; if(v<0 && v>-115){print int(v); exit}}}')
+				urate=$(printf '%s\n' "$_si_out" | awk '{l=$0; gsub(/ESSID:[[:space:]]*"[^"]*"/,"",l); if(match(l,/Bit Rate[:=][[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*(Gb\/s|Mb\/s|MBit\/s)/)){s=substr(l,RSTART,RLENGTH); sub(/^Bit Rate[:=][[:space:]]*/,"",s); v=s+0; if(s ~ /Gb\/s/) v=v*1000; if(v>0){printf "%.0f Mbps", v; exit}}}')
+				if [ -z "$usig" ] && command -v iwinfo >/dev/null 2>&1; then
+					case "$sta_if" in
+						apcli*) ;;
+						*)
+							local _iw_fb="" _iw_bss=""
+							_iw_fb=$(iwinfo "$sta_if" info 2>/dev/null || true)
+							_iw_bss=$(printf '%s\n' "$_iw_fb" | _mesh_parse_wifi_bssid)
+							if [ -n "$_iw_bss" ]; then
+								ubssid="$_iw_bss"
+								usig=$(printf '%s\n' "$_iw_fb" | awk '{l=$0; gsub(/ESSID:[[:space:]]*"[^"]*"/,"",l); if(match(l,/Signal( level)?[:=][[:space:]]*-[0-9]+/)){s=substr(l,RSTART,RLENGTH); sub(/^Signal( level)?[:=][[:space:]]*/,"",s); v=s+0; if(v<0 && v>-115){print int(v); exit}}}')
+								urate=$(printf '%s\n' "$_iw_fb" | awk '{l=$0; gsub(/ESSID:[[:space:]]*"[^"]*"/,"",l); if(match(l,/Bit Rate[:=][[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*(Gb\/s|Mb\/s|MBit\/s)/)){s=substr(l,RSTART,RLENGTH); sub(/^Bit Rate[:=][[:space:]]*/,"",s); v=s+0; if(s ~ /Gb\/s/) v=v*1000; if(v>0){printf "%.0f Mbps", v; exit}}}')
+							fi
+							;;
+					esac
+				fi
 				break
 			fi
 		done
@@ -9054,8 +9588,9 @@ fetch_http_fast() {
 }
 
 # Thu thập các Router Phụ tầng dưới đang gắn vào Relay AP (DOANDUY_MESH_R) trên node này
+# Trả về "<incomplete_0_or_1>|<children_json>" để Controller biết nếu có bất kỳ child nào mất/lỗi/quá 32
 collect_relay_children_json() {
-	local _relay_active_p198="${1:-}"
+	local _relay_active_p198="${1:-}" _ch_inc=0 _crs=0
 	local relay_if="" w_if w_info dump="" macs="" smac sig_num rate_num sig_txt cip cmeta cmodel chost cmac csig out="" item _rc_drv=""
 	relay_if=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
 	if [ -z "$relay_if" ] && command -v iw >/dev/null 2>&1; then
@@ -9069,23 +9604,45 @@ collect_relay_children_json() {
 	fi
 	if [ -z "$relay_if" ]; then
 		_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
-		echo "[]"
+		if command -v _mesh_committed_relay_ap_state >/dev/null 2>&1; then
+			_mesh_committed_relay_ap_state || _crs=$?
+			[ "$_crs" -ne 1 ] && _ch_inc=1
+		fi
+		printf '%s|[]\n' "$_ch_inc"
 		return 0
 	fi
-	_rc_drv=$(command -v _mesh_radio_drv_type >/dev/null 2>&1 && _mesh_radio_drv_type "$(get_radio_for_ifname "$relay_if" 2>/dev/null || true)" || echo mac80211)
-	if [ "$_rc_drv" = "mtwifi" ] && command -v iwinfo >/dev/null 2>&1; then
-		macs=$(iwinfo "$relay_if" assoclist 2>/dev/null | awk '/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/{print tolower($1)}')
-	elif command -v iw >/dev/null 2>&1; then
-		dump=$(iw dev "$relay_if" station dump 2>/dev/null)
-		macs=$(printf '%s\n' "$dump" | awk '/^Station /{print tolower($2)}')
+	local _q_ok=0 _q_err=0 _iwi_out="" _rc_m_raw=""
+	if command -v iw >/dev/null 2>&1 && iw dev "$relay_if" info >/dev/null 2>&1; then
+		if dump=$(iw dev "$relay_if" station dump 2>/dev/null); then
+			_q_ok=1
+			_rc_m_raw="${_rc_m_raw}$(printf '%s\n' "$dump" | awk '/^Station /{print tolower($2)}')
+"
+		else
+			_q_err=1
+		fi
 	fi
+	if command -v iwinfo >/dev/null 2>&1; then
+		if _iwi_out=$(iwinfo "$relay_if" assoclist 2>/dev/null); then
+			_q_ok=1
+			_rc_m_raw="${_rc_m_raw}$(printf '%s\n' "$_iwi_out" | awk '/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/{print tolower($1)}')
+"
+		else
+			_q_err=1
+		fi
+	fi
+	if [ "$_q_ok" != "1" ] || [ "$_q_err" = "1" ]; then
+		_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
+		printf '1|[]\n'
+		return 0
+	fi
+	macs=$(printf '%s\n' "$_rc_m_raw" | grep -E '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' | sort -u || true)
 	if [ -z "$macs" ]; then
 		_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
-		echo "[]"
+		printf '0|[]\n'
 		return 0
 	fi
 
-	local _now_r_ts
+	local _now_r_ts _rc_seen_ips=" " _rc_cnt=0
 	_now_r_ts=$(date +%s 2>/dev/null || echo 0)
 	for smac in $macs; do
 		cip=""
@@ -9099,9 +9656,16 @@ collect_relay_children_json() {
 		cmodel="Router Phụ (Tầng 2)"
 		chost="DOANDUY"
 		cmac=$(printf '%s' "$smac" | tr 'a-z' 'A-Z')
-		local cm_sub="" cm_role="" cm_ip="" cm_auth="" cm_ts="" cm_exp_auth="" cm_auth_ok=0 cm_m="" cm_h="" cm_a=""
+		local cm_sub="" cm_role="" cm_ip="" cm_auth="" cm_ts="" cm_non="" cm_exp_auth="" cm_auth_ok=0 cm_m="" cm_h="" cm_a="" cm_cinc="" _rc_non=""
 		if [ -n "$cip" ]; then
-			cmeta=$(fetch_http_fast "http://${cip}/mesh_node_info.json")
+			[ -r /proc/sys/kernel/random/uuid ] && _rc_non=$(tr -d '-\r\n' < /proc/sys/kernel/random/uuid 2>/dev/null || true)
+			if [ "${#_rc_non}" -lt 8 ] && command -v hexdump >/dev/null 2>&1 && [ -r /dev/urandom ]; then
+				_rc_non=$(hexdump -n 16 -e '16/1 "%02x"' /dev/urandom 2>/dev/null || true)
+			fi
+			[ "${#_rc_non}" -lt 8 ] && _rc_non="rc${_now_r_ts:-0}_$$"
+			_rc_non=$(printf '%s' "$_rc_non" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)
+			# Live nonce-bound probe of child ensures child runs live associated-station check before signing children_incomplete!
+			cmeta=$(fetch_http_fast "http://${cip}/cgi-bin/mesh_probe?nonce=${_rc_non}" || true)
 			if [ -n "$cmeta" ]; then
 				cm_m=$(printf '%s' "$cmeta" | jsonfilter -e '@.model' 2>/dev/null)
 				cm_h=$(printf '%s' "$cmeta" | jsonfilter -e '@.hostname' 2>/dev/null)
@@ -9112,7 +9676,9 @@ collect_relay_children_json() {
 				cm_ip=$(printf '%s' "$cmeta" | jsonfilter -e '@.ip' 2>/dev/null)
 				cm_auth=$(printf '%s' "$cmeta" | jsonfilter -e '@.mesh_auth' 2>/dev/null)
 				cm_ts=$(printf '%s' "$cmeta" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9')
-				if [ -n "$cm_auth" ] && [ "$cm_ip" = "$cip" ] && [ "$cm_a" = "$(printf '%s' "$smac" | tr 'a-z' 'A-Z')" ]; then
+				cm_non=$(printf '%s' "$cmeta" | jsonfilter -e '@.nonce' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+				cm_cinc=$(printf '%s' "$cmeta" | jsonfilter -e '@.children_incomplete' 2>/dev/null || true)
+				if [ -n "$cm_auth" ] && [ "$cm_ip" = "$cip" ] && [ "$cm_a" = "$(printf '%s' "$smac" | tr 'a-z' 'A-Z')" ] && [ "$cm_non" = "$_rc_non" ]; then
 					local _r_fresh=1
 					if [ "${_now_r_ts:-0}" -ge 1700000000 ] 2>/dev/null; then
 						if [ "${cm_ts:-0}" -lt 1700000000 ] 2>/dev/null; then
@@ -9124,35 +9690,155 @@ collect_relay_children_json() {
 						fi
 					fi
 					if [ "$_r_fresh" = "1" ]; then
-						cm_exp_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$cm_role" "$cip" "$cm_a" "$cm_sub" "" "${cm_ts:-0}")
+						local cm_hr="" cm_csubs=""
+						cm_hr=$(printf '%s' "$cmeta" | jsonfilter -e '@.host_routes' 2>/dev/null | tr -cd '0-9.,')
+						cm_csubs=$(_mesh_extract_children_subs "$cmeta")
+						cm_exp_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$cm_role" "$cip" "$cm_a" "$cm_sub" "$cm_csubs" "${cm_ts:-0}" "$_rc_non" "$cm_hr")
 						[ -n "$cm_exp_auth" ] && [ "$cm_auth" = "$cm_exp_auth" ] && cm_auth_ok=1
 					fi
 				fi
 				if [ "$cm_auth_ok" = "1" ]; then
+					# Verify child's live nonce-bound children_incomplete cryptographically via ddmesh-rel-v3 HMAC!
+					local _cm_cinc_ok=0
+					if [ "$cm_cinc" = "false" ] && command -v lua >/dev/null 2>&1 && command -v _mesh_relay_auth_sig >/dev/null 2>&1; then
+						local _cm_rq="" _cm_mb="" _cm_roff="" _cm_ra="" _cm_ub="" _cm_td="" _cm_ci="" _cm_era=""
+						_cm_rq=$(printf '%s' "$cmeta" | lua -e '
+							local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+							local d=c.decode(io.read("*a") or "")
+							if type(d)~="table" then return end
+							local function nm(v)
+								if type(v)~="string" or #v~=17 then return "" end
+								local u=v:upper()
+								if u:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and u~="00:00:00:00:00:00" and u~="FF:FF:FF:FF:FF:FF" then return u end
+								return ""
+							end
+							local mb=nm(d.mesh_bssid); local ub=nm(d.uplink_bssid)
+							local roff=(d.relay_ap_off==true) and "true" or "false"
+							local td=""
+							if type(d.tier_depth)=="number" and d.tier_depth==math.floor(d.tier_depth) and d.tier_depth>=0 and d.tier_depth<=99 then td=string.format("%d", d.tier_depth) end
+							local ci=(d.children_incomplete==false) and "false" or ""
+							local ra=""
+							if type(d.relay_auth)=="string" and #d.relay_auth==64 then
+								local r=d.relay_auth:lower()
+								if r:match("^[0-9a-f]+$") then ra=r end
+							end
+							io.write(mb.."|"..roff.."|"..ra.."|"..ub.."|"..td.."|"..ci)
+						' 2>/dev/null || true)
+						if [ -n "$_cm_rq" ]; then
+							IFS='|' read -r _cm_mb _cm_roff _cm_ra _cm_ub _cm_td _cm_ci <<EOF_CMRQ
+$_cm_rq
+EOF_CMRQ
+							if [ -n "$_cm_ra" ] && [ -n "$_cm_td" ] && [ "$_cm_ci" = "false" ]; then
+								_cm_era=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "$cm_role" "$cip" "$cm_a" "${cm_ts:-0}" "$_rc_non" "$_cm_mb" "$_cm_roff" "$_cm_ub" "$_cm_td" "false" 2>/dev/null || true)
+								[ -n "$_cm_era" ] && [ "$_cm_ra" = "$_cm_era" ] && _cm_cinc_ok=1
+							fi
+						fi
+					fi
+					[ "$_cm_cinc_ok" = "1" ] || _ch_inc=1
 					[ -n "$cm_m" ] && cmodel="$cm_m"
 					[ -n "$cm_h" ] && chost="$cm_h"
 					[ -n "$cm_a" ] && cmac="$cm_a"
-					if [ -n "$cm_sub" ]; then
-						local relay_lan_dev="" relay_conn=""
+					if [ -n "$cm_sub" ] || [ -n "$cm_csubs" ]; then
+						local relay_lan_dev="" relay_lan_ip="" relay_lan_pfx="" relay_conn="" _gc_ent="" _gc_sub="" _rc_conf=0 _rc_e=""
 						relay_lan_dev=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
 						[ -n "$relay_lan_dev" ] || relay_lan_dev="br-lan"
-						relay_conn=$(mesh_collect_connected_cidrs "$(uci -q get network.lan.ipaddr 2>/dev/null || true)")
-						if mesh_safe_install_peer_route "$cm_sub" "$cip" "$relay_lan_dev" "$relay_conn"; then
-							_relay_active_p198="${_relay_active_p198} ${cm_sub}|${cip}"
+						relay_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+						[ -n "$relay_lan_ip" ] || relay_lan_ip=$(ip -4 addr show dev "$relay_lan_dev" 2>/dev/null | awk '$1=="inet"{sub(/\/.*/,"",$2); print $2; exit}')
+						[ -n "$relay_lan_ip" ] && relay_lan_pfx="${relay_lan_ip%.*}.0/24"
+						relay_conn=$(mesh_collect_connected_cidrs "$relay_lan_ip")
+						if [ -n "$cm_sub" ] && [ "$cm_sub" != "$relay_lan_pfx" ]; then
+							_rc_conf=0
+							for _rc_e in $_relay_active_p198; do
+								case "$_rc_e" in "${cm_sub}|"*) [ "${_rc_e#*|}" != "$cip" ] && _rc_conf=1 ;; esac
+							done
+							if [ "$_rc_conf" = "1" ]; then
+								_ch_inc=1
+							elif mesh_safe_install_peer_route "$cm_sub" "$cip" "$relay_lan_dev" "$relay_conn"; then
+								_relay_active_p198="${_relay_active_p198} ${cm_sub}|${cip}"
+							else
+								_ch_inc=1
+							fi
 						fi
+						for _gc_ent in $(printf '%s' "$cm_csubs" | tr ',' ' '); do
+							_gc_sub="${_gc_ent#*:}"
+							if [ -n "$_gc_sub" ] && [ "$_gc_sub" != "$_gc_ent" ] && [ "$_gc_sub" != "$relay_lan_pfx" ]; then
+								_rc_conf=0
+								for _rc_e in $_relay_active_p198; do
+									case "$_rc_e" in "${_gc_sub}|"*) [ "${_rc_e#*|}" != "$cip" ] && _rc_conf=1 ;; esac
+								done
+								if [ "$_rc_conf" = "1" ]; then
+									_ch_inc=1
+								elif mesh_safe_install_peer_route "$_gc_sub" "$cip" "$relay_lan_dev" "$relay_conn"; then
+									_relay_active_p198="${_relay_active_p198} ${_gc_sub}|${cip}"
+								else
+									_ch_inc=1
+								fi
+							fi
+						done
 					fi
 					sig_txt=$(merge_mesh_signal_label "$ap_s" "$ap_r" "$cm_s")
 				fi
 			fi
 		fi
 		# Require cryptographically verified child membership BEFORE publishing child or lan_subnet to Controller!
-		[ "$cm_auth_ok" = "1" ] || continue
+		# Any unresolvable or unauthenticated associated station marks children_incomplete=1 so Controller never signs a partial subtree!
+		if [ "$cm_auth_ok" != "1" ]; then
+			_ch_inc=1
+			continue
+		fi
+		case "$_rc_seen_ips" in *" ${cip} "*) continue ;; esac
+		_rc_seen_ips="${_rc_seen_ips}${cip} "
+		_rc_cnt=$((_rc_cnt + 1))
+		if [ "$_rc_cnt" -gt 32 ]; then
+			_ch_inc=1
+			break
+		fi
 		[ -n "$sig_txt" ] || sig_txt="Online"
 		item="{\"ip\":\"$(json_esc "$cip")\",\"mac\":\"$(json_esc "$cmac")\",\"name\":\"$(json_esc "$chost")\",\"model\":\"$(json_esc "$cmodel")\",\"signal\":\"$(json_esc "$sig_txt")\",\"lan_subnet\":\"$(json_esc "$cm_sub")\",\"url\":\"http://${cip}\"}"
 		[ -z "$out" ] && out="$item" || out="${out},${item}"
+		# Propagate verified deeper routed grandchildren so Controller can discover, route, probe, and assign exact tier_depth 3..MAX_MESH_TIER!
+		case "$cmeta" in
+			*'"children":[{'*)
+				if command -v lua >/dev/null 2>&1; then
+					local _gch_lines=""
+					_gch_lines=$(printf '%s' "$cmeta" | lua -e '
+						local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+						local d=c.decode(io.read("*a") or ""); if not d or type(d.children)~="table" then return end
+						local function cl(v) return tostring(v or ""):gsub("[|\r\n]", "") end
+						for _,ch in ipairs(d.children) do
+							if type(ch)=="table" and type(ch.ip)=="string" and #ch.ip>0 then
+								print(cl(ch.ip).."|"..cl(ch.mac).."|"..cl(ch.name).."|"..cl(ch.model).."|"..cl(ch.signal).."|"..cl(ch.lan_subnet).."|"..cl(ch.parent_ip))
+							end
+						end
+					' 2>/dev/null || true)
+					if [ -z "$_gch_lines" ]; then
+						_ch_inc=1
+					else
+						while IFS='|' read -r gcip gcmac gchost gcmodel gcsig gcsub gcpar; do
+							[ -n "$gcip" ] || continue
+							case "$_rc_seen_ips" in *" ${gcip} "*) continue ;; esac
+							_rc_cnt=$((_rc_cnt + 1))
+							if [ "$_rc_cnt" -gt 32 ]; then
+								_ch_inc=1
+								break
+							fi
+							_rc_seen_ips="${_rc_seen_ips}${gcip} "
+							[ -n "$gcpar" ] || gcpar="$cip"
+							[ -n "$gcsig" ] || gcsig="Online"
+							local gitem="{\"ip\":\"$(json_esc "$gcip")\",\"parent_ip\":\"$(json_esc "$gcpar")\",\"mac\":\"$(json_esc "$gcmac")\",\"name\":\"$(json_esc "$gchost")\",\"model\":\"$(json_esc "$gcmodel")\",\"signal\":\"$(json_esc "$gcsig")\",\"lan_subnet\":\"$(json_esc "$gcsub")\",\"url\":\"http://${gcip}\"}"
+							[ -z "$out" ] && out="$gitem" || out="${out},${gitem}"
+						done <<EOF_GCH
+$_gch_lines
+EOF_GCH
+					fi
+				else
+					_ch_inc=1
+				fi
+				;;
+		esac
 	done
 	_mesh_expire_stale_peer_routes "$_relay_active_p198" 2>/dev/null || true
-	echo "[${out}]"
+	printf '%s|[%s]\n' "$_ch_inc" "$out"
 }
 
 _mesh_fetch_cluster_mwan_cache() {
@@ -9193,26 +9879,513 @@ _mesh_fetch_cluster_mwan_cache() {
 	fi
 }
 
+_mesh_hmac_sha256() {
+	local _key="$1" _msg="$2" _hf="" _sig=""
+	[ -n "$_key" ] && [ "$_key" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] && [ "${#_key}" -ge 8 ] && [ -n "$_msg" ] || return 1
+	command -v lua >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1 || return 1
+	_hf=$(umask 077 && mktemp /tmp/.dd_hmac.XXXXXX 2>/dev/null || true)
+	[ -n "$_hf" ] && [ -f "$_hf" ] && [ ! -L "$_hf" ] || return 1
+	_sig=$(HMAC_KEY="$_key" HMAC_MSG="$_msg" HMAC_TMP="$_hf" lua -e '
+		local k=os.getenv("HMAC_KEY") or ""
+		local m=os.getenv("HMAC_MSG") or ""
+		local tf=os.getenv("HMAC_TMP") or ""
+		if #k==0 or #tf==0 then os.exit(1) end
+		local function bxor(a,b)
+			local r,mul=0,1
+			while a>0 or b>0 do
+				local x,y=a%2,b%2
+				if x~=y then r=r+mul end
+				a=(a-x)/2; b=(b-y)/2; mul=mul*2
+			end
+			return r
+		end
+		local function sha256(data)
+			local f=io.open(tf,"wb"); if not f then return nil end
+			local wok=f:write(data)
+			local fok=f:flush()
+			local cok=f:close()
+			if not wok or not fok or not cok then return nil end
+			local p=io.popen("sha256sum < \""..tf.."\" 2>/dev/null","r")
+			local out=p and p:read("*l") or ""
+			if p then p:close() end
+			local hx=out:match("^([0-9a-fA-F]+)")
+			if not hx or #hx~=64 then return nil end
+			local raw=hx:gsub("..",function(c) return string.char(tonumber(c,16)) end)
+			return raw, hx:lower()
+		end
+		if #k>64 then
+			local r=sha256(k); if not r then os.exit(1) end; k=r
+		end
+		if #k<64 then k=k..string.rep("\0",64-#k) end
+		local ip,op={},{}
+		for i=1,64 do
+			local b=string.byte(k,i)
+			ip[i]=string.char(bxor(b,0x36))
+			op[i]=string.char(bxor(b,0x5c))
+		end
+		local inraw=sha256(table.concat(ip)..m)
+		if not inraw then os.exit(1) end
+		local _,mac=sha256(table.concat(op)..inraw)
+		if not mac then os.exit(1) end
+		io.write(mac)
+	' 2>/dev/null || true)
+	rm -f "$_hf" 2>/dev/null || true
+	[ "${#_sig}" -eq 64 ] || return 1
+	printf '%s\n' "$_sig"
+}
+
+_mesh_topo_sig() {
+	local _ts="$1" _ssid="$2" _mip="$3" _pj="$4" _ri="${5:-false}"
+	[ -n "$_ts" ] && [ -n "$_ssid" ] && [ -n "$_mip" ] || return 1
+	[ "$_ri" = "true" ] || _ri="false"
+	_pj=$(printf '%s' "$_pj" | tr -d '\r\n')
+	_mesh_hmac_sha256 "$CFG_KEY" "ddmesh-topo-v1|${_ts}|${_ssid}|${_mip}|${_ri}|${_pj}"
+}
+
+_mesh_relay_auth_sig() {
+	local _k="$1" _s="$2" _role="$3" _ip="$4" _mac="$5" _ts="$6" _nonce="${7:-}" _mb="${8:-}" _roff="${9:-false}" _ub="${10:-}" _td="${11:-1}" _cinc="${12:-false}"
+	[ -n "$_s" ] && [ -n "$_role" ] && [ -n "$_ip" ] && [ -n "$_mac" ] || return 1
+	_mac=$(printf '%s' "$_mac" | tr 'a-z' 'A-Z')
+	_mb=$(printf '%s' "$_mb" | tr 'a-z' 'A-Z')
+	_ub=$(printf '%s' "$_ub" | tr 'a-z' 'A-Z')
+	[ "$_roff" = "true" ] || _roff="false"
+	_td=$(printf '%s' "$_td" | tr -cd '0-9')
+	[ -n "$_td" ] || _td="1"
+	[ "$_cinc" = "true" ] || _cinc="false"
+	_mesh_hmac_sha256 "$_k" "ddmesh-rel-v3|${_s}|${_role}|${_ip}|${_mac}|${_ts:-0}|${_nonce}|${_mb}|${_roff}|${_ub}|${_td}|${_cinc}"
+}
+
+_mesh_topo_kfp() {
+	[ -n "$CFG_KEY" ] && [ "$CFG_KEY" != "${DEFAULT_MESH_KEY:-DoanduyMesh@2026!Sec}" ] || return 1
+	command -v sha256sum >/dev/null 2>&1 || return 1
+	printf 'ddmesh-kfp|%s' "$CFG_KEY" | sha256sum 2>/dev/null | awk '{print substr($1,1,16)}'
+}
+
+_mesh_topo_hwm_file() {
+	local _gw="$1" _ss="$2" _hid=""
+	[ -n "$_gw" ] && [ -n "$_ss" ] || return 1
+	if command -v sha256sum >/dev/null 2>&1; then
+		_hid=$(printf '%s|%s' "$_gw" "$_ss" | sha256sum 2>/dev/null | awk '{print substr($1,1,24)}')
+	else
+		_hid=$(printf '%s_%s' "$_gw" "$_ss" | tr -cd 'A-Za-z0-9._-')
+	fi
+	[ -n "$_hid" ] || return 1
+	printf '/tmp/dd_topo_hwm/%s' "$_hid"
+}
+
+_mesh_auth_lookup_self_tier() {
+	local _gw="$1" _sip="$2" _maxt="${3:-${MAX_MESH_TIER:-5}}" _kfp="" _now_m=0
+	[ -n "$_gw" ] && [ -n "$_sip" ] && [ -r /tmp/master_topo_auth.json ] && command -v lua >/dev/null 2>&1 || return 1
+	_kfp=$(_mesh_topo_kfp 2>/dev/null || true)
+	[ -n "$_kfp" ] || return 1
+	_now_m=$(_mesh_mono_uptime_int)
+	EXP_GW="$_gw" EXP_SSID="$CFG_SSID" EXP_KFP="$_kfp" NOW_M="$_now_m" SELF_IP="$_sip" MAX_T="$_maxt" lua -e '
+		local ok,c=pcall(require,"cjson.safe"); if not ok then os.exit(1) end
+		local f=io.open("/tmp/master_topo_auth.json","r"); if not f then os.exit(1) end
+		local d=c.decode(f:read("*a") or ""); f:close()
+		if type(d)~="table" or type(d.peers)~="table" then os.exit(1) end
+		local exp_gw=os.getenv("EXP_GW") or ""
+		if (d.gw~=exp_gw and d.up_gw~=exp_gw) or d.ssid~=os.getenv("EXP_SSID") or d.kfp~=os.getenv("EXP_KFP") then os.exit(1) end
+		local nm,am=tonumber(os.getenv("NOW_M")), tonumber(d.mono)
+		if not nm or not am or nm<am or (nm-am)>90 then os.exit(1) end
+		local sip=os.getenv("SELF_IP") or ""
+		local maxt=tonumber(os.getenv("MAX_T")) or 5
+		for _,p in ipairs(d.peers) do
+			if (p.ip==sip or p.real_ip==sip) and type(p.tier_depth)=="number" and p.tier_depth==math.floor(p.tier_depth) and p.tier_depth>=2 and p.tier_depth<=maxt then
+				print(string.format("%d", p.tier_depth)); os.exit(0)
+			end
+		end
+		os.exit(1)
+	' 2>/dev/null
+}
+
+_mesh_committed_relay_ap_state() {
+	local _td="" _pkg="ddwrel_$$" _rc=0 _lrc=42
+	if ! command -v doanduy_uci_read_committed >/dev/null 2>&1 && [ -r /usr/lib/doanduy_uci_tx.sh ]; then
+		. /usr/lib/doanduy_uci_tx.sh
+	fi
+	command -v doanduy_uci_read_committed >/dev/null 2>&1 || return 2
+	_td=$(mktemp -d /tmp/.dd_wrel.XXXXXX 2>/dev/null || true)
+	[ -n "$_td" ] && [ -d "$_td" ] || return 2
+	doanduy_uci_read_committed wireless "${_td}/${_pkg}" || _rc=$?
+	if [ "$_rc" -eq 2 ]; then
+		rm -rf "$_td" 2>/dev/null || true
+		return 1
+	elif [ "$_rc" -ne 0 ]; then
+		rm -rf "$_td" 2>/dev/null || true
+		return 2
+	fi
+	if command -v ucode >/dev/null 2>&1; then
+		_lrc=0
+		UCI_DIR="$_td" UCI_PKG="$_pkg" ucode -e '
+			let uci;
+			try { uci = require("uci"); } catch (e) { exit(42); }
+			if (!uci || !uci.cursor) exit(42);
+			let c = uci.cursor(getenv("UCI_DIR"), "/dev/null");
+			if (!c || !c.load(getenv("UCI_PKG"))) exit(2);
+			let s = c.get_all(getenv("UCI_PKG"), "mesh_backhaul_ap");
+			if (!s) exit(1);
+			if (s.disabled == "1") exit(1);
+			exit(0);
+		' 2>/dev/null || _lrc=$?
+	fi
+	if [ "$_lrc" -eq 42 ] && command -v lua >/dev/null 2>&1; then
+		_lrc=0
+		UCI_DIR="$_td" UCI_PKG="$_pkg" lua -e '
+			local ok, uci = pcall(require, "uci")
+			if not ok or not uci then os.exit(42) end
+			local c = uci.cursor(os.getenv("UCI_DIR") or "", "/dev/null")
+			if not c or not c:load(os.getenv("UCI_PKG") or "") then os.exit(2) end
+			local s = c:get_all(os.getenv("UCI_PKG") or "", "mesh_backhaul_ap")
+			if not s then os.exit(1) end
+			if tostring(s.disabled or "") == "1" then os.exit(1) end
+			os.exit(0)
+		' 2>/dev/null || _lrc=$?
+	fi
+	rm -rf "$_td" 2>/dev/null || true
+	[ "$_lrc" -eq 0 ] && return 0
+	[ "$_lrc" -eq 1 ] && return 1
+	return 2
+}
+
+_mesh_decode_valid_bssid_json() {
+	command -v lua >/dev/null 2>&1 || return 0
+	lua -e '
+		local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+		local d=c.decode(io.read("*a") or "")
+		if type(d)~="table" or type(d.mesh_bssid)~="string" or #d.mesh_bssid~=17 then return end
+		local u=d.mesh_bssid:upper()
+		if u:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and u~="00:00:00:00:00:00" and u~="FF:FF:FF:FF:FF:FF" then
+			io.write(u)
+		end
+	' 2>/dev/null || true
+}
+
+_mesh_get_live_direct_child_macs() {
+	local _rs=0 _rel_if="" _d_macs="" _q_ok=0
+	_mesh_committed_relay_ap_state || _rs=$?
+	if [ "$_rs" -eq 1 ]; then
+		return 0
+	elif [ "$_rs" -ne 0 ]; then
+		return 2
+	fi
+	command -v resolve_mesh_backhaul_ap_ifname >/dev/null 2>&1 || return 2
+	_rel_if=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
+	[ -n "$_rel_if" ] && [ -d "/sys/class/net/${_rel_if}" ] || return 2
+	if command -v iw >/dev/null 2>&1 && iw dev "$_rel_if" info >/dev/null 2>&1; then
+		local _iw_o=""
+		if _iw_o=$(iw dev "$_rel_if" station dump 2>/dev/null); then
+			_q_ok=1
+			_d_macs=$(printf '%s\n' "$_iw_o" | awk '/^Station /{print toupper($2)}')
+		else
+			return 2
+		fi
+	fi
+	if command -v iwinfo >/dev/null 2>&1; then
+		local _iwi_o="" _iwi_m=""
+		if _iwi_o=$(iwinfo "$_rel_if" assoclist 2>/dev/null); then
+			_q_ok=1
+			_iwi_m=$(printf '%s\n' "$_iwi_o" | awk '/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}/{print toupper($1)}')
+			[ -n "$_iwi_m" ] && _d_macs="${_d_macs:+${_d_macs}
+}${_iwi_m}"
+		else
+			return 2
+		fi
+	fi
+	[ "$_q_ok" = "1" ] || return 2
+	[ -n "$_d_macs" ] && printf '%s\n' "$_d_macs" | grep -E '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' | sort -u || true
+	return 0
+}
+
+_mesh_get_scan_descendant_guard() {
+	local _live="" _live_rc=0 _agw="" _sip="" _kfp="" _now_m=0
+	_live=$(_mesh_get_live_direct_child_macs 2>/dev/null) || _live_rc=$?
+	if [ "$_live_rc" -ne 0 ]; then
+		printf '__DENY_RELAY__\n'
+		return 0
+	fi
+	_live=$(printf '%s\n' "$_live" | tr '\n' ',')
+	_agw=$(get_upstream_gateway 2>/dev/null || true)
+	_sip=$(get_node_ip 2>/dev/null || uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+	_kfp=$(_mesh_topo_kfp 2>/dev/null || true)
+	if [ -z "$_agw" ] || [ -z "$_sip" ] || [ -z "$_kfp" ] || [ ! -r /tmp/master_topo_auth.json ] || ! command -v lua >/dev/null 2>&1; then
+		if [ -n "$(printf '%s' "$_live" | tr -d ', \t\r\n')" ]; then
+			printf '%s\n' "$_live" | tr ',' '\n' | grep -E '^([0-9A-F]{2}:){5}[0-9A-F]{2}$'
+			printf '__DENY_RELAY__\n'
+		fi
+		return 0
+	fi
+	_now_m=$(_mesh_mono_uptime_int)
+	EXP_GW="$_agw" EXP_SSID="$CFG_SSID" EXP_KFP="$_kfp" NOW_M="$_now_m" SELF_IP="$_sip" LIVE_MACS="$_live" lua -e '
+		local ok,c=pcall(require,"cjson.safe")
+		local live={}
+		for m in (os.getenv("LIVE_MACS") or ""):gmatch("[^,]+") do
+			m=m:upper()
+			if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then live[m]=true end
+		end
+		local has_live=(next(live)~=nil)
+		local function fail_live()
+			if has_live then
+				for m,_ in pairs(live) do print(m) end
+				print("__DENY_RELAY__")
+			end
+		end
+		if not ok then fail_live(); return end
+		local f=io.open("/tmp/master_topo_auth.json","r")
+		if not f then fail_live(); return end
+		local d=c.decode(f:read("*a") or ""); f:close()
+		if type(d)~="table" or type(d.peers)~="table" then fail_live(); return end
+		local exp_gw=os.getenv("EXP_GW") or ""
+		if (d.gw~=exp_gw and d.up_gw~=exp_gw) or d.ssid~=os.getenv("EXP_SSID") or d.kfp~=os.getenv("EXP_KFP") then fail_live(); return end
+		local nm,am=tonumber(os.getenv("NOW_M")), tonumber(d.mono)
+		if not nm or not am or nm<am or (nm-am)>90 then fail_live(); return end
+		local sip=os.getenv("SELF_IP") or ""
+		local par,by_mac,roots={},{},{}
+		roots[sip]=true
+		for _,p in ipairs(d.peers) do
+			if p.ip and p.parent_ip then par[p.ip]=p.parent_ip end
+			if type(p.real_ip)=="string" and #p.real_ip>0 and p.parent_ip then par[p.real_ip]=p.parent_ip end
+			if p.ip==sip or p.real_ip==sip then
+				if p.ip then roots[p.ip]=true end
+				if type(p.real_ip)=="string" and #p.real_ip>0 then roots[p.real_ip]=true end
+			end
+			if type(p.mac)=="string" and p.ip then by_mac[p.mac:upper()]=p end
+		end
+		local unbound=false
+		if type(d.routed_incomplete) ~= "boolean" or d.routed_incomplete == true then
+			unbound=true
+		end
+		local max_steps=#d.peers + 2
+		for _,p in ipairs(d.peers) do
+			if p.ip ~= sip and p.real_ip ~= sip then
+				if type(p.relay_ap) ~= "boolean" then
+					unbound=true
+				elseif p.relay_ap == true then
+					local amb=type(p.mesh_bssid)=="string" and p.mesh_bssid:upper() or ""
+					if not (amb:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and amb~="00:00:00:00:00:00" and amb~="FF:FF:FF:FF:FF:FF") then
+						unbound=true
+					end
+				end
+			end
+		end
+		for m,_ in pairs(live) do
+			print(m)
+			local p=by_mac[m]
+			if not p then
+				unbound=true
+			else
+				roots[p.ip]=true
+				if type(p.real_ip)=="string" and #p.real_ip>0 then roots[p.real_ip]=true end
+				local mb=type(p.mesh_bssid)=="string" and p.mesh_bssid:upper() or ""
+				if mb:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and mb~="00:00:00:00:00:00" and mb~="FF:FF:FF:FF:FF:FF" then
+					print(mb)
+				elseif p.relay_ap ~= false then
+					unbound=true
+				end
+			end
+		end
+		for _,p in ipairs(d.peers) do
+			local cur,steps,seen=p.ip,0,{}
+			while cur and not roots[cur] and steps<max_steps and not seen[cur] do seen[cur]=true; cur=par[cur]; steps=steps+1 end
+			if cur and roots[cur] and p.ip~=sip and p.real_ip~=sip then
+				local pm=type(p.mac)=="string" and p.mac:upper() or ""
+				if pm:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and pm~="00:00:00:00:00:00" and pm~="FF:FF:FF:FF:FF:FF" then print(pm) end
+				local pmb=type(p.mesh_bssid)=="string" and p.mesh_bssid:upper() or ""
+				if pmb:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and pmb~="00:00:00:00:00:00" and pmb~="FF:FF:FF:FF:FF:FF" then
+					print(pmb)
+				elseif p.relay_ap ~= false then
+					unbound=true
+				end
+			end
+		end
+		if unbound then print("__DENY_RELAY__") end
+	' 2>/dev/null | sort -u || true
+}
+
 # Thu thập cây phân tầng đầy đủ của toàn bộ các Router Phụ (.10, .11, .12 ... và các tầng dưới nối Relay)
 get_mesh_peers_json() {
-	local role="$1" lip="$2" master_bssid="$3" peer_count=0 auth_peer_count=0 peer_list="" up_gw
+	local role="$1" lip="$2" master_bssid="$3" peer_count=0 auth_peer_count=0 _routed_inc="false" peer_list="" up_gw
 	up_gw=$(get_upstream_gateway)
 	if [ "$role" = "node" ]; then
 		_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 		if ping -c 1 -W 1 "$up_gw" >/dev/null 2>&1; then
-			local mtopo mpeers mcnt macnt
+			local mtopo mpeers mcnt macnt _mtopo_relayed=0 _ctopo=""
 			mtopo=$(fetch_http_fast "http://${up_gw}/mesh_topology.json")
+			if [ -n "$mtopo" ] && command -v jsonfilter >/dev/null 2>&1; then
+				if [ "$(printf '%s' "$mtopo" | jsonfilter -e '@.role' 2>/dev/null || true)" = "node" ]; then
+					_ctopo=$(fetch_http_fast "http://${up_gw}/mesh_ctrl_topo.json")
+					if [ -n "$_ctopo" ]; then
+						mtopo="$_ctopo"
+						_mtopo_relayed=1
+					fi
+				fi
+			fi
 			local _mtopo_ts=""
 			[ -n "$mtopo" ] && command -v jsonfilter >/dev/null 2>&1 && _mtopo_ts=$(printf '%s' "$mtopo" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9' || true)
 			_mesh_fetch_cluster_mwan_cache "$up_gw" "$_mtopo_ts"
 			if [ -n "$mtopo" ]; then
-				printf '%s\n' "$mtopo" > /tmp/master_topo_cache.json
+				local _mt_tmp=""
+				_mt_tmp=$(mktemp /tmp/.dd_mtopo.XXXXXX 2>/dev/null || true)
+				if [ -n "$_mt_tmp" ] && [ -f "$_mt_tmp" ]; then
+					printf '%s\n' "$mtopo" > "$_mt_tmp"
+					mv -f "$_mt_tmp" /tmp/master_topo_cache.json 2>/dev/null || { cp "$_mt_tmp" /tmp/master_topo_cache.json 2>/dev/null || true; rm -f "$_mt_tmp" 2>/dev/null || true; }
+				else
+					printf '%s\n' "$mtopo" > /tmp/master_topo_cache.json
+				fi
+				local _node_ri="true"
+				if command -v jsonfilter >/dev/null 2>&1 && [ -r /tmp/master_topo_cache.json ]; then
+					local _m_role="" _m_ssid="" _m_mip="" _m_sig="" _m_ri="" _m_pl="" _m_pcnt=0 _exp_tsig="" _m_ok=0 _now_e=0 _prev_ts=0 _mip_ok=0
+					_m_role=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.role' 2>/dev/null || true)
+					_m_ssid=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.mesh_ssid' 2>/dev/null || true)
+					_m_mip=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.master_ip' 2>/dev/null || true)
+					_m_sig=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.topo_sig' 2>/dev/null | tr -cd '0-9a-f' || true)
+					_m_ri=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.routed_incomplete' 2>/dev/null || true)
+					_m_pcnt=$(grep -c '"peers"[[:space:]]*:' /tmp/master_topo_cache.json 2>/dev/null || echo 0)
+					_m_pl=$(sed -n 's/^[[:space:]]*"peers":[[:space:]]*//p' /tmp/master_topo_cache.json 2>/dev/null | head -n 1 | tr -d '\r\n' || true)
+					if [ "$_mtopo_relayed" = "1" ]; then
+						printf '%s' "$_m_mip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && _mip_ok=1
+					else
+						[ "$_m_mip" = "$up_gw" ] && _mip_ok=1
+					fi
+					if [ "$_m_pcnt" = "1" ] && [ "$_m_role" = "controller" ] && [ "$_m_ssid" = "$CFG_SSID" ] && [ "$_mip_ok" = "1" ] && [ -n "$_m_sig" ] && { [ "$_m_ri" = "true" ] || [ "$_m_ri" = "false" ]; } && [ "${_mtopo_ts:-0}" -ge 1700000000 ] 2>/dev/null && [ -n "$_m_pl" ]; then
+						_exp_tsig=$(_mesh_topo_sig "$_mtopo_ts" "$_m_ssid" "$_m_mip" "$_m_pl" "$_m_ri" 2>/dev/null || true)
+						if [ -n "$_exp_tsig" ] && [ "$_m_sig" = "$_exp_tsig" ]; then
+							_m_ok=1
+							_now_e=$(date +%s 2>/dev/null | tr -cd '0-9' || echo 0)
+							if [ "${_now_e:-0}" -ge 1700000000 ] 2>/dev/null; then
+								local _tdiff=$((_now_e - _mtopo_ts))
+								[ "$_tdiff" -lt 0 ] && _tdiff=$((-_tdiff))
+								[ "$_tdiff" -gt 180 ] && _m_ok=0
+							fi
+							if [ "$_m_ok" = "1" ]; then
+								if ! command -v lua >/dev/null 2>&1 || ! PEERS_RAW="$_m_pl" lua -e '
+									local ok,c=pcall(require,"cjson.safe"); if not ok then os.exit(1) end
+									local s=os.getenv("PEERS_RAW") or ""
+									if type(c.decode(s))~="table" then os.exit(1) end
+									local i,n=1,#s
+									while i<=n do
+										local ch=s:sub(i,i)
+										if ch=="\"" then
+											local j=i+1
+											while j<=n do
+												local b=s:sub(j,j)
+												if b=="\\" then j=j+2
+												elseif b=="\"" then break
+												else j=j+1 end
+											end
+											if j>n then os.exit(1) end
+											local rawk=s:sub(i,j)
+											local k=j+1
+											while k<=n and s:sub(k,k):match("%s") do k=k+1 end
+											if k<=n and s:sub(k,k)==":" then
+												local dk=c.decode(rawk)
+												if dk=="tier_depth" then
+													local rest=s:sub(k+1)
+													if not (rest:match("^%s*0%s*[,}]") or rest:match("^%s*[1-9]%d*%s*[,}]")) then os.exit(1) end
+												end
+											end
+											i=j+1
+										else
+											i=i+1
+										end
+									end
+									os.exit(0)
+								' 2>/dev/null; then
+									_m_ok=0
+								fi
+							fi
+							local _hwm_f="" _m_same_snap=0 _cur_kfp="" _sa_ts="" _sa_gw="" _sa_ssid="" _sa_kfp="" _sa_ri="" _sa_sig=""
+							_cur_kfp=$(_mesh_topo_kfp 2>/dev/null || true)
+							_hwm_f=$(_mesh_topo_hwm_file "$_m_mip" "$CFG_SSID" 2>/dev/null || true)
+							if [ "$_m_ok" = "1" ]; then
+								_prev_ts=0
+								if [ -n "$_hwm_f" ] && [ -r "$_hwm_f" ]; then
+									_prev_ts=$(tr -cd '0-9' < "$_hwm_f" 2>/dev/null || echo 0)
+									[ -n "$_prev_ts" ] || _prev_ts=0
+								fi
+								if [ -r /tmp/master_topo_auth.json ]; then
+									_sa_ts=$(jsonfilter -i /tmp/master_topo_auth.json -e '@.ts' 2>/dev/null | tr -cd '0-9' || true)
+									_sa_gw=$(jsonfilter -i /tmp/master_topo_auth.json -e '@.gw' 2>/dev/null || true)
+									_sa_ssid=$(jsonfilter -i /tmp/master_topo_auth.json -e '@.ssid' 2>/dev/null || true)
+									_sa_kfp=$(jsonfilter -i /tmp/master_topo_auth.json -e '@.kfp' 2>/dev/null || true)
+									_sa_ri=$(jsonfilter -i /tmp/master_topo_auth.json -e '@.routed_incomplete' 2>/dev/null || true)
+									_sa_sig=$(jsonfilter -i /tmp/master_topo_auth.json -e '@.sig' 2>/dev/null | tr -cd '0-9a-f' || true)
+									if [ "${_sa_ts:-0}" -ge 1700000000 ] 2>/dev/null && [ "$_sa_gw" = "$_m_mip" ] && [ "$_sa_ssid" = "$CFG_SSID" ] && [ -n "$_cur_kfp" ] && [ "$_sa_kfp" = "$_cur_kfp" ]; then
+										[ "$_sa_ts" -gt "${_prev_ts:-0}" ] && _prev_ts="$_sa_ts"
+									fi
+								fi
+								if [ "${_prev_ts:-0}" -ge 1700000000 ] 2>/dev/null; then
+									if [ "$_mtopo_ts" -lt "$_prev_ts" ]; then
+										_m_ok=0
+									elif [ "$_mtopo_ts" -eq "$_prev_ts" ]; then
+										_m_ok=0
+										_m_same_snap=1
+									fi
+								fi
+							fi
+						fi
+					fi
+					if [ "$_m_ok" = "1" ]; then
+						_node_ri="${_m_ri:-true}"
+						local _ma_tmp="" _mh_tmp="" _mc_tmp="" _amono="" _auth_saved=0
+						_amono=$(_mesh_mono_uptime_int)
+						_ma_tmp=$(mktemp /tmp/.dd_mtopoa.XXXXXX 2>/dev/null || true)
+						mkdir -p /tmp/dd_topo_hwm 2>/dev/null || true
+						[ -n "$_hwm_f" ] && _mh_tmp=$(mktemp /tmp/dd_topo_hwm/.hwm.XXXXXX 2>/dev/null || true)
+						if [ -n "$_cur_kfp" ] && [ -n "$_ma_tmp" ] && [ -f "$_ma_tmp" ] && [ -n "$_hwm_f" ] && [ -n "$_mh_tmp" ] && [ -f "$_mh_tmp" ]; then
+							if printf '{"mono":%s,"gw":"%s","up_gw":"%s","ssid":"%s","ts":%s,"kfp":"%s","sig":"%s","routed_incomplete":%s,"peers":%s}\n' "${_amono:-0}" "$(json_esc "$_m_mip")" "$(json_esc "$up_gw")" "$(json_esc "$CFG_SSID")" "$_mtopo_ts" "$_cur_kfp" "$_m_sig" "$_m_ri" "$_m_pl" > "$_ma_tmp" 2>/dev/null && \
+								chmod 644 "$_ma_tmp" 2>/dev/null && \
+								mv -f "$_ma_tmp" /tmp/master_topo_auth.json 2>/dev/null; then
+								_auth_saved=1
+								printf '%s\n' "$_mtopo_ts" > "$_mh_tmp" 2>/dev/null && mv -f "$_mh_tmp" "$_hwm_f" 2>/dev/null || rm -f "$_mh_tmp" 2>/dev/null || true
+							else
+								rm -f "$_ma_tmp" "$_mh_tmp" 2>/dev/null || true
+							fi
+						else
+							rm -f "$_ma_tmp" "$_mh_tmp" 2>/dev/null || true
+						fi
+						if [ "$_auth_saved" = "1" ]; then
+							_mc_tmp=$(mktemp /tmp/.dd_mtopoc.XXXXXX 2>/dev/null || true)
+							if [ -n "$_mc_tmp" ] && [ -f "$_mc_tmp" ]; then
+								printf '%s\n' "$mtopo" > "$_mc_tmp" 2>/dev/null && chmod 644 "$_mc_tmp" 2>/dev/null && mv -f "$_mc_tmp" /tmp/master_ctrl_topo.json 2>/dev/null || rm -f "$_mc_tmp" 2>/dev/null || true
+							fi
+							[ "$(readlink /www/mesh_ctrl_topo.json 2>/dev/null || true)" = "/tmp/master_ctrl_topo.json" ] || ln -sfn /tmp/master_ctrl_topo.json /www/mesh_ctrl_topo.json 2>/dev/null || true
+						fi
+					elif [ "$_m_same_snap" = "1" ] && [ "$_sa_ts" = "$_mtopo_ts" ] && [ "$_sa_gw" = "$_m_mip" ] && [ "$_sa_ssid" = "$CFG_SSID" ] && [ -n "$_cur_kfp" ] && [ "$_sa_kfp" = "$_cur_kfp" ] && [ -n "$_sa_sig" ] && [ "$_sa_sig" = "$_m_sig" ] && [ "$_sa_ri" = "$_m_ri" ]; then
+						_node_ri="${_sa_ri:-true}"
+						if [ -n "$_hwm_f" ]; then
+							local _hwm_cur=0 _mh_rep=""
+							[ -r "$_hwm_f" ] && _hwm_cur=$(tr -cd '0-9' < "$_hwm_f" 2>/dev/null || echo 0)
+							if [ "${_hwm_cur:-0}" -lt "$_mtopo_ts" ] 2>/dev/null; then
+								mkdir -p /tmp/dd_topo_hwm 2>/dev/null || true
+								_mh_rep=$(mktemp /tmp/dd_topo_hwm/.hwm.XXXXXX 2>/dev/null || true)
+								if [ -n "$_mh_rep" ] && [ -f "$_mh_rep" ]; then
+									printf '%s\n' "$_mtopo_ts" > "$_mh_rep" 2>/dev/null && mv -f "$_mh_rep" "$_hwm_f" 2>/dev/null || rm -f "$_mh_rep" 2>/dev/null || true
+								fi
+							fi
+						fi
+						local _mc_ts="" _mc_mip="" _mc_ssid="" _mc_sig="" _mc_rep=""
+						if [ -r /tmp/master_ctrl_topo.json ]; then
+							_mc_ts=$(jsonfilter -i /tmp/master_ctrl_topo.json -e '@.ts' 2>/dev/null | tr -cd '0-9' || true)
+							_mc_mip=$(jsonfilter -i /tmp/master_ctrl_topo.json -e '@.master_ip' 2>/dev/null || true)
+							_mc_ssid=$(jsonfilter -i /tmp/master_ctrl_topo.json -e '@.mesh_ssid' 2>/dev/null || true)
+							_mc_sig=$(jsonfilter -i /tmp/master_ctrl_topo.json -e '@.topo_sig' 2>/dev/null | tr -cd '0-9a-f' || true)
+						fi
+						if [ "$_mc_ts" != "$_mtopo_ts" ] || [ "$_mc_mip" != "$_m_mip" ] || [ "$_mc_ssid" != "$CFG_SSID" ] || [ "$_mc_sig" != "$_m_sig" ]; then
+							_mc_rep=$(mktemp /tmp/.dd_mtopoc.XXXXXX 2>/dev/null || true)
+							if [ -n "$_mc_rep" ] && [ -f "$_mc_rep" ]; then
+								printf '%s\n' "$mtopo" > "$_mc_rep" 2>/dev/null && chmod 644 "$_mc_rep" 2>/dev/null && mv -f "$_mc_rep" /tmp/master_ctrl_topo.json 2>/dev/null || rm -f "$_mc_rep" 2>/dev/null || true
+							fi
+						fi
+						[ "$(readlink /www/mesh_ctrl_topo.json 2>/dev/null || true)" = "/tmp/master_ctrl_topo.json" ] || ln -sfn /tmp/master_ctrl_topo.json /www/mesh_ctrl_topo.json 2>/dev/null || true
+					fi
+				fi
 				mcnt=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.peer_count' 2>/dev/null | tr -cd '0-9')
 				macnt=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.authorized_peer_count' 2>/dev/null | tr -cd '0-9')
 				[ -n "$macnt" ] || macnt="${mcnt:-0}"
 				mpeers=$(awk '/"peers": \[/{flag=1; sub(/.*"peers": /, ""); print; if (/\]/) exit; next} flag{print; if (/\]/) exit}' /tmp/master_topo_cache.json 2>/dev/null | tr '\n' ' ')
 				if [ -n "$mpeers" ] && [ "${mcnt:-0}" -gt 0 ]; then
-					echo "${mcnt}|${macnt}|${mpeers}"
+					printf '%s|%s|%s|%s\n' "$mcnt" "$macnt" "$_node_ri" "$mpeers"
 					return 0
 				fi
 			fi
@@ -9225,14 +10398,14 @@ get_mesh_peers_json() {
 			peer_count=1
 			auth_peer_count=1
 			peer_list="{\"ip\":\"$(json_esc "$lip")\",\"parent_ip\":\"$(json_esc "$up_gw")\",\"mac\":\"$(json_esc "$LOCAL_MAC_CACHE")\",\"name\":\"$(json_esc "$LOCAL_NAME_CACHE")\",\"model\":\"$(json_esc "$LOCAL_MODEL_CACHE")\",\"signal\":\"$(json_esc "$sig_txt")\",\"url\":\"http://${lip}\"}"
-			echo "${peer_count}|${auth_peer_count}|[${peer_list}]"
+			printf '%s|%s|true|[%s]\n' "$peer_count" "$auth_peer_count" "$peer_list"
 			return 0
 		fi
-		echo "0|0|[]"
+		echo "0|0|true|[]"
 		return 0
 	fi
 
-	[ "$role" = "controller" ] || { _mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""; echo "0|0|[]"; return 0; }
+	[ "$role" = "controller" ] || { _mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""; echo "0|0|false|[]"; return 0; }
 
 	local mesh_if="" w_if wds_dump="" wds_cnt=0 wds_auth_macs="" _ctrl_bh_r="" _ctrl_bh_dt=""
 	mesh_if=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
@@ -9275,7 +10448,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 	local _bh_live_octs=" " _bh_d_map="" _donor_cands=""
 	if [ "$role" = "controller" ] && [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "/sys/class/net/${FLAT_BH_DEV:-br-meshbh}" ]; then
 		local _bh_arps="" _bh_ip="" _bh_mac="" _bh_oct=""
-		if [ "${wds_cnt:-0}" -gt 0 ]; then
+		if [ "${wds_cnt:-0}" -gt 0 ] || [ "${arp_cnt:-0}" -gt 0 ]; then
 			for _bh_oct in $(seq 10 49); do
 				ping -c 1 -W 1 -I "${FLAT_BH_DEV:-br-meshbh}" "${FLAT_BH_PFX:-172.31.253}.${_bh_oct}" </dev/null >/dev/null 2>&1 8>&- 9>&- &
 			done
@@ -9298,7 +10471,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 			_bh_pr_ts=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9')
 			_bh_pr_non=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.nonce' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
 			_bh_pr_dn=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.donor_uplink' 2>/dev/null || true)
-			_bh_pr_mbss=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.mesh_bssid' 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			_bh_pr_mbss=$(printf '%s' "$_bh_pr" | _mesh_decode_valid_bssid_json)
 			_bh_pr_td=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.tier_depth' 2>/dev/null | tr -cd '0-9' || true)
 			[ "$_bh_pr_role" = "node" ] && [ "$_bh_pr_non" = "$_bh_non" ] && [ -n "$_bh_pr_auth" ] || continue
 			_bh_pr_cs=$(_mesh_extract_children_subs "$_bh_pr")
@@ -9310,7 +10483,7 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 				rm -f "/tmp/doanduy_mesh_tun_miss_n${_bh_oct}" 2>/dev/null || true
 				_mesh_ensure_gretap_link "${FLAT_L2_TUN_PREFIX:-dd_l2_}n${_bh_oct}" "${FLAT_BH_PFX:-172.31.253}.1" "$_bh_ip" "${FLAT_BH_DEV:-br-meshbh}" "$lan_dev" || logger -t doanduy-mesh "ctrl GRETAP ensure failed (peer=$_bh_ip)" 2>/dev/null || true
 				if [ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_BH_DEV:-br-meshbh}" ]; then
-					if [ -n "$_bh_pr_mbss" ] && [ "${_bh_pr_td:-1}" -lt 2 ]; then
+					if [ -n "$_bh_pr_mbss" ] && [ "${_bh_pr_td:-1}" -lt "${MAX_MESH_TIER:-5}" ]; then
 						local _cbh_need=0 _cbh_cur="" _cbh_loc="${FLAT_BH_PFX:-172.31.253}.1" _cbh_dev="${FLAT_BH_DEV:-br-meshbh}"
 						if [ ! -d "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}" ]; then
 							_cbh_need=1
@@ -9326,6 +10499,8 @@ $(iw dev "$w_if" station dump 2>/dev/null)"
 							ip link add "dd_bh_n${_bh_oct}" type gretap local "$_cbh_loc" remote "$_bh_ip" dev "$_cbh_dev" ikey 253 okey 253 nopmtudisc ignore-df tos inherit 2>/dev/null || true
 						fi
 						ip link set dev "dd_bh_n${_bh_oct}" mtu 1500 master "$_cbh_dev" up 2>/dev/null || true
+						[ -w "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/isolated" ] && echo 1 > "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/isolated" 2>/dev/null || true
+						[ -w "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/hairpin_mode" ] && echo 0 > "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/hairpin_mode" 2>/dev/null || true
 						_mesh_apply_tun_rps "dd_bh_n${_bh_oct}"
 					elif [ -d "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}" ]; then
 						ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
@@ -9480,17 +10655,25 @@ EOF_BHARP
 		if [ "$_is_live_wds_auth" = "1" ] || [ "$_peer_auth_ok" = "1" ]; then
 			auth_peer_count=$((auth_peer_count + 1))
 		fi
-		rmodel=$(printf '%s' "$pmeta" | jsonfilter -e '@.model' 2>/dev/null)
-		rhost=$(printf '%s' "$pmeta" | jsonfilter -e '@.hostname' 2>/dev/null)
-		rmbssid=$(printf '%s' "$pmeta" | jsonfilter -e '@.mesh_bssid' 2>/dev/null | tr 'a-z' 'A-Z')
-		rubssid=$(printf '%s' "$pmeta" | jsonfilter -e '@.uplink_bssid' 2>/dev/null | tr 'a-z' 'A-Z')
-		rusig=$(printf '%s' "$pmeta" | jsonfilter -e '@.uplink_signal' 2>/dev/null)
+		rmodel=$(printf '%s' "$pmeta" | jsonfilter -e '@.model' 2>/dev/null | tr -d '|\r\n')
+		rhost=$(printf '%s' "$pmeta" | jsonfilter -e '@.hostname' 2>/dev/null | tr -d '|\r\n')
+		rmbssid=""
+		rubssid=""
+		rusig=$(printf '%s' "$pmeta" | jsonfilter -e '@.uplink_signal' 2>/dev/null | tr -d '|\r\n')
 		local rsub ap_m ap_s ap_r
 		rsub="$_j_sub"
 		# Install peer subnet route + upstream-subnet /32 static host routes ONLY for cryptographically authenticated fresh Mesh members!
 		if [ "$_peer_auth_ok" = "1" ] && [ -n "$rsub" ] && [ "$rsub" != "${lan_prefix}.0/24" ] && ! is_r1_lan_tunnel_active; then
-			if mesh_safe_install_peer_route "$rsub" "$nip" "$lan_dev" "$connected_cidrs"; then
+			local _dp_conf=0 _dp_e=""
+			for _dp_e in $_active_p198; do
+				case "$_dp_e" in "${rsub}|"*) [ "${_dp_e#*|}" != "$nip" ] && _dp_conf=1 ;; esac
+			done
+			if [ "$_dp_conf" = "1" ]; then
+				_routed_inc="true"
+			elif mesh_safe_install_peer_route "$rsub" "$nip" "$lan_dev" "$connected_cidrs"; then
 				_active_p198="${_active_p198} ${rsub}|${nip}"
+			else
+				_routed_inc="true"
 			fi
 		fi
 		if [ "$_peer_auth_ok" = "1" ] && [ -n "$_j_hr" ] && ! is_r1_lan_tunnel_active; then
@@ -9517,12 +10700,78 @@ EOF_BHARP
 		ap_m=$(parse_dump_peer_metrics "$wds_dump" "$nmac")
 		ap_s="${ap_m%|*}"
 		ap_r="${ap_m#*|}"
-		rusig=$(merge_mesh_signal_label "$ap_s" "$ap_r" "$rusig")
+		rusig=$(merge_mesh_signal_label "$ap_s" "$ap_r" "$rusig" | tr -d '|\r\n')
 		[ -z "$rusig" ] && rusig="Online"
-		local _rtd _rdslot _rdonor
-		_rtd=$(printf '%s' "$pmeta" | jsonfilter -e '@.tier_depth' 2>/dev/null | tr -cd '0-9')
+		local _rtd="1" _rdslot _rdonor _rreloff="" _rrelst="null" _cand_mb="" _cand_ub="" _cand_td="" _cand_cinc="" _rrel_auth="" _exp_rel_auth=""
+		rmbssid=""
+		rubssid=""
 		_rdslot=$(printf '%s' "$pmeta" | jsonfilter -e '@.donor_slot_id' 2>/dev/null | tr -cd '0-9')
 		_rdonor=$(printf '%s' "$pmeta" | jsonfilter -e '@.donor_uplink' 2>/dev/null || echo false)
+		if [ "$_peer_auth_ok" = "1" ] && command -v lua >/dev/null 2>&1; then
+			local _rrel_pent=""
+			_rrel_pent=$(printf '%s' "$pmeta" | lua -e '
+				local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+				local d=c.decode(io.read("*a") or "")
+				if type(d)~="table" then return end
+				local function norm_mac(v)
+					if type(v)~="string" or #v~=17 then return "" end
+					local u=v:upper()
+					if u:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and u~="00:00:00:00:00:00" and u~="FF:FF:FF:FF:FF:FF" then return u end
+					return ""
+				end
+				local mb=norm_mac(d.mesh_bssid)
+				local ub=norm_mac(d.uplink_bssid)
+				local roff=(d.relay_ap_off==true) and "true" or "false"
+				local td=""
+				if type(d.tier_depth)=="number" and d.tier_depth==math.floor(d.tier_depth) and d.tier_depth>=0 and d.tier_depth<=99 then
+					td=string.format("%d", d.tier_depth)
+				end
+				local cinc=""
+				if d.children_incomplete==true then cinc="true" elseif d.children_incomplete==false then cinc="false" end
+				local ra=""
+				if type(d.relay_auth)=="string" and #d.relay_auth==64 then
+					local r=d.relay_auth:lower()
+					if r:match("^[0-9a-f]+$") then ra=r end
+				end
+				io.write(mb.."|"..roff.."|"..ra.."|"..ub.."|"..td.."|"..cinc)
+			' 2>/dev/null || true)
+			if [ -n "$_rrel_pent" ]; then
+				IFS='|' read -r _cand_mb _rreloff _rrel_auth _cand_ub _cand_td _cand_cinc <<EOF_RQ2
+$_rrel_pent
+EOF_RQ2
+			fi
+			case "$_cand_mb" in
+				[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+					case "$_cand_mb" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _cand_mb="" ;; esac ;;
+				*) _cand_mb="" ;;
+			esac
+			case "$_cand_ub" in
+				[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+					case "$_cand_ub" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _cand_ub="" ;; esac ;;
+				*) _cand_ub="" ;;
+			esac
+			local _rel_auth_ok=0
+			# Require non-empty fresh nonce for live relay/completeness attestation (never accept static snapshot for completeness!)
+			if [ -n "$_used_nonce" ] && [ -n "$_rrel_auth" ] && [ -n "$_cand_td" ] && [ -n "$_cand_cinc" ] && command -v _mesh_relay_auth_sig >/dev/null 2>&1; then
+				_exp_rel_auth=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "$rrole" "$nip" "$nmac" "${_j_ts:-0}" "$_used_nonce" "$_cand_mb" "$_rreloff" "$_cand_ub" "$_cand_td" "$_cand_cinc" 2>/dev/null || true)
+				if [ -n "$_exp_rel_auth" ] && [ "$_rrel_auth" = "$_exp_rel_auth" ]; then
+					[ "$_cand_cinc" = "false" ] || _routed_inc="true"
+					rubssid="$_cand_ub"
+					[ "$_cand_td" -ge 1 ] 2>/dev/null && _rtd="$_cand_td"
+					if [ -n "$_cand_mb" ]; then
+						rmbssid="$_cand_mb"
+						_rrelst="true"
+						_rel_auth_ok=1
+					elif [ "$_rreloff" = "true" ]; then
+						_rrelst="false"
+						_rel_auth_ok=1
+					fi
+				fi
+			fi
+			[ "$_rel_auth_ok" = "1" ] || _routed_inc="true"
+		else
+			_routed_inc="true"
+		fi
 		if [ "$_rdonor" = "true" ]; then
 			local _auth_dslot=""
 			[ -r /tmp/doanduy_mesh_donor_slots ] && [ -n "$nmac" ] && _auth_dslot=$(awk -F'|' -v m="$nmac" '$1==m{print $2; exit}' /tmp/doanduy_mesh_donor_slots 2>/dev/null | tr -cd '0-9')
@@ -9530,35 +10779,48 @@ EOF_BHARP
 		else
 			_rdslot="0"
 		fi
-		echo "${nip}|${nmac:-NODE}|${rhost}|${rmodel}|${rmbssid}|${rubssid}|${rusig}|${_rtd:-1}|${_rdslot:-0}" >> "$tmp_nodes"
+		rhost=$(printf '%s' "$rhost" | tr -d '|\r\n')
+		rmodel=$(printf '%s' "$rmodel" | tr -d '|\r\n')
+		rusig=$(printf '%s' "$rusig" | tr -d '|\r\n')
+		nmac=$(printf '%s' "$nmac" | tr -d '|\r\n')
+		if ! printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$nip" "${nmac:-NODE}" "$rhost" "$rmodel" "$rmbssid" "$rubssid" "$rusig" "${_rtd:-1}" "${_rdslot:-0}" "$_rrelst" >> "$tmp_nodes" 2>/dev/null; then
+			_routed_inc="true"
+		fi
 
-		# Gom thêm các Router Phụ tầng dưới đang gắn gián tiếp qua node này — CHỈ khi node cha xác thực hợp lệ (gate cả route lẫn alias/NAT)!
+		# Gom thêm các Router Phụ tầng dưới đang gắn gián tiếp qua node này — CHỈ gom ứng viên; route & alias CHỈ được cài SAU khi Controller trực tiếp xác thực child!
 		if [ "$_peer_auth_ok" = "1" ]; then
 			case "$pmeta" in
 				*'"children":[{'*)
 					if command -v lua >/dev/null 2>&1; then
-						local _ch_lines="" _ch_line=""
+						local _ch_lines=""
 						_ch_lines=$(printf '%s' "$pmeta" | lua -e '
 							local ok,c=pcall(require,"cjson.safe"); if not ok then return end
 							local d=c.decode(io.read("*a") or ""); if not d or type(d.children)~="table" then return end
+							local function cl(v) return tostring(v or ""):gsub("[|\r\n]", "") end
 							for _,ch in ipairs(d.children) do
-								if ch.ip then print((ch.ip or "").."|"..(ch.mac or "").."|"..(ch.name or "").."|"..(ch.model or "").."|"..(ch.signal or "").."|"..(ch.lan_subnet or "")) end
+								if type(ch)=="table" and ch.ip then print(cl(ch.ip).."|"..cl(ch.mac).."|"..cl(ch.name).."|"..cl(ch.model).."|"..cl(ch.signal).."|"..cl(ch.lan_subnet)) end
 							end
 						' 2>/dev/null || true)
-						while IFS='|' read -r cip cmac chost cmodel csig csub; do
-							if [ -n "$cip" ]; then
-								local c_net="${cip%.*}.0/24"
-								if mesh_safe_install_peer_route "$c_net" "$nip" "$lan_dev" "$connected_cidrs"; then
-									_active_p198="${_active_p198} ${c_net}|${nip}"
+						if [ -z "$_ch_lines" ]; then
+							_routed_inc="true"
+						else
+							while IFS='|' read -r cip cmac chost cmodel csig csub; do
+								if [ -n "$cip" ]; then
+									cmac=$(printf '%s' "$cmac" | tr -d '|\r\n')
+									chost=$(printf '%s' "$chost" | tr -d '|\r\n')
+									cmodel=$(printf '%s' "$cmodel" | tr -d '|\r\n')
+									csig=$(printf '%s' "$csig" | tr -d '|\r\n')
+									csub=$(printf '%s' "$csub" | tr -d '|\r\n')
+									if ! printf '%s|%s|%s|%s|%s|%s|%s\n' "$cip" "$nip" "$cmac" "$chost" "$cmodel" "$csig" "$csub" >> "$tmp_children" 2>/dev/null; then
+										_routed_inc="true"
+									fi
 								fi
-								if [ -n "$csub" ] && mesh_safe_install_peer_route "$csub" "$nip" "$lan_dev" "$connected_cidrs"; then
-									_active_p198="${_active_p198} ${csub}|${nip}"
-								fi
-								echo "${cip}|${nip}|${cmac}|${chost}|${cmodel}|${csig}" >> "$tmp_children"
-							fi
-						done <<EOF_CH_L
+							done <<EOF_CH_L
 $_ch_lines
 EOF_CH_L
+						fi
+					else
+						_routed_inc="true"
 					fi
 					;;
 			esac
@@ -9574,52 +10836,364 @@ EOF_CH_L
 			*) _donor_cands="${_donor_cands} ${_dm_mac}|${FLAT_BH_PFX:-172.31.253}.1|${_dm_bh_ip}|${FLAT_BH_DEV:-br-meshbh}" ;;
 		esac
 	done
-	# Expire ANY previously installed proto 198 peer route whose verified peer has disappeared or changed!
-	_mesh_expire_stale_peer_routes "$_active_p198"
 	_mesh_sync_ctrl_marp "$lan_dev" "$_ctrl_marp_ips"
 	command -v _mesh_sync_ctrl_donor_peers >/dev/null 2>&1 && _mesh_sync_ctrl_donor_peers "$_donor_cands" || true
 
+	local _seen_node_ips=" " _seen_node_macs=" " _seen_ip_macs=" " _node_td_map=" " _bssid_to_ip_map=" " _ip_to_via_map=" "
+	if [ -n "$master_bssid" ]; then
+		_bssid_to_ip_map="${_bssid_to_ip_map}$(printf '%s' "$master_bssid" | tr 'a-z' 'A-Z')|${lip} "
+		_node_td_map="${_node_td_map}${lip}|0 "
+	fi
 	if [ -f "$tmp_nodes" ]; then
-		while IFS='|' read -r nip nmac rhost rmodel rmbssid rubssid rusig rtd rdslot; do
+		local _tree_nodes="" _tn_exp=0 _tn_got=0
+		_tn_exp=$(awk 'NF>0{c++} END{print c+0}' "$tmp_nodes" 2>/dev/null || echo 0)
+		if ! _tree_nodes=$(_mesh_resolve_peer_tree "$tmp_nodes" "$lip" "$master_bssid" "${MAX_MESH_TIER:-5}"); then
+			_routed_inc="true"
+		fi
+		while IFS='|' read -r nip parent_ip nmac rhost rmodel rmbssid rusig _eff_td rdslot rrelst _tr_cyc; do
 			[ -n "$nip" ] || continue
-			local parent_ip="$lip" _eff_td="${rtd:-1}" _is_rel="false"
-			[ -n "$rmbssid" ] && _is_rel="true"
-			if [ -n "$rubssid" ] && [ "$rubssid" != "$master_bssid" ]; then
-				local matched_parent
-				matched_parent=$(awk -F'|' -v ub="$rubssid" -v self="$nip" '$1!=self && (($5!="" && $5==ub) || ($2!="" && $2==ub)) {print $1; exit}' "$tmp_nodes")
-				if [ -n "$matched_parent" ]; then
-					parent_ip="$matched_parent"
-					_eff_td="2"
-				fi
-			elif [ -n "$rubssid" ] && [ -n "$master_bssid" ] && [ "$rubssid" = "$master_bssid" ]; then
-				_eff_td="1"
+			_tn_got=$((_tn_got + 1))
+			[ "$_tr_cyc" = "1" ] && _routed_inc="true"
+			local _nm_u=""
+			_nm_u=$(printf '%s' "$nmac" | tr 'a-z' 'A-Z')
+			_seen_node_ips="${_seen_node_ips}${nip} "
+			_node_td_map="${_node_td_map}${nip}|${_eff_td:-1} "
+			_ip_to_via_map="${_ip_to_via_map}${nip}|${nip} "
+			if [ -n "$_nm_u" ]; then
+				_seen_node_macs="${_seen_node_macs}${_nm_u} "
+				_seen_ip_macs="${_seen_ip_macs}${nip}|${_nm_u} "
+			fi
+			local _is_rel="null"
+			rmbssid=$(printf '%s' "$rmbssid" | tr 'a-z' 'A-Z')
+			case "$rmbssid" in
+				[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+					case "$rmbssid" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) rmbssid="" ;; esac ;;
+				*) rmbssid="" ;;
+			esac
+			if [ -n "$rmbssid" ]; then
+				_is_rel="true"
+				_bssid_to_ip_map="${_bssid_to_ip_map}${rmbssid}|${nip} "
+			elif [ "$rrelst" = "false" ]; then
+				_is_rel="false"
 			fi
 			peer_count=$((peer_count + 1))
 			[ -z "$rmodel" ] && rmodel="Router Phụ #${peer_count}"
 			[ -z "$rhost" ] && rhost="DOANDUY"
-			local item="{\"ip\":\"$(json_esc "$nip")\",\"parent_ip\":\"$(json_esc "$parent_ip")\",\"mac\":\"$(json_esc "$nmac")\",\"name\":\"$(json_esc "$rhost")\",\"model\":\"$(json_esc "$rmodel")\",\"signal\":\"$(json_esc "$rusig")\",\"tier_depth\":${_eff_td:-1},\"donor_slot_id\":${rdslot:-0},\"relay_ap\":${_is_rel},\"url\":\"http://${nip}\"}"
+			local item="{\"ip\":\"$(json_esc "$nip")\",\"parent_ip\":\"$(json_esc "$parent_ip")\",\"mac\":\"$(json_esc "$nmac")\",\"mesh_bssid\":\"$(json_esc "$rmbssid")\",\"name\":\"$(json_esc "$rhost")\",\"model\":\"$(json_esc "$rmodel")\",\"signal\":\"$(json_esc "$rusig")\",\"tier_depth\":${_eff_td:-1},\"donor_slot_id\":${rdslot:-0},\"relay_ap\":${_is_rel},\"url\":\"http://${nip}\"}"
 			[ -z "$peer_list" ] && peer_list="$item" || peer_list="${peer_list},${item}"
-		done < "$tmp_nodes"
+		done <<EOF_TN
+$_tree_nodes
+EOF_TN
+		[ "$_tn_got" -eq "$_tn_exp" ] || _routed_inc="true"
 	fi
 
-	if [ "$role" != "controller" ]; then
-		{ [ -f "$tmp_nodes" ] && cut -d'|' -f2 "$tmp_nodes"; [ -f "$tmp_children" ] && cut -d'|' -f3 "$tmp_children"; } 2>/dev/null | grep -E '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$' | tr 'a-z' 'A-Z' | sort -u > /tmp/doanduy_mesh_descendant_macs 2>/dev/null || rm -f /tmp/doanduy_mesh_descendant_macs 2>/dev/null || true
-	fi
-	sync_mesh_mgmt_aliases "$tmp_nodes" "$tmp_children" "$tmp_resolved" >/dev/null 2>&1
-	rm -f "$tmp_nodes" "$tmp_children"
+	# Stage A: Directly probe & cryptographically verify candidate routed children BEFORE installing permanent routes or management aliases!
+	local _tmp_cver="" _tmp_catt="" _tmp_ver_ch="" _seen_cand_cips=" " _all_rep_ipmacs=" "
+	_tmp_ver_ch=$(mktemp /tmp/mesh_verch.XXXXXX 2>/dev/null || true)
+	if [ -s "$tmp_children" ]; then
+		_tmp_cver=$(mktemp /tmp/mesh_cver.XXXXXX 2>/dev/null || true)
+		_tmp_catt=$(mktemp /tmp/mesh_catt.XXXXXX 2>/dev/null || true)
+		if [ -z "$_tmp_cver" ] || [ ! -f "$_tmp_cver" ] || [ -z "$_tmp_catt" ] || [ ! -f "$_tmp_catt" ]; then
+			_routed_inc="true"
+		fi
+		while IFS='|' read -r cip via_nip cmac chost cmodel csig csub_rep; do
+			[ -n "$cip" ] || continue
+			local _cm_u=""
+			_cm_u=$(printf '%s' "$cmac" | tr 'a-z' 'A-Z')
+			if [ -n "$_cm_u" ] && [ "$_cm_u" != "RELAY" ]; then
+				case "$_seen_ip_macs" in *" ${cip}|${_cm_u} "*) continue ;; esac
+			fi
+			case "$_seen_node_ips" in *" ${cip} "*) _routed_inc="true"; continue ;; esac
+			if [ -n "$_cm_u" ] && [ "$_cm_u" != "RELAY" ]; then
+				case "$_seen_node_macs" in *" ${_cm_u} "*) _routed_inc="true"; continue ;; esac
+			fi
+			case "$_seen_cand_cips" in *" ${cip}|${via_nip}|${_cm_u} "*) continue ;; esac
+			case "$_seen_cand_cips" in *" ${cip}|${via_nip}|"*) _routed_inc="true" ;; esac
+			_seen_cand_cips="${_seen_cand_cips}${cip}|${via_nip}|${_cm_u} "
+			local _c_mb="" _c_ub="" _c_is_rel="null" _c_auth_ok=0 _c_sub_ver="" _cn="" _cprobe="" _tmp_pr_added=0 _tmp_pr_old_gw=""
+			if [ -n "$cip" ] && [ -n "$_cm_u" ] && [ "$_cm_u" != "RELAY" ] && command -v _mesh_relay_auth_sig >/dev/null 2>&1 && command -v lua >/dev/null 2>&1; then
+				[ -r /proc/sys/kernel/random/uuid ] && _cn=$(tr -d '-\r\n' < /proc/sys/kernel/random/uuid 2>/dev/null || true)
+				if [ "${#_cn}" -lt 8 ] && command -v hexdump >/dev/null 2>&1 && [ -r /dev/urandom ]; then
+					_cn=$(hexdump -n 16 -e '16/1 "%02x"' /dev/urandom 2>/dev/null || true)
+				fi
+				[ "${#_cn}" -lt 8 ] && _cn="c$(date +%s 2>/dev/null || echo 0)_$$"
+				_cn=$(printf '%s' "$_cn" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)
+				# Probe over existing FIB first; if unreachable, probe via isolated policy table 197 (pref 196, iif lo tcp/80, protocol 198) under exclusive flock so table main, forwarded traffic, and any foreign policy rules/routes are NEVER touched!
+				local _tried_probe=0
+				if [ -n "$(ip -4 route get "$cip" 2>/dev/null | awk -v ld="${lan_dev:-br-lan}" 'NR==1 && index($0, " dev " ld " ") > 0 {print 1; exit}')" ]; then
+					_tried_probe=1
+					_cprobe=$(fetch_http_fast "http://${cip}/cgi-bin/mesh_probe?nonce=${_cn}" || true)
+				fi
+				if [ -z "$_cprobe" ] && printf '%s' "$cip" | grep -qE '^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$' && [ -n "$via_nip" ] && ! mesh_cidr_overlaps_connected "${cip}/32" "$connected_cidrs"; then
+					local _plk="/var/lock/doanduy_mesh_probe_rt.lock" _plocked=0 _pw=0 _r196="" _t197=""
+					mkdir -p /var/lock 2>/dev/null || true
+					if command -v flock >/dev/null 2>&1 && { command exec 3>>"$_plk"; } 2>/dev/null; then
+						while ! flock -x -n 3 2>/dev/null; do
+							_pw=$((_pw + 1))
+							[ "$_pw" -ge 10 ] && break
+							usleep 100000 2>/dev/null || sleep 1
+						done
+						[ "$_pw" -lt 10 ] && _plocked=1 || { { command exec 3>&-; } 2>/dev/null || true; }
+					fi
+					if [ "$_plocked" = "1" ]; then
+						if _r196=$(_mesh_show_probe_rules) && _mesh_rules_all_owned_probe "$_r196" && \
+						   _t197=$(_mesh_show_table_197) && _mesh_routes_all_p198 "$_t197"; then
+							_mesh_cleanup_owned_probe_policy
+							if [ -n "$lan_dev" ]; then
+								ip -4 route add "${cip}/32" via "$via_nip" dev "$lan_dev" proto 198 table 197 2>/dev/null && \
+								ip -4 rule add pref 196 iif lo to "${cip}/32" ipproto tcp dport 80 lookup 197 protocol 198 2>/dev/null && _tmp_pr_added=1
+							else
+								ip -4 route add "${cip}/32" via "$via_nip" proto 198 table 197 2>/dev/null && \
+								ip -4 rule add pref 196 iif lo to "${cip}/32" ipproto tcp dport 80 lookup 197 protocol 198 2>/dev/null && _tmp_pr_added=1
+							fi
+							if [ "$_tmp_pr_added" = "1" ]; then
+								_tried_probe=1
+								_cprobe=$(fetch_http_fast "http://${cip}/cgi-bin/mesh_probe?nonce=${_cn}" || true)
+								_mesh_cleanup_owned_probe_policy
+							else
+								_mesh_cleanup_owned_probe_policy
+							fi
+						fi
+						{ command exec 3>&-; } 2>/dev/null || true
+					fi
+				fi
+				[ "$_tried_probe" = "1" ] || _cprobe=$(fetch_http_fast "http://${cip}/cgi-bin/mesh_probe?nonce=${_cn}" || true)
+				if [ -n "$_cprobe" ]; then
+					local _cr="" _cip_j="" _cmac_j="" _csub_j="" _chr_j="" _cauth_j="" _cts_j="" _cnon_j="" _cchs_j="" _cexp="" _cq="" _cmb="" _croff="" _cra="" _cub="" _cer=""
+					_cr=$(printf '%s' "$_cprobe" | jsonfilter -e '@.role' 2>/dev/null || true)
+					_cip_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.ip' 2>/dev/null || true)
+					_cmac_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z')
+					_csub_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.lan_subnet' 2>/dev/null || true)
+					_chr_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.host_routes' 2>/dev/null | tr -cd '0-9.,')
+					_cauth_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.mesh_auth' 2>/dev/null || true)
+					_cts_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9')
+					_cnon_j=$(printf '%s' "$_cprobe" | jsonfilter -e '@.nonce' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
+					case "$_cr" in
+						node|relay|mesh_node)
+							if [ "$_cip_j" = "$cip" ] && [ "$_cmac_j" = "$_cm_u" ] && [ "$_cnon_j" = "$_cn" ] && [ -n "$_cauth_j" ]; then
+								_cchs_j=$(_mesh_extract_children_subs "$_cprobe")
+								_cexp=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$_cr" "$cip" "$_cm_u" "$_csub_j" "$_cchs_j" "${_cts_j:-0}" "$_cn" "$_chr_j")
+								if [ -n "$_cexp" ] && [ "$_cauth_j" = "$_cexp" ]; then
+									_c_sub_ver=$(printf '%s' "$_csub_j" | tr -d '|\r\n')
+									_cq=$(printf '%s' "$_cprobe" | lua -e '
+										local ok,c=pcall(require,"cjson.safe"); if not ok then return end
+										local d=c.decode(io.read("*a") or "")
+										if type(d)~="table" then return end
+										local function nm(v)
+											if type(v)~="string" or #v~=17 then return "" end
+											local u=v:upper()
+											if u:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and u~="00:00:00:00:00:00" and u~="FF:FF:FF:FF:FF:FF" then return u end
+											return ""
+										end
+										local mb=nm(d.mesh_bssid); local ub=nm(d.uplink_bssid)
+										local roff=(d.relay_ap_off==true) and "true" or "false"
+										local td=""
+										if type(d.tier_depth)=="number" and d.tier_depth==math.floor(d.tier_depth) and d.tier_depth>=0 and d.tier_depth<=99 then
+											td=string.format("%d", d.tier_depth)
+										end
+										local cinc=""
+										if d.children_incomplete==true then cinc="true" elseif d.children_incomplete==false then cinc="false" end
+										local ch_ips=""
+										if type(d.children)=="table" then
+											local t={}
+											for _,ch in ipairs(d.children) do
+												if type(ch)=="table" and type(ch.ip)=="string" and #ch.ip>0 then
+													local ci=ch.ip:gsub("[|,\r\n @]","")
+													local cm=nm(ch.mac)
+													t[#t+1]=ci.."@"..cm
+												end
+											end
+											ch_ips=table.concat(t,",")
+										end
+										local ra=""
+										if type(d.relay_auth)=="string" and #d.relay_auth==64 then
+											local r=d.relay_auth:lower()
+											if r:match("^[0-9a-f]+$") then ra=r end
+										end
+										io.write(mb.."|"..roff.."|"..ra.."|"..ub.."|"..td.."|"..cinc.."|"..ch_ips)
+									' 2>/dev/null || true)
+									if [ -n "$_cq" ]; then
+										local _ctd_j="" _ccinc_j="" _cchips_j="" _cch_ent=""
+										IFS='|' read -r _cmb _croff _cra _cub _ctd_j _ccinc_j _cchips_j <<EOF_CRQ
+$_cq
+EOF_CRQ
+										if [ -n "$_cra" ] && [ -n "$_ctd_j" ] && [ -n "$_cub" ] && [ -n "$_ccinc_j" ]; then
+											_cer=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "$_cr" "$cip" "$_cm_u" "${_cts_j:-0}" "$_cn" "$_cmb" "$_croff" "$_cub" "$_ctd_j" "$_ccinc_j" 2>/dev/null || true)
+											if [ -n "$_cer" ] && [ "$_cra" = "$_cer" ]; then
+												[ "$_ccinc_j" = "false" ] || _routed_inc="true"
+												if [ -n "$_cchips_j" ]; then
+													for _cch_ent in $(printf '%s' "$_cchips_j" | tr ',' ' '); do
+														[ -n "$_cch_ent" ] && _all_rep_ipmacs="${_all_rep_ipmacs}${_cch_ent} "
+													done
+												fi
+												_c_ub="$_cub"
+												if [ -n "$_cmb" ]; then
+													_c_mb="$_cmb"
+													_c_is_rel="true"
+													_c_auth_ok=1
+												elif [ "$_croff" = "true" ]; then
+													_c_is_rel="false"
+													_c_auth_ok=1
+												fi
+											fi
+										fi
+									fi
+								fi
+							fi
+							;;
+					esac
+				fi
+			fi
+			if [ "$_c_auth_ok" = "1" ] && [ -n "$_c_ub" ] && [ -n "$_tmp_cver" ] && [ -f "$_tmp_cver" ]; then
+				chost=$(printf '%s' "$chost" | tr -d '|\r\n')
+				cmodel=$(printf '%s' "$cmodel" | tr -d '|\r\n')
+				csig=$(printf '%s' "$csig" | tr -d '|\r\n')
+				if ! printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$cip" "$via_nip" "$_cm_u" "$chost" "$cmodel" "$csig" "$_c_mb" "$_c_is_rel" "$_c_ub" "$_c_sub_ver" >> "$_tmp_cver" 2>/dev/null; then
+					_routed_inc="true"
+				fi
+			else
+				_routed_inc="true"
+			fi
+		done < "$tmp_children"
 
+		# Multi-pass topological resolution: attach ONLY children whose signed uplink_bssid matches a verified parent's signed mesh_bssid!
+		if [ -n "$_tmp_cver" ] && [ -s "$_tmp_cver" ] && [ -n "$_tmp_catt" ] && [ -f "$_tmp_catt" ]; then
+			local _cpass=0 _cprog=1 _maxp="${MAX_MESH_TIER:-5}"
+			while [ "$_cpass" -lt "$_maxp" ] && [ "$_cprog" = "1" ]; do
+				_cpass=$((_cpass + 1))
+				_cprog=0
+				while IFS='|' read -r cip via_nip _cm_u chost cmodel csig _c_mb _c_is_rel _c_ub _c_sub_ver; do
+					[ -n "$cip" ] || continue
+					case "$_seen_node_ips" in *" ${cip} "*) continue ;; esac
+					case "$_seen_node_macs" in *" ${_cm_u} "*) continue ;; esac
+					local _cpar_raw="" _bm_e="" _p_td="" _ntm_e="" _c_td=2
+					for _bm_e in $_bssid_to_ip_map; do
+						case "$_bm_e" in "${_c_ub}|"*) _cpar_raw="${_bm_e#*|}" ;; esac
+					done
+					[ -n "$_cpar_raw" ] || continue
+					local _ver_via="" _vm_e=""
+					for _vm_e in $_ip_to_via_map; do
+						case "$_vm_e" in "${_cpar_raw}|"*) _ver_via="${_vm_e#*|}" ;; esac
+					done
+					[ -n "$_ver_via" ] || continue
+					for _ntm_e in $_node_td_map; do
+						case "$_ntm_e" in "${_cpar_raw}|"*) _p_td="${_ntm_e#*|}" ;; esac
+					done
+					case "$_p_td" in ''|*[!0-9]*) _p_td=1 ;; esac
+					_c_td=$(( _p_td + 1 ))
+					[ "$_c_td" -gt "${MAX_MESH_TIER:-5}" ] && _c_td="${MAX_MESH_TIER:-5}"
+					if ! printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$cip" "$_ver_via" "$_cpar_raw" "$_cm_u" "$chost" "$cmodel" "$csig" "$_c_mb" "$_c_is_rel" "$_c_td" "$_c_sub_ver" >> "$_tmp_catt" 2>/dev/null; then
+						_routed_inc="true"
+						continue
+					fi
+					_seen_node_ips="${_seen_node_ips}${cip} "
+					_seen_node_macs="${_seen_node_macs}${_cm_u} "
+					_seen_ip_macs="${_seen_ip_macs}${cip}|${_cm_u} "
+					_node_td_map="${_node_td_map}${cip}|${_c_td} "
+					_ip_to_via_map="${_ip_to_via_map}${cip}|${_ver_via} "
+					[ -n "$_c_mb" ] && _bssid_to_ip_map="${_bssid_to_ip_map}${_c_mb}|${cip} "
+					_cprog=1
+				done < "$_tmp_cver"
+			done
+			# Any verified child that could NOT attach to a verified parent marks routed_incomplete=true!
+			while IFS='|' read -r cip via_nip _cm_u _rest; do
+				[ -n "$cip" ] || continue
+				case "$_seen_ip_macs" in *" ${cip}|${_cm_u} "*) ;; *) _routed_inc="true" ;; esac
+			done < "$_tmp_cver"
+		fi
+		# Any child (IP,MAC) reported by a verified routed child that did NOT end up verified & attached in _seen_ip_macs marks routed_incomplete=true!
+		local _rc_chk="" _rc_ip="" _rc_mac=""
+		for _rc_chk in $_all_rep_ipmacs; do
+			[ -n "$_rc_chk" ] || continue
+			_rc_ip="${_rc_chk%@*}"
+			_rc_mac="${_rc_chk#*@}"
+			if [ -z "$_rc_ip" ] || [ -z "$_rc_mac" ]; then
+				_routed_inc="true"
+				continue
+			fi
+			case "$_seen_ip_macs" in *" ${_rc_ip}|${_rc_mac} "*) ;; *) _routed_inc="true" ;; esac
+		done
+		[ -n "$_tmp_cver" ] && rm -f "$_tmp_cver" 2>/dev/null || true
+	fi
+
+	# Stage B: Install permanent subnet routes & management aliases ONLY for verified, parent-matched routed children!
+	# Seed _stageb_pfx_gw with already-installed direct-peer proto-198 routes so Stage B NEVER silently overwrites a direct peer's /24!
+	local _stageb_pfx_gw=" ${_active_p198} "
+	if [ -n "$_tmp_catt" ] && [ -s "$_tmp_catt" ]; then
+		if [ -z "$_tmp_ver_ch" ] || [ ! -f "$_tmp_ver_ch" ]; then
+			_routed_inc="true"
+		fi
+		while IFS='|' read -r cip via_nip _cpar_raw _cm_u chost cmodel csig _c_mb _c_is_rel _c_td _c_sub_ver; do
+			[ -n "$cip" ] || continue
+			local c_net="${cip%.*}.0/24" _p_conf=0 _sg_e=""
+			for _sg_e in $_stageb_pfx_gw; do
+				case "$_sg_e" in "${c_net}|"*) [ "${_sg_e#*|}" != "$via_nip" ] && _p_conf=1 ;; esac
+			done
+			if [ "$_p_conf" = "1" ]; then
+				_routed_inc="true"
+				if printf '%s' "$cip" | grep -qE '^192\.168\.[0-9]{1,3}\.[0-9]{1,3}$' && ! mesh_cidr_overlaps_connected "${cip}/32" "$connected_cidrs"; then
+					if _mesh_atomic_install_p198_route "${cip}/32" "$cip" "$via_nip" "$lan_dev"; then
+						_active_p198="${_active_p198} ${cip}/32|${via_nip}"
+					fi
+				fi
+			elif mesh_safe_install_peer_route "$c_net" "$via_nip" "$lan_dev" "$connected_cidrs"; then
+				_active_p198="${_active_p198} ${c_net}|${via_nip}"
+				_stageb_pfx_gw="${_stageb_pfx_gw}${c_net}|${via_nip} "
+			else
+				_routed_inc="true"
+			fi
+			if [ -n "$_c_sub_ver" ] && [ "$_c_sub_ver" != "$c_net" ]; then
+				local _s_conf=0
+				for _sg_e in $_stageb_pfx_gw; do
+					case "$_sg_e" in "${_c_sub_ver}|"*) [ "${_sg_e#*|}" != "$via_nip" ] && _s_conf=1 ;; esac
+				done
+				if [ "$_s_conf" = "1" ]; then
+					_routed_inc="true"
+				elif mesh_safe_install_peer_route "$_c_sub_ver" "$via_nip" "$lan_dev" "$connected_cidrs"; then
+					_active_p198="${_active_p198} ${_c_sub_ver}|${via_nip}"
+					_stageb_pfx_gw="${_stageb_pfx_gw}${_c_sub_ver}|${via_nip} "
+				else
+					_routed_inc="true"
+				fi
+			fi
+			if [ -n "$_tmp_ver_ch" ] && [ -f "$_tmp_ver_ch" ]; then
+				if ! printf '%s|%s|%s|%s|%s|%s\n' "$cip" "$_cpar_raw" "$_cm_u" "$chost" "$cmodel" "$csig" >> "$_tmp_ver_ch" 2>/dev/null; then
+					_routed_inc="true"
+				fi
+			fi
+		done < "$_tmp_catt"
+	fi
+	# Expire ANY previously installed proto 198 peer route whose verified peer or verified routed child disappeared/failed!
+	_mesh_expire_stale_peer_routes "$_active_p198"
+	sync_mesh_mgmt_aliases "$tmp_nodes" "$_tmp_ver_ch" "$tmp_resolved" >/dev/null 2>&1
+	rm -f "$tmp_nodes" "$tmp_children" "$_tmp_ver_ch"
+
+	local _cip_to_aip_map=" "
 	if [ -f "$tmp_resolved" ]; then
-		while IFS='|' read -r aip cip cpar cmac chost cmodel csig; do
-			[ -n "$aip" ] || continue
+		while IFS='|' read -r aip cip _rest; do
+			[ -n "$aip" ] && [ -n "$cip" ] && _cip_to_aip_map="${_cip_to_aip_map}${cip}|${aip} "
+		done < "$tmp_resolved"
+		rm -f "$tmp_resolved"
+	fi
+	if [ -n "$_tmp_catt" ] && [ -s "$_tmp_catt" ]; then
+		while IFS='|' read -r cip via_nip _cpar_raw _cm_u chost cmodel csig _c_mb _c_is_rel _c_td _c_sub_ver; do
+			[ -n "$cip" ] || continue
+			local aip="$cip" _cpar_out="$_cpar_raw" _cm_e=""
+			for _cm_e in $_cip_to_aip_map; do
+				case "$_cm_e" in
+					"${cip}|"*) aip="${_cm_e#*|}" ;;
+					"${_cpar_raw}|"*) _cpar_out="${_cm_e#*|}" ;;
+				esac
+			done
 			peer_count=$((peer_count + 1))
 			auth_peer_count=$((auth_peer_count + 1))
 			[ -z "$cmodel" ] && cmodel="Router Phụ #${peer_count}"
 			[ -z "$chost" ] && chost="DOANDUY"
-			local citem="{\"ip\":\"$(json_esc "$aip")\",\"real_ip\":\"$(json_esc "$cip")\",\"parent_ip\":\"$(json_esc "$cpar")\",\"mac\":\"$(json_esc "${cmac:-RELAY}")\",\"name\":\"$(json_esc "$chost")\",\"model\":\"$(json_esc "$cmodel")\",\"signal\":\"$(json_esc "${csig:-Online}")\",\"url\":\"http://${aip}\"}"
+			local citem="{\"ip\":\"$(json_esc "$aip")\",\"real_ip\":\"$(json_esc "$cip")\",\"parent_ip\":\"$(json_esc "$_cpar_out")\",\"mac\":\"$(json_esc "$_cm_u")\",\"mesh_bssid\":\"$(json_esc "$_c_mb")\",\"tier_depth\":${_c_td},\"relay_ap\":${_c_is_rel},\"name\":\"$(json_esc "$chost")\",\"model\":\"$(json_esc "$cmodel")\",\"signal\":\"$(json_esc "${csig:-Online}")\",\"url\":\"http://${aip}\"}"
 			[ -z "$peer_list" ] && peer_list="$citem" || peer_list="${peer_list},${citem}"
-		done < "$tmp_resolved"
-		rm -f "$tmp_resolved"
+		done < "$_tmp_catt"
 	fi
+	[ -n "$_tmp_catt" ] && rm -f "$_tmp_catt" 2>/dev/null || true
 
 	# Display-only fallback for connecting WDS station: NEVER increments auth_peer_count (Carryover 7)!
 	if [ "$peer_count" -eq 0 ] && [ "${wds_cnt:-0}" -gt 0 ]; then
@@ -9629,7 +11203,7 @@ EOF_CH_L
 		peer_count=1
 		peer_list="{\"ip\":\"${lan_prefix}.10\",\"parent_ip\":\"$(json_esc "$lip")\",\"mac\":\"$(json_esc "${wmac:-WDS}")\",\"name\":\"DOANDUY\",\"model\":\"Router Phụ\",\"signal\":\"$(json_esc "${wsig:--45 dBm}")\",\"url\":\"http://${lan_prefix}.10\"}"
 	fi
-	echo "${peer_count}|${auth_peer_count}|[${peer_list}]"
+	printf '%s|%s|%s|[%s]\n' "$peer_count" "$auth_peer_count" "${_routed_inc:-false}" "$peer_list"
 }
 
 _mesh_peer_auth_sig() {
@@ -9643,6 +11217,53 @@ _mesh_peer_auth_sig() {
 	else
 		printf '%s' "$_base" | md5sum 2>/dev/null | awk '{print $1}'
 	fi
+}
+
+_mesh_resolve_peer_tree() {
+	local _nodes_f="$1" _lip="$2" _mbss="$3" _maxt="${4:-${MAX_MESH_TIER:-5}}"
+	[ -r "$_nodes_f" ] || return 0
+	awk -F'|' -v lip="$_lip" -v mbss="$_mbss" -v maxt="$_maxt" '
+		NF >= 9 {
+			n++; ip[n]=$1; mac[n]=$2; host[n]=$3; mod[n]=$4; mb[n]=$5; ub[n]=$6; sig[n]=$7; rtd[n]=$8; dsl[n]=$9; rst[n]=(NF>=10 && $10!="") ? $10 : "null";
+			if ($5 != "") by_bss[$5] = $1;
+			if ($2 != "") by_mac[$2] = $1;
+		}
+		END {
+			for (i = 1; i <= n; i++) {
+				p = lip; matched[i] = 0;
+				if (ub[i] != "" && ub[i] != mbss) {
+					if (ub[i] in by_bss && by_bss[ub[i]] != ip[i]) { p = by_bss[ub[i]]; matched[i] = 1; }
+					else if (ub[i] in by_mac && by_mac[ub[i]] != ip[i]) { p = by_mac[ub[i]]; matched[i] = 1; }
+				}
+				par[ip[i]] = p;
+				idx_by_ip[ip[i]] = i;
+			}
+			for (i = 1; i <= n; i++) {
+				cur = ip[i]; d = 0; seen = "," cur ","; ok = 1; unres_base = 0; unres_par = 0; reached_root = 0;
+				while (cur != lip && d <= n) {
+					ci = idx_by_ip[cur];
+					nxt = (cur in par) ? par[cur] : lip;
+					if (nxt == lip) {
+						if (ci > 0 && matched[ci] == 0 && !(mbss != "" && ub[ci] == mbss)) {
+							unres_base = (rtd[ci] + 0 >= 1) ? (rtd[ci] + 0) : 1;
+							d += unres_base;
+							if (ub[ci] != "") unres_par = 1;
+						} else {
+							d++;
+						}
+						reached_root = 1;
+						break;
+					}
+					if (index(seen, "," nxt ",") > 0) { ok = 0; break; }
+					seen = seen nxt ",";
+					cur = nxt; d++;
+				}
+				if (!ok || !reached_root || d < 1) { p_out = lip; d = 1; cyc = 1; }
+				else { p_out = par[ip[i]]; if (d > maxt) d = maxt; cyc = unres_par ? 1 : 0; }
+				print ip[i] "|" p_out "|" mac[i] "|" host[i] "|" mod[i] "|" mb[i] "|" sig[i] "|" d "|" dsl[i] "|" rst[i] "|" cyc;
+			}
+		}
+	' "$_nodes_f" 2>/dev/null
 }
 
 _mesh_sync_node_upstream_hosts() {
@@ -9778,7 +11399,8 @@ _mesh_safe_install_host_route() {
 				;;
 		esac
 	fi
-	ip route replace "${_hip}/32" via "$_gw" dev "$_ldev" proto 198 2>/dev/null
+	_mesh_atomic_install_p198_route "${_hip}/32" "$_hip" "$_gw" "$_ldev"
+	return $?
 }
 
 _mesh_sync_ctrl_marp() {
@@ -9874,19 +11496,36 @@ _mesh_extract_children_subs() {
 }
 
 _mesh_expire_stale_peer_routes() {
-	local _keep=" $1 " _line="" _dst="" _dst_k="" _gw=""
+	local _keep=" $1 " _line="" _dst="" _dst_k="" _gw="" _met=""
 	command -v ip >/dev/null 2>&1 || return 0
+	if command -v _mesh_cleanup_owned_probe_policy >/dev/null 2>&1 && command -v flock >/dev/null 2>&1 && mkdir -p /var/lock 2>/dev/null && { command exec 3>>/var/lock/doanduy_mesh_probe_rt.lock; } 2>/dev/null; then
+		if flock -x -n 3 2>/dev/null; then
+			_mesh_cleanup_owned_probe_policy
+		fi
+		{ command exec 3>&-; } 2>/dev/null || true
+	fi
 	ip -4 route show proto 198 2>/dev/null | while IFS= read -r _line; do
 		[ -n "$_line" ] || continue
 		_dst=$(printf '%s\n' "$_line" | awk '{print $1}')
 		_gw=$(printf '%s\n' "$_line" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+		_met=$(printf '%s\n' "$_line" | awk '{for(i=1;i<=NF;i++) if($i=="metric"){print $(i+1); exit}}')
 		[ -n "$_dst" ] || continue
+		if [ "$_met" = "511" ] || [ "$_met" = "513" ]; then
+			if [ -n "$_gw" ]; then
+				ip -4 route del "$_dst" via "$_gw" proto 198 metric "$_met" 2>/dev/null || ip -4 route del "$_dst" proto 198 metric "$_met" 2>/dev/null || true
+			else
+				ip -4 route del "$_dst" proto 198 metric "$_met" 2>/dev/null || true
+			fi
+			continue
+		fi
 		_dst_k="$_dst"
 		case "$_dst_k" in */*) ;; *) _dst_k="${_dst_k}/32" ;; esac
 		case "$_keep" in
 			*" ${_dst}|${_gw} "*|*" ${_dst_k}|${_gw} "*) ;;
 			*)
-				if [ -n "$_gw" ]; then
+				if [ -n "$_gw" ] && [ -n "$_met" ]; then
+					ip -4 route del "$_dst" via "$_gw" proto 198 metric "$_met" 2>/dev/null || ip -4 route del "$_dst" via "$_gw" proto 198 2>/dev/null || ip -4 route del "$_dst" proto 198 2>/dev/null || true
+				elif [ -n "$_gw" ]; then
 					ip -4 route del "$_dst" via "$_gw" proto 198 2>/dev/null || ip -4 route del "$_dst" proto 198 2>/dev/null || true
 				else
 					ip -4 route del "$_dst" proto 198 2>/dev/null || true
@@ -9920,19 +11559,6 @@ refresh_status_cache() {
 
 	if [ "$role" = "controller" ]; then
 		printf '0\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
-	elif [ "$role" = "node" ]; then
-		local _cur_td_f="" _sta_ssid_c="" _sta_if_c=""
-		_cur_td_f=$(cat /tmp/doanduy_mesh_tier_depth 2>/dev/null | tr -cd '0-9' || true)
-		_sta_if_c=$(get_mesh_sta_ifname 2>/dev/null || true)
-		[ -n "$_sta_if_c" ] && _sta_ssid_c=$(iwinfo "$_sta_if_c" info 2>/dev/null | sed -n 's/.*ESSID: "\(.*\)"/\1/p' | head -n 1 || true)
-		[ -n "$_sta_ssid_c" ] || _sta_ssid_c=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
-		if [ -n "$_sta_ssid_c" ] && [ -n "$CFG_SSID" ] && [ "$_sta_ssid_c" = "${CFG_SSID}_R" ]; then
-			printf '2\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
-		elif [ -n "$_sta_ssid_c" ] && [ -n "$CFG_SSID" ] && [ "$_sta_ssid_c" = "$CFG_SSID" ]; then
-			printf '1\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
-		elif [ -z "$_cur_td_f" ] || [ "$_cur_td_f" = "0" ]; then
-			printf '1\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
-		fi
 	fi
 	mbssid=$(get_local_mesh_ap_bssid)
 	uinfo=$(get_local_uplink_info)
@@ -9958,30 +11584,137 @@ refresh_status_cache() {
 	[ -n "$_rsc_ldev" ] || _rsc_ldev="br-lan"
 	_mesh_sync_node_upstream_hosts "$role" "$up_gw" "$lip" "$lan_ip" "$_rsc_ldev"
 
-	[ "$role" = "node" ] && children_js=$(collect_relay_children_json "$NODE_HOST_ROUTE_KEEP")
+	local _ni_cinc="false" _rc_out=""
+	if [ "$role" = "node" ]; then
+		if ! _mesh_is_l2_mode_active; then
+			_rc_out=$(collect_relay_children_json "$NODE_HOST_ROUTE_KEEP")
+			[ "${_rc_out%%|*}" = "1" ] && _ni_cinc="true"
+			children_js="${_rc_out#*|}"
+		else
+			local _l2_cmacs="" _l2_crc=0
+			_l2_cmacs=$(_mesh_get_live_direct_child_macs 2>/dev/null) || _l2_crc=$?
+			if [ "$_l2_crc" -ne 0 ]; then
+				_ni_cinc="true"
+			elif [ -n "$(printf '%s' "$_l2_cmacs" | tr -d ' \t\r\n')" ]; then
+				if [ ! -r /tmp/master_topo_auth.json ] || ! command -v lua >/dev/null 2>&1 || ! L2_MACS="$(printf '%s\n' "$_l2_cmacs" | tr '\n' ',')" lua -e '
+					local ok,c=pcall(require,"cjson.safe"); if not ok then os.exit(1) end
+					local f=io.open("/tmp/master_topo_auth.json","r"); if not f then os.exit(1) end
+					local d=c.decode(f:read("*a") or ""); f:close()
+					if type(d)~="table" or type(d.peers)~="table" then os.exit(1) end
+					local have={}
+					for _,p in ipairs(d.peers) do
+						if type(p.mac)=="string" then have[p.mac:upper()]=true end
+					end
+					for m in (os.getenv("L2_MACS") or ""):gmatch("[^,]+") do
+						m=m:upper()
+						if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and not have[m] then os.exit(1) end
+					end
+					os.exit(0)
+				' 2>/dev/null; then
+					_ni_cinc="true"
+				fi
+			fi
+		fi
+	fi
 	[ -n "$children_js" ] || children_js="[]"
 
-	local _ni_ts="" _ni_csubs="" _ni_hroutes="$NODE_HOST_ROUTES" _ni_auth="" _ni_tmp=""
+	local _ni_ts="" _ni_csubs="" _ni_hroutes="$NODE_HOST_ROUTES" _ni_auth="" _ni_rel_auth="" _ni_tmp="" _ni_reloff="false" _ni_rs=0
+	local _rsc_rlk="${MESH_RELAY_LOCK:-/var/lock/doanduy_mesh_relay.lock}" _rsc_rlocked=0 _rsc_flw=0
+	mkdir -p "$(dirname "$_rsc_rlk")" 2>/dev/null || true
+	if command -v flock >/dev/null 2>&1 && { command exec 5>>"$_rsc_rlk"; } 2>/dev/null; then
+		while ! flock -s -n 5 2>/dev/null; do
+			_rsc_flw=$((_rsc_flw + 1))
+			[ "$_rsc_flw" -ge 10 ] && break
+			usleep 200000 2>/dev/null || sleep 1
+		done
+		if [ "$_rsc_flw" -lt 10 ]; then
+			_rsc_rlocked=1
+		else
+			{ command exec 5>&-; } 2>/dev/null || true
+		fi
+	fi
+	if [ "$_rsc_rlocked" = "1" ]; then
+		mbssid=$(get_local_mesh_ap_bssid)
+		uinfo=$(get_local_uplink_info)
+		ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
+	fi
+	mbssid=$(printf '%s' "$mbssid" | tr 'a-z' 'A-Z')
+	case "$mbssid" in
+		[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+			case "$mbssid" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) mbssid="" ;; esac ;;
+		*) mbssid="" ;;
+	esac
+	ubssid=$(printf '%s' "$ubssid" | tr 'a-z' 'A-Z')
+	case "$ubssid" in
+		[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+			case "$ubssid" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) ubssid="" ;; esac ;;
+		*) ubssid="" ;;
+	esac
+	local _cur_td_ni="" _rel_supp="" _ni_td="1"
+	[ -f /tmp/doanduy_mesh_tier_depth ] && [ ! -L /tmp/doanduy_mesh_tier_depth ] && _cur_td_ni=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || true)
+	[ -f /var/run/doanduy_mesh/relay_suppressed ] && [ ! -L /var/run/doanduy_mesh/relay_suppressed ] && _rel_supp=$(tr -cd 'a-z_' < /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true)
+	if [ "$role" = "controller" ]; then
+		_ni_td="0"
+	elif [ -n "$_cur_td_ni" ]; then
+		_ni_td=$(printf '%s' "$_cur_td_ni" | awk '{v=int($1+0); if(v<1)v=1; if(v>99)v=99; print v}')
+	fi
+	if [ "$_rsc_rlocked" = "1" ] && [ -z "$mbssid" ] && [ ! -e /var/run/doanduy_mesh/relay_reload_pending ] && { [ "$CFG_RELAY_AP" != "1" ] || [ "$_rel_supp" = "tier_gate" ]; }; then
+		if ! { command -v _mesh_live_relay_ap_active >/dev/null 2>&1 && _mesh_live_relay_ap_active "$CFG_SSID"; }; then
+			_mesh_committed_relay_ap_state || _ni_rs=$?
+			[ "$_ni_rs" -eq 1 ] && _ni_reloff="true"
+		fi
+	fi
 	_ni_ts=$(date +%s 2>/dev/null || echo 0)
 	_ni_csubs=$(_mesh_extract_children_subs "{\"children\":${children_js}}")
 	_ni_auth=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$role" "$lip" "$lmac" "$lan_sub" "$_ni_csubs" "$_ni_ts" "" "$_ni_hroutes")
+	if [ "$_rsc_rlocked" = "1" ] && command -v _mesh_relay_auth_sig >/dev/null 2>&1; then
+		_ni_rel_auth=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "$role" "$lip" "$lmac" "${_ni_ts:-0}" "" "$mbssid" "$_ni_reloff" "$ubssid" "$_ni_td" "$_ni_cinc" 2>/dev/null || true)
+	fi
 	_ni_tmp=$(mktemp /tmp/mesh_node_info.XXXXXX 2>/dev/null || true)
 	if [ -n "$_ni_tmp" ] && [ ! -L "$_ni_tmp" ] && [ -f "$_ni_tmp" ] && [ ! -L /tmp/mesh_node_info.json ]; then
 		cat <<EOF > "$_ni_tmp"
-{"role":"$(json_esc "$role")","hostname":"$(json_esc "$lname")","model":"$(json_esc "$bmodel")","ip":"$(json_esc "$lip")","lan_subnet":"$(json_esc "$lan_sub")","host_routes":"$(json_esc "$_ni_hroutes")","mac":"$(json_esc "$lmac")","mesh_bssid":"$(json_esc "$mbssid")","uplink_bssid":"$(json_esc "$ubssid")","uplink_signal":"$(json_esc "$usig_lbl")","ts":${_ni_ts:-0},"mesh_auth":"$(json_esc "$_ni_auth")","children":$children_js}
+{"role":"$(json_esc "$role")","hostname":"$(json_esc "$lname")","model":"$(json_esc "$bmodel")","ip":"$(json_esc "$lip")","lan_subnet":"$(json_esc "$lan_sub")","host_routes":"$(json_esc "$_ni_hroutes")","mac":"$(json_esc "$lmac")","mesh_bssid":"$(json_esc "$mbssid")","tier_depth":${_ni_td},"max_tier":${MAX_MESH_TIER:-5},"relay_ap_off":${_ni_reloff},"children_incomplete":${_ni_cinc},"relay_auth":"$(json_esc "$_ni_rel_auth")","uplink_bssid":"$(json_esc "$ubssid")","uplink_signal":"$(json_esc "$usig_lbl")","ts":${_ni_ts:-0},"mesh_auth":"$(json_esc "$_ni_auth")","children":$children_js}
 EOF
 		chmod 644 "$_ni_tmp" 2>/dev/null || true
 		mv -f "$_ni_tmp" /tmp/mesh_node_info.json 2>/dev/null || rm -f "$_ni_tmp" 2>/dev/null || true
 	fi
+	[ "$_rsc_rlocked" = "1" ] && { command exec 5>&-; } 2>/dev/null || true
 	[ -L /www/mesh_node_info.json ] || ln -sf /tmp/mesh_node_info.json /www/mesh_node_info.json 2>/dev/null || true
 	export_mesh_lan_hosts_json "$role" "$lip" "$lname" "$bmodel" "$lan_sub" "$lan_ip"
 
 	pinfo=$(get_mesh_peers_json "$role" "$lip" "$mbssid")
 	pcnt="${pinfo%%|*}"
-	local _pinfo_rest="${pinfo#*|}" auth_pcnt=0
+	local _pinfo_rest="${pinfo#*|}" auth_pcnt=0 _p_rinc="false"
 	auth_pcnt="${_pinfo_rest%%|*}"
+	_pinfo_rest="${_pinfo_rest#*|}"
+	_p_rinc="${_pinfo_rest%%|*}"
+	[ "$_p_rinc" = "true" ] || _p_rinc="false"
 	pjson="${_pinfo_rest#*|}"
+	pjson=$(printf '%s' "$pjson" | tr -d '\r\n')
 	[ -z "$pjson" ] && pjson="[]"
+
+	if [ "$role" = "node" ]; then
+		local _cur_td_f="" _sta_ssid_c="" _sta_if_c=""
+		_cur_td_f=$(cat /tmp/doanduy_mesh_tier_depth 2>/dev/null | tr -cd '0-9' || true)
+		_sta_if_c=$(get_mesh_sta_ifname 2>/dev/null || true)
+		[ -n "$_sta_if_c" ] && _sta_ssid_c=$(_mesh_mtwifi_sta_query "$_sta_if_c" | sed -n 's/.*ESSID:[[:space:]]*"\(.*\)".*/\1/p' | head -n 1 || true)
+		[ -n "$_sta_ssid_c" ] || _sta_ssid_c=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+		if [ -n "$_sta_ssid_c" ] && [ -n "$CFG_SSID" ] && [ "$_sta_ssid_c" = "${CFG_SSID}_R" ]; then
+			local _topo_td=""
+			if command -v _mesh_auth_lookup_self_tier >/dev/null 2>&1; then
+				_topo_td=$(_mesh_auth_lookup_self_tier "$up_gw" "$lip" "${MAX_MESH_TIER:-5}" 2>/dev/null | tr -cd '0-9' || true)
+			fi
+			if [ -n "$_topo_td" ] && [ "$_topo_td" -ge 2 ] 2>/dev/null && [ "$_topo_td" -le "${MAX_MESH_TIER:-5}" ] 2>/dev/null; then
+				printf '%s\n' "$_topo_td" > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
+			else
+				printf '2\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
+			fi
+		elif [ -n "$_sta_ssid_c" ] && [ -n "$CFG_SSID" ] && [ "$_sta_ssid_c" = "$CFG_SSID" ]; then
+			printf '1\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
+		elif [ -z "$_cur_td_f" ] || [ "$_cur_td_f" = "0" ]; then
+			printf '1\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
+		fi
+	fi
 
 	local auto_idle=false is_en=false r1_tun=false
 	[ -f "$IDLE_FLAG_FILE" ] && auto_idle=true
@@ -10016,10 +11749,10 @@ EOF
 	fi
 
 	wifi_js=$(get_wifi_summary_json)
-	if [ "$role" = "controller" ]; then
-		wifi_hash=$(cat /tmp/mesh_wifi_pub_hash 2>/dev/null || true)
-	else
+	wifi_hash=$(cat /tmp/mesh_wifi_pub_hash 2>/dev/null || true)
+	if [ -z "$wifi_hash" ] && [ "$role" != "controller" ]; then
 		wifi_hash=$(cat /tmp/doanduy_mesh_applied_wifi_hash 2>/dev/null || true)
+		wifi_hash="${wifi_hash%%|*}"
 	fi
 
 	local master_model="$bmodel" master_name="$lname" rm_ip=""
@@ -10043,13 +11776,17 @@ EOF
 		master_name="DOANDUY"
 	fi
 
-	local _cf2_tmp=""
+	local _cf2_tmp="" _cache_ts="" _topo_sig=""
+	_cache_ts=$(date +%s 2>/dev/null || echo 0)
+	[ "$role" = "controller" ] && _topo_sig=$(_mesh_topo_sig "$_cache_ts" "$CFG_SSID" "$root_master_ip" "$pjson" "$_p_rinc" 2>/dev/null || true)
 	_cf2_tmp=$(mktemp /tmp/.auto_mesh_status.XXXXXX 2>/dev/null || true)
 	if [ -n "$_cf2_tmp" ] && [ -f "$_cf2_tmp" ]; then
 		cat <<EOF > "$_cf2_tmp"
 {
   "success": true,
-  "ts": $(date +%s),
+  "ts": ${_cache_ts:-0},
+  "topo_sig": "$(json_esc "$_topo_sig")",
+  "routed_incomplete": ${_p_rinc:-false},
   "enabled": $is_en,
   "auto_idle": $auto_idle,
   "r1_lan_tunnel_active": $r1_tun,
@@ -10225,6 +11962,7 @@ reconcile_once() {
 			apply_controller_role
 			echo "$now_s" > /tmp/doanduy_mesh_ctrl_ts 2>/dev/null || true
 			[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
+			command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
 			if [ ! -f /tmp/doanduy_mesh_2g_opt_done ]; then
 				local opt_w=0 _MESH_WOPS_FILE=""
 				_MESH_WOPS_FILE=$(_mesh_wops_begin)
@@ -10411,20 +12149,23 @@ reconcile_once() {
 					if [ ! -f "${NODE_PAUSED_FLAG:-/tmp/doanduy_mesh_node_paused}" ] || [ "$_l2_svc_cur" != "l2_node" ] || [ "$_l2_svc_now" -lt "$_l2_svc_last" ] || [ $((_l2_svc_now - _l2_svc_last)) -ge 15 ]; then
 						printf '%s\n' "$_l2_svc_now" > /tmp/doanduy_mesh_l2_svc_chk_ts 2>/dev/null || true
 						sync_node_services l2_node || true
+						command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
 					fi
 				fi
 			fi
 			is_epoch_current "$my_epoch" || return 0
+			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
 			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && probe_wired_mesh_upstream; then
 				log_mesh "Phát hiện dây mạng nối tới Router Chính trên $WIRED_MESH_DEV -> Chuyển sang Mesh Dây tốc độ cao!"
 				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER"
 				refresh_status_cache
 				return 0
 			fi
-			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts
 			verify_unique_node_ip
-			local _node_up_bssid="" _cur_np_hist="" _cur_mbssid=""
-			_node_up_bssid=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z')
+			local _node_uinfo="" _node_up_bssid="" _node_up_sig="" _cur_np_hist="" _cur_mbssid=""
+			_node_uinfo=$(get_local_uplink_info 2>/dev/null || true)
+			_node_up_bssid=$(printf '%s' "$_node_uinfo" | cut -d'|' -f1 | tr 'a-z' 'A-Z')
+			_node_up_sig=$(printf '%s' "$_node_uinfo" | cut -d'|' -f2 | tr -cd '0-9-')
 			[ -n "$_node_up_bssid" ] || _node_up_bssid=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
 			printf '%s' "$_node_up_bssid" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || _node_up_bssid=""
 			_cur_np_hist=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
@@ -10455,26 +12196,8 @@ reconcile_once() {
 			fi
 			[ ! -f /tmp/doanduy_mesh_hygiene_done ] && ensure_node_system_hygiene
 			ensure_node_relay_ap
-			local _rel_if="" _d_macs="" _my_lmac="" _up_aid="" _cm_ip="" _cm_bss="" _all_dmacs=""
-			if command -v resolve_mesh_backhaul_ap_ifname >/dev/null 2>&1 && command -v iw >/dev/null 2>&1; then
-				_rel_if=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
-				if [ -n "$_rel_if" ]; then
-					_d_macs=$(iw dev "$_rel_if" station dump 2>/dev/null | awk '/^Station /{print toupper($2)}' | sort -u | tr '\n' ' ')
-				fi
-			fi
-			if [ -n "$_d_macs" ]; then
-				_all_dmacs="$_d_macs"
-				for _dm_m in $_d_macs; do
-					_cm_ip=$(awk -v m="$_dm_m" 'NR>1 && toupper($4)==m && $3!="0x0"{print $1; exit}' "${MESH_ARP_FILE:-/proc/net/arp}" 2>/dev/null || true)
-					if [ -n "$_cm_ip" ] && command -v fetch_http_fast >/dev/null 2>&1; then
-						_cm_bss=$(fetch_http_fast "http://${_cm_ip}/mesh_node_info.json" 2>/dev/null | jsonfilter -e '@.mesh_bssid' 2>/dev/null | tr 'a-z' 'A-Z' || true)
-						printf '%s' "$_cm_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' && _all_dmacs="${_all_dmacs} ${_cm_bss}"
-					fi
-				done
-				printf '%s\n' $_all_dmacs | sort -u > /tmp/doanduy_mesh_descendant_macs 2>/dev/null || true
-			else
-				rm -f /tmp/doanduy_mesh_descendant_macs 2>/dev/null || true
-			fi
+			local _my_lmac="" _up_aid=""
+			rm -f /tmp/doanduy_mesh_descendant_macs 2>/dev/null || true
 			[ -r /sys/class/net/br-lan/address ] && _my_lmac=$(tr 'a-z' 'A-Z' < /sys/class/net/br-lan/address 2>/dev/null || true)
 			_up_aid="${_node_up_bssid:+${_node_up_bssid},}${_my_lmac}"
 			[ -n "$_up_aid" ] && printf '%s\n' "$_up_aid" > /tmp/doanduy_mesh_ancestor_ids 2>/dev/null || true
@@ -10489,25 +12212,61 @@ reconcile_once() {
 			_MESH_WOPS_FILE=""
 			disable_mesh_sta_powersave
 			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ]; then
-				local _dp_need=0 _dp_cur_ssid="" _dp_cur_bss="" _dp_last=0 _dp_now=0
+				local _dp_bl=0 _dp_prefr=0 _dp_roam=0 _dp_cur_ssid="" _dp_cur_bss="" _dp_cur_sig="" _dp_last=0 _dp_now=0 _dp_wcnt=0 _dp_rlast=0
 				_dp_cur_ssid=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
 				_dp_cur_bss=$(printf '%s' "${_node_up_bssid:-$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null || true)}" | tr 'a-z' 'A-Z')
+				_dp_cur_sig="$_node_up_sig"
 				if [ -n "$_dp_cur_bss" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
 					_dp_now=$(_mesh_mono_uptime_int)
-					[ "$(awk -v n="$_dp_now" -v b="$_dp_cur_bss" 'toupper($1)==b && $2+0>n {print 1; exit}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true)" = "1" ] && _dp_need=1
+					[ "$(awk -v n="$_dp_now" -v b="$_dp_cur_bss" 'toupper($1)==b && $2+0>n {print 1; exit}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true)" = "1" ] && _dp_bl=1
 				fi
-				[ "$CFG_PREFER_RELAY" = "1" ] && [ "$_dp_cur_ssid" != "${CFG_SSID}_R" ] && _dp_need=1
-				if [ "$_dp_need" = "1" ]; then
+				[ "$CFG_PREFER_RELAY" = "1" ] && [ "$_dp_cur_ssid" != "${CFG_SSID}_R" ] && _dp_prefr=1
+				if [ "$_dp_bl" = "0" ] && printf '%s' "$_dp_cur_sig" | grep -qE '^-[0-9]+$' && [ "$_dp_cur_sig" -lt -80 ] 2>/dev/null && [ "$_dp_cur_sig" -gt -115 ] 2>/dev/null; then
+					_dp_wcnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_weak_sig_cnt 2>/dev/null || echo 0)
+					_dp_wcnt=$(( ${_dp_wcnt:-0} + 1 ))
+					printf '%s\n' "$_dp_wcnt" > /tmp/doanduy_mesh_weak_sig_cnt 2>/dev/null || true
+					if [ "$_dp_wcnt" -ge 3 ]; then
+						_dp_now=$(_mesh_mono_uptime_int)
+						_dp_rlast=$(tr -cd '0-9' < /tmp/doanduy_mesh_roam_ts 2>/dev/null || echo 0)
+						[ -n "$_dp_rlast" ] || _dp_rlast=0
+						if [ "$_dp_rlast" -eq 0 ] || [ "$_dp_now" -lt "$_dp_rlast" ] || [ $((_dp_now - _dp_rlast)) -ge 300 ]; then
+							_dp_roam=1
+						fi
+					fi
+				else
+					rm -f /tmp/doanduy_mesh_weak_sig_cnt 2>/dev/null || true
+				fi
+				if [ "$_dp_bl" = "1" ] || [ "$_dp_prefr" = "1" ] || [ "$_dp_roam" = "1" ]; then
 					_dp_now=$(_mesh_mono_uptime_int)
 					_dp_last=$(cat /tmp/doanduy_mesh_prefr_scan_ts 2>/dev/null | tr -cd '0-9' || echo 0)
 					[ -n "$_dp_last" ] || _dp_last=0
 					if [ "$_dp_now" -lt "$_dp_last" ] || [ $((_dp_now - _dp_last)) -ge 20 ]; then
 						printf '%s\n' "$_dp_now" > /tmp/doanduy_mesh_prefr_scan_ts 2>/dev/null || true
-						if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ -n "$FOUND_MESH_BSSID" ] && [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_dp_cur_bss" ]; then
-							log_mesh "Dynamic Path: tự chuyển uplink Mesh sang ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, Tier ${FOUND_MESH_TIER:-1})."
-							apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
-							refresh_status_cache
-							return 0
+						local _dp_excl="" _dp_min_s=""
+						[ "$_dp_bl" = "0" ] && [ "$_dp_roam" = "1" ] && [ -n "$_dp_cur_bss" ] && _dp_excl="$_dp_cur_bss"
+						if [ "$_dp_bl" = "0" ] && [ "$_dp_prefr" = "0" ] && [ "$_dp_roam" = "1" ]; then
+							_dp_min_s=$(( _dp_cur_sig + 15 ))
+							[ "$_dp_min_s" -lt -70 ] && _dp_min_s=-70
+						fi
+						if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_EXCLUDE_BSSID="$_dp_excl" MESH_SCAN_MIN_SIG="$_dp_min_s" scan_for_master_mesh && [ -n "$FOUND_MESH_BSSID" ] && [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_dp_cur_bss" ]; then
+							local _roam_ok=0 _used_sig_roam=0
+							if [ "$_dp_bl" = "1" ] || { [ "$_dp_prefr" = "1" ] && [ "$FOUND_MESH_SSID" = "${CFG_SSID}_R" ]; }; then
+								_roam_ok=1
+							elif [ "$_dp_roam" = "1" ] && printf '%s' "${FOUND_MESH_SIG:-}" | grep -qE '^-[0-9]+$' && [ "$FOUND_MESH_SIG" -ge -70 ] 2>/dev/null && [ "$FOUND_MESH_SIG" -ge $(( _dp_cur_sig + 15 )) ] 2>/dev/null; then
+								_roam_ok=1
+								_used_sig_roam=1
+							fi
+							if [ "$_roam_ok" = "1" ]; then
+								log_mesh "Dynamic Path: tự chuyển uplink Mesh sang ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
+								if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
+									if [ "$_used_sig_roam" = "1" ]; then
+										printf '%s\n' "$_dp_now" > /tmp/doanduy_mesh_roam_ts 2>/dev/null || true
+										rm -f /tmp/doanduy_mesh_weak_sig_cnt 2>/dev/null || true
+									fi
+									refresh_status_cache
+									return 0
+								fi
+							fi
 						fi
 					fi
 				fi
@@ -10626,7 +12385,7 @@ reconcile_once() {
 				log_mesh "Mất kết nối Mesh quá ${wired_timeout}s -> Khôi phục IP mặc định 192.168.1.1 và mở lại cửa sổ dò 10 phút!"
 			else
 				[ -r /tmp/doanduy_mesh_nudge_ts ] && _last_nudge=$(tr -cd '0-9' < /tmp/doanduy_mesh_nudge_ts 2>/dev/null || echo 0)
-				local _nudge_int=45
+				local _nudge_int=45 _last_fo=0
 				[ "$_n_paired" != "paired" ] && _nudge_int=15
 				if [ "$elapsed" -ge 5 ] && { [ "${_last_nudge:-0}" -eq 0 ] || [ $((now_s - _last_nudge)) -ge "$_nudge_int" ]; }; then
 					echo "$now_s" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
@@ -10634,22 +12393,33 @@ reconcile_once() {
 					ifup mesh_uplink >/dev/null 2>&1 || true
 					uinfo=$(get_local_uplink_info)
 					ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
-					if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID" && { [ "$_n_paired" = "paired" ] || [ "$elapsed" -lt 20 ]; }; then
+					if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID" && [ "$elapsed" -lt 15 ]; then
 						probe_tier2_gateway >/dev/null 2>&1 || true
 						if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; then
 							local _u2_rd="" _u2_ch="" _u2_ss=""
 							_u2_rd=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || get_best_mesh_radio)
 							_u2_ch=$(_mesh_uci_get_committed wireless "${_u2_rd}.channel" 2>/dev/null || echo "36")
 							_u2_ss=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || echo "$CFG_SSID")
-							apply_node_role "$_u2_ss" "$_u2_ch" "$ubssid" "$_u2_rd" "2" || true
-							rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+							if apply_node_role "$_u2_ss" "$_u2_ch" "$ubssid" "$_u2_rd" "2"; then
+								rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+							fi
 						fi
-					elif [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 15 ]; then
-						local _dead_bss="" _bl_exp=0
+					fi
+					log_mesh "Tạm gián đoạn Uplink (${elapsed}s/${wired_timeout}s) -> Đang giữ cấu hình Node & làm mới kết nối mesh_uplink..."
+				fi
+				# Fast parent failover (>= 15s mất đường tới Router Chính, kể cả khi Relay cha vẫn bật sóng AP nhưng đứt uplink!)
+				if [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 15 ]; then
+					[ -r /tmp/doanduy_mesh_failover_ts ] && _last_fo=$(tr -cd '0-9' < /tmp/doanduy_mesh_failover_ts 2>/dev/null || echo 0)
+					if [ "${_last_fo:-0}" -eq 0 ] || [ "$now_s" -lt "${_last_fo:-0}" ] || [ $((now_s - _last_fo)) -ge 15 ]; then
+						echo "$now_s" > /tmp/doanduy_mesh_failover_ts 2>/dev/null || true
+						local _dead_bss="" _bl_exp=0 _bl_added=0 _switched=0
 						_dead_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
-						if [ -n "$_dead_bss" ] && [ "$elapsed" -ge 15 ] && ! { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2; }; then
+						[ -n "$_dead_bss" ] || _dead_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
+						printf '%s' "$_dead_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || _dead_bss=""
+						if [ -n "$_dead_bss" ] && ! { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2; }; then
 							_bl_exp=$(($(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0) + 90))
 							printf '%s %s\n' "$_dead_bss" "$_bl_exp" >> /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true
+							_bl_added=1
 						fi
 						if command -v _mesh_try_join_onboarding >/dev/null 2>&1; then _mesh_try_join_onboarding || true; fi
 						if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh; then
@@ -10657,12 +12427,23 @@ reconcile_once() {
 							_cur_sr=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
 							_cur_sc=$([ -n "$_cur_sr" ] && _mesh_uci_get_committed wireless "${_cur_sr}.channel" 2>/dev/null || true)
 							if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.key 2>/dev/null || true)" != "$CFG_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)" != "$FOUND_MESH_SSID" ] || { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; }; then
-								apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER" || true
-								rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+								log_mesh "Fast Failover (${elapsed}s): tự chuyển sang node Mesh sống ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
+								if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
+									rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+									_switched=1
+								fi
+							fi
+						fi
+						if [ "$_bl_added" = "1" ] && [ "$_switched" = "0" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+							local _grc=0
+							grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || _grc=$?
+							if [ "$_grc" -le 1 ]; then
+								mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+							else
+								rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
 							fi
 						fi
 					fi
-					log_mesh "Tạm gián đoạn Uplink (${elapsed}s/${wired_timeout}s) -> Đang giữ cấu hình Node & làm mới kết nối mesh_uplink..."
 				fi
 			fi
 		fi

@@ -166,11 +166,11 @@ dd_phase_set() {
         mkdir -p "$pd" 2>/dev/null && chmod 700 "$pd" 2>/dev/null || exit 0
         tmpf=$(mktemp "${pd}/.phase.XXXXXX" 2>/dev/null || true)
         [ -n "$tmpf" ] && [ ! -L "$tmpf" ] && [ -f "$tmpf" ] || exit 0
-        printf 'schema=1\niface=%s\ngen=%s\nphase=%s\npid=%s\nstart_ticks=%s\nsince=%s\ntransport=%s\nslot=%s\ndev=%s\nv4=%s\nv6=%s\nsim=%s\nreason=%s\n' \
+        printf 'schema=1\niface=%s\ngen=%s\nphase=%s\npid=%s\nstart_ticks=%s\nsince=%s\nbackoff_since=%s\ntransport=%s\nslot=%s\ndev=%s\nv4=%s\nv6=%s\nsim=%s\nreason=%s\n' \
             "$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_.-')" \
             "$(printf '%s' "${DIALER_GEN:-0}" | tr -cd 'A-Za-z0-9_.|-')" \
             "$(printf '%s' "$ph" | tr -cd 'A-Za-z0-9_')" \
-            "$$" "${MY_START_TICKS:-0}" "$(mono_uptime_s)" \
+            "$$" "${MY_START_TICKS:-0}" "$(mono_uptime_s)" "${BACKOFF_FIRST_SINCE:-0}" \
             "$(printf '%s' "${MODE:-unknown}" | tr -cd 'A-Za-z0-9_')" \
             "$(printf '%s' "${slot:-unknown}" | tr -cd 'A-Za-z0-9_.:/-')" \
             "$(printf '%s' "${IFNAME:-none}" | tr -cd 'A-Za-z0-9_.-')" \
@@ -346,8 +346,8 @@ detach_bridge_master() {
 
 netdev_driver() {
     local drv_path
-    drv_path=$(readlink -f "/sys/class/net/$1/device/driver" 2>/dev/null)
-    [ -n "$drv_path" ] && echo "${drv_path##*/}"
+    drv_path=$(readlink "/sys/class/net/$1/device/driver" 2>/dev/null) || return 1
+    [ -n "$drv_path" ] && printf '%s\n' "${drv_path##*/}"
 }
 
 is_real_wwan_netdev() {
@@ -509,6 +509,8 @@ resolve_netdev_from_ctrl() {
 detect_endpoint() {
     local det_tries=0
     while [ "$STOP_REQ" = "0" ]; do
+        _mbim_retry_pending_usb_reauth
+        _mbim_retry_pending_pci_rescan
         IFNAME=""; CTRL_DEV=""; NET_DRV=""; MODE=""
         local entry d net drv has_dhcp_modem=0
 
@@ -516,13 +518,58 @@ detect_endpoint() {
         for d in /dev/wwan*qmi* /dev/mhi_QMI* /dev/wwan*mbim* /dev/mhi_MBIM* /dev/cdc-wdm* /dev/qcqmi*; do
             [ -c "$d" ] || continue
             net=$(resolve_netdev_from_ctrl "$d") || continue
-            drv=$(netdev_driver "$net")
+            local _du_slot="" _du_root="" _du_if="" _du_net2="" _du_auth_id="" _du_csys="" _du_csys2="" _du_c_id="" _du_n_id="" _du_drv2=""
+            _du_slot=$(netdev_slot "$net" 2>/dev/null || true)
+            _du_csys=$(control_sysfs "$d" 2>/dev/null || true)
+            [ -n "$_du_csys" ] && _du_c_id=$(stat -L -c '%d:%i' "$_du_csys" 2>/dev/null || true)
+            _du_n_id=$(stat -L -c '%d:%i' "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)
+            [ -n "$_du_c_id" ] && [ -n "$_du_n_id" ] || continue
+            case "$_du_slot" in
+                usb:*)
+                    _du_root=$(IFNAME="$net" find_usb_root_for_netdev 2>/dev/null || true)
+                    [ -n "$_du_root" ] && [ ! -L "$_du_root/authorized" ] && [ -f "$_du_root/authorized" ] || continue
+                    _du_auth_id=$(stat -c '%d:%i' "$_du_root/authorized" 2>/dev/null || true)
+                    [ -n "$_du_auth_id" ] || continue
+                    drv=$(netdev_driver "$net" 2>/dev/null) || continue
+                    [ -n "$drv" ] || continue
+                    _du_if=$(readlink -f "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)
+                    _du_net2=$(resolve_netdev_from_ctrl "$d" 2>/dev/null || true)
+                    _du_drv2=$(netdev_driver "$net" 2>/dev/null || true)
+                    _du_csys2=$(control_sysfs "$d" 2>/dev/null || true)
+                    case "${_du_if}/" in
+                        "${_du_root}/"*)
+                            if [ "$_du_net2" != "$net" ] || [ "$_du_drv2" != "$drv" ] || [ -z "$_du_csys2" ] || \
+                               [ "$(netdev_slot "$net" 2>/dev/null || true)" != "$_du_slot" ] || \
+                               [ "$(stat -c '%d:%i' "$_du_root/authorized" 2>/dev/null || true)" != "$_du_auth_id" ] || \
+                               [ "$(stat -L -c '%d:%i' "$_du_csys2" 2>/dev/null || true)" != "$_du_c_id" ] || \
+                               [ "$(stat -L -c '%d:%i' "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)" != "$_du_n_id" ]; then
+                                continue
+                            fi
+                            ;;
+                        *) continue ;;
+                    esac
+                    ;;
+                pci:*)
+                    drv=$(netdev_driver "$net" 2>/dev/null) || continue
+                    [ -n "$drv" ] || continue
+                    _du_csys2=$(control_sysfs "$d" 2>/dev/null || true)
+                    [ -n "$_du_csys2" ] || continue
+                    [ "$(resolve_netdev_from_ctrl "$d" 2>/dev/null || true)" = "$net" ] || continue
+                    [ "$(netdev_slot "$net" 2>/dev/null || true)" = "$_du_slot" ] || continue
+                    [ "$(netdev_driver "$net" 2>/dev/null || true)" = "$drv" ] || continue
+                    [ "$(stat -L -c '%d:%i' "$_du_csys2" 2>/dev/null || true)" = "$_du_c_id" ] || continue
+                    [ "$(stat -L -c '%d:%i' "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)" = "$_du_n_id" ] || continue
+                    ;;
+                *)
+                    continue
+                    ;;
+            esac
             case "$drv:$d" in
                 mtk_t7xx:*mbim*|mtk_t7xx:*MBIM*) MODE=mtk_pcie ;;
                 cdc_mbim:*|*:*mbim*|*:*MBIM*) MODE=cm_mbim ;;
                 *) MODE=cm_qmi ;;
             esac
-            CTRL_DEV=$d; IFNAME=$net; NET_DRV=$drv
+            CTRL_DEV=$d; IFNAME=$net; NET_DRV=$drv; USB_AUTH_ID=$_du_auth_id
             return 0
         done
 
@@ -2041,7 +2088,7 @@ dialer_qmi_gen_tag() {
         _lua_probe=1
         lua_gen=$(run_to 4 /usr/bin/read_pcie_sms.lua --qmi-gen "$qdev" 2>/dev/null | tr -d '\r\n')
         case "$lua_gen" in
-            v2:b=*) printf '%s' "$lua_gen"; return 0 ;;
+            v3:b=*|v2:b=*) printf '%s' "$lua_gen"; return 0 ;;
         esac
     fi
     bid=$(dialer_boot_id)
@@ -2051,6 +2098,70 @@ dialer_qmi_gen_tag() {
             sys_r=$(readlink -f "/sys/class/usbmisc/${qbase}/device" 2>/dev/null || true)
         elif [ -e "/sys/class/wwan/${qbase}/device" ]; then
             sys_r=$(readlink -f "/sys/class/wwan/${qbase}/device" 2>/dev/null || true)
+        fi
+    fi
+    if [ "$_lua_probe" -eq 0 ] && [ -n "$bid" ] && [ -n "$sys_r" ] && [ -c "$qdev" ] && command -v stat >/dev/null 2>&1; then
+        local _sp="$sys_r" _hw="" _st="" _maj="" _min="" _ino="" _ct="" _rdev="" _csys=""
+        while [ -n "$_sp" ] && [ "$_sp" != "/" ]; do
+            if [ -r "$_sp/idVendor" ] && [ -r "$_sp/idProduct" ]; then
+                local _pid_p="" _vid="" _pid="" _ser="" _busn="" _devn="" _ser_ok=1
+                _pid_p=$(printf '%s' "${_sp##*/}" | tr -d '|;\r\n \t')
+                _vid=$(tr -d '|;\r\n \t' < "$_sp/idVendor" 2>/dev/null || true)
+                _pid=$(tr -d '|;\r\n \t' < "$_sp/idProduct" 2>/dev/null || true)
+                _busn=$(tr -d '|;\r\n \t' < "$_sp/busnum" 2>/dev/null || true)
+                _devn=$(tr -d '|;\r\n \t' < "$_sp/devnum" 2>/dev/null || true)
+                if [ -r "$_sp/serial" ]; then
+                    if command -v hexdump >/dev/null 2>&1 && command -v awk >/dev/null 2>&1; then
+                        local _hd_s=""
+                        if _hd_s=$(hexdump -v -e '1/1 "%02X\n"' "$_sp/serial" 2>/dev/null); then
+                            _ser=$(printf '%s\n' "$_hd_s" | awk '
+                                BEGIN { s="0123456789ABCDEF"; for (i=0; i<16; i++) h[substr(s,i+1,1)]=i }
+                                /^[0-9A-F][0-9A-F]$/ { a[++n]=$1 }
+                                END {
+                                    if (n > 0 && a[n] == "0A") n--;
+                                    out = "";
+                                    for (i = 1; i <= n; i++) {
+                                        v = h[substr(a[i],1,1)] * 16 + h[substr(a[i],2,1)];
+                                        if ((v>=48&&v<=57)||(v>=65&&v<=90)||(v>=97&&v<=122)||v==46||v==95||v==45) out = out sprintf("%c", v);
+                                        else out = out "%" a[i];
+                                    }
+                                    printf "%s", out;
+                                }')
+                        else
+                            _ser_ok=0
+                        fi
+                    else
+                        _ser_ok=0
+                    fi
+                fi
+                [ "$_ser_ok" = "1" ] && [ -n "$_pid_p" ] && [ -n "$_vid" ] && [ -n "$_pid" ] && [ -n "$_busn" ] && [ -n "$_devn" ] && _hw="usb:${_pid_p}:${_vid}:${_pid}:${_ser}:${_busn}:${_devn}"
+                break
+            elif [ -r "$_sp/vendor" ] && [ -r "$_sp/device" ]; then
+                local _bdf="" _ven="" _dev=""
+                _bdf=$(printf '%s' "${_sp##*/}" | tr -d '|;\r\n \t')
+                if printf '%s' "$_bdf" | grep -qE '^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$'; then
+                    _ven=$(tr -d '|;\r\n \t' < "$_sp/vendor" 2>/dev/null || true)
+                    _dev=$(tr -d '|;\r\n \t' < "$_sp/device" 2>/dev/null || true)
+                    [ -n "$_ven" ] && [ -n "$_dev" ] && _hw="pci:${_bdf}:${_ven}:${_dev}"
+                    break
+                fi
+            fi
+            _sp="${_sp%/*}"
+        done
+        _st=$(stat -c '%t %T %i %Z' "$qdev" 2>/dev/null || true)
+        if [ -n "$_hw" ] && [ -n "$_st" ]; then
+            read -r _maj _min _ino _ct <<EOF_ST
+$_st
+EOF_ST
+            if printf '%s|%s|%s|%s' "$_maj" "$_min" "$_ino" "$_ct" | grep -qE '^[0-9a-fA-F]+\|[0-9a-fA-F]+\|[0-9]+\|[0-9]+$'; then
+                local _mj_d=$((0x$_maj)) _mn_d=$((0x$_min))
+                _rdev=$(( ((_mj_d & 4095) << 8) | (_mn_d & 255) | ((_mn_d & ~255) << 12) ))
+                _csys=$(printf '%s' "$sys_r" | tr -d '|;\r\n \t')
+                if [ -n "$_csys" ]; then
+                    printf 'v3:b=%s;s=%s;h=%s;r=%s;i=%s;c=%s' "$bid" "$_csys" "$_hw" "$_rdev" "$_ino" "$_ct"
+                    return 0
+                fi
+            fi
         fi
     fi
     if [ -n "$sys_r" ]; then
@@ -2069,15 +2180,47 @@ dialer_qmi_gen_tag() {
     fi
 }
 
+_mbim_v2_v3_nonserial_sig() {
+    local _t="${1:-}" _b=""
+    case "$_t" in
+        v2:*|v3:*) _b="${_t#*:}" ;;
+        *) return 1 ;;
+    esac
+    printf '%s\n' "$_b" | sed -nE 's/^(b=[^;|[:space:]]+;s=\/sys\/[^;|[:space:]]+;h=usb:[0-9]+-[0-9]+(\.[0-9]+)*:[0-9a-fA-F]{4}:[0-9a-fA-F]{4}:)[^;|[:space:]]*(:[0-9]+:[0-9]+;r=[0-9]+;i=[0-9]+;c=[0-9]+)$/\1*\3/p'
+}
+
 dialer_qmi_gen_matches() {
-    local g="${1:-}" cur_gen="${2:-}" _gb="" _cb="" _gbid="" _cbid=""
+    local g="${1:-}" cur_gen="${2:-}" _gb="" _cb="" _gbid="" _cbid="" _v2s="" _v3s="" _n2="" _n3=""
     [ -n "$g" ] && [ -n "$cur_gen" ] || return 2
     case "$g" in
-        v2:b=*)
+        v3:b=*|v2:b=*)
             case "$cur_gen" in
-                v2:b=*) [ "$g" = "$cur_gen" ] && return 0 || return 1 ;;
+                v3:b=*|v2:b=*)
+                    if [ "${g%%:*}" = "${cur_gen%%:*}" ]; then
+                        [ "$g" = "$cur_gen" ] && return 0 || return 1
+                    fi
+                    _gb="${g#v?:b=}"; _gb="${_gb%%;*}"
+                    _cb="${cur_gen#v?:b=}"; _cb="${_cb%%;*}"
+                    [ -n "$_gb" ] && [ -n "$_cb" ] && [ "$_gb" != "$_cb" ] && return 1
+                    if [ "${g%%:*}" = "v3" ]; then
+                        _v3s="$g"; _v2s="$cur_gen"
+                    else
+                        _v2s="$g"; _v3s="$cur_gen"
+                    fi
+                    case "$_v2s|$_v3s" in
+                        *';h=pci:'*) [ "${_v3s#v3:}" = "${_v2s#v2:}" ] && return 0 || return 1 ;;
+                    esac
+                    case "$_v3s" in
+                        *%*)
+                            _n2=$(_mbim_v2_v3_nonserial_sig "$_v2s")
+                            _n3=$(_mbim_v2_v3_nonserial_sig "$_v3s")
+                            [ -n "$_n2" ] && [ "$_n2" = "$_n3" ] && return 2 || return 1
+                            ;;
+                        *) [ "${_v3s#v3:}" = "${_v2s#v2:}" ] && return 0 || return 1 ;;
+                    esac
+                    ;;
                 v2:weak:*)
-                    _gb="${g#v2:b=}"; _gb="${_gb%%;*}"
+                    _gb="${g#v?:b=}"; _gb="${_gb%%;*}"
                     _cb="${cur_gen#v2:weak:}"; _cb="${_cb%%:*}"
                     [ -n "$_gb" ] && [ -n "$_cb" ] && [ "$_cb" != "0" ] && [ "$_gb" != "$_cb" ] && return 1
                     return 2
@@ -2094,9 +2237,9 @@ dialer_qmi_gen_matches() {
                     [ -n "$_gbid" ] && [ -n "$_cbid" ] && [ "$_gbid" != "0" ] && [ "$_cbid" != "0" ] && [ "$_gbid" != "$_cbid" ] && return 1
                     return 2
                     ;;
-                v2:b=*)
+                v3:b=*|v2:b=*)
                     _gbid="${g#v2:weak:}"; _gbid="${_gbid%%:*}"
-                    _cbid="${cur_gen#v2:b=}"; _cbid="${_cbid%%;*}"
+                    _cbid="${cur_gen#v?:b=}"; _cbid="${_cbid%%;*}"
                     [ -n "$_gbid" ] && [ -n "$_cbid" ] && [ "$_gbid" != "0" ] && [ "$_gbid" != "$_cbid" ] && return 1
                     return 2
                     ;;
@@ -2107,6 +2250,12 @@ dialer_qmi_gen_matches() {
             [ "$g" = "$cur_gen" ] && return 0
             case "$cur_gen" in
                 v2:weak:*) return 2 ;;
+                v3:b=*)
+                    _gbid="${g#v2:}"; _gbid="${_gbid%%:*}"
+                    _cbid="${cur_gen#v3:b=}"; _cbid="${_cbid%%;*}"
+                    [ -n "$_gbid" ] && [ -n "$_cbid" ] && [ "$_gbid" != "$_cbid" ] && return 1
+                    return 2
+                    ;;
                 v2:*)
                     _gbid="${g#v2:}"; _gbid="${_gbid%%:*}"
                     _cbid="${cur_gen#v2:}"
@@ -2912,8 +3061,310 @@ mbim_run_to() {
     ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; timeout "$secs" "$@" )
 }
 
+_usb_reauth_dir_trusted() {
+    # Verify canonical absolute directory has non-replaceable ancestors:
+    # depth 0 (target) & depth 1 (immediate parent) must be owned by 0 or _uid_ok and NOT group/world-writable;
+    # higher ancestors (>=2, e.g. /tmp above /tmp/run) may also be sticky root-owned (0:1???);
+    # OpenWrt overlayfs root '/' may be 0:777 once >= _min_sticky ancestors are verified AND root-owned.
+    local _cur="$1" _uid_ok="$2" _min_sticky="${3:-2}" _depth=0 _st="" _u="" _m=""
+    case "$_cur" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "$_cur" in
+        *//*|*/.|*/..|*/./*|*/../*) return 1 ;;
+    esac
+    [ "$_cur" != "/" ] && case "$_cur" in */) return 1 ;; esac
+    while :; do
+        [ -d "$_cur" ] && [ ! -L "$_cur" ] || return 1
+        _st=$(stat -c '%u:%a' "$_cur" 2>/dev/null || true)
+        _u="${_st%%:*}"; _m="${_st#*:}"
+        [ "$_u" = "0" ] || [ "$_u" = "$_uid_ok" ] || return 1
+        if [ "$_cur" = "/" ] && [ "$_u" = "0" ] && [ "$_depth" -ge "$_min_sticky" ]; then
+            case "$_m" in
+                *[0145][0145]|1[0-7][0-7][0-7]|777) break ;;
+                *) return 1 ;;
+            esac
+        fi
+        case "$_m" in
+            *[0145][0145]) ;;
+            1[0-7][0-7][0-7]) [ "$_u" = "0" ] && [ "$_depth" -ge "$_min_sticky" ] || return 1 ;;
+            *) return 1 ;;
+        esac
+        [ "$_cur" = "/" ] && break
+        _cur="${_cur%/*}"
+        [ -n "$_cur" ] || _cur="/"
+        _depth=$((_depth + 1))
+    done
+    return 0
+}
+
+_mbim_retry_pending_usb_reauth() {
+    local _ustate="${WWAN_USB_REAUTH_DIR:-/var/run/doanduy_usb_reauth}" _uf="" _has_any=0 _me_uid=""
+    _me_uid=$(id -u 2>/dev/null || true)
+    [ -n "$_me_uid" ] && [ -d "$_ustate" ] && [ ! -L "$_ustate" ] || return 0
+    _ustate=$(readlink -f "$_ustate" 2>/dev/null || true)
+    [ -n "$_ustate" ] && [ "$(stat -c '%u:%a' "$_ustate" 2>/dev/null || true)" = "${_me_uid}:700" ] || return 0
+    _usb_reauth_dir_trusted "$_ustate" "$_me_uid" || return 0
+    for _uf in "$_ustate"/doanduy_usb_reauth_*; do
+        if [ -f "$_uf" ] || [ -L "$_uf" ]; then
+            _has_any=1; break
+        fi
+    done
+    [ "$_has_any" = "1" ] || return 0
+    command -v flock >/dev/null 2>&1 || return 0
+    # Pin state dir via cd -P + ancestor/mode verification BEFORE opening internal .lock; all lock & marker ops stay relative to '.'
+    (
+        cd -P "$_ustate" 2>/dev/null || exit 0
+        _ustate_real=$(pwd -P 2>/dev/null || true)
+        [ -n "$_ustate_real" ] && [ "$(stat -c '%u:%a' . 2>/dev/null || true)" = "${_me_uid}:700" ] || exit 0
+        _usb_reauth_dir_trusted "$_ustate_real" "$_me_uid" || exit 0
+        [ ! -L .lock ] && [ ! -p .lock ] || exit 0
+        { command exec 5>>.lock; } 2>/dev/null || exit 0
+        _uw=0
+        while ! flock -x -n 5 2>/dev/null; do
+            _uw=$((_uw + 1))
+            [ "$_uw" -ge 5 ] && exit 0
+            sleep 1
+        done
+        [ "$(stat -c '%u:%a' . 2>/dev/null || true)" = "${_me_uid}:700" ] || exit 0
+        _cbid=$(_mbim_boot_id)
+        [ -n "$_cbid" ] || exit 0
+        for _uf in ./doanduy_usb_reauth_*; do
+            if [ -L "$_uf" ]; then
+                rm -f "$_uf" 2>/dev/null || true
+                continue
+            fi
+            [ -f "$_uf" ] || continue
+            # Bounded 3s SIGKILL-pgrp read in isolated child (closes fd 5) using O_RDWR (<>) + /proc/self/fd/6 regular-file & exact byte-size validation
+            _mres=""
+            _mres=$(
+                { command exec 5>&-; } 2>/dev/null || true
+                timeout -s KILL 3 sh -c '
+                    _p="$1"; _d="$2"; _uid_me="$3"
+                    if _pst=$(stat -c "%u:%a" "$_p" 2>/dev/null) && [ "$_pst" != "${_uid_me}:600" ]; then
+                        printf "BAD\n"; exit 0
+                    fi
+                    if ! { command exec 6<>"$_p"; } 2>/dev/null; then
+                        if _pst=$(stat -c "%u:%a" "$_p" 2>/dev/null) && [ "$_pst" != "${_uid_me}:600" ]; then
+                            printf "BAD\n"; exit 0
+                        fi
+                        printf "ERR\n"; exit 0
+                    fi
+                    if ! _rl=$(readlink /proc/self/fd/6 2>/dev/null) || [ -z "$_rl" ]; then
+                        printf "ERR\n"; exit 0
+                    fi
+                    case "$_rl" in
+                        "${_d}/doanduy_usb_reauth_"*)
+                            if ! _fmeta=$(LC_ALL=C stat -L -c "%F|%u:%a|%s" /proc/self/fd/6 2>/dev/null) || [ -z "$_fmeta" ]; then
+                                printf "ERR\n"; exit 0
+                            fi
+                            case "$_fmeta" in
+                                "regular file|${_uid_me}:600|"*) _fs="${_fmeta##*|}" ;;
+                                "regular empty file|${_uid_me}:600|"*) printf "BAD\n"; exit 0 ;;
+                                *) printf "BAD\n"; exit 0 ;;
+                            esac
+                            if IFS= read -r _line <&6 2>/dev/null; then
+                                [ -n "$_fs" ] || { printf "ERR\n"; exit 0; }
+                                _es=$(printf "%s\n" "$_line" | wc -c 2>/dev/null | tr -cd "0-9")
+                                [ -n "$_es" ] || { printf "ERR\n"; exit 0; }
+                                if [ "$_fs" != "$_es" ]; then
+                                    printf "BAD\n"; exit 0
+                                fi
+                                printf "OK|%s\n" "$_line"; exit 0
+                            elif _nl=$(wc -l < /proc/self/fd/6 2>/dev/null); then
+                                _nl=$(printf "%s" "$_nl" | tr -cd "0-9")
+                                if [ "$_nl" = "0" ]; then
+                                    printf "BAD\n"; exit 0
+                                fi
+                            fi
+                            printf "ERR\n"; exit 0
+                            ;;
+                        *) printf "BAD\n"; exit 0 ;;
+                    esac
+                ' _ "$_uf" "$_ustate_real" "$_me_uid" 2>/dev/null
+            ) || _mres="ERR"
+            case "$_mres" in
+                BAD) rm -f "$_uf" 2>/dev/null || true; continue ;;
+                OK\|*) _raw_line="${_mres#OK|}" ;;
+                *) continue ;;
+            esac
+            case "$_raw_line" in
+                *'|'*'|'*'|'*'|'*) rm -f "$_uf" 2>/dev/null || true; continue ;;
+                *'|'*'|'*'|'*) ;;
+                *) rm -f "$_uf" 2>/dev/null || true; continue ;;
+            esac
+            _ubid="${_raw_line%%|*}"; _rest="${_raw_line#*|}"
+            _utries="${_rest%%|*}"; _rest="${_rest#*|}"
+            _uid="${_rest%%|*}"; _upath="${_rest#*|}"
+            # Require strict 4-field marker (boot_id|tries|dev:ino|path); reject empty/mismatched boot_id, extra pipe fields, octal/overflow tries, or legacy empty-inode markers
+            if [ -z "$_ubid" ] || [ "$_ubid" != "$_cbid" ]; then
+                rm -f "$_uf" 2>/dev/null || true
+                continue
+            fi
+            case "$_utries" in
+                0|1|2|3|4|5) ;;
+                *) rm -f "$_uf" 2>/dev/null || true; continue ;;
+            esac
+            case "$_uid" in
+                *[!0-9:]*|''|*:*:*) rm -f "$_uf" 2>/dev/null || true; continue ;;
+                [0-9]*:[0-9]*) ;;
+                *) rm -f "$_uf" 2>/dev/null || true; continue ;;
+            esac
+            # Strictly kernel sysfs /sys/devices/*/authorized ONLY (zero writable tmp allowlist!)
+            case "$_upath" in
+                *'|'*|*..*|'') rm -f "$_uf" 2>/dev/null || true; continue ;;
+                /sys/devices/*/authorized) ;;
+                *) rm -f "$_uf" 2>/dev/null || true; continue ;;
+            esac
+            if [ -L "$_upath" ]; then
+                rm -f "$_uf" 2>/dev/null || true
+                continue
+            fi
+            _s_rc=3
+            _real_u=$(readlink -f "$_upath" 2>/dev/null || true)
+            if [ -n "$_real_u" ] && [ -e "$_real_u" ]; then
+                case "$_real_u" in
+                    /sys/devices/*/authorized)
+                        _udir="${_real_u%/authorized}"
+                        # Pin opened sysfs authorized (fd 3) AND bConfigurationValue (fd 4) inside bounded 4s SIGKILL-pgrp timeout;
+                        # Linux returns zero bytes when unconfigured and "<decimal>\n" (incl. "0\n") when configured.
+                        # At saturated _tries=5, suppress 1->0 toggles and allow only bounded authorized=0 -> 1 restoration.
+                        # Keep fd 5 (.lock) inherited by the write-capable worker so a D-state USB write cannot release .lock before exiting!
+                        _s_rc=0
+                        (
+                            timeout -s KILL 4 sh -c '
+                                _d="$1"; _want_id="$2"; _tries="$3"
+                                cd -P "$_d" 2>/dev/null || exit 3
+                                if _ast=$(LC_ALL=C stat -c "%F" authorized 2>/dev/null); then
+                                    case "$_ast" in
+                                        "regular file"|"regular empty file") ;;
+                                        *) exit 2 ;;
+                                    esac
+                                else
+                                    exit 3
+                                fi
+                                { command exec 3<>authorized; } 2>/dev/null || exit 1
+                                if ! _fd_path=$(readlink /proc/self/fd/3 2>/dev/null) || [ -z "$_fd_path" ]; then
+                                    exit 1
+                                fi
+                                case "$_fd_path" in
+                                    /sys/devices/*/authorized) ;;
+                                    *) exit 2 ;;
+                                esac
+                                if ! _f3m=$(LC_ALL=C stat -L -c "%F|%d:%i" /proc/self/fd/3 2>/dev/null) || [ -z "$_f3m" ]; then
+                                    exit 1
+                                fi
+                                case "$_f3m" in
+                                    "regular file|${_want_id}"|"regular empty file|${_want_id}") ;;
+                                    *) exit 2 ;;
+                                esac
+                                _fd_dir="${_fd_path%/authorized}"
+                                [ ! -L bConfigurationValue ] && [ -f bConfigurationValue ] || exit 1
+                                { command exec 4<bConfigurationValue; } 2>/dev/null || exit 1
+                                if ! _b4p=$(readlink /proc/self/fd/4 2>/dev/null) || [ "$_b4p" != "${_fd_dir}/bConfigurationValue" ]; then
+                                    exit 1
+                                fi
+                                _b4m=$(LC_ALL=C stat -L -c "%F" /proc/self/fd/4 2>/dev/null || true)
+                                case "$_b4m" in
+                                    "regular file"|"regular empty file") ;;
+                                    *) exit 1 ;;
+                                esac
+                                _nl_x=$(printf "\nX")
+                                _cfg_state() {
+                                    # Sentinel X preserves trailing newlines: "X" = confirmed 0-byte empty (2), "<digits>\nX" = active config incl. 0 (0), else malformed/err (1)
+                                    _bcv_raw=$(cat /proc/self/fd/4 2>/dev/null && printf "X") || return 1
+                                    case "$_bcv_raw" in
+                                        X) return 2 ;;
+                                        *"$_nl_x")
+                                            _bcv="${_bcv_raw%"$_nl_x"}"
+                                            case "$_bcv" in
+                                                ""|*[!0-9]*) return 1 ;;
+                                                *) return 0 ;;
+                                            esac
+                                            ;;
+                                        *) return 1 ;;
+                                    esac
+                                }
+                                if _cur_auth=$(cat /proc/self/fd/3 2>/dev/null); then
+                                    if [ "$_cur_auth" = "1" ]; then
+                                        [ "$_tries" -ge 5 ] && exit 2
+                                        _cs=0; _cfg_state || _cs=$?
+                                        if [ "$_cs" -eq 0 ]; then
+                                            exit 2
+                                        elif [ "$_cs" -eq 2 ]; then
+                                            # Confirmed authorized=1 with 0-byte bConfigurationValue: reset 0->1 through pinned fd 3!
+                                            logger -t duydoan5g "Recovering authorized-but-unconfigured USB modem: $_fd_path" 2>/dev/null || true
+                                            if printf "0\n" > /proc/self/fd/3 2>/dev/null; then
+                                                sleep 1
+                                                if printf "1\n" > /proc/self/fd/3 2>/dev/null && _cfg_state; then
+                                                    exit 0
+                                                fi
+                                            fi
+                                        fi
+                                        # Read error/malformed (_cs=1) or failed fallback: exit 1 to retain marker & retry without resetting healthy modem
+                                    elif [ "$_cur_auth" = "0" ]; then
+                                        logger -t duydoan5g "Recovering stranded USB modem authorization: $_fd_path" 2>/dev/null || true
+                                        if printf "1\n" > /proc/self/fd/3 2>/dev/null; then
+                                            if _cfg_state; then
+                                                exit 0
+                                            elif [ "$_tries" -ge 5 ]; then
+                                                # Saturated rescue restored authorized=1; retire marker instead of looping on unconfigured
+                                                exit 2
+                                            fi
+                                        fi
+                                    fi
+                                fi
+                                exit 1
+                            ' _ "$_udir" "$_uid" "$_utries" 2>/dev/null
+                        ) || _s_rc=$?
+                        ;;
+                    *)
+                        rm -f "$_uf" 2>/dev/null || true
+                        continue
+                        ;;
+                esac
+            fi
+            if [ "$_s_rc" -eq 0 ]; then
+                rm -f "$_uf" 2>/dev/null || true
+                sleep 2
+            elif [ "$_s_rc" -eq 2 ]; then
+                rm -f "$_uf" 2>/dev/null || true
+            elif [ "$_s_rc" -eq 3 ]; then
+                _nt=$((_utries + 1))
+                if [ "$_nt" -ge 5 ]; then
+                    logger -t duydoan5g "USB re-authorization retry cap reached for absent $_upath; clearing marker"
+                    rm -f "$_uf" 2>/dev/null || true
+                else
+                    _utmp=$(mktemp ./.dd_usb_ra.XXXXXX 2>/dev/null || true)
+                    if [ -n "$_utmp" ] && [ -f "$_utmp" ] && [ ! -d "$_uf" ] && printf '%s|%s|%s|%s\n' "$_ubid" "$_nt" "$_uid" "$_upath" > "$_utmp" 2>/dev/null && mv -f "$_utmp" "$_uf" 2>/dev/null && [ ! -L "$_uf" ] && [ -f "$_uf" ]; then
+                        :
+                    else
+                        rm -f "$_utmp" 2>/dev/null || true
+                    fi
+                fi
+            else
+                # Live device may still need authorized=0 restoration (e.g. worker timed out after writing 0 on tries=4):
+                # saturate marker at 5 (suppresses further 1->0 toggles while preserving authorized=0 rescue!).
+                _nt=$((_utries + 1))
+                [ "$_nt" -gt 5 ] && _nt=5
+                if [ "$_nt" != "$_utries" ]; then
+                    _utmp=$(mktemp ./.dd_usb_ra.XXXXXX 2>/dev/null || true)
+                    if [ -n "$_utmp" ] && [ -f "$_utmp" ] && [ ! -d "$_uf" ] && printf '%s|%s|%s|%s\n' "$_ubid" "$_nt" "$_uid" "$_upath" > "$_utmp" 2>/dev/null && mv -f "$_utmp" "$_uf" 2>/dev/null && [ ! -L "$_uf" ] && [ -f "$_uf" ]; then
+                        :
+                    else
+                        rm -f "$_utmp" 2>/dev/null || true
+                    fi
+                fi
+            fi
+        done
+        exit 0
+    ) 2>/dev/null || true
+    return 0
+}
+
 usb_soft_reset_ctrl() {
-    local udev="" p="" real_dev=""
+    local udev="" p="" real_dev="" _usafe="" _ustate="${WWAN_USB_REAUTH_DIR:-/var/run/doanduy_usb_reauth}" _uparent="" _ubase="" _ureauth_base="" _ubid="" _rc=1 _me_uid=""
     udev=$(find_usb_root_for_netdev 2>/dev/null || true)
     if [ -z "$udev" ] && [ -n "$CTRL_DEV" ]; then
         real_dev=$(readlink -f "/sys/class/usbmisc/${CTRL_DEV##*/}/device" 2>/dev/null || true)
@@ -2925,11 +3376,126 @@ usb_soft_reset_ctrl() {
             p="${p%/*}"
         done
     fi
-    [ -n "$udev" ] && [ -w "$udev/authorized" ] || return 1
-    logger -t duydoan5g "USB MBIM stalled; toggling $udev/authorized for fast recovery"
-    echo 0 > "$udev/authorized" 2>/dev/null || return 1
-    sleep 1
-    echo 1 > "$udev/authorized" 2>/dev/null || return 1
+    _me_uid=$(id -u 2>/dev/null || true)
+    [ -n "$_me_uid" ] || return 1
+    [ -n "$udev" ] && udev=$(readlink -f "$udev" 2>/dev/null || true)
+    # Strictly kernel sysfs /sys/devices/*/authorized ONLY (zero writable tmp/test-root allowlist!)
+    case "${udev}/authorized" in
+        /sys/devices/*/authorized) ;;
+        *) return 1 ;;
+    esac
+    [ ! -L "$udev/authorized" ] && [ -f "$udev/authorized" ] && [ -w "$udev/authorized" ] || return 1
+    [ ! -L "$udev/bConfigurationValue" ] && [ -f "$udev/bConfigurationValue" ] || return 1
+    if [ ! -e "$_ustate" ]; then
+        _ubase=$(basename "$_ustate" 2>/dev/null || true)
+        _uparent=$(readlink -f "$(dirname "$_ustate")" 2>/dev/null || true)
+        case "$_ubase" in ''|.|..|*/*) return 1 ;; esac
+        # Immediate parent must be non-group/world-writable (not even sticky /tmp!) before creating state dir
+        _usb_reauth_dir_trusted "$_uparent" "$_me_uid" 1 || return 1
+        case "$(stat -c '%a' "$_uparent" 2>/dev/null || true)" in *[0145][0145]) ;; *) return 1 ;; esac
+        mkdir -m 0700 "${_uparent}/${_ubase}" 2>/dev/null || true
+        _ustate="${_uparent}/${_ubase}"
+    fi
+    [ ! -L "$_ustate" ] && [ -d "$_ustate" ] || return 1
+    _ustate=$(readlink -f "$_ustate" 2>/dev/null || true)
+    [ -n "$_ustate" ] && [ "$(stat -c '%u:%a' "$_ustate" 2>/dev/null || true)" = "${_me_uid}:700" ] || return 1
+    _usb_reauth_dir_trusted "$_ustate" "$_me_uid" || return 1
+    command -v flock >/dev/null 2>&1 || return 1
+    _usafe=$(printf '%s' "${udev##*/}" | tr -cd 'A-Za-z0-9._-')
+    _ureauth_base="doanduy_usb_reauth_${_usafe:-usb}"
+    _ubid=$(_mbim_boot_id)
+    [ -n "$_ubid" ] || return 1
+    # Synchronous foreground subshell: shields SIGTERM/SIGHUP/SIGINT, pins kernel sysfs authorized (fd 3) & bConfigurationValue (fd 4) BEFORE flock,
+    # pins verified 0700 state dir via cd -P BEFORE opening internal .lock (fd 5), and keeps all lock/marker ops strictly relative to '.'.
+    (
+        trap '' TERM HUP INT
+        { command exec 4>&-; } 2>/dev/null || true
+        { command exec 5>&-; } 2>/dev/null || true
+        { command exec 7>&-; } 2>/dev/null || true
+        { command exec 8>&-; } 2>/dev/null || true
+        { command exec 9>&-; } 2>/dev/null || true
+        cd -P "$udev" 2>/dev/null || exit 1
+        [ ! -L authorized ] && [ -f authorized ] || exit 1
+        { command exec 3<>authorized; } 2>/dev/null || exit 1
+        _f3m=$(LC_ALL=C stat -L -c '%F|%d:%i' /proc/self/fd/3 2>/dev/null || true)
+        case "$_f3m" in
+            "regular file|"*) _pre_id="${_f3m#regular file|}" ;;
+            "regular empty file|"*) _pre_id="${_f3m#regular empty file|}" ;;
+            *) exit 1 ;;
+        esac
+        [ -n "$_pre_id" ] || exit 1
+        _fd_path=$(readlink /proc/self/fd/3 2>/dev/null || true)
+        case "$_fd_path" in
+            /sys/devices/*/authorized) ;;
+            *) exit 1 ;;
+        esac
+        _fd_dir="${_fd_path%/authorized}"
+        [ ! -L bConfigurationValue ] && [ -f bConfigurationValue ] || exit 1
+        { command exec 4<bConfigurationValue; } 2>/dev/null || exit 1
+        _b4p=$(readlink /proc/self/fd/4 2>/dev/null || true)
+        [ "$_b4p" = "${_fd_dir}/bConfigurationValue" ] || exit 1
+        _b4m=$(LC_ALL=C stat -L -c '%F' /proc/self/fd/4 2>/dev/null || true)
+        case "$_b4m" in "regular file"|"regular empty file") ;; *) exit 1 ;; esac
+        cd -P "$_ustate" 2>/dev/null || exit 1
+        _ustate_real=$(pwd -P 2>/dev/null || true)
+        [ -n "$_ustate_real" ] && [ "$(stat -c '%u:%a' . 2>/dev/null || true)" = "${_me_uid}:700" ] || exit 1
+        _usb_reauth_dir_trusted "$_ustate_real" "$_me_uid" || exit 1
+        [ ! -L .lock ] && [ ! -p .lock ] || exit 1
+        { command exec 5>>.lock; } 2>/dev/null || exit 1
+        flock -x -n 5 2>/dev/null || exit 1
+        [ "$(stat -c '%u:%a' . 2>/dev/null || true)" = "${_me_uid}:700" ] || exit 1
+        # Fail closed: require exact dev:ino match against USB_AUTH_ID captured by detect_endpoint() AND live sysfs endpoint ownership
+        [ -n "${USB_AUTH_ID:-}" ] && [ "$_pre_id" = "$USB_AUTH_ID" ] || exit 1
+        _live_ok=0
+        if [ -n "${IFNAME:-}" ] && _live_if=$(readlink -f "/sys/class/net/${IFNAME}/device" 2>/dev/null); then
+            case "${_live_if}/" in "${_fd_dir}/"*) _live_ok=1 ;; esac
+        fi
+        if [ "$_live_ok" = "0" ] && [ -n "${CTRL_DEV:-}" ] && _live_c=$(readlink -f "/sys/class/usbmisc/${CTRL_DEV##*/}/device" 2>/dev/null); then
+            case "${_live_c}/" in "${_fd_dir}/"*) _live_ok=1 ;; esac
+        fi
+        [ "$_live_ok" = "1" ] || exit 1
+        [ "$(stat -L -c '%d:%i' "${_fd_dir}/authorized" 2>/dev/null || true)" = "$_pre_id" ] || exit 1
+        [ ! -d "./$_ureauth_base" ] || exit 1
+        _utmp=$(mktemp ./.dd_usb_ra.XXXXXX 2>/dev/null || true)
+        if [ -n "$_utmp" ] && [ -f "$_utmp" ] && printf '%s|0|%s|%s\n' "$_ubid" "$_pre_id" "$_fd_path" > "$_utmp" 2>/dev/null && mv -f "$_utmp" "./$_ureauth_base" 2>/dev/null && [ ! -L "./$_ureauth_base" ] && [ -f "./$_ureauth_base" ]; then
+            logger -t duydoan5g "USB MBIM stalled; toggling $_fd_path for fast recovery"
+            # Run post-marker USB I/O in a bounded worker inheriting fd 3/4/5 (and SIGTERM=SIG_IGN);
+            # keeps marker & .lock on kernel stall/timeout so recovery can resume once the worker exits.
+            _io_rc=0
+            timeout -s KILL 6 sh -c '
+                trap "" TERM HUP INT
+                if printf "0\n" > /proc/self/fd/3 2>/dev/null; then
+                    sleep 1
+                    if printf "1\n" > /proc/self/fd/3 2>/dev/null; then
+                        _nl_x=$(printf "\nX")
+                        if _bcv_raw=$(cat /proc/self/fd/4 2>/dev/null && printf "X"); then
+                            case "$_bcv_raw" in
+                                *"$_nl_x")
+                                    _bcv="${_bcv_raw%"$_nl_x"}"
+                                    case "$_bcv" in
+                                        ""|*[!0-9]*) ;;
+                                        *) exit 0 ;;
+                                    esac
+                                    ;;
+                            esac
+                        fi
+                    fi
+                    exit 1
+                fi
+                exit 2
+            ' 2>/dev/null || _io_rc=$?
+            if [ "$_io_rc" -eq 0 ]; then
+                rm -f "./$_ureauth_base" 2>/dev/null || true
+                exit 0
+            elif [ "$_io_rc" -eq 2 ]; then
+                rm -f "./$_ureauth_base" 2>/dev/null || true
+            fi
+        else
+            rm -f "$_utmp" 2>/dev/null || true
+        fi
+        exit 1
+    ) && _rc=0
+    [ "$_rc" -eq 0 ] || return 1
     sleep 2
     return 0
 }
@@ -3085,21 +3651,198 @@ mbim_next_close_tid() {
     printf '%s' "$nxt"
 }
 
+_mbim_tag_is_strong() {
+    local _t="${1:-}"
+    case "$_t" in
+        ''|*'
+'*) return 1 ;;
+    esac
+    printf '%s\n' "$_t" | grep -qE '^v3:b=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12};s=/sys/[^;|[:space:]]+;h=(usb:[0-9]+-[0-9]+(\.[0-9]+)*:[0-9a-fA-F]{4}:[0-9a-fA-F]{4}:([A-Za-z0-9._-]|%[0-9A-F]{2})*:[0-9]+:[0-9]+|pci:[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]:0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4});r=[0-9]+;i=[0-9]+;c=[0-9]+$'
+}
+
+_mbim_tag_is_legacy_v2_strong() {
+    local _t="${1:-}"
+    case "$_t" in
+        ''|*'
+'*) return 1 ;;
+    esac
+    printf '%s\n' "$_t" | grep -qE '^v2:b=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12};s=/sys/[^;|[:space:]]+;h=(usb:[0-9]+-[0-9]+(\.[0-9]+)*:[0-9a-fA-F]{4}:[0-9a-fA-F]{4}:[^;|[:space:]]*:[0-9]+:[0-9]+|pci:[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]:0x[0-9a-fA-F]{4}:0x[0-9a-fA-F]{4});r=[0-9]+;i=[0-9]+;c=[0-9]+$'
+}
+
+_mbim_tag_is_recognized_weak() {
+    local _t="${1:-}"
+    case "$_t" in
+        ''|*'
+'*) return 1 ;;
+    esac
+    _mbim_tag_is_legacy_v2_strong "$_t" && return 0
+    printf '%s\n' "$_t" | grep -qE '^v2:(weak:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[A-Za-z0-9._:/-]+$'
+}
+
+_mbim_extract_boot_id() {
+    local _t="${1:-}" _b=""
+    case "$_t" in
+        ''|*'
+'*) return 0 ;;
+    esac
+    if _mbim_tag_is_strong "$_t"; then
+        _b="${_t#v3:b=}"; _b="${_b%%;*}"
+    elif _mbim_tag_is_legacy_v2_strong "$_t"; then
+        _b="${_t#v2:b=}"; _b="${_b%%;*}"
+    elif _mbim_tag_is_recognized_weak "$_t"; then
+        case "$_t" in
+            v2:weak:*) _b="${_t#v2:weak:}"; _b="${_b%%:*}" ;;
+            v2:*) _b="${_t#v2:}"; _b="${_b%%:*}" ;;
+        esac
+    fi
+    [ -n "$_b" ] && printf '%s' "$_b"
+}
+
+_mbim_gen_matches_strong() {
+    local _g="${1:-}" _c="${2:-}" _gb="" _cb="" _v2s="" _v3s="" _n2="" _n3=""
+    [ -n "$_g" ] && [ -n "$_c" ] || return 2
+    if _mbim_tag_is_strong "$_g" && _mbim_tag_is_strong "$_c"; then
+        [ "$_g" = "$_c" ] && return 0 || return 1
+    fi
+    if { _mbim_tag_is_legacy_v2_strong "$_g" && _mbim_tag_is_strong "$_c"; } || { _mbim_tag_is_strong "$_g" && _mbim_tag_is_legacy_v2_strong "$_c"; }; then
+        _gb=$(_mbim_extract_boot_id "$_g")
+        _cb=$(_mbim_extract_boot_id "$_c")
+        if [ -n "$_gb" ] && [ -n "$_cb" ] && [ "$_gb" != "0" ] && [ "$_cb" != "0" ] && [ "$_gb" != "$_cb" ]; then
+            return 1
+        fi
+        if _mbim_tag_is_legacy_v2_strong "$_g"; then
+            _v2s="$_g"; _v3s="$_c"
+        else
+            _v2s="$_c"; _v3s="$_g"
+        fi
+        case "$_v2s|$_v3s" in
+            *';h=pci:'*) [ "${_v3s#v3:}" = "${_v2s#v2:}" ] && return 0 || return 1 ;;
+        esac
+        case "$_v3s" in
+            *%*)
+                _n2=$(_mbim_v2_v3_nonserial_sig "$_v2s")
+                _n3=$(_mbim_v2_v3_nonserial_sig "$_v3s")
+                [ -n "$_n2" ] && [ "$_n2" = "$_n3" ] && return 2 || return 1
+                ;;
+            *) [ "${_v3s#v3:}" = "${_v2s#v2:}" ] && return 0 || return 1 ;;
+        esac
+    fi
+    _gb=$(_mbim_extract_boot_id "$_g")
+    _cb=$(_mbim_extract_boot_id "$_c")
+    if [ -n "$_gb" ] && [ -n "$_cb" ] && [ "$_gb" != "0" ] && [ "$_cb" != "0" ] && [ "$_gb" != "$_cb" ]; then
+        return 1
+    fi
+    return 2
+}
+
 _mbim_disconnect_once() {
-    local close_tid="$1" expect_gen="${2:-}" _mc_rc=0 _cur_g=""
+    local close_tid="$1" expect_gen="${2:-}" _mc_rc=0 _qlock="" _lran=""
     [ -n "$close_tid" ] && [ -n "${CTRL_DEV:-}" ] && [ -n "$expect_gen" ] || return 1
-    if [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$CTRL_DEV" ]; then
-        mbim_run_to 6 /usr/bin/read_pcie_sms.lua --mbim-close "$CTRL_DEV" "$close_tid" "$expect_gen" >/dev/null 2>&1 || _mc_rc=$?
-        return "$_mc_rc"
-    fi
-    [ -e "$CTRL_DEV" ] || return 79
-    _cur_g=$(dialer_qmi_gen_tag "$CTRL_DEV")
-    dialer_qmi_gen_matches "$expect_gen" "$_cur_g" || return 79
-    if command -v modem_lock_run >/dev/null 2>&1; then
-        MODEM_LOCK_FILE="$(qmi_lock_file "$CTRL_DEV")" mbim_run_to 6 modem_lock_run umbim -t "$close_tid" -d "$CTRL_DEV" disconnect >/dev/null 2>&1
-    else
+    [ -e "$CTRL_DEV" ] || return 76
+    command -v flock >/dev/null 2>&1 || return 75
+    _qlock=$(qmi_lock_file "$CTRL_DEV")
+    mkdir -p "$(dirname "$_qlock")" 2>/dev/null || return 75
+    ( : >> "$_qlock" ) 2>/dev/null || return 75
+    _lran=$(mktemp "${WWAN_TMP_DIR:-/tmp}/.dd_mbim_lk.XXXXXX" 2>/dev/null || true)
+    [ -n "$_lran" ] && [ -f "$_lran" ] || return 75
+    (
+        local _w=0 _cur_g="" _mgo_rc=0
+        while ! flock -x -n 6 2>/dev/null; do
+            _w=$((_w + 1))
+            [ "$_w" -ge 30 ] && exit 75
+            usleep 200000 2>/dev/null || sleep 1
+        done
+        printf '1' > "$_lran" 2>/dev/null || exit 75
+        export _QMI_FLOCKED_DEV="$CTRL_DEV"
+        [ -e "$CTRL_DEV" ] || exit 76
+        if [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$CTRL_DEV" ]; then
+            mbim_run_to 6 /usr/bin/read_pcie_sms.lua --mbim-close "$CTRL_DEV" "$close_tid" "$expect_gen" >/dev/null 2>&1
+            exit $?
+        fi
+        _cur_g=$(dialer_qmi_gen_tag "$CTRL_DEV")
+        _mbim_gen_matches_strong "$expect_gen" "$_cur_g" || _mgo_rc=$?
+        if [ "$_mgo_rc" -eq 1 ]; then
+            exit 79
+        elif [ "$_mgo_rc" -ne 0 ]; then
+            exit 76
+        fi
         mbim_run_to 6 umbim -t "$close_tid" -d "$CTRL_DEV" disconnect >/dev/null 2>&1
+    ) 6>>"$_qlock" || _mc_rc=$?
+    if [ ! -s "$_lran" ]; then
+        rm -f "$_lran" 2>/dev/null || true
+        return 75
     fi
+    rm -f "$_lran" 2>/dev/null || true
+    return "$_mc_rc"
+}
+
+_mbim_retry_pending_pci_rescan() {
+    local _rf="" _rbid="" _rbdf="" _rpic="" _rtry=0 _cbid="" _cic="" _did_scan=0 _has_any=0 _rtmp=""
+    for _rf in "${WWAN_TMP_DIR:-/tmp}"/doanduy_mbim_pci_rescan_*; do
+        [ -f "$_rf" ] && { _has_any=1; break; }
+    done
+    [ "$_has_any" = "1" ] || return 0
+    mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || return 0
+    command -v flock >/dev/null 2>&1 || return 0
+    if ! { command exec 5>>"${WWAN_LOCK_DIR:-/var/lock}/doanduy_pci_rescan.lock"; } 2>/dev/null; then
+        return 0
+    fi
+    if ! flock -x -n 5 2>/dev/null; then
+        { command exec 5>&-; } 2>/dev/null || true
+        return 0
+    fi
+    _cbid=$(_mbim_boot_id)
+    for _rf in "${WWAN_TMP_DIR:-/tmp}"/doanduy_mbim_pci_rescan_*; do
+        [ -f "$_rf" ] || continue
+        IFS='|' read -r _rbid _rbdf _rpic _rtry < "$_rf" 2>/dev/null || { _rbid=""; _rbdf=""; _rpic=""; _rtry=0; }
+        _rtry=$(printf '%s' "${_rtry:-0}" | tr -cd '0-9')
+        [ -n "$_rtry" ] || _rtry=0
+        if [ -n "$_rbid" ] && [ -n "$_cbid" ] && [ "$_rbid" != "$_cbid" ]; then
+            rm -f "$_rf" 2>/dev/null || true
+            continue
+        fi
+        case "$_rbdf" in
+            [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F].[0-9a-fA-F]) ;;
+            *) rm -f "$_rf" 2>/dev/null || true; continue ;;
+        esac
+        if [ -d "/sys/bus/pci/devices/${_rbdf}" ]; then
+            _cic=$(stat -c '%i:%Z' "/sys/bus/pci/devices/${_rbdf}" 2>/dev/null || true)
+            if [ -n "$_cic" ] && [ -n "$_rpic" ] && [ "$_cic" != "$_rpic" ]; then
+                rm -f "$_rf" 2>/dev/null || true
+            fi
+            continue
+        fi
+        if [ "$_rtry" -ge 5 ]; then
+            rm -f "$_rf" 2>/dev/null || true
+            continue
+        fi
+        if [ "$_did_scan" = "0" ] && [ -w /sys/bus/pci/rescan ]; then
+            if printf '1\n' > /sys/bus/pci/rescan 2>/dev/null; then
+                _did_scan=1
+                _rtry=$((_rtry + 1))
+                sleep 2
+            fi
+        fi
+        if [ -d "/sys/bus/pci/devices/${_rbdf}" ]; then
+            _cic=$(stat -c '%i:%Z' "/sys/bus/pci/devices/${_rbdf}" 2>/dev/null || true)
+            if [ -n "$_cic" ] && [ -n "$_rpic" ] && [ "$_cic" != "$_rpic" ]; then
+                rm -f "$_rf" 2>/dev/null || true
+                continue
+            fi
+        fi
+        if [ "$_rtry" -ge 5 ]; then
+            rm -f "$_rf" 2>/dev/null || true
+        else
+            _rtmp=$(mktemp "${WWAN_TMP_DIR:-/tmp}/.dd_mbim_rs.XXXXXX" 2>/dev/null || true)
+            if [ -n "$_rtmp" ] && [ -f "$_rtmp" ] && printf '%s|%s|%s|%s\n' "$_rbid" "$_rbdf" "$_rpic" "$_rtry" > "$_rtmp" 2>/dev/null; then
+                mv -f "$_rtmp" "$_rf" 2>/dev/null || rm -f "$_rtmp" 2>/dev/null || true
+            else
+                rm -f "$_rtmp" 2>/dev/null || true
+            fi
+        fi
+    done
+    { command exec 5>&-; } 2>/dev/null || true
+    return 0
 }
 
 mbim_reconcile_unresolved_session() {
@@ -3107,104 +3850,219 @@ mbim_reconcile_unresolved_session() {
     [ -n "${CTRL_DEV:-}" ] || return 0
     sf=$(mbim_session_file "$CTRL_DEV")
     [ -r "$sf" ] || return 0
-    _rt_f="${WWAN_TMP_DIR:-/tmp}/doanduy_mbim_rec_tries_$(printf '%s' "${CTRL_DEV##*/}" | tr -cd 'A-Za-z0-9._-')"
+    local _dev_safe=""
+    _dev_safe=$(printf '%s' "${CTRL_DEV##*/}" | tr -cd 'A-Za-z0-9._-')
+    _rt_f="${WWAN_TMP_DIR:-/tmp}/doanduy_mbim_rec_tries_${_dev_safe}"
+    local _id_f="${WWAN_TMP_DIR:-/tmp}/doanduy_mbim_id_tries_${_dev_safe}"
+    local _pre_f="${WWAN_TMP_DIR:-/tmp}/doanduy_mbim_pre_gen_${_dev_safe}"
+    local _rescan_f="${WWAN_TMP_DIR:-/tmp}/doanduy_mbim_pci_rescan_${_dev_safe}"
     IFS='|' read -r st tid dev bid gen < "$sf" 2>/dev/null || return 1
     cur_bid=$(_mbim_boot_id)
     if [ -n "$bid" ] && [ -n "$cur_bid" ] && [ "$bid" != "$cur_bid" ]; then
-        rm -f "$sf" "$_rt_f" 2>/dev/null || true
+        rm -f "$sf" "$_rt_f" "$_id_f" "$_pre_f" "$_rescan_f" 2>/dev/null || true
         return 0
+    fi
+    if [ "$dev" = "$CTRL_DEV" ] && [ ! -e "$CTRL_DEV" ]; then
+        _mbim_retry_pending_pci_rescan
+        # Retain same-boot ledger across temporary USB/PCIe disappearance so a reset/re-enumeration must prove a new strong generation!
+        [ -e "$CTRL_DEV" ] || return 1
     fi
     cur_gen=$(dialer_qmi_gen_tag "$CTRL_DEV")
-    local _mg_rc=0
-    dialer_qmi_gen_matches "$gen" "$cur_gen" || _mg_rc=$?
+    if [ -r "$_pre_f" ] && _mbim_tag_is_recognized_weak "$gen"; then
+        local _saved_pre=""
+        _saved_pre=$(cat "$_pre_f" 2>/dev/null || true)
+        if _mbim_tag_is_strong "$_saved_pre" && _mbim_tag_is_strong "$cur_gen" && [ "$cur_gen" != "$_saved_pre" ]; then
+            rm -f "$sf" "$_rt_f" "$_id_f" "$_pre_f" "$_rescan_f" 2>/dev/null || true
+            logger -t duydoan5g "iface=${interface:-duydoan} Retired legacy MBIM ledger on $CTRL_DEV after verified new transport generation"
+            return 0
+        fi
+    fi
+    local _mg_rc=0 _id_n=0
+    _mbim_gen_matches_strong "$gen" "$cur_gen" || _mg_rc=$?
     if [ "$_mg_rc" -eq 1 ]; then
-        rm -f "$sf" "$_rt_f" 2>/dev/null || true
+        rm -f "$sf" "$_rt_f" "$_id_f" "$_pre_f" "$_rescan_f" 2>/dev/null || true
         return 0
     elif [ "$_mg_rc" -ne 0 ]; then
+        [ -r "$_id_f" ] && _id_n=$(tr -cd '0-9' < "$_id_f" 2>/dev/null || echo 0) || _id_n=0
+        _id_n=$(( ${_id_n:-0} + 1 ))
+        printf '%s\n' "$_id_n" > "$_id_f" 2>/dev/null || true
+        if [ "$_id_n" -ge 5 ] && _mbim_tag_is_recognized_weak "$gen" && _mbim_tag_is_strong "$cur_gen" && [ -c "$CTRL_DEV" ]; then
+            local _pre_g="" _post_g="" _pre_tmp=""
+            [ -r "$_pre_f" ] && _pre_g=$(cat "$_pre_f" 2>/dev/null || true)
+            if ! _mbim_tag_is_strong "$_pre_g"; then
+                _pre_tmp=$(mktemp "${WWAN_TMP_DIR:-/tmp}/.dd_mbim_pre.XXXXXX" 2>/dev/null || true)
+                [ -n "$_pre_tmp" ] && [ -f "$_pre_tmp" ] || return 1
+                printf '%s\n' "$cur_gen" > "$_pre_tmp" 2>/dev/null && mv -f "$_pre_tmp" "$_pre_f" 2>/dev/null || { rm -f "$_pre_tmp" 2>/dev/null || true; return 1; }
+                _pre_g=$(cat "$_pre_f" 2>/dev/null || true)
+            fi
+            _mbim_tag_is_strong "$_pre_g" || return 1
+            if command -v dialer_sms_renew_busy >/dev/null 2>&1 && dialer_sms_renew_busy; then
+                logger -t duydoan5g "iface=${interface:-duydoan} SMS renewal active — deferring legacy MBIM transport reset on $CTRL_DEV"
+                return 1
+            fi
+            local _rlock="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock" _r_rc=1
+            mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || return 1
+            command -v flock >/dev/null 2>&1 || return 1
+            if ! { command exec 4>>"$_rlock"; } 2>/dev/null; then
+                return 1
+            fi
+            if ! flock -s -n 4 2>/dev/null; then
+                { command exec 4>&-; } 2>/dev/null || true
+                return 1
+            fi
+            case "$cur_gen" in
+                *';h=pci:'*)
+                    local _pci_bdf=""
+                    _pci_bdf=$(printf '%s' "${cur_gen#*;h=pci:}" | sed -nE 's/^([0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]):.*/\1/p')
+                    [ -c "$AT_PORT" ] || { command -v find_working_at_port >/dev/null 2>&1 && find_working_at_port >/dev/null 2>&1; } || true
+                    if [ "$_id_n" -eq 5 ] && [ -c "$AT_PORT" ] && command -v safe_at_once >/dev/null 2>&1 && safe_at_once "$AT_PORT" "AT+CFUN=1,1" >/dev/null 2>&1; then
+                        _r_rc=0
+                    elif [ -n "$_pci_bdf" ] && [ -w "/sys/bus/pci/devices/${_pci_bdf}/remove" ] && [ -w /sys/bus/pci/rescan ]; then
+                        if { command exec 5>>"${WWAN_LOCK_DIR:-/var/lock}/doanduy_pci_rescan.lock"; } 2>/dev/null; then
+                            if flock -x -n 5 2>/dev/null; then
+                                local _chk_g="" _rs_tmp=""
+                                if { command exec 3>"/sys/bus/pci/devices/${_pci_bdf}/remove"; } 2>/dev/null; then
+                                    _chk_g=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                                    if _mbim_tag_is_strong "$_chk_g" && [ "$_chk_g" != "$_pre_g" ]; then
+                                        _r_rc=0
+                                    elif _mbim_tag_is_strong "$_chk_g" && [ "$_chk_g" = "$_pre_g" ]; then
+                                        local _pci_ic=""
+                                        _pci_ic=$(stat -c '%i:%Z' "/sys/bus/pci/devices/${_pci_bdf}" 2>/dev/null || true)
+                                        logger -t duydoan5g "iface=${interface:-duydoan} Re-enumerating PCIe MBIM device $_pci_bdf for legacy ledger recovery"
+                                        _rs_tmp=$(mktemp "${WWAN_TMP_DIR:-/tmp}/.dd_mbim_rs.XXXXXX" 2>/dev/null || true)
+                                        if [ -n "$_pci_ic" ] && [ -n "$_rs_tmp" ] && [ -f "$_rs_tmp" ] && printf '%s|%s|%s|0\n' "$cur_bid" "$_pci_bdf" "$_pci_ic" > "$_rs_tmp" 2>/dev/null && mv -f "$_rs_tmp" "$_rescan_f" 2>/dev/null; then
+                                            if printf '1\n' >&3 2>/dev/null; then
+                                                { command exec 3>&-; } 2>/dev/null || true
+                                                sleep 1
+                                                printf '1\n' > /sys/bus/pci/rescan 2>/dev/null && _r_rc=0
+                                            else
+                                                rm -f "$_rescan_f" 2>/dev/null || true
+                                            fi
+                                        else
+                                            rm -f "$_rs_tmp" 2>/dev/null || true
+                                        fi
+                                    fi
+                                    { command exec 3>&-; } 2>/dev/null || true
+                                fi
+                            fi
+                            { command exec 5>&-; } 2>/dev/null || true
+                        fi
+                    fi
+                    ;;
+                *)
+                    if command -v usb_soft_reset_ctrl >/dev/null 2>&1; then
+                        _r_rc=0
+                        usb_soft_reset_ctrl >/dev/null 2>&1 || _r_rc=$?
+                    fi
+                    ;;
+            esac
+            { command exec 4>&-; } 2>/dev/null || true
+            if [ "$_r_rc" -eq 0 ]; then
+                sleep 2
+                [ -e "$CTRL_DEV" ] || return 1
+                _post_g=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                if _mbim_tag_is_strong "$_pre_g" && _mbim_tag_is_strong "$_post_g" && [ "$_post_g" != "$_pre_g" ]; then
+                    rm -f "$sf" "$_rt_f" "$_id_f" "$_pre_f" "$_rescan_f" 2>/dev/null || true
+                    logger -t duydoan5g "iface=${interface:-duydoan} Retired legacy MBIM ledger on $CTRL_DEV after verified new transport generation"
+                    return 0
+                fi
+            fi
+        fi
         return 1
     fi
+    rm -f "$_id_f" "$_pre_f" "$_rescan_f" 2>/dev/null || true
     case "$st" in
         active|connecting|release_pending|session_unresolved)
-            if [ -n "$tid" ] && [ "$dev" = "$CTRL_DEV" ] && [ -e "$CTRL_DEV" ]; then
+            if [ -n "$tid" ] && [ "$dev" = "$CTRL_DEV" ]; then
+                [ -e "$CTRL_DEV" ] || return 1
                 deact_tid=$(mbim_next_close_tid "$tid") || return 1
                 mbim_persist_session "release_pending" "$deact_tid" "$gen" || return 1
                 _mbim_disconnect_once "$deact_tid" "$gen" || _d_rc=$?
                 if [ "$_d_rc" -eq 0 ] || [ "$_d_rc" -eq 79 ]; then
                     rm -f "$sf" "$_rt_f" 2>/dev/null || true
                     return 0
-                elif [ "$_d_rc" -eq 75 ]; then
+                elif [ "$_d_rc" -eq 75 ] || [ "$_d_rc" -eq 76 ]; then
                     return 1
                 else
                     [ -r "$_rt_f" ] && _rt_n=$(tr -cd '0-9' < "$_rt_f" 2>/dev/null || echo 0) || _rt_n=0
                     _rt_n=$(( ${_rt_n:-0} + 1 ))
-                    printf '%s\n' "$_rt_n" > "$_rt_f" 2>/dev/null || true
                     if [ "$_rt_n" -ge 3 ]; then
                         _has_l3="$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)"
                         _car=$(cat "/sys/class/net/${IFNAME}/carrier" 2>/dev/null || true)
-                        if command -v umbim >/dev/null 2>&1; then
-                            if command -v modem_lock_run >/dev/null 2>&1; then
-                                MODEM_LOCK_FILE="$(qmi_lock_file "$CTRL_DEV")" mbim_run_to 6 modem_lock_run umbim -d "$CTRL_DEV" caps >/dev/null 2>&1 && _caps_ok=1
-                            else
-                                mbim_run_to 6 umbim -d "$CTRL_DEV" caps >/dev/null 2>&1 && _caps_ok=1
+                        # Acquire exclusive flock on qmi_lock_file BEFORE committing retry count, _cur_g2, caps probe, disconnect, _cur_g3, and L3 flush!
+                        local _qlock="" _sub_rc=0 _sran=""
+                        command -v flock >/dev/null 2>&1 || return 1
+                        _qlock=$(qmi_lock_file "$CTRL_DEV")
+                        mkdir -p "$(dirname "$_qlock")" 2>/dev/null || return 1
+                        ( : >> "$_qlock" ) 2>/dev/null || return 1
+                        _sran=$(mktemp "${WWAN_TMP_DIR:-/tmp}/.dd_mbim_rlk.XXXXXX" 2>/dev/null || true)
+                        [ -n "$_sran" ] && [ -f "$_sran" ] || return 1
+                        (
+                            local _disc_ok=0 _cur_g2="" _mg2_rc=0 _cur_g3="" _mg3_rc=0 _w=0 _sl="" _l_caps_ok=0
+                            while ! flock -x -n 6 2>/dev/null; do
+                                _w=$((_w + 1))
+                                [ "$_w" -ge 30 ] && exit 75
+                                usleep 200000 2>/dev/null || sleep 1
+                            done
+                            printf '1' > "$_sran" 2>/dev/null || exit 75
+                            export _QMI_FLOCKED_DEV="$CTRL_DEV"
+                            [ -r "$sf" ] || exit 79
+                            IFS='|' read -r _ls_st _ls_tid _ls_dev _ls_bid _ls_gen < "$sf" 2>/dev/null || exit 76
+                            [ "$_ls_st" = "release_pending" ] && [ "$_ls_tid" = "$deact_tid" ] && [ "$_ls_dev" = "$CTRL_DEV" ] && [ "$_ls_bid" = "$cur_bid" ] && [ "$_ls_gen" = "$gen" ] || exit 76
+                            _cur_g2=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                            _mbim_gen_matches_strong "$gen" "$_cur_g2" || _mg2_rc=$?
+                            if [ "$_mg2_rc" -eq 1 ]; then
+                                if [ -r "$sf" ]; then read -r _sl < "$sf" 2>/dev/null || _sl=""; [ "${_sl##*|}" = "$gen" ] && rm -f "$sf" "$_rt_f" 2>/dev/null || true; fi
+                                exit 79
+                            elif [ "$_mg2_rc" -ne 0 ]; then
+                                exit 76
                             fi
-                        fi
-                        # Acquire exclusive flock on qmi_lock_file BEFORE _cur_g2 (fail closed if flock missing) and hold across disconnect, _cur_g3, and L3 flush!
-                        if [ -z "$_has_l3" ] || [ "$_car" = "0" ] || [ "$_caps_ok" -eq 1 ] || [ "$_rt_n" -ge 5 ]; then
-                            local _qlock="" _sub_rc=0
-                            _qlock=$(qmi_lock_file "$CTRL_DEV")
-                            mkdir -p "$(dirname "$_qlock")" 2>/dev/null || true
-                            (
-                                local _disc_ok=0 _cur_g2="" _mg2_rc=0 _cur_g3="" _mg3_rc=0 _w=0 _sl=""
-                                command -v flock >/dev/null 2>&1 || exit 75
-                                while ! flock -x -n 6 2>/dev/null; do
-                                    _w=$((_w + 1))
-                                    [ "$_w" -ge 30 ] && exit 75
-                                    usleep 200000 2>/dev/null || sleep 1
-                                done
-                                _cur_g2=$(dialer_qmi_gen_tag "$CTRL_DEV")
-                                dialer_qmi_gen_matches "$gen" "$_cur_g2" || _mg2_rc=$?
-                                if [ "$_mg2_rc" -eq 1 ]; then
-                                    if [ -r "$sf" ]; then read -r _sl < "$sf" 2>/dev/null || _sl=""; [ "${_sl##*|}" = "$gen" ] && rm -f "$sf" "$_rt_f" 2>/dev/null || true; fi
-                                    exit 79
-                                elif [ "$_mg2_rc" -ne 0 ]; then
-                                    exit 1
-                                fi
-                                if command -v umbim >/dev/null 2>&1; then
-                                    mbim_run_to 6 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 && _disc_ok=1
-                                fi
-                                _cur_g3=$(dialer_qmi_gen_tag "$CTRL_DEV")
-                                dialer_qmi_gen_matches "$gen" "$_cur_g3" || _mg3_rc=$?
-                                if [ "$_mg3_rc" -eq 1 ]; then
-                                    if [ -r "$sf" ]; then read -r _sl < "$sf" 2>/dev/null || _sl=""; [ "${_sl##*|}" = "$gen" ] && rm -f "$sf" "$_rt_f" 2>/dev/null || true; fi
-                                    exit 79
-                                elif [ "$_mg3_rc" -ne 0 ]; then
-                                    exit 1
-                                fi
-                                if [ -n "${IFNAME:-}" ] && [ -d "/sys/class/net/${IFNAME}" ]; then
-                                    ip -4 addr flush dev "$IFNAME" scope global 2>/dev/null || true
-                                    ip -6 addr flush dev "$IFNAME" scope global 2>/dev/null || true
-                                fi
-                                proto_init_update "$IFNAME" 0
-                                proto_send_update "$interface"
-                                if [ "$_disc_ok" -eq 1 ]; then
-                                    rm -f "$sf" "$_rt_f" 2>/dev/null || true
-                                    exit 0
-                                fi
-                                exit 80
-                            ) 6>>"$_qlock" || _sub_rc=$?
-                            if [ "$_sub_rc" -eq 0 ]; then
-                                logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile closed session on $CTRL_DEV (tries=${_rt_n})"
-                                return 0
-                            elif [ "$_sub_rc" -ne 80 ]; then
-                                return 1
+                            printf '%s\n' "$_rt_n" > "$_rt_f" 2>/dev/null || true
+                            if [ -n "$_has_l3" ] && [ "$_car" != "0" ] && [ "$_rt_n" -lt 5 ]; then
+                                command -v umbim >/dev/null 2>&1 && mbim_run_to 6 umbim -d "$CTRL_DEV" caps >/dev/null 2>&1 && _l_caps_ok=1
+                                [ "$_l_caps_ok" -eq 1 ] || exit 1
                             fi
-                            # Close still failed: keep unresolved ledger & escalate to caps reset so USB/modem reset can clear wedge!
-                            MBIM_LAST_FAIL_STAGE="caps"
+                            if command -v umbim >/dev/null 2>&1; then
+                                mbim_run_to 6 umbim -d "$CTRL_DEV" disconnect >/dev/null 2>&1 && _disc_ok=1
+                            fi
+                            _cur_g3=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                            _mbim_gen_matches_strong "$gen" "$_cur_g3" || _mg3_rc=$?
+                            if [ "$_mg3_rc" -eq 1 ]; then
+                                if [ -r "$sf" ]; then read -r _sl < "$sf" 2>/dev/null || _sl=""; [ "${_sl##*|}" = "$gen" ] && rm -f "$sf" "$_rt_f" 2>/dev/null || true; fi
+                                exit 79
+                            elif [ "$_mg3_rc" -ne 0 ]; then
+                                mbim_persist_session "session_unresolved" "$deact_tid" "$gen" || true
+                                exit 76
+                            fi
+                            if [ -n "${IFNAME:-}" ] && [ -d "/sys/class/net/${IFNAME}" ]; then
+                                ip -4 addr flush dev "$IFNAME" scope global 2>/dev/null || true
+                                ip -6 addr flush dev "$IFNAME" scope global 2>/dev/null || true
+                            fi
+                            proto_init_update "$IFNAME" 0
+                            proto_send_update "$interface"
+                            if [ "$_disc_ok" -eq 1 ]; then
+                                rm -f "$sf" "$_rt_f" 2>/dev/null || true
+                                exit 0
+                            fi
                             mbim_persist_session "session_unresolved" "$deact_tid" "$gen" || true
+                            exit 80
+                        ) 6>>"$_qlock" || _sub_rc=$?
+                        if [ ! -s "$_sran" ]; then
+                            rm -f "$_sran" 2>/dev/null || true
                             return 1
                         fi
+                        rm -f "$_sran" 2>/dev/null || true
+                        if [ "$_sub_rc" -eq 0 ] || [ "$_sub_rc" -eq 79 ]; then
+                            logger -t duydoan5g "iface=${interface:-duydoan} MBIM reconcile closed session on $CTRL_DEV (tries=${_rt_n} rc=${_sub_rc})"
+                            return 0
+                        elif [ "$_sub_rc" -eq 80 ]; then
+                            # Close still failed after verified under-lock gen match: escalate to caps reset so USB/modem reset can clear wedge!
+                            MBIM_LAST_FAIL_STAGE="caps"
+                            return 1
+                        fi
+                        return 1
                     fi
-                    [ "$_caps_ok" -eq 0 ] && [ "$_rt_n" -ge 3 ] && MBIM_LAST_FAIL_STAGE="caps"
+                    printf '%s\n' "$_rt_n" > "$_rt_f" 2>/dev/null || true
                     mbim_persist_session "session_unresolved" "$deact_tid" "$gen" || true
                     return 1
                 fi
@@ -3349,16 +4207,7 @@ run_native_mbim() {
     fi
     ok=0
     MBIM_SESSION_GEN=$(dialer_qmi_gen_tag "$CTRL_DEV")
-    if [ -c "$CTRL_DEV" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-        case "$MBIM_SESSION_GEN" in
-            v2:b=*) ;;
-            *) mbim_setup_failed gen_tag 1; return 1 ;;
-        esac
-    else
-        case "$MBIM_SESSION_GEN" in
-            ''|v2:weak:*) mbim_setup_failed gen_tag 1; return 1 ;;
-        esac
-    fi
+    _mbim_tag_is_strong "$MBIM_SESSION_GEN" || { mbim_setup_failed gen_tag 1; return 1; }
     for _cand_pdp in $pdp_candidates; do
         for m_auth in $auth_modes; do
             [ "$STOP_REQ" = "0" ] || break
@@ -4111,6 +4960,7 @@ if [ "$MODE" = "at_dhcp" ]; then
 fi
 
 fail_streak=0
+BACKOFF_FIRST_SINCE=0
 caps_fail_streak=0
 MBIM_V4_RECON_ATTEMPTS=0
 MBIM_V4_RECON_COOLDOWN_UNTIL=0
@@ -4136,8 +4986,10 @@ while [ "$STOP_REQ" = "0" ]; do
         dd_phase_set "ONLINE" "connected"
         smart_record_golden_apn
         fail_streak=0
+        BACKOFF_FIRST_SINCE=0
         caps_fail_streak=0
     else
+        [ "${BACKOFF_FIRST_SINCE:-0}" -eq 0 ] 2>/dev/null && BACKOFF_FIRST_SINCE=$(mono_uptime_s)
         smart_classify_fail_cause
         if [ "$MBIM_LAST_FAIL_STAGE" = "caps" ]; then
             caps_fail_streak=$((caps_fail_streak + 1))

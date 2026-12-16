@@ -3636,7 +3636,7 @@ wd_power_budget_charge() {
 }
 
 wd_dialer_phase_protected() {
-    local _if="${1:-}" _pf="" _ph="" _pid="" _exp_st="" _cur_st=""
+    local _if="${1:-}" _pf="" _ph="" _pid="" _exp_st="" _cur_st="" _since="" _now_s=""
     [ -e "${WD_RUN_DIR:-/var/run/doanduy}/upgrade_inhibit" ] && return 0
     for _pf in "${WD_RUN_DIR:-/var/run/doanduy}"/modem/*/phase; do
         [ -r "$_pf" ] || continue
@@ -3650,6 +3650,14 @@ wd_dialer_phase_protected() {
                     if [ -n "$_exp_st" ] && [ "$_exp_st" -gt 0 ] 2>/dev/null && [ -r "/proc/${_pid}/stat" ]; then
                         _cur_st=$(sed 's/^.*)[[:space:]]*//' "/proc/${_pid}/stat" 2>/dev/null | awk '{print $20}' | tr -cd '0-9')
                         [ -n "$_cur_st" ] && [ "$_cur_st" != "$_exp_st" ] && continue
+                    fi
+                    if [ "$_ph" = "BACKOFF" ]; then
+                        _since=$(awk -F= '$1=="backoff_since"{print $2; exit}' "$_pf" 2>/dev/null | tr -cd '0-9')
+                        [ -n "$_since" ] && [ "$_since" -gt 0 ] 2>/dev/null || _since=$(awk -F= '$1=="since"{print $2; exit}' "$_pf" 2>/dev/null | tr -cd '0-9')
+                        _now_s=$(mono_sec 2>/dev/null | tr -cd '0-9')
+                        if [ -n "$_since" ] && [ -n "$_now_s" ] && [ "$_since" -gt 0 ] 2>/dev/null && [ "$_now_s" -ge "$_since" ] 2>/dev/null && [ $((_now_s - _since)) -ge 180 ]; then
+                            continue
+                        fi
                     fi
                     return 0
                 fi

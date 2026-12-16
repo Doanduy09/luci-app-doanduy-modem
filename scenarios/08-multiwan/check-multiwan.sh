@@ -1064,6 +1064,20 @@ elif expr == "@.route[@.target=\"0.0.0.0\"].target":
     _count_auto_wans
     [ "$AUTO_WAN_COUNT" -eq 2 ] && [ "$AUTO_HAS_DONOR" -eq 1 ]
     grep -q '204' "$MWAN_BIN"
+    # Verify _emit_mwan_prerouting_rules clears stale DOWN-WAN & 0x0f000000 ct mark on new flows while keeping table-10x fail-fast for established flows, and update_policy_atomic refreshes mwan_prerouting!
+    grep -q '_emit_mwan_prerouting_rules' "$MWAN_BIN"
+    grep -q 'flush chain ip doanduy_mwan mwan_prerouting' "$MWAN_BIN"
+    sed -n '/^_emit_mwan_prerouting_rules() {$/,/^}/p' "$MWAN_BIN" > "$dm_dir/pre.sh"
+    . "$dm_dir/pre.sh"
+    RUN_DIR="$dm_dir/r"; mkdir -p "$RUN_DIR"
+    echo "DOWN" > "$RUN_DIR/wan_1.state"; echo "UP" > "$RUN_DIR/wan_2.state"
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    PASSWALL_MARK="0x50005732"; MODE="sticky"; BANK_WAN=""; GAME_WAN=""; BAL_COUNT=1
+    _mp=$(_emit_mwan_prerouting_rules "")
+    printf '%s\n' "$_mp" | grep -q 'ct direction original ct state new ct mark & 0x0f000000 == 0x01000000 ct mark set ct mark & 0xf0ffffff'
+    printf '%s\n' "$_mp" | grep -q 'ct direction original ct state new ct mark & 0x0f000000 == 0x0f000000 ct mark set ct mark & 0xf0ffffff'
+    ! printf '%s\n' "$_mp" | grep -q 'ct state new ct mark & 0x0f000000 == 0x02000000'
 )
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."

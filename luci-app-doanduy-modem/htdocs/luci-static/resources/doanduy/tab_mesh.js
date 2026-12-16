@@ -174,7 +174,7 @@ function createVisualNodeBox(opts) {
             style: 'display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 6px;'
         }, [
             opts.tierDepth >= 2 ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #ede9fe; color: #6d28d9; border: 1px solid #c4b5fd;' }, ['📶 Tầng ' + opts.tierDepth]) : E('span'),
-            opts.relayAp ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc;' }, ['📡 Relay Tầng 1']) : E('span'),
+            opts.relayAp ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #e0f2fe; color: #0369a1; border: 1px solid #7dd3fc;' }, ['📡 Relay Tầng ' + (opts.tierDepth || 1)]) : E('span'),
             opts.donorSlotId > 0 ? E('span', { style: 'padding: 1px 7px; border-radius: 999px; font-size: 10.5px; font-weight: 800; background: #dcfce7; color: #15803d; border: 1px solid #86efac;' }, ['🚀 Góp 5G #' + opts.donorSlotId]) : E('span')
         ]) : E('span'),
 
@@ -198,8 +198,11 @@ function createVisualNodeBox(opts) {
 // Dựng đệ quy các tầng cây Mesh:
 // - Cùng gắn vào Router Chính -> Nằm ngang chung Tầng 1
 // - Phụ gắn vào Phụ -> Tự động nằm ở Tầng dưới ngay dưới cục Phụ đó
-function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed) {
+function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed, seenSet, depth) {
     var ip = nodeData.ip || '';
+    var seen = seenSet || {};
+    var curDepth = depth || 0;
+    if (ip) seen[ip] = true;
     var li = E('li', {}, [
         createVisualNodeBox({
             isPrimary: !!nodeData.isPrimary,
@@ -218,11 +221,11 @@ function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed) {
         })
     ]);
 
-    var kids = childrenMap[ip] || [];
+    var kids = (curDepth < 8) ? (childrenMap[ip] || []).filter(function(c) { return !c.ip || !seen[c.ip]; }) : [];
     if (kids.length > 0) {
         var ul = E('ul', {});
         kids.forEach(function(child, cIdx) {
-            ul.appendChild(buildSubtreeLi(child, childrenMap, currentIp, idxSeed + '_' + cIdx));
+            ul.appendChild(buildSubtreeLi(child, childrenMap, currentIp, idxSeed + '_' + cIdx, Object.assign({}, seen), curDepth + 1));
         });
         li.appendChild(ul);
     }
@@ -549,7 +552,7 @@ return baseclass.extend({
                 E('div', { style: 'background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;' }, [
                     E('div', { style: 'font-size: 12.5px; font-weight: 800; color: #0f172a;' }, '📡 Tùy chọn tiếp sóng & tầng Mesh'),
                     E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;' }, [
-                        chkRelayAp, E('span', {}, 'Bật trạm tiếp sóng Tầng 2 (_R Relay AP trên Router Phụ)')
+                        chkRelayAp, E('span', {}, 'Bật trạm tiếp sóng đa tầng (_R Relay AP — hỗ trợ Tầng 2, 3, 4, 5)')
                     ]),
                     E('label', { style: 'display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer;' }, [
                         chkPreferRelay, E('span', {}, 'Ưu tiên nối tiếp qua Relay (_R) thay vì bắt sóng Chính yếu')
@@ -1083,16 +1086,17 @@ return baseclass.extend({
             sortedPeers.forEach(function(p) {
                 if (!p || !p.ip) return;
                 var par = (p.parent_ip && validIps[p.parent_ip] && p.parent_ip !== p.ip) ? p.parent_ip : masterIp;
+                var tdVal = (par !== masterIp) ? Math.max(2, Number(p.tier_depth || 2)) : Number(p.tier_depth || 1);
                 if (!childrenMap[par]) childrenMap[par] = [];
                 childrenMap[par].push({
                     isPrimary: false,
                     isSearching: false,
                     isActive: true,
-                    roleText: (par !== masterIp || Number(p.tier_depth || 0) >= 2) ? 'ROUTER PHỤ TẦNG 2' : 'ROUTER PHỤ',
+                    roleText: tdVal >= 2 ? ('ROUTER PHỤ TẦNG ' + tdVal) : 'ROUTER PHỤ',
                     model: p.model || 'Router Phụ',
                     ip: p.ip,
                     signal: p.signal || '',
-                    tierDepth: (par !== masterIp) ? Math.max(2, Number(p.tier_depth || 2)) : Number(p.tier_depth || 1),
+                    tierDepth: tdVal,
                     donorSlotId: Number(p.donor_slot_id || 0),
                     relayAp: !!p.relay_ap
                 });

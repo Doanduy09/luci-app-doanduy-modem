@@ -6035,6 +6035,94 @@ $WAN_LIST
 EOF_S4O
 }
 
+# Shared emitter for mwan_prerouting (reused cleanly by both full nft rebuild and atomic delta transitions so DOWN/UP failover stays symmetric & race-free!)
+_emit_mwan_prerouting_rules() {
+    local _rp="$1"
+    local _p="${_rp:+${_rp} }"
+    local _ind="        "
+    [ -n "$_rp" ] && _ind=""
+    echo "${_ind}${_p}iifname != @lan_devs return"
+    echo "${_ind}${_p}meta mark ${PASSWALL_MARK} return"
+    echo "${_ind}${_p}meta mark 0x00000001 return"
+    echo "${_ind}${_p}meta mark & 0x00ffffff == 0x00000001 return"
+    echo "${_ind}${_p}meta mark & 0x00ff0000 == 0x00080000 return"
+    echo "${_ind}${_p}ip daddr @wg_endpoints return"
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] && continue
+        echo "${_ind}${_p}ct direction reply ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
+    done <<EOF_S3A
+$WAN_LIST
+EOF_S3A
+    echo "${_ind}${_p}ip daddr @private_v4 return"
+    echo "${_ind}${_p}udp dport @game_udp_ports ip dscp set cs4"
+    echo "${_ind}${_p}ip daddr @banking_v4 ip dscp set af41"
+    local _pst=""
+    while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
+        [ -z "$idx" ] && continue
+        _pst=$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo "UP")
+        if [ "$ubus_up" = "1" ] && [ "$_pst" = "UP" ]; then
+            echo "${_ind}${_p}ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
+        else
+            if [ "${BAL_COUNT:-0}" -gt 0 ]; then
+                echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == ${mark_hex} ct mark set ct mark & 0xf0ffffff"
+            fi
+            echo "${_ind}${_p}ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
+        fi
+    done <<EOF_S3B
+$WAN_LIST
+EOF_S3B
+    if [ "${BAL_COUNT:-0}" -gt 0 ]; then
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0x0f000000 ct mark set ct mark & 0xf0ffffff"
+    fi
+    echo "${_ind}${_p}ct mark & 0x0f000000 == 0x0f000000 counter meta mark set meta mark & 0xf0ffffff | 0x0f000000 return"
+    while IFS='|' read -r idx iface dev rest; do
+        [ -z "$idx" ] && continue
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @dev_pin_wan${idx} counter jump pick_pin_wan${idx}"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    done <<EOF_PINS
+$WAN_LIST
+EOF_PINS
+    echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @banking_hosts counter jump pick_banking"
+    echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @game_hosts counter jump pick_game"
+    echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    if [ "$MODE" = "sticky" ]; then
+        if [ -n "$BANK_WAN" ]; then
+            echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
+            echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+        fi
+        if [ -n "$GAME_WAN" ]; then
+            echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
+            echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+        fi
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 jump pick_sticky"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    else
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto icmp counter jump pick_game"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto { udp, tcp } th dport 53 counter jump pick_game"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    fi
+    local _has_psus=0 _ps_f=""
+    for _ps_f in "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only; do
+        [ -f "$_ps_f" ] && { _has_psus=1; break; }
+    done
+    [ -r "${RUN_DIR}/pw_bind_dev" ] && _has_psus=1
+    if [ "$_has_psus" = "1" ] && [ "$MODE" != "sticky" ] && [ "${BAL_COUNT:-0}" -ge 2 ]; then
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport { 443, 8080 } counter jump pick_game"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    fi
+    if [ "$MODE" = "balance" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
+        echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr . ip daddr != @first_dst_v4 add @first_dst_v4 { ip saddr . ip daddr } counter jump pick_game"
+        echo "${_ind}${_p}ct mark & 0x0f000000 != 0 return"
+    fi
+    echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 counter jump pick_balanced"
+}
+
 build_and_apply_nft() {
     get_lan_info
     compute_active_picks
@@ -6441,74 +6529,7 @@ EOF_S2R
 
         echo "    chain mwan_prerouting {"
         echo "        type filter hook prerouting priority mangle + 5; policy accept;"
-        echo "        iifname != @lan_devs return"
-        echo "        meta mark ${PASSWALL_MARK} return"
-        echo "        meta mark 0x00000001 return"
-        echo "        meta mark & 0x00ffffff == 0x00000001 return"
-        echo "        meta mark & 0x00ff0000 == 0x00080000 return"
-        echo "        ip daddr @wg_endpoints return"
-        while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
-            [ -z "$idx" ] && continue
-            echo "        ct direction reply ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
-        done <<EOF_S3A
-$WAN_LIST
-EOF_S3A
-        echo "        ip daddr @private_v4 return"
-        echo "        udp dport @game_udp_ports ip dscp set cs4"
-        echo "        ip daddr @banking_v4 ip dscp set af41"
-        while IFS='|' read -r idx iface dev ip4 mask gw4 wnet onlink tbl_d tbl_p mark_hex prio_s prio_m wt ubus_up; do
-            [ -z "$idx" ] && continue
-            echo "        ct mark & 0x0f000000 == ${mark_hex} counter meta mark set meta mark & 0xf0ffffff | ${mark_hex} return"
-        done <<EOF_S3B
-$WAN_LIST
-EOF_S3B
-        echo "        ct mark & 0x0f000000 == 0x0f000000 counter meta mark set meta mark & 0xf0ffffff | 0x0f000000 return"
-        while IFS='|' read -r idx iface dev rest; do
-            [ -z "$idx" ] && continue
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @dev_pin_wan${idx} counter jump pick_pin_wan${idx}"
-            echo "        ct mark & 0x0f000000 != 0 return"
-        done <<EOF_PINS
-$WAN_LIST
-EOF_PINS
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @banking_hosts counter jump pick_banking"
-        echo "        ct mark & 0x0f000000 != 0 return"
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr @game_hosts counter jump pick_game"
-        echo "        ct mark & 0x0f000000 != 0 return"
-        if [ "$MODE" = "sticky" ]; then
-            if [ -n "$BANK_WAN" ]; then
-                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
-                echo "        ct mark & 0x0f000000 != 0 return"
-            fi
-            if [ -n "$GAME_WAN" ]; then
-                echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
-                echo "        ct mark & 0x0f000000 != 0 return"
-            fi
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 jump pick_sticky"
-            echo "        ct mark & 0x0f000000 != 0 return"
-        else
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip daddr @banking_v4 counter jump pick_banking"
-            echo "        ct mark & 0x0f000000 != 0 return"
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport @game_udp_ports counter jump pick_game"
-            echo "        ct mark & 0x0f000000 != 0 return"
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto icmp counter jump pick_game"
-            echo "        ct mark & 0x0f000000 != 0 return"
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 meta l4proto { udp, tcp } th dport 53 counter jump pick_game"
-            echo "        ct mark & 0x0f000000 != 0 return"
-        fi
-        local _has_psus=0 _ps_f=""
-        for _ps_f in "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only; do
-            [ -f "$_ps_f" ] && { _has_psus=1; break; }
-        done
-        [ -r "${RUN_DIR}/pw_bind_dev" ] && _has_psus=1
-        if [ "$_has_psus" = "1" ] && [ "$MODE" != "sticky" ] && [ "${BAL_COUNT:-0}" -ge 2 ]; then
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 udp dport { 443, 8080 } counter jump pick_game"
-            echo "        ct mark & 0x0f000000 != 0 return"
-        fi
-        if [ "$MODE" = "balance" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && nft_supports_first_dst; then
-            echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 ip saddr . ip daddr != @first_dst_v4 add @first_dst_v4 { ip saddr . ip daddr } counter jump pick_game"
-            echo "        ct mark & 0x0f000000 != 0 return"
-        fi
-        echo "        ct direction original ct state new ct mark & 0x0f000000 == 0 counter jump pick_balanced"
+        _emit_mwan_prerouting_rules ""
         echo "    }"
 
         echo "    chain mwan_output {"
@@ -6609,6 +6630,19 @@ EOF_PINS
                 for _cln in $LAN_NETS; do
                     conntrack -D -f ipv4 -s "$_cln" -m "0/0x0f000000" >/dev/null 2>&1 || true
                 done
+                if [ "${BAL_COUNT:-0}" -gt 0 ]; then
+                    conntrack -D -f ipv4 -m "0x0f000000/0x0f000000" >/dev/null 2>&1 || true
+                    local _didx _dif _ddv _dip _dm _dg _dwn _don _dtd _dtp _dmk _dps _dpm _dwt _dub _dst
+                    while IFS='|' read -r _didx _dif _ddv _dip _dm _dg _dwn _don _dtd _dtp _dmk _dps _dpm _dwt _dub; do
+                        [ -z "$_didx" ] && continue
+                        _dst=$(cat "$RUN_DIR/wan_${_didx}.state" 2>/dev/null || echo "UP")
+                        if [ "$_dub" != "1" ] || [ "$_dst" != "UP" ]; then
+                            conntrack -D -f ipv4 -m "${_dmk}/0x0f000000" >/dev/null 2>&1 || true
+                        fi
+                    done <<EOF_CTD
+$WAN_LIST
+EOF_CTD
+                fi
             fi
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
@@ -6691,6 +6725,8 @@ EOF_WDEVS2
         echo "flush chain ip doanduy_mwan pick_hybrid_dispatch"
         echo "flush chain ip doanduy_mwan mwan_output"
         _emit_mwan_output_rules "add rule ip doanduy_mwan mwan_output"
+        echo "flush chain ip doanduy_mwan mwan_prerouting"
+        _emit_mwan_prerouting_rules "add rule ip doanduy_mwan mwan_prerouting"
         echo "flush set ip doanduy_mwan wg_endpoints"
         echo "flush set ip doanduy_mwan wan_devs"
         [ -n "$wg_ep_elems" ] && echo "add element ip doanduy_mwan wg_endpoints { ${wg_ep_elems} }"
@@ -6780,6 +6816,19 @@ EOF_PDELTA
                 for _cln in $LAN_NETS; do
                     conntrack -D -f ipv4 -s "$_cln" -m "0/0x0f000000" >/dev/null 2>&1 || true
                 done
+                if [ "${BAL_COUNT:-0}" -gt 0 ]; then
+                    conntrack -D -f ipv4 -m "0x0f000000/0x0f000000" >/dev/null 2>&1 || true
+                    local _didx _dif _ddv _dip _dm _dg _dwn _don _dtd _dtp _dmk _dps _dpm _dwt _dub _dst
+                    while IFS='|' read -r _didx _dif _ddv _dip _dm _dg _dwn _don _dtd _dtp _dmk _dps _dpm _dwt _dub; do
+                        [ -z "$_didx" ] && continue
+                        _dst=$(cat "$RUN_DIR/wan_${_didx}.state" 2>/dev/null || echo "UP")
+                        if [ "$_dub" != "1" ] || [ "$_dst" != "UP" ]; then
+                            conntrack -D -f ipv4 -m "${_dmk}/0x0f000000" >/dev/null 2>&1 || true
+                        fi
+                    done <<EOF_CTD
+$WAN_LIST
+EOF_CTD
+                fi
             fi
             if [ -f "$RUN_DIR/need_v6_apply" ]; then
                 if apply_ipv6_guard; then

@@ -8,6 +8,8 @@ LEGACY_CONF="${LEGACY_CONF:-/etc/sysctl.d/99-doanduy-opt.conf}"
 LEGACY_BEAST_CONF="${LEGACY_BEAST_CONF:-/etc/sysctl.d/99-ram-beast-net.conf}"
 FIREWALL_INIT="${DOANDUY_FIREWALL_INIT:-/etc/init.d/firewall}"
 FIREWALL_LOCK="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
+OPT_LOCK="${DOANDUY_OPT_LOCK:-/var/lock/doanduy_device_opt.lock}"
+HOTPLUG_RPS_LOCK="${DOANDUY_HOTPLUG_RPS_LOCK:-/var/lock/mtk_smp_hotplug.lock}"
 
 mwan_owns_offload() {
 	[ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null | tr -d ' \r\n')" = "l2_node" ] && return 1
@@ -32,6 +34,41 @@ _opt_tx_commit_pkg() {
 		esac
 	done
 	uci commit "$_pkg" 2>/dev/null || return 1
+}
+
+with_opt_lock() {
+	local _take_hp="$1"; shift
+	command -v flock >/dev/null 2>&1 || return 75
+	mkdir -p "$(dirname "$OPT_LOCK")" "$(dirname "$HOTPLUG_RPS_LOCK")" 2>/dev/null || return 75
+	if [ "$_take_hp" = "1" ]; then
+		( : >> "$HOTPLUG_RPS_LOCK" ) 2>/dev/null || return 75
+	fi
+	( : >> "$OPT_LOCK" ) 2>/dev/null || return 75
+	local _rc=0 _ran=""
+	_ran=$(mktemp /tmp/.dd_opt_lk.XXXXXX 2>/dev/null || true)
+	[ -n "$_ran" ] && [ -f "$_ran" ] || return 75
+	if [ "$_take_hp" = "1" ]; then
+		(
+			flock -x 6 2>/dev/null || exit 75
+			(
+				flock -x 8 2>/dev/null || exit 75
+				printf '1' > "$_ran" 2>/dev/null || exit 75
+				"$@"
+			) 8>>"$OPT_LOCK"
+		) 6>>"$HOTPLUG_RPS_LOCK" || _rc=$?
+	else
+		(
+			flock -x 8 2>/dev/null || exit 75
+			printf '1' > "$_ran" 2>/dev/null || exit 75
+			"$@"
+		) 8>>"$OPT_LOCK" || _rc=$?
+	fi
+	if [ ! -s "$_ran" ]; then
+		rm -f "$_ran" 2>/dev/null || true
+		return 75
+	fi
+	rm -f "$_ran" 2>/dev/null || true
+	return "$_rc"
 }
 
 with_firewall_lock() {
@@ -70,7 +107,7 @@ update_offload_locked() {
 		return 1
 	fi
 	rm -rf "$tx_dir" 2>/dev/null || true
-	if ! "$FIREWALL_INIT" reload >/dev/null 2>&1; then
+	if ! "$FIREWALL_INIT" reload 6>&- 8>&- 9>&- >/dev/null 2>&1; then
 		rb_dir=$(mktemp -d /tmp/dd_opt_rb.XXXXXX 2>/dev/null || true)
 		if [ -n "$rb_dir" ] && [ -d "$rb_dir" ]; then
 			if [ "$prev_sw" = "__unset__" ]; then
@@ -85,7 +122,7 @@ update_offload_locked() {
 			fi
 			uci -t "$rb_dir" commit firewall 2>/dev/null || true
 			rm -rf "$rb_dir" 2>/dev/null || true
-			"$FIREWALL_INIT" reload >/dev/null 2>&1 || true
+			"$FIREWALL_INIT" reload 6>&- 8>&- 9>&- >/dev/null 2>&1 || true
 		fi
 		return 1
 	fi
@@ -116,15 +153,21 @@ detect_hw() {
 	if lsmod 2>/dev/null | grep -qE '^qca_nss_drv|^ecm ' || [ -d /sys/kernel/debug/qca-nss-drv ] || [ -d /sys/kernel/debug/ecm ]; then
 		SOC_TYPE="qualcomm_ipq_nss"
 		SOC_LABEL="Qualcomm IPQ (NSS Hardware Offload)"
-	elif [ -d /sys/module/mt_wifi ] || lsmod 2>/dev/null | grep -qE '^mt_wifi|^mtk_hnat|^mediatek_hnat'; then
+	elif [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mtk_hnat|mediatek_hnat)([[:space:]]|$)'; then
 		SOC_TYPE="mediatek_mtwifi_hnat"
 		SOC_LABEL="MediaTek Filogic (mt_wifi + Native HNAT/WED)"
+	elif echo "$dt_compat" | grep -qiE '(^|[ ,])mediatek,mt7621|mt7621-soc'; then
+		SOC_TYPE="mediatek_mt7621"
+		SOC_LABEL="MediaTek MT7621 (PPE Hardware Offload)"
+	elif [ -d /sys/module/mt_wifi ] || lsmod 2>/dev/null | grep -qE '^mt_wifi([[:space:]]|$)'; then
+		SOC_TYPE="mediatek_mtwifi_hnat"
+		SOC_LABEL="MediaTek Filogic (mt_wifi + Native HNAT/WED)"
+	elif [ -d /sys/module/qcom_ppe ] || lsmod 2>/dev/null | grep -qE '^qcom_ppe([[:space:]]|$)' || ls /etc/modules.d/*qcom-ppe* >/dev/null 2>&1; then
+		SOC_TYPE="qualcomm_ppe"
+		SOC_LABEL="Qualcomm IPQ Wi-Fi 7 (PPE Hardware Offload)"
 	elif [ -d /sys/kernel/debug/ppe ] || [ -d /sys/kernel/debug/mtk_ppe ] || lsmod 2>/dev/null | grep -qE 'mtk_ppe|mt7915e|mt7986|mt76'; then
 		SOC_TYPE="mediatek_filogic"
 		SOC_LABEL="MediaTek Filogic (mt76 + PPE HNAT/WED)"
-	elif [ -d /sys/module/qcom_ppe ] || lsmod 2>/dev/null | grep -qE '^qcom_ppe|^qca_ssdk' || ls /etc/modules.d/*qcom-ppe* >/dev/null 2>&1; then
-		SOC_TYPE="qualcomm_ppe"
-		SOC_LABEL="Qualcomm IPQ Wi-Fi 7 (PPE Hardware Offload)"
 	elif echo "$dt_compat" | grep -qiE 'ipq807|ipq60|ipq50|ipq53|ipq95|qualcomm' || grep -qiE 'ipq807|ipq60|qualcomm' /proc/cpuinfo 2>/dev/null; then
 		SOC_TYPE="qualcomm_ipq_mainline"
 		SOC_LABEL="Qualcomm IPQ (Mainline SW Offload)"
@@ -244,6 +287,18 @@ cmd_status() {
 	json_dump
 }
 
+_write_rps_non_usb() {
+	(
+		cd -P "$1" 2>/dev/null || exit 0
+		case "$(cd -P ./device 2>/dev/null && pwd -P)" in
+			*/usb[0-9]*/*) exit 0 ;;
+		esac
+		for q in ./queues/rx-*/rps_cpus; do
+			[ -w "$q" ] && echo "$2" > "$q" 2>/dev/null || true
+		done
+	)
+}
+
 apply_soc_tuning() {
 	local algo="" cur_algo="" ifpath ifn q nprocs max_f min_f f rps_dec c avail_mask irq_line irq_id metric_rel drv_name max_q cur_q target_q cpudir
 
@@ -273,9 +328,7 @@ apply_soc_tuning() {
 				ifn="${ifpath##*/}"
 				case "$ifn" in
 					br-*|lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
-						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-						done
+						_write_rps_non_usb "$ifpath" 0
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -302,9 +355,7 @@ apply_soc_tuning() {
 				ifn="${ifpath##*/}"
 				case "$ifn" in
 					br-*|lan*|wan*|eth0|eth1|phy*|ra*|rax*|apcli*|apclix*)
-						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-						done
+						_write_rps_non_usb "$ifpath" 0
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -333,9 +384,7 @@ apply_soc_tuning() {
 				ifn="${ifpath##*/}"
 				case "$ifn" in
 					br-*|phy*|wlan*|ath*)
-						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-						done
+						_write_rps_non_usb "$ifpath" 0
 						;;
 					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
 						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
@@ -343,9 +392,7 @@ apply_soc_tuning() {
 						done
 						;;
 					eth*|wan*)
-						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-							[ -w "$q" ] && echo "$([ "$NSS_ECM_ON" = "1" ] && echo 0 || echo e)" > "$q" 2>/dev/null || true
-						done
+						_write_rps_non_usb "$ifpath" "$([ "$NSS_ECM_ON" = "1" ] && echo 0 || echo e)"
 						;;
 				esac
 			done
@@ -362,6 +409,59 @@ apply_soc_tuning() {
 					*nss_queue2*|*nss*2*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 					*nss_queue3*|*nss*3*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				esac
+			done < /proc/interrupts
+		fi
+	elif [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
+		if ! mwan_owns_offload; then
+			for ifpath in /sys/class/net/*; do
+				[ -e "$ifpath" ] || continue
+				ifn="${ifpath##*/}"
+				case "$ifn" in
+					br-*|phy*|wlan*|ath*|eth*|wan*)
+						_write_rps_non_usb "$ifpath" 0
+						;;
+					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
+						done
+						;;
+				esac
+			done
+		fi
+		if [ -r /proc/interrupts ]; then
+			while IFS= read -r irq_line; do
+				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
+				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				case "$irq_line" in
+					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+				esac
+			done < /proc/interrupts
+		fi
+	elif [ "$SOC_TYPE" = "mediatek_mt7621" ]; then
+		if ! mwan_owns_offload; then
+			for ifpath in /sys/class/net/*; do
+				[ -e "$ifpath" ] || continue
+				ifn="${ifpath##*/}"
+				case "$ifn" in
+					br-*|lan*|wan*|eth*|phy*|ra*|apcli*|wlan*)
+						_write_rps_non_usb "$ifpath" 0
+						;;
+					r1lan_tun|dd_l2_*|dd_dw_*|dd_bh_*)
+						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
+							[ -w "$q" ] && echo e > "$q" 2>/dev/null || true
+						done
+						;;
+				esac
+			done
+		fi
+		if [ -r /proc/interrupts ]; then
+			while IFS= read -r irq_line; do
+				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
+				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				case "$irq_line" in
+					*1e100000.ethernet*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
 			done < /proc/interrupts
 		fi
@@ -406,9 +506,7 @@ apply_soc_tuning() {
 			ifn="${ifpath##*/}"
 			case "$ifn" in
 				br-*|phy*|wlan*|ra*|dummy*|gre*|ip6gre*|ip6tnl*|sit*|tunl*|erspan*)
-					for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-						[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-					done
+					_write_rps_non_usb "$ifpath" 0
 					;;
 				eth*|wan*)
 					if [ "$SOC_TYPE" = "x86_64" ] && command -v ethtool >/dev/null 2>&1; then
@@ -424,13 +522,9 @@ apply_soc_tuning() {
 						fi
 					fi
 					if [ "$SOC_TYPE" = "x86_64" ] && [ -d "${ifpath}/queues/rx-1" ]; then
-						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-							[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
-						done
+						_write_rps_non_usb "$ifpath" 0
 					elif [ "${rps_dec:-0}" -gt 0 ]; then
-						for q in "${ifpath}"/queues/rx-*/rps_cpus; do
-							[ -w "$q" ] && echo "$rps_hex" > "$q" 2>/dev/null || true
-						done
+						_write_rps_non_usb "$ifpath" "$rps_hex"
 					fi
 					;;
 			esac
@@ -439,18 +533,24 @@ apply_soc_tuning() {
 
 	# 3. Re-apply RPS on all active interfaces using proto=duydoan5g
 	local wifc
-	if [ -f /etc/hotplug.d/iface/98-doanduy-wwan-rps ]; then
+	if [ "${DOANDUY_SKIP_WWAN_RPS:-0}" != "1" ] && [ -f /etc/hotplug.d/iface/98-doanduy-wwan-rps ]; then
 		for wifc in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p"); do
 			if ifstatus "$wifc" 2>/dev/null | grep -q '"up": true'; then
-				ACTION=ifup INTERFACE="$wifc" sh /etc/hotplug.d/iface/98-doanduy-wwan-rps >/dev/null 2>&1 || true
+				DOANDUY_IN_OPT_LOCK=1 ACTION=ifup INTERFACE="$wifc" sh /etc/hotplug.d/iface/98-doanduy-wwan-rps 6>&- 8>&- >/dev/null 2>&1 || true
 			fi
 		done
 	fi
 }
 
 cmd_apply() {
+	local _mode="${1:-explicit}"
+	if [ "$_mode" = "boot" ]; then
+		[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && return 0
+	fi
 	detect_hw
-	_opt_tx_commit_pkg system "delete @system[0].doanduy_opt_disabled" || true
+	if [ "$_mode" != "boot" ]; then
+		_opt_tx_commit_pkg system "delete @system[0].doanduy_opt_disabled" || true
+	fi
 	mkdir -p "$(dirname "$OPT_CONF")"
 	local cc="cubic" qdisc="fq_codel"
 	if echo "$AVAIL_CC" | grep -qw bbr; then
@@ -544,7 +644,7 @@ cmd_offload() {
 				return 0
 			fi
 			local want_hw="0"
-			if [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
+			if [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mt7621" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
 				want_hw="1"
 			fi
 			if ! update_offload_locked 1 "$want_hw" 0; then
@@ -578,21 +678,25 @@ cmd_reset() {
 			[ -w "$q" ] && echo 0 > "$q" 2>/dev/null || true
 		done
 	done
-	sysctl -w net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
-	sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
-	/etc/init.d/sysctl reload >/dev/null 2>&1 || true
+	sysctl -w net.ipv4.tcp_congestion_control=cubic 6>&- 8>&- >/dev/null 2>&1 || true
+	sysctl -p /etc/sysctl.conf 6>&- 8>&- >/dev/null 2>&1 || true
+	/etc/init.d/sysctl reload 6>&- 8>&- >/dev/null 2>&1 || true
 	echo '{"success":true,"message":"Đã xóa cấu hình tối ưu và khôi phục sysctl mặc định OpenWrt!"}'
 }
 
 case "$1" in
 	status) cmd_status ;;
-	apply)  cmd_apply ;;
+	apply)  with_opt_lock 1 cmd_apply explicit ;;
 	apply_boot)
 		[ "$(uci -q get system.@system[0].doanduy_opt_disabled 2>/dev/null)" = "1" ] && exit 0
-		cmd_apply >/dev/null 2>&1
+		if [ "${DOANDUY_IN_HP_LOCK:-0}" = "1" ]; then
+			with_opt_lock 0 cmd_apply boot >/dev/null 2>&1
+		else
+			with_opt_lock 1 cmd_apply boot >/dev/null 2>&1
+		fi
 		;;
 	offload) cmd_offload "$2" ;;
-	reset)  cmd_reset ;;
+	reset)  with_opt_lock 1 cmd_reset ;;
 	*)      cmd_status ;;
 esac
 # [/VERIFIED-GOLDEN]

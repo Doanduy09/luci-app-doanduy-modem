@@ -1400,6 +1400,15 @@ local function qmi_read_sysfs_line(p)
     return v:gsub("[%s|;\r\n]+", "")
 end
 
+local function qmi_read_usb_serial_encoded(p)
+    local f = io.open(p, "rb")
+    if not f then return "" end
+    local v = f:read("*a") or ""
+    f:close()
+    if v:sub(-1) == "\n" then v = v:sub(1, -2) end
+    return (v:gsub("([^%w%-_%.])", function(c) return string.format("%%%02X", c:byte()) end))
+end
+
 local function read_usb_iserial(live_sysfs)
     local p = nixio.fs.realpath(live_sysfs or "") or (live_sysfs or "")
     while p and #p > 1 do
@@ -1425,7 +1434,7 @@ local function qmi_transport_gen_tag(qfd, qdev, live_sysfs)
             local port_id = (p:match("([^/]+)$") or ""):gsub("[|;\r\n%s]", "")
             local vid = qmi_read_sysfs_line(p .. "/idVendor")
             local pid = qmi_read_sysfs_line(p .. "/idProduct")
-            local ser = qmi_read_sysfs_line(p .. "/serial")
+            local ser = qmi_read_usb_serial_encoded(p .. "/serial")
             local busn = qmi_read_sysfs_line(p .. "/busnum")
             local devn = qmi_read_sysfs_line(p .. "/devnum")
             hw = string.format("usb:%s:%s:%s:%s:%s:%s", port_id, vid, pid, ser, busn, devn)
@@ -1452,15 +1461,40 @@ local function qmi_transport_gen_tag(qfd, qdev, live_sysfs)
     if #bid == 0 or #clean_sys == 0 or #hw == 0 then
         return string.format("v2:weak:%s:%s", (#bid > 0) and bid or "0", tostring(rdev))
     end
-    return string.format("v2:b=%s;s=%s;h=%s;r=%s;i=%s;c=%s", bid, clean_sys, hw, tostring(rdev), tostring(ino), tostring(ctime))
+    return string.format("v3:b=%s;s=%s;h=%s;r=%s;i=%s;c=%s", bid, clean_sys, hw, tostring(rdev), tostring(ino), tostring(ctime))
+end
+
+local function qmi_v2_v3_strip_usb_serial(t)
+    if type(t) ~= "string" then return nil end
+    local body = t:match("^v[23]:(.*)$")
+    if not body then return nil end
+    local pre, port, vid, pid, _, bus, dev, post = body:match("^(b=[^;|%s]+;s=/sys/[^;|%s]+;h=usb:)([^:]+):(%x%x%x%x):(%x%x%x%x):(.*):(%d+):(%d+)(;r=%d+;i=%d+;c=%d+)$")
+    if pre then
+        return pre .. port .. ":" .. vid .. ":" .. pid .. ":*:" .. bus .. ":" .. dev .. post
+    end
+    return nil
 end
 
 local function qmi_gen_compare(expect_tgen, live_gen)
     if type(expect_tgen) ~= "string" or #expect_tgen == 0 or expect_tgen == "nil" then return "mismatch" end
     if type(live_gen) ~= "string" or #live_gen == 0 or live_gen == "nil" then return "mismatch" end
     if expect_tgen == live_gen then return "match" end
-    local eb = expect_tgen:match("^v2:weak:([^:]+):") or expect_tgen:match("^v2:b=([^;]+);")
-    local lb = live_gen:match("^v2:weak:([^:]+):") or live_gen:match("^v2:b=([^;]+);")
+    local eb = expect_tgen:match("^v2:weak:([^:]+):") or expect_tgen:match("^v[23]:b=([^;]+);")
+    local lb = live_gen:match("^v2:weak:([^:]+):") or live_gen:match("^v[23]:b=([^;]+);")
+    if (expect_tgen:sub(1, 5) == "v2:b=" and live_gen:sub(1, 5) == "v3:b=") or (expect_tgen:sub(1, 5) == "v3:b=" and live_gen:sub(1, 5) == "v2:b=") then
+        if eb and lb and eb ~= "0" and lb ~= "0" and eb ~= lb then return "mismatch" end
+        local v2s = (expect_tgen:sub(1, 5) == "v2:b=") and expect_tgen or live_gen
+        local v3s = (expect_tgen:sub(1, 5) == "v3:b=") and expect_tgen or live_gen
+        if v2s:find(";h=pci:", 1, true) or v3s:find(";h=pci:", 1, true) then
+            return (v3s:sub(4) == v2s:sub(4)) and "match" or "mismatch"
+        end
+        if not v3s:find("%", 1, true) then
+            return (v3s:sub(4) == v2s:sub(4)) and "match" or "mismatch"
+        end
+        local s2, s3 = qmi_v2_v3_strip_usb_serial(v2s), qmi_v2_v3_strip_usb_serial(v3s)
+        if s2 and s3 and s2 == s3 then return "unresolved" end
+        return "mismatch"
+    end
     if (expect_tgen:sub(1, 8) == "v2:weak:" or live_gen:sub(1, 8) == "v2:weak:") then
         if eb and lb and eb ~= "0" and lb ~= "0" and eb ~= lb then return "mismatch" end
         return "unresolved"
@@ -3405,13 +3439,83 @@ local function mbim_close_cli(mdev, base_tid, expect_tgen)
     if not tid or tid < 1 then tid = 2 end
     if nixio.fs.stat(mdev, "type") == "chr" and not ensure_qmi_device_flock(mdev) then return 75 end
     local fd = nixio.open(mdev, nixio.open_flags("rdwr", "nonblock"))
-    if not fd then return 1 end
+    if not fd then return 76 end
     local live_sysfs = resolve_fd_sysfs(fd) or ""
     local live_gen = qmi_transport_gen_tag(fd, mdev, live_sysfs)
-    local gcmp = qmi_gen_compare(expect_tgen, live_gen)
+    local UUID_PAT = "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]%-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]"
+    local function is_strong_v3_gen(t)
+        if type(t) ~= "string" or t:find("[\r\n]") then return false end
+        local bid, sysp, h = t:match("^v3:b=([^;|%s]+);s=(/sys/[^;|%s]+);h=([^;|%s]+);r=%d+;i=%d+;c=%d+$")
+        if not bid or not sysp or not h then return false end
+        if not bid:match("^" .. UUID_PAT .. "$") then return false end
+        local uport, uvid, upid, user, ubus, udev = h:match("^usb:([^:]+):([^:]+):([^:]+):([^:]*):(%d+):(%d+)$")
+        if uport then
+            if not uport:match("^%d+%-%d+[%d%.]*$") or uport:find("%.%.") or uport:sub(-1) == "." then return false end
+            if uvid:match("^%x%x%x%x$") == nil or upid:match("^%x%x%x%x$") == nil then return false end
+            return user:gsub("%%[0-9A-F][0-9A-F]", ""):match("^[A-Za-z0-9%._%-]*$") ~= nil
+        end
+        if h:match("^pci:%x%x%x%x:%x%x:%x%x%.%x:0x%x%x%x%x:0x%x%x%x%x$") then return true end
+        return false
+    end
+    local function is_legacy_v2_strong(t)
+        if type(t) ~= "string" or t:find("[\r\n]") then return false end
+        local bid, sysp, h = t:match("^v2:b=([^;|%s]+);s=(/sys/[^;|%s]+);h=([^;|%s]+);r=%d+;i=%d+;c=%d+$")
+        if not bid or not sysp or not h then return false end
+        if not bid:match("^" .. UUID_PAT .. "$") then return false end
+        local uport, uvid, upid = h:match("^usb:([^:]+):(%x%x%x%x):(%x%x%x%x):.*:%d+:%d+$")
+        if uport then
+            if not uport:match("^%d+%-%d+[%d%.]*$") or uport:find("%.%.") or uport:sub(-1) == "." then return false end
+            return uvid ~= nil and upid ~= nil
+        end
+        if h:match("^pci:%x%x%x%x:%x%x:%x%x%.%x:0x%x%x%x%x:0x%x%x%x%x$") then return true end
+        return false
+    end
+    local function extract_valid_boot_id(t)
+        if type(t) ~= "string" or t:find("[\r\n]") then return nil end
+        if is_strong_v3_gen(t) then
+            return t:match("^v3:b=([^;]+);")
+        end
+        if is_legacy_v2_strong(t) then
+            return t:match("^v2:b=([^;]+);")
+        end
+        local wb = t:match("^v2:weak:(" .. UUID_PAT .. "):[A-Za-z0-9%._:/%-]+$")
+        if wb then return wb end
+        local lb = t:match("^v2:(" .. UUID_PAT .. "):[A-Za-z0-9%._:/%-]+$")
+        if lb then return lb end
+        return nil
+    end
+    local gcmp
+    if is_strong_v3_gen(expect_tgen) and is_strong_v3_gen(live_gen) then
+        gcmp = (expect_tgen == live_gen) and "match" or "mismatch"
+    elseif (is_legacy_v2_strong(expect_tgen) and is_strong_v3_gen(live_gen)) or (is_strong_v3_gen(expect_tgen) and is_legacy_v2_strong(live_gen)) then
+        local eb = extract_valid_boot_id(expect_tgen)
+        local lb = extract_valid_boot_id(live_gen)
+        if eb and lb and eb ~= lb then
+            gcmp = "mismatch"
+        else
+            local v2s = is_legacy_v2_strong(expect_tgen) and expect_tgen or live_gen
+            local v3s = is_strong_v3_gen(expect_tgen) and expect_tgen or live_gen
+            if v2s:find(";h=pci:", 1, true) or v3s:find(";h=pci:", 1, true) then
+                gcmp = (v3s:sub(4) == v2s:sub(4)) and "match" or "mismatch"
+            elseif not v3s:find("%", 1, true) then
+                gcmp = (v3s:sub(4) == v2s:sub(4)) and "match" or "mismatch"
+            else
+                local s2, s3 = qmi_v2_v3_strip_usb_serial(v2s), qmi_v2_v3_strip_usb_serial(v3s)
+                gcmp = (s2 and s3 and s2 == s3) and "unresolved" or "mismatch"
+            end
+        end
+    else
+        local eb = extract_valid_boot_id(expect_tgen)
+        local lb = extract_valid_boot_id(live_gen)
+        if eb and lb and eb ~= lb then
+            gcmp = "mismatch"
+        else
+            gcmp = "unresolved"
+        end
+    end
     if gcmp ~= "match" then
         pcall(function() fd:close() end)
-        return (gcmp == "mismatch") and 79 or 1
+        return (gcmp == "mismatch") and 79 or 76
     end
     local uuid_bc = "\162\137\204\51\188\187\139\79\182\176\19\62\194\170\230\223"
     local uuid_inet = "\126\94\42\126\78\111\114\114\115\107\101\110\126\94\42\126"
