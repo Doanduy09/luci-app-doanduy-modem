@@ -12443,10 +12443,10 @@ reconcile_once() {
 					fi
 					log_mesh "Tạm gián đoạn Uplink (${elapsed}s/${wired_timeout}s) -> Đang giữ cấu hình Node & làm mới kết nối mesh_uplink..."
 				fi
-				# Fast parent failover (>= 15s mất đường tới Router Chính, kể cả khi Relay cha vẫn bật sóng AP nhưng đứt uplink!)
-				if [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 15 ]; then
+				# Fast parent failover (>= 10s mất đường tới Router Chính, kể cả khi Relay cha vẫn bật sóng AP nhưng đứt uplink!)
+				if [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 10 ]; then
 					[ -r /tmp/doanduy_mesh_failover_ts ] && _last_fo=$(tr -cd '0-9' < /tmp/doanduy_mesh_failover_ts 2>/dev/null || echo 0)
-					if [ "${_last_fo:-0}" -eq 0 ] || [ "$now_s" -lt "${_last_fo:-0}" ] || [ $((now_s - _last_fo)) -ge 15 ]; then
+					if [ "${_last_fo:-0}" -eq 0 ] || [ "$now_s" -lt "${_last_fo:-0}" ] || [ $((now_s - _last_fo)) -ge 12 ]; then
 						echo "$now_s" > /tmp/doanduy_mesh_failover_ts 2>/dev/null || true
 						local _dead_bss="" _bl_exp=0 _bl_added=0 _switched=0
 						_dead_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)

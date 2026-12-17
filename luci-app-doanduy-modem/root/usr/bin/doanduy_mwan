@@ -5217,6 +5217,15 @@ _commit_game_latch() {
     fi
 }
 
+_commit_bank_latch() {
+    local _bidx="${BEST_BANK_IDX:-0}" _prev_line="" _prev_idx=""
+    [ -r "$RUN_DIR/bank_latch" ] && _prev_line=$(cat "$RUN_DIR/bank_latch" 2>/dev/null || true)
+    _prev_idx="${_prev_line%%|*}"
+    if [ "$_bidx" != "$_prev_idx" ]; then
+        printf '%s|%s\n' "$_bidx" "$(mono_s)" > "$RUN_DIR/bank_latch.tmp" && mv -f "$RUN_DIR/bank_latch.tmp" "$RUN_DIR/bank_latch"
+    fi
+}
+
 compute_active_picks() {
     tmp_up="${RUN_DIR}/up_list"
     tmp_bal="${RUN_DIR}/bal_list"
@@ -5455,7 +5464,9 @@ EOF_ZS
             BEST_BANK_IDX=$(awk -F'|' -v w="$BANK_WAN" '$2==w {print $1; exit}' "$_pick_src")
         fi
         if [ -z "$BEST_BANK_IDX" ]; then
-            BEST_BANK_IDX=$(while IFS='|' read -r _bi _bif _bdv _bmk _bdp _bwt _brtt; do
+            local _be_file="${RUN_DIR}/bank_eval_tmp" _b_cand="" _b_latch="" _b_lidx="" _b_lts=0 _b_age=0
+            : > "$_be_file"
+            while IFS='|' read -r _bi _bif _bdv _bmk _bdp _bwt _brtt; do
                 [ -z "$_bi" ] && continue
                 _bew=$(cat "$RUN_DIR/wan_${_bi}.rtt_ewma" 2>/dev/null || true)
                 _brank=0
@@ -5463,9 +5474,32 @@ EOF_ZS
                 elif [ -n "$_pw_bdev_cmp" ] && [ "$_bdv" = "$_pw_bdev_cmp" ]; then _brank=1
                 elif [ -f "$RUN_DIR/wan_${_bi}.proxy_suspected" ]; then _brank=1
                 fi
-                awk -v id="$_bi" -v rk="$_brank" -v ew="$_bew" -v raw="$_brtt" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); printf "%s|%d|%.1f\n", id, rk, v}'
-            done < "$_pick_src" | awk -F'|' 'BEGIN{b=""; brk=99; br=999999} {k=$2+0; r=$3+0; if(k<brk || (k==brk && r<br)){brk=k; br=r; b=$1}} END{print b}')
-            [ -z "$BEST_BANK_IDX" ] && BEST_BANK_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+                awk -v id="$_bi" -v rk="$_brank" -v ew="$_bew" -v raw="$_brtt" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); printf "%s|%d|%.1f\n", id, rk, v}' >> "$_be_file"
+            done < "$_pick_src"
+            _b_cand=$(awk -F'|' 'BEGIN{b=""; brk=99; br=999999} {k=$2+0; r=$3+0; if(k<brk || (k==brk && r<br)){brk=k; br=r; b=$1}} END{print b}' "$_be_file")
+            [ -z "$_b_cand" ] && _b_cand=$(head -n1 "$_bank_src" | cut -d'|' -f1)
+            BEST_BANK_IDX="$_b_cand"
+            if [ -n "$_b_cand" ] && [ -r "$RUN_DIR/bank_latch" ]; then
+                _b_latch=$(cat "$RUN_DIR/bank_latch" 2>/dev/null || true)
+                _b_lidx="${_b_latch%%|*}"; _b_lts="${_b_latch#*|}"
+                is_uint "$_b_lts" || _b_lts=0
+                if [ -n "$_b_lidx" ] && [ "$_b_lidx" != "$_b_cand" ] && grep -q "^${_b_lidx}|" "$_be_file" 2>/dev/null; then
+                    local _bi_row="" _bc_row="" _keep_binc=0
+                    _bi_row=$(awk -F'|' -v i="$_b_lidx" '$1==i{print;exit}' "$_be_file")
+                    _bc_row=$(awk -F'|' -v i="$_b_cand" '$1==i{print;exit}' "$_be_file")
+                    _b_age=$((now - _b_lts))
+                    [ "$_b_age" -lt 0 ] && _b_age=0
+                    _keep_binc=$(awk -v ir="$_bi_row" -v cr="$_bc_row" -v age="$_b_age" 'BEGIN{
+                        split(ir,i,"|"); split(cr,c,"|");
+                        irk=i[2]+0; irtt=i[3]+0; crk=c[2]+0; crtt=c[3]+0;
+                        if(irtt<=0 || irtt>=250) {print 0; exit}
+                        if(irk>crk) {print 0; exit}
+                        if(age<600 || (irtt-crtt)<40) print 1; else print 0
+                    }')
+                    [ "$_keep_binc" = "1" ] && BEST_BANK_IDX="$_b_lidx"
+                fi
+            fi
+            rm -f "$_be_file"
         fi
         if [ -z "$BANK_WAN" ] && [ "$(wc -l < "$_bank_src")" -gt 1 ]; then
             rec_ts=$(cat "$RUN_DIR/wan_${BEST_BANK_IDX}.up_since" 2>/dev/null || echo 0)
@@ -6654,6 +6688,7 @@ EOF_CTD
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
             _commit_game_latch
+            _commit_bank_latch
             if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
                 echo "1" > "$RUN_DIR/all_down_active"
             else
@@ -6853,6 +6888,7 @@ EOF_CTD
             LAST_WEIGHT_SIG="$NEW_WEIGHT_SIG"
             LAST_WEIGHT_UPDATE_TS=$(mono_s)
             _commit_game_latch
+            _commit_bank_latch
             if [ "${BAL_COUNT:-0}" -eq 0 ] && can_publish_all_down_policy; then
                 echo "1" > "$RUN_DIR/all_down_active"
             else
@@ -7284,7 +7320,7 @@ daemon_init_step() {
         return 2
     fi
     SETUP_PHASE="discovering_wans"
-    rm -f "$RUN_DIR/game_latch"
+    rm -f "$RUN_DIR/game_latch" "$RUN_DIR/bank_latch"
     init_self_id
     [ -r /usr/lib/doanduy_passwall_sync.sh ] && /bin/sh /usr/lib/doanduy_passwall_sync.sh flags >/dev/null 2>&1 || true
     prepare_mwan_system_state
@@ -7660,6 +7696,15 @@ EOF_TK
         read_val "$RUN_DIR/pending_flush_slots" ""; eff_down_slots="$_rv"
         if update_policy_atomic "health_transition" "$was_d" "$eff_down_slots" "$soft_b"; then
             rm -f "$RUN_DIR/need_update" "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/pending_flush_slots"
+            if [ "$was_d" = "1" ] && [ "${BAL_COUNT:-0}" -ge 1 ] && [ -x /etc/init.d/doanduy_vm_tunnel ] && { pidof cloudflared >/dev/null 2>&1 || pidof dbclient >/dev/null 2>&1; }; then
+                read_val "$RUN_DIR/vm_tun_kick.ts" "0"; _tk_ts="$_rv"
+                is_uint "$_tk_ts" || _tk_ts=0
+                if [ $((now - _tk_ts)) -ge 15 ]; then
+                    printf '%s\n' "$now" > "$RUN_DIR/vm_tun_kick.ts.tmp" && mv -f "$RUN_DIR/vm_tun_kick.ts.tmp" "$RUN_DIR/vm_tun_kick.ts"
+                    (/etc/init.d/doanduy_vm_tunnel restart </dev/null >/dev/null 2>&1 9>&- &)
+                    log_evt "vm_tunnel_failover_kick down_slots=${eff_down_slots}"
+                fi
+            fi
         else
             log_evt "WARN health_transition_commit_retry_scheduled"
         fi
