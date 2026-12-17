@@ -1099,6 +1099,8 @@ return baseclass.extend({
                     badgeText = '🟡 DỰ PHÒNG (TRÙNG IP)'; borderCol = '#f59e0b'; bgBadge = '#fef3c7'; colBadge = '#92400e';
                 } else if (role === 'blocked_loop') {
                     badgeText = '⛔ CHẶN VÒNG LẶP MESH'; borderCol = '#dc2626'; bgBadge = '#fee2e2'; colBadge = '#991b1b';
+                } else if (w.reason === 'probe_failed' && w.wan_kind === '5g_modem' && w.ubus_up === 1) {
+                    badgeText = '🟠 SIM KHÔNG DATA (KT gói / trùng IMEI)'; borderCol = '#f97316'; bgBadge = '#ffedd5'; colBadge = '#9a3412';
                 }
 
                 var isAutoWt = (cfg.weight_mode !== 'manual') || isClusterView;

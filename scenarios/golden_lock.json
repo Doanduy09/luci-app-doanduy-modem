@@ -442,8 +442,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.733Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-17T14:15:59.930Z",
+      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -457,7 +457,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "a713127d824b7edaa4dae40c603e5b1913e51051f0df716acd198fe89d0578a3",
+          "sha256": "2fc634deb4123dfd980a12c5c11948e55e4f43dd8b40be265fe84a9caae2db0a",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -486,8 +486,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.739Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-17T14:16:00.136Z",
+      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -497,11 +497,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js": {
-          "sha256": "29ae732beb9583bcee28fd7bfd0cca3ffe22fd9b22d5c2032b142f6c27b777f6",
+          "sha256": "ae5005fa7d33967b1d25b49374dab361294b31373866a94a12908f54968ad7b0",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/config/doanduy_mwan": {
-          "sha256": "50f9576e2c689ec2258159393618a07520463c4a4f57ecbc0cc963d27695f00c",
+          "sha256": "8c5cba75dfe78b2f58a0412a62c0811c3df8ebd374ab19f48991ef31bcd00e13",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan": {
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "a713127d824b7edaa4dae40c603e5b1913e51051f0df716acd198fe89d0578a3",
+          "sha256": "2fc634deb4123dfd980a12c5c11948e55e4f43dd8b40be265fe84a9caae2db0a",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -521,7 +521,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "902033b0644f1d7c4bb67d52e4ebc18dd2ccb8b54c66cb57804462d0889b0c57",
+          "sha256": "0436f497d14abe029c022de926a13aa5d952a1089756c891a4234c77acc4092a",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.749Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-17T14:16:00.566Z",
+      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "7af22141e558720286a3b012880d1954682cc8c3173871e0e2d6b352893c035b",
+          "sha256": "b05ace0364b63ec0d232aed57071434bc920867242a6fc8ce3063ffaa26c2b4a",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -670,8 +670,8 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.751Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-17T14:16:00.360Z",
+      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -693,7 +693,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "33176f27d38d94ae692c08fb3f972a1abb02b4817f700a8fe1bc60d82854a0d7",
+          "sha256": "68581ed2f109ee777399f86bbf2d8e25d9dbc8d5708cc660986068ec7a10e5ad",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {

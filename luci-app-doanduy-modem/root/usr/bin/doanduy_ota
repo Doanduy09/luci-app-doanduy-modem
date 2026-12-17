@@ -162,7 +162,7 @@ detect_app_info() {
 	elif [ "$PKG_MGR" = "opkg" ]; then
 		APP_VERSION=$(opkg status luci-app-doanduy-modem 2>/dev/null | sed -n 's/^Version:[[:space:]]*//p' | head -n 1 | tr -d '\r')
 	fi
-	[ -n "$APP_VERSION" ] || APP_VERSION="2.9.0-r187"
+	[ -n "$APP_VERSION" ] || APP_VERSION="2.9.0-r188"
 }
 
 norm_ver_tuple() {

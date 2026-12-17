@@ -34,15 +34,15 @@ for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0"
 done
 
 ENABLED="0"
-MODE="sticky"             # sticky | pcc | pcc_ports | balance | failover
+MODE="balance"            # balance | pcc_ports | pcc | sticky | failover
 WEIGHT_MODE="auto"        # auto | manual
 ALLOW_WG_WANS="0"
 ALLOW_MESH_WAN="1"
 IPV6_MODE="block_leak"    # block_leak | passthrough
-PROBE_INTERVAL=3
-PROBE_TIMEOUT=2
-FAIL_THRESHOLD=3
-RECOVER_THRESHOLD=4
+PROBE_INTERVAL=1
+PROBE_TIMEOUT=1
+FAIL_THRESHOLD=2
+RECOVER_THRESHOLD=3
 BANKING_HOLD_SEC=20
 PUBIP_TTL_SEC=60
 PUBIP_STALE_MAX=300
@@ -781,16 +781,16 @@ fw4_reload_safe() {
 
 load_cfg() {
     ENABLED="0"
-    MODE="sticky"
+    MODE="balance"
     WEIGHT_MODE="auto"
     ALLOW_WG_WANS="0"
     ALLOW_MESH_WAN="1"
     ALLOW_MESH_DONOR_WANS="1"
     IPV6_MODE="block_leak"
-    PROBE_INTERVAL=2
-    PROBE_TIMEOUT=2
-    FAIL_THRESHOLD=3
-    RECOVER_THRESHOLD=5
+    PROBE_INTERVAL=1
+    PROBE_TIMEOUT=1
+    FAIL_THRESHOLD=2
+    RECOVER_THRESHOLD=3
     BANKING_HOLD_SEC=20
     PUBIP_TTL_SEC=60
     MSS_CLAMP="1"
@@ -7931,7 +7931,7 @@ _auto_enable_locked() {
             "set main.enabled=1" \
             "set main.manual_off=0" \
             "delete main.manual_off_sig"
-        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && set -- "$@" "set main.mode=sticky"
+        [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && set -- "$@" "set main.mode=balance"
         [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && set -- "$@" "set main.ipv6_mode=block_leak"
         if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
             doanduy_uci_tx_ops_argv doanduy_mwan "$@" || return 1
@@ -7942,7 +7942,7 @@ set doanduy_mwan.main.enabled='1'
 set doanduy_mwan.main.manual_off='0'
 EOF_AE
             uci -q delete doanduy_mwan.main.manual_off_sig 2>/dev/null || true
-            [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='sticky'
+            [ -z "$(uci -q get doanduy_mwan.main.mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.mode='balance'
             [ -z "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" ] && uci -q set doanduy_mwan.main.ipv6_mode='block_leak'
             uci commit doanduy_mwan 2>/dev/null || return 1
         fi
