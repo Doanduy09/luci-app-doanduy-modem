@@ -4,9 +4,14 @@
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r141
+## Phiên bản mã nguồn 2.9.0-r187
 
-- **r141** sửa triệt để xung đột Mesh Node nhảy IP `192.168.1.1` khi gộp WAN + Mesh và hỗ trợ tự động nối lại 2 chiều sau khi một trong hai thiết bị khởi động lại:
+- **r187** hoàn thiện tổng thể theo phán quyết Hội đồng Blue/Red/Hermes Pool:
+  - Vá toàn diện `send_telegram` (xoay IPv4 trực tiếp `149.154.166.110`/`149.154.167.220` chống nhà mạng VN reset TCP, ghi cache chống trùng sau khi gửi thành công, trả mã thoát thật, ép `TZ=ICT-7` và miễn chặn giờ đêm cho cảnh báo `[OTA`/`QUÁ NHIỆT`, thêm chế độ `--doc` gửi tệp).
+  - Vá toàn diện `doanduy_ota` (sửa cổng RAM/tmpfs `&&` → `||`, thêm kiểm tra `/overlay` trước khi cài App, dọn `/etc/config/wireless` kiểu `mtwifi` sau backup khi lên K6.18 `mac80211`, hỗ trợ `usign` Ed25519 ký số manifest, tự gửi bản sao lưu cấu hình DoanDuy ra Telegram trước khi `sysupgrade`, sửa suy luận Rockchip PassWall2 & kiểm tra JSON Leaf-First Mesh OTA).
+  - Vá rò rỉ 24/7 trên 4 lệnh BusyBox `find` (`mesh_probe`, `mesh_ota`, `doanduy_uci_tx.sh`, `cloud_cam_recorder_daemon.sh`), hợp nhất `DD_MESH_DONOR_BYPASS` trong `doanduy_mwan`, thêm guard L2 trong `doanduy_passwall_sync.sh`, bổ sung `doanduy_ota` vào `doanduy_pkg_hooks.sh`, nhận diện `ipq40`/`qcom` & đồng bộ `packet_steering` trong `device_opt.sh`.
+  - Mở khóa 6 tiện ích thực chiến **0 KB RAM nhàn rỗi**: giao diện LuCI cho `AdShield` + `Clean DNS` + `Device Optimizer`, cảnh báo Telegram `QUÁ NHIỆT` trong Watchdog, Sao lưu/Khôi phục riêng cấu hình DoanDuy an toàn đổi nhánh, chỉ số đội hình Mesh on-demand + Nháy đèn LED/Reboot node phụ, `CAKE Egress` riêng cho cổng 5G WWAN và `Wake-on-LAN` 12 dòng Lua.
+- **r186–r141**: Vá toàn bộ 19 lỗi trình quay số 4G→5G (FM350/EM9190/RM520N/T7xx), watchdog teardown, multicast_querier Controller-only, PassWall2 Donor bypass và hệ thống OTA 2 kênh. Xem chi tiết lịch sử trong [Releases](https://github.com/Doanduy09/luci-app-doanduy-modem/releases).
   - Bảo vệ Mesh Node (`! has_local_modem_hw` ở chế độ `node` hoặc đã ghép cụm) khỏi bị [auto_mesh](luci-app-doanduy-modem/root/usr/bin/auto_mesh) ép lên `controller` (`192.168.1.1`) khi bật `doanduy_mwan` hoặc cắm WAN dây phụ, đồng thời bỏ bẫy giữ `controller` giả khi router không modem mất Internet trực tiếp (`has_internet=false`).
   - Lưu bền vững `mesh.pairing_history=paired` và `mesh.last_master_bssid` trên Node để tự động nhận lại đúng Router Chính cũ khi khởi động lại từ bất kỳ phía nào: Controller đã ghép (`paired`) chỉ đóng cửa sổ `mesh_join_ap` sau 10 phút nhưng luôn giữ sóng `DOANDUY_MESH` để Node khởi động lại tự vào lại ngay, còn Node giữ `mesh_uplink`/`mesh_sta` suốt `210s` khi Controller khởi động lại (không phá cấu hình thành `192.168.1.1` ở mốc `85s`).
   - Bổ sung khóa `pollSeq` + `lowPingPending` trong [tab_mwan.js](luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js) để khi người dùng bấm chọn thủ công WAN ưu tiên Ping thấp (`mesh_uplink` / `duydoan_5g` / `wan`), vòng poll nền 4s không ghi đè mất trạng thái trong lúc chờ `setConfig` hoàn tất.
@@ -32,7 +37,7 @@
 
 ## 🗂️ Cấu Trúc Tách Kịch Bản Độc Lập
 
-Repo có 8 nhóm kịch bản. Xem [bản đồ module và kiểm thử](./SCENARIO_INDEX.md) để biết tệp và lệnh tương ứng từng nhóm.
+Repo có 9 nhóm kịch bản. Xem [bản đồ module và kiểm thử](./SCENARIO_INDEX.md) để biết tệp và lệnh tương ứng từng nhóm.
 
 | Nhóm | Thư mục kịch bản | Chức năng |
 | :--- | :--- | :--- |
@@ -44,6 +49,7 @@ Repo có 8 nhóm kịch bản. Xem [bản đồ module và kiểm thử](./SCENA
 | **06** | [Nhà thông minh](./scenarios/06-smarthome/README.md) | Phát hiện thiết bị trong LAN, quản lý điều khiển và hành động. |
 | **07** | [Auto-Mesh](./scenarios/07-auto-mesh/README.md) | Ghép node đa chipset, cấu hình vai trò và đường uplink. |
 | **08** | [Multi-WAN](./scenarios/08-multiwan/manifest.json) | Cân bằng tải theo luồng, chuyển tuyến khi WAN lỗi, kiểm tra Ping/DNS, giới hạn dung lượng theo WAN và tích hợp PassWall. |
+| **09** | [OTA & Sao Lưu](./scenarios/09-ota/check-ota.sh) | Kiểm tra OTA 2 kênh (App & ROM), xác thực chữ ký `usign` Ed25519, khóa an toàn RAM/tmpfs/overlay, nâng cụm Mesh Leaf-First & sao lưu riêng cấu hình DoanDuy. |
 
 ### Kiểm tra theo nhóm
 

@@ -24,7 +24,7 @@ _ts=$(printf '%s' "$_ts" | tr -dc '0-9')
 _nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
 _sig=$(printf '%s' "$_sig" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')
 
-case "$_act" in check|status|upgrade_app|upgrade_rom) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
+case "$_act" in check|status|upgrade_app|upgrade_rom|vitals|locate_led|reboot) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
 [ -n "$_ts" ] && [ "${#_nonce}" -ge 8 ] && [ "${#_sig}" -eq 64 ] || { echo '{"error":"bad_auth_params"}'; exit 0; }
 
 _key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
@@ -39,7 +39,7 @@ _exp=$(printf 'ddota-v1|%s|%s|%s|%s' "$_key" "$_act" "$_ts" "$_nonce" | sha256su
 [ "$_exp" = "$_sig" ] || { echo '{"error":"invalid_sig"}'; exit 0; }
 
 mkdir -p /tmp/ddota_nonces 2>/dev/null || true
-find /tmp/ddota_nonces -type f -mmin +5 -delete 2>/dev/null || true
+find /tmp/ddota_nonces -type f -mmin +5 -exec rm -f {} \; 2>/dev/null || true
 [ ! -e "/tmp/ddota_nonces/${_nonce}" ] || { echo '{"error":"replay_detected"}'; exit 0; }
 : > "/tmp/ddota_nonces/${_nonce}" 2>/dev/null || true
 
@@ -49,4 +49,48 @@ case "$_act" in
 	check) exec "$_ota_bin" check ;;
 	upgrade_app) exec "$_ota_bin" upgrade_app --bg ;;
 	upgrade_rom) exec "$_ota_bin" upgrade_rom --bg ;;
+	vitals)
+		_tc=""
+		for _tf in /sys/class/thermal/thermal_zone*/temp; do
+			[ -r "$_tf" ] || continue
+			_tv=$(tr -cd '0-9' < "$_tf" 2>/dev/null)
+			[ -n "$_tv" ] || continue
+			[ "$_tv" -gt 1000 ] && _tv=$((_tv / 1000))
+			[ "$_tv" -ge 10 ] && [ "$_tv" -le 125 ] && { [ -z "$_tc" ] || [ "$_tv" -gt "$_tc" ]; } && _tc="$_tv"
+		done
+		_ma=$(awk '/MemAvailable:/{printf "%d",$2/1024; exit}' /proc/meminfo 2>/dev/null)
+		[ -n "$_ma" ] || _ma=$(awk '/MemFree:/{printf "%d",$2/1024; exit}' /proc/meminfo 2>/dev/null)
+		_up=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -cd '0-9')
+		_off="CPU"
+		if [ -d /sys/module/ecm ] || [ -d /sys/module/qca_nss_drv ]; then _off="NSS"
+		elif [ -d /sys/module/qcom_ppe ]; then _off="PPE"
+		elif [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/kernel/debug/hnat ]; then _off="WED/HNAT"
+		elif [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)" = "1" ]; then _off="HW-Flow"
+		elif [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ]; then _off="SW-Flow"
+		fi
+		printf '{"ok":true,"temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s"}\n' "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off"
+		;;
+	locate_led)
+		(
+			_saved=""
+			for _ld in /sys/class/leds/*; do
+				[ -w "$_ld/trigger" ] || continue
+				_orig=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$_ld/trigger" 2>/dev/null)
+				_saved="${_saved}${_ld}|${_orig:-none}
+"
+				echo timer > "$_ld/trigger" 2>/dev/null || true
+				[ -w "$_ld/delay_on" ] && echo 150 > "$_ld/delay_on" 2>/dev/null || true
+				[ -w "$_ld/delay_off" ] && echo 150 > "$_ld/delay_off" 2>/dev/null || true
+			done
+			sleep 15
+			printf '%s' "$_saved" | while IFS='|' read -r _ld _ot; do
+				[ -n "$_ld" ] && [ -w "$_ld/trigger" ] && echo "$_ot" > "$_ld/trigger" 2>/dev/null || true
+			done
+		) </dev/null >/dev/null 2>&1 &
+		echo '{"ok":true,"action":"locate_led","duration_s":15}'
+		;;
+	reboot)
+		( sleep 2; sync; reboot ) </dev/null >/dev/null 2>&1 &
+		echo '{"ok":true,"action":"reboot"}'
+		;;
 esac

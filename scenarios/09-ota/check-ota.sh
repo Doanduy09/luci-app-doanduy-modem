@@ -67,9 +67,9 @@ out=""; url=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; prev=""; continue; fi
-  if [ "$prev" = "--connect-timeout" ] || [ "$prev" = "--max-time" ] || [ "$prev" = "--retry" ]; then prev=""; continue; fi
+  if [ "$prev" = "--connect-timeout" ] || [ "$prev" = "--max-time" ] || [ "$prev" = "--retry" ] || [ "$prev" = "--retry-delay" ] || [ "$prev" = "-C" ]; then prev=""; continue; fi
   case "$a" in
-    -o|--connect-timeout|--max-time|--retry) prev="$a" ;;
+    -o|--connect-timeout|--max-time|--retry|--retry-delay|-C) prev="$a" ;;
     -*) ;;
     *) url="$a" ;;
   esac

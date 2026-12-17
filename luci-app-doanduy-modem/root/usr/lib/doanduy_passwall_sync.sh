@@ -229,6 +229,9 @@ _pw_remove_v4_dns_conf() {
 }
 
 _pw_reload_dns_ra() {
+	if [ -f /tmp/doanduy_mesh_node_paused ] || [ "$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null || true)" = "l2_node" ]; then
+		return 0
+	fi
 	[ -x /etc/init.d/odhcpd ] && /etc/init.d/odhcpd reload >/dev/null 2>&1 || true
 	[ -x /etc/init.d/dnsmasq ] && /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 }

@@ -102,7 +102,7 @@ if [ "$_action" = "mwan_status" ]; then
 		echo '{"error":"expired"}'
 		exit 0
 	fi
-	find "$_ndir" -mindepth 1 -maxdepth 1 -type d -mmin +5 -exec rmdir {} + 2>/dev/null || true
+	find "$_ndir" -mindepth 1 -maxdepth 1 -type d -mmin +5 -exec rmdir {} \; 2>/dev/null || true
 	_mst="/var/run/doanduy_mwan/status.json"
 	_m_ip=$(printf '%s' "$_info_raw" | jsonfilter -e '@.ip' 2>/dev/null | tr -cd '0-9.')
 	_m_alive=0

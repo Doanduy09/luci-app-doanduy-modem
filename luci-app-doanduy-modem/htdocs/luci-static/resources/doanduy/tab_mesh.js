@@ -8,6 +8,8 @@ var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', pa
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
 var callMeshSetWifi = rpc.declare({ object: 'doanduy.mesh', method: 'setWifi', params: ['sync_mode', 'ssid_2g', 'ssid_5g', 'key', 'encryption', 'keep_key', 'enc_2g', 'enc_5g', 'key_2g', 'key_5g', 'keep_key_2g', 'keep_key_5g'], expect: { } });
 var callMeshGetDetails = rpc.declare({ object: 'doanduy.mesh', method: 'getDetails', expect: { } });
+var callMeshGetVitals  = rpc.declare({ object: 'doanduy.mesh', method: 'getVitals', expect: { } });
+var callMeshNodeAction = rpc.declare({ object: 'doanduy.mesh', method: 'nodeAction', params: ['ip', 'action'], expect: { } });
 var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate', 'topology', 'donor_uplink'], expect: { } });
 
 function ensureTreeStyles() {
@@ -182,7 +184,34 @@ function createVisualNodeBox(opts) {
             style: 'font-size: 14px; font-weight: 800; color: #0f172a; margin-top: 8px;'
         }, [opts.model || (isPrimary ? 'Router Chính' : 'Router Phụ')]),
 
-        ipEl
+        ipEl,
+
+        opts.vitals ? E('div', {
+            style: 'font-size: 10.5px; font-weight: 700; color: #475569; background: #f1f5f9; border-radius: 6px; padding: 2px 8px; margin-top: 5px;'
+        }, [
+            (opts.vitals.temp_c ? (opts.vitals.temp_c + '°C · ') : '') +
+            (opts.vitals.mem_avail_mb ? (opts.vitals.mem_avail_mb + 'MB · ') : '') +
+            (opts.vitals.offload || 'CPU')
+        ]) : E('span'),
+
+        opts.onNodeAction ? E('div', {
+            style: 'display: flex; gap: 5px; margin-top: 6px;'
+        }, [
+            E('button', {
+                type: 'button', class: 'btn',
+                title: 'Nháy đèn LED 15 giây để nhận diện vị trí router trong nhà',
+                style: 'padding: 2px 7px; font-size: 10.5px; border-radius: 6px;',
+                click: function() { opts.onNodeAction(opts.ip, 'locate_led'); }
+            }, ['💡 Đèn']),
+            (!isPrimary && opts.ip) ? E('button', {
+                type: 'button', class: 'btn',
+                title: 'Khởi động lại riêng Node phụ này',
+                style: 'padding: 2px 7px; font-size: 10.5px; border-radius: 6px; color: #b91c1c;',
+                click: function() {
+                    if (confirm('Khởi động lại Node phụ ' + opts.ip + '?')) opts.onNodeAction(opts.ip, 'reboot');
+                }
+            }, ['🔄 Reboot']) : E('span')
+        ]) : E('span')
     ]);
 
     if (opts.isCurrent) {
@@ -217,6 +246,8 @@ function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed, seenSet, dept
             donorSlotId: Number(nodeData.donorSlotId || 0),
             relayAp: !!nodeData.relayAp || ((childrenMap[ip] || []).length > 0 && !nodeData.isPrimary),
             clickableUrl: (ip && ip !== currentIp) ? ('http://' + ip) : '',
+            vitals: nodeData.vitals || null,
+            onNodeAction: nodeData.onNodeAction || null,
             uid: idxSeed + '_' + ip.replace(/\./g, '_')
         })
     ]);
@@ -237,6 +268,8 @@ return baseclass.extend({
         ensureTreeStyles();
 
         var latestState = null;
+        var fleetVitals = {};
+        var lastVitalsTs = 0;
         var formDirty = false;
         var uiSyncMode = null;
         var wifiHold = null;
@@ -1098,7 +1131,9 @@ return baseclass.extend({
                     signal: p.signal || '',
                     tierDepth: tdVal,
                     donorSlotId: Number(p.donor_slot_id || 0),
-                    relayAp: !!p.relay_ap
+                    relayAp: !!p.relay_ap,
+                    vitals: fleetVitals[p.ip] || null,
+                    onNodeAction: handleNodeAction
                 });
             });
 
@@ -1111,17 +1146,22 @@ return baseclass.extend({
                     roleText: 'ROUTER PHỤ',
                     model: st.board_model || 'Router Phụ',
                     ip: currentIp,
-                    signal: isR1Tunnel ? 'L2 Tunnel (chưa thông)' : 'Chờ kết nối'
+                    signal: isR1Tunnel ? 'L2 Tunnel (chưa thông)' : 'Chờ kết nối',
+                    vitals: fleetVitals[currentIp] || null,
+                    onNodeAction: handleNodeAction
                 });
             }
 
+            var rootIp = (role === 'node' ? masterIp : currentIp);
             var rootNode = {
                 isPrimary: true,
                 isSearching: isSearching && peers.length === 0,
                 isActive: isEnabled || !!st.has_internet,
                 roleText: 'ROUTER CHÍNH',
                 model: (role === 'node' ? st.master_model : st.board_model) || 'Router Chính',
-                ip: (role === 'node' ? masterIp : currentIp)
+                ip: rootIp,
+                vitals: fleetVitals[rootIp] || null,
+                onNodeAction: handleNodeAction
             };
 
             var rootTree = E('div', { class: 'dd-tree' }, [
@@ -1133,7 +1173,27 @@ return baseclass.extend({
             treeStage.appendChild(rootTree);
         }
 
+        function handleNodeAction(ip, action) {
+            callMeshNodeAction(ip || '', action).then(function(r) {
+                ui.addNotification(null, E('p', (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Đã gửi lệnh')), (r && r.success) ? 'info' : 'error');
+            }).catch(function(e) {
+                ui.addNotification(null, E('p', '❌ Lỗi điều khiển Node: ' + String(e && e.message || e)), 'error');
+            });
+        }
+
+        function refreshVitalsOnDemand() {
+            var now = Date.now();
+            if (now - lastVitalsTs < 15000) return;
+            lastVitalsTs = now;
+            callMeshGetVitals().then(function(r) {
+                if (!r || !Array.isArray(r.nodes)) return;
+                r.nodes.forEach(function(n) { if (n && n.ip) fleetVitals[n.ip] = n; });
+                if (latestState) renderState(latestState);
+            }).catch(function() {});
+        }
+
         function refreshMesh() {
+            refreshVitalsOnDemand();
             return callMeshStatus('').then(renderState).catch(function() {});
         }
 

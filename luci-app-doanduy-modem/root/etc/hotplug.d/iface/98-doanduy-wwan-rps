@@ -232,5 +232,11 @@ for q in ./queues/rx-*/rps_cpus; do
     [ "$(cat "./ifindex" 2>/dev/null | tr -cd '0-9')" = "$orig_ifindex" ] || exit 0
     [ -w "$q" ] && echo "$mask" > "$q" 2>/dev/null || true
 done
+if [ "$(uci -q get doanduy_mwan.main.wwan_cake_en 2>/dev/null || echo 0)" = "1" ] && command -v tc >/dev/null 2>&1; then
+    _cake_up=$(uci -q get doanduy_mwan.main.wwan_cake_up_mbps 2>/dev/null | tr -cd '0-9')
+    [ "${_cake_up:-0}" -ge 5 ] 2>/dev/null || _cake_up=45
+    [ "$_cake_up" -gt 1000 ] 2>/dev/null && _cake_up=1000
+    tc qdisc replace dev "$link" root cake bandwidth "${_cake_up}Mbit" besteffort nat dual-srchost 2>/dev/null || true
+fi
 exit 0
 # [/VERIFIED-GOLDEN]

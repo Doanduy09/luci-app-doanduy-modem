@@ -168,7 +168,7 @@ detect_hw() {
 	elif [ -d /sys/kernel/debug/ppe ] || [ -d /sys/kernel/debug/mtk_ppe ] || lsmod 2>/dev/null | grep -qE 'mtk_ppe|mt7915e|mt7986|mt76'; then
 		SOC_TYPE="mediatek_filogic"
 		SOC_LABEL="MediaTek Filogic (mt76 + PPE HNAT/WED)"
-	elif echo "$dt_compat" | grep -qiE 'ipq807|ipq60|ipq50|ipq53|ipq95|qualcomm' || grep -qiE 'ipq807|ipq60|qualcomm' /proc/cpuinfo 2>/dev/null; then
+	elif echo "$dt_compat" | grep -qiE 'ipq807|ipq60|ipq50|ipq53|ipq95|ipq40|qcom|qualcomm' || grep -qiE 'ipq807|ipq60|ipq40|qcom|qualcomm' /proc/cpuinfo 2>/dev/null; then
 		SOC_TYPE="qualcomm_ipq_mainline"
 		SOC_LABEL="Qualcomm IPQ (Mainline SW Offload)"
 	elif echo "$dt_compat" | grep -qi 'rockchip'; then
@@ -350,6 +350,9 @@ apply_soc_tuning() {
 		fi
 	elif { [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; } && [ "$HW_CORES" -ge 4 ]; then
 		if ! mwan_owns_offload; then
+			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
+			fi
 			for ifpath in /sys/class/net/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
@@ -414,6 +417,9 @@ apply_soc_tuning() {
 		fi
 	elif [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
 		if ! mwan_owns_offload; then
+			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
+			fi
 			for ifpath in /sys/class/net/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"
@@ -440,6 +446,9 @@ apply_soc_tuning() {
 		fi
 	elif [ "$SOC_TYPE" = "mediatek_mt7621" ]; then
 		if ! mwan_owns_offload; then
+			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
+				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
+			fi
 			for ifpath in /sys/class/net/*; do
 				[ -e "$ifpath" ] || continue
 				ifn="${ifpath##*/}"

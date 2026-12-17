@@ -19,6 +19,12 @@
     },
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/doanduy/ota.pub"
     }
   ]
 }

@@ -8,8 +8,10 @@ var callOtaCheck       = rpc.declare({ object: 'doanduy.ota', method: 'check', e
 var callOtaSetConfig   = rpc.declare({ object: 'doanduy.ota', method: 'setConfig', params: ['mode', 'night_time', 'check_interval_hours', 'telegram_notify', 'auto_mesh_leaves'], expect: {} });
 var callOtaUpgradeApp  = rpc.declare({ object: 'doanduy.ota', method: 'upgradeApp', params: ['force'], expect: {} });
 var callOtaUpgradeRom  = rpc.declare({ object: 'doanduy.ota', method: 'upgradeRom', params: ['force'], expect: {} });
-var callOtaMeshCheck   = rpc.declare({ object: 'doanduy.ota', method: 'meshCheck', expect: {} });
-var callOtaMeshUpgrade = rpc.declare({ object: 'doanduy.ota', method: 'meshUpgrade', params: ['kind'], expect: {} });
+var callOtaMeshCheck     = rpc.declare({ object: 'doanduy.ota', method: 'meshCheck', expect: {} });
+var callOtaMeshUpgrade   = rpc.declare({ object: 'doanduy.ota', method: 'meshUpgrade', params: ['kind'], expect: {} });
+var callOtaExportProfile = rpc.declare({ object: 'doanduy.ota', method: 'exportProfile', expect: {} });
+var callOtaImportProfile = rpc.declare({ object: 'doanduy.ota', method: 'importProfile', params: ['b64'], expect: {} });
 
 function fmtMB(bytes) {
 	if (!bytes || bytes <= 0) return '—';
@@ -98,16 +100,23 @@ return baseclass.extend({
 
 		function startPoll() {
 			if (pollTimer) clearInterval(pollTimer);
+			var missCount = 0;
 			pollTimer = setInterval(function() {
 				if (document.hidden) return;
 				callOtaStatus().then(function(res) {
+					missCount = 0;
 					renderAll(res);
 					var j = res && res.job || {};
 					if (j.state === 'done' || j.state === 'error' || j.state === 'idle') {
 						clearInterval(pollTimer);
 						pollTimer = null;
 					}
-				}).catch(function() {});
+				}).catch(function() {
+					missCount++;
+					if (missCount >= 2) {
+						setBannerLog('flashing', 'Router đang khởi động lại sau khi nạp Firmware — trang sẽ tự kết nối lại khi máy lên mạng...');
+					}
+				});
 			}, 2500);
 		}
 
@@ -128,7 +137,9 @@ return baseclass.extend({
 			if (cfg.check_interval_hours) curIntervalHours = parseInt(cfg.check_interval_hours, 10) || 6;
 			if (!st.checked_at && !autoCheckDone) {
 				autoCheckDone = true;
-				callOtaCheck().then(function() { return callOtaStatus(); }).then(renderAll).catch(function() {});
+				callOtaCheck().then(function() { return callOtaStatus(); }).then(renderAll).catch(function(e) {
+					setBannerLog('error', 'Không kiểm tra được manifest OTA từ GitHub: ' + String(e && e.message || e || 'Lỗi mạng'));
+				});
 			}
 
 			if (!cfgSynced || !cfgDirty) {
@@ -141,7 +152,7 @@ return baseclass.extend({
 			}
 
 			if (job.message) setBannerLog(job.state, job.message);
-			if (!pollTimer && /^(starting|checking|downloading|verifying|installing|testing|app_pre|mesh_leaf)$/.test(job.state || '')) {
+			if (!pollTimer && /^(starting|checking|downloading|verifying|installing|testing|app_pre|mesh_leaf|flashing)$/.test(job.state || '')) {
 				startPoll();
 			}
 
@@ -174,7 +185,10 @@ return baseclass.extend({
 							callOtaCheck().then(function() { return callOtaStatus(); }).then(function(r) {
 								b.disabled = false; b.textContent = '🔍 Kiểm tra bản mới';
 								renderAll(r);
-							}).catch(function() { b.disabled = false; b.textContent = '🔍 Kiểm tra bản mới'; });
+							}).catch(function(e) {
+								b.disabled = false; b.textContent = '🔍 Kiểm tra bản mới';
+								ui.addNotification(null, E('p', '❌ Kiểm tra OTA thất bại: ' + String(e && e.message || e || 'Lỗi kết nối')), 'error');
+							});
 						}
 					}, '🔍 Kiểm tra bản mới'),
 					E('button', {
@@ -184,7 +198,10 @@ return baseclass.extend({
 							callOtaMeshCheck().then(function(mc) {
 								b.disabled = false; b.textContent = '🌐 Quét Node Mesh';
 								renderMeshBox(mc);
-							}).catch(function() { b.disabled = false; b.textContent = '🌐 Quét Node Mesh'; });
+							}).catch(function(e) {
+								b.disabled = false; b.textContent = '🌐 Quét Node Mesh';
+								ui.addNotification(null, E('p', '❌ Quét Node Mesh thất bại: ' + String(e && e.message || e || 'Lỗi RPC')), 'error');
+							});
 						}
 					}, '🌐 Quét Node Mesh')
 				])
@@ -222,6 +239,7 @@ return baseclass.extend({
 					E('div', {}, ['• Nhóm ROM (nhánh): ', E('b', { style: 'color:#0f172a;' }, (rom.group || res.rom_group || 'Chưa gắn tem OTA') + ((rom.branch || res.rom_branch) ? (' (' + (rom.branch || res.rom_branch) + ' · ' + (rom.stack || res.rom_stack || 'std') + ')') : ''))]),
 					E('div', {}, ['• Mã build đang chạy: ', E('b', { style: 'color:#0f172a;' }, fmtRomBuild(curRomVer, curRomSha))]),
 					E('div', {}, ['• Mã build mới nhất: ', E('b', { style: 'color:' + (romNew ? '#d97706' : '#16a34a') + ';' }, latRomVer ? fmtRomBuild(latRomVer, latRomSha) : (rom.blocked_reason || (rom.error || 'Đang kiểm tra...')))]),
+					(latRomVer && rom.blocked_reason) ? E('div', { style: 'margin-top:4px; padding:5px 8px; border-radius:6px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:11.5px; font-weight:700;' }, '⚠️ Cảnh báo tự động nạp: ' + rom.blocked_reason) : E('span'),
 					E('div', {}, ['• Ảnh khớp board: ', E('span', { style: 'font-family:monospace; font-size:11.5px; word-break:break-all;' }, rom.image ? (rom.image + ' (' + fmtMB(rom.size) + ')') : '—')]),
 					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(rom.sha256))])
 				]),
@@ -293,9 +311,78 @@ return baseclass.extend({
 							b.disabled = false;
 							cfgDirty = false;
 							ui.addNotification(null, E('p', 'Đã lưu cấu hình OTA!'), 'info');
-						}).catch(function() { b.disabled = false; });
+						}).catch(function(e) {
+							b.disabled = false;
+							ui.addNotification(null, E('p', '❌ Lưu cấu hình OTA thất bại: ' + String(e && e.message || e || 'Lỗi RPC')), 'error');
+						});
 					}
 				}, '💾 Lưu Cấu Hình OTA')
+			])
+		]);
+
+		var inpBackupFile = E('input', { type: 'file', accept: '.tar.gz,.tgz', style: 'display:none;' });
+		inpBackupFile.addEventListener('change', function() {
+			var f = inpBackupFile.files && inpBackupFile.files[0];
+			inpBackupFile.value = '';
+			if (!f) return;
+			if (f.size > 524288) { ui.addNotification(null, E('p', '❌ Tệp cấu hình DoanDuy vượt quá 512 KB!'), 'error'); return; }
+			var reader = new FileReader();
+			reader.onload = function() {
+				var bytes = new Uint8Array(reader.result);
+				var bin = '';
+				for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+				var b64 = btoa(bin);
+				setBannerLog('installing', 'Đang khôi phục cấu hình DoanDuy an toàn...');
+				callOtaImportProfile(b64).then(function(r) {
+					if (r && r.ok) {
+						setBannerLog('done', r.message || 'Khôi phục thành công!');
+						ui.addNotification(null, E('p', '✅ ' + (r.message || 'Đã khôi phục cấu hình DoanDuy!')), 'info');
+					} else {
+						setBannerLog('error', (r && r.message) || 'Khôi phục thất bại!');
+						ui.addNotification(null, E('p', '❌ ' + ((r && r.message) || 'Khôi phục thất bại!')), 'error');
+					}
+				}).catch(function(e) {
+					setBannerLog('error', String(e && e.message || e || 'Lỗi RPC khôi phục'));
+				});
+			};
+			reader.readAsArrayBuffer(f);
+		});
+
+		var backupPanel = E('div', { style: 'margin-top:14px; padding:14px 16px; border-radius:10px; border:1px solid #bfdbfe; background:#eff6ff;' }, [
+			E('div', { style: 'font-weight:800; font-size:14px; color:#1e3a8a; margin-bottom:6px;' }, '🧳 Sao Lưu / Khôi Phục Riêng Cấu Hình DoanDuy (An Toàn Khi Đổi Nhánh / Bỏ Keep Settings)'),
+			E('div', { style: 'font-size:12px; color:#334155; margin-bottom:10px;' }, 'Chỉ nén cấu hình SmartHome, Camera, Telegram, SMS, Multi-WAN, Mesh & AdShield — LOẠI TRỪ network/wireless/firewall để nạp ROM sạch giữa K6.12 ↔ K6.18 vẫn khôi phục trong 3 giây. Tự động gửi bản sao lưu ra Telegram trước khi nạp ROM OTA.'),
+			E('div', { style: 'display:flex; gap:10px; flex-wrap:wrap; align-items:center;' }, [
+				E('button', {
+					class: 'btn cbi-button-action',
+					click: function(ev) {
+						var b = ev.currentTarget; b.disabled = true; b.textContent = '⏳ Đang nén...';
+						callOtaExportProfile().then(function(r) {
+							b.disabled = false; b.textContent = '💾 Tải Bản Sao Lưu DoanDuy (.tar.gz)';
+							if (!r || !r.ok || !r.b64) {
+								ui.addNotification(null, E('p', '❌ ' + ((r && r.message) || 'Xuất sao lưu thất bại!')), 'error');
+								return;
+							}
+							var raw = atob(r.b64);
+							var arr = new Uint8Array(raw.length);
+							for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+							var blob = new Blob([arr], { type: 'application/gzip' });
+							var a = document.createElement('a');
+							a.href = URL.createObjectURL(blob);
+							a.download = r.filename || 'doanduy-profile.tar.gz';
+							document.body.appendChild(a); a.click(); document.body.removeChild(a);
+							setTimeout(function() { URL.revokeObjectURL(a.href); }, 5000);
+							ui.addNotification(null, E('p', '✅ Đã tải bản sao lưu ' + (r.filename || '') + ' (' + Math.round((r.size || 0) / 1024) + ' KB)!'), 'info');
+						}).catch(function(e) {
+							b.disabled = false; b.textContent = '💾 Tải Bản Sao Lưu DoanDuy (.tar.gz)';
+							ui.addNotification(null, E('p', '❌ Lỗi xuất sao lưu: ' + String(e && e.message || e)), 'error');
+						});
+					}
+				}, '💾 Tải Bản Sao Lưu DoanDuy (.tar.gz)'),
+				E('button', {
+					class: 'btn',
+					click: function() { inpBackupFile.click(); }
+				}, '📥 Khôi Phục Từ Tệp (.tar.gz)'),
+				inpBackupFile
 			])
 		]);
 
@@ -305,11 +392,19 @@ return baseclass.extend({
 			logBox,
 			cardsRow,
 			meshBox,
-			cfgPanel
+			cfgPanel,
+			backupPanel
 		]);
 
-		pane._onShow = function() { callOtaStatus().then(renderAll).catch(function() {}); };
-		callOtaStatus().then(renderAll).catch(function() {});
+		function loadOtaStatus() {
+			callOtaStatus().then(renderAll).catch(function(e) {
+				statusBox.innerHTML = '';
+				statusBox.appendChild(E('div', { style: 'padding:12px 14px; border-radius:8px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:12.5px; font-weight:700;' },
+					'❌ Không tải được trạng thái OTA (' + String(e && e.message || e || 'Lỗi RPCD') + '). Hãy tải lại trang hoặc kiểm tra quyền RPCD.'));
+			});
+		}
+		pane._onShow = loadOtaStatus;
+		loadOtaStatus();
 		return pane;
 	}
 });

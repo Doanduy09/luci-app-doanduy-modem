@@ -1,0 +1,167 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# DOANDUY Portable Hardware-Agnostic Config Backup/Restore (Safe Across SoCs & Branches)
+# Explicitly EXCLUDES network/wireless/firewall/dhcp/dropbear/system so cross-branch No-Keep-Settings flash restores in 3s!
+
+set -u
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+ALLOW_FILES="
+etc/config/doanduy_mwan
+etc/config/doanduy_access
+etc/config/doanduy_ota
+etc/config/doanduy_mesh
+etc/config/doanduy_smarthome.json
+etc/config/doanduy_smarthome_keys.json
+etc/duytv_s06_config.json
+etc/config/camera
+etc/config/cctv_bot
+etc/config/sentinel_bots.json
+etc/config/sentinel_cameras.conf
+etc/config/allowed_iccids.dat
+etc/config/default_sim_iccid
+etc/config/doanduy_vault
+etc/config/doanduy_vault_multi.json
+etc/config/telegram_bot.conf
+etc/config/original_imei.dat
+etc/config/doanduy_at_pins.dat
+etc/config/adshield_status
+etc/config/adshield_family
+etc/config/adshield_custom.conf
+etc/config/clean_dns.conf
+etc/config/sms_custom_time.dat
+etc/config/sms_renew_package.dat
+etc/config/sms_renew_dest.dat
+etc/config/sms_schedule_state.dat
+etc/config/doanduy_sms_tx_ledger
+etc/config/doanduy_sms_tg_mirror
+etc/config/sms_roll_history.dat
+etc/config/sim_last_sent.dat
+etc/config/tailscale_authkey
+etc/config/tailscale_hostname
+etc/config/tailscale_disabled
+etc/config/tailscale_subnet
+etc/config/gemini_api.key
+etc/doanduy_mwan.slots
+etc/doanduy_mwan_banking_paths
+"
+
+ROOT_DIR="${DOANDUY_BACKUP_ROOT:-/}"
+
+is_allowed_rel() {
+	local cand="$1" f=""
+	cand="${cand#./}"
+	cand="${cand#/}"
+	for f in $ALLOW_FILES; do
+		[ "$cand" = "$f" ] && return 0
+	done
+	return 1
+}
+
+build_archive() {
+	local out="$1" list="" f=""
+	for f in $ALLOW_FILES; do
+		[ -f "${ROOT_DIR%/}/${f}" ] && [ ! -L "${ROOT_DIR%/}/${f}" ] && list="${list} ${f}"
+	done
+	[ -n "$list" ] || return 1
+	umask 077
+	# shellcheck disable=SC2086
+	tar -C "$ROOT_DIR" -czf "$out" $list 2>/dev/null
+}
+
+cmd_export_b64() {
+	local hn dt fname tmp_f sz b64
+	hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo DOANDUY)
+	hn=$(printf '%s' "$hn" | tr -cd 'A-Za-z0-9._-')
+	dt=$(date +%Y%m%d-%H%M 2>/dev/null || echo now)
+	fname="doanduy-profile-${hn:-router}-${dt}.tar.gz"
+	tmp_f="/tmp/.dd_prof_exp_$$.tar.gz"
+	if ! build_archive "$tmp_f" || [ ! -s "$tmp_f" ]; then
+		rm -f "$tmp_f" 2>/dev/null || true
+		echo '{"ok":false,"error":"no_configs_found","message":"Không tìm thấy cấu hình DoanDuy để sao lưu."}'
+		return 1
+	fi
+	sz=$(wc -c < "$tmp_f" | tr -dc '0-9')
+	if command -v base64 >/dev/null 2>&1; then
+		b64=$(base64 "$tmp_f" 2>/dev/null | tr -d '\r\n')
+	else
+		b64=$(lua -e 'local f=assert(io.open(arg[1],"rb")); local d=f:read("*a"); f:close(); local b="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; io.write((d:gsub(".",function(x) local r,b2="",x:byte(); for i=8,1,-1 do r=r..(b2%2^i-b2%2^(i-1)>0 and "1" or "0") end; return r end).."0000"):gsub("%d%d%d?%d?%d?%d?",function(x) if #x<6 then return "" end; local c=0; for i=1,6 do c=c+(x:sub(i,i)=="1" and 2^(6-i) or 0) end; return b:sub(c+1,c+1) end)..({"","==","="})[#d%3+1])' "$tmp_f" 2>/dev/null)
+	fi
+	rm -f "$tmp_f" 2>/dev/null || true
+	[ -n "$b64" ] || { echo '{"ok":false,"error":"encode_failed"}'; return 1; }
+	printf '{"ok":true,"filename":"%s","size":%s,"b64":"%s"}\n' "$fname" "${sz:-0}" "$b64"
+}
+
+cmd_import_b64() {
+	local b64_in="$1" tmp_f="/tmp/.dd_prof_imp_$$.tar.gz" stage="/tmp/.dd_prof_stage_$$"
+	[ -n "$b64_in" ] || { echo '{"ok":false,"error":"empty_payload","message":"Dữ liệu sao lưu trống!"}'; return 1; }
+	umask 077
+	if command -v base64 >/dev/null 2>&1; then
+		printf '%s' "$b64_in" | tr -d ' \r\n' | base64 -d > "$tmp_f" 2>/dev/null || { rm -f "$tmp_f"; echo '{"ok":false,"error":"bad_base64","message":"Tệp sao lưu không hợp lệ (lỗi Base64)!"}'; return 1; }
+	else
+		rm -f "$tmp_f"
+		echo '{"ok":false,"error":"no_base64","message":"Thiếu tiện ích base64 trên router!"}'
+		return 1
+	fi
+	local entries="" e="" count=0
+	entries=$(tar -tzf "$tmp_f" 2>/dev/null) || { rm -f "$tmp_f"; echo '{"ok":false,"error":"bad_tar","message":"Tệp nén tar.gz bị hỏng!"}'; return 1; }
+	[ -n "$entries" ] || { rm -f "$tmp_f"; echo '{"ok":false,"error":"empty_tar","message":"Tệp sao lưu trống!"}'; return 1; }
+	for e in $entries; do
+		case "$e" in
+			*..*|/*) rm -f "$tmp_f"; echo '{"ok":false,"error":"unsafe_path","message":"Từ chối tệp chứa đường dẫn không an toàn!"}'; return 1 ;;
+		esac
+		if ! is_allowed_rel "$e"; then
+			rm -f "$tmp_f"
+			printf '{"ok":false,"error":"disallowed_file","message":"Từ chối tệp không thuộc danh sách DoanDuy an toàn: %s"}\n' "$(printf '%s' "$e" | tr -cd 'A-Za-z0-9._/-')"
+			return 1
+		fi
+		count=$((count + 1))
+	done
+	mkdir -p "$stage" 2>/dev/null || { rm -f "$tmp_f"; echo '{"ok":false,"error":"mkdir_failed"}'; return 1; }
+	if ! tar -C "$stage" -xzf "$tmp_f" 2>/dev/null; then
+		rm -rf "$tmp_f" "$stage" 2>/dev/null || true
+		echo '{"ok":false,"error":"extract_failed","message":"Giải nén cấu hình thất bại!"}'
+		return 1
+	fi
+	rm -f "$tmp_f" 2>/dev/null || true
+	local restored=0 dst="" src=""
+	for e in $entries; do
+		e="${e#./}"
+		src="${stage}/${e}"
+		[ -f "$src" ] && [ ! -L "$src" ] || continue
+		dst="${ROOT_DIR%/}/${e}"
+		mkdir -p "$(dirname "$dst")" 2>/dev/null || continue
+		cp -f "$src" "$dst" 2>/dev/null || continue
+		case "$e" in
+			*vault*|*telegram*|*authkey*|*gemini*|*imei*|*smarthome_keys*) chmod 600 "$dst" 2>/dev/null || true ;;
+		esac
+		restored=$((restored + 1))
+	done
+	rm -rf "$stage" 2>/dev/null || true
+	printf '{"ok":true,"restored":%d,"message":"Đã khôi phục %d tệp cấu hình DoanDuy an toàn (giữ nguyên network/wireless/firewall của ROM mới)!"}\n' "$restored" "$restored"
+}
+
+cmd_auto_tg() {
+	local hn dt tmp_f
+	hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo DOANDUY)
+	hn=$(printf '%s' "$hn" | tr -cd 'A-Za-z0-9._-')
+	dt=$(date +%Y%m%d-%H%M 2>/dev/null || echo preota)
+	tmp_f="/tmp/doanduy-preota-${hn:-router}-${dt}.tar.gz"
+	if build_archive "$tmp_f" && [ -s "$tmp_f" ]; then
+		if [ -x /usr/bin/send_telegram ]; then
+			/usr/bin/send_telegram --doc "$tmp_f" "💾 [OTA Auto-Backup] Bản sao lưu cấu hình DoanDuy của ${hn:-Router} trước khi nạp ROM (an toàn đổi nhánh, loại trừ network/wireless/firewall)." >/dev/null 2>&1 || true
+		fi
+		rm -f "$tmp_f" 2>/dev/null || true
+		return 0
+	fi
+	rm -f "$tmp_f" 2>/dev/null || true
+	return 1
+}
+
+case "${1:-}" in
+	export) shift; build_archive "${1:-/tmp/doanduy-profile.tar.gz}" ;;
+	export_b64) cmd_export_b64 ;;
+	import_b64) shift; cmd_import_b64 "${1:-$(cat)}" ;;
+	auto_tg) cmd_auto_tg ;;
+	*) echo "Usage: $0 {export <file>|export_b64|import_b64|auto_tg}" >&2; exit 1 ;;
+esac

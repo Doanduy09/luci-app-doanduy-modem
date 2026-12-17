@@ -2824,7 +2824,9 @@ if cmd == "list" then
 		resetUsage = { iface = "string", scope = "string" },
 		pwStatus = {},
 		pwQuickSetup = { uri = "string", bind_mode = "string", bind_iface = "string", proxy_mode = "string", tcp_proxy_way = "string", engine = "string" },
-		pwAction = { action = "string", engine = "string", node_id = "string" }
+		pwAction = { action = "string", engine = "string", node_id = "string" },
+		wakeDevice = { mac = "string" },
+		setWwanCake = { enable = "boolean", up_mbps = "string" }
 	})
 elseif cmd == "usage_tick" or cmd == "usage_flush" then
 	local st = read_json_file(STATUS_FILE)
@@ -2882,6 +2884,47 @@ elseif cmd == "call" then
 			return handle_pw_quick_setup(req)
 		elseif method == "pwAction" then
 			return handle_pw_action(req)
+		elseif method == "wakeDevice" then
+			local mac = trim(req.mac or ""):upper()
+			if not mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then
+				return { success = false, message = "Địa chỉ MAC không hợp lệ!" }
+			end
+			local raw_mac = mac:gsub(":", ""):gsub("..", function(h) return string.char(tonumber(h, 16)) end)
+			local pkt = string.rep("\255", 6) .. string.rep(raw_mac, 16)
+			local sock = nixio.socket("inet", "dgram")
+			if not sock then return { success = false, message = "Không mở được socket UDP!" } end
+			pcall(function() sock:setopt("socket", "broadcast", 1) end)
+			local ok_s = pcall(function() sock:sendto(pkt, "255.255.255.255", 9) end)
+			pcall(function() sock:close() end)
+			if not ok_s then return { success = false, message = "Gửi gói đánh thức Wake-on-LAN thất bại!" } end
+			return { success = true, message = "⚡ Đã gửi gói đánh thức Wake-on-LAN (UDP:9) tới " .. mac .. "!" }
+		elseif method == "setWwanCake" then
+			local en = (req.enable == true or tostring(req.enable) == "1" or tostring(req.enable) == "true")
+			local up = tonumber(req.up_mbps) or 45
+			if up < 5 then up = 5 elseif up > 1000 then up = 1000 end
+			up = math.floor(up)
+			os.execute(string.format("uci -q set doanduy_mwan.main=mwan; uci -q set doanduy_mwan.main.wwan_cake_en=%d; uci -q set doanduy_mwan.main.wwan_cake_up_mbps=%d; uci -q commit doanduy_mwan", en and 1 or 0, up))
+			local applied = {}
+			local p = io.popen("ls /sys/class/net 2>/dev/null", "r")
+			if p then
+				for dev in p:lines() do
+					if dev:match("^[A-Za-z0-9_.-]+$") and (dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") or dev:match("^usb%d")) then
+						if en then
+							local rc = os.execute(string.format("tc qdisc replace dev %s root cake bandwidth %dMbit besteffort nat dual-srchost 2>/dev/null", dev, up))
+							if rc == 0 or rc == true then applied[#applied + 1] = dev end
+						else
+							os.execute(string.format("tc qdisc del dev %s root 2>/dev/null", dev))
+							applied[#applied + 1] = dev
+						end
+					end
+				end
+				p:close()
+			end
+			if en then
+				return { success = true, enabled = true, up_mbps = up, devices = applied, message = (#applied > 0) and ("🚀 Đã bật CAKE Egress " .. up .. " Mbps trên " .. table.concat(applied, ", ") .. " (giữ nguyên 100% tốc độ LAN NSS/WED/PPE)!") or ("Đã lưu cấu hình CAKE Egress " .. up .. " Mbps (sẽ áp dụng khi cổng 5G WWAN lên mạng).") }
+			else
+				return { success = true, enabled = false, up_mbps = up, devices = applied, message = "Đã tắt CAKE Egress trên cổng 5G WWAN." }
+			end
 		else
 			return { success = false, message = "Unknown method" }
 		end

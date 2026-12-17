@@ -511,7 +511,55 @@ local f = io.open(outpath, 'w')
 if f then f:write('chat_id=' .. cid .. '&parse_mode=HTML&text=' .. enc); f:close() end
 LUAPOST
     if [ -f "$pfile" ]; then
-        ( printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | curl -4 --http1.1 -s -m 8 -K - -d @"$pfile" >/dev/null 2>&1; rm -f "$pfile" 2>/dev/null ) </dev/null >/dev/null 2>&1 8>&- &
+        (
+            for _tg_ip in 149.154.166.110 149.154.167.220 ""; do
+                if [ -n "$_tg_ip" ]; then
+                    _r=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | curl -4 --http1.1 -s -m 8 --resolve "api.telegram.org:443:${_tg_ip}" -K - -d @"$pfile" 2>/dev/null)
+                else
+                    _r=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$token" | curl -4 --http1.1 -s -m 8 -K - -d @"$pfile" 2>/dev/null)
+                fi
+                printf '%s' "$_r" | grep -q '"ok":true' && break
+            done
+            rm -f "$pfile" 2>/dev/null
+        ) </dev/null >/dev/null 2>&1 8>&- &
+    fi
+}
+
+check_thermal_guard() {
+    local now_s soc_t=0 mod_t=0 tf tv last_s=0 streak=0 hot_now=0 cooled_now=0 hn=""
+    now_s=$(mono_sec)
+    for tf in /sys/class/thermal/thermal_zone*/temp; do
+        [ -r "$tf" ] || continue
+        tv=$(tr -cd '0-9' < "$tf" 2>/dev/null)
+        [ -n "$tv" ] || continue
+        [ "$tv" -gt 1000 ] && tv=$((tv / 1000))
+        [ "$tv" -ge 10 ] && [ "$tv" -le 125 ] && [ "$tv" -gt "$soc_t" ] && soc_t="$tv"
+    done
+    if [ -r /tmp/modem_temp_c ]; then
+        tv=$(tr -cd '0-9' < /tmp/modem_temp_c 2>/dev/null)
+        [ -n "$tv" ] && [ "$tv" -ge 10 ] && [ "$tv" -le 125 ] && mod_t="$tv"
+    fi
+    [ "$mod_t" -ge 78 ] || [ "$soc_t" -ge 85 ] && hot_now=1
+    [ "$mod_t" -le 70 ] && [ "$soc_t" -le 78 ] && cooled_now=1
+    [ -r "${WD_STATE_DIR}/thermal_streak" ] && streak=$(tr -cd '0-9' < "${WD_STATE_DIR}/thermal_streak" 2>/dev/null || echo 0)
+    [ -r "${WD_STATE_DIR}/thermal_last_alert" ] && last_s=$(tr -cd '0-9' < "${WD_STATE_DIR}/thermal_last_alert" 2>/dev/null || echo 0)
+    if [ "$hot_now" -eq 1 ]; then
+        streak=$(( ${streak:-0} + 1 ))
+        printf '%s\n' "$streak" > "${WD_STATE_DIR}/thermal_streak" 2>/dev/null || true
+        if [ "$streak" -ge 2 ] && { [ "${last_s:-0}" -eq 0 ] || [ $((now_s - last_s)) -ge 3600 ]; }; then
+            printf '%s\n' "$now_s" > "${WD_STATE_DIR}/thermal_last_alert" 2>/dev/null || true
+            : > "${WD_STATE_DIR}/thermal_active" 2>/dev/null || true
+            hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)
+            log_msg "🔥 THERMAL ALERT: ${hn} Modem=${mod_t}C SoC=${soc_t}C"
+            send_tg_alert "🔥 <b>[QUÁ NHIỆT — ${hn}]</b> Nhiệt độ vượt ngưỡng an toàn: Modem <b>${mod_t}°C</b> (ngưỡng 78°C) · SoC/CPU <b>${soc_t}°C</b> (ngưỡng 85°C). Hãy kiểm tra tản nhiệt / quạt router!"
+        fi
+    else
+        printf '0\n' > "${WD_STATE_DIR}/thermal_streak" 2>/dev/null || true
+        if [ "$cooled_now" -eq 1 ] && [ -f "${WD_STATE_DIR}/thermal_active" ]; then
+            rm -f "${WD_STATE_DIR}/thermal_active" 2>/dev/null || true
+            hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)
+            send_tg_alert "✅ <b>[QUÁ NHIỆT — Đã Hạ Nhiệt — ${hn}]</b> Nhiệt độ trở về mức an toàn: Modem <b>${mod_t}°C</b> · SoC <b>${soc_t}°C</b>."
+        fi
     fi
 }
 
@@ -4178,6 +4226,7 @@ while true; do
         ) 4>>"${_up_ld}/doanduy_sms_renew.lock" 5>>"${_up_ld}/duydoan5g_recovery_${_up_key}.lock" || true
     done
     JOURNAL_LIST=$(discover_journaled_ifaces)
+    check_thermal_guard || true
     if ! has_physical_modem_present; then
         _nm_now=$(mono_sec)
         _nm_f="${WD_STATE_DIR}/no_modem_streak"

@@ -125,7 +125,7 @@ infer_legacy_rom_stamp() {
 			esac
 			;;
 		rockchip/*)
-			OTA_GROUP="Duydoan-Master-Rockchip-ARMv8-All"; OTA_BRANCH="rockchip"; OTA_STACK="rockchip"; OTA_PASSWALL="false"
+			OTA_GROUP="Duydoan-Master${pw_mid}-Rockchip-ARMv8-All"; OTA_BRANCH="rockchip"; OTA_STACK="rockchip"
 			;;
 		ramips/mt7621)
 			OTA_GROUP="Duydoan-Master${pw_mid}-Ramips-MT7621"; OTA_BRANCH=$([ "$has_pw" -eq 1 ] && echo "master-passwall" || echo "master"); OTA_STACK="ramips-mt7621"
@@ -162,7 +162,7 @@ detect_app_info() {
 	elif [ "$PKG_MGR" = "opkg" ]; then
 		APP_VERSION=$(opkg status luci-app-doanduy-modem 2>/dev/null | sed -n 's/^Version:[[:space:]]*//p' | head -n 1 | tr -d '\r')
 	fi
-	[ -n "$APP_VERSION" ] || APP_VERSION="2.9.0-r148"
+	[ -n "$APP_VERSION" ] || APP_VERSION="2.9.0-r187"
 }
 
 norm_ver_tuple() {
@@ -186,11 +186,18 @@ version_gt() {
 }
 
 fetch_file() {
-	local url="$1" out="$2" tout="${3:-15}"
-	rm -f "$out"
+	local url="$1" out="$2" tout="${3:-15}" resume_arg=""
+	case "$url" in
+		http*.bin|http*.img|http*.itb|http*.gz|http*.ubi|http*.tar) resume_arg="-C -" ;;
+	esac
+	[ -z "$resume_arg" ] && rm -f "$out"
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 8 --max-time "$tout" --retry 1 -o "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+		# shellcheck disable=SC2086
+		curl -4 -fsSL --connect-timeout 8 --max-time "$tout" --retry 3 --retry-delay=2 $resume_arg -o "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
+		rm -f "$out"
+		curl -fsSL --connect-timeout 8 --max-time "$tout" --retry 2 -o "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
 	fi
+	rm -f "$out"
 	if command -v uclient-fetch >/dev/null 2>&1; then
 		uclient-fetch -q -T "$tout" -O "$out" "$url" 2>/dev/null && [ -s "$out" ] && return 0
 	fi
@@ -199,6 +206,28 @@ fetch_file() {
 	fi
 	rm -f "$out"
 	return 1
+}
+
+verify_manifest_sig() {
+	local url="$1" json_f="$2"
+	local pub="${DOANDUY_OTA_USIGN_PUB:-/etc/doanduy/ota.pub}"
+	[ "${DOANDUY_OTA_SKIP_USIGN:-0}" = "1" ] && return 0
+	[ -r "$pub" ] || return 0
+	command -v usign >/dev/null 2>&1 || return 0
+	local sig_f="${json_f}.sig"
+	rm -f "$sig_f"
+	if fetch_file "${url}.sig" "$sig_f" 10; then
+		if usign -V -m "$json_f" -x "$sig_f" -p "$pub" >/dev/null 2>&1; then
+			rm -f "$sig_f"
+			return 0
+		fi
+		rm -f "$sig_f"
+		logger -t doanduy_ota "SECURITY: usign Ed25519 signature verification FAILED for ${url}!" 2>/dev/null || true
+		return 1
+	fi
+	rm -f "$sig_f"
+	[ "${DOANDUY_OTA_REQUIRE_USIGN:-0}" = "1" ] && return 1
+	return 0
 }
 
 LOCK_OWNED=0
@@ -274,6 +303,12 @@ ram_info() {
 	[ -n "$MEM_TOTAL_KB" ] || MEM_TOTAL_KB=0
 	TMP_FREE_KB=$(df -k /tmp 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9')
 	[ -n "$TMP_FREE_KB" ] || TMP_FREE_KB=0
+	if [ -d /overlay ]; then
+		OVERLAY_FREE_KB=$(df -k /overlay 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9')
+	else
+		OVERLAY_FREE_KB=$(df -k / 2>/dev/null | awk 'NR==2{print $4}' | tr -dc '0-9')
+	fi
+	[ -n "$OVERLAY_FREE_KB" ] || OVERLAY_FREE_KB=0
 }
 
 send_tg_note() {
@@ -377,26 +412,30 @@ cmd_check() {
 
 	local app_ok=0 app_new=0 app_latest="" app_tag="" app_url="" app_sha="" app_size=0 app_file="" app_err="" app_pub="" app_changelog="[]"
 	if fetch_file "$APP_MANIFEST_URL" "$app_tmp" 15; then
-		app_latest=$(jsonfilter -i "$app_tmp" -e '@.version' 2>/dev/null || true)
-		app_tag=$(jsonfilter -i "$app_tmp" -e '@.tag' 2>/dev/null || true)
-		if [ "$PKG_MGR" = "opkg" ]; then
-			app_file=$(jsonfilter -i "$app_tmp" -e '@.ipk.file' 2>/dev/null || true)
-			app_sha=$(jsonfilter -i "$app_tmp" -e '@.ipk.sha256' 2>/dev/null || true)
-			app_size=$(jsonfilter -i "$app_tmp" -e '@.ipk.size' 2>/dev/null | tr -dc '0-9')
-			app_url=$(jsonfilter -i "$app_tmp" -e '@.ipk.url' 2>/dev/null || true)
+		if ! verify_manifest_sig "$APP_MANIFEST_URL" "$app_tmp"; then
+			app_err="invalid_usign_signature"
 		else
-			app_file=$(jsonfilter -i "$app_tmp" -e '@.apk.file' 2>/dev/null || true)
-			app_sha=$(jsonfilter -i "$app_tmp" -e '@.apk.sha256' 2>/dev/null || true)
-			app_size=$(jsonfilter -i "$app_tmp" -e '@.apk.size' 2>/dev/null | tr -dc '0-9')
-			app_url=$(jsonfilter -i "$app_tmp" -e '@.apk.url' 2>/dev/null || true)
-		fi
-		if [ -n "$app_latest" ] && [ -n "$app_url" ] && [ -n "$app_sha" ]; then
-			app_ok=1
-			if version_gt "$app_latest" "$APP_VERSION"; then
-				app_new=1
+			app_latest=$(jsonfilter -i "$app_tmp" -e '@.version' 2>/dev/null || true)
+			app_tag=$(jsonfilter -i "$app_tmp" -e '@.tag' 2>/dev/null || true)
+			if [ "$PKG_MGR" = "opkg" ]; then
+				app_file=$(jsonfilter -i "$app_tmp" -e '@.ipk.file' 2>/dev/null || true)
+				app_sha=$(jsonfilter -i "$app_tmp" -e '@.ipk.sha256' 2>/dev/null || true)
+				app_size=$(jsonfilter -i "$app_tmp" -e '@.ipk.size' 2>/dev/null | tr -dc '0-9')
+				app_url=$(jsonfilter -i "$app_tmp" -e '@.ipk.url' 2>/dev/null || true)
+			else
+				app_file=$(jsonfilter -i "$app_tmp" -e '@.apk.file' 2>/dev/null || true)
+				app_sha=$(jsonfilter -i "$app_tmp" -e '@.apk.sha256' 2>/dev/null || true)
+				app_size=$(jsonfilter -i "$app_tmp" -e '@.apk.size' 2>/dev/null | tr -dc '0-9')
+				app_url=$(jsonfilter -i "$app_tmp" -e '@.apk.url' 2>/dev/null || true)
 			fi
-		else
-			app_err="manifest_invalid"
+			if [ -n "$app_latest" ] && [ -n "$app_url" ] && [ -n "$app_sha" ]; then
+				app_ok=1
+				if version_gt "$app_latest" "$APP_VERSION"; then
+					app_new=1
+				fi
+			else
+				app_err="manifest_invalid"
+			fi
 		fi
 	else
 		app_err="fetch_failed"
@@ -412,6 +451,10 @@ cmd_check() {
 		rom_err="no_ota_stamp"
 		rom_block="ROM chưa gắn tem /rom/etc/doanduy_ota"
 	elif fetch_file "${ROM_MANIFEST_BASE}/${OTA_GROUP}.json" "$rom_tmp" 15; then
+		if ! verify_manifest_sig "${ROM_MANIFEST_BASE}/${OTA_GROUP}.json" "$rom_tmp"; then
+			rom_err="invalid_usign_signature"
+			rom_block="Chữ ký số Ed25519 (usign) của ROM manifest không hợp lệ — đã chặn để bảo vệ router!"
+		else
 		rom_ver=$(jsonfilter -i "$rom_tmp" -e '@.version' 2>/dev/null || true)
 		rom_tag=$(jsonfilter -i "$rom_tmp" -e '@.tag' 2>/dev/null || true)
 		rom_sha_src=$(jsonfilter -i "$rom_tmp" -e '@.source_sha' 2>/dev/null || true)
@@ -488,15 +531,16 @@ PYLUA
 			if [ "${MEM_TOTAL_KB:-0}" -lt 98304 ]; then
 				rom_can_auto=0
 				rom_block="Thiết bị RAM nhỏ (<96MB), chỉ hỗ trợ nạp tay qua LuCI"
-			elif [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 16384)) ] && [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb * 2 + 24576)) ]; then
+			elif [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 16384)) ] || [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb * 2 + 24576)) ]; then
 				rom_can_auto=0
-				rom_block="RAM/tmpfs hiện tại thiếu chỗ cho ảnh (${size_kb} KB)"
+				rom_block="RAM/tmpfs hiện tại thiếu chỗ cho ảnh (${size_kb} KB; /tmp=${TMP_FREE_KB}KB, RAM=${MEM_AVAIL_KB}KB)"
 			else
 				rom_can_auto=1
 			fi
 		else
 			rom_err="board_not_in_manifest"
 			rom_block="Không tìm thấy profile cho board ${BOARD_NAME} trong nhóm ${OTA_GROUP}"
+		fi
 		fi
 	else
 		rom_err="fetch_failed"
@@ -650,6 +694,17 @@ cmd_upgrade_app() {
 		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Thiếu thông tin gói App trong app-manifest." "app" 0
 		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"invalid_manifest"}'
+		return 1
+	fi
+
+	# Pre-OTA Space Gate for App install (/tmp >= 3MB & /overlay >= 2MB)
+	ram_info
+	local _app_kb=$(( (${size:-0} + 1023) / 1024 ))
+	[ "$_app_kb" -lt 1024 ] && _app_kb=1024
+	if [ "${DOANDUY_OTA_SKIP_SPACE_CHECK:-0}" != "1" ] && { [ "${TMP_FREE_KB:-0}" -lt $((_app_kb + 2048)) ] || [ "${OVERLAY_FREE_KB:-0}" -lt 2048 ]; }; then
+		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Thiếu bộ nhớ cài App (/tmp=${TMP_FREE_KB}KB, /overlay=${OVERLAY_FREE_KB}KB) — hủy để tránh tràn flash!" "app" 0
+		[ "$lock_held" -eq 1 ] || release_lock
+		echo '{"ok":false,"error":"insufficient_space"}'
 		return 1
 	fi
 
@@ -808,6 +863,7 @@ cmd_upgrade_rom() {
 		trap 'release_lock' EXIT INT TERM
 	else
 		LOCK_OWNED=1
+		trap 'release_lock' EXIT INT TERM
 	fi
 
 	set_job_state "checking" "Đang đối chiếu tem ROM (/rom/etc/doanduy_ota) & board..." "rom" 10
@@ -875,9 +931,9 @@ cmd_upgrade_rom() {
 	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
 	ram_info
 	local size_kb=$(( (${size:-0} + 1023) / 1024 ))
-	if [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 8192)) ] && [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb + 16384)) ]; then
+	if [ "${TMP_FREE_KB:-0}" -lt $((size_kb + 8192)) ] || [ "${MEM_AVAIL_KB:-0}" -lt $((size_kb + 16384)) ]; then
 		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
-		set_job_state "error" "Không đủ RAM/tmpfs trống để tải ROM (${size_kb} KB) an toàn." "rom" 0
+		set_job_state "error" "Không đủ RAM/tmpfs trống để tải ROM (${size_kb} KB; /tmp=${TMP_FREE_KB}KB, RAM=${MEM_AVAIL_KB}KB) an toàn." "rom" 0
 		release_lock
 		echo '{"ok":false,"error":"insufficient_ram"}'
 		return 1
@@ -927,16 +983,21 @@ cmd_upgrade_rom() {
 		fi
 	fi
 
-	# Cross-stack Wi-Fi guard: backup /etc/config/wireless when jumping between mt_wifi (K6.12) and mac80211 (K6.18)
+	# Cross-stack Wi-Fi guard: backup & clear mt_wifi /etc/config/wireless when jumping to K6.18 mac80211 so 99-custom-init regenerates clean mac80211 Wi-Fi!
 	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}"
 	if [ -f "$_wcfg" ] && grep -q "option type 'mtwifi'" "$_wcfg" 2>/dev/null; then
 		case "${new_v}${OTA_GROUP}" in
 			*Master*|*master*|*6.18*|*K6.18*)
 				cp -f "$_wcfg" "${_wcfg}.pre_cross_stack.bak" 2>/dev/null || true
-				logger -t doanduy_ota "Cross-stack upgrade (mt_wifi -> mac80211) detected; backed up $_wcfg to ${_wcfg}.pre_cross_stack.bak"
-				send_tg_note "⚠️ <b>[OTA Cross-Stack]</b> Phát hiện nâng cấp từ mt_wifi sang K6.18 mac80211; đã sao lưu wireless vào pre_cross_stack.bak trước khi flash."
+				rm -f "$_wcfg" 2>/dev/null || true
+				logger -t doanduy_ota "Cross-stack upgrade (mt_wifi -> mac80211) detected; backed up to ${_wcfg}.pre_cross_stack.bak and cleared incompatible mtwifi config"
+				send_tg_note "⚠️ <b>[OTA Cross-Stack]</b> Phát hiện nâng cấp từ mt_wifi sang K6.18 mac80211; đã sao lưu wireless vào pre_cross_stack.bak và dọn sạch cấu hình mtwifi cũ để tự tái tạo Wi-Fi mac80211 sau reboot."
 				;;
 		esac
+	fi
+	# Auto-backup hardware-agnostic DoanDuy profile to Telegram right before sysupgrade!
+	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ] && [ -x /usr/bin/doanduy_profile_backup ]; then
+		/usr/bin/doanduy_profile_backup auto_tg >/dev/null 2>&1 || true
 	fi
 	guard_procd_init_locks
 	set_job_state "flashing" "Đã kiểm tra an toàn 100%! Đang ghi Firmware & khởi động lại (giữ cài đặt)..." "rom" 95
@@ -1031,8 +1092,21 @@ cmd_mesh_upgrade() {
 		l_app_av=$(printf '%s' "$resp" | jsonfilter -e '@.app.update_available' 2>/dev/null || echo false)
 		if [ "$l_app_av" = "true" ]; then
 			set_job_state "mesh_leaf" "Đang nâng App (bảo vệ hệ thống) trên Node phụ ${ip}..." "mesh" 30
-			mesh_sign_call "$ip" "upgrade_app" >/dev/null || { set_job_state "error" "Nâng App Node phụ ${ip} thất bại!" "mesh" 0; return 1; }
-			sleep 8
+			local _arsp="" _aok="" _aw=0 _ajst=""
+			_arsp=$(mesh_sign_call "$ip" "upgrade_app" 2>/dev/null || echo "")
+			_aok=$(printf '%s' "$_arsp" | jsonfilter -e '@.started' 2>/dev/null || echo false)
+			[ "$_aok" = "true" ] || { set_job_state "error" "Nâng App Node phụ ${ip} bị từ chối (${_arsp:-unreachable})!" "mesh" 0; return 1; }
+			while [ "$_aw" -lt 20 ]; do
+				sleep 3
+				_aw=$((_aw + 1))
+				l_st=$(mesh_sign_call "$ip" "status" 2>/dev/null || true)
+				[ -n "$l_st" ] || continue
+				_ajst=$(printf '%s' "$l_st" | jsonfilter -e '@.job.state' 2>/dev/null || true)
+				case "$_ajst" in
+					done|idle) break ;;
+					error) set_job_state "error" "Nâng App Node phụ ${ip} lỗi — dừng bảo vệ cụm Mesh!" "mesh" 0; return 1 ;;
+				esac
+			done
 		fi
 		if [ "$kind" = "rom" ]; then
 			l_rom_ok=$(printf '%s' "$resp" | jsonfilter -e '@.rom.ok' 2>/dev/null || echo false)
@@ -1045,7 +1119,10 @@ cmd_mesh_upgrade() {
 					return 1
 				fi
 				set_job_state "mesh_leaf" "Đang tải & nạp ROM ${l_tgt_ver} cho Node phụ ${ip} (giữ WAN chính chạy)..." "mesh" 45
-				mesh_sign_call "$ip" "upgrade_rom" >/dev/null || { set_job_state "error" "Nâng ROM Node phụ ${ip} lỗi — dừng bảo vệ Router chính!" "mesh" 0; return 1; }
+				local _rrsp="" _rok=""
+				_rrsp=$(mesh_sign_call "$ip" "upgrade_rom" 2>/dev/null || echo "")
+				_rok=$(printf '%s' "$_rrsp" | jsonfilter -e '@.started' 2>/dev/null || echo false)
+				[ "$_rok" = "true" ] || { set_job_state "error" "Nâng ROM Node phụ ${ip} bị từ chối (${_rrsp:-unreachable}) — dừng bảo vệ Router chính!" "mesh" 0; return 1; }
 				w=0; ok_leaf=0
 				while [ "$w" -lt 54 ]; do
 					sleep 5

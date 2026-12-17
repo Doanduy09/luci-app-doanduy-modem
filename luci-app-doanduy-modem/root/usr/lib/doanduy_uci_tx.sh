@@ -680,7 +680,7 @@ doanduy_uci_tx_commit() {
 		local _free_kb=""
 		_free_kb=$(df -Pk "$_cfg_dir" 2>/dev/null | awk 'NR==2 {print $4}' | tr -cd '0-9')
 		if [ -n "$_free_kb" ] && [ "$_free_kb" -lt 64 ] 2>/dev/null; then
-			find "$_cfg_dir" -maxdepth 1 -type f -name '.doanduy_tx_tmp.*' -mmin +2 -delete 2>/dev/null || true
+			find "$_cfg_dir" -maxdepth 1 -type f -name '.doanduy_tx_tmp.*' -mmin +2 -exec rm -f {} \; 2>/dev/null || true
 			_free_kb=$(df -Pk "$_cfg_dir" 2>/dev/null | awk 'NR==2 {print $4}' | tr -cd '0-9')
 			if [ -n "$_free_kb" ] && [ "$_free_kb" -lt 32 ] 2>/dev/null; then
 				logger -t doanduy_uci_tx "Refusing commit for ${_pkg}: low space (${_free_kb}KB free) on ${_cfg_dir}" 2>/dev/null || true

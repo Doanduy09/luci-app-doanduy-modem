@@ -7,7 +7,7 @@ OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 
 case "$1" in
 	list)
-		echo '{"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"}}'
+		echo '{"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -57,6 +57,22 @@ case "$1" in
 				case "$kind" in app|rom) ;; *) kind="rom" ;; esac
 				out=$("$OTA_BIN" mesh_upgrade "$kind" --bg 2>/dev/null) || true
 				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
+				;;
+			exportProfile)
+				if [ -x /usr/bin/doanduy_profile_backup ]; then
+					exec /usr/bin/doanduy_profile_backup export_b64
+				else
+					echo '{"ok":false,"error":"missing_backup_tool"}'
+				fi
+				;;
+			importProfile)
+				read -r input
+				b64=$(printf '%s' "$input" | jsonfilter -e '@.b64' 2>/dev/null || true)
+				if [ -x /usr/bin/doanduy_profile_backup ]; then
+					printf '%s' "$b64" | /usr/bin/doanduy_profile_backup import_b64
+				else
+					echo '{"ok":false,"error":"missing_backup_tool"}'
+				fi
 				;;
 			*)
 				echo '{"error":"unknown_method"}'

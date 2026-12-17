@@ -11,10 +11,10 @@
 			"doanduy.remote": [ "status" ],
 			"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 			"doanduy.opt": [ "status" ],
-			"doanduy.mesh": [ "status", "getDetails" ],
+			"doanduy.mesh": [ "status", "getDetails", "getVitals" ],
 			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
 			"doanduy.smarthome": [ "status" ],
-			"doanduy.ota": [ "status", "check", "meshCheck" ],
+			"doanduy.ota": [ "status", "check", "meshCheck", "exportProfile" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
@@ -30,10 +30,10 @@
 				"doanduy.remote": [ "status", "tailscaleUp", "tailscaleDown", "toggleWanPort", "startTunnel", "stopTunnel" ],
 				"doanduy.vault": [ "get", "save", "scanCameras", "scanNas", "testNas", "testTelegram" ],
 				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
-				"doanduy.mesh": [ "status", "getDetails", "setMode", "setConfig", "setWifi" ],
-				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction" ],
+				"doanduy.mesh": [ "status", "getDetails", "getVitals", "nodeAction", "setMode", "setConfig", "setWifi" ],
+				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction", "wakeDevice", "setWwanCake" ],
 				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
-				"doanduy.ota": [ "status", "check", "setConfig", "upgradeApp", "upgradeRom", "meshCheck", "meshUpgrade" ],
+				"doanduy.ota": [ "status", "check", "setConfig", "upgradeApp", "upgradeRom", "meshCheck", "meshUpgrade", "exportProfile", "importProfile" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
 			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota" ]

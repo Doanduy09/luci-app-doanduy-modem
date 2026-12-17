@@ -530,7 +530,7 @@ do_postinst() {
 	printf '%s|%s\n' "$(tr -d ' \r\n' < /proc/sys/kernel/random/boot_id 2>/dev/null || echo 0)" "$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)" > /etc/config/.duydoan_post_upgrade 2>/dev/null && chmod 600 /etc/config/.duydoan_post_upgrade 2>/dev/null || true
 	rm -f /tmp/doanduy-wd-state/nosim_streak_* /tmp/doanduy-wd-state/state_* 2>/dev/null || true
 	mkdir -p "$_bak_dir" "$DD_LOCK_DIR" /var/run 2>/dev/null || true
-	_owned_dispatch="/etc/uci-defaults/99-luci-app-doanduy-modem /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/doanduy_auto /etc/init.d/doanduy_ts_recover /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/ntp/25-doanduy-access /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /etc/rc.button/BTN_0 /etc/rc.button/BTN_9 /usr/lib/doanduy_pkg_hooks.sh"
+	_owned_dispatch="/etc/uci-defaults/99-luci-app-doanduy-modem /etc/init.d/doanduy_mesh /etc/init.d/doanduy_mwan /etc/init.d/doanduy_access /etc/init.d/doanduy_auto /etc/init.d/doanduy_ota /etc/init.d/doanduy_ts_recover /etc/init.d/smart_modem_watchdog /etc/init.d/cloud_cam_nvr /etc/hotplug.d/iface/95-doanduy-mwan /etc/hotplug.d/iface/98-doanduy-wwan-rps /etc/hotplug.d/iface/99-doanduy-tailscale /etc/hotplug.d/tty/98-doanduy-modem-unpark /etc/hotplug.d/ntp/25-doanduy-access /etc/hotplug.d/neigh/25-doanduy-access /etc/hotplug.d/dhcp/25-doanduy-access /etc/rc.button/BTN_0 /etc/rc.button/BTN_9 /usr/lib/doanduy_pkg_hooks.sh"
 	for _tgt in $_owned_dispatch; do
 		_apkn="${_tgt}.apk-new"
 		_safe_name=$(printf '%s' "$_tgt" | tr '/' '_')
@@ -676,12 +676,12 @@ _self_disarm_and_exit() {
 			done
 		fi
 		[ -f "$_cr_pend" ] && _need_reload=1
-		if [ -f "$CRON_FILE" ] && [ ! -L "$CRON_FILE" ] && [ -r "$CRON_FILE" ] && grep -Eq '(prerm_cleanup\.sh|/usr/bin/adshield update|/usr/bin/doanduy_access sync|/usr/bin/daily_vip_renew\.sh|refresh_ip_dns|cron\.daily|wan_refresh)' "$CRON_FILE" 2>/dev/null; then
+		if [ -f "$CRON_FILE" ] && [ ! -L "$CRON_FILE" ] && [ -r "$CRON_FILE" ] && grep -Eq '(prerm_cleanup\.sh|/usr/bin/adshield update|/usr/bin/doanduy_access sync|/usr/bin/daily_vip_renew\.sh|/usr/bin/doanduy_ota cron_tick|refresh_ip_dns|cron\.daily|wan_refresh)' "$CRON_FILE" 2>/dev/null; then
 			( umask 077; : > "$_cr_pend" ) 2>/dev/null || exit 1
 			_ctmp=$(mktemp "${_cdir}/.root.dd.XXXXXX" 2>/dev/null || true)
 			if [ -n "$_ctmp" ] && [ -f "$_ctmp" ]; then
 				_grc=0
-				grep -Ev '(prerm_cleanup\.sh|/usr/bin/adshield update|/usr/bin/doanduy_access sync|/usr/bin/daily_vip_renew\.sh)' "$CRON_FILE" > "$_ctmp" 2>/dev/null || _grc=$?
+				grep -Ev '(prerm_cleanup\.sh|/usr/bin/adshield update|/usr/bin/doanduy_access sync|/usr/bin/daily_vip_renew\.sh|/usr/bin/doanduy_ota cron_tick)' "$CRON_FILE" > "$_ctmp" 2>/dev/null || _grc=$?
 				if [ "$_grc" -eq 1 ]; then
 					: > "$_ctmp" 2>/dev/null || _grc=2
 				fi
@@ -1313,6 +1313,10 @@ do_prerm() {
 	: > /var/run/doanduy_access.stopped 2>/dev/null || true
 	/etc/init.d/doanduy_auto stop >/dev/null 2>&1 || true
 	/etc/init.d/doanduy_auto disable >/dev/null 2>&1 || true
+	if [ -x /etc/init.d/doanduy_ota ]; then
+		/etc/init.d/doanduy_ota stop >/dev/null 2>&1 || true
+		/etc/init.d/doanduy_ota disable >/dev/null 2>&1 || true
+	fi
 
 	if [ -x /usr/bin/doanduy_mwan ]; then
 		/usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || { _teardown_fail=1; _failed_parts="${_failed_parts} mwan_cleanup"; }
@@ -1352,6 +1356,7 @@ do_prerm() {
 		doanduy_crontab_update "/usr/bin/adshield update" remove 2>/dev/null || { _teardown_fail=1; _failed_parts="${_failed_parts} cron:adshield"; }
 		doanduy_crontab_update "/usr/bin/doanduy_access sync" remove 2>/dev/null || { _teardown_fail=1; _failed_parts="${_failed_parts} cron:access"; }
 		doanduy_crontab_update "/usr/bin/daily_vip_renew.sh" remove 2>/dev/null || { _teardown_fail=1; _failed_parts="${_failed_parts} cron:vip_renew"; }
+		doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" remove 2>/dev/null || { _teardown_fail=1; _failed_parts="${_failed_parts} cron:ota"; }
 	fi
 
 	rm -rf "$DD_PENDING_DIR" /tmp/dd_postinst_pending.d 2>/dev/null || true

@@ -26,24 +26,65 @@ for _cf in /etc/config/router_secrets.conf /etc/config/personal_vault.conf /etc/
 done
 [ -n "$TG_BOT_TOKEN" ] && BOT_TOKEN="$TG_BOT_TOKEN"
 [ -n "$TG_ADMIN_ID" ] && ADMIN_CHAT_ID="$TG_ADMIN_ID"
+
+# Helper: resilient IPv4 literal fallback for Vietnam ISPs resetting default api.telegram.org TCP connections
+_tg_curl_post() {
+    local ep="$1" r="" ip=""
+    shift
+    for ip in 149.154.166.110 149.154.167.220 ""; do
+        if [ -n "$ip" ]; then
+            r=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$safe_tg_tok" "$ep" | curl -4 --http1.1 -s -m 10 --resolve "api.telegram.org:443:${ip}" -X POST -K - "$@" 2>/dev/null)
+        else
+            r=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$safe_tg_tok" "$ep" | curl -4 --http1.1 -s -m 10 -X POST -K - "$@" 2>/dev/null)
+        fi
+        if printf '%s' "$r" | grep -q '"ok":true'; then
+            printf '%s' "$r"
+            return 0
+        fi
+        # Stop immediately on Telegram API 4xx (bad HTML / 429) — no need to retry other IPs
+        if printf '%s' "$r" | grep -q '"error_code":'; then
+            printf '%s' "$r"
+            return 1
+        fi
+    done
+    printf '%s' "$r"
+    return 1
+}
+
+# Optional document mode: send_telegram --doc <filepath> <caption> (used for pre-OTA config backup!)
+if [ "${1:-}" = "--doc" ]; then
+    doc_path="${2:-}"
+    doc_cap="${3:-}"
+    [ -f "$doc_path" ] && [ -n "$ADMIN_CHAT_ID" ] && [ -n "$BOT_TOKEN" ] || exit 1
+    safe_tg_tok=$(printf '%s' "$BOT_TOKEN" | tr -cd 'A-Za-z0-9:_-')
+    [ -n "$safe_tg_tok" ] || exit 1
+    if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
+        res=$(_tg_curl_post sendDocument -F "chat_id=${ADMIN_CHAT_ID}" -F "caption=${doc_cap}" -F "document=@${doc_path}")
+        printf '%s\n' "$res"
+        printf '%s' "$res" | grep -q '"ok":true' && exit 0
+    fi
+    exit 1
+fi
+
 msg="$1"
 markup="$2"
 autodel="${3:-$TG_AUTODEL}"
 [ -z "$msg" ] || [ -z "$ADMIN_CHAT_ID" ] || [ -z "$BOT_TOKEN" ] && exit 0
 
-# 🌙 CHẾ ĐỘ YÊN TĨNH BAN ĐÊM (23:00 - 06:59): Không gửi báo cáo định kỳ làm phiền giấc ngủ
-cur_hour=$(dec_num "$(date +%H 2>/dev/null || echo 12)")
+# 🌙 CHẾ ĐỘ YÊN TĨNH BAN ĐÊM (23:00 - 06:59 ICT-7): Không làm phiền giấc ngủ trừ cảnh báo khẩn / quá nhiệt / OTA
+cur_hour=$(dec_num "$(TZ='ICT-7' date +%H 2>/dev/null || date +%H 2>/dev/null || echo 12)")
 if [ "$cur_hour" -ge 23 ] || [ "$cur_hour" -lt 7 ]; then
-    if ! echo "$msg" | grep -qE '(CẢNH BÁO KHẨN|SOS|BÁO ĐỘNG|XÂM NHẬP|CHÁY NỔ|QUÁ NHIỆT|NGUY HIỂM)'; then
+    if ! printf '%s' "$msg" | grep -qE '(CẢNH BÁO KHẨN|SOS|BÁO ĐỘNG|XÂM NHẬP|CHÁY NỔ|QUÁ NHIỆT|NGUY HIỂM|\[OTA|OTA Auto-Backup|Có Bản Cập Nhật Mới)'; then
         exit 0
     fi
 fi
 
-# 🛡️ CHỐNG TRÙNG LẶP TIN NHẮN (DEDUPLICATION HASH FILTER):
-text_hash=$(echo -n "$msg" | md5sum 2>/dev/null | awk '{print $1}')
+# 🛡️ CHỐNG TRÙNG LẶP TIN NHẮN (DEDUPLICATION HASH FILTER — CHỈ GHI HASH SAU KHI GỬI THÀNH CÔNG!):
+text_hash=$(printf '%s' "$msg" | md5sum 2>/dev/null | awk '{print $1}')
+hash_file=""
+now_s=$(date +%s 2>/dev/null || echo 0)
 if [ -n "$text_hash" ]; then
     hash_file="/tmp/tg_hash_${text_hash}"
-    now_s=$(date +%s 2>/dev/null || echo 0)
     if [ -f "$hash_file" ]; then
         file_s=$(cat "$hash_file" 2>/dev/null | tr -cd '0-9')
         [ -z "$file_s" ] && file_s=$(date -r "$hash_file" +%s 2>/dev/null || stat -c %Y "$hash_file" 2>/dev/null || echo 0)
@@ -51,7 +92,6 @@ if [ -n "$text_hash" ]; then
             exit 0
         fi
     fi
-    printf '%s\n' "$now_s" > "$hash_file" 2>/dev/null
     for _hf in /tmp/tg_hash_*; do
         [ -f "$_hf" ] || continue
         _hts=$(cat "$_hf" 2>/dev/null | tr -cd '0-9')
@@ -112,26 +152,26 @@ LUAENC
 
 res=""
 if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-    set -- -s -m 8 -X POST -K - -d "chat_id=${ADMIN_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode "text=${clean_msg}"
+    set -- -d "chat_id=${ADMIN_CHAT_ID}" -d "parse_mode=HTML" --data-urlencode "text=${clean_msg}"
     case "$markup" in
         *{*) set -- "$@" --data-urlencode "reply_markup=${markup}" ;;
     esac
-    res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$safe_tg_tok" | curl "$@" 2>/dev/null)
+    res=$(_tg_curl_post sendMessage "$@")
 elif command -v uclient-fetch >/dev/null 2>&1; then
     post_body=$(url_encode_post "$ADMIN_CHAT_ID" "HTML" "$clean_msg" "$markup")
     res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${safe_tg_tok}/sendMessage" 2>/dev/null)
 fi
 record_rate_limit "$res"
 
-if ! echo "$res" | grep -q '"ok":true'; then
-    check_rate_limit || exit 0
+if ! printf '%s' "$res" | grep -q '"ok":true'; then
+    check_rate_limit || exit 1
     plain_text=$(printf '%s' "$clean_msg" | sed 's/<[^>]*>/ /g' | tr -s ' ' | cut -c 1-4000)
     if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-        set -- -s -m 8 -X POST -K - -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
+        set -- -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
         case "$markup" in
             *{*) set -- "$@" --data-urlencode "reply_markup=${markup}" ;;
         esac
-        res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$safe_tg_tok" | curl "$@" 2>/dev/null)
+        res=$(_tg_curl_post sendMessage "$@")
     elif command -v uclient-fetch >/dev/null 2>&1; then
         post_body=$(url_encode_post "$ADMIN_CHAT_ID" "" "$plain_text" "$markup")
         res=$(timeout 10 uclient-fetch -q -O - --timeout=8 --post-data="$post_body" "https://api.telegram.org/bot${safe_tg_tok}/sendMessage" 2>/dev/null)
@@ -139,21 +179,28 @@ if ! echo "$res" | grep -q '"ok":true'; then
     record_rate_limit "$res"
 fi
 
-msg_id=$(echo "$res" | jsonfilter -e '$.result.message_id' 2>/dev/null)
-[ -z "$msg_id" ] && msg_id=$(echo "$res" | sed -n 's/.*"message_id":[ ]*\([0-9]*\).*/\1/p')
+send_ok=0
+if printf '%s' "$res" | grep -q '"ok":true'; then
+    send_ok=1
+    [ -n "$hash_file" ] && printf '%s\n' "$now_s" > "$hash_file" 2>/dev/null || true
+fi
 
-if [ -n "$autodel" ] && [ "$autodel" -gt 0 ] 2>/dev/null && [ -n "$msg_id" ]; then
+msg_id=$(printf '%s' "$res" | jsonfilter -e '$.result.message_id' 2>/dev/null)
+[ -z "$msg_id" ] && msg_id=$(printf '%s' "$res" | sed -n 's/.*"message_id":[ ]*\([0-9]*\).*/\1/p')
+
+if [ "$send_ok" -eq 1 ] && [ -n "$autodel" ] && [ "$autodel" -gt 0 ] 2>/dev/null && [ -n "$msg_id" ]; then
     (
         sleep "$autodel"
         if [ -x /usr/bin/delete_telegram ]; then
             /usr/bin/delete_telegram "$msg_id" "$ADMIN_CHAT_ID" >/dev/null 2>&1
         elif command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
-            printf 'url = "https://api.telegram.org/bot%s/deleteMessage"\n' "$safe_tg_tok" | curl -s -m 6 -K - -d "chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" >/dev/null 2>&1
+            _tg_curl_post deleteMessage -d "chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" >/dev/null 2>&1
         else
             uclient-fetch -q -O - --timeout=6 --post-data="chat_id=${ADMIN_CHAT_ID}&message_id=${msg_id}" "https://api.telegram.org/bot${safe_tg_tok}/deleteMessage" >/dev/null 2>&1
         fi
     ) >/dev/null 2>&1 &
 fi
 
-echo "$res"
+printf '%s\n' "$res"
+[ "$send_ok" -eq 1 ] && exit 0 || exit 1
 # [/VERIFIED-GOLDEN]

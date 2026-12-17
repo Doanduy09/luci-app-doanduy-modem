@@ -2158,7 +2158,7 @@ EOF_QC
 					[ -z "$oldest" ] && break
 					q_used_mb=$(du -sm "${root}/.quarantine" 2>/dev/null | awk '{print $1}' || echo 0)
 				done
-				find "${root}/.quarantine" -mindepth 1 -maxdepth 1 -type d -empty -exec rmdir {} \; 2>/dev/null || true
+				find "${root}/.quarantine" -mindepth 1 -maxdepth 1 -type d -exec rmdir {} \; 2>/dev/null || true
 			fi
 			buf_mb=$(du -sm "$root" 2>/dev/null | awk '{print $1}' || echo 0)
 			while [ "${buf_mb:-0}" -gt "$cap_mb" ]; do

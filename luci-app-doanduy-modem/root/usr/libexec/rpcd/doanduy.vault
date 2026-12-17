@@ -5158,10 +5158,17 @@ Kênh Bot: <b>${b_label}</b>
 Trạng thái: Kết nối Telegram hoạt động bình thường!"
 				res=""
 				if command -v curl >/dev/null 2>&1; then
-					res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -s -m 10 -X POST -K - \
-						-d "chat_id=${t_id}" \
-						-d "parse_mode=HTML" \
-						--data-urlencode "text=${nl_msg}" 2>/dev/null)
+					for _tg_ip in 149.154.166.110 149.154.167.220 ""; do
+						if [ -n "$_tg_ip" ]; then
+							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s -m 10 --resolve "api.telegram.org:443:${_tg_ip}" -X POST -K - \
+								-d "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
+						else
+							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s -m 10 -X POST -K - \
+								-d "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
+						fi
+						echo "$res" | grep -q '"ok":true' && break
+						echo "$res" | grep -q '"error_code":' && break
+					done
 				elif [ -x /usr/bin/send_telegram ]; then
 					res=$(/usr/bin/send_telegram "$nl_msg" 2>/dev/null)
 				fi

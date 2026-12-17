@@ -97,7 +97,7 @@ LUA_SPAWN_BG
 
 case "$1" in
 	list)
-		echo '{"status":{"op_id":"string"},"getDetails":{},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string","donor_uplink":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
+		echo '{"status":{"op_id":"string"},"getDetails":{},"getVitals":{},"nodeAction":{"ip":"string","action":"string"},"setMode":{"mode":"string","node_ip":"string"},"setConfig":{"relay_ap":"string","prefer_relay":"string","mesh_ssid":"string","mesh_key":"string","keep_mesh_key":"boolean","force_rotate":"boolean","topology":"string","donor_uplink":"string"},"setWifi":{"sync_mode":"string","ssid_2g":"string","ssid_5g":"string","key":"string","encryption":"string","keep_key":"boolean","enc_2g":"string","enc_5g":"string","key_2g":"string","key_5g":"string","keep_key_2g":"boolean","keep_key_5g":"boolean"}}'
 		;;
 	call)
 		if ! command -v doanduy_rpcd_gate_enter >/dev/null 2>&1 || ! doanduy_rpcd_gate_enter; then
@@ -604,6 +604,89 @@ LUASETCFG
 				else
 					echo '{"success":false,"message":"Thiếu module đồng bộ Wi-Fi /usr/lib/lua/doanduy/mesh_wifi.lua"}'
 				fi
+				;;
+			getVitals)
+				# On-demand (0 background daemon!) fleet vitals across local router + online mesh peers
+				_v_loc() {
+					local _tc=0 _tv="" _ma=0 _up=0 _off="CPU" _lip=""
+					for _tf in /sys/class/thermal/thermal_zone*/temp; do
+						[ -r "$_tf" ] || continue
+						_tv=$(tr -cd '0-9' < "$_tf" 2>/dev/null)
+						[ -n "$_tv" ] || continue
+						[ "$_tv" -gt 1000 ] && _tv=$((_tv / 1000))
+						[ "$_tv" -ge 10 ] && [ "$_tv" -le 125 ] && [ "$_tv" -gt "$_tc" ] && _tc="$_tv"
+					done
+					_ma=$(awk '/MemAvailable:/{printf "%d",$2/1024; exit}' /proc/meminfo 2>/dev/null)
+					[ -n "$_ma" ] || _ma=$(awk '/MemFree:/{printf "%d",$2/1024; exit}' /proc/meminfo 2>/dev/null)
+					_up=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -cd '0-9')
+					if [ -d /sys/module/ecm ] || [ -d /sys/module/qca_nss_drv ]; then _off="NSS"
+					elif [ -d /sys/module/qcom_ppe ]; then _off="PPE"
+					elif [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/kernel/debug/hnat ]; then _off="WED/HNAT"
+					elif [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)" = "1" ]; then _off="HW-Flow"
+					elif [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ]; then _off="SW-Flow"
+					fi
+					_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
+					printf '{"ip":"%s","temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s"}' "${_lip:-192.168.1.1}" "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off"
+				}
+				_v_sign() {
+					local _ip="$1" _act="$2" _mk _ts _nc _sg _url
+					_mk=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+					[ -n "$_mk" ] && [ "$_mk" != "DoanduyMesh@2026!Sec" ] || return 1
+					_ts=$(date +%s)
+					_nc=$(tr -cd 'A-Za-z0-9' < /proc/sys/kernel/random/uuid 2>/dev/null | head -c 16)
+					[ "${#_nc}" -ge 8 ] || _nc="v${_ts}$$"
+					_sg=$(printf 'ddota-v1|%s|%s|%s|%s' "$_mk" "$_act" "$_ts" "$_nc" | sha256sum | awk '{print $1}')
+					_url="http://${_ip}/cgi-bin/mesh_ota?action=${_act}&ts=${_ts}&nonce=${_nc}&sig=${_sg}"
+					curl -fsSL --connect-timeout 2 --max-time 2 "$_url" 2>/dev/null || uclient-fetch -q -T 2 -O - "$_url" 2>/dev/null
+				}
+				_items=$(_v_loc)
+				if [ -r /tmp/auto_mesh_status.json ]; then
+					for _pip in $(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null | tr -cd '0-9.\n'); do
+						[ -n "$_pip" ] || continue
+						_pr=$(_v_sign "$_pip" "vitals" 2>/dev/null || true)
+						case "$_pr" in
+							*'"ok":true'*)
+								_ptc=$(printf '%s' "$_pr" | jsonfilter -e '@.temp_c' 2>/dev/null | tr -dc '0-9')
+								_pma=$(printf '%s' "$_pr" | jsonfilter -e '@.mem_avail_mb' 2>/dev/null | tr -dc '0-9')
+								_pup=$(printf '%s' "$_pr" | jsonfilter -e '@.uptime_s' 2>/dev/null | tr -dc '0-9')
+								_poff=$(printf '%s' "$_pr" | jsonfilter -e '@.offload' 2>/dev/null | tr -cd 'A-Za-z0-9/_-')
+								_items="${_items},{\"ip\":\"${_pip}\",\"temp_c\":${_ptc:-0},\"mem_avail_mb\":${_pma:-0},\"uptime_s\":${_pup:-0},\"offload\":\"${_poff:-CPU}\"}"
+								;;
+						esac
+					done
+				fi
+				printf '{"success":true,"nodes":[%s]}\n' "$_items"
+				;;
+			nodeAction)
+				_nip=$(printf '%s' "$input" | jsonfilter -e '$.ip' 2>/dev/null | tr -cd '0-9.')
+				_nact=$(printf '%s' "$input" | jsonfilter -e '$.action' 2>/dev/null | tr -cd 'a-z_')
+				case "$_nact" in locate_led|reboot) ;; *) echo '{"success":false,"message":"Hành động không hợp lệ!"}'; exit 0 ;; esac
+				_loc_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
+				if [ -z "$_nip" ] || [ "$_nip" = "${_loc_ip:-192.168.1.1}" ]; then
+					if [ "$_nact" = "reboot" ]; then
+						echo '{"success":false,"message":"Chặn khởi động lại Router Chính từ nút phụ để đảm bảo an toàn!"}'
+						exit 0
+					fi
+					( for _ld in /sys/class/leds/*; do [ -w "$_ld/trigger" ] || continue; echo timer > "$_ld/trigger" 2>/dev/null || true; done; sleep 15; /etc/init.d/led reload >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+					echo '{"success":true,"message":"Đang nháy đèn LED Router này trong 15 giây!"}'
+					exit 0
+				fi
+				_mk=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+				[ -n "$_mk" ] && [ "$_mk" != "DoanduyMesh@2026!Sec" ] || { echo '{"success":false,"message":"Chưa đặt mã bảo mật cụm Mesh riêng!"}'; exit 0; }
+				_ts=$(date +%s)
+				_nc=$(tr -cd 'A-Za-z0-9' < /proc/sys/kernel/random/uuid 2>/dev/null | head -c 16)
+				[ "${#_nc}" -ge 8 ] || _nc="a${_ts}$$"
+				_sg=$(printf 'ddota-v1|%s|%s|%s|%s' "$_mk" "$_nact" "$_ts" "$_nc" | sha256sum | awk '{print $1}')
+				_url="http://${_nip}/cgi-bin/mesh_ota?action=${_nact}&ts=${_ts}&nonce=${_nc}&sig=${_sg}"
+				_res=$(curl -fsSL --connect-timeout 3 --max-time 4 "$_url" 2>/dev/null || uclient-fetch -q -T 4 -O - "$_url" 2>/dev/null || true)
+				case "$_res" in
+					*'"ok":true'*)
+						[ "$_nact" = "locate_led" ] && echo "{\"success\":true,\"message\":\"Đã gửi lệnh nháy đèn LED 15 giây tới ${_nip}!\"}" || echo "{\"success\":true,\"message\":\"Đã gửi lệnh khởi động lại an toàn tới Node phụ ${_nip}!\"}"
+						;;
+					*)
+						echo "{\"success\":false,\"message\":\"Node ${_nip} không phản hồi hoặc từ chối lệnh!\"}"
+						;;
+				esac
 				;;
 			*)
 				echo '{"success":false,"message":"Unknown method"}'

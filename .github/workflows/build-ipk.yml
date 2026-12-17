@@ -82,7 +82,7 @@ jobs:
           sudo apt-get install -y -qq lua5.1 fakeroot busybox busybox-static- >/dev/null
           echo ">> [0/5] Toolchain: $(busybox --help 2>&1 | head -n1) | $(timeout --version 2>&1 | head -n1) | ash-timeout=$(busybox ash -c 'command -v timeout')"
 
-          echo ">> [1/4] Checking LF line endings..."
+          echo ">> [1/5] Checking LF line endings..."
           python3 - << 'PYEOF'
           import os, sys
           bad = []
@@ -107,6 +107,8 @@ jobs:
             luci-app-doanduy-modem/root/etc/hotplug.d/ntp/* \
             luci-app-doanduy-modem/root/etc/hotplug.d/neigh/* \
             luci-app-doanduy-modem/root/etc/hotplug.d/dhcp/* \
+            luci-app-doanduy-modem/root/etc/hotplug.d/tty/* \
+            luci-app-doanduy-modem/root/www/cgi-bin/* \
             luci-app-doanduy-modem/root/etc/init.d/* \
             luci-app-doanduy-modem/root/etc/rc.button/* \
             luci-app-doanduy-modem/root/etc/uci-defaults/* \
@@ -217,7 +219,7 @@ jobs:
           chmod 755 build_staging/base/usr/lib/doanduy_pkg_hooks.sh 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/rpcd/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/*.sh build_staging/base/usr/libexec/*.lua build_staging/base/etc/rc.button/* 2>/dev/null || true
-          chmod 755 build_staging/base/etc/hotplug.d/iface/* build_staging/base/etc/hotplug.d/ntp/* build_staging/base/etc/hotplug.d/neigh/* build_staging/base/etc/hotplug.d/dhcp/* 2>/dev/null || true
+          chmod 755 build_staging/base/etc/hotplug.d/iface/* build_staging/base/etc/hotplug.d/ntp/* build_staging/base/etc/hotplug.d/neigh/* build_staging/base/etc/hotplug.d/dhcp/* build_staging/base/etc/hotplug.d/tty/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/init.d/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/uci-defaults/* 2>/dev/null || true
           chmod 755 build_staging/base/lib/netifd/proto/* 2>/dev/null || true
@@ -427,8 +429,10 @@ jobs:
         if: (github.event_name == 'push' || (github.ref == 'refs/heads/main' && inputs.publish)) && needs.feed-check.result == 'success'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OTA_USIGN_SECKEY: ${{ secrets.OTA_USIGN_SECKEY }}
         run: |
           set -euo pipefail
+          python3 -c "import cryptography" 2>/dev/null || sudo apt-get install -y -qq python3-cryptography >/dev/null 2>&1 || true
           TAG_NAME="v${PKG_VER}-r${PKG_REL}"
           SOURCE_SHA=$(git rev-parse HEAD)
           PREV_MF=""
@@ -538,6 +542,16 @@ jobs:
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
           }
           open("latest.json", "w", encoding="utf-8", newline="\n").write(json.dumps(out, indent=2, ensure_ascii=False) + "\n")
+          seckey = os.environ.get("OTA_USIGN_SECKEY", "").strip()
+          if seckey:
+              import base64
+              from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+              sec_lines = [ln.strip() for ln in seckey.splitlines() if ln.strip()]
+              raw_sk = base64.b64decode(sec_lines[1])
+              if len(raw_sk) == 104 and raw_sk[:2] == b"Ed":
+                  sig_bytes = Ed25519PrivateKey.from_private_bytes(raw_sk[40:72]).sign(open("latest.json", "rb").read())
+                  sig_b64 = base64.b64encode(b"Ed" + raw_sk[32:40] + sig_bytes).decode("ascii")
+                  open("latest.json.sig", "w", encoding="utf-8", newline="\n").write(f"untrusted comment: signed by DOANDUY OTA CI\n{sig_b64}\n")
           PYAPPJSON
 
           EXISTING_TAG=$(git ls-remote origin "refs/tags/$TAG_NAME" "refs/tags/$TAG_NAME^{}")
@@ -565,9 +579,17 @@ jobs:
           done
 
           if ! gh release view app-manifest >/dev/null 2>&1; then
-            gh release create app-manifest latest.json --title "App OTA Manifest (Rolling)" --notes "Rolling latest.json for router OTA checks" --target main
+            if [ -f latest.json.sig ]; then
+              gh release create app-manifest latest.json latest.json.sig --title "App OTA Manifest (Rolling)" --notes "Rolling latest.json + Ed25519 usign signature for router OTA checks" --target main
+            else
+              gh release create app-manifest latest.json --title "App OTA Manifest (Rolling)" --notes "Rolling latest.json for router OTA checks" --target main
+            fi
           else
-            gh release upload app-manifest latest.json --clobber
+            if [ -f latest.json.sig ]; then
+              gh release upload app-manifest latest.json latest.json.sig --clobber
+            else
+              gh release upload app-manifest latest.json --clobber
+            fi
           fi
 
       - name: Post-Publish Retention Cleanup (Giữ >= 3 release ổn định & dọn run cũ)
@@ -607,6 +629,21 @@ jobs:
               tag = str(r.get("tagName") or "")
               if tag and tag not in keep_tags:
                   subprocess.run(["gh", "release", "delete", tag, "--repo", repo, "--yes", "--cleanup-tag"], capture_output=True, text=True)
+
+          # 1b. Sweep any legacy orphan git tags left over from older releases (e.g. v2.9.0-r87..r123)
+          try:
+              t_raw = subprocess.check_output(["gh", "api", f"repos/{repo}/tags?per_page=100", "--paginate"], text=True).strip()
+              t_dec, t_idx = json.JSONDecoder(), 0
+              while t_idx < len(t_raw):
+                  t_arr, t_idx = t_dec.raw_decode(t_raw, t_idx)
+                  for t_obj in (t_arr if isinstance(t_arr, list) else []):
+                      tn = str(t_obj.get("name") or "")
+                      if tn and tn not in keep_tags and (tn == "v2.9.0" or tn.startswith("v2.")):
+                          subprocess.run(["gh", "api", "-X", "DELETE", f"repos/{repo}/git/refs/tags/{tn}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  while t_idx < len(t_raw) and t_raw[t_idx].isspace():
+                      t_idx += 1
+          except Exception:
+              pass
 
           # 2. Purge completed older workflow runs & non-active artifacts
           runs = ghj(["run", "list", "--repo", repo, "--limit", "100", "--json", "databaseId,status"])

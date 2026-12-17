@@ -5696,6 +5696,13 @@ _pw_ensure_nft_bypass() {
         nft list table inet "$_tbl" >/dev/null 2>&1 || continue
         for _ch in PSW2_MANGLE PSW2_NAT PSW2_OUTPUT_MANGLE PSW2_OUTPUT_NAT PSW_MANGLE PSW_NAT PSW_OUTPUT_MANGLE PSW_OUTPUT_NAT; do
             nft list chain inet "$_tbl" "$_ch" >/dev/null 2>&1 || continue
+            if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_MESH_DONOR_BYPASS'; then
+                nft insert rule inet "$_tbl" "$_ch" ip daddr 172.31.253.0/24 counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true
+                case "$_ch" in
+                    *OUTPUT*) nft insert rule inet "$_tbl" "$_ch" oifname \"dd_dw_*\" counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true ;;
+                    *) nft insert rule inet "$_tbl" "$_ch" iifname \"dd_dw_*\" counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true ;;
+                esac
+            fi
             if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_DIRECT_BYPASS'; then
                 nft insert rule inet "$_tbl" "$_ch" meta mark \& 0x000000ff == 0x00000044 counter return comment \"DD_DIRECT_BYPASS\" 2>/dev/null || true
             fi
