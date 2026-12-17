@@ -442,8 +442,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:38:41.555Z",
-      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
+      "verified_at": "2026-12-17T15:21:15.724Z",
+      "verified_on": "v2.9.0-r190: multi-tier-safe per-tunnel dd_bh_guard + instant nft-first failover (drop dup setup_wan_routing + immediate ROUTE_MISMATCH); verified on live 6-router cluster",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -457,7 +457,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "fc0fc94698e1a136e72daac42f47271320d3a218b2bf2921ebd15bbc92f69d3c",
+          "sha256": "54f8699991978b077b496d001a8596c5e24d3c1f094fbef88b1733738e6ed282",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -486,8 +486,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:38:42.131Z",
-      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
+      "verified_at": "2026-12-17T15:21:15.962Z",
+      "verified_on": "v2.9.0-r190: multi-tier-safe per-tunnel dd_bh_guard + instant nft-first failover (drop dup setup_wan_routing + immediate ROUTE_MISMATCH); verified on live 6-router cluster",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "fc0fc94698e1a136e72daac42f47271320d3a218b2bf2921ebd15bbc92f69d3c",
+          "sha256": "54f8699991978b077b496d001a8596c5e24d3c1f094fbef88b1733738e6ed282",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -521,7 +521,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "0436f497d14abe029c022de926a13aa5d952a1089756c891a4234c77acc4092a",
+          "sha256": "aecea8d614e3286c3d206641adbb09573ed3de662eb2c4ee3f35676d6b48adef",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:38:43.463Z",
-      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
+      "verified_at": "2026-12-17T15:21:16.406Z",
+      "verified_on": "v2.9.0-r190: multi-tier-safe per-tunnel dd_bh_guard + instant nft-first failover (drop dup setup_wan_routing + immediate ROUTE_MISMATCH); verified on live 6-router cluster",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "31e6df38fe7893297f667e749623c4e1d3cc162758333f49514f18b7979419c9",
+          "sha256": "d65a2edd2397f3589fa60e5d9526c5ec75c485192fe3b644b3cd5dc4a56241fd",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -670,8 +670,8 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:38:42.698Z",
-      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
+      "verified_at": "2026-12-17T15:21:16.186Z",
+      "verified_on": "v2.9.0-r190: multi-tier-safe per-tunnel dd_bh_guard + instant nft-first failover (drop dup setup_wan_routing + immediate ROUTE_MISMATCH); verified on live 6-router cluster",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -693,7 +693,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "f6168b4bcc1b620840e1cf35450f1d7830add78b2662adb864a9541ead2c217c",
+          "sha256": "8d29c9bb11e55df4dda870988dc864dd7c32e00c97987149124f4c17c473025c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {

@@ -4029,18 +4029,24 @@ _mesh_apply_tun_rps() {
 _mesh_install_bh_loop_guard() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	if command -v nft >/dev/null 2>&1; then
-		nft -f - >/dev/null 2>&1 <<'EOF_BHG' || true
-add table bridge dd_bh_guard
-flush table bridge dd_bh_guard
-table bridge dd_bh_guard {
-	chain bh_fwd {
-		type filter hook forward priority -10; policy accept;
-		oifname "dd_bh_*" ether type ip ip protocol gre counter drop
-		iifname "dd_bh_*" ether type ip ip protocol gre counter drop
-		oifname "dd_l2_*" ether type ip ip daddr 172.31.253.0/24 ip protocol gre counter drop
-	}
-}
-EOF_BHG
+		local _mbh_ip="" _bh_p="" _bh_if="" _bh_oct=""
+		_mbh_ip=$(ip -4 addr show dev br-meshbh 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}')
+		{
+			printf 'add table bridge dd_bh_guard\nflush table bridge dd_bh_guard\ntable bridge dd_bh_guard {\n\tchain bh_fwd {\n\t\ttype filter hook forward priority -10; policy accept;\n\t\toifname "dd_l2_*" ether type ip ip daddr 172.31.253.0/24 ip protocol gre counter drop\n'
+			if [ -n "$_mbh_ip" ] && [ "$_mbh_ip" != "172.31.253.1" ]; then
+				printf '\t\toifname "dd_bh_*" ether type ip ip saddr %s ip protocol gre counter drop\n' "$_mbh_ip"
+				printf '\t\toifname "dd_bh_*" ether type ip ip daddr %s ip protocol gre counter drop\n' "$_mbh_ip"
+			else
+				for _bh_p in /sys/class/net/dd_bh_n*; do
+					[ -e "$_bh_p" ] || continue
+					_bh_if=${_bh_p##*/}
+					_bh_oct=${_bh_if#dd_bh_n}
+					case "$_bh_oct" in ''|*[!0-9]*) continue ;; esac
+					printf '\t\toifname "%s" ether type ip ip daddr 172.31.253.%s ip protocol gre counter drop\n' "$_bh_if" "$_bh_oct"
+				done
+			fi
+			printf '\t}\n}\n'
+		} | nft -f - >/dev/null 2>&1 || true
 	fi
 	for _dp in $(pidof dnsmasq 2>/dev/null); do
 		[ -w "/proc/${_dp}/oom_score_adj" ] && echo -500 > "/proc/${_dp}/oom_score_adj" 2>/dev/null || true

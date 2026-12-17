@@ -6691,7 +6691,7 @@ update_policy_atomic() {
     soft_bh="${4:-0}"
 
     recompute_dup_standby_fast "0"
-    setup_wan_routing
+    [ "$was_down_event" = "1" ] || setup_wan_routing
     compute_active_picks
     if [ "${BAL_COUNT:-0}" -eq 0 ] && ! can_publish_all_down_policy; then
         withdraw_all_down_blackhole "defer_delta_${reason}"
@@ -6859,6 +6859,7 @@ EOF_CTD
                 rm -f "$RUN_DIR/all_down_active"
             fi
             log_evt "policy_commit_atomic ok=1 reason=$reason mode=$MODE wmode=$WEIGHT_MODE up_wans=$UP_COUNT bal_wans=$BAL_COUNT bank_wan=${BEST_BANK_IDX:-all_down} game_wan=${BEST_GAME_IDX:-all_down}"
+            [ "$was_down_event" = "1" ] && setup_wan_routing || true
             [ -r "${RUN_DIR}/pw_probe_target" ] && _pw_ensure_nft_bypass || true
         else
             POLICY_OK=0
@@ -7594,8 +7595,8 @@ EOF_PROM
         read_val "$RUN_DIR/wan_${idx}.fails" "0"; fails="$_rv"
         read_val "$RUN_DIR/wan_${idx}.oks" "0"; oks="$_rv"
 
-        # STRICT FAIL-CLOSED: ONLY verdict=="OK" increments oks; ROUTE_MISMATCH/FAIL/empty all fail!
-        if [ "$verdict" = "CARRIER_DOWN" ] || [ "$verdict" = "LINK_DOWN" ]; then
+        # STRICT FAIL-CLOSED: ONLY verdict=="OK" increments oks; ROUTE_MISMATCH/LINK_DOWN/CARRIER_DOWN fail immediately!
+        if [ "$verdict" = "CARRIER_DOWN" ] || [ "$verdict" = "LINK_DOWN" ] || [ "$verdict" = "ROUTE_MISMATCH" ]; then
             echo "0" > "$RUN_DIR/wan_${idx}.oks"
             echo "$FAIL_THRESHOLD" > "$RUN_DIR/wan_${idx}.fails"
             if [ "$cur_st" != "DOWN" ]; then
@@ -7653,7 +7654,6 @@ EOF_TK
 
     # Never apply delta over a pending failed full rebuild!
     if [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ -f "$RUN_DIR/need_update" ]; then
-        setup_wan_routing
         LAST_ROUTE_TS="$now"
         was_d=0; [ -f "$RUN_DIR/was_down" ] && was_d=1
         soft_b=0; [ -f "$RUN_DIR/was_soft_bh" ] && soft_b=1
