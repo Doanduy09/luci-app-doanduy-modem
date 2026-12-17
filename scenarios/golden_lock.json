@@ -442,8 +442,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:15:59.930Z",
-      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
+      "verified_at": "2026-12-17T14:38:41.555Z",
+      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -457,7 +457,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "2fc634deb4123dfd980a12c5c11948e55e4f43dd8b40be265fe84a9caae2db0a",
+          "sha256": "fc0fc94698e1a136e72daac42f47271320d3a218b2bf2921ebd15bbc92f69d3c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -486,8 +486,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:16:00.136Z",
-      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
+      "verified_at": "2026-12-17T14:38:42.131Z",
+      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -513,7 +513,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "2fc634deb4123dfd980a12c5c11948e55e4f43dd8b40be265fe84a9caae2db0a",
+          "sha256": "fc0fc94698e1a136e72daac42f47271320d3a218b2bf2921ebd15bbc92f69d3c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:16:00.566Z",
-      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
+      "verified_at": "2026-12-17T14:38:43.463Z",
+      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "b05ace0364b63ec0d232aed57071434bc920867242a6fc8ce3063ffaa26c2b4a",
+          "sha256": "31e6df38fe7893297f667e749623c4e1d3cc162758333f49514f18b7979419c9",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -670,8 +670,8 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T14:16:00.360Z",
-      "verified_on": "v2.9.0-r188: anti-GRETAP-dead-loop + fast-rejoin + 1s/2-failover + default-balance + SIM_NO_DATA UI; busybox ash check-mesh+check-multiwan+check-ota PASS",
+      "verified_at": "2026-12-17T14:38:42.698Z",
+      "verified_on": "v2.9.0-r189: fix nft bridge dd_bh_guard syntax (add table + bh_fwd + ether type ip), verified nft -c -f live on IPQ6010 OpenWrt 25.12",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -693,7 +693,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "68581ed2f109ee777399f86bbf2d8e25d9dbc8d5708cc660986068ec7a10e5ad",
+          "sha256": "f6168b4bcc1b620840e1cf35450f1d7830add78b2662adb864a9541ead2c217c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {

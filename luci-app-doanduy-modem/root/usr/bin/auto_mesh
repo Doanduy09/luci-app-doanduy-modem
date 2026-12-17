@@ -4030,12 +4030,14 @@ _mesh_install_bh_loop_guard() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	if command -v nft >/dev/null 2>&1; then
 		nft -f - >/dev/null 2>&1 <<'EOF_BHG' || true
-table bridge dd_bh_guard
+add table bridge dd_bh_guard
 flush table bridge dd_bh_guard
 table bridge dd_bh_guard {
-	chain fwd {
+	chain bh_fwd {
 		type filter hook forward priority -10; policy accept;
-		oifname "dd_bh_*" ip protocol gre drop
+		oifname "dd_bh_*" ether type ip ip protocol gre counter drop
+		iifname "dd_bh_*" ether type ip ip protocol gre counter drop
+		oifname "dd_l2_*" ether type ip ip daddr 172.31.253.0/24 ip protocol gre counter drop
 	}
 }
 EOF_BHG
