@@ -959,6 +959,7 @@ estimate_hw_prior_mbps() {
     kind="$1"; dev="$2"
     case "$kind" in
         5g_modem) echo "300" ;;
+        mesh_donor) echo "80" ;;
         wifi_sta)
             br=""
             if command -v iwinfo >/dev/null 2>&1; then
@@ -5179,8 +5180,15 @@ update_passive_throughput_and_weights() {
                 cap_mbps="$bench_mbps"
                 wsrc="benchmark"
             fi
+        elif [ "$wkind" = "mesh_donor" ] && [ "$peak_mbps" -ge 15 ] && [ "$peak_hits" -ge 2 ]; then
+            cap_mbps="$peak_mbps"
+            [ "$cap_mbps" -lt 20 ] && cap_mbps=20
+            wsrc="passive_peak"
         elif [ "$peak_mbps" -ge 40 ] || { [ "$peak_mbps" -ge 15 ] && { [ $((peak_mbps * 100)) -gt $((prior_mbps * 120)) ] || [ "$peak_hits" -ge 4 ]; }; }; then
             cap_mbps="$peak_mbps"
+            if [ "$wkind" = "5g_modem" ] && [ "$peak_hits" -lt 12 ] && [ "$cap_mbps" -lt 150 ]; then
+                cap_mbps=150
+            fi
             [ "$cap_mbps" -lt 20 ] && cap_mbps=20
             wsrc="passive_peak"
         fi
@@ -5303,11 +5311,19 @@ EOF_ZS
         else
             cap_tmp="${RUN_DIR}/cap_eff_list"
             rm -f "$cap_tmp"
+            min_ewma=999
+            while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
+                [ -z "$uidx" ] && continue
+                _rew=$(cat "$RUN_DIR/wan_${uidx}.rtt_ewma" 2>/dev/null || echo "$urtt")
+                min_ewma=$(awk -v r="$_rew" -v m="$min_ewma" 'BEGIN{rv=r+0; mv=m+0; if(rv>0 && rv<900 && rv<mv) printf "%.1f", rv; else printf "%.1f", mv}')
+            done < "$tmp_bal"
             min_cap=999999; max_cap=0; sum_cap=0
             while IFS='|' read -r uidx uiface udev umark udup uwt urtt; do
                 [ -z "$uidx" ] && continue
                 ucap=$(cat "$RUN_DIR/wan_${uidx}.cap_mbps" 2>/dev/null || echo 100)
                 is_uint "$ucap" && [ "$ucap" -ge 10 ] || ucap=100
+                _rew=$(cat "$RUN_DIR/wan_${uidx}.rtt_ewma" 2>/dev/null || echo "$urtt")
+                ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=c+0; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=140 && rv>(mv*2.0)){nv=int((cv*mv/rv)+0.5); if(nv<20) nv=20; print nv} else print cv}')
                 [ "$ucap" -lt "$min_cap" ] && min_cap="$ucap"
                 [ "$ucap" -gt "$max_cap" ] && max_cap="$ucap"
                 sum_cap=$((sum_cap + ucap))
@@ -5469,10 +5485,12 @@ EOF_ZS
             while IFS='|' read -r _bi _bif _bdv _bmk _bdp _bwt _brtt; do
                 [ -z "$_bi" ] && continue
                 _bew=$(cat "$RUN_DIR/wan_${_bi}.rtt_ewma" 2>/dev/null || true)
+                _bwk=$(cat "$RUN_DIR/wan_${_bi}.wan_kind" 2>/dev/null || true)
                 _brank=0
-                if [ -f "$RUN_DIR/wan_${_bi}.tunnel_only" ]; then _brank=2
-                elif [ -n "$_pw_bdev_cmp" ] && [ "$_bdv" = "$_pw_bdev_cmp" ]; then _brank=1
-                elif [ -f "$RUN_DIR/wan_${_bi}.proxy_suspected" ]; then _brank=1
+                if [ -f "$RUN_DIR/wan_${_bi}.tunnel_only" ]; then _brank=3
+                elif [ -n "$_pw_bdev_cmp" ] && [ "$_bdv" = "$_pw_bdev_cmp" ]; then _brank=2
+                elif [ -f "$RUN_DIR/wan_${_bi}.proxy_suspected" ]; then _brank=2
+                elif [ "$_bwk" = "mesh_donor" ]; then _brank=1
                 fi
                 awk -v id="$_bi" -v rk="$_brank" -v ew="$_bew" -v raw="$_brtt" 'BEGIN{e=ew+0; r=raw+0; v=(e>0 && e<999)?e:((r>0 && r<999)?r:999); printf "%s|%d|%.1f\n", id, rk, v}' >> "$_be_file"
             done < "$_pick_src"
@@ -5494,7 +5512,8 @@ EOF_ZS
                         irk=i[2]+0; irtt=i[3]+0; crk=c[2]+0; crtt=c[3]+0;
                         if(irtt<=0 || irtt>=250) {print 0; exit}
                         if(irk>crk) {print 0; exit}
-                        if(age<600 || (irtt-crtt)<40) print 1; else print 0
+                        if(irk<crk) {print 1; exit}
+                        if(age<1800 || (irtt-crtt)<60) print 1; else print 0
                     }')
                     [ "$_keep_binc" = "1" ] && BEST_BANK_IDX="$_b_lidx"
                 fi
@@ -7697,12 +7716,31 @@ EOF_TK
         if update_policy_atomic "health_transition" "$was_d" "$eff_down_slots" "$soft_b"; then
             rm -f "$RUN_DIR/need_update" "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/pending_flush_slots"
             if [ "$was_d" = "1" ] && [ "${BAL_COUNT:-0}" -ge 1 ] && [ -x /etc/init.d/doanduy_vm_tunnel ] && { pidof cloudflared >/dev/null 2>&1 || pidof dbclient >/dev/null 2>&1; }; then
-                read_val "$RUN_DIR/vm_tun_kick.ts" "0"; _tk_ts="$_rv"
-                is_uint "$_tk_ts" || _tk_ts=0
-                if [ $((now - _tk_ts)) -ge 15 ]; then
-                    printf '%s\n' "$now" > "$RUN_DIR/vm_tun_kick.ts.tmp" && mv -f "$RUN_DIR/vm_tun_kick.ts.tmp" "$RUN_DIR/vm_tun_kick.ts"
-                    (/etc/init.d/doanduy_vm_tunnel restart </dev/null >/dev/null 2>&1 9>&- &)
-                    log_evt "vm_tunnel_failover_kick down_slots=${eff_down_slots}"
+                _def_dev=$(ip -4 route show default 2>/dev/null | head -n1 | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}')
+                _need_tun_kick=0
+                _down_tun_ip=""
+                while IFS='|' read -r _kidx _kifc _kdev _kip4 _krest; do
+                    [ -z "$_kidx" ] && continue
+                    case " ${eff_down_slots} " in
+                        *" ${_kidx} "*)
+                            if [ "$_kidx" = "1" ] || { [ -n "$_def_dev" ] && [ "$_kdev" = "$_def_dev" ]; }; then
+                                _need_tun_kick=1
+                                _down_tun_ip="$_kip4"
+                            fi
+                            ;;
+                    esac
+                done <<EOF_KICK
+$WAN_LIST
+EOF_KICK
+                if [ "$_need_tun_kick" = "1" ]; then
+                    read_val "$RUN_DIR/vm_tun_kick.ts" "0"; _tk_ts="$_rv"
+                    is_uint "$_tk_ts" || _tk_ts=0
+                    if [ $((now - _tk_ts)) -ge 15 ]; then
+                        printf '%s\n' "$now" > "$RUN_DIR/vm_tun_kick.ts.tmp" && mv -f "$RUN_DIR/vm_tun_kick.ts.tmp" "$RUN_DIR/vm_tun_kick.ts"
+                        [ -n "$_down_tun_ip" ] && command -v conntrack >/dev/null 2>&1 && conntrack -D -s "$_down_tun_ip" >/dev/null 2>&1 || true
+                        (/etc/init.d/doanduy_vm_tunnel restart </dev/null >/dev/null 2>&1 9>&- &)
+                        log_evt "vm_tunnel_failover_kick down_slots=${eff_down_slots} def_dev=${_def_dev:-none}"
+                    fi
                 fi
             fi
         else

@@ -486,8 +486,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T16:44:11.908Z",
-      "verified_on": "v2.9.0-r191: bank_latch Single-IP hysteresis + vm_tunnel failover kick + 10s Tier-2 failover (ash -n + Red/Blue verified)",
+      "verified_at": "2026-12-18T00:11:28.714Z",
+      "verified_on": "v2.9.0-r192: ash -n + Red/Blue/Hermes audited fixes for auto_weight, bank_latch & vm_tunnel kick",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -521,7 +521,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "1ce68da43f59ebe29831ebc2e9bd2342e1ef03561996681208e07b69630a5c1c",
+          "sha256": "e5e51b5ac28dd8efca8190982d3659ca47deb8115d918203443360a3021f8c15",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T16:44:12.132Z",
-      "verified_on": "v2.9.0-r191: bank_latch Single-IP hysteresis + vm_tunnel failover kick + 10s Tier-2 failover (ash -n + Red/Blue verified)",
+      "verified_at": "2026-12-18T00:11:28.937Z",
+      "verified_on": "v2.9.0-r192: ash -n + Red/Blue/Hermes audited fixes for auto_weight, bank_latch & vm_tunnel kick",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "ba88af2e0e2c7577741727a98e678263fbfcd9b959a192e599e6fda24a095bf3",
+          "sha256": "004c9bdf7549377dbb32fafbface60277cb6fc008a5af09f79c24ed646418827",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -670,8 +670,8 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T16:44:12.373Z",
-      "verified_on": "v2.9.0-r191: bank_latch Single-IP hysteresis + vm_tunnel failover kick + 10s Tier-2 failover (ash -n + Red/Blue verified)",
+      "verified_at": "2026-12-18T00:11:29.156Z",
+      "verified_on": "v2.9.0-r192: ash -n + Red/Blue/Hermes audited fixes for auto_weight, bank_latch & vm_tunnel kick",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -693,7 +693,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "cf9fd4647a04f312ee8527d7c96e5b76810d587a359f55f723a25d41b630dd33",
+          "sha256": "913025eb92337848121f97027a422ad7bc8d583de4e285b8ed551cfc0e3f7cb4",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {
