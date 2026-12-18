@@ -1803,7 +1803,7 @@ local padb = io.popen("timeout 2 adb devices 2>/dev/null")
 if padb then
 	for line in padb:lines() do
 		local ser, st = line:match("^(%S+)%s+(%S+)$")
-		if ser and st == "device" then
+		if ser and st == "device" and ser ~= "List" and ser:match("^[A-Za-z0-9._:%-]+$") then
 			local atotal, aavail = "", ""
 			local ps = io.popen("timeout 2 adb -s '" .. ser .. "' shell 'df -h /storage/emulated/0 2>/dev/null || df -h /sdcard 2>/dev/null' 2>/dev/null")
 			if ps then

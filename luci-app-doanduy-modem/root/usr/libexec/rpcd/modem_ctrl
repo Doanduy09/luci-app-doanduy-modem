@@ -143,7 +143,7 @@ find_at_port_for_dev() {
 			case "${USB_VID}:${USB_PID}" in
 				0e8d:7127) ifn_list="06 03" ;;
 				0e8d:7126) ifn_list="06 03 04" ;;
-				2cb7:0007|2cb7:0009) ifn_list="00 02" ;;
+				8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) ifn_list="04 02 00" ;;
 				1199:*|2c7c:*) ifn_list="02 03" ;;
 				1e0e:9011) ifn_list="04 05" ;;
 				305a:1421|305a:1404|2dee:4d23|3763:3c93) ifn_list="01" ;;
@@ -484,7 +484,7 @@ EOF
 				sinr=$(printf '%s\n' "$rf_out" | sed -nE 's/.*SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p' | head -n 1)
 				max_t=$(printf '%s\n' "$rf_out" | sed -n 's/.*Temperature:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
 			}
-		elif [ "$vendor" = "fibocom" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ] || [ "$USB_VID" = "1508" ]; then
+		elif [ "$vendor" = "fibocom" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ] || [ "$USB_VID" = "8087" ] || [ "$USB_VID" = "1508" ]; then
 			local cesq_out="" ss_rsrq="" ss_rsrp="" ss_sinr="" rsrq_l="" rsrp_l=""
 			rf_out=$(safe_at_query "$port" "AT+GTCCINFO?" | tr -d '\r')
 			if [ -n "$rf_out" ]; then
@@ -549,8 +549,51 @@ EOF
 			ca_rows=$(safe_at_query "$port" "AT+GTCAINFO?" | read_carrier_bands fibocom)
 			temp_out=$(safe_at_query "$port" "AT+GTSENRDTEMP=1")
 			max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+GTSENRDTEMP:[[:space:]]*\(.*\)/\1/p' | awk -F',' '{for(i=1;i<=NF;i++){gsub(/[^0-9.-]/,"",$i); if($i!=""){v=$i+0; if(v>=1000) v=int(v/1000); if(v>=10 && v<=120 && v>m) m=v}}} END{if(m>0) printf "%.0f", m}')
+			if [ -z "$lte_band" ] && [ -z "$nr_band" ]; then
+				local _xrsrp="" _xrsrq="" _xxmci="" _xxlec=""
+				_xrsrp=$(safe_at_query "$port" "AT+RSRP?" | tr -d '\r')
+				if printf '%s' "$_xrsrp" | grep -q "+RSRP:"; then
+					IFS='|' read -r lte_band rsrp ca_rows <<EOF_XMM_RF
+$(printf '%s\n' "$_xrsrp" | awk -F'[:,]' '
+	function ear2b(e) {
+		e += 0;
+		if (e >= 0 && e <= 599) return 1;
+		if (e >= 600 && e <= 1199) return 2;
+		if (e >= 1200 && e <= 1949) return 3;
+		if (e >= 1950 && e <= 2399) return 4;
+		if (e >= 2400 && e <= 2649) return 5;
+		if (e >= 2750 && e <= 3449) return 7;
+		if (e >= 3450 && e <= 3799) return 8;
+		if (e >= 6150 && e <= 6449) return 20;
+		if (e >= 9210 && e <= 9659) return 28;
+		if (e >= 37750 && e <= 38249) return 38;
+		if (e >= 38650 && e <= 39649) return 40;
+		if (e >= 39650 && e <= 41589) return 41;
+		if (e >= 41590 && e <= 43589) return 42;
+		if (e >= 66436 && e <= 67335) return 66;
+		return 0;
+	}
+	/\+RSRP:/ {
+		b = ear2b($3); r = int($4);
+		ca = "";
+		for (i = 6; i <= NF; i += 3) { sb = ear2b($i); if (sb > 0) ca = (ca == "" ? "scc:B" sb : ca " scc:B" sb); }
+		printf "%s|%s|%s\n", (b > 0 ? b : ""), (r < 0 && r >= -150 ? r : ""), ca;
+		exit;
+	}')
+EOF_XMM_RF
+					ca_rows=$(printf '%s' "$ca_rows" | tr ' ' '\n' | sed 's/:/ /')
+					_xrsrq=$(safe_at_query "$port" "AT+RSRQ?" | tr -d '\r')
+					[ -z "$rsrq" ] && rsrq=$(printf '%s\n' "$_xrsrq" | awk -F'[:,]' '/\+RSRQ:/{v=int($4); if(v<0 && v>=-40){print v; exit}}')
+					_xxmci=$(safe_at_query "$port" "AT+XMCI=1;+XMCI?" | tr -d '\r')
+					[ -z "$sinr" ] && sinr=$(printf '%s\n' "$_xxmci" | awk -F'[:,]' '/\+XMCI:[[:space:]]*4/{gsub(/"/,""); if($13!="" && $13!=255){printf "%.0f", ($13/4)+5; exit}}')
+				fi
+			fi
 			if [ -z "$max_t" ]; then
 				temp_out=$(safe_at_query "$port" "AT+MTSM=1,6")
+				max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+MTSM:[[:space:]]*\([0-9]*\).*/\1/p' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
+			fi
+			if [ -z "$max_t" ]; then
+				temp_out=$(safe_at_query "$port" "AT+MTSM=1")
 				max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+MTSM:[[:space:]]*\([0-9]*\).*/\1/p' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
 			fi
 		fi

@@ -819,7 +819,7 @@ is_fibocom_modem() {
             [ -r "${rp}${_rel}/idVendor" ] && { vid=$(tr 'A-F' 'a-f' < "${rp}${_rel}/idVendor" 2>/dev/null); break; }
         done
     fi
-    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)|${vid}" | grep -iqE "fibocom|fm350|fm150|l850|l860|nl668|2cb7|0e8d|1508"
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)|${vid}" | grep -iqE "fibocom|fm350|fm150|l850|l860|xmm7560|xmm7360|nl668|2cb7|8087|0e8d|1508"
 }
 
 get_modem_meta_str() {
@@ -3329,7 +3329,24 @@ EOFTG
                             printf '{"success":true,"published_unconfirmed":true,"message":"%s (cảnh báo: fsync thư mục cấu hình chưa xác nhận)","mode":"%s"}\n' "$msg" "$(json_esc "$save_mode")"
                             exit 0
                         elif [ "$f_rc" -eq 3 ]; then
-                            echo '{"success":false,"code":"gtact_unsupported","rollback_failed":false,"message":"Modem Fibocom không phản hồi AT+GTACT trên cổng AT hiện tại!"}'
+                            # Fibocom L860-GL / L850-GL Intel XMM 4G LTE-A AT+XACT fallback
+                            xact_chk=$(send_at_direct "$port" "AT+XACT?" | tr -d '\r')
+                            if printf '%s' "$xact_chk" | grep -q '+XACT:'; then
+                                case "$eff_mode" in
+                                    viettel_5g|4g_ca) x_cmd="AT+XACT=2,,,101,103,107,108,128,140,141"; msg="Fibocom XMM (L860/L850): Đã khóa 4G LTE CA (B1/B3/B7/B8/B28/B40/B41)!" ;;
+                                    vina_5g|wintel_5g) x_cmd="AT+XACT=2,,,101,103,108"; msg="Fibocom XMM (L860/L850): Đã khóa 4G VinaPhone/Wintel (LTE B1/B3/B8)!" ;;
+                                    mobi_5g) x_cmd="AT+XACT=2,,,101,103,107,108"; msg="Fibocom XMM (L860/L850): Đã khóa 4G MobiFone (LTE B1/B3/B7/B8)!" ;;
+                                    vietnamobile) x_cmd="AT+XACT=2,,,103,108"; msg="Fibocom XMM (L860/L850): Đã khóa 4G Vietnamobile (LTE B3/B8)!" ;;
+                                    *) x_cmd="AT+XACT=2,,,0"; save_mode="auto"; msg="Fibocom XMM (L860/L850): Đã khôi phục toàn bộ băng tần 4G LTE Tự Động!" ;;
+                                esac
+                                x_res=$(send_at_direct "$port" "$x_cmd" | tr -d '\r')
+                                if printf '%s\n' "$x_res" | grep -qx 'OK'; then
+                                    write_band_policy_atomic "$save_mode" "$band_card_key" >/dev/null 2>&1 || true
+                                    printf '{"success":true,"message":"%s","mode":"%s"}\n' "$msg" "$(json_esc "$save_mode")"
+                                    exit 0
+                                fi
+                            fi
+                            echo '{"success":false,"code":"gtact_unsupported","rollback_failed":false,"message":"Modem Fibocom không phản hồi AT+GTACT / AT+XACT trên cổng AT hiện tại!"}'
                             exit 0
                         elif [ "$f_rc" -eq 2 ]; then
                             printf '{"success":false,"code":"band_rollback_failed","rollback_failed":true,"message":"Modem Fibocom lỗi lệnh %s hoặc lỗi lưu VÀ không xác nhận được hoàn tác AT+GTACT cũ!","mode":"%s"}\n' "$(json_esc "$gt_cmd")" "$(json_esc "$save_mode")"
@@ -3414,7 +3431,18 @@ EOFTG
                     gt_out=$(send_at_direct "$port" "AT+GTACT?" | tr -d '\r')
                     gt_line=$(printf '%s\n' "$gt_out" | grep '+GTACT:' | head -n 1 | sed 's/.*+GTACT:[[:space:]]*//')
                     if [ -z "$gt_line" ]; then
-                        printf '{"success":false,"vendor":"fibocom","message":"Modem Fibocom không phản hồi AT+GTACT? trên %s!"}\n' "$port"
+                        # Fallback for Fibocom L860-GL / L850-GL (Intel XMM7560/XMM7360 4G LTE-A using AT+XACT?)
+                        xact_out=$(send_at_direct "$port" "AT+XACT?" | tr -d '\r')
+                        xact_line=$(printf '%s\n' "$xact_out" | grep '+XACT:' | head -n 1 | sed 's/.*+XACT:[[:space:]]*//')
+                        if [ -n "$xact_line" ]; then
+                            rat_num=$(printf '%s' "$xact_line" | cut -d',' -f1 | tr -cd '0-9')
+                            case "$rat_num" in 2) rat="lte_only" ;; *) rat="auto" ;; esac
+                            lte_bands=$(printf '%s' "$xact_line" | awk -F',' '{for(i=4;i<=NF;i++){gsub(/[^0-9]/,"",$i); if($i!=""){v=$i+0; if(v>=101 && v<200) print v-100; else if(v>=1 && v<=88) print v}}}' | sort -nu | tr '\n' ',' | sed 's/,$//')
+                            cur_pol=$(read_scoped_band_policy "$port" "auto")
+                            printf '{"success":true,"vendor":"fibocom_xmm","mode":"%s","rat":"%s","lte_bands":"%s","nr_bands":"","supports_custom":true}\n' "$(json_esc "$cur_pol")" "$rat" "$lte_bands"
+                            exit 0
+                        fi
+                        printf '{"success":false,"vendor":"fibocom","message":"Modem Fibocom không phản hồi AT+GTACT? / AT+XACT? trên %s!"}\n' "$port"
                         exit 0
                     fi
                     rat_num=$(printf '%s' "$gt_line" | cut -d',' -f1 | tr -cd '0-9')
@@ -3686,8 +3714,32 @@ EOFTG
                     fi
                     modem_temp=$(printf '%s\n' "$gstatus" | sed -n 's/.*Temperature:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
                 elif is_fibocom_modem "$port"; then
-                    # Fibocom FM350-GL Parser (AT+GTCCINFO? + AT+GTCAINFO? fallback + AT+CESQ)
+                    # Fibocom FM350-GL & Intel XMM L860-GL/L850-GL Unified Parser
                     gt_out=$(send_at_direct "$port" "AT+GTCCINFO?" | tr -d '\r')
+                    if ! printf '%s' "$gt_out" | grep -q "+GTCCINFO:"; then
+                        local _xrsrp_s="" _xxmci_s=""
+                        _xrsrp_s=$(send_at_direct "$port" "AT+RSRP?" | tr -d '\r')
+                        if printf '%s' "$_xrsrp_s" | grep -q "+RSRP:"; then
+                            _xxmci_s=$(send_at_direct "$port" "AT+XMCI=1;+XMCI?" | tr -d '\r')
+                            IFS='|' read -r lte_pci lte_earfcn lte_band lte_rsrp lte_sinr <<EOF_XMM_S
+$(printf '%s\n%s\n' "$_xrsrp_s" "$_xxmci_s" | awk -F'[:,]' '
+    function ear2b(e) {
+        e += 0;
+        if (e >= 0 && e <= 599) return 1; if (e >= 600 && e <= 1199) return 2;
+        if (e >= 1200 && e <= 1949) return 3; if (e >= 1950 && e <= 2399) return 4;
+        if (e >= 2400 && e <= 2649) return 5; if (e >= 2750 && e <= 3449) return 7;
+        if (e >= 3450 && e <= 3799) return 8; if (e >= 6150 && e <= 6449) return 20;
+        if (e >= 9210 && e <= 9659) return 28; if (e >= 37750 && e <= 38249) return 38;
+        if (e >= 38650 && e <= 39649) return 40; if (e >= 39650 && e <= 41589) return 41;
+        if (e >= 41590 && e <= 43589) return 42; if (e >= 66436 && e <= 67335) return 66;
+        return 0;
+    }
+    /\+RSRP:/ && lear == "" { lpci = int($2); lear = int($3); lb = ear2b($3); lr = int($4); }
+    /\+XMCI:[[:space:]]*4/ { gsub(/"/,""); if (lpci == "") lpci = int($7); if ($13 != "" && $13 != 255) lsinr = int(($13/4)+5); }
+    END { printf "%s|%s|%s|%s|%s\n", lpci, lear, (lb > 0 ? lb : ""), (lr < 0 && lr >= -150 ? lr : ""), lsinr; }')
+EOF_XMM_S
+                        fi
+                    fi
                     if [ -n "$gt_out" ]; then
                         IFS='|' read -r lte_cellid lte_earfcn lte_pci lte_band lte_rsrp nr_arfcn nr_pci nr_band <<EOF
 $(printf '%s\n' "$gt_out" | awk -F',' '

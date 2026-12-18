@@ -725,16 +725,37 @@ end' 2>/dev/null | tr -dc '0-9')
 				_nip=$(printf '%s' "$input" | jsonfilter -e '$.ip' 2>/dev/null | tr -cd '0-9.')
 				_nact=$(printf '%s' "$input" | jsonfilter -e '$.action' 2>/dev/null | tr -cd 'a-z_')
 				case "$_nact" in locate_led|reboot) ;; *) echo '{"success":false,"message":"Hành động không hợp lệ!"}'; exit 0 ;; esac
-				_loc_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
+				_loc_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -cd '0-9.')
+				case "$_nip" in 127.*) echo '{"success":false,"message":"Địa chỉ loopback không hợp lệ!"}'; exit 0 ;; esac
 				if [ -z "$_nip" ] || [ "$_nip" = "${_loc_ip:-192.168.1.1}" ]; then
 					if [ "$_nact" = "reboot" ]; then
 						echo '{"success":false,"message":"Chặn khởi động lại Router Chính từ nút phụ để đảm bảo an toàn!"}'
 						exit 0
 					fi
-					( for _ld in /sys/class/leds/*; do [ -w "$_ld/trigger" ] || continue; echo timer > "$_ld/trigger" 2>/dev/null || true; done; sleep 15; /etc/init.d/led reload >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+					(
+						_saved=""
+						for _ld in /sys/class/leds/*; do
+							[ -w "$_ld/trigger" ] || continue
+							_orig=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$_ld/trigger" 2>/dev/null)
+							_saved="${_saved}${_ld}|${_orig:-none}
+"
+							echo timer > "$_ld/trigger" 2>/dev/null || true
+						done
+						sleep 15
+						printf '%s' "$_saved" | while IFS='\|' read -r _ld _ot; do
+							[ -n "$_ld" ] && [ -w "$_ld/trigger" ] && echo "$_ot" > "$_ld/trigger" 2>/dev/null || true
+						done
+					) </dev/null >/dev/null 2>&1 &
 					echo '{"success":true,"message":"Đang nháy đèn LED Router này trong 15 giây!"}'
 					exit 0
 				fi
+				_peer_ok=0
+				if [ -r /tmp/auto_mesh_status.json ]; then
+					for _kp in $(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true); do
+						[ "$_kp" = "$_nip" ] && { _peer_ok=1; break; }
+					done
+				fi
+				[ "$_peer_ok" = "1" ] || { echo '{"success":false,"message":"IP đích không nằm trong danh sách Node phụ đã xác thực!"}'; exit 0; }
 				_mk=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
 				[ -n "$_mk" ] && [ "$_mk" != "DoanduyMesh@2026!Sec" ] || { echo '{"success":false,"message":"Chưa đặt mã bảo mật cụm Mesh riêng!"}'; exit 0; }
 				_ts=$(date +%s)

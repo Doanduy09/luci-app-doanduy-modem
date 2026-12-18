@@ -25,6 +25,9 @@
     },
     {
       "repo": "luci-app-doanduy-modem/root/etc/doanduy/ota.pub"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/lib/upgrade/keep.d/luci-app-doanduy-modem"
     }
   ]
 }

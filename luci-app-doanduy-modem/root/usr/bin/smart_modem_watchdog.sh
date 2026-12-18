@@ -80,7 +80,7 @@ has_physical_modem_present() {
         [ -r "$u/idVendor" ] || continue
         vid=$(tr 'A-F' 'a-f' < "$u/idVendor" 2>/dev/null)
         case "$vid" in
-            1199|2c7c|2cb7|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508) return 0 ;;
+            1199|2c7c|2cb7|8087|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508) return 0 ;;
         esac
     done
     return 1
@@ -2886,7 +2886,7 @@ EOF
             if echo "$m_type" | grep -iqE "sierra|1199:"; then
                 _r=$(wd_at_cmd "$port" "AT!UIMS?" 3 2>/dev/null | grep -i "!UIMS:" | awk -F':' '{print $2}' | tr -cd '0-9')
                 case "$_r" in 0) echo "1" ;; 1) echo "2" ;; *) echo "" ;; esac
-            elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
+            elif echo "$m_type" | grep -iqE "fibocom|fm350|l860|l850|xmm|2cb7:|8087:|0e8d:"; then
                 wd_at_cmd "$port" "AT+GTSETSIM?" 3 2>/dev/null | grep -i "+GTSETSIM:" | awk -F':' '{print $2}' | tr -cd '0-9'
             else
                 wd_at_cmd "$port" "AT+QUIMSLOT?" 3 2>/dev/null | grep -i "+QUIMSLOT:" | awk -F':' '{print $2}' | tr -cd '0-9'
@@ -2904,7 +2904,7 @@ EOF
             local sierra_slot=0
             [ "$target_slot" = "2" ] && sierra_slot=1
             set_out=$(wd_at_cmd "$port" "AT!UIMS=$sierra_slot" 4 2>/dev/null || true)
-        elif echo "$m_type" | grep -iqE "fibocom|fm350|2cb7:|0e8d:"; then
+        elif echo "$m_type" | grep -iqE "fibocom|fm350|l860|l850|xmm|2cb7:|8087:|0e8d:"; then
             set_out=$(wd_at_cmd "$port" "AT+GTSETSIM=$target_slot" 4 2>/dev/null || true)
         else
             set_out=$(wd_at_cmd "$port" "AT+QUIMSLOT=$target_slot" 4 2>/dev/null || true)

@@ -230,6 +230,19 @@ USB_PID=""
 MODEM_VENDOR="unknown"
 MODEM_PLATFORM="qualcomm"
 MODEM_PDP_IDX="1"
+XMM_DIAL_PORT=""
+XMM_CTRL_PORT=""
+XMM_NCM_IDX="0"
+_DD_SLEEP_PID=""
+
+interruptible_sleep() {
+    local _s="${1:-1}"
+    [ "$STOP_REQ" = "0" ] || return 0
+    sleep "$_s" &
+    _DD_SLEEP_PID=$!
+    wait "$_DD_SLEEP_PID" 2>/dev/null || true
+    _DD_SLEEP_PID=""
+}
 
 stop_pid_graceful() {
     local p="$1" exp="$2" max_w="${3:-4}" cur_st="" w=0
@@ -254,6 +267,7 @@ stop_pid_graceful() {
 cleanup_and_exit() {
     trap '' TERM INT HUP
     STOP_REQ=1
+    [ -n "${_DD_SLEEP_PID:-}" ] && kill "$_DD_SLEEP_PID" 2>/dev/null || true
     dd_phase_set "TEARDOWN" "signal_stop" 2>/dev/null || true
     rm -f "$DIALING_FLAG"
     if [ -n "$QMI_CID4$QMI_CID6$QMI_HANDLE4$QMI_HANDLE6" ]; then
@@ -531,6 +545,17 @@ dialer_stat_devino() {
     return 1
 }
 
+_slot_already_claimed_by_other() {
+    local _cand_slot="$1"
+    [ -n "$_cand_slot" ] || return 1
+    if command -v flock >/dev/null 2>&1 && [ -f "/var/lock/duydoan5g-${_cand_slot}.lock" ]; then
+        if ! ( exec 8>"/var/lock/duydoan5g-${_cand_slot}.lock" && flock -x -n 8 ) 2>/dev/null; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 detect_endpoint() {
     local det_tries=0
     while [ "$STOP_REQ" = "0" ]; do
@@ -545,6 +570,7 @@ detect_endpoint() {
             net=$(resolve_netdev_from_ctrl "$d") || continue
             local _du_slot="" _du_root="" _du_if="" _du_net2="" _du_auth_id="" _du_csys="" _du_csys2="" _du_c_id="" _du_n_id="" _du_drv2=""
             _du_slot=$(netdev_slot "$net" 2>/dev/null || true)
+            case "$user_device" in ""|auto|AUTO) _slot_already_claimed_by_other "$_du_slot" && continue ;; esac
             _du_csys=$(control_sysfs "$d" 2>/dev/null || true)
             [ -n "$_du_csys" ] && _du_c_id=$(dialer_stat_devino L "$_du_csys" 2>/dev/null || true)
             _du_n_id=$(dialer_stat_devino L "$WWAN_SYSFS/class/net/${net}/device" 2>/dev/null || true)
@@ -598,8 +624,15 @@ detect_endpoint() {
             return 0
         done
 
-        # 5. USB ECM / NCM / RNDIS / SierraNet / HiLink / iPhone tether
-        local dhcp_slots=""
+        # 5. USB ECM / NCM (incl. Intel XMM L860-GL/L850-GL) / RNDIS / SierraNet / HiLink / iPhone tether
+        local dhcp_slots="" _tty_sel_slot="" _best_net="" _best_drv="" _best_pri=999 _cur_pri=50 _mac_l=""
+        case "$user_device" in
+            /dev/ttyACM*|/dev/ttyUSB*|/dev/ttyFMI*)
+                if [ -e "/sys/class/tty/${user_device##*/}/device" ]; then
+                    _tty_sel_slot=$(physical_slot "/sys/class/tty/${user_device##*/}/device" 2>/dev/null || true)
+                fi
+                ;;
+        esac
         for entry in /sys/class/net/*; do
             [ -e "$entry" ] || continue
             net="${entry##*/}"
@@ -609,13 +642,23 @@ detect_endpoint() {
                 cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth)
                     _ds=$(netdev_slot "$net" 2>/dev/null || true)
                     [ -n "$_ds" ] && dhcp_slots="${dhcp_slots} ${_ds}"
-                    if matches_user_device "$net" "" "$_ds"; then
-                        IFNAME="$net"; NET_DRV="$drv"; MODE="at_dhcp"
-                        return 0
+                    case "$user_device" in ""|auto|AUTO) _slot_already_claimed_by_other "$_ds" && continue ;; esac
+                    if matches_user_device "$net" "" "$_ds" || { [ -n "$_tty_sel_slot" ] && [ "$_tty_sel_slot" = "$_ds" ]; }; then
+                        _cur_pri=50
+                        _mac_l=$(tr "A-Z" "a-z" < "/sys/class/net/${net}/address" 2>/dev/null || true)
+                        [ "$_mac_l" = "00:00:11:12:13:14" ] && _cur_pri=1
+                        [ "$user_device" = "$net" ] && _cur_pri=0
+                        if [ "$_cur_pri" -lt "$_best_pri" ]; then
+                            _best_pri="$_cur_pri"; _best_net="$net"; _best_drv="$drv"
+                        fi
                     fi
                     ;;
             esac
         done
+        if [ -n "$_best_net" ]; then
+            IFNAME="$_best_net"; NET_DRV="$_best_drv"; MODE="at_dhcp"
+            return 0
+        fi
 
         det_tries=$((det_tries + 1))
         # Reject /dev/... selector ONLY when it positively resolves to an attached DHCP-only ECM/RNDIS device (NEVER blocking an absent/enumerating pinned QMI/MBIM modem!)
@@ -705,8 +748,6 @@ if [ "${_DOANDUY_RENEW_OWNER:-0}" != "1" ]; then
     if command -v flock >/dev/null 2>&1; then
         { command exec 6>>"${_ldir}/doanduy_sms_renew.lock"; } 2>/dev/null || exit 75
         flock -s -n 6 2>/dev/null || exit 75
-    elif [ -e "${_ldir}/doanduy_sms_renew.lock" ]; then
-        exit 75
     fi
     if [ -r "${_ldir}/doanduy_sms_renew.grace_until" ]; then
         _gu=$(tr -cd "0-9" < "${_ldir}/doanduy_sms_renew.grace_until" 2>/dev/null || true)
@@ -743,7 +784,7 @@ safe_at_once() {
     local _fd9_locked=0
     if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
         case "$(readlink /proc/self/fd/9 2>/dev/null || true)" in
-            /var/lock/modem_at.lock|*/modem_at.lock) _fd9_locked=1 ;;
+            /var/lock/modem_at*.lock|*/modem_at*.lock) _fd9_locked=1 ;;
         esac
     fi
     if [ "$_fd9_locked" -eq 1 ]; then
@@ -770,10 +811,10 @@ safe_at_once() {
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    out=$(run_to "${_at_to:-4}" modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
+                    out=$(run_to "${_at_to:-11}" modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
                     rc=$?
                 else
-                    out=$(run_to "${_at_to:-4}" sh -c "$_fd9_sh" _ "$_lk_ticks" 1 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
+                    out=$(run_to "${_at_to:-11}" sh -c "$_fd9_sh" _ "$_lk_ticks" 1 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$_lua_ms" --at "$cmd" 2>/dev/null)
                     rc=$?
                 fi
                 [ "$rc" -eq 75 ] && return 75
@@ -946,7 +987,7 @@ find_working_at_port() {
         2c7c:0800|2c7c:0900|2c7c:0125|2c7c:0121|2c7c:0306|2c7c:0512|2c7c:0620|2c7c:030b|2c7c:030e|2c7c:0316|2c7c:0435|2c7c:6005) prio_ifnums="02 03" ;;
         2c7c:0801) prio_ifnums="02 03 04" ;;
         1199:68c0|1199:9041|1199:9051|1199:9055|1199:9071|1199:9079|1199:9091|1199:90b1|1199:90d2|1199:90d3) prio_ifnums="02 03" ;;
-        2cb7:0007|2cb7:0009) prio_ifnums="00 02" ;;
+        8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) prio_ifnums="04 02 00" ;;
         2cb7:0104|2cb7:0105|2cb7:0106|2cb7:010a|2cb7:010d|2cb7:0112) prio_ifnums="02 03" ;;
         413c:81d7|413c:81d8|413c:81e0|413c:81e4|413c:81e5|413c:81e6|413c:81e7|413c:81eb|413c:81ec|413c:8213|413c:8215|0489:e0b4|0489:e0b5|0489:e0c3) prio_ifnums="02 03 04" ;;
         1e0e:9001) prio_ifnums="02 03" ;;
@@ -1128,10 +1169,14 @@ detect_modem_profile() {
                 *) MODEM_PLATFORM="qualcomm" ;;
             esac
             ;;
-        *#2cb7:*|*#1508:*|*Fibocom*|*FIBOCOM*)
+        *#8087:*|*#8086:7560*|*#8086:7360*|*XMM7560*|*XMM7360*|*XMM7*)
+            MODEM_VENDOR="fibocom"
+            MODEM_PLATFORM="intel"
+            ;;
+        *#2cb7:*|*#1508:*|*Fibocom*|*FIBOCOM*|*L860*|*L850*)
             MODEM_VENDOR="fibocom"
             case "${USB_PID:-}|${ATI_INFO}" in
-                0007*|0009*|*L850*|*L860*) MODEM_PLATFORM="intel" ;;
+                0007*|0009*|095a*|*L850*|*L860*|*XMM*) MODEM_PLATFORM="intel" ;;
                 *FM350*|*T700*|*MTK*)
                     MODEM_PLATFORM="mediatek"
                     [ "$NET_DRV" = "mtk_t7xx" ] && MODEM_PDP_IDX="0" || MODEM_PDP_IDX="1"
@@ -1215,6 +1260,10 @@ detect_modem_profile() {
     [ -n "$user_pdp_index" ] && MODEM_PDP_IDX="$user_pdp_index"
     if [ "${MODE:-}" = "at_dhcp" ] && [ "$MODEM_VENDOR" = "fibocom" ] && [ "$MODEM_PLATFORM" = "mediatek" ]; then
         MODE="fm350_usb"
+    elif [ "${MODE:-}" = "at_dhcp" ] && [ "$NET_DRV" = "cdc_ncm" ] && { [ "$MODEM_PLATFORM" = "intel" ] || [ "${USB_VID:-}" = "8087" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0007" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0009" ]; }; then
+        MODEM_VENDOR="fibocom"
+        MODEM_PLATFORM="intel"
+        MODE="xmm_ncm"
     fi
 }
 
@@ -1298,13 +1347,19 @@ sync_sim_status() {
     write_iface_sim_status "READY"
     echo "$iccid" > /tmp/sms_current_iccid 2>/dev/null || true
     echo "$iccid" > /tmp/current_sim_iccid 2>/dev/null || true
-    if [ -x /usr/bin/sms_security_guardian ]; then
-        /usr/bin/sms_security_guardian check >/dev/null 2>&1 || true
-    elif [ -f /etc/config/allowed_iccids.dat ]; then
-        if grep -qx "$iccid" /etc/config/allowed_iccids.dat 2>/dev/null; then
+    echo "$iccid" > "/tmp/current_sim_iccid_${interface}" 2>/dev/null || true
+    if [ -s /etc/config/allowed_iccids.dat ] && grep -qE "[0-9]{10,}" /etc/config/allowed_iccids.dat 2>/dev/null; then
+        if awk -v t="$iccid" '{gsub(/[[:space:]\r]/,""); if($0!="" && $0!~/^#/ && $0==t){f=1; exit}} END{exit !f}' /etc/config/allowed_iccids.dat 2>/dev/null; then
             echo "VALID" > /tmp/master_sim_status 2>/dev/null || true
         else
             echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
+            write_iface_sim_status "SIM_ICCID_LOCKED"
+            logger -t duydoan5g "SECURITY: Unauthorized SIM ICCID ($iccid) on $interface — blocking 5G/LTE data connection!"
+            [ -x /usr/bin/send_telegram ] && /usr/bin/send_telegram "🚨 [CẢNH BÁO BẢO MẬT SIM] Phát hiện lắp SIM lạ (ICCID: ${iccid}) trên giao diện ${interface} — Router đã CHẶN cứng kết nối dữ liệu!" >/dev/null 2>&1 &
+            dd_phase_set "BLOCKED" "sim_iccid_locked"
+            proto_notify_error "$interface" "SIM_ICCID_LOCKED"
+            proto_block_restart "$interface"
+            cleanup_and_exit
         fi
     elif [ "$(cat /tmp/master_sim_status 2>/dev/null || true)" = "NO_SIM" ]; then
         echo "LOCKED" > /tmp/master_sim_status 2>/dev/null || true
@@ -1833,7 +1888,12 @@ at_dial_activate() {
             ;;
         fibocom)
             cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$apn\""
-            if [ "$MODEM_PLATFORM" = "mediatek" ]; then
+            if [ "$MODEM_PLATFORM" = "intel" ]; then
+                act_cmd="AT+CGACT=1,$cid"
+                if [ -n "$username$password" ] && [ "$auth_num" != "0" ]; then
+                    auth_cmd="AT+XGAUTH=$cid,$auth_num,\"$username\",\"$password\""
+                fi
+            elif [ "$MODEM_PLATFORM" = "mediatek" ]; then
                 act_cmd="AT+CGACT=1,$cid"
                 if [ -n "$username$password" ] && [ "$auth_num" != "0" ]; then
                     auth_cmd="AT+CGAUTH=$cid,$auth_num,\"$username\",\"$password\""
@@ -1923,7 +1983,19 @@ at_hangup() {
             [ "$MODEM_PLATFORM" = "unisoc" ] && hcmd="AT^SETAUTODIAL=0" || hcmd="AT^NDISDUP=0,0"
             ;;
         quectel) hcmd="AT+QNETDEVCTL=0,$cid,1" ;;
-        fibocom) [ "$MODEM_PLATFORM" = "mediatek" ] && hcmd="AT+CGACT=0,$cid" || hcmd="AT+GTRNDIS=0,$cid" ;;
+        fibocom)
+            if [ "$MODEM_PLATFORM" = "intel" ]; then
+                local _xh_port="${XMM_CTRL_PORT:-$AT_PORT}"
+                [ -c "$_xh_port" ] && safe_at_once "$_xh_port" "AT+CGACT=0,$cid" >/dev/null 2>&1 || true
+                [ -c "$_xh_port" ] && safe_at_once "$_xh_port" "AT+XDATACHANNEL=0" >/dev/null 2>&1 || true
+                AT_DIAL_ACTIVE=0
+                return 0
+            elif [ "$MODEM_PLATFORM" = "mediatek" ]; then
+                hcmd="AT+CGACT=0,$cid"
+            else
+                hcmd="AT+GTRNDIS=0,$cid"
+            fi
+            ;;
         meig) hcmd="AT\$QCRMCALL=0,0,3,2,$cid" ;;
         neoway) hcmd='AT$MYUSBNETACT=0,0' ;;
         gosuncn) hcmd="AT+ZECMCALL=0" ;;
@@ -2828,10 +2900,17 @@ check_qmi_pin() {
     case "$status" in
         disabled|verified) return 0 ;;
         not_verified)
-            local _safe_pin_if _pin_halt_cfg _pin_halt_run
+            local _safe_pin_if _pin_halt_cfg _pin_halt_run _qpin_sig _saved_qpin_sig
             _safe_pin_if=$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_')
             _pin_halt_cfg="/etc/config/.duydoan5g_pin_halt_${_safe_pin_if}"
             _pin_halt_run="/tmp/duydoan5g_pin_halt_${_safe_pin_if}"
+            _qpin_sig=$(printf '%s|%s' "${MODEM_ICCID:-}" "$pincode" | sha256sum 2>/dev/null | awk '{print $1}')
+            if [ -f "$_pin_halt_cfg" ]; then
+                _saved_qpin_sig=$(cat "$_pin_halt_cfg" 2>/dev/null || true)
+                if [ -n "$_qpin_sig" ] && [ -n "$_saved_qpin_sig" ] && [ "$_saved_qpin_sig" != "$_qpin_sig" ]; then
+                    rm -f "$PIN_FLAG" "$_pin_halt_run" "$_pin_halt_cfg" 2>/dev/null || true
+                fi
+            fi
             [ ! -f "$PIN_FLAG" ] && [ ! -f "$_pin_halt_cfg" ] || return 1
             tries=$(printf '%s' "$state" | jsonfilter -e '@.pin1_verify_tries' 2>/dev/null)
             case "$tries" in ''|*[!0-9]*) return 1 ;; esac
@@ -2841,7 +2920,8 @@ check_qmi_pin() {
                 rm -f "$PIN_FLAG" "$_pin_halt_run" "$_pin_halt_cfg" 2>/dev/null || true
                 return 0
             fi
-            touch "$_pin_halt_run" "$_pin_halt_cfg" 2>/dev/null || true
+            printf '%s\n' "${_qpin_sig:-halted}" > "$_pin_halt_run" 2>/dev/null || true
+            printf '%s\n' "${_qpin_sig:-halted}" > "$_pin_halt_cfg" 2>/dev/null || true
             return 1
             ;;
         *) return 1 ;;
@@ -4771,7 +4851,7 @@ run_fm350_usb_dial() {
         [ "$pdptype" = "ipv6" ] && want_v4=0
         [ -n "$v4" ] && had_v4=1
         while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ] && [ -c "${AT_PORT:-}" ]; do
-            sleep 15
+            interruptible_sleep 15
             [ "$STOP_REQ" = "0" ] || break
             detach_bridge_master
             ip link set dev "$IFNAME" arp off 2>/dev/null || true
@@ -4826,6 +4906,199 @@ run_fm350_usb_dial() {
     reexec_on_vanish
 }
 
+# [VERIFIED-GOLDEN: r201-intel-xmm-l860-l850-dialer | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+_resolve_xmm_usb_channels() {
+    local _uroot="" _ifd="" _ifn_hex="" _bcls="" _bsub="" _t="" _n="" _acm_list="" _ncm_idx=0 _found_ncm=0
+    XMM_DIAL_PORT=""; XMM_CTRL_PORT=""; XMM_NCM_IDX="0"
+    _uroot=$(find_usb_root_for_netdev 2>/dev/null || true)
+    if [ -n "$_uroot" ] && [ -d "$_uroot" ]; then
+        for _ifd in $(for _cand in "$_uroot"/*:*; do [ -d "$_cand" ] && printf "%s %s\n" "${_cand##*.}" "$_cand"; done 2>/dev/null | sort -n | awk '{print $2}'); do
+            [ -d "$_ifd" ] && [ -r "$_ifd/bInterfaceClass" ] || continue
+            _bcls=$(tr "A-F" "a-f" < "$_ifd/bInterfaceClass" 2>/dev/null || true)
+            _bsub=$(tr "A-F" "a-f" < "$_ifd/bInterfaceSubClass" 2>/dev/null || true)
+            if [ "$_bcls" = "02" ] && [ "$_bsub" = "02" ]; then
+                for _t in $(find "$_ifd" -maxdepth 3 \( -name "ttyACM[0-9]*" -o -name "ttyUSB[0-9]*" \) 2>/dev/null | sort); do
+                    [ -e "${DOANDUY_DEV_ROOT:-/dev}/${_t##*/}" ] && _acm_list="${_acm_list} ${DOANDUY_DEV_ROOT:-/dev}/${_t##*/}"
+                done
+            elif [ "$_bcls" = "02" ] && [ "$_bsub" = "0d" ]; then
+                if [ -d "$_ifd/net/$IFNAME" ]; then
+                    XMM_NCM_IDX="$_ncm_idx"
+                    _found_ncm=1
+                fi
+                _ncm_idx=$((_ncm_idx + 1))
+            fi
+        done
+    fi
+    local _idx=0 _p="" _alt=""
+    for _p in $_acm_list; do
+        if [ "$_idx" -eq 0 ]; then
+            XMM_DIAL_PORT="$_p"
+        else
+            _alt="${_p} ${_alt}"
+        fi
+        _idx=$((_idx + 1))
+    done
+    [ -c "${XMM_DIAL_PORT:-}" ] || XMM_DIAL_PORT="$AT_PORT"
+    for _p in $_alt; do
+        if [ -c "$_p" ] && [ "$_p" != "$XMM_DIAL_PORT" ]; then
+            if SAFE_AT_TIMEOUT=2 safe_at_once "$_p" "AT" 2>/dev/null | grep -q "OK"; then
+                XMM_CTRL_PORT="$_p"
+                break
+            fi
+        fi
+    done
+    [ -c "${XMM_CTRL_PORT:-}" ] || XMM_CTRL_PORT="$XMM_DIAL_PORT"
+    AT_PORT="$XMM_CTRL_PORT"
+    write_modem_meta
+}
+
+extract_xdns_servers() {
+    printf "%s\n" "$1" | tr -d "\r" | awk -F'[,"]' '
+        /\+XDNS:/ {
+            for (i = 2; i <= NF; i++) {
+                g = $i; gsub(/^[[:space:]]+|[[:space:]]+$/, "", g);
+                if (g == "" || g == "0.0.0.0" || g == "::" || g == "0:0:0:0:0:0:0:0") continue;
+                if (g ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || g ~ /:/) printf "%s ", g;
+            }
+        }
+    '
+}
+
+run_xmm_usb_dial() {
+    local cid="${MODEM_PDP_IDX:-1}" pdp_str="IPV4V6" auth_num="0" cgp v4 v6 gw4 xdns_out dns_all sig last_sig="" _cgdata_out=""
+    case "$pdptype" in
+        ip|ipv4) pdp_str="IP" ;;
+        ipv6)    pdp_str="IPV6" ;;
+    esac
+    auth_num=$(at_auth_num)
+    _resolve_xmm_usb_channels
+    logger -t duydoan5g "Starting Intel XMM NCM dialer on $IFNAME (dial=${XMM_DIAL_PORT}, ctrl=${XMM_CTRL_PORT}, ncm=/USBHS/NCM/${XMM_NCM_IDX}, pdp=$cid/$pdp_str, APN=$apn)"
+    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+        wait_for_sim_if_missing && continue
+        _resolve_xmm_usb_channels
+        [ -c "${XMM_DIAL_PORT:-}" ] || { interruptible_sleep 3; continue; }
+        detach_bridge_master
+        ip link set dev "$IFNAME" arp off 2>/dev/null || true
+        ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
+        case "$pdptype" in
+            ip|ipv4) ;;
+            *)
+                [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" ] && echo 2 > "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" 2>/dev/null || true
+                [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" ] && echo 1 > "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" 2>/dev/null || true
+                ;;
+        esac
+        ip link set dev "$IFNAME" up 2>/dev/null || true
+        touch "$DIALING_FLAG" 2>/dev/null || true
+        dd_phase_set "DIAL" "xmm_ncm_connect"
+        # Reset any previous session cleanly on control port before establishing fresh XMM channel
+        safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=0,$cid" >/dev/null 2>&1 || true
+        safe_at_once "$XMM_CTRL_PORT" "AT+XDATACHANNEL=0" >/dev/null 2>&1 || true
+        safe_at_once "$XMM_CTRL_PORT" "AT+CMEE=2" >/dev/null 2>&1 || true
+        if ! safe_at_once "$XMM_CTRL_PORT" "AT+COPS?" | grep -qE "\+COPS:[[:space:]]*[0-9]+,[0-9]+,\"[^\"]+\""; then
+            safe_at_once "$XMM_CTRL_PORT" "AT+COPS=0" >/dev/null 2>&1 || true
+        fi
+        safe_at_once "$XMM_CTRL_PORT" "AT+CGPIAF=1,0,0,0" >/dev/null 2>&1 || true
+        safe_at_once "$XMM_CTRL_PORT" "AT+CGDCONT=$cid,\"$pdp_str\",\"$apn\"" >/dev/null 2>&1 || true
+        if [ -n "$username$password" ]; then
+            safe_at_once "$XMM_CTRL_PORT" "AT+XGAUTH=$cid,$auth_num,\"$username\",\"$password\"" >/dev/null 2>&1 || true
+        else
+            safe_at_once "$XMM_CTRL_PORT" "AT+XGAUTH=$cid,0,\"\",\"\"" >/dev/null 2>&1 || true
+        fi
+        case "$pdp_str" in
+            IP)     safe_at_once "$XMM_CTRL_PORT" "AT+XDNS=$cid,1" >/dev/null 2>&1 || true ;;
+            IPV6)   safe_at_once "$XMM_CTRL_PORT" "AT+XDNS=$cid,2" >/dev/null 2>&1 || true ;;
+            *)      safe_at_once "$XMM_CTRL_PORT" "AT+XDNS=$cid,1" >/dev/null 2>&1 || true
+                    safe_at_once "$XMM_CTRL_PORT" "AT+XDNS=$cid,2" >/dev/null 2>&1 || true ;;
+        esac
+        safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=1,$cid" >/dev/null 2>&1 || true
+        AT_DIAL_ACTIVE=1
+        # MUST query AT+CGPADDR and AT+XDNS? BEFORE AT+CGDATA="M-RAW_IP" puts /USBCDC/0 into CONNECT data state!
+        v4=""; v6=""
+        local _xt=0
+        while [ "$_xt" -lt 5 ] && [ "$STOP_REQ" = "0" ]; do
+            cgp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGPADDR=$cid")
+            v4=$(extract_cgpaddr_ipv4 "$cgp")
+            v6=$(extract_cgpaddr_ipv6 "$cgp")
+            case "$v4" in 0.0.0.0) v4="" ;; esac
+            case "$v6" in [Ff][Ee]80*) v6="" ;; esac
+            [ -n "$v4" ] || [ -n "$v6" ] || [ "$pdp_str" = "IPV6" ] && [ -n "$cgp" ] && break
+            _xt=$((_xt + 1)); interruptible_sleep 2
+        done
+        if [ -z "$v4" ] && [ "$pdp_str" != "IPV6" ]; then
+            logger -t duydoan5g "Intel XMM PDP $cid did not yield IPv4 address yet on $IFNAME; retrying"
+            interruptible_sleep 4
+            continue
+        fi
+        xdns_out=$(safe_at_once "$XMM_CTRL_PORT" "AT+XDNS?")
+        dns_all=$(extract_xdns_servers "$xdns_out")
+        safe_at_once "$XMM_DIAL_PORT" "AT+XDATACHANNEL=1,1,\"/USBCDC/0\",\"/USBHS/NCM/${XMM_NCM_IDX}\",2,$cid" >/dev/null 2>&1 || true
+        _cgdata_out=$(SAFE_AT_TIMEOUT=4 safe_at_once "$XMM_DIAL_PORT" "AT+CGDATA=\"M-RAW_IP\",$cid" 2>/dev/null || true)
+        if printf '%s' "$_cgdata_out" | grep -qiE '(^|[^A-Z])(ERROR|\+CME ERROR)'; then
+            logger -t duydoan5g "Intel XMM AT+CGDATA M-RAW_IP rejected on $XMM_DIAL_PORT; retrying"
+            interruptible_sleep 3
+            continue
+        fi
+        ip link set dev "$IFNAME" arp off up 2>/dev/null || true
+        gw4=""; [ -n "$v4" ] && { gw4="${v4%.*}.1"; [ "$gw4" = "$v4" ] && gw4="${v4%.*}.2"; }
+        if publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"; then
+            last_sig="${v4}|${gw4}|${v6}"
+            smart_record_golden_apn 2>/dev/null || true
+            rm -f "$DIALING_FLAG" 2>/dev/null || true
+        else
+            interruptible_sleep 3
+            continue
+        fi
+        if [ "$pdp_str" != "IP" ] && [ -z "$v6" ]; then
+            ensure_dynamic_dhcpv6
+            command -v rdisc6 >/dev/null 2>&1 && { rdisc6 -1 -w 2000 -r 1 "$IFNAME" >/dev/null 2>&1 || true; }
+        fi
+        apply_carrier_ipv6_route_mtu ""
+        logger -t duydoan5g "Intel XMM ($MODEM_VENDOR/$MODEM_PLATFORM) connected on $IFNAME! IP: ${v4:-none}/24, GW: ${gw4:-none}, DNS: ${dns_all:-fallback}, Ctrl: ${XMM_CTRL_PORT}"
+        local _xmiss=0
+        while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+            interruptible_sleep 15
+            [ "$STOP_REQ" = "0" ] || break
+            detach_bridge_master
+            ip link set dev "$IFNAME" arp off 2>/dev/null || true
+            clamp_mtu
+            # Only poll AT+CGPADDR if we have a dedicated secondary control port distinct from XMM_DIAL_PORT (never disturb /USBCDC/0 in CONNECT data mode!)
+            if [ -c "${XMM_CTRL_PORT:-}" ] && [ "$XMM_CTRL_PORT" != "$XMM_DIAL_PORT" ]; then
+                cgp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGPADDR=$cid")
+                [ -n "$cgp" ] || continue
+                v4=$(extract_cgpaddr_ipv4 "$cgp")
+                v6=$(extract_cgpaddr_ipv6 "$cgp")
+                case "$v4" in 0.0.0.0) v4="" ;; esac
+                case "$v6" in [Ff][Ee]80*) v6="" ;; esac
+                if [ -z "$v4" ] && [ -z "$v6" ] && [ "$pdp_str" != "IPV6" ]; then
+                    _xmiss=$((_xmiss + 1))
+                    if [ "$_xmiss" -ge 3 ]; then
+                        logger -t duydoan5g "Intel XMM PDP $cid lost IP on $IFNAME; reconnecting"
+                        break
+                    fi
+                    continue
+                fi
+                _xmiss=0
+                gw4=""; [ -n "$v4" ] && { gw4="${v4%.*}.1"; [ "$gw4" = "$v4" ] && gw4="${v4%.*}.2"; }
+                sig="${v4}|${gw4}|${v6}"
+                if [ -n "$v4" ] && [ "$sig" != "$last_sig" ]; then
+                    xdns_out=$(safe_at_once "$XMM_CTRL_PORT" "AT+XDNS?")
+                    dns_all=$(extract_xdns_servers "$xdns_out")
+                    publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all" && last_sig="$sig"
+                fi
+            elif [ ! -c "${XMM_DIAL_PORT:-}" ]; then
+                break
+            fi
+        done
+        if [ "$STOP_REQ" = "0" ]; then
+            proto_init_update "$IFNAME" 0
+            proto_send_update "$interface"
+            interruptible_sleep 3
+        fi
+    done
+    reexec_on_vanish
+}
+# [/VERIFIED-GOLDEN]
+
 run_at_dhcp_monitor() {
     if [ "$MODE" != "phone_dhcp" ]; then
         wait_for_sim_if_missing || true
@@ -4871,7 +5144,7 @@ run_at_dhcp_monitor() {
             UDHCPC_PID=$!
             UDHCPC_START=$(proc_start_ticks "$UDHCPC_PID")
         fi
-        sleep 15
+        interruptible_sleep 15
         [ "$STOP_REQ" = "0" ] || break
         if [ -n "$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
             dd_phase_set "ONLINE" "connected"
@@ -4942,7 +5215,7 @@ is_usb_phone_tether() {
         12d1:14db|12d1:14dc) return 0 ;;
     esac
     case "$USB_VID" in
-        0e8d|2c7c|2cb7|1508|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|05c6|12d1)
+        0e8d|2c7c|2cb7|8087|1508|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|05c6|12d1)
             return 1 ;;
     esac
     return 0
@@ -4993,6 +5266,11 @@ fi
 
 if [ "$MODE" = "fm350_usb" ]; then
     run_fm350_usb_dial
+    exit 0
+fi
+
+if [ "$MODE" = "xmm_ncm" ]; then
+    run_xmm_usb_dial
     exit 0
 fi
 
@@ -5070,6 +5348,6 @@ while [ "$STOP_REQ" = "0" ]; do
         # Keep DIALING_FLAG / BACKOFF phase active across retry backoff sleep so lease monitor NEVER cuts off active retry!
         dd_phase_set "BACKOFF" "$LAST_FAIL_CAUSE"
     fi
-    sleep "$((2 << fail_streak))"
+    interruptible_sleep "$((2 << fail_streak))"
 done
 # [/VERIFIED-GOLDEN]

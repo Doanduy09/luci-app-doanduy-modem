@@ -194,15 +194,15 @@ stop() {
 }
 
 shutdown() {
-	# Gracefully close supervised MBIM session ONLY on actual system reboot/poweroff (rcS K shutdown), NEVER during hot OTA package upgrades!
-	if [ -e /dev/cdc-wdm0 ]; then
-		ubus call network.interface.duydoan_5g down >/dev/null 2>&1 || true
-		local _sw=0
-		while [ "$_sw" -lt 15 ] && [ -f /var/run/duydoan5g_duydoan_5g.pid ]; do
-			usleep 200000 2>/dev/null || { sleep 1; _sw=$((_sw + 4)); }
-			_sw=$((_sw + 1))
-		done
-	fi
+	# Gracefully close all supervised duydoan5g sessions ONLY on actual system reboot/poweroff (rcS K shutdown), NEVER during hot OTA package upgrades!
+	local _if="" _sw=0
+	for _if in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p"); do
+		ubus -t 3 call "network.interface.${_if}" down >/dev/null 2>&1 || true
+	done
+	while [ "$_sw" -lt 15 ] && ls /var/run/duydoan5g_*.pid >/dev/null 2>&1; do
+		sleep 0.2 2>/dev/null || usleep 200000 2>/dev/null || { sleep 1; _sw=$((_sw + 4)); }
+		_sw=$((_sw + 1))
+	done
 	stop
 }
 # [/VERIFIED-GOLDEN]

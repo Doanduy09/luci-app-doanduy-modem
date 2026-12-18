@@ -1633,8 +1633,6 @@ EOF_FAMILY
 
             if (!seen[dom]++) {
                 print "address=/" dom "/#" >> cf
-                print "0.0.0.0 " dom >> hf
-                print ":: " dom >> hf
                 total_added++
             }
             next
@@ -2187,6 +2185,9 @@ do_update() {
     local log_file="${_ad_run}/adshield.log"
     _ad_log_msg() {
         [ -d "$_ad_run" ] && [ ! -L "$_ad_run" ] && [ -O "$_ad_run" ] || return 0
+        if [ -f "$log_file" ] && [ ! -L "$log_file" ] && [ "$(wc -l < "$log_file" 2>/dev/null || echo 0)" -gt 220 ] 2>/dev/null; then
+            ( umask 077; tail -n 150 "$log_file" > "${log_file}.tmp" 2>/dev/null && mv -f "${log_file}.tmp" "$log_file" 2>/dev/null ) || rm -f "${log_file}.tmp" 2>/dev/null || true
+        fi
         [ ! -L "$log_file" ] && ( umask 077; printf '%s\n' "$1" >> "$log_file" ) 2>/dev/null || true
     }
     _ad_write_list() {

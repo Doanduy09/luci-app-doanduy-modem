@@ -27,8 +27,11 @@ fi
 # Restrict onboarding secret export to local onboarding subnet, private LAN, or wired fe80:: link-local peers
 _raddr="${REMOTE_ADDR:-}"
 _raddr_clean="${_raddr%%\%*}"
+_raddr_clean="${_raddr_clean#::ffff:}"
+_raddr_clean="${_raddr_clean#::FFFF:}"
 case "$_raddr_clean" in
-	127.*|192.168.*|172.31.253.*|10.*|fe80:*|::1|"") ;;
+	127.*|192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|fe80:*|FE80:*|::1) ;;
+	"") [ "${DOANDUY_MESH_CGI_LOCAL_TEST:-0}" = "1" ] || _win_ok=0 ;;
 	*) _win_ok=0 ;;
 esac
 

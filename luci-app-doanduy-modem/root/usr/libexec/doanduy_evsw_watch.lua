@@ -98,21 +98,30 @@ local pressed = false
 local press_t = nil
 local last_fire = -10
 
+local EV_SW_TYPE = 5
 while true do
-	local buf = fd:read(EV_SZ)
-	if not buf then
+	local buf = fd and fd:read(EV_SZ) or nil
+	if not buf or #buf == 0 then
+		if fd then pcall(function() fd:close() end); fd = nil end
 		nixio.nanosleep(1, 0)
+		fd = nixio.open(dev, "rdonly")
 	elseif #buf == EV_SZ then
 		local etype = u16(buf, TYPE_OFF)
 		local ecode = u16(buf, TYPE_OFF + 2)
 		local eval  = i32(buf, TYPE_OFF + 4)
 		if etype == dt_type and ecode == dt_code then
 			local now = mono_now()
-			if eval == 1 then
+			if dt_type == EV_SW_TYPE then
+				-- EV_SW is a 2-state slide switch (ON/OFF): never measure hold >=10s as button_unmesh!
+				if (eval == 1 or eval == 0) and (now - last_fire) >= 2 then
+					last_fire = now
+					os.execute("/usr/bin/auto_mesh button_toggle >/dev/null 2>&1 &")
+				end
+			elseif eval == 1 then
 				pressed = true
 				press_t = now
 			elseif eval == 0 then
-				-- Strictly require a matched press (eval == 1) before firing on release (eval == 0)
+				-- Momentary EV_KEY: require matched press (eval == 1) before firing on release (eval == 0)
 				if pressed and press_t then
 					local dt = now - press_t
 					pressed = false

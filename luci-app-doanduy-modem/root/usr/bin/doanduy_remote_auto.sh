@@ -1530,12 +1530,14 @@ ensure_tailscale_binary() {
 		# The package manager checks the configured repository and installs its dependencies.
 		# Never unpack executable files from a temporary or unverified archive.
 		local rc=1
+		local _to=""
+		command -v timeout >/dev/null 2>&1 && _to="timeout 120"
 		if command -v apk >/dev/null 2>&1; then
-			if apk update >>/tmp/.ts_install.log 2>&1 && apk add tailscale >>/tmp/.ts_install.log 2>&1; then
+			if $_to apk update >>/tmp/.ts_install.log 2>&1 && $_to apk add tailscale >>/tmp/.ts_install.log 2>&1; then
 				rc=0
 			fi
 		elif command -v opkg >/dev/null 2>&1; then
-			if opkg update >>/tmp/.ts_install.log 2>&1 && opkg install tailscale >>/tmp/.ts_install.log 2>&1; then
+			if $_to opkg update >>/tmp/.ts_install.log 2>&1 && $_to opkg install tailscale >>/tmp/.ts_install.log 2>&1; then
 				rc=0
 			fi
 		fi
@@ -5250,6 +5252,13 @@ end
 local BLOCKED_OBJECTS = {
 	["doanduy.vault"] = true,
 	["doanduy.smarthome"] = true,
+	["doanduy.ota"] = true,
+	["doanduy.profile"] = true,
+	["doanduy.cctv"] = true,
+	["doanduy.rf"] = true,
+	["doanduy.sim"] = true,
+	["luci.sms-status"] = true,
+	["modem_ctrl"] = true,
 	["file"] = true,
 }
 local BLOCKED_UCI_METHODS = {
@@ -5439,17 +5448,40 @@ local function handle_client(c)
 	c:close()
 end
 
+local MAX_CHILDREN = 24
+local active_pids = {}
+local active_cnt = 0
+local function reap_children()
+	while true do
+		local ok, wpid = pcall(n.waitpid, -1, "nohang")
+		if not ok or not wpid or wpid <= 0 then break end
+		if active_pids[wpid] then
+			active_pids[wpid] = nil
+			active_cnt = math.max(0, active_cnt - 1)
+		end
+	end
+end
 while true do
-	pcall(function() n.waitpid(-1, "nohang") end)
+	reap_children()
 	local cli = srv:accept()
 	if cli then
-		local pid = n.fork()
-		if pid == 0 then
-			srv:close()
-			handle_client(cli)
-			os.exit(0)
-		else
+		reap_children()
+		if active_cnt >= MAX_CHILDREN then
+			pcall(function() cli:send("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n") end)
 			cli:close()
+		else
+			local pid = n.fork()
+			if pid == 0 then
+				srv:close()
+				handle_client(cli)
+				os.exit(0)
+			elseif pid and pid > 0 then
+				active_pids[pid] = true
+				active_cnt = active_cnt + 1
+				cli:close()
+			else
+				cli:close()
+			end
 		end
 	end
 end

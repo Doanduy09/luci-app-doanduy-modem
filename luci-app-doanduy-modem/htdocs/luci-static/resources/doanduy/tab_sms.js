@@ -1333,11 +1333,13 @@ return baseclass.extend({
                     if (st && st.status === 'success') {
                         var nextCtx = Object.assign({}, ctx, { simMgrData: st, _simRetried: true, _simRetryCount: retryCount + 1 });
                         var fresh = selfView.renderPane(nextCtx);
-                        if (simTabContent.parentNode) simTabContent.parentNode.replaceChild(fresh, simTabContent);
+                        while (simTabContent.firstChild) simTabContent.removeChild(simTabContent.firstChild);
+                        while (fresh.firstChild) simTabContent.appendChild(fresh.firstChild);
                     } else if (retryCount + 1 < 3) {
                         var nextCtx2 = Object.assign({}, ctx, { simMgrData: st || simMgrData, _simRetryCount: retryCount + 1 });
                         var fresh2 = selfView.renderPane(nextCtx2);
-                        if (simTabContent.parentNode) simTabContent.parentNode.replaceChild(fresh2, simTabContent);
+                        while (simTabContent.firstChild) simTabContent.removeChild(simTabContent.firstChild);
+                        while (fresh2.firstChild) simTabContent.appendChild(fresh2.firstChild);
                     }
                 }).catch(function() {});
             }, 2200);

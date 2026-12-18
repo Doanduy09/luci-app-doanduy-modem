@@ -604,17 +604,15 @@ do_postinst() {
 			fi
 		) || true
 	fi
-	if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && [ -x /etc/init.d/doanduy_mwan ]; then
-		local _mwan_new_sha="" _mwan_run_sha=""
-		_mwan_new_sha=$(sha256sum /usr/bin/doanduy_mwan 2>/dev/null | awk '{print $1}')
-		_mwan_run_sha=$(jsonfilter -i /var/run/doanduy_mwan/status.json -e '@.sha256' 2>/dev/null || true)
-		if [ -n "$_mwan_new_sha" ] && [ "$_mwan_new_sha" = "$_mwan_run_sha" ] && /etc/init.d/doanduy_mwan reload >/dev/null 2>&1 </dev/null; then
-			:
-		else
-			: > /tmp/doanduy_mwan_upgrading 2>/dev/null || true
-			/etc/init.d/doanduy_mwan restart >/dev/null 2>&1 </dev/null || true
-			rm -f /tmp/doanduy_mwan_upgrading 2>/dev/null || true
-		fi
+	rm -f /var/run/doanduy_mesh/relay_reload_pending /tmp/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
+	local _mwan_dpid="" _mwan_alive=0
+	_mwan_dpid=$(tr -cd '0-9' < /var/run/doanduy_mwan/daemon.pid 2>/dev/null || true)
+	[ -n "$_mwan_dpid" ] && [ -d "/proc/${_mwan_dpid}" ] && _mwan_alive=1
+	if [ -x /etc/init.d/doanduy_mwan ] && { [ "$_mwan_alive" = "1" ] || [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ]; }; then
+		# Always restart doanduy_mwan on package install/upgrade because apk/opkg unlinks old /usr/bin/doanduy_mwan inode (leaving fd -> (deleted))
+		: > /tmp/doanduy_mwan_upgrading 2>/dev/null || true
+		/etc/init.d/doanduy_mwan restart >/dev/null 2>&1 </dev/null || true
+		rm -f /tmp/doanduy_mwan_upgrading 2>/dev/null || true
 	fi
 	if [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr enabled 2>/dev/null; then
 		/etc/init.d/cloud_cam_nvr restart >/dev/null 2>&1 </dev/null || logger -t cloud_cam_nvr -p daemon.err "postinst restart incomplete" 2>/dev/null || true

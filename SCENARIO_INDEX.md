@@ -14,6 +14,7 @@ Toàn bộ kho mã `luci-app-doanduy-modem` được chia thành **8 nhóm kịc
 | [`scenarios/06-smarthome`](./scenarios/06-smarthome/README.md) | **Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32** | 10 tệp | `check-smarthome.sh` | `./scenarios/06-smarthome/check.ps1` |
 | [`scenarios/07-auto-mesh`](./scenarios/07-auto-mesh/README.md) | **Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)** | 5 tệp | `check-mesh.sh` | `./scenarios/run_scenario.ps1 -Group 07-auto-mesh -Action check` |
 | [`scenarios/08-multiwan`](./scenarios/08-multiwan/manifest.json) | **Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN** | 7 tệp | `check-multiwan.sh` | `./scenarios/run_scenario.ps1 -Group 08-multiwan -Action check` |
+| [`scenarios/09-ota`](./scenarios/09-ota/manifest.json) | **Cập Nhật OTA Kép (App + ROM + Leaf-First Mesh + Ký Số Ed25519 & Sao Lưu Di Động)** | 9 tệp | `check-ota.sh` | `./scenarios/run_scenario.ps1 -Group 09-ota -Action check` |
 
 ---
 

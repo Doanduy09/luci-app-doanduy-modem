@@ -154,7 +154,7 @@ resolve_standby_parent() {
         [ -n "$_par" ] || continue
         if [ -r "${_par}/idVendor" ]; then
             case "$(tr 'A-F' 'a-f' < "${_par}/idVendor" 2>/dev/null)" in
-                0e8d|2c7c|1199|2cb7|1bc7|1e0e|2dee|1782|305a|3763|413c|0489) ;;
+                0e8d|2c7c|1199|2cb7|8087|1508|1bc7|1e0e|2dee|1782|305a|3763|413c|0489) ;;
                 *) continue ;;
             esac
         elif [ ! -r "${_par}/vendor" ]; then
@@ -322,7 +322,7 @@ resolve_sibling_at_port() {
                 0e8d:7127) ifn_list="06 03" ;;
                 0e8d:7126) ifn_list="06 03 04" ;;
                 413c:*|0489:*) ifn_list="02 03 04" ;;
-                2cb7:0007|2cb7:0009) ifn_list="00 02" ;;
+                8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) ifn_list="04 02 00" ;;
                 1199:*) ifn_list="02 03" ;;
                 1bc7:*|1e0e:9001|2c7c:*) ifn_list="02 03" ;;
                 1e0e:9011) ifn_list="04 05" ;;

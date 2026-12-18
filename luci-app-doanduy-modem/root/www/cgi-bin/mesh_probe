@@ -2,6 +2,16 @@
 # Dynamic nonce-bound challenge-response probe for DOANDUY Wired Mesh admission (prevents static HTTP replay)
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 
+_raddr="${REMOTE_ADDR:-}"
+_raddr="${_raddr%%\%*}"
+_raddr="${_raddr#::ffff:}"
+_raddr="${_raddr#::FFFF:}"
+case "$_raddr" in
+	127.*|192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|fe80:*|FE80:*|::1) ;;
+	"") [ ! -f /etc/openwrt_release ] || { echo '{"error":"forbidden_remote_addr"}'; exit 0; } ;;
+	*) echo '{"error":"forbidden_remote_addr"}'; exit 0 ;;
+esac
+
 _qs="${QUERY_STRING:-}"
 _nonce=""
 _action=""

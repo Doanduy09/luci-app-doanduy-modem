@@ -13,6 +13,7 @@ LOCK_DIR="${DOANDUY_OTA_LOCK_DIR:-/var/lock/doanduy_ota.lock}"
 OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 APP_MANIFEST_URL="${DOANDUY_APP_MANIFEST_URL:-https://github.com/Doanduy09/luci-app-doanduy-modem/releases/download/app-manifest/latest.json}"
 ROM_MANIFEST_BASE="${DOANDUY_ROM_MANIFEST_BASE:-https://github.com/Doanduy09/Duydoan-IPQ-MDT/releases/download/ota-manifest}"
+[ -r /usr/lib/doanduy_uci_tx.sh ] && . /usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
 
 json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr '\r\n' '  '
@@ -212,11 +213,17 @@ verify_manifest_sig() {
 	local url="$1" json_f="$2"
 	local pub="${DOANDUY_OTA_USIGN_PUB:-/etc/doanduy/ota.pub}"
 	[ "${DOANDUY_OTA_SKIP_USIGN:-0}" = "1" ] && return 0
-	[ -r "$pub" ] || return 0
-	command -v usign >/dev/null 2>&1 || return 0
+	if [ ! -r "$pub" ]; then
+		[ "${DOANDUY_OTA_REQUIRE_USIGN:-1}" = "1" ] && [ -f /etc/openwrt_release ] && { logger -t doanduy_ota "SECURITY: missing $pub — rejecting unsigned OTA manifest!" 2>/dev/null || true; return 1; }
+		return 0
+	fi
+	if ! command -v usign >/dev/null 2>&1; then
+		[ "${DOANDUY_OTA_REQUIRE_USIGN:-1}" = "1" ] && [ -f /etc/openwrt_release ] && { logger -t doanduy_ota "SECURITY: usign binary missing — rejecting unverified OTA manifest!" 2>/dev/null || true; return 1; }
+		return 0
+	fi
 	local sig_f="${json_f}.sig"
 	rm -f "$sig_f"
-	if fetch_file "${url}.sig" "$sig_f" 10; then
+	if fetch_file "${url}.sig" "$sig_f" 10 && [ -s "$sig_f" ]; then
 		if usign -V -m "$json_f" -x "$sig_f" -p "$pub" >/dev/null 2>&1; then
 			rm -f "$sig_f"
 			return 0
@@ -226,8 +233,9 @@ verify_manifest_sig() {
 		return 1
 	fi
 	rm -f "$sig_f"
-	[ "${DOANDUY_OTA_REQUIRE_USIGN:-0}" = "1" ] && return 1
-	return 0
+	[ "${DOANDUY_OTA_REQUIRE_USIGN:-1}" = "0" ] && return 0
+	logger -t doanduy_ota "SECURITY: missing ${url}.sig — blocking signature-stripped OTA manifest!" 2>/dev/null || true
+	return 1
 }
 
 LOCK_OWNED=0
@@ -701,7 +709,7 @@ cmd_upgrade_app() {
 	ram_info
 	local _app_kb=$(( (${size:-0} + 1023) / 1024 ))
 	[ "$_app_kb" -lt 1024 ] && _app_kb=1024
-	if [ "${DOANDUY_OTA_SKIP_SPACE_CHECK:-0}" != "1" ] && { [ "${TMP_FREE_KB:-0}" -lt $((_app_kb + 2048)) ] || [ "${OVERLAY_FREE_KB:-0}" -lt 2048 ]; }; then
+	if [ "${DOANDUY_OTA_SKIP_SPACE_CHECK:-0}" != "1" ] && { [ "${TMP_FREE_KB:-0}" -lt $((_app_kb + 2048)) ] || [ "${OVERLAY_FREE_KB:-0}" -lt 4096 ]; }; then
 		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Thiếu bộ nhớ cài App (/tmp=${TMP_FREE_KB}KB, /overlay=${OVERLAY_FREE_KB}KB) — hủy để tránh tràn flash!" "app" 0
 		[ "$lock_held" -eq 1 ] || release_lock
 		echo '{"ok":false,"error":"insufficient_space"}'
@@ -1132,7 +1140,24 @@ cmd_mesh_upgrade() {
 	trap 'release_lock' EXIT INT TERM
 	local peers_ips="" ip resp ok_leaf app_av rom_av l_app_ok l_rom_ok w
 	if [ -r /tmp/auto_mesh_status.json ]; then
-		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
+		if command -v lua >/dev/null 2>&1; then
+			peers_ips=$(lua -e '
+				local ok, cj = pcall(require, "cjson.safe")
+				local f = io.open("/tmp/auto_mesh_status.json", "r")
+				if not ok or not cj or not f then os.exit(1) end
+				local d = cj.decode(f:read("*a") or ""); f:close()
+				if type(d) ~= "table" or type(d.peers) ~= "table" then os.exit(1) end
+				table.sort(d.peers, function(a, b)
+					local ta = tonumber(a.tier or a.hop) or 1
+					local tb = tonumber(b.tier or b.hop) or 1
+					if ta ~= tb then return ta > tb end
+					return tostring(a.ip or "") > tostring(b.ip or "")
+				end)
+				for _, p in ipairs(d.peers) do if p.ip and p.ip ~= "" then print(p.ip) end end
+			' 2>/dev/null || jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
+		else
+			peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
+		fi
 	fi
 	for ip in $peers_ips; do
 		[ -n "$ip" ] || continue
@@ -1232,7 +1257,7 @@ cmd_notify() {
 		changed=1
 	fi
 	if [ "$changed" -eq 1 ]; then
-		uci -q commit doanduy_ota
+		command -v doanduy_uci_tx_commit >/dev/null 2>&1 && doanduy_uci_tx_commit doanduy_ota || uci -q commit doanduy_ota
 		send_tg_note "🔔 <b>[Có Bản Cập Nhật Mới — ${hn}]</b>${msg}\n👉 Chế độ hiện tại: <code>${mode_esc}</code> — mở LuCI → <b>Cập Nhật OTA</b> để bấm nâng cấp hoặc bật Auto ban đêm."
 	fi
 }
@@ -1265,7 +1290,7 @@ cmd_cron_tick() {
 	today=$(date +%Y-%m-%d)
 	[ "$LAST_AUTO_DATE" = "$today" ] && return 0
 	uci -q set doanduy_ota.settings.last_auto_date="$today"
-	uci -q commit doanduy_ota
+	command -v doanduy_uci_tx_commit >/dev/null 2>&1 && doanduy_uci_tx_commit doanduy_ota || uci -q commit doanduy_ota
 
 	cmd_check >/dev/null || true
 	local app_av rom_av is_ctrl=0

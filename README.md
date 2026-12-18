@@ -4,9 +4,14 @@
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r187
+## Phiên bản mã nguồn 2.9.0-r201
 
-- **r187** hoàn thiện tổng thể theo phán quyết Hội đồng Blue/Red/Hermes Pool:
+- **r201** đại tu toàn diện chuẩn `100/100` (4-Agent Micro-Audit + 6 Router Thật) & tích hợp giao thức gốc **Intel XMM (`xmm_ncm`) cho Fibocom L860-GL (`XMM7560`) / L850-GL (`XMM7360`)**:
+  - **Hỗ trợ gốc Fibocom L860-GL / L850-GL (4G LTE-A Cat.16 Intel XMM USB VID `8087:095a` / `2cb7:0007`/`0009`)**: nhận diện `cdc_ncm` MAC `00:00:11:12:13:14` + tách kênh điều khiển `/dev/ttyACM2` (`bInterfaceNumber=04`) khỏi kênh dữ liệu `/dev/ttyACM0` (`/USBCDC/0`), truy vấn `AT+CGPADDR` & `AT+XDNS?` trước `AT+CGDATA="M-RAW_IP"`, tắt `ARP` trên NCM raw-IP, đọc sóng `AT+RSRP?`/`AT+RSRQ?`/`AT+XMCI?` và khóa băng tần LTE qua `AT+XACT`.
+  - **Triệt tiêu 100% bão `wifi reload` 18s trên MediaTek `mt_wifi` (`A4-01`)**: `_mesh_live_relay_ap_active()` không bao giờ coi lỗi `iw dev` (`nl80211 not found`) là active giả và luôn kiểm tra cờ `IFF_UP` trước khi gọi `iwinfo` (chấm dứt hoàn toàn `rt28xx_ap_ioctl cmd [8be2]`).
+  - **Khóa rò rỉ IPv6 GUA/ULA trên L2 Leaf (`A4-04`), kẹp MSS `1360` cho cả untagged & `802.1Q` VLAN trên `dd_mesh_l2_guard` (`A4-03`), lưu bền vững `temp_master_active` vào UCI chống split-brain 2 IP `.1` (`A2-15`) & nạp cổng 5G `wwan0`/`usb0` vào `fw4 flowtable` (`A4-07`)**.
+  - **Nâng cấp an ninh & vòng đời gói (`A3-01..08`, `A4-06`, `A2-26..35`)**: khóa theo khe USB/PCIe `modem_at_<slot>.lock`, thực thi chặt `allowed_iccids.dat`, chống replay `mkdir` nguyên tử cho `mesh_ota`, chặn lộ `exportProfile` ở quyền `read`, tự động khởi động lại sạch `doanduy_mwan` khi nâng cấp gói `.apk`/`.ipk` (xóa tiến trình `(deleted)`), giảm 3× RAM `dnsmasq` của `adshield`.
+- **r187–r200** hoàn thiện tổng thể theo phán quyết Hội đồng Blue/Red/Hermes Pool:
   - Vá toàn diện `send_telegram` (xoay IPv4 trực tiếp `149.154.166.110`/`149.154.167.220` chống nhà mạng VN reset TCP, ghi cache chống trùng sau khi gửi thành công, trả mã thoát thật, ép `TZ=ICT-7` và miễn chặn giờ đêm cho cảnh báo `[OTA`/`QUÁ NHIỆT`, thêm chế độ `--doc` gửi tệp).
   - Vá toàn diện `doanduy_ota` (sửa cổng RAM/tmpfs `&&` → `||`, thêm kiểm tra `/overlay` trước khi cài App, dọn `/etc/config/wireless` kiểu `mtwifi` sau backup khi lên K6.18 `mac80211`, hỗ trợ `usign` Ed25519 ký số manifest, tự gửi bản sao lưu cấu hình DoanDuy ra Telegram trước khi `sysupgrade`, sửa suy luận Rockchip PassWall2 & kiểm tra JSON Leaf-First Mesh OTA).
   - Vá rò rỉ 24/7 trên 4 lệnh BusyBox `find` (`mesh_probe`, `mesh_ota`, `doanduy_uci_tx.sh`, `cloud_cam_recorder_daemon.sh`), hợp nhất `DD_MESH_DONOR_BYPASS` trong `doanduy_mwan`, thêm guard L2 trong `doanduy_passwall_sync.sh`, bổ sung `doanduy_ota` vào `doanduy_pkg_hooks.sh`, nhận diện `ipq40`/`qcom` & đồng bộ `packet_steering` trong `device_opt.sh`.

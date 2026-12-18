@@ -436,7 +436,7 @@ local function classify_wan_kind_lua(iface, dev)
 	if nixio_fs.stat("/sys/class/net/" .. dev .. "/wireless") or nixio_fs.stat("/sys/class/net/" .. dev .. "/phy80211") then return "wifi_sta" end
 	local vid = trim(read_file("/sys/class/net/" .. dev .. "/device/../idVendor") or ""):lower()
 	if vid ~= "" then
-		local cellular_vids = { ["1199"]=true, ["2c7c"]=true, ["2cb7"]=true, ["0e8d"]=true, ["05c6"]=true, ["12dc"]=true, ["3466"]=true, ["1e0e"]=true, ["1a0e"]=true, ["2dee"]=true, ["1bc7"]=true, ["305a"]=true, ["1e2d"]=true, ["3763"]=true, ["1782"]=true, ["413c"]=true, ["1508"]=true }
+		local cellular_vids = { ["1199"]=true, ["2c7c"]=true, ["2cb7"]=true, ["8087"]=true, ["0e8d"]=true, ["05c6"]=true, ["12dc"]=true, ["3466"]=true, ["1e0e"]=true, ["1a0e"]=true, ["2dee"]=true, ["1bc7"]=true, ["305a"]=true, ["1e2d"]=true, ["3763"]=true, ["1782"]=true, ["413c"]=true, ["1508"]=true }
 		return cellular_vids[vid] and "5g_modem" or "usb_tether"
 	end
 	if dev:match("^usb") or dev:match("^rndis") or dev:match("^enx") then return "usb_tether" end
@@ -887,6 +887,9 @@ local function sample_usage(wans, force_flush)
 				local function calc_delta(cur, prev)
 					if rebase_needed or prev == nil then return 0 end
 					if cur >= prev then return cur - prev end
+					if not dev_changed and prev >= 2147483648 and prev < 4294967296 then
+						return (4294967296 - prev) + cur
+					end
 					return 0
 				end
 				local d = calc_delta(cur_rx, rec.prev_rx) + calc_delta(cur_tx, rec.prev_tx)

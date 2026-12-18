@@ -1741,7 +1741,8 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q '\[ "\$_mq_role" = "controller" \]' "$auto_mesh"
   grep -q 'net.ipv4.conf.default.rp_filter=2' "$auto_mesh"
   grep -q 'tcp sport 80 ip dscp set cs6' "$auto_mesh"
-  grep -q 'tcp option maxseg size > 1400 tcp option maxseg size set 1400' "$auto_mesh"
+  grep -q 'ether type { ip, ip6 } tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
+  grep -q 'vlan type { ip, ip6 } tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
 )
 
 # Case 22 (r193): Q4 Primary Power-Loss Temporary Master Election + Q5 Original Primary Auto-Preemption & Blackhole Self-Demote

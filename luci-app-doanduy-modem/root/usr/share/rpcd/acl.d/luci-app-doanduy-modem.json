@@ -14,7 +14,7 @@
 			"doanduy.mesh": [ "status", "getDetails", "getVitals" ],
 			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
 			"doanduy.smarthome": [ "status" ],
-			"doanduy.ota": [ "status", "check", "meshCheck", "exportProfile" ],
+			"doanduy.ota": [ "status", "check", "meshCheck" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},

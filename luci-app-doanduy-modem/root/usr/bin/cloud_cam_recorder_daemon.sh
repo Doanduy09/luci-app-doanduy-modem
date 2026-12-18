@@ -2608,9 +2608,6 @@ sync_camera_dhcp_leases() {
 		if [ -z "$c_mac" ]; then
 			c_mac=$(printf '%s\n' "$m_recs" | awk -F"$_us" -v wip="$c_ip" '$3==wip && $2!="" {print $2; exit}')
 		fi
-		if [ -z "$c_mac" ] && [ "$c_mc" != "1" ] && [ "$s" = "cam1" ] && [ "$c_ip" = "192.168.1.237" ]; then
-			c_mac="a0:bd:1d:d5:2e:e6"
-		fi
 		c_mac=$(printf '%s' "$c_mac" | tr 'A-Z' 'a-z')
 		_is_valid_unicast_nonlocal_mac "$c_mac" || continue
 		cfg_macs="${cfg_macs}${c_mac}

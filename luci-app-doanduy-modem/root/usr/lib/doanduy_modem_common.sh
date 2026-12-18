@@ -138,7 +138,7 @@ dd_allowed_usb_at_ifnums() {
 		2c7c:0801) printf '02 03 04\n'; return 0 ;;
 		2c7c:*) printf '02 03\n'; return 0 ;;
 		1199:*) printf '02 03\n'; return 0 ;;
-		2cb7:0007|2cb7:0009) printf '00 02\n'; return 0 ;;
+		8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) printf '04 02 00\n'; return 0 ;;
 		2cb7:*|1508:*) printf '02 03\n'; return 0 ;;
 		413c:*|0489:*) printf '02 03 04\n'; return 0 ;;
 		05c6:90d5) printf '02 03 05\n'; return 0 ;;

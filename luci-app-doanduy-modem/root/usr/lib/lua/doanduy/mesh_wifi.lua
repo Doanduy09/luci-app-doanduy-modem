@@ -545,6 +545,11 @@ local function apply_profile_to_local(prof, is_restore)
 			end
 			if (ap.encryption or "") ~= t_enc then
 				cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. ap._name .. ".encryption=" .. t_enc)
+				if t_enc == "sae" or t_enc == "owe" then
+					cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. ap._name .. ".ieee80211w=2")
+				elseif t_enc == "sae-mixed" then
+					cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. ap._name .. ".ieee80211w=1")
+				end
 			end
 			if t_enc == "none" then
 				if (ap.key or "") ~= "" then

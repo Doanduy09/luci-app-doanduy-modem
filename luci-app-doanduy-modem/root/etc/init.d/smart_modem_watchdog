@@ -3,7 +3,7 @@
 
 USE_PROCD=1
 START=98
-STOP=10
+STOP=08
 
 start_service() {
 	if [ -r /etc/config/doanduy_subnet_safemode ] && [ -r /etc/config/doanduy_subnet_rb.sh ] && [ ! -e /var/run/doanduy_mwan/safemode_in_session ]; then

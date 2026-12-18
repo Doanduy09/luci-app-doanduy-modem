@@ -4,6 +4,16 @@
 
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 
+_raddr="${REMOTE_ADDR:-}"
+_raddr="${_raddr%%\%*}"
+_raddr="${_raddr#::ffff:}"
+_raddr="${_raddr#::FFFF:}"
+case "$_raddr" in
+	127.*|192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|fe80:*|FE80:*|::1) ;;
+	"") [ -n "${DOANDUY_OTA_BIN:-}" ] || [ ! -f /etc/openwrt_release ] || { echo '{"error":"forbidden_remote_addr"}'; exit 0; } ;;
+	*) echo '{"error":"forbidden_remote_addr"}'; exit 0 ;;
+esac
+
 _qs="${QUERY_STRING:-}"
 _act=""; _ts=""; _nonce=""; _sig=""
 _rest="$_qs"
@@ -25,7 +35,7 @@ _nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
 _sig=$(printf '%s' "$_sig" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')
 
 case "$_act" in check|check_cached|status|upgrade_app|upgrade_rom|vitals|roam_ap|locate_led|reboot) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
-[ -n "$_ts" ] && [ "${#_nonce}" -ge 8 ] && [ "${#_sig}" -eq 64 ] || { echo '{"error":"bad_auth_params"}'; exit 0; }
+[ -n "$_ts" ] && [ "${#_nonce}" -ge 8 ] && [ "${#_nonce}" -le 64 ] && [ "${#_sig}" -eq 64 ] || { echo '{"error":"bad_auth_params"}'; exit 0; }
 
 _key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
 [ -n "$_key" ] && [ "$_key" != "DoanduyMesh@2026!Sec" ] || { echo '{"error":"unconfigured_mesh_key"}'; exit 0; }
@@ -39,9 +49,8 @@ _exp=$(printf 'ddota-v1|%s|%s|%s|%s' "$_key" "$_act" "$_ts" "$_nonce" | sha256su
 [ "$_exp" = "$_sig" ] || { echo '{"error":"invalid_sig"}'; exit 0; }
 
 mkdir -p /tmp/ddota_nonces 2>/dev/null || true
-find /tmp/ddota_nonces -type f -mmin +5 -exec rm -f {} \; 2>/dev/null || true
-[ ! -e "/tmp/ddota_nonces/${_nonce}" ] || { echo '{"error":"replay_detected"}'; exit 0; }
-: > "/tmp/ddota_nonces/${_nonce}" 2>/dev/null || true
+find /tmp/ddota_nonces -mindepth 1 -maxdepth 1 -mmin +5 -exec rm -rf {} + 2>/dev/null || true
+mkdir "/tmp/ddota_nonces/${_nonce}" 2>/dev/null || { echo '{"error":"replay_detected"}'; exit 0; }
 
 _ota_bin="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 case "$_act" in
@@ -163,6 +172,7 @@ end' 2>/dev/null | tr -dc '0-9')
 		# 2) Proprietary MediaTek mt_wifi APs (ra0, rax0, etc.) -> IEEE 802.11 Table E-4 13-byte NR synthesis
 		for _ifn in $(ls -1 /sys/class/net/ 2>/dev/null | grep -E '^(ra|rax)[0-9]+$' || true); do
 			case "$_ifn" in apcli*|wds*) continue ;; esac
+			case "$(cat "/sys/class/net/${_ifn}/flags" 2>/dev/null || true)" in *[13579bdf]|*[13579BDF]) ;; *) continue ;; esac
 			_bss=$(tr 'A-F' 'a-f' < "/sys/class/net/${_ifn}/address" 2>/dev/null | tr -cd '0-9a-f:')
 			printf '%s' "$_bss" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
 			[ "$_bss" != "00:00:00:00:00:00" ] || continue
@@ -184,7 +194,7 @@ end' 2>/dev/null | tr -dc '0-9')
 			elif [ "$_ch" -ge 149 ] && [ "$_ch" -le 177 ]; then _opc=125; _phy="09"
 			fi
 			_bhex=$(printf '%s' "$_bss" | tr -d ':')
-			_nrh=$(printf '%sef590000%02x%02x%s' "$_bhex" "$_opc" "$_ch" "$_phy")
+			_nrh=$(printf '%sef510000%02x%02x%s' "$_bhex" "$_opc" "$_ch" "$_phy")
 			printf '%s' "$_nrh" | grep -qE '^[0-9a-f]{26}$' || continue
 			_seen_b="${_seen_b}${_bss} "
 			_ap_json="${_ap_json:+${_ap_json},}{\"bssid\":\"${_bss}\",\"ssid\":\"$(_jesc "$_ssd")\",\"chan\":${_ch},\"nr\":\"${_nrh}\"}"

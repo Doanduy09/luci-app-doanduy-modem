@@ -65,8 +65,9 @@ return baseclass.extend({
 
         // 3. Giao thức Interface Modem
         var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; max-width: 360px; height: 38px; font-weight: 700; border-radius: 6px;' }, [
-            E('option', { value: 'wwan_smart|auto' }, '⭐ WWAN Smart Tự Động (Tất Cả Modem 4G/5G, PCIe, USB, Điện thoại)'),
-            E('option', { value: 'xmm|wwan0' }, 'Fibocom FM350-GL USB (proto: xmm / wwan0)'),
+            E('option', { value: 'wwan_smart|auto' }, '⭐ WWAN Smart Tự Động (Tất Cả Modem 4G/5G, L860-GL XMM, PCIe, USB, Điện thoại)'),
+            E('option', { value: 'xmm|auto' }, 'Fibocom L860-GL / L850-GL 4G LTE-A (Intel XMM / ttyACM + NCM)'),
+            E('option', { value: 'xmm|wwan0' }, 'Fibocom FM350-GL 5G USB (proto: xmm / wwan0)'),
             E('option', { value: 'mbim|wwan0' }, 'MBIM / Sierra EM919x / PCIe 5G (proto: mbim / wwan0)'),
             E('option', { value: 'quectel|wwan0' }, 'Quectel RM500Q / RM520N (proto: quectel / wwan0)'),
             E('option', { value: 'qmi|wwan0' }, 'QMI / Chuẩn cũ (proto: qmi / wwan0)'),
@@ -865,7 +866,7 @@ return baseclass.extend({
                 if (!confirm('Tạm ngắt phiên dữ liệu 2–5 giây để xin cấp IP mới (tự xả conntrack cũ)?')) return;
                 rotateIpBtn.disabled = true;
                 rotateIpBtn.textContent = '⏳ Đang đổi IP...';
-                callRotateModemIP(smsRes.act_iface || '').then(function(r) {
+                callRotateModemIP(curIfaceName || smsRes.act_iface || '').then(function(r) {
                     rotateIpBtn.disabled = false;
                     rotateIpBtn.textContent = '🔄 Đổi IP Mới';
                     var cgnatTag = (r && r.is_cgnat) ? ' • ⚠️ CGNAT (100.64.x.x)' : ((r && r.new_ip) ? ' • 🌐 Public/Routable IP' : '');
@@ -1074,7 +1075,7 @@ return baseclass.extend({
             var cid = (currentCardId || (rfStatus && rfStatus.card_id) || '').toLowerCase();
             var hint = v + ' ' + m + ' ' + cid;
             if (hint.indexOf('quectel') !== -1 || hint.indexOf('2c7c') !== -1 || /rm5|rg5|em1|em0|ec2/.test(hint)) return 'quectel';
-            if (hint.indexOf('fibocom') !== -1 || hint.indexOf('fm350') !== -1 || hint.indexOf('fm150') !== -1 || hint.indexOf('fm160') !== -1 || hint.indexOf('0e8d:712') !== -1 || hint.indexOf('2cb7') !== -1 || hint.indexOf('1782') !== -1) return 'fibocom';
+            if (hint.indexOf('fibocom') !== -1 || hint.indexOf('fm350') !== -1 || hint.indexOf('l860') !== -1 || hint.indexOf('l850') !== -1 || hint.indexOf('xmm7') !== -1 || hint.indexOf('8087') !== -1 || hint.indexOf('fm150') !== -1 || hint.indexOf('fm160') !== -1 || hint.indexOf('0e8d:712') !== -1 || hint.indexOf('2cb7') !== -1 || hint.indexOf('1782') !== -1) return 'fibocom';
             if (hint.indexOf('sierra') !== -1 || hint.indexOf('1199') !== -1 || /em91|em75|mc74|dw58/.test(hint)) return 'sierra';
             if (hint.indexOf('simcom') !== -1 || hint.indexOf('1e0e') !== -1 || hint.indexOf('sim8') !== -1) return 'simcom';
             if (hint.indexOf('meig') !== -1 || hint.indexOf('2dee') !== -1 || hint.indexOf('slm') !== -1 || hint.indexOf('srm') !== -1 || hint.indexOf('foxconn') !== -1 || hint.indexOf('t99w') !== -1) return 'meig';
@@ -1082,7 +1083,7 @@ return baseclass.extend({
         }
         var vendorPresetLabels = {
             quectel: 'Quectel (RM50x/RM52x/RG50x/EC2x)',
-            fibocom: 'Fibocom (FM350-GL / FM150 / FM160)',
+            fibocom: 'Fibocom (FM350-GL 5G / L860-GL & L850-GL XMM 4G)',
             sierra:  'Sierra Wireless (EM919x / EM7565 / DW58)',
             simcom:  'SIMCom (SIM8200 / SIM8202 / SIM7600)',
             meig:    'MeiG / Foxconn (SLM / SRM / T99W)',
@@ -1101,8 +1102,13 @@ return baseclass.extend({
                 { cmd: 'AT+EGMR=0,5', label: '🪪 Serial Gốc (AT+EGMR=0,5)' }
             ],
             fibocom: [
-                { cmd: 'AT+GTCCINFO?', label: '🔬 AT+GTCCINFO? (Cell 4G/5G)' },
-                { cmd: 'AT+GTCAINFO?', label: '🚀 AT+GTCAINFO? (CA Fibocom)' },
+                { cmd: 'AT+GTCCINFO?', label: '🔬 AT+GTCCINFO? (Cell 5G FM350)' },
+                { cmd: 'AT+GTCAINFO?', label: '🚀 AT+GTCAINFO? (CA FM350)' },
+                { cmd: 'AT+RSRP?', label: '📶 AT+RSRP? (Sóng L860/L850 XMM)' },
+                { cmd: 'AT+XLEC?', label: '🚀 AT+XLEC? (Cộng gộp CA L860 XMM)' },
+                { cmd: 'AT+XMCI=1;+XMCI?', label: '🔬 AT+XMCI? (Serving Cell XMM)' },
+                { cmd: 'AT+XACT?', label: '⚡ AT+XACT? (Band LTE L860/L850)' },
+                { cmd: 'AT+XDNS?', label: '🌐 AT+XDNS? (DNS XMM)' },
                 { cmd: 'AT+GTRAT?', label: '📶 AT+GTRAT? (Chế độ mạng)' },
                 { cmd: 'AT+GTUSBMODE?', label: '🔌 AT+GTUSBMODE? (XMM/MBIM)' },
                 { cmd: 'AT+MTSM=1', label: '🌡️ AT+MTSM=1 (Nhiệt độ)' },

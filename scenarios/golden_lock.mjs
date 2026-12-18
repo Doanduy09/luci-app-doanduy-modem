@@ -154,6 +154,7 @@ function discoverModemGroups(repoRoot, indexMap) {
       rel.startsWith('.github/') ||
       rel.startsWith('.githooks/') ||
       rel.startsWith('scenarios/') ||
+      rel.startsWith('atinout/') ||
       rel === 'luci-app-doanduy-modem/Makefile'
     ) {
       infraFiles.push(rel);
@@ -217,7 +218,7 @@ function cmdInit(repoRoot, lockPath, flags) {
   const groups = discoverModemGroups(repoRoot, indexMap);
   const lock = {
     schema_version: 1,
-    protected_roots: ['luci-app-doanduy-modem/', '.github/workflows/', 'scenarios/'],
+    protected_roots: ['luci-app-doanduy-modem/', 'atinout/', '.github/workflows/', 'scenarios/'],
     ignore_paths: ['scenarios/golden_lock.json', 'GOLDEN_LOCK.json'],
     groups
   };

@@ -943,7 +943,7 @@ classify_wan_kind() {
     if [ -r "/sys/class/net/${dev}/device/../idVendor" ]; then
         uvid=$(tr 'A-F' 'a-f' < "/sys/class/net/${dev}/device/../idVendor" 2>/dev/null)
         case "$uvid" in
-            1199|2c7c|2cb7|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508)
+            1199|2c7c|2cb7|8087|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508)
                 echo "5g_modem"; return ;;
             *)
                 echo "usb_tether"; return ;;
@@ -1373,8 +1373,8 @@ compute_mwan_offload_target() {
         has_ft=1
     fi
     [ "$has_ft" = "1" ] || return 0
-    if [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
-       [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
+    if [ "${ACTIVE_UP_COUNT:-1}" -le 1 ] 2>/dev/null && { [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
+       [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ]; }; then
         TARGET_FLOW_SW=1
         TARGET_FLOW_HW=1
         TARGET_FLOW_REASON="hw_ppe"
@@ -5131,8 +5131,8 @@ update_passive_throughput_and_weights() {
         is_uint "$peak_mbps" || peak_mbps=0
         peak_hits=$(cat "$RUN_DIR/wan_${idx}.peak_hits" 2>/dev/null || echo 0)
         is_uint "$peak_hits" || peak_hits=0
-        if [ "$dt_wt" -gt 0 ] && [ "$dt_wt" -le 30 ] && is_uint "$prev_rx" && [ "$cur_rx" -gt "$prev_rx" ]; then
-            cur_mbps=$(awk -v d="$((cur_rx - prev_rx))" -v dt="$dt_wt" 'BEGIN{printf "%d", (d * 8) / (dt * 1000000)}')
+        if [ "$dt_wt" -gt 0 ] && [ "$dt_wt" -le 30 ] && is_uint "$prev_rx"; then
+            cur_mbps=$(awk -v cur="$cur_rx" -v prev="$prev_rx" -v dt="$dt_wt" 'BEGIN{c=cur+0; p=prev+0; d=0; if(c>p) d=c-p; else if(p>=2147483648 && p<4294967296 && c<p) d=(4294967296-p)+c; printf "%d", (d>0 ? (d*8)/(dt*1000000) : 0)}')
             if is_uint "$cur_mbps" && [ "$cur_mbps" -ge 15 ] && [ "$cur_mbps" -le 10000 ]; then
                 peak_hits=$((peak_hits + 1))
                 echo "$peak_hits" > "$RUN_DIR/wan_${idx}.peak_hits"
@@ -5920,6 +5920,15 @@ EOF_WL6
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
             echo "        ip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited"
             echo "    }"
+            echo "    chain output_guard {"
+            echo "        type filter hook output priority filter - 5; policy accept;"
+            echo "        oifname != @wan_devs return"
+            echo "        meta mark ${PASSWALL_MARK} return"
+            echo "        meta mark 0x00000001 return"
+            echo "        meta mark & 0x00ffffff == 0x00000001 return"
+            echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+            echo "        ip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited"
+            echo "    }"
             echo "}"
         } > "$NFT_V6"
         if nft -c -f "$NFT_V6" 2>>"$LOG_FILE"; then
@@ -5961,6 +5970,14 @@ purge_fw4_flowtable() {
             return 1
         fi
         if fw4_reload_safe; then
+            if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                for _ft_d in /sys/class/net/wwan* /sys/class/net/rmnet* /sys/class/net/mhi_hwip* /sys/class/net/usb*; do
+                    [ -d "$_ft_d" ] || continue
+                    _ft_n="${_ft_d##*/}"
+                    case "$(cat "$_ft_d/flags" 2>/dev/null || true)" in *[13579bdf]|*[13579BDF]) ;; *) continue ;; esac
+                    nft add flowtable inet fw4 ft "{ devices = { \"${_ft_n}\" }; }" >/dev/null 2>&1 || true
+                done
+            fi
             rm -f "$RUN_DIR/need_fw4_purge"
             log_evt "fw4_flowtable_purged ok=1 reason=$reason"
             return 0
@@ -5981,7 +5998,7 @@ purge_dead_wan_flows() {
     # Flush Qualcomm NSS ECM accelerated flows if present so IPQ60xx/IPQ807x failover has 0 stale HW flows
     [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
     # Carrier-up blackholes (soft_bh=1) keep NETDEV_UP so nf_flow_table / mtk_ppe entries remain offloaded unless fw4 reloads @ft.
-    if [ "$soft_bh" = "1" ]; then
+    if [ "$soft_bh" = "1" ] || { command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; }; then
         purge_fw4_flowtable "$reason" || return 1
     fi
     # Also delete matching conntrack entries if conntrack CLI is installed (avoid blind 0-return on missing support)

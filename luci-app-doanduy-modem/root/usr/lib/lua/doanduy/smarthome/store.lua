@@ -170,9 +170,9 @@ end
 
 local function make_default_s06_cfg()
   return {
-    ip = "192.168.1.130",
-    mac = "20:f1:b2:fa:76:27",
-    device_id = "a3fc144d9c06ae63b5bqj0",
+    ip = "",
+    mac = "",
+    device_id = "",
     version = "3.5",
     local_key = "",
     control_type = 1,

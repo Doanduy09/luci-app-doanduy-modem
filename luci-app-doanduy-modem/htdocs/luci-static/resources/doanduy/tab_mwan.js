@@ -492,6 +492,7 @@ return baseclass.extend({
 
         function saveAllConfig() {
             var mode = (currentData && currentData.config) ? currentData.config.mode : 'balance';
+            pollSeq++;
             ui.showModal(_('Đang áp dụng'), [ E('p', { class: 'spinning' }, [ txt('Đang cập nhật chính sách Multi-WAN không gián đoạn...') ]) ]);
             callMwanSetConfig(
                 mode,
@@ -1321,6 +1322,7 @@ return baseclass.extend({
             setText(logPre, (Array.isArray(res.logs) && res.logs.length) ? res.logs.join('\n') : 'Chưa có nhật ký.');
         }
 
+        var pollFailStreak = 0;
         function refreshStatus() {
             if (polling) return;
             polling = true;
@@ -1330,7 +1332,8 @@ return baseclass.extend({
                 if (!settled) {
                     settled = true;
                     polling = false;
-                    if (!currentData) {
+                    pollFailStreak++;
+                    if (!currentData || pollFailStreak >= 2) {
                         setText(headerStatus, '⚠️ Chậm phản hồi Multi-WAN — Đang tự thử lại...');
                         headerStatus.style.background = '#fef3c7';
                         headerStatus.style.color = '#92400e';
@@ -1344,18 +1347,23 @@ return baseclass.extend({
                 polling = false;
                 if (reqSeq !== pollSeq) return;
                 if (res && res.success) {
+                    pollFailStreak = 0;
                     renderData(res);
-                } else if (!currentData) {
-                    setText(headerStatus, '⚠️ Chưa lấy được trạng thái Multi-WAN — Đang tự thử lại...');
-                    headerStatus.style.background = '#fef3c7';
-                    headerStatus.style.color = '#92400e';
+                } else {
+                    pollFailStreak++;
+                    if (!currentData || pollFailStreak >= 2) {
+                        setText(headerStatus, '⚠️ Chưa lấy được trạng thái Multi-WAN — Đang tự thử lại...');
+                        headerStatus.style.background = '#fef3c7';
+                        headerStatus.style.color = '#92400e';
+                    }
                 }
             }).catch(function(err) {
                 if (settled) return;
                 settled = true;
                 clearTimeout(guardTimer);
                 polling = false;
-                if (!currentData) {
+                pollFailStreak++;
+                if (!currentData || pollFailStreak >= 2) {
                     var msg = String((err && err.message) || err || '');
                     var hint = /403|denied|session|auth/i.test(msg)
                         ? '🔒 Hết phiên đăng nhập — Hãy bấm F5 tải lại trang!'

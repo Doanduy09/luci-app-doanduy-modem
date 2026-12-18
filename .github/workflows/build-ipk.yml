@@ -38,7 +38,7 @@ jobs:
       matrix:
         openwrt: [v25.12.0]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2 (Node 24)
 
       - name: Resolve modem package in a clean OpenWrt source tree
         env:
@@ -71,7 +71,7 @@ jobs:
     needs: feed-check
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v5
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2 (Node 24)
         with:
           fetch-depth: 30
 
@@ -548,10 +548,11 @@ jobs:
               from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
               sec_lines = [ln.strip() for ln in seckey.splitlines() if ln.strip()]
               raw_sk = base64.b64decode(sec_lines[1])
-              if len(raw_sk) == 104 and raw_sk[:2] == b"Ed":
-                  sig_bytes = Ed25519PrivateKey.from_private_bytes(raw_sk[40:72]).sign(open("latest.json", "rb").read())
-                  sig_b64 = base64.b64encode(b"Ed" + raw_sk[32:40] + sig_bytes).decode("ascii")
-                  open("latest.json.sig", "w", encoding="utf-8", newline="\n").write(f"untrusted comment: signed by DOANDUY OTA CI\n{sig_b64}\n")
+              if len(raw_sk) != 104 or raw_sk[:2] != b"Ed":
+                  raise SystemExit("FATAL: Invalid OTA_USIGN_SECKEY format!")
+              sig_bytes = Ed25519PrivateKey.from_private_bytes(raw_sk[40:72]).sign(open("latest.json", "rb").read())
+              sig_b64 = base64.b64encode(b"Ed" + raw_sk[32:40] + sig_bytes).decode("ascii")
+              open("latest.json.sig", "w", encoding="utf-8", newline="\n").write(f"untrusted comment: signed by DOANDUY OTA CI\n{sig_b64}\n")
           PYAPPJSON
 
           EXISTING_TAG=$(git ls-remote origin "refs/tags/$TAG_NAME" "refs/tags/$TAG_NAME^{}")

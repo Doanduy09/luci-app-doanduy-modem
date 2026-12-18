@@ -102,6 +102,7 @@ return baseclass.extend({
 			if (pollTimer) clearInterval(pollTimer);
 			var missCount = 0;
 			pollTimer = setInterval(function() {
+				if (!pane.isConnected) { clearInterval(pollTimer); pollTimer = null; return; }
 				if (document.hidden) return;
 				callOtaStatus().then(function(res) {
 					missCount = 0;
@@ -404,7 +405,6 @@ return baseclass.extend({
 			});
 		}
 		pane._onShow = loadOtaStatus;
-		loadOtaStatus();
 		return pane;
 	}
 });

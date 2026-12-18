@@ -1,6 +1,7 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part4-logchan-cli | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
-LOGFILE="/tmp/log_chanquangcao"
+LOGFILE="/var/run/doanduy/adshield/adshield.log"
+[ -f "$LOGFILE" ] || LOGFILE="/tmp/log_chanquangcao"
 case "$1" in
 	clear|xoa|reset|clr) > "$LOGFILE" && echo "Đã xóa sạch nhật ký." ;;
 	last|recent) tail -n 50 "$LOGFILE" 2>/dev/null ;;

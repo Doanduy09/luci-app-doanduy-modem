@@ -1,9 +1,37 @@
 #!/bin/sh
 # [VERIFIED-GOLDEN: part3-canonical-at-flock | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
 [ "$#" -gt 0 ] || exit 1
+_dd_pick_at_lock() {
+	[ -n "${MODEM_LOCK_FILE:-}" ] && { printf '%s' "$MODEM_LOCK_FILE"; return 0; }
+	local _a="" _b="" _c="" _n="" _par=""
+	for _a in "$@"; do
+		case "$_a" in
+			/dev/ttyUSB*|/dev/ttyACM*|/dev/ttyFMI*|/dev/wwan*|/dev/mhi*|/dev/cdc-wdm*)
+				_b="${_a##*/}"
+				for _c in tty wwan usbmisc mhi_uci mhi; do
+					if [ -e "/sys/class/${_c}/${_b}/device" ]; then
+						_n=$(readlink -f "/sys/class/${_c}/${_b}/device" 2>/dev/null || true)
+						while [ -n "$_n" ] && [ "$_n" != "/" ]; do
+							if [ -r "$_n/idVendor" ] && [ -r "$_n/idProduct" ]; then
+								printf '/var/lock/modem_at_usb_%s.lock' "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"
+								return 0
+							fi
+							if [ -r "$_n/vendor" ] && [ -r "$_n/device" ]; then
+								case "${_n##*/}" in ????:??:??.?) printf '/var/lock/modem_at_pci_%s.lock' "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"; return 0 ;; esac
+							fi
+							_par="${_n%/*}"; [ "$_par" != "$_n" ] || break; _n="$_par"
+						done
+					fi
+				done
+				;;
+		esac
+	done
+	printf '/var/lock/modem_at.lock'
+}
+_resolved_lfile=$(_dd_pick_at_lock "$@")
 if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
 	_lock_ok=0
-	_lfile="${MODEM_LOCK_FILE:-/var/lock/modem_at.lock}"
+	_lfile="$_resolved_lfile"
 	if [ -e /proc/self/fd/9 ] && [ -e "$_lfile" ] && command -v stat >/dev/null 2>&1; then
 		[ "$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || echo a)" = "$(stat -Lc '%d:%i' "$_lfile" 2>/dev/null || echo b)" ] && _lock_ok=1
 	elif [ -e /proc/self/fd/9 ]; then
@@ -12,7 +40,7 @@ if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
 	[ "$_lock_ok" -eq 1 ] && exec "$@"
 	unset _MODEM_AT_LOCKED
 fi
-_lfile="${MODEM_LOCK_FILE:-/var/lock/modem_at.lock}"
+_lfile="$_resolved_lfile"
 _max="${MODEM_LOCK_TRIES:-30}"
 case "$_max" in ''|*[!0-9]*) _max=30 ;; esac
 mkdir -p "$(dirname "$_lfile")" 2>/dev/null
@@ -23,7 +51,7 @@ if command -v flock >/dev/null 2>&1; then
 	while ! flock -x -n 9 2>/dev/null; do
 		_i=$((_i + 1))
 		[ "$_i" -ge "$_max" ] && exit 75
-		usleep 200000 2>/dev/null || sleep 1
+		sleep 0.2 2>/dev/null || usleep 200000 2>/dev/null || sleep 1
 	done
 	# Exec directly so SIGKILL kills the protected leaf process and releases flock FD 9 atomically!
 	# Callers MUST wrap timeout OUTSIDE modem_lock_run (never pass timeout as child of modem_lock_run).
@@ -53,7 +81,7 @@ while ! mkdir "$_ldir" 2>/dev/null; do
 	fi
 	_i=$((_i + 1))
 	[ "$_i" -ge "$_max" ] && exit 75
-	usleep 200000 2>/dev/null || sleep 1
+	sleep 0.2 2>/dev/null || usleep 200000 2>/dev/null || sleep 1
 done
 _my_ost=""
 [ -r "/proc/$$/stat" ] && _my_ost=$(sed 's/^.*)[[:space:]]*//' "/proc/$$/stat" 2>/dev/null | awk '{print $20}')

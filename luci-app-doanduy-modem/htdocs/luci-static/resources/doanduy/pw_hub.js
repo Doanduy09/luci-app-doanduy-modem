@@ -196,7 +196,7 @@ return baseclass.extend({
             clearEl(nodesBox);
             var list = Array.isArray(res.nodes) ? res.nodes : [];
             if (!list.length) return;
-            var rowEng = res.engine || currentEng || engineSel.value || 'auto';
+            var rowEng = res.engine || currentStatus.engine || engineSel.value || 'auto';
             var isUrlTest = (res.node_id === 'dd_vless_urltest');
             var hdr = E('div', { style: 'font-size: 11.5px; font-weight: 800; color: #334155; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;' }, [
                 txt('📋 Danh sách Node đang lưu (' + list.length + ') — Thêm mới sẽ giữ nguyên danh sách này:')

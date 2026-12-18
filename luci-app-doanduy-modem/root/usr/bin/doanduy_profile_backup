@@ -11,6 +11,7 @@ etc/config/doanduy_mwan
 etc/config/doanduy_access
 etc/config/doanduy_ota
 etc/config/doanduy_mesh
+etc/config/doanduy_mesh_peer_map
 etc/config/doanduy_smarthome.json
 etc/config/doanduy_smarthome_keys.json
 etc/duytv_s06_config.json
@@ -98,6 +99,13 @@ cmd_import_b64() {
 	umask 077
 	if command -v base64 >/dev/null 2>&1; then
 		printf '%s' "$b64_in" | tr -d ' \r\n' | base64 -d > "$tmp_f" 2>/dev/null || { rm -f "$tmp_f"; echo '{"ok":false,"error":"bad_base64","message":"Tệp sao lưu không hợp lệ (lỗi Base64)!"}'; return 1; }
+	elif command -v lua >/dev/null 2>&1; then
+		printf '%s' "$b64_in" | lua -e '
+			local b="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+			local d=(io.read("*a") or ""):gsub("[^"..b.."=]","")
+			local out=(d:gsub(".",function(x) if x=="=" then return "" end; local r,f="",(b:find(x,1,true)-1); for i=6,1,-1 do r=r..(f%2^i-f%2^(i-1)>0 and "1" or "0") end; return r end):gsub("%d%d%d?%d?%d?%d?%d?%d?",function(x) if #x~=8 then return "" end; local c=0; for i=1,8 do c=c+(x:sub(i,i)=="1" and 2^(8-i) or 0) end; return string.char(c) end))
+			local f=assert(io.open(arg[1],"wb")); f:write(out); f:close()
+		' "$tmp_f" 2>/dev/null || { rm -f "$tmp_f"; echo '{"ok":false,"error":"bad_base64","message":"Tệp sao lưu không hợp lệ (lỗi Base64)!"}'; return 1; }
 	else
 		rm -f "$tmp_f"
 		echo '{"ok":false,"error":"no_base64","message":"Thiếu tiện ích base64 trên router!"}'

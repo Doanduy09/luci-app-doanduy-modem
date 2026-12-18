@@ -140,7 +140,7 @@ local function apply_transport_tls(node, addr, params, default_sec)
 		node.tls = "1"
 		node.tls_serverName = sni
 		node.alpn = trim(params.alpn or "")
-		node.tls_allowInsecure = (params.allowinsecure == "0" or params.insecure == "0") and "0" or "1"
+		node.tls_allowInsecure = (params.allowinsecure == "1" or params.insecure == "1" or params.allowinsecure == "true" or params.insecure == "true") and "1" or "0"
 		local fp = trim(params.fp or "")
 		if fp ~= "" or sec == "reality" then
 			node.utls = "1"
@@ -273,7 +273,7 @@ function M.parse_any_uri(uri, cjson_mod)
 			address = addr, port = port, password = pwd,
 			tls = "1",
 			tls_serverName = trim(params.sni or addr),
-			tls_allowInsecure = (params.insecure == "0") and "0" or "1",
+			tls_allowInsecure = (params.insecure == "1" or params.allowinsecure == "1" or params.insecure == "true") and "1" or "0",
 			timeout = "60",
 		}
 	elseif low:sub(1, 7) == "tuic://" then
@@ -288,7 +288,7 @@ function M.parse_any_uri(uri, cjson_mod)
 			tls = "1",
 			tls_serverName = trim(params.sni or addr),
 			alpn = trim(params.alpn or "h3"),
-			tls_allowInsecure = (params.allow_insecure == "0") and "0" or "1",
+			tls_allowInsecure = (params.allow_insecure == "1" or params.insecure == "1" or params.allow_insecure == "true") and "1" or "0",
 			timeout = "60",
 		}
 	elseif low:sub(1, 8) == "socks://" or low:sub(1, 9) == "socks5://" then
