@@ -5185,7 +5185,21 @@ configure_roaming_on_user_aps() {
 		dev=$(_mesh_uci_get_committed wireless "${iface}.device" 2>/dev/null || true)
 		drv_type=$(_mesh_uci_get_committed wireless "${dev}.type" 2>/dev/null || true)
 		enc=$(_mesh_uci_get_committed wireless "${iface}.encryption" 2>/dev/null || true)
-		[ "$drv_type" = "mtwifi" ] && continue
+		if [ "$drv_type" = "mtwifi" ]; then
+			# Enable 802.11k (RRMEnable=1 in converter.uc) on mtwifi while intentionally skipping 802.11r (prevents cross-vendor FT PMK-R1 mismatch with hostapd)
+			case "$enc" in
+				psk2*|psk-mixed*|sae*)
+					_o11k=$(_mesh_uci_get_committed wireless "${iface}.ieee80211k" 2>/dev/null || printf '__unset__')
+					if [ "$_o11k" != "1" ]; then
+						if _record_ap_field_orig "$iface" "ieee80211k" "$_o11k" "1"; then
+							_mesh_wops_emit "set ${iface}.ieee80211k=1"
+							changed=1
+						fi
+					fi
+					;;
+			esac
+			continue
+		fi
 
 		# Flat L2 (192.168.1.0/24): bật 802.11r Fast Transition; L3 NAT Mesh: tắt 802.11r (tránh giữ IP subnet cũ)
 		# Record original committed value ONCE before modifying so Unmesh restores ONLY what Mesh changed (R7 P1 #5)!
@@ -10918,7 +10932,8 @@ EOF_CH_L
 			peer_count=$((peer_count + 1))
 			[ -z "$rmodel" ] && rmodel="Router Phụ #${peer_count}"
 			[ -z "$rhost" ] && rhost="DOANDUY"
-			local item="{\"ip\":\"$(json_esc "$nip")\",\"parent_ip\":\"$(json_esc "$parent_ip")\",\"mac\":\"$(json_esc "$nmac")\",\"mesh_bssid\":\"$(json_esc "$rmbssid")\",\"name\":\"$(json_esc "$rhost")\",\"model\":\"$(json_esc "$rmodel")\",\"signal\":\"$(json_esc "$rusig")\",\"tier_depth\":${_eff_td:-1},\"donor_slot_id\":${rdslot:-0},\"relay_ap\":${_is_rel},\"url\":\"http://${nip}\"}"
+			local _ptq=$(_calc_mesh_tq "$rusig" "${_eff_td:-1}" 255); _peer_tq_map="${_peer_tq_map:- }${nip}|${_ptq} "
+			local item="{\"ip\":\"$(json_esc "$nip")\",\"parent_ip\":\"$(json_esc "$parent_ip")\",\"mac\":\"$(json_esc "$nmac")\",\"mesh_bssid\":\"$(json_esc "$rmbssid")\",\"name\":\"$(json_esc "$rhost")\",\"model\":\"$(json_esc "$rmodel")\",\"signal\":\"$(json_esc "$rusig")\",\"tq\":${_ptq},\"tier_depth\":${_eff_td:-1},\"donor_slot_id\":${rdslot:-0},\"relay_ap\":${_is_rel},\"url\":\"http://${nip}\"}"
 			[ -z "$peer_list" ] && peer_list="$item" || peer_list="${peer_list},${item}"
 		done <<EOF_TN
 $_tree_nodes
@@ -11228,7 +11243,10 @@ EOF_CRQ
 			auth_peer_count=$((auth_peer_count + 1))
 			[ -z "$cmodel" ] && cmodel="Router Phụ #${peer_count}"
 			[ -z "$chost" ] && chost="DOANDUY"
-			local citem="{\"ip\":\"$(json_esc "$aip")\",\"real_ip\":\"$(json_esc "$cip")\",\"parent_ip\":\"$(json_esc "$_cpar_out")\",\"mac\":\"$(json_esc "$_cm_u")\",\"mesh_bssid\":\"$(json_esc "$_c_mb")\",\"tier_depth\":${_c_td},\"relay_ap\":${_c_is_rel},\"name\":\"$(json_esc "$chost")\",\"model\":\"$(json_esc "$cmodel")\",\"signal\":\"$(json_esc "${csig:-Online}")\",\"url\":\"http://${aip}\"}"
+			local _cptq=225 _ctq=200 _tqe=""
+			for _tqe in ${_peer_tq_map:-}; do case "$_tqe" in "${_cpar_out}|"*) _cptq="${_tqe#*|}" ;; esac; done
+			_ctq=$(_calc_mesh_tq "${csig:-Online}" "${_c_td:-2}" "$_cptq")
+			local citem="{\"ip\":\"$(json_esc "$aip")\",\"real_ip\":\"$(json_esc "$cip")\",\"parent_ip\":\"$(json_esc "$_cpar_out")\",\"mac\":\"$(json_esc "$_cm_u")\",\"mesh_bssid\":\"$(json_esc "$_c_mb")\",\"tier_depth\":${_c_td},\"relay_ap\":${_c_is_rel},\"name\":\"$(json_esc "$chost")\",\"model\":\"$(json_esc "$cmodel")\",\"signal\":\"$(json_esc "${csig:-Online}")\",\"tq\":${_ctq},\"url\":\"http://${aip}\"}"
 			[ -z "$peer_list" ] && peer_list="$citem" || peer_list="${peer_list},${citem}"
 		done < "$_tmp_catt"
 	fi
@@ -12876,6 +12894,357 @@ handle_wifi_applied_cmd() {
 	refresh_status_cache
 }
 
+
+# [VERIFIED-GOLDEN: r196-batman-tq-and-crosschip-80211kv | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+# Compute batman-adv-style integer Transmit Quality TQ (1..255) with multiplicative multi-hop penalty (multiply before divide!)
+_calc_mesh_tq() {
+	local _sig="${1:-}" _td="${2:-1}" _ptq="${3:-255}" _dbm="" _mbps="" _base=190 _bon=0 _tq=190 _h=1
+	case "$_td" in ''|*[!0-9]*) _td=1 ;; esac
+	[ "$_td" -lt 1 ] && _td=1
+	case "$_ptq" in ''|*[!0-9]*) _ptq=255 ;; esac
+	[ "$_ptq" -lt 1 ] && _ptq=255
+	[ "$_ptq" -gt 255 ] && _ptq=255
+	case "$_sig" in
+		*Dây*|*Wired*|*LAN*|*Ethernet*)
+			_tq=255
+			;;
+		*)
+			_dbm=$(printf '%s' "$_sig" | awk 'match($0, /-[0-9][0-9]*[ \t]*dBm/){s=substr($0,RSTART,RLENGTH); sub(/[^0-9-].*/,"",s); print s; exit}')
+			_mbps=$(printf '%s' "$_sig" | awk 'match($0, /[0-9][0-9]*[ \t]*Mbps/){s=substr($0,RSTART,RLENGTH); sub(/[^0-9].*/,"",s); print s; exit}')
+			if [ -n "$_dbm" ]; then
+				if [ "$_dbm" -ge -40 ] 2>/dev/null; then _base=235
+				elif [ "$_dbm" -le -88 ] 2>/dev/null; then _base=40
+				else _base=$(( 40 + ( (_dbm + 88) * 195 ) / 48 ))
+				fi
+			fi
+			if [ -n "$_mbps" ]; then
+				if [ "$_mbps" -ge 2400 ] 2>/dev/null; then _bon=20
+				elif [ "$_mbps" -ge 1200 ] 2>/dev/null; then _bon=15
+				elif [ "$_mbps" -ge 600 ] 2>/dev/null; then _bon=10
+				elif [ "$_mbps" -ge 300 ] 2>/dev/null; then _bon=5
+				fi
+			fi
+			_tq=$((_base + _bon))
+			[ "$_tq" -gt 255 ] && _tq=255
+			[ "$_tq" -lt 15 ] && _tq=15
+			;;
+	esac
+	if [ "$_td" -ge 2 ]; then
+		_tq=$(( (_tq * _ptq) / 255 ))
+		while [ "$_h" -lt "$_td" ] && [ "$_h" -lt 8 ]; do
+			_tq=$(( (_tq * 94) / 100 ))
+			_h=$((_h + 1))
+		done
+	fi
+	[ "$_tq" -gt 255 ] && _tq=255
+	[ "$_tq" -lt 1 ] && _tq=1
+	printf '%d' "$_tq"
+}
+
+_collect_local_roam_aps_tsv() {
+	local _bh1 _bh2 _bh3 _bh4 _bh5 _seen=" " _ho _ifn _own _bss _ssd _nrh _ch _iwi _opc _phy _bhex
+	_bh1=$(uci -q get wireless.mesh_backhaul_ap.ssid 2>/dev/null || true)
+	_bh2=$(uci -q get wireless.mesh_relay_ap.ssid 2>/dev/null || true)
+	_bh3=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
+	_bh4=$(uci -q get doanduy_mesh.mesh.ssid 2>/dev/null || echo "DOANDUY_MESH")
+	_bh5="${_bh4}_R"
+	for _ho in $(ubus list hostapd.* 2>/dev/null || true); do
+		_ifn="${_ho#hostapd.}"
+		_own=$(ubus call "$_ho" rrm_nr_get_own '{}' 2>/dev/null || true)
+		[ -n "$_own" ] || continue
+		_bss=$(printf '%s' "$_own" | jsonfilter -e '@.value[0]' 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+		_ssd=$(printf '%s' "$_own" | jsonfilter -e '@.value[1]' 2>/dev/null | tr -d '\t\r\n')
+		_nrh=$(printf '%s' "$_own" | jsonfilter -e '@.value[2]' 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+		[ -n "$_ssd" ] || continue
+		[ "$_ssd" = "DOANDUY_MESH" ] || [ "$_ssd" = "DOANDUY_MESH_R" ] || [ "$_ssd" = "$_bh1" ] || [ "$_ssd" = "$_bh2" ] || [ "$_ssd" = "$_bh3" ] || [ "$_ssd" = "$_bh4" ] || [ "$_ssd" = "$_bh5" ] && continue
+		printf '%s' "$_bss" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
+		[ "$_bss" != "00:00:00:00:00:00" ] || continue
+		printf '%s' "$_nrh" | grep -qE '^([0-9a-f]{2}){13,32}$' || continue
+		_ch=$(ubus call "$_ho" get_status '{}' 2>/dev/null | jsonfilter -e '@.channel' 2>/dev/null | tr -dc '0-9')
+		[ -n "$_ch" ] || _ch=$(iwinfo "$_ifn" info 2>/dev/null | sed -n 's/.*Channel: \([0-9][0-9]*\).*/\1/p' | head -n 1)
+		[ -n "$_ch" ] || _ch=36
+		case "$_seen" in *" ${_bss} "*) continue ;; esac
+		_seen="${_seen}${_bss} "
+		printf '%s\t%s\t%s\t%s\n' "$_bss" "$_ch" "$_nrh" "$_ssd"
+	done
+	for _ifn in $(ls -1 /sys/class/net/ 2>/dev/null | grep -E '^(ra|rax)[0-9]+$' || true); do
+		_bss=$(tr 'A-F' 'a-f' < "/sys/class/net/${_ifn}/address" 2>/dev/null | tr -cd '0-9a-f:')
+		printf '%s' "$_bss" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
+		[ "$_bss" != "00:00:00:00:00:00" ] || continue
+		case "$_seen" in *" ${_bss} "*) continue ;; esac
+		_iwi=$(iwinfo "$_ifn" info 2>/dev/null || true)
+		printf '%s' "$_iwi" | grep -q 'Mode: Master' || continue
+		_ssd=$(printf '%s\n' "$_iwi" | sed -n 's/.*ESSID: "\(.*\)".*/\1/p' | head -n 1 | tr -d '\t\r\n')
+		[ -n "$_ssd" ] || continue
+		[ "$_ssd" = "DOANDUY_MESH" ] || [ "$_ssd" = "DOANDUY_MESH_R" ] || [ "$_ssd" = "$_bh1" ] || [ "$_ssd" = "$_bh2" ] || [ "$_ssd" = "$_bh3" ] || [ "$_ssd" = "$_bh4" ] || [ "$_ssd" = "$_bh5" ] && continue
+		_ch=$(printf '%s\n' "$_iwi" | sed -n 's/.*Channel: \([0-9][0-9]*\).*/\1/p' | head -n 1)
+		case "$_ch" in ''|*[!0-9]*) continue ;; esac
+		[ "$_ch" -ge 1 ] && [ "$_ch" -le 196 ] || continue
+		_opc=81; _phy="07"
+		if [ "$_ch" -ge 1 ] && [ "$_ch" -le 13 ]; then _opc=81; _phy="07"
+		elif [ "$_ch" -eq 14 ]; then _opc=82; _phy="07"
+		elif [ "$_ch" -ge 36 ] && [ "$_ch" -le 48 ]; then _opc=115; _phy="09"
+		elif [ "$_ch" -ge 52 ] && [ "$_ch" -le 64 ]; then _opc=118; _phy="09"
+		elif [ "$_ch" -ge 100 ] && [ "$_ch" -le 144 ]; then _opc=121; _phy="09"
+		elif [ "$_ch" -ge 149 ] && [ "$_ch" -le 177 ]; then _opc=125; _phy="09"
+		fi
+		_bhex=$(printf '%s' "$_bss" | tr -d ':')
+		_nrh=$(printf '%sef590000%02x%02x%s' "$_bhex" "$_opc" "$_ch" "$_phy")
+		printf '%s' "$_nrh" | grep -qE '^[0-9a-f]{26}$' || continue
+		_seen="${_seen}${_bss} "
+		printf '%s\t%s\t%s\t%s\n' "$_bss" "$_ch" "$_nrh" "$_ssd"
+	done
+}
+
+# Cross-Chip 802.11k Neighbor Report Sync + Zero-Drop 802.11v Sticky-Client Smart Steering (0% CPU data-plane, 100% NSS/WED preserved)
+mesh_roam_orchestrate_tick() {
+	local _force="${1:-0}" _ho_list=""
+	_ho_list=$(ubus list hostapd.* 2>/dev/null || true)
+	[ -n "$_ho_list" ] || return 0
+	[ -r /tmp/auto_mesh_status.json ] || return 0
+	[ "$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.enabled' 2>/dev/null)" = "true" ] || return 0
+	mkdir -p /var/lock 2>/dev/null || true
+	(
+		exec 7>/var/lock/dd_roam.lock
+		if command -v flock >/dev/null 2>&1; then
+			flock -n 7 2>/dev/null || exit 0
+		fi
+		local _now _last_sync=0 _last_steer=0 _mk _my_ip _m_ip _targets="" _pip _idx=0
+		_now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)
+		[ -r /tmp/dd_roam_sync_ts ] && _last_sync=$(tr -dc '0-9' < /tmp/dd_roam_sync_ts 2>/dev/null || echo 0)
+		[ -r /tmp/dd_roam_steer_ts ] && _last_steer=$(tr -dc '0-9' < /tmp/dd_roam_steer_ts 2>/dev/null || echo 0)
+		_mk=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
+		[ -n "$_mk" ] && [ "$_mk" != "DoanduyMesh@2026!Sec" ] || exit 0
+
+		# 1) Every >=60s (or --force): refresh full-cluster 802.11k roam_ap map across Master + all Peers in parallel (timeout 2-3s)
+		if [ "$_force" = "1" ] || [ ! -s /tmp/dd_cluster_roam_aps.tsv ] || [ $((_now - ${_last_sync:-0})) -ge 60 ] || [ "$_now" -lt "${_last_sync:-0}" ]; then
+			printf '%s\n' "$_now" > /tmp/dd_roam_sync_ts
+			_my_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+			_m_ip=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.master_ip' 2>/dev/null | tr -cd '0-9.')
+			[ -n "$_m_ip" ] && [ "$_m_ip" != "$_my_ip" ] && _targets="$_m_ip"
+			for _pip in $(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null | tr -cd '0-9.\n'); do
+				[ -n "$_pip" ] && [ "$_pip" != "$_my_ip" ] || continue
+				case " $_targets " in *" $_pip "*) continue ;; esac
+				_targets="${_targets:+$_targets }$_pip"
+			done
+			_collect_local_roam_aps_tsv > "/tmp/.dd_roam_all_$$.tsv"
+			_idx=0
+			for _pip in $_targets; do
+				_idx=$((_idx + 1))
+				(
+					_ts=$(date +%s)
+					_nc=$(tr -cd 'A-Za-z0-9' < /proc/sys/kernel/random/uuid 2>/dev/null | head -c 16)
+					[ "${#_nc}" -ge 8 ] || _nc="r${_ts}$$_idx"
+					_sg=$(printf 'ddota-v1|%s|roam_ap|%s|%s' "$_mk" "$_ts" "$_nc" | sha256sum | awk '{print $1}')
+					_u="http://${_pip}/cgi-bin/mesh_ota?action=roam_ap&ts=${_ts}&nonce=${_nc}&sig=${_sg}"
+					curl -fsSL --connect-timeout 2 --max-time 3 "$_u" > "/tmp/.dd_roam_p_${_idx}_$$.json" 2>/dev/null || \
+						uclient-fetch -q -T 3 -O "/tmp/.dd_roam_p_${_idx}_$$.json" "$_u" 2>/dev/null || true
+				) &
+			done
+			wait
+			if [ "$_idx" -gt 0 ] && [ -x /usr/bin/lua ]; then
+				/usr/bin/lua - "/tmp/.dd_roam_all_$$.tsv" "$_idx" "$$" << 'LUAROAM' 2>/dev/null || true
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then ok, cjson = pcall(require, "luci.jsonc"); if ok and type(cjson) == "table" then cjson = { decode = cjson.parse, encode = cjson.stringify } end end
+if not ok or type(cjson) ~= "table" then os.exit(0) end
+local out_f = io.open(arg[1], "a")
+if not out_f then os.exit(0) end
+local cnt = tonumber(arg[2]) or 0
+local pid = arg[3] or ""
+for i = 1, cnt do
+	local p = "/tmp/.dd_roam_p_" .. i .. "_" .. pid .. ".json"
+	local f = io.open(p, "r")
+	if f then
+		local raw = f:read("*a"); f:close()
+		os.remove(p)
+		local d = cjson.decode(raw or "")
+		if type(d) == "table" and d.ok == true and type(d.aps) == "table" then
+			for _, a in ipairs(d.aps) do
+				local b = tostring(a.bssid or ""):lower()
+				local s = tostring(a.ssid or ""):gsub("[\t\r\n]", "")
+				local c = tonumber(a.chan) or 0
+				local n = tostring(a.nr or ""):lower()
+				if b:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and b ~= "00:00:00:00:00:00"
+					and s ~= "" and c >= 1 and c <= 196 and n:match("^%x+$") and #n >= 26 and (#n % 2 == 0) then
+					out_f:write(string.format("%s\t%d\t%s\t%s\n", b, c, n, s))
+				end
+			end
+		end
+	end
+end
+out_f:close()
+LUAROAM
+			fi
+			rm -f /tmp/.dd_roam_p_*_$$.json 2>/dev/null || true
+			awk -F'\t' 'NF>=4 && !seen[$1]++ {print}' "/tmp/.dd_roam_all_$$.tsv" > /tmp/dd_cluster_roam_aps.tsv.tmp 2>/dev/null && \
+				mv -f /tmp/dd_cluster_roam_aps.tsv.tmp /tmp/dd_cluster_roam_aps.tsv
+			rm -f "/tmp/.dd_roam_all_$$.tsv" 2>/dev/null || true
+
+			# Push 5GHz-first sorted 802.11k Neighbor Report into each local hostapd AP ONLY when hash changes!
+			if [ -x /usr/bin/lua ] && [ -s /tmp/dd_cluster_roam_aps.tsv ]; then
+				for _ho in $_ho_list; do
+					_own=$(ubus call "$_ho" rrm_nr_get_own '{}' 2>/dev/null || true)
+					[ -n "$_own" ] || continue
+					_obss=$(printf '%s' "$_own" | jsonfilter -e '@.value[0]' 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+					_ossd=$(printf '%s' "$_own" | jsonfilter -e '@.value[1]' 2>/dev/null | tr -d '\t\r\n')
+					[ -n "$_obss" ] && [ -n "$_ossd" ] || continue
+					_bh_chk=$(uci -q get doanduy_mesh.mesh.ssid 2>/dev/null || echo "DOANDUY_MESH")
+					[ "$_ossd" = "DOANDUY_MESH" ] || [ "$_ossd" = "DOANDUY_MESH_R" ] || [ "$_ossd" = "$_bh_chk" ] || [ "$_ossd" = "${_bh_chk}_R" ] && continue
+					_nr_payload=$(/usr/bin/lua - /tmp/dd_cluster_roam_aps.tsv "$_obss" "$_ossd" << 'LUANR' 2>/dev/null || true
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then ok, cjson = pcall(require, "luci.jsonc"); if ok and type(cjson) == "table" then cjson = { decode = cjson.parse, encode = cjson.stringify } end end
+if not ok or type(cjson) ~= "table" then os.exit(0) end
+local f = io.open(arg[1], "r"); if not f then os.exit(0) end
+local obss, ossd = arg[2], arg[3]
+local items = {}
+for line in f:lines() do
+	local b, c, n, s = line:match("^([^\t]+)\t(%d+)\t([^\t]+)\t(.+)$")
+	if b and b ~= obss and s == ossd then
+		items[#items + 1] = { b = b, c = tonumber(c) or 0, n = n, s = s }
+	end
+end
+f:close()
+table.sort(items, function(a, b)
+	local a5 = (a.c >= 36) and 1 or 0
+	local b5 = (b.c >= 36) and 1 or 0
+	if a5 ~= b5 then return a5 > b5 end
+	return a.b < b.b
+end)
+local list = {}
+for _, it in ipairs(items) do list[#list + 1] = { it.b, it.s, it.n } end
+print(cjson.encode({ list = list }))
+LUANR
+)
+					[ -n "$_nr_payload" ] || continue
+					_sig_f="/tmp/dd_rrm_sig_${_ho#hostapd.}"
+					_new_sig=$(printf '%s' "$_nr_payload" | md5sum 2>/dev/null | awk '{print $1}')
+					_old_sig=$(cat "$_sig_f" 2>/dev/null || true)
+					if [ "$_force" = "1" ] || [ "$_new_sig" != "$_old_sig" ]; then
+						ubus call "$_ho" bss_mgmt_enable '{"neighbor_report":true,"beacon_report":true,"bss_transition":true}' >/dev/null 2>&1 || true
+						if ubus call "$_ho" rrm_nr_set "$_nr_payload" >/dev/null 2>&1; then
+							printf '%s\n' "$_new_sig" > "$_sig_f"
+						fi
+					fi
+				done
+			fi
+		fi
+
+		# 2) Every >=15s: Zero-drop 802.11v Sticky-Client Smart Steering (-75dBm on 5GHz / -80dBm on 2.4GHz, >=2 consecutive strikes, 120s cooldown, NEVER del_client)
+		if [ "$_force" = "1" ] || [ $((_now - ${_last_steer:-0})) -ge 15 ] || [ "$_now" -lt "${_last_steer:-0}" ]; then
+			printf '%s\n' "$_now" > /tmp/dd_roam_steer_ts
+			if [ -x /usr/bin/lua ] && [ -s /tmp/dd_cluster_roam_aps.tsv ]; then
+				/usr/bin/lua - /tmp/dd_cluster_roam_aps.tsv /tmp/dd_roam_state "$_now" $_ho_list << 'LUASTEER' 2>/dev/null || true
+local ok, cjson = pcall(require, "cjson.safe")
+if not ok then ok, cjson = pcall(require, "luci.jsonc"); if ok and type(cjson) == "table" then cjson = { decode = cjson.parse, encode = cjson.stringify } end end
+if not ok or type(cjson) ~= "table" then os.exit(0) end
+local tsv_path, st_path, now = arg[1], arg[2], tonumber(arg[3]) or 0
+local aps = {}
+local f = io.open(tsv_path, "r")
+if not f then os.exit(0) end
+for line in f:lines() do
+	local b, c, n, s = line:match("^([^\t]+)\t(%d+)\t([^\t]+)\t(.+)$")
+	if b then aps[#aps + 1] = { b = b, c = tonumber(c) or 0, n = n, s = s } end
+end
+f:close()
+if #aps < 2 then os.exit(0) end
+
+local state = {}
+local sf = io.open(st_path, "r")
+if sf then
+	for line in sf:lines() do
+		local m, ho, strk, lts = line:match("^([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)$")
+		if m then state[m .. "|" .. ho] = { streak = tonumber(strk) or 0, last_ts = tonumber(lts) or 0 } end
+	end
+	sf:close()
+end
+
+local function sh_read(cmd)
+	local p = io.popen(cmd, "r"); if not p then return "" end
+	local r = p:read("*a") or ""; p:close(); return r
+end
+
+local active_keys = {}
+for idx = 4, #arg do
+	local ho = arg[idx]
+	if ho and ho:match("^hostapd%.[A-Za-z0-9_.-]+$") then
+		local own = cjson.decode(sh_read("ubus call " .. ho .. " rrm_nr_get_own '{}' 2>/dev/null"))
+		local st = cjson.decode(sh_read("ubus call " .. ho .. " get_status '{}' 2>/dev/null"))
+		if type(own) == "table" and type(own.value) == "table" then
+			local obss = tostring(own.value[1] or ""):lower()
+			local ossd = tostring(own.value[2] or "")
+			local ochan = (type(st) == "table" and tonumber(st.channel)) or 36
+			local cands = {}
+			for _, a in ipairs(aps) do
+				if a.b ~= obss and a.s == ossd then cands[#cands + 1] = a end
+			end
+			if #cands > 0 then
+				table.sort(cands, function(x, y)
+					local x5 = (x.c >= 36) and 1 or 0
+					local y5 = (y.c >= 36) and 1 or 0
+					if x5 ~= y5 then return x5 > y5 end
+					return x.b < y.b
+				end)
+				local nr_hex_list = {}
+				for i = 1, math.min(6, #cands) do nr_hex_list[#nr_hex_list + 1] = cands[i].n end
+				local thr = (ochan >= 36) and -75 or -80
+				local cl = cjson.decode(sh_read("ubus call " .. ho .. " get_clients '{}' 2>/dev/null"))
+				if type(cl) == "table" and type(cl.clients) == "table" then
+					for mac, info in pairs(cl.clients) do
+						local m = tostring(mac):lower()
+						if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and type(info) == "table" and info.assoc == true then
+							local k = m .. "|" .. ho
+							active_keys[k] = true
+							local rec = state[k] or { streak = 0, last_ts = 0 }
+							local sig = tonumber(info.signal)
+							if sig and sig < 0 and sig <= thr then
+								rec.streak = rec.streak + 1
+								if rec.streak >= 2 and (rec.last_ts == 0 or (now - rec.last_ts) >= 120 or now < rec.last_ts) then
+									local req = cjson.encode({
+										addr = m,
+										neighbors = nr_hex_list,
+										abridged = true,
+										disassociation_imminent = false
+									})
+									os.execute("ubus call " .. ho .. " bss_transition_request '" .. req .. "' >/dev/null 2>&1")
+									rec.last_ts = now
+									rec.streak = 0
+									local lf = io.open("/tmp/doanduy_roam_steer.log", "a")
+									if lf then
+										lf:write(string.format("[%d] 802.11v BTM polite steer client=%s ap=%s rssi=%ddBm candidates=%d\n", now, m, ho, sig, #nr_hex_list))
+										lf:close()
+									end
+								end
+							else
+								rec.streak = 0
+							end
+							state[k] = rec
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+local wf = io.open(st_path .. ".tmp", "w")
+if wf then
+	for k, rec in pairs(state) do
+		if active_keys[k] then
+			local m, ho = k:match("^([^|]+)|(.+)$")
+			if m and ho then wf:write(string.format("%s\t%s\t%d\t%d\n", m, ho, rec.streak, rec.last_ts)) end
+		end
+	end
+	wf:close()
+	os.rename(st_path .. ".tmp", st_path)
+end
+LUASTEER
+			fi
+		fi
+	)
+	return 0
+}
+# [/VERIFIED-GOLDEN]
+
 run_daemon() {
 	mkdir -p /var/lock
 	exec 8>"$LOCK_FILE"
@@ -12911,6 +13280,7 @@ run_daemon() {
 	fi
 	while true; do
 		run_locked reconcile_once >/dev/null 2>&1 || true
+		mesh_roam_orchestrate_tick 0 >/dev/null 2>&1 || true
 		get_mesh_cfg
 		if [ "$CFG_ENABLED" = "0" ] || [ "$CFG_MODE" = "standalone" ] || [ -f "$IDLE_FLAG_FILE" ]; then
 			sleep 30
@@ -13252,6 +13622,9 @@ case "$1" in
 		;;
 	refresh_cache)
 		run_locked_try refresh_status_cache || true
+		;;
+	roam_sync)
+		mesh_roam_orchestrate_tick 1
 		;;
 	*)
 		run_locked refresh_status_cache

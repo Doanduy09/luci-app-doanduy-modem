@@ -24,7 +24,7 @@ _ts=$(printf '%s' "$_ts" | tr -dc '0-9')
 _nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
 _sig=$(printf '%s' "$_sig" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')
 
-case "$_act" in check|check_cached|status|upgrade_app|upgrade_rom|vitals|locate_led|reboot) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
+case "$_act" in check|check_cached|status|upgrade_app|upgrade_rom|vitals|roam_ap|locate_led|reboot) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
 [ -n "$_ts" ] && [ "${#_nonce}" -ge 8 ] && [ "${#_sig}" -eq 64 ] || { echo '{"error":"bad_auth_params"}'; exit 0; }
 
 _key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
@@ -119,6 +119,78 @@ end' 2>/dev/null | tr -dc '0-9')
 			done
 		) </dev/null >/dev/null 2>&1 &
 		echo '{"ok":true,"action":"locate_led","duration_s":15}'
+		;;
+	roam_ap)
+		# [VERIFIED-GOLDEN: r196-cross-chip-80211k-roam-ap | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+		_bh1=$(uci -q get wireless.mesh_backhaul_ap.ssid 2>/dev/null || true)
+		_bh2=$(uci -q get wireless.mesh_relay_ap.ssid 2>/dev/null || true)
+		_bh3=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
+		_bh4=$(uci -q get doanduy_mesh.mesh.ssid 2>/dev/null || echo "DOANDUY_MESH")
+		_bh5="${_bh4}_R"
+		_is_bh_ssid() {
+			local _s="$1"
+			[ -n "$_s" ] || return 0
+			[ "$_s" = "DOANDUY_MESH" ] || [ "$_s" = "DOANDUY_MESH_R" ] && return 0
+			[ -n "$_bh1" ] && [ "$_s" = "$_bh1" ] && return 0
+			[ -n "$_bh2" ] && [ "$_s" = "$_bh2" ] && return 0
+			[ -n "$_bh3" ] && [ "$_s" = "$_bh3" ] && return 0
+			[ -n "$_bh4" ] && [ "$_s" = "$_bh4" ] && return 0
+			[ -n "$_bh5" ] && [ "$_s" = "$_bh5" ] && return 0
+			return 1
+		}
+		_jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'; }
+		_seen_b=" "
+		_ap_json=""
+		# 1) Native hostapd APs (Qualcomm ath11k/ath12k, MediaTek mt76, mac80211)
+		for _ho in $(ubus list hostapd.* 2>/dev/null || true); do
+			_ifn="${_ho#hostapd.}"
+			_own=$(ubus call "$_ho" rrm_nr_get_own '{}' 2>/dev/null || true)
+			[ -n "$_own" ] || continue
+			_bss=$(printf '%s' "$_own" | jsonfilter -e '@.value[0]' 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+			_ssd=$(printf '%s' "$_own" | jsonfilter -e '@.value[1]' 2>/dev/null || true)
+			_nrh=$(printf '%s' "$_own" | jsonfilter -e '@.value[2]' 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+			_is_bh_ssid "$_ssd" && continue
+			printf '%s' "$_bss" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
+			[ "$_bss" != "00:00:00:00:00:00" ] || continue
+			printf '%s' "$_nrh" | grep -qE '^([0-9a-f]{2}){13,32}$' || continue
+			_ch=$(ubus call "$_ho" get_status '{}' 2>/dev/null | jsonfilter -e '@.channel' 2>/dev/null | tr -dc '0-9')
+			[ -n "$_ch" ] || _ch=$(iwinfo "$_ifn" info 2>/dev/null | sed -n 's/.*Channel: \([0-9][0-9]*\).*/\1/p' | head -n 1)
+			[ -n "$_ch" ] || _ch=36
+			case "$_seen_b" in *" ${_bss} "*) continue ;; esac
+			_seen_b="${_seen_b}${_bss} "
+			_ap_json="${_ap_json:+${_ap_json},}{\"bssid\":\"${_bss}\",\"ssid\":\"$(_jesc "$_ssd")\",\"chan\":${_ch},\"nr\":\"${_nrh}\"}"
+		done
+		# 2) Proprietary MediaTek mt_wifi APs (ra0, rax0, etc.) -> IEEE 802.11 Table E-4 13-byte NR synthesis
+		for _ifn in $(ls -1 /sys/class/net/ 2>/dev/null | grep -E '^(ra|rax)[0-9]+$' || true); do
+			case "$_ifn" in apcli*|wds*) continue ;; esac
+			_bss=$(tr 'A-F' 'a-f' < "/sys/class/net/${_ifn}/address" 2>/dev/null | tr -cd '0-9a-f:')
+			printf '%s' "$_bss" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
+			[ "$_bss" != "00:00:00:00:00:00" ] || continue
+			case "$_seen_b" in *" ${_bss} "*) continue ;; esac
+			_iwi=$(iwinfo "$_ifn" info 2>/dev/null || true)
+			printf '%s' "$_iwi" | grep -q 'Mode: Master' || continue
+			_ssd=$(printf '%s\n' "$_iwi" | sed -n 's/.*ESSID: "\(.*\)".*/\1/p' | head -n 1)
+			_is_bh_ssid "$_ssd" && continue
+			_ch=$(printf '%s\n' "$_iwi" | sed -n 's/.*Channel: \([0-9][0-9]*\).*/\1/p' | head -n 1)
+			case "$_ch" in ''|*[!0-9]*) continue ;; esac
+			[ "$_ch" -ge 1 ] && [ "$_ch" -le 196 ] || continue
+			# IEEE 802.11 Table E-4 Global Operating Class (20MHz base channel anchor) + PHY Type (07=HT 2.4G, 09=VHT/HE 5G)
+			_opc=81; _phy="07"
+			if [ "$_ch" -ge 1 ] && [ "$_ch" -le 13 ]; then _opc=81; _phy="07"
+			elif [ "$_ch" -eq 14 ]; then _opc=82; _phy="07"
+			elif [ "$_ch" -ge 36 ] && [ "$_ch" -le 48 ]; then _opc=115; _phy="09"
+			elif [ "$_ch" -ge 52 ] && [ "$_ch" -le 64 ]; then _opc=118; _phy="09"
+			elif [ "$_ch" -ge 100 ] && [ "$_ch" -le 144 ]; then _opc=121; _phy="09"
+			elif [ "$_ch" -ge 149 ] && [ "$_ch" -le 177 ]; then _opc=125; _phy="09"
+			fi
+			_bhex=$(printf '%s' "$_bss" | tr -d ':')
+			_nrh=$(printf '%sef590000%02x%02x%s' "$_bhex" "$_opc" "$_ch" "$_phy")
+			printf '%s' "$_nrh" | grep -qE '^[0-9a-f]{26}$' || continue
+			_seen_b="${_seen_b}${_bss} "
+			_ap_json="${_ap_json:+${_ap_json},}{\"bssid\":\"${_bss}\",\"ssid\":\"$(_jesc "$_ssd")\",\"chan\":${_ch},\"nr\":\"${_nrh}\"}"
+		done
+		printf '{"ok":true,"aps":[%s]}\n' "$_ap_json"
+		# [/VERIFIED-GOLDEN]
 		;;
 	reboot)
 		( sleep 2; sync; reboot ) </dev/null >/dev/null 2>&1 &

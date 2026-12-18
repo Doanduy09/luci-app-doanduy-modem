@@ -164,7 +164,7 @@ function createVisualNodeBox(opts) {
     }, [
         opts.signal ? E('div', {
             style: 'display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px; background: ' + (/Dây/i.test(opts.signal) ? '#eff6ff; border: 1px solid #93c5fd; color: #1d4ed8;' : '#ecfdf5; border: 1px solid #6ee7b7; color: #047857;') + ' font-size: 11px; font-weight: 800; margin-bottom: -4px;'
-        }, [(/Dây/i.test(opts.signal) ? '🔌 ' : '📶 ') + opts.signal]) : E('span'),
+        }, [(/Dây/i.test(opts.signal) ? '🔌 ' : '📶 ') + opts.signal + (opts.tq > 0 ? (' · TQ ' + opts.tq + '/255') : '')]) : E('span'),
 
         createRouterSvg(isPrimary, !!opts.isSearching, opts.isActive !== false, opts.uid || Math.floor(Math.random() * 99999)),
 
@@ -243,6 +243,7 @@ function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed, seenSet, dept
             model: nodeData.model,
             ip: ip,
             signal: nodeData.signal || '',
+            tq: Number(nodeData.tq || 0),
             tierDepth: Number(nodeData.tierDepth || 0),
             donorSlotId: Number(nodeData.donorSlotId || 0),
             relayAp: !!nodeData.relayAp || ((childrenMap[ip] || []).length > 0 && !nodeData.isPrimary),
@@ -1130,6 +1131,7 @@ return baseclass.extend({
                     model: p.model || 'Router Phụ',
                     ip: p.ip,
                     signal: p.signal || '',
+                    tq: Number(p.tq || 0),
                     tierDepth: tdVal,
                     donorSlotId: Number(p.donor_slot_id || 0),
                     relayAp: !!p.relay_ap,

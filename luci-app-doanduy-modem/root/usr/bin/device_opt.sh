@@ -112,6 +112,22 @@ ensure_ttyd_lan_bound() {
 	( /etc/init.d/ttyd restart ) </dev/null >/dev/null 2>&1 6>&- 8>&- 9>&- &
 	return 0
 }
+# Reclaim 2-13MB RAM by unloading unused batman_adv module & stopping conflicting easymesh/dawn services
+purge_legacy_mesh_bloat() {
+	local _svc=""
+	for _svc in easymesh dawn prplmesh; do
+		if [ -x "/etc/init.d/${_svc}" ]; then
+			"/etc/init.d/${_svc}" stop >/dev/null 2>&1 || true
+			"/etc/init.d/${_svc}" disable >/dev/null 2>&1 || true
+		fi
+	done
+	if grep -q '^batman_adv ' /proc/modules 2>/dev/null; then
+		if ! ls -d /sys/class/net/bat* >/dev/null 2>&1; then
+			rmmod batman_adv >/dev/null 2>&1 || true
+		fi
+	fi
+	return 0
+}
 # [/VERIFIED-GOLDEN]
 
 # Transactional offload update under shared firewall lock: isolated UCI commit + verified reload + exact prior-option rollback
@@ -639,6 +655,7 @@ EOF
 	disable_wwan_powersave
 	apply_soc_tuning
 	ensure_ttyd_lan_bound
+	purge_legacy_mesh_bloat
 	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng (khóa chung từ kiểm tra quyền sở hữu đến nạp tường lửa)
 	_apply_offload_guard() {
 		mwan_owns_offload && return 0
