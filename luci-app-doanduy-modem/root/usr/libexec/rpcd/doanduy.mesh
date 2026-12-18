@@ -626,7 +626,36 @@ LUASETCFG
 					elif [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ]; then _off="SW-Flow"
 					fi
 					_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
-					printf '{"ip":"%s","temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s"}' "${_lip:-192.168.1.1}" "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off"
+					local _cpu=0 _tst="unknown"
+					if [ -x /usr/bin/lua ]; then
+						_cpu=$(/usr/bin/lua -e '
+local ok, nx = pcall(require, "nixio")
+local function rd()
+  local f = io.open("/proc/stat", "r"); if not f then return nil end
+  local l = f:read("*l"); f:close(); if not l then return nil end
+  local u, n, s, id, iw, ir, si, st = l:match("^cpu%s+(%d+)%s+(%d+)%s+(%d+)%s+(%d+)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)")
+  if not u then return nil end
+  local idle = (tonumber(id) or 0) + (tonumber(iw) or 0)
+  local tot = (tonumber(u) or 0) + (tonumber(n) or 0) + (tonumber(s) or 0) + idle + (tonumber(ir) or 0) + (tonumber(si) or 0) + (tonumber(st) or 0)
+  return tot, idle
+end
+local t1, i1 = rd()
+if ok and nx and nx.nanosleep then nx.nanosleep(0, 80000000) end
+local t2, i2 = rd()
+if not t1 or not t2 or t2 <= t1 then print(0) else
+  local dt = t2 - t1; local db = dt - (i2 - i1)
+  if db < 0 then db = 0 end
+  local p = math.floor((db * 100 / dt) + 0.5)
+  if p > 100 then p = 100 end
+  print(p)
+end' 2>/dev/null | tr -dc '0-9')
+					fi
+					[ -n "$_cpu" ] || _cpu=0
+					if [ "${_tc:-0}" -ge 75 ] 2>/dev/null; then _tst="hot"
+					elif [ "${_tc:-0}" -ge 65 ] 2>/dev/null; then _tst="warm"
+					elif [ "${_tc:-0}" -gt 0 ] 2>/dev/null; then _tst="cool"
+					fi
+					printf '{"ip":"%s","temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s","cpu_pct":%s,"thermal_state":"%s"}' "${_lip:-192.168.1.1}" "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off" "${_cpu:-0}" "$_tst"
 				}
 				_v_sign() {
 					local _ip="$1" _act="$2" _mk _ts _nc _sg _url
@@ -641,9 +670,11 @@ LUASETCFG
 				}
 				_my_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
 				[ -n "$_my_ip" ] || _my_ip="192.168.1.1"
-				_items=$(_v_loc)
+				# Run local 80ms /proc/stat sample IN PARALLEL with peer vitals RPCs for <0.6s total fleet latency!
+				_loc_vf="/tmp/.dd_vit_loc_$$.json"
+				( _v_loc > "$_loc_vf" 2>/dev/null || true ) &
+				_v_targets=""
 				if [ -r /tmp/auto_mesh_status.json ]; then
-					_v_targets=""
 					_m_ip=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.master_ip' 2>/dev/null | tr -cd '0-9.')
 					if [ -n "$_m_ip" ] && [ "$_m_ip" != "$_my_ip" ]; then
 						_v_targets="$_m_ip"
@@ -658,7 +689,12 @@ LUASETCFG
 						_vi=$((_vi + 1))
 						( _v_sign "$_pip" "vitals" > "/tmp/.dd_vit_${_vi}_$$.json" 2>/dev/null || true ) &
 					done
-					wait
+				fi
+				wait
+				_items=$(cat "$_loc_vf" 2>/dev/null || true)
+				rm -f "$_loc_vf" 2>/dev/null || true
+				[ -n "$_items" ] || _items=$(_v_loc)
+				if [ -n "$_v_targets" ]; then
 					_vi=0
 					for _pip in $_v_targets; do
 						_vi=$((_vi + 1))
@@ -670,7 +706,15 @@ LUASETCFG
 								_pma=$(printf '%s' "$_pr" | jsonfilter -e '@.mem_avail_mb' 2>/dev/null | tr -dc '0-9')
 								_pup=$(printf '%s' "$_pr" | jsonfilter -e '@.uptime_s' 2>/dev/null | tr -dc '0-9')
 								_poff=$(printf '%s' "$_pr" | jsonfilter -e '@.offload' 2>/dev/null | tr -cd 'A-Za-z0-9/_-')
-								_items="${_items},{\"ip\":\"${_pip}\",\"temp_c\":${_ptc:-0},\"mem_avail_mb\":${_pma:-0},\"uptime_s\":${_pup:-0},\"offload\":\"${_poff:-CPU}\"}"
+								_pcpu=$(printf '%s' "$_pr" | jsonfilter -e '@.cpu_pct' 2>/dev/null | tr -dc '0-9')
+								_ptst=$(printf '%s' "$_pr" | jsonfilter -e '@.thermal_state' 2>/dev/null | tr -cd 'a-z')
+								if [ -z "$_ptst" ]; then
+									if [ "${_ptc:-0}" -ge 75 ] 2>/dev/null; then _ptst="hot"
+									elif [ "${_ptc:-0}" -ge 65 ] 2>/dev/null; then _ptst="warm"
+									elif [ "${_ptc:-0}" -gt 0 ] 2>/dev/null; then _ptst="cool"
+									else _ptst="unknown"; fi
+								fi
+								_items="${_items},{\"ip\":\"${_pip}\",\"temp_c\":${_ptc:-0},\"mem_avail_mb\":${_pma:-0},\"uptime_s\":${_pup:-0},\"offload\":\"${_poff:-CPU}\",\"cpu_pct\":${_pcpu:-0},\"thermal_state\":\"${_ptst}\"}"
 								;;
 						esac
 					done

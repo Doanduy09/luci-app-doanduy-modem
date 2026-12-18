@@ -750,7 +750,7 @@ cmd_upgrade_app() {
 		echo '{"ok":false,"error":"install_failed"}'
 		return 1
 	fi
-	rm -f "$tmp_pkg" /tmp/doanduy_ota_install.log
+	rm -f "$tmp_pkg" /tmp/doanduy_ota_install.log /etc/config/doanduy_*.apk-new /etc/config/doanduy_*-opkg 2>/dev/null || true
 	cmd_check >/dev/null || true
 	if [ "$rom_pre" -ne 1 ]; then
 		set_job_state "done" "Đã nâng cấp App lên ${new_v} thành công (không cần reboot)!" "app" 100
@@ -1039,9 +1039,33 @@ mesh_sign_call() {
 	rm -f "$tmp_out"
 }
 
+# [VERIFIED-GOLDEN: r195-ota-cached-mesh-check | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+cmd_check_cached() {
+	local ttl="${1:-900}" now chk_at age c_app_ok c_app_cur c_rom_cur
+	is_uint() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+	is_uint "$ttl" || ttl=900
+	read_rom_stamp
+	detect_app_info
+	now=$(date +%s 2>/dev/null || echo 0)
+	if [ -s "$STATE_FILE" ] && is_uint "$now" && [ "$now" -gt 1700000000 ]; then
+		chk_at=$(jsonfilter -i "$STATE_FILE" -e '@.checked_at' 2>/dev/null | tr -dc '0-9')
+		c_app_ok=$(jsonfilter -i "$STATE_FILE" -e '@.app.ok' 2>/dev/null || echo false)
+		c_app_cur=$(jsonfilter -i "$STATE_FILE" -e '@.app.current' 2>/dev/null || true)
+		c_rom_cur=$(jsonfilter -i "$STATE_FILE" -e '@.rom.current_version' 2>/dev/null || true)
+		if is_uint "$chk_at" && [ "$chk_at" -gt 1700000000 ]; then
+			age=$((now - chk_at))
+			if [ "$age" -ge 0 ] && [ "$age" -le "$ttl" ] && [ "$c_app_ok" = "true" ] && [ "$c_app_cur" = "$APP_VERSION" ] && [ "$c_rom_cur" = "$OTA_VERSION" ]; then
+				cat "$STATE_FILE"
+				return 0
+			fi
+		fi
+	fi
+	cmd_check
+}
+
 cmd_mesh_check() {
 	local local_st="{}" peers_ips="" out_items="" ip resp idx=0 loc_f="/tmp/.dd_mchk_loc_$$.json"
-	( (cmd_check 2>/dev/null || cmd_status) > "$loc_f" ) &
+	( (cmd_check_cached 180 2>/dev/null || cmd_status) > "$loc_f" ) &
 	if [ -r /tmp/auto_mesh_status.json ]; then
 		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
 	fi
@@ -1049,9 +1073,16 @@ cmd_mesh_check() {
 		[ -n "$ip" ] || continue
 		idx=$((idx + 1))
 		(
-			mesh_sign_call "$ip" "check" 6 > "/tmp/.dd_mchk_${idx}_$$.json" 2>/dev/null || printf '{"error":"unreachable"}' > "/tmp/.dd_mchk_${idx}_$$.json"
+			_p_out=$(mesh_sign_call "$ip" "check_cached" 6 2>/dev/null || true)
+			case "$_p_out" in
+				*'"invalid_action"'*|'')
+					_p_out=$(mesh_sign_call "$ip" "check" 6 2>/dev/null || printf '{"error":"unreachable"}')
+					;;
+			esac
+			printf '%s\n' "$_p_out" > "/tmp/.dd_mchk_${idx}_$$.json"
 		) &
 	done
+# [/VERIFIED-GOLDEN]
 	wait
 	if [ -s "$loc_f" ] && jsonfilter -i "$loc_f" -e '@' >/dev/null 2>&1; then
 		local_st=$(cat "$loc_f")
@@ -1262,6 +1293,7 @@ cmd_cron_tick() {
 case "${1:-}" in
 	status) cmd_status ;;
 	check) cmd_check ;;
+	check_cached) shift; cmd_check_cached "$@" ;;
 	notify) cmd_notify ;;
 	upgrade_app) shift; cmd_upgrade_app "$@" ;;
 	upgrade_rom) shift; cmd_upgrade_rom "$@" ;;

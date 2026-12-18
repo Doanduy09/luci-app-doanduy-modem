@@ -5510,14 +5510,18 @@ EOF_ZS
                     _bc_row=$(awk -F'|' -v i="$_b_cand" '$1==i{print;exit}' "$_be_file")
                     _b_age=$((now - _b_lts))
                     [ "$_b_age" -lt 0 ] && _b_age=0
+                    # [VERIFIED-GOLDEN: r195-mwan-anti-flap-hysteresis | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
                     _keep_binc=$(awk -v ir="$_bi_row" -v cr="$_bc_row" -v age="$_b_age" 'BEGIN{
                         split(ir,i,"|"); split(cr,c,"|");
                         irk=i[2]+0; irtt=i[3]+0; crk=c[2]+0; crtt=c[3]+0;
-                        if(irtt<=0 || irtt>=250) {print 0; exit}
+                        if(irtt<=0 || irtt>=420) {print 0; exit}
+                        if(crtt<=0 || crtt>=999) {print 1; exit}
                         if(irk>crk) {print 0; exit}
                         if(irk<crk) {print 1; exit}
-                        if(age<1800 || (irtt-crtt)<60) print 1; else print 0
+                        if(irtt>=320) {print 0; exit}
+                        if(age<3600 || (irtt-crtt)<80) print 1; else print 0
                     }')
+                    # [/VERIFIED-GOLDEN]
                     [ "$_keep_binc" = "1" ] && BEST_BANK_IDX="$_b_lidx"
                 fi
             fi
@@ -5557,11 +5561,14 @@ EOF_ZS
         if [ -z "$BEST_GAME_IDX" ]; then
             local _ge_file="${RUN_DIR}/game_eval_tmp" _g_cand="" _g_latch="" _g_lidx="" _g_lts=0 _g_age=0
             : > "$_ge_file"
+            # [VERIFIED-GOLDEN: r195-mwan-game-sticky-hysteresis | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
             while IFS='|' read -r _gi _gif _gdv _gmk _gdp _gwt _grtt; do
                 [ -z "$_gi" ] && continue
-                local _ge_ew="" _gr="" _grank=0 _gdir=0
+                local _ge_ew="" _gr="" _grank=0 _gdir=0 _gwk="" _gpen=0
                 _ge_ew=$(cat "$RUN_DIR/wan_${_gi}.rtt_ewma" 2>/dev/null || true)
-                _gr=$(awk -v ew="$_ge_ew" -v raw="$_grtt" 'BEGIN{e=ew+0; r=raw+0; if(e>0 && e<999) printf "%.1f", e; else if(r>0 && r<999) printf "%.1f", r; else print "999"}')
+                _gwk=$(cat "$RUN_DIR/wan_${_gi}.wan_kind" 2>/dev/null || true)
+                [ "$_gwk" = "mesh_donor" ] && _gpen=15
+                _gr=$(awk -v ew="$_ge_ew" -v raw="$_grtt" -v pen="$_gpen" 'BEGIN{e=ew+0; r=raw+0; p=pen+0; if(e>0 && e<980) printf "%.1f", e+p; else if(r>0 && r<980) printf "%.1f", r+p; else print "999"}')
                 if [ -f "$RUN_DIR/wan_${_gi}.tunnel_only" ]; then _grank=2
                 elif [ -n "$_pw_bdev_cmp" ] && [ "$_gdv" = "$_pw_bdev_cmp" ]; then _grank=1
                 elif [ -f "$RUN_DIR/wan_${_gi}.proxy_suspected" ]; then _grank=1
@@ -5577,7 +5584,7 @@ EOF_ZS
                 _g_lidx="${_g_latch%%|*}"; _g_lts="${_g_latch#*|}"
                 is_uint "$_g_lts" || _g_lts=0
                 if [ -n "$_g_lidx" ] && [ "$_g_lidx" != "$_g_cand" ] && grep -q "^${_g_lidx}|" "$_ge_file" 2>/dev/null; then
-                    local _inc_row="" _cand_row="" _inc_cong=0 _keep_inc=0
+                    local _inc_row="" _cand_row="" _inc_cong=0 _cand_cong=0 _keep_inc=0
                     _inc_row=$(awk -F'|' -v i="$_g_lidx" '$1==i{print;exit}' "$_ge_file")
                     _cand_row=$(awk -F'|' -v i="$_g_cand" '$1==i{print;exit}' "$_ge_file")
                     if [ -f "$RUN_DIR/wan_${_g_lidx}.cong_since" ]; then
@@ -5585,19 +5592,32 @@ EOF_ZS
                         _cs0=$(cat "$RUN_DIR/wan_${_g_lidx}.cong_since" 2>/dev/null || echo 0)
                         is_uint "$_cs0" && [ "$((now - _cs0))" -ge 20 ] && _inc_cong=1
                     fi
-                    if [ "$_inc_cong" -eq 0 ]; then
+                    if [ -f "$RUN_DIR/wan_${_g_cand}.cong_since" ]; then
+                        local _cs1
+                        _cs1=$(cat "$RUN_DIR/wan_${_g_cand}.cong_since" 2>/dev/null || echo 0)
+                        is_uint "$_cs1" && [ "$((now - _cs1))" -ge 20 ] && _cand_cong=1
+                    fi
+                    if [ "$_inc_cong" -eq 0 ] || [ "$_cand_cong" -eq 1 ]; then
                         _g_age=$((now - _g_lts))
+                        [ "$_g_age" -lt 0 ] && _g_age=0
                         _keep_inc=$(awk -v ir="$_inc_row" -v cr="$_cand_row" -v age="$_g_age" 'BEGIN{
                             split(ir,i,"|"); split(cr,c,"|");
                             irtt=i[3]+0; crtt=c[3]+0; irk=i[4]+0; crk=c[4]+0;
                             if(irtt<=0 || irtt>=150) {print 0; exit}
+                            if(crtt<=0 || crtt>=999) {print 1; exit}
                             if(irk>crk) {print 0; exit}
-                            if(age<120 || (irtt-crtt)<20) print 1; else print 0
+                            if(irk<crk) {print 1; exit}
+                            if(irtt>=135) {
+                                if((irtt-crtt)>=25) print 0; else print 1;
+                                exit
+                            }
+                            if(age<120 || (irtt-crtt)<35 || (irtt*100)<=(crtt*135)) print 1; else print 0
                         }')
                         [ "$_keep_inc" = "1" ] && BEST_GAME_IDX="$_g_lidx"
                     fi
                 fi
             fi
+            # [/VERIFIED-GOLDEN]
             rm -f "$_ge_file"
         fi
         [ -z "$BEST_GAME_IDX" ] && BEST_GAME_IDX=$(head -n1 "$_bank_src" | cut -d'|' -f1)
@@ -5620,6 +5640,69 @@ EOF_ZS
     fi
     return 0
 }
+
+# [VERIFIED-GOLDEN: r195-mwan-weight-share-deadband | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+mwan_weight_rebalance_needed() {
+    local _nsig="${1:-}" _osig="${2:-}" _now="${3:-0}" _last_ts="${4:-0}"
+    [ -n "$_nsig" ] || return 1
+    [ "$_nsig" != "$_osig" ] || return 1
+    [ -n "$_osig" ] || return 0
+    local _n_tail="${_nsig#*|}" _o_tail="${_osig#*|}"
+    [ "$_n_tail" = "$_o_tail" ] || return 0
+    local _el=$((_now - _last_ts))
+    [ "$_el" -lt 0 ] && _el=0
+    awk -v nw="${_nsig%%|*}" -v ow="${_osig%%|*}" -v el="$_el" 'BEGIN{
+        nn = split(nw, na, ";"); on = split(ow, oa, ";");
+        nsum = 0; osum = 0; ncnt = 0; ocnt = 0;
+        for (i = 1; i <= nn; i++) {
+            if (na[i] == "") continue
+            split(na[i], kv, ":")
+            if (kv[1] != "") { ncnt++; nids[ncnt] = kv[1]; nmap[kv[1]] = kv[2] + 0; nsum += (kv[2] + 0) }
+        }
+        for (i = 1; i <= on; i++) {
+            if (oa[i] == "") continue
+            split(oa[i], kv, ":")
+            if (kv[1] != "") { ocnt++; omap[kv[1]] = kv[2] + 0; osum += (kv[2] + 0) }
+        }
+        if (ncnt != ocnt || nsum <= 0 || osum <= 0) exit 0
+        maxd = 0
+        for (i = 1; i <= ncnt; i++) {
+            id = nids[i]
+            if (!(id in omap)) exit 0
+            np = nmap[id] * 100.0 / nsum
+            op = omap[id] * 100.0 / osum
+            d = (np >= op) ? (np - op) : (op - np)
+            if (d > maxd) maxd = d
+        }
+        if (el >= 300 && maxd >= 8.0) exit 0
+        exit 1
+    }'
+}
+
+_restore_applied_weights_from_sig() {
+    local _osig="${1:-}" _ow="" _tot=0 _pair="" _id="" _w=""
+    [ -n "$_osig" ] || return 0
+    _ow="${_osig%%|*}"
+    local _old_ifs="$IFS"
+    IFS=';'
+    for _pair in $_ow; do
+        [ -n "$_pair" ] || continue
+        _w="${_pair#*:}"
+        is_uint "$_w" && _tot=$((_tot + _w))
+    done
+    [ "$_tot" -gt 0 ] || { IFS="$_old_ifs"; return 0; }
+    for _pair in $_ow; do
+        [ -n "$_pair" ] || continue
+        _id="${_pair%%:*}"; _w="${_pair#*:}"
+        is_uint "$_id" && is_uint "$_w" || continue
+        echo "$_w" > "$RUN_DIR/wan_${_id}.eff_weight"
+        if [ "$MODE" != "failover" ]; then
+            awk -v w="$_w" -v t="$_tot" 'BEGIN{printf "%d\n", (w*100/t)+0.5}' > "$RUN_DIR/wan_${_id}.target_share_pct"
+        fi
+    done
+    IFS="$_old_ifs"
+}
+# [/VERIFIED-GOLDEN]
 
 emit_balanced_rule_expr() {
     local src_list="${1:-$RUN_DIR/bal_list}" force_select="${2:-0}"
@@ -7785,13 +7868,16 @@ EOF_KICK
         fi
     done
 
-    # Auto-weight & dynamic lowest-RTT policy commit (only when passive weights/RTT refreshed AND >=30s cooldown)
-    if { [ "$status_dirty" = "1" ] || [ "$_weights_refreshed" = "1" ]; } && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 30 ]; then
-        LAST_WEIGHT_UPDATE_TS="$now"
+    # Auto-weight & dynamic lowest-RTT policy commit (only when passive weights/RTT refreshed AND >=30s eval throttle + share-pct deadband)
+    if { [ "$status_dirty" = "1" ] || [ "$_weights_refreshed" = "1" ]; } && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ] && [ "${BAL_COUNT:-0}" -ge 2 ] && [ $((now - ${LAST_WEIGHT_EVAL_TS:-0})) -ge 30 ] && [ $((now - ${LAST_WEIGHT_UPDATE_TS:-0})) -ge 30 ]; then
+        LAST_WEIGHT_EVAL_TS="$now"
         compute_active_picks
-        if [ -n "$NEW_WEIGHT_SIG" ] && [ "$NEW_WEIGHT_SIG" != "$LAST_WEIGHT_SIG" ]; then
+        if mwan_weight_rebalance_needed "$NEW_WEIGHT_SIG" "$LAST_WEIGHT_SIG" "$now" "${LAST_WEIGHT_UPDATE_TS:-0}"; then
             update_policy_atomic "auto_weight_rebalance" "0" "" || true
             status_dirty=1
+        elif [ -n "$LAST_WEIGHT_SIG" ] && [ "$NEW_WEIGHT_SIG" != "$LAST_WEIGHT_SIG" ]; then
+            _restore_applied_weights_from_sig "$LAST_WEIGHT_SIG"
+            NEW_WEIGHT_SIG="$LAST_WEIGHT_SIG"
         fi
     elif [ -f "${RUN_DIR}/pw_hybrid.flag" ] && [ ! -f "$RUN_DIR/need_full_rebuild" ] && [ ! -f "$RUN_DIR/need_update" ]; then
         _cur_pws=1

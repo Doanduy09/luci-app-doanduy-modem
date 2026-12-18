@@ -24,7 +24,7 @@ _ts=$(printf '%s' "$_ts" | tr -dc '0-9')
 _nonce=$(printf '%s' "$_nonce" | tr -cd 'A-Za-z0-9_-')
 _sig=$(printf '%s' "$_sig" | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f')
 
-case "$_act" in check|status|upgrade_app|upgrade_rom|vitals|locate_led|reboot) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
+case "$_act" in check|check_cached|status|upgrade_app|upgrade_rom|vitals|locate_led|reboot) ;; *) echo '{"error":"invalid_action"}'; exit 0 ;; esac
 [ -n "$_ts" ] && [ "${#_nonce}" -ge 8 ] && [ "${#_sig}" -eq 64 ] || { echo '{"error":"bad_auth_params"}'; exit 0; }
 
 _key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
@@ -47,6 +47,7 @@ _ota_bin="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 case "$_act" in
 	status) exec "$_ota_bin" status ;;
 	check) exec "$_ota_bin" check ;;
+	check_cached) exec "$_ota_bin" check_cached 900 ;;
 	upgrade_app) exec "$_ota_bin" upgrade_app --bg ;;
 	upgrade_rom) exec "$_ota_bin" upgrade_rom --bg ;;
 	vitals)
@@ -68,7 +69,37 @@ case "$_act" in
 		elif [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)" = "1" ]; then _off="HW-Flow"
 		elif [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ]; then _off="SW-Flow"
 		fi
-		printf '{"ok":true,"temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s"}\n' "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off"
+		_cpu=0
+		if [ -x /usr/bin/lua ]; then
+			_cpu=$(/usr/bin/lua -e '
+local ok, nx = pcall(require, "nixio")
+local function rd()
+  local f = io.open("/proc/stat", "r"); if not f then return nil end
+  local l = f:read("*l"); f:close(); if not l then return nil end
+  local u, n, s, id, iw, ir, si, st = l:match("^cpu%s+(%d+)%s+(%d+)%s+(%d+)%s+(%d+)%s*(%d*)%s*(%d*)%s*(%d*)%s*(%d*)")
+  if not u then return nil end
+  local idle = (tonumber(id) or 0) + (tonumber(iw) or 0)
+  local tot = (tonumber(u) or 0) + (tonumber(n) or 0) + (tonumber(s) or 0) + idle + (tonumber(ir) or 0) + (tonumber(si) or 0) + (tonumber(st) or 0)
+  return tot, idle
+end
+local t1, i1 = rd()
+if ok and nx and nx.nanosleep then nx.nanosleep(0, 80000000) end
+local t2, i2 = rd()
+if not t1 or not t2 or t2 <= t1 then print(0) else
+  local dt = t2 - t1; local db = dt - (i2 - i1)
+  if db < 0 then db = 0 end
+  local p = math.floor((db * 100 / dt) + 0.5)
+  if p > 100 then p = 100 end
+  print(p)
+end' 2>/dev/null | tr -dc '0-9')
+		fi
+		[ -n "$_cpu" ] || _cpu=0
+		_tst="unknown"
+		if [ "${_tc:-0}" -ge 75 ] 2>/dev/null; then _tst="hot"
+		elif [ "${_tc:-0}" -ge 65 ] 2>/dev/null; then _tst="warm"
+		elif [ "${_tc:-0}" -gt 0 ] 2>/dev/null; then _tst="cool"
+		fi
+		printf '{"ok":true,"temp_c":%s,"mem_avail_mb":%s,"uptime_s":%s,"offload":"%s","cpu_pct":%s,"thermal_state":"%s"}\n' "${_tc:-0}" "${_ma:-0}" "${_up:-0}" "$_off" "${_cpu:-0}" "$_tst"
 		;;
 	locate_led)
 		(

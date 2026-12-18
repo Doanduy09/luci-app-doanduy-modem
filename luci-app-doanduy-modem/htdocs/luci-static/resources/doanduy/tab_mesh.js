@@ -187,8 +187,9 @@ function createVisualNodeBox(opts) {
         ipEl,
 
         opts.vitals ? E('div', {
-            style: 'font-size: 10.5px; font-weight: 700; color: #475569; background: #f1f5f9; border-radius: 6px; padding: 2px 8px; margin-top: 5px;'
+            style: 'font-size: 10.5px; font-weight: 700; color: ' + (opts.vitals.thermal_state === 'hot' ? '#b91c1c' : (opts.vitals.thermal_state === 'warm' ? '#b45309' : '#475569')) + '; background: ' + (opts.vitals.thermal_state === 'hot' ? '#fef2f2' : (opts.vitals.thermal_state === 'warm' ? '#fffbeb' : '#f1f5f9')) + '; border-radius: 6px; padding: 2px 8px; margin-top: 5px;'
         }, [
+            (typeof opts.vitals.cpu_pct === 'number' ? ('CPU ' + opts.vitals.cpu_pct + '% · ') : '') +
             (opts.vitals.temp_c ? (opts.vitals.temp_c + '°C · ') : '') +
             (opts.vitals.mem_avail_mb ? (opts.vitals.mem_avail_mb + 'MB · ') : '') +
             (opts.vitals.offload || 'CPU')

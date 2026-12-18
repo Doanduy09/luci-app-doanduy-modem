@@ -87,6 +87,33 @@ with_firewall_lock() {
 	)
 }
 
+# [VERIFIED-GOLDEN: r195-ttyd-lan-bind-guard | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+# Re-bind ttyd strictly to LAN (-i br-lan) if early boot started ttyd on 0.0.0.0:7681 before netifd resolved @lan
+ensure_ttyd_lan_bound() {
+	[ -x /etc/init.d/ttyd ] && [ -d /sys/class/net/br-lan ] || return 0
+	local _ifc="" _tp="" _unbound=0 _tf=""
+	_ifc=$(uci -q get ttyd.@ttyd[0].interface 2>/dev/null || true)
+	case "$_ifc" in lan|@lan|br-lan) ;; *) return 0 ;; esac
+	for _tp in $(pidof ttyd 2>/dev/null || true); do
+		[ -r "/proc/${_tp}/cmdline" ] || continue
+		if ! tr '\000' ' ' < "/proc/${_tp}/cmdline" 2>/dev/null | grep -qE '(^| )(-i|--interface)( |=)'; then
+			_unbound=1
+			break
+		fi
+	done
+	[ "$_unbound" = "1" ] || return 0
+	# Never kill an active Web Terminal session (ESTABLISHED=01 on port 7681 = :1E01)
+	for _tf in /proc/net/tcp /proc/net/tcp6; do
+		[ -r "$_tf" ] || continue
+		if awk 'NR>1 && $4=="01" && toupper($2) ~ /:1E01$/ { found=1; exit } END { exit !found }' "$_tf" 2>/dev/null; then
+			return 0
+		fi
+	done
+	( /etc/init.d/ttyd restart ) </dev/null >/dev/null 2>&1 6>&- 8>&- 9>&- &
+	return 0
+}
+# [/VERIFIED-GOLDEN]
+
 # Transactional offload update under shared firewall lock: isolated UCI commit + verified reload + exact prior-option rollback
 update_offload_locked() {
 	local want_sw="$1" want_hw="$2" check_only_changed="${3:-0}"
@@ -611,6 +638,7 @@ EOF
 	fi
 	disable_wwan_powersave
 	apply_soc_tuning
+	ensure_ttyd_lan_bound
 	# Tự động tắt nft_flow_offload trên Qualcomm IPQ NSS & MediaTek mt_wifi+HNAT để tránh đụng phần cứng (khóa chung từ kiểm tra quyền sở hữu đến nạp tường lửa)
 	_apply_offload_guard() {
 		mwan_owns_offload && return 0

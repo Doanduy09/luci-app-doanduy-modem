@@ -1385,7 +1385,7 @@ do_prerm() {
 		return 1
 	fi
 
-	rm -f "$DD_PRERM_CLEANUP" "${DD_RUN_DIR}/prerm_dnsmasq_pending" /tmp/dd_prerm_cleanup.sh /etc/doanduy_mwan_banking_paths 2>/dev/null || true
+	rm -f "$DD_PRERM_CLEANUP" "${DD_RUN_DIR}/prerm_dnsmasq_pending" /tmp/dd_prerm_cleanup.sh /etc/doanduy_mwan_banking_paths /etc/config/doanduy_*.apk-new /etc/config/doanduy_*-opkg 2>/dev/null || true
 	return 0
 }
 

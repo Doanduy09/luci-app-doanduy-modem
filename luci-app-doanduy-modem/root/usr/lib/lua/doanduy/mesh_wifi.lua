@@ -341,25 +341,29 @@ local function parse_wireless()
 		end
 	end
 
-	local radios, aps = {}, {}
+	-- [VERIFIED-GOLDEN: r195-triband-disabled-ap-hardening | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+	local radios, aps, disabled_aps = {}, {}, {}
 	for _, name in ipairs(order) do
 		local s = sections[name]
 		if s._type == "wifi-device" then
 			radios[name] = s
 		elseif s._type == "wifi-iface" and s.mode == "ap" and not SKIP_IFACES[name] then
+			local r = s.device and radios[s.device]
+			local b = (r and r.band) or ""
+			local grp = (b == "2g") and "2g" or ((b == "5g" or b == "6g") and "5g" or "")
+			if grp == "" then
+				if name:match("radio0") then grp = "2g" else grp = "5g" end
+			end
+			s._group = grp
 			if s.disabled ~= "1" then
-				local r = s.device and radios[s.device]
-				local b = (r and r.band) or ""
-				local grp = (b == "2g") and "2g" or ((b == "5g" or b == "6g") and "5g" or "")
-				if grp == "" then
-					if name:match("radio0") then grp = "2g" else grp = "5g" end
-				end
-				s._group = grp
 				aps[#aps + 1] = s
+			else
+				disabled_aps[#disabled_aps + 1] = s
 			end
 		end
 	end
-	return radios, aps
+	return radios, aps, disabled_aps
+	-- [/VERIFIED-GOLDEN]
 end
 
 local function normalize_enc(enc, key)
@@ -492,7 +496,7 @@ local function backup_orig_wifi_once()
 end
 
 local function apply_profile_to_local(prof, is_restore)
-	local radios, aps = parse_wireless()
+	local radios, aps, disabled_aps = parse_wireless()
 	local cmds = {}
 	local wpa3_ok = has_wpa3_support()
 
@@ -550,6 +554,31 @@ local function apply_profile_to_local(prof, is_restore)
 				if (ap.key or "") ~= t_key then
 					cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. ap._name .. ".key=" .. t_key)
 				end
+			end
+		end
+	end
+
+	-- Pre-harden disabled AP sections (e.g. tri-band 3rd radio) if currently open/keyless while keeping disabled='1'
+	if not is_restore then
+		for _, dap in ipairs(disabled_aps or {}) do
+			local d_ssid, d_enc, d_key
+			if dap._group == "2g" then
+				d_ssid, d_enc, d_key = prof.ssid_2g, prof.enc_2g, prof.key_2g
+			else
+				d_ssid, d_enc, d_key = prof.ssid_5g, prof.enc_5g, prof.key_5g
+			end
+			d_enc = normalize_enc(d_enc, d_key)
+			if not wpa3_ok and (d_enc == "sae" or d_enc == "sae-mixed") then
+				d_enc = "psk2"
+			end
+			local cur_e = trim(dap.encryption or "")
+			local cur_k = trim(dap.key or "")
+			if d_ssid and d_ssid ~= "" and d_enc ~= "none" and d_key and d_key ~= "" and (cur_e == "" or cur_e == "none" or cur_k == "") then
+				if (dap.ssid or "") ~= d_ssid then
+					cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. dap._name .. ".ssid=" .. d_ssid)
+				end
+				cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. dap._name .. ".encryption=" .. d_enc)
+				cmds[#cmds + 1] = "/sbin/uci -q set " .. shq("wireless." .. dap._name .. ".key=" .. d_key)
 			end
 		end
 	end
