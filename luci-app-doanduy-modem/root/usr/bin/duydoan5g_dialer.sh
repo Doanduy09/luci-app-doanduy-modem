@@ -2754,7 +2754,14 @@ ensure_modem_radio_online() {
         *2cb7:010*|*2cb7:011*|*1508:*) is_qcom_fcc=1 ;;
     esac
     if [ "$tmode" = "mbim" ]; then
-        rf_state=$(mbim_run_to 4 umbim -d "$CTRL_DEV" radio 2>/dev/null | sed -n 's/.*swradiostate: *//p')
+        local _rf_out="" _rf_rc=0
+        _rf_out=$(mbim_run_to 4 umbim -d "$CTRL_DEV" radio 2>/dev/null) || _rf_rc=$?
+        if [ "$_rf_rc" -eq 124 ]; then
+            MBIM_CTRL_STALLED=1
+            return 0
+        fi
+        rf_state=$(printf '%s
+' "$_rf_out" | sed -n 's/.*swradiostate: *//p')
         if [ "$rf_state" = "off" ]; then
             logger -t duydoan5g "Waking MBIM radio (swradiostate=off on $CTRL_DEV)"
             mbim_run_to 4 umbim -d "$CTRL_DEV" radio on >/dev/null 2>&1 || true
@@ -3556,6 +3563,8 @@ recover_stalled_mbim_caps() {
             fi
         fi
     fi
+    now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)
+    printf '%s\n' "$now" > "/tmp/duydoan5g_caps_recovering_${interface}" 2>/dev/null || true
     if [ "$caps_streak" -eq 1 ]; then
         if [ -c "$CTRL_DEV" ]; then
             _rc=0
@@ -3572,7 +3581,6 @@ recover_stalled_mbim_caps() {
         _rc=0
     else
         stamp="/tmp/duydoan5g_caps_reset_${interface}"
-        now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)
         last=$(cat "$stamp" 2>/dev/null || echo "")
         case "$last" in ""|*[!0-9]*) last="" ;; esac
         if [ -n "$last" ] && [ $((now - last)) -lt 180 ]; then
@@ -3588,6 +3596,7 @@ recover_stalled_mbim_caps() {
                 safe_at_once "$AT_PORT" "$reset_cmd" >/dev/null 2>&1 || _at_rc=$?
                 if [ "$_at_rc" -eq 0 ]; then
                     printf '%s\n' "$now" > "$stamp" 2>/dev/null || true
+                    rm -f "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
                     sleep 15
                     _rc=0
                 else
@@ -4152,6 +4161,7 @@ run_native_mbim() {
     logger -t duydoan5g "Opening MBIM session on $CTRL_DEV ($IFNAME)"
     ip link set dev "$IFNAME" mtu "$mtu" 2>/dev/null || true
     ip link set dev "$IFNAME" up 2>/dev/null || true
+    MBIM_CTRL_STALLED=0
     if command -v ensure_modem_radio_online >/dev/null 2>&1; then
         ensure_modem_radio_online mbim
     fi
@@ -4161,10 +4171,13 @@ run_native_mbim() {
     UMBIM_ACTIVE=0
     while [ "$tries" -lt 2 ] && [ "$STOP_REQ" = "0" ]; do
         # First command MUST NOT pass -t so umbim sends MBIM_OPEN_MSG (tid=1) then caps (tid=2)
-        if mbim_run_to 8 umbim -n -d "$CTRL_DEV" caps >/dev/null 2>&1; then
+        if mbim_run_to 6 umbim -n -d "$CTRL_DEV" caps >/dev/null 2>&1; then
             ok=1; tid=3; break
         else
             rc=$?
+        fi
+        if [ "${MBIM_CTRL_STALLED:-0}" = "1" ] && [ "$rc" -eq 124 ]; then
+            break
         fi
         tries=$((tries + 1))
         [ "$tries" -eq 1 ] && sleep 1
@@ -4466,11 +4479,16 @@ run_mtk_pcie_dial() {
         touch "$DIALING_FLAG"
         if run_native_mbim; then
             mtk_caps_streak=0
+            rm -f "/tmp/duydoan5g_caps_streak_${interface}" "/tmp/duydoan5g_caps_recovering_${interface}" 2>/dev/null || true
         elif [ "$MBIM_LAST_FAIL_STAGE" = "caps" ]; then
-            mtk_caps_streak=$((mtk_caps_streak + 1))
+            [ -r "/tmp/duydoan5g_caps_streak_${interface}" ] && mtk_caps_streak=$(tr -dc '0-9' < "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || echo 0)
+            mtk_caps_streak=$(( ${mtk_caps_streak:-0} + 1 ))
+            printf '%d
+' "$mtk_caps_streak" > "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
             recover_stalled_mbim_caps "$mtk_caps_streak" || true
         else
             mtk_caps_streak=0
+            rm -f "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
         fi
         rm -f "$DIALING_FLAG"
         sleep 2
@@ -5017,14 +5035,19 @@ while [ "$STOP_REQ" = "0" ]; do
         fail_streak=0
         BACKOFF_FIRST_SINCE=0
         caps_fail_streak=0
+        rm -f "/tmp/duydoan5g_caps_streak_${interface}" "/tmp/duydoan5g_caps_recovering_${interface}" 2>/dev/null || true
     else
         [ "${BACKOFF_FIRST_SINCE:-0}" -eq 0 ] 2>/dev/null && BACKOFF_FIRST_SINCE=$(mono_uptime_s)
         smart_classify_fail_cause
         if [ "$MBIM_LAST_FAIL_STAGE" = "caps" ]; then
-            caps_fail_streak=$((caps_fail_streak + 1))
+            [ -r "/tmp/duydoan5g_caps_streak_${interface}" ] && caps_fail_streak=$(tr -dc '0-9' < "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || echo 0)
+            caps_fail_streak=$(( ${caps_fail_streak:-0} + 1 ))
+            printf '%d
+' "$caps_fail_streak" > "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
             recover_stalled_mbim_caps "$caps_fail_streak" || true
         else
             caps_fail_streak=0
+            rm -f "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
         fi
         # Smart bounded fallback APN on apn_rejected if user left default APN
         if [ "$LAST_FAIL_CAUSE" = "apn_rejected" ] && [ "$(uci -q get "network.${interface}.apn" 2>/dev/null || echo v-internet)" = "v-internet" ]; then

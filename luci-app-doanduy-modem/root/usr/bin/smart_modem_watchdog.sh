@@ -2167,6 +2167,15 @@ heal_tier2_wwan_session() {
     pdp_idx=$(resolve_iface_pdp_idx "$iface" "$slot_pre")
     is_mbim_proto_active "$iface" "$proto" && is_mbim=1
 
+    if [ -r "/tmp/duydoan5g_caps_recovering_${iface}" ]; then
+        local _cr_ts _cr_now
+        _cr_ts=$(tr -dc '0-9' < "/tmp/duydoan5g_caps_recovering_${iface}" 2>/dev/null || echo 0)
+        _cr_now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)
+        if [ "${_cr_ts:-0}" -gt 0 ] && [ "$_cr_now" -ge "$_cr_ts" ] && [ $((_cr_now - _cr_ts)) -lt 40 ]; then
+            logger -t doanduy-watchdog "iface=$iface tier=2 deferred=active_mbim_caps_recovery"
+            return 0
+        fi
+    fi
     echo "$(date): [Tầng 2] Làm mới phiên mạng WWAN (${iface}, proto=${proto}, mode=${mode_pre:-unknown}, pdp=${pdp_idx:-auto}, at=${port:-none})..."
     ip route flush cache 2>/dev/null
 
@@ -4056,6 +4065,17 @@ process_watchdog_iface() {
             IFACE_NEXT_SLEEP=30
             save_iface_wd_state "$ACT_IFACE"
             return 0
+        fi
+        if [ -r "/tmp/duydoan5g_caps_recovering_${ACT_IFACE}" ]; then
+            local _c4_ts _c4_now
+            _c4_ts=$(tr -dc '0-9' < "/tmp/duydoan5g_caps_recovering_${ACT_IFACE}" 2>/dev/null || echo 0)
+            _c4_now=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || date +%s)
+            if [ "${_c4_ts:-0}" -gt 0 ] && [ "$_c4_now" -ge "$_c4_ts" ] && [ $((_c4_now - _c4_ts)) -lt 40 ]; then
+                logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 deferred=active_mbim_caps_recovery"
+                IFACE_NEXT_SLEEP=10
+                save_iface_wd_state "$ACT_IFACE"
+                return 0
+            fi
         fi
         if wd_sms_renew_busy; then
             echo "$(date): [Tầng 4] Tạm hoãn vì tiến trình gia hạn SMS đang giữ khóa..." >> "$LOG_FILE"

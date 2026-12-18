@@ -163,6 +163,14 @@ start() {
 
 stop() {
 	: > /var/run/doanduy_auto.stopped 2>/dev/null || true
+	# Cleanly close active MBIM session on graceful reboot/shutdown so VBUS-powered USB 5G modems (e.g. Sierra EM9190) never wedge caps on next boot
+	if [ -e /dev/cdc-wdm0 ] && command -v umbim >/dev/null 2>&1; then
+		ubus call network.interface.duydoan_5g down >/dev/null 2>&1 || true
+		usleep 400000 2>/dev/null || sleep 1
+		for _wdm in /dev/cdc-wdm*; do
+			[ -c "$_wdm" ] && timeout 2 umbim -d "$_wdm" disconnect >/dev/null 2>&1 || true
+		done
+	fi
 	_da_pid_matches() {
 		local _p="$1" _st="$2" _cur_st="" _cmd=""
 		[ -r "/proc/${_p}/stat" ] || return 1

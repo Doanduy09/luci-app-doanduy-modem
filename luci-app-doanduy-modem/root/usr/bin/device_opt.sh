@@ -121,6 +121,7 @@ purge_legacy_mesh_bloat() {
 			"/etc/init.d/${_svc}" disable >/dev/null 2>&1 || true
 		fi
 	done
+	rm -f /etc/modules.d/*batman* /etc/modules-boot.d/*batman* 2>/dev/null || true
 	if grep -q '^batman_adv ' /proc/modules 2>/dev/null; then
 		if ! ls -d /sys/class/net/bat* >/dev/null 2>&1; then
 			rmmod batman_adv >/dev/null 2>&1 || true
