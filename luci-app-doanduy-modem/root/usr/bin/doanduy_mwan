@@ -5323,7 +5323,10 @@ EOF_ZS
                 ucap=$(cat "$RUN_DIR/wan_${uidx}.cap_mbps" 2>/dev/null || echo 100)
                 is_uint "$ucap" && [ "$ucap" -ge 10 ] || ucap=100
                 _rew=$(cat "$RUN_DIR/wan_${uidx}.rtt_ewma" 2>/dev/null || echo "$urtt")
-                ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=c+0; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=140 && rv>(mv*2.0)){nv=int((cv*mv/rv)+0.5); if(nv<20) nv=20; print nv} else print cv}')
+                _rwk=$(cat "$RUN_DIR/wan_${uidx}.wan_kind" 2>/dev/null || true)
+                if [ "$_rwk" = "mesh_donor" ]; then
+                    ucap=$(awk -v c="$ucap" -v r="$_rew" -v m="$min_ewma" 'BEGIN{cv=c+0; rv=r+0; mv=m+0; if(mv>0 && mv<900 && rv>=140 && rv>(mv*2.0)){nv=int((cv*mv/rv)+0.5); if(nv<20) nv=20; print nv} else print cv}')
+                fi
                 [ "$ucap" -lt "$min_cap" ] && min_cap="$ucap"
                 [ "$ucap" -gt "$max_cap" ] && max_cap="$ucap"
                 sum_cap=$((sum_cap + ucap))

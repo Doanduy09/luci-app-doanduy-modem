@@ -486,8 +486,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-18T00:11:28.714Z",
-      "verified_on": "v2.9.0-r192: ash -n + Red/Blue/Hermes audited fixes for auto_weight, bank_latch & vm_tunnel kick",
+      "verified_at": "2026-12-18T00:18:01.242Z",
+      "verified_on": "v2.9.0-r192: check-multiwan.sh 100% PASS + ash -n PASS",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -521,7 +521,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "e5e51b5ac28dd8efca8190982d3659ca47deb8115d918203443360a3021f8c15",
+          "sha256": "4d5626b9cbbcbbe268710654083d6b66c602f092cb5acacc8e4a00e77a529164",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
