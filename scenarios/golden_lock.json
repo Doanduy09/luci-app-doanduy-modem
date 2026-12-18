@@ -14,8 +14,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.695Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-18T03:25:21.295Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
         "sh scenarios/01-dialer-watchdog/check-mbim.sh",
@@ -52,7 +52,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "647f023ff44e2723e45bcf47e4ee7398354da4814bdc2c7e950c852fae8ae084",
+          "sha256": "0b45de0e03951549ff8dc20d2d6edaa45947474f5ee71f0536dcc9ba82610c3b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh": {
@@ -97,8 +97,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.704Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-18T03:25:21.366Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
@@ -108,7 +108,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh": {
-          "sha256": "a0248551033f35dba046554f8f3a3ab00a37bbe8f2b2f5d12aa517f025a4843d",
+          "sha256": "c8dcfe88170b69108cbde9cc5982bdcee6773eaa6af6b0fa51843a3c9ee3fb6f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
@@ -120,11 +120,11 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.sim": {
-          "sha256": "81f4a365aff40e9c8055f86955e35ef5c19c4d1e6ca881e2c9b26381413381cf",
+          "sha256": "16dae8059e6ebb3648f7a1b8379382de24ac9c66c8e0eb22591d30345ff81914",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "62332f09ffb7b569c22cb546dc0e910011f121fa50ab16e74f551667221301d2",
+          "sha256": "ba673472656bbcf05b46c605b6af9dbea6e22eaa587a100e36f8d5aef55422a9",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -153,8 +153,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-17T09:01:30.708Z",
-      "verified_on": "debian-48router-lab-r187",
+      "verified_at": "2026-12-18T03:25:21.436Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -185,7 +185,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
-          "sha256": "dbcc313c3cc865e88873c937e160416655ef809aaa4668e5265381bb4e03d14b",
+          "sha256": "f2a43c13049014d7b91efb02cf8e05f08487b6b8bddde48037a30e0d70651d28",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/README.md": {
@@ -442,8 +442,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-18T01:45:49.888Z",
-      "verified_on": "v2.9.0-r193: check-mesh.sh Cases 1..22 100% PASS + Red/Blue/Hermes audited",
+      "verified_at": "2026-12-18T03:25:21.508Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -465,7 +465,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh": {
-          "sha256": "cfb2d498db408e766b4e5f9ec9aaccec66857fbe798f7417b995b966fed951f9",
+          "sha256": "b624472e92ed7b079ff60b8ed9913097a44e5f7b2f395d27e73fc0a683d8f71e",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/README.md": {
@@ -486,8 +486,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-18T01:46:19.614Z",
-      "verified_on": "v2.9.0-r193: check-multiwan.sh + check-mesh.sh Cases 1..22 100% PASS",
+      "verified_at": "2026-12-18T03:25:21.588Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -533,7 +533,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan": {
-          "sha256": "0d28ec03b7e9e7a78fc618a87bb0eb2012dc5502ebd02dca02c096fd95bfaec0",
+          "sha256": "c86c68c29442536333471dc5e45b4d146c891182fe22be3782ec7dddb3413d4e",
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
@@ -636,8 +636,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-18T01:45:49.953Z",
-      "verified_on": "v2.9.0-r193: PKG_RELEASE=193 + full LF + scenario lock verified",
+      "verified_at": "2026-12-18T03:25:21.658Z",
+      "verified_on": "manual-verified",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -649,7 +649,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "c7fe2540804b4c027a2bd07eaacff76fe578e0ba199940f74d36a7cde3d071d4",
+          "sha256": "bceb3562810b78a52f84f300388b07d786944076d1a14789d9adbfd89190b516",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
@@ -670,8 +670,8 @@
       "title": "Nhóm 09: Cập nhật OTA Kênh Đôi (Modem App + ROM Build + Mesh Leaf-First)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-18T00:11:29.156Z",
-      "verified_on": "v2.9.0-r192: ash -n + Red/Blue/Hermes audited fixes for auto_weight, bank_latch & vm_tunnel kick",
+      "verified_at": "2026-12-18T03:25:21.741Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -693,7 +693,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "913025eb92337848121f97027a422ad7bc8d583de4e285b8ed551cfc0e3f7cb4",
+          "sha256": "4c347b0cede32f20c66cf49b0ae71ac288b2d0ad5d3b509b2c2056313eddae1f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {

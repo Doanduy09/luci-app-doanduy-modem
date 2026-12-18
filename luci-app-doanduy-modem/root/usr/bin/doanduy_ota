@@ -742,6 +742,7 @@ cmd_upgrade_app() {
 	else
 		set_job_state "installing" "Đang cài đặt ${new_v} (giữ nguyên cấu hình WAN 5G/Mesh)..." "app" 85
 	fi
+	: > /tmp/doanduy_ota_install.log 2>/dev/null || true
 	if ! /usr/bin/doanduy_pkg_helper.sh install "$tmp_pkg" 0 >/tmp/doanduy_ota_install.log 2>&1; then
 		rm -f "$tmp_pkg"
 		[ "$rom_pre" -eq 1 ] || set_job_state "error" "Cài đặt gói thất bại — xem /tmp/doanduy_ota_install.log" "app" 0
@@ -749,7 +750,7 @@ cmd_upgrade_app() {
 		echo '{"ok":false,"error":"install_failed"}'
 		return 1
 	fi
-	rm -f "$tmp_pkg"
+	rm -f "$tmp_pkg" /tmp/doanduy_ota_install.log
 	cmd_check >/dev/null || true
 	if [ "$rom_pre" -ne 1 ]; then
 		set_job_state "done" "Đã nâng cấp App lên ${new_v} thành công (không cần reboot)!" "app" 100
@@ -1024,7 +1025,7 @@ cmd_upgrade_rom() {
 }
 
 mesh_sign_call() {
-	local ip="$1" act="$2" mkey ts nonce sig
+	local ip="$1" act="$2" tmo="${3:-12}" mkey ts nonce sig tmp_out="/tmp/.mesh_ota_${ip}_$$.json"
 	mkey=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
 	[ -n "$mkey" ] && [ "$mkey" != "DoanduyMesh@2026!Sec" ] || return 1
 	ts=$(date +%s)
@@ -1033,20 +1034,41 @@ mesh_sign_call() {
 	[ "${#nonce}" -ge 8 ] || nonce=$(dd if=/dev/urandom bs=8 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"' 2>/dev/null || true)
 	[ "${#nonce}" -ge 8 ] || nonce=$(awk -v s="$(date +%s)$$" 'BEGIN{srand(s); printf "%08x%08x", int(rand()*2147483647), int(rand()*2147483647)}')
 	sig=$(printf 'ddota-v1|%s|%s|%s|%s' "$mkey" "$act" "$ts" "$nonce" | sha256sum | awk '{print $1}')
-	fetch_file "http://${ip}/cgi-bin/mesh_ota?action=${act}&ts=${ts}&nonce=${nonce}&sig=${sig}" "/tmp/.mesh_ota_${ip}.json" 12 || return 1
-	cat "/tmp/.mesh_ota_${ip}.json"
-	rm -f "/tmp/.mesh_ota_${ip}.json"
+	fetch_file "http://${ip}/cgi-bin/mesh_ota?action=${act}&ts=${ts}&nonce=${nonce}&sig=${sig}" "$tmp_out" "$tmo" || { rm -f "$tmp_out" 2>/dev/null || true; return 1; }
+	cat "$tmp_out"
+	rm -f "$tmp_out"
 }
 
 cmd_mesh_check() {
-	local local_st peers_ips="" out_items="" ip resp
-	local_st=$(cmd_check 2>/dev/null || cmd_status)
+	local local_st="{}" peers_ips="" out_items="" ip resp idx=0 loc_f="/tmp/.dd_mchk_loc_$$.json"
+	( (cmd_check 2>/dev/null || cmd_status) > "$loc_f" ) &
 	if [ -r /tmp/auto_mesh_status.json ]; then
 		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
 	fi
 	for ip in $peers_ips; do
 		[ -n "$ip" ] || continue
-		resp=$(mesh_sign_call "$ip" "check" 2>/dev/null || printf '{"error":"unreachable"}')
+		idx=$((idx + 1))
+		(
+			mesh_sign_call "$ip" "check" 6 > "/tmp/.dd_mchk_${idx}_$$.json" 2>/dev/null || printf '{"error":"unreachable"}' > "/tmp/.dd_mchk_${idx}_$$.json"
+		) &
+	done
+	wait
+	if [ -s "$loc_f" ] && jsonfilter -i "$loc_f" -e '@' >/dev/null 2>&1; then
+		local_st=$(cat "$loc_f")
+	else
+		local_st=$(cmd_status 2>/dev/null || printf '{}')
+	fi
+	rm -f "$loc_f" 2>/dev/null || true
+	idx=0
+	for ip in $peers_ips; do
+		[ -n "$ip" ] || continue
+		idx=$((idx + 1))
+		if [ -s "/tmp/.dd_mchk_${idx}_$$.json" ] && jsonfilter -i "/tmp/.dd_mchk_${idx}_$$.json" -e '@' >/dev/null 2>&1; then
+			resp=$(cat "/tmp/.dd_mchk_${idx}_$$.json")
+		else
+			resp='{"error":"unreachable"}'
+		fi
+		rm -f "/tmp/.dd_mchk_${idx}_$$.json" 2>/dev/null || true
 		[ -n "$out_items" ] && out_items="${out_items},"
 		out_items="${out_items}{\"ip\":\"$(json_escape "$ip")\",\"data\":${resp}}"
 	done

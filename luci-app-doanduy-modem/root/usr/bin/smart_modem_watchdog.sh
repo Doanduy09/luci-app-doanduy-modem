@@ -734,7 +734,12 @@ check_internet_status() {
         [ -r "$_lsf" ] && grep -qx 'HAD_V4=1' "$_lsf" 2>/dev/null && _had_v4=1
         [ -r "$_lsf" ] && grep -qx 'HAD_V6=1' "$_lsf" 2>/dev/null && _had_v6=1
         if [ "$v4_ok" -gt 0 ]; then
-            if [ "$pdp_req" != "IP" ] && { [ -n "$v6_addr" ] || [ "$_had_v6" -eq 1 ]; } && [ "$v6_ok" -eq 0 ] && [ "$v6_cap" -eq 0 ]; then
+            local _mw_blk_v6=0
+            if [ "$(uci -q get doanduy_mwan.main.enabled 2>/dev/null)" = "1" ] && \
+               [ "$(uci -q get doanduy_mwan.main.ipv6_mode 2>/dev/null)" = "block_leak" ]; then
+                _mw_blk_v6=1
+            fi
+            if [ "$_mw_blk_v6" -eq 0 ] && [ "$pdp_req" != "IP" ] && { [ -n "$v6_addr" ] || [ "$_had_v6" -eq 1 ]; } && [ "$v6_ok" -eq 0 ] && [ "$v6_cap" -eq 0 ]; then
                 WATCHDOG_FAMILY_STATE="v4_up_v6_degraded"
                 record_probe_state "v4_up_v6_degraded" "$iface" "$dev"
                 return 1

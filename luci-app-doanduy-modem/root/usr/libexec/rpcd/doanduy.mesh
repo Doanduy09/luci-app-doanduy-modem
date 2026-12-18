@@ -639,11 +639,31 @@ LUASETCFG
 					_url="http://${_ip}/cgi-bin/mesh_ota?action=${_act}&ts=${_ts}&nonce=${_nc}&sig=${_sg}"
 					curl -fsSL --connect-timeout 2 --max-time 2 "$_url" 2>/dev/null || uclient-fetch -q -T 2 -O - "$_url" 2>/dev/null
 				}
+				_my_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
+				[ -n "$_my_ip" ] || _my_ip="192.168.1.1"
 				_items=$(_v_loc)
 				if [ -r /tmp/auto_mesh_status.json ]; then
+					_v_targets=""
+					_m_ip=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.master_ip' 2>/dev/null | tr -cd '0-9.')
+					if [ -n "$_m_ip" ] && [ "$_m_ip" != "$_my_ip" ]; then
+						_v_targets="$_m_ip"
+					fi
 					for _pip in $(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null | tr -cd '0-9.\n'); do
-						[ -n "$_pip" ] || continue
-						_pr=$(_v_sign "$_pip" "vitals" 2>/dev/null || true)
+						[ -n "$_pip" ] && [ "$_pip" != "$_my_ip" ] || continue
+						case " $_v_targets " in *" $_pip "*) continue ;; esac
+						_v_targets="${_v_targets:+$_v_targets }$_pip"
+					done
+					_vi=0
+					for _pip in $_v_targets; do
+						_vi=$((_vi + 1))
+						( _v_sign "$_pip" "vitals" > "/tmp/.dd_vit_${_vi}_$$.json" 2>/dev/null || true ) &
+					done
+					wait
+					_vi=0
+					for _pip in $_v_targets; do
+						_vi=$((_vi + 1))
+						_pr=$(cat "/tmp/.dd_vit_${_vi}_$$.json" 2>/dev/null || true)
+						rm -f "/tmp/.dd_vit_${_vi}_$$.json" 2>/dev/null || true
 						case "$_pr" in
 							*'"ok":true'*)
 								_ptc=$(printf '%s' "$_pr" | jsonfilter -e '@.temp_c' 2>/dev/null | tr -dc '0-9')

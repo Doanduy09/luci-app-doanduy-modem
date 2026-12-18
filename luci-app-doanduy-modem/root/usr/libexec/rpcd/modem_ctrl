@@ -796,7 +796,7 @@ append_modem_entry() {
 	[ -n "$dev" ] && hw_str="${hw_str} • ${dev}"
 	[ -c "$at_port" ] && hw_str="${hw_str} • AT: ${at_port##*/}"
 
-	local state_str="Đang kết nối..."
+	local state_str="Chưa kết nối WAN (Sẵn sàng AT / Đổi IMEI)"
 	if [ "$if_up" = "true" ]; then
 		state_str="Đã kết nối (${iface:-auto}, Uptime $(fmt_uptime "$uptime"))"
 	elif [ -n "$iface" ]; then

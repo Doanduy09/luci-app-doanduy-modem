@@ -1274,6 +1274,35 @@ case "$1" in
 				elif [ -n "$active_rec_stg" ]; then
 					p3_rad_st="$active_rec_stg"
 				fi
+				# Reconcile stale waiting_ip if target WWAN interface subsequently obtained its live post-CFUN IPv4 lease
+				if [ "$p3_rad_st" = "waiting_ip" ]; then
+					_rc_if=$(read_snap_kv "$state_snap" LAST_RADIO_IFACE)
+					[ -n "$_rc_if" ] || _rc_if="duydoan_5g"
+					_rc_if=$(printf '%s' "$_rc_if" | tr -cd 'A-Za-z0-9_')
+					if [ -n "$_rc_if" ]; then
+						_rc_ifst=$(ubus -t 2 call "network.interface.${_rc_if}" status 2>/dev/null || true)
+						if [ -n "$_rc_ifst" ]; then
+							_rc_up=$(printf '%s' "$_rc_ifst" | jsonfilter -e '@.up' 2>/dev/null || true)
+							_rc_ip=$(printf '%s' "$_rc_ifst" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
+							_rc_upt=$(printf '%s' "$_rc_ifst" | jsonfilter -e '@.uptime' 2>/dev/null | tr -cd '0-9')
+							_rc_pre=""
+							[ -n "${_p3_snap:-}" ] && _rc_pre=$(printf '%s' "$_p3_snap" | jsonfilter -e '@.pre_ip' 2>/dev/null || true)
+							if [ "$_rc_up" = "true" ] && [ -n "$_rc_ip" ]; then
+								_rc_fresh=0
+								[ -n "$_rc_pre" ] && [ "$_rc_ip" != "$_rc_pre" ] && _rc_fresh=1
+								if [ "$_rc_fresh" -eq 0 ] && [ -n "$tx_epoch" ] && [ -n "$_rc_upt" ]; then
+									[ $((now_srv - _rc_upt)) -ge $((tx_epoch - 30)) ] && _rc_fresh=1
+								fi
+								if [ "$_rc_fresh" -eq 1 ]; then
+									p3_rad_st="recovered"
+									p3_ip_rec=1
+									p3_new_ip="$_rc_ip"
+									[ -n "$_rc_pre" ] && [ "$_rc_ip" != "$_rc_pre" ] && p3_ip_chg=1
+								fi
+							fi
+						fi
+					fi
+				fi
 				# Report full recovery honestly: require SMS submitted AND matching radio result confirmed recovered/waiting_ip!
 				ren_ok=0
 				if [ "$sms_sub" -eq 1 ]; then

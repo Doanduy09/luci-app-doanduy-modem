@@ -1113,7 +1113,7 @@ local function read_offload_runtime(mwan_enabled)
 	end
 
 	local reasons = {}
-	if offload_mode == "cpu" then
+	if offload_mode == "cpu" or (nss_drv and not nss_ecm) then
 		if uci_get("passwall2.@global[0].enabled") == "1"
 			or uci_get("passwall.@global[0].enabled") == "1"
 			or uci_get("nikki.config.enabled") == "1"

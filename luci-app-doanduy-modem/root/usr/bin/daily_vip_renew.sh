@@ -2720,7 +2720,7 @@ run_phase3_radio_cycle() {
                 fi
                 if [ "$up_ok" -eq 1 ]; then
                     _iw=0
-                    while [ "$_iw" -lt "${SMS_IP_WAIT:-15}" ]; do
+                    while [ "$_iw" -lt "${SMS_IP_WAIT:-45}" ]; do
                         sleep 1
                         _iw=$((_iw + 1))
                         _got_ip=$(renew_check_iface_ip "$target_iface" "$meta_ifname" || true)
@@ -2968,7 +2968,7 @@ _hook1_run_up_pending() {
             exit 0
         elif ubus call "network.interface.${_rec_if}" up </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 8>&- || ifup "$_rec_if" </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 8>&-; then
             _rec_up_ok=1
-            while [ "$_riw" -lt "${SMS_IP_WAIT:-15}" ]; do
+            while [ "$_riw" -lt "${SMS_IP_WAIT:-45}" ]; do
                 sleep 1
                 _riw=$((_riw + 1))
                 _rec_got_ip=$(renew_check_iface_ip "$_rec_if" "" || true)

@@ -798,9 +798,16 @@ has_modem_hardware() {
 }
 
 is_sierra_modem() {
-    local mt=""
+    local mt="" p="${1:-${port:-}}" vid="" rp="" rfv=""
     mt=$(cat /tmp/master_m_type 2>/dev/null || echo "")
-    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)" | grep -iqE "sierra|em919|em75|em74|mc74|1199"
+    if [ -n "$p" ] && [ -e "/sys/class/tty/${p##*/}/device" ]; then
+        rp=$(readlink -f "/sys/class/tty/${p##*/}/device" 2>/dev/null || true)
+        for _rel in "" "/.." "/../.." "/../../.."; do
+            [ -r "${rp}${_rel}/idVendor" ] && { vid=$(tr 'A-F' 'a-f' < "${rp}${_rel}/idVendor" 2>/dev/null); break; }
+        done
+    fi
+    [ -r /tmp/duydoan5g_rf_status.cache ] && rfv=$(awk -F= '$1~/^(RF_VENDOR|RF_MODEL)$/{print $2}' /tmp/duydoan5g_rf_status.cache 2>/dev/null | tr '\n' '|')
+    printf '%s' "${mt}|$(read_meta_kv META_VENDOR)|$(read_meta_kv META_MODEL)|$(read_meta_kv META_USB_VID)|${vid}|${rfv}" | grep -iqE "sierra|em919|em75|em74|mc74|1199"
 }
 
 is_fibocom_modem() {
