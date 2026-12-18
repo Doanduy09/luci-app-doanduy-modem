@@ -3683,26 +3683,12 @@ _mesh_reserved_ips_json() {
 	printf '{%s}' "$_out"
 }
 
-# Cold-Boot Fronthaul Gate: mute ONLY secondary Master-mode client VAPs via ip link down (ZERO wifi reload, ZERO touch on backhaul/STA)
-# until Gateway .1 responds to ping/ARP, with a hard monotonic 40s failsafe so clients never stay locked out even if .1 is offline!
-_mesh_boot_fronthaul_gate_maybe() {
-	[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] || return 0
-	[ -f /tmp/doanduy_boot_fh_gate_done ] && return 0
-	local _up_s _ph _lan_ip _gw_ip="192.168.1.1"
-	_up_s=$(awk '{print int($1)}' "${DOANDUY_PROC_UPTIME:-/proc/uptime}" 2>/dev/null || echo 999)
-	[ "${_up_s:-999}" -lt 40 ] 2>/dev/null || { : > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true; return 0; }
-	get_mesh_cfg
-	[ "$CFG_ENABLED" = "1" ] && [ "$CFG_MODE" != "controller" ] && [ "$CFG_MODE" != "standalone" ] || return 0
-	_ph=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
-	_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
-	[ "$_ph" = "paired" ] && [ -n "$_lan_ip" ] && [ "$_lan_ip" != "192.168.1.1" ] || return 0
-	_gw_ip="${_lan_ip%.*}.1"
-	if ping -c 1 -W 1 "$_gw_ip" >/dev/null 2>&1; then
-		: > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true
-		return 0
-	fi
-	# Identify ONLY Fronthaul Master VAPs (strictly exclude mesh backhaul SSIDs, STA/ApCli, bridges, ethernet)
-	local _bh1 _bh2 _bh3 _bh4 _bh5 _ifn _iwi _ssd _muted=""
+# Zero-Down Cold-Boot Fronthaul DHCP Guard: NEVER calls ip link down (preserving cfg80211/hostapd beacons & mt_wifi shared radios 100%).
+# When a secondary node boots before Primary .1 after a whole-house power outage (>=10s gateway wait while client VAPs are live),
+# triggers a one-shot clean station re-association (hostapd ubus del_client ban_time=0 / mt_wifi DisConnectAllSta=1) on Fronthaul VAPs ONLY
+# the instant Gateway .1 comes online so early-bird phones/TVs immediately grab a valid DHCP lease instead of sticking on APIPA 169.254.x.x!
+_mesh_list_fronthaul_master_vaps() {
+	local _bh1 _bh2 _bh3 _bh4 _bh5 _ifn _iwi _ssd _out=""
 	_bh1=$(uci -q get wireless.mesh_backhaul_ap.ssid 2>/dev/null || true)
 	_bh2=$(uci -q get wireless.mesh_relay_ap.ssid 2>/dev/null || true)
 	_bh3=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
@@ -3716,31 +3702,70 @@ _mesh_boot_fronthaul_gate_maybe() {
 		[ -n "$_ssd" ] || continue
 		[ "$_ssd" = "DOANDUY_MESH" ] || [ "$_ssd" = "DOANDUY_MESH_R" ] || [ "$_ssd" = "DOANDUY_MESH_JOIN" ] || \
 			[ "$_ssd" = "$_bh1" ] || [ "$_ssd" = "$_bh2" ] || [ "$_ssd" = "$_bh3" ] || [ "$_ssd" = "$_bh4" ] || [ "$_ssd" = "$_bh5" ] && continue
-		if ip link set dev "$_ifn" down 2>/dev/null; then
-			_muted="${_muted:+$_muted }$_ifn"
+		_out="${_out:+$_out }$_ifn"
+	done
+	printf '%s' "$_out"
+}
+
+_mesh_nudge_fronthaul_early_clients() {
+	local _vaps="$1" _ifn="" _cmac="" _refreshed=""
+	for _ifn in $_vaps; do
+		if ubus list "hostapd.${_ifn}" >/dev/null 2>&1; then
+			for _cmac in $(ubus call "hostapd.${_ifn}" get_clients 2>/dev/null | sed -n 's/^[[:space:]]*"\([0-9a-fA-F:]\{17\}\)"[[:space:]]*:[[:space:]]*{.*/\1/p'); do
+				ubus call "hostapd.${_ifn}" del_client "{\"addr\":\"${_cmac}\",\"reason\":4,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1 || true
+				_refreshed="${_refreshed:+$_refreshed }${_ifn}:${_cmac}"
+			done
+		elif command -v iwpriv >/dev/null 2>&1; then
+			case "$_ifn" in
+				ra[0-9]*|rax[0-9]*)
+					iwpriv "$_ifn" set DisConnectAllSta=1 >/dev/null 2>&1 || true
+					_refreshed="${_refreshed:+$_refreshed }${_ifn}"
+					;;
+			esac
 		fi
 	done
+	printf '%s' "$_refreshed"
+}
+
+_mesh_boot_fronthaul_gate_maybe() {
+	[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] || return 0
+	[ -f /tmp/doanduy_boot_fh_gate_done ] && return 0
+	local _up_s _ph _lan_ip _gw_ip="192.168.1.1" _tick_s="${DOANDUY_FH_GATE_TICK_S:-2}" _min_ticks="${DOANDUY_FH_GATE_MIN_TICKS:-5}"
+	_up_s=$(awk '{print int($1)}' "${DOANDUY_PROC_UPTIME:-/proc/uptime}" 2>/dev/null || echo 999)
+	[ "${_up_s:-999}" -lt 45 ] 2>/dev/null || { : > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true; return 0; }
+	get_mesh_cfg
+	[ "$CFG_ENABLED" = "1" ] && [ "$CFG_MODE" != "controller" ] && [ "$CFG_MODE" != "standalone" ] || return 0
+	_ph=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
+	_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+	[ "$_ph" = "paired" ] && [ -n "$_lan_ip" ] && [ "$_lan_ip" != "192.168.1.1" ] || return 0
+	_gw_ip="${_lan_ip%.*}.1"
 	: > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true
-	[ -n "$_muted" ] || return 0
-	printf '%s\n' "$_muted" > /tmp/doanduy_boot_fh_muted
+	if ping -c 1 -W 1 "$_gw_ip" >/dev/null 2>&1; then
+		logger -t doanduy_mesh "Boot Fronthaul Guard: gateway ${_gw_ip} already online at T+${_up_s}s (fast-path)" 2>/dev/null || true
+		return 0
+	fi
 	(
 		{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
-		_unmute_all() {
-			local _v=""
-			for _v in $_muted; do
-				ip link set dev "$_v" up 2>/dev/null || true
-			done
-			rm -f /tmp/doanduy_boot_fh_muted 2>/dev/null || true
-		}
-		trap '_unmute_all' EXIT INT TERM
+		_vap_wait_ticks=0
 		while :; do
 			_now_u=$(awk '{print int($1)}' "${DOANDUY_PROC_UPTIME:-/proc/uptime}" 2>/dev/null || echo 999)
-			if [ "${_now_u:-999}" -ge 40 ] 2>/dev/null || ping -c 1 -W 1 "$_gw_ip" >/dev/null 2>&1; then
-				_unmute_all
-				logger -t doanduy_mesh "Boot Fronthaul Gate: unmuted client Wi-Fi (${_muted}) at T+${_now_u}s (gw=${_gw_ip})" 2>/dev/null || true
+			if ping -c 1 -W 1 "$_gw_ip" >/dev/null 2>&1; then
+				if [ "$_vap_wait_ticks" -ge "$_min_ticks" ]; then
+					_live_vaps=$(_mesh_list_fronthaul_master_vaps)
+					_nudged=$(_mesh_nudge_fronthaul_early_clients "$_live_vaps")
+					logger -t doanduy_mesh "Boot Fronthaul Guard: gateway ${_gw_ip} ready at T+${_now_u}s after ${_vap_wait_ticks} ticks -> DHCP refresh (${_nudged:-none})" 2>/dev/null || true
+				else
+					logger -t doanduy_mesh "Boot Fronthaul Guard: gateway ${_gw_ip} ready at T+${_now_u}s (${_vap_wait_ticks} ticks, zero client kick)" 2>/dev/null || true
+				fi
 				break
 			fi
-			sleep 2
+			[ "${_now_u:-999}" -ge 95 ] 2>/dev/null && {
+				logger -t doanduy_mesh "Boot Fronthaul Guard: gateway ${_gw_ip} still unreachable at T+${_now_u}s -> passive exit (VAPs untouched)" 2>/dev/null || true
+				break
+			}
+			_cur_vaps=$(_mesh_list_fronthaul_master_vaps)
+			[ -n "$_cur_vaps" ] && _vap_wait_ticks=$((_vap_wait_ticks + 1))
+			sleep "$_tick_s"
 		done
 	) </dev/null >/dev/null 2>&1 &
 }

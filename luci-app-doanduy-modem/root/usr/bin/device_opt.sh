@@ -585,9 +585,11 @@ apply_soc_tuning() {
 	fi
 
 
-	# 4. Thermal & idle power hygiene: use responsive schedutil governor when hardware offload (NSS/PPE/HNAT) carries data-plane, and silence unused 2.4GHz apcli0 background scans
+	# [VERIFIED-GOLDEN: r199-soc-radio-and-governor-hygiene | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+	# 4. Thermal & idle power hygiene: keep Qualcomm qca-nss-pbuf native 'performance' governor intact (zero DVFS NSS flow-setup jitter & zero S95qca-nss-pbuf conflict),
+	# use schedutil on non-NSS hardware-offloaded SoCs when available, and silence unused 2.4GHz apcli0 background scans on MediaTek 5GHz backhaul nodes.
 	local _gov_f _av_f
-	if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+	if [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
 		for _gov_f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
 			[ -w "$_gov_f" ] || continue
 			_av_f="${_gov_f%scaling_governor}scaling_available_governors"
@@ -604,6 +606,7 @@ apply_soc_tuning() {
 			ip link set dev apcli0 down >/dev/null 2>&1 || true
 		fi
 	fi
+	# [/VERIFIED-GOLDEN]
 
 	# 3. Re-apply RPS on all active interfaces using proto=duydoan5g
 	local wifc

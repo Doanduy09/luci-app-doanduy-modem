@@ -5042,6 +5042,7 @@ while [ "$STOP_REQ" = "0" ]; do
         if [ "$MBIM_LAST_FAIL_STAGE" = "caps" ]; then
             [ -r "/tmp/duydoan5g_caps_streak_${interface}" ] && caps_fail_streak=$(tr -dc '0-9' < "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || echo 0)
             caps_fail_streak=$(( ${caps_fail_streak:-0} + 1 ))
+            # [VERIFIED-GOLDEN: r199-sierra-coldboot-oneshot-fastreset | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
             # One-shot cold-boot fast-track AT!RESET for VBUS-powered Sierra USB modems (VID 1199, uptime < 120s): cuts 138s warm-reboot wait to ~60s while strictly forbidding reset loops!
             _b_up=$(awk '{print int($1)}' "${DOANDUY_PROC_UPTIME:-/proc/uptime}" 2>/dev/null || echo 999)
             if [ "${_b_up:-999}" -lt 120 ] 2>/dev/null && [ "${MBIM_CTRL_STALLED:-0}" = "1" ] && [ "${MBIM_LAST_FAIL_RC:-0}" = "124" ] && \
@@ -5050,6 +5051,7 @@ while [ "$STOP_REQ" = "0" ]; do
                 caps_fail_streak=3
                 logger -t duydoan5g "Cold-boot VBUS MBIM wedge detected on Sierra ($IFNAME, T+${_b_up}s) -> one-shot fast-track AT!RESET"
             fi
+            # [/VERIFIED-GOLDEN]
             printf '%d\n' "$caps_fail_streak" > "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
             recover_stalled_mbim_caps "$caps_fail_streak" || true
         else
