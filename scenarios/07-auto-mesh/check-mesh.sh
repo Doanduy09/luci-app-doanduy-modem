@@ -1783,6 +1783,10 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     ! grep -q 'ibrname' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'table inet dd_mesh_l2_l3_guard' "$_l2g_test_nft"
+    grep -q 'meta iifname "br-lan" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
     [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
     unset -f nft
@@ -1996,6 +2000,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-' "$auto_mesh"
   sed -n '/^_mesh_is_wan_web_exposed() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_ip6sadr.sh"
   sed -n '/^_mesh_extract_nonll_ip6_route_specs() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_ip6sadr.sh"
+  sed -n '/^_mesh_canon_v6_64() {$/,/^_mesh_teardown_node_donor_uplink() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_ip6sadr.sh"
   sed -n '/^sync_node_services() {$/,/^set_bridge_stp_prio() {$/p' "$auto_mesh" | sed "\$d; s|/etc/init.d|$fixture/c23_initd|g; s|/etc/config/adshield_status|$fixture/c23_ad_st|g; s|/proc/sys|$fixture/c23_procsys|g; s|/tmp/resolv.conf|$fixture/c23_resolv.conf|g; s|/tmp/.resolv.conf.mesh|$fixture/c23_resolv.tmp|g; s|/var/run/doanduy_mwan|$fixture/c23_mwan_run|g" >> "$fixture/fn_ip6sadr.sh"
   . "$fixture/fn_ip6sadr.sh"
   [ "$(printf 'default from 2401:d800:933:a9e3::/64 via fe80::1 dev eth2 proto static metric 512 pref medium\n' | _mesh_extract_nonll_ip6_route_specs 1)" = "default from 2401:d800:933:a9e3::/64 via fe80::1 dev eth2 metric 512" ]
@@ -2047,18 +2052,27 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
         printf 'fe80::/64 proto kernel metric 256\n'
         printf '2401:d800:933:a9e3::/64 from :: proto kernel metric 256\n'
         ;;
-      "-6 route del "*)
+      "-6 route show table main dev lo proto static metric 2147483647")
+        printf 'unreachable 2401:d800:b45:233::/64 dev lo proto static metric 2147483647 pref medium\n'
+        ;;
+      "-6 rule show")
+        printf '20000:\tfrom all to 2401:d800:b45:233:200:11ff:fe12:1314/64 lookup 299\n'
+        ;;
+      "-6 route del "*|"-6 route replace "*)
         echo "$*" >> "$fixture/c23_ip6_del"
         ;;
     esac
     return 0
   }
+  MESH_DONOR_V6_STATE_FILE="$fixture/c23_donor_v6_saved"
   sync_node_services l2_node
   grep -q 'delete globals.ula_prefix' "$fixture/c23_net_ops"
   grep -q 'set lan.delegate=0' "$fixture/c23_net_ops"
   grep -q 'set lan.ip6class=none' "$fixture/c23_net_ops"
   grep -q 'net.ipv6.conf.br-lan.accept_ra=0' "$fixture/c23_net_ops"
   grep -q '^-6 route del 2401:d800:933:a9e3::/64 from :: metric 256 dev br-lan$' "$fixture/c23_ip6_del"
+  grep -q '^-6 route del unreachable 2401:d800:b45:233::/64 dev lo metric 2147483647 table main$' "$fixture/c23_ip6_del"
+  grep -q '^-6 route replace unreachable 2401:d800:b45:233::/64 dev lo metric 2147483647 table 299$' "$fixture/c23_ip6_del"
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master Donor bonding, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

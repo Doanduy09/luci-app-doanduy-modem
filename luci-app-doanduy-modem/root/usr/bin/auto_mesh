@@ -4176,13 +4176,16 @@ table ip dd_mesh_gre_ecn {
 }
 NFT_GRE
 		fi
-		local _cur_l2g="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err="" _lm=""
+		local _cur_l2g="" _cur_l3g="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err="" _lm="" _safe_ldev=""
 		printf '%s' "$_bh_pfx" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' || _bh_pfx="172.31.253"
+		printf '%s' "$_ldev" | grep -qE '^[A-Za-z0-9_.-]+$' && _safe_ldev="$_ldev"
 		_lm=$(cat "/sys/class/net/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
 		printf '%s' "$_lm" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || _lm=""
 		_cur_l2g=$(nft list table bridge dd_mesh_l2_guard 2>/dev/null || true)
-		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }'; }; then
+		_cur_l3g=$(nft list table inet dd_mesh_l2_l3_guard 2>/dev/null || true)
+		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop"; }; }; then
 			nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
+			nft delete table inet dd_mesh_l2_l3_guard 2>/dev/null || true
 			if ! _nft_err=$({
 				printf 'table bridge dd_mesh_l2_guard {\n'
 				printf '\tchain forward {\n'
@@ -4193,6 +4196,8 @@ NFT_GRE
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t\tmeta oifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
@@ -4204,6 +4209,22 @@ NFT_GRE
 				printf '\t\tmeta iifname "dd_l2_*" vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
 				printf '\t}\n'
 				printf '}\n'
+				if [ -n "$_safe_ldev" ]; then
+					printf 'table inet dd_mesh_l2_l3_guard {\n'
+					printf '\tchain input {\n'
+					printf '\t\ttype filter hook input priority -10; policy accept;\n'
+					printf '\t\tmeta iifname "%s" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t}\n'
+					printf '\tchain forward {\n'
+					printf '\t\ttype filter hook forward priority -10; policy accept;\n'
+					printf '\t\tmeta iifname "%s" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t}\n'
+					printf '}\n'
+				fi
 			} | nft -f - 2>&1); then
 				logger -t doanduy_mesh "dd_mesh_l2_guard nft apply failed: ${_nft_err}" 2>/dev/null || true
 			fi
@@ -4223,6 +4244,7 @@ _mesh_teardown_l2_tunnels() {
 	done
 	if [ "$_prefix" = "${FLAT_L2_TUN_PREFIX:-dd_l2_}" ] && command -v nft >/dev/null 2>&1; then
 		nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
+		nft delete table inet dd_mesh_l2_l3_guard 2>/dev/null || true
 		nft delete table ip dd_mesh_gre_ecn 2>/dev/null || true
 		nft delete table inet dd_mesh_mss 2>/dev/null || true
 	fi
@@ -4506,14 +4528,89 @@ _mesh_calc_donor_tun_mtu() {
 	printf '%s\n' "$_res"
 }
 
+_mesh_canon_v6_64() {
+	awk '
+	{
+		for (i = 1; i <= NF; i++) {
+			tok = tolower($i)
+			if (tok !~ /\/64$/) continue
+			sub(/\/64$/, "", tok)
+			if (tok !~ /^[0-9a-f:]+$/ || tok ~ /^(fe80:|ff[0-9a-f][0-9a-f]:)/) continue
+			delete H; delete L; delete R
+			pos = index(tok, "::")
+			if (pos > 0) {
+				left = substr(tok, 1, pos - 1)
+				right = substr(tok, pos + 2)
+				nl = (left == "" ? 0 : split(left, L, ":"))
+				nr = (right == "" ? 0 : split(right, R, ":"))
+				if (nl + nr > 8) continue
+				for (k = 1; k <= nl; k++) H[k] = L[k]
+				for (k = nl + 1; k <= 8 - nr; k++) H[k] = "0"
+				for (k = 1; k <= nr; k++) H[8 - nr + k] = R[k]
+			} else {
+				if (split(tok, H, ":") != 8) continue
+			}
+			for (k = 1; k <= 4; k++) {
+				sub(/^0+/, "", H[k])
+				if (H[k] == "") H[k] = "0"
+			}
+			p = H[1] ":" H[2] ":" H[3] ":" H[4] "::/64"
+			if (!seen[p]++) print p
+		}
+	}'
+}
+
+_mesh_extract_rule_v6_net64s() {
+	ip -6 rule show 2>/dev/null | awk '/lookup 299([[:space:]]|$)/{for(i=1;i<=NF;i++) if($i=="to" && (i+1)<=NF) print $(i+1)}' | _mesh_canon_v6_64
+}
+
+_mesh_reconcile_l2_v6_isolation() {
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
+	local _ldev_v6="${1:-}" _dr6="" _p6="" _act64="" _c64="" _ex64="" _ex_can=""
+	[ -n "$_ldev_v6" ] || _ldev_v6=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+	[ -n "$_ldev_v6" ] || _ldev_v6="br-lan"
+	ip -6 route show default table main 2>/dev/null | while IFS= read -r _dr6; do
+		[ -n "$_dr6" ] || continue
+		case " $_dr6 " in *" dev ${_ldev_v6} "*|*" dev lo "*) continue ;; esac
+		local _rspec6=""
+		_rspec6=$(printf '%s\n' "$_dr6" | _mesh_extract_nonll_ip6_route_specs 1)
+		if [ -n "$_rspec6" ]; then
+			ip -6 route replace $_rspec6 table 299 2>/dev/null || true
+			ip -6 route del $_rspec6 table main 2>/dev/null || true
+		fi
+	done
+	ip -6 addr flush dev "$_ldev_v6" scope global 2>/dev/null || true
+	ip -6 route show dev "$_ldev_v6" 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 0 | while IFS= read -r _p6; do
+		[ -n "$_p6" ] && ip -6 route del $_p6 dev "$_ldev_v6" 2>/dev/null || true
+	done
+	# Purge orphaned RFC 7084 prefix-delegation sink routes (`unreachable .../64 dev lo metric 2147483647`) from `table main` on `l2_node`s
+	ip -6 route show table main dev lo proto static metric 2147483647 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 1 | while IFS= read -r _p6; do
+		[ -n "$_p6" ] && ip -6 route del $_p6 table main 2>/dev/null || true
+	done
+	# Prevent `ip -6 rule 20000: to <addr>/64 lookup 299` off-link default-route bounce loops by anchoring an `unreachable <net64>/64 metric 2147483647` backstop in `table 299`
+	_act64=" $(_mesh_extract_rule_v6_net64s | tr '\n' ' ') "
+	for _c64 in $_act64; do
+		[ -n "$_c64" ] && ip -6 route replace unreachable "$_c64" dev lo metric 2147483647 table 299 2>/dev/null || true
+	done
+	ip -6 route show table 299 dev lo metric 2147483647 2>/dev/null | awk '$1=="unreachable" && $2 ~ /\/64$/{print $2}' | while IFS= read -r _ex64; do
+		[ -n "$_ex64" ] || continue
+		_ex_can=$(printf '%s\n' "$_ex64" | _mesh_canon_v6_64)
+		case "$_act64" in
+			*" ${_ex_can:-$_ex64} "*) ;;
+			*) ip -6 route del unreachable "$_ex64" dev lo metric 2147483647 table 299 2>/dev/null || true ;;
+		esac
+	done
+}
+
 _mesh_teardown_node_donor_uplink() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
-	local _did_ch=0 _f_ch=0 _td="" _bn="" _nops="" _fops="" _dv6_f="${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}"
-	if [ -n "$(_mesh_uci_get_committed network mesh_donor_tun 2>/dev/null || true)" ] || [ -f "$_dv6_f" ]; then
+	local _did_ch=0 _f_ch=0 _td="" _bn="" _nops="" _fops="" _keep_l2_v6=0 _dv6_f="${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}"
+	_mesh_is_l2_mode_active && _keep_l2_v6=1
+	if [ -n "$(_mesh_uci_get_committed network mesh_donor_tun 2>/dev/null || true)" ] || { [ "$_keep_l2_v6" = "0" ] && [ -f "$_dv6_f" ]; }; then
 		_nops=$(mktemp /tmp/dd_mesh_dntd.XXXXXX 2>/dev/null || true)
 		if [ -n "$_nops" ] && [ -f "$_nops" ]; then
 			[ -n "$(_mesh_uci_get_committed network mesh_donor_tun 2>/dev/null || true)" ] && printf 'delete mesh_donor_tun\n' >> "$_nops"
-			if [ -f "$_dv6_f" ]; then
+			if [ "$_keep_l2_v6" = "0" ] && [ -f "$_dv6_f" ]; then
 				local _dk="" _dv="" _dif="" _dopt=""
 				while IFS='=' read -r _dk _dv; do
 					case "$_dk" in
@@ -4533,7 +4630,8 @@ _mesh_teardown_node_donor_uplink() {
 			if [ -s "$_nops" ]; then
 				_mesh_uci_apply_isolated network "$_nops" && _did_ch=1 || true
 			fi
-			rm -f "$_nops" "$_dv6_f" 2>/dev/null || true
+			rm -f "$_nops" 2>/dev/null || true
+			[ "$_keep_l2_v6" = "0" ] && rm -f "$_dv6_f" 2>/dev/null || true
 		fi
 	fi
 	if [ -n "$(_mesh_uci_get_committed firewall mesh_donor_zone 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_donor_to_wan 2>/dev/null || true)" ]; then
@@ -4556,7 +4654,11 @@ _mesh_teardown_node_donor_uplink() {
 		[ -n "$_rp" ] && ip -4 rule del pref "$_rp" 2>/dev/null || true
 	done
 	ip -4 route flush table 299 2>/dev/null || true
-	ip -6 route flush table 299 2>/dev/null || true
+	if [ "$_keep_l2_v6" = "0" ]; then
+		ip -6 route flush table 299 2>/dev/null || true
+	else
+		_mesh_reconcile_l2_v6_isolation ""
+	fi
 	rm -f /tmp/doanduy_mesh_donor_tbl299_sig /tmp/doanduy_mesh_donor_slot_active /tmp/doanduy_mesh_donor_verified_wan /tmp/doanduy_mesh_donor_verified_devs /tmp/doanduy_mesh_donor_l7_cache 2>/dev/null || true
 	[ "$_did_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
 	_mesh_reconcile_dynamic_v6_subif
@@ -4567,7 +4669,7 @@ _mesh_teardown_node_donor_uplink() {
 _mesh_reconcile_dynamic_v6_subif() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || return 0
-	local _pif="" _sub6="" _v6_st="" _want_t6="" _want_del_opt="" _want_del="true" _live_t6="" _live_del="" _v6_m="" _t6_json="" _del_json=""
+	local _pif="" _sub6="" _v6_st="" _want_t6="" _want_del_opt="" _want_del="true" _live_t6="" _live_del="" _v6_m="" _t6_json="" _del_json="" _old_pfxs="" _op=""
 	for _pif in duydoan_5g wan; do
 		_sub6="${_pif}_6"
 		ubus list 2>/dev/null | grep -qx "network.interface.${_sub6}" || continue
@@ -4582,6 +4684,7 @@ _mesh_reconcile_dynamic_v6_subif() {
 		if [ "${_live_t6:-}" = "${_want_t6:-}" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
 			continue
 		fi
+		_old_pfxs=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-prefix"][*]' 2>/dev/null | awk '{a=""; m=""; if (match($0, /"address":"[^"]+"/)) {s=substr($0,RSTART+11,RLENGTH-12); a=s}; if (match($0, /"mask":[0-9]+/)) {s=substr($0,RSTART+7,RLENGTH-7); m=s}; if (a!="" && m!="") print a "/" m}' || true)
 		_v6_m=$(printf '%s' "$_v6_st" | jsonfilter -e '@.metric' 2>/dev/null | tr -cd '0-9' || true)
 		[ -n "$_v6_m" ] || _v6_m=$(_mesh_uci_get_committed network "${_pif}.metric" 2>/dev/null | tr -cd '0-9' || true)
 		[ -n "$_v6_m" ] || _v6_m=10
@@ -4594,6 +4697,11 @@ _mesh_reconcile_dynamic_v6_subif() {
 		fi
 		ubus call "network.interface.${_sub6}" down >/dev/null 2>&1 || true
 		ubus call "network.interface.${_sub6}" remove >/dev/null 2>&1 || true
+		if [ "$_want_del" = "false" ] && [ -n "$_old_pfxs" ]; then
+			for _op in $_old_pfxs; do
+				ip -6 route del unreachable "$_op" dev lo metric 2147483647 table main 2>/dev/null || true
+			done
+		fi
 		ubus call network add_dynamic "$(printf '{"name":"%s","ifname":"@%s","proto":"dhcpv6","iface_464xlat":"0","zone":"wan","metric":%s%s%s}' "$_sub6" "$_pif" "$_v6_m" "$_del_json" "$_t6_json")" >/dev/null 2>&1 || true
 	done
 }
@@ -4770,7 +4878,7 @@ EOF_DF
 	[ "$_n_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
 	{ [ "$_f_ch" = "1" ] || [ "$_n_ch" = "1" ]; } && [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
 	if _mesh_is_l2_mode_active; then
-		local _ldev_v6="" _dr6="" _sub6="" _p6=""
+		local _ldev_v6="" _sub6=""
 		_ldev_v6=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
 		[ -n "$_ldev_v6" ] || _ldev_v6="br-lan"
 		_mesh_reconcile_dynamic_v6_subif
@@ -4779,20 +4887,7 @@ EOF_DF
 				ubus call "network.interface.${_sub6}" renew >/dev/null 2>&1 || true
 			done
 		fi
-		ip -6 route show default table main 2>/dev/null | while IFS= read -r _dr6; do
-			[ -n "$_dr6" ] || continue
-			case " $_dr6 " in *" dev ${_ldev_v6} "*|*" dev lo "*) continue ;; esac
-			local _rspec6=""
-			_rspec6=$(printf '%s\n' "$_dr6" | _mesh_extract_nonll_ip6_route_specs 1)
-			if [ -n "$_rspec6" ]; then
-				ip -6 route replace $_rspec6 table 299 2>/dev/null || true
-				ip -6 route del $_rspec6 table main 2>/dev/null || true
-			fi
-		done
-		ip -6 addr flush dev "$_ldev_v6" scope global 2>/dev/null || true
-		ip -6 route show dev "$_ldev_v6" 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 0 | while IFS= read -r _p6; do
-			[ -n "$_p6" ] && ip -6 route del $_p6 dev "$_ldev_v6" 2>/dev/null || true
-		done
+		_mesh_reconcile_l2_v6_isolation "$_ldev_v6"
 	fi
 
 	local _nh_args="" _nh_cnt=0 _sig="" _old_sig="" _vd_rp=""
@@ -6018,6 +6113,24 @@ sync_node_services() {
 			[ "$(cat /proc/sys/net/ipv6/conf/br-lan/autoconf 2>/dev/null || echo 0)" != "0" ] && _ip6_leaked=1
 			ip -6 addr show dev br-lan scope global 2>/dev/null | grep -q "inet6 " && _ip6_leaked=1
 			[ -n "$(ip -6 route show dev br-lan 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 0)" ] && _ip6_leaked=1
+			[ -n "$(ip -6 route show table main dev lo proto static metric 2147483647 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 1)" ] && _ip6_leaked=1
+			if command -v _mesh_canon_v6_64 >/dev/null 2>&1 && command -v _mesh_extract_rule_v6_net64s >/dev/null 2>&1; then
+				local _chk64="" _ex299=""
+				_ex299=" $(ip -6 route show table 299 dev lo metric 2147483647 2>/dev/null | awk '$1=="unreachable" && $2 ~ /\/64$/{print $2}' | _mesh_canon_v6_64 | tr '\n' ' ') "
+				for _chk64 in $(_mesh_extract_rule_v6_net64s); do
+					case "$_ex299" in *" ${_chk64} "*) ;; *) _ip6_leaked=1; break ;; esac
+				done
+			fi
+			local _l2_chk_dw=""
+			for _l2_chk_dw in duydoan_5g wan wan6; do
+				[ -n "$(_mesh_uci_get_committed network "$_l2_chk_dw" 2>/dev/null || true)" ] || continue
+				if [ "$(_mesh_uci_get_committed network "${_l2_chk_dw}.ip6table" 2>/dev/null || true)" != "299" ] || \
+				   [ "$(_mesh_uci_get_committed network "${_l2_chk_dw}.delegate" 2>/dev/null || true)" != "0" ]; then
+					_ip6_leaked=1; break
+				fi
+			done
+		elif [ "$mode" = "l3_node" ] && [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -f "${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}" ]; then
+			_ip6_leaked=1
 		fi
 		if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" = "$mode" ] && [ "$_dm_still_up" = "0" ] && [ "$_mwan_still_up" = "0" ] && [ "$_ad_leaked" = "0" ] && [ "$_wd_mismatch" = "0" ] && [ "$_ip6_leaked" = "0" ] && [ -f "$NODE_PAUSED_FLAG" ] && { [ "$mode" != "l3_node" ] || [ ! -f "$NODE_SVC_L3_PENDING" ]; }; then
 			if [ "$mode" = "l2_node" ] && grep -qE '^nameserver[[:space:]]+(127\.0\.0\.1|::1)$' /tmp/resolv.conf 2>/dev/null; then
@@ -6079,24 +6192,44 @@ sync_node_services() {
 					_b_ac=$(cat /proc/sys/net/ipv6/conf/br-lan/autoconf 2>/dev/null | tr -cd '0-9'); [ -n "$_b_ac" ] || _b_ac="1"
 					printf 'globals_ula_prefix=%s\nlan_delegate=%s\nlan_ip6class=%s\nbrlan_accept_ra=%s\nbrlan_autoconf=%s\n' "$_b_ula" "$_b_del" "$_b_cls" "$_b_ra" "$_b_ac" >> "$NODE_SVC_STATE_FILE" 2>/dev/null || true
 				fi
-				if [ -n "$(_mesh_uci_get_committed network lan.ip6assign 2>/dev/null || true)" ] || \
-				   [ -n "$(_mesh_uci_get_committed network lan.ip6hint 2>/dev/null || true)" ] || \
-				   [ -n "$(_mesh_uci_get_committed network globals.ula_prefix 2>/dev/null || true)" ] || \
-				   [ "$(_mesh_uci_get_committed network lan.delegate 2>/dev/null || true)" != "0" ] || \
-				   [ "$(_mesh_uci_get_committed network lan.ip6class 2>/dev/null || true)" != "none" ]; then
-					local _ip6_ops=""
-					_ip6_ops=$(mktemp /tmp/dd_mesh_noip6.XXXXXX 2>/dev/null || true)
-					if [ -n "$_ip6_ops" ] && [ -f "$_ip6_ops" ]; then
-						printf 'delete lan.ip6assign\ndelete lan.ip6hint\ndelete globals.ula_prefix\nset lan.delegate=0\nset lan.ip6class=none\n' > "$_ip6_ops"
-						_mesh_uci_apply_isolated network "$_ip6_ops" && ubus -t 3 call network reload >/dev/null 2>&1 || true
-						rm -f "$_ip6_ops" 2>/dev/null || true
+				local _ip6_ops="" _l2_dw="" _dv6_lf="${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}"
+				_ip6_ops=$(mktemp /tmp/dd_mesh_noip6.XXXXXX 2>/dev/null || true)
+				if [ -n "$_ip6_ops" ] && [ -f "$_ip6_ops" ]; then
+					if [ -n "$(_mesh_uci_get_committed network lan.ip6assign 2>/dev/null || true)" ] || \
+					   [ -n "$(_mesh_uci_get_committed network lan.ip6hint 2>/dev/null || true)" ] || \
+					   [ -n "$(_mesh_uci_get_committed network globals.ula_prefix 2>/dev/null || true)" ] || \
+					   [ "$(_mesh_uci_get_committed network lan.delegate 2>/dev/null || true)" != "0" ] || \
+					   [ "$(_mesh_uci_get_committed network lan.ip6class 2>/dev/null || true)" != "none" ]; then
+						printf 'delete lan.ip6assign\ndelete lan.ip6hint\ndelete globals.ula_prefix\nset lan.delegate=0\nset lan.ip6class=none\n' >> "$_ip6_ops"
 					fi
+					for _l2_dw in duydoan_5g wan wan6; do
+						[ -n "$(_mesh_uci_get_committed network "$_l2_dw" 2>/dev/null || true)" ] || continue
+						if ! grep -q "^${_l2_dw}\.ip6table=" "$_dv6_lf" 2>/dev/null; then
+							local _lt6="" _ld6=""
+							_lt6=$(_mesh_uci_get_committed network "${_l2_dw}.ip6table" 2>/dev/null || true); [ -n "$_lt6" ] || _lt6="__unset__"
+							_ld6=$(_mesh_uci_get_committed network "${_l2_dw}.delegate" 2>/dev/null || true); [ -n "$_ld6" ] || _ld6="__unset__"
+							printf '%s.ip6table=%s\n%s.delegate=%s\n' "$_l2_dw" "$_lt6" "$_l2_dw" "$_ld6" >> "$_dv6_lf" 2>/dev/null || true
+						fi
+						if [ "$(_mesh_uci_get_committed network "${_l2_dw}.ip6table" 2>/dev/null || true)" != "299" ] || \
+						   [ "$(_mesh_uci_get_committed network "${_l2_dw}.delegate" 2>/dev/null || true)" != "0" ]; then
+							printf 'set %s.ip6table=299\nset %s.delegate=0\n' "$_l2_dw" "$_l2_dw" >> "$_ip6_ops"
+						fi
+					done
+					if [ -s "$_ip6_ops" ]; then
+						_mesh_uci_apply_isolated network "$_ip6_ops" && ubus -t 3 call network reload >/dev/null 2>&1 || true
+					fi
+					rm -f "$_ip6_ops" 2>/dev/null || true
 				fi
 				sysctl -qw net.ipv6.conf.br-lan.accept_ra=0 net.ipv6.conf.br-lan.autoconf=0 2>/dev/null || true
-				ip -6 addr flush dev br-lan scope global 2>/dev/null || true
-				ip -6 route show dev br-lan 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 0 | while IFS= read -r _p; do
-					[ -n "$_p" ] && ip -6 route del $_p dev br-lan 2>/dev/null || true
-				done
+				command -v _mesh_reconcile_dynamic_v6_subif >/dev/null 2>&1 && _mesh_reconcile_dynamic_v6_subif
+				if command -v _mesh_reconcile_l2_v6_isolation >/dev/null 2>&1; then
+					_mesh_reconcile_l2_v6_isolation "br-lan"
+				else
+					ip -6 addr flush dev br-lan scope global 2>/dev/null || true
+					ip -6 route show dev br-lan 2>/dev/null | _mesh_extract_nonll_ip6_route_specs 0 | while IFS= read -r _p; do
+						[ -n "$_p" ] && ip -6 route del $_p dev br-lan 2>/dev/null || true
+					done
+				fi
 			fi
 			local _mw_kpid=""
 			[ -r /var/run/doanduy_mwan/daemon.pid ] && _mw_kpid=$(tr -cd '0-9' < /var/run/doanduy_mwan/daemon.pid 2>/dev/null || true)
@@ -6110,6 +6243,30 @@ sync_node_services() {
 			fi
 			if [ -x /usr/bin/doanduy_mwan ] && { [ -s /var/run/doanduy_mwan/owned_rules ] || { command -v nft >/dev/null 2>&1 && nft list tables 2>/dev/null | grep -qx 'table inet doanduy_mwan'; }; }; then
 				/usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || true
+			fi
+		elif [ "$mode" = "l3_node" ] && [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -f "${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}" ]; then
+			local _l3_ops="" _l3_dk="" _l3_dv="" _l3_dif="" _l3_dopt="" _dv6_l3f="${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}"
+			_l3_ops=$(mktemp /tmp/dd_mesh_l3v6.XXXXXX 2>/dev/null || true)
+			if [ -n "$_l3_ops" ] && [ -f "$_l3_ops" ]; then
+				while IFS='=' read -r _l3_dk _l3_dv; do
+					case "$_l3_dk" in
+						*.ip6table|*.delegate)
+							_l3_dif="${_l3_dk%%.*}"; _l3_dopt="${_l3_dk#*.}"
+							[ -n "$(_mesh_uci_get_committed network "$_l3_dif" 2>/dev/null || true)" ] || continue
+							if [ "$_l3_dv" = "__unset__" ] || [ -z "$_l3_dv" ]; then
+								printf 'delete %s.%s\n' "$_l3_dif" "$_l3_dopt" >> "$_l3_ops"
+							else
+								printf 'set %s.%s=%s\n' "$_l3_dif" "$_l3_dopt" "$_l3_dv" >> "$_l3_ops"
+							fi
+							;;
+					esac
+				done < "$_dv6_l3f"
+				rm -f "$_dv6_l3f" 2>/dev/null || true
+				if [ -s "$_l3_ops" ]; then
+					_mesh_uci_apply_isolated network "$_l3_ops" && ubus -t 3 call network reload >/dev/null 2>&1 || true
+					command -v _mesh_reconcile_dynamic_v6_subif >/dev/null 2>&1 && _mesh_reconcile_dynamic_v6_subif
+				fi
+				rm -f "$_l3_ops" 2>/dev/null || true
 			fi
 		fi
 
@@ -6273,8 +6430,28 @@ sync_node_services() {
 					esac
 				done < "$NODE_SVC_STATE_FILE"
 				if [ -n "$_r6_ops" ] && [ -f "$_r6_ops" ]; then
+					local _dv6_rf="${MESH_DONOR_V6_STATE_FILE:-/etc/config/doanduy_mesh_donor_v6_saved}"
+					if [ -f "$_dv6_rf" ]; then
+						local _rdk="" _rdv="" _rdif="" _rdopt=""
+						while IFS='=' read -r _rdk _rdv; do
+							case "$_rdk" in
+								*.ip6table|*.delegate)
+									_rdif="${_rdk%%.*}"
+									_rdopt="${_rdk#*.}"
+									[ -n "$(_mesh_uci_get_committed network "$_rdif" 2>/dev/null || true)" ] || continue
+									if [ "$_rdv" = "__unset__" ] || [ -z "$_rdv" ]; then
+										printf 'delete %s.%s\n' "$_rdif" "$_rdopt" >> "$_r6_ops"
+									else
+										printf 'set %s.%s=%s\n' "$_rdif" "$_rdopt" "$_rdv" >> "$_r6_ops"
+									fi
+									;;
+							esac
+						done < "$_dv6_rf"
+						rm -f "$_dv6_rf" 2>/dev/null || true
+					fi
 					if [ -s "$_r6_ops" ]; then
 						_mesh_uci_apply_isolated network "$_r6_ops" && ubus -t 3 call network reload >/dev/null 2>&1 || true
+						command -v _mesh_reconcile_dynamic_v6_subif >/dev/null 2>&1 && _mesh_reconcile_dynamic_v6_subif
 					fi
 					rm -f "$_r6_ops" 2>/dev/null || true
 				fi

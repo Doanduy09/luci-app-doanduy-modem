@@ -4746,8 +4746,15 @@ ensure_dynamic_dhcpv6() {
         if [ "${_live_t6:-}" = "${_p_ip6t:-}" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
             return 0
         fi
+        local _old_pfxs="" _op=""
+        _old_pfxs=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-prefix"][*]' 2>/dev/null | awk '{a=""; m=""; if (match($0, /"address":"[^"]+"/)) {s=substr($0,RSTART+11,RLENGTH-12); a=s}; if (match($0, /"mask":[0-9]+/)) {s=substr($0,RSTART+7,RLENGTH-7); m=s}; if (a!="" && m!="") print a "/" m}' || true)
         ubus call "network.interface.${v6_iface}" down >/dev/null 2>&1 || true
         ubus call "network.interface.${v6_iface}" remove >/dev/null 2>&1 || true
+        if [ "$_p_del" = "0" ] && [ -n "$_old_pfxs" ]; then
+            for _op in $_old_pfxs; do
+                ip -6 route del unreachable "$_op" dev lo metric 2147483647 table main 2>/dev/null || true
+            done
+        fi
     fi
     json_init
     json_add_string name "$v6_iface"
