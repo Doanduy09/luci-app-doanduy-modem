@@ -4669,23 +4669,71 @@ _mesh_teardown_node_donor_uplink() {
 _mesh_reconcile_dynamic_v6_subif() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || return 0
-	local _pif="" _sub6="" _v6_st="" _want_t6="" _want_del_opt="" _want_del="true" _live_t6="" _live_del="" _v6_m="" _t6_json="" _del_json="" _old_pfxs="" _op=""
+	local _pif="" _sub6="" _v6_st="" _p_st="" _p_dev="" _p_pdp="" _want_t6="" _want_del_opt="" _want_del="true" _live_del="" _v6_addr="" _stamp_f="" _want_sig="" _t6_ok=1 _v6_m="" _t6_json="" _del_json="" _old_pfxs="" _op="" _w=0 _need_add=0
 	for _pif in duydoan_5g wan; do
 		_sub6="${_pif}_6"
-		ubus list 2>/dev/null | grep -qx "network.interface.${_sub6}" || continue
-		_v6_st=$(ubus call "network.interface.${_sub6}" status 2>/dev/null || true)
-		[ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.dynamic' 2>/dev/null || true)" = "true" ] || continue
 		_want_t6=$(_mesh_uci_get_committed network "${_pif}.ip6table" 2>/dev/null || true)
 		_want_del_opt=$(_mesh_uci_get_committed network "${_pif}.delegate" 2>/dev/null || true)
 		_want_del="true"
 		[ "$_want_del_opt" = "0" ] && _want_del="false"
-		_live_t6=$(printf '%s' "$_v6_st" | jsonfilter -e '@.ip6table' 2>/dev/null || true)
-		_live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
-		if [ "${_live_t6:-}" = "${_want_t6:-}" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
-			continue
+		_stamp_f="/tmp/doanduy_dynv6_${_sub6}.cfg"
+		_want_sig="ip6table=${_want_t6}|delegate=${_want_del}"
+		_need_add=0
+		_v6_m=""
+		if ubus list 2>/dev/null | grep -qx "network.interface.${_sub6}"; then
+			_v6_st=$(ubus call "network.interface.${_sub6}" status 2>/dev/null || true)
+			[ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.dynamic' 2>/dev/null || true)" = "true" ] || continue
+			_live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
+			_v6_addr=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
+			_t6_ok=1
+			if [ -n "$_v6_addr" ]; then
+				if [ -n "$_want_t6" ]; then
+					ip -6 rule show 2>/dev/null | grep -Fq "from ${_v6_addr} lookup ${_want_t6}" || _t6_ok=0
+				else
+					ip -6 rule show 2>/dev/null | grep -Fq "from ${_v6_addr} lookup " && _t6_ok=0
+				fi
+			elif [ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.pending' 2>/dev/null || true)" = "true" ] && [ "$(cat "$_stamp_f" 2>/dev/null || true)" = "$_want_sig" ]; then
+				_t6_ok=1
+			elif [ "$(cat "$_stamp_f" 2>/dev/null || true)" != "$_want_sig" ]; then
+				_t6_ok=0
+			fi
+			if [ "$_t6_ok" = "1" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
+				printf '%s\n' "$_want_sig" > "$_stamp_f" 2>/dev/null || true
+				continue
+			fi
+			_old_pfxs=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-prefix"][*]' 2>/dev/null | awk '{a=""; m=""; if (match($0, /"address":"[^"]+"/)) {s=substr($0,RSTART+11,RLENGTH-12); a=s}; if (match($0, /"mask":[0-9]+/)) {s=substr($0,RSTART+7,RLENGTH-7); m=s}; if (a!="" && m!="") print a "/" m}' || true)
+			_v6_m=$(printf '%s' "$_v6_st" | jsonfilter -e '@.metric' 2>/dev/null | tr -cd '0-9' || true)
+			ubus call "network.interface.${_sub6}" down >/dev/null 2>&1 || true
+			ubus call "network.interface.${_sub6}" remove >/dev/null 2>&1 || true
+			_w=0
+			while [ "$_w" -lt 15 ] && ubus list 2>/dev/null | grep -qx "network.interface.${_sub6}"; do
+				usleep 200000 2>/dev/null || sleep 1
+				_w=$((_w + 1))
+			done
+			if [ "$_want_del" = "false" ] && [ -n "$_old_pfxs" ]; then
+				for _op in $_old_pfxs; do
+					ip -6 route del unreachable "$_op" dev lo metric 2147483647 table main 2>/dev/null || true
+				done
+			fi
+			_need_add=1
+		elif [ "$_pif" = "duydoan_5g" ] && [ "$(_mesh_uci_get_committed network duydoan_5g.proto 2>/dev/null || true)" = "duydoan5g" ]; then
+			_p_pdp=$(_mesh_uci_get_committed network duydoan_5g.pdptype 2>/dev/null | tr 'A-Z' 'a-z' || true)
+			case "$_p_pdp" in ip|ipv4) ;; *)
+				_p_st=$(ubus call network.interface.duydoan_5g status 2>/dev/null || true)
+				_p_dev=$(printf '%s' "$_p_st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+				if [ "$(printf '%s' "$_p_st" | jsonfilter -e '@.up' 2>/dev/null || true)" = "true" ] && \
+				   [ -z "$(printf '%s' "$_p_st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)" ]; then
+					case "$_p_dev" in eth*|usb*)
+						[ -w "/proc/sys/net/ipv6/conf/${_p_dev}/accept_ra" ] && echo 2 > "/proc/sys/net/ipv6/conf/${_p_dev}/accept_ra" 2>/dev/null || true
+						[ -w "/proc/sys/net/ipv6/conf/${_p_dev}/autoconf" ] && echo 1 > "/proc/sys/net/ipv6/conf/${_p_dev}/autoconf" 2>/dev/null || true
+						_need_add=1
+						;;
+					esac
+				fi
+				;;
+			esac
 		fi
-		_old_pfxs=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-prefix"][*]' 2>/dev/null | awk '{a=""; m=""; if (match($0, /"address":"[^"]+"/)) {s=substr($0,RSTART+11,RLENGTH-12); a=s}; if (match($0, /"mask":[0-9]+/)) {s=substr($0,RSTART+7,RLENGTH-7); m=s}; if (a!="" && m!="") print a "/" m}' || true)
-		_v6_m=$(printf '%s' "$_v6_st" | jsonfilter -e '@.metric' 2>/dev/null | tr -cd '0-9' || true)
+		[ "$_need_add" = "1" ] || continue
 		[ -n "$_v6_m" ] || _v6_m=$(_mesh_uci_get_committed network "${_pif}.metric" 2>/dev/null | tr -cd '0-9' || true)
 		[ -n "$_v6_m" ] || _v6_m=10
 		_t6_json=""
@@ -4695,14 +4743,9 @@ _mesh_reconcile_dynamic_v6_subif() {
 		else
 			_del_json=',"extendprefix":"1"'
 		fi
-		ubus call "network.interface.${_sub6}" down >/dev/null 2>&1 || true
-		ubus call "network.interface.${_sub6}" remove >/dev/null 2>&1 || true
-		if [ "$_want_del" = "false" ] && [ -n "$_old_pfxs" ]; then
-			for _op in $_old_pfxs; do
-				ip -6 route del unreachable "$_op" dev lo metric 2147483647 table main 2>/dev/null || true
-			done
-		fi
+		printf '%s\n' "$_want_sig" > "$_stamp_f" 2>/dev/null || true
 		ubus call network add_dynamic "$(printf '{"name":"%s","ifname":"@%s","proto":"dhcpv6","iface_464xlat":"0","zone":"wan","metric":%s%s%s}' "$_sub6" "$_pif" "$_v6_m" "$_del_json" "$_t6_json")" >/dev/null 2>&1 || true
+		[ -n "$_p_dev" ] && command -v rdisc6 >/dev/null 2>&1 && { rdisc6 -1 -w 1500 -r 1 "$_p_dev" >/dev/null 2>&1 || true; }
 	done
 }
 

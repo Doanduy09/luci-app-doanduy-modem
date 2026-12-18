@@ -4730,10 +4730,12 @@ ensure_dynamic_dhcpv6() {
     [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" ] && echo 2 > "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" 2>/dev/null || true
     [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" ] && echo 1 > "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" 2>/dev/null || true
     local v6_iface="${interface}_6"
-    local xlat_iface="0" _p_ip6t="" _p_del="" _want_del="true" _v6_st="" _live_t6="" _live_del=""
+    local xlat_iface="0" _p_ip6t="" _p_del="" _want_del="true" _v6_st="" _live_del="" _v6_addr="" _stamp_f="" _want_sig="" _t6_ok=1 _w=0
     _p_ip6t=$(uci -q get "network.${interface}.ip6table" 2>/dev/null || true)
     _p_del=$(uci -q get "network.${interface}.delegate" 2>/dev/null || true)
     [ "$_p_del" = "0" ] && _want_del="false"
+    _stamp_f="/tmp/doanduy_dynv6_${v6_iface}.cfg"
+    _want_sig="ip6table=${_p_ip6t}|delegate=${_want_del}"
     case "$(printf '%s' "$pdptype" | tr 'A-Z' 'a-z')" in
         ipv6)
             xlat_iface="c4_$(printf '%s' "$interface" | tr -cd '0-9a-zA-Z' | awk '{print substr($0, (length($0)>6?length($0)-5:1))}')"
@@ -4741,21 +4743,36 @@ ensure_dynamic_dhcpv6() {
     esac
     if ubus list 2>/dev/null | grep -qx "network.interface.${v6_iface}"; then
         _v6_st=$(ubus call "network.interface.${v6_iface}" status 2>/dev/null || true)
-        _live_t6=$(printf '%s' "$_v6_st" | jsonfilter -e '@.ip6table' 2>/dev/null || true)
         _live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
-        if [ "${_live_t6:-}" = "${_p_ip6t:-}" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
+        _v6_addr=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
+        if [ -n "$_v6_addr" ]; then
+            if [ -n "$_p_ip6t" ]; then
+                ip -6 rule show 2>/dev/null | grep -Fq "from ${_v6_addr} lookup ${_p_ip6t}" || _t6_ok=0
+            else
+                ip -6 rule show 2>/dev/null | grep -Fq "from ${_v6_addr} lookup " && _t6_ok=0
+            fi
+        elif [ "$(cat "$_stamp_f" 2>/dev/null || true)" != "$_want_sig" ]; then
+            _t6_ok=0
+        fi
+        if [ "$_t6_ok" = "1" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
+            printf '%s\n' "$_want_sig" > "$_stamp_f" 2>/dev/null || true
             return 0
         fi
         local _old_pfxs="" _op=""
         _old_pfxs=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-prefix"][*]' 2>/dev/null | awk '{a=""; m=""; if (match($0, /"address":"[^"]+"/)) {s=substr($0,RSTART+11,RLENGTH-12); a=s}; if (match($0, /"mask":[0-9]+/)) {s=substr($0,RSTART+7,RLENGTH-7); m=s}; if (a!="" && m!="") print a "/" m}' || true)
         ubus call "network.interface.${v6_iface}" down >/dev/null 2>&1 || true
         ubus call "network.interface.${v6_iface}" remove >/dev/null 2>&1 || true
+        while [ "$_w" -lt 15 ] && ubus list 2>/dev/null | grep -qx "network.interface.${v6_iface}"; do
+            usleep 200000 2>/dev/null || sleep 1
+            _w=$((_w + 1))
+        done
         if [ "$_p_del" = "0" ] && [ -n "$_old_pfxs" ]; then
             for _op in $_old_pfxs; do
                 ip -6 route del unreachable "$_op" dev lo metric 2147483647 table main 2>/dev/null || true
             done
         fi
     fi
+    printf '%s\n' "$_want_sig" > "$_stamp_f" 2>/dev/null || true
     json_init
     json_add_string name "$v6_iface"
     json_add_string ifname "@${interface}"

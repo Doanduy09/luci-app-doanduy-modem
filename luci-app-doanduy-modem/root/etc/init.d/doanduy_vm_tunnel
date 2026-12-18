@@ -35,6 +35,7 @@ start_service() {
 	procd_set_param command /bin/sh -c '
 		_host="$1"; _user="$2"; _key="$3"; _port="$4"; _cf="$5"; _db="$6"
 		[ -x "$_cf" ] && [ -r "$_key" ] && [ -x "$_db" ] || exit 0
+		export HOME=/root
 		trap '\''pkill -TERM -P "$$" 2>/dev/null || true; exit 0'\'' INT TERM
 		_kh="/root/.ssh/known_hosts"
 		_cfg_hk=$(uci -q get doanduy.remote.vm_host_key 2>/dev/null || uci -q get doanduy_access.main.vm_host_key 2>/dev/null || true)
