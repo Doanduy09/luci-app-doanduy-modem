@@ -584,6 +584,27 @@ apply_soc_tuning() {
 		done
 	fi
 
+
+	# 4. Thermal & idle power hygiene: use responsive schedutil governor when hardware offload (NSS/PPE/HNAT) carries data-plane, and silence unused 2.4GHz apcli0 background scans
+	local _gov_f _av_f
+	if [ "$SOC_TYPE" = "qualcomm_ipq_nss" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ]; then
+		for _gov_f in /sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_governor; do
+			[ -w "$_gov_f" ] || continue
+			_av_f="${_gov_f%scaling_governor}scaling_available_governors"
+			if [ -r "$_av_f" ] && grep -qw schedutil "$_av_f" 2>/dev/null; then
+				echo schedutil > "$_gov_f" 2>/dev/null || true
+			fi
+		done
+	fi
+	if [ "$SOC_TYPE" = "mediatek_mtwifi_hnat" ] && [ -d /sys/class/net/apcli0 ] && [ -d /sys/class/net/apclix0 ]; then
+		local _msta_dev
+		_msta_dev=$(uci -q get wireless.mesh_sta.device 2>/dev/null || true)
+		if [ -n "$_msta_dev" ] && [ "$_msta_dev" != "MT7981_1_1" ] && [ "$_msta_dev" != "MT7986_1_1" ]; then
+			command -v iwpriv >/dev/null 2>&1 && iwpriv apcli0 set ApCliEnable=0 >/dev/null 2>&1 || true
+			ip link set dev apcli0 down >/dev/null 2>&1 || true
+		fi
+	fi
+
 	# 3. Re-apply RPS on all active interfaces using proto=duydoan5g
 	local wifc
 	if [ "${DOANDUY_SKIP_WWAN_RPS:-0}" != "1" ] && [ -f /etc/hotplug.d/iface/98-doanduy-wwan-rps ]; then

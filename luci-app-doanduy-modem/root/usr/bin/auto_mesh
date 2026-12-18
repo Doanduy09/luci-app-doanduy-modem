@@ -74,6 +74,7 @@ JOIN_MESH_KEY="DDMeshJoin#2026"
 LEGACY_MESH_SSID="SysMesh_Athena"
 DEFAULT_NODE_IP="192.168.1.10"
 RESCUE_IP="192.168.1.254"
+PEER_IP_MAP_FILE="${DOANDUY_PEER_MAP_FILE:-/etc/config/doanduy_mesh_peer_map}"
 FLAT_BH_PFX="172.31.253"
 FLAT_BH_NET="mesh_bh"
 FLAT_BH_DEV="br-meshbh"
@@ -3645,7 +3646,107 @@ scan_for_master_mesh() {
 	return 1
 }
 
-# Cấp phát IP không đụng hàng: ưu tiên CFG_NODE_IP người dùng yêu cầu (nếu hợp lệ .10..99, uplink đã thông & không trùng), tránh used_ips từ Controller, rồi .10..49, cuối cùng .50..99 băm theo MAC
+
+# [VERIFIED-GOLDEN: r198-deterministic-mac-ip-and-boot-fh-gate | 2026-12-18 | DO NOT MODIFY UNLESS TARGETED]
+# Persist authenticated peer MAC->IP reservation on Controller (atomic write ONLY on change -> zero flash wear)
+_mesh_record_peer_ip_reservation() {
+	local _mac _ip="$2" _f="${PEER_IP_MAP_FILE:-/etc/config/doanduy_mesh_peer_map}" _tmp="" _cur_ln=""
+	_mac=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+	printf '%s' "$_mac" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || return 0
+	[ "$_mac" != "00:00:00:00:00:00" ] || return 0
+	printf '%s' "$_ip" | grep -qE '^([0-9]{1,3}\.){3}[1-9][0-9]$' || return 0
+	if [ -r "$_f" ]; then
+		_cur_ln=$(awk -F'|' -v m="$_mac" -v ip="$_ip" '$1==m && $2==ip {print "EXACT"}' "$_f" 2>/dev/null)
+		[ "$_cur_ln" = "EXACT" ] && return 0
+	fi
+	mkdir -p "$(dirname "$_f")" 2>/dev/null || return 0
+	_tmp=$(mktemp "${_f}.tmp.XXXXXX" 2>/dev/null || echo "${_f}.tmp.$$")
+	if [ -r "$_f" ]; then
+		awk -F'|' -v m="$_mac" -v ip="$_ip" 'NF>=2 && $1!=m && $2!=ip {print $1 "|" $2}' "$_f" > "$_tmp" 2>/dev/null || : > "$_tmp"
+	else
+		: > "$_tmp"
+	fi
+	printf '%s|%s\n' "$_mac" "$_ip" >> "$_tmp"
+	mv -f "$_tmp" "$_f" 2>/dev/null || rm -f "$_tmp" 2>/dev/null || true
+}
+
+_mesh_reserved_ips_json() {
+	local _f="${PEER_IP_MAP_FILE:-/etc/config/doanduy_mesh_peer_map}" _out="" _m="" _i=""
+	[ -r "$_f" ] || { printf '{}'; return 0; }
+	while IFS='|' read -r _m _i; do
+		_m=$(printf '%s' "$_m" | tr 'A-F' 'a-f' | tr -cd '0-9a-f:')
+		_i=$(printf '%s' "$_i" | tr -cd '0-9.')
+		printf '%s' "$_m" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || continue
+		printf '%s' "$_i" | grep -qE '^([0-9]{1,3}\.){3}[1-9][0-9]$' || continue
+		_out="${_out:+${_out},}\"${_m}\":\"${_i}\""
+	done < "$_f"
+	printf '{%s}' "$_out"
+}
+
+# Cold-Boot Fronthaul Gate: mute ONLY secondary Master-mode client VAPs via ip link down (ZERO wifi reload, ZERO touch on backhaul/STA)
+# until Gateway .1 responds to ping/ARP, with a hard monotonic 40s failsafe so clients never stay locked out even if .1 is offline!
+_mesh_boot_fronthaul_gate_maybe() {
+	[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] || return 0
+	[ -f /tmp/doanduy_boot_fh_gate_done ] && return 0
+	local _up_s _ph _lan_ip _gw_ip="192.168.1.1"
+	_up_s=$(awk '{print int($1)}' "${DOANDUY_PROC_UPTIME:-/proc/uptime}" 2>/dev/null || echo 999)
+	[ "${_up_s:-999}" -lt 40 ] 2>/dev/null || { : > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true; return 0; }
+	get_mesh_cfg
+	[ "$CFG_ENABLED" = "1" ] && [ "$CFG_MODE" != "controller" ] && [ "$CFG_MODE" != "standalone" ] || return 0
+	_ph=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
+	_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+	[ "$_ph" = "paired" ] && [ -n "$_lan_ip" ] && [ "$_lan_ip" != "192.168.1.1" ] || return 0
+	_gw_ip="${_lan_ip%.*}.1"
+	if ping -c 1 -W 1 "$_gw_ip" >/dev/null 2>&1; then
+		: > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true
+		return 0
+	fi
+	# Identify ONLY Fronthaul Master VAPs (strictly exclude mesh backhaul SSIDs, STA/ApCli, bridges, ethernet)
+	local _bh1 _bh2 _bh3 _bh4 _bh5 _ifn _iwi _ssd _muted=""
+	_bh1=$(uci -q get wireless.mesh_backhaul_ap.ssid 2>/dev/null || true)
+	_bh2=$(uci -q get wireless.mesh_relay_ap.ssid 2>/dev/null || true)
+	_bh3=$(uci -q get wireless.mesh_sta.ssid 2>/dev/null || true)
+	_bh4="${CFG_SSID:-DOANDUY_MESH}"
+	_bh5="${_bh4}_R"
+	for _ifn in $(ls -1 "${MESH_SYS_NET:-/sys/class/net}/" 2>/dev/null | grep -E '^(phy[0-9]+-ap[0-9]+|wlan[0-9]+(-[0-9]+)?|ra[0-9]+|rax[0-9]+)$' || true); do
+		case "$_ifn" in apcli*|*sta*|wds*|br-*|eth*|lan*|wan*|dd_*) continue ;; esac
+		_iwi=$(iwinfo "$_ifn" info 2>/dev/null || true)
+		printf '%s' "$_iwi" | grep -q 'Mode: Master' || continue
+		_ssd=$(printf '%s\n' "$_iwi" | sed -n 's/.*ESSID: "\(.*\)".*/\1/p' | head -n 1)
+		[ -n "$_ssd" ] || continue
+		[ "$_ssd" = "DOANDUY_MESH" ] || [ "$_ssd" = "DOANDUY_MESH_R" ] || [ "$_ssd" = "DOANDUY_MESH_JOIN" ] || \
+			[ "$_ssd" = "$_bh1" ] || [ "$_ssd" = "$_bh2" ] || [ "$_ssd" = "$_bh3" ] || [ "$_ssd" = "$_bh4" ] || [ "$_ssd" = "$_bh5" ] && continue
+		if ip link set dev "$_ifn" down 2>/dev/null; then
+			_muted="${_muted:+$_muted }$_ifn"
+		fi
+	done
+	: > /tmp/doanduy_boot_fh_gate_done 2>/dev/null || true
+	[ -n "$_muted" ] || return 0
+	printf '%s\n' "$_muted" > /tmp/doanduy_boot_fh_muted
+	(
+		{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+		_unmute_all() {
+			local _v=""
+			for _v in $_muted; do
+				ip link set dev "$_v" up 2>/dev/null || true
+			done
+			rm -f /tmp/doanduy_boot_fh_muted 2>/dev/null || true
+		}
+		trap '_unmute_all' EXIT INT TERM
+		while :; do
+			_now_u=$(awk '{print int($1)}' "${DOANDUY_PROC_UPTIME:-/proc/uptime}" 2>/dev/null || echo 999)
+			if [ "${_now_u:-999}" -ge 40 ] 2>/dev/null || ping -c 1 -W 1 "$_gw_ip" >/dev/null 2>&1; then
+				_unmute_all
+				logger -t doanduy_mesh "Boot Fronthaul Gate: unmuted client Wi-Fi (${_muted}) at T+${_now_u}s (gw=${_gw_ip})" 2>/dev/null || true
+				break
+			fi
+			sleep 2
+		done
+	) </dev/null >/dev/null 2>&1 &
+}
+# [/VERIFIED-GOLDEN]
+
+# Cấp phát IP không đụng hàng: ưu tiên bảng MAC->IP cố định từ Controller + cur_lan đã ghép đôi, tránh đổi chỗ IP sau cúp điện (nếu hợp lệ .10..99, uplink đã thông & không trùng), tránh used_ips từ Controller, rồi .10..49, cuối cùng .50..99 băm theo MAC
 pick_free_node_ip() {
 	local pfx="${1:-192.168.1}" cur_lan my_macs arp_mac oct cand seed req_ip="${CFG_NODE_IP:-}"
 	local up_dev real_lan used_hint="" mtopo_raw="" owner_mac="" _pair_hist="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _use_l2_chk=0
@@ -3671,6 +3772,15 @@ pick_free_node_ip() {
 		local _c="$1" _am="" _om="" _coct="${1##*.}" _bh_c=""
 		[ "$_c" = "${pfx}.1" ] && return 1
 		if [ -n "$mtopo_raw" ]; then
+			local _rm_owner="" _c_re=""
+			_c_re=$(printf '%s' "$_c" | sed 's/\./\\./g')
+			_rm_owner=$(printf '%s\n' "$mtopo_raw" | sed -n 's/.*"reserved_ips"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p' | tr ',' '\n' | sed -n "s/.*\"\([0-9a-fA-F:]*\)\"[[:space:]]*:[[:space:]]*\"${_c_re}\".*/\1/p" | tr 'A-F' 'a-f' | head -n 1)
+			if [ -n "$_rm_owner" ]; then
+				case "$my_macs" in
+					*,"${_rm_owner}",*) ;;
+					*) return 1 ;;
+				esac
+			fi
 			_om=$(printf '%s' "$mtopo_raw" | jsonfilter -e "@.peers[@.ip='${_c}'].mac" 2>/dev/null | tr 'A-Z' 'a-z' | head -n 1)
 			if [ -n "$_om" ]; then
 				case "$my_macs" in
@@ -3730,7 +3840,39 @@ pick_free_node_ip() {
 		return 0
 	}
 
-	# Honor explicit requested CFG_NODE_IP (${pfx}.10..99) when NOT colliding with used_ips/topology
+	# 1) Priority 1: Claim our own deterministic MAC->IP reservation from Controller mesh_topology.json if present!
+	if [ -n "$mtopo_raw" ]; then
+		local _res_blk="" _mm="" _rip=""
+		_res_blk=$(printf '%s\n' "$mtopo_raw" | sed -n 's/.*"reserved_ips"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p')
+		if [ -n "$_res_blk" ]; then
+			for _mm in $(printf '%s' "$my_macs" | tr ',' ' '); do
+				[ -n "$_mm" ] || continue
+				_rip=$(printf '%s' "$_res_blk" | tr ',' '\n' | sed -n "s/.*\"${_mm}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n 1)
+				case "$_rip" in
+					"${pfx}."[1-9][0-9])
+						if _ip_is_free_for_us "$_rip"; then
+							echo "$_rip"
+							return 0
+						fi
+						;;
+				esac
+			done
+		fi
+	fi
+
+	# 2) Priority 2: If already paired at cur_lan (${pfx}.11..99) while req_ip is still factory-default .10, keep cur_lan (prevents .10<->.11 swap on simultaneous reboot!)
+	if [ "$_pair_hist" = "paired" ] && [ "$req_ip" = "${pfx}.10" ] && [ "$cur_lan" != "${pfx}.10" ]; then
+		case "$cur_lan" in
+			"${pfx}."[1-9][0-9])
+				if _ip_is_free_for_us "$cur_lan"; then
+					echo "$cur_lan"
+					return 0
+				fi
+				;;
+		esac
+	fi
+
+	# 3) Priority 3: Honor explicit requested CFG_NODE_IP (${pfx}.10..99) when NOT colliding with reserved_ips/used_ips/topology
 	case "$req_ip" in
 		"${pfx}."[1-9][0-9])
 			if _ip_is_free_for_us "$req_ip"; then
@@ -3741,7 +3883,7 @@ pick_free_node_ip() {
 	esac
 
 	case "$cur_lan" in
-		"${pfx}."[1-4][0-9])
+		"${pfx}."[1-9][0-9])
 			if _ip_is_free_for_us "$cur_lan"; then
 				echo "$cur_lan"
 				return 0
@@ -8380,6 +8522,16 @@ apply_node_role() {
 		target_ip=""
 	else
 		target_ip=$(pick_free_node_ip "$_up_pfx")
+		if [ -n "$target_ip" ] && [ "${CFG_NODE_IP:-$DEFAULT_NODE_IP}" = "$DEFAULT_NODE_IP" ] && [ "$target_ip" != "$DEFAULT_NODE_IP" ]; then
+			local _nip_ops=""
+			_nip_ops=$(mktemp /tmp/dd_mesh_nip.XXXXXX 2>/dev/null || true)
+			if [ -n "$_nip_ops" ] && [ -f "$_nip_ops" ]; then
+				printf 'set mesh.node_ip=%s\n' "$target_ip" > "$_nip_ops"
+				_mesh_uci_apply_isolated "$MESH_UCI" "$_nip_ops" >/dev/null 2>&1 || true
+				rm -f "$_nip_ops" 2>/dev/null || true
+				CFG_NODE_IP="$target_ip"
+			fi
+		fi
 		oct="${target_ip##*.}"
 		sub_lan_ip="192.168.${oct}.1"
 		[ "$sub_lan_ip" = "$_up_gw" ] && sub_lan_ip="192.168.$(( (oct + 50) % 200 + 20 )).1"
@@ -10707,6 +10859,7 @@ EOF_BHARP
 		[ "$_peer_verified" -eq 1 ] || continue
 		if [ "$_is_live_wds_auth" = "1" ] || [ "$_peer_auth_ok" = "1" ]; then
 			auth_peer_count=$((auth_peer_count + 1))
+			[ "$role" = "controller" ] && _mesh_record_peer_ip_reservation "$nmac" "$nip"
 		fi
 		rmodel=$(printf '%s' "$pmeta" | jsonfilter -e '@.model' 2>/dev/null | tr -d '|\r\n')
 		rhost=$(printf '%s' "$pmeta" | jsonfilter -e '@.hostname' 2>/dev/null | tr -d '|\r\n')
@@ -11877,6 +12030,7 @@ EOF
   "wifi": $wifi_js,
   "peer_count": ${pcnt:-0},
   "authorized_peer_count": ${auth_pcnt:-0},
+  "reserved_ips": $([ "$role" = "controller" ] && _mesh_reserved_ips_json || echo "{}"),
   "peers": $pjson
 }
 EOF
@@ -13249,6 +13403,7 @@ run_daemon() {
 	mkdir -p /var/lock
 	exec 8>"$LOCK_FILE"
 	flock -n 8 2>/dev/null || exit 0
+	_mesh_boot_fronthaul_gate_maybe || true
 	local up_s role misses
 	up_s=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 99)
 	if [ "${up_s:-99}" -lt 10 ]; then
