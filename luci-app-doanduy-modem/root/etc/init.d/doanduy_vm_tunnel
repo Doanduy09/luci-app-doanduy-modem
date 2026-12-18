@@ -62,7 +62,7 @@ start_service() {
 		pkill -TERM -P "$$" 2>/dev/null || true
 		usleep 500000 2>/dev/null || sleep 1
 
-		exec "$_db" -o ExitOnForwardFailure=yes -T -N -y -K 10 -I 30 \
+		exec "$_db" -o ExitOnForwardFailure=yes -T -N -y -K 15 \
 			-i "$_key" \
 			-J "$_cf access ssh --hostname $_host" \
 			-R "127.0.0.1:${_port}:127.0.0.1:22" \

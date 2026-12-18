@@ -1780,7 +1780,9 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     _mesh_apply_l2_runtime_guards "" ""
     [ -s "$_l2g_test_nft" ]
     ! grep -q '%s' "$_l2g_test_nft"
-    grep -q 'meta ibrname "br-lan" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    ! grep -q 'ibrname' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
     [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
     unset -f nft

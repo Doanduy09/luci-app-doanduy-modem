@@ -4730,19 +4730,36 @@ ensure_dynamic_dhcpv6() {
     [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" ] && echo 2 > "/proc/sys/net/ipv6/conf/${IFNAME}/accept_ra" 2>/dev/null || true
     [ -w "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" ] && echo 1 > "/proc/sys/net/ipv6/conf/${IFNAME}/autoconf" 2>/dev/null || true
     local v6_iface="${interface}_6"
-    local xlat_iface="0"
+    local xlat_iface="0" _p_ip6t="" _p_del="" _want_del="true" _v6_st="" _live_t6="" _live_del=""
+    _p_ip6t=$(uci -q get "network.${interface}.ip6table" 2>/dev/null || true)
+    _p_del=$(uci -q get "network.${interface}.delegate" 2>/dev/null || true)
+    [ "$_p_del" = "0" ] && _want_del="false"
     case "$(printf '%s' "$pdptype" | tr 'A-Z' 'a-z')" in
         ipv6)
             xlat_iface="c4_$(printf '%s' "$interface" | tr -cd '0-9a-zA-Z' | awk '{print substr($0, (length($0)>6?length($0)-5:1))}')"
             ;;
     esac
-    ubus list 2>/dev/null | grep -qx "network.interface.${v6_iface}" && return 0
+    if ubus list 2>/dev/null | grep -qx "network.interface.${v6_iface}"; then
+        _v6_st=$(ubus call "network.interface.${v6_iface}" status 2>/dev/null || true)
+        _live_t6=$(printf '%s' "$_v6_st" | jsonfilter -e '@.ip6table' 2>/dev/null || true)
+        _live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
+        if [ "${_live_t6:-}" = "${_p_ip6t:-}" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
+            return 0
+        fi
+        ubus call "network.interface.${v6_iface}" down >/dev/null 2>&1 || true
+        ubus call "network.interface.${v6_iface}" remove >/dev/null 2>&1 || true
+    fi
     json_init
     json_add_string name "$v6_iface"
     json_add_string ifname "@${interface}"
     json_add_string proto "dhcpv6"
     json_add_string iface_464xlat "$xlat_iface"
-    json_add_string extendprefix "1"
+    if [ "$_p_del" = "0" ]; then
+        json_add_boolean delegate 0
+    else
+        json_add_string extendprefix "1"
+    fi
+    [ -n "$_p_ip6t" ] && json_add_string ip6table "$_p_ip6t"
     json_add_string zone "wan"
     json_add_int metric "$metric"
     json_close_object

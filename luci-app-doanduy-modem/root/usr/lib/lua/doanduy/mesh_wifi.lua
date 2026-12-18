@@ -381,7 +381,6 @@ local function normalize_enc(enc, key)
 end
 
 local function has_wpa3_support()
-	local out = exec_read("iwinfo 2>/dev/null; hostapd -v 2>&1")
 	-- Safe default on OpenWrt 23/24/25 with wpad-mbedtls/openssl: support sae if wpad built with SAE
 	local wpad = exec_read("opkg list-installed wpad* 2>/dev/null; apk info 2>/dev/null | grep -i wpad")
 	if wpad:match("mini") or wpad:match("basic") then return false end

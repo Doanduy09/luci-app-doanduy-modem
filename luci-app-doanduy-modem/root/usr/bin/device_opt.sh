@@ -602,8 +602,12 @@ apply_soc_tuning() {
 		local _msta_dev
 		_msta_dev=$(uci -q get wireless.mesh_sta.device 2>/dev/null || true)
 		if [ -n "$_msta_dev" ] && [ "$_msta_dev" != "MT7981_1_1" ] && [ "$_msta_dev" != "MT7986_1_1" ]; then
-			command -v iwpriv >/dev/null 2>&1 && iwpriv apcli0 set ApCliEnable=0 >/dev/null 2>&1 || true
-			ip link set dev apcli0 down >/dev/null 2>&1 || true
+			case "$(cat /sys/class/net/apcli0/flags 2>/dev/null || echo 0)" in
+				*[13579bdfBDF])
+					command -v iwpriv >/dev/null 2>&1 && iwpriv apcli0 set ApCliEnable=0 >/dev/null 2>&1 || true
+					ip link set dev apcli0 down >/dev/null 2>&1 || true
+					;;
+			esac
 		fi
 	fi
 	# [/VERIFIED-GOLDEN]

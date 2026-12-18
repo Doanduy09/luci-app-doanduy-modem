@@ -388,7 +388,7 @@ _mesh_scan_wifi_raw() {
 					;;
 				*) _ap="$_if" ;;
 			esac
-			if [ -d "/sys/class/net/${_ap}" ]; then
+			if [ -d "/sys/class/net/${_ap}" ] && { [ ! -r "/sys/class/net/${_ap}/flags" ] || case "$(cat "/sys/class/net/${_ap}/flags" 2>/dev/null)" in *[13579bdfBDF]) true ;; *) false ;; esac; }; then
 				iwpriv "$_ap" set SiteSurvey=1 >/dev/null 2>&1 || true
 				sleep 2
 				_sv=$(iwpriv "$_ap" get_site_survey 2>/dev/null || true)
@@ -414,6 +414,10 @@ _mesh_scan_wifi_raw() {
 				fi
 			fi
 		fi
+	fi
+	case "$_if" in apcli*) return 0 ;; esac
+	if [ -r "/sys/class/net/${_if}/flags" ]; then
+		case "$(cat "/sys/class/net/${_if}/flags" 2>/dev/null)" in *[13579bdfBDF]) ;; *) return 0 ;; esac
 	fi
 	if command -v iwinfo >/dev/null 2>&1; then
 		if command -v timeout >/dev/null 2>&1; then
@@ -1680,8 +1684,13 @@ if pnet then
 		local ifn = wpath:match("^/sys/class/net/([^/]+)/")
 		-- Skip MTK apcli* STA interfaces before invoking iwinfo (avoids kernel 'Invalid wdev for cmd 6403' spam)
 		if ifn and not seen[ifn] and ifn:match("^[%w._%-]+$") and not ifn:match("^apcli") then
+			local ff = io.open("/sys/class/net/" .. ifn .. "/flags", "r")
+			local fv = ff and (ff:read("*l") or "") or "1"
+			if ff then ff:close() end
 			seen[ifn] = true
-			ifaces[#ifaces + 1] = ifn
+			if fv:match("[13579bdfBDF]%s*$") then
+				ifaces[#ifaces + 1] = ifn
+			end
 		end
 	end
 	pnet:close()
@@ -2571,19 +2580,27 @@ _mesh_should_use_flat_l2() {
 
 # Tìm netdev interface đang chạy của một UCI radio (OpenWrt 25.12 iwinfo cần tên interface thay vì radioX)
 get_radio_ifname() {
-	local radio="$1" wif="" ifc
+	local radio="$1" wif="" ifc _ws="" _ii=0
 	[ -n "$radio" ] || return 0
 	if command -v ubus >/dev/null 2>&1; then
-		wif=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${radio}.interfaces[0].ifname" 2>/dev/null)
-		if [ -n "$wif" ] && [ -d "/sys/class/net/$wif" ]; then
-			echo "$wif"
-			return 0
+		_ws=$(ubus call network.wireless status 2>/dev/null || true)
+		if [ -n "$_ws" ]; then
+			for _ii in 0 1 2 3 4 5 6 7; do
+				wif=$(printf '%s' "$_ws" | jsonfilter -e "@.${radio}.interfaces[${_ii}].ifname" 2>/dev/null || true)
+				[ -n "$wif" ] || break
+				case "$wif" in apcli*) continue ;; esac
+				if [ -d "/sys/class/net/$wif" ] && { [ ! -r "/sys/class/net/$wif/flags" ] || case "$(cat "/sys/class/net/$wif/flags" 2>/dev/null)" in *[13579bdfBDF]) true ;; *) false ;; esac; }; then
+					echo "$wif"
+					return 0
+				fi
+			done
 		fi
 	fi
 	for ifc in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
 		if [ "$(uci -q get "wireless.${ifc}.device")" = "$radio" ]; then
 			wif=$(uci -q get "wireless.${ifc}.ifname")
-			if [ -n "$wif" ] && [ -d "/sys/class/net/$wif" ]; then
+			case "$wif" in ""|apcli*) continue ;; esac
+			if [ -d "/sys/class/net/$wif" ] && { [ ! -r "/sys/class/net/$wif/flags" ] || case "$(cat "/sys/class/net/$wif/flags" 2>/dev/null)" in *[13579bdfBDF]) true ;; *) false ;; esac; }; then
 				echo "$wif"
 				return 0
 			fi
@@ -4159,20 +4176,23 @@ table ip dd_mesh_gre_ecn {
 }
 NFT_GRE
 		fi
-		local _cur_l2g="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err=""
+		local _cur_l2g="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err="" _lm=""
 		printf '%s' "$_bh_pfx" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' || _bh_pfx="172.31.253"
+		_lm=$(cat "/sys/class/net/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
+		printf '%s' "$_lm" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || _lm=""
 		_cur_l2g=$(nft list table bridge dd_mesh_l2_guard 2>/dev/null || true)
-		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }'; }; then
+		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }'; }; then
 			nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
-			_lm=$(cat "/sys/class/net/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
-			printf '%s' "$_lm" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || _lm=""
 			if ! _nft_err=$({
 				printf 'table bridge dd_mesh_l2_guard {\n'
 				printf '\tchain forward {\n'
 				printf '\t\ttype filter hook forward priority 0; policy accept;\n'
-				printf '\t\tmeta ibrname "%s" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_ldev" "$_bh_pfx"
-				printf '\t\tmeta ibrname "%s" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_ldev" "$_bh_pfx"
-				printf '\t\tmeta ibrname "%s" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_ldev" "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t\tmeta oifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
@@ -4539,8 +4559,43 @@ _mesh_teardown_node_donor_uplink() {
 	ip -6 route flush table 299 2>/dev/null || true
 	rm -f /tmp/doanduy_mesh_donor_tbl299_sig /tmp/doanduy_mesh_donor_slot_active /tmp/doanduy_mesh_donor_verified_wan /tmp/doanduy_mesh_donor_verified_devs /tmp/doanduy_mesh_donor_l7_cache 2>/dev/null || true
 	[ "$_did_ch" = "1" ] && [ -x /etc/init.d/network ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+	_mesh_reconcile_dynamic_v6_subif
 	{ [ "$_f_ch" = "1" ] || [ "$_did_ch" = "1" ]; } && [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
 	return 0
+}
+
+_mesh_reconcile_dynamic_v6_subif() {
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
+	command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 || return 0
+	local _pif="" _sub6="" _v6_st="" _want_t6="" _want_del_opt="" _want_del="true" _live_t6="" _live_del="" _v6_m="" _t6_json="" _del_json=""
+	for _pif in duydoan_5g wan; do
+		_sub6="${_pif}_6"
+		ubus list 2>/dev/null | grep -qx "network.interface.${_sub6}" || continue
+		_v6_st=$(ubus call "network.interface.${_sub6}" status 2>/dev/null || true)
+		[ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.dynamic' 2>/dev/null || true)" = "true" ] || continue
+		_want_t6=$(_mesh_uci_get_committed network "${_pif}.ip6table" 2>/dev/null || true)
+		_want_del_opt=$(_mesh_uci_get_committed network "${_pif}.delegate" 2>/dev/null || true)
+		_want_del="true"
+		[ "$_want_del_opt" = "0" ] && _want_del="false"
+		_live_t6=$(printf '%s' "$_v6_st" | jsonfilter -e '@.ip6table' 2>/dev/null || true)
+		_live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
+		if [ "${_live_t6:-}" = "${_want_t6:-}" ] && [ "${_live_del:-true}" = "$_want_del" ]; then
+			continue
+		fi
+		_v6_m=$(printf '%s' "$_v6_st" | jsonfilter -e '@.metric' 2>/dev/null | tr -cd '0-9' || true)
+		[ -n "$_v6_m" ] || _v6_m=$(_mesh_uci_get_committed network "${_pif}.metric" 2>/dev/null | tr -cd '0-9' || true)
+		[ -n "$_v6_m" ] || _v6_m=10
+		_t6_json=""
+		[ -n "$_want_t6" ] && _t6_json=$(printf ',"ip6table":"%s"' "$_want_t6")
+		if [ "$_want_del" = "false" ]; then
+			_del_json=',"delegate":false'
+		else
+			_del_json=',"extendprefix":"1"'
+		fi
+		ubus call "network.interface.${_sub6}" down >/dev/null 2>&1 || true
+		ubus call "network.interface.${_sub6}" remove >/dev/null 2>&1 || true
+		ubus call network add_dynamic "$(printf '{"name":"%s","ifname":"@%s","proto":"dhcpv6","iface_464xlat":"0","zone":"wan","metric":%s%s%s}' "$_sub6" "$_pif" "$_v6_m" "$_del_json" "$_t6_json")" >/dev/null 2>&1 || true
+	done
 }
 
 _mesh_teardown_ctrl_donor_peers() {
@@ -4594,10 +4649,21 @@ _mesh_sync_node_donor_uplink() {
 		if [ -n "$_map_json" ] && command -v jsonfilter >/dev/null 2>&1; then
 			_slot=$(printf '%s' "$_map_json" | jsonfilter -e "@.peers['${_lmac}']" 2>/dev/null | tr -cd '0-9' || true)
 		fi
+		if [ -z "$_slot" ] && [ ! -f "$WIRED_WAN_MARKER" ]; then
+			local _ugw_d=""
+			_ugw_d=$(_mesh_get_underlay_gateway 2>/dev/null || true)
+			[ -n "$_ugw_d" ] || _ugw_d="${FLAT_BH_PFX:-172.31.253}.1"
+			if [ -n "$_ugw_d" ] && [ "$_ugw_d" != "$_m_lan" ]; then
+				_map_json=$(fetch_http_fast "http://${_ugw_d}/mesh_donor_map.json" 2>/dev/null || true)
+				if [ -n "$_map_json" ] && command -v jsonfilter >/dev/null 2>&1; then
+					_slot=$(printf '%s' "$_map_json" | jsonfilter -e "@.peers['${_lmac}']" 2>/dev/null | tr -cd '0-9' || true)
+				fi
+			fi
+		fi
 	fi
 	[ -n "$_slot" ] || _slot=$(cat /tmp/doanduy_mesh_donor_slot_active 2>/dev/null | tr -cd '0-9' || true)
 	[ -n "$_slot" ] || _slot="${CFG_DONOR_SLOT:-}"
-	case "$_slot" in [1-8]) ;; *) _slot=1 ;; esac
+	case "$_slot" in [1-8]) ;; *) return 0 ;; esac
 	printf '%s\n' "$_slot" > /tmp/doanduy_mesh_donor_slot_active 2>/dev/null || true
 
 	if [ -f "$WIRED_WAN_MARKER" ]; then
@@ -4644,7 +4710,7 @@ _mesh_sync_node_donor_uplink() {
 	sysctl -w net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 "net.ipv4.conf.${_tun}.rp_filter=2" "net.ipv6.conf.${_tun}.disable_ipv6=1" >/dev/null 2>&1 || true
 	ip link set dev "$_tun" mtu "${_dmtu:-1420}" up 2>/dev/null || true
 	_mesh_apply_tun_rps "$_tun"
-	ip -4 addr show dev "$_tun" 2>/dev/null | grep -q "inet ${_tun_ip}/30" || {
+	ip -4 addr show dev "$_tun" 2>/dev/null | awk -v t="$_tun_ip" -v p="$_peer_ip" '$1=="inet" && ($2==t"/30" || ($2==t && $3=="peer" && $4==p"/30")){f=1} END{exit !f}' || {
 		ip -4 addr flush dev "$_tun" 2>/dev/null || true
 		ip -4 addr add "${_tun_ip}/30" peer "${_peer_ip}/30" dev "$_tun" 2>/dev/null || ip -4 addr add "${_tun_ip}/30" dev "$_tun" 2>/dev/null || true
 	}
@@ -4707,6 +4773,7 @@ EOF_DF
 		local _ldev_v6="" _dr6="" _sub6="" _p6=""
 		_ldev_v6=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
 		[ -n "$_ldev_v6" ] || _ldev_v6="br-lan"
+		_mesh_reconcile_dynamic_v6_subif
 		if [ "$_n_ch" = "1" ] && command -v ubus >/dev/null 2>&1; then
 			for _sub6 in duydoan_5g_6 wan_6; do
 				ubus call "network.interface.${_sub6}" renew >/dev/null 2>&1 || true
@@ -4929,14 +4996,22 @@ EOF_CDF
 		fi
 		_mesh_ensure_donor_mss
 	done
-	printf '{"peers":{%s}}\n' "$_map_json" > /tmp/mesh_donor_map.json 2>/dev/null || true
+	local _dmap_tmp=""
+	_dmap_tmp=$(mktemp /tmp/.mesh_donor_map.XXXXXX 2>/dev/null || true)
+	if [ -n "$_dmap_tmp" ] && printf '{"peers":{%s}}\n' "$_map_json" > "$_dmap_tmp" 2>/dev/null; then
+		chmod 644 "$_dmap_tmp" 2>/dev/null || true
+		mv -f "$_dmap_tmp" /tmp/mesh_donor_map.json 2>/dev/null || rm -f "$_dmap_tmp" 2>/dev/null || true
+	else
+		rm -f "$_dmap_tmp" 2>/dev/null || true
+		printf '{"peers":{%s}}\n' "$_map_json" > /tmp/mesh_donor_map.json 2>/dev/null || true
+	fi
 	[ -L /www/mesh_donor_map.json ] || ln -sf /tmp/mesh_donor_map.json /www/mesh_donor_map.json 2>/dev/null || true
 
 	for _s in 1 2 3 4 5 6 7 8; do
 		case " $_live_slots " in
 			*" ${_s} "*)
 				local _lb=$(( (_s - 1) * 4 ))
-				if ! ip -4 addr show dev "dd_dw_${_s}" 2>/dev/null | grep -q "inet 172\.31\.250\.$((_lb + 1))/30"; then
+				if ! ip -4 addr show dev "dd_dw_${_s}" 2>/dev/null | awk -v t="172.31.250.$((_lb + 1))" '$1=="inet" && ($2==t"/30" || $2==t){f=1} END{exit !f}'; then
 					command -v ifup >/dev/null 2>&1 && ifup "mesh_donor_${_s}" >/dev/null 2>&1 || true
 				fi
 				continue
@@ -5788,7 +5863,7 @@ optimize_2g_channel() {
 
 # Dọn vệ sinh hệ thống trên Router Phụ: chuẩn hóa múi giờ ICT-7, chống trùng hostname, tắt dnsmasq trên mesh_uplink
 ensure_node_system_hygiene() {
-	local sys_ch=0 dhcp_ch=0 tz host mac_tail bmodel pfx new_host _sops=""
+	local sys_ch=0 dhcp_ch=0 _hyg_ok=1 tz host mac_tail bmodel pfx new_host _sops=""
 	tz=$(_mesh_uci_get_committed system "@system[0].timezone" 2>/dev/null || true)
 	_sops=$(mktemp /tmp/dd_mesh_sys.XXXXXX 2>/dev/null || true)
 	if [ -n "$_sops" ] && [ -f "$_sops" ]; then
@@ -5824,6 +5899,8 @@ ensure_node_system_hygiene() {
 		if [ "$sys_ch" = "1" ]; then
 			if _mesh_uci_apply_isolated system "$_sops"; then
 				/etc/init.d/system reload >/dev/null 2>&1 || true
+			else
+				_hyg_ok=0
 			fi
 		fi
 		rm -f "$_sops" 2>/dev/null || true
@@ -5843,10 +5920,10 @@ ensure_node_system_hygiene() {
 			rm -f "$_muops" 2>/dev/null || true
 			return "$_rc"
 		}
-		with_dnsmasq_lock _mesh_uplink_dhcp_locked || true
+		with_dnsmasq_lock _mesh_uplink_dhcp_locked || _hyg_ok=0
 		dhcp_ch=1
 	fi
-	touch /tmp/doanduy_mesh_hygiene_done 2>/dev/null || true
+	[ "${_hyg_ok:-1}" = "1" ] && touch /tmp/doanduy_mesh_hygiene_done 2>/dev/null || true
 }
 
 # Resolve ALL active dnsmasq confdirs (matching AdShield's active-instance resolution + per-instance default dirs + legacy /tmp/dnsmasq.d)
@@ -12890,7 +12967,13 @@ reconcile_once() {
 				fi
 				_MESH_WOPS_FILE=""
 			fi
-			[ ! -f /tmp/doanduy_mesh_hygiene_done ] && ensure_node_system_hygiene
+			if [ ! -f /tmp/doanduy_mesh_hygiene_done ]; then
+				ensure_node_system_hygiene
+			else
+				case "$(_mesh_uci_get_committed system "@system[0].hostname" 2>/dev/null || true)" in
+					""|ImmortalWrt|OpenWrt|LEDE|Duydoan|DOANDUY|doanduy) ensure_node_system_hygiene ;;
+				esac
+			fi
 			ensure_node_relay_ap
 			local _my_lmac="" _up_aid=""
 			rm -f /tmp/doanduy_mesh_descendant_macs 2>/dev/null || true
