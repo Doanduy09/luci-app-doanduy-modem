@@ -846,7 +846,14 @@ grep -q "option record_247 '1'" "$TMP_T/stop_svc/etc/camera"
 # 12. Verify Old-prerm immunity (record_247=0 without user_paused=1 self-heals), explicit stop honors user_paused=1, and stalled ffmpeg reaper
 mkdir -p "$TMP_T/wd_test/etc" "$TMP_T/wd_test/lock" "$TMP_T/wd_test/run" "$TMP_T/wd_test/bin" "$TMP_T/wd_test/cache"
 cat > "$TMP_T/wd_test/bin/uci" << 'EOF'
-#!/usr/bin/env python3
+#!/bin/sh
+if ! command -v python3 >/dev/null 2>&1 && [ -x /sbin/uci ]; then
+	case " $* " in
+		*" -c "*) exec /sbin/uci "$@" ;;
+		*) exec /sbin/uci -c "${DOANDUY_UCI_CFG_DIR:-/etc/config}" "$@" ;;
+	esac
+fi
+exec python3 - "$@" << 'PY_EOF'
 import os, re, sys
 
 args = sys.argv[1:]
@@ -998,6 +1005,7 @@ elif cmd == "commit" and rest:
         if os.path.exists(sp):
             os.replace(sp, dp)
 sys.exit(0)
+PY_EOF
 EOF
 cat > "$TMP_T/wd_test/etc/camera" << 'EOF'
 config settings 'settings'
@@ -1256,4 +1264,192 @@ grep -q "^config host 'dd_cam_30245092c72c'" "$TMP_T/dhcp_test/etc/dhcp"
 grep -q "^config host 'r1_d751'" "$TMP_T/dhcp_test/etc/dhcp"
 [ "$(wc -l < "$TMP_T/dhcp_test/dnsmasq_reload.count" | tr -dc '0-9')" -eq 2 ]
 
-echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback, NVR Watchdog, Auto DHCP Pinning)."
+# 14. r202 Security & CCTV Lock Isolation Regressions:
+# 14a. cctv_clips 0700 subdir isolation, legacy cctv_clip_b_*.lock sweep, and 0-drop on 8-bit stripe collision
+sh -n "$REPO_ROOT/luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel"
+sh -n "$REPO_ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh"
+grep -q 'ExitOnForwardFailure=yes' "$REPO_ROOT/luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel"
+grep -q 'pkill -TERM -P' "$REPO_ROOT/luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel"
+
+[ -d "$TMP_T/lock/cctv_clips" ] && [ ! -L "$TMP_T/lock/cctv_clips" ]
+_cdir_mode=$(stat -c '%a' "$TMP_T/lock/cctv_clips" 2>/dev/null || echo "")
+[ "$_cdir_mode" = "700" ]
+! ls "$TMP_T/lock"/cctv_clip_b_*.lock >/dev/null 2>&1
+: > "$TMP_T/lock/cctv_clip_b_aa.lock"
+CCTV_LOCK_DIR="$TMP_T/lock" sh "$BOT" start >/dev/null 2>&1
+[ ! -e "$TMP_T/lock/cctv_clip_b_aa.lock" ]
+
+if command -v flock >/dev/null 2>&1; then
+	# Find two distinct clip filenames that collide on the exact same 2-hex-char MD5 stripe bucket!
+	mkdir -p "$TMP_T/col_cache/cam1" "$TMP_T/col_cache/cam2"
+	_c1="$TMP_T/col_cache/cam1/Clip_col_base.mkv"
+	_rp1=$(readlink -f "$_c1" 2>/dev/null || printf '%s' "$_c1")
+	_b1=$(printf '%s' "$_rp1" | md5sum | cut -c1-2)
+	_c2=""
+	_i=1
+	while [ "$_i" -le 2048 ]; do
+		_cand="$TMP_T/col_cache/cam2/Clip_col_${_i}.mkv"
+		_rp2=$(readlink -f "$_cand" 2>/dev/null || printf '%s' "$_cand")
+		_b2=$(printf '%s' "$_rp2" | md5sum | cut -c1-2)
+		if [ "$_b2" = "$_b1" ]; then
+			_c2="$_cand"
+			break
+		fi
+		_i=$((_i + 1))
+	done
+	[ -n "$_c2" ]
+	cat > "$TMP_T/bin/curl_col" << 'EOF'
+#!/bin/sh
+case " $* " in
+	*"Clip_col_base.mkv"*) sleep 2 ;;
+esac
+echo '{"ok":true,"result":{"message_id":101}}'
+EOF
+	chmod +x "$TMP_T/bin/curl_col"
+	mk_test_clip "$_c1" 8 cam1
+	mk_test_clip "$_c2" 8 cam1
+	CCTV_LOCK_DIR="$TMP_T/lock" CCTV_MAX_CONCURRENT=2 TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl_col" CCTV_UCI_CONFDIR="$TMP_T" \
+		sh "$BOT" dispatch_video cam1 "$_c1" &
+	_col_pid=$!
+	sleep 1
+	# Colliding 8-bit bucket clip _c2 MUST upload concurrently (rc=0, NOT exit 75!) while _c1 is mid-upload
+	CCTV_LOCK_DIR="$TMP_T/lock" CCTV_MAX_CONCURRENT=2 TEST_NAS_DIR="" CCTV_PATH_PREFIX="$TMP_T/bin" PATH="$TMP_T/bin:$PATH" CCTV_CURL_BIN="$TMP_T/bin/curl_col" CCTV_UCI_CONFDIR="$TMP_T" \
+		sh "$BOT" dispatch_video cam1 "$_c2"
+	[ ! -e "$_c2" ]
+	wait "$_col_pid"
+	[ ! -e "$_c1" ]
+	# Per-clip claim files must be unlinked immediately on upload exit
+	! ls "$TMP_T/lock/cctv_clips"/claim_*.lock >/dev/null 2>&1
+fi
+
+# 14b. doanduy.vault testTelegram token/chat_id validation, HTML escape, --data-urlencode, & multiline stdin
+mkdir -p "$TMP_T/vtg/bin" "$TMP_T/vtg/etc" "$TMP_T/vtg/lock" "$TMP_T/vtg/run"
+cp "$TMP_T/s04_icmp/bin/jsonfilter" "$TMP_T/vtg/bin/jsonfilter"
+cat > "$TMP_T/vtg/bin/curl" << 'EOF'
+#!/bin/sh
+echo "ARGV:$*" >> "$TEST_TG_CURL_LOG"
+cat >> "$TEST_TG_CURL_STDIN"
+echo '{"ok":true}'
+EOF
+chmod +x "$TMP_T/vtg/bin/curl"
+
+_run_vault_tg() {
+	DOANDUY_UCI_CFG_DIR="$TMP_T/vtg/etc" \
+	DOANDUY_UCI_LOCK_DIR="$TMP_T/vtg/lock" \
+	DOANDUY_RUN_DIR="$TMP_T/vtg/run" \
+	VAULT_LOCK="$TMP_T/vtg/lock/vault.lock" \
+	VAULT_MULTI_FILE="$TMP_T/vtg/etc/vault_multi.json" \
+	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" \
+	TEST_TG_CURL_LOG="$TMP_T/vtg/curl.argv" \
+	TEST_TG_CURL_STDIN="$TMP_T/vtg/curl.stdin" \
+	PATH="$TMP_T/vtg/bin:$PATH" \
+	sh "$VAULT" call "$1"
+}
+
+rm -f "$TMP_T/vtg/curl.argv" "$TMP_T/vtg/curl.stdin"
+_bad_tok_out=$(printf '{\n  "token": "123:too_short",\n  "chat_id": "123456"\n}\n' | _run_vault_tg testTelegram)
+printf '%s' "$_bad_tok_out" | grep -q '"invalid_token"'
+[ ! -e "$TMP_T/vtg/curl.argv" ]
+
+_bad_cid_out=$(printf '{"token":"123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi","chat_id":"12345&text=inject"}\n' | _run_vault_tg testTelegram)
+printf '%s' "$_bad_cid_out" | grep -q '"invalid_chat_id"'
+[ ! -e "$TMP_T/vtg/curl.argv" ]
+
+_ok_tg_out=$(printf '{\n  "token": "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",\n  "chat_id": "-100987654321",\n  "name": "Bot <Main> & Alert"\n}\n' | _run_vault_tg testTelegram)
+printf '%s' "$_ok_tg_out" | grep -q '"success":true'
+grep -q -- '--data-urlencode chat_id=-100987654321' "$TMP_T/vtg/curl.argv"
+grep -q 'Bot &lt;Main&gt; &amp; Alert' "$TMP_T/vtg/curl.argv"
+! grep -q 'Bot <Main>' "$TMP_T/vtg/curl.argv"
+
+# 14c. doanduy.vault testNas rejects local router IPs and WAN-routed double-NAT IPs, accepts LAN br-lan IP
+cat > "$TMP_T/vtg/bin/ip" << 'EOF'
+#!/bin/sh
+if [ "$1" = "-4" ] && [ "$2" = "-o" ] && [ "$3" = "addr" ]; then
+	echo "2: br-lan    inet 192.168.1.1/24 brd 192.168.1.255 scope global br-lan"
+	echo "5: wwan0    inet 10.88.0.1/24 brd 10.88.0.255 scope global wwan0"
+	exit 0
+fi
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ]; then
+	case "$4" in
+		192.168.1.1|10.88.0.1) echo "local $4 dev lo src $4" ;;
+		192.168.0.50) echo "192.168.0.50 dev wan src 192.168.0.100" ;;
+		192.168.1.150) echo "192.168.1.150 dev br-lan src 192.168.1.1" ;;
+	esac
+	exit 0
+fi
+exit 0
+EOF
+chmod +x "$TMP_T/vtg/bin/ip"
+
+rm -f "$TMP_T/vtg/curl.argv"
+_nas_self=$(printf '{"uri":"ftp://10.88.0.1:2121/CCTV"}\n' | DOANDUY_NAS_FORCE_ROUTE_CHECK=1 _run_vault_tg testNas)
+printf '%s' "$_nas_self" | grep -q '"success":false'
+[ ! -e "$TMP_T/vtg/curl.argv" ]
+
+_nas_wan=$(printf '{"uri":"ftp://192.168.0.50:2121/CCTV"}\n' | DOANDUY_NAS_FORCE_ROUTE_CHECK=1 _run_vault_tg testNas)
+printf '%s' "$_nas_wan" | grep -q '"success":false'
+[ ! -e "$TMP_T/vtg/curl.argv" ]
+
+_nas_lan=$(printf '{"uri":"ftp://192.168.1.150:2121/CCTV"}\n' | DOANDUY_NAS_FORCE_ROUTE_CHECK=1 _run_vault_tg testNas)
+printf '%s' "$_nas_lan" | grep -q '"success":true'
+[ -f "$TMP_T/vtg/curl.argv" ]
+
+# 14d. Round-2: testNas WITHOUT ucode (Debian/Ubuntu CI fallback), smb:// & sftp://, @/path-injection/ctrl rejection, & Wired L3 Mesh dev eth0 via doanduy_mesh_wired_wan
+mkdir -p "$TMP_T/vtg_nouc/bin"
+for _cmd in sh awk sed grep cut tr head wc od stat mkdir rmdir cp rm mv mktemp basename dirname readlink sha256sum flock cat; do
+	_cp=$(command -v "$_cmd" 2>/dev/null || true)
+	[ -n "$_cp" ] && ln -sf "$_cp" "$TMP_T/vtg_nouc/bin/$_cmd"
+done
+cp "$TMP_T/vtg/bin/curl" "$TMP_T/vtg_nouc/bin/curl"
+cat > "$TMP_T/vtg_nouc/bin/ip" << 'EOF'
+#!/bin/sh
+if [ "$1" = "-4" ] && [ "$2" = "-o" ] && [ "$3" = "addr" ]; then
+	echo "2: br-lan    inet 192.168.1.2/24 scope global br-lan"
+	echo "7: pppoe-wan    inet 10.99.0.2 peer 10.99.0.1/32 scope global pppoe-wan"
+	exit 0
+fi
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ]; then
+	case "$4" in
+		10.99.0.2) echo "local 10.99.0.2 dev lo src 10.99.0.2" ;;
+		192.168.0.50) echo "192.168.0.50 dev pppoe-wan src 10.99.0.2" ;;
+		192.168.1.1) echo "192.168.1.1 dev eth0 src 192.168.1.2" ;;
+		192.168.1.150) echo "192.168.1.150 dev br-lan.10 src 192.168.1.2" ;;
+	esac
+	exit 0
+fi
+exit 0
+EOF
+chmod +x "$TMP_T/vtg_nouc/bin/ip" "$TMP_T/vtg_nouc/bin/curl"
+printf 'dev=eth0\nprev_wan_dis=0\n' > "$TMP_T/vtg/etc/doanduy_mesh_wired_wan"
+
+_run_vault_nouc() {
+	DOANDUY_UCI_CFG_DIR="$TMP_T/vtg/etc" \
+	DOANDUY_UCI_LOCK_DIR="$TMP_T/vtg/lock" \
+	DOANDUY_RUN_DIR="$TMP_T/vtg/run" \
+	VAULT_LOCK="$TMP_T/vtg/lock/vault.lock" \
+	VAULT_MULTI_FILE="$TMP_T/vtg/etc/vault_multi.json" \
+	DOANDUY_JSHN_SH="$TMP_T/s04_icmp/jshn.sh" \
+	DOANDUY_CGI_DISABLE_UBUS=1 \
+	DOANDUY_NAS_FORCE_ROUTE_CHECK=1 \
+	TEST_TG_CURL_LOG="$TMP_T/vtg/curl.argv" \
+	TEST_TG_CURL_STDIN="$TMP_T/vtg/curl.stdin" \
+	PATH="$TMP_T/vtg_nouc/bin" \
+	"$TMP_T/vtg_nouc/bin/sh" "$VAULT" call "$1"
+}
+
+rm -f "$TMP_T/vtg/curl.argv"
+# Reject @ userinfo, .. traversal, and control char \n when ucode is absent
+printf '{"uri":"smb://evil@192.168.1.150/CCTV"}\n' | _run_vault_nouc testNas | grep -q '"success":false'
+printf '{"uri":"sftp://192.168.1.150:22/../../etc"}\n' | _run_vault_nouc testNas | grep -q '"success":false'
+printf '{"uri":"ftp://192.168.1.150/CCTV\\ninject"}\n' | _run_vault_nouc testNas | grep -q '"success":false'
+printf '{"uri":"smb://10.99.0.2/CCTV"}\n' | _run_vault_nouc testNas | grep -q '"success":false'
+printf '{"uri":"sftp://192.168.0.50/CCTV"}\n' | _run_vault_nouc testNas | grep -q '"success":false'
+[ ! -e "$TMP_T/vtg/curl.argv" ]
+
+# Accept smb:// via br-lan.10 and sftp:// via Wired L3 Mesh dev=eth0 without ucode!
+_smb_ok=$(printf '{\n  "uri": "smb://192.168.1.150/CCTV",\n  "auth": "nasuser:naspass"\n}\n' | _run_vault_nouc testNas)
+printf '%s' "$_smb_ok" | grep -q '"success":true'
+_sftp_ok=$(printf '{"uri":"sftp://192.168.1.1:2222/CCTV"}\n' | _run_vault_nouc testNas)
+printf '%s' "$_sftp_ok" | grep -q '"success":true'
+
+echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback, NVR Watchdog, Auto DHCP Pinning, r202 cctv_clips & Vault Hardening)."

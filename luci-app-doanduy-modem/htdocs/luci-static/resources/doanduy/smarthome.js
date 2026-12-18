@@ -775,18 +775,29 @@ return baseclass.extend({
         ]);
 
         var hasLoadedOnce = false;
+        var pollTimer = null;
+        function startPollTimer() {
+            if (pollTimer !== null) return;
+            pollTimer = setInterval(function() {
+                if (!pane.isConnected) {
+                    clearInterval(pollTimer);
+                    pollTimer = null;
+                    return;
+                }
+                if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel && !state.editDevId && !hasOpenActionDraft()) {
+                    refreshStatus();
+                }
+            }, 15000);
+        }
         pane._onShow = function() {
+            startPollTimer();
             if (!hasLoadedOnce) {
                 hasLoadedOnce = true;
                 refreshStatus();
             }
             runDashboardAutoScan(false);
         };
-        setInterval(function() {
-            if (pane.style.display !== 'none' && !document.hidden && !modalMgr.isOpen() && !state.showCtrlsPanel && !state.editDevId && !hasOpenActionDraft()) {
-                refreshStatus();
-            }
-        }, 15000);
+        startPollTimer();
         return pane;
     }
 });

@@ -73,7 +73,7 @@ has_physical_modem_present() {
         [ -e "$n" ] || continue
         drv=$(readlink -f "$n/device/driver" 2>/dev/null)
         case "${drv##*/}" in
-            cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|ipheth|qmi_wwan|qmi_wwan_q|cdc_mbim|GobiNet|mtk_t7xx|mhi_net|rmnet_nss) return 0 ;;
+            cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|ipheth|qmi_wwan|qmi_wwan_q|qmi_wwan_f|cdc_mbim|GobiNet|mtk_t7xx|mhi_net|iosm|rmnet_nss) return 0 ;;
         esac
     done
     for u in /sys/bus/usb/devices/*; do
@@ -254,7 +254,7 @@ get_at_port() {
     done
     for tier in strong ok; do
         for cand in /dev/wwan0at0 /dev/wwan1at0 /dev/mhi_DUN /dev/mhi_DUN0 /dev/ttyFMI0 /dev/ttyFMI1 /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* \
-                    /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
+                    /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM2 /dev/ttyACM1 /dev/ttyACM0 /dev/ttyUSB* /dev/ttyACM*; do
             [ -c "$cand" ] || continue
             case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
             if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
@@ -298,6 +298,15 @@ read_iface_meta_field() {
     awk -F= -v k="$key" '$1==k{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$mf" 2>/dev/null
 }
 
+_wd_at_lock_for_port() {
+    local _p="${1:-}" _ld="${WWAN_LOCK_DIR:-${WD_LOCK_DIR:-/var/lock}}"
+    if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+        WWAN_LOCK_DIR="$_ld" dd_at_lock_file_for_port "$_p"
+    else
+        printf '%s/modem_at.lock\n' "$_ld"
+    fi
+}
+
 is_quectel_modem() {
     local iface="${1:-}" META_VENDOR="" META_USB_VID=""
     if [ -n "$iface" ]; then
@@ -329,7 +338,7 @@ is_quectel_modem() {
 
 wd_renew_tty_lease_busy() {
     local port="${1:-}" base="" ldir="" tlk="" rlk="" rgrace=""
-    wd_sms_renew_busy && return 0
+    command -v wd_sms_renew_busy >/dev/null 2>&1 && wd_sms_renew_busy && return 0
     for ldir in "${WWAN_LOCK_DIR:-}" "${WD_LOCK_DIR:-}" "/var/lock"; do
         [ -n "$ldir" ] || continue
         rgrace="${ldir}/doanduy_sms_renew.grace_until"
@@ -389,21 +398,39 @@ exec "$@"
 '
 
 wd_at_cmd() {
-    local port="$1" cmd="$2" t="${3:-3}" expect_sysfs="${4:-}" out="" to_pfx="" rc=1 t_ms=3000
+    local port="$1" cmd="$2" t="${3:-3}" expect_sysfs="${4:-}" out="" to_pfx="" rc=1 t_ms=3000 _port_lk="" _fd9_target="" _want_real="" _fd9_valid=0
     [ -c "$port" ] && [ -n "$cmd" ] || return 1
     case "$t" in ''|*[!0-9]*) t=3 ;; esac
     t_ms=$(( t * 1000 ))
     [ "$t_ms" -lt 1000 ] && t_ms=1000
     [ "$t_ms" -gt 15000 ] && t_ms=15000
     command -v timeout >/dev/null 2>&1 && to_pfx="timeout $(( t + 1 ))"
-    # Always bound AT leaf commands with timeout (closing FDs 4..9 inside the timeout child while caller retains FD 9 lock)
-    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ] && [ -e /proc/self/fd/9 ]; then
+    if command -v _wd_at_lock_for_port >/dev/null 2>&1; then
+        _port_lk=$(_wd_at_lock_for_port "$port")
+    elif command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+        _port_lk=$(dd_at_lock_file_for_port "$port")
+    else
+        _port_lk="${WD_LOCK_DIR:-/var/lock}/modem_at.lock"
+    fi
+    # Verify FD 9 actually holds this slot's lock before trusting _MODEM_AT_LOCKED=1, and preserve FD 9 on leaf Lua so it NEVER runs unlocked!
+    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        if command -v dd_fd9_matches_lock >/dev/null 2>&1; then
+            dd_fd9_matches_lock "$_port_lk" && _fd9_valid=1
+        elif [ -e /proc/self/fd/9 ] && [ -e "$_port_lk" ]; then
+            _fd9_target=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || readlink -f /proc/self/fd/9 2>/dev/null || true)
+            _want_real=$(stat -Lc '%d:%i' "$_port_lk" 2>/dev/null || readlink -f "$_port_lk" 2>/dev/null || true)
+            if [ -n "$_fd9_target" ] && [ "$_fd9_target" = "$_want_real" ]; then
+                _fd9_valid=1
+            fi
+        fi
+    fi
+    if [ "$_fd9_valid" -eq 1 ]; then
         if [ -x /usr/bin/read_pcie_sms.lua ]; then
             set -- -p "$port" --at-timeout "$t_ms"
             [ -n "$expect_sysfs" ] && set -- "$@" --expect-sysfs "$expect_sysfs"
             set -- "$@" --at "$cmd"
             rc=0
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 exec $to_pfx /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
             [ -n "$out" ] && printf '%s\n' "$out"
             return "$rc"
         fi
@@ -413,22 +440,22 @@ wd_at_cmd() {
         wd_renew_tty_lease_busy "$port" && return 75
         if command -v sms_tool >/dev/null 2>&1; then
             rc=0
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
             [ "$rc" -eq 75 ] && return 75
             [ -n "$out" ] && printf '%s\n' "$out"
             return "$rc"
         fi
         return 1
     fi
-    # Standalone single-command AT call: close FDs 4..9 BEFORE timeout, and let modem_lock_run acquire FD 9 inside the exec'd leaf!
+    # Standalone single-command AT call: close FDs 4..9 BEFORE timeout, pass _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 ONLY to child, and let modem_lock_run acquire FD 9 inside the exec'd leaf!
     if [ -n "$expect_sysfs" ]; then
         [ -x /usr/bin/read_pcie_sms.lua ] || return 1
         if command -v modem_lock_run >/dev/null 2>&1; then
             rc=0
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 2>/dev/null ) || rc=$?
         else
             rc=0
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --expect-sysfs "$expect_sysfs" --at "$cmd" ) 9>"$_port_lk" 2>/dev/null ) || rc=$?
         fi
         [ -n "$out" ] && printf '%s\n' "$out"
         return "$rc"
@@ -438,10 +465,10 @@ wd_at_cmd() {
             [ -x /usr/bin/read_pcie_sms.lua ] || return 1
             if command -v modem_lock_run >/dev/null 2>&1; then
                 rc=0
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
             else
                 rc=0
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>"$_port_lk" 2>/dev/null ) || rc=$?
             fi
             [ -n "$out" ] && printf '%s\n' "$out"
             return "$rc"
@@ -450,7 +477,7 @@ wd_at_cmd() {
             if command -v modem_lock_run >/dev/null 2>&1; then
                 if [ -x /usr/bin/read_pcie_sms.lua ]; then
                     rc=0
-                    out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
+                    out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $to_pfx modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 2>/dev/null ) || rc=$?
                     if [ "$rc" -eq 0 ] || [ -n "$out" ]; then
                         [ -n "$out" ] && printf '%s\n' "$out"
                         return "$rc"
@@ -461,16 +488,16 @@ wd_at_cmd() {
                 if command -v sms_tool >/dev/null 2>&1; then
                     rc=0
                     if [ -x /usr/bin/read_pcie_sms.lua ]; then
-                        out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+                        out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
                     else
-                        out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run sh -c 'printf "\033\r" > "$1" 2>/dev/null || true; exec sms_tool -d "$1" at "$2"' _ "$port" "$cmd" ) 2>/dev/null ) || rc=$?
+                        out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run sh -c 'printf "\033\r" > "$1" 2>/dev/null || true; exec sms_tool -d "$1" at "$2"' _ "$port" "$cmd" ) 2>/dev/null ) || rc=$?
                     fi
                     [ "$rc" -eq 75 ] && return 75
                     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
                 fi
                 if command -v atinout >/dev/null 2>&1; then
                     rc=0
-                    out=$(printf '\033\r\n%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
+                    out=$(printf '\033\r\n%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec $to_pfx sh -c "$wd_lease_sh_exec" _ "$port" modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
                     [ "$rc" -eq 75 ] && return 75
                     [ -n "$out" ] && { printf '%s\n' "$out"; return 0; }
                 fi
@@ -478,7 +505,7 @@ wd_at_cmd() {
             fi
             if [ -x /usr/bin/read_pcie_sms.lua ]; then
                 rc=0
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>/var/lock/modem_at.lock 2>/dev/null ) || rc=$?
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 75; usleep 200000 2>/dev/null || sleep 1; done; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout "$t_ms" --at "$cmd" ) 9>"$_port_lk" 2>/dev/null ) || rc=$?
                 [ -n "$out" ] && printf '%s\n' "$out"
                 return "$rc"
             fi
@@ -1883,7 +1910,7 @@ reset_wwan_after_ip_loss() {
                             [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
                             printf '%s' "$_raw_out" | tr -d '\r'
                             exit 0
-                        ) 9>/var/lock/modem_at.lock || _at_rc=$?
+                        ) 9>"$(_wd_at_lock_for_port "$port")" || _at_rc=$?
                         if [ "$_at_rc" -ne 0 ]; then
                             _lr_abort_restore
                         fi
@@ -2263,7 +2290,7 @@ heal_tier2_wwan_session() {
                 wd_at_cmd "$port" "AT+CGACT=0,${pdp_idx}" 3 "$port_sysfs" >/dev/null 2>&1 || true
                 sleep 1
                 wd_at_cmd "$port" "AT+CGACT=1,${pdp_idx}" 3 "$port_sysfs" >/dev/null 2>&1 || true
-            ) 9>/var/lock/modem_at.lock || true
+            ) 9>"$(_wd_at_lock_for_port "$port")" || true
         else
             logger -t doanduy-watchdog "iface=$iface tier=2 mode=netifd_only"
         fi
@@ -2308,7 +2335,7 @@ wd_t3_find_port_in_slot() {
         esac
     fi
     [ -n "$want_node" ] || return 1
-    for cand in /dev/wwan0at0 /dev/wwan*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/mhi*AT* /dev/mhi*at* /dev/ttyFMI* /dev/ttyUSB* /dev/ttyACM*; do
+    for cand in /dev/wwan0at0 /dev/wwan*at* /dev/mhi_DUN /dev/mhi_DUN* /dev/mhi*AT* /dev/mhi*at* /dev/ttyFMI* /dev/ttyUSB* /dev/ttyACM2 /dev/ttyACM1 /dev/ttyACM0 /dev/ttyACM*; do
         [ -c "$cand" ] || continue
         case "$cand" in *cdc-wdm*|*wwan*mbim*) continue ;; esac
         case " $skip_list " in *" $cand "*) continue ;; esac
@@ -2395,7 +2422,12 @@ resume_tier3_recovery() {
             fi
         fi
         if [ "$stg" = "cfun4_pending" ] || [ "$stg" = "cfun4_ack" ] || [ "$stg" = "cfun1_pending" ]; then
-            local cf1_rc=0 _cf1_res="/tmp/.wd_t3_cf1.$$"
+            local cf1_rc=0 _cf1_res="/tmp/.wd_t3_cf1.$$" _t3_res_lk="${lock_dir}/modem_at.lock" _t3_hint=""
+            for _t3_hint in "${r_slot:-}" "${r_node:-}" "${r_port:-}"; do
+                [ -n "$_t3_hint" ] || continue
+                _t3_res_lk=$(WWAN_LOCK_DIR="$lock_dir" _wd_at_lock_for_port "$_t3_hint")
+                [ "$_t3_res_lk" != "${lock_dir}/modem_at.lock" ] && break
+            done
             rm -f "$_cf1_res" 2>/dev/null || true
             (
                 { command exec 4>&- 5>&- 6>&-; } 2>/dev/null || true
@@ -2434,7 +2466,7 @@ resume_tier3_recovery() {
                     fi
                 done
                 exit 72
-            ) 9>/var/lock/modem_at.lock || cf1_rc=$?
+            ) 9>"$_t3_res_lk" || cf1_rc=$?
             local found_p="$r_port" found_sys="$r_psys"
             if [ -f "$_cf1_res" ]; then
                 IFS='|' read -r found_p found_sys < "$_cf1_res"
@@ -2700,7 +2732,7 @@ heal_tier3_cfun_cell_failover() {
                 [ "$_t3_ok" -eq 1 ] || exit 72
                 wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node_pre" "$card_id_pre" "$_t3_p1" "$_t3_s1" || true
                 exit 0
-            ) 9>/var/lock/modem_at.lock || t3_at_rc=$?
+            ) 9>"$(_wd_at_lock_for_port "${port:-$slot_pre}")" || t3_at_rc=$?
             local _post_stg=""
             _post_stg=$(wd_t3_kv "$(wd_t3_state_file "$iface")" STAGE 2>/dev/null || true)
             if [ "$t3_at_rc" -eq 72 ] || { [ "$t3_at_rc" -ne 0 ] && [ "$t3_at_rc" -ne 79 ] && { [ "$_post_stg" = "cfun4_pending" ] || [ "$_post_stg" = "cfun4_ack" ]; }; }; then
@@ -2948,7 +2980,7 @@ EOF
             echo "$(date): [DUAL-SIM] Chuyển khay SIM $cur_slot -> $target_slot thất bại (set_ok=${set_ok}, readback=${ver_slot:-empty})!"
             exit 1
         fi
-    ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 9>/var/lock/modem_at.lock || _sw_rc=$?
+    ) 4>>"${lock_dir}/doanduy_sms_renew.lock" 9>"$(_wd_at_lock_for_port "$port")" || _sw_rc=$?
     return "$_sw_rc"
 }
 
@@ -3242,10 +3274,17 @@ enforce_5g_priority_stage_a() {
     # Serialize policy re-read + query + setter + readback under ONE canonical AT lock FD 9!
     (
         { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true
-        local _al_dir="${WD_LOCK_DIR:-/var/lock}"
+        local _al_dir="${WD_LOCK_DIR:-/var/lock}" _sa_at_lk=""
         mkdir -p "$_al_dir" 2>/dev/null || true
+        if command -v _wd_at_lock_for_port >/dev/null 2>&1; then
+            _sa_at_lk=$(WWAN_LOCK_DIR="$_al_dir" _wd_at_lock_for_port "$port")
+        elif command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+            _sa_at_lk=$(WWAN_LOCK_DIR="$_al_dir" dd_at_lock_file_for_port "$port")
+        else
+            _sa_at_lk="${_al_dir}/modem_at.lock"
+        fi
         if command -v flock >/dev/null 2>&1; then
-            { command exec 9>>"${_al_dir}/modem_at.lock"; } 2>/dev/null || exit 1
+            { command exec 9>>"$_sa_at_lk"; } 2>/dev/null || exit 1
             _lf=0
             while ! flock -x -n 9 2>/dev/null; do
                 _lf=$((_lf + 1))
@@ -3399,8 +3438,17 @@ monitor_5g_recovery() {
         META_VENDOR=$(awk -F= '$1=="META_VENDOR"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
         META_PLATFORM=$(awk -F= '$1=="META_PLATFORM"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
         META_USB_VID=$(awk -F= '$1=="META_USB_VID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
+        META_USB_PID=$(awk -F= '$1=="META_USB_PID"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$|^"|"$/,"",v); val=v} END{printf "%s", val}' "$meta_file" 2>/dev/null)
     fi
-    [ "$META_MODE" = "phone_dhcp" ] && return 0
+    case "${META_MODE:-}" in
+        phone_dhcp|xmm_usb|xmm_ncm) return 0 ;;
+    esac
+    case "$(printf '%s:%s' "${META_USB_VID:-}" "${META_USB_PID:-}" | tr 'A-F' 'a-f')" in
+        8087:*|2cb7:0007|2cb7:0009) return 0 ;;
+    esac
+    case "${_m_cid:-}" in
+        usb:8087:*|usb:2cb7:0007*|usb:2cb7:0009*) return 0 ;;
+    esac
 
     if [ -n "${WATCHDOG_BAND_CFG:-}" ]; then
         band_cfg="${WATCHDOG_BAND_CFG}"
@@ -3442,7 +3490,7 @@ monitor_5g_recovery() {
         openluat) return 0 ;;
     esac
     case "$platform" in
-        asrmicro|lte) return 0 ;;
+        asrmicro|lte|intel) return 0 ;;
     esac
 
     if [ "${WD_MULTI_STATE:-0}" = "1" ]; then

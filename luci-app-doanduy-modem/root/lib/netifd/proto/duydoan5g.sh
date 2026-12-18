@@ -101,7 +101,7 @@ proto_duydoan5g_teardown() {
 			[ -L "$fdp" ] || continue
 			lkp=$(readlink "$fdp" 2>/dev/null || true)
 			case "$lkp" in
-				/dev/cdc-wdm*|/dev/wwan*mbim*|/dev/wwan*qmi*|/dev/mhi*|/dev/bus/usb/*) holds_wdm=1; break ;;
+				/dev/cdc-wdm*|/dev/wwan*mbim*|/dev/wwan*qmi*|/dev/mhi*|/dev/ttyACM*|/dev/bus/usb/*) holds_wdm=1; break ;;
 			esac
 		done
 		if [ "$holds_wdm" -eq 0 ] && [ -n "$dstart" ] && [ -r "/proc/${dpid}/stat" ] && [ -r "/proc/${dpid}/cmdline" ]; then

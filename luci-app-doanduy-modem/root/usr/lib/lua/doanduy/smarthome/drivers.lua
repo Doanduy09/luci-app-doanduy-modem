@@ -31,6 +31,7 @@ local save_registry = store.save_registry
 local commit_registry_and_keys = store.commit_registry_and_keys
 local find_controller = store.find_controller
 local heal_controller_ip = store.heal_controller_ip
+local heal_device_ip = store.heal_device_ip
 local read_lan_tvs = store.read_lan_tvs
 local build_public_controllers = store.build_public_controllers
 local sanitize_public_device = store.sanitize_public_device
@@ -391,12 +392,28 @@ local function add_device(params, reg)
         out_json({ ok = false, message = "Off URL phải khác On URL để tránh gửi nhầm lệnh BẬT khi TẮT!" })
         return
       end
+      local rel_ip = trim(params.ip)
+      if rel_ip == "" or not is_private_lan_ip(rel_ip, false) then
+        rel_ip = on_url:match("^https?://[^/@%?#]*@(%d+%.%d+%.%d+%.%d+)[:/%?#]")
+          or on_url:match("^https?://[^/@%?#]*@(%d+%.%d+%.%d+%.%d+)$")
+          or on_url:match("^https?://(%d+%.%d+%.%d+%.%d+)[:/%?#]")
+          or on_url:match("^https?://(%d+%.%d+%.%d+%.%d+)$")
+          or ""
+      end
+      local rel_mac = trim(params.mac):lower()
+      if rel_mac == "" and rel_ip ~= "" and type(store.read_lan_hosts) == "function" then
+        local lh = store.read_lan_hosts()
+        if type(lh) == "table" and type(lh[rel_ip]) == "table" then
+          rel_mac = trim(lh[rel_ip].mac or ""):lower()
+        end
+      end
       local uid = "hrel_" .. tostring(os.time()) .. "_" .. tostring(#(reg.devices or {}) + 1)
       new_dev = {
         id = uid, driver = "http_relay", type = "switch",
         name = (custom_name ~= "") and custom_name or "Công tắc HTTP Relay LAN",
         room = room, category = cat, category_label = (cat_label ~= "" and cat_label or nil),
         brand = "HTTP / Tasmota / ESP32",
+        ip = rel_ip, mac = rel_mac,
         on_url = on_url, off_url = (off_url ~= "") and off_url or nil,
         state = { on = false }, buttons = {}, actions = clean_acts,
       }
@@ -933,6 +950,9 @@ local function control_device(params, reg, lan_hosts, cfg)
     local target = nil
     for _, d in ipairs(reg.devices or {}) do if d.id == did then target = d; break end end
     if not target then out_json({ ok = false, message = "Không tìm thấy thiết bị" }); return end
+    if heal_device_ip(target, lan_hosts) and not dry then
+      pcall(save_registry, reg)
+    end
     local drv = target.driver or ((target.type == "ac") and "tuya_ir_ac" or "tuya_ir_remote")
 
     -- N16: Uniform persistence helper that explicitly propagates persisted=false / persist_error

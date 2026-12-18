@@ -190,4 +190,104 @@ grep -q '\*#3763:\*' "$dialer"
 [ "$(printf "network.wan5g.proto='duydoan5g'\nnetwork.wwan2.proto='mbim'\n" | sed -nE "s/^network\.([^.=]*)\.proto='(duydoan5g|qmi|mbim|ncm|modemmanager|3g)'$/\1/p" | tr '\n' ' ')" = "wan5g wwan2 " ]
 [ "$(printf 'SINR (dB): -3.5\n' | sed -nE 's/.*SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p')" = "-3.5" ]
 
-echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, and ambiguous link checks passed.'
+# 6. [P0-01..P0-05] Intel XMM 8087:095a ifnum=06 (/dev/ttyACM2) priority over ifnum=02 (/dev/ttyACM0),
+#    NCM index default=0 vs multi-NCM walk, extract_xdns_servers 16-octet IPv6 conversion, and unified dd_at_lock_file_for_port
+[ "$(dd_allowed_usb_at_ifnums 8087 095a)" = "06 04 08 02 00" ]
+[ "$(dd_allowed_usb_at_ifnums 2cb7 0007)" = "06 04 08 02 00" ]
+mkdir -p "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.0/net/wwan0" \
+         "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2/tty/ttyACM0" \
+         "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4/tty/ttyACM1" \
+         "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6/tty/ttyACM2" \
+         "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.8/net/wwan1" \
+         "$fixture/xmm_sys/class/tty" \
+         "$fixture/xmm_sys/devices/pci0000:00/0000:04:00.0/wwan/wwan0at0" \
+         "$fixture/xmm_sys/class/wwan" \
+         "$fixture/xmm_dev" "$fixture/xmm_locks"
+printf '8087\n' > "$fixture/xmm_sys/devices/usb1/1-4/idVendor"
+printf '095a\n' > "$fixture/xmm_sys/devices/usb1/1-4/idProduct"
+printf 'ef\n' > "$fixture/xmm_sys/devices/usb1/1-4/bDeviceClass"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.0/bInterfaceClass"
+printf '0d\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.0/bInterfaceSubClass"
+printf '00\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.0/bInterfaceNumber"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2/bInterfaceClass"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2/bInterfaceSubClass"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2/bInterfaceNumber"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4/bInterfaceClass"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4/bInterfaceSubClass"
+printf '04\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4/bInterfaceNumber"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6/bInterfaceClass"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6/bInterfaceSubClass"
+printf '06\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6/bInterfaceNumber"
+printf '02\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.8/bInterfaceClass"
+printf '0d\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.8/bInterfaceSubClass"
+printf '08\n' > "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.8/bInterfaceNumber"
+printf '0x8086\n' > "$fixture/xmm_sys/devices/pci0000:00/0000:04:00.0/vendor"
+printf '0x7560\n' > "$fixture/xmm_sys/devices/pci0000:00/0000:04:00.0/device"
+ln -s "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2" "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2/tty/ttyACM0/device"
+ln -s "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4" "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4/tty/ttyACM1/device"
+ln -s "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6" "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6/tty/ttyACM2/device"
+ln -s "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.2/tty/ttyACM0" "$fixture/xmm_sys/class/tty/ttyACM0"
+ln -s "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.4/tty/ttyACM1" "$fixture/xmm_sys/class/tty/ttyACM1"
+ln -s "$fixture/xmm_sys/devices/usb1/1-4/1-4:1.6/tty/ttyACM2" "$fixture/xmm_sys/class/tty/ttyACM2"
+ln -s "$fixture/xmm_sys/devices/pci0000:00/0000:04:00.0" "$fixture/xmm_sys/devices/pci0000:00/0000:04:00.0/wwan/wwan0at0/device"
+ln -s "$fixture/xmm_sys/devices/pci0000:00/0000:04:00.0/wwan/wwan0at0" "$fixture/xmm_sys/class/wwan/wwan0at0"
+: > "$fixture/xmm_dev/ttyACM0"
+: > "$fixture/xmm_dev/ttyACM1"
+: > "$fixture/xmm_dev/ttyACM2"
+
+# (e) Unified per-slot AT lock path agreement between dd_at_lock_file_for_port and modem_lock_run
+_lk_usb=$(WWAN_SYSFS="$fixture/xmm_sys" WWAN_LOCK_DIR="$fixture/xmm_locks" dd_at_lock_file_for_port "/dev/ttyACM2")
+[ "$_lk_usb" = "$fixture/xmm_locks/modem_at_usb_1-4.lock" ]
+_lk_pci=$(WWAN_SYSFS="$fixture/xmm_sys" WWAN_LOCK_DIR="$fixture/xmm_locks" dd_at_lock_file_for_port "/dev/wwan0at0")
+[ "$_lk_pci" = "$fixture/xmm_locks/modem_at_pci_00000400.0.lock" ]
+_lk_fb=$(WWAN_SYSFS="$fixture/xmm_sys" WWAN_LOCK_DIR="$fixture/xmm_locks" dd_at_lock_file_for_port "/dev/ttyNonExistent99")
+[ "$_lk_fb" = "$fixture/xmm_locks/modem_at.lock" ]
+sed -n '/^_dd_pick_at_lock() {$/,/^}$/p' luci-app-doanduy-modem/root/usr/bin/modem_lock_run > "$fixture/mlr_pick.sh"
+_mlr_usb=$(WWAN_SYSFS="$fixture/xmm_sys" WWAN_LOCK_DIR="$fixture/xmm_locks" sh -c '. "$1"; _dd_pick_at_lock /usr/bin/read_pcie_sms.lua -p /dev/ttyACM2 --at ATI' _ "$fixture/mlr_pick.sh")
+[ "$_mlr_usb" = "$_lk_usb" ]
+_mlr_pci=$(WWAN_SYSFS="$fixture/xmm_sys" WWAN_LOCK_DIR="$fixture/xmm_locks" sh -c '. "$1"; _dd_pick_at_lock /usr/bin/read_pcie_sms.lua -p=/dev/wwan0at0 --at ATI' _ "$fixture/mlr_pick.sh")
+[ "$_mlr_pci" = "$_lk_pci" ]
+for _no_hard_lk in \
+    luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh \
+    luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh \
+    luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status \
+    luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf \
+    luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl \
+    luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh \
+    luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh; do
+    ! grep -qE '9>[[:space:]]*"?/var/lock/modem_at\.lock' "$_no_hard_lk"
+done
+
+# (a) _resolve_xmm_usb_channels selects ttyACM2 (ifnum=06) as XMM_CTRL_PORT over ttyACM1 (04) and ttyACM0 (02), and resolves XMM_NCM_IDX
+sed -n '/^parse_global_ipv6_tokens() {$/,/^}$/p' "$dialer" > "$fixture/xmm_fn.sh"
+sed -n '/^_resolve_xmm_usb_channels() {$/,/^extract_xdns_servers() {$/p' "$dialer" | sed '$d;s|-c "| -e "|g' >> "$fixture/xmm_fn.sh"
+sed -n '/^extract_xdns_servers() {$/,/^}$/p' "$dialer" >> "$fixture/xmm_fn.sh"
+(
+    . "$fixture/xmm_fn.sh"
+    DOANDUY_DEV_ROOT="$fixture/xmm_dev"
+    find_usb_root_for_netdev() { printf '%s\n' "$fixture/xmm_sys/devices/usb1/1-4"; }
+    safe_at_once() { printf 'OK\n'; }
+    write_modem_meta() { :; }
+    IFNAME="wwan0"; AT_PORT=""
+    _resolve_xmm_usb_channels
+    [ "$XMM_DIAL_PORT" = "$fixture/xmm_dev/ttyACM0" ]
+    [ "$XMM_CTRL_PORT" = "$fixture/xmm_dev/ttyACM2" ]
+    [ "$AT_PORT" = "$fixture/xmm_dev/ttyACM2" ]
+    [ "$XMM_NCM_IDX" = "0" ]
+    IFNAME="wwan1"
+    _resolve_xmm_usb_channels
+    [ "$XMM_NCM_IDX" = "1" ]
+    IFNAME="wwan_unmatched"
+    _resolve_xmm_usb_channels
+    [ "$XMM_NCM_IDX" = "0" ]
+
+    # (c) extract_xdns_servers 16-octet dotted-decimal IPv6 conversion, strict 4-octet IPv4 anchoring, & all-zero filtering
+    _xd_sample='+XDNS: 1, "203.113.131.1", "0.0.0.0"
++XDNS: 1, "36.1.216.0.0.0.0.2.0.0.0.0.0.0.0.1", "0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0"
++XDNS: 1, "2402:800:20ff::1", "0:0:0:0:0:0:0:0", "::"'
+    _xd_got=$(extract_xdns_servers "$_xd_sample")
+    [ "$_xd_got" = "203.113.131.1 2401:d800:0000:0002:0000:0000:0000:0001 2402:800:20ff::1" ]
+)
+grep -q '/dev/ttyACM\*' luci-app-doanduy-modem/root/lib/netifd/proto/duydoan5g.sh
+
+echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, XMM ttyACM2/XDNS/NCM, per-slot AT lock, and ambiguous link checks passed.'

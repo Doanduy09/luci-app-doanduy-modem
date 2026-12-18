@@ -2469,11 +2469,61 @@ clip_key_for_path() {
 	printf '%s' "$k"
 }
 
+ensure_clip_lock_dir() {
+	local d="${LOCK_DIR}/cctv_clips"
+	mkdir -p "$LOCK_DIR" 2>/dev/null || return 1
+	[ ! -L "$d" ] || return 1
+	if [ ! -d "$d" ]; then
+		(umask 077; mkdir -p -m 0700 "$d") 2>/dev/null || return 1
+	fi
+	[ -d "$d" ] && [ ! -L "$d" ] || return 1
+	chmod 0700 "$d" 2>/dev/null || return 1
+	return 0
+}
+
+sweep_legacy_and_stale_clip_locks() {
+	rm -f "${LOCK_DIR}"/cctv_clip_b_*.lock 2>/dev/null || true
+	local d="${LOCK_DIR}/cctv_clips" cf="" ckey="" slk=""
+	[ -d "$d" ] && [ ! -L "$d" ] || return 0
+	for cf in $(find "$d" -maxdepth 1 -type f -name 'claim_*.lock' -mmin +30 2>/dev/null || true); do
+		[ -f "$cf" ] && [ ! -L "$cf" ] || continue
+		ckey="${cf##*/claim_}"
+		ckey="${ckey%.lock}"
+		slk=$(clip_lock_for_key "$ckey") || continue
+		(
+			lock_clip_stripe_wait 7 || exit 0
+			[ -f "$cf" ] && [ ! -L "$cf" ] || exit 0
+			if ( flock -x -n 9 2>/dev/null ) 9<"$cf"; then
+				rm -f "$cf" 2>/dev/null || true
+			fi
+		) 7>"$slk"
+	done
+}
+
+lock_clip_stripe_wait() {
+	local fd="$1" tries=40
+	while ! flock -x -n "$fd" 2>/dev/null; do
+		tries=$((tries - 1))
+		[ "$tries" -le 0 ] && return 1
+		usleep 50000 2>/dev/null || sleep 1
+	done
+	return 0
+}
+
 clip_lock_for_key() {
 	local k="$1" b=""
 	b=$(printf '%s' "$k" | cut -c1-2 | tr 'A-F' 'a-f')
 	case "$b" in [0-9a-f][0-9a-f]) ;; *) b="00" ;; esac
-	printf '%s/cctv_clip_b_%s.lock' "$LOCK_DIR" "$b"
+	ensure_clip_lock_dir >/dev/null 2>&1 || return 1
+	printf '%s/cctv_clips/b_%s.lock' "$LOCK_DIR" "$b"
+}
+
+clip_claim_for_key() {
+	local k="$1" sk=""
+	sk=$(printf '%s' "$k" | tr -cd 'A-Za-z0-9._-')
+	[ -n "$sk" ] || return 1
+	ensure_clip_lock_dir >/dev/null 2>&1 || return 1
+	printf '%s/cctv_clips/claim_%s.lock' "$LOCK_DIR" "$sk"
 }
 
 cache_root_for_clip() {
@@ -2861,9 +2911,16 @@ enforce_failed_cache_cap() {
 			cand_rp=$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")
 			[ -n "$active_rp" ] && [ "$cand_rp" = "$active_rp" ] && continue
 			ckey=$(clip_key_for_path "$cand")
-			clock=$(clip_lock_for_key "$ckey")
+			clock=$(clip_lock_for_key "$ckey") || continue
+			_cclaim=$(clip_claim_for_key "$ckey") || continue
 			if (
-				flock -x -n 7 2>/dev/null || exit 75
+				lock_clip_stripe_wait 7 || exit 75
+				if [ -f "$_cclaim" ]; then
+					if [ -L "$_cclaim" ] || ! ( flock -x -n 8 2>/dev/null ) 8<"$_cclaim"; then
+						exit 75
+					fi
+					rm -f "$_cclaim" 2>/dev/null || true
+				fi
 				[ -f "$cand" ] || exit 1
 				cleanup_all_clip_receipts "$cand"
 				exit $?
@@ -3252,19 +3309,50 @@ dispatch_video_internal() {
 dispatch_video() {
 	local cam_id="$1" video_file="$2" custom_caption="$3"
 	[ -f "$video_file" ] || return 1
-	mkdir -p "$LOCK_DIR" 2>/dev/null || true
-	local clip_key
+	ensure_clip_lock_dir || return 1
+	sweep_legacy_and_stale_clip_locks
+	local clip_key="" clip_lock="" clip_claim=""
 	clip_key=$(clip_key_for_path "$video_file")
-	local clip_lock
-	clip_lock=$(clip_lock_for_key "$clip_key")
+	[ -n "$clip_key" ] || return 1
+	clip_lock=$(clip_lock_for_key "$clip_key") || return 1
+	clip_claim=$(clip_claim_for_key "$clip_key") || return 1
 	local max_slots="$MAX_CONCURRENT_UPLOADS"
 	case "$max_slots" in ''|*[!0-9]*) max_slots=2 ;; esac
 	[ "$max_slots" -lt 1 ] && max_slots=1
 	local wait_lim="$SLOT_WAIT_SEC"
 	case "$wait_lim" in ''|*[!0-9]*) wait_lim=30 ;; esac
 	(
-		# Per-clip atomic non-blocking claim on stable lock inode so duplicate dispatchers exit immediately
-		flock -x -n 8 2>/dev/null || exit 75
+		# Serialize only the sub-millisecond per-clip claim open+flock under the 8-bit stripe lock,
+		# then release the stripe lock immediately so 4 concurrent cameras never collide during 720s uploads!
+		exec 7>"$clip_lock" || exit 75
+		lock_clip_stripe_wait 7 || exit 75
+		if [ -L "$clip_claim" ]; then
+			{ command exec 7>&-; } 2>/dev/null || true
+			exit 75
+		fi
+		exec 8>"$clip_claim" 2>/dev/null || { { command exec 7>&-; } 2>/dev/null || true; exit 75; }
+		if ! flock -x -n 8 2>/dev/null; then
+			{ command exec 8>&- 7>&-; } 2>/dev/null || true
+			exit 75
+		fi
+		chmod 0600 "$clip_claim" 2>/dev/null || true
+		{ command exec 7>&-; } 2>/dev/null || true
+
+		_cleanup_clip_claim() {
+			local _rc=$?
+			trap - EXIT INT TERM
+			if { command exec 7>"$clip_lock"; } 2>/dev/null; then
+				lock_clip_stripe_wait 7 || true
+				rm -f "$clip_claim" 2>/dev/null || true
+				{ command exec 7>&-; } 2>/dev/null || true
+			else
+				rm -f "$clip_claim" 2>/dev/null || true
+			fi
+			{ command exec 8>&-; } 2>/dev/null || true
+			exit "$_rc"
+		}
+		trap '_cleanup_clip_claim' EXIT INT TERM
+
 		# Acquire any free bounded concurrency slot so one slow destination never stalls other clips
 		_waited=0
 		_got_slot=0
@@ -3284,8 +3372,10 @@ dispatch_video() {
 			[ "$_waited" -ge "$wait_lim" ] && exit 75
 			sleep 1
 		done
-		dispatch_video_internal "$cam_id" "$video_file" "$custom_caption"
-	) 8>"$clip_lock"
+		_d_rc=0
+		dispatch_video_internal "$cam_id" "$video_file" "$custom_caption" || _d_rc=$?
+		exit "$_d_rc"
+	)
 	return $?
 }
 
@@ -3304,6 +3394,10 @@ case "$1" in
 		compute_all_clip_receipt_ids "$_cc_clip" "$_cc_sz" "$_cc_sha" "$_cc_rp"
 		remove_clip_receipts_by_ids "$_cc_rdir" "$_cc_ckey" "$RCPT_ID_CUR" "$RCPT_ID_R5" "$RCPT_ID_LEG"
 		;;
-	start|restart|master) logger -t cctv_bot "CCTV Bot Dispatcher v8.5 is ready." ;;
+	start|restart|master)
+		ensure_clip_lock_dir >/dev/null 2>&1 || true
+		sweep_legacy_and_stale_clip_locks
+		logger -t cctv_bot "CCTV Bot Dispatcher v8.5 is ready."
+		;;
 	*) [ -n "$1" ] && [ -f "$2" ] && dispatch_video "$1" "$2" "$3" ;;
 esac

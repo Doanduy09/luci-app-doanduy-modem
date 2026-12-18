@@ -24,7 +24,7 @@ start() {
 			_is_l2_node=1
 		fi
 	fi
-	for _md in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB*; do
+	for _md in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB* /dev/ttyACM* /dev/ttyFMI*; do
 		[ -e "$_md" ] && { _has_modem=1; break; }
 	done
 

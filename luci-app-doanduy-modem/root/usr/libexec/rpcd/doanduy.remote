@@ -1044,7 +1044,7 @@ case "$1" in
 		echo '{"status":{},"tailscaleUp":{"authkey":"string","enable_funnel":"boolean"},"tailscaleDown":{},"toggleWanPort":{"service":"string","enable":"boolean","port":"number"},"startTunnel":{"duration":"number"},"stopTunnel":{}}'
 		;;
 	call)
-		read -r input
+		input=$(cat 2>/dev/null || true)
 		if type doanduy_rpcd_gate_enter >/dev/null 2>&1; then
 			if ! doanduy_rpcd_gate_enter; then
 				echo '{"success":false,"code":"rpcd_reloading","message":"Hệ thống đang làm mới dịch vụ RPCD, vui lòng thử lại sau vài giây!"}'
@@ -1752,6 +1752,12 @@ UCODE_TS_KEY
 					fi
 					_meta_body=$(printf 'COMMENT=%s\nPORT=%s\nSVC_PORT=%s\nMODE=%s\nBIND_IP=%s\nIPV6=%s\n' "$nft_cmt" "$port" "$svc_port" "$_wan_mode" "$_meta_dip" "$_meta_ipv6")
 					wan_write_file_0600_atomic "$meta_file" "$_meta_body" >/dev/null 2>&1 || true
+					if [ "$svc" = "luci" ]; then
+						_www_d="${DOANDUY_WWW_DIR:-/www}"
+						for _m_sym in "${_www_d}/mesh_lan_hosts.json" "${_www_d}/mesh_node_info.json"; do
+							[ -L "$_m_sym" ] && rm -f "$_m_sym" 2>/dev/null || true
+						done
+					fi
 					fw_apply_ok=0
 					if "$fw_init" reload >/dev/null 2>&1; then
 						# N11: Require live nft binary + reachable WAN chain (input_wan / dstnat_wan walked from hook input / prerouting) + comment + port + action on SAME rule!

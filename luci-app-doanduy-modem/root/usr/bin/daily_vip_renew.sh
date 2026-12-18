@@ -2459,6 +2459,17 @@ run_phase3_radio_cycle() {
         fi
 
         cfun_rc=0
+        _cfun_def_lk="${WWAN_LOCK_DIR:-${WD_LOCK_DIR:-/var/lock}}/modem_at.lock"
+        _cfun_at_lk="$_cfun_def_lk"
+        if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+            if [ -n "${orig_bound_slot:-}" ]; then
+                _cfun_at_lk=$(dd_at_lock_file_for_port "$orig_bound_slot")
+            fi
+            if [ "$_cfun_at_lk" = "$_cfun_def_lk" ] && [ -n "${port:-}" ]; then
+                _cfun_at_lk=$(dd_at_lock_file_for_port "$port")
+            fi
+        fi
+        mkdir -p "$(dirname "$_cfun_at_lk")" 2>/dev/null || true
         (
             { command exec 4>&- 5>&- 6>&-; } 2>/dev/null || true
             if command -v flock >/dev/null 2>&1; then
@@ -2592,7 +2603,7 @@ run_phase3_radio_cycle() {
             ST_RADIO_REC_UP_REASON="cfun_ok"
             save_state || true
             exit 0
-        ) 9>/var/lock/modem_at.lock || cfun_rc=$?
+        ) 9>"$_cfun_at_lk" || cfun_rc=$?
 
         # Reload durable on-disk stage to enforce invariant: NEVER erase cfun4_pending/cfun4_ack/cfun1_pending unless AT+CFUN=1 was verified (0/74) or CFUN=4 was explicitly rejected (71)!
         load_state

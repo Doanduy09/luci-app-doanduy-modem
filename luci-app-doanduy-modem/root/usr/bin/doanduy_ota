@@ -10,10 +10,19 @@ export PATH
 STATE_FILE="${DOANDUY_OTA_STATE_FILE:-/tmp/doanduy_ota_state.json}"
 JOB_FILE="${DOANDUY_OTA_JOB_FILE:-/tmp/doanduy_ota_job.json}"
 LOCK_DIR="${DOANDUY_OTA_LOCK_DIR:-/var/lock/doanduy_ota.lock}"
+if [ -n "${DOANDUY_OTA_LOCK_FILE:-}" ]; then
+	LOCK_FILE="$DOANDUY_OTA_LOCK_FILE"
+elif [ -n "${DOANDUY_OTA_LOCK_DIR:-}" ] && [ ! -w /var/run ]; then
+	LOCK_FILE="${LOCK_DIR}.flock"
+else
+	LOCK_FILE="/var/run/doanduy_ota.lock"
+fi
 OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 APP_MANIFEST_URL="${DOANDUY_APP_MANIFEST_URL:-https://github.com/Doanduy09/luci-app-doanduy-modem/releases/download/app-manifest/latest.json}"
 ROM_MANIFEST_BASE="${DOANDUY_ROM_MANIFEST_BASE:-https://github.com/Doanduy09/Duydoan-IPQ-MDT/releases/download/ota-manifest}"
-[ -r /usr/lib/doanduy_uci_tx.sh ] && . /usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
+_ota_tx_lib="${DOANDUY_UCI_TX_LIB:-/usr/lib/doanduy_uci_tx.sh}"
+[ -r "$_ota_tx_lib" ] || _ota_tx_lib="$(dirname "$0")/../lib/doanduy_uci_tx.sh"
+[ -r "$_ota_tx_lib" ] && . "$_ota_tx_lib" 2>/dev/null || true
 
 json_escape() {
 	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | tr '\r\n' '  '
@@ -241,8 +250,21 @@ verify_manifest_sig() {
 LOCK_OWNED=0
 
 acquire_lock() {
-	mkdir -p /var/lock 2>/dev/null || true
-	local tries=0 old_pid=""
+	mkdir -p /var/lock "$(dirname "$LOCK_FILE")" 2>/dev/null || true
+	[ ! -L "$LOCK_FILE" ] || return 1
+	local tries=0 old_pid="" have_fl=0
+	if command -v flock >/dev/null 2>&1; then
+		exec 7>"$LOCK_FILE" 2>/dev/null || return 1
+		while ! flock -x -n 7 2>/dev/null; do
+			tries=$((tries + 1))
+			if [ "$tries" -ge 30 ]; then
+				{ command exec 7>&-; } 2>/dev/null || true
+				return 1
+			fi
+			sleep 1
+		done
+		have_fl=1
+	fi
 	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
 		if [ -r "${LOCK_DIR}/pid" ]; then
 			old_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
@@ -250,9 +272,15 @@ acquire_lock() {
 				rm -rf "$LOCK_DIR" 2>/dev/null || true
 				continue
 			fi
+		elif [ "$have_fl" -eq 1 ]; then
+			rm -rf "$LOCK_DIR" 2>/dev/null || true
+			continue
 		fi
 		tries=$((tries + 1))
-		[ "$tries" -ge 30 ] && return 1
+		if [ "$tries" -ge 30 ]; then
+			[ "$have_fl" -eq 1 ] && { command exec 7>&-; } 2>/dev/null || true
+			return 1
+		fi
 		sleep 1
 	done
 	printf '%s\n' "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
@@ -267,10 +295,16 @@ release_lock() {
 	if [ -z "$cur_pid" ] || [ "$cur_pid" = "$$" ]; then
 		rm -rf "$LOCK_DIR" 2>/dev/null || true
 	fi
+	{ command exec 7>&-; } 2>/dev/null || true
 	LOCK_OWNED=0
 }
 
 lock_is_busy() {
+	if [ -f "$LOCK_FILE" ] && [ ! -L "$LOCK_FILE" ] && command -v flock >/dev/null 2>&1; then
+		if ! ( flock -x -n 9 2>/dev/null ) 9<"$LOCK_FILE"; then
+			return 0
+		fi
+	fi
 	[ -d "$LOCK_DIR" ] || return 1
 	if [ -r "${LOCK_DIR}/pid" ]; then
 		local old_pid
@@ -279,15 +313,24 @@ lock_is_busy() {
 			rm -rf "$LOCK_DIR" 2>/dev/null || true
 			return 1
 		fi
+		[ -n "$old_pid" ] && return 0
+	fi
+	if command -v flock >/dev/null 2>&1; then
+		rm -rf "$LOCK_DIR" 2>/dev/null || true
+		return 1
 	fi
 	return 0
 }
 
 set_job_state() {
-	local st="$1" msg="$2" ch="$3" pct="$4"
+	local st="$1" msg="$2" ch="$3" pct="$4" jdir="" jtmp=""
+	jdir=$(dirname "$JOB_FILE")
+	mkdir -p "$jdir" 2>/dev/null || true
+	jtmp=$(mktemp "${JOB_FILE}.tmp.XXXXXX" 2>/dev/null || printf '%s.tmp.%s' "$JOB_FILE" "$$")
 	printf '{"state":"%s","channel":"%s","progress":%d,"message":"%s","ts":%d}\n' \
-		"$(json_escape "$st")" "$(json_escape "$ch")" "${pct:-0}" "$(json_escape "$msg")" "$(date +%s)" > "${JOB_FILE}.tmp"
-	mv -f "${JOB_FILE}.tmp" "$JOB_FILE"
+		"$(json_escape "$st")" "$(json_escape "$ch")" "${pct:-0}" "$(json_escape "$msg")" "$(date +%s)" > "$jtmp"
+	chmod 644 "$jtmp" 2>/dev/null || true
+	mv -f "$jtmp" "$JOB_FILE"
 }
 
 read_uci_cfg() {
@@ -559,7 +602,11 @@ PYLUA
 	fi
 	rm -f "$rom_tmp"
 
-	cat << EOF > "${STATE_FILE}.tmp"
+	local sdir="" stmp=""
+	sdir=$(dirname "$STATE_FILE")
+	mkdir -p "$sdir" 2>/dev/null || true
+	stmp=$(mktemp "${STATE_FILE}.tmp.XXXXXX" 2>/dev/null || printf '%s.tmp.%s' "$STATE_FILE" "$$")
+	cat << EOF > "$stmp"
 {
   "checked_at": $now,
   "board_name": "$(json_escape "$BOARD_NAME")",
@@ -603,7 +650,8 @@ PYLUA
   }
 }
 EOF
-	mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+	chmod 644 "$stmp" 2>/dev/null || true
+	mv -f "$stmp" "$STATE_FILE"
 	cat "$STATE_FILE"
 }
 
@@ -682,7 +730,8 @@ cmd_upgrade_app() {
 	url=$(jsonfilter -i "$STATE_FILE" -e '@.app.url' 2>/dev/null || true)
 	sha=$(jsonfilter -i "$STATE_FILE" -e '@.app.sha256' 2>/dev/null | tr 'A-Z' 'a-z')
 	size=$(jsonfilter -i "$STATE_FILE" -e '@.app.size' 2>/dev/null | tr -dc '0-9')
-	fname=$(jsonfilter -i "$STATE_FILE" -e '@.app.file' 2>/dev/null || true)
+	fname=$(jsonfilter -i "$STATE_FILE" -e '@.app.file' 2>/dev/null | tr -cd 'A-Za-z0-9._-' || true)
+	case "$fname" in .*|"") fname="" ;; esac
 	cur=$(jsonfilter -i "$STATE_FILE" -e '@.app.current' 2>/dev/null || true)
 	new_v=$(jsonfilter -i "$STATE_FILE" -e '@.app.latest' 2>/dev/null || true)
 
@@ -1014,16 +1063,19 @@ cmd_upgrade_rom() {
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
 		trap - EXIT INT TERM
 		LOCK_OWNED=0
+		rm -f "${LOCK_DIR}/pid" 2>/dev/null || true
+		# Background upgrade subshell inherits open flock FD 7 on /var/run/doanduy_ota.lock across parent exit!
 		(
 			sleep 2
-			printf '%s\n' "$$" > "${LOCK_DIR}/pid" 2>/dev/null || true
-			exec 1000>&-
+			{ command exec 1000>&-; } 2>/dev/null || true
 			if ! sysupgrade "$fw_path" >/tmp/doanduy_ota_sysup_run.log 2>&1; then
 				rm -f "$fw_path"
 				set_job_state "error" "sysupgrade thất bại khi ghi Firmware — kiểm tra /tmp/doanduy_ota_sysup_run.log!" "rom" 0
 			fi
 			rm -rf "$LOCK_DIR" 2>/dev/null || true
+			{ command exec 7>&-; } 2>/dev/null || true
 		) </dev/null >/dev/null 2>&1 &
+		{ command exec 7>&-; } 2>/dev/null || true
 	else
 		rm -f "$fw_path"
 		[ "$lock_held" -eq 0 ] && release_lock
@@ -1242,22 +1294,28 @@ cmd_notify() {
 	rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
 	rom_v=$(jsonfilter -i "$STATE_FILE" -e '@.rom.latest_version' 2>/dev/null || true)
 
+	set -- "set settings=ota"
 	if [ "$app_av" = "true" ] && [ -n "$app_v" ] && [ "$app_v" != "$LAST_NOTIF_APP" ]; then
 		msg="${msg}\n• <b>Modem App mới:</b> <code>$(_tg_escape "$app_v")</code> (cài ~5s, không reboot)"
 		app_notes=$(_extract_tg_bullets "$STATE_FILE" "app")
 		[ -n "$app_notes" ] && msg="${msg}\n${app_notes}"
-		uci -q set doanduy_ota.settings.last_notified_app="$app_v"
+		set -- "$@" "set settings.last_notified_app=${app_v}"
 		changed=1
 	fi
 	if [ "$rom_av" = "true" ] && [ -n "$rom_v" ] && [ "$rom_v" != "$LAST_NOTIF_ROM" ]; then
 		msg="${msg}\n• <b>Firmware ROM mới:</b> <code>$(_tg_escape "$rom_v")</code>"
 		rom_notes=$(_extract_tg_bullets "$STATE_FILE" "rom")
 		[ -n "$rom_notes" ] && msg="${msg}\n${rom_notes}"
-		uci -q set doanduy_ota.settings.last_notified_rom="$rom_v"
+		set -- "$@" "set settings.last_notified_rom=${rom_v}"
 		changed=1
 	fi
 	if [ "$changed" -eq 1 ]; then
-		command -v doanduy_uci_tx_commit >/dev/null 2>&1 && doanduy_uci_tx_commit doanduy_ota || uci -q commit doanduy_ota
+		if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+			DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv doanduy_ota "$@" || true
+		else
+			for _op in "$@"; do uci -q set "doanduy_ota.${_op#set }" 2>/dev/null || true; done
+			uci -q commit doanduy_ota 2>/dev/null || true
+		fi
 		send_tg_note "🔔 <b>[Có Bản Cập Nhật Mới — ${hn}]</b>${msg}\n👉 Chế độ hiện tại: <code>${mode_esc}</code> — mở LuCI → <b>Cập Nhật OTA</b> để bấm nâng cấp hoặc bật Auto ban đêm."
 	fi
 }
@@ -1289,8 +1347,13 @@ cmd_cron_tick() {
 
 	today=$(date +%Y-%m-%d)
 	[ "$LAST_AUTO_DATE" = "$today" ] && return 0
-	uci -q set doanduy_ota.settings.last_auto_date="$today"
-	command -v doanduy_uci_tx_commit >/dev/null 2>&1 && doanduy_uci_tx_commit doanduy_ota || uci -q commit doanduy_ota
+	if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+		DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv doanduy_ota "set settings=ota" "set settings.last_auto_date=${today}" || true
+	else
+		uci -q set doanduy_ota.settings='ota' 2>/dev/null || true
+		uci -q set doanduy_ota.settings.last_auto_date="$today" 2>/dev/null || true
+		uci -q commit doanduy_ota 2>/dev/null || true
+	fi
 
 	cmd_check >/dev/null || true
 	local app_av rom_av is_ctrl=0

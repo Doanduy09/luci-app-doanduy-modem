@@ -216,7 +216,7 @@ jobs:
           find build_staging/base -type f -exec chmod 644 {} +
           chmod 755 build_staging/base/usr/bin/* 2>/dev/null || true
           chmod 644 build_staging/base/usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
-          chmod 755 build_staging/base/usr/lib/doanduy_pkg_hooks.sh 2>/dev/null || true
+          chmod 755 build_staging/base/usr/lib/doanduy_pkg_hooks.sh build_staging/base/usr/lib/doanduy_cgi_guard.sh build_staging/base/etc/init.d/doanduy_vm_tunnel 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/rpcd/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/*.sh build_staging/base/usr/libexec/*.lua build_staging/base/etc/rc.button/* 2>/dev/null || true
           chmod 755 build_staging/base/etc/hotplug.d/iface/* build_staging/base/etc/hotplug.d/ntp/* build_staging/base/etc/hotplug.d/neigh/* build_staging/base/etc/hotplug.d/dhcp/* build_staging/base/etc/hotplug.d/tty/* 2>/dev/null || true
@@ -380,6 +380,8 @@ jobs:
           test -x verify_ipk/data/etc/hotplug.d/dhcp/25-doanduy-access
           test -f verify_ipk/data/usr/lib/doanduy_uci_tx.sh
           test -x verify_ipk/data/usr/lib/doanduy_pkg_hooks.sh
+          test -x verify_ipk/data/usr/lib/doanduy_cgi_guard.sh
+          test -x verify_ipk/data/etc/init.d/doanduy_vm_tunnel
           test -f verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mwan' verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
 
@@ -405,6 +407,8 @@ jobs:
           test -x verify_apk/etc/hotplug.d/dhcp/25-doanduy-access
           test -f verify_apk/usr/lib/doanduy_uci_tx.sh
           test -x verify_apk/usr/lib/doanduy_pkg_hooks.sh
+          test -x verify_apk/usr/lib/doanduy_cgi_guard.sh
+          test -x verify_apk/etc/init.d/doanduy_vm_tunnel
           test -f verify_apk/lib/apk/packages/luci-app-doanduy-modem.list
           test -f verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
           grep -qx '/etc/config/doanduy_mesh_orig_wifi.json' verify_apk/lib/upgrade/keep.d/luci-app-doanduy-modem
@@ -514,7 +518,7 @@ jobs:
               f"### LuCI App DoanDuy Modem v{pkg_ver}-r{pkg_rel} (Dual Package: OPKG `.ipk` & OpenWrt 25.12/26+ `.apk`)",
               "",
               f"- **OpenWrt / ImmortalWrt <= 24.10 (`opkg`)**: `opkg install {os.path.basename(ipk_f)}`",
-              f"- **OpenWrt / ImmortalWrt 25.12 / 26+ (`apk`)**: `apk add --allow-untrusted {os.path.basename(apk_f)}`",
+              f"- **OpenWrt / ImmortalWrt 25.12 / 26+ (`apk`)**: `apk add --allow-untrusted --force-overwrite {os.path.basename(apk_f)}`",
               "- Tích hợp SMS PDU USB/PCIe, trình quay số DoanDuy qua QMI/MBIM/AT/DHCP, Auto-Mesh Đa Chip, Smart Home Hub, AI Sentinel & OTA Kép.",
           ]
           if changelog:

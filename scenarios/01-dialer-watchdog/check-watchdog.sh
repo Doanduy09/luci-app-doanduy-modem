@@ -651,11 +651,18 @@ sed -n '/^sample_wwan_health()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
     wd_resolve_port_sysfs() { printf '%s\n' "$WD_H_FIX/sys/usb_actual"; }
     # Case 1: FD 9 closed, spoofed _MODEM_AT_LOCKED=1 -> MUST go through modem_lock_run
     _MODEM_AT_LOCKED=1
-    exec 9>&- 2>/dev/null || true
+    { command exec 9>&-; } 2>/dev/null || true
     wd_at_cmd "/dev/null" "ATI" >/dev/null
     grep -q 'LOCK_WRAPPER:' "$WD_H_AT_LOG"
     grep -q 'SMS_TOOL:' "$WD_H_AT_LOG"
-    # Case 2: FD 9 open, _MODEM_AT_LOCKED=1, mismatched expect_sysfs -> returns 79 before sms_tool
+    # Case 1b: FD 9 open on WRONG lock file (at_test.lock != modem_at.lock) -> MUST reject spoofed FD 9 and invoke modem_lock_run!
+    : > "$WD_H_AT_LOG"
+    (
+        _MODEM_AT_LOCKED=1
+        wd_at_cmd "/dev/null" "ATI" >/dev/null
+        grep -q 'LOCK_WRAPPER:' "$WD_H_AT_LOG"
+    ) 9>"$WD_H_FIX/at_test.lock"
+    # Case 2: FD 9 open on matching slot lock (modem_at.lock), _MODEM_AT_LOCKED=1, mismatched expect_sysfs -> returns 79 before sms_tool
     : > "$WD_H_AT_LOG"
     (
         _MODEM_AT_LOCKED=1
@@ -663,7 +670,7 @@ sed -n '/^sample_wwan_health()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
         wd_at_cmd "/dev/null" "ATI" 3 "$WD_H_FIX/sys/usb_other" >/dev/null 2>&1 || _rc=$?
         [ "$_rc" -eq 79 ]
         ! grep -q 'SMS_TOOL:' "$WD_H_AT_LOG" 2>/dev/null
-    ) 9>"$WD_H_FIX/at_test.lock"
+    ) 9>"$WD_H_FIX/modem_at.lock"
 )
 
 # S01-d2: wd_dialer_phase_protected & wd_iface_no_sim >=3 samples / >=30s / upgrade_inhibit runtime checks
@@ -744,6 +751,18 @@ grep -q 'resolve_rf_port_sysfs' "$RF_SCRIPT"
 grep -q 'timeout 5' "$SIM_SCRIPT"
 grep -q 'get_active_iccid 1' "$SIM_SCRIPT"
 grep -q '/dev/wwan\*at\*' "$SIM_SCRIPT"
+# S01-d6: monitor_5g_recovery MUST skip 5G NR polling completely on 4G-only Intel XMM modems (xmm_ncm / 8087 / 2cb7:0007)
+cat > "$fixture/meta" << 'EOF'
+META_MODE='xmm_ncm'
+META_VENDOR='fibocom'
+META_PLATFORM='intel'
+META_USB_VID='8087'
+EOF
+: > "$fixture/at_calls"
+wd_at_cmd() { echo "$2" >> "$fixture/at_calls"; echo "OK"; }
+monitor_5g_recovery
+[ ! -s "$fixture/at_calls" ]
+grep -q 'iosm' "$dialer"
 rm -rf "$WD_H_FIX"
 
 echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, all-WWAN 5G recovery, positive teardown, recovery lock, netifd-only fallback, renewal lock, restart_wwan, dnsmasq lock, strict hotplug, and dialer hardening tests.'

@@ -181,17 +181,13 @@ _mwan_uci_apply_isolated() {
     done < "$_ops_file"
     return 0
 }
-compute_mwan_offload_target() {
-    TARGET_FLOW_SW=0
-    TARGET_FLOW_HW=0
-    TARGET_FLOW_REASON="mock_isolated"
-}
 DOANDUY_UCI_CFG_DIR="$fixture/cfg"
 DOANDUY_FIREWALL_LOCK="$fixture/fw.lock"
 DOANDUY_FIREWALL_INIT="$fixture/fw_init"
 DOANDUY_TTL_NFT_FILE="$fixture/no_ttl10.nft"
 DOANDUY_TTL_CUSTOM_NFT_FILE="$fixture/no_ttl99.nft"
-mkdir -p "$DOANDUY_UCI_CFG_DIR"
+MWAN_SYS_NET="$fixture/no_dd_dw_net"
+mkdir -p "$DOANDUY_UCI_CFG_DIR" "$MWAN_SYS_NET"
 cat > "$DOANDUY_FIREWALL_INIT" << 'EOFFWI'
 #!/bin/sh
 exit 0
@@ -208,6 +204,16 @@ restore_mwan_system_state
 [ "$(uci -q get firewall.@defaults[0].flow_offloading || true)" = "yes" ]
 [ -z "$(uci -q get firewall.@defaults[0].flow_offloading_hw || true)" ]
 [ -z "$(uci -q get doanduy_mwan.main.flow_owned || true)" ]
+MODE="balance" BAL_COUNT=3 compute_mwan_offload_target
+[ "$TARGET_FLOW_SW" = "0" ]
+[ "$TARGET_FLOW_HW" = "0" ]
+MODE="balance" BAL_COUNT=1 compute_mwan_offload_target
+[ "$TARGET_FLOW_SW" = "1" ]
+mkdir -p "$MWAN_SYS_NET/dd_dw_1"
+MODE="balance" BAL_COUNT=1 compute_mwan_offload_target
+[ "$TARGET_FLOW_SW" = "0" ]
+rmdir "$MWAN_SYS_NET/dd_dw_1"
+unset BAL_COUNT
 
 # 6. Verify ZERO blind `ip route flush table` + foreign route preservation + stale LAN prefix cleanup on renumbering!
 ! grep -q 'ip route flush table' "$MWAN_BIN"
@@ -1085,5 +1091,86 @@ grep -q 'DD_MESH_DONOR_BYPASS' luci-app-doanduy-modem/root/usr/lib/doanduy_passw
 grep -q 'net.ipv4.conf.default.rp_filter=2' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
 grep -q '_upick=' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
 grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh
+
+# Kernel/Mesh/IPv6-Happy-Eyeballs/Fast-Suspect/CAKE Hardening Regressions
+(
+    set -eu
+    # 1) Mesh internal ip rule exemptions (5247..5249) + ignore_routes_with_linkdown=1
+    grep -q "5247|to|172.31.253.0/24|main|-" "$MWAN_BIN"
+    grep -q "5248|to|172.31.250.0/24|main|-" "$MWAN_BIN"
+    grep -q "5249|to|172.31.252.0/30|main|-" "$MWAN_BIN"
+    grep -q "ignore_routes_with_linkdown=1" "$MWAN_BIN"
+
+    # 2) Hotplug 95-doanduy-mwan wakes on wan6|*_6 ifup/ifupdate when ipv6_mode != allow
+    grep -q 'wan6|\*_6)' luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan
+    grep -q '= "allow"' luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan
+
+    # 3) apply_ipv6_guard broadens != { fe80::/10, ff00::/8 } and emits icmpv6 type no-route when local WANs DOWN & Donor dd_dw_* UP
+    ! grep -q 'ip6 daddr 2000::/3' "$MWAN_BIN"
+    grep -q 'ip6 daddr != { fe80::/10, ff00::/8 } counter reject with icmpv6 type no-route' "$MWAN_BIN"
+    grep -q 'ip6 daddr != { fe80::/10, ff00::/8 } counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
+    v6_box="$fixture/v6_he"
+    mkdir -p "$v6_box"
+    RUN_DIR="$v6_box"
+    NFT_V6="$v6_box/rules_v6.nft"
+    LOG_FILE="$v6_box/mwan.log"
+    LAN_DEVS="br-lan"
+    IPV6_MODE="passthrough"
+    PASSWALL_MARK="0x50005732"
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    echo "DOWN" > "$RUN_DIR/wan_1.state"
+    echo "UP" > "$RUN_DIR/wan_2.state"
+    sed -n '/^_mwan_calc_he_donor_only() {$/,/^apply_ipv6_guard() {$/p' "$MWAN_BIN" | sed '$d' > "$v6_box/fn_v6.sh"
+    sed -n '/^apply_ipv6_guard() {$/,/^}$/p' "$MWAN_BIN" >> "$v6_box/fn_v6.sh"
+    . "$v6_box/fn_v6.sh"
+    ip() { return 0; }
+    uci() { return 0; }
+    nft() { return 0; }
+    [ "$(_mwan_calc_he_donor_only)" = "1" ]
+    apply_ipv6_guard
+    grep -q 'reject with icmpv6 type no-route' "$NFT_V6"
+    rm -f "$NFT_V6"
+    IPV6_MODE="allow"
+    _mwan_nft_tables_list() { _NFT_TABLES_OUT=""; return 0; }
+    [ "$(_mwan_calc_he_donor_only)" = "0" ]
+    apply_ipv6_guard
+    [ ! -f "$NFT_V6" ]
+    grep -q 'v6_he_donor_only' "$MWAN_BIN"
+    grep -q 'LAST_OFFLOAD_ERR_TS' "$MWAN_BIN"
+    grep -q 'firewall_offload_preflight_fw4_check_failed' "$MWAN_BIN"
+    grep -q 'ipv6_mode ~= "allow"' "$MWAN_RPCD"
+    grep -q 'req.ipv6_mode ~= "allow"' "$MWAN_RPCD"
+
+    # 4) purge_dead_wan_flows ALWAYS flushes conntrack even when purge_fw4_flowtable fails, and fast-suspect drops eff_sleep to 1s
+    sed -n '/^purge_dead_wan_flows() {$/,/^}$/p' "$MWAN_BIN" > "$v6_box/fn_purge.sh"
+    sed -n '/^compute_daemon_eff_sleep() {$/,/^}$/p' "$MWAN_BIN" >> "$v6_box/fn_purge.sh"
+    . "$v6_box/fn_purge.sh"
+    purge_fw4_flowtable() { return 1; }
+    ct_calls=""
+    conntrack() { ct_calls="$*"; return 0; }
+    ! purge_dead_wan_flows "test_bh" "1" "1"
+    printf '%s' "$ct_calls" | grep -q '0x01000000/0x0f000000'
+
+    echo "UP" > "$RUN_DIR/wan_1.state"
+    echo "0" > "$RUN_DIR/wan_1.fails"
+    echo "0" > "$RUN_DIR/wan_2.fails"
+    PROBE_INTERVAL=1; UP_COUNT=2
+    compute_daemon_eff_sleep
+    [ "$eff_sleep" = "3" ]
+    echo "1" > "$RUN_DIR/wan_1.fails"
+    compute_daemon_eff_sleep
+    [ "$eff_sleep" = "1" ]
+
+    # 5) doanduy.mwan setWwanCake hardened (with_rpcd_lock + uci_tx_commit_pkg + tx_rc~=3 + run_exec_argv reload, zero os.execute/io.popen) & doanduy_mwan CAKE re-apply
+    ! sed -n '/elseif method == "setWwanCake"/,/Unknown method/p' "$MWAN_RPCD" | grep -qE 'os\.execute|io\.popen|/bin/sh'
+    sed -n '/elseif method == "setWwanCake"/,/Unknown method/p' "$MWAN_RPCD" | grep -Fq 'with_rpcd_lock'
+    sed -n '/elseif method == "setWwanCake"/,/Unknown method/p' "$MWAN_RPCD" | grep -Fq 'uci_tx_commit_pkg'
+    sed -n '/elseif method == "setWwanCake"/,/Unknown method/p' "$MWAN_RPCD" | grep -Fq 'tx_rc ~= 0 and tx_rc ~= 3'
+    sed -n '/elseif method == "setWwanCake"/,/Unknown method/p' "$MWAN_RPCD" | grep -Fq 'run_exec_argv("/usr/bin/doanduy_mwan", { "reload" })'
+    grep -q 'wwan_cake_en = wwan_cake_en' "$MWAN_RPCD"
+    grep -q 'wwan_cake_up_mbps = wwan_cake_up_mbps' "$MWAN_RPCD"
+    grep -q 'apply_wwan_cake_for_dev' "$MWAN_BIN"
+)
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."

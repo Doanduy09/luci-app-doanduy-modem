@@ -138,13 +138,15 @@ EOF_EV_PARSED
 }
 
 stop_service() {
+	:
+}
+
+service_stopped() {
 	local pid
-	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_daemon" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
+	for pid in $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
 		[ "$pid" != "$$" ] && kill -TERM "$pid" 2>/dev/null || true
 	done
-	sleep 1
-	for pid in $(pgrep -f "/usr/bin/auto_mesh daemon" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh watchdog" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_boot" 2>/dev/null) $(pgrep -f "/usr/bin/auto_mesh sync_l2_daemon" 2>/dev/null) $(pgrep -f "mesh_udp_relay\.lua" 2>/dev/null); do
-		[ "$pid" != "$$" ] && kill -KILL "$pid" 2>/dev/null || true
-	done
-	rm -f /tmp/auto_mesh_status.json /www/mesh_topology.json 2>/dev/null || true
+	rm -f /tmp/auto_mesh_status.json /www/mesh_topology.json \
+		/tmp/doanduy_mesh_nodes.* /tmp/doanduy_mesh_children.* /tmp/doanduy_mesh_resolved.* \
+		/tmp/mesh_verch.* /tmp/mesh_cver.* /tmp/mesh_catt.* 2>/dev/null || true
 }

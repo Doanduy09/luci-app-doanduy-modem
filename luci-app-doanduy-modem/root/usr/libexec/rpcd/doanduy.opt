@@ -8,7 +8,7 @@ case "$1" in
 		echo '{"status":{},"apply":{},"toggleOffload":{"enable":"boolean"},"reset":{}}'
 		;;
 	call)
-		read -r input
+		input=$(cat 2>/dev/null || true)
 		case "$2" in
 			status)
 				/usr/bin/device_opt.sh status

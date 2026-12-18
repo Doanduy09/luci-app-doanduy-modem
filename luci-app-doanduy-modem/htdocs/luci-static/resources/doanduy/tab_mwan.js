@@ -1317,7 +1317,9 @@ return baseclass.extend({
                 inpHoldSec.value = String(cfg.banking_hold_sec != null ? cfg.banking_hold_sec : 20);
                 inpGameHosts.value = cfg.game_hosts || '';
                 inpBankHosts.value = cfg.banking_hosts || '';
+                if (cfg.wwan_cake_up_mbps != null) inpCakeUp.value = String(cfg.wwan_cake_up_mbps);
             }
+            if (cakeStatusSpan) setText(cakeStatusSpan, cfg.wwan_cake_en ? ('🟢 Đang bật (' + (cfg.wwan_cake_up_mbps || 45) + ' Mbps)') : '⚪ Đang tắt');
 
             setText(logPre, (Array.isArray(res.logs) && res.logs.length) ? res.logs.join('\n') : 'Chưa có nhật ký.');
         }
@@ -1490,6 +1492,7 @@ return baseclass.extend({
         var optInfoDiv = E('div', { style: 'font-size:12.5px; color:#334155; margin-bottom:8px;' }, [ txt('⏳ Đang tải thông số phần cứng...') ]);
         var inpDomain = E('input', { type: 'text', class: 'cbi-input-text', placeholder: 'vd: vcbdigibank.vietcombank.com.vn', style: 'min-width:230px; font-size:12px;' });
         var inpCakeUp = E('input', { type: 'number', class: 'cbi-input-text', value: '45', min: '5', max: '1000', style: 'width:82px; font-size:12px;' });
+        var cakeStatusSpan = E('span', { style: 'font-size:11.5px; font-weight:700; color:#64748b;' }, [ txt('') ]);
         var adStateCache = {};
 
         function refreshShieldOpt() {
@@ -1540,8 +1543,9 @@ return baseclass.extend({
                 E('div', { style: 'display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding-top:8px; border-top:1px solid #e2e8f0;' }, [
                     E('span', { style: 'font-size:12px; font-weight:700; color:#0f766e;' }, [ txt('📶 CAKE Upload 5G (Mbps):') ]),
                     inpCakeUp,
-                    E('button', { class: 'btn cbi-button-apply', style: 'font-size:12px;', click: function() { callSetWwanCake(true, String(inpCakeUp.value || '45')).then(function(r) { notifyRpc(r, 'Đã bật CAKE Egress 5G'); }); } }, [ txt('🚀 Bật CAKE 5G') ]),
-                    E('button', { class: 'btn', style: 'font-size:12px;', click: function() { callSetWwanCake(false, String(inpCakeUp.value || '45')).then(function(r) { notifyRpc(r, 'Đã tắt CAKE Egress 5G'); }); } }, [ txt('Tắt') ])
+                    E('button', { class: 'btn cbi-button-apply', style: 'font-size:12px;', click: function() { callSetWwanCake(true, String(inpCakeUp.value || '45')).then(function(r) { notifyRpc(r, 'Đã bật CAKE Egress 5G'); refreshStatus(); }); } }, [ txt('🚀 Bật CAKE 5G') ]),
+                    E('button', { class: 'btn', style: 'font-size:12px;', click: function() { callSetWwanCake(false, String(inpCakeUp.value || '45')).then(function(r) { notifyRpc(r, 'Đã tắt CAKE Egress 5G'); refreshStatus(); }); } }, [ txt('Tắt') ]),
+                    cakeStatusSpan
                 ]),
                 E('div', { style: 'font-size:11px; color:#64748b; margin-top:4px;' }, [ txt('Chỉ gắn CAKE chiều tải lên trên cổng 5G WWAN chống lag khi NVR đẩy clip — giữ nguyên 100% tốc độ phần cứng LAN NSS/WED/PPE.') ])
             ])

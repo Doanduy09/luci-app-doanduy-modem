@@ -110,7 +110,107 @@ assert(r_del_dev.ok == true, "remove_device failed")
 local r_del_c = drivers.remove_controller({ id = "s06_room2" }, reg)
 assert(r_del_c.ok == true, "remove_controller should succeed once unreferenced")
 assert(store.load_key_vault()["s06_room2"] == nil, "controller key must be cleared after removal")
+
+-- 5. Default registry must NOT contain hardcoded personal IP 192.168.1.130 or Tuya ID a3fc144d9c06ae63b5bqj0
+local def_reg = store.build_default_registry({}, {})
+assert(def_reg.controllers[1].ip == "", "default controller ip must be empty, got: " .. tostring(def_reg.controllers[1].ip))
+assert(def_reg.controllers[1].device_id == "", "default controller device_id must be empty, got: " .. tostring(def_reg.controllers[1].device_id))
+
+-- 6. heal_device_ip heals dev.ip and http://<old_ip> URLs by MAC in status_payload, load_registry, & drivers.control_device
+local dev_plug = {
+  id = "plug_dhcp_1",
+  name = "Tasmota Plug",
+  driver = "tasmota",
+  type = "plug",
+  ip = "192.168.1.50",
+  mac = "AA:BB:CC:11:22:33",
+  on_url = "http://192.168.1.50/cm?cmnd=Power%20On",
+  off_url = "http://192.168.1.50:8080/cm?cmnd=Power%20Off",
+  web_url = "http://192.168.1.50",
+  actions = {
+    { id = "act1", label = "Web", kind = "open_url", ip = "192.168.1.50", url = "http://192.168.1.50/ui" }
+  }
+}
+reg.devices[#reg.devices + 1] = dev_plug
+assert(store.save_registry(reg))
+local moved_hosts = {
+  ["192.168.1.88"] = { ip = "192.168.1.88", mac = "aa:bb:cc:11:22:33", name = "tasmota", online = true }
+}
+local st_pay = store.status_payload(reg, {}, moved_hosts, nil)
+assert(st_pay.ok == true, "status_payload failed")
+local found_pub = nil
+for _, pd in ipairs(st_pay.devices or {}) do
+  if pd.id == "plug_dhcp_1" then found_pub = pd; break end
+end
+assert(found_pub and found_pub.ip == "192.168.1.88", "expected healed IP 192.168.1.88 in status_payload")
+assert(found_pub.on_url == "http://192.168.1.88/cm?cmnd=Power%20On", "expected healed on_url, got: " .. tostring(found_pub.on_url))
+assert(found_pub.off_url == "http://192.168.1.88:8080/cm?cmnd=Power%20Off", "expected healed off_url, got: " .. tostring(found_pub.off_url))
+assert(found_pub.web_url == "http://192.168.1.88", "expected healed web_url")
+assert(found_pub.actions[1].url == "http://192.168.1.88/ui", "expected healed action url")
+
+-- Verify control_device dry_run also invokes heal_device_ip when MAC moves again (.88 -> .99)
+local moved_hosts_2 = {
+  ["192.168.1.99"] = { ip = "192.168.1.99", mac = "aa:bb:cc:11:22:33", name = "tasmota", online = true }
+}
+local ctl_dry = drivers.control_device({ id = "plug_dhcp_1", op = "on", dry_run = true }, reg, moved_hosts_2, {})
+assert(ctl_dry.ok == true and dev_plug.ip == "192.168.1.99", "control_device must heal target IP to 192.168.1.99")
+assert(dev_plug.on_url == "http://192.168.1.99/cm?cmnd=Power%20On", "control_device must heal target on_url")
 LUA_TEST
+
+  # 7. Verify net_json.lua get_router_lan_ips() blocks non-br-lan router-owned IPv4s incl. /32 point-to-point peer IPs, and works cleanly WITHOUT nixio (Debian/Ubuntu CI)
+  DOANDUY_SMARTHOME_DEVICES_FILE="$TMP_SH/no_nx_devices.json" \
+  DOANDUY_SMARTHOME_KEYS_FILE="$TMP_SH/no_nx_keys.json" \
+  DOANDUY_SMARTHOME_S06_FILE="$TMP_SH/no_nx_s06.json" \
+  DOANDUY_IP_ADDR_CMD="printf '2: br-lan    inet 192.168.1.1/24 scope global br-lan\n6: wwan0    inet 10.77.0.1/24 scope global wwan0\n7: r1_tun    inet 172.31.252.1/30 scope global r1_tun\n8: dd_dw_1    inet 10.77.0.2 peer 10.77.0.1/32 scope global dd_dw_1\n' #" \
+  "$LUA_BIN" - "$ROOT/luci-app-doanduy-modem/root/usr/lib/lua" "$TMP_SH" << 'LUA_NET_TEST'
+package.path = arg[1] .. "/?.lua;" .. arg[1] .. "/?/init.lua;" .. (package.path or "")
+package.loaded["nixio"] = nil
+package.loaded["nixio.fs"] = nil
+package.preload["nixio"] = function() error("simulated Debian CI without nixio") end
+package.preload["nixio.fs"] = function() error("simulated Debian CI without nixio.fs") end
+for i = #package.loaders, 1, -1 do
+  local orig = package.loaders[i]
+  package.loaders[i] = function(mod)
+    if mod == "nixio" or mod == "nixio.fs" then return "\n\tno nixio in CI test" end
+    return orig(mod)
+  end
+end
+local net = require("doanduy.smarthome.net_json")
+local store = require("doanduy.smarthome.store")
+local drivers = require("doanduy.smarthome.drivers")
+assert(net.is_private_lan_ip("10.77.0.1", false) == false, "router wwan0 IP 10.77.0.1 must be blocked by SSRF guard")
+assert(net.is_private_lan_ip("10.77.0.2", false) == false, "router /32 peer IP 10.77.0.2 must be blocked by SSRF guard")
+assert(net.is_private_lan_ip("172.31.252.1", false) == false, "router r1_tun IP 172.31.252.1 must be blocked by SSRF guard")
+assert(net.is_private_lan_ip("192.168.1.88", false) == true, "normal LAN device IP 192.168.1.88 must remain allowed")
+
+-- Verify write_atomic + add_device(http_relay) + heal_device_ip(dev.ip == "", rtsps://...@ip$) all succeed without nixio
+local reg = store.load_registry({}, {}, false)
+local add_res = drivers.add_device({
+  driver = "http_relay",
+  name = "Relay Cửa Cuốn",
+  mac = "AA:BB:CC:44:55:66",
+  on_url = "http://192.168.1.60/relay/0?turn=on",
+  off_url = "http://192.168.1.60/relay/0?turn=off",
+}, reg)
+assert(add_res and add_res.ok == true, "http_relay add_device failed without nixio")
+local added = reg.devices[#reg.devices]
+assert(added.ip == "192.168.1.60" and added.mac == "aa:bb:cc:44:55:66", "http_relay must persist extracted ip & mac")
+
+-- Simulate legacy http_relay + rtsps camera with dev.ip == "" and DHCP move (.60 -> .75)
+added.ip = ""
+added.rtsp_url = "rtsps://cam:sec%ret@192.168.1.60"
+local healed = store.heal_device_ip(added, {
+  ["192.168.1.75"] = { ip = "192.168.1.75", mac = "aa:bb:cc:44:55:66", online = true }
+})
+assert(healed == true and added.ip == "192.168.1.75", "legacy http_relay with empty dev.ip must heal from URL host")
+assert(added.on_url == "http://192.168.1.75/relay/0?turn=on", "on_url must heal to .75")
+assert(added.rtsp_url == "rtsps://cam:sec%ret@192.168.1.75", "end-of-string rtsps://user:pass@old_ip must heal cleanly")
+LUA_NET_TEST
 fi
 
-echo "SmartHome passed BusyBox flock, catalog, cross-mesh host aggregation, Voice Hub, malformed-registry guard, and controller ref checks."
+! grep -q '192\.168\.1\.130' "$ST_LUA"
+! grep -q 'a3fc144d9c06ae63b5bqj0' "$ST_LUA"
+grep -q '!pane.isConnected' "$SH_JS"
+grep -q 'clearInterval(pollTimer)' "$SH_JS"
+
+echo "SmartHome passed BusyBox flock, catalog, cross-mesh host aggregation, Voice Hub, malformed-registry guard, controller ref, MAC IP healing, non-br-lan SSRF guard, and pollTimer cleanup checks."

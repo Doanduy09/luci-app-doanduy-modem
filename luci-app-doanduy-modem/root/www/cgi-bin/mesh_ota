@@ -4,15 +4,19 @@
 
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 
-_raddr="${REMOTE_ADDR:-}"
-_raddr="${_raddr%%\%*}"
-_raddr="${_raddr#::ffff:}"
-_raddr="${_raddr#::FFFF:}"
-case "$_raddr" in
-	127.*|192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|fe80:*|FE80:*|::1) ;;
-	"") [ -n "${DOANDUY_OTA_BIN:-}" ] || [ ! -f /etc/openwrt_release ] || { echo '{"error":"forbidden_remote_addr"}'; exit 0; } ;;
-	*) echo '{"error":"forbidden_remote_addr"}'; exit 0 ;;
-esac
+_cgi_guard="${DOANDUY_CGI_GUARD_LIB:-/usr/lib/doanduy_cgi_guard.sh}"
+[ -r "$_cgi_guard" ] || _cgi_guard="$(dirname "$0")/../../usr/lib/doanduy_cgi_guard.sh"
+if [ ! -r "$_cgi_guard" ]; then
+	echo '{"error":"forbidden_remote_addr"}'
+	exit 0
+fi
+. "$_cgi_guard"
+_ota_allow_empty=0
+[ -n "${DOANDUY_OTA_BIN:-}" ] && _ota_allow_empty=1
+if ! doanduy_cgi_check_lan_peer "$_ota_allow_empty"; then
+	echo '{"error":"forbidden_remote_addr"}'
+	exit 0
+fi
 
 _qs="${QUERY_STRING:-}"
 _act=""; _ts=""; _nonce=""; _sig=""
@@ -48,9 +52,14 @@ _diff=$((_now - _ts))
 _exp=$(printf 'ddota-v1|%s|%s|%s|%s' "$_key" "$_act" "$_ts" "$_nonce" | sha256sum | awk '{print tolower($1)}')
 [ "$_exp" = "$_sig" ] || { echo '{"error":"invalid_sig"}'; exit 0; }
 
-mkdir -p /tmp/ddota_nonces 2>/dev/null || true
-find /tmp/ddota_nonces -mindepth 1 -maxdepth 1 -mmin +5 -exec rm -rf {} + 2>/dev/null || true
-mkdir "/tmp/ddota_nonces/${_nonce}" 2>/dev/null || { echo '{"error":"replay_detected"}'; exit 0; }
+_ota_ndir="${DOANDUY_MESH_OTA_NONCE_DIR:-/var/run/doanduy_mesh/ota_nonces}"
+_ota_npdir=$(dirname "$_ota_ndir")
+if [ -L "$_ota_npdir" ] || [ -L "$_ota_ndir" ] || ! (umask 077; mkdir -p -m 0700 "$_ota_ndir" && chmod 0700 "$_ota_ndir") 2>/dev/null; then
+	echo '{"error":"nonce_store_err"}'
+	exit 0
+fi
+find "$_ota_ndir" -mindepth 1 -maxdepth 1 -mmin +5 -exec rm -rf {} + 2>/dev/null || true
+mkdir "${_ota_ndir}/${_nonce}" 2>/dev/null || { echo '{"error":"replay_detected"}'; exit 0; }
 
 _ota_bin="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
 case "$_act" in
@@ -112,6 +121,12 @@ end' 2>/dev/null | tr -dc '0-9')
 		;;
 	locate_led)
 		(
+			_led_lk="${DOANDUY_LOCATE_LED_LOCK:-/var/run/doanduy_locate_led.lock}"
+			[ ! -L "$_led_lk" ] || exit 0
+			if command -v flock >/dev/null 2>&1; then
+				exec 9>"$_led_lk" 2>/dev/null || exit 0
+				flock -n 9 2>/dev/null || exit 0
+			fi
 			_saved=""
 			for _ld in /sys/class/leds/*; do
 				[ -w "$_ld/trigger" ] || continue

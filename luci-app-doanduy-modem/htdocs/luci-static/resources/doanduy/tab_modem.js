@@ -75,6 +75,34 @@ return baseclass.extend({
             E('option', { value: 'ecm|auto' }, 'ECM / Driver chuẩn (proto: dhcp / tự tìm usb0/usb1)'),
             E('option', { value: 'rndis|auto' }, 'RNDIS / Tethering USB (proto: dhcp / tự tìm usb0/usb1)')
         ]);
+        (function hydrateIfaceSelect() {
+            var ap = String((smsRes && smsRes.act_proto) || '').toLowerCase();
+            var ad = String((smsRes && smsRes.act_device) || '').trim();
+            var cand = '';
+            if (ap === 'mbim') cand = 'mbim|wwan0';
+            else if (ap === 'qmi') cand = 'qmi|wwan0';
+            else if (ap === 'modemmanager') cand = 'modemmanager|wwan0';
+            else if (ap === 'ncm') cand = 'xmm|auto';
+            else if (ap === 'xmm') cand = (ad === 'wwan0') ? 'xmm|wwan0' : 'xmm|auto';
+            else if (ap === 'quectel') cand = 'quectel|wwan0';
+            else if (ap === 'dhcp') cand = 'ecm|auto';
+            else if (ap === 'duydoan5g') {
+                if (ad === 'wwan0') {
+                    var mHint = String(((rfStatus && rfStatus.vendor) || '') + ' ' + ((rfStatus && rfStatus.model) || '')).toLowerCase();
+                    cand = (mHint.indexOf('fibocom') !== -1 || mHint.indexOf('fm350') !== -1) ? 'xmm|wwan0' : 'quectel|wwan0';
+                } else {
+                    cand = 'wwan_smart|auto';
+                }
+            }
+            if (cand) {
+                for (var ii = 0; ii < ifaceSelect.options.length; ii++) {
+                    if (ifaceSelect.options[ii].value === cand) {
+                        ifaceSelect.value = cand;
+                        break;
+                    }
+                }
+            }
+        })();
 
         var saveIfaceBtn = E('button', {
             class: 'btn cbi-button cbi-button-action',
@@ -239,6 +267,9 @@ return baseclass.extend({
                 else if (p === '/dev/ttyUSB0') label += ' (Sierra EM919x AT / DM Log)';
                 else if (p === '/dev/ttyFMI0') label += ' (PCIe Fibocom FM350-GL ttyFMI0)';
                 else if (p === '/dev/ttyFMI1') label += ' (PCIe Fibocom FM350-GL ttyFMI1)';
+                else if (p === '/dev/ttyACM2') label += ' (Fibocom L860-GL / L850-GL XMM AT Control)';
+                else if (p === '/dev/ttyACM1') label += ' (Fibocom L860-GL / L850-GL XMM Aux)';
+                else if (p === '/dev/ttyACM0') label += ' (Fibocom L860-GL / L850-GL XMM Data / AT)';
             }
             return label + (p === savedActivePort ? ' (Đang dùng)' : '');
         }
@@ -559,9 +590,31 @@ return baseclass.extend({
         var lteBandWrap = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;' },
             lteBandDefs.map(function(b) { return makeBandPill(b, lteBandChecks, '#eff6ff', '#bfdbfe', '#1e40af'); })
         );
+        var nrBandLabel = E('div', { style: 'font-size: 12px; font-weight: 750; color: #166534; margin-bottom: 5px;' }, '5G NR Bands:');
         var nrBandWrap = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;' },
             nrBandDefs.map(function(b) { return makeBandPill(b, nrBandChecks, '#f0fdf4', '#86efac', '#166534'); })
         );
+        function syncXmmBandUi(isXmm) {
+            var xmm = Boolean(isXmm);
+            for (var ri = 0; ri < ratModeSelect.options.length; ri++) {
+                var ropt = ratModeSelect.options[ri];
+                if (ropt.value === 'nr_only') {
+                    ropt.disabled = xmm;
+                    ropt.hidden = xmm;
+                    ropt.style.display = xmm ? 'none' : '';
+                }
+            }
+            if (xmm && ratModeSelect.value === 'nr_only') {
+                ratModeSelect.value = 'lte_only';
+            }
+            nrBandLabel.style.display = xmm ? 'none' : '';
+            nrBandWrap.style.display = xmm ? 'none' : 'flex';
+            Object.keys(nrBandChecks).forEach(function(k) {
+                nrBandChecks[k].disabled = xmm;
+                if (xmm) nrBandChecks[k].checked = false;
+            });
+        }
+        syncXmmBandUi(/L850|L860|XMM7360|XMM7560/i.test(String((rfStatus && rfStatus.model) || '')));
         var bandStateInfo = E('div', { style: 'font-size: 12px; color: #475569; margin-bottom: 10px; font-weight: 600;' },
             '💡 Nhấn "Đọc Band Hiện Tại" để đồng bộ băng tần đang mở từ card WWAN, rồi tick chọn các band muốn ép.'
         );
@@ -577,13 +630,16 @@ return baseclass.extend({
                         bandStateInfo.textContent = '⚠️ ' + ((st && st.message) || 'Không đọc được trạng thái band từ modem.');
                         return;
                     }
-                    if (st.rat) ratModeSelect.value = st.rat;
+                    var isXmm = (st.vendor === 'fibocom_xmm');
+                    syncXmmBandUi(isXmm);
+                    if (st.rat && !(isXmm && st.rat === 'nr_only')) ratModeSelect.value = st.rat;
                     var lteSet = (st.lte_bands || '').split(',').filter(Boolean);
-                    var nrSet = (st.nr_bands || '').split(',').filter(Boolean);
+                    var nrSet = isXmm ? [] : (st.nr_bands || '').split(',').filter(Boolean);
                     Object.keys(lteBandChecks).forEach(function(k) { lteBandChecks[k].checked = (lteSet.indexOf(k) !== -1); });
                     Object.keys(nrBandChecks).forEach(function(k) { nrBandChecks[k].checked = (nrSet.indexOf(k) !== -1); });
                     bandStateInfo.textContent = '📡 Modem [' + (st.vendor || 'auto').toUpperCase() + '] • Chế độ: ' + (st.rat || 'auto') +
-                        ' • LTE: [' + (st.lte_bands || 'Auto') + '] • 5G NR: [' + (st.nr_bands || 'Auto') + ']' +
+                        ' • LTE: [' + (st.lte_bands || 'Auto') + ']' +
+                        (isXmm ? ' • (4G LTE-A XMM)' : (' • 5G NR: [' + (st.nr_bands || 'Auto') + ']')) +
                         (st.supports_custom === false ? ' (Sierra chỉ hỗ trợ đổi RAT)' : '');
                 }).catch(function(err) {
                     readBandBtn.textContent = '🔍 Đọc Band Hiện Tại';
@@ -666,12 +722,18 @@ return baseclass.extend({
             if (aimTimer) { clearInterval(aimTimer); aimTimer = null; }
         }
 
-        document.addEventListener('visibilitychange', function() {
+        function onVisChange() {
+            if (!cellGridBox.isConnected) {
+                document.removeEventListener('visibilitychange', onVisChange);
+                stopAiming();
+                return;
+            }
             if (document.hidden && aimActive) {
                 stopAiming();
                 if (lastCellData) renderCellGrid(lastCellData);
             }
-        });
+        }
+        document.addEventListener('visibilitychange', onVisChange);
 
         function updateAimingStats(ci) {
             if (!ci || ci.success === false) return;
@@ -794,7 +856,12 @@ return baseclass.extend({
                 aimPeakTs = Date.now();
                 var mySid = ++aimSessionId;
                 var runTick = function() {
-                    if (!aimActive || mySid !== aimSessionId || !document.body.contains(cellGridBox) || document.hidden) {
+                    if (!cellGridBox.isConnected) {
+                        document.removeEventListener('visibilitychange', onVisChange);
+                        stopAiming();
+                        return;
+                    }
+                    if (!aimActive || mySid !== aimSessionId || document.hidden) {
                         stopAiming();
                         return;
                     }
@@ -1106,7 +1173,7 @@ return baseclass.extend({
                 { cmd: 'AT+GTCAINFO?', label: '🚀 AT+GTCAINFO? (CA FM350)' },
                 { cmd: 'AT+RSRP?', label: '📶 AT+RSRP? (Sóng L860/L850 XMM)' },
                 { cmd: 'AT+XLEC?', label: '🚀 AT+XLEC? (Cộng gộp CA L860 XMM)' },
-                { cmd: 'AT+XMCI=1;+XMCI?', label: '🔬 AT+XMCI? (Serving Cell XMM)' },
+                { cmd: 'AT+XMCI=1', label: '🔬 AT+XMCI=1 (Serving Cell XMM)' },
                 { cmd: 'AT+XACT?', label: '⚡ AT+XACT? (Band LTE L860/L850)' },
                 { cmd: 'AT+XDNS?', label: '🌐 AT+XDNS? (DNS XMM)' },
                 { cmd: 'AT+GTRAT?', label: '📶 AT+GTRAT? (Chế độ mạng)' },
@@ -1257,7 +1324,7 @@ return baseclass.extend({
                     ]),
                     E('div', { style: 'font-size: 12px; font-weight: 750; color: #1e40af; margin-bottom: 5px;' }, '4G LTE Bands:'),
                     lteBandWrap,
-                    E('div', { style: 'font-size: 12px; font-weight: 750; color: #166534; margin-bottom: 5px;' }, '5G NR Bands:'),
+                    nrBandLabel,
                     nrBandWrap,
                     bandStateInfo,
                     E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }, [ readBandBtn, applyCustomBandBtn, resetAllBandBtn ])

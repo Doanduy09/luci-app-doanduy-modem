@@ -48,3 +48,6 @@
 /etc/config/tailscale_subnet
 /etc/config/gemini_api.key
 /etc/sysctl.d/99-zz-doanduy-opt.conf
+/etc/custom_ttl.dat
+/etc/config/emergency_phone.dat
+/etc/dropbear/duytv_tunnel_id

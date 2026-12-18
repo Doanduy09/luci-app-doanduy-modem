@@ -431,14 +431,17 @@ is_shared_default_key "$DEFAULT_MESH_KEY"
 is_shared_default_key ""
 
 # Case 7: ZX7981PD Controller (192.168.2.1 behind WAN 192.168.1.1) reports master_ip=192.168.2.1 & ignores WAN ARP 192.168.1.10
-sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_status.sh"
+sed -n '/^_mesh_is_wan_web_exposed() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_status.sh"
+sed -n '/^_mesh_reserved_ips_json() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_status.sh"
+sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_status.sh"
 sed -n '/^get_mesh_peers_json() {$/,/^enter_auto_idle() {$/p' "$auto_mesh" | sed '$d' >> "$fixture/fn_status.sh"
-sed -i "s|/tmp/mesh_node_info.json|$fixture/mesh_node_info.json|g; s|/www/mesh_node_info.json|$fixture/www_node_info.json|g; s|/www/mesh_topology.json|$fixture/www_topo.json|g" "$fixture/fn_status.sh"
+sed -i "s|/tmp/mesh_node_info.json|$fixture/mesh_node_info.json|g; s|/www/mesh_node_info.json|$fixture/www_node_info.json|g; s|/tmp/mesh_lan_hosts.json|$fixture/mesh_lan_hosts.json|g; s|/www/mesh_lan_hosts.json|$fixture/www_lan_hosts.json|g; s|/www/mesh_topology.json|$fixture/www_topo.json|g" "$fixture/fn_status.sh"
 . "$fixture/fn_status.sh"
 CACHE_FILE="$fixture/zx_status.json"
 IDLE_FLAG_FILE="$fixture/zx_idle"
 PAIR_UNTIL_FILE="$fixture/zx_pair"
 MESH_ARP_FILE="$fixture/zx_arp"
+PEER_IP_MAP_FILE="$fixture/zx_peer_map"
 cat > "$MESH_ARP_FILE" << 'ARP_EOF'
 IP address       HW type     Flags       HW address            Mask     Device
 192.168.1.10     0x1         0x2         aa:bb:cc:dd:ee:10     *        eth1
@@ -1317,6 +1320,7 @@ sh -n "$mod_dir/root/www/cgi-bin/mesh_probe"
   ensure_node_relay_ap() { :; }
   maximize_all_5g_radios() { echo "0"; }
   disable_mesh_sta_powersave() { :; }
+  sync_node_services() { :; }
   sync_mesh_join_ap() { :; }
   is_epoch_current() { return 0; }
   refresh_status_cache() { :; }
@@ -1371,6 +1375,7 @@ sh -n "$mod_dir/root/www/cgi-bin/mesh_probe"
   ensure_node_relay_ap() { :; }
   maximize_all_5g_radios() { echo "0"; }
   disable_mesh_sta_powersave() { :; }
+  sync_node_services() { :; }
   sync_mesh_join_ap() { :; }
   is_epoch_current() { return 0; }
   refresh_status_cache() { :; }
@@ -1741,8 +1746,53 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q '\[ "\$_mq_role" = "controller" \]' "$auto_mesh"
   grep -q 'net.ipv4.conf.default.rp_filter=2' "$auto_mesh"
   grep -q 'tcp sport 80 ip dscp set cs6' "$auto_mesh"
-  grep -q 'ether type { ip, ip6 } tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
-  grep -q 'vlan type { ip, ip6 } tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
+  grep -q 'ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
+  grep -q 'ether type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300' "$auto_mesh"
+  grep -q 'vlan type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
+  grep -q 'vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300' "$auto_mesh"
+  ! grep -q 'ether type { ip, ip6 }' "$auto_mesh"
+  ! grep -q 'vlan type { ip, ip6 }' "$auto_mesh"
+  grep -q 'logger -t doanduy_mesh "dd_mesh_l2_guard nft apply failed:' "$auto_mesh"
+  (
+    set -eu
+    mkdir -p "$_mtk_d/l2sys/br-lan"
+    printf '02:00:00:00:00:01\n' > "$_mtk_d/l2sys/br-lan/address"
+    sed -n '/^_mesh_apply_l2_runtime_guards() {$/,/^_mesh_teardown_l2_tunnels() {$/p' "$auto_mesh" | sed "\$d; s|/sys/class/net|$_mtk_d/l2sys|g" > "$_mtk_d/fn_l2g.sh"
+    . "$_mtk_d/fn_l2g.sh"
+    _real_nft=$(command -v nft 2>/dev/null || true)
+    _l2g_test_nft="$_mtk_d/dd_mesh_l2_guard_test.nft"
+    DOANDUY_MESH_TEST_SKIP_KERNEL=""
+    FLAT_BH_PFX="172.31.253"
+    _get_lan_l3_device() { echo "br-lan"; }
+    sysctl() { return 0; }
+    ip() { return 0; }
+    logger() { return 0; }
+    nft() {
+      if [ "${1:-}" = "-f" ] && [ "${2:-}" = "-" ]; then
+        _in=$(cat)
+        case "$_in" in
+          *"table bridge dd_mesh_l2_guard"*) printf '%s\n' "$_in" > "$_l2g_test_nft" ;;
+        esac
+        return 0
+      fi
+      return 1
+    }
+    _mesh_apply_l2_runtime_guards "" ""
+    [ -s "$_l2g_test_nft" ]
+    ! grep -q '%s' "$_l2g_test_nft"
+    grep -q 'meta ibrname "br-lan" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
+    [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
+    unset -f nft
+    if [ -n "$_real_nft" ]; then
+      if ! _nft_chk_err=$("$_real_nft" -c -f "$_l2g_test_nft" 2>&1); then
+        case "$_nft_chk_err" in
+          *"Operation not permitted"*|*"Permission denied"*) ;;
+          *) printf 'nft -c failed: %s\n' "$_nft_chk_err" >&2; exit 1 ;;
+        esac
+      fi
+    fi
+  )
 )
 
 # Case 22 (r193): Q4 Primary Power-Loss Temporary Master Election + Q5 Original Primary Auto-Preemption & Blackhole Self-Demote
@@ -1792,6 +1842,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
   _get_lan_l3_device() { echo "br-lan"; }
   _mesh_maybe_trigger_mwan_autocheck() { :; }
+  sync_node_services() { :; }
   sync_mesh_join_ap() { :; }
   refresh_status_cache() { :; }
   flush_brlan_master_subnet() { :; }
@@ -1887,6 +1938,125 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   MOCK_ROLE=node MOCK_INET=1 MOCK_NOW=1000 MOCK_TM_WAIT=120 reconcile_once
   [ "$ctrl_cnt" = "0" ]
   [ ! -f "$TEMP_MASTER_FLAG" ]
+)
+
+# Case 23: Kernel/L2/IPv6/STP/Donor-MTU/Init/RPCD/UI Hygiene Regressions
+(
+  set -eu
+  uci_def="$mod_dir/root/etc/uci-defaults/99-luci-app-doanduy-modem"
+  mesh_init="$init_sh"
+
+  # 23a: 99-luci-app-doanduy-modem skips ula_prefix on l2_node, includes iosm driver, and uses dd_at_lock_file_for_port for legacy at_mux
+  grep -q '!= "l2_node"' "$uci_def"
+  grep -q 'rmnet_nss|iosm)' "$uci_def"
+  grep -q 'dd_at_lock_file_for_port' "$uci_def"
+
+  # 23b: STP forward_delay uses legal kernel 200 (2s) with zero 100/400 writes and persists forward_delay=2
+  ! grep -q 'echo 100 > /sys/class/net/br-lan/bridge/forward_delay' "$auto_mesh"
+  ! grep -q 'echo 400 > ' "$auto_mesh"
+  grep -q 'echo 200 > /sys/class/net/br-lan/bridge/forward_delay' "$auto_mesh"
+  grep -q 'forward_delay=2' "$auto_mesh"
+
+  # 23c: Donor GRE tunnel MTU calculation min(underlay_mtu - 28, donor_wan_mtu) default 1420
+  sed -n '/^_mesh_calc_donor_tun_mtu() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_dmtu.sh"
+  . "$fixture/fn_dmtu.sh"
+  MESH_SYS_NET="$fixture/dmtu_snet"
+  mkdir -p "$MESH_SYS_NET/apclix0" "$MESH_SYS_NET/wwan0" "$MESH_SYS_NET/wg0"
+  echo 1500 > "$MESH_SYS_NET/apclix0/mtu"
+  echo 1500 > "$MESH_SYS_NET/wwan0/mtu"
+  echo 1380 > "$MESH_SYS_NET/wg0/mtu"
+  [ "$(_mesh_calc_donor_tun_mtu apclix0 wwan0)" = "1420" ]
+  [ "$(_mesh_calc_donor_tun_mtu apclix0 wg0)" = "1380" ]
+  echo 1420 > "$MESH_SYS_NET/apclix0/mtu"
+  [ "$(_mesh_calc_donor_tun_mtu apclix0 wwan0)" = "1392" ]
+
+  # 23d: l2_node IPv6 isolation, relay_ap=0 mesh_bh teardown, WAN-Web symlink removal, init/rpcd/tab_mesh hygiene, and zero 1-arg doanduy_uci_tx_commit
+  grep -q 'delete globals.ula_prefix' "$auto_mesh"
+  grep -q 'set lan.delegate=0' "$auto_mesh"
+  grep -q 'set lan.ip6class=none' "$auto_mesh"
+  grep -q 'net.ipv6.conf.br-lan.accept_ra=0' "$auto_mesh"
+  grep -q 'set %s.ip6table=299' "$auto_mesh"
+  grep -q 'Allow-DoanDuy-WAN-Web' "$auto_mesh"
+  grep -q 'ZX7981PD' "$auto_mesh"
+  grep -q 'AX6600' "$auto_mesh"
+  grep -q 'delete mesh_sta.bssid' "$auto_mesh"
+  ! grep -q 'doanduy_uci_tx_commit "\$MESH_UCI"' "$auto_mesh"
+  grep -q 'service_stopped()' "$mesh_init"
+  ! grep -q 'pgrep -f "/usr/bin/auto_mesh daemon"' "$mesh_init"
+  grep -q '/var/run/doanduy_locate_led.lock' "$mesh_rpcd"
+  grep -q "while IFS='|' read -r _ld _ot" "$mesh_rpcd"
+  grep -q 'var nextVitals = {};' "$mesh_js"
+
+  # 23e: Separate EXIT vs INT/TERM traps, double-forked FD-closed arping, IPv6 SADR route selector extraction, _mesh_is_wan_web_exposed & sync_node_services l2_node IPv6 flush
+  grep -q "trap 'exit 130' INT" "$auto_mesh"
+  grep -q "trap 'exit 143' TERM" "$auto_mesh"
+  ! grep -q 'EXIT INT TERM' "$auto_mesh"
+  grep -q 'command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-' "$auto_mesh"
+  sed -n '/^_mesh_is_wan_web_exposed() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_ip6sadr.sh"
+  sed -n '/^_mesh_extract_nonll_ip6_route_specs() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_ip6sadr.sh"
+  sed -n '/^sync_node_services() {$/,/^set_bridge_stp_prio() {$/p' "$auto_mesh" | sed "\$d; s|/etc/init.d|$fixture/c23_initd|g; s|/etc/config/adshield_status|$fixture/c23_ad_st|g; s|/proc/sys|$fixture/c23_procsys|g; s|/tmp/resolv.conf|$fixture/c23_resolv.conf|g; s|/tmp/.resolv.conf.mesh|$fixture/c23_resolv.tmp|g; s|/var/run/doanduy_mwan|$fixture/c23_mwan_run|g" >> "$fixture/fn_ip6sadr.sh"
+  . "$fixture/fn_ip6sadr.sh"
+  [ "$(printf 'default from 2401:d800:933:a9e3::/64 via fe80::1 dev eth2 proto static metric 512 pref medium\n' | _mesh_extract_nonll_ip6_route_specs 1)" = "default from 2401:d800:933:a9e3::/64 via fe80::1 dev eth2 metric 512" ]
+  [ -z "$(printf 'fe80::/64 dev br-lan proto kernel metric 256\nanycast fe80:: dev br-lan proto kernel metric 0\nmulticast ff00::/8 dev br-lan metric 256\nff00::/8 dev br-lan metric 256\n' | _mesh_extract_nonll_ip6_route_specs 0)" ]
+  [ "$(printf 'unreachable fd8a:1234:5678::/48 dev br-lan proto static metric 2147483647\n' | _mesh_extract_nonll_ip6_route_specs 0)" = "unreachable fd8a:1234:5678::/48 metric 2147483647" ]
+  MOCK_WAN_WEB_EN="1"
+  uci() {
+    case "$*" in
+      "show firewall") printf "firewall.wan_web=rule\nfirewall.wan_web.name='Allow-DoanDuy-WAN-Web'\n" ;;
+      "-q get firewall.wan_web.enabled") echo "$MOCK_WAN_WEB_EN" ;;
+      "-q get firewall.wan_web.target") echo "ACCEPT" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_is_wan_web_exposed
+  MOCK_WAN_WEB_EN="0"
+  ! _mesh_is_wan_web_exposed
+  mkdir -p "$fixture/c23_initd" "$fixture/c23_procsys/net/ipv6/conf/br-lan" "$fixture/c23_mwan_run"
+  printf '1\n' > "$fixture/c23_procsys/net/ipv6/conf/br-lan/accept_ra"
+  printf '1\n' > "$fixture/c23_procsys/net/ipv6/conf/br-lan/autoconf"
+  NODE_SVC_MODE_FILE="$fixture/c23_svc_mode"
+  NODE_SVC_STATE_FILE="$fixture/c23_svc_state"
+  NODE_PAUSED_FLAG="$fixture/c23_paused"
+  NODE_SVC_L3_PENDING="$fixture/c23_l3_pend"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=""
+  : > "$fixture/c23_net_ops"
+  : > "$fixture/c23_ip6_del"
+  pidof() { return 1; }
+  nft() { return 0; }
+  sysctl() { echo "$*" >> "$fixture/c23_net_ops"; return 0; }
+  ubus() { return 0; }
+  with_dnsmasq_lock() { "$@"; }
+  _mesh_resolve_adshield_confdirs() { echo ""; }
+  _mesh_write_public_tmp_safe() { printf '%s\n' "$1" > "$NODE_SVC_MODE_FILE"; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "network globals.ula_prefix") echo "fd12:3456:789a::/48" ;;
+      "network lan.ip6assign") echo "60" ;;
+      "network lan.delegate") echo "1" ;;
+      "network lan.ip6class") echo "" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_uci_apply_isolated() { cat "$2" >> "$fixture/c23_net_ops"; return 0; }
+  ip() {
+    case "$*" in
+      "-6 route show dev br-lan")
+        printf 'fe80::/64 proto kernel metric 256\n'
+        printf '2401:d800:933:a9e3::/64 from :: proto kernel metric 256\n'
+        ;;
+      "-6 route del "*)
+        echo "$*" >> "$fixture/c23_ip6_del"
+        ;;
+    esac
+    return 0
+  }
+  sync_node_services l2_node
+  grep -q 'delete globals.ula_prefix' "$fixture/c23_net_ops"
+  grep -q 'set lan.delegate=0' "$fixture/c23_net_ops"
+  grep -q 'set lan.ip6class=none' "$fixture/c23_net_ops"
+  grep -q 'net.ipv6.conf.br-lan.accept_ra=0' "$fixture/c23_net_ops"
+  grep -q '^-6 route del 2401:d800:933:a9e3::/64 from :: metric 256 dev br-lan$' "$fixture/c23_ip6_del"
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master Donor bonding, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

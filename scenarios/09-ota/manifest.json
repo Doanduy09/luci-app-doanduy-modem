@@ -18,6 +18,9 @@
       "repo": "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js"
     },
     {

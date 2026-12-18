@@ -8,14 +8,14 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-doanduy-modem
 PKG_VERSION:=2.9.0
-PKG_RELEASE:=201
+PKG_RELEASE:=202
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=DOANDUY <doanduy09@gmail.com>
 
 LUCI_TITLE:=Quản Trị Modem 5G PCIe & USB, Multi-WAN Gộp Băng Thông, Auto-Mesh, SMS & AI Sentinel
 # OpenWrt 24.10 requires coreutils to be selected before coreutils-timeout is available.
-LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-iwinfo +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils +coreutils-timeout +coreutils-stat +flock +iw +conntrack +usign +(!PACKAGE_iwinfo-ucode):iwinfo +(!PACKAGE_ip-full):ip-tiny +(!PACKAGE_nftables-nojson):nftables-json +uqmi +umbim +comgt +sms-tool +atinout +PACKAGE_luci-base:coreutils-base64 +PACKAGE_luci-base:coreutils-stty +PACKAGE_luci-base:iputils-arping +PACKAGE_luci-base:ip-bridge +PACKAGE_luci-base:tc-tiny +PACKAGE_firewall4:kmod-nft-bridge +PACKAGE_firewall4:kmod-gre +PACKAGE_firewall4:kmod-sched-cake +USB_SUPPORT:kmod-usb-acm +USB_SUPPORT:kmod-usb-net-qmi-wwan +USB_SUPPORT:kmod-usb-net-cdc-mbim +USB_SUPPORT:kmod-usb-serial-option +USB_SUPPORT:kmod-usb-net-cdc-ncm +USB_SUPPORT:kmod-usb-net-rndis
+LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-iwinfo +ubus +jsonfilter +curl +ca-bundle +lua +lua-cjson +luci-lib-nixio +coreutils +coreutils-timeout +coreutils-stat +flock +iw +conntrack +usign +(!PACKAGE_iwinfo-ucode):iwinfo +(!PACKAGE_ip-full):ip-tiny +(!PACKAGE_nftables-nojson):nftables-json +uqmi +umbim +comgt +sms-tool +atinout +PACKAGE_luci-base:ucode +PACKAGE_luci-base:ucode-mod-fs +PACKAGE_luci-base:ucode-mod-uci +PACKAGE_luci-base:coreutils-base64 +PACKAGE_luci-base:coreutils-stty +PACKAGE_luci-base:iputils-arping +PACKAGE_luci-base:ip-bridge +PACKAGE_luci-base:tc-tiny +PACKAGE_firewall4:kmod-nft-bridge +PACKAGE_firewall4:kmod-gre +PACKAGE_firewall4:kmod-sched-cake +USB_SUPPORT:kmod-usb-acm +USB_SUPPORT:kmod-usb-net-qmi-wwan +USB_SUPPORT:kmod-usb-net-cdc-mbim +USB_SUPPORT:kmod-usb-serial-option +USB_SUPPORT:kmod-usb-net-cdc-ncm +USB_SUPPORT:kmod-usb-net-rndis
 LUCI_DEPENDS+=@!PACKAGE_qmodem @!PACKAGE_luci-app-qmodem @!PACKAGE_luci-app-qmodem-next @!PACKAGE_quectel-cm-5g @!PACKAGE_quectel_CM_5G_M @!PACKAGE_quectel-CM-5G-M
 # New OpenWrt trees make evdev conditional on the input-support feature.
 # Keep the LuCI package selectable even when a board does not enable that feature.
@@ -77,6 +77,9 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/tailscale_subnet
 /etc/config/gemini_api.key
 /etc/sysctl.d/99-zz-doanduy-opt.conf
+/etc/custom_ttl.dat
+/etc/config/emergency_phone.dat
+/etc/dropbear/duytv_tunnel_id
 endef
 
 define Package/$(PKG_NAME)/postinst

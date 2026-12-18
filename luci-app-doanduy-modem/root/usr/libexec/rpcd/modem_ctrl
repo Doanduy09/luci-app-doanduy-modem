@@ -7,7 +7,15 @@ for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.
 done
 
 CACHE_TTL=15
-AT_LOCK="/var/lock/modem_at.lock"
+AT_LOCK=""
+_mc_at_lock_for_port() {
+	[ -n "${AT_LOCK:-}" ] && { printf '%s\n' "$AT_LOCK"; return 0; }
+	if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+		dd_at_lock_file_for_port "${1:-}"
+	else
+		printf '%s/modem_at.lock\n' "${WWAN_LOCK_DIR:-/var/lock}"
+	fi
+}
 
 san() {
 	printf '%s' "$1" | tr -d '\047\042\015\012\073\134\140\044' | tr '\000-\037' ' ' | sed 's/  */ /g; s/^ *//; s/ *$//'
@@ -94,7 +102,7 @@ is_wwan_netdev() {
 			rp=$(readlink -f "/sys/class/net/$n/device/driver" 2>/dev/null)
 			drv="${rp##*/}"
 			case "$drv" in
-				qmi_wwan|qmi_wwan_q|cdc_mbim|cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth|GobiNet|mhi_net|mtk_t7xx|rmnet_nss) return 0 ;;
+				qmi_wwan|qmi_wwan_q|qmi_wwan_f|cdc_mbim|cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth|GobiNet|mhi_net|mtk_t7xx|iosm|rmnet_nss) return 0 ;;
 			esac
 			;;
 	esac
@@ -143,7 +151,7 @@ find_at_port_for_dev() {
 			case "${USB_VID}:${USB_PID}" in
 				0e8d:7127) ifn_list="06 03" ;;
 				0e8d:7126) ifn_list="06 03 04" ;;
-				8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) ifn_list="04 02 00" ;;
+				8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) ifn_list="06 04 08 02 00" ;;
 				1199:*|2c7c:*) ifn_list="02 03" ;;
 				1e0e:9011) ifn_list="04 05" ;;
 				305a:1421|305a:1404|2dee:4d23|3763:3c93) ifn_list="01" ;;
@@ -182,36 +190,55 @@ find_at_port_for_dev() {
 safe_at_query() {
 	local port="$1" cmd="$2"
 	[ -c "$port" ] && [ -n "$cmd" ] || return 1
-	local _run="" _rc=0 _out=""
-	if [ "${_MODEM_AT_LOCKED:-0}" != "1" ] && command -v modem_lock_run >/dev/null 2>&1; then
+	local _port_lk="" _fd9_ok=0 _run="" _rc=0 _out=""
+	_port_lk=$(_mc_at_lock_for_port "$port")
+	if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+		if command -v dd_fd9_matches_lock >/dev/null 2>&1; then
+			dd_fd9_matches_lock "$_port_lk" && _fd9_ok=1
+		elif [ -e /proc/self/fd/9 ] && [ -e "$_port_lk" ]; then
+			local _f9_i="" _lk_i=""
+			_f9_i=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || readlink -f /proc/self/fd/9 2>/dev/null || true)
+			_lk_i=$(stat -Lc '%d:%i' "$_port_lk" 2>/dev/null || readlink -f "$_port_lk" 2>/dev/null || true)
+			[ -n "$_f9_i" ] && [ "$_f9_i" = "$_lk_i" ] && _fd9_ok=1
+		fi
+	fi
+	if [ "$_fd9_ok" -ne 1 ] && command -v modem_lock_run >/dev/null 2>&1; then
 		_run="modem_lock_run"
 	fi
+	_sq_exec() {
+		local _to="$1"; shift
+		if [ "$_fd9_ok" -eq 1 ]; then
+			( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 exec timeout "$_to" "$@" ) 2>/dev/null
+		else
+			( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout "$_to" $_run "$@" ) 2>/dev/null
+		fi
+	}
 	case "$port" in
 		/dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
-				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" ) 2>/dev/null ) && { printf '%s\n' "$_out"; return 0; } || _rc=$?
+				_out=$(_sq_exec 4 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd") && { printf '%s\n' "$_out"; return 0; } || _rc=$?
 				[ "$_rc" -eq 75 ] && return 75
 			fi
 			if command -v sms_tool >/dev/null 2>&1; then
-				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) && { printf '%s\n' "$_out"; return 0; } || _rc=$?
+				_out=$(_sq_exec 4 sms_tool -d "$port" at "$cmd") && { printf '%s\n' "$_out"; return 0; } || _rc=$?
 				[ "$_rc" -eq 75 ] && return 75
 			fi
 			;;
 		*)
 			if command -v sms_tool >/dev/null 2>&1; then
-				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null )
+				_out=$(_sq_exec 4 sms_tool -d "$port" at "$cmd")
 				_rc=$?
 				[ "$_rc" -eq 75 ] && return 75
 				[ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
 			fi
 			if command -v atinout >/dev/null 2>&1; then
-				_out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 $_run atinout - "$port" - ) 2>/dev/null )
+				_out=$(printf '%s\r\n' "$cmd" | _sq_exec 3 atinout - "$port" -)
 				_rc=$?
 				[ "$_rc" -eq 75 ] && return 75
 				[ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
 			fi
 			if [ -x /usr/bin/read_pcie_sms.lua ]; then
-				_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 $_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd" ) 2>/dev/null )
+				_out=$(_sq_exec 4 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 3000 --at "$cmd")
 				_rc=$?
 				[ "$_rc" -eq 75 ] && return 75
 				[ -n "$_out" ] && { printf '%s\n' "$_out"; return 0; }
@@ -367,7 +394,7 @@ read_rf_telemetry_cached() {
 			usleep 150000 2>/dev/null || sleep 1
 		done
 		export _MODEM_AT_LOCKED=1
-		local cops_out act_num cgmm_out cgsn_out rf_out lte_line nr_line temp_out max_t
+		local cops_out="" act_num="" cgmm_out="" cgsn_out="" rf_out="" lte_line="" nr_line="" temp_out="" max_t="" xlec_bw=""
 		local rsrp="" rsrq="" sinr="" band="" rat="" csq="" pct="" op="" model="" imei="" extra=""
 		local lte_band="" nr_band="" nr_pci="" lte_rsrp="" lte_rsrq="" lte_sinr=""
 		local nr_rsrp="" nr_rsrq="" nr_sinr="" ca_rows="" carrier_role carrier_band
@@ -550,7 +577,7 @@ EOF
 			temp_out=$(safe_at_query "$port" "AT+GTSENRDTEMP=1")
 			max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+GTSENRDTEMP:[[:space:]]*\(.*\)/\1/p' | awk -F',' '{for(i=1;i<=NF;i++){gsub(/[^0-9.-]/,"",$i); if($i!=""){v=$i+0; if(v>=1000) v=int(v/1000); if(v>=10 && v<=120 && v>m) m=v}}} END{if(m>0) printf "%.0f", m}')
 			if [ -z "$lte_band" ] && [ -z "$nr_band" ]; then
-				local _xrsrp="" _xrsrq="" _xxmci="" _xxlec=""
+				local _xrsrp="" _xrsrq="" _xxmci="" _xxlec="" _xlec_ca=""
 				_xrsrp=$(safe_at_query "$port" "AT+RSRP?" | tr -d '\r')
 				if printf '%s' "$_xrsrp" | grep -q "+RSRP:"; then
 					IFS='|' read -r lte_band rsrp ca_rows <<EOF_XMM_RF
@@ -576,7 +603,7 @@ $(printf '%s\n' "$_xrsrp" | awk -F'[:,]' '
 	/\+RSRP:/ {
 		b = ear2b($3); r = int($4);
 		ca = "";
-		for (i = 6; i <= NF; i += 3) { sb = ear2b($i); if (sb > 0) ca = (ca == "" ? "scc:B" sb : ca " scc:B" sb); }
+		for (i = 6; i <= NF; i += 3) { sb = ear2b($i); if (sb > 0) ca = (ca == "" ? "secondary:B" sb : ca " secondary:B" sb); }
 		printf "%s|%s|%s\n", (b > 0 ? b : ""), (r < 0 && r >= -150 ? r : ""), ca;
 		exit;
 	}')
@@ -584,8 +611,47 @@ EOF_XMM_RF
 					ca_rows=$(printf '%s' "$ca_rows" | tr ' ' '\n' | sed 's/:/ /')
 					_xrsrq=$(safe_at_query "$port" "AT+RSRQ?" | tr -d '\r')
 					[ -z "$rsrq" ] && rsrq=$(printf '%s\n' "$_xrsrq" | awk -F'[:,]' '/\+RSRQ:/{v=int($4); if(v<0 && v>=-40){print v; exit}}')
-					_xxmci=$(safe_at_query "$port" "AT+XMCI=1;+XMCI?" | tr -d '\r')
-					[ -z "$sinr" ] && sinr=$(printf '%s\n' "$_xxmci" | awk -F'[:,]' '/\+XMCI:[[:space:]]*4/{gsub(/"/,""); if($13!="" && $13!=255){printf "%.0f", ($13/4)+5; exit}}')
+					_xxmci=$(safe_at_query "$port" "AT+XMCI=1" | tr -d '\r')
+					[ -z "$sinr" ] && sinr=$(printf '%s\n' "$_xxmci" | awk -F'[:,]' '
+						/\+XMCI:[[:space:]]*4/ {
+							s = $13; gsub(/[[:space:]"]+/, "", s);
+							if (s ~ /^-?[0-9]+$/) {
+								v = s + 0;
+								if (v >= -120 && v <= 140 && v != 99 && v != 255) {
+									printf "%.0f", (v / 4) + 5;
+									exit;
+								}
+							}
+						}
+					')
+					_xxlec=$(safe_at_query "$port" "AT+XLEC?" | tr -d '\r')
+					if printf '%s' "$_xxlec" | grep -q "+XLEC:"; then
+						_xlec_ca=$(printf '%s\n' "$_xxlec" | awk -F'[:,]' '
+							function xbw(c) {
+								c += 0;
+								if (c == 0) return "1.4MHz"; if (c == 1) return "3MHz"; if (c == 2) return "5MHz";
+								if (c == 3) return "10MHz"; if (c == 4) return "15MHz"; if (c == 5) return "20MHz";
+								return "";
+							}
+							/\+XLEC:/ {
+								nc = int($3); if (nc < 1) next;
+								bws = ""; scc = "";
+								for (i = 4; i < 4 + nc && i <= NF; i++) {
+									g = $i; gsub(/[[:space:]]+/, "", g);
+									if (g ~ /^[0-9]+$/ && int(g) != 255) { w = xbw(g); if (w != "") bws = (bws == "" ? w : bws "+" w); }
+								}
+								for (i = 5 + nc; i <= NF; i++) {
+									g = $i; gsub(/[[:space:]"]+/, "", g);
+									if (g ~ /^BAND_LTE_[0-9]+$/) { sub(/^BAND_LTE_/, "secondary B", g); scc = (scc == "" ? g : scc "\n" g); }
+								}
+								printf "%s|%s\n", bws, scc; exit;
+							}
+						')
+						xlec_bw="${_xlec_ca%%|*}"
+						if [ -z "$ca_rows" ] && [ -n "${_xlec_ca#*|}" ]; then
+							ca_rows="${_xlec_ca#*|}"
+						fi
+					fi
 				fi
 			fi
 			if [ -z "$max_t" ]; then
@@ -653,8 +719,19 @@ EOF
 				extra="RSRP ${rsrp} dBm"
 				case "$rsrq" in -[0-9]*) extra="$extra | RSRQ ${rsrq} dB" ;; esac
 				case "$sinr" in ''|'-'|'255') ;; *) extra="$extra | SNR ${sinr} dB" ;; esac
+				[ -n "${xlec_bw:-}" ] && extra="$extra | BW ${xlec_bw}"
 				;;
 		esac
+
+		if [ -n "$max_t" ] && [ "$max_t" -ge 10 ] 2>/dev/null && [ "$max_t" -le 120 ] 2>/dev/null; then
+			local _mt_tmp="/tmp/.modem_temp_c.$$"
+			rm -f "$_mt_tmp" 2>/dev/null || true
+			if [ ! -L "$_mt_tmp" ] && [ ! -L /tmp/modem_temp_c ] && ( umask 077; set -C; printf '%s\n' "$max_t" > "$_mt_tmp" ) 2>/dev/null; then
+				mv -f "$_mt_tmp" /tmp/modem_temp_c 2>/dev/null || rm -f "$_mt_tmp" 2>/dev/null || true
+			else
+				rm -f "$_mt_tmp" 2>/dev/null || true
+			fi
+		fi
 
 		[ -z "$op" ] && [ -z "$rsrp" ] && [ -z "$band" ] && {
 			[ -f "$cache_file" ] && load_safe_kv "$cache_file"
@@ -712,7 +789,7 @@ EOF
 			fi
 		fi
 		exit 0
-	) 9>"$AT_LOCK" 2>/dev/null
+	) 9>"$(_mc_at_lock_for_port "$port")" 2>/dev/null
 
 	if [ -f "$cache_file" ]; then
 		load_safe_kv "$cache_file"

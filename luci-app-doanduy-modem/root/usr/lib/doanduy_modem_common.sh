@@ -138,7 +138,7 @@ dd_allowed_usb_at_ifnums() {
 		2c7c:0801) printf '02 03 04\n'; return 0 ;;
 		2c7c:*) printf '02 03\n'; return 0 ;;
 		1199:*) printf '02 03\n'; return 0 ;;
-		8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) printf '04 02 00\n'; return 0 ;;
+		8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) printf '06 04 08 02 00\n'; return 0 ;;
 		2cb7:*|1508:*) printf '02 03\n'; return 0 ;;
 		413c:*|0489:*) printf '02 03 04\n'; return 0 ;;
 		05c6:90d5) printf '02 03 05\n'; return 0 ;;
@@ -347,5 +347,79 @@ dd_card_pin_write() {
 		sync 2>/dev/null || true
 	fi
 	return 0
+}
+
+dd_at_lock_file_for_port() {
+	local _p="${1:-}" _sys_root="${2:-${WWAN_SYSFS:-/sys}}" _ld="${3:-${WWAN_LOCK_DIR:-${WD_LOCK_DIR:-/var/lock}}}"
+	local _b="" _c="" _n="" _par="" _d="" _rp="" _bcls="" _i=0
+	[ -n "${MODEM_LOCK_FILE:-}" ] && { printf '%s\n' "$MODEM_LOCK_FILE"; return 0; }
+	case "$_p" in
+		usb:*)
+			_d=$(printf '%s' "${_p#usb:}" | tr -cd 'A-Za-z0-9._-')
+			[ -n "$_d" ] && { printf '%s/modem_at_usb_%s.lock\n' "$_ld" "$_d"; return 0; }
+			;;
+		pci:*)
+			_d=$(printf '%s' "${_p#pci:}" | tr -cd 'A-Za-z0-9._-')
+			[ -n "$_d" ] && { printf '%s/modem_at_pci_%s.lock\n' "$_ld" "$_d"; return 0; }
+			;;
+	esac
+	if [ -n "$_p" ]; then
+		if [ -L "$_p" ] && [ ! -d "$_p" ]; then
+			_rp=$(readlink -f "$_p" 2>/dev/null || true)
+			[ -n "$_rp" ] && _p="$_rp"
+		fi
+		if [ -d "$_p" ]; then
+			_n=$(readlink -f "$_p" 2>/dev/null || true)
+			[ -n "$_n" ] || _n=$(CDPATH= cd -P "$_p" 2>/dev/null && pwd || true)
+		else
+			_b="${_p##*/}"
+			if [ -n "$_b" ]; then
+				for _c in tty wwan usbmisc GobiQMI mhi_uci mhi; do
+					if [ -e "${_sys_root}/class/${_c}/${_b}/device" ]; then
+						_n=$(readlink -f "${_sys_root}/class/${_c}/${_b}/device" 2>/dev/null || true)
+						[ -n "$_n" ] || _n=$(CDPATH= cd -P "${_sys_root}/class/${_c}/${_b}/device" 2>/dev/null && pwd || true)
+						[ -n "$_n" ] && break
+					fi
+				done
+			fi
+			if [ -z "$_n" ] && [ -c "$_p" ]; then
+				_n=$(resolve_char_dev_sysfs "$_p" "$_sys_root" 2>/dev/null || true)
+			fi
+		fi
+		while [ -n "$_n" ] && [ "$_n" != "/" ] && [ "$_i" -lt 10 ]; do
+			if [ -r "$_n/idVendor" ] && [ -r "$_n/idProduct" ]; then
+				_bcls=""
+				[ -r "$_n/bDeviceClass" ] && _bcls=$(cat "$_n/bDeviceClass" 2>/dev/null | tr -d ' \r\n' || true)
+				if [ "$_bcls" != "09" ]; then
+					printf '%s/modem_at_usb_%s.lock\n' "$_ld" "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"
+					return 0
+				fi
+			fi
+			if [ -r "$_n/vendor" ] && [ -r "$_n/device" ]; then
+				case "${_n##*/}" in
+					????:??:??.?)
+						printf '%s/modem_at_pci_%s.lock\n' "$_ld" "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"
+						return 0
+						;;
+				esac
+			fi
+			_par="${_n%/*}"; [ "$_par" != "$_n" ] || break; _n="$_par"; _i=$((_i + 1))
+		done
+	fi
+	printf '%s/modem_at.lock\n' "$_ld"
+}
+
+dd_fd9_matches_lock() {
+	local _lf="${1:-}" _f9_id="" _lf_id="" _f9_p="" _lf_p=""
+	[ -n "$_lf" ] && [ -e /proc/self/fd/9 ] && [ -e "$_lf" ] || return 1
+	if command -v stat >/dev/null 2>&1; then
+		_f9_id=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || true)
+		_lf_id=$(stat -Lc '%d:%i' "$_lf" 2>/dev/null || true)
+		[ -n "$_f9_id" ] && [ "$_f9_id" = "$_lf_id" ] && return 0
+		return 1
+	fi
+	_f9_p=$(readlink -f /proc/self/fd/9 2>/dev/null || true)
+	_lf_p=$(readlink -f "$_lf" 2>/dev/null || true)
+	[ -n "$_f9_p" ] && [ "$_f9_p" = "$_lf_p" ]
 }
 

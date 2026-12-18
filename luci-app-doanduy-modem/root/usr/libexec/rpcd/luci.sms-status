@@ -1189,8 +1189,10 @@ apply_quectel_fields_verified() (
     local port="$1"; shift
     local row field desired cur_resp before done_fields="" status=0 key old
     if [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
-        mkdir -p /var/lock 2>/dev/null
-        { command exec 9>/var/lock/modem_at.lock; } 2>/dev/null || return 75
+        local _at_lk="/var/lock/modem_at.lock"
+        command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _at_lk=$(dd_at_lock_file_for_port "$port")
+        mkdir -p "$(dirname "$_at_lk")" 2>/dev/null
+        { command exec 9>"$_at_lk"; } 2>/dev/null || return 75
         local _fw=0
         while ! flock -x -n 9 2>/dev/null; do
             _fw=$((_fw + 1))
@@ -1241,8 +1243,10 @@ apply_sierra_band_verified() (
     local port="$1" selrat_req="$2" selacq="$3" band="$4"
     local r="" caps="" selrat="" prev_rat="" prev_acq="" prev_band="" applied_rat=0 applied_acq=0 applied_band=0 rb_rat=""
     if [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
-        mkdir -p /var/lock 2>/dev/null
-        { command exec 9>/var/lock/modem_at.lock; } 2>/dev/null || return 75
+        local _at_lk="/var/lock/modem_at.lock"
+        command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _at_lk=$(dd_at_lock_file_for_port "$port")
+        mkdir -p "$(dirname "$_at_lk")" 2>/dev/null
+        { command exec 9>"$_at_lk"; } 2>/dev/null || return 75
         local _fw=0
         while ! flock -x -n 9 2>/dev/null; do
             _fw=$((_fw + 1))
@@ -1392,8 +1396,10 @@ apply_fibocom_gtact_verified() (
     local port="$1" gt_cmd="$2"
     local gt_chk="" orig_line="" gt_res="" gt_rb="" want_body="" want_rat="" want_bands="" got_line="" got_rat="" got_bands="" got_bands_sp="" want_bands_csv="" wb=""
     if [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
-        mkdir -p /var/lock 2>/dev/null
-        { command exec 9>/var/lock/modem_at.lock; } 2>/dev/null || return 75
+        local _at_lk="/var/lock/modem_at.lock"
+        command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _at_lk=$(dd_at_lock_file_for_port "$port")
+        mkdir -p "$(dirname "$_at_lk")" 2>/dev/null
+        { command exec 9>"$_at_lk"; } 2>/dev/null || return 75
         local _fw=0
         while ! flock -x -n 9 2>/dev/null; do
             _fw=$((_fw + 1))
@@ -1402,10 +1408,12 @@ apply_fibocom_gtact_verified() (
         done
         export _MODEM_AT_LOCKED=1
     fi
-    gt_chk=$(send_at_direct "$port" "AT+GTACT?") || return 1
-    if [ -z "$gt_chk" ] || { printf '%s' "$gt_chk" | grep -qi "ERROR" && ! printf '%s' "$gt_chk" | grep -q "+GTACT:"; }; then
+    local _gt_rc=0
+    gt_chk=$(send_at_direct "$port" "AT+GTACT?") || _gt_rc=$?
+    if [ "$_gt_rc" -eq 3 ] || [ -z "$gt_chk" ] || { printf '%s' "$gt_chk" | grep -qi "ERROR" && ! printf '%s' "$gt_chk" | grep -q "+GTACT:"; }; then
         return 3
     fi
+    [ "$_gt_rc" -eq 0 ] || return 1
     orig_line=$(printf '%s\n' "$gt_chk" | tr -d '\r' | sed -n 's/.*+GTACT:[[:space:]]*//p' | head -n 1)
     # Fail closed BEFORE mutating live bands if AT+GTACT? returned bare OK without a restorable +GTACT: snapshot!
     [ -n "$orig_line" ] || return 1
@@ -1482,10 +1490,126 @@ apply_fibocom_gtact_verified() (
     return 0
 )
 
+# Verified Fibocom L860-GL / L850-GL Intel XMM 4G LTE-A AT+XACT write + readback + rollback + serialized policy save under ONE per-slot AT lock
+apply_fibocom_xact_verified() (
+    local port="$1" rat_req="${2:-auto}" lte_in="${3:-}"
+    local xact_chk="" orig_line="" lte_enc="" x_cmds="" x_cmd="" x_res="" x_rb="" got_line="" got_rat="" got_lte_enc="" want_rats="" _ok_set=0 _r_ok=0 _wr=""
+    [ "$rat_req" = "nr_only" ] && return 5
+    if [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
+        local _at_lk="/var/lock/modem_at.lock"
+        command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _at_lk=$(dd_at_lock_file_for_port "$port")
+        mkdir -p "$(dirname "$_at_lk")" 2>/dev/null
+        { command exec 9>"$_at_lk"; } 2>/dev/null || return 75
+        local _fw=0
+        while ! flock -x -n 9 2>/dev/null; do
+            _fw=$((_fw + 1))
+            [ "$_fw" -ge 30 ] && return 75
+            usleep 200000 2>/dev/null || sleep 1
+        done
+        export _MODEM_AT_LOCKED=1
+    fi
+    local _x_rc=0
+    xact_chk=$(send_at_direct "$port" "AT+XACT?") || _x_rc=$?
+    if [ "$_x_rc" -eq 3 ] || [ -z "$xact_chk" ] || { printf '%s' "$xact_chk" | grep -qi "ERROR" && ! printf '%s' "$xact_chk" | grep -q "+XACT:"; }; then
+        return 3
+    fi
+    [ "$_x_rc" -eq 0 ] || return 1
+    orig_line=$(printf '%s\n' "$xact_chk" | tr -d '\r' | sed -n 's/.*+XACT:[[:space:]]*//p' | head -n 1)
+    [ -n "$orig_line" ] || return 3
+    _xact_lte_enc_of() {
+        printf '%s' "$1" | cut -d',' -f4- | tr ',' '\n' | tr -cd '0-9\n' | awk '$1>=101 && $1<=199 {print $1+0}' | sort -nu | tr '\n' ',' | sed 's/,$//'
+    }
+    _norm_xact() {
+        local _raw="$1" _rat="" _lb=""
+        _rat=$(printf '%s' "$_raw" | cut -d',' -f1 | tr -cd '0-9')
+        _lb=$(_xact_lte_enc_of "$_raw")
+        printf '%s|%s' "$_rat" "$_lb"
+    }
+    _xact_matches_orig() {
+        local _rb="" _xl=""
+        _rb=$(send_at_direct "$port" "AT+XACT?") || return 1
+        printf '%s\n' "$_rb" | tr -d '\r' | grep -qx 'OK' || return 1
+        _xl=$(printf '%s\n' "$_rb" | tr -d '\r' | sed -n 's/.*+XACT:[[:space:]]*//p' | head -n 1)
+        [ -n "$_xl" ] && [ "$(_norm_xact "$_xl")" = "$(_norm_xact "$orig_line")" ]
+    }
+    _restore_xact() {
+        local _orat="" _opref="" _obands="" _rcmd="" _rr=""
+        [ -n "$orig_line" ] || return 1
+        _orat=$(printf '%s' "$orig_line" | cut -d',' -f1 | tr -cd '0-9')
+        _opref=$(printf '%s' "$orig_line" | cut -d',' -f2 | tr -cd '0-9')
+        _obands=$(printf '%s' "$orig_line" | cut -d',' -f4- | tr ',' '\n' | tr -cd '0-9\n' | grep -E '^[0-9]+$' | tr '\n' ',' | sed 's/,$//')
+        for _rcmd in \
+            "AT+XACT=${_orat},${_orat:+${_opref}},,${_obands:-0}" \
+            "AT+XACT=${_orat}${_opref:+,$_opref}" \
+            "AT+XACT=${orig_line}"; do
+            _rr=$(send_at_direct "$port" "$_rcmd" 2>/dev/null) || continue
+            if printf '%s\n' "$_rr" | tr -d '\r' | grep -qx 'OK' && _xact_matches_orig; then
+                return 0
+            fi
+        done
+        return 1
+    }
+    lte_enc=$(printf '%s' "$lte_in" | tr ',: ' '\n' | tr -cd '0-9\n' | awk '$1>=1 && $1<=99 {print $1+100} $1>=101 && $1<=199 {print $1+0}' | sort -nu | tr '\n' ',' | sed 's/,$//')
+    if [ -n "$lte_enc" ]; then
+        if [ "$rat_req" = "auto" ]; then
+            x_cmds="AT+XACT=4,2,,${lte_enc} AT+XACT=2,,,${lte_enc}"
+            want_rats="4 2"
+        else
+            x_cmds="AT+XACT=2,,,${lte_enc}"
+            want_rats="2"
+        fi
+    else
+        if [ "$rat_req" = "lte_only" ]; then
+            x_cmds="AT+XACT=2,,,0 AT+XACT=2"
+            want_rats="2"
+        else
+            x_cmds="AT+XACT=4,2,,0 AT+XACT=2,,,0 AT+XACT=4,2 AT+XACT=2"
+            want_rats="4 2"
+        fi
+    fi
+    for x_cmd in $x_cmds; do
+        x_res=$(send_at_direct "$port" "$x_cmd") || continue
+        if printf '%s\n' "$x_res" | tr -d '\r' | grep -qx 'OK'; then
+            _ok_set=1
+            break
+        fi
+    done
+    if [ "$_ok_set" -ne 1 ]; then
+        _xact_matches_orig && return 1
+        _restore_xact && return 1 || return 2
+    fi
+    x_rb=$(send_at_direct "$port" "AT+XACT?") || { _restore_xact && return 1 || return 2; }
+    printf '%s\n' "$x_rb" | tr -d '\r' | grep -qx 'OK' || { _restore_xact && return 1 || return 2; }
+    got_line=$(printf '%s\n' "$x_rb" | tr -d '\r' | sed -n 's/.*+XACT:[[:space:]]*//p' | head -n 1)
+    [ -n "$got_line" ] || { _restore_xact && return 1 || return 2; }
+    got_rat=$(printf '%s' "$got_line" | cut -d',' -f1 | tr -cd '0-9')
+    for _wr in $want_rats; do
+        [ "$got_rat" = "$_wr" ] && { _r_ok=1; break; }
+    done
+    [ "$_r_ok" -eq 1 ] || { _restore_xact && return 1 || return 2; }
+    if [ -n "$lte_enc" ]; then
+        got_lte_enc=$(_xact_lte_enc_of "$got_line")
+        [ "$got_lte_enc" = "$lte_enc" ] || { _restore_xact && return 1 || return 2; }
+    fi
+    if [ -n "${BAND_POLICY_SAVE_MODE:-}" ]; then
+        local _pw_rc=0
+        write_band_policy_atomic "$BAND_POLICY_SAVE_MODE" "${BAND_POLICY_CARD_KEY:-}" || _pw_rc=$?
+        if [ "$_pw_rc" -eq 3 ]; then
+            return 4
+        elif [ "$_pw_rc" -ne 0 ]; then
+            _restore_xact && return 1 || return 2
+        fi
+    fi
+    return 0
+)
+
 restore_quectel_policy() (
     local port="$1" policy field desired current mode before done_fields='' row key old status=0
     if [ "${_MODEM_AT_LOCKED:-0}" != "1" ]; then
-        { command exec 9>/var/lock/modem_at.lock; } 2>/dev/null || return 1
+        local _at_lk="/var/lock/modem_at.lock"
+        command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _at_lk=$(dd_at_lock_file_for_port "$port")
+        mkdir -p "$(dirname "$_at_lk")" 2>/dev/null
+        { command exec 9>"$_at_lk"; } 2>/dev/null || return 1
         local _fw=0
         while ! flock -x -n 9 2>/dev/null; do
             _fw=$((_fw + 1))
@@ -1677,7 +1801,7 @@ get_active_modem_port() {
         done
     fi
 
-    for p in /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0 /dev/ttyACM1 /dev/ttyUSB* /dev/ttyACM*; do
+    for p in /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM2 /dev/ttyACM1 /dev/ttyACM0 /dev/ttyUSB* /dev/ttyACM*; do
         add_cand_port "$p"
     done
 
@@ -1698,31 +1822,42 @@ AT_LAST_RC=1
 send_at_direct() {
     local p="$1"
     local cmd="$2"
-    local out="" rc=1
+    local out="" rc=1 _port_lk="/var/lock/modem_at.lock" _fd9_ok=0
+    command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _port_lk=$(dd_at_lock_file_for_port "$p")
+    if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        if command -v dd_fd9_matches_lock >/dev/null 2>&1; then
+            dd_fd9_matches_lock "$_port_lk" && _fd9_ok=1
+        elif [ -e /proc/self/fd/9 ] && [ -e "$_port_lk" ]; then
+            local _f9_i="" _lk_i=""
+            _f9_i=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || readlink -f /proc/self/fd/9 2>/dev/null || true)
+            _lk_i=$(stat -Lc '%d:%i' "$_port_lk" 2>/dev/null || readlink -f "$_port_lk" 2>/dev/null || true)
+            [ -n "$_f9_i" ] && [ "$_f9_i" = "$_lk_i" ] && _fd9_ok=1
+        fi
+    fi
 
     if [ -x /usr/bin/read_pcie_sms.lua ]; then
         rc=0
-        if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
-            # Caller already owns FD 9: keep FD 9 (and FD 3 MM lease if active) on Lua leaf directly (NO BusyBox timeout!)
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
+        if [ "$_fd9_ok" -eq 1 ]; then
+            # Caller already owns verified FD 9: keep FD 9 (and FD 3 MM lease if active) on Lua leaf directly (NO BusyBox timeout!)
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 mm_lease_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
         elif command -v modem_lock_run >/dev/null 2>&1; then
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
         else
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run timeout 5 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run timeout 5 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
         fi
     elif command -v sms_tool >/dev/null 2>&1; then
         rc=0
-        if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        if [ "$_fd9_ok" -eq 1 ]; then
             out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
         else
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run timeout 4 modem_lock_run sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run timeout 4 modem_lock_run sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
         fi
     elif command -v atinout >/dev/null 2>&1; then
         rc=0
-        if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+        if [ "$_fd9_ok" -eq 1 ]; then
             out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run /bin/sh -c 'printf "%s\r\n" "$1" | exec atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
         else
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run /bin/sh -c 'printf "%s\r\n" "$1" | exec timeout 3 modem_lock_run atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run /bin/sh -c 'printf "%s\r\n" "$1" | exec timeout 3 modem_lock_run atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
         fi
     fi
 
@@ -2287,8 +2422,9 @@ case "$1" in
                     qmi_port=""
                 fi
                 if [ -c "$qmi_port" ] && [ -x "/usr/bin/read_pcie_sms.lua" ]; then
+                    port="$qmi_port"
                     qmi_fetch_rc=0
-                    _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua --emit-rpc-json ) 2>/dev/null ) || qmi_fetch_rc=$?
+                    _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua ${port:+-p "$port"} --emit-rpc-json ) 2>/dev/null ) || qmi_fetch_rc=$?
                     if [ "$qmi_fetch_rc" -ne 0 ]; then
                         case "$qmi_fetch_rc" in
                             73) echo '{"success":false,"code":"qmi_decode_error","message":"Lỗi giải mã danh sách QMI WMS (thiếu TLV 0x01 hoặc gói tin bị cắt ngắn) — giữ nguyên cache hộp thư!"}' ;;
@@ -2670,7 +2806,7 @@ EOFTG
                             79) echo '{"success":false,"code":"modem_identity_mismatch","message":"Thiết bị modem QMI (IMEI/generation) đã thay đổi — đã hủy xóa tất cả!"}' ;;
                             *) echo '{"success":false,"message":"Không xóa được đầy đủ hộp thư QMI — giữ nguyên cache!"}' ;;
                         esac
-                    ) 9>/var/lock/modem_at.lock 3>>"$_qda_lk"
+                    ) 9>"$(dd_at_lock_file_for_port "$qmi_dev")" 3>>"$_qda_lk"
                     exit 0
                 fi
 
@@ -2851,17 +2987,25 @@ EOFTG
                     else
                         echo '{"success":false,"message":"Không xóa được đầy đủ hộp thư (một số kho lưu trữ hoặc ModemManager không xác nhận) — giữ nguyên cache!"}'
                     fi
-                ) 9>/var/lock/modem_at.lock
+                ) 9>"$(dd_at_lock_file_for_port "$port")"
                 ;;
             getSMSInfo)
                 port=$(get_active_modem_port || true)
-                act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.doanduy_wwan_profile='1'$/\1/p" | head -n 1)
+                [ -z "$act_iface" ] && act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                [ -z "$act_iface" ] && act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(mbim\|qmi\|ncm\|modemmanager\|xmm\|quectel\)'$/\1/p" | head -n 1)
                 [ -z "$act_iface" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && act_iface=$(dd_dialer_list_stashed | awk '{print $1; exit}')
                 [ -z "$act_iface" ] && act_iface="duydoan_5g"
+                act_proto=$(uci -q get "network.${act_iface}.proto" 2>/dev/null || true)
+                act_device=$(uci -q get "network.${act_iface}.device" 2>/dev/null || uci -q get "network.${act_iface}.ifname" 2>/dev/null || true)
+                if [ -z "$act_proto" ] && [ -s /etc/config/doanduy_5g_stash ]; then
+                    act_proto=$(uci -q get "doanduy_5g_stash.${act_iface}.proto" 2>/dev/null || true)
+                    [ -z "$act_device" ] && act_device=$(uci -q get "doanduy_5g_stash.${act_iface}.device" 2>/dev/null || true)
+                fi
                 cur_band=$(read_scoped_band_policy "$port" "auto_carrier")
                 if [ -z "$port" ] && ! has_modem_hardware; then
-                    printf '{"port":"","act_iface":"%s","sim_info":"Chưa gắn Modem 5G","sim_status":"NO_MODEM","custom_send_epoch":"0","is_authenticated":0,"cur_band_lock":"%s","carrier_preset":{"carrier":"","dest":"","syntax":"","status":"NO_MODEM"},"inbox":"Chưa gắn Modem 5G."}\n' \
-                        "$(json_esc "$act_iface")" "$(json_esc "$cur_band")"
+                    printf '{"port":"","act_iface":"%s","act_proto":"%s","act_device":"%s","sim_info":"Chưa gắn Modem 5G","sim_status":"NO_MODEM","custom_send_epoch":"0","is_authenticated":0,"cur_band_lock":"%s","carrier_preset":{"carrier":"","dest":"","syntax":"","status":"NO_MODEM"},"inbox":"Chưa gắn Modem 5G."}\n' \
+                        "$(json_esc "$act_iface")" "$(json_esc "$act_proto")" "$(json_esc "$act_device")" "$(json_esc "$cur_band")"
                     exit 0
                 fi
                 sim_info=$(cat /tmp/master_sim_info_luci 2>/dev/null || true)
@@ -3010,9 +3154,9 @@ EOFTG
                         [ -f "$_phf" ] && { _pin_hlt=1; break; }
                     done
                 fi
-                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"sms_tg_mirror":%s,"pin_halted":%s,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
+                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","act_proto":"%s","act_device":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"sms_tg_mirror":%s,"pin_halted":%s,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
                     "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" \
-                    "$(json_esc "$act_iface")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" \
+                    "$(json_esc "$act_iface")" "$(json_esc "$act_proto")" "$(json_esc "$act_device")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" \
                     "$([ "$_tg_mir" = "1" ] && echo true || echo false)" "$([ "$_pin_hlt" = "1" ] && echo true || echo false)" \
                     "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
                 ;;
@@ -3197,7 +3341,11 @@ EOFTG
                 fi
                 ;;
             setBandLock)
-                mode=$(echo "$input" | jsonfilter -e '$.mode' 2>/dev/null)
+                if command -v jsonfilter >/dev/null 2>&1; then
+                    mode=$(printf '%s' "$input" | jsonfilter -e '$.mode' 2>/dev/null)
+                else
+                    mode=$(printf '%s' "$input" | tr -d '\r\n' | sed -n 's/.*"mode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+                fi
                 port=$(get_active_modem_port)
                 if [ -z "$port" ] || [ ! -c "$port" ]; then
                     echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
@@ -3329,25 +3477,35 @@ EOFTG
                             printf '{"success":true,"published_unconfirmed":true,"message":"%s (cảnh báo: fsync thư mục cấu hình chưa xác nhận)","mode":"%s"}\n' "$msg" "$(json_esc "$save_mode")"
                             exit 0
                         elif [ "$f_rc" -eq 3 ]; then
-                            # Fibocom L860-GL / L850-GL Intel XMM 4G LTE-A AT+XACT fallback
-                            xact_chk=$(send_at_direct "$port" "AT+XACT?" | tr -d '\r')
-                            if printf '%s' "$xact_chk" | grep -q '+XACT:'; then
-                                case "$eff_mode" in
-                                    viettel_5g|4g_ca) x_cmd="AT+XACT=2,,,101,103,107,108,128,140,141"; msg="Fibocom XMM (L860/L850): Đã khóa 4G LTE CA (B1/B3/B7/B8/B28/B40/B41)!" ;;
-                                    vina_5g|wintel_5g) x_cmd="AT+XACT=2,,,101,103,108"; msg="Fibocom XMM (L860/L850): Đã khóa 4G VinaPhone/Wintel (LTE B1/B3/B8)!" ;;
-                                    mobi_5g) x_cmd="AT+XACT=2,,,101,103,107,108"; msg="Fibocom XMM (L860/L850): Đã khóa 4G MobiFone (LTE B1/B3/B7/B8)!" ;;
-                                    vietnamobile) x_cmd="AT+XACT=2,,,103,108"; msg="Fibocom XMM (L860/L850): Đã khóa 4G Vietnamobile (LTE B3/B8)!" ;;
-                                    *) x_cmd="AT+XACT=2,,,0"; save_mode="auto"; msg="Fibocom XMM (L860/L850): Đã khôi phục toàn bộ băng tần 4G LTE Tự Động!" ;;
-                                esac
-                                x_res=$(send_at_direct "$port" "$x_cmd" | tr -d '\r')
-                                if printf '%s\n' "$x_res" | grep -qx 'OK'; then
-                                    write_band_policy_atomic "$save_mode" "$band_card_key" >/dev/null 2>&1 || true
-                                    printf '{"success":true,"message":"%s","mode":"%s"}\n' "$msg" "$(json_esc "$save_mode")"
-                                    exit 0
-                                fi
+                            # Fibocom L860-GL / L850-GL Intel XMM 4G LTE-A verified AT+XACT fallback (snapshot + readback + rollback + atomic policy save)
+                            case "$eff_mode" in
+                                viettel_5g|4g_ca) x_rat="lte_only"; x_lte="1,3,7,8,28,40,41"; msg="Fibocom XMM (L860/L850): Đã khóa 4G LTE CA (B1/B3/B7/B8/B28/B40/B41)!" ;;
+                                vina_5g|wintel_5g) x_rat="lte_only"; x_lte="1,3,8"; msg="Fibocom XMM (L860/L850): Đã khóa 4G VinaPhone/Wintel (LTE B1/B3/B8)!" ;;
+                                mobi_5g) x_rat="lte_only"; x_lte="1,3,7,8"; msg="Fibocom XMM (L860/L850): Đã khóa 4G MobiFone (LTE B1/B3/B7/B8)!" ;;
+                                vietnamobile) x_rat="lte_only"; x_lte="3,8"; msg="Fibocom XMM (L860/L850): Đã khóa 4G Vietnamobile (LTE B3/B8)!" ;;
+                                *) x_rat="auto"; x_lte=""; save_mode="auto"; msg="Fibocom XMM (L860/L850): Đã khôi phục toàn bộ băng tần 4G LTE Tự Động!" ;;
+                            esac
+                            x_rc=0
+                            BAND_POLICY_SAVE_MODE="$save_mode" BAND_POLICY_CARD_KEY="$band_card_key" apply_fibocom_xact_verified "$port" "$x_rat" "$x_lte" || x_rc=$?
+                            if [ "$x_rc" -eq 0 ]; then
+                                printf '{"success":true,"vendor":"fibocom_xmm","message":"%s","mode":"%s"}\n' "$msg" "$(json_esc "$save_mode")"
+                                exit 0
+                            elif [ "$x_rc" -eq 4 ]; then
+                                printf '{"success":true,"vendor":"fibocom_xmm","published_unconfirmed":true,"message":"%s (cảnh báo: fsync thư mục cấu hình chưa xác nhận)","mode":"%s"}\n' "$msg" "$(json_esc "$save_mode")"
+                                exit 0
+                            elif [ "$x_rc" -eq 2 ]; then
+                                printf '{"success":false,"code":"band_rollback_failed","rollback_failed":true,"message":"Modem Fibocom XMM lỗi áp dụng AT+XACT VÀ không xác nhận được hoàn tác cấu hình cũ!","mode":"%s"}\n' "$(json_esc "$save_mode")"
+                                exit 0
+                            elif [ "$x_rc" -eq 75 ]; then
+                                echo '{"success":false,"code":"at_busy","message":"Cổng AT đang bận — tạm hoãn khóa băng tần!"}'
+                                exit 0
+                            elif [ "$x_rc" -eq 3 ]; then
+                                echo '{"success":false,"code":"gtact_unsupported","rollback_failed":false,"message":"Modem Fibocom không phản hồi AT+GTACT / AT+XACT trên cổng AT hiện tại!"}'
+                                exit 0
+                            else
+                                printf '{"success":false,"code":"band_apply_failed","rollback_failed":false,"message":"Modem Fibocom XMM từ chối hoặc không xác nhận đọc lại AT+XACT (đã xác nhận hoàn tác)!","mode":"%s"}\n' "$(json_esc "$save_mode")"
+                                exit 0
                             fi
-                            echo '{"success":false,"code":"gtact_unsupported","rollback_failed":false,"message":"Modem Fibocom không phản hồi AT+GTACT / AT+XACT trên cổng AT hiện tại!"}'
-                            exit 0
                         elif [ "$f_rc" -eq 2 ]; then
                             printf '{"success":false,"code":"band_rollback_failed","rollback_failed":true,"message":"Modem Fibocom lỗi lệnh %s hoặc lỗi lưu VÀ không xác nhận được hoàn tác AT+GTACT cũ!","mode":"%s"}\n' "$(json_esc "$gt_cmd")" "$(json_esc "$save_mode")"
                             exit 0
@@ -3409,7 +3567,7 @@ EOFTG
                         fi
                     fi
                     printf '{"success":true,"message":"%s","mode":"%s"}\n' "$msg" "$save_mode"
-                ) 9>/var/lock/modem_at.lock
+                ) 9>"$(dd_at_lock_file_for_port "$port")"
                 ;;
             getBandState)
                 port=$(get_active_modem_port)
@@ -3437,7 +3595,7 @@ EOFTG
                         if [ -n "$xact_line" ]; then
                             rat_num=$(printf '%s' "$xact_line" | cut -d',' -f1 | tr -cd '0-9')
                             case "$rat_num" in 2) rat="lte_only" ;; *) rat="auto" ;; esac
-                            lte_bands=$(printf '%s' "$xact_line" | awk -F',' '{for(i=4;i<=NF;i++){gsub(/[^0-9]/,"",$i); if($i!=""){v=$i+0; if(v>=101 && v<200) print v-100; else if(v>=1 && v<=88) print v}}}' | sort -nu | tr '\n' ',' | sed 's/,$//')
+                            lte_bands=$(printf '%s' "$xact_line" | awk -F',' '{for(i=4;i<=NF;i++){gsub(/[^0-9]/,"",$i); if($i!=""){v=$i+0; if(v>=101 && v<200) print v-100}}}' | sort -nu | tr '\n' ',' | sed 's/,$//')
                             cur_pol=$(read_scoped_band_policy "$port" "auto")
                             printf '{"success":true,"vendor":"fibocom_xmm","mode":"%s","rat":"%s","lte_bands":"%s","nr_bands":"","supports_custom":true}\n' "$(json_esc "$cur_pol")" "$rat" "$lte_bands"
                             exit 0
@@ -3516,9 +3674,16 @@ EOFTG
                     "$vendor" "$rat" "$lte_bands" "$nr_bands" "$saved_mode" "$supports_custom"
                 ;;
             setCustomBands)
-                rat=$(printf '%s' "$input" | jsonfilter -e '$.rat' 2>/dev/null | tr -cd 'a-z_')
-                lte_in=$(printf '%s' "$input" | jsonfilter -e '$.lte_bands' 2>/dev/null)
-                nr_in=$(printf '%s' "$input" | jsonfilter -e '$.nr_bands' 2>/dev/null)
+                if command -v jsonfilter >/dev/null 2>&1; then
+                    rat=$(printf '%s' "$input" | jsonfilter -e '$.rat' 2>/dev/null | tr -cd 'a-z_')
+                    lte_in=$(printf '%s' "$input" | jsonfilter -e '$.lte_bands' 2>/dev/null)
+                    nr_in=$(printf '%s' "$input" | jsonfilter -e '$.nr_bands' 2>/dev/null)
+                else
+                    _in_flat=$(printf '%s' "$input" | tr -d '\r\n')
+                    rat=$(printf '%s' "$_in_flat" | sed -n 's/.*"rat"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 | tr -cd 'a-z_')
+                    lte_in=$(printf '%s' "$_in_flat" | sed -n 's/.*"lte_bands"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+                    nr_in=$(printf '%s' "$_in_flat" | sed -n 's/.*"nr_bands"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+                fi
                 case "$rat" in
                     auto|lte_nr|nr_only|lte_only) ;;
                     *) rat="lte_nr" ;;
@@ -3561,6 +3726,18 @@ EOFTG
                     exit 0
                 fi
 
+                if is_fibocom_modem "$port" && { [ "$rat" = "nr_only" ] || { [ -z "$lte_bands" ] && [ -n "$nr_bands" ]; }; }; then
+                    _gt_pre_rc=0
+                    _gt_pre=$(send_at_direct "$port" "AT+GTACT?" 2>/dev/null | tr -d '\r') || _gt_pre_rc=$?
+                    if [ "$_gt_pre_rc" -eq 3 ] || [ -z "$_gt_pre" ] || { printf '%s' "$_gt_pre" | grep -qi "ERROR" && ! printf '%s' "$_gt_pre" | grep -q "+GTACT:"; }; then
+                        _x_pre=$(send_at_direct "$port" "AT+XACT?" 2>/dev/null | tr -d '\r' || true)
+                        if printf '%s' "$_x_pre" | grep -q '+XACT:'; then
+                            echo '{"success":false,"code":"nr_unsupported_on_xmm","rollback_failed":false,"message":"Modem Fibocom Intel XMM (L860-GL/L850-GL) chỉ hỗ trợ 4G LTE-A — không hỗ trợ khóa băng tần 5G NR!"}'
+                            exit 0
+                        fi
+                    fi
+                fi
+
                 if [ "$rat" = "lte_only" ] && [ -z "$lte_bands" ]; then
                     echo '{"success":false,"message":"Vui lòng chọn ít nhất 1 băng tần 4G LTE!"}'
                     exit 0
@@ -3601,8 +3778,50 @@ EOFTG
                             "$rat" "${lte_bands:-All}" "${nr_bands:-All}" "$rat" "$lte_bands" "$nr_bands"
                         exit 0
                     elif [ "$f_rc" -eq 3 ]; then
-                        echo '{"success":false,"code":"gtact_unsupported","rollback_failed":false,"message":"Modem Fibocom không phản hồi AT+GTACT trên cổng AT hiện tại!"}'
-                        exit 0
+                        if [ "$rat" = "nr_only" ] || { [ "$rat" != "auto" ] && [ -z "$lte_bands" ] && [ -n "$nr_bands" ]; }; then
+                            x_chk_nr=$(send_at_direct "$port" "AT+XACT?" 2>/dev/null | tr -d '\r' || true)
+                            if printf '%s' "$x_chk_nr" | grep -q '+XACT:'; then
+                                echo '{"success":false,"code":"nr_unsupported_on_xmm","rollback_failed":false,"message":"Modem Fibocom Intel XMM (L860-GL/L850-GL) chỉ hỗ trợ 4G LTE-A — không hỗ trợ khóa băng tần 5G NR!"}'
+                                exit 0
+                            fi
+                            if [ "$rat" = "nr_only" ] && [ -z "$nr_bands" ]; then
+                                echo '{"success":false,"message":"Vui lòng chọn ít nhất 1 băng tần 5G NR!"}'
+                                exit 0
+                            fi
+                        fi
+                        xmm_rat="$rat"
+                        [ "$xmm_rat" = "lte_nr" ] && xmm_rat="lte_only"
+                        if [ "$xmm_rat" = "auto" ] && [ -z "$lte_bands" ]; then
+                            xmm_save_mode="auto"
+                        else
+                            xmm_save_mode="custom:${xmm_rat}:${lte_bands}:"
+                        fi
+                        x_rc=0
+                        BAND_POLICY_SAVE_MODE="$xmm_save_mode" BAND_POLICY_CARD_KEY="$band_card_key" apply_fibocom_xact_verified "$port" "$rat" "$lte_bands" || x_rc=$?
+                        if [ "$x_rc" -eq 0 ]; then
+                            printf '{"success":true,"vendor":"fibocom_xmm","message":"Fibocom XMM (L860/L850): Đã khóa băng tần 4G LTE tùy chọn! Chế độ: %s | LTE: [%s]","rat":"%s","lte_bands":"%s","nr_bands":""}\n' \
+                                "$xmm_rat" "${lte_bands:-All}" "$xmm_rat" "$lte_bands"
+                            exit 0
+                        elif [ "$x_rc" -eq 4 ]; then
+                            printf '{"success":true,"vendor":"fibocom_xmm","published_unconfirmed":true,"message":"Fibocom XMM (L860/L850): Đã khóa băng tần 4G LTE tùy chọn! Chế độ: %s | LTE: [%s] (cảnh báo: fsync thư mục chưa xác nhận)","rat":"%s","lte_bands":"%s","nr_bands":""}\n' \
+                                "$xmm_rat" "${lte_bands:-All}" "$xmm_rat" "$lte_bands"
+                            exit 0
+                        elif [ "$x_rc" -eq 5 ]; then
+                            echo '{"success":false,"code":"nr_unsupported_on_xmm","rollback_failed":false,"message":"Modem Fibocom Intel XMM (L860-GL/L850-GL) chỉ hỗ trợ 4G LTE-A — không hỗ trợ chế độ Chỉ 5G NR (nr_only)!"}'
+                            exit 0
+                        elif [ "$x_rc" -eq 2 ]; then
+                            echo '{"success":false,"code":"band_rollback_failed","rollback_failed":true,"message":"Modem Fibocom XMM lỗi lệnh AT+XACT hoặc lỗi lưu VÀ không xác nhận được hoàn tác cấu hình cũ!"}'
+                            exit 0
+                        elif [ "$x_rc" -eq 75 ]; then
+                            echo '{"success":false,"code":"at_busy","message":"Cổng AT đang bận — tạm hoãn tùy chỉnh băng tần!"}'
+                            exit 0
+                        elif [ "$x_rc" -eq 3 ]; then
+                            echo '{"success":false,"code":"gtact_unsupported","rollback_failed":false,"message":"Modem Fibocom không phản hồi AT+GTACT / AT+XACT trên cổng AT hiện tại!"}'
+                            exit 0
+                        else
+                            echo '{"success":false,"code":"band_apply_failed","rollback_failed":false,"message":"Modem Fibocom XMM từ chối hoặc không xác nhận đọc lại AT+XACT (đã xác nhận hoàn tác)!"}'
+                            exit 0
+                        fi
                     elif [ "$f_rc" -eq 2 ]; then
                         printf '{"success":false,"code":"band_rollback_failed","rollback_failed":true,"message":"Modem Fibocom lỗi lệnh %s hoặc lỗi lưu VÀ không xác nhận được hoàn tác AT+GTACT cũ!"}\n' "$(json_esc "$gt_cmd")"
                         exit 0
@@ -3716,31 +3935,7 @@ EOFTG
                 elif is_fibocom_modem "$port"; then
                     # Fibocom FM350-GL & Intel XMM L860-GL/L850-GL Unified Parser
                     gt_out=$(send_at_direct "$port" "AT+GTCCINFO?" | tr -d '\r')
-                    if ! printf '%s' "$gt_out" | grep -q "+GTCCINFO:"; then
-                        local _xrsrp_s="" _xxmci_s=""
-                        _xrsrp_s=$(send_at_direct "$port" "AT+RSRP?" | tr -d '\r')
-                        if printf '%s' "$_xrsrp_s" | grep -q "+RSRP:"; then
-                            _xxmci_s=$(send_at_direct "$port" "AT+XMCI=1;+XMCI?" | tr -d '\r')
-                            IFS='|' read -r lte_pci lte_earfcn lte_band lte_rsrp lte_sinr <<EOF_XMM_S
-$(printf '%s\n%s\n' "$_xrsrp_s" "$_xxmci_s" | awk -F'[:,]' '
-    function ear2b(e) {
-        e += 0;
-        if (e >= 0 && e <= 599) return 1; if (e >= 600 && e <= 1199) return 2;
-        if (e >= 1200 && e <= 1949) return 3; if (e >= 1950 && e <= 2399) return 4;
-        if (e >= 2400 && e <= 2649) return 5; if (e >= 2750 && e <= 3449) return 7;
-        if (e >= 3450 && e <= 3799) return 8; if (e >= 6150 && e <= 6449) return 20;
-        if (e >= 9210 && e <= 9659) return 28; if (e >= 37750 && e <= 38249) return 38;
-        if (e >= 38650 && e <= 39649) return 40; if (e >= 39650 && e <= 41589) return 41;
-        if (e >= 41590 && e <= 43589) return 42; if (e >= 66436 && e <= 67335) return 66;
-        return 0;
-    }
-    /\+RSRP:/ && lear == "" { lpci = int($2); lear = int($3); lb = ear2b($3); lr = int($4); }
-    /\+XMCI:[[:space:]]*4/ { gsub(/"/,""); if (lpci == "") lpci = int($7); if ($13 != "" && $13 != 255) lsinr = int(($13/4)+5); }
-    END { printf "%s|%s|%s|%s|%s\n", lpci, lear, (lb > 0 ? lb : ""), (lr < 0 && lr >= -150 ? lr : ""), lsinr; }')
-EOF_XMM_S
-                        fi
-                    fi
-                    if [ -n "$gt_out" ]; then
+                    if printf '%s' "$gt_out" | grep -q "+GTCCINFO:"; then
                         IFS='|' read -r lte_cellid lte_earfcn lte_pci lte_band lte_rsrp nr_arfcn nr_pci nr_band <<EOF
 $(printf '%s\n' "$gt_out" | awk -F',' '
                             { sub(/^[[:space:]]*(\+GTCCINFO:[[:space:]]*)?/, "") }
@@ -3767,6 +3962,50 @@ $(printf '%s\n' "$gt_out" | awk -F',' '
                                 printf "%s|%s|%s|%s|%s|%s|%s|%s\n", lcid, lear, lpci, lb, lr, narf, npci, nrb;
                             }')
 EOF
+                    else
+                        _xrsrp_s=""; _xxmci_s=""
+                        _xrsrp_s=$(send_at_direct "$port" "AT+RSRP?" | tr -d '\r')
+                        _xxmci_s=$(send_at_direct "$port" "AT+XMCI=1" | tr -d '\r')
+                        if printf '%s\n%s' "$_xrsrp_s" "$_xxmci_s" | grep -qE '\+(RSRP|XMCI):'; then
+                            IFS='|' read -r lte_tac lte_cellid lte_pci lte_earfcn lte_band lte_rsrp lte_sinr <<EOF_XMM_S
+$(printf '%s\n%s\n' "$_xrsrp_s" "$_xxmci_s" | awk -F'[:,]' '
+    function ear2b(e) {
+        e += 0;
+        if (e >= 0 && e <= 599) return 1; if (e >= 600 && e <= 1199) return 2;
+        if (e >= 1200 && e <= 1949) return 3; if (e >= 1950 && e <= 2399) return 4;
+        if (e >= 2400 && e <= 2649) return 5; if (e >= 2750 && e <= 3449) return 7;
+        if (e >= 3450 && e <= 3799) return 8; if (e >= 6150 && e <= 6449) return 20;
+        if (e >= 9210 && e <= 9659) return 28; if (e >= 37750 && e <= 38249) return 38;
+        if (e >= 38650 && e <= 39649) return 40; if (e >= 39650 && e <= 41589) return 41;
+        if (e >= 41590 && e <= 43589) return 42; if (e >= 66436 && e <= 67335) return 66;
+        return 0;
+    }
+    function clean_xid(s,   t) {
+        t = s; gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", t);
+        sub(/^0[xX]/, "", t);
+        gsub(/[^0-9A-Fa-f]/, "", t);
+        if (t == "" || t ~ /^0+$/) return "";
+        t = toupper(t);
+        if (t == "FFFF" || t == "FFFFFFFF" || t == "7FFFFFFF") return "";
+        return t;
+    }
+    /\+RSRP:/ && lear == "" { lpci = int($2); lear = int($3); lb = ear2b($3); lr = int($4); }
+    /\+XMCI:[[:space:]]*4/ {
+        if (ltac == "") ltac = clean_xid($5);
+        if (lcid == "") lcid = clean_xid($6);
+        p_s = $7; gsub(/[[:space:]"]+/, "", p_s);
+        if (lpci == "" && p_s ~ /^[0-9]+$/) { pv = p_s + 0; if (pv >= 0 && pv <= 503) lpci = pv; }
+        e_s = $8; gsub(/[[:space:]"]+/, "", e_s);
+        if (lear == "" && e_s ~ /^[0-9]+$/) { ev = e_s + 0; if (ev >= 0 && ev <= 262143) { lear = ev; if (lb == "") lb = ear2b(ev); } }
+        s_s = $13; gsub(/[[:space:]"]+/, "", s_s);
+        if (s_s ~ /^-?[0-9]+$/) {
+            sv = s_s + 0;
+            if (sv >= -120 && sv <= 140 && sv != 99 && sv != 255) lsinr = int((sv / 4) + 5);
+        }
+    }
+    END { printf "%s|%s|%s|%s|%s|%s|%s\n", ltac, lcid, lpci, lear, (lb > 0 ? lb : ""), (lr < 0 && lr >= -150 ? lr : ""), lsinr; }')
+EOF_XMM_S
+                        fi
                     fi
                     cesq_out=$(send_at_direct "$port" "AT+CESQ" | tr -d '\r')
                     if [ -n "$cesq_out" ]; then
@@ -3845,10 +4084,57 @@ EOF
                 carrier_name="${c_live#*|}"
                 [ -z "$carrier_name" ] && carrier_name="--"
 
-                # Read normalized temperature & RAM-only RF sparkline history (0 flash wear)
-                if [ -z "$modem_temp" ] && [ -f /tmp/duydoan5g_signal_cache_json ]; then
-                    modem_temp=$(jsonfilter -i /tmp/duydoan5g_signal_cache_json -e '@.temp_c' 2>/dev/null || true)
+                # Read normalized temperature & RAM-only RF sparkline history (0 flash wear) + live thermal AT fallback (>30s cache age)
+                _now_ep=$(date +%s 2>/dev/null || echo 0)
+                case "$_now_ep" in ''|*[!0-9]*) _now_ep=0 ;; esac
+                _sig_ts=0
+                if [ ! -L /tmp/duydoan5g_signal_cache_json ] && [ -f /tmp/duydoan5g_signal_cache_json ]; then
+                    _sig_ts=$(jsonfilter -i /tmp/duydoan5g_signal_cache_json -e '@.sample_ts' 2>/dev/null | tr -cd '0-9' || echo 0)
+                    case "$_sig_ts" in ''|*[!0-9]*) _sig_ts=0 ;; esac
+                    if [ -z "$modem_temp" ] && [ "$_sig_ts" -gt 0 ] && [ "$_now_ep" -ge "$_sig_ts" ] && [ $(( _now_ep - _sig_ts )) -le 30 ] 2>/dev/null; then
+                        modem_temp=$(jsonfilter -i /tmp/duydoan5g_signal_cache_json -e '@.temp_c' 2>/dev/null || true)
+                    fi
                 fi
+                if [ -z "$modem_temp" ] && [ ! -L /tmp/modem_temp_c ] && [ -f /tmp/modem_temp_c ] && [ -r /tmp/modem_temp_c ]; then
+                    _mt_ts=$(stat -c '%Y' /tmp/modem_temp_c 2>/dev/null || date -r /tmp/modem_temp_c +%s 2>/dev/null || echo 0)
+                    case "$_mt_ts" in ''|*[!0-9]*) _mt_ts=0 ;; esac
+                    if [ "$_mt_ts" -gt 0 ] && [ "$_now_ep" -ge "$_mt_ts" ] && [ $(( _now_ep - _mt_ts )) -le 30 ] 2>/dev/null; then
+                        modem_temp=$(tr -cd '0-9' < /tmp/modem_temp_c 2>/dev/null || true)
+                    fi
+                fi
+                if [ -z "$modem_temp" ]; then
+                    if is_fibocom_modem "$port"; then
+                        _t_raw=$(send_at_direct "$port" "AT+MTSM=1" 2>/dev/null | tr -d '\r' || true)
+                        modem_temp=$(printf '%s\n' "$_t_raw" | sed -n 's/.*+MTSM:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
+                        if [ -z "$modem_temp" ]; then
+                            _t_raw=$(send_at_direct "$port" "AT+GTSENRDTEMP=1" 2>/dev/null | tr -d '\r' || true)
+                            modem_temp=$(printf '%s\n' "$_t_raw" | sed -n 's/.*+GTSENRDTEMP:[[:space:]]*\(.*\)/\1/p' | awk -F',' '{for(i=1;i<=NF;i++){gsub(/[^0-9.-]/,"",$i); if($i!=""){v=$i+0; if(v>=1000) v=int(v/1000); if(v>=10 && v<=120 && v>m) m=v}}} END{if(m>0) printf "%.0f", m}')
+                        fi
+                    elif ! is_sierra_modem; then
+                        _t_raw=$(send_at_direct "$port" "AT+QTEMP" 2>/dev/null | tr -d '\r' || true)
+                        modem_temp=$(printf '%s\n' "$_t_raw" | awk -F'[:,]' '/\+QTEMP:/{for(i=2;i<=NF;i++){g=$i; gsub(/[^0-9-]/,"",g); if(g~/^[0-9]+$/){v=g+0; if(v>=1000) v=int(v/1000); if(v>=10 && v<=120 && v>m) m=v}}} END{if(m>0)print m}')
+                        if [ -z "$modem_temp" ]; then
+                            _t_raw=$(send_at_direct "$port" "AT+MTSM=1" 2>/dev/null | tr -d '\r' || true)
+                            modem_temp=$(printf '%s\n' "$_t_raw" | sed -n 's/.*+MTSM:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
+                        fi
+                    fi
+                fi
+                case "$modem_temp" in
+                    ''|*[!0-9]*) modem_temp="" ;;
+                    *)
+                        if [ "$modem_temp" -ge 10 ] 2>/dev/null && [ "$modem_temp" -le 120 ] 2>/dev/null; then
+                            _mt_tmp="/tmp/.modem_temp_c.$$"
+                            rm -f "$_mt_tmp" 2>/dev/null || true
+                            if [ ! -L "$_mt_tmp" ] && [ ! -L /tmp/modem_temp_c ] && ( umask 077; set -C; printf '%s\n' "$modem_temp" > "$_mt_tmp" ) 2>/dev/null; then
+                                mv -f "$_mt_tmp" /tmp/modem_temp_c 2>/dev/null || rm -f "$_mt_tmp" 2>/dev/null || true
+                            else
+                                rm -f "$_mt_tmp" 2>/dev/null || true
+                            fi
+                        else
+                            modem_temp=""
+                        fi
+                        ;;
+                esac
                 thermal_state="unknown"
                 if [ -n "$modem_temp" ] && [ "$modem_temp" -ge 75 ] 2>/dev/null; then
                     thermal_state="hot"
@@ -3863,8 +4149,8 @@ EOF
                     [ -z "$rf_hist_json" ] && rf_hist_json="[]"
                 fi
 
-                printf '{"success":true,"lte_band":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","modem_temp":"%s","thermal_state":"%s","rf_history":%s,"is_cell_locked":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
-                    "$(json_esc "${lte_band:---}")" "$(json_esc "${lte_cellid:---}")" "$(json_esc "${lte_pci:---}")" "$(json_esc "${lte_earfcn:---}")" "$(json_esc "${lte_rsrp:---}")" "$(json_esc "${lte_sinr:---}")" \
+                printf '{"success":true,"lte_band":"%s","lte_tac":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","modem_temp":"%s","thermal_state":"%s","rf_history":%s,"is_cell_locked":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
+                    "$(json_esc "${lte_band:---}")" "$(json_esc "${lte_tac:---}")" "$(json_esc "${lte_cellid:---}")" "$(json_esc "${lte_pci:---}")" "$(json_esc "${lte_earfcn:---}")" "$(json_esc "${lte_rsrp:---}")" "$(json_esc "${lte_sinr:---}")" \
                     "$(json_esc "${nr_band:---}")" "$(json_esc "${nr_pci:---}")" "$(json_esc "${nr_arfcn:---}")" "$(json_esc "${nr_rsrp:---}")" "$(json_esc "${nr_sinr:---}")" \
                     "$(json_esc "${modem_temp:-}")" "$thermal_state" "$rf_hist_json" \
                     "$is_locked" "$(json_esc "$locked_details")" "$supports_cell_lock" "$(json_esc "$carrier_name")"
@@ -4105,7 +4391,7 @@ EOF
                             else
                                 printf '{"success":true,"message":"Đã khóa cố định trạm LTE Anchor: %s","details":"%s"}\n' "$esc_lock_info" "$esc_lock_info"
                             fi
-                        ) 9>/var/lock/modem_at.lock
+                        ) 9>"$(dd_at_lock_file_for_port "$port")"
                     else
                         # Hold ONE REQUIRED AT lock across 4G+5G unlock/readback/capability AND per-slot marker removal; require raw terminal single OK!
                         unlock_both_ok=0
@@ -4180,7 +4466,9 @@ EOF
                         }
                         _unlock_rc=1
                         if command -v flock >/dev/null 2>&1 && [ -x /usr/bin/read_pcie_sms.lua ]; then
-                            mkdir -p /var/lock 2>/dev/null
+                            _ub_port=$(get_active_modem_port 2>/dev/null || true)
+                            _ub_lk=$(dd_at_lock_file_for_port "$_ub_port")
+                            mkdir -p "$(dirname "$_ub_lk")" 2>/dev/null
                             (
                                 _li=0
                                 while ! flock -x -n 9 2>/dev/null; do
@@ -4189,8 +4477,19 @@ EOF
                                     usleep 200000 2>/dev/null || sleep 1
                                 done
                                 # R8 Add P2 #4 + R16 P1 #11/#12: Validate AT port, sysfs, IMEI, tgen & card key INSIDE FD 9, then run single-FD --unlock-bts!
-                                port=$(get_active_modem_port 2>/dev/null || true)
+                                port="${_ub_port:-$(get_active_modem_port 2>/dev/null || true)}"
                                 [ -n "$port" ] && [ -c "$port" ] || exit 2
+                                _p_lk=$(dd_at_lock_file_for_port "$port")
+                                if [ "$_p_lk" != "$_ub_lk" ]; then
+                                    mkdir -p "$(dirname "$_p_lk")" 2>/dev/null
+                                    { command exec 9>"$_p_lk"; } 2>/dev/null || exit 75
+                                    _li=0
+                                    while ! flock -x -n 9 2>/dev/null; do
+                                        _li=$((_li + 1))
+                                        [ "$_li" -ge 30 ] && exit 75
+                                        usleep 200000 2>/dev/null || sleep 1
+                                    done
+                                fi
                                 _cl_port_sys=$(resolve_char_dev_sysfs "$port" 2>/dev/null || true)
                                 [ -n "$_cl_port_sys" ] || exit 2
                                 cl_card_key=$(resolve_band_card_key "$port" 2>/dev/null || true)
@@ -4202,7 +4501,7 @@ EOF
                                 fi
                                 _cl_tgen=$(_MODEM_AT_LOCKED=1 _AT_FLOCKED=1 /usr/bin/read_pcie_sms.lua --qmi-gen "$port" </dev/null 2>/dev/null | tr -d '\r\n' || true)
                                 _run_unlock_seq "$port" "$_cl_port_sys" "$_cl_imei" "$_cl_tgen"
-                            ) 9>/var/lock/modem_at.lock
+                            ) 9>"$_ub_lk"
                             _unlock_rc=$?
                             { [ "$_unlock_rc" -eq 0 ] || [ "$_unlock_rc" -eq 5 ]; } && unlock_both_ok=1
                         fi
@@ -4323,8 +4622,17 @@ EOF
                 target_dev=""
                 case "$target_proto" in
                     duydoan5g)
-                        if [ -n "$dev_in" ] && [ "$dev_in" != "auto" ]; then
+                        if [ "$dev_in" = "auto" ]; then
+                            target_dev="__clear__"
+                        elif [ -n "$dev_in" ]; then
                             target_dev="$dev_in"
+                        elif [ -n "$if_in" ] && [ "$if_in" != "auto" ]; then
+                            target_dev="$if_in"
+                        elif [ "$if_in" = "auto" ]; then
+                            case "$existing_dev" in
+                                usb:*|pci:*) target_dev="__keep__" ;;
+                                *) target_dev="__clear__" ;;
+                            esac
                         elif [ -n "$existing_dev" ]; then
                             # Preserve explicit card/slot selector when switching back to Smart without specifying a replacement!
                             target_dev="__keep__"
@@ -4381,7 +4689,7 @@ EOF
                             case "$target_proto" in
                                 qmi)  _cands="/dev/wwan*qmi* /dev/mhi_QMI* /dev/cdc-wdm[0-9]*" ;;
                                 mbim) _cands="/dev/wwan*mbim* /dev/mhi_MBIM* /dev/cdc-wdm[0-9]*" ;;
-                                ncm)  _cands="/dev/cdc-wdm[0-9]* /dev/ttyUSB[0-9]*" ;;
+                                ncm)  _cands="/dev/cdc-wdm[0-9]* /dev/ttyUSB[0-9]* /dev/ttyACM[0-9]*" ;;
                             esac
                             for _cd in $_cands; do
                                 _dev_matches_proto "$_cd" "$target_proto" && { target_dev="$_cd"; break; }
@@ -5367,7 +5675,11 @@ EOF
                         ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ubus call "network.interface.${_rot_if}" down ) </dev/null >/dev/null 2>&1 || true
                     fi
                     if [ -n "$_rport" ] && [ -c "$_rport" ]; then
-                        _at_l="${WWAN_LOCK_DIR:-/var/lock}/modem_at.lock"
+                        if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+                            _at_l=$(dd_at_lock_file_for_port "$_rport")
+                        else
+                            _at_l="${WWAN_LOCK_DIR:-/var/lock}/modem_at.lock"
+                        fi
                         (
                             if command -v flock >/dev/null 2>&1; then
                                 _ai=0

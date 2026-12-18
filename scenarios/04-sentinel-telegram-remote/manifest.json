@@ -49,6 +49,11 @@
       "mode": "755"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel",
+      "router": "/etc/init.d/doanduy_vm_tunnel",
+      "mode": "755"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sentinel.js",
       "router": "/www/luci-static/resources/doanduy/tab_sentinel.js",
       "mode": "644"

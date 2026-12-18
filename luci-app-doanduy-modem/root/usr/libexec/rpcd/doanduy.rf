@@ -10,7 +10,14 @@ for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.
 	[ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
 
-AT_LOCK="${RF_AT_LOCK:-/var/lock/modem_at.lock}"
+rf_at_lock_for_port() {
+	[ -n "${RF_AT_LOCK:-}" ] && { printf '%s\n' "$RF_AT_LOCK"; return 0; }
+	if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+		dd_at_lock_file_for_port "${1:-}"
+	else
+		printf '%s/modem_at.lock\n' "${WWAN_LOCK_DIR:-/var/lock}"
+	fi
+}
 ORIG_IMEI_FILE="${RF_ORIG_IMEI_FILE:-/etc/config/original_imei.dat}"
 SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
 SMS_RENEW_GRACE_FILE="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
@@ -481,34 +488,45 @@ find_at_port() {
 			done
 		done
 		[ "${_vid}:${_pid}" = "0e8d:7127" ] && return 1
-		for cand in ttyUSB2 ttyUSB3 ttyUSB1 ttyUSB0 ttyACM0 ttyACM1; do
+		for cand in ttyUSB2 ttyUSB3 ttyUSB1 ttyUSB0 ttyACM2 ttyACM1 ttyACM0; do
 			tpath=$(find "$usb_root" -maxdepth 4 -name "$cand" 2>/dev/null | head -n 1)
 			[ -n "$tpath" ] && [ -c "/dev/$cand" ] && { echo "/dev/$cand"; return 0; }
 		done
 	fi
-	for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM0; do
+	for p in /dev/wwan0at0 /dev/wwan0at1 /dev/mhi_DUN /dev/ttyFMI0 /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB1 /dev/ttyUSB0 /dev/ttyACM2 /dev/ttyACM1 /dev/ttyACM0; do
 		[ -c "$p" ] && { echo "$p"; return 0; }
 	done
 	return 1
 }
 
 run_at() {
-	local port="$1" cmd="$2" exp_sysfs="${3:-}" exp_imei="${4:-}" out="" rc=1
+	local port="$1" cmd="$2" exp_sysfs="${3:-}" exp_imei="${4:-}" out="" rc=1 _port_lk="" _fd9_ok=0
 	[ -c "$port" ] && [ -n "$cmd" ] || return 1
+	_port_lk=$(rf_at_lock_for_port "$port")
+	if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+		if command -v dd_fd9_matches_lock >/dev/null 2>&1; then
+			dd_fd9_matches_lock "$_port_lk" && _fd9_ok=1
+		elif [ -e /proc/self/fd/9 ] && [ -e "$_port_lk" ]; then
+			local _f9_i="" _lk_i=""
+			_f9_i=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || readlink -f /proc/self/fd/9 2>/dev/null || true)
+			_lk_i=$(stat -Lc '%d:%i' "$_port_lk" 2>/dev/null || readlink -f "$_port_lk" 2>/dev/null || true)
+			[ -n "$_f9_i" ] && [ "$_f9_i" = "$_lk_i" ] && _fd9_ok=1
+		fi
+	fi
 	if [ -x /usr/bin/read_pcie_sms.lua ]; then
 		rc=0
 		set -- -p "$port" --at-timeout 4000
 		[ -n "$exp_sysfs" ] && set -- "$@" --expect-sysfs "$exp_sysfs"
 		[ -n "$exp_imei" ] && set -- "$@" --expect-imei "$exp_imei"
 		set -- "$@" --at "$cmd"
-		if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
-			# Caller holds FD 9 across a multi-command sequence: keep FD 9 directly on the Lua I/O leaf (NO BusyBox timeout!)
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+		if [ "$_fd9_ok" -eq 1 ]; then
+			# Caller holds verified FD 9 across a multi-command sequence: keep FD 9 directly on the Lua I/O leaf (NO BusyBox timeout!)
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 exec /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
 		elif command -v modem_lock_run >/dev/null 2>&1; then
 			# Standalone single command: close all lock FDs before timeout; modem_lock_run acquires FD 9 inside the exec'd leaf!
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
 		else
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_at_lock 9 5 || exit 75; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua "$@" ) 9>"$AT_LOCK" 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_at_lock 9 5 || exit 75; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua "$@" ) 9>"$_port_lk" 2>/dev/null ) || rc=$?
 		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
@@ -522,24 +540,24 @@ run_at() {
 	fi
 	if command -v sms_tool >/dev/null 2>&1; then
 		rc=0
-		if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+		if [ "$_fd9_ok" -eq 1 ]; then
 			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
 		elif command -v modem_lock_run >/dev/null 2>&1; then
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 4 modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
 		else
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 4 sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 4 sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
 		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
 	fi
 	if command -v atinout >/dev/null 2>&1; then
 		rc=0
-		if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
+		if [ "$_fd9_ok" -eq 1 ]; then
 			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec atinout - "$port" - ) 2>/dev/null ) || rc=$?
 		elif command -v modem_lock_run >/dev/null 2>&1; then
-			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 3 modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
 		else
-			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 atinout - "$port" - ) 2>/dev/null ) || rc=$?
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 3 atinout - "$port" - ) 2>/dev/null ) || rc=$?
 		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
@@ -986,7 +1004,7 @@ case "$1" in
 		echo '{"getStatus":{"iface":"string","port":"string"},"changeIMEI":{"imei":"string","brand":"string","expected_card_id":"string","iface":"string"},"restoreIMEI":{"expected_card_id":"string","confirm_legacy_card":"string","confirm_legacy_imei":"string","iface":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string","iface":"string"}}'
 		;;
 	call)
-		read -r input
+		input=$(cat 2>/dev/null || true)
 		if command -v doanduy_rpcd_gate_enter >/dev/null 2>&1; then
 			doanduy_rpcd_gate_enter
 			if [ "$?" -eq 2 ]; then
@@ -1051,7 +1069,7 @@ case "$1" in
 						rf_payload=$(printf "RF_PORT='%s'\nRF_IMEI='%s'\nRF_VENDOR='%s'\nRF_MODEL='%s'\nRF_CARD_ID='%s'" "$(san "$port")" "$(san "$imei")" "$(san "$vendor")" "$(san "$model")" "$(san "$card_id")")
 						[ -n "$_probe_out" ] && rf_write_safe "$_probe_out" "$rf_payload" 600 || exit 1
 						rf_write_safe /tmp/duydoan5g_rf_status.cache "$rf_payload" 600 2>/dev/null || true
-					) 9>"$AT_LOCK" 2>/dev/null
+					) 9>"$(rf_at_lock_for_port "$port")" 2>/dev/null
 					if [ "$?" -eq 0 ] && [ -n "$_probe_out" ] && [ -r "$_probe_out" ] && [ "$(read_kv_val "$_probe_out" RF_PORT)" = "$port" ]; then
 						imei=$(read_kv_val "$_probe_out" RF_IMEI)
 						vendor=$(read_kv_val "$_probe_out" RF_VENDOR)
@@ -1254,18 +1272,34 @@ case "$1" in
 							fi
 							;;
 						fibocom)
-							write_out=$(run_at "$port" "AT+EGMREXT=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
-							printf '%s' "$write_out" | grep -q "OK" || write_out=$(run_at "$port" "AT+EGMR=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
-							sleep 1
-							if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
-								need_reboot=0
-							elif printf '%s' "$write_out" | grep -q "OK"; then
-								need_reboot=1
-								if ! verify_modem_reset_cmd "$port" "AT+CFUN=15" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT!RESET" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
-									echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+							if printf '%s %s' "$ati" "$card_id" | grep -iqE 'L850|L860|XMM7360|XMM7560|XMM7[0-9]{3}|usb:8087:|usb:2cb7:000[79]'; then
+								write_out=$(run_at "$port" "AT+GTSN=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
+								sleep 1
+								if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
+									need_reboot=0
+								elif printf '%s' "$write_out" | grep -q "OK"; then
+									need_reboot=1
+									if ! verify_modem_reset_cmd "$port" "AT+CFUN=15" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
+										echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+									fi
+								else
+									echo "ERR_FIBOCOM_XMM_SECVM|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
 								fi
 							else
-								echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								write_out=$(run_at "$port" "AT+EGMREXT=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
+								printf '%s' "$write_out" | grep -q "OK" || write_out=$(run_at "$port" "AT+EGMR=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
+								printf '%s' "$write_out" | grep -q "OK" || write_out=$(run_at "$port" "AT+GTSN=1,7,\"$new_imei\"" "$port_sysfs" "$old_imei")
+								sleep 1
+								if [ "$(get_modem_imei "$port" "$port_sysfs")" = "$new_imei" ]; then
+									need_reboot=0
+								elif printf '%s' "$write_out" | grep -q "OK"; then
+									need_reboot=1
+									if ! verify_modem_reset_cmd "$port" "AT+CFUN=15" "$port_sysfs" && ! verify_modem_reset_cmd "$port" "AT+CFUN=1,1" "$port_sysfs"; then
+										echo "ERR_RESET|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+									fi
+								else
+									echo "ERR_WRITE|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"; exit 0
+								fi
 							fi
 							;;
 						simcom)
@@ -1380,7 +1414,7 @@ case "$1" in
 					else
 						echo "OK_REBOOT|${brand}|${old_imei}|${new_imei}" > "$imei_res_file"
 					fi
-				) 9>"$AT_LOCK" 2>/dev/null
+				) 9>"$(rf_at_lock_for_port "$port")" 2>/dev/null
 				op_res=""
 				if [ -n "$imei_res_file" ] && [ -f "$imei_res_file" ] && [ ! -L "$imei_res_file" ] && [ -O "$imei_res_file" ]; then
 					op_res=$(cat "$imei_res_file" 2>/dev/null)
@@ -1388,6 +1422,9 @@ case "$1" in
 				[ -n "$imei_res_file" ] && [ ! -L "$imei_res_file" ] && rm -f "$imei_res_file"
 				trap - EXIT INT TERM
 				case "$op_res" in
+					ERR_FIBOCOM_XMM_SECVM*)
+						echo '{"success":false,"code":"fibocom_xmm_secvm_locked","brand":"fibocom","message":"Modem Fibocom Intel XMM (L860-GL/L850-GL) khóa bảo mật SecVM NVM — firmware hãng từ chối AT+GTSN=1,7 ghi lại IMEI!"}'
+						;;
 					ERR_SIERRA_ECDSA*)
 						echo '{"success":false,"code":"sierra_ecdsa_locked","brand":"sierra","message":"Modem Sierra (EM9190/EM9191/EM929x) khóa bảo mật ECDSA-256 (!OPENLOCK 64-hex), firmware hãng từ chối AT!NVENCRYPTIMEI — không thể ghi IMEI qua lệnh AT!"}'
 						;;

@@ -1,0 +1,83 @@
+#!/bin/sh /etc/rc.common
+# Self-healing Reverse SSH Tunnel to DOANDUY Cloud VM (activates ONLY when duytv_tunnel_id & cloudflared exist)
+
+START=98
+STOP=10
+USE_PROCD=1
+
+TUNNEL_HOST="duyvip.phuongthuy.name.vn"
+TUNNEL_USER="root"
+TUNNEL_KEY="/etc/dropbear/duytv_tunnel_id"
+TUNNEL_PORT="2222"
+CLOUDFLARED_BIN="/usr/bin/cloudflared"
+DBCLIENT_BIN="/usr/bin/dbclient"
+
+_kill_tunnel_children() {
+	local p=""
+	for p in $(pgrep -f "dbclient.*${TUNNEL_KEY}" 2>/dev/null || true); do
+		pkill -TERM -P "$p" 2>/dev/null || true
+		kill -TERM "$p" 2>/dev/null || true
+	done
+	pkill -TERM -f "${CLOUDFLARED_BIN} access ssh --hostname ${TUNNEL_HOST}" 2>/dev/null || true
+	usleep 300000 2>/dev/null || sleep 1
+	for p in $(pgrep -f "dbclient.*${TUNNEL_KEY}" 2>/dev/null || true); do
+		pkill -KILL -P "$p" 2>/dev/null || true
+		kill -KILL "$p" 2>/dev/null || true
+	done
+	pkill -KILL -f "${CLOUDFLARED_BIN} access ssh --hostname ${TUNNEL_HOST}" 2>/dev/null || true
+}
+
+start_service() {
+	[ -x "$CLOUDFLARED_BIN" ] && [ -r "$TUNNEL_KEY" ] || return 0
+	[ -x "$DBCLIENT_BIN" ] || return 0
+
+	procd_open_instance "vm_reverse_ssh"
+	procd_set_param command /bin/sh -c '
+		_host="$1"; _user="$2"; _key="$3"; _port="$4"; _cf="$5"; _db="$6"
+		[ -x "$_cf" ] && [ -r "$_key" ] && [ -x "$_db" ] || exit 0
+		trap '\''pkill -TERM -P "$$" 2>/dev/null || true; exit 0'\'' INT TERM
+		# Pre-reclaim any zombie 127.0.0.1:2222 listener on remote VM (bounded 15s) before opening -R forward
+		(
+			exec "$_db" -y -T -K 10 -I 15 -i "$_key" \
+				-J "$_cf access ssh --hostname $_host" \
+				"${_user}@${_host}" \
+				"fuser -k -TERM ${_port}/tcp >/dev/null 2>&1 || ss -Htlnp \"sport = :${_port}\" 2>/dev/null | sed -n \"s/.*pid=\\([0-9][0-9]*\\).*/\\1/p\" | sort -u | xargs -r kill -TERM 2>/dev/null || true" \
+				>/dev/null 2>&1
+		) &
+		_pre_pid=$!
+		_w=0
+		while kill -0 "$_pre_pid" 2>/dev/null; do
+			if [ "$_w" -ge 15 ]; then
+				pkill -TERM -P "$_pre_pid" 2>/dev/null || true
+				kill -TERM "$_pre_pid" 2>/dev/null || true
+				sleep 1
+				pkill -KILL -P "$_pre_pid" 2>/dev/null || true
+				kill -KILL "$_pre_pid" 2>/dev/null || true
+				break
+			fi
+			sleep 1
+			_w=$((_w + 1))
+		done
+		wait "$_pre_pid" 2>/dev/null || true
+		pkill -TERM -P "$$" 2>/dev/null || true
+		usleep 500000 2>/dev/null || sleep 1
+
+		exec "$_db" -o ExitOnForwardFailure=yes -T -N -y -K 10 -I 30 \
+			-i "$_key" \
+			-J "$_cf access ssh --hostname $_host" \
+			-R "127.0.0.1:${_port}:127.0.0.1:22" \
+			"${_user}@${_host}"
+	' _ "$TUNNEL_HOST" "$TUNNEL_USER" "$TUNNEL_KEY" "$TUNNEL_PORT" "$CLOUDFLARED_BIN" "$DBCLIENT_BIN"
+	procd_set_param respawn 3600 10 0
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	_kill_tunnel_children
+}
+
+service_stopped() {
+	_kill_tunnel_children
+}

@@ -1190,7 +1190,9 @@ return baseclass.extend({
             lastVitalsTs = now;
             callMeshGetVitals().then(function(r) {
                 if (!r || !Array.isArray(r.nodes)) return;
-                r.nodes.forEach(function(n) { if (n && n.ip) fleetVitals[n.ip] = n; });
+                var nextVitals = {};
+                r.nodes.forEach(function(n) { if (n && n.ip) nextVitals[n.ip] = n; });
+                fleetVitals = nextVitals;
                 if (latestState) renderState(latestState);
             }).catch(function() {});
         }

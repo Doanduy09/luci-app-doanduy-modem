@@ -361,4 +361,34 @@ U9EOF
 	grep -q '/sys/kernel/debug/hnat/external_interface' "$REPO_ROOT/luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh"
 )
 
-echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation)."
+# 10. r202 AdShield strict domain regex validation in add_custom_domain() & add_allow_domain() + doanduy.opt multiline stdin
+RPCD_OPT="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.opt"
+sh -n "$RPCD_OPT"
+! grep -q 'read -r input' "$RPCD_OPT"
+grep -q 'add_custom_domain()' "$ADSHIELD"
+grep -q 'add_allow_domain()' "$ADSHIELD"
+
+printf '0\n' > "$TMP_T/etc/status"
+rm -f "$TMP_T/dnsmasq.d/adblock.conf" "$TMP_T/dnsmasq.cnt"
+printf '+oldblocked.example\n' > "$TMP_T/etc/custom.conf"
+for _bad_dom in "" "-leading.com" "trailing.com-" "evil.com/path" "evil.com:8080" "evil.com;id" "*.wildcard.com" "double..dot.com" "$(printf 'good.com\nevil.com')"; do
+	if run_adshield add_block "$_bad_dom" >/dev/null 2>&1; then
+		echo "ERROR: add_block accepted invalid domain: $_bad_dom" >&2
+		exit 1
+	fi
+	if run_adshield add_allow "$_bad_dom" >/dev/null 2>&1; then
+		echo "ERROR: add_allow accepted invalid domain: $_bad_dom" >&2
+		exit 1
+	fi
+done
+[ "$(cat "$TMP_T/etc/custom.conf")" = "+oldblocked.example" ]
+
+_ok_blk=$(run_adshield add_block "https://Ads-Node_01.Example.COM/")
+printf '%s' "$_ok_blk" | grep -q '"domain":"ads-node_01.example.com"'
+grep -qxF '+ads-node_01.example.com' "$TMP_T/etc/custom.conf"
+
+_ok_alw=$(run_adshield add_allow "CDN_Safe-1.Example.VN")
+printf '%s' "$_ok_alw" | grep -q '"domain":"cdn_safe-1.example.vn"'
+grep -qxF -- '-cdn_safe-1.example.vn' "$TMP_T/etc/custom.conf"
+
+echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex)."

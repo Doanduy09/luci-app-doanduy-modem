@@ -48,6 +48,8 @@ PUBIP_TTL_SEC=60
 PUBIP_STALE_MAX=300
 MSS_CLAMP="1"
 AUTO_LAN_SHIFT="1"
+WWAN_CAKE_EN="0"
+WWAN_CAKE_UP_MBPS=45
 SUGGESTED_LAN_IP=""
 SETUP_PHASE="idle"
 GAME_WAN=""
@@ -795,6 +797,8 @@ load_cfg() {
     PUBIP_TTL_SEC=60
     MSS_CLAMP="1"
     AUTO_LAN_SHIFT="1"
+    WWAN_CAKE_EN="0"
+    WWAN_CAKE_UP_MBPS=45
     GAME_WAN=""
     BANK_WAN=""
     EXCLUDE_IFACES=""
@@ -823,7 +827,7 @@ load_cfg() {
         [ "$v" = "0" ] && ALLOW_MESH_DONOR_WANS="0"
 
         v=$(uci -q get doanduy_mwan.main.ipv6_mode)
-        case "$v" in block_leak|passthrough) IPV6_MODE="$v" ;; esac
+        case "$v" in block_leak|passthrough|allow) IPV6_MODE="$v" ;; esac
 
         v=$(uci -q get doanduy_mwan.main.probe_interval)
         is_uint "$v" && [ "$v" -ge 1 ] && [ "$v" -le 30 ] && PROBE_INTERVAL="$v"
@@ -845,6 +849,14 @@ load_cfg() {
 
         v=$(uci -q get doanduy_mwan.main.auto_lan_shift)
         [ "$v" = "0" ] && AUTO_LAN_SHIFT="0"
+
+        v=$(uci -q get doanduy_mwan.main.wwan_cake_en)
+        [ "$v" = "1" ] && WWAN_CAKE_EN="1"
+
+        v=$(uci -q get doanduy_mwan.main.wwan_cake_up_mbps)
+        if is_uint "$v" && [ "$v" -ge 5 ] && [ "$v" -le 1000 ]; then
+            WWAN_CAKE_UP_MBPS="$v"
+        fi
 
         v=$(uci -q get doanduy_mwan.main.game_wan)
         is_safe_name "$v" && GAME_WAN="$v"
@@ -877,6 +889,32 @@ load_cfg() {
         pm=$(sed -n 's/.*FWMARK=["'\'']*\(0x[0-9a-fA-F][0-9a-fA-F]*\).*/\1/p' /usr/share/passwall2/nftables.sh | head -n1)
         [ -n "$pm" ] && PASSWALL_MARK="$pm"
     fi
+}
+
+apply_wwan_cake_for_dev() {
+    local _cdev="$1" _up="${WWAN_CAKE_UP_MBPS:-45}"
+    [ "${WWAN_CAKE_EN:-0}" = "1" ] || return 0
+    is_safe_name "$_cdev" || return 0
+    case "$_cdev" in
+        wwan*|rmnet*|mhi_hwip*|usb[0-9]*)
+            command -v tc >/dev/null 2>&1 || return 0
+            [ -d "${MWAN_SYS_NET:-/sys/class/net}/${_cdev}" ] || return 0
+            tc qdisc replace dev "$_cdev" root cake bandwidth "${_up}Mbit" besteffort nat dual-srchost >/dev/null 2>&1 || true
+            ;;
+    esac
+}
+
+reconcile_wwan_cake_up_wans() {
+    [ "${WWAN_CAKE_EN:-0}" = "1" ] || return 0
+    local _ci="" _cif="" _cdv="" _c4="" _c5="" _c6="" _c7="" _c8="" _c9="" _c10="" _c11="" _c12="" _c13="" _c14="" _cu="" _cst=""
+    while IFS='|' read -r _ci _cif _cdv _c4 _c5 _c6 _c7 _c8 _c9 _c10 _c11 _c12 _c13 _c14 _cu; do
+        [ -z "$_ci" ] && continue
+        [ "$_cu" = "1" ] || continue
+        _cst=$(cat "$RUN_DIR/wan_${_ci}.state" 2>/dev/null || echo "DOWN")
+        [ "$_cst" = "UP" ] && apply_wwan_cake_for_dev "$_cdv"
+    done <<EOF_CAKE
+$WAN_LIST
+EOF_CAKE
 }
 
 get_wan_weight() {
@@ -1108,7 +1146,7 @@ get_lan_info() {
 
     zi=0
     while [ "$zi" -lt 16 ]; do
-        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null || true)
         [ -z "$zn" ] && break
         if [ "$zn" = "lan" ]; then
             for nif in $(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null); do
@@ -1362,6 +1400,18 @@ compute_mwan_offload_target() {
         TARGET_FLOW_REASON="tproxy_service"
         return 0
     fi
+    local _act_wans="${BAL_COUNT:-${UP_COUNT:-}}" _has_dd_dw=0 _dw_d=""
+    for _dw_d in "${MWAN_SYS_NET:-/sys/class/net}"/dd_dw_*; do
+        [ -e "$_dw_d" ] && { _has_dd_dw=1; break; }
+    done
+    if [ "$_has_dd_dw" = "1" ]; then
+        TARGET_FLOW_REASON="mesh_donor_gre"
+        return 0
+    fi
+    if [ "${MODE:-sticky}" != "failover" ] && { [ -z "$_act_wans" ] || [ "${_act_wans:-0}" -ge 2 ] 2>/dev/null; }; then
+        TARGET_FLOW_REASON="mwan_mark_balance"
+        return 0
+    fi
     if [ -d /sys/kernel/debug/ecm ] || [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || \
        [ -d /sys/module/mt_wifi ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/kernel/debug/hnat ]; then
         TARGET_FLOW_REASON="vendor_fastpath"
@@ -1369,11 +1419,12 @@ compute_mwan_offload_target() {
     fi
     has_ft=0
     if [ -d /sys/module/nft_flow_offload ] || [ -d /sys/module/nf_flow_table ] || \
-       grep -Eq 'flowtable|nft_flow_offload' /usr/share/firewall4/templates/ruleset.uc 2>/dev/null; then
+       grep -Eq 'flowtable|nft_flow_offload' "${MWAN_RULESET_UC:-/usr/share/firewall4/templates/ruleset.uc}" 2>/dev/null || \
+       { [ ! -e /usr/share/firewall4/templates/ruleset.uc ] && command -v fw4 >/dev/null 2>&1; }; then
         has_ft=1
     fi
     [ "$has_ft" = "1" ] || return 0
-    if [ "${ACTIVE_UP_COUNT:-1}" -le 1 ] 2>/dev/null && { [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
+    if [ "${_act_wans:-1}" -le 1 ] 2>/dev/null && { [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
        [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ]; }; then
         TARGET_FLOW_SW=1
         TARGET_FLOW_HW=1
@@ -1528,11 +1579,24 @@ restore_mwan_rps_tuning() {
 
 _mwan_quiesce_ecm() {
     [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || return 0
-    if { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]'; } || [ -d /sys/kernel/debug/ecm ]; then
+    local _ecm_run=0 _v4_st="" _v6_st=""
+    [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm running >/dev/null 2>&1 && _ecm_run=1
+    [ -r /sys/kernel/debug/ecm/front_end_ipv4_stop ] && _v4_st=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true)
+    [ -r /sys/kernel/debug/ecm/front_end_ipv6_stop ] && _v6_st=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true)
+    if [ "$_ecm_run" = "0" ]; then
+        if [ "$_v4_st" = "1" ] && [ "$_v6_st" = "1" ]; then
+            return 0
+        fi
+        if [ -f "$RUN_DIR/ecm_quiesced" ] && [ "$_v4_st" != "0" ] && [ "$_v6_st" != "0" ]; then
+            return 0
+        fi
+    fi
+    if [ "$_ecm_run" = "1" ] || { lsmod 2>/dev/null | grep -qE '^ecm[[:space:]]'; } || [ -d /sys/kernel/debug/ecm ]; then
         [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ] && echo 1 > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true
         [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ] && echo 1 > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true
         [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
         [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+        echo "1" > "$RUN_DIR/ecm_quiesced" 2>/dev/null || true
         log_evt "offload_ecm_stopped_for_mwan"
     fi
 }
@@ -1574,6 +1638,10 @@ prepare_mwan_system_state() {
         eff_sw=0; [ "$_prior_sw" != "__unset__" ] && is_fw4_true "$_prior_sw" && eff_sw=1
         eff_hw=0; [ "$_prior_hw" != "__unset__" ] && is_fw4_true "$_prior_hw" && eff_hw=1
         if [ "$eff_sw" != "$TARGET_FLOW_SW" ] || [ "$eff_hw" != "$TARGET_FLOW_HW" ]; then
+            if command -v fw4 >/dev/null 2>&1 && ! fw4 check >/dev/null 2>&1; then
+                log_evt "WARN firewall_offload_preflight_fw4_check_failed"
+                return 1
+            fi
             _fops=$(mktemp /tmp/dd_mwan_fwops.XXXXXX 2>/dev/null || true)
             [ -n "$_fops" ] && [ -f "$_fops" ] || return 1
             {
@@ -1616,12 +1684,28 @@ prepare_mwan_system_state() {
         return 0
     }
     if ! with_firewall_lock _prep_mwan_fw_locked; then
+        LAST_OFFLOAD_ERR_TS=$(mono_s 2>/dev/null || echo 1)
         return 1
     fi
-    _mwan_quiesce_ecm
+    LAST_OFFLOAD_ERR_TS=0
+    [ "$TARGET_FLOW_SW" = "0" ] && _mwan_quiesce_ecm
+    LAST_APPLIED_FLOW_SW="$TARGET_FLOW_SW"
+    LAST_APPLIED_FLOW_HW="$TARGET_FLOW_HW"
     [ -f "$RUN_DIR/fw_reload_needed" ] && MWAN_FW_RELOAD_NEEDED=1
     rm -f "$RUN_DIR/fw_reload_needed" 2>/dev/null || true
     return 0
+}
+
+reconcile_mwan_offload_target() {
+    local _prev_sw="${LAST_APPLIED_FLOW_SW:-}" _prev_hw="${LAST_APPLIED_FLOW_HW:-}" _now_o=0
+    compute_mwan_offload_target
+    if [ "$TARGET_FLOW_SW" != "$_prev_sw" ] || [ "$TARGET_FLOW_HW" != "$_prev_hw" ]; then
+        _now_o=$(mono_s 2>/dev/null || echo 0)
+        if [ "${LAST_OFFLOAD_ERR_TS:-0}" -gt 0 ] 2>/dev/null && [ "$_now_o" -ge "${LAST_OFFLOAD_ERR_TS:-0}" ] 2>/dev/null && [ $((_now_o - LAST_OFFLOAD_ERR_TS)) -lt 60 ]; then
+            return 0
+        fi
+        prepare_mwan_system_state || true
+    fi
 }
 
 ensure_wan_ifaces_in_zone() {
@@ -1808,6 +1892,7 @@ restore_mwan_system_state() {
                 fw_touched=1
             fi
             if [ "$ecm_sv" = "1" ] && [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; then
+                rm -f "$RUN_DIR/ecm_quiesced" 2>/dev/null || true
                 /etc/init.d/qca-nss-ecm start >/dev/null 2>&1 || true
             fi
         fi
@@ -3807,10 +3892,16 @@ emit_lan_route_specs() {
 }
 
 setup_wan_routing() {
+    command -v sysctl >/dev/null 2>&1 && sysctl -qw net.ipv4.conf.all.ignore_routes_with_linkdown=1 net.ipv6.conf.all.ignore_routes_with_linkdown=1 2>/dev/null || true
     get_lan_info
     lan_hash=$(printf '%s' "$LAN_ROUTES" | tr '\n' ';')
     desired_rules="${RUN_DIR}/desired_rules"
     : > "$desired_rules"
+
+    # Exempt Mesh internal backhaul / donor / L2-tunnel subnets onto main table BEFORE WAN source & fwmark rules
+    printf '5247|to|172.31.253.0/24|main|-\n' >> "$desired_rules"
+    printf '5248|to|172.31.250.0/24|main|-\n' >> "$desired_rules"
+    printf '5249|to|172.31.252.0/30|main|-\n' >> "$desired_rules"
 
     # Keep replies from router WAN/mesh IPs (e.g. 192.168.1.10/11) to connected LAN subnets on main table BEFORE WAN source rules
     local _lan_p=5250 _seen_lan_cidrs=" "
@@ -3819,7 +3910,7 @@ setup_wan_routing() {
         case "$_seen_lan_cidrs" in *" ${_lc} "*) continue ;; esac
         _seen_lan_cidrs="${_seen_lan_cidrs}${_lc} "
         [ "$_lan_p" -le 5259 ] || break
-        printf '%s|to|%s|main|0\n' "$_lan_p" "$_lc" >> "$desired_rules"
+        printf '%s|to|%s|main|-\n' "$_lan_p" "$_lc" >> "$desired_rules"
         _lan_p=$((_lan_p + 1))
     done <<EOF_LRULES
 $LAN_ROUTES
@@ -4266,7 +4357,15 @@ EOF_DL
     read_val "$pdir/l7_fail" "0"; _prev_l7f="$_rv"
     https_rtt=""
     if [ "$score" -lt 2 ]; then
-        h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://cp.cloudflare.com/generate_204 2>/dev/null || echo "000 0 0")
+        local _l7_to=1 _cf_f="${pdir}/l7_cf.$$" _gh_f="${pdir}/l7_gh.$$" _gs_f="${pdir}/l7_gs.$$" _gs_out=""
+        ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$_l7_to" --max-time "$_l7_to" https://cp.cloudflare.com/generate_204 2>/dev/null || echo "000 0 0" ) > "$_cf_f" &
+        ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$_l7_to" --max-time "$_l7_to" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000" ) > "$_gh_f" &
+        ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$_l7_to" --max-time "$_l7_to" https://www.gstatic.com/generate_204 2>/dev/null || echo "000 0 0" ) > "$_gs_f" &
+        wait 2>/dev/null || true
+        h_out=$(cat "$_cf_f" 2>/dev/null || echo "000 0 0")
+        h2_code=$(cat "$_gh_f" 2>/dev/null || echo "000")
+        _gs_out=$(cat "$_gs_f" 2>/dev/null || echo "000 0 0")
+        rm -f "$_cf_f" "$_gh_f" "$_gs_f" 2>/dev/null || true
         h_code="${h_out%% *}"
         _h_rest="${h_out#* }"
         [ "$_h_rest" = "$h_out" ] && _h_rest="0 0"
@@ -4277,9 +4376,8 @@ EOF_DL
         case "$h_code" in
             204) s_ok=1 ;;
             *)
-                h2_code=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000")
                 if [ "$h2_code" = "204" ]; then
-                    h_out=$(curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$PROBE_TIMEOUT" --max-time "$PROBE_TIMEOUT" https://www.gstatic.com/generate_204 2>/dev/null || echo "000 0 0")
+                    h_out="$_gs_out"
                     h_code="${h_out%% *}"
                     _h_rest="${h_out#* }"
                     [ "$_h_rest" = "$h_out" ] && _h_rest="0 0"
@@ -5869,6 +5967,34 @@ format_ip_set() {
     echo "$out"
 }
 
+_mwan_calc_he_donor_only() {
+    if [ "$IPV6_MODE" = "allow" ]; then
+        echo "0"
+        return 0
+    fi
+    local _lv6_up=0 _dv4_up=0 _w_idx="" _w_ifc="" _w_dev="" _w4="" _w5="" _w6="" _w7="" _w8="" _w9="" _w10="" _w11="" _w12="" _w13="" _w14="" _w_ub="" _w_st="" _w_kind=""
+    while IFS='|' read -r _w_idx _w_ifc _w_dev _w4 _w5 _w6 _w7 _w8 _w9 _w10 _w11 _w12 _w13 _w14 _w_ub; do
+        [ -z "$_w_idx" ] && continue
+        _w_st=$(cat "$RUN_DIR/wan_${_w_idx}.state" 2>/dev/null || echo "DOWN")
+        _w_kind=$(classify_wan_kind "$_w_ifc" "$_w_dev")
+        case "$_w_dev" in
+            dd_dw_*) _w_kind="mesh_donor" ;;
+        esac
+        if [ "$_w_kind" = "mesh_donor" ]; then
+            [ "$_w_ub" = "1" ] && [ "$_w_st" = "UP" ] && _dv4_up=1
+        elif [ "$_w_kind" != "wireguard" ]; then
+            [ "$_w_ub" = "1" ] && [ "$_w_st" = "UP" ] && _lv6_up=1
+        fi
+    done <<EOF_HE6
+$WAN_LIST
+EOF_HE6
+    if [ "$_dv4_up" = "1" ] && [ "$_lv6_up" = "0" ]; then
+        echo "1"
+    else
+        echo "0"
+    fi
+}
+
 apply_ipv6_guard() {
     lan_elems=$(format_ifname_set "$LAN_DEVS")
     wan_devs=""
@@ -5887,7 +6013,7 @@ EOF_WL6
     done
     zi=0
     while [ "$zi" -lt 16 ]; do
-        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null)
+        zn=$(uci -q get "firewall.@zone[${zi}].name" 2>/dev/null || true)
         [ -z "$zn" ] && break
         if [ "$zn" = "wan" ]; then
             for wnf in $(uci -q get "firewall.@zone[${zi}].network" 2>/dev/null); do
@@ -5902,8 +6028,50 @@ EOF_WL6
         zi=$((zi + 1))
     done
     wan_elems=$(format_ifname_set "$wan_devs")
+    local _he_donor_only="0"
+    [ "$IPV6_MODE" != "allow" ] && _he_donor_only=$(_mwan_calc_he_donor_only)
+    echo "$_he_donor_only" > "$RUN_DIR/v6_he_donor_only" 2>/dev/null || true
 
-    if [ "$IPV6_MODE" = "block_leak" ] && [ -n "$lan_elems" ] && [ -n "$wan_elems" ]; then
+    if [ "$IPV6_MODE" != "allow" ] && [ "$_he_donor_only" = "1" ] && [ -n "$lan_elems" ]; then
+        {
+            echo "table ip6 doanduy_mwan6"
+            echo "delete table ip6 doanduy_mwan6"
+            echo "table ip6 doanduy_mwan6 {"
+            echo "    set lan_devs { type ifname; elements = { ${lan_elems} }; }"
+            [ -n "$wan_elems" ] && echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
+            echo "    chain forward_guard {"
+            echo "        type filter hook forward priority filter - 5; policy accept;"
+            echo "        iifname != @lan_devs return"
+            echo "        oifname @lan_devs return"
+            echo "        meta mark ${PASSWALL_MARK} return"
+            echo "        meta mark 0x00000001 return"
+            echo "        meta mark & 0x00ffffff == 0x00000001 return"
+            echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+            echo "        ip6 daddr != { fe80::/10, ff00::/8 } counter reject with icmpv6 type no-route"
+            echo "    }"
+            if [ "$IPV6_MODE" = "block_leak" ] && [ -n "$wan_elems" ]; then
+                echo "    chain output_guard {"
+                echo "        type filter hook output priority filter - 5; policy accept;"
+                echo "        oifname != @wan_devs return"
+                echo "        meta mark ${PASSWALL_MARK} return"
+                echo "        meta mark 0x00000001 return"
+                echo "        meta mark & 0x00ffffff == 0x00000001 return"
+                echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+                echo "        ip6 daddr != { fe80::/10, ff00::/8 } counter reject with icmpv6 type admin-prohibited"
+                echo "    }"
+            fi
+            echo "}"
+        } > "$NFT_V6"
+        if nft -c -f "$NFT_V6" 2>>"$LOG_FILE"; then
+            if ! nft -f "$NFT_V6" 2>>"$LOG_FILE"; then
+                log_evt "ERROR nft_v6_apply_failed"
+                return 1
+            fi
+        else
+            log_evt "ERROR nft_v6_syntax_failed"
+            return 1
+        fi
+    elif [ "$IPV6_MODE" = "block_leak" ] && [ -n "$lan_elems" ] && [ -n "$wan_elems" ]; then
         {
             echo "table ip6 doanduy_mwan6"
             echo "delete table ip6 doanduy_mwan6"
@@ -5918,7 +6086,7 @@ EOF_WL6
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
-            echo "        ip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited"
+            echo "        ip6 daddr != { fe80::/10, ff00::/8 } counter reject with icmpv6 type admin-prohibited"
             echo "    }"
             echo "    chain output_guard {"
             echo "        type filter hook output priority filter - 5; policy accept;"
@@ -5927,7 +6095,7 @@ EOF_WL6
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
-            echo "        ip6 daddr 2000::/3 counter reject with icmpv6 type admin-prohibited"
+            echo "        ip6 daddr != { fe80::/10, ff00::/8 } counter reject with icmpv6 type admin-prohibited"
             echo "    }"
             echo "}"
         } > "$NFT_V6"
@@ -5995,13 +6163,14 @@ purge_dead_wan_flows() {
     reason="$1"
     dead_slots="$2"
     soft_bh="$3"
+    local _ft_rc=0
     # Flush Qualcomm NSS ECM accelerated flows if present so IPQ60xx/IPQ807x failover has 0 stale HW flows
     [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
     # Carrier-up blackholes (soft_bh=1) keep NETDEV_UP so nf_flow_table / mtk_ppe entries remain offloaded unless fw4 reloads @ft.
     if [ "$soft_bh" = "1" ] || { command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; }; then
-        purge_fw4_flowtable "$reason" || return 1
+        purge_fw4_flowtable "$reason" || _ft_rc=1
     fi
-    # Also delete matching conntrack entries if conntrack CLI is installed (avoid blind 0-return on missing support)
+    # Always delete matching conntrack entries even if purge_fw4_flowtable returns non-zero!
     if command -v conntrack >/dev/null 2>&1 && [ -n "$dead_slots" ]; then
         ct_ok=1
         for ds in $dead_slots; do
@@ -6010,12 +6179,12 @@ purge_dead_wan_flows() {
             conntrack -D -f ipv4 -m "${dmark}/0x0f000000" >/dev/null 2>&1 || ct_ok=0
         done
         if [ "$ct_ok" = "1" ]; then
-            log_evt "conntrack_dead_flows_purged slots=[$dead_slots] reason=$reason soft_bh=$soft_bh"
-            return 0
+            log_evt "conntrack_dead_flows_purged slots=[$dead_slots] reason=$reason soft_bh=$soft_bh ft_rc=$_ft_rc"
+            return "$_ft_rc"
         fi
     fi
     [ "$soft_bh" != "1" ] && log_evt "netdev_down_flow_teardown_delegated_to_kernel reason=$reason"
-    return 0
+    return "$_ft_rc"
 }
 
 get_slot_pinned_ips() {
@@ -6994,6 +7163,9 @@ $WAN_LIST
 EOF_CTD
                 fi
             fi
+            if [ "$(_mwan_calc_he_donor_only)" != "$(cat "$RUN_DIR/v6_he_donor_only" 2>/dev/null || echo 0)" ]; then
+                echo "1" > "$RUN_DIR/need_v6_apply"
+            fi
             if [ -f "$RUN_DIR/need_v6_apply" ]; then
                 if apply_ipv6_guard; then
                     rm -f "$RUN_DIR/need_v6_apply"
@@ -7377,7 +7549,7 @@ EOF_CFILES
         rm -f "$STATUS_JSON" "$PID_FILE" "$NFT_FULL" "$NFT_DELTA" "$NFT_V6" "$RUN_DIR/cleanup_pending" \
               "$RUN_DIR/dnsmasq_applied_sig" "$RUN_DIR/dnsmasq_nftset_unsupported" "$RUN_DIR/dnsmasq_banking.test.conf" \
               "$RUN_DIR/failover_dns_applied" "$RUN_DIR/failover_dns_paths" \
-              "$RUN_DIR/dnsmasq_banking_paths" "$RUN_DIR/need_v6_apply" \
+              "$RUN_DIR/dnsmasq_banking_paths" "$RUN_DIR/need_v6_apply" "$RUN_DIR/v6_he_donor_only" "$RUN_DIR/ecm_quiesced" \
               "$RUN_DIR/need_update" "$RUN_DIR/need_full_rebuild" "$RUN_DIR/pending_flush_slots" \
               "$RUN_DIR/was_down" "$RUN_DIR/was_soft_bh" "$RUN_DIR/need_fw4_purge" "$RUN_DIR/tbl115_owned" \
               "$RUN_DIR/startup_ft_reconciled" "$RUN_DIR/up_list" "$RUN_DIR/bal_list" "$RUN_DIR/nft_jhash_ok" \
@@ -7504,6 +7676,8 @@ EOF_INIT2
     if ! build_and_apply_nft; then
         echo "1" > "$RUN_DIR/need_full_rebuild"
     fi
+    reconcile_mwan_offload_target
+    reconcile_wwan_cake_up_wans
     setup_dnsmasq_banking || true
     LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
     local _psus_i=""
@@ -7555,6 +7729,7 @@ daemon_tick_step() {
         LAST_WEIGHT_UPDATE_TS=0
         LAST_TOPOLOGY_TS=0
         prepare_mwan_system_state || true
+        reconcile_wwan_cake_up_wans
         [ "${MWAN_FW_RELOAD_NEEDED:-0}" = "1" ] && echo "1" > "$RUN_DIR/need_fw4_purge"
         if [ "$prev_ipv6" != "$IPV6_MODE" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
             echo "1" > "$RUN_DIR/need_v6_apply"
@@ -7594,10 +7769,10 @@ daemon_tick_step() {
     fi
 
     if [ "$force_topo" = "1" ]; then
-        _mwan_quiesce_ecm
+        [ "${TARGET_FLOW_SW:-0}" = "0" ] && _mwan_quiesce_ecm
         cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
         if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
-            if [ "$IPV6_MODE" = "block_leak" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
+            if [ "$IPV6_MODE" = "block_leak" ] || [ "$(_mwan_calc_he_donor_only)" = "1" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
                 echo "1" > "$RUN_DIR/need_v6_apply"
                 if apply_ipv6_guard; then
                     rm -f "$RUN_DIR/need_v6_apply"
@@ -7671,6 +7846,7 @@ EOF_PEND
     if [ "$cur_slot_dev_sig" != "$LAST_SLOT_DEV_SIG" ]; then
         LAST_SLOT_DEV_SIG="$cur_slot_dev_sig"
         apply_mwan_rps_tuning
+        reconcile_wwan_cake_up_wans
         need_full_rebuild=1
         route_sync_needed=1
         log_evt "link_event topology_or_dev_changed sig=$cur_slot_dev_sig"
@@ -7710,6 +7886,7 @@ EOF_PEND
                 echo "UP" > "$RUN_DIR/wan_${idx}.state"
                 echo "0" > "$RUN_DIR/wan_${idx}.fails"
                 echo "1" > "$RUN_DIR/wan_${idx}.oks"
+                apply_wwan_cake_for_dev "$dev"
                 log_evt "late_wan_probe_admitted iface=$iface slot=$idx dev=$dev score=${sc}/3"
             else
                 echo "DOWN" > "$RUN_DIR/wan_${idx}.state"
@@ -7774,6 +7951,7 @@ EOF_PROM
                 echo "UP" > "$RUN_DIR/wan_${idx}.state"
                 echo "$now" > "$RUN_DIR/wan_${idx}.up_since"
                 echo "1" > "$RUN_DIR/need_update"
+                apply_wwan_cake_for_dev "$dev"
                 log_evt "health_up_soft_failback iface=$iface slot=$idx dev=$dev score=${score}/3 rtt=${rtt}ms"
             fi
         else
@@ -7806,6 +7984,7 @@ EOF_TK
 
     # Never retain a terminal all-down blackhole if evidence supporting all-down became invalid (e.g. probe child failed, conflict WAN came up on main table, or discovery failed)!
     compute_active_picks
+    reconcile_mwan_offload_target
     if [ "${BAL_COUNT:-0}" -gt 0 ] || ! can_publish_all_down_policy; then
         withdraw_all_down_blackhole "tick_evidence_check" || POLICY_OK=0
     fi
@@ -7961,6 +8140,32 @@ EOF_KICK
     fi
 }
 
+compute_daemon_eff_sleep() {
+    local _es="${PROBE_INTERVAL:-1}" _suspect=0 _si="" _sr="" _su="" _sst="" _sfl=""
+    while IFS='|' read -r _si _s2 _s3 _s4 _s5 _s6 _s7 _s8 _s9 _s10 _s11 _s12 _s13 _s14 _su; do
+        [ -z "$_si" ] && continue
+        [ "$_su" = "1" ] || continue
+        _sst=$(cat "$RUN_DIR/wan_${_si}.state" 2>/dev/null || echo "DOWN")
+        [ "$_sst" != "DOWN" ] || continue
+        _sfl=$(cat "$RUN_DIR/wan_${_si}.fails" 2>/dev/null || echo "0")
+        if is_uint "$_sfl" && [ "$_sfl" -ge 1 ]; then
+            _suspect=1
+            break
+        fi
+    done <<EOF_SUSP
+$WAN_LIST
+EOF_SUSP
+    if [ "$_suspect" = "1" ]; then
+        eff_sleep=1
+        return 0
+    fi
+    [ "${_es:-3}" -lt 3 ] && _es=3
+    if [ "${UP_COUNT:-0}" -ge 7 ] && [ "$_es" -lt 4 ]; then
+        _es=4
+    fi
+    eff_sleep="$_es"
+}
+
 run_daemon() {
     ensure_run_dir
     # Single-instance lifetime lock on FD 8: prevents dual daemons AND synchronizes stop/cleanup!
@@ -8006,11 +8211,7 @@ run_daemon() {
         if [ "$WAKE_REQ" = "1" ] || [ "$RELOAD_REQ" = "1" ]; then
             continue
         fi
-        eff_sleep="$PROBE_INTERVAL"
-        [ "${eff_sleep:-3}" -lt 3 ] && eff_sleep=3
-        if [ "${UP_COUNT:-0}" -ge 7 ] && [ "$eff_sleep" -lt 4 ]; then
-            eff_sleep=4
-        fi
+        compute_daemon_eff_sleep
         sleep "$eff_sleep" 8>&- &
         spid=$!
         wait "$spid" 2>/dev/null || true

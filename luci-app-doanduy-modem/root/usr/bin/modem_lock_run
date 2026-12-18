@@ -3,39 +3,90 @@
 [ "$#" -gt 0 ] || exit 1
 _dd_pick_at_lock() {
 	[ -n "${MODEM_LOCK_FILE:-}" ] && { printf '%s' "$MODEM_LOCK_FILE"; return 0; }
-	local _a="" _b="" _c="" _n="" _par=""
+	local _a="" _b="" _c="" _n="" _par="" _d="" _rp="" _bcls="" _st_hex="" _mj="" _mn=""
+	local _sys_root="${WWAN_SYSFS:-/sys}" _ld="${WWAN_LOCK_DIR:-${WD_LOCK_DIR:-/var/lock}}"
 	for _a in "$@"; do
 		case "$_a" in
-			/dev/ttyUSB*|/dev/ttyACM*|/dev/ttyFMI*|/dev/wwan*|/dev/mhi*|/dev/cdc-wdm*)
+			-p=*|-d=*) _a="${_a#??=}" ;;
+			--port=*) _a="${_a#--port=}" ;;
+			--lock-hint=*) _a="${_a#--lock-hint=}" ;;
+			-p/*|-d/*) _a="${_a#??}" ;;
+		esac
+		case "$_a" in
+			usb:*)
+				_d=$(printf '%s' "${_a#usb:}" | tr -cd 'A-Za-z0-9._-')
+				[ -n "$_d" ] && { printf '%s/modem_at_usb_%s.lock' "$_ld" "$_d"; return 0; }
+				;;
+			pci:*)
+				_d=$(printf '%s' "${_a#pci:}" | tr -cd 'A-Za-z0-9._-')
+				[ -n "$_d" ] && { printf '%s/modem_at_pci_%s.lock' "$_ld" "$_d"; return 0; }
+				;;
+			/dev/*|*/ttyUSB*|*/ttyACM*|*/ttyFMI*|*/wwan*|*/mhi*|*/cdc-wdm*|*/qcqmi*)
+				if [ -L "$_a" ] && [ ! -d "$_a" ]; then
+					_rp=$(readlink -f "$_a" 2>/dev/null || true)
+					[ -n "$_rp" ] && _a="$_rp"
+				fi
 				_b="${_a##*/}"
-				for _c in tty wwan usbmisc mhi_uci mhi; do
-					if [ -e "/sys/class/${_c}/${_b}/device" ]; then
-						_n=$(readlink -f "/sys/class/${_c}/${_b}/device" 2>/dev/null || true)
-						while [ -n "$_n" ] && [ "$_n" != "/" ]; do
-							if [ -r "$_n/idVendor" ] && [ -r "$_n/idProduct" ]; then
-								printf '/var/lock/modem_at_usb_%s.lock' "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"
-								return 0
-							fi
-							if [ -r "$_n/vendor" ] && [ -r "$_n/device" ]; then
-								case "${_n##*/}" in ????:??:??.?) printf '/var/lock/modem_at_pci_%s.lock' "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"; return 0 ;; esac
-							fi
-							_par="${_n%/*}"; [ "$_par" != "$_n" ] || break; _n="$_par"
-						done
+				_n=""
+				for _c in tty wwan usbmisc GobiQMI mhi_uci mhi; do
+					if [ -e "${_sys_root}/class/${_c}/${_b}/device" ]; then
+						_n=$(readlink -f "${_sys_root}/class/${_c}/${_b}/device" 2>/dev/null || true)
+						[ -n "$_n" ] || _n=$(CDPATH= cd -P "${_sys_root}/class/${_c}/${_b}/device" 2>/dev/null && pwd || true)
+						[ -n "$_n" ] && break
 					fi
+				done
+				if [ -z "$_n" ] && [ -c "$_a" ] && command -v stat >/dev/null 2>&1; then
+					_st_hex=$(stat -Lc '%t %T' "$_a" 2>/dev/null || true)
+					case "$_st_hex" in
+						[0-9A-Fa-f]*' '[0-9A-Fa-f]*)
+							case "$_st_hex" in
+								*[!0-9A-Fa-f\ ]*) ;;
+								*)
+									_mj=$((0x${_st_hex%% *}))
+									_mn=$((0x${_st_hex##* }))
+									if [ -e "${_sys_root}/dev/char/${_mj}:${_mn}/device" ]; then
+										_n=$(readlink -f "${_sys_root}/dev/char/${_mj}:${_mn}/device" 2>/dev/null || true)
+									elif [ -e "${_sys_root}/dev/char/${_mj}:${_mn}" ]; then
+										_n=$(readlink -f "${_sys_root}/dev/char/${_mj}:${_mn}" 2>/dev/null || true)
+									fi
+									;;
+							esac
+							;;
+					esac
+				fi
+				while [ -n "$_n" ] && [ "$_n" != "/" ]; do
+					if [ -r "$_n/idVendor" ] && [ -r "$_n/idProduct" ]; then
+						_bcls=""
+						[ -r "$_n/bDeviceClass" ] && _bcls=$(cat "$_n/bDeviceClass" 2>/dev/null | tr -d ' \r\n' || true)
+						if [ "$_bcls" != "09" ]; then
+							printf '%s/modem_at_usb_%s.lock' "$_ld" "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"
+							return 0
+						fi
+					fi
+					if [ -r "$_n/vendor" ] && [ -r "$_n/device" ]; then
+						case "${_n##*/}" in ????:??:??.?) printf '%s/modem_at_pci_%s.lock' "$_ld" "$(printf '%s' "${_n##*/}" | tr -cd 'A-Za-z0-9._-')"; return 0 ;; esac
+					fi
+					_par="${_n%/*}"; [ "$_par" != "$_n" ] || break; _n="$_par"
 				done
 				;;
 		esac
 	done
-	printf '/var/lock/modem_at.lock'
+	printf '%s/modem_at.lock' "$_ld"
 }
 _resolved_lfile=$(_dd_pick_at_lock "$@")
 if [ "${_MODEM_AT_LOCKED:-0}" = "1" ]; then
 	_lock_ok=0
 	_lfile="$_resolved_lfile"
-	if [ -e /proc/self/fd/9 ] && [ -e "$_lfile" ] && command -v stat >/dev/null 2>&1; then
-		[ "$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || echo a)" = "$(stat -Lc '%d:%i' "$_lfile" 2>/dev/null || echo b)" ] && _lock_ok=1
-	elif [ -e /proc/self/fd/9 ]; then
-		_lock_ok=1
+	if [ -e /proc/self/fd/9 ] && [ -e "$_lfile" ]; then
+		if command -v stat >/dev/null 2>&1; then
+			_f9_id=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null || true)
+			_lf_id=$(stat -Lc '%d:%i' "$_lfile" 2>/dev/null || true)
+			[ -n "$_f9_id" ] && [ "$_f9_id" = "$_lf_id" ] && _lock_ok=1
+		else
+			_f9_p=$(readlink -f /proc/self/fd/9 2>/dev/null || true)
+			_lf_p=$(readlink -f "$_lfile" 2>/dev/null || true)
+			[ -n "$_f9_p" ] && [ "$_f9_p" = "$_lf_p" ] && _lock_ok=1
+		fi
 	fi
 	[ "$_lock_ok" -eq 1 ] && exec "$@"
 	unset _MODEM_AT_LOCKED

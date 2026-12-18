@@ -951,20 +951,70 @@ clip_key_for_path() {
 	printf '%s' "$k"
 }
 
+ensure_clip_lock_dir() {
+	local d="${LOCK_DIR}/cctv_clips"
+	mkdir -p "$LOCK_DIR" 2>/dev/null || return 1
+	[ ! -L "$d" ] || return 1
+	if [ ! -d "$d" ]; then
+		(umask 077; mkdir -p -m 0700 "$d") 2>/dev/null || return 1
+	fi
+	[ -d "$d" ] && [ ! -L "$d" ] || return 1
+	chmod 0700 "$d" 2>/dev/null || return 1
+	return 0
+}
+
+sweep_legacy_and_stale_clip_locks() {
+	rm -f "${LOCK_DIR}"/cctv_clip_b_*.lock 2>/dev/null || true
+	local d="${LOCK_DIR}/cctv_clips" cf="" ckey="" slk=""
+	[ -d "$d" ] && [ ! -L "$d" ] || return 0
+	for cf in $(find "$d" -maxdepth 1 -type f -name 'claim_*.lock' -mmin +30 2>/dev/null || true); do
+		[ -f "$cf" ] && [ ! -L "$cf" ] || continue
+		ckey="${cf##*/claim_}"
+		ckey="${ckey%.lock}"
+		slk=$(clip_lock_for_key "$ckey") || continue
+		(
+			lock_clip_stripe_wait 7 || exit 0
+			[ -f "$cf" ] && [ ! -L "$cf" ] || exit 0
+			if ( flock -x -n 9 2>/dev/null ) 9<"$cf"; then
+				rm -f "$cf" 2>/dev/null || true
+			fi
+		) 7>"$slk"
+	done
+}
+
+lock_clip_stripe_wait() {
+	local fd="$1" tries=40
+	while ! flock -x -n "$fd" 2>/dev/null; do
+		tries=$((tries - 1))
+		[ "$tries" -le 0 ] && return 1
+		usleep 50000 2>/dev/null || sleep 1
+	done
+	return 0
+}
+
 clip_lock_for_key() {
 	local k="$1" b=""
 	b=$(printf '%s' "$k" | cut -c1-2 | tr 'A-F' 'a-f')
 	case "$b" in [0-9a-f][0-9a-f]) ;; *) b="00" ;; esac
-	printf '%s/cctv_clip_b_%s.lock' "$LOCK_DIR" "$b"
+	ensure_clip_lock_dir >/dev/null 2>&1 || return 1
+	printf '%s/cctv_clips/b_%s.lock' "$LOCK_DIR" "$b"
+}
+
+clip_claim_for_key() {
+	local k="$1" sk=""
+	sk=$(printf '%s' "$k" | tr -cd 'A-Za-z0-9._-')
+	[ -n "$sk" ] || return 1
+	ensure_clip_lock_dir >/dev/null 2>&1 || return 1
+	printf '%s/cctv_clips/claim_%s.lock' "$LOCK_DIR" "$sk"
 }
 
 is_clip_claimed() {
-	local clip="$1" ckey="" clock=""
+	local clip="$1" ckey="" cclaim=""
 	ckey=$(clip_key_for_path "$clip")
 	[ -n "$ckey" ] || return 1
-	clock=$(clip_lock_for_key "$ckey")
-	[ -f "$clock" ] || return 1
-	( flock -x -n 9 2>/dev/null ) 9>"$clock" && return 1 || return 0
+	cclaim=$(clip_claim_for_key "$ckey") || return 1
+	[ -f "$cclaim" ] && [ ! -L "$cclaim" ] || return 1
+	( flock -x -n 9 2>/dev/null ) 9<"$cclaim" && return 1 || return 0
 }
 
 # Shared multi-format receipt retirement helper (current digest, Round 5 full-path+size, and legacy relative-path) — runs ONLY AFTER clip absence/move AND directory fsync!
@@ -1099,14 +1149,21 @@ cleanup_receipts_after_clip_gone() {
 }
 
 delete_clip_if_unclaimed() {
-	local clip="$1" ckey="" clock=""
+	local clip="$1" ckey="" clock="" cclaim=""
 	[ -e "$clip" ] || return 1
-	mkdir -p "$LOCK_DIR" 2>/dev/null || true
+	ensure_clip_lock_dir || return 1
 	ckey=$(clip_key_for_path "$clip")
 	[ -n "$ckey" ] || return 1
-	clock=$(clip_lock_for_key "$ckey")
+	clock=$(clip_lock_for_key "$ckey") || return 1
+	cclaim=$(clip_claim_for_key "$ckey") || return 1
 	(
-		flock -x -n 9 2>/dev/null || exit 75
+		lock_clip_stripe_wait 9 || exit 75
+		if [ -f "$cclaim" ]; then
+			if [ -L "$cclaim" ] || ! ( flock -x -n 8 2>/dev/null ) 8<"$cclaim"; then
+				exit 75
+			fi
+			rm -f "$cclaim" 2>/dev/null || true
+		fi
 		[ -e "$clip" ] || exit 1
 		_ev_rp=$(readlink -f "$clip" 2>/dev/null || printf '%s' "$clip")
 		_ev_sz=$(wc -c < "$clip" 2>/dev/null | tr -dc '0-9')
@@ -1159,10 +1216,16 @@ trigger_pending_uploads() {
 				if [ "$_drc" -eq 0 ] || [ "$_drc" -eq 2 ]; then
 					[ ! -e "$clip" ] && [ ! -L "$RETRY_DIR" ] && rm -f "${RETRY_DIR}/nvr_retry_${ckey}" 2>/dev/null || true
 				elif [ "$_drc" -ne 75 ]; then
-					# Write backoff ONLY while the original clip STILL exists under its per-clip lock!
-					mkdir -p "$LOCK_DIR" 2>/dev/null || true
+					# Write backoff ONLY while the original clip STILL exists and is unclaimed under its stripe/per-clip lock!
+					ensure_clip_lock_dir >/dev/null 2>&1 || true
+					_cclaim=$(clip_claim_for_key "$ckey" 2>/dev/null || true)
 					(
-						flock -x -n 9 2>/dev/null || exit 0
+						lock_clip_stripe_wait 9 || exit 0
+						if [ -n "$_cclaim" ] && [ -f "$_cclaim" ]; then
+							if [ -L "$_cclaim" ] || ! ( flock -x -n 8 2>/dev/null ) 8<"$_cclaim"; then
+								exit 0
+							fi
+						fi
 						if [ -f "$clip" ]; then
 							_n_att=$((rcnt + 1))
 							_exp=$_n_att; [ "$_exp" -gt 4 ] && _exp=4
@@ -2089,6 +2152,8 @@ master_loop() {
 		return 0
 	fi
 	write_pid_record "$PID_FILE" "$$"
+	ensure_clip_lock_dir >/dev/null 2>&1 || true
+	sweep_legacy_and_stale_clip_locks
 	trap 'rm -f "$PID_FILE" 2>/dev/null; exit 0' TERM INT EXIT
 	logger -t cloud_cam_nvr "Master NVR watchdog started [PID: $$]"
 	local _rec_chk=""
@@ -2104,6 +2169,7 @@ master_loop() {
 		record_cache_root "$CACHE_DIR"
 		reconcile_workers
 		sweep_orphan_parts
+		sweep_legacy_and_stale_clip_locks
 		# Async non-blocking upload trigger across ALL known/mounted cache roots (incl. prior root after switch)
 		trigger_pending_uploads "$MAX_CONCURRENT_UPLOADS"
 		local root="" zf="" oldf="" max_age_min=1440 cap_mb=0 buf_mb=0 oldest="" cand="" roots_nl="" flist=""
@@ -2740,6 +2806,8 @@ start_daemon_locked() {
 		return 0
 	}
 	mkdir -p "$LOCK_DIR" "$RUN_DIR"
+	ensure_clip_lock_dir >/dev/null 2>&1 || true
+	sweep_legacy_and_stale_clip_locks
 	ensure_cache_dir_safe "$CACHE_DIR" || { CACHE_DIR="/tmp/cctv_cache"; mkdir -p "$CACHE_DIR"; }
 	record_cache_root "$CACHE_DIR"
 	set_camera_record_247_atomic 1 0 || return 1
@@ -2768,6 +2836,8 @@ start_daemon() {
 reload_daemon_locked() {
 	ensure_ffmpeg || return 0
 	mkdir -p "$LOCK_DIR" "$RUN_DIR"
+	ensure_clip_lock_dir >/dev/null 2>&1 || true
+	sweep_legacy_and_stale_clip_locks
 	ensure_cache_dir_safe "$CACHE_DIR" || { CACHE_DIR="/tmp/cctv_cache"; mkdir -p "$CACHE_DIR"; }
 	record_cache_root "$CACHE_DIR"
 	sync_camera_dhcp_leases || true

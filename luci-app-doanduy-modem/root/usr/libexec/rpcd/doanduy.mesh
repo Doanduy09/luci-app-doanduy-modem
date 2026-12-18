@@ -733,6 +733,10 @@ end' 2>/dev/null | tr -dc '0-9')
 						exit 0
 					fi
 					(
+						if command -v flock >/dev/null 2>&1; then
+							exec 9>/var/run/doanduy_locate_led.lock
+							flock -n 9 || exit 0
+						fi
 						_saved=""
 						for _ld in /sys/class/leds/*; do
 							[ -w "$_ld/trigger" ] || continue
@@ -742,7 +746,7 @@ end' 2>/dev/null | tr -dc '0-9')
 							echo timer > "$_ld/trigger" 2>/dev/null || true
 						done
 						sleep 15
-						printf '%s' "$_saved" | while IFS='\|' read -r _ld _ot; do
+						printf '%s' "$_saved" | while IFS='|' read -r _ld _ot; do
 							[ -n "$_ld" ] && [ -w "$_ld/trigger" ] && echo "$_ot" > "$_ld/trigger" 2>/dev/null || true
 						done
 					) </dev/null >/dev/null 2>&1 &

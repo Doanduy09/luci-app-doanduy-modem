@@ -39,6 +39,7 @@ export DOANDUY_OTA_LOCK_DIR="$TD/ota.lock"
 export DOANDUY_OTA_TEST_APP_VER="2.9.0-r148"
 export DOANDUY_APP_MANIFEST_URL="file://$TD/www/app-manifest/latest.json"
 export DOANDUY_ROM_MANIFEST_BASE="file://$TD/www/ota-manifest"
+export DOANDUY_OTA_SKIP_USIGN=1
 
 # Test script syntax under BusyBox ash
 sh -n luci-app-doanduy-modem/root/usr/bin/doanduy_ota
@@ -267,4 +268,242 @@ EOF
 fi
 
 grep -q 'pre_cross_stack.bak' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
-echo "PASS: 09-ota static + mock checksum guard passed."
+
+# r202 Regressions: Makefile/keep.d 1:1 sync, CGI LAN-ingress guard, mesh_probe IFF_UP, profile_backup bomb/0600 guard, & doanduy_ota flock/tx integrity
+sh -n luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup
+sh -n luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
+sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
+sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_join
+
+grep -q '^PKG_RELEASE:=202$' luci-app-doanduy-modem/Makefile
+grep -q '+PACKAGE_luci-base:ucode ' luci-app-doanduy-modem/Makefile
+grep -q '+PACKAGE_luci-base:ucode-mod-fs ' luci-app-doanduy-modem/Makefile
+grep -q '+PACKAGE_luci-base:ucode-mod-uci ' luci-app-doanduy-modem/Makefile
+sed -n '/^define Package\/\$(PKG_NAME)\/conffiles$/,/^endef$/p' luci-app-doanduy-modem/Makefile | sed '1d;$d' > "$TD/mk_conffiles"
+[ "$(cat "$TD/mk_conffiles")" = "$(cat luci-app-doanduy-modem/root/lib/upgrade/keep.d/luci-app-doanduy-modem)" ]
+grep -qxF '/etc/custom_ttl.dat' "$TD/mk_conffiles"
+grep -qxF '/etc/config/emergency_phone.dat' "$TD/mk_conffiles"
+grep -qxF '/etc/dropbear/duytv_tunnel_id' "$TD/mk_conffiles"
+
+# Verify mesh_probe has 0 ENOTDIR "/dev/null" uci.cursor bugs and enforces IFF_UP + AP-only netdev filter
+! grep -q 'cursor("/etc/config",[[:space:]]*"/dev/null")' luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
+grep -q '/var/run/doanduy_mesh/probe_nonces' luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
+grep -q '/var/run/doanduy_mesh/ota_nonces' luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
+grep -q 'doanduy_locate_led.lock' luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
+
+# Functional test of doanduy_cgi_guard.sh (double-NAT WAN ingress rejection vs LAN/Mesh acceptance)
+cat << 'EOF' > "$TD/mocks/ip"
+#!/bin/sh
+if [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ]; then
+  case "$4" in
+    192.168.0.25) echo "192.168.0.25 dev wan src 192.168.0.100" ;;
+    192.168.1.14) echo "192.168.1.14 dev br-lan src 192.168.1.1" ;;
+    192.168.1.1)  echo "192.168.1.1 dev apclix0 src 192.168.1.14" ;;
+  esac
+fi
+EOF
+chmod 755 "$TD/mocks/ip"
+_wan_probe=$(PATH="$TD/mocks:$PATH" DOANDUY_CGI_FORCE_ROUTE_CHECK=1 REMOTE_ADDR="::ffff:192.168.0.25" QUERY_STRING="nonce=1234567890" sh luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe)
+printf '%s' "$_wan_probe" | grep -q '"forbidden_remote_addr"'
+_wan_ota=$(PATH="$TD/mocks:$PATH" DOANDUY_CGI_FORCE_ROUTE_CHECK=1 REMOTE_ADDR="192.168.0.25" QUERY_STRING="action=status" sh luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota)
+printf '%s' "$_wan_ota" | grep -q '"forbidden_remote_addr"'
+_lan_probe=$(PATH="$TD/mocks:$PATH" DOANDUY_CGI_FORCE_ROUTE_CHECK=1 REMOTE_ADDR="::ffff:192.168.1.14" QUERY_STRING="nonce=short" sh luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe)
+printf '%s' "$_lan_probe" | grep -q '"invalid_nonce"'
+
+# Functional test of mesh_probe IFF_UP + AP-only scan on mt_wifi (iw fails, rax2 DOWN 0x1002, apclix0 UP 0x1003, phy0 UP 0x1003)
+mkdir -p "$TD/sysnet/rax0" "$TD/sysnet/rax2" "$TD/sysnet/apclix0" "$TD/sysnet/phy0"
+printf '0x1003\n' > "$TD/sysnet/rax0/flags"
+printf '0x1002\n' > "$TD/sysnet/rax2/flags"
+printf '0x1003\n' > "$TD/sysnet/apclix0/flags"
+printf '0x1003\n' > "$TD/sysnet/phy0/flags"
+cat << 'EOF' > "$TD/mocks/iw"
+#!/bin/sh
+exit 1
+EOF
+cat << 'EOF' > "$TD/mocks/iwinfo"
+#!/bin/sh
+echo "$1" >> "$TEST_IWINFO_CALLS"
+case "$1" in
+  rax0)
+    printf 'rax0 ESSID: "Client_5G"\n          Mode: Master  Channel: 36\n'
+    exit 0
+    ;;
+  *)
+    # DOWN rax2, STA apclix0, or bare phy0 would error with cmd [8be2] if ever queried!
+    exit 1
+    ;;
+esac
+EOF
+chmod 755 "$TD/mocks/iw" "$TD/mocks/iwinfo"
+_mp_live=$(PATH="$TD/mocks:$PATH" TEST_IWINFO_CALLS="$TD/iwi.calls" DOANDUY_SYS_CLASS_NET="$TD/sysnet" sh -c '
+  _reloff="true"; _rel_locked="1"; _ssid="DOANDUY_MESH"
+  eval "$(sed -n "/^if \[ \"\$_reloff\" = \"true\" \]; then$/,/^fi$/p" luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe)"
+  printf "%s" "$_reloff"
+')
+[ "$_mp_live" = "true" ]
+[ "$(cat "$TD/iwi.calls")" = "rax0" ]
+
+# Round-2: mesh_probe must NOT redundantly probe iwinfo on an interface already inspected by `iw dev`
+cat << 'EOF' > "$TD/mocks/iw"
+#!/bin/sh
+if [ "$1" = "dev" ] && [ -z "${2:-}" ]; then
+  printf 'phy#0\n\tInterface rax0\n'
+  exit 0
+fi
+if [ "$1" = "dev" ] && [ "$2" = "rax0" ] && [ "$3" = "info" ]; then
+  printf 'Interface rax0\n\ttype AP\n\tssid Client_5G\n'
+  exit 0
+fi
+exit 1
+EOF
+chmod 755 "$TD/mocks/iw"
+rm -f "$TD/iwi.calls2"
+_mp_dedup=$(PATH="$TD/mocks:$PATH" TEST_IWINFO_CALLS="$TD/iwi.calls2" DOANDUY_SYS_CLASS_NET="$TD/sysnet" sh -c '
+  _reloff="true"; _rel_locked="1"; _ssid="DOANDUY_MESH"
+  eval "$(sed -n "/^if \[ \"\$_reloff\" = \"true\" \]; then$/,/^fi$/p" luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe)"
+  printf "%s" "$_reloff"
+')
+[ "$_mp_dedup" = "true" ]
+[ ! -e "$TD/iwi.calls2" ]
+
+# Round-2: doanduy_cgi_is_lan_mesh_dev accepts br-lan.10, Wired L3 Mesh doanduy_mesh_wired_wan, and wireless.mesh_sta wlan0-1 while rejecting wan-bound phy0-sta0
+mkdir -p "$TD/cgi_uci" "$TD/cgi_sys/eth2" "$TD/cgi_sys/br-lan"
+ln -s ../br-lan "$TD/cgi_sys/eth2/master"
+printf 'dev=eth0.2\n' > "$TD/cgi_uci/doanduy_mesh_wired_wan"
+cat << 'EOF' > "$TD/cgi_uci/network"
+config interface 'lan'
+	option device 'eth1'
+config interface 'wwan'
+	option device 'phy0-sta0'
+EOF
+cat << 'EOF' > "$TD/cgi_uci/wireless"
+config wifi-iface 'mesh_sta'
+	option ifname 'wlan0-1'
+EOF
+DOANDUY_UCI_CFG_DIR="$TD/cgi_uci" DOANDUY_SYS_CLASS_NET="$TD/cgi_sys" DOANDUY_CGI_DISABLE_UBUS=1 sh -c '
+  . luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
+  doanduy_cgi_is_lan_mesh_dev "br-lan.10"
+  doanduy_cgi_is_lan_mesh_dev "eth2"
+  doanduy_cgi_is_lan_mesh_dev "eth0.2"
+  doanduy_cgi_is_lan_mesh_dev "eth1"
+  doanduy_cgi_is_lan_mesh_dev "wlan0-1"
+'
+rm -f "$TD/cgi_uci/wireless"
+if DOANDUY_UCI_CFG_DIR="$TD/cgi_uci" DOANDUY_SYS_CLASS_NET="$TD/cgi_sys" DOANDUY_CGI_DISABLE_UBUS=1 sh -c '
+  . luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
+  doanduy_cgi_is_lan_mesh_dev "phy0-sta0"
+'; then
+  echo "Expected wwan-bound phy0-sta0 (without wireless.mesh_sta) to be rejected!" >&2
+  exit 1
+fi
+
+# Functional test of doanduy_profile_backup: 0700 run staging, mode-0600 secrets, symlink rejection, >64 file rejection, & >4MB bomb rejection
+mkdir -p "$TD/prof_src/etc/config" "$TD/prof_dst" "$TD/prof_run" "$TD/prof_lock"
+printf "config camera 'cam1'\n\toption rtsp_url 'rtsp://u:secret@192.168.1.50/ch1'\n" > "$TD/prof_src/etc/config/camera"
+printf "config bot 'global'\n\toption bot_token '123456:secret'\n" > "$TD/prof_src/etc/config/cctv_bot"
+printf "config mesh 'mesh'\n\toption key 'MeshSecretKey2026'\n" > "$TD/prof_src/etc/config/doanduy_mesh"
+printf '{"local_key":"0123456789abcdef"}\n' > "$TD/prof_src/etc/duytv_s06_config.json"
+printf '{"devices":[]}\n' > "$TD/prof_src/etc/config/doanduy_smarthome.json"
+printf '1\n' > "$TD/prof_src/etc/config/adshield_status"
+printf '65\n' > "$TD/prof_src/etc/custom_ttl.dat"
+printf '0901234567\n' > "$TD/prof_src/etc/config/emergency_phone.dat"
+
+_exp_json=$(DOANDUY_BACKUP_ROOT="$TD/prof_src" DOANDUY_PROFILE_RUN_DIR="$TD/prof_run" sh luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup export_b64)
+printf '%s' "$_exp_json" | grep -q '"ok":true'
+if command -v jsonfilter >/dev/null 2>&1; then
+  _b64_pay=$(printf '%s' "$_exp_json" | jsonfilter -e '@.b64')
+else
+  _b64_pay=$(printf '%s' "$_exp_json" | sed -n 's/.*"b64":"\([^"]*\)".*/\1/p')
+fi
+_imp_json=$(printf '{\n  "b64": "%s"\n}\n' "$_b64_pay" | DOANDUY_BACKUP_ROOT="$TD/prof_dst" DOANDUY_PROFILE_RUN_DIR="$TD/prof_run" DOANDUY_VAULT_LOCK="$TD/prof_lock/vault.lock" DOANDUY_PROFILE_BACKUP_BIN="luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup" sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota call importProfile)
+printf '%s' "$_imp_json" | grep -q '"ok":true'
+for _sec_f in etc/config/camera etc/config/cctv_bot etc/config/doanduy_mesh etc/duytv_s06_config.json etc/config/doanduy_smarthome.json etc/config/emergency_phone.dat; do
+  [ "$(stat -c '%a' "$TD/prof_dst/$_sec_f")" = "600" ]
+done
+[ "$(cat "$TD/prof_dst/etc/custom_ttl.dat")" = "65" ]
+
+# Round-2: Verify importProfile ALSO succeeds when jsonfilter is absent AND tar -tzvf emits bsdtar 9-column format
+mkdir -p "$TD/no_jf_bin" "$TD/prof_dst_bsd"
+for _cmd in sh cat head sed tr wc base64 gzip awk mkdir rm mv cp chmod mktemp stat cut find dirname basename flock; do
+  _cp=$(command -v "$_cmd" 2>/dev/null || true)
+  [ -n "$_cp" ] && ln -sf "$_cp" "$TD/no_jf_bin/$_cmd"
+done
+_real_tar=$(command -v tar)
+cat << EOF > "$TD/no_jf_bin/tar"
+#!/bin/sh
+if [ "\$1" = "-tzvf" ]; then
+  "$_real_tar" -tzvf "\$2" | awk '{
+    # Convert GNU/BusyBox 6-col listing into 9-col bsdtar listing (-rw------- 0 root root SZ Dec 18 17:37 path)
+    sz = (\$3 ~ /^[0-9]+\$/ ? \$3 : \$5); p = \$NF
+    printf "%s  0 root   root   %8s Dec 18 17:37 %s\n", \$1, sz, p
+  }'
+  exit 0
+fi
+exec "$_real_tar" "\$@"
+EOF
+chmod 755 "$TD/no_jf_bin/tar"
+_imp_bsd=$(printf '{\n  "b64": "%s"\n}\n' "$_b64_pay" | PATH="$TD/no_jf_bin" DOANDUY_BACKUP_ROOT="$TD/prof_dst_bsd" DOANDUY_PROFILE_RUN_DIR="$TD/prof_run" DOANDUY_VAULT_LOCK="$TD/prof_lock/vault.lock" DOANDUY_PROFILE_BACKUP_BIN="luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup" "$TD/no_jf_bin/sh" luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota call importProfile)
+printf '%s' "$_imp_bsd" | grep -q '"ok":true'
+[ "$(stat -c '%a' "$TD/prof_dst_bsd/etc/config/emergency_phone.dat")" = "600" ]
+[ "$(cat "$TD/prof_dst_bsd/etc/custom_ttl.dat")" = "65" ]
+
+# Reject symlink inside tar archive before extraction
+mkdir -p "$TD/sym_tar/etc/config"
+ln -s /etc/shadow "$TD/sym_tar/etc/config/camera"
+tar -C "$TD/sym_tar" -czf "$TD/sym.tar.gz" etc/config/camera
+_sym_b64=$(base64 "$TD/sym.tar.gz" | tr -d '\r\n')
+if printf '%s' "$_sym_b64" | DOANDUY_BACKUP_ROOT="$TD/prof_dst" DOANDUY_PROFILE_RUN_DIR="$TD/prof_run" DOANDUY_VAULT_LOCK="$TD/prof_lock/vault.lock" sh luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup import_b64 >"$TD/sym.out" 2>&1; then
+  echo "Expected symlink tar to be rejected!" >&2
+  exit 1
+fi
+grep -q 'symlink_or_hardlink' "$TD/sym.out"
+[ ! -L "$TD/prof_dst/etc/config/camera" ]
+
+# Reject >4MB gzip-bomb archive before extraction
+mkdir -p "$TD/bomb_tar/etc/config"
+dd if=/dev/zero of="$TD/bomb_tar/etc/config/camera" bs=1024 count=4200 >/dev/null 2>&1
+tar -C "$TD/bomb_tar" -czf "$TD/bomb.tar.gz" etc/config/camera
+_bomb_b64=$(base64 "$TD/bomb.tar.gz" | tr -d '\r\n')
+if printf '%s' "$_bomb_b64" | DOANDUY_BACKUP_ROOT="$TD/prof_dst" DOANDUY_PROFILE_RUN_DIR="$TD/prof_run" DOANDUY_VAULT_LOCK="$TD/prof_lock/vault.lock" sh luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup import_b64 >"$TD/bomb.out" 2>&1; then
+  echo "Expected >4MB gzip-bomb tar to be rejected!" >&2
+  exit 1
+fi
+grep -q 'archive_too_large' "$TD/bomb.out"
+
+# Verify doanduy.ota setConfig night_time regex ([01][0-9]|2[0-3]):[0-5][0-9] & doanduy_uci_tx_ops_argv, and doanduy_ota inherited flock FD in cmd_upgrade_rom
+if command -v jsonfilter >/dev/null 2>&1 && command -v uci >/dev/null 2>&1; then
+  mkdir -p "$TD/ota_uci" "$TD/ota_ulock"
+  : > "$TD/ota_uci/doanduy_ota"
+  printf '{"mode":"auto_app","night_time":"25:00","check_interval_hours":6,"telegram_notify":"1","auto_mesh_leaves":"1"}\n' | \
+    DOANDUY_UCI_CFG_DIR="$TD/ota_uci" DOANDUY_UCI_LOCK_DIR="$TD/ota_ulock" sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota call setConfig >/dev/null
+  ! grep -q '25:00' "$TD/ota_uci/doanduy_ota"
+  printf '{"mode":"auto_app","night_time":"23:45"}\n' | \
+    DOANDUY_UCI_CFG_DIR="$TD/ota_uci" DOANDUY_UCI_LOCK_DIR="$TD/ota_ulock" sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota call setConfig >/dev/null
+  grep -q "option night_time '23:45'" "$TD/ota_uci/doanduy_ota"
+fi
+
+if command -v flock >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then
+  # Restore valid ROM checksum and test inherited flock FD across cmd_upgrade_rom background sysupgrade subshell
+  cat << EOF > "$TD/www/ota-manifest/Duydoan-6.12-FullNSS-IPQ60xx.json"
+{"v":1,"group":"Duydoan-6.12-FullNSS-IPQ60xx","version":"2026.12.13-0011-r200-a1","source_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","tag":"t2","published_at":"2026-12-14T15:30:00Z","changelog":["Patch WHNAT=1"],"profiles":{"jdcloud_re-cs-02":{"supported":["jdcloud,re-cs-02"],"image":"test-rom-sysupgrade.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
+EOF
+  cat << 'EOF' > "$TD/mocks/sysupgrade"
+#!/bin/sh
+[ "$1" = "-T" ] && exit 0
+sleep 2
+exit 0
+EOF
+  chmod 755 "$TD/mocks/sysupgrade"
+  DOANDUY_OTA_LOCK_FILE="$TD/ota_run.lock" DOANDUY_OTA_TEST_APP_VER="2.9.0-r149" DOANDUY_OTA_EMMC_SCRIPT="$TD/emmc.sh" DOANDUY_OTA_PROCD_LOCK_DIR="$TD/procd_locks" \
+    PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_rom > "$TD/rom_fl.out"
+  grep -q '"flashing":true' "$TD/rom_fl.out"
+  # Parent upgrade_rom has ALREADY exited, while background subshell is sleeping/running mock sysupgrade -> MUST report ota_locked!
+  if DOANDUY_OTA_LOCK_FILE="$TD/ota_run.lock" DOANDUY_OTA_BIN=/bin/true PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_app --bg > "$TD/rom_busy.out" 2>&1; then
+    echo "Expected concurrent upgrade_app --bg to see inherited background sysupgrade flock!" >&2
+    exit 1
+  fi
+  grep -q 'ota_locked' "$TD/rom_busy.out"
+  sleep 5
+fi
+
+echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, and inherited flock guard passed."

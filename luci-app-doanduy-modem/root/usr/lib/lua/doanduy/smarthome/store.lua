@@ -438,9 +438,9 @@ local function build_default_registry(cfg, lan_hosts)
       kind = "tuya_ir",
       name = "Cục Hồng Ngoại S06 Pro",
       room = "Phòng ngủ",
-      ip = cfg.ip or "192.168.1.130",
+      ip = cfg.ip or "",
       mac = (cfg.mac or ""):lower(),
-      device_id = cfg.device_id or "a3fc144d9c06ae63b5bqj0",
+      device_id = cfg.device_id or "",
       control_type = tonumber(cfg.control_type) or 1,
       is_default = true,
     }
@@ -587,6 +587,120 @@ local function dedupe_device_buttons(d)
   return changed
 end
 
+local DEVICE_HEAL_URL_FIELDS = {
+  "on_url", "off_url", "status_url", "web_url", "url", "stream_url", "snapshot_url", "rtsp_url",
+}
+
+local function rewrite_url_host_ip(u, old_ip, new_ip)
+  if type(u) ~= "string" or u == "" or old_ip == "" or new_ip == "" or old_ip == new_ip then
+    return u, false
+  end
+  local esc_old = old_ip:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
+  local rep_new = new_ip:gsub("%%", "%%%%")
+  local out, n1 = u:gsub("^(https?://[^/@%?#]*@)" .. esc_old .. "([:/%?#])", "%1" .. rep_new .. "%2", 1)
+  if n1 == 0 then
+    out, n1 = u:gsub("^(https?://[^/@%?#]*@)" .. esc_old .. "$", "%1" .. rep_new, 1)
+  end
+  if n1 == 0 then
+    out, n1 = u:gsub("^(https?://)" .. esc_old .. "([:/%?#])", "%1" .. rep_new .. "%2", 1)
+  end
+  if n1 == 0 then
+    out, n1 = u:gsub("^(https?://)" .. esc_old .. "$", "%1" .. rep_new, 1)
+  end
+  if n1 == 0 then
+    out, n1 = u:gsub("^(rtsps?://[^/@%?#]*@)" .. esc_old .. "([:/%?#])", "%1" .. rep_new .. "%2", 1)
+  end
+  if n1 == 0 then
+    out, n1 = u:gsub("^(rtsps?://[^/@%?#]*@)" .. esc_old .. "$", "%1" .. rep_new, 1)
+  end
+  if n1 == 0 then
+    out, n1 = u:gsub("^(rtsps?://)" .. esc_old .. "([:/%?#])", "%1" .. rep_new .. "%2", 1)
+  end
+  if n1 == 0 then
+    out, n1 = u:gsub("^(rtsps?://)" .. esc_old .. "$", "%1" .. rep_new, 1)
+  end
+  return out, (n1 > 0)
+end
+
+local function extract_url_host_ip(u)
+  if type(u) ~= "string" or u == "" then return "" end
+  local ip = u:match("^https?://[^/@%?#]*@(%d+%.%d+%.%d+%.%d+)[:/%?#]")
+    or u:match("^https?://[^/@%?#]*@(%d+%.%d+%.%d+%.%d+)$")
+    or u:match("^https?://(%d+%.%d+%.%d+%.%d+)[:/%?#]")
+    or u:match("^https?://(%d+%.%d+%.%d+%.%d+)$")
+    or u:match("^rtsps?://[^/@%?#]*@(%d+%.%d+%.%d+%.%d+)[:/%?#]")
+    or u:match("^rtsps?://[^/@%?#]*@(%d+%.%d+%.%d+%.%d+)$")
+    or u:match("^rtsps?://(%d+%.%d+%.%d+%.%d+)[:/%?#]")
+    or u:match("^rtsps?://(%d+%.%d+%.%d+%.%d+)$")
+  if ip and net.is_private_lan_ip(ip, false) then return ip end
+  return ""
+end
+
+local function heal_device_ip(dev, lan_hosts)
+  if type(dev) ~= "table" or type(lan_hosts) ~= "table" then return false end
+  local tgt_mac = trim(dev.mac or ""):lower()
+  if tgt_mac == "" or tgt_mac == "00:00:00:00:00:00" then return false end
+  local cur_ip = trim(dev.ip or "")
+  local url_ip = ""
+  if cur_ip == "" then
+    for _, uf in ipairs(DEVICE_HEAL_URL_FIELDS) do
+      url_ip = extract_url_host_ip(dev[uf])
+      if url_ip ~= "" then break end
+    end
+    if url_ip == "" and type(dev.actions) == "table" then
+      for _, act in ipairs(dev.actions) do
+        if type(act) == "table" then
+          local aip = trim(act.ip or "")
+          if aip ~= "" and net.is_private_lan_ip(aip, false) then url_ip = aip; break end
+          url_ip = extract_url_host_ip(act.url)
+          if url_ip ~= "" then break end
+        end
+      end
+    end
+  end
+  local cur_entry = (cur_ip ~= "" and type(lan_hosts[cur_ip]) == "table") and lan_hosts[cur_ip] or nil
+  if cur_entry and trim(cur_entry.mac or ""):lower() == tgt_mac and cur_entry.online == true then
+    return false
+  end
+  local best_ip = nil
+  local best_online = false
+  for k, h in pairs(lan_hosts) do
+    if type(h) == "table" and trim(h.mac or ""):lower() == tgt_mac then
+      local cand_ip = (type(k) == "string" and k:match("^%d+%.%d+%.%d+%.%d+$")) and k or trim(h.ip or "")
+      if cand_ip ~= "" and net.is_private_lan_ip(cand_ip, false) then
+        local is_on = (h.online == true)
+        if not best_ip or (is_on and not best_online) then
+          best_ip = cand_ip
+          best_online = is_on
+        end
+      end
+    end
+  end
+  if not best_ip or best_ip == "" or best_ip == cur_ip then
+    return false
+  end
+  local old_ip = (cur_ip ~= "") and cur_ip or url_ip
+  dev.ip = best_ip
+  if old_ip ~= "" and old_ip ~= best_ip then
+    for _, uf in ipairs(DEVICE_HEAL_URL_FIELDS) do
+      if type(dev[uf]) == "string" and dev[uf] ~= "" then
+        dev[uf] = rewrite_url_host_ip(dev[uf], old_ip, best_ip)
+      end
+    end
+    if type(dev.actions) == "table" then
+      for _, act in ipairs(dev.actions) do
+        if type(act) == "table" then
+          if trim(act.ip or "") == old_ip then act.ip = best_ip end
+          if type(act.url) == "string" and act.url ~= "" then
+            act.url = rewrite_url_host_ip(act.url, old_ip, best_ip)
+          end
+        end
+      end
+    end
+  end
+  return true, best_ip
+end
+
 local function load_registry(cfg, lan_hosts, readonly)
   cfg = type(cfg) == "table" and cfg or {}
   if not readonly then
@@ -684,6 +798,9 @@ local function load_registry(cfg, lan_hosts, readonly)
       changed = true
     end
     if dedupe_device_buttons(d) then
+      changed = true
+    end
+    if heal_device_ip(d, lan_hosts) then
       changed = true
     end
     if d.local_key and d.local_key ~= "" then
@@ -1482,6 +1599,47 @@ local function build_public_controllers(reg, cfg, lan_hosts, probe_primary, read
   return out, (type(voice_st) == "table" or type(hub_st) == "table"), voice_st
 end
 
+local function status_payload(reg, cfg, lan_hosts, cfg_err)
+  reg = type(reg) == "table" and reg or {}
+  lan_hosts = type(lan_hosts) == "table" and lan_hosts or {}
+  for _, d in ipairs(reg.devices or {}) do
+    heal_device_ip(d, lan_hosts)
+  end
+  local ctrls, voice_ok, voice_st = build_public_controllers(reg, cfg, lan_hosts, true, true)
+  local primary = ctrls[1] or {}
+  local rooms_seen, rooms = {}, {}
+  local function add_room(r)
+    r = trim(r)
+    if r ~= "" and not rooms_seen[r] then rooms_seen[r] = true; rooms[#rooms + 1] = r end
+  end
+  for _, c in ipairs(ctrls) do add_room(c.room) end
+  for _, d in ipairs(reg.devices or {}) do add_room(d.room) end
+  local vstats = (type(voice_st) == "table" and type(voice_st.stats) == "table") and voice_st.stats or {}
+  local vhist = (type(voice_st) == "table" and type(voice_st.history) == "table") and voice_st.history or {}
+  return {
+    ok = not (reg._corrupt == true),
+    registry_corrupt = (reg._corrupt == true) or nil,
+    s06_cfg_error = cfg_err or nil,
+    code = (reg._corrupt == true) and (reg._error or "registry_corrupt") or nil,
+    message = (reg._corrupt == true) and reg._message or nil,
+    hub = primary,
+    controllers = ctrls,
+    devices = sanitize_public_devices(reg.devices or {}),
+    lan_tvs = read_lan_tvs(),
+    rooms = rooms,
+    voice_hub_ok = voice_ok,
+    voice_hub = {
+      ok = (type(voice_st) == "table"),
+      uptime_s = (type(voice_st) == "table" and tonumber(voice_st.uptime_s)) or 0,
+      esp32_pings = tonumber(vstats.esp32_pings) or 0,
+      esp32_packets = tonumber(vstats.esp32_packets) or 0,
+      stt_ok = tonumber(vstats.stt_ok) or 0,
+      executed = tonumber(vstats.executed) or 0,
+      last_cmd = (#vhist > 0) and tostring(vhist[#vhist]) or "",
+    },
+  }
+end
+
 return {
   S06_CFG_FILE = S06_CFG_FILE,
   DEVICES_FILE = DEVICES_FILE,
@@ -1506,6 +1664,7 @@ return {
   recover_pending_journal = recover_pending_journal,
   find_controller = find_controller,
   heal_controller_ip = heal_controller_ip,
+  heal_device_ip = heal_device_ip,
   sync_primary_cfg = sync_primary_cfg,
   sanitize_url = sanitize_url,
   classify_sanitize_url = classify_sanitize_url,
@@ -1518,5 +1677,6 @@ return {
   sanitize_public_devices = sanitize_public_devices,
   read_lan_tvs = read_lan_tvs,
   build_public_controllers = build_public_controllers,
+  status_payload = status_payload,
 }
 -- [/VERIFIED-GOLDEN]

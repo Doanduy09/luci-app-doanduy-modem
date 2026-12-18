@@ -117,6 +117,7 @@ local function exec_argv(bin, args)
 		return false, "", -1
 	end
 end
+local run_exec_argv = exec_argv
 
 -- Spawn detached background argv command (NO /bin/sh!), returning true iff fork+grandchild launch succeeded
 local function spawn_bg_argv(bin, args)
@@ -1168,10 +1169,14 @@ local function handle_status()
 	local allow_wg_wans = (uci_get("doanduy_mwan.main.allow_wg_wans") == "1")
 	local allow_mesh_donor_wans = (uci_get("doanduy_mwan.main.allow_mesh_donor_wans") ~= "0")
 	local ipv6_mode = uci_get("doanduy_mwan.main.ipv6_mode")
-	if ipv6_mode ~= "block_leak" and ipv6_mode ~= "passthrough" then ipv6_mode = "block_leak" end
+	if ipv6_mode ~= "block_leak" and ipv6_mode ~= "passthrough" and ipv6_mode ~= "allow" then ipv6_mode = "block_leak" end
 	local mss_clamp = (uci_get("doanduy_mwan.main.mss_clamp") ~= "0")
 	local auto_lan_shift = (uci_get("doanduy_mwan.main.auto_lan_shift") ~= "0")
 	local hold_sec = tonumber(uci_get("doanduy_mwan.main.banking_hold_sec")) or 20
+	local wwan_cake_en = (uci_get("doanduy_mwan.main.wwan_cake_en") == "1")
+	local wwan_cake_up_mbps = tonumber(uci_get("doanduy_mwan.main.wwan_cake_up_mbps")) or 45
+	if wwan_cake_up_mbps < 5 then wwan_cake_up_mbps = 5 elseif wwan_cake_up_mbps > 1000 then wwan_cake_up_mbps = 1000 end
+	wwan_cake_up_mbps = math.floor(wwan_cake_up_mbps)
 	local wed_raw = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
 	local wifi_uplinks = list_active_wifi_uplinks()
 	local primary_wifi = wifi_uplinks[1] or nil
@@ -1230,7 +1235,9 @@ local function handle_status()
 			bank_wan = uci_get("doanduy_mwan.main.bank_wan"),
 			banking_hold_sec = hold_sec,
 			game_hosts = uci_get("doanduy_mwan.main.game_host"),
-			banking_hosts = uci_get("doanduy_mwan.main.banking_host")
+			banking_hosts = uci_get("doanduy_mwan.main.banking_host"),
+			wwan_cake_en = wwan_cake_en,
+			wwan_cake_up_mbps = wwan_cake_up_mbps
 		},
 		system = {
 			lan_ip = uci_get("network.lan.ipaddr"),
@@ -1981,7 +1988,7 @@ local function handle_set_config(req)
 		end
 	end
 	if req.ipv6_mode ~= nil and req.ipv6_mode ~= "" then
-		if req.ipv6_mode ~= "block_leak" and req.ipv6_mode ~= "passthrough" then
+		if req.ipv6_mode ~= "block_leak" and req.ipv6_mode ~= "passthrough" and req.ipv6_mode ~= "allow" then
 			return { success = false, message = "Chế độ ipv6_mode không hợp lệ!" }
 		end
 	end
@@ -2902,32 +2909,43 @@ elseif cmd == "call" then
 			if not ok_s then return { success = false, message = "Gửi gói đánh thức Wake-on-LAN thất bại!" } end
 			return { success = true, message = "⚡ Đã gửi gói đánh thức Wake-on-LAN (UDP:9) tới " .. mac .. "!" }
 		elseif method == "setWwanCake" then
-			local en = (req.enable == true or tostring(req.enable) == "1" or tostring(req.enable) == "true")
-			local up = tonumber(req.up_mbps) or 45
+			local en = (type(req) == "table") and (req.enable == true or tostring(req.enable) == "1" or tostring(req.enable) == "true")
+			local up = tonumber(type(req) == "table" and req.up_mbps or nil) or 45
 			if up < 5 then up = 5 elseif up > 1000 then up = 1000 end
 			up = math.floor(up)
-			os.execute(string.format("uci -q set doanduy_mwan.main=mwan; uci -q set doanduy_mwan.main.wwan_cake_en=%d; uci -q set doanduy_mwan.main.wwan_cake_up_mbps=%d; uci -q commit doanduy_mwan", en and 1 or 0, up))
-			local applied = {}
-			local p = io.popen("ls /sys/class/net 2>/dev/null", "r")
-			if p then
-				for dev in p:lines() do
-					if dev:match("^[A-Za-z0-9_.-]+$") and (dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") or dev:match("^usb%d")) then
-						if en then
-							local rc = os.execute(string.format("tc qdisc replace dev %s root cake bandwidth %dMbit besteffort nat dual-srchost 2>/dev/null", dev, up))
-							if rc == 0 or rc == true then applied[#applied + 1] = dev end
-						else
-							os.execute(string.format("tc qdisc del dev %s root 2>/dev/null", dev))
-							applied[#applied + 1] = dev
+			return with_rpcd_lock(function()
+				local tx_rc = uci_tx_commit_pkg("doanduy_mwan", {
+					"set main=mwan",
+					"set main.wwan_cake_en=" .. (en and "1" or "0"),
+					"set main.wwan_cake_up_mbps=" .. tostring(up)
+				}, true)
+				if tx_rc ~= 0 and tx_rc ~= 3 then
+					return { success = false, message = "Lỗi lưu cấu hình CAKE Egress vào UCI!" }
+				end
+				local applied = {}
+				local it = nixio_fs.dir("/sys/class/net")
+				if it then
+					for dev in it do
+						if dev:match("^[A-Za-z0-9_.-]+$") and (dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") or dev:match("^usb%d")) then
+							if en then
+								local ok_tc = run_exec_argv("tc", { "qdisc", "replace", "dev", dev, "root", "cake", "bandwidth", tostring(up) .. "Mbit", "besteffort", "nat", "dual-srchost" })
+								if ok_tc then applied[#applied + 1] = dev end
+							else
+								run_exec_argv("tc", { "qdisc", "del", "dev", dev, "root" })
+								applied[#applied + 1] = dev
+							end
 						end
 					end
+					table.sort(applied)
 				end
-				p:close()
-			end
-			if en then
-				return { success = true, enabled = true, up_mbps = up, devices = applied, message = (#applied > 0) and ("🚀 Đã bật CAKE Egress " .. up .. " Mbps trên " .. table.concat(applied, ", ") .. " (giữ nguyên 100% tốc độ LAN NSS/WED/PPE)!") or ("Đã lưu cấu hình CAKE Egress " .. up .. " Mbps (sẽ áp dụng khi cổng 5G WWAN lên mạng).") }
-			else
-				return { success = true, enabled = false, up_mbps = up, devices = applied, message = "Đã tắt CAKE Egress trên cổng 5G WWAN." }
-			end
+				run_exec_argv("/usr/bin/doanduy_mwan", { "reload" })
+				local devs_out = (#applied > 0) and applied or EMPTY_ARR
+				if en then
+					return { success = true, enabled = true, up_mbps = up, devices = devs_out, message = (#applied > 0) and ("🚀 Đã bật CAKE Egress " .. up .. " Mbps trên " .. table.concat(applied, ", ") .. " (giữ nguyên 100% tốc độ LAN NSS/WED/PPE)!") or ("Đã lưu cấu hình CAKE Egress " .. up .. " Mbps (sẽ áp dụng khi cổng 5G WWAN lên mạng).") }
+				else
+					return { success = true, enabled = false, up_mbps = up, devices = devs_out, message = "Đã tắt CAKE Egress trên cổng 5G WWAN." }
+				end
+			end)
 		else
 			return { success = false, message = "Unknown method" }
 		end

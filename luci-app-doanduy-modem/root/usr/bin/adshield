@@ -2387,6 +2387,50 @@ _ad_cmd_off() {
     echo '{"success":true,"status":"inactive","rules":0,"family":0,"dns_hijack":0,"message":"Đã tắt Micro AdShield, gỡ bỏ quy tắc DNS Hijack."}'
 }
 
+_ad_validate_domain() {
+    local raw="${1:-}" d="" _nl='
+'
+    case "$raw" in
+        *"$_nl"*|*"$(printf '\r')"*) return 1 ;;
+    esac
+    d=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|^https*://||; s|/$||; s|\.$||' | tr 'A-Z' 'a-z')
+    case "$d" in
+        ""|*[[:space:]]*|*..*) return 1 ;;
+    esac
+    [ "${#d}" -ge 1 ] && [ "${#d}" -le 253 ] || return 1
+    printf '%s\n' "$d" | LC_ALL=C grep -qE '^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$' || return 1
+    printf '%s' "$d"
+    return 0
+}
+
+add_custom_domain() {
+    local dom=""
+    if ! dom=$(_ad_validate_domain "${1:-}"); then
+        echo '{"success":false,"message":"Tên miền không hợp lệ"}'
+        return 1
+    fi
+    if ! run_dns_tx custom "+" "$dom"; then
+        echo '{"success":false,"message":"Lỗi nạp danh sách chặn tùy chỉnh vào dnsmasq (đã khôi phục danh sách cũ)!"}'
+        return 1
+    fi
+    echo "{\"success\":true,\"action\":\"blocked\",\"domain\":\"$dom\"}"
+    return 0
+}
+
+add_allow_domain() {
+    local dom=""
+    if ! dom=$(_ad_validate_domain "${1:-}"); then
+        echo '{"success":false,"message":"Tên miền không hợp lệ"}'
+        return 1
+    fi
+    if ! run_dns_tx custom "-" "$dom"; then
+        echo '{"success":false,"message":"Lỗi nạp danh sách cho phép tùy chỉnh vào dnsmasq (đã khôi phục danh sách cũ)!"}'
+        return 1
+    fi
+    echo "{\"success\":true,\"action\":\"allowed\",\"domain\":\"$dom\"}"
+    return 0
+}
+
 case "$1" in
     on|start)
         _ad_run_serialized _ad_cmd_on
@@ -2472,32 +2516,14 @@ case "$1" in
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), hãy cấu hình danh sách chặn trên Router Chính."}'
             exit 0
         fi
-        dom=$(echo "$2" | tr -d ' \r\n\t' | sed 's|^https*://||;s|/.*||')
-        if [ -n "$dom" ]; then
-            if ! run_dns_tx custom "+" "$dom"; then
-                echo '{"success":false,"message":"Lỗi nạp danh sách chặn tùy chỉnh vào dnsmasq (đã khôi phục danh sách cũ)!"}'
-                exit 1
-            fi
-            echo "{\"success\":true,\"action\":\"blocked\",\"domain\":\"$dom\"}"
-        else
-            echo '{"success":false,"message":"Tên miền không hợp lệ"}'
-        fi
+        add_custom_domain "${2:-}" || exit 1
         ;;
     add_allow)
         if [ -f "$MESH_PAUSED_FILE" ] || [ "$(cat "$MESH_SVC_MODE_FILE" 2>/dev/null)" = "l2_node" ]; then
             echo '{"success":false,"message":"Router đang ở chế độ Mesh Node (Router Phụ), hãy cấu hình danh sách cho phép trên Router Chính."}'
             exit 0
         fi
-        dom=$(echo "$2" | tr -d ' \r\n\t' | sed 's|^https*://||;s|/.*||')
-        if [ -n "$dom" ]; then
-            if ! run_dns_tx custom "-" "$dom"; then
-                echo '{"success":false,"message":"Lỗi nạp danh sách cho phép tùy chỉnh vào dnsmasq (đã khôi phục danh sách cũ)!"}'
-                exit 1
-            fi
-            echo "{\"success\":true,\"action\":\"allowed\",\"domain\":\"$dom\"}"
-        else
-            echo '{"success":false,"message":"Tên miền không hợp lệ"}'
-        fi
+        add_allow_domain "${2:-}" || exit 1
         ;;
     reload|refresh)
         if [ -f "$MESH_PAUSED_FILE" ] || [ -f "$MESH_SAVED_SVC_FILE" ]; then

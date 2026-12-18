@@ -569,4 +569,48 @@ for bad_at in 'AT+CFUN=0' 'at + cfun = 1,1' 'AT+CFUN=15' 'AT+EGMR=1,7,\"123\"' '
     printf '%s' "$at_blk" | grep -q '"blocked":true' || { echo "S02-7 sendAT block failed ($bad_at): $at_blk" >&2; exit 1; }
 done
 
+# S02-8: [P0-03] read_pcie_sms.lua CONNECT terminal recognition + -hupcl DTR preservation & tab_sms.js 24-hour HH:MM:SS regex
+grep -q "stty -F '%s' 115200 raw -hupcl -echo" "$READ_LUA"
+grep -q '"/dev/ttyACM2", "/dev/ttyACM1", "/dev/ttyACM0"' "$READ_LUA"
+if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
+    LUA_CHK=$(command -v lua5.1 2>/dev/null || command -v lua)
+    LUA_SRC="$READ_LUA" "$LUA_CHK" -e '
+        local f = assert(io.open(os.getenv("LUA_SRC"), "r"))
+        local s = f:read("*a"); f:close()
+        local blk = assert(s:match("(local function is_terminal_at_error_line.-local function read_raw_until)"), "AT terminal block missing")
+        blk = blk:gsub("\nlocal function read_raw_until$", "\n")
+        local fn = assert(loadstring(blk .. "\nreturn { cmd_conn = cmd_allows_connect, has = has_terminal_at_result, ok = is_terminal_ok, err = is_terminal_error }\n"))()
+        assert(fn.cmd_conn("AT+CGDATA=\"M-RAW_IP\",1") == true, "AT+CGDATA must allow CONNECT")
+        assert(fn.cmd_conn("AT+XDATACHANNEL=1,1,\"/USBCDC/0\",\"/USBHS/NCM/0\",2,1;+CGDATA=\"M-RAW_IP\",1") == true, "chained +CGDATA must allow CONNECT")
+        assert(fn.cmd_conn("ATD*99#") == true and fn.cmd_conn("ATO") == true and fn.cmd_conn("ATA") == true, "ATD/ATO/ATA must allow CONNECT")
+        assert(fn.cmd_conn("AT+CGDATA=?") == false and fn.cmd_conn("AT+CMGL=4") == false and fn.cmd_conn("AT+CMGR=1") == false, "SMS/test cmds must NOT allow CONNECT")
+        assert(fn.has("AT+CGDATA=\"M-RAW_IP\",1\r\nCONNECT\r\n", true) == true, "CONNECT should be terminal for CGDATA")
+        assert(fn.ok("AT+CGDATA=\"M-RAW_IP\",1\r\nCONNECT\r\n", true) == true, "CONNECT should be terminal ok for CGDATA")
+        assert(fn.err("AT+CGDATA=\"M-RAW_IP\",1\r\nCONNECT\r\n", true) == false, "CONNECT must not be error")
+        assert(fn.ok("CONNECT 150000000\r\n", true) == true, "CONNECT <rate> should be terminal ok for CGDATA")
+        assert(fn.has("CONNECT", true) == false, "unterminated CONNECT must wait for CR/LF")
+        assert(fn.ok("CONNECT\r\nERROR\r\n", true) == false and fn.err("CONNECT\r\nERROR\r\n", true) == false, "mixed CONNECT+ERROR must be ambiguous")
+        local sms_partial = "+CMGR: \"REC UNREAD\",\"+84900000000\",,\"26/12/18,12:00:00+28\"\r\nCONNECT\r\nCONNECT TO WIFI\r\n"
+        assert(fn.has(sms_partial, false) == false and fn.has(sms_partial) == false, "SMS body containing CONNECT must NOT terminate early")
+        assert(fn.ok(sms_partial .. "OK\r\n", false) == true, "SMS body containing CONNECT followed by OK must succeed")
+        assert(fn.ok("OK\r\n", false) == true and fn.err("+CME ERROR: 10\r\n", false) == true, "standard OK/CME ERROR regression")
+    '
+fi
+TAB_SMS_JS="$ROOT/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sms.js"
+if command -v node >/dev/null 2>&1; then
+    node - "$TAB_SMS_JS" << 'NODETABSMSEOF'
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const m = src.match(/val\.match\((\/\^\(\[01\]\[0-9\]\|2\[0-3\]\):\[0-5\]\[0-9\]:\[0-5\]\[0-9\]\$\/)\)/);
+if (!m) { console.error('Missing strict 24h HH:MM:SS regex in tab_sms.js'); process.exit(1); }
+const re = /^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/;
+for (const good of ['00:00:00', '01:25:30', '19:05:59', '23:59:59']) {
+  if (!re.test(good)) { console.error('Valid time rejected:', good); process.exit(1); }
+}
+for (const bad of ['24:00:00', '99:99:99', '12:60:00', '12:00:60', '1:02:03']) {
+  if (re.test(bad)) { console.error('Invalid time accepted:', bad); process.exit(1); }
+}
+NODETABSMSEOF
+fi
+
 echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, 2-modem PIN halt isolation, and structured SMS delete guard tests."

@@ -24,16 +24,21 @@ if [ "$_en" = "1" ]; then
 	fi
 fi
 
-# Restrict onboarding secret export to local onboarding subnet, private LAN, or wired fe80:: link-local peers
-_raddr="${REMOTE_ADDR:-}"
-_raddr_clean="${_raddr%%\%*}"
-_raddr_clean="${_raddr_clean#::ffff:}"
-_raddr_clean="${_raddr_clean#::FFFF:}"
-case "$_raddr_clean" in
-	127.*|192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|fe80:*|FE80:*|::1) ;;
-	"") [ "${DOANDUY_MESH_CGI_LOCAL_TEST:-0}" = "1" ] || _win_ok=0 ;;
-	*) _win_ok=0 ;;
-esac
+# Restrict onboarding secret export to local onboarding subnet, private LAN/Mesh, or wired fe80:: link-local peers
+_cgi_guard="${DOANDUY_CGI_GUARD_LIB:-/usr/lib/doanduy_cgi_guard.sh}"
+[ -r "$_cgi_guard" ] || _cgi_guard="$(dirname "$0")/../../usr/lib/doanduy_cgi_guard.sh"
+if [ ! -r "$_cgi_guard" ]; then
+	_win_ok=0
+else
+	. "$_cgi_guard"
+	_join_allow_empty=0
+	[ "${DOANDUY_MESH_CGI_LOCAL_TEST:-0}" = "1" ] && _join_allow_empty=1
+	if [ -z "${REMOTE_ADDR:-}" ] && [ "$_join_allow_empty" != "1" ]; then
+		_win_ok=0
+	elif ! doanduy_cgi_check_lan_peer "$_join_allow_empty"; then
+		_win_ok=0
+	fi
+fi
 
 if [ "$_win_ok" != "1" ]; then
 	printf 'Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'

@@ -2,9 +2,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # RPCD handler for DOANDUY Dual-Channel OTA (App + ROM + Mesh)
 
-. /usr/share/libubox/jshn.sh 2>/dev/null || true
-[ -r /usr/lib/doanduy_uci_tx.sh ] && . /usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
+[ -r /usr/share/libubox/jshn.sh ] && . /usr/share/libubox/jshn.sh 2>/dev/null || true
+_uci_tx_lib="${DOANDUY_UCI_TX_LIB:-/usr/lib/doanduy_uci_tx.sh}"
+[ -r "$_uci_tx_lib" ] || _uci_tx_lib="$(dirname "$0")/../../lib/doanduy_uci_tx.sh"
+[ -r "$_uci_tx_lib" ] && . "$_uci_tx_lib" 2>/dev/null || true
 OTA_BIN="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"
+PROFILE_BIN="${DOANDUY_PROFILE_BACKUP_BIN:-/usr/bin/doanduy_profile_backup}"
+
+_ota_json_get() {
+	local _k="$1"
+	if command -v jsonfilter >/dev/null 2>&1; then
+		jsonfilter -e "@.${_k}" 2>/dev/null
+	else
+		sed -n "s/.*\"${_k}\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p; t; s/.*\"${_k}\"[[:space:]]*:[[:space:]]*\\([0-9a-zA-Z_-][0-9a-zA-Z_-]*\\).*/\\1/p" | head -n 1
+	fi
+}
 
 case "$1" in
 	list)
@@ -17,34 +29,46 @@ case "$1" in
 				;;
 			check)
 				out=$("$OTA_BIN" check 2>/dev/null)
-				printf '%s\n' "${out:-{}}"
+				[ -n "$out" ] || out='{}'
+				printf '%s\n' "$out"
 				;;
 			setConfig)
-				read -r input
-				mode=$(printf '%s' "$input" | jsonfilter -e '@.mode' 2>/dev/null || true)
-				nt=$(printf '%s' "$input" | jsonfilter -e '@.night_time' 2>/dev/null || true)
-				iv=$(printf '%s' "$input" | jsonfilter -e '@.check_interval_hours' 2>/dev/null | tr -dc '0-9')
-				tg=$(printf '%s' "$input" | jsonfilter -e '@.telegram_notify' 2>/dev/null || true)
-				ml=$(printf '%s' "$input" | jsonfilter -e '@.auto_mesh_leaves' 2>/dev/null || true)
-				[ -f /etc/config/doanduy_ota ] || touch /etc/config/doanduy_ota
-				uci -q get doanduy_ota.settings >/dev/null 2>&1 || uci -q set doanduy_ota.settings='ota'
-				case "$mode" in manual|auto_app|auto_all) uci -q set doanduy_ota.settings.mode="$mode" ;; esac
-				case "$nt" in [0-2][0-9]:[0-5][0-9]) uci -q set doanduy_ota.settings.night_time="$nt" ;; esac
-				[ "${iv:-0}" -ge 1 ] 2>/dev/null && uci -q set doanduy_ota.settings.check_interval_hours="$iv"
-				case "$tg" in 0|1) uci -q set doanduy_ota.settings.telegram_notify="$tg" ;; esac
-				case "$ml" in 0|1) uci -q set doanduy_ota.settings.auto_mesh_leaves="$ml" ;; esac
-				command -v doanduy_uci_tx_commit >/dev/null 2>&1 && doanduy_uci_tx_commit doanduy_ota || uci -q commit doanduy_ota
+				input=$(cat 2>/dev/null || true)
+				mode=$(printf '%s\n' "$input" | _ota_json_get mode | tr -d ' \t\r\n' || true)
+				nt=$(printf '%s\n' "$input" | _ota_json_get night_time | tr -d ' \t\r\n' || true)
+				iv=$(printf '%s\n' "$input" | _ota_json_get check_interval_hours | tr -dc '0-9')
+				tg=$(printf '%s\n' "$input" | _ota_json_get telegram_notify | tr -d ' \t\r\n' || true)
+				ml=$(printf '%s\n' "$input" | _ota_json_get auto_mesh_leaves | tr -d ' \t\r\n' || true)
+				_ota_cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+				mkdir -p "$_ota_cfg_dir" 2>/dev/null || true
+				[ -f "${_ota_cfg_dir}/doanduy_ota" ] || : > "${_ota_cfg_dir}/doanduy_ota" 2>/dev/null || true
+				set -- "set settings=ota"
+				case "$mode" in manual|auto_app|auto_all) set -- "$@" "set settings.mode=${mode}" ;; esac
+				if printf '%s' "$nt" | LC_ALL=C grep -qE '^([01][0-9]|2[0-3]):[0-5][0-9]$'; then
+					set -- "$@" "set settings.night_time=${nt}"
+				fi
+				[ "${iv:-0}" -ge 1 ] 2>/dev/null && set -- "$@" "set settings.check_interval_hours=${iv}"
+				case "$tg" in 0|1) set -- "$@" "set settings.telegram_notify=${tg}" ;; esac
+				case "$ml" in 0|1) set -- "$@" "set settings.auto_mesh_leaves=${ml}" ;; esac
+				if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
+					DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv doanduy_ota "$@" || { echo '{"ok":false,"error":"uci_commit_failed"}'; exit 0; }
+				else
+					for _op in "$@"; do
+						uci -q set "doanduy_ota.${_op#set }" 2>/dev/null || true
+					done
+					uci -q commit doanduy_ota || { echo '{"ok":false,"error":"uci_commit_failed"}'; exit 0; }
+				fi
 				echo '{"ok":true}'
 				;;
 			upgradeApp)
-				read -r input || true
-				f=$(printf '%s' "${input:-}" | jsonfilter -e '@.force' 2>/dev/null || echo false)
+				input=$(cat 2>/dev/null || true)
+				f=$(printf '%s\n' "${input:-}" | _ota_json_get force || echo false)
 				out=$("$OTA_BIN" upgrade_app --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
 				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
 				;;
 			upgradeRom)
-				read -r input || true
-				f=$(printf '%s' "${input:-}" | jsonfilter -e '@.force' 2>/dev/null || echo false)
+				input=$(cat 2>/dev/null || true)
+				f=$(printf '%s\n' "${input:-}" | _ota_json_get force || echo false)
 				out=$("$OTA_BIN" upgrade_rom --bg $([ "$f" = "true" ] && echo --force) 2>/dev/null) || true
 				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
 				;;
@@ -52,26 +76,54 @@ case "$1" in
 				exec "$OTA_BIN" mesh_check
 				;;
 			meshUpgrade)
-				read -r input
-				kind=$(printf '%s' "$input" | jsonfilter -e '@.kind' 2>/dev/null || echo "rom")
+				input=$(cat 2>/dev/null || true)
+				kind=$(printf '%s\n' "$input" | _ota_json_get kind || echo "rom")
 				case "$kind" in app|rom) ;; *) kind="rom" ;; esac
 				out=$("$OTA_BIN" mesh_upgrade "$kind" --bg 2>/dev/null) || true
 				printf '%s\n' "${out:-{\"started\":false,\"error\":\"ota_failed\"}}"
 				;;
 			exportProfile)
-				if [ -x /usr/bin/doanduy_profile_backup ]; then
-					exec /usr/bin/doanduy_profile_backup export_b64
+				if [ -x "$PROFILE_BIN" ]; then
+					exec "$PROFILE_BIN" export_b64
+				elif [ -r "$PROFILE_BIN" ]; then
+					exec /bin/sh "$PROFILE_BIN" export_b64
 				else
 					echo '{"ok":false,"error":"missing_backup_tool"}'
 				fi
 				;;
 			importProfile)
-				read -r input
-				b64=$(printf '%s' "$input" | jsonfilter -e '@.b64' 2>/dev/null || true)
-				if [ -x /usr/bin/doanduy_profile_backup ]; then
-					printf '%s' "$b64" | /usr/bin/doanduy_profile_backup import_b64
-				else
+				if [ ! -x "$PROFILE_BIN" ] && [ ! -r "$PROFILE_BIN" ]; then
 					echo '{"ok":false,"error":"missing_backup_tool"}'
+				else
+					_tmp_base="${DOANDUY_PROFILE_RUN_DIR:-/var/run}"
+					if [ -z "${DOANDUY_PROFILE_RUN_DIR:-}" ] && [ ! -w /var/run ] && [ ! -f /etc/openwrt_release ]; then
+						_tmp_base="/tmp"
+					fi
+					mkdir -p "$_tmp_base" 2>/dev/null || _tmp_base="/tmp"
+					_in_tmp=$(umask 077 && mktemp "${_tmp_base%/}/dd_ota_in.XXXXXX" 2>/dev/null || true)
+					if [ -z "$_in_tmp" ] || [ ! -f "$_in_tmp" ] || [ -L "$_in_tmp" ]; then
+						rm -f "$_in_tmp" 2>/dev/null || true
+						echo '{"ok":false,"error":"mkdir_failed"}'
+					else
+						head -c 8388608 > "$_in_tmp" 2>/dev/null || true
+						if command -v jsonfilter >/dev/null 2>&1; then
+							if [ -x "$PROFILE_BIN" ]; then
+								jsonfilter -i "$_in_tmp" -e '@.b64' 2>/dev/null | "$PROFILE_BIN" import_b64
+							else
+								jsonfilter -i "$_in_tmp" -e '@.b64' 2>/dev/null | /bin/sh "$PROFILE_BIN" import_b64
+							fi
+						else
+							_b64_pipe() {
+								{ tr -d '\r\n' < "$_in_tmp"; printf '\n'; } | sed -n 's/.*"b64"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -e 's#\\/#/#g' -e 's/\\[nrt]//g'
+							}
+							if [ -x "$PROFILE_BIN" ]; then
+								_b64_pipe | "$PROFILE_BIN" import_b64
+							else
+								_b64_pipe | /bin/sh "$PROFILE_BIN" import_b64
+							fi
+						fi
+						rm -f "$_in_tmp" 2>/dev/null || true
+					fi
 				fi
 				;;
 			*)

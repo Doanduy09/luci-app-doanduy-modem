@@ -574,7 +574,7 @@ return baseclass.extend({
                 style: 'font-size: 12.5px; font-weight: 750; padding: 6px 14px; border-radius: 6px;',
                 click: function() {
                     var val = schedTimeInput.value.trim();
-                    if (!val.match(/^[0-9]{2}:[0-9]{2}:[0-9]{2}$/)) {
+                    if (!val.match(/^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$/)) {
                         alert('Định dạng giờ phải là HH:MM:SS (ví dụ 01:25:30)!');
                         return;
                     }

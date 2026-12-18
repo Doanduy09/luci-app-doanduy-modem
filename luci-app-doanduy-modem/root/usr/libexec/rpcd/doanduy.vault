@@ -5,6 +5,9 @@
 for _txl in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh" "$(dirname "$0")/../../lib/doanduy_uci_tx.sh"; do
 	[ -n "$_txl" ] && [ -r "$_txl" ] && { . "$_txl"; break; }
 done
+for _cgl in "${DOANDUY_CGI_GUARD_LIB:-}" /usr/lib/doanduy_cgi_guard.sh "$(dirname "$0")/../lib/doanduy_cgi_guard.sh" "$(dirname "$0")/../../lib/doanduy_cgi_guard.sh"; do
+	[ -n "$_cgl" ] && [ -r "$_cgl" ] && { . "$_cgl"; break; }
+done
 
 VAULT_FILE="${VAULT_FILE:-/etc/config/doanduy_vault}"
 MULTI_FILE="${MULTI_FILE:-/etc/config/doanduy_vault_multi.json}"
@@ -596,7 +599,7 @@ case "$1" in
 		echo '{"get":{},"scanCameras":{},"scanNas":{},"testNas":{"uri":"string","auth":"string","nas_id":"string"},"save":{"expected_revision":"number","tg_bot_token":"string","tg_admin_id":"string","tg_owner_name":"string","emergency_phone":"string","gemini_api_key":"string","tailscale_auth_key":"string","cloud_remote":"string","telegram_bots":"array","gemini_keys":"array","tailscale_keys":"array","cameras":"array","nas_targets":"array"},"testTelegram":{"token":"string","chat_id":"string","name":"string","bot_id":"string"}}'
 		;;
 	call)
-		read -r input
+		input=$(cat 2>/dev/null || true)
 		if ! vault_rpcd_gate_enter; then
 			echo '{"success":false,"code":"rpcd_reloading","message":"Hệ thống đang làm mới dịch vụ RPCD, vui lòng thử lại sau vài giây!"}'
 			exit 0
@@ -1938,22 +1941,172 @@ end
 LUA_SCAN_NAS
 				;;
 			testNas)
-				# Parse raw JSON directly in ucode so trailing LF, TAB, NUL (\u0000), and all ASCII control chars are rejected BEFORE shell expansion or backend probes!
-				if ! command -v ucode >/dev/null 2>&1; then
-					echo '{"success":false,"code":"ucode_required","message":"Thiếu ucode để xác thực địa chỉ NAS an toàn!"}'
-					exit 0
+				# Parse raw JSON directly in ucode (or pure POSIX awk fallback when ucode is absent on Debian/Ubuntu CI)
+				# so trailing LF, TAB, NUL (\u0000), and all ASCII control chars are rejected BEFORE shell expansion or backend probes!
+				_nas_has_ucode=0
+				if command -v ucode >/dev/null 2>&1; then
+					_nas_has_ucode=1
+					t_uri=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; let raw = stdin.read("all") || ""; let o = null; try { o = json(raw); } catch(e) { exit(2); } if (type(o) != "object") exit(2); if (o.uri != null && type(o.uri) != "string") exit(2); if (o.auth != null && type(o.auth) != "string") exit(2); if (o.nas_id != null && type(o.nas_id) != "string") exit(2); let u = o.uri || ""; for (let i = 0; i < length(u); i++) { let c = ord(u, i); if (c < 32 || c == 127) exit(3); } let a = o.auth || ""; for (let i = 0; i < length(a); i++) { let c = ord(a, i); if (c < 32 || c == 127) exit(3); } printf("%s", u);' 2>/dev/null)
+					_nas_rc=$?
+					if [ "$_nas_rc" -eq 3 ]; then
+						echo '{"success":false,"message":"Địa chỉ hoặc thông tin xác thực NAS chứa ký tự điều khiển hoặc xuống dòng không hợp lệ!"}'
+						exit 0
+					elif [ "$_nas_rc" -ne 0 ]; then
+						echo '{"success":false,"message":"Dữ liệu yêu cầu kiểm tra NAS không hợp lệ!"}'
+						exit 0
+					fi
+					t_auth=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; try { let o = json(stdin.read("all") || "{}"); if (type(o) == "object" && type(o.auth) == "string") printf("%s", o.auth); } catch(e) {}' 2>/dev/null || true)
+					t_nid=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; try { let o = json(stdin.read("all") || "{}"); if (type(o) == "object" && type(o.nas_id) == "string") printf("%s", o.nas_id); } catch(e) {}' 2>/dev/null || true)
+				else
+					_nas_parsed=$(printf '%s' "$input" | LC_ALL=C awk '
+						function skip_ws() {
+							while (pos <= len) {
+								ch = substr(raw, pos, 1)
+								if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") pos++
+								else break
+							}
+						}
+						function hex4_val(h,    i, d, v) {
+							if (h !~ /^[0-9a-f][0-9a-f][0-9a-f][0-9a-f]$/) return -1
+							v = 0
+							for (i = 1; i <= 4; i++) {
+								d = index("0123456789abcdef", substr(h, i, 1)) - 1
+								v = v * 16 + d
+							}
+							return v
+						}
+						function utf8_enc(cp) {
+							if (cp < 128) return sprintf("%c", cp)
+							if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+							if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+							return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+						}
+						function parse_str(check_ctrl,    out, c, nc, hx, cp, hx2, cp2) {
+							if (substr(raw, pos, 1) != "\"") exit 2
+							pos++
+							out = ""
+							while (pos <= len) {
+								c = substr(raw, pos, 1)
+								if (c == "\"") { pos++; return out }
+								if (c ~ /[[:cntrl:]]/) exit (check_ctrl ? 3 : 2)
+								if (c == "\\") {
+									pos++
+									if (pos > len) exit 2
+									nc = substr(raw, pos, 1)
+									if (nc == "\"" || nc == "\\" || nc == "/") {
+										out = out nc; pos++
+									} else if (nc == "n" || nc == "r" || nc == "t" || nc == "b" || nc == "f") {
+										if (check_ctrl) exit 3
+										pos++
+									} else if (nc == "u") {
+										hx = tolower(substr(raw, pos + 1, 4))
+										cp = hex4_val(hx)
+										if (cp < 0) exit 2
+										if (cp < 32 || cp == 127) {
+											if (check_ctrl) exit 3
+											if (cp == 0) exit 2
+											pos += 5
+										} else if (cp >= 55296 && cp <= 56319) {
+											if (substr(raw, pos + 5, 2) != "\\u") exit 2
+											hx2 = tolower(substr(raw, pos + 7, 4))
+											cp2 = hex4_val(hx2)
+											if (cp2 < 56320 || cp2 > 57343) exit 2
+											out = out utf8_enc(65536 + (cp - 55296) * 1024 + (cp2 - 56320))
+											pos += 11
+										} else if (cp >= 56320 && cp <= 57343) {
+											exit 2
+										} else {
+											out = out utf8_enc(cp)
+											pos += 5
+										}
+									} else {
+										exit 2
+									}
+								} else {
+									out = out c; pos++
+								}
+							}
+							exit 2
+						}
+						function skip_val(    c, d) {
+							skip_ws()
+							if (pos > len) exit 2
+							c = substr(raw, pos, 1)
+							if (c == "\"") { parse_str(0); return }
+							if (c == "{" || c == "[") {
+								d = 1; pos++
+								while (pos <= len && d > 0) {
+									c = substr(raw, pos, 1)
+									if (c == "\"") { parse_str(0); continue }
+									if (c == "{" || c == "[") d++
+									else if (c == "}" || c == "]") d--
+									pos++
+								}
+								if (d != 0) exit 2
+								return
+							}
+							while (pos <= len) {
+								c = substr(raw, pos, 1)
+								if (c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") break
+								pos++
+							}
+						}
+						{ raw = (NR == 1 ? $0 : raw "\n" $0) }
+						END {
+							len = length(raw); pos = 1
+							u_val = ""; a_val = ""; n_val = ""
+							skip_ws()
+							if (substr(raw, pos, 1) != "{") exit 2
+							pos++
+							skip_ws()
+							if (substr(raw, pos, 1) == "}") {
+								pos++
+							} else {
+								while (1) {
+									skip_ws()
+									k = parse_str(0)
+									skip_ws()
+									if (substr(raw, pos, 1) != ":") exit 2
+									pos++
+									skip_ws()
+									if (k == "uri" || k == "auth" || k == "nas_id") {
+										if (substr(raw, pos, 4) == "null") {
+											pos += 4
+										} else if (substr(raw, pos, 1) == "\"") {
+											v = parse_str(1)
+											if (k == "uri") u_val = v
+											else if (k == "auth") a_val = v
+											else if (k == "nas_id") n_val = v
+										} else {
+											exit 2
+										}
+									} else {
+										skip_val()
+									}
+									skip_ws()
+									c = substr(raw, pos, 1)
+									if (c == ",") { pos++; continue }
+									if (c == "}") { pos++; break }
+									exit 2
+								}
+							}
+							skip_ws()
+							if (pos <= len) exit 2
+							printf "URI:%s\nAUTH:%s\nNID:%s\n", u_val, a_val, n_val
+						}
+					' 2>/dev/null)
+					_nas_rc=$?
+					if [ "$_nas_rc" -eq 3 ]; then
+						echo '{"success":false,"message":"Địa chỉ hoặc thông tin xác thực NAS chứa ký tự điều khiển hoặc xuống dòng không hợp lệ!"}'
+						exit 0
+					elif [ "$_nas_rc" -ne 0 ]; then
+						echo '{"success":false,"message":"Dữ liệu yêu cầu kiểm tra NAS không hợp lệ!"}'
+						exit 0
+					fi
+					t_uri=$(printf '%s\n' "$_nas_parsed" | sed -n '1s/^URI://p')
+					t_auth=$(printf '%s\n' "$_nas_parsed" | sed -n '2s/^AUTH://p')
+					t_nid=$(printf '%s\n' "$_nas_parsed" | sed -n '3s/^NID://p')
 				fi
-				t_uri=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; let raw = stdin.read("all") || ""; let o = null; try { o = json(raw); } catch(e) { exit(2); } if (type(o) != "object") exit(2); if (o.uri != null && type(o.uri) != "string") exit(2); if (o.auth != null && type(o.auth) != "string") exit(2); if (o.nas_id != null && type(o.nas_id) != "string") exit(2); let u = o.uri || ""; for (let i = 0; i < length(u); i++) { let c = ord(u, i); if (c < 32 || c == 127) exit(3); } let a = o.auth || ""; for (let i = 0; i < length(a); i++) { let c = ord(a, i); if (c < 32 || c == 127) exit(3); } printf("%s", u);' 2>/dev/null)
-				_nas_rc=$?
-				if [ "$_nas_rc" -eq 3 ]; then
-					echo '{"success":false,"message":"Địa chỉ hoặc thông tin xác thực NAS chứa ký tự điều khiển hoặc xuống dòng không hợp lệ!"}'
-					exit 0
-				elif [ "$_nas_rc" -ne 0 ]; then
-					echo '{"success":false,"message":"Dữ liệu yêu cầu kiểm tra NAS không hợp lệ!"}'
-					exit 0
-				fi
-				t_auth=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; try { let o = json(stdin.read("all") || "{}"); if (type(o) == "object" && type(o.auth) == "string") printf("%s", o.auth); } catch(e) {}' 2>/dev/null || true)
-				t_nid=$(printf '%s' "$input" | ucode -e 'import { stdin } from "fs"; try { let o = json(stdin.read("all") || "{}"); if (type(o) == "object" && type(o.nas_id) == "string") printf("%s", o.nas_id); } catch(e) {}' 2>/dev/null || true)
 				if [ -n "$t_nid" ] && [ -f "$MULTI_FILE" ] && command -v ucode >/dev/null 2>&1; then
 					# Resolve saved NAS URI (unredacted when masked) and auth by stable nas_id ONLY when canonical destination matches!
 					_res_saved=$(ucode -e '
@@ -2174,10 +2327,113 @@ LUA_SCAN_NAS
 							nas_msg="Không kết nối được điện thoại ADB (${ser:-auto}) hoặc quá thời gian chờ. Bật USB Debugging trên điện thoại và bấm Cho phép!"
 						fi
 						;;
-					ftp://*|ftps://*|http://*|https://*)
-						ip_chk=$(printf '%s' "$t_uri" | lua -e 'local net=require("doanduy.smarthome.net_json"); local u=(io.read("*a") or ""):gsub("[\r\n]+$",""); local host=u:match("^[a-zA-Z][a-zA-Z0-9+.-]*://[^@/?#]+@([^:/?#]+)") or u:match("^[a-zA-Z][a-zA-Z0-9+.-]*://([^:/?#]+)"); print(net.is_private_lan_ip(host or "", false) and "OK" or "BAD")' 2>/dev/null || echo "BAD")
+					ftp://*|ftps://*|http://*|https://*|smb://*|sftp://*)
+						n_uri="$t_uri"
+						nas_host=$(printf '%s\n' "$n_uri" | LC_ALL=C awk -v has_uc="$_nas_has_ucode" '
+							NR > 1 { exit 1 }
+							{
+								u = $0
+								if (u == "" || u ~ /[[:space:][:cntrl:]\\]/) exit 1
+								if (u !~ /^[A-Za-z][A-Za-z0-9+.-]*:\/\//) exit 1
+								sch = u
+								sub(/:\/\/.*$/, "", sch)
+								sch = tolower(sch)
+								rest = u
+								sub(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, "", rest)
+								endp = length(rest) + 1
+								for (k = 1; k <= 3; k++) {
+									ch = substr("/?#", k, 1)
+									idx = index(rest, ch)
+									if (idx > 0 && idx < endp) endp = idx
+								}
+								authp = substr(rest, 1, endp - 1)
+								tail = substr(rest, endp)
+								if (authp == "") exit 1
+								if (tail ~ /(^|\/)\.\.(\/|$|[?#])/) exit 1
+								if ((sch == "smb" || sch == "ftp" || sch == "ftps" || sch == "sftp") && (index(tail, "?") > 0 || index(tail, "#") > 0)) exit 1
+								at = index(authp, "@")
+								if (at > 0) {
+									if (has_uc != "1") exit 1
+									if (at == 1) exit 1
+									hp = substr(authp, at + 1)
+									if (index(hp, "@") > 0) exit 1
+								} else {
+									hp = authp
+								}
+								if (hp == "" || substr(hp, 1, 1) == "[") exit 1
+								col = index(hp, ":")
+								if (col > 0) {
+									host = substr(hp, 1, col - 1)
+									port = substr(hp, col + 1)
+									if (port !~ /^[0-9]+$/) exit 1
+									pn = port + 0
+									if (pn < 1 || pn > 65535) exit 1
+								} else {
+									host = hp
+								}
+								if (host == "" || host !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+								printf "%s", host
+							}
+						' 2>/dev/null || true)
+						ip_chk="OK"
+						if [ -z "$nas_host" ] || ! printf '%s' "$nas_host" | awk -F. '
+							NF != 4 { exit 1 }
+							{
+								for (i = 1; i <= 4; i++) {
+									if ($i !~ /^[0-9]+$/ || ($i + 0) < 0 || ($i + 0) > 255) exit 1
+								}
+								a = $1 + 0; b = $2 + 0; d = $4 + 0
+								if (d == 0 || d == 255) exit 1
+								if (a == 10) exit 0
+								if (a == 192 && b == 168) exit 0
+								if (a == 172 && b >= 16 && b <= 31) exit 0
+								exit 1
+							}
+						'; then
+							ip_chk="BAD"
+						fi
+						if [ "$ip_chk" = "OK" ] && command -v lua >/dev/null 2>&1; then
+							_lua_chk=$(printf '%s' "$nas_host" | lua -e 'local ok,net=pcall(require,"doanduy.smarthome.net_json"); if not ok then print("SKIP"); os.exit(0) end; local h=(io.read("*a") or ""):gsub("%s+",""); print(net.is_private_lan_ip(h, false) and "OK" or "BAD")' 2>/dev/null || echo "SKIP")
+							[ "$_lua_chk" = "BAD" ] && ip_chk="BAD_ROUTE"
+						fi
+						if [ "$ip_chk" = "OK" ]; then
+							_lan_cfg_ip=$(uci ${DOANDUY_UCI_CFG_DIR:+-c "$DOANDUY_UCI_CFG_DIR"} -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -d ' \r\n')
+							[ -n "$_lan_cfg_ip" ] && [ "$nas_host" = "$_lan_cfg_ip" ] && ip_chk="BAD_ROUTE"
+						fi
+						if [ "$ip_chk" = "OK" ] && command -v ip >/dev/null 2>&1; then
+							if ip -4 -o addr show 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="inet"){split($(i+1),a,"/"); print a[1]}}' | grep -Fqx "$nas_host" 2>/dev/null; then
+								ip_chk="BAD_ROUTE"
+							else
+								_nas_rel="${DOANDUY_OPENWRT_RELEASE_FILE:-/etc/openwrt_release}"
+								_nas_ip_bin=$(command -v ip 2>/dev/null || true)
+								_do_rt_chk=1
+								if [ ! -f "$_nas_rel" ] && [ "${DOANDUY_NAS_FORCE_ROUTE_CHECK:-0}" != "1" ]; then
+									case "$_nas_ip_bin" in
+										/sbin/ip|/usr/sbin/ip|/bin/ip|/usr/bin/ip) _do_rt_chk=0 ;;
+									esac
+								fi
+								if [ "$_do_rt_chk" = "1" ]; then
+									_nas_rt=$(ip -4 route get "$nas_host" 2>/dev/null || true)
+									_nas_dev=$(printf '%s\n' "$_nas_rt" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+									case "$_nas_rt" in
+										local\ *|"") ip_chk="BAD_ROUTE" ;;
+										*)
+											if [ -n "$_nas_dev" ] && [ "$_nas_dev" != "lo" ] && command -v doanduy_cgi_is_lan_mesh_dev >/dev/null 2>&1 && doanduy_cgi_is_lan_mesh_dev "$_nas_dev"; then
+												:
+											else
+												ip_chk="BAD_ROUTE"
+											fi
+											;;
+									esac
+								fi
+							fi
+						fi
 						if [ "$ip_chk" != "OK" ]; then
-							nas_msg="Chỉ cho phép địa chỉ IP LAN/Wi-Fi nội bộ (192.168.x.x / 10.x / 172.16-31.x)!"
+							if [ "$ip_chk" = "BAD_ROUTE" ]; then
+								nas_msg="Từ chối IP của chính Router hoặc IP đi qua cổng WAN — NAS phải là thiết bị khác trong mạng LAN/Mesh!"
+							else
+								nas_msg="Chỉ cho phép địa chỉ IP LAN/Wi-Fi nội bộ (192.168.x.x / 10.x / 172.16-31.x)!"
+							fi
 						else
 							probe_url="${t_uri%/}/${test_tag}"
 							t_uri_disp=$(printf '%s' "$t_uri" | sed -E 's#(://)[^/@?#]+@#\1***@#; s#[?#].*$##')
@@ -2200,6 +2456,20 @@ LUA_SCAN_NAS
 										fi
 									fi
 									[ "$nas_ok" -eq 0 ] && nas_msg="Không ghi được tới FTP Server (${t_uri_disp}). Kiểm tra app FTP trên điện thoại, Port (2121), User/Pass và Quyền bộ nhớ!"
+									;;
+								sftp://*|smb://*)
+									if [ -n "$t_auth" ]; then
+										if printf 'url = "%s"\nuser = "%s"\n' "$esc_probe" "$esc_auth" | curl -4 -g -fsS --connect-timeout 8 -m 15 -K - -T "$tmp_probe" >/dev/null 2>&1; then
+											nas_ok=1
+											nas_msg="Kết nối NAS LAN (${t_uri_disp}) thành công!"
+										fi
+									else
+										if printf 'url = "%s"\n' "$esc_probe" | curl -4 -g -fsS --connect-timeout 8 -m 15 -K - -T "$tmp_probe" >/dev/null 2>&1; then
+											nas_ok=1
+											nas_msg="Kết nối NAS LAN (${t_uri_disp}) thành công!"
+										fi
+									fi
+									[ "$nas_ok" -eq 0 ] && nas_msg="Không ghi được tới NAS Server (${t_uri_disp}). Kiểm tra dịch vụ SMB/SFTP, User/Pass và quyền ghi!"
 									;;
 								http://*|https://*)
 									case "$t_uri" in
@@ -5150,8 +5420,17 @@ UCODE_TEST_TG
 					echo '{"success":false,"message":"Chưa nhập Telegram Bot Token hoặc Chat ID!"}'
 					exit 0
 				fi
-				model=$(cat /tmp/sysinfo/model 2>/dev/null || uname -n)
-				b_label="${t_nm:-Vault Master}"
+				if ! printf '%s' "$t_tok" | LC_ALL=C grep -qE '^[0-9]{5,16}:[A-Za-z0-9_-]{20,80}$'; then
+					echo '{"success":false,"code":"invalid_token","message":"Định dạng Telegram Bot Token không hợp lệ!"}'
+					exit 0
+				fi
+				if ! printf '%s' "$t_id" | LC_ALL=C grep -qE '^(-?[0-9]{4,20}|@[A-Za-z0-9_]{5,64})$'; then
+					echo '{"success":false,"code":"invalid_chat_id","message":"Định dạng Telegram Chat ID không hợp lệ!"}'
+					exit 0
+				fi
+				_tg_html_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+				model=$(_tg_html_esc "$(cat /tmp/sysinfo/model 2>/dev/null || uname -n)")
+				b_label=$(_tg_html_esc "${t_nm:-Vault Master}")
 				nl_msg="🆘 <b>KIỂM TRA KẾT NỐI ROUTER</b>
 Router: <b>${model}</b>
 Kênh Bot: <b>${b_label}</b>
@@ -5161,10 +5440,10 @@ Trạng thái: Kết nối Telegram hoạt động bình thường!"
 					for _tg_ip in 149.154.166.110 149.154.167.220 ""; do
 						if [ -n "$_tg_ip" ]; then
 							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s -m 10 --resolve "api.telegram.org:443:${_tg_ip}" -X POST -K - \
-								-d "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
+								--data-urlencode "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
 						else
 							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s -m 10 -X POST -K - \
-								-d "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
+								--data-urlencode "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
 						fi
 						echo "$res" | grep -q '"ok":true' && break
 						echo "$res" | grep -q '"error_code":' && break

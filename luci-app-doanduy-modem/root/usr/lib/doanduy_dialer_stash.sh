@@ -64,14 +64,14 @@ _dd_stash_tx() {
 
 dd_dialer_has_modem_hw() {
 	local _p="" _nd="" _drv=""
-	for _p in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB*; do
+	for _p in /dev/wwan*at* /dev/mhi_* /dev/cdc-wdm* /dev/ttyUSB* /dev/ttyACM* /dev/ttyFMI*; do
 		[ -e "$_p" ] && return 0
 	done
 	for _nd in "${DD_STASH_SYS}"/class/net/*; do
 		[ -e "${_nd}/device/driver" ] || continue
 		_drv=$(basename "$(readlink -f "${_nd}/device/driver" 2>/dev/null || true)" 2>/dev/null || true)
 		case "$_drv" in
-			qmi_wwan*|cdc_mbim*|cdc_ncm*|rndis_host*|sierra_net*|mhi_net*|mtk_t7xx*|cdc_ether*) return 0 ;;
+			qmi_wwan*|cdc_mbim*|cdc_ncm*|rndis_host*|sierra_net*|mhi_net*|mtk_t7xx*|iosm*|cdc_ether*) return 0 ;;
 		esac
 	done
 	return 1
@@ -113,9 +113,14 @@ _dd_probe_at_port() {
 		( { command exec 7<"/var/lock/doanduy_sms_renew.lock"; } 2>/dev/null && flock -s -n 7 ) 2>/dev/null || return 1
 	fi
 	[ -x /usr/bin/read_pcie_sms.lua ] || command -v atinout >/dev/null 2>&1 || return 1
+	local _at_lk="/var/lock/modem_at.lock"
+	if ! command -v dd_at_lock_file_for_port >/dev/null 2>&1 && [ -r /usr/lib/doanduy_modem_common.sh ]; then
+		. /usr/lib/doanduy_modem_common.sh 2>/dev/null || true
+	fi
+	command -v dd_at_lock_file_for_port >/dev/null 2>&1 && _at_lk=$(dd_at_lock_file_for_port "$_p")
 	_out=$(
-		mkdir -p /var/lock 2>/dev/null || true
-		{ command exec 9>"/var/lock/modem_at.lock"; } 2>/dev/null || exit 0
+		mkdir -p "$(dirname "$_at_lk")" 2>/dev/null || true
+		{ command exec 9>"$_at_lk"; } 2>/dev/null || exit 0
 		_dd_stash_flock_wait 9 8 || exit 0
 		{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true
 		_r=""
@@ -178,7 +183,7 @@ dd_dialer_probe_sim_present() {
 		_pin_p=$(awk -F'|' '$1=="PIN" && NF>=4 && $4 ~ /^\/dev\// {print $4; exit}' /etc/config/doanduy_at_pins.dat 2>/dev/null || true)
 		[ -c "${_pin_p:-}" ] && _cands="$_pin_p"
 	fi
-	for _c in /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0 /dev/ttyUSB* /dev/ttyACM*; do
+	for _c in /dev/wwan*at* /dev/mhi_DUN* /dev/ttyFMI* /dev/ttyUSB2 /dev/ttyUSB3 /dev/ttyUSB0 /dev/ttyUSB* /dev/ttyACM2 /dev/ttyACM1 /dev/ttyACM0 /dev/ttyACM*; do
 		[ -c "$_c" ] || continue
 		case " $_cands " in *" $_c "*) ;; *) _cands="${_cands:+$_cands }$_c" ;; esac
 	done

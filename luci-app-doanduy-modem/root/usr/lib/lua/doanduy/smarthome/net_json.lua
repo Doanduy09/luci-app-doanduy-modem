@@ -144,7 +144,8 @@ do
     end
   end
 end
-local nixio = require("nixio")
+local ok_nx, nixio = pcall(require, "nixio")
+if not ok_nx then nixio = nil end
 local ok_tuya, tuya_v35 = pcall(require, "tuya_v35_local")
 local ok_ac, ac_ir = pcall(require, "ac_ir_protocols")
 
@@ -184,7 +185,8 @@ local function fsync_path(path, is_dir)
       end
     end
   end
-  local rc = os.execute("fsync " .. "'" .. tostring(path):gsub("'", "'\\''") .. "' >/dev/null 2>&1")
+  local qp = "'" .. tostring(path):gsub("'", "'\\''") .. "'"
+  local rc = os.execute("(if command -v fsync >/dev/null 2>&1; then fsync " .. qp .. "; else sync " .. qp .. " 2>/dev/null || sync; fi) >/dev/null 2>&1")
   return (rc == 0 or rc == true)
 end
 
@@ -381,6 +383,9 @@ local function parse_http_headers_framing(hdr_block, code, req_method)
 end
 
 local function nixio_http_request(method, url, body, timeout_ms, max_bytes)
+  if not (nixio and nixio.socket and nixio.poll and nixio.poll_flags) then
+    return nil, "no_nixio"
+  end
   local hostport, path = url:match("^http://([^/%?#]+)(.*)$")
   if not hostport then return nil, "not_plain_http" end
   local host, port_s = hostport:match("^([^:]+):(%d+)$")
@@ -590,11 +595,11 @@ local _ROUTER_LAN_IPS = nil
 local function get_router_lan_ips()
   if _ROUTER_LAN_IPS then return _ROUTER_LAN_IPS end
   local ips = { ["192.168.1.1"] = true, ["192.168.1.254"] = true }
-  local p = io.popen("ip -4 -o addr show dev br-lan 2>/dev/null")
+  local p = io.popen((os.getenv("DOANDUY_IP_ADDR_CMD") or "ip -4 -o addr show") .. " 2>/dev/null")
   if p then
     local raw = p:read("*a") or ""
     p:close()
-    for ip in raw:gmatch("inet%s+(%d+%.%d+%.%d+%.%d+)/") do
+    for ip in raw:gmatch("inet%s+(%d+%.%d+%.%d+%.%d+)[/%s]") do
       ips[ip] = true
     end
   end
@@ -696,7 +701,7 @@ local function is_lan_http_url(url)
 end
 
 local function now_ms()
-  if nixio.gettimeofday then
+  if nixio and nixio.gettimeofday then
     local sec, usec = nixio.gettimeofday()
     return (sec * 1000) + math.floor(usec / 1000)
   end
@@ -710,7 +715,7 @@ local function http_request_lan(method, url, body, timeout_s, max_bytes)
   local tm = tonumber(timeout_s) or 2
   local mx = tonumber(max_bytes) or 32768
   local m = (type(method) == "string" and method:upper() == "POST") and "POST" or "GET"
-  if url:match("^http://") then
+  if url:match("^http://") and nixio and nixio.socket and nixio.poll and nixio.poll_flags then
     local nraw, nerr = nixio_http_request(m, url, body, tm * 1000, mx)
     if nraw ~= nil then return nraw, nil end
     return "", nerr
@@ -719,14 +724,25 @@ local function http_request_lan(method, url, body, timeout_s, max_bytes)
     return "", "invalid_url"
   end
   local function open_tmp_0600(suffix)
-    local pid = (nixio.getpid and nixio.getpid()) or 1
-    local flags = nixio.open_flags("wronly", "creat", "excl")
-    for seq = 0, 15 do
-      local pth = string.format("/tmp/.dd_sh_%d_%d_%d.%s", pid, os.time(), seq, suffix)
-      local fd = nixio.open(pth, flags, "0600")
-      if fd then return fd, pth end
+    if nixio and nixio.open and nixio.open_flags then
+      local pid = (nixio.getpid and nixio.getpid()) or 1
+      local flags = nixio.open_flags("wronly", "creat", "excl")
+      for seq = 0, 15 do
+        local pth = string.format("/tmp/.dd_sh_%d_%d_%d.%s", pid, os.time(), seq, suffix)
+        local fd = nixio.open(pth, flags, "0600")
+        if fd then return fd, pth end
+      end
+      return nil, nil
     end
-    return nil, nil
+    local safe_sfx = tostring(suffix or "tmp"):gsub("[^A-Za-z0-9_]", "")
+    local mp = io.popen("umask 077; mktemp '/tmp/.dd_sh_XXXXXX." .. safe_sfx .. "' 2>/dev/null")
+    if not mp then return nil, nil end
+    local pth = trim(mp:read("*l") or "")
+    mp:close()
+    if pth == "" then return nil, nil end
+    local fh = io.open(pth, "wb")
+    if not fh then os.remove(pth); return nil, nil end
+    return fh, pth
   end
   local function curl_cfg_escape(s)
     return (tostring(s or "")):gsub("\\", "\\\\"):gsub('"', '\\"')
@@ -803,6 +819,9 @@ end
 
 local function tcp_probe_batch(targets, timeout_ms)
   local open_map = {}
+  if not (nixio and nixio.socket and nixio.poll and nixio.poll_flags) then
+    return open_map
+  end
   local chunk_sz = 48
   local poll_out = nixio.poll_flags("out")
   local max_ms = tonumber(timeout_ms) or 700
@@ -859,6 +878,9 @@ local function tcp_send_recv(ip, port, payload, wait_ms, line_match_fn)
   if not is_private_lan_ip(ip, false) then return nil, "invalid_ip" end
   port = tonumber(port)
   if not port or port < 1 or port > 65535 then return nil, "invalid_port" end
+  if not (nixio and nixio.socket and nixio.poll and nixio.poll_flags) then
+    return nil, "no_nixio"
+  end
   local s = nixio.socket("inet", "stream")
   if not s then return nil, "socket_failed" end
   s:setblocking(false)
@@ -956,6 +978,7 @@ local function udp_send_once(ip, port, payload)
   if not is_private_lan_ip(ip, false) then return false, "invalid_ip" end
   port = tonumber(port)
   if not port or port < 1 or port > 65535 then return false, "invalid_port" end
+  if not (nixio and nixio.socket) then return false, "no_nixio" end
   local s = nixio.socket("inet", "dgram")
   if not s then return false, "socket_failed" end
   pcall(function() s:sendto(tostring(payload or ""), ip, port) end)
@@ -980,6 +1003,9 @@ local function sniff_tuya_udp(wait_ms, target_ip)
     end
   end
   if target_ip and found[target_ip] and found[target_ip].gwId ~= "" then
+    return found
+  end
+  if not (nixio and nixio.socket and nixio.poll and nixio.poll_flags) then
     return found
   end
   local fds = {}

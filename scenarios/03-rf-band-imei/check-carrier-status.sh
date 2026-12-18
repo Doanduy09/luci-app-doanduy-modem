@@ -99,4 +99,36 @@ assert_equal "$C_MODEL" 'FM350-GL'
 assert_equal "$C_IMEI" '864284041234561'
 assert_equal "$(extract_at_model "$(printf '+QIND: "csq",20,99\r\n^MODE: 5,4\r\n+CGMM: "FM350-GL"\r\nOK\r\n')")" 'FM350-GL'
 
-printf 'Carrier status passed (Quectel, Sierra, Fibocom, generic, URC-stripped model parsing, independent caches).\n'
+# Intel XMM (L860-GL / L850-GL): secondary:B CA mapping, AT+XMCI=1 SNR=99 exclusion, AT+XLEC? BW enrichment, & /tmp/modem_temp_c
+safe_at_query() {
+	case "$2" in
+		'AT+COPS?') printf '+COPS: 0,0,"Viettel",7\n' ;;
+		'AT+GTCCINFO?'|'AT+GTCAINFO?'|'AT+GTSENRDTEMP=1') printf 'ERROR\n' ;;
+		'AT+RSRP?') printf '+RSRP: 155,1650,-83,230,3100,-89\nOK\n' ;;
+		'AT+RSRQ?') printf '+RSRQ: 155,1650,-9\nOK\n' ;;
+		'AT+XMCI=1') printf '+XMCI: 4,452,04,"0x2A1B","0x01A2B3C4",155,1650,19650,95,57,22,99\nOK\n' ;;
+		'AT+XLEC?') printf '+XLEC: 1,2,5,3\nOK\n' ;;
+		'AT+MTSM=1') printf '+MTSM: 49\nOK\n' ;;
+		*) : ;;
+	esac
+}
+read_rf_telemetry_cached fib_xmm /dev/null fibocom "" "" 0
+assert_equal "$C_RAT|$C_LTE_PRIMARY|$C_LTE_SECONDARY|$C_SINR|$C_TEMP" '4G LTE|B3|B7||49'
+case "$C_EXTRA" in
+	*"BW 20MHz+10MHz"*) ;;
+	*) printf 'Expected XLEC BW in C_EXTRA, got [%s]\n' "$C_EXTRA" >&2; exit 1 ;;
+esac
+safe_at_query() {
+	case "$2" in
+		'AT+COPS?') printf '+COPS: 0,0,"Viettel",7\n' ;;
+		'AT+GTCCINFO?'|'AT+GTCAINFO?'|'AT+GTSENRDTEMP=1') printf 'ERROR\n' ;;
+		'AT+RSRP?') printf '+RSRP: 155,1650,-83\nOK\n' ;;
+		'AT+XMCI=1') printf '+XMCI: 4,452,04,"0x2A1B","0x01A2B3C4",155,1650,19650,95,57,22,"0x7FFFFFFF"\nOK\n' ;;
+		*) : ;;
+	esac
+}
+read_rf_telemetry_cached fib_xmm_hex /dev/null fibocom "" "" 0
+assert_equal "$C_SINR" ''
+assert_equal "$(tr -d '\r\n' < "$test_dir/modem_temp_c")" '49'
+
+printf 'Carrier status passed (Quectel, Sierra, Fibocom, Intel XMM CA/XLEC/temp, generic, URC-stripped model parsing, independent caches).\n'

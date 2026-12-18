@@ -3,21 +3,66 @@
 -- DOANDUY 5G PCIe AT & SMS Engine (Raw POSIX WWAN FD + QMI WMS + PDU/UTF-8)
 local nixio = require("nixio")
 
--- Ensure exclusive access against modem_lock_run (/var/lock/modem_at.lock)
+-- Ensure exclusive per-slot access via modem_lock_run (/var/lock/modem_at_{usb,pci}_<slot>.lock)
 -- Bypass AT lock for QMI CTL release / MBIM close modes (they use per-endpoint QMI/MBIM flocks!)
 local _is_ctl_release_mode = false
+local _lock_port = nil
+local _has_sep_lock_port = false
 for _ai = 1, #arg do
-    if arg[_ai] == "--ctl-release" or arg[_ai] == "--mbim-close" or arg[_ai] == "--wds-alloc" or arg[_ai] == "--wds-start" or arg[_ai] == "--wds-stop" or arg[_ai] == "--qmi-gen" or arg[_ai] == "--qmi-reconcile" then _is_ctl_release_mode = true; break end
+    local _av = arg[_ai]
+    if _av == "--ctl-release" or _av == "--mbim-close" or _av == "--wds-alloc" or _av == "--wds-start" or _av == "--wds-stop" or _av == "--qmi-gen" or _av == "--qmi-reconcile" then
+        _is_ctl_release_mode = true
+        break
+    elseif (_av == "-p" or _av == "-d" or _av == "--port" or _av == "--lock-hint") and arg[_ai + 1] and #arg[_ai + 1] > 0 then
+        _lock_port = arg[_ai + 1]
+        _has_sep_lock_port = true
+    elseif _av:sub(1, 3) == "-p=" or _av:sub(1, 3) == "-d=" then
+        _lock_port = _av:sub(4)
+    elseif _av:sub(1, 7) == "--port=" then
+        _lock_port = _av:sub(8)
+    elseif (_av:sub(1, 2) == "-p" or _av:sub(1, 2) == "-d") and _av:sub(3, 3) == "/" then
+        _lock_port = _av:sub(3)
+    elseif _av == "--fcc-unlock" and arg[_ai + 1] and #arg[_ai + 1] > 0 then
+        _lock_port = _lock_port or arg[_ai + 1]
+        _has_sep_lock_port = true
+    end
 end
 if not _is_ctl_release_mode and os.getenv("_AT_FLOCKED") ~= "1" and os.getenv("_MODEM_AT_LOCKED") ~= "1" and nixio.fs.access("/usr/bin/modem_lock_run") then
+    if not _lock_port or #_lock_port == 0 then
+        if nixio.fs.access("/usr/bin/doanduy-modem-port") then
+            local _qh = io.popen("/usr/bin/doanduy-modem-port qmi 2>/dev/null")
+            if _qh then
+                local _qp = (_qh:read("*l") or ""):gsub("%s+", "")
+                _qh:close()
+                if #_qp > 0 and nixio.fs.stat(_qp, "type") == "chr" then _lock_port = _qp end
+            end
+        end
+        if not _lock_port or #_lock_port == 0 then
+            local _mf = io.open("/tmp/master_sms_port", "r")
+            if _mf then
+                local _mp = (_mf:read("*l") or ""):gsub("%s+", "")
+                _mf:close()
+                if #_mp > 0 and nixio.fs.stat(_mp, "type") == "chr" then _lock_port = _mp end
+            end
+        end
+    end
     if type(nixio.exec) == "function" then
         local _unpack = unpack or table.unpack
         local eargs = { "/usr/bin/lua", arg[0] }
+        if _lock_port and #_lock_port > 0 and not _has_sep_lock_port then
+            eargs[#eargs + 1] = "--lock-hint"
+            eargs[#eargs + 1] = _lock_port
+        end
         for i = 1, #arg do eargs[#eargs + 1] = arg[i] end
         nixio.exec("/usr/bin/modem_lock_run", _unpack(eargs))
     end
     local qargs = {}
-    for i = 0, #arg do
+    qargs[#qargs + 1] = "'" .. tostring(arg[0]):gsub("'", "'\\''") .. "'"
+    if _lock_port and #_lock_port > 0 and not _has_sep_lock_port then
+        qargs[#qargs + 1] = "'--lock-hint'"
+        qargs[#qargs + 1] = "'" .. tostring(_lock_port):gsub("'", "'\\''") .. "'"
+    end
+    for i = 1, #arg do
         qargs[#qargs + 1] = "'" .. tostring(arg[i]):gsub("'", "'\\''") .. "'"
     end
     local rc = os.execute("_AT_FLOCKED=1 exec /usr/bin/modem_lock_run /usr/bin/lua " .. table.concat(qargs, " "))
@@ -136,7 +181,7 @@ local function open_at_fd(port)
         return nil, 75
     end
     if port:match("^/dev/tty[A-Za-z0-9_.-]+$") then
-        local rc = os.execute(string.format("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; timeout 3 stty -F '%s' 115200 raw -echo -echoe -echok -echoctl -echoke -ixon -ixoff -crtscts -icrnl -onlcr 2>/dev/null", port))
+        local rc = os.execute(string.format("exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; timeout 3 stty -F '%s' 115200 raw -hupcl -echo -echoe -echok -echoctl -echoke -ixon -ixoff -crtscts -icrnl -onlcr 2>/dev/null", port))
         if rc ~= 0 and rc ~= true then
             -- Never fall back to sms_tool or socat (both restore ECHO=1 on exit and trigger ttyUSB echo storm!).
             -- picocom --nolock --noreset persists raw -echo in kernel termios; cache per (port, ctime) so USB replug re-applies.
@@ -377,7 +422,32 @@ local function split_solicited_lines(full)
     return lines
 end
 
-local function has_terminal_at_result(full)
+local function cmd_allows_connect(cmd)
+    if type(cmd) ~= "string" or #cmd == 0 then return false end
+    local u = cmd:upper():match("^%s*(.-)%s*$") or ""
+    if u == "AT+CGDATA" or (u:match("^AT%+CGDATA%s*=") and not u:match("^AT%+CGDATA%s*=%?")) then
+        return true
+    end
+    if (u:match(";%s*%+CGDATA%s*=") and not u:match(";%s*%+CGDATA%s*=%?")) or u:match(";%s*%+CGDATA$") then
+        return true
+    end
+    if u:match("^ATD[%*#%dTPW,;]") or u == "ATD" then return true end
+    if u:match("^ATO%d*$") then return true end
+    if u == "ATA" then return true end
+    return false
+end
+
+local function is_terminal_at_ok_line(ln, allow_connect)
+    if ln == "OK" then return true end
+    if allow_connect == true and type(ln) == "string" then
+        if ln == "CONNECT" or ln:match("^CONNECT%s+%S") ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function has_terminal_at_result(full, allow_connect)
     if type(full) ~= "string" or #full == 0 then return false end
     -- Require complete line termination (\r or \n) so partial chunks like "+CMS ERROR:" NEVER terminate reading early!
     local tail_ch = full:sub(-1)
@@ -385,35 +455,35 @@ local function has_terminal_at_result(full)
     local lines = split_solicited_lines(full)
     local last_line = lines[#lines]
     if not last_line then return false end
-    if last_line == "OK" then return true end
+    if is_terminal_at_ok_line(last_line, allow_connect) then return true end
     return is_terminal_at_error_line(last_line)
 end
 
-local function is_terminal_error(full)
-    if not has_terminal_at_result(full) then return false end
+local function is_terminal_error(full, allow_connect)
+    if not has_terminal_at_result(full, allow_connect) then return false end
     local lines = split_solicited_lines(full)
     if #lines == 0 or not is_terminal_at_error_line(lines[#lines]) then return false end
-    -- Reject mixed responses (e.g. OK followed by ERROR) so callers treat them as ambiguous (rc=4) instead of clean error (rc=3)!
+    -- Reject mixed responses (e.g. OK/CONNECT followed by ERROR) so callers treat them as ambiguous (rc=4) instead of clean error (rc=3)!
     for i = 1, #lines - 1 do
-        if lines[i] == "OK" then return false end
+        if is_terminal_at_ok_line(lines[i], allow_connect) then return false end
     end
     return true
 end
 
-local function is_terminal_ok(full)
-    if not has_terminal_at_result(full) then return false end
+local function is_terminal_ok(full, allow_connect)
+    if not has_terminal_at_result(full, allow_connect) then return false end
     local lines = split_solicited_lines(full)
     if #lines == 0 then return false end
     local term_cnt = 0
     for _, ln in ipairs(lines) do
-        if ln == "OK" or is_terminal_at_error_line(ln) then
+        if is_terminal_at_ok_line(ln, allow_connect) or is_terminal_at_error_line(ln) then
             term_cnt = term_cnt + 1
         end
     end
-    return (term_cnt == 1 and lines[#lines] == "OK")
+    return (term_cnt == 1 and is_terminal_at_ok_line(lines[#lines], allow_connect))
 end
 
-local function read_raw_until(fd, timeout_ms, wait_prompt)
+local function read_raw_until(fd, timeout_ms, wait_prompt, allow_connect)
     timeout_ms = timeout_ms or 2500
     local buf = {}
     local fds = {{fd = fd, events = nixio.poll_flags("in")}}
@@ -428,7 +498,7 @@ local function read_raw_until(fd, timeout_ms, wait_prompt)
                 buf[#buf + 1] = chunk
                 local full = table.concat(buf)
                 if wait_prompt and full:find(">") then return full end
-                if has_terminal_at_result(full) then
+                if has_terminal_at_result(full, allow_connect) then
                     -- Bounded quiet drain (max 240ms & max 32KB) to capture trailing/mixed FIFO bytes without ever starving the lock
                     local drain_ms, drain_bytes = 0, 0
                     while drain_ms < 240 and drain_bytes < 32768 do
@@ -549,15 +619,16 @@ end
 local function send_raw_at(fd, cmd, timeout_ms, wait_prompt)
     local wok, wrote_any = write_all_fd(fd, cmd .. "\r", 2000)
     if not wok then return "", wrote_any end
-    local resp = read_raw_until(fd, timeout_ms, wait_prompt)
-    if not wait_prompt and has_stuck_prompt(resp) and not has_terminal_at_result(resp) then
+    local allow_connect = (not wait_prompt) and cmd_allows_connect(cmd) or false
+    local resp = read_raw_until(fd, timeout_ms, wait_prompt, allow_connect)
+    if not wait_prompt and has_stuck_prompt(resp) and not has_terminal_at_result(resp, allow_connect) then
         if not clear_stuck_prompt(fd) then
             return resp, wrote_any
         end
         local wok2, wrote2 = write_all_fd(fd, cmd .. "\r", 2000)
         if wrote2 then wrote_any = true end
         if wok2 then
-            resp = read_raw_until(fd, timeout_ms, false)
+            resp = read_raw_until(fd, timeout_ms, false, allow_connect)
         end
     end
     return resp, wrote_any
@@ -614,7 +685,7 @@ local function find_at_port(preferred)
     local seen = {}
     local candidates = {
         "/dev/wwan0at0", "/dev/wwan1at0", "/dev/mhi_DUN", "/dev/mhi_DUN0", "/dev/ttyFMI0", "/dev/ttyFMI1",
-        "/dev/ttyUSB2", "/dev/ttyUSB3", "/dev/ttyUSB1", "/dev/ttyUSB0", "/dev/ttyACM0", "/dev/ttyACM1"
+        "/dev/ttyUSB2", "/dev/ttyUSB3", "/dev/ttyUSB1", "/dev/ttyUSB0", "/dev/ttyACM2", "/dev/ttyACM1", "/dev/ttyACM0"
     }
     for _, c in ipairs(candidates) do seen[c] = true end
     local dir_iter = nixio.fs.dir("/dev")
@@ -4296,7 +4367,11 @@ local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storag
 local i = 1
 while i <= #arg do
     local a = arg[i]
-    if a == "-p" or a == "-d" then port_arg = arg[i + 1]; i = i + 2
+    if a == "-p" or a == "-d" or a == "--port" then port_arg = arg[i + 1]; i = i + 2
+    elseif a:sub(1, 3) == "-p=" or a:sub(1, 3) == "-d=" then port_arg = a:sub(4); i = i + 1
+    elseif a:sub(1, 7) == "--port=" then port_arg = a:sub(8); i = i + 1
+    elseif (a:sub(1, 2) == "-p" or a:sub(1, 2) == "-d") and a:sub(3, 3) == "/" then port_arg = a:sub(3); i = i + 1
+    elseif a == "--lock-hint" then i = i + 2
     elseif a == "--ctl-release" then
         mode = "ctl_release"
         ctl_rel_dev = arg[i + 1]
@@ -4491,8 +4566,25 @@ elseif mode == "rf_identity" then
     if not rf_p then os.exit(1) end
     os.exit(rf_identity_cli(rf_p))
 end
--- Never let QMI auto-selection override an explicitly specified AT port
-local qmi_device = ((mode == "read" or mode == "read_tsv") and (not port_arg or #port_arg == 0)) and selected_qmi_device() or nil
+local function is_qmi_ctrl_port_arg(p)
+    if type(p) ~= "string" or #p == 0 then return false end
+    local b = p:match("([^/]+)$") or ""
+    return b:match("^cdc%-wdm%d+$") ~= nil
+        or b:match("^wwan%d+qmi%d+$") ~= nil
+        or b:match("^mhi_QMI%d*$") ~= nil
+        or b:match("^qcqmi%d+$") ~= nil
+end
+-- Never let QMI auto-selection override an explicitly specified AT port; accept explicit QMI control port via -p
+local qmi_device = nil
+if mode == "read" or mode == "read_tsv" then
+    if is_qmi_ctrl_port_arg(port_arg) then
+        if nixio.fs.stat(port_arg, "type") == "chr" and not is_uncoordinated_stock_qmi(port_arg) then
+            qmi_device = port_arg
+        end
+    elseif not port_arg or #port_arg == 0 then
+        qmi_device = selected_qmi_device()
+    end
+end
 if mode ~= "delete_qmi" and mode ~= "delete_all_qmi" and ((mode ~= "read" and mode ~= "read_tsv") or not qmi_device) then
     at_port = find_at_port(port_arg)
 end
@@ -4528,14 +4620,15 @@ if mode == "at" then
     end
     local cmd_to = tonumber(at_timeout_arg, 10) or 3000
     if cmd_to < 500 then cmd_to = 500 elseif cmd_to > 15000 then cmd_to = 15000 end
+    local allow_conn = cmd_allows_connect(at_cmd)
     local resp, wrote_any = send_raw_at(fd, at_cmd, cmd_to)
     resp = resp or ""
     fd:close()
     -- Preserve raw framing & terminal status (never manufacture a trailing newline!)
     if #resp > 0 then io.write(resp) end
     -- Strict exit codes: 0 = single terminal OK, 3 = terminal ERROR/+CME/+CMS, 4 = incomplete/post-write drop (bytes went on wire!), 1 = pre-write transport failure (0 bytes written)
-    if is_terminal_ok(resp) then os.exit(0)
-    elseif is_terminal_error(resp) then os.exit(3)
+    if is_terminal_ok(resp, allow_conn) then os.exit(0)
+    elseif is_terminal_error(resp, allow_conn) then os.exit(3)
     elseif #resp > 0 or wrote_any then os.exit(4)
     else os.exit(1) end
 elseif mode == "send" then

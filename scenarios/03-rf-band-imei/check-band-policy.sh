@@ -545,4 +545,136 @@ _bare_res=$(WWAN_SYSFS="$_st_fix/sys" WWAN_DEV_ROOT="$_st_fix/dev" DOANDUY_MODEM
 ')
 [ "$_bare_res" = "$_st_fix/dev/ttyUSB3" ]
 
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, and card-bound WWAN/ATI tests.'
+# S03-5: (a) Intel XMM 8087:095a ifnum=06 (/dev/ttyACM2) selected over ifnum=02 (/dev/ttyACM0) in doanduy-modem-port
+mkdir -p "$fixture/sys/class/net/wwan_xmm" \
+         "$fixture/sys/devices/usb2/2-3/2-3:1.0" \
+         "$fixture/sys/devices/usb2/2-3/2-3:1.2/ttyACM0" \
+         "$fixture/sys/devices/usb2/2-3/2-3:1.6/ttyACM2"
+printf '8087\n' > "$fixture/sys/devices/usb2/2-3/idVendor"
+printf '095a\n' > "$fixture/sys/devices/usb2/2-3/idProduct"
+printf '02\n' > "$fixture/sys/devices/usb2/2-3/2-3:1.2/bInterfaceNumber"
+printf '06\n' > "$fixture/sys/devices/usb2/2-3/2-3:1.6/bInterfaceNumber"
+ln -s "$fixture/sys/devices/usb2/2-3/2-3:1.0" "$fixture/sys/class/net/wwan_xmm/device"
+touch "$fixture/dev/ttyACM0" "$fixture/dev/ttyACM2"
+cat << 'MPX' > "$fixture/meta_duydoan_5g"
+META_IFACE='duydoan_5g'
+META_IFNAME='wwan_xmm'
+META_DRV='cdc_ncm'
+META_MODE='xmm_ncm'
+META_AT_PORT=''
+MPX
+resolved_xmm_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
+    mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
+    mock_ubus() { echo "{\"l3_device\":\"wwan_xmm\"}"; }
+    jsonfilter() { echo "wwan_xmm"; }
+    set -- at
+    . "'"$fixture/port_test.sh"'"
+')
+[ "$resolved_xmm_at" = "$fixture/dev/ttyACM2" ]
+
+# S03-6: (d) luci.sms-status getCellInfo XMM non-wipeout (TAC + CellID + SNR=99 exclusion + thermal /tmp/modem_temp_c) & setCustomBands AT+XACT verified/rollback/nr_only rejection
+mkdir -p "$fixture/xmm_rpc_tmp" "$fixture/xmm_rpc_cfg" "$fixture/xmm_rpc_lock" "$fixture/xmm_rpc_dev"
+: > "$fixture/xmm_rpc_dev/ttyACM2"
+printf '4,2,0,101,103,107,108\n' > "$fixture/xmm_rpc_tmp/xact_state"
+sed -e "s|/usr/share/libubox/jshn.sh|$fixture/rf_jshn.sh|g" \
+    -e "s|/tmp/|$fixture/xmm_rpc_tmp/|g" \
+    -e "s|/etc/config|$fixture/xmm_rpc_cfg|g" \
+    -e "s|/var/lock|$fixture/xmm_rpc_lock|g" \
+    -e 's|\[ ! -c "\$port" \]|[ ! -e "$port" ]|g' \
+    -e 's|\[ -c "\$port" \]|[ -e "$port" ]|g' \
+    -e 's|acquire_sms_renew_shared_lock() {|acquire_sms_renew_shared_lock() { return 0; }\n_unused_acq_renew() {|' \
+    -e 's|is_sierra_modem() {|is_sierra_modem() { return 1; }\n_unused_is_sierra() {|' \
+    -e 's|is_fibocom_modem() {|is_fibocom_modem() { return 0; }\n_unused_is_fibo() {|' \
+    -e 's|get_active_modem_port() {|get_active_modem_port() { printf "%s\\n" "'"$fixture/xmm_rpc_dev/ttyACM2"'"; }\n_unused_get_port() {|' \
+    -e 's|resolve_band_card_key() {|resolve_band_card_key() { echo "usb_8087_095a_slot_2-3"; }\n_unused_rbck() {|' \
+    -e 's#resolve_live_carrier() {#resolve_live_carrier() { echo "viettel|Viettel"; }\n_unused_rlc() {#' \
+    -e 's|send_at_direct() {|send_at_direct() { xmm_mock_at "$1" "$2"; }\n_unused_sad() {|' \
+    "$source_file" > "$fixture/sms_xmm_test.sh"
+
+xmm_rpc_call() {
+    local _def_json='{}'
+    local method="$1" payload="${2:-$_def_json}"
+    printf '%s\n' "$payload" | PATH="$fixture/rf_bin:$PATH" DOANDUY_MODEM_COMMON_LIB="$rf_common_lib" WWAN_LOCK_DIR="$fixture/xmm_rpc_lock" \
+        XMM_MOCK_SNR="${XMM_MOCK_SNR:-60}" XMM_MOCK_BAD_RB="${XMM_MOCK_BAD_RB:-0}" sh -c '
+            xmm_mock_at() {
+                case "$2" in
+                    "AT+GTCCINFO?") printf "ERROR\r\n"; return 0 ;;
+                    "AT+RSRP?") printf "+RSRP: 155,1650,-84.0\r\nOK\r\n"; return 0 ;;
+                    "AT+XMCI=1") printf "+XMCI: 4,452,04,\"0x2A1B\",\"0x01A2B3C4\",155,1650,19650,95,56,22,%s\r\nOK\r\n" "$XMM_MOCK_SNR"; return 0 ;;
+                    "AT+CESQ") printf "ERROR\r\n"; return 0 ;;
+                    "AT+MTSM=1") printf "+MTSM: 46\r\nOK\r\n"; return 0 ;;
+                    "AT+GTACT?") printf "ERROR\r\n"; return 3 ;;
+                    "AT+XACT?")
+                        printf "+XACT: %s\r\nOK\r\n" "$(cat "'"$fixture/xmm_rpc_tmp/xact_state"'")"
+                        return 0
+                        ;;
+                    AT+XACT=*)
+                        body="${2#AT+XACT=}"
+                        echo "$2" >> "'"$fixture/xmm_rpc_tmp/xact_writes"'"
+                        if [ "$XMM_MOCK_BAD_RB" = "1" ] && [ "$body" = "2,,,101,103" ]; then
+                            printf "2,2,0,101,107\n" > "'"$fixture/xmm_rpc_tmp/xact_state"'"
+                            printf "OK\r\n"; return 0
+                        fi
+                        rat_p="${body%%,*}"
+                        bands_p=$(printf "%s" "$body" | cut -d"," -f4-)
+                        if [ "$bands_p" = "0" ] || [ -z "$bands_p" ]; then
+                            bands_p="101,103,107,108,128,140,141"
+                        fi
+                        printf "%s,2,0,%s\n" "$rat_p" "$bands_p" > "'"$fixture/xmm_rpc_tmp/xact_state"'"
+                        printf "OK\r\n"; return 0
+                        ;;
+                    *) printf "OK\r\n"; return 0 ;;
+                esac
+            }
+            set -- call "'"$method"'"
+            . "'"$fixture/sms_xmm_test.sh"'"
+        '
+}
+
+ci_xmm=$(XMM_MOCK_SNR=60 xmm_rpc_call getCellInfo '{}')
+printf '%s' "$ci_xmm" | grep -q '"lte_band":"3"'
+printf '%s' "$ci_xmm" | grep -q '"lte_pci":"155"'
+printf '%s' "$ci_xmm" | grep -q '"lte_earfcn":"1650"'
+printf '%s' "$ci_xmm" | grep -q '"lte_rsrp":"-84"'
+printf '%s' "$ci_xmm" | grep -q '"lte_sinr":"20"'
+printf '%s' "$ci_xmm" | grep -q '"lte_tac":"2A1B"'
+printf '%s' "$ci_xmm" | grep -q '"lte_cellid":"01A2B3C4"'
+printf '%s' "$ci_xmm" | grep -q '"modem_temp":"46"'
+[ "$(tr -d '\r\n' < "$fixture/xmm_rpc_tmp/modem_temp_c")" = "46" ]
+
+# SNR=99 or hex sentinel "0x7FFFFFFF" (unknown) MUST NOT fabricate +29/+30/+536870916 dB SINR
+ci_xmm_unk=$(XMM_MOCK_SNR=99 xmm_rpc_call getCellInfo '{}')
+printf '%s' "$ci_xmm_unk" | grep -q '"lte_sinr":"--"'
+ci_xmm_hex=$(XMM_MOCK_SNR='"0x7FFFFFFF"' xmm_rpc_call getCellInfo '{}')
+printf '%s' "$ci_xmm_hex" | grep -q '"lte_sinr":"--"'
+
+# getBandState on XMM must extract ONLY 101..199 LTE bands (excluding 1..88 3G UMTS bands)
+printf '4,2,0,1,2,5,8,101,103,107,108\n' > "$fixture/xmm_rpc_tmp/xact_state"
+bs_xmm=$(xmm_rpc_call getBandState '{}')
+printf '%s' "$bs_xmm" | grep -q '"lte_bands":"1,3,7,8"'
+
+# setCustomBands on Fibocom XMM: rejects nr_only (even with empty nr_bands!), applies verified AT+XACT=2,,,101,103,107, and rolls back on readback mismatch
+cb_nr_empty=$(xmm_rpc_call setCustomBands '{"rat":"nr_only","lte_bands":"","nr_bands":""}')
+printf '%s' "$cb_nr_empty" | grep -q '"code":"nr_unsupported_on_xmm"'
+cb_nr_rej=$(xmm_rpc_call setCustomBands '{"rat":"nr_only","lte_bands":"","nr_bands":"78"}')
+printf '%s' "$cb_nr_rej" | grep -q '"success":false'
+printf '%s' "$cb_nr_rej" | grep -q '"code":"nr_unsupported_on_xmm"'
+
+cb_xmm_ok=$(xmm_rpc_call setCustomBands '{"rat":"lte_only","lte_bands":"1,3,7","nr_bands":""}')
+printf '%s' "$cb_xmm_ok" | grep -q '"success":true'
+printf '%s' "$cb_xmm_ok" | grep -q '"vendor":"fibocom_xmm"'
+[ "$(tr -d '\r\n' < "$fixture/xmm_rpc_tmp/xact_state")" = "2,2,0,101,103,107" ]
+[ "$(tr -d '\r\n' < "$fixture/xmm_rpc_cfg/band_lock_mode_usb_8087_095a_slot_2-3")" = "custom:lte_only:1,3,7:" ]
+
+# Readback mismatch MUST rollback to prior AT+XACT state (2,2,0,101,103,107) and preserve policy file!
+cb_xmm_rb=$(XMM_MOCK_BAD_RB=1 xmm_rpc_call setCustomBands '{"rat":"lte_only","lte_bands":"1,3","nr_bands":""}')
+printf '%s' "$cb_xmm_rb" | grep -q '"success":false'
+printf '%s' "$cb_xmm_rb" | grep -q '"rollback_failed":false'
+[ "$(tr -d '\r\n' < "$fixture/xmm_rpc_tmp/xact_state")" = "2,2,0,101,103,107" ]
+[ "$(tr -d '\r\n' < "$fixture/xmm_rpc_cfg/band_lock_mode_usb_8087_095a_slot_2-3")" = "custom:lte_only:1,3,7:" ]
+
+# doanduy.rf Fibocom XMM SecVM lock code & zero AT!RESET on Fibocom
+! grep -q 'AT!RESET.*AT+CFUN=1,1' "$rf_rpcd"
+grep -q 'fibocom_xmm_secvm_locked' "$rf_rpcd"
+
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, and card-bound WWAN/ATI tests.'

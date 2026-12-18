@@ -2,15 +2,17 @@
 # Dynamic nonce-bound challenge-response probe for DOANDUY Wired Mesh admission (prevents static HTTP replay)
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
 
-_raddr="${REMOTE_ADDR:-}"
-_raddr="${_raddr%%\%*}"
-_raddr="${_raddr#::ffff:}"
-_raddr="${_raddr#::FFFF:}"
-case "$_raddr" in
-	127.*|192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|fe80:*|FE80:*|::1) ;;
-	"") [ ! -f /etc/openwrt_release ] || { echo '{"error":"forbidden_remote_addr"}'; exit 0; } ;;
-	*) echo '{"error":"forbidden_remote_addr"}'; exit 0 ;;
-esac
+_cgi_guard="${DOANDUY_CGI_GUARD_LIB:-/usr/lib/doanduy_cgi_guard.sh}"
+[ -r "$_cgi_guard" ] || _cgi_guard="$(dirname "$0")/../../usr/lib/doanduy_cgi_guard.sh"
+if [ ! -r "$_cgi_guard" ]; then
+	echo '{"error":"forbidden_remote_addr"}'
+	exit 0
+fi
+. "$_cgi_guard"
+if ! doanduy_cgi_check_lan_peer 0; then
+	echo '{"error":"forbidden_remote_addr"}'
+	exit 0
+fi
 
 _qs="${QUERY_STRING:-}"
 _nonce=""
@@ -99,8 +101,12 @@ if [ "$_action" = "mwan_status" ]; then
 		echo '{"error":"unauthorized"}'
 		exit 0
 	fi
-	_ndir="/tmp/.dd_mwan_nonces.d"
-	mkdir -p "$_ndir" 2>/dev/null || { echo '{"error":"nonce_store_err"}'; exit 0; }
+	_ndir="${DOANDUY_MESH_PROBE_NONCE_DIR:-/var/run/doanduy_mesh/probe_nonces}"
+	_npdir=$(dirname "$_ndir")
+	if [ -L "$_npdir" ] || [ -L "$_ndir" ] || ! (umask 077; mkdir -p -m 0700 "$_ndir" && chmod 0700 "$_ndir") 2>/dev/null; then
+		echo '{"error":"nonce_store_err"}'
+		exit 0
+	fi
 	if ! mkdir "${_ndir}/${_nonce}" 2>/dev/null; then
 		[ -d "${_ndir}/${_nonce}" ] && { echo '{"error":"replay"}'; exit 0; }
 		echo '{"error":"nonce_store_err"}'
@@ -316,7 +322,7 @@ if command -v ucode >/dev/null 2>&1; then
 		let sta_if = "";
 		try {
 			let u = require("uci");
-			let c = u.cursor("/etc/config", "/dev/null");
+			let c = u.cursor("/etc/config");
 			if (c && c.load("doanduy_mesh") && c.load("wireless")) {
 				let rm = c.get("doanduy_mesh", "mesh", "relay_ap");
 				let sec = c.get_all("wireless", "mesh_backhaul_ap");
@@ -372,7 +378,7 @@ elif command -v lua >/dev/null 2>&1; then
 		local has_pend=(okfs and nfs and nfs.lstat and nfs.lstat("/var/run/doanduy_mesh/relay_reload_pending")~=nil) or false
 		local oku,uci=pcall(require,"uci")
 		if oku and uci and uci.cursor then
-			local cu=uci.cursor("/etc/config","/dev/null")
+			local cu=uci.cursor("/etc/config")
 			if cu and cu:load("doanduy_mesh") and cu:load("wireless") then
 				local rm=cu:get("doanduy_mesh","mesh","relay_ap")
 				local sec=cu:get_all("wireless","mesh_backhaul_ap")
@@ -483,13 +489,18 @@ if [ "$_reloff" = "true" ]; then
 	_p_live=0
 	_p_iw_checked=0
 	_p_iwi_checked=0
+	_p_sys_scanned=0
 	_p_iw_ifs=" "
+	_sys_net="${DOANDUY_SYS_CLASS_NET:-/sys/class/net}"
 	if [ "$_rel_locked" != "1" ] || [ -z "$_ssid" ]; then
 		_p_live=1
 	else
 		if command -v iw >/dev/null 2>&1; then
 			if _p_iw_devs=$(iw dev 2>/dev/null); then
 				for _p_wi in $(printf '%s\n' "$_p_iw_devs" | awk '/Interface/{print $2}'); do
+					if [ -f "$_sys_net/$_p_wi/flags" ]; then
+						case "$(cat "$_sys_net/$_p_wi/flags" 2>/dev/null)" in *[13579bdfBDF]) ;; *) continue ;; esac
+					fi
 					if ! _p_wo=$(iw dev "$_p_wi" info 2>/dev/null); then
 						_p_live=1; break
 					fi
@@ -500,25 +511,24 @@ if [ "$_reloff" = "true" ]; then
 					fi
 				done
 			else
-				_p_live=1
+				[ -d "$_sys_net" ] || _p_live=1
 			fi
 		fi
-		if [ "$_p_live" = "0" ]; then
-			for _p_wd in /sys/class/net/*; do
+		if [ "$_p_live" = "0" ] && [ -d "$_sys_net" ]; then
+			_p_sys_scanned=1
+			for _p_wd in "$_sys_net"/*; do
 				[ -e "$_p_wd" ] || continue
 				_p_wi="${_p_wd##*/}"
-				_p_isw=0
-				if [ -d "$_p_wd/wireless" ] || [ -e "$_p_wd/phy80211" ]; then
-					_p_isw=1
-				else
-					case "$_p_wi" in ra*|ap*|ath*|wl*|phy*) _p_isw=1 ;; esac
-				fi
-				[ "$_p_isw" = "1" ] || continue
 				case "$_p_wi" in
 					apcli*) continue ;;
+					phy[0-9]*-ap*) ;;
+					phy[0-9]*) continue ;;
+					ra*|rax*|rai*|ap*|ath*|wl*|wlan*|phy*-ap*) ;;
+					*) continue ;;
 				esac
+				case "$_p_iw_ifs" in *" ${_p_wi} "*) continue ;; esac
+				case "$(cat "$_sys_net/$_p_wi/flags" 2>/dev/null)" in *[13579bdfBDF]) ;; *) continue ;; esac
 				if ! command -v iwinfo >/dev/null 2>&1; then
-					case "$_p_iw_ifs" in *" ${_p_wi} "*) continue ;; esac
 					_p_live=1; break
 				fi
 				if ! _p_wo=$(iwinfo "$_p_wi" info 2>/dev/null); then
@@ -530,7 +540,7 @@ if [ "$_reloff" = "true" ]; then
 				fi
 			done
 		fi
-		if [ "$_p_iw_checked" -eq 0 ] && [ "$_p_iwi_checked" -eq 0 ]; then
+		if [ "$_p_sys_scanned" -eq 0 ] && [ "$_p_iw_checked" -eq 0 ] && [ "$_p_iwi_checked" -eq 0 ]; then
 			_p_live=1
 		fi
 	fi
