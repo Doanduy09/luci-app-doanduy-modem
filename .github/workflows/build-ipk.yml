@@ -45,13 +45,22 @@ jobs:
           OPENWRT_VERSION: ${{ matrix.openwrt }}
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib gettext libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev >/dev/null
-          git clone --depth 1 --branch "$OPENWRT_VERSION" https://github.com/openwrt/openwrt.git "$RUNNER_TEMP/openwrt"
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -qq build-essential clang flex bison g++ gawk gcc-multilib gettext libncurses-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev >/dev/null
+          for _try in 1 2 3 4; do
+            rm -rf "$RUNNER_TEMP/openwrt"
+            git clone --depth 1 --branch "$OPENWRT_VERSION" https://github.com/openwrt/openwrt.git "$RUNNER_TEMP/openwrt" && break
+            [ "$_try" -lt 4 ] || exit 1
+            sleep $((_try * 3))
+          done
           cd "$RUNNER_TEMP/openwrt"
           cp feeds.conf.default feeds.conf
           printf '\nsrc-link doanduy %s\n' "$GITHUB_WORKSPACE" >> feeds.conf
-          ./scripts/feeds update packages luci doanduy
+          for _try in 1 2 3; do
+            ./scripts/feeds update packages luci doanduy && break
+            [ "$_try" -lt 3 ] || exit 1
+            sleep $((_try * 3))
+          done
           ./scripts/feeds install -p doanduy luci-app-doanduy-modem
           printf '%s\n' CONFIG_TARGET_x86=y CONFIG_TARGET_x86_64=y \
             CONFIG_TARGET_x86_64_DEVICE_generic=y CONFIG_PACKAGE_luci-app-doanduy-modem=y > .config
@@ -78,8 +87,8 @@ jobs:
       - name: 3-Axis Pre-Flight Static & Syntax Audit
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq lua5.1 fakeroot busybox busybox-static- >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -qq lua5.1 fakeroot busybox busybox-static- >/dev/null
           echo ">> [0/5] Toolchain: $(busybox --help 2>&1 | head -n1) | $(timeout --version 2>&1 | head -n1) | ash-timeout=$(busybox ash -c 'command -v timeout')"
 
           echo ">> [1/5] Checking LF line endings..."

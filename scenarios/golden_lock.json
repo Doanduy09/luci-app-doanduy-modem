@@ -705,7 +705,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-18T20:04:58.660Z",
+      "verified_at": "2026-12-18T20:08:41.261Z",
       "verified_on": "manual-verified",
       "checks": [],
       "files": {
@@ -714,7 +714,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "2cf5fa576fbcb0b3725ae30f0516337505330ef7e026560ba00cd7df4a087ba8",
+          "sha256": "81bc0c942581773d3736992017f5a7e310a18462fbce177ecea551f9e2a584ea",
           "mode": "100644"
         },
         "atinout/Makefile": {
