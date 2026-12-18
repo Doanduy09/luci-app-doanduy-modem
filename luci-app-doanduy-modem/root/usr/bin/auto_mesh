@@ -80,6 +80,7 @@ FLAT_BH_DEV="br-meshbh"
 FLAT_L2_TUN_PREFIX="dd_l2_"
 FLAT_L2_NODE_TUN="dd_l2_tun"
 FLAT_L2_RESCUE_FLAG="/tmp/doanduy_mesh_l2_rescue_dhcp"
+TEMP_MASTER_FLAG="/tmp/doanduy_mesh_temp_master"
 MAX_MESH_TIER="${MAX_MESH_TIER:-5}"
 
 _mesh_write_public_tmp_safe() {
@@ -7465,6 +7466,7 @@ apply_wired_node_role() {
 	_my_role_ep=$(_bump_role_epoch)
 	get_mesh_cfg
 	command -v _mesh_teardown_ctrl_donor_peers >/dev/null 2>&1 && _mesh_teardown_ctrl_donor_peers || true
+	rm -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
 	clear_mesh_mgmt_aliases
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	set_bridge_stp_prio 32768
@@ -8319,6 +8321,7 @@ apply_node_role() {
 	_my_role_ep=$(_bump_role_epoch)
 	get_mesh_cfg
 	command -v _mesh_teardown_ctrl_donor_peers >/dev/null 2>&1 && _mesh_teardown_ctrl_donor_peers || true
+	rm -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
 	clear_mesh_mgmt_aliases
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 	set_bridge_stp_prio 32768
@@ -8769,7 +8772,7 @@ restore_default_standalone() {
 	_rm_ops=$(mktemp /tmp/dd_mesh_rm.XXXXXX 2>/dev/null || true)
 	if [ -n "$_rm_ops" ] && [ -f "$_rm_ops" ]; then
 		if [ "$mode_after" = "disabled" ]; then
-			printf 'set mesh.enabled=0\nset mesh.mode=standalone\n' > "$_rm_ops"
+			printf 'set mesh.enabled=0\nset mesh.mode=standalone\ndelete mesh.orig_master_bssid\n' > "$_rm_ops"
 		elif [ "${CFG_MODE:-auto}" = "node" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.mode 2>/dev/null || true)" = "node" ]; then
 			printf 'set mesh.enabled=1\nset mesh.mode=node\n' > "$_rm_ops"
 		else
@@ -8796,7 +8799,7 @@ restore_default_standalone() {
 		_need_roam_preflight=1
 	fi
 
-	rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
+	rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
 	_mesh_teardown_l2_tunnels "${FLAT_L2_TUN_PREFIX:-dd_l2_}"
 	command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 	command -v _mesh_teardown_ctrl_donor_peers >/dev/null 2>&1 && _mesh_teardown_ctrl_donor_peers || true
@@ -11895,6 +11898,39 @@ _mesh_maybe_trigger_mwan_autocheck() {
 	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /usr/bin/doanduy_mwan auto_check >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 }
 
+_mesh_bssid_matches_orig() {
+	local _cand _orig _c5 _o5
+	_cand=$(printf '%s' "$1" | tr 'a-z' 'A-Z')
+	_orig=$(printf '%s' "$2" | tr 'a-z' 'A-Z')
+	[ -n "$_cand" ] && [ -n "$_orig" ] || return 1
+	[ "$_cand" = "$_orig" ] && return 0
+	_c5="${_cand%:*}"
+	_o5="${_orig%:*}"
+	[ -n "$_c5" ] && [ "$_c5" = "$_o5" ] && return 0
+	return 1
+}
+
+_mesh_temp_master_elect_wait() {
+	local _cfg_w="" _rank=0 _cores=1 _mem_mb=256 _slot=0 _oct=10 _tie=0
+	_cfg_w=$(_mesh_uci_get_committed "$MESH_UCI" mesh.temp_master_wait 2>/dev/null | tr -cd '0-9' || true)
+	[ -n "$_cfg_w" ] && [ "$_cfg_w" -ge 30 ] 2>/dev/null && { echo "$_cfg_w"; return 0; }
+	_cores=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+	_mem_mb=$(awk '/MemTotal:/{printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 256)
+	if [ "${_cores:-1}" -ge 4 ] || [ "${_mem_mb:-256}" -ge 900 ]; then
+		_rank=0
+	else
+		_rank=1
+	fi
+	_slot=$(cat /tmp/doanduy_mesh_donor_slot_active 2>/dev/null | tr -cd '0-9' || true)
+	_oct=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | awk -F. '{print ($4+0)}' || echo 10)
+	if [ -n "$_slot" ] && [ "$_slot" -gt 1 ] 2>/dev/null; then
+		_tie=$(( (_slot - 1) * 15 ))
+	else
+		_tie=$(( (_oct % 4) * 15 ))
+	fi
+	echo $(( 120 + _rank * 60 + _tie ))
+}
+
 reconcile_once() {
 	local my_epoch
 	my_epoch=$(cat "$ACTION_EPOCH_FILE" 2>/dev/null || echo 0)
@@ -11956,6 +11992,46 @@ reconcile_once() {
 	local _has_usable_hw=0
 	if has_local_modem_hw && ! { command -v _mesh_local_modem_all_no_sim >/dev/null 2>&1 && _mesh_local_modem_all_no_sim; }; then
 		_has_usable_hw=1
+	fi
+
+	# 0. Master Tạm Thời (Temporary Master khi Router Chính gốc mất điện): chủ động quét tìm Router Chính gốc có điện lại để tự nhường ngôi (Q5) + tự hạ cấp nếu chính mình mất Internet (chống blackhole)
+	if [ "$cur_role" = "controller" ] && [ -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ]; then
+		local _tm_orig="" _tm_pts=0 _tm_pchk=0 _tm_noinet=0 _tm_up_ok=0
+		IFS='|' read -r _tm_orig _tm_pts < "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" 2>/dev/null || true
+		[ -n "$_tm_orig" ] || _tm_orig=$(_mesh_uci_get_committed "$MESH_UCI" mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+		[ -n "$_tm_orig" ] || _tm_orig=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+		[ -r /tmp/doanduy_mesh_tm_probe_ts ] && _tm_pchk=$(tr -cd '0-9' < /tmp/doanduy_mesh_tm_probe_ts 2>/dev/null || echo 0)
+		if [ -n "$_tm_orig" ] && [ $((now_s - ${_tm_pts:-0})) -ge 20 ] && { [ "${_tm_pchk:-0}" -eq 0 ] || [ "$now_s" -lt "${_tm_pchk:-0}" ] || [ $((now_s - ${_tm_pchk:-0})) -ge 20 ]; }; then
+			echo "$now_s" > /tmp/doanduy_mesh_tm_probe_ts 2>/dev/null || true
+			if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ] && _mesh_bssid_matches_orig "$FOUND_MESH_BSSID" "$_tm_orig"; then
+				is_epoch_current "$my_epoch" || return 0
+				rm -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts "$CTRL_LOST_TS_FILE" "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
+				log_mesh "👑 Phát hiện Router Chính gốc ($FOUND_MESH_BSSID) đã có điện trở lại -> Master tạm thời tự nhường ngôi về Router Phụ!"
+				apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "1"
+				refresh_status_cache
+				return 0
+			fi
+		fi
+		if check_direct_internet || { command -v _mesh_controller_has_donor_internet >/dev/null 2>&1 && _mesh_controller_has_donor_internet; }; then
+			_tm_up_ok=1
+			rm -f /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
+		else
+			[ -f /tmp/doanduy_mesh_tm_noinet_ts ] || echo "$now_s" > /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
+			_tm_noinet=$(tr -cd '0-9' < /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || echo "$now_s")
+			if [ $((now_s - ${_tm_noinet:-$now_s})) -ge 45 ]; then
+				is_epoch_current "$my_epoch" || return 0
+				rm -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts "$CTRL_LOST_TS_FILE"
+				log_mesh "⚠️ Master tạm thời mất Internet >45s -> Tự hạ cấp để node dự phòng khác tiếp quản cụm Mesh!"
+				restore_default_standalone "auto"
+				refresh_status_cache
+				return 0
+			fi
+		fi
+		is_epoch_current "$my_epoch" || return 0
+		[ "$_tm_up_ok" = "1" ] && _mesh_maybe_trigger_mwan_autocheck
+		command -v sync_mesh_join_ap >/dev/null 2>&1 && sync_mesh_join_ap "controller" || true
+		refresh_status_cache
+		return 0
 	fi
 
 	# 1. Thiết bị CÓ MẠNG gốc (5G hoặc WAN dây) -> Always-Ready ROUTER CHÍNH (trừ khi đang làm Node ghép Mesh + WAN hoặc user khóa CFG_MODE=node hoặc donor_uplink=auto/1 trên Node)
@@ -12172,7 +12248,7 @@ reconcile_once() {
 			fi
 			if _mesh_is_l2_mode_active; then
 				if [ -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
-					rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
+					rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts 2>/dev/null || true
 					sync_node_services l2_node || true
 					_mesh_ensure_node_l2_tunnel || true
 					_mesh_kick_stale_ap_clients "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)" || true
@@ -12206,12 +12282,15 @@ reconcile_once() {
 			printf '%s' "$_node_up_bssid" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || _node_up_bssid=""
 			_cur_np_hist=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
 			_cur_mbssid=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
-			if [ "$_cur_np_hist" != "paired" ] || { [ -n "$_node_up_bssid" ] && [ "$_cur_mbssid" != "$_node_up_bssid" ]; }; then
+			local _cur_orig_mb=""
+			_cur_orig_mb=$(_mesh_uci_get_committed "$MESH_UCI" mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			if [ "$_cur_np_hist" != "paired" ] || { [ -n "$_node_up_bssid" ] && { [ "$_cur_mbssid" != "$_node_up_bssid" ] || [ -z "$_cur_orig_mb" ]; }; }; then
 				local _nph_ops=""
 				_nph_ops=$(mktemp /tmp/dd_mesh_nph.XXXXXX 2>/dev/null || true)
 				if [ -n "$_nph_ops" ] && [ -f "$_nph_ops" ]; then
 					[ "$_cur_np_hist" != "paired" ] && printf 'set mesh.pairing_history=paired\n' >> "$_nph_ops"
 					[ -n "$_node_up_bssid" ] && [ "$_cur_mbssid" != "$_node_up_bssid" ] && printf 'set mesh.last_master_bssid=%s\n' "$_node_up_bssid" >> "$_nph_ops"
+					[ -n "$_node_up_bssid" ] && [ -z "$_cur_orig_mb" ] && printf 'set mesh.orig_master_bssid=%s\n' "$_node_up_bssid" >> "$_nph_ops"
 					_mesh_uci_apply_isolated "$MESH_UCI" "$_nph_ops" 2>/dev/null || true
 					rm -f "$_nph_ops" 2>/dev/null || true
 				fi
@@ -12414,6 +12493,38 @@ reconcile_once() {
 					fi
 				fi
 			fi
+			# Q4: Router Chính mất điện hoàn toàn -> Node phụ có Internet tự bầu làm MASTER TẠM THỜI (chờ lệch nhịp theo phần cứng + chống split-brain qua scan & arping)
+			local _tm_en="" _tm_orig_b="" _tm_wait=120
+			_tm_en=$(_mesh_uci_get_committed "$MESH_UCI" mesh.temp_master_failover 2>/dev/null || echo "1")
+			_tm_orig_b=$(_mesh_uci_get_committed "$MESH_UCI" mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			[ -n "$_tm_orig_b" ] || _tm_orig_b=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+			if [ "$_tm_en" != "0" ] && [ "$_n_paired" = "paired" ] && [ -n "$_tm_orig_b" ] && [ "$elapsed" -ge 30 ] && check_direct_internet >/dev/null 2>&1; then
+				_tm_wait=$(_mesh_temp_master_elect_wait)
+				if [ "$elapsed" -ge "${_tm_wait:-120}" ]; then
+					local _tm_seen_m=0 _tm_ld=""
+					if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ]; then
+						_tm_seen_m=1
+						log_mesh "Phát hiện Master sống ($FOUND_MESH_SSID $FOUND_MESH_BSSID) trước khi bầu chọn -> Bám ngay làm Router Phụ!"
+						rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
+						apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "1"
+						refresh_status_cache
+						return 0
+					fi
+					_tm_ld=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+					if [ "$_tm_seen_m" = "0" ] && command -v arping >/dev/null 2>&1 && arping -f -c 2 -w 1 -I "$_tm_ld" 192.168.1.1 >/dev/null 2>&1; then
+						_tm_seen_m=1
+					fi
+					if [ "$_tm_seen_m" = "0" ]; then
+						log_mesh "⚡ Router Chính gốc ($_tm_orig_b) mất điện ${elapsed}s (>=${_tm_wait}s) -> Tự bầu làm MASTER TẠM THỜI cấp Internet cho toàn cụm Mesh!"
+						rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}"
+						if apply_controller_role; then
+							printf '%s|%s\n' "$_tm_orig_b" "$now_s" > "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" 2>/dev/null || true
+							refresh_status_cache
+							return 0
+						fi
+					fi
+				fi
+			fi
 			if [ "$elapsed" -ge "$wired_timeout" ] && { ! _mesh_is_l2_mode_active || [ "$_n_paired" != "paired" ] || check_direct_internet >/dev/null 2>&1; }; then
 				rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}"
 				restore_default_standalone "auto"
@@ -12612,7 +12723,7 @@ handle_controller_cmd() {
 		return 1
 	fi
 	rm -f "$_cops" 2>/dev/null || true
-	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts
+	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts
 	start_pairing_window "$PAIR_WINDOW_SEC"
 	command -v _mesh_open_join_window >/dev/null 2>&1 && _mesh_open_join_window "${JOIN_WINDOW_SEC:-180}" || true
 	apply_controller_role || _rc=$?

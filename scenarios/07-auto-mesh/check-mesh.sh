@@ -1744,4 +1744,148 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'tcp option maxseg size > 1400 tcp option maxseg size set 1400' "$auto_mesh"
 )
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, and Dual-Master Donor bonding."
+# Case 22 (r193): Q4 Primary Power-Loss Temporary Master Election + Q5 Original Primary Auto-Preemption & Blackhole Self-Demote
+(
+  set -eu
+  f22="$fixture/fn_r193_tm.sh"
+  sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh" > "$f22"
+  sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh" >> "$f22"
+  sed -n '/^_mesh_is_donor_enabled() {$/,/^}$/p' "$auto_mesh" >> "$f22"
+  sed -n '/^_mesh_controller_has_donor_internet() {$/,/^}$/p' "$auto_mesh" >> "$f22"
+  sed -n '/^enter_auto_idle() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$f22"
+  sed -i "s|/tmp/doanduy_mesh_tm_probe_ts|$fixture/c22_probe_ts|g; s|/tmp/doanduy_mesh_tm_noinet_ts|$fixture/c22_noinet_ts|g; s|/tmp/doanduy_mesh_nudge_ts|$fixture/c22_nudge_ts|g; s|/tmp/doanduy_mesh_failover_ts|$fixture/c22_fo_ts|g; s|/tmp/doanduy_mesh_donor_slot_active|$fixture/c22_slot|g" "$f22"
+  . "$f22"
+
+  MESH_UCI="doanduy_mesh"
+  CACHE_FILE="$fixture/c22_status.json"
+  IDLE_FLAG_FILE="$fixture/c22_idle"
+  PAIR_UNTIL_FILE="$fixture/c22_pair"
+  HAD_PEER_FILE="$fixture/c22_had"
+  SCAN_MISS_FILE="$fixture/c22_miss"
+  DIRECT_OK_STREAK_FILE="$fixture/c22_streak"
+  NUDGE_DONE_FILE="$fixture/c22_nudge"
+  LOST_TS_FILE="$fixture/c22_lost"
+  CTRL_LOST_TS_FILE="$fixture/c22_clost"
+  ACTION_EPOCH_FILE="$fixture/c22_ep"
+  FLAT_L2_RESCUE_FLAG="$fixture/c22_rescue"
+  TEMP_MASTER_FLAG="$fixture/c22_tm_flag"
+  NODE_SVC_STATE_FILE="$fixture/c22_svc"
+  NODE_PAUSED_FLAG="$fixture/c22_paused"
+  NODE_SVC_MODE_FILE="$fixture/c22_svcmode"
+  WIRED_WAN_MARKER="$fixture/c22_wwan"
+  AP_ROAM_SNAP_FILE="$fixture/c22_apram"
+  UNMESH_FW_RELOAD_PENDING="$fixture/c22_fw"
+  MESH_SYS_NET="$fixture/c22_snet"
+  mkdir -p "$MESH_SYS_NET"
+  PAIR_WINDOW_SEC=600
+  WIFI_HELPER=""
+  echo "1" > "$ACTION_EPOCH_FILE"
+
+  ctrl_cnt=0; node_cnt=0; stand_cnt=0; last_node_bssid=""
+  apply_controller_role() { ctrl_cnt=$((ctrl_cnt + 1)); return 0; }
+  apply_node_role() { node_cnt=$((node_cnt + 1)); last_node_bssid="$3"; return 0; }
+  restore_default_standalone() { stand_cnt=$((stand_cnt + 1)); return 0; }
+  _mesh_teardown_node_donor_uplink() { :; }
+  _mesh_ensure_node_bh_net() { :; }
+  _mesh_ensure_node_l2_tunnel() { :; }
+  _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
+  _get_lan_l3_device() { echo "br-lan"; }
+  _mesh_maybe_trigger_mwan_autocheck() { :; }
+  sync_mesh_join_ap() { :; }
+  refresh_status_cache() { :; }
+  flush_brlan_master_subnet() { :; }
+  probe_wired_mesh_upstream() { return 1; }
+  probe_tier2_gateway() { :; }
+  _mesh_sta_is_associated() { return 1; }
+  get_local_uplink_info() { echo "|"; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  get_mesh_sta_ifname() { echo "apclix0"; }
+  start_pairing_window() { :; }
+  log_mesh() { :; }
+  is_epoch_current() { return 0; }
+  is_r1_lan_tunnel_active() { return 1; }
+  has_local_modem_hw() { return 0; }
+  _mesh_local_modem_all_no_sim() { return 1; }
+  _mesh_controller_has_donor_internet() { return 1; }
+  check_direct_internet() { return "${MOCK_INET:-0}"; }
+  get_active_role() { echo "${MOCK_ROLE:-node}"; }
+  mono_now() { echo "${MOCK_NOW:-1000}"; }
+  get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE="node"; CFG_DONOR_UPLINK=1; CFG_SSID="DOANDUY_MESH"; CFG_KEY="k"; CFG_RELAY_AP=0; CFG_PREFER_RELAY=0; CFG_WIFI_SYNC_MODE="custom"; }
+  ping() { return 1; }
+  ifup() { :; }
+  arping() { return 1; }
+  ubus() { echo '{"l3_device":"apclix0","up":true,"ipv4-address":[{"address":"192.168.1.14"}]}'; }
+  jsonfilter() {
+    case "$*" in
+      *"l3_device"*) echo "apclix0" ;;
+      *"ipv4"*) echo "192.168.1.14" ;;
+      *"@.up"*) echo "true" ;;
+      *) echo "0" ;;
+    esac
+  }
+  uci() {
+    case "$*" in
+      *"lan.ipaddr"*) echo "192.168.1.14" ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "doanduy_mesh mesh.pairing_history") echo "paired" ;;
+      "doanduy_mesh mesh.orig_master_bssid"|"doanduy_mesh mesh.last_master_bssid") echo "DE:D8:7C:54:8C:D8" ;;
+      "doanduy_mesh mesh.temp_master_wait") echo "${MOCK_TM_WAIT:-120}" ;;
+      "doanduy_mesh mesh.temp_master_failover") echo "1" ;;
+      *) echo "" ;;
+    esac
+  }
+
+  # 22a: Donor Node (.14, mode=node + donor_uplink=1) loses Primary for 130s (>=120s), no Tier-1 on air -> promotes to Temporary Master!
+  scan_for_master_mesh() { return 1; }
+  echo "870" > "$LOST_TS_FILE"
+  rm -f "$TEMP_MASTER_FLAG" "$fixture/c22_probe_ts" "$fixture/c22_noinet_ts"
+  MOCK_ROLE=node MOCK_INET=0 MOCK_NOW=1000 MOCK_TM_WAIT=120 reconcile_once
+  [ "$ctrl_cnt" = "1" ]
+  [ -f "$TEMP_MASTER_FLAG" ]
+  grep -q '^DE:D8:7C:54:8C:D8|1000$' "$TEMP_MASTER_FLAG"
+
+  # 22b: Runner-up Donor Node (.11) reaches election wait while Winner #1 (.14) is ALREADY on air -> MUST NOT promote (0 split-brain), joins Winner #1!
+  ctrl_cnt=0; node_cnt=0; last_node_bssid=""
+  rm -f "$TEMP_MASTER_FLAG"
+  echo "800" > "$LOST_TS_FILE"
+  scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH"; FOUND_MESH_CHAN="36"; FOUND_MESH_BSSID="AA:BB:CC:DD:EE:14"; FOUND_MESH_RADIO="radio1"; FOUND_MESH_TIER="1"; return 0; }
+  MOCK_ROLE=node MOCK_INET=0 MOCK_NOW=1000 MOCK_TM_WAIT=180 reconcile_once
+  [ "$ctrl_cnt" = "0" ]
+  [ "$node_cnt" = "1" ]
+  [ "$last_node_bssid" = "AA:BB:CC:DD:EE:14" ]
+  [ ! -f "$TEMP_MASTER_FLAG" ]
+
+  # 22c: Temporary Master (.14, _has_usable_hw=1) detects Original Primary returning (even with shifted last-octet BSSID DE:D8:7C:54:8C:D9!) -> IMMEDIATELY steps down & rejoins Original Primary!
+  ctrl_cnt=0; node_cnt=0; last_node_bssid=""
+  printf 'DE:D8:7C:54:8C:D8|1000\n' > "$TEMP_MASTER_FLAG"
+  rm -f "$fixture/c22_probe_ts"
+  scan_for_master_mesh() { FOUND_MESH_SSID="DOANDUY_MESH"; FOUND_MESH_CHAN="36"; FOUND_MESH_BSSID="DE:D8:7C:54:8C:D9"; FOUND_MESH_RADIO="radio1"; FOUND_MESH_TIER="1"; return 0; }
+  MOCK_ROLE=controller MOCK_INET=0 MOCK_NOW=1030 reconcile_once
+  [ "$node_cnt" = "1" ]
+  [ "$last_node_bssid" = "DE:D8:7C:54:8C:D9" ]
+  [ ! -f "$TEMP_MASTER_FLAG" ]
+
+  # 22d: Blackhole Guard — Temporary Master loses direct & donor Internet for >=45s -> self-demotes!
+  stand_cnt=0
+  printf 'DE:D8:7C:54:8C:D8|1000\n' > "$TEMP_MASTER_FLAG"
+  echo "1010" > "$fixture/c22_noinet_ts"
+  scan_for_master_mesh() { return 1; }
+  MOCK_ROLE=controller MOCK_INET=1 MOCK_NOW=1060 reconcile_once
+  [ "$stand_cnt" = "1" ]
+  [ ! -f "$TEMP_MASTER_FLAG" ]
+
+  # 22e: Node WITHOUT Internet (.10/.12/.13) losing Primary -> NEVER promotes to fake Master!
+  ctrl_cnt=0
+  rm -f "$TEMP_MASTER_FLAG"
+  echo "800" > "$LOST_TS_FILE"
+  scan_for_master_mesh() { return 1; }
+  MOCK_ROLE=node MOCK_INET=1 MOCK_NOW=1000 MOCK_TM_WAIT=120 reconcile_once
+  [ "$ctrl_cnt" = "0" ]
+  [ ! -f "$TEMP_MASTER_FLAG" ]
+)
+
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master Donor bonding, and Primary Power-Loss Temporary Master Election + Auto-Restoration."
