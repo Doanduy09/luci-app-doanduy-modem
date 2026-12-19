@@ -4743,6 +4743,9 @@ ensure_dynamic_dhcpv6() {
     esac
     if ubus list 2>/dev/null | grep -qx "network.interface.${v6_iface}"; then
         _v6_st=$(ubus call "network.interface.${v6_iface}" status 2>/dev/null || true)
+        if [ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.pending' 2>/dev/null || true)" = "true" ] && [ "$(cat "$_stamp_f" 2>/dev/null || true)" = "$_want_sig" ]; then
+            return 0
+        fi
         _live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
         _v6_addr=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
         if [ -n "$_v6_addr" ]; then

@@ -44,7 +44,7 @@ start_service() {
 			chmod 700 /root/.ssh 2>/dev/null || true
 			if ! grep -qF "${_host} ${_cfg_hk}" "$_kh" 2>/dev/null; then
 				grep -v "^${_host} " "$_kh" > "${_kh}.tmp.$$" 2>/dev/null || : > "${_kh}.tmp.$$"
-				printf '%s %s\n' "$_host" "$_cfg_hk" >> "${_kh}.tmp.$$"
+				printf "%s %s\n" "$_host" "$_cfg_hk" >> "${_kh}.tmp.$$"
 				chmod 600 "${_kh}.tmp.$$" 2>/dev/null || true
 				mv -f "${_kh}.tmp.$$" "$_kh" 2>/dev/null || rm -f "${_kh}.tmp.$$" 2>/dev/null || true
 			fi

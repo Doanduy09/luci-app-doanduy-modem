@@ -4683,6 +4683,9 @@ _mesh_reconcile_dynamic_v6_subif() {
 		if ubus list 2>/dev/null | grep -qx "network.interface.${_sub6}"; then
 			_v6_st=$(ubus call "network.interface.${_sub6}" status 2>/dev/null || true)
 			[ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.dynamic' 2>/dev/null || true)" = "true" ] || continue
+			if [ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.pending' 2>/dev/null || true)" = "true" ] && [ "$(cat "$_stamp_f" 2>/dev/null || true)" = "$_want_sig" ]; then
+				continue
+			fi
 			_live_del=$(printf '%s' "$_v6_st" | jsonfilter -e '@.delegation' 2>/dev/null || true)
 			_v6_addr=$(printf '%s' "$_v6_st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
 			_t6_ok=1
@@ -4692,8 +4695,6 @@ _mesh_reconcile_dynamic_v6_subif() {
 				else
 					ip -6 rule show 2>/dev/null | grep -Fq "from ${_v6_addr} lookup " && _t6_ok=0
 				fi
-			elif [ "$(printf '%s' "$_v6_st" | jsonfilter -e '@.pending' 2>/dev/null || true)" = "true" ] && [ "$(cat "$_stamp_f" 2>/dev/null || true)" = "$_want_sig" ]; then
-				_t6_ok=1
 			elif [ "$(cat "$_stamp_f" 2>/dev/null || true)" != "$_want_sig" ]; then
 				_t6_ok=0
 			fi

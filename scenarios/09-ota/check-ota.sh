@@ -275,11 +275,35 @@ sh -n luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_join
 
-grep -q '^PKG_RELEASE:=205$' luci-app-doanduy-modem/Makefile
+grep -q '^PKG_RELEASE:=206$' luci-app-doanduy-modem/Makefile
 ! grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 ! grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 grep -q 'export HOME=/root' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 grep -q 'known_hosts' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
+(
+  set -eu
+  mkdir -p "$TD/vmt"
+  printf '#!/bin/sh\nexit 0\n' > "$TD/vmt/cf"
+  printf '#!/bin/sh\nexit 0\n' > "$TD/vmt/db"
+  printf 'key\n' > "$TD/vmt/id"
+  chmod +x "$TD/vmt/cf" "$TD/vmt/db"
+  sed '1s|^#!/bin/sh /etc/rc.common$|#!/bin/sh|' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel > "$TD/vmt/init.sh"
+  . "$TD/vmt/init.sh"
+  CLOUDFLARED_BIN="$TD/vmt/cf"
+  DBCLIENT_BIN="$TD/vmt/db"
+  TUNNEL_KEY="$TD/vmt/id"
+  procd_open_instance() { :; }
+  procd_close_instance() { :; }
+  procd_set_param() {
+    if [ "${1:-}" = "command" ]; then
+      [ "$#" -eq 11 ]
+      printf '%s\n' "$4" > "$TD/vmt/inner.sh"
+      sh -n "$TD/vmt/inner.sh"
+    fi
+  }
+  start_service
+  [ -s "$TD/vmt/inner.sh" ]
+)
 grep -q '+PACKAGE_luci-base:ucode ' luci-app-doanduy-modem/Makefile
 grep -q '+PACKAGE_luci-base:ucode-mod-fs ' luci-app-doanduy-modem/Makefile
 grep -q '+PACKAGE_luci-base:ucode-mod-uci ' luci-app-doanduy-modem/Makefile
