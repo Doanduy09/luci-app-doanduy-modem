@@ -4198,8 +4198,16 @@ NFT_GRE
 		_cur_l2g=$(nft list table bridge dd_mesh_l2_guard 2>/dev/null || true)
 		_cur_l3g=$(nft list table inet dd_mesh_l2_l3_guard 2>/dev/null || true)
 		_cur_arpg=$(nft list table arp dd_mesh_l2_arp_guard 2>/dev/null || true)
+		local _o1="" _o2="" _o3="" _bh_hex="0xac1ffd"
+		IFS=. read -r _o1 _o2 _o3 <<EOF_BHO
+$_bh_pfx
+EOF_BHO
+		if [ -n "$_o1" ] && [ -n "$_o2" ] && [ -n "$_o3" ]; then
+			_bh_hex=$(printf '0x%02x%02x%02x' "$_o1" "$_o2" "$_o3" 2>/dev/null || echo "0xac1ffd")
+		fi
 		if [ -n "$_lan_ports_elems" ]; then
 			printf '%s\n' "$_cur_l2g" | grep -q 'set lan_ports' || _lan_ports_ok=0
+			printf '%s\n' "$_cur_l2g" | grep -qE "@ll,(128|240),24 ${_bh_hex}" || _lan_ports_ok=0
 			for _bp_path in "${_snet}/${_safe_ldev}/brif"/*; do
 				[ -e "$_bp_path" ] || continue
 				_bp=$(basename "$_bp_path")
@@ -4210,7 +4218,7 @@ NFT_GRE
 		else
 			printf '%s\n' "$_cur_l2g" | grep -q 'set lan_ports' && _lan_ports_ok=0
 		fi
-		if ! { [ "$_lan_ports_ok" -eq 1 ] && printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -qE 'ether type (8021ad|0x88a8) drop' && printf '%s\n' "$_cur_l2g" | grep -qE 'vlan type (8021q|0x8100) drop' && printf '%s\n' "$_cur_l2g" | grep -qE '(ether type 8021q|vlan type ip) ip saddr' && printf '%s\n' "$_cur_l2g" | grep -qE '(ether type 8021q|vlan type arp) arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -q 'chain output' && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "oifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -q 'chain input' && printf '%s\n' "$_cur_arpg" | grep -q 'chain output' && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "oifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop"; }; }; }; then
+		if ! { [ "$_lan_ports_ok" -eq 1 ] && printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -qE 'iifname "dd_l2_\*" ether type (8021q|0x8100) drop' && printf '%s\n' "$_cur_l2g" | grep -qE 'iifname "dd_l2_\*" ether type (8021ad|0x88a8) drop' && ! printf '%s\n' "$_cur_l2g" | grep -q 'ether type 8021q ip saddr' && ! printf '%s\n' "$_cur_l2g" | grep -q 'vlan type ip tcp' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -q 'chain output' && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "oifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -q 'chain input' && printf '%s\n' "$_cur_arpg" | grep -q 'chain output' && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "oifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop"; }; }; }; then
 			if ! _nft_err=$({
 				printf 'table bridge dd_mesh_l2_guard\ndelete table bridge dd_mesh_l2_guard\n'
 				printf 'table bridge dd_mesh_l2_guard {\n'
@@ -4219,37 +4227,33 @@ NFT_GRE
 				fi
 				printf '\tchain input {\n'
 				printf '\t\ttype filter hook input priority 0; policy accept;\n'
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x8100 drop\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x88a8 drop\n'
-				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x8100 drop\n'
-				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x88a8 drop\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				if [ -n "$_lan_ports_elems" ]; then
+					printf '\t\tmeta iifname @lan_ports ether type 0x88a8 drop\n'
+					printf '\t\tmeta iifname @lan_ports vlan type 0x8100 drop\n'
+					printf '\t\tmeta iifname @lan_ports vlan type 0x88a8 drop\n'
 					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type ip @ll,240,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta iifname @lan_ports vlan type ip @ll,272,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta iifname @lan_ports vlan type arp @ll,256,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta iifname @lan_ports vlan type arp @ll,336,24 %s drop\n' "$_bh_hex"
 				fi
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t}\n'
 				printf '\tchain forward {\n'
 				printf '\t\ttype filter hook forward priority 0; policy accept;\n'
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x8100 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x8100 drop\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x88a8 drop\n'
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x88a8 drop\n'
-				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x8100 drop\n'
-				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x8100 drop\n'
-				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x88a8 drop\n'
-				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x88a8 drop\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
@@ -4258,15 +4262,13 @@ NFT_GRE
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				if [ -n "$_lan_ports_elems" ]; then
+					printf '\t\tmeta iifname @lan_ports ether type 0x88a8 drop\n'
+					printf '\t\tmeta oifname @lan_ports ether type 0x88a8 drop\n'
+					printf '\t\tmeta iifname @lan_ports vlan type 0x8100 drop\n'
+					printf '\t\tmeta oifname @lan_ports vlan type 0x8100 drop\n'
+					printf '\t\tmeta iifname @lan_ports vlan type 0x88a8 drop\n'
+					printf '\t\tmeta oifname @lan_ports vlan type 0x88a8 drop\n'
 					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
@@ -4275,47 +4277,41 @@ NFT_GRE
 					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta iifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type ip @ll,240,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type ip @ll,240,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta iifname @lan_ports vlan type ip @ll,272,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type ip @ll,272,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta iifname @lan_ports vlan type arp @ll,256,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type arp @ll,256,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta iifname @lan_ports vlan type arp @ll,336,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type arp @ll,336,24 %s drop\n' "$_bh_hex"
 				fi
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t\tmeta oifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
 				printf '\t\tmeta oifname "dd_l2_*" ether type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
-				printf '\t\tmeta oifname "dd_l2_*" vlan type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
-				printf '\t\tmeta iifname "dd_l2_*" vlan type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
-				printf '\t\tmeta oifname "dd_l2_*" vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
-				printf '\t\tmeta iifname "dd_l2_*" vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
 				printf '\t}\n'
 				printf '\tchain output {\n'
 				printf '\t\ttype filter hook output priority 0; policy accept;\n'
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x8100 drop\n'
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x88a8 drop\n'
-				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x8100 drop\n'
-				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x88a8 drop\n'
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				if [ -n "$_lan_ports_elems" ]; then
+					printf '\t\tmeta oifname @lan_ports ether type 0x88a8 drop\n'
+					printf '\t\tmeta oifname @lan_ports vlan type 0x8100 drop\n'
+					printf '\t\tmeta oifname @lan_ports vlan type 0x88a8 drop\n'
 					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
-					printf '\t\tmeta oifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type ip @ll,240,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type ip @ll,272,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type arp @ll,256,24 %s drop\n' "$_bh_hex"
+					printf '\t\tmeta oifname @lan_ports vlan type arp @ll,336,24 %s drop\n' "$_bh_hex"
 				fi
 				printf '\t}\n'
 				printf '}\n'

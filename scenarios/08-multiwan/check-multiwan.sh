@@ -1105,10 +1105,10 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     grep -q 'wan6|\*_6)' luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan
     grep -q '= "allow"' luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan
 
-    # 3) apply_ipv6_guard restricts forward_guard to != fe80::/10 and output_guard to != { fe80::/10, ff02::/16 } (no global multicast ff0e::/16 leak)
+    # 3) apply_ipv6_guard rejects all unmarked forward_guard WAN transit (no fe80::/10 forward leak) and restricts output_guard to != { fe80::/10, ff02::/16 }
     ! grep -q 'ip6 daddr 2000::/3' "$MWAN_BIN"
-    grep -q 'ip6 daddr != fe80::/10 counter reject with icmpv6 type no-route' "$MWAN_BIN"
-    grep -q 'ip6 daddr != fe80::/10 counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
+    grep -q '        counter reject with icmpv6 type no-route' "$MWAN_BIN"
+    grep -q '        counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
     grep -q 'ip6 daddr != { fe80::/10, ff02::/16 } counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
     v6_box="$fixture/v6_he"
     mkdir -p "$v6_box"

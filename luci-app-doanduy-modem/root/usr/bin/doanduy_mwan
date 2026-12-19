@@ -6048,13 +6048,12 @@ EOF_WL6
             [ -n "$wan_elems" ] && echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
             echo "    chain forward_guard {"
             echo "        type filter hook forward priority filter - 5; policy accept;"
-            echo "        iifname != @lan_devs${_lan_vlan_iif_neg} return"
             echo "        oifname @lan_devs return${_lan_vlan_oif_ret}"
             echo "        meta mark ${PASSWALL_MARK} return"
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
-            echo "        ip6 daddr != fe80::/10 counter reject with icmpv6 type no-route"
+            echo "        counter reject with icmpv6 type no-route"
             echo "    }"
             if [ "$IPV6_MODE" = "block_leak" ] && [ -n "$wan_elems" ]; then
                 echo "    chain output_guard {"
@@ -6078,22 +6077,20 @@ EOF_WL6
             log_evt "ERROR nft_v6_syntax_failed"
             return 1
         fi
-    elif [ "$IPV6_MODE" = "block_leak" ] && [ -n "$lan_elems" ] && [ -n "$wan_elems" ]; then
+    elif [ "$IPV6_MODE" = "block_leak" ] && [ -n "$wan_elems" ]; then
         {
             echo "table ip6 doanduy_mwan6"
             echo "delete table ip6 doanduy_mwan6"
             echo "table ip6 doanduy_mwan6 {"
-            echo "    set lan_devs { type ifname; elements = { ${lan_elems} }; }"
             echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
             echo "    chain forward_guard {"
             echo "        type filter hook forward priority filter - 5; policy accept;"
-            echo "        iifname != @lan_devs${_lan_vlan_iif_neg} return"
             echo "        oifname != @wan_devs return"
             echo "        meta mark ${PASSWALL_MARK} return"
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
-            echo "        ip6 daddr != fe80::/10 counter reject with icmpv6 type admin-prohibited"
+            echo "        counter reject with icmpv6 type admin-prohibited"
             echo "    }"
             echo "    chain output_guard {"
             echo "        type filter hook output priority filter - 5; policy accept;"

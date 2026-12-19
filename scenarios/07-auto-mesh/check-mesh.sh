@@ -1748,8 +1748,8 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'tcp sport 80 ip dscp set cs6' "$auto_mesh"
   grep -q 'ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
   grep -q 'ether type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300' "$auto_mesh"
-  grep -q 'vlan type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
-  grep -q 'vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300' "$auto_mesh"
+  ! grep -q 'vlan type ip tcp flags syn' "$auto_mesh"
+  ! grep -q 'vlan type ip6 tcp flags syn' "$auto_mesh"
   ! grep -q 'ether type { ip, ip6 }' "$auto_mesh"
   ! grep -q 'vlan type { ip, ip6 }' "$auto_mesh"
   grep -q 'logger -t doanduy_mesh "dd_mesh_l2_guard nft apply failed:' "$auto_mesh"
@@ -1786,7 +1786,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
       if [ "${1:-}" = "list" ] && [ "${2:-}" = "table" ] && [ -s "$_l2g_test_nft" ]; then
         case "${3:-}:${4:-}" in
           bridge:dd_mesh_l2_guard)
-            sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/vlan type ip ip/ether type 8021q ip/g; s/vlan type arp arp/ether type 8021q arp/g' "$_l2g_test_nft"
+            sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/@ll,240,24/@ll,128,24/g; s/@ll,272,24/@ll,160,24/g; s/@ll,256,24/@ll,144,24/g; s/@ll,336,24/@ll,224,24/g' "$_l2g_test_nft"
             return 0
             ;;
           inet:dd_mesh_l2_l3_guard|arp:dd_mesh_l2_arp_guard)
@@ -1812,17 +1812,18 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q '"lan1"' "$_l2g_test_nft"
     ! grep -q '"dd_l2_n10"' "$_l2g_test_nft"
     grep -q 'meta iifname @lan_ports ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname @lan_ports vlan type arp arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports vlan type ip @ll,240,24 0xac1ffd drop' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports vlan type arp @ll,336,24 0xac1ffd drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'chain input' "$_l2g_test_nft"
     grep -q 'chain output' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether type 0x8100 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 0x8100 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x88a8 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname "dd_l2_\*" vlan type 0x8100 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname "dd_l2_\*" vlan type ip ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname "dd_l2_\*" vlan type arp arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 0x88a8 drop' "$_l2g_test_nft"
     grep -q 'table inet dd_mesh_l2_l3_guard' "$_l2g_test_nft"
     grep -q 'meta iifname "br-lan" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "br-lan.\*" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
@@ -1831,7 +1832,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'meta iifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
-    [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
+    [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 4 ]
     unset -f nft
     if [ -n "$_real_nft" ]; then
       if ! _nft_chk_err=$("$_real_nft" -c -f "$_l2g_test_nft" 2>&1); then
