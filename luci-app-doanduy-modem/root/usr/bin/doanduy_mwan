@@ -5997,6 +5997,13 @@ EOF_HE6
 
 apply_ipv6_guard() {
     lan_elems=$(format_ifname_set "$LAN_DEVS")
+    local _lan_vlan_iif_neg="" _lan_vlan_oif_ret="" _ld6=""
+    for _ld6 in $LAN_DEVS; do
+        is_safe_name "$_ld6" || continue
+        _lan_vlan_iif_neg="${_lan_vlan_iif_neg} iifname != \"${_ld6}.*\""
+        _lan_vlan_oif_ret="${_lan_vlan_oif_ret}
+        oifname \"${_ld6}.*\" return"
+    done
     wan_devs=""
     while IFS='|' read -r idx iface dev rest; do
         [ -z "$idx" ] && continue
@@ -6041,8 +6048,8 @@ EOF_WL6
             [ -n "$wan_elems" ] && echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
             echo "    chain forward_guard {"
             echo "        type filter hook forward priority filter - 5; policy accept;"
-            echo "        iifname != @lan_devs return"
-            echo "        oifname @lan_devs return"
+            echo "        iifname != @lan_devs${_lan_vlan_iif_neg} return"
+            echo "        oifname @lan_devs return${_lan_vlan_oif_ret}"
             echo "        meta mark ${PASSWALL_MARK} return"
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
@@ -6080,7 +6087,7 @@ EOF_WL6
             echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
             echo "    chain forward_guard {"
             echo "        type filter hook forward priority filter - 5; policy accept;"
-            echo "        iifname != @lan_devs return"
+            echo "        iifname != @lan_devs${_lan_vlan_iif_neg} return"
             echo "        oifname != @wan_devs return"
             echo "        meta mark ${PASSWALL_MARK} return"
             echo "        meta mark 0x00000001 return"
@@ -6371,9 +6378,13 @@ EOF_S4O
 _emit_mwan_prerouting_rules() {
     local _rp="$1"
     local _p="${_rp:+${_rp} }"
-    local _ind="        "
+    local _ind="        " _lv_neg="" _ld4=""
     [ -n "$_rp" ] && _ind=""
-    echo "${_ind}${_p}iifname != @lan_devs return"
+    for _ld4 in $LAN_DEVS; do
+        is_safe_name "$_ld4" || continue
+        _lv_neg="${_lv_neg} iifname != \"${_ld4}.*\""
+    done
+    echo "${_ind}${_p}iifname != @lan_devs${_lv_neg} return"
     echo "${_ind}${_p}meta mark ${PASSWALL_MARK} return"
     echo "${_ind}${_p}meta mark 0x00000001 return"
     echo "${_ind}${_p}meta mark & 0x00ffffff == 0x00000001 return"
@@ -6819,7 +6830,12 @@ EOF_S2
 $WAN_LIST
 EOF_S2R
         if [ -r "${RUN_DIR}/pw_probe_target" ] || [ -f "${RUN_DIR}/pw_hybrid.flag" ]; then
-            echo "        iifname != @lan_devs return"
+            local _hyb_lv_neg="" _ldh=""
+            for _ldh in $LAN_DEVS; do
+                is_safe_name "$_ldh" || continue
+                _hyb_lv_neg="${_hyb_lv_neg} iifname != \"${_ldh}.*\""
+            done
+            echo "        iifname != @lan_devs${_hyb_lv_neg} return"
             echo "        ip daddr @private_v4 return"
             echo "        meta l4proto { tcp, udp } th dport 53 return"
             echo "        ct mark & 0x000000ff == 0x00000044 counter meta mark set meta mark | 0x00000044 return"

@@ -1755,13 +1755,18 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'logger -t doanduy_mesh "dd_mesh_l2_guard nft apply failed:' "$auto_mesh"
   (
     set -eu
-    mkdir -p "$_mtk_d/l2sys/br-lan"
+    mkdir -p "$_mtk_d/l2sys/br-lan/brif"
+    : > "$_mtk_d/l2sys/br-lan/brif/lan1"
+    : > "$_mtk_d/l2sys/br-lan/brif/dd_l2_n10"
     printf '02:00:00:00:00:01\n' > "$_mtk_d/l2sys/br-lan/address"
     sed -n '/^_mesh_apply_l2_runtime_guards() {$/,/^_mesh_teardown_l2_tunnels() {$/p' "$auto_mesh" | sed "\$d; s|/sys/class/net|$_mtk_d/l2sys|g" > "$_mtk_d/fn_l2g.sh"
     . "$_mtk_d/fn_l2g.sh"
     _real_nft=$(command -v nft 2>/dev/null || true)
     _l2g_test_nft="$_mtk_d/dd_mesh_l2_guard_test.nft"
+    _l2g_apply_cnt="$_mtk_d/dd_mesh_l2_apply_cnt"
+    printf '0\n' > "$_l2g_apply_cnt"
     DOANDUY_MESH_TEST_SKIP_KERNEL=""
+    MESH_SYS_NET="$_mtk_d/l2sys"
     FLAT_BH_PFX="172.31.253"
     _get_lan_l3_device() { echo "br-lan"; }
     sysctl() { return 0; }
@@ -1771,16 +1776,43 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
       if [ "${1:-}" = "-f" ] && [ "${2:-}" = "-" ]; then
         _in=$(cat)
         case "$_in" in
-          *"table bridge dd_mesh_l2_guard"*) printf '%s\n' "$_in" > "$_l2g_test_nft" ;;
+          *"table bridge dd_mesh_l2_guard"*)
+            printf '%s\n' "$_in" > "$_l2g_test_nft"
+            printf '%s\n' "$(( $(cat "$_l2g_apply_cnt") + 1 ))" > "$_l2g_apply_cnt"
+            ;;
         esac
         return 0
+      fi
+      if [ "${1:-}" = "list" ] && [ "${2:-}" = "table" ] && [ -s "$_l2g_test_nft" ]; then
+        case "${3:-}:${4:-}" in
+          bridge:dd_mesh_l2_guard)
+            sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/vlan type ip ip/ether type 8021q ip/g; s/vlan type arp arp/ether type 8021q arp/g' "$_l2g_test_nft"
+            return 0
+            ;;
+          inet:dd_mesh_l2_l3_guard|arp:dd_mesh_l2_arp_guard)
+            sed 's/meta //g' "$_l2g_test_nft"
+            return 0
+            ;;
+        esac
       fi
       return 1
     }
     _mesh_apply_l2_runtime_guards "" ""
+    [ "$(cat "$_l2g_apply_cnt")" = "1" ]
+    # Second call with nftables 1.1.6 canonicalized output MUST be 100% idempotent (0 churn)
+    _mesh_apply_l2_runtime_guards "" ""
+    [ "$(cat "$_l2g_apply_cnt")" = "1" ]
     [ -s "$_l2g_test_nft" ]
     ! grep -q '%s' "$_l2g_test_nft"
     ! grep -q 'ibrname' "$_l2g_test_nft"
+    grep -q '^delete table bridge dd_mesh_l2_guard$' "$_l2g_test_nft"
+    grep -q '^delete table inet dd_mesh_l2_l3_guard$' "$_l2g_test_nft"
+    grep -q '^delete table arp dd_mesh_l2_arp_guard$' "$_l2g_test_nft"
+    grep -q 'set lan_ports' "$_l2g_test_nft"
+    grep -q '"lan1"' "$_l2g_test_nft"
+    ! grep -q '"dd_l2_n10"' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports vlan type arp arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
@@ -1794,6 +1826,10 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'table inet dd_mesh_l2_l3_guard' "$_l2g_test_nft"
     grep -q 'meta iifname "br-lan" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "br-lan.\*" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "br-lan.\*" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'table arp dd_mesh_l2_arp_guard' "$_l2g_test_nft"
+    grep -q 'meta iifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
     [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
     unset -f nft

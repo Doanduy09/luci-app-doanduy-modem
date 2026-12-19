@@ -4176,18 +4176,47 @@ table ip dd_mesh_gre_ecn {
 }
 NFT_GRE
 		fi
-		local _cur_l2g="" _cur_l3g="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err="" _lm="" _safe_ldev=""
+		local _cur_l2g="" _cur_l3g="" _cur_arpg="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err="" _lm="" _safe_ldev="" _snet="${MESH_SYS_NET:-/sys/class/net}"
+		local _lan_ports_elems="" _lan_ports_ok=1 _bp_path="" _bp=""
 		printf '%s' "$_bh_pfx" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' || _bh_pfx="172.31.253"
 		printf '%s' "$_ldev" | grep -qE '^[A-Za-z0-9_.-]+$' && _safe_ldev="$_ldev"
-		_lm=$(cat "/sys/class/net/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
+		_lm=$(cat "${_snet}/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
 		printf '%s' "$_lm" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || _lm=""
+		if [ -n "$_safe_ldev" ] && [ -d "${_snet}/${_safe_ldev}/brif" ]; then
+			for _bp_path in "${_snet}/${_safe_ldev}/brif"/*; do
+				[ -e "$_bp_path" ] || continue
+				_bp=$(basename "$_bp_path")
+				case "$_bp" in "${FLAT_L2_TUN_PREFIX:-dd_l2_}"*) continue ;; esac
+				printf '%s' "$_bp" | grep -qE '^[A-Za-z0-9_.-]+$' || continue
+				if [ -z "$_lan_ports_elems" ]; then
+					_lan_ports_elems="\"${_bp}\""
+				else
+					_lan_ports_elems="${_lan_ports_elems}, \"${_bp}\""
+				fi
+			done
+		fi
 		_cur_l2g=$(nft list table bridge dd_mesh_l2_guard 2>/dev/null || true)
 		_cur_l3g=$(nft list table inet dd_mesh_l2_l3_guard 2>/dev/null || true)
-		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -q 'vlan type ip ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop"; }; }; }; then
-			nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
-			nft delete table inet dd_mesh_l2_l3_guard 2>/dev/null || true
+		_cur_arpg=$(nft list table arp dd_mesh_l2_arp_guard 2>/dev/null || true)
+		if [ -n "$_lan_ports_elems" ]; then
+			printf '%s\n' "$_cur_l2g" | grep -q 'set lan_ports' || _lan_ports_ok=0
+			for _bp_path in "${_snet}/${_safe_ldev}/brif"/*; do
+				[ -e "$_bp_path" ] || continue
+				_bp=$(basename "$_bp_path")
+				case "$_bp" in "${FLAT_L2_TUN_PREFIX:-dd_l2_}"*) continue ;; esac
+				printf '%s' "$_bp" | grep -qE '^[A-Za-z0-9_.-]+$' || continue
+				printf '%s\n' "$_cur_l2g" | grep -Fq "\"${_bp}\"" || { _lan_ports_ok=0; break; }
+			done
+		else
+			printf '%s\n' "$_cur_l2g" | grep -q 'set lan_ports' && _lan_ports_ok=0
+		fi
+		if ! { [ "$_lan_ports_ok" -eq 1 ] && printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -qE 'ether type (8021ad|0x88a8) drop' && printf '%s\n' "$_cur_l2g" | grep -qE 'vlan type (8021q|0x8100) drop' && printf '%s\n' "$_cur_l2g" | grep -qE '(ether type 8021q|vlan type ip) ip saddr' && printf '%s\n' "$_cur_l2g" | grep -qE '(ether type 8021q|vlan type arp) arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -q 'chain output' && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "oifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -q 'chain input' && printf '%s\n' "$_cur_arpg" | grep -q 'chain output' && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "oifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop"; }; }; }; then
 			if ! _nft_err=$({
+				printf 'table bridge dd_mesh_l2_guard\ndelete table bridge dd_mesh_l2_guard\n'
 				printf 'table bridge dd_mesh_l2_guard {\n'
+				if [ -n "$_lan_ports_elems" ]; then
+					printf '\tset lan_ports {\n\t\ttype ifname\n\t\telements = { %s }\n\t}\n' "$_lan_ports_elems"
+				fi
 				printf '\tchain input {\n'
 				printf '\t\ttype filter hook input priority 0; policy accept;\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x88a8 drop\n'
@@ -4201,6 +4230,16 @@ NFT_GRE
 				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				if [ -n "$_lan_ports_elems" ]; then
+					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				fi
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t}\n'
 				printf '\tchain forward {\n'
@@ -4227,6 +4266,24 @@ NFT_GRE
 				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				if [ -n "$_lan_ports_elems" ]; then
+					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta iifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				fi
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t\tmeta oifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
@@ -4250,9 +4307,20 @@ NFT_GRE
 				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				if [ -n "$_lan_ports_elems" ]; then
+					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+					printf '\t\tmeta oifname @lan_ports vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				fi
 				printf '\t}\n'
 				printf '}\n'
 				if [ -n "$_safe_ldev" ]; then
+					printf 'table inet dd_mesh_l2_l3_guard\ndelete table inet dd_mesh_l2_l3_guard\n'
 					printf 'table inet dd_mesh_l2_l3_guard {\n'
 					printf '\tchain input {\n'
 					printf '\t\ttype filter hook input priority -10; policy accept;\n'
@@ -4271,6 +4339,30 @@ NFT_GRE
 					printf '\t\tmeta iifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta oifname "%s.*" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta oifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t}\n'
+					printf '\tchain output {\n'
+					printf '\t\ttype filter hook output priority -10; policy accept;\n'
+					printf '\t\tmeta oifname "%s" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s.*" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t}\n'
+					printf '}\n'
+					printf 'table arp dd_mesh_l2_arp_guard\ndelete table arp dd_mesh_l2_arp_guard\n'
+					printf 'table arp dd_mesh_l2_arp_guard {\n'
+					printf '\tchain input {\n'
+					printf '\t\ttype filter hook input priority 0; policy accept;\n'
+					printf '\t\tmeta iifname "%s" arp saddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s" arp daddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s.*" arp saddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s.*" arp daddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t}\n'
+					printf '\tchain output {\n'
+					printf '\t\ttype filter hook output priority 0; policy accept;\n'
+					printf '\t\tmeta oifname "%s" arp saddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s" arp daddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s.*" arp saddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s.*" arp daddr ip %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t}\n'
 					printf '}\n'
 				fi
@@ -4294,6 +4386,7 @@ _mesh_teardown_l2_tunnels() {
 	if [ "$_prefix" = "${FLAT_L2_TUN_PREFIX:-dd_l2_}" ] && command -v nft >/dev/null 2>&1; then
 		nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
 		nft delete table inet dd_mesh_l2_l3_guard 2>/dev/null || true
+		nft delete table arp dd_mesh_l2_arp_guard 2>/dev/null || true
 		nft delete table ip dd_mesh_gre_ecn 2>/dev/null || true
 		nft delete table inet dd_mesh_mss 2>/dev/null || true
 	fi
@@ -4400,7 +4493,7 @@ _mesh_ensure_node_l2_tunnel() {
 	[ -n "$_udev" ] || _udev=$(get_mesh_sta_ifname 2>/dev/null || true)
 	_ldev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
 	if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
-		local _expect_lip=""
+		local _expect_lip="" _l2_fw_ops=""
 		_expect_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
 		case "$_expect_lip" in
 			192.168.[0-9]*.[1-9][0-9])
@@ -4409,6 +4502,24 @@ _mesh_ensure_node_l2_tunnel() {
 				fi
 				;;
 		esac
+		if [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || \
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || \
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || \
+		   { [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] && { [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.forward 2>/dev/null)" != "REJECT" ] || [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq 2>/dev/null)" != "0" ]; }; }; then
+			_l2_fw_ops=$(mktemp /tmp/dd_mesh_l2fw.XXXXXX 2>/dev/null || true)
+			if [ -n "$_l2_fw_ops" ] && [ -f "$_l2_fw_ops" ]; then
+				{
+					printf 'delete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_voice_dnat\n'
+					if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ]; then
+						printf 'set mesh_uplink_zone.forward=REJECT\nset mesh_uplink_zone.masq=0\ndelete mesh_uplink_zone.masq_dest\n'
+					fi
+				} > "$_l2_fw_ops"
+				if _mesh_uci_apply_isolated firewall "$_l2_fw_ops" 2>/dev/null; then
+					[ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+				fi
+				rm -f "$_l2_fw_ops" 2>/dev/null || true
+			fi
+		fi
 	fi
 	case "$_loc:$_rem:$_udev" in
 		${FLAT_BH_PFX:-172.31.253}.*:${FLAT_BH_PFX:-172.31.253}.*:?*)
@@ -5291,7 +5402,7 @@ EOF_BHN
 			rm -f "$_nops" 2>/dev/null || true
 		fi
 	fi
-	if [ "$(_mesh_uci_get_committed firewall mesh_bh_zone.name 2>/dev/null || true)" != "${FLAT_BH_NET:-mesh_bh}" ] || 	   [ "$(_mesh_uci_get_committed firewall mesh_bh_allow_gre.proto 2>/dev/null || true)" != "47" ] || 	   [ "$(_mesh_uci_get_committed firewall mesh_bh_to_wan.dest 2>/dev/null || true)" != "wan" ]; then
+	if [ "$(_mesh_uci_get_committed firewall mesh_bh_zone.name 2>/dev/null || true)" != "${FLAT_BH_NET:-mesh_bh}" ] || 	   [ "$(_mesh_uci_get_committed firewall mesh_bh_allow_gre.proto 2>/dev/null || true)" != "47" ] || 	   [ "$(_mesh_uci_get_committed firewall mesh_bh_to_wan.dest 2>/dev/null || true)" != "wan" ] || 	   [ -n "$(_mesh_uci_get_committed firewall mesh_bh_to_lan 2>/dev/null || true)" ] || 	   [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_bh 2>/dev/null || true)" ]; then
 		_fops=$(mktemp /tmp/dd_mesh_bhfw.XXXXXX 2>/dev/null || true)
 		if [ -n "$_fops" ] && [ -f "$_fops" ]; then
 			cat << EOF_BHF > "$_fops"
@@ -5336,12 +5447,6 @@ set mesh_bh_allow_icmp.target=ACCEPT
 set mesh_bh_to_wan=forwarding
 set mesh_bh_to_wan.src=${FLAT_BH_NET:-mesh_bh}
 set mesh_bh_to_wan.dest=wan
-set mesh_bh_to_lan=forwarding
-set mesh_bh_to_lan.src=${FLAT_BH_NET:-mesh_bh}
-set mesh_bh_to_lan.dest=lan
-set mesh_lan_to_bh=forwarding
-set mesh_lan_to_bh.src=lan
-set mesh_lan_to_bh.dest=${FLAT_BH_NET:-mesh_bh}
 EOF_BHF
 			_mesh_uci_apply_isolated firewall "$_fops" && _f_ch=1 || true
 			rm -f "$_fops" 2>/dev/null || true
@@ -7533,9 +7638,28 @@ verify_unique_node_ip() {
 						rm -f "$_vm_ops" 2>/dev/null || true
 					fi
 					/etc/init.d/network reload >/dev/null 2>&1 || true
+					local _vfw_ops="" _vfw_ch=0
 					if [ "$_is_l2" = "1" ]; then
+						if [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ]; then
+							_vfw_ops=$(mktemp /tmp/dd_mesh_vnfw.XXXXXX 2>/dev/null || true)
+							if [ -n "$_vfw_ops" ] && [ -f "$_vfw_ops" ]; then
+								printf 'delete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_voice_dnat\n' > "$_vfw_ops"
+								_mesh_uci_apply_isolated firewall "$_vfw_ops" 2>/dev/null && _vfw_ch=1 || true
+								rm -f "$_vfw_ops" 2>/dev/null || true
+							fi
+						fi
+						[ "$_vfw_ch" = "1" ] && [ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || true; }
 						_mesh_ensure_node_l2_tunnel || true
 					else
+						if [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] && [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.src_dip 2>/dev/null)" != "192.168.${oct}.1" ]; then
+							_vfw_ops=$(mktemp /tmp/dd_mesh_vnfw.XXXXXX 2>/dev/null || true)
+							if [ -n "$_vfw_ops" ] && [ -f "$_vfw_ops" ]; then
+								printf 'set mesh_voice_dnat.src_dip=192.168.%s.1\n' "$oct" > "$_vfw_ops"
+								_mesh_uci_apply_isolated firewall "$_vfw_ops" 2>/dev/null && _vfw_ch=1 || true
+								rm -f "$_vfw_ops" 2>/dev/null || true
+							fi
+						fi
+						[ "$_vfw_ch" = "1" ] && [ -x /etc/init.d/firewall ] && { /etc/init.d/firewall reload >/dev/null 2>&1 || true; }
 						dnsmasq_ctl_locked restart || true
 					fi
 					log_mesh "Cấp phát IP tuần tự chính thức: $new_ip (L2=${_is_l2})!"
@@ -9413,7 +9537,70 @@ apply_node_role() {
 	local dnat_tgt="${_up_gw:-$(get_upstream_gateway 2>/dev/null)}"
 	[ "$_n_flat_l2" = "1" ] && dnat_tgt="${FLAT_BH_PFX:-172.31.253}.1"
 	echo "$dnat_tgt" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || dnat_tgt="192.168.1.1"
-	if [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.name 2>/dev/null)" != "mesh_uplink" ] || \
+	if [ "$_n_flat_l2" = "1" ]; then
+		if [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.name 2>/dev/null)" != "mesh_uplink" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.input 2>/dev/null)" != "REJECT" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.forward 2>/dev/null)" != "REJECT" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq 2>/dev/null)" != "0" ] || \
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || \
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || \
+		   [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.src_ip 2>/dev/null)" != "$dnat_tgt" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.proto 2>/dev/null)" != "all" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre.proto 2>/dev/null)" != "47" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16" ]; then
+			local _nfw_ops=""
+			_nfw_ops=$(mktemp /tmp/dd_mesh_nfw.XXXXXX 2>/dev/null || true)
+			if [ -n "$_nfw_ops" ] && [ -f "$_nfw_ops" ]; then
+				cat <<EOF_NFW_L2 > "$_nfw_ops"
+delete mesh_uplink_zone
+delete mesh_lan_to_uplink
+delete mesh_uplink_to_lan
+delete mesh_uplink_allow_gw
+delete mesh_uplink_allow_lan_mgmt
+delete mesh_uplink_allow_lan_icmp
+delete mesh_uplink_allow_gre
+delete mesh_voice_dnat
+set mesh_uplink_zone=zone
+set mesh_uplink_zone.name=mesh_uplink
+add_list mesh_uplink_zone.network=mesh_uplink
+set mesh_uplink_zone.input=REJECT
+set mesh_uplink_zone.output=ACCEPT
+set mesh_uplink_zone.forward=REJECT
+set mesh_uplink_zone.masq=0
+set mesh_uplink_zone.mtu_fix=1
+set mesh_uplink_allow_gw=rule
+set mesh_uplink_allow_gw.name=DoanDuy-Mesh-Upstream-GW
+set mesh_uplink_allow_gw.src=mesh_uplink
+set mesh_uplink_allow_gw.proto=all
+set mesh_uplink_allow_gw.src_ip=${dnat_tgt}
+set mesh_uplink_allow_gw.target=ACCEPT
+set mesh_uplink_allow_lan_mgmt=rule
+set mesh_uplink_allow_lan_mgmt.name=DoanDuy-Mesh-LAN-Mgmt
+set mesh_uplink_allow_lan_mgmt.src=mesh_uplink
+set mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+set mesh_uplink_allow_lan_mgmt.proto=tcp
+set mesh_uplink_allow_lan_mgmt.dest_port=80 443 22
+set mesh_uplink_allow_lan_mgmt.target=ACCEPT
+set mesh_uplink_allow_lan_icmp=rule
+set mesh_uplink_allow_lan_icmp.name=DoanDuy-Mesh-LAN-ICMP
+set mesh_uplink_allow_lan_icmp.src=mesh_uplink
+set mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+set mesh_uplink_allow_lan_icmp.proto=icmp
+set mesh_uplink_allow_lan_icmp.icmp_type=echo-request
+set mesh_uplink_allow_lan_icmp.target=ACCEPT
+set mesh_uplink_allow_gre=rule
+set mesh_uplink_allow_gre.name=DoanDuy-Mesh-GRE
+set mesh_uplink_allow_gre.src=mesh_uplink
+set mesh_uplink_allow_gre.proto=47
+set mesh_uplink_allow_gre.target=ACCEPT
+EOF_NFW_L2
+				_mesh_uci_apply_isolated firewall "$_nfw_ops" && fw_changed=1 || log_mesh "WARN khong ap dung duoc firewall mesh_uplink L2"
+				rm -f "$_nfw_ops" 2>/dev/null || true
+			fi
+		fi
+	elif [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.name 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.input 2>/dev/null)" != "REJECT" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq_dest 2>/dev/null)" != "!192.168.0.0/16" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink.dest 2>/dev/null)" != "mesh_uplink" ] || \
