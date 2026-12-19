@@ -4183,13 +4183,34 @@ NFT_GRE
 		printf '%s' "$_lm" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || _lm=""
 		_cur_l2g=$(nft list table bridge dd_mesh_l2_guard 2>/dev/null || true)
 		_cur_l3g=$(nft list table inet dd_mesh_l2_l3_guard 2>/dev/null || true)
-		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop"; }; }; then
+		if ! { printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -q 'vlan type ip ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop"; }; }; }; then
 			nft delete table bridge dd_mesh_l2_guard 2>/dev/null || true
 			nft delete table inet dd_mesh_l2_l3_guard 2>/dev/null || true
 			if ! _nft_err=$({
 				printf 'table bridge dd_mesh_l2_guard {\n'
+				printf '\tchain input {\n'
+				printf '\t\ttype filter hook input priority 0; policy accept;\n'
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x88a8 drop\n'
+				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x8100 drop\n'
+				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x88a8 drop\n'
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
+				printf '\t}\n'
 				printf '\tchain forward {\n'
 				printf '\t\ttype filter hook forward priority 0; policy accept;\n'
+				printf '\t\tmeta iifname "dd_l2_*" ether type 0x88a8 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x88a8 drop\n'
+				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x8100 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x8100 drop\n'
+				printf '\t\tmeta iifname "dd_l2_*" vlan type 0x88a8 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x88a8 drop\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
@@ -4198,6 +4219,14 @@ NFT_GRE
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta iifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta iifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
 				[ -n "$_lm" ] && printf '\t\tmeta iifname "dd_l2_*" ether saddr %s drop\n' "$_lm"
 				printf '\t\tmeta oifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
 				printf '\t\tmeta iifname "dd_l2_*" ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360\n'
@@ -4208,6 +4237,20 @@ NFT_GRE
 				printf '\t\tmeta oifname "dd_l2_*" vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
 				printf '\t\tmeta iifname "dd_l2_*" vlan type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300\n'
 				printf '\t}\n'
+				printf '\tchain output {\n'
+				printf '\t\ttype filter hook output priority 0; policy accept;\n'
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x88a8 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x8100 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" vlan type 0x88a8 drop\n'
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0800 ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" ether type 0x0806 arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip saddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type ip ip daddr %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp saddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t\tmeta oifname "dd_l2_*" vlan type arp arp daddr ip %s.0/24 drop\n' "$_bh_pfx"
+				printf '\t}\n'
 				printf '}\n'
 				if [ -n "$_safe_ldev" ]; then
 					printf 'table inet dd_mesh_l2_l3_guard {\n'
@@ -4215,6 +4258,8 @@ NFT_GRE
 					printf '\t\ttype filter hook input priority -10; policy accept;\n'
 					printf '\t\tmeta iifname "%s" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta iifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s.*" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t}\n'
 					printf '\tchain forward {\n'
 					printf '\t\ttype filter hook forward priority -10; policy accept;\n'
@@ -4222,6 +4267,10 @@ NFT_GRE
 					printf '\t\tmeta iifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta oifname "%s" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta oifname "%s" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s.*" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta iifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s.*" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					printf '\t\tmeta oifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t}\n'
 					printf '}\n'
 				fi
