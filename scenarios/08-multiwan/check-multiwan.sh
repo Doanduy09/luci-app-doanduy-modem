@@ -1106,6 +1106,9 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     grep -q '= "allow"' luci-app-doanduy-modem/root/etc/hotplug.d/iface/95-doanduy-mwan
 
     # 3) apply_ipv6_guard rejects all unmarked forward_guard WAN transit (no fe80::/10 forward leak) and restricts output_guard to != { fe80::/10, ff02::/16 }
+    # Also ensure monotonic TCP MSS clamp (never unconditionally overwrite with 'set rt mtu')
+    ! grep -q 'tcp option maxseg size set rt mtu' "$MWAN_BIN"
+    grep -q 'tcp option maxseg size > \${_m_mss} tcp option maxseg size set \${_m_mss}' "$MWAN_BIN"
     ! grep -q 'ip6 daddr 2000::/3' "$MWAN_BIN"
     grep -q '        counter reject with icmpv6 type no-route' "$MWAN_BIN"
     grep -q '        counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"

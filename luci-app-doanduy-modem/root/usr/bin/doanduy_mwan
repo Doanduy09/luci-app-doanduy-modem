@@ -6887,11 +6887,24 @@ EOF_S2R
         if [ "$MSS_CLAMP" = "1" ]; then
             echo "    chain mwan_forward {"
             echo "        type filter hook forward priority mangle; policy accept;"
-            echo "        tcp flags syn tcp option maxseg size set rt mtu"
             echo "    }"
             echo "    chain mwan_postrouting {"
             echo "        type filter hook postrouting priority mangle + 5; policy accept;"
-            echo "        oifname @wan_devs tcp flags syn tcp option maxseg size set rt mtu"
+            local _seen_mdev="" _m_line="" _m_dev="" _m_mtu="" _m_mss=""
+            while IFS='|' read -r _ _ _m_dev _; do
+                [ -n "$_m_dev" ] || continue
+                case "$_m_dev" in *[!A-Za-z0-9_.-]*) continue ;; esac
+                case " $_seen_mdev " in *" ${_m_dev} "*) continue ;; esac
+                _seen_mdev="${_seen_mdev} ${_m_dev}"
+                _m_mtu=$(cat "/sys/class/net/${_m_dev}/mtu" 2>/dev/null || echo 1500)
+                case "$_m_mtu" in ''|*[!0-9]*) _m_mtu=1500 ;; esac
+                _m_mss=$(( _m_mtu - 40 ))
+                [ "$_m_mss" -lt 536 ] && _m_mss=536
+                [ "$_m_mss" -gt 1460 ] && _m_mss=1460
+                echo "        oifname \"${_m_dev}\" tcp flags syn / syn,rst tcp option maxseg size > ${_m_mss} tcp option maxseg size set ${_m_mss}"
+            done <<EOF_MSS_WANS
+$WAN_LIST
+EOF_MSS_WANS
             echo "    }"
         fi
         echo "}"
