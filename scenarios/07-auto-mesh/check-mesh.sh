@@ -1790,7 +1790,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
             return 0
             ;;
           inet:dd_mesh_l2_l3_guard|arp:dd_mesh_l2_arp_guard)
-            sed 's/meta //g' "$_l2g_test_nft"
+            sed 's/meta iifname/iifname/g; s/meta oifname/oifname/g' "$_l2g_test_nft"
             return 0
             ;;
         esac
@@ -1831,8 +1831,16 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'table arp dd_mesh_l2_arp_guard' "$_l2g_test_nft"
     grep -q 'meta iifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    ! grep -q 'meta nfproto ipv6 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
     [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
+    # Verify Flat-L2 node mode (dd_l2_tun) blocks LAN->non-LAN IPv6 transit (seals donor ip6table=299 rule 20000) & stays idempotent
+    _mesh_apply_l2_runtime_guards "dd_l2_tun" ""
+    [ "$(cat "$_l2g_apply_cnt")" = "2" ]
+    grep -q 'meta iifname "br-lan" meta oifname != "br-lan" meta oifname != "br-lan.\*" meta nfproto ipv6 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "br-lan.\*" meta oifname != "br-lan" meta oifname != "br-lan.\*" meta nfproto ipv6 drop' "$_l2g_test_nft"
+    _mesh_apply_l2_runtime_guards "dd_l2_tun" ""
+    [ "$(cat "$_l2g_apply_cnt")" = "2" ]
     unset -f nft
     if [ -n "$_real_nft" ]; then
       if ! _nft_chk_err=$("$_real_nft" -c -f "$_l2g_test_nft" 2>&1); then

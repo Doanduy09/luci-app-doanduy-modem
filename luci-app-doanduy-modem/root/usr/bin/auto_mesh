@@ -4177,7 +4177,10 @@ table ip dd_mesh_gre_ecn {
 NFT_GRE
 		fi
 		local _cur_l2g="" _cur_l3g="" _cur_arpg="" _bh_pfx="${FLAT_BH_PFX:-172.31.253}" _nft_err="" _lm="" _safe_ldev="" _snet="${MESH_SYS_NET:-/sys/class/net}"
-		local _lan_ports_elems="" _lan_ports_ok=1 _bp_path="" _bp=""
+		local _lan_ports_elems="" _lan_ports_ok=1 _bp_path="" _bp="" _is_l2_node=0
+		if [ "$_tun_if" = "${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] || [ -d "${_snet}/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] || [ "$(_mesh_uci_get_committed doanduy_mesh mesh.mode 2>/dev/null || true)" = "node" ]; then
+			_is_l2_node=1
+		fi
 		printf '%s' "$_bh_pfx" | grep -qE '^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$' || _bh_pfx="172.31.253"
 		printf '%s' "$_ldev" | grep -qE '^[A-Za-z0-9_.-]+$' && _safe_ldev="$_ldev"
 		_lm=$(cat "${_snet}/${_ldev}/address" 2>/dev/null | tr 'A-Z' 'a-z' || true)
@@ -4218,7 +4221,15 @@ EOF_BHO
 		else
 			printf '%s\n' "$_cur_l2g" | grep -q 'set lan_ports' && _lan_ports_ok=0
 		fi
-		if ! { [ "$_lan_ports_ok" -eq 1 ] && printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -qE 'iifname "dd_l2_\*" ether type (8021q|0x8100) drop' && printf '%s\n' "$_cur_l2g" | grep -qE 'iifname "dd_l2_\*" ether type (8021ad|0x88a8) drop' && ! printf '%s\n' "$_cur_l2g" | grep -q 'ether type 8021q ip saddr' && ! printf '%s\n' "$_cur_l2g" | grep -q 'vlan type ip tcp' && [ "$(printf '%s\n' "$_cur_l2g" | grep -c 'maxseg size set')" -eq 8 ] && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -q 'chain output' && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "oifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -q 'chain input' && printf '%s\n' "$_cur_arpg" | grep -q 'chain output' && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "oifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop"; }; }; }; then
+		local _l3g_v6_ok=1
+		if [ -n "$_safe_ldev" ]; then
+			if [ "$_is_l2_node" -eq 1 ]; then
+				printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" oifname != \"${_safe_ldev}\" oifname != \"${_safe_ldev}.*\" meta nfproto ipv6 drop" || _l3g_v6_ok=0
+			else
+				printf '%s\n' "$_cur_l3g" | grep -q 'meta nfproto ipv6 drop' && _l3g_v6_ok=0
+			fi
+		fi
+		if ! { [ "$_lan_ports_ok" -eq 1 ] && [ "$_l3g_v6_ok" -eq 1 ] && printf '%s\n' "$_cur_l2g" | grep -q 'chain input' && printf '%s\n' "$_cur_l2g" | grep -q 'chain output' && printf '%s\n' "$_cur_l2g" | grep -q 'ip saddr' && printf '%s\n' "$_cur_l2g" | grep -q 'arp daddr ip' && printf '%s\n' "$_cur_l2g" | grep -qE 'iifname "dd_l2_\*" ether type (8021q|0x8100) drop' && printf '%s\n' "$_cur_l2g" | grep -qE 'iifname "dd_l2_\*" ether type (8021ad|0x88a8) drop' && ! printf '%s\n' "$_cur_l2g" | grep -q 'ether type 8021q ip saddr' && ! printf '%s\n' "$_cur_l2g" | grep -q 'vlan type ip tcp' && [ "$(printf '%s\n' "$_cur_l2g" | grep -c 'maxseg size set')" -eq 8 ] && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1360' && printf '%s\n' "$_cur_l2g" | grep -q 'size set 1300' && { [ -z "$_lm" ] || printf '%s\n' "$_cur_l2g" | grep -Fq "ether saddr ${_lm} drop"; } && ! printf '%s\n' "$_cur_l2g" | grep -q 'ibrname' && ! printf '%s\n' "$_cur_l2g" | grep -q '{ ip, ip6 }' && { [ -z "$_safe_ldev" ] || { printf '%s\n' "$_cur_l3g" | grep -q 'chain output' && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "iifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_l3g" | grep -Fq "oifname \"${_safe_ldev}.*\" ip daddr ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -q 'chain input' && printf '%s\n' "$_cur_arpg" | grep -q 'chain output' && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "iifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop" && printf '%s\n' "$_cur_arpg" | grep -Fq "oifname \"${_safe_ldev}.*\" arp daddr ip ${_bh_pfx}.0/24 drop"; }; }; }; then
 			if ! _nft_err=$({
 				printf 'table bridge dd_mesh_l2_guard\ndelete table bridge dd_mesh_l2_guard\n'
 				printf 'table bridge dd_mesh_l2_guard {\n'
@@ -4339,6 +4350,10 @@ EOF_BHO
 					printf '\t\tmeta iifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta oifname "%s.*" ip saddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
 					printf '\t\tmeta oifname "%s.*" ip daddr %s.0/24 drop\n' "$_safe_ldev" "$_bh_pfx"
+					if [ "$_is_l2_node" -eq 1 ]; then
+						printf '\t\tmeta iifname "%s" meta oifname != "%s" meta oifname != "%s.*" meta nfproto ipv6 drop\n' "$_safe_ldev" "$_safe_ldev" "$_safe_ldev"
+						printf '\t\tmeta iifname "%s.*" meta oifname != "%s" meta oifname != "%s.*" meta nfproto ipv6 drop\n' "$_safe_ldev" "$_safe_ldev" "$_safe_ldev"
+					fi
 					printf '\t}\n'
 					printf '\tchain output {\n'
 					printf '\t\ttype filter hook output priority -10; policy accept;\n'
