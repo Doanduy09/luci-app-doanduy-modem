@@ -1832,7 +1832,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'meta iifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
-    [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 4 ]
+    [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
     unset -f nft
     if [ -n "$_real_nft" ]; then
       if ! _nft_chk_err=$("$_real_nft" -c -f "$_l2g_test_nft" 2>&1); then
