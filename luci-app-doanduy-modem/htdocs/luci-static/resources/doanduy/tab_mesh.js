@@ -1178,9 +1178,9 @@ return baseclass.extend({
 
         function handleNodeAction(ip, action) {
             callMeshNodeAction(ip || '', action).then(function(r) {
-                ui.addNotification(null, E('p', (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Đã gửi lệnh')), (r && r.success) ? 'info' : 'error');
+                ui.addNotification(null, E('p', {}, [ (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Đã gửi lệnh') ]), (r && r.success) ? 'info' : 'error');
             }).catch(function(e) {
-                ui.addNotification(null, E('p', '❌ Lỗi điều khiển Node: ' + String(e && e.message || e)), 'error');
+                ui.addNotification(null, E('p', {}, [ '❌ Lỗi điều khiển Node: ' + String(e && e.message || e) ]), 'error');
             });
         }
 

@@ -885,15 +885,28 @@ json_esc() {
 
 json_esc_multiline() {
     printf '%s' "$1" | awk '
-        BEGIN { ORS="" }
+        BEGIN { ORS=""; bs="\\"; dq="\"" }
         {
             gsub(/\r/, "")
-            gsub(/\\/, "\\\\")
-            gsub(/"/, "\\\\\"")
-            gsub(/\t/, "\\t")
-            gsub(/[\001-\037]/, "")
-            if (NR > 1) printf "\\n"
-            printf "%s", $0
+            out = ""; s = $0
+            while ((i = index(s, bs)) > 0) {
+                out = out substr(s, 1, i - 1) bs bs
+                s = substr(s, i + 1)
+            }
+            s = out s; out = ""
+            while ((i = index(s, dq)) > 0) {
+                out = out substr(s, 1, i - 1) bs dq
+                s = substr(s, i + 1)
+            }
+            s = out s; out = ""
+            while ((i = index(s, "\t")) > 0) {
+                out = out substr(s, 1, i - 1) bs "t"
+                s = substr(s, i + 1)
+            }
+            s = out s
+            gsub(/[\001-\037]/, "", s)
+            if (NR > 1) printf "%sn", bs
+            printf "%s", s
         }
     '
 }
@@ -3168,11 +3181,11 @@ EOFTG
                 sms_rc=$?
                 if [ "$sms_rc" -eq 0 ]; then
                     clean_tgt=$(printf '%s' "$target" | tr -cd '0-9+')
-                    printf '{"success":true,"message":"Đã gửi SMS thành công tới %s qua %s!"}\n' "$clean_tgt" "${SMS_SENT_PORT:-$port}"
+                    printf '{"success":true,"message":"Đã gửi SMS thành công tới %s qua %s!"}\n' "$clean_tgt" "$(json_esc "${SMS_SENT_PORT:-$port}")"
                 elif [ "$sms_rc" -eq 124 ]; then
-                    printf '{"success":false,"uncertain":true,"message":"%s"}\n' "${SMS_SEND_ERR:-Không nhận được xác nhận rõ ràng sau khi gửi — kiểm tra hộp thư trước khi gửi lại!}"
+                    printf '{"success":false,"uncertain":true,"message":"%s"}\n' "$(json_esc "${SMS_SEND_ERR:-Không nhận được xác nhận rõ ràng sau khi gửi — kiểm tra hộp thư trước khi gửi lại!}")"
                 else
-                    printf '{"success":false,"message":"Gửi SMS thất bại (%s)"}\n' "$SMS_SEND_ERR"
+                    printf '{"success":false,"message":"Gửi SMS thất bại (%s)"}\n' "$(json_esc "$SMS_SEND_ERR")"
                 fi
                 ;;
             sendRawPDU)

@@ -552,6 +552,14 @@ LUAPOST
     fi
 }
 
+if ! command -v wlog >/dev/null 2>&1; then
+    wlog() {
+        echo "$(date): $*" >> "$LOG_FILE"
+        logger -t doanduy-watchdog "$*" 2>/dev/null || true
+        rotate_log_if_needed
+    }
+fi
+
 check_thermal_guard() {
     local now_s soc_t=0 mod_t=0 tf tv last_s=0 streak=0 hot_now=0 cooled_now=0 hn=""
     now_s=$(mono_sec)
@@ -577,7 +585,7 @@ check_thermal_guard() {
             printf '%s\n' "$now_s" > "${WD_STATE_DIR}/thermal_last_alert" 2>/dev/null || true
             : > "${WD_STATE_DIR}/thermal_active" 2>/dev/null || true
             hn=$(uci -q get system.@system[0].hostname 2>/dev/null || hostname 2>/dev/null || echo Router)
-            log_msg "🔥 THERMAL ALERT: ${hn} Modem=${mod_t}C SoC=${soc_t}C"
+            wlog "🔥 THERMAL ALERT: ${hn} Modem=${mod_t}C SoC=${soc_t}C"
             send_tg_alert "🔥 <b>[QUÁ NHIỆT — ${hn}]</b> Nhiệt độ vượt ngưỡng an toàn: Modem <b>${mod_t}°C</b> (ngưỡng 78°C) · SoC/CPU <b>${soc_t}°C</b> (ngưỡng 85°C). Hãy kiểm tra tản nhiệt / quạt router!"
         fi
     else
@@ -893,17 +901,22 @@ check_dns_status() {
 apply_mss_clamping() {
     local _mss_iface="${1:-}"
     if command -v nft >/dev/null 2>&1; then
-        if ! nft list table inet fw4 2>/dev/null | grep -q "maxseg size set rt mtu"; then
-            local l3_dev if_set="" cand
-            l3_dev=$(get_smart_device "$_mss_iface")
-            for cand in "$l3_dev" "mhi_hwip0" "wwan0" "rmnet_mhi0.1" "eth2" "usb0" "wan"; do
-                [ -n "$cand" ] || continue
-                case " $if_set " in *" \"$cand\" "*) continue ;; esac
-                if_set="${if_set:+$if_set, }\"$cand\""
-            done
-            nft add rule inet fw4 forward oifname '{' $if_set '}' tcp flags syn tcp option maxseg size set rt mtu 2>/dev/null || \
-                nft "add rule inet fw4 forward oifname { $if_set } tcp flags syn tcp option maxseg size set rt mtu" 2>/dev/null
+        if nft list table ip doanduy_mwan 2>/dev/null | grep -q "maxseg size" || \
+           nft list table inet fw4 2>/dev/null | grep -q "maxseg size"; then
+            return 0
         fi
+        local l3_dev="" _mtu=1500 _mss=1460 _target_ch="forward"
+        l3_dev=$(get_smart_device "$_mss_iface" 2>/dev/null || true)
+        [ -n "$l3_dev" ] || return 0
+        case "$l3_dev" in *[!A-Za-z0-9_.-]*) return 0 ;; esac
+        _mtu=$(cat "${WD_SYS_NET:-/sys/class/net}/${l3_dev}/mtu" 2>/dev/null || echo 1500)
+        case "$_mtu" in ''|*[!0-9]*) _mtu=1500 ;; esac
+        _mss=$(( _mtu - 40 ))
+        [ "$_mss" -lt 536 ] && _mss=536
+        [ "$_mss" -gt 1460 ] && _mss=1460
+        nft list chain inet fw4 mangle_forward >/dev/null 2>&1 && _target_ch="mangle_forward"
+        printf 'add rule inet fw4 %s oifname "%s" tcp flags syn / syn,rst tcp option maxseg size > %s tcp option maxseg size set %s\n' "$_target_ch" "$l3_dev" "$_mss" "$_mss" | nft -f - 2>/dev/null || true
+        return 0
     fi
     if command -v iptables >/dev/null 2>&1; then
         iptables -t mangle -C POSTROUTING -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \
@@ -2782,7 +2795,10 @@ predictive_bts_cell_lock() {
     fi
 
     echo "$(date '+%Y-%m-%d %H:%M:%S') [PREDICTIVE_BTS] Check giờ: $cur_hm (Peak: $is_peak)" >> "$LOG_FILE"
-    cat << EOF > /tmp/predictive_bts.json.tmp
+    local _pb_tmp=""
+    _pb_tmp=$(mktemp /tmp/dd_wd_XXXXXX 2>/dev/null || true)
+    if [ -n "$_pb_tmp" ] && [ -f "$_pb_tmp" ] && [ ! -L "$_pb_tmp" ]; then
+        cat << EOF > "$_pb_tmp"
 {
     "peak_hour": $is_peak,
     "timestamp": $(date +%s),
@@ -2790,7 +2806,13 @@ predictive_bts_cell_lock() {
     "status": "active"
 }
 EOF
-    mv -f /tmp/predictive_bts.json.tmp /tmp/predictive_bts.json 2>/dev/null
+        chmod 644 "$_pb_tmp" 2>/dev/null || true
+        if [ -L /tmp/predictive_bts.json ] || ! mv -f "$_pb_tmp" /tmp/predictive_bts.json 2>/dev/null; then
+            rm -f "$_pb_tmp" 2>/dev/null || true
+        fi
+    else
+        rm -f "$_pb_tmp" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -2842,7 +2864,10 @@ EOF
         fi
     fi
 
-    cat << EOF > /tmp/preemptive_5g.json.tmp
+    local _p5_tmp=""
+    _p5_tmp=$(mktemp /tmp/dd_wd_XXXXXX 2>/dev/null || true)
+    if [ -n "$_p5_tmp" ] && [ -f "$_p5_tmp" ] && [ ! -L "$_p5_tmp" ]; then
+        cat << EOF > "$_p5_tmp"
 {
     "preemptive_handover_active": true,
     "sinr_db": "${sinr:-}",
@@ -2852,7 +2877,13 @@ EOF
     "status": "$status_str"
 }
 EOF
-    mv -f /tmp/preemptive_5g.json.tmp /tmp/preemptive_5g.json 2>/dev/null
+        chmod 644 "$_p5_tmp" 2>/dev/null || true
+        if [ -L /tmp/preemptive_5g.json ] || ! mv -f "$_p5_tmp" /tmp/preemptive_5g.json 2>/dev/null; then
+            rm -f "$_p5_tmp" 2>/dev/null || true
+        fi
+    else
+        rm -f "$_p5_tmp" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -2863,11 +2894,24 @@ switch_dual_sim() {
     local cur_ts=$(date +%s)
     local lock_dir="${WD_LOCK_DIR:-/var/lock}"
     mkdir -p "$lock_dir" 2>/dev/null || true
+    _wd_write_dual_sim_status() {
+        local _ds_tmp=""
+        _ds_tmp=$(mktemp /tmp/dd_wd_XXXXXX 2>/dev/null || true)
+        if [ -n "$_ds_tmp" ] && [ -f "$_ds_tmp" ] && [ ! -L "$_ds_tmp" ]; then
+            cat > "$_ds_tmp"
+            chmod 644 "$_ds_tmp" 2>/dev/null || true
+            if [ -L /tmp/dual_sim_status.json ] || ! mv -f "$_ds_tmp" /tmp/dual_sim_status.json 2>/dev/null; then
+                rm -f "$_ds_tmp" 2>/dev/null || true
+            fi
+        else
+            cat >/dev/null
+            rm -f "$_ds_tmp" 2>/dev/null || true
+        fi
+    }
     if [ ! -c "$port" ]; then
-        cat << EOF > /tmp/dual_sim_status.json.tmp
+        _wd_write_dual_sim_status << EOF
 {"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"no_at_port"}
 EOF
-        mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
         return 1
     fi
     local m_type=""
@@ -2880,19 +2924,17 @@ EOF
         { command exec 8>&-; } 2>/dev/null || true
         if command -v flock >/dev/null 2>&1; then
             if ! flock -s -n 4 2>/dev/null; then
-                cat << EOF > /tmp/dual_sim_status.json.tmp
+                _wd_write_dual_sim_status << EOF
 {"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"renewal_busy"}
 EOF
-                mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
                 echo "$(date): [DUAL-SIM] Đang có phiên gia hạn SMS giữ khóa — từ chối đổi SIM!"
                 exit 1
             fi
         fi
         if [ -f /tmp/sms_sending.lock ] || wd_sms_renew_busy || wd_sms_pending_tx_active; then
-            cat << EOF > /tmp/dual_sim_status.json.tmp
+            _wd_write_dual_sim_status << EOF
 {"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"renewal_busy"}
 EOF
-            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
             echo "$(date): [DUAL-SIM] Đang có giao dịch gia hạn SMS chờ xác nhận/phục hồi — từ chối đổi SIM!"
             exit 1
         fi
@@ -2906,10 +2948,9 @@ EOF
         fi
         # Re-check unexpired pending transaction & radio journal under BOTH FD 4 and FD 9 right before mutation!
         if [ -f /tmp/sms_sending.lock ] || wd_sms_renew_busy || wd_sms_pending_tx_active; then
-            cat << EOF > /tmp/dual_sim_status.json.tmp
+            _wd_write_dual_sim_status << EOF
 {"dual_sim_active":false,"current_slot":"","previous_slot":"","switched_at":$cur_ts,"status":"switch_failed","reason":"renewal_busy"}
 EOF
-            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
             exit 1
         fi
         export _MODEM_AT_LOCKED=1
@@ -2953,7 +2994,7 @@ EOF
         fi
         if [ "$set_ok" -eq 1 ] && [ "$ver_slot" = "$target_slot" ]; then
             rm -f /tmp/sms_current_iccid /tmp/current_sim_iccid /tmp/duydoan5g_sim_status_* 2>/dev/null || true
-            cat << EOF > /tmp/dual_sim_status.json.tmp
+            _wd_write_dual_sim_status << EOF
 {
     "dual_sim_active": true,
     "current_slot": "$ver_slot",
@@ -2962,11 +3003,10 @@ EOF
     "status": "switched_successfully"
 }
 EOF
-            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
             echo "$(date): [DUAL-SIM] Đã xác minh chuyển sang khay SIM $ver_slot hoàn tất!"
             exit 0
         else
-            cat << EOF > /tmp/dual_sim_status.json.tmp
+            _wd_write_dual_sim_status << EOF
 {
     "dual_sim_active": false,
     "current_slot": "${ver_slot:-$cur_slot}",
@@ -2976,7 +3016,6 @@ EOF
     "status": "switch_failed"
 }
 EOF
-            mv -f /tmp/dual_sim_status.json.tmp /tmp/dual_sim_status.json 2>/dev/null
             echo "$(date): [DUAL-SIM] Chuyển khay SIM $cur_slot -> $target_slot thất bại (set_ok=${set_ok}, readback=${ver_slot:-empty})!"
             exit 1
         fi

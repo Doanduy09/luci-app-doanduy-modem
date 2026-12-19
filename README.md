@@ -1,12 +1,14 @@
 # LuCI App DoanDuy Modem & 5G Sentinel Suite
 
-Ứng dụng quản trị chuyên sâu dành cho Modem 5G PCIe & USB (Sierra Wireless EM9190 / Snapdragon SDX55, Quectel RM500Q/RM520N, Fibocom, MediaTek T-Series) + Auto-Mesh Đa Chip & Nhà Thông Minh Đa Năng trên nền tảng **ImmortalWrt / OpenWrt** (Qualcomm IPQ807x, IPQ60xx, MediaTek Filogic, x86).
+Ứng dụng quản trị chuyên sâu dành cho Modem 5G PCIe & USB (Sierra Wireless EM9190 / Snapdragon SDX55, Quectel RM500Q/RM520N, Fibocom, MediaTek T-Series) + Auto-Mesh Đa Chip, Multi-WAN Gộp Băng Thông & Nhà Thông Minh Đa Năng trên nền tảng **ImmortalWrt / OpenWrt** hỗ trợ đầy đủ 26 nhóm ROM (`Qualcomm Wi-Fi 7 IPQ95xx/IPQ53xx, Qualcomm Full-NSS IPQ807x/IPQ60xx, IPQ50xx, IPQ40xx, MediaTek Filogic MT7981/MT7986/MT7988, MT7622, Ramips MT7621, Rockchip ARMv8, x86_64`).
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r201
+## Phiên bản mã nguồn 2.9.0-r215
 
-- **r201** đại tu toàn diện chuẩn `100/100` (4-Agent Micro-Audit + 6 Router Thật) & tích hợp giao thức gốc **Intel XMM (`xmm_ncm`) cho Fibocom L860-GL (`XMM7560`) / L850-GL (`XMM7360`)**:
+- **r215** gia cố toàn diện chuẩn Zero-Defect (`CI Supply-Chain, Packaging, Core Shared Manifests, ACL & Runtime Hardening`):
+  - Ghim cứng `PKG_HASH` SHA-256 tarball cố định cho `atinout`, ghim SHA-256 `apk-tools-static` từ nhánh Alpine stable + đóng gói `.apk` rootless UID/GID `0:0` không dùng `sudo`, giữ trọn gói phụ thuộc runtime điều kiện (`ucode*`, `ip-bridge`, `tc-tiny`, `kmod-nft-bridge`, `kmod-gre`, `kmod-sched-cake`) cho gói `.ipk`/`.apk` rời, tách quyền RPCD ACL (`luci-app-doanduy-modem` & `luci-app-doanduy-modem-admin`) và phủ kín 100% 10 nhóm kịch bản `00..09` dưới cổng CI Golden Lock.
+- **r201–r214** đại tu toàn diện chuẩn `100/100` (4-Agent Micro-Audit + 6 Router Thật) & tích hợp giao thức gốc **Intel XMM (`xmm_ncm`) cho Fibocom L860-GL (`XMM7560`) / L850-GL (`XMM7360`)**:
   - **Hỗ trợ gốc Fibocom L860-GL / L850-GL (4G LTE-A Cat.16 Intel XMM USB VID `8087:095a` / `2cb7:0007`/`0009`)**: nhận diện `cdc_ncm` MAC `00:00:11:12:13:14` + tách kênh điều khiển `/dev/ttyACM2` (`bInterfaceNumber=04`) khỏi kênh dữ liệu `/dev/ttyACM0` (`/USBCDC/0`), truy vấn `AT+CGPADDR` & `AT+XDNS?` trước `AT+CGDATA="M-RAW_IP"`, tắt `ARP` trên NCM raw-IP, đọc sóng `AT+RSRP?`/`AT+RSRQ?`/`AT+XMCI?` và khóa băng tần LTE qua `AT+XACT`.
   - **Triệt tiêu 100% bão `wifi reload` 18s trên MediaTek `mt_wifi` (`A4-01`)**: `_mesh_live_relay_ap_active()` không bao giờ coi lỗi `iw dev` (`nl80211 not found`) là active giả và luôn kiểm tra cờ `IFF_UP` trước khi gọi `iwinfo` (chấm dứt hoàn toàn `rt28xx_ap_ioctl cmd [8be2]`).
   - **Khóa rò rỉ IPv6 GUA/ULA trên L2 Leaf (`A4-04`), kẹp MSS `1360` cho cả untagged & `802.1Q` VLAN trên `dd_mesh_l2_guard` (`A4-03`), lưu bền vững `temp_master_active` vào UCI chống split-brain 2 IP `.1` (`A2-15`) & nạp cổng 5G `wwan0`/`usb0` vào `fw4 flowtable` (`A4-07`)**.
@@ -42,10 +44,11 @@
 
 ## 🗂️ Cấu Trúc Tách Kịch Bản Độc Lập
 
-Repo có 9 nhóm kịch bản. Xem [bản đồ module và kiểm thử](./SCENARIO_INDEX.md) để biết tệp và lệnh tương ứng từng nhóm.
+Repo có **10 nhóm kịch bản (`00..09` — 9 nhóm chức năng + 1 nhóm Core Shared)** phủ kín 100% tệp mã nguồn. Xem [bản đồ module và kiểm thử](./SCENARIO_INDEX.md) để biết tệp và lệnh tương ứng từng nhóm.
 
 | Nhóm | Thư mục kịch bản | Chức năng |
 | :--- | :--- | :--- |
+| **00** | [Core Shared](./scenarios/00-core-shared/README.md) | Thư viện lõi giao dịch UCI nguyên tử, hàm modem dùng chung, lifecycle hooks, hotplug, nút cứng & kiểm soát truy cập. |
 | **01** | [Dialer và Watchdog](./scenarios/01-dialer-watchdog/README.md) | Quay số QMI, MBIM hoặc AT/DHCP cho modem USB và PCIe, giám sát và phục hồi kết nối. |
 | **02** | [SIM và SMS](./scenarios/02-sim-sms/README.md) | Quản lý SIM, gửi/đọc SMS tiếng Việt và hẹn giờ gia hạn. |
 | **03** | [RF, băng tần và IMEI](./scenarios/03-rf-band-imei/README.md) | Theo dõi sóng LTE/5G NR, khóa băng tần hoặc trạm, TTL và lệnh AT. |
@@ -53,8 +56,8 @@ Repo có 9 nhóm kịch bản. Xem [bản đồ module và kiểm thử](./SCENA
 | **05** | [AdShield và tối ưu hệ thống](./scenarios/05-adshield-optimizer/README.md) | DNS, chặn quảng cáo, tối ưu phần cứng và log. |
 | **06** | [Nhà thông minh](./scenarios/06-smarthome/README.md) | Phát hiện thiết bị trong LAN, quản lý điều khiển và hành động. |
 | **07** | [Auto-Mesh](./scenarios/07-auto-mesh/README.md) | Ghép node đa chipset, cấu hình vai trò và đường uplink. |
-| **08** | [Multi-WAN](./scenarios/08-multiwan/manifest.json) | Cân bằng tải theo luồng, chuyển tuyến khi WAN lỗi, kiểm tra Ping/DNS, giới hạn dung lượng theo WAN và tích hợp PassWall. |
-| **09** | [OTA & Sao Lưu](./scenarios/09-ota/check-ota.sh) | Kiểm tra OTA 2 kênh (App & ROM), xác thực chữ ký `usign` Ed25519, khóa an toàn RAM/tmpfs/overlay, nâng cụm Mesh Leaf-First & sao lưu riêng cấu hình DoanDuy. |
+| **08** | [Multi-WAN](./scenarios/08-multiwan/README.md) | Cân bằng tải theo luồng, chuyển tuyến khi WAN lỗi, kiểm tra Ping/DNS, giới hạn dung lượng theo WAN và tích hợp PassWall. |
+| **09** | [OTA & Sao Lưu](./scenarios/09-ota/README.md) | Kiểm tra OTA 2 kênh (App & ROM), xác thực chữ ký `usign` Ed25519, khóa an toàn RAM/tmpfs/overlay, nâng cụm Mesh Leaf-First & sao lưu riêng cấu hình DoanDuy. |
 
 ### Kiểm tra theo nhóm
 
@@ -66,7 +69,7 @@ Trên Windows, chạy từ thư mục gốc của repo:
 .\scenarios\run_scenario.ps1 -Group 08-multiwan -Action check
 ```
 
-Có thể dùng `-Group all` để kiểm tra nhanh cả 8 nhóm. Trên Linux hoặc CI, chạy kiểm thử hành vi với BusyBox `ash`:
+Có thể dùng `-Group all` để kiểm tra nhanh cả 10 nhóm (`00..09`). Trên Linux hoặc CI, chạy kiểm thử hành vi với BusyBox `ash`:
 
 ```sh
 busybox ash scenarios/01-dialer-watchdog/check-mbim.sh

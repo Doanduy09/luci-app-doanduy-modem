@@ -511,7 +511,7 @@ EOF
 				sinr=$(printf '%s\n' "$rf_out" | sed -nE 's/.*SINR \(dB\):[[:space:]]*(-?[0-9][0-9.]*).*/\1/p' | head -n 1)
 				max_t=$(printf '%s\n' "$rf_out" | sed -n 's/.*Temperature:[[:space:]]*\([0-9]*\).*/\1/p' | head -n 1)
 			}
-		elif [ "$vendor" = "fibocom" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ] || [ "$USB_VID" = "8087" ] || [ "$USB_VID" = "1508" ]; then
+		elif [ "$vendor" = "fibocom" ] || [ "$drv" = "iosm" ] || [ "$USB_VID" = "0e8d" ] || [ "$USB_VID" = "2cb7" ] || [ "$USB_VID" = "8087" ] || [ "$USB_VID" = "1508" ]; then
 			local cesq_out="" ss_rsrq="" ss_rsrp="" ss_sinr="" rsrq_l="" rsrp_l=""
 			rf_out=$(safe_at_query "$port" "AT+GTCCINFO?" | tr -d '\r')
 			if [ -n "$rf_out" ]; then
@@ -738,7 +738,9 @@ EOF
 			exit 0
 		}
 
-		cat <<EOF > "${cache_file}.tmp"
+		local _cf_tmp=""
+		_cf_tmp=$(umask 077 && mktemp "${cache_file}.XXXXXX" 2>/dev/null) || exit 0
+		cat <<EOF > "$_cf_tmp"
 C_OP='$(san "$op")'
 C_RAT='$(san "$rat")'
 C_BAND='$(san "$band")'
@@ -757,7 +759,8 @@ C_REV=''
 C_IMEI='$(san "$imei")'
 C_EXTRA='$(san "$extra")'
 EOF
-		mv -f "${cache_file}.tmp" "$cache_file"
+		chmod 644 "$_cf_tmp" 2>/dev/null || true
+		mv -f "$_cf_tmp" "$cache_file" 2>/dev/null || rm -f "$_cf_tmp" 2>/dev/null || true
 		local watch_iface
 		watch_iface=$(cat /tmp/wd_interface 2>/dev/null) || watch_iface=""
 		case "$watch_iface" in
@@ -777,15 +780,23 @@ EOF
 			elif [ -z "$max_t" ]; then
 				thermal_state="unknown"
 			fi
-			printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","lte_primary":"%s","nr_primary":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","temp_c":"%s","thermal_state":"%s","sample_ts":%s,"score":%s}\n' \
-				"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$lte_primary")" "$(san "$nr_primary")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "$(san "$max_t")" "$thermal_state" "$sample_ts" "${pct:-100}" > /tmp/duydoan5g_signal_cache_json.tmp
-			mv -f /tmp/duydoan5g_signal_cache_json.tmp /tmp/duydoan5g_signal_cache_json 2>/dev/null || true
+			local _sj_tmp="" _rfh_tmp=""
+			_sj_tmp=$(umask 077 && mktemp /tmp/dd_sig_json.XXXXXX 2>/dev/null || true)
+			if [ -n "$_sj_tmp" ]; then
+				printf '{"status":"ok","operator":"%s","rat":"%s","band":"%s","lte_primary":"%s","nr_primary":"%s","rsrp":"%s","rsrq":"%s","sinr":"%s","temp_c":"%s","thermal_state":"%s","sample_ts":%s,"score":%s}\n' \
+					"$(san "$op")" "$(san "$rat")" "$(san "$band")" "$(san "$lte_primary")" "$(san "$nr_primary")" "$(san "$rsrp")" "$(san "$rsrq")" "$(san "$sinr")" "$(san "$max_t")" "$thermal_state" "$sample_ts" "${pct:-100}" > "$_sj_tmp"
+				chmod 644 "$_sj_tmp" 2>/dev/null || true
+				mv -f "$_sj_tmp" /tmp/duydoan5g_signal_cache_json 2>/dev/null || rm -f "$_sj_tmp" 2>/dev/null || true
+			fi
 			# RAM-only 48-sample RF ring buffer (0 flash wear)
 			if [ -n "$rsrp" ]; then
-				{
-					[ -f /tmp/duydoan5g_rf_history.tsv ] && tail -n 47 /tmp/duydoan5g_rf_history.tsv 2>/dev/null
-					printf '%s\t%s\t%s\t%s\t%s\n' "$sample_ts" "$(san "$rsrp")" "$(san "$sinr")" "$(san "$max_t")" "$(san "$band")"
-				} > /tmp/duydoan5g_rf_history.tsv.tmp.$$ && mv -f /tmp/duydoan5g_rf_history.tsv.tmp.$$ /tmp/duydoan5g_rf_history.tsv 2>/dev/null || rm -f /tmp/duydoan5g_rf_history.tsv.tmp.$$ 2>/dev/null
+				_rfh_tmp=$(umask 077 && mktemp /tmp/dd_rf_hist.XXXXXX 2>/dev/null || true)
+				if [ -n "$_rfh_tmp" ]; then
+					{
+						[ -f /tmp/duydoan5g_rf_history.tsv ] && tail -n 47 /tmp/duydoan5g_rf_history.tsv 2>/dev/null
+						printf '%s\t%s\t%s\t%s\t%s\n' "$sample_ts" "$(san "$rsrp")" "$(san "$sinr")" "$(san "$max_t")" "$(san "$band")"
+					} > "$_rfh_tmp" && chmod 644 "$_rfh_tmp" 2>/dev/null && mv -f "$_rfh_tmp" /tmp/duydoan5g_rf_history.tsv 2>/dev/null || rm -f "$_rfh_tmp" 2>/dev/null || true
+				fi
 			fi
 		fi
 		exit 0
@@ -882,6 +893,7 @@ append_modem_entry() {
 		case "$drv" in
 			ipheth) mode="phone_dhcp" ;;
 			mtk_t7xx) mode="mtk_pcie" ;;
+			iosm) mode="xmm_pcie"; [ -z "$vendor" ] && vendor="fibocom" ;;
 			cdc_mbim) mode="cm_mbim" ;;
 			qmi_wwan|qmi_wwan_q|GobiNet) mode="cm_usb" ;;
 			rndis_host|cdc_ncm|cdc_ether|huawei_cdc_ncm)

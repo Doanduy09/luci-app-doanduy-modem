@@ -275,7 +275,7 @@ sh -n luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_join
 
-grep -q '^PKG_RELEASE:=214$' luci-app-doanduy-modem/Makefile
+grep -q '^PKG_RELEASE:=215$' luci-app-doanduy-modem/Makefile
 ! grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 ! grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 grep -q 'export HOME=/root' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
@@ -532,6 +532,83 @@ EOF
   fi
   grep -q 'ota_locked' "$TD/rom_busy.out"
   sleep 5
+fi
+
+# Track M2 Regressions: doanduy_ota ucode getenv() injection immunity, mktemp /tmp/dd_ota_XXXXXX hygiene, & 5-file LuCI E() DOM XSS zero-bare-string guard
+! grep -qE 'app_tmp="/tmp/|rom_tmp="/tmp/|fw_path="/tmp/ota_fw_|tmp_out="/tmp/\.mesh_ota_|loc_f="/tmp/\.dd_mchk_|/tmp/\.dd_mchk_.*_\$\$' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+grep -q 'getenv("DD_ROM_TMP")' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+grep -q 'getenv("DD_BOARD_NAME")' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+! grep -q 'readfile(".*"\\$' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+
+if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then
+  printf 'jdcloud"); print("PWNED_UCODE_INJECTION"); //\n' > "$TD/inj_board"
+  DOANDUY_BOARD_NAME_FILE="$TD/inj_board" PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/inj_chk.out"
+  ! grep -q 'PWNED_UCODE_INJECTION' "$TD/inj_chk.out"
+  grep -q '"board_not_in_manifest"' "$TD/inj_chk.out"
+fi
+
+if command -v node >/dev/null 2>&1; then
+  for _jsf in \
+    luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js \
+    luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js \
+    luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js \
+    luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js \
+    luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome.js; do
+    node --check "$_jsf"
+  done
+  node -e '
+    const fs = require("fs");
+    const files = [
+      "luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js",
+      "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js",
+      "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js",
+      "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js",
+      "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome.js"
+    ];
+    const safeArrayVars = new Set(["headKids", "rows", "uChildren", "ch", "vhNodes"]);
+    function isStaticStr(s) {
+      if (!s || (s[0] !== "\x27" && s[0] !== "\"") || s[s.length - 1] !== s[0]) return false;
+      const q = s[0];
+      for (let i = 1; i < s.length - 1; i++) {
+        if (s[i] === "\\") { i++; continue; }
+        if (s[i] === q) return false;
+      }
+      return true;
+    }
+    let bad = [];
+    for (const f of files) {
+      const src = fs.readFileSync(f, "utf8");
+      const re = /\bE\s*\(/g;
+      let m;
+      while ((m = re.exec(src)) !== null) {
+        let i = m.index + m[0].length, depth = 1, inStr = null, inLC = false, inBC = false, args = [""];
+        while (i < src.length && depth > 0) {
+          const ch = src[i], nx = src[i + 1];
+          if (inLC) { if (ch === "\n") inLC = false; args[args.length - 1] += ch; }
+          else if (inBC) { if (ch === "*" && nx === "/") { inBC = false; args[args.length - 1] += "*/"; i += 2; continue; } args[args.length - 1] += ch; }
+          else if (inStr) { args[args.length - 1] += ch; if (ch === "\\") { i++; if (i < src.length) args[args.length - 1] += src[i]; } else if (ch === inStr) inStr = null; }
+          else if (ch === "/" && nx === "/") { inLC = true; args[args.length - 1] += ch; }
+          else if (ch === "/" && nx === "*") { inBC = true; args[args.length - 1] += ch; }
+          else if (ch === "\x27" || ch === "\"") { inStr = ch; args[args.length - 1] += ch; }
+          else if (ch === "(" || ch === "[" || ch === "{") { depth++; args[args.length - 1] += ch; }
+          else if (ch === ")" || ch === "]" || ch === "}") { depth--; if (depth === 0) break; args[args.length - 1] += ch; }
+          else if (ch === "," && depth === 1) args.push("");
+          else args[args.length - 1] += ch;
+          i++;
+        }
+        args = args.map(a => a.trim());
+        const ln = src.slice(0, m.index).split("\n").length;
+        if (args.length === 2) {
+          const a2 = args[1];
+          if (!a2.startsWith("{") && !a2.startsWith("[") && !isStaticStr(a2) && !safeArrayVars.has(a2)) bad.push(`${f}:${ln} -> E(${args[0]}, ${a2})`);
+        } else if (args.length >= 3) {
+          const a3 = args[2];
+          if (!a3.startsWith("[") && !isStaticStr(a3) && !safeArrayVars.has(a3) && !/\.map\s*\(/.test(a3)) bad.push(`${f}:${ln} -> E(${args[0]}, ..., ${a3})`);
+        }
+      }
+    }
+    if (bad.length) { console.error("Bare dynamic E() calls found:\n" + bad.join("\n")); process.exit(1); }
+  '
 fi
 
 echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, and inherited flock guard passed."

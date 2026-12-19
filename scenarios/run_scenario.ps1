@@ -19,7 +19,7 @@ function Invoke-RouterCommand {
 
 $SshOptions = @('-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=6')
 $GroupDirs = if ($Group -eq "all") {
-    Get-ChildItem -Path $PSScriptRoot -Directory | Where-Object { $_.Name -match '^0[1-9]-' } | Sort-Object Name
+    Get-ChildItem -Path $PSScriptRoot -Directory | Where-Object { $_.Name -match '^[0-9]{2}-' } | Sort-Object Name
 } else {
     $single = Join-Path $PSScriptRoot $Group
     if (-not (Test-Path $single)) { throw "Không tìm thấy nhóm kịch bản: $Group" }

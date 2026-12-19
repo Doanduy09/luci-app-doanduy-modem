@@ -1786,7 +1786,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
       if [ "${1:-}" = "list" ] && [ "${2:-}" = "table" ] && [ -s "$_l2g_test_nft" ]; then
         case "${3:-}:${4:-}" in
           bridge:dd_mesh_l2_guard)
-            sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/@ll,240,24/@ll,128,24/g; s/@ll,272,24/@ll,160,24/g; s/@ll,256,24/@ll,144,24/g; s/@ll,336,24/@ll,224,24/g' "$_l2g_test_nft"
+            sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/ether type 8021q vlan id/vlan id/g; s/@ll,240,24/@ll,128,24/g; s/@ll,272,24/@ll,160,24/g; s/@ll,256,24/@ll,144,24/g; s/@ll,336,24/@ll,224,24/g' "$_l2g_test_nft"
             return 0
             ;;
           inet:dd_mesh_l2_l3_guard|arp:dd_mesh_l2_arp_guard)
@@ -1820,8 +1820,8 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'chain input' "$_l2g_test_nft"
     grep -q 'chain output' "$_l2g_test_nft"
-    grep -q 'meta iifname "dd_l2_\*" ether type 0x8100 drop' "$_l2g_test_nft"
-    grep -q 'meta oifname "dd_l2_\*" ether type 0x8100 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether type 8021q vlan id != 0 drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 8021q vlan id != 0 drop' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x88a8 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x88a8 drop' "$_l2g_test_nft"
     grep -q 'table inet dd_mesh_l2_l3_guard' "$_l2g_test_nft"
@@ -2125,6 +2125,269 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q '^-6 route del 2401:d800:933:a9e3::/64 from :: metric 256 dev br-lan$' "$fixture/c23_ip6_del"
   grep -q '^-6 route del unreachable 2401:d800:b45:233::/64 dev lo metric 2147483647 table main$' "$fixture/c23_ip6_del"
   grep -q '^-6 route replace unreachable 2401:d800:b45:233::/64 dev lo metric 2147483647 table 299$' "$fixture/c23_ip6_del"
+)
+
+# Case 24: Track M1 r215 Regressions (Temp Master IPv6 LAN->WAN, Weak-Signal Tier-1 & Target BSSID, Multi-Hop orig_master_bssid & Root Reclaim Hysteresis, CGI fe80::%wan Guard, Canonical Hex & RPCD)
+(
+  set -eu
+  c24_dir="$fixture/c24"
+  mkdir -p "$c24_dir/l2sys/br-lan/brif" "$c24_dir/sys_net/br-lan" "$c24_dir/sys_net/eth1" "$c24_dir/etc_cfg"
+  : > "$c24_dir/l2sys/br-lan/brif/lan1"
+  printf '02:00:00:00:00:01\n' > "$c24_dir/l2sys/br-lan/address"
+  printf '2\n' > "$c24_dir/sys_net/br-lan/ifindex"
+  printf '3\n' > "$c24_dir/sys_net/eth1/ifindex"
+
+  # 24a: Temporary Master (UCI mesh.mode='node' + TEMP_MASTER_FLAG / controller role) NEVER drops IPv6 LAN->WAN, _bh_hex uses canonical 0xa1ffd for <16 octets, and dd_mesh_mss scopes strictly to Mesh/Tunnel interfaces
+  grep -q 'iifname { "dd_l2_\*", "br-mesh\*", "br-r1back\*", "apcli\*", "sta\*", "mesh\*" } tcp flags syn / syn,rst tcp option maxseg size > 1412 tcp option maxseg size set 1412' "$auto_mesh"
+  grep -q 'oifname { "dd_l2_\*", "br-mesh\*", "br-r1back\*", "apcli\*", "sta\*", "mesh\*" } tcp flags syn / syn,rst tcp option maxseg size > 1412 tcp option maxseg size set 1412' "$auto_mesh"
+  sed -n '/^_mesh_apply_l2_runtime_guards() {$/,/^_mesh_apply_tun_rps() {$/p' "$auto_mesh" | sed "\$d; s|/sys/class/net|$c24_dir/l2sys|g" > "$c24_dir/fn_l2g.sh"
+  . "$c24_dir/fn_l2g.sh"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=""
+  MESH_SYS_NET="$c24_dir/l2sys"
+  FLAT_BH_PFX="10.31.253"
+  TEMP_MASTER_FLAG="$c24_dir/tm_flag"
+  NODE_SVC_MODE_FILE="$c24_dir/svc_mode"
+  printf 'DE:D8:7C:54:8C:D8|1000\n' > "$TEMP_MASTER_FLAG"
+  _get_lan_l3_device() { echo "br-lan"; }
+  get_active_role() { echo "controller"; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "doanduy_mesh mesh.mode") echo "node" ;;
+      "doanduy_mesh mesh.temp_master_active") echo "1" ;;
+      *) echo "" ;;
+    esac
+  }
+  sysctl() { return 0; }
+  ip() { return 0; }
+  logger() { return 0; }
+  c24_nft="$c24_dir/out.nft"
+  c24_cnt_f="$c24_dir/apply_cnt"
+  printf '0\n' > "$c24_cnt_f"
+  c24_del_l3g=0
+  nft() {
+    if [ "${1:-}" = "delete" ] && [ "${2:-}" = "table" ] && [ "${3:-}" = "inet" ] && [ "${4:-}" = "dd_mesh_l2_l3_guard" ]; then
+      c24_del_l3g=$((c24_del_l3g + 1))
+      return 0
+    fi
+    if [ "${1:-}" = "-f" ] && [ "${2:-}" = "-" ]; then
+      _in=$(cat)
+      case "$_in" in
+        *"table bridge dd_mesh_l2_guard"*)
+          printf '%s\n' "$_in" > "$c24_nft"
+          printf '%s\n' "$(( $(cat "$c24_cnt_f") + 1 ))" > "$c24_cnt_f"
+          ;;
+      esac
+      return 0
+    fi
+    if [ "${1:-}" = "list" ] && [ "${2:-}" = "table" ] && [ -s "$c24_nft" ]; then
+      case "${3:-}:${4:-}" in
+        bridge:dd_mesh_l2_guard)
+          sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/ether type 8021q vlan id/vlan id/g; s/@ll,240,24/@ll,128,24/g; s/@ll,272,24/@ll,160,24/g; s/@ll,256,24/@ll,144,24/g; s/@ll,336,24/@ll,224,24/g' "$c24_nft"
+          return 0
+          ;;
+        inet:dd_mesh_l2_l3_guard|arp:dd_mesh_l2_arp_guard)
+          sed 's/meta iifname/iifname/g; s/meta oifname/oifname/g' "$c24_nft"
+          return 0
+          ;;
+      esac
+    fi
+    return 1
+  }
+  _mesh_apply_l2_runtime_guards "dd_l2_n14" "br-meshbh"
+  [ "$(cat "$c24_cnt_f")" = "1" ]
+  ! grep -q 'meta nfproto ipv6 drop' "$c24_nft"
+  grep -q '0xa1ffd drop' "$c24_nft"
+  # Canonical 0xa1ffd (no leading 0x0a) MUST be idempotent on second call
+  _mesh_apply_l2_runtime_guards "dd_l2_n14" "br-meshbh"
+  [ "$(cat "$c24_cnt_f")" = "1" ]
+  # Tearing down dd_l2_tun on promotion MUST delete inet dd_mesh_l2_l3_guard
+  _mesh_teardown_l2_tunnels "dd_l2_tun"
+  [ "$c24_del_l3g" -eq 1 ]
+
+  # 24b: parse_iw_scan_mesh classifies DOANDUY_MESH at <= -79 dBm as Tier 1 (anti-split-brain) and MESH_SCAN_TARGET_BSSID defeats louder Relay masking
+  sed -n '/^parse_iw_scan_mesh() {$/,/^}$/p' "$auto_mesh" > "$c24_dir/fn_scan.sh"
+  . "$c24_dir/fn_scan.sh"
+  CFG_SSID="DOANDUY_MESH"
+  LEGACY_MESH_SSID=""
+  CFG_PREFER_RELAY="0"
+  ONBOARD_BSSID_FILE="$c24_dir/no_ob"
+  _weak_t1=$(printf 'BSS de:d8:7c:54:8c:d9(on phy1-sta0)\n\tprimary channel: 36\n\tsignal: -82.00 dBm\n\tSSID: DOANDUY_MESH\n' | parse_iw_scan_mesh "DOANDUY_MESH_R" ",00:11:22:33:44:55,")
+  printf '%s' "$_weak_t1" | grep -q '^DOANDUY_MESH|36|DE:D8:7C:54:8C:D9|-82|1|'
+  # With loud Relay (-42 dBm) + weak Original Master (-82 dBm): normal roaming chooses Relay (tier=2), while MESH_SCAN_TARGET_BSSID chooses Original Master (tier=1)!
+  _mixed_bss='BSS aa:bb:cc:dd:ee:10(on phy1-sta0)
+	primary channel: 36
+	signal: -42.00 dBm
+	SSID: DOANDUY_MESH_R
+BSS de:d8:7c:54:8c:d9(on phy1-sta0)
+	primary channel: 36
+	signal: -82.00 dBm
+	SSID: DOANDUY_MESH'
+  _roam_pick=$(printf '%s\n' "$_mixed_bss" | parse_iw_scan_mesh "DOANDUY_MESH_R" ",00:11:22:33:44:55,")
+  printf '%s' "$_roam_pick" | grep -q '^DOANDUY_MESH_R|36|AA:BB:CC:DD:EE:10|-42|2|'
+  _tm_pick=$(printf '%s\n' "$_mixed_bss" | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="DE:D8:7C:54:8C:D8" parse_iw_scan_mesh "DOANDUY_MESH_R" ",00:11:22:33:44:55,")
+  printf '%s' "$_tm_pick" | grep -q '^DOANDUY_MESH|36|DE:D8:7C:54:8C:D9|-82|1|'
+
+  # 24c: mesh_probe emits temp_master & root_bssid; multi-hop Relay/TempMaster never contaminates orig_master_bssid; former Root Master reclaims controller ONLY after >=3 ticks & >=15s WAN stability
+  probe_cgi="$mod_dir/root/www/cgi-bin/mesh_probe"
+  cgi_guard="$mod_dir/root/usr/lib/doanduy_cgi_guard.sh"
+  sh -n "$probe_cgi"
+  sh -n "$cgi_guard"
+  grep -q '"temp_master"' "$probe_cgi"
+  grep -q '"root_bssid"' "$probe_cgi"
+
+  {
+    sed -n '/^_mesh_is_l2_mode_active() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_should_use_flat_l2() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_is_donor_enabled() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_controller_has_donor_internet() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^_mesh_bssid_matches_orig() {$/,/^}$/p' "$auto_mesh"
+    sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d'
+  } > "$c24_dir/fn_rec24.sh"
+  . "$c24_dir/fn_rec24.sh"
+  MESH_UCI="doanduy_mesh"
+  ACTION_EPOCH_FILE="$c24_dir/ep"; echo 1 > "$ACTION_EPOCH_FILE"
+  PAIR_UNTIL_FILE="$c24_dir/pair"; HAD_PEER_FILE="$c24_dir/had"; SCAN_MISS_FILE="$c24_dir/miss"
+  DIRECT_OK_STREAK_FILE="$c24_dir/streak"; NUDGE_DONE_FILE="$c24_dir/nudge"; LOST_TS_FILE="$c24_dir/lost"
+  CTRL_LOST_TS_FILE="$c24_dir/clost"; IDLE_FLAG_FILE="$c24_dir/idle"; CACHE_FILE="$c24_dir/cache.json"
+  NODE_SVC_STATE_FILE="$c24_dir/svc"; NODE_PAUSED_FLAG="$c24_dir/paused"; NODE_SVC_MODE_FILE="$c24_dir/svcm"
+  WIRED_WAN_MARKER="$c24_dir/wired"; AP_ROAM_SNAP_FILE="$c24_dir/roam"; UNMESH_FW_RELOAD_PENDING="$c24_dir/fwp"
+  TEMP_MASTER_FLAG="$c24_dir/no_tm"; FLAT_L2_RESCUE_FLAG="$c24_dir/no_rescue"; WIFI_HELPER=""
+  is_epoch_current() { return 0; }
+  is_r1_lan_tunnel_active() { return 1; }
+  has_local_modem_hw() { return 1; }
+  _mesh_is_l2_mode_active() { return 0; }
+  _mesh_ensure_node_bh_net() { :; }
+  _mesh_ensure_node_l2_tunnel() { :; }
+  _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
+  _get_lan_l3_device() { echo "br-lan"; }
+  get_upstream_gateway() { echo "192.168.1.1"; }
+  get_mesh_sta_ifname() { echo "phy1-sta0"; }
+  ubus() { echo '{"l3_device":"phy1-sta0","up":true,"ipv4-address":[{"address":"172.31.253.12"}]}'; }
+  ping() { return 0; }
+  sync_node_services() { :; }
+  probe_wired_mesh_upstream() { return 1; }
+  verify_unique_node_ip() { :; }
+  optimize_hw_offload() { :; }
+  configure_roaming_on_user_aps() { echo 0; }
+  optimize_2g_channel() { echo 0; }
+  ensure_node_system_hygiene() { :; }
+  ensure_node_relay_ap() { :; }
+  maximize_all_5g_radios() { echo 0; }
+  disable_mesh_sta_powersave() { :; }
+  stop_mesh_udp_relay() { :; }
+  _mesh_wops_begin() { echo "$c24_dir/wops"; : > "$c24_dir/wops"; }
+  _mesh_wops_commit() { rm -f "${1:-}"; return 1; }
+  refresh_status_cache() { :; }
+  sync_mesh_join_ap() { :; }
+  _mesh_maybe_trigger_mwan_autocheck() { :; }
+  start_pairing_window() { :; }
+  get_pairing_remaining() { echo 300; }
+  count_live_backhaul_stas() { echo 0; }
+  log_mesh() { :; }
+  get_local_uplink_info() { echo "AA:BB:CC:DD:EE:10|-55"; }
+  : > "$c24_dir/uci_ops"
+  _mesh_uci_apply_isolated() { [ -r "${2:-}" ] && cat "$2" >> "$c24_dir/uci_ops"; return 0; }
+  fetch_http_fast() { echo "${MOCK_PROBE_JSON:-}"; }
+  jsonfilter() {
+    _jf_in=""
+    if [ "${1:-}" = "-i" ]; then
+      _jf_in=$(cat "$2" 2>/dev/null || true); shift 2
+    else
+      _jf_in=$(cat)
+    fi
+    case "$*" in
+      *"l3_device"*) echo "phy1-sta0" ;;
+      *"@.temp_master"*) printf '%s' "$_jf_in" | sed -n 's/.*"temp_master":\([a-z]*\).*/\1/p' ;;
+      *"@.root_bssid"*) printf '%s' "$_jf_in" | sed -n 's/.*"root_bssid":"\([^"]*\)".*/\1/p' ;;
+      *"@.role"*) printf '%s' "$_jf_in" | sed -n 's/.*"role":"\([^"]*\)".*/\1/p' ;;
+      *) echo "0" ;;
+    esac
+  }
+  get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE="auto"; CFG_DONOR_UPLINK="auto"; CFG_SSID="DOANDUY_MESH"; CFG_KEY="k"; CFG_RELAY_AP=0; CFG_PREFER_RELAY=0; }
+  get_active_role() { echo "node"; }
+  check_direct_internet() { return 1; }
+  mono_now() { echo "${MOCK_NOW:-1000}"; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "wireless mesh_sta.ssid") echo "DOANDUY_MESH_R" ;;
+      "doanduy_mesh mesh.pairing_history") echo "paired" ;;
+      "doanduy_mesh mesh.last_master_bssid") echo "" ;;
+      "doanduy_mesh mesh.orig_master_bssid") echo "" ;;
+      *) echo "" ;;
+    esac
+  }
+  # Multi-hop Relay without root_bssid MUST NOT poison orig_master_bssid with Relay's AA:BB:CC:DD:EE:10
+  MOCK_PROBE_JSON='{"role":"node","temp_master":false,"root_bssid":""}' reconcile_once
+  grep -q 'set mesh.last_master_bssid=AA:BB:CC:DD:EE:10' "$c24_dir/uci_ops"
+  ! grep -q 'orig_master_bssid' "$c24_dir/uci_ops"
+  # Multi-hop Relay reporting valid root_bssid=DE:D8:7C:54:8C:D8 propagates true Root Master BSSID!
+  : > "$c24_dir/uci_ops"
+  MOCK_PROBE_JSON='{"role":"node","temp_master":false,"root_bssid":"DE:D8:7C:54:8C:D8"}' reconcile_once
+  grep -q '^set mesh.orig_master_bssid=DE:D8:7C:54:8C:D8$' "$c24_dir/uci_ops"
+
+  # Former Root Master (was_root_master=1) temporarily in role=node reclaims controller ONLY after >=3 ticks & >=15s direct WAN Internet
+  c24_ctrl=0
+  apply_controller_role() { c24_ctrl=$((c24_ctrl + 1)); }
+  check_direct_internet() { return 0; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "doanduy_mesh mesh.was_root_master") echo "1" ;;
+      "doanduy_mesh mesh.pairing_history") echo "paired" ;;
+      *) echo "" ;;
+    esac
+  }
+  rm -f "$DIRECT_OK_STREAK_FILE" "${DIRECT_OK_STREAK_FILE}.ts"
+  MOCK_NOW=1000 reconcile_once
+  [ "$c24_ctrl" -eq 0 ]
+  MOCK_NOW=1008 reconcile_once
+  [ "$c24_ctrl" -eq 0 ]
+  # Streak=3 but elapsed=12s (<15s) -> still holds!
+  MOCK_NOW=1012 reconcile_once
+  [ "$c24_ctrl" -eq 0 ]
+  # Streak=4 and elapsed=16s (>=15s) -> reclaims controller!
+  MOCK_NOW=1016 reconcile_once
+  [ "$c24_ctrl" -eq 1 ]
+
+  # 24d: doanduy_cgi_guard.sh blocks fe80::%wan, fe80::%eth1, and zoneless fe80:: on WAN while allowing verified LAN fe80::
+  (
+    set -eu
+    . "$cgi_guard"
+    DOANDUY_SYS_CLASS_NET="$c24_dir/sys_net"
+    DOANDUY_UCI_CFG_DIR="$c24_dir/etc_cfg"
+    DOANDUY_CGI_DISABLE_UBUS=1
+    printf "config interface 'lan'\n\toption device 'br-lan'\nconfig interface 'wan'\n\toption device 'eth1'\n" > "$c24_dir/etc_cfg/network"
+    REMOTE_ADDR="fe80::1%br-lan" doanduy_cgi_check_lan_peer 0
+    REMOTE_ADDR="fe80::1%2" doanduy_cgi_check_lan_peer 0
+    ! REMOTE_ADDR="fe80::1%wan" doanduy_cgi_check_lan_peer 0
+    ! REMOTE_ADDR="fe80::1%eth1" doanduy_cgi_check_lan_peer 0
+    ! REMOTE_ADDR="fe80::1%3" doanduy_cgi_check_lan_peer 0
+    ip() {
+      case "$*" in
+        "-6 neigh show to fe80::aa"*) echo "fe80::aa dev br-lan lladdr 00:11:22:33:44:55 REACHABLE" ;;
+        "-6 neigh show to fe80::bb"*) echo "fe80::bb dev eth1 lladdr aa:bb:cc:dd:ee:ff STALE" ;;
+        "-6 neigh show to fe80::cc"*) printf 'fe80::cc dev br-lan lladdr 00:11:22:33:44:55 STALE\nfe80::cc dev eth1 lladdr aa:bb:cc:dd:ee:ff REACHABLE\n' ;;
+        *) echo "" ;;
+      esac
+    }
+    REMOTE_ADDR="fe80::aa" doanduy_cgi_check_lan_peer 0
+    ! REMOTE_ADDR="fe80::bb" doanduy_cgi_check_lan_peer 0
+    ! REMOTE_ADDR="fe80::cc" doanduy_cgi_check_lan_peer 0
+    ! REMOTE_ADDR="fe80::dd" doanduy_cgi_check_lan_peer 0
+  )
+
+  # 24e: get_mesh_peers_json 4-field empty output, Donor conntrack cleanup, and doanduy.mesh /tmp cleanup + CIDR strip + shifted LAN RFC1918 node_ip
+  grep -q 'echo "0|0|false|\[\]"' "$auto_mesh"
+  ! grep -q 'echo "0|0|\[\]"' "$auto_mesh"
+  grep -q 'conntrack -D -q "\$_od_ip"' "$auto_mesh"
+  grep -q 'os.remove(ops_file)' "$mesh_rpcd"
+  [ "$(grep -c 'network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -cd' "$mesh_rpcd")" -ge 3 ]
+  grep -q '(\$1==192 && \$2==168) || \$1==10 || (\$1==172 && \$2>=16 && \$2<=31)' "$mesh_rpcd"
+
+  # 24f: Round-3 mesh_probe nonce mandatory across ALL callers, Wired Flat-L2 & RFC1918 verify_unique_node_ip + early-boot auto-mode IPv6 L2 guard
+  ! grep -q 'cgi-bin/mesh_probe"' "$auto_mesh"
+  grep -q 'cgi-bin/mesh_probe?nonce=\${_rc_non}' "$auto_mesh"
+  grep -q '_wired_l2=1' "$auto_mesh"
+  grep -q '_mesh_is_l2_mode_active; }; then' "$auto_mesh"
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master Donor bonding, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

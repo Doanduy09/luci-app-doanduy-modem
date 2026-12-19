@@ -77,6 +77,7 @@ jobs:
     name: Validate, Package (.ipk + .apk) & Publish Release
     # Pin to ubuntu-24.04 (GNU coreutils): Ubuntu 26.04 uutils timeout -s KILL misses child pgrp (uutils#15768).
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     needs: feed-check
     steps:
       - name: Checkout Source Code
@@ -88,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -qq lua5.1 fakeroot busybox busybox-static- >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y -qq lua5.1 fakeroot proot busybox busybox-static- >/dev/null
           echo ">> [0/5] Toolchain: $(busybox --help 2>&1 | head -n1) | $(timeout --version 2>&1 | head -n1) | ash-timeout=$(busybox ash -c 'command -v timeout')"
 
           echo ">> [1/5] Checking LF line endings..."
@@ -157,16 +158,20 @@ jobs:
             node --check "$jsf"
           done
 
-          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (01..09) under BusyBox ash..."
+          echo ">> [5/5] Running Isolated Per-Scenario Group Audit (00..09) & Golden Lock CI Gate under BusyBox ash..."
           ASH_RUN="sh"
           if command -v busybox >/dev/null 2>&1; then
             ASH_RUN="busybox ash"
           fi
-          $ASH_RUN scenarios/run_scenario.sh check all
+          sh scenarios/run_scenario.sh check all
+          node scenarios/golden_lock.mjs check --ci
+          $ASH_RUN scenarios/00-core-shared/check-core.sh
           $ASH_RUN scenarios/01-dialer-watchdog/check-wwan.sh
           $ASH_RUN scenarios/01-dialer-watchdog/check-mbim.sh
           $ASH_RUN scenarios/01-dialer-watchdog/check-watchdog.sh
+          $ASH_RUN scenarios/01-dialer-watchdog/check-dialer.sh
           $ASH_RUN scenarios/02-sim-sms/check-sim-schedule.sh
+          $ASH_RUN scenarios/02-sim-sms/check-sms.sh
           $ASH_RUN scenarios/03-rf-band-imei/check-band-policy.sh
           $ASH_RUN scenarios/03-rf-band-imei/check-carrier-status.sh
           $ASH_RUN scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh
@@ -189,11 +194,16 @@ jobs:
           fi
           IPK_FILE="luci-app-doanduy-modem_${PKG_VER}-${PKG_REL}_all.ipk"
           APK_FILE="luci-app-doanduy-modem-${PKG_VER}-r${PKG_REL}.apk"
-          # The firmware Makefile owns the hardware-conditional dependencies.
-          PKG_DEPS=$(sed -n 's/^LUCI_DEPENDS:=//p' luci-app-doanduy-modem/Makefile |
-            tr ' ' '\n' | sed -n 's/^+\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' | paste -sd ' ' -)
-          # Ensure standalone IPK/APK also declares virtual ip & nftables providers required by Multi-WAN
-          PKG_DEPS="$PKG_DEPS ip nftables"
+          # The firmware Makefile owns the bus-specific hardware-conditional dependencies (+USB_SUPPORT:* / +PCI_SUPPORT:*).
+          # Keep unconditional +<pkg> plus essential runtime deps under +PACKAGE_luci-base:<pkg> and +PACKAGE_firewall4:<pkg>.
+          PKG_DEPS=$( {
+            sed -n 's/^LUCI_DEPENDS:=//p' luci-app-doanduy-modem/Makefile |
+              tr ' ' '\n' |
+              sed -n \
+                -e 's/^+\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' \
+                -e 's/^+PACKAGE_\(luci-base\|firewall4\):\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\2/p'
+            printf '%s\n' ip nftables
+          } | awk '!seen[$0]++' | paste -sd ' ' - )
           test -n "$PKG_DEPS"
           IPK_DEPS=$(printf '%s\n' "$PKG_DEPS" | sed 's/ /, /g')
           PKG_CONFLICTS=$(sed -n 's/^LUCI_DEPENDS+=//p' luci-app-doanduy-modem/Makefile |
@@ -224,7 +234,7 @@ jobs:
           find build_staging/base -type d -exec chmod 755 {} +
           find build_staging/base -type f -exec chmod 644 {} +
           chmod 755 build_staging/base/usr/bin/* 2>/dev/null || true
-          chmod 644 build_staging/base/usr/lib/doanduy_uci_tx.sh 2>/dev/null || true
+          chmod 644 build_staging/base/usr/lib/doanduy_*.sh 2>/dev/null || true
           chmod 755 build_staging/base/usr/lib/doanduy_pkg_hooks.sh build_staging/base/usr/lib/doanduy_cgi_guard.sh build_staging/base/etc/init.d/doanduy_vm_tunnel 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/rpcd/* 2>/dev/null || true
           chmod 755 build_staging/base/usr/libexec/*.sh build_staging/base/usr/libexec/*.lua build_staging/base/etc/rc.button/* 2>/dev/null || true
@@ -301,13 +311,12 @@ jobs:
           mkdir -p build_staging/apk_bin build_staging/apk/data/lib/apk/packages build_staging/apk/scripts
           cp -a build_staging/base/. build_staging/apk/data/
 
-          # Download official Alpine/OpenWrt apk-tools v3 static binary
-          APK_STATIC_PKG=$(curl -fsSL https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/ | grep -oE 'apk-tools-static-3\.[0-9.]+-r[0-9]+\.apk' | sort -V | tail -n 1)
-          if [ -z "$APK_STATIC_PKG" ]; then
-            echo "::error::Unable to locate apk-tools-static v3 package!" >&2
-            exit 1
-          fi
-          curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/edge/main/x86_64/${APK_STATIC_PKG}" | tar -xz -C build_staging/apk_bin sbin/apk.static 2>/dev/null || true
+          # Download pinned Alpine stable apk-tools v3 static binary with strict SHA-256 verification
+          APK_STATIC_URL="https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-3.0.13-r0.apk"
+          APK_STATIC_SHA256="69bed81c8fb0912e5fd0e069804d148dfcca6f00cc004b50c87cf68246a7461f"
+          curl -fsSL -o build_staging/apk_bin/apk-tools-static.apk "$APK_STATIC_URL"
+          echo "${APK_STATIC_SHA256}  build_staging/apk_bin/apk-tools-static.apk" | sha256sum -c -
+          tar -xzf build_staging/apk_bin/apk-tools-static.apk -C build_staging/apk_bin sbin/apk.static
           APK_BIN="$PWD/build_staging/apk_bin/sbin/apk.static"
           chmod +x "$APK_BIN"
           "$APK_BIN" --version
@@ -336,26 +345,30 @@ jobs:
           cp -f build_staging/prerm_common.sh build_staging/apk/scripts/pre-deinstall
           chmod 755 build_staging/apk/scripts/post-install build_staging/apk/scripts/post-upgrade build_staging/apk/scripts/pre-upgrade build_staging/apk/scripts/pre-deinstall
 
-          sudo bash -c '
-            chown -R 0:0 build_staging/apk
-            "'"$APK_BIN"'" mkpkg \
-              --info "name:luci-app-doanduy-modem" \
-              --info "version:'"${PKG_VER}-r${PKG_REL}"'" \
-              --info "description:Quan Tri Modem 5G PCIe & USB, SMS Engine, Auto-Renew, AI Sentinel & Dieu Khien Nha" \
-              --info "arch:noarch" \
-              --info "license:GPL-3.0-or-later" \
-              --info "origin:feeds/luci/applications/luci-app-doanduy-modem" \
-              --info "url:https://github.com/Doanduy09/luci-app-doanduy-modem" \
-              --info "maintainer:DOANDUY <doanduy09@gmail.com>" \
-              --script "post-install:build_staging/apk/scripts/post-install" \
-              --script "post-upgrade:build_staging/apk/scripts/post-upgrade" \
-              --script "pre-upgrade:build_staging/apk/scripts/pre-upgrade" \
-              --script "pre-deinstall:build_staging/apk/scripts/pre-deinstall" \
-              --info "depends:'"$PKG_DEPS $APK_CONFLICTS"'" \
-              --files "build_staging/apk/data" \
-              --output "'"$APK_FILE"'"
-            chown "$(stat -c %u:%g .)" "'"$APK_FILE"'"
-          '
+          # Rootless APKv3 packaging: apk.static is static-PIE (ignores LD_PRELOAD fakeroot), so prefer unshare -r or proot -0 without sudo
+          if unshare -r true >/dev/null 2>&1; then
+            ROOTLESS_APK_RUN="unshare -r"
+          elif command -v proot >/dev/null 2>&1; then
+            ROOTLESS_APK_RUN="proot -0"
+          else
+            ROOTLESS_APK_RUN="fakeroot"
+          fi
+          $ROOTLESS_APK_RUN "$APK_BIN" mkpkg \
+            --info "name:luci-app-doanduy-modem" \
+            --info "version:${PKG_VER}-r${PKG_REL}" \
+            --info "description:Quan Tri Modem 5G PCIe & USB, SMS Engine, Auto-Renew, AI Sentinel & Dieu Khien Nha" \
+            --info "arch:noarch" \
+            --info "license:GPL-3.0-or-later" \
+            --info "origin:feeds/luci/applications/luci-app-doanduy-modem" \
+            --info "url:https://github.com/Doanduy09/luci-app-doanduy-modem" \
+            --info "maintainer:DOANDUY <doanduy09@gmail.com>" \
+            --script "post-install:build_staging/apk/scripts/post-install" \
+            --script "post-upgrade:build_staging/apk/scripts/post-upgrade" \
+            --script "pre-upgrade:build_staging/apk/scripts/pre-upgrade" \
+            --script "pre-deinstall:build_staging/apk/scripts/pre-deinstall" \
+            --info "depends:$PKG_DEPS $APK_CONFLICTS" \
+            --files "build_staging/apk/data" \
+            --output "$APK_FILE"
           ls -lh "$APK_FILE"
 
       - name: Verify Dual IPK & APK Packages + Generate SHA256
@@ -371,6 +384,9 @@ jobs:
           tar -xzf verify_ipk/control.tar.gz -C verify_ipk/control
           grep -Fx "Package: luci-app-doanduy-modem" verify_ipk/control/control
           grep -Fx "Version: ${PKG_VER}-${PKG_REL}" verify_ipk/control/control
+          for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 coreutils-stty iputils-arping ip-bridge tc-tiny kmod-nft-bridge kmod-gre kmod-sched-cake; do
+            grep -Eq "^Depends:.*(^| )${req_dep}(,|$)" verify_ipk/control/control
+          done
           tar -xzf verify_ipk/data.tar.gz -C verify_ipk/data
           test -x verify_ipk/data/usr/bin/duydoan5g_dialer.sh
           test -x verify_ipk/data/usr/bin/auto_mesh
@@ -398,6 +414,11 @@ jobs:
           APK_META=$("$APK_BIN" adbdump "$APK_FILE")
           printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*name:[[:space:]]*luci-app-doanduy-modem[[:space:]]*$'
           printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER}-r${PKG_REL}[[:space:]]*$"
+          printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*user:[[:space:]]*root[[:space:]]*$'
+          ! printf '%s\n' "$APK_META" | grep -Ev '^[[:space:]]*(user|group):[[:space:]]*root[[:space:]]*$' | grep -Eq '^[[:space:]]*(user|group):'
+          for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 coreutils-stty iputils-arping ip-bridge tc-tiny kmod-nft-bridge kmod-gre kmod-sched-cake; do
+            printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*-[[:space:]]*${req_dep}[[:space:]]*$"
+          done
           "$APK_BIN" extract --allow-untrusted --destination verify_apk "$APK_FILE"
           test -x verify_apk/usr/bin/duydoan5g_dialer.sh
           test -x verify_apk/usr/bin/auto_mesh
@@ -429,7 +450,7 @@ jobs:
           rm -rf verify_ipk verify_apk
 
       - name: Upload Dual Package Artifacts (.ipk + .apk)
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0 (Node 24)
         with:
           name: luci-app-doanduy-modem_${{ env.PKG_VER }}-${{ env.PKG_REL }}_dual_ipk_apk
           path: |

@@ -387,6 +387,9 @@ if req.topology ~= nil then
 	if tv == "auto" or tv == "flat_l2" or tv == "l3_bonded" then
 		ops[#ops + 1] = "set mesh.topology=" .. tv
 	else
+		local ops_file = tx_dir .. "/ops"
+		os.remove(ops_file)
+		os.execute("rm -rf " .. shq(tx_dir))
 		print('{"success":false,"message":"Kiểu mạng Mesh (topology) không hợp lệ!"}')
 		return
 	end
@@ -560,13 +563,10 @@ LUASETCFG
 						;;
 					node)
 						if [ -n "$nip" ]; then
-							case "$nip" in
-								192.168.1.[1-9][0-9]) ;;
-								*)
-									echo '{"success":false,"message":"IP Router Phụ phải nằm trong dải 192.168.1.10 - 192.168.1.99!"}'
-									exit 0
-									;;
-							esac
+							if ! printf '%s' "$nip" | awk -F. 'NF==4 && $1~/^[0-9]+$/ && $2~/^[0-9]+$/ && $3~/^[0-9]+$/ && $4~/^[0-9]+$/ && $1<=255 && $2<=255 && $3<=255 && $4>=10 && $4<=99 && (($1==192 && $2==168) || $1==10 || ($1==172 && $2>=16 && $2<=31)) {ok=1} END{exit !ok}'; then
+								echo '{"success":false,"message":"IP Router Phụ phải thuộc dải LAN RFC1918 hợp lệ (.10 - .99)!"}'
+								exit 0
+							fi
 						fi
 						if ! _init_op "node" "$nip"; then
 							echo '{"success":false,"message":"Không thể khởi tạo trạng thái thao tác Mesh!"}'
@@ -625,7 +625,7 @@ LUASETCFG
 					elif [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null)" = "1" ]; then _off="HW-Flow"
 					elif [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null)" = "1" ]; then _off="SW-Flow"
 					fi
-					_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
+					_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -cd '0-9.')
 					local _cpu=0 _tst="unknown"
 					if [ -x /usr/bin/lua ]; then
 						_cpu=$(/usr/bin/lua -e '
@@ -668,7 +668,7 @@ end' 2>/dev/null | tr -dc '0-9')
 					_url="http://${_ip}/cgi-bin/mesh_ota?action=${_act}&ts=${_ts}&nonce=${_nc}&sig=${_sg}"
 					curl -fsSL --connect-timeout 2 --max-time 2 "$_url" 2>/dev/null || uclient-fetch -q -T 2 -O - "$_url" 2>/dev/null
 				}
-				_my_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | tr -cd '0-9.')
+				_my_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -cd '0-9.')
 				[ -n "$_my_ip" ] || _my_ip="192.168.1.1"
 				# Run local 80ms /proc/stat sample IN PARALLEL with peer vitals RPCs for <0.6s total fleet latency!
 				_loc_vf="/tmp/.dd_vit_loc_$$.json"

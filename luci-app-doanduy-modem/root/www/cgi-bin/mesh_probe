@@ -690,6 +690,31 @@ if [ "$_rel_locked" = "1" ] && [ "$_info_fresh" = "1" ] && [ -n "$_cinc" ] && { 
 fi
 [ "$_rel_locked" = "1" ] && { command exec 5>&-; } 2>/dev/null || true
 
+_tm_flag="${DOANDUY_TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}"
+_temp_master="false"
+_root_bssid=""
+if [ "$_role" = "controller" ] && { [ -f "$_tm_flag" ] || [ "$(uci -q get doanduy_mesh.mesh.temp_master_active 2>/dev/null || echo 0)" = "1" ]; }; then
+	_temp_master="true"
+fi
+if [ "$_role" = "controller" ] && [ "$_temp_master" = "false" ]; then
+	_root_bssid="$_mbssid"
+	[ -n "$_root_bssid" ] || _root_bssid=$(uci -q get doanduy_mesh.mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+	[ -n "$_root_bssid" ] || _root_bssid="$_mac"
+else
+	[ -r "$_tm_flag" ] && IFS='|' read -r _root_bssid _ < "$_tm_flag" 2>/dev/null || true
+	_root_bssid=$(printf '%s' "$_root_bssid" | tr 'a-z' 'A-Z')
+	[ -n "$_root_bssid" ] || _root_bssid=$(uci -q get doanduy_mesh.mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+fi
+case "$_root_bssid" in
+	[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+		case "$_root_bssid" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _root_bssid="" ;; esac
+		if { [ "$_role" != "controller" ] || [ "$_temp_master" = "true" ]; } && [ -n "$_mbssid" ] && [ "$_root_bssid" = "$_mbssid" ]; then
+			_root_bssid=""
+		fi
+		;;
+	*) _root_bssid="" ;;
+esac
+
 if command -v ucode >/dev/null 2>&1; then
 	printf '%s' "$_info_raw" | ucode -e '
 		import { stdin } from "fs";
@@ -709,10 +734,12 @@ if command -v ucode >/dev/null 2>&1; then
 		d.uplink_bssid = ARGV[12];
 		if (ARGV[13] == "true") d.children_incomplete = true;
 		else if (ARGV[13] == "false") d.children_incomplete = false;
+		d.temp_master = (ARGV[14] == "true");
+		d.root_bssid = ARGV[15];
 		print(sprintf("%J", d));
-	' "$_ts" "$_nonce" "$_auth" "$_mono_up" "$_boot_id" "$_tier_depth" "$_ancestors" "$_donor_en" "$_donor_slot" "$_mbssid" "$_reloff" "$_rel_auth" "$_ubssid" "$_cinc" 2>/dev/null
+	' "$_ts" "$_nonce" "$_auth" "$_mono_up" "$_boot_id" "$_tier_depth" "$_ancestors" "$_donor_en" "$_donor_slot" "$_mbssid" "$_reloff" "$_rel_auth" "$_ubssid" "$_cinc" "$_temp_master" "$_root_bssid" 2>/dev/null
 elif command -v lua >/dev/null 2>&1; then
-	printf '%s' "$_info_raw" | P_TS="${_ts:-0}" P_NONCE="$_nonce" P_AUTH="$_auth" P_MONO="${_mono_up:-0}" P_BID="$_boot_id" P_TD="${_tier_depth:-1}" P_ANC="$_ancestors" P_DEN="$_donor_en" P_DSL="$_donor_slot" P_MB="$_mbssid" P_ROFF="$_reloff" P_RA="$_rel_auth" P_UB="$_ubssid" P_CINC="$_cinc" lua -e '
+	printf '%s' "$_info_raw" | P_TS="${_ts:-0}" P_NONCE="$_nonce" P_AUTH="$_auth" P_MONO="${_mono_up:-0}" P_BID="$_boot_id" P_TD="${_tier_depth:-1}" P_ANC="$_ancestors" P_DEN="$_donor_en" P_DSL="$_donor_slot" P_MB="$_mbssid" P_ROFF="$_reloff" P_RA="$_rel_auth" P_UB="$_ubssid" P_CINC="$_cinc" P_TM="$_temp_master" P_RB="$_root_bssid" lua -e '
 		local ok,c=pcall(require,"cjson.safe"); if not ok then os.exit(1) end
 		local d=c.decode(io.read("*a") or "{}")
 		if type(d)~="table" then d={} end
@@ -732,6 +759,8 @@ elif command -v lua >/dev/null 2>&1; then
 		d.uplink_bssid=os.getenv("P_UB") or ""
 		local ci=os.getenv("P_CINC") or ""
 		if ci=="true" then d.children_incomplete=true elseif ci=="false" then d.children_incomplete=false end
+		d.temp_master=(os.getenv("P_TM")=="true")
+		d.root_bssid=os.getenv("P_RB") or ""
 		local empty_ch=(type(d.children)~="table" or #d.children==0)
 		if empty_ch then d.children=nil end
 		local out=c.encode(d) or "{}"
@@ -739,9 +768,9 @@ elif command -v lua >/dev/null 2>&1; then
 			out=out:sub(1,-2)..((#out>2) and "," or "").."\"children\":[]}"
 		end
 		io.write(out.."\n")
-	' 2>/dev/null || printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
-		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
+	' 2>/dev/null || printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","temp_master":%s,"root_bssid":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
+		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_temp_master" "$_root_bssid" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
 else
-	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
-		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
+	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","temp_master":%s,"root_bssid":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
+		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_temp_master" "$_root_bssid" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
 fi

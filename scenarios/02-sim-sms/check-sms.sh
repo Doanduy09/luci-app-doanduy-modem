@@ -1,0 +1,99 @@
+#!/bin/sh
+# Regression tests for Track M2: luci.sms-status JSON escaping & read_pcie_sms.lua PDU segment cap / GSM-7 vs ASCII invariant routing
+set -eu
+
+SMS_RPCD="luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+SMS_LUA="luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua"
+
+# 1. Syntax validation
+sh -n "$SMS_RPCD"
+if command -v dash >/dev/null 2>&1; then dash -n "$SMS_RPCD"; fi
+if command -v bash >/dev/null 2>&1; then bash -n "$SMS_RPCD"; fi
+if command -v luac5.1 >/dev/null 2>&1; then luac5.1 -p "$SMS_LUA"; fi
+if command -v lua >/dev/null 2>&1; then lua -e "assert(loadfile('$SMS_LUA'))" ; fi
+
+TD=$(mktemp -d /tmp/dd_sms_m2.XXXXXX)
+trap 'rm -rf "$TD"' EXIT
+
+# 2. Verify SMS_SEND_ERR is escaped via json_esc on both uncertain (124) and failure branches
+grep -q 'json_esc "\${SMS_SEND_ERR:-' "$SMS_RPCD"
+grep -q 'json_esc "\$SMS_SEND_ERR"' "$SMS_RPCD"
+
+# 3. Extract json_esc and json_esc_multiline from luci.sms-status and test across ALL awk implementations
+awk '/^json_esc\(\)/,/^dedup_operator_name\(\)/ { if ($0 !~ /^dedup_operator_name\(\)/) print }' "$SMS_RPCD" > "$TD/json_funcs.sh"
+sh -n "$TD/json_funcs.sh"
+
+(
+	. "$TD/json_funcs.sh"
+	err_raw='CSCS="GSM" failed at C:\modem\port	line'
+	err_json=$(printf '{"success":false,"message":"Gửi SMS thất bại (%s)"}\n' "$(json_esc "$err_raw")")
+	if command -v python3 >/dev/null 2>&1; then
+		printf '%s' "$err_json" | python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); assert "CSCS=\"GSM\" failed at C:\\modem\\port" in d["message"], d["message"]'
+	fi
+
+	sample=$(printf 'path\\to\\file "quoted"\tcol2\r\nline2\\\\end "ok"')
+	for awk_cmd in "/usr/bin/awk" "busybox awk" "gawk" "mawk"; do
+		bin="${awk_cmd%% *}"
+		real_bin=$(command -v "$bin" 2>/dev/null || true)
+		[ -n "$real_bin" ] || continue
+		rest="${awk_cmd#"$bin"}"
+		mkdir -p "$TD/awk_wrap"
+		cat << EOF > "$TD/awk_wrap/awk"
+#!/bin/sh
+exec "$real_bin"$rest "\$@"
+EOF
+		chmod 755 "$TD/awk_wrap/awk"
+		esc=$(PATH="$TD/awk_wrap:$PATH" json_esc_multiline "$sample")
+		[ "$esc" = 'path\\to\\file \"quoted\"\tcol2\nline2\\\\end \"ok\"' ]
+		if command -v python3 >/dev/null 2>&1; then
+			printf '{"msg":"%s"}\n' "$esc" | python3 -c '
+import json, sys
+d = json.loads(sys.stdin.read())
+exp = "path\\to\\file \"quoted\"\tcol2\nline2\\\\end \"ok\""
+assert d["msg"] == exp, repr(d["msg"]) + " != " + repr(exp)
+'
+		fi
+	done
+)
+
+# 4. Functional Lua unit tests on read_pcie_sms.lua functions (#chunks > 255 guard & GSM-7/ASCII non-invariant PDU routing)
+if command -v lua >/dev/null 2>&1; then
+	awk '
+		/^local function utf8_to_utf16_units\(/,/^local function extract_at_error\(/ {
+			if ($0 !~ /^local function extract_at_error\(/) print
+		}
+		/^local function is_gsm7_ascii_invariant\(/,/^local function send_at_sms\(/ {
+			if ($0 !~ /^local function send_at_sms\(/) print
+		}
+	' "$SMS_LUA" > "$TD/sms_enc.lua"
+
+	cat << 'EOF' >> "$TD/sms_enc.lua"
+-- Invariant GSM-7 / ASCII intersection checks
+assert(is_gsm7_ascii_invariant("DK 5G") == true, "DK 5G must stay invariant")
+assert(is_gsm7_ascii_invariant("Hello, OTP: 123456!\r\nOK?") == true, "basic punctuation must stay invariant")
+for _, ch in ipairs({ "@", "$", "_", "`", "[", "\\", "]", "^", "{", "|", "}", "~", "\t" }) do
+	assert(is_gsm7_ascii_invariant("test " .. ch .. " msg") == false, "non-invariant char must route to PDU: " .. ch)
+end
+assert(is_gsm7_ascii_invariant("Xin chào 5G") == false, "UTF-8 must route to PDU")
+
+-- Round-trip UCS-2 PDU encoding verification for special ASCII symbols
+local special_msg = "admin_user@router.lan $100 [a\\b] {c|d}~^`"
+local pdus, err = build_ucs2_pdus("+84901234567", special_msg, false)
+assert(type(pdus) == "table" and #pdus == 1 and err == nil, "single UCS-2 PDU expected")
+local expected_hex = units_to_hex(utf8_to_utf16_units(special_msg), 1, #special_msg)
+assert(pdus[1]:sub(-#expected_hex) == expected_hex, "UCS-2 payload must preserve @, $, _, \\, [, ], {, |, }, ~, ^, `")
+
+-- Segment ceiling: 255 segments must succeed (UDH total = FF), 256 segments must fail cleanly without %02X overflow
+local msg_255 = string.rep("A", 67 * 255)
+local p255, e255 = build_ucs2_pdus("0901234567", msg_255, false)
+assert(type(p255) == "table" and #p255 == 255 and e255 == nil, "255 segments must succeed")
+assert(p255[255]:find("050003%x%xFFFF") ~= nil, "segment 255 UDH must encode total=FF part=FF")
+
+local msg_256 = string.rep("A", 67 * 255 + 1)
+local p256, e256 = build_ucs2_pdus("0901234567", msg_256, false)
+assert(p256 == nil and type(e256) == "string" and e256:find("255") ~= nil, "256 segments must return nil + error")
+EOF
+	lua "$TD/sms_enc.lua"
+fi
+
+echo "PASS: 02-sim-sms Track M2 JSON multiline escaping, SMS_SEND_ERR escaping, GSM-7/ASCII PDU routing & 255-segment cap passed."

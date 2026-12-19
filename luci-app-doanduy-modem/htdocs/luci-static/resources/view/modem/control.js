@@ -222,7 +222,7 @@ return view.extend({
                 class: 'btn',
                 style: 'display: flex; align-items: center; gap: 6px; padding: 9px 18px; font-weight: 750; font-size: 13.5px; border-radius: 8px; border: 1.5px solid ' + (isFirst ? '#2563eb' : '#cbd5e1') + '; cursor: pointer; transition: all 0.2s; background: ' + (isFirst ? '#2563eb' : '#ffffff') + '; color: ' + (isFirst ? '#ffffff' : '#334155') + ';',
                 click: function() { switchSubTab(b.key); }
-            }, [ E('span', { style: 'font-size: 16px;' }, b.icon), b.title ]);
+            }, [ E('span', { style: 'font-size: 16px;' }, [ b.icon ]), b.title ]);
             navBar.appendChild(btn);
         });
 
@@ -232,8 +232,9 @@ return view.extend({
         var otaTopBanner = (hasAppUpd || hasRomUpd) ? E('div', {
             style: 'margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid #f59e0b; background: #fffbeb; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;'
         }, [
-            E('span', { style: 'font-weight: 700; color: #92400e; font-size: 13px;' },
-                '🔔 Có bản cập nhật mới: ' + [hasAppUpd ? ('App ' + otaState.app.latest) : '', hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''].filter(Boolean).join(' • ')),
+            E('span', { style: 'font-weight: 700; color: #92400e; font-size: 13px;' }, [
+                '🔔 Có bản cập nhật mới: ' + [hasAppUpd ? ('App ' + otaState.app.latest) : '', hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''].filter(Boolean).join(' • ')
+            ]),
             E('button', {
                 class: 'btn cbi-button-apply',
                 click: function() { switchSubTab('ota'); }

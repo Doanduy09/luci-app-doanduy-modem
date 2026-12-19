@@ -1,0 +1,269 @@
+#!/bin/sh
+# Regression tests for Track M2: Intel XMM PCIe (iosm) & USB NCM (L860-GL/L850-GL) dialer, modem_ctrl, and ttyACM unpark
+set -eu
+
+DIALER="luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh"
+UNPARK="luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark"
+MODEM_CTRL="luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl"
+
+# 1. Syntax checks across POSIX sh / dash / bash
+sh -n "$DIALER"
+sh -n "$UNPARK"
+sh -n "$MODEM_CTRL"
+if command -v dash >/dev/null 2>&1; then
+	dash -n "$DIALER"
+	dash -n "$UNPARK"
+	dash -n "$MODEM_CTRL"
+fi
+if command -v bash >/dev/null 2>&1; then
+	bash -n "$DIALER"
+	bash -n "$UNPARK"
+	bash -n "$MODEM_CTRL"
+fi
+
+TD=$(mktemp -d /tmp/dd_dialer_m2.XXXXXX)
+trap 'rm -rf "$TD"' EXIT
+
+# 2. Static & structural invariants
+grep -q 'ttyACM\*|ttyUSB\*' "$UNPARK"
+! grep -q 'AT+XDATACHANNEL=0' "$DIALER"
+grep -q 'iosm)' "$DIALER"
+grep -q 'PROTO="xmm"' "$DIALER"
+grep -q 'iosm) mode="xmm_pcie"' "$MODEM_CTRL"
+! grep -q '\${cache_file}\.tmp' "$MODEM_CTRL"
+! grep -q '/tmp/duydoan5g_signal_cache_json\.tmp' "$MODEM_CTRL"
+
+# 3. Functional test of 98-doanduy-modem-unpark DEVNAME filter (ttyACM0 accepted past filter, ttyS0 rejected)
+awk '/^\[ -s \/etc\/config\/doanduy_5g_stash/{print "echo ACCEPTED"; exit} {print}' "$UNPARK" > "$TD/unpark_filter.sh"
+[ "$(ACTION=add DEVNAME=ttyACM0 sh "$TD/unpark_filter.sh")" = "ACCEPTED" ]
+[ "$(ACTION=add DEVNAME=wwan0at0 sh "$TD/unpark_filter.sh")" = "ACCEPTED" ]
+[ -z "$(ACTION=add DEVNAME=ttyS0 sh "$TD/unpark_filter.sh")" ]
+
+# 4. Extract targeted functions from duydoan5g_dialer.sh for isolated functional testing
+awk '
+	/^extract_cgpaddr_ipv4\(\)/,/^read_usb_ids_for_netdev\(\)/ { if ($0 !~ /^read_usb_ids_for_netdev\(\)/) print }
+	/^detect_modem_profile\(\)/,/^probe_cpin_cmee\(\)/ { if ($0 !~ /^probe_cpin_cmee\(\)/) print }
+	/^at_auth_num\(\)/,/^at_dial_activate\(\)/ { if ($0 !~ /^at_dial_activate\(\)/) print }
+	/^at_hangup\(\)/,/^clamp_mtu\(\)/ { if ($0 !~ /^clamp_mtu\(\)/) print }
+	/^_resolve_xmm_usb_channels\(\)/,/^# \[\/VERIFIED-GOLDEN\]/ { if ($0 !~ /^# \[\/VERIFIED-GOLDEN\]/) print }
+' "$DIALER" > "$TD/xmm_funcs.sh"
+sh -n "$TD/xmm_funcs.sh"
+
+# 5. Functional test of parse_cgcontrdp_info (3GPP 8-octet IPv4+mask, IPv6 CIDR, DNS, MTU, & /32 gateway handling)
+(
+	. "$TD/xmm_funcs.sh"
+	rdp_dual='+CGCONTRDP: 1,5,"v-internet","10.24.56.78.255.255.255.0","10.24.56.1","203.113.131.1","203.113.131.2",0,0,0,0,1440
++CGCONTRDP: 1,5,"v-internet","2001:ee0:4101:2345::1/64","fe80::1","2001:4860:4860::8888","2001:4860:4860::8844"
+OK'
+	IFS='|' read -r v4 m4 gw4 v6 m6 gw6 dns mtu <<EOF
+$(parse_cgcontrdp_info "$rdp_dual")
+EOF
+	[ "$v4" = "10.24.56.78" ]
+	[ "$m4" = "24" ]
+	[ "$gw4" = "10.24.56.1" ]
+	[ "$v6" = "2001:ee0:4101:2345::1" ]
+	[ "$m6" = "64" ]
+	[ "$gw6" = "fe80::1" ]
+	[ "$dns" = "203.113.131.1 203.113.131.2 2001:4860:4860::8888 2001:4860:4860::8844" ]
+	[ "$mtu" = "1440" ]
+
+	# /32 mask with out-of-subnet gateway clears gw4 for clean raw-IP point-to-point route
+	rdp_p2p='+CGCONTRDP: 1,5,"internet","100.81.22.33.255.255.255.255","10.0.0.1","1.1.1.1","8.8.8.8"'
+	IFS='|' read -r v4p m4p gw4p _ <<EOF
+$(parse_cgcontrdp_info "$rdp_p2p")
+EOF
+	[ "$v4p" = "100.81.22.33" ]
+	[ "$m4p" = "32" ]
+	[ -z "$gw4p" ]
+)
+
+# 6. Functional test of detect_modem_profile for Intel XMM7560/XMM7360 PCIe iosm AND USB cdc_ncm
+(
+	. "$TD/xmm_funcs.sh"
+	read_usb_ids_for_netdev() { USB_VID=""; USB_PID=""; return 1; }
+	read_pci_ids_for_netdev() { PCI_VID="8086"; PCI_DID="7560"; return 0; }
+	NET_DRV="iosm"; MODE="xmm_pcie"; PROTO="xmm"; ATI_INFO="L860-GL"; user_pdp_index=""
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "fibocom" ]
+	[ "$MODEM_PLATFORM" = "intel" ]
+	[ "$MODE" = "xmm_pcie" ]
+
+	read_usb_ids_for_netdev() { USB_VID="8087"; USB_PID="095a"; return 0; }
+	NET_DRV="cdc_ncm"; MODE="at_dhcp"; PROTO=""; ATI_INFO="L860-GL"
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "fibocom" ]
+	[ "$MODEM_PLATFORM" = "intel" ]
+	[ "$MODE" = "xmm_ncm" ]
+)
+
+# 7. Functional test of run_xmm_usb_dial on PCIe iosm (uses AT+CGDCONT + AT+CGACT + AT+CGCONTRDP, NO XDATACHANNEL/CGDATA)
+(
+	. "$TD/xmm_funcs.sh"
+	mkdir -p "$TD/sys/class/net/wwan0" "$TD/dev"
+	# Use /dev/null as a real character device proxy via symlink so [ -c ... ] succeeds unprivileged
+	ln -s /dev/null "$TD/dev/wwan0at0"
+	DOANDUY_DEV_ROOT="$TD/dev"
+	WWAN_SYSFS="$TD/sys"
+	IFNAME="wwan0"
+	NET_DRV="iosm"
+	MODE="xmm_pcie"
+	MODEM_VENDOR="fibocom"
+	MODEM_PLATFORM="intel"
+	MODEM_PDP_IDX="1"
+	pdptype="ipv4v6"
+	apn="v-internet"
+	username=""
+	password=""
+	auth="none"
+	mtu="1500"
+	interface="wan5g"
+	DIALING_FLAG="$TD/dialing"
+	STOP_REQ="0"
+	AT_LOG="$TD/iosm_at.log"
+	PUB_OUT="$TD/iosm_pub.out"
+
+	netdev_slot() { echo "pci:0000:01:00.0"; }
+	control_sysfs() { echo ""; }
+	physical_slot() { echo "pci:0000:01:00.0"; }
+	write_modem_meta() { :; }
+	wait_for_sim_if_missing() { return 1; }
+	detach_bridge_master() { :; }
+	ip() { :; }
+	logger() { :; }
+	dd_phase_set() { :; }
+	ensure_dynamic_dhcpv6() { :; }
+	apply_carrier_ipv6_route_mtu() { :; }
+	smart_record_golden_apn() { :; }
+	reexec_on_vanish() { :; }
+	clamp_mtu() { :; }
+	interruptible_sleep() { :; }
+	safe_at_once() {
+		printf '%s|%s\n' "$1" "$2" >> "$AT_LOG"
+		case "$2" in
+			AT) echo "OK" ;;
+			"AT+COPS?") echo '+COPS: 0,0,"Viettel",7'; echo "OK" ;;
+			"AT+CGCONTRDP=1")
+				echo '+CGCONTRDP: 1,5,"v-internet","10.99.88.77.255.255.255.0","10.99.88.1","203.113.131.1","1.1.1.1",0,0,0,0,1430'
+				echo '+CGCONTRDP: 1,5,"v-internet","2001:ee0:1234:5678::9/64","fe80::2","2001:4860:4860::8888",""'
+				echo "OK"
+				;;
+			"AT+CGPADDR=1") echo '+CGPADDR: 1,"10.99.88.77","2001:ee0:1234:5678::9"'; echo "OK" ;;
+			"AT+XDNS?") echo '+XDNS: 1, "203.113.131.1", "8.8.8.8"'; echo "OK" ;;
+			*) echo "OK" ;;
+		esac
+	}
+	publish_netifd_up() {
+		printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" "$5" "$6" "$7" "${8:-}" > "$PUB_OUT"
+		STOP_REQ="1"
+		return 0
+	}
+
+	run_xmm_usb_dial
+	[ -s "$PUB_OUT" ]
+	grep -q '10.99.88.77|24|10.99.88.1|2001:ee0:1234:5678::9|64|fe80::2|' "$PUB_OUT"
+	grep -q '|1430$' "$PUB_OUT"
+	grep -q 'AT+CGDCONT=1,"IPV4V6","v-internet"' "$AT_LOG"
+	grep -q 'AT+CGACT=1,1' "$AT_LOG"
+	! grep -q 'XDATACHANNEL' "$AT_LOG"
+	! grep -q 'CGDATA' "$AT_LOG"
+)
+
+# 8. Functional test of USB NCM L860-GL: empty/ERROR AT+CGDATA MUST NOT false-connect & MUST trigger +++/ATH recovery on XMM_DIAL_PORT != XMM_CTRL_PORT
+(
+	. "$TD/xmm_funcs.sh"
+	mkdir -p "$TD/sys/class/net/wwan0" "$TD/dev"
+	ln -s /dev/null "$TD/dev/ttyACM0"
+	ln -s /dev/null "$TD/dev/ttyACM2"
+	WWAN_SYSFS="$TD/sys"
+	IFNAME="wwan0"
+	NET_DRV="cdc_ncm"
+	MODE="xmm_ncm"
+	MODEM_VENDOR="fibocom"
+	MODEM_PLATFORM="intel"
+	MODEM_PDP_IDX="1"
+	pdptype="ip"
+	apn="v-internet"
+	username=""
+	password=""
+	auth="none"
+	mtu="1500"
+	interface="wan4g"
+	DIALING_FLAG="$TD/dialing_usb"
+	STOP_REQ="0"
+	CGDATA_ATTEMPT_FILE="$TD/cgdata_attempt"
+	echo 0 > "$CGDATA_ATTEMPT_FILE"
+	TEARDOWN_COUNT_FILE="$TD/teardown_cnt"
+	echo 0 > "$TEARDOWN_COUNT_FILE"
+	PUB_CALLS_FILE="$TD/usb_pub_calls"
+	echo 0 > "$PUB_CALLS_FILE"
+
+	_resolve_xmm_usb_channels() {
+		XMM_DIAL_PORT="$TD/dev/ttyACM0"
+		XMM_CTRL_PORT="$TD/dev/ttyACM2"
+		XMM_NCM_IDX="0"
+		AT_PORT="$XMM_CTRL_PORT"
+	}
+	# Verify real _xmm_pre_dial_teardown runs run_to guard escape on XMM_DIAL_PORT even when XMM_DIAL_PORT != XMM_CTRL_PORT
+	RUN_TO_LOG="$TD/run_to.log"
+	AT_TD_LOG="$TD/at_td.log"
+	dd_at_lock_file_for_port() { echo "$TD/port.lock"; }
+	run_to() { printf 'ESCAPED:%s\n' "$*" >> "$RUN_TO_LOG"; return 0; }
+	safe_at_once() { printf '%s|%s\n' "$1" "$2" >> "$AT_TD_LOG"; echo "OK"; }
+	_xmm_pre_dial_teardown
+	grep -q '+++' "$RUN_TO_LOG"
+	grep -q 'ATH' "$RUN_TO_LOG"
+	grep -q 'ttyACM0' "$RUN_TO_LOG"
+	grep -q "ttyACM2|AT+CGACT=0,1" "$AT_TD_LOG"
+
+	# Now test run_xmm_usb_dial across 3 attempts: 1) empty timeout "", 2) ERROR, 3) CONNECT -> only #3 calls publish_netifd_up!
+	wait_for_sim_if_missing() { return 1; }
+	detach_bridge_master() { :; }
+	ip() { :; }
+	logger() { :; }
+	dd_phase_set() { :; }
+	ensure_dynamic_dhcpv6() { :; }
+	apply_carrier_ipv6_route_mtu() { :; }
+	smart_record_golden_apn() { :; }
+	reexec_on_vanish() { :; }
+	clamp_mtu() { :; }
+	interruptible_sleep() { :; }
+	_xmm_pre_dial_teardown() {
+		c=$(cat "$TEARDOWN_COUNT_FILE")
+		echo $((c + 1)) > "$TEARDOWN_COUNT_FILE"
+	}
+	safe_at_once() {
+		case "$2" in
+			AT) echo "OK" ;;
+			"AT+COPS?") echo '+COPS: 0,0,"Viettel",7'; echo "OK" ;;
+			"AT+CGPADDR=1") echo '+CGPADDR: 1,"10.55.66.77"'; echo "OK" ;;
+			"AT+XDNS?") echo '+XDNS: 1, "8.8.8.8", "1.1.1.1"'; echo "OK" ;;
+			AT+CGDATA=*)
+				n=$(cat "$CGDATA_ATTEMPT_FILE")
+				n=$((n + 1))
+				echo "$n" > "$CGDATA_ATTEMPT_FILE"
+				if [ "$n" -eq 1 ]; then
+					printf ''
+				elif [ "$n" -eq 2 ]; then
+					printf 'ERROR\n'
+				else
+					printf 'CONNECT\n'
+				fi
+				;;
+			*) echo "OK" ;;
+		esac
+	}
+	publish_netifd_up() {
+		p=$(cat "$PUB_CALLS_FILE")
+		echo $((p + 1)) > "$PUB_CALLS_FILE"
+		[ "$(cat "$CGDATA_ATTEMPT_FILE")" -eq 3 ]
+		STOP_REQ="1"
+		return 0
+	}
+
+	run_xmm_usb_dial
+	[ "$(cat "$CGDATA_ATTEMPT_FILE")" -eq 3 ]
+	[ "$(cat "$TEARDOWN_COUNT_FILE")" -eq 2 ]
+	[ "$(cat "$PUB_CALLS_FILE")" -eq 1 ]
+)
+
+echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl & ttyACM unpark checks passed."

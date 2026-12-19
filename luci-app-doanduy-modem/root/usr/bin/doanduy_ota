@@ -458,7 +458,9 @@ cmd_check() {
 	read_uci_cfg
 	ram_info
 
-	local now app_tmp="/tmp/.dd_ota_app.$$.json" rom_tmp="/tmp/.dd_ota_rom.$$.json"
+	local now app_tmp="" rom_tmp=""
+	app_tmp=$(umask 077 && mktemp /tmp/dd_ota_XXXXXX) || return 1
+	rom_tmp=$(umask 077 && mktemp /tmp/dd_ota_XXXXXX) || { rm -f "$app_tmp"; return 1; }
 	now=$(date +%s)
 
 	local app_ok=0 app_new=0 app_latest="" app_tag="" app_url="" app_sha="" app_size=0 app_file="" app_err="" app_pub="" app_changelog="[]"
@@ -512,10 +514,11 @@ cmd_check() {
 		# Find exact board match inside profiles.<pid>.supported[] or profile key == board
 		local match_line=""
 		if command -v ucode >/dev/null 2>&1; then
-			match_line=$(ucode -e '
+			match_line=$(DD_ROM_TMP="$rom_tmp" DD_BOARD_NAME="$BOARD_NAME" ucode -e '
 				import { readfile } from "fs";
-				let d = {}; try { d = json(readfile("'"$rom_tmp"'") || "{}"); } catch(e) {}
-				let b = "'"$BOARD_NAME"'";
+				let rf = getenv("DD_ROM_TMP") || "";
+				let d = {}; try { d = json(readfile(rf) || "{}"); } catch(e) {}
+				let b = getenv("DD_BOARD_NAME") || "";
 				let b_u = replace(b, ",", "_");
 				let profs = d.profiles || {};
 				for (let pid in keys(profs)) {
@@ -997,9 +1000,18 @@ cmd_upgrade_rom() {
 		return 1
 	fi
 
-	local fw_path="/tmp/ota_fw_${$}.img"
+	local fw_path=""
+	fw_path=$(umask 077 && mktemp /tmp/dd_ota_XXXXXX) || {
+		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
+		set_job_state "error" "Không tạo được tệp tạm ROM trong /tmp." "rom" 0
+		release_lock
+		echo '{"ok":false,"error":"mktemp_failed"}'
+		return 1
+	}
+	trap 'rm -f "$fw_path" 2>/dev/null || true; release_lock' EXIT INT TERM
 	set_job_state "downloading" "Đang tải Firmware ${img} (${new_v})..." "rom" 35
 	if ! fetch_file "$url" "$fw_path" 240; then
+		rm -f "$fw_path"
 		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 		set_job_state "error" "Tải Firmware thất bại hoặc đứt mạng giữa chừng." "rom" 0
 		release_lock
@@ -1072,6 +1084,7 @@ cmd_upgrade_rom() {
 				rm -f "$fw_path"
 				set_job_state "error" "sysupgrade thất bại khi ghi Firmware — kiểm tra /tmp/doanduy_ota_sysup_run.log!" "rom" 0
 			fi
+			rm -f "$fw_path" 2>/dev/null || true
 			rm -rf "$LOCK_DIR" 2>/dev/null || true
 			{ command exec 7>&-; } 2>/dev/null || true
 		) </dev/null >/dev/null 2>&1 &
@@ -1085,7 +1098,7 @@ cmd_upgrade_rom() {
 }
 
 mesh_sign_call() {
-	local ip="$1" act="$2" tmo="${3:-12}" mkey ts nonce sig tmp_out="/tmp/.mesh_ota_${ip}_$$.json"
+	local ip="$1" act="$2" tmo="${3:-12}" mkey ts nonce sig tmp_out=""
 	mkey=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
 	[ -n "$mkey" ] && [ "$mkey" != "DoanduyMesh@2026!Sec" ] || return 1
 	ts=$(date +%s)
@@ -1094,6 +1107,7 @@ mesh_sign_call() {
 	[ "${#nonce}" -ge 8 ] || nonce=$(dd if=/dev/urandom bs=8 count=1 2>/dev/null | hexdump -ve '1/1 "%02x"' 2>/dev/null || true)
 	[ "${#nonce}" -ge 8 ] || nonce=$(awk -v s="$(date +%s)$$" 'BEGIN{srand(s); printf "%08x%08x", int(rand()*2147483647), int(rand()*2147483647)}')
 	sig=$(printf 'ddota-v1|%s|%s|%s|%s' "$mkey" "$act" "$ts" "$nonce" | sha256sum | awk '{print $1}')
+	tmp_out=$(umask 077 && mktemp /tmp/dd_ota_XXXXXX) || return 1
 	fetch_file "http://${ip}/cgi-bin/mesh_ota?action=${act}&ts=${ts}&nonce=${nonce}&sig=${sig}" "$tmp_out" "$tmo" || { rm -f "$tmp_out" 2>/dev/null || true; return 1; }
 	cat "$tmp_out"
 	rm -f "$tmp_out"
@@ -1124,14 +1138,16 @@ cmd_check_cached() {
 }
 
 cmd_mesh_check() {
-	local local_st="{}" peers_ips="" out_items="" ip resp idx=0 loc_f="/tmp/.dd_mchk_loc_$$.json"
+	local local_st="{}" peers_ips="" out_items="" ip resp _pf="" _entry="" peer_files="" loc_f=""
+	loc_f=$(umask 077 && mktemp /tmp/dd_ota_XXXXXX) || return 1
 	( (cmd_check_cached 180 2>/dev/null || cmd_status) > "$loc_f" ) &
 	if [ -r /tmp/auto_mesh_status.json ]; then
 		peers_ips=$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.peers[*].ip' 2>/dev/null || true)
 	fi
 	for ip in $peers_ips; do
 		[ -n "$ip" ] || continue
-		idx=$((idx + 1))
+		_pf=$(umask 077 && mktemp /tmp/dd_ota_XXXXXX) || continue
+		peer_files="${peer_files} ${ip}|${_pf}"
 		(
 			_p_out=$(mesh_sign_call "$ip" "check_cached" 6 2>/dev/null || true)
 			case "$_p_out" in
@@ -1139,7 +1155,7 @@ cmd_mesh_check() {
 					_p_out=$(mesh_sign_call "$ip" "check" 6 2>/dev/null || printf '{"error":"unreachable"}')
 					;;
 			esac
-			printf '%s\n' "$_p_out" > "/tmp/.dd_mchk_${idx}_$$.json"
+			printf '%s\n' "$_p_out" > "$_pf"
 		) &
 	done
 # [/VERIFIED-GOLDEN]
@@ -1150,16 +1166,15 @@ cmd_mesh_check() {
 		local_st=$(cmd_status 2>/dev/null || printf '{}')
 	fi
 	rm -f "$loc_f" 2>/dev/null || true
-	idx=0
-	for ip in $peers_ips; do
-		[ -n "$ip" ] || continue
-		idx=$((idx + 1))
-		if [ -s "/tmp/.dd_mchk_${idx}_$$.json" ] && jsonfilter -i "/tmp/.dd_mchk_${idx}_$$.json" -e '@' >/dev/null 2>&1; then
-			resp=$(cat "/tmp/.dd_mchk_${idx}_$$.json")
+	for _entry in $peer_files; do
+		ip="${_entry%%|*}"
+		_pf="${_entry#*|}"
+		if [ -s "$_pf" ] && jsonfilter -i "$_pf" -e '@' >/dev/null 2>&1; then
+			resp=$(cat "$_pf")
 		else
 			resp='{"error":"unreachable"}'
 		fi
-		rm -f "/tmp/.dd_mchk_${idx}_$$.json" 2>/dev/null || true
+		rm -f "$_pf" 2>/dev/null || true
 		[ -n "$out_items" ] && out_items="${out_items},"
 		out_items="${out_items}{\"ip\":\"$(json_escape "$ip")\",\"data\":${resp}}"
 	done

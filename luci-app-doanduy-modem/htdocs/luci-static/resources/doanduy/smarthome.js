@@ -211,7 +211,7 @@ return baseclass.extend({
                     var edCat = E('select', { class: 'cbi-input-select', style: 'width: 100%; font-size: 12.5px; padding: 6px 8px;' }, catOpts.map(function(o) {
                         var attrs = { value: o[0] };
                         if (curCat === o[0]) attrs.selected = 'selected';
-                        return E('option', attrs, o[1]);
+                        return E('option', attrs, [ o[1] ]);
                     }));
                     edCat.value = curCat;
                     var edAliases = E('input', {
@@ -295,7 +295,7 @@ return baseclass.extend({
                     var swTxt = swUnc ? '⚠️ Trạng thái chưa rõ (chưa lưu)' : (swOn ? '🟢 ĐANG BẬT' : '⚪ ĐANG TẮT');
                     var swCol = swUnc ? '#b45309' : (swOn ? '#16a34a' : '#64748b');
                     bodyNodes.push(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; background: #f8fafc; padding: 11px 14px; border-radius: 8px; gap: 8px; flex-wrap: wrap;' }, [
-                        E('div', { style: 'font-weight: 800; font-size: 14px; color: ' + swCol + ';' }, swTxt),
+                        E('div', { style: 'font-weight: 800; font-size: 14px; color: ' + swCol + ';' }, [ swTxt ]),
                         E('div', { style: 'display: flex; gap: 6px;' }, [
                             mkBtn('⚡ BẬT', (!swUnc && swOn) ? 'background: #16a34a; color: #fff; border-color: #16a34a;' : '', function() { sendCtrl(dev.id, 'on'); }),
                             mkBtn('🛑 TẮT', (!swUnc && !swOn) ? 'background: #dc2626; color: #fff; border-color: #dc2626;' : '', function() { sendCtrl(dev.id, 'off'); }),
@@ -307,7 +307,7 @@ return baseclass.extend({
                         var curBri = (dev.state && dev.state.brightness) ? Number(dev.state.brightness) : 100;
                         var briUnc = swUnc || !!(dev.state && dev.state.brightness_uncertain);
                         var briTxt = briUnc ? ('⚠️ Độ sáng chưa rõ (lưu cuối: ' + curBri + '%)') : ('🔆 Độ sáng: ' + curBri + '%');
-                        var briLbl = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: ' + (briUnc ? '#b45309;' : '#0284c7;') }, briTxt);
+                        var briLbl = E('span', { style: 'font-size: 11.5px; font-weight: 700; color: ' + (briUnc ? '#b45309;' : '#0284c7;') }, [ briTxt ]);
                         var briSlider = E('input', {
                             type: 'range', min: '1', max: '100', value: String(curBri),
                             style: 'flex: 1; min-width: 110px; cursor: pointer;' + (briUnc ? ' opacity: 0.55;' : ''),
@@ -322,7 +322,7 @@ return baseclass.extend({
                 } else if (drv === 'camera_lan') {
                     var camOn = !(dev.state && dev.state.online === false);
                     bodyNodes.push(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; background: #f8fafc; padding: 10px 12px; border-radius: 8px; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;' }, [
-                        E('span', { style: 'font-weight: 800; font-size: 13px; color: ' + (camOn ? '#047857' : '#b91c1c') + ';' }, camOn ? '📹 Sẵn sàng trên LAN' : '🔴 Chưa phản hồi'),
+                        E('span', { style: 'font-weight: 800; font-size: 13px; color: ' + (camOn ? '#047857' : '#b91c1c') + ';' }, [ camOn ? '📹 Sẵn sàng trên LAN' : '🔴 Chưa phản hồi' ]),
                         E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap;' }, [
                             dev.web_url ? mkBtn('🌐 Mở Camera', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() {
                                 if (dev.web_url_redacted) {
@@ -359,7 +359,7 @@ return baseclass.extend({
                         var secBg = secUnc ? '#fffbeb; border-color: #fcd34d;' : ((am === 'sos') ? '#fef2f2; border-color: #fca5a5;' : (am === 'armed' ? '#f0fdf4; border-color: #86efac;' : '#f8fafc; border-color: #cbd5e1;'));
                         var secTxt = secUnc ? ('⚠️ Chưa rõ trạng thái bảo vệ (lưu cuối: ' + savedSecLbl + ')') : ((am === 'sos') ? '🚨 ĐANG BÁO ĐỘNG SOS!' : (am === 'armed' ? '🛡️ ĐANG BẢO VỆ (ARMED)' : '🔓 ĐANG TẮT BẢO VỆ'));
                         var secCol = secUnc ? '#b45309' : ((am === 'sos') ? '#b91c1c' : (am === 'armed' ? '#15803d' : '#475569'));
-                        bodyNodes.push(E('div', { style: 'padding: 9px 12px; border-radius: 8px; border: 1.5px solid; background: ' + secBg + ' margin-bottom: 8px; font-weight: 800; font-size: 13px; color: ' + secCol + ';' }, secTxt));
+                        bodyNodes.push(E('div', { style: 'padding: 9px 12px; border-radius: 8px; border: 1.5px solid; background: ' + secBg + ' margin-bottom: 8px; font-weight: 800; font-size: 13px; color: ' + secCol + ';' }, [ secTxt ]));
                     }
 
                 } else if (drv === 'android_tv') {
@@ -554,7 +554,7 @@ return baseclass.extend({
                     E('span', { style: 'font-size: 13px; font-weight: 800; color: #0f172a;' }, '📡 Trạng Thái Bộ Điều Khiển & Mạch Giọng Nói'),
                     E('span', {
                         style: 'font-size: 11.5px; font-weight: 750; padding: 2px 8px; border-radius: 999px; background: #dcfce7; color: #15803d;'
-                    }, activeCnt + '/' + ctrls.length + ' đang hoạt động')
+                    }, [ activeCnt + '/' + ctrls.length + ' đang hoạt động' ])
                 ]),
                 E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; align-items: center;' }, vhNodes)
             ]));
@@ -664,7 +664,7 @@ return baseclass.extend({
             }
             autoDiscBox.style.display = 'block';
             autoDiscBox.appendChild(E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;' }, [
-                E('span', { style: 'font-size: 13px; font-weight: 800; color: #065f46;' }, '📡 Tự Quét Phát Hiện ' + pending.length + ' Thiết Bị Mới Chưa Thêm (Router Chính & Router Phụ)'),
+                E('span', { style: 'font-size: 13px; font-weight: 800; color: #065f46;' }, [ '📡 Tự Quét Phát Hiện ' + pending.length + ' Thiết Bị Mới Chưa Thêm (Router Chính & Router Phụ)' ]),
                 mkBtn('🔄 Tự quét lại', 'font-size: 11.5px; padding: 4px 10px; background: #ffffff; color: #047857; border-color: #6ee7b7;', function() { runDashboardAutoScan(true); })
             ]));
             var listWrap = E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(265px, 1fr)); gap: 8px;' });

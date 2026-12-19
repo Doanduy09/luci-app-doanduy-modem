@@ -265,13 +265,16 @@ UCI_DEF="$REPO_ROOT/luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doa
 if command -v node >/dev/null 2>&1; then
 	REPO_ROOT="$REPO_ROOT" ACL_JSON="$ACL_JSON" node - << 'NODEEOF'
 const fs = require('fs'), path = require('path');
-const acl = JSON.parse(fs.readFileSync(process.env.ACL_JSON, 'utf8'))['luci-app-doanduy-modem'];
+const aclDoc = JSON.parse(fs.readFileSync(process.env.ACL_JSON, 'utf8'));
 const allowed = {};
-for (const perm of ['read', 'write']) {
-	const u = (acl[perm] && acl[perm].ubus) || {};
-	for (const [obj, methods] of Object.entries(u)) {
-		allowed[obj] = allowed[obj] || new Set();
-		for (const m of methods) allowed[obj].add(m);
+for (const acl of Object.values(aclDoc)) {
+	if (!acl || typeof acl !== 'object') continue;
+	for (const perm of ['read', 'write']) {
+		const u = (acl[perm] && acl[perm].ubus) || {};
+		for (const [obj, methods] of Object.entries(u)) {
+			allowed[obj] = allowed[obj] || new Set();
+			for (const m of methods) allowed[obj].add(m);
+		}
 	}
 }
 function walk(dir) {

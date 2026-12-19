@@ -1747,9 +1747,9 @@ return baseclass.extend({
 
         var vaultLoadWarn = E('div', {
             style: (vaultLoaded ? 'display: none;' : 'display: block;') + ' background: #fef2f2; color: #991b1b; border: 1.5px solid #fca5a5; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; font-weight: 700;'
-        }, vaultCorrupt
+        }, [ vaultCorrupt
             ? ('❌ ' + (sentinelConfig.message || 'Tệp Kho Key (Vault) bị lỗi định dạng — nút Lưu đã bị khóa để bảo toàn dữ liệu gốc!'))
-            : '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".');
+            : '⚠️ Đang chờ nạp Vault an toàn (hoặc lần nạp đầu bị chậm). Nút Lưu tạm khóa để chống ghi đè mất dữ liệu — hãy bấm "⚡ Nạp Lại Toàn Bộ Key Từ Vault".' ]);
 
         function markVaultReady(r, snapGen) {
             if (!isCompleteVaultSnapshot(r)) {

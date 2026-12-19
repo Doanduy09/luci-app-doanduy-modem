@@ -141,11 +141,11 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
             ta.select();
             document.execCommand('copy');
             document.body.removeChild(ta);
-            ui.addNotification(null, E('p', msg), 'info');
+            ui.addNotification(null, E('p', {}, [ msg ]), 'info');
         };
         if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(textToCopy).then(function() {
-                ui.addNotification(null, E('p', msg), 'info');
+                ui.addNotification(null, E('p', {}, [ msg ]), 'info');
             }).catch(copyFallback);
         } else {
             copyFallback();

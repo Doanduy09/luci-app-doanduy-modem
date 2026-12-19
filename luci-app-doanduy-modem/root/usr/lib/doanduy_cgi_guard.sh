@@ -286,10 +286,14 @@ doanduy_cgi_is_lan_mesh_dev() {
 
 doanduy_cgi_check_lan_peer() {
 	local _allow_empty_test="${1:-0}"
-	local _ip="${REMOTE_ADDR:-}"
+	local _raw_ip="${REMOTE_ADDR:-}"
+	local _ip="$_raw_ip" _zone=""
 	local _rel_f="${DOANDUY_OPENWRT_RELEASE_FILE:-/etc/openwrt_release}"
 	local _rt="" _dev="" _src="" _ip_bin=""
 
+	case "$_raw_ip" in
+		*%*) _zone="${_raw_ip#*%}" ;;
+	esac
 	_ip="${_ip%%\%*}"
 	_ip="${_ip#::ffff:}"
 	_ip="${_ip#::FFFF:}"
@@ -301,8 +305,70 @@ doanduy_cgi_check_lan_peer() {
 			fi
 			return 1
 			;;
-		127.*|::1|fe80:*|FE80:*)
+		127.*|::1)
 			return 0
+			;;
+		[fF][eE][89aAbB][0-9a-fA-F]:*)
+			if [ -n "$_zone" ]; then
+				case "$_zone" in
+					*[!0-9]*) ;;
+					*)
+						local _zf="" _zi=""
+						for _zf in "${DOANDUY_SYS_CLASS_NET:-/sys/class/net}"/*/ifindex; do
+							[ -r "$_zf" ] || continue
+							IFS= read -r _zi < "$_zf" 2>/dev/null || continue
+							if [ "$_zi" = "$_zone" ]; then
+								_zone="${_zf%/ifindex}"
+								_zone="${_zone##*/}"
+								break
+							fi
+						done
+						;;
+				esac
+				doanduy_cgi_is_lan_mesh_dev "$_zone" && return 0
+				return 1
+			fi
+			command -v ip >/dev/null 2>&1 || return 1
+			local _nb="" _nl="" _ndev="" _nst="" _has_ll=0 _lan_nb_ok=0 _rt6="" _r6_dev=""
+			_nb=$(ip -6 neigh show to "$_ip" 2>/dev/null || true)
+			if [ -z "$_nb" ]; then
+				_nb=$(ip -6 neigh show 2>/dev/null | LC_ALL=C awk -v t="$_ip" 'tolower($1)==tolower(t)' || true)
+			fi
+			if [ -n "$_nb" ]; then
+				while IFS= read -r _nl; do
+					[ -n "$_nl" ] || continue
+					_ndev=$(printf '%s\n' "$_nl" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+					_nst=$(printf '%s\n' "$_nl" | awk '{print $NF}')
+					_has_ll=0
+					case " $_nl " in *" lladdr "*) _has_ll=1 ;; esac
+					[ -n "$_ndev" ] || continue
+					if doanduy_cgi_is_lan_mesh_dev "$_ndev"; then
+						case "$_nst" in
+							REACHABLE|STALE|DELAY|PROBE|PERMANENT) _lan_nb_ok=1 ;;
+							FAILED|INCOMPLETE) ;;
+							*) [ "$_has_ll" = "1" ] && _lan_nb_ok=1 ;;
+						esac
+					else
+						case "$_nst" in
+							REACHABLE|STALE|DELAY|PROBE|PERMANENT) return 1 ;;
+							FAILED|INCOMPLETE) ;;
+							*) [ "$_has_ll" = "1" ] && return 1 ;;
+						esac
+					fi
+				done <<EOF_NB6
+$_nb
+EOF_NB6
+				[ "$_lan_nb_ok" = "1" ] && return 0
+				return 1
+			fi
+			_rt6=$(ip -6 route get "$_ip" 2>/dev/null || true)
+			case "$_rt6" in
+				local\ *|*" dev lo "*)
+					_r6_dev=$(printf '%s\n' "$_rt6" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+					[ -n "$_r6_dev" ] && doanduy_cgi_is_lan_mesh_dev "$_r6_dev" && return 0
+					;;
+			esac
+			return 1
 			;;
 		10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*)
 			;;

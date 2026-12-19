@@ -8,14 +8,11 @@ PKG_MAINTAINER:=Konstantine Shevlakov <shevlakov@132lan.ru>
 PKG_LICENSE:=GPL-2.0-or-later
 PKG_LICENSE_FILES:=LICENSE
 
-PKG_SOURCE_PROTO:=git
-PKG_SOURCE_URL:=https://github.com/beralt/atinout.git
 PKG_SOURCE_VERSION:=4013e8db4cd140c1df24bb90f929efeb9b61b238
-PKG_MIRROR_HASH:=skip
-
-PKG_SOURCE_SUBDIR:=$(PKG_NAME)
-PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_SOURCE_SUBDIR)
+PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION)-$(PKG_SOURCE_VERSION).tar.gz
+PKG_SOURCE_URL:=https://codeload.github.com/beralt/atinout/tar.gz/$(PKG_SOURCE_VERSION)?
+PKG_HASH:=0cf45c3f92aff0928a46909ab41f223356e744d4d1bbbe54ebca5dd1fabb021e
+PKG_BUILD_DIR:=$(BUILD_DIR)/atinout-$(PKG_SOURCE_VERSION)
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -32,13 +29,12 @@ define Package/$(PKG_NAME)/description
 	capture the response from the modem.
 endef
 
-CONFIGURE_VARS += \
-  CC="$(TARGET_CC)" \
-  CFLAGS="$(TARGET_CFLAGS) -Wall -DVERSION=\"\\\"$(PKG_VERSION)\\\"\"" \
-  LDFLAGS="$(TARGET_LDFLAGS)"
-
 define Build/Compile
-	$(CONFIGURE_VARS) $(MAKE) -C $(PKG_BUILD_DIR) all
+	$(MAKE) -C $(PKG_BUILD_DIR) \
+		CC="$(TARGET_CC)" \
+		CFLAGS="$(TARGET_CFLAGS) -Wall -DVERSION=\\\"$(PKG_VERSION)\\\" $(EXTRA_CFLAGS)" \
+		LDFLAGS="$(TARGET_LDFLAGS)" \
+		all
 endef
 
 define Package/$(PKG_NAME)/install

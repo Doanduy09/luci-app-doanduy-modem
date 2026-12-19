@@ -1912,6 +1912,9 @@ local function build_ucs2_pdus(dest, msg, no_udh)
     local addr = tonumber(tostring(chunks):match("0x(%x+)") or "0", 16) or 0
     local ref = (os.time() + addr) % 256
     local total = #chunks
+    if total > 255 then
+        return nil, "sms message exceeds 255 concatenated segments"
+    end
     local pdus = {}
     for part = 1, total do
         local s_idx, e_idx = chunks[part][1], chunks[part][2]
@@ -2259,6 +2262,20 @@ local function send_pdu_list(fd, pdus, allow_cgsms_retry, expect_iccid, deadline
     return ok, res, unc, accepted, expired, ic_bad, last_ts, setup_bad
 end
 
+local function is_gsm7_ascii_invariant(s)
+    for i = 1, #s do
+        local b = s:byte(i)
+        if b == 10 or b == 13 then
+            -- LF / CR: identical in 3GPP TS 23.038 GSM-7 and ASCII
+        elseif b >= 32 and b <= 122 and b ~= 36 and b ~= 64 and (b < 91 or b > 96) then
+            -- Invariant printable ASCII intersection (excludes $, @, [, \, ], ^, _, `, {, |, }, ~)
+        else
+            return false
+        end
+    end
+    return true
+end
+
 local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sysfs, ack_marker_path, ack_tx_id)
     dest = (dest or ""):gsub("[^%d%+]", "")
     if #dest == 0 or not msg or #msg == 0 then
@@ -2294,7 +2311,7 @@ local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sy
         send_raw_at(fd, "ATE0", 1200)
     end
     send_raw_at(fd, "AT+CMEE=2", 1200)
-    local is_short_ascii = (not msg:find("[\128-\255]")) and (#msg <= 160)
+    local is_short_ascii = (#msg <= 160) and is_gsm7_ascii_invariant(msg)
     local ok, res, unc, expired, ic_bad, accepted, sub_ts, setup_bad = false, "", false, false, false, 0, 0, false
     local ack_ctx = { path = ack_marker_path, tx_id = ack_tx_id or "", published = true, ack_ts = 0, ack_msec = 0, ack_mono_cs = 0, anchor_cs = 0, ack_mono_ms = 0, boot_id = "" }
 
@@ -2307,17 +2324,23 @@ local function send_at_sms(port, dest, msg, expect_iccid, deadline_ep, expect_sy
     end
 
     if not ok and not unc and not expired and not ic_bad and not setup_bad then
-        local pdus = build_ucs2_pdus(dest, msg, false)
-        if #pdus == 0 then
+        local pdus, pdu_err = build_ucs2_pdus(dest, msg, false)
+        if not pdus or #pdus == 0 then
             fd:close()
-            io.stderr:write("empty encoded payload\n")
+            io.stderr:write((pdu_err or "empty encoded payload") .. "\n")
             return 2
         end
         ok, res, unc, accepted, expired, ic_bad, sub_ts, setup_bad = send_pdu_list(fd, pdus, true, expect_iccid, deadline_ep, ack_ctx)
         if not ok and not unc and not expired and not ic_bad and not setup_bad and accepted == 0 and #pdus > 1 then
-            local plain_pdus = build_ucs2_pdus(dest, msg, true)
-            local ok_p, res_p, unc_p, _, exp_p, ic_p, ts_p = send_pdu_list(fd, plain_pdus, false, expect_iccid, deadline_ep, ack_ctx)
-            if ok_p or unc_p or exp_p or ic_p or #res_p > 0 then ok, res, unc, expired, ic_bad, sub_ts = ok_p, res_p, unc_p, exp_p, ic_p, ts_p end
+            local plain_pdus, plain_err = build_ucs2_pdus(dest, msg, true)
+            if plain_pdus and #plain_pdus > 0 then
+                local ok_p, res_p, unc_p, _, exp_p, ic_p, ts_p = send_pdu_list(fd, plain_pdus, false, expect_iccid, deadline_ep, ack_ctx)
+                if ok_p or unc_p or exp_p or ic_p or #res_p > 0 then ok, res, unc, expired, ic_bad, sub_ts = ok_p, res_p, unc_p, exp_p, ic_p, ts_p end
+            elseif plain_err then
+                fd:close()
+                io.stderr:write(plain_err .. "\n")
+                return 2
+            end
         end
     end
 

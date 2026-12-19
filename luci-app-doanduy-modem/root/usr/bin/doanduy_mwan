@@ -1408,7 +1408,7 @@ compute_mwan_offload_target() {
         TARGET_FLOW_REASON="mesh_donor_gre"
         return 0
     fi
-    if [ "${MODE:-sticky}" != "failover" ] && { [ -z "$_act_wans" ] || [ "${_act_wans:-0}" -ge 2 ] 2>/dev/null; }; then
+    if [ "${MODE:-balance}" != "failover" ] && { [ -z "$_act_wans" ] || [ "${_act_wans:-0}" -ge 2 ] 2>/dev/null; }; then
         TARGET_FLOW_REASON="mwan_mark_balance"
         return 0
     fi
@@ -6181,6 +6181,11 @@ purge_dead_wan_flows() {
         ct_ok=1
         for ds in $dead_slots; do
             is_uint "$ds" || continue
+            _ds_ip4=$(printf '%s\n' "${WAN_LIST:-}" | awk -F'|' -v s="$ds" '$1==s {print $4; exit}')
+            if [ -n "$_ds_ip4" ] && is_ipv4 "$_ds_ip4"; then
+                conntrack -D -f ipv4 -s "$_ds_ip4" >/dev/null 2>&1 || true
+                conntrack -D -f ipv4 -q "$_ds_ip4" >/dev/null 2>&1 || true
+            fi
             dmark=$(printf '0x%02x000000' "$ds")
             conntrack -D -f ipv4 -m "${dmark}/0x0f000000" >/dev/null 2>&1 || ct_ok=0
         done
@@ -6349,7 +6354,7 @@ _emit_mwan_output_rules() {
 $WAN_LIST
 EOF_S4
     if [ -n "$_pw_bind_mark" ]; then
-        echo "${_ind}${_p}oifname \"${_pw_bdev}\" counter meta mark set meta mark & 0xf0ffffff | ${_pw_bind_mark} return"
+        echo "${_ind}${_p}oifname \"${_pw_bdev}\" counter meta mark set meta mark & 0xf0ffffff | ${_pw_bind_mark} ct mark set ct mark & 0xf0ffffff | ${_pw_bind_mark} return"
     elif [ "$_pw_multiwan" = "1" ]; then
         echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta mark & 0x00ffffff == 0x000000ff counter goto pick_pw_balanced"
         echo "${_ind}${_p}ct direction original ct state new ct mark & 0x0f000000 == 0 meta skgid 9912 counter goto pick_pw_balanced"
@@ -6547,6 +6552,7 @@ EOF_WDEVS
             _has_fd_set=1
             nft_supports_first_dst && ! printf '%s\n' "$_cur_tbl_dump" | grep -q 'set first_dst_v4' && _has_fd_set=0
             printf '%s\n' "$_cur_tbl_dump" | grep -q '198\.18\.0\.0/15' || _has_fd_set=0
+            printf '%s\n' "$_cur_tbl_dump" | grep -q 'hook forward' && _has_fd_set=0
             if [ "$_has_fd_set" = "1" ] && \
                printf '%s\n' "$_cur_tbl_dump" | grep -q 'set banking_v4' && \
                printf '%s\n' "$_cur_tbl_dump" | grep -q 'set lan_devs' && \
@@ -6886,7 +6892,6 @@ EOF_S2R
 
         if [ "$MSS_CLAMP" = "1" ]; then
             echo "    chain mwan_forward {"
-            echo "        type filter hook forward priority mangle; policy accept;"
             echo "    }"
             echo "    chain mwan_postrouting {"
             echo "        type filter hook postrouting priority mangle + 5; policy accept;"
@@ -6896,7 +6901,7 @@ EOF_S2R
                 case "$_m_dev" in *[!A-Za-z0-9_.-]*) continue ;; esac
                 case " $_seen_mdev " in *" ${_m_dev} "*) continue ;; esac
                 _seen_mdev="${_seen_mdev} ${_m_dev}"
-                _m_mtu=$(cat "/sys/class/net/${_m_dev}/mtu" 2>/dev/null || echo 1500)
+                _m_mtu=$(cat "${MWAN_SYS_NET:-/sys/class/net}/${_m_dev}/mtu" 2>/dev/null || echo 1500)
                 case "$_m_mtu" in ''|*[!0-9]*) _m_mtu=1500 ;; esac
                 _m_mss=$(( _m_mtu - 40 ))
                 [ "$_m_mss" -lt 536 ] && _m_mss=536
@@ -7707,7 +7712,7 @@ EOF_INIT2
     reconcile_mwan_offload_target
     reconcile_wwan_cake_up_wans
     setup_dnsmasq_banking || true
-    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
+    LAST_SLOT_DEV_SIG=$(_mwan_calc_slot_dev_sig)
     local _psus_i=""
     _psus_i=$(grep -l '1' "$RUN_DIR"/wan_*.proxy_suspected "$RUN_DIR"/wan_*.tunnel_only 2>/dev/null | sort | tr '\n' ',')
     local _pw_sig="0:$(cat "${RUN_DIR}/pw_bind_dev" 2>/dev/null || true):$([ -f "${RUN_DIR}/pw_multiwan.flag" ] && echo 1 || echo 0):$([ -f "${RUN_DIR}/pw_hybrid.flag" ] && echo 1 || echo 0):$(cat "${RUN_DIR}/pw_probe_target" 2>/dev/null || true):${_psus_i}"
@@ -7820,10 +7825,12 @@ daemon_tick_step() {
 
         cur_full_sig=""
         cur_slot_dev_sig=""
+        local _slot_mtu=1500
         while IFS='|' read -r _s1 _s2 _s3 _s4 _s5 _s6 _s7 _s8 _s9 _s10 _s11 _s12 _s13 _s14 _s15; do
             [ -z "$_s1" ] && continue
+            _slot_mtu=$(_mwan_read_dev_mtu "$_s3")
             cur_full_sig="${cur_full_sig}${_s1}:${_s2}:${_s3}:${_s4}/${_s5}:${_s6}:${_s14};"
-            cur_slot_dev_sig="${cur_slot_dev_sig}${_s1}:${_s2}:${_s3}:${_s15};"
+            cur_slot_dev_sig="${cur_slot_dev_sig}${_s1}:${_s2}:${_s3}:${_s15}:${_slot_mtu};"
         done <<EOF_SIG
 $WAN_LIST
 EOF_SIG
@@ -8168,6 +8175,26 @@ EOF_KICK
     fi
 }
 
+_mwan_read_dev_mtu() {
+    local _md="${1:-}" _mm=1500
+    case "$_md" in ''|*[!A-Za-z0-9_.-]*) printf '1500'; return 0 ;; esac
+    _mm=$(cat "${MWAN_SYS_NET:-/sys/class/net}/${_md}/mtu" 2>/dev/null || echo 1500)
+    case "$_mm" in ''|*[!0-9]*) _mm=1500 ;; esac
+    printf '%s' "$_mm"
+}
+
+_mwan_calc_slot_dev_sig() {
+    local _out="" _s1="" _s2="" _s3="" _s4="" _s5="" _s6="" _s7="" _s8="" _s9="" _s10="" _s11="" _s12="" _s13="" _s14="" _s15="" _smtu=1500
+    while IFS='|' read -r _s1 _s2 _s3 _s4 _s5 _s6 _s7 _s8 _s9 _s10 _s11 _s12 _s13 _s14 _s15; do
+        [ -z "$_s1" ] && continue
+        _smtu=$(_mwan_read_dev_mtu "$_s3")
+        _out="${_out}${_s1}:${_s2}:${_s3}:${_s15}:${_smtu};"
+    done <<EOF_SDS
+${WAN_LIST:-}
+EOF_SDS
+    printf '%s' "$_out"
+}
+
 compute_daemon_eff_sleep() {
     local _es="${PROBE_INTERVAL:-1}" _suspect=0 _si="" _sr="" _su="" _sst="" _sfl=""
     while IFS='|' read -r _si _s2 _s3 _s4 _s5 _s6 _s7 _s8 _s9 _s10 _s11 _s12 _s13 _s14 _su; do
@@ -8187,7 +8214,7 @@ EOF_SUSP
         eff_sleep=1
         return 0
     fi
-    [ "${_es:-3}" -lt 3 ] && _es=3
+    [ "${_es:-2}" -lt 2 ] && _es=2
     if [ "${UP_COUNT:-0}" -ge 7 ] && [ "$_es" -lt 4 ]; then
         _es=4
     fi
@@ -8221,7 +8248,7 @@ run_daemon() {
         exit 1
     fi
     LAST_FULL_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s/%s:%s:%s;", $1,$2,$3,$4,$5,$6,$14}')
-    LAST_SLOT_DEV_SIG=$(printf '%s\n' "$WAN_LIST" | awk -F'|' 'NF>=15 {printf "%s:%s:%s:%s;", $1,$2,$3,$15}')
+    LAST_SLOT_DEV_SIG=$(_mwan_calc_slot_dev_sig)
     LAST_PUBIP_CHECK=$(mono_s)
 
     log_evt "daemon_started version=$VERSION sha256=$SCRIPT_SHA mode=$MODE ipv6_mode=$IPV6_MODE fail_thr=$FAIL_THRESHOLD rec_thr=$RECOVER_THRESHOLD"

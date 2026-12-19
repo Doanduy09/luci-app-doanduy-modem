@@ -41,14 +41,14 @@ for item in data["files"]:
         lua_cmd = "luac5.1" if subprocess.run(["sh", "-c", "command -v luac5.1"], capture_output=True).returncode == 0 else "luac"
         if subprocess.run(["sh", "-c", f"command -v {lua_cmd}"], capture_output=True).returncode == 0:
             subprocess.run([lua_cmd, "-p", p], check=True)
-    elif p.endswith(".sh") or "/bin/sh" in first_line or "/etc/rc.common" in first_line:
+    elif p.endswith(".sh") or "/bin/sh" in first_line or "/etc/rc.common" in first_line or "/etc/hotplug.d/" in p or "/etc/rc.button/" in p:
         subprocess.run(["sh", "-n", p], check=True)
     print(f"  [OK] {p}")
 PYEOF
 }
 
 if [ "$ACTION" = "list" ]; then
-  for d in "$SCRIPT_DIR"/0*; do
+  for d in "$SCRIPT_DIR"/[0-9][0-9]-*; do
     [ -d "$d" ] && basename "$d"
   done
   exit 0
@@ -57,7 +57,7 @@ fi
 if [ "$ACTION" = "check" ]; then
   if [ "$TARGET_GROUP" = "all" ]; then
     count=0
-    for d in "$SCRIPT_DIR"/0*; do
+    for d in "$SCRIPT_DIR"/[0-9][0-9]-*; do
       if [ -d "$d" ]; then
         check_one_group "$d"
         count=$((count + 1))
@@ -77,6 +77,6 @@ if [ "$ACTION" = "check" ]; then
   exit 0
 fi
 
-echo "Usage: sh scenarios/run_scenario.sh [list|check] [all|01-dialer-watchdog|...]" >&2
+echo "Usage: sh scenarios/run_scenario.sh [list|check] [all|00-core-shared|01-dialer-watchdog|...]" >&2
 exit 1
 # [/VERIFIED-GOLDEN]

@@ -1,20 +1,20 @@
 {
 	"luci-app-doanduy-modem": {
-		"description": "Grant access to DOANDUY 5G Modem suite RPCD methods",
+		"description": "Grant standard view & operator access to DOANDUY 5G Modem, Mesh, Multi-WAN & Smart Home",
 		"read": {
 			"ubus": {
-			"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours", "getSimLockState" ],
-			"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
-			"doanduy.sim": [ "getState" ],
-			"doanduy.rf": [ "getStatus" ],
-			"doanduy.adshield": [ "status" ],
-			"doanduy.remote": [ "status" ],
-			"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
-			"doanduy.opt": [ "status" ],
-			"doanduy.mesh": [ "status", "getDetails", "getVitals" ],
-			"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
-			"doanduy.smarthome": [ "status" ],
-			"doanduy.ota": [ "status", "check", "meshCheck" ],
+				"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours", "getSimLockState" ],
+				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
+				"doanduy.sim": [ "getState" ],
+				"doanduy.rf": [ "getStatus" ],
+				"doanduy.adshield": [ "status" ],
+				"doanduy.remote": [ "status" ],
+				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
+				"doanduy.opt": [ "status" ],
+				"doanduy.mesh": [ "status", "getDetails", "getVitals" ],
+				"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
+				"doanduy.smarthome": [ "status" ],
+				"doanduy.ota": [ "status", "check", "meshCheck" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
@@ -22,21 +22,45 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "sendAT", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface", "setSmsTgMirror", "getSimLockState", "unlockSimPinPuk", "rotateModemIP" ],
+				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface", "setSmsTgMirror", "getSimLockState", "unlockSimPinPuk", "rotateModemIP" ],
 				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 				"doanduy.sim": [ "getState", "detectIccid", "saveTime", "savePackage", "setAutoRoll", "rollNextTime", "testSendNow" ],
-				"doanduy.rf": [ "getStatus", "changeIMEI", "restoreIMEI", "setTTL", "sendAT" ],
+				"doanduy.rf": [ "getStatus", "changeIMEI", "restoreIMEI", "setTTL" ],
 				"doanduy.adshield": [ "status", "toggle", "family", "update", "addBlock", "addAllow", "cleanDns" ],
-				"doanduy.remote": [ "status", "tailscaleUp", "tailscaleDown", "toggleWanPort", "startTunnel", "stopTunnel" ],
-				"doanduy.vault": [ "get", "save", "scanCameras", "scanNas", "testNas", "testTelegram" ],
+				"doanduy.remote": [ "status" ],
+				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 				"doanduy.opt": [ "status", "apply", "toggleOffload", "reset" ],
 				"doanduy.mesh": [ "status", "getDetails", "getVitals", "nodeAction", "setMode", "setConfig", "setWifi" ],
 				"doanduy.mwan": [ "status", "toggle", "setConfig", "scanWifi", "setWifiUplink", "fixSubnet", "confirmSubnet", "rollbackSubnet", "fixSubnetStatus", "accessList", "accessSet", "diagBundle", "netMatrix", "benchmarkWans", "setUsageLimit", "resetUsage", "pwStatus", "pwQuickSetup", "pwAction", "wakeDevice", "setWwanCake" ],
 				"doanduy.smarthome": [ "status", "scanHubs", "probeIp", "scanLanSmartDevices", "saveHubConfig", "saveController", "removeController", "searchCatalog", "testCatalogItem", "addDevice", "removeDevice", "updateDevice", "saveDeviceAction", "removeDeviceAction", "controlDevice", "learnButton" ],
-				"doanduy.ota": [ "status", "check", "setConfig", "upgradeApp", "upgradeRom", "meshCheck", "meshUpgrade", "exportProfile", "importProfile" ],
+				"doanduy.ota": [ "status", "check", "meshCheck" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access" ]
+		}
+	},
+	"luci-app-doanduy-modem-admin": {
+		"description": "Grant administrative write access to DOANDUY Vault, Remote Tunnel, OTA Flash & raw AT terminal",
+		"read": {
+			"ubus": {
+				"luci.sms-status": [ "getSMSInfo", "getAvailablePorts" ],
+				"doanduy.rf": [ "getStatus" ],
+				"doanduy.remote": [ "status" ],
+				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
+				"doanduy.ota": [ "status", "check", "meshCheck" ]
+			},
+			"uci": [ "doanduy_ota", "doanduy_access" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.sms-status": [ "sendAT" ],
+				"doanduy.rf": [ "sendAT" ],
+				"doanduy.remote": [ "tailscaleUp", "tailscaleDown", "toggleWanPort", "startTunnel", "stopTunnel" ],
+				"doanduy.vault": [ "save", "testNas", "testTelegram" ],
+				"doanduy.ota": [ "setConfig", "upgradeApp", "upgradeRom", "meshUpgrade", "exportProfile", "importProfile" ],
+				"uci": [ "set", "commit", "apply" ]
+			},
+			"uci": [ "doanduy_ota" ]
 		}
 	}
 }

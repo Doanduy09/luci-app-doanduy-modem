@@ -1,0 +1,112 @@
+{
+  "id": "00-core-shared",
+  "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
+  "description": "Các thư viện giao dịch UCI nguyên tử (doanduy_uci_tx.sh), hàm modem dùng chung, lifecycle hooks gói .ipk/.apk, hotplug mạng/TTY/NTP/DHCP, nút cứng Mesh và cổng kiểm soát truy cập.",
+  "files": [
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/config/doanduy_access",
+      "router": "/etc/config/doanduy_access",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/dhcp/25-doanduy-access",
+      "router": "/etc/hotplug.d/dhcp/25-doanduy-access",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/iface/98-doanduy-wwan-rps",
+      "router": "/etc/hotplug.d/iface/98-doanduy-wwan-rps",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/iface/99-doanduy-tailscale",
+      "router": "/etc/hotplug.d/iface/99-doanduy-tailscale",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/neigh/25-doanduy-access",
+      "router": "/etc/hotplug.d/neigh/25-doanduy-access",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/ntp/25-doanduy-access",
+      "router": "/etc/hotplug.d/ntp/25-doanduy-access",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark",
+      "router": "/etc/hotplug.d/tty/98-doanduy-modem-unpark",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/init.d/doanduy_access",
+      "router": "/etc/init.d/doanduy_access",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/init.d/doanduy_ts_recover",
+      "router": "/etc/init.d/doanduy_ts_recover",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/rc.button/BTN_0",
+      "router": "/etc/rc.button/BTN_0",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/etc/rc.button/BTN_9",
+      "router": "/etc/rc.button/BTN_9",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/bin/doanduy_access",
+      "router": "/usr/bin/doanduy_access",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh",
+      "router": "/usr/lib/doanduy_dialer_stash.sh",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh",
+      "router": "/usr/lib/doanduy_modem_common.sh",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh",
+      "router": "/usr/lib/doanduy_pkg_hooks.sh",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh",
+      "router": "/usr/lib/doanduy_uci_tx.sh",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_udp_relay.lua",
+      "router": "/usr/lib/lua/doanduy/mesh_udp_relay.lua",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/libexec/doanduy_evsw_watch.lua",
+      "router": "/usr/libexec/doanduy_evsw_watch.lua",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/usr/libexec/doanduy_mesh_button.sh",
+      "router": "/usr/libexec/doanduy_mesh_button.sh",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/www/cgi-bin/mesh_join",
+      "router": "/www/cgi-bin/mesh_join",
+      "mode": "755"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe",
+      "router": "/www/cgi-bin/mesh_probe",
+      "mode": "755"
+    }
+  ]
+}

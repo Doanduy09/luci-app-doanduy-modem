@@ -1067,7 +1067,7 @@ return baseclass.extend({
                 ]));
             }
             cellGridBox.appendChild(E('div', { style: 'margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 11.5px;' }, [
-                E('span', { style: 'color: #334155; font-weight: 700;' }, '📍 So sánh Ăng-ten A/B: ' + abCmpTxt),
+                E('span', { style: 'color: #334155; font-weight: 700;' }, [ '📍 So sánh Ăng-ten A/B: ' + abCmpTxt ]),
                 E('span', { style: 'display: inline-flex; gap: 6px;' }, [
                     E('button', { class: 'btn', style: 'padding: 3px 9px; font-size: 11px; font-weight: 700;', click: function() { rfAnchorA = curSnap; renderCellGrid(ci); } }, '📌 Lưu Mốc A'),
                     E('button', { class: 'btn', style: 'padding: 3px 9px; font-size: 11px; font-weight: 700;', click: function() { rfAnchorB = curSnap; renderCellGrid(ci); } }, '📌 Lưu Mốc B')

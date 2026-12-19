@@ -632,12 +632,17 @@ detect_endpoint() {
             return 0
         done
 
-        # 5. USB ECM / NCM (incl. Intel XMM L860-GL/L850-GL) / RNDIS / SierraNet / HiLink / iPhone tether
-        local dhcp_slots="" _tty_sel_slot="" _best_net="" _best_drv="" _best_pri=999 _cur_pri=50 _mac_l=""
+        # 5. USB ECM / NCM (incl. Intel XMM L860-GL/L850-GL) / PCIe iosm / RNDIS / SierraNet / HiLink / iPhone tether
+        local dhcp_slots="" _tty_sel_slot="" _best_net="" _best_drv="" _best_ctrl="" _best_pri=999 _cur_pri=50 _mac_l=""
         case "$user_device" in
             /dev/ttyACM*|/dev/ttyUSB*|/dev/ttyFMI*)
                 if [ -e "/sys/class/tty/${user_device##*/}/device" ]; then
                     _tty_sel_slot=$(physical_slot "/sys/class/tty/${user_device##*/}/device" 2>/dev/null || true)
+                fi
+                ;;
+            /dev/wwan*at*)
+                if [ -e "$WWAN_SYSFS/class/wwan/${user_device##*/}/device" ]; then
+                    _tty_sel_slot=$(physical_slot "$WWAN_SYSFS/class/wwan/${user_device##*/}/device" 2>/dev/null || true)
                 fi
                 ;;
         esac
@@ -647,6 +652,32 @@ detect_endpoint() {
             is_real_wwan_netdev "$net" || continue
             drv=$(netdev_driver "$net")
             case "$drv" in
+                iosm)
+                    _ds=$(netdev_slot "$net" 2>/dev/null || true)
+                    case "$user_device" in ""|auto|AUTO) _slot_already_claimed_by_other "$_ds" && continue ;; esac
+                    local _iosm_ctrl="" _iosm_cand="" _iosm_csys="" _iosm_cslot=""
+                    for _iosm_cand in "${DOANDUY_DEV_ROOT:-/dev}/${net}at"* "${DOANDUY_DEV_ROOT:-/dev}"/wwan*at*; do
+                        [ -c "$_iosm_cand" ] || continue
+                        _iosm_csys=$(control_sysfs "$_iosm_cand" 2>/dev/null || true)
+                        _iosm_cslot=""
+                        [ -n "$_iosm_csys" ] && _iosm_cslot=$(physical_slot "$_iosm_csys" 2>/dev/null || physical_slot "$_iosm_csys/device" 2>/dev/null || true)
+                        if [ -z "$_ds" ] || [ -z "$_iosm_csys" ] || [ "$_iosm_cslot" = "$_ds" ]; then
+                            if [ "$user_device" = "$_iosm_cand" ]; then
+                                _iosm_ctrl="$_iosm_cand"
+                                break
+                            fi
+                            [ -n "$_iosm_ctrl" ] || _iosm_ctrl="$_iosm_cand"
+                        fi
+                    done
+                    [ -c "$_iosm_ctrl" ] || continue
+                    if matches_user_device "$net" "$_iosm_ctrl" "$_ds" || { [ -n "$_tty_sel_slot" ] && [ "$_tty_sel_slot" = "$_ds" ]; }; then
+                        _cur_pri=10
+                        { [ "$user_device" = "$net" ] || [ "$user_device" = "$_iosm_ctrl" ]; } && _cur_pri=0
+                        if [ "$_cur_pri" -lt "$_best_pri" ]; then
+                            _best_pri="$_cur_pri"; _best_net="$net"; _best_drv="$drv"; _best_ctrl="$_iosm_ctrl"
+                        fi
+                    fi
+                    ;;
                 cdc_ncm|huawei_cdc_ncm|cdc_ether|rndis_host|sierra_net|cdc_subset|ipheth)
                     _ds=$(netdev_slot "$net" 2>/dev/null || true)
                     [ -n "$_ds" ] && dhcp_slots="${dhcp_slots} ${_ds}"
@@ -657,14 +688,19 @@ detect_endpoint() {
                         [ "$_mac_l" = "00:00:11:12:13:14" ] && _cur_pri=1
                         [ "$user_device" = "$net" ] && _cur_pri=0
                         if [ "$_cur_pri" -lt "$_best_pri" ]; then
-                            _best_pri="$_cur_pri"; _best_net="$net"; _best_drv="$drv"
+                            _best_pri="$_cur_pri"; _best_net="$net"; _best_drv="$drv"; _best_ctrl=""
                         fi
                     fi
                     ;;
             esac
         done
         if [ -n "$_best_net" ]; then
-            IFNAME="$_best_net"; NET_DRV="$_best_drv"; MODE="at_dhcp"
+            IFNAME="$_best_net"; NET_DRV="$_best_drv"
+            if [ "$_best_drv" = "iosm" ]; then
+                CTRL_DEV="$_best_ctrl"; AT_PORT="$_best_ctrl"; PROTO="xmm"; MODE="xmm_pcie"
+            else
+                MODE="at_dhcp"
+            fi
             return 0
         fi
 
@@ -1115,7 +1151,7 @@ find_working_at_port() {
         [ -c "$p" ] || continue
         out=$(safe_at_once "$p" "ATI" | head -c 512)
         printf '%s' "$out" | grep -qiE '\$GP|\$GN|\$GL|\$BD|Unknown error|\+CGPADDR|ERROR' && continue
-        if printf '%s' "$out" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Sierra|Quectel|Fibocom|FIBOCOM|FM350|Huawei|HUAWEI|Simcom|SIMCOM|Meig|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat'; then
+        if printf '%s' "$out" | grep -qiE 'Manufacturer:|Model:|Revision:|IMEI:|Sierra|Quectel|Fibocom|FIBOCOM|FM350|Intel|INTEL|L850|L860|XMM7|Huawei|HUAWEI|Simcom|SIMCOM|Meig|MeiG|Neoway|Gosuncn|Telit|Thales|Cinterion|Foxconn|Dell|DW58|DW59|T77W|T99W|Air724|OpenLuat'; then
             AT_PORT="$p"; ATI_INFO="$out"
             dialer_write_synced "/tmp/duydoan5g_at_port_${interface}" "${AT_PORT}
 " 2>/dev/null || true
@@ -1188,7 +1224,7 @@ detect_modem_profile() {
                 *) MODEM_PLATFORM="qualcomm" ;;
             esac
             ;;
-        *#8087:*|*#8086:7560*|*#8086:7360*|*XMM7560*|*XMM7360*|*XMM7*)
+        *#8087:*|*#8086:7560*|*#8086:7360*|*#iosm#*|*XMM7560*|*XMM7360*|*XMM7*)
             MODEM_VENDOR="fibocom"
             MODEM_PLATFORM="intel"
             ;;
@@ -1279,10 +1315,10 @@ detect_modem_profile() {
     [ -n "$user_pdp_index" ] && MODEM_PDP_IDX="$user_pdp_index"
     if [ "${MODE:-}" = "at_dhcp" ] && [ "$MODEM_VENDOR" = "fibocom" ] && [ "$MODEM_PLATFORM" = "mediatek" ]; then
         MODE="fm350_usb"
-    elif { [ "${MODE:-}" = "at_dhcp" ] || [ "${MODE:-}" = "xmm_usb" ] || [ "${MODE:-}" = "xmm_ncm" ]; } && [ "$NET_DRV" = "cdc_ncm" ] && { [ "$MODEM_PLATFORM" = "intel" ] || [ "${USB_VID:-}" = "8087" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0007" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0009" ]; }; then
+    elif { [ "${MODE:-}" = "at_dhcp" ] || [ "${MODE:-}" = "xmm_usb" ] || [ "${MODE:-}" = "xmm_ncm" ] || [ "${MODE:-}" = "xmm_pcie" ] || [ "${PROTO:-}" = "xmm" ]; } && { [ "$NET_DRV" = "cdc_ncm" ] || [ "$NET_DRV" = "iosm" ]; } && { [ "$MODEM_PLATFORM" = "intel" ] || [ "$NET_DRV" = "iosm" ] || [ "${USB_VID:-}" = "8087" ] || [ "${PCI_VID:-}" = "8086" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0007" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0009" ]; }; then
         MODEM_VENDOR="fibocom"
         MODEM_PLATFORM="intel"
-        MODE="xmm_ncm"
+        [ "$NET_DRV" = "iosm" ] && MODE="xmm_pcie" || MODE="xmm_ncm"
     fi
 }
 
@@ -1818,10 +1854,10 @@ pre_dial_prepare() {
                 ;;
         esac
     fi
-    if [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_ncm" ]; then
+    if [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_ncm" ] || [ "$MODE" = "xmm_pcie" ]; then
         _xmm_pre_dial_teardown
     fi
-    if [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_ncm" ]; then
+    if [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_ncm" ] || [ "$MODE" = "xmm_pcie" ]; then
         if [ -c "${XMM_CTRL_PORT:-}" ]; then
             AT_PORT="$XMM_CTRL_PORT"
             ATI_INFO=$(safe_at_once "$AT_PORT" "ATI" 2>/dev/null | head -c 512 || true)
@@ -2056,7 +2092,7 @@ at_hangup() {
             if [ "$MODEM_PLATFORM" = "intel" ]; then
                 local _xh_port="${XMM_CTRL_PORT:-$AT_PORT}"
                 [ -c "$_xh_port" ] && safe_at_once "$_xh_port" "AT+CGACT=0,$cid" >/dev/null 2>&1 || true
-                [ -c "$_xh_port" ] && safe_at_once "$_xh_port" "AT+XDATACHANNEL=0" >/dev/null 2>&1 || true
+                [ "$cid" != "1" ] && [ -c "$_xh_port" ] && safe_at_once "$_xh_port" "AT+CGACT=0,1" >/dev/null 2>&1 || true
                 AT_DIAL_ACTIVE=0
                 return 0
             elif [ "$MODEM_PLATFORM" = "mediatek" ]; then
@@ -4982,7 +5018,7 @@ wait_for_sim_if_missing() {
 run_fm350_usb_dial() {
     local cid="$MODEM_PDP_IDX" active_cid="$MODEM_PDP_IDX" cgp v4 v6 gw4 gtdns_out dns4 dns6 dns_all sig last_sig=""
     logger -t duydoan5g "Starting FM350 USB static IP dialer on $IFNAME (pdp=$cid, APN=$apn)"
-    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    while [ "$STOP_REQ" = "0" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$IFNAME" ]; do
         wait_for_sim_if_missing && continue
         detach_bridge_master
         ip link set dev "$IFNAME" arp off 2>/dev/null || true
@@ -5104,6 +5140,33 @@ _resolve_xmm_usb_channels() {
     local _uroot="" _ifd="" _ifn_hex="" _bcls="" _bsub="" _t="" _p="" _acm_pairs="" _ncm_idx=0
     local _p06="" _p04="" _p08="" _p00="" _pother="" _alt="" _idx=0 _pair="" _pif=""
     XMM_DIAL_PORT=""; XMM_CTRL_PORT=""; XMM_NCM_IDX="0"
+    if [ "$NET_DRV" = "iosm" ]; then
+        local _is_slot="" _is_cands="" _is_csys="" _is_cslot="" _is_first=""
+        _is_slot=$(netdev_slot "$IFNAME" 2>/dev/null || true)
+        for _p in "${DOANDUY_DEV_ROOT:-/dev}/${IFNAME}at"* "${DOANDUY_DEV_ROOT:-/dev}"/wwan*at* "${CTRL_DEV:-}" "${AT_PORT:-}"; do
+            [ -n "$_p" ] && [ -c "$_p" ] || continue
+            case " $_is_cands " in *" $_p "*) continue ;; esac
+            _is_csys=$(control_sysfs "$_p" 2>/dev/null || true)
+            _is_cslot=""
+            [ -n "$_is_csys" ] && _is_cslot=$(physical_slot "$_is_csys" 2>/dev/null || physical_slot "$_is_csys/device" 2>/dev/null || true)
+            if [ -z "$_is_slot" ] || [ -z "$_is_csys" ] || [ "$_is_cslot" = "$_is_slot" ]; then
+                _is_cands="${_is_cands} $_p"
+                [ -n "$_is_first" ] || _is_first="$_p"
+            fi
+        done
+        for _p in $_is_cands; do
+            if SAFE_AT_TIMEOUT=2 safe_at_once "$_p" "AT" 2>/dev/null | grep -q "OK"; then
+                XMM_CTRL_PORT="$_p"
+                break
+            fi
+        done
+        [ -c "${XMM_CTRL_PORT:-}" ] || XMM_CTRL_PORT="$_is_first"
+        XMM_DIAL_PORT="$XMM_CTRL_PORT"
+        AT_PORT="$XMM_CTRL_PORT"
+        [ -c "${CTRL_DEV:-}" ] || CTRL_DEV="$XMM_CTRL_PORT"
+        write_modem_meta
+        return 0
+    fi
     _uroot=$(find_usb_root_for_netdev 2>/dev/null || true)
     if [ -n "$_uroot" ] && [ -d "$_uroot" ]; then
         for _ifd in $(for _cand in "$_uroot"/*:*; do [ -d "$_cand" ] && printf "%s %s\n" "${_cand##*.}" "$_cand"; done 2>/dev/null | sort -n | awk '{print $2}'); do
@@ -5160,27 +5223,154 @@ _xmm_pre_dial_teardown() {
     local _cid="${user_pdp_index:-${MODEM_PDP_IDX:-1}}" _lk=""
     case "$_cid" in ''|*[!0-9]*) _cid=1 ;; esac
     _resolve_xmm_usb_channels
-    [ -c "${XMM_CTRL_PORT:-}" ] || return 0
-    if [ "$XMM_CTRL_PORT" = "${XMM_DIAL_PORT:-}" ]; then
-        if ! SAFE_AT_TIMEOUT=2 safe_at_once "$XMM_CTRL_PORT" "ATI" 2>/dev/null | grep -q "OK"; then
-            if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
-                _lk=$(dd_at_lock_file_for_port "$XMM_CTRL_PORT")
-            else
-                _lk="${WWAN_LOCK_DIR:-/var/lock}/modem_at.lock"
-            fi
-            (
-                if command -v flock >/dev/null 2>&1; then
-                    _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 1; usleep 200000 2>/dev/null || sleep 1; done
-                fi
-                stty -F "$XMM_CTRL_PORT" 115200 raw -hupcl -echo 2>/dev/null || true
-                usleep 1100000 2>/dev/null || sleep 2
-                printf '+++' > "$XMM_CTRL_PORT" 2>/dev/null || true
-                usleep 1100000 2>/dev/null || sleep 2
-            ) 9>"$_lk" 2>/dev/null || true
+    if [ "$NET_DRV" != "iosm" ] && [ -c "${XMM_DIAL_PORT:-}" ]; then
+        if command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+            _lk=$(dd_at_lock_file_for_port "$XMM_DIAL_PORT")
+        else
+            _lk="${WWAN_LOCK_DIR:-/var/lock}/modem_at.lock"
         fi
+        (
+            if command -v flock >/dev/null 2>&1; then
+                _wi=0; while ! flock -x -n 9 2>/dev/null; do _wi=$((_wi + 1)); [ "$_wi" -ge 15 ] && exit 1; usleep 200000 2>/dev/null || sleep 1; done
+            fi
+            _MODEM_AT_LOCKED=1 MODEM_EXPECTED_FD9_LOCK="$_lk" run_to 6 sh -c '
+                stty -F "$1" 115200 raw -hupcl -echo 2>/dev/null || true
+                sleep 1
+                printf "+++" > "$1" 2>/dev/null || true
+                sleep 1
+                printf "ATH\r" > "$1" 2>/dev/null || true
+            ' _ "$XMM_DIAL_PORT" >/dev/null 2>&1 || true
+        ) 9>"$_lk" 2>/dev/null || true
     fi
+    [ -c "${XMM_CTRL_PORT:-}" ] || return 0
     SAFE_AT_TIMEOUT=3 safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=0,$_cid" >/dev/null 2>&1 || true
-    SAFE_AT_TIMEOUT=3 safe_at_once "$XMM_CTRL_PORT" "AT+XDATACHANNEL=0" >/dev/null 2>&1 || true
+    [ "$_cid" != "1" ] && SAFE_AT_TIMEOUT=3 safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=0,1" >/dev/null 2>&1 || true
+}
+
+parse_cgcontrdp_info() {
+    printf '%s\n' "$1" | tr -d '\r' | awk '
+        function valid_o4(a, b, c, d) {
+            return (a ~ /^[0-9]+$/ && b ~ /^[0-9]+$/ && c ~ /^[0-9]+$/ && d ~ /^[0-9]+$/ &&
+                    a+0 <= 255 && b+0 <= 255 && c+0 <= 255 && d+0 <= 255)
+        }
+        function byte_bits(x,   k, cnt, p) {
+            cnt = 0; p = 128
+            while (p >= 1) {
+                if (x >= p) { cnt++; x -= p } else break
+                p = int(p / 2)
+            }
+            return cnt
+        }
+        function mask4_to_plen(m1, m2, m3, m4,   b1, b2, b3, b4) {
+            b1 = byte_bits(m1+0); if (b1 < 8 && (m2+0 != 0 || m3+0 != 0 || m4+0 != 0)) return 24
+            b2 = byte_bits(m2+0); if (b2 < 8 && (m3+0 != 0 || m4+0 != 0)) return 24
+            b3 = byte_bits(m3+0); if (b3 < 8 && m4+0 != 0) return 24
+            b4 = byte_bits(m4+0)
+            return b1 + b2 + b3 + b4
+        }
+        function is_global_v6(s,   low) {
+            low = tolower(s)
+            return (s ~ /^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$/ && index(s, ":::") == 0 &&
+                    low != "::" && low !~ /^fe[89ab]/ && low !~ /^ff/ && low !~ /^[0:]+$/)
+        }
+        function dot16_to_v6(arr, off, allow_ll,   i, ok, nz) {
+            ok = 1; nz = 0
+            for (i = 1; i <= 16; i++) {
+                if (arr[off+i] !~ /^[0-9]+$/ || arr[off+i]+0 > 255) { ok = 0; break }
+                if ((allow_ll || i <= 8) && arr[off+i]+0 != 0) nz = 1
+            }
+            if (!ok || !nz || arr[off+1]+0 == 255) return ""
+            if (!allow_ll && arr[off+1]+0 == 254 && arr[off+2]+0 >= 128 && arr[off+2]+0 <= 191) return ""
+            return sprintf("%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x:%02x%02x",
+                arr[off+1]+0,arr[off+2]+0,arr[off+3]+0,arr[off+4]+0,arr[off+5]+0,arr[off+6]+0,arr[off+7]+0,arr[off+8]+0,
+                arr[off+9]+0,arr[off+10]+0,arr[off+11]+0,arr[off+12]+0,arr[off+13]+0,arr[off+14]+0,arr[off+15]+0,arr[off+16]+0)
+        }
+        function add_dns_tok(t,   n, o, cand6) {
+            gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", t)
+            if (t == "" || t == "0.0.0.0" || t == "::") return
+            n = split(t, o, ".")
+            if (n == 4 && valid_o4(o[1], o[2], o[3], o[4])) {
+                dns = (dns == "" ? t : dns " " t)
+                return
+            }
+            if (n == 16) {
+                cand6 = dot16_to_v6(o, 0)
+                if (cand6 != "") dns = (dns == "" ? cand6 : dns " " cand6)
+                return
+            }
+            if (is_global_v6(t)) dns = (dns == "" ? t : dns " " t)
+        }
+        /\+CGCONTRDP:/ {
+            line = $0
+            sub(/^.*\+CGCONTRDP:[[:space:]]*/, "", line)
+            nf = 0; cur = ""; inq = 0
+            for (i = 1; i <= length(line); i++) {
+                c = substr(line, i, 1)
+                if (c == "\"") { inq = !inq }
+                else if (c == "," && !inq) { f[++nf] = cur; cur = "" }
+                else { cur = cur c }
+            }
+            f[++nf] = cur
+            for (i = 1; i <= nf; i++) gsub(/^[[:space:]]+|[[:space:]]+$/, "", f[i])
+            loc = f[4]
+            if (loc != "") {
+                split(loc, sp, /[[:space:]]+/)
+                addr_part = sp[1]
+                cidr_p = ""
+                if (index(addr_part, "/") > 0) {
+                    cidr_p = substr(addr_part, index(addr_part, "/") + 1)
+                    addr_part = substr(addr_part, 1, index(addr_part, "/") - 1)
+                }
+                nd = split(addr_part, o, ".")
+                if (nd == 8 && valid_o4(o[1], o[2], o[3], o[4]) && valid_o4(o[5], o[6], o[7], o[8])) {
+                    cand4 = o[1] "." o[2] "." o[3] "." o[4]
+                    if (cand4 != "0.0.0.0" && v4 == "") {
+                        v4 = cand4
+                        pl = mask4_to_plen(o[5], o[6], o[7], o[8])
+                        m4 = (pl >= 1 && pl <= 32) ? pl : 24
+                    }
+                } else if (nd == 4 && valid_o4(o[1], o[2], o[3], o[4])) {
+                    cand4 = o[1] "." o[2] "." o[3] "." o[4]
+                    if (cand4 != "0.0.0.0" && v4 == "") {
+                        v4 = cand4
+                        m4 = (cidr_p ~ /^[0-9]+$/ && cidr_p+0 >= 1 && cidr_p+0 <= 32) ? (cidr_p+0) : 24
+                    }
+                } else if (nd == 32 || nd == 16) {
+                    cand6 = dot16_to_v6(o, 0)
+                    if (cand6 != "" && v6 == "") { v6 = cand6; m6 = 64 }
+                } else if (is_global_v6(addr_part) && v6 == "") {
+                    v6 = addr_part
+                    m6 = (cidr_p ~ /^[0-9]+$/ && cidr_p+0 >= 1 && cidr_p+0 <= 128) ? (cidr_p+0) : 64
+                }
+            }
+            gw = (nf >= 5) ? f[5] : ""
+            if (gw != "") {
+                nd = split(gw, gwo, ".")
+                if (nd == 4 && valid_o4(gwo[1], gwo[2], gwo[3], gwo[4]) && gw != "0.0.0.0") {
+                    if (gw4 == "") gw4 = gw
+                } else if (nd == 16) {
+                    candgw6 = dot16_to_v6(gwo, 0, 1)
+                    if (candgw6 != "" && gw6 == "") gw6 = candgw6
+                } else if (gw ~ /^[0-9A-Fa-f:]+:[0-9A-Fa-f:]+$/ && gw != "::" && gw !~ /^[0:]+$/) {
+                    if (gw6 == "") gw6 = gw
+                }
+            }
+            if (nf >= 6) add_dns_tok(f[6])
+            if (nf >= 7) add_dns_tok(f[7])
+            for (i = 10; i <= nf; i++) {
+                if (f[i] ~ /^[0-9]+$/ && f[i]+0 >= 1280 && f[i]+0 <= 1500) mtu = f[i]+0
+            }
+        }
+        END {
+            if (v4 != "" && gw4 == v4) gw4 = ""
+            if (v4 != "" && m4 == 32 && gw4 != "") {
+                split(v4, a4, "."); split(gw4, g4, ".")
+                if (a4[1] == g4[1] && a4[2] == g4[2] && a4[3] == g4[3]) m4 = 24
+                else gw4 = ""
+            }
+            printf "%s|%s|%s|%s|%s|%s|%s|%s\n", v4, m4, gw4, v6, m6, gw6, dns, mtu
+        }
+    '
 }
 
 extract_xdns_servers() {
@@ -5200,15 +5390,19 @@ extract_xdns_servers() {
 }
 
 run_xmm_usb_dial() {
-    local cid="${MODEM_PDP_IDX:-1}" pdp_str="IPV4V6" auth_num="0" cgp v4 v6 gw4 xdns_out dns_all sig last_sig="" _cgdata_out=""
+    local cid="${MODEM_PDP_IDX:-1}" pdp_str="IPV4V6" auth_num="0" cgp rdp v4 m4 gw4 v6 m6 gw6 rdp_dns rdp_mtu xdns_out dns_all sig last_sig="" _cgdata_out=""
     case "$pdptype" in
         ip|ipv4) pdp_str="IP" ;;
         ipv6)    pdp_str="IPV6" ;;
     esac
     auth_num=$(at_auth_num)
     _resolve_xmm_usb_channels
-    logger -t duydoan5g "Starting Intel XMM NCM dialer on $IFNAME (dial=${XMM_DIAL_PORT}, ctrl=${XMM_CTRL_PORT}, ncm=/USBHS/NCM/${XMM_NCM_IDX}, pdp=$cid/$pdp_str, APN=$apn)"
-    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    if [ "$NET_DRV" = "iosm" ]; then
+        logger -t duydoan5g "Starting Intel XMM PCIe (iosm) dialer on $IFNAME (ctrl=${XMM_CTRL_PORT}, pdp=$cid/$pdp_str, APN=$apn)"
+    else
+        logger -t duydoan5g "Starting Intel XMM NCM dialer on $IFNAME (dial=${XMM_DIAL_PORT}, ctrl=${XMM_CTRL_PORT}, ncm=/USBHS/NCM/${XMM_NCM_IDX}, pdp=$cid/$pdp_str, APN=$apn)"
+    fi
+    while [ "$STOP_REQ" = "0" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$IFNAME" ]; do
         wait_for_sim_if_missing && continue
         _resolve_xmm_usb_channels
         [ -c "${XMM_DIAL_PORT:-}" ] || { interruptible_sleep 3; continue; }
@@ -5224,13 +5418,18 @@ run_xmm_usb_dial() {
         esac
         ip link set dev "$IFNAME" up 2>/dev/null || true
         touch "$DIALING_FLAG" 2>/dev/null || true
-        dd_phase_set "DIAL" "xmm_ncm_connect"
-        # Reset any previous session cleanly on control port before establishing fresh XMM channel
-        if [ "$XMM_CTRL_PORT" = "$XMM_DIAL_PORT" ] && ! SAFE_AT_TIMEOUT=2 safe_at_once "$XMM_CTRL_PORT" "ATI" 2>/dev/null | grep -q "OK"; then
-            _xmm_pre_dial_teardown
-        else
+        if [ "$NET_DRV" = "iosm" ]; then
+            dd_phase_set "DIAL" "xmm_pcie_connect"
             safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=0,$cid" >/dev/null 2>&1 || true
-            safe_at_once "$XMM_CTRL_PORT" "AT+XDATACHANNEL=0" >/dev/null 2>&1 || true
+        else
+            dd_phase_set "DIAL" "xmm_ncm_connect"
+            # Reset any previous session cleanly (including wedged raw-data XMM_DIAL_PORT when distinct from XMM_CTRL_PORT)
+            if ! SAFE_AT_TIMEOUT=2 safe_at_once "$XMM_DIAL_PORT" "AT" 2>/dev/null | grep -q "OK"; then
+                _xmm_pre_dial_teardown
+            else
+                safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=0,$cid" >/dev/null 2>&1 || true
+                [ "$cid" != "1" ] && safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=0,1" >/dev/null 2>&1 || true
+            fi
         fi
         safe_at_once "$XMM_CTRL_PORT" "AT+CMEE=2" >/dev/null 2>&1 || true
         if ! safe_at_once "$XMM_CTRL_PORT" "AT+COPS?" | grep -qE "\+COPS:[[:space:]]*[0-9]+,[0-9]+,\"[^\"]+\""; then
@@ -5255,13 +5454,23 @@ run_xmm_usb_dial() {
         esac
         safe_at_once "$XMM_CTRL_PORT" "AT+CGACT=1,$cid" >/dev/null 2>&1 || true
         AT_DIAL_ACTIVE=1
-        # MUST query AT+CGPADDR and AT+XDNS? BEFORE AT+CGDATA="M-RAW_IP" puts /USBCDC/0 into CONNECT data state!
-        v4=""; v6=""
+        # MUST query AT+CGCONTRDP / AT+CGPADDR and AT+XDNS? BEFORE AT+CGDATA="M-RAW_IP" puts /USBCDC/0 into CONNECT data state!
+        v4=""; m4="24"; gw4=""; v6=""; m6="64"; gw6=""; rdp_dns=""; rdp_mtu=""
         local _xt=0
         while [ "$_xt" -lt 5 ] && [ "$STOP_REQ" = "0" ]; do
-            cgp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGPADDR=$cid")
-            v4=$(extract_cgpaddr_ipv4 "$cgp")
-            v6=$(extract_cgpaddr_ipv6 "$cgp")
+            if [ "$NET_DRV" = "iosm" ]; then
+                rdp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGCONTRDP=$cid")
+                if [ -n "$rdp" ]; then
+                    IFS='|' read -r v4 m4 gw4 v6 m6 gw6 rdp_dns rdp_mtu <<EOF_XMM_RDP
+$(parse_cgcontrdp_info "$rdp")
+EOF_XMM_RDP
+                fi
+            fi
+            if [ -z "$v4" ] || { [ "$pdp_str" != "IP" ] && [ -z "$v6" ]; }; then
+                cgp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGPADDR=$cid")
+                [ -n "$v4" ] || v4=$(extract_cgpaddr_ipv4 "$cgp")
+                [ -n "$v6" ] || v6=$(extract_cgpaddr_ipv6 "$cgp")
+            fi
             case "$v4" in 0.0.0.0) v4="" ;; esac
             case "$v6" in [Ff][Ee]80*) v6="" ;; esac
             { [ -n "$v4" ] || [ -n "$v6" ]; } && break
@@ -5272,19 +5481,29 @@ run_xmm_usb_dial() {
             interruptible_sleep 4
             continue
         fi
+        [ -n "$m4" ] || m4="24"
+        [ -n "$m6" ] || m6="64"
         xdns_out=$(safe_at_once "$XMM_CTRL_PORT" "AT+XDNS?")
         dns_all=$(extract_xdns_servers "$xdns_out")
-        safe_at_once "$XMM_DIAL_PORT" "AT+XDATACHANNEL=1,1,\"/USBCDC/0\",\"/USBHS/NCM/${XMM_NCM_IDX}\",2,$cid" >/dev/null 2>&1 || true
-        _cgdata_out=$(SAFE_AT_TIMEOUT=4 safe_at_once "$XMM_DIAL_PORT" "AT+CGDATA=\"M-RAW_IP\",$cid" 2>/dev/null || true)
-        if printf '%s' "$_cgdata_out" | grep -qiE '(^|[^A-Z])(ERROR|\+CME ERROR)'; then
-            logger -t duydoan5g "Intel XMM AT+CGDATA M-RAW_IP rejected on $XMM_DIAL_PORT; retrying"
-            interruptible_sleep 3
-            continue
+        [ -n "$rdp_dns" ] && dns_all="${rdp_dns}${dns_all:+ $dns_all}"
+        if [ "$NET_DRV" != "iosm" ]; then
+            safe_at_once "$XMM_DIAL_PORT" "AT+XDATACHANNEL=1,1,\"/USBCDC/0\",\"/USBHS/NCM/${XMM_NCM_IDX}\",2,$cid" >/dev/null 2>&1 || true
+            _cgdata_out=$(SAFE_AT_TIMEOUT=8 safe_at_once "$XMM_DIAL_PORT" "AT+CGDATA=\"M-RAW_IP\",$cid" 2>/dev/null || true)
+            if ! printf '%s' "$_cgdata_out" | grep -qiE 'CONNECT|OK' || printf '%s' "$_cgdata_out" | grep -qiE '(^|[^A-Z])(ERROR|\+CME ERROR)'; then
+                logger -t duydoan5g "Intel XMM AT+CGDATA M-RAW_IP failed/rejected on $XMM_DIAL_PORT; recovering and retrying"
+                _xmm_pre_dial_teardown
+                interruptible_sleep 3
+                continue
+            fi
+        elif [ -n "$rdp_mtu" ] && [ "$rdp_mtu" -ge 1280 ] 2>/dev/null && [ "$rdp_mtu" -le "$mtu" ] 2>/dev/null; then
+            ip link set dev "$IFNAME" mtu "$rdp_mtu" 2>/dev/null || true
         fi
         ip link set dev "$IFNAME" arp off up 2>/dev/null || true
-        gw4=""; [ -n "$v4" ] && { gw4="${v4%.*}.1"; [ "$gw4" = "$v4" ] && gw4="${v4%.*}.2"; }
-        if publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all"; then
-            last_sig="${v4}|${gw4}|${v6}"
+        if [ -n "$v4" ] && [ -z "$gw4" ] && [ "$m4" != "32" ]; then
+            gw4="${v4%.*}.1"; [ "$gw4" = "$v4" ] && gw4="${v4%.*}.2"
+        fi
+        if publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns_all" "$rdp_mtu"; then
+            last_sig="${v4}/${m4}|${gw4}|${v6}/${m6}"
             smart_record_golden_apn 2>/dev/null || true
             rm -f "$DIALING_FLAG" 2>/dev/null || true
         else
@@ -5295,21 +5514,30 @@ run_xmm_usb_dial() {
             ensure_dynamic_dhcpv6
             command -v rdisc6 >/dev/null 2>&1 && { rdisc6 -1 -w 2000 -r 1 "$IFNAME" >/dev/null 2>&1 || true; }
         fi
-        apply_carrier_ipv6_route_mtu ""
-        logger -t duydoan5g "Intel XMM ($MODEM_VENDOR/$MODEM_PLATFORM) connected on $IFNAME! IP: ${v4:-none}/24, IPv6: ${v6:-dhcpv6}, GW: ${gw4:-none}, DNS: ${dns_all:-fallback}, Ctrl: ${XMM_CTRL_PORT}"
+        apply_carrier_ipv6_route_mtu "$gw6" "$rdp_mtu"
+        logger -t duydoan5g "Intel XMM ($MODEM_VENDOR/$MODEM_PLATFORM/$NET_DRV) connected on $IFNAME! IP: ${v4:-none}/${m4}, IPv6: ${v6:-dhcpv6}, GW: ${gw4:-none}, DNS: ${dns_all:-fallback}, Ctrl: ${XMM_CTRL_PORT}"
         local _xmiss=0
-        while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+        while [ "$STOP_REQ" = "0" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$IFNAME" ]; do
             interruptible_sleep 15
             [ "$STOP_REQ" = "0" ] || break
             detach_bridge_master
             ip link set dev "$IFNAME" arp off 2>/dev/null || true
             clamp_mtu
-            # Only poll AT+CGPADDR if we have a dedicated secondary control port distinct from XMM_DIAL_PORT (never disturb /USBCDC/0 in CONNECT data mode!)
-            if [ -c "${XMM_CTRL_PORT:-}" ] && [ "$XMM_CTRL_PORT" != "$XMM_DIAL_PORT" ]; then
+            # Poll AT+CGPADDR on PCIe iosm (packetized WWAN AT port) or when USB has a dedicated secondary control port distinct from XMM_DIAL_PORT!
+            if [ -c "${XMM_CTRL_PORT:-}" ] && { [ "$NET_DRV" = "iosm" ] || [ "$XMM_CTRL_PORT" != "$XMM_DIAL_PORT" ]; }; then
                 cgp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGPADDR=$cid")
                 [ -n "$cgp" ] || continue
-                v4=$(extract_cgpaddr_ipv4 "$cgp")
-                v6=$(extract_cgpaddr_ipv6 "$cgp")
+                v4=""; m4="24"; gw4=""; v6=""; m6="64"; gw6=""; rdp_dns=""; rdp_mtu=""
+                if [ "$NET_DRV" = "iosm" ]; then
+                    rdp=$(safe_at_once "$XMM_CTRL_PORT" "AT+CGCONTRDP=$cid")
+                    if [ -n "$rdp" ]; then
+                        IFS='|' read -r v4 m4 gw4 v6 m6 gw6 rdp_dns rdp_mtu <<EOF_XMM_RDP2
+$(parse_cgcontrdp_info "$rdp")
+EOF_XMM_RDP2
+                    fi
+                fi
+                [ -n "$v4" ] || v4=$(extract_cgpaddr_ipv4 "$cgp")
+                [ -n "$v6" ] || v6=$(extract_cgpaddr_ipv6 "$cgp")
                 case "$v4" in 0.0.0.0) v4="" ;; esac
                 case "$v6" in [Ff][Ee]80*) v6="" ;; esac
                 if [ -z "$v4" ] && [ -z "$v6" ]; then
@@ -5321,12 +5549,19 @@ run_xmm_usb_dial() {
                     continue
                 fi
                 _xmiss=0
-                gw4=""; [ -n "$v4" ] && { gw4="${v4%.*}.1"; [ "$gw4" = "$v4" ] && gw4="${v4%.*}.2"; }
-                sig="${v4}|${gw4}|${v6}"
+                [ -n "$m4" ] || m4="24"
+                [ -n "$m6" ] || m6="64"
+                if [ -n "$v4" ] && [ -z "$gw4" ] && [ "$m4" != "32" ]; then
+                    gw4="${v4%.*}.1"; [ "$gw4" = "$v4" ] && gw4="${v4%.*}.2"
+                elif [ -z "$v4" ]; then
+                    gw4=""
+                fi
+                sig="${v4}/${m4}|${gw4}|${v6}/${m6}"
                 if [ -n "${v4}${v6}" ] && [ "$sig" != "$last_sig" ]; then
                     xdns_out=$(safe_at_once "$XMM_CTRL_PORT" "AT+XDNS?")
                     dns_all=$(extract_xdns_servers "$xdns_out")
-                    publish_netifd_up "$v4" "24" "$gw4" "$v6" "64" "" "$dns_all" && last_sig="$sig"
+                    [ -n "$rdp_dns" ] && dns_all="${rdp_dns}${dns_all:+ $dns_all}"
+                    publish_netifd_up "$v4" "$m4" "$gw4" "$v6" "$m6" "$gw6" "$dns_all" "$rdp_mtu" && last_sig="$sig"
                 fi
             elif [ ! -c "${XMM_DIAL_PORT:-}" ]; then
                 break
@@ -5380,7 +5615,7 @@ run_at_dhcp_monitor() {
     # Spawn separate dynamic ${interface}_6 dhcpv6 child instead of running odhcp6c on the same INTERFACE (prevents IPv4/IPv6 wipeout!)
     [ "$want_v6" = "1" ] && ensure_dynamic_dhcpv6
 
-    while [ "$STOP_REQ" = "0" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    while [ "$STOP_REQ" = "0" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$IFNAME" ]; do
         [ "$is_auto" = "1" ] || [ -c "${AT_PORT:-}" ] || break
         if [ "$want_v4" = "1" ] && { [ -z "$UDHCPC_PID" ] || ! kill -0 "$UDHCPC_PID" 2>/dev/null; }; then
             INTERFACE="$interface" /sbin/udhcpc -f -p "$UDHCPC_PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
@@ -5498,11 +5733,11 @@ if dialer_disconnect_storm_check; then
     sleep 30
 fi
 dd_phase_set "PREFLIGHT" "prepare"
-if [ "$NET_DRV" = "cdc_ncm" ] && [ "$MODE" != "phone_dhcp" ]; then
+if { [ "$NET_DRV" = "cdc_ncm" ] || [ "$NET_DRV" = "iosm" ]; } && [ "$MODE" != "phone_dhcp" ]; then
     [ -n "${USB_VID:-}" ] || read_usb_ids_for_netdev || true
     detect_modem_profile
 fi
-if [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_ncm" ]; then
+if [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_ncm" ] || [ "$MODE" = "xmm_pcie" ]; then
     _resolve_xmm_usb_channels
 fi
 pre_dial_prepare
@@ -5519,7 +5754,7 @@ if [ "$MODE" = "fm350_usb" ]; then
     exit 0
 fi
 
-if [ "$MODE" = "xmm_ncm" ] || [ "$MODE" = "xmm_usb" ]; then
+if [ "$MODE" = "xmm_ncm" ] || [ "$MODE" = "xmm_usb" ] || [ "$MODE" = "xmm_pcie" ]; then
     run_xmm_usb_dial
     exit 0
 fi

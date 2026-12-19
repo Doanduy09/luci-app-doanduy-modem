@@ -1162,7 +1162,7 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     echo "0" > "$RUN_DIR/wan_2.fails"
     PROBE_INTERVAL=1; UP_COUNT=2
     compute_daemon_eff_sleep
-    [ "$eff_sleep" = "3" ]
+    [ "$eff_sleep" = "2" ]
     echo "1" > "$RUN_DIR/wan_1.fails"
     compute_daemon_eff_sleep
     [ "$eff_sleep" = "1" ]
@@ -1176,6 +1176,78 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     grep -q 'wwan_cake_en = wwan_cake_en' "$MWAN_RPCD"
     grep -q 'wwan_cake_up_mbps = wwan_cake_up_mbps' "$MWAN_RPCD"
     grep -q 'apply_wwan_cake_for_dev' "$MWAN_BIN"
+
+    # 6) Track M1 r215 Regressions: non-base mwan_forward, dynamic MTU sig, balance fallback, PassWall ct mark + dead WAN IP conntrack flush, passwall_vless guard & Watchdog MSS/mktemp/wlog
+    ! grep -q 'type filter hook forward priority mangle' "$MWAN_BIN"
+    grep -q 'chain mwan_forward {' "$MWAN_BIN"
+    grep -q 'mode = "balance" end' "$MWAN_RPCD"
+    ! grep -q 'then mode = "sticky" end' "$MWAN_RPCD"
+    grep -q '\${MODE:-balance}' "$MWAN_BIN"
+    [ "$(grep -c 'if passwall_vless then' "$MWAN_RPCD")" -ge 3 ]
+
+    mkdir -p "$v6_box/snet/wwan0" "$v6_box/snet/dd_dw_1"
+    echo 1500 > "$v6_box/snet/wwan0/mtu"
+    echo 1420 > "$v6_box/snet/dd_dw_1/mtu"
+    MWAN_SYS_NET="$v6_box/snet"
+    sed -n '/^_mwan_read_dev_mtu() {$/,/^compute_daemon_eff_sleep() {$/p' "$MWAN_BIN" | sed '$d' > "$v6_box/fn_mtu.sh"
+    sed -n '/^_emit_mwan_output_rules() {$/,/^}$/p' "$MWAN_BIN" >> "$v6_box/fn_mtu.sh"
+    . "$v6_box/fn_mtu.sh"
+    _sig_a=$(_mwan_calc_slot_dev_sig)
+    printf '%s' "$_sig_a" | grep -q '1:duydoan_5g:wwan0:1:1500;2:mesh_donor_1:dd_dw_1:1:1420;'
+    echo 1440 > "$v6_box/snet/wwan0/mtu"
+    _sig_b=$(_mwan_calc_slot_dev_sig)
+    [ "$_sig_a" != "$_sig_b" ]
+    printf '%s' "$_sig_b" | grep -q '1:duydoan_5g:wwan0:1:1440;'
+
+    echo "UP" > "$RUN_DIR/wan_1.state"
+    echo "UP" > "$RUN_DIR/wan_2.state"
+    printf 'wwan0\n' > "$RUN_DIR/pw_bind_dev"
+    _out_rules=$(_emit_mwan_output_rules "")
+    printf '%s\n' "$_out_rules" | grep -q 'oifname "wwan0" counter meta mark set meta mark & 0xf0ffffff | 0x01000000 ct mark set ct mark & 0xf0ffffff | 0x01000000 return'
+    rm -f "$RUN_DIR/pw_bind_dev"
+
+    ct_log="$v6_box/ct.log"
+    : > "$ct_log"
+    is_ipv4() { case "${1:-}" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) return 0 ;; *) return 1 ;; esac; }
+    conntrack() { echo "$*" >> "$ct_log"; return 0; }
+    ! purge_dead_wan_flows "test_pw_failover" "1" "1"
+    grep -q '^-D -f ipv4 -s 10.0.0.2$' "$ct_log"
+    grep -q '^-D -f ipv4 -q 10.0.0.2$' "$ct_log"
+    grep -q '^-D -f ipv4 -m 0x01000000/0x0f000000$' "$ct_log"
+
+    WD_BIN="$ROOT/luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+    sh -n "$WD_BIN"
+    ! grep -q 'maxseg size set rt mtu' "$WD_BIN"
+    ! grep -q '\blog_msg\b' "$WD_BIN"
+    ! grep -q '/tmp/.*\.json\.tmp' "$WD_BIN"
+    grep -q 'wlog ' "$WD_BIN"
+    sed -n '/^apply_mss_clamping() {$/,/^}$/p' "$WD_BIN" > "$v6_box/fn_wd_mss.sh"
+    . "$v6_box/fn_wd_mss.sh"
+    WD_SYS_NET="$v6_box/snet"
+    echo 1420 > "$v6_box/snet/wwan0/mtu"
+    get_smart_device() { echo "wwan0"; }
+    wd_nft_file="$v6_box/wd_nft.in"
+    : > "$wd_nft_file"
+    MOCK_MWAN_MSS=1
+    nft() {
+        if [ "${1:-}" = "list" ] && [ "${2:-}" = "table" ] && [ "${3:-}" = "ip" ] && [ "${4:-}" = "doanduy_mwan" ]; then
+            [ "$MOCK_MWAN_MSS" = "1" ] && echo "tcp option maxseg size set 1380"
+            return 0
+        fi
+        if [ "${1:-}" = "list" ] && [ "${2:-}" = "chain" ]; then
+            return 0
+        fi
+        if [ "${1:-}" = "-f" ] && [ "${2:-}" = "-" ]; then
+            cat > "$wd_nft_file"
+            return 0
+        fi
+        return 1
+    }
+    apply_mss_clamping "duydoan_5g"
+    [ ! -s "$wd_nft_file" ]
+    MOCK_MWAN_MSS=0
+    apply_mss_clamping "duydoan_5g"
+    grep -q 'add rule inet fw4 mangle_forward oifname "wwan0" tcp flags syn / syn,rst tcp option maxseg size > 1380 tcp option maxseg size set 1380' "$wd_nft_file"
 )
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."

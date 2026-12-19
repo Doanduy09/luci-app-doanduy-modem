@@ -1459,7 +1459,7 @@ return baseclass.extend({
                         callWakeDevice(d.mac).then(function(r) {
                             notifyRpc(r, 'Đã gửi Wake-on-LAN tới ' + (d.name || d.mac));
                         }).catch(function(e) {
-                            ui.addNotification(null, E('p', '❌ Lỗi WoL: ' + String(e && e.message || e)), 'error');
+                            ui.addNotification(null, E('p', {}, [ '❌ Lỗi WoL: ' + String(e && e.message || e) ]), 'error');
                         });
                     }
                 }, [ txt('⚡ Đánh thức') ]);

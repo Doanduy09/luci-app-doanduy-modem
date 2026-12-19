@@ -171,12 +171,15 @@ return baseclass.extend({
 				style: 'padding:12px 16px; border-radius:9px; border:1px solid ' + ((appNew || romNew) ? '#f59e0b' : '#bbf7d0') + '; background:' + ((appNew || romNew) ? '#fffbeb' : '#f0fdf4') + '; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;'
 			}, [
 				E('div', {}, [
-					E('div', { style: 'font-weight:800; font-size:14.5px; color:#1e293b;' },
-						(appNew || romNew) ? '✨ Phát hiện bản cập nhật mới từ GitHub!' : '✅ Router đang chạy phiên bản mới nhất'),
-					E('div', { style: 'font-size:12.5px; color:#334155; margin-top:4px; font-weight:600;' },
-						'App: ' + curAppVer + '  |  ROM Build: ' + (curRomVer || 'Chưa gắn tem OTA') + (curRomSha ? (' (' + curRomSha.slice(0, 7) + ')') : '')),
-					E('div', { style: 'font-size:12px; color:#64748b; margin-top:2px;' },
-						'Máy: ' + (res.hostname || 'Router') + ' (' + (res.board_name || 'unknown') + ') · Trình gói: ' + (res.pkg_mgr || '?') + ' · RAM trống: ' + Math.round((res.mem_avail_kb || 0) / 1024) + ' MB')
+					E('div', { style: 'font-weight:800; font-size:14.5px; color:#1e293b;' }, [
+						(appNew || romNew) ? '✨ Phát hiện bản cập nhật mới từ GitHub!' : '✅ Router đang chạy phiên bản mới nhất'
+					]),
+					E('div', { style: 'font-size:12.5px; color:#334155; margin-top:4px; font-weight:600;' }, [
+						'App: ' + curAppVer + '  |  ROM Build: ' + (curRomVer || 'Chưa gắn tem OTA') + (curRomSha ? (' (' + curRomSha.slice(0, 7) + ')') : '')
+					]),
+					E('div', { style: 'font-size:12px; color:#64748b; margin-top:2px;' }, [
+						'Máy: ' + (res.hostname || 'Router') + ' (' + (res.board_name || 'unknown') + ') · Trình gói: ' + (res.pkg_mgr || '?') + ' · RAM trống: ' + Math.round((res.mem_avail_kb || 0) / 1024) + ' MB'
+					])
 				]),
 				E('div', { style: 'display:flex; gap:8px; flex-wrap:wrap;' }, [
 					E('button', {
@@ -188,7 +191,7 @@ return baseclass.extend({
 								renderAll(r);
 							}).catch(function(e) {
 								b.disabled = false; b.textContent = '🔍 Kiểm tra bản mới';
-								ui.addNotification(null, E('p', '❌ Kiểm tra OTA thất bại: ' + String(e && e.message || e || 'Lỗi kết nối')), 'error');
+								ui.addNotification(null, E('p', {}, [ '❌ Kiểm tra OTA thất bại: ' + String(e && e.message || e || 'Lỗi kết nối') ]), 'error');
 							});
 						}
 					}, '🔍 Kiểm tra bản mới'),
@@ -201,7 +204,7 @@ return baseclass.extend({
 								renderMeshBox(mc);
 							}).catch(function(e) {
 								b.disabled = false; b.textContent = '🌐 Quét Node Mesh';
-								ui.addNotification(null, E('p', '❌ Quét Node Mesh thất bại: ' + String(e && e.message || e || 'Lỗi RPC')), 'error');
+								ui.addNotification(null, E('p', {}, [ '❌ Quét Node Mesh thất bại: ' + String(e && e.message || e || 'Lỗi RPC') ]), 'error');
 							});
 						}
 					}, '🌐 Quét Node Mesh')
@@ -213,10 +216,10 @@ return baseclass.extend({
 			cardsRow.appendChild(E('div', { style: 'padding:15px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc;' }, [
 				E('div', { style: 'font-weight:800; font-size:14px; color:#0f172a; margin-bottom:8px;' }, '📦 Kênh 1: App Quản Trị (luci-app-doanduy-modem)'),
 				E('div', { style: 'font-size:12.5px; color:#334155; line-height:1.75;' }, [
-					E('div', {}, ['• Bản App đang chạy: ', E('b', { style: 'color:#0f172a;' }, curAppVer + ' (' + (res.pkg_mgr || 'apk/ipk') + ')')]),
-					E('div', {}, ['• Bản App mới nhất (GitHub): ', E('b', { style: 'color:' + (appNew ? '#d97706' : '#16a34a') + ';' }, latAppVer + (app.tag ? (' · Tag ' + app.tag) : ''))]),
-					E('div', {}, ['• Gói cài (' + (res.pkg_mgr || 'apk/ipk') + '): ', E('span', { style: 'font-family:monospace; font-size:11.5px;' }, app.file ? (app.file + ' (' + fmtMB(app.size) + ')') : '—')]),
-					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(app.sha256))]),
+					E('div', {}, ['• Bản App đang chạy: ', E('b', { style: 'color:#0f172a;' }, [ curAppVer + ' (' + (res.pkg_mgr || 'apk/ipk') + ')' ])]),
+					E('div', {}, ['• Bản App mới nhất (GitHub): ', E('b', { style: 'color:' + (appNew ? '#d97706' : '#16a34a') + ';' }, [ latAppVer + (app.tag ? (' · Tag ' + app.tag) : '') ])]),
+					E('div', {}, ['• Gói cài (' + (res.pkg_mgr || 'apk/ipk') + '): ', E('span', { style: 'font-family:monospace; font-size:11.5px;' }, [ app.file ? (app.file + ' (' + fmtMB(app.size) + ')') : '—' ])]),
+					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, [ shortSha(app.sha256) ])]),
 					E('div', { style: 'color:#64748b; font-size:11.5px; margin-top:4px;' }, '⚡ Cập nhật nóng ~5 giây, KHÔNG reboot, giữ nguyên 5G/Mesh/Camera.')
 				]),
 				renderChangelogBox(app.changelog, app.published_at, '#2563eb'),
@@ -228,7 +231,7 @@ return baseclass.extend({
 							setBannerLog('starting', 'Đang khởi chạy cập nhật App...');
 							callOtaUpgradeApp(!appNew).then(handleStartRes).catch(function(e) { setBannerLog('error', String(e && e.message || e || 'Lỗi RPC OTA')); });
 						}
-					}, appNew ? ('⬆️ Cập nhật App lên ' + app.latest) : ('🔄 Cài lại App ' + (app.latest || curAppVer)))
+					}, [ appNew ? ('⬆️ Cập nhật App lên ' + app.latest) : ('🔄 Cài lại App ' + (app.latest || curAppVer)) ])
 				])
 			]));
 
@@ -237,12 +240,12 @@ return baseclass.extend({
 			cardsRow.appendChild(E('div', { style: 'padding:15px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc;' }, [
 				E('div', { style: 'font-weight:800; font-size:14px; color:#0f172a; margin-bottom:8px;' }, '💿 Kênh 2: Firmware ROM (Duydoan-IPQ-MDT)'),
 				E('div', { style: 'font-size:12.5px; color:#334155; line-height:1.75;' }, [
-					E('div', {}, ['• Nhóm ROM (nhánh): ', E('b', { style: 'color:#0f172a;' }, (rom.group || res.rom_group || 'Chưa gắn tem OTA') + ((rom.branch || res.rom_branch) ? (' (' + (rom.branch || res.rom_branch) + ' · ' + (rom.stack || res.rom_stack || 'std') + ')') : ''))]),
-					E('div', {}, ['• Mã build đang chạy: ', E('b', { style: 'color:#0f172a;' }, fmtRomBuild(curRomVer, curRomSha))]),
-					E('div', {}, ['• Mã build mới nhất: ', E('b', { style: 'color:' + (romNew ? '#d97706' : '#16a34a') + ';' }, latRomVer ? fmtRomBuild(latRomVer, latRomSha) : (rom.blocked_reason || (rom.error || 'Đang kiểm tra...')))]),
-					(latRomVer && rom.blocked_reason) ? E('div', { style: 'margin-top:4px; padding:5px 8px; border-radius:6px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:11.5px; font-weight:700;' }, '⚠️ Cảnh báo tự động nạp: ' + rom.blocked_reason) : E('span'),
-					E('div', {}, ['• Ảnh khớp board: ', E('span', { style: 'font-family:monospace; font-size:11.5px; word-break:break-all;' }, rom.image ? (rom.image + ' (' + fmtMB(rom.size) + ')') : '—')]),
-					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, shortSha(rom.sha256))])
+					E('div', {}, ['• Nhóm ROM (nhánh): ', E('b', { style: 'color:#0f172a;' }, [ (rom.group || res.rom_group || 'Chưa gắn tem OTA') + ((rom.branch || res.rom_branch) ? (' (' + (rom.branch || res.rom_branch) + ' · ' + (rom.stack || res.rom_stack || 'std') + ')') : '') ])]),
+					E('div', {}, ['• Mã build đang chạy: ', E('b', { style: 'color:#0f172a;' }, [ fmtRomBuild(curRomVer, curRomSha) ])]),
+					E('div', {}, ['• Mã build mới nhất: ', E('b', { style: 'color:' + (romNew ? '#d97706' : '#16a34a') + ';' }, [ latRomVer ? fmtRomBuild(latRomVer, latRomSha) : (rom.blocked_reason || (rom.error || 'Đang kiểm tra...')) ])]),
+					(latRomVer && rom.blocked_reason) ? E('div', { style: 'margin-top:4px; padding:5px 8px; border-radius:6px; background:#fef2f2; border:1px solid #fecaca; color:#b91c1c; font-size:11.5px; font-weight:700;' }, [ '⚠️ Cảnh báo tự động nạp: ' + rom.blocked_reason ]) : E('span'),
+					E('div', {}, ['• Ảnh khớp board: ', E('span', { style: 'font-family:monospace; font-size:11.5px; word-break:break-all;' }, [ rom.image ? (rom.image + ' (' + fmtMB(rom.size) + ')') : '—' ])]),
+					E('div', {}, ['• SHA-256: ', E('span', { style: 'font-family:monospace; font-size:11.5px; color:#64748b;' }, [ shortSha(rom.sha256) ])])
 				]),
 				renderChangelogBox(rom.changelog, rom.published_at, '#dc2626'),
 				E('div', { style: 'margin-top:10px; display:flex; gap:8px; flex-wrap:wrap;' }, [
@@ -254,7 +257,7 @@ return baseclass.extend({
 							setBannerLog('starting', 'Đang bắt đầu kiểm tra & nạp ROM...');
 							callOtaUpgradeRom(!romNew).then(handleStartRes).catch(function(e) { setBannerLog('error', String(e && e.message || e || 'Lỗi RPC OTA')); });
 						}
-					}, romNew ? ('🚀 Nâng ROM lên ' + rom.latest_version) : ('💿 Nạp lại ROM ' + (rom.latest_version || '')))
+					}, [ romNew ? ('🚀 Nâng ROM lên ' + rom.latest_version) : ('💿 Nạp lại ROM ' + (rom.latest_version || '')) ])
 				])
 			]));
 		}
@@ -271,10 +274,10 @@ return baseclass.extend({
 				var rApp = (d.app && d.app.latest) ? (d.app.current + ' → ' + d.app.latest) : (d.error || '—');
 				var rRom = (d.rom && d.rom.latest_version) ? (d.rom.current_version + ' → ' + d.rom.latest_version) : (d.error || '—');
 				return E('tr', { class: 'tr' }, [
-					E('td', { class: 'td' }, [E('b', {}, p.ip)]),
-					E('td', { class: 'td' }, (d.board_name || '—')),
-					E('td', { class: 'td' }, rApp),
-					E('td', { class: 'td' }, rRom)
+					E('td', { class: 'td' }, [E('b', {}, [ p.ip ])]),
+					E('td', { class: 'td' }, [ d.board_name || '—' ]),
+					E('td', { class: 'td' }, [ rApp ]),
+					E('td', { class: 'td' }, [ rRom ])
 				]);
 			});
 			meshBox.appendChild(E('div', { style: 'padding:12px 14px; border-radius:10px; border:1px solid #cbd5e1; background:#ffffff;' }, [
@@ -314,7 +317,7 @@ return baseclass.extend({
 							ui.addNotification(null, E('p', 'Đã lưu cấu hình OTA!'), 'info');
 						}).catch(function(e) {
 							b.disabled = false;
-							ui.addNotification(null, E('p', '❌ Lưu cấu hình OTA thất bại: ' + String(e && e.message || e || 'Lỗi RPC')), 'error');
+							ui.addNotification(null, E('p', {}, [ '❌ Lưu cấu hình OTA thất bại: ' + String(e && e.message || e || 'Lỗi RPC') ]), 'error');
 						});
 					}
 				}, '💾 Lưu Cấu Hình OTA')
@@ -337,10 +340,10 @@ return baseclass.extend({
 				callOtaImportProfile(b64).then(function(r) {
 					if (r && r.ok) {
 						setBannerLog('done', r.message || 'Khôi phục thành công!');
-						ui.addNotification(null, E('p', '✅ ' + (r.message || 'Đã khôi phục cấu hình DoanDuy!')), 'info');
+						ui.addNotification(null, E('p', {}, [ '✅ ' + (r.message || 'Đã khôi phục cấu hình DoanDuy!') ]), 'info');
 					} else {
 						setBannerLog('error', (r && r.message) || 'Khôi phục thất bại!');
-						ui.addNotification(null, E('p', '❌ ' + ((r && r.message) || 'Khôi phục thất bại!')), 'error');
+						ui.addNotification(null, E('p', {}, [ '❌ ' + ((r && r.message) || 'Khôi phục thất bại!') ]), 'error');
 					}
 				}).catch(function(e) {
 					setBannerLog('error', String(e && e.message || e || 'Lỗi RPC khôi phục'));
@@ -360,7 +363,7 @@ return baseclass.extend({
 						callOtaExportProfile().then(function(r) {
 							b.disabled = false; b.textContent = '💾 Tải Bản Sao Lưu DoanDuy (.tar.gz)';
 							if (!r || !r.ok || !r.b64) {
-								ui.addNotification(null, E('p', '❌ ' + ((r && r.message) || 'Xuất sao lưu thất bại!')), 'error');
+								ui.addNotification(null, E('p', {}, [ '❌ ' + ((r && r.message) || 'Xuất sao lưu thất bại!') ]), 'error');
 								return;
 							}
 							var raw = atob(r.b64);
@@ -372,10 +375,10 @@ return baseclass.extend({
 							a.download = r.filename || 'doanduy-profile.tar.gz';
 							document.body.appendChild(a); a.click(); document.body.removeChild(a);
 							setTimeout(function() { URL.revokeObjectURL(a.href); }, 5000);
-							ui.addNotification(null, E('p', '✅ Đã tải bản sao lưu ' + (r.filename || '') + ' (' + Math.round((r.size || 0) / 1024) + ' KB)!'), 'info');
+							ui.addNotification(null, E('p', {}, [ '✅ Đã tải bản sao lưu ' + (r.filename || '') + ' (' + Math.round((r.size || 0) / 1024) + ' KB)!' ]), 'info');
 						}).catch(function(e) {
 							b.disabled = false; b.textContent = '💾 Tải Bản Sao Lưu DoanDuy (.tar.gz)';
-							ui.addNotification(null, E('p', '❌ Lỗi xuất sao lưu: ' + String(e && e.message || e)), 'error');
+							ui.addNotification(null, E('p', {}, [ '❌ Lỗi xuất sao lưu: ' + String(e && e.message || e) ]), 'error');
 						});
 					}
 				}, '💾 Tải Bản Sao Lưu DoanDuy (.tar.gz)'),
@@ -400,8 +403,9 @@ return baseclass.extend({
 		function loadOtaStatus() {
 			callOtaStatus().then(renderAll).catch(function(e) {
 				statusBox.innerHTML = '';
-				statusBox.appendChild(E('div', { style: 'padding:12px 14px; border-radius:8px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:12.5px; font-weight:700;' },
-					'❌ Không tải được trạng thái OTA (' + String(e && e.message || e || 'Lỗi RPCD') + '). Hãy tải lại trang hoặc kiểm tra quyền RPCD.'));
+				statusBox.appendChild(E('div', { style: 'padding:12px 14px; border-radius:8px; background:#fef2f2; border:1px solid #fecaca; color:#991b1b; font-size:12.5px; font-weight:700;' }, [
+					'❌ Không tải được trạng thái OTA (' + String(e && e.message || e || 'Lỗi RPCD') + '). Hãy tải lại trang hoặc kiểm tra quyền RPCD.'
+				]));
 			});
 		}
 		pane._onShow = loadOtaStatus;
