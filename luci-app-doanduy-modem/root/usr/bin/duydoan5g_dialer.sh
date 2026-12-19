@@ -21,6 +21,7 @@ delay="${1:-0}"
 user_pdp_index="$2"
 force_apn="${3:-0}"
 user_device="$4"
+wwan_proto="${5:-}"
 
 [ -n "$interface" ] || exit 1
 if [ -n "${DUYDOAN5G_CRED_FILE:-}" ] && [ -f "$DUYDOAN5G_CRED_FILE" ]; then
@@ -35,6 +36,10 @@ fi
 [ -z "$username" ] && username=$(uci -q get "network.${interface}.username" 2>/dev/null)
 [ -z "$password" ] && password=$(uci -q get "network.${interface}.password" 2>/dev/null)
 [ -z "$user_device" ] && user_device=$(uci -q get "network.${interface}.device" 2>/dev/null)
+[ -z "$wwan_proto" ] && wwan_proto=$(uci -q get "network.${interface}.wwan_proto" 2>/dev/null)
+wwan_proto=$(printf '%s' "$wwan_proto" | tr 'A-Z' 'a-z' | tr -cd 'a-z')
+case "$wwan_proto" in mbim|xmm|dhcp|qmi) ;; *) wwan_proto="auto" ;; esac
+LSUSB_REC_PROTO=""; LSUSB_VIDPID=""; LSUSB_DESC=""; LSUSB_HOSTLESS_DHCP=0
 
 sanitize_at_val() { printf '%s' "$1" | tr -d '"\r\n;\\'; }
 apn=$(sanitize_at_val "$apn")
@@ -565,14 +570,15 @@ _slot_already_claimed_by_other() {
 }
 
 detect_endpoint() {
-    local det_tries=0
+    local det_tries=0 _mm_warned=0
     while [ "$STOP_REQ" = "0" ]; do
         _mbim_retry_pending_usb_reauth
         _mbim_retry_pending_pci_rescan
         IFNAME=""; CTRL_DEV=""; NET_DRV=""; MODE=""
         local entry d net drv has_dhcp_modem=0
+        local _best_cm_ctrl="" _best_cm_net="" _best_cm_drv="" _best_cm_mode="" _best_cm_auth="" _best_cm_pri=999 _cm_mode="" _cm_pri=50
 
-        # Resolve each control endpoint to a data link on the same physical card.
+        # Resolve each control endpoint to a data link on the same physical card (honoring lsusb/wwan_proto preference).
         for d in /dev/wwan*qmi* /dev/mhi_QMI* /dev/wwan*mbim* /dev/mhi_MBIM* /dev/cdc-wdm* /dev/qcqmi*; do
             [ -c "$d" ] || continue
             net=$(resolve_netdev_from_ctrl "$d") || continue
@@ -624,13 +630,35 @@ detect_endpoint() {
                     ;;
             esac
             case "$drv:$d" in
-                mtk_t7xx:*mbim*|mtk_t7xx:*MBIM*) MODE=mtk_pcie ;;
-                cdc_mbim:*|*:*mbim*|*:*MBIM*) MODE=cm_mbim ;;
-                *) MODE=cm_qmi ;;
+                mtk_t7xx:*mbim*|mtk_t7xx:*MBIM*) _cm_mode=mtk_pcie ;;
+                cdc_mbim:*|*:*mbim*|*:*MBIM*) _cm_mode=cm_mbim ;;
+                *) _cm_mode=cm_qmi ;;
             esac
-            CTRL_DEV=$d; IFNAME=$net; NET_DRV=$drv; USB_AUTH_ID=$_du_auth_id
-            return 0
+            _cm_pri=25
+            if [ "$user_device" = "$d" ] || [ "$user_device" = "$net" ]; then
+                _cm_pri=0
+            elif [ "$wwan_proto" = "mbim" ]; then
+                case "$_cm_mode" in cm_mbim|mtk_pcie) _cm_pri=5 ;; *) _cm_pri=40 ;; esac
+            elif [ "$wwan_proto" = "qmi" ]; then
+                case "$_cm_mode" in cm_qmi) _cm_pri=5 ;; *) _cm_pri=40 ;; esac
+            else
+                case "$_du_slot:$_cm_mode" in
+                    usb:*:cm_mbim) _cm_pri=12 ;;
+                    usb:*:cm_qmi)  _cm_pri=18 ;;
+                    pci:*:mtk_pcie) _cm_pri=10 ;;
+                    pci:*:cm_qmi)  _cm_pri=14 ;;
+                    pci:*:cm_mbim) _cm_pri=18 ;;
+                esac
+            fi
+            if [ "$_cm_pri" -lt "$_best_cm_pri" ]; then
+                _best_cm_pri="$_cm_pri"; _best_cm_ctrl="$d"; _best_cm_net="$net"
+                _best_cm_drv="$drv"; _best_cm_mode="$_cm_mode"; _best_cm_auth="$_du_auth_id"
+            fi
         done
+        if [ -n "$_best_cm_ctrl" ] && [ "$wwan_proto" != "xmm" ] && [ "$wwan_proto" != "dhcp" ]; then
+            MODE="$_best_cm_mode"; CTRL_DEV="$_best_cm_ctrl"; IFNAME="$_best_cm_net"; NET_DRV="$_best_cm_drv"; USB_AUTH_ID="$_best_cm_auth"
+            return 0
+        fi
 
         # 5. USB ECM / NCM (incl. Intel XMM L860-GL/L850-GL) / PCIe iosm / RNDIS / SierraNet / HiLink / iPhone tether
         local dhcp_slots="" _tty_sel_slot="" _best_net="" _best_drv="" _best_ctrl="" _best_pri=999 _cur_pri=50 _mac_l=""
@@ -672,6 +700,8 @@ detect_endpoint() {
                     [ -c "$_iosm_ctrl" ] || continue
                     if matches_user_device "$net" "$_iosm_ctrl" "$_ds" || { [ -n "$_tty_sel_slot" ] && [ "$_tty_sel_slot" = "$_ds" ]; }; then
                         _cur_pri=10
+                        [ "$wwan_proto" = "xmm" ] && _cur_pri=2
+                        [ "$wwan_proto" = "dhcp" ] && _cur_pri=40
                         { [ "$user_device" = "$net" ] || [ "$user_device" = "$_iosm_ctrl" ]; } && _cur_pri=0
                         if [ "$_cur_pri" -lt "$_best_pri" ]; then
                             _best_pri="$_cur_pri"; _best_net="$net"; _best_drv="$drv"; _best_ctrl="$_iosm_ctrl"
@@ -685,7 +715,14 @@ detect_endpoint() {
                     if matches_user_device "$net" "" "$_ds" || { [ -n "$_tty_sel_slot" ] && [ "$_tty_sel_slot" = "$_ds" ]; }; then
                         _cur_pri=50
                         _mac_l=$(tr "A-Z" "a-z" < "/sys/class/net/${net}/address" 2>/dev/null || true)
-                        [ "$_mac_l" = "00:00:11:12:13:14" ] && _cur_pri=1
+                        if [ "$wwan_proto" = "xmm" ]; then
+                            [ "$drv" = "cdc_ncm" ] && _cur_pri=5 || _cur_pri=60
+                            [ "$_mac_l" = "00:00:11:12:13:14" ] && _cur_pri=1
+                        elif [ "$wwan_proto" = "dhcp" ]; then
+                            [ "$_mac_l" = "00:00:11:12:13:14" ] && _cur_pri=40 || _cur_pri=5
+                        else
+                            [ "$_mac_l" = "00:00:11:12:13:14" ] && _cur_pri=1
+                        fi
                         [ "$user_device" = "$net" ] && _cur_pri=0
                         if [ "$_cur_pri" -lt "$_best_pri" ]; then
                             _best_pri="$_cur_pri"; _best_net="$net"; _best_drv="$drv"; _best_ctrl=""
@@ -696,15 +733,52 @@ detect_endpoint() {
         done
         if [ -n "$_best_net" ]; then
             IFNAME="$_best_net"; NET_DRV="$_best_drv"
+            local _bn_slot=""
+            _bn_slot=$(netdev_slot "$_best_net" 2>/dev/null || true)
+            if command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "${_bn_slot:-$_best_net}"; then
+                LSUSB_REC_PROTO="$DD_WWAN_PROTO"; LSUSB_VIDPID="$DD_WWAN_VIDPID"; LSUSB_DESC="$DD_WWAN_DESC"
+                [ "$DD_WWAN_MODE" = "hostless_dhcp" ] && LSUSB_HOSTLESS_DHCP=1
+            fi
             if [ "$_best_drv" = "iosm" ]; then
                 CTRL_DEV="$_best_ctrl"; AT_PORT="$_best_ctrl"; PROTO="xmm"; MODE="xmm_pcie"
+            elif [ "$_best_drv" = "cdc_ncm" ] && [ "${LSUSB_REC_PROTO:-}" = "xmm" ]; then
+                PROTO="xmm"; MODE="xmm_ncm"
+                [ -n "${DD_WWAN_AT:-}" ] && [ -c "${DD_WWAN_AT}" ] && AT_PORT="$DD_WWAN_AT"
             else
                 MODE="at_dhcp"
             fi
             return 0
         fi
+        if [ -n "$_best_cm_ctrl" ]; then
+            MODE="$_best_cm_mode"; CTRL_DEV="$_best_cm_ctrl"; IFNAME="$_best_cm_net"; NET_DRV="$_best_cm_drv"; USB_AUTH_ID="$_best_cm_auth"
+            return 0
+        fi
 
         det_tries=$((det_tries + 1))
+        if command -v dd_lsusb_detect_wwan >/dev/null 2>&1 && { [ "$det_tries" -eq 1 ] || [ "$det_tries" -eq 3 ] || [ $((det_tries % 15)) -eq 0 ]; }; then
+            local _ls_row="" _ls_slot="" _ls_bus="" _ls_vp="" _ls_proto="" _ls_mode="" _ls_net="" _ls_ctrl="" _ls_at="" _ls_drv="" _ls_ven="" _ls_gen="" _ls_sys="" _ls_desc=""
+            _ls_row=$(dd_lsusb_detect_wwan "${user_device:-}" 2>/dev/null | head -n 1 || true)
+            if [ -n "$_ls_row" ]; then
+                IFS='|' read -r _ls_slot _ls_bus _ls_vp _ls_proto _ls_mode _ls_net _ls_ctrl _ls_at _ls_drv _ls_ven _ls_gen _ls_sys _ls_desc <<EOF_LS_WAIT
+$_ls_row
+EOF_LS_WAIT
+                if [ "$_ls_proto" = "usbmode_switch" ] && [ -x /sbin/usbmode ]; then
+                    local _um_stamp="/tmp/dd_usbmode_$(printf '%s' "$_ls_vp" | tr -cd '0-9a-fA-F').stamp" _um_now=0 _um_prev=0
+                    _um_now=$(mono_uptime_s)
+                    [ -r "$_um_stamp" ] && _um_prev=$(tr -cd '0-9' < "$_um_stamp" 2>/dev/null || echo 0)
+                    if [ $((_um_now - ${_um_prev:-0})) -ge 60 ] || [ "${_um_prev:-0}" -eq 0 ]; then
+                        printf '%s\n' "$_um_now" > "$_um_stamp" 2>/dev/null || true
+                        logger -t duydoan5g "[LSUSB] Phát hiện USB WWAN 4G chưa chuyển mode CD-ROM (${_ls_vp} ${_ls_desc}) -> chạy usbmode -s"
+                        run_to 5 /sbin/usbmode -s >/dev/null 2>&1 || true
+                        sleep 3
+                        continue
+                    fi
+                elif [ "$_ls_proto" = "modemmanager" ] && [ "$det_tries" -ge 3 ] && [ "$_mm_warned" -eq 0 ]; then
+                    _mm_warned=1
+                    logger -t duydoan5g "[LSUSB] Card WWAN 4G (${_ls_vp} ${_ls_desc}) chỉ lộ cổng Serial (${_ls_at:-tty}) không có netdev -> khuyến nghị dùng proto modemmanager hoặc đổi USB composition"
+                fi
+            fi
+        fi
         # Reject /dev/... selector ONLY when it positively resolves to an attached DHCP-only ECM/RNDIS device (NEVER blocking an absent/enumerating pinned QMI/MBIM modem!)
         case "$user_device" in
             /dev/*)
@@ -1040,9 +1114,9 @@ find_working_at_port() {
         0e8d:7126) prio_ifnums="06 03 04" ;;
         2c7c:0457) prio_ifnums="02 07" ;;
         2c7c:0800|2c7c:0900|2c7c:0125|2c7c:0121|2c7c:0306|2c7c:0512|2c7c:0620|2c7c:030b|2c7c:030e|2c7c:0316|2c7c:0435|2c7c:6005) prio_ifnums="02 03" ;;
-        2c7c:0801) prio_ifnums="02 03 04" ;;
+        2c7c:0801|2c7c:0901|2c7c:6001|2c7c:6002|2c7c:6026) prio_ifnums="02 03 04" ;;
         1199:68c0|1199:9041|1199:9051|1199:9055|1199:9071|1199:9079|1199:9091|1199:90b1|1199:90d2|1199:90d3) prio_ifnums="02 03" ;;
-        8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) prio_ifnums="06 04 08 02 00" ;;
+        8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009|2cb7:000a|2cb7:0210|1199:a001|1519:0452) prio_ifnums="06 04 08 02 00" ;;
         2cb7:0104|2cb7:0105|2cb7:0106|2cb7:010a|2cb7:010d|2cb7:0112) prio_ifnums="02 03" ;;
         413c:81d7|413c:81d8|413c:81e0|413c:81e4|413c:81e5|413c:81e6|413c:81e7|413c:81eb|413c:81ec|413c:8213|413c:8215|0489:e0b4|0489:e0b5|0489:e0c3) prio_ifnums="02 03 04" ;;
         1e0e:9001) prio_ifnums="02 03" ;;
@@ -1218,20 +1292,20 @@ detect_modem_profile() {
             ;;
         *#2c7c:*|*#1eac:*|*Quectel*)
             MODEM_VENDOR="quectel"
-            case "$ATI_INFO" in
+            case "${USB_PID:-}|${ATI_INFO}" in
                 *RG801*|*RG500H*|*HiSilicon*|*Hisilicon*) MODEM_PLATFORM="hisilicon" ;;
-                *RM500U*|*RG500U*|*RG200U*|*EC200U*|*Unisoc*) MODEM_PLATFORM="unisoc" ;;
+                0901*|6001*|6002*|6005*|6026*|*RM500U*|*RG500U*|*RG200U*|*EC200*|*EG915U*|*Unisoc*) MODEM_PLATFORM="unisoc" ;;
                 *) MODEM_PLATFORM="qualcomm" ;;
             esac
             ;;
-        *#8087:*|*#8086:7560*|*#8086:7360*|*#iosm#*|*XMM7560*|*XMM7360*|*XMM7*)
+        *#8087:*|*#8086:7560*|*#8086:7360*|*#1519:0452*|*#1199:a001*|*#iosm#*|*XMM7560*|*XMM7360*|*XMM7*|*EM7345*)
             MODEM_VENDOR="fibocom"
             MODEM_PLATFORM="intel"
             ;;
-        *#2cb7:*|*#1508:*|*Fibocom*|*FIBOCOM*|*L860*|*L850*)
+        *#2cb7:*|*#1508:*|*Fibocom*|*FIBOCOM*|*L860*|*L850*|*L830*)
             MODEM_VENDOR="fibocom"
             case "${USB_PID:-}|${ATI_INFO}" in
-                0007*|0009*|095a*|*L850*|*L860*|*XMM*) MODEM_PLATFORM="intel" ;;
+                0007*|0009*|000a*|0210*|095a*|*L850*|*L860*|*L830*|*XMM*) MODEM_PLATFORM="intel" ;;
                 *FM350*|*T700*|*MTK*)
                     MODEM_PLATFORM="mediatek"
                     [ "$NET_DRV" = "mtk_t7xx" ] && MODEM_PDP_IDX="0" || MODEM_PDP_IDX="1"
@@ -1305,6 +1379,30 @@ detect_modem_profile() {
             MODEM_VENDOR="neoway"
             MODEM_PLATFORM="unisoc"
             ;;
+        *#19d2:*|*ZTE*|*MF286*|*MF79*|*ME3630*|*ZM8620*)
+            MODEM_VENDOR="zte"
+            MODEM_PLATFORM="lte"
+            ;;
+        *#1bbb:*|*Alcatel*|*TCL*)
+            MODEM_VENDOR="alcatel"
+            MODEM_PLATFORM="lte"
+            ;;
+        *#2001:*|*D-Link*|*DWM-*)
+            MODEM_VENDOR="dlink"
+            MODEM_PLATFORM="lte"
+            ;;
+        *#2357:*|*TP-Link*)
+            MODEM_VENDOR="tplink"
+            MODEM_PLATFORM="lte"
+            ;;
+        *#2cd2:*|*MikroTik*|*R11e*)
+            MODEM_VENDOR="mikrotik"
+            MODEM_PLATFORM="lte"
+            ;;
+        *#1546:*|*u-blox*|*TOBY*|*LARA*)
+            MODEM_VENDOR="ublox"
+            MODEM_PLATFORM="lte"
+            ;;
         *Air724*|*OpenLuat*)
             MODEM_VENDOR="openluat"
             MODEM_PLATFORM="unisoc"
@@ -1315,7 +1413,7 @@ detect_modem_profile() {
     [ -n "$user_pdp_index" ] && MODEM_PDP_IDX="$user_pdp_index"
     if [ "${MODE:-}" = "at_dhcp" ] && [ "$MODEM_VENDOR" = "fibocom" ] && [ "$MODEM_PLATFORM" = "mediatek" ]; then
         MODE="fm350_usb"
-    elif { [ "${MODE:-}" = "at_dhcp" ] || [ "${MODE:-}" = "xmm_usb" ] || [ "${MODE:-}" = "xmm_ncm" ] || [ "${MODE:-}" = "xmm_pcie" ] || [ "${PROTO:-}" = "xmm" ]; } && { [ "$NET_DRV" = "cdc_ncm" ] || [ "$NET_DRV" = "iosm" ]; } && { [ "$MODEM_PLATFORM" = "intel" ] || [ "$NET_DRV" = "iosm" ] || [ "${USB_VID:-}" = "8087" ] || [ "${PCI_VID:-}" = "8086" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0007" ] || [ "${USB_VID:-}:${USB_PID:-}" = "2cb7:0009" ]; }; then
+    elif { [ "${MODE:-}" = "at_dhcp" ] || [ "${MODE:-}" = "xmm_usb" ] || [ "${MODE:-}" = "xmm_ncm" ] || [ "${MODE:-}" = "xmm_pcie" ] || [ "${PROTO:-}" = "xmm" ]; } && { [ "$NET_DRV" = "cdc_ncm" ] || [ "$NET_DRV" = "iosm" ]; } && { [ "$MODEM_PLATFORM" = "intel" ] || [ "$NET_DRV" = "iosm" ] || { command -v dd_is_xmm_vidpid >/dev/null 2>&1 && dd_is_xmm_vidpid "${USB_VID:-$PCI_VID}" "${USB_PID:-$PCI_DID}"; } }; then
         MODEM_VENDOR="fibocom"
         MODEM_PLATFORM="intel"
         [ "$NET_DRV" = "iosm" ] && MODE="xmm_pcie" || MODE="xmm_ncm"
@@ -1516,6 +1614,8 @@ META_SLOT='$(san_meta "${slot:-}")'
 META_CARD_ID='$(san_meta "$m_card_id")'
 META_CARD_KEY='$(san_meta "$m_card_key")'
 META_PDP_IDX='$(san_meta "${MODEM_PDP_IDX:-1}")'
+META_REC_PROTO='$(san_meta "${LSUSB_REC_PROTO:-}")'
+META_LSUSB_DESC='$(san_meta "${LSUSB_DESC:-}")'
 EOF
     chmod 644 "$meta_tmp" 2>/dev/null || true
     if mv -f "$meta_tmp" "/tmp/duydoan5g_modem_meta_${interface}" 2>/dev/null; then
@@ -2054,7 +2154,7 @@ at_dial_activate() {
             cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$apn\""
             act_cmd="AT#ICMAUTOCONN=1,$cid"
             ;;
-        gosuncn)
+        gosuncn|zte)
             cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$apn\""
             act_cmd="AT+ZECMCALL=1"
             ;;
@@ -2103,7 +2203,7 @@ at_hangup() {
             ;;
         meig) hcmd="AT\$QCRMCALL=0,0,3,2,$cid" ;;
         neoway) hcmd='AT$MYUSBNETACT=0,0' ;;
-        gosuncn) hcmd="AT+ZECMCALL=0" ;;
+        gosuncn|zte) hcmd="AT+ZECMCALL=0" ;;
         sierra) hcmd="AT!SCACT=0,$cid" ;;
         thales) hcmd="AT^SWWAN=0,$cid" ;;
         *) return 0 ;;
@@ -4726,7 +4826,7 @@ reexec_on_vanish() {
             export DUYDOAN5G_CRED_FILE="$cred_f"
         fi
     fi
-    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device"
+    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device" "$wwan_proto"
 }
 
 run_mtk_pcie_dial() {
@@ -5578,7 +5678,7 @@ EOF_XMM_RDP2
 # [/VERIFIED-GOLDEN]
 
 run_at_dhcp_monitor() {
-    if [ "$MODE" != "phone_dhcp" ]; then
+    if [ "$MODE" != "phone_dhcp" ] && { [ "${LSUSB_HOSTLESS_DHCP:-0}" != "1" ] || [ -c "${AT_PORT:-}" ]; }; then
         wait_for_sim_if_missing || true
         [ "$STOP_REQ" = "0" ] && [ -n "$(uci -q get "network.${interface}" 2>/dev/null || true)" ] || return 0
         at_dial_activate
@@ -5590,7 +5690,8 @@ run_at_dhcp_monitor() {
     touch "$DIALING_FLAG" 2>/dev/null || true
     dd_phase_set "DIAL" "dhcp_monitor"
 
-    local check_cid="$MODEM_PDP_IDX" is_auto=0 want_v4=1 want_v6=0 pdp_miss=0 cgp v4 v6 cur_sig last_sig="" prev_carrier="" cur_carrier=""
+    local check_cid="$MODEM_PDP_IDX" is_auto=0 had_initial_at=0 at_boot_retries=0 want_v4=1 want_v6=0 pdp_miss=0 cgp v4 v6 cur_sig last_sig="" prev_carrier="" cur_carrier=""
+    [ -c "${AT_PORT:-}" ] && had_initial_at=1
     case "$pdptype" in
         ip|ipv4) want_v6=0 ;;
         ipv6)    want_v4=0; want_v6=1 ;;
@@ -5601,7 +5702,10 @@ run_at_dhcp_monitor() {
     fi
     [ "$MODEM_VENDOR" = "simcom" ] && [ "$MODEM_PLATFORM" = "qualcomm" ] && check_cid="6"
     [ "$MODEM_VENDOR" = "neoway" ] && check_cid="1"
-    if [ "$MODE" = "phone_dhcp" ] || [ "$MODEM_VENDOR" = "openluat" ] || { [ "$MODEM_VENDOR" = "huawei" ] && [ "$MODEM_PLATFORM" = "unisoc" ]; }; then
+    if [ "$MODE" = "phone_dhcp" ] || [ "${LSUSB_HOSTLESS_DHCP:-0}" = "1" ] || [ "$MODEM_VENDOR" = "openluat" ] || { [ "$MODEM_VENDOR" = "huawei" ] && [ "$MODEM_PLATFORM" = "unisoc" ]; }; then
+        if [ "$MODE" != "phone_dhcp" ] && [ "${LSUSB_HOSTLESS_DHCP:-0}" = "1" ]; then
+            logger -t duydoan5g "[LSUSB] Card DHCP 4G trên $IFNAME (${USB_VID:-}:${USB_PID:-}) chạy chế độ Hostless Auto-DHCP (không dùng cổng AT)"
+        fi
         is_auto=1
     fi
 
@@ -5616,7 +5720,9 @@ run_at_dhcp_monitor() {
     [ "$want_v6" = "1" ] && ensure_dynamic_dhcpv6
 
     while [ "$STOP_REQ" = "0" ] && [ -d "${WWAN_SYSFS:-/sys}/class/net/$IFNAME" ]; do
-        [ "$is_auto" = "1" ] || [ -c "${AT_PORT:-}" ] || break
+        if [ "$is_auto" != "1" ] && [ "$had_initial_at" = "1" ] && [ ! -c "${AT_PORT:-}" ]; then
+            break
+        fi
         if [ "$want_v4" = "1" ] && { [ -z "$UDHCPC_PID" ] || ! kill -0 "$UDHCPC_PID" 2>/dev/null; }; then
             INTERFACE="$interface" /sbin/udhcpc -f -p "$UDHCPC_PID_FILE" -i "$IFNAME" -s /lib/netifd/dhcp.script >/dev/null 2>&1 7>&- 8>&- &
             UDHCPC_PID=$!
@@ -5639,7 +5745,21 @@ run_at_dhcp_monitor() {
         fi
         [ -n "$cur_carrier" ] && prev_carrier="$cur_carrier"
         [ "$is_auto" = "1" ] && continue
-        [ -c "$AT_PORT" ] || break
+        if [ ! -c "${AT_PORT:-}" ]; then
+            [ "$had_initial_at" = "1" ] && break
+            at_boot_retries=$((at_boot_retries + 1))
+            at_dial_activate
+            if [ -c "${AT_PORT:-}" ]; then
+                had_initial_at=1
+                [ -n "$UDHCPC_PID" ] && kill -USR1 "$UDHCPC_PID" 2>/dev/null || true
+            elif [ "$at_boot_retries" -ge 4 ]; then
+                logger -t duydoan5g "[LSUSB] Card DHCP 4G trên $IFNAME (${USB_VID:-}:${USB_PID:-}) không phản hồi AT sau 4 lượt dò -> chuyển sang Hostless Auto-DHCP"
+                is_auto=1
+                continue
+            else
+                continue
+            fi
+        fi
 
         cgp=$(safe_at_once "$AT_PORT" "AT+CGPADDR=$check_cid")
         [ -n "$cgp" ] || continue
@@ -5693,7 +5813,7 @@ is_usb_phone_tether() {
         12d1:14db|12d1:14dc) return 0 ;;
     esac
     case "$USB_VID" in
-        0e8d|2c7c|2cb7|8087|1508|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|05c6|12d1)
+        0e8d|2c7c|2cb7|8087|1508|1519|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|0489|05c6|12d1|19d2|1bbb|2001|2357|2cd2|1546)
             return 1 ;;
     esac
     return 0
@@ -5711,6 +5831,11 @@ if is_usb_phone_tether; then
 fi
 # All profiles for this card share one lock, even when it exposes QMI and MBIM.
 slot=$(netdev_slot "$IFNAME") || slot="net:$IFNAME"
+if [ -z "${LSUSB_REC_PROTO:-}" ] && command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "$slot"; then
+    LSUSB_REC_PROTO="$DD_WWAN_PROTO"; LSUSB_VIDPID="$DD_WWAN_VIDPID"; LSUSB_DESC="$DD_WWAN_DESC"
+    [ "$DD_WWAN_MODE" = "hostless_dhcp" ] && LSUSB_HOSTLESS_DHCP=1
+fi
+logger -t duydoan5g "[LSUSB] Xác định card WWAN slot=${slot} id=${LSUSB_VIDPID:-auto} (${LSUSB_DESC:-WWAN}) -> proto=${LSUSB_REC_PROTO:-auto} (pref=${wwan_proto}), mode=${MODE}, net=${IFNAME}, drv=${NET_DRV}"
 if dd_other_slot_active_fd_owner; then
     logger -t duydoan5g "Refusing duplicate control-FD open on $slot ($interface): another interface owns active session"
     rm -f "$UDHCPC_PID_FILE" "$PID_FILE" "$ID_FILE"

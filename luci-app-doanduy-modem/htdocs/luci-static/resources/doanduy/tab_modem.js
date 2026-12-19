@@ -63,31 +63,68 @@ return baseclass.extend({
             ])
         ]);
 
-        // 3. Giao thức Interface Modem
-        var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; max-width: 360px; height: 38px; font-weight: 700; border-radius: 6px;' }, [
+        // 3. Giao thức Interface Modem (hỗ trợ tự động quét lsusb & USB/PCIe descriptors cho Card WWAN 4G/5G)
+        function formatLsusbProtoLabel(recProto, dialMode) {
+            var rp = String(recProto || '').toLowerCase();
+            var dm = String(dialMode || '').toLowerCase();
+            if (rp === 'mbim') return 'MBIM (' + (dm === 'mtk_pcie' ? 'PCIe T7xx MBIM' : 'CDC-MBIM 4G/5G') + ')';
+            if (rp === 'xmm') return 'Intel XMM (' + (dm === 'xmm_pcie' ? 'PCIe iosm' : 'USB NCM + ttyACM') + ')';
+            if (rp === 'dhcp') return 'DHCP (' + (dm === 'hostless_dhcp' ? '4G Hostless ECM/RNDIS/HiLink' : '4G AT + ECM/RNDIS/NCM') + ')';
+            if (rp === 'qmi') return 'QMI (Qualcomm QMI / MHI)';
+            if (rp === 'modemmanager') return 'ModemManager (4G Serial TTY)';
+            if (rp === 'usbmode_switch') return 'USB CD-ROM (Cần usbmode -s)';
+            return rp || 'Auto';
+        }
+        function renderLsusbBannerText(lsObj) {
+            if (!lsObj || lsObj.detected !== true) {
+                return '🔎 Quét lsusb / PCIe: Chưa phát hiện card WWAN 4G/5G (hoặc đang khởi tạo bus)';
+            }
+            var parts = [];
+            if (lsObj.gen) parts.push('[' + lsObj.gen + ']');
+            if (lsObj.vid_pid) parts.push(lsObj.vid_pid);
+            if (lsObj.desc) parts.push(lsObj.desc);
+            if (lsObj.slot) parts.push(lsObj.slot);
+            if (lsObj.driver) parts.push('drv: ' + lsObj.driver);
+            if (lsObj.netdev) parts.push('net: ' + lsObj.netdev);
+            return '🔎 Quét lsusb: ' + parts.join(' · ') + ' → Khuyến nghị: ' + formatLsusbProtoLabel(lsObj.rec_proto, lsObj.dial_mode);
+        }
+        var lsusbBannerEl = E('div', {
+            style: 'font-size: 12px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; font-family: monospace;'
+        }, [renderLsusbBannerText(portsData && portsData.lsusb_wwan)]);
+
+        var ifaceSelect = E('select', { class: 'cbi-input-select', style: 'width: 100%; max-width: 440px; height: 38px; font-weight: 700; border-radius: 6px;' }, [
+            E('option', { value: 'auto_lsusb|auto' }, '🔍 Tự Động Quét lsusb & Áp Đúng Proto Theo Card (4G/5G: MBIM · XMM · DHCP · MM · QMI)'),
             E('option', { value: 'wwan_smart|auto' }, '⭐ WWAN Smart Tự Động (Tất Cả Modem 4G/5G, L860-GL XMM, PCIe, USB, Điện thoại)'),
-            E('option', { value: 'xmm|auto' }, 'Fibocom L860-GL / L850-GL 4G LTE-A (Intel XMM / ttyACM + NCM)'),
+            E('option', { value: 'duydoan_mbim|auto' }, '4G/5G MBIM Thông Minh (Sierra EM7455/EM919x · Dell DW5821e · Fibocom · Telit)'),
+            E('option', { value: 'xmm|auto' }, '4G LTE-A Intel XMM (Fibocom L860-GL / L850-GL / L830-EB · ttyACM + NCM)'),
+            E('option', { value: 'duydoan_dhcp|auto' }, '4G DHCP Thông Minh (ECM / RNDIS / HiLink / Quectel EC200 / Huawei / ZTE)'),
+            E('option', { value: 'duydoan_qmi|auto' }, '4G/5G QMI Thông Minh (Quectel EC25/EP06/RM500Q/RM520N · SIMCom)'),
             E('option', { value: 'xmm|wwan0' }, 'Fibocom FM350-GL 5G USB (proto: xmm / wwan0)'),
-            E('option', { value: 'mbim|wwan0' }, 'MBIM / Sierra EM919x / PCIe 5G (proto: mbim / wwan0)'),
             E('option', { value: 'quectel|wwan0' }, 'Quectel RM500Q / RM520N (proto: quectel / wwan0)'),
-            E('option', { value: 'qmi|wwan0' }, 'QMI / Chuẩn cũ (proto: qmi / wwan0)'),
-            E('option', { value: 'modemmanager|wwan0' }, 'ModemManager Tự Động (proto: modemmanager / wwan0)'),
-            E('option', { value: 'ecm|auto' }, 'ECM / Driver chuẩn (proto: dhcp / tự tìm usb0/usb1)'),
-            E('option', { value: 'rndis|auto' }, 'RNDIS / Tethering USB (proto: dhcp / tự tìm usb0/usb1)')
+            E('option', { value: 'mbim|auto' }, 'MBIM Gốc OpenWrt (proto: mbim / tự tìm cdc-wdm đúng khe)'),
+            E('option', { value: 'qmi|auto' }, 'QMI Gốc OpenWrt (proto: qmi / tự tìm cdc-wdm đúng khe)'),
+            E('option', { value: 'modemmanager|auto' }, 'ModemManager 4G/5G (proto: modemmanager / gắn sysfs tự động)'),
+            E('option', { value: 'ecm|auto' }, 'ECM / DHCP Gốc OpenWrt (proto: dhcp / tự tìm usb0/eth1/wwan0 đúng khe)'),
+            E('option', { value: 'rndis|auto' }, 'RNDIS / Tethering USB Gốc (proto: dhcp / tự tìm rndis0/usb0 đúng khe)')
         ]);
         (function hydrateIfaceSelect() {
             var ap = String((smsRes && smsRes.act_proto) || '').toLowerCase();
+            var awp = String((smsRes && smsRes.act_wwan_proto) || 'auto').toLowerCase();
             var ad = String((smsRes && smsRes.act_device) || '').trim();
             var cand = '';
-            if (ap === 'mbim') cand = 'mbim|wwan0';
-            else if (ap === 'qmi') cand = 'qmi|wwan0';
-            else if (ap === 'modemmanager') cand = 'modemmanager|wwan0';
+            if (ap === 'mbim') cand = 'mbim|auto';
+            else if (ap === 'qmi') cand = 'qmi|auto';
+            else if (ap === 'modemmanager') cand = 'modemmanager|auto';
             else if (ap === 'ncm') cand = 'xmm|auto';
             else if (ap === 'xmm') cand = (ad === 'wwan0') ? 'xmm|wwan0' : 'xmm|auto';
             else if (ap === 'quectel') cand = 'quectel|wwan0';
             else if (ap === 'dhcp') cand = 'ecm|auto';
             else if (ap === 'duydoan5g') {
-                if (ad === 'wwan0') {
+                if (awp === 'mbim') cand = 'duydoan_mbim|auto';
+                else if (awp === 'xmm') cand = (ad === 'wwan0') ? 'xmm|wwan0' : 'xmm|auto';
+                else if (awp === 'dhcp') cand = 'duydoan_dhcp|auto';
+                else if (awp === 'qmi') cand = 'duydoan_qmi|auto';
+                else if (ad === 'wwan0') {
                     var mHint = String(((rfStatus && rfStatus.vendor) || '') + ' ' + ((rfStatus && rfStatus.model) || '')).toLowerCase();
                     cand = (mHint.indexOf('fibocom') !== -1 || mHint.indexOf('fm350') !== -1) ? 'xmm|wwan0' : 'quectel|wwan0';
                 } else {
@@ -131,12 +168,13 @@ return baseclass.extend({
         }, '🚀 Áp Dụng Interface');
 
         var ifaceSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
-            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '🌐 Giao Thức Interface Modem:'),
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 8px; color: #1e293b;' }, '🌐 Giao Thức Interface Modem (Quét lsusb 4G/5G):'),
+            lsusbBannerEl,
             E('div', { style: 'display: flex; align-items: center; gap: 10px; flex-wrap: wrap;' }, [
                 ifaceSelect,
                 saveIfaceBtn
             ]),
-            E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 6px;' }, '• Sierra EM919x -> MBIM (wwan0) & AT /dev/ttyUSB0')
+            E('div', { style: 'font-size: 12px; color: #64748b; margin-top: 6px;' }, '• Card 4G tự phân loại theo lsusb & driver: MBIM (Sierra/Dell/Fibocom), Intel XMM (L860/L850/L830), DHCP (ECM/RNDIS/HiLink), ModemManager & QMI')
         ]);
 
         // 3.1. Đổi Tên Giao Diện WAN / Modem
@@ -313,6 +351,12 @@ return baseclass.extend({
                     pdata.ports_meta.forEach(function(m) {
                         if (m && m.port) portsMetaMap[m.port] = m;
                     });
+                }
+                if (pdata.lsusb_wwan) {
+                    lsusbBannerEl.textContent = renderLsusbBannerText(pdata.lsusb_wwan);
+                    if (!currentCardModel && pdata.lsusb_wwan.detected === true && pdata.lsusb_wwan.desc) {
+                        currentCardModel = pdata.lsusb_wwan.desc;
+                    }
                 }
                 if (!currentCardId && pdata.card_id) currentCardId = pdata.card_id;
                 var nextList = (pdata.ports && pdata.ports.length > 0) ? pdata.ports : (pdata.available_ports || []);

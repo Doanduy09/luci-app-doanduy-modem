@@ -290,4 +290,222 @@ sed -n '/^extract_xdns_servers() {$/,/^}$/p' "$dialer" >> "$fixture/xmm_fn.sh"
 )
 grep -q '/dev/ttyACM\*' luci-app-doanduy-modem/root/lib/netifd/proto/duydoan5g.sh
 
-echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, XMM ttyACM2/XDNS/NCM, per-slot AT lock, and ambiguous link checks passed.'
+# 7. [r216] lsusb + sysfs 4G/5G WWAN protocol classifier (mbim / xmm / dhcp hostless & at_dhcp / modemmanager / qmi / usbmode_switch)
+(
+    ls_fix="$fixture/lsusb_matrix"
+    ls_sys="$ls_fix/sys"
+    ls_dev="$ls_fix/dev"
+    mkdir -p "$ls_sys/bus/usb/devices" "$ls_sys/bus/pci/devices" "$ls_sys/class/net" "$ls_sys/class/usbmisc" "$ls_sys/class/tty" "$ls_dev"
+    for drv_n in qmi_wwan cdc_mbim cdc_ncm huawei_cdc_ncm cdc_ether rndis_host option; do
+        mkdir -p "$ls_sys/bus/usb/drivers/$drv_n"
+    done
+
+    mk_usb_if() {
+        _s="$1"; _if="$2"; _cls="$3"; _sub="$4"; _prt="$5"; _ifn="$6"; _drv="$7"
+        _p="$ls_sys/devices/usb1/${_s}/${_s}:1.${_if}"
+        mkdir -p "$_p"
+        printf '%s\n' "$_cls" > "$_p/bInterfaceClass"
+        printf '%s\n' "$_sub" > "$_p/bInterfaceSubClass"
+        printf '%s\n' "$_prt" > "$_p/bInterfaceProtocol"
+        printf '%s\n' "$_ifn" > "$_p/bInterfaceNumber"
+        if [ -n "$_drv" ]; then
+            ln -sf "$ls_sys/bus/usb/drivers/$_drv" "$_p/driver"
+        fi
+    }
+    mk_usb_dev() {
+        _s="$1"; _v="$2"; _p="$3"
+        mkdir -p "$ls_sys/devices/usb1/$_s"
+        printf '%s\n' "$_v" > "$ls_sys/devices/usb1/$_s/idVendor"
+        printf '%s\n' "$_p" > "$ls_sys/devices/usb1/$_s/idProduct"
+        printf 'ef\n' > "$ls_sys/devices/usb1/$_s/bDeviceClass"
+        ln -sf "$ls_sys/devices/usb1/$_s" "$ls_sys/bus/usb/devices/$_s"
+    }
+
+    # (a) 4G Dual QMI+MBIM on Sierra EM7455 (1199:9071) -> MUST prefer MBIM (wwan1 + cdc-wdm1)
+    mk_usb_dev "1-1" "1199" "9071"
+    mk_usb_if "1-1" "2" "ff" "ff" "ff" "02" "option"
+    mkdir -p "$ls_sys/devices/usb1/1-1/1-1:1.2/ttyUSB0"; : > "$ls_dev/ttyUSB0"
+    mk_usb_if "1-1" "3" "ff" "ff" "ff" "03" "qmi_wwan"
+    mkdir -p "$ls_sys/devices/usb1/1-1/1-1:1.3/net/wwan0" "$ls_sys/devices/usb1/1-1/1-1:1.3/usbmisc/cdc-wdm0"
+    ln -sf "$ls_sys/devices/usb1/1-1/1-1:1.3" "$ls_sys/class/net/wwan0"
+    : > "$ls_dev/cdc-wdm0"
+    mk_usb_if "1-1" "12" "02" "0e" "00" "0c" "cdc_mbim"
+    mkdir -p "$ls_sys/devices/usb1/1-1/1-1:1.12/net/wwan1" "$ls_sys/devices/usb1/1-1/1-1:1.12/usbmisc/cdc-wdm1"
+    ln -sf "$ls_sys/devices/usb1/1-1/1-1:1.12" "$ls_sys/class/net/wwan1"
+    : > "$ls_dev/cdc-wdm1"
+
+    # (b) 4G Fibocom L860-GL (8087:095a) in XMM NCM mode -> xmm / xmm_ncm / ttyACM2
+    mk_usb_dev "1-2" "8087" "095a"
+    mk_usb_if "1-2" "0" "02" "0d" "00" "00" "cdc_ncm"
+    mkdir -p "$ls_sys/devices/usb1/1-2/1-2:1.0/net/wwan2"
+    mk_usb_if "1-2" "2" "02" "02" "01" "02" ""
+    mkdir -p "$ls_sys/devices/usb1/1-2/1-2:1.2/tty/ttyACM0"; : > "$ls_dev/ttyACM0"
+    mk_usb_if "1-2" "6" "02" "02" "01" "06" ""
+    mkdir -p "$ls_sys/devices/usb1/1-2/1-2:1.6/tty/ttyACM2"; : > "$ls_dev/ttyACM2"
+
+    # (c) 4G Fibocom L850-GL (2cb7:0007) switched to MBIM mode (02:0e) -> MUST pick mbim, NOT xmm!
+    mk_usb_dev "1-3" "2cb7" "0007"
+    mk_usb_if "1-3" "0" "02" "0e" "00" "00" "cdc_mbim"
+    mkdir -p "$ls_sys/devices/usb1/1-3/1-3:1.0/net/wwan3" "$ls_sys/devices/usb1/1-3/1-3:1.0/usbmisc/cdc-wdm2"
+    : > "$ls_dev/cdc-wdm2"
+    mk_usb_if "1-3" "2" "02" "02" "01" "02" ""
+    mkdir -p "$ls_sys/devices/usb1/1-3/1-3:1.2/tty/ttyACM3"; : > "$ls_dev/ttyACM3"
+
+    # (d) 4G Huawei E3372h Stick NCM (12d1:1506) -> non-XMM NCM MUST pick dhcp / at_dhcp, NEVER xmm!
+    mk_usb_dev "1-4" "12d1" "1506"
+    mk_usb_if "1-4" "0" "ff" "02" "12" "00" "option"
+    mkdir -p "$ls_sys/devices/usb1/1-4/1-4:1.0/ttyUSB1"; : > "$ls_dev/ttyUSB1"
+    mk_usb_if "1-4" "1" "ff" "02" "16" "01" "huawei_cdc_ncm"
+    mkdir -p "$ls_sys/devices/usb1/1-4/1-4:1.1/net/wwan4"
+
+    # (e) 4G Hostless DHCP: ZTE MF79U (19d2:1405 rndis_host, no AT TTY) & Quectel EC200A (2c7c:0901 cdc_ether, no AT TTY)
+    mk_usb_dev "1-5" "19d2" "1405"
+    mk_usb_if "1-5" "0" "e0" "01" "03" "00" "rndis_host"
+    mkdir -p "$ls_sys/devices/usb1/1-5/1-5:1.0/net/usb0"
+    mk_usb_dev "1-6" "2c7c" "0901"
+    mk_usb_if "1-6" "0" "02" "06" "00" "00" "cdc_ether"
+    mkdir -p "$ls_sys/devices/usb1/1-6/1-6:1.0/net/eth1"
+
+    # (f) 4G AT+DHCP: Quectel EC25 (2c7c:0125 usbnet=1 cdc_ether + ttyUSB2)
+    mk_usb_dev "1-7" "2c7c" "0125"
+    mk_usb_if "1-7" "2" "ff" "ff" "ff" "02" "option"
+    mkdir -p "$ls_sys/devices/usb1/1-7/1-7:1.2/ttyUSB2"; : > "$ls_dev/ttyUSB2"
+    mk_usb_if "1-7" "4" "02" "06" "00" "04" "cdc_ether"
+    mkdir -p "$ls_sys/devices/usb1/1-7/1-7:1.4/net/usb1"
+
+    # (g) 4G Serial-only ModemManager: Huawei E169 (12d1:1001 ttyUSB3, no netdev)
+    mk_usb_dev "1-8" "12d1" "1001"
+    mk_usb_if "1-8" "0" "ff" "ff" "ff" "00" "option"
+    mkdir -p "$ls_sys/devices/usb1/1-8/1-8:1.0/ttyUSB3"; : > "$ls_dev/ttyUSB3"
+
+    export WWAN_SYSFS="$ls_sys"
+    export WWAN_DEV_ROOT="$ls_dev"
+    export DOANDUY_LSUSB_OUT='Bus 001 Device 002: ID 1199:9071 Sierra Wireless, Inc. AirPrime EM7455
+Bus 001 Device 003: ID 8087:095a Intel Corp. Fibocom L860-GL LTE-A
+Bus 001 Device 004: ID 2cb7:0007 Fibocom L850-GL (MBIM)
+Bus 001 Device 005: ID 12d1:1506 Huawei Technologies Co., Ltd. E3372h Stick
+Bus 001 Device 006: ID 19d2:1405 ZTE WCDMA Technologies MSM MF79U LTE
+Bus 001 Device 007: ID 2c7c:0901 Quectel Wireless Solutions EC200A-EU
+Bus 001 Device 008: ID 2c7c:0125 Quectel Wireless Solutions Co., Ltd. EC25 LTE
+Bus 001 Device 009: ID 12d1:1001 Huawei Technologies Co., Ltd. E169/E620/E800 HSDPA
+Bus 001 Device 010: ID 12d1:1f01 Huawei Technologies Co., Ltd. E353/E3131 (Mass storage mode)'
+
+    dd_lsusb_eval_slot "usb:1-1"
+    [ "$DD_WWAN_PROTO" = "mbim" ] && [ "$DD_WWAN_MODE" = "cm_mbim" ] && [ "$DD_WWAN_NETDEV" = "wwan1" ] && [ "$DD_WWAN_CTRL" = "$ls_dev/cdc-wdm1" ]
+    [ "$DD_WWAN_DESC" = "Sierra Wireless, Inc. AirPrime EM7455" ]
+
+    dd_lsusb_eval_slot "usb:1-2"
+    [ "$DD_WWAN_PROTO" = "xmm" ] && [ "$DD_WWAN_MODE" = "xmm_ncm" ] && [ "$DD_WWAN_NETDEV" = "wwan2" ] && [ "$DD_WWAN_AT" = "$ls_dev/ttyACM2" ]
+
+    dd_lsusb_eval_slot "usb:1-3"
+    [ "$DD_WWAN_PROTO" = "mbim" ] && [ "$DD_WWAN_MODE" = "cm_mbim" ] && [ "$DD_WWAN_NETDEV" = "wwan3" ] && [ "$DD_WWAN_CTRL" = "$ls_dev/cdc-wdm2" ]
+
+    dd_lsusb_eval_slot "usb:1-4"
+    [ "$DD_WWAN_PROTO" = "dhcp" ] && [ "$DD_WWAN_MODE" = "at_dhcp" ] && [ "$DD_WWAN_NETDEV" = "wwan4" ]
+
+    dd_lsusb_eval_slot "usb:1-5"
+    [ "$DD_WWAN_PROTO" = "dhcp" ] && [ "$DD_WWAN_MODE" = "hostless_dhcp" ] && [ "$DD_WWAN_NETDEV" = "usb0" ]
+
+    dd_lsusb_eval_slot "usb:1-6"
+    [ "$DD_WWAN_PROTO" = "dhcp" ] && [ "$DD_WWAN_MODE" = "hostless_dhcp" ] && [ "$DD_WWAN_NETDEV" = "eth1" ]
+
+    dd_lsusb_eval_slot "usb:1-7"
+    [ "$DD_WWAN_PROTO" = "dhcp" ] && [ "$DD_WWAN_MODE" = "at_dhcp" ] && [ "$DD_WWAN_NETDEV" = "usb1" ] && [ "$DD_WWAN_AT" = "$ls_dev/ttyUSB2" ]
+
+    dd_lsusb_eval_slot "usb:1-8"
+    [ "$DD_WWAN_PROTO" = "modemmanager" ] && [ "$DD_WWAN_MODE" = "modemmanager" ] && [ "$DD_WWAN_AT" = "$ls_dev/ttyUSB3" ]
+
+    # Unswitched CD-ROM stick discovered from lsusb output
+    sh luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port detect-proto | grep -q '12d1:1f01|usbmode_switch|usbmode_switch'
+
+    # Fail-closed on unresolved explicit selector (NEVER leak sibling WWAN slots!)
+    if dd_lsusb_detect_wwan "/dev/cdc-wdm99" | grep -q .; then exit 1; fi
+    if dd_lsusb_eval_slot "wwan99"; then exit 1; fi
+
+    # Reject non-WWAN USB Gigabit NIC (TP-Link UE300 2357:0601 r8152/02:06), USB Wi-Fi (0e8d:7961 mt7921u), u-blox GPS (1546:01a8), and PCIe Wi-Fi (14c3:7915)
+    mkdir -p "$ls_sys/bus/usb/drivers/r8152" "$ls_sys/bus/usb/drivers/mt7921u" "$ls_sys/bus/pci/drivers/mt7915e"
+    mk_usb_dev "1-9" "2357" "0601"
+    mk_usb_if "1-9" "0" "02" "06" "00" "00" "r8152"
+    mkdir -p "$ls_sys/devices/usb1/1-9/1-9:1.0/net/eth2"
+    if dd_lsusb_eval_slot "usb:1-9"; then exit 1; fi
+
+    mk_usb_dev "1-10" "0e8d" "7961"
+    mk_usb_if "1-10" "0" "ff" "ff" "ff" "00" "mt7921u"
+    mkdir -p "$ls_sys/devices/usb1/1-10/1-10:1.0/net/wlan0/wireless"
+    if dd_lsusb_eval_slot "usb:1-10"; then exit 1; fi
+
+    mk_usb_dev "1-11" "1546" "01a8"
+    mk_usb_if "1-11" "0" "02" "02" "01" "00" ""
+    mkdir -p "$ls_sys/devices/usb1/1-11/1-11:1.0/tty/ttyACM4"; : > "$ls_dev/ttyACM4"
+    if dd_lsusb_eval_slot "usb:1-11"; then exit 1; fi
+
+    mkdir -p "$ls_sys/devices/pci0000:00/0000:05:00.0/net/wlan1/phy80211"
+    printf '0x14c3\n' > "$ls_sys/devices/pci0000:00/0000:05:00.0/vendor"
+    printf '0x7915\n' > "$ls_sys/devices/pci0000:00/0000:05:00.0/device"
+    ln -sf "$ls_sys/bus/pci/drivers/mt7915e" "$ls_sys/devices/pci0000:00/0000:05:00.0/driver"
+    ln -sf "$ls_sys/devices/pci0000:00/0000:05:00.0" "$ls_sys/bus/pci/devices/0000:05:00.0"
+    if dd_lsusb_eval_slot "pci:0000:05:00.0"; then exit 1; fi
+
+    # Guard against GNU BRE sed alternation (\|) in luci.sms-status (BusyBox musl sed requires -E)
+    ! grep -q 'sed -n ".*\\|' luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status
+
+    # Hostless 4G DHCP run_at_dhcp_monitor regression: LSUSB_HOSTLESS_DHCP=1 + AT_PORT="" MUST set is_auto=1 and spawn udhcpc
+    sed -n '/^run_at_dhcp_monitor() {$/,/^}$/p' "$dialer" | sed "s|/sbin/udhcpc|$ls_fix/fake_udhcpc|g" > "$ls_fix/dhcp_mon.sh"
+    cat << EOF_UD > "$ls_fix/fake_udhcpc"
+#!/bin/sh
+echo "\$@" > "$ls_fix/udhcpc.args"
+exit 0
+EOF_UD
+    chmod 755 "$ls_fix/fake_udhcpc"
+    mkdir -p "$ls_sys/class/net/usb0"
+    (
+        . "$ls_fix/dhcp_mon.sh"
+        STOP_REQ=0; MODE="at_dhcp"; LSUSB_HOSTLESS_DHCP=1; AT_PORT=""; IFNAME="usb0"; interface="duydoan_5g"
+        mtu=1460; pdptype="ipv4"; MODEM_PDP_IDX=1; MODEM_VENDOR="zte"; MODEM_PLATFORM="lte"
+        DIALING_FLAG="$ls_fix/dialing"; UDHCPC_PID=""; UDHCPC_START=""; ODHCP6C_PID=""; ODHCP6C_START=""; UDHCPC_PID_FILE="$ls_fix/ud.pid"
+        uci() { echo "interface"; }
+        wait_for_sim_if_missing() { echo "BUG_CALLED_SIM_WAIT" > "$ls_fix/bug"; }
+        at_dial_activate() { echo "BUG_CALLED_AT_DIAL" > "$ls_fix/bug"; }
+        detach_bridge_master() { :; }
+        ip() { :; }
+        dd_phase_set() { :; }
+        proc_start_ticks() { echo 123; }
+        interruptible_sleep() { [ -n "${UDHCPC_PID:-}" ] && wait "$UDHCPC_PID" 2>/dev/null || true; STOP_REQ=1; }
+        clamp_mtu() { :; }
+        stop_pid_graceful() { :; }
+        reexec_on_vanish() { :; }
+        run_at_dhcp_monitor
+        [ ! -f "$ls_fix/bug" ]
+        [ -f "$ls_fix/udhcpc.args" ]
+        grep -q -- '-i usb0' "$ls_fix/udhcpc.args"
+    )
+
+    # Cold-boot slow-AT AT+DHCP regression: LSUSB_HOSTLESS_DHCP=0 + initial AT_PORT="" MUST NOT latch permanent is_auto=1 before retrying at_dial_activate!
+    rm -f "$ls_fix/udhcpc.args" "$ls_fix/at_retried"
+    (
+        . "$ls_fix/dhcp_mon.sh"
+        STOP_REQ=0; MODE="at_dhcp"; LSUSB_HOSTLESS_DHCP=0; AT_PORT=""; IFNAME="usb0"; interface="duydoan_5g"
+        mtu=1460; pdptype="ipv4"; MODEM_PDP_IDX=1; MODEM_VENDOR="quectel"; MODEM_PLATFORM="qualcomm"
+        DIALING_FLAG="$ls_fix/dialing"; UDHCPC_PID=""; UDHCPC_START=""; ODHCP6C_PID=""; ODHCP6C_START=""; UDHCPC_PID_FILE="$ls_fix/ud.pid"
+        _calls=0
+        uci() { echo "interface"; }
+        wait_for_sim_if_missing() { return 1; }
+        at_dial_activate() { _calls=$((_calls + 1)); echo "$_calls" > "$ls_fix/at_retried"; }
+        detach_bridge_master() { :; }
+        ip() { :; }
+        dd_phase_set() { :; }
+        proc_start_ticks() { echo 123; }
+        interruptible_sleep() {
+            if [ -n "${UDHCPC_PID:-}" ]; then wait "$UDHCPC_PID" 2>/dev/null || true; fi
+            if [ "$_calls" -ge 2 ]; then STOP_REQ=1; fi
+        }
+        clamp_mtu() { :; }
+        stop_pid_graceful() { :; }
+        reexec_on_vanish() { :; }
+        run_at_dhcp_monitor
+        [ "$(cat "$ls_fix/at_retried" 2>/dev/null || echo 0)" -ge 2 ]
+        [ -f "$ls_fix/udhcpc.args" ]
+    )
+)
+
+echo 'WWAN control/data pairing, USB and PCIe slot selection, unplug, EM919x PCIe, upgrade inhibit, r186 dialer hardening, XMM ttyACM2/XDNS/NCM, per-slot AT lock, lsusb 4G/5G protocol matrix, and ambiguous link checks passed.'

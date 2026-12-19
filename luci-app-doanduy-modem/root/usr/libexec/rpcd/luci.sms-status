@@ -2312,8 +2312,27 @@ case "$1" in
                     [ -c "$cur_p" ] || cur_p=$(cat /tmp/custom_at_port 2>/dev/null || true)
                 fi
                 [ -c "$cur_p" ] || cur_p=""
-                printf '{"current_port":"%s","card_id":"%s","card_key":"%s","available_ports":[%s],"ports":[%s],"ports_meta":[%s]}\n' \
-                    "$(json_esc "$cur_p")" "$(json_esc "$_card_uid")" "$(json_esc "$_card_key")" "$ports_json" "$ports_json" "$ports_meta_json"
+                _lsusb_json='{"detected":false}'
+                if command -v dd_lsusb_eval_slot >/dev/null 2>&1; then
+                    _ls_hint=""
+                    [ -n "$cur_p" ] && _ls_hint="$cur_p"
+                    if dd_lsusb_eval_slot "$_ls_hint" || { [ -n "$_ls_hint" ] && dd_lsusb_eval_slot ""; }; then
+                        if [ -z "$_card_uid" ] && [ -n "$DD_WWAN_SYSFS" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+                            _card_uid=$(dd_resolve_card_uid_sysfs "$DD_WWAN_SYSFS" 2>/dev/null || true)
+                            _card_key=$(dd_sanitize_card_key "$_card_uid")
+                        fi
+                        _lsusb_json=$(printf '{"detected":true,"slot":"%s","bus":"%s","vid_pid":"%s","rec_proto":"%s","dial_mode":"%s","netdev":"%s","ctrl_dev":"%s","at_port":"%s","driver":"%s","vendor":"%s","gen":"%s","sysfs_path":"%s","desc":"%s","has_mm":%s,"has_xmm_proto":%s}' \
+                            "$(json_esc "$DD_WWAN_SLOT")" "$(json_esc "$DD_WWAN_BUS")" "$(json_esc "$DD_WWAN_VIDPID")" \
+                            "$(json_esc "$DD_WWAN_PROTO")" "$(json_esc "$DD_WWAN_MODE")" "$(json_esc "$DD_WWAN_NETDEV")" \
+                            "$(json_esc "$DD_WWAN_CTRL")" "$(json_esc "$DD_WWAN_AT")" "$(json_esc "$DD_WWAN_DRV")" \
+                            "$(json_esc "$DD_WWAN_VENDOR")" "$(json_esc "$DD_WWAN_GEN")" "$(json_esc "$DD_WWAN_SYSFS")" \
+                            "$(json_esc "$DD_WWAN_DESC")" \
+                            "$([ -f /lib/netifd/proto/modemmanager.sh ] && echo true || echo false)" \
+                            "$([ -f /lib/netifd/proto/xmm.sh ] && echo true || echo false)")
+                    fi
+                fi
+                printf '{"current_port":"%s","card_id":"%s","card_key":"%s","available_ports":[%s],"ports":[%s],"ports_meta":[%s],"lsusb_wwan":%s}\n' \
+                    "$(json_esc "$cur_p")" "$(json_esc "$_card_uid")" "$(json_esc "$_card_key")" "$ports_json" "$ports_json" "$ports_meta_json" "$_lsusb_json"
                 ;;
             setCustomAtPort)
                 sel_port=$(printf '%s' "$input" | jsonfilter -e '$.port' 2>/dev/null | tr -cd 'a-zA-Z0-9/_-')
@@ -3006,19 +3025,21 @@ EOFTG
                 port=$(get_active_modem_port || true)
                 act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.doanduy_wwan_profile='1'$/\1/p" | head -n 1)
                 [ -z "$act_iface" ] && act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
-                [ -z "$act_iface" ] && act_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(mbim\|qmi\|ncm\|modemmanager\|xmm\|quectel\)'$/\1/p" | head -n 1)
+                [ -z "$act_iface" ] && act_iface=$(uci show network 2>/dev/null | sed -nE "s/^network\.([^.=]*)\.proto='(mbim|qmi|ncm|modemmanager|xmm|quectel)'$/\1/p" | head -n 1)
                 [ -z "$act_iface" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && act_iface=$(dd_dialer_list_stashed | awk '{print $1; exit}')
                 [ -z "$act_iface" ] && act_iface="duydoan_5g"
                 act_proto=$(uci -q get "network.${act_iface}.proto" 2>/dev/null || true)
+                act_wwan_proto=$(uci -q get "network.${act_iface}.wwan_proto" 2>/dev/null || true)
                 act_device=$(uci -q get "network.${act_iface}.device" 2>/dev/null || uci -q get "network.${act_iface}.ifname" 2>/dev/null || true)
                 if [ -z "$act_proto" ] && [ -s /etc/config/doanduy_5g_stash ]; then
                     act_proto=$(uci -q get "doanduy_5g_stash.${act_iface}.proto" 2>/dev/null || true)
+                    [ -z "$act_wwan_proto" ] && act_wwan_proto=$(uci -q get "doanduy_5g_stash.${act_iface}.wwan_proto" 2>/dev/null || true)
                     [ -z "$act_device" ] && act_device=$(uci -q get "doanduy_5g_stash.${act_iface}.device" 2>/dev/null || true)
                 fi
                 cur_band=$(read_scoped_band_policy "$port" "auto_carrier")
                 if [ -z "$port" ] && ! has_modem_hardware; then
-                    printf '{"port":"","act_iface":"%s","act_proto":"%s","act_device":"%s","sim_info":"Chưa gắn Modem 5G","sim_status":"NO_MODEM","custom_send_epoch":"0","is_authenticated":0,"cur_band_lock":"%s","carrier_preset":{"carrier":"","dest":"","syntax":"","status":"NO_MODEM"},"inbox":"Chưa gắn Modem 5G."}\n' \
-                        "$(json_esc "$act_iface")" "$(json_esc "$act_proto")" "$(json_esc "$act_device")" "$(json_esc "$cur_band")"
+                    printf '{"port":"","act_iface":"%s","act_proto":"%s","act_wwan_proto":"%s","act_device":"%s","sim_info":"Chưa gắn Modem 5G","sim_status":"NO_MODEM","custom_send_epoch":"0","is_authenticated":0,"cur_band_lock":"%s","carrier_preset":{"carrier":"","dest":"","syntax":"","status":"NO_MODEM"},"inbox":"Chưa gắn Modem 5G."}\n' \
+                        "$(json_esc "$act_iface")" "$(json_esc "$act_proto")" "$(json_esc "${act_wwan_proto:-auto}")" "$(json_esc "$act_device")" "$(json_esc "$cur_band")"
                     exit 0
                 fi
                 sim_info=$(cat /tmp/master_sim_info_luci 2>/dev/null || true)
@@ -3167,9 +3188,9 @@ EOFTG
                         [ -f "$_phf" ] && { _pin_hlt=1; break; }
                     done
                 fi
-                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","act_proto":"%s","act_device":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"sms_tg_mirror":%s,"pin_halted":%s,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
+                printf '{"port":"%s","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","act_iface":"%s","act_proto":"%s","act_wwan_proto":"%s","act_device":"%s","sim_info":"%s","sim_status":"%s","sim_detected":%d,"sms_tg_mirror":%s,"pin_halted":%s,"custom_send_epoch":"%s","is_authenticated":%d,"cur_band_lock":"%s","carrier_preset":%s,"inbox_data":%s,"inbox":%s}\n' \
                     "$(json_esc "$port")" "$(json_esc "$inbox_mid")" "$(json_esc "$inbox_imei")" "$(json_esc "$inbox_tgen")" "$(json_esc "$inbox_iserial")" \
-                    "$(json_esc "$act_iface")" "$(json_esc "$act_proto")" "$(json_esc "$act_device")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" \
+                    "$(json_esc "$act_iface")" "$(json_esc "$act_proto")" "$(json_esc "${act_wwan_proto:-auto}")" "$(json_esc "$act_device")" "$(json_esc "$sim_info")" "$(json_esc "$sim_status")" "$sim_detected" \
                     "$([ "$_tg_mir" = "1" ] && echo true || echo false)" "$([ "$_pin_hlt" = "1" ] && echo true || echo false)" \
                     "$(json_esc "$epoch")" "$is_auth" "$(json_esc "$cur_band")" "$carrier_preset" "${v2_snap:-null}" "$inbox"
                 ;;
@@ -4555,17 +4576,31 @@ EOF
                 _st_cm=""
                 [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.doanduy_wwan_profile='1'$/\1/p" | head -n 1)
                 [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
-                [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(mbim\|qmi\|ncm\|modemmanager\)'$/\1/p" | head -n 1)
+                [ -z "$cur_iface" ] && cur_iface=$(uci show network 2>/dev/null | sed -nE "s/^network\.([^.=]*)\.proto='(mbim|qmi|ncm|modemmanager|xmm|quectel)'$/\1/p" | head -n 1)
                 [ -z "$cur_iface" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && _st_cm=$(dd_dialer_list_stashed | awk '{print $1; exit}')
                 [ -n "$_st_cm" ] && cur_iface="$_st_cm"
                 [ -z "$cur_iface" ] && cur_iface="duydoan_5g"
+                target_wwan_proto=""
+                _lsusb_note=""
                 case "$mode" in
-                    wwan_smart|"") target_proto="duydoan5g" ;;
-                    xmm|quectel)   target_proto="duydoan5g" ;;
-                    mbim)          target_proto="mbim" ;;
-                    qmi)           target_proto="qmi" ;;
-                    ncm)           target_proto="ncm" ;;
-                    modemmanager)  target_proto="modemmanager" ;;
+                    auto_lsusb)     target_proto="auto_lsusb" ;;
+                    wwan_smart|"")  target_proto="duydoan5g"; target_wwan_proto="auto" ;;
+                    xmm)            target_proto="duydoan5g"; target_wwan_proto="xmm" ;;
+                    quectel)        target_proto="duydoan5g"; target_wwan_proto="auto" ;;
+                    duydoan_mbim)   target_proto="duydoan5g"; target_wwan_proto="mbim" ;;
+                    duydoan_dhcp)   target_proto="duydoan5g"; target_wwan_proto="dhcp" ;;
+                    duydoan_qmi)    target_proto="duydoan5g"; target_wwan_proto="qmi" ;;
+                    xmm_native)
+                        if [ -f /lib/netifd/proto/xmm.sh ]; then
+                            target_proto="xmm"
+                        else
+                            target_proto="duydoan5g"; target_wwan_proto="xmm"
+                        fi
+                        ;;
+                    mbim)           target_proto="mbim" ;;
+                    qmi)            target_proto="qmi" ;;
+                    ncm)            target_proto="ncm" ;;
+                    modemmanager)   target_proto="modemmanager" ;;
                     ecm|rndis|dhcp) target_proto="dhcp" ;;
                     *) echo '{"success":false,"message":"Giao thức không hợp lệ!"}'; exit 0 ;;
                 esac
@@ -4626,9 +4661,58 @@ EOF
                 # Fail closed if profile is explicitly pinned to an absent/unplugged device (no resolvable slot) and caller gave no replacement device!
                 if [ "$pinned_explicit" -eq 1 ] && [ -z "$cur_slot" ] && { [ -z "$dev_in" ] || [ "$dev_in" = "auto" ]; }; then
                     case "$target_proto" in
-                        mbim|qmi|ncm|dhcp)
+                        mbim|qmi|ncm|dhcp|modemmanager|auto_lsusb|xmm)
                             printf '{"success":false,"message":"Thiết bị đã ghim (%s) hiện không có mặt trên hệ thống — từ chối tự chọn nhầm card modem khác!"}\n' "$(json_esc "$existing_dev")"
                             exit 0
+                            ;;
+                    esac
+                fi
+                if [ "$target_proto" = "auto_lsusb" ]; then
+                    _ls_q=""
+                    [ -n "$dev_in" ] && [ "$dev_in" != "auto" ] && _ls_q="$dev_in"
+                    [ -z "$_ls_q" ] && [ -n "$cur_slot" ] && _ls_q="$cur_slot"
+                    if ! command -v dd_lsusb_eval_slot >/dev/null 2>&1 || ! dd_lsusb_eval_slot "$_ls_q"; then
+                        echo '{"success":false,"code":"no_wwan_detected","message":"Quét lsusb/PCIe không tìm thấy card WWAN 4G/5G nào đang gắn trên khe hiện tại!"}'
+                        exit 0
+                    fi
+                    if [ "$DD_WWAN_PROTO" = "usbmode_switch" ] && [ -x /sbin/usbmode ]; then
+                        if command -v timeout >/dev/null 2>&1; then
+                            if timeout 1 true >/dev/null 2>&1; then
+                                ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 /sbin/usbmode -s ) </dev/null >/dev/null 2>&1 || true
+                            else
+                                ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout -t 5 /sbin/usbmode -s ) </dev/null >/dev/null 2>&1 || true
+                            fi
+                        else
+                            ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec /sbin/usbmode -s ) </dev/null >/dev/null 2>&1 || true
+                        fi
+                        sleep 3
+                        dd_lsusb_eval_slot "$_ls_q" || true
+                    fi
+                    [ -z "$cur_slot" ] && [ -n "$DD_WWAN_SLOT" ] && cur_slot="$DD_WWAN_SLOT"
+                    case "$DD_WWAN_PROTO" in
+                        usbmode_switch)
+                            printf '{"success":false,"code":"usbmode_unswitched","message":"Quét lsusb thấy USB WWAN 4G %s (%s) vẫn ở chế độ CD-ROM — hãy kiểm tra usb-modeswitch hoặc rút cắm lại card!"}\n' \
+                                "$(json_esc "$DD_WWAN_VIDPID")" "$(json_esc "$DD_WWAN_DESC")"
+                            exit 0
+                            ;;
+                        modemmanager)
+                            if [ -f /lib/netifd/proto/modemmanager.sh ]; then
+                                target_proto="modemmanager"
+                                _lsusb_note="lsusb ${DD_WWAN_VIDPID} (${DD_WWAN_DESC}) -> ModemManager"
+                            else
+                                printf '{"success":false,"code":"modemmanager_not_installed","message":"Quét lsusb thấy card 4G %s (%s) chỉ lộ cổng Serial (%s) không có card mạng, nhưng ROM chưa cài gói modemmanager!"}\n' \
+                                    "$(json_esc "$DD_WWAN_VIDPID")" "$(json_esc "$DD_WWAN_DESC")" "$(json_esc "${DD_WWAN_AT:-tty}")"
+                                exit 0
+                            fi
+                            ;;
+                        mbim|xmm|dhcp|qmi)
+                            target_proto="duydoan5g"
+                            target_wwan_proto="$DD_WWAN_PROTO"
+                            _lsusb_note="lsusb ${DD_WWAN_VIDPID} (${DD_WWAN_DESC}) -> chuẩn ${DD_WWAN_PROTO} (${DD_WWAN_MODE})"
+                            ;;
+                        *)
+                            target_proto="duydoan5g"
+                            target_wwan_proto="auto"
                             ;;
                     esac
                 fi
@@ -4644,11 +4728,15 @@ EOF
                         elif [ "$if_in" = "auto" ]; then
                             case "$existing_dev" in
                                 usb:*|pci:*) target_dev="__keep__" ;;
+                                /sys/*) target_dev="${cur_slot:-__clear__}" ;;
                                 *) target_dev="__clear__" ;;
                             esac
                         elif [ -n "$existing_dev" ]; then
                             # Preserve explicit card/slot selector when switching back to Smart without specifying a replacement!
-                            target_dev="__keep__"
+                            case "$existing_dev" in
+                                /sys/*) target_dev="${cur_slot:-__clear__}" ;;
+                                *) target_dev="__keep__" ;;
+                            esac
                         else
                             target_dev="__clear__"
                         fi
@@ -4714,9 +4802,22 @@ EOF
                         fi
                         ;;
                     dhcp)
+                        _cm_lan_dev=$(_cm_committed_opt "lan" "device")
+                        [ -z "$_cm_lan_dev" ] && _cm_lan_dev=$(_cm_committed_opt "lan" "ifname")
+                        _cm_wan_dev=$(_cm_committed_opt "wan" "device")
+                        [ -z "$_cm_wan_dev" ] && _cm_wan_dev=$(_cm_committed_opt "wan" "ifname")
+                        _netdev_is_safe_wwan() {
+                            local _nd="$1"
+                            [ -n "$_nd" ] && [ -d "/sys/class/net/${_nd}" ] || return 1
+                            [ -d "/sys/class/net/${_nd}/wireless" ] || [ -d "/sys/class/net/${_nd}/phy80211" ] && return 1
+                            [ -e "/sys/class/net/${_nd}/brport" ] || [ -L "/sys/class/net/${_nd}/master" ] && return 1
+                            [ "$_nd" = "$_cm_lan_dev" ] && return 1
+                            [ "$cur_iface" != "wan" ] && [ "$_nd" = "$_cm_wan_dev" ] && return 1
+                            return 0
+                        }
                         _netdev_matches_slot() {
                             local _nd="$1" _nsys="" _slot_id=""
-                            [ -n "$_nd" ] && [ -d "/sys/class/net/${_nd}" ] || return 1
+                            _netdev_is_safe_wwan "$_nd" || return 1
                             [ -z "$cur_slot" ] && return 0
                             [ -e "/sys/class/net/${_nd}/device" ] || return 1
                             _nsys=$(readlink -f "/sys/class/net/${_nd}/device" 2>/dev/null || true)
@@ -4725,27 +4826,98 @@ EOF
                             case "$_nsys" in *"/${_slot_id}/"*|*"/${_slot_id}") return 0 ;; esac
                             return 1
                         }
+                        _netdev_is_wwan_drv() {
+                            local _nd="$1" _drv=""
+                            _netdev_is_safe_wwan "$_nd" || return 1
+                            [ -e "/sys/class/net/${_nd}/device/driver" ] || return 1
+                            _drv=$(basename "$(readlink -f "/sys/class/net/${_nd}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+                            case "$_drv" in
+                                cdc_ether|rndis_host|cdc_ncm|huawei_cdc_ncm|sierra_net|cdc_subset|ipheth|qmi_wwan*|cdc_mbim) return 0 ;;
+                            esac
+                            return 1
+                        }
                         if [ -n "$dev_in" ] && [ "$dev_in" != "auto" ]; then
                             if _netdev_matches_slot "$dev_in"; then
                                 target_dev="$dev_in"
                             else
-                                printf '{"success":false,"message":"Giao diện mạng %s không tồn tại hoặc không thuộc khe %s!"}\n' "$(json_esc "$dev_in")" "${cur_slot:-auto}"
+                                printf '{"success":false,"message":"Giao diện mạng %s không tồn tại, đang thuộc cầu LAN/WAN dây hoặc không thuộc khe %s!"}\n' "$(json_esc "$dev_in")" "${cur_slot:-auto}"
                                 exit 0
                             fi
                         elif [ -n "$if_in" ] && [ "$if_in" != "auto" ]; then
                             if _netdev_matches_slot "$if_in"; then
                                 target_dev="$if_in"
                             else
-                                printf '{"success":false,"message":"Giao diện mạng %s không tồn tại hoặc không thuộc khe %s!"}\n' "$(json_esc "$if_in")" "${cur_slot:-auto}"
+                                printf '{"success":false,"message":"Giao diện mạng %s không tồn tại, đang thuộc cầu LAN/WAN dây hoặc không thuộc khe %s!"}\n' "$(json_esc "$if_in")" "${cur_slot:-auto}"
                                 exit 0
                             fi
                         else
-                            for _nd in usb0 usb1 wwan0 wwan1 eth2; do
-                                _netdev_matches_slot "$_nd" && { target_dev="$_nd"; break; }
-                            done
+                            if command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "${cur_slot:-}" && [ -n "$DD_WWAN_NETDEV" ]; then
+                                if _netdev_is_wwan_drv "$DD_WWAN_NETDEV" && _netdev_matches_slot "$DD_WWAN_NETDEV"; then
+                                    target_dev="$DD_WWAN_NETDEV"
+                                fi
+                            fi
+                            if [ -z "$target_dev" ]; then
+                                for _np in /sys/class/net/*; do
+                                    [ -e "$_np" ] || continue
+                                    _nd="${_np##*/}"
+                                    if _netdev_is_wwan_drv "$_nd" && _netdev_matches_slot "$_nd"; then
+                                        target_dev="$_nd"
+                                        break
+                                    fi
+                                done
+                            fi
+                            if [ -z "$target_dev" ] && [ -n "$cur_slot" ]; then
+                                for _nd in usb0 usb1 rndis0 wwan0 wwan1 eth1 eth2; do
+                                    _netdev_is_wwan_drv "$_nd" && _netdev_matches_slot "$_nd" && { target_dev="$_nd"; break; }
+                                done
+                            fi
                         fi
                         if [ -z "$target_dev" ]; then
                             printf '{"success":false,"message":"Không tìm thấy giao diện mạng ECM/RNDIS hợp lệ trên card hiện tại (slot=%s) cho chế độ DHCP!"}\n' "${cur_slot:-auto}"
+                            exit 0
+                        fi
+                        ;;
+                    modemmanager)
+                        if [ ! -f /lib/netifd/proto/modemmanager.sh ]; then
+                            if command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "${cur_slot:-}" && [ -n "$DD_WWAN_PROTO" ] && [ "$DD_WWAN_PROTO" != "modemmanager" ]; then
+                                printf '{"success":false,"code":"modemmanager_not_installed","message":"ROM không cài sẵn gói modemmanager (để tiết kiệm RAM/Flash). Quét lsusb thấy card %s (%s) chạy chuẩn gốc %s — hãy bấm Tự Động Quét lsusb để chạy trực tiếp!"}\n' \
+                                    "$(json_esc "$DD_WWAN_VIDPID")" "$(json_esc "$DD_WWAN_DESC")" "$(json_esc "$DD_WWAN_PROTO")"
+                            else
+                                echo '{"success":false,"code":"modemmanager_not_installed","message":"ROM hiện tại chưa cài gói modemmanager / luci-proto-modemmanager!"}'
+                            fi
+                            exit 0
+                        fi
+                        if [ -n "$dev_in" ] && [ "$dev_in" != "auto" ]; then
+                            case "$dev_in" in
+                                /sys/devices/*) [ -d "$dev_in" ] && target_dev=$(readlink -f "$dev_in" 2>/dev/null || printf '%s' "$dev_in") ;;
+                                *)
+                                    _mm_par=$(dd_physical_parent "$dev_in" 2>/dev/null || true)
+                                    [ -n "$_mm_par" ] && [ -d "$_mm_par" ] && target_dev="$_mm_par"
+                                    ;;
+                            esac
+                        fi
+                        if [ -z "$target_dev" ] && command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "${cur_slot:-}"; then
+                            [ -n "$DD_WWAN_SYSFS" ] && [ -d "$DD_WWAN_SYSFS" ] && target_dev="$DD_WWAN_SYSFS"
+                        fi
+                        if [ -z "$target_dev" ] && [ -n "$cur_slot" ]; then
+                            case "$cur_slot" in
+                                usb:*) [ -e "/sys/bus/usb/devices/${cur_slot#usb:}" ] && target_dev=$(readlink -f "/sys/bus/usb/devices/${cur_slot#usb:}" 2>/dev/null || true) ;;
+                                pci:*) [ -e "/sys/bus/pci/devices/${cur_slot#pci:}" ] && target_dev=$(readlink -f "/sys/bus/pci/devices/${cur_slot#pci:}" 2>/dev/null || true) ;;
+                            esac
+                        fi
+                        if [ -z "$target_dev" ] || [ ! -d "$target_dev" ]; then
+                            printf '{"success":false,"message":"Không xác định được đường dẫn phần cứng /sys/devices/... của card WWAN (slot=%s) cho ModemManager!"}\n' "${cur_slot:-auto}"
+                            exit 0
+                        fi
+                        ;;
+                    xmm)
+                        if [ -n "$dev_in" ] && [ "$dev_in" != "auto" ] && [ -c "$dev_in" ]; then
+                            target_dev="$dev_in"
+                        elif command -v dd_lsusb_eval_slot >/dev/null 2>&1 && dd_lsusb_eval_slot "${cur_slot:-}" && [ -c "${DD_WWAN_AT:-}" ]; then
+                            target_dev="$DD_WWAN_AT"
+                        fi
+                        if [ -z "$target_dev" ] || [ ! -c "$target_dev" ]; then
+                            printf '{"success":false,"message":"Không tìm thấy cổng điều khiển ttyACM trên card Intel XMM (slot=%s)!"}\n' "${cur_slot:-auto}"
                             exit 0
                         fi
                         ;;
@@ -4911,6 +5083,14 @@ EOF
                     elif command -v ifdown >/dev/null 2>&1; then
                         ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec ifdown "$cur_iface" ) </dev/null >/dev/null 2>&1 || true
                     fi
+                    if [ "$existing_proto" = "duydoan5g" ] && [ "$existing_proto" != "$target_proto" ] && [ -r "/var/run/duydoan5g_${cur_iface}.pid" ]; then
+                        _dd_old_pid=$(tr -cd '0-9' < "/var/run/duydoan5g_${cur_iface}.pid" 2>/dev/null || true)
+                        _dd_pw=0
+                        while [ -n "$_dd_old_pid" ] && kill -0 "$_dd_old_pid" 2>/dev/null && [ "$_dd_pw" -lt 15 ]; do
+                            usleep 200000 2>/dev/null || { sleep 1; _dd_pw=$((_dd_pw + 4)); }
+                            _dd_pw=$((_dd_pw + 1))
+                        done
+                    fi
                     if [ "$existing_proto" = "qmi" ] || [ -n "$_cm_qmi_dev" ]; then
                         if ! _cm_wait_stock_qmi_teardown "$_cm_qmi_dev" "$cur_iface"; then
                             [ -n "$_cm_handoff_file" ] && rm -f "$_cm_handoff_file" 2>/dev/null || true
@@ -5060,6 +5240,11 @@ EOF
                     printf 'set %s=interface\n' "$cur_iface"
                     printf 'set %s.doanduy_wwan_profile=1\n' "$cur_iface"
                     printf 'set %s.proto=%s\n' "$cur_iface" "$target_proto"
+                    if [ "$target_proto" = "duydoan5g" ] && [ -n "$target_wwan_proto" ] && [ "$target_wwan_proto" != "auto" ]; then
+                        printf 'set %s.wwan_proto=%s\n' "$cur_iface" "$target_wwan_proto"
+                    else
+                        printf 'delete %s.wwan_proto\n' "$cur_iface"
+                    fi
                     if [ "$target_dev" = "__clear__" ]; then
                         printf 'delete %s.device\n' "$cur_iface"
                     elif [ "$target_dev" = "__keep__" ]; then
@@ -5111,6 +5296,108 @@ EOF
                     exit 0
                 fi
                 rm -f "$_cm_ops" 2>/dev/null || true
+                # Manage global ModemManager daemon lifecycle & multi-modem udev slot isolation from COMMITTED /etc/config/network!
+                if [ -x /etc/init.d/modemmanager ]; then
+                    _mm_net_c=""
+                    _mm_c_rc=2
+                    _sms_read_net_committed _mm_net_c || _mm_c_rc=$?
+                    if [ "$_mm_c_rc" -eq 0 ] && [ -n "$_mm_net_c" ]; then
+                        _mm_rows=$(printf '%s\n' "$_mm_net_c" | awk '
+                            function flush_sec() {
+                                if (cur != "" && (proto != "" || wprof == "1")) {
+                                    print cur "|" proto "|" dev "|" wprof
+                                }
+                            }
+                            /^config[[:space:]]+interface[[:space:]]+/ {
+                                flush_sec()
+                                cur = $3; gsub(/^'\''|'\''$|^"|"$/, "", cur)
+                                proto = ""; dev = ""; wprof = ""
+                                next
+                            }
+                            /^config[[:space:]]+/ {
+                                flush_sec(); cur = ""; proto = ""; dev = ""; wprof = ""; next
+                            }
+                            cur != "" && ($1 == "option" || $1 == "list") {
+                                k = $2
+                                line = $0
+                                sub(/^[[:space:]]*(option|list)[[:space:]]+[^[:space:]]+[[:space:]]+/, "", line)
+                                if (substr(line, 1, 1) == "'\''") { sub(/^'\''/, "", line); sub(/'\''.*$/, "", line) }
+                                else if (substr(line, 1, 1) == "\"") { sub(/^"/, "", line); sub(/".*$/, "", line) }
+                                else { sub(/[[:space:]#].*$/, "", line) }
+                                if (k == "proto") proto = line
+                                else if (k == "device" || (k == "ifname" && dev == "")) dev = line
+                                else if (k == "doanduy_wwan_profile") wprof = line
+                            }
+                            END { flush_sec() }
+                        ' 2>/dev/null || true)
+                    else
+                        _mm_rows=""
+                        for _mif in $(uci -q show network 2>/dev/null | sed -nE "s/^network\.([^.=]*)\.(proto='(modemmanager|duydoan5g|qmi|mbim|ncm|xmm|quectel)'|doanduy_wwan_profile='1')$/\1/p" | awk '!seen[$0]++'); do
+                            _mm_rows="${_mm_rows}${_mif}|$(uci -q get "network.${_mif}.proto" 2>/dev/null)|$(uci -q get "network.${_mif}.device" 2>/dev/null)|$(uci -q get "network.${_mif}.doanduy_wwan_profile" 2>/dev/null)
+"
+                        done
+                    fi
+                    _mm_slots=" "
+                    _has_any_mm=0
+                    while IFS='|' read -r _mif _mpr _mdev _mw; do
+                        [ -n "$_mif" ] || continue
+                        if [ "$_mpr" = "modemmanager" ]; then
+                            _has_any_mm=1
+                            _ms=""
+                            [ -n "$_mdev" ] && _ms=$(_resolve_selector_to_slot "$_mdev" 2>/dev/null || true)
+                            [ -n "$_ms" ] && _mm_slots="${_mm_slots}${_ms} "
+                        fi
+                    done <<EOF_MM_PASS1
+$_mm_rows
+EOF_MM_PASS1
+                    if [ "$_has_any_mm" -eq 1 ]; then
+                        _mm_ign_rules=""
+                        _seen_ign=" "
+                        while IFS='|' read -r _mif _mpr _mdev _mw; do
+                            [ -n "$_mif" ] && [ "$_mpr" != "modemmanager" ] || continue
+                            case "$_mpr:$_mw" in
+                                duydoan5g:*|qmi:*|mbim:*|ncm:*|xmm:*|quectel:*|*:1) ;;
+                                *) continue ;;
+                            esac
+                            _os=""
+                            [ -n "$_mdev" ] && _os=$(_resolve_selector_to_slot "$_mdev" 2>/dev/null || true)
+                            [ -z "$_os" ] && [ -r "/tmp/duydoan5g_modem_meta_${_mif}" ] && _os=$(awk -F= '$1=="META_SLOT"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "/tmp/duydoan5g_modem_meta_${_mif}" 2>/dev/null || true)
+                            [ -n "$_os" ] || continue
+                            case "$_mm_slots" in *" ${_os} "*) continue ;; esac
+                            _os_id=$(printf '%s' "${_os#*:}" | tr -cd 'A-Za-z0-9._:-')
+                            [ -n "$_os_id" ] || continue
+                            case "$_seen_ign" in *" ${_os_id} "*) continue ;; esac
+                            _seen_ign="${_seen_ign}${_os_id} "
+                            _mm_ign_rules="${_mm_ign_rules}KERNELS==\"${_os_id}\", ENV{ID_MM_DEVICE_IGNORE}=\"1\"
+"
+                        done <<EOF_MM_PASS2
+$_mm_rows
+EOF_MM_PASS2
+                        _mm_rule_f="/lib/udev/rules.d/78-doanduy-mm-ignore.rules"
+                        _mm_old_rules=""
+                        [ -r "$_mm_rule_f" ] && _mm_old_rules=$(cat "$_mm_rule_f" 2>/dev/null || true)
+                        _mm_rules_changed=0
+                        if [ -n "$_mm_ign_rules" ]; then
+                            if [ "${_mm_old_rules}
+" != "$_mm_ign_rules" ] && [ "$_mm_old_rules" != "${_mm_ign_rules%?}" ]; then
+                                mkdir -p /lib/udev/rules.d 2>/dev/null || true
+                                printf '%s' "$_mm_ign_rules" > "$_mm_rule_f" 2>/dev/null || true
+                                _mm_rules_changed=1
+                            fi
+                        elif [ -e "$_mm_rule_f" ]; then
+                            rm -f "$_mm_rule_f" 2>/dev/null || true
+                            _mm_rules_changed=1
+                        fi
+                        if [ "$_mm_rules_changed" -eq 1 ]; then
+                            ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /etc/init.d/modemmanager enable >/dev/null 2>&1 || true; exec /etc/init.d/modemmanager restart ) </dev/null >/dev/null 2>&1 || true
+                        elif [ "$target_proto" = "modemmanager" ]; then
+                            ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /etc/init.d/modemmanager enable >/dev/null 2>&1 || true; exec /etc/init.d/modemmanager start ) </dev/null >/dev/null 2>&1 || true
+                        fi
+                    elif [ "$existing_proto" = "modemmanager" ] && [ "$target_proto" != "modemmanager" ]; then
+                        rm -f /lib/udev/rules.d/78-doanduy-mm-ignore.rules 2>/dev/null || true
+                        ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; /etc/init.d/modemmanager stop >/dev/null 2>&1 || true; exec /etc/init.d/modemmanager disable ) </dev/null >/dev/null 2>&1 || true
+                    fi
+                fi
                 # Synchronously execute network reload, await stock QMI teardown completion if any, ONLY THEN re-acquire QMI flock to reconcile stale CID ledgers!
                 reload_ok=0
                 if [ -x /etc/init.d/network ] || [ -f /etc/init.d/network ]; then
@@ -5200,8 +5487,10 @@ EOF
                     printf '{"success":false,"committed":true,"handoff_ok":false,"handoff_status":"proto_mismatch","code":"netifd_proto_mismatch","up_pending_saved":%s,"proto":"%s","live_proto":"%s","iface":"%s","profile_id":"%s","device":"%s","message":"Đã ghi %s vào UCI nhưng netifd vẫn đang báo giao thức %s cho %s!"}\n' \
                         "$([ "$_cm_post_pend_saved" -eq 1 ] && echo true || echo false)" "$target_proto" "$(json_esc "$live_proto")" "$cur_iface" "$cur_iface" "$(json_esc "$ret_dev")" "$target_proto" "$(json_esc "$live_proto")" "$cur_iface"
                 else
-                    printf '{"success":true,"committed":true,"handoff_ok":true,"handoff_status":"applied","proto":"%s","iface":"%s","profile_id":"%s","device":"%s","message":"Đã chuyển giao thức interface %s sang %s và nạp lại netifd thành công!"}\n' \
-                        "$target_proto" "$cur_iface" "$cur_iface" "$(json_esc "$ret_dev")" "$cur_iface" "$target_proto"
+                    _cm_ok_msg="Đã chuyển giao thức interface ${cur_iface} sang ${target_proto}${target_wwan_proto:+ (${target_wwan_proto})} và nạp lại netifd thành công!"
+                    [ -n "$_lsusb_note" ] && _cm_ok_msg="Đã tự nhận diện ${_lsusb_note} trên ${cur_iface} và nạp lại netifd thành công!"
+                    printf '{"success":true,"committed":true,"handoff_ok":true,"handoff_status":"applied","proto":"%s","wwan_proto":"%s","iface":"%s","profile_id":"%s","device":"%s","message":"%s"}\n' \
+                        "$target_proto" "$(json_esc "${target_wwan_proto:-auto}")" "$cur_iface" "$cur_iface" "$(json_esc "$ret_dev")" "$(json_esc "$_cm_ok_msg")"
                 fi
                 ;;
             renameInterface)
@@ -5652,7 +5941,7 @@ EOF
                     exit 0
                 fi
                 _rot_if=$(printf '%s' "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_')
-                [ -n "$_rot_if" ] || _rot_if=$(uci show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.proto='\(duydoan5g\|qmi\|mbim\|ncm\)'$/\1/p" | head -n 1)
+                [ -n "$_rot_if" ] || _rot_if=$(uci show network 2>/dev/null | sed -nE "s/^network\.([^.=]*)\.proto='(duydoan5g|qmi|mbim|ncm|xmm|quectel)'$/\1/p" | head -n 1)
                 [ -n "$_rot_if" ] || _rot_if=$(read_meta_kv META_IFACE 2>/dev/null || true)
                 [ -n "$_rot_if" ] || _rot_if="duydoan_5g"
                 if [ -z "$(uci -q get "network.${_rot_if}" 2>/dev/null || true)" ] && command -v dd_dialer_list_stashed >/dev/null 2>&1 && dd_dialer_list_stashed | grep -qxF "$_rot_if"; then

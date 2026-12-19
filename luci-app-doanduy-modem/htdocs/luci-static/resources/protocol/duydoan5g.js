@@ -136,6 +136,15 @@ return network.registerProtocol('duydoan5g', {
 		o.default = '0';
 		o.rmempty = true;
 
+		o = s.taboption('advanced', form.ListValue, 'wwan_proto', _('Chuẩn giao thức Card WWAN (lsusb)'));
+		o.value('auto', _('Tự động quét lsusb & áp đúng chuẩn theo Card (Khuyên dùng)'));
+		o.value('mbim', _('Ưu tiên MBIM (4G/5G CDC-MBIM / Sierra / Dell / Fibocom)'));
+		o.value('xmm', _('Ưu tiên Intel XMM (Fibocom L860-GL / L850-GL / L830-EB NCM+ACM)'));
+		o.value('dhcp', _('Ưu tiên DHCP / ECM / RNDIS / HiLink (4G USB Ethernet)'));
+		o.value('qmi', _('Ưu tiên QMI (Qualcomm QMI / GobiNet / MHI)'));
+		o.default = 'auto';
+		o.rmempty = true;
+
 		o = s.taboption('advanced', form.Value, 'device', _('Thiết bị Modem cố định (Tùy chọn đa modem)'));
 		o.placeholder = 'Auto / wwan0 / usb:1-2 / pci:0000:01:00.0 / /dev/cdc-wdm0';
 		o.description = _('Khi cố định thiết bị, trình quay số sẽ đợi đúng card được chọn. Lưu ý: chế độ ECM/RNDIS DHCP chỉ dùng tên netdev (wwan0/usb0/wan0) hoặc khe usb:/pci:, không dùng /dev/*.');

@@ -6,6 +6,14 @@ iface=""
 allow_standby=0
 probe_ati=0
 shift || true
+for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../lib/doanduy_modem_common.sh"; do
+    [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
+done
+if [ "$kind" = "detect-proto" ]; then
+    command -v dd_lsusb_detect_wwan >/dev/null 2>&1 || exit 1
+    dd_lsusb_detect_wwan "${1:-}"
+    exit $?
+fi
 for _arg in "$@"; do
     if [ "$_arg" = "--allow-standby" ]; then
         allow_standby=1
@@ -473,6 +481,22 @@ case "$kind" in
             cm_qmi:*|cm_usb:qmi_wwan*|cm_usb:GobiNet) port=$(field META_CTRL_DEV) ;;
             *) exit 1 ;;
         esac
+        case "$port" in
+            /dev/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;;
+            *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;
+        esac
+        exit 1
+        ;;
+    mbim)
+        port=""
+        case "$(field META_MODE):$(field META_DRV)" in
+            cm_mbim:*|mtk_pcie:*|cm_usb:cdc_mbim) port=$(field META_CTRL_DEV) ;;
+        esac
+        if [ -z "$port" ] && [ -n "$slot_parent" ] && command -v dd_lsusb_eval_slot >/dev/null 2>&1; then
+            if dd_lsusb_eval_slot "$slot_parent" && [ "$DD_WWAN_PROTO" = "mbim" ] && [ -n "$DD_WWAN_CTRL" ]; then
+                port="$DD_WWAN_CTRL"
+            fi
+        fi
         case "$port" in
             /dev/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;;
             *) [ -n "${WWAN_DEV_ROOT:-}" ] && case "$port" in "${WWAN_DEV_ROOT}"/*) port_matches_netdev "$port" && { printf '%s\n' "$port"; exit 0; } ;; esac ;;

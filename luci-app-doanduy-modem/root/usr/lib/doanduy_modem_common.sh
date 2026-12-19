@@ -99,6 +99,9 @@ dd_to_sysfs() {
 			if [ -e "${sys_root}/class/net/${p}/device" ]; then
 				readlink -f "${sys_root}/class/net/${p}/device" 2>/dev/null || printf '%s\n' "${sys_root}/class/net/${p}/device"
 				return 0
+			elif [ -L "${sys_root}/class/net/${p}" ]; then
+				readlink -f "${sys_root}/class/net/${p}" 2>/dev/null || printf '%s\n' "${sys_root}/class/net/${p}"
+				return 0
 			fi
 			[ -e "$p" ] && { readlink -f "$p" 2>/dev/null || printf '%s\n' "$p"; return 0; }
 			return 1
@@ -110,7 +113,7 @@ dd_physical_parent() {
 	local p="$1" rel=""
 	p=$(dd_to_sysfs "$p" 2>/dev/null || true)
 	[ -n "$p" ] && [ -e "$p" ] || return 1
-	for rel in "" "/.." "/../.." "/../../.."; do
+	for rel in "" "/.." "/../.." "/../../.." "/../../../.."; do
 		if [ -r "${p}${rel}/idVendor" ] && [ -r "${p}${rel}/idProduct" ]; then
 			[ "$(cat "${p}${rel}/bDeviceClass" 2>/dev/null || true)" = "09" ] && continue
 			readlink -f "${p}${rel}" 2>/dev/null || printf '%s\n' "${p}${rel}"
@@ -135,10 +138,11 @@ dd_allowed_usb_at_ifnums() {
 		0e8d:7127) printf '06 03\n'; return 0 ;;
 		0e8d:7126) printf '06 03 04\n'; return 0 ;;
 		2c7c:0457) printf '02 07\n'; return 0 ;;
-		2c7c:0801) printf '02 03 04\n'; return 0 ;;
+		2c7c:0801|2c7c:0901|2c7c:6001|2c7c:6002|2c7c:6005|2c7c:6026) printf '02 03 04\n'; return 0 ;;
 		2c7c:*) printf '02 03\n'; return 0 ;;
+		1199:a001) printf '06 04 08 02 00\n'; return 0 ;;
 		1199:*) printf '02 03\n'; return 0 ;;
-		8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009) printf '06 04 08 02 00\n'; return 0 ;;
+		8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009|2cb7:000a|2cb7:0210|1519:0452) printf '06 04 08 02 00\n'; return 0 ;;
 		2cb7:*|1508:*) printf '02 03\n'; return 0 ;;
 		413c:*|0489:*) printf '02 03 04\n'; return 0 ;;
 		05c6:90d5) printf '02 03 05\n'; return 0 ;;
@@ -421,5 +425,468 @@ dd_fd9_matches_lock() {
 	_f9_p=$(readlink -f /proc/self/fd/9 2>/dev/null || true)
 	_lf_p=$(readlink -f "$_lf" 2>/dev/null || true)
 	[ -n "$_f9_p" ] && [ "$_f9_p" = "$_lf_p" ]
+}
+
+dd_run_lsusb_safe() {
+	if [ -n "${DOANDUY_LSUSB_OUT:-}" ]; then
+		printf '%s\n' "$DOANDUY_LSUSB_OUT"
+		return 0
+	fi
+	if [ -n "${DOANDUY_LSUSB_FILE:-}" ] && [ -r "${DOANDUY_LSUSB_FILE}" ]; then
+		cat "$DOANDUY_LSUSB_FILE" 2>/dev/null
+		return 0
+	fi
+	command -v lsusb >/dev/null 2>&1 || return 1
+	if command -v timeout >/dev/null 2>&1; then
+		if timeout 1 true >/dev/null 2>&1; then
+			( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 2 lsusb ) </dev/null 2>/dev/null || true
+		else
+			( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout -t 2 lsusb ) </dev/null 2>/dev/null || true
+		fi
+		return 0
+	fi
+	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec lsusb ) </dev/null 2>/dev/null || true
+}
+
+dd_is_xmm_vidpid() {
+	local _v _p
+	_v=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	_p=$(printf '%s' "${2:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	case "${_v}:${_p}" in
+		8087:*|8086:7560|8086:7360|2cb7:0007|2cb7:0009|2cb7:000a|2cb7:0210|1199:a001|1519:0452) return 0 ;;
+	esac
+	return 1
+}
+
+dd_is_unswitched_usb_modem() {
+	local _v _p
+	_v=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	_p=$(printf '%s' "${2:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	case "${_v}:${_p}" in
+		12d1:1f01|12d1:14fe|12d1:15ca|12d1:1446|12d1:1505|19d2:1225|19d2:1517|19d2:2000|19d2:0166|2001:a407|2001:a40a|2357:0200|1bbb:f000|1bbb:f017|05c6:1000|0e8d:0002|0e8d:7109|1e0e:f000) return 0 ;;
+	esac
+	return 1
+}
+
+dd_is_hostless_dhcp_vidpid() {
+	local _v _p
+	_v=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	_p=$(printf '%s' "${2:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	case "${_v}:${_p}" in
+		12d1:14db|12d1:14dc|12d1:1442|12d1:157d|12d1:1597|19d2:1403|19d2:1405|1bbb:0195|1bbb:022c|2001:7e35|2001:7e3d|2357:000d|1782:4e00) return 0 ;;
+	esac
+	return 1
+}
+
+dd_wwan_vidpid_meta() {
+	local _v _p
+	_v=$(printf '%s' "${1:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	_p=$(printf '%s' "${2:-}" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+	_DD_META_VENDOR=""
+	_DD_META_GEN="4G"
+	case "${_v}:${_p}" in
+		0e8d:7126|0e8d:7127|14c3:4d75|0e8d:4d75) _DD_META_VENDOR="fibocom"; _DD_META_GEN="5G" ;;
+		0e8d:0002|0e8d:00a5|0e8d:7109) _DD_META_VENDOR="mediatek"; _DD_META_GEN="4G" ;;
+		2c7c:0800|2c7c:0801|2c7c:0900|1eac:*) _DD_META_VENDOR="quectel"; _DD_META_GEN="5G" ;;
+		2c7c:*) _DD_META_VENDOR="quectel"; _DD_META_GEN="4G" ;;
+		8087:*|8086:7560|8086:7360|1519:0452) _DD_META_VENDOR="fibocom"; _DD_META_GEN="4G" ;;
+		2cb7:0104|2cb7:0105|2cb7:0a05|1508:1001) _DD_META_VENDOR="fibocom"; _DD_META_GEN="5G" ;;
+		2cb7:*|1508:*) _DD_META_VENDOR="fibocom"; _DD_META_GEN="4G" ;;
+		1199:90d2|1199:90d3|1199:0308) _DD_META_VENDOR="sierra"; _DD_META_GEN="5G" ;;
+		1199:*|18d7:*) _DD_META_VENDOR="sierra"; _DD_META_GEN="4G" ;;
+		413c:815*|413c:a10*) return 1 ;;
+		413c:81df|413c:81e0|413c:81e4|413c:8217|0489:e0b4|0489:e0b5|0489:e0db|0489:e0f3|17cb:*|105b:*) _DD_META_VENDOR="foxconn"; _DD_META_GEN="5G" ;;
+		413c:81*|413c:82*|0489:e0*) _DD_META_VENDOR="foxconn"; _DD_META_GEN="4G" ;;
+		05c6:90d5|05c6:90db) _DD_META_VENDOR="qualcomm"; _DD_META_GEN="5G" ;;
+		05c6:*) _DD_META_VENDOR="qualcomm"; _DD_META_GEN="4G" ;;
+		12d1:15c3|12dc:*|3466:*) _DD_META_VENDOR="huawei"; _DD_META_GEN="5G" ;;
+		12d1:*) _DD_META_VENDOR="huawei"; _DD_META_GEN="4G" ;;
+		19d2:*) _DD_META_VENDOR="zte"; _DD_META_GEN="4G" ;;
+		1e0e:9011) _DD_META_VENDOR="simcom"; _DD_META_GEN="5G" ;;
+		1e0e:*|1a0e:*) _DD_META_VENDOR="simcom"; _DD_META_GEN="4G" ;;
+		2dee:4d22|2dee:4d23|2dee:4d38) _DD_META_VENDOR="meig"; _DD_META_GEN="5G" ;;
+		2dee:*) _DD_META_VENDOR="meig"; _DD_META_GEN="4G" ;;
+		1bc7:1050|1bc7:1070) _DD_META_VENDOR="telit"; _DD_META_GEN="5G" ;;
+		1bc7:*) _DD_META_VENDOR="telit"; _DD_META_GEN="4G" ;;
+		305a:1421|305a:1404) _DD_META_VENDOR="gosuncn"; _DD_META_GEN="5G" ;;
+		305a:*) _DD_META_VENDOR="gosuncn"; _DD_META_GEN="4G" ;;
+		1e2d:00b3|1e2d:00b7) _DD_META_VENDOR="thales"; _DD_META_GEN="5G" ;;
+		1e2d:*) _DD_META_VENDOR="thales"; _DD_META_GEN="4G" ;;
+		3763:*) _DD_META_VENDOR="neoway"; _DD_META_GEN="4G" ;;
+		1782:4e00) _DD_META_VENDOR="openluat"; _DD_META_GEN="4G" ;;
+		1782:*) _DD_META_VENDOR="unisoc"; _DD_META_GEN="4G" ;;
+		1bbb:*) _DD_META_VENDOR="alcatel"; _DD_META_GEN="4G" ;;
+		2001:4a*|2001:3c*|2001:1a*) return 1 ;;
+		2001:7e*|2001:a4*|2001:a8*|2001:ab*) _DD_META_VENDOR="dlink"; _DD_META_GEN="4G" ;;
+		2357:060*) return 1 ;;
+		2357:000d|2357:020*|2357:900*) _DD_META_VENDOR="tplink"; _DD_META_GEN="4G" ;;
+		2cd2:*) _DD_META_VENDOR="mikrotik"; _DD_META_GEN="4G" ;;
+		1546:01a*) return 1 ;;
+		1546:11*) _DD_META_VENDOR="ublox"; _DD_META_GEN="4G" ;;
+		*) return 1 ;;
+	esac
+	return 0
+}
+
+dd_lsusb_desc_for_vidpid() {
+	local _ls_text="$1" _vp="$2"
+	[ -n "$_ls_text" ] && [ -n "$_vp" ] || return 1
+	printf '%s\n' "$_ls_text" | awk -v vp="$_vp" '
+		{
+			low = tolower($0)
+			idx = index(low, "id " vp)
+			if (idx > 0) {
+				desc = substr($0, idx + 3 + length(vp))
+				gsub(/^[[:space:]]+|[[:space:]\r]+$/, "", desc)
+				gsub(/\|/, "/", desc)
+				if (desc != "") { print desc; exit }
+			}
+		}
+	'
+}
+
+dd_lsusb_detect_wwan() {
+	local _flt="${1:-}" _sys_root="${WWAN_SYSFS:-/sys}" _dev_root="${WWAN_DEV_ROOT:-${DOANDUY_DEV_ROOT:-/dev}}"
+	local _flt_slot="" _p_par="" _ls_out="" _seen_dirs=" " _seen_vp=" " _cand_dirs="" _d="" _rp="" _bcls=""
+	if [ -n "$_flt" ] && [ "$_flt" != "all" ] && [ "$_flt" != "auto" ]; then
+		case "$_flt" in
+			usb:*|pci:*) _flt_slot="$_flt" ;;
+			*)
+				_p_par=$(dd_physical_parent "$_flt" 2>/dev/null || true)
+				if [ -n "$_p_par" ]; then
+					if [ -r "$_p_par/idVendor" ]; then
+						_flt_slot="usb:${_p_par##*/}"
+					elif [ -r "$_p_par/vendor" ]; then
+						_flt_slot="pci:${_p_par##*/}"
+					fi
+				fi
+				;;
+		esac
+		[ -n "$_flt_slot" ] || return 1
+	fi
+	_ls_out=$(dd_run_lsusb_safe 2>/dev/null || true)
+
+	if [ -d "$_sys_root/bus/usb/devices" ]; then
+		for _d in "$_sys_root/bus/usb/devices"/*; do
+			[ -e "$_d" ] || continue
+			case "${_d##*/}" in *:*) continue ;; esac
+			[ -r "$_d/idVendor" ] && [ -r "$_d/idProduct" ] && _cand_dirs="${_cand_dirs} ${_d}"
+		done
+	fi
+	if [ -z "$_cand_dirs" ] && [ -d "$_sys_root/devices" ]; then
+		for _d in $(find "$_sys_root/devices" -maxdepth 4 -name idVendor 2>/dev/null | sort); do
+			_cand_dirs="${_cand_dirs} ${_d%/idVendor}"
+		done
+	fi
+
+	for _d in $_cand_dirs; do
+		[ -r "$_d/idVendor" ] && [ -r "$_d/idProduct" ] || continue
+		_rp=$(readlink -f "$_d" 2>/dev/null || printf '%s' "$_d")
+		case "$_seen_dirs" in *" ${_rp} "*) continue ;; esac
+		_seen_dirs="${_seen_dirs}${_rp} "
+		_bcls=$(tr 'A-F' 'a-f' < "$_rp/bDeviceClass" 2>/dev/null | tr -d ' \r\n' || true)
+		[ "$_bcls" = "09" ] && continue
+		local _sid="${_rp##*/}" _slot="" _vid="" _pid="" _vp="" _known=0 _mfg="" _prod="" _desc=""
+		_slot="usb:${_sid}"
+		[ -n "$_flt_slot" ] && [ "$_flt_slot" != "$_slot" ] && continue
+		_vid=$(tr 'A-F' 'a-f' < "$_rp/idVendor" 2>/dev/null | tr -cd '0-9a-f')
+		_pid=$(tr 'A-F' 'a-f' < "$_rp/idProduct" 2>/dev/null | tr -cd '0-9a-f')
+		[ -n "$_vid" ] && [ -n "$_pid" ] || continue
+		case "$_vid" in 1d6b|0bda|0b95) continue ;; esac
+		_vp="${_vid}:${_pid}"
+		_seen_vp="${_seen_vp}${_vp} "
+		if dd_wwan_vidpid_meta "$_vid" "$_pid"; then _known=1; fi
+
+		local _ifd="" _icls="" _isub="" _iprt="" _ifn="" _if_drv="" _np="" _nd="" _nd_drv="" _cp="" _cn="" _tp="" _tn=""
+		local _has_mbim=0 _has_ncm=0 _has_qmi=0 _has_dhcp=0 _has_storage=0 _has_ttyacm=0
+		local _mbim_net="" _mbim_drv="" _mbim_ctrl="" _ncm_net="" _ncm_drv="" _qmi_net="" _qmi_drv="" _qmi_ctrl=""
+		local _dhcp_net="" _dhcp_drv="" _any_ctrl="" _best_at="" _best_at_pri=99 _at_pri=50
+		for _ifd in "$_rp/${_sid}:"*; do
+			[ -d "$_ifd" ] || continue
+			_icls=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceClass" 2>/dev/null | tr -d ' \r\n' || true)
+			_isub=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceSubClass" 2>/dev/null | tr -d ' \r\n' || true)
+			_iprt=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceProtocol" 2>/dev/null | tr -d ' \r\n' || true)
+			_ifn=$(tr 'A-F' 'a-f' < "$_ifd/bInterfaceNumber" 2>/dev/null | tr -d ' \r\n' || true)
+			_if_drv=""
+			if [ -L "$_ifd/driver" ]; then
+				_if_drv=$(basename "$(readlink "$_ifd/driver" 2>/dev/null)" 2>/dev/null || true)
+			fi
+			[ "$_icls" = "08" ] && _has_storage=1 || true
+			for _np in "$_ifd"/net/*; do
+				[ -d "$_np" ] || continue
+				_nd="${_np##*/}"
+				if [ -d "$_np/wireless" ] || [ -d "$_np/phy80211" ] || [ -e "$_np/brport" ] || [ -L "$_np/master" ] || \
+				   [ -d "$_sys_root/class/net/${_nd}/wireless" ] || [ -d "$_sys_root/class/net/${_nd}/phy80211" ] || \
+				   [ -e "$_sys_root/class/net/${_nd}/brport" ] || [ -L "$_sys_root/class/net/${_nd}/master" ]; then
+					continue
+				fi
+				_nd_drv="$_if_drv"
+				if [ -z "$_nd_drv" ] && [ -L "$_sys_root/class/net/${_nd}/device/driver" ]; then
+					_nd_drv=$(basename "$(readlink "$_sys_root/class/net/${_nd}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+				fi
+				case "$_nd_drv" in
+					r8152|r8153_ecm|ax88179_178a|asix|rtl8150|smsc95xx|smsc75xx|lan78xx|aqc111|dm9601|sr9700|mcs7830|pegasus|kaweth|catc|gl620a|net1080|plusb|ch9200|mt76*|mt79*|rt2800*|rtl8*|ath9k*|ath10k*) continue ;;
+				esac
+				case "${_nd_drv}:${_icls}:${_isub}:${_iprt}" in
+					cdc_mbim:*|*:02:0e:*)
+						_has_mbim=1
+						[ -n "$_mbim_net" ] || { _mbim_net="$_nd"; _mbim_drv="${_nd_drv:-cdc_mbim}"; }
+						;;
+					qmi_wwan*:*|GobiNet:*)
+						_has_qmi=1
+						[ -n "$_qmi_net" ] || { _qmi_net="$_nd"; _qmi_drv="$_nd_drv"; }
+						;;
+					cdc_ncm:*|*:02:0d:*)
+						_has_ncm=1
+						[ -n "$_ncm_net" ] || { _ncm_net="$_nd"; _ncm_drv="${_nd_drv:-cdc_ncm}"; }
+						;;
+					huawei_cdc_ncm:*|cdc_ether:*|rndis_host:*|sierra_net:*|cdc_subset:*|ipheth:*|*:02:06:*|*:e0:01:03|*:02:02:ff|*:ff:01:03)
+						_has_dhcp=1
+						[ -n "$_dhcp_net" ] || { _dhcp_net="$_nd"; _dhcp_drv="${_nd_drv:-cdc_ether}"; }
+						;;
+				esac
+			done
+			for _cp in "$_ifd"/usbmisc/cdc-wdm* "$_ifd"/wwan/wwan* "$_ifd"/GobiQMI/qcqmi*; do
+				[ -e "$_cp" ] || continue
+				_cn="${_cp##*/}"
+				case "${_if_drv}:${_icls}:${_isub}:${_cn}" in
+					cdc_mbim:*|*:02:0e:*|*:*:*:*mbim*|*:*:*:*MBIM*)
+						[ -n "$_mbim_ctrl" ] || _mbim_ctrl="${_dev_root}/${_cn}"
+						_has_mbim=1
+						;;
+					qmi_wwan*:*|GobiNet:*|*:*:*:*qmi*|*:*:*:*QMI*|*:*:*:qcqmi*)
+						[ -n "$_qmi_ctrl" ] || _qmi_ctrl="${_dev_root}/${_cn}"
+						_has_qmi=1
+						;;
+					*)
+						[ -n "$_any_ctrl" ] || _any_ctrl="${_dev_root}/${_cn}"
+						;;
+				esac
+			done
+			for _tp in "$_ifd"/ttyUSB[0-9]* "$_ifd"/tty/ttyUSB[0-9]* "$_ifd"/ttyACM[0-9]* "$_ifd"/tty/ttyACM[0-9]*; do
+				[ -e "$_tp" ] || continue
+				_tn="${_tp##*/}"
+				case "$_tn" in ttyACM*) _has_ttyacm=1 ;; esac
+				if dd_port_allowed_for_usb "$_ifd" "$_vid" "$_pid"; then
+					_at_pri=50
+					if dd_is_xmm_vidpid "$_vid" "$_pid"; then
+						case "$_ifn" in
+							06) _at_pri=1 ;;
+							04) _at_pri=2 ;;
+							08) _at_pri=3 ;;
+							02) _at_pri=9 ;;
+							00) _at_pri=8 ;;
+						esac
+					else
+						case "$_ifn" in
+							02) _at_pri=1 ;;
+							03) _at_pri=2 ;;
+							04) _at_pri=3 ;;
+							06) _at_pri=4 ;;
+						esac
+					fi
+					if [ "$_at_pri" -lt "$_best_at_pri" ]; then
+						_best_at_pri="$_at_pri"
+						_best_at="${_dev_root}/${_tn}"
+					fi
+				fi
+			done
+		done
+
+		local _rec_proto="" _dial_mode="" _out_net="" _out_ctrl="" _out_drv=""
+		if [ "$_has_mbim" -eq 1 ]; then
+			_rec_proto="mbim"
+			_dial_mode="cm_mbim"
+			_out_net="$_mbim_net"
+			_out_drv="${_mbim_drv:-cdc_mbim}"
+			_out_ctrl="${_mbim_ctrl:-$_any_ctrl}"
+		elif [ "$_has_ncm" -eq 1 ] && dd_is_xmm_vidpid "$_vid" "$_pid" && { [ "$_has_ttyacm" -eq 1 ] || [ -n "$_best_at" ]; }; then
+			_rec_proto="xmm"
+			_dial_mode="xmm_ncm"
+			_out_net="$_ncm_net"
+			_out_drv="${_ncm_drv:-cdc_ncm}"
+			_out_ctrl="$_best_at"
+		elif [ "$_has_qmi" -eq 1 ]; then
+			_rec_proto="qmi"
+			_dial_mode="cm_qmi"
+			_out_net="$_qmi_net"
+			_out_drv="${_qmi_drv:-qmi_wwan}"
+			_out_ctrl="${_qmi_ctrl:-$_any_ctrl}"
+		elif [ "$_has_dhcp" -eq 1 ] || [ "$_has_ncm" -eq 1 ]; then
+			_rec_proto="dhcp"
+			_out_net="${_dhcp_net:-$_ncm_net}"
+			_out_drv="${_dhcp_drv:-$_ncm_drv}"
+			if [ "$_out_drv" = "ipheth" ]; then
+				_dial_mode="phone_dhcp"
+				_DD_META_VENDOR="phone"
+			elif [ "$_DD_META_VENDOR" = "fibocom" ] && [ "$_vid" = "0e8d" ] && [ -n "$_best_at" ]; then
+				_dial_mode="fm350_usb"
+			elif dd_is_hostless_dhcp_vidpid "$_vid" "$_pid" || [ -z "$_best_at" ]; then
+				_dial_mode="hostless_dhcp"
+			else
+				_dial_mode="at_dhcp"
+			fi
+		elif dd_is_unswitched_usb_modem "$_vid" "$_pid" && [ "$_has_storage" -eq 1 ]; then
+			_rec_proto="usbmode_switch"
+			_dial_mode="usbmode_switch"
+			_out_drv="usb-storage"
+		elif dd_is_unswitched_usb_modem "$_vid" "$_pid" && [ -z "$_best_at" ]; then
+			_rec_proto="usbmode_switch"
+			_dial_mode="usbmode_switch"
+			_out_drv="usb-storage"
+		elif [ "$_known" -eq 1 ] && [ -n "$_best_at" ]; then
+			_rec_proto="modemmanager"
+			_dial_mode="modemmanager"
+			_out_drv="option"
+			_out_ctrl="$_best_at"
+		else
+			continue
+		fi
+
+		_desc=$(dd_lsusb_desc_for_vidpid "$_ls_out" "$_vp" 2>/dev/null || true)
+		if [ -z "$_desc" ]; then
+			[ -r "$_rp/manufacturer" ] && _mfg=$(tr -d '\r\n|' < "$_rp/manufacturer" 2>/dev/null || true)
+			[ -r "$_rp/product" ] && _prod=$(tr -d '\r\n|' < "$_rp/product" 2>/dev/null || true)
+			_desc="${_mfg}${_mfg:+ }${_prod}"
+			_desc=$(printf '%s' "$_desc" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		fi
+		[ -n "$_desc" ] || _desc="${_DD_META_VENDOR:-usb} ${_vp}"
+		printf '%s|usb|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+			"$_slot" "$_vp" "$_rec_proto" "$_dial_mode" "$_out_net" "$_out_ctrl" "$_best_at" "$_out_drv" \
+			"${_DD_META_VENDOR:-unknown}" "${_DD_META_GEN:-4G}" "$_rp" "$_desc"
+	done
+
+	# Emit lsusb-discovered unswitched 4G Mass Storage sticks not yet enumerated as WWAN sysfs nodes
+	if [ -n "$_ls_out" ] && [ -z "$_flt_slot" ]; then
+		printf '%s\n' "$_ls_out" | awk '
+			{
+				low = tolower($0)
+				if (match(low, /id [0-9a-f]{4}:[0-9a-f]{4}/)) {
+					vp = substr(low, RSTART + 3, 9)
+					desc = substr($0, RSTART + 12)
+					gsub(/^[[:space:]]+|[[:space:]\r]+$/, "", desc)
+					gsub(/\|/, "/", desc)
+					bus = "0"; dev = "0"
+					if (match(low, /bus [0-9]+/)) { bus = substr(low, RSTART + 4, RLENGTH - 4) }
+					if (match(low, /device [0-9]+/)) { dev = substr(low, RSTART + 7, RLENGTH - 7) }
+					print bus "-" dev "|" vp "|" desc
+				}
+			}
+		' | while IFS='|' read -r _lbd _lvp _ldesc; do
+			[ -n "$_lvp" ] || continue
+			case "$_seen_vp" in *" ${_lvp} "*) continue ;; esac
+			local _lv="${_lvp%%:*}" _lp="${_lvp#*:}"
+			if dd_is_unswitched_usb_modem "$_lv" "$_lp"; then
+				dd_wwan_vidpid_meta "$_lv" "$_lp" || true
+				printf 'usb:lsusb-%s|usb|%s|usbmode_switch|usbmode_switch||||usb-storage|%s|%s||%s\n' \
+					"$_lbd" "$_lvp" "${_DD_META_VENDOR:-unknown}" "${_DD_META_GEN:-4G}" "${_ldesc:-$_lvp}"
+			fi
+		done
+	fi
+
+	# PCIe WWAN scan (iosm Intel XMM 7560/7360, mtk_t7xx FM350/T700, mhi_net Qualcomm X55/X62/X65/EM919x)
+	local _pci_dirs="" _pd="" _prp="" _seen_pci=" "
+	if [ -d "$_sys_root/bus/pci/devices" ]; then
+		for _pd in "$_sys_root/bus/pci/devices"/*; do
+			[ -e "$_pd" ] && [ -r "$_pd/vendor" ] && [ -r "$_pd/device" ] && _pci_dirs="${_pci_dirs} ${_pd}"
+		done
+	fi
+	if [ -z "$_pci_dirs" ] && [ -d "$_sys_root/devices" ]; then
+		for _pd in $(find "$_sys_root/devices" -maxdepth 4 -name vendor 2>/dev/null | sort); do
+			_pci_dirs="${_pci_dirs} ${_pd%/vendor}"
+		done
+	fi
+	for _pd in $_pci_dirs; do
+		[ -r "$_pd/vendor" ] && [ -r "$_pd/device" ] || continue
+		_prp=$(readlink -f "$_pd" 2>/dev/null || printf '%s' "$_pd")
+		case "${_prp##*/}" in ????:??:??.?) ;; *) continue ;; esac
+		case "$_seen_pci" in *" ${_prp} "*) continue ;; esac
+		_seen_pci="${_seen_pci}${_prp} "
+		local _pslot="pci:${_prp##*/}" _pvid="" _ppid="" _pvp="" _pdrv="" _pknown=0
+		[ -n "$_flt_slot" ] && [ "$_flt_slot" != "$_pslot" ] && continue
+		_pvid=$(sed 's/^0x//' "$_prp/vendor" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+		_ppid=$(sed 's/^0x//' "$_prp/device" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+		[ -n "$_pvid" ] && [ -n "$_ppid" ] || continue
+		_pvp="${_pvid}:${_ppid}"
+		if [ -L "$_prp/driver" ]; then
+			_pdrv=$(basename "$(readlink "$_prp/driver" 2>/dev/null)" 2>/dev/null || true)
+		fi
+		if dd_wwan_vidpid_meta "$_pvid" "$_ppid"; then _pknown=1; fi
+		local _pnet="" _pmbim="" _pqmi="" _pat="" _pnp="" _pcp="" _pcn=""
+		for _pnp in "$_prp"/net/* "$_sys_root"/class/net/*; do
+			[ -e "$_pnp" ] || continue
+			local _pcand_nd="${_pnp##*/}"
+			if [ -d "$_pnp/wireless" ] || [ -d "$_pnp/phy80211" ] || [ -e "$_pnp/brport" ] || [ -L "$_pnp/master" ] || \
+			   [ -d "$_sys_root/class/net/${_pcand_nd}/wireless" ] || [ -d "$_sys_root/class/net/${_pcand_nd}/phy80211" ] || \
+			   [ -e "$_sys_root/class/net/${_pcand_nd}/brport" ] || [ -L "$_sys_root/class/net/${_pcand_nd}/master" ]; then
+				continue
+			fi
+			case "$_pnp" in
+				"$_prp"/net/*) [ -n "$_pnet" ] || _pnet="$_pcand_nd" ;;
+				*)
+					local _pnd_sys=""
+					_pnd_sys=$(readlink -f "$_pnp/device" 2>/dev/null || true)
+					case "${_pnd_sys}/" in
+						"${_prp}/"*) [ -n "$_pnet" ] || _pnet="$_pcand_nd" ;;
+					esac
+					;;
+			esac
+		done
+		for _pcp in "$_prp"/wwan/wwan* "$_prp"/mhi*/wwan/wwan* "$_sys_root"/class/wwan/wwan* "$_sys_root"/class/mhi_uci/mhi*; do
+			[ -e "$_pcp" ] || continue
+			case "$_pcp" in
+				"$_prp"/*) ;;
+				*)
+					local _pcs=""
+					_pcs=$(readlink -f "$_pcp/device" 2>/dev/null || readlink -f "$_pcp" 2>/dev/null || true)
+					case "${_pcs}/" in "${_prp}/"*) ;; *) continue ;; esac
+					;;
+			esac
+			_pcn="${_pcp##*/}"
+			case "$_pcn" in
+				*mbim*|*MBIM*) [ -n "$_pmbim" ] || _pmbim="${_dev_root}/${_pcn}" ;;
+				*qmi*|*QMI*)   [ -n "$_pqmi" ] || _pqmi="${_dev_root}/${_pcn}" ;;
+				*at*|*AT*|*DUN*) [ -n "$_pat" ] || _pat="${_dev_root}/${_pcn}" ;;
+			esac
+		done
+		if [ -z "$_pdrv" ] && [ -n "$_pnet" ] && [ -L "$_sys_root/class/net/${_pnet}/device/driver" ]; then
+			_pdrv=$(basename "$(readlink "$_sys_root/class/net/${_pnet}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+		fi
+		case "$_pdrv" in
+			iosm|mtk_t7xx|mhi_net|mhi-pci-generic|mhi_pci_generic) ;;
+			*) [ "$_pknown" -eq 1 ] && { [ -n "$_pnet" ] || [ -n "$_pmbim" ] || [ -n "$_pqmi" ] || [ -n "$_pat" ]; } || continue ;;
+		esac
+		local _prec="" _pmode="" _pctrl=""
+		if [ "$_pdrv" = "iosm" ] || dd_is_xmm_vidpid "$_pvid" "$_ppid"; then
+			_prec="xmm"; _pmode="xmm_pcie"; _pctrl="$_pat"; _DD_META_VENDOR="fibocom"; _DD_META_GEN="4G"
+		elif [ "$_pdrv" = "mtk_t7xx" ] || { { [ "$_pvp" = "14c3:4d75" ] || [ "$_pvp" = "0e8d:4d75" ]; } && [ -n "$_pmbim" ]; }; then
+			_prec="mbim"; _pmode="mtk_pcie"; _pctrl="$_pmbim"; _DD_META_VENDOR="fibocom"; _DD_META_GEN="5G"
+		elif [ -n "$_pqmi" ]; then
+			_prec="qmi"; _pmode="cm_qmi"; _pctrl="$_pqmi"
+		elif [ -n "$_pmbim" ]; then
+			_prec="mbim"; _pmode="cm_mbim"; _pctrl="$_pmbim"
+		else
+			continue
+		fi
+		printf '%s|pci|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+			"$_pslot" "$_pvp" "$_prec" "$_pmode" "$_pnet" "$_pctrl" "$_pat" "${_pdrv:-pcie}" \
+			"${_DD_META_VENDOR:-qualcomm}" "${_DD_META_GEN:-5G}" "$_prp" "PCIe ${_DD_META_VENDOR:-WWAN} ${_pvp}"
+	done
+	return 0
+}
+
+dd_lsusb_eval_slot() {
+	local _row=""
+	DD_WWAN_SLOT=""; DD_WWAN_BUS=""; DD_WWAN_VIDPID=""; DD_WWAN_PROTO=""; DD_WWAN_MODE=""
+	DD_WWAN_NETDEV=""; DD_WWAN_CTRL=""; DD_WWAN_AT=""; DD_WWAN_DRV=""; DD_WWAN_VENDOR=""
+	DD_WWAN_GEN=""; DD_WWAN_SYSFS=""; DD_WWAN_DESC=""
+	_row=$(dd_lsusb_detect_wwan "${1:-}" 2>/dev/null | head -n 1 || true)
+	[ -n "$_row" ] || return 1
+	IFS='|' read -r DD_WWAN_SLOT DD_WWAN_BUS DD_WWAN_VIDPID DD_WWAN_PROTO DD_WWAN_MODE \
+		DD_WWAN_NETDEV DD_WWAN_CTRL DD_WWAN_AT DD_WWAN_DRV DD_WWAN_VENDOR DD_WWAN_GEN \
+		DD_WWAN_SYSFS DD_WWAN_DESC <<EOF_DD_WWAN
+$_row
+EOF_DD_WWAN
+	[ -n "$DD_WWAN_PROTO" ]
 }
 
