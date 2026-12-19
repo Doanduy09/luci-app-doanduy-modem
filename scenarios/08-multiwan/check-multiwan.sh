@@ -1109,6 +1109,7 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     ! grep -q 'ip6 daddr 2000::/3' "$MWAN_BIN"
     grep -q '        counter reject with icmpv6 type no-route' "$MWAN_BIN"
     grep -q '        counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
+    grep -q 'ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } return' "$MWAN_BIN"
     grep -q 'ip6 daddr != { fe80::/10, ff02::/16 } counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
     v6_box="$fixture/v6_he"
     mkdir -p "$v6_box"

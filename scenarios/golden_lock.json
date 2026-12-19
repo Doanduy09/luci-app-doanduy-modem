@@ -15,8 +15,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.430Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.885Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
         "sh scenarios/01-dialer-watchdog/check-mbim.sh",
@@ -90,8 +90,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.435Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.890Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh"
       ],
@@ -146,8 +146,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.438Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.892Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -211,8 +211,8 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.441Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.896Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
@@ -287,8 +287,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.444Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.900Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -367,8 +367,8 @@
       "title": "Nhóm 06: Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.447Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.903Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/06-smarthome/check-smarthome.sh"
       ],
@@ -439,8 +439,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.449Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.905Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -483,8 +483,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.453Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.908Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -518,7 +518,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "857d159fd7fe446f47b774a282318d151d2b1234cab5074f605652f45136709c",
+          "sha256": "74ede0f2c7a4acbe49cffe1eb2cb27efed2ef2a1f3b2191bd2e13b813d68b170",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -534,7 +534,7 @@
           "mode": "100755"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "9e471ebc939d4f1f04396279e07af02c0d64bc2038d7742b04f8da42de8b9ea9",
+          "sha256": "e70fb04d3ad8ff11f17d51ab77bc84d7c046fe4407536239da38e29e91d64aad",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {
@@ -547,8 +547,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.455Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.910Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -598,7 +598,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "33a537e1626af70723000abb9cf72038bcd46b7fc4c5c0d724252574ebbe01cf",
+          "sha256": "9f0397f952274a384e99ba693db6d5d0b844fd7a71e7037e71d4571a89b1da90",
           "mode": "100755"
         },
         "scenarios/09-ota/manifest.json": {
@@ -611,8 +611,8 @@
       "title": "Shared Core Libraries, Hotplugs, Buttons & Remote Access",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.459Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.914Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [],
       "files": {
         "luci-app-doanduy-modem/root/etc/config/doanduy_access": {
@@ -705,8 +705,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T03:06:24.460Z",
-      "verified_on": "debian-lab-13-of-13-r211",
+      "verified_at": "2026-12-19T03:35:58.915Z",
+      "verified_on": "debian-lab-13-of-13-r212",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -722,7 +722,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "51f42a3cd152ebce683e671576f9e8dc056eae0d3f100ac5d2acea2e252ee973",
+          "sha256": "99bc601bffe15585222722d071481a7cade0fba28dc52b74a17b1fa36fe9b082",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

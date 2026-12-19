@@ -6063,6 +6063,7 @@ EOF_WL6
                 echo "        meta mark 0x00000001 return"
                 echo "        meta mark & 0x00ffffff == 0x00000001 return"
                 echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+                echo "        ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } return"
                 echo "        ip6 daddr != { fe80::/10, ff02::/16 } counter reject with icmpv6 type admin-prohibited"
                 echo "    }"
             fi
@@ -6099,6 +6100,7 @@ EOF_WL6
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
             echo "        meta mark & 0x00ff0000 == 0x00080000 return"
+            echo "        ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } return"
             echo "        ip6 daddr != { fe80::/10, ff02::/16 } counter reject with icmpv6 type admin-prohibited"
             echo "    }"
             echo "}"
