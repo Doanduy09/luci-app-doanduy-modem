@@ -116,17 +116,18 @@ fi
 	chmod +x "$TD/mock_mm_bin/pidof" "$TD/mock_mm_bin/killall"
 
 	# Active lease + setsid branch: fast command succeeds (rc=0, not 127) and timed-out command returns 124
-	lease_out=$(PATH="$TD/mock_mm_bin:$PATH" mm_lease_run dd_timeout_run 3 sh -c 'printf LEASE_SETSID_OK')
-	[ "$lease_out" = "LEASE_SETSID_OK" ]
+	export PATH="$TD/mock_mm_bin:$PATH"
+	lease_out=$(mm_lease_run dd_timeout_run 3 sh -c 'printf LEASE_SETSID_OK') || { echo "FAIL: setsid fast rc=$?" >&2; exit 1; }
+	[ "$lease_out" = "LEASE_SETSID_OK" ] || { echo "FAIL: setsid out=$lease_out" >&2; exit 1; }
 	rc_lt=0
-	PATH="$TD/mock_mm_bin:$PATH" mm_lease_run dd_timeout_run 1 sleep 5 || rc_lt=$?
-	[ "$rc_lt" -eq 124 ]
+	mm_lease_run dd_timeout_run 1 sleep 5 || rc_lt=$?
+	[ "$rc_lt" -eq 124 ] || { echo "FAIL: setsid timeout rc_lt=$rc_lt" >&2; exit 1; }
 
 	# Active lease + fallback non-setsid branch (setsid absent from PATH; link real /usr/bin|/bin paths, never bare busybox applet names!)
 	mkdir -p "$TD/nosetsid_bin"
 	cp -f "$TD/mock_mm_bin/pidof" "$TD/nosetsid_bin/pidof"
 	cp -f "$TD/mock_mm_bin/killall" "$TD/nosetsid_bin/killall"
-	for _b in sh awk usleep sleep timeout cat rm printf tr head basename dirname readlink date; do
+	for _b in sh awk usleep sleep timeout true mv cat rm printf tr head basename dirname readlink date; do
 		for _d in /usr/bin /bin; do
 			if [ -x "${_d}/${_b}" ]; then
 				ln -sf "${_d}/${_b}" "$TD/nosetsid_bin/${_b}"
@@ -140,11 +141,11 @@ fi
 		. "$2"
 		MM_PAUSE_DIR="$3"; MM_LEASE_ID="$4"
 		! command -v setsid >/dev/null 2>&1
-		out=$(mm_lease_run dd_timeout_run 3 /bin/sh -c "printf LEASE_NOSETSID_OK")
-		[ "$out" = "LEASE_NOSETSID_OK" ]
+		out=$(mm_lease_run dd_timeout_run 3 /bin/sh -c "printf LEASE_NOSETSID_OK") || { echo "FAIL: nosetsid fast rc=$?" >&2; exit 1; }
+		[ "$out" = "LEASE_NOSETSID_OK" ] || { echo "FAIL: nosetsid out=$out" >&2; exit 1; }
 		rc2=0
 		mm_lease_run dd_timeout_run 1 /bin/sleep 5 || rc2=$?
-		[ "$rc2" -eq 124 ]
+		[ "$rc2" -eq 124 ] || { echo "FAIL: nosetsid timeout rc2=$rc2" >&2; exit 1; }
 	' _ "$_dd_mc_lib" "$TD/mm_lease_fn.sh" "$MM_PAUSE_DIR" "$MM_LEASE_ID"
 )
 

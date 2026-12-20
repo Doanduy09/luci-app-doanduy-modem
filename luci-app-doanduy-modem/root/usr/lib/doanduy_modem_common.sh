@@ -138,6 +138,7 @@ dd_allowed_usb_at_ifnums() {
 		0e8d:7127) printf '06 03\n'; return 0 ;;
 		0e8d:7126) printf '06 03 04\n'; return 0 ;;
 		2c7c:0457) printf '02 07\n'; return 0 ;;
+		2c7c:0900|2c7c:7001) printf '04 05\n'; return 0 ;;
 		2c7c:0801|2c7c:0901|2c7c:6001|2c7c:6002|2c7c:6005|2c7c:6026) printf '02 03 04\n'; return 0 ;;
 		2c7c:*) printf '02 03\n'; return 0 ;;
 		1199:a001) printf '06 04 08 02 00\n'; return 0 ;;
@@ -149,7 +150,8 @@ dd_allowed_usb_at_ifnums() {
 		05c6:*) printf '02 03 04\n'; return 0 ;;
 		1e0e:9001) printf '02 03\n'; return 0 ;;
 		1e0e:9011) printf '04 05\n'; return 0 ;;
-		1bc7:*) printf '02 03\n'; return 0 ;;
+		1bc7:105*|1bc7:106*|1bc7:107*|1bc7:108*|1bc7:1201) printf '04 05 03\n'; return 0 ;;
+		1bc7:*) printf '02 03 04 05\n'; return 0 ;;
 		305a:1421|305a:1404|2dee:4d23|3763:3c93) printf '01\n'; return 0 ;;
 		2dee:4d38) printf '03\n'; return 0 ;;
 		1782:4e00) printf '00 03\n'; return 0 ;;
@@ -527,6 +529,7 @@ dd_timeout_run() {
 		fi
 	fi
 	(
+		set +e
 		_cpid=""
 		_wpid=""
 		_rc=0
@@ -536,8 +539,7 @@ dd_timeout_run() {
 				[ ! -e "/proc/self/fd/${_cand_fd}" ] && { _sfd="$_cand_fd"; break; }
 			done
 		fi
-		if [ ! -e "/proc/self/fd/${_sfd}" ]; then
-			eval "{ command exec ${_sfd}<&0; } 2>/dev/null || true"
+		if [ ! -e "/proc/self/fd/${_sfd}" ] && [ -e /proc/self/fd/0 ] && eval "{ command exec ${_sfd}<&0; } 2>/dev/null"; then
 			eval "\"\$@\" <&${_sfd} ${_sfd}<&- &"
 			_cpid=$!
 			eval "{ command exec ${_sfd}<&-; } 2>/dev/null || true"
@@ -548,11 +550,7 @@ dd_timeout_run() {
 		_tflag="/tmp/.dd_tmo.$$.${_cpid}"
 		rm -f "$_tflag" 2>/dev/null || true
 		(
-			for _fdp in /proc/self/fd/*; do
-				_fdn="${_fdp##*/}"
-				case "$_fdn" in ''|*[!0-9]*|0|1|2) continue ;; esac
-				eval "{ command exec ${_fdn}>&-; } 2>/dev/null || true"
-			done
+			set +e
 			{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
 			_sp=""
 			trap '[ -n "$_sp" ] && kill "$_sp" 2>/dev/null || true; exit 0' TERM INT
@@ -855,6 +853,13 @@ dd_lsusb_detect_wwan() {
 									08) _at_pri=3 ;;
 									02) _at_pri=9 ;;
 									00) _at_pri=8 ;;
+								esac
+							elif case "${_vid}:${_pid}" in 1bc7:105*|1bc7:106*|1bc7:107*|1bc7:108*|1bc7:1201|2c7c:0900|2c7c:7001) true ;; *) false ;; esac; then
+								case "$_ifn" in
+									04) _at_pri=1 ;;
+									05) _at_pri=2 ;;
+									03) _at_pri=3 ;;
+									02) _at_pri=4 ;;
 								esac
 							else
 								case "$_ifn" in

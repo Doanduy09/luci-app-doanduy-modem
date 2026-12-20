@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:32:20.913Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-20T03:56:49.223Z",
+      "verified_on": "debian-lab-r219",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -74,7 +74,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
-          "sha256": "76840053dfed183e7ded5d24934621e55b5fd654bdaa6824a3f3b3e7f9daf688",
+          "sha256": "56cb918c4cb037a4ca543428ea57cfc99379da986711683ec016541dc0e6614c",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -110,7 +110,7 @@
           "mode": "100644"
         },
         "scenarios/00-core-shared/check-core.sh": {
-          "sha256": "1432705c852ff3e1df7a5088ab098ec3f395a6f4de669a2b36c2f70b4c95ee5f",
+          "sha256": "47b0badf7663cd9aa298a735bc4c4e3edc0298bf2747fdf3e74d384d5545b999",
           "mode": "100755"
         },
         "scenarios/00-core-shared/manifest.json": {
@@ -123,8 +123,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T02:49:31.144Z",
-      "verified_on": "debian-lab-r217",
+      "verified_at": "2026-12-20T03:56:49.375Z",
+      "verified_on": "debian-lab-r219",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -146,7 +146,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "9f00b65a90b4863071f9f424123abf2da87441d0592d09397b43c8353e4c9375",
+          "sha256": "a5619e1923774ba38c59d95e1b7cb0ae26db955e84076d95a79dd7f7876226c1",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -203,8 +203,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:43:33.443Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-20T03:56:49.555Z",
+      "verified_on": "debian-lab-r219",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
         "sh scenarios/02-sim-sms/check-sms.sh"
@@ -219,7 +219,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
-          "sha256": "70f29c6a769f2d5e8edc88feb8d50f3c3f44aa1d2b1b20c65507eae1cde33f0e",
+          "sha256": "119ce170a12140e54bae3557b4b568a2d42bf85fcd5e67dbdf8d371c60869aee",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua": {
@@ -231,7 +231,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "61fe52387dd65858a7927a817883c384feed8ac08bbc5d7816fd1790ecf1038f",
+          "sha256": "c0a3f5142355cc1f995b95694cb44bef6f5b3ecf78078cde7fbdd066f520cce5",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -243,7 +243,7 @@
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check-sms.sh": {
-          "sha256": "4e9749b2625aaacdbf856419dfa743192f72b2b4d0fe3edbab4c0ed29f34b90e",
+          "sha256": "275b3f3f22077a561edf118e2d7280af7dfff4fafcc8b190e88cd11ee6d9d1b9",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check.ps1": {
@@ -264,8 +264,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:32:21.213Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-20T03:56:49.737Z",
+      "verified_on": "debian-lab-r219",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -280,7 +280,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port": {
-          "sha256": "70f29c6a769f2d5e8edc88feb8d50f3c3f44aa1d2b1b20c65507eae1cde33f0e",
+          "sha256": "119ce170a12140e54bae3557b4b568a2d42bf85fcd5e67dbdf8d371c60869aee",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/imei": {
@@ -669,8 +669,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:32:21.748Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-20T03:56:49.895Z",
+      "verified_on": "debian-lab-r219",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -720,7 +720,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "d59657505d87aeb269a16db488891700e14beca4434d940a2a1210a35ddcd67e",
+          "sha256": "9b2a47d367be1f898c4ea8b38c62d1e7fd14f47abc583f7662c52fb2e3c4c568",
           "mode": "100755"
         },
         "scenarios/09-ota/manifest.json": {
@@ -733,8 +733,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:32:21.914Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-20T03:56:50.046Z",
+      "verified_on": "debian-lab-r219",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -750,7 +750,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "ae286f58362b9e5938f38135deb7934e6375fff16f5ae435a3ad6876cb19e11c",
+          "sha256": "444d14e0f21b97ccd37bb92b361b0bcbcdc3ffedfe94d68c482f1b1775c643d4",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

@@ -657,8 +657,7 @@ mm_lease_run() {
             fi
             usleep 2000 2>/dev/null || sleep 1
         done
-        wait "$_child_pid"
-        _rc=$?
+        wait "$_child_pid" || _rc=$?
         _mm_lease_set_leaf "$MM_LEASE_ID" "" ""
         if [ -e "$MM_PAUSE_DIR/breach_${MM_LEASE_ID}" ] || _mm_any_unstopped; then
             _breached=1
@@ -669,8 +668,7 @@ mm_lease_run() {
         fi
         return "$_rc"
     fi
-    "$@"
-    _rc=$?
+    "$@" || _rc=$?
     _mm_any_unstopped && return 75
     return "$_rc"
 }

@@ -1116,8 +1116,11 @@ find_working_at_port() {
             0e8d:7127) prio_ifnums="06 03" ;;
             0e8d:7126) prio_ifnums="06 03 04" ;;
             2c7c:0457) prio_ifnums="02 07" ;;
+            2c7c:0900|2c7c:7001) prio_ifnums="04 05" ;;
             2c7c:0801|2c7c:0901|2c7c:6001|2c7c:6002|2c7c:6005|2c7c:6026) prio_ifnums="02 03 04" ;;
-            2c7c:*|1bc7:*|1e0e:9001) prio_ifnums="02 03" ;;
+            2c7c:*|1e0e:9001) prio_ifnums="02 03" ;;
+            1bc7:105*|1bc7:106*|1bc7:107*|1bc7:108*|1bc7:1201) prio_ifnums="04 05 03" ;;
+            1bc7:*) prio_ifnums="02 03 04 05" ;;
             8087:*|2cb7:0007|2cb7:0009|2cb7:000a|2cb7:0210|1199:a001|1519:0452) prio_ifnums="06 04 08 02 00" ;;
             1199:*|2cb7:*|1508:*) prio_ifnums="02 03 04 05" ;;
             413c:*|0489:*) prio_ifnums="02 03 04" ;;

@@ -212,6 +212,28 @@ trap 'rm -rf "$TD_R217"' EXIT
 		! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0" "2c7c" "0800"
 	done
 
+	# r219 Regression: Quectel RM500U-CN/RG200U-CN (2c7c:0900) & RM500K-CN (2c7c:7001) [04 05] + Telit FN980/FN990 (1bc7:1050) [04 05 03]
+	mkdir -p "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.3" "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.4" "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.5"
+	for _ifx in 3 4 5; do
+		ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.${_ifx}/driver"
+		printf '0%s\n' "$_ifx" > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.${_ifx}/bInterfaceNumber"
+		printf 'ff\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.${_ifx}/bInterfaceClass"
+	done
+	printf 'Unisoc DIAG\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/interface"
+	printf 'Quectel AT\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.4/interface"
+	! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2" "2c7c" "0900"
+	rm -f "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/interface"
+	! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2" "2c7c" "0900"
+	WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.4" "2c7c" "0900"
+	WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.5" "2c7c" "7001"
+
+	printf 'Telit NMEA\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.3/interface"
+	printf 'Telit AT\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.4/interface"
+	! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0" "1bc7" "1050"
+	! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.3" "1bc7" "1050"
+	WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.4" "1bc7" "1050"
+	WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.5" "1bc7" "1201"
+
 	# 3. PCIe MHI 17cb:0308 subsystem_vendor mapping & ASR/5G metadata
 	mkdir -p "$TD_R217/pci_dev"
 	for pair in "0x1eac:quectel" "0x18d7:sierra" "0x1c5d:telit" "0x105b:foxconn" "0x2cb7:fibocom" "0x0000:qualcomm"; do
@@ -332,6 +354,12 @@ EOF_BB_TMO
 	rc_ign=0
 	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 1 sh -c 'trap "" TERM; sleep 5' ) || rc_ign=$?
 	[ "$rc_ign" -eq 124 ]
+	# Closed-stdin (0<&-, e.g. procd/RPCD/CI daemon) + open lock FD 9 forcing fallback subshell MUST NOT fail with EBADF!
+	out_closed_in=$( exec 0<&- 9>"$TD_R217/closed_in.lk"; dd_timeout_run 3 sh -c 'printf CLOSED_STDIN_OK' )
+	[ "$out_closed_in" = "CLOSED_STDIN_OK" ]
+	rc_closed_tmo=0
+	( exec 0<&- 9>"$TD_R217/closed_in.lk"; dd_timeout_run 1 sleep 5 ) || rc_closed_tmo=$?
+	[ "$rc_closed_tmo" -eq 124 ]
 )
 
 # 6. mesh_udp_relay.lua RFC1918 is_local_client test
