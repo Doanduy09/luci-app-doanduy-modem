@@ -122,19 +122,30 @@ fi
 	PATH="$TD/mock_mm_bin:$PATH" mm_lease_run dd_timeout_run 1 sleep 5 || rc_lt=$?
 	[ "$rc_lt" -eq 124 ]
 
-	# Active lease + fallback non-setsid branch (setsid absent from PATH): must also succeed & return 124 on timeout
+	# Active lease + fallback non-setsid branch (setsid absent from PATH; link real /usr/bin|/bin paths, never bare busybox applet names!)
 	mkdir -p "$TD/nosetsid_bin"
 	cp -f "$TD/mock_mm_bin/pidof" "$TD/nosetsid_bin/pidof"
 	cp -f "$TD/mock_mm_bin/killall" "$TD/nosetsid_bin/killall"
-	for _b in sh awk usleep sleep timeout cat rm printf; do
-		_bp=$(command -v "$_b" 2>/dev/null || true)
-		[ -n "$_bp" ] && ln -sf "$_bp" "$TD/nosetsid_bin/$_b"
+	for _b in sh awk usleep sleep timeout cat rm printf tr head basename dirname readlink date; do
+		for _d in /usr/bin /bin; do
+			if [ -x "${_d}/${_b}" ]; then
+				ln -sf "${_d}/${_b}" "$TD/nosetsid_bin/${_b}"
+				break
+			fi
+		done
 	done
-	lease_out2=$(PATH="$TD/nosetsid_bin" mm_lease_run dd_timeout_run 3 /bin/sh -c 'printf LEASE_NOSETSID_OK')
-	[ "$lease_out2" = "LEASE_NOSETSID_OK" ]
-	rc_lt2=0
-	PATH="$TD/nosetsid_bin" mm_lease_run dd_timeout_run 1 /bin/sleep 5 || rc_lt2=$?
-	[ "$rc_lt2" -eq 124 ]
+	PATH="$TD/nosetsid_bin" /bin/sh -c '
+		set -eu
+		_dd_mc_lib="$1"; . "$_dd_mc_lib"
+		. "$2"
+		MM_PAUSE_DIR="$3"; MM_LEASE_ID="$4"
+		! command -v setsid >/dev/null 2>&1
+		out=$(mm_lease_run dd_timeout_run 3 /bin/sh -c "printf LEASE_NOSETSID_OK")
+		[ "$out" = "LEASE_NOSETSID_OK" ]
+		rc2=0
+		mm_lease_run dd_timeout_run 1 /bin/sleep 5 || rc2=$?
+		[ "$rc2" -eq 124 ]
+	' _ "$_dd_mc_lib" "$TD/mm_lease_fn.sh" "$MM_PAUSE_DIR" "$MM_LEASE_ID"
 )
 
 echo "PASS: 02-sim-sms Track M2 JSON multiline escaping, SMS_SEND_ERR escaping, GSM-7/ASCII PDU routing, 255-segment cap & r218 mm_lease_run dd_timeout_run passed."
