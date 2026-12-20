@@ -1602,7 +1602,8 @@ local function is_lan_v4(ip)
 	if not a then return false end
 	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
 	if a > 255 or b > 255 or c > 255 or d > 255 then return false end
-	if a == 172 and b == 31 and c == 252 then return false end
+	if a == 172 and b == 31 and (c == 250 or c == 252 or c == 253) then return false end
+	if a == 192 and b == 168 and c == 252 then return false end
 	return (a == 10) or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)
 end
 local role, lip, lname, bmodel, lan_sub, lan_ip, lan_dev = arg[1], arg[2], arg[3], arg[4], arg[5], arg[6], arg[7]
@@ -1707,21 +1708,64 @@ if pnet then
 	pnet:close()
 	for _, ifn in ipairs(ifaces) do
 		local is_ap = false
+		local used_iwinfo = false
 		local pi = io.popen("iwinfo '" .. ifn .. "' info 2>/dev/null")
 		if pi then
 			for iline in pi:lines() do
+				used_iwinfo = true
 				if iline:match("^%s*Mode:%s*Master%s") or iline:match("^%s*Mode:%s*Master$") then is_ap = true; break end
 			end
 			pi:close()
 		end
-		if is_ap then
-			local pa = io.popen("iwinfo '" .. ifn .. "' assoclist 2>/dev/null")
-			if pa then
-				for aline in pa:lines() do
-					local am = aline:match("^([%x:]+)%s+[%-0-9]+%s+dBm")
-					if am then assoc_macs[am:lower()] = true end
+		if not used_iwinfo then
+			local piw = io.popen("iw dev '" .. ifn .. "' info 2>/dev/null")
+			if piw then
+				local saw_iw = false
+				for iline in piw:lines() do
+					saw_iw = true
+					if iline:match("^%s*type%s+AP%s*$") then is_ap = true; break end
 				end
-				pa:close()
+				piw:close()
+				if not saw_iw then
+					local pub = io.popen("ubus call iwinfo info '{\"device\":\"" .. ifn .. "\"}' 2>/dev/null")
+					if pub then
+						local uout = pub:read("*a") or ""
+						pub:close()
+						if uout:match('"mode"%s*:%s*"Master"') then is_ap = true end
+					end
+				end
+			end
+		end
+		if is_ap then
+			if used_iwinfo then
+				local pa = io.popen("iwinfo '" .. ifn .. "' assoclist 2>/dev/null")
+				if pa then
+					for aline in pa:lines() do
+						local am = aline:match("^([%x:]+)%s+[%-0-9]+%s+dBm")
+						if am then assoc_macs[am:lower()] = true end
+					end
+					pa:close()
+				end
+			else
+				local got_sta = false
+				local pst = io.popen("iw dev '" .. ifn .. "' station dump 2>/dev/null")
+				if pst then
+					for sline in pst:lines() do
+						local sm = sline:match("^Station%s+([%x:]+)%s")
+						if sm then assoc_macs[sm:lower()] = true; got_sta = true end
+					end
+					pst:close()
+				end
+				if not got_sta then
+					local pub = io.popen("ubus call iwinfo assoclist '{\"device\":\"" .. ifn .. "\"}' 2>/dev/null")
+					if pub then
+						local uout = pub:read("*a") or ""
+						pub:close()
+						for um in uout:gmatch('"mac"%s*:%s*"([%x:]+)"') do
+							assoc_macs[um:lower()] = true
+						end
+					end
+				end
 			end
 		end
 	end
@@ -3028,7 +3072,7 @@ has_local_modem_hw() {
 		[ -r "$u/idVendor" ] || continue
 		vid=$(tr 'A-F' 'a-f' < "$u/idVendor" 2>/dev/null)
 		case "$vid" in
-			1199|2c7c|2cb7|8087|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508) return 0 ;;
+			1199|2c7c|2cb7|8087|0e8d|05c6|12d1|12dc|19d2|1519|2ecc|1286|0489|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508) return 0 ;;
 		esac
 	done
 	return 1
@@ -3760,9 +3804,21 @@ _mesh_list_fronthaul_master_vaps() {
 	_bh5="${_bh4}_R"
 	for _ifn in $(ls -1 "${MESH_SYS_NET:-/sys/class/net}/" 2>/dev/null | grep -E '^(phy[0-9]+-ap[0-9]+|wlan[0-9]+(-[0-9]+)?|ra[0-9]+|rax[0-9]+)$' || true); do
 		case "$_ifn" in apcli*|*sta*|wds*|br-*|eth*|lan*|wan*|dd_*) continue ;; esac
-		_iwi=$(iwinfo "$_ifn" info 2>/dev/null || true)
-		printf '%s' "$_iwi" | grep -q 'Mode: Master' || continue
-		_ssd=$(printf '%s\n' "$_iwi" | sed -n 's/.*ESSID: "\(.*\)".*/\1/p' | head -n 1)
+		_ssd=""
+		if command -v iwinfo >/dev/null 2>&1; then
+			_iwi=$(iwinfo "$_ifn" info 2>/dev/null || true)
+			printf '%s' "$_iwi" | grep -q 'Mode: Master' || continue
+			_ssd=$(printf '%s\n' "$_iwi" | sed -n 's/.*ESSID: "\(.*\)".*/\1/p' | head -n 1)
+		elif command -v iw >/dev/null 2>&1 && _iwi=$(iw dev "$_ifn" info 2>/dev/null) && [ -n "$_iwi" ]; then
+			printf '%s\n' "$_iwi" | grep -qE '^[[:space:]]*type AP$' || continue
+			_ssd=$(printf '%s\n' "$_iwi" | sed -n 's/^[[:space:]]*ssid //p' | head -n 1)
+		elif command -v ubus >/dev/null 2>&1; then
+			_iwi=$(ubus call iwinfo info "{\"device\":\"${_ifn}\"}" 2>/dev/null || true)
+			printf '%s' "$_iwi" | grep -qE '"mode"[[:space:]]*:[[:space:]]*"Master"' || continue
+			_ssd=$(printf '%s' "$_iwi" | jsonfilter -e '@.ssid' 2>/dev/null || true)
+		else
+			continue
+		fi
 		[ -n "$_ssd" ] || continue
 		[ "$_ssd" = "DOANDUY_MESH" ] || [ "$_ssd" = "DOANDUY_MESH_R" ] || [ "$_ssd" = "DOANDUY_MESH_JOIN" ] || \
 			[ "$_ssd" = "$_bh1" ] || [ "$_ssd" = "$_bh2" ] || [ "$_ssd" = "$_bh3" ] || [ "$_ssd" = "$_bh4" ] || [ "$_ssd" = "$_bh5" ] && continue
@@ -4606,27 +4662,50 @@ _mesh_is_donor_enabled() {
 }
 
 _mesh_node_has_verified_wan() {
-	local _devs="" _sig="" _now=0 _cts=0 _csig="" _cok="" _d="" _code="" _ok=0 _vdevs=""
+	local _devs="" _sig="" _now=0 _cts=0 _csig="" _cok="" _d="" _code="" _ok=0 _vdevs="" _mup_dev="" _lan_l3="" _up_gw=""
 	if command -v ubus >/dev/null 2>&1 && command -v lua >/dev/null 2>&1; then
-		_devs=$(ubus call network.interface dump 2>/dev/null | lua -e '
+		_mup_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+		[ -n "$_mup_dev" ] || _mup_dev=$(_mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)
+		[ -n "$_mup_dev" ] || _mup_dev=$(get_mesh_sta_ifname 2>/dev/null || true)
+		_lan_l3=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+		_up_gw=$(get_upstream_gateway 2>/dev/null || true)
+		_devs=$(ubus call network.interface dump 2>/dev/null | DOANDUY_MUP_DEV="$_mup_dev" DOANDUY_LAN_DEV="$_lan_l3" DOANDUY_UP_GW="$_up_gw" lua -e '
 			local ok,c=pcall(require,"cjson.safe"); if not ok then return end
 			local d=c.decode(io.read("*a") or ""); if not d or type(d.interface)~="table" then return end
+			local mup_dev = tostring(os.getenv("DOANDUY_MUP_DEV") or "")
+			local lan_dev = tostring(os.getenv("DOANDUY_LAN_DEV") or "br-lan")
+			local up_gw   = tostring(os.getenv("DOANDUY_UP_GW") or "")
+			local ifaces_by_name = {}
+			for _,it in ipairs(d.interface) do
+				local nm = tostring(it.interface or "")
+				if nm ~= "" then ifaces_by_name[nm] = it end
+			end
+			local function is_netifd_dyn_subif(ifc, it)
+				if not ifc:match("_[46]$") then return false end
+				local base = ifc:sub(1, -3)
+				if base == "" or ifaces_by_name[base] == nil then return false end
+				if it.dynamic == true then return true end
+				local dv = tostring(it.device or "")
+				return dv:sub(1, 1) == "@"
+			end
 			local out, seen = {}, {}
 			for _,it in ipairs(d.interface) do
 				local ifc = tostring(it.interface or "")
 				local pr = tostring(it.proto or "")
 				local has_v4 = type(it["ipv4-address"]) == "table" and #it["ipv4-address"] > 0
-				if it.up == true and has_v4 and ifc ~= "" and not ifc:match("_[0-9]+$") and ifc ~= "loopback" and ifc ~= "lan" and ifc ~= "lan_rescue" and not ifc:match("^lan_")
+				if it.up == true and has_v4 and ifc ~= "" and not is_netifd_dyn_subif(ifc, it) and ifc ~= "loopback" and ifc ~= "lan" and ifc ~= "lan_rescue" and not ifc:match("^lan_")
 					and not ifc:match("^mesh_") and ifc ~= "r1backhaul" and not ifc:match("^wg") and not ifc:match("^tailscale")
 					and not ifc:match("^tun") and not ifc:match("^tap") and not pr:match("^gre") and not pr:match("^vxlan") then
 					local dev = tostring(it.l3_device or it.device or "")
 					local has_def4 = false
+					local gw = ""
 					if type(it.route) == "table" then
 						for _,r in ipairs(it.route) do
-							if r.target == "0.0.0.0" then has_def4 = true; break end
+							if r.target == "0.0.0.0" then has_def4 = true; gw = tostring(r.nexthop or ""); break end
 						end
 					end
-					if dev ~= "" and has_def4 and not dev:match("^dd_") and not seen[dev] then
+					local hairpinned = (mup_dev ~= "" and dev == mup_dev) or (lan_dev ~= "" and dev == lan_dev) or (up_gw ~= "" and gw == up_gw)
+					if dev ~= "" and has_def4 and not hairpinned and not dev:match("^dd_") and not seen[dev] then
 						seen[dev] = true; out[#out+1] = dev
 					end
 				end
@@ -4675,9 +4754,19 @@ _mesh_node_has_verified_wan() {
 _mesh_ensure_donor_mss() {
 	command -v nft >/dev/null 2>&1 || return 0
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
-	local _dmss=1380 _dmss_td=1 _nft_out=""
+	local _dmss=1380 _dmss_td=1 _nft_out="" _arg_mtu="${1:-}" _mtu_mss=0
 	[ -r /tmp/doanduy_mesh_tier_depth ] && _dmss_td=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || echo 1)
 	[ "${_dmss_td:-1}" -ge 2 ] 2>/dev/null && _dmss=1320
+	case "$_arg_mtu" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$_arg_mtu" -ge 576 ] 2>/dev/null; then
+				_mtu_mss=$((_arg_mtu - 40))
+				[ "$_mtu_mss" -lt "$_dmss" ] && _dmss="$_mtu_mss"
+			fi
+			;;
+	esac
+	[ "$_dmss" -lt 1200 ] && _dmss=1200
 	_nft_out=$(nft list chain inet dd_mesh_donor_mss output 2>/dev/null || true)
 	if ! printf '%s\n' "$_nft_out" | grep -q "size > ${_dmss}.*size set ${_dmss}"; then
 		nft -f - >/dev/null 2>&1 <<EOF_DMSS || true
@@ -4872,10 +4961,16 @@ _mesh_teardown_node_donor_uplink() {
 		ip link set dev "$_bn" down 2>/dev/null || true
 		ip link del dev "$_bn" 2>/dev/null || true
 	done
-	ip -4 rule show 2>/dev/null | awk '/^(5228|5230):.*proto 198( |$)/{print $1}' | while IFS= read -r _rp; do
+	ip -4 rule show 2>/dev/null | awk '/^(5227|5228|5230):.*proto 198( |$)/{print $1}' | while IFS= read -r _rp; do
 		_rp="${_rp%:}"
 		[ -n "$_rp" ] && ip -4 rule del pref "$_rp" 2>/dev/null || true
 	done
+	if [ -r /tmp/doanduy_mesh_donor_underlay_pin ]; then
+		local _upin_rem=""
+		_upin_rem=$(tr -cd '0-9.' < /tmp/doanduy_mesh_donor_underlay_pin 2>/dev/null || true)
+		[ -n "$_upin_rem" ] && ip -4 route del "${_upin_rem}/32" proto 198 metric 5 table main 2>/dev/null || true
+		rm -f /tmp/doanduy_mesh_donor_underlay_pin 2>/dev/null || true
+	fi
 	ip -4 route flush table 299 2>/dev/null || true
 	if command -v conntrack >/dev/null 2>&1; then
 		if [ -r /tmp/doanduy_mesh_donor_wan_ips ]; then
@@ -5025,17 +5120,27 @@ _mesh_sync_node_donor_uplink() {
 		_mesh_teardown_node_donor_uplink
 		return 0
 	fi
-	local _m_lan="" _lmac="" _slot="" _map_json="" _loc="" _rem="" _udev="" _tun="" _base=0 _tun_ip="" _peer_ip="" _kno=2501
+	local _m_lan="" _lmac="" _brmac="" _slot="" _map_json="" _loc="" _rem="" _udev="" _tun="" _base=0 _tun_ip="" _peer_ip="" _kno=2501 _is_l2=0 _mup_gw=""
+	_mesh_is_l2_mode_active && _is_l2=1
 	_m_lan=$(_mesh_uci_get_committed "$MESH_UCI" mesh.master_lan_ip 2>/dev/null || true)
 	[ -n "$_m_lan" ] || _m_lan=$(get_upstream_gateway 2>/dev/null || true)
 	[ -n "$_m_lan" ] || _m_lan="192.168.1.1"
-	_lmac=$(tr 'a-z' 'A-Z' < /sys/class/net/br-lan/address 2>/dev/null || tr 'a-z' 'A-Z' < /sys/class/net/eth0/address 2>/dev/null || true)
+	_brmac=$(tr 'a-z' 'A-Z' < /sys/class/net/br-lan/address 2>/dev/null || tr 'a-z' 'A-Z' < /sys/class/net/eth0/address 2>/dev/null || true)
+	if [ "$_is_l2" = "1" ]; then
+		_lmac="$_brmac"
+	else
+		_lmac=$(get_node_uplink_mac "node" "$(get_node_ip 2>/dev/null || true)" 2>/dev/null | tr 'a-z' 'A-Z' || true)
+		[ -n "$_lmac" ] || _lmac="$_brmac"
+	fi
 	if [ -n "$_lmac" ]; then
 		_map_json=$(fetch_http_fast "http://${_m_lan}/mesh_donor_map.json" 2>/dev/null || true)
 		if [ -n "$_map_json" ] && command -v jsonfilter >/dev/null 2>&1; then
 			_slot=$(printf '%s' "$_map_json" | jsonfilter -e "@.peers['${_lmac}']" 2>/dev/null | tr -cd '0-9' || true)
+			if [ -z "$_slot" ] && [ -n "$_brmac" ] && [ "$_brmac" != "$_lmac" ]; then
+				_slot=$(printf '%s' "$_map_json" | jsonfilter -e "@.peers['${_brmac}']" 2>/dev/null | tr -cd '0-9' || true)
+			fi
 		fi
-		if [ -z "$_slot" ] && [ ! -f "$WIRED_WAN_MARKER" ]; then
+		if [ -z "$_slot" ] && [ "$_is_l2" = "1" ] && [ ! -f "$WIRED_WAN_MARKER" ]; then
 			local _ugw_d=""
 			_ugw_d=$(_mesh_get_underlay_gateway 2>/dev/null || true)
 			[ -n "$_ugw_d" ] || _ugw_d="${FLAT_BH_PFX:-172.31.253}.1"
@@ -5052,18 +5157,32 @@ _mesh_sync_node_donor_uplink() {
 	case "$_slot" in [1-8]) ;; *) return 0 ;; esac
 	printf '%s\n' "$_slot" > /tmp/doanduy_mesh_donor_slot_active 2>/dev/null || true
 
-	if [ -f "$WIRED_WAN_MARKER" ]; then
-		_loc=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
-		_rem="$_m_lan"
-		_udev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+	if [ "$_is_l2" = "1" ]; then
+		if [ -f "$WIRED_WAN_MARKER" ]; then
+			_loc=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+			_rem="$_m_lan"
+			_udev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+		else
+			_loc=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+			_rem=$(_mesh_get_underlay_gateway 2>/dev/null || true)
+			[ -n "$_rem" ] || _rem="${FLAT_BH_PFX:-172.31.253}.1"
+			_udev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+			[ -n "$_udev" ] || _udev=$(get_mesh_sta_ifname 2>/dev/null || true)
+		fi
 	else
+		local _mup_st=""
+		_mup_st=$(ubus call network.interface.mesh_uplink status 2>/dev/null || true)
 		_loc=$(_mesh_uci_get_committed network mesh_uplink.ipaddr 2>/dev/null | cut -d/ -f1 || true)
-		_rem=$(_mesh_get_underlay_gateway 2>/dev/null || true)
-		[ -n "$_rem" ] || _rem="${FLAT_BH_PFX:-172.31.253}.1"
-		_udev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+		[ -n "$_loc" ] || _loc=$(printf '%s' "$_mup_st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n 1 || true)
+		_rem=$(get_upstream_gateway 2>/dev/null || true)
+		[ -n "$_rem" ] || _rem="$_m_lan"
+		_udev=$(printf '%s' "$_mup_st" | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+		[ -n "$_udev" ] || _udev=$(_mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)
 		[ -n "$_udev" ] || _udev=$(get_mesh_sta_ifname 2>/dev/null || true)
+		_mup_gw=$(printf '%s' "$_mup_st" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null | head -n 1 || true)
+		[ -n "$_mup_gw" ] || _mup_gw=$(_mesh_uci_get_committed network mesh_uplink.gateway 2>/dev/null || true)
 	fi
-	[ -n "$_loc" ] && [ -n "$_rem" ] && [ -n "$_udev" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_udev}" ] || return 0
+	[ -n "$_loc" ] && [ -n "$_rem" ] && [ "$_loc" != "$_rem" ] && [ -n "$_udev" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_udev}" ] || return 0
 
 	_tun="dd_dw_${_slot}"
 	_base=$(( (_slot - 1) * 4 ))
@@ -5173,17 +5292,32 @@ EOF_DF
 		[ -n "$_vd_rp" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_vd_rp}" ] && sysctl -w "net.ipv4.conf.${_vd_rp}.rp_filter=2" >/dev/null 2>&1 || true
 	done
 	if command -v ubus >/dev/null 2>&1 && command -v lua >/dev/null 2>&1; then
-		_nh_args=$(ubus call network.interface dump 2>/dev/null | DOANDUY_VDEVS="$_vdevs" lua -e '
+		_nh_args=$(ubus call network.interface dump 2>/dev/null | DOANDUY_VDEVS="$_vdevs" DOANDUY_UDEV="$_udev" DOANDUY_REM="$_rem" lua -e '
 			local ok,c=pcall(require,"cjson.safe"); if not ok then return end
 			local d=c.decode(io.read("*a") or ""); if not d or type(d.interface)~="table" then return end
 			local vset = {}
 			for tok in tostring(os.getenv("DOANDUY_VDEVS") or ""):gmatch("%S+") do vset[tok] = true end
+			local udev = tostring(os.getenv("DOANDUY_UDEV") or "")
+			local rem  = tostring(os.getenv("DOANDUY_REM") or "")
+			local ifaces_by_name = {}
+			for _,it in ipairs(d.interface) do
+				local nm = tostring(it.interface or "")
+				if nm ~= "" then ifaces_by_name[nm] = it end
+			end
+			local function is_netifd_dyn_subif(ifc, it)
+				if not ifc:match("_[46]$") then return false end
+				local base = ifc:sub(1, -3)
+				if base == "" or ifaces_by_name[base] == nil then return false end
+				if it.dynamic == true then return true end
+				local dv = tostring(it.device or "")
+				return dv:sub(1, 1) == "@"
+			end
 			local rows = {}
 			for _,it in ipairs(d.interface) do
 				local ifc = tostring(it.interface or "")
 				local pr = tostring(it.proto or "")
 				local has_v4 = type(it["ipv4-address"]) == "table" and #it["ipv4-address"] > 0
-				if it.up == true and has_v4 and ifc ~= "" and not ifc:match("_[0-9]+$") and ifc ~= "loopback" and ifc ~= "lan" and ifc ~= "lan_rescue" and not ifc:match("^lan_")
+				if it.up == true and has_v4 and ifc ~= "" and not is_netifd_dyn_subif(ifc, it) and ifc ~= "loopback" and ifc ~= "lan" and ifc ~= "lan_rescue" and not ifc:match("^lan_")
 					and not ifc:match("^mesh_") and ifc ~= "r1backhaul" and not ifc:match("^wg") and not ifc:match("^tailscale")
 					and not ifc:match("^tun") and not ifc:match("^tap") and not pr:match("^gre") and not pr:match("^vxlan") then
 					local dev = tostring(it.l3_device or it.device or "")
@@ -5198,7 +5332,8 @@ EOF_DF
 							end
 						end
 					end
-					if dev ~= "" and has_def4 and not dev:match("^dd_") and vset[dev] then
+					local hairpinned = (udev ~= "" and dev == udev) or (rem ~= "" and gw == rem)
+					if dev ~= "" and has_def4 and not hairpinned and not dev:match("^dd_") and vset[dev] then
 						if gw ~= "" and gw ~= "0.0.0.0" then
 							rows[#rows+1] = "via " .. gw .. " dev " .. dev .. " weight 1"
 						else
@@ -5210,7 +5345,7 @@ EOF_DF
 			print(table.concat(rows, "\n"))
 		' 2>/dev/null || true)
 	fi
-	_sig="${_tun}|${_nh_args}"
+	_sig="${_tun}|${_rem}|${_udev}|${_nh_args}"
 	_old_sig=$(cat /tmp/doanduy_mesh_donor_tbl299_sig 2>/dev/null || true)
 	if [ "$_sig" != "$_old_sig" ] || ! ip -4 rule show 2>/dev/null | grep -q "^5230:.*iif ${_tun} "; then
 		ip -4 route flush table 299 2>/dev/null || true
@@ -5247,14 +5382,27 @@ EOF_NH
 			fi
 		fi
 		ip -4 route replace unreachable default metric 9999 proto 198 table 299 2>/dev/null || true
+		ip -4 route replace unreachable "${_rem}/32" proto 198 table 299 2>/dev/null || true
 		local _pnet=""
 		for _pnet in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 0.0.0.0/8; do
 			ip -4 route replace unreachable "$_pnet" proto 198 table 299 2>/dev/null || true
 		done
-		ip -4 rule show 2>/dev/null | awk '/^(5228|5230):.*proto 198( |$)/{print $1}' | while IFS= read -r _rp; do
+		if [ -r /tmp/doanduy_mesh_donor_underlay_pin ]; then
+			local _prev_upin=""
+			_prev_upin=$(tr -cd '0-9.' < /tmp/doanduy_mesh_donor_underlay_pin 2>/dev/null || true)
+			[ -n "$_prev_upin" ] && [ "$_prev_upin" != "$_rem" ] && ip -4 route del "${_prev_upin}/32" proto 198 metric 5 table main 2>/dev/null || true
+		fi
+		if [ -n "$_mup_gw" ] && [ "$_mup_gw" != "0.0.0.0" ] && [ "$_mup_gw" != "$_rem" ] && [ "${_rem%.*}" != "${_loc%.*}" ]; then
+			ip -4 route replace "${_rem}/32" via "$_mup_gw" dev "$_udev" src "$_loc" proto 198 metric 5 table main 2>/dev/null || true
+		else
+			ip -4 route replace "${_rem}/32" dev "$_udev" src "$_loc" proto 198 metric 5 table main 2>/dev/null || true
+		fi
+		printf '%s\n' "$_rem" > /tmp/doanduy_mesh_donor_underlay_pin 2>/dev/null || true
+		ip -4 rule show 2>/dev/null | awk '/^(5227|5228|5230):.*proto 198( |$)/{print $1}' | while IFS= read -r _rp; do
 			_rp="${_rp%:}"
 			[ -n "$_rp" ] && ip -4 rule del pref "$_rp" 2>/dev/null || true
 		done
+		ip -4 rule add pref 5227 to "${_rem}/32" lookup main proto 198 2>/dev/null || true
 		ip -4 rule add pref 5228 to 172.31.250.0/24 lookup main proto 198 2>/dev/null || true
 		ip -4 rule add pref 5230 iif "$_tun" lookup 299 proto 198 2>/dev/null || true
 		printf '%s\n' "$_sig" > /tmp/doanduy_mesh_donor_tbl299_sig 2>/dev/null || true
@@ -5269,7 +5417,7 @@ EOF_NH
 			mv -f "$_wips_tmp" /tmp/doanduy_mesh_donor_wan_ips 2>/dev/null || rm -f "$_wips_tmp" 2>/dev/null || true
 		fi
 	fi
-	_mesh_ensure_donor_mss
+	_mesh_ensure_donor_mss "${_dmtu:-1420}"
 	return 0
 }
 
@@ -5670,7 +5818,11 @@ clear_mesh_mgmt_aliases() {
 # Bảo vệ 100% địa chỉ /32 của quản trị viên & chỉ cập nhật ALIAS_MAP_FILE/HASH sau khi nft/iptables áp dụng thành công!
 sync_mesh_mgmt_aliases() {
 	local nodes_file="$1" children_file="$2" resolved_file="$3"
-	local used_ips=" 192.168.1.1 ${RESCUE_IP} " tier1_macs="," owned_aliases=" " brlan_addrs=" "
+	local _ctrl_lan_ip _ctrl_pfx
+	_ctrl_lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	echo "$_ctrl_lan_ip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || _ctrl_lan_ip="192.168.1.1"
+	_ctrl_pfx="${_ctrl_lan_ip%.*}"
+	local used_ips=" ${_ctrl_lan_ip} ${RESCUE_IP} " tier1_macs="," owned_aliases=" " brlan_addrs=" "
 	local seen_keys="," new_map="/tmp/doanduy_mesh_alias_map.$$" nft_tmp="/tmp/doanduy_mesh_nat.nft"
 	local nip nmac rhost rmodel rmbssid rubssid rusig _m _aip _rip _pip _ip
 	local cip cpar cmac chost cmodel csig cmac_u dkey real_valid alias_ip oct cand is_owned
@@ -5693,7 +5845,7 @@ sync_mesh_mgmt_aliases() {
 	fi
 
 	if [ -f /tmp/dhcp.leases ]; then
-		for _ip in $(awk '$3 ~ /^192\.168\.1\./ {print $3}' /tmp/dhcp.leases 2>/dev/null); do
+		for _ip in $(awk -v pfx="${_ctrl_pfx}." 'index($3, pfx) == 1 {print $3}' /tmp/dhcp.leases 2>/dev/null); do
 			used_ips="${used_ips}${_ip} "
 		done
 	fi
@@ -5706,7 +5858,7 @@ sync_mesh_mgmt_aliases() {
 	fi
 
 	# Reserve ALL existing non-Mesh addresses on br-lan (including operator static /32 in .10-.49!)
-	for _ip in $(ip -4 addr show dev br-lan 2>/dev/null | awk '/inet 192\.168\.1\./{sub(/\/.*/, "", $2); print $2}'); do
+	for _ip in $(ip -4 addr show dev br-lan 2>/dev/null | awk -v pfx="${_ctrl_pfx}." '$1=="inet" && index($2, pfx) == 1 {sub(/\/.*/, "", $2); print $2}'); do
 		brlan_addrs="${brlan_addrs}${_ip} "
 		case "$owned_aliases" in
 			*" $_ip "*) ;;
@@ -5714,7 +5866,7 @@ sync_mesh_mgmt_aliases() {
 		esac
 	done
 
-	for _ip in $(awk '$1 ~ /^192\.168\.1\.[1-4][0-9]$/ && $3!="0x0" {print $1}' /proc/net/arp 2>/dev/null); do
+	for _ip in $(awk -v pfx="${_ctrl_pfx}." 'index($1, pfx) == 1 && $3!="0x0" {oct=substr($1, length(pfx)+1)+0; if (oct>=10 && oct<=49) print $1}' /proc/net/arp 2>/dev/null); do
 		case "$owned_aliases" in
 			*" $_ip "*) ;;
 			*) used_ips="${used_ips}${_ip} " ;;
@@ -5739,8 +5891,8 @@ sync_mesh_mgmt_aliases() {
 
 		real_valid=0
 		case "$cip" in
-			192.168.1.*|*.x|"") real_valid=0 ;;
-			192.168.*.*|10.*.*.*|172.*.*.*)
+			"${_ctrl_pfx}".*|172.31.250.*|172.31.252.*|172.31.253.*|192.168.252.*|*.x|"") real_valid=0 ;;
+			192.168.*.*|10.*.*.*|172.1[6-9].*.*|172.2[0-9].*.*|172.3[0-1].*.*)
 				echo "$cip" | grep -qE '^([0-9]{1,3}\.){3}[0-9]{1,3}$' && real_valid=1
 				;;
 		esac
@@ -5754,7 +5906,7 @@ sync_mesh_mgmt_aliases() {
 			alias_ip=$(awk -F'|' -v m="$cmac_u" '$1==m {print $2; exit}' "$ALIAS_MAP_FILE" 2>/dev/null)
 		fi
 		case "$alias_ip" in
-			192.168.1.[1-4][0-9])
+			"${_ctrl_pfx}".[1-4][0-9])
 				case "$used_ips" in
 					*" $alias_ip "*) alias_ip="" ;;
 				esac
@@ -5764,7 +5916,7 @@ sync_mesh_mgmt_aliases() {
 
 		if [ -z "$alias_ip" ]; then
 			for oct in $(seq 10 49); do
-				cand="192.168.1.${oct}"
+				cand="${_ctrl_pfx}.${oct}"
 				case "$used_ips" in
 					*" $cand "*) continue ;;
 				esac
@@ -7935,7 +8087,9 @@ _mesh_live_relay_ap_active() {
 			fi
 		done
 	fi
-	command -v iwinfo >/dev/null 2>&1 || return 1
+	local _have_iwi=0
+	command -v iwinfo >/dev/null 2>&1 && _have_iwi=1
+	[ "$_have_iwi" = "1" ] || command -v ubus >/dev/null 2>&1 || return 1
 	for _wd in "${MESH_SYS_NET:-/sys/class/net}"/*; do
 		[ -e "$_wd" ] || continue
 		_wi="${_wd##*/}"
@@ -7951,9 +8105,17 @@ _mesh_live_relay_ap_active() {
 		# Require IFF_UP (flags & 0x1) BEFORE invoking iwinfo on mt_wifi (prevents rt28xx_ap_ioctl cmd 8be2 on DOWN interfaces!)
 		_fl=$(cat "$_wd/flags" 2>/dev/null || true)
 		case "$_fl" in *[13579bdf]|*[13579BDF]) ;; *) continue ;; esac
-		_w_out=$(iwinfo "$_wi" info 2>/dev/null) || continue
-		if printf '%s\n' "$_w_out" | grep -q 'Mode: Master' && printf '%s\n' "$_w_out" | grep -Fq "ESSID: \"${_ss}_R\""; then
-			return 0
+		if [ "$_have_iwi" = "1" ]; then
+			_w_out=$(iwinfo "$_wi" info 2>/dev/null) || continue
+			if printf '%s\n' "$_w_out" | grep -q 'Mode: Master' && printf '%s\n' "$_w_out" | grep -Fq "ESSID: \"${_ss}_R\""; then
+				return 0
+			fi
+		else
+			_w_out=$(ubus call iwinfo info "{\"device\":\"${_wi}\"}" 2>/dev/null) || continue
+			if printf '%s' "$_w_out" | grep -qE '"mode"[[:space:]]*:[[:space:]]*"Master"' && \
+			   [ "$(printf '%s' "$_w_out" | jsonfilter -e '@.ssid' 2>/dev/null || true)" = "${_ss}_R" ]; then
+				return 0
+			fi
 		fi
 	done
 	return 1
@@ -8133,8 +8295,13 @@ _ensure_node_relay_ap_locked() {
 					car_ap=$(cat "/sys/class/net/${uap_if}/carrier" 2>/dev/null || echo "")
 					[ "$op_ap" = "down" ] && dead_uap=1
 					[ "$car_ap" = "0" ] && [ "$op_ap" != "up" ] && dead_uap=1
-					iwi_ap=$(iwinfo "$uap_if" info 2>/dev/null)
-					printf '%s' "$iwi_ap" | grep -qE 'Channel: 0|Tx-Power: 0 dBm|HT Mode: NOHT' && dead_uap=1
+					if command -v iwinfo >/dev/null 2>&1; then
+						iwi_ap=$(iwinfo "$uap_if" info 2>/dev/null)
+						printf '%s' "$iwi_ap" | grep -qE 'Channel: 0|Tx-Power: 0 dBm|HT Mode: NOHT' && dead_uap=1
+					elif command -v ubus >/dev/null 2>&1; then
+						iwi_ap=$(ubus call iwinfo info "{\"device\":\"${uap_if}\"}" 2>/dev/null || true)
+						printf '%s' "$iwi_ap" | grep -qE '"channel"[[:space:]]*:[[:space:]]*0([^0-9]|$)|"txpower"[[:space:]]*:[[:space:]]*0([^0-9]|$)' && dead_uap=1
+					fi
 					if [ "$dead_uap" = "1" ]; then
 						dc_u=$(cat "/tmp/doanduy_mesh_dead_cnt_${uap}" 2>/dev/null || echo 0)
 						dc_u=$((dc_u + 1))
@@ -8186,7 +8353,11 @@ _ensure_node_relay_ap_locked() {
 				car_r=$(cat "/sys/class/net/${rap_if}/carrier" 2>/dev/null || echo "")
 				[ "$op_r" = "down" ] && dead_ap=1
 				[ "$car_r" = "0" ] && [ "$op_r" != "up" ] && dead_ap=1
-				iwinfo "$rap_if" info 2>/dev/null | grep -q 'Channel: 0' && dead_ap=1
+				if command -v iwinfo >/dev/null 2>&1; then
+					iwinfo "$rap_if" info 2>/dev/null | grep -q 'Channel: 0' && dead_ap=1
+				elif command -v ubus >/dev/null 2>&1; then
+					ubus call iwinfo info "{\"device\":\"${rap_if}\"}" 2>/dev/null | grep -qE '"channel"[[:space:]]*:[[:space:]]*0([^0-9]|$)' && dead_ap=1
+				fi
 			fi
 			if [ "$dead_ap" = "1" ]; then
 				dc_r=$(cat "/tmp/doanduy_mesh_dead_cnt_relay_${radio}" 2>/dev/null || echo 0)
@@ -8262,8 +8433,13 @@ _ensure_node_relay_ap_locked() {
 						car_val=$(cat "/sys/class/net/${rap_dfs_if}/carrier" 2>/dev/null || echo "err")
 						op_val=$(cat "/sys/class/net/${rap_dfs_if}/operstate" 2>/dev/null || echo "")
 						[ "$car_val" != "1" ] || [ "$op_val" = "down" ] && dfs_dead=1
-						iwi_out=$(iwinfo "$rap_dfs_if" info 2>/dev/null)
-						printf '%s' "$iwi_out" | grep -qE 'Channel: 0|Tx-Power: 0 dBm|HT Mode: NOHT' && dfs_dead=1
+						if command -v iwinfo >/dev/null 2>&1; then
+							iwi_out=$(iwinfo "$rap_dfs_if" info 2>/dev/null)
+							printf '%s' "$iwi_out" | grep -qE 'Channel: 0|Tx-Power: 0 dBm|HT Mode: NOHT' && dfs_dead=1
+						elif command -v ubus >/dev/null 2>&1; then
+							iwi_out=$(ubus call iwinfo info "{\"device\":\"${rap_dfs_if}\"}" 2>/dev/null || true)
+							printf '%s' "$iwi_out" | grep -qE '"channel"[[:space:]]*:[[:space:]]*0([^0-9]|$)|"txpower"[[:space:]]*:[[:space:]]*0([^0-9]|$)' && dfs_dead=1
+						fi
 					fi
 				fi
 				if [ "$dfs_dead" = "1" ] && [ "$relay_ch" != "149" ] && radio_supports_channel "$radio" 149; then
@@ -9194,16 +9370,18 @@ apply_wired_node_role() {
 
 	if [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.name 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.input 2>/dev/null)" != "REJECT" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq_dest 2>/dev/null)" != "!192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq_dest 2>/dev/null)" != "!192.168.0.0/16 !10.0.0.0/8 !172.16.0.0/12" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink.dest 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan.src 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.src_ip 2>/dev/null)" != "$target_gw" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.proto 2>/dev/null)" != "all" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_deny_bh.target 2>/dev/null)" != "REJECT" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre.proto 2>/dev/null)" != "47" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.dest_ip 2>/dev/null)" != "$target_gw" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.src_dip 2>/dev/null)" != "$sub_lan_ip" ]; then
-		if ! _wn_pre_fw_file=$(_wn_capture_uci_secs_rb firewall "mesh_uplink_zone mesh_lan_to_uplink mesh_uplink_to_lan mesh_uplink_allow_gw mesh_uplink_allow_lan_mgmt mesh_uplink_allow_lan_icmp mesh_voice_dnat" 2>/dev/null) || [ -z "$_wn_pre_fw_file" ] || [ ! -s "$_wn_pre_fw_file" ]; then
+		if ! _wn_pre_fw_file=$(_wn_capture_uci_secs_rb firewall "mesh_uplink_zone mesh_lan_to_uplink mesh_uplink_to_lan mesh_uplink_allow_gw mesh_uplink_deny_bh mesh_uplink_allow_lan_mgmt mesh_uplink_allow_lan_icmp mesh_uplink_allow_gre mesh_voice_dnat" 2>/dev/null) || [ -z "$_wn_pre_fw_file" ] || [ ! -s "$_wn_pre_fw_file" ]; then
 			_wn_rollback_all
 			return 1
 		fi
@@ -9218,8 +9396,10 @@ delete mesh_uplink_zone
 delete mesh_lan_to_uplink
 delete mesh_uplink_to_lan
 delete mesh_uplink_allow_gw
+delete mesh_uplink_deny_bh
 delete mesh_uplink_allow_lan_mgmt
 delete mesh_uplink_allow_lan_icmp
+delete mesh_uplink_allow_gre
 delete mesh_voice_dnat
 set mesh_uplink_zone=zone
 set mesh_uplink_zone.name=mesh_uplink
@@ -9229,6 +9409,8 @@ set mesh_uplink_zone.output=ACCEPT
 set mesh_uplink_zone.forward=ACCEPT
 set mesh_uplink_zone.masq=1
 add_list mesh_uplink_zone.masq_dest=!192.168.0.0/16
+add_list mesh_uplink_zone.masq_dest=!10.0.0.0/8
+add_list mesh_uplink_zone.masq_dest=!172.16.0.0/12
 set mesh_uplink_zone.mtu_fix=1
 set mesh_lan_to_uplink=forwarding
 set mesh_lan_to_uplink.src=lan
@@ -9242,20 +9424,37 @@ set mesh_uplink_allow_gw.src=mesh_uplink
 set mesh_uplink_allow_gw.proto=all
 set mesh_uplink_allow_gw.src_ip=${target_gw}
 set mesh_uplink_allow_gw.target=ACCEPT
+set mesh_uplink_deny_bh=rule
+set mesh_uplink_deny_bh.name=DoanDuy-Mesh-Deny-Internal-BH
+set mesh_uplink_deny_bh.src=mesh_uplink
+add_list mesh_uplink_deny_bh.src_ip=172.31.252.0/23
+add_list mesh_uplink_deny_bh.src_ip=172.31.250.0/24
+add_list mesh_uplink_deny_bh.proto=tcp
+add_list mesh_uplink_deny_bh.proto=icmp
+set mesh_uplink_deny_bh.target=REJECT
 set mesh_uplink_allow_lan_mgmt=rule
 set mesh_uplink_allow_lan_mgmt.name=DoanDuy-Mesh-LAN-Mgmt
 set mesh_uplink_allow_lan_mgmt.src=mesh_uplink
-set mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_mgmt.src_ip=10.0.0.0/8
+add_list mesh_uplink_allow_lan_mgmt.src_ip=172.16.0.0/12
 set mesh_uplink_allow_lan_mgmt.proto=tcp
 set mesh_uplink_allow_lan_mgmt.dest_port=80 443 22
 set mesh_uplink_allow_lan_mgmt.target=ACCEPT
 set mesh_uplink_allow_lan_icmp=rule
 set mesh_uplink_allow_lan_icmp.name=DoanDuy-Mesh-LAN-ICMP
 set mesh_uplink_allow_lan_icmp.src=mesh_uplink
-set mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_icmp.src_ip=10.0.0.0/8
+add_list mesh_uplink_allow_lan_icmp.src_ip=172.16.0.0/12
 set mesh_uplink_allow_lan_icmp.proto=icmp
 set mesh_uplink_allow_lan_icmp.icmp_type=echo-request
 set mesh_uplink_allow_lan_icmp.target=ACCEPT
+set mesh_uplink_allow_gre=rule
+set mesh_uplink_allow_gre.name=DoanDuy-Mesh-GRE
+set mesh_uplink_allow_gre.src=mesh_uplink
+set mesh_uplink_allow_gre.proto=47
+set mesh_uplink_allow_gre.target=ACCEPT
 set mesh_voice_dnat=redirect
 set mesh_voice_dnat.name=DoanDuy-Mesh-Voice-8995
 set mesh_voice_dnat.src=lan
@@ -9676,9 +9875,10 @@ apply_node_role() {
 		   [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || \
 		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.src_ip 2>/dev/null)" != "$dnat_tgt" ] || \
 		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.proto 2>/dev/null)" != "all" ] || \
-		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_deny_bh.target 2>/dev/null)" != "REJECT" ] || \
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ] || \
 		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre.proto 2>/dev/null)" != "47" ] || \
-		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16" ]; then
+		   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ]; then
 			local _nfw_ops=""
 			_nfw_ops=$(mktemp /tmp/dd_mesh_nfw.XXXXXX 2>/dev/null || true)
 			if [ -n "$_nfw_ops" ] && [ -f "$_nfw_ops" ]; then
@@ -9687,6 +9887,7 @@ delete mesh_uplink_zone
 delete mesh_lan_to_uplink
 delete mesh_uplink_to_lan
 delete mesh_uplink_allow_gw
+delete mesh_uplink_deny_bh
 delete mesh_uplink_allow_lan_mgmt
 delete mesh_uplink_allow_lan_icmp
 delete mesh_uplink_allow_gre
@@ -9705,17 +9906,29 @@ set mesh_uplink_allow_gw.src=mesh_uplink
 set mesh_uplink_allow_gw.proto=all
 set mesh_uplink_allow_gw.src_ip=${dnat_tgt}
 set mesh_uplink_allow_gw.target=ACCEPT
+set mesh_uplink_deny_bh=rule
+set mesh_uplink_deny_bh.name=DoanDuy-Mesh-Deny-Internal-BH
+set mesh_uplink_deny_bh.src=mesh_uplink
+add_list mesh_uplink_deny_bh.src_ip=172.31.252.0/23
+add_list mesh_uplink_deny_bh.src_ip=172.31.250.0/24
+add_list mesh_uplink_deny_bh.proto=tcp
+add_list mesh_uplink_deny_bh.proto=icmp
+set mesh_uplink_deny_bh.target=REJECT
 set mesh_uplink_allow_lan_mgmt=rule
 set mesh_uplink_allow_lan_mgmt.name=DoanDuy-Mesh-LAN-Mgmt
 set mesh_uplink_allow_lan_mgmt.src=mesh_uplink
-set mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_mgmt.src_ip=10.0.0.0/8
+add_list mesh_uplink_allow_lan_mgmt.src_ip=172.16.0.0/12
 set mesh_uplink_allow_lan_mgmt.proto=tcp
 set mesh_uplink_allow_lan_mgmt.dest_port=80 443 22
 set mesh_uplink_allow_lan_mgmt.target=ACCEPT
 set mesh_uplink_allow_lan_icmp=rule
 set mesh_uplink_allow_lan_icmp.name=DoanDuy-Mesh-LAN-ICMP
 set mesh_uplink_allow_lan_icmp.src=mesh_uplink
-set mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_icmp.src_ip=10.0.0.0/8
+add_list mesh_uplink_allow_lan_icmp.src_ip=172.16.0.0/12
 set mesh_uplink_allow_lan_icmp.proto=icmp
 set mesh_uplink_allow_lan_icmp.icmp_type=echo-request
 set mesh_uplink_allow_lan_icmp.target=ACCEPT
@@ -9731,14 +9944,15 @@ EOF_NFW_L2
 		fi
 	elif [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.name 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.input 2>/dev/null)" != "REJECT" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq_dest 2>/dev/null)" != "!192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_zone.masq_dest 2>/dev/null)" != "!192.168.0.0/16 !10.0.0.0/8 !172.16.0.0/12" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink.dest 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan.src 2>/dev/null)" != "mesh_uplink" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.src_ip 2>/dev/null)" != "$dnat_tgt" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw.proto 2>/dev/null)" != "all" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_deny_bh.target 2>/dev/null)" != "REJECT" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt.src_ip 2>/dev/null)" != "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre.proto 2>/dev/null)" != "47" ] || \
-	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16" ] || \
+	   [ "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp.src_ip 2>/dev/null)" != "192.168.0.0/16 10.0.0.0/8 172.16.0.0/12" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.dest_ip 2>/dev/null)" != "$dnat_tgt" ] || \
 	   [ "$(_mesh_uci_get_committed firewall mesh_voice_dnat.src_dip 2>/dev/null)" != "$sub_lan_ip" ]; then
 		local _nfw_ops=""
@@ -9749,8 +9963,10 @@ delete mesh_uplink_zone
 delete mesh_lan_to_uplink
 delete mesh_uplink_to_lan
 delete mesh_uplink_allow_gw
+delete mesh_uplink_deny_bh
 delete mesh_uplink_allow_lan_mgmt
 delete mesh_uplink_allow_lan_icmp
+delete mesh_uplink_allow_gre
 delete mesh_voice_dnat
 set mesh_uplink_zone=zone
 set mesh_uplink_zone.name=mesh_uplink
@@ -9760,6 +9976,8 @@ set mesh_uplink_zone.output=ACCEPT
 set mesh_uplink_zone.forward=ACCEPT
 set mesh_uplink_zone.masq=1
 add_list mesh_uplink_zone.masq_dest=!192.168.0.0/16
+add_list mesh_uplink_zone.masq_dest=!10.0.0.0/8
+add_list mesh_uplink_zone.masq_dest=!172.16.0.0/12
 set mesh_uplink_zone.mtu_fix=1
 set mesh_lan_to_uplink=forwarding
 set mesh_lan_to_uplink.src=lan
@@ -9773,17 +9991,29 @@ set mesh_uplink_allow_gw.src=mesh_uplink
 set mesh_uplink_allow_gw.proto=all
 set mesh_uplink_allow_gw.src_ip=${dnat_tgt}
 set mesh_uplink_allow_gw.target=ACCEPT
+set mesh_uplink_deny_bh=rule
+set mesh_uplink_deny_bh.name=DoanDuy-Mesh-Deny-Internal-BH
+set mesh_uplink_deny_bh.src=mesh_uplink
+add_list mesh_uplink_deny_bh.src_ip=172.31.252.0/23
+add_list mesh_uplink_deny_bh.src_ip=172.31.250.0/24
+add_list mesh_uplink_deny_bh.proto=tcp
+add_list mesh_uplink_deny_bh.proto=icmp
+set mesh_uplink_deny_bh.target=REJECT
 set mesh_uplink_allow_lan_mgmt=rule
 set mesh_uplink_allow_lan_mgmt.name=DoanDuy-Mesh-LAN-Mgmt
 set mesh_uplink_allow_lan_mgmt.src=mesh_uplink
-set mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_mgmt.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_mgmt.src_ip=10.0.0.0/8
+add_list mesh_uplink_allow_lan_mgmt.src_ip=172.16.0.0/12
 set mesh_uplink_allow_lan_mgmt.proto=tcp
 set mesh_uplink_allow_lan_mgmt.dest_port=80 443 22
 set mesh_uplink_allow_lan_mgmt.target=ACCEPT
 set mesh_uplink_allow_lan_icmp=rule
 set mesh_uplink_allow_lan_icmp.name=DoanDuy-Mesh-LAN-ICMP
 set mesh_uplink_allow_lan_icmp.src=mesh_uplink
-set mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_icmp.src_ip=192.168.0.0/16
+add_list mesh_uplink_allow_lan_icmp.src_ip=10.0.0.0/8
+add_list mesh_uplink_allow_lan_icmp.src_ip=172.16.0.0/12
 set mesh_uplink_allow_lan_icmp.proto=icmp
 set mesh_uplink_allow_lan_icmp.icmp_type=echo-request
 set mesh_uplink_allow_lan_icmp.target=ACCEPT
@@ -12793,8 +13023,13 @@ refresh_status_cache() {
 	chan=$(uci -q get "wireless.${radio}.channel" || echo "36")
 	htmode=$(uci -q get "wireless.${radio}.htmode" || echo "HE160")
 	lip=$(get_node_ip)
-	lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null)
-	[ "$role" = "node" ] && case "$lan_ip" in 192.168.*.*) lan_sub="${lan_ip%.*}.0/24" ;; esac
+	lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	if [ "$role" = "node" ]; then
+		case "$lan_ip" in
+			172.31.250.*|172.31.252.*|172.31.253.*|192.168.252.*) ;;
+			192.168.*.*|10.*.*.*|172.1[6-9].*.*|172.2[0-9].*.*|172.3[0-1].*.*) lan_sub="${lan_ip%.*}.0/24" ;;
+		esac
+	fi
 	up_gw=$(get_upstream_gateway)
 	lmac=$(get_node_uplink_mac "$role" "$lip")
 	lname=$(uci -q get system.@system[0].hostname || echo "DOANDUY")
@@ -13582,7 +13817,7 @@ reconcile_once() {
 			command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 		fi
 		if [ "$up_ok" = "1" ]; then
-			if { [ "${CFG_DONOR_UPLINK:-0}" = "1" ] || { command -v _mesh_is_donor_enabled >/dev/null 2>&1 && _mesh_is_donor_enabled "node"; }; } && _mesh_is_l2_mode_active; then
+			if { [ "${CFG_DONOR_UPLINK:-0}" = "1" ] || { command -v _mesh_is_donor_enabled >/dev/null 2>&1 && _mesh_is_donor_enabled "node"; }; } && { _mesh_is_l2_mode_active || [ ! -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ]; }; then
 				command -v _mesh_sync_node_donor_uplink >/dev/null 2>&1 && _mesh_sync_node_donor_uplink || true
 			else
 				command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
@@ -14539,8 +14774,17 @@ local state = {}
 local sf = io.open(st_path, "r")
 if sf then
 	for line in sf:lines() do
-		local m, ho, strk, lts = line:match("^([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)$")
-		if m then state[m .. "|" .. ho] = { streak = tonumber(strk) or 0, last_ts = tonumber(lts) or 0 } end
+		local m, ho, strk, lts, trs = line:match("^([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)\t(%d+)$")
+		if not m then
+			m, ho, strk, lts = line:match("^([^\t]+)\t([^\t]+)\t(%d+)\t(%d+)$")
+		end
+		if m then
+			state[m .. "|" .. ho] = {
+				streak = tonumber(strk) or 0,
+				last_ts = tonumber(lts) or 0,
+				tries = tonumber(trs) or 0
+			}
+		end
 	end
 	sf:close()
 end
@@ -14581,7 +14825,7 @@ for idx = 4, #arg do
 						if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and type(info) == "table" and info.assoc == true then
 							local k = m .. "|" .. ho
 							active_keys[k] = true
-							local rec = state[k] or { streak = 0, last_ts = 0 }
+							local rec = state[k] or { streak = 0, last_ts = 0, tries = 0 }
 							local sig = tonumber(info.signal)
 							if sig and sig < 0 and sig <= thr then
 								rec.streak = rec.streak + 1
@@ -14635,7 +14879,7 @@ if wf then
 	for k, rec in pairs(state) do
 		if active_keys[k] then
 			local m, ho = k:match("^([^|]+)|(.+)$")
-			if m and ho then wf:write(string.format("%s\t%s\t%d\t%d\n", m, ho, rec.streak, rec.last_ts)) end
+			if m and ho then wf:write(string.format("%s\t%s\t%d\t%d\t%d\n", m, ho, rec.streak, rec.last_ts, tonumber(rec.tries) or 0)) end
 		end
 	end
 	wf:close()

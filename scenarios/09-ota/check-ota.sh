@@ -275,7 +275,7 @@ sh -n luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_join
 
-grep -q '^PKG_RELEASE:=216$' luci-app-doanduy-modem/Makefile
+grep -q '^PKG_RELEASE:=217$' luci-app-doanduy-modem/Makefile
 ! grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 ! grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 grep -q 'export HOME=/root' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
@@ -611,4 +611,236 @@ if command -v node >/dev/null 2>&1; then
   '
 fi
 
-echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, and inherited flock guard passed."
+# r217 OTA Unit Tests:
+# 1) x86/64 UEFI (DOANDUY_OTA_EFI_DIR exists -> image_efi) vs Legacy BIOS (DOANDUY_OTA_EFI_DIR absent -> image_bios) vs fallback image
+# 2) upgrade_rom cross-stack Wi-Fi guard (mtwifi -> Master mac80211 backs up pre_cross_stack.bak & clears stale mesh_orig_wifi.json)
+# 3) cmd_mesh_upgrade 40-iteration leaf upgrade_app wait (succeeds at poll 25 > old 20 limit, aborts cleanly after 40 polls on timeout!)
+if command -v python3 >/dev/null 2>&1 && command -v lua >/dev/null 2>&1; then
+  mkdir -p "$TD/r217_mocks" "$TD/r217_lualib"
+  if ! command -v jsonfilter >/dev/null 2>&1; then
+    cat > "$TD/r217_mocks/jsonfilter" << 'EOF_PYJF'
+#!/usr/bin/env python3
+import json, re, sys
+src, expr = None, None
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    if args[i] == "-i" and i + 1 < len(args):
+        src = open(args[i + 1], "r", encoding="utf-8").read()
+        i += 2
+    elif args[i] == "-e" and i + 1 < len(args):
+        expr = args[i + 1]
+        i += 2
+    else:
+        i += 1
+if src is None:
+    src = sys.stdin.read()
+d = json.loads(src)
+if expr in ("@", "$"):
+    print(json.dumps(d))
+    sys.exit(0)
+p = re.sub(r"^[@$]\.?", "", expr or "")
+cur = [d]
+for part in re.split(r"\.", p):
+    if not part:
+        continue
+    nxt = []
+    m_arr = re.match(r"^([^\[]+)\[\*\]$", part)
+    if m_arr:
+        k = m_arr.group(1)
+        for item in cur:
+            if isinstance(item, dict) and isinstance(item.get(k), list):
+                nxt.extend(item[k])
+    else:
+        for item in cur:
+            if isinstance(item, dict) and part in item:
+                nxt.append(item[part])
+    cur = nxt
+if not cur:
+    sys.exit(1)
+for v in cur:
+    if v is None:
+        continue
+    if isinstance(v, bool):
+        print("true" if v else "false")
+    elif isinstance(v, (dict, list)):
+        print(json.dumps(v))
+    else:
+        print(v)
+EOF_PYJF
+    chmod +x "$TD/r217_mocks/jsonfilter"
+  fi
+  cat > "$TD/r217_lualib/cjson.lua" << 'EOF_CJSON_OTA'
+local M = {}
+local function skip_ws(s, i) return s:match("^%s*()", i) end
+local parse_val
+local function parse_str(s, i)
+  local out, j = {}, i + 1
+  while j <= #s do
+    local c = s:sub(j, j)
+    if c == '"' then return table.concat(out), j + 1 end
+    if c == '\\' then j = j + 1; c = s:sub(j, j) end
+    out[#out + 1] = c; j = j + 1
+  end
+  return nil, j
+end
+local function parse_arr(s, i)
+  local res, j = {}, skip_ws(s, i + 1)
+  if s:sub(j, j) == ']' then return res, j + 1 end
+  while j <= #s do
+    local v; v, j = parse_val(s, j); res[#res + 1] = v; j = skip_ws(s, j)
+    if s:sub(j, j) == ']' then return res, j + 1 end
+    j = skip_ws(s, j + 1)
+  end
+  return res, j
+end
+local function parse_obj(s, i)
+  local res, j = {}, skip_ws(s, i + 1)
+  if s:sub(j, j) == '}' then return res, j + 1 end
+  while j <= #s do
+    local k; k, j = parse_str(s, skip_ws(s, j)); j = skip_ws(s, j)
+    j = skip_ws(s, j + 1)
+    local v; v, j = parse_val(s, j); res[k] = v; j = skip_ws(s, j)
+    if s:sub(j, j) == '}' then return res, j + 1 end
+    j = skip_ws(s, j + 1)
+  end
+  return res, j
+end
+parse_val = function(s, i)
+  i = skip_ws(s, i)
+  local c = s:sub(i, i)
+  if c == '"' then return parse_str(s, i)
+  elseif c == '[' then return parse_arr(s, i)
+  elseif c == '{' then return parse_obj(s, i)
+  elseif s:sub(i, i + 3) == "true" then return true, i + 4
+  elseif s:sub(i, i + 4) == "false" then return false, i + 5
+  elseif s:sub(i, i + 3) == "null" then return nil, i + 4
+  else
+    local num, ni = s:match("^([%-0-9.eE+]+)()", i)
+    return tonumber(num), ni or (i + 1)
+  end
+end
+function M.decode(s)
+  if type(s) ~= "string" or s == "" then return nil end
+  local ok, v = pcall(parse_val, s, 1)
+  return ok and v or nil
+end
+return M
+EOF_CJSON_OTA
+  mkdir -p "$TD/r217_lualib/cjson"
+  cp -f "$TD/r217_lualib/cjson.lua" "$TD/r217_lualib/cjson/safe.lua"
+  R217_PATH="$TD/r217_mocks:$TD/mocks:$PATH"
+  R217_LUA_PATH="$TD/r217_lualib/?.lua;;"
+
+  mkdir -p "$TD/efi_yes"
+  cat << 'EOF_X86_STAMP' > "$TD/x86_stamp"
+OTA_GROUP=Duydoan-6.12-x86-64-Passwall
+OTA_BRANCH=openwrt-25.12
+OTA_STACK=x86_64
+OTA_PASSWALL=true
+OTA_SOURCE_SHA=1111111111111111111111111111111111111111
+OTA_VERSION=2026.12.10-0000-r10-a1
+EOF_X86_STAMP
+  printf 'intel-corporation-n100\n' > "$TD/x86_board"
+  printf 'EFI_IMAGE_PAYLOAD_111' > "$TD/www/x86-efi.img.gz"
+  printf 'BIOS_IMAGE_PAYLOAD_2222' > "$TD/www/x86-bios.img.gz"
+  EFI_SHA=$(sha256sum "$TD/www/x86-efi.img.gz" | awk '{print $1}')
+  EFI_SZ=$(wc -c < "$TD/www/x86-efi.img.gz" | tr -d ' ')
+  BIOS_SHA=$(sha256sum "$TD/www/x86-bios.img.gz" | awk '{print $1}')
+  BIOS_SZ=$(wc -c < "$TD/www/x86-bios.img.gz" | tr -d ' ')
+  cat << EOF > "$TD/www/ota-manifest/Duydoan-6.12-x86-64-Passwall.json"
+{"v":1,"group":"Duydoan-6.12-x86-64-Passwall","version":"2026.12.19-0000-r20-a1","source_sha":"2222222222222222222222222222222222222222","tag":"tx86","profiles":{"generic":{"supported":["generic"],"image":"x86-efi.img.gz","sha256":"$EFI_SHA","size":$EFI_SZ,"url":"file://$TD/www/x86-efi.img.gz","image_efi":"x86-efi.img.gz","sha256_efi":"$EFI_SHA","size_efi":$EFI_SZ,"url_efi":"file://$TD/www/x86-efi.img.gz","image_bios":"x86-bios.img.gz","sha256_bios":"$BIOS_SHA","size_bios":$BIOS_SZ,"url_bios":"file://$TD/www/x86-bios.img.gz"}}}
+EOF
+  LUA_PATH="$R217_LUA_PATH" \
+  DOANDUY_OTA_ROM_STAMP="$TD/x86_stamp" \
+  DOANDUY_BOARD_NAME_FILE="$TD/x86_board" \
+  DOANDUY_OTA_EFI_DIR="$TD/efi_yes" \
+  PATH="$R217_PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/x86_efi.out"
+  grep -q '"image": "x86-efi.img.gz"' "$TD/x86_efi.out"
+  grep -q "\"sha256\": \"$EFI_SHA\"" "$TD/x86_efi.out"
+
+  LUA_PATH="$R217_LUA_PATH" \
+  DOANDUY_OTA_ROM_STAMP="$TD/x86_stamp" \
+  DOANDUY_BOARD_NAME_FILE="$TD/x86_board" \
+  DOANDUY_OTA_EFI_DIR="$TD/efi_no_such_dir" \
+  PATH="$R217_PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/x86_bios.out"
+  grep -q '"image": "x86-bios.img.gz"' "$TD/x86_bios.out"
+  grep -q "\"sha256\": \"$BIOS_SHA\"" "$TD/x86_bios.out"
+
+  # Cross-stack upgrade_rom pre-flash backup check (with DOANDUY_OTA_SKIP_SYSUPGRADE=1)
+  mkdir -p "$TD/cs_etc"
+  printf "config wifi-device 'MT7981_1_1'\n\toption type 'mtwifi'\n\toption band '5g'\n" > "$TD/cs_etc/wireless"
+  printf '{"orig":1}\n' > "$TD/cs_etc/doanduy_mesh_orig_wifi.json"
+  cat << 'EOF_CS_ST' > "$TD/cs_stamp"
+OTA_GROUP=Duydoan-Master-MediaTek-Filogic-All
+OTA_VERSION=2026.12.10-0000-r1-a1
+EOF_CS_ST
+  printf 'wirelesstag,zx7981pd\n' > "$TD/cs_board"
+  cat << EOF > "$TD/www/ota-manifest/Duydoan-Master-MediaTek-Filogic-All.json"
+{"v":1,"group":"Duydoan-Master-MediaTek-Filogic-All","version":"2026.12.19-1400-r49078885648-a1","source_sha":"b502b0ccdaa04b42090b6c388032dbaa12ae29f4","tag":"t_zx","profiles":{"wirelesstag_zx7981pd":{"supported":["wirelesstag,zx7981pd"],"image":"zx.bin","sha256":"$ROM_SHA","size":$ROM_SZ,"url":"file://$TD/www/test-rom-sysupgrade.bin"}}}
+EOF
+  LUA_PATH="$R217_LUA_PATH" \
+  DOANDUY_OTA_ROM_STAMP="$TD/cs_stamp" \
+  DOANDUY_BOARD_NAME_FILE="$TD/cs_board" \
+  DOANDUY_OTA_WIRELESS_CFG="$TD/cs_etc/wireless" \
+  DOANDUY_OTA_TEST_APP_VER="2.9.0-r149" \
+  DOANDUY_OTA_SKIP_SYSUPGRADE=1 \
+  PATH="$R217_PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota upgrade_rom > "$TD/cs_up.out"
+  grep -q '"flashing":true' "$TD/cs_up.out"
+  [ -f "$TD/cs_etc/wireless.pre_cross_stack.bak" ]
+  [ -f "$TD/cs_etc/wireless.cross_stack_pending" ]
+  [ ! -e "$TD/cs_etc/wireless" ]
+  [ ! -e "$TD/cs_etc/doanduy_mesh_orig_wifi.json" ]
+
+  # Mesh leaf 40-iteration wait check (poll 25 > old 20 succeeds; 40 running polls aborts cleanly!)
+  (
+    PATH="$R217_PATH"
+    LUA_PATH="$R217_LUA_PATH"
+    export PATH LUA_PATH
+    sed '/^case "\${1:-}" in/,$d' luci-app-doanduy-modem/root/usr/bin/doanduy_ota > "$TD/ota_mesh_lib.sh"
+    printf '{"peers":[{"ip":"192.168.1.12","tier":1}]}\n' > "$TD/auto_mesh_status.json"
+    sed -i "s|/tmp/auto_mesh_status.json|$TD/auto_mesh_status.json|g" "$TD/ota_mesh_lib.sh"
+    . "$TD/ota_mesh_lib.sh"
+    mkdir -p "$TD/mlock"
+    LOCK_DIR="$TD/mlock"; JOB_FILE="$TD/mjob.json"; DOANDUY_OTA_LEAF_APP_POLL_SLEEP=0
+    acquire_lock() { return 0; }; release_lock() { return 0; }; cmd_upgrade_app() { echo '{"ok":true}'; return 0; }
+
+    POLL_CNT_F="$TD/poll_cnt"
+    echo 0 > "$POLL_CNT_F"
+    DONE_AT=25
+    mesh_sign_call() {
+      case "$2" in
+        check) echo '{"app":{"ok":true,"update_available":true},"rom":{"ok":true,"update_available":false}}' ;;
+        upgrade_app) echo '{"started":true}' ;;
+        status)
+          c=$(cat "$POLL_CNT_F"); c=$((c + 1)); echo "$c" > "$POLL_CNT_F"
+          if [ "$c" -ge "$DONE_AT" ]; then echo '{"job":{"state":"done"}}'; else echo '{"job":{"state":"installing"}}'; fi
+          ;;
+      esac
+    }
+    cmd_mesh_upgrade app >/dev/null
+    [ "$(cat "$POLL_CNT_F")" -eq 25 ]
+
+    # Now set DONE_AT=999 -> must poll exactly 40 times and return non-zero with error job state!
+    echo 0 > "$POLL_CNT_F"
+    DONE_AT=999
+    ! cmd_mesh_upgrade app >/dev/null 2>&1
+    [ "$(cat "$POLL_CNT_F")" -eq 40 ]
+    grep -q '"state":"error"' "$JOB_FILE"
+
+    # Also verify leaf job state=idle with non-empty error immediately aborts!
+    echo 0 > "$POLL_CNT_F"
+    mesh_sign_call() {
+      case "$2" in
+        check) echo '{"app":{"ok":true,"update_available":true},"rom":{"ok":true,"update_available":false}}' ;;
+        upgrade_app) echo '{"started":true}' ;;
+        status) c=$(cat "$POLL_CNT_F"); c=$((c + 1)); echo "$c" > "$POLL_CNT_F"; echo '{"job":{"state":"idle","error":"leaf checksum mismatch"}}' ;;
+      esac
+    }
+    ! cmd_mesh_upgrade app >/dev/null 2>&1
+    [ "$(cat "$POLL_CNT_F")" -eq 1 ]
+    grep -q '"state":"error"' "$JOB_FILE"
+  )
+fi
+
+echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard & 40-iter mesh leaf wait passed."

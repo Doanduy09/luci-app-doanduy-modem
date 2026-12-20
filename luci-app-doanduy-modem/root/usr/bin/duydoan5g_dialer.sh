@@ -1109,34 +1109,48 @@ find_working_at_port() {
     local usb_root pci_root prio_ifnums="" ifnum ifdir tpath p out cgmm ok_port="" ok_out=""
     usb_root=$(find_usb_root_for_netdev 2>/dev/null || true)
 
-    case "${USB_VID}:${USB_PID}" in
-        0e8d:7127) prio_ifnums="06 03" ;;
-        0e8d:7126) prio_ifnums="06 03 04" ;;
-        2c7c:0457) prio_ifnums="02 07" ;;
-        2c7c:0800|2c7c:0900|2c7c:0125|2c7c:0121|2c7c:0306|2c7c:0512|2c7c:0620|2c7c:030b|2c7c:030e|2c7c:0316|2c7c:0435|2c7c:6005) prio_ifnums="02 03" ;;
-        2c7c:0801|2c7c:0901|2c7c:6001|2c7c:6002|2c7c:6026) prio_ifnums="02 03 04" ;;
-        1199:68c0|1199:9041|1199:9051|1199:9055|1199:9071|1199:9079|1199:9091|1199:90b1|1199:90d2|1199:90d3) prio_ifnums="02 03" ;;
-        8087:095a|8087:0716|8087:0ac9|8087:*|2cb7:0007|2cb7:0009|2cb7:000a|2cb7:0210|1199:a001|1519:0452) prio_ifnums="06 04 08 02 00" ;;
-        2cb7:0104|2cb7:0105|2cb7:0106|2cb7:010a|2cb7:010d|2cb7:0112) prio_ifnums="02 03" ;;
-        413c:81d7|413c:81d8|413c:81e0|413c:81e4|413c:81e5|413c:81e6|413c:81e7|413c:81eb|413c:81ec|413c:8213|413c:8215|0489:e0b4|0489:e0b5|0489:e0c3) prio_ifnums="02 03 04" ;;
-        1e0e:9001) prio_ifnums="02 03" ;;
-        1e0e:9011) prio_ifnums="04 05" ;;
-        1bc7:1040|1bc7:1041|1bc7:1201) prio_ifnums="02 03" ;;
-        2c7c:0296) prio_ifnums="02 03" ;;
-        1782:4e00) prio_ifnums="00 03" ;;
-        305a:1421|305a:1404) prio_ifnums="01" ;;
-        2dee:4d23) prio_ifnums="01" ;;
-        2dee:4d38) prio_ifnums="03" ;;
-        3763:3c93) prio_ifnums="01" ;;
-        1782:4038|1782:4039|1782:4040|1782:4056|1782:4057|1782:4058) prio_ifnums="02" ;;
-        05c6:90d5) prio_ifnums="02 03 05" ;;
-    esac
+    if command -v dd_allowed_usb_at_ifnums >/dev/null 2>&1; then
+        prio_ifnums=$(dd_allowed_usb_at_ifnums "$USB_VID" "$USB_PID" 2>/dev/null || true)
+    else
+        case "${USB_VID}:${USB_PID}" in
+            0e8d:7127) prio_ifnums="06 03" ;;
+            0e8d:7126) prio_ifnums="06 03 04" ;;
+            2c7c:0457) prio_ifnums="02 07" ;;
+            2c7c:0801|2c7c:0901|2c7c:6001|2c7c:6002|2c7c:6005|2c7c:6026) prio_ifnums="02 03 04" ;;
+            2c7c:*|1bc7:*|1e0e:9001) prio_ifnums="02 03" ;;
+            8087:*|2cb7:0007|2cb7:0009|2cb7:000a|2cb7:0210|1199:a001|1519:0452) prio_ifnums="06 04 08 02 00" ;;
+            1199:*|2cb7:*|1508:*) prio_ifnums="02 03 04 05" ;;
+            413c:*|0489:*) prio_ifnums="02 03 04" ;;
+            1e0e:9011) prio_ifnums="04 05" ;;
+            1782:4e00) prio_ifnums="00 03" ;;
+            305a:1421|305a:1404|2dee:4d23|3763:3c93) prio_ifnums="01" ;;
+            2dee:4d38) prio_ifnums="03" ;;
+            1782:4038|1782:4039|1782:4040|1782:4056|1782:4057|1782:4058) prio_ifnums="02" ;;
+            05c6:90d5) prio_ifnums="02 03 05" ;;
+            05c6:*) prio_ifnums="02 03 04" ;;
+        esac
+    fi
 
     if [ -n "$usb_root" ] && [ -d "$usb_root" ]; then
+        for ifdir in "$usb_root"/*; do
+            [ -r "$ifdir/interface" ] || continue
+            case " $(tr 'A-Z' 'a-z' < "$ifdir/interface" 2>/dev/null | tr -cs 'a-z0-9' ' ') " in
+                *" at "*)
+                    for tpath in $(find "$ifdir" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+                        if ! command -v dd_port_allowed_for_usb >/dev/null 2>&1 || dd_port_allowed_for_usb "$ifdir" "$USB_VID" "$USB_PID"; then
+                            append_unique_port "/dev/${tpath##*/}"
+                        fi
+                    done
+                    ;;
+            esac
+        done
         for ifnum in $prio_ifnums; do
             for ifdir in "$usb_root"/*; do
                 [ -r "$ifdir/bInterfaceNumber" ] || continue
-                [ "$(cat "$ifdir/bInterfaceNumber" 2>/dev/null)" = "$ifnum" ] || continue
+                [ "$(tr 'A-F' 'a-f' < "$ifdir/bInterfaceNumber" 2>/dev/null | tr -cd '0-9a-f')" = "$ifnum" ] || continue
+                if command -v dd_port_allowed_for_usb >/dev/null 2>&1 && ! dd_port_allowed_for_usb "$ifdir" "$USB_VID" "$USB_PID"; then
+                    continue
+                fi
                 for tpath in $(find "$ifdir" -maxdepth 3 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
                     append_unique_port "/dev/${tpath##*/}"
                 done
@@ -1144,6 +1158,9 @@ find_working_at_port() {
         done
         if [ "${USB_VID}:${USB_PID}" != "0e8d:7127" ]; then
             for tpath in $(find "$usb_root" -maxdepth 4 \( -name 'ttyUSB[0-9]*' -o -name 'ttyACM[0-9]*' \) 2>/dev/null | sort); do
+                if command -v dd_port_allowed_for_usb >/dev/null 2>&1 && ! dd_port_allowed_for_usb "$tpath" "$USB_VID" "$USB_PID"; then
+                    continue
+                fi
                 append_unique_port "/dev/${tpath##*/}"
             done
         fi
@@ -1250,7 +1267,7 @@ find_working_at_port() {
 }
 
 read_pci_ids_for_netdev() {
-    PCI_VID=""; PCI_DID=""
+    PCI_VID=""; PCI_DID=""; PCI_SVID=""; PCI_SDID=""; PCI_ROOT_DIR=""
     local pci_root=""
     pci_root=$(find_pci_root_for_netdev 2>/dev/null || true)
     if [ -z "$pci_root" ] && [ -n "${CTRL_DEV:-}" ]; then
@@ -1268,8 +1285,11 @@ read_pci_ids_for_netdev() {
         fi
     fi
     if [ -n "$pci_root" ] && [ -r "$pci_root/vendor" ] && [ -r "$pci_root/device" ]; then
+        PCI_ROOT_DIR="$pci_root"
         PCI_VID=$(sed 's/^0x//' "$pci_root/vendor" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
         PCI_DID=$(sed 's/^0x//' "$pci_root/device" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+        [ -r "$pci_root/subsystem_vendor" ] && PCI_SVID=$(sed 's/^0x//' "$pci_root/subsystem_vendor" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
+        [ -r "$pci_root/subsystem_device" ] && PCI_SDID=$(sed 's/^0x//' "$pci_root/subsystem_device" 2>/dev/null | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
         return 0
     fi
     return 1
@@ -1277,7 +1297,7 @@ read_pci_ids_for_netdev() {
 
 detect_modem_profile() {
     read_usb_ids_for_netdev || true
-    PCI_VID=""; PCI_DID=""
+    PCI_VID=""; PCI_DID=""; PCI_SVID=""; PCI_SDID=""; PCI_ROOT_DIR=""
     [ -z "${USB_VID:-}" ] && { read_pci_ids_for_netdev || true; }
     MODEM_VENDOR="unknown"
     MODEM_PLATFORM="qualcomm"
@@ -1318,8 +1338,31 @@ detect_modem_profile() {
             MODEM_VENDOR="sierra"
             MODEM_PLATFORM="qualcomm"
             ;;
-        *#0489:*|*#413c:*|*#05c6:*|*#17cb:*|*#105b:*|*Foxconn*|*T99W*|*T77W*|*DW5821*|*DW593*|*Dell*)
+        *#1bc7:*|*#1c5d:*|*Telit*|*FN980*|*FN990*|*LM960*)
+            MODEM_VENDOR="telit"
+            MODEM_PLATFORM="qualcomm"
+            ;;
+        *#0489:*|*#413c:*|*#105b:*|*Foxconn*|*T99W*|*T77W*|*DW5821*|*DW593*|*Dell*)
             MODEM_VENDOR="foxconn"
+            MODEM_PLATFORM="qualcomm"
+            ;;
+        *#17cb:*)
+            MODEM_PLATFORM="qualcomm"
+            if command -v dd_pci_mhi_vendor >/dev/null 2>&1 && [ -n "${PCI_ROOT_DIR:-}" ]; then
+                MODEM_VENDOR=$(dd_pci_mhi_vendor "$PCI_ROOT_DIR")
+            else
+                case "${PCI_SVID:-}" in
+                    17cb|1eac) MODEM_VENDOR="quectel" ;;
+                    18d7|1199) MODEM_VENDOR="sierra" ;;
+                    1c5d|1bc7) MODEM_VENDOR="telit" ;;
+                    105b|0489|413c) MODEM_VENDOR="foxconn" ;;
+                    2cb7) MODEM_VENDOR="fibocom" ;;
+                    *) MODEM_VENDOR="qualcomm" ;;
+                esac
+            fi
+            ;;
+        *#05c6:*)
+            MODEM_VENDOR="qualcomm"
             MODEM_PLATFORM="qualcomm"
             ;;
         *#1782:*)
@@ -1363,9 +1406,9 @@ detect_modem_profile() {
             MODEM_VENDOR="meig"
             MODEM_PLATFORM="qualcomm"
             ;;
-        *#1bc7:*|*Telit*|*FN980*|*FN990*|*LM960*)
-            MODEM_VENDOR="telit"
-            MODEM_PLATFORM="qualcomm"
+        *#2ecc:*|*#1286:4e3c*|*#1286:*|*ASR180*|*ASR360*)
+            MODEM_VENDOR="asr"
+            MODEM_PLATFORM="asrmicro"
             ;;
         *#305a:*|*Gosuncn*|*GM800*|*GM500*)
             MODEM_VENDOR="gosuncn"
@@ -5702,7 +5745,7 @@ run_at_dhcp_monitor() {
     fi
     [ "$MODEM_VENDOR" = "simcom" ] && [ "$MODEM_PLATFORM" = "qualcomm" ] && check_cid="6"
     [ "$MODEM_VENDOR" = "neoway" ] && check_cid="1"
-    if [ "$MODE" = "phone_dhcp" ] || [ "${LSUSB_HOSTLESS_DHCP:-0}" = "1" ] || [ "$MODEM_VENDOR" = "openluat" ] || { [ "$MODEM_VENDOR" = "huawei" ] && [ "$MODEM_PLATFORM" = "unisoc" ]; }; then
+    if [ "$MODE" = "phone_dhcp" ] || [ "${LSUSB_HOSTLESS_DHCP:-0}" = "1" ] || [ "$MODEM_VENDOR" = "openluat" ] || { [ "$MODEM_VENDOR" = "huawei" ] && { [ "$MODEM_PLATFORM" = "unisoc" ] || [ "${USB_PID:-}" = "14db" ] || [ "${USB_PID:-}" = "14dc" ]; }; }; then
         if [ "$MODE" != "phone_dhcp" ] && [ "${LSUSB_HOSTLESS_DHCP:-0}" = "1" ]; then
             logger -t duydoan5g "[LSUSB] Card DHCP 4G trên $IFNAME (${USB_VID:-}:${USB_PID:-}) chạy chế độ Hostless Auto-DHCP (không dùng cổng AT)"
         fi
@@ -5809,11 +5852,8 @@ is_usb_phone_tether() {
     if find "$usb_root" -maxdepth 4 \( -name 'ttyUSB*' -o -name 'ttyACM*' -o -name 'cdc-wdm*' \) 2>/dev/null | grep -q .; then
         return 1
     fi
-    case "${USB_VID}:${USB_PID}" in
-        12d1:14db|12d1:14dc) return 0 ;;
-    esac
     case "$USB_VID" in
-        0e8d|2c7c|2cb7|8087|1508|1519|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|0489|05c6|12d1|19d2|1bbb|2001|2357|2cd2|1546)
+        0e8d|2c7c|2cb7|8087|1508|1519|1199|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|0489|05c6|12d1|19d2|1bbb|2001|2357|2cd2|1546|2ecc|1286)
             return 1 ;;
     esac
     return 0

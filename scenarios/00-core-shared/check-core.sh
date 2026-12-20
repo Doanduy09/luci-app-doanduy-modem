@@ -97,3 +97,206 @@ if untracked:
 
 print(f"[PASS] 00-core-shared check passed (21 core files + {len(covered)} total payload files 100% covered).")
 PYEOF
+
+# r217 Core Shared Unit Tests:
+# - Makefile 16MB-NOR safety (no usbutils) & pure-sysfs unswitched 2cb7:0001 USB detection without lsusb
+# - wwan_proto stash park & unpark (uci commit network BEFORE ifup)
+# - Sysfs-aware AT port allowlist: Fibocom If04 AT allowed (prio 0) vs If02 DIAG/QCDM/ADB/cdc_mbim rejected
+# - PCIe MHI 17cb subsystem_vendor (Quectel, Sierra, Telit, Foxconn, Fibocom, fallback Qualcomm)
+# - ASR 2ecc/1286 4G + 5G generation map
+# - dd_timeout_run timeout=124, FD-6/FD-9 caller preservation & zero BusyBox flock FD-9 child leak
+# - mesh_udp_relay.lua RFC1918 LAN support (10.0.0.0/8, 172.16.0.0/12 excluding 172.31.250/252/253)
+! grep -q 'usbutils' luci-app-doanduy-modem/Makefile
+
+TD_R217=$(mktemp -d /tmp/dd_core_r217.XXXXXX)
+trap 'rm -rf "$TD_R217"' EXIT
+
+(
+	. luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+	. luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh
+
+	# 1. Pure-sysfs unswitched Fibocom 2cb7:0001 detection with lsusb absent
+	mkdir -p "$TD_R217/sys_unsw/bus/usb/devices/1-1" "$TD_R217/dev_unsw"
+	printf '2cb7\n' > "$TD_R217/sys_unsw/bus/usb/devices/1-1/idVendor"
+	printf '0001\n' > "$TD_R217/sys_unsw/bus/usb/devices/1-1/idProduct"
+	WWAN_SYSFS="$TD_R217/sys_unsw" WWAN_DEV_ROOT="$TD_R217/dev_unsw" DOANDUY_NO_LSUSB=1 dd_lsusb_eval_slot
+	[ "$DD_WWAN_VIDPID" = "2cb7:0001" ]
+	[ "$DD_WWAN_PROTO" = "usbmode_switch" ]
+	[ "$DD_WWAN_VENDOR" = "fibocom" ]
+
+	# 2. Fibocom 2cb7:0105 MBIM: If02 DIAG (option driver, interface="Fibocom DIAG") MUST be rejected;
+	#    If03 ADB (ff:42:01) MUST be rejected; If04 AT (option driver, interface="Fibocom AT") MUST be allowed & win prio 0!
+	mkdir -p "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.0/net/wwan0" \
+		"$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/ttyUSB0/tty/ttyUSB0" \
+		"$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/ttyUSB1/tty/ttyUSB1" \
+		"$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/ttyUSB2/tty/ttyUSB2" \
+		"$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5/ttyUSB3/tty/ttyUSB3" \
+		"$TD_R217/sys_fibo/bus/usb/devices" "$TD_R217/sys_fibo/class/tty" "$TD_R217/sys_fibo/class/net" \
+		"$TD_R217/sys_fibo/bus/usb/drivers/cdc_mbim" "$TD_R217/sys_fibo/bus/usb/drivers/option" \
+		"$TD_R217/dev_fibo"
+	printf '2cb7\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/idVendor"
+	printf '0105\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/idProduct"
+	ln -s ../../devices/usb1/1-2 "$TD_R217/sys_fibo/bus/usb/devices/1-2"
+	ln -s ../../../../bus/usb/drivers/cdc_mbim "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.0/driver"
+	ln -s ../../devices/usb1/1-2/1-2:1.0/net/wwan0 "$TD_R217/sys_fibo/class/net/wwan0"
+	ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/driver"
+	printf '02\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/bInterfaceNumber"
+	printf 'ff\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/bInterfaceClass"
+	printf 'Fibocom DIAG\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/interface"
+	ln -s ../../devices/usb1/1-2/1-2:1.2/ttyUSB0/tty/ttyUSB0 "$TD_R217/sys_fibo/class/tty/ttyUSB0"
+	ln -s ../../devices/usb1/1-2/1-2:1.2 "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/ttyUSB0/tty/ttyUSB0/device"
+
+	ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/driver"
+	printf '03\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/bInterfaceNumber"
+	printf 'ff\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/bInterfaceClass"
+	printf '42\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/bInterfaceSubClass"
+	printf '01\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/bInterfaceProtocol"
+	ln -s ../../devices/usb1/1-2/1-2:1.3/ttyUSB1/tty/ttyUSB1 "$TD_R217/sys_fibo/class/tty/ttyUSB1"
+	ln -s ../../devices/usb1/1-2/1-2:1.3 "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/ttyUSB1/tty/ttyUSB1/device"
+
+	ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/driver"
+	printf '04\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/bInterfaceNumber"
+	printf 'ff\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/bInterfaceClass"
+	printf 'Fibocom AT Port\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/interface"
+	ln -s ../../devices/usb1/1-2/1-2:1.4/ttyUSB2/tty/ttyUSB2 "$TD_R217/sys_fibo/class/tty/ttyUSB2"
+	ln -s ../../devices/usb1/1-2/1-2:1.4 "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/ttyUSB2/tty/ttyUSB2/device"
+
+	ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5/driver"
+	printf '05\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5/bInterfaceNumber"
+	printf 'ff\n' > "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5/bInterfaceClass"
+	ln -s ../../devices/usb1/1-2/1-2:1.5/ttyUSB3/tty/ttyUSB3 "$TD_R217/sys_fibo/class/tty/ttyUSB3"
+	ln -s ../../devices/usb1/1-2/1-2:1.5 "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5/ttyUSB3/tty/ttyUSB3/device"
+
+	ln -s /dev/null "$TD_R217/dev_fibo/ttyUSB0"
+	ln -s /dev/null "$TD_R217/dev_fibo/ttyUSB1"
+	ln -s /dev/null "$TD_R217/dev_fibo/ttyUSB2"
+	ln -s /dev/null "$TD_R217/dev_fibo/ttyUSB3"
+
+	! WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2" "2cb7" "0105"
+	! WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3" "2cb7" "0105"
+	WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4" "2cb7" "0105"
+	WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5" "2cb7" "0105"
+	WWAN_SYSFS="$TD_R217/sys_fibo" WWAN_DEV_ROOT="$TD_R217/dev_fibo" DOANDUY_NO_LSUSB=1 dd_lsusb_eval_slot
+	[ "$DD_WWAN_AT" = "$TD_R217/dev_fibo/ttyUSB2" ]
+
+	# 3. PCIe MHI 17cb:0308 subsystem_vendor mapping & ASR/5G metadata
+	mkdir -p "$TD_R217/pci_dev"
+	for pair in "0x1eac:quectel" "0x18d7:sierra" "0x1c5d:telit" "0x105b:foxconn" "0x2cb7:fibocom" "0x0000:qualcomm"; do
+		sv="${pair%%:*}"; exp="${pair#*:}"
+		printf '%s\n' "$sv" > "$TD_R217/pci_dev/subsystem_vendor"
+		dd_wwan_vidpid_meta "17cb" "0308" "$TD_R217/pci_dev"
+		[ "$_DD_META_VENDOR" = "$exp" ]
+		[ "$_DD_META_GEN" = "5G" ]
+	done
+	rm -f "$TD_R217/pci_dev/subsystem_vendor"
+	dd_wwan_vidpid_meta "17cb" "0308" "$TD_R217/pci_dev"
+	[ "$_DD_META_VENDOR" = "qualcomm" ]
+	dd_wwan_vidpid_meta "2ecc" "3010"
+	[ "$_DD_META_VENDOR" = "asr" ] && [ "$_DD_META_GEN" = "4G" ]
+	dd_is_hostless_dhcp_vidpid "2ecc" "3010"
+	dd_is_hostless_dhcp_vidpid "1286" "4e3c"
+	dd_wwan_vidpid_meta "2cb7" "0111"; [ "$_DD_META_GEN" = "5G" ]
+	dd_wwan_vidpid_meta "2c7c" "0802"; [ "$_DD_META_GEN" = "5G" ]
+	dd_wwan_vidpid_meta "1199" "90e3"; [ "$_DD_META_GEN" = "5G" ]
+	dd_wwan_vidpid_meta "19d2" "1489"; [ "$_DD_META_GEN" = "5G" ]
+
+	# 4. wwan_proto preserved across stash park & unpark with uci commit network BEFORE ifup
+	mkdir -p "$TD_R217/uci_bin" "$TD_R217/etc_cfg"
+	DD_STASH_CFG_DIR="$TD_R217/etc_cfg"
+	DD_STASH_LOCK="$TD_R217/stash.lock"
+	ST_DB="$TD_R217/uci.db"
+	ST_ORDER="$TD_R217/order.log"
+	cat > "$ST_DB" << 'EOF_UDB'
+network.duydoan_5g=interface
+network.duydoan_5g.proto='duydoan5g'
+network.duydoan_5g.wwan_proto='mbim'
+network.duydoan_5g.apn='m-wap'
+network.duydoan_5g.pdptype='ipv4v6'
+network.duydoan_5g.mtu='1420'
+firewall.wan_z=zone
+firewall.wan_z.name='wan'
+EOF_UDB
+	cp -f "$ST_DB" "$TD_R217/etc_cfg/network"
+	cat > "$TD_R217/uci_bin/uci" << EOF_MOCK_UCI
+#!/bin/sh
+while [ "\$#" -gt 0 ]; do
+	case "\$1" in
+		-c) shift 2 ;;
+		-q) shift ;;
+		*) break ;;
+	esac
+done
+cmd="\$1"; shift
+case "\$cmd" in
+	get) grep -F "\${1}=" "$ST_DB" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed "s/^'//;s/'\$//" ;;
+	show) grep "^\${1}\\." "$ST_DB" 2>/dev/null || true ;;
+	set)
+		k="\${1%%=*}"; v="\${1#*=}"; grep -vF "\${k}=" "$ST_DB" > "$ST_DB.t" 2>/dev/null || true
+		case "\$k" in *.*.*) printf "%s='%s'\n" "\$k" "\$v" >> "$ST_DB.t" ;; *) printf "%s=%s\n" "\$k" "\$v" >> "$ST_DB.t" ;; esac
+		mv "$ST_DB.t" "$ST_DB"
+		;;
+	add_list) k="\${1%%=*}"; v="\${1#*=}"; printf "%s='%s'\n" "\$k" "\$v" >> "$ST_DB" ;;
+	del_list) : ;;
+	delete) grep -v "^\${1}[.=]" "$ST_DB" > "$ST_DB.t" 2>/dev/null || true; mv "$ST_DB.t" "$ST_DB" ;;
+	commit)
+		echo "commit:\$1" >> "$ST_ORDER"
+		grep "^\${1}\\." "$ST_DB" > "$TD_R217/etc_cfg/\${1}" 2>/dev/null || : > "$TD_R217/etc_cfg/\${1}"
+		;;
+esac
+EOF_MOCK_UCI
+	cat > "$TD_R217/uci_bin/ifup" << EOF_MOCK_IFUP
+#!/bin/sh
+echo "ifup:\$1:\$(grep -F "network.\${1}.wwan_proto=" "$ST_DB" | tail -n1 | cut -d= -f2-)" >> "$ST_ORDER"
+EOF_MOCK_IFUP
+	cat > "$TD_R217/uci_bin/ifdown" << 'EOF_MOCK_IFDN'
+#!/bin/sh
+exit 0
+EOF_MOCK_IFDN
+	chmod +x "$TD_R217/uci_bin/uci" "$TD_R217/uci_bin/ifup" "$TD_R217/uci_bin/ifdown"
+	PATH="$TD_R217/uci_bin:$PATH" DOANDUY_STASH_NO_RELOAD=1 dd_dialer_park_iface "duydoan_5g" "no_sim"
+	grep -q "doanduy_5g_stash.duydoan_5g.wwan_proto='mbim'" "$ST_DB"
+	! grep -q "^network\.duydoan_5g\." "$ST_DB"
+	: > "$ST_ORDER"
+	PATH="$TD_R217/uci_bin:$PATH" DOANDUY_UBUS_BIN="$TD_R217/uci_bin/no_ubus" DOANDUY_IFUP_BIN="$TD_R217/uci_bin/ifup" dd_dialer_unpark_iface "duydoan_5g"
+	grep -q "network.duydoan_5g.wwan_proto='mbim'" "$ST_DB"
+	[ "$(awk 'NR==1{print}' "$ST_ORDER")" = "commit:network" ]
+	grep -q "^ifup:duydoan_5g:'mbim'$" "$ST_ORDER"
+
+	# 5. dd_timeout_run returns 124 on timeout, preserves caller FD 6, and leaks 0 flock FD 9 children
+	if command -v flock >/dev/null 2>&1; then
+		LK9="$TD_R217/fd9.lock"
+		LK6="$TD_R217/fd6.lock"
+		(
+			exec 6>"$LK6"
+			flock -s -n 6
+			exec 9>"$LK9"
+			flock -x -n 9
+			rc_t=0
+			dd_timeout_run 1 sh -c 'sleep 4' || rc_t=$?
+			[ "$rc_t" -eq 124 ]
+			# Caller FD 6 MUST still be open and locked!
+			[ -e /proc/self/fd/6 ]
+		)
+		# Immediately after subshell exits, LK9 MUST NOT be held by any leaked sleeper child!
+		( exec 9>"$LK9"; flock -x -n 9 )
+	fi
+)
+
+# 6. mesh_udp_relay.lua RFC1918 is_local_client test
+if command -v lua >/dev/null 2>&1; then
+	awk '/^local up_gw =/,/^local fds =/' luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_udp_relay.lua | sed '/^local poll_in/d; /^local fds/d' > "$TD_R217/relay_fn.lua"
+	cat >> "$TD_R217/relay_fn.lua" << 'EOF_RLUA'
+assert(is_local_client("192.168.10.25") == true)
+assert(is_local_client("10.42.1.8") == true)
+assert(is_local_client("172.16.5.9") == true)
+assert(is_local_client("172.31.100.4") == true)
+assert(is_local_client("172.31.250.2") == false, "Donor 172.31.250.0/24 must be excluded")
+assert(is_local_client("172.31.252.2") == false, "Internal BH 172.31.252.0/23 must be excluded")
+assert(is_local_client("172.31.253.2") == false, "Internal BH 172.31.253.0/24 must be excluded")
+assert(is_local_client("192.168.252.1") == false, "Rescue 192.168.252.0/24 must be excluded")
+assert(is_local_client("8.8.8.8") == false)
+EOF_RLUA
+	lua "$TD_R217/relay_fn.lua"
+fi
+
+echo "[PASS] r217 00-core-shared unit tests passed."

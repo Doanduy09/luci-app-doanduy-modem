@@ -981,7 +981,7 @@ classify_wan_kind() {
     if [ -r "/sys/class/net/${dev}/device/../idVendor" ]; then
         uvid=$(tr 'A-F' 'a-f' < "/sys/class/net/${dev}/device/../idVendor" 2>/dev/null)
         case "$uvid" in
-            1199|2c7c|2cb7|8087|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508)
+            1199|2c7c|2cb7|8087|0e8d|05c6|12d1|12dc|19d2|1519|2ecc|1286|0489|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508)
                 echo "5g_modem"; return ;;
             *)
                 echo "usb_tether"; return ;;
@@ -4322,13 +4322,37 @@ EOF_DL
         echo "$ping_if" > "$pdir/pif_val"
     fi
 
-    # 3 direct parallel ICMP probes (0 wrapper subshells, 0 r1/r2/r3 temp files, 0 modprobe). Close lock FDs 8 & 9!
-    ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 1.1.1.1 > "$pdir/p0" 2>/dev/null 8>&- 9>&- &
-    p_pid1=$!
-    ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 8.8.8.8 > "$pdir/p1" 2>/dev/null 8>&- 9>&- &
-    p_pid2=$!
-    ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 9.9.9.9 > "$pdir/p2" 2>/dev/null 8>&- 9>&- &
-    p_pid3=$!
+    local _p_ifc="" _p_kind="ethernet" _rx0="" _rx1="" _wired_fast=0
+    _p_ifc=$(printf '%s\n' "$WAN_LIST" | awk -F'|' -v s="$idx" '$1==s {print $2; exit}')
+    _p_kind=$(classify_wan_kind "${_p_ifc:-}" "$dev")
+    if [ -r "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ]; then
+        read_val "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ""
+        _rx0="$_rv"
+    fi
+    case "$_p_kind" in
+        ethernet|pppoe)
+            if [ "${PROBE_TIMEOUT:-1}" -le 1 ] 2>/dev/null && command -v timeout >/dev/null 2>&1 && timeout 0.4 true >/dev/null 2>&1; then
+                _wired_fast=1
+            fi
+            ;;
+    esac
+
+    # 3 direct parallel ICMP probes (0.4s bound for wired fast-failover; close lock FDs 8 & 9!)
+    if [ "$_wired_fast" -eq 1 ]; then
+        timeout 0.4 ping -I "$ping_if" -c 1 -W 1 1.1.1.1 > "$pdir/p0" 2>/dev/null 8>&- 9>&- &
+        p_pid1=$!
+        timeout 0.4 ping -I "$ping_if" -c 1 -W 1 8.8.8.8 > "$pdir/p1" 2>/dev/null 8>&- 9>&- &
+        p_pid2=$!
+        timeout 0.4 ping -I "$ping_if" -c 1 -W 1 9.9.9.9 > "$pdir/p2" 2>/dev/null 8>&- 9>&- &
+        p_pid3=$!
+    else
+        ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 1.1.1.1 > "$pdir/p0" 2>/dev/null 8>&- 9>&- &
+        p_pid1=$!
+        ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 8.8.8.8 > "$pdir/p1" 2>/dev/null 8>&- 9>&- &
+        p_pid2=$!
+        ping -I "$ping_if" -c 1 -W "$PROBE_TIMEOUT" 9.9.9.9 > "$pdir/p2" 2>/dev/null 8>&- 9>&- &
+        p_pid3=$!
+    fi
     ok1=0; ok2=0; ok3=0
     wait "$p_pid1" 2>/dev/null && ok1=1
     wait "$p_pid2" 2>/dev/null && ok2=1
@@ -4358,6 +4382,9 @@ EOF_DL
     https_rtt=""
     if [ "$score" -lt 2 ]; then
         local _l7_to=1 _cf_f="${pdir}/l7_cf.$$" _gh_f="${pdir}/l7_gh.$$" _gs_f="${pdir}/l7_gs.$$" _gs_out=""
+        case "$_p_kind" in
+            ethernet|pppoe) [ "${PROBE_TIMEOUT:-1}" -le 1 ] 2>/dev/null && _l7_to="0.4" ;;
+        esac
         ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$_l7_to" --max-time "$_l7_to" https://cp.cloudflare.com/generate_204 2>/dev/null || echo "000 0 0" ) > "$_cf_f" &
         ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$_l7_to" --max-time "$_l7_to" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000" ) > "$_gh_f" &
         ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$_l7_to" --max-time "$_l7_to" https://www.gstatic.com/generate_204 2>/dev/null || echo "000 0 0" ) > "$_gs_f" &
@@ -4469,6 +4496,30 @@ EOF_DL
     if [ "$_rv" = "1" ]; then
         echo "CAPTIVE_PORTAL|0|999" > "$out_file"
         return 0
+    fi
+
+    # Cellular 4G/5G WWAN RTT-spike / bufferbloat protection: if rx_bytes grew significantly during the probe window,
+    # treat a single probe timeout as temporary congestion once rather than a dead blackhole.
+    if [ "$score" -ge 2 ]; then
+        rm -f "$pdir/rx_grace_used" 2>/dev/null || true
+    elif [ "$_p_kind" = "5g_modem" ] || [ "$_p_kind" = "usb_tether" ]; then
+        if [ -r "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ]; then
+            read_val "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ""
+            _rx1="$_rv"
+        fi
+        if is_uint "$_rx0" && is_uint "$_rx1" && [ "$_rx1" -gt "$_rx0" ] && \
+           [ $((_rx1 - _rx0)) -ge "${MWAN_CELL_RX_GRACE_BYTES:-4096}" ]; then
+            read_val "$pdir/rx_grace_used" "0"
+            if [ "$_rv" != "1" ]; then
+                echo "1" > "$pdir/rx_grace_used"
+                score=2
+                https_rtt="450.0"
+            else
+                rm -f "$pdir/rx_grace_used" 2>/dev/null || true
+            fi
+        else
+            rm -f "$pdir/rx_grace_used" 2>/dev/null || true
+        fi
     fi
 
     # Pure-shell RTT parser (0 awk forks!)
@@ -6137,6 +6188,45 @@ EOF_WL6
 
 purge_fw4_flowtable() {
     reason="$1"
+    local _dead_slots="${2:-}" _ft_out="" _ft_devs="" _tgt_devs="" _ds="" _ddev="" _csv="" _d=""
+    case "$reason" in
+        missing_state_heal|mwan_startup_reconcile|ipv6_or_policy_rebuild|retry_purge) ;;
+        *)
+            if [ ! -f "$RUN_DIR/need_fw4_purge" ] && [ -f "${FW4_STATE_FILE:-/var/run/fw4.state}" ] && command -v nft >/dev/null 2>&1; then
+                _ft_out=$(nft list flowtable inet fw4 ft 2>/dev/null || true)
+                if [ -z "$_ft_out" ]; then
+                    if nft list table inet fw4 >/dev/null 2>&1; then
+                        log_evt "fw4_flowtable_purged ok=1 mode=fast_noop reason=$reason"
+                        return 0
+                    fi
+                else
+                    if nft flush flowtable inet fw4 ft >/dev/null 2>&1; then
+                        log_evt "fw4_flowtable_purged ok=1 mode=fast_flush reason=$reason"
+                        return 0
+                    fi
+                    _ft_devs=$(printf '%s\n' "$_ft_out" | awk '/devices[[:space:]]*=/{sub(/.*devices[[:space:]]*=[[:space:]]*\{/, ""); sub(/\}.*/, ""); gsub(/[" ,]+/, " "); print}')
+                    if [ -n "$_dead_slots" ] && [ -n "${WAN_LIST:-}" ]; then
+                        for _ds in $_dead_slots; do
+                            is_uint "$_ds" || continue
+                            _ddev=$(printf '%s\n' "$WAN_LIST" | awk -F'|' -v s="$_ds" '$1==s {print $3; exit}')
+                            case " $_ft_devs " in
+                                *" ${_ddev} "*) _tgt_devs="${_tgt_devs:+$_tgt_devs }${_ddev}" ;;
+                            esac
+                        done
+                    fi
+                    [ -n "$_tgt_devs" ] || _tgt_devs="$_ft_devs"
+                    for _d in $_tgt_devs; do
+                        case "$_d" in ''|*[!A-Za-z0-9._:-]*) continue ;; esac
+                        _csv="${_csv:+$_csv, }\"${_d}\""
+                    done
+                    if [ -n "$_csv" ] && printf 'delete flowtable inet fw4 ft { devices = { %s }; }\nadd flowtable inet fw4 ft { devices = { %s }; }\n' "$_csv" "$_csv" | nft -f - >/dev/null 2>&1; then
+                        log_evt "fw4_flowtable_purged ok=1 mode=fast_nft reason=$reason"
+                        return 0
+                    fi
+                fi
+            fi
+            ;;
+    esac
     _purge_fw4_locked() {
         if ! fw4 check >/dev/null 2>&1; then
             log_evt "WARN fw4_check_failed reason=$reason"
@@ -6172,9 +6262,9 @@ purge_dead_wan_flows() {
     local _ft_rc=0
     # Flush Qualcomm NSS ECM accelerated flows if present so IPQ60xx/IPQ807x failover has 0 stale HW flows
     [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-    # Carrier-up blackholes (soft_bh=1) keep NETDEV_UP so nf_flow_table / mtk_ppe entries remain offloaded unless fw4 reloads @ft.
+    # Carrier-up blackholes (soft_bh=1) keep NETDEV_UP so nf_flow_table / mtk_ppe entries remain offloaded unless @ft evicts the dead device.
     if [ "$soft_bh" = "1" ] || { command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; }; then
-        purge_fw4_flowtable "$reason" || _ft_rc=1
+        purge_fw4_flowtable "$reason" "$dead_slots" || _ft_rc=1
     fi
     # Always delete matching conntrack entries even if purge_fw4_flowtable returns non-zero!
     if command -v conntrack >/dev/null 2>&1 && [ -n "$dead_slots" ]; then
@@ -8196,15 +8286,28 @@ EOF_SDS
 }
 
 compute_daemon_eff_sleep() {
-    local _es="${PROBE_INTERVAL:-1}" _suspect=0 _si="" _sr="" _su="" _sst="" _sfl=""
+    local _es="${PROBE_INTERVAL:-1}" _suspect=0 _has_wired=0 _is_w=0 _si="" _s2="" _s3="" _su="" _sst="" _sfl="" _sysn="${MWAN_SYS_NET:-/sys/class/net}"
+    WIRED_FAST_CONFIRM=0
     while IFS='|' read -r _si _s2 _s3 _s4 _s5 _s6 _s7 _s8 _s9 _s10 _s11 _s12 _s13 _s14 _su; do
         [ -z "$_si" ] && continue
         [ "$_su" = "1" ] || continue
         _sst=$(cat "$RUN_DIR/wan_${_si}.state" 2>/dev/null || echo "DOWN")
         [ "$_sst" != "DOWN" ] || continue
+        _is_w=0
+        case "${_s2}:${_s3}" in
+            duydoan_5g*:*|modem*:*|wwan*:*|mesh_donor_*:*|mwan_wifi*:*|wg*:*|wireguard*:*) _is_w=0 ;;
+            *:dd_dw*|*:wg*|*:wwan*|*:rmnet*|*:mhi_hwip*|*:qmi*|*:mbim*|*:wlan*|*:wl*|*:phy*|*:ra*|*:apcli*|*:usb*|*:rndis*|*:enx*) _is_w=0 ;;
+            *)
+                if [ ! -r "${_sysn}/${_s3}/device/../idVendor" ] && [ ! -e "${_sysn}/${_s3}/wireless" ] && [ ! -d "${_sysn}/${_s3}/phy80211" ]; then
+                    _is_w=1
+                    _has_wired=1
+                fi
+                ;;
+        esac
         _sfl=$(cat "$RUN_DIR/wan_${_si}.fails" 2>/dev/null || echo "0")
         if is_uint "$_sfl" && [ "$_sfl" -ge 1 ]; then
             _suspect=1
+            [ "$_is_w" = "1" ] && WIRED_FAST_CONFIRM=1
             break
         fi
     done <<EOF_SUSP
@@ -8212,6 +8315,11 @@ $WAN_LIST
 EOF_SUSP
     if [ "$_suspect" = "1" ]; then
         eff_sleep=1
+        return 0
+    fi
+    if [ "$_has_wired" = "1" ]; then
+        [ "${_es:-1}" -lt 1 ] && _es=1
+        eff_sleep="$_es"
         return 0
     fi
     [ "${_es:-2}" -lt 2 ] && _es=2
@@ -8267,7 +8375,11 @@ run_daemon() {
             continue
         fi
         compute_daemon_eff_sleep
-        sleep "$eff_sleep" 8>&- &
+        if [ "${WIRED_FAST_CONFIRM:-0}" = "1" ] && command -v usleep >/dev/null 2>&1; then
+            usleep 150000 8>&- &
+        else
+            sleep "$eff_sleep" 8>&- &
+        fi
         spid=$!
         wait "$spid" 2>/dev/null || true
         kill "$spid" 2>/dev/null || true

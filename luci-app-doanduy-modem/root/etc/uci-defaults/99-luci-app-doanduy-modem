@@ -990,7 +990,168 @@ else
 	rm -f "${_dd_rdir}/postinst_rpcd_restart" /tmp/dd_postinst_rpcd_restart 2>/dev/null || true
 fi
 
-# 7. Don dep profile mesh cu (v1/default-key) + tang resource revision + tai lai ubus rpcd (tri hoan an toan)
+# 7. Cross-stack Wi-Fi driver mismatch auto-healing (mtwifi <-> mac80211 across sysupgrade -c / Keep settings)
+_dd_heal_cross_stack_wifi() {
+	local _wcfg="${DOANDUY_WIRELESS_CFG:-/etc/config/wireless}"
+	local _wbak="${_wcfg}.pre_cross_stack.bak"
+	local _wpend="${_wcfg}.cross_stack_pending"
+	local _morig="$(dirname "$_wcfg")/doanduy_mesh_orig_wifi.json"
+	local _ieee="${DOANDUY_SYS_IEEE80211:-/sys/class/ieee80211}"
+	local _smod="${DOANDUY_SYS_MODULE_MTWIFI:-/sys/module/mt_wifi}"
+	local _lmod="${DOANDUY_LIB_MODULES:-/lib/modules}"
+	local _wbin="${DOANDUY_WIFI_BIN:-/sbin/wifi}"
+	local _has_phy0=0 _has_mtwifi_ko=0 _mismatch=0 _src_cfg="" _ko=""
+	[ -e "${_ieee}/phy0" ] && _has_phy0=1
+	if [ -d "$_smod" ]; then
+		_has_mtwifi_ko=1
+	else
+		for _ko in "${_lmod}"/*/mt_wifi.ko "${_lmod}"/*/mt_wifi.ko.*; do
+			[ -e "$_ko" ] && { _has_mtwifi_ko=1; break; }
+		done
+	fi
+	if [ -f "$_wcfg" ]; then
+		if grep -qE "option[[:space:]]+type[[:space:]]+'?mtwifi'?" "$_wcfg" 2>/dev/null && [ "$_has_phy0" -eq 1 ] && [ "$_has_mtwifi_ko" -eq 0 ]; then
+			_mismatch=1
+			_src_cfg="$_wcfg"
+		elif grep -qE "option[[:space:]]+type[[:space:]]+'?mac80211'?" "$_wcfg" 2>/dev/null && [ "$_has_phy0" -eq 0 ] && [ "$_has_mtwifi_ko" -eq 1 ]; then
+			_mismatch=1
+			_src_cfg="$_wcfg"
+		fi
+	fi
+	if [ "$_mismatch" -eq 0 ] && [ -f "$_wpend" ] && [ -f "$_wbak" ]; then
+		_mismatch=2
+		_src_cfg="$_wbak"
+	fi
+	[ "$_mismatch" -gt 0 ] && [ -r "$_src_cfg" ] || return 0
+
+	local _parsed="" _ctry="" _s2="" _k2="" _e2="" _s5="" _k5="" _e5="" _sp="" _kp="" _ep=""
+	_parsed=$(awk '
+		function unq(v) {
+			sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
+			if (substr(v, 1, 1) == "\047" && substr(v, length(v), 1) == "\047") return substr(v, 2, length(v) - 2)
+			if (substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"") return substr(v, 2, length(v) - 2)
+			return v
+		}
+		function flush_sec(   b) {
+			if (stype == "wifi-device") {
+				if (sname != "") dev_band[sname] = band
+				if (ctry == "" && country != "") ctry = country
+			} else if (stype == "wifi-iface") {
+				if ((mode == "" || mode == "ap") && ssid != "" &&
+				    sname !~ /^mesh_(sta|backhaul_ap|relay_ap|join_ap|80211s)$/ &&
+				    ssid !~ /^DOANDUY_MESH(_R|_JOIN)?$/) {
+					ifs[++ni] = dev; iss[ni] = ssid; iky[ni] = key; ien[ni] = (enc != "" ? enc : "none")
+				}
+			}
+			stype = ""; sname = ""; band = ""; country = ""; dev = ""; mode = ""; ssid = ""; key = ""; enc = ""
+		}
+		/^[[:space:]]*config[[:space:]]+/ {
+			flush_sec()
+			stype = $2
+			sname = unq($3)
+			next
+		}
+		/^[[:space:]]*option[[:space:]]+/ {
+			oname = $2
+			line = $0
+			sub(/^[[:space:]]*option[[:space:]]+[^[:space:]]+[[:space:]]+/, "", line)
+			oval = unq(line)
+			if (oname == "band") band = tolower(oval)
+			else if (oname == "channel" && band == "") {
+				if (oval + 0 >= 36) band = "5g"
+				else if (oval + 0 >= 1 && oval + 0 <= 14) band = "2g"
+			}
+			else if (oname == "country") country = oval
+			else if (oname == "device") dev = oval
+			else if (oname == "mode") mode = tolower(oval)
+			else if (oname == "ssid") ssid = oval
+			else if (oname == "key") key = oval
+			else if (oname == "encryption") enc = oval
+		}
+		END {
+			flush_sec()
+			for (i = 1; i <= ni; i++) {
+				b = dev_band[ifs[i]]
+				if (sp == "") { sp = iss[i]; kp = iky[i]; ep = ien[i] }
+				if (b == "2g" && s2 == "") { s2 = iss[i]; k2 = iky[i]; e2 = ien[i] }
+				else if ((b == "5g" || b == "6g") && s5 == "") { s5 = iss[i]; k5 = iky[i]; e5 = ien[i] }
+			}
+			gsub(/[\r\n]/, "", ctry)
+			printf "CTRY=%s\nS2=%s\nK2=%s\nE2=%s\nS5=%s\nK5=%s\nE5=%s\nSP=%s\nKP=%s\nEP=%s\n", ctry, s2, k2, e2, s5, k5, e5, sp, kp, ep
+		}
+	' "$_src_cfg" 2>/dev/null || true)
+
+	local _ln=""
+	while IFS= read -r _ln; do
+		case "$_ln" in
+			CTRY=*) _ctry="${_ln#CTRY=}" ;;
+			S2=*)   _s2="${_ln#S2=}" ;;
+			K2=*)   _k2="${_ln#K2=}" ;;
+			E2=*)   _e2="${_ln#E2=}" ;;
+			S5=*)   _s5="${_ln#S5=}" ;;
+			K5=*)   _k5="${_ln#K5=}" ;;
+			E5=*)   _e5="${_ln#E5=}" ;;
+			SP=*)   _sp="${_ln#SP=}" ;;
+			KP=*)   _kp="${_ln#KP=}" ;;
+			EP=*)   _ep="${_ln#EP=}" ;;
+		esac
+	done <<EOF_CSW
+$_parsed
+EOF_CSW
+
+	if [ "$_mismatch" -eq 1 ]; then
+		cp -f "$_wcfg" "$_wbak" 2>/dev/null || true
+		rm -f "$_morig" "$_wcfg" 2>/dev/null || true
+		[ -x "$_wbin" ] && "$_wbin" config >/dev/null 2>&1 || true
+	else
+		rm -f "$_morig" 2>/dev/null || true
+		[ ! -s "$_wcfg" ] && [ -x "$_wbin" ] && "$_wbin" config >/dev/null 2>&1 || true
+	fi
+	rm -f "$_wpend" 2>/dev/null || true
+	[ -f "$_wcfg" ] || return 0
+
+	local _ucdir="" _rdev="" _rband="" _rch="" _isec="" _idev="" _imode="" _tss="" _tky="" _ten=""
+	_ucdir="$(dirname "$_wcfg")"
+	for _rdev in $(uci -c "$_ucdir" -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		uci -c "$_ucdir" -q set "wireless.${_rdev}.disabled=0" 2>/dev/null || true
+		[ -n "$_ctry" ] && uci -c "$_ucdir" -q set "wireless.${_rdev}.country=${_ctry}" 2>/dev/null || true
+	done
+	for _isec in $(uci -c "$_ucdir" -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+		_imode=$(uci -c "$_ucdir" -q get "wireless.${_isec}.mode" 2>/dev/null || echo "ap")
+		[ "$_imode" = "ap" ] || continue
+		_idev=$(uci -c "$_ucdir" -q get "wireless.${_isec}.device" 2>/dev/null || true)
+		_rband=$(uci -c "$_ucdir" -q get "wireless.${_idev}.band" 2>/dev/null | tr 'A-Z' 'a-z' || true)
+		if [ -z "$_rband" ]; then
+			_rch=$(uci -c "$_ucdir" -q get "wireless.${_idev}.channel" 2>/dev/null | tr -cd '0-9' || true)
+			if [ "${_rch:-0}" -ge 36 ] 2>/dev/null; then _rband="5g"; elif [ "${_rch:-0}" -ge 1 ] 2>/dev/null; then _rband="2g"; fi
+		fi
+		_tss="$_sp"; _tky="$_kp"; _ten="$_ep"
+		if [ "$_rband" = "2g" ] && [ -n "$_s2" ]; then
+			_tss="$_s2"; _tky="$_k2"; _ten="$_e2"
+		elif { [ "$_rband" = "5g" ] || [ "$_rband" = "6g" ]; } && [ -n "$_s5" ]; then
+			_tss="$_s5"; _tky="$_k5"; _ten="$_e5"
+		fi
+		uci -c "$_ucdir" -q set "wireless.${_isec}.disabled=0" 2>/dev/null || true
+		if [ -n "$_tss" ]; then
+			uci -c "$_ucdir" -q set "wireless.${_isec}.ssid=${_tss}" 2>/dev/null || true
+			[ -n "$_ten" ] && uci -c "$_ucdir" -q set "wireless.${_isec}.encryption=${_ten}" 2>/dev/null || true
+			if [ -n "$_tky" ] && [ "$_ten" != "none" ]; then
+				uci -c "$_ucdir" -q set "wireless.${_isec}.key=${_tky}" 2>/dev/null || true
+			else
+				uci -c "$_ucdir" -q delete "wireless.${_isec}.key" 2>/dev/null || true
+			fi
+		fi
+	done
+	uci -c "$_ucdir" -q commit wireless 2>/dev/null || true
+	[ -x "$_wbin" ] && "$_wbin" reload >/dev/null 2>&1 || true
+	if [ -z "${DOANDUY_SKIP_SERVICE_RELOAD:-}" ] && [ -x /etc/init.d/doanduy_mesh ]; then
+		/etc/init.d/doanduy_mesh reload >/dev/null 2>&1 || true
+	fi
+	command -v logger >/dev/null 2>&1 && logger -t doanduy-init "Cross-stack Wi-Fi driver mismatch auto-healed (SSID preserved, backup at ${_wbak})" 2>/dev/null || true
+}
+_dd_heal_cross_stack_wifi || true
+
+# 8. Don dep profile mesh cu (v1/default-key) + tang resource revision + tai lai ubus rpcd (tri hoan an toan)
 if [ -f /usr/lib/lua/doanduy/mesh_wifi.lua ] && command -v lua >/dev/null 2>&1; then
 	lua /usr/lib/lua/doanduy/mesh_wifi.lua unpublish >/dev/null 2>&1 || true
 else

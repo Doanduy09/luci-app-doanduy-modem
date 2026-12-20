@@ -2388,6 +2388,186 @@ BSS de:d8:7c:54:8c:d9(on phy1-sta0)
   grep -q 'cgi-bin/mesh_probe?nonce=\${_rc_non}' "$auto_mesh"
   grep -q '_wired_l2=1' "$auto_mesh"
   grep -q '_mesh_is_l2_mode_active; }; then' "$auto_mesh"
+
+  # 24g: r217 Donor WAN dynamic _4/_6 filter (duydoan_5g_2, wan_2, mwan_wifi_0 allowed; dynamic duydoan_5g_4/wan_6 skipped; hairpinned uplink excluded)
+  #      + l3_node Donor WAN GRE sync with Hermes 3 anti-loop invariants (pref 5227 /32 underlay pin + table 299 unreachable /32 + pref 5230 iif dd_dw_* + dynamic TCPMSS)
+  #      + dd_roam_state 5-column tries persistence
+  (
+    set -eu
+    r217_d="$c24_dir/r217"
+    mkdir -p "$r217_d/sys/phy1-sta0" "$r217_d/sys/wwan0" "$r217_d/sys/wwan1" "$r217_d/sys/eth1" "$r217_d/sys/wlan0" "$r217_d/sys/dd_dw_2" "$r217_d/lualib/cjson"
+    cat > "$r217_d/lualib/cjson/safe.lua" << 'EOF_CJSON'
+local M = {}
+local function skip_ws(s, i) return s:match("^%s*()", i) end
+local parse_val
+local function parse_str(s, i)
+  local out, j = {}, i + 1
+  while j <= #s do
+    local c = s:sub(j, j)
+    if c == '"' then return table.concat(out), j + 1 end
+    if c == '\\' then j = j + 1; c = s:sub(j, j) end
+    out[#out + 1] = c; j = j + 1
+  end
+  return nil, j
+end
+local function parse_arr(s, i)
+  local res, j = {}, skip_ws(s, i + 1)
+  if s:sub(j, j) == ']' then return res, j + 1 end
+  while j <= #s do
+    local v; v, j = parse_val(s, j); res[#res + 1] = v; j = skip_ws(s, j)
+    local c = s:sub(j, j)
+    if c == ']' then return res, j + 1 end
+    j = skip_ws(s, j + 1)
+  end
+  return res, j
+end
+local function parse_obj(s, i)
+  local res, j = {}, skip_ws(s, i + 1)
+  if s:sub(j, j) == '}' then return res, j + 1 end
+  while j <= #s do
+    local k; k, j = parse_str(s, skip_ws(s, j)); j = skip_ws(s, j)
+    j = skip_ws(s, j + 1)
+    local v; v, j = parse_val(s, j); res[k] = v; j = skip_ws(s, j)
+    local c = s:sub(j, j)
+    if c == '}' then return res, j + 1 end
+    j = skip_ws(s, j + 1)
+  end
+  return res, j
+end
+parse_val = function(s, i)
+  i = skip_ws(s, i)
+  local c = s:sub(i, i)
+  if c == '"' then return parse_str(s, i)
+  elseif c == '[' then return parse_arr(s, i)
+  elseif c == '{' then return parse_obj(s, i)
+  elseif s:sub(i, i + 3) == "true" then return true, i + 4
+  elseif s:sub(i, i + 4) == "false" then return false, i + 5
+  elseif s:sub(i, i + 3) == "null" then return nil, i + 4
+  else
+    local num, ni = s:match("^([%-0-9.eE+]+)()", i)
+    return tonumber(num), ni or (i + 1)
+  end
+end
+function M.decode(s)
+  if type(s) ~= "string" or s == "" then return nil end
+  local ok, v = pcall(parse_val, s, 1)
+  return ok and v or nil
+end
+return M
+EOF_CJSON
+    export LUA_PATH="$r217_d/lualib/?.lua;;"
+    jsonfilter() {
+      _jfin=$(cat)
+      case "${2:-}" in
+        "@.l3_device") echo "phy1-sta0" ;;
+        *"ipv4-address"*) echo "10.20.0.12" ;;
+        *"nexthop"*) echo "10.20.0.1" ;;
+        "@.peers['AA:BB:CC:DD:EE:12']") echo "2" ;;
+        *) echo "" ;;
+      esac
+    }
+    echo 1500 > "$r217_d/sys/phy1-sta0/mtu"
+    echo 1400 > "$r217_d/sys/wwan0/mtu"
+    echo 1440 > "$r217_d/sys/wwan1/mtu"
+    echo 1500 > "$r217_d/sys/eth1/mtu"
+    echo 1500 > "$r217_d/sys/wlan0/mtu"
+    sed -n '/^_mesh_is_donor_enabled() {$/,/^_mesh_sync_ctrl_donor_peers() {$/p' "$auto_mesh" | sed '$d' > "$r217_d/fn_donor.sh"
+    . "$r217_d/fn_donor.sh"
+    MESH_SYS_NET="$r217_d/sys"
+    MESH_UCI="doanduy_mesh"
+    WIRED_WAN_MARKER="$r217_d/no_wired"
+    CFG_DONOR_UPLINK="1"
+    _mesh_is_l2_mode_active() { return 1; }
+    _get_lan_l3_device() { echo "br-lan"; }
+    get_upstream_gateway() { echo "10.20.0.1"; }
+    get_node_ip() { echo "10.20.0.12"; }
+    get_node_uplink_mac() { echo "AA:BB:CC:DD:EE:12"; }
+    get_mesh_sta_ifname() { echo "phy1-sta0"; }
+    _mesh_mono_uptime_int() { echo "900"; }
+    _mesh_apply_tun_rps() { :; }
+    _mesh_reconcile_dynamic_v6_subif() { :; }
+    _mesh_uci_apply_isolated() { return 0; }
+    _mesh_uci_get_committed() {
+      case "$1 $2" in
+        "doanduy_mesh mesh.master_lan_ip") echo "10.20.0.1" ;;
+        "network mesh_uplink.ipaddr") echo "10.20.0.12" ;;
+        "network mesh_uplink.gateway") echo "10.20.0.1" ;;
+        *) echo "" ;;
+      esac
+    }
+    fetch_http_fast() {
+      printf '{"peers":{"AA:BB:CC:DD:EE:12":2}}\n'
+    }
+    ubus() {
+      case "$*" in
+        "call network.interface.mesh_uplink status")
+          printf '{"up":true,"l3_device":"phy1-sta0","ipv4-address":[{"address":"10.20.0.12","mask":24}],"route":[{"target":"0.0.0.0","nexthop":"10.20.0.1"}]}\n'
+          ;;
+        "call network.interface dump")
+          cat << 'EOF_DUMP'
+{"interface":[
+  {"interface":"duydoan_5g","up":true,"proto":"duydoan5g","l3_device":"wwan0","ipv4-address":[{"address":"100.64.1.2"}],"route":[{"target":"0.0.0.0","nexthop":"100.64.1.1"}]},
+  {"interface":"duydoan_5g_4","up":true,"dynamic":true,"proto":"dhcp","device":"@duydoan_5g","l3_device":"wwan0","ipv4-address":[{"address":"100.64.1.2"}],"route":[{"target":"0.0.0.0","nexthop":"100.64.1.1"}]},
+  {"interface":"duydoan_5g_2","up":true,"dynamic":false,"proto":"duydoan5g","l3_device":"wwan1","ipv4-address":[{"address":"100.64.2.2"}],"route":[{"target":"0.0.0.0","nexthop":"100.64.2.1"}]},
+  {"interface":"wan_2","up":true,"dynamic":false,"proto":"dhcp","l3_device":"eth1","ipv4-address":[{"address":"192.0.2.10"}],"route":[{"target":"0.0.0.0","nexthop":"192.0.2.1"}]},
+  {"interface":"wan_6","up":true,"dynamic":true,"proto":"dhcpv6","device":"@wan_2","l3_device":"eth1","ipv4-address":[{"address":"192.0.2.10"}],"route":[{"target":"0.0.0.0","nexthop":"192.0.2.1"}]},
+  {"interface":"mwan_wifi_0","up":true,"dynamic":false,"proto":"dhcp","l3_device":"wlan0","ipv4-address":[{"address":"198.51.100.5"}],"route":[{"target":"0.0.0.0","nexthop":"198.51.100.1"}]},
+  {"interface":"hairpin_wan","up":true,"dynamic":false,"proto":"dhcp","l3_device":"phy1-sta0","ipv4-address":[{"address":"10.20.0.12"}],"route":[{"target":"0.0.0.0","nexthop":"10.20.0.1"}]}
+]}
+EOF_DUMP
+          ;;
+      esac
+    }
+    curl() { printf '204'; }
+    sysctl() { return 0; }
+    IP_LOG="$r217_d/ip.log"
+    NFT_LOG="$r217_d/nft.log"
+    : > "$IP_LOG"; : > "$NFT_LOG"
+    ip() {
+      echo "$*" >> "$IP_LOG"
+      case "$*" in
+        "-d link show dev dd_dw_2") echo "dd_dw_2: gre remote 10.20.0.1 local 10.20.0.12 ikey 2502 tos inherit" ;;
+        "-4 rule show") printf "5227: from all to 10.20.0.1 lookup main proto 198\n5228: from all to 172.31.250.0/24 lookup main proto 198\n" ;;
+      esac
+      return 0
+    }
+    nft() {
+      if [ "${1:-}" = "-f" ]; then cat >> "$NFT_LOG"; fi
+      return 0
+    }
+    rm -f /tmp/doanduy_mesh_donor_l7_cache /tmp/doanduy_mesh_donor_tbl299_sig /tmp/doanduy_mesh_donor_underlay_pin
+    _mesh_node_has_verified_wan
+    vdevs=$(cat /tmp/doanduy_mesh_donor_verified_devs)
+    [ "$vdevs" = "wwan0 wwan1 eth1 wlan0" ]
+
+    _mesh_sync_node_donor_uplink
+    # Anti-loop invariant (a): /32 underlay pin to Controller 10.20.0.1 via phy1-sta0 in main + unreachable 10.20.0.1/32 in table 299 + pref 5227
+    grep -q '^-4 route replace 10\.20\.0\.1/32 dev phy1-sta0 src 10\.20\.0\.12 proto 198 metric 5 table main$' "$IP_LOG"
+    grep -q '^-4 route replace unreachable 10\.20\.0\.1/32 proto 198 table 299$' "$IP_LOG"
+    grep -q '^-4 rule add pref 5227 to 10\.20\.0\.1/32 lookup main proto 198$' "$IP_LOG"
+    # Anti-loop invariant (b): table 299 strictly bound to iif dd_dw_2
+    grep -q '^-4 rule add pref 5230 iif dd_dw_2 lookup 299 proto 198$' "$IP_LOG"
+    # Multi-modem nexthops in table 299 include duydoan_5g_2 (wwan1), wan_2 (eth1), mwan_wifi_0 (wlan0), and exclude phy1-sta0 hairpin
+    grep -q 'nexthop via 100.64.2.1 dev wwan1 weight 1' "$IP_LOG"
+    grep -q 'nexthop via 192.0.2.1 dev eth1 weight 1' "$IP_LOG"
+    grep -q 'nexthop via 198.51.100.1 dev wlan0 weight 1' "$IP_LOG"
+    ! grep -q 'table 299.*phy1-sta0' "$IP_LOG"
+    # Anti-loop invariant (c): dynamic TCPMSS clamp on dd_dw_* (wwan0 MTU 1400 -> dmtu 1400 -> MSS 1360)
+    grep -q 'oifname "dd_dw_\*" tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$NFT_LOG"
+
+    # Teardown cleans up pref 5227 and /32 underlay pin
+    : > "$IP_LOG"
+    _mesh_teardown_node_donor_uplink
+    grep -q '^-4 rule del pref 5227$' "$IP_LOG"
+    grep -q '^-4 route del 10\.20\.0\.1/32 proto 198 metric 5 table main$' "$IP_LOG"
+    rm -f /tmp/doanduy_mesh_donor_l7_cache /tmp/doanduy_mesh_donor_tbl299_sig /tmp/doanduy_mesh_donor_underlay_pin
+  )
+
+  # Verify dd_roam_state 5-column tries persistence
+  if command -v lua >/dev/null 2>&1; then
+    grep -q 'line:match("\^(\[\^\\t\]+)\\t(\[\^\\t\]+)\\t(%d+)\\t(%d+)\\t(%d+)\$")' "$auto_mesh"
+    grep -q 'string.format("%s\\t%s\\t%d\\t%d\\t%d\\n", m, ho, rec.streak, rec.last_ts, tonumber(rec.tries) or 0)' "$auto_mesh"
+  fi
 )
 
-echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master Donor bonding, and Primary Power-Loss Temporary Master Election + Auto-Restoration."
+echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

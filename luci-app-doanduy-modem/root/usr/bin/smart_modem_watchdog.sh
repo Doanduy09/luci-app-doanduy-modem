@@ -80,7 +80,7 @@ has_physical_modem_present() {
         [ -r "$u/idVendor" ] || continue
         vid=$(tr 'A-F' 'a-f' < "$u/idVendor" 2>/dev/null)
         case "$vid" in
-            1199|2c7c|2cb7|8087|0e8d|05c6|12dc|3466|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|1508) return 0 ;;
+            1199|2c7c|2cb7|8087|0e8d|05c6|12d1|12dc|3466|19d2|1519|1e0e|1a0e|2dee|1bc7|305a|1e2d|3763|1782|413c|0489|1508|2ecc|1286) return 0 ;;
         esac
     done
     return 1

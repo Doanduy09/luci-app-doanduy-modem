@@ -9,6 +9,9 @@ done
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../../lib/doanduy_modem_common.sh"; do
 	[ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
+if ! command -v dd_timeout_run >/dev/null 2>&1; then
+	dd_timeout_run() { local _s="$1"; shift; if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then timeout -k 1 "$_s" "$@"; else "$@"; fi; }
+fi
 
 rf_at_lock_for_port() {
 	[ -n "${RF_AT_LOCK:-}" ] && { printf '%s\n' "$RF_AT_LOCK"; return 0; }
@@ -520,13 +523,13 @@ run_at() {
 		[ -n "$exp_imei" ] && set -- "$@" --expect-imei "$exp_imei"
 		set -- "$@" --at "$cmd"
 		if [ "$_fd9_ok" -eq 1 ]; then
-			# Caller holds verified FD 9 across a multi-command sequence: keep FD 9 directly on the Lua I/O leaf (NO BusyBox timeout!)
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 exec /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+			# Caller holds verified FD 9 across a multi-command sequence: bound leaf via dd_timeout_run (zero BusyBox FD-9 leak!)
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 dd_timeout_run 5 /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
 		elif command -v modem_lock_run >/dev/null 2>&1; then
 			# Standalone single command: close all lock FDs before timeout; modem_lock_run acquires FD 9 inside the exec'd leaf!
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 dd_timeout_run 5 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>/dev/null ) || rc=$?
 		else
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_at_lock 9 5 || exit 75; export _MODEM_AT_LOCKED=1; exec /usr/bin/read_pcie_sms.lua "$@" ) 9>"$_port_lk" 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; acquire_at_lock 9 5 || exit 75; export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1; dd_timeout_run 5 /usr/bin/read_pcie_sms.lua "$@" ) 9>"$_port_lk" 2>/dev/null ) || rc=$?
 		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
@@ -541,11 +544,11 @@ run_at() {
 	if command -v sms_tool >/dev/null 2>&1; then
 		rc=0
 		if [ "$_fd9_ok" -eq 1 ]; then
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 4 sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
 		elif command -v modem_lock_run >/dev/null 2>&1; then
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 4 modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 dd_timeout_run 4 modem_lock_run sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
 		else
-			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 4 sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
+			out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 dd_timeout_run 4 sms_tool -d "$port" at "$cmd" ) 2>/dev/null ) || rc=$?
 		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"
@@ -553,11 +556,11 @@ run_at() {
 	if command -v atinout >/dev/null 2>&1; then
 		rc=0
 		if [ "$_fd9_ok" -eq 1 ]; then
-			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec atinout - "$port" - ) 2>/dev/null ) || rc=$?
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 3 atinout - "$port" - ) 2>/dev/null ) || rc=$?
 		elif command -v modem_lock_run >/dev/null 2>&1; then
-			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 3 modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 dd_timeout_run 3 modem_lock_run atinout - "$port" - ) 2>/dev/null ) || rc=$?
 		else
-			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 exec timeout 3 atinout - "$port" - ) 2>/dev/null ) || rc=$?
+			out=$(printf '%s\r\n' "$cmd" | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 dd_timeout_run 3 atinout - "$port" - ) 2>/dev/null ) || rc=$?
 		fi
 		[ -n "$out" ] && printf '%s\n' "$out"
 		return "$rc"

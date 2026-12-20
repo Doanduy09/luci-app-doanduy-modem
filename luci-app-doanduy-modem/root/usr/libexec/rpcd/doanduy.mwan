@@ -437,7 +437,7 @@ local function classify_wan_kind_lua(iface, dev)
 	if nixio_fs.stat("/sys/class/net/" .. dev .. "/wireless") or nixio_fs.stat("/sys/class/net/" .. dev .. "/phy80211") then return "wifi_sta" end
 	local vid = trim(read_file("/sys/class/net/" .. dev .. "/device/../idVendor") or ""):lower()
 	if vid ~= "" then
-		local cellular_vids = { ["1199"]=true, ["2c7c"]=true, ["2cb7"]=true, ["8087"]=true, ["0e8d"]=true, ["05c6"]=true, ["12dc"]=true, ["3466"]=true, ["1e0e"]=true, ["1a0e"]=true, ["2dee"]=true, ["1bc7"]=true, ["305a"]=true, ["1e2d"]=true, ["3763"]=true, ["1782"]=true, ["413c"]=true, ["1508"]=true }
+		local cellular_vids = { ["1199"]=true, ["2c7c"]=true, ["2cb7"]=true, ["8087"]=true, ["0e8d"]=true, ["05c6"]=true, ["12d1"]=true, ["12dc"]=true, ["19d2"]=true, ["1519"]=true, ["2ecc"]=true, ["1286"]=true, ["0489"]=true, ["3466"]=true, ["1e0e"]=true, ["1a0e"]=true, ["2dee"]=true, ["1bc7"]=true, ["305a"]=true, ["1e2d"]=true, ["3763"]=true, ["1782"]=true, ["413c"]=true, ["1508"]=true }
 		return cellular_vids[vid] and "5g_modem" or "usb_tether"
 	end
 	if dev:match("^usb") or dev:match("^rndis") or dev:match("^enx") then return "usb_tether" end

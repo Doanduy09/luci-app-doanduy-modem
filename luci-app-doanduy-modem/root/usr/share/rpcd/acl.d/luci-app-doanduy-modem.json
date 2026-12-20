@@ -18,7 +18,7 @@
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota", "doanduy_smarthome" ]
 		},
 		"write": {
 			"ubus": {
@@ -36,7 +36,7 @@
 				"doanduy.ota": [ "status", "check", "meshCheck" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
-			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy_mesh", "doanduy_mwan", "doanduy_access" ]
+			"uci": [ "network", "doanduy", "doanduy_ota", "doanduy_mwan", "doanduy_smarthome" ]
 		}
 	},
 	"luci-app-doanduy-modem-admin": {
@@ -49,7 +49,7 @@
 				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
 				"doanduy.ota": [ "status", "check", "meshCheck" ]
 			},
-			"uci": [ "doanduy_ota", "doanduy_access" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota", "doanduy_smarthome" ]
 		},
 		"write": {
 			"ubus": {
@@ -60,7 +60,7 @@
 				"doanduy.ota": [ "setConfig", "upgradeApp", "upgradeRom", "meshUpgrade", "exportProfile", "importProfile" ],
 				"uci": [ "set", "commit", "apply" ]
 			},
-			"uci": [ "doanduy_ota" ]
+			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota", "doanduy_smarthome" ]
 		}
 	}
 }

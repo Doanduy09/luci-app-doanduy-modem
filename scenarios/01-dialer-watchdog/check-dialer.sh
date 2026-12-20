@@ -266,4 +266,74 @@ EOF
 	[ "$(cat "$PUB_CALLS_FILE")" -eq 1 ]
 )
 
-echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl & ttyACM unpark checks passed."
+# 9. r217 Regressions: Huawei HiLink 12d1:14db/14dc NOT phone, ASR 2ecc/1286 -> asr (never phone), PCIe 17cb subsystem_vendor, & 3-file AT port dedup
+(
+	. luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+	sed -n '/^read_usb_ids_for_netdev() {$/,/^append_unique_port() {$/p' "$DIALER" | sed '$d' > "$TD/r217_dial.sh"
+	sed -n '/^read_pci_ids_for_netdev() {$/,/^detect_modem_profile() {$/p' "$DIALER" | sed '$d' >> "$TD/r217_dial.sh"
+	sed -n '/^detect_modem_profile() {$/,/^}$/p' "$DIALER" >> "$TD/r217_dial.sh"
+	sed -n '/^is_usb_phone_tether() {$/,/^}$/p' "$DIALER" >> "$TD/r217_dial.sh"
+	sed -i "s|/sys/class/|$TD/dsys/class/|g" "$TD/r217_dial.sh"
+	. "$TD/r217_dial.sh"
+
+	# Huawei HiLink E3372h / E8372h (12d1:14db, 12d1:14dc) MUST NOT classify as USB phone tether
+	mkdir -p "$TD/dsys/devices/usb1/1-1/1-1:1.0/net/eth2" "$TD/dsys/class/net" "$TD/dsys/class/tty"
+	printf '12d1\n' > "$TD/dsys/devices/usb1/1-1/idVendor"
+	printf '14db\n' > "$TD/dsys/devices/usb1/1-1/idProduct"
+	printf 'HUAWEI_MOBILE\n' > "$TD/dsys/devices/usb1/1-1/product"
+	ln -s ../../devices/usb1/1-1/1-1:1.0/net/eth2 "$TD/dsys/class/net/eth2"
+	ln -s ../.. "$TD/dsys/devices/usb1/1-1/1-1:1.0/net/eth2/device"
+	WWAN_SYSFS="$TD/dsys"
+	IFNAME="eth2"
+	NET_DRV="cdc_ether"
+	MODE=""
+	PROTO=""
+	user_pdp_index=""
+	AT_PORT=""
+	ATI_INFO=""
+	CTRL_DEV=""
+	! is_usb_phone_tether "eth2"
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "huawei" ]
+
+	printf '14dc\n' > "$TD/dsys/devices/usb1/1-1/idProduct"
+	! is_usb_phone_tether "eth2"
+
+	# ASR 2ecc:3010 & 1286:4e3c MUST classify as asr (never phone!)
+	printf '2ecc\n' > "$TD/dsys/devices/usb1/1-1/idVendor"
+	printf '3010\n' > "$TD/dsys/devices/usb1/1-1/idProduct"
+	printf 'Android\n' > "$TD/dsys/devices/usb1/1-1/manufacturer"
+	! is_usb_phone_tether "eth2"
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "asr" ]
+
+	printf '1286\n' > "$TD/dsys/devices/usb1/1-1/idVendor"
+	printf '4e3c\n' > "$TD/dsys/devices/usb1/1-1/idProduct"
+	! is_usb_phone_tether "eth2"
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "asr" ]
+
+	# PCIe MHI 17cb:0308 with Telit subsystem_vendor 0x1c5d MUST classify as telit (never foxconn!)
+	mkdir -p "$TD/dsys/devices/pci0000:00/0000:01:00.0/mhi0/net/mhi_hwip0"
+	printf '0x17cb\n' > "$TD/dsys/devices/pci0000:00/0000:01:00.0/vendor"
+	printf '0x0308\n' > "$TD/dsys/devices/pci0000:00/0000:01:00.0/device"
+	printf '0x1c5d\n' > "$TD/dsys/devices/pci0000:00/0000:01:00.0/subsystem_vendor"
+	ln -s "$TD/dsys/devices/pci0000:00/0000:01:00.0/mhi0/net/mhi_hwip0" "$TD/dsys/class/net/mhi_hwip0"
+	ln -s "$TD/dsys/devices/pci0000:00/0000:01:00.0/mhi0" "$TD/dsys/devices/pci0000:00/0000:01:00.0/mhi0/net/mhi_hwip0/device"
+	IFNAME="mhi_hwip0"; NET_DRV="mhi_net"; AT_PORT=""
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "telit" ]
+
+	printf '0x0000\n' > "$TD/dsys/devices/pci0000:00/0000:01:00.0/subsystem_vendor"
+	detect_modem_profile
+	[ "$MODEM_VENDOR" = "qualcomm" ]
+
+	# Verify 3-file deduplication: both doanduy-modem-port and duydoan5g_dialer.sh delegate to dd_allowed_usb_at_ifnums & dd_port_allowed_for_usb
+	grep -q 'dd_allowed_usb_at_ifnums' luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port
+	grep -q 'dd_port_allowed_for_usb' luci-app-doanduy-modem/root/usr/bin/doanduy-modem-port
+	grep -q 'dd_allowed_usb_at_ifnums' "$DIALER"
+	grep -q 'dd_port_allowed_for_usb' "$DIALER"
+	grep -q '2ecc|1286' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
+)
+
+echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl, ttyACM unpark & r217 vendor/AT-allowlist checks passed."

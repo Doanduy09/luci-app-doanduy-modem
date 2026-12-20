@@ -394,4 +394,169 @@ _ok_alw=$(run_adshield add_allow "CDN_Safe-1.Example.VN")
 printf '%s' "$_ok_alw" | grep -q '"domain":"cdn_safe-1.example.vn"'
 grep -qxF -- '-cdn_safe-1.example.vn' "$TMP_T/etc/custom.conf"
 
-echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex)."
+# 11. r217 RPCD operator vs admin UCI write ACL separation + Cross-Stack mtwifi -> mac80211 SSID-preserving Wi-Fi auto-healing
+if command -v node >/dev/null 2>&1; then
+	ACL_JSON="$ACL_JSON" node - << 'NODEEOF_R217'
+const fs = require('fs');
+const acl = JSON.parse(fs.readFileSync(process.env.ACL_JSON, 'utf8'));
+const opWrite = acl['luci-app-doanduy-modem'].write.uci;
+const admWrite = acl['luci-app-doanduy-modem-admin'].write.uci;
+const expectedOp = ['network', 'doanduy', 'doanduy_ota', 'doanduy_mwan', 'doanduy_smarthome'];
+if (JSON.stringify(opWrite) !== JSON.stringify(expectedOp)) {
+	console.error('Unexpected operator write.uci:', opWrite);
+	process.exit(1);
+}
+for (const pkg of ['system', 'firewall', 'dhcp', 'wireless']) {
+	if (opWrite.includes(pkg)) { console.error('Operator write.uci must not include', pkg); process.exit(1); }
+	if (!admWrite.includes(pkg)) { console.error('Admin write.uci must retain', pkg); process.exit(1); }
+}
+NODEEOF_R217
+fi
+
+(
+	CS_DIR=$(mktemp -d /tmp/dd_cs_wifi.XXXXXX)
+	trap 'rm -rf "$CS_DIR"' EXIT
+	mkdir -p "$CS_DIR/etc/config" "$CS_DIR/ieee/phy0" "$CS_DIR/lmod" "$CS_DIR/bin"
+	cat > "$CS_DIR/etc/config/wireless" << 'EOF_MTW'
+config wifi-device 'MT7981_1_1'
+	option type 'mtwifi'
+	option band '2g'
+	option country 'VN'
+
+config wifi-iface 'default_MT7981_1_1'
+	option device 'MT7981_1_1'
+	option mode 'ap'
+	option ssid 'NhaAnhDuy_2.4G'
+	option encryption 'psk2'
+	option key 'MatKhau24G!'
+
+config wifi-device 'MT7981_1_2'
+	option type 'mtwifi'
+	option band '5g'
+	option country 'VN'
+
+config wifi-iface 'default_MT7981_1_2'
+	option device 'MT7981_1_2'
+	option mode 'ap'
+	option ssid 'NhaAnhDuy_5G_VIP'
+	option encryption 'sae-mixed'
+	option key 'MatKhau5GVIP!'
+
+config wifi-iface 'mesh_backhaul_ap'
+	option device 'MT7981_1_2'
+	option mode 'ap'
+	option ssid 'DOANDUY_MESH'
+	option encryption 'psk2'
+	option key 'MeshSecretKey123'
+EOF_MTW
+	printf '{"stale":true}\n' > "$CS_DIR/etc/config/doanduy_mesh_orig_wifi.json"
+	cat > "$CS_DIR/bin/wifi" << EOF_MOCK_WIFI
+#!/bin/sh
+echo "wifi:\$1" >> "$CS_DIR/wifi.log"
+if [ "\$1" = "config" ]; then
+	cat > "$CS_DIR/etc/config/wireless" << 'EOF_MAC80211'
+config wifi-device 'radio0'
+	option type 'mac80211'
+	option band '2g'
+	option disabled '1'
+
+config wifi-iface 'default_radio0'
+	option device 'radio0'
+	option mode 'ap'
+	option ssid 'OpenWrt'
+	option encryption 'none'
+
+config wifi-device 'radio1'
+	option type 'mac80211'
+	option band '5g'
+	option disabled '1'
+
+config wifi-iface 'default_radio1'
+	option device 'radio1'
+	option mode 'ap'
+	option ssid 'OpenWrt'
+	option encryption 'none'
+EOF_MAC80211
+fi
+EOF_MOCK_WIFI
+	cat > "$CS_DIR/bin/uci" << 'EOF_CS_UCI'
+#!/bin/sh
+cfgdir="/etc/config"
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-c) cfgdir="$2"; shift 2 ;;
+		-q) shift ;;
+		*) break ;;
+	esac
+done
+cmd="$1"; shift
+wf="$cfgdir/wireless"
+case "$cmd" in
+	show)
+		awk '
+			function unq(v){sub(/^[ \t]+/,"",v);sub(/[ \t]+$/,"",v);gsub(/^[\047"]|[\047"]$/,"",v);return v}
+			/^[ \t]*config[ \t]+/{st=$2; sn=unq($3); printf "wireless.%s=%s\n", sn, st; next}
+			/^[ \t]*option[ \t]+/{on=$2; l=$0; sub(/^[ \t]*option[ \t]+[^ \t]+[ \t]+/,"",l); printf "wireless.%s.%s=\047%s\047\n", sn, on, unq(l)}
+		' "$wf"
+		;;
+	get)
+		target="${1#wireless.}"
+		sec="${target%%.*}"; opt="${target#*.}"
+		awk -v s="$sec" -v o="$opt" '
+			function unq(v){sub(/^[ \t]+/,"",v);sub(/[ \t]+$/,"",v);gsub(/^[\047"]|[\047"]$/,"",v);return v}
+			/^[ \t]*config[ \t]+/{sn=unq($3); next}
+			sn==s && /^[ \t]*option[ \t]+/ && $2==o {l=$0; sub(/^[ \t]*option[ \t]+[^ \t]+[ \t]+/,"",l); print unq(l); exit}
+		' "$wf"
+		;;
+	set)
+		kv="${1#wireless.}"; k="${kv%%=*}"; v="${kv#*=}"
+		sec="${k%%.*}"; opt="${k#*.}"
+		awk -v s="$sec" -v o="$opt" -v val="$v" '
+			function unq(x){sub(/^[ \t]+/,"",x);sub(/[ \t]+$/,"",x);gsub(/^[\047"]|[\047"]$/,"",x);return x}
+			function emit_if_needed(){if(in_s && !done){printf "\toption %s \047%s\047\n", o, val; done=1}}
+			/^[ \t]*config[ \t]+/{emit_if_needed(); sn=unq($3); in_s=(sn==s); done=0; print; next}
+			in_s && /^[ \t]*option[ \t]+/ && $2==o {printf "\toption %s \047%s\047\n", o, val; done=1; next}
+			{print}
+			END{emit_if_needed()}
+		' "$wf" > "$wf.t" && mv "$wf.t" "$wf"
+		;;
+	delete)
+		k="${1#wireless.}"; sec="${k%%.*}"; opt="${k#*.}"
+		awk -v s="$sec" -v o="$opt" '
+			function unq(x){sub(/^[ \t]+/,"",x);sub(/[ \t]+$/,"",x);gsub(/^[\047"]|[\047"]$/,"",x);return x}
+			/^[ \t]*config[ \t]+/{sn=unq($3); in_s=(sn==s); print; next}
+			in_s && /^[ \t]*option[ \t]+/ && $2==o {next}
+			{print}
+		' "$wf" > "$wf.t" && mv "$wf.t" "$wf"
+		;;
+	commit) echo "commit:$1" >> "$cfgdir/../../wifi.log" ;;
+esac
+EOF_CS_UCI
+	chmod +x "$CS_DIR/bin/wifi" "$CS_DIR/bin/uci"
+	sed -n '/^_dd_heal_cross_stack_wifi() {$/,/^}$/p' "$UCI_DEF" > "$CS_DIR/heal_fn.sh"
+	. "$CS_DIR/heal_fn.sh"
+	PATH="$CS_DIR/bin:$PATH" \
+	DOANDUY_WIRELESS_CFG="$CS_DIR/etc/config/wireless" \
+	DOANDUY_SYS_IEEE80211="$CS_DIR/ieee" \
+	DOANDUY_SYS_MODULE_MTWIFI="$CS_DIR/no_mt_wifi" \
+	DOANDUY_LIB_MODULES="$CS_DIR/lmod" \
+	DOANDUY_WIFI_BIN="$CS_DIR/bin/wifi" \
+	DOANDUY_SKIP_SERVICE_RELOAD=1 \
+	_dd_heal_cross_stack_wifi
+
+	[ -f "$CS_DIR/etc/config/wireless.pre_cross_stack.bak" ]
+	[ ! -e "$CS_DIR/etc/config/doanduy_mesh_orig_wifi.json" ]
+	grep -q "option type 'mac80211'" "$CS_DIR/etc/config/wireless"
+	grep -q "option ssid 'NhaAnhDuy_2.4G'" "$CS_DIR/etc/config/wireless"
+	grep -q "option key 'MatKhau24G!'" "$CS_DIR/etc/config/wireless"
+	grep -q "option ssid 'NhaAnhDuy_5G_VIP'" "$CS_DIR/etc/config/wireless"
+	grep -q "option encryption 'sae-mixed'" "$CS_DIR/etc/config/wireless"
+	grep -q "option key 'MatKhau5GVIP!'" "$CS_DIR/etc/config/wireless"
+	grep -q "option country 'VN'" "$CS_DIR/etc/config/wireless"
+	! grep -q "DOANDUY_MESH" "$CS_DIR/etc/config/wireless"
+	grep -q "^wifi:config$" "$CS_DIR/wifi.log"
+	grep -q "^commit:wireless$" "$CS_DIR/wifi.log"
+	grep -q "^wifi:reload$" "$CS_DIR/wifi.log"
+)
+
+echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL & cross-stack Wi-Fi recovery)."

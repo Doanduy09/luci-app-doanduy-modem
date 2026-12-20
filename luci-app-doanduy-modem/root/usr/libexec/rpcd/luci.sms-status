@@ -11,6 +11,32 @@ for _dd_st_lib in "${DOANDUY_STASH_LIB:-}" /usr/lib/doanduy_dialer_stash.sh "$(d
     [ -n "$_dd_st_lib" ] && [ -r "$_dd_st_lib" ] && { . "$_dd_st_lib"; break; }
 done
 
+if ! command -v dd_timeout_run >/dev/null 2>&1; then
+    dd_timeout_run() {
+        local _sec="$1"
+        shift
+        if command -v timeout >/dev/null 2>&1; then
+            if timeout -k 1 1 true >/dev/null 2>&1; then
+                timeout -k 1 "$_sec" "$@"
+                return $?
+            elif timeout 1 true >/dev/null 2>&1; then
+                timeout "$_sec" "$@"
+                return $?
+            elif timeout -t 1 true >/dev/null 2>&1; then
+                timeout -t "$_sec" "$@"
+                return $?
+            fi
+        fi
+        "$@"
+    }
+fi
+
+_mm_run_bounded() {
+    local _t="$1"
+    shift
+    ( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run "$_t" "$@" )
+}
+
 SMS_RENEW_GUARD_LOCK="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.lock"
 SMS_RENEW_GRACE_FILE="${WWAN_LOCK_DIR:-/var/lock}/doanduy_sms_renew.grace_until"
 
@@ -841,28 +867,32 @@ probe_at_tier() {
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if [ -z "$resp" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    resp=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" 2>/dev/null)
+                    resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" ) 2>/dev/null )
                 else
-                    resp=$(/usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" 2>/dev/null)
+                    resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" ) 2>/dev/null )
                 fi
             fi
             ;;
         *)
             if command -v atinout >/dev/null 2>&1; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    resp=$(printf 'ATI\r' | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 modem_lock_run atinout - "$dev" - ) 2>/dev/null)
+                    resp=$(printf 'ATI\r' | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 3 modem_lock_run atinout - "$dev" - ) 2>/dev/null)
                 else
-                    resp=$(printf 'ATI\r' | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 3 atinout - "$dev" - ) 2>/dev/null)
+                    resp=$(printf 'ATI\r' | ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 3 atinout - "$dev" - ) 2>/dev/null)
                 fi
             fi
             if [ -z "$resp" ] && command -v sms_tool >/dev/null 2>&1; then
-                resp=$(modem_lock_run sms_tool -d "$dev" -D at "ATI" 2>/dev/null)
+                if command -v modem_lock_run >/dev/null 2>&1; then
+                    resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 4 modem_lock_run sms_tool -d "$dev" -D at "ATI" ) 2>/dev/null )
+                else
+                    resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 4 sms_tool -d "$dev" -D at "ATI" ) 2>/dev/null )
+                fi
             fi
             if [ -z "$resp" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
                 if command -v modem_lock_run >/dev/null 2>&1; then
-                    resp=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" 2>/dev/null)
+                    resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" ) 2>/dev/null )
                 else
-                    resp=$(/usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" 2>/dev/null)
+                    resp=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$dev" --at "ATI" ) 2>/dev/null )
                 fi
             fi
             ;;
@@ -1851,26 +1881,26 @@ send_at_direct() {
     if [ -x /usr/bin/read_pcie_sms.lua ]; then
         rc=0
         if [ "$_fd9_ok" -eq 1 ]; then
-            # Caller already owns verified FD 9: keep FD 9 (and FD 3 MM lease if active) on Lua leaf directly (NO BusyBox timeout!)
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 mm_lease_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
+            # Caller already owns verified FD 9: bound execution with dd_timeout_run (safe against BusyBox FD-9/FD-3 inheritance!)
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 mm_lease_run dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
         elif command -v modem_lock_run >/dev/null 2>&1; then
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run dd_timeout_run 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
         else
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run timeout 5 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$p" --at-timeout 4000 --at "$cmd" ) 2>/dev/null ) || rc=$?
         fi
     elif command -v sms_tool >/dev/null 2>&1; then
         rc=0
         if [ "$_fd9_ok" -eq 1 ]; then
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 4 sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
         else
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run timeout 4 modem_lock_run sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run dd_timeout_run 4 modem_lock_run sms_tool -d "$p" -D at "$cmd" ) 2>/dev/null ) || rc=$?
         fi
     elif command -v atinout >/dev/null 2>&1; then
         rc=0
         if [ "$_fd9_ok" -eq 1 ]; then
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run /bin/sh -c 'printf "%s\r\n" "$1" | exec atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 3 /bin/sh -c 'printf "%s\r\n" "$1" | exec atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
         else
-            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run /bin/sh -c 'printf "%s\r\n" "$1" | exec timeout 3 modem_lock_run atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
+            out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=0 _AT_FLOCKED=0 mm_lease_run dd_timeout_run 3 /bin/sh -c 'printf "%s\r\n" "$1" | exec modem_lock_run atinout - "$2" -' _ "$cmd" "$p" ) 2>/dev/null ) || rc=$?
         fi
     fi
 
@@ -1911,9 +1941,9 @@ _send_sms_on_port() {
     case "$cur_port" in
         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
             if command -v modem_lock_run >/dev/null 2>&1; then
-                out=$(modem_lock_run /usr/bin/read_pcie_sms.lua "$@" 2>&1)
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 15 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>&1 )
             else
-                out=$(/usr/bin/read_pcie_sms.lua "$@" 2>&1)
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 15 /usr/bin/read_pcie_sms.lua "$@" ) 2>&1 )
             fi
             rc=$?
             ;;
@@ -1929,9 +1959,9 @@ _send_sms_on_port() {
                 return 2
             fi
             if command -v modem_lock_run >/dev/null 2>&1; then
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>&1 )
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 15 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) 2>&1 )
             else
-                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run /usr/bin/read_pcie_sms.lua "$@" ) 2>&1 )
+                out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 15 /usr/bin/read_pcie_sms.lua "$@" ) 2>&1 )
             fi
             rc=$?
             restore_ports
@@ -1987,7 +2017,7 @@ do_send_sms() {
                     usleep 200000 2>/dev/null || sleep 1
                 done
             fi
-            exec uqmi -s -t 3500 -d "$qmi_port" --send-message "$msg" --send-message-target "$target"
+            dd_timeout_run 6 uqmi -s -t 3500 -d "$qmi_port" --send-message "$msg" --send-message-target "$target"
         ) 7>>"$_qlk" 2>&1 )
         rc=$?
         if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -qiE 'error|failed'; then
@@ -2456,7 +2486,7 @@ case "$1" in
                 if [ -c "$qmi_port" ] && [ -x "/usr/bin/read_pcie_sms.lua" ]; then
                     port="$qmi_port"
                     qmi_fetch_rc=0
-                    _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua ${port:+-p "$port"} --emit-rpc-json ) 2>/dev/null ) || qmi_fetch_rc=$?
+                    _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 15 /usr/bin/read_pcie_sms.lua ${port:+-p "$port"} --emit-rpc-json ) 2>/dev/null ) || qmi_fetch_rc=$?
                     if [ "$qmi_fetch_rc" -ne 0 ]; then
                         case "$qmi_fetch_rc" in
                             73) echo '{"success":false,"code":"qmi_decode_error","message":"Lỗi giải mã danh sách QMI WMS (thiếu TLV 0x01 hoặc gói tin bị cắt ngắn) — giữ nguyên cache hộp thư!"}' ;;
@@ -2489,7 +2519,7 @@ case "$1" in
                     _rpc_out=""
                     case "$port" in
                         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
-                            _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 15 /usr/bin/read_pcie_sms.lua -p "$port" --read --emit-rpc-json ) 2>/dev/null )
+                            _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 15 /usr/bin/read_pcie_sms.lua -p "$port" --read --emit-rpc-json ) 2>/dev/null )
                             fetch_rc=$?
                             ;;
                         *)
@@ -2499,7 +2529,7 @@ case "$1" in
                                 echo '{"success":false,"code":"mm_lease_failed","message":"Không giữ được khóa tạm dừng ModemManager — hủy quét hộp thư USB!"}'
                                 exit 0
                             fi
-                            _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run timeout 15 /usr/bin/read_pcie_sms.lua -p "$port" --read --emit-rpc-json ) 2>/dev/null )
+                            _rpc_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 15 /usr/bin/read_pcie_sms.lua -p "$port" --read --emit-rpc-json ) 2>/dev/null )
                             fetch_rc=$?
                             restore_ports || true
                             trap - EXIT INT TERM
@@ -2724,10 +2754,10 @@ EOFTG
                     fi
                     set -- -p "$qmi_dev" --expect-sysfs "$req_modem_id" --expect-iccid "$req_iccid" --expect-fingerprint "$req_fp" --delete-qmi "$indices" "$st_flag"
                     if command -v modem_lock_run >/dev/null 2>&1; then
-                        modem_lock_run /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 10 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         del_rc=$?
                     else
-                        /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 10 /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         del_rc=$?
                     fi
                 else
@@ -2743,10 +2773,10 @@ EOFTG
                     fi
                     set -- -p "$port" --expect-sysfs "$req_modem_id" --expect-iccid "$req_iccid" --expect-fingerprint "$req_fp" --delete "$indices" "$st_flag"
                     if command -v modem_lock_run >/dev/null 2>&1; then
-                        modem_lock_run /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 10 modem_lock_run /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         del_rc=$?
                     else
-                        /usr/bin/read_pcie_sms.lua "$@" >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 10 /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         del_rc=$?
                     fi
                 fi
@@ -2825,7 +2855,7 @@ EOFTG
                         fi
                         export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 _QMI_FLOCKED_DEV="$qmi_dev"
                         qmi_del_rc=1
-                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; dd_timeout_run 15 /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         qmi_del_rc=$?
                         case "$qmi_del_rc" in
                             0)
@@ -2860,32 +2890,33 @@ EOFTG
                 fi
                 if [ "${#port_imei}" -ne 15 ]; then
                     if command -v modem_lock_run >/dev/null 2>&1; then
-                        port_imei=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 4000 --expect-sysfs "$port_sys" --at "AT+CGSN" ) 2>/dev/null | grep -oE '[0-9]{15}' | head -n 1)
+                        port_imei=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 5 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 4000 --expect-sysfs "$port_sys" --at "AT+CGSN" ) 2>/dev/null | grep -oE '[0-9]{15}' | head -n 1)
                     else
-                        port_imei=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; exec timeout 5 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 4000 --expect-sysfs "$port_sys" --at "AT+CGSN" ) 2>/dev/null | grep -oE '[0-9]{15}' | head -n 1)
+                        port_imei=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 4000 --expect-sysfs "$port_sys" --at "AT+CGSN" ) 2>/dev/null | grep -oE '[0-9]{15}' | head -n 1)
                     fi
                 fi
                 if [ "${#port_imei}" -ne 15 ] || [ "$port_imei" != "$req_imei" ]; then
                     echo '{"success":false,"code":"modem_identity_mismatch","message":"IMEI phần cứng hiện tại khác (hoặc thiếu) so với hộp thư đang hiển thị — từ chối xóa hàng loạt để chống xóa nhầm thiết bị thay thế! Vui lòng Quét Lại Tin."}'
                     exit 0
                 fi
-                # Pre-flight ModemManager identity (sysfs + IMEI + SIM ICCID) check BEFORE mutating modem AT storage!
+                # Pre-flight ModemManager identity (sysfs + IMEI + SIM ICCID) check & pre-cache SMS list BEFORE acquiring FD 9!
                 mm_active=0
                 mm_m=""
                 mm_cnt=0
+                mm_pre_list_out=""
                 if pidof ModemManager >/dev/null 2>&1; then
                     mm_active=1
                     if ! command -v mmcli >/dev/null 2>&1; then
                         echo '{"success":false,"message":"ModemManager đang chạy nhưng thiếu mmcli — từ chối xóa hàng loạt để tránh xóa thiếu!"}'
                         exit 0
                     fi
-                    mm_l_out=$(mmcli -L 2>/dev/null)
+                    mm_l_out=$(_mm_run_bounded 5 mmcli -L 2>/dev/null)
                     if [ "$?" -ne 0 ]; then
                         echo '{"success":false,"message":"Không truy vấn được danh sách ModemManager (mmcli -L) — đã hủy xóa hàng loạt!"}'
                         exit 0
                     fi
                     for cand_m in $(printf '%s\n' "$mm_l_out" | grep -oE '/org/freedesktop/ModemManager1/Modem/[0-9]+'); do
-                        mm_kv=$(mmcli -m "$cand_m" -K 2>/dev/null)
+                        mm_kv=$(_mm_run_bounded 5 mmcli -m "$cand_m" -K 2>/dev/null)
                         if [ "$?" -ne 0 ]; then
                             echo '{"success":false,"message":"Không đọc được thông tin thiết bị ModemManager — đã hủy xóa hàng loạt!"}'
                             exit 0
@@ -2909,7 +2940,7 @@ EOFTG
                                 mm_sim=$(printf '%s\n' "$mm_kv" | awk -F':' '/^modem\.generic\.sim[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                                 mm_iccid=""
                                 if [ -n "$mm_sim" ] && [ "$mm_sim" != "--" ]; then
-                                    mm_iccid=$(mmcli -i "$mm_sim" -K 2>/dev/null | awk -F':' '/^sim\.properties\.iccid[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[^0-9]/, ""); print; exit}')
+                                    mm_iccid=$(_mm_run_bounded 5 mmcli -i "$mm_sim" -K 2>/dev/null | awk -F':' '/^sim\.properties\.iccid[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[^0-9]/, ""); print; exit}')
                                 fi
                                 if [ -z "$mm_iccid" ] || [ "$mm_iccid" != "$req_iccid" ]; then
                                     echo '{"success":false,"code":"sim_identity_mismatch","message":"ICCID thẻ SIM trên ModemManager không khớp hộp thư đang hiển thị — đã hủy xóa hàng loạt!"}'
@@ -2930,6 +2961,7 @@ EOFTG
                         echo '{"success":false,"message":"Không định danh duy nhất được đối tượng ModemManager khớp cổng phần cứng — đã hủy xóa hàng loạt!"}'
                         exit 0
                     fi
+                    mm_pre_list_out=$(_mm_run_bounded 5 mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null || true)
                 fi
                 is_pcie_sms=0
                 case "$port" in /dev/wwan*|/dev/mhi*|/dev/ttyFMI*) is_pcie_sms=1 ;; esac
@@ -2951,7 +2983,7 @@ EOFTG
                     set -- -p "$port" --expect-sysfs "$port_sys" --expect-imei "$req_imei" --expect-iccid "$req_iccid" --expect-tgen "$req_tgen" --delete-all
                     [ -n "$req_iserial" ] && set -- "$@" --expect-iserial "$req_iserial"
                     if [ "$is_pcie_sms" = "1" ]; then
-                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; dd_timeout_run 15 /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         at_del_rc=$?
                         [ "$at_del_rc" -eq 0 ] && del_all_ok=1
                     else
@@ -2961,7 +2993,7 @@ EOFTG
                             echo '{"success":false,"code":"mm_lease_failed","message":"Không giữ được khóa tạm dừng ModemManager — hủy xóa hàng loạt USB!"}'
                             exit 0
                         fi
-                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
+                        ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 15 /usr/bin/read_pcie_sms.lua "$@" ) >/dev/null 2>&1
                         at_del_rc=$?
                         [ "$at_del_rc" -eq 0 ] && del_all_ok=1
                         restore_ports
@@ -2974,15 +3006,15 @@ EOFTG
                         echo '{"success":false,"code":"modem_identity_mismatch","message":"Thiết bị modem đã thay đổi trong lúc khóa AT (sysfs/IMEI mismatch) — đã hủy xóa hàng loạt!"}'
                         exit 0
                     fi
-                    # Complete ModemManager sweep STILL UNDER THE SAME HELD FD 9 AT/SIM LOCK; re-verify sysfs + 15-digit IMEI + SIM ICCID before listing AND deleting!
+                    # Complete ModemManager sweep STILL UNDER THE SAME HELD FD 9 AT/SIM LOCK with bounded 5s mmcli calls!
                     _mm_verify_binding() {
                         local _kv="" _d="" _dr="" _im="" _sim="" _ic=""
-                        _kv=$(mmcli -m "$mm_m" -K 2>/dev/null) || return 1
+                        _kv=$(_mm_run_bounded 5 mmcli -m "$mm_m" -K 2>/dev/null) || return 1
                         _d=$(printf '%s\n' "$_kv" | awk -F':' '/^modem\.generic\.device[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         _im=$(printf '%s\n' "$_kv" | awk -F':' '/^modem\.3gpp\.imei[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         _sim=$(printf '%s\n' "$_kv" | awk -F':' '/^modem\.generic\.sim[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[[:space:]]+$/, ""); print; exit}')
                         [ -n "$_sim" ] && [ "$_sim" != "--" ] || return 1
-                        _ic=$(mmcli -i "$_sim" -K 2>/dev/null | awk -F':' '/^sim\.properties\.iccid[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[^0-9]/, ""); print; exit}')
+                        _ic=$(_mm_run_bounded 5 mmcli -i "$_sim" -K 2>/dev/null | awk -F':' '/^sim\.properties\.iccid[[:space:]]*:/ {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[^0-9]/, ""); print; exit}')
                         case "$_d" in
                             /*)
                                 _dr=$(readlink -f "$_d" 2>/dev/null || printf '%s' "$_d")
@@ -2999,12 +3031,12 @@ EOFTG
                         if ! _mm_verify_binding; then
                             del_all_ok=0
                         else
-                            mm_list_out=$(mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
+                            mm_list_out=$(_mm_run_bounded 5 mmcli -m "$mm_m" --messaging-list-sms 2>/dev/null)
                             if [ "$?" -ne 0 ]; then
                                 del_all_ok=0
                             else
-                                for mm_sp in $(printf '%s\n' "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+'); do
-                                    if ! _mm_verify_binding || ! mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
+                                for mm_sp in $(printf '%s\n%s\n' "$mm_pre_list_out" "$mm_list_out" | grep -oE '/org/freedesktop/ModemManager1/SMS/[0-9]+' | awk '!seen[$0]++'); do
+                                    if ! _mm_verify_binding || ! _mm_run_bounded 5 mmcli -m "$mm_m" --messaging-delete-sms="$mm_sp" >/dev/null 2>&1; then
                                         del_all_ok=0
                                         break
                                     fi
@@ -3227,9 +3259,9 @@ EOFTG
                     case "$p" in
                         /dev/wwan*|/dev/mhi*|/dev/ttyFMI*)
                             if command -v modem_lock_run >/dev/null 2>&1; then
-                                pdu_out=$(modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" 2>&1)
+                                pdu_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 15 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" ) 2>&1 )
                             else
-                                pdu_out=$(/usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" 2>&1)
+                                pdu_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 15 /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" ) 2>&1 )
                             fi
                             pdu_rc=$?
                             ;;
@@ -3247,9 +3279,9 @@ EOFTG
                                 return 2
                             fi
                             if command -v modem_lock_run >/dev/null 2>&1; then
-                                pdu_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" ) 2>&1 )
+                                pdu_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 15 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" ) 2>&1 )
                             else
-                                pdu_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" ) 2>&1 )
+                                pdu_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; mm_lease_run dd_timeout_run 15 /usr/bin/read_pcie_sms.lua -p "$p" --send-raw-pdu "$raw_pdu" ) 2>&1 )
                             fi
                             pdu_rc=$?
                             restore_ports
@@ -3361,9 +3393,9 @@ EOFTG
                                     { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
                                     sleep 5
                                     if command -v modem_lock_run >/dev/null 2>&1; then
-                                        modem_lock_run /usr/bin/read_pcie_sms.lua -p "$sent_p" --read </dev/null >/dev/null 2>&1
+                                        dd_timeout_run 15 modem_lock_run /usr/bin/read_pcie_sms.lua -p "$sent_p" --read </dev/null >/dev/null 2>&1
                                     else
-                                        /usr/bin/read_pcie_sms.lua -p "$sent_p" --read </dev/null >/dev/null 2>&1
+                                        dd_timeout_run 15 /usr/bin/read_pcie_sms.lua -p "$sent_p" --read </dev/null >/dev/null 2>&1
                                     fi
                                 ) </dev/null >/dev/null 2>&1 &
                             fi
@@ -4445,9 +4477,9 @@ EOF
                             local p="$1" c="$2" exp_sys="${3:-}"
                             [ -x /usr/bin/read_pcie_sms.lua ] || return 1
                             if [ -n "$exp_sys" ]; then
-                                _AT_FLOCKED=1 _MODEM_AT_LOCKED=1 /usr/bin/read_pcie_sms.lua -p "$p" --expect-sysfs "$exp_sys" --at "$c" 2>/dev/null
+                                ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _AT_FLOCKED=1 _MODEM_AT_LOCKED=1 dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$p" --expect-sysfs "$exp_sys" --at "$c" ) 2>/dev/null
                             else
-                                _AT_FLOCKED=1 _MODEM_AT_LOCKED=1 /usr/bin/read_pcie_sms.lua -p "$p" --at "$c" 2>/dev/null
+                                ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _AT_FLOCKED=1 _MODEM_AT_LOCKED=1 dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$p" --at "$c" ) 2>/dev/null
                             fi
                         }
                         _check_consistent_zero_rb() {
@@ -4489,10 +4521,10 @@ EOF
                         }
                         _run_unlock_seq() {
                             local p="$1" exp_sys="${2:-}" exp_im="${3:-}" exp_tgen="${4:-}" _lu_rc=0
-                            _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 /usr/bin/read_pcie_sms.lua --unlock-bts -p "$p" \
+                            ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 dd_timeout_run 10 /usr/bin/read_pcie_sms.lua --unlock-bts -p "$p" \
                                 ${exp_sys:+--expect-sysfs "$exp_sys"} \
                                 ${exp_im:+--expect-imei "$exp_im"} \
-                                ${exp_tgen:+--expect-tgen "$exp_tgen"} </dev/null >/dev/null 2>&1 || _lu_rc=$?
+                                ${exp_tgen:+--expect-tgen "$exp_tgen"} ) </dev/null >/dev/null 2>&1 || _lu_rc=$?
                             if [ "$_lu_rc" -eq 0 ] || [ "$_lu_rc" -eq 5 ]; then
                                 _remove_lock_markers_checked || return 3
                             fi
@@ -4528,12 +4560,12 @@ EOF
                                 [ -n "$_cl_port_sys" ] || exit 2
                                 cl_card_key=$(resolve_band_card_key "$port" 2>/dev/null || true)
                                 [ -n "$cl_card_key" ] || [ "$_cl_single" -eq 1 ] || exit 2
-                                _cl_rf_id=$(_MODEM_AT_LOCKED=1 _AT_FLOCKED=1 /usr/bin/read_pcie_sms.lua -p "$port" --rf-identity </dev/null 2>/dev/null || true)
+                                _cl_rf_id=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 dd_timeout_run 5 /usr/bin/read_pcie_sms.lua -p "$port" --rf-identity ) </dev/null 2>/dev/null || true)
                                 _cl_imei=""
                                 if [ -n "$_cl_rf_id" ]; then
                                     _cl_imei=$(printf '%s' "$_cl_rf_id" | jsonfilter -e '@.imei' 2>/dev/null | tr -cd '0-9' || true)
                                 fi
-                                _cl_tgen=$(_MODEM_AT_LOCKED=1 _AT_FLOCKED=1 /usr/bin/read_pcie_sms.lua --qmi-gen "$port" </dev/null 2>/dev/null | tr -d '\r\n' || true)
+                                _cl_tgen=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; _MODEM_AT_LOCKED=1 _AT_FLOCKED=1 dd_timeout_run 5 /usr/bin/read_pcie_sms.lua --qmi-gen "$port" ) </dev/null 2>/dev/null | tr -d '\r\n' || true)
                                 _run_unlock_seq "$port" "$_cl_port_sys" "$_cl_imei" "$_cl_tgen"
                             ) 9>"$_ub_lk"
                             _unlock_rc=$?
@@ -5130,7 +5162,7 @@ EOF
                     fi
                     if [ "$_rec_locked" -eq 1 ] && [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$_rec_qdev" ]; then
                         _rec_gen_rc=0
-                        _rec_cur_gen=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" exec /usr/bin/read_pcie_sms.lua --qmi-gen "$_rec_qdev" ) 2>/dev/null | tr -d '\r\n') || _rec_gen_rc=$?
+                        _rec_cur_gen=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" dd_timeout_run 5 /usr/bin/read_pcie_sms.lua --qmi-gen "$_rec_qdev" ) 2>/dev/null | tr -d '\r\n') || _rec_gen_rc=$?
                         case "$_rec_cur_gen" in
                             v2:b=*) ;;
                             *) _rec_gen_rc=1; _rec_cur_gen="" ;;
@@ -5145,7 +5177,7 @@ EOF
                                     if [ "$_wg" = "$_rec_cur_gen" ]; then
                                         if [ "$_wc" -gt 0 ] 2>/dev/null; then
                                             _wrc=0
-                                            ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" exec /usr/bin/read_pcie_sms.lua --ctl-release "$_rec_qdev" "$_ws" "$_wc" "$_wg" ) >/dev/null 2>&1 || _wrc=$?
+                                            ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" dd_timeout_run 5 /usr/bin/read_pcie_sms.lua --ctl-release "$_rec_qdev" "$_ws" "$_wc" "$_wg" ) >/dev/null 2>&1 || _wrc=$?
                                             if [ "$_wrc" -ne 0 ] && [ "$_wrc" -ne 79 ]; then
                                                 _rec_ok=0
                                                 _w_rem="${_w_rem}${_ws}|${_wc}|${_wg}|${_wst}${_wtx:+|${_wtx}}
@@ -5173,7 +5205,7 @@ EOF
                                     if [ "$_qg" = "$_rec_cur_gen" ]; then
                                         if [ "$_qc" -gt 0 ] 2>/dev/null; then
                                             _qrc=0
-                                            ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" exec /usr/bin/read_pcie_sms.lua --ctl-release "$_rec_qdev" "$_qs" "$_qc" "$_qg" ) >/dev/null 2>&1 || _qrc=$?
+                                            ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" dd_timeout_run 5 /usr/bin/read_pcie_sms.lua --ctl-release "$_rec_qdev" "$_qs" "$_qc" "$_qg" ) >/dev/null 2>&1 || _qrc=$?
                                             if [ "$_qrc" -ne 0 ] && [ "$_qrc" -ne 79 ]; then
                                                 _rec_ok=0
                                                 _q_rem="${_q_rem}${_qg}|${_qs}|${_qc}|${_qst}|${_qtx:-0}
@@ -5196,7 +5228,7 @@ EOF
                             fi
                             if [ "$_zero_seen" -eq 1 ]; then
                                 _wrc=0
-                                ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _DD_CM_QMI_RECONCILE=1 _QMI_FLOCKED_DEV="$_rec_qdev" exec /usr/bin/read_pcie_sms.lua --qmi-reconcile "$_rec_qdev" "$_rec_cur_gen" ) >/dev/null 2>&1 || _wrc=$?
+                                ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _DD_CM_QMI_RECONCILE=1 _QMI_FLOCKED_DEV="$_rec_qdev" dd_timeout_run 5 /usr/bin/read_pcie_sms.lua --qmi-reconcile "$_rec_qdev" "$_rec_cur_gen" ) >/dev/null 2>&1 || _wrc=$?
                                 [ "$_wrc" -eq 0 ] || [ "$_wrc" -eq 79 ] || _rec_ok=0
                             fi
                         fi

@@ -1248,6 +1248,94 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     MOCK_MWAN_MSS=0
     apply_mss_clamping "duydoan_5g"
     grep -q 'add rule inet fw4 mangle_forward oifname "wwan0" tcp flags syn / syn,rst tcp option maxseg size > 1380 tcp option maxseg size set 1380' "$wd_nft_file"
+
+    # 7) r217 Multi-WAN Regressions:
+    #    - ASR 2ecc / 1286 classified as 5g_modem in doanduy_mwan and doanduy.mwan
+    #    - Wired WAN eff_sleep=1 + WIRED_FAST_CONFIRM=1 + <=0.8s fast blackhole probe (<2.2s failover)
+    #    - Cellular WWAN rx_bytes delta RTT-spike bufferbloat guard (grants OK once when rx_bytes += >=4KB, fails on 2nd timeout)
+    #    - Hot-path purge_fw4_flowtable uses fast atomic nft flowtable eviction (<20ms, 0 fw4 reload!)
+    grep -q '\["2ecc"\]=true' "$MWAN_RPCD"
+    grep -q '\["1286"\]=true' "$MWAN_RPCD"
+    grep -q '2ecc|1286' "$MWAN_BIN"
+
+    r217_box="$v6_box/r217"
+    mkdir -p "$r217_box/run" "$r217_box/snet/eth1/statistics" "$r217_box/snet/wwan0/statistics"
+    MWAN_SYS_NET="$r217_box/snet"
+    RUN_DIR="$r217_box/run"
+    LOG_FILE="$RUN_DIR/mwan.log"
+    FW4_STATE_FILE="$r217_box/fw4.state"
+    : > "$FW4_STATE_FILE"
+    WAN_LIST="1|wan|eth1|192.0.2.2|24|192.0.2.1|192.0.2.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|102|202|0x02000000|5262|5282|1|1"
+    echo "UP" > "$RUN_DIR/wan_1.state"
+    echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "0" > "$RUN_DIR/wan_1.fails"
+    echo "0" > "$RUN_DIR/wan_2.fails"
+    PROBE_INTERVAL=1; UP_COUNT=2
+    compute_daemon_eff_sleep
+    [ "$eff_sleep" = "1" ]
+    [ "$WIRED_FAST_CONFIRM" = "0" ]
+    echo "1" > "$RUN_DIR/wan_1.fails"
+    compute_daemon_eff_sleep
+    [ "$eff_sleep" = "1" ]
+    [ "$WIRED_FAST_CONFIRM" = "1" ]
+
+    # Test hot-path purge_fw4_flowtable: MUST NOT invoke fw4 reload when fw4.state exists and nft succeeds!
+    sed -n '/^purge_fw4_flowtable() {$/,/^}$/p' "$MWAN_BIN" > "$r217_box/fn_ft.sh"
+    . "$r217_box/fn_ft.sh"
+    log_evt() { echo "$*" >> "$LOG_FILE"; }
+    is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+    fw4_called=0
+    fw4() { fw4_called=1; return 1; }
+    with_firewall_lock() { "$@"; }
+    nft_batch="$r217_box/nft_ft.batch"
+    : > "$nft_batch"
+    nft() {
+        if [ "${1:-}" = "list" ] && [ "${2:-}" = "flowtable" ]; then
+            printf 'table inet fw4 {\n\tflowtable ft {\n\t\tdevices = { "br-lan", "eth1", "wwan0" }\n\t}\n}\n'
+            return 0
+        fi
+        if [ "${1:-}" = "flush" ] && [ "${2:-}" = "flowtable" ]; then
+            return 1
+        fi
+        if [ "${1:-}" = "-f" ] && [ "${2:-}" = "-" ]; then
+            cat > "$nft_batch"
+            return 0
+        fi
+        return 1
+    }
+    purge_fw4_flowtable "wan_down_eth1" "1"
+    [ "$fw4_called" -eq 0 ]
+    grep -q 'delete flowtable inet fw4 ft { devices = { "eth1" }; }' "$nft_batch"
+    grep -q 'add flowtable inet fw4 ft { devices = { "eth1" }; }' "$nft_batch"
+    grep -q 'fw4_flowtable_purged ok=1 mode=fast_nft reason=wan_down_eth1' "$LOG_FILE"
+
+    # Test Cellular rx_bytes RTT-spike bufferbloat guard in probe_one_wan
+    sed -n '/^read_val() {$/,/^}$/p' "$MWAN_BIN" > "$r217_box/fn_probe.sh"
+    sed -n '/^classify_wan_kind() {$/,/^}$/p' "$MWAN_BIN" >> "$r217_box/fn_probe.sh"
+    sed -n '/^probe_one_wan() {$/,/^}$/p' "$MWAN_BIN" >> "$r217_box/fn_probe.sh"
+    sed -i "s|/sys/class/net/|$r217_box/snet/|g" "$r217_box/fn_probe.sh"
+    . "$r217_box/fn_probe.sh"
+    printf '0x1043\n' > "$r217_box/snet/wwan0/flags"
+    printf '1\n' > "$r217_box/snet/wwan0/carrier"
+    printf '10000\n' > "$r217_box/snet/wwan0/statistics/rx_bytes"
+    PROBE_TIMEOUT=1
+    MOCK_NEXT_RX=50000
+    ip() { echo "8.8.8.8 via 10.0.0.1 dev wwan0 src 10.0.0.2"; return 0; }
+    ping() { return 1; }
+    curl() {
+        # Simulate active cellular download increasing rx_bytes by >=32KB atomically across parallel probe subshells
+        printf '%s\n' "$MOCK_NEXT_RX" > "$r217_box/snet/wwan0/statistics/rx_bytes.tmp.$$"
+        mv -f "$r217_box/snet/wwan0/statistics/rx_bytes.tmp.$$" "$r217_box/snet/wwan0/statistics/rx_bytes"
+        echo "000 0 0"
+        return 0
+    }
+    probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out1" "100"
+    grep -q '^OK|2|450.0$' "$r217_box/p_out1"
+    # Second consecutive timeout MUST NOT loop indefinitely on grace -> must report FAIL!
+    MOCK_NEXT_RX=90000
+    probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out2" "102"
+    grep -q '^FAIL|0|999$' "$r217_box/p_out2"
 )
 
-echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, and Dual-Master Donor WAN tests."
+echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, Dual-Master Donor WAN, and r217 <2.2s Wired Failover / Cellular rx_bytes Guard / Fast NFT Flowtable Purge tests."

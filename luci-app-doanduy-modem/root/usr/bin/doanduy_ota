@@ -511,16 +511,44 @@ cmd_check() {
 		rom_ver=$(jsonfilter -i "$rom_tmp" -e '@.version' 2>/dev/null || true)
 		rom_tag=$(jsonfilter -i "$rom_tmp" -e '@.tag' 2>/dev/null || true)
 		rom_sha_src=$(jsonfilter -i "$rom_tmp" -e '@.source_sha' 2>/dev/null || true)
-		# Find exact board match inside profiles.<pid>.supported[] or profile key == board
-		local match_line=""
+		# Find exact board match inside profiles.<pid>.supported[] or profile key == board (with x86/64 UEFI vs Legacy BIOS image selection)
+		local match_line="" _is_x86=0 _is_efi=0
+		case "${OTA_GROUP}|${OTA_STACK}|${BOARD_NAME}" in
+			*x86*|*X86*) _is_x86=1 ;;
+			?*) ;;
+			*) [ "${DOANDUY_OTA_UNAME_M:-$(uname -m 2>/dev/null || true)}" = "x86_64" ] && _is_x86=1 ;;
+		esac
+		if [ "$_is_x86" -eq 0 ] && [ "${DOANDUY_OTA_UNAME_M:-}" = "x86_64" ]; then
+			case "${OTA_GROUP}|${OTA_STACK}" in
+				*IPQ*|*ipq*|*Filogic*|*filogic*|*MT79*|*mt79*|*ramips*|*ath79*|*bcm*|*rockchip*) ;;
+				*) _is_x86=1 ;;
+			esac
+		fi
+		[ -d "${DOANDUY_OTA_EFI_DIR:-/sys/firmware/efi}" ] && _is_efi=1
 		if command -v ucode >/dev/null 2>&1; then
-			match_line=$(DD_ROM_TMP="$rom_tmp" DD_BOARD_NAME="$BOARD_NAME" ucode -e '
+			match_line=$(DD_ROM_TMP="$rom_tmp" DD_BOARD_NAME="$BOARD_NAME" DD_IS_X86="$_is_x86" DD_IS_EFI="$_is_efi" ucode -e '
 				import { readfile } from "fs";
 				let rf = getenv("DD_ROM_TMP") || "";
 				let d = {}; try { d = json(readfile(rf) || "{}"); } catch(e) {}
 				let b = getenv("DD_BOARD_NAME") || "";
 				let b_u = replace(b, ",", "_");
+				let is_x86 = (getenv("DD_IS_X86") == "1");
+				let is_efi = (getenv("DD_IS_EFI") == "1");
 				let profs = d.profiles || {};
+				function emit_prof(pid, p) {
+					let img = p.image, sha = p.sha256, sz = p.size || 0, url = p.url;
+					if (is_x86) {
+						if (is_efi && p.image_efi && p.sha256_efi && p.url_efi) {
+							img = p.image_efi; sha = p.sha256_efi; sz = p.size_efi || sz; url = p.url_efi;
+						} else if (!is_efi && p.image_bios && p.sha256_bios && p.url_bios) {
+							img = p.image_bios; sha = p.sha256_bios; sz = p.size_bios || sz; url = p.url_bios;
+						}
+					}
+					if (img && sha && url) {
+						print(pid + "\t" + img + "\t" + sha + "\t" + sz + "\t" + url);
+						exit(0);
+					}
+				}
 				for (let pid in keys(profs)) {
 					let p = profs[pid] || {};
 					let sup = p.supported || [];
@@ -528,29 +556,43 @@ cmd_check() {
 					if (!hit && type(sup) == "array") {
 						for (let s in sup) if (s == b) { hit = true; break; }
 					}
-					if (hit && p.image && p.sha256 && p.url) {
-						print(pid + "\t" + p.image + "\t" + p.sha256 + "\t" + (p.size || 0) + "\t" + p.url);
-						exit(0);
-					}
+					if (hit) emit_prof(pid, p);
 				}
+				if (is_x86 && profs["generic"]) emit_prof("generic", profs["generic"]);
 			' 2>/dev/null || true)
 		elif command -v lua >/dev/null 2>&1; then
-			match_line=$(lua - "$rom_tmp" "$BOARD_NAME" 2>/dev/null << 'PYLUA'
+			match_line=$(lua - "$rom_tmp" "$BOARD_NAME" "$_is_x86" "$_is_efi" 2>/dev/null << 'PYLUA'
 local ok, cj = pcall(require, "cjson")
 if not ok then return end
 local f = io.open(arg[1], "r"); if not f then return end
 local d = cj.decode(f:read("*a") or "{}") or {}; f:close()
 local b = arg[2]; local b_u = b:gsub(",", "_")
-for pid, p in pairs(d.profiles or {}) do
+local is_x86 = (arg[3] == "1")
+local is_efi = (arg[4] == "1")
+local profs = d.profiles or {}
+local function emit_prof(pid, p)
+	local img, sha, sz, url = p.image, p.sha256, p.size or 0, p.url
+	if is_x86 then
+		if is_efi and p.image_efi and p.sha256_efi and p.url_efi and p.image_efi ~= "" and p.sha256_efi ~= "" and p.url_efi ~= "" then
+			img, sha, sz, url = p.image_efi, p.sha256_efi, p.size_efi or sz, p.url_efi
+		elseif (not is_efi) and p.image_bios and p.sha256_bios and p.url_bios and p.image_bios ~= "" and p.sha256_bios ~= "" and p.url_bios ~= "" then
+			img, sha, sz, url = p.image_bios, p.sha256_bios, p.size_bios or sz, p.url_bios
+		end
+	end
+	if img and sha and url and img ~= "" and sha ~= "" and url ~= "" then
+		io.write(string.format("%s\t%s\t%s\t%s\t%s", pid, img, sha, tostring(sz), url))
+		return true
+	end
+	return false
+end
+for pid, p in pairs(profs) do
 	local hit = (pid == b or pid == b_u)
 	if not hit and type(p.supported) == "table" then
 		for _, s in ipairs(p.supported) do if s == b then hit = true break end end
 	end
-	if hit and p.image and p.sha256 and p.url then
-		io.write(string.format("%s\t%s\t%s\t%s\t%s", pid, p.image, p.sha256, tostring(p.size or 0), p.url))
-		return
-	end
+	if hit and emit_prof(pid, p) then return end
 end
+if is_x86 and type(profs["generic"]) == "table" then emit_prof("generic", profs["generic"]) end
 PYLUA
 			)
 		fi
@@ -1053,17 +1095,28 @@ cmd_upgrade_rom() {
 		fi
 	fi
 
-	# Cross-stack Wi-Fi guard: backup & clear mt_wifi /etc/config/wireless when jumping to K6.18 mac80211 so 99-custom-init regenerates clean mac80211 Wi-Fi!
-	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}"
-	if [ -f "$_wcfg" ] && grep -q "option type 'mtwifi'" "$_wcfg" 2>/dev/null; then
-		case "${new_v}${OTA_GROUP}" in
-			*Master*|*master*|*6.18*|*K6.18*)
-				cp -f "$_wcfg" "${_wcfg}.pre_cross_stack.bak" 2>/dev/null || true
-				rm -f "$_wcfg" 2>/dev/null || true
-				logger -t doanduy_ota "Cross-stack upgrade (mt_wifi -> mac80211) detected; backed up to ${_wcfg}.pre_cross_stack.bak and cleared incompatible mtwifi config"
-				send_tg_note "⚠️ <b>[OTA Cross-Stack]</b> Phát hiện nâng cấp từ mt_wifi sang K6.18 mac80211; đã sao lưu wireless vào pre_cross_stack.bak và dọn sạch cấu hình mtwifi cũ để tự tái tạo Wi-Fi mac80211 sau reboot."
-				;;
-		esac
+	# Cross-stack Wi-Fi guard: backup incompatible wireless config before jumping between mt_wifi and mac80211 so boot uci-defaults restores user SSID/key cleanly!
+	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}" _rom_grp="" _rom_tag="" _rom_meta="" _cs_dir=""
+	_rom_grp=$(jsonfilter -i "$STATE_FILE" -e '@.rom.group' 2>/dev/null || true)
+	_rom_tag=$(jsonfilter -i "$STATE_FILE" -e '@.rom.tag' 2>/dev/null || true)
+	_rom_meta="${_rom_grp}|${_rom_tag}|${img}|${url}|${new_v}"
+	if [ -f "$_wcfg" ]; then
+		if grep -q "option type 'mtwifi'" "$_wcfg" 2>/dev/null; then
+			case "$_rom_meta" in
+				*Master*|*master*|*6.18*|*K6.18*|*mac80211*) _cs_dir="mt_wifi -> mac80211" ;;
+			esac
+		elif grep -q "option type 'mac80211'" "$_wcfg" 2>/dev/null; then
+			case "$_rom_meta" in
+				*HNAT-WED*|*hnat-wed*|*mtwifi*|*mt_wifi*) _cs_dir="mac80211 -> mt_wifi" ;;
+			esac
+		fi
+		if [ -n "$_cs_dir" ]; then
+			cp -f "$_wcfg" "${_wcfg}.pre_cross_stack.bak" 2>/dev/null || true
+			printf '%s\n' "$_cs_dir" > "${_wcfg}.cross_stack_pending" 2>/dev/null || true
+			rm -f "$(dirname "$_wcfg")/doanduy_mesh_orig_wifi.json" "$_wcfg" 2>/dev/null || true
+			logger -t doanduy_ota "Cross-stack upgrade (${_cs_dir}) detected; backed up to ${_wcfg}.pre_cross_stack.bak for SSID-preserving Wi-Fi regeneration"
+			send_tg_note "⚠️ <b>[OTA Cross-Stack]</b> Phát hiện nâng cấp chéo Wi-Fi (${_cs_dir}); đã sao lưu wireless vào pre_cross_stack.bak để tự tái tạo driver mới và khôi phục SSID/mật khẩu sau reboot."
+		fi
 	fi
 	# Auto-backup hardware-agnostic DoanDuy profile to Telegram right before sysupgrade!
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ] && [ -x /usr/bin/doanduy_profile_backup ]; then
@@ -1237,21 +1290,29 @@ cmd_mesh_upgrade() {
 		l_app_av=$(printf '%s' "$resp" | jsonfilter -e '@.app.update_available' 2>/dev/null || echo false)
 		if [ "$l_app_av" = "true" ]; then
 			set_job_state "mesh_leaf" "Đang nâng App (bảo vệ hệ thống) trên Node phụ ${ip}..." "mesh" 30
-			local _arsp="" _aok="" _aw=0 _ajst=""
+			local _arsp="" _aok="" _aw=0 _ajst="" _ajerr="" _aleaf_done=0 _amax="${DOANDUY_OTA_LEAF_APP_MAX_POLLS:-40}" _aslp="${DOANDUY_OTA_LEAF_APP_POLL_SLEEP:-3}"
 			_arsp=$(mesh_sign_call "$ip" "upgrade_app" 2>/dev/null || echo "")
 			_aok=$(printf '%s' "$_arsp" | jsonfilter -e '@.started' 2>/dev/null || echo false)
 			[ "$_aok" = "true" ] || { set_job_state "error" "Nâng App Node phụ ${ip} bị từ chối (${_arsp:-unreachable})!" "mesh" 0; return 1; }
-			while [ "$_aw" -lt 20 ]; do
-				sleep 3
+			while [ "$_aw" -lt "$_amax" ]; do
+				[ "$_aslp" != "0" ] && sleep "$_aslp"
 				_aw=$((_aw + 1))
 				l_st=$(mesh_sign_call "$ip" "status" 2>/dev/null || true)
 				[ -n "$l_st" ] || continue
 				_ajst=$(printf '%s' "$l_st" | jsonfilter -e '@.job.state' 2>/dev/null || true)
+				_ajerr=$(printf '%s' "$l_st" | jsonfilter -e '@.job.error' 2>/dev/null || true)
+				if [ "$_ajst" = "error" ] || [ -n "$_ajerr" ]; then
+					set_job_state "error" "Nâng App Node phụ ${ip} lỗi (${_ajerr:-$_ajst}) — dừng bảo vệ cụm Mesh!" "mesh" 0
+					return 1
+				fi
 				case "$_ajst" in
-					done|idle) break ;;
-					error) set_job_state "error" "Nâng App Node phụ ${ip} lỗi — dừng bảo vệ cụm Mesh!" "mesh" 0; return 1 ;;
+					done|idle) _aleaf_done=1; break ;;
 				esac
 			done
+			if [ "$_aleaf_done" -ne 1 ]; then
+				set_job_state "error" "Quá thời gian chờ nâng App Node phụ ${ip} (120s) — dừng nâng cấp ROM để bảo vệ cụm Mesh!" "mesh" 0
+				return 1
+			fi
 		fi
 		if [ "$kind" = "rom" ]; then
 			l_rom_ok=$(printf '%s' "$resp" | jsonfilter -e '@.rom.ok' 2>/dev/null || echo false)

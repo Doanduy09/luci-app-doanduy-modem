@@ -215,7 +215,7 @@ dd_dialer_park_iface() {
 		{
 			[ -n "$(_dd_uci -q get "${DD_STASH_UCI}.${iface}" 2>/dev/null || true)" ] && printf 'delete %s\n' "$iface"
 			printf 'set %s=stash\nset %s.schema=1\nset %s.reason=%s\n' "$iface" "$iface" "$iface" "$reason"
-			for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device auto disabled defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname; do
+			for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device wwan_proto auto disabled defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname; do
 				_v=$(_dd_uci -q get "${DD_NET_UCI}.${iface}.${_k}" 2>/dev/null || true)
 				[ -n "$_v" ] && printf 'set %s.%s=%s\n' "$iface" "$_k" "$_v"
 			done
@@ -259,7 +259,7 @@ dd_dialer_unpark_iface() {
 				[ -n "$_nops" ] || continue
 				{
 					printf 'set %s=interface\nset %s.proto=duydoan5g\n' "$_if" "$_if"
-					for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname; do
+					for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device wwan_proto defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname; do
 						_v=$(_dd_uci -q get "${DD_STASH_UCI}.${_if}.${_k}" 2>/dev/null || true)
 						[ -n "$_v" ] && printf 'set %s.%s=%s\n' "$_if" "$_k" "$_v"
 					done
@@ -331,10 +331,10 @@ dd_dialer_unpark_iface() {
 				/etc/init.d/firewall reload >/dev/null 2>&1 7>&- || true
 			)
 		fi
-		/sbin/ubus -t 5 call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+		"${DOANDUY_UBUS_BIN:-/sbin/ubus}" -t 5 call network reload >/dev/null 2>&1 || { [ -z "${DOANDUY_IFUP_BIN:-}" ] && /etc/init.d/network reload >/dev/null 2>&1; } || true
 		for _if in $_restored; do
 			[ -n "$target" ] && [ "$target" != "$_if" ] && continue
-			[ "$(_dd_uci -q get "${DD_NET_UCI}.${_if}.disabled" 2>/dev/null || echo 0)" != "1" ] && { /sbin/ubus -t 5 call "network.interface.${_if}" up >/dev/null 2>&1 || /sbin/ifup "$_if" >/dev/null 2>&1 || true; }
+			[ "$(_dd_uci -q get "${DD_NET_UCI}.${_if}.disabled" 2>/dev/null || echo 0)" != "1" ] && { "${DOANDUY_UBUS_BIN:-/sbin/ubus}" -t 5 call "network.interface.${_if}" up >/dev/null 2>&1 || "${DOANDUY_IFUP_BIN:-/sbin/ifup}" "$_if" >/dev/null 2>&1 || true; }
 		done
 	fi
 	return 0

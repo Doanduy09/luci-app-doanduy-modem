@@ -16,7 +16,16 @@ local poll_in = nixio.poll_flags("in")
 local function is_local_client(ip)
 	if type(ip) ~= "string" or ip == "" then return false end
 	if ip == up_gw or ip == node_lan or ip == "127.0.0.1" then return false end
-	return ip:match("^192%.168%.%d+%.%d+$") ~= nil or ip:match("^10%.%d+%.%d+%.%d+$") ~= nil
+	local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+	a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+	if not a or a > 255 or b > 255 or c > 255 or d > 255 then return false end
+	if a == 192 and b == 168 then return c ~= 252 end
+	if a == 10 then return true end
+	if a == 172 and b >= 16 and b <= 31 then
+		if b == 31 and (c == 250 or c == 252 or c == 253) then return false end
+		return true
+	end
+	return false
 end
 
 local fds = {}
