@@ -108,19 +108,25 @@ fi
 
 	MM_PAUSE_DIR="$TD/mm_pause"
 	MM_LEASE_ID="lease_r218_1"
-	mkdir -p "$MM_PAUSE_DIR"
+	mkdir -p "$MM_PAUSE_DIR" "$TD/mock_mm_bin"
 	printf 'OWNER_PID=%s\n' "$$" > "$MM_PAUSE_DIR/meta_${MM_LEASE_ID}"
+	# Isolate from host systemd ModemManager on Ubuntu GitHub Actions runners
+	printf '#!/bin/sh\nexit 1\n' > "$TD/mock_mm_bin/pidof"
+	printf '#!/bin/sh\nexit 0\n' > "$TD/mock_mm_bin/killall"
+	chmod +x "$TD/mock_mm_bin/pidof" "$TD/mock_mm_bin/killall"
 
 	# Active lease + setsid branch: fast command succeeds (rc=0, not 127) and timed-out command returns 124
-	lease_out=$(mm_lease_run dd_timeout_run 3 sh -c 'printf LEASE_SETSID_OK')
+	lease_out=$(PATH="$TD/mock_mm_bin:$PATH" mm_lease_run dd_timeout_run 3 sh -c 'printf LEASE_SETSID_OK')
 	[ "$lease_out" = "LEASE_SETSID_OK" ]
 	rc_lt=0
-	mm_lease_run dd_timeout_run 1 sleep 5 || rc_lt=$?
+	PATH="$TD/mock_mm_bin:$PATH" mm_lease_run dd_timeout_run 1 sleep 5 || rc_lt=$?
 	[ "$rc_lt" -eq 124 ]
 
 	# Active lease + fallback non-setsid branch (setsid absent from PATH): must also succeed & return 124 on timeout
 	mkdir -p "$TD/nosetsid_bin"
-	for _b in sh awk pidof killall usleep sleep timeout cat rm printf; do
+	cp -f "$TD/mock_mm_bin/pidof" "$TD/nosetsid_bin/pidof"
+	cp -f "$TD/mock_mm_bin/killall" "$TD/nosetsid_bin/killall"
+	for _b in sh awk usleep sleep timeout cat rm printf; do
 		_bp=$(command -v "$_b" 2>/dev/null || true)
 		[ -n "$_bp" ] && ln -sf "$_bp" "$TD/nosetsid_bin/$_b"
 	done
