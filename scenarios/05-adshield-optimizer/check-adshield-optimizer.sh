@@ -510,6 +510,7 @@ case "$cmd" in
 		;;
 	set)
 		kv="${1#wireless.}"; k="${kv%%=*}"; v="${kv#*=}"
+		printf '%s=%s\n' "$k" "$v" >> "$cfgdir/../../uci_sets.log"
 		sec="${k%%.*}"; opt="${k#*.}"
 		awk -v s="$sec" -v o="$opt" -v val="$v" '
 			function unq(x){sub(/^[ \t]+/,"",x);sub(/[ \t]+$/,"",x);gsub(/^[\047"]|[\047"]$/,"",x);return x}
@@ -557,6 +558,92 @@ EOF_CS_UCI
 	grep -q "^wifi:config$" "$CS_DIR/wifi.log"
 	grep -q "^commit:wireless$" "$CS_DIR/wifi.log"
 	grep -q "^wifi:reload$" "$CS_DIR/wifi.log"
+
+	# r218 Regression #7: libuci escaped single/double quotes ('Duy'\''s 2.4G', "My\"Pass\\123") + Hanwckf option band '2.4G'
+	rm -f "$CS_DIR/etc/config/wireless.pre_cross_stack.bak" "$CS_DIR/uci_sets.log" "$CS_DIR/wifi.log"
+	cat > "$CS_DIR/etc/config/wireless" << 'EOF_MTW_Q'
+config wifi-device 'MT7981_1_1'
+	option type 'mtwifi'
+	option band '2.4G'
+	option country 'VN'
+
+config wifi-iface 'default_MT7981_1_1'
+	option device 'MT7981_1_1'
+	option mode 'ap'
+	option ssid 'Duy'\''s 2.4G'
+	option encryption 'psk2'
+	option key "My\"Pass\\123"
+
+config wifi-device 'MT7981_1_2'
+	option type 'mtwifi'
+	option band '5G'
+	option country 'VN'
+
+config wifi-iface 'default_MT7981_1_2'
+	option device 'MT7981_1_2'
+	option mode 'ap'
+	option ssid 'Duy'\''s 5G'
+	option encryption 'sae-mixed'
+	option key 'Key'\''5G!'
+EOF_MTW_Q
+	PATH="$CS_DIR/bin:$PATH" \
+	DOANDUY_WIRELESS_CFG="$CS_DIR/etc/config/wireless" \
+	DOANDUY_SYS_IEEE80211="$CS_DIR/ieee" \
+	DOANDUY_SYS_MODULE_MTWIFI="$CS_DIR/no_mt_wifi" \
+	DOANDUY_LIB_MODULES="$CS_DIR/lmod" \
+	DOANDUY_WIFI_BIN="$CS_DIR/bin/wifi" \
+	DOANDUY_SKIP_SERVICE_RELOAD=1 \
+	_dd_heal_cross_stack_wifi
+
+	grep -qxF "default_radio0.ssid=Duy's 2.4G" "$CS_DIR/uci_sets.log"
+	grep -qxF 'default_radio0.key=My"Pass\123' "$CS_DIR/uci_sets.log"
+	grep -qxF "default_radio1.ssid=Duy's 5G" "$CS_DIR/uci_sets.log"
+	grep -qxF "default_radio1.key=Key'5G!" "$CS_DIR/uci_sets.log"
+
+	# Reverse direction (mac80211 -> mtwifi where generated wireless has option band '2.4G')
+	rm -rf "$CS_DIR/ieee/phy0" "$CS_DIR/uci_sets.log"
+	mkdir -p "$CS_DIR/sys_mtw"
+	cat > "$CS_DIR/bin/wifi" << EOF_MOCK_WIFI_MT
+#!/bin/sh
+if [ "\$1" = "config" ]; then
+	cat > "$CS_DIR/etc/config/wireless" << 'EOF_GEN_MTW'
+config wifi-device 'MT7981_1_1'
+	option type 'mtwifi'
+	option band '2.4G'
+	option disabled '1'
+
+config wifi-iface 'default_MT7981_1_1'
+	option device 'MT7981_1_1'
+	option mode 'ap'
+	option ssid 'ImmortalWrt'
+	option encryption 'none'
+EOF_GEN_MTW
+fi
+EOF_MOCK_WIFI_MT
+	chmod +x "$CS_DIR/bin/wifi"
+	cat > "$CS_DIR/etc/config/wireless" << 'EOF_SRC_MAC'
+config wifi-device 'radio0'
+	option type 'mac80211'
+	option band '2g'
+	option country 'VN'
+
+config wifi-iface 'default_radio0'
+	option device 'radio0'
+	option mode 'ap'
+	option ssid 'Duy'\''s_Reverse_24G'
+	option encryption 'psk2'
+	option key 'Rev24Key!'
+EOF_SRC_MAC
+	PATH="$CS_DIR/bin:$PATH" \
+	DOANDUY_WIRELESS_CFG="$CS_DIR/etc/config/wireless" \
+	DOANDUY_SYS_IEEE80211="$CS_DIR/ieee" \
+	DOANDUY_SYS_MODULE_MTWIFI="$CS_DIR/sys_mtw" \
+	DOANDUY_LIB_MODULES="$CS_DIR/lmod" \
+	DOANDUY_WIFI_BIN="$CS_DIR/bin/wifi" \
+	DOANDUY_SKIP_SERVICE_RELOAD=1 \
+	_dd_heal_cross_stack_wifi
+	grep -qxF "default_MT7981_1_1.ssid=Duy's_Reverse_24G" "$CS_DIR/uci_sets.log"
+	grep -qxF "default_MT7981_1_1.key=Rev24Key!" "$CS_DIR/uci_sets.log"
 )
 
 echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL & cross-stack Wi-Fi recovery)."

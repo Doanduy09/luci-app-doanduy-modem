@@ -10,7 +10,7 @@ for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.
 	[ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
 if ! command -v dd_timeout_run >/dev/null 2>&1; then
-	dd_timeout_run() { local _s="$1"; shift; if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then timeout -k 1 "$_s" "$@"; else "$@"; fi; }
+	dd_timeout_run() { local _s="$1" _trc=0; shift; if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then timeout -k 1 "$_s" "$@" || _trc=$?; case "$_trc" in 143|137) _trc=124 ;; esac; return "$_trc"; else "$@"; fi; }
 fi
 
 rf_at_lock_for_port() {

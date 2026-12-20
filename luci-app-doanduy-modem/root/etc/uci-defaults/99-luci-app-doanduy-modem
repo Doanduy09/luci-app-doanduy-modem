@@ -1026,10 +1026,19 @@ _dd_heal_cross_stack_wifi() {
 
 	local _parsed="" _ctry="" _s2="" _k2="" _e2="" _s5="" _k5="" _e5="" _sp="" _kp="" _ep=""
 	_parsed=$(awk '
-		function unq(v) {
+		function unq(v,   s) {
 			sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
-			if (substr(v, 1, 1) == "\047" && substr(v, length(v), 1) == "\047") return substr(v, 2, length(v) - 2)
-			if (substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"") return substr(v, 2, length(v) - 2)
+			if (substr(v, 1, 1) == "\047" && substr(v, length(v), 1) == "\047") {
+				s = substr(v, 2, length(v) - 2)
+				gsub(/\047\\\047\047/, "\047", s)
+				return s
+			}
+			if (substr(v, 1, 1) == "\"" && substr(v, length(v), 1) == "\"") {
+				s = substr(v, 2, length(v) - 2)
+				gsub(/\\\042/, "\042", s)
+				gsub(/\\\\/, "\\", s)
+				return s
+			}
 			return v
 		}
 		function flush_sec(   b) {
@@ -1056,7 +1065,10 @@ _dd_heal_cross_stack_wifi() {
 			line = $0
 			sub(/^[[:space:]]*option[[:space:]]+[^[:space:]]+[[:space:]]+/, "", line)
 			oval = unq(line)
-			if (oname == "band") band = tolower(oval)
+			if (oname == "band") {
+				band = tolower(oval)
+				if (band == "2.4g") band = "2g"
+			}
 			else if (oname == "channel" && band == "") {
 				if (oval + 0 >= 36) band = "5g"
 				else if (oval + 0 >= 1 && oval + 0 <= 14) band = "2g"
@@ -1126,7 +1138,7 @@ EOF_CSW
 			if [ "${_rch:-0}" -ge 36 ] 2>/dev/null; then _rband="5g"; elif [ "${_rch:-0}" -ge 1 ] 2>/dev/null; then _rband="2g"; fi
 		fi
 		_tss="$_sp"; _tky="$_kp"; _ten="$_ep"
-		if [ "$_rband" = "2g" ] && [ -n "$_s2" ]; then
+		if { [ "$_rband" = "2g" ] || [ "$_rband" = "2.4g" ]; } && [ -n "$_s2" ]; then
 			_tss="$_s2"; _tky="$_k2"; _ten="$_e2"
 		elif { [ "$_rband" = "5g" ] || [ "$_rband" = "6g" ]; } && [ -n "$_s5" ]; then
 			_tss="$_s5"; _tky="$_k5"; _ten="$_e5"

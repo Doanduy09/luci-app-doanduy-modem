@@ -4498,27 +4498,25 @@ EOF_DL
         return 0
     fi
 
-    # Cellular 4G/5G WWAN RTT-spike / bufferbloat protection: if rx_bytes grew significantly during the probe window,
-    # treat a single probe timeout as temporary congestion once rather than a dead blackhole.
+    # Cellular 4G/5G WWAN RTT-spike / bufferbloat protection: if rx_bytes grew significantly during the probe window
+    # while the WAN is currently UP, treat a single probe timeout as temporary congestion once rather than a dead blackhole.
     if [ "$score" -ge 2 ]; then
         rm -f "$pdir/rx_grace_used" 2>/dev/null || true
     elif [ "$_p_kind" = "5g_modem" ] || [ "$_p_kind" = "usb_tether" ]; then
-        if [ -r "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ]; then
-            read_val "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ""
-            _rx1="$_rv"
-        fi
-        if is_uint "$_rx0" && is_uint "$_rx1" && [ "$_rx1" -gt "$_rx0" ] && \
-           [ $((_rx1 - _rx0)) -ge "${MWAN_CELL_RX_GRACE_BYTES:-4096}" ]; then
-            read_val "$pdir/rx_grace_used" "0"
-            if [ "$_rv" != "1" ]; then
-                echo "1" > "$pdir/rx_grace_used"
-                score=2
-                https_rtt="450.0"
-            else
-                rm -f "$pdir/rx_grace_used" 2>/dev/null || true
+        if [ "$(cat "$RUN_DIR/wan_${idx}.state" 2>/dev/null || echo UP)" = "UP" ]; then
+            if [ -r "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ]; then
+                read_val "${MWAN_SYS_NET:-/sys/class/net}/${dev}/statistics/rx_bytes" ""
+                _rx1="$_rv"
             fi
-        else
-            rm -f "$pdir/rx_grace_used" 2>/dev/null || true
+            if is_uint "$_rx0" && is_uint "$_rx1" && [ "$_rx1" -gt "$_rx0" ] && \
+               [ $((_rx1 - _rx0)) -ge "${MWAN_CELL_RX_GRACE_BYTES:-4096}" ]; then
+                read_val "$pdir/rx_grace_used" "0"
+                if [ "$_rv" != "1" ]; then
+                    echo "1" > "$pdir/rx_grace_used"
+                    score=2
+                    https_rtt="450.0"
+                fi
+            fi
         fi
     fi
 
@@ -8307,8 +8305,10 @@ compute_daemon_eff_sleep() {
         _sfl=$(cat "$RUN_DIR/wan_${_si}.fails" 2>/dev/null || echo "0")
         if is_uint "$_sfl" && [ "$_sfl" -ge 1 ]; then
             _suspect=1
-            [ "$_is_w" = "1" ] && WIRED_FAST_CONFIRM=1
-            break
+            if [ "$_is_w" = "1" ]; then
+                WIRED_FAST_CONFIRM=1
+                break
+            fi
         fi
     done <<EOF_SUSP
 $WAN_LIST

@@ -160,7 +160,7 @@ dd_allowed_usb_at_ifnums() {
 
 dd_port_ifnum() {
 	local p_dev="$1" ifn=""
-	p_dev=$(dd_to_sysfs "$p_dev" 2>/dev/null || printf '%s' "$p_dev")
+	p_dev=$(dd_usb_ifdir_of "$p_dev" 2>/dev/null || dd_to_sysfs "$p_dev" 2>/dev/null || printf '%s' "$p_dev")
 	[ -n "$p_dev" ] || return 1
 	ifn=$(cat "${p_dev}/bInterfaceNumber" 2>/dev/null || cat "${p_dev}/../bInterfaceNumber" 2>/dev/null || true)
 	ifn=$(printf '%s' "$ifn" | tr 'A-F' 'a-f' | tr -cd '0-9a-f')
@@ -169,17 +169,16 @@ dd_port_ifnum() {
 }
 
 dd_usb_ifdir_of() {
-	local _p="${1:-}"
+	local _p="${1:-}" _rel=""
 	[ -n "$_p" ] || return 1
 	_p=$(dd_to_sysfs "$_p" 2>/dev/null || readlink -f "$_p" 2>/dev/null || printf '%s' "$_p")
 	[ -n "$_p" ] || return 1
-	if [ -r "${_p}/bInterfaceNumber" ]; then
-		readlink -f "$_p" 2>/dev/null || printf '%s\n' "$_p"
-		return 0
-	elif [ -r "${_p}/../bInterfaceNumber" ]; then
-		readlink -f "${_p}/.." 2>/dev/null || printf '%s\n' "${_p}/.."
-		return 0
-	fi
+	for _rel in "" "/.." "/../.." "/../../.."; do
+		if [ -r "${_p}${_rel}/bInterfaceNumber" ]; then
+			readlink -f "${_p}${_rel}" 2>/dev/null || printf '%s\n' "${_p}${_rel}"
+			return 0
+		fi
+	done
 	return 1
 }
 
@@ -240,13 +239,10 @@ dd_port_allowed_for_usb() {
 			if [ -n "$_if_txt" ]; then
 				_if_tok=" $(printf '%s' "$_if_txt" | tr -cs 'a-z0-9' ' ') "
 				case "$_if_txt" in
-					*diag*|*qcdm*|*nmea*|*gps*|*gnss*|*adb*|*qmi*|*rmnet*|*mbim*|*log*|*trace*|*audio*|*voice*) return 1 ;;
-					*cdma*|*mdm*) ;;
-					*dm*) return 1 ;;
+					*diag*|*qcdm*|*nmea*|*gps*|*gnss*|*adb*|*fastboot*|*qmi*|*rmnet*|*mbim*|*mdlog*|*aplog*|*qdss*|*trace*|*audio*|*voice*) return 1 ;;
 				esac
 				case "$_if_tok" in
-					*" dm "*) return 1 ;;
-					*" at "*|*" modem "*) return 0 ;;
+					*" dm "*|*" dm"[0-9]" "*|*" dpl "*|*" edl "*|*" log "*|*" log"[0-9]" "*|*" logs "*|*" logging "*|*" rndis "*|*" ncm "*|*" ecm "*|*" ndis "*) return 1 ;;
 				esac
 			fi
 		fi
@@ -499,15 +495,16 @@ dd_fd9_matches_lock() {
 }
 
 dd_timeout_run() {
-	local _sec="$1" _is_fn=0
+	local _sec="$1" _is_fn=0 _trc=0
 	shift
 	[ "$#" -gt 0 ] || return 1
 	case "$_sec" in ''|*[!0-9.]*|0) "$@"; return $? ;; esac
 	case "$(type "$1" 2>/dev/null || true)" in *function*|*builtin*) _is_fn=1 ;; esac
 	if [ "$_is_fn" -eq 0 ] && command -v timeout >/dev/null 2>&1; then
 		if timeout --version >/dev/null 2>&1 && timeout -k 1 1 true >/dev/null 2>&1; then
-			timeout -k 1 "$_sec" "$@"
-			return $?
+			timeout -k 1 "$_sec" "$@" || _trc=$?
+			case "$_trc" in 143|137) _trc=124 ;; esac
+			return "$_trc"
 		fi
 		local _has_lk_fd=0 _fd_chk=""
 		for _fd_chk in 3 4 5 6 7 8 9; do
@@ -515,14 +512,17 @@ dd_timeout_run() {
 		done
 		if [ "$_has_lk_fd" -eq 0 ]; then
 			if timeout -k 1 1 true >/dev/null 2>&1; then
-				timeout -k 1 "$_sec" "$@"
-				return $?
+				timeout -k 1 "$_sec" "$@" || _trc=$?
+				case "$_trc" in 143|137) _trc=124 ;; esac
+				return "$_trc"
 			elif timeout 1 true >/dev/null 2>&1; then
-				timeout "$_sec" "$@"
-				return $?
+				timeout "$_sec" "$@" || _trc=$?
+				case "$_trc" in 143|137) _trc=124 ;; esac
+				return "$_trc"
 			elif timeout -t 1 true >/dev/null 2>&1; then
-				timeout -t "$_sec" "$@"
-				return $?
+				timeout -t "$_sec" "$@" || _trc=$?
+				case "$_trc" in 143|137) _trc=124 ;; esac
+				return "$_trc"
 			fi
 		fi
 	fi
@@ -536,8 +536,6 @@ dd_timeout_run() {
 				[ ! -e "/proc/self/fd/${_cand_fd}" ] && { _sfd="$_cand_fd"; break; }
 			done
 		fi
-		_tflag="/tmp/.dd_tmo.$$.$(date +%s 2>/dev/null || echo 0)"
-		rm -f "$_tflag" 2>/dev/null || true
 		if [ ! -e "/proc/self/fd/${_sfd}" ]; then
 			eval "{ command exec ${_sfd}<&0; } 2>/dev/null || true"
 			eval "\"\$@\" <&${_sfd} ${_sfd}<&- &"
@@ -547,6 +545,8 @@ dd_timeout_run() {
 			"$@" &
 			_cpid=$!
 		fi
+		_tflag="/tmp/.dd_tmo.$$.${_cpid}"
+		rm -f "$_tflag" 2>/dev/null || true
 		(
 			for _fdp in /proc/self/fd/*; do
 				_fdn="${_fdp##*/}"
@@ -574,7 +574,7 @@ dd_timeout_run() {
 		wait "$_wpid" 2>/dev/null || true
 		if [ -e "$_tflag" ]; then
 			rm -f "$_tflag" 2>/dev/null || true
-			[ "$_rc" -eq 143 ] || [ "$_rc" -eq 137 ] && _rc=124
+			case "$_rc" in 143|137) _rc=124 ;; esac
 		fi
 		exit "$_rc"
 	)

@@ -13,18 +13,21 @@ done
 
 if ! command -v dd_timeout_run >/dev/null 2>&1; then
     dd_timeout_run() {
-        local _sec="$1"
+        local _sec="$1" _trc=0
         shift
         if command -v timeout >/dev/null 2>&1; then
             if timeout -k 1 1 true >/dev/null 2>&1; then
-                timeout -k 1 "$_sec" "$@"
-                return $?
+                timeout -k 1 "$_sec" "$@" || _trc=$?
+                case "$_trc" in 143|137) _trc=124 ;; esac
+                return "$_trc"
             elif timeout 1 true >/dev/null 2>&1; then
-                timeout "$_sec" "$@"
-                return $?
+                timeout "$_sec" "$@" || _trc=$?
+                case "$_trc" in 143|137) _trc=124 ;; esac
+                return "$_trc"
             elif timeout -t 1 true >/dev/null 2>&1; then
-                timeout -t "$_sec" "$@"
-                return $?
+                timeout -t "$_sec" "$@" || _trc=$?
+                case "$_trc" in 143|137) _trc=124 ;; esac
+                return "$_trc"
             fi
         fi
         "$@"
@@ -580,7 +583,7 @@ mm_lease_run() {
     if [ -n "$MM_LEASE_ID" ] && [ -f "$MM_PAUSE_DIR/meta_${MM_LEASE_ID}" ]; then
         rm -f "$MM_PAUSE_DIR/breach_${MM_LEASE_ID}" 2>/dev/null || true
         if command -v setsid >/dev/null 2>&1; then
-            setsid sh -c '
+            _DD_MC_LIB="${_dd_mc_lib:-}" setsid sh -c '
                 for _mp in $(pidof ModemManager modemmanager 2>/dev/null || true); do
                     killall -STOP ModemManager modemmanager 2>/dev/null || true
                     [ -r "/proc/${_mp}/stat" ] || continue
@@ -593,12 +596,22 @@ mm_lease_run() {
                         esac
                     done
                 done
+                if [ "${1:-}" = "dd_timeout_run" ]; then
+                    for _mcl in "${_DD_MC_LIB:-}" "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh; do
+                        [ -n "$_mcl" ] && [ -r "$_mcl" ] && { . "$_mcl"; break; }
+                    done
+                    if command -v dd_timeout_run >/dev/null 2>&1; then
+                        "$@"
+                        exit $?
+                    fi
+                    shift 2
+                fi
                 exec "$@"
             ' mm_lease_gate "$@" &
             _child_pid=$!
             _child_pgid="$_child_pid"
         else
-            sh -c '
+            _DD_MC_LIB="${_dd_mc_lib:-}" sh -c '
                 for _mp in $(pidof ModemManager modemmanager 2>/dev/null || true); do
                     killall -STOP ModemManager modemmanager 2>/dev/null || true
                     [ -r "/proc/${_mp}/stat" ] || continue
@@ -611,6 +624,16 @@ mm_lease_run() {
                         esac
                     done
                 done
+                if [ "${1:-}" = "dd_timeout_run" ]; then
+                    for _mcl in "${_DD_MC_LIB:-}" "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh; do
+                        [ -n "$_mcl" ] && [ -r "$_mcl" ] && { . "$_mcl"; break; }
+                    done
+                    if command -v dd_timeout_run >/dev/null 2>&1; then
+                        "$@"
+                        exit $?
+                    fi
+                    shift 2
+                fi
                 exec "$@"
             ' mm_lease_gate "$@" &
             _child_pid=$!

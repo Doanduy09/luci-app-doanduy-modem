@@ -1280,6 +1280,21 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     [ "$eff_sleep" = "1" ]
     [ "$WIRED_FAST_CONFIRM" = "1" ]
 
+    # r218 Regression #4: When Slot 1 is cellular (fails=1) and Slot 2 is wired (fails=1),
+    # compute_daemon_eff_sleep MUST NOT break early on Slot 1 before setting WIRED_FAST_CONFIRM=1 on Slot 2!
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|wan|eth1|192.0.2.2|24|192.0.2.1|192.0.2.0/24|0|102|202|0x02000000|5262|5282|1|1"
+    echo "UP" > "$RUN_DIR/wan_1.state"
+    echo "UP" > "$RUN_DIR/wan_2.state"
+    echo "1" > "$RUN_DIR/wan_1.fails"
+    echo "1" > "$RUN_DIR/wan_2.fails"
+    compute_daemon_eff_sleep
+    [ "$eff_sleep" = "1" ]
+    [ "$WIRED_FAST_CONFIRM" = "1" ]
+
+    WAN_LIST="1|wan|eth1|192.0.2.2|24|192.0.2.1|192.0.2.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|102|202|0x02000000|5262|5282|1|1"
+
     # Test hot-path purge_fw4_flowtable: MUST NOT invoke fw4 reload when fw4.state exists and nft succeeds!
     sed -n '/^purge_fw4_flowtable() {$/,/^}$/p' "$MWAN_BIN" > "$r217_box/fn_ft.sh"
     . "$r217_box/fn_ft.sh"
@@ -1319,23 +1334,34 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     printf '0x1043\n' > "$r217_box/snet/wwan0/flags"
     printf '1\n' > "$r217_box/snet/wwan0/carrier"
     printf '10000\n' > "$r217_box/snet/wwan0/statistics/rx_bytes"
+    echo "UP" > "$RUN_DIR/wan_2.state"
     PROBE_TIMEOUT=1
-    MOCK_NEXT_RX=50000
+    MOCK_NEXT_RX=18192
     ip() { echo "8.8.8.8 via 10.0.0.1 dev wwan0 src 10.0.0.2"; return 0; }
     ping() { return 1; }
     curl() {
-        # Simulate active cellular download increasing rx_bytes by >=32KB atomically across parallel probe subshells
+        # Simulate active cellular inbound traffic growing +8192 bytes per tick atomically across parallel probe subshells
         printf '%s\n' "$MOCK_NEXT_RX" > "$r217_box/snet/wwan0/statistics/rx_bytes.tmp.$$"
         mv -f "$r217_box/snet/wwan0/statistics/rx_bytes.tmp.$$" "$r217_box/snet/wwan0/statistics/rx_bytes"
         echo "000 0 0"
         return 0
     }
+    # r218 Regression #3: 3 consecutive score=0 ticks with +8192 rx_bytes per tick MUST NOT oscillate 0->1->0->1:
+    # Tick 1 grants grace (OK|2|450.0), Tick 2 reports FAIL (fails=1), Tick 3 reports FAIL (fails=2 -> DOWN)!
     probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out1" "100"
     grep -q '^OK|2|450.0$' "$r217_box/p_out1"
-    # Second consecutive timeout MUST NOT loop indefinitely on grace -> must report FAIL!
-    MOCK_NEXT_RX=90000
+    MOCK_NEXT_RX=26384
     probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out2" "102"
     grep -q '^FAIL|0|999$' "$r217_box/p_out2"
+    MOCK_NEXT_RX=34576
+    probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out3" "104"
+    grep -q '^FAIL|0|999$' "$r217_box/p_out3"
+    # And while WAN state is DOWN, rx_bytes noise MUST NEVER grant grace even if rx_grace_used is cleared!
+    echo "DOWN" > "$RUN_DIR/wan_2.state"
+    rm -f "$RUN_DIR/probe_2/rx_grace_used"
+    MOCK_NEXT_RX=42768
+    probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out4" "106"
+    grep -q '^FAIL|0|999$' "$r217_box/p_out4"
 )
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, Dual-Master Donor WAN, and r217 <2.2s Wired Failover / Cellular rx_bytes Guard / Fast NFT Flowtable Purge tests."

@@ -96,4 +96,39 @@ EOF
 	lua "$TD/sms_enc.lua"
 fi
 
-echo "PASS: 02-sim-sms Track M2 JSON multiline escaping, SMS_SEND_ERR escaping, GSM-7/ASCII PDU routing & 255-segment cap passed."
+# 5. r218 Regression #1: mm_lease_run + dd_timeout_run with active MM_LEASE_ID MUST NOT fail with rc=127!
+(
+	_dd_mc_lib="$(pwd)/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh"
+	. "$_dd_mc_lib"
+	awk '/^_mm_lease_set_leaf\(\)/,/^}$/' "$SMS_RPCD" > "$TD/mm_lease_fn.sh"
+	awk '/^_mm_any_unstopped\(\)/,/^}$/' "$SMS_RPCD" >> "$TD/mm_lease_fn.sh"
+	awk '/^mm_lease_run\(\)/,/^}$/' "$SMS_RPCD" >> "$TD/mm_lease_fn.sh"
+	sh -n "$TD/mm_lease_fn.sh"
+	. "$TD/mm_lease_fn.sh"
+
+	MM_PAUSE_DIR="$TD/mm_pause"
+	MM_LEASE_ID="lease_r218_1"
+	mkdir -p "$MM_PAUSE_DIR"
+	printf 'OWNER_PID=%s\n' "$$" > "$MM_PAUSE_DIR/meta_${MM_LEASE_ID}"
+
+	# Active lease + setsid branch: fast command succeeds (rc=0, not 127) and timed-out command returns 124
+	lease_out=$(mm_lease_run dd_timeout_run 3 sh -c 'printf LEASE_SETSID_OK')
+	[ "$lease_out" = "LEASE_SETSID_OK" ]
+	rc_lt=0
+	mm_lease_run dd_timeout_run 1 sleep 5 || rc_lt=$?
+	[ "$rc_lt" -eq 124 ]
+
+	# Active lease + fallback non-setsid branch (setsid absent from PATH): must also succeed & return 124 on timeout
+	mkdir -p "$TD/nosetsid_bin"
+	for _b in sh awk pidof killall usleep sleep timeout cat rm printf; do
+		_bp=$(command -v "$_b" 2>/dev/null || true)
+		[ -n "$_bp" ] && ln -sf "$_bp" "$TD/nosetsid_bin/$_b"
+	done
+	lease_out2=$(PATH="$TD/nosetsid_bin" mm_lease_run dd_timeout_run 3 /bin/sh -c 'printf LEASE_NOSETSID_OK')
+	[ "$lease_out2" = "LEASE_NOSETSID_OK" ]
+	rc_lt2=0
+	PATH="$TD/nosetsid_bin" mm_lease_run dd_timeout_run 1 /bin/sleep 5 || rc_lt2=$?
+	[ "$rc_lt2" -eq 124 ]
+)
+
+echo "PASS: 02-sim-sms Track M2 JSON multiline escaping, SMS_SEND_ERR escaping, GSM-7/ASCII PDU routing, 255-segment cap & r218 mm_lease_run dd_timeout_run passed."

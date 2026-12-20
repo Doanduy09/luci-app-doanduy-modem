@@ -173,11 +173,44 @@ trap 'rm -rf "$TD_R217"' EXIT
 	ln -s /dev/null "$TD_R217/dev_fibo/ttyUSB3"
 
 	! WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2" "2cb7" "0105"
+	# r218 Regression #2: depth-3 find path .../1-2:1.2/ttyUSB0/tty/ttyUSB0 (DIAG) & depth-2 .../tty/ttyACM0 MUST resolve _ifd & ifnum!
+	[ "$(WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_ifnum "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/ttyUSB0/tty/ttyUSB0")" = "02" ]
+	! WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.2/ttyUSB0/tty/ttyUSB0" "2cb7" "0105"
+	[ "$(WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_ifnum "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/ttyUSB2/tty/ttyUSB2")" = "04" ]
+	WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4/ttyUSB2/tty/ttyUSB2" "2cb7" "0105"
+	mkdir -p "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/tty/ttyACM0"
+	[ "$(WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_ifnum "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/tty/ttyACM0")" = "03" ]
+	! WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/tty/ttyACM0" "2cb7" "0105"
+	rm -rf "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3/tty"
 	! WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.3" "2cb7" "0105"
 	WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.4" "2cb7" "0105"
 	WWAN_SYSFS="$TD_R217/sys_fibo" dd_port_allowed_for_usb "$TD_R217/sys_fibo/devices/usb1/1-2/1-2:1.5" "2cb7" "0105"
 	WWAN_SYSFS="$TD_R217/sys_fibo" WWAN_DEV_ROOT="$TD_R217/dev_fibo" DOANDUY_NO_LSUSB=1 dd_lsusb_eval_slot
 	[ "$DD_WWAN_AT" = "$TD_R217/dev_fibo/ttyUSB2" ]
+
+	# r218 Regression #6: iInterface token-based negative reject filter + NO ifnum allowlist bypass
+	mkdir -p "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0" "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2" "$TD_R217/sys_qct/bus/usb/drivers/option"
+	printf '2c7c\n' > "$TD_R217/sys_qct/devices/usb1/1-9/idVendor"
+	printf '0800\n' > "$TD_R217/sys_qct/devices/usb1/1-9/idProduct"
+	ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0/driver"
+	printf '00\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0/bInterfaceNumber"
+	printf 'ff\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0/bInterfaceClass"
+	ln -s ../../../../bus/usb/drivers/option "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/driver"
+	printf '02\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/bInterfaceNumber"
+	printf 'ff\n' > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/bInterfaceClass"
+	for _ok_lbl in "Qualcomm SDM845 AT" "CDC WDM" "Admin" "Dialog"; do
+		printf '%s\n' "$_ok_lbl" > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/interface"
+		WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2" "2c7c" "0800"
+	done
+	for _bad_lbl in "Qualcomm MDM9607 DM0" "Quectel DM" "FIBOCOM Log" "AP Log0" "QDSS Trace" "RNDIS Data"; do
+		printf '%s\n' "$_bad_lbl" > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2/interface"
+		! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.2" "2c7c" "0800"
+	done
+	# Non-AT sub-interface If00 on 2c7c:0800 (allowed: 02 03) MUST NOT bypass ifnum check even when iInterface contains "Modem" or "AT"!
+	for _byp_lbl in "Fibocom FM350-GL Modem" "Quectel RM520N Modem" "Quectel AT"; do
+		printf '%s\n' "$_byp_lbl" > "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0/interface"
+		! WWAN_SYSFS="$TD_R217/sys_qct" dd_port_allowed_for_usb "$TD_R217/sys_qct/devices/usb1/1-9/1-9:1.0" "2c7c" "0800"
+	done
 
 	# 3. PCIe MHI 17cb:0308 subsystem_vendor mapping & ASR/5G metadata
 	mkdir -p "$TD_R217/pci_dev"
@@ -280,6 +313,25 @@ EOF_MOCK_IFDN
 		# Immediately after subshell exits, LK9 MUST NOT be held by any leaked sleeper child!
 		( exec 9>"$LK9"; flock -x -n 9 )
 	fi
+
+	# r218 Regression #5: dd_timeout_run 1 sleep 5 MUST return exact 124 under GNU timeout, BusyBox timeout (143), and SIGKILL (137)
+	rc_gnu=0
+	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 1 sleep 5 ) || rc_gnu=$?
+	[ "$rc_gnu" -eq 124 ]
+	if command -v busybox >/dev/null 2>&1; then
+		mkdir -p "$TD_R217/bb_tmo"
+		cat > "$TD_R217/bb_tmo/timeout" << 'EOF_BB_TMO'
+#!/bin/sh
+exec busybox timeout "$@"
+EOF_BB_TMO
+		chmod +x "$TD_R217/bb_tmo/timeout"
+		rc_bb=0
+		( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; PATH="$TD_R217/bb_tmo:$PATH" dd_timeout_run 1 sleep 5 ) || rc_bb=$?
+		[ "$rc_bb" -eq 124 ]
+	fi
+	rc_ign=0
+	( { command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; dd_timeout_run 1 sh -c 'trap "" TERM; sleep 5' ) || rc_ign=$?
+	[ "$rc_ign" -eq 124 ]
 )
 
 # 6. mesh_udp_relay.lua RFC1918 is_local_client test
