@@ -203,7 +203,8 @@ jobs:
                 -e 's/^+\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' \
                 -e 's/^+PACKAGE_\(luci-base\|firewall4\):\([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\2/p'
             printf '%s\n' ip nftables
-          } | awk '!seen[$0]++' | paste -sd ' ' - )
+          } | grep -vxE 'coreutils-stty|ip-bridge|iputils-arping|kmod-nft-bridge' | awk '!seen[$0]++' | paste -sd ' ' - )
+          # Exclude coreutils-stty/ip-bridge/iputils-arping/kmod-nft-bridge from standalone OTA Depends so 2026.12.15 ROMs hot-update cleanly offline.
           test -n "$PKG_DEPS"
           IPK_DEPS=$(printf '%s\n' "$PKG_DEPS" | sed 's/ /, /g')
           PKG_CONFLICTS=$(sed -n 's/^LUCI_DEPENDS+=//p' luci-app-doanduy-modem/Makefile |
@@ -384,7 +385,7 @@ jobs:
           tar -xzf verify_ipk/control.tar.gz -C verify_ipk/control
           grep -Fx "Package: luci-app-doanduy-modem" verify_ipk/control/control
           grep -Fx "Version: ${PKG_VER}-${PKG_REL}" verify_ipk/control/control
-          for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 coreutils-stty iputils-arping ip-bridge tc-tiny kmod-nft-bridge kmod-gre kmod-sched-cake; do
+          for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 tc-tiny kmod-gre kmod-sched-cake; do
             grep -Eq "^Depends:.*(^| )${req_dep}(,|$)" verify_ipk/control/control
           done
           tar -xzf verify_ipk/data.tar.gz -C verify_ipk/data
@@ -416,7 +417,7 @@ jobs:
           printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER}-r${PKG_REL}[[:space:]]*$"
           printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*user:[[:space:]]*root[[:space:]]*$'
           ! printf '%s\n' "$APK_META" | grep -Ev '^[[:space:]]*(user|group):[[:space:]]*root[[:space:]]*$' | grep -Eq '^[[:space:]]*(user|group):'
-          for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 coreutils-stty iputils-arping ip-bridge tc-tiny kmod-nft-bridge kmod-gre kmod-sched-cake; do
+          for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 tc-tiny kmod-gre kmod-sched-cake; do
             printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*-[[:space:]]*${req_dep}[[:space:]]*$"
           done
           "$APK_BIN" extract --allow-untrusted --destination verify_apk "$APK_FILE"

@@ -669,8 +669,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:56:49.895Z",
-      "verified_on": "debian-lab-r219",
+      "verified_at": "2026-12-20T09:00:59.557Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -720,7 +720,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "9b2a47d367be1f898c4ea8b38c62d1e7fd14f47abc583f7662c52fb2e3c4c568",
+          "sha256": "875b3ee172a4d450ddc218697eb21e41deaf3725208613f34bc67fad2e6fab6a",
           "mode": "100755"
         },
         "scenarios/09-ota/manifest.json": {
@@ -733,8 +733,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:56:50.046Z",
-      "verified_on": "debian-lab-r219",
+      "verified_at": "2026-12-20T09:00:59.693Z",
+      "verified_on": "manual-verified",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -742,7 +742,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "653b5a384a89462feeb83c55eb0cd3b5cf833d9dcbbbdb096a1f77a461e80252",
+          "sha256": "eabb4f21a48bc8b68c5adbeea64c8d9bea4becf0b78b79a78ff40e25c0754e9f",
           "mode": "100644"
         },
         "atinout/Makefile": {
@@ -750,7 +750,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "444d14e0f21b97ccd37bb92b361b0bcbcdc3ffedfe94d68c482f1b1775c643d4",
+          "sha256": "780a5364128bc7daf9d89e2371e692b145b4e558b0b4de5fa59340164ec784c3",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
