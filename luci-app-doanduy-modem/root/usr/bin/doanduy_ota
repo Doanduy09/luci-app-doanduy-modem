@@ -650,8 +650,8 @@ PYLUA
 	local sdir="" stmp=""
 	sdir=$(dirname "$STATE_FILE")
 	mkdir -p "$sdir" 2>/dev/null || true
-	stmp=$(mktemp "${STATE_FILE}.tmp.XXXXXX" 2>/dev/null || printf '%s.tmp.%s' "$STATE_FILE" "$$")
-	cat << EOF > "$stmp"
+	stmp=$(mktemp "${STATE_FILE}.tmp.XXXXXX" 2>/dev/null) || return 1
+	cat << EOF > "$stmp" || { rm -f "$stmp"; return 1; }
 {
   "checked_at": $now,
   "board_name": "$(json_escape "$BOARD_NAME")",
@@ -695,8 +695,7 @@ PYLUA
   }
 }
 EOF
-	chmod 644 "$stmp" 2>/dev/null || true
-	mv -f "$stmp" "$STATE_FILE"
+	chmod 644 "$stmp" && mv -f "$stmp" "$STATE_FILE" || { rm -f "$stmp"; return 1; }
 	cat "$STATE_FILE"
 }
 
@@ -767,7 +766,7 @@ cmd_upgrade_app() {
 	else
 		set_job_state "checking" "Đang kiểm tra phiên bản App mới..." "app" 10
 	fi
-	cmd_check >/dev/null
+	cmd_check >/dev/null || { set_job_state error "Không thể làm mới dữ liệu OTA." check 0; return 1; }
 	local app_ok_chk app_err_msg avail url sha size fname cur new_v
 	app_ok_chk=$(jsonfilter -i "$STATE_FILE" -e '@.app.ok' 2>/dev/null || echo false)
 	app_err_msg=$(jsonfilter -i "$STATE_FILE" -e '@.app.error' 2>/dev/null || true)
@@ -843,7 +842,12 @@ cmd_upgrade_app() {
 		set_job_state "app_pre" "Đang cài App bảo vệ ${new_v} trước khi tải ROM..." "rom" 24
 	else
 		set_job_state "installing" "Đang cài đặt ${new_v} (giữ nguyên cấu hình WAN 5G/Mesh)..." "app" 85
-	fi
+	fi || {
+		rm -f "$tmp_pkg"
+		[ "$lock_held" -eq 1 ] || release_lock
+		echo '{"ok":false,"error":"job_write_failed"}'
+		return 1
+	}
 	: > /tmp/doanduy_ota_install.log 2>/dev/null || true
 	if ! /usr/bin/doanduy_pkg_helper.sh install "$tmp_pkg" 0 >/tmp/doanduy_ota_install.log 2>&1; then
 		rm -f "$tmp_pkg"
@@ -970,7 +974,7 @@ cmd_upgrade_rom() {
 	fi
 
 	set_job_state "checking" "Đang đối chiếu tem ROM (/rom/etc/doanduy_ota) & board..." "rom" 10
-	cmd_check >/dev/null
+	cmd_check >/dev/null || { set_job_state error "Không thể làm mới dữ liệu OTA." check 0; return 1; }
 	local rom_ok_chk rom_err_msg avail url sha size img cur_v new_v can_auto blk_reason app_av_pre
 	rom_ok_chk=$(jsonfilter -i "$STATE_FILE" -e '@.rom.ok' 2>/dev/null || echo false)
 	rom_err_msg=$(jsonfilter -i "$STATE_FILE" -e '@.rom.error' 2>/dev/null || true)
@@ -1095,6 +1099,14 @@ cmd_upgrade_rom() {
 		fi
 	fi
 
+	set_job_state "flashing" "Đã kiểm tra ảnh. Chuẩn bị nạp firmware (giữ cài đặt)..." "rom" 95 || {
+		rm -f "$fw_path"
+		[ "$nvr_was_running" -eq 1 ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
+		release_lock
+		echo '{"ok":false,"error":"job_write_failed"}'
+		return 1
+	}
+
 	# Cross-stack Wi-Fi guard: backup incompatible wireless config before jumping between mt_wifi and mac80211 so boot uci-defaults restores user SSID/key cleanly!
 	local _wcfg="${DOANDUY_OTA_WIRELESS_CFG:-/etc/config/wireless}" _rom_grp="" _rom_tag="" _rom_meta="" _cs_dir=""
 	_rom_grp=$(jsonfilter -i "$STATE_FILE" -e '@.rom.group' 2>/dev/null || true)
@@ -1123,7 +1135,6 @@ cmd_upgrade_rom() {
 		/usr/bin/doanduy_profile_backup auto_tg >/dev/null 2>&1 || true
 	fi
 	guard_procd_init_locks
-	set_job_state "flashing" "Đã kiểm tra an toàn 100%! Đang ghi Firmware & khởi động lại (giữ cài đặt)..." "rom" 95
 	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
 		trap - EXIT INT TERM
@@ -1253,7 +1264,7 @@ cmd_mesh_upgrade() {
 		echo "{\"started\":true,\"channel\":\"mesh_${kind}\"}"
 		return 0
 	fi
-	if ! acquire_lock; then
+	if [ "${LOCK_OWNED:-0}" != 1 ] && ! acquire_lock; then
 		echo "{\"ok\":false,\"channel\":\"mesh_${kind}\",\"error\":\"ota_locked\"}"
 		return 1
 	fi
@@ -1414,43 +1425,56 @@ cmd_cron_tick() {
 	local nh nm cur_h cur_m target_m now_m diff today
 	nh=$(printf '%s' "$CFG_NIGHT" | awk -F: '{print ($1+0)}')
 	nm=$(printf '%s' "$CFG_NIGHT" | awk -F: '{print ($2+0)}')
-	cur_h=$(date +%H | sed 's/^0//'); [ -n "$cur_h" ] || cur_h=0
-	cur_m=$(date +%M | sed 's/^0//'); [ -n "$cur_m" ] || cur_m=0
+	cur_h=$(date -d "@$now" +%H | sed 's/^0//'); [ -n "$cur_h" ] || cur_h=0
+	cur_m=$(date -d "@$now" +%M | sed 's/^0//'); [ -n "$cur_m" ] || cur_m=0
 	target_m=$((nh * 60 + nm))
 	now_m=$((cur_h * 60 + cur_m))
 	diff=$(( (now_m - target_m + 1440) % 1440 ))
 	[ "$diff" -le 45 ] || return 0
 
-	today=$(date +%Y-%m-%d)
+	# The same window may straddle midnight. Serialize the full app + ROM chain.
+	today=$(date -d "@$((now - diff * 60))" +%Y-%m-%d) || return 1
+	[ -n "$today" ] || return 1
 	[ "$LAST_AUTO_DATE" = "$today" ] && return 0
+	acquire_lock || return 1
+	trap 'release_lock' EXIT INT TERM
+	read_uci_cfg
+	[ "$LAST_AUTO_DATE" = "$today" ] && return 0
+	[ "$CFG_MODE" != manual ] || return 0
+	cmd_check >/dev/null || return 1
+	local app_av rom_av=false is_ctrl=0
+	[ "$(jsonfilter -i "$STATE_FILE" -e '@.app.ok')" = true ] || return 1
+	app_av=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available') || return 1
+	case "$app_av" in true|false) ;; *) return 1 ;; esac
+	if [ "$CFG_MODE" = auto_all ]; then
+		[ "$(jsonfilter -i "$STATE_FILE" -e '@.rom.ok')" = true ] || return 1
+		rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available') || return 1
+		case "$rom_av" in true|false) ;; *) return 1 ;; esac
+	fi
+	if [ "$CFG_MESH" = 1 ] && [ -r /tmp/auto_mesh_status.json ] &&
+	   [ "$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.role')" = controller ]; then
+		is_ctrl=1
+	fi
+	if [ "$app_av" = true ]; then
+		if [ "$is_ctrl" = 1 ]; then
+			cmd_mesh_upgrade app --auto || return 1
+		else
+			cmd_upgrade_app --lock-held || return 1
+		fi
+	fi
+	if [ "$rom_av" = true ]; then
+		if [ "$is_ctrl" = 1 ]; then
+			cmd_mesh_upgrade rom --auto || return 1
+		else
+			cmd_upgrade_rom --lock-held --auto || return 1
+		fi
+	fi
 	if command -v doanduy_uci_tx_ops_argv >/dev/null 2>&1; then
-		DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv doanduy_ota "set settings=ota" "set settings.last_auto_date=${today}" || true
+		DOANDUY_UCI_ALLOW_CREATE=1 doanduy_uci_tx_ops_argv doanduy_ota "set settings=ota" "set settings.last_auto_date=${today}"
 	else
-		uci -q set doanduy_ota.settings='ota' 2>/dev/null || true
-		uci -q set doanduy_ota.settings.last_auto_date="$today" 2>/dev/null || true
-		uci -q commit doanduy_ota 2>/dev/null || true
-	fi
-
-	cmd_check >/dev/null || true
-	local app_av rom_av is_ctrl=0
-	app_av=$(jsonfilter -i "$STATE_FILE" -e '@.app.update_available' 2>/dev/null || echo false)
-	rom_av=$(jsonfilter -i "$STATE_FILE" -e '@.rom.update_available' 2>/dev/null || echo false)
-	[ -r /tmp/auto_mesh_status.json ] && [ "$(jsonfilter -i /tmp/auto_mesh_status.json -e '@.role' 2>/dev/null)" = "controller" ] && is_ctrl=1
-
-	local _app_up_ok=1
-	if [ "$app_av" = "true" ]; then
-		if [ "$CFG_MESH" = "1" ] && [ "$is_ctrl" -eq 1 ]; then
-			cmd_mesh_upgrade app --auto || _app_up_ok=0
-		else
-			cmd_upgrade_app || _app_up_ok=0
-		fi
-	fi
-	if [ "$_app_up_ok" -eq 1 ] && [ "$CFG_MODE" = "auto_all" ] && [ "$rom_av" = "true" ]; then
-		if [ "$CFG_MESH" = "1" ] && [ "$is_ctrl" -eq 1 ]; then
-			cmd_mesh_upgrade rom --auto || true
-		else
-			cmd_upgrade_rom --auto || true
-		fi
+		uci -q set doanduy_ota.settings=ota &&
+		uci -q set doanduy_ota.settings.last_auto_date="$today" &&
+		uci -q commit doanduy_ota
 	fi
 }
 

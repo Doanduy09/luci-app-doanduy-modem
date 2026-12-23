@@ -2,8 +2,19 @@
 set -eu
 root=luci-app-doanduy-modem/root/usr
 eval "$(sed -n '/^_mesh_pick_wired_ip() {$/,/^}$/p' "$root/bin/auto_mesh")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+MESH_SYS_NET="$tmp/sys"
+mkdir -p "$MESH_SYS_NET/eth0"
+carrier="$MESH_SYS_NET/eth0/carrier"
+echo 1 > "$carrier"
 pick() { _mesh_pick_wired_ip eth0 192.168.1.11 "$1" "$2" 7; }
 if (PATH=/nonexistent; awk() { return 0; }; pick '' ''); then exit 1; fi
+arping() { echo 0 > "$carrier"; return 0; }
+if pick "" ""; then exit 1; fi
+arping() { return 0; }
+if pick "" ""; then exit 1; fi
+echo 1 > "$carrier"
 arping() { return 1; }
 if pick '' ''; then exit 1; fi
 arping() { return 2; }
@@ -38,8 +49,6 @@ echo 'PASS wired pool, gateway, topology, preferred IP, missing tool and probe e
 echo 'PASS wired preflight blocks exhausted static pool and preserves DHCP path'
 
 eval "$(sed -n '/^set_job_state() {$/,/^}$/p' "$root/bin/doanduy_ota")"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
 JOB_FILE="$tmp/job"
 json_escape() { printf '%s' "$1"; }
 chmod() { return 0; }
@@ -72,3 +81,47 @@ df() { printf 'header\nfs 100 30 70 30%% /\n'; }
 out=$(_ota_health)
 case "$out" in *secret*) exit 1 ;; *'"events":"350"'*'"tmp_kb":70'*) ;; *) echo "$out"; exit 1 ;; esac
 echo 'PASS health summary excludes raw logs'
+
+# One lock for both channels, one successful run per overnight window.
+(
+	export TZ=UTC0
+	STATE_FILE="$tmp/state"
+	: > "$tmp/mesh"
+	eval "$(sed -n '/^cmd_cron_tick() {$/,/^}$/p; /^cmd_mesh_upgrade() {$/,/^}$/p' "$root/bin/doanduy_ota" | sed 's|/tmp/auto_mesh_status.json|$tmp/mesh|g')"
+	read_uci_cfg() { CFG_INTERVAL=6; CFG_MESH=1; CFG_MODE=auto_all; CFG_NIGHT=23:25; }
+	date() {
+		case "$1" in
+			+%s) echo "$epoch" ;;
+			+%H|+%M) command date -u -d "@$epoch" "$1" ;;
+			*) command date "$@" ;;
+		esac
+	}
+	jsonfilter() {
+		case "$*" in
+			*peers*) : ;;
+			*role*) echo controller ;;
+			*checked_at*) echo "$epoch" ;;
+			*) echo true ;;
+		esac
+	}
+	lua() { :; }
+	cmd_notify() { :; }
+	cmd_check() { return "$failed"; }
+	acquire_lock() { [ "$LOCK_OWNED" = 0 ] || return 1; LOCK_OWNED=1; }
+	release_lock() { LOCK_OWNED=0; }
+	cmd_upgrade_app() { [ "$1" = --lock-held ] && calls="$calls A"; }
+	cmd_upgrade_rom() { [ "$1" = --lock-held ] && calls="$calls R"; }
+	doanduy_uci_tx_ops_argv() { LAST_AUTO_DATE="${3##*=}"; }
+	epoch=1798068600 failed=1 LOCK_OWNED=0 calls="" LAST_AUTO_DATE=""
+	if cmd_cron_tick; then exit 1; fi
+	[ -z "$LAST_AUTO_DATE$calls" ]
+	release_lock
+	failed=0
+	cmd_cron_tick
+	[ "$calls" = " A R" ] && [ "$LAST_AUTO_DATE" = 2026-12-23 ] || exit 1
+	release_lock
+	epoch=1798070400
+	cmd_cron_tick
+	[ "$calls" = " A R" ]
+)
+echo 'PASS overnight OTA retries, shared App/ROM lock and midnight deduplication'

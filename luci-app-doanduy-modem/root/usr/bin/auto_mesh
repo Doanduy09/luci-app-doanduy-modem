@@ -8686,9 +8686,10 @@ EOS
 # R7 P1 #6 & Carryover 6: NEVER take down live WAN/WAN6 or flush br-lan before snapshots & isolated UCI publications succeed!
 _mesh_pick_wired_ip() {
 	local dev="$1" gw="$2" pref="$3" topo="$4" seed="$5" prefix="${2%.*}"
-	local n=-1 ip
+	local n=-1 ip carrier="${MESH_SYS_NET:-/sys/class/net}/$1/carrier"
 	printf '%s\n' "$gw" | awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if($i!~/^[0-9]+$/ || $i>255) exit 1}' || return 1
 	command -v arping >/dev/null 2>&1 || return 1
+	[ "$(cat "$carrier" 2>/dev/null)" = 1 ] || return 1
 	# Configured IP, then .10-.49 and the MAC-rotated .50-.99 pool.
 	while [ "$n" -lt 90 ]; do
 		if [ "$n" -lt 0 ]; then
@@ -8703,6 +8704,7 @@ _mesh_pick_wired_ip() {
 		[ "$ip" != "$gw" ] || continue
 		case "$topo" in *"\"$ip\""*) continue ;; esac
 		if arping -D -I "$dev" -c 1 -w 1 "$ip" >/dev/null 2>&1; then
+			[ "$(cat "$carrier" 2>/dev/null)" = 1 ] || return 1
 			printf '%s\n' "$ip"
 			return 0
 		else
@@ -9142,11 +9144,8 @@ apply_wired_node_role() {
 	if [ "$target_tier" = "1" ] && _mesh_should_use_flat_l2; then
 		_use_flat_l2=1
 		_brsec=$(_mesh_get_brlan_dev_sec 2>/dev/null || true)
-		if [ -n "$_brsec" ] && [ "${cur_lan_ip%.*}" = "${target_gw%.*}" ] && [ "$cur_lan_ip" != "$target_gw" ] && _mesh_list_has_tok network "$_brsec" ports "$wan_dev"; then
-			_flat_lan_ip="$cur_lan_ip"
-		else
-			_flat_lan_ip="${target_gw%.*}.${oct:-10}"
-		fi
+		# Only publish the address verified on this uplink.
+		_flat_lan_ip="$target_ip"
 	fi
 	if [ "$_use_flat_l2" = "1" ] && [ -n "$_brsec" ]; then
 		_mesh_teardown_l2_tunnels "${FLAT_L2_NODE_TUN:-dd_l2_tun}"
@@ -13851,7 +13850,7 @@ reconcile_once() {
 			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
 			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && probe_wired_mesh_upstream; then
 				log_mesh "Phát hiện dây mạng nối tới Router Chính trên $WIRED_MESH_DEV -> Chuyển sang Mesh Dây tốc độ cao!"
-				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER"
+				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER" || { refresh_status_cache; return 1; }
 				refresh_status_cache
 				return 0
 			fi
@@ -14035,7 +14034,7 @@ reconcile_once() {
 				local _cur_mu_dev=""
 				_cur_mu_dev=$(_mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)
 				if [ -n "$_cur_mu_dev" ] && probe_wired_mesh_upstream >/dev/null 2>&1; then
-					apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "${WIRED_MESH_TIER:-1}"
+					apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "${WIRED_MESH_TIER:-1}" || { refresh_status_cache; return 1; }
 					refresh_status_cache
 					return 0
 				else
@@ -14077,7 +14076,7 @@ reconcile_once() {
 			fi
 			if [ -z "$wired_up_dev" ] && probe_wired_mesh_upstream; then
 				log_mesh "Phát hiện dây mạng nối tới Router Chính trên $WIRED_MESH_DEV -> Chuyển sang Mesh Dây dự phòng!"
-				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "${WIRED_MESH_TIER:-1}"
+				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "${WIRED_MESH_TIER:-1}" || { refresh_status_cache; return 1; }
 				refresh_status_cache
 				return 0
 			fi
@@ -14269,7 +14268,7 @@ reconcile_once() {
 		is_epoch_current "$my_epoch" || return 0
 		log_mesh "Phát hiện Router Mesh DOANDUY qua dây $WIRED_MESH_DEV ($WIRED_MESH_GW, tầng $WIRED_MESH_TIER) -> Tự động ghép Mesh Dây!"
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
-		apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER"
+		apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER" || { refresh_status_cache; return 1; }
 		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
 		return 0

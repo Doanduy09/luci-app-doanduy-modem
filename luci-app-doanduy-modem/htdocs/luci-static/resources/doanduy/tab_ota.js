@@ -100,14 +100,14 @@ return baseclass.extend({
 				function mib(k) { return k < 0 ? '—' : (k / 1024).toFixed(1) + ' MiB'; }
 				healthBox.textContent = '';
 				healthBox.appendChild(E('div', { class: 'cbi-section' }, [
-					E('strong', {}, 'Tình trạng hệ thống • ' + new Date().toLocaleTimeString()),
-					E('div', {}, 'RAM khả dụng ' + mib(report.available_kb) + ' / ' + mib(report.ram_kb) +
-						' · Tải 1 phút ' + report.load1 + ' (' + report.cores + ' lõi) · RPC ' + report.rpc_ms + ' ms'),
-					E('div', {}, 'CPU ' + (cpu === null ? '· Bấm Đo lại để xem mức dùng' : cpu + '% từ lần đo trước') +
-						' · Log Watchdog ' + (report.watchdog_log_bytes >= 0 ? Math.ceil(report.watchdog_log_bytes / 1024) + ' KiB' : '—')),
-					E('div', {}, 'Còn trống  /tmp ' + mib(report.tmp_kb) + ' · /overlay ' + mib(report.overlay_kb)),
-					E('div', {}, 'Watchdog gần đây · ' + (report.events.split('').map(function(n) { return labels[n]; }).join(' → ') || 'Chưa có dữ liệu')),
-					E('div', { style: 'color:#b45309' }, warnings.map(function(w) { return E('div', {}, w); })),
+					E('strong', {}, ['Tình trạng hệ thống • ' + new Date().toLocaleTimeString()]),
+					E('div', {}, ['RAM khả dụng ' + mib(report.available_kb) + ' / ' + mib(report.ram_kb) +
+						' · Tải 1 phút ' + report.load1 + ' (' + report.cores + ' lõi) · RPC ' + report.rpc_ms + ' ms']),
+					E('div', {}, ['CPU ' + (cpu === null ? '· Bấm Đo lại để xem mức dùng' : cpu + '% từ lần đo trước') +
+						' · Log Watchdog ' + (report.watchdog_log_bytes >= 0 ? Math.ceil(report.watchdog_log_bytes / 1024) + ' KiB' : '—')]),
+					E('div', {}, ['Còn trống  /tmp ' + mib(report.tmp_kb) + ' · /overlay ' + mib(report.overlay_kb)]),
+					E('div', {}, ['Watchdog gần đây · ' + (report.events.split('').map(function(n) { return labels[n]; }).join(' → ') || 'Chưa có dữ liệu')]),
+					E('div', { style: 'color:#b45309' }, warnings.map(function(w) { return E('div', {}, [w]); })),
 					E('button', { type: 'button', class: 'btn', click: loadHealth }, 'Đo lại'),
 					E('button', { type: 'button', class: 'btn', click: function() {
 						var url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));

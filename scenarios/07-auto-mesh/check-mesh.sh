@@ -878,6 +878,9 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   _verify_brlan_has_ip() { return 0; }
   safe_wifi_reload() { :; }
   _mesh_kick_stale_ap_clients() { :; }
+  MESH_SYS_NET="$fixture/wired_sys"
+  mkdir -p "$MESH_SYS_NET/eth0"
+  echo 1 > "$MESH_SYS_NET/eth0/carrier"
   apply_wired_node_role "eth0" "192.168.1.1" "1"
   [ "$(cat "$NODE_SVC_MODE_FILE")" = "l2_node" ]
   grep -q 'add_list cfg_brlan.ports=eth0' "$fixture/f14_uci_ops"
