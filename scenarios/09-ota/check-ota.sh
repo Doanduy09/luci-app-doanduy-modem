@@ -2,6 +2,11 @@
 # BusyBox ash mock regression test for /usr/bin/doanduy_ota
 set -eu
 
+sh scenarios/09-ota/check-stability.sh
+if command -v node >/dev/null 2>&1; then
+  node scenarios/09-ota/check-health.cjs
+fi
+
 TD=$(mktemp -d /tmp/dd_ota_test.XXXXXX)
 trap 'rm -rf "$TD"' EXIT
 

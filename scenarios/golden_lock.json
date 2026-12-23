@@ -405,8 +405,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:32:21.376Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-23T06:38:25.482Z",
+      "verified_on": "Local manifest, JS and Git sh syntax, mocked stability and health checks only. Pending full Linux suite and router tests.",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -456,7 +456,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json": {
-          "sha256": "9d3c061a512f6dfb1fe1c5681fadb0bc45fc4fc5d9b9393eaa93188e2df69483",
+          "sha256": "c3cbc8caead55055ca8ee99018c00286b4f4d47a1814d2a1bf8ca1d32666ddb0",
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/README.md": {
@@ -557,8 +557,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T02:49:31.938Z",
-      "verified_on": "debian-lab-r217",
+      "verified_at": "2026-12-23T07:02:07.539Z",
+      "verified_on": "Debian BusyBox ash Mesh and OTA checks, six ImmortalWrt function-level tests, isolated carrier loss and flock tests. No flashing.",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -572,7 +572,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "45d1ec2881f454e4993930c445d1a1bf74c90af4cd064a1b5ee4fe8d695e56a1",
+          "sha256": "985eab2fa61133b408cf8f176d837b95df1695622d77f6d98ffd546fc7a940a4",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -588,7 +588,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "d71dc0a34c280ad5dccfea1531a418845bd127128606508c8b5df0f0d7b32bb4",
+          "sha256": "c412f6a2ace2fa31e1d30a5f031d818c7d990b15d107b3ba8786c49d13d66feb",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -601,8 +601,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:32:21.549Z",
-      "verified_on": "debian-lab-r218",
+      "verified_at": "2026-12-23T07:02:07.913Z",
+      "verified_on": "Debian BusyBox ash Mesh and OTA checks, six ImmortalWrt function-level tests, isolated carrier loss and flock tests. No flashing.",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -628,7 +628,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "45d1ec2881f454e4993930c445d1a1bf74c90af4cd064a1b5ee4fe8d695e56a1",
+          "sha256": "985eab2fa61133b408cf8f176d837b95df1695622d77f6d98ffd546fc7a940a4",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -669,14 +669,14 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T09:00:59.557Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-23T07:02:08.280Z",
+      "verified_on": "Debian BusyBox ash Mesh and OTA checks, six ImmortalWrt function-level tests, isolated carrier loss and flock tests. No flashing.",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js": {
-          "sha256": "9bb19e61defb26f5515632ce7cb748f99464910ae0cc55203bf57b22e1f16f6b",
+          "sha256": "046c2d9211b9e9f12b6d3c097f3a2a79eab33f5824bf2c7ab18546ebf1c17b13",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/config/doanduy_ota": {
@@ -696,7 +696,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "622eac9e301c2af760751bdd43be43378129be573ccdfa200ba4f9397e060180",
+          "sha256": "859cc269369c765b1d8bde5c11b4da710c683f4643327e15181fed2e0703676f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {
@@ -708,7 +708,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
-          "sha256": "305850fcbe117163416fc039292c8c6e5d6e3cba38de270efef32ac68dd28e30",
+          "sha256": "d0b0ff4bc01ff99760f157545f4562f576b306e11286df7537dc781f3a87acf9",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota": {
@@ -719,9 +719,17 @@
           "sha256": "6b35d5288b1623782aaf7a9a7fe805b066e43e79b735d10ebfa0250bfe342373",
           "mode": "100644"
         },
+        "scenarios/09-ota/check-health.cjs": {
+          "sha256": "bc83c33a7209ae8a096d15d255a423baad20b3ac258f4b6cd759b396e56b88ce",
+          "mode": "100644"
+        },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "875b3ee172a4d450ddc218697eb21e41deaf3725208613f34bc67fad2e6fab6a",
+          "sha256": "0c31924f6f79711ea31a2ad972a58b988e9c54e8e3535ca1e81b41152c2ece2e",
           "mode": "100755"
+        },
+        "scenarios/09-ota/check-stability.sh": {
+          "sha256": "27b58a3918f4a07566210fbbc199b6a22a69a111cfc1f14ebd8a737bc9cd3233",
+          "mode": "100644"
         },
         "scenarios/09-ota/manifest.json": {
           "sha256": "f08d5742daf3acf17470ea9a2212e8d135f18fdea03934806c372520c0cbc633",
