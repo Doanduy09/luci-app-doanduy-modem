@@ -4,7 +4,14 @@
 
 ---
 
-## Phiên bản mã nguồn 2.9.0-r215
+## Phiên bản mã nguồn 2.9.0-r221
+
+- **Mesh dây** kiểm tra tín hiệu đường truyền trước và sau khi dò IP. Flat L2 sử dụng địa chỉ đã kiểm tra. Khi thiếu arping hoặc không xác nhận được IP trống, Mesh dừng cấp IP tĩnh. Nếu gặp cảnh báo này, kiểm tra gói iputils-arping trên thiết bị.
+- **OTA** dùng chung khóa cho chuỗi cập nhật App và ROM, xử lý lịch qua nửa đêm và dừng trước khi cài đặt nếu không ghi được trạng thái.
+- **Chẩn đoán** trong tab OTA hiển thị tải CPU, RAM, dung lượng trống, sự kiện Watchdog và cho tải báo cáo đã lọc.
+- Bản cập nhật này dành cho ứng dụng LuCI. Các công cụ mô phỏng USB và PCIe chạy riêng trên máy chủ lab.
+
+### Các thay đổi trước đây
 
 - **r215** gia cố toàn diện chuẩn Zero-Defect (`CI Supply-Chain, Packaging, Core Shared Manifests, ACL & Runtime Hardening`):
   - Ghim cứng `PKG_HASH` SHA-256 tarball cố định cho `atinout`, ghim SHA-256 `apk-tools-static` từ nhánh Alpine stable + đóng gói `.apk` rootless UID/GID `0:0` không dùng `sudo`, giữ trọn gói phụ thuộc runtime điều kiện (`ucode*`, `ip-bridge`, `tc-tiny`, `kmod-nft-bridge`, `kmod-gre`, `kmod-sched-cake`) cho gói `.ipk`/`.apk` rời, tách quyền RPCD ACL (`luci-app-doanduy-modem` & `luci-app-doanduy-modem-admin`) và phủ kín 100% 10 nhóm kịch bản `00..09` dưới cổng CI Golden Lock.

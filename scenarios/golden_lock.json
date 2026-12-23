@@ -741,8 +741,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T09:00:59.693Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-23T07:21:49.031Z",
+      "verified_on": "r221 release metadata only. Main 72a1fcc passed GitHub Actions 51272029857.",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -758,7 +758,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "780a5364128bc7daf9d89e2371e692b145b4e558b0b4de5fa59340164ec784c3",
+          "sha256": "0fa85e68cd5dd5e8c9cffbfc36cc37fe0996bbdf6c71cea2000e8121f7fde4be",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
