@@ -3,6 +3,7 @@
 'require rpc';
 'require ui';
 
+var callHealth = rpc.declare({ object: 'doanduy.ota', method: 'health', expect: {} });
 var callOtaStatus      = rpc.declare({ object: 'doanduy.ota', method: 'status', expect: {} });
 var callOtaCheck       = rpc.declare({ object: 'doanduy.ota', method: 'check', expect: {} });
 var callOtaSetConfig   = rpc.declare({ object: 'doanduy.ota', method: 'setConfig', params: ['mode', 'night_time', 'check_interval_hours', 'telegram_notify', 'auto_mesh_leaves'], expect: {} });
@@ -67,6 +68,59 @@ function shortSha(s) {
 
 return baseclass.extend({
 	renderPane: function(sharedCtx) {
+		var previousCpu = null, healthPending = false;
+		var healthBox = E('div', { style: 'margin-bottom:14px;line-height:1.7' });
+		function loadHealth() {
+			if (healthPending) return;
+			healthPending = true;
+			var start = Date.now();
+			return callHealth().then(function(h) {
+				if (!h || !h.ram_kb) throw new Error();
+				var ticks = +h.ticks, idle = +h.idle, cpu = null;
+				if (previousCpu && ticks > previousCpu.ticks && idle >= previousCpu.idle && idle - previousCpu.idle <= ticks - previousCpu.ticks)
+					cpu = Math.round(100 * (1 - (idle - previousCpu.idle) / (ticks - previousCpu.ticks)));
+				previousCpu = { ticks: ticks, idle: idle };
+				var report = {
+					cpu_percent: cpu, watchdog_log_bytes: +h.log_bytes,
+					ram_kb: +h.ram_kb, available_kb: +h.available_kb, load1: +h.load1, cores: +h.cores,
+					tmp_kb: +h.tmp_kb, overlay_kb: +h.overlay_kb, rpc_ms: Date.now() - start,
+					missing: ['arping', 'bridge', 'stty'].filter(function(k) {
+						return String(h.missing).split(/\s+/).indexOf(k) >= 0;
+					}),
+					nft_bridge: ['installed', 'loaded'].indexOf(h.nft_bridge) >= 0 ? h.nft_bridge : 'unknown',
+					events: String(h.events || '').replace(/[^0-5]/g, '').slice(-8)
+				};
+				var labels = ['Chưa phục hồi', 'Phục hồi tầng 1', 'Phục hồi tầng 2', 'Phục hồi tầng 3', 'Phục hồi tầng 4', 'WWAN chưa nhận IP'];
+				var packages = { arping: 'iputils-arping (Mesh dây cần kiểm tra IP)', bridge: 'ip-bridge', stty: 'coreutils-stty' };
+				var warnings = report.missing.map(function(k) { return 'Thiếu ' + k + ' — kiểm tra ' + packages[k]; });
+				if (report.nft_bridge === 'unknown') warnings.push('Chưa xác minh được kmod-nft-bridge trên firmware này.');
+				if (report.available_kb >= 0 && report.available_kb < report.ram_kb / 10) warnings.push('RAM khả dụng dưới 10%.');
+				if (report.tmp_kb >= 0 && report.tmp_kb < 8192) warnings.push('/tmp còn dưới 8 MiB.');
+				if (report.overlay_kb >= 0 && report.overlay_kb < 4096) warnings.push('/overlay còn dưới 4 MiB.');
+				function mib(k) { return k < 0 ? '—' : (k / 1024).toFixed(1) + ' MiB'; }
+				healthBox.textContent = '';
+				healthBox.appendChild(E('div', { class: 'cbi-section' }, [
+					E('strong', {}, 'Tình trạng hệ thống • ' + new Date().toLocaleTimeString()),
+					E('div', {}, 'RAM khả dụng ' + mib(report.available_kb) + ' / ' + mib(report.ram_kb) +
+						' · Tải 1 phút ' + report.load1 + ' (' + report.cores + ' lõi) · RPC ' + report.rpc_ms + ' ms'),
+					E('div', {}, 'CPU ' + (cpu === null ? '· Bấm Đo lại để xem mức dùng' : cpu + '% từ lần đo trước') +
+						' · Log Watchdog ' + (report.watchdog_log_bytes >= 0 ? Math.ceil(report.watchdog_log_bytes / 1024) + ' KiB' : '—')),
+					E('div', {}, 'Còn trống  /tmp ' + mib(report.tmp_kb) + ' · /overlay ' + mib(report.overlay_kb)),
+					E('div', {}, 'Watchdog gần đây · ' + (report.events.split('').map(function(n) { return labels[n]; }).join(' → ') || 'Chưa có dữ liệu')),
+					E('div', { style: 'color:#b45309' }, warnings.map(function(w) { return E('div', {}, w); })),
+					E('button', { type: 'button', class: 'btn', click: loadHealth }, 'Đo lại'),
+					E('button', { type: 'button', class: 'btn', click: function() {
+						var url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+						var a = document.createElement('a');
+						a.href = url;
+						a.download = 'doanduy-health.json';
+						a.click();
+						setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+					} }, 'Tải báo cáo ẩn danh')
+				]));
+			}).catch(function() { healthBox.textContent = 'Chưa đọc được thông số hệ thống. Hãy kiểm tra phiên bản RPC và quyền truy cập.'; }).then(function() { healthPending = false; });
+		}
+
 		var statusBox = E('div', { style: 'margin-bottom:14px;' }, '⏳ Đang tải trạng thái OTA...');
 		var cardsRow  = E('div', { style: 'display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; margin-bottom:16px;' });
 		var meshBox   = E('div', { style: 'margin-bottom:16px;' });
@@ -393,6 +447,7 @@ return baseclass.extend({
 		var pane = E('div', { class: 'cbi-section', style: 'display:none; padding:18px 20px; background:#ffffff; border-radius:10px; border:1px solid #e2e8f0;' }, [
 			E('h3', { style: 'margin:0 0 12px 0; font-size:17.5px; font-weight:800; color:#1e293b;' }, '🔄 Cập Nhật Hệ Thống OTA (App & Firmware ROM)'),
 			statusBox,
+			healthBox,
 			logBox,
 			cardsRow,
 			meshBox,
@@ -408,7 +463,7 @@ return baseclass.extend({
 				]));
 			});
 		}
-		pane._onShow = loadOtaStatus;
+		pane._onShow = function() { loadOtaStatus(); loadHealth(); };
 		return pane;
 	}
 });

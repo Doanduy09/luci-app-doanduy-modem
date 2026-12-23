@@ -733,7 +733,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   sed -n '/^_mesh_get_brlan_dev_sec() {$/,/^_spawn_delayed_node_net_worker() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
   sed -n '/^flush_brlan_master_subnet() {$/,/^}/p' "$auto_mesh" >> "$f14"
   sed -n '/^release_wired_wan_uplink() {$/,/^check_direct_internet() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
-  sed -n '/^apply_wired_node_role() {$/,/^apply_node_role() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
+  sed -n '/^_mesh_pick_wired_ip() {$/,/^apply_node_role() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
   sed -n '/^apply_node_role() {$/,/^_mesh_unmesh_wireless_preflight() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
   sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' >> "$f14"
 
@@ -836,6 +836,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   CFG_TOPOLOGY="auto"; MOCK_MWAN_EN=0; MOCK_INET=0
   WIRED_MESH_TOPO=""
   rm -f "$WIRED_WAN_MARKER" "$fixture/f14_uci_ops" "$fixture/f14_logs"
+  _get_role_epoch() { echo "0"; }
   _bump_role_epoch() { echo "1"; }
   get_mesh_cfg() { CFG_TOPOLOGY="auto"; CFG_NODE_IP="192.168.1.10"; }
   clear_mesh_mgmt_aliases() { :; }

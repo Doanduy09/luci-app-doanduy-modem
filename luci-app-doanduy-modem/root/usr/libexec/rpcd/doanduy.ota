@@ -18,12 +18,48 @@ _ota_json_get() {
 	fi
 }
 
+# Only fixed labels and numbers leave the router. Never return raw log lines.
+_ota_health() {
+	local log_bytes=-1 tool missing="" events="" tmp="" flash="" bridge="unknown"
+	for tool in arping bridge stty; do
+		command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+	done
+	if [ -d /sys/module/nf_tables_bridge ] || [ -d /sys/module/nft_bridge ]; then
+		bridge=loaded
+	elif [ -f "/lib/modules/$(uname -r)/nf_tables_bridge.ko" ]; then
+		bridge=installed
+	fi
+	tmp=$(df -Pk /tmp 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/ {print $4}')
+	flash=$(df -Pk /overlay 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/ {print $4}')
+	if [ -f /var/run/doanduy/smart_watchdog.log ]; then
+		log_bytes=$(wc -c < /var/run/doanduy/smart_watchdog.log 2>/dev/null || echo -1)
+	fi
+	events=$(tail -c 32768 /var/run/doanduy/smart_watchdog.log 2>/dev/null | awk '
+		/\[Tầng [1-4] Thành Công\]/ {split($0,a,/\[Tầng /); e[i++%8]=substr(a[2],1,1)+0; next}
+		/\[Tầng 4 Báo Cáo\]/ {e[i++%8]=0; next}
+		/không nhận IP|chưa nhận IP/ {e[i++%8]=5}
+		END {for(j=i>8?i-8:0;j<i;j++) printf "%d",e[j%8]}')
+	LC_ALL=C awk -v log_bytes="$log_bytes" -v missing="$missing" -v bridge="$bridge" -v tmp="$tmp" -v flash="$flash" -v events="$events" '
+		FILENAME=="/proc/meminfo" && $1=="MemAvailable:" {free=$2}
+		FILENAME=="/proc/meminfo" && $1=="MemTotal:" {total=$2}
+		FILENAME=="/proc/loadavg" {load=$1}
+		FILENAME=="/proc/stat" && $1=="cpu" {for (i=2;i<=9;i++) ticks+=$i; idle=$5+$6}
+		FILENAME=="/proc/stat" && $1~/^cpu[0-9]+$/ {cores++}
+		END {
+			printf "{\"ticks\":%.0f,\"idle\":%.0f,\"log_bytes\":%d,",ticks,idle,log_bytes
+			printf "\"missing\":\"%s\",\"nft_bridge\":\"%s\",\"events\":\"%s\",",missing,bridge,events
+			printf "\"ram_kb\":%d,\"available_kb\":%d,\"load1\":%.2f,\"cores\":%d,",total,free==""?-1:free,load,cores
+			printf "\"tmp_kb\":%d,\"overlay_kb\":%d}\n",tmp==""?-1:tmp,flash==""?-1:flash
+		}' /proc/meminfo /proc/loadavg /proc/stat
+}
+
 case "$1" in
 	list)
-		echo '{"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"}}'
+		echo '{"health":{},"status":{},"check":{},"setConfig":{"mode":"str","night_time":"str","check_interval_hours":"int","telegram_notify":"str","auto_mesh_leaves":"str"},"upgradeApp":{"force":"bool"},"upgradeRom":{"force":"bool"},"meshCheck":{},"meshUpgrade":{"kind":"str"},"exportProfile":{},"importProfile":{"b64":"str"}}'
 		;;
 	call)
 		case "$2" in
+			health) _ota_health ;;
 			status)
 				exec "$OTA_BIN" status
 				;;

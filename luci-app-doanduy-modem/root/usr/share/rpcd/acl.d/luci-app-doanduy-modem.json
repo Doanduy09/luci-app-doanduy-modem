@@ -14,7 +14,7 @@
 				"doanduy.mesh": [ "status", "getDetails", "getVitals" ],
 				"doanduy.mwan": [ "status", "diagBundle", "netMatrix", "pwStatus", "fixSubnetStatus" ],
 				"doanduy.smarthome": [ "status" ],
-				"doanduy.ota": [ "status", "check", "meshCheck" ],
+				"doanduy.ota": [ "health", "status", "check", "meshCheck" ],
 				"network.interface": [ "dump", "status" ],
 				"uci": [ "get", "changes" ]
 			},
@@ -47,7 +47,7 @@
 				"doanduy.rf": [ "getStatus" ],
 				"doanduy.remote": [ "status" ],
 				"doanduy.vault": [ "get", "scanCameras", "scanNas" ],
-				"doanduy.ota": [ "status", "check", "meshCheck" ]
+				"doanduy.ota": [ "health", "status", "check", "meshCheck" ]
 			},
 			"uci": [ "network", "system", "firewall", "dhcp", "wireless", "doanduy", "doanduy_mesh", "doanduy_mwan", "doanduy_access", "doanduy_ota", "doanduy_smarthome" ]
 		},

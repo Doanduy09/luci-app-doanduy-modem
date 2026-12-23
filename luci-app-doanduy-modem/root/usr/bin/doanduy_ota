@@ -326,11 +326,11 @@ set_job_state() {
 	local st="$1" msg="$2" ch="$3" pct="$4" jdir="" jtmp=""
 	jdir=$(dirname "$JOB_FILE")
 	mkdir -p "$jdir" 2>/dev/null || true
-	jtmp=$(mktemp "${JOB_FILE}.tmp.XXXXXX" 2>/dev/null || printf '%s.tmp.%s' "$JOB_FILE" "$$")
+	jtmp=$(mktemp "${JOB_FILE}.tmp.XXXXXX" 2>/dev/null) || return 1
 	printf '{"state":"%s","channel":"%s","progress":%d,"message":"%s","ts":%d}\n' \
-		"$(json_escape "$st")" "$(json_escape "$ch")" "${pct:-0}" "$(json_escape "$msg")" "$(date +%s)" > "$jtmp"
-	chmod 644 "$jtmp" 2>/dev/null || true
-	mv -f "$jtmp" "$JOB_FILE"
+		"$(json_escape "$st")" "$(json_escape "$ch")" "${pct:-0}" "$(json_escape "$msg")" "$(date +%s)" > "$jtmp" &&
+	chmod 644 "$jtmp" &&
+	mv -f "$jtmp" "$JOB_FILE" || { rm -f "$jtmp"; return 1; }
 }
 
 read_uci_cfg() {
