@@ -669,8 +669,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-23T07:02:08.280Z",
-      "verified_on": "Debian BusyBox ash Mesh and OTA checks, six ImmortalWrt function-level tests, isolated carrier loss and flock tests. No flashing.",
+      "verified_at": "2026-12-23T07:26:48.459Z",
+      "verified_on": "Exact r221 Makefile release assertion, no change to router code",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -724,7 +724,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "0c31924f6f79711ea31a2ad972a58b988e9c54e8e3535ca1e81b41152c2ece2e",
+          "sha256": "484c5c18ef53eb2af47c81502bac4a2906f4fd0f398ece244e2964a25609e0c5",
           "mode": "100755"
         },
         "scenarios/09-ota/check-stability.sh": {
