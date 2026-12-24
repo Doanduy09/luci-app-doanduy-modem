@@ -124,7 +124,7 @@ return view.extend({
 
         smsPaneNode = tabSms.renderPane(sharedCtx);
         function deferredPane(module, loadData, visible) {
-            var host = E('div', { style: 'display: none;' }, _('Loading…'));
+            var host = E('div', { style: 'display: none;' }, [_('Loading…')]);
             var pane, pending;
             host._onShow = function() {
                 if (pane) {
@@ -142,7 +142,7 @@ return view.extend({
                 }).catch(function() {
                     pending = false;
                     if (!pane && root.isConnected)
-                        host.replaceChildren(E('button', { type: 'button', class: 'btn', click: host._onShow }, _('Retry')));
+                        host.replaceChildren(E('button', { type: 'button', class: 'btn', click: host._onShow }, [_('Retry')]));
                 });
             };
             return host;

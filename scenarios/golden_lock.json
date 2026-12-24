@@ -405,14 +405,14 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-24T15:00:26.192Z",
-      "verified_on": "r222 JS syntax and nine virtual-clock cases locally. Linux checks via PR CI. No router test.",
+      "verified_at": "2026-12-24T15:06:35.380Z",
+      "verified_on": "r222 JS syntax, nine virtual-clock cases and LuCI dynamic children audit locally. No router test.",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js": {
-          "sha256": "64536f089deeb8e390aa4a8aa869a5c29dc6d457ba4a3ec792a0e0cb1900877f",
+          "sha256": "d86ee4a2f428860f8ffdbaeec57fd4c937b8b73e69a6e2fb93b4854db8d2d99e",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
