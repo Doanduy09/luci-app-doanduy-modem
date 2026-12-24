@@ -50,11 +50,7 @@ return view.extend({
         return Promise.all([
             withTimeout(callSMSInfo(), 8500, {}),
             withTimeout(callGetPorts(), 8500, {}),
-            withTimeout(callSimGetState(), 6500, {}),
-            withTimeout(callGetSentinelConfig(), 4500, {}),
-            withTimeout(callRemoteStatus(), 4000, { _load_incomplete: true }),
-            withTimeout(callRfStatus(), 8500, {}),
-            withTimeout(callOtaStatus(), 3500, {})
+            withTimeout(callSimGetState(), 6500, {})
         ]);
     },
 
@@ -63,18 +59,10 @@ return view.extend({
         var portsData      = data[1] || {};
         var cellRes        = {};
         var simMgrData     = data[2] || {};
-        var sentinelConfig = data[3] || {};
-        var remoteState    = data[4] || {};
-        var rfStatus       = data[5] || {};
-        var otaStatus      = data[6] || {};
-
-        var activePort = (rfStatus && rfStatus.at_probe_ok === true && rfStatus.at_port && rfStatus.at_port.indexOf('/dev/') !== -1)
-            ? rfStatus.at_port
-            : ((portsData && portsData.current_port && portsData.current_port.indexOf('/dev/') !== -1)
-                ? portsData.current_port
-                : ((smsRes && smsRes.port && smsRes.port.indexOf('/dev/') !== -1)
-                    ? smsRes.port
-                    : 'Chưa tìm thấy cổng AT'));
+        var missingPort = 'Chưa tìm thấy cổng AT';
+        var activePort = [portsData.current_port, smsRes.port].find(function(port) {
+            return typeof port === 'string' && port.indexOf('/dev/') === 0;
+        }) || missingPort;
         var portListeners = [];
 
         if (typeof document !== 'undefined' && document.head && !document.getElementById('dd-luci-compact-css')) {
@@ -120,9 +108,7 @@ return view.extend({
             portsData: portsData,
             cellRes: cellRes,
             simMgrData: simMgrData,
-            sentinelConfig: sentinelConfig,
-            remoteState: remoteState,
-            rfStatus: rfStatus,
+            rfStatus: {},
             embeddedInMergedTab: true,
             getActivePort: function() { return activePort; },
             setActivePort: function(newP) {
@@ -137,7 +123,64 @@ return view.extend({
         };
 
         smsPaneNode = tabSms.renderPane(sharedCtx);
-        modemPaneNode = tabModem.renderPane(sharedCtx);
+        function deferredPane(module, loadData, visible) {
+            var host = E('div', { style: 'display: none;' }, [_('Loading…')]);
+            var pane, pending;
+            host._onShow = function() {
+                if (pane) {
+                    if (pane._onShow) pane._onShow();
+                    return;
+                }
+                if (pending) return;
+                pending = true;
+                Promise.resolve().then(loadData).then(function() {
+                    if (!root.isConnected) return;
+                    pane = module.renderPane(sharedCtx);
+                    pane.style.display = 'block';
+                    host.replaceChildren(pane);
+                    if (visible() && pane._onShow) pane._onShow();
+                }).catch(function() {
+                    pending = false;
+                    if (!pane && root.isConnected)
+                        host.replaceChildren(E('button', { type: 'button', class: 'btn', click: host._onShow }, [_('Retry')]));
+                });
+            };
+            return host;
+        }
+
+        var rfReady;
+        function loadRf() {
+            if (!rfReady) {
+                rfReady = withTimeout(Promise.resolve().then(callRfStatus), 8500, {}).then(function(status) {
+                    if (!root.isConnected) return;
+                    sharedCtx.rfStatus = status;
+                    if (activePort === missingPort && status.at_probe_ok === true &&
+                        typeof status.at_port === 'string' && status.at_port.indexOf('/dev/') === 0)
+                        sharedCtx.setActivePort(status.at_port);
+                    // The SMS summary was rendered before RF became available.
+                    if (status.imei && smsPaneNode.querySelectorAll)
+                        smsPaneNode.querySelectorAll('span').forEach(function(el) {
+                            if (el.textContent === 'IMEI: Chưa đọc IMEI')
+                                el.textContent = 'IMEI: ' + status.imei;
+                        });
+                });
+            }
+            return rfReady;
+        }
+        modemPaneNode = deferredPane(tabModem, loadRf, function() {
+            return currentMainTab === 'modem_sim' && currentSubTab === 'rf';
+        });
+
+        function loadSentinel() {
+            return Promise.all([
+                withTimeout(Promise.resolve().then(callGetSentinelConfig), 4500, null),
+                withTimeout(Promise.resolve().then(callRemoteStatus), 4000, { _load_incomplete: true })
+            ]).then(function(values) {
+                if (!values[0]) throw new Error('Sentinel unavailable');
+                sharedCtx.sentinelConfig = values[0];
+                sharedCtx.remoteState = values[1];
+            });
+        }
 
         subBtnSms = E('button', {
             type: 'button',
@@ -186,7 +229,7 @@ return view.extend({
             modem_sim: mergedModemSimPane,
             mwan:      tabMwan.renderPane(sharedCtx),
             mesh:      tabMesh.renderPane(sharedCtx),
-            sentinel:  tabSentinel.renderPane(sharedCtx),
+            sentinel:  deferredPane(tabSentinel, loadSentinel, function() { return currentMainTab === 'sentinel'; }),
             smarthome: smarthome.renderPane(),
             ota:       tabOta.renderPane(sharedCtx)
         };
@@ -226,23 +269,27 @@ return view.extend({
             navBar.appendChild(btn);
         });
 
-        var otaState = otaStatus && otaStatus.state || {};
-        var hasAppUpd = !!(otaState.app && otaState.app.update_available);
-        var hasRomUpd = !!(otaState.rom && otaState.rom.update_available);
-        var otaTopBanner = (hasAppUpd || hasRomUpd) ? E('div', {
-            style: 'margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid #f59e0b; background: #fffbeb; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;'
-        }, [
-            E('span', { style: 'font-weight: 700; color: #92400e; font-size: 13px;' }, [
-                '🔔 Có bản cập nhật mới: ' + [hasAppUpd ? ('App ' + otaState.app.latest) : '', hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''].filter(Boolean).join(' • ')
-            ]),
-            E('button', {
-                class: 'btn cbi-button-apply',
-                click: function() { switchSubTab('ota'); }
-            }, '🔄 Mở trang Cập Nhật OTA')
-        ]) : E('span');
+        var banner = E('div');
+        function showUpdate(otaStatus) {
+            var otaState = otaStatus && otaStatus.state || {};
+            var hasAppUpd = !!(otaState.app && otaState.app.update_available);
+            var hasRomUpd = !!(otaState.rom && otaState.rom.update_available);
+            var otaTopBanner = (hasAppUpd || hasRomUpd) ? E('div', {
+                style: 'margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid #f59e0b; background: #fffbeb; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;'
+            }, [
+                E('span', { style: 'font-weight: 700; color: #92400e; font-size: 13px;' }, [
+                    '🔔 Có bản cập nhật mới: ' + [hasAppUpd ? ('App ' + otaState.app.latest) : '', hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''].filter(Boolean).join(' • ')
+                ]),
+                E('button', {
+                    class: 'btn cbi-button-apply',
+                    click: function() { switchSubTab('ota'); }
+                }, '🔄 Mở trang Cập Nhật OTA')
+            ]) : E('span');
+            banner.appendChild(otaTopBanner);
+        }
 
-        return E('div', { class: 'cbi-map', style: 'padding: 10px 0;' }, [
-            otaTopBanner,
+        var root = E('div', { class: 'cbi-map', style: 'padding: 10px 0;' }, [
+            banner,
             navBar,
             tabPanes.modem_sim,
             tabPanes.mwan,
@@ -251,6 +298,15 @@ return view.extend({
             tabPanes.smarthome,
             tabPanes.ota
         ]);
+        // Start after render so LuCI cannot batch these with the initial SMS requests.
+        setTimeout(function() {
+            if (!root.isConnected) return;
+            loadRf();
+            withTimeout(Promise.resolve().then(callOtaStatus), 3500, {}).then(function(status) {
+                if (root.isConnected) showUpdate(status);
+            });
+        }, 0);
+        return root;
     },
 
     handleSaveApply: null,

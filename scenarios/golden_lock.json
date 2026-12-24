@@ -405,14 +405,14 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-23T06:38:25.482Z",
-      "verified_on": "Local manifest, JS and Git sh syntax, mocked stability and health checks only. Pending full Linux suite and router tests.",
+      "verified_at": "2026-12-24T15:06:35.380Z",
+      "verified_on": "r222 JS syntax, nine virtual-clock cases and LuCI dynamic children audit locally. No router test.",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js": {
-          "sha256": "30d7c1a3d743cedd6ec26a2ac9f030036c53a5691b70847c41f9c7a59d397e8a",
+          "sha256": "d86ee4a2f428860f8ffdbaeec57fd4c937b8b73e69a6e2fb93b4854db8d2d99e",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem": {
@@ -669,8 +669,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-23T07:26:48.459Z",
-      "verified_on": "Exact r221 Makefile release assertion, no change to router code",
+      "verified_at": "2026-12-24T15:00:26.369Z",
+      "verified_on": "r222 JS syntax and nine virtual-clock cases locally. Linux checks via PR CI. No router test.",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -724,7 +724,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "484c5c18ef53eb2af47c81502bac4a2906f4fd0f398ece244e2964a25609e0c5",
+          "sha256": "c13e40ea361f66bac152757c501b51ddcead87f11f01ba86a8f88790c91765a6",
           "mode": "100755"
         },
         "scenarios/09-ota/check-stability.sh": {
@@ -741,8 +741,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-23T07:21:49.031Z",
-      "verified_on": "r221 release metadata only. Main 72a1fcc passed GitHub Actions 51272029857.",
+      "verified_at": "2026-12-24T15:27:40.403Z",
+      "verified_on": "r222 Alpine apk-tools-static 3.0.15-r0 SHA256 matched across two mirrors and apk.static RSA SHA256 signature verified locally.",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -750,7 +750,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "eabb4f21a48bc8b68c5adbeea64c8d9bea4becf0b78b79a78ff40e25c0754e9f",
+          "sha256": "c63a473b77a56b109f93d2192ab629e1b920d57eb18495040c22d03959283854",
           "mode": "100644"
         },
         "atinout/Makefile": {
@@ -758,7 +758,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "0fa85e68cd5dd5e8c9cffbfc36cc37fe0996bbdf6c71cea2000e8121f7fde4be",
+          "sha256": "9d1ee02b04eac6796299d3d8f02a6d1b7fc1624f601b5bd5e22981bd8abdbd60",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
