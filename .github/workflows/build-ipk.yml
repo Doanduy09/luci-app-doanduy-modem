@@ -313,8 +313,8 @@ jobs:
           cp -a build_staging/base/. build_staging/apk/data/
 
           # Download pinned Alpine stable apk-tools v3 static binary with strict SHA-256 verification
-          APK_STATIC_URL="https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-3.0.13-r0.apk"
-          APK_STATIC_SHA256="69bed81c8fb0912e5fd0e069804d148dfcca6f00cc004b50c87cf68246a7461f"
+          APK_STATIC_URL="https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-3.0.15-r0.apk"
+          APK_STATIC_SHA256="3c82b5702b799eae126d4d4f5a794fa46e17d98d35512ef19f104593102994ca"
           curl -fsSL -o build_staging/apk_bin/apk-tools-static.apk "$APK_STATIC_URL"
           echo "${APK_STATIC_SHA256}  build_staging/apk_bin/apk-tools-static.apk" | sha256sum -c -
           tar -xzf build_staging/apk_bin/apk-tools-static.apk -C build_staging/apk_bin sbin/apk.static

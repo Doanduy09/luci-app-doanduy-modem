@@ -741,8 +741,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-24T15:00:26.534Z",
-      "verified_on": "r222 JS syntax and nine virtual-clock cases locally. Linux checks via PR CI. No router test.",
+      "verified_at": "2026-12-24T15:27:40.403Z",
+      "verified_on": "r222 Alpine apk-tools-static 3.0.15-r0 SHA256 matched across two mirrors and apk.static RSA SHA256 signature verified locally.",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -750,7 +750,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "eabb4f21a48bc8b68c5adbeea64c8d9bea4becf0b78b79a78ff40e25c0754e9f",
+          "sha256": "c63a473b77a56b109f93d2192ab629e1b920d57eb18495040c22d03959283854",
           "mode": "100644"
         },
         "atinout/Makefile": {
