@@ -8,6 +8,7 @@ MODEM_CTRL="luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl"
 
 # 1. Syntax checks across POSIX sh / dash / bash
 sh -n "$DIALER"
+sh "$(dirname "$0")/../../tests/test-smart-apn.sh"
 sh -n "$UNPARK"
 sh -n "$MODEM_CTRL"
 if command -v dash >/dev/null 2>&1; then

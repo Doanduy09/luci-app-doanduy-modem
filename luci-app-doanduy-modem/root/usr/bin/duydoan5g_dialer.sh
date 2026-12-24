@@ -43,6 +43,7 @@ LSUSB_REC_PROTO=""; LSUSB_VIDPID=""; LSUSB_DESC=""; LSUSB_HOSTLESS_DHCP=0
 
 sanitize_at_val() { printf '%s' "$1" | tr -d '"\r\n;\\'; }
 apn=$(sanitize_at_val "$apn")
+configured_apn="$apn"
 username=$(sanitize_at_val "$username")
 password=$(sanitize_at_val "$password")
 pincode=$(printf '%s' "$pincode" | tr -cd '0-9')
@@ -4872,7 +4873,7 @@ reexec_on_vanish() {
             export DUYDOAN5G_CRED_FILE="$cred_f"
         fi
     fi
-    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device" "$wwan_proto"
+    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$configured_apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device" "$wwan_proto"
 }
 
 run_mtk_pcie_dial() {
@@ -4987,7 +4988,7 @@ smart_mccmnc_default_apn() {
 }
 
 smart_apn_resolve() {
-    local iccid="${MODEM_ICCID:-}" imsi="" cache="/etc/config/doanduy_apn_cache.dat" cached_apn="" mccmnc_apn=""
+    local iccid="${MODEM_ICCID:-}" imsi="" cimi="" cache="/etc/config/doanduy_apn_cache.dat" cached_apn="" mccmnc_apn=""
     [ -n "$apn" ] && [ "$apn" != "v-internet" ] && return 0
     if [ -n "$iccid" ] && [ -r "$cache" ]; then
         # Force string equality in BusyBox awk so 18-22 digit ICCIDs never collide as 64-bit doubles!
@@ -4999,7 +5000,21 @@ smart_apn_resolve() {
         fi
     fi
     if [ -c "${AT_PORT:-}" ]; then
-        imsi=$(safe_at_once "$AT_PORT" "AT+CIMI" 2>/dev/null | tr -cd '0-9\n' | grep -oE '^[0-9]{5,15}' | head -n 1 || true)
+        # Ignore partial output on a busy port or timeout. Never turn URCs into digits.
+        cimi=$(safe_at_once "$AT_PORT" "AT+CIMI" 2>/dev/null) || return 0
+        imsi=$(printf '%s\n' "$cimi" | awk '
+            {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+                if (/^(ERROR|\+CM[ES] ERROR)(:|[[:space:]]|$)/) bad=1
+                sub(/^\+CIMI:[[:space:]]*/, "")
+                if (/^[0-9]+$/ && length($0) >= 14 && length($0) <= 15) {
+                    if (id != "" && (id "~") != ($0 "~")) bad=1
+                    id=$0
+                }
+            }
+            END { if (!bad && id != "") print id }
+        ') || return 0
+        [ -n "$imsi" ] || return 0
         mccmnc_apn=$(smart_mccmnc_default_apn "$imsi")
         if [ -n "$mccmnc_apn" ] && [ "$mccmnc_apn" != "$apn" ]; then
             apn="$mccmnc_apn"
@@ -5155,6 +5170,9 @@ wait_for_sim_if_missing() {
     done
     if [ "$_sim_back" -eq 1 ] && [ "$STOP_REQ" = "0" ]; then
         logger -t duydoan5g "SIM detected on $IFNAME ($AT_PORT); resuming 5G dialer"
+        # A newly inserted SIM must not inherit the previous SIM profile.
+        apn="$configured_apn"
+        MODEM_ICCID=""
         pre_dial_prepare
         smart_apn_resolve
     fi
