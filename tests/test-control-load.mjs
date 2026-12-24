@@ -1,13 +1,13 @@
 // Run with node tests/test-control-load.mjs
-// Default verifies r221. --require-responsive checks the target render time.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js', import.meta.url), 'utf8');
-const baseline = !process.argv.includes('--require-responsive');
 
-async function simulate(slow, delay) {
+async function simulate(slow, delay, mode = 'manual') {
+    let modem = 0, sentinel = 0;
+    const imei = { textContent: 'IMEI: Chưa đọc IMEI' };
     let now = 0, firstPaint, ctx, root;
     const timers = new Map(), ids = new Map(), calls = new Map();
     function schedule(fn, ms = 0) {
@@ -30,8 +30,8 @@ async function simulate(slow, delay) {
             const key = object + '.' + method;
             calls.set(key, (calls.get(key) || 0) + 1);
             const result = {
-                'luci.sms-status.getAvailablePorts': { current_port: '/dev/ttyUSB0' },
-                'doanduy.rf.getStatus': { at_probe_ok: true, at_port: '/dev/ttyUSB1' },
+                'luci.sms-status.getAvailablePorts': { current_port: mode === 'missing' ? '' : '/dev/ttyUSB0' },
+                'doanduy.rf.getStatus': { imei: 'mock', at_probe_ok: true, at_port: '/dev/ttyUSB1' },
                 'doanduy.ota.status': { state: { app: { update_available: true, latest: 'test-update' } } },
             }[key] || {};
             if (key !== slow || Number.isFinite(delay))
@@ -43,13 +43,26 @@ async function simulate(slow, delay) {
         view: { extend: v => v }, rpc, E, _: s => s,
         document: { getElementById: id => ids.get(id), createElement: E, head: E('head') },
         setTimeout: schedule, clearTimeout: token => timers.delete(token),
-        tabSms: { renderPane(c) { ctx = c; return E('section'); } },
-        tabMwan: pane, tabMesh: pane, tabModem: pane, tabSentinel: pane, smarthome: pane, tabOta: pane,
+        tabSms: { renderPane(c) { ctx = c; return { ...E('section'), querySelectorAll: () => [imei] }; } },
+        tabMwan: pane, tabMesh: pane,
+        tabModem: { renderPane() { modem++; return E('section'); } },
+        tabSentinel: { renderPane() { sentinel++; return E('section'); } }, smarthome: pane, tabOta: pane,
     });
     const ready = Promise.resolve(view.load()).then(data => {
+        assert.equal(calls.size, 3);
         root = view.render(data);
+        assert.equal(calls.size, 3);
         firstPaint = now;
-        ctx.setActivePort('/dev/ttyUSB9');
+        if (mode === 'manual') ctx.setActivePort('/dev/ttyUSB9');
+        schedule(() => {
+            assert.equal(calls.size, 5);
+            assert.equal(calls.has('doanduy.vault.get'), false);
+            ctx.switchModemSubTab('rf');
+            ctx.switchModemSubTab('rf');
+            ids.get('tab-btn-sentinel').click();
+            ids.get('tab-btn-sentinel').click();
+            if (mode === 'leave') root.isConnected = false;
+        }, 10);
         ids.get('tab-btn-mwan').click();
         ids.get('tab-btn-modem-sim').click();
     });
@@ -64,24 +77,32 @@ async function simulate(slow, delay) {
     assert.notEqual(firstPaint, undefined, 'view did not render');
     await ready;
     assert.ok(root);
-    assert.equal(ctx.getActivePort(), '/dev/ttyUSB9', 'late RF changed user selection');
+    const left = mode === 'leave';
+    assert.equal(ctx.getActivePort(), mode === 'manual' ? '/dev/ttyUSB9' :
+        mode === 'missing' ? '/dev/ttyUSB1' : '/dev/ttyUSB0');
+    assert.equal(modem, left ? 0 : 1);
+    assert.equal(sentinel, left || slow === 'doanduy.vault.get' ? 0 : 1);
+    assert.equal(calls.size, 7);
+    assert.equal(JSON.stringify(root.children[0]).includes('test-update'),
+        !left && !(slow === 'doanduy.ota.status' && delay >= 3500));
+    assert.equal(imei.textContent === 'IMEI: mock', !left && !(slow === 'doanduy.rf.getStatus' && delay >= 8500));
     assert.equal(timers.size, 0);
     for (const [key, count] of calls) assert.equal(count, 1, 'duplicate ' + key);
     return firstPaint;
 }
 
-const cases = [
-    ['normal', 100, 100],
-    ['doanduy.ota.status', Infinity, 3500],
-    ['doanduy.rf.getStatus', Infinity, 8500],
-    ['doanduy.rf.getStatus', 2200, 2200],
-    ['doanduy.remote.status', Infinity, 4000],
-    ['doanduy.vault.get', Infinity, 4500],
-];
-const results = [];
-for (const [key, delay, expected] of cases) {
-    const elapsed = await simulate(key, delay);
-    console.log(key, delay, 'render at', elapsed, 'ms (virtual clock)');
-    results.push(elapsed);
+for (const [key, delay, mode] of [
+    ['normal', 100, 'known'],
+    ['normal', 100, 'missing'],
+    ['normal', 100, 'leave'],
+    ['doanduy.ota.status', Infinity],
+    ['doanduy.ota.status', 2200],
+    ['doanduy.rf.getStatus', Infinity],
+    ['doanduy.rf.getStatus', 2200],
+    ['doanduy.remote.status', Infinity],
+    ['doanduy.vault.get', Infinity],
+]) {
+    const elapsed = await simulate(key, delay, mode);
+    assert.equal(elapsed, 100);
+    console.log(key, delay, mode || 'manual', 'render at', elapsed, 'ms (virtual clock)');
 }
-assert.deepEqual(results, cases.map(([, , ms]) => baseline ? ms : 100));
