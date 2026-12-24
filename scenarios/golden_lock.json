@@ -123,8 +123,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-20T03:56:49.375Z",
-      "verified_on": "debian-lab-r219",
+      "verified_at": "2026-12-24T15:49:01.730Z",
+      "verified_on": "r223 local Git sh syntax and 19 isolated APN, SIM and restart checks. No hardware test.",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -146,7 +146,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "a5619e1923774ba38c59d95e1b7cb0ae26db955e84076d95a79dd7f7876226c1",
+          "sha256": "4bb3db64aa68f1884d6b7aef4cfde079bf1ea3dce5f22976254e8b0c50aff466",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -166,7 +166,7 @@
           "mode": "100644"
         },
         "scenarios/01-dialer-watchdog/check-dialer.sh": {
-          "sha256": "e6707be8af518c30b41c8244961692b11b34bc5d80cac8d0cbfccbb8263c5af2",
+          "sha256": "6f26eae0fa198c2f8758104040cab9fbe982522afffad436f134dd5f148c23ff",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-ip-loss.sh": {
@@ -669,8 +669,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-24T15:00:26.369Z",
-      "verified_on": "r222 JS syntax and nine virtual-clock cases locally. Linux checks via PR CI. No router test.",
+      "verified_at": "2026-12-24T15:49:01.924Z",
+      "verified_on": "r223 local Git sh syntax and 19 isolated APN, SIM and restart checks. No hardware test.",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -724,7 +724,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "c13e40ea361f66bac152757c501b51ddcead87f11f01ba86a8f88790c91765a6",
+          "sha256": "4f0b730a088931b107a9fea94f5814962b5b6379c68d2b0168d9f52942b38a88",
           "mode": "100755"
         },
         "scenarios/09-ota/check-stability.sh": {
@@ -741,8 +741,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-24T15:27:40.403Z",
-      "verified_on": "r222 Alpine apk-tools-static 3.0.15-r0 SHA256 matched across two mirrors and apk.static RSA SHA256 signature verified locally.",
+      "verified_at": "2026-12-24T15:49:02.109Z",
+      "verified_on": "r223 local Git sh syntax and 19 isolated APN, SIM and restart checks. No hardware test.",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -758,7 +758,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "9d1ee02b04eac6796299d3d8f02a6d1b7fc1624f601b5bd5e22981bd8abdbd60",
+          "sha256": "67f42a3882068a8e7636b37d3a9ab31589eec945a6f3a3545f7a6f41f60549c1",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {
