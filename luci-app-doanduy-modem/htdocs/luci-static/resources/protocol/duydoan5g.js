@@ -149,6 +149,17 @@ return network.registerProtocol('duydoan5g', {
 		o.placeholder = 'Auto / wwan0 / usb:1-2 / pci:0000:01:00.0 / /dev/cdc-wdm0';
 		o.description = _('Khi cố định thiết bị, trình quay số sẽ đợi đúng card được chọn. Lưu ý: chế độ ECM/RNDIS DHCP chỉ dùng tên netdev (wwan0/usb0/wan0) hoặc khe usb:/pci:, không dùng /dev/*.');
 		o.rmempty = true;
+
+		o = s.taboption('advanced', form.Value, 'qmap_mux', _('QMAP Multiplex ID (Tùy chọn Multi-PDN: 1–16)'));
+		o.datatype = 'range(1,16)';
+		o.placeholder = 'Tắt (Mặc định)';
+		o.description = _('Bật QMAP/rmnet đa PDN trên cùng 1 modem QMI/MHI (1–16). Để trống để dùng chế độ Raw-IP tiêu chuẩn.');
+		o.rmempty = true;
+
+		o = s.taboption('advanced', form.Flag, 'auto_apn', _('Tự động dò APN dự phòng (Smart APN)'));
+		o.description = _('Cho phép thử APN theo MCC/MNC/SPN, APN gốc CID 1 và APN mặc định mạng nếu APN rỗng hoặc bị từ chối. Tắt nếu dùng APN riêng doanh nghiệp.');
+		o.default = '0';
+		o.rmempty = true;
 	}
 });
 // [/VERIFIED-GOLDEN]

@@ -359,6 +359,95 @@ dd_sanitize_card_key() {
 	printf '%s' "${1:-}" | tr ':/=' '___' | tr -cd 'A-Za-z0-9._-'
 }
 
+# Return "<card_uid>|<gen_tag>" binding physical identity + transport enumeration generation.
+# Distinguishes two identical VID:PID modems even when iSerial is missing or duplicated, and changes
+# <gen_tag> across USB re-enumeration (busnum:devnum) or host reboot (boot_id).
+dd_resolve_card_gen_sysfs() {
+	local node="$1" uid="" slot_id="" busn="" devn="" boot_id="" gen=""
+	node=$(dd_physical_parent "$node" 2>/dev/null || readlink -f "$node" 2>/dev/null || printf '%s' "$node")
+	[ -n "$node" ] && [ -e "$node" ] || return 1
+	uid=$(dd_resolve_card_uid_sysfs "$node" 2>/dev/null || true)
+	[ -n "$uid" ] || return 1
+	slot_id=$(printf '%s' "${node##*/}" | tr ':' '_' | tr -cd 'A-Za-z0-9._-')
+	# Append slot when card_uid only used sn= so two cards with identical factory serials stay distinct.
+	case "$uid" in
+		*:slot=*) ;;
+		*) [ -n "$slot_id" ] && uid="${uid}:slot=${slot_id}" ;;
+	esac
+	[ -r /proc/sys/kernel/random/boot_id ] && boot_id=$(tr -cd '0-9a-f-' < /proc/sys/kernel/random/boot_id 2>/dev/null | cut -c1-13)
+	if [ -r "$node/idVendor" ] && [ -r "$node/idProduct" ]; then
+		[ -r "$node/busnum" ] && busn=$(tr -cd '0-9' < "$node/busnum" 2>/dev/null)
+		[ -r "$node/devnum" ] && devn=$(tr -cd '0-9' < "$node/devnum" 2>/dev/null)
+		gen="u:${boot_id:-noboot}:${slot_id:-x}:${busn:-0}:${devn:-0}"
+	elif [ -r "$node/vendor" ] && [ -r "$node/device" ]; then
+		gen="p:${boot_id:-noboot}:${slot_id:-x}"
+	else
+		gen="g:${boot_id:-noboot}:${slot_id:-x}"
+	fi
+	printf '%s|%s\n' "$uid" "$gen"
+}
+
+# Strict duplicate-serial-safe identity comparison.
+# When expected contains ':slot=', require exact ':slot=' match (never prefix-match a different slot!).
+# Trailing ':<MODEL>' suffix (no extra ':') is allowed only when the base UID matches identically.
+dd_card_uid_matches() {
+	local _exp="${1:-}" _lu="${2:-}" _lgu="${3:-}" _suf=""
+	[ -n "$_exp" ] || return 0
+	[ -n "$_lu" ] || [ -n "$_lgu" ] || return 1
+	case "$_exp" in
+		*:slot=*)
+			[ -n "$_lgu" ] || return 1
+			[ "$_exp" = "$_lgu" ] && return 0
+			case "$_exp" in
+				"${_lgu}:"*)
+					_suf="${_exp#"${_lgu}:"}"
+					case "$_suf" in *:*) return 1 ;; esac
+					return 0
+					;;
+			esac
+			return 1
+			;;
+		*)
+			[ -n "$_lgu" ] && [ "$_exp" = "$_lgu" ] && return 0
+			[ -n "$_lu" ] && [ "$_exp" = "$_lu" ] && return 0
+			if [ -n "$_lu" ]; then
+				case "$_exp" in
+					"${_lu}:"*)
+						_suf="${_exp#"${_lu}:"}"
+						case "$_suf" in ''|slot=*|*:*) return 1 ;; esac
+						return 0
+						;;
+				esac
+			fi
+			return 1
+			;;
+	esac
+}
+
+dd_card_op_lock_file() {
+	local uid="$1" ld="${2:-${WWAN_LOCK_DIR:-${WD_LOCK_DIR:-/var/lock}}}" ck=""
+	ck=$(dd_sanitize_card_key "$uid")
+	[ -n "$ck" ] || ck="default"
+	printf '%s/doanduy_card_%s.lock\n' "$ld" "$ck"
+}
+
+# Count distinct physical WWAN USB/PCIe parent slots currently enumerated.
+dd_count_detected_modems() {
+	local _rows="" _seen=" " _cnt=0 _slot="" _rest=""
+	_rows=$(dd_lsusb_detect_wwan 2>/dev/null || true)
+	[ -n "$_rows" ] || { printf '0\n'; return 0; }
+	while IFS='|' read -r _slot _rest; do
+		[ -n "$_slot" ] || continue
+		case "$_seen" in
+			*" ${_slot} "*) ;;
+			*) _seen="${_seen}${_slot} "; _cnt=$((_cnt + 1)) ;;
+		esac
+	done <<EOF_DD_CNT
+$_rows
+EOF_DD_CNT
+	printf '%d\n' "$_cnt"
+}
+
 dd_at_resp_valid() {
 	local resp="$1" tier="${2:-strong}"
 	[ -n "$resp" ] || return 1

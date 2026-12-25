@@ -1004,7 +1004,7 @@ rf_handle_set_ttl() {
 
 case "$1" in
 	list)
-		echo '{"getStatus":{"iface":"string","port":"string"},"changeIMEI":{"imei":"string","brand":"string","expected_card_id":"string","iface":"string"},"restoreIMEI":{"expected_card_id":"string","confirm_legacy_card":"string","confirm_legacy_imei":"string","iface":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string","iface":"string"}}'
+		echo '{"getStatus":{"iface":"string","port":"string"},"changeIMEI":{"imei":"string","brand":"string","expected_card_id":"string","iface":"string"},"restoreIMEI":{"expected_card_id":"string","confirm_legacy_card":"string","confirm_legacy_imei":"string","iface":"string"},"setTTL":{"ttl":"number"},"sendAT":{"cmd":"string","port":"string","iface":"string","expected_card_id":"string"}}'
 		;;
 	call)
 		input=$(cat 2>/dev/null || true)
@@ -1099,8 +1099,16 @@ case "$1" in
 				[ -f "$CUSTOM_TTL_NFT" ] && ttl_custom=1
 
 				card_key=""
+				gen_tag=""
 				if [ -n "$card_id" ] && command -v dd_sanitize_card_key >/dev/null 2>&1; then
 					card_key=$(dd_sanitize_card_key "$card_id")
+				fi
+				if [ -n "$port" ] && command -v dd_resolve_card_gen_sysfs >/dev/null 2>&1; then
+					_rf_p_sys=$(resolve_rf_port_sysfs "$port" 2>/dev/null || true)
+					if [ -n "$_rf_p_sys" ]; then
+						_rf_cg=$(dd_resolve_card_gen_sysfs "$_rf_p_sys" 2>/dev/null || true)
+						[ "$_rf_cg" != "${_rf_cg#*|}" ] && gen_tag="${_rf_cg#*|}"
+					fi
 				fi
 				json_init
 				json_add_boolean "success" 1
@@ -1108,6 +1116,7 @@ case "$1" in
 				json_add_string "original_imei" "${orig_imei:-}"
 				json_add_string "card_id" "${card_id:-}"
 				json_add_string "card_key" "${card_key:-}"
+				json_add_string "gen_tag" "${gen_tag:-}"
 				[ "$legacy_unbound" -eq 1 ] && json_add_string "legacy_original_imei" "$legacy_imei"
 				json_add_boolean "legacy_unbound" "$legacy_unbound"
 				json_add_string "vendor" "${vendor:-unknown}"
@@ -1556,13 +1565,45 @@ case "$1" in
 						exit 0
 					fi
 					port="$req_port"
+					req_iface=$(echo "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
 				else
 					req_iface=$(echo "$input" | jsonfilter -e '$.iface' 2>/dev/null | tr -cd 'A-Za-z0-9_-')
-				port=$(find_at_port "$req_iface" 2>/dev/null || true)
+					req_exp_cid=$(echo "$input" | jsonfilter -e '$.expected_card_id' 2>/dev/null | tr -cd 'A-Za-z0-9_.:=-')
+					if [ -z "$req_iface" ] && [ -z "$req_exp_cid" ] && command -v dd_count_detected_modems >/dev/null 2>&1; then
+						_rf_mcnt=$(dd_count_detected_modems 2>/dev/null || echo 0)
+						case "$_rf_mcnt" in ''|*[!0-9]*) _rf_mcnt=0 ;; esac
+						if [ "$_rf_mcnt" -ge 2 ]; then
+							echo '{"success":false,"code":"card_identity_mismatch","message":"Phát hiện nhiều card modem — vui lòng chọn rõ card mục tiêu!"}'
+							exit 0
+						fi
+					fi
+					port=$(find_at_port "$req_iface" 2>/dev/null || true)
 				fi
+				req_exp_cid=$(echo "$input" | jsonfilter -e '$.expected_card_id' 2>/dev/null | tr -cd 'A-Za-z0-9_.:=-')
 				if ! is_allowed_at_port "$port"; then
 					echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
 					exit 0
+				fi
+				if [ -n "$req_exp_cid" ]; then
+					_rf_at_sys=$(resolve_rf_port_sysfs "$port" 2>/dev/null || true)
+					_rf_at_uid=""
+					_rf_at_guid=""
+					[ -n "$_rf_at_sys" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && _rf_at_uid=$(dd_resolve_card_uid_sysfs "$_rf_at_sys" 2>/dev/null || true)
+					if [ -n "$_rf_at_sys" ] && command -v dd_resolve_card_gen_sysfs >/dev/null 2>&1; then
+						_rf_at_cg=$(dd_resolve_card_gen_sysfs "$_rf_at_sys" 2>/dev/null || true)
+						_rf_at_guid="${_rf_at_cg%%|*}"
+					fi
+					_rf_cid_ok=0
+					if command -v dd_card_uid_matches >/dev/null 2>&1; then
+						dd_card_uid_matches "$req_exp_cid" "$_rf_at_uid" "$_rf_at_guid" && _rf_cid_ok=1
+					else
+						[ -n "$_rf_at_guid" ] && [ "$req_exp_cid" = "$_rf_at_guid" ] && _rf_cid_ok=1
+						[ "$_rf_cid_ok" -eq 0 ] && [ -n "$_rf_at_uid" ] && [ "$req_exp_cid" = "$_rf_at_uid" ] && _rf_cid_ok=1
+					fi
+					if [ "$_rf_cid_ok" -eq 0 ]; then
+						echo '{"success":false,"code":"card_identity_mismatch","message":"Card modem hiện tại không khớp với expected_card_id — đã hủy sendAT!"}'
+						exit 0
+					fi
 				fi
 				if ! rf_acquire_renew_shared_lock; then
 					echo '{"success":false,"transport_ok":false,"transport_rc":75,"modem_ok":false,"terminal_status":"busy","message":"Tiến trình gia hạn SMS tự động đang chạy — tạm hoãn lệnh AT!"}'

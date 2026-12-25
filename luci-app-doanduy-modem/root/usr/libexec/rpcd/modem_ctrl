@@ -5,6 +5,9 @@
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../../lib/doanduy_modem_common.sh"; do
 	[ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
+for _dd_vn_lib in "${DOANDUY_MODEM_VENDORS_LIB:-}" /usr/lib/doanduy_modem_vendors.sh "$(dirname "$0")/../../lib/doanduy_modem_vendors.sh"; do
+	[ -n "$_dd_vn_lib" ] && [ -r "$_dd_vn_lib" ] && { . "$_dd_vn_lib"; break; }
+done
 
 CACHE_TTL=15
 AT_LOCK=""
@@ -661,6 +664,32 @@ EOF_XMM_RF
 			if [ -z "$max_t" ]; then
 				temp_out=$(safe_at_query "$port" "AT+MTSM=1")
 				max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+MTSM:[[:space:]]*\([0-9]*\).*/\1/p' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
+			fi
+		elif command -v dd_vendor_normalize >/dev/null 2>&1 && command -v dd_vendor_parse_rf_output >/dev/null 2>&1; then
+			local _vn="" _vcmds="" _vq_rf="" _vq_tmp="" _v_raw="" _v_tmp="" V_RAT="" V_LTE_PRI="" V_LTE_SEC="" V_NR_PRI="" V_NR_SEC="" V_RSRP="" V_RSRQ="" V_SINR="" V_TEMP="" V_PCI="" V_ARFCN=""
+			_vn=$(dd_vendor_normalize "${vendor} ${USB_VID}:${USB_PID} ${model}")
+			if [ "$_vn" != "generic" ] && [ "$_vn" != "quectel" ] && [ "$_vn" != "sierra" ] && [ "$_vn" != "fibocom" ]; then
+				_vcmds=$(dd_vendor_rf_cmds "$_vn")
+				_vq_rf="${_vcmds%%|*}"
+				_vq_tmp="${_vcmds#*|}"
+				[ -n "$_vq_rf" ] && _v_raw=$(safe_at_query "$port" "$_vq_rf")
+				[ -n "$_vq_tmp" ] && _v_tmp=$(safe_at_query "$port" "$_vq_tmp")
+				while IFS='=' read -r _vk _vv; do
+					_vv="${_vv#\'}"; _vv="${_vv%\'}"
+					case "$_vk" in
+						V_RAT) [ -n "$_vv" ] && rat="$_vv" ;;
+						V_LTE_PRI) [ -n "$_vv" ] && lte_primary="$_vv" ;;
+						V_LTE_SEC) [ -n "$_vv" ] && lte_secondary="$_vv" ;;
+						V_NR_PRI) [ -n "$_vv" ] && nr_primary="$_vv" ;;
+						V_NR_SEC) [ -n "$_vv" ] && nr_secondary="$_vv" ;;
+						V_RSRP) [ -n "$_vv" ] && rsrp="$_vv" ;;
+						V_RSRQ) [ -n "$_vv" ] && rsrq="$_vv" ;;
+						V_SINR) [ -n "$_vv" ] && sinr="$_vv" ;;
+						V_TEMP) [ -n "$_vv" ] && max_t="$_vv" ;;
+					esac
+				done <<EOF_VR
+$(dd_vendor_parse_rf_output "$_vn" "$_v_raw" "$_v_tmp" 2>/dev/null || true)
+EOF_VR
 			fi
 		fi
 

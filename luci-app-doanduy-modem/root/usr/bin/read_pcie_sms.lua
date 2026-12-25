@@ -10,7 +10,7 @@ local _lock_port = nil
 local _has_sep_lock_port = false
 for _ai = 1, #arg do
     local _av = arg[_ai]
-    if _av == "--ctl-release" or _av == "--mbim-close" or _av == "--wds-alloc" or _av == "--wds-start" or _av == "--wds-stop" or _av == "--qmi-gen" or _av == "--qmi-reconcile" then
+    if _av == "--ctl-release" or _av == "--mbim-close" or _av == "--wds-alloc" or _av == "--wds-start" or _av == "--wds-stop" or _av == "--qmi-gen" or _av == "--qmi-reconcile" or _av == "--wda-check" or _av == "--wda-set-qmap" then
         _is_ctl_release_mode = true
         break
     elseif (_av == "-p" or _av == "-d" or _av == "--port" or _av == "--lock-hint") and arg[_ai + 1] and #arg[_ai + 1] > 0 then
@@ -2962,7 +2962,57 @@ local function qmi_gen_cli(qdev)
     return 0
 end
 
-local function wds_alloc_cli(qdev)
+-- Check if a Linux PID is alive with matching /proc/<pid>/stat start ticks (field 22 / token 20 after ') ').
+local function qmi_owner_pid_alive(pid_s, ticks_s)
+    local pid = tonumber(pid_s, 10)
+    if not pid or pid <= 1 then return false end
+    local stf = io.open("/proc/" .. tostring(pid) .. "/stat", "r")
+    if not stf then return false end
+    local line = stf:read("*l") or ""
+    stf:close()
+    if not ticks_s or #ticks_s == 0 or ticks_s == "0" then return true end
+    local after = line:match("%)%s*(.*)$")
+    if not after then return false end
+    local idx = 0
+    for tok in after:gmatch("%S+") do
+        idx = idx + 1
+        if idx == 20 then return tok == tostring(ticks_s) end
+    end
+    return false
+end
+
+local function wds_parse_ledger_row(line)
+    local parts = {}
+    for p in (tostring(line or "") .. "|"):gmatch("([^|]*)|") do
+        parts[#parts + 1] = p
+    end
+    local s, c = tonumber(parts[1], 10), tonumber(parts[2], 10)
+    if not s or not c then return nil end
+    return {
+        svc = s,
+        cid = c,
+        gen = parts[3] or "",
+        state = parts[4] or "",
+        txid = tonumber(parts[5], 10) or 0,
+        owner_iface = parts[6] or "",
+        owner_mux = parts[7] or "",
+        owner_pid = parts[8] or "",
+        owner_ticks = parts[9] or "",
+    }
+end
+
+local function wds_format_ledger_row(r)
+    if (r.owner_iface and #r.owner_iface > 0) or (r.owner_mux and #r.owner_mux > 0) or (r.owner_pid and #r.owner_pid > 0) then
+        return string.format("%d|%d|%s|%s|%d|%s|%s|%s|%s",
+            r.svc, r.cid, r.gen or "", r.state or "", tonumber(r.txid, 10) or 0,
+            r.owner_iface or "", r.owner_mux or "", r.owner_pid or "", r.owner_ticks or "")
+    elseif r.txid and r.txid > 0 then
+        return string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen or "", r.state or "", r.txid)
+    end
+    return string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen or "", r.state or "")
+end
+
+local function wds_alloc_cli(qdev, owner_iface, owner_mux, owner_pid, owner_ticks)
     if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
     if is_uncoordinated_stock_qmi(qdev, false) then return 74 end
     if not ensure_qmi_device_flock(qdev) then return 75 end
@@ -2977,15 +3027,20 @@ local function wds_alloc_cli(qdev)
     local f = io.open(wp, "r")
     if f then
         for line in f:lines() do
-            local s, c, g, st, tx = line:match("^(%d+)|(%d+)|([^|\r\n]*)|([^|\r\n]*)|?(%d*)")
-            if s and c then
-                local sn, cn = tonumber(s, 10), tonumber(c, 10)
-                if g == gen_tag then
-                    if st == "INTENT" or st == "SENT" or st == "alloc_pending" or st == "release_pending" or st == "unresolved" then
-                        pending_rows[#pending_rows + 1] = { svc = sn, cid = cn, gen = g, state = st, txid = tonumber(tx, 10) or 0 }
-                    else
-                        kept_rows[#kept_rows + 1] = { svc = sn, cid = cn, gen = g, state = st, txid = tonumber(tx, 10) or 0 }
+            local row = wds_parse_ledger_row(line)
+            if row and row.gen == gen_tag then
+                local foreign_live = false
+                if owner_iface and #owner_iface > 0 and row.owner_iface and #row.owner_iface > 0 and row.owner_iface ~= owner_iface then
+                    if qmi_owner_pid_alive(row.owner_pid, row.owner_ticks) then
+                        foreign_live = true
                     end
+                end
+                if foreign_live then
+                    kept_rows[#kept_rows + 1] = row
+                elseif row.state == "INTENT" or row.state == "SENT" or row.state == "alloc_pending" or row.state == "release_pending" or row.state == "unresolved" then
+                    pending_rows[#pending_rows + 1] = row
+                else
+                    kept_rows[#kept_rows + 1] = row
                 end
             end
         end
@@ -2994,23 +3049,15 @@ local function wds_alloc_cli(qdev)
     local function save_wds_rows(extra)
         local lines = {}
         for _, r in ipairs(kept_rows) do
-            lines[#lines + 1] = string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+            lines[#lines + 1] = wds_format_ledger_row(r)
         end
         for _, r in ipairs(pending_rows) do
             if not r._done then
-                if r.txid and r.txid > 0 then
-                    lines[#lines + 1] = string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen, r.state, r.txid)
-                else
-                    lines[#lines + 1] = string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
-                end
+                lines[#lines + 1] = wds_format_ledger_row(r)
             end
         end
         if extra then
-            if extra.txid and extra.txid > 0 then
-                lines[#lines + 1] = string.format("%d|%d|%s|%s|%d", extra.svc, extra.cid, extra.gen, extra.state, extra.txid)
-            else
-                lines[#lines + 1] = string.format("%d|%d|%s|%s", extra.svc, extra.cid, extra.gen, extra.state)
-            end
+            lines[#lines + 1] = wds_format_ledger_row(extra)
         end
         if #lines == 0 then
             return unlink_atomic_synced(wp)
@@ -3091,7 +3138,7 @@ local function wds_alloc_cli(qdev)
     end
     local tx = qmi_next_ctl_txid(qdev)
     if not tx then pcall(function() qfd:close() end); return 1 end
-    local rec = { svc = 1, cid = 0, gen = gen_tag, state = "INTENT", txid = tx }
+    local rec = { svc = 1, cid = 0, gen = gen_tag, state = "INTENT", txid = tx, owner_iface = owner_iface or "", owner_mux = owner_mux or "", owner_pid = owner_pid or "", owner_ticks = owner_ticks or "" }
     if not save_wds_rows(rec) then pcall(function() qfd:close() end); return 1 end
     local write_issued = false
     local persist_ok = true
@@ -3168,7 +3215,7 @@ local function wds_alloc_cli(qdev)
     return 1
 end
 
-local function qmi_reconcile_cli(qdev, expect_tgen)
+local function qmi_reconcile_cli(qdev, expect_tgen, filter_iface)
     if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
     if not expect_tgen or #expect_tgen == 0 or expect_tgen == "nil" then return 79 end
     if not ensure_qmi_device_flock(qdev) then return 75 end
@@ -3197,10 +3244,21 @@ local function qmi_reconcile_cli(qdev, expect_tgen)
     local wf = io.open(wp, "r")
     if wf then
         for line in wf:lines() do
-            local s, c, g, st, tx = line:match("^(%d+)|(%d+)|([^|\r\n]*)|([^|\r\n]*)|?(%d*)")
-            if s and c then
-                local row = { svc = tonumber(s, 10), cid = tonumber(c, 10), gen = g, state = st, txid = tonumber(tx, 10) or 0 }
-                if g == gen_tag then w_cur[#w_cur + 1] = row else w_other[#w_other + 1] = line end
+            local row = wds_parse_ledger_row(line)
+            if row then
+                local foreign_live = false
+                if row.gen == gen_tag and qmi_owner_pid_alive(row.owner_pid, row.owner_ticks) then
+                    if (not filter_iface or #filter_iface == 0) then
+                        foreign_live = true
+                    elseif row.owner_iface and #row.owner_iface > 0 and row.owner_iface ~= filter_iface then
+                        foreign_live = true
+                    end
+                end
+                if row.gen == gen_tag and not foreign_live then
+                    w_cur[#w_cur + 1] = row
+                else
+                    w_other[#w_other + 1] = line
+                end
             end
         end
         wf:close()
@@ -3215,7 +3273,7 @@ local function qmi_reconcile_cli(qdev, expect_tgen)
         for _, ln in ipairs(w_other) do w_lines[#w_lines + 1] = ln end
         for _, r in ipairs(w_cur) do
             if not r._done then
-                w_lines[#w_lines + 1] = (r.txid > 0) and string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen, r.state, r.txid) or string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+                w_lines[#w_lines + 1] = wds_format_ledger_row(r)
             end
         end
         return (#w_lines == 0) and unlink_atomic_synced(wp) or write_atomic_synced(wp, table.concat(w_lines, "\n") .. "\n")
@@ -3270,7 +3328,7 @@ local function qmi_reconcile_cli(qdev, expect_tgen)
     local w_rem, c_rem = {}, {}
     for _, r in ipairs(w_cur) do if not r._done then w_rem[#w_rem + 1] = r end end
     for _, e in ipairs(c_cur) do if not e._done then c_rem[#c_rem + 1] = e end end
-    if (#w_unres > 0 or #c_unres > 0) and (#w_rem == #w_unres) and (#c_rem == #c_unres) then
+    if (#w_unres > 0 or #c_unres > 0) and (#w_rem == #w_unres) and (#c_rem == #c_unres) and #w_other == 0 and #c_other == 0 then
         local sync_ok, sync_unsup = false, false
         for _ = 1, 2 do
             local stx = qmi_next_ctl_txid(qdev)
@@ -3295,7 +3353,7 @@ local function qmi_reconcile_cli(qdev, expect_tgen)
     local w_lines = {}
     for _, ln in ipairs(w_other) do w_lines[#w_lines + 1] = ln end
     for _, r in ipairs(w_rem) do
-        w_lines[#w_lines + 1] = (r.txid > 0) and string.format("%d|%d|%s|%s|%d", r.svc, r.cid, r.gen, r.state, r.txid) or string.format("%d|%d|%s|%s", r.svc, r.cid, r.gen, r.state)
+        w_lines[#w_lines + 1] = wds_format_ledger_row(r)
     end
     local w_ok = (#w_lines == 0) and unlink_atomic_synced(wp) or write_atomic_synced(wp, table.concat(w_lines, "\n") .. "\n")
     local c_lines = {}
@@ -3348,7 +3406,147 @@ local function wds_stop_cli(qdev, cid, handle, expect_tgen)
     return 1
 end
 
-local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, expect_tgen)
+-- Query WDA (service 0x1A) data format (0x0021): returns "link|ul_agg|dl_agg"
+local function wda_check_cli(qdev, expect_tgen)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local live_gen = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    if expect_tgen and #expect_tgen > 0 and expect_tgen ~= "nil" and qmi_gen_compare(expect_tgen, live_gen) ~= "match" then
+        pcall(function() qfd:close() end); return 79
+    end
+    local atx = qmi_next_ctl_txid(qdev)
+    if not atx then pcall(function() qfd:close() end); return 1 end
+    local cp = qmi_cid_ledger_path(qdev)
+    local function save_wda_entry(entry)
+        local all = qmi_load_persisted_cids(cp)
+        local out = {}
+        for _, e in ipairs(all) do
+            if not (e.gen == live_gen and e.svc == 0x1A and (e.txid == atx or (entry and entry.cid > 0 and e.cid == entry.cid))) then
+                out[#out + 1] = e
+            end
+        end
+        if entry then out[#out + 1] = entry end
+        return qmi_save_persisted_cids(cp, out)
+    end
+    if not save_wda_entry({ gen = live_gen, svc = 0x1A, cid = 0, state = "alloc_inflight", txid = atx }) then
+        pcall(function() qfd:close() end); return 1
+    end
+    local atlvs = qmi_txn(qfd, 0x00, 0x00, atx, 0x0022, qmi_tlv(0x01, string.char(0x1A)), 2000)
+    local ares, aerr = qmi_result_code(atlvs)
+    local acid = (ares == 0 and aerr == QMI_ERR_NONE and atlvs[0x01] and #atlvs[0x01] == 2) and atlvs[0x01]:byte(2) or nil
+    if not acid then
+        if ares ~= nil then save_wda_entry(nil) end
+        pcall(function() qfd:close() end); return 1
+    end
+    if not save_wda_entry({ gen = live_gen, svc = 0x1A, cid = acid, state = "active", txid = 0 }) then
+        local rtx_e = qmi_next_ctl_txid(qdev)
+        if rtx_e then qmi_txn(qfd, 0x00, 0x00, rtx_e, 0x0023, qmi_tlv(0x01, string.char(0x1A, acid)), 1000) end
+        pcall(function() qfd:close() end); return 1
+    end
+    local gtlvs = qmi_txn(qfd, 0x1A, acid, 1, 0x0021, "", 2500)
+    local gres, gerr = qmi_result_code(gtlvs)
+    local rtx = qmi_next_ctl_txid(qdev)
+    local rel_ok = false
+    if rtx then
+        local rtlvs = qmi_txn(qfd, 0x00, 0x00, rtx, 0x0023, qmi_tlv(0x01, string.char(0x1A, acid)), 1000)
+        local rres, rerr = qmi_result_code(rtlvs)
+        if rres == 0 and (rerr == QMI_ERR_NONE or rerr == QMI_ERR_INVALID_CLIENT_ID) then rel_ok = true end
+    end
+    if rel_ok then
+        local all2, out2 = qmi_load_persisted_cids(cp), {}
+        for _, e in ipairs(all2) do if not (e.gen == live_gen and e.svc == 0x1A and e.cid == acid) then out2[#out2 + 1] = e end end
+        qmi_save_persisted_cids(cp, out2)
+    else
+        save_wda_entry({ gen = live_gen, svc = 0x1A, cid = acid, state = "release_pending", txid = 0 })
+    end
+    pcall(function() qfd:close() end)
+    if gres ~= 0 or gerr ~= QMI_ERR_NONE then return 1 end
+    local link_p = (gtlvs[0x11] and #gtlvs[0x11] >= 4) and qmi_rd32le(gtlvs[0x11], 1) or 0
+    local ul_agg = (gtlvs[0x12] and #gtlvs[0x12] >= 4) and qmi_rd32le(gtlvs[0x12], 1) or 0
+    local dl_agg = (gtlvs[0x13] and #gtlvs[0x13] >= 4) and qmi_rd32le(gtlvs[0x13], 1) or 0
+    io.write(string.format("%d|%d|%d\n", link_p or 0, ul_agg or 0, dl_agg or 0))
+    return 0
+end
+
+-- Set WDA (service 0x1A) raw-ip + QMAP aggregation format (0x0020). Refuse if any other live WDS mux owner exists.
+local function wda_set_qmap_cli(qdev, ul_agg, dl_agg, expect_tgen, owner_iface)
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
+    ul_agg = tonumber(ul_agg, 10) or 5
+    dl_agg = tonumber(dl_agg, 10) or 5
+    if not ensure_qmi_device_flock(qdev) then return 75 end
+    local wp = qmi_wds_ledger_path(qdev)
+    local wf = io.open(wp, "r")
+    if wf then
+        for line in wf:lines() do
+            local row = wds_parse_ledger_row(line)
+            if row and row.owner_iface and #row.owner_iface > 0 and row.owner_iface ~= (owner_iface or "") and qmi_owner_pid_alive(row.owner_pid, row.owner_ticks) then
+                wf:close()
+                return 76
+            end
+        end
+        wf:close()
+    end
+    local qfd = nixio.open(qdev, nixio.open_flags("rdwr", "nonblock"))
+    if not qfd then return 1 end
+    local live_sysfs = resolve_fd_sysfs(qfd) or ""
+    local live_gen = qmi_transport_gen_tag(qfd, qdev, live_sysfs)
+    if expect_tgen and #expect_tgen > 0 and expect_tgen ~= "nil" and qmi_gen_compare(expect_tgen, live_gen) ~= "match" then
+        pcall(function() qfd:close() end); return 79
+    end
+    local atx = qmi_next_ctl_txid(qdev)
+    if not atx then pcall(function() qfd:close() end); return 1 end
+    local cp = qmi_cid_ledger_path(qdev)
+    local function save_wda_entry(entry)
+        local all = qmi_load_persisted_cids(cp)
+        local out = {}
+        for _, e in ipairs(all) do
+            if not (e.gen == live_gen and e.svc == 0x1A and (e.txid == atx or (entry and entry.cid > 0 and e.cid == entry.cid))) then
+                out[#out + 1] = e
+            end
+        end
+        if entry then out[#out + 1] = entry end
+        return qmi_save_persisted_cids(cp, out)
+    end
+    if not save_wda_entry({ gen = live_gen, svc = 0x1A, cid = 0, state = "alloc_inflight", txid = atx }) then
+        pcall(function() qfd:close() end); return 1
+    end
+    local atlvs = qmi_txn(qfd, 0x00, 0x00, atx, 0x0022, qmi_tlv(0x01, string.char(0x1A)), 2000)
+    local ares, aerr = qmi_result_code(atlvs)
+    local acid = (ares == 0 and aerr == QMI_ERR_NONE and atlvs[0x01] and #atlvs[0x01] == 2) and atlvs[0x01]:byte(2) or nil
+    if not acid then
+        if ares ~= nil then save_wda_entry(nil) end
+        pcall(function() qfd:close() end); return 1
+    end
+    if not save_wda_entry({ gen = live_gen, svc = 0x1A, cid = acid, state = "active", txid = 0 }) then
+        local rtx_e = qmi_next_ctl_txid(qdev)
+        if rtx_e then qmi_txn(qfd, 0x00, 0x00, rtx_e, 0x0023, qmi_tlv(0x01, string.char(0x1A, acid)), 1000) end
+        pcall(function() qfd:close() end); return 1
+    end
+    local req = qmi_tlv(0x11, qmi_u32le(2)) .. qmi_tlv(0x12, qmi_u32le(ul_agg)) .. qmi_tlv(0x13, qmi_u32le(dl_agg))
+    local stlvs = qmi_txn(qfd, 0x1A, acid, 1, 0x0020, req, 3000)
+    local sres, serr = qmi_result_code(stlvs)
+    local rtx = qmi_next_ctl_txid(qdev)
+    local rel_ok = false
+    if rtx then
+        local rtlvs = qmi_txn(qfd, 0x00, 0x00, rtx, 0x0023, qmi_tlv(0x01, string.char(0x1A, acid)), 1000)
+        local rres, rerr = qmi_result_code(rtlvs)
+        if rres == 0 and (rerr == QMI_ERR_NONE or rerr == QMI_ERR_INVALID_CLIENT_ID) then rel_ok = true end
+    end
+    if rel_ok then
+        local all2, out2 = qmi_load_persisted_cids(cp), {}
+        for _, e in ipairs(all2) do if not (e.gen == live_gen and e.svc == 0x1A and e.cid == acid) then out2[#out2 + 1] = e end end
+        qmi_save_persisted_cids(cp, out2)
+    else
+        save_wda_entry({ gen = live_gen, svc = 0x1A, cid = acid, state = "release_pending", txid = 0 })
+    end
+    pcall(function() qfd:close() end)
+    return (sres == 0 and serr == QMI_ERR_NONE) and 0 or 1
+end
+
+local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, expect_tgen, mux_id, ep_type, ep_iface)
     if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then return 2 end
     cid = tonumber(cid, 10)
     if not cid or cid < 1 or cid > 254 then return 2 end
@@ -3365,9 +3563,32 @@ local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, 
     end
     local gc1 = check_gen()
     if gc1 ~= 0 then pcall(function() qfd:close() end); return gc1 end
+    -- Optional QMAP multiplex binding: MUST execute on THIS exact WDS CID before WDS_START_NETWORK_INTERFACE!
+    local mux_n = tonumber(mux_id, 10)
+    if mux_n and mux_n >= 1 and mux_n <= 16 then
+        local ep_t = tonumber(ep_type, 10)
+        local ep_i = tonumber(ep_iface, 10)
+        if not ep_t or (ep_t ~= 2 and ep_t ~= 3) or not ep_i or ep_i < 0 then
+            pcall(function() qfd:close() end)
+            return 2
+        end
+        local breq = qmi_tlv(0x10, qmi_u32le(ep_t) .. qmi_u32le(ep_i)) .. qmi_tlv(0x11, string.char(mux_n))
+        local btlvs = qmi_txn(qfd, 0x01, cid, 1, 0x00A2, breq, 4000)
+        if not btlvs then
+            local gcb = check_gen()
+            pcall(function() qfd:close() end)
+            return (gcb ~= 0) and gcb or 78
+        end
+        local bres, berr = qmi_result_code(btlvs)
+        if bres ~= 0 or berr ~= QMI_ERR_NONE then
+            local gcb = check_gen()
+            pcall(function() qfd:close() end)
+            return (gcb ~= 0) and gcb or 78
+        end
+    end
     local fam_norm = tostring(family or ""):lower()
     local fam_byte = (fam_norm == "6" or fam_norm == "ipv6") and 0x06 or 0x04
-    local ftlvs = qmi_txn(qfd, 0x01, cid, 1, 0x004D, qmi_tlv(0x01, string.char(fam_byte)), 4000)
+    local ftlvs = qmi_txn(qfd, 0x01, cid, 2, 0x004D, qmi_tlv(0x01, string.char(fam_byte)), 4000)
     if not ftlvs then
         local gcf = check_gen()
         pcall(function() qfd:close() end)
@@ -3376,7 +3597,9 @@ local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, 
     local gc2 = check_gen()
     if gc2 ~= 0 then pcall(function() qfd:close() end); return gc2 end
     local req = ""
-    if apn and #apn > 0 then req = req .. qmi_tlv(0x14, apn) end
+    if apn and apn ~= "__OMIT_APN__" then
+        if #apn > 0 then req = req .. qmi_tlv(0x14, apn) end
+    end
     local auth_norm = tostring(auth or ""):lower()
     local auth_code = (auth_norm == "pap" and 1) or (auth_norm == "chap" and 2) or (auth_norm == "both" and 3) or nil
     if auth_code then req = req .. qmi_tlv(0x16, string.char(auth_code)) end
@@ -3389,7 +3612,7 @@ local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, 
     if pidx and pidx >= 1 and pidx <= 255 then
         req = req .. qmi_tlv(0x31, string.char(pidx))
     end
-    local tlvs = qmi_txn(qfd, 0x01, cid, 2, 0x0020, req, 10000)
+    local tlvs = qmi_txn(qfd, 0x01, cid, 3, 0x0020, req, 10000)
     if not tlvs then
         local gc_err = check_gen()
         pcall(function() qfd:close() end)
@@ -3398,6 +3621,12 @@ local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, 
     local sres, serr = qmi_result_code(tlvs)
     if sres ~= 0 or serr ~= QMI_ERR_NONE or not tlvs[0x01] or #tlvs[0x01] < 4 then
         local gc_fail = check_gen()
+        -- Surface explicit PDP-type/address-family rejection (call end reason TLV 0x10/0x11) for evidence-gated IPV4V6->IP fallback
+        if tlvs[0x11] and #tlvs[0x11] >= 4 then
+            local cer_type = qmi_rd16le(tlvs[0x11], 1) or 0
+            local cer_code = qmi_rd16le(tlvs[0x11], 3) or 0
+            io.stderr:write(string.format("WDS_VERBOSE_CER:%d:%d\n", cer_type, cer_code))
+        end
         pcall(function() qfd:close() end)
         return (gc_fail ~= 0) and gc_fail or 1
     end
@@ -3406,6 +3635,119 @@ local function wds_start_cli(qdev, cid, family, apn, pdp_idx, auth, user, pass, 
     pcall(function() qfd:close() end)
     if gc3 ~= 0 or not handle then return (gc3 ~= 0) and gc3 or 1 end
     io.write(string.format("%.0f\n", math.floor(tonumber(handle) or 0)))
+    return 0
+end
+
+-- Session-aware USSD CLI on a single open AT FD (supports delayed +CUSD URC after OK, UCS-2 hex decoding,
+-- interactive m=1 sessions, and guaranteed AT+CUSD=2 cleanup on cancel/end/timeout). NEVER logs USSD payload!
+local function ussd_cli(port, code, is_cancel, expect_sysfs, timeout_ms)
+    if not port or #port == 0 then
+        io.write('{"success":false,"code":"no_port","message":"Không tìm thấy cổng AT Modem!"}\n')
+        return 1
+    end
+    local pst = verify_port_sysfs_status(port, expect_sysfs)
+    if pst == "absent" then
+        io.write('{"success":false,"code":"card_disconnected","message":"Modem đã ngắt kết nối!"}\n')
+        return 72
+    elseif pst == "mismatch" then
+        io.write('{"success":false,"code":"card_identity_mismatch","message":"Danh tính modem không khớp!"}\n')
+        return 79
+    end
+    local fd, open_rc = open_at_fd(port)
+    if not fd then
+        io.write('{"success":false,"code":"modem_busy","message":"Cổng AT đang bận hoặc không mở được!"}\n')
+        return (open_rc == 75) and 75 or 1
+    end
+    local fst = verify_fd_sysfs_status(fd, expect_sysfs)
+    if fst ~= "ok" then
+        fd:close()
+        io.write('{"success":false,"code":"card_identity_mismatch","message":"Modem thay đổi khi mở cổng AT!"}\n')
+        return (fst == "absent") and 72 or 79
+    end
+    local function cancel_session()
+        pcall(send_raw_at, fd, "AT+CUSD=2", 1500)
+    end
+    if is_cancel then
+        cancel_session()
+        fd:close()
+        io.write('{"success":true,"session_active":false,"response":"","message":"Đã kết thúc phiên USSD (AT+CUSD=2)."}\n')
+        return 0
+    end
+    local clean_code = tostring(code or ""):gsub('[\r\n"]', "")
+    if #clean_code == 0 or #clean_code > 64 then
+        fd:close()
+        io.write('{"success":false,"code":"invalid_code","message":"Mã USSD không hợp lệ!"}\n')
+        return 2
+    end
+    local to_ms = tonumber(timeout_ms, 10) or 12000
+    if to_ms < 2000 then to_ms = 2000 elseif to_ms > 20000 then to_ms = 20000 end
+    -- Write AT+CUSD=1,"<code>",15 and read until +CUSD: URC arrives (OK may arrive first!)
+    local cmd = string.format('AT+CUSD=1,"%s",15\r', clean_code)
+    local buf = ""
+    local ok_w = pcall(function() fd:write(cmd) end)
+    if not ok_w then
+        cancel_session()
+        fd:close()
+        io.write('{"success":false,"code":"write_failed","message":"Không gửi được lệnh AT+CUSD!"}\n')
+        return 1
+    end
+    local elapsed = 0
+    local step = 100
+    local status_m, raw_msg, dcs_n = nil, nil, nil
+    local got_error = false
+    while elapsed < to_ms do
+        local chunk = nil
+        local p_res = nixio.poll({ { fd = fd, events = nixio.poll_flags("in") } }, step)
+        if p_res and p_res > 0 then
+            local ok_r, data = pcall(function() return fd:read(2048) end)
+            if ok_r and data and #data > 0 then chunk = data end
+        end
+        if chunk then
+            buf = buf .. chunk
+            local m, body, dcs = buf:match('%+CUSD:%s*(%d+)%s*,%s*"([^"]*)"%s*,?%s*(%d*)')
+            if m then
+                status_m = tonumber(m, 10)
+                raw_msg = body
+                dcs_n = tonumber(dcs, 10)
+                break
+            end
+            local m_only = buf:match('%+CUSD:%s*([2345])%s*[\r\n]')
+            if m_only then
+                status_m = tonumber(m_only, 10)
+                raw_msg = ""
+                dcs_n = 15
+                break
+            end
+            if is_terminal_error(buf) then
+                got_error = true
+                break
+            end
+        end
+        elapsed = elapsed + step
+    end
+    if status_m == nil then
+        cancel_session()
+        fd:close()
+        if got_error then
+            io.write('{"success":false,"session_active":false,"code":"ussd_error","message":"Modem hoặc nhà mạng từ chối mã USSD (đã gửi AT+CUSD=2 đóng phiên)."}\n')
+            return 3
+        end
+        io.write('{"success":false,"session_active":false,"code":"ussd_timeout","message":"Hết thời gian chờ phản hồi +CUSD (đã gửi AT+CUSD=2 đóng phiên an toàn)."}\n')
+        return 4
+    end
+    local decoded = raw_msg or ""
+    -- Decode UCS-2 hex when DCS is 72 (or 0x48) or body looks like pure UCS-2 hex multiple of 4 chars
+    if #decoded > 0 and ((dcs_n == 72 or dcs_n == 8 or dcs_n == 24) or (#decoded >= 8 and (#decoded % 4 == 0) and decoded:match("^[0-9A-Fa-f]+$"))) then
+        local ok_u, u_txt = pcall(ucs2_to_utf8, decoded)
+        if ok_u and u_txt and #u_txt > 0 then decoded = u_txt end
+    end
+    local sess_active = (status_m == 1)
+    if not sess_active then
+        cancel_session()
+    end
+    fd:close()
+    io.write(string.format('{"success":true,"status":%d,"session_active":%s,"dcs":%d,"response":"%s"}\n',
+        status_m or 0, sess_active and "true" or "false", dcs_n or 15, json_esc_str(decoded)))
     return 0
 end
 
@@ -4386,7 +4728,8 @@ end
 -- Parse CLI arguments
 local mode = "read"
 local emit_rpc_json_arg = false
-local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg, expect_iserial_arg, expect_fp_arg, ack_marker_arg, ack_tx_id_arg, at_timeout_arg, ctl_rel_dev, ctl_rel_svc, ctl_rel_cid, mbim_close_dev, mbim_close_tid, fcc_dev, fcc_mode, wds_alloc_dev, qmi_gen_dev, qmi_rec_dev, wds_stop_dev, wds_stop_cid, wds_stop_hdl
+local port_arg, at_cmd, sms_dest, sms_body, raw_pdu_hex, del_indices, del_storage, expect_iccid_arg, deadline_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg, expect_iserial_arg, expect_fp_arg, ack_marker_arg, ack_tx_id_arg, at_timeout_arg
+local ext = {}
 local i = 1
 while i <= #arg do
     local a = arg[i]
@@ -4397,9 +4740,9 @@ while i <= #arg do
     elseif a == "--lock-hint" then i = i + 2
     elseif a == "--ctl-release" then
         mode = "ctl_release"
-        ctl_rel_dev = arg[i + 1]
-        ctl_rel_svc = arg[i + 2]
-        ctl_rel_cid = arg[i + 3]
+        ext.ctl_rel_dev = arg[i + 1]
+        ext.ctl_rel_svc = arg[i + 2]
+        ext.ctl_rel_cid = arg[i + 3]
         if arg[i + 4] and arg[i + 4]:sub(1, 1) ~= "-" then
             expect_tgen_arg = arg[i + 4]
             i = i + 5
@@ -4408,9 +4751,9 @@ while i <= #arg do
         end
     elseif a == "--wds-stop" then
         mode = "wds_stop"
-        wds_stop_dev = arg[i + 1]
-        wds_stop_cid = arg[i + 2]
-        wds_stop_hdl = arg[i + 3]
+        ext.wds_stop_dev = arg[i + 1]
+        ext.wds_stop_cid = arg[i + 2]
+        ext.wds_stop_hdl = arg[i + 3]
         if arg[i + 4] and arg[i + 4]:sub(1, 1) ~= "-" then
             expect_tgen_arg = arg[i + 4]
             i = i + 5
@@ -4422,7 +4765,7 @@ while i <= #arg do
         i = i + 1
     elseif a == "--wds-alloc" then
         mode = "wds_alloc"
-        wds_alloc_dev = arg[i + 1]
+        ext.wds_alloc_dev = arg[i + 1]
         i = i + 2
     elseif a == "--wds-start" then
         mode = "wds_start"
@@ -4440,17 +4783,17 @@ while i <= #arg do
         i = i + 1
     elseif a == "--qmi-gen" then
         mode = "qmi_gen"
-        qmi_gen_dev = arg[i + 1]
+        ext.qmi_gen_dev = arg[i + 1]
         i = i + 2
     elseif a == "--qmi-reconcile" then
         mode = "qmi_reconcile"
-        qmi_rec_dev = arg[i + 1]
+        ext.qmi_rec_dev = arg[i + 1]
         expect_tgen_arg = arg[i + 2]
         i = i + 3
     elseif a == "--mbim-close" then
         mode = "mbim_close"
-        mbim_close_dev = arg[i + 1]
-        mbim_close_tid = arg[i + 2]
+        ext.mbim_close_dev = arg[i + 1]
+        ext.mbim_close_tid = arg[i + 2]
         if arg[i + 3] and arg[i + 3]:sub(1, 1) ~= "-" then
             expect_tgen_arg = arg[i + 3]
             i = i + 4
@@ -4459,12 +4802,12 @@ while i <= #arg do
         end
     elseif a == "--fcc-unlock" then
         mode = "fcc_unlock"
-        fcc_dev = arg[i + 1]
+        ext.fcc_dev = arg[i + 1]
         if arg[i + 2] and arg[i + 2]:sub(1, 1) ~= "-" then
-            fcc_mode = arg[i + 2]
+            ext.fcc_mode = arg[i + 2]
             i = i + 3
         else
-            fcc_mode = "qmi"
+            ext.fcc_mode = "qmi"
             i = i + 2
         end
     elseif a == "--emit-rpc-json" then emit_rpc_json_arg = true; i = i + 1
@@ -4474,6 +4817,34 @@ while i <= #arg do
     elseif a == "--expect-tgen" then expect_tgen_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-iserial" then expect_iserial_arg = arg[i + 1]; i = i + 2
     elseif a == "--expect-fingerprint" then expect_fp_arg = arg[i + 1]; i = i + 2
+    elseif a == "--mux-id" then ext.mux_id = arg[i + 1]; i = i + 2
+    elseif a == "--ep-type" then ext.ep_type = arg[i + 1]; i = i + 2
+    elseif a == "--ep-iface" then ext.ep_iface = arg[i + 1]; i = i + 2
+    elseif a == "--qmi-owner" then
+        ext.owner_iface = arg[i + 1]
+        ext.owner_mux = arg[i + 2]
+        ext.owner_pid = arg[i + 3]
+        ext.owner_ticks = arg[i + 4]
+        i = i + 5
+    elseif a == "--wda-check" then
+        mode = "wda_check"
+        ext.wda_dev = arg[i + 1]
+        i = i + 2
+    elseif a == "--wda-set-qmap" then
+        mode = "wda_set_qmap"
+        ext.wda_dev = arg[i + 1]
+        ext.wda_ul = arg[i + 2]
+        ext.wda_dl = arg[i + 3]
+        i = i + 4
+    elseif a == "--ussd" then
+        mode = "ussd"
+        ext.ussd_code = arg[i + 1]
+        ext.ussd_cancel = false
+        i = i + 2
+    elseif a == "--ussd-cancel" then
+        mode = "ussd"
+        ext.ussd_cancel = true
+        i = i + 1
     elseif a == "--on-ack-marker" then ack_marker_arg = arg[i + 1]; i = i + 2
     elseif a == "--ack-tx-id" then ack_tx_id_arg = arg[i + 1]; i = i + 2
     elseif a == "--at-timeout" then at_timeout_arg = tonumber(arg[i + 1], 10) or 3000; i = i + 2
@@ -4567,23 +4938,30 @@ end
 
 local at_port = nil
 if mode == "ctl_release" then
-    os.exit(ctl_release_cli(ctl_rel_dev or port_arg, ctl_rel_svc, ctl_rel_cid, expect_tgen_arg))
+    os.exit(ctl_release_cli(ext.ctl_rel_dev or port_arg, ext.ctl_rel_svc, ext.ctl_rel_cid, expect_tgen_arg))
 elseif mode == "wds_alloc" then
-    os.exit(wds_alloc_cli(wds_alloc_dev or port_arg))
+    os.exit(wds_alloc_cli(ext.wds_alloc_dev or port_arg, ext.owner_iface, ext.owner_mux, ext.owner_pid, ext.owner_ticks))
 elseif mode == "wds_start" then
-    os.exit(wds_start_cli(wds_start_dev or port_arg, wds_start_cid, wds_start_fam, wds_start_apn, wds_start_pdp, wds_start_auth, wds_start_user, wds_start_pass, expect_tgen_arg))
+    os.exit(wds_start_cli(wds_start_dev or port_arg, wds_start_cid, wds_start_fam, wds_start_apn, wds_start_pdp, wds_start_auth, wds_start_user, wds_start_pass, expect_tgen_arg, ext.mux_id, ext.ep_type, ext.ep_iface))
+elseif mode == "wda_check" then
+    os.exit(wda_check_cli(ext.wda_dev or port_arg, expect_tgen_arg))
+elseif mode == "wda_set_qmap" then
+    os.exit(wda_set_qmap_cli(ext.wda_dev or port_arg, ext.wda_ul, ext.wda_dl, expect_tgen_arg, ext.owner_iface))
+elseif mode == "ussd" then
+    local up = find_at_port(port_arg)
+    os.exit(ussd_cli(up, ext.ussd_code, ext.ussd_cancel, expect_sysfs_arg, at_timeout_arg))
 elseif mode == "unlock_bts" then
     os.exit(unlock_bts_cli(port_arg, expect_sysfs_arg, expect_imei_arg, expect_tgen_arg))
 elseif mode == "qmi_gen" then
-    os.exit(qmi_gen_cli(qmi_gen_dev or port_arg))
+    os.exit(qmi_gen_cli(ext.qmi_gen_dev or port_arg))
 elseif mode == "qmi_reconcile" then
-    os.exit(qmi_reconcile_cli(qmi_rec_dev or port_arg, expect_tgen_arg))
+    os.exit(qmi_reconcile_cli(ext.qmi_rec_dev or port_arg, expect_tgen_arg, ext.owner_iface))
 elseif mode == "mbim_close" then
-    os.exit(mbim_close_cli(mbim_close_dev or port_arg, mbim_close_tid, expect_tgen_arg))
+    os.exit(mbim_close_cli(ext.mbim_close_dev or port_arg, ext.mbim_close_tid, expect_tgen_arg))
 elseif mode == "fcc_unlock" then
-    os.exit(fcc_unlock_cli(fcc_dev or port_arg, fcc_mode or "qmi"))
+    os.exit(fcc_unlock_cli(ext.fcc_dev or port_arg, ext.fcc_mode or "qmi"))
 elseif mode == "wds_stop" then
-    os.exit(wds_stop_cli(wds_stop_dev or port_arg, wds_stop_cid, wds_stop_hdl, expect_tgen_arg))
+    os.exit(wds_stop_cli(ext.wds_stop_dev or port_arg, ext.wds_stop_cid, ext.wds_stop_hdl, expect_tgen_arg))
 elseif mode == "rf_identity" then
     local rf_p = find_at_port(port_arg)
     if not rf_p then os.exit(1) end

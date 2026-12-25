@@ -37,8 +37,8 @@ if b"\r" in raw_mf:
     sys.exit(1)
 data = json.loads(raw_mf.decode("utf-8"))
 files = data.get("files") or []
-if len(files) != 21:
-    print(f"[FAIL] Expected 21 files in 00-core-shared manifest, got {len(files)}", file=sys.stderr)
+if len(files) != 22:
+    print(f"[FAIL] Expected 22 files in 00-core-shared manifest, got {len(files)}", file=sys.stderr)
     sys.exit(1)
 
 for item in files:
@@ -379,4 +379,96 @@ EOF_RLUA
 	lua "$TD_R217/relay_fn.lua"
 fi
 
-echo "[PASS] r217 00-core-shared unit tests passed."
+# r224 T01: Multi-modem card_uid + gen_tag uniqueness across identical VID:PID USB slots & devnum bump
+(
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+	T01_DIR="$TD_R217/t01_sys"
+	mkdir -p "$T01_DIR/devices/1-1" "$T01_DIR/devices/1-2" "$T01_DIR/bus/usb/devices"
+	for _s_d in "1-1:10:wwan0" "1-2:11:wwan1"; do
+		_s="${_s_d%%:*}"; _r="${_s_d#*:}"; _dv="${_r%%:*}"; _nd="${_r#*:}"
+		mkdir -p "$T01_DIR/devices/$_s/${_s}:1.0/net/$_nd"
+		printf '2c7c\n' > "$T01_DIR/devices/$_s/idVendor"
+		printf '0801\n' > "$T01_DIR/devices/$_s/idProduct"
+		printf 'SAME_FACTORY_SN\n' > "$T01_DIR/devices/$_s/serial"
+		printf '1\n' > "$T01_DIR/devices/$_s/busnum"
+		printf '%s\n' "$_dv" > "$T01_DIR/devices/$_s/devnum"
+		printf '02\n' > "$T01_DIR/devices/$_s/${_s}:1.0/bInterfaceClass"
+		printf '0e\n' > "$T01_DIR/devices/$_s/${_s}:1.0/bInterfaceSubClass"
+		printf '00\n' > "$T01_DIR/devices/$_s/${_s}:1.0/bInterfaceProtocol"
+		printf '00\n' > "$T01_DIR/devices/$_s/${_s}:1.0/bInterfaceNumber"
+		ln -s "../../../devices/$_s" "$T01_DIR/bus/usb/devices/$_s"
+	done
+	WWAN_SYSFS="$T01_DIR"
+	export WWAN_SYSFS
+	cg1=$(dd_resolve_card_gen_sysfs "$T01_DIR/devices/1-1")
+	cg2=$(dd_resolve_card_gen_sysfs "$T01_DIR/devices/1-2")
+	u1="${cg1%%|*}"; g1="${cg1#*|}"
+	u2="${cg2%%|*}"; g2="${cg2#*|}"
+	[ "$u1" != "$u2" ] || { echo "T01 FAIL: identical serial across 2 slots must produce distinct card_uids: $u1 vs $u2" >&2; exit 1; }
+	[ "$g1" != "$g2" ] || { echo "T01 FAIL: distinct devnums must produce distinct gen_tags" >&2; exit 1; }
+	printf '12\n' > "$T01_DIR/devices/1-1/devnum"
+	cg1b=$(dd_resolve_card_gen_sysfs "$T01_DIR/devices/1-1")
+	[ "${cg1b#*|}" != "$g1" ] || { echo "T01 FAIL: gen_tag must change on USB re-enumeration (devnum bump)" >&2; exit 1; }
+	mcnt=$(dd_count_detected_modems)
+	[ "$mcnt" -eq 2 ] || { echo "T01 FAIL: expected 2 detected modems, got $mcnt" >&2; exit 1; }
+)
+
+# r224 T05: Pure-Lua 5.1 256-bit band_mask.lua + doanduy_modem_vendors.sh wrappers (zero 53-bit truncation)
+(
+	_lua_bin=$(command -v lua5.1 2>/dev/null || command -v lua 2>/dev/null || true)
+	if [ -n "$_lua_bin" ]; then
+		DD_BAND_MASK_LUA="$(pwd)/luci-app-doanduy-modem/root/usr/lib/lua/doanduy/band_mask.lua"
+		export DD_BAND_MASK_LUA
+		"$_lua_bin" "$DD_BAND_MASK_LUA" --selftest
+		. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh
+		hx=$(dd_band_csv_to_hex "1,32,33,53,64,65,71,128" 1)
+		csv=$(dd_band_hex_to_csv "$hx" 1)
+		[ "$csv" = "1,32,33,53,64,65,71,128" ] || { echo "T05 FAIL: round-trip mismatch: $csv (hex=$hx)" >&2; exit 1; }
+		dd_band_hex_equal "$hx" "0x${hx}"
+		! dd_band_hex_equal "$hx" "$(dd_band_csv_to_hex '1,32,33,53,64,65,71' 1)"
+	fi
+)
+
+# r224 T06: 9 secondary vendor RF parsers extract valid values and never fabricate missing fields
+(
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh
+	_chk_kv() {
+		_v="$1"; _raw="$2"; _traw="$3"; _exp="$4"
+		_out=$(dd_vendor_parse_rf_output "$_v" "$_raw" "$_traw")
+		printf '%s\n' "$_out" | grep -qF "$_exp" || { echo "T06 FAIL ($_v): expected '$_exp' in:\n$_out" >&2; exit 1; }
+	}
+	_chk_kv huawei '^HCSQ: "NR",60,40,30' '^CHIPTEMP: 450,420' "V_RSRP='-96'"
+	_chk_kv huawei '^HCSQ: "LTE",50,45,100,20' '' "V_RSRP='-95'"
+	_chk_kv simcom '+CPSI: NR5G_SA,Online,452-04,0x1,123,45,NR5G_BAND78,633984,-850,-110,150' '+CPMUTEMP: 48' "V_NR_PRI='n78'"
+	_chk_kv simcom '+CPSI: LTE,Online,452-04,0x1,123,45,EUTRAN-BAND3,1650,3,3,-110,-920,-650,120' '' "V_LTE_PRI='B3'"
+	_chk_kv foxconn 'RAT: NR5G\nLTE band: B3\nNR band: n78\nRSRP: -88\nRSRQ: -10\nSINR: 18' 'Temp: 41C' "V_TEMP='41'"
+	_chk_kv telit '#RFSTS: "45204",1650,-90,-11,B3' '#TEMPMON: 0,44' "V_LTE_PRI='B3'"
+	_chk_kv meig '+SGCELLINFOEX: LTE,RSRP=-94,RSRQ=-9,SINR=12' '+TEMP: 39' "V_SINR='12'"
+	_chk_kv thales '^SMONI: 4G,1650,3,10,10,NOCONN,452,04,100,200,123,-91,-10' '^SCTM: 0,1,43' "V_LTE_PRI='B3'"
+	_chk_kv gosuncn '+ZCELLINFO: NR5G,RSRP=-89,RSRQ=-11,SINR=14' '+ZTEMP: 40' "V_RAT='5G NR'"
+	_chk_kv neoway '+CESQ: 99,99,255,255,20,45,255,255,255' '' "V_RSRP='-95'"
+	_chk_kv openluat '+CESQ: 99,99,255,255,255,255,255,255,255' '' "V_RSRP=''"
+)
+
+# r224 Codex Round-1 regressions: P1-1 duplicate-serial :slot= isolation & P2-5 exact cell-lock tuple readback
+(
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh
+	# P1-1: sn=SAME:slot=1-1 MUST NOT match sn=SAME:slot=1-2; trailing :<MODEL> allowed ONLY on identical slot!
+	! dd_card_uid_matches "usb:2c7c:0801:sn=SAME:slot=1-1" "usb:2c7c:0801:sn=SAME" "usb:2c7c:0801:sn=SAME:slot=1-2" || { echo "P1-1 FAIL: slot=1-1 must NOT match slot=1-2" >&2; exit 1; }
+	! dd_card_uid_matches "usb:2c7c:0801:sn=SAME:slot=1-1:RM520N-GL" "usb:2c7c:0801:sn=SAME" "usb:2c7c:0801:sn=SAME:slot=1-2" || { echo "P1-1 FAIL: slot=1-1:MODEL must NOT match slot=1-2" >&2; exit 1; }
+	! dd_card_uid_matches "usb:2c7c:0801:sn=SAME:slot=1-1" "usb:2c7c:0801:sn=SAME" "" || { echo "P1-1 FAIL: slot-bearing expected must NOT match slot-less live uid" >&2; exit 1; }
+	dd_card_uid_matches "usb:2c7c:0801:sn=SAME:slot=1-1" "usb:2c7c:0801:sn=SAME" "usb:2c7c:0801:sn=SAME:slot=1-1" || { echo "P1-1 FAIL: exact slot match" >&2; exit 1; }
+	dd_card_uid_matches "usb:2c7c:0801:sn=SAME:slot=1-1:RM520N-GL" "usb:2c7c:0801:sn=SAME" "usb:2c7c:0801:sn=SAME:slot=1-1" || { echo "P1-1 FAIL: exact slot + model suffix match" >&2; exit 1; }
+	dd_card_uid_matches "usb:2c7c:0801:sn=SAME:RM520N-GL" "usb:2c7c:0801:sn=SAME" "usb:2c7c:0801:sn=SAME:slot=1-1" || { echo "P1-1 FAIL: legacy slot-less + model suffix" >&2; exit 1; }
+	# P2-5: LTE PCI=0 readback MUST pass; unlocked '0' and swapped tuple MUST fail!
+	dd_cell_lock_verify_readback quectel qualcomm5g lte 0 1650 "" "" '+QNWLOCK: "common/4g",1,1650,0' || { echo "P2-5 FAIL: LTE PCI=0 valid readback rejected" >&2; exit 1; }
+	! dd_cell_lock_verify_readback quectel qualcomm5g lte 0 1650 "" "" '+QNWLOCK: "common/4g",0' || { echo "P2-5 FAIL: unlocked 0 must fail" >&2; exit 1; }
+	! dd_cell_lock_verify_readback quectel qualcomm5g lte 0 1650 "" "" '+QNWLOCK: "common/4g",1,0,1650' || { echo "P2-5 FAIL: swapped tuple must fail" >&2; exit 1; }
+	dd_cell_lock_verify_readback quectel unisoc lte 0 1650 "" "" '+QNWLOCK: "common/lte",1,1650,0' || { echo "P2-5 FAIL: Unisoc LTE PCI=0" >&2; exit 1; }
+	dd_cell_lock_verify_readback quectel qualcomm5g nr 0 633984 30 78 '+QNWLOCK: "common/5g",0,633984,30,78' || { echo "P2-5 FAIL: NR PCI=0" >&2; exit 1; }
+	! dd_cell_lock_verify_readback quectel qualcomm5g nr 0 633984 30 78 '+QNWLOCK: "common/5g",0,633984,15,78' || { echo "P2-5 FAIL: NR wrong SCS must fail" >&2; exit 1; }
+	dd_cell_lock_verify_readback fibocom mediatek lte 0 1650 "" "" '+GTCELLLOCK: 1,0,0,1650,0' || { echo "P2-5 FAIL: Fibocom LTE PCI=0" >&2; exit 1; }
+)
+
+echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + Codex P1-1/P2-5 unit tests passed."

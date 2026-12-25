@@ -337,4 +337,71 @@ EOF
 	grep -q '2ecc|1286' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
 )
 
-echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl, ttyACM unpark & r217 vendor/AT-allowlist checks passed."
+# r224 T02: QMAP WDS_BIND_MUX_DATA_PORT (0x00A2) TLV + WDS CID ledger ownership isolation
+grep -q '0x00A2' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua
+grep -q 'owner_ticks' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua
+grep -q 'qmi_reconcile_pending_cids' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+grep -q 'qmap_setup_subif' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+grep -q 'qmap_teardown_subif' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+
+# r224 T03: Smart APN MVNO SPN lookup + auto_apn guard + checked at_dial_activate + bounded fallback
+(
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh
+	[ "$(dd_smart_apn_lookup '452021234567890' 'Wintel')" = "m9-wintel" ] || { echo "T03 FAIL: Wintel SPN must override VNPT 45202" >&2; exit 1; }
+	[ "$(dd_smart_apn_lookup '452021234567890' 'iTelecom')" = "e-internet" ] || { echo "T03 FAIL: iTelecom SPN must override VNPT 45202" >&2; exit 1; }
+	[ "$(dd_smart_apn_lookup '452041234567890' '')" = "v-internet" ] || { echo "T03 FAIL: 45204 must map to v-internet" >&2; exit 1; }
+	[ "$(dd_smart_apn_lookup '452011234567890' '')" = "m-wap" ] || { echo "T03 FAIL: 45201 must map to m-wap" >&2; exit 1; }
+	[ "$(dd_smart_apn_lookup '452021234567890' '')" = "m3-world" ] || { echo "T03 FAIL: 45202 must map to m3-world" >&2; exit 1; }
+	grep -q 'auto_apn' luci-app-doanduy-modem/root/lib/netifd/proto/duydoan5g.sh
+	grep -q 'dial_at_checked' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+	grep -q 'PROTO_FALLBACK_COUNT' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+)
+
+# r224 T04: Evidence-gated IPV4V6->IP downgrade & Watchdog Tier-3 quarantined:true cell-lock guard
+grep -q 'pdp_type_ipv4_only' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+grep -q 'quarantined' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
+grep -q 'quarantined' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+grep -q 'dd_card_op_lock_file' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
+grep -q 'AT+GTCELLLOCK=0' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
+
+# r224 Codex Round-1 regressions: P1-2, P1-3, P1-4, P2-8
+(
+	# P1-2: qmi_reconcile_cli preserves live-owned rows even when filter_iface is empty
+	grep -q 'if (not filter_iface or #filter_iface == 0) then' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua
+	# P2-8: WDA temp CID durable ledger + outer timeout >= 10s/12s (> inner 5.5s/6s budget)
+	grep -q 'run_to 10 /usr/bin/read_pcie_sms.lua --wda-check' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+	grep -q 'run_to 12 /usr/bin/read_pcie_sms.lua --wda-set-qmap' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+	grep -q 'save_wda_entry' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua
+	# P1-3: behavioral test of qmap_setup_subif parent iflink == master ifindex across 2 modems sharing mux_id=1
+	_qmap_td="$TD/qmap_p13"
+	mkdir -p "$_qmap_td/sys/class/net/wwan0" "$_qmap_td/sys/class/net/wwan1/qmi" \
+	         "$_qmap_td/sys/class/net/qmimux0/qmap" "$_qmap_td/sys/class/net/qmimux1/qmap" "$_qmap_td/run"
+	echo 10 > "$_qmap_td/sys/class/net/wwan0/ifindex"
+	echo 20 > "$_qmap_td/sys/class/net/wwan1/ifindex"
+	echo 1 > "$_qmap_td/sys/class/net/wwan1/qmi/add_mux"
+	echo 1 > "$_qmap_td/sys/class/net/qmimux0/qmap/mux_id"
+	echo 10 > "$_qmap_td/sys/class/net/qmimux0/iflink"
+	echo 30 > "$_qmap_td/sys/class/net/qmimux0/ifindex"
+	echo 1 > "$_qmap_td/sys/class/net/qmimux1/qmap/mux_id"
+	echo 20 > "$_qmap_td/sys/class/net/qmimux1/iflink"
+	echo 31 > "$_qmap_td/sys/class/net/qmimux1/ifindex"
+	sed -n '/^qmap_setup_subif()/,/^}/p' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh > "$_qmap_td/qmap_fn.sh"
+	sed -n '/^dd_sim_pin_slot_inhibited()/,/^}/p' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh > "$_qmap_td/pin_inh.sh"
+	(
+		. "$_qmap_td/qmap_fn.sh"
+		. "$_qmap_td/pin_inh.sh"
+		WWAN_SYSFS="$_qmap_td/sys"; WWAN_RUN_DIR="$_qmap_td/run"; WWAN_TMP_DIR="$_qmap_td/run"; DOANDUY_UCI_CFG_DIR="$_qmap_td/run"
+		IFNAME="wwan1"; interface="modem_b"; qmap_mux="1"; CTRL_DEV="/nonexistent_mock"; mtu="1420"; QMAP_EP_TYPE="2"; QMAP_EP_IFACE="0"
+		qmap_detect_ep() { return 0; }
+		ip() { :; }
+		logger() { :; }
+		qmap_setup_subif
+		[ "$IFNAME" = "qmimux1" ] || { echo "P1-3 FAIL: expected qmimux1 (iflink=20), got $IFNAME" >&2; exit 1; }
+		# P1-4: dd_sim_pin_slot_inhibited blocks auto-PIN when slot-switch inhibit marker exists
+		! dd_sim_pin_slot_inhibited || { echo "P1-4 FAIL: should not be inhibited initially" >&2; exit 1; }
+		printf 'slot_switched:2\n' > "$_qmap_td/run/.duydoan5g_pin_inhibit_modem_b"
+		dd_sim_pin_slot_inhibited || { echo "P1-4 FAIL: must inhibit auto-PIN after slot switch" >&2; exit 1; }
+	)
+)
+
+echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl, ttyACM unpark, r217 vendor/AT-allowlist, r224 T02-T04 & Codex P1-2/P1-3/P1-4/P2-8 checks passed."

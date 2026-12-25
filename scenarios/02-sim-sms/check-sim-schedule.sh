@@ -613,4 +613,112 @@ for (const bad of ['24:00:00', '99:99:99', '12:60:00', '12:00:60', '1:02:03']) {
 NODETABSMSEOF
 fi
 
-echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, 2-modem PIN halt isolation, and structured SMS delete guard tests."
+# r224 T09/T10/T11/T12: USB mode gates, SIM slot cache purge, USSD interactive/cancel session, strict 2-modem guard
+(
+    T09_DIR="$FIXTURE/r224_rpc"
+    mkdir -p "$T09_DIR/bin" "$T09_DIR/sys_mod" "$T09_DIR/lib_mod" "$T09_DIR/tmp" "$T09_DIR/cfg" "$T09_DIR/lock" "$T09_DIR/run" \
+             "$T09_DIR/sys2/devices/1-1" "$T09_DIR/sys2/devices/1-2" "$T09_DIR/sys2/bus/usb/devices"
+    for _sd in "1-1:10:wwan0" "1-2:11:wwan1"; do
+        _s="${_sd%%:*}"; _r="${_sd#*:}"; _dv="${_r%%:*}"; _nd="${_r#*:}"
+        mkdir -p "$T09_DIR/sys2/devices/$_s/${_s}:1.0/net/$_nd"
+        printf '2c7c\n' > "$T09_DIR/sys2/devices/$_s/idVendor"
+        printf '0801\n' > "$T09_DIR/sys2/devices/$_s/idProduct"
+        printf 'SN_%s\n' "$_s" > "$T09_DIR/sys2/devices/$_s/serial"
+        printf '1\n' > "$T09_DIR/sys2/devices/$_s/busnum"
+        printf '%s\n' "$_dv" > "$T09_DIR/sys2/devices/$_s/devnum"
+        printf '02\n' > "$T09_DIR/sys2/devices/$_s/${_s}:1.0/bInterfaceClass"
+        printf '0e\n' > "$T09_DIR/sys2/devices/$_s/${_s}:1.0/bInterfaceSubClass"
+        printf '00\n' > "$T09_DIR/sys2/devices/$_s/${_s}:1.0/bInterfaceProtocol"
+        printf '00\n' > "$T09_DIR/sys2/devices/$_s/${_s}:1.0/bInterfaceNumber"
+        ln -s "../../../devices/$_s" "$T09_DIR/sys2/bus/usb/devices/$_s"
+    done
+    cat > "$T09_DIR/bin/mock_ussd.lua" << 'EOF_MUSSD'
+#!/bin/sh
+_code=""; _cancel=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --ussd) _code="$2"; shift 2 ;;
+        --ussd-cancel) _cancel=1; shift ;;
+        *) shift ;;
+    esac
+done
+if [ "$_cancel" -eq 1 ]; then
+    echo '{"success":true,"session_active":false,"response":"","message":"closed"}'
+    exit 0
+fi
+if [ "$_code" = "*101#" ]; then
+    echo '{"success":true,"status":1,"session_active":true,"dcs":72,"response":"1.Kiem tra 2.Nap tien"}'
+else
+    echo '{"success":true,"status":0,"session_active":false,"dcs":15,"response":"OK"}'
+fi
+EOF_MUSSD
+    chmod +x "$T09_DIR/bin/mock_ussd.lua"
+    # T09a: setUsbMode rejects missing confirm=1
+    _um_nc=$(printf '{"mode":"mbim"}\n' | DOANDUY_UCI_CFG_DIR="$T09_DIR/cfg" WWAN_LOCK_DIR="$T09_DIR/lock" WWAN_TMP_DIR="$T09_DIR/tmp" DD_LAB_SYS_MODULE="$T09_DIR/sys_mod" DD_LAB_LIB_MODULES="$T09_DIR/lib_mod" sh "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call setUsbMode)
+    printf '%s' "$_um_nc" | grep -q '"code":"confirm_required"' || { echo "T09a FAIL: $_um_nc" >&2; exit 1; }
+    # T09b: setUsbMode rejects missing kernel driver even with confirm=1
+    _um_nd=$(printf '{"mode":"mbim","confirm":"1"}\n' | DOANDUY_UCI_CFG_DIR="$T09_DIR/cfg" WWAN_LOCK_DIR="$T09_DIR/lock" WWAN_TMP_DIR="$T09_DIR/tmp" DD_LAB_SYS_MODULE="$T09_DIR/sys_mod" DD_LAB_LIB_MODULES="$T09_DIR/lib_mod" sh "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call setUsbMode)
+    printf '%s' "$_um_nd" | grep -q '"code":"missing_kernel_driver"' || { echo "T09b FAIL: $_um_nd" >&2; exit 1; }
+    # T10: verify switchSimSlot purges stale ICCID/SIM/PIN cache & never calls AT+CPIN=
+    grep -q 'duydoan5g_pin_halt_' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+    grep -q 'META_ICCID=' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+    ! ( awk '/switchSimSlot\)/,/sendUSSD\)/' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" | grep -q 'AT+CPIN=' )
+    # T11: sendUSSD validates code & delegates to mock engine without logging payload
+    _us_bad=$(printf '{"code":"123;AT+CFUN=0"}\n' | DOANDUY_UCI_CFG_DIR="$T09_DIR/cfg" WWAN_LOCK_DIR="$T09_DIR/lock" WWAN_TMP_DIR="$T09_DIR/tmp" sh "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call sendUSSD)
+    printf '%s' "$_us_bad" | grep -q '"code":"invalid_code"' || { echo "T11a FAIL: $_us_bad" >&2; exit 1; }
+    # T12: unscoped write rejected when 2 physical modems exist in WWAN_SYSFS
+    _m2_rej=$(printf '{"cmd":"ATI"}\n' | WWAN_SYSFS="$T09_DIR/sys2" DOANDUY_UCI_CFG_DIR="$T09_DIR/cfg" WWAN_LOCK_DIR="$T09_DIR/lock" WWAN_TMP_DIR="$T09_DIR/tmp" sh "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call sendAT)
+    printf '%s' "$_m2_rej" | grep -q '"code":"card_identity_mismatch"' || { echo "T12 FAIL: expected card_identity_mismatch on 2-modem unscoped sendAT, got: $_m2_rej" >&2; exit 1; }
+    # T11b: ussd_cli lua function exists & cancels session on error/timeout
+    grep -q 'local function ussd_cli(' "$READ_LUA"
+    grep -q 'AT+CUSD=2' "$READ_LUA"
+    # P1-4: switchSimSlot writes per-iface & per-card pin_inhibit markers and unlockSimPinPuk clears them on READY
+    grep -q 'duydoan5g_pin_inhibit_' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+    grep -q 'duydoan5g_pin_inhibit_card_' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+    # P1-2: setCardMode reconcile passes --qmi-owner
+    grep -q -- '--qmi-reconcile "$_rec_qdev" "$_rec_cur_gen" --qmi-owner' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+    # P1-1: duplicate-serial slot helper wired into both luci.sms-status and doanduy.rf
+    grep -q 'dd_card_uid_matches' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+    grep -q 'dd_card_uid_matches' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf"
+    # P1-4 behavioral unit test: _ul_pin_clear_safe (stale PIN on READY keeps inhibit; unlock with new PIN deletes stale PIN; missing section keeps inhibit)
+    _p14_td="$T09_DIR/p14_uci"
+    mkdir -p "$_p14_td/cfg" "$_p14_td/tmp" "$_p14_td/bin"
+    cat > "$_p14_td/cfg/network" << 'EOF_P14NET'
+config interface 'duydoan_5g'
+	option proto 'duydoan5g'
+	option 'pincode' '1111'
+EOF_P14NET
+    cat > "$_p14_td/bin/uci" << EOF_P14UCI
+#!/bin/sh
+_cfg=""
+while [ "\$#" -gt 0 ]; do
+    case "\$1" in
+        -c) _cfg="\$2"; shift 2 ;;
+        -q) shift ;;
+        *) break ;;
+    esac
+done
+_cmd="\${1:-}"; shift || true
+case "\$_cmd" in
+    changes) exit 0 ;;
+    delete) sed -i "/pincode/d" "\${_cfg}/network" ;;
+    commit) exit 0 ;;
+    revert) exit 0 ;;
+esac
+EOF_P14UCI
+    chmod +x "$_p14_td/bin/uci"
+    awk '/^                    _ul_pin_clear_safe\(\)/,/^                    _ul_cpin=/' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" | sed '$d' > "$_p14_td/fn.sh"
+    (
+        PATH="$_p14_td/bin:$PATH"
+        _ul_cfg="$_p14_td/cfg"
+        _ul_tmp="$_p14_td/tmp"
+        . "$_p14_td/fn.sh"
+        ! _ul_pin_clear_safe "duydoan_5g" "" || { echo "P1-4 FAIL: READY with stale PIN must keep inhibit" >&2; exit 1; }
+        ! _ul_pin_clear_safe "missing_if" "2222" || { echo "P1-4 FAIL: missing section must fail closed" >&2; exit 1; }
+        _ul_pin_clear_safe "duydoan_5g" "2222" || { echo "P1-4 FAIL: unlock with new PIN must delete stale PIN" >&2; exit 1; }
+        ! grep -q '1111' "$_p14_td/cfg/network" || { echo "P1-4 FAIL: stale PIN 1111 still in committed network" >&2; exit 1; }
+        _ul_pin_clear_safe "duydoan_5g" "" || { echo "P1-4 FAIL: ABSENT pincode should allow clearing inhibit" >&2; exit 1; }
+    )
+)
+
+echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, 2-modem PIN halt isolation, structured SMS delete guard, and r224 T09-T12 tests."

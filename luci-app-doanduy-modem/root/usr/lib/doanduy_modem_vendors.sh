@@ -1,0 +1,503 @@
+#!/bin/sh
+# [VERIFIED-GOLDEN: doanduy-12vendor-capability-lib | 2026-12-25 | DO NOT MODIFY UNLESS TARGETED]
+# Capability-driven 12-Vendor Modem Library (RF telemetry, Band Mask, Cell Lock Codec, USB Mode, SIM Slot).
+# Zero fabricated telemetry values: unsupported fields stay empty.
+# Hex masks >32-bit are ALWAYS delegated to /usr/lib/lua/doanduy/band_mask.lua (never ash/awk/Lua double).
+
+if [ -z "${DD_BAND_MASK_LUA:-}" ]; then
+	for _dd_bm_cand in \
+		/usr/lib/lua/doanduy/band_mask.lua \
+		"${DOANDUY_MODEM_COMMON_LIB:+$(dirname "$DOANDUY_MODEM_COMMON_LIB")/lua/doanduy/band_mask.lua}" \
+		"$(pwd)/luci-app-doanduy-modem/root/usr/lib/lua/doanduy/band_mask.lua"; do
+		[ -n "$_dd_bm_cand" ] && [ -r "$_dd_bm_cand" ] && { DD_BAND_MASK_LUA="$_dd_bm_cand"; break; }
+	done
+	[ -n "${DD_BAND_MASK_LUA:-}" ] || DD_BAND_MASK_LUA="/usr/lib/lua/doanduy/band_mask.lua"
+fi
+
+dd_vendor_lua_bin() {
+	if command -v lua5.1 >/dev/null 2>&1; then
+		printf 'lua5.1\n'
+	elif command -v lua >/dev/null 2>&1; then
+		printf 'lua\n'
+	else
+		return 1
+	fi
+}
+
+dd_band_csv_to_hex() {
+	local csv="$1" base="${2:-1}" width="${3:-0}" _lua=""
+	_lua=$(dd_vendor_lua_bin) || return 1
+	[ -r "$DD_BAND_MASK_LUA" ] || return 1
+	"$_lua" "$DD_BAND_MASK_LUA" --encode "$csv" "$base" "$width"
+}
+
+dd_band_hex_to_csv() {
+	local hx="$1" base="${2:-1}" _lua=""
+	_lua=$(dd_vendor_lua_bin) || return 1
+	[ -r "$DD_BAND_MASK_LUA" ] || return 1
+	"$_lua" "$DD_BAND_MASK_LUA" --decode "$hx" "$base"
+}
+
+dd_band_hex_equal() {
+	local a="$1" b="$2" _lua=""
+	_lua=$(dd_vendor_lua_bin) || return 1
+	[ -r "$DD_BAND_MASK_LUA" ] || return 1
+	"$_lua" "$DD_BAND_MASK_LUA" --equal "$a" "$b"
+}
+
+dd_band_csv_to_lohi64() {
+	local csv="$1" _lua=""
+	_lua=$(dd_vendor_lua_bin) || return 1
+	[ -r "$DD_BAND_MASK_LUA" ] || return 1
+	"$_lua" "$DD_BAND_MASK_LUA" --lohi64 "$csv"
+}
+
+# Normalize vendor key across all 12 QModem vendors + Intel XMM.
+dd_vendor_normalize() {
+	local hint=""
+	hint=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+	case "$hint" in
+		*quectel*|*2c7c*|*1eac*|*rm5*|*rg5*|*rg200*|*ec20*|*ec21*|*ec25*|*eg25*|*ep06*|*em05*|*em12*|*em16*|*ag598*|*mh8001*|*rg650*|*rg801*) printf 'quectel\n' ;;
+		*sierra*|*1199*|*18d7*|*em919*|*em929*|*em75*|*em74*|*mc73*|*mc74*) printf 'sierra\n' ;;
+		*fibocom*|*2cb7*|*8087*|*0e8d:712*|*14c3:4d75*|*1508*|*1519:0452*|*fm350*|*rw350*|*fm150*|*fm160*|*fm170*|*fm190*|*fm650*|*l850*|*l860*|*l610*|*nl668*|*nl678*|*xmm7*) printf 'fibocom\n' ;;
+		*huawei*|*12d1*|*12dc*|*3466*|*mt5700*|*mt5710*|*mh5000*) printf 'huawei\n' ;;
+		*simcom*|*1e0e*|*1a0e*|*sim82*|*sim83*|*sim76*|*a8200*|*a7605*) printf 'simcom\n' ;;
+		*foxconn*|*413c*|*0489*|*105b*|*t99w*|*t77w*|*dw58*|*dw59*) printf 'foxconn\n' ;;
+		*telit*|*1bc7*|*1c5d*|*fn990*|*fn980*|*lm960*|*ln920*) printf 'telit\n' ;;
+		*meig*|*2dee*|*srm8*|*slm*) printf 'meig\n' ;;
+		*thales*|*1e2d*|*cinterion*|*mv31*|*mv32*) printf 'thales\n' ;;
+		*gosuncn*|*305a*|*gm800*|*gm500*|*me3630*) printf 'gosuncn\n' ;;
+		*neoway*|*3763*|*n510*|*nu313*) printf 'neoway\n' ;;
+		*openluat*|*1782:4e00*|*air724*) printf 'openluat\n' ;;
+		*) printf 'generic\n' ;;
+	esac
+}
+
+# Detect Quectel 4G legacy (uses AT+QCFG="band") vs Quectel 5G (uses AT+QNWPREFCFG) vs Unisoc.
+dd_quectel_subfamily() {
+	local model_hint=""
+	model_hint=$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')
+	case "$model_hint" in
+		*rm500u*|*rg200u*|*rg500u*|*ec200*|*eg915u*|*unisoc*) printf 'unisoc\n' ;;
+		*rg801*|*hisilicon*) printf 'hisilicon\n' ;;
+		*rm5*|*rg5*|*rg6*) printf 'qualcomm5g\n' ;;
+		*ec20*|*ec21*|*ec25*|*eg25*|*ep06*|*em05*|*em12*|*em16*|*em20*) printf 'lte\n' ;;
+		*) printf 'qualcomm5g\n' ;;
+	esac
+}
+
+# Pure parser for secondary 9 vendors RF responses (called with an AT runner callback function).
+# Outputs KV lines: V_RAT, V_LTE_PRI, V_LTE_SEC, V_NR_PRI, V_NR_SEC, V_RSRP, V_RSRQ, V_SINR, V_TEMP, V_PCI, V_ARFCN
+dd_vendor_parse_rf_output() {
+	local vendor="$1" raw="$2" temp_raw="${3:-}"
+	local _rat="" _lte_p="" _lte_s="" _nr_p="" _nr_s="" _rsrp="" _rsrq="" _sinr="" _temp="" _pci="" _arfcn=""
+	[ -n "$raw" ] || return 1
+	raw=$(printf '%s\n' "$raw" | tr -d '\r')
+	temp_raw=$(printf '%s\n' "$temp_raw" | tr -d '\r')
+	case "$vendor" in
+		huawei)
+			# ^HCSQ: "NR",<rsrp_idx>,<rsrq_idx>,<sinr_idx>  or "LTE",<rssi>,<rsrp>,<sinr>,<rsrq>
+			IFS='|' read -r _rat _rsrp _rsrq _sinr <<EOF_HW
+$(printf '%s\n' "$raw" | awk -F'[:,]' '
+				/\^HCSQ:/ {
+					r=$2; gsub(/[ "]/, "", r)
+					if (r == "NR") {
+						p=$3+0; s=$4+0; q=$5+0
+						print "5G NR|" ((p>=0 && p<=126) ? (p-156) : "") "|" ((q>=0 && q<=126) ? int((q/2)-43) : "") "|" ((s>=0 && s<=127) ? int((s/2)-23) : "")
+						exit
+					} else if (r == "LTE") {
+						p=$4+0; s=$5+0; q=$6+0
+						print "4G LTE|" ((p>=0 && p<=97) ? (p-140) : "") "|" ((q>=0 && q<=34) ? int((q/2)-20) : "") "|" ((s>=0 && s<=251) ? int((s*0.2)-20) : "")
+						exit
+					}
+				}
+			')
+EOF_HW
+			_temp=$(printf '%s\n' "$temp_raw" | awk -F'[:,]' '/\^CHIPTEMP:/{m=0; for(i=2;i<=NF;i++){v=$i+0; if(v>=100) v=int(v/10); if(v>=10 && v<=120 && v>m) m=v} if(m>0) print m; exit}')
+			_lte_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:.*,6,/{b=$4+0; if(b>0){print "B" b; exit}}')
+			_nr_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:.*,7,/{b=$4+0; if(b>0){print "n" b; exit}}')
+			;;
+		simcom)
+			# +CPSI: LTE,Online,...,EUTRAN-BAND3,1650,...,rsrq,rsrp,rssi,snr
+			# +CPSI: NR5G_SA,Online,...,NR5G_BAND78,633984,rsrp,rsrq,sinr
+			IFS='|' read -r _rat _lte_p _nr_p _pci _arfcn _rsrp _rsrq _sinr <<EOF_SC
+$(printf '%s\n' "$raw" | awk -F'[:,]' '
+				/\+CPSI:/ {
+					sys=$2; gsub(/[ "]/, "", sys)
+					if (sys ~ /NR5G/) {
+						b=""; a=""; pc=""; rp=""; rq=""; sn=""
+						for(i=2;i<=NF;i++){
+							g=$i; gsub(/[ "]/,"",g)
+							if(g ~ /^NR5G_BAND[0-9]+$/){sub(/^NR5G_BAND/,"n",g); b=g}
+							else if(g ~ /^[0-9]+$/ && a=="" && b!="") a=g
+						}
+						if(NF>=10){ pc=$6+0; rp=int($8/10); rq=int($9/10); sn=int($10/10) }
+						if(rp>-30 || rp<-160) rp=""
+						print ((sys ~ /NSA/) ? "5G NSA" : "5G SA") "||" b "|" pc "|" a "|" rp "|" rq "|" sn
+						exit
+					} else if (sys == "LTE") {
+						b=""; a=""; pc=""
+						for(i=2;i<=NF;i++){
+							g=$i; gsub(/[ "]/,"",g)
+							if(g ~ /^EUTRAN-BAND[0-9]+$/){sub(/^EUTRAN-BAND/,"B",g); b=g; if(i+1<=NF) a=$(i+1)+0}
+						}
+						pc=$6; gsub(/[^0-9]/,"",pc)
+						rp=""; rq=""; sn=""
+						if(NF>=14){ rq=int($11/10); rp=int($12/10); sn=int($14/10) }
+						if(rp>-30 || rp<-160) rp=""
+						print "4G LTE|" b "||" pc "|" a "|" rp "|" rq "|" sn
+						exit
+					}
+				}
+			')
+EOF_SC
+			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*\+CPMUTEMP:[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
+			;;
+		foxconn)
+			_rat=$(printf '%s\n' "$raw" | awk '/RAT:/{sub(/.*RAT:[[:space:]]*/,""); print $1; exit}')
+			_lte_p=$(printf '%s\n' "$raw" | awk '/LTE.*band:/{for(i=1;i<=NF;i++) if($i~/^B?[0-9]+$/){v=$i; sub(/^B/,"",v); if(v+0>0){print "B" v; exit}}}')
+			_nr_p=$(printf '%s\n' "$raw" | awk '/NR.*band:/{for(i=1;i<=NF;i++) if($i~/^[nN]?[0-9]+$/){v=$i; sub(/^[nN]/,"",v); if(v+0>0){print "n" v; exit}}}')
+			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRP[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
+			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRQ[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
+			_sinr=$(printf '%s\n' "$raw" | sed -nE 's/.*SINR[^0-9-]*(-?[0-9]+).*/\1/p' | head -n 1)
+			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*[^0-9]([1-9][0-9]|1[01][0-9])[[:space:]]*C?.*/\1/p' | head -n 1)
+			;;
+		telit)
+			# #RFSTS: ... / #TEMPMON: <id>,<temp>
+			_lte_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/#RFSTS:/{for(i=1;i<=NF;i++){g=$i; gsub(/[ "]/,"",g); if(g~/^B[0-9]+$/){print g; exit}}}')
+			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*#RFSTS:[^,]*,[^,]*,(-[0-9]+),.*/\1/p' | head -n 1)
+			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*#RFSTS:[^,]*,[^,]*,[^,]*,(-[0-9]+),.*/\1/p' | head -n 1)
+			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*#TEMPMON:[[:space:]]*[0-9]+,([0-9]+).*/\1/p' | head -n 1)
+			[ -n "$_lte_p" ] && _rat="4G LTE"
+			;;
+		meig)
+			# +SGCELLINFOEX / +SGCELLINFO
+			_rat=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\+SGCELLINFO/{if($0~/NR5G/) print "5G NR"; else if($0~/LTE/) print "4G LTE"; exit}')
+			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRP[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
+			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRQ[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
+			_sinr=$(printf '%s\n' "$raw" | sed -nE 's/.*SINR[^0-9-]*(-?[0-9]+).*/\1/p' | head -n 1)
+			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*\+TEMP:[^0-9]*([0-9]+).*/\1/p' | head -n 1)
+			;;
+		thales)
+			# ^SMONI: 4G,EARFCN,Band,DL_BW,UL_BW,Mode,MCC,MNC,TAC,GlobalID,PCI,RSRP,RSRQ,...
+			IFS='|' read -r _rat _arfcn _lte_p _pci _rsrp _rsrq <<EOF_TH
+$(printf '%s\n' "$raw" | awk -F'[:,]' '
+				/\^SMONI:[[:space:]]*4G/ {
+					a=$3; b=$4; pc=$12; rp=$13; rq=$14
+					gsub(/[ "]/,"",a); gsub(/[ "]/,"",b); gsub(/[ "]/,"",pc); gsub(/[ "]/,"",rp); gsub(/[ "]/,"",rq)
+					print "4G LTE|" a "|" (b+0>0 ? "B" b : "") "|" pc "|" rp "|" rq
+					exit
+				}
+			')
+EOF_TH
+			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*\^SCTM:[^,]*,[^,]*,([0-9]+).*/\1/p' | head -n 1)
+			;;
+		gosuncn)
+			_rat=$(printf '%s\n' "$raw" | awk '/\+ZCELLINFO:/{if($0~/NR/) print "5G NR"; else if($0~/LTE/) print "4G LTE"; exit}')
+			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRP[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
+			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRQ[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
+			_sinr=$(printf '%s\n' "$raw" | sed -nE 's/.*SINR[^0-9-]*(-?[0-9]+).*/\1/p' | head -n 1)
+			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*\+ZTEMP:[^0-9]*([0-9]+).*/\1/p' | head -n 1)
+			;;
+		neoway|openluat)
+			# Parse +CESQ: <rxlev>,<ber>,<rscp>,<ecno>,<rsrq>,<rsrp>[,<ss_rsrq>,<ss_rsrp>,<ss_sinr>]
+			IFS='|' read -r _rsrq _rsrp _sinr <<EOF_CESQ
+$(printf '%s\n' "$raw" | awk -F'[:,]' '
+				/\+CESQ:/ {
+					q5=($6!="" ? $6+0 : 255); p6=($7!="" ? $7+0 : 255)
+					q7=($8!="" ? $8+0 : 255); p8=($9!="" ? $9+0 : 255); s9=($10!="" ? $10+0 : 255)
+					rp=""; rq=""; sn=""
+					if(p8<=126 && p8!=255) rp=p8-156; else if(p6<=97 && p6!=255) rp=p6-140
+					if(q7<=126 && q7!=255) rq=int(q7/2)-43; else if(q5<=34 && q5!=255) rq=int(q5/2)-20
+					if(s9<=127 && s9!=255) sn=int(s9/2)-23
+					print rq "|" rp "|" sn
+					exit
+				}
+			')
+EOF_CESQ
+			[ -n "$_rsrp" ] && _rat="4G LTE"
+			;;
+	esac
+	printf "V_RAT='%s'\nV_LTE_PRI='%s'\nV_LTE_SEC='%s'\nV_NR_PRI='%s'\nV_NR_SEC='%s'\nV_RSRP='%s'\nV_RSRQ='%s'\nV_SINR='%s'\nV_TEMP='%s'\nV_PCI='%s'\nV_ARFCN='%s'\n" \
+		"$_rat" "$_lte_p" "$_lte_s" "$_nr_p" "$_nr_s" "$_rsrp" "$_rsrq" "$_sinr" "$_temp" "$_pci" "$_arfcn"
+}
+
+dd_vendor_rf_cmds() {
+	case "$1" in
+		huawei)   printf 'AT^HCSQ?;^HFREQINFO?|AT^CHIPTEMP?\n' ;;
+		simcom)   printf 'AT+CPSI?|AT+CPMUTEMP\n' ;;
+		foxconn)  printf 'AT^DEBUG?|AT^TEMP?\n' ;;
+		telit)    printf 'AT#RFSTS|AT#TEMPMON=1\n' ;;
+		meig)     printf 'AT+SGCELLINFOEX?|AT+TEMP\n' ;;
+		thales)   printf 'AT^SMONI|AT^SCTM?\n' ;;
+		gosuncn)  printf 'AT+ZCELLINFO?|AT+ZTEMP?\n' ;;
+		neoway)   printf 'AT+CESQ|\n' ;;
+		openluat) printf 'AT+CESQ|\n' ;;
+		*)        printf 'AT+CESQ|\n' ;;
+	esac
+}
+
+# Strict cell-lock parameter validation (PCI 0 is VALID for both LTE and NR!).
+# Outputs "ok|" or "error|<reason>".
+dd_cell_lock_validate() {
+	local rat="$1" pci="$2" arfcn="$3" scs="${4:-}" band="${5:-}"
+	rat=$(printf '%s' "$rat" | tr 'A-Z' 'a-z')
+	case "$rat" in
+		lte|4g)
+			case "$pci" in ''|*[!0-9]*) printf 'error|LTE PCI phải là số nguyên 0..503\n'; return 1 ;; esac
+			[ "$pci" -ge 0 ] && [ "$pci" -le 503 ] || { printf 'error|LTE PCI phải trong khoảng 0..503\n'; return 1; }
+			case "$arfcn" in ''|*[!0-9]*) printf 'error|LTE EARFCN phải là số nguyên 0..262143\n'; return 1 ;; esac
+			[ "$arfcn" -ge 0 ] && [ "$arfcn" -le 262143 ] || { printf 'error|LTE EARFCN phải trong khoảng 0..262143\n'; return 1; }
+			printf 'ok|lte\n'
+			return 0
+			;;
+		nr|nr5g|nr_sa|5g|5g_sa)
+			case "$pci" in ''|*[!0-9]*) printf 'error|5G NR PCI phải là số nguyên 0..1007\n'; return 1 ;; esac
+			[ "$pci" -ge 0 ] && [ "$pci" -le 1007 ] || { printf 'error|5G NR PCI phải trong khoảng 0..1007\n'; return 1; }
+			case "$arfcn" in ''|*[!0-9]*) printf 'error|5G NR-ARFCN phải là số nguyên 1..3279165\n'; return 1 ;; esac
+			[ "$arfcn" -ge 1 ] && [ "$arfcn" -le 3279165 ] || { printf 'error|5G NR-ARFCN phải trong khoảng 1..3279165\n'; return 1; }
+			case "$scs" in
+				15|30|60|120) ;;
+				*) printf 'error|5G NR bắt buộc khai báo SCS (15, 30, 60 hoặc 120 kHz) — cấm tự suy đoán mặc định!\n'; return 1 ;;
+			esac
+			case "$band" in ''|*[!0-9]*) printf 'error|5G NR bắt buộc khai báo NR Band (1..512) — cấm tự mặc định n41!\n'; return 1 ;; esac
+			[ "$band" -ge 1 ] && [ "$band" -le 512 ] || { printf 'error|5G NR Band phải trong khoảng 1..512\n'; return 1; }
+			printf 'ok|nr\n'
+			return 0
+			;;
+		*)
+			printf 'error|RAT không hợp lệ (chỉ hỗ trợ lte hoặc nr)\n'
+			return 1
+			;;
+	esac
+}
+
+# Build exact vendor cell-lock AT command without fabricating missing NR defaults.
+# Usage: dd_cell_lock_encode <vendor> <subfamily> <rat> <pci> <arfcn> [scs_khz] [nr_band]
+dd_cell_lock_encode() {
+	local vendor="$1" sub="$2" rat="$3" pci="$4" arfcn="$5" scs="${6:-}" band="${7:-}"
+	dd_cell_lock_validate "$rat" "$pci" "$arfcn" "$scs" "$band" >/dev/null || return 1
+	rat=$(printf '%s' "$rat" | tr 'A-Z' 'a-z')
+	case "$vendor:$sub:$rat" in
+		quectel:unisoc:lte|quectel:unisoc:4g)
+			printf 'AT+QNWLOCK="common/lte",1,%s,%s\n' "$arfcn" "$pci"
+			;;
+		quectel:*:lte|quectel:*:4g)
+			printf 'AT+QNWLOCK="common/4g",1,%s,%s\n' "$arfcn" "$pci"
+			;;
+		quectel:*:nr|quectel:*:nr5g|quectel:*:nr_sa|quectel:*:5g|quectel:*:5g_sa)
+			printf 'AT+QNWLOCK="common/5g",%s,%s,%s,%s\n' "$pci" "$arfcn" "$scs" "$band"
+			;;
+		fibocom:*:lte|fibocom:*:4g)
+			printf 'AT+GTCELLLOCK=1,0,0,%s,%s\n' "$arfcn" "$pci"
+			;;
+		fibocom:*:nr|fibocom:*:nr5g|fibocom:*:nr_sa|fibocom:*:5g|fibocom:*:5g_sa)
+			printf 'AT+GTCELLLOCK=1,1,0,%s,%s\n' "$arfcn" "$pci"
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# Verify exact vendor cell-lock tuple readback (allows valid LTE/NR PCI=0; rejects unlocked '0' grammar).
+# Usage: dd_cell_lock_verify_readback <vendor> <sub> <rat> <pci> <arfcn> <scs> <band> <raw_resp>
+dd_cell_lock_verify_readback() {
+	local vendor="$1" sub="$2" rat="$3" pci="$4" arfcn="$5" scs="${6:-}" band="${7:-}" raw="${8:-}"
+	[ -n "$raw" ] || return 1
+	raw=$(printf '%s\n' "$raw" | tr -d '\r')
+	rat=$(printf '%s' "$rat" | tr 'A-Z' 'a-z')
+	case "$vendor:$sub:$rat" in
+		quectel:unisoc:lte|quectel:unisoc:4g)
+			printf '%s\n' "$raw" | awk -F',' -v e="$arfcn" -v p="$pci" '
+				/^\+QNWLOCK:[[:space:]]*"common\/lte"[[:space:]]*,/ {
+					if (NF != 4) exit 1
+					m=$2; a=$3; pc=$4
+					gsub(/[[:space:]"]+/, "", m); gsub(/[[:space:]"]+/, "", a); gsub(/[[:space:]"]+/, "", pc)
+					if (m == "1" && a ~ /^[0-9]+$/ && pc ~ /^[0-9]+$/ && (a+0) == (e+0) && (pc+0) == (p+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		quectel:*:lte|quectel:*:4g)
+			printf '%s\n' "$raw" | awk -F',' -v e="$arfcn" -v p="$pci" '
+				/^\+QNWLOCK:[[:space:]]*"common\/4g"[[:space:]]*,/ {
+					if (NF != 4) exit 1
+					m=$2; a=$3; pc=$4
+					gsub(/[[:space:]"]+/, "", m); gsub(/[[:space:]"]+/, "", a); gsub(/[[:space:]"]+/, "", pc)
+					if (m == "1" && a ~ /^[0-9]+$/ && pc ~ /^[0-9]+$/ && (a+0) == (e+0) && (pc+0) == (p+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		quectel:*:nr|quectel:*:nr5g|quectel:*:nr_sa|quectel:*:5g|quectel:*:5g_sa)
+			printf '%s\n' "$raw" | awk -F',' -v p="$pci" -v a="$arfcn" -v s="$scs" -v b="$band" '
+				/^\+QNWLOCK:[[:space:]]*"common\/5g"[[:space:]]*,/ {
+					if (NF != 5) exit 1
+					pc=$2; ar=$3; sc=$4; bd=$5
+					gsub(/[[:space:]"]+/, "", pc); gsub(/[[:space:]"]+/, "", ar); gsub(/[[:space:]"]+/, "", sc); gsub(/[[:space:]"]+/, "", bd)
+					if (pc ~ /^[0-9]+$/ && ar ~ /^[0-9]+$/ && sc ~ /^[0-9]+$/ && bd ~ /^[0-9]+$/ &&
+					    (pc+0) == (p+0) && (ar+0) == (a+0) && (sc+0) == (s+0) && (bd+0) == (b+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		fibocom:*:lte|fibocom:*:4g)
+			printf '%s\n' "$raw" | awk -F',' -v e="$arfcn" -v p="$pci" '
+				/\+GTCELLLOCK:/ {
+					sub(/^.*\+GTCELLLOCK:[[:space:]]*/, "")
+					if (NF < 5) exit 1
+					en=$1; rt=$2; ar=$4; pc=$5
+					gsub(/[[:space:]"]+/, "", en); gsub(/[[:space:]"]+/, "", rt); gsub(/[[:space:]"]+/, "", ar); gsub(/[[:space:]"]+/, "", pc)
+					if (en == "1" && rt == "0" && ar ~ /^[0-9]+$/ && pc ~ /^[0-9]+$/ && (ar+0) == (e+0) && (pc+0) == (p+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		fibocom:*:nr|fibocom:*:nr5g|fibocom:*:nr_sa|fibocom:*:5g|fibocom:*:5g_sa)
+			printf '%s\n' "$raw" | awk -F',' -v e="$arfcn" -v p="$pci" '
+				/\+GTCELLLOCK:/ {
+					sub(/^.*\+GTCELLLOCK:[[:space:]]*/, "")
+					if (NF < 5) exit 1
+					en=$1; rt=$2; ar=$4; pc=$5
+					gsub(/[[:space:]"]+/, "", en); gsub(/[[:space:]"]+/, "", rt); gsub(/[[:space:]"]+/, "", ar); gsub(/[[:space:]"]+/, "", pc)
+					if (en == "1" && rt == "1" && ar ~ /^[0-9]+$/ && pc ~ /^[0-9]+$/ && (ar+0) == (e+0) && (pc+0) == (p+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# Map target Linux kernel driver required before switching USB composition.
+dd_usb_mode_driver() {
+	case "$1" in
+		qmi)   printf 'qmi_wwan\n' ;;
+		mbim)  printf 'cdc_mbim\n' ;;
+		ecm)   printf 'cdc_ether\n' ;;
+		ncm)   printf 'cdc_ncm\n' ;;
+		rndis) printf 'rndis_host\n' ;;
+		*)     return 1 ;;
+	esac
+}
+
+# Return "<query_cmd>|<set_cmd>|<needs_reboot>" for USB composition switching.
+dd_usb_mode_cmd() {
+	local vendor="$1" sub="$2" mode="$3"
+	case "$vendor" in
+		quectel)
+			local val=""
+			case "$sub:$mode" in
+				unisoc:ecm) val=1 ;; unisoc:rndis) val=3 ;; unisoc:mbim) val=2 ;; unisoc:ncm) val=5 ;;
+				*:qmi) val=0 ;; *:ecm) val=1 ;; *:mbim) val=2 ;; *:rndis) val=3 ;; *:ncm) val=5 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT+QCFG="usbnet"|AT+QCFG="usbnet",%s|1\n' "$val"
+			;;
+		fibocom)
+			local fv=""
+			case "$sub:$mode" in
+				mediatek:rndis) fv=41 ;; mediatek:mbim) fv=40 ;;
+				*:qmi) fv=17 ;; *:mbim) fv=18 ;; *:ecm) fv=18 ;; *:rndis) fv=24 ;; *:ncm) fv=36 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT+GTUSBMODE?|AT+GTUSBMODE=%s|1\n' "$fv"
+			;;
+		simcom)
+			local sv=""
+			case "$mode" in
+				rndis) sv=9011,1,1 ;; ecm) sv=9018,1,1 ;; qmi) sv=9001,1,1 ;; mbim) sv=9003,1,1 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT+CUSBPIDSWITCH?|AT+CUSBPIDSWITCH=%s|1\n' "$sv"
+			;;
+		telit)
+			local tv=""
+			case "$mode" in
+				qmi) tv=0 ;; ecm) tv=1 ;; mbim) tv=2 ;; rndis) tv=3 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT#USBCFG?|AT#USBCFG=%s|1\n' "$tv"
+			;;
+		sierra)
+			local sr=""
+			case "$mode" in
+				mbim) sr=1,1,8 ;; qmi) sr=1,1,9 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT!USBCOMP?|AT!USBCOMP=%s|1\n' "$sr"
+			;;
+		foxconn)
+			local fx=""
+			case "$mode" in
+				mbim) fx=1 ;; qmi) fx=2 ;; ecm) fx=3 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT^USBMODE?|AT^USBMODE=%s|1\n' "$fx"
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+# Return "<query_cmd>|<set_cmd>|<needs_reboot>" for Dual-SIM switching (slot = 1 or 2).
+dd_sim_slot_cmd() {
+	local vendor="$1" slot="$2"
+	case "$slot" in 1|2) ;; *) return 1 ;; esac
+	case "$vendor" in
+		quectel) printf 'AT+QUIMSLOT?|AT+QUIMSLOT=%s|0\n' "$slot" ;;
+		fibocom) printf 'AT+GTSETSIM?|AT+GTSETSIM=%s|0\n' "$slot" ;;
+		sierra)  printf 'AT!UIMS?|AT!UIMS=%s|0\n' "$((slot - 1))" ;;
+		huawei)  printf 'AT^HVSST?|AT^HVSST=%s,1|0\n' "$slot" ;;
+		thales)  printf 'AT^SCFG="SIM/DualMode"|AT^SCFG="SIM/CS","%s"|0\n' "$slot" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Map MCC/MNC + optional SPN to default APN (VN carriers, MVNOs when SPN matches, and common roaming PLMNs).
+dd_smart_apn_lookup() {
+	local imsi="$1" spn=""
+	spn=$(printf '%s' "${2:-}" | tr 'A-Z' 'a-z')
+	# SPN checked first so MVNOs sharing host MCC/MNC resolve accurately.
+	case "$spn" in
+		*wintel*|*reddi*)       printf 'm9-wintel\n'; return 0 ;;
+		*itelecom*|*i-telecom*) printf 'e-internet\n'; return 0 ;;
+		*vnsky*)                printf 'internet\n'; return 0 ;;
+		*fpt*)                  printf 'fpt\n'; return 0 ;;
+		*vietnamobile*)         printf 'internet\n'; return 0 ;;
+		*viettel*)              printf 'v-internet\n'; return 0 ;;
+		*mobifone*)             printf 'm-wap\n'; return 0 ;;
+		*vinaphone*)            printf 'm3-world\n'; return 0 ;;
+	esac
+	case "$imsi" in
+		45204*) printf 'v-internet\n' ;;
+		45201*) printf 'm-wap\n' ;;
+		45202*) printf 'm3-world\n' ;;
+		45205*|45209*) printf 'internet\n' ;;
+		45207*) printf 'm9-wintel\n' ;;
+		45208*) printf 'e-internet\n' ;;
+		# Common international roaming/travel PLMNs
+		46000*|46002*|46004*|46007*|46008*) printf 'cmnet\n' ;;
+		46001*|46006*|46009*) printf '3gnet\n' ;;
+		46003*|46005*|46011*) printf 'ctnet\n' ;;
+		52001*|52003*) printf 'internet\n' ;;
+		52501*|52505*) printf 'e-ideas\n' ;;
+		45400*|45402*|45412*|45419*) printf 'mobile\n' ;;
+		44010*) printf 'spmode.ne.jp\n' ;;
+		45005*|45008*) printf 'lte.sktelecom.com\n' ;;
+		310410*) printf 'broadband\n' ;;
+		310260*) printf 'fast.t-mobile.com\n' ;;
+		23410*|23415*|23430*) printf 'internet\n' ;;
+		*) printf '\n' ;;
+	esac
+}
+# [/VERIFIED-GOLDEN]

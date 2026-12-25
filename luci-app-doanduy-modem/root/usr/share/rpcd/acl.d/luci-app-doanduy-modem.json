@@ -3,7 +3,7 @@
 		"description": "Grant standard view & operator access to DOANDUY 5G Modem, Mesh, Multi-WAN & Smart Home",
 		"read": {
 			"ubus": {
-				"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours", "getSimLockState" ],
+				"luci.sms-status": [ "getSMSInfo", "getAvailablePorts", "getBandState", "getCellInfo", "getNeighbours", "getSimLockState", "getUsbMode", "getDialerState" ],
 				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 				"doanduy.sim": [ "getState" ],
 				"doanduy.rf": [ "getStatus" ],
@@ -22,7 +22,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface", "setSmsTgMirror", "getSimLockState", "unlockSimPinPuk", "rotateModemIP" ],
+				"luci.sms-status": [ "getSMSInfo", "sendSMS", "sendRawPDU", "setCustomSchedule", "getAvailablePorts", "setCustomAtPort", "fetchSMSNow", "deleteSingleSMS", "deleteAllSMS", "checkDataBalance", "setBandLock", "getBandState", "setCustomBands", "getCellInfo", "getNeighbours", "setCellLock", "setCardMode", "renameInterface", "setSmsTgMirror", "getSimLockState", "unlockSimPinPuk", "rotateModemIP", "getUsbMode", "getDialerState", "switchSimSlot", "sendUSSD" ],
 				"modem_ctrl": [ "info", "base_info", "sim_info", "network_info", "cell_info" ],
 				"doanduy.sim": [ "getState", "detectIccid", "saveTime", "savePackage", "setAutoRoll", "rollNextTime", "testSendNow" ],
 				"doanduy.rf": [ "getStatus", "changeIMEI", "restoreIMEI", "setTTL" ],
@@ -53,7 +53,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.sms-status": [ "sendAT" ],
+				"luci.sms-status": [ "sendAT", "setUsbMode" ],
 				"doanduy.rf": [ "sendAT" ],
 				"doanduy.remote": [ "tailscaleUp", "tailscaleDown", "toggleWanPort", "startTunnel", "stopTunnel" ],
 				"doanduy.vault": [ "save", "testNas", "testTelegram" ],

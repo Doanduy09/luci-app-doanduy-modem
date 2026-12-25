@@ -19,6 +19,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/band_mask.lua",
+      "router": "/usr/lib/lua/doanduy/band_mask.lua",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl",
       "router": "/usr/libexec/rpcd/modem_ctrl",
       "mode": "755"

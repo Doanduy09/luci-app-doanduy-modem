@@ -677,4 +677,34 @@ printf '%s' "$cb_xmm_rb" | grep -q '"rollback_failed":false'
 ! grep -q 'AT!RESET.*AT+CFUN=1,1' "$rf_rpcd"
 grep -q 'fibocom_xmm_secvm_locked' "$rf_rpcd"
 
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, and card-bound WWAN/ATI tests.'
+# r224 T07: Split SA/NSA band config & Quectel 4G AT+QCFG="band" 256-bit hex support present
+_dd_r224_root="$(pwd)"
+grep -q 'nsa_nr_bands' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+grep -q 'dd_band_csv_to_hex' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+grep -q 'dd_band_hex_to_csv' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+grep -q 'dd_band_hex_equal' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+
+# r224 T08: Cell lock allows PCI=0, rejects NR missing scs/band, rejects out-of-range PCI, never fabricates n41
+(
+	. "$_dd_r224_root/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh"
+	[ "$(dd_cell_lock_encode quectel qualcomm5g lte 0 1650)" = 'AT+QNWLOCK="common/4g",1,1650,0' ] || { echo "T08 FAIL: LTE PCI=0 must encode" >&2; exit 1; }
+	[ "$(dd_cell_lock_encode quectel unisoc lte 0 1650)" = 'AT+QNWLOCK="common/lte",1,1650,0' ] || { echo "T08 FAIL: Unisoc LTE PCI=0" >&2; exit 1; }
+	[ "$(dd_cell_lock_encode quectel qualcomm5g nr 0 633984 30 78)" = 'AT+QNWLOCK="common/5g",0,633984,30,78' ] || { echo "T08 FAIL: NR PCI=0" >&2; exit 1; }
+	[ "$(dd_cell_lock_encode fibocom mediatek lte 12 1650)" = 'AT+GTCELLLOCK=1,0,0,1650,12' ] || { echo "T08 FAIL: Fibocom LTE" >&2; exit 1; }
+	! dd_cell_lock_encode quectel qualcomm5g nr 12 633984 "" 78 >/dev/null 2>&1 || { echo "T08 FAIL: NR missing SCS must fail" >&2; exit 1; }
+	! dd_cell_lock_encode quectel qualcomm5g nr 12 633984 30 "" >/dev/null 2>&1 || { echo "T08 FAIL: NR missing Band must fail" >&2; exit 1; }
+	! dd_cell_lock_validate lte 504 1650 >/dev/null 2>&1 || { echo "T08 FAIL: LTE PCI=504 must fail" >&2; exit 1; }
+	! dd_cell_lock_validate nr 1008 633984 30 78 >/dev/null 2>&1 || { echo "T08 FAIL: NR PCI=1008 must fail" >&2; exit 1; }
+	# Runtime RPC gate rejects NR lock missing SCS before touching AT port
+	_nr_bad=$(printf '{"action":"lock","rat":"nr","pci":"12","arfcn":"633984","band":"78"}\n' | WWAN_LOCK_DIR="$fixture/xmm_rpc_lock" DOANDUY_UCI_CFG_DIR="$fixture/xmm_rpc_cfg" sh "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call setCellLock)
+	printf '%s' "$_nr_bad" | grep -q '"code":"invalid_cell_lock_params"' || { echo "T08 FAIL: RPC must reject NR missing SCS: $_nr_bad" >&2; exit 1; }
+	# P2-5/P2-6 invariants: exact readback verifier + no fabricated "0" snapshot + verified rollback on persistence failure
+	grep -q 'dd_cell_lock_verify_readback' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+	! grep -q '_cl_prev_line="0"' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" || { echo "P2-6 FAIL: must never fabricate 0 snapshot" >&2; exit 1; }
+	grep -q '_restore_manual_cl_verified' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+	# P2-7 invariant: tab_modem.js tracks selectedGenTag and checks cardSwitchSeq before mutating cell state
+	grep -q 'selectedGenTag' "$_dd_r224_root/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js"
+	grep -q 'mySeq !== cardSwitchSeq || myGen !== cellReqGen' "$_dd_r224_root/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js"
+)
+
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, card-bound WWAN/ATI, and r224 T07-T08 tests.'

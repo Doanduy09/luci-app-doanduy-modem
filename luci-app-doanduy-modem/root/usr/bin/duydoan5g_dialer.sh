@@ -6,8 +6,12 @@
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../lib/doanduy_modem_common.sh"; do
     [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
+for _dd_vn_lib in "${DOANDUY_MODEM_VENDORS_LIB:-}" /usr/lib/doanduy_modem_vendors.sh "$(dirname "$0")/../lib/doanduy_modem_vendors.sh"; do
+    [ -n "$_dd_vn_lib" ] && [ -r "$_dd_vn_lib" ] && { . "$_dd_vn_lib"; break; }
+done
 
 interface="$1"
+apn_raw="${2:-}"
 apn="${2:-v-internet}"
 pdptype="${3:-ipv4v6}"
 mtu="${4:-1460}"
@@ -22,6 +26,8 @@ user_pdp_index="$2"
 force_apn="${3:-0}"
 user_device="$4"
 wwan_proto="${5:-}"
+qmap_mux="${6:-}"
+auto_apn="${7:-}"
 
 [ -n "$interface" ] || exit 1
 if [ -n "${DUYDOAN5G_CRED_FILE:-}" ] && [ -f "$DUYDOAN5G_CRED_FILE" ]; then
@@ -37,6 +43,30 @@ fi
 [ -z "$password" ] && password=$(uci -q get "network.${interface}.password" 2>/dev/null)
 [ -z "$user_device" ] && user_device=$(uci -q get "network.${interface}.device" 2>/dev/null)
 [ -z "$wwan_proto" ] && wwan_proto=$(uci -q get "network.${interface}.wwan_proto" 2>/dev/null)
+[ -z "$qmap_mux" ] && qmap_mux=$(uci -q get "network.${interface}.qmap_mux" 2>/dev/null)
+[ -z "$auto_apn" ] && auto_apn=$(uci -q get "network.${interface}.auto_apn" 2>/dev/null)
+case "$qmap_mux" in ''|0|*[!0-9]*) qmap_mux="" ;; esac
+if [ -n "$qmap_mux" ] && { [ "$qmap_mux" -lt 1 ] || [ "$qmap_mux" -gt 16 ]; }; then
+    logger -t duydoan5g "Invalid qmap_mux='$qmap_mux' on $interface (allowed 1..16); ignoring"
+    qmap_mux=""
+fi
+# Respect explicit enterprise/private APNs: enable auto_apn only when explicitly set to 1 or APN is blank/auto.
+if [ -z "$auto_apn" ]; then
+    case "$(printf '%s' "$apn_raw" | tr 'A-Z' 'a-z')" in
+        ''|auto) auto_apn="1" ;;
+        *) auto_apn="0" ;;
+    esac
+fi
+[ "$auto_apn" = "1" ] || auto_apn="0"
+FACTORY_CID1_APN=""
+QMAP_MASTER_IF=""
+QMAP_SUB_IF=""
+QMAP_BACKEND=""
+QMAP_EP_TYPE=""
+QMAP_EP_IFACE=""
+PROTO_FALLBACK_COUNT=0
+PROTO_FALLBACK_WINDOW_START=0
+PROTO_FALLBACK_COOLDOWN_UNTIL=0
 wwan_proto=$(printf '%s' "$wwan_proto" | tr 'A-Z' 'a-z' | tr -cd 'a-z')
 case "$wwan_proto" in mbim|xmm|dhcp|qmi) ;; *) wwan_proto="auto" ;; esac
 LSUSB_REC_PROTO=""; LSUSB_VIDPID=""; LSUSB_DESC=""; LSUSB_HOSTLESS_DHCP=0
@@ -192,6 +222,24 @@ dd_phase_set() {
             "$(printf '%s' "$v6st" | tr -cd 'A-Za-z0-9_')" \
             "$(printf '%s' "$simst" | tr -cd 'A-Za-z0-9_')" \
             "$(printf '%s' "$rsn" | tr -cd 'A-Za-z0-9_.-')" > "$tmpf" && chmod 600 "$tmpf" && mv -f "$tmpf" "$pf"
+        # Sanitized atomic UI telemetry (NEVER contains PIN, password, username, IMSI, or raw ICCID!)
+        _jt=$(mktemp "${WWAN_TMP_DIR:-/tmp}/.dd_dstate_${interface}.XXXXXX" 2>/dev/null || true)
+        if [ -n "$_jt" ] && [ ! -L "$_jt" ] && [ -f "$_jt" ]; then
+            printf '{"iface":"%s","phase":"%s","reason":"%s","mode":"%s","vendor":"%s","platform":"%s","slot":"%s","netdev":"%s","qmap_mux":"%s","auto_apn":%s,"pdptype":"%s","fallback_switches":%d,"updated_ts":%s}\n' \
+                "$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_.-')" \
+                "$(printf '%s' "$ph" | tr -cd 'A-Za-z0-9_')" \
+                "$(printf '%s' "$rsn" | tr -cd 'A-Za-z0-9_.-')" \
+                "$(printf '%s' "${MODE:-unknown}" | tr -cd 'A-Za-z0-9_')" \
+                "$(printf '%s' "${MODEM_VENDOR:-unknown}" | tr -cd 'A-Za-z0-9_')" \
+                "$(printf '%s' "${MODEM_PLATFORM:-unknown}" | tr -cd 'A-Za-z0-9_')" \
+                "$(printf '%s' "${slot:-unknown}" | tr -cd 'A-Za-z0-9_.:/-')" \
+                "$(printf '%s' "${IFNAME:-none}" | tr -cd 'A-Za-z0-9_.-')" \
+                "$(printf '%s' "${qmap_mux:-}" | tr -cd '0-9')" \
+                "$([ "${auto_apn:-0}" = "1" ] && printf 'true' || printf 'false')" \
+                "$(printf '%s' "${pdptype:-ipv4v6}" | tr -cd 'A-Za-z0-9')" \
+                "${PROTO_FALLBACK_COUNT:-0}" \
+                "$(date +%s 2>/dev/null || echo 0)" > "$_jt" && chmod 644 "$_jt" && mv -f "$_jt" "${WWAN_TMP_DIR:-/tmp}/duydoan5g_dial_state_${interface}.json" || rm -f "$_jt" 2>/dev/null || true
+        fi
     ) 2>/dev/null || true
 }
 
@@ -287,6 +335,7 @@ cleanup_and_exit() {
     if [ -n "$QMI_CID4$QMI_CID6$QMI_HANDLE4$QMI_HANDLE6" ]; then
         stop_qmi_sessions || logger -t duydoan5g "Failed to stop QMI session(s) cleanly on $IFNAME — CIDs preserved in ledger"
     fi
+    [ -n "${qmap_mux:-}" ] && qmap_teardown_subif 2>/dev/null || true
     stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START" 4
     stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START" 4
     if [ "$UMBIM_ACTIVE" = "1" ] && [ -n "$UMBIM_TID" ] && [ -c "$CTRL_DEV" ]; then
@@ -2037,7 +2086,9 @@ pre_dial_prepare() {
         safe_if_pin=$(printf '%s' "$interface" | tr -cd 'A-Za-z0-9_')
         pin_halt_run="/tmp/duydoan5g_pin_halt_${safe_if_pin}"
         pin_halt_cfg="/etc/config/.duydoan5g_pin_halt_${safe_if_pin}"
-        if { [ -f "$PIN_FLAG" ] && [ "$(cat "$PIN_FLAG" 2>/dev/null)" = "$pin_hash" ]; } || \
+        if dd_sim_pin_slot_inhibited; then
+            logger -t duydoan5g "SIM PIN auto-unlock INHIBITED on $interface (SIM slot switched — confirm/unlock via LuCI SIM PIN wizard)"
+        elif { [ -f "$PIN_FLAG" ] && [ "$(cat "$PIN_FLAG" 2>/dev/null)" = "$pin_hash" ]; } || \
            { [ -f "$pin_halt_cfg" ] && [ "$(cat "$pin_halt_cfg" 2>/dev/null)" = "$pin_hash" ]; }; then
             logger -t duydoan5g "SIM PIN auto-unlock HALTED on $interface (previous PIN failed; unlock safely via LuCI SIM PIN/PUK wizard)"
         else
@@ -2073,17 +2124,40 @@ pre_dial_prepare() {
         cl_golden=""
         lte_f=""; lte_p=""; nr_f=""; nr_p=""; nr_scs=""; nr_b=""
         cl_golden=$(resolve_slot_cell_lock_golden 1 2>/dev/null || true)
-        if [ "$MODEM_VENDOR" = "quectel" ] && [ -n "$cl_golden" ] && [ -f "$cl_golden" ] && command -v jsonfilter >/dev/null 2>&1; then
-            lte_f=$(jsonfilter -i "$cl_golden" -e '@.lte_freq' 2>/dev/null)
-            [ -z "$lte_f" ] && lte_f=$(jsonfilter -i "$cl_golden" -e '@.earfcn' 2>/dev/null)
-            lte_p=$(jsonfilter -i "$cl_golden" -e '@.lte_pci' 2>/dev/null)
-            [ -z "$lte_p" ] && lte_p=$(jsonfilter -i "$cl_golden" -e '@.pci' 2>/dev/null)
-            nr_f=$(jsonfilter -i "$cl_golden" -e '@.nr_freq' 2>/dev/null)
-            nr_p=$(jsonfilter -i "$cl_golden" -e '@.nr_pci' 2>/dev/null)
-            nr_scs=$(jsonfilter -i "$cl_golden" -e '@.nr_scs' 2>/dev/null)
-            nr_b=$(jsonfilter -i "$cl_golden" -e '@.nr_band' 2>/dev/null)
-            [ -n "$lte_f" ] && [ -n "$lte_p" ] && safe_at_once "$AT_PORT" "AT+QNWLOCK=\"common/4g\",1,${lte_f},${lte_p}" >/dev/null
-            [ -n "$nr_p" ] && [ -n "$nr_f" ] && safe_at_once "$AT_PORT" "AT+QNWLOCK=\"common/5g\",${nr_p},${nr_f},${nr_scs:-1},${nr_b:-41}" >/dev/null
+        if [ -n "$cl_golden" ] && [ -f "$cl_golden" ] && command -v jsonfilter >/dev/null 2>&1; then
+            local _cl_quar="" _cl_cmd="" _q_sub="qualcomm5g"
+            _cl_quar=$(jsonfilter -i "$cl_golden" -e '@.quarantined' 2>/dev/null || true)
+            if [ "$_cl_quar" = "true" ] || [ "$_cl_quar" = "1" ]; then
+                logger -t duydoan5g "Skipping quarantined cell lock on $interface (previously triggered Watchdog recovery)"
+            else
+                lte_f=$(jsonfilter -i "$cl_golden" -e '@.lte_freq' 2>/dev/null)
+                [ -z "$lte_f" ] && lte_f=$(jsonfilter -i "$cl_golden" -e '@.earfcn' 2>/dev/null)
+                lte_p=$(jsonfilter -i "$cl_golden" -e '@.lte_pci' 2>/dev/null)
+                [ -z "$lte_p" ] && lte_p=$(jsonfilter -i "$cl_golden" -e '@.pci' 2>/dev/null)
+                nr_f=$(jsonfilter -i "$cl_golden" -e '@.nr_freq' 2>/dev/null)
+                nr_p=$(jsonfilter -i "$cl_golden" -e '@.nr_pci' 2>/dev/null)
+                nr_scs=$(jsonfilter -i "$cl_golden" -e '@.nr_scs' 2>/dev/null)
+                nr_b=$(jsonfilter -i "$cl_golden" -e '@.nr_band' 2>/dev/null)
+                command -v dd_quectel_subfamily >/dev/null 2>&1 && _q_sub=$(dd_quectel_subfamily "${ATI_INFO:-}")
+                if [ -n "$lte_f" ] && [ -n "$lte_p" ]; then
+                    if command -v dd_cell_lock_encode >/dev/null 2>&1; then
+                        _cl_cmd=$(dd_cell_lock_encode "$MODEM_VENDOR" "$_q_sub" "lte" "$lte_p" "$lte_f" 2>/dev/null || true)
+                    elif [ "$MODEM_VENDOR" = "quectel" ]; then
+                        _cl_cmd="AT+QNWLOCK=\"common/4g\",1,${lte_f},${lte_p}"
+                    fi
+                    [ -n "$_cl_cmd" ] && safe_at_once "$AT_PORT" "$_cl_cmd" >/dev/null
+                fi
+                # NEVER silently fabricate NR SCS=1 or Band=n41! Require all 4 NR fields.
+                if [ -n "$nr_p" ] && [ -n "$nr_f" ] && [ -n "$nr_scs" ] && [ -n "$nr_b" ]; then
+                    _cl_cmd=""
+                    if command -v dd_cell_lock_encode >/dev/null 2>&1; then
+                        _cl_cmd=$(dd_cell_lock_encode "$MODEM_VENDOR" "$_q_sub" "nr" "$nr_p" "$nr_f" "$nr_scs" "$nr_b" 2>/dev/null || true)
+                    elif [ "$MODEM_VENDOR" = "quectel" ]; then
+                        _cl_cmd="AT+QNWLOCK=\"common/5g\",${nr_p},${nr_f},${nr_scs},${nr_b}"
+                    fi
+                    [ -n "$_cl_cmd" ] && safe_at_once "$AT_PORT" "$_cl_cmd" >/dev/null
+                fi
+            fi
         fi
     ) 9>"$(dd_at_lock_file_for_port "$AT_PORT")"
     ensure_5g_priority_rat
@@ -2099,14 +2173,49 @@ at_auth_num() {
     esac
 }
 
+dial_at_checked() {
+    local _p="$1" _cmd="$2" _req="${3:-1}" _resp="" _st=""
+    [ -c "$_p" ] && [ -n "$_cmd" ] || return 1
+    _resp=$(safe_at_once "$_p" "$_cmd" 2>/dev/null || true)
+    if command -v classify_at_terminal >/dev/null 2>&1; then
+        _st=$(classify_at_terminal "$_resp" "$_cmd")
+        case "$_st" in
+            ok\|*) return 0 ;;
+            *)
+                if [ "$_req" -eq 1 ]; then
+                    logger -t duydoan5g "AT command rejected/incomplete on $_p: $_cmd (status=$_st)"
+                    return 1
+                fi
+                logger -t duydoan5g "Optional AT command skipped on $_p: $_cmd (status=$_st)"
+                return 0
+                ;;
+        esac
+    fi
+    printf '%s\n' "$_resp" | tr -d '\r' | grep -qx 'OK' && return 0
+    [ "$_req" -eq 1 ] && return 1 || return 0
+}
+
+snapshot_factory_cid1_apn() {
+    [ -c "${AT_PORT:-}" ] || return 0
+    [ -n "${FACTORY_CID1_APN:-}" ] && return 0
+    local _cg="" _fapn=""
+    _cg=$(safe_at_once "$AT_PORT" "AT+CGDCONT?" 2>/dev/null || true)
+    _fapn=$(printf '%s\n' "$_cg" | tr -d '\r' | sed -nE 's/.*\+CGDCONT:[[:space:]]*1,"[^"]*","([^"]*)".*/\1/p' | head -n 1)
+    [ -n "$_fapn" ] && FACTORY_CID1_APN=$(sanitize_at_val "$_fapn")
+}
+
 at_dial_activate() {
     if [ ! -c "$AT_PORT" ]; then
-        find_working_at_port || return 0
+        find_working_at_port || return 1
         detect_modem_profile
         sync_sim_status
         write_modem_meta
     fi
-    local cid="$MODEM_PDP_IDX" pdp_str="IPV4V6" cgdcont_cmd="" auth_cmd="" nat_cmd="" act_cmd="" auth_num plmn cnmp
+    snapshot_factory_cid1_apn
+    local cid="$MODEM_PDP_IDX" pdp_str="IPV4V6" cgdcont_cmd="" auth_cmd="" nat_cmd="" act_cmd="" act_fallback_cmd="" auth_num plmn cnmp
+    local _dial_apn="$apn"
+    [ "$_dial_apn" = "__OMIT_APN__" ] && _dial_apn=""
+    AT_DIAL_ACTIVE=0
     case "$pdptype" in
         ip|ipv4) pdp_str="IP" ;;
         ipv6) pdp_str="IPV6" ;;
@@ -2197,9 +2306,15 @@ at_dial_activate() {
             cgdcont_cmd="AT+CGDCONT=1,\"$pdp_str\",\"$apn\""
             act_cmd='AT$MYUSBNETACT=0,1'
             ;;
+        foxconn)
+            cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$_dial_apn\""
+            act_cmd="AT\$QCRMCALL=1,1"
+            act_fallback_cmd="AT+CGACT=1,$cid"
+            ;;
         telit)
-            cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$apn\""
+            cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$_dial_apn\""
             act_cmd="AT#ICMAUTOCONN=1,$cid"
+            act_fallback_cmd="AT#ECM=1,0"
             ;;
         gosuncn|zte)
             cgdcont_cmd="AT+CGDCONT=$cid,\"$pdp_str\",\"$apn\""
@@ -2215,15 +2330,32 @@ at_dial_activate() {
             ;;
     esac
 
-    [ -n "$cgdcont_cmd" ] && safe_at_once "$AT_PORT" "$cgdcont_cmd" >/dev/null
-    [ -n "$auth_cmd" ] && safe_at_once "$AT_PORT" "$auth_cmd" >/dev/null
-    [ -n "$nat_cmd" ] && safe_at_once "$AT_PORT" "$nat_cmd" >/dev/null
+    if [ -n "$cgdcont_cmd" ]; then
+        cgdcont_cmd=$(printf '%s' "$cgdcont_cmd" | sed "s,\"__OMIT_APN__\",\"\",g")
+        if ! dial_at_checked "$AT_PORT" "$cgdcont_cmd" 1; then
+            LAST_FAIL_CAUSE="apn_rejected"
+            return 1
+        fi
+    fi
+    if [ -n "$auth_cmd" ] && ! dial_at_checked "$AT_PORT" "$auth_cmd" 1; then
+        LAST_FAIL_CAUSE="auth_failed"
+        return 1
+    fi
+    [ -n "$nat_cmd" ] && dial_at_checked "$AT_PORT" "$nat_cmd" 0 || true
     if [ -n "$act_cmd" ]; then
         logger -t duydoan5g "AT dial ($MODEM_VENDOR/$MODEM_PLATFORM, pdp=$cid): $act_cmd on $AT_PORT"
-        safe_at_once "$AT_PORT" "$act_cmd" >/dev/null
+        if ! dial_at_checked "$AT_PORT" "$act_cmd" 1; then
+            if [ -n "$act_fallback_cmd" ] && dial_at_checked "$AT_PORT" "$act_fallback_cmd" 1; then
+                logger -t duydoan5g "AT dial fallback succeeded ($act_fallback_cmd) on $AT_PORT"
+            else
+                LAST_FAIL_CAUSE="at_activate_rejected"
+                return 1
+            fi
+        fi
     fi
     AT_DIAL_ACTIVE=1
     sleep 2
+    return 0
 }
 
 at_hangup() {
@@ -2250,6 +2382,8 @@ at_hangup() {
             ;;
         meig) hcmd="AT\$QCRMCALL=0,0,3,2,$cid" ;;
         neoway) hcmd='AT$MYUSBNETACT=0,0' ;;
+        foxconn) safe_at_once "$AT_PORT" "AT\$QCRMCALL=0,1" >/dev/null 2>&1 || true; hcmd="AT+CGACT=0,$cid" ;;
+        telit) safe_at_once "$AT_PORT" "AT#ECM=0" >/dev/null 2>&1 || true; hcmd="AT#ICMAUTOCONN=0,$cid" ;;
         gosuncn|zte) hcmd="AT+ZECMCALL=0" ;;
         sierra) hcmd="AT!SCACT=0,$cid" ;;
         thales) hcmd="AT^SWWAN=0,$cid" ;;
@@ -2624,24 +2758,38 @@ qmi_wds_ledger_file() {
     printf '%s/doanduy_wds_cids_%s.dat' "${WWAN_TMP_DIR:-/tmp}" "$(printf '%s' "$base" | tr -cd 'A-Za-z0-9._-')"
 }
 
+qmi_owner_pid_alive() {
+    local _pid="$1" _ticks="$2" _cur=""
+    case "$_pid" in ''|*[!0-9]*|0|1) return 1 ;; esac
+    kill -0 "$_pid" 2>/dev/null || return 1
+    if [ -n "$_ticks" ] && [ "$_ticks" != "0" ] && [ -r "/proc/${_pid}/stat" ]; then
+        _cur=$(sed 's/^.*)[[:space:]]*//' "/proc/${_pid}/stat" 2>/dev/null | awk '{print $20}')
+        [ -n "$_cur" ] && [ "$_cur" = "$_ticks" ] || return 1
+    fi
+    return 0
+}
+
 qmi_wds_ledger_set() {
-    local cid="$1" st="${2:-active}" explicit_gen="${3:-}" match_gen="${4:-}" wf="" gen="" tmp_out="" s="" c="" g="" cur_st="" cur_tx="" found=0
+    local cid="$1" st="${2:-active}" explicit_gen="${3:-}" match_gen="${4:-}" wf="" gen="" tmp_out="" s="" c="" g="" cur_st="" cur_tx="" o_if="" o_mux="" o_pid="" o_ticks="" found=0
     [ -n "${CTRL_DEV:-}" ] && [ -n "$cid" ] || return 0
     wf=$(qmi_wds_ledger_file "$CTRL_DEV")
     if [ "$st" != "remove" ]; then
         gen="${explicit_gen:-$(dialer_qmi_gen_tag "$CTRL_DEV")}"
     fi
     if [ -r "$wf" ]; then
-        while IFS='|' read -r s c g cur_st cur_tx; do
+        while IFS='|' read -r s c g cur_st cur_tx o_if o_mux o_pid o_ticks; do
             [ -n "$s" ] && [ -n "$c" ] || continue
             if [ "$s" = "1" ] && [ "$c" = "$cid" ] && { [ -z "$match_gen" ] || [ "$g" = "$match_gen" ]; }; then
                 if [ "$st" != "remove" ]; then
-                    tmp_out="${tmp_out}1|${cid}|${gen}|${st}
+                    tmp_out="${tmp_out}1|${cid}|${gen}|${st}|${cur_tx:-0}|${interface}|${qmap_mux:-}|$$|${MY_START_TICKS:-0}
 "
                     found=1
                 fi
             else
-                if [ -n "$cur_tx" ]; then
+                if [ -n "$o_if$o_mux$o_pid" ]; then
+                    tmp_out="${tmp_out}${s}|${c}|${g}|${cur_st}|${cur_tx:-0}|${o_if}|${o_mux}|${o_pid}|${o_ticks}
+"
+                elif [ -n "$cur_tx" ]; then
                     tmp_out="${tmp_out}${s}|${c}|${g}|${cur_st}|${cur_tx}
 "
                 else
@@ -2652,7 +2800,7 @@ qmi_wds_ledger_set() {
         done < "$wf"
     fi
     if [ "$st" != "remove" ] && [ "$found" -eq 0 ]; then
-        tmp_out="${tmp_out}1|${cid}|${gen}|${st}
+        tmp_out="${tmp_out}1|${cid}|${gen}|${st}|0|${interface}|${qmap_mux:-}|$$|${MY_START_TICKS:-0}
 "
     fi
     if [ -z "$tmp_out" ]; then
@@ -2693,9 +2841,13 @@ qmi_reconcile_pending_cids() {
             done
             export _QMI_FLOCKED_DEV="$CTRL_DEV"
             cur_gen=$(dialer_qmi_gen_tag "$CTRL_DEV")
-            while IFS='|' read -r s c g st _tx; do
+            while IFS='|' read -r s c g st _tx o_if _o_mux o_pid o_ticks; do
                 [ "$s" = "1" ] && [ -n "$c" ] || continue
                 [ "$c" = "${QMI_CID4:-}" ] || [ "$c" = "${QMI_CID6:-}" ] && continue
+                # Per-instance ownership: NEVER release a CID owned by another live interface/mux!
+                if [ -n "$o_if" ] && [ "$o_if" != "$interface" ] && qmi_owner_pid_alive "$o_pid" "$o_ticks"; then
+                    continue
+                fi
                 _gm_rc=0
                 dialer_qmi_gen_matches "$g" "$cur_gen" || _gm_rc=$?
                 if [ "$_gm_rc" -eq 1 ]; then
@@ -2723,9 +2875,12 @@ qmi_reconcile_pending_cids() {
         return $?
     fi
     cur_gen=$(dialer_qmi_gen_tag "$CTRL_DEV")
-    while IFS='|' read -r s c g st _tx; do
+    while IFS='|' read -r s c g st _tx o_if _o_mux o_pid o_ticks; do
         [ "$s" = "1" ] && [ -n "$c" ] || continue
         [ "$c" = "${QMI_CID4:-}" ] || [ "$c" = "${QMI_CID6:-}" ] && continue
+        if [ -n "$o_if" ] && [ "$o_if" != "$interface" ] && qmi_owner_pid_alive "$o_pid" "$o_ticks"; then
+            continue
+        fi
         _gm_rc=0
         dialer_qmi_gen_matches "$g" "$cur_gen" || _gm_rc=$?
         if [ "$_gm_rc" -eq 1 ]; then
@@ -3000,18 +3155,140 @@ stop_qmi_sessions() {
     return "$_rc"
 }
 
+qmap_detect_ep() {
+    QMAP_EP_TYPE=""
+    QMAP_EP_IFACE=""
+    local _cs="" _par="" _ifn=""
+    _cs=$(control_sysfs "$CTRL_DEV" 2>/dev/null || dd_to_sysfs "$CTRL_DEV" 2>/dev/null || true)
+    _par=$(dd_physical_parent "${_cs:-$CTRL_DEV}" 2>/dev/null || true)
+    if [ -n "$_par" ] && [ -r "$_par/idVendor" ]; then
+        QMAP_EP_TYPE="2" # QMI_DATA_EP_TYPE_HSUSB
+        _ifn=$(dd_port_ifnum "${_cs:-$CTRL_DEV}" 2>/dev/null || true)
+        [ -n "$_ifn" ] && QMAP_EP_IFACE=$((0x$_ifn)) || QMAP_EP_IFACE="0"
+    elif [ -n "$_par" ] && [ -r "$_par/vendor" ]; then
+        QMAP_EP_TYPE="3" # QMI_DATA_EP_TYPE_PCIE
+        QMAP_EP_IFACE="4"
+    else
+        return 1
+    fi
+    return 0
+}
+
+dd_sim_pin_slot_inhibited() {
+    local _safe_if="" _cfg_d="${DOANDUY_UCI_CFG_DIR:-/etc/config}" _tmp_d="${WWAN_TMP_DIR:-/tmp}" _ck="" _node=""
+    _safe_if=$(printf '%s' "${interface:-}" | tr -cd 'A-Za-z0-9_')
+    if [ -n "$_safe_if" ]; then
+        [ -f "${_cfg_d}/.duydoan5g_pin_inhibit_${_safe_if}" ] && return 0
+        [ -f "${_tmp_d}/duydoan5g_pin_inhibit_${_safe_if}" ] && return 0
+    fi
+    for _node in "${slot:-}" "${AT_PORT:-}" "${CTRL_DEV:-}"; do
+        [ -n "$_node" ] || continue
+        if command -v dd_resolve_card_gen_sysfs >/dev/null 2>&1; then
+            _ck=$(dd_resolve_card_gen_sysfs "$_node" 2>/dev/null || true)
+            _ck="${_ck%%|*}"
+        fi
+        [ -n "$_ck" ] || { command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1 && _ck=$(dd_resolve_card_uid_sysfs "$_node" 2>/dev/null || true); }
+        if [ -n "$_ck" ] && command -v dd_sanitize_card_key >/dev/null 2>&1; then
+            _ck=$(dd_sanitize_card_key "$_ck")
+            [ -f "${_cfg_d}/.duydoan5g_pin_inhibit_card_${_ck}" ] && return 0
+            [ -f "${_tmp_d}/duydoan5g_pin_inhibit_card_${_ck}" ] && return 0
+        fi
+    done
+    return 1
+}
+
+qmap_setup_subif() {
+    [ -n "${qmap_mux:-}" ] || return 0
+    local _master="$IFNAME" _sub="" _own_f="${WWAN_RUN_DIR}/mux_owner_${interface}" _wda_fmt="" _wda_ul="" _wda_dl="" _gen="" _q_rc=0
+    local _sys_r="${WWAN_SYSFS:-/sys}" _m_ifidx="" _m_devp="" _c_iflink="" _c_ifidx="" _c_devp=""
+    QMAP_MASTER_IF="$_master"
+    qmap_detect_ep || { logger -t duydoan5g "QMAP: cannot resolve endpoint type/iface for $CTRL_DEV"; return 1; }
+    if [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$CTRL_DEV" ]; then
+        _gen=$(dialer_qmi_gen_tag "$CTRL_DEV")
+        _wda_fmt=$(run_to 10 /usr/bin/read_pcie_sms.lua --wda-check "$CTRL_DEV" --expect-tgen "$_gen" 2>/dev/null || true)
+        _wda_ul=$(printf '%s' "$_wda_fmt" | cut -d'|' -f2)
+        _wda_dl=$(printf '%s' "$_wda_fmt" | cut -d'|' -f3)
+        if [ "${_wda_dl:-0}" != "5" ] && [ "${_wda_dl:-0}" != "9" ]; then
+            run_to 12 /usr/bin/read_pcie_sms.lua --wda-set-qmap "$CTRL_DEV" 5 5 --expect-tgen "$_gen" --qmi-owner "$interface" "$qmap_mux" "$$" "${MY_START_TICKS:-0}" >/dev/null 2>&1 || _q_rc=$?
+            if [ "$_q_rc" -eq 76 ]; then
+                logger -t duydoan5g "QMAP: refusing WDA renegotiation on $CTRL_DEV — another live mux session is active"
+                return 1
+            elif [ "$_q_rc" -ne 0 ]; then
+                logger -t duydoan5g "QMAP: WDA_SET_DATA_FORMAT failed on $CTRL_DEV (rc=$_q_rc)"
+                return 1
+            fi
+        fi
+    fi
+    if [ -w "${_sys_r}/class/net/${_master}/qmi/add_mux" ]; then
+        QMAP_BACKEND="qmi_mux"
+        if ! grep -qx "$qmap_mux" "${_sys_r}/class/net/${_master}/qmi/add_mux" 2>/dev/null; then
+            printf '%s\n' "$qmap_mux" > "${_sys_r}/class/net/${_master}/qmi/add_mux" 2>/dev/null || return 1
+        fi
+        _m_ifidx=$(cat "${_sys_r}/class/net/${_master}/ifindex" 2>/dev/null || true)
+        _m_devp=$(readlink -f "${_sys_r}/class/net/${_master}/device" 2>/dev/null || true)
+        for _cand in "${_sys_r}"/class/net/qmimux*; do
+            [ -e "$_cand" ] || continue
+            [ "$(cat "$_cand/qmap/mux_id" 2>/dev/null || true)" = "$qmap_mux" ] || continue
+            _c_iflink=$(cat "$_cand/iflink" 2>/dev/null || true)
+            _c_ifidx=$(cat "$_cand/ifindex" 2>/dev/null || true)
+            _c_devp=$(readlink -f "$_cand/device" 2>/dev/null || true)
+            if [ -n "$_m_ifidx" ] && [ -n "$_c_iflink" ] && [ "$_c_iflink" != "$_c_ifidx" ]; then
+                [ "$_c_iflink" = "$_m_ifidx" ] || continue
+            elif [ -n "$_m_devp" ]; then
+                [ "$_c_devp" = "$_m_devp" ] || continue
+            else
+                continue
+            fi
+            _sub="${_cand##*/}"
+            break
+        done
+    else
+        QMAP_BACKEND="rmnet"
+        _sub=$(printf 'rmnet_%s' "$interface" | cut -c1-15)
+        if ! [ -d "${_sys_r}/class/net/${_sub}" ]; then
+            ip link add link "$_master" name "$_sub" type rmnet mux_id "$qmap_mux" 2>/dev/null || return 1
+        fi
+    fi
+    [ -n "$_sub" ] && [ -d "${_sys_r}/class/net/${_sub}" ] || return 1
+    QMAP_SUB_IF="$_sub"
+    printf '%s|%s|%s|%s\n' "$interface" "$QMAP_BACKEND" "$_master" "$qmap_mux" > "$_own_f" 2>/dev/null || true
+    ip link set dev "$_master" up 2>/dev/null || true
+    ip link set dev "$_sub" mtu "$mtu" 2>/dev/null || true
+    ip link set dev "$_sub" up 2>/dev/null || true
+    IFNAME="$_sub"
+    logger -t duydoan5g "QMAP ready: backend=$QMAP_BACKEND master=$_master subif=$_sub mux_id=$qmap_mux ep=${QMAP_EP_TYPE}:${QMAP_EP_IFACE}"
+    return 0
+}
+
+qmap_teardown_subif() {
+    local _own_f="${WWAN_RUN_DIR}/mux_owner_${interface}" _o_if="" _o_be="" _o_m="" _o_id=""
+    [ -r "$_own_f" ] || return 0
+    IFS='|' read -r _o_if _o_be _o_m _o_id < "$_own_f" 2>/dev/null || true
+    [ "$_o_if" = "$interface" ] || return 0
+    if [ "$_o_be" = "rmnet" ] && [ -n "${QMAP_SUB_IF:-}" ]; then
+        ip link del dev "$QMAP_SUB_IF" 2>/dev/null || true
+    elif [ "$_o_be" = "qmi_mux" ] && [ -n "$_o_m" ] && [ -w "/sys/class/net/${_o_m}/qmi/del_mux" ] && [ -n "$_o_id" ]; then
+        printf '%s\n' "$_o_id" > "/sys/class/net/${_o_m}/qmi/del_mux" 2>/dev/null || true
+    fi
+    rm -f "$_own_f" 2>/dev/null || true
+    [ -n "$_o_m" ] && IFNAME="$_o_m"
+    QMAP_SUB_IF=""
+}
+
 native_qmi_start() {
-    local family="$1" cid="" cid_gen="" handle="" u_auth="" alloc_out=""
+    local family="$1" cid="" cid_gen="" handle="" u_auth="" alloc_out="" _ws_rc=0 _ws_err=""
     QMI_START_CID=""
     QMI_START_HANDLE=""
+    QMI_LAST_START_CER=""
     qmi_reconcile_pending_cids || return 1
     if [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$CTRL_DEV" ]; then
-        alloc_out=$(run_to 5 /usr/bin/read_pcie_sms.lua --wds-alloc "$CTRL_DEV" 2>/dev/null | tr -d '\r\n') || return 1
+        alloc_out=$(run_to 5 /usr/bin/read_pcie_sms.lua --wds-alloc "$CTRL_DEV" --qmi-owner "$interface" "${qmap_mux:-0}" "$$" "${MY_START_TICKS:-0}" 2>/dev/null | tr -d '\r\n') || return 1
         cid="${alloc_out%%|*}"
         cid_gen="${alloc_out#*|}"
         case "$cid" in ''|*[!0-9]*) return 1 ;; esac
         [ -n "$cid_gen" ] || return 1
     else
+        [ -n "${qmap_mux:-}" ] && { logger -t duydoan5g "QMAP requires read_pcie_sms.lua for WDS_BIND_MUX_DATA_PORT; refusing un-muxed uqmi fallback"; return 1; }
         cid_gen=$(dialer_qmi_gen_tag "$CTRL_DEV")
         qmi_wds_ledger_set "0" "alloc_pending" "$cid_gen" || return 1
         cid=$(qmi_run -s -d "$CTRL_DEV" -t 2000 --get-client-id wds 2>/dev/null)
@@ -3030,7 +3307,19 @@ native_qmi_start() {
     local _QMI_EXPECT_GEN="$cid_gen"
     if [ "$family" = "ipv4" ]; then QMI_CID4="$cid"; QMI_GEN4="$cid_gen"; QMI_HANDLE4=""; else QMI_CID6="$cid"; QMI_GEN6="$cid_gen"; QMI_HANDLE6=""; fi
     if [ -x /usr/bin/read_pcie_sms.lua ] && [ -c "$CTRL_DEV" ]; then
-        handle=$(run_to 12 /usr/bin/read_pcie_sms.lua --wds-start "$CTRL_DEV" "$cid" "$family" "$apn" "${user_pdp_index:-}" "${auth:-none}" "${username:-}" "${password:-}" --expect-tgen "$cid_gen" 2>/dev/null | tr -d '\r\n') || handle=""
+        _ws_err="${WWAN_TMP_DIR:-/tmp}/.wds_err_$$"
+        if [ -n "${qmap_mux:-}" ]; then
+            handle=$(run_to 14 /usr/bin/read_pcie_sms.lua --wds-start "$CTRL_DEV" "$cid" "$family" "$apn" "${user_pdp_index:-}" "${auth:-none}" "${username:-}" "${password:-}" --expect-tgen "$cid_gen" --mux-id "$qmap_mux" --ep-type "${QMAP_EP_TYPE:-2}" --ep-iface "${QMAP_EP_IFACE:-0}" 2>"$_ws_err" | tr -d '\r\n') || _ws_rc=$?
+        else
+            handle=$(run_to 12 /usr/bin/read_pcie_sms.lua --wds-start "$CTRL_DEV" "$cid" "$family" "$apn" "${user_pdp_index:-}" "${auth:-none}" "${username:-}" "${password:-}" --expect-tgen "$cid_gen" 2>"$_ws_err" | tr -d '\r\n') || _ws_rc=$?
+        fi
+        [ -r "$_ws_err" ] && QMI_LAST_START_CER=$(grep -oE 'WDS_VERBOSE_CER:[0-9]+:[0-9]+' "$_ws_err" 2>/dev/null | head -n 1 || true)
+        rm -f "$_ws_err" 2>/dev/null || true
+        if [ "$_ws_rc" -ne 0 ]; then
+            [ "$_ws_rc" -eq 78 ] && logger -t duydoan5g "QMAP WDS_BIND_MUX_DATA_PORT failed for mux_id=$qmap_mux on cid=$cid; aborting cleanly without starting on master"
+            stop_qmi_family "$family" || true
+            return 1
+        fi
         case "$handle" in
             ''|*[!0-9]*)
                 stop_qmi_family "$family" || true
@@ -3038,13 +3327,14 @@ native_qmi_start() {
                 ;;
         esac
     else
+        [ -n "${qmap_mux:-}" ] && { stop_qmi_family "$family" || true; return 1; }
         if ! qmi_run -s -d "$CTRL_DEV" -t 5000 --set-client-id "wds,$cid" --keep-client-id wds --set-ip-family "$family" >/dev/null 2>&1; then
             stop_qmi_family "$family" || true
             return 1
         fi
         set -- -s -d "$CTRL_DEV" -t 5000 --set-client-id "wds,$cid" --start-network
         [ -z "$user_pdp_index" ] || set -- "$@" --profile "$user_pdp_index"
-        [ -z "$apn" ] || set -- "$@" --apn "$apn"
+        [ -z "$apn" ] || [ "$apn" = "__OMIT_APN__" ] || set -- "$@" --apn "$apn"
         if [ -n "$username" ] && [ -n "$password" ] && [ "$auth" != "none" ]; then
             case "$auth" in
                 pap|chap|both) u_auth="$auth" ;;
@@ -3163,6 +3453,10 @@ check_qmi_pin() {
                     rm -f "$PIN_FLAG" "$_pin_halt_run" "$_pin_halt_cfg" 2>/dev/null || true
                 fi
             fi
+            if dd_sim_pin_slot_inhibited; then
+                logger -t duydoan5g "QMI SIM PIN auto-unlock INHIBITED on $interface (SIM slot switched)"
+                return 1
+            fi
             [ ! -f "$PIN_FLAG" ] && [ ! -f "$_pin_halt_cfg" ] || return 1
             tries=$(printf '%s' "$state" | jsonfilter -e '@.pin1_verify_tries' 2>/dev/null)
             case "$tries" in ''|*[!0-9]*) return 1 ;; esac
@@ -3201,6 +3495,9 @@ run_native_qmi() {
     ip link set dev "$IFNAME" up || return 1
     ensure_modem_radio_online qmi
     check_qmi_pin || return 1
+    if [ -n "${qmap_mux:-}" ]; then
+        qmap_setup_subif || { logger -t duydoan5g "QMAP sub-interface setup failed on $IFNAME (mux=$qmap_mux)"; return 1; }
+    fi
     if [ "$force_apn" = "1" ]; then
         local family="$pdptype"
         [ "$family" = "ip" ] && family=ipv4
@@ -3369,6 +3666,7 @@ run_native_qmi() {
         sleep 5
     done
     stop_qmi_sessions || true
+    [ -n "${qmap_mux:-}" ] && qmap_teardown_subif || true
     if [ "$STOP_REQ" = "0" ]; then
         proto_init_update "$IFNAME" 0
         proto_send_update "$interface"
@@ -4605,6 +4903,10 @@ run_native_mbim() {
     _mbim_halt_cfg="/etc/config/.duydoan5g_pin_halt_${_safe_mbim_pin_if}"
     _mbim_halt_run="/tmp/duydoan5g_pin_halt_${_safe_mbim_pin_if}"
     if [ "$pin_rc" -eq 2 ] && [ -n "$pincode" ] && [ ! -f "$PIN_FLAG" ] && [ ! -f "$_mbim_halt_cfg" ]; then
+        if dd_sim_pin_slot_inhibited; then
+            logger -t duydoan5g "MBIM SIM PIN auto-unlock INHIBITED on $interface (SIM slot switched)"
+            mbim_setup_failed pin "$pin_rc"; return 1
+        fi
         pin_tries=$(printf '%s\n' "$pin_info" | sed -n 's/.*remaining attempts: \([0-9][0-9]*\).*/\1/p')
         if [ "${pin_tries:-0}" -ge 2 ] && touch "$PIN_FLAG"; then
             mbim_run_to 4 umbim -n -t "$tid" -d "$CTRL_DEV" unlock "$pincode" >/dev/null 2>&1
@@ -4977,21 +5279,28 @@ ensure_dynamic_dhcpv6() {
 }
 
 smart_mccmnc_default_apn() {
-    local imsi="${1:-}"
+    local imsi="${1:-}" spn="${2:-}"
+    if command -v dd_smart_apn_lookup >/dev/null 2>&1; then
+        dd_smart_apn_lookup "$imsi" "$spn"
+        return 0
+    fi
     case "${imsi}" in
         45204*) printf 'v-internet' ;;
         45201*) printf 'm-wap' ;;
         45202*) printf 'm3-world' ;;
-        45205*|45208*|45209*) printf 'internet' ;;
+        45205*|45209*) printf 'internet' ;;
+        45207*) printf 'm9-wintel' ;;
+        45208*) printf 'e-internet' ;;
         *) printf '' ;;
     esac
 }
 
 smart_apn_resolve() {
-    local iccid="${MODEM_ICCID:-}" imsi="" cimi="" cache="/etc/config/doanduy_apn_cache.dat" cached_apn="" mccmnc_apn=""
-    [ -n "$apn" ] && [ "$apn" != "v-internet" ] && return 0
+    local iccid="${MODEM_ICCID:-}" imsi="" cimi="" spn="" cache="/etc/config/doanduy_apn_cache.dat" cached_apn="" mccmnc_apn=""
+    # Respect explicit enterprise/private APN whenever auto_apn=0 (still resolve legacy default 'v-internet' and 'auto')
+    [ -n "$apn" ] && [ "$apn" != "v-internet" ] && [ "$apn" != "auto" ] && [ "${auto_apn:-0}" != "1" ] && return 0
+    command -v snapshot_factory_cid1_apn >/dev/null 2>&1 && snapshot_factory_cid1_apn
     if [ -n "$iccid" ] && [ -r "$cache" ]; then
-        # Force string equality in BusyBox awk so 18-22 digit ICCIDs never collide as 64-bit doubles!
         cached_apn=$(awk -F'|' -v ic="$iccid" '($1 "~") == (ic "~") && ($3+0)>=3 {print $2; exit}' "$cache" 2>/dev/null || true)
         if [ -n "$cached_apn" ]; then
             apn="$cached_apn"
@@ -5000,7 +5309,6 @@ smart_apn_resolve() {
         fi
     fi
     if [ -c "${AT_PORT:-}" ]; then
-        # Ignore partial output on a busy port or timeout. Never turn URCs into digits.
         cimi=$(safe_at_once "$AT_PORT" "AT+CIMI" 2>/dev/null) || return 0
         imsi=$(printf '%s\n' "$cimi" | awk '
             {
@@ -5015,10 +5323,15 @@ smart_apn_resolve() {
             END { if (!bad && id != "") print id }
         ') || return 0
         [ -n "$imsi" ] || return 0
-        mccmnc_apn=$(smart_mccmnc_default_apn "$imsi")
+        # Query SPN for MVNO disambiguation only when auto_apn=1 (keeps legacy auto-lookup strictly 1 AT+CIMI call).
+        [ "${auto_apn:-0}" = "1" ] && spn=$(safe_at_once "$AT_PORT" "AT+CSPN?" 2>/dev/null | sed -nE 's/.*\+CSPN:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1 || true)
+        mccmnc_apn=$(smart_mccmnc_default_apn "$imsi" "$spn")
         if [ -n "$mccmnc_apn" ] && [ "$mccmnc_apn" != "$apn" ]; then
             apn="$mccmnc_apn"
-            logger -t duydoan5g "Smart APN: matched carrier MCC/MNC -> '$apn'"
+            logger -t duydoan5g "Smart APN: matched carrier MCC/MNC/SPN -> '$apn'"
+        elif [ -n "${FACTORY_CID1_APN:-}" ] && { [ -z "$apn_raw" ] || [ "$apn_raw" = "auto" ]; }; then
+            apn="$FACTORY_CID1_APN"
+            logger -t duydoan5g "Smart APN: using factory CID1 APN -> '$apn'"
         fi
     fi
 }
@@ -5063,10 +5376,16 @@ smart_classify_fail_cause() {
     case "$(printf '%s' "$_ce" | tr 'A-Z' 'a-z')" in
         *unknown\ apn*|*missing\ or\ unknown\ apn*|*service\ option\ not\ subscribed*|*user\ authentication\ failed*)
             LAST_FAIL_CAUSE="apn_rejected" ;;
+        *pdp\ type\ ipv4\ only*|*only\ ipv4*|*single\ address\ bearers*|*unknown\ pdp\ address*)
+            LAST_FAIL_CAUSE="pdp_type_ipv4_only" ;;
         *illegal\ ms*|*illegal\ me*|*gprs\ services\ not\ allowed*|*eps\ services\ not\ allowed*)
             LAST_FAIL_CAUSE="reg_denied" ;;
         *no\ cell*|*insufficient\ resources*)
             LAST_FAIL_CAUSE="low_signal" ;;
+    esac
+    case "${QMI_LAST_START_CER:-}" in
+        WDS_VERBOSE_CER:6:50|WDS_VERBOSE_CER:6:51) LAST_FAIL_CAUSE="pdp_type_ipv4_only" ;;
+        WDS_VERBOSE_CER:6:27|WDS_VERBOSE_CER:6:28|WDS_VERBOSE_CER:6:33) LAST_FAIL_CAUSE="apn_rejected" ;;
     esac
 }
 
@@ -6007,17 +6326,55 @@ while [ "$STOP_REQ" = "0" ]; do
             caps_fail_streak=0
             rm -f "/tmp/duydoan5g_caps_streak_${interface}" 2>/dev/null || true
         fi
-        # Smart bounded fallback APN on apn_rejected if user left default APN
-        if [ "$LAST_FAIL_CAUSE" = "apn_rejected" ] && [ "$(uci -q get "network.${interface}.apn" 2>/dev/null || echo v-internet)" = "v-internet" ]; then
+        # Evidence-gated IPV4V6 -> IP downgrade ONLY on explicit single-address bearer rejection!
+        if [ "$LAST_FAIL_CAUSE" = "pdp_type_ipv4_only" ] && [ "$pdptype" = "ipv4v6" ]; then
+            pdptype="ip"
+            logger -t duydoan5g "Smart Dialer: network explicitly requires IPv4-only PDP on $interface; downgrading ipv4v6 -> ip"
+        fi
+        # Smart bounded fallback APN on apn_rejected ONLY when auto_apn=1 (never override explicit private APN!)
+        if [ "$LAST_FAIL_CAUSE" = "apn_rejected" ] && [ "${auto_apn:-0}" = "1" ]; then
             case "$apn" in
                 v-internet) apn="internet" ;;
                 internet) apn="m-wap" ;;
                 m-wap) apn="m3-world" ;;
+                m3-world) [ -n "${FACTORY_CID1_APN:-}" ] && [ "$FACTORY_CID1_APN" != "m3-world" ] && apn="$FACTORY_CID1_APN" || apn="__OMIT_APN__" ;;
+                "$FACTORY_CID1_APN") apn="__OMIT_APN__" ;;
             esac
         fi
+        # Bounded same-card protocol fallback for wwan_proto=auto (max 2 switches / 15min, cooldown 15s->45s->120s)
+        case "$LAST_FAIL_CAUSE" in
+            no_sim|sim_pin|sim_puk|reg_denied|low_signal) ;;
+            *)
+                if [ "$wwan_proto" = "auto" ] && [ -z "${qmap_mux:-}" ] && [ "$fail_streak" -ge 2 ]; then
+                    _now_fb=$(mono_uptime_s)
+                    [ "$PROTO_FALLBACK_WINDOW_START" -eq 0 ] || [ $((_now_fb - PROTO_FALLBACK_WINDOW_START)) -gt 900 ] && { PROTO_FALLBACK_WINDOW_START="$_now_fb"; PROTO_FALLBACK_COUNT=0; }
+                    if [ "$PROTO_FALLBACK_COUNT" -lt 2 ] && [ "$_now_fb" -ge "$PROTO_FALLBACK_COOLDOWN_UNTIL" ]; then
+                        _alt_mode=""
+                        if [ "$MODE" = "cm_mbim" ] && [ -e "/sys/class/net/$IFNAME/qmi" ]; then
+                            _alt_mode="cm_qmi"
+                        elif [ "$MODE" = "cm_qmi" ] && [ -c "${AT_PORT:-}" ] && [ "$NET_DRV" != "qmi_wwan" ]; then
+                            _alt_mode="at_dhcp"
+                        fi
+                        if [ -n "$_alt_mode" ]; then
+                            PROTO_FALLBACK_COUNT=$((PROTO_FALLBACK_COUNT + 1))
+                            case "$PROTO_FALLBACK_COUNT" in
+                                1) PROTO_FALLBACK_COOLDOWN_UNTIL=$((_now_fb + 15)) ;;
+                                2) PROTO_FALLBACK_COOLDOWN_UNTIL=$((_now_fb + 45)) ;;
+                                *) PROTO_FALLBACK_COOLDOWN_UNTIL=$((_now_fb + 120)) ;;
+                            esac
+                            logger -t duydoan5g "Smart Dialer: bounded protocol fallback $MODE -> $_alt_mode on $interface ($PROTO_FALLBACK_COUNT/2)"
+                            MODE="$_alt_mode"
+                            fail_streak=0
+                        fi
+                    fi
+                fi
+                ;;
+        esac
         [ "$fail_streak" -lt 4 ] && fail_streak=$((fail_streak + 1))
-        # Keep DIALING_FLAG / BACKOFF phase active across retry backoff sleep so lease monitor NEVER cuts off active retry!
         dd_phase_set "BACKOFF" "$LAST_FAIL_CAUSE"
+    fi
+    if [ "$MODE" = "at_dhcp" ]; then
+        run_at_dhcp_monitor && continue
     fi
     interruptible_sleep "$((2 << fail_streak))"
 done

@@ -2682,34 +2682,59 @@ heal_tier3_cfun_cell_failover() {
                     done
                 fi
                 export _MODEM_AT_LOCKED=1
+                # Guard against unlocking mid-RPC transaction via the canonical per-card operation lock.
+                if command -v flock >/dev/null 2>&1 && command -v dd_card_op_lock_file >/dev/null 2>&1 && [ -n "$card_id_pre" ]; then
+                    _wd_cl_lock=$(dd_card_op_lock_file "$card_id_pre")
+                    exec 5>"$_wd_cl_lock" 2>/dev/null || true
+                    flock -x -n 5 2>/dev/null || exit 75
+                fi
                 [ -z "$card_id_pre" ] || wd_card_ids_compatible "$card_id_pre" "$(wwan_card_identity "$node_pre" 2>/dev/null || true)" || exit 79
                 [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ] || exit 79
                 [ "$(wwan_bound_port "$iface" "$node_pre" 2>/dev/null || true)" = "$port" ] || exit 79
-                if [ "$need_cl_release" -eq 1 ] && is_quectel_modem "$iface"; then
-                    local _cl4_out="" _cl4_rb="" _cl_caps="" _cl5_out="" _cl5_rb="" _cl_rel_ok=1
-                    _cl_caps=$(wd_at_cmd "$port" 'AT+QNWLOCK=?' 4 "$port_sysfs" 2>/dev/null || true)
-                    if ! wd_at_resp_ok "$_cl_caps" || ! printf '%s' "$_cl_caps" | grep -qiE '\+QNWLOCK:.*common/(4g|5g)'; then
-                        _cl_rel_ok=0
+                if [ "$need_cl_release" -eq 1 ]; then
+                    local _cl4_out="" _cl4_rb="" _cl_caps="" _cl5_out="" _cl5_rb="" _cll_out="" _cll_rb="" _gt_out="" _cl_rel_ok=1
+                    if is_quectel_modem "$iface"; then
+                        _cl_caps=$(wd_at_cmd "$port" 'AT+QNWLOCK=?' 4 "$port_sysfs" 2>/dev/null || true)
+                        if ! wd_at_resp_ok "$_cl_caps" || ! printf '%s' "$_cl_caps" | grep -qiE '\+QNWLOCK:.*common/(4g|5g|lte)'; then
+                            _cl_rel_ok=0
+                        else
+                            if printf '%s' "$_cl_caps" | grep -qi 'common/4g'; then
+                                _cl4_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/4g",0' 4 "$port_sysfs" 2>/dev/null || true)
+                                _cl4_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/4g"' 4 "$port_sysfs" 2>/dev/null || true)
+                                if ! wd_at_resp_ok "$_cl4_out" || ! wd_at_resp_ok "$_cl4_rb" || ! printf '%s\n' "$_cl4_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0([^0-9]|$)'; then
+                                    _cl_rel_ok=0
+                                fi
+                            fi
+                            if printf '%s' "$_cl_caps" | grep -qi 'common/lte'; then
+                                _cll_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/lte",0' 4 "$port_sysfs" 2>/dev/null || true)
+                                _cll_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/lte"' 4 "$port_sysfs" 2>/dev/null || true)
+                                if ! wd_at_resp_ok "$_cll_out" || ! wd_at_resp_ok "$_cll_rb" || ! printf '%s\n' "$_cll_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/lte",[[:space:]]*0([^0-9]|$)'; then
+                                    _cl_rel_ok=0
+                                fi
+                            fi
+                            if printf '%s' "$_cl_caps" | grep -qi 'common/5g'; then
+                                _cl5_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/5g",0' 4 "$port_sysfs" 2>/dev/null || true)
+                                _cl5_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/5g"' 4 "$port_sysfs" 2>/dev/null || true)
+                                if ! wd_at_resp_ok "$_cl5_out" || ! wd_at_resp_ok "$_cl5_rb" || ! printf '%s\n' "$_cl5_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0([^0-9]|$)'; then
+                                    _cl_rel_ok=0
+                                fi
+                            fi
+                        fi
                     else
-                        if printf '%s' "$_cl_caps" | grep -qi 'common/4g'; then
-                            _cl4_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/4g",0' 4 "$port_sysfs" 2>/dev/null || true)
-                            _cl4_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/4g"' 4 "$port_sysfs" 2>/dev/null || true)
-                            if ! wd_at_resp_ok "$_cl4_out" || ! wd_at_resp_ok "$_cl4_rb" || ! printf '%s\n' "$_cl4_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/4g",[[:space:]]*0([^0-9]|$)'; then
-                                _cl_rel_ok=0
-                            fi
-                        fi
-                        if printf '%s' "$_cl_caps" | grep -qi 'common/5g'; then
-                            _cl5_out=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/5g",0' 4 "$port_sysfs" 2>/dev/null || true)
-                            _cl5_rb=$(wd_at_cmd "$port" 'AT+QNWLOCK="common/5g"' 4 "$port_sysfs" 2>/dev/null || true)
-                            if ! wd_at_resp_ok "$_cl5_out" || ! wd_at_resp_ok "$_cl5_rb" || ! printf '%s\n' "$_cl5_rb" | tr -d '\r' | grep -qiE '\+QNWLOCK:[[:space:]]*"common/5g",[[:space:]]*0([^0-9]|$)'; then
-                                _cl_rel_ok=0
-                            fi
-                        fi
+                        _gt_out=$(wd_at_cmd "$port" 'AT+GTCELLLOCK=0' 4 "$port_sysfs" 2>/dev/null || true)
+                        wd_at_resp_ok "$_gt_out" || _cl_rel_ok=0
                     fi
                     if [ "$_cl_rel_ok" -eq 1 ]; then
-                        [ -n "$cl_ca" ] && rm -f "$cl_ca" "$cl_cm" "$cl_cm_tmp" "$cl_cg" 2>/dev/null || true
-                        rm -f "$cl_a" "$cl_m" "$cl_m_tmp" "$cl_g" 2>/dev/null || true
-                        [ "$single_iface" -eq 1 ] && rm -f /tmp/cell_lock_active /etc/config/cell_lock_mode /tmp/cell_lock_mode /etc/config/cell_lock_golden.json 2>/dev/null || true
+                        # Quarantine the broken cell lock so duydoan5g_dialer.sh NEVER auto-replays a cell lock that caused registration loss!
+                        for _qf in "$cl_cg" "$cl_g" /etc/config/cell_lock_golden.json; do
+                            if [ -n "$_qf" ] && [ -f "$_qf" ]; then
+                                [ "$_qf" = "/etc/config/cell_lock_golden.json" ] && [ "$single_iface" -ne 1 ] && continue
+                                printf '{"quarantined":true,"reason":"watchdog_tier3_recovery","ts":%s}\n' "$(date +%s 2>/dev/null || echo 0)" > "${_qf}.tmp.$$" 2>/dev/null && mv -f "${_qf}.tmp.$$" "$_qf" 2>/dev/null || rm -f "${_qf}.tmp.$$" 2>/dev/null || true
+                            fi
+                        done
+                        [ -n "$cl_ca" ] && rm -f "$cl_ca" "$cl_cm" "$cl_cm_tmp" 2>/dev/null || true
+                        rm -f "$cl_a" "$cl_m" "$cl_m_tmp" 2>/dev/null || true
+                        [ "$single_iface" -eq 1 ] && rm -f /tmp/cell_lock_active /etc/config/cell_lock_mode /tmp/cell_lock_mode 2>/dev/null || true
                     fi
                 fi
                 # Journal cfun4_pending RIGHT BEFORE AT+CFUN=4; charge power budget once locks & identity checks succeeded!
