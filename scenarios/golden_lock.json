@@ -677,8 +677,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-24T15:49:01.924Z",
-      "verified_on": "r223 local Git sh syntax and 19 isolated APN, SIM and restart checks. No hardware test.",
+      "verified_at": "2026-12-25T15:17:33.355Z",
+      "verified_on": "debian-lab-r224",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -732,7 +732,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "4f0b730a088931b107a9fea94f5814962b5b6379c68d2b0168d9f52942b38a88",
+          "sha256": "72ec6e094f56b2acda5dfe51eaa93a65269a489df63d978ef77f4bb1756058a8",
           "mode": "100755"
         },
         "scenarios/09-ota/check-stability.sh": {
