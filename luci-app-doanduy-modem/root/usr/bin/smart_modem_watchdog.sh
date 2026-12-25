@@ -18,9 +18,14 @@ done
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh; do
     [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
+for _dd_vn_lib in "${DOANDUY_MODEM_VENDORS_LIB:-}" /usr/lib/doanduy_modem_vendors.sh; do
+    [ -n "$_dd_vn_lib" ] && [ -r "$_dd_vn_lib" ] && { . "$_dd_vn_lib"; break; }
+done
 for _dd_st_lib in "${DOANDUY_STASH_LIB:-}" /usr/lib/doanduy_dialer_stash.sh; do
     [ -n "$_dd_st_lib" ] && [ -r "$_dd_st_lib" ] && { . "$_dd_st_lib"; break; }
 done
+# Restore any interrupted GPIO/LED power-off obligation left across crash/reboot
+command -v dd_restore_pending_power_obligations >/dev/null 2>&1 && dd_restore_pending_power_obligations 2>/dev/null || true
 
 wd_write_tmp_safe() {
     local dst="$1" val="$2" dir="" tmp="" i=0
@@ -2721,8 +2726,29 @@ heal_tier3_cfun_cell_failover() {
                             fi
                         fi
                     else
-                        _gt_out=$(wd_at_cmd "$port" 'AT+GTCELLLOCK=0' 4 "$port_sysfs" 2>/dev/null || true)
-                        wd_at_resp_ok "$_gt_out" || _cl_rel_ok=0
+                        local _cl_sc_chk="" _cl_sc5_chk="" _cl_gz_chk="" _cl_sc_u1="" _cl_sc_u2="" _cl_gz_u="" _cl_sc_hit=0
+                        _cl_sc_chk=$(wd_at_cmd "$port" 'AT+CCELLCFG?' 3 "$port_sysfs" 2>/dev/null || true)
+                        _cl_sc5_chk=$(wd_at_cmd "$port" 'AT+C5GCELLCFG?' 3 "$port_sysfs" 2>/dev/null || true)
+                        _cl_gz_chk=$(wd_at_cmd "$port" 'AT+ZLOCKCELL?' 3 "$port_sysfs" 2>/dev/null || true)
+                        if printf '%s' "$_cl_sc_chk" | grep -qi '+CCELLCFG:'; then
+                            _cl_sc_hit=1
+                            _cl_sc_u1=$(wd_at_cmd "$port" 'AT+CCELLCFG=0' 4 "$port_sysfs" 2>/dev/null || true)
+                            wd_at_resp_ok "$_cl_sc_u1" || _cl_rel_ok=0
+                        fi
+                        if printf '%s' "$_cl_sc5_chk" | grep -qi '+C5GCELLCFG:'; then
+                            _cl_sc_hit=1
+                            _cl_sc_u2=$(wd_at_cmd "$port" 'AT+C5GCELLCFG="unlock"' 4 "$port_sysfs" 2>/dev/null || true)
+                            wd_at_resp_ok "$_cl_sc_u2" || _cl_rel_ok=0
+                        fi
+                        if [ "$_cl_sc_hit" -eq 1 ]; then
+                            :
+                        elif printf '%s' "$_cl_gz_chk" | grep -qi '+ZLOCKCELL:'; then
+                            _cl_gz_u=$(wd_at_cmd "$port" 'AT+ZLOCKCELL=0' 4 "$port_sysfs" 2>/dev/null || true)
+                            wd_at_resp_ok "$_cl_gz_u" || _cl_rel_ok=0
+                        else
+                            _gt_out=$(wd_at_cmd "$port" 'AT+GTCELLLOCK=0' 4 "$port_sysfs" 2>/dev/null || true)
+                            wd_at_resp_ok "$_gt_out" || _cl_rel_ok=0
+                        fi
                     fi
                     if [ "$_cl_rel_ok" -eq 1 ]; then
                         # Quarantine the broken cell lock so duydoan5g_dialer.sh NEVER auto-replays a cell lock that caused registration loss!
@@ -4265,6 +4291,31 @@ process_watchdog_iface() {
         fi
 
         DUR=$(( $(mono_sec) - START_HEAL_S ))
+        # Tier-4 last-resort hardware GPIO/LED power recovery (strictly board-profiled, shared-rail guarded, monotonic cooldown)
+        if command -v dd_exec_slot_hard_power_cycle >/dev/null 2>&1 && command -v dd_get_board_name >/dev/null 2>&1 && [ -n "${t4_slot:-}" ]; then
+            local _t4_board="" _t4_pwr_res=""
+            _t4_board=$(dd_get_board_name 2>/dev/null || true)
+            if [ -n "$_t4_board" ] && wd_power_budget_allow "$ACT_IFACE" 2>/dev/null; then
+                _t4_pwr_res=$(dd_exec_slot_hard_power_cycle "$_t4_board" "$t4_slot" "auto" 2>/dev/null || true)
+                case "$_t4_pwr_res" in
+                    ok)
+                        wd_power_budget_charge "$ACT_IFACE" force 2>/dev/null || true
+                        logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 gpio_power_cycle=ok board=$_t4_board slot=$t4_slot"
+                        if wait_recovery_online 45 "$ACT_IFACE"; then
+                            FAIL_STREAK=0
+                            save_iface_wd_state "$ACT_IFACE"
+                            return 0
+                        fi
+                        ;;
+                    shared_rail_occupied*)
+                        logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 gpio_power_cycle=refused reason=$_t4_pwr_res"
+                        ;;
+                    cooldown|lock_busy)
+                        logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 gpio_power_cycle=deferred reason=$_t4_pwr_res"
+                        ;;
+                esac
+            fi
+        fi
         echo "$(date): [Tầng 4 Báo Cáo] Toàn bộ các tầng tự chữa trên ${ACT_IFACE} chưa kết nối được sau ${DUR}s." >> "$LOG_FILE"
         rotate_log_if_needed
         FAIL_STREAK=6

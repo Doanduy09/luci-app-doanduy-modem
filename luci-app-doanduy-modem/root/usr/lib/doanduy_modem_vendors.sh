@@ -14,6 +14,19 @@ if [ -z "${DD_BAND_MASK_LUA:-}" ]; then
 	[ -n "${DD_BAND_MASK_LUA:-}" ] || DD_BAND_MASK_LUA="/usr/lib/lua/doanduy/band_mask.lua"
 fi
 
+# Source advisory hardware catalog + board/rail GPIO power recovery helpers
+if ! command -v dd_catalog_model_caps >/dev/null 2>&1; then
+	for _dd_cat_cand in \
+		/usr/lib/doanduy_modem_catalog.sh \
+		"${DOANDUY_MODEM_COMMON_LIB:+$(dirname "$DOANDUY_MODEM_COMMON_LIB")/doanduy_modem_catalog.sh}" \
+		"$(pwd)/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_catalog.sh"; do
+		if [ -n "$_dd_cat_cand" ] && [ -r "$_dd_cat_cand" ]; then
+			. "$_dd_cat_cand"
+			break
+		fi
+	done
+fi
+
 dd_vendor_lua_bin() {
 	if command -v lua5.1 >/dev/null 2>&1; then
 		printf 'lua5.1\n'
@@ -50,6 +63,20 @@ dd_band_csv_to_lohi64() {
 	_lua=$(dd_vendor_lua_bin) || return 1
 	[ -r "$DD_BAND_MASK_LUA" ] || return 1
 	"$_lua" "$DD_BAND_MASK_LUA" --lohi64 "$csv"
+}
+
+dd_band_csv_to_lohi32() {
+	local csv="$1" _lua=""
+	_lua=$(dd_vendor_lua_bin) || return 1
+	[ -r "$DD_BAND_MASK_LUA" ] || return 1
+	"$_lua" "$DD_BAND_MASK_LUA" --lohi32 "$csv"
+}
+
+dd_band_lohi32_to_csv() {
+	local hi="$1" lo="$2" _lua=""
+	_lua=$(dd_vendor_lua_bin) || return 1
+	[ -r "$DD_BAND_MASK_LUA" ] || return 1
+	"$_lua" "$DD_BAND_MASK_LUA" --from-lohi32 "$hi" "$lo"
 }
 
 # Normalize vendor key across all 12 QModem vendors + Intel XMM.
@@ -294,9 +321,42 @@ dd_cell_lock_encode() {
 		fibocom:*:nr|fibocom:*:nr5g|fibocom:*:nr_sa|fibocom:*:5g|fibocom:*:5g_sa)
 			printf 'AT+GTCELLLOCK=1,1,0,%s,%s\n' "$arfcn" "$pci"
 			;;
+		simcom:*:lte|simcom:*:4g)
+			# SIMCom AT+CCELLCFG=1,<pci>,<earfcn> (PCI BEFORE EARFCN! CNMP set separately!)
+			printf 'AT+CCELLCFG=1,%s,%s\n' "$pci" "$arfcn"
+			;;
+		simcom:*:nr|simcom:*:nr5g|simcom:*:nr_sa|simcom:*:5g|simcom:*:5g_sa)
+			# SIMCom AT+C5GCELLCFG="pci",<pci>,<arfcn>,<scs>,<band>
+			printf 'AT+C5GCELLCFG="pci",%s,%s,%s,%s\n' "$pci" "$arfcn" "$scs" "$band"
+			;;
+		gosuncn:*:lte|gosuncn:*:4g)
+			# Gosuncn AT+ZLOCKCELL=1,1,<earfcn>,<pci> (EARFCN BEFORE PCI!)
+			printf 'AT+ZLOCKCELL=1,1,%s,%s\n' "$arfcn" "$pci"
+			;;
+		gosuncn:*:nr|gosuncn:*:nr5g|gosuncn:*:nr_sa|gosuncn:*:5g|gosuncn:*:5g_sa)
+			local _gscs=""
+			case "$scs" in 15) _gscs=0 ;; 30) _gscs=1 ;; 60) _gscs=2 ;; 120) _gscs=3 ;; *) return 1 ;; esac
+			printf 'AT+ZLOCKCELL=1,2,%s,%s,%s,%s\n' "$arfcn" "$pci" "$_gscs" "$band"
+			;;
 		*)
 			return 1
 			;;
+	esac
+}
+
+# Return "<query_cmd>|<unlock_cmd>" for a vendor+rat cell-lock family.
+dd_cell_lock_query_unlock() {
+	local vendor="$1" sub="$2" rat="$3"
+	rat=$(printf '%s' "$rat" | tr 'A-Z' 'a-z')
+	case "$vendor:$sub:$rat" in
+		quectel:unisoc:lte|quectel:unisoc:4g) printf 'AT+QNWLOCK="common/lte"|AT+QNWLOCK="common/lte",0\n' ;;
+		quectel:*:lte|quectel:*:4g)           printf 'AT+QNWLOCK="common/4g"|AT+QNWLOCK="common/4g",0\n' ;;
+		quectel:*:nr*)                        printf 'AT+QNWLOCK="common/5g"|AT+QNWLOCK="common/5g",0\n' ;;
+		fibocom:*:*)                          printf 'AT+GTCELLLOCK?|AT+GTCELLLOCK=0\n' ;;
+		simcom:*:lte|simcom:*:4g)             printf 'AT+CCELLCFG?|AT+CCELLCFG=0\n' ;;
+		simcom:*:nr*)                         printf 'AT+C5GCELLCFG?|AT+C5GCELLCFG="unlock"\n' ;;
+		gosuncn:*:*)                          printf 'AT+ZLOCKCELL?|AT+ZLOCKCELL=0\n' ;;
+		*) return 1 ;;
 	esac
 }
 
@@ -366,6 +426,82 @@ dd_cell_lock_verify_readback() {
 					en=$1; rt=$2; ar=$4; pc=$5
 					gsub(/[[:space:]"]+/, "", en); gsub(/[[:space:]"]+/, "", rt); gsub(/[[:space:]"]+/, "", ar); gsub(/[[:space:]"]+/, "", pc)
 					if (en == "1" && rt == "1" && ar ~ /^[0-9]+$/ && pc ~ /^[0-9]+$/ && (ar+0) == (e+0) && (pc+0) == (p+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		simcom:*:lte|simcom:*:4g)
+			# +CCELLCFG: 1,<pci>,<earfcn> (PCI BEFORE EARFCN)
+			printf '%s\n' "$raw" | awk -F',' -v p="$pci" -v e="$arfcn" '
+				/\+CCELLCFG:/ {
+					sub(/^.*\+CCELLCFG:[[:space:]]*/, "")
+					if (NF < 3) exit 1
+					en=$1; pc=$2; ar=$3
+					gsub(/[[:space:]"]+/, "", en); gsub(/[[:space:]"]+/, "", pc); gsub(/[[:space:]"]+/, "", ar)
+					if (en == "1" && pc ~ /^[0-9]+$/ && ar ~ /^[0-9]+$/ && (pc+0) == (p+0) && (ar+0) == (e+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		simcom:*:nr|simcom:*:nr5g|simcom:*:nr_sa|simcom:*:5g|simcom:*:5g_sa)
+			# +C5GCELLCFG: "pci",<pci>,<arfcn>,<scs>,<band>
+			printf '%s\n' "$raw" | awk -F',' -v p="$pci" -v e="$arfcn" -v s="$scs" -v b="$band" '
+				/\+C5GCELLCFG:/ {
+					sub(/^.*\+C5GCELLCFG:[[:space:]]*/, "")
+					if (NF < 5) exit 1
+					m=$1; pc=$2; ar=$3; sc=$4; bd=$5
+					gsub(/[[:space:]"]+/, "", m); gsub(/[[:space:]"]+/, "", pc); gsub(/[[:space:]"]+/, "", ar)
+					gsub(/[[:space:]"]+/, "", sc); gsub(/[[:space:]"]+/, "", bd)
+					if (tolower(m) == "pci" && pc ~ /^[0-9]+$/ && ar ~ /^[0-9]+$/ && sc ~ /^[0-9]+$/ && bd ~ /^[0-9]+$/ &&
+					    (pc+0) == (p+0) && (ar+0) == (e+0) && (sc+0) == (s+0) && (bd+0) == (b+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		gosuncn:*:lte|gosuncn:*:4g)
+			# Accepts tuple (+ZLOCKCELL: 1,1,<earfcn>,<pci>) OR named fields (earfcn:<e>,pci:<p>)
+			printf '%s\n' "$raw" | awk -v e="$arfcn" -v p="$pci" '
+				/\+ZLOCKCELL:/ {
+					line=$0; sub(/^.*\+ZLOCKCELL:[[:space:]]*/, "", line)
+					if (line ~ /earfcn:/ && line ~ /pci:/) {
+						ea=""; pc=""
+						if (match(line, /earfcn:[[:space:]]*[0-9]+/)) { ea=substr(line,RSTART,RLENGTH); sub(/[^0-9]+/,"",ea) }
+						if (match(line, /pci:[[:space:]]*[0-9]+/)) { pc=substr(line,RSTART,RLENGTH); sub(/[^0-9]+/,"",pc) }
+						if (ea != "" && pc != "" && (ea+0) == (e+0) && (pc+0) == (p+0)) { ok=1; exit 0 }
+						exit 1
+					}
+					n=split(line, a, ",")
+					if (n < 4) exit 1
+					for(i=1;i<=4;i++) gsub(/[[:space:]"]+/, "", a[i])
+					if (a[1] == "1" && a[2] == "1" && a[3] ~ /^[0-9]+$/ && a[4] ~ /^[0-9]+$/ && (a[3]+0) == (e+0) && (a[4]+0) == (p+0)) { ok=1; exit 0 }
+					exit 1
+				}
+				END { exit ok ? 0 : 1 }
+			'
+			;;
+		gosuncn:*:nr|gosuncn:*:nr5g|gosuncn:*:nr_sa|gosuncn:*:5g|gosuncn:*:5g_sa)
+			local _gscs=""
+			case "$scs" in 15) _gscs=0 ;; 30) _gscs=1 ;; 60) _gscs=2 ;; 120) _gscs=3 ;; *) return 1 ;; esac
+			printf '%s\n' "$raw" | awk -v e="$arfcn" -v p="$pci" -v s="$_gscs" -v b="$band" '
+				/\+ZLOCKCELL:/ {
+					line=$0; sub(/^.*\+ZLOCKCELL:[[:space:]]*/, "", line)
+					if (line ~ /pci:/ && (line ~ /earfcn:/ || line ~ /narfcn:/ || line ~ /arfcn:/)) {
+						ea=""; pc=""; sc=""; bd=""
+						if (match(line, /(narfcn|earfcn|arfcn):[[:space:]]*[0-9]+/)) { ea=substr(line,RSTART,RLENGTH); sub(/.*:/,"",ea); gsub(/[[:space:]]+/,"",ea) }
+						if (match(line, /pci:[[:space:]]*[0-9]+/)) { pc=substr(line,RSTART,RLENGTH); sub(/.*:/,"",pc); gsub(/[[:space:]]+/,"",pc) }
+						if (match(line, /scs:[[:space:]]*[0-9]+/)) { sc=substr(line,RSTART,RLENGTH); sub(/.*:/,"",sc); gsub(/[[:space:]]+/,"",sc) }
+						if (match(line, /band:[[:space:]]*[0-9]+/)) { bd=substr(line,RSTART,RLENGTH); sub(/.*:/,"",bd); gsub(/[[:space:]]+/,"",bd) }
+						if (ea != "" && pc != "" && sc != "" && bd != "" && (ea+0)==(e+0) && (pc+0)==(p+0) && (sc+0)==(s+0) && (bd+0)==(b+0)) { ok=1; exit 0 }
+						exit 1
+					}
+					n=split(line, a, ",")
+					if (n < 6) exit 1
+					for(i=1;i<=6;i++) gsub(/[[:space:]"]+/, "", a[i])
+					if (a[1] == "1" && a[2] == "2" && a[3] ~ /^[0-9]+$/ && a[4] ~ /^[0-9]+$/ && a[5] ~ /^[0-9]+$/ && a[6] ~ /^[0-9]+$/ &&
+					    (a[3]+0)==(e+0) && (a[4]+0)==(p+0) && (a[5]+0)==(s+0) && (a[6]+0)==(b+0)) { ok=1; exit 0 }
 					exit 1
 				}
 				END { exit ok ? 0 : 1 }
@@ -443,6 +579,24 @@ dd_usb_mode_cmd() {
 			esac
 			printf 'AT^USBMODE?|AT^USBMODE=%s|1\n' "$fx"
 			;;
+		thales)
+			# Verified MV32-W AT+SETCONFIG: 0=MBIM, 1=RmNet/QMI
+			local th=""
+			case "$mode" in
+				mbim) th=0 ;; qmi) th=1 ;;
+				*) return 1 ;;
+			esac
+			printf 'AT+SETCONFIG?|AT+SETCONFIG=%s|1\n' "$th"
+			;;
+		gosuncn)
+			# Verified Gosuncn AT+ZSWITCH: 8=MBIM, e=ECM, r=RNDIS, x=QMI
+			local gz=""
+			case "$mode" in
+				mbim) gz=8 ;; ecm) gz=e ;; rndis) gz=r ;; qmi) gz=x ;;
+				*) return 1 ;;
+			esac
+			printf 'AT+ZSWITCH?|AT+ZSWITCH=%s|1\n' "$gz"
+			;;
 		*)
 			return 1
 			;;
@@ -450,6 +604,7 @@ dd_usb_mode_cmd() {
 }
 
 # Return "<query_cmd>|<set_cmd>|<needs_reboot>" for Dual-SIM switching (slot = 1 or 2).
+# Unproven query-only vendors (Telit AT#QSS?, SIMCom AT+SMSIMCFG?, Foxconn switch_slot?) stay DISABLED!
 dd_sim_slot_cmd() {
 	local vendor="$1" slot="$2"
 	case "$slot" in 1|2) ;; *) return 1 ;; esac
@@ -458,7 +613,74 @@ dd_sim_slot_cmd() {
 		fibocom) printf 'AT+GTSETSIM?|AT+GTSETSIM=%s|0\n' "$slot" ;;
 		sierra)  printf 'AT!UIMS?|AT!UIMS=%s|0\n' "$((slot - 1))" ;;
 		huawei)  printf 'AT^HVSST?|AT^HVSST=%s,1|0\n' "$slot" ;;
-		thales)  printf 'AT^SCFG="SIM/DualMode"|AT^SCFG="SIM/CS","%s"|0\n' "$slot" ;;
+		thales)  printf 'AT+SWITCH_SLOT?|AT+SWITCH_SLOT=%s|0\n' "$((slot - 1))" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Server-resolved immutable READ-ONLY AT diagnostic preset map (never accepts raw command from browser!).
+dd_vendor_preset_cmd() {
+	local vendor="$1" pid="$2"
+	case "$pid" in
+		read_firmware)       printf 'ATI;+CGMR\n' ;;
+		read_signal_quality)
+			case "$vendor" in
+				quectel) printf 'AT+QENG="servingcell"\n' ;;
+				fibocom) printf 'AT+GTCCINFO?\n' ;;
+				sierra)  printf 'AT!GSTATUS?\n' ;;
+				huawei)  printf 'AT^HCSQ?;^HFREQINFO?\n' ;;
+				simcom)  printf 'AT+CPSI?\n' ;;
+				thales)  printf 'AT^DEBUG?\n' ;;
+				gosuncn) printf 'AT+ZCELLINFO?\n' ;;
+				*)       printf 'AT+CESQ\n' ;;
+			esac
+			;;
+		read_registration)   printf 'AT+CREG?;+CEREG?;+C5GREG?\n' ;;
+		read_ca_info)
+			case "$vendor" in
+				quectel) printf 'AT+QCAINFO\n' ;;
+				fibocom) printf 'AT+GTCAINFO?\n' ;;
+				sierra)  printf 'AT!GSTATUS?\n' ;;
+				telit)   printf 'AT#CAINFOEXT?\n' ;;
+				*)       printf 'AT+COPS?\n' ;;
+			esac
+			;;
+		read_usb_mode)
+			case "$vendor" in
+				quectel) printf 'AT+QCFG="usbnet"\n' ;;
+				fibocom) printf 'AT+GTUSBMODE?\n' ;;
+				sierra)  printf 'AT!USBCOMP?\n' ;;
+				simcom)  printf 'AT+CUSBCFG?\n' ;;
+				thales)  printf 'AT+SETCONFIG?\n' ;;
+				gosuncn) printf 'AT+ZSWITCH?\n' ;;
+				telit)   printf 'AT#USBCFG?\n' ;;
+				*)       return 1 ;;
+			esac
+			;;
+		read_sim_slot)
+			case "$vendor" in
+				quectel) printf 'AT+QUIMSLOT?\n' ;;
+				fibocom) printf 'AT+GTSETSIM?\n' ;;
+				sierra)  printf 'AT!UIMS?\n' ;;
+				simcom)  printf 'AT+SMSIMCFG?\n' ;;
+				thales)  printf 'AT+SWITCH_SLOT?\n' ;;
+				telit)   printf 'AT#QSS?\n' ;;
+				*)       printf 'AT+CPIN?\n' ;;
+			esac
+			;;
+		read_temp_volt)
+			case "$vendor" in
+				quectel) printf 'AT+QTEMP;+CBC\n' ;;
+				fibocom) printf 'AT+MTSM=1;+CBC\n' ;;
+				sierra)  printf 'AT!PCTEMP?;!PCVOLT?\n' ;;
+				huawei)  printf 'AT^CHIPTEMP?\n' ;;
+				simcom)  printf 'AT+CPMUTEMP;+CBC\n' ;;
+				thales)  printf 'AT^TEMP?\n' ;;
+				telit)   printf 'AT#TEMPSENS=2;#CBC\n' ;;
+				gosuncn) printf 'AT+MTSM=1\n' ;;
+				*)       printf 'AT+CBC\n' ;;
+			esac
+			;;
 		*) return 1 ;;
 	esac
 }
@@ -499,5 +721,54 @@ dd_smart_apn_lookup() {
 		23410*|23415*|23430*) printf 'internet\n' ;;
 		*) printf '\n' ;;
 	esac
+}
+
+# Reconcile persisted USB mode switch intent against live kernel driver/composition.
+# Prints: "<status>|<target_mode>" where status is none | reconciled | pending | mismatch
+dd_reconcile_usbmode_intent() {
+	local slot_k="$1" card_id="$2" live_drv="$3"
+	local idir="${DD_USBMODE_INTENT_DIR:-/tmp}" safe_k="" f="" tgt="" exp_cid="" ts=0 now=0 live_mode=""
+	safe_k=$(printf '%s' "${slot_k:-default}" | tr -cd 'A-Za-z0-9_.-')
+	[ -n "$safe_k" ] || safe_k="default"
+	f="${idir}/duydoan5g_usbmode_intent_${safe_k}.json"
+	if [ ! -f "$f" ] || [ -L "$f" ]; then
+		printf 'none|\n'; return 0
+	fi
+	exp_cid=$(sed -nE 's/.*"card_id"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$f" 2>/dev/null | head -n 1)
+	tgt=$(sed -nE 's/.*"target_mode"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$f" 2>/dev/null | head -n 1)
+	ts=$(sed -nE 's/.*"ts"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$f" 2>/dev/null | head -n 1)
+	case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+	if [ -n "$exp_cid" ] && { [ -z "$card_id" ] || [ "$exp_cid" != "$card_id" ]; }; then
+		printf 'mismatch|%s\n' "$tgt"; return 1
+	fi
+	case "$(printf '%s' "$live_drv" | tr 'A-Z' 'a-z')" in
+		cdc_mbim) live_mode="mbim" ;;
+		qmi_wwan|qmi_wwan_q|qmi_wwan_f) live_mode="qmi" ;;
+		cdc_ether) live_mode="ecm" ;;
+		cdc_ncm|huawei_cdc_ncm) live_mode="ncm" ;;
+		rndis_host) live_mode="rndis" ;;
+		*) live_mode="" ;;
+	esac
+	if [ -n "$tgt" ] && [ "$live_mode" = "$tgt" ]; then
+		local safe_cid="" safe_tgt="" safe_drv="" rec_f="" rec_tmp=""
+		safe_cid=$(printf '%s' "$card_id" | tr -cd 'A-Za-z0-9_.:=-')
+		safe_tgt=$(printf '%s' "$tgt" | tr -cd 'A-Za-z0-9_-')
+		safe_drv=$(printf '%s' "$live_drv" | tr -cd 'A-Za-z0-9_.-')
+		rec_f="${idir}/duydoan5g_usbmode_reconciled_${safe_k}.json"
+		rec_tmp="${rec_f}.tmp.$$"
+		now=$(date +%s 2>/dev/null || echo 0)
+		if printf '{"slot_key":"%s","card_id":"%s","target_mode":"%s","driver":"%s","status":"reconciled","ts":%s}\n' \
+			"$safe_k" "$safe_cid" "$safe_tgt" "$safe_drv" "$now" > "$rec_tmp" 2>/dev/null && mv -f "$rec_tmp" "$rec_f" 2>/dev/null; then
+			rm -f "$f" 2>/dev/null || true
+		else
+			rm -f "$rec_tmp" 2>/dev/null || true
+		fi
+		printf 'reconciled|%s\n' "$tgt"; return 0
+	fi
+	now=$(date +%s 2>/dev/null || echo 0)
+	if [ "$ts" -gt 0 ] && [ "$now" -ge "$ts" ] && [ $((now - ts)) -ge 120 ]; then
+		printf 'mismatch|%s\n' "$tgt"; return 1
+	fi
+	printf 'pending|%s\n' "$tgt"; return 0
 }
 # [/VERIFIED-GOLDEN]

@@ -37,8 +37,8 @@ if b"\r" in raw_mf:
     sys.exit(1)
 data = json.loads(raw_mf.decode("utf-8"))
 files = data.get("files") or []
-if len(files) != 22:
-    print(f"[FAIL] Expected 22 files in 00-core-shared manifest, got {len(files)}", file=sys.stderr)
+if len(files) != 23:
+    print(f"[FAIL] Expected 23 files in 00-core-shared manifest, got {len(files)}", file=sys.stderr)
     sys.exit(1)
 
 for item in files:
@@ -471,4 +471,72 @@ fi
 	dd_cell_lock_verify_readback fibocom mediatek lte 0 1650 "" "" '+GTCELLLOCK: 1,0,0,1650,0' || { echo "P2-5 FAIL: Fibocom LTE PCI=0" >&2; exit 1; }
 )
 
-echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + Codex P1-1/P2-5 unit tests passed."
+# r225 T13: Board profiles, shared-rail protection, associated USB/PCIe dedup, GPIO traversal reject & restore obligation
+# r225 T14: Catalog counts (91 unique QModem models, 90 USB + 41 PCIe, 18 port rules), option_driver=0 exclusions, lohi32
+(
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_catalog.sh
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh
+	[ "$DD_CATALOG_QMODEM_MODEL_COUNT" -eq 91 ] || { echo "T14 FAIL: expected 91 unique QModem models" >&2; exit 1; }
+	[ "$DD_CATALOG_USB_TRANSPORT_COUNT" -eq 90 ] || { echo "T14 FAIL: expected 90 USB transports" >&2; exit 1; }
+	[ "$DD_CATALOG_PCIE_TRANSPORT_COUNT" -eq 41 ] || { echo "T14 FAIL: expected 41 PCIe transports" >&2; exit 1; }
+	[ "$DD_CATALOG_USB_PORT_RULE_COUNT" -eq 18 ] || { echo "T14 FAIL: expected 18 USB port rules" >&2; exit 1; }
+	# 4 disabled option_driver=0 VID:PIDs MUST NEVER be allowed for option1/new_id!
+	for _bad_vp in 2c7c:0801 1782:4e00 305a:1404 1e0e:9011; do
+		! dd_usb_option_newid_allowed "$_bad_vp" || { echo "T14 FAIL: $_bad_vp must NOT allow option1/new_id" >&2; exit 1; }
+	done
+	dd_usb_option_newid_allowed 3466:3301 || { echo "T14 FAIL: 3466:3301 must allow option1/new_id" >&2; exit 1; }
+	# "0" sentinel stripped from catalog bands & SA/NSA kept distinct
+	_a724=$(dd_catalog_model_caps air724ug)
+	[ "$(printf '%s' "$_a724" | cut -d'|' -f4)" = "" ] || { echo "T14 FAIL: air724ug nr_sa must be empty (0 sentinel stripped)" >&2; exit 1; }
+	[ "$(printf '%s' "$_a724" | cut -d'|' -f6)" = "5" ] || { echo "T14 FAIL: air724ug advisory suggest_pdp_cid=5" >&2; exit 1; }
+	# OpenLuat --lohi32 regression vector: 1,3,34,41 -> 258,5
+	[ "$(dd_band_csv_to_lohi32 "1,3,34,41")" = "258,5" ] || { echo "T14 FAIL: lohi32 1,3,34,41 != 258,5" >&2; exit 1; }
+	[ "$(dd_band_lohi32_to_csv 258 5)" = "1,3,34,41" ] || { echo "T14 FAIL: from-lohi32 258 5 != 1,3,34,41" >&2; exit 1; }
+
+	# T13: GPIO validation rejects .., ., /, and path traversal
+	! dd_validate_gpio_token ".." || { echo "T13 FAIL: .. accepted" >&2; exit 1; }
+	! dd_validate_gpio_token "." || { echo "T13 FAIL: . accepted" >&2; exit 1; }
+	! dd_validate_gpio_token "foo/bar" || { echo "T13 FAIL: slash accepted" >&2; exit 1; }
+	! dd_validate_gpio_token "../gpio" || { echo "T13 FAIL: traversal accepted" >&2; exit 1; }
+	dd_validate_gpio_token "m2_reset_1" || { echo "T13 FAIL: valid m2_reset_1 rejected" >&2; exit 1; }
+
+	_t13_d=$(mktemp -d /tmp/dd_t13.XXXXXX)
+	mkdir -p "$_t13_d/sys/class/gpio/m2_reset_1" "$_t13_d/sys/class/gpio/5gpower" \
+		"$_t13_d/sys/bus/usb/devices/2-1.2" "$_t13_d/sys/bus/usb/devices/2-1.4" \
+		"$_t13_d/sys/bus/usb/devices/2-1" "$_t13_d/sys/bus/pci/devices/0000:01:00.0" \
+		"$_t13_d/lock" "$_t13_d/run" "$_t13_d/obl"
+	printf '1\n' > "$_t13_d/sys/class/gpio/m2_reset_1/value"
+	printf '0\n' > "$_t13_d/sys/class/gpio/5gpower/value"
+	# ws3009: sibling 2-1.4 is present sharing m2_reset_1 with 2-1.2 -> auto mode MUST REFUSE GPIO assertion!
+	_ws_res=$(DD_SYSFS_ROOT="$_t13_d/sys" DD_LOCK_DIR="$_t13_d/lock" DD_RUN_DIR="$_t13_d/run" DD_POWER_OBLIGATION_DIR="$_t13_d/obl" DD_RESET_PULSE_SEC=0 dd_exec_slot_hard_power_cycle "huasifei,ws3009" "2-1.2" "auto" || true)
+	case "$_ws_res" in shared_rail_occupied:2-1.4) ;; *) echo "T13 FAIL: ws3009 shared sibling must block GPIO: $_ws_res" >&2; exit 1 ;; esac
+	[ "$(cat "$_t13_d/sys/class/gpio/m2_reset_1/value")" = "1" ] || { echo "T13 FAIL: m2_reset_1 value was mutated!" >&2; exit 1; }
+	# m16k43: 2-1 & 0000:01:00.0 are associated paths of ONE physical modem -> MUST deduplicate & succeed!
+	_m16_res=$(DD_SYSFS_ROOT="$_t13_d/sys" DD_LOCK_DIR="$_t13_d/lock" DD_RUN_DIR="$_t13_d/run" DD_POWER_OBLIGATION_DIR="$_t13_d/obl" DD_POWER_PULSE_SEC=0 dd_exec_slot_hard_power_cycle "misectel,m16k43" "2-1" "auto" || true)
+	[ "$_m16_res" = "ok" ] || { echo "T13 FAIL: m16k43 associated USB+PCIe must deduplicate: $_m16_res" >&2; exit 1; }
+	# Interrupted power_off obligation MUST auto-restore deassert value under rail lock (6-field format)
+	printf 'misectel,m16k43|2-1|5gpower|%s/sys/class/gpio/5gpower/value|0|\n' "$_t13_d" > "$_t13_d/obl/5gpower.obl"
+	printf '1\n' > "$_t13_d/sys/class/gpio/5gpower/value"
+	# (8a) Concurrent rail lock held -> restoration MUST skip without touching GPIO or deleting .obl!
+	( flock -x 7; sleep 2 ) 7>"$_t13_d/lock/duydoan5g_rail_5gpower.lock" &
+	_t13_hpid=$!
+	sleep 0.2 2>/dev/null || sleep 1
+	DD_SYSFS_ROOT="$_t13_d/sys" DD_LOCK_DIR="$_t13_d/lock" DD_POWER_OBLIGATION_DIR="$_t13_d/obl" dd_restore_pending_power_obligations "misectel,m16k43" || true
+	[ "$(cat "$_t13_d/sys/class/gpio/5gpower/value")" = "1" ] || { echo "T13 FAIL: restoration mutated GPIO while rail lock held!" >&2; exit 1; }
+	[ -f "$_t13_d/obl/5gpower.obl" ] || { echo "T13 FAIL: restoration deleted .obl while rail lock held!" >&2; exit 1; }
+	kill "$_t13_hpid" 2>/dev/null || true; wait "$_t13_hpid" 2>/dev/null || true
+	# (8b) Failed deassertion (missing sysfs control) MUST retain .obl and return nonzero!
+	mv "$_t13_d/sys/class/gpio/5gpower/value" "$_t13_d/sys/class/gpio/5gpower/value.hidden"
+	if DD_SYSFS_ROOT="$_t13_d/sys" DD_LOCK_DIR="$_t13_d/lock" DD_POWER_OBLIGATION_DIR="$_t13_d/obl" dd_restore_pending_power_obligations "misectel,m16k43"; then
+		echo "T13 FAIL: failed deassertion must return nonzero!" >&2; exit 1
+	fi
+	[ -f "$_t13_d/obl/5gpower.obl" ] || { echo "T13 FAIL: failed deassertion MUST retain .obl!" >&2; exit 1; }
+	mv "$_t13_d/sys/class/gpio/5gpower/value.hidden" "$_t13_d/sys/class/gpio/5gpower/value"
+	# (8c) Once unlocked and writable, restoration MUST deassert GPIO and clear .obl!
+	DD_SYSFS_ROOT="$_t13_d/sys" DD_LOCK_DIR="$_t13_d/lock" DD_POWER_OBLIGATION_DIR="$_t13_d/obl" dd_restore_pending_power_obligations "misectel,m16k43"
+	[ "$(cat "$_t13_d/sys/class/gpio/5gpower/value")" = "0" ] || { echo "T13 FAIL: interrupted obligation not restored" >&2; exit 1; }
+	[ ! -e "$_t13_d/obl/5gpower.obl" ] || { echo "T13 FAIL: obligation file not cleared" >&2; exit 1; }
+	rm -rf "$_t13_d"
+)
+
+echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 unit tests passed."

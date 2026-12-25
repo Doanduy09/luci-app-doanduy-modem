@@ -3,6 +3,9 @@
 # DOANDUY 5G Supervised Netifd Dialer (MBIM/QMI/DHCP)
 . /lib/functions.sh
 . /lib/netifd/netifd-proto.sh
+for _dd_tx_lib in "${DOANDUY_UCI_TX_LIB:-}" /usr/lib/doanduy_uci_tx.sh "$(dirname "$0")/../lib/doanduy_uci_tx.sh"; do
+    [ -n "$_dd_tx_lib" ] && [ -r "$_dd_tx_lib" ] && { . "$_dd_tx_lib"; break; }
+done
 for _dd_mc_lib in "${DOANDUY_MODEM_COMMON_LIB:-}" /usr/lib/doanduy_modem_common.sh "$(dirname "$0")/../lib/doanduy_modem_common.sh"; do
     [ -n "$_dd_mc_lib" ] && [ -r "$_dd_mc_lib" ] && { . "$_dd_mc_lib"; break; }
 done
@@ -28,6 +31,9 @@ user_device="$4"
 wwan_proto="${5:-}"
 qmap_mux="${6:-}"
 auto_apn="${7:-}"
+passthrough_mode="${8:-}"
+passthrough_port="${9:-}"
+passthrough_mgmt_ip="${10:-}"
 
 [ -n "$interface" ] || exit 1
 if [ -n "${DUYDOAN5G_CRED_FILE:-}" ] && [ -f "$DUYDOAN5G_CRED_FILE" ]; then
@@ -45,6 +51,12 @@ fi
 [ -z "$wwan_proto" ] && wwan_proto=$(uci -q get "network.${interface}.wwan_proto" 2>/dev/null)
 [ -z "$qmap_mux" ] && qmap_mux=$(uci -q get "network.${interface}.qmap_mux" 2>/dev/null)
 [ -z "$auto_apn" ] && auto_apn=$(uci -q get "network.${interface}.auto_apn" 2>/dev/null)
+[ -z "$passthrough_mode" ] && passthrough_mode=$(uci -q get "network.${interface}.passthrough_mode" 2>/dev/null)
+[ -z "$passthrough_port" ] && passthrough_port=$(uci -q get "network.${interface}.passthrough_port" 2>/dev/null)
+[ -z "$passthrough_mgmt_ip" ] && passthrough_mgmt_ip=$(uci -q get "network.${interface}.passthrough_mgmt_ip" 2>/dev/null)
+case "$passthrough_mode" in dedicated_bridge) ;; *) passthrough_mode="off" ;; esac
+passthrough_port=$(printf '%s' "$passthrough_port" | tr -cd 'A-Za-z0-9._-')
+passthrough_mgmt_ip=$(printf '%s' "$passthrough_mgmt_ip" | tr -cd '0-9./')
 case "$qmap_mux" in ''|0|*[!0-9]*) qmap_mux="" ;; esac
 if [ -n "$qmap_mux" ] && { [ "$qmap_mux" -lt 1 ] || [ "$qmap_mux" -gt 16 ]; }; then
     logger -t duydoan5g "Invalid qmap_mux='$qmap_mux' on $interface (allowed 1..16); ignoring"
@@ -336,6 +348,7 @@ cleanup_and_exit() {
         stop_qmi_sessions || logger -t duydoan5g "Failed to stop QMI session(s) cleanly on $IFNAME — CIDs preserved in ledger"
     fi
     [ -n "${qmap_mux:-}" ] && qmap_teardown_subif 2>/dev/null || true
+    [ "${PASSTHROUGH_ACTIVE:-0}" = "1" ] && dd_passthrough_teardown "$interface" 2>/dev/null || true
     stop_pid_graceful "$UDHCPC_PID" "$UDHCPC_START" 4
     stop_pid_graceful "$ODHCP6C_PID" "$ODHCP6C_START" 4
     if [ "$UMBIM_ACTIVE" = "1" ] && [ -n "$UMBIM_TID" ] && [ -c "$CTRL_DEV" ]; then
@@ -360,28 +373,320 @@ if [ "$delay" -gt 0 ]; then
     done
 fi
 
+# [WS-D] Restricted D2 Dedicated Bridge Passthrough (strictly non-br-lan, non-Mesh, non-MultiWAN, Ethernet-only!)
+dd_passthrough_check_eligible() {
+    local modem_dev="$1" pt_port="$2"
+    local sys_root="${WWAN_SYSFS:-/sys}" cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+    local arphrd="" drv_name=""
+    [ -n "$modem_dev" ] && [ -n "$pt_port" ] || { printf 'error|missing_args\n'; return 1; }
+    # Reject raw-IP QMI / QMAP mux / unframed cellular L3 devices!
+    if [ -n "${qmap_mux:-}" ]; then
+        printf 'error|passthrough_unsupported:qmap_mux_active\n'; return 1
+    fi
+    if [ -r "${sys_root}/class/net/${modem_dev}/qmi/raw_ip" ] && [ "$(tr -d ' \r\n' < "${sys_root}/class/net/${modem_dev}/qmi/raw_ip" 2>/dev/null)" = "Y" ]; then
+        printf 'error|passthrough_unsupported:raw_ip_qmi\n'; return 1
+    fi
+    if [ -r "${sys_root}/class/net/${modem_dev}/type" ]; then
+        arphrd=$(tr -cd '0-9' < "${sys_root}/class/net/${modem_dev}/type" 2>/dev/null || true)
+        [ "$arphrd" = "1" ] || { printf 'error|passthrough_unsupported:non_ethernet_arphrd_%s\n' "${arphrd:-none}"; return 1; }
+    fi
+    if [ -e "${sys_root}/class/net/${modem_dev}/device/driver" ]; then
+        drv_name=$(basename "$(readlink -f "${sys_root}/class/net/${modem_dev}/device/driver" 2>/dev/null)" 2>/dev/null || true)
+        case "$drv_name" in
+            cdc_ether|cdc_ncm|rndis_host|asix|r8152|dummy|veth|"") ;;
+            qmi_wwan|qmi_wwan_q|qmi_wwan_f|cdc_mbim|mhi_net|rmnet|rmnet_nss|iosm|mtk_t7xx)
+                printf 'error|passthrough_unsupported:driver_%s\n' "$drv_name"; return 1 ;;
+        esac
+    fi
+    # Downstream port must exist, not be br-lan/bridge/bond member, not belong to Mesh or Multi-WAN!
+    [ -e "${sys_root}/class/net/${pt_port}" ] || { printf 'error|passthrough_unsupported:port_missing\n'; return 1; }
+    case "$pt_port" in
+        br-*|lo|wwan*|rmnet*) printf 'error|passthrough_unsupported:forbidden_port_name\n'; return 1 ;;
+    esac
+    if [ -e "${sys_root}/class/net/${pt_port}/master" ]; then
+        local _mname=""
+        _mname=$(basename "$(readlink -f "${sys_root}/class/net/${pt_port}/master" 2>/dev/null)" 2>/dev/null || true)
+        printf 'error|passthrough_unsupported:port_in_bridge_%s\n' "${_mname:-master}"; return 1
+    fi
+    if [ -f "${cfg_dir}/network" ]; then
+        if awk -v p="$pt_port" '
+            function flush_sec() {
+                if (indev && isbr && hasp) matched = 1
+                if (inif && hasifp) matched = 1
+            }
+            /^config[[:space:]]+device/ { flush_sec(); indev=1; inif=0; isbr=0; hasp=0; hasifp=0; next }
+            /^config[[:space:]]+interface/ { flush_sec(); indev=0; inif=1; isbr=0; hasp=0; hasifp=0; next }
+            /^config[[:space:]]+/ { flush_sec(); indev=0; inif=0; isbr=0; hasp=0; hasifp=0; next }
+            indev && /option[[:space:]]+type[[:space:]]+.?bridge.?/ { isbr=1 }
+            indev && /list[[:space:]]+ports[[:space:]]+/ && $0 ~ ("(^|[[:space:]'\''\"])" p "([[:space:]'\''\"]|$)") { hasp=1 }
+            inif && /option[[:space:]]+(device|ifname)[[:space:]]+/ && $0 ~ ("(^|[[:space:]'\''\"])" p "([[:space:]'\''\"]|$)") { hasifp=1 }
+            END { flush_sec(); exit matched ? 0 : 1 }
+        ' "${cfg_dir}/network" 2>/dev/null; then
+            printf 'error|passthrough_unsupported:port_in_uci_bridge\n'; return 1
+        fi
+    fi
+    if [ -f "${cfg_dir}/doanduy_mesh" ] && grep -qE "(^|[[:space:]'\''\"])${pt_port}([[:space:]'\''\"]|$)" "${cfg_dir}/doanduy_mesh" 2>/dev/null; then
+        printf 'error|passthrough_unsupported:owned_by_auto_mesh\n'; return 1
+    fi
+    if [ -f "${cfg_dir}/doanduy_mesh_wired_wan" ] && grep -qE "(^|=)${pt_port}$" "${cfg_dir}/doanduy_mesh_wired_wan" 2>/dev/null; then
+        printf 'error|passthrough_unsupported:owned_by_auto_mesh\n'; return 1
+    fi
+    if [ -f "${cfg_dir}/doanduy_mwan" ] && grep -qE "(^|[[:space:]'\''\"])${pt_port}([[:space:]'\''\"]|$)" "${cfg_dir}/doanduy_mwan" 2>/dev/null; then
+        printf 'error|passthrough_unsupported:owned_by_multiwan\n'; return 1
+    fi
+    printf 'ok|%s|%s\n' "$modem_dev" "$pt_port"
+    return 0
+}
+
+_dd_valid_ipv4_cidr() {
+    local _cidr="$1" _ip="" _pfx="" _o1="" _o2="" _o3="" _o4="" _o=""
+    case "$_cidr" in */*) ;; *) return 1 ;; esac
+    _ip="${_cidr%/*}"; _pfx="${_cidr#*/}"
+    case "$_pfx" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$_pfx" -ge 8 ] && [ "$_pfx" -le 30 ] 2>/dev/null || return 1
+    case "$_ip" in *[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+    IFS='.' read -r _o1 _o2 _o3 _o4 <<EOF_CIDR
+$_ip
+EOF_CIDR
+    [ -n "$_o1" ] && [ -n "$_o2" ] && [ -n "$_o3" ] && [ -n "$_o4" ] || return 1
+    for _o in "$_o1" "$_o2" "$_o3" "$_o4"; do
+        [ "$_o" -ge 0 ] && [ "$_o" -le 255 ] 2>/dev/null || return 1
+    done
+    [ "$_o1" -gt 0 ] 2>/dev/null || return 1
+    return 0
+}
+
+_dd_pt_section_owner() {
+    local _cfg="$1" _sec="$2"
+    [ -f "$_cfg" ] || return 1
+    awk -v s="$_sec" '
+        $1 == "config" {
+            in_s = 0
+            nm = $3; gsub(/['\''"]/, "", nm)
+            if (nm == s) { found = 1; in_s = 1 }
+            next
+        }
+        in_s && $1 == "option" && $2 == "doanduy_pt_owner" {
+            val = $3; gsub(/['\''"]/, "", val)
+            owner = val
+        }
+        END {
+            if (!found) exit 2
+            print owner
+            exit 0
+        }
+    ' "$_cfg" 2>/dev/null
+}
+
+dd_passthrough_teardown() {
+    local iface="$1" force_rb="${2:-}" sys_root="${WWAN_SYSFS:-/sys}" cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+    local nft_tbl="doanduy_pt_$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_')"
+    local br_sec="dd_ptbr_$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_')"
+    local br_dev="pt$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_' | cut -c1-12)"
+    local _own="" _orc=0 _owned=0 _ops_f="" _w=0 _reload_cmd="${DD_PT_NETIFD_RELOAD:-ubus call network reload}"
+    # Step A: Delete UCI section ONLY if owned by this exact interface (transactional commit, never collide!)
+    if [ -f "${cfg_dir}/network" ]; then
+        _own=$(_dd_pt_section_owner "${cfg_dir}/network" "$br_sec") || _orc=$?
+        if [ "$_orc" -eq 0 ] && [ "$_own" = "$iface" ]; then
+            _owned=1
+            if command -v doanduy_uci_tx_commit >/dev/null 2>&1; then
+                _ops_f=$(mktemp /tmp/dd_pt_del.XXXXXX 2>/dev/null || true)
+                if [ -n "$_ops_f" ]; then
+                    printf 'delete %s\n' "$br_sec" > "$_ops_f"
+                    doanduy_uci_tx_commit network "$_ops_f" >/dev/null 2>&1 || true
+                    rm -f "$_ops_f" 2>/dev/null || true
+                fi
+            fi
+        fi
+    fi
+    if [ "$_owned" -ne 1 ] && [ "$force_rb" != "--force-rollback" ]; then
+        return 0
+    fi
+    if command -v ubus >/dev/null 2>&1 || [ -n "${DD_PT_NETIFD_RELOAD:-}" ]; then
+        $_reload_cmd >/dev/null 2>&1 || true
+    fi
+    # Step B: Tear down bridge netdev
+    ip link set "$br_dev" down >/dev/null 2>&1 || true
+    ip link delete "$br_dev" >/dev/null 2>&1 || true
+    # Step C: Poll until bridge is positively absent from sysfs
+    while [ -e "${sys_root}/class/net/${br_dev}" ] && [ "$_w" -lt "${DD_PT_TEARDOWN_TRIES:-15}" ]; do
+        usleep 200000 2>/dev/null || sleep 1
+        _w=$((_w + 1))
+    done
+    # Step D: KEEP nft isolation table active if bridge removal failed!
+    if [ -e "${sys_root}/class/net/${br_dev}" ]; then
+        logger -t duydoan5g "D2 passthrough teardown kept nft table $nft_tbl active because $br_dev still exists" 2>/dev/null || true
+        return 1
+    fi
+    if command -v nft >/dev/null 2>&1; then
+        nft delete table bridge "$nft_tbl" >/dev/null 2>&1 || true
+    fi
+    return 0
+}
+
+dd_passthrough_setup() {
+    local iface="$1" modem_dev="$2" pt_port="$3" mgmt_ip="${4:-}"
+    local sys_root="${WWAN_SYSFS:-/sys}" cfg_dir="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+    local elig="" nft_tbl="doanduy_pt_$(printf '%s' "$iface" | tr -cd 'A-Za-z0-9_')"
+    local br_sec="dd_ptbr_$(printf '%s' "$iface" | tr -cd 'A-Za-z0-9_')"
+    local br_dev="pt$(printf '%s' "$iface" | tr -cd 'A-Za-z0-9_' | cut -c1-12)"
+    local _own="" _orc=0 _ops_f="" _tx_rc=0 _w=0 _reload_cmd="${DD_PT_NETIFD_RELOAD:-ubus call network reload}"
+    elig=$(dd_passthrough_check_eligible "$modem_dev" "$pt_port") || { printf '%s\n' "$elig"; return 1; }
+    if [ -n "$mgmt_ip" ] && ! _dd_valid_ipv4_cidr "$mgmt_ip"; then
+        printf 'error|passthrough_invalid_mgmt_ip\n'; return 1
+    fi
+    if ! command -v nft >/dev/null 2>&1; then
+        printf 'error|passthrough_unsupported:nft_missing\n'; return 1
+    fi
+    if ! command -v doanduy_uci_tx_commit >/dev/null 2>&1 || [ ! -f "${cfg_dir}/network" ]; then
+        printf 'error|passthrough_unsupported:uci_tx_missing\n'; return 1
+    fi
+    if ! command -v ubus >/dev/null 2>&1 && [ -z "${DD_PT_NETIFD_RELOAD:-}" ]; then
+        printf 'error|passthrough_unsupported:ubus_missing\n'; return 1
+    fi
+    # Reject collisions with existing unowned UCI section or pre-existing bridge netdev
+    _own=$(_dd_pt_section_owner "${cfg_dir}/network" "$br_sec") || _orc=$?
+    if [ "$_orc" -eq 0 ] && [ "$_own" != "$iface" ]; then
+        printf 'error|passthrough_section_collision\n'; return 1
+    fi
+    if [ -e "${sys_root}/class/net/${br_dev}" ] && { [ "$_orc" -ne 0 ] || [ "$_own" != "$iface" ]; }; then
+        printf 'error|passthrough_bridge_collision\n'; return 1
+    fi
+    # Scope every rule strictly to ibrname "${br_dev}" with policy accept so br-lan is untouched.
+    # Modem-facing ingress is unconditionally dropped from host input; management accepts ONLY iifname "${pt_port}"!
+    local mgmt_host="${mgmt_ip%%/*}" mgmt_rules=""
+    if [ -n "$mgmt_host" ]; then
+        mgmt_rules="ibrname \"${br_dev}\" iifname \"${modem_dev}\" drop
+        ibrname \"${br_dev}\" ether type ip udp dport { 67, 68 } drop
+        ibrname \"${br_dev}\" ether type ip6 udp dport { 546, 547 } drop
+        ibrname \"${br_dev}\" iifname \"${pt_port}\" ether type arp arp daddr ip ${mgmt_host} accept
+        ibrname \"${br_dev}\" iifname \"${pt_port}\" ip daddr ${mgmt_host} icmp type echo-request accept
+        ibrname \"${br_dev}\" iifname \"${pt_port}\" ip daddr ${mgmt_host} tcp dport { 22, 80, 443 } accept"
+    else
+        mgmt_rules="ibrname \"${br_dev}\" iifname \"${modem_dev}\" drop
+        ibrname \"${br_dev}\" ether type ip udp dport { 67, 68 } drop
+        ibrname \"${br_dev}\" ether type ip6 udp dport { 546, 547 } drop"
+    fi
+    if ! nft -f - >/dev/null 2>&1 <<EOF_NFT_PT
+table bridge ${nft_tbl}
+flush table bridge ${nft_tbl}
+table bridge ${nft_tbl} {
+    chain forward {
+        type filter hook forward priority 0; policy accept;
+        ibrname "${br_dev}" iifname "${modem_dev}" oifname "${pt_port}" accept
+        ibrname "${br_dev}" iifname "${pt_port}" oifname "${modem_dev}" accept
+        ibrname "${br_dev}" drop
+    }
+    chain input {
+        type filter hook input priority 0; policy accept;
+        ${mgmt_rules}
+        ibrname "${br_dev}" drop
+    }
+}
+EOF_NFT_PT
+    then
+        printf 'error|passthrough_unsupported:nft_bridge_failed\n'; return 1
+    fi
+    # Transactional single-section UCI commit (NEVER bare uci commit network!)
+    _ops_f=$(mktemp /tmp/dd_pt_add.XXXXXX 2>/dev/null || true)
+    if [ -z "$_ops_f" ]; then
+        nft delete table bridge "$nft_tbl" >/dev/null 2>&1 || true
+        printf 'error|passthrough_uci_tx_failed\n'; return 1
+    fi
+    cat > "$_ops_f" <<EOF_PT_OPS
+delete ${br_sec}
+set ${br_sec}=device
+set ${br_sec}.name=${br_dev}
+set ${br_sec}.type=bridge
+set ${br_sec}.doanduy_pt_owner=${iface}
+add_list ${br_sec}.ports=${modem_dev}
+add_list ${br_sec}.ports=${pt_port}
+EOF_PT_OPS
+    doanduy_uci_tx_commit network "$_ops_f" >/dev/null 2>&1 || _tx_rc=$?
+    rm -f "$_ops_f" 2>/dev/null || true
+    if [ "$_tx_rc" -ne 0 ] && [ "$_tx_rc" -ne 3 ]; then
+        if [ "$_tx_rc" -eq 4 ]; then
+            dd_passthrough_teardown "$iface" --force-rollback >/dev/null 2>&1 || true
+        else
+            nft delete table bridge "$nft_tbl" >/dev/null 2>&1 || true
+        fi
+        printf 'error|passthrough_uci_tx_failed\n'; return 1
+    fi
+    if ! $_reload_cmd >/dev/null 2>&1; then
+        dd_passthrough_teardown "$iface" >/dev/null 2>&1 || true
+        printf 'error|passthrough_netifd_reload_failed\n'; return 1
+    fi
+    # Verify netifd actually created bridge and attached BOTH members
+    while [ "$_w" -lt "${DD_PT_VERIFY_TRIES:-25}" ]; do
+        if [ -d "${sys_root}/class/net/${br_dev}" ] && \
+           [ -e "${sys_root}/class/net/${br_dev}/brif/${modem_dev}" ] && \
+           [ -e "${sys_root}/class/net/${br_dev}/brif/${pt_port}" ]; then
+            break
+        fi
+        usleep 200000 2>/dev/null || sleep 1
+        _w=$((_w + 1))
+    done
+    if [ ! -d "${sys_root}/class/net/${br_dev}" ] || \
+       [ ! -e "${sys_root}/class/net/${br_dev}/brif/${modem_dev}" ] || \
+       [ ! -e "${sys_root}/class/net/${br_dev}/brif/${pt_port}" ]; then
+        dd_passthrough_teardown "$iface" >/dev/null 2>&1 || true
+        printf 'error|passthrough_bridge_not_applied\n'; return 1
+    fi
+    if ! ip link set "$modem_dev" up >/dev/null 2>&1 || \
+       ! ip link set "$pt_port" up >/dev/null 2>&1 || \
+       ! ip link set "$br_dev" up >/dev/null 2>&1; then
+        dd_passthrough_teardown "$iface" >/dev/null 2>&1 || true
+        printf 'error|passthrough_link_up_failed\n'; return 1
+    fi
+    if [ -n "$mgmt_ip" ] && ! ip addr replace "$mgmt_ip" dev "$br_dev" >/dev/null 2>&1; then
+        dd_passthrough_teardown "$iface" >/dev/null 2>&1 || true
+        printf 'error|passthrough_mgmt_ip_failed\n'; return 1
+    fi
+    logger -t duydoan5g "D2 passthrough bridge $br_dev isolated on $iface (modem=$modem_dev port=$pt_port)" 2>/dev/null || true
+    printf 'ok|%s|%s\n' "$br_dev" "$nft_tbl"
+    return 0
+}
+
 bind_usb_option_driver() {
     local opt_new_id="/sys/bus/usb-serial/drivers/option1/new_id"
+    local opt_lock="/var/lock/duydoan5g_usb_newid.lock"
+    local opt_mark_dir="/var/run/duydoan5g_opt_bound"
     [ -w "$opt_new_id" ] || return 0
-    local udev udev_real vid pid bound=0
-    for udev in /sys/bus/usb/devices/*; do
-        [ -r "$udev/idVendor" ] && [ -r "$udev/idProduct" ] || continue
-        udev_real=$(readlink -f "$udev" 2>/dev/null)
-        [ -d "$udev_real" ] || continue
-        vid=$(tr 'A-F' 'a-f' < "$udev/idVendor" 2>/dev/null)
-        pid=$(tr 'A-F' 'a-f' < "$udev/idProduct" 2>/dev/null)
-        case "${vid}:${pid}" in
-            305a:1421|2dee:4d23|2dee:4d38|3466:3301|2c7c:8101|2c7c:0457|3763:3c93|\
-            1782:4038|1782:4039|1782:4040|1782:4056|1782:4057|1782:4058|05c6:90d5)
-                # Guard: never hijack already-bound DM/GPS/flash serial ports
-                if ! find "$udev_real" -maxdepth 3 -name 'ttyUSB*' 2>/dev/null | grep -q .; then
-                    logger -t duydoan5g "Binding option1 serial driver for USB ${vid}:${pid}"
-                    echo "$vid $pid" > "$opt_new_id" 2>/dev/null && bound=1 || true
-                fi
-                ;;
-        esac
-    done
-    [ "$bound" = "1" ] && sleep 1
+    command -v flock >/dev/null 2>&1 || return 0
+    mkdir -p /var/lock "$opt_mark_dir" 2>/dev/null || true
+    (
+        flock -x -n 7 2>/dev/null || exit 0
+        local udev udev_real vid pid vp bound=0
+        for udev in /sys/bus/usb/devices/*; do
+            [ -r "$udev/idVendor" ] && [ -r "$udev/idProduct" ] || continue
+            udev_real=$(readlink -f "$udev" 2>/dev/null)
+            [ -d "$udev_real" ] || continue
+            vid=$(tr 'A-F' 'a-f' < "$udev/idVendor" 2>/dev/null | tr -cd '0-9a-f')
+            pid=$(tr 'A-F' 'a-f' < "$udev/idProduct" 2>/dev/null | tr -cd '0-9a-f')
+            vp="${vid}:${pid}"
+            # Strictly keep ONLY the 14 approved option_driver=1 VID:PIDs.
+            # EXCLUDE option_driver=0 IDs (2c7c:0801, 1782:4e00, 305a:1404, 1e0e:9011) so native MBIM/QMI/RNDIS devices are NEVER hijacked!
+            case "$vp" in
+                2c7c:0801|1782:4e00|305a:1404|1e0e:9011)
+                    continue ;;
+                305a:1421|2dee:4d23|2dee:4d38|3466:3301|2c7c:8101|2c7c:0457|3763:3c93|\
+                1782:4038|1782:4039|1782:4040|1782:4056|1782:4057|1782:4058|05c6:90d5)
+                    # Per-boot dedup: avoid hammering global driver new_id on every dial/watchdog retry
+                    [ -f "${opt_mark_dir}/${vid}_${pid}" ] && continue
+                    # Guard: never hijack already-bound DM/GPS/flash serial ports
+                    if ! find "$udev_real" -maxdepth 3 -name 'ttyUSB*' 2>/dev/null | grep -q .; then
+                        logger -t duydoan5g "Binding option1 serial driver for USB ${vp}"
+                        if echo "$vid $pid" > "$opt_new_id" 2>/dev/null; then
+                            : > "${opt_mark_dir}/${vid}_${pid}" 2>/dev/null || true
+                            bound=1
+                        fi
+                    fi
+                    ;;
+            esac
+        done
+        [ "$bound" = "1" ] && sleep 1
+        exit 0
+    ) 7>"$opt_lock"
     return 0
 }
 
@@ -3714,6 +4019,29 @@ mbim_setup_failed() {
 
 # Add P2 #2: Route every MBIM timeout call through FD-closing run_to so detached BusyBox timeout monitors NEVER inherit FD 7/8!
 mbim_run_to() {
+    local _m_lf="" _m_w=0 _m_rc=0
+    if [ -n "${CTRL_DEV:-}" ] && [ "${_QMI_FLOCKED_DEV:-}" != "$CTRL_DEV" ] && command -v flock >/dev/null 2>&1 && command -v qmi_lock_file >/dev/null 2>&1; then
+        _m_lf=$(qmi_lock_file "$CTRL_DEV")
+        mkdir -p "${WWAN_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+        (
+            { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
+            while ! flock -x -n 3 2>/dev/null; do
+                _m_w=$((_m_w + 1))
+                [ "$_m_w" -ge 25 ] && exit 75
+                usleep 200000 2>/dev/null || sleep 1
+            done
+            export _QMI_FLOCKED_DEV="$CTRL_DEV"
+            if command -v run_to >/dev/null 2>&1; then
+                run_to "$@"
+                exit $?
+            fi
+            local secs="$1"
+            shift
+            ( { command exec 3>&-; } 2>/dev/null || true; timeout "$secs" "$@" )
+            exit $?
+        ) 3>>"$_m_lf" || _m_rc=$?
+        return "$_m_rc"
+    fi
     if command -v run_to >/dev/null 2>&1; then
         run_to "$@"
         return $?
@@ -6248,6 +6576,43 @@ fi
 pre_dial_prepare
 smart_apn_resolve
 logger -t duydoan5g "Starting 5G supervised dialer on $IFNAME (Mode: $MODE, Vendor: $MODEM_VENDOR/$MODEM_PLATFORM, PDP: $MODEM_PDP_IDX, AT: ${AT_PORT:-async}, Driver: ${NET_DRV:-unknown}, Ctrl: ${CTRL_DEV:-none}, APN: $apn)"
+
+if command -v dd_reconcile_usbmode_intent >/dev/null 2>&1; then
+    _rec_sk=$(printf '%s' "${slot:-$interface}" | tr -cd 'A-Za-z0-9_.-')
+    _rec_cid="${USB_VID:+${USB_VID}:${USB_PID}}"
+    _rec_out=$(dd_reconcile_usbmode_intent "$_rec_sk" "$_rec_cid" "${NET_DRV:-}" 2>/dev/null || true)
+    case "$_rec_out" in
+        reconciled\|*) logger -t duydoan5g "USB mode intent reconciled on $slot: $_rec_out" ;;
+        mismatch\|*)   logger -t duydoan5g "USB mode intent mismatch on $slot: $_rec_out" ;;
+    esac
+fi
+
+if [ "${passthrough_mode:-off}" = "dedicated_bridge" ]; then
+    _pt_out=$(dd_passthrough_setup "$interface" "$IFNAME" "$passthrough_port" "$passthrough_mgmt_ip" 2>/dev/null) || {
+        _pt_reason="${_pt_out#error|}"
+        [ -z "$_pt_reason" ] && _pt_reason="passthrough_setup_failed"
+        logger -t duydoan5g "D2 passthrough rejected on $interface ($IFNAME -> ${passthrough_port:-none}): $_pt_reason"
+        dd_phase_set "ERROR" "$_pt_reason"
+        while [ "$STOP_REQ" = "0" ]; do
+            interruptible_sleep 30
+        done
+        cleanup_and_exit
+    }
+    PASSTHROUGH_ACTIVE=1
+    _pt_br=$(printf '%s' "$_pt_out" | cut -d'|' -f2)
+    dd_phase_set "ONLINE" "passthrough_bridge"
+    while [ "$STOP_REQ" = "0" ]; do
+        reexec_on_vanish
+        if [ ! -e "${WWAN_SYSFS:-/sys}/class/net/${_pt_br}/brif/${IFNAME}" ] || \
+           [ ! -e "${WWAN_SYSFS:-/sys}/class/net/${_pt_br}/brif/${passthrough_port}" ]; then
+            logger -t duydoan5g "D2 passthrough bridge $_pt_br lost member on $interface — tearing down"
+            dd_phase_set "ERROR" "passthrough_bridge_member_lost"
+            cleanup_and_exit
+        fi
+        interruptible_sleep 10
+    done
+    cleanup_and_exit
+fi
 
 if [ "$MODE" = "mtk_pcie" ]; then
     run_mtk_pcie_dial && exit 0

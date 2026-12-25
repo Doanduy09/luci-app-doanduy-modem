@@ -721,4 +721,435 @@ EOF_P14UCI
     )
 )
 
-echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, 2-modem PIN halt isolation, structured SMS delete guard, and r224 T09-T12 tests."
+# r225 T18: Mandatory Lua selftest + PRODUCTION CLI integration tests (items 1,2,3,4,5)
+# r225 T19: lpac absent -> lpac_not_installed + nonzero lpac exit with LPA:1$ redaction (item 10)
+_r225_lua=$(command -v lua5.1 2>/dev/null || command -v lua 2>/dev/null || true)
+[ -n "$_r225_lua" ] || { echo "T18 FAIL: lua5.1/lua is mandatory for r225 tests!" >&2; exit 1; }
+"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mbim_qmi_sms.lua" --selftest | grep -q 'MBIM_QMI_SMS SELFTEST OK'
+
+# Build pure-Lua nixio mock harness to execute the REAL read_pcie_sms.lua CLI against binary QMI & MBIM frames!
+_t18=$(mktemp -d /tmp/dd_t18.XXXXXX)
+mkdir -p "$_t18/lua" "$_t18/run" "$_t18/tmp" "$_t18/lock" "$_t18/cfg" "$_t18/bin"
+cat > "$_t18/lua/nixio.lua" <<'EOF_NIXIO'
+local M = {}
+M.fs = {}
+local _log_f = os.getenv("MOCK_WIRE_LOG") or ""
+local _mode = os.getenv("MOCK_DEV_MODE") or "qmi_ok"
+local _cur_sysfs = os.getenv("MOCK_SYSFS") or "/sys/devices/usb1/1-2"
+local _iccid_1 = os.getenv("MOCK_ICCID_1") or "89840480000123456789"
+local _iccid_2 = os.getenv("MOCK_ICCID_2") or _iccid_1
+local _sms_idx = tonumber(os.getenv("MOCK_MBIM_RET_IDX") or "5", 10)
+local _sms_pdu_hex = os.getenv("MOCK_MBIM_PDU") or "07914889123456F7040B914890123456F700002210101200002804F4F29C0E"
+local _send_count = 0
+
+local function log(s)
+	if #_log_f > 0 then
+		local f = io.open(_log_f, "a")
+		if f then f:write(s .. "\n"); f:close() end
+	end
+end
+local function u16le(n) return string.char(n % 256, math.floor(n / 256) % 256) end
+local function u32le(n)
+	local b1 = n % 256; n = math.floor(n / 256)
+	local b2 = n % 256; n = math.floor(n / 256)
+	local b3 = n % 256; n = math.floor(n / 256)
+	return string.char(b1, b2, b3, n % 256)
+end
+local function rd16(s, p) return s:byte(p) + s:byte(p + 1) * 256 end
+local function rd32(s, p) return s:byte(p) + s:byte(p + 1) * 256 + s:byte(p + 2) * 65536 + s:byte(p + 3) * 16777216 end
+local function hex2bin(h)
+	local t = {}
+	for i = 1, #h, 2 do t[#t + 1] = string.char(tonumber(h:sub(i, i + 1), 16)) end
+	return table.concat(t)
+end
+local function u16str(s)
+	local t = {}
+	for i = 1, #s do t[#t + 1] = string.char(s:byte(i), 0) end
+	return table.concat(t)
+end
+local function make_qmi_resp(svc, cid, txid, msg_id, tlvs_bin)
+	local sdu
+	if svc == 0 then
+		sdu = string.char(0x01, txid % 256) .. u16le(msg_id) .. u16le(#tlvs_bin) .. tlvs_bin
+	else
+		sdu = string.char(0x02) .. u16le(txid) .. u16le(msg_id) .. u16le(#tlvs_bin) .. tlvs_bin
+	end
+	return string.char(0x01) .. u16le(5 + #sdu) .. string.char(0x80, svc, cid) .. sdu
+end
+local function tlv(t, v) return string.char(t) .. u16le(#v) .. v end
+local function ok_tlv() return tlv(0x02, u16le(0) .. u16le(0)) end
+
+local function make_mbim_done(tid, uuid, cid, ib)
+	return u32le(0x80000003) .. u32le(48 + #ib) .. u32le(tid) .. u32le(1) .. u32le(0) .. uuid .. u32le(cid) .. u32le(0) .. u32le(#ib) .. ib
+end
+
+local UUID_BC = string.char(0xa2,0x89,0xcc,0x33, 0xbc,0xbb, 0x8b,0x4f, 0xb6,0xb0, 0x13,0x3e, 0xc2,0xaa, 0xe6,0xdf)
+local UUID_SMS = string.char(0x53,0x3f,0xbe,0xeb, 0x14,0xfe, 0x44,0x67, 0x9f,0x90, 0x33,0xa2, 0x23,0xe5, 0x6c,0x3f)
+
+function M.open_flags(...) return 0 end
+function M.poll_flags(...) return 0 end
+function M.getpid() return 12345 end
+function M.getuid() return 0 end
+function M.gettimeofday() return os.time(), 0 end
+function M.poll(_, _) return 1 end
+M.const = {}
+M.bit = {
+	band = function(a, b)
+		local r, p = 0, 1
+		a, b = math.floor(a or 0), math.floor(b or 0)
+		for _ = 0, 31 do
+			if a % 2 == 1 and b % 2 == 1 then r = r + p end
+			a = math.floor(a / 2); b = math.floor(b / 2); p = p * 2
+		end
+		return r
+	end,
+	bor = function(a, b)
+		local r, p = 0, 1
+		a, b = math.floor(a or 0), math.floor(b or 0)
+		for _ = 0, 31 do
+			if a % 2 == 1 or b % 2 == 1 then r = r + p end
+			a = math.floor(a / 2); b = math.floor(b / 2); p = p * 2
+		end
+		return r
+	end,
+	bxor = function(a, b)
+		local r, p = 0, 1
+		a, b = math.floor(a or 0), math.floor(b or 0)
+		for _ = 0, 31 do
+			if (a % 2) ~= (b % 2) then r = r + p end
+			a = math.floor(a / 2); b = math.floor(b / 2); p = p * 2
+		end
+		return r
+	end,
+	lshift = function(a, n) return math.floor((a or 0) * (2 ^ (n or 0))) % 4294967296 end,
+	rshift = function(a, n) return math.floor(math.floor(a or 0) / (2 ^ (n or 0))) end,
+	bnot = function(a) return 4294967295 - (math.floor(a or 0) % 4294967296) end,
+}
+function M.fs.access(p)
+	if p and p:match("^/dev/cdc%-wdm") then return true end
+	local f = io.open(p, "r")
+	if f then f:close(); return true end
+	return false
+end
+function M.fs.lstat(p, k) return M.fs.stat(p, k) end
+function M.fs.stat(p, k)
+	if p and p:match("^/dev/cdc%-wdm") then
+		if k == "type" then return "chr" end
+		return { type = "chr", rdev = 46256, ino = 71, ctime = 1700000000, mode = 8630 }
+	end
+	if p and p:match("doanduy_mbim_session_") then
+		local f = io.open(p, "r")
+		if f then f:close(); return (k == "type") and "reg" or { type = "reg" } end
+		return nil
+	end
+	if p and p:match("/sys/") then return (k == "type") and "dir" or { type = "dir" } end
+	local f = io.open(p, "r")
+	if f then f:close(); return (k == "type") and "reg" or { type = "reg" } end
+	return nil
+end
+function M.fs.realpath(p)
+	if p and (p:match("/sys/class/usbmisc/") or p:match("/sys/dev/char/")) then return _cur_sysfs end
+	return p
+end
+function M.fs.readlink(p) return nil end
+function M.fs.rename(a, b) return os.rename(a, b) end
+function M.fs.unlink(a) return os.remove(a) end
+function M.fs.mkdir(a) return true end
+function M.fs.dir(a) return nil end
+
+function M.open(path, flags)
+	if path and not path:match("^/dev/") then
+		local f = io.open(path, "w")
+		if not f then
+			return {
+				write = function() return 0 end,
+				read = function() return "" end,
+				sync = function() return true end,
+				lock = function() return true end,
+				close = function() return true end,
+			}
+		end
+		return {
+			write = function(_, d) f:write(d); return #d end,
+			read = function() return "" end,
+			sync = function() f:flush(); return true end,
+			lock = function() return true end,
+			close = function() f:close(); return true end,
+		}
+	end
+	local rx = ""
+	return {
+		write = function(_, data)
+			if data:byte(1) == 0x01 then
+				-- QMI frame
+				local svc = data:byte(5)
+				local cid = data:byte(6)
+				local txid = (svc == 0) and data:byte(8) or rd16(data, 8)
+				local mid = (svc == 0) and rd16(data, 9) or rd16(data, 10)
+				log(string.format("QMI svc=%d mid=0x%04X", svc, mid))
+				if svc == 0 and mid == 0x0022 then
+					rx = rx .. make_qmi_resp(0, 0, txid, 0x0022, ok_tlv() .. tlv(0x01, string.char(data:byte(16) or 5, 7)))
+				elseif svc == 0 and mid == 0x0023 then
+					rx = rx .. make_qmi_resp(0, 0, txid, 0x0023, ok_tlv() .. tlv(0x01, data:sub(16, 17)))
+				elseif svc == 0x05 and mid == 0x0058 then
+					rx = rx .. make_qmi_resp(svc, cid, txid, 0x0058, ok_tlv() .. tlv(0x10, u32le(0)))
+				elseif svc == 0x0B and mid == 0x002F then
+					local cs = u16le(0) .. u16le(0xFFFF) .. u16le(0xFFFF) .. u16le(0xFFFF) .. string.char(1)
+					rx = rx .. make_qmi_resp(svc, cid, txid, 0x002F, ok_tlv() .. tlv(0x10, cs))
+				elseif svc == 0x0B and mid == 0x0020 then
+					-- UIM Read Transparent EF_ICCID (swapped BCD!)
+					local ic = (_send_count >= 1) and _iccid_2 or _iccid_1
+					local bcd = {}
+					for i = 1, #ic, 2 do
+						local a = tonumber(ic:sub(i, i), 16)
+						local b = tonumber(ic:sub(i + 1, i + 1), 16) or 0xF
+						bcd[#bcd + 1] = string.char(a + b * 16)
+					end
+					local raw = table.concat(bcd)
+					rx = rx .. make_qmi_resp(svc, cid, txid, 0x0020, ok_tlv() .. tlv(0x11, u16le(#raw) .. raw))
+				elseif svc == 0x05 and mid == 0x0020 then
+					_send_count = _send_count + 1
+					if _mode ~= "qmi_lost" then
+						rx = rx .. make_qmi_resp(svc, cid, txid, mid, ok_tlv() .. tlv(0x01, u16le(42)))
+					end
+				else
+					rx = rx .. make_qmi_resp(svc, cid, txid, mid, ok_tlv())
+				end
+			elseif #data >= 12 then
+				-- MBIM frame
+				local mt = rd32(data, 1)
+				local tid = rd32(data, 9)
+				log(string.format("MBIM type=0x%08X tid=%d", mt, tid))
+				if mt == 0x00000001 then
+					rx = rx .. u32le(0x80000001) .. u32le(16) .. u32le(tid) .. u32le(0)
+				elseif mt == 0x00000002 then
+					rx = rx .. u32le(0x80000002) .. u32le(16) .. u32le(tid) .. u32le(0)
+				elseif mt == 0x00000003 then
+					local uuid = data:sub(21, 36)
+					local cid = rd32(data, 37)
+					log(string.format("MBIM_CMD cid=%d bc=%s sms=%s", cid, tostring(uuid == UUID_BC), tostring(uuid == UUID_SMS)))
+					if uuid == UUID_BC and cid == 2 then
+						local ic = (_send_count >= 1) and _iccid_2 or _iccid_1
+						local ic_u = u16str(ic)
+						local im_u = u16str("452040123456789")
+						local ib = u32le(1) .. u32le(20) .. u32le(#im_u) .. u32le(20 + #im_u) .. u32le(#ic_u) .. im_u .. ic_u
+						rx = rx .. make_mbim_done(tid, uuid, cid, ib)
+					elseif uuid == UUID_BC and cid == 1 then
+						local imei_u = u16str("356938035643809")
+						local ib = string.rep("\0", 40) .. u32le(48) .. u32le(#imei_u) .. imei_u
+						rx = rx .. make_mbim_done(tid, uuid, cid, ib)
+					elseif uuid == UUID_SMS and cid == 2 then
+						local pbin = hex2bin(_sms_pdu_hex)
+						local rec = u32le(_sms_idx) .. u32le(0) .. u32le(16) .. u32le(#pbin) .. pbin
+						local ib = u32le(0) .. u32le(1) .. u32le(16) .. u32le(#rec) .. rec
+						rx = rx .. make_mbim_done(tid, uuid, cid, ib)
+					elseif uuid == UUID_SMS and cid == 3 then
+						_send_count = _send_count + 1
+						rx = rx .. make_mbim_done(tid, uuid, cid, u32le(7))
+					elseif uuid == UUID_SMS and cid == 4 then
+						rx = rx .. make_mbim_done(tid, uuid, cid, "")
+					end
+				end
+			end
+			return #data
+		end,
+		read = function(_, n)
+			if #rx == 0 then return nil end
+			local ch = rx:sub(1, n or 4096)
+			rx = rx:sub((n or 4096) + 1)
+			return ch
+		end,
+		lock = function() return true end,
+		stat = function() return { type = "chr", rdev = 46256, ino = 71, ctime = 1700000000, mode = 8630 } end,
+		sync = function() return true end,
+		close = function() return true end,
+	}
+end
+return M
+EOF_NIXIO
+
+# (1) Real QMI 0x0020 CLI send via build_ucs2_pdus
+: > "$_t18/wire.log"
+_q1=$(LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	-p /dev/cdc-wdm0 --require-iccid --expect-sysfs /sys/devices/usb1/1-2 --expect-iccid 89840480000123456789 --qmi-send "+84901234567" "Hello r225")
+printf '%s' "$_q1" | grep -q '"success":true.*"state":"submitted"' || { echo "T18(1a) FAIL QMI send: $_q1" >&2; exit 1; }
+grep -q 'QMI svc=5 mid=0x0020' "$_t18/wire.log" || { echo "T18(1a) FAIL missing QMI 0x0020" >&2; exit 1; }
+
+# (2) Wrong-card (--expect-sysfs mismatch), stale-generation (--expect-tgen mismatch), & changed ICCID mid-multipart
+_q2_rc=0
+LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-9" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	-p /dev/cdc-wdm0 --require-iccid --expect-sysfs /sys/devices/usb1/1-2 --expect-iccid 89840480000123456789 --qmi-send "+84901234567" "Hello" >/dev/null 2>&1 || _q2_rc=$?
+[ "$_q2_rc" -eq 79 ] || { echo "T18(2a) FAIL wrong sysfs expected rc=79 got $_q2_rc" >&2; exit 1; }
+
+_q2_tg_rc=0
+LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	-p /dev/cdc-wdm0 --require-iccid --expect-sysfs /sys/devices/usb1/1-2 --expect-tgen "v3:stale" --expect-iccid 89840480000123456789 --qmi-send "+84901234567" "Hello" >/dev/null 2>&1 || _q2_tg_rc=$?
+[ "$_q2_tg_rc" -eq 79 ] || { echo "T18(2c) FAIL stale tgen expected rc=79 got $_q2_tg_rc" >&2; exit 1; }
+
+_q2_mp_rc=0
+_long_msg=$(awk 'BEGIN{for(i=0;i<90;i++) printf "A"}')
+_q2_mp=$(LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" MOCK_ICCID_1="89840480000123456789" MOCK_ICCID_2="89840489999999999999" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	-p /dev/cdc-wdm0 --require-iccid --expect-sysfs /sys/devices/usb1/1-2 --expect-iccid 89840480000123456789 --qmi-send "+84901234567" "$_long_msg") || _q2_mp_rc=$?
+[ "$_q2_mp_rc" -eq 77 ] && printf '%s' "$_q2_mp" | grep -q '"state":"partially_submitted".*"submitted":1' || { echo "T18(2b) FAIL mid-multipart ICCID swap rc=$_q2_mp_rc out=$_q2_mp" >&2; exit 1; }
+
+# (3a) QMI lost response after write -> submission_unknown, rc=4, ZERO retry (exactly 1 WMS 0x0020 sent!)
+: > "$_t18/wire.log"
+_q3_rc=0
+_q3_out=$(LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	MOCK_WIRE_LOG="$_t18/wire.log" MOCK_DEV_MODE="qmi_lost" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	-p /dev/cdc-wdm0 --require-iccid --expect-sysfs /sys/devices/usb1/1-2 --expect-iccid 89840480000123456789 --qmi-send "+84901234567" "LostReply") || _q3_rc=$?
+[ "$_q3_rc" -eq 4 ] && printf '%s' "$_q3_out" | grep -q '"state":"submission_unknown"' || { echo "T18(3a) FAIL lost reply rc=$_q3_rc out=$_q3_out" >&2; exit 1; }
+[ "$(grep -c 'QMI svc=5 mid=0x0020' "$_t18/wire.log")" -eq 1 ] || { echo "T18(3a) FAIL must NOT retry on submission_unknown!" >&2; exit 1; }
+
+# (5a) Unknown MBIM ownership (no allow flag & no session file) -> rc=78 & 0 bytes written!
+: > "$_t18/wire.log"
+_m_unk_rc=0
+LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	--mbim-dev /dev/cdc-wdm0 --mbim-send "+84901234567" "NoOpen" >/dev/null 2>&1 || _m_unk_rc=$?
+[ "$_m_unk_rc" -eq 78 ] && [ ! -s "$_t18/wire.log" ] || { echo "T18(5a) FAIL unknown ownership must exit 78 with 0 bytes: rc=$_m_unk_rc" >&2; exit 1; }
+
+# (5b) Active MBIM session file (matching boot_id + live gen_tag) -> ZERO OPEN/CLOSE messages emitted + MBIM read & send succeed!
+printf 'dd-r225-mock-boot-id\n' > "$_t18/tmp/boot_id"
+_m_lgen=$(LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	DOANDUY_BOOT_ID_FILE="$_t18/tmp/boot_id" MOCK_SYSFS="/sys/devices/usb1/1-2" \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" --qmi-gen /dev/cdc-wdm0)
+# (5a-stale) Stale/non-active MBIM session file -> rc=78 & 0 bytes written!
+printf 'release_pending|20|/dev/cdc-wdm0|dd-r225-mock-boot-id|%s\n' "$_m_lgen" > "$_t18/tmp/doanduy_mbim_session_cdc-wdm0.dat"
+: > "$_t18/wire.log"
+_m_st_s_rc=0
+LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	DOANDUY_BOOT_ID_FILE="$_t18/tmp/boot_id" MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	--mbim-dev /dev/cdc-wdm0 --mbim-allow-open-close --mbim-send "+84901234567" "StaleSess" >/dev/null 2>&1 || _m_st_s_rc=$?
+[ "$_m_st_s_rc" -eq 78 ] && [ ! -s "$_t18/wire.log" ] || { echo "T18(5a-stale) FAIL non-active session must exit 78 with 0 bytes: rc=$_m_st_s_rc" >&2; exit 1; }
+printf 'active|20|/dev/cdc-wdm0|dd-r225-mock-boot-id|%s\n' "$_m_lgen" > "$_t18/tmp/doanduy_mbim_session_cdc-wdm0.dat"
+: > "$_t18/wire.log"
+_m_send=$(LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	DOANDUY_BOOT_ID_FILE="$_t18/tmp/boot_id" MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	--mbim-dev /dev/cdc-wdm0 --mbim-send "+84901234567" "ActiveOk")
+printf '%s' "$_m_send" | grep -q '"success":true.*"state":"submitted"' || { echo "T18(5b) FAIL MBIM active send: $_m_send" >&2; exit 1; }
+! grep -q 'MBIM type=0x00000001' "$_t18/wire.log" || { echo "T18(5b) FAIL emitted MBIM_OPEN on active bearer!" >&2; exit 1; }
+! grep -q 'MBIM type=0x00000002' "$_t18/wire.log" || { echo "T18(5b) FAIL emitted MBIM_CLOSE on active bearer!" >&2; exit 1; }
+
+# (4) MBIM read raw-PDU fingerprint + IMEI (+40/+44) + stale index/PDU delete rejection + bulk delete disabled
+_m_rd=$(LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	DOANDUY_BOOT_ID_FILE="$_t18/tmp/boot_id" MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	SMS_INBOX_V2_PATH="$_t18/tmp/v2.json" SMS_INBOX_V1_PATH="$_t18/tmp/v1.json" \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	--mbim-dev /dev/cdc-wdm0 --mbim-read --emit-rpc-json)
+printf '%s' "$_m_rd" | grep -q '"imei":"356938035643809"' || { echo "T18(4a) FAIL DEVICE_CAPS IMEI offset (+40/+44): $_m_rd" >&2; exit 1; }
+_m_fp=$(printf '%s' "$_m_rd" | sed -nE 's/.*"fingerprint":"([0-9a-f]{16})".*/\1/p' | head -n 1)
+[ -n "$_m_fp" ] || { echo "T18(4a) FAIL missing raw-PDU fingerprint: $_m_rd" >&2; exit 1; }
+# Stale returned index (6 instead of 5) -> rc=76 & ZERO DELETE sent!
+: > "$_t18/wire.log"
+_m_st_rc=0
+LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	DOANDUY_BOOT_ID_FILE="$_t18/tmp/boot_id" MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" MOCK_MBIM_RET_IDX=6 WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	--mbim-dev /dev/cdc-wdm0 --mbim-delete 5 --expect-sysfs /sys/devices/usb1/1-2 --expect-iccid 89840480000123456789 --expect-fingerprint "$_m_fp" >/dev/null 2>&1 || _m_st_rc=$?
+[ "$_m_st_rc" -eq 76 ] && ! grep -q 'MBIM_CMD cid=4' "$_t18/wire.log" || { echo "T18(4b) FAIL stale index not rejected: rc=$_m_st_rc" >&2; exit 1; }
+# Exact match -> deletes!
+: > "$_t18/wire.log"
+LUA_PATH="$_t18/lua/?.lua;$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/?.lua;;" \
+	DOANDUY_BOOT_ID_FILE="$_t18/tmp/boot_id" MOCK_WIRE_LOG="$_t18/wire.log" MOCK_SYSFS="/sys/devices/usb1/1-2" MOCK_MBIM_RET_IDX=5 WWAN_TMP_DIR="$_t18/tmp" WWAN_LOCK_DIR="$_t18/lock" DD_SKIP_PROC_FD_SCAN=1 \
+	"$_r225_lua" "$ROOT/luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua" \
+	--mbim-dev /dev/cdc-wdm0 --mbim-delete 5 --expect-sysfs /sys/devices/usb1/1-2 --expect-iccid 89840480000123456789 --expect-fingerprint "$_m_fp" >/dev/null
+grep -q 'MBIM_CMD cid=4' "$_t18/wire.log" || { echo "T18(4c) FAIL matching MBIM delete missing cid=4" >&2; exit 1; }
+# Bulk delete on MBIM backend refused! (provide portable jsonfilter shim if absent on Debian Lab)
+cat > "$_t18/bin/jsonfilter" <<'EOF_JF'
+#!/bin/sh
+key=""
+while [ $# -gt 0 ]; do
+	[ "$1" = "-e" ] && { key="${2#\$.}"; shift 2; continue; }
+	shift
+done
+body=$(cat)
+printf '%s' "$body" | sed -nE "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" | head -n 1
+EOF_JF
+chmod +x "$_t18/bin/jsonfilter"
+_m_bd=$(printf '{"backend":"mbim","modem_id":"/sys/devices/usb1/1-2","iccid":"89840480000123456789","imei":"356938035643809","transport_gen":"v3:t"}\n' | PATH="$PATH:$_t18/bin" WWAN_LOCK_DIR="$_t18/lock" sh "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call deleteAllSMS)
+printf '%s' "$_m_bd" | grep -q '"code":"mbim_bulk_delete_disabled"' || { echo "T18(4d) FAIL MBIM bulk delete must refuse: $_m_bd" >&2; exit 1; }
+
+# (3b) AT-less sendSMS timeout/empty output -> submission_unknown, ZERO AT fallthrough!
+awk '/^            sendSMS\)/,/^            sendRawPDU\)/' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" | sed '1d;$d;$d' > "$_t18/sendsms.sh"
+_at_log="$_t18/at_fallback.log"
+: > "$_at_log"
+mkdir -p "$_t18/mockbin"
+printf '#!/bin/sh\necho /dev/null\n' > "$_t18/mockbin/doanduy-modem-port"
+chmod +x "$_t18/mockbin/doanduy-modem-port"
+sed -e "s|/usr/bin/doanduy-modem-port|$_t18/mockbin/doanduy-modem-port|g" -e "s|/usr/bin/read_pcie_sms.lua|/bin/true|g" "$_t18/sendsms.sh" > "$_t18/sendsms_m.sh"
+_s3_out2=$(PATH="$PATH:$_t18/bin" sh -c '
+	input="{\"target\":\"+84901234567\",\"msg\":\"Hi\"}"
+	_stm_json_str() { echo ""; }
+	get_active_modem_port() { echo ""; }
+	is_uncoordinated_stock_qmi() { return 1; }
+	resolve_char_dev_sysfs() { echo "/sys/devices/usb1/1-2"; }
+	dd_timeout_run() { return 124; }
+	do_send_sms() { echo "AT_FALLBACK_CALLED" >> "'"$_at_log"'"; return 0; }
+	. "'"$_t18"'/sendsms_m.sh"
+' 2>/dev/null || true)
+[ ! -s "$_at_log" ] || { echo "T18(3b) FAIL AT fallback was invoked after helper timeout!" >&2; exit 1; }
+printf '%s' "$_s3_out2" | grep -q '"state":"submission_unknown"' || { echo "T18(3b) FAIL expected submission_unknown, got: $_s3_out2" >&2; exit 1; }
+
+# (10) lpac absent -> lpac_not_installed; lpac nonzero exit with LPA:1$ secret -> lpac_op_failed + redacted!
+_lpac_abs=$(printf '{}\n' | DD_LPAC_BIN="/nonexistent/lpac_r225" sh "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" call getEsimState)
+printf '%s' "$_lpac_abs" | grep -q '"code":"lpac_not_installed"' || { echo "T19 FAIL: expected lpac_not_installed, got: $_lpac_abs" >&2; exit 1; }
+cat > "$_t18/bin/lpac_fail" <<'EOF_LF'
+#!/bin/sh
+if [ "$1" = "chip" ]; then
+	echo '{"payload":{"eidValue":"89001012012341234012345678901234"}}'
+	exit 0
+fi
+echo '{"code":1,"msg":"LPA:1$smdp.example$SUPERSECRET999"}'
+exit 1
+EOF_LF
+chmod +x "$_t18/bin/lpac_fail"
+awk '/^                    _es_rc=0/,/^                \) 9>/' "$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" | sed '$d' > "$_t18/esim_op.sh"
+_lp_out=$(DD_LPAC_BIN="$_t18/bin/lpac_fail" sh -c '
+	_es_bin="'"$_t18"'/bin/lpac_fail"; port="/dev/null"; _es_act="enable"; _es_ic="89840480000123456789"; _es_nick="vn"
+	dd_timeout_run() { shift; "$@"; }
+	json_esc() { printf "%s" "$1"; }
+	. "'"$_t18"'/esim_op.sh"
+' 2>/dev/null || true)
+printf '%s' "$_lp_out" | grep -q '"success":false.*"code":"lpac_op_failed"' || { echo "T19(10) FAIL nonzero lpac masked: $_lp_out" >&2; exit 1; }
+! printf '%s' "$_lp_out" | grep -q 'SUPERSECRET999' || { echo "T19(10) FAIL leaked LPA secret!" >&2; exit 1; }
+# (10b) Cross-profile lpac JSON MUST fail enable readback when target ICCID is disabled and ANOTHER profile is enabled!
+cat > "$_t18/bin/lpac_cross" <<'EOF_LC'
+#!/bin/sh
+if [ "$1" = "profile" ] && [ "$2" = "list" ]; then
+	echo '{"type":"lpa","payload":{"code":0,"data":[{"iccid":"89840480000123456789","profileState":"disabled","profileNickname":"a"},{"iccid":"89840480000999999999","profileState":"enabled","profileNickname":"b"}]}}'
+	exit 0
+fi
+echo '{"type":"lpa","payload":{"code":0,"message":"success"}}'
+exit 0
+EOF_LC
+chmod +x "$_t18/bin/lpac_cross"
+_lp_x=$(sh -c '
+	_es_bin="'"$_t18"'/bin/lpac_cross"; port="/dev/null"; _es_act="enable"; _es_ic="89840480000123456789"; _es_nick=""
+	dd_timeout_run() { shift; "$@"; }
+	json_esc() { printf "%s" "$1"; }
+	. "'"$_t18"'/esim_op.sh"
+' 2>/dev/null || true)
+printf '%s' "$_lp_x" | grep -q '"success":false.*"code":"lpac_verify_failed"' || { echo "T19(10b) FAIL cross-profile JSON matched wrong profile: $_lp_x" >&2; exit 1; }
+_lp_n=$(sh -c '
+	_es_bin="'"$_t18"'/bin/lpac_cross"; port="/dev/null"; _es_act="nickname"; _es_ic="89840480000123456789"; _es_nick=""
+	dd_timeout_run() { shift; "$@"; }
+	json_esc() { printf "%s" "$1"; }
+	. "'"$_t18"'/esim_op.sh"
+' 2>/dev/null || true)
+printf '%s' "$_lp_n" | grep -q '"success":false.*"code":"lpac_verify_failed"' || { echo "T19(10c) FAIL empty nickname matched trivially: $_lp_n" >&2; exit 1; }
+rm -rf "$_t18"
+
+echo "SIM schedule passed stable cron dispatcher, unrelated-job preservation, 20x Golden-Window RNG (+-15m gap), octal safety, lock-inode hygiene, exit-75 retry, atomic savePackage, owned renewal flock, Phase 3 binding & CFUN ack, Lua 5.1 int32 fingerprint, VinaPhone SIM detection, 2-modem PIN halt isolation, structured SMS delete guard, and r224/r225 T09-T12/T18-T19 tests."

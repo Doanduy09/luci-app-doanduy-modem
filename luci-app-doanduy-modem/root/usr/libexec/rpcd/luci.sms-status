@@ -2086,7 +2086,7 @@ do_send_sms() {
 
 case "$1" in
     list)
-        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{"iface":"string","expected_card_id":"string","port":"string"},"setCustomAtPort":{"port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"fetchSMSNow":{"iface":"string","expected_card_id":"string","port":"string"},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getBandState":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string","nsa_nr_bands":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getCellInfo":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getNeighbours":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCellLock":{"action":"string","rat":"string","pci":"string","arfcn":"string","scs":"string","band":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{"iface":"string"},"unlockSimPinPuk":{"pin":"string","puk":"string","iface":"string"},"getDialerState":{"iface":"string"},"getUsbMode":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setUsbMode":{"mode":"string","confirm":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"switchSimSlot":{"slot":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"sendUSSD":{"code":"string","action":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"}}'
+        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string","expected_iccid":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{"iface":"string","expected_card_id":"string","port":"string"},"setCustomAtPort":{"port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"fetchSMSNow":{"iface":"string","expected_card_id":"string","port":"string"},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string","transport_gen":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getBandState":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string","nsa_nr_bands":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getCellInfo":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getNeighbours":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCellLock":{"action":"string","rat":"string","pci":"string","arfcn":"string","scs":"string","band":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{"iface":"string"},"unlockSimPinPuk":{"pin":"string","puk":"string","iface":"string"},"getDialerState":{"iface":"string"},"getUsbMode":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setUsbMode":{"mode":"string","confirm":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"switchSimSlot":{"slot":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"sendUSSD":{"code":"string","action":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getPowerCaps":{"iface":"string","expected_card_id":"string","port":"string"},"hardPowerCycleModem":{"confirm":"string","ack_shared_slots":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"runAtPreset":{"preset_id":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"get5gLan":{"iface":"string","expected_card_id":"string","port":"string"},"set5gLan":{"enabled":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getEsimState":{"iface":"string","expected_card_id":"string","port":"string"},"manageEsimProfile":{"action":"string","iccid":"string","expected_eid":"string","nickname":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"}}'
         ;;
     call)
         input=""
@@ -2193,6 +2193,30 @@ case "$1" in
                 _v=$(printf '%s' "$input" | tr -d '\r\n' | sed -nE "s/.*\"${_k}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" | head -n 1)
             fi
             printf '%s' "$_v"
+        }
+        _norm_band_csv() {
+            printf '%s' "${1:-}" | tr ': ' ',\n' | tr ',' '\n' | awk '/^[0-9]+$/{a[int($0)]=1} END{n=0; for(k in a){b[++n]=k} for(i=1;i<=n;i++)for(j=i+1;j<=n;j++)if(b[i]+0>b[j]+0){t=b[i];b[i]=b[j];b[j]=t} for(i=1;i<=n;i++){printf "%s%d",(i>1?",":""),b[i]}}'
+        }
+        _mbim_ep_oc_flag() {
+            local _ep="$1" _if="$2" _base="" _sess="" _proto="" _ust=""
+            [ -n "$_ep" ] && [ -c "$_ep" ] || return 1
+            _base=$(basename "$_ep" | tr -cd 'A-Za-z0-9._-')
+            _sess="${WWAN_TMP_DIR:-/tmp}/doanduy_mbim_session_${_base}.dat"
+            # If dialer has an active/pending session file, NEVER allow OPEN/CLOSE!
+            [ -f "$_sess" ] && return 1
+            # Require explicit duydoan5g ownership AND positively confirmed up=false & pending=false via ubus!
+            [ -n "$_if" ] || return 1
+            _proto=$(uci -q get "network.${_if}.proto" 2>/dev/null || true)
+            [ "$_proto" = "duydoan5g" ] || return 1
+            command -v ubus >/dev/null 2>&1 || return 1
+            _ust=$(ubus call "network.interface.${_if}" status 2>/dev/null || true)
+            [ -n "$_ust" ] || return 1
+            if printf '%s' "$_ust" | grep -qE '"up"[[:space:]]*:[[:space:]]*false' && \
+               printf '%s' "$_ust" | grep -qE '"pending"[[:space:]]*:[[:space:]]*false'; then
+                printf '%s' '--mbim-allow-open-close'
+                return 0
+            fi
+            return 1
         }
         resolve_strict_target_modem() {
             local _is_write="${1:-0}" _req_if="${2:-}" _req_cid="${3:-}" _req_pt="${4:-}"
@@ -2764,6 +2788,17 @@ EOF_DD_MODEMS
                 fi
                 port=$(get_active_modem_port)
                 if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    _fm_mbim=""
+                    _fm_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                    [ -x /usr/bin/doanduy-modem-port ] && _fm_mbim=$(/usr/bin/doanduy-modem-port mbim ${_fm_if:+"$_fm_if"} 2>/dev/null || true)
+                    if [ -n "$_fm_mbim" ] && [ -c "$_fm_mbim" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                        _fm_sys=$(resolve_char_dev_sysfs "$_fm_mbim" 2>/dev/null || true)
+                        _fm_oc=$(_mbim_ep_oc_flag "$_fm_mbim" "$_fm_if" 2>/dev/null || true)
+                        _fm_out=$(dd_timeout_run 15 /usr/bin/read_pcie_sms.lua --mbim-dev "$_fm_mbim" $_fm_oc ${_fm_sys:+--expect-sysfs "$_fm_sys"} --mbim-read --emit-rpc-json 2>/dev/null) || true
+                        case "$_fm_out" in
+                            \{*\}) printf '%s\n' "$_fm_out"; exit 0 ;;
+                        esac
+                    fi
                     echo '{"success":false,"no_modem":true,"message":"Không tìm thấy cổng AT Modem!","inbox":"Chưa gắn Modem 5G hoặc cổng AT không sẵn sàng."}'
                     exit 0
                 fi
@@ -2954,6 +2989,7 @@ EOFTG
                 req_iccid=$(printf '%s' "$input" | jsonfilter -e '$.iccid' 2>/dev/null | tr -cd '0-9')
                 req_fp=$(printf '%s' "$input" | jsonfilter -e '$.fingerprint' 2>/dev/null | tr -cd '0-9a-fA-F')
                 req_backend=$(printf '%s' "$input" | jsonfilter -e '$.backend' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd 'a-z')
+                req_tgen=$(printf '%s' "$input" | jsonfilter -e '$.transport_gen' 2>/dev/null | tr -d '\r\n')
                 storage_up=$(printf '%s' "$storage_raw" | tr 'a-z' 'A-Z')
                 st_flag=""
                 case "$storage_up" in
@@ -2989,6 +3025,31 @@ EOFTG
                     exit 0
                 fi
                 del_rc=1
+                if [ "$req_backend" = "mbim" ]; then
+                    _mb_dev=""
+                    [ -x /usr/bin/doanduy-modem-port ] && _mb_dev=$(/usr/bin/doanduy-modem-port mbim 2>/dev/null || true)
+                    if [ -z "$_mb_dev" ] || [ ! -c "$_mb_dev" ]; then
+                        echo '{"success":false,"code":"no_mbim_device","message":"Không tìm thấy cổng MBIM để xóa tin nhắn!"}'
+                        exit 0
+                    fi
+                    _mb_sys=$(resolve_char_dev_sysfs "$_mb_dev" 2>/dev/null || true)
+                    if [ -z "$_mb_sys" ] || [ "$_mb_sys" != "$req_modem_id" ]; then
+                        echo '{"success":false,"code":"modem_identity_mismatch","message":"Thiết bị MBIM đã thay đổi so với lúc tải hộp thư — từ chối xóa!"}'
+                        exit 0
+                    fi
+                    _mb_oc=$(_mbim_ep_oc_flag "$_mb_dev" "" 2>/dev/null || true)
+                    _mb_out=$(dd_timeout_run 12 /usr/bin/read_pcie_sms.lua --mbim-dev "$_mb_dev" $_mb_oc --mbim-delete "$indices" --expect-sysfs "$req_modem_id" --expect-iccid "$req_iccid" --expect-fingerprint "$req_fp" ${req_tgen:+--expect-tgen "$req_tgen"} 2>/dev/null)
+                    del_rc=$?
+                    case "$del_rc" in
+                        0) echo '{"success":true,"backend":"mbim","message":"Đã xóa tin nhắn MBIM và xác minh raw-PDU + SIM!"}' ;;
+                        76) echo '{"success":false,"code":"stale_message","message":"Tin nhắn tại chỉ số này đã thay đổi (index/raw-PDU không khớp) — đã hủy xóa an toàn!"}' ;;
+                        77) echo '{"success":false,"code":"sim_identity_mismatch","message":"Thẻ SIM (ICCID) không khớp — đã hủy xóa an toàn!"}' ;;
+                        78) echo '{"success":false,"code":"mbim_endpoint_busy","message":"Cổng MBIM đang có phiên mạng hoạt động hoặc chưa rõ chủ sở hữu — từ chối mở/đóng phiên để bảo toàn mạng!"}' ;;
+                        79) echo '{"success":false,"code":"modem_identity_mismatch","message":"Thiết bị modem không khớp hoặc đã tái liệt kê — đã hủy xóa an toàn!"}' ;;
+                        *) printf '{"success":false,"code":"mbim_delete_failed","message":"Xóa tin nhắn MBIM thất bại (rc=%d)."}\n' "$del_rc" ;;
+                    esac
+                    exit 0
+                fi
                 if [ "$req_backend" = "qmi" ]; then
                     # Keep QMI deletion strictly on the QMI backend (never cross-route QMI messages into AT+CMGD!)
                     qmi_dev=""
@@ -3052,6 +3113,7 @@ EOFTG
                 req_modem_id=$(printf '%s' "$input" | jsonfilter -e '$.modem_id' 2>/dev/null | tr -d '\r\n')
                 req_iccid=$(printf '%s' "$input" | jsonfilter -e '$.iccid' 2>/dev/null | tr -cd '0-9')
                 req_backend=$(printf '%s' "$input" | jsonfilter -e '$.backend' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd 'a-z')
+                req_tgen=$(printf '%s' "$input" | jsonfilter -e '$.transport_gen' 2>/dev/null | tr -d '\r\n')
                 req_imei=$(printf '%s' "$input" | jsonfilter -e '$.imei' 2>/dev/null | tr -cd '0-9')
                 req_tgen=$(printf '%s' "$input" | jsonfilter -e '$.transport_gen' 2>/dev/null | tr -d '\r\n')
                 req_iserial=$(printf '%s' "$input" | jsonfilter -e '$.iserial' 2>/dev/null | tr -d '\r\n')
@@ -3065,6 +3127,10 @@ EOFTG
                 fi
                 if [ "${#req_iccid}" -lt 10 ]; then
                     echo '{"success":false,"code":"missing_sim_identity","message":"Thiếu danh tính thẻ SIM (ICCID) — từ chối xóa tất cả để tránh xóa nhầm hộp thư SIM khác! Vui lòng bấm Quét Lại Tin."}'
+                    exit 0
+                fi
+                if [ "$req_backend" = "mbim" ]; then
+                    echo '{"success":false,"code":"mbim_bulk_delete_disabled","message":"MBIM chỉ cho phép xóa từng tin nhắn đã xác minh raw-PDU và danh tính SIM (cấm xóa mù hàng loạt)!"}'
                     exit 0
                 fi
                 if [ ! -x /usr/bin/read_pcie_sms.lua ]; then
@@ -3483,7 +3549,92 @@ EOFTG
             sendSMS)
                 target=$(printf '%s' "$input" | jsonfilter -e '$.target' 2>/dev/null)
                 msg=$(printf '%s' "$input" | jsonfilter -e '$.msg' 2>/dev/null)
-                port=$(get_active_modem_port)
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                req_gen_tag=$(_stm_json_str expected_gen_tag | tr -d '\r\n')
+                req_iccid=$(_stm_json_str expected_iccid | tr -cd '0-9')
+                port=""
+                if [ -n "$req_iface" ] || [ -n "$req_card_id" ] || [ -n "$req_port" ] || [ -n "$req_gen_tag" ]; then
+                    if resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                        port="$STM_PORT"
+                        if [ -n "$req_gen_tag" ] && [ -n "$STM_GEN_TAG" ] && [ "$req_gen_tag" != "$STM_GEN_TAG" ]; then
+                            echo '{"success":false,"state":"not_submitted","code":"stale_generation","message":"Thiết bị modem đã thay đổi (generation mismatch) — hủy gửi SMS!"}'
+                            exit 0
+                        fi
+                    elif [ -n "$req_port" ] || [ -n "$STM_PORT" ] || printf '%s' "$STM_ERR_JSON" | grep -qE '"code":"(card_generation_changed|invalid_port)"'; then
+                        printf '%s\n' "$STM_ERR_JSON"
+                        exit 0
+                    fi
+                else
+                    port=$(get_active_modem_port)
+                fi
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    # AT-less modem fallback: strictly bind target endpoint & NEVER fall through to AT once started!
+                    _al_qmi="" _al_mbim="" _al_ep="" _al_kind="" _al_sys="" _al_tgen="" _al_out="" _al_rc=0 _al_st=""
+                    if [ -x /usr/bin/doanduy-modem-port ]; then
+                        _al_qmi=$(/usr/bin/doanduy-modem-port qmi ${req_iface:+"$req_iface"} 2>/dev/null || true)
+                        _al_mbim=$(/usr/bin/doanduy-modem-port mbim ${req_iface:+"$req_iface"} 2>/dev/null || true)
+                    fi
+                    if [ -n "$_al_qmi" ] && [ -c "$_al_qmi" ] && [ -x /usr/bin/read_pcie_sms.lua ] && ! is_uncoordinated_stock_qmi "$_al_qmi"; then
+                        _al_ep="$_al_qmi"; _al_kind="qmi"
+                    elif [ -n "$_al_mbim" ] && [ -c "$_al_mbim" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+                        _al_ep="$_al_mbim"; _al_kind="mbim"
+                    fi
+                    if [ -z "$_al_ep" ]; then
+                        echo '{"success":false,"state":"not_submitted","code":"no_sms_transport","message":"Không tìm thấy kênh gửi SMS (AT/QMI/MBIM) hợp lệ cho modem đang chọn!"}'
+                        exit 0
+                    fi
+                    _al_sys=$(resolve_char_dev_sysfs "$_al_ep" 2>/dev/null || true)
+                    if [ -z "$_al_sys" ]; then
+                        echo '{"success":false,"state":"not_submitted","code":"modem_identity_unavailable","message":"Không xác minh được danh tính sysfs của cổng QMI/MBIM — từ chối gửi!"}'
+                        exit 0
+                    fi
+                    if [ -n "$req_card_id" ] && command -v dd_resolve_card_uid_sysfs >/dev/null 2>&1; then
+                        _al_uid=$(dd_resolve_card_uid_sysfs "$_al_sys" 2>/dev/null || true)
+                        _al_genp=$(dd_resolve_card_gen_sysfs "$_al_sys" 2>/dev/null || true)
+                        if ! _stm_card_uid_match "$req_card_id" "$_al_uid" "${_al_genp%%|*}"; then
+                            echo '{"success":false,"state":"not_submitted","code":"card_identity_mismatch","message":"Cổng QMI/MBIM không khớp thẻ modem yêu cầu — từ chối gửi!"}'
+                            exit 0
+                        fi
+                    fi
+                    if command -v dd_resolve_card_gen_sysfs >/dev/null 2>&1; then
+                        _al_gpair=$(dd_resolve_card_gen_sysfs "$_al_sys" 2>/dev/null || true)
+                        _al_tgen="${_al_gpair#*|}"
+                        [ "$_al_gpair" = "$_al_tgen" ] && _al_tgen=""
+                    fi
+                    if [ -n "$req_gen_tag" ] && [ -n "$_al_tgen" ] && [ "$req_gen_tag" != "$_al_tgen" ]; then
+                        echo '{"success":false,"state":"not_submitted","code":"stale_generation","message":"Thiết bị modem đã tái liệt kê — từ chối gửi SMS!"}'
+                        exit 0
+                    fi
+                    _al_tgen_arg=""
+                    case "$req_gen_tag" in v2:*|v3:*) _al_tgen_arg="$req_gen_tag" ;; esac
+                    if [ "$_al_kind" = "qmi" ]; then
+                        _al_out=$(dd_timeout_run 25 /usr/bin/read_pcie_sms.lua -p "$_al_ep" --require-iccid --expect-sysfs "$_al_sys" ${_al_tgen_arg:+--expect-tgen "$_al_tgen_arg"} ${req_iccid:+--expect-iccid "$req_iccid"} --qmi-send "$target" "$msg" 2>/dev/null) || _al_rc=$?
+                    else
+                        _mb_oc=$(_mbim_ep_oc_flag "$_al_ep" "$req_iface" 2>/dev/null || true)
+                        _al_out=$(dd_timeout_run 25 /usr/bin/read_pcie_sms.lua --mbim-dev "$_al_ep" $_mb_oc --require-iccid --expect-sysfs "$_al_sys" ${_al_tgen_arg:+--expect-tgen "$_al_tgen_arg"} ${req_iccid:+--expect-iccid "$req_iccid"} --mbim-send "$target" "$msg" 2>/dev/null) || _al_rc=$?
+                    fi
+                    # ZERO fallback to AT once QMI/MBIM helper was invoked!
+                    _al_st=$(printf '%s' "$_al_out" | jsonfilter -e '$.state' 2>/dev/null || true)
+                    if [ -n "$_al_st" ] && [ "$_al_rc" -ne 124 ]; then
+                        if [ "$_al_st" = "submission_unknown" ] || [ "$_al_st" = "partially_submitted" ]; then
+                            printf '%s\n' "$_al_out" | sed 's/^{/{"uncertain":true,/'
+                        else
+                            printf '%s\n' "$_al_out"
+                        fi
+                        exit 0
+                    fi
+                    echo '{"success":false,"uncertain":true,"state":"submission_unknown","code":"helper_timeout_or_interrupted","message":"Trình gửi SMS QMI/MBIM bị ngắt hoặc hết thời gian chờ — KHÔNG gửi lại qua kênh khác để tránh trùng tin!"}'
+                    exit 0
+                fi
+                if [ -n "$req_iccid" ]; then
+                    _at_live_ic=$(read_sim_iccid_direct "$port" 2>/dev/null | tr -cd '0-9' || true)
+                    if [ -z "$_at_live_ic" ] || [ "${#_at_live_ic}" -lt 10 ] || [ "$_at_live_ic" != "$req_iccid" ]; then
+                        echo '{"success":false,"state":"not_submitted","code":"sim_identity_mismatch","message":"SIM hiện tại không khớp ICCID yêu cầu — hủy gửi SMS!"}'
+                        exit 0
+                    fi
+                fi
                 do_send_sms "$port" "$target" "$msg"
                 sms_rc=$?
                 if [ "$sms_rc" -eq 0 ]; then
@@ -4019,8 +4170,29 @@ EOFTG
                     sup_nr_sa="${nr_bands:-1,3,28,41,77,78}"
                     sup_nr_nsa="${nsa_nr_bands:-$sup_nr_sa}"
                 fi
-                printf '{"success":true,"vendor":"%s","rat":"%s","lte_bands":"%s","nr_bands":"%s","nsa_nr_bands":"%s","supported_lte_bands":"%s","supported_nr_sa_bands":"%s","supported_nr_nsa_bands":"%s","saved_mode":"%s","supports_custom":%s,"supports_band_write":%s,"supports_sa_nsa_split":%s}\n' \
-                    "$vendor" "$rat" "$lte_bands" "$nr_bands" "$nsa_nr_bands" "$sup_lte" "$sup_nr_sa" "$sup_nr_nsa" "$saved_mode" "$supports_custom" "$supports_custom" "$supports_sa_nsa_split"
+                # Advisory catalog band enrichment (keeps SA & NSA strictly separate, never sets supports_band_write=true for unverified vendors!)
+                _gb_cap_src="live"
+                _gb_meta=$(get_modem_meta_str 2>/dev/null || true)
+                _gb_norm_v=$(dd_vendor_normalize "$_gb_meta" 2>/dev/null || printf '%s' "$vendor")
+                _gb_model=$(printf '%s' "$_gb_meta" | tr 'A-Z' 'a-z' | grep -oE '(rm[0-9]+[a-z0-9-]*|rg[0-9]+[a-z0-9-]*|ec[0-9]+[a-z0-9-]*|em[0-9]+[a-z0-9-]*|ep06|fm[0-9]+[a-z0-9-]*|rw350[a-z0-9-]*|l8[56]0-gl|sim[0-9]+[a-z0-9-]*|a8200[a-z0-9-]*|t99w[0-9]+|t77w[0-9]+|mv3[12]-w-[ab]|fn990[a-z0-9]*|gm800|srm[0-9]+[a-z0-9]*|n510m|air724ug|mt5700m-cn|mh5000-[0-9]+[a-z]?)' | head -n 1 || true)
+                if [ -n "$_gb_model" ] && command -v dd_catalog_model_caps >/dev/null 2>&1; then
+                    _cat_l=$(dd_catalog_model_caps "$_gb_model" 2>/dev/null || true)
+                    if [ -n "$_cat_l" ]; then
+                        IFS='|' read -r _cv _cp _clte _csa _cnsa _ccid _cqids _csrc <<EOF_CAT
+$_cat_l
+EOF_CAT
+                        [ -n "$_clte" ] && { sup_lte="$_clte"; _gb_cap_src="catalog"; }
+                        [ -n "$_csa" ] && { sup_nr_sa="$_csa"; _gb_cap_src="catalog"; }
+                        [ -n "$_cnsa" ] && { sup_nr_nsa="$_cnsa"; _gb_cap_src="catalog"; }
+                    fi
+                fi
+                case "$_gb_norm_v" in
+                    meig|gosuncn|neoway) supports_custom="false" ;;
+                esac
+                _gb_sim_sw="false"
+                case "$_gb_norm_v" in quectel|fibocom|sierra|huawei|thales) _gb_sim_sw="true" ;; esac
+                printf '{"success":true,"vendor":"%s","rat":"%s","lte_bands":"%s","nr_bands":"%s","nsa_nr_bands":"%s","supported_lte_bands":"%s","supported_nr_sa_bands":"%s","supported_nr_nsa_bands":"%s","band_capability_source":"%s","saved_mode":"%s","supports_custom":%s,"supports_band_read":true,"supports_band_write":%s,"supports_sa_nsa_split":%s,"supports_sim_switch":%s}\n' \
+                    "$vendor" "$rat" "$lte_bands" "$nr_bands" "$nsa_nr_bands" "$sup_lte" "$sup_nr_sa" "$sup_nr_nsa" "$_gb_cap_src" "$saved_mode" "$supports_custom" "$supports_custom" "$supports_sa_nsa_split" "$_gb_sim_sw"
                 ;;
             setCustomBands)
                 if command -v jsonfilter >/dev/null 2>&1; then
@@ -4062,6 +4234,293 @@ EOFTG
                 fi
 
                 band_card_key=$(resolve_band_card_key "$port" 2>/dev/null || true)
+                _scb_meta=$(get_modem_meta_str 2>/dev/null || true)
+                _scb_v=$(dd_vendor_normalize "$_scb_meta" 2>/dev/null || printf 'generic')
+                # [WS-C] Secondary verified vendor band codecs (Card lock FD 5 + AT lock FD 9 + Revalidate + Snapshot -> Apply -> Semantic Readback -> Verified Rollback)
+                case "$_scb_v" in
+                    meig|gosuncn|neoway)
+                        printf '{"success":false,"code":"band_write_unsupported","supports_band_write":false,"vendor":"%s","message":"Modem %s hiện ở chế độ chỉ đọc band RF (chưa xác nhận rollback đọc lại đầy đủ qua AT)!"}\n' "$(json_esc "$_scb_v")" "$(json_esc "$_scb_v")"
+                        exit 0
+                        ;;
+                    openluat|thales|huawei|simcom|telit)
+                        _scb_lrc=0
+                        _stm_acquire_card_lock "${STM_CARD_KEY:-$band_card_key}" || _scb_lrc=$?
+                        if [ "$_scb_lrc" -ne 0 ]; then
+                            echo '{"success":false,"code":"card_busy","message":"Card modem đang bận thao tác khác — vui lòng thử lại!"}'
+                            exit 0
+                        fi
+                        _scb_out=$( (
+                            { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true
+                            if command -v flock >/dev/null 2>&1; then
+                                _lw=0
+                                while ! flock -x -n 9 2>/dev/null; do
+                                    _lw=$((_lw + 1))
+                                    [ "$_lw" -ge 25 ] && { echo '{"success":false,"code":"at_busy"}'; exit 0; }
+                                    usleep 200000 2>/dev/null || sleep 1
+                                done
+                            fi
+                            export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1
+                            if ! stm_revalidate_card_locked "$port" "$req_card_id" "$STM_GEN_TAG"; then
+                                printf '%s\n' "$STM_ERR_JSON"; exit 0
+                            fi
+                            case "$_scb_v" in
+                    openluat)
+                        [ -n "$lte_bands" ] || { echo '{"success":false,"code":"invalid_bands","message":"Vui lòng chọn ít nhất 1 băng tần LTE cho OpenLuat!"}'; exit 0; }
+                        if printf '%s' "$lte_bands" | tr ',' '\n' | awk '$1+0 > 64 { found=1 } END { exit found?0:1 }'; then
+                            echo '{"success":false,"code":"invalid_bands","message":"OpenLuat AT*BAND chỉ hỗ trợ băng tần LTE 1..64!"}'
+                            exit 0
+                        fi
+                        _ol_pair=$(dd_band_csv_to_lohi32 "$lte_bands" 2>/dev/null || true)
+                        _ol_nhi="${_ol_pair%%,*}"; _ol_nlo="${_ol_pair##*,}"
+                        if [ -z "$_ol_nhi" ] || [ -z "$_ol_nlo" ] || { [ "$_ol_nhi" = "0" ] && [ "$_ol_nlo" = "0" ]; }; then
+                            echo '{"success":false,"code":"band_encode_failed"}'
+                            exit 0
+                        fi
+                        _ol_snap=$(send_at_direct "$port" 'AT*BAND?' 2>/dev/null | tr -d '\r' || true)
+                        _ol_line=$(printf '%s\n' "$_ol_snap" | sed -nE 's/.*\*BAND:[[:space:]]*([0-9,]+).*/\1/p' | head -n 1)
+                        _ol_nf=$(printf '%s' "$_ol_line" | awk -F',' '{print NF}')
+                        if [ "${_ol_nf:-0}" -lt 8 ]; then
+                            echo '{"success":false,"code":"band_snapshot_failed","message":"Không đọc đủ 8 trường AT*BAND? trên OpenLuat — đã hủy an toàn!"}'
+                            exit 0
+                        fi
+                        IFS=',' read -r _ol_m _ol_g _ol_u _ol_hi _ol_lo _ol_r _ol_d _ol_p <<EOF_OL
+$_ol_line
+EOF_OL
+                        _ol_set=$(send_at_direct "$port" "AT*BAND=5,${_ol_g},${_ol_u},${_ol_nhi},${_ol_nlo},${_ol_r},${_ol_d},${_ol_p}" 2>/dev/null | tr -d '\r' || true)
+                        _ol_rb=$(send_at_direct "$port" 'AT*BAND?' 2>/dev/null | tr -d '\r' || true)
+                        if printf '%s\n' "$_ol_set" | grep -qx 'OK' && printf '%s\n' "$_ol_rb" | grep -qE "\*BAND:[[:space:]]*5,${_ol_g},${_ol_u},${_ol_nhi},${_ol_nlo},${_ol_r},${_ol_d},${_ol_p}([^0-9]|$)"; then
+                            printf '{"success":true,"vendor":"openluat","lte_bands":"%s","lohi32":"%s,%s","message":"OpenLuat: Đã khóa LTE [%s] (hi32=%s, lo32=%s) và xác nhận đọc lại!"}\n' "$lte_bands" "$_ol_nhi" "$_ol_nlo" "$lte_bands" "$_ol_nhi" "$_ol_nlo"
+                            exit 0
+                        fi
+                        send_at_direct "$port" "AT*BAND=${_ol_line}" >/dev/null 2>&1 || true
+                        _ol_rb_chk=$(send_at_direct "$port" 'AT*BAND?' 2>/dev/null | tr -d '\r' || true)
+                        _ol_rbf="true"
+                        printf '%s\n' "$_ol_rb_chk" | grep -qE "\*BAND:[[:space:]]*${_ol_line}([^0-9]|$)" && _ol_rbf="false"
+                        printf '{"success":false,"code":"band_apply_failed","rollback_failed":%s,"message":"OpenLuat không xác nhận AT*BAND — kiểm tra rollback_failed!"}\n' "$_ol_rbf"
+                        exit 0
+                        ;;
+                    thales)
+                        _th_snap=$(send_at_direct "$port" 'AT+BAND_PREF?' 2>/dev/null | tr -d '\r' || true)
+                        _th_lte_prev=$(printf '%s\n' "$_th_snap" | awk -F':' '/LTE,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                        _th_sa=$(printf '%s\n' "$_th_snap" | awk -F':' '/NR5G_SA,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                        _th_nsa=$(printf '%s\n' "$_th_snap" | awk -F':' '/NR5G_NSA,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                        if { [ -n "$nr_bands" ] || [ -n "$nsa_nr_bands" ]; } && [ "$_th_sa" != "$_th_nsa" ]; then
+                            echo '{"success":false,"code":"non_restorable_sa_nsa_split","message":"Thales: NR5G_SA và NR5G_NSA đang khác nhau — từ chối ghi gộp NR5G vì không thể hoàn tác chính xác trạng thái cũ!"}'
+                            exit 0
+                        fi
+                        _th_sl_snap=$(send_at_direct "$port" 'AT^SLMODE?' 2>/dev/null | tr -d '\r' || true)
+                        _th_sl_prev=$(printf '%s\n' "$_th_sl_snap" | sed -nE 's/.*\^SLMODE:[[:space:]]*1,([0-7]).*/\1/p' | head -n 1)
+                        if [ -z "$_th_sl_prev" ] || { [ -n "$lte_bands" ] && [ -z "$_th_lte_prev" ]; } || { [ -n "$nr_bands" ] && [ -z "$_th_sa" ]; }; then
+                            echo '{"success":false,"code":"band_snapshot_failed","message":"Không đọc đủ snapshot AT^SLMODE?/AT+BAND_PREF? trên Thales — đã hủy an toàn!"}'
+                            exit 0
+                        fi
+                        _th_sl_new=7
+                        case "$rat" in lte_only) _th_sl_new=2 ;; nr_only) _th_sl_new=4 ;; lte_nr) _th_sl_new=6 ;; *) _th_sl_new=0 ;; esac
+                        _th_ok=1
+                        _th_r1=$(send_at_direct "$port" "AT^SLMODE=1,${_th_sl_new}" 2>/dev/null | tr -d '\r' || true)
+                        printf '%s\n' "$_th_r1" | grep -qx 'OK' || _th_ok=0
+                        if [ "$_th_ok" -eq 1 ] && [ -n "$lte_bands" ]; then
+                            _th_r2=$(send_at_direct "$port" "AT+BAND_PREF=LTE,2,${lte_bands}" 2>/dev/null | tr -d '\r' || true)
+                            printf '%s\n' "$_th_r2" | grep -qx 'OK' || _th_ok=0
+                        fi
+                        if [ "$_th_ok" -eq 1 ] && [ -n "$nr_bands" ]; then
+                            _th_r3=$(send_at_direct "$port" "AT+BAND_PREF=NR5G,2,${nr_bands}" 2>/dev/null | tr -d '\r' || true)
+                            printf '%s\n' "$_th_r3" | grep -qx 'OK' || _th_ok=0
+                        fi
+                        # Semantic readback verification of SLMODE + all modified band families
+                        if [ "$_th_ok" -eq 1 ]; then
+                            _th_sl_rb=$(send_at_direct "$port" 'AT^SLMODE?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\^SLMODE:[[:space:]]*1,([0-7]).*/\1/p' | head -n 1 || true)
+                            [ "$_th_sl_rb" = "$_th_sl_new" ] || _th_ok=0
+                            if [ "$_th_ok" -eq 1 ] && { [ -n "$lte_bands" ] || [ -n "$nr_bands" ]; }; then
+                                _th_rb=$(send_at_direct "$port" 'AT+BAND_PREF?' 2>/dev/null | tr -d '\r' || true)
+                                if [ -n "$lte_bands" ]; then
+                                    _th_lte_rb=$(printf '%s\n' "$_th_rb" | awk -F':' '/LTE,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                                    [ "$(_norm_band_csv "$_th_lte_rb")" = "$(_norm_band_csv "$lte_bands")" ] || _th_ok=0
+                                fi
+                                if [ -n "$nr_bands" ]; then
+                                    _th_sa_rb=$(printf '%s\n' "$_th_rb" | awk -F':' '/NR5G_SA,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                                    _th_nsa_rb=$(printf '%s\n' "$_th_rb" | awk -F':' '/NR5G_NSA,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                                    [ "$(_norm_band_csv "$_th_sa_rb")" = "$(_norm_band_csv "$nr_bands")" ] && [ "$(_norm_band_csv "$_th_nsa_rb")" = "$(_norm_band_csv "$nr_bands")" ] || _th_ok=0
+                                fi
+                            fi
+                        fi
+                        if [ "$_th_ok" -eq 1 ]; then
+                            printf '{"success":true,"vendor":"thales","rat":"%s","lte_bands":"%s","nr_bands":"%s","message":"Thales: Đã áp dụng AT^SLMODE=1,%s + AT+BAND_PREF và xác nhận đọc lại!"}\n' "$rat" "$lte_bands" "$nr_bands" "$_th_sl_new"
+                            exit 0
+                        fi
+                        [ -n "$lte_bands" ] && send_at_direct "$port" "AT+BAND_PREF=LTE,2,${_th_lte_prev}" >/dev/null 2>&1 || true
+                        [ -n "$nr_bands" ] && send_at_direct "$port" "AT+BAND_PREF=NR5G,2,${_th_sa}" >/dev/null 2>&1 || true
+                        send_at_direct "$port" "AT^SLMODE=1,${_th_sl_prev}" >/dev/null 2>&1 || true
+                        _th_rbf="false"
+                        _th_sl_ck=$(send_at_direct "$port" 'AT^SLMODE?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\^SLMODE:[[:space:]]*1,([0-7]).*/\1/p' | head -n 1 || true)
+                        [ "$_th_sl_ck" = "$_th_sl_prev" ] || _th_rbf="true"
+                        if [ -n "$lte_bands" ] || [ -n "$nr_bands" ]; then
+                            _th_rb_ck=$(send_at_direct "$port" 'AT+BAND_PREF?' 2>/dev/null | tr -d '\r' || true)
+                            if [ -n "$lte_bands" ]; then
+                                _th_lc=$(printf '%s\n' "$_th_rb_ck" | awk -F':' '/LTE,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                                [ "$(_norm_band_csv "$_th_lc")" = "$(_norm_band_csv "$_th_lte_prev")" ] || _th_rbf="true"
+                            fi
+                            if [ -n "$nr_bands" ]; then
+                                _th_sc=$(printf '%s\n' "$_th_rb_ck" | awk -F':' '/NR5G_SA,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                                _th_nc=$(printf '%s\n' "$_th_rb_ck" | awk -F':' '/NR5G_NSA,Enable/{gsub(/[^0-9,]/,"",$2); gsub(/,,+/,",",$2); gsub(/^,|,$/,"",$2); print $2; exit}')
+                                [ "$(_norm_band_csv "$_th_sc")" = "$(_norm_band_csv "$_th_sa")" ] && [ "$(_norm_band_csv "$_th_nc")" = "$(_norm_band_csv "$_th_nsa")" ] || _th_rbf="true"
+                            fi
+                        fi
+                        printf '{"success":false,"code":"band_apply_failed","rollback_failed":%s,"message":"Thales không xác nhận đọc lại AT^SLMODE/AT+BAND_PREF — kiểm tra rollback_failed!"}\n' "$_th_rbf"
+                        exit 0
+                        ;;
+                    huawei)
+                        # Strictly preserve full AT^SYSCFGEX tuple + semantic readback + verified rollback!
+                        _hw_snap=$(send_at_direct "$port" 'AT^SYSCFGEX?' 2>/dev/null | tr -d '\r' || true)
+                        _hw_line=$(printf '%s\n' "$_hw_snap" | sed -nE 's/.*\^SYSCFGEX:[[:space:]]*(.+)$/\1/p' | head -n 1)
+                        _hw_nf=$(printf '%s' "$_hw_line" | awk -F',' '{print NF}')
+                        if [ -z "$_hw_line" ] || [ "${_hw_nf:-0}" -lt 5 ]; then
+                            echo '{"success":false,"code":"band_snapshot_failed","message":"Không đọc được bộ tham số đầy đủ AT^SYSCFGEX? trên Huawei — đã hủy an toàn!"}'
+                            exit 0
+                        fi
+                        _hw_rat='"00"'
+                        case "$rat" in lte_only) _hw_rat='"03"' ;; nr_only) _hw_rat='"08"' ;; lte_nr) _hw_rat='"0803"' ;; *) _hw_rat='"00"' ;; esac
+                        _hw_lte_hex=""
+                        [ -n "$lte_bands" ] && _hw_lte_hex=$(dd_band_csv_to_hex "$lte_bands" 1 0 2>/dev/null || true)
+                        _hw_new=$(printf '%s' "$_hw_line" | awk -F',' -v rt="$_hw_rat" -v lhx="$_hw_lte_hex" 'BEGIN{OFS=","} {$1=rt; if(lhx!="") $5=lhx; print}')
+                        _hw_set=$(send_at_direct "$port" "AT^SYSCFGEX=${_hw_new}" 2>/dev/null | tr -d '\r' || true)
+                        _hw_rb=$(send_at_direct "$port" 'AT^SYSCFGEX?' 2>/dev/null | tr -d '\r' || true)
+                        _hw_rb_line=$(printf '%s\n' "$_hw_rb" | sed -nE 's/.*\^SYSCFGEX:[[:space:]]*(.+)$/\1/p' | head -n 1)
+                        _hw_ok=0
+                        if printf '%s\n' "$_hw_set" | grep -qx 'OK' && [ -n "$_hw_rb_line" ]; then
+                            _hw_ok=1
+                            _hw_f1_rb=$(printf '%s' "$_hw_rb_line" | awk -F',' '{print $1}')
+                            [ "$_hw_f1_rb" = "$_hw_rat" ] || _hw_ok=0
+                            _hw_mid_orig=$(printf '%s' "$_hw_line" | awk -F',' '{print $2","$3","$4}')
+                            _hw_mid_rb=$(printf '%s' "$_hw_rb_line" | awk -F',' '{print $2","$3","$4}')
+                            [ "$_hw_mid_rb" = "$_hw_mid_orig" ] || _hw_ok=0
+                            if [ "$_hw_ok" -eq 1 ] && [ -n "$lte_bands" ]; then
+                                _hw_f5_rb=$(printf '%s' "$_hw_rb_line" | awk -F',' '{print $5}')
+                                _hw_dec_rb=$(dd_band_hex_to_csv "$_hw_f5_rb" 1 2>/dev/null || true)
+                                [ "$(_norm_band_csv "$_hw_dec_rb")" = "$(_norm_band_csv "$lte_bands")" ] || _hw_ok=0
+                            fi
+                        fi
+                        if [ "$_hw_ok" -eq 1 ]; then
+                            printf '{"success":true,"vendor":"huawei","rat":"%s","lte_bands":"%s","message":"Huawei: Đã áp dụng AT^SYSCFGEX (giữ nguyên toàn bộ trường phụ) và xác nhận đọc lại!"}\n' "$rat" "$lte_bands"
+                            exit 0
+                        fi
+                        send_at_direct "$port" "AT^SYSCFGEX=${_hw_line}" >/dev/null 2>&1 || true
+                        _hw_ck=$(send_at_direct "$port" 'AT^SYSCFGEX?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\^SYSCFGEX:[[:space:]]*(.+)$/\1/p' | head -n 1 || true)
+                        _hw_rbf="true"
+                        [ "$_hw_ck" = "$_hw_line" ] && _hw_rbf="false"
+                        printf '{"success":false,"code":"band_apply_failed","rollback_failed":%s,"message":"Huawei không xác nhận đọc lại AT^SYSCFGEX — kiểm tra rollback_failed!"}\n' "$_hw_rbf"
+                        exit 0
+                        ;;
+                    simcom)
+                        _sc_cnmp_snap=$(send_at_direct "$port" 'AT+CNMP?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CNMP:[[:space:]]*([0-9]+).*/\1/p' | head -n 1 || true)
+                        _sc_lte_snap=$(send_at_direct "$port" 'AT+CSYSSEL="lte_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"lte_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                        _sc_nr_snap=$(send_at_direct "$port" 'AT+CSYSSEL="nr5g_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"nr5g_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                        _sc_nsa_snap=$(send_at_direct "$port" 'AT+CSYSSEL="nsa_nr5g_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"nsa_nr5g_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                        if [ -z "$_sc_cnmp_snap" ] || { [ -n "$lte_bands" ] && [ -z "$_sc_lte_snap" ]; } || { [ -n "$nr_bands" ] && [ -z "$_sc_nr_snap" ]; } || { [ -n "$nsa_nr_bands" ] && [ -z "$_sc_nsa_snap" ]; }; then
+                            echo '{"success":false,"code":"band_snapshot_failed","message":"Không đọc đủ snapshot AT+CNMP?/AT+CSYSSEL trên SIMCom — đã hủy an toàn!"}'
+                            exit 0
+                        fi
+                        _sc_cnmp_new=2
+                        case "$rat" in lte_only) _sc_cnmp_new=38 ;; nr_only) _sc_cnmp_new=71 ;; lte_nr) _sc_cnmp_new=109 ;; *) _sc_cnmp_new=2 ;; esac
+                        _sc_ok=1
+                        _sc_r0=$(send_at_direct "$port" "AT+CNMP=${_sc_cnmp_new}" 2>/dev/null | tr -d '\r' || true)
+                        printf '%s\n' "$_sc_r0" | grep -qx 'OK' || _sc_ok=0
+                        if [ "$_sc_ok" -eq 1 ] && [ -n "$lte_bands" ]; then
+                            _sc_lc=$(printf '%s' "$lte_bands" | tr ',' ':')
+                            _sc_r1=$(send_at_direct "$port" "AT+CSYSSEL=\"lte_band\",${_sc_lc}" 2>/dev/null | tr -d '\r' || true)
+                            printf '%s\n' "$_sc_r1" | grep -qx 'OK' || _sc_ok=0
+                        fi
+                        if [ "$_sc_ok" -eq 1 ] && [ -n "$nr_bands" ]; then
+                            _sc_nc=$(printf '%s' "$nr_bands" | tr ',' ':')
+                            _sc_r2=$(send_at_direct "$port" "AT+CSYSSEL=\"nr5g_band\",${_sc_nc}" 2>/dev/null | tr -d '\r' || true)
+                            printf '%s\n' "$_sc_r2" | grep -qx 'OK' || _sc_ok=0
+                        fi
+                        if [ "$_sc_ok" -eq 1 ] && [ -n "$nsa_nr_bands" ]; then
+                            _sc_sc=$(printf '%s' "$nsa_nr_bands" | tr ',' ':')
+                            _sc_r3=$(send_at_direct "$port" "AT+CSYSSEL=\"nsa_nr5g_band\",${_sc_sc}" 2>/dev/null | tr -d '\r' || true)
+                            printf '%s\n' "$_sc_r3" | grep -qx 'OK' || _sc_ok=0
+                        fi
+                        if [ "$_sc_ok" -eq 1 ]; then
+                            _sc_c_rb=$(send_at_direct "$port" 'AT+CNMP?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CNMP:[[:space:]]*([0-9]+).*/\1/p' | head -n 1 || true)
+                            [ "$_sc_c_rb" = "$_sc_cnmp_new" ] || _sc_ok=0
+                            if [ "$_sc_ok" -eq 1 ] && [ -n "$lte_bands" ]; then
+                                _sc_l_rb=$(send_at_direct "$port" 'AT+CSYSSEL="lte_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"lte_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                                [ "$(_norm_band_csv "$_sc_l_rb")" = "$(_norm_band_csv "$lte_bands")" ] || _sc_ok=0
+                            fi
+                            if [ "$_sc_ok" -eq 1 ] && [ -n "$nr_bands" ]; then
+                                _sc_n_rb=$(send_at_direct "$port" 'AT+CSYSSEL="nr5g_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"nr5g_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                                [ "$(_norm_band_csv "$_sc_n_rb")" = "$(_norm_band_csv "$nr_bands")" ] || _sc_ok=0
+                            fi
+                            if [ "$_sc_ok" -eq 1 ] && [ -n "$nsa_nr_bands" ]; then
+                                _sc_s_rb=$(send_at_direct "$port" 'AT+CSYSSEL="nsa_nr5g_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"nsa_nr5g_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                                [ "$(_norm_band_csv "$_sc_s_rb")" = "$(_norm_band_csv "$nsa_nr_bands")" ] || _sc_ok=0
+                            fi
+                        fi
+                        if [ "$_sc_ok" -eq 1 ]; then
+                            printf '{"success":true,"vendor":"simcom","rat":"%s","lte_bands":"%s","nr_bands":"%s","nsa_nr_bands":"%s","message":"SIMCom: Đã khóa band riêng biệt SA/NSA qua AT+CSYSSEL và xác nhận đọc lại!"}\n' "$rat" "$lte_bands" "$nr_bands" "$nsa_nr_bands"
+                            exit 0
+                        fi
+                        [ -n "$lte_bands" ] && send_at_direct "$port" "AT+CSYSSEL=\"lte_band\",${_sc_lte_snap}" >/dev/null 2>&1 || true
+                        [ -n "$nr_bands" ] && send_at_direct "$port" "AT+CSYSSEL=\"nr5g_band\",${_sc_nr_snap}" >/dev/null 2>&1 || true
+                        [ -n "$nsa_nr_bands" ] && send_at_direct "$port" "AT+CSYSSEL=\"nsa_nr5g_band\",${_sc_nsa_snap}" >/dev/null 2>&1 || true
+                        send_at_direct "$port" "AT+CNMP=${_sc_cnmp_snap}" >/dev/null 2>&1 || true
+                        _sc_rbf="false"
+                        _sc_c_ck=$(send_at_direct "$port" 'AT+CNMP?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CNMP:[[:space:]]*([0-9]+).*/\1/p' | head -n 1 || true)
+                        [ "$_sc_c_ck" = "$_sc_cnmp_snap" ] || _sc_rbf="true"
+                        if [ -n "$lte_bands" ]; then
+                            _sc_l_ck=$(send_at_direct "$port" 'AT+CSYSSEL="lte_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"lte_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                            [ "$(_norm_band_csv "$_sc_l_ck")" = "$(_norm_band_csv "$_sc_lte_snap")" ] || _sc_rbf="true"
+                        fi
+                        if [ -n "$nr_bands" ]; then
+                            _sc_n_ck=$(send_at_direct "$port" 'AT+CSYSSEL="nr5g_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"nr5g_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                            [ "$(_norm_band_csv "$_sc_n_ck")" = "$(_norm_band_csv "$_sc_nr_snap")" ] || _sc_rbf="true"
+                        fi
+                        if [ -n "$nsa_nr_bands" ]; then
+                            _sc_s_ck=$(send_at_direct "$port" 'AT+CSYSSEL="nsa_nr5g_band"' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CSYSSEL:[[:space:]]*"nsa_nr5g_band",[[:space:]]*([0-9:]+).*/\1/p' | head -n 1 || true)
+                            [ "$(_norm_band_csv "$_sc_s_ck")" = "$(_norm_band_csv "$_sc_nsa_snap")" ] || _sc_rbf="true"
+                        fi
+                        printf '{"success":false,"code":"band_apply_failed","rollback_failed":%s,"message":"SIMCom không xác nhận đọc lại AT+CNMP/AT+CSYSSEL — kiểm tra rollback_failed!"}\n' "$_sc_rbf"
+                        exit 0
+                        ;;
+                    telit)
+                        [ -n "$lte_bands" ] || { echo '{"success":false,"code":"invalid_bands","message":"Vui lòng chọn ít nhất 1 băng tần LTE cho Telit!"}'; exit 0; }
+                        _tl_snap=$(send_at_direct "$port" 'AT#BND?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*#BND:[[:space:]]*([0-9A-Fa-f,x]+).*/\1/p' | head -n 1 || true)
+                        _tl_ws_snap=$(send_at_direct "$port" 'AT+WS46?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+WS46:[[:space:]]*([0-9]+).*/\1/p' | head -n 1 || true)
+                        _tl_nf=$(printf '%s' "$_tl_snap" | awk -F',' '{print NF}')
+                        if [ -z "$_tl_snap" ] || [ "${_tl_nf:-0}" -lt 3 ]; then
+                            echo '{"success":false,"code":"band_snapshot_failed","message":"Không đọc đủ trường AT#BND? trên Telit — đã hủy an toàn!"}'
+                            exit 0
+                        fi
+                        _tl_lh=$(dd_band_csv_to_hex "$lte_bands" 1 0 2>/dev/null || true)
+                        [ -n "$_tl_lh" ] || { echo '{"success":false,"code":"band_encode_failed"}'; exit 0; }
+                        _tl_new=$(printf '%s' "$_tl_snap" | awk -F',' -v lh="$_tl_lh" 'BEGIN{OFS=","} {$3=lh; print}')
+                        _tl_set=$(send_at_direct "$port" "AT#BND=${_tl_new}" 2>/dev/null | tr -d '\r' || true)
+                        _tl_rb=$(send_at_direct "$port" 'AT#BND?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*#BND:[[:space:]]*([0-9A-Fa-f,x]+).*/\1/p' | head -n 1 || true)
+                        _tl_ok=0
+                        if printf '%s\n' "$_tl_set" | grep -qx 'OK' && [ -n "$_tl_rb" ]; then
+                            _tl_f3_rb=$(printf '%s' "$_tl_rb" | awk -F',' '{print $3}')
+                            _tl_dec_rb=$(dd_band_hex_to_csv "$_tl_f3_rb" 1 2>/dev/null || true)
+                            [ "$(_norm_band_csv "$_tl_dec_rb")" = "$(_norm_band_csv "$lte_bands")" ] && _tl_ok=1
+                        fi
+                        if [ "$_tl_ok" -eq 1 ]; then
+                            printf '{"success":true,"vendor":"telit","lte_bands":"%s","message":"Telit: Đã cập nhật AT#BND và xác nhận đọc lại!"}\n' "$lte_bands"
+                            exit 0
+                        fi
+                        send_at_direct "$port" "AT#BND=${_tl_snap}" >/dev/null 2>&1 || true
+                        [ -n "$_tl_ws_snap" ] && send_at_direct "$port" "AT+WS46=${_tl_ws_snap}" >/dev/null 2>&1 || true
+                        _tl_ck=$(send_at_direct "$port" 'AT#BND?' 2>/dev/null | tr -d '\r' | sed -nE 's/.*#BND:[[:space:]]*([0-9A-Fa-f,x]+).*/\1/p' | head -n 1 || true)
+                        _tl_rbf="true"
+                        [ "$_tl_ck" = "$_tl_snap" ] && _tl_rbf="false"
+                        printf '{"success":false,"code":"band_apply_failed","rollback_failed":%s,"message":"Telit không xác nhận đọc lại AT#BND — kiểm tra rollback_failed!"}\n' "$_tl_rbf"
+                        exit 0
+                        ;;
+                            esac
+                        ) 9>"$(dd_at_lock_file_for_port "$port")" )
+                        _stm_release_card_lock
+                        printf '%s\n' "$_scb_out"
+                        exit 0
+                        ;;
+                esac
                 if is_sierra_modem; then
                     s_acq="LTE,NR5G,WCDMA"; rat_lbl="Tự động (Auto)"
                     case "$rat" in
@@ -4791,6 +5250,10 @@ EOF
                         _cl_vendor="quectel"
                     elif printf '%s' "$m_meta" | grep -iqE "fibocom|fm350|fm150|fm160|fm170|fm190|2cb7|0e8d" && ! printf '%s' "$m_meta" | grep -iqE "l850|l860|xmm|rndis"; then
                         _cl_vendor="fibocom"
+                    elif printf '%s' "$m_meta" | grep -iqE "simcom|sim82|sim83|sim76|a8200|1e0e|1a0e"; then
+                        _cl_vendor="simcom"
+                    elif printf '%s' "$m_meta" | grep -iqE "gosuncn|gm800|gm500|305a"; then
+                        _cl_vendor="gosuncn"
                     fi
                 else
                     _cl_vendor="quectel"
@@ -4804,7 +5267,7 @@ EOF
                         [ "$_cl_single" -eq 1 ] && rm -f /etc/config/cell_lock_mode /tmp/cell_lock_mode /tmp/cell_lock_active /etc/config/cell_lock_golden.json 2>/dev/null
                         printf '{"success":true,"message":"Đã mở khóa trạm BTS thành công! Modem tự do chọn trạm tốt nhất."}\n'
                     fi
-                elif [ "$_cl_manual" -eq 1 ] || [ "$_cl_vendor" = "fibocom" ]; then
+                elif [ "$_cl_manual" -eq 1 ] || [ "$_cl_vendor" = "fibocom" ] || [ "$_cl_vendor" = "simcom" ] || [ "$_cl_vendor" = "gosuncn" ]; then
                     # Explicit manual/neighbor LTE/NR lock OR Fibocom AT+GTCELLLOCK lock/unlock under per-card lock (FD 5) + AT lock (FD 9)
                     if [ -z "$port" ] || [ ! -c "$port" ]; then
                         echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
@@ -4845,6 +5308,23 @@ EOF
                                 else
                                     echo '{"success":false,"code":"unlock_readback_failed","message":"Fibocom chưa xác nhận mở khóa trạm (+GTCELLLOCK: 0)!"}'
                                 fi
+                            elif [ "$_cl_vendor" = "simcom" ]; then
+                                _u1=$(send_at_direct "$port" "AT+CCELLCFG=0" 2>/dev/null | tr -d '\r' || true)
+                                _u2=$(send_at_direct "$port" 'AT+C5GCELLCFG="unlock"' 2>/dev/null | tr -d '\r' || true)
+                                if _resp_has_ok_m "$_u1"; then
+                                    rm -f "/etc/config/cell_lock_mode_${cl_card_key}" "/tmp/cell_lock_mode_${cl_card_key}" "/tmp/cell_lock_active_${cl_card_key}" "/etc/config/cell_lock_golden_${cl_card_key}.json" 2>/dev/null || true
+                                    echo '{"success":true,"message":"SIMCom: Đã mở khóa trạm BTS (AT+CCELLCFG=0 / AT+C5GCELLCFG)!"}'
+                                else
+                                    echo '{"success":false,"code":"unlock_readback_failed","message":"SIMCom chưa xác nhận mở khóa trạm!"}'
+                                fi
+                            elif [ "$_cl_vendor" = "gosuncn" ]; then
+                                _u1=$(send_at_direct "$port" "AT+ZLOCKCELL=0" 2>/dev/null | tr -d '\r' || true)
+                                if _resp_has_ok_m "$_u1"; then
+                                    rm -f "/etc/config/cell_lock_mode_${cl_card_key}" "/tmp/cell_lock_mode_${cl_card_key}" "/tmp/cell_lock_active_${cl_card_key}" "/etc/config/cell_lock_golden_${cl_card_key}.json" 2>/dev/null || true
+                                    echo '{"success":true,"message":"Gosuncn: Đã mở khóa trạm BTS (AT+ZLOCKCELL=0)!"}'
+                                else
+                                    echo '{"success":false,"code":"unlock_readback_failed","message":"Gosuncn chưa xác nhận mở khóa trạm!"}'
+                                fi
                             else
                                 echo '{"success":false,"code":"invalid_action","message":"Hành động mở khóa không hợp lệ."}'
                             fi
@@ -4869,6 +5349,25 @@ EOF
                             _cl_prev_raw=$(send_at_direct "$port" "$_cl_qcmd" 2>/dev/null | tr -d '\r' || true)
                             _cl_prev_line=$(printf '%s\n' "$_cl_prev_raw" | sed -n 's/.*+GTCELLLOCK:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1)
                             _cl_prev_cmd="AT+GTCELLLOCK=${_cl_prev_line}"
+                        elif [ "$_cl_vendor" = "simcom" ]; then
+                            _cl_cnmp_prev=$(send_at_direct "$port" "AT+CNMP?" 2>/dev/null | tr -d '\r' | sed -nE 's/.*\+CNMP:[[:space:]]*([0-9]+).*/\1/p' | head -n 1 || true)
+                            if [ "$_cl_rat_norm" = "nr" ]; then
+                                _cl_qcmd="AT+C5GCELLCFG?"
+                                _cl_prev_raw=$(send_at_direct "$port" "$_cl_qcmd" 2>/dev/null | tr -d '\r' || true)
+                                _cl_prev_line=$(printf '%s\n' "$_cl_prev_raw" | sed -n 's/.*+C5GCELLCFG:[[:space:]]*\(.*\)/\1/p' | head -n 1 | tr -d ' ')
+                                _cl_prev_cmd='AT+C5GCELLCFG="unlock"'
+                                [ -n "$_cl_prev_line" ] && printf '%s' "$_cl_prev_line" | grep -qi '^"pci",' && _cl_prev_cmd="AT+C5GCELLCFG=${_cl_prev_line}"
+                            else
+                                _cl_qcmd="AT+CCELLCFG?"
+                                _cl_prev_raw=$(send_at_direct "$port" "$_cl_qcmd" 2>/dev/null | tr -d '\r' || true)
+                                _cl_prev_line=$(printf '%s\n' "$_cl_prev_raw" | sed -n 's/.*+CCELLCFG:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1)
+                                _cl_prev_cmd="AT+CCELLCFG=${_cl_prev_line:-0}"
+                            fi
+                        elif [ "$_cl_vendor" = "gosuncn" ]; then
+                            _cl_qcmd="AT+ZLOCKCELL?"
+                            _cl_prev_raw=$(send_at_direct "$port" "$_cl_qcmd" 2>/dev/null | tr -d '\r' || true)
+                            _cl_prev_line=$(printf '%s\n' "$_cl_prev_raw" | sed -n 's/.*+ZLOCKCELL:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1)
+                            _cl_prev_cmd="AT+ZLOCKCELL=${_cl_prev_line:-0}"
                         elif [ "$_cl_rat_norm" = "nr" ]; then
                             _cl_qcmd='AT+QNWLOCK="common/5g"'
                             _cl_prev_raw=$(send_at_direct "$port" "$_cl_qcmd" 2>/dev/null | tr -d '\r' || true)
@@ -4885,7 +5384,12 @@ EOF
                             _cl_prev_line=$(printf '%s\n' "$_cl_prev_raw" | awk '/^\+QNWLOCK:[[:space:]]*"common\/4g"/{sub(/^\+QNWLOCK:[[:space:]]*"common\/4g"[[:space:]]*,[[:space:]]*/,""); gsub(/[[:space:]]+/,""); print; exit}')
                             _cl_prev_cmd="AT+QNWLOCK=\"common/4g\",${_cl_prev_line}"
                         fi
-                        if ! printf '%s' "$_cl_prev_line" | grep -qE '^[0-9]+(,[0-9]+)*$'; then
+                        if [ "$_cl_vendor" = "simcom" ] && [ "$_cl_rat_norm" = "nr" ]; then
+                            if ! printf '%s' "$_cl_prev_line" | grep -qiE '^(|0|"unlock"|"pci",[0-9,]+)$'; then
+                                _cl_prev_line="unlock"
+                                _cl_prev_cmd='AT+C5GCELLCFG="unlock"'
+                            fi
+                        elif ! printf '%s' "$_cl_prev_line" | grep -qE '^[0-9]+(,[0-9]+)*$'; then
                             echo '{"success":false,"code":"cell_lock_snapshot_failed","message":"Không đọc được trạng thái khóa trạm hiện tại trên modem — đã hủy an toàn!"}'
                             exit 0
                         fi
@@ -4893,6 +5397,12 @@ EOF
                             local _rr_in="$1"
                             if [ "$_cl_vendor" = "fibocom" ]; then
                                 printf '%s\n' "$_rr_in" | tr -d '\r' | sed -n 's/.*+GTCELLLOCK:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1
+                            elif [ "$_cl_vendor" = "simcom" ] && [ "$_cl_rat_norm" = "nr" ]; then
+                                printf '%s\n' "$_rr_in" | tr -d '\r' | sed -n 's/.*+C5GCELLCFG:[[:space:]]*\(.*\)/\1/p' | head -n 1 | tr -d ' '
+                            elif [ "$_cl_vendor" = "simcom" ]; then
+                                printf '%s\n' "$_rr_in" | tr -d '\r' | sed -n 's/.*+CCELLCFG:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1
+                            elif [ "$_cl_vendor" = "gosuncn" ]; then
+                                printf '%s\n' "$_rr_in" | tr -d '\r' | sed -n 's/.*+ZLOCKCELL:[[:space:]]*\([0-9,]*\).*/\1/p' | head -n 1
                             elif [ "$_cl_rat_norm" = "nr" ]; then
                                 printf '%s\n' "$_rr_in" | tr -d '\r' | awk '/^\+QNWLOCK:[[:space:]]*"common\/5g"/{sub(/^\+QNWLOCK:[[:space:]]*"common\/5g"[[:space:]]*,[[:space:]]*/,""); gsub(/[[:space:]]+/,""); print; exit}'
                             elif [ "$_cl_sub" = "unisoc" ]; then
@@ -4905,11 +5415,18 @@ EOF
                             local _r1="" _r2="" _ga=""
                             _r1=$(send_at_direct "$port" "$_cl_prev_cmd" 2>/dev/null | tr -d '\r' || true)
                             _resp_has_ok_m "$_r1" || return 1
+                            [ -n "${_cl_cnmp_prev:-}" ] && send_at_direct "$port" "AT+CNMP=${_cl_cnmp_prev}" >/dev/null 2>&1 || true
                             _r2=$(send_at_direct "$port" "$_cl_qcmd" 2>/dev/null | tr -d '\r' || true)
                             _resp_has_ok_m "$_r2" || return 1
                             _ga=$(_extract_manual_cl_args "$_r2")
                             [ -n "$_ga" ] && [ "$_ga" = "$_cl_prev_line" ]
                         }
+                        # For SIMCom, set CNMP separately (NEVER chained ;+CNMP=!) after snapshotting original CNMP
+                        if [ "$_cl_vendor" = "simcom" ]; then
+                            _sc_target_cnmp=38
+                            [ "$_cl_rat_norm" = "nr" ] && _sc_target_cnmp=71
+                            send_at_direct "$port" "AT+CNMP=${_sc_target_cnmp}" >/dev/null 2>&1 || true
+                        fi
                         _cl_set_resp=$(send_at_direct "$port" "$_cl_cmd" 2>/dev/null | tr -d '\r' || true)
                         _cl_rb_ok=0
                         if _resp_has_ok_m "$_cl_set_resp"; then
@@ -6965,8 +7482,23 @@ EOF_MM_PASS2
                         _um_sup="${_um_sup}\"${_dm}\""
                     fi
                 done
-                printf '{"success":true,"vendor":"%s","subfamily":"%s","current_raw":"%s","drivers":{%s},"supported_modes":[%s]}\n' \
-                    "$(json_esc "$_um_v")" "$(json_esc "$_um_sub")" "$(json_esc_multiline "$_um_raw")" "$_um_drvs" "$_um_sup"
+                _gu_rec="none|"
+                _gu_drv=""
+                _gu_sk=$(printf '%s' "${STM_CARD_KEY:-default}" | tr -cd 'A-Za-z0-9_.-')
+                [ -z "$_gu_sk" ] && _gu_sk="default"
+                _gu_sys_drv="${STM_SYSFS:-}"
+                if [ -n "$_gu_sys_drv" ] && [ -d "$_gu_sys_drv" ]; then
+                    _gu_drv=$(find "$(dirname "$_gu_sys_drv")" -maxdepth 3 -path '*/net/*/device/driver' -exec readlink -f {} \; 2>/dev/null | head -n 1 | xargs -r basename 2>/dev/null || true)
+                fi
+                [ -n "$_gu_drv" ] || _gu_drv=$(printf '%s' "$_um_meta" | sed -nE 's/.*META_DRV=.([^'\'']+).*/\1/p' | head -n 1 || true)
+                if command -v dd_reconcile_usbmode_intent >/dev/null 2>&1; then
+                    _gu_rec=$(dd_reconcile_usbmode_intent "$_gu_sk" "$STM_CARD_ID" "$_gu_drv" 2>/dev/null || printf 'none|\n')
+                fi
+                _gu_rst="${_gu_rec%%|*}"
+                _gu_rtgt="${_gu_rec#*|}"
+                printf '{"success":true,"vendor":"%s","subfamily":"%s","current_raw":"%s","reconcile_status":"%s","pending_target_mode":"%s","drivers":{%s},"supported_modes":[%s]}\n' \
+                    "$(json_esc "$_um_v")" "$(json_esc "$_um_sub")" "$(json_esc_multiline "$_um_raw")" \
+                    "$(json_esc "$_gu_rst")" "$(json_esc "$_gu_rtgt")" "$_um_drvs" "$_um_sup"
                 ;;
             setUsbMode)
                 _su_mode=$(_stm_json_str mode | tr 'A-Z' 'a-z' | tr -cd 'a-z')
@@ -7015,6 +7547,11 @@ EOF_MM_PASS2
                     echo '{"success":false,"code":"card_busy","message":"Card modem đang bận thao tác khác!"}'
                     exit 0
                 fi
+                _su_slot_k=$(printf '%s' "${STM_CARD_KEY:-default}" | tr -cd 'A-Za-z0-9_.-')
+                [ -z "$_su_slot_k" ] && _su_slot_k="default"
+                _su_idir="${DD_USBMODE_INTENT_DIR:-/tmp}"
+                _su_if="${_su_idir}/duydoan5g_usbmode_intent_${_su_slot_k}.json"
+                _su_itmp="${_su_if}.tmp.$$"
                 (
                     if command -v flock >/dev/null 2>&1; then
                         _sw=0
@@ -7029,8 +7566,18 @@ EOF_MM_PASS2
                         printf '%s\n' "$STM_ERR_JSON"
                         exit 0
                     fi
+                    # Fail closed: atomic intent persistence MUST succeed BEFORE mutating USB mode!
+                    if ! mkdir -p "$_su_idir" 2>/dev/null || \
+                       ! printf '{"slot_key":"%s","card_id":"%s","vendor":"%s","target_mode":"%s","expected_driver":"%s","ts":%s}\n' \
+                           "$(json_esc "$_su_slot_k")" "$(json_esc "$STM_CARD_ID")" "$(json_esc "$_su_v")" "$(json_esc "$_su_mode")" "$(json_esc "$_su_drv")" "$(date +%s 2>/dev/null || echo 0)" > "$_su_itmp" 2>/dev/null || \
+                       ! mv -f "$_su_itmp" "$_su_if" 2>/dev/null; then
+                        rm -f "$_su_itmp" 2>/dev/null || true
+                        echo '{"success":false,"code":"intent_persist_failed","message":"Không lưu được trạng thái khôi phục chuyển chế độ USB — đã hủy an toàn!"}'
+                        exit 0
+                    fi
                     _su_resp=$(send_at_direct "$port" "$_su_set" 2>/dev/null | tr -d '\r' || true)
                     if ! printf '%s\n' "$_su_resp" | grep -qx 'OK'; then
+                        rm -f "$_su_if" 2>/dev/null || true
                         printf '{"success":false,"code":"usb_mode_failed","message":"Modem từ chối lệnh %s!"}\n' "$(json_esc "$_su_set")"
                         exit 0
                     fi
@@ -7181,6 +7728,344 @@ EOF_MM_PASS2
                     \{*\}) printf '%s\n' "$_us_out" ;;
                     *) printf '{"success":false,"session_active":false,"code":"ussd_failed","message":"Không nhận được phản hồi hợp lệ từ phiên USSD (rc=%d)."}\n' "$_us_rc" ;;
                 esac
+                ;;
+            getPowerCaps)
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                _pc_board=$(dd_get_board_name 2>/dev/null || true)
+                _pc_slot=""
+                if resolve_strict_target_modem 0 "$req_iface" "$req_card_id" "$req_port" 2>/dev/null; then
+                    _pc_slot="${STM_CARD_KEY:-}"
+                    [ -n "${STM_SYSFS:-}" ] && _pc_slot=$(basename "$(readlink -f "$STM_SYSFS" 2>/dev/null)" 2>/dev/null || printf '%s' "$_pc_slot")
+                fi
+                _pc_prof=""
+                [ -n "$_pc_board" ] && [ -n "$_pc_slot" ] && _pc_prof=$(dd_board_slot_profile "$_pc_board" "$_pc_slot" 2>/dev/null || true)
+                if [ -z "$_pc_prof" ]; then
+                    printf '{"success":true,"supported":false,"board_id":"%s","slot_id":"%s","control_kind":"none","shared_rail_occupied":false,"shared_slots":"","cooldown_remaining_s":0}\n' \
+                        "$(json_esc "$_pc_board")" "$(json_esc "$_pc_slot")"
+                    exit 0
+                fi
+                IFS='|' read -r _pb _ps _prail _pkind _pback _pname _pav _pdv _pshared _passoc <<EOF_PC
+$_pc_prof
+EOF_PC
+                _pc_sup=false
+                _pc_occ=""
+                _pc_cd=0
+                if [ "$_pkind" = "power_enable" ] || [ "$_pkind" = "reset" ]; then
+                    dd_resolve_rail_sysfs_ctrl "$_pback" "$_pname" "$_pav" "$_pdv" >/dev/null 2>&1 && _pc_sup=true
+                    _pc_occ=$(dd_rail_occupied_siblings "$_pc_slot" "$_pshared" "$_passoc" 2>/dev/null || true)
+                    _pc_cd=$(dd_rail_cooldown "$_prail" check "${DD_RAIL_COOLDOWN_SEC:-1800}" 2>/dev/null || echo 0)
+                    case "$_pc_cd" in ''|*[!0-9]*) _pc_cd=0 ;; esac
+                fi
+                printf '{"success":true,"supported":%s,"board_id":"%s","slot_id":"%s","rail_id":"%s","control_kind":"%s","shared_rail_occupied":%s,"shared_slots":"%s","cooldown_remaining_s":%s}\n' \
+                    "$_pc_sup" "$(json_esc "$_pb")" "$(json_esc "$_pc_slot")" "$(json_esc "$_prail")" "$(json_esc "$_pkind")" \
+                    "$([ -n "$_pc_occ" ] && echo true || echo false)" "$(json_esc "$_pc_occ")" "$_pc_cd"
+                ;;
+            hardPowerCycleModem)
+                # NEVER accept arbitrary GPIO names from RPC! Strictly board-profile + expected_card_id + expected_gen_tag!
+                _hp_conf=$(_stm_json_str confirm | tr -cd '0-9')
+                _hp_ack=$(_stm_json_str ack_shared_slots | tr -cd 'A-Za-z0-9._:,-')
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                if [ "$_hp_conf" != "1" ]; then
+                    echo '{"success":false,"code":"confirm_required","message":"Cần xác nhận confirm=1 trước khi ngắt nguồn cứng modem!"}'
+                    exit 0
+                fi
+                if ! resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"
+                    exit 0
+                fi
+                _hp_board=$(dd_get_board_name 2>/dev/null || true)
+                _hp_slot="${STM_CARD_KEY:-}"
+                [ -n "${STM_SYSFS:-}" ] && _hp_slot=$(basename "$(readlink -f "$STM_SYSFS" 2>/dev/null)" 2>/dev/null || printf '%s' "$_hp_slot")
+                _hp_res=$(dd_exec_slot_hard_power_cycle "$_hp_board" "$_hp_slot" "manual" "$_hp_ack" 2>/dev/null || true)
+                case "$_hp_res" in
+                    ok)
+                        printf '{"success":true,"board_id":"%s","slot_id":"%s","message":"Đã thực hiện chu kỳ nguồn cứng an toàn cho khe %s!"}\n' "$(json_esc "$_hp_board")" "$(json_esc "$_hp_slot")" "$(json_esc "$_hp_slot")" ;;
+                    shared_rail_occupied:*)
+                        _hp_occ="${_hp_res#shared_rail_occupied:}"
+                        printf '{"success":false,"code":"shared_rail_occupied","shared_slots":"%s","message":"Nguồn GPIO đang dùng chung với khe modem khác (%s) — cần xác nhận tường minh ack_shared_slots!"}\n' "$(json_esc "$_hp_occ")" "$(json_esc "$_hp_occ")" ;;
+                    cooldown)
+                        echo '{"success":false,"code":"cooldown","message":"Nguồn GPIO đang trong thời gian làm nguội (1800s) — từ chối bật/tắt liên tục!"}' ;;
+                    unsupported)
+                        echo '{"success":false,"code":"power_control_unsupported","message":"Board này chưa có hồ sơ GPIO điều khiển nguồn an toàn cho khe modem đã chọn!"}' ;;
+                    *)
+                        printf '{"success":false,"code":"power_cycle_failed","message":"Chu kỳ nguồn cứng thất bại (%s)."}\n' "$(json_esc "$_hp_res")" ;;
+                esac
+                ;;
+            runAtPreset)
+                # Server-resolved immutable READ-ONLY preset ID (never accepts raw command string from browser!)
+                _pr_id=$(_stm_json_str preset_id | tr -cd 'a-z0-9_')
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                if ! resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"
+                    exit 0
+                fi
+                port="$STM_PORT"
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":false,"message":"Không tìm thấy cổng AT Modem!"}'
+                    exit 0
+                fi
+                _pr_v=$(dd_vendor_normalize "$(get_modem_meta_str 2>/dev/null || true)")
+                _pr_cmd=$(dd_vendor_preset_cmd "$_pr_v" "$_pr_id" 2>/dev/null || true)
+                if [ -z "$_pr_cmd" ]; then
+                    printf '{"success":false,"code":"preset_unsupported","message":"Preset (%s) không hỗ trợ trên hãng %s!"}\n' "$(json_esc "$_pr_id")" "$(json_esc "$_pr_v")"
+                    exit 0
+                fi
+                _pr_lrc=0
+                _stm_acquire_card_lock "$STM_CARD_KEY" || _pr_lrc=$?
+                if [ "$_pr_lrc" -ne 0 ]; then
+                    echo '{"success":false,"code":"card_busy","message":"Card modem đang bận thao tác khác!"}'
+                    exit 0
+                fi
+                (
+                    if command -v flock >/dev/null 2>&1; then
+                        _pw=0
+                        while ! flock -x -n 9 2>/dev/null; do
+                            _pw=$((_pw + 1))
+                            [ "$_pw" -ge 25 ] && { echo '{"success":false,"code":"at_busy","message":"Cổng AT đang bận!"}'; exit 0; }
+                            usleep 200000 2>/dev/null || sleep 1
+                        done
+                    fi
+                    export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1
+                    if ! stm_revalidate_card_locked "$port" "$req_card_id" "$STM_GEN_TAG"; then
+                        printf '%s\n' "$STM_ERR_JSON"
+                        exit 0
+                    fi
+                    _pr_out=$(send_at_direct "$port" "$_pr_cmd" 2>/dev/null || true)
+                    printf '{"success":true,"preset_id":"%s","vendor":"%s","command":"%s","response":"%s"}\n' \
+                        "$(json_esc "$_pr_id")" "$(json_esc "$_pr_v")" "$(json_esc "$_pr_cmd")" "$(json_esc "$_pr_out")"
+                ) 9>"$(dd_at_lock_file_for_port "$port")"
+                _stm_release_card_lock
+                ;;
+            get5gLan)
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                if ! resolve_strict_target_modem 0 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"
+                    exit 0
+                fi
+                port="$STM_PORT"
+                _5l_v=$(dd_vendor_normalize "$(get_modem_meta_str 2>/dev/null || true)")
+                if [ "$_5l_v" != "quectel" ] || [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":true,"supported":false,"enabled":false}'
+                    exit 0
+                fi
+                _5l_out=$(send_at_direct "$port" 'AT+QCFG="5glan"' 2>/dev/null | tr -d '\r' || true)
+                _5l_en=$(printf '%s\n' "$_5l_out" | sed -n 's/.*+QCFG:[[:space:]]*"5glan",1,\([01]\).*/\1/p' | head -n 1)
+                if [ -n "$_5l_en" ]; then
+                    printf '{"success":true,"supported":true,"enabled":%s}\n' "$([ "$_5l_en" = "1" ] && echo true || echo false)"
+                else
+                    echo '{"success":true,"supported":false,"enabled":false}'
+                fi
+                ;;
+            set5gLan)
+                _5l_req=$(_stm_json_str enabled | tr -cd '01')
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                case "$_5l_req" in 0|1) ;; *) echo '{"success":false,"code":"invalid_value","message":"enabled phải là 0 hoặc 1!"}'; exit 0 ;; esac
+                if ! resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"
+                    exit 0
+                fi
+                port="$STM_PORT"
+                _5l_v=$(dd_vendor_normalize "$(get_modem_meta_str 2>/dev/null || true)")
+                if [ "$_5l_v" != "quectel" ] || [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":false,"code":"5glan_unsupported","message":"Chỉ modem Quectel 5G hỗ trợ AT+QCFG=\"5glan\"!"}'
+                    exit 0
+                fi
+                _5l_lrc=0
+                _stm_acquire_card_lock "$STM_CARD_KEY" || _5l_lrc=$?
+                [ "$_5l_lrc" -eq 0 ] || { echo '{"success":false,"code":"card_busy"}'; exit 0; }
+                (
+                    if command -v flock >/dev/null 2>&1; then
+                        _lw=0
+                        while ! flock -x -n 9 2>/dev/null; do
+                            _lw=$((_lw + 1))
+                            [ "$_lw" -ge 25 ] && { echo '{"success":false,"code":"at_busy"}'; exit 0; }
+                            usleep 200000 2>/dev/null || sleep 1
+                        done
+                    fi
+                    export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1
+                    if ! stm_revalidate_card_locked "$port" "$req_card_id" "$STM_GEN_TAG"; then
+                        printf '%s\n' "$STM_ERR_JSON"; exit 0
+                    fi
+                    _5l_set=$(send_at_direct "$port" "AT+QCFG=\"5glan\",1,${_5l_req}" 2>/dev/null | tr -d '\r' || true)
+                    _5l_rb=$(send_at_direct "$port" 'AT+QCFG="5glan"' 2>/dev/null | tr -d '\r' || true)
+                    _5l_chk=$(printf '%s\n' "$_5l_rb" | sed -n 's/.*+QCFG:[[:space:]]*"5glan",1,\([01]\).*/\1/p' | head -n 1)
+                    if printf '%s\n' "$_5l_set" | grep -qx 'OK' && [ "$_5l_chk" = "$_5l_req" ]; then
+                        printf '{"success":true,"enabled":%s,"message":"Đã cập nhật Quectel 5G LAN = %s và xác nhận đọc lại!"}\n' "$([ "$_5l_req" = "1" ] && echo true || echo false)" "$_5l_req"
+                    else
+                        echo '{"success":false,"code":"5glan_apply_failed","message":"Modem không xác nhận đọc lại AT+QCFG=\"5glan\"!"}'
+                    fi
+                ) 9>"$(dd_at_lock_file_for_port "$port")"
+                _stm_release_card_lock
+                ;;
+            getEsimState)
+                _es_bin="${DD_LPAC_BIN:-/usr/bin/lpac}"
+                if [ ! -x "$_es_bin" ]; then
+                    echo '{"success":true,"installed":false,"code":"lpac_not_installed","message":"Chưa cài gói lpac (tùy chọn eSIM)."}'
+                    exit 0
+                fi
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                if ! resolve_strict_target_modem 0 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"
+                    exit 0
+                fi
+                port="$STM_PORT"
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":true,"installed":true,"available":false,"code":"no_at_port","profiles":[]}'
+                    exit 0
+                fi
+                _es_lrc=0
+                _stm_acquire_card_lock "$STM_CARD_KEY" || _es_lrc=$?
+                [ "$_es_lrc" -eq 0 ] || { echo '{"success":false,"code":"card_busy"}'; exit 0; }
+                (
+                    if command -v flock >/dev/null 2>&1; then
+                        _lw=0
+                        while ! flock -x -n 9 2>/dev/null; do
+                            _lw=$((_lw + 1))
+                            [ "$_lw" -ge 25 ] && { echo '{"success":false,"code":"at_busy"}'; exit 0; }
+                            usleep 200000 2>/dev/null || sleep 1
+                        done
+                    fi
+                    _es_info=$(LPAC_APDU=at AT_DEVICE="$port" dd_timeout_run 12 "$_es_bin" chip info 2>/dev/null | sed -E 's/LPA:1\$[^" ]+/[REDACTED]/g') || true
+                    _es_eid=$(printf '%s' "$_es_info" | grep -oE '[0-9]{32}' | head -n 1 || true)
+                    _es_list=$(LPAC_APDU=at AT_DEVICE="$port" dd_timeout_run 12 "$_es_bin" profile list 2>/dev/null | sed -E 's/LPA:1\$[^" ]+/[REDACTED]/g') || true
+                    printf '{"success":true,"installed":true,"available":%s,"eid":"%s","raw_profiles":"%s"}\n' \
+                        "$([ -n "$_es_eid" ] && echo true || echo false)" "$(json_esc "$_es_eid")" "$(json_esc "$_es_list")"
+                ) 9>"$(dd_at_lock_file_for_port "$port")"
+                _stm_release_card_lock
+                ;;
+            manageEsimProfile)
+                _es_bin="${DD_LPAC_BIN:-/usr/bin/lpac}"
+                if [ ! -x "$_es_bin" ]; then
+                    echo '{"success":false,"installed":false,"code":"lpac_not_installed","message":"Chưa cài gói lpac (tùy chọn eSIM)."}'
+                    exit 0
+                fi
+                _es_act=$(_stm_json_str action | tr -cd 'a-z')
+                _es_ic=$(_stm_json_str iccid | tr -cd '0-9A-Fa-f')
+                _es_exp_eid=$(_stm_json_str expected_eid | tr -cd '0-9')
+                _es_nick=$(_stm_json_str nickname | tr -cd 'A-Za-z0-9._ -' | cut -c1-32)
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                case "$_es_act" in
+                    enable|disable|delete|nickname) ;;
+                    *) echo '{"success":false,"code":"invalid_action","message":"Hành động eSIM không hợp lệ (enable/disable/delete/nickname)!"}'; exit 0 ;;
+                esac
+                if [ "${#_es_ic}" -lt 18 ] || [ "${#_es_ic}" -gt 22 ]; then
+                    echo '{"success":false,"code":"invalid_iccid","message":"ICCID profile eSIM không hợp lệ!"}'; exit 0
+                fi
+                if [ "${#_es_exp_eid}" -ne 32 ]; then
+                    echo '{"success":false,"code":"expected_eid_required","message":"Bắt buộc cung cấp expected_eid (32 số) khớp chip eUICC!"}'; exit 0
+                fi
+                if ! resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"
+                    exit 0
+                fi
+                port="$STM_PORT"
+                if ! acquire_sms_renew_shared_lock; then
+                    echo '{"success":false,"code":"renewal_in_progress"}'; exit 0
+                fi
+                _es_lrc=0
+                _stm_acquire_card_lock "$STM_CARD_KEY" || _es_lrc=$?
+                [ "$_es_lrc" -eq 0 ] || { echo '{"success":false,"code":"card_busy"}'; exit 0; }
+                (
+                    if command -v flock >/dev/null 2>&1; then
+                        _lw=0
+                        while ! flock -x -n 9 2>/dev/null; do
+                            _lw=$((_lw + 1))
+                            [ "$_lw" -ge 25 ] && { echo '{"success":false,"code":"at_busy"}'; exit 0; }
+                            usleep 200000 2>/dev/null || sleep 1
+                        done
+                    fi
+                    export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1
+                    if ! stm_revalidate_card_locked "$port" "$req_card_id" "$STM_GEN_TAG"; then
+                        printf '%s\n' "$STM_ERR_JSON"; exit 0
+                    fi
+                    _es_live_eid=$(LPAC_APDU=at AT_DEVICE="$port" dd_timeout_run 10 "$_es_bin" chip info 2>/dev/null | grep -oE '[0-9]{32}' | head -n 1 || true)
+                    if [ "$_es_live_eid" != "$_es_exp_eid" ]; then
+                        echo '{"success":false,"code":"eid_mismatch","message":"EID chip eUICC không khớp — đã hủy thao tác an toàn!"}'
+                        exit 0
+                    fi
+                    if [ "$_es_act" = "nickname" ] && [ -z "$_es_nick" ]; then
+                        echo '{"success":false,"code":"invalid_nickname","message":"Tên gợi nhớ eSIM không được để trống!"}'
+                        exit 0
+                    fi
+                    _es_rc=0
+                    if [ "$_es_act" = "nickname" ]; then
+                        _es_raw=$(LPAC_APDU=at AT_DEVICE="$port" dd_timeout_run 15 "$_es_bin" profile nickname "$_es_ic" "$_es_nick" 2>&1) || _es_rc=$?
+                    else
+                        _es_raw=$(LPAC_APDU=at AT_DEVICE="$port" dd_timeout_run 15 "$_es_bin" profile "$_es_act" "$_es_ic" 2>&1) || _es_rc=$?
+                    fi
+                    _es_out=$(printf '%s' "$_es_raw" | sed -E 's/LPA:1\$[^"[:space:]]+/[REDACTED]/g')
+                    if [ "$_es_rc" -ne 0 ]; then
+                        printf '{"success":false,"code":"lpac_op_failed","message":"Thao tác eSIM thất bại (rc=%d)."}\n' "$_es_rc"
+                        exit 0
+                    fi
+                    if printf '%s' "$_es_raw" | grep -qE '"code"[[:space:]]*:[[:space:]]*-?[1-9]'; then
+                        echo '{"success":false,"code":"lpac_op_failed","message":"lpac trả về mã lỗi trong dữ liệu JSON!"}'
+                        exit 0
+                    fi
+                    _es_rb_rc=0
+                    _es_rb_raw=$(LPAC_APDU=at AT_DEVICE="$port" dd_timeout_run 12 "$_es_bin" profile list 2>&1) || _es_rb_rc=$?
+                    if [ "$_es_rb_rc" -ne 0 ]; then
+                        echo '{"success":false,"code":"lpac_verify_failed","message":"Không đọc lại được danh sách profile eSIM để xác nhận!"}'
+                        exit 0
+                    fi
+                    _es_ok_rb=0
+                    if [ "$_es_act" = "nickname" ] && [ -z "$_es_nick" ]; then
+                        _es_ok_rb=0
+                    else
+                        printf '%s' "$_es_rb_raw" | awk -v act="$_es_act" -v ic="$_es_ic" -v nk="$_es_nick" '
+                            BEGIN { RS="}"; seen=0; ok=0 }
+                            {
+                                rec=$0
+                                sub(/.*\{/, "", rec)
+                                if (index(rec, "\"iccid\"") == 0) next
+                                cur_ic=rec
+                                if (!match(cur_ic, /"iccid"[[:space:]]*:[[:space:]]*"[0-9A-Fa-f]+"/)) next
+                                val=substr(cur_ic, RSTART, RLENGTH)
+                                sub(/^[^"]*"iccid"[[:space:]]*:[[:space:]]*"/, "", val); sub(/"$/, "", val)
+                                if (val != ic) next
+                                seen=1
+                                if (act == "enable" || act == "disable") {
+                                    want=(act == "enable") ? "enabled" : "disabled"
+                                    if (match(rec, /"profileState"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                                        sv=substr(rec, RSTART, RLENGTH)
+                                        sub(/^[^"]*"profileState"[[:space:]]*:[[:space:]]*"/, "", sv); sub(/"$/, "", sv)
+                                        if (sv == want) ok=1
+                                    }
+                                } else if (act == "nickname") {
+                                    if (match(rec, /"profileNickname"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
+                                        nv=substr(rec, RSTART, RLENGTH)
+                                        sub(/^[^"]*"profileNickname"[[:space:]]*:[[:space:]]*"/, "", nv); sub(/"$/, "", nv)
+                                        if (nv == nk) ok=1
+                                    }
+                                }
+                            }
+                            END {
+                                if (act == "delete") exit (seen == 0 ? 0 : 1)
+                                exit (ok == 1 ? 0 : 1)
+                            }
+                        ' 2>/dev/null && _es_ok_rb=1
+                    fi
+                    if [ "$_es_ok_rb" -eq 1 ]; then
+                        printf '{"success":true,"action":"%s","iccid":"%s","message":"Đã thực hiện %s profile eSIM và xác nhận đọc lại!"}\n' "$(json_esc "$_es_act")" "$(json_esc "$_es_ic")" "$(json_esc "$_es_act")"
+                    else
+                        printf '{"success":false,"code":"lpac_verify_failed","message":"Trạng thái profile eSIM đọc lại chưa khớp (%s)."}\n' "$(json_esc "$_es_act")"
+                    fi
+                ) 9>"$(dd_at_lock_file_for_port "$port")"
+                _stm_release_card_lock
                 ;;
         esac
         ;;

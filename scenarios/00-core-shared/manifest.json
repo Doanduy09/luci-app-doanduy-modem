@@ -69,6 +69,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_catalog.sh",
+      "router": "/usr/lib/doanduy_modem_catalog.sh",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh",
       "router": "/usr/lib/doanduy_modem_common.sh",
       "mode": "644"

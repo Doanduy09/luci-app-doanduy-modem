@@ -22,6 +22,12 @@ var callGetUsbMode      = rpc.declare({ object: 'luci.sms-status', method: 'getU
 var callSetUsbMode      = rpc.declare({ object: 'luci.sms-status', method: 'setUsbMode', params: ['mode', 'confirm', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
 var callSwitchSimSlot   = rpc.declare({ object: 'luci.sms-status', method: 'switchSimSlot', params: ['slot', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
 var callSendUSSD        = rpc.declare({ object: 'luci.sms-status', method: 'sendUSSD', params: ['code', 'action', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
+var callGetPowerCaps    = rpc.declare({ object: 'luci.sms-status', method: 'getPowerCaps', params: ['iface', 'expected_card_id', 'port'], expect: { } });
+var callHardPowerCycle  = rpc.declare({ object: 'luci.sms-status', method: 'hardPowerCycleModem', params: ['confirm', 'ack_shared_slots', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
+var callRunAtPreset     = rpc.declare({ object: 'luci.sms-status', method: 'runAtPreset', params: ['preset_id', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
+var callGet5gLan        = rpc.declare({ object: 'luci.sms-status', method: 'get5gLan', params: ['iface', 'expected_card_id', 'port'], expect: { } });
+var callSet5gLan        = rpc.declare({ object: 'luci.sms-status', method: 'set5gLan', params: ['enabled', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
+var callGetEsimState    = rpc.declare({ object: 'luci.sms-status', method: 'getEsimState', params: ['iface', 'expected_card_id', 'port'], expect: { } });
 var callGetRfStatus     = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
 var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
 var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
@@ -1654,6 +1660,102 @@ return baseclass.extend({
             atRespBox
         ]);
 
+        // [r225] Hardware GPIO Power Recovery + Quectel 5G LAN / Read-Only AT Presets + Optional lpac eSIM Discovery
+        var pwrInfoEl = E('div', { style: 'font-size: 12px; color: #475569; margin-bottom: 8px;' }, ['Nhấn "Kiểm Tra" để xem hồ sơ nguồn GPIO theo board.']);
+        var pwrCheckBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px; font-weight: 700;',
+            click: function() {
+                callGetPowerCaps(selectedIface || '', selectedCardId || '', savedActivePort || '').then(function(res) {
+                    if (!res || !res.supported) {
+                        pwrInfoEl.textContent = 'Board (' + ((res && res.board_id) || '?') + ') chưa có hồ sơ GPIO an toàn cho khe ' + ((res && res.slot_id) || '?') + '.';
+                        return;
+                    }
+                    pwrInfoEl.textContent = 'Rail: ' + res.rail_id + ' (' + res.control_kind + ') | Dùng chung: ' + (res.shared_rail_occupied ? ('CÓ — ' + res.shared_slots) : 'Không') + ' | Cooldown: ' + (res.cooldown_remaining_s || 0) + 's';
+                }).catch(function(e) { pwrInfoEl.textContent = 'Lỗi: ' + String(e); });
+            }
+        }, '🔎 Kiểm Tra');
+        var pwrCycleBtn = E('button', {
+            class: 'btn cbi-button cbi-button-negative',
+            style: 'font-size: 12px; font-weight: 700;',
+            click: function() {
+                var ack = window.confirm('Thực hiện chu kỳ nguồn cứng (GPIO/Reset) cho khe modem đang chọn?');
+                if (!ack) return;
+                callHardPowerCycle('1', '', selectedIface || '', selectedCardId || '', savedActivePort || '', selectedGenTag || '').then(function(res) {
+                    pwrInfoEl.textContent = (res && res.message) || JSON.stringify(res);
+                }).catch(function(e) { pwrInfoEl.textContent = 'Lỗi: ' + String(e); });
+            }
+        }, '⚡ Cắt Nguồn Cứng');
+        var powerGpioSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 6px; color: #1e293b;' }, ['🔌 Nguồn Cứng GPIO Theo Board (r226):']),
+            pwrInfoEl,
+            E('div', { style: 'display: flex; gap: 8px; flex-wrap: wrap;' }, [pwrCheckBtn, pwrCycleBtn])
+        ]);
+
+        var presetSel = E('select', { class: 'cbi-input-select', style: 'height: 32px; font-size: 12px; border-radius: 6px;' }, [
+            E('option', { value: 'read_firmware' }, ['Firmware / ATI']),
+            E('option', { value: 'read_signal_quality' }, ['Chất lượng sóng']),
+            E('option', { value: 'read_registration' }, ['Trạng thái đăng ký']),
+            E('option', { value: 'read_ca_info' }, ['Carrier Aggregation']),
+            E('option', { value: 'read_usb_mode' }, ['Chế độ USB hiện tại']),
+            E('option', { value: 'read_sim_slot' }, ['Khay SIM hiện tại']),
+            E('option', { value: 'read_temp_volt' }, ['Nhiệt độ / Điện áp'])
+        ]);
+        var presetRunBtn = E('button', {
+            class: 'btn cbi-button cbi-button-action',
+            style: 'font-size: 12px; font-weight: 700;',
+            click: function() {
+                callRunAtPreset(presetSel.value, selectedIface || '', selectedCardId || '', savedActivePort || '', selectedGenTag || '').then(function(res) {
+                    atRespBox.textContent = (res && res.success) ? ('[' + res.vendor + ' ' + res.command + ']\n' + (res.response || '')) : ((res && res.message) || 'Không hỗ trợ');
+                }).catch(function(e) { atRespBox.textContent = 'Lỗi preset: ' + String(e); });
+            }
+        }, '▶ Chạy');
+        var lan5gStatusEl = E('span', { style: 'font-size: 12px; color: #475569;' }, ['Quectel 5G LAN: --']);
+        var lan5gCheckBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px;',
+            click: function() {
+                callGet5gLan(selectedIface || '', selectedCardId || '', savedActivePort || '').then(function(res) {
+                    lan5gStatusEl.textContent = (res && res.supported) ? ('Quectel 5G LAN: ' + (res.enabled ? 'BẬT' : 'TẮT')) : 'Quectel 5G LAN: Không hỗ trợ';
+                }).catch(function() { lan5gStatusEl.textContent = 'Quectel 5G LAN: Lỗi'; });
+            }
+        }, 'Kiểm tra');
+        var lan5gToggleBtn = E('button', {
+            class: 'btn cbi-button cbi-button-apply',
+            style: 'font-size: 12px;',
+            click: function() {
+                var want = (lan5gStatusEl.textContent.indexOf('BẬT') !== -1) ? '0' : '1';
+                callSet5gLan(want, selectedIface || '', selectedCardId || '', savedActivePort || '', selectedGenTag || '').then(function(res) {
+                    lan5gStatusEl.textContent = (res && res.success) ? ('Quectel 5G LAN: ' + (res.enabled ? 'BẬT' : 'TẮT')) : ((res && res.message) || 'Lỗi');
+                }).catch(function(e) { lan5gStatusEl.textContent = 'Lỗi: ' + String(e); });
+            }
+        }, 'Bật/Tắt');
+        var presetLanSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 6px; color: #1e293b;' }, ['🧰 Chẩn Đoán An Toàn & 5G LAN:']),
+            E('div', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px;' }, [presetSel, presetRunBtn]),
+            E('div', { style: 'display: flex; gap: 6px; align-items: center; flex-wrap: wrap;' }, [lan5gStatusEl, lan5gCheckBtn, lan5gToggleBtn])
+        ]);
+
+        var esimInfoEl = E('div', { style: 'font-size: 12px; color: #475569; margin-bottom: 8px;' }, ['Nhấn "Quét eSIM" để kiểm tra chip eUICC (yêu cầu gói tùy chọn lpac).']);
+        var esimScanBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px; font-weight: 700;',
+            click: function() {
+                callGetEsimState(selectedIface || '', selectedCardId || '', savedActivePort || '').then(function(res) {
+                    if (!res || !res.installed) {
+                        esimInfoEl.textContent = 'Chưa cài gói lpac (tùy chọn eSIM) trên router.';
+                        return;
+                    }
+                    esimInfoEl.textContent = res.eid ? ('EID: ' + res.eid) : 'Không đọc được EID chip eUICC trên cổng AT hiện tại.';
+                }).catch(function(e) { esimInfoEl.textContent = 'Lỗi: ' + String(e); });
+            }
+        }, '📶 Quét eSIM (lpac)');
+        var esimSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 6px; color: #1e293b;' }, ['💳 eSIM / eUICC (lpac Tùy Chọn):']),
+            esimInfoEl,
+            E('div', { style: 'display: flex; gap: 8px;' }, [esimScanBtn])
+        ]);
+
         var modemChildren = ctx.embeddedInMergedTab ? [] : [
             E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, '📶 Modem 5G, Băng Tần & Lệnh AT')
         ];
@@ -1695,6 +1797,11 @@ return baseclass.extend({
                 usbModeSection,
                 simSlotSection,
                 ussdSection
+            ]),
+            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; margin-bottom: 14px;' }, [
+                powerGpioSection,
+                presetLanSection,
+                esimSection
             ]),
             atTerminalSection,
             pwRedirectBanner

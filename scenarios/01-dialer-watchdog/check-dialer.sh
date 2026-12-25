@@ -404,4 +404,82 @@ grep -q 'AT+GTCELLLOCK=0' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchd
 	)
 )
 
-echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl, ttyACM unpark, r217 vendor/AT-allowlist, r224 T02-T04 & Codex P1-2/P1-3/P1-4/P2-8 checks passed."
+# r225 T17: Restricted D2 Dedicated Bridge eligibility (rejects raw_ip QMI, QMAP mux, br-lan, Auto-Mesh, Multi-WAN; accepts dedicated Ethernet)
+(
+	_t17=$(mktemp -d /tmp/dd_t17.XXXXXX)
+	mkdir -p "$_t17/sys/class/net/wwan_q/qmi" "$_t17/sys/class/net/usb_eth" "$_t17/sys/class/net/eth2" "$_t17/sys/class/net/lan1" "$_t17/sys/class/net/br-lan" "$_t17/cfg"
+	printf 'Y\n' > "$_t17/sys/class/net/wwan_q/qmi/raw_ip"
+	printf '1\n' > "$_t17/sys/class/net/usb_eth/type"
+	ln -s "$_t17/sys/class/net/br-lan" "$_t17/sys/class/net/lan1/master"
+	printf 'option device eth3\n' > "$_t17/cfg/doanduy_mesh"
+	printf 'option iface eth4\n' > "$_t17/cfg/doanduy_mwan"
+	mkdir -p "$_t17/sys/class/net/eth3" "$_t17/sys/class/net/eth4"
+	awk '/^dd_passthrough_check_eligible\(\)/,/^dd_passthrough_teardown\(\)/' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh | sed '$d' > "$_t17/pt.sh"
+	. "$_t17/pt.sh"
+	! WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" dd_passthrough_check_eligible wwan_q eth2 >/dev/null 2>&1 || { echo "T17 FAIL: raw_ip QMI must reject" >&2; exit 1; }
+	! WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" qmap_mux=1 dd_passthrough_check_eligible usb_eth eth2 >/dev/null 2>&1 || { echo "T17 FAIL: qmap_mux must reject" >&2; exit 1; }
+	! WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" dd_passthrough_check_eligible usb_eth lan1 >/dev/null 2>&1 || { echo "T17 FAIL: br-lan port must reject" >&2; exit 1; }
+	! WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" dd_passthrough_check_eligible usb_eth eth3 >/dev/null 2>&1 || { echo "T17 FAIL: Auto-Mesh port must reject" >&2; exit 1; }
+	! WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" dd_passthrough_check_eligible usb_eth eth4 >/dev/null 2>&1 || { echo "T17 FAIL: Multi-WAN port must reject" >&2; exit 1; }
+	WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" dd_passthrough_check_eligible usb_eth eth2 >/dev/null 2>&1 || { echo "T17 FAIL: dedicated eth2 must pass" >&2; exit 1; }
+	awk '/^_dd_valid_ipv4_cidr\(\)/,/^bind_usb_option_driver\(\)/' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh | sed '$d' > "$_t17/pt_full.sh"
+	. "$_t17/pt_full.sh"
+	: > "$_t17/cfg/network"
+	_t17_nft="$_t17/nft.rules"
+	_t17_nft_log="$_t17/nft.log"
+	: > "$_t17_nft_log"
+	nft() {
+		printf '%s\n' "$*" >> "$_t17_nft_log"
+		[ "$1" = "-f" ] && cat > "$_t17_nft"
+		return 0
+	}
+	ip() { return 0; }
+	logger() { :; }
+	_t17_reload_ok() {
+		mkdir -p "$_t17/sys/class/net/ptwwan_pt/brif/usb_eth" "$_t17/sys/class/net/ptwwan_pt/brif/eth2"
+		return 0
+	}
+	_t17_reload_fail() { return 1; }
+	_t17_tx_fail() { return 1; }
+	_t17_tx_ok() {
+		printf "config device 'dd_ptbr_wwan_pt'\n\toption doanduy_pt_owner 'wwan_pt'\n" > "$_t17/cfg/network"
+		return 0
+	}
+	# (6a) Reject invalid mgmt_ip (/32 host)
+	! WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" DD_PT_NETIFD_RELOAD="_t17_reload_ok" dd_passthrough_setup wwan_pt usb_eth eth2 "192.168.250.1/32" >/dev/null 2>&1 || { echo "T17 FAIL: /32 mgmt_ip must fail" >&2; exit 1; }
+	# (6b) Failed UCI tx -> cleans up nft table & returns error
+	doanduy_uci_tx_commit() { return 1; }
+	: > "$_t17_nft_log"
+	_t17_e=$(WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" DD_PT_NETIFD_RELOAD="_t17_reload_ok" DD_PT_VERIFY_TRIES=2 dd_passthrough_setup wwan_pt usb_eth eth2 "192.168.250.1/24" || true)
+	[ "$_t17_e" = "error|passthrough_uci_tx_failed" ] || { echo "T17 FAIL: uci tx fail got $_t17_e" >&2; exit 1; }
+	grep -q 'delete table bridge doanduy_pt_wwan_pt' "$_t17_nft_log" || { echo "T17 FAIL: uci tx fail must clean nft table" >&2; exit 1; }
+	# (6c) Valid setup -> verifies downstream-only management boundary (P1-07)
+	doanduy_uci_tx_commit() { _t17_tx_ok; }
+	: > "$_t17_nft_log"
+	_t17_ok=$(WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" DD_PT_NETIFD_RELOAD="_t17_reload_ok" DD_PT_VERIFY_TRIES=2 dd_passthrough_setup wwan_pt usb_eth eth2 "192.168.250.1/24" || true)
+	case "$_t17_ok" in ok\|ptwwan_pt\|*) ;; *) echo "T17 FAIL: setup ok failed: $_t17_ok" >&2; exit 1 ;; esac
+	grep -q 'policy accept;' "$_t17_nft" || { echo "T17 FAIL: bridge chains must use policy accept" >&2; exit 1; }
+	! grep -q 'policy drop;' "$_t17_nft" || { echo "T17 FAIL: bridge chains must NEVER use policy drop" >&2; exit 1; }
+	grep -q 'ibrname "ptwwan_pt" iifname "usb_eth" drop' "$_t17_nft" || { echo "T17 FAIL: modem-facing ingress must be dropped" >&2; exit 1; }
+	grep -q 'ibrname "ptwwan_pt" iifname "eth2" ip daddr 192.168.250.1 tcp dport { 22, 80, 443 } accept' "$_t17_nft" || { echo "T17 FAIL: mgmt accept must bind pt_port" >&2; exit 1; }
+	grep -q 'udp dport { 67, 68 } drop' "$_t17_nft" || { echo "T17 FAIL: must drop DHCP leak on passthrough bridge" >&2; exit 1; }
+	# (6d) Teardown MUST keep nft table active while bridge remains in sysfs!
+	: > "$_t17_nft_log"
+	if WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" DD_PT_NETIFD_RELOAD="_t17_reload_fail" DD_PT_TEARDOWN_TRIES=1 dd_passthrough_teardown wwan_pt >/dev/null 2>&1; then
+		echo "T17 FAIL: teardown must fail when bridge stays in sysfs" >&2; exit 1
+	fi
+	! grep -q 'delete table bridge doanduy_pt_wwan_pt' "$_t17_nft_log" || { echo "T17 FAIL: MUST NOT delete nft while bridge still exists!" >&2; exit 1; }
+	# (6e) Once bridge is absent from sysfs, teardown deletes nft table!
+	rm -rf "$_t17/sys/class/net/ptwwan_pt"
+	WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" DD_PT_NETIFD_RELOAD="_t17_tx_ok" DD_PT_TEARDOWN_TRIES=1 dd_passthrough_teardown wwan_pt >/dev/null 2>&1 || { echo "T17 FAIL: teardown after bridge gone failed" >&2; exit 1; }
+	grep -q 'delete table bridge doanduy_pt_wwan_pt' "$_t17_nft_log" || { echo "T17 FAIL: teardown must delete nft once bridge gone" >&2; exit 1; }
+	# (6f) Failed netifd apply (bridge missing in sysfs) -> returns passthrough_bridge_not_applied
+	: > "$_t17/cfg/network"
+	_t17_na=$(WWAN_SYSFS="$_t17/sys" DOANDUY_UCI_CFG_DIR="$_t17/cfg" DD_PT_NETIFD_RELOAD="_t17_tx_ok" DD_PT_VERIFY_TRIES=1 dd_passthrough_setup wwan_pt usb_eth eth2 "192.168.250.1/24" || true)
+	[ "$_t17_na" = "error|passthrough_bridge_not_applied" ] || { echo "T17 FAIL: missing brif got $_t17_na" >&2; exit 1; }
+	rm -rf "$_t17"
+	# Verify option_driver=0 exclusion present in dialer bind_usb_option_driver
+	grep -q '2c7c:0801|1782:4e00|305a:1404|1e0e:9011' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh
+)
+
+echo "PASS: 01-dialer-watchdog Track M2 XMM PCIe iosm, USB NCM teardown/CGDATA guard, modem_ctrl, ttyACM unpark, r217 vendor/AT-allowlist, r224 T02-T04 & r225 T17 checks passed."

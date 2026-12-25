@@ -160,6 +160,23 @@ return network.registerProtocol('duydoan5g', {
 		o.description = _('Cho phép thử APN theo MCC/MNC/SPN, APN gốc CID 1 và APN mặc định mạng nếu APN rỗng hoặc bị từ chối. Tắt nếu dùng APN riêng doanh nghiệp.');
 		o.default = '0';
 		o.rmempty = true;
+
+		o = s.taboption('advanced', form.ListValue, 'passthrough_mode', _('Chế độ Bridge / IP Passthrough (D2 Cô lập)'));
+		o.value('off', _('Tắt — Chế độ Router thường (Mặc định)'));
+		o.value('dedicated_bridge', _('Dedicated Bridge (Chỉ cổng Ethernet riêng biệt, KHÔNG đụng br-lan/Mesh/Multi-WAN)'));
+		o.default = 'off';
+		o.rmempty = true;
+
+		o = s.taboption('advanced', form.Value, 'passthrough_port', _('Cổng vật lý Dedicated Bridge'));
+		o.depends('passthrough_mode', 'dedicated_bridge');
+		o.placeholder = 'eth2 / lan4';
+		o.description = _('Chỉ chấp nhận cổng Ethernet rời chưa thuộc br-lan, Auto-Mesh hoặc Multi-WAN.');
+		o.rmempty = true;
+
+		o = s.taboption('advanced', form.Value, 'passthrough_mgmt_ip', _('IP quản trị cô lập tùy chọn (CIDR)'));
+		o.depends('passthrough_mode', 'dedicated_bridge');
+		o.placeholder = '192.168.225.1/30';
+		o.rmempty = true;
 	}
 });
 // [/VERIFIED-GOLDEN]

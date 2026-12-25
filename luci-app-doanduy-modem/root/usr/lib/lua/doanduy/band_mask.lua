@@ -110,6 +110,45 @@ function M.bands_to_lohi64(spec)
 	return M.bands_to_hex(table.concat(lo, ","), 1, 0), M.bands_to_hex(table.concat(hi, ","), 1, 0)
 end
 
+-- Split bands 1..64 into OpenLuat AT*BAND 32-bit decimal pair: high32 (33..64), low32 (1..32).
+-- Output order is high32,low32. Regression vector: "1,3,34,41" -> "258,5".
+function M.bands_to_lohi32(spec)
+	local lo, hi = 0, 0
+	local seen_lo, seen_hi = {}, {}
+	for tok in tostring(spec or ""):gmatch("%d+") do
+		local b = tonumber(tok)
+		if b and b >= 1 and b <= 32 and not seen_lo[b] then
+			seen_lo[b] = true
+			lo = lo + (2 ^ (b - 1))
+		elseif b and b >= 33 and b <= 64 and not seen_hi[b] then
+			seen_hi[b] = true
+			hi = hi + (2 ^ (b - 33))
+		end
+	end
+	return string.format("%.0f", hi), string.format("%.0f", lo)
+end
+
+function M.lohi32_to_bands(hi_s, lo_s)
+	local hi = tonumber(hi_s)
+	local lo = tonumber(lo_s)
+	if not hi or not lo or hi < 0 or lo < 0 or hi > 4294967295 or lo > 4294967295 then
+		return nil
+	end
+	if hi ~= math.floor(hi) or lo ~= math.floor(lo) then
+		return nil
+	end
+	local out = {}
+	for i = 0, 31 do
+		local bit = 2 ^ i
+		if math.floor(lo / bit) % 2 == 1 then out[#out + 1] = tostring(i + 1) end
+	end
+	for i = 0, 31 do
+		local bit = 2 ^ i
+		if math.floor(hi / bit) % 2 == 1 then out[#out + 1] = tostring(i + 33) end
+	end
+	return table.concat(out, ",")
+end
+
 function M.selftest()
 	local cases = {
 		{ "1", "1" },
@@ -139,6 +178,15 @@ function M.selftest()
 		io.stderr:write(string.format("FAIL lohi64: lo=%s hi=%s\n", lo, hi))
 		return false
 	end
+	local hi32, lo32 = M.bands_to_lohi32("1,3,34,41")
+	if hi32 ~= "258" or lo32 ~= "5" then
+		io.stderr:write(string.format("FAIL lohi32: got %s,%s want 258,5\n", tostring(hi32), tostring(lo32)))
+		return false
+	end
+	if M.lohi32_to_bands("258", "5") ~= "1,3,34,41" then
+		io.stderr:write("FAIL from-lohi32\n")
+		return false
+	end
 	if not M.hex_equal("0x00008000000000000000", "8000000000000000") then
 		io.stderr:write("FAIL hex_equal\n")
 		return false
@@ -150,7 +198,7 @@ if arg and arg[0] and arg[0]:find("band_mask", 1, true) then
 	local cmd = arg[1]
 	if cmd == "--selftest" then
 		if M.selftest() then
-			print("BAND_MASK SELFTEST OK (9 cases + lohi64)")
+			print("BAND_MASK SELFTEST OK (9 cases + lohi64 + lohi32)")
 			os.exit(0)
 		end
 		os.exit(1)
@@ -161,10 +209,17 @@ if arg and arg[0] and arg[0]:find("band_mask", 1, true) then
 	elseif cmd == "--lohi64" then
 		local lo, hi = M.bands_to_lohi64(arg[2] or "")
 		print(lo .. "|" .. hi)
+	elseif cmd == "--lohi32" then
+		local hi, lo = M.bands_to_lohi32(arg[2] or "")
+		print(hi .. "," .. lo)
+	elseif cmd == "--from-lohi32" then
+		local c = M.lohi32_to_bands(arg[2] or "", arg[3] or "")
+		if not c then os.exit(1) end
+		print(c)
 	elseif cmd == "--equal" then
 		os.exit(M.hex_equal(arg[2] or "", arg[3] or "") and 0 or 1)
 	else
-		io.stderr:write("Usage: band_mask.lua [--selftest|--encode <csv> [base] [width]|--decode <hex> [base]|--lohi64 <csv>|--equal <a> <b>]\n")
+		io.stderr:write("Usage: band_mask.lua [--selftest|--encode <csv> [base] [width]|--decode <hex> [base]|--lohi64 <csv>|--lohi32 <csv>|--from-lohi32 <hi> <lo>|--equal <a> <b>]\n")
 		os.exit(2)
 	end
 end

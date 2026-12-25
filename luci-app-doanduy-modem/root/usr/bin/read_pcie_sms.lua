@@ -1180,12 +1180,32 @@ local function write_inbox_json(final_list, meta)
         for _, v in ipairs(ids_list) do id_strs[#id_strs + 1] = tostring(v) end
         local idx_csv = table.concat(id_strs, ",")
         local fp = compute_sms_fingerprint(st_code, m.sender, m.timestamp, m.body)
+        if backend == "mbim" then
+            local ok_m, mqs_fp = pcall(require, "doanduy.mbim_qmi_sms")
+            if ok_m and mqs_fp and type(mqs_fp.compute_raw_pdu_fingerprint) == "function" then
+                local ritems = {}
+                if type(m.raw_pdus) == "table" and #m.raw_pdus > 0 then
+                    ritems = m.raw_pdus
+                elseif m.raw_pdu then
+                    ritems = { { index = tonumber(m.id, 10) or 0, pdu_hex = m.raw_pdu } }
+                end
+                if #ritems > 0 then
+                    fp = mqs_fp.compute_raw_pdu_fingerprint(ritems)
+                end
+            end
+        end
         local ps_json = ""
         if type(m.part_slots) == "table" and #m.part_slots > 0 then
             local p_items = {}
             for _, ps in ipairs(m.part_slots) do
                 local ps_st = norm_store_code(ps.storage or st_code)
                 local pfp = compute_sms_fingerprint(ps_st, ps.sender or m.sender, ps.timestamp or "", ps.body or "")
+                if backend == "mbim" and ps.raw_pdu then
+                    local ok_m2, mqs_fp2 = pcall(require, "doanduy.mbim_qmi_sms")
+                    if ok_m2 and mqs_fp2 and type(mqs_fp2.compute_raw_pdu_fingerprint) == "function" then
+                        pfp = mqs_fp2.compute_raw_pdu_fingerprint({ { index = tonumber(ps.id, 10) or 0, pdu_hex = ps.raw_pdu } })
+                    end
+                end
                 p_items[#p_items + 1] = string.format(
                     '{"id":"%s","store":"%s","part":%d,"datetime":"%s","fingerprint":"%s","body":"%s"}',
                     json_esc_str(tostring(ps.id or "")),
@@ -1350,6 +1370,7 @@ local function group_messages(raw_messages)
                         timestamp = rec.timestamp,
                         utc_epoch = rec.utc_epoch,
                         body = rec.body,
+                        raw_pdu = rec.raw_pdu,
                         ambiguous_multipart = true
                     })
                 end
@@ -1374,6 +1395,12 @@ local function group_messages(raw_messages)
                 -- Track per-slot part metadata (store + id + fingerprint) whenever multi-slot or cross-storage!
                 local is_loose = (#g.ids > 1) or (#missing_parts > 0)
                 local p_slots = {}
+                local r_pdus = {}
+                for _, rec in ipairs(g.raw_records) do
+                    if rec.raw_pdu then
+                        r_pdus[#r_pdus + 1] = { index = tonumber(rec.id, 10) or 0, pdu_hex = rec.raw_pdu }
+                    end
+                end
                 if #g.raw_records > 1 or (#missing_parts > 0 and #g.raw_records >= 1) then
                     for _, rec in ipairs(g.raw_records) do
                         p_slots[#p_slots + 1] = {
@@ -1382,7 +1409,8 @@ local function group_messages(raw_messages)
                             part = tonumber(rec.part, 10) or 0,
                             sender = rec.sender,
                             timestamp = rec.timestamp,
-                            body = rec.body
+                            body = rec.body,
+                            raw_pdu = rec.raw_pdu
                         }
                     end
                     table.sort(p_slots, function(a, b)
@@ -1401,7 +1429,8 @@ local function group_messages(raw_messages)
                     loose_multipart = is_loose,
                     total_parts = tot_p,
                     missing_parts = missing_parts,
-                    part_slots = p_slots
+                    part_slots = p_slots,
+                    raw_pdus = r_pdus
                 })
             end
         end
@@ -2589,14 +2618,15 @@ export _QMI_FLOCKED_DEV="$1"
 shift
 exec "$@"
 ]]
+    local lua_bin = (arg and type(arg[-1]) == "string" and #arg[-1] > 0) and arg[-1] or "/usr/bin/lua"
     if type(nixio.exec) == "function" then
         local _unpack = unpack or table.unpack
-        local eargs = { "-c", wrapper, "_", lock_file, qdev, "/usr/bin/lua", arg[0] }
+        local eargs = { "-c", wrapper, "_", lock_file, qdev, lua_bin, arg[0] }
         for k = 1, #arg do eargs[#eargs + 1] = arg[k] end
         nixio.exec("/bin/sh", _unpack(eargs))
     end
     local function sh_q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
-    local qargs = { sh_q("/usr/bin/lua"), sh_q(arg[0]) }
+    local qargs = { sh_q(lua_bin), sh_q(arg[0]) }
     for k = 1, #arg do qargs[#qargs + 1] = sh_q(arg[k]) end
     local cmd = string.format("/bin/sh -c %s _ %s %s %s", sh_q(wrapper), sh_q(lock_file), sh_q(qdev), table.concat(qargs, " "))
     local rc = os.execute(cmd)
@@ -4845,6 +4875,35 @@ while i <= #arg do
         mode = "ussd"
         ext.ussd_cancel = true
         i = i + 1
+    elseif a == "--qmi-send" then
+        mode = "qmi_send"
+        sms_dest = arg[i + 1]
+        sms_body = arg[i + 2]
+        i = i + 3
+    elseif a == "--mbim-dev" then
+        ext.mbim_dev = arg[i + 1]
+        i = i + 2
+    elseif a == "--mbim-read" then
+        mode = "mbim_read"
+        i = i + 1
+    elseif a == "--mbim-send" then
+        mode = "mbim_send"
+        sms_dest = arg[i + 1]
+        sms_body = arg[i + 2]
+        i = i + 3
+    elseif a == "--mbim-delete" then
+        mode = "mbim_delete"
+        del_indices = arg[i + 1]
+        i = i + 2
+    elseif a == "--mbim-bearer-active" then
+        ext.mbim_allow_open_close = false
+        i = i + 1
+    elseif a == "--mbim-allow-open-close" then
+        ext.mbim_allow_open_close = true
+        i = i + 1
+    elseif a == "--require-iccid" then
+        ext.require_iccid = true
+        i = i + 1
     elseif a == "--on-ack-marker" then ack_marker_arg = arg[i + 1]; i = i + 2
     elseif a == "--ack-tx-id" then ack_tx_id_arg = arg[i + 1]; i = i + 2
     elseif a == "--at-timeout" then at_timeout_arg = tonumber(arg[i + 1], 10) or 3000; i = i + 2
@@ -5249,6 +5308,392 @@ elseif mode == "read_tsv" then
         ok_r, rc_r = read_at_sms(at_port, true, expect_iccid_arg, expect_sysfs_arg)
     end
     os.exit(ok_r and 0 or (rc_r or 1))
+elseif mode == "qmi_send" then
+    local qdev = port_arg
+    if not qdev or not qdev:match("^/dev/[A-Za-z0-9_.-]+$") then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"no_qmi_device"}\n')
+        os.exit(2)
+    end
+    if not sms_dest or not sms_body or #(tostring(sms_dest):gsub("[^%d]", "")) < 3 then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"invalid_args"}\n')
+        os.exit(2)
+    end
+    if ext.require_iccid and (not expect_sysfs_arg or #expect_sysfs_arg == 0) then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"missing_sysfs_identity"}\n')
+        os.exit(79)
+    end
+    local pdus, pdu_err = build_ucs2_pdus(sms_dest, sms_body, false)
+    if not pdus or #pdus == 0 then
+        io.write(string.format('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"%s"}\n', json_esc_str(pdu_err or "empty_pdu")))
+        os.exit(2)
+    end
+    package.path = "/usr/lib/lua/?.lua;./luci-app-doanduy-modem/root/usr/lib/lua/?.lua;" .. package.path
+    local mqs = require("doanduy.mbim_qmi_sms")
+    local out_res = nil
+    local sess_rc = run_qmi_session(qdev, expect_sysfs_arg, expect_iccid_arg, function(qfd, wms_cid, next_tx, live_sysfs, _, verify_iccid_fn, gen_tag)
+        if expect_tgen_arg and #expect_tgen_arg > 0 and not str_id_eq(gen_tag, expect_tgen_arg, 1) then
+            out_res = { ok = false, state = "not_submitted", submitted = 0, total = #pdus, error = "modem_identity_mismatch" }
+            return 79
+        end
+        local anchor_iccid = verify_iccid_fn()
+        if not anchor_iccid or #anchor_iccid < 10 then
+            out_res = { ok = false, state = "not_submitted", submitted = 0, total = #pdus, error = "iccid_unavailable" }
+            return 77
+        end
+        if expect_iccid_arg and #expect_iccid_arg > 0 and (#expect_iccid_arg < 10 or not str_id_eq(anchor_iccid, expect_iccid_arg, 10)) then
+            out_res = { ok = false, state = "not_submitted", submitted = 0, total = #pdus, error = "sim_identity_mismatch" }
+            return 77
+        end
+        local want_sys = (expect_sysfs_arg and #expect_sysfs_arg > 0) and expect_sysfs_arg or live_sysfs
+        local want_tgen = (expect_tgen_arg and #expect_tgen_arg > 0) and expect_tgen_arg or gen_tag
+        local want_ic = (expect_iccid_arg and #expect_iccid_arg >= 10) and expect_iccid_arg or anchor_iccid
+        out_res = mqs.send_qmi_pdu_list({
+            verify_sysfs = function()
+                if verify_fd_sysfs_status(qfd, want_sys) ~= "ok" then return false end
+                if not want_tgen or #want_tgen == 0 then return false end
+                if not str_id_eq(qmi_transport_gen_tag(qfd, qdev, live_sysfs), want_tgen, 1) then return false end
+                return true
+            end,
+            verify_iccid = function()
+                local cur_ic = verify_iccid_fn()
+                if not cur_ic or #cur_ic < 10 then return false end
+                return str_id_eq(cur_ic, want_ic, 10)
+            end,
+            wms_raw_send = function(tlv)
+                local tlvs = qmi_txn(qfd, 0x05, wms_cid, next_tx(), 0x0020, tlv, 15000)
+                if not tlvs then return nil, "written_timeout" end
+                return tlvs, "ok"
+            end,
+            parse_result = qmi_result_code,
+        }, pdus)
+        return out_res.ok and 0 or 1
+    end, true)
+    if not out_res then
+        out_res = { ok = false, state = "not_submitted", error = "qmi_session_rc_" .. tostring(sess_rc) }
+    end
+    io.write(string.format('{"success":%s,"state":"%s","submitted":%d,"total":%d,"code":"%s"}\n',
+        out_res.ok and "true" or "false",
+        json_esc_str(out_res.state or "not_submitted"),
+        tonumber(out_res.submitted) or 0,
+        tonumber(out_res.total) or #pdus,
+        json_esc_str(out_res.error or "")))
+    if out_res.ok then os.exit(0)
+    elseif sess_rc == 79 or out_res.error == "modem_identity_mismatch" or out_res.error == "device_changed" then os.exit(79)
+    elseif sess_rc == 77 or out_res.error == "sim_identity_mismatch" or out_res.error == "iccid_mismatch" or out_res.error == "iccid_unavailable" then os.exit(77)
+    elseif sess_rc == 72 then os.exit(72)
+    elseif sess_rc == 75 then os.exit(75)
+    elseif out_res.state == "submission_unknown" or out_res.state == "partially_submitted" then os.exit(4)
+    else os.exit(1) end
+elseif mode == "mbim_read" or mode == "mbim_send" or mode == "mbim_delete" then
+    local mdev = ext.mbim_dev or port_arg
+    if not mdev or not mdev:match("^/dev/[A-Za-z0-9_.-]+$") then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"no_mbim_device"}\n')
+        os.exit(2)
+    end
+    local send_pdus = nil
+    if mode == "mbim_send" then
+        if not sms_dest or not sms_body or #(tostring(sms_dest):gsub("[^%d]", "")) < 3 then
+            io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"invalid_args"}\n')
+            os.exit(2)
+        end
+        local sp, sp_err = build_ucs2_pdus(sms_dest, sms_body, false)
+        if not sp or #sp == 0 then
+            io.write(string.format('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"%s"}\n', json_esc_str(sp_err or "empty_pdu")))
+            os.exit(2)
+        end
+        send_pdus = sp
+    elseif mode == "mbim_delete" then
+        if not expect_sysfs_arg or #expect_sysfs_arg == 0 then
+            io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"missing_sysfs_identity"}\n')
+            os.exit(79)
+        end
+        if not expect_iccid_arg or #expect_iccid_arg < 10 then
+            io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"sim_identity_mismatch"}\n')
+            os.exit(77)
+        end
+        if not expect_fp_arg or #expect_fp_arg == 0 then
+            io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"fingerprint_required"}\n')
+            os.exit(76)
+        end
+    end
+    package.path = "/usr/lib/lua/?.lua;./luci-app-doanduy-modem/root/usr/lib/lua/?.lua;" .. package.path
+    local mqs = require("doanduy.mbim_qmi_sms")
+    if nixio.fs.stat(mdev, "type") ~= "chr" then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"device_absent"}\n')
+        os.exit(72)
+    end
+    if is_uncoordinated_stock_qmi(mdev) then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"mbim_endpoint_busy"}\n')
+        os.exit(78)
+    end
+    if not ensure_qmi_device_flock(mdev) then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"mbim_endpoint_busy"}\n')
+        os.exit(75)
+    end
+    -- Endpoint-specific ownership decision UNDER held endpoint flock (unknown ownership -> fail closed busy!)
+    local bname = (mdev:match("([^/]+)$") or ""):gsub("[^A-Za-z0-9._-]", "")
+    local wtmp = os.getenv("WWAN_TMP_DIR") or "/tmp"
+    local sess_path = wtmp .. "/doanduy_mbim_session_" .. bname .. ".dat"
+    local tx_path = wtmp .. "/doanduy_mbim_tx_" .. bname .. ".dat"
+    local foreign_holder = false
+    if os.getenv("DD_SKIP_PROC_FD_SCAN") ~= "1" and type(nixio.fs.dir) == "function" then
+        local my_pid = tostring((nixio.getpid and nixio.getpid()) or 0)
+        local ok_d, diter = pcall(nixio.fs.dir, "/proc")
+        if ok_d and diter then
+            for ent in diter do
+                if ent:match("^%d+$") and ent ~= my_pid then
+                    local ok_fd, fiter = pcall(nixio.fs.dir, "/proc/" .. ent .. "/fd")
+                    if ok_fd and fiter then
+                        for fde in fiter do
+                            local tgt = nixio.fs.readlink("/proc/" .. ent .. "/fd/" .. fde)
+                            if tgt == mdev then foreign_holder = true; break end
+                        end
+                    end
+                    if foreign_holder then break end
+                end
+            end
+        end
+    end
+    local sess_exists = (nixio.fs.stat(sess_path, "type") == "reg")
+    if not sess_exists and (foreign_holder or ext.mbim_allow_open_close ~= true) then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"mbim_endpoint_busy"}\n')
+        os.exit(78)
+    end
+    local mfd = nixio.open(mdev, nixio.open_flags("rdwr", "nonblock"))
+    if not mfd then
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"mbim_endpoint_busy"}\n')
+        os.exit(78)
+    end
+    local init_sysfs = resolve_fd_sysfs(mfd) or ""
+    if expect_sysfs_arg and #expect_sysfs_arg > 0 and verify_fd_sysfs_status(mfd, expect_sysfs_arg) ~= "ok" then
+        pcall(function() mfd:close() end)
+        io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"modem_identity_mismatch"}\n')
+        os.exit(79)
+    end
+    local live_gen = qmi_transport_gen_tag(mfd, mdev, init_sysfs) or ""
+    local cur_bid = read_boot_id() or ""
+    local has_sess = false
+    local allow_oc = false
+    local init_tid = 1
+    if sess_exists then
+        local sf = io.open(sess_path, "r")
+        local sline = sf and (sf:read("*l") or "") or ""
+        if sf then sf:close() end
+        local s_st, s_tid, s_dev, s_bid, s_gen = sline:match("^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|\r\n]*)$")
+        if s_st == "active" and s_dev == mdev and #cur_bid > 0 and s_bid == cur_bid and #live_gen > 0 and s_gen == live_gen then
+            has_sess = true
+            allow_oc = false
+            local tf = io.open(tx_path, "r")
+            if tf then
+                local raw_t = tf:read("*l") or ""
+                tf:close()
+                init_tid = math.max(500, tonumber(raw_t:match("(%d+)"), 10) or 500)
+            else
+                init_tid = math.max(500, (tonumber(s_tid, 10) or 0) + 100)
+            end
+        else
+            pcall(function() mfd:close() end)
+            io.write('{"success":false,"state":"not_submitted","submitted":0,"total":0,"code":"mbim_endpoint_busy"}\n')
+            os.exit(78)
+        end
+    else
+        allow_oc = true
+        init_tid = 1
+    end
+    local rxbuf = ""
+    local io_ctx = {
+        write_all = function(pkt)
+            local pos, total, elapsed = 1, #pkt, 0
+            local fds = {{ fd = mfd, events = nixio.poll_flags("out") }}
+            while pos <= total do
+                local n = mfd:write(pkt:sub(pos))
+                if n and n > 0 then pos = pos + n
+                else
+                    if elapsed >= 1500 then return false, (pos > 1) end
+                    nixio.poll(fds, 50); elapsed = elapsed + 50
+                end
+            end
+            return true, true
+        end,
+        read_frame = function(want_type, want_tid, timeout_ms)
+            local fds = {{ fd = mfd, events = nixio.poll_flags("in") }}
+            local start_ms, elapsed = read_mono_ms(), 0
+            local function take_buffered()
+                while #rxbuf >= 12 do
+                    local mt = qmi_rd32le(rxbuf, 1)
+                    local ml = qmi_rd32le(rxbuf, 5)
+                    local tid = qmi_rd32le(rxbuf, 9)
+                    if not ml or ml < 12 or ml > 65536 then rxbuf = ""; return nil end
+                    if #rxbuf < ml then return nil end
+                    local pkt = rxbuf:sub(1, ml)
+                    rxbuf = rxbuf:sub(ml + 1)
+                    if mt == mqs.MBIM_INDICATE_STATUS_MSG then
+                        -- Skip unsolicited indication
+                    elseif mt == mqs.MBIM_FUNCTION_ERROR_MSG and tid == want_tid then
+                        return pkt
+                    elseif mt == want_type and tid == want_tid then
+                        return pkt
+                    end
+                end
+                return nil
+            end
+            local cached = take_buffered()
+            if cached then return cached end
+            while elapsed < (timeout_ms or 2000) do
+                local rdy = nixio.poll(fds, 100)
+                if rdy == true or (type(rdy) == "number" and rdy > 0) then
+                    local ch = mfd:read(8192)
+                    if ch and #ch > 0 then
+                        rxbuf = rxbuf .. ch
+                        local pkt = take_buffered()
+                        if pkt then return pkt end
+                    end
+                end
+                local now_ms = read_mono_ms()
+                elapsed = (start_ms > 0 and now_ms >= start_ms) and math.max(elapsed + 100, now_ms - start_ms) or (elapsed + 100)
+            end
+            return nil
+        end,
+    }
+    local sess_opts = {
+        allow_open_close = allow_oc,
+        initial_tid = init_tid,
+        on_tid_advance = has_sess and function(next_t)
+            write_atomic_file(tx_path, tostring(next_t) .. "\n")
+        end or nil,
+    }
+    local mres = mqs.run_mbim_sms_session(io_ctx, sess_opts, function(txn, txn_uuid)
+        local function verify_live_id(anchor_ic)
+            local want_s = (expect_sysfs_arg and #expect_sysfs_arg > 0) and expect_sysfs_arg or init_sysfs
+            if (mode == "mbim_send" or mode == "mbim_delete") and #want_s == 0 then
+                return nil, "modem_identity_unavailable"
+            end
+            if #want_s > 0 and verify_fd_sysfs_status(mfd, want_s) ~= "ok" then
+                return nil, "modem_identity_mismatch"
+            end
+            local want_tgen = (expect_tgen_arg and #expect_tgen_arg > 0) and expect_tgen_arg or live_gen
+            local cur_tgen = qmi_transport_gen_tag(mfd, mdev, init_sysfs)
+            if #want_tgen > 0 and not str_id_eq(cur_tgen, want_tgen, 1) then
+                return nil, "modem_identity_mismatch"
+            end
+            local sub_ib, sub_st = txn_uuid(mqs.UUID_BASIC_CONNECT, mqs.MBIM_CID_SUBSCRIBER_READY_STATUS, 0, "", 3000, false)
+            if not sub_ib then
+                return nil, (sub_st == "not_opened" or sub_st == "timeout") and sub_st or "iccid_unavailable"
+            end
+            local sub_info, sub_perr = mqs.parse_mbim_subscriber_ready(sub_ib)
+            if not sub_info or not sub_info.iccid or #sub_info.iccid < 10 then
+                return nil, sub_perr or "iccid_unavailable"
+            end
+            local req_ic = anchor_ic or ((expect_iccid_arg and #expect_iccid_arg > 0) and expect_iccid_arg or nil)
+            if req_ic and (#req_ic < 10 or not str_id_eq(sub_info.iccid, req_ic, 10)) then
+                return nil, "sim_identity_mismatch"
+            end
+            return sub_info.iccid, cur_tgen
+        end
+        local anchor_ic, cur_tgen = verify_live_id(nil)
+        if not anchor_ic then
+            return { ok = false, state = "not_submitted", submitted = 0, total = send_pdus and #send_pdus or 0, code = cur_tgen }
+        end
+        if mode == "mbim_read" then
+            local live_imei = ""
+            local caps_ib = txn_uuid(mqs.UUID_BASIC_CONNECT, mqs.MBIM_CID_DEVICE_CAPS, 0, "", 2500, false)
+            if caps_ib then live_imei = mqs.parse_mbim_device_caps_imei(caps_ib) or "" end
+            local ib, st = txn(mqs.MBIM_CID_SMS_READ, 0, mqs.build_mbim_sms_read_info(mqs.MBIM_SMS_FLAG_ALL, 0), 5000, false)
+            if not ib then return { ok = false, state = "not_submitted", code = st } end
+            local recs, rerr = mqs.parse_mbim_sms_read_info(ib)
+            if not recs then return { ok = false, state = "not_submitted", code = rerr } end
+            local raw_msgs = {}
+            for _, r in ipairs(recs) do
+                local dec, dstat = decode_pdu(tostring(r.index), "SM", r.pdu_hex, nil)
+                if dstat == "ok" and dec then
+                    dec.raw_pdu = r.pdu_hex:upper()
+                    raw_msgs[#raw_msgs + 1] = dec
+                end
+            end
+            local live_iser = read_usb_iserial(init_sysfs) or ""
+            local _, save_ok, v2_json, v1_json = group_and_save(raw_msgs, false, {
+                backend = "mbim", modem_id = init_sysfs, iccid = anchor_ic,
+                imei = live_imei, iserial = live_iser, transport_gen = cur_tgen or ""
+            })
+            return { ok = save_ok == true, state = "ok", v2_json = v2_json, v1_json = v1_json,
+                modem_id = init_sysfs, imei = live_imei, iserial = live_iser, transport_gen = cur_tgen or "",
+                code = save_ok and "" or "save_failed" }
+        elseif mode == "mbim_send" then
+            local sub = 0
+            for _, pdu_hex in ipairs(send_pdus) do
+                local ok_ic, err_ic = verify_live_id(anchor_ic)
+                if not ok_ic then
+                    return { ok = false, state = (sub > 0) and "partially_submitted" or "not_submitted", submitted = sub, total = #send_pdus, code = err_ic }
+                end
+                local sinfo, serr = mqs.build_mbim_sms_send_info(pdu_hex)
+                if not sinfo then return { ok = false, state = (sub > 0) and "partially_submitted" or "not_submitted", submitted = sub, total = #send_pdus, code = serr } end
+                local ib, st = txn(mqs.MBIM_CID_SMS_SEND, 1, sinfo, 15000, true)
+                if not ib then
+                    local st_cls = (st == "not_written") and ((sub > 0) and "partially_submitted" or "not_submitted") or ((sub > 0) and "partially_submitted" or "submission_unknown")
+                    return { ok = false, state = st_cls, submitted = sub, total = #send_pdus, code = st }
+                end
+                sub = sub + 1
+            end
+            return { ok = true, state = "submitted", submitted = sub, total = #send_pdus, code = "" }
+        else
+            local _, want_nums = normalize_idx_csv(del_indices)
+            if #want_nums == 0 then return { ok = false, state = "not_submitted", code = "invalid_index" } end
+            local collected = {}
+            for _, idn in ipairs(want_nums) do
+                local ib, st = txn(mqs.MBIM_CID_SMS_READ, 0, mqs.build_mbim_sms_read_info(mqs.MBIM_SMS_FLAG_INDEX, idn), 4000, false)
+                if not ib then return { ok = false, state = "not_submitted", code = st } end
+                local recs, rerr = mqs.parse_mbim_sms_read_info(ib)
+                if not recs or #recs ~= 1 or recs[1].index ~= idn then
+                    return { ok = false, state = "not_submitted", code = rerr or "stale_message" }
+                end
+                collected[#collected + 1] = { index = idn, pdu_hex = recs[1].pdu_hex:upper() }
+            end
+            if mqs.compute_raw_pdu_fingerprint(collected) ~= expect_fp_arg then
+                return { ok = false, state = "not_submitted", code = "stale_message" }
+            end
+            local deleted = 0
+            for _, idn in ipairs(want_nums) do
+                local ok_ic, err_ic = verify_live_id(anchor_ic)
+                if not ok_ic then
+                    return { ok = false, state = (deleted > 0) and "partially_deleted" or "not_submitted", submitted = deleted, total = #want_nums, code = err_ic }
+                end
+                local dinfo, derr = mqs.build_mbim_sms_delete_index_info(idn)
+                if not dinfo then
+                    return { ok = false, state = (deleted > 0) and "partially_deleted" or "not_submitted", submitted = deleted, total = #want_nums, code = derr }
+                end
+                local dib, dst = txn(mqs.MBIM_CID_SMS_DELETE, 1, dinfo, 4000, false)
+                if not dib then
+                    return { ok = false, state = (deleted > 0) and "partially_deleted" or "not_submitted", submitted = deleted, total = #want_nums, code = dst }
+                end
+                deleted = deleted + 1
+            end
+            return { ok = true, state = "deleted", submitted = deleted, total = #want_nums, code = "" }
+        end
+    end)
+    pcall(function() mfd:close() end)
+    if mode == "mbim_read" and mres.ok and emit_rpc_json_arg then
+        io.write(string.format('{"success":true,"backend":"mbim","modem_id":"%s","imei":"%s","transport_gen":"%s","iserial":"%s","inbox_data":%s,"inbox":%s}\n',
+            json_esc_str(mres.modem_id or ""), json_esc_str(mres.imei or ""),
+            json_esc_str(mres.transport_gen or ""), json_esc_str(mres.iserial or ""),
+            mres.v2_json or "{}", mres.v1_json or "[]"))
+    else
+        io.write(string.format('{"success":%s,"state":"%s","code":"%s","submitted":%d,"total":%d}\n',
+            mres.ok and "true" or "false",
+            json_esc_str(mres.state or ""),
+            json_esc_str(mres.code or ""),
+            tonumber(mres.submitted) or 0,
+            tonumber(mres.total) or 0))
+    end
+    local exit_rc = 0
+    if not mres.ok then
+        if mres.code == "stale_message" then exit_rc = 76
+        elseif mres.code == "sim_identity_mismatch" or mres.code == "iccid_unavailable" then exit_rc = 77
+        elseif mres.code == "modem_identity_mismatch" or mres.code == "device_changed" then exit_rc = 79
+        elseif mres.code == "mbim_endpoint_busy" then exit_rc = 78
+        elseif mres.state == "submission_unknown" or mres.state == "partially_submitted" then exit_rc = 4
+        else exit_rc = 1 end
+    end
+    os.exit(exit_rc)
 else
     if qmi_device then
         local ok_r, rc_r = read_qmi_sms(qmi_device, false, expect_sysfs_arg, expect_iccid_arg, emit_rpc_json_arg)

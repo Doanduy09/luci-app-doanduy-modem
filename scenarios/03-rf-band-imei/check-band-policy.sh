@@ -707,4 +707,93 @@ grep -q 'dd_band_hex_equal' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libe
 	grep -q 'mySeq !== cardSwitchSeq || myGen !== cellReqGen' "$_dd_r224_root/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js"
 )
 
-echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, card-bound WWAN/ATI, and r224 T07-T08 tests.'
+# r225 T15 & T16: SIMCom (PCI before EARFCN) vs Gosuncn (EARFCN before PCI), Thales non-restorable SA!=NSA, OpenLuat lohi32, unproven SIM setter disabled, AT presets
+(
+	. "$_dd_r224_root/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh"
+	# T16: SIMCom PCI=123 BEFORE EARFCN=1650; Gosuncn EARFCN=1650 BEFORE PCI=123
+	[ "$(dd_cell_lock_encode simcom qualcomm5g lte 123 1650)" = 'AT+CCELLCFG=1,123,1650' ] || { echo "T16 FAIL: SIMCom LTE order" >&2; exit 1; }
+	[ "$(dd_cell_lock_encode gosuncn qualcomm5g lte 123 1650)" = 'AT+ZLOCKCELL=1,1,1650,123' ] || { echo "T16 FAIL: Gosuncn LTE order" >&2; exit 1; }
+	dd_cell_lock_verify_readback simcom qualcomm5g lte 123 1650 "" "" '+CCELLCFG: 1,123,1650' || { echo "T16 FAIL: SIMCom readback" >&2; exit 1; }
+	! dd_cell_lock_verify_readback simcom qualcomm5g lte 123 1650 "" "" '+CCELLCFG: 1,1650,123' || { echo "T16 FAIL: SIMCom swapped must fail" >&2; exit 1; }
+	dd_cell_lock_verify_readback gosuncn qualcomm5g lte 123 1650 "" "" '+ZLOCKCELL: 1,1,1650,123' || { echo "T16 FAIL: Gosuncn tuple readback" >&2; exit 1; }
+	dd_cell_lock_verify_readback gosuncn qualcomm5g lte 123 1650 "" "" '+ZLOCKCELL: earfcn:1650,pci:123' || { echo "T16 FAIL: Gosuncn named readback" >&2; exit 1; }
+	[ "$(dd_cell_lock_encode simcom qualcomm5g nr 0 633984 30 78)" = 'AT+C5GCELLCFG="pci",0,633984,30,78' ] || { echo "T16 FAIL: SIMCom NR" >&2; exit 1; }
+	[ "$(dd_cell_lock_encode gosuncn qualcomm5g nr 0 633984 30 78)" = 'AT+ZLOCKCELL=1,2,633984,0,1,78' ] || { echo "T16 FAIL: Gosuncn NR" >&2; exit 1; }
+	# T15: unproven query-only SIM setters disabled (Telit, SIMCom, Foxconn)
+	! dd_sim_slot_cmd telit 1 >/dev/null 2>&1 || { echo "T15 FAIL: telit SIM switch must stay disabled" >&2; exit 1; }
+	! dd_sim_slot_cmd simcom 1 >/dev/null 2>&1 || { echo "T15 FAIL: simcom SIM switch must stay disabled" >&2; exit 1; }
+	! dd_sim_slot_cmd foxconn 1 >/dev/null 2>&1 || { echo "T15 FAIL: foxconn SIM switch must stay disabled" >&2; exit 1; }
+	[ "$(dd_sim_slot_cmd thales 2)" = 'AT+SWITCH_SLOT?|AT+SWITCH_SLOT=1|0' ] || { echo "T15 FAIL: thales SIM2" >&2; exit 1; }
+	[ "$(dd_usb_mode_cmd thales qualcomm5g mbim)" = 'AT+SETCONFIG?|AT+SETCONFIG=0|1' ] || { echo "T15 FAIL: thales MBIM" >&2; exit 1; }
+	[ "$(dd_usb_mode_cmd gosuncn qualcomm5g qmi)" = 'AT+ZSWITCH?|AT+ZSWITCH=x|1' ] || { echo "T15 FAIL: gosuncn QMI" >&2; exit 1; }
+	# Immutable read-only AT preset lookup
+	[ "$(dd_vendor_preset_cmd quectel read_signal_quality)" = 'AT+QENG="servingcell"' ] || { echo "T15 FAIL: preset" >&2; exit 1; }
+	! dd_vendor_preset_cmd quectel 'AT+CFUN=0' >/dev/null 2>&1 || { echo "T15 FAIL: arbitrary preset must fail" >&2; exit 1; }
+	# Thales unequal SA!=NSA refusal guard & Huawei full-tuple preservation present
+	grep -q 'non_restorable_sa_nsa_split' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+	! grep -q 'AT^SYSCFGEX="[^"]*",40000000' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" || { echo "T15 FAIL: hardcoded Huawei 40000000 forbidden" >&2; exit 1; }
+	grep -q 'AT+CCELLCFG=0' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+	grep -q 'AT+ZLOCKCELL=0' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+
+	# (7) Runtime RPC test: Huawei OK with mismatched readback + failed rollback -> success:false, rollback_failed:true
+	#     Telit empty lte_bands -> invalid_bands (never defaults to B1!)
+	_r225_b="$fixture/r225_band"
+	mkdir -p "$_r225_b/bin" "$_r225_b/lock" "$_r225_b/cfg" "$_r225_b/intent" "$_r225_b/sys/devices/usb1/1-9/1-9:1.2" "$_r225_b/sys/class/tty/ttyR" "$_r225_b/dev"
+	printf '12d1\n' > "$_r225_b/sys/devices/usb1/1-9/idVendor"
+	printf '1506\n' > "$_r225_b/sys/devices/usb1/1-9/idProduct"
+	printf 'SN_HW_T7\n' > "$_r225_b/sys/devices/usb1/1-9/serial"
+	ln -s "$_r225_b/sys/devices/usb1/1-9/1-9:1.2" "$_r225_b/sys/class/tty/ttyR/device"
+	touch "$_r225_b/dev/ttyR"
+	cat > "$_r225_b/bin/sms_tool" <<'EOF_ST'
+#!/bin/sh
+shift 3
+case "$*" in
+	*SYSCFGEX\?*) printf '^SYSCFGEX: "00",3FFFFFFF,1,2,7FFFFFFFFFFFFFFF\r\nOK\r\n' ;;
+	*SYSCFGEX=*) printf 'OK\r\n' ;;
+	*) printf 'OK\r\n' ;;
+esac
+EOF_ST
+	chmod +x "$_r225_b/bin/sms_tool"
+	cat > "$_r225_b/bin/ubus" <<'EOF_UB'
+#!/bin/sh
+exit 1
+EOF_UB
+	chmod +x "$_r225_b/bin/ubus"
+	# Extract Huawei & Telit branches inside a mock rpcd call harness (with send_at_direct mocked)
+	echo 0 > "$_r225_b/hw_cnt"
+	_hw_out=$(awk '/^                    huawei\)/,/^                    simcom\)/' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" | sed '1d;$d;$d' > "$_r225_b/hw.sh" && sh -c '
+		. "'"$_dd_r224_root"'/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh"
+		_norm_band_csv() { printf "%s" "${1:-}" | tr ": " ",\n" | tr "," "\n" | awk "/^[0-9]+$/{a[int(\$0)]=1} END{n=0; for(k in a){b[++n]=k} for(i=1;i<=n;i++)for(j=i+1;j<=n;j++)if(b[i]+0>b[j]+0){t=b[i];b[i]=b[j];b[j]=t} for(i=1;i<=n;i++){printf \"%s%d\",(i>1?\",\":\"\"),b[i]}}"; }
+		_cf="'"$_r225_b"'/hw_cnt"
+		send_at_direct() {
+			case "$2" in
+				"AT^SYSCFGEX?")
+					_c=$(cat "$_cf"); _c=$((_c + 1)); echo "$_c" > "$_cf"
+					if [ "$_c" -eq 1 ]; then printf "^SYSCFGEX: \"00\",3FFFFFFF,1,2,4\r\nOK\r\n"
+					else printf "^SYSCFGEX: \"00\",3FFFFFFF,1,2,1\r\nOK\r\n"; fi ;;
+				"AT^SYSCFGEX="*) printf "OK\r\n" ;;
+			esac
+		}
+		port=mock; rat="lte_only"; lte_bands="1,3"
+		. "'"$_r225_b"'/hw.sh"
+	')
+	printf '%s' "$_hw_out" | grep -q '"success":false' || { echo "T15 FAIL: Huawei mismatched readback must fail: $_hw_out" >&2; exit 1; }
+	printf '%s' "$_hw_out" | grep -q '"rollback_failed":true' || { echo "T15 FAIL: Huawei failed rollback must report rollback_failed:true: $_hw_out" >&2; exit 1; }
+	_tl_out=$(awk '/^                    telit\)/,/^                esac/' "$_dd_r224_root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status" | sed '1d;$d;$d' > "$_r225_b/tl.sh" && sh -c '
+		lte_bands=""
+		. "'"$_r225_b"'/tl.sh"
+	')
+	printf '%s' "$_tl_out" | grep -q '"code":"invalid_bands"' || { echo "T15 FAIL: Telit empty lte_bands must fail invalid_bands: $_tl_out" >&2; exit 1; }
+
+	# (9) USB mode intent reconciliation (pending on old driver, reconciled & deleted on target driver)
+	printf '{"slot_key":"usb1-9","card_id":"12d1:1506","vendor":"quectel","target_mode":"mbim","expected_driver":"cdc_mbim","ts":%s}\n' "$(date +%s)" > "$_r225_b/intent/duydoan5g_usbmode_intent_usb1-9.json"
+	_rec_p=$(DD_USBMODE_INTENT_DIR="$_r225_b/intent" dd_reconcile_usbmode_intent "usb1-9" "12d1:1506" "qmi_wwan")
+	[ "$_rec_p" = "pending|mbim" ] || { echo "T15 FAIL: expected pending|mbim, got $_rec_p" >&2; exit 1; }
+	[ -f "$_r225_b/intent/duydoan5g_usbmode_intent_usb1-9.json" ] || { echo "T15 FAIL: pending intent deleted early" >&2; exit 1; }
+	_rec_ok=$(DD_USBMODE_INTENT_DIR="$_r225_b/intent" dd_reconcile_usbmode_intent "usb1-9" "12d1:1506" "cdc_mbim")
+	[ "$_rec_ok" = "reconciled|mbim" ] || { echo "T15 FAIL: expected reconciled|mbim, got $_rec_ok" >&2; exit 1; }
+	[ ! -e "$_r225_b/intent/duydoan5g_usbmode_intent_usb1-9.json" ] || { echo "T15 FAIL: reconciled intent not cleared" >&2; exit 1; }
+	rm -rf "$_r225_b"
+)
+
+echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, card-bound WWAN/ATI, and r224/r225 T07-T08/T15-T16 tests.'
