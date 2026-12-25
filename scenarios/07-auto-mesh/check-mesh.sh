@@ -2574,4 +2574,94 @@ EOF_DUMP
   fi
 )
 
+
+# Case 25: r225 10-minute idle Controller interface cleanup (mesh_bh, br-meshbh, Mesh-owned lan_rescue, firewall.mesh_bh_*)
+(
+  set -eu
+  c25_dir="$fixture/c25"
+  mkdir -p "$c25_dir/sys_net/br-meshbh/brif"
+  rm -f "$c25_dir/uci_net" "$c25_dir/uci_fw" "$c25_dir/uci_mesh" "$c25_dir/ip_log" "$c25_dir/ifdown_log"
+  cat > "$c25_dir/state.env" <<'EOF_S25'
+NET_LAN="interface"
+NET_LAN_IP="192.168.1.1"
+NET_MESH_BH="interface"
+NET_MESH_BH_DEV="device"
+NET_LAN_RESCUE="interface"
+NET_LAN_RESCUE_DEV="br-lan"
+NET_LAN_RESCUE_PROTO="static"
+NET_LAN_RESCUE_IP="192.168.1.254"
+NET_LAN_RESCUE_NM="255.255.255.0"
+NET_LAN_RESCUE_FL="1"
+NET_LAN_RESCUE_GW=""
+NET_LAN_RESCUE_V6=""
+FW_MESH_BH_ZONE="zone"
+MESH_OWNED_RESCUE="1"
+MESH_PAIRING_HIST=""
+MESH_PEERS=""
+EOF_S25
+  cat > "$c25_dir/fn.sh" <<'EOF_F25'
+MESH_UCI="doanduy_mesh"
+FLAT_BH_NET="mesh_bh"
+FLAT_BH_DEV="br-meshbh"
+EOF_F25
+  sed -n '/^_is_mesh_owned_lan_rescue() {$/,/^}$/p' "$auto_mesh" >> "$c25_dir/fn.sh"
+  sed -n '/^_mesh_has_ctrl_fw_residual() {$/,/^}$/p' "$auto_mesh" >> "$c25_dir/fn.sh"
+  sed -n '/^_mesh_has_ctrl_residual_ifaces() {$/,/^}$/p' "$auto_mesh" >> "$c25_dir/fn.sh"
+  sed -n '/^_mesh_can_teardown_ctrl_bh() {$/,/^}$/p' "$auto_mesh" >> "$c25_dir/fn.sh"
+  . "$c25_dir/fn.sh"
+  _get_lan_l3_device() { echo "br-lan"; }
+  has_known_mesh_peers() { . "$c25_dir/state.env"; [ -n "$MESH_PEERS" ]; }
+  _mesh_uci_get_committed() {
+    . "$c25_dir/state.env"
+    case "$1 $2" in
+      "network lan") echo "$NET_LAN" ;;
+      "network lan.ipaddr") echo "$NET_LAN_IP" ;;
+      "network mesh_bh") echo "$NET_MESH_BH" ;;
+      "network mesh_bh_dev") echo "$NET_MESH_BH_DEV" ;;
+      "network lan_rescue") echo "$NET_LAN_RESCUE" ;;
+      "network lan_rescue.device") echo "$NET_LAN_RESCUE_DEV" ;;
+      "network lan_rescue.proto") echo "$NET_LAN_RESCUE_PROTO" ;;
+      "network lan_rescue.ipaddr") echo "$NET_LAN_RESCUE_IP" ;;
+      "network lan_rescue.netmask") echo "$NET_LAN_RESCUE_NM" ;;
+      "network lan_rescue.force_link") echo "$NET_LAN_RESCUE_FL" ;;
+      "network lan_rescue.gateway") echo "$NET_LAN_RESCUE_GW" ;;
+      "network lan_rescue.ip6assign") echo "$NET_LAN_RESCUE_V6" ;;
+      "firewall mesh_bh_zone") echo "$FW_MESH_BH_ZONE" ;;
+      "doanduy_mesh mesh.mesh_owned_lan_rescue") echo "$MESH_OWNED_RESCUE" ;;
+      "doanduy_mesh mesh.pairing_history") echo "$MESH_PAIRING_HIST" ;;
+      *) echo "" ;;
+    esac
+  }
+  # 25a: Unpaired idle Controller detects residual interfaces and allows teardown
+  MESH_SYS_NET="$c25_dir/sys_net"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=""
+  _mesh_can_teardown_ctrl_bh "idle"
+  _mesh_has_ctrl_residual_ifaces
+  _is_mesh_owned_lan_rescue
+
+  # 25b: Paired Controller MUST NOT tear down mesh_bh on idle, but explicit disable MUST allow it
+  sed -i 's/MESH_PAIRING_HIST=""/MESH_PAIRING_HIST="paired"/' "$c25_dir/state.env"
+  ! _mesh_can_teardown_ctrl_bh "idle"
+  _mesh_can_teardown_ctrl_bh "disabled"
+  sed -i 's/MESH_PAIRING_HIST="paired"/MESH_PAIRING_HIST=""/' "$c25_dir/state.env"
+
+  # 25c: Legacy pre-r225 Mesh rescue signature matches; operator custom rescue does NOT match & causes 0 loop
+  sed -i 's/MESH_OWNED_RESCUE="1"/MESH_OWNED_RESCUE="0"/' "$c25_dir/state.env"
+  _is_mesh_owned_lan_rescue
+  sed -i 's/NET_LAN_RESCUE_IP="192.168.1.254"/NET_LAN_RESCUE_IP="10.99.0.254"/' "$c25_dir/state.env"
+  ! _is_mesh_owned_lan_rescue
+
+  # 25d: After cleanup (no mesh_bh, no mesh_bh_dev, no fw, no br-meshbh), custom rescue alone MUST return false (no reload loop!)
+  sed -i 's/NET_MESH_BH="interface"/NET_MESH_BH=""/; s/NET_MESH_BH_DEV="device"/NET_MESH_BH_DEV=""/; s/FW_MESH_BH_ZONE="zone"/FW_MESH_BH_ZONE=""/' "$c25_dir/state.env"
+  rmdir "$c25_dir/sys_net/br-meshbh/brif" "$c25_dir/sys_net/br-meshbh"
+  ! _mesh_has_ctrl_residual_ifaces
+
+  # 25e: Static verification of guards inside restore_default_standalone & IDLE_FLAG_FILE loop
+  grep -q '_mesh_can_teardown_ctrl_bh "\$mode_after" && _mesh_has_ctrl_fw_residual' "$auto_mesh"
+  grep -q 'delete %s\\ndelete %s_dev\\n' "$auto_mesh"
+  grep -q 'mesh.mesh_owned_lan_rescue' "$auto_mesh"
+  grep -q 'ip link del "\$_bh_dev_c"' "$auto_mesh"
+  grep -q '_mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces' "$auto_mesh"
+)
+
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

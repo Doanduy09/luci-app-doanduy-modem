@@ -565,8 +565,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-23T07:02:07.539Z",
-      "verified_on": "Debian BusyBox ash Mesh and OTA checks, six ImmortalWrt function-level tests, isolated carrier loss and flock tests. No flashing.",
+      "verified_at": "2026-12-25T16:21:26.827Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -580,7 +580,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "985eab2fa61133b408cf8f176d837b95df1695622d77f6d98ffd546fc7a940a4",
+          "sha256": "3074d5c21aba2de354b94de94d03fb3b1e7e945987a509582addfa78c003f6a6",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -596,7 +596,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "c412f6a2ace2fa31e1d30a5f031d818c7d990b15d107b3ba8786c49d13d66feb",
+          "sha256": "a3571894c0e2d078701b7142dba806395c791e14e02d0f6fe90dfd5446343cd4",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -609,8 +609,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-23T07:02:07.913Z",
-      "verified_on": "Debian BusyBox ash Mesh and OTA checks, six ImmortalWrt function-level tests, isolated carrier loss and flock tests. No flashing.",
+      "verified_at": "2026-12-25T16:21:26.915Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -636,7 +636,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "985eab2fa61133b408cf8f176d837b95df1695622d77f6d98ffd546fc7a940a4",
+          "sha256": "3074d5c21aba2de354b94de94d03fb3b1e7e945987a509582addfa78c003f6a6",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -677,8 +677,8 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-25T15:17:33.355Z",
-      "verified_on": "debian-lab-r224",
+      "verified_at": "2026-12-25T16:21:27.005Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
       ],
@@ -732,7 +732,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "72ec6e094f56b2acda5dfe51eaa93a65269a489df63d978ef77f4bb1756058a8",
+          "sha256": "2fa9ad4e63395901ae84fc617e411516e98ea55f05c7d7ac157c74b7114bc343",
           "mode": "100755"
         },
         "scenarios/09-ota/check-stability.sh": {
@@ -749,8 +749,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-25T14:39:37.065Z",
-      "verified_on": "debian-lab-r224",
+      "verified_at": "2026-12-25T16:21:27.083Z",
+      "verified_on": "manual-verified",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -766,7 +766,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "1a34f135a5958d71b848b920947e692fff851afaf2b5d7cf0a37c5d7cadd540e",
+          "sha256": "e476414c39c26e107ee526c92fe96aafe516efc00d1aa29a24c4ee873b8ede95",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

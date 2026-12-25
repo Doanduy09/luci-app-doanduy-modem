@@ -7351,6 +7351,72 @@ _try_finalize_pending_ops() {
 	_with_mesh_op_lock _finalize_pmo_locked || true
 }
 
+_is_mesh_owned_lan_rescue() {
+	local _lr_sec _lr_dev _lr_proto _lr_ip _lr_nm _lr_fl _lr_gw _lr_v6 _lan_dev _lan_ip _lan_pfx
+	_lr_sec=$(_mesh_uci_get_committed network lan_rescue 2>/dev/null || true)
+	[ -n "$_lr_sec" ] || return 1
+	[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.mesh_owned_lan_rescue 2>/dev/null || echo 0)" = "1" ] && return 0
+	_lr_dev=$(_mesh_uci_get_committed network lan_rescue.device 2>/dev/null || true)
+	_lr_proto=$(_mesh_uci_get_committed network lan_rescue.proto 2>/dev/null || true)
+	_lr_ip=$(_mesh_uci_get_committed network lan_rescue.ipaddr 2>/dev/null || true)
+	_lr_nm=$(_mesh_uci_get_committed network lan_rescue.netmask 2>/dev/null || true)
+	_lr_fl=$(_mesh_uci_get_committed network lan_rescue.force_link 2>/dev/null || true)
+	_lr_gw=$(_mesh_uci_get_committed network lan_rescue.gateway 2>/dev/null || true)
+	_lr_v6=$(_mesh_uci_get_committed network lan_rescue.ip6assign 2>/dev/null || true)
+	_lan_dev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+	[ "$_lr_dev" = "br-lan" ] || [ "$_lr_dev" = "$_lan_dev" ] || return 1
+	[ "$_lr_proto" = "static" ] || return 1
+	[ "$_lr_nm" = "255.255.255.0" ] || return 1
+	[ "$_lr_fl" = "1" ] || return 1
+	[ -z "$_lr_gw" ] && [ -z "$_lr_v6" ] || return 1
+	_lan_ip=$(_mesh_uci_get_committed network lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+	_lan_pfx=$(printf '%s' "${_lan_ip:-192.168.1.1}" | awk -F. 'NF==4{printf "%s.%s.%s",$1,$2,$3}')
+	[ "$_lr_ip" = "${_lan_pfx}.254" ] || [ "$_lr_ip" = "192.168.1.254" ] || return 1
+	return 0
+}
+
+_mesh_has_ctrl_fw_residual() {
+	local _fsec
+	for _fsec in mesh_bh_zone mesh_bh_allow_gre mesh_bh_allow_ctrl mesh_bh_allow_udp mesh_bh_allow_icmp mesh_bh_to_wan mesh_bh_to_lan mesh_lan_to_bh; do
+		[ -n "$(_mesh_uci_get_committed firewall "$_fsec" 2>/dev/null || true)" ] && return 0
+	done
+	return 1
+}
+
+_mesh_has_ctrl_residual_ifaces() {
+	local _bh_net="${FLAT_BH_NET:-mesh_bh}" _bh_dev="${FLAT_BH_DEV:-br-meshbh}"
+	[ -n "$(_mesh_uci_get_committed network "$_bh_net" 2>/dev/null || true)" ] && return 0
+	[ -n "$(_mesh_uci_get_committed network "${_bh_net}_dev" 2>/dev/null || true)" ] && return 0
+	_is_mesh_owned_lan_rescue && return 0
+	_mesh_has_ctrl_fw_residual && return 0
+	if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_bh_dev}" ]; then
+		return 0
+	fi
+	return 1
+}
+
+_mesh_mark_lan_rescue_owned() {
+	local _lr_own_ops=""
+	[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.mesh_owned_lan_rescue 2>/dev/null || echo 0)" = "1" ] && return 0
+	_lr_own_ops=$(mktemp /tmp/dd_mesh_lrown.XXXXXX 2>/dev/null || true)
+	if [ -n "$_lr_own_ops" ] && [ -f "$_lr_own_ops" ]; then
+		printf 'set mesh.mesh_owned_lan_rescue=1\n' > "$_lr_own_ops"
+		_mesh_uci_apply_isolated "$MESH_UCI" "$_lr_own_ops" 2>/dev/null || true
+		rm -f "$_lr_own_ops" 2>/dev/null || true
+	fi
+}
+
+_mesh_can_teardown_ctrl_bh() {
+	local _mode="${1:-disabled}"
+	[ "$_mode" = "disabled" ] && return 0
+	if [ "$_mode" = "idle" ]; then
+		command -v has_known_mesh_peers >/dev/null 2>&1 && has_known_mesh_peers && return 1
+		[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)" = "paired" ] && return 1
+		return 0
+	fi
+	return 1
+}
+
 apply_controller_role() {
 	_bump_role_epoch >/dev/null
 	printf '0\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
@@ -7398,10 +7464,13 @@ apply_controller_role() {
 		_cnet_ops=$(mktemp /tmp/dd_mesh_cnet.XXXXXX 2>/dev/null || true)
 		[ -n "$_cnet_ops" ] && [ -f "$_cnet_ops" ] || return 1
 		printf 'delete mesh_uplink\ndelete lan.gateway\ndelete lan.dns\ndelete lan.metric\nset lan.ipaddr=%s\nset lan.netmask=255.255.255.0\nset lan.force_link=1\n' "$target_lan" > "$_cnet_ops"
-		if [ "$(_mesh_uci_get_committed network lan_rescue.ipaddr 2>/dev/null)" != "$target_rescue" ]; then
+		local _lr_mark_needed=0
+		if { [ -z "$(_mesh_uci_get_committed network lan_rescue 2>/dev/null || true)" ] || _is_mesh_owned_lan_rescue; } && [ "$(_mesh_uci_get_committed network lan_rescue.ipaddr 2>/dev/null)" != "$target_rescue" ]; then
 			printf 'set lan_rescue=interface\nset lan_rescue.device=br-lan\nset lan_rescue.proto=static\nset lan_rescue.ipaddr=%s\nset lan_rescue.netmask=255.255.255.0\nset lan_rescue.force_link=1\n' "$target_rescue" >> "$_cnet_ops"
+			_lr_mark_needed=1
 		fi
 		if _mesh_uci_apply_isolated network "$_cnet_ops"; then
+			[ "$_lr_mark_needed" = "1" ] && _mesh_mark_lan_rescue_owned
 			net_changed=1
 		else
 			rm -f "$_cnet_ops" 2>/dev/null || true
@@ -7409,12 +7478,12 @@ apply_controller_role() {
 			return 1
 		fi
 		rm -f "$_cnet_ops" 2>/dev/null || true
-	elif [ "$(_mesh_uci_get_committed network lan_rescue.ipaddr 2>/dev/null)" != "$target_rescue" ]; then
+	elif { [ -z "$(_mesh_uci_get_committed network lan_rescue 2>/dev/null || true)" ] || _is_mesh_owned_lan_rescue; } && [ "$(_mesh_uci_get_committed network lan_rescue.ipaddr 2>/dev/null)" != "$target_rescue" ]; then
 		local _rnet_ops=""
 		_rnet_ops=$(mktemp /tmp/dd_mesh_rnet.XXXXXX 2>/dev/null || true)
 		if [ -n "$_rnet_ops" ] && [ -f "$_rnet_ops" ]; then
 			printf 'set lan_rescue=interface\nset lan_rescue.device=br-lan\nset lan_rescue.proto=static\nset lan_rescue.ipaddr=%s\nset lan_rescue.netmask=255.255.255.0\nset lan_rescue.force_link=1\n' "$target_rescue" > "$_rnet_ops"
-			_mesh_uci_apply_isolated network "$_rnet_ops" && net_changed=1 || true
+			_mesh_uci_apply_isolated network "$_rnet_ops" && { _mesh_mark_lan_rescue_owned; net_changed=1; } || true
 			rm -f "$_rnet_ops" 2>/dev/null || true
 		fi
 	fi
@@ -7422,7 +7491,7 @@ apply_controller_role() {
 	_mesh_sync_node_upstream_hosts "controller" "" "${target_ip:-192.168.1.1}" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
 	sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
-	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
+	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || { _mesh_can_teardown_ctrl_bh "$mode_after" && _mesh_has_ctrl_fw_residual; }; then
 		local _cfw_ops=""
 		_cfw_ops=$(mktemp /tmp/dd_mesh_cfw.XXXXXX 2>/dev/null || true)
 		if [ -n "$_cfw_ops" ] && [ -f "$_cfw_ops" ]; then
@@ -10187,7 +10256,12 @@ restore_default_standalone() {
 			local _rfw_ops="" _rfw_rc=0
 			_rfw_ops=$(mktemp /tmp/dd_mesh_rfw.XXXXXX 2>/dev/null || true)
 			if [ -n "$_rfw_ops" ] && [ -f "$_rfw_ops" ]; then
-				printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_gre\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_uplink_allow_lan_icmp\ndelete mesh_voice_dnat\ndelete mesh_bh_zone\ndelete mesh_bh_allow_gre\ndelete mesh_bh_allow_ctrl\ndelete mesh_bh_allow_udp\ndelete mesh_bh_allow_icmp\ndelete mesh_bh_to_wan\ndelete mesh_bh_to_lan\ndelete mesh_lan_to_bh\n' > "$_rfw_ops"
+				{
+					printf 'delete mesh_uplink_zone\ndelete mesh_lan_to_uplink\ndelete mesh_uplink_to_lan\ndelete mesh_uplink_allow_gw\ndelete mesh_uplink_allow_gre\ndelete mesh_uplink_allow_lan_mgmt\ndelete mesh_uplink_allow_lan_icmp\ndelete mesh_voice_dnat\n'
+					if _mesh_can_teardown_ctrl_bh "$mode_after"; then
+						printf 'delete mesh_bh_zone\ndelete mesh_bh_allow_gre\ndelete mesh_bh_allow_ctrl\ndelete mesh_bh_allow_udp\ndelete mesh_bh_allow_icmp\ndelete mesh_bh_to_wan\ndelete mesh_bh_to_lan\ndelete mesh_lan_to_bh\n'
+					fi
+				} > "$_rfw_ops"
 				_mesh_uci_apply_isolated firewall "$_rfw_ops" || _rfw_rc=$?
 				rm -f "$_rfw_ops" 2>/dev/null || true
 				if [ "$_rfw_rc" -eq 0 ]; then
@@ -10366,6 +10440,61 @@ restore_default_standalone() {
 				fi
 			else
 				_need_live_reload=1
+			fi
+		fi
+	fi
+
+	# Clean up unused Controller Mesh interfaces (mesh_bh, mesh_bh_dev/br-meshbh, Mesh-owned lan_rescue) when idle (0 known peers) or disabled
+	local _ctrl_bh_changed=0 _ctrl_bh_del_rescue=0 _bh_net_c="${FLAT_BH_NET:-mesh_bh}" _bh_dev_c="${FLAT_BH_DEV:-br-meshbh}"
+	if _mesh_can_teardown_ctrl_bh "$mode_after"; then
+		_is_mesh_owned_lan_rescue && _ctrl_bh_del_rescue=1
+		if [ -n "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed network "${_bh_net_c}_dev" 2>/dev/null || true)" ] || [ "$_ctrl_bh_del_rescue" = "1" ]; then
+			if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
+				if [ -n "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ]; then
+					command -v ifdown >/dev/null 2>&1 && ifdown "$_bh_net_c" >/dev/null 2>&1 || { command -v ubus >/dev/null 2>&1 && ubus call "network.interface.${_bh_net_c}" down >/dev/null 2>&1 || true; }
+				fi
+				if [ "$_ctrl_bh_del_rescue" = "1" ]; then
+					command -v ifdown >/dev/null 2>&1 && ifdown lan_rescue >/dev/null 2>&1 || { command -v ubus >/dev/null 2>&1 && ubus call network.interface.lan_rescue down >/dev/null 2>&1 || true; }
+				fi
+			fi
+			local _cbh_ops="" _cbh_rc=0
+			_cbh_ops=$(mktemp /tmp/dd_mesh_cbh.XXXXXX 2>/dev/null || true)
+			if [ -n "$_cbh_ops" ] && [ -f "$_cbh_ops" ]; then
+				printf 'delete %s\ndelete %s_dev\n' "$_bh_net_c" "$_bh_net_c" > "$_cbh_ops"
+				[ "$_ctrl_bh_del_rescue" = "1" ] && printf 'delete lan_rescue\n' >> "$_cbh_ops"
+				_mesh_uci_apply_isolated network "$_cbh_ops" || _cbh_rc=$?
+				rm -f "$_cbh_ops" 2>/dev/null || true
+				if [ "$_cbh_rc" -eq 0 ]; then
+					_ctrl_bh_changed=1
+				elif [ "$_cbh_rc" -eq 3 ]; then
+					_ctrl_bh_changed=1
+					net_commit_ok=0
+				else
+					net_commit_ok=0
+				fi
+			else
+				net_commit_ok=0
+			fi
+		fi
+		if [ "$_ctrl_bh_changed" = "1" ] && [ "$lan_net_changed" != "1" ] && [ "$_need_live_reload" != "1" ] && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" != "1" ]; then
+			if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/network ]; then
+				/etc/init.d/network reload >/dev/null 2>&1 || _lan_reload_ok=0
+			fi
+			log_mesh "Đã dọn gọn interface Mesh không sử dụng (${_bh_net_c}$([ "$_ctrl_bh_del_rescue" = "1" ] && printf ', lan_rescue'))."
+		fi
+		if [ "$net_commit_ok" = "1" ] && [ "$_lan_reload_ok" = "1" ] && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.mesh_owned_lan_rescue 2>/dev/null || echo 0)" = "1" ]; then
+			local _lrc_ops=""
+			_lrc_ops=$(mktemp /tmp/dd_mesh_lrc.XXXXXX 2>/dev/null || true)
+			if [ -n "$_lrc_ops" ] && [ -f "$_lrc_ops" ]; then
+				printf 'delete mesh.mesh_owned_lan_rescue\n' > "$_lrc_ops"
+				_mesh_uci_apply_isolated "$MESH_UCI" "$_lrc_ops" 2>/dev/null || true
+				rm -f "$_lrc_ops" 2>/dev/null || true
+			fi
+		fi
+		if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_bh_dev_c}" ] && [ -z "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ]; then
+			if [ -z "$(ls -A "${MESH_SYS_NET:-/sys/class/net}/${_bh_dev_c}/brif" 2>/dev/null || true)" ]; then
+				ip link set "$_bh_dev_c" down >/dev/null 2>&1 || true
+				ip link del "$_bh_dev_c" >/dev/null 2>&1 || true
 			fi
 		fi
 	fi
@@ -13395,7 +13524,7 @@ reconcile_once() {
 		else
 			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
 		fi
-		if is_mesh_lan_owned || [ -f "$NODE_SVC_STATE_FILE" ] || [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ] || [ -f "$NODE_PAUSED_FLAG" ] || [ -f "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" ] || [ -f "$WIRED_WAN_MARKER" ] || [ -f "$AP_ROAM_SNAP_FILE" ] || [ -f "$UNMESH_FW_RELOAD_PENDING" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.dhcp_restore_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] || [ -n "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null || true)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+		if is_mesh_lan_owned || [ -f "$NODE_SVC_STATE_FILE" ] || [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ] || [ -f "$NODE_PAUSED_FLAG" ] || [ -f "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" ] || [ -f "$WIRED_WAN_MARKER" ] || [ -f "$AP_ROAM_SNAP_FILE" ] || [ -f "$UNMESH_FW_RELOAD_PENDING" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.dhcp_restore_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] || [ -n "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null || true)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ] || { _mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces; }; then
 			is_epoch_current "$my_epoch" || return 0
 			restore_default_standalone "disabled"
 		fi
