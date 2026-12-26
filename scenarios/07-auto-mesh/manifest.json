@@ -27,6 +27,11 @@
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js",
       "router": "/www/luci-static/resources/doanduy/tab_mesh.js",
       "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js",
+      "router": "/www/luci-static/resources/doanduy/net_ifaces_clean.js",
+      "mode": "644"
     }
   ]
 }

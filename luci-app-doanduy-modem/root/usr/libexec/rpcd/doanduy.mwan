@@ -1096,9 +1096,19 @@ local function read_offload_runtime(mwan_enabled)
 	local flow_hw = is_fw4_true(uci_get("firewall.@defaults[0].flow_offloading_hw"))
 	local nss_ecm = (nixio_fs.stat("/sys/module/ecm") ~= nil) or (nixio_fs.stat("/sys/kernel/debug/ecm") ~= nil)
 	local nss_drv = (nixio_fs.stat("/sys/module/qca_nss_drv") ~= nil) or (nixio_fs.stat("/sys/kernel/debug/qca-nss-drv") ~= nil)
-	local mtk_hnat = (nixio_fs.stat("/sys/kernel/debug/mtkhnat") ~= nil)
-		or (nixio_fs.stat("/sys/module/mtkhnat") ~= nil)
-		or (nixio_fs.stat("/sys/module/mediatek_hnat") ~= nil)
+	local hnat_toggle = read_file("/sys/kernel/debug/hnat/hook_toggle")
+	local hnat_active = false
+	if hnat_toggle and hnat_toggle ~= "" then
+		local htl = trim(hnat_toggle):lower()
+		hnat_active = (htl:find("enabled", 1, true) ~= nil) or htl == "1" or htl == "on"
+	else
+		hnat_active = (nixio_fs.stat("/sys/kernel/debug/mtkhnat") ~= nil)
+			or (nixio_fs.stat("/sys/kernel/debug/hnat") ~= nil)
+			or (nixio_fs.stat("/sys/module/mtkhnat") ~= nil)
+			or (nixio_fs.stat("/sys/module/mtk_hnat") ~= nil)
+			or (nixio_fs.stat("/sys/module/mediatek_hnat") ~= nil)
+	end
+	local mtk_hnat = hnat_active
 	local v4_c = tonumber(trim(read_file("/sys/kernel/debug/ecm/ecm_nss_ipv4/accelerated_count") or ""))
 	local v6_c = tonumber(trim(read_file("/sys/kernel/debug/ecm/ecm_nss_ipv6/accelerated_count") or ""))
 	local nss_flows = (v4_c ~= nil or v6_c ~= nil) and ((v4_c or 0) + (v6_c or 0)) or nil
@@ -1177,7 +1187,8 @@ local function handle_status()
 	local wwan_cake_up_mbps = tonumber(uci_get("doanduy_mwan.main.wwan_cake_up_mbps")) or 45
 	if wwan_cake_up_mbps < 5 then wwan_cake_up_mbps = 5 elseif wwan_cake_up_mbps > 1000 then wwan_cake_up_mbps = 1000 end
 	wwan_cake_up_mbps = math.floor(wwan_cake_up_mbps)
-	local wed_raw = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
+	local wed_raw = trim(read_file("/sys/module/mt7996e/parameters/wed_enable") or "")
+	if wed_raw == "" then wed_raw = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "") end
 	local wifi_uplinks = list_active_wifi_uplinks()
 	local primary_wifi = wifi_uplinks[1] or nil
 	local suggested_lan = tostring(st.suggested_lan_ip or "")
@@ -1428,7 +1439,11 @@ local function handle_diag_bundle()
 			mtk_hnat = diag_offload.mtk_hnat,
 			offload_mode = diag_offload.offload_mode,
 			offload_reason = diag_offload.offload_reason,
-			wed_enable = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "")
+			wed_enable = (function()
+				local w = trim(read_file("/sys/module/mt7996e/parameters/wed_enable") or "")
+				if w == "" then w = trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "") end
+				return w
+			end)()
 		},
 		health = health,
 		link_warnings = collect_link_warnings(),
@@ -2363,6 +2378,7 @@ local function handle_set_wifi_uplink(req)
 		end
 
 		local wed_warn = (trim(read_file("/sys/module/mt7915e/parameters/wed_enable") or "") == "Y")
+			or (trim(read_file("/sys/module/mt7996e/parameters/wed_enable") or "") == "Y")
 		-- Step 1: Register net_sec in netifd while STA is disabled, then REQUIRE firewall reload to succeed!
 		local ok2 = exec_argv("/etc/init.d/network", { "reload" })
 		local ok3 = ok2 and exec_argv("/etc/init.d/firewall", { "reload" })

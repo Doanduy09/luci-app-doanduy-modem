@@ -6220,15 +6220,45 @@ optimize_hw_offload() {
 					want_fo="0"; want_hw="0"; changed=1
 					log_mesh "Phát hiện PassWall/Proxy hoặc Custom TTL -> Giữ tắt fw4 flow_offloading tránh xung đột."
 				fi
+			elif [ -r /usr/lib/doanduy_offload.sh ]; then
+				local _am_pol _am_wsw _am_whw _am_wrsn
+				_am_pol=$(sh -c '. /usr/lib/doanduy_offload.sh; doanduy_resolve_fw4_flow_policy' 2>/dev/null || echo "keep keep unknown")
+				set -- $_am_pol
+				_am_wsw="${1:-keep}"
+				_am_whw="${2:-keep}"
+				_am_wrsn="${3:-unknown}"
+				if [ "$_am_wsw" = "keep" ] || [ "$_am_whw" = "keep" ]; then
+					# Unknown SoC: preserve existing fw4 flow_offloading/flow_offloading_hw (never downgrade 1/1 -> 1/0!)
+					changed=0
+				elif [ "$_am_wsw" = "0" ] && [ "$_am_whw" = "0" ]; then
+					if [ "$cur_fo" = "1" ] || [ "$cur_hw" = "1" ]; then
+						want_fo="0"; want_hw="0"; changed=1
+						if [ "$_am_wrsn" = "mtk_vendor_hnat" ]; then
+							log_mesh "Phát hiện MediaTek HNAT -> Tắt fw4 flow_offloading để giữ HNAT/WED offload tối đa."
+						else
+							log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
+						fi
+					fi
+				elif [ "$cur_fo" != "$_am_wsw" ] || [ "$cur_hw" != "$_am_whw" ]; then
+					want_fo="$_am_wsw"; want_hw="$_am_whw"; changed=1
+					log_mesh "Tối ưu Firewall Flow Offload (${_am_wrsn}: SW=$_am_wsw, HW=$_am_whw)."
+				fi
 			else
-				if [ -d /sys/module/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
+				local _am_dt="" _am_arch=""
+				_am_arch=$(uname -m 2>/dev/null || echo "")
+				if [ -r /sys/firmware/devicetree/base/compatible ]; then
+					_am_dt=$(tr '\000' '\n' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true)
+				fi
+				if [ -d /sys/module/ecm ] || [ -d /sys/module/qca_nss_drv ] || [ -d /sys/kernel/debug/ecm ] || lsmod 2>/dev/null | grep -qE '^(ecm|qca_nss_drv)[[:space:]]'; then
 					has_nss=1
 				elif [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/kernel/debug/hnat ] || [ "$(uci -q get turboacc.config.fastpath 2>/dev/null)" = "mediatek_hnat" ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mtk_hnat|mediatek_hnat)([[:space:]]|$)'; then
 					has_nss=2
-				elif [ "$(cat /sys/module/mt7915e/parameters/wed_enable 2>/dev/null)" = "Y" ] || \
-				     [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/module/mtk_eth ] || \
-				     [ -d /sys/kernel/debug/ppe ] || [ -d /sys/module/qca_nss_ppe ]; then
-					has_hw=1
+				elif [ "$_am_arch" != "x86_64" ] && ! printf '%s\n' "$_am_dt" | grep -qi 'rockchip'; then
+					if [ -d /sys/module/qcom_ppe ] || [ -d /sys/module/qca_nss_ppe ] || \
+					   [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || [ -d /sys/kernel/debug/ppe ] || \
+					   printf '%s\n' "$_am_dt" | grep -qiE '^(mediatek,mt(798[1678]|7622|7621)|mt7621-soc$|airoha,(en7523|an758[139]))'; then
+						has_hw=1
+					fi
 				fi
 
 				if [ "$has_nss" = "1" ] || [ "$has_nss" = "2" ]; then
@@ -6240,13 +6270,14 @@ optimize_hw_offload() {
 							log_mesh "Phát hiện Qualcomm NSS ECM -> Tắt flow_offloading để giữ NSS offload tối đa."
 						fi
 					fi
-				else
-					local target_hw="0"
-					[ "$has_hw" = "1" ] && target_hw="1"
-					if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "$target_hw" ]; then
-						want_fo="1"; want_hw="$target_hw"; changed=1
-						log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=$target_hw)."
+				elif [ "$has_hw" = "1" ]; then
+					if [ "$cur_fo" != "1" ] || [ "$cur_hw" != "1" ]; then
+						want_fo="1"; want_hw="1"; changed=1
+						log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=1)."
 					fi
+				elif [ "$cur_hw" != "1" ] && [ "$cur_fo" != "1" ]; then
+					want_fo="1"; want_hw="0"; changed=1
+					log_mesh "Tối ưu Firewall Flow Offload (SW=1, HW=0)."
 				fi
 			fi
 
@@ -7355,7 +7386,6 @@ _is_mesh_owned_lan_rescue() {
 	local _lr_sec _lr_dev _lr_proto _lr_ip _lr_nm _lr_fl _lr_gw _lr_v6 _lan_dev _lan_ip _lan_pfx
 	_lr_sec=$(_mesh_uci_get_committed network lan_rescue 2>/dev/null || true)
 	[ -n "$_lr_sec" ] || return 1
-	[ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.mesh_owned_lan_rescue 2>/dev/null || echo 0)" = "1" ] && return 0
 	_lr_dev=$(_mesh_uci_get_committed network lan_rescue.device 2>/dev/null || true)
 	_lr_proto=$(_mesh_uci_get_committed network lan_rescue.proto 2>/dev/null || true)
 	_lr_ip=$(_mesh_uci_get_committed network lan_rescue.ipaddr 2>/dev/null || true)
@@ -7420,7 +7450,7 @@ _mesh_can_teardown_ctrl_bh() {
 apply_controller_role() {
 	_bump_role_epoch >/dev/null
 	printf '0\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
-	rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" /tmp/doanduy_mesh_descendant_macs /tmp/doanduy_cluster_mwan.json 2>/dev/null || true
+	rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" /tmp/doanduy_mesh_descendant_macs /tmp/doanduy_cluster_mwan.json 2>/dev/null || true
 	_mesh_teardown_l2_tunnels "${FLAT_L2_NODE_TUN:-dd_l2_tun}"
 	command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 	sync_node_services restore
@@ -10218,6 +10248,8 @@ restore_default_standalone() {
 			printf 'set mesh.enabled=0\nset mesh.mode=standalone\ndelete mesh.orig_master_bssid\ndelete mesh.was_root_master\ndelete mesh.temp_master_active\n' > "$_rm_ops"
 		elif [ "${CFG_MODE:-auto}" = "node" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.mode 2>/dev/null || true)" = "node" ]; then
 			printf 'set mesh.enabled=1\nset mesh.mode=node\ndelete mesh.temp_master_active\n' > "$_rm_ops"
+		elif [ "$mode_after" = "idle" ] && [ -f "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" ] && [ "${CFG_MODE:-auto}" = "controller" ]; then
+			printf 'set mesh.enabled=1\nset mesh.mode=controller\ndelete mesh.temp_master_active\n' > "$_rm_ops"
 		else
 			printf 'set mesh.enabled=1\nset mesh.mode=auto\ndelete mesh.temp_master_active\n' > "$_rm_ops"
 		fi
@@ -10445,18 +10477,11 @@ restore_default_standalone() {
 	fi
 
 	# Clean up unused Controller Mesh interfaces (mesh_bh, mesh_bh_dev/br-meshbh, Mesh-owned lan_rescue) when idle (0 known peers) or disabled
-	local _ctrl_bh_changed=0 _ctrl_bh_del_rescue=0 _bh_net_c="${FLAT_BH_NET:-mesh_bh}" _bh_dev_c="${FLAT_BH_DEV:-br-meshbh}"
+	local _ctrl_bh_changed=0 _ctrl_bh_del_rescue=0 _bh_net_c="${FLAT_BH_NET:-mesh_bh}" _bh_dev_c="${FLAT_BH_DEV:-br-meshbh}" _bh_had_net=0
 	if _mesh_can_teardown_ctrl_bh "$mode_after"; then
 		_is_mesh_owned_lan_rescue && _ctrl_bh_del_rescue=1
-		if [ -n "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed network "${_bh_net_c}_dev" 2>/dev/null || true)" ] || [ "$_ctrl_bh_del_rescue" = "1" ]; then
-			if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
-				if [ -n "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ]; then
-					command -v ifdown >/dev/null 2>&1 && ifdown "$_bh_net_c" >/dev/null 2>&1 || { command -v ubus >/dev/null 2>&1 && ubus call "network.interface.${_bh_net_c}" down >/dev/null 2>&1 || true; }
-				fi
-				if [ "$_ctrl_bh_del_rescue" = "1" ]; then
-					command -v ifdown >/dev/null 2>&1 && ifdown lan_rescue >/dev/null 2>&1 || { command -v ubus >/dev/null 2>&1 && ubus call network.interface.lan_rescue down >/dev/null 2>&1 || true; }
-				fi
-			fi
+		[ -n "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ] && _bh_had_net=1
+		if [ "$_bh_had_net" = "1" ] || [ -n "$(_mesh_uci_get_committed network "${_bh_net_c}_dev" 2>/dev/null || true)" ] || [ "$_ctrl_bh_del_rescue" = "1" ]; then
 			local _cbh_ops="" _cbh_rc=0
 			_cbh_ops=$(mktemp /tmp/dd_mesh_cbh.XXXXXX 2>/dev/null || true)
 			if [ -n "$_cbh_ops" ] && [ -f "$_cbh_ops" ]; then
@@ -10466,6 +10491,14 @@ restore_default_standalone() {
 				rm -f "$_cbh_ops" 2>/dev/null || true
 				if [ "$_cbh_rc" -eq 0 ]; then
 					_ctrl_bh_changed=1
+					if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
+						if [ "$_bh_had_net" = "1" ]; then
+							command -v ifdown >/dev/null 2>&1 && ifdown "$_bh_net_c" >/dev/null 2>&1 || { command -v ubus >/dev/null 2>&1 && ubus call "network.interface.${_bh_net_c}" down >/dev/null 2>&1 || true; }
+						fi
+						if [ "$_ctrl_bh_del_rescue" = "1" ]; then
+							command -v ifdown >/dev/null 2>&1 && ifdown lan_rescue >/dev/null 2>&1 || { command -v ubus >/dev/null 2>&1 && ubus call network.interface.lan_rescue down >/dev/null 2>&1 || true; }
+						fi
+					fi
 				elif [ "$_cbh_rc" -eq 3 ]; then
 					_ctrl_bh_changed=1
 					net_commit_ok=0
@@ -10492,9 +10525,13 @@ restore_default_standalone() {
 			fi
 		fi
 		if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${_bh_dev_c}" ] && [ -z "$(_mesh_uci_get_committed network "$_bh_net_c" 2>/dev/null || true)" ]; then
-			if [ -z "$(ls -A "${MESH_SYS_NET:-/sys/class/net}/${_bh_dev_c}/brif" 2>/dev/null || true)" ]; then
-				ip link set "$_bh_dev_c" down >/dev/null 2>&1 || true
-				ip link del "$_bh_dev_c" >/dev/null 2>&1 || true
+			local _brif_dir="${MESH_SYS_NET:-/sys/class/net}/${_bh_dev_c}/brif" _brif_out="" _brif_rc=0
+			if [ -d "$_brif_dir" ] && [ -r "$_brif_dir" ]; then
+				_brif_out=$(find "$_brif_dir" -mindepth 1 -maxdepth 1 2>/dev/null) || _brif_rc=$?
+				if [ "$_brif_rc" -eq 0 ] && [ -z "$_brif_out" ]; then
+					ip link set "$_bh_dev_c" down >/dev/null 2>&1 || true
+					ip link del "$_bh_dev_c" >/dev/null 2>&1 || true
+				fi
 			fi
 		fi
 	fi
@@ -13452,8 +13489,46 @@ EOF
 	update_mesh_led "$searching"
 }
 
+_mesh_detach_ctrl_backhaul_ap_sync() {
+	local _exp_ep="${1:-}" _dw_ops="" _pend_f="${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" _had_pend=0
+	[ -f "$_pend_f" ] && _had_pend=1
+	if [ -n "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || true)" ]; then
+		# Create reload-pending flag BEFORE committing UCI deletion so even a crash mid-commit forces reload on retry!
+		touch "$_pend_f" 2>/dev/null || return 1
+		_dw_ops=$(_mesh_wops_begin)
+		export _MESH_WOPS_FILE="$_dw_ops"
+		_mesh_wops_emit "delete mesh_backhaul_ap"
+		if ! _mesh_wops_commit "$_dw_ops"; then
+			rm -f "$_dw_ops" 2>/dev/null || true
+			_MESH_WOPS_FILE=""
+			[ "$_had_pend" = "0" ] && rm -f "$_pend_f" 2>/dev/null || true
+			return 1
+		fi
+		_MESH_WOPS_FILE=""
+		if ! safe_wifi_reload_sync; then
+			return 1
+		fi
+		[ -z "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || true)" ] || return 1
+		rm -f "$_pend_f" 2>/dev/null || true
+	elif [ "$_had_pend" = "1" ]; then
+		if ! safe_wifi_reload_sync; then
+			return 1
+		fi
+		rm -f "$_pend_f" 2>/dev/null || true
+	fi
+	[ -z "$_exp_ep" ] || is_epoch_current "$_exp_ep" || return 1
+	return 0
+}
+
 enter_auto_idle() {
 	local reason="$1"
+	# Never enter idle teardown while paired/known peers still require mesh_backhaul_ap + mesh_bh!
+	if ! _mesh_can_teardown_ctrl_bh "idle"; then
+		rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}"
+		command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
+		refresh_status_cache
+		return 0
+	fi
 	touch "$IDLE_FLAG_FILE"
 	rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$HAD_PEER_FILE" "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}"
 	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
@@ -13524,7 +13599,7 @@ reconcile_once() {
 		else
 			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
 		fi
-		if is_mesh_lan_owned || [ -f "$NODE_SVC_STATE_FILE" ] || [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ] || [ -f "$NODE_PAUSED_FLAG" ] || [ -f "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" ] || [ -f "$WIRED_WAN_MARKER" ] || [ -f "$AP_ROAM_SNAP_FILE" ] || [ -f "$UNMESH_FW_RELOAD_PENDING" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.dhcp_restore_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] || [ -n "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null || true)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ] || { _mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces; }; then
+		if is_mesh_lan_owned || [ -f "$NODE_SVC_STATE_FILE" ] || [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ] || [ -f "$NODE_PAUSED_FLAG" ] || [ -f "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" ] || [ -f "$WIRED_WAN_MARKER" ] || [ -f "$AP_ROAM_SNAP_FILE" ] || [ -f "$UNMESH_FW_RELOAD_PENDING" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.dhcp_restore_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] || [ -n "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null || true)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ] || { _mesh_can_teardown_ctrl_bh "disabled" && _mesh_has_ctrl_residual_ifaces; }; then
 			is_epoch_current "$my_epoch" || return 0
 			restore_default_standalone "disabled"
 		fi
@@ -13553,13 +13628,31 @@ reconcile_once() {
 		else
 			rm -f /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/mesh_wifi_pub_cache.key
 		fi
-		if is_mesh_lan_owned || [ -f "$NODE_SVC_STATE_FILE" ] || [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ] || [ -f "$NODE_PAUSED_FLAG" ] || [ -f "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" ] || [ -f "$WIRED_WAN_MARKER" ] || [ -f "$AP_ROAM_SNAP_FILE" ] || [ -f "$UNMESH_FW_RELOAD_PENDING" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.dhcp_restore_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] || [ -n "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null || true)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ]; then
+		if is_mesh_lan_owned || [ -f "$NODE_SVC_STATE_FILE" ] || [ -f "${NODE_SVC_STATE_FILE}.adshield_restore" ] || [ -f "$NODE_PAUSED_FLAG" ] || [ -f "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" ] || [ -f "$WIRED_WAN_MARKER" ] || [ -f "$AP_ROAM_SNAP_FILE" ] || [ -f "$UNMESH_FW_RELOAD_PENDING" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.lan_reload_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.dhcp_restore_pending 2>/dev/null || echo 0)" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_saved 2>/dev/null || echo 0)" = "1" ] || [ -n "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pre_mesh_dhcp_ignore 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed dhcp mesh_uplink 2>/dev/null || true)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null || true)" ] || [ -n "$(uci -q get wireless.mesh_sta)" ] || [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -n "$(uci -q get wireless.mesh_80211s)" ] || { _mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces; }; then
 			is_epoch_current "$my_epoch" || return 0
 			restore_default_standalone "idle"
 		fi
 		is_epoch_current "$my_epoch" || return 0
 		refresh_status_cache
 		return 0
+	fi
+
+	# Forced unpaired controller dormant mode: keep CFG_MODE=controller saved while keeping backhaul AP/mesh_bh/lan_rescue torn down until woken by Pair/Button/Controller command
+	if [ "$CFG_MODE" = "controller" ] && [ -f "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" ]; then
+		if [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)" = "paired" ] || { command -v has_known_mesh_peers >/dev/null 2>&1 && has_known_mesh_peers; }; then
+			rm -f "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}"
+		else
+			if [ -n "$(uci -q get wireless.mesh_backhaul_ap)" ] || [ -f "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" ] || { _mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces; }; then
+				is_epoch_current "$my_epoch" || return 0
+				if _mesh_detach_ctrl_backhaul_ap_sync "$my_epoch"; then
+					command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
+					restore_default_standalone "idle"
+				fi
+			fi
+			is_epoch_current "$my_epoch" || return 0
+			refresh_status_cache
+			return 0
+		fi
 	fi
 
 	if [ ! -f "$PAIR_UNTIL_FILE" ] && [ ! -f "$HAD_PEER_FILE" ] && [ "$(get_active_role)" != "node" ]; then
@@ -13838,9 +13931,22 @@ reconcile_once() {
 			fi
 			ctrl_rem=$(get_pairing_remaining)
 			if [ "${ctrl_rem:-0}" -le 0 ] 2>/dev/null; then
-				if [ "$CFG_MODE" = "controller" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ]; then
+				if [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ] || { command -v has_known_mesh_peers >/dev/null 2>&1 && has_known_mesh_peers; }; then
 					rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
 					command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
+				elif [ "$CFG_MODE" = "controller" ]; then
+					is_epoch_current "$my_epoch" || return 0
+					touch "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}"
+					rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
+					command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
+					# Stop mesh_backhaul_ap synchronously & confirm detach BEFORE tearing down network.mesh_bh/br-meshbh
+					if _mesh_detach_ctrl_backhaul_ap_sync "$my_epoch"; then
+						restore_default_standalone "idle"
+						log_mesh "Hết 10 phút không có Router Phụ nào từng ghép -> Tạm thu gọn mesh_bh & lan_rescue (chờ nhấn Pair/Bật Mesh để mở lại)."
+					else
+						log_mesh "⚠️ Lỗi gỡ/reload wireless.mesh_backhaul_ap — tạm giữ network.mesh_bh để thử lại vòng kế tiếp!"
+					fi
+					refresh_status_cache
 				else
 					is_epoch_current "$my_epoch" || return 0
 					enter_auto_idle "Hết 10 phút không có Router Phụ kết nối -> Tự động tắt Auto-Mesh (sẽ tự bật lại sau khi khởi động lại router)!"
@@ -14464,7 +14570,7 @@ handle_pair_cmd() {
 		[ -s "${CACHE_FILE:-}" ] && command -v jsonfilter >/dev/null 2>&1 && _cur_auth=$(jsonfilter -i "$CACHE_FILE" -e '@.authorized_peer_count' 2>/dev/null | tr -cd '0-9')
 		echo "${_cur_auth:-0}" > /tmp/doanduy_mesh_wps_searching 2>/dev/null || true
 	fi
-	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
+	rm -f "$IDLE_FLAG_FILE" "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done
 	start_pairing_window "$PAIR_WINDOW_SEC"
 	command -v _mesh_open_join_window >/dev/null 2>&1 && _mesh_open_join_window "${JOIN_WINDOW_SEC:-180}" || true
 	if [ "$prev_role" != "controller" ] && [ "$prev_role" != "node" ]; then
@@ -14491,7 +14597,7 @@ handle_controller_cmd() {
 		return 1
 	fi
 	rm -f "$_cops" 2>/dev/null || true
-	rm -f "$IDLE_FLAG_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts
+	rm -f "$IDLE_FLAG_FILE" "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$CTRL_LOST_TS_FILE" /tmp/doanduy_mesh_ctrl_ts "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts
 	start_pairing_window "$PAIR_WINDOW_SEC"
 	command -v _mesh_open_join_window >/dev/null 2>&1 && _mesh_open_join_window "${JOIN_WINDOW_SEC:-180}" || true
 	apply_controller_role || _rc=$?
@@ -14603,7 +14709,7 @@ handle_unmesh_cmd() {
 		return 1
 	fi
 	local _rc=0
-	rm -f "$IDLE_FLAG_FILE" "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}"
+	rm -f "$IDLE_FLAG_FILE" "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" "$PAIR_UNTIL_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE" "$DIRECT_OK_STREAK_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_wps_searching "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}"
 	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	restore_default_standalone "disabled" || _rc=$?
 	refresh_status_cache || true

@@ -192,35 +192,43 @@ detect_hw() {
 		dt_compat=$(tr '\0' ' ' < /sys/firmware/devicetree/base/compatible 2>/dev/null || true)
 	fi
 
+	local _off_cls="unknown"
+	[ -r /usr/lib/doanduy_offload.sh ] && . /usr/lib/doanduy_offload.sh && _off_cls=$(doanduy_detect_offload_class)
+
 	SOC_TYPE="generic"
 	SOC_LABEL="Generic Embedded ($HW_ARCH)"
-	if lsmod 2>/dev/null | grep -qE '^qca_nss_drv|^ecm ' || [ -d /sys/kernel/debug/qca-nss-drv ] || [ -d /sys/kernel/debug/ecm ]; then
+	if [ "$_off_cls" = "qca_nss" ]; then
 		SOC_TYPE="qualcomm_ipq_nss"
 		SOC_LABEL="Qualcomm IPQ (NSS Hardware Offload)"
-	elif [ -d /sys/module/mtkhnat ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || lsmod 2>/dev/null | grep -qE '^(mtkhnat|mtk_hnat|mediatek_hnat)([[:space:]]|$)'; then
+	elif [ "$_off_cls" = "mtk_vendor_hnat" ]; then
 		SOC_TYPE="mediatek_mtwifi_hnat"
 		SOC_LABEL="MediaTek Filogic (mt_wifi + Native HNAT/WED)"
-	elif echo "$dt_compat" | grep -qiE '(^|[ ,])mediatek,mt7621|mt7621-soc'; then
-		SOC_TYPE="mediatek_mt7621"
-		SOC_LABEL="MediaTek MT7621 (PPE Hardware Offload)"
-	elif [ -d /sys/module/mt_wifi ] || lsmod 2>/dev/null | grep -qE '^mt_wifi([[:space:]]|$)'; then
-		SOC_TYPE="mediatek_mtwifi_hnat"
-		SOC_LABEL="MediaTek Filogic (mt_wifi + Native HNAT/WED)"
-	elif [ -d /sys/module/qcom_ppe ] || lsmod 2>/dev/null | grep -qE '^qcom_ppe([[:space:]]|$)' || ls /etc/modules.d/*qcom-ppe* >/dev/null 2>&1; then
+	elif [ "$_off_cls" = "qcom_ppe" ]; then
 		SOC_TYPE="qualcomm_ppe"
 		SOC_LABEL="Qualcomm IPQ Wi-Fi 7 (PPE Hardware Offload)"
-	elif [ -d /sys/kernel/debug/ppe ] || [ -d /sys/kernel/debug/mtk_ppe ] || lsmod 2>/dev/null | grep -qE 'mtk_ppe|mt7915e|mt7986|mt76'; then
-		SOC_TYPE="mediatek_filogic"
-		SOC_LABEL="MediaTek Filogic (mt76 + PPE HNAT/WED)"
-	elif echo "$dt_compat" | grep -qiE 'ipq807|ipq60|ipq50|ipq53|ipq95|ipq40|qcom|qualcomm' || grep -qiE 'ipq807|ipq60|ipq40|qcom|qualcomm' /proc/cpuinfo 2>/dev/null; then
-		SOC_TYPE="qualcomm_ipq_mainline"
-		SOC_LABEL="Qualcomm IPQ (Mainline SW Offload)"
+	elif [ "$_off_cls" = "airoha_ppe" ]; then
+		SOC_TYPE="airoha_ppe"
+		SOC_LABEL="Airoha EN75xx/AN758x (PPE Hardware Offload)"
+	elif [ "$_off_cls" = "mtk_ppe" ]; then
+		if echo "$dt_compat" | grep -qiE '(^|[ ,])mediatek,mt7621|mt7621-soc'; then
+			SOC_TYPE="mediatek_mt7621"
+			SOC_LABEL="MediaTek MT7621 (PPE Hardware Offload)"
+		elif echo "$dt_compat" | grep -qiE '(^|[ ,])mediatek,mt7622'; then
+			SOC_TYPE="mediatek_filogic"
+			SOC_LABEL="MediaTek MT7622 (PPE/WED Hardware Offload)"
+		else
+			SOC_TYPE="mediatek_filogic"
+			SOC_LABEL="MediaTek Filogic (mt76 + PPE HNAT/WED)"
+		fi
 	elif echo "$dt_compat" | grep -qi 'rockchip'; then
 		SOC_TYPE="rockchip_armv8"
 		SOC_LABEL="Rockchip ARMv8 (Multi-Core)"
 	elif echo "$HW_ARCH" | grep -qE 'x86_64|i[3-6]86'; then
 		SOC_TYPE="x86_64"
 		SOC_LABEL="x86_64 Soft-Router / VM"
+	elif echo "$dt_compat" | grep -qiE 'ipq807|ipq60|ipq50|ipq53|ipq95|ipq40|qcom|qualcomm' || grep -qiE 'ipq807|ipq60|ipq40|qcom|qualcomm' /proc/cpuinfo 2>/dev/null; then
+		SOC_TYPE="qualcomm_ipq_mainline"
+		SOC_LABEL="Qualcomm IPQ (Mainline SW Offload)"
 	fi
 
 	if [ "$MEM_MB" -le 128 ]; then
@@ -459,7 +467,7 @@ apply_soc_tuning() {
 				esac
 			done < /proc/interrupts
 		fi
-	elif [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
+	elif [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "airoha_ppe" ]; then
 		if ! mwan_owns_offload; then
 			if [ "$(uci -q get network.globals.packet_steering 2>/dev/null)" != "0" ]; then
 				_opt_tx_commit_pkg network "set globals=globals" "set globals.packet_steering=0" || true
@@ -727,8 +735,22 @@ cmd_offload() {
 				return 0
 			fi
 			local want_hw="0"
-			if [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mt7621" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ]; then
+			if [ "$SOC_TYPE" = "mediatek_filogic" ] || [ "$SOC_TYPE" = "mediatek_mt7621" ] || [ "$SOC_TYPE" = "qualcomm_ppe" ] || [ "$SOC_TYPE" = "airoha_ppe" ]; then
 				want_hw="1"
+			elif [ "$SOC_TYPE" = "generic" ]; then
+				# Unknown hardware: preserve COMMITTED flow_offloading_hw (ignoring uncommitted staged deltas)
+				local _empty_td="" _cur_hw_c=""
+				_empty_td=$(mktemp -d /tmp/dd_opt_cd.XXXXXX 2>/dev/null || true)
+				if [ -n "$_empty_td" ]; then
+					_cur_hw_c=$(uci -t "$_empty_td" -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+					rmdir "$_empty_td" 2>/dev/null || true
+				else
+					_cur_hw_c=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+				fi
+				case "$_cur_hw_c" in
+					1|yes|true|on) want_hw="1" ;;
+					*) want_hw="0" ;;
+				esac
 			fi
 			if ! update_offload_locked 1 "$want_hw" 0; then
 				echo '{"success":false,"message":"Lỗi lưu hoặc nạp lại tường lửa khi bật Flow Offload (đã khôi phục tùy chọn trước đó)!"}'

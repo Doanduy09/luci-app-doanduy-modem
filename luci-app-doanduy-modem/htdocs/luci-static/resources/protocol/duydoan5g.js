@@ -10,6 +10,11 @@ network.registerErrorCode('NO_DEVICE', _('Không tìm thấy thiết bị modem 
 network.registerErrorCode('NO_IP', _('Không nhận được địa chỉ IP từ mạng di động'));
 network.registerErrorCode('CALL_FAILED', _('Quay số mạng di động thất bại'));
 
+if (typeof L !== 'undefined' && L.env && Array.isArray(L.env.requestpath) &&
+    L.env.requestpath.join('/') === 'admin/network/network' && typeof L.require === 'function') {
+	L.require('doanduy.net_ifaces_clean').catch(function() {});
+}
+
 return network.registerProtocol('duydoan5g', {
 	getI18n: function() {
 		return _('DuyDoan 5G/LTE Cellular (PCIe/USB)');

@@ -646,4 +646,58 @@ EOF_SRC_MAC
 	grep -qxF "default_MT7981_1_1.key=Rev24Key!" "$CS_DIR/uci_sets.log"
 )
 
-echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL & cross-stack Wi-Fi recovery)."
+# 12-case Hardware Offload Classifier & Policy Matrix (doanduy_offload.sh SSOT)
+(
+	set -eu
+	OFFLOAD_LIB="$REPO_ROOT/luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh"
+	[ -r "$OFFLOAD_LIB" ]
+	sh -n "$OFFLOAD_LIB"
+	ODIR="$TMP_T/offload_matrix"
+	_check_offload() {
+		local _name="$1" _arch="$2" _dt="$3" _exp_cls="$4" _exp_pol="$5" _exp_badge="$6" _sw="${7:-1}" _hw="${8:-1}"
+		local _d="$ODIR/$_name"
+		mkdir -p "$_d/sys/firmware/devicetree/base" "$_d/sys/module" "$_d/sys/kernel/debug" "$_d/etc/modules.d" "$_d/proc"
+		[ -n "$_dt" ] && printf '%s' "$_dt" | tr '|' '\000' > "$_d/sys/firmware/devicetree/base/compatible"
+		shift 8
+		while [ "$#" -gt 0 ]; do
+			case "$1" in
+				mod:*) mkdir -p "$_d/sys/module/${1#mod:}" ;;
+				dbg:*) mkdir -p "$_d/sys/kernel/debug/${1#dbg:}" ;;
+				hnat_off) mkdir -p "$_d/sys/kernel/debug/hnat" "$_d/sys/module/mtkhnat"; printf 'disabled\n' > "$_d/sys/kernel/debug/hnat/hook_toggle" ;;
+				hnat_on) mkdir -p "$_d/sys/kernel/debug/hnat" "$_d/sys/module/mtkhnat"; printf 'enabled\n' > "$_d/sys/kernel/debug/hnat/hook_toggle" ;;
+				wed_96) mkdir -p "$_d/sys/module/mt7996e/parameters"; printf 'Y\n' > "$_d/sys/module/mt7996e/parameters/wed_enable" ;;
+			esac
+			shift
+		done
+		local _got_cls _got_pol _got_badge
+		_got_cls=$(DOANDUY_OFFLOAD_ROOT="$_d" DOANDUY_OFFLOAD_ARCH="$_arch" sh -c '. "$1"; doanduy_detect_offload_class' _ "$OFFLOAD_LIB")
+		_got_pol=$(DOANDUY_OFFLOAD_ROOT="$_d" DOANDUY_OFFLOAD_ARCH="$_arch" sh -c '. "$1"; doanduy_resolve_fw4_flow_policy' _ "$OFFLOAD_LIB")
+		_got_badge=$(DOANDUY_OFFLOAD_ROOT="$_d" DOANDUY_OFFLOAD_ARCH="$_arch" sh -c '. "$1"; doanduy_runtime_offload_badge "$2" "$3"' _ "$OFFLOAD_LIB" "$_sw" "$_hw")
+		if [ "$_got_cls" != "$_exp_cls" ] || [ "$_got_pol" != "$_exp_pol" ] || [ "$_got_badge" != "$_exp_badge" ]; then
+			echo "FAIL offload[$_name]: cls=$_got_cls(exp $_exp_cls) pol='$_got_pol'(exp '$_exp_pol') badge=$_got_badge(exp $_exp_badge)" >&2
+			exit 1
+		fi
+	}
+	_check_offload qcom_be_ppe aarch64 "qcom,ipq9574" qcom_ppe "1 1 qcom_ppe" PPE 1 1 mod:qcom_ppe
+	_check_offload qcom_be_ppe_blocked aarch64 "qcom,ipq9574" qcom_ppe "1 1 qcom_ppe" CPU 0 0 mod:qcom_ppe
+	_check_offload nss_beats_ppe aarch64 "qcom,ipq8074" qca_nss "0 0 qca_nss" NSS 0 0 mod:ecm mod:qcom_ppe
+	_check_offload hnat_on_beats_ppe0 aarch64 "mediatek,mt7986a" mtk_vendor_hnat "0 0 mtk_vendor_hnat" HNAT 0 0 hnat_on dbg:ppe0
+	_check_offload hnat_off_falls_to_ppe aarch64 "mediatek,mt7986a" mtk_ppe "1 1 mtk_ppe" HW-Flow 1 1 hnat_off dbg:ppe0
+	_check_offload mt7987_no_wifi_no_dbg aarch64 "mediatek,mt7987a" mtk_ppe "1 1 mtk_ppe" HW-Flow 1 1
+	_check_offload mt7621_builtin mips "mediatek,mt7621-soc" mtk_ppe "1 1 mtk_ppe" HW-Flow 1 1
+	_check_offload mt7622_builtin aarch64 "mediatek,mt7622-rfb1" mtk_ppe "1 1 mtk_ppe" HW-Flow 1 1
+	_check_offload airoha_en7523 armv7l "airoha,en7523" airoha_ppe "1 1 airoha_ppe" HW-Flow 1 1
+	_check_offload airoha_an7581 aarch64 "airoha,an7581" airoha_ppe "1 1 airoha_ppe" HW-Flow 1 1
+	_check_offload rockchip_with_mt76 aarch64 "rockchip,rk3588" software "1 0 software" SW-Flow 1 0 mod:mt76 mod:mt7996e wed_96
+	_check_offload x86_with_mt7996e x86_64 "" software "1 0 software" SW-Flow 1 0 mod:mt7996e wed_96
+	_check_offload ipq40xx_sw armv7l "qcom,ipq4019" software "1 0 software" SW-Flow 1 0
+	_check_offload unknown_preserves armv7l "vendor,mystery-soc" unknown "keep keep unknown" HW-Flow 1 1
+	_wed_96=$(DOANDUY_OFFLOAD_ROOT="$ODIR/x86_with_mt7996e" sh -c '. "$1"; doanduy_read_wed_state' _ "$OFFLOAD_LIB")
+	[ "$_wed_96" = "Y" ]
+
+	# Verify downstream consumers preserve 1/1 on unknown hardware (never silently downgrade 1/1 -> 1/0)
+	grep -q 'TARGET_FLOW_REASON="unknown_preserve"' "$MWAN"
+	grep -q 'elif \[ "\$SOC_TYPE" = "generic" \]; then' "$DEV_OPT"
+)
+
+echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery & 14-case hardware offload matrix)."

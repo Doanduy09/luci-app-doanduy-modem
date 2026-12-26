@@ -37,8 +37,8 @@ if b"\r" in raw_mf:
     sys.exit(1)
 data = json.loads(raw_mf.decode("utf-8"))
 files = data.get("files") or []
-if len(files) != 23:
-    print(f"[FAIL] Expected 23 files in 00-core-shared manifest, got {len(files)}", file=sys.stderr)
+if len(files) != 24:
+    print(f"[FAIL] Expected 24 files in 00-core-shared manifest, got {len(files)}", file=sys.stderr)
     sys.exit(1)
 
 for item in files:

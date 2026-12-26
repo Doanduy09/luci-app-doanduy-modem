@@ -2656,12 +2656,133 @@ EOF_F25
   rmdir "$c25_dir/sys_net/br-meshbh/brif" "$c25_dir/sys_net/br-meshbh"
   ! _mesh_has_ctrl_residual_ifaces
 
-  # 25e: Static verification of guards inside restore_default_standalone & IDLE_FLAG_FILE loop
+  # 25e: Branch-scoped assertions (fixes false-positive whole-file grep!) inside disabled, idle, and restore_default_standalone
+  _disabled_blk=$(sed -n '/CFG_ENABLED.*standalone/,/^[[:space:]]*return 0$/p' "$auto_mesh")
+  printf '%s\n' "$_disabled_blk" | grep -q '_mesh_can_teardown_ctrl_bh "disabled" && _mesh_has_ctrl_residual_ifaces'
+  ! printf '%s\n' "$_disabled_blk" | grep -q '_mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces'
+
+  _idle_blk=$(sed -n '/if \[ -f.*IDLE_FLAG_FILE/,/^[[:space:]]*return 0$/p' "$auto_mesh")
+  printf '%s\n' "$_idle_blk" | grep -q '_mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces'
+
   grep -q '_mesh_can_teardown_ctrl_bh "\$mode_after" && _mesh_has_ctrl_fw_residual' "$auto_mesh"
   grep -q 'delete %s\\ndelete %s_dev\\n' "$auto_mesh"
   grep -q 'mesh.mesh_owned_lan_rescue' "$auto_mesh"
   grep -q 'ip link del "\$_bh_dev_c"' "$auto_mesh"
-  grep -q '_mesh_can_teardown_ctrl_bh "idle" && _mesh_has_ctrl_residual_ifaces' "$auto_mesh"
+  grep -q 'find "\$_brif_dir" -mindepth 1 -maxdepth 1' "$auto_mesh"
+
+  # 25l: Operator-modified lan_rescue with stale mesh_owned_lan_rescue=1 marker MUST be preserved!
+  sed -i 's/MESH_OWNED_RESCUE="0"/MESH_OWNED_RESCUE="1"/' "$c25_dir/state.env"
+  sed -i 's/NET_LAN_RESCUE_IP="10.99.0.254"/NET_LAN_RESCUE_IP="10.77.0.254"/' "$c25_dir/state.env"
+  ! _is_mesh_owned_lan_rescue
+  sed -i 's/NET_LAN_RESCUE_IP="10.77.0.254"/NET_LAN_RESCUE_IP="192.168.1.254"/' "$c25_dir/state.env"
+  _is_mesh_owned_lan_rescue
+
+  # 25i: Saved paired_peers with missing pairing_history MUST preserve controller backhaul on idle
+  sed -i 's/MESH_PAIRING_HIST=""/MESH_PAIRING_HIST=""/; s/MESH_PEERS=""/MESH_PEERS="AA:BB:CC:DD:EE:11"/' "$c25_dir/state.env"
+  ! _mesh_can_teardown_ctrl_bh "idle"
+  _mesh_can_teardown_ctrl_bh "disabled"
+  sed -i 's/MESH_PEERS="AA:BB:CC:DD:EE:11"/MESH_PEERS=""/' "$c25_dir/state.env"
+
+  # 25f/25g/25h/25o: Verify paired disabled cleans up, idle retries on network-only or firewall-only residue
+  sed -i 's/MESH_PAIRING_HIST=""/MESH_PAIRING_HIST="paired"/' "$c25_dir/state.env"
+  _mesh_can_teardown_ctrl_bh "disabled"
+  _mesh_has_ctrl_residual_ifaces || true
+  sed -i 's/MESH_PAIRING_HIST="paired"/MESH_PAIRING_HIST=""/; s/NET_MESH_BH=""/NET_MESH_BH="interface"/' "$c25_dir/state.env"
+  _mesh_can_teardown_ctrl_bh "idle"
+  _mesh_has_ctrl_residual_ifaces
+  sed -i 's/NET_MESH_BH="interface"/NET_MESH_BH=""/; s/FW_MESH_BH_ZONE=""/FW_MESH_BH_ZONE="zone"/' "$c25_dir/state.env"
+  _mesh_has_ctrl_residual_ifaces
+
+  # 25j/25k/25p: Verify enter_auto_idle aborts safely when paired/known peers exist, and dormant forced-controller stops mesh_backhaul_ap BEFORE teardown
+  sed -n '/^enter_auto_idle() {$/,/^}$/p' "$auto_mesh" > "$c25_dir/fn_idle.sh"
+  . "$c25_dir/fn_idle.sh"
+  IDLE_FLAG_FILE="$c25_dir/idle_flag"
+  PAIR_UNTIL_FILE="$c25_dir/pair_until"
+  SCAN_MISS_FILE="$c25_dir/scan_miss"
+  HAD_PEER_FILE="$c25_dir/had_peer"
+  LOST_TS_FILE="$c25_dir/lost_ts"
+  NUDGE_DONE_FILE="$c25_dir/nudge"
+  _c25_restored=0
+  restore_default_standalone() { _c25_restored=$((_c25_restored + 1)); }
+  refresh_status_cache() { :; }
+  log_mesh() { :; }
+  _mesh_close_join_window() { :; }
+  sed -i 's/MESH_PAIRING_HIST=""/MESH_PAIRING_HIST="paired"/' "$c25_dir/state.env"
+  rm -f "$IDLE_FLAG_FILE"
+  enter_auto_idle "should_abort"
+  [ ! -e "$IDLE_FLAG_FILE" ]
+  [ "$_c25_restored" -eq 0 ]
+  sed -i 's/MESH_PAIRING_HIST="paired"/MESH_PAIRING_HIST=""/' "$c25_dir/state.env"
+  enter_auto_idle "should_idle"
+  [ -f "$IDLE_FLAG_FILE" ]
+  [ "$_c25_restored" -eq 1 ]
+
+  # 25n: Verify teardown checks readable brif & empty via find exit-status capture before ip link del, and defers ifdown until after UCI commit
+  grep -q 'if \[ "\$_cbh_rc" -eq 0 \]; then' "$auto_mesh"
+  grep -q 'doanduy_mesh_ctrl_dormant' "$auto_mesh"
+  grep -q '_brif_out=\$(find "\$_brif_dir" -mindepth 1 -maxdepth 1 2>/dev/null) || _brif_rc=\$?' "$auto_mesh"
+  grep -q 'if \[ "\$_brif_rc" -eq 0 \] && \[ -z "\$_brif_out" \]; then' "$auto_mesh"
+
+  # 25q: Two-cycle failure-injection test for _mesh_detach_ctrl_backhaul_ap_sync (commit fail, reload fail persists pending flag, retry cycle 2 with AP already deleted MUST still reload before passing!)
+  sed -n '/^_mesh_detach_ctrl_backhaul_ap_sync() {$/,/^}$/p' "$auto_mesh" > "$c25_dir/fn_det.sh"
+  . "$c25_dir/fn_det.sh"
+  CTRL_AP_DETACH_RELOAD_PENDING="$c25_dir/ap_reload_pending"
+  rm -f "$CTRL_AP_DETACH_RELOAD_PENDING"
+  _mesh_wops_begin() { echo "$c25_dir/wops"; }
+  _mesh_wops_emit() { :; }
+  _mesh_wops_commit() { [ "${MOCK_WCOMMIT:-0}" = "0" ]; }
+  _c25_reloads=0
+  safe_wifi_reload_sync() { _c25_reloads=$((_c25_reloads + 1)); [ "${MOCK_WRELOAD:-0}" = "0" ]; }
+  is_epoch_current() { [ "${MOCK_EP_OK:-1}" = "1" ]; }
+  _mesh_uci_get_committed() {
+    case "$1 $2" in
+      "wireless mesh_backhaul_ap") [ "${MOCK_AP_EXISTS:-1}" = "1" ] && echo "wifi-iface" || echo "" ;;
+      *) echo "" ;;
+    esac
+  }
+  # Verify pending flag is created BEFORE _mesh_wops_commit and rolled back if commit fails with no pre-existing flag
+  grep -q 'touch "\$_pend_f" 2>/dev/null || return 1' "$c25_dir/fn_det.sh"
+  _t_line=$(grep -n 'touch "\$_pend_f"' "$c25_dir/fn_det.sh" | head -n 1 | cut -d: -f1)
+  _c_line=$(grep -n '_mesh_wops_commit' "$c25_dir/fn_det.sh" | head -n 1 | cut -d: -f1)
+  [ "$_t_line" -lt "$_c_line" ]
+  ! MOCK_WCOMMIT=1 _mesh_detach_ctrl_backhaul_ap_sync "1"
+  [ ! -e "$CTRL_AP_DETACH_RELOAD_PENDING" ]
+  # Unwritable pending path MUST abort BEFORE committing deletion
+  CTRL_AP_DETACH_RELOAD_PENDING="$c25_dir/no_such_dir/flag"
+  _wcommit_called=0
+  _mesh_wops_commit() { _wcommit_called=1; return 0; }
+  ! _mesh_detach_ctrl_backhaul_ap_sync "1"
+  [ "$_wcommit_called" -eq 0 ]
+  CTRL_AP_DETACH_RELOAD_PENDING="$c25_dir/ap_reload_pending"
+  _mesh_wops_commit() { [ "${MOCK_WCOMMIT:-0}" = "0" ]; }
+  # Cycle 1: commit succeeds, wifi reload fails -> persists CTRL_AP_DETACH_RELOAD_PENDING!
+  ! MOCK_WCOMMIT=0 MOCK_WRELOAD=1 MOCK_AP_EXISTS=1 _mesh_detach_ctrl_backhaul_ap_sync "1"
+  [ -f "$CTRL_AP_DETACH_RELOAD_PENDING" ]
+  # Cycle 2a: UCI AP is ALREADY deleted, reload still fails -> keeps pending flag and fails!
+  ! MOCK_WCOMMIT=0 MOCK_WRELOAD=1 MOCK_AP_EXISTS=0 _mesh_detach_ctrl_backhaul_ap_sync "1"
+  [ -f "$CTRL_AP_DETACH_RELOAD_PENDING" ]
+  # Cycle 2b: UCI AP is deleted, reload succeeds -> clears pending flag and succeeds!
+  _c25_reloads=0
+  MOCK_WCOMMIT=0 MOCK_WRELOAD=0 MOCK_AP_EXISTS=0 MOCK_EP_OK=1 _mesh_detach_ctrl_backhaul_ap_sync "1"
+  [ "$_c25_reloads" -eq 1 ]
+  [ ! -e "$CTRL_AP_DETACH_RELOAD_PENDING" ]
+  # Stale epoch fails even with clean reload
+  ! MOCK_WCOMMIT=0 MOCK_WRELOAD=0 MOCK_AP_EXISTS=0 MOCK_EP_OK=0 _mesh_detach_ctrl_backhaul_ap_sync "1"
+
+  # 25r: LuCI net_ifaces_clean.js syntax check, strict overview selector, stable parent observer, MutationObserver loop guard & non-destructive CSS contract
+  _clean_js="$mod_dir/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js"
+  [ -f "$_clean_js" ]
+  if command -v node >/dev/null 2>&1; then
+    node --check "$_clean_js"
+  fi
+  grep -q 'dd-mesh-collapsed .dd-mesh-internal-row' "$_clean_js"
+  grep -q "admin/network/network" "$_clean_js"
+  grep -q 'findObserverRoot' "$_clean_js"
+  grep -q 'b\.textContent !== wantText' "$_clean_js"
+  ! grep -q "document\.querySelector('\.cbi-section-table')" "$_clean_js"
+  ! grep -q 'cbi-section-table, \.cbi-section-table' "$_clean_js"
+  ! grep -q 'row\.remove(' "$_clean_js"
+  ! grep -q 'innerHTML' "$_clean_js"
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

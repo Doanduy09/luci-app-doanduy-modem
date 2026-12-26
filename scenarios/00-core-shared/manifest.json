@@ -84,6 +84,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh",
+      "router": "/usr/lib/doanduy_offload.sh",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh",
       "router": "/usr/lib/doanduy_pkg_hooks.sh",
       "mode": "755"

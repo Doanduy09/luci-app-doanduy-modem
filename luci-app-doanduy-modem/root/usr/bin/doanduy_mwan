@@ -1412,7 +1412,14 @@ compute_mwan_offload_target() {
         TARGET_FLOW_REASON="mwan_mark_balance"
         return 0
     fi
-    if [ -d /sys/kernel/debug/ecm ] || [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || \
+    local _mwan_ocls="unknown"
+    if [ -r /usr/lib/doanduy_offload.sh ]; then
+        . /usr/lib/doanduy_offload.sh
+        _mwan_ocls=$(doanduy_detect_offload_class)
+    fi
+    if [ "$_mwan_ocls" = "qca_nss" ] || [ "$_mwan_ocls" = "mtk_vendor_hnat" ] || \
+       [ -d /sys/module/ecm ] || [ -d /sys/module/qca_nss_drv ] || [ -d /sys/kernel/debug/ecm ] || \
+       [ -d /sys/kernel/debug/mtkhnat ] || [ -d /sys/module/mtkhnat ] || \
        [ -d /sys/module/mt_wifi ] || [ -d /sys/module/mtk_hnat ] || [ -d /sys/module/mediatek_hnat ] || [ -d /sys/kernel/debug/hnat ]; then
         TARGET_FLOW_REASON="vendor_fastpath"
         return 0
@@ -1424,11 +1431,24 @@ compute_mwan_offload_target() {
         has_ft=1
     fi
     [ "$has_ft" = "1" ] || return 0
-    if [ "${_act_wans:-1}" -le 1 ] 2>/dev/null && { [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
-       [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ]; }; then
+    if [ "${_act_wans:-1}" -le 1 ] 2>/dev/null && { [ "$_mwan_ocls" = "qcom_ppe" ] || [ "$_mwan_ocls" = "mtk_ppe" ] || [ "$_mwan_ocls" = "airoha_ppe" ] || \
+       [ -d /sys/kernel/debug/ppe0 ] || [ -d /sys/kernel/debug/mtk_ppe ] || \
+       [ -d /sys/kernel/debug/qca-nss-ppe ] || [ -d /sys/module/qca_nss_ppe ] || [ -d /sys/module/qcom_ppe ]; }; then
         TARGET_FLOW_SW=1
         TARGET_FLOW_HW=1
         TARGET_FLOW_REASON="hw_ppe"
+    elif [ "${_act_wans:-1}" -le 1 ] 2>/dev/null && [ "$_mwan_ocls" = "unknown" ]; then
+        # Unknown hardware without explicit blockers: preserve COMMITTED fw4 offload settings (ignoring staged deltas)
+        if command -v _mwan_uci_get_committed >/dev/null 2>&1; then
+            TARGET_FLOW_SW=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading" 2>/dev/null || echo 0)
+            TARGET_FLOW_HW=$(_mwan_uci_get_committed firewall "@defaults[0].flow_offloading_hw" 2>/dev/null || echo 0)
+        else
+            TARGET_FLOW_SW=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
+            TARGET_FLOW_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+        fi
+        case "$TARGET_FLOW_SW" in 1|yes|true|on) TARGET_FLOW_SW=1 ;; *) TARGET_FLOW_SW=0 ;; esac
+        case "$TARGET_FLOW_HW" in 1|yes|true|on) TARGET_FLOW_HW=1 ;; *) TARGET_FLOW_HW=0 ;; esac
+        TARGET_FLOW_REASON="unknown_preserve"
     else
         TARGET_FLOW_SW=1
         TARGET_FLOW_HW=0
