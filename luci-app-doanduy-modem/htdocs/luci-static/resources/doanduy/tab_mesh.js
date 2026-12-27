@@ -1019,11 +1019,11 @@ return baseclass.extend({
                 statusPill.style.background = '#f1f5f9';
                 statusPill.style.color = '#64748b';
             } else if (role === 'controller') {
-                statusPill.textContent = '📡 Sẵn sàng ghép Mesh' + remTxt;
-                statusPill.style.background = '#dbeafe';
-                statusPill.style.color = '#1d4ed8';
+                statusPill.textContent = remSec > 0 ? ('📡 Sẵn sàng ghép Mesh' + remTxt) : '🟢 Chạy ẩn liên tục • Sẵn sàng ghép Mesh';
+                statusPill.style.background = remSec > 0 ? '#dbeafe' : '#dcfce7';
+                statusPill.style.color = remSec > 0 ? '#1d4ed8' : '#15803d';
             } else if (role === 'searching_node' || isSearching) {
-                statusPill.textContent = '📡 Đang tìm Router Chính...' + remTxt;
+                statusPill.textContent = remSec > 0 ? ('📡 Đang tìm Router Chính...' + remTxt) : '📡 Chạy ẩn liên tục • Tự tìm Router Chính';
                 statusPill.style.background = '#dbeafe';
                 statusPill.style.color = '#1d4ed8';
             } else if (role === 'node') {

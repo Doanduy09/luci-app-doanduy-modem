@@ -577,7 +577,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T10:33:38.619Z",
+      "verified_at": "2026-12-27T11:27:02.780Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -588,7 +588,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js": {
-          "sha256": "5cdc0e8369b9a7dce34f7c3f13d0b4709193928ac9a95e0b6741720cfcbd3ff6",
+          "sha256": "20504e8a55a262a42c9abbbfb9078e3ce12fd11a924432213bf81d2ff4b8fba6",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_mesh": {
@@ -596,7 +596,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "8692ee7783bbdd09238e1e1932e22c1128fa0cb93c4096589c7f0b2aa31d746a",
+          "sha256": "9187d57c5a7a66bcb1bef2c6c6479b9344f1243d40f462607862950b3bf4971c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -612,7 +612,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "f7bd9dc1e7ba7d5f7d88ab865bccc9f322d164e3db1f16de177e748e07057028",
+          "sha256": "af127e0bff0f296034ad2c6a3546539c1453e5b4226bbb6f8e4c8b40275f82e1",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -625,7 +625,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T02:58:35.622Z",
+      "verified_at": "2026-12-27T11:27:08.655Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -652,7 +652,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "8692ee7783bbdd09238e1e1932e22c1128fa0cb93c4096589c7f0b2aa31d746a",
+          "sha256": "9187d57c5a7a66bcb1bef2c6c6479b9344f1243d40f462607862950b3bf4971c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {

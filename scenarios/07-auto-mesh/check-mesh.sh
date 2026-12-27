@@ -2791,6 +2791,87 @@ EOF_F25
   grep -q 'return baseclass\.extend(' "$_clean_js"
   ! grep -q 'innerHTML' "$_clean_js"
   grep -q 'Hết 10 phút không tìm thấy Router Mesh -> Tự động tắt Auto-Mesh' "$auto_mesh"
+
+  # 25s: Continuous hidden Auto-Mesh by default (CFG_ALWAYS_ON=1): never sleeps/idles after 10 min, auto-clears stale idle/dormant flags on upgrade, while always_on=0 keeps legacy 10-min idle opt-out
+  grep -q 'CFG_ALWAYS_ON=' "$auto_mesh"
+  grep -q '\[ -z "\$CFG_ALWAYS_ON" \] && CFG_ALWAYS_ON="1"' "$auto_mesh"
+  _tab_mesh_js="$mod_dir/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+  [ -f "$_tab_mesh_js" ]
+  if command -v node >/dev/null 2>&1; then
+    node --check "$_tab_mesh_js"
+  fi
+  grep -q 'Chạy ẩn liên tục' "$_tab_mesh_js"
+  (
+    set -eu
+    _f25s="$c25_dir/fn_always_on.sh"
+    sed -n '/^reconcile_once() {$/,/^handle_pair_cmd() {$/p' "$auto_mesh" | sed '$d' > "$_f25s"
+    sed -i "s|/tmp/doanduy_mesh_offload_done|$c25_dir/s_off|g; s|/tmp/doanduy_mesh_2g_opt_done|$c25_dir/s_opt2g|g; s|/tmp/doanduy_mesh_hygiene_done|$c25_dir/s_hyg|g" "$_f25s"
+    . "$_f25s"
+    MESH_UCI="doanduy_mesh"
+    IDLE_FLAG_FILE="$c25_dir/s_idle"
+    CTRL_DORMANT_FLAG="$c25_dir/s_dormant"
+    PAIR_UNTIL_FILE="$c25_dir/s_pair"
+    HAD_PEER_FILE="$c25_dir/s_had"
+    SCAN_MISS_FILE="$c25_dir/s_miss"
+    DIRECT_OK_STREAK_FILE="$c25_dir/s_streak"
+    NUDGE_DONE_FILE="$c25_dir/s_nudge"
+    LOST_TS_FILE="$c25_dir/s_lost"
+    CTRL_LOST_TS_FILE="$c25_dir/s_clost"
+    ACTION_EPOCH_FILE="$c25_dir/s_ep"
+    NODE_SVC_STATE_FILE="$c25_dir/s_svc"
+    NODE_PAUSED_FLAG="$c25_dir/s_paused"
+    NODE_SVC_MODE_FILE="$c25_dir/s_svcmode"
+    WIRED_WAN_MARKER="$c25_dir/s_wwan"
+    AP_ROAM_SNAP_FILE="$c25_dir/s_apram"
+    UNMESH_FW_RELOAD_PENDING="$c25_dir/s_fw"
+    PAIR_WINDOW_SEC=600
+    WIFI_HELPER=""
+    echo "1" > "$ACTION_EPOCH_FILE"
+    touch "$c25_dir/s_off" "$c25_dir/s_opt2g" "$c25_dir/s_hyg"
+    idle_hit=0; join_hit=0; pair_start_hit=0
+    enter_auto_idle() { idle_hit=$((idle_hit + 1)); touch "$IDLE_FLAG_FILE"; }
+    _mesh_close_join_window() { join_hit=$((join_hit + 1)); }
+    start_pairing_window() { pair_start_hit=$((pair_start_hit + 1)); }
+    get_pairing_remaining() { echo 0; }
+    count_live_backhaul_stas() { echo 0; }
+    has_known_mesh_peers() { return 1; }
+    is_epoch_current() { return 0; }
+    is_r1_lan_tunnel_active() { return 1; }
+    has_local_modem_hw() { return 1; }
+    _mesh_local_modem_all_no_sim() { return 1; }
+    check_direct_internet() { return 0; }
+    get_active_role() { echo "controller"; }
+    apply_controller_role() { :; }
+    optimize_hw_offload() { :; }
+    configure_roaming_on_user_aps() { echo 0; }
+    optimize_2g_channel() { echo 0; }
+    ensure_node_system_hygiene() { :; }
+    maximize_all_5g_radios() { echo 0; }
+    ensure_mesh_udp_relay() { :; }
+    _mesh_maybe_trigger_mwan_autocheck() { :; }
+    _mesh_is_l2_mode_active() { return 1; }
+    get_local_uplink_info() { echo "|"; }
+    sync_mesh_join_ap() { :; }
+    refresh_status_cache() { :; }
+    log_mesh() { :; }
+    _mesh_uci_get_committed() { echo ""; }
+    uci() { echo ""; }
+    get_mesh_cfg() { CFG_ENABLED=1; CFG_MODE="auto"; CFG_ALWAYS_ON="${MOCK_ALWAYS_ON:-1}"; CFG_SSID="DOANDUY_MESH"; CFG_KEY="k"; CFG_RELAY_AP=0; CFG_PREFER_RELAY=0; CFG_WIFI_SYNC_MODE="custom"; }
+    # With default CFG_ALWAYS_ON=1: stale idle/dormant flags are cleared, controller stays alive (idle_hit=0), and 10m timer does not loop-restart
+    touch "$IDLE_FLAG_FILE" "$CTRL_DORMANT_FLAG"
+    MOCK_ALWAYS_ON=1 reconcile_once
+    [ ! -e "$IDLE_FLAG_FILE" ]
+    [ ! -e "$CTRL_DORMANT_FLAG" ]
+    [ "$idle_hit" -eq 0 ]
+    [ "$join_hit" -ge 1 ]
+    [ "$pair_start_hit" -eq 0 ]
+    # With explicit CFG_ALWAYS_ON=0: legacy 10-min auto_idle still triggers for unpaired auto controller
+    idle_hit=0
+    echo "1" > "$PAIR_UNTIL_FILE"
+    MOCK_ALWAYS_ON=0 reconcile_once
+    [ "$idle_hit" -eq 1 ]
+    [ -f "$IDLE_FLAG_FILE" ]
+  )
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

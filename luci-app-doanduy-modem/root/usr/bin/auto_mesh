@@ -2631,6 +2631,8 @@ get_mesh_cfg() {
 	CFG_DONOR_UPLINK=$(uci -q get "${MESH_UCI}.mesh.donor_uplink" 2>/dev/null)
 	[ -z "$CFG_DONOR_UPLINK" ] && CFG_DONOR_UPLINK="auto"
 	CFG_DONOR_SLOT=$(uci -q get "${MESH_UCI}.mesh.donor_slot_id" 2>/dev/null | tr -cd '0-9')
+	CFG_ALWAYS_ON=$(uci -q get "${MESH_UCI}.mesh.always_on" 2>/dev/null)
+	[ -z "$CFG_ALWAYS_ON" ] && CFG_ALWAYS_ON="1"
 }
 
 _mesh_should_use_flat_l2() {
@@ -13622,6 +13624,10 @@ reconcile_once() {
 		return 0
 	fi
 
+	if [ "${CFG_ALWAYS_ON:-1}" = "1" ]; then
+		rm -f "$IDLE_FLAG_FILE" "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}"
+	fi
+
 	if [ -f "$IDLE_FLAG_FILE" ]; then
 		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
 			lua "$WIFI_HELPER" unpublish >/dev/null 2>&1 || true
@@ -13655,7 +13661,7 @@ reconcile_once() {
 		fi
 	fi
 
-	if [ ! -f "$PAIR_UNTIL_FILE" ] && [ ! -f "$HAD_PEER_FILE" ] && [ "$(get_active_role)" != "node" ]; then
+	if [ "${CFG_ALWAYS_ON:-1}" != "1" ] && [ ! -f "$PAIR_UNTIL_FILE" ] && [ ! -f "$HAD_PEER_FILE" ] && [ "$(get_active_role)" != "node" ]; then
 		start_pairing_window "$PAIR_WINDOW_SEC"
 	fi
 
@@ -13931,7 +13937,7 @@ reconcile_once() {
 			fi
 			ctrl_rem=$(get_pairing_remaining)
 			if [ "${ctrl_rem:-0}" -le 0 ] 2>/dev/null; then
-				if [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ] || { command -v has_known_mesh_peers >/dev/null 2>&1 && has_known_mesh_peers; }; then
+				if [ "${CFG_ALWAYS_ON:-1}" = "1" ] || [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null)" = "paired" ] || { command -v has_known_mesh_peers >/dev/null 2>&1 && has_known_mesh_peers; }; then
 					rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
 					command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
 				elif [ "$CFG_MODE" = "controller" ]; then
@@ -14527,7 +14533,7 @@ reconcile_once() {
 	else
 		is_epoch_current "$my_epoch" || return 0
 		if [ "$(get_pairing_remaining)" -le 0 ] 2>/dev/null; then
-			if [ "$CFG_MODE" != "node" ] && _mesh_can_teardown_ctrl_bh "idle"; then
+			if [ "${CFG_ALWAYS_ON:-1}" != "1" ] && [ "$CFG_MODE" != "node" ] && _mesh_can_teardown_ctrl_bh "idle"; then
 				enter_auto_idle "Hết 10 phút không tìm thấy Router Mesh -> Tự động tắt Auto-Mesh & dọn giao diện nội bộ (sẽ tự bật lại sau khi khởi động lại router)!"
 				return 0
 			fi
@@ -15159,8 +15165,12 @@ run_daemon() {
 				rm -f "$_dops" 2>/dev/null || true
 			fi
 		fi
-		rm -f "$IDLE_FLAG_FILE" "$HAD_PEER_FILE" "$SCAN_MISS_FILE"
-		start_pairing_window "$PAIR_WINDOW_SEC"
+		rm -f "$IDLE_FLAG_FILE" "${CTRL_DORMANT_FLAG:-/tmp/doanduy_mesh_ctrl_dormant}" "$HAD_PEER_FILE" "$SCAN_MISS_FILE"
+		if [ "${CFG_ALWAYS_ON:-1}" != "1" ]; then
+			start_pairing_window "$PAIR_WINDOW_SEC"
+		else
+			rm -f "$PAIR_UNTIL_FILE"
+		fi
 		local _boot_pob="" _boot_role=""
 		_boot_pob=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pair_on_boot 2>/dev/null || echo 0)
 		_boot_role=$(get_active_role 2>/dev/null || true)
@@ -15170,7 +15180,11 @@ run_daemon() {
 		if command -v _mesh_is_join_window_open >/dev/null 2>&1 && _mesh_is_join_window_open; then
 			[ -f /tmp/doanduy_mesh_wps_searching ] || echo 0 > /tmp/doanduy_mesh_wps_searching 2>/dev/null || true
 		fi
-		log_mesh "Khởi động Auto-Mesh (cửa sổ dò 10 phút) -> Tự động điều phối Chính/Phụ!"
+		if [ "${CFG_ALWAYS_ON:-1}" = "1" ]; then
+			log_mesh "Khởi động Auto-Mesh (chạy ẩn liên tục 24/7) -> Tự động điều phối Chính/Phụ!"
+		else
+			log_mesh "Khởi động Auto-Mesh (cửa sổ dò 10 phút) -> Tự động điều phối Chính/Phụ!"
+		fi
 	fi
 	while true; do
 		run_locked reconcile_once >/dev/null 2>&1 || true
