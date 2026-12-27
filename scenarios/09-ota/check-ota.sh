@@ -280,7 +280,11 @@ sh -n luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
 sh -n luci-app-doanduy-modem/root/www/cgi-bin/mesh_join
 
-grep -q '^PKG_RELEASE:=227$' luci-app-doanduy-modem/Makefile
+_mk_rel=$(sed -n 's/^PKG_RELEASE:=//p' luci-app-doanduy-modem/Makefile | tr -d ' \r')
+case "$_mk_rel" in
+  ''|*[!0-9]*) echo "Invalid PKG_RELEASE in Makefile: $_mk_rel" >&2; exit 1 ;;
+esac
+[ "$_mk_rel" -ge 228 ]
 ! grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 ! grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 grep -q 'export HOME=/root' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
@@ -848,4 +852,70 @@ EOF
   )
 fi
 
-echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard & 40-iter mesh leaf wait passed."
+# r228 CI Auto-OTA Version Resolver Tests: every push to main gets a strictly monotonic OTA release without manual Makefile bumps
+grep -q 'PKG_REL="\${PKG_REL:-' .github/workflows/build-ipk.yml
+grep -q 'MANIFEST_SYNCED=' .github/workflows/build-ipk.yml
+if command -v python3 >/dev/null 2>&1; then
+  awk '/<< .PYOTAVER./{f=1;next}/^[[:space:]]*PYOTAVER$/{f=0}f' .github/workflows/build-ipk.yml | sed 's/^          //' > "$TD/ota_ver.py"
+  test -s "$TD/ota_ver.py"
+
+  # 1) New commit, Makefile ahead of published (228 > 227) -> 228
+  printf '{"pkg_ver":"2.9.0","pkg_rel":227,"source_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}\n' > "$TD/prev_mf.json"
+  _r1=$(PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb PREV_MF="$TD/prev_mf.json" \
+    OTA_TEST_LS_REMOTE="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	refs/tags/v2.9.0-r227" \
+    OTA_TEST_RELEASE_LIST='[{"tagName":"v2.9.0-r227","isDraft":false}]' \
+    python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r1" = "228" ]
+
+  # 2) New commit, Makefile NOT bumped (Makefile=228, published=228 on older SHA) -> auto-increments to 229
+  printf '{"pkg_ver":"2.9.0","pkg_rel":228,"source_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}\n' > "$TD/prev_mf.json"
+  _r2=$(PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=cccccccccccccccccccccccccccccccccccccccc PREV_MF="$TD/prev_mf.json" \
+    OTA_TEST_LS_REMOTE="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb	refs/tags/v2.9.0-r228" \
+    OTA_TEST_RELEASE_LIST='[{"tagName":"v2.9.0-r228","isDraft":false}]' \
+    python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r2" = "229" ]
+
+  # 3) New commit, Makefile behind multiple published tags (including annotated ^{}) -> auto-increments to 232
+  printf '{"pkg_ver":"2.9.0","pkg_rel":230,"source_sha":"dddddddddddddddddddddddddddddddddddddddd"}\n' > "$TD/prev_mf.json"
+  _ls3=$(printf '1111111111111111111111111111111111111111\trefs/tags/v2.9.0-r231\n2222222222222222222222222222222222222222\trefs/tags/v2.9.0-r231^{}\n')
+  _r3=$(PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee PREV_MF="$TD/prev_mf.json" \
+    OTA_TEST_LS_REMOTE="$_ls3" \
+    OTA_TEST_RELEASE_LIST='[{"tagName":"v2.9.0-r231","isDraft":false}]' \
+    python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r3" = "232" ]
+
+  # 4) Idempotent re-run on already-published commit -> reuses 232 (no duplicate bump)
+  printf '{"pkg_ver":"2.9.0","pkg_rel":232,"source_sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}\n' > "$TD/prev_mf.json"
+  _r4=$(PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee PREV_MF="$TD/prev_mf.json" \
+    OTA_TEST_LS_REMOTE="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee	refs/tags/v2.9.0-r232" \
+    OTA_TEST_RELEASE_LIST='[{"tagName":"v2.9.0-r232","isDraft":false}]' \
+    python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r4" = "232" ]
+
+  # 5) Crash-recovery: tag v2.9.0-r232 already belongs to SOURCE_SHA while app-manifest still points to r231 -> reuses 232
+  printf '{"pkg_ver":"2.9.0","pkg_rel":231,"source_sha":"2222222222222222222222222222222222222222"}\n' > "$TD/prev_mf.json"
+  _r5=$(PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee PREV_MF="$TD/prev_mf.json" \
+    OTA_TEST_LS_REMOTE="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee	refs/tags/v2.9.0-r232" \
+    OTA_TEST_RELEASE_LIST='[{"tagName":"v2.9.0-r232","isDraft":false}]' \
+    python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r5" = "232" ]
+
+  # 6) Major/minor PKG_VERSION bump (2.10.0, Makefile=1) starts fresh at 1 despite old 2.9.0 tags
+  _r6=$(PKG_VER=2.10.0 MAKEFILE_REL=1 SOURCE_SHA=ffffffffffffffffffffffffffffffffffffffff PREV_MF="$TD/prev_mf.json" \
+    OTA_TEST_LS_REMOTE="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee	refs/tags/v2.9.0-r232" \
+    OTA_TEST_RELEASE_LIST='[{"tagName":"v2.9.0-r232","isDraft":false}]' \
+    python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r6" = "1" ]
+
+  # 7) Explicit tag push: matching tag succeeds, mismatched tag fails
+  _r7=$(GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v2.9.0-r228 PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+    OTA_TEST_LS_REMOTE="" OTA_TEST_RELEASE_LIST="[]" python3 "$TD/ota_ver.py" 2>/dev/null)
+  [ "$_r7" = "228" ]
+  if GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v2.9.0-r999 PKG_VER=2.9.0 MAKEFILE_REL=228 SOURCE_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+    OTA_TEST_LS_REMOTE="" OTA_TEST_RELEASE_LIST="[]" python3 "$TD/ota_ver.py" >/dev/null 2>&1; then
+    echo "Expected mismatched explicit tag push to fail!" >&2
+    exit 1
+  fi
+fi
+
+echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard, 40-iter mesh leaf wait & CI auto-OTA versioning passed."
