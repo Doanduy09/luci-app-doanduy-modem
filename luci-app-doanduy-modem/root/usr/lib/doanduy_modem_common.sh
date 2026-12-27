@@ -1170,3 +1170,224 @@ EOF_DD_WWAN
 	[ -n "$DD_WWAN_PROTO" ]
 }
 
+# --- r230: Zero-Flash-Wear Daily & Monthly Data Usage Accumulator ---
+# Samples netdev rx_bytes/tx_bytes in RAM (/tmp/dd_traffic) and flushes to Flash
+# (/etc/config/doanduy_traffic) at most once every 900s (15 min) or on day/month rollover.
+dd_traffic_sample() {
+	local key="$1" netdev="$2" force_flush="${3:-0}"
+	local ram_dir="${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}"
+	local pst_dir="${DD_TRAFFIC_PERSIST_DIR:-/etc/config/doanduy_traffic}"
+	local sys_root="${DD_SYSFS_ROOT:-${WWAN_SYSFS:-/sys}}"
+	local safe_k="" rx=0 tx=0 prev_rx="" prev_tx="" drx=0 dtx=0
+	local today="" month="" now_ep=0 last_fl=0
+	local d_date="" d_rx=0 d_tx=0 m_date="" m_rx=0 m_tx=0 rolled=0
+	safe_k=$(printf '%s' "${key:-default}" | tr -cd 'A-Za-z0-9_-')
+	[ -n "$safe_k" ] && [ -n "$netdev" ] || return 1
+	[ -r "${sys_root}/class/net/${netdev}/statistics/rx_bytes" ] || return 1
+	rx=$(tr -cd '0-9' < "${sys_root}/class/net/${netdev}/statistics/rx_bytes" 2>/dev/null || echo 0)
+	tx=$(tr -cd '0-9' < "${sys_root}/class/net/${netdev}/statistics/tx_bytes" 2>/dev/null || echo 0)
+	[ -n "$rx" ] || rx=0
+	[ -n "$tx" ] || tx=0
+	mkdir -p "$ram_dir" 2>/dev/null || return 1
+	today="${DD_TRAFFIC_DATE:-$(date +%Y-%m-%d 2>/dev/null || echo 1970-01-01)}"
+	month=$(printf '%s' "$today" | cut -c1-7)
+	now_ep=$(date +%s 2>/dev/null || echo 0)
+	local ram_st="${ram_dir}/stats_${safe_k}"
+	local pst_st="${pst_dir}/stats_${safe_k}"
+	local cur_f="${ram_dir}/last_${safe_k}"
+	local fl_f="${ram_dir}/flush_${safe_k}"
+	if [ ! -f "$ram_st" ] && [ -f "$pst_st" ]; then
+		cp -f "$pst_st" "$ram_st" 2>/dev/null || true
+	fi
+	if [ -r "$ram_st" ]; then
+		IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "$ram_st" 2>/dev/null || true
+	fi
+	case "$d_rx" in ''|*[!0-9]*) d_rx=0 ;; esac
+	case "$d_tx" in ''|*[!0-9]*) d_tx=0 ;; esac
+	case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
+	case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
+	if [ "$d_date" != "$today" ]; then
+		d_date="$today"; d_rx=0; d_tx=0; rolled=1
+	fi
+	if [ "$m_date" != "$month" ]; then
+		m_date="$month"; m_rx=0; m_tx=0; rolled=1
+	fi
+	if [ -r "$cur_f" ]; then
+		IFS='|' read -r prev_rx prev_tx < "$cur_f" 2>/dev/null || true
+		case "$prev_rx" in ''|*[!0-9]*) prev_rx="" ;; esac
+		case "$prev_tx" in ''|*[!0-9]*) prev_tx="" ;; esac
+	fi
+	if [ -n "$prev_rx" ] && [ -n "$prev_tx" ]; then
+		drx=$(awk -v c="$rx" -v p="$prev_rx" 'BEGIN{printf "%.0f", (c>=p ? c-p : c)}')
+		dtx=$(awk -v c="$tx" -v p="$prev_tx" 'BEGIN{printf "%.0f", (c>=p ? c-p : c)}')
+		d_rx=$(awk -v a="$d_rx" -v b="$drx" 'BEGIN{printf "%.0f", a+b}')
+		d_tx=$(awk -v a="$d_tx" -v b="$dtx" 'BEGIN{printf "%.0f", a+b}')
+		m_rx=$(awk -v a="$m_rx" -v b="$drx" 'BEGIN{printf "%.0f", a+b}')
+		m_tx=$(awk -v a="$m_tx" -v b="$dtx" 'BEGIN{printf "%.0f", a+b}')
+	fi
+	printf '%s|%s\n' "$rx" "$tx" > "${cur_f}.tmp.$$" 2>/dev/null && mv -f "${cur_f}.tmp.$$" "$cur_f" 2>/dev/null || rm -f "${cur_f}.tmp.$$" 2>/dev/null
+	printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${ram_st}.tmp.$$" 2>/dev/null && mv -f "${ram_st}.tmp.$$" "$ram_st" 2>/dev/null || rm -f "${ram_st}.tmp.$$" 2>/dev/null
+	[ -r "$fl_f" ] && last_fl=$(tr -cd '0-9' < "$fl_f" 2>/dev/null || echo 0)
+	case "$last_fl" in ''|*[!0-9]*) last_fl=0 ;; esac
+	if [ "$force_flush" = "1" ] || [ "$rolled" = "1" ] || [ "$last_fl" -eq 0 ] || [ $((now_ep - last_fl)) -ge 900 ]; then
+		if mkdir -p "$pst_dir" 2>/dev/null; then
+			printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${pst_st}.tmp.$$" 2>/dev/null && \
+				mv -f "${pst_st}.tmp.$$" "$pst_st" 2>/dev/null || rm -f "${pst_st}.tmp.$$" 2>/dev/null
+			printf '%s\n' "$now_ep" > "$fl_f" 2>/dev/null || true
+		fi
+	fi
+	return 0
+}
+
+dd_traffic_read_kv() {
+	local key="$1"
+	local ram_dir="${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}"
+	local pst_dir="${DD_TRAFFIC_PERSIST_DIR:-/etc/config/doanduy_traffic}"
+	local safe_k="" today="" month="" d_date="" d_rx=0 d_tx=0 m_date="" m_rx=0 m_tx=0 src=""
+	safe_k=$(printf '%s' "${key:-default}" | tr -cd 'A-Za-z0-9_-')
+	today="${DD_TRAFFIC_DATE:-$(date +%Y-%m-%d 2>/dev/null || echo 1970-01-01)}"
+	month=$(printf '%s' "$today" | cut -c1-7)
+	[ -r "${ram_dir}/stats_${safe_k}" ] && src="${ram_dir}/stats_${safe_k}"
+	[ -z "$src" ] && [ -r "${pst_dir}/stats_${safe_k}" ] && src="${pst_dir}/stats_${safe_k}"
+	if [ -n "$src" ]; then
+		IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "$src" 2>/dev/null || true
+	fi
+	case "$d_rx" in ''|*[!0-9]*) d_rx=0 ;; esac
+	case "$d_tx" in ''|*[!0-9]*) d_tx=0 ;; esac
+	case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
+	case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
+	[ "$d_date" != "$today" ] && { d_date="$today"; d_rx=0; d_tx=0; }
+	[ "$m_date" != "$month" ] && { m_date="$month"; m_rx=0; m_tx=0; }
+	awk -v dd="$d_date" -v dr="$d_rx" -v dt="$d_tx" -v md="$m_date" -v mr="$m_rx" -v mt="$m_tx" 'BEGIN{
+		printf "DAY_DATE=%s\nDAY_RX=%.0f\nDAY_TX=%.0f\nDAY_MB=%.1f\nMON_DATE=%s\nMON_RX=%.0f\nMON_TX=%.0f\nMON_MB=%.1f\n",
+			dd, dr, dt, (dr+dt)/1048576.0, md, mr, mt, (mr+mt)/1048576.0
+	}'
+}
+
+dd_traffic_reset() {
+	local key="$1" scope="${2:-all}"
+	local ram_dir="${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}"
+	local pst_dir="${DD_TRAFFIC_PERSIST_DIR:-/etc/config/doanduy_traffic}"
+	local safe_k="" today="" month="" d_date="" d_rx=0 d_tx=0 m_date="" m_rx=0 m_tx=0
+	safe_k=$(printf '%s' "${key:-default}" | tr -cd 'A-Za-z0-9_-')
+	today="${DD_TRAFFIC_DATE:-$(date +%Y-%m-%d 2>/dev/null || echo 1970-01-01)}"
+	month=$(printf '%s' "$today" | cut -c1-7)
+	mkdir -p "$ram_dir" "$pst_dir" 2>/dev/null || true
+	if [ "$scope" = "day" ] && [ -r "${ram_dir}/stats_${safe_k}" ]; then
+		IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "${ram_dir}/stats_${safe_k}" 2>/dev/null || true
+		d_date="$today"; d_rx=0; d_tx=0
+		[ "$m_date" != "$month" ] && { m_date="$month"; m_rx=0; m_tx=0; }
+	else
+		d_date="$today"; d_rx=0; d_tx=0; m_date="$month"; m_rx=0; m_tx=0
+	fi
+	printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${ram_dir}/stats_${safe_k}" 2>/dev/null || true
+	printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${pst_dir}/stats_${safe_k}" 2>/dev/null || true
+	rm -f "${ram_dir}/last_${safe_k}" 2>/dev/null || true
+}
+
+# --- r230: Safe Non-Executing KV Loader/Saver for Dual-SIM Failover & Data Quota ---
+dd_smart_sim_load_conf() {
+	local iface="${1:-}" cfg_dir="${DD_SMART_SIM_CFG_DIR:-/etc/config}" f="" _ln="" _k="" _v=""
+	AUTO_SIM_FAILOVER=0; PRIMARY_SIM=1; FAILOVER_MIN=3; FAILBACK_MIN=30
+	SWITCH_ON_QUOTA=0; DAILY_LIMIT_MB=0; MONTHLY_LIMIT_MB=0; ALERT_PCT=80; TG_ALERT=1
+	local safe_if=""
+	safe_if=$(printf '%s' "$iface" | tr -cd 'A-Za-z0-9_-')
+	if [ -n "$safe_if" ] && [ -r "${cfg_dir}/doanduy_smart_sim_${safe_if}.conf" ]; then
+		f="${cfg_dir}/doanduy_smart_sim_${safe_if}.conf"
+	elif [ -r "${cfg_dir}/doanduy_smart_sim.conf" ]; then
+		f="${cfg_dir}/doanduy_smart_sim.conf"
+	fi
+	[ -n "$f" ] || return 0
+	while IFS= read -r _ln; do
+		case "$_ln" in *=*) ;; *) continue ;; esac
+		_k="${_ln%%=*}"; _v=$(printf '%s' "${_ln#*=}" | tr -cd '0-9')
+		[ -n "$_v" ] || continue
+		case "$_k" in
+			AUTO_SIM_FAILOVER) [ "$_v" = "1" ] && AUTO_SIM_FAILOVER=1 || AUTO_SIM_FAILOVER=0 ;;
+			PRIMARY_SIM)       [ "$_v" = "2" ] && PRIMARY_SIM=2 || PRIMARY_SIM=1 ;;
+			FAILOVER_MIN)      [ "$_v" -ge 1 ] && [ "$_v" -le 60 ] && FAILOVER_MIN="$_v" ;;
+			FAILBACK_MIN)      [ "$_v" -ge 0 ] && [ "$_v" -le 1440 ] && FAILBACK_MIN="$_v" ;;
+			SWITCH_ON_QUOTA)   [ "$_v" = "1" ] && SWITCH_ON_QUOTA=1 || SWITCH_ON_QUOTA=0 ;;
+			DAILY_LIMIT_MB)    [ "$_v" -ge 0 ] && [ "$_v" -le 10485760 ] && DAILY_LIMIT_MB="$_v" ;;
+			MONTHLY_LIMIT_MB)  [ "$_v" -ge 0 ] && [ "$_v" -le 104857600 ] && MONTHLY_LIMIT_MB="$_v" ;;
+			ALERT_PCT)         [ "$_v" -ge 50 ] && [ "$_v" -le 100 ] && ALERT_PCT="$_v" ;;
+			TG_ALERT)          [ "$_v" = "0" ] && TG_ALERT=0 || TG_ALERT=1 ;;
+		esac
+	done < "$f"
+}
+
+dd_smart_sim_save_conf() {
+	local iface="$1" cfg_dir="${DD_SMART_SIM_CFG_DIR:-/etc/config}" safe_if="" dst="" tmp=""
+	safe_if=$(printf '%s' "$iface" | tr -cd 'A-Za-z0-9_-')
+	dst="${cfg_dir}/doanduy_smart_sim${safe_if:+_${safe_if}}.conf"
+	mkdir -p "$cfg_dir" 2>/dev/null || return 1
+	tmp="${dst}.tmp.$$"
+	cat <<EOF_SS > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+AUTO_SIM_FAILOVER=${AUTO_SIM_FAILOVER:-0}
+PRIMARY_SIM=${PRIMARY_SIM:-1}
+FAILOVER_MIN=${FAILOVER_MIN:-3}
+FAILBACK_MIN=${FAILBACK_MIN:-30}
+SWITCH_ON_QUOTA=${SWITCH_ON_QUOTA:-0}
+DAILY_LIMIT_MB=${DAILY_LIMIT_MB:-0}
+MONTHLY_LIMIT_MB=${MONTHLY_LIMIT_MB:-0}
+ALERT_PCT=${ALERT_PCT:-80}
+TG_ALERT=${TG_ALERT:-1}
+EOF_SS
+	mv -f "$tmp" "$dst" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
+	return 0
+}
+
+# --- r230: Safe Single-Device Soft USB/PCIe Driver Unbind -> Rebind ---
+# Unbinds and rebinds ONLY the target modem's own USB device or PCIe slot driver
+# (NEVER touches USB hubs bDeviceClass=09, sibling modems, or parent PCI bridges).
+dd_soft_bus_rebind() {
+	local target="${1:-}" sys_root="${DD_SYSFS_ROOT:-${WWAN_SYSFS:-/sys}}" slp="${DD_REBIND_SLEEP_SEC:-1}"
+	local rp="" dev_id="" bcls="" drv_dir=""
+	[ -n "$target" ] || { printf 'error:empty_target\n'; return 1; }
+	case "$target" in *..*|*' '*) printf 'error:invalid_path\n'; return 1 ;; esac
+	rp=$(readlink -f "$target" 2>/dev/null || printf '%s' "$target")
+	[ -d "$rp" ] || { printf 'error:not_found\n'; return 1; }
+	# Walk up to either a non-hub USB device or a PCIe slot
+	local cur="$rp" i=0 par=""
+	while [ -n "$cur" ] && [ "$cur" != "/" ] && [ "$i" -lt 8 ]; do
+		if [ -r "$cur/idVendor" ] && [ -r "$cur/idProduct" ]; then
+			bcls=$(tr -d ' \r\n' < "$cur/bDeviceClass" 2>/dev/null || true)
+			[ "$bcls" = "09" ] && { printf 'error:refuse_usb_hub\n'; return 1; }
+			dev_id="${cur##*/}"
+			case "$dev_id" in
+				[0-9]*-[0-9]*)
+					if [ -w "${sys_root}/bus/usb/drivers/usb/unbind" ] && [ -w "${sys_root}/bus/usb/drivers/usb/bind" ]; then
+						printf '%s' "$dev_id" > "${sys_root}/bus/usb/drivers/usb/unbind" 2>/dev/null || { printf 'error:usb_unbind_failed\n'; return 1; }
+						[ "$slp" -gt 0 ] 2>/dev/null && sleep "$slp"
+						printf '%s' "$dev_id" > "${sys_root}/bus/usb/drivers/usb/bind" 2>/dev/null || { printf 'error:usb_bind_failed\n'; return 1; }
+						printf 'ok:usb:%s\n' "$dev_id"
+						return 0
+					fi
+					printf 'error:usb_driver_unwritable\n'; return 1
+					;;
+			esac
+		fi
+		if [ -r "$cur/vendor" ] && [ -r "$cur/device" ]; then
+			dev_id="${cur##*/}"
+			case "$dev_id" in
+				[0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f].[0-9a-f])
+					if [ -L "$cur/driver" ] || [ -d "$cur/driver" ]; then
+						drv_dir=$(readlink -f "$cur/driver" 2>/dev/null || true)
+						if [ -n "$drv_dir" ] && [ -w "$drv_dir/unbind" ] && [ -w "$drv_dir/bind" ]; then
+							printf '%s' "$dev_id" > "$drv_dir/unbind" 2>/dev/null || { printf 'error:pci_unbind_failed\n'; return 1; }
+							[ "$slp" -gt 0 ] 2>/dev/null && sleep "$slp"
+							printf '%s' "$dev_id" > "$drv_dir/bind" 2>/dev/null || { printf 'error:pci_bind_failed\n'; return 1; }
+							printf 'ok:pci:%s\n' "$dev_id"
+							return 0
+						fi
+					fi
+					printf 'error:pci_driver_unwritable\n'; return 1
+					;;
+			esac
+		fi
+		par="${cur%/*}"; [ "$par" != "$cur" ] || break; cur="$par"; i=$((i + 1))
+	done
+	printf 'error:unsupported_bus\n'
+	return 1
+}
+

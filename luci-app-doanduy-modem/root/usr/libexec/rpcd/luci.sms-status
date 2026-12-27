@@ -2086,7 +2086,7 @@ do_send_sms() {
 
 case "$1" in
     list)
-        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string","expected_iccid":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{"iface":"string","expected_card_id":"string","port":"string"},"setCustomAtPort":{"port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"fetchSMSNow":{"iface":"string","expected_card_id":"string","port":"string"},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string","transport_gen":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getBandState":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string","nsa_nr_bands":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getCellInfo":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getNeighbours":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCellLock":{"action":"string","rat":"string","pci":"string","arfcn":"string","scs":"string","band":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{"iface":"string"},"unlockSimPinPuk":{"pin":"string","puk":"string","iface":"string"},"getDialerState":{"iface":"string"},"getUsbMode":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setUsbMode":{"mode":"string","confirm":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"switchSimSlot":{"slot":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"sendUSSD":{"code":"string","action":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getPowerCaps":{"iface":"string","expected_card_id":"string","port":"string"},"hardPowerCycleModem":{"confirm":"string","ack_shared_slots":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"runAtPreset":{"preset_id":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"get5gLan":{"iface":"string","expected_card_id":"string","port":"string"},"set5gLan":{"enabled":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getEsimState":{"iface":"string","expected_card_id":"string","port":"string"},"manageEsimProfile":{"action":"string","iccid":"string","expected_eid":"string","nickname":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"}}'
+        echo '{"getSMSInfo":{},"sendSMS":{"target":"string","msg":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string","expected_iccid":"string"},"sendRawPDU":{"pdu":"string"},"sendAT":{"cmd":"string","port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"setCustomSchedule":{"datetime":"string"},"getAvailablePorts":{"iface":"string","expected_card_id":"string","port":"string"},"setCustomAtPort":{"port":"string","iface":"string","expected_card_id":"string","expected_gen_tag":"string"},"fetchSMSNow":{"iface":"string","expected_card_id":"string","port":"string"},"deleteSingleSMS":{"indices":"string","storage":"string","modem_id":"string","iccid":"string","fingerprint":"string","backend":"string","transport_gen":"string"},"deleteAllSMS":{"modem_id":"string","iccid":"string","backend":"string","imei":"string","transport_gen":"string","iserial":"string"},"checkDataBalance":{},"setBandLock":{"mode":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getBandState":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCustomBands":{"rat":"string","lte_bands":"string","nr_bands":"string","nsa_nr_bands":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getCellInfo":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getNeighbours":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCellLock":{"action":"string","rat":"string","pci":"string","arfcn":"string","scs":"string","band":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setCardMode":{"mode":"string","iface_name":"string","profile_id":"string","device":"string"},"renameInterface":{"new_name":"string"},"rotateModemIP":{"iface":"string"},"setSmsTgMirror":{"enabled":"string"},"getSimLockState":{"iface":"string"},"unlockSimPinPuk":{"pin":"string","puk":"string","iface":"string"},"getDialerState":{"iface":"string"},"getUsbMode":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"setUsbMode":{"mode":"string","confirm":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"switchSimSlot":{"slot":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"sendUSSD":{"code":"string","action":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getPowerCaps":{"iface":"string","expected_card_id":"string","port":"string"},"hardPowerCycleModem":{"confirm":"string","ack_shared_slots":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"runAtPreset":{"preset_id":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"get5gLan":{"iface":"string","expected_card_id":"string","port":"string"},"set5gLan":{"enabled":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getEsimState":{"iface":"string","expected_card_id":"string","port":"string"},"manageEsimProfile":{"action":"string","iccid":"string","expected_eid":"string","nickname":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getTrafficQuota":{"iface":"string"},"saveSmartSimQuota":{"iface":"string","auto_sim_failover":"string","primary_sim":"string","failover_min":"string","failback_min":"string","switch_on_quota":"string","daily_limit_mb":"string","monthly_limit_mb":"string","alert_pct":"string","tg_alert":"string"},"resetTrafficQuota":{"iface":"string","scope":"string"},"runNetDiag":{"iface":"string"},"getGnssInfo":{"iface":"string","expected_card_id":"string","port":"string"},"setGnssState":{"enabled":"string","iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"softBusRebind":{"iface":"string","expected_card_id":"string","port":"string","expected_gen_tag":"string"},"getCardNetConfig":{"iface":"string"},"saveCardNetConfig":{"iface":"string","apn":"string","pdptype":"string","mtu":"string"}}'
         ;;
     call)
         input=""
@@ -2403,8 +2403,8 @@ case "$1" in
                     *) echo '{"success":false,"message":"Lệnh AT phải bắt đầu bằng AT!"}'; exit 0 ;;
                 esac
                 _at_norm=$(printf '%s' "$cmd" | tr -d ' \t\r\n' | tr 'a-z' 'A-Z')
-                if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|15|1,1)([^0-9]|$)|\+EGMR=1,|\+EGMREXT=|\+SIMEI=|\+MODIMEI=|\+QPRTP|!NVENCRYPTIMEI|!NVIMEIUNLOCK|!NVRESTORE|!OPENLOCK|!IMAGE=|\+CPIN=|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
-                    echo '{"success":false,"blocked":true,"message":"Lệnh AT bị chặn trong Terminal (AT+CFUN=0/4/1,1, ghi IMEI +EGMR=1, khóa/đổi PIN +CLCK/+CPWD, hoặc reset gốc) — vui lòng dùng mục chức năng chuyên biệt!"}'
+                if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|15|1,1)([^0-9]|$)|\+EGMR=1,|\+EGMREXT=|\+SIMEI=|\+MODIMEI=|\+QPRTP|\+QNVW|\+QNVFW|\^DATALOCK|\^NVWR|!BOOTHOLD|!NVENCRYPTIMEI|!NVIMEIUNLOCK|!NVRESTORE|!OPENLOCK|!IMAGE=|\+CPIN=|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
+                    echo '{"success":false,"blocked":true,"message":"Lệnh AT bị chặn trong Terminal (AT+CFUN=0/4/1,1, ghi IMEI/NV +EGMR/+QNVW, !BOOTHOLD, khóa/đổi PIN, hoặc reset gốc) — vui lòng dùng mục chức năng chuyên biệt!"}'
                     exit 0
                 fi
 
@@ -4941,6 +4941,13 @@ EOF
                             _ci_traw=""
                             [ -n "$_ci_rf_cmd" ] && _ci_raw=$(send_at_direct "$port" "$_ci_rf_cmd" 2>/dev/null || true)
                             [ -n "$_ci_t_cmd" ] && [ "$_ci_t_cmd" != "$_ci_rf_cmd" ] && _ci_traw=$(send_at_direct "$port" "$_ci_t_cmd" 2>/dev/null || true)
+                            case "$_ci_vnorm" in
+                                huawei|foxconn|simcom|meig)
+                                    ca_raw="$_ci_raw"; ca_vendor="$_ci_vnorm" ;;
+                                telit)
+                                    ca_raw=$(send_at_direct "$port" "AT#CAINFOEXT?" 2>/dev/null || true)
+                                    ca_vendor="telit" ;;
+                            esac
                             while IFS='=' read -r _vk _vv; do
                                 _vv="${_vv#\'}"; _vv="${_vv%\'}"
                                 case "$_vk" in
@@ -8126,6 +8133,248 @@ EOF_PC
                     fi
                 ) 9>"$(dd_at_lock_file_for_port "$port")"
                 _stm_release_card_lock
+                ;;
+            getTrafficQuota)
+                _tq_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                [ -z "$_tq_if" ] && _tq_if=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                [ -z "$_tq_if" ] && _tq_if="duydoan_5g"
+                _tq_dev=""
+                if command -v ubus >/dev/null 2>&1; then
+                    _tq_st=$(ubus call "network.interface.${_tq_if}" status 2>/dev/null || true)
+                    _tq_dev=$(printf '%s' "$_tq_st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+                    [ -z "$_tq_dev" ] && _tq_dev=$(printf '%s' "$_tq_st" | jsonfilter -e '@.device' 2>/dev/null || true)
+                fi
+                if [ -n "$_tq_dev" ] && command -v dd_traffic_sample >/dev/null 2>&1; then
+                    dd_traffic_sample "$_tq_if" "$_tq_dev" 0 2>/dev/null || true
+                fi
+                DAY_DATE="" DAY_RX=0 DAY_TX=0 DAY_MB="0.0" MON_DATE="" MON_RX=0 MON_TX=0 MON_MB="0.0"
+                if command -v dd_traffic_read_kv >/dev/null 2>&1; then
+                    eval "$(dd_traffic_read_kv "$_tq_if" 2>/dev/null | grep -E '^(DAY|MON)_(DATE|RX|TX|MB)=[0-9.-]+$')"
+                fi
+                AUTO_SIM_FAILOVER=0 PRIMARY_SIM=1 FAILOVER_MIN=3 FAILBACK_MIN=30 SWITCH_ON_QUOTA=0 DAILY_LIMIT_MB=0 MONTHLY_LIMIT_MB=0 ALERT_PCT=80 TG_ALERT=1
+                if command -v dd_smart_sim_load_conf >/dev/null 2>&1; then
+                    dd_smart_sim_load_conf "$_tq_if"
+                fi
+                _tq_asim=""
+                [ -r "/tmp/duydoan_wd_state/active_sim_${_tq_if}" ] && _tq_asim=$(tr -cd '12' < "/tmp/duydoan_wd_state/active_sim_${_tq_if}" 2>/dev/null | head -c 1)
+                printf '{"success":true,"iface":"%s","day_date":"%s","day_mb":"%s","mon_date":"%s","mon_mb":"%s","active_sim":"%s","auto_sim_failover":%s,"primary_sim":%s,"failover_min":%s,"failback_min":%s,"switch_on_quota":%s,"daily_limit_mb":%s,"monthly_limit_mb":%s,"alert_pct":%s,"tg_alert":%s}\n' \
+                    "$(json_esc "$_tq_if")" "$(json_esc "${DAY_DATE:-}")" "$(json_esc "${DAY_MB:-0.0}")" \
+                    "$(json_esc "${MON_DATE:-}")" "$(json_esc "${MON_MB:-0.0}")" "$(json_esc "${_tq_asim:-${PRIMARY_SIM:-1}}")" \
+                    "$AUTO_SIM_FAILOVER" "$PRIMARY_SIM" "$FAILOVER_MIN" "$FAILBACK_MIN" "$SWITCH_ON_QUOTA" \
+                    "$DAILY_LIMIT_MB" "$MONTHLY_LIMIT_MB" "$ALERT_PCT" "$TG_ALERT"
+                ;;
+            saveSmartSimQuota)
+                _sq_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                [ -z "$_sq_if" ] && _sq_if="duydoan_5g"
+                AUTO_SIM_FAILOVER=$(_stm_json_str auto_sim_failover | tr -cd '01')
+                PRIMARY_SIM=$(_stm_json_str primary_sim | tr -cd '12')
+                FAILOVER_MIN=$(_stm_json_str failover_min | tr -cd '0-9')
+                FAILBACK_MIN=$(_stm_json_str failback_min | tr -cd '0-9')
+                SWITCH_ON_QUOTA=$(_stm_json_str switch_on_quota | tr -cd '01')
+                DAILY_LIMIT_MB=$(_stm_json_str daily_limit_mb | tr -cd '0-9')
+                MONTHLY_LIMIT_MB=$(_stm_json_str monthly_limit_mb | tr -cd '0-9')
+                ALERT_PCT=$(_stm_json_str alert_pct | tr -cd '0-9')
+                TG_ALERT=$(_stm_json_str tg_alert | tr -cd '01')
+                [ "$AUTO_SIM_FAILOVER" = "1" ] || AUTO_SIM_FAILOVER=0
+                [ "$PRIMARY_SIM" = "2" ] || PRIMARY_SIM=1
+                [ -n "$FAILOVER_MIN" ] && [ "$FAILOVER_MIN" -ge 1 ] && [ "$FAILOVER_MIN" -le 60 ] || FAILOVER_MIN=3
+                [ -n "$FAILBACK_MIN" ] && [ "$FAILBACK_MIN" -ge 0 ] && [ "$FAILBACK_MIN" -le 1440 ] || FAILBACK_MIN=30
+                [ "$SWITCH_ON_QUOTA" = "1" ] || SWITCH_ON_QUOTA=0
+                [ -n "$DAILY_LIMIT_MB" ] && [ "$DAILY_LIMIT_MB" -le 10485760 ] || DAILY_LIMIT_MB=0
+                [ -n "$MONTHLY_LIMIT_MB" ] && [ "$MONTHLY_LIMIT_MB" -le 104857600 ] || MONTHLY_LIMIT_MB=0
+                [ -n "$ALERT_PCT" ] && [ "$ALERT_PCT" -ge 50 ] && [ "$ALERT_PCT" -le 100 ] || ALERT_PCT=80
+                [ "$TG_ALERT" = "0" ] || TG_ALERT=1
+                if command -v dd_smart_sim_save_conf >/dev/null 2>&1 && dd_smart_sim_save_conf "$_sq_if"; then
+                    printf '{"success":true,"iface":"%s","message":"Đã lưu cấu hình Dual-SIM Thông Minh & Định mức Data cho %s!"}\n' "$(json_esc "$_sq_if")" "$(json_esc "$_sq_if")"
+                else
+                    echo '{"success":false,"message":"Không lưu được cấu hình Dual-SIM & Định mức Data!"}'
+                fi
+                ;;
+            resetTrafficQuota)
+                _rq_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                _rq_sc=$(_stm_json_str scope | tr -cd 'a-z')
+                [ -z "$_rq_if" ] && _rq_if="duydoan_5g"
+                [ "$_rq_sc" = "day" ] || _rq_sc="all"
+                if command -v dd_traffic_reset >/dev/null 2>&1; then
+                    dd_traffic_reset "$_rq_if" "$_rq_sc"
+                    printf '{"success":true,"message":"Đã đặt lại bộ đếm lưu lượng (%s) cho %s!"}\n' "$(json_esc "$_rq_sc")" "$(json_esc "$_rq_if")"
+                else
+                    echo '{"success":false,"message":"Chưa sẵn sàng bộ đếm lưu lượng!"}'
+                fi
+                ;;
+            runNetDiag)
+                _nd_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                [ -z "$_nd_if" ] && _nd_if=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                [ -z "$_nd_if" ] && _nd_if="duydoan_5g"
+                _nd_dev="" _nd_ip4="" _nd_ip6="" _nd_mtu="" _nd_cgnat="false"
+                if command -v ubus >/dev/null 2>&1; then
+                    _nd_st=$(ubus call "network.interface.${_nd_if}" status 2>/dev/null || true)
+                    _nd_dev=$(printf '%s' "$_nd_st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+                    [ -z "$_nd_dev" ] && _nd_dev=$(printf '%s' "$_nd_st" | jsonfilter -e '@.device' 2>/dev/null || true)
+                    _nd_ip4=$(printf '%s' "$_nd_st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
+                    _nd_ip6=$(printf '%s' "$_nd_st" | jsonfilter -e '@["ipv6-address"][0].address' 2>/dev/null || true)
+                fi
+                [ -n "$_nd_dev" ] && [ -r "/sys/class/net/${_nd_dev}/mtu" ] && _nd_mtu=$(tr -cd '0-9' < "/sys/class/net/${_nd_dev}/mtu" 2>/dev/null || true)
+                case "$_nd_ip4" in
+                    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|100.6[4-9].*|100.[7-9][0-9].*|100.1[0-1][0-9].*|100.12[0-7].*)
+                        _nd_cgnat="true" ;;
+                esac
+                _nd_pout=""
+                if [ -n "$_nd_dev" ] && [ -d "/sys/class/net/${_nd_dev}" ]; then
+                    _nd_pout=$(dd_timeout_run 6 ping -I "$_nd_dev" -c 3 -W 2 1.1.1.1 2>/dev/null || true)
+                else
+                    _nd_pout=$(dd_timeout_run 6 ping -c 3 -W 2 1.1.1.1 2>/dev/null || true)
+                fi
+                _nd_loss=$(printf '%s\n' "$_nd_pout" | sed -nE 's/.* ([0-9]+)% packet loss.*/\1/p' | head -n 1)
+                _nd_avg=$(printf '%s\n' "$_nd_pout" | awk -F'[=/ ]+' '/round-trip|rtt/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+$/){a[c++]=$i}} END{if(c>=3) printf "%.1f", a[1]}')
+                _nd_jit=$(printf '%s\n' "$_nd_pout" | awk -F'[=/ ]+' '/round-trip|rtt/{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+$/){a[c++]=$i}} END{if(c>=3) printf "%.1f", (a[2]-a[0])}')
+                _nd_mtu_ok="unknown"
+                if [ -n "$_nd_dev" ] && [ -n "$_nd_mtu" ] && [ "$_nd_mtu" -ge 1280 ] 2>/dev/null; then
+                    _nd_psize=$(( _nd_mtu - 28 ))
+                    [ "$_nd_psize" -gt 1472 ] && _nd_psize=1472
+                    if dd_timeout_run 3 ping -I "$_nd_dev" -M do -c 1 -W 2 -s "$_nd_psize" 1.1.1.1 >/dev/null 2>&1; then
+                        _nd_mtu_ok="ok"
+                    else
+                        _nd_mtu_ok="fragmented"
+                    fi
+                fi
+                _nd_dns_ok="false"
+                if dd_timeout_run 4 nslookup cloudflare.com >/dev/null 2>&1; then
+                    _nd_dns_ok="true"
+                fi
+                printf '{"success":true,"iface":"%s","netdev":"%s","ipv4":"%s","is_cgnat":%s,"ipv6":"%s","mtu":"%s","mtu_probe":"%s","ping_avg_ms":"%s","jitter_ms":"%s","loss_pct":"%s","dns_ok":%s}\n' \
+                    "$(json_esc "$_nd_if")" "$(json_esc "${_nd_dev:-}")" "$(json_esc "${_nd_ip4:-}")" "$_nd_cgnat" \
+                    "$(json_esc "${_nd_ip6:-}")" "$(json_esc "${_nd_mtu:-}")" "$(json_esc "$_nd_mtu_ok")" \
+                    "$(json_esc "${_nd_avg:-}")" "$(json_esc "${_nd_jit:-}")" "$(json_esc "${_nd_loss:-100}")" "$_nd_dns_ok"
+                ;;
+            getGnssInfo)
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                if ! resolve_strict_target_modem 0 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"; exit 0
+                fi
+                port="$STM_PORT"
+                if [ -z "$port" ] || [ ! -c "$port" ]; then
+                    echo '{"success":false,"code":"no_at_port","message":"Không tìm thấy cổng AT cho GNSS!"}'; exit 0
+                fi
+                _gn_v=$(dd_vendor_normalize "$(get_modem_meta_str 2>/dev/null || true)")
+                _gn_scmd=$(dd_gnss_cmd "$_gn_v" status 2>/dev/null || true)
+                _gn_lcmd=$(dd_gnss_cmd "$_gn_v" loc 2>/dev/null || true)
+                if [ -z "$_gn_scmd" ] || [ -z "$_gn_lcmd" ]; then
+                    printf '{"success":true,"supported":false,"vendor":"%s","message":"Card %s chưa hỗ trợ đọc GNSS/GPS qua AT."}\n' "$(json_esc "$_gn_v")" "$(json_esc "$_gn_v")"
+                    exit 0
+                fi
+                _gn_sraw=$(send_at_direct "$port" "$_gn_scmd" 2>/dev/null | tr -d '\r' || true)
+                _gn_en="false"
+                if printf '%s' "$_gn_sraw" | grep -qiE '(\+QGPS:[[:space:]]*1|\+GTGPSPOWER:[[:space:]]*1|\+CGPS:[[:space:]]*1|\$GPSP:[[:space:]]*1|Fix Status[[:space:]]*=[[:space:]]*ACTIVE|AUTOSTART.*1)'; then
+                    _gn_en="true"
+                fi
+                _gn_lraw=$(send_at_direct "$port" "$_gn_lcmd" 2>/dev/null | tr -d '\r' || true)
+                IFS='|' read -r _gn_fix _gn_lat _gn_lon _gn_alt _gn_spd _gn_sat _gn_utc <<EOF_GN
+$(dd_parse_gnss_loc "$_gn_v" "$_gn_lraw")
+EOF_GN
+                printf '{"success":true,"supported":true,"vendor":"%s","enabled":%s,"fix":%s,"lat":"%s","lon":"%s","alt":"%s","speed_kmh":"%s","sats":"%s","utc":"%s"}\n' \
+                    "$(json_esc "$_gn_v")" "$_gn_en" "$([ "$_gn_fix" = "1" ] && echo true || echo false)" \
+                    "$(json_esc "${_gn_lat:-}")" "$(json_esc "${_gn_lon:-}")" "$(json_esc "${_gn_alt:-}")" \
+                    "$(json_esc "${_gn_spd:-}")" "$(json_esc "${_gn_sat:-}")" "$(json_esc "${_gn_utc:-}")"
+                ;;
+            setGnssState)
+                _gn_req=$(_stm_json_str enabled | tr -cd '01')
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                [ "$_gn_req" = "1" ] || _gn_req="0"
+                if ! resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"; exit 0
+                fi
+                port="$STM_PORT"
+                if ! acquire_sms_renew_shared_lock; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Đang gia hạn SMS — tạm hoãn bật/tắt GNSS!"}'; exit 0
+                fi
+                _gn_v=$(dd_vendor_normalize "$(get_modem_meta_str 2>/dev/null || true)")
+                _gn_act=$([ "$_gn_req" = "1" ] && echo "enable" || echo "disable")
+                _gn_cmd=$(dd_gnss_cmd "$_gn_v" "$_gn_act" 2>/dev/null || true)
+                [ -n "$_gn_cmd" ] || { echo '{"success":false,"message":"Card modem không hỗ trợ bật/tắt GNSS qua AT!"}'; exit 0; }
+                _gn_out=$(send_at_direct "$port" "$_gn_cmd" 2>/dev/null | tr -d '\r' || true)
+                if printf '%s\n' "$_gn_out" | grep -qiE '(^OK$|already|enabled)'; then
+                    printf '{"success":true,"enabled":%s,"message":"Đã %s bộ thu GNSS/GPS trên card (%s)!"}\n' \
+                        "$([ "$_gn_req" = "1" ] && echo true || echo false)" \
+                        "$([ "$_gn_req" = "1" ] && echo "BẬT" || echo "TẮT")" "$(json_esc "$_gn_cmd")"
+                else
+                    printf '{"success":false,"message":"Modem từ chối lệnh %s (có thể cần cắm ăng-ten GPS/GNSS)."}\n' "$(json_esc "$_gn_cmd")"
+                fi
+                ;;
+            softBusRebind)
+                req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                req_card_id=$(_stm_json_str expected_card_id | tr -cd 'A-Za-z0-9_.:=-')
+                req_port=$(_stm_json_str port | tr -cd 'a-zA-Z0-9/_-')
+                if ! resolve_strict_target_modem 1 "$req_iface" "$req_card_id" "$req_port"; then
+                    printf '%s\n' "$STM_ERR_JSON"; exit 0
+                fi
+                if ! acquire_sms_renew_shared_lock; then
+                    echo '{"success":false,"code":"renewal_in_progress","message":"Đang gia hạn SMS — tạm hoãn Reset Bus!"}'; exit 0
+                fi
+                _sb_sys=""
+                [ -n "${STM_PORT:-}" ] && _sb_sys=$(resolve_char_dev_sysfs "$STM_PORT" 2>/dev/null || true)
+                if [ -z "$_sb_sys" ] && [ -n "$req_iface" ] && command -v ubus >/dev/null 2>&1; then
+                    _sb_nd=$(ubus call "network.interface.${req_iface}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+                    [ -n "$_sb_nd" ] && [ -e "/sys/class/net/${_sb_nd}/device" ] && _sb_sys=$(readlink -f "/sys/class/net/${_sb_nd}/device" 2>/dev/null || true)
+                fi
+                if [ -z "$_sb_sys" ] || ! command -v dd_soft_bus_rebind >/dev/null 2>&1; then
+                    echo '{"success":false,"message":"Không xác định được thiết bị USB/PCIe đơn lẻ để Reset Bus an toàn!"}'; exit 0
+                fi
+                _sb_res=$(dd_soft_bus_rebind "$_sb_sys" 2>/dev/null || true)
+                case "$_sb_res" in
+                    ok:*)
+                        [ -n "$req_iface" ] && ( sleep 2; ubus call "network.interface.${req_iface}" up >/dev/null 2>&1 || ifup "$req_iface" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                        printf '{"success":true,"result":"%s","message":"Đã Reset mềm Bus USB/PCIe (%s) chỉ riêng card này và đang gọi lại mạng!"}\n' "$(json_esc "$_sb_res")" "$(json_esc "$_sb_res")"
+                        ;;
+                    *)
+                        printf '{"success":false,"code":"%s","message":"Không thể Reset mềm Bus (%s) — hãy thử Khởi động lại card WWAN."}\n' "$(json_esc "$_sb_res")" "$(json_esc "$_sb_res")"
+                        ;;
+                esac
+                ;;
+            getCardNetConfig)
+                _cn_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                [ -z "$_cn_if" ] && _cn_if=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([A-Za-z0-9_-]*\)\.proto='duydoan5g'$/\1/p" | head -n 1)
+                [ -z "$_cn_if" ] && _cn_if="duydoan_5g"
+                _cn_apn=$(uci -q get "network.${_cn_if}.apn" 2>/dev/null || true)
+                _cn_pdp=$(uci -q get "network.${_cn_if}.pdptype" 2>/dev/null || echo "ipv4v6")
+                _cn_mtu=$(uci -q get "network.${_cn_if}.mtu" 2>/dev/null || echo "1460")
+                _cn_proto=$(uci -q get "network.${_cn_if}.proto" 2>/dev/null || true)
+                printf '{"success":true,"iface":"%s","proto":"%s","apn":"%s","pdptype":"%s","mtu":"%s"}\n' \
+                    "$(json_esc "$_cn_if")" "$(json_esc "$_cn_proto")" "$(json_esc "$_cn_apn")" "$(json_esc "$_cn_pdp")" "$(json_esc "$_cn_mtu")"
+                ;;
+            saveCardNetConfig)
+                _cn_if=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
+                _cn_apn=$(_stm_json_str apn | tr -cd 'A-Za-z0-9._-' | cut -c1-64)
+                _cn_pdp=$(_stm_json_str pdptype | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9')
+                _cn_mtu=$(_stm_json_str mtu | tr -cd '0-9')
+                [ -n "$_cn_if" ] || { echo '{"success":false,"message":"Thiếu tên interface cần cấu hình!"}'; exit 0; }
+                case "$_cn_pdp" in ipv4|ipv6|ipv4v6) ;; *) _cn_pdp="ipv4v6" ;; esac
+                if [ -n "$_cn_mtu" ]; then
+                    if [ "$_cn_mtu" -lt 1280 ] || [ "$_cn_mtu" -gt 1500 ]; then
+                        echo '{"success":false,"message":"MTU phải nằm trong khoảng 1280..1500!"}'; exit 0
+                    fi
+                else
+                    _cn_mtu="1460"
+                fi
+                if [ -z "$(uci -q get "network.${_cn_if}" 2>/dev/null || true)" ]; then
+                    printf '{"success":false,"message":"Không tìm thấy giao diện %s trong /etc/config/network!"}\n' "$(json_esc "$_cn_if")"
+                    exit 0
+                fi
+                uci -q set "network.${_cn_if}.apn=${_cn_apn}"
+                uci -q set "network.${_cn_if}.pdptype=${_cn_pdp}"
+                uci -q set "network.${_cn_if}.mtu=${_cn_mtu}"
+                if uci -q commit network; then
+                    ( sleep 1; ubus call "network.interface.${_cn_if}" down >/dev/null 2>&1 || ifdown "$_cn_if" >/dev/null 2>&1; sleep 1; ubus call "network.interface.${_cn_if}" up >/dev/null 2>&1 || ifup "$_cn_if" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                    printf '{"success":true,"iface":"%s","apn":"%s","pdptype":"%s","mtu":"%s","message":"Đã lưu cấu hình riêng cho card %s (APN=%s, PDP=%s, MTU=%s) và đang quay số lại!"}\n' \
+                        "$(json_esc "$_cn_if")" "$(json_esc "$_cn_apn")" "$(json_esc "$_cn_pdp")" "$(json_esc "$_cn_mtu")" \
+                        "$(json_esc "$_cn_if")" "$(json_esc "${_cn_apn:-auto}")" "$(json_esc "$_cn_pdp")" "$(json_esc "$_cn_mtu")"
+                else
+                    echo '{"success":false,"message":"Lỗi lưu cấu hình UCI network!"}'
+                fi
                 ;;
         esac
         ;;

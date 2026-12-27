@@ -580,6 +580,73 @@ SCC1 NR5G band: n78           SCC1 NR5G bw: 50 MHz'
 	printf '%s\n' "$_hw_out" | grep -q "V_NR_PRI=''" || { echo "r229 FAIL: Huawei LTE B7 falsely parsed as NR: $_hw_out" >&2; exit 1; }
 	_fx_out=$(dd_vendor_parse_rf_output foxconn '' 'TEMP: 54000')
 	printf '%s\n' "$_fx_out" | grep -q "V_TEMP='54'" || { echo "r229 FAIL: Foxconn temp != 54: $_fx_out" >&2; exit 1; }
+
+	# r230: 5-vendor CA parsers (Huawei, Foxconn, SIMCom, Telit, MeiG) + GNSS parser + Traffic Quota + Soft Bus Rebind
+	_hw_ca=$(dd_parse_ca_carriers huawei '^HFREQINFO: 0,6,3,1700,21450,20000,1950,17500,20000
+^HFREQINFO: 0,7,78,633984,3509760,100000,633984,3509760,100000' | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_hw_ca" | sed -n '2p')" = "120" ] || { echo "r230 FAIL: Huawei CA BW != 120: $_hw_ca" >&2; exit 1; }
+
+	_fx_ca=$(dd_parse_ca_carriers foxconn 'RAT: ENDC
+LTE band: B3  LTE bw: 20 MHz
+NR5G band: n78  NR5G bw: 100 MHz' | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_fx_ca" | sed -n '2p')" = "120" ] || { echo "r230 FAIL: Foxconn CA BW != 120: $_fx_ca" >&2; exit 1; }
+
+	_tl_ca=$(dd_parse_ca_carriers telit '#CAINFOEXT: PCC,B3,20MHz
+#CAINFOEXT: SCC1,n78,80MHz' | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_tl_ca" | sed -n '2p')" = "100" ] || { echo "r230 FAIL: Telit CA BW != 100: $_tl_ca" >&2; exit 1; }
+
+	_mg_ca=$(dd_parse_ca_carriers meig '+SGCELLINFOEX: PCC,LTE_BAND1,20MHz
++SGCELLINFOEX: SCC1,NR5G_BAND41,100MHz' | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_mg_ca" | sed -n '2p')" = "120" ] || { echo "r230 FAIL: MeiG CA BW != 120: $_mg_ca" >&2; exit 1; }
+
+	_sc_rf=$(dd_vendor_parse_rf_output simcom '+CPSI: LTE,Online,452-04,0x1234,123456,220,EUTRAN-BAND3,1700,5,5,-100,-880,-620,150
++CPSI: NR5G_NSA,Online,452-04,0x1234,629000,222,NR5G_BAND78,-850,-100,180' '')
+	printf '%s\n' "$_sc_rf" | grep -q "V_RAT='5G NSA'" || { echo "r230 FAIL: SIMCom NSA RAT wrong: $_sc_rf" >&2; exit 1; }
+	printf '%s\n' "$_sc_rf" | grep -q "V_LTE_PRI='B3'" || { echo "r230 FAIL: SIMCom LTE band missing" >&2; exit 1; }
+	printf '%s\n' "$_sc_rf" | grep -q "V_NR_PRI='n78'" || { echo "r230 FAIL: SIMCom NR band missing" >&2; exit 1; }
+
+	_g1=$(dd_parse_gnss_loc quectel '+QGPSLOC: 051230.0,21.028511,105.804817,1.2,12.5,3,0.0,0.5,0.2,271226,09')
+	case "$_g1" in 1\|21.028511\|105.804817\|*) ;; *) echo "r230 FAIL: Quectel GNSS parse failed: $_g1" >&2; exit 1 ;; esac
+	_g0=$(dd_parse_gnss_loc quectel '+CME ERROR: 516')
+	[ "$_g0" = "0||||||" ] || { echo "r230 FAIL: GNSS no-fix must return 0||||||, got $_g0" >&2; exit 1; }
+
+	. ./luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+	_t30=$(mktemp -d /tmp/dd_r230.XXXXXX)
+	mkdir -p "$_t30/sys/class/net/wwan0/statistics" "$_t30/ram" "$_t30/pst" "$_t30/cfg" \
+		"$_t30/sys/bus/usb/drivers/usb" "$_t30/sys/bus/usb/devices/2-1.2" "$_t30/sys/bus/usb/devices/2-1" \
+		"$_t30/sys/bus/pci/devices/0000:01:00.0" "$_t30/sys/bus/pci/drivers/mhi-pci-generic"
+	printf '1048576\n' > "$_t30/sys/class/net/wwan0/statistics/rx_bytes"
+	printf '0\n' > "$_t30/sys/class/net/wwan0/statistics/tx_bytes"
+	DD_SYSFS_ROOT="$_t30/sys" DD_TRAFFIC_RAM_DIR="$_t30/ram" DD_TRAFFIC_PERSIST_DIR="$_t30/pst" DD_TRAFFIC_DATE="2026-12-27" dd_traffic_sample duydoan_5g wwan0 1
+	printf '3145728\n' > "$_t30/sys/class/net/wwan0/statistics/rx_bytes"
+	printf '1048576\n' > "$_t30/sys/class/net/wwan0/statistics/tx_bytes"
+	DD_SYSFS_ROOT="$_t30/sys" DD_TRAFFIC_RAM_DIR="$_t30/ram" DD_TRAFFIC_PERSIST_DIR="$_t30/pst" DD_TRAFFIC_DATE="2026-12-27" dd_traffic_sample duydoan_5g wwan0 1
+	_tkv=$(DD_TRAFFIC_RAM_DIR="$_t30/ram" DD_TRAFFIC_PERSIST_DIR="$_t30/pst" DD_TRAFFIC_DATE="2026-12-27" dd_traffic_read_kv duydoan_5g)
+	printf '%s\n' "$_tkv" | grep -q 'DAY_MB=3.0' || { echo "r230 FAIL: traffic delta != 3.0 MB: $_tkv" >&2; exit 1; }
+
+	AUTO_SIM_FAILOVER=1 PRIMARY_SIM=2 FAILOVER_MIN=5 FAILBACK_MIN=45 SWITCH_ON_QUOTA=1 DAILY_LIMIT_MB=2048 MONTHLY_LIMIT_MB=51200 ALERT_PCT=85 TG_ALERT=1 \
+		DD_SMART_SIM_CFG_DIR="$_t30/cfg" dd_smart_sim_save_conf duydoan_5g
+	DD_SMART_SIM_CFG_DIR="$_t30/cfg" dd_smart_sim_load_conf duydoan_5g
+	[ "$AUTO_SIM_FAILOVER:$PRIMARY_SIM:$FAILOVER_MIN:$DAILY_LIMIT_MB:$SWITCH_ON_QUOTA" = "1:2:5:2048:1" ] || { echo "r230 FAIL: smart SIM config round-trip mismatch" >&2; exit 1; }
+
+	# Soft bus rebind safety: USB hub MUST be refused; single USB modem & PCIe slot MUST succeed!
+	printf '2c7c\n' > "$_t30/sys/bus/usb/devices/2-1/idVendor"
+	printf '0000\n' > "$_t30/sys/bus/usb/devices/2-1/idProduct"
+	printf '09\n' > "$_t30/sys/bus/usb/devices/2-1/bDeviceClass"
+	printf '2c7c\n' > "$_t30/sys/bus/usb/devices/2-1.2/idVendor"
+	printf '0801\n' > "$_t30/sys/bus/usb/devices/2-1.2/idProduct"
+	printf 'ef\n' > "$_t30/sys/bus/usb/devices/2-1.2/bDeviceClass"
+	: > "$_t30/sys/bus/usb/drivers/usb/unbind"
+	: > "$_t30/sys/bus/usb/drivers/usb/bind"
+	! DD_SYSFS_ROOT="$_t30/sys" DD_REBIND_SLEEP_SEC=0 dd_soft_bus_rebind "$_t30/sys/bus/usb/devices/2-1" >/dev/null || { echo "r230 FAIL: USB hub must be refused!" >&2; exit 1; }
+	[ "$(DD_SYSFS_ROOT="$_t30/sys" DD_REBIND_SLEEP_SEC=0 dd_soft_bus_rebind "$_t30/sys/bus/usb/devices/2-1.2")" = "ok:usb:2-1.2" ] || { echo "r230 FAIL: USB soft rebind failed" >&2; exit 1; }
+	printf '0x17cb\n' > "$_t30/sys/bus/pci/devices/0000:01:00.0/vendor"
+	printf '0x0308\n' > "$_t30/sys/bus/pci/devices/0000:01:00.0/device"
+	ln -s "$_t30/sys/bus/pci/drivers/mhi-pci-generic" "$_t30/sys/bus/pci/devices/0000:01:00.0/driver"
+	: > "$_t30/sys/bus/pci/drivers/mhi-pci-generic/unbind"
+	: > "$_t30/sys/bus/pci/drivers/mhi-pci-generic/bind"
+	[ "$(DD_SYSFS_ROOT="$_t30/sys" DD_REBIND_SLEEP_SEC=0 dd_soft_bus_rebind "$_t30/sys/bus/pci/devices/0000:01:00.0")" = "ok:pci:0000:01:00.0" ] || { echo "r230 FAIL: PCIe soft rebind failed" >&2; exit 1; }
+	rm -rf "$_t30"
 )
 
-echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 + r229 CA/catalog unit tests passed."
+echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 + r229/r230 CA/GNSS/Quota/Rebind unit tests passed."

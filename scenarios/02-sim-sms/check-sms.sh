@@ -157,4 +157,12 @@ grep -q 'rv - 156' "$SMS_RPCD"
 grep -q 'rv - 140' "$SMS_RPCD"
 grep -q 'rat ~ /\^(NR|NR5G)/' "$SMS_RPCD"
 
-echo "PASS: 02-sim-sms Track M2 + r218 mm_lease_run + r229 CA/cell-lock/neighbor checks passed."
+# 7. r230: Verify Dual-SIM/Quota, NetDiag, GNSS, SoftBusRebind, Per-Card NetConfig RPCs & NV-brick AT guardrails
+grep -q '!BOOTHOLD' "$SMS_RPCD"
+grep -q '+QNVW' "$SMS_RPCD"
+for _m in getTrafficQuota saveSmartSimQuota resetTrafficQuota runNetDiag getGnssInfo setGnssState softBusRebind getCardNetConfig saveCardNetConfig; do
+	grep -q "\"${_m}\"" "$SMS_RPCD"
+	grep -q "${_m})" "$SMS_RPCD"
+done
+
+echo "PASS: 02-sim-sms Track M2 + r218 mm_lease_run + r229/r230 CA/cell-lock/neighbor/quota/diag/GNSS checks passed."

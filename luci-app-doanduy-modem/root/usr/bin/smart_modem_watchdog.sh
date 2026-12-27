@@ -4058,6 +4058,144 @@ wd_iface_no_sim() {
     return 1
 }
 
+wd_resolve_iface_netdev() {
+    local _if="$1" _nd="" _st=""
+    if command -v ubus >/dev/null 2>&1; then
+        _st=$(ubus call "network.interface.${_if}" status 2>/dev/null || true)
+        _nd=$(printf '%s' "$_st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+        [ -z "$_nd" ] && _nd=$(printf '%s' "$_st" | jsonfilter -e '@.device' 2>/dev/null || true)
+    fi
+    if [ -z "$_nd" ] && [ -r "/tmp/duydoan5g_modem_meta_${_if}" ]; then
+        _nd=$(awk -F= '$1=="META_IFNAME"{v=substr($0,index($0,"=")+1); gsub(/^'\''|'\''$/,"",v); print v; exit}' "/tmp/duydoan5g_modem_meta_${_if}" 2>/dev/null || true)
+    fi
+    printf '%s' "$_nd"
+}
+
+wd_try_smart_sim_switch() {
+    local _if="$1" _reason="${2:-outage}" _want_slot="${3:-}"
+    command -v dd_smart_sim_load_conf >/dev/null 2>&1 || return 1
+    command -v dd_sim_slot_cmd >/dev/null 2>&1 || return 1
+    dd_smart_sim_load_conf "$_if"
+    [ "${AUTO_SIM_FAILOVER:-0}" = "1" ] || return 1
+    wd_sms_renew_busy && return 1
+    [ -f /tmp/sms_sending.lock ] && return 1
+    local _now="" _last_sw=0 _sw_f="${WD_STATE_DIR}/sim_switch_ts_${_if}" _cur_f="${WD_STATE_DIR}/active_sim_${_if}"
+    _now=$(mono_sec)
+    [ -r "$_sw_f" ] && _last_sw=$(tr -cd '0-9' < "$_sw_f" 2>/dev/null || echo 0)
+    case "$_last_sw" in ''|*[!0-9]*) _last_sw=0 ;; esac
+    if [ "$_last_sw" -gt 0 ] && [ $((_now - _last_sw)) -lt 180 ]; then
+        return 1
+    fi
+    local _port="" _meta="" _vn="" _cur_slot="" _tgt_slot="" _spec="" _qcmd="" _scmd="" _qout="" _sout=""
+    [ -x /usr/bin/doanduy-modem-port ] && _port=$(/usr/bin/doanduy-modem-port at "$_if" --allow-standby 2>/dev/null || true)
+    [ -c "$_port" ] || return 1
+    [ -r "/tmp/duydoan5g_modem_meta_${_if}" ] && _meta=$(cat "/tmp/duydoan5g_modem_meta_${_if}" 2>/dev/null || true)
+    _vn=$(dd_vendor_normalize "$_meta")
+    _spec=$(dd_sim_slot_cmd "$_vn" 1 2>/dev/null || true)
+    [ -n "$_spec" ] || return 1
+    _qcmd="${_spec%%|*}"
+    _qout=$(wd_send_at "$_port" "$_qcmd" 4000 2>/dev/null | tr -d '\r' || true)
+    case "$_vn" in
+        sierra)
+            _cur_slot=$(printf '%s\n' "$_qout" | sed -nE 's/.*!UIMS:[[:space:]]*([01]).*/\1/p' | head -n 1)
+            [ "$_cur_slot" = "0" ] && _cur_slot=1
+            [ "$_cur_slot" = "1" ] && _cur_slot=2
+            ;;
+        *)
+            _cur_slot=$(printf '%s\n' "$_qout" | grep -oE '(QUIMSLOT|GTSETSIM|HVSST|SWITCH_SLOT):[[:space:]]*[0-2]' | grep -oE '[0-2]$' | head -n 1 || true)
+            [ "$_vn" = "thales" ] && [ "$_cur_slot" = "0" ] && _cur_slot=1
+            [ "$_vn" = "thales" ] && [ "$_cur_slot" = "1" ] && _cur_slot=2
+            ;;
+    esac
+    if [ "$_cur_slot" != "1" ] && [ "$_cur_slot" != "2" ] && [ -r "$_cur_f" ]; then
+        _cur_slot=$(tr -cd '12' < "$_cur_f" 2>/dev/null | head -c 1)
+    fi
+    [ -z "$_cur_slot" ] && _cur_slot="${PRIMARY_SIM:-1}"
+    if [ -n "$_want_slot" ]; then
+        _tgt_slot="$_want_slot"
+    else
+        [ "$_cur_slot" = "1" ] && _tgt_slot=2 || _tgt_slot=1
+    fi
+    [ "$_tgt_slot" = "$_cur_slot" ] && return 1
+    _spec=$(dd_sim_slot_cmd "$_vn" "$_tgt_slot" 2>/dev/null || true)
+    [ -n "$_spec" ] || return 1
+    _scmd=$(printf '%s' "$_spec" | cut -d'|' -f2)
+    _sout=$(wd_send_at "$_port" "$_scmd" 6000 2>/dev/null | tr -d '\r' || true)
+    if printf '%s\n' "$_sout" | grep -qx 'OK'; then
+        mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+        printf '%s\n' "$_tgt_slot" > "$_cur_f" 2>/dev/null || true
+        printf '%s\n' "$_now" > "$_sw_f" 2>/dev/null || true
+        printf '%s\n' "$_reason" > "${WD_STATE_DIR}/sim_switch_reason_${_if}" 2>/dev/null || true
+        wlog "[Dual-SIM] Đã tự động chuyển ${_if} từ SIM ${_cur_slot} -> SIM ${_tgt_slot} (lý do: ${_reason})"
+        if [ "${TG_ALERT:-1}" = "1" ]; then
+            send_tg_alert "🔄 <b>[DUAL-SIM THÔNG MINH — ${_if}]</b> Đã tự động chuyển từ <b>SIM ${_cur_slot}</b> sang <b>SIM ${_tgt_slot}</b> (lý do: ${_reason}). Đang quay số lại..."
+        fi
+        ubus call "network.interface.${_if}" down 2>/dev/null || ifdown "$_if" 2>/dev/null || true
+        sleep 2
+        ubus call "network.interface.${_if}" up 2>/dev/null || ifup "$_if" 2>/dev/null || true
+        return 0
+    fi
+    return 1
+}
+
+wd_check_sim_failback() {
+    local _if="$1" _now="" _last_sw=0 _cur_sim="" _reason="" _fb_sec=0
+    command -v dd_smart_sim_load_conf >/dev/null 2>&1 || return 0
+    dd_smart_sim_load_conf "$_if"
+    [ "${AUTO_SIM_FAILOVER:-0}" = "1" ] || return 0
+    [ "${FAILBACK_MIN:-0}" -gt 0 ] 2>/dev/null || return 0
+    [ -r "${WD_STATE_DIR}/active_sim_${_if}" ] || return 0
+    _cur_sim=$(tr -cd '12' < "${WD_STATE_DIR}/active_sim_${_if}" 2>/dev/null | head -c 1)
+    [ -n "$_cur_sim" ] && [ "$_cur_sim" != "${PRIMARY_SIM:-1}" ] || return 0
+    _reason=$(cat "${WD_STATE_DIR}/sim_switch_reason_${_if}" 2>/dev/null || true)
+    [ "$_reason" = "quota_exceeded" ] && return 0
+    [ -r "${WD_STATE_DIR}/sim_switch_ts_${_if}" ] && _last_sw=$(tr -cd '0-9' < "${WD_STATE_DIR}/sim_switch_ts_${_if}" 2>/dev/null || echo 0)
+    _now=$(mono_sec)
+    _fb_sec=$(( FAILBACK_MIN * 60 ))
+    if [ "${_last_sw:-0}" -gt 0 ] && [ $((_now - _last_sw)) -ge "$_fb_sec" ]; then
+        wd_try_smart_sim_switch "$_if" "auto_failback" "${PRIMARY_SIM:-1}" || true
+    fi
+}
+
+wd_traffic_and_quota_tick() {
+    local _if="$1" _nd="" DAY_DATE="" DAY_RX=0 DAY_TX=0 DAY_MB="0" MON_DATE="" MON_RX=0 MON_TX=0 MON_MB="0"
+    local _d_int=0 _m_int=0 _warn_d=0 _warn_m=0 _exceeded=0
+    command -v dd_traffic_sample >/dev/null 2>&1 || return 0
+    _nd=$(wd_resolve_iface_netdev "$_if")
+    [ -n "$_nd" ] || return 0
+    dd_traffic_sample "$_if" "$_nd" 0 2>/dev/null || return 0
+    command -v dd_smart_sim_load_conf >/dev/null 2>&1 || return 0
+    dd_smart_sim_load_conf "$_if"
+    [ "${DAILY_LIMIT_MB:-0}" -gt 0 ] || [ "${MONTHLY_LIMIT_MB:-0}" -gt 0 ] || return 0
+    eval "$(dd_traffic_read_kv "$_if" 2>/dev/null | grep -E '^(DAY|MON)_(DATE|RX|TX|MB)=[0-9.-]+$')"
+    _d_int="${DAY_MB%%.*}"; case "$_d_int" in ''|*[!0-9]*) _d_int=0 ;; esac
+    _m_int="${MON_MB%%.*}"; case "$_m_int" in ''|*[!0-9]*) _m_int=0 ;; esac
+    mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+    if [ "${DAILY_LIMIT_MB:-0}" -gt 0 ]; then
+        _warn_d=$(( DAILY_LIMIT_MB * ${ALERT_PCT:-80} / 100 ))
+        if [ "$_d_int" -ge "$_warn_d" ] && [ ! -f "${WD_STATE_DIR}/qwarn_d_${_if}_${DAY_DATE}" ]; then
+            : > "${WD_STATE_DIR}/qwarn_d_${_if}_${DAY_DATE}" 2>/dev/null || true
+            [ "${TG_ALERT:-1}" = "1" ] && send_tg_alert "📊 <b>[CẢNH BÁO DATA NGÀY — ${_if}]</b> Đã dùng <b>${DAY_MB} MB / ${DAILY_LIMIT_MB} MB</b> trong ngày ${DAY_DATE}."
+        fi
+        [ "$_d_int" -ge "$DAILY_LIMIT_MB" ] && _exceeded=1
+    fi
+    if [ "${MONTHLY_LIMIT_MB:-0}" -gt 0 ]; then
+        _warn_m=$(( MONTHLY_LIMIT_MB * ${ALERT_PCT:-80} / 100 ))
+        if [ "$_m_int" -ge "$_warn_m" ] && [ ! -f "${WD_STATE_DIR}/qwarn_m_${_if}_${MON_DATE}" ]; then
+            : > "${WD_STATE_DIR}/qwarn_m_${_if}_${MON_DATE}" 2>/dev/null || true
+            [ "${TG_ALERT:-1}" = "1" ] && send_tg_alert "📊 <b>[CẢNH BÁO DATA THÁNG — ${_if}]</b> Đã dùng <b>${MON_MB} MB / ${MONTHLY_LIMIT_MB} MB</b> trong tháng ${MON_DATE}."
+        fi
+        [ "$_m_int" -ge "$MONTHLY_LIMIT_MB" ] && _exceeded=1
+    fi
+    if [ "$_exceeded" -eq 1 ] && [ "${SWITCH_ON_QUOTA:-0}" = "1" ] && [ "${AUTO_SIM_FAILOVER:-0}" = "1" ]; then
+        if [ ! -f "${WD_STATE_DIR}/qsw_${_if}_${DAY_DATE}" ]; then
+            if wd_try_smart_sim_switch "$_if" "quota_exceeded"; then
+                : > "${WD_STATE_DIR}/qsw_${_if}_${DAY_DATE}" 2>/dev/null || true
+            fi
+        fi
+    fi
+}
+
 process_watchdog_iface() {
     local ACT_IFACE="$1" up_sec if_json if_state if_pending CUR_TS START_HEAL_S DUR SIG_INFO _rat _rsrp
     local t4_was_en=0 t4_dev="" t4_node="" t4_slot=""
@@ -4142,7 +4280,7 @@ process_watchdog_iface() {
 
     if check_internet_status "$ACT_IFACE"; then
         _wd_cleanup_failover_dns "$ACT_IFACE"
-        rm -f "/tmp/doanduy-lease-reset-${ACT_IFACE}.reacquired" "${WD_STATE_DIR}/degraded_${ACT_IFACE}" 2>/dev/null || true
+        rm -f "/tmp/doanduy-lease-reset-${ACT_IFACE}.reacquired" "${WD_STATE_DIR}/degraded_${ACT_IFACE}" "${WD_STATE_DIR}/outage_since_${ACT_IFACE}" 2>/dev/null || true
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
         HEALTHY_STREAK=$(( ${HEALTHY_STREAK:-0} + 1 ))
@@ -4155,6 +4293,8 @@ process_watchdog_iface() {
         monitor_5g_recovery "$ACT_IFACE"
         reconcile_wwan_rps "$ACT_IFACE"
         sample_wwan_health "$ACT_IFACE"
+        wd_traffic_and_quota_tick "$ACT_IFACE" || true
+        wd_check_sim_failback "$ACT_IFACE" || true
         save_iface_wd_state "$ACT_IFACE"
         return 0
     fi
@@ -4482,7 +4622,23 @@ process_watchdog_iface() {
         fi
 
         DUR=$(( $(mono_sec) - START_HEAL_S ))
-        # Tier-4 last-resort hardware GPIO/LED power recovery (strictly board-profiled, shared-rail guarded, monotonic cooldown)
+        # Tier-4a: Soft single-device USB/PCIe driver unbind -> rebind (lighter than GPIO hard power cut, never touches USB hubs or sibling modems)
+        if command -v dd_soft_bus_rebind >/dev/null 2>&1 && [ -n "${t4_node:-}" ] && [ -d "$t4_node" ] && wd_power_budget_allow "$ACT_IFACE" 2>/dev/null; then
+            local _t4_rb_res=""
+            _t4_rb_res=$(dd_soft_bus_rebind "$t4_node" 2>/dev/null || true)
+            case "$_t4_rb_res" in
+                ok:*)
+                    logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 soft_bus_rebind=$_t4_rb_res"
+                    ubus call "network.interface.${ACT_IFACE}" up 2>/dev/null || ifup "$ACT_IFACE" 2>/dev/null || true
+                    if wait_recovery_online 25 "$ACT_IFACE"; then
+                        FAIL_STREAK=0
+                        save_iface_wd_state "$ACT_IFACE"
+                        return 0
+                    fi
+                    ;;
+            esac
+        fi
+        # Tier-4b: Last-resort hardware GPIO/LED power recovery (strictly board-profiled, shared-rail guarded, monotonic cooldown)
         if command -v dd_exec_slot_hard_power_cycle >/dev/null 2>&1 && command -v dd_get_board_name >/dev/null 2>&1 && [ -n "${t4_slot:-}" ]; then
             local _t4_board="" _t4_pwr_res="" _t4_slot_bare=""
             _t4_slot_bare="${t4_slot#usb:}"; _t4_slot_bare="${_t4_slot_bare#pci:}"
@@ -4506,6 +4662,30 @@ process_watchdog_iface() {
                         logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 gpio_power_cycle=deferred reason=$_t4_pwr_res"
                         ;;
                 esac
+            fi
+        fi
+        # Tier-4c: Smart Dual-SIM Failover when prolonged outage exceeds configured threshold
+        if command -v dd_smart_sim_load_conf >/dev/null 2>&1; then
+            dd_smart_sim_load_conf "$ACT_IFACE"
+            if [ "${AUTO_SIM_FAILOVER:-0}" = "1" ]; then
+                local _os_f="${WD_STATE_DIR}/outage_since_${ACT_IFACE}" _os_now="" _os_start=0
+                _os_now=$(mono_sec)
+                if [ -r "$_os_f" ]; then
+                    _os_start=$(tr -cd '0-9' < "$_os_f" 2>/dev/null || echo 0)
+                else
+                    mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+                    printf '%s\n' "$_os_now" > "$_os_f" 2>/dev/null || true
+                    _os_start="$_os_now"
+                fi
+                if [ "${_os_start:-0}" -gt 0 ] && [ $((_os_now - _os_start)) -ge $(( ${FAILOVER_MIN:-3} * 60 )) ]; then
+                    if wd_try_smart_sim_switch "$ACT_IFACE" "outage_${FAILOVER_MIN}m"; then
+                        rm -f "$_os_f" 2>/dev/null || true
+                        FAIL_STREAK=0
+                        IFACE_NEXT_SLEEP=20
+                        save_iface_wd_state "$ACT_IFACE"
+                        return 0
+                    fi
+                fi
             fi
         fi
         echo "$(date): [Tầng 4 Báo Cáo] Toàn bộ các tầng tự chữa trên ${ACT_IFACE} chưa kết nối được sau ${DUR}s." >> "$LOG_FILE"

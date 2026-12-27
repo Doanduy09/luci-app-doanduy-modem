@@ -156,5 +156,11 @@ if command -v node >/dev/null 2>&1; then
 fi
 grep -q 'ci.ca_carriers' "$tab_js"
 grep -q 'ca_total_bw_mhz' "$tab_js"
+grep -q 'callGetTrafficQuota' "$tab_js"
+grep -q 'callRunNetDiag' "$tab_js"
+grep -q 'callGetGnssInfo' "$tab_js"
+grep -q 'callSoftBusRebind' "$tab_js"
+grep -q 'callSaveCardNetConfig' "$tab_js"
+grep -q 'dd_traffic_sample' "$rpc"
 
-printf 'Carrier status passed (Quectel, Sierra, Fibocom, Intel XMM CA/XLEC/temp, r229 CA BW/PCIe link/tab_modem UI, generic, URC-stripped model parsing, independent caches).\n'
+printf 'Carrier status passed (Quectel, Sierra, Fibocom, Intel XMM, r229/r230 CA BW/PCIe/traffic/pro UI, generic, URC-stripped model parsing, independent caches).\n'

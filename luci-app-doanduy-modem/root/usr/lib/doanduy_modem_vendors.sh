@@ -148,7 +148,7 @@ EOF_HW
 			;;
 		simcom)
 			# +CPSI: LTE,Online,...,EUTRAN-BAND3,1650,...,rsrq,rsrp,rssi,snr
-			# +CPSI: NR5G_SA,Online,...,NR5G_BAND78,633984,rsrp,rsrq,sinr
+			# +CPSI: NR5G_SA / NR5G_NSA,Online,...,NR5G_BAND78,633984,rsrp,rsrq,sinr (NSA returns both LTE & NR5G_NSA lines!)
 			IFS='|' read -r _rat _lte_p _nr_p _pci _arfcn _rsrp _rsrq _sinr <<EOF_SC
 $(printf '%s\n' "$raw" | awk -F'[:,]' '
 				/\+CPSI:/ {
@@ -160,35 +160,89 @@ $(printf '%s\n' "$raw" | awk -F'[:,]' '
 							if(g ~ /^NR5G_BAND[0-9]+$/){sub(/^NR5G_BAND/,"n",g); b=g}
 							else if(g ~ /^[0-9]+$/ && a=="" && b!="") a=g
 						}
-						if(NF>=10){ pc=$6+0; rp=int($8/10); rq=int($9/10); sn=int($10/10) }
+						if(NF>=10){
+							pc=$6; gsub(/[^0-9]/,"",pc)
+							rp=int($8/10); rq=int($9/10); sn=int($10/10)
+						}
 						if(rp>-30 || rp<-160) rp=""
-						print ((sys ~ /NSA/) ? "5G NSA" : "5G SA") "||" b "|" pc "|" a "|" rp "|" rq "|" sn
-						exit
+						if(b!="") nr_b=b
+						if(rp!="") { nr_rp=rp; nr_rq=rq; nr_sn=sn }
+						if(pc!="") nr_pc=pc
+						if(a!="") nr_a=a
+						saw_nr = (sys ~ /NSA/) ? "nsa" : "sa"
 					} else if (sys == "LTE") {
 						b=""; a=""; pc=""
 						for(i=2;i<=NF;i++){
 							g=$i; gsub(/[ "]/,"",g)
-							if(g ~ /^EUTRAN-BAND[0-9]+$/){sub(/^EUTRAN-BAND/,"B",g); b=g; if(i+1<=NF) a=$(i+1)+0}
+							if(g ~ /^EUTRAN-BAND[0-9]+$/){sub(/^EUTRAN-BAND/,"B",g); b=g; if(i+1<=NF){ a=$(i+1); gsub(/[^0-9]/,"",a) }}
 						}
 						pc=$6; gsub(/[^0-9]/,"",pc)
 						rp=""; rq=""; sn=""
 						if(NF>=14){ rq=int($11/10); rp=int($12/10); sn=int($14/10) }
 						if(rp>-30 || rp<-160) rp=""
-						print "4G LTE|" b "||" pc "|" a "|" rp "|" rq "|" sn
-						exit
+						if(b!="") lte_b=b
+						if(rp!="") { lte_rp=rp; lte_rq=rq; lte_sn=sn }
+						if(pc!="") lte_pc=pc
+						if(a!="") lte_a=a
+						saw_lte = 1
 					}
+				}
+				END {
+					rat=""
+					if (saw_lte && saw_nr != "") rat="5G NSA"
+					else if (saw_nr == "nsa") rat="5G NSA"
+					else if (saw_nr == "sa") rat="5G SA"
+					else if (saw_lte) rat="4G LTE"
+					rp = (nr_rp != "") ? nr_rp : lte_rp
+					rq = (nr_rq != "") ? nr_rq : lte_rq
+					sn = (nr_sn != "") ? nr_sn : lte_sn
+					pc = (lte_pc != "") ? lte_pc : nr_pc
+					ar = (lte_a != "") ? lte_a : nr_a
+					if (rat != "" || lte_b != "" || nr_b != "")
+						printf "%s|%s|%s|%s|%s|%s|%s|%s\n", rat, lte_b, nr_b, pc, ar, rp, rq, sn
 				}
 			')
 EOF_SC
 			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*\+CPMUTEMP:[[:space:]]*([0-9]+).*/\1/p' | head -n 1)
 			;;
 		foxconn)
-			_rat=$(printf '%s\n' "$raw" | awk '/RAT:/{sub(/.*RAT:[[:space:]]*/,""); print $1; exit}')
-			_lte_p=$(printf '%s\n' "$raw" | awk '/LTE.*band:/{for(i=1;i<=NF;i++) if($i~/^B?[0-9]+$/){v=$i; sub(/^B/,"",v); if(v+0>0){print "B" v; exit}}}')
-			_nr_p=$(printf '%s\n' "$raw" | awk '/NR.*band:/{for(i=1;i<=NF;i++) if($i~/^[nN]?[0-9]+$/){v=$i; sub(/^[nN]/,"",v); if(v+0>0){print "n" v; exit}}}')
-			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRP[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
-			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRQ[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
-			_sinr=$(printf '%s\n' "$raw" | sed -nE 's/.*SINR[^0-9-]*(-?[0-9]+).*/\1/p' | head -n 1)
+			# Foxconn / Dell T99W175 / T99W373 / T99W640 / DW5930e (AT^DEBUG? + AT^TEMP?)
+			IFS='|' read -r _rat _lte_p _lte_s _nr_p _nr_s _pci _arfcn _rsrp _rsrq _sinr <<EOF_FX
+$(printf '%s\n' "$raw" | awk '
+				/RAT:/ { r=$0; sub(/.*RAT:[[:space:]]*/, "", r); sub(/[[:space:]].*/, "", r); rat=r }
+				/LTE[[:space:]]+band:/ || /LTE_BAND:/ {
+					line=$0; sub(/.*band:[[:space:]]*/, "", line); sub(/.*LTE_BAND:[[:space:]]*/, "", line)
+					sub(/[[:space:],].*/, "", line); gsub(/[^0-9B]/, "", line); sub(/^B/, "", line)
+					if (line ~ /^[1-9][0-9]*$/) lte_p = "B" line
+				}
+				/SCC[0-9]*[[:space:]]+.*LTE.*band:/ || /LTE[[:space:]]+SCC[0-9]*.*band:/ {
+					if (tolower($0) ~ /inactive|deactive/) next
+					line=$0; sub(/.*band:[[:space:]]*/, "", line); sub(/[[:space:],].*/, "", line); gsub(/[^0-9B]/, "", line); sub(/^B/, "", line)
+					if (line ~ /^[1-9][0-9]*$/) lte_s = (lte_s == "" ? "B" line : lte_s " + B" line)
+				}
+				/NR5?G?[[:space:]]+band:/ || /NR_BAND:/ {
+					line=$0; sub(/.*band:[[:space:]]*/, "", line); sub(/.*NR_BAND:[[:space:]]*/, "", line)
+					sub(/[[:space:],].*/, "", line); gsub(/[^0-9nN]/, "", line); sub(/^[nN]/, "", line)
+					if (line ~ /^[1-9][0-9]*$/) {
+						if (nr_p == "") nr_p = "n" line
+						else nr_s = (nr_s == "" ? "n" line : nr_s " + n" line)
+					}
+				}
+				/PCI:/ { if (match($0, /PCI:[[:space:]]*[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/.*:/,"",v); gsub(/[[:space:]]/,"",v); if(pci=="") pci=v } }
+				/(EARFCN|Rx chan|DL_CHAN|NR_ARFCN):/ { if (match($0, /(EARFCN|Rx chan|DL_CHAN|NR_ARFCN):[[:space:]]*[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/.*:/,"",v); gsub(/[[:space:]]/,"",v); if(arfcn=="") arfcn=v } }
+				/RSRP/ { if (match($0, /RSRP[^0-9-]*-[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/^[^-]*/,"",v); if(rsrp=="") rsrp=v } }
+				/RSRQ/ { if (match($0, /RSRQ[^0-9-]*-[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/^[^-]*/,"",v); if(rsrq=="") rsrq=v } }
+				/SINR/ { if (match($0, /SINR[^0-9-]*-?[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/^[^0-9-]*/,"",v); if(sinr=="") sinr=v } }
+				END {
+					if (rat == "") {
+						if (lte_p != "" && nr_p != "") rat = "5G NSA"
+						else if (nr_p != "") rat = "5G SA"
+						else if (lte_p != "") rat = "4G LTE"
+					}
+					printf "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", rat, lte_p, lte_s, nr_p, nr_s, pci, arfcn, rsrp, rsrq, sinr
+				}
+			')
+EOF_FX
 			_temp=$(printf '%s\n' "$temp_raw" | awk '
 				tolower($0) ~ /temp|therm|tsens|pa_therm|modem_skin|[0-9]+[[:space:]]*c/ {
 					line=$0
@@ -204,19 +258,60 @@ EOF_SC
 			')
 			;;
 		telit)
-			# #RFSTS: ... / #TEMPMON: <id>,<temp>
-			_lte_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/#RFSTS:/{for(i=1;i<=NF;i++){g=$i; gsub(/[ "]/,"",g); if(g~/^B[0-9]+$/){print g; exit}}}')
-			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*#RFSTS:[^,]*,[^,]*,(-[0-9]+),.*/\1/p' | head -n 1)
-			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*#RFSTS:[^,]*,[^,]*,[^,]*,(-[0-9]+),.*/\1/p' | head -n 1)
+			# Telit FN990/FN980/LM960 (#RFSTS: LTE/5G NR + #TEMPMON)
+			IFS='|' read -r _rat _lte_p _nr_p _pci _arfcn _rsrp _rsrq _sinr <<EOF_TL
+$(printf '%s\n' "$raw" | awk -F'[:,]' '
+				/#RFSTS:/ {
+					for(i=2;i<=NF;i++){
+						g=$i; gsub(/[ "]/,"",g)
+						if(g~/^B[1-9][0-9]*$/ && lte_p=="") lte_p=g
+						else if(g~/^[nN][1-9][0-9]*$/ && nr_p=="") { sub(/^N/,"n",g); nr_p=g }
+					}
+					if(NF>=5){
+						a=$3; gsub(/[^0-9]/,"",a); if(arfcn=="" && a!="") arfcn=a
+						rp=$4; gsub(/[^0-9-]/,"",rp); if(rp~/^-[0-9]+$/ && (rp+0)>=-155 && (rp+0)<=-40 && rsrp=="") rsrp=rp
+						rq=$5; gsub(/[^0-9-]/,"",rq); if(rq~/^-[0-9]+$/ && (rq+0)>=-43 && (rq+0)<=0 && rsrq=="") rsrq=rq
+					}
+					if(NF>=11){
+						pc=$11; gsub(/[^0-9]/,"",pc); if(pci=="" && pc~/^[0-9]+$/ && (pc+0)<=1007) pci=pc
+					}
+				}
+				END {
+					rat = (lte_p!="" && nr_p!="") ? "5G NSA" : ((nr_p!="") ? "5G SA" : ((lte_p!="") ? "4G LTE" : ""))
+					printf "%s|%s|%s|%s|%s|%s|%s|%s\n", rat, lte_p, nr_p, pci, arfcn, rsrp, rsrq, sinr
+				}
+			')
+EOF_TL
 			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*#TEMPMON:[[:space:]]*[0-9]+,([0-9]+).*/\1/p' | head -n 1)
-			[ -n "$_lte_p" ] && _rat="4G LTE"
 			;;
 		meig)
-			# +SGCELLINFOEX / +SGCELLINFO
-			_rat=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\+SGCELLINFO/{if($0~/NR5G/) print "5G NR"; else if($0~/LTE/) print "4G LTE"; exit}')
-			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRP[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
-			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRQ[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
-			_sinr=$(printf '%s\n' "$raw" | sed -nE 's/.*SINR[^0-9-]*(-?[0-9]+).*/\1/p' | head -n 1)
+			# MeiG SRM815/821/825/825N (+SGCELLINFOEX: / +SGCELLINFO:)
+			IFS='|' read -r _rat _lte_p _nr_p _pci _arfcn _rsrp _rsrq _sinr <<EOF_MG
+$(printf '%s\n' "$raw" | awk -F'[:,]' '
+				/\+SGCELLINFO/ {
+					if ($0 ~ /NR5G|5G/) {
+						for(i=2;i<=NF;i++){
+							g=$i; gsub(/[ "]/,"",g)
+							if(g~/^(NR5G_BAND|n|N)[1-9][0-9]*$/ && nr_p==""){ sub(/^(NR5G_BAND|N)/,"n",g); nr_p=g }
+						}
+					} else if ($0 ~ /LTE/) {
+						for(i=2;i<=NF;i++){
+							g=$i; gsub(/[ "]/,"",g)
+							if(g~/^(LTE_BAND|B)[1-9][0-9]*$/ && lte_p==""){ sub(/^LTE_BAND/,"B",g); lte_p=g }
+						}
+					}
+					if (match($0, /PCI[^0-9]*[0-9]+/)) { v=substr($0,RSTART,RLENGTH); gsub(/[^0-9]/,"",v); if(pci=="") pci=v }
+					if (match($0, /(ARFCN|EARFCN)[^0-9]*[0-9]+/)) { v=substr($0,RSTART,RLENGTH); gsub(/[^0-9]/,"",v); if(arfcn=="") arfcn=v }
+					if (match($0, /RSRP[^0-9-]*-[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/^[^-]*/,"",v); if(rsrp=="") rsrp=v }
+					if (match($0, /RSRQ[^0-9-]*-[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/^[^-]*/,"",v); if(rsrq=="") rsrq=v }
+					if (match($0, /SINR[^0-9-]*-?[0-9]+/)) { v=substr($0,RSTART,RLENGTH); sub(/^[^0-9-]*/,"",v); if(sinr=="") sinr=v }
+				}
+				END {
+					rat = (lte_p!="" && nr_p!="") ? "5G NSA" : ((nr_p!="") ? "5G SA" : ((lte_p!="") ? "4G LTE" : ""))
+					printf "%s|%s|%s|%s|%s|%s|%s|%s\n", rat, lte_p, nr_p, pci, arfcn, rsrp, rsrq, sinr
+				}
+			')
+EOF_MG
 			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*\+TEMP:[^0-9]*([0-9]+).*/\1/p' | head -n 1)
 			;;
 		thales)
@@ -263,7 +358,7 @@ EOF_CESQ
 		"$_rat" "$_lte_p" "$_lte_s" "$_nr_p" "$_nr_s" "$_rsrp" "$_rsrq" "$_sinr" "$_temp" "$_pci" "$_arfcn"
 }
 
-# Parse active Carrier Aggregation (PCC + SCCs) with exact MHz bandwidth for Quectel/Fibocom/Sierra.
+# Parse active Carrier Aggregation (PCC + SCCs) with exact MHz bandwidth for Quectel/Fibocom/Sierra/Huawei/Foxconn/SIMCom/Telit/MeiG.
 # Outputs pipe-delimited lines: role|rat|band|bw_mhz|arfcn|pci|rsrp|rsrq|sinr
 dd_parse_ca_carriers() {
 	local vendor="$1" raw="${2:-}"
@@ -300,6 +395,13 @@ dd_parse_ca_carriers() {
 			if (v == 20 || v == 25 || v == 30 || v == 40 || v == 50 || v == 60 || v == 70 || v == 80 || v == 90 || v == 100 || v == 200 || v == 400) return v ""
 			return ""
 		}
+		function khz_to_mhz(k, m) {
+			gsub(/[^0-9]/, "", k)
+			if (k == "" || (k + 0) <= 0) return ""
+			m = (k + 0) / 1000
+			if (m == int(m)) return sprintf("%d", m)
+			return sprintf("%.1f", m)
+		}
 		function fib_band(code, b) {
 			gsub(/[^0-9]/, "", code)
 			if (code == "") return ""
@@ -324,7 +426,6 @@ dd_parse_ca_carriers() {
 			else if (row[1] ~ /:SCC$/) role = "SCC"
 			if (role == "") next
 			if (row[4] !~ /^(LTE|NR5G)BAND[1-9][0-9]*$/) next
-			# For SCC: require active state == 2 for LTE, or valid NR5G SCC (state 1 or 2)
 			if (role == "SCC" && row[4] ~ /^LTEBAND/ && row[5] != "2") next
 			if (role == "SCC" && row[4] ~ /^NR5GBAND/ && row[5] != "2" && row[5] != "1") next
 			band = row[4]
@@ -399,11 +500,109 @@ dd_parse_ca_carriers() {
 				s_nr_ch = nc
 			}
 		}
+		vendor == "huawei" && /\^HFREQINFO:/ {
+			line = $0; sub(/^.*\^HFREQINFO:[[:space:]]*/, "", line); gsub(/[[:space:]]/, "", line)
+			n = split(line, row, ",")
+			if (n >= 6 && (row[2] == "6" || row[2] == "7") && (row[3] + 0) > 0) {
+				hw_n++
+				rat = (row[2] == "7") ? "5G NR" : "4G LTE"
+				band = (row[2] == "7") ? ("n" (row[3] + 0)) : ("B" (row[3] + 0))
+				role = (hw_n == 1) ? "PCC" : ("SCC" (hw_n - 1))
+				arfcn = (row[4] ~ /^[0-9]+$/) ? row[4] : ""
+				bw = khz_to_mhz(row[6])
+				printf "%s|%s|%s|%s|%s||||\n", role, rat, band, bw, arfcn
+			}
+		}
+		vendor == "foxconn" {
+			if (match($0, /LTE[[:space:]]+band:[[:space:]]*B?[1-9][0-9]*/)) {
+				b = substr($0, RSTART, RLENGTH); sub(/.*:/, "", b); gsub(/[[:space:]B]/, "", b)
+				fx_lte_b = "B" b
+			}
+			if (match($0, /LTE[[:space:]]+bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) {
+				w = substr($0, RSTART, RLENGTH); sub(/.*:/, "", w); sub(/MHz.*/, "", w); gsub(/[[:space:]]/, "", w)
+				fx_lte_bw = w
+			}
+			if (match($0, /(LTE[[:space:]]+SCC|SCC[0-9]+.*LTE).*band:[[:space:]]*B?[1-9][0-9]*/) && tolower($0) !~ /inactive|deactive/) {
+				sb = substr($0, RSTART, RLENGTH); sub(/.*band:[[:space:]]*/, "", sb); gsub(/[[:space:]B]/, "", sb)
+				sw = ""
+				if (match($0, /bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) { sw = substr($0, RSTART, RLENGTH); sub(/.*:/, "", sw); sub(/MHz.*/, "", sw); gsub(/[[:space:]]/, "", sw) }
+				if (sb ~ /^[1-9][0-9]*$/) { fx_scc_cnt++; fx_scc_b[fx_scc_cnt] = "B" sb; fx_scc_bw[fx_scc_cnt] = sw }
+			}
+			if (match($0, /NR5?G?[[:space:]]+band:[[:space:]]*[nN]?[1-9][0-9]*/)) {
+				nb = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nb); gsub(/[[:space:]nN]/, "", nb)
+				fx_nr_b = "n" nb
+			}
+			if (match($0, /NR5?G?[[:space:]]+bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) {
+				nw = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nw); sub(/MHz.*/, "", nw); gsub(/[[:space:]]/, "", nw)
+				fx_nr_bw = nw
+			}
+		}
+		vendor == "simcom" && /\+C(CAINFO|PSI):/ {
+			line = $0; sub(/^.*\+C(CAINFO|PSI):[[:space:]]*/, "", line)
+			n = split(line, row, ",")
+			for (i = 1; i <= n; i++) gsub(/[[:space:]"]/, "", row[i])
+			band = ""; rat = ""; bw = ""; arfcn = ""; pci = ""; rsrp = ""; sinr = ""
+			for (i = 1; i <= n; i++) {
+				if (row[i] ~ /^EUTRAN-BAND[1-9][0-9]*$/) { band = row[i]; sub(/^EUTRAN-BAND/, "B", band); rat = "4G LTE"; if (i+1<=n && row[i+1]~/^[0-9]+$/) arfcn = row[i+1] }
+				else if (row[i] ~ /^NR5G_BAND[1-9][0-9]*$/) { band = row[i]; sub(/^NR5G_BAND/, "n", band); rat = "5G NR"; if (i+1<=n && row[i+1]~/^[0-9]+$/) arfcn = row[i+1] }
+			}
+			if (band != "") {
+				sc_n++
+				role = (row[1] ~ /^SCC/ || sc_n > 1) ? ("SCC" (sc_n > 1 ? sc_n - 1 : 1)) : "PCC"
+				if ($0 ~ /\+CPSI:/ && rat == "4G LTE" && n >= 10) {
+					if (row[9] ~ /^[0-9]+$/) bw = lte_rb_mhz(row[9])
+					if (bw == "" && row[9] ~ /^[0-5]$/) {
+						if (row[9]=="0") bw="1.4"; else if (row[9]=="1") bw="3"; else if (row[9]=="2") bw="5"; else if (row[9]=="3") bw="10"; else if (row[9]=="4") bw="15"; else if (row[9]=="5") bw="20"
+					}
+					if (row[5] ~ /^[0-9]+$/) pci = row[5]
+				} else if ($0 ~ /\+CCAINFO:/ && n >= 6) {
+					if (row[4] ~ /^[0-9]+$/) bw = (rat == "5G NR") ? nr_bw_mhz(row[4]) : lte_rb_mhz(row[4])
+					if (row[5] ~ /^[0-9]+$/) pci = row[5]
+				}
+				printf "%s|%s|%s|%s|%s|%s|||\n", role, rat, band, bw, arfcn, pci
+			}
+		}
+		vendor == "telit" && /#CAINFOEXT:/ {
+			line = $0; sub(/^.*#CAINFOEXT:[[:space:]]*/, "", line)
+			n = split(line, row, ",")
+			for (i = 1; i <= n; i++) gsub(/[[:space:]"]/, "", row[i])
+			band = ""; rat = ""; bw = ""; arfcn = ""; pci = ""; rsrp = ""; sinr = ""
+			for (i = 1; i <= n; i++) {
+				if (row[i] ~ /^B[1-9][0-9]*$/ && band == "") { band = row[i]; rat = "4G LTE" }
+				else if (row[i] ~ /^[nN][1-9][0-9]*$/ && band == "") { band = row[i]; sub(/^N/, "n", band); rat = "5G NR" }
+				else if (row[i] ~ /^[0-9]+(\.[0-9]+)?MHz$/ && bw == "") { bw = row[i]; sub(/MHz$/, "", bw) }
+			}
+			if (band != "") {
+				tl_n++
+				role = (row[1] ~ /^SCC/ || tl_n > 1) ? ("SCC" (tl_n > 1 ? tl_n - 1 : 1)) : "PCC"
+				printf "%s|%s|%s|%s|%s|%s|||\n", role, rat, band, bw, arfcn, pci
+			}
+		}
+		vendor == "meig" && /\+SGCELLINFOEX:/ {
+			line = $0; sub(/^.*\+SGCELLINFOEX:[[:space:]]*/, "", line)
+			n = split(line, row, ",")
+			for (i = 1; i <= n; i++) gsub(/[[:space:]"]/, "", row[i])
+			band = ""; rat = ""; bw = ""; arfcn = ""; pci = ""
+			for (i = 1; i <= n; i++) {
+				if (row[i] ~ /^(LTE_BAND|B)[1-9][0-9]*$/ && band == "") { band = row[i]; sub(/^LTE_BAND/, "B", band); rat = "4G LTE" }
+				else if (row[i] ~ /^(NR5G_BAND|n|N)[1-9][0-9]*$/ && band == "") { band = row[i]; sub(/^(NR5G_BAND|N)/, "n", band); rat = "5G NR" }
+				else if (row[i] ~ /^[0-9]+(\.[0-9]+)?MHz$/ && bw == "") { bw = row[i]; sub(/MHz$/, "", bw) }
+			}
+			if (band != "") {
+				mg_n++
+				role = (row[1] ~ /^SCC/ || mg_n > 1) ? ("SCC" (mg_n > 1 ? mg_n - 1 : 1)) : "PCC"
+				printf "%s|%s|%s|%s|%s|%s|||\n", role, rat, band, bw, arfcn, pci
+			}
+		}
 		END {
 			if (vendor == "sierra") {
 				if (s_lte_b != "") printf "PCC|4G LTE|%s|%s|%s||||\n", s_lte_b, s_lte_bw, s_lte_ch
 				for (i = 1; i <= s_scc_cnt; i++) printf "%s|4G LTE|%s|%s|||||\n", s_scc_id[i], s_scc_b[i], s_scc_bw[i]
 				if (s_nr_b != "") printf "%s|5G NR|%s|%s|%s||||\n", (s_lte_b != "" ? "SCC" : "PCC"), s_nr_b, s_nr_bw, s_nr_ch
+			} else if (vendor == "foxconn") {
+				if (fx_lte_b != "") printf "PCC|4G LTE|%s|%s|||||\n", fx_lte_b, fx_lte_bw
+				for (i = 1; i <= fx_scc_cnt; i++) printf "SCC%d|4G LTE|%s|%s|||||\n", i, fx_scc_b[i], fx_scc_bw[i]
+				if (fx_nr_b != "") printf "%s|5G NR|%s|%s|||||\n", (fx_lte_b != "" ? "SCC" : "PCC"), fx_nr_b, fx_nr_bw
 			}
 		}
 	'
@@ -450,6 +649,120 @@ dd_vendor_rf_cmds() {
 		openluat) printf 'AT+CESQ|\n' ;;
 		*)        printf 'AT+CESQ|\n' ;;
 	esac
+}
+
+dd_vendor_ca_cmd() {
+	case "$1" in
+		quectel) printf 'AT+QCAINFO\n' ;;
+		fibocom) printf 'AT+GTCAINFO?\n' ;;
+		sierra)  printf 'AT!GSTATUS?\n' ;;
+		huawei)  printf 'AT^HFREQINFO?\n' ;;
+		foxconn) printf 'AT^DEBUG?\n' ;;
+		simcom)  printf 'AT+CPSI?\n' ;;
+		telit)   printf 'AT#CAINFOEXT?\n' ;;
+		meig)    printf 'AT+SGCELLINFOEX?\n' ;;
+		*)       return 1 ;;
+	esac
+}
+
+# Vendor-aware GNSS/GPS AT commands: dd_gnss_cmd <vendor> <status|enable|disable|loc>
+dd_gnss_cmd() {
+	local v="$1" act="$2"
+	case "$v:$act" in
+		quectel:status|meig:status)   printf 'AT+QGPS?\n' ;;
+		quectel:enable|meig:enable)   printf 'AT+QGPS=1\n' ;;
+		quectel:disable|meig:disable) printf 'AT+QGPS=0\n' ;;
+		quectel:loc|meig:loc)         printf 'AT+QGPSLOC=2\n' ;;
+		fibocom:status)               printf 'AT+GTGPSPOWER?\n' ;;
+		fibocom:enable)               printf 'AT+GTGPSPOWER=1\n' ;;
+		fibocom:disable)              printf 'AT+GTGPSPOWER=0\n' ;;
+		fibocom:loc)                  printf 'AT+GTGPS?\n' ;;
+		sierra:status)                printf 'AT!GPSSTATUS?\n' ;;
+		sierra:enable)                printf 'AT!GPSAUTOSTART=1\n' ;;
+		sierra:disable)               printf 'AT!GPSAUTOSTART=0\n' ;;
+		sierra:loc)                   printf 'AT!GPSLOC?\n' ;;
+		simcom:status)                printf 'AT+CGPS?\n' ;;
+		simcom:enable)                printf 'AT+CGPS=1\n' ;;
+		simcom:disable)               printf 'AT+CGPS=0\n' ;;
+		simcom:loc)                   printf 'AT+CGPSINFO\n' ;;
+		telit:status)                 printf 'AT$GPSP?\n' ;;
+		telit:enable)                 printf 'AT$GPSP=1\n' ;;
+		telit:disable)                printf 'AT$GPSP=0\n' ;;
+		telit:loc)                    printf 'AT$GPSACP\n' ;;
+		*) return 1 ;;
+	esac
+}
+
+# Parse real GNSS coordinates without ever fabricating a fix.
+# Output: fix(0|1)|lat|lon|alt|speed_kmh|sats|utc
+dd_parse_gnss_loc() {
+	local vendor="$1" raw="${2:-}"
+	[ -n "$raw" ] || { printf '0||||||\n'; return 0; }
+	printf '%s\n' "$raw" | tr -d '\r' | awk -v vendor="$vendor" '
+		function nmea_to_deg(val, hemi, d, m, deg) {
+			if (val !~ /^[0-9]+\.[0-9]+$/) return ""
+			deg = int((val + 0) / 100)
+			m = (val + 0) - (deg * 100)
+			d = deg + (m / 60.0)
+			if (hemi == "S" || hemi == "W") d = -d
+			return sprintf("%.6f", d)
+		}
+		/\+QGPSLOC:/ {
+			line = $0; sub(/^.*\+QGPSLOC:[[:space:]]*/, "", line); gsub(/[[:space:]]/, "", line)
+			n = split(line, a, ",")
+			if (n >= 5 && a[2] ~ /^-?[0-9]+\.[0-9]+$/ && a[3] ~ /^-?[0-9]+\.[0-9]+$/) {
+				printf "1|%s|%s|%s|%s|%s|%s\n", a[2], a[3], (n>=5?a[5]:""), (n>=8?a[8]:""), (n>=11?a[11]:""), a[1]
+				found = 1; exit
+			}
+		}
+		/\+CGPSINFO:/ {
+			line = $0; sub(/^.*\+CGPSINFO:[[:space:]]*/, "", line); gsub(/[[:space:]]/, "", line)
+			n = split(line, a, ",")
+			if (n >= 4 && a[1] != "" && a[3] != "") {
+				lat = nmea_to_deg(a[1], a[2])
+				lon = nmea_to_deg(a[3], a[4])
+				if (lat != "" && lon != "") {
+					spd = (n>=8 && a[8]~/^[0-9.]+$/) ? sprintf("%.1f", (a[8]+0)*1.852) : ""
+					printf "1|%s|%s|%s|%s||%s\n", lat, lon, (n>=7?a[7]:""), spd, (n>=6?a[6]:"")
+					found = 1; exit
+				}
+			}
+		}
+		/^\$G[NP]GGA,/ {
+			n = split($0, a, ",")
+			if (n >= 10 && (a[7]+0) > 0 && a[3] != "" && a[5] != "") {
+				lat = nmea_to_deg(a[3], a[4])
+				lon = nmea_to_deg(a[5], a[6])
+				if (lat != "" && lon != "") {
+					printf "1|%s|%s|%s||%s|%s\n", lat, lon, a[10], a[8], a[2]
+					found = 1; exit
+				}
+			}
+		}
+		/^Lat:/ {
+			if (match($0, /[0-9]+[[:space:]]+Deg[[:space:]]+[0-9]+[[:space:]]+Min[[:space:]]+[0-9.]+[[:space:]]+Sec[[:space:]]+[NS]/)) {
+				s = substr($0, RSTART, RLENGTH); split(s, p, /[[:space:]]+/)
+				d = p[1] + (p[3]/60.0) + (p[5]/3600.0)
+				if (p[7] == "S") d = -d
+				s_lat = sprintf("%.6f", d)
+			}
+		}
+		/^Lon:/ {
+			if (match($0, /[0-9]+[[:space:]]+Deg[[:space:]]+[0-9]+[[:space:]]+Min[[:space:]]+[0-9.]+[[:space:]]+Sec[[:space:]]+[EW]/)) {
+				s = substr($0, RSTART, RLENGTH); split(s, p, /[[:space:]]+/)
+				d = p[1] + (p[3]/60.0) + (p[5]/3600.0)
+				if (p[7] == "W") d = -d
+				s_lon = sprintf("%.6f", d)
+			}
+		}
+		/^Altitude:/ { if (match($0, /-?[0-9.]+/)) s_alt = substr($0, RSTART, RLENGTH) }
+		END {
+			if (!found) {
+				if (s_lat != "" && s_lon != "") printf "1|%s|%s|%s|||\n", s_lat, s_lon, s_alt
+				else printf "0||||||\n"
+			}
+		}
+	'
 }
 
 # Strict cell-lock parameter validation (PCI 0 is VALID for both LTE and NR!).

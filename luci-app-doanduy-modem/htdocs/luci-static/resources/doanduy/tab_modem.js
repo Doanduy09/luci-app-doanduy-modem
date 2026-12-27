@@ -27,11 +27,20 @@ var callHardPowerCycle  = rpc.declare({ object: 'luci.sms-status', method: 'hard
 var callRunAtPreset     = rpc.declare({ object: 'luci.sms-status', method: 'runAtPreset', params: ['preset_id', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
 var callGet5gLan        = rpc.declare({ object: 'luci.sms-status', method: 'get5gLan', params: ['iface', 'expected_card_id', 'port'], expect: { } });
 var callSet5gLan        = rpc.declare({ object: 'luci.sms-status', method: 'set5gLan', params: ['enabled', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
-var callGetEsimState    = rpc.declare({ object: 'luci.sms-status', method: 'getEsimState', params: ['iface', 'expected_card_id', 'port'], expect: { } });
-var callGetRfStatus     = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
-var callChangeIMEI      = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
-var callRestoreIMEI     = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
-var callSetTTL          = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
+var callGetEsimState      = rpc.declare({ object: 'luci.sms-status', method: 'getEsimState', params: ['iface', 'expected_card_id', 'port'], expect: { } });
+var callGetTrafficQuota   = rpc.declare({ object: 'luci.sms-status', method: 'getTrafficQuota', params: ['iface'], expect: { } });
+var callSaveSmartSimQuota = rpc.declare({ object: 'luci.sms-status', method: 'saveSmartSimQuota', params: ['iface', 'auto_sim_failover', 'primary_sim', 'failover_min', 'failback_min', 'switch_on_quota', 'daily_limit_mb', 'monthly_limit_mb', 'alert_pct', 'tg_alert'], expect: { } });
+var callResetTrafficQuota = rpc.declare({ object: 'luci.sms-status', method: 'resetTrafficQuota', params: ['iface', 'scope'], expect: { } });
+var callRunNetDiag        = rpc.declare({ object: 'luci.sms-status', method: 'runNetDiag', params: ['iface'], expect: { } });
+var callGetGnssInfo       = rpc.declare({ object: 'luci.sms-status', method: 'getGnssInfo', params: ['iface', 'expected_card_id', 'port'], expect: { } });
+var callSetGnssState      = rpc.declare({ object: 'luci.sms-status', method: 'setGnssState', params: ['enabled', 'iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
+var callSoftBusRebind     = rpc.declare({ object: 'luci.sms-status', method: 'softBusRebind', params: ['iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
+var callGetCardNetConfig  = rpc.declare({ object: 'luci.sms-status', method: 'getCardNetConfig', params: ['iface'], expect: { } });
+var callSaveCardNetConfig = rpc.declare({ object: 'luci.sms-status', method: 'saveCardNetConfig', params: ['iface', 'apn', 'pdptype', 'mtu'], expect: { } });
+var callGetRfStatus       = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
+var callChangeIMEI        = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
+var callRestoreIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
+var callSetTTL            = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
 
 return baseclass.extend({
     renderPane: function(ctx) {
@@ -349,6 +358,8 @@ return baseclass.extend({
             }
             cardIdentityEl.textContent = '🪪 Card WWAN: ' + (selectedCardId || 'Chưa xác định') + (selectedIface ? (' · ' + selectedIface) : '');
             refreshDialerStateBadge(selectedIface);
+            if (typeof refreshSmartSimQuota === 'function') refreshSmartSimQuota();
+            if (typeof refreshCardNetConfig === 'function') refreshCardNetConfig();
             if (typeof fetchCellSafe === 'function') fetchCellSafe();
         });
         if (portsData && Array.isArray(portsData.modems)) renderModemSelector(portsData.modems);
@@ -1801,12 +1812,252 @@ return baseclass.extend({
             E('div', { style: 'display: flex; gap: 8px;' }, [esimScanBtn])
         ]);
 
+        // [r230] 1. Dual-SIM Smart Failover & Daily/Monthly Data Traffic Quota (0-flash-wear)
+        var tqSummaryEl = E('div', { style: 'font-size: 12px; color: #0f172a; margin-bottom: 8px; padding: 7px 10px; border-radius: 6px; background: #ffffff; border: 1px solid #e2e8f0;' }, ['Đang tải lưu lượng Ngày / Tháng...']);
+        var tqAutoSimChk = E('input', { type: 'checkbox' });
+        var tqPriSimSel = E('select', { class: 'cbi-input-select', style: 'height: 30px; font-size: 12px;' }, [
+            E('option', { value: '1' }, ['SIM 1']),
+            E('option', { value: '2' }, ['SIM 2'])
+        ]);
+        var tqFoMinIn = E('input', { type: 'number', min: '1', max: '60', value: '3', class: 'cbi-input-text', style: 'width: 64px; height: 30px; font-size: 12px;' });
+        var tqFbMinIn = E('input', { type: 'number', min: '0', max: '1440', value: '30', class: 'cbi-input-text', style: 'width: 72px; height: 30px; font-size: 12px;' });
+        var tqDayLimIn = E('input', { type: 'number', min: '0', value: '0', placeholder: '0 = tắt', class: 'cbi-input-text', style: 'width: 92px; height: 30px; font-size: 12px;' });
+        var tqMonLimIn = E('input', { type: 'number', min: '0', value: '0', placeholder: '0 = tắt', class: 'cbi-input-text', style: 'width: 98px; height: 30px; font-size: 12px;' });
+        var tqAlertPctIn = E('input', { type: 'number', min: '50', max: '100', value: '80', class: 'cbi-input-text', style: 'width: 62px; height: 30px; font-size: 12px;' });
+        var tqSwQuotaChk = E('input', { type: 'checkbox' });
+        var tqTgChk = E('input', { type: 'checkbox', checked: true });
+        function refreshSmartSimQuota() {
+            var curIf = selectedIface || curIfaceName || '';
+            callGetTrafficQuota(curIf).then(function(r) {
+                if (!r || !r.success) return;
+                var dLim = Number(r.daily_limit_mb || 0);
+                var mLim = Number(r.monthly_limit_mb || 0);
+                var dTxt = 'Hôm nay (' + (r.day_date || '--') + '): ' + (r.day_mb || '0') + ' MB' + (dLim > 0 ? (' / ' + dLim + ' MB') : '');
+                var mTxt = 'Tháng (' + (r.mon_date || '--') + '): ' + (r.mon_mb || '0') + ' MB' + (mLim > 0 ? (' / ' + mLim + ' MB') : '');
+                tqSummaryEl.textContent = '📊 ' + dTxt + '  •  ' + mTxt + '  •  SIM đang dùng: SIM ' + (r.active_sim || '1');
+                tqAutoSimChk.checked = (Number(r.auto_sim_failover) === 1);
+                tqPriSimSel.value = String(r.primary_sim || '1');
+                tqFoMinIn.value = String(r.failover_min || 3);
+                tqFbMinIn.value = String(r.failback_min !== undefined ? r.failback_min : 30);
+                tqDayLimIn.value = String(dLim);
+                tqMonLimIn.value = String(mLim);
+                tqAlertPctIn.value = String(r.alert_pct || 80);
+                tqSwQuotaChk.checked = (Number(r.switch_on_quota) === 1);
+                tqTgChk.checked = (Number(r.tg_alert) !== 0);
+            }).catch(function() {
+                tqSummaryEl.textContent = 'Chưa đọc được thống kê lưu lượng.';
+            });
+        }
+        var tqSaveBtn = E('button', {
+            class: 'btn cbi-button cbi-button-apply',
+            style: 'font-size: 12px; font-weight: 750;',
+            click: function() {
+                var curIf = selectedIface || curIfaceName || '';
+                callSaveSmartSimQuota(
+                    curIf,
+                    tqAutoSimChk.checked ? '1' : '0',
+                    tqPriSimSel.value,
+                    String(tqFoMinIn.value || '3'),
+                    String(tqFbMinIn.value || '30'),
+                    tqSwQuotaChk.checked ? '1' : '0',
+                    String(tqDayLimIn.value || '0'),
+                    String(tqMonLimIn.value || '0'),
+                    String(tqAlertPctIn.value || '80'),
+                    tqTgChk.checked ? '1' : '0'
+                ).then(function(r) {
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã lưu cấu hình Dual-SIM & Định mức Data!']), (r && r.success === false) ? 'error' : 'info');
+                    refreshSmartSimQuota();
+                }).catch(function(e) { ui.addNotification(null, E('p', ['❌ Lỗi lưu cấu hình: ' + String(e)]), 'error'); });
+            }
+        }, '💾 Lưu Cấu Hình');
+        var tqResetDayBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 11.5px;',
+            click: function() {
+                if (!confirm('Đặt lại bộ đếm dung lượng Hôm nay về 0 MB?')) return;
+                callResetTrafficQuota(selectedIface || curIfaceName || '', 'day').then(function(r) {
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã đặt lại bộ đếm ngày!']), 'info');
+                    refreshSmartSimQuota();
+                }).catch(function() {});
+            }
+        }, '🧹 Reset Ngày');
+        var tqResetAllBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 11.5px;',
+            click: function() {
+                if (!confirm('Đặt lại toàn bộ bộ đếm Ngày & Tháng về 0 MB?')) return;
+                callResetTrafficQuota(selectedIface || curIfaceName || '', 'all').then(function(r) {
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã đặt lại toàn bộ bộ đếm!']), 'info');
+                    refreshSmartSimQuota();
+                }).catch(function() {});
+            }
+        }, '🧹 Reset Tất Cả');
+        var smartSimQuotaSection = E('div', { style: 'border: 1px solid #bae6fd; border-radius: 8px; padding: 12px 14px; background: #f0f9ff; margin-bottom: 14px;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 6px; color: #0369a1;' }, ['📊 Dual-SIM Thông Minh (Tự Chuyển SIM) & Định Mức Data Ngày/Tháng:']),
+            tqSummaryEl,
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; color: #334155; margin-bottom: 8px;' }, [
+                E('label', { style: 'display: inline-flex; align-items: center; gap: 5px; font-weight: 700;' }, [tqAutoSimChk, 'Tự chuyển SIM dự phòng']),
+                E('span', {}, ['SIM chính:']), tqPriSimSel,
+                E('span', {}, ['Mất mạng (phút):']), tqFoMinIn,
+                E('span', {}, ['Quay về SIM chính (phút, 0=tắt):']), tqFbMinIn
+            ]),
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 12px; color: #334155; margin-bottom: 8px;' }, [
+                E('span', {}, ['Giới hạn Ngày (MB):']), tqDayLimIn,
+                E('span', {}, ['Tháng (MB):']), tqMonLimIn,
+                E('span', {}, ['Cảnh báo (%):']), tqAlertPctIn,
+                E('label', { style: 'display: inline-flex; align-items: center; gap: 5px;' }, [tqSwQuotaChk, 'Hết data tự đổi SIM']),
+                E('label', { style: 'display: inline-flex; align-items: center; gap: 5px;' }, [tqTgChk, 'Báo Telegram'])
+            ]),
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px;' }, [tqSaveBtn, tqResetDayBtn, tqResetAllBtn])
+        ]);
+
+        // [r230] 2. 1-Click Line Diagnostics (Ping / Jitter / CGNAT / MTU / DNS) & Optional GNSS/GPS
+        var netDiagOutEl = E('div', { style: 'font-size: 12px; color: #334155; margin-top: 6px; font-family: monospace; white-space: pre-wrap;' }, ['Nhấn nút để kiểm tra Ping, Jitter, CGNAT, IPv6, phân mảnh MTU & DNS trên card hiện tại.']);
+        var netDiagBtn = E('button', {
+            class: 'btn cbi-button cbi-button-action',
+            style: 'font-size: 12px; font-weight: 750;',
+            click: function() {
+                netDiagBtn.disabled = true;
+                netDiagBtn.textContent = '⏳ Đang đo đường truyền...';
+                callRunNetDiag(selectedIface || curIfaceName || '').then(function(r) {
+                    netDiagBtn.disabled = false;
+                    netDiagBtn.textContent = '🩺 Chẩn Đoán Đường Truyền (1-Click)';
+                    if (!r || !r.success) {
+                        netDiagOutEl.textContent = 'Không đo được đường truyền.';
+                        return;
+                    }
+                    var mtuLbl = r.mtu_probe === 'ok' ? 'OK (Không phân mảnh)' : (r.mtu_probe === 'fragmented' ? '⚠️ Bị phân mảnh — nên hạ MTU' : 'Chưa rõ');
+                    netDiagOutEl.textContent =
+                        'Iface: ' + (r.iface || '--') + ' (' + (r.netdev || '--') + ')\n' +
+                        'IPv4: ' + (r.ipv4 || '--') + (r.is_cgnat ? ' [⚠️ CGNAT]' : ' [🌐 Public]') + ' | IPv6: ' + (r.ipv6 || 'Không có') + '\n' +
+                        'Ping 1.1.1.1: ' + (r.ping_avg_ms || '--') + ' ms | Jitter: ' + (r.jitter_ms || '--') + ' ms | Mất gói: ' + (r.loss_pct || '--') + '%\n' +
+                        'MTU: ' + (r.mtu || '--') + ' (' + mtuLbl + ') | DNS: ' + (r.dns_ok ? '✅ OK' : '❌ Lỗi');
+                }).catch(function(e) {
+                    netDiagBtn.disabled = false;
+                    netDiagBtn.textContent = '🩺 Chẩn Đoán Đường Truyền (1-Click)';
+                    netDiagOutEl.textContent = 'Lỗi chẩn đoán: ' + String(e);
+                });
+            }
+        }, '🩺 Chẩn Đoán Đường Truyền (1-Click)');
+
+        var gnssOutEl = E('div', { style: 'font-size: 12px; color: #475569; margin-top: 6px;' }, ['GNSS/GPS: Chưa đọc (chỉ bật khi card có ăng-ten GPS/GNSS).']);
+        function renderGnssResult(r) {
+            gnssOutEl.innerHTML = '';
+            if (!r || !r.success) {
+                gnssOutEl.appendChild(E('span', {}, [(r && r.message) || 'Không đọc được GNSS.']));
+                return;
+            }
+            if (!r.supported) {
+                gnssOutEl.appendChild(E('span', {}, [r.message || 'Card không hỗ trợ GNSS qua AT.']));
+                return;
+            }
+            if (r.fix && r.lat && r.lon) {
+                var mapsUrl = 'https://maps.google.com/?q=' + encodeURIComponent(String(r.lat) + ',' + String(r.lon));
+                gnssOutEl.appendChild(E('span', {}, [
+                    '✅ Fix (' + (r.vendor || 'modem') + '): ' + r.lat + ', ' + r.lon +
+                    (r.alt ? (' | Cao: ' + r.alt + 'm') : '') +
+                    (r.speed_kmh ? (' | Tốc độ: ' + r.speed_kmh + ' km/h') : '') +
+                    (r.sats ? (' | Vệ tinh: ' + r.sats) : '') + ' '
+                ]));
+                gnssOutEl.appendChild(E('a', { href: mapsUrl, target: '_blank', rel: 'noopener noreferrer', style: 'font-weight: 700; color: #1d4ed8;' }, ['📍 Mở Google Maps']));
+            } else {
+                gnssOutEl.appendChild(E('span', {}, ['🛰️ GNSS (' + (r.vendor || 'modem') + '): ' + (r.enabled ? 'ĐANG BẬT — Chưa khóa vệ tinh (No Fix)' : 'ĐANG TẮT')]));
+            }
+        }
+        var gnssReadBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 11.5px; font-weight: 700;',
+            click: function() {
+                callGetGnssInfo(selectedIface || '', selectedCardId || '', savedActivePort || '').then(renderGnssResult).catch(function(e) { gnssOutEl.textContent = 'Lỗi GNSS: ' + String(e); });
+            }
+        }, '🛰️ Đọc GPS');
+        var gnssOnBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 11.5px;',
+            click: function() {
+                callSetGnssState('1', selectedIface || '', selectedCardId || '', savedActivePort || '', selectedGenTag || '').then(function(r) {
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã bật GNSS!']), (r && r.success === false) ? 'error' : 'info');
+                }).catch(function(e) { ui.addNotification(null, E('p', ['Lỗi: ' + String(e)]), 'error'); });
+            }
+        }, 'Bật GPS');
+        var gnssOffBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 11.5px;',
+            click: function() {
+                callSetGnssState('0', selectedIface || '', selectedCardId || '', savedActivePort || '', selectedGenTag || '').then(function(r) {
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã tắt GNSS!']), (r && r.success === false) ? 'error' : 'info');
+                }).catch(function(e) { ui.addNotification(null, E('p', ['Lỗi: ' + String(e)]), 'error'); });
+            }
+        }, 'Tắt GPS');
+        var netDiagGnssSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 6px; color: #1e293b;' }, ['🩺 Chẩn Đoán Mạng & Định Vị GPS/GNSS:']),
+            E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap; align-items: center;' }, [netDiagBtn, gnssReadBtn, gnssOnBtn, gnssOffBtn]),
+            netDiagOutEl,
+            gnssOutEl
+        ]);
+
+        // [r230] 3. Per-Card Independent Multi-Modem Tuning (APN / PDP IPv4v6 / MTU) & Soft Bus Unbind/Rebind
+        var cardApnIn = E('input', { type: 'text', placeholder: 'Để trống = tự động', class: 'cbi-input-text', style: 'width: 140px; height: 30px; font-size: 12px;' });
+        var cardPdpSel = E('select', { class: 'cbi-input-select', style: 'height: 30px; font-size: 12px;' }, [
+            E('option', { value: 'ipv4v6' }, ['IPv4 + IPv6 (Dual)']),
+            E('option', { value: 'ipv4' }, ['Chỉ IPv4']),
+            E('option', { value: 'ipv6' }, ['Chỉ IPv6'])
+        ]);
+        var cardMtuIn = E('input', { type: 'number', min: '1280', max: '1500', value: '1460', class: 'cbi-input-text', style: 'width: 78px; height: 30px; font-size: 12px;' });
+        var cardNetLbl = E('span', { style: 'font-size: 11.5px; color: #64748b;' }, ['Interface: --']);
+        function refreshCardNetConfig() {
+            var curIf = selectedIface || curIfaceName || '';
+            callGetCardNetConfig(curIf).then(function(r) {
+                if (!r || !r.success) return;
+                cardNetLbl.textContent = 'Card/Iface: ' + (r.iface || '--') + ' (' + (r.proto || 'duydoan5g') + ')';
+                cardApnIn.value = r.apn || '';
+                cardPdpSel.value = r.pdptype || 'ipv4v6';
+                cardMtuIn.value = String(r.mtu || '1460');
+            }).catch(function() {});
+        }
+        var cardNetSaveBtn = E('button', {
+            class: 'btn cbi-button cbi-button-apply',
+            style: 'font-size: 12px; font-weight: 750;',
+            click: function() {
+                var curIf = selectedIface || curIfaceName || '';
+                callSaveCardNetConfig(curIf, String(cardApnIn.value || '').trim(), cardPdpSel.value, String(cardMtuIn.value || '1460')).then(function(r) {
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã lưu cấu hình riêng cho card!']), (r && r.success === false) ? 'error' : 'info');
+                }).catch(function(e) { ui.addNotification(null, E('p', ['❌ Lỗi lưu APN/MTU: ' + String(e)]), 'error'); });
+            }
+        }, '💾 Áp Dụng Cho Card Này');
+        var softRebindBtn = E('button', {
+            class: 'btn cbi-button',
+            style: 'font-size: 12px; font-weight: 700; background: #fff7ed; color: #9a3412; border: 1px solid #fdba74;',
+            click: function() {
+                if (!confirm('Reset mềm trình điều khiển Bus USB/PCIe (Unbind -> Rebind) chỉ riêng cho card modem này? Không reboot router và không ảnh hưởng các card khác.')) return;
+                softRebindBtn.disabled = true;
+                callSoftBusRebind(selectedIface || '', selectedCardId || '', savedActivePort || '', selectedGenTag || '').then(function(r) {
+                    softRebindBtn.disabled = false;
+                    ui.addNotification(null, E('p', [(r && r.message) || 'Đã Reset mềm Bus!']), (r && r.success === false) ? 'error' : 'info');
+                }).catch(function(e) {
+                    softRebindBtn.disabled = false;
+                    ui.addNotification(null, E('p', ['❌ Lỗi Reset mềm Bus: ' + String(e)]), 'error');
+                });
+            }
+        }, '🔌 Reset Mềm Bus (USB/PCIe)');
+        var cardTuningSection = E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; background: #fafafa;' }, [
+            E('div', { style: 'font-weight: 800; font-size: 13.5px; margin-bottom: 6px; color: #1e293b;' }, ['🎛️ Tinh Chỉnh Riêng Từng Card (Multi-Modem) & Reset Bus:']),
+            E('div', { style: 'margin-bottom: 6px;' }, [cardNetLbl]),
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; margin-bottom: 8px;' }, [
+                E('span', {}, ['APN:']), cardApnIn,
+                E('span', {}, ['PDP:']), cardPdpSel,
+                E('span', {}, ['MTU:']), cardMtuIn
+            ]),
+            E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px;' }, [cardNetSaveBtn, softRebindBtn])
+        ]);
+
         var modemChildren = ctx.embeddedInMergedTab ? [] : [
             E('h3', { style: 'margin-top: 0; font-size: 18px; font-weight: 800; color: #1e293b; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px;' }, '📶 Modem 5G, Băng Tần & Lệnh AT')
         ];
         modemChildren.push(
             modemOverviewHeader,
             cellInfoSection,
+            smartSimQuotaSection,
             E('div', { style: 'border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #fafafa; margin-bottom: 14px;' }, [
                 E('div', { style: 'font-weight: 800; font-size: 14px; margin-bottom: 6px; color: #1e293b;' }, '⚡ Khóa Băng Tần 5G/4G Tối Ưu Tốc Độ:'),
                 bandPresetSelect,
@@ -1848,6 +2099,10 @@ return baseclass.extend({
                 presetLanSection,
                 esimSection
             ]),
+            E('div', { style: 'display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 12px; margin-bottom: 14px;' }, [
+                netDiagGnssSection,
+                cardTuningSection
+            ]),
             atTerminalSection,
             pwRedirectBanner
         );
@@ -1859,6 +2114,8 @@ return baseclass.extend({
         var cellLoaded = false;
         modemTabContent._onShow = function() {
             refreshDialerStateBadge(selectedIface);
+            refreshSmartSimQuota();
+            refreshCardNetConfig();
             if (!cellLoaded) {
                 cellLoaded = true;
                 fetchCellSafe();

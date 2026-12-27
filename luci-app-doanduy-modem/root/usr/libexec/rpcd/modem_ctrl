@@ -698,6 +698,13 @@ EOF_XMM_RF
 				_vq_tmp="${_vcmds#*|}"
 				[ -n "$_vq_rf" ] && _v_raw=$(safe_at_query "$port" "$_vq_rf")
 				[ -n "$_vq_tmp" ] && _v_tmp=$(safe_at_query "$port" "$_vq_tmp")
+				case "$_vn" in
+					huawei|foxconn|simcom|meig)
+						ca_raw="$_v_raw"; ca_vendor="$_vn" ;;
+					telit)
+						ca_raw=$(safe_at_query "$port" "AT#CAINFOEXT?")
+						ca_vendor="telit" ;;
+				esac
 				while IFS='=' read -r _vk _vv; do
 					_vv="${_vv#\'}"; _vv="${_vv%\'}"
 					case "$_vk" in
@@ -1006,12 +1013,18 @@ append_modem_entry() {
 		state_str="Chờ kết nối (${iface})"
 	fi
 
-	local traffic_str=""
+	local traffic_str="" traffic_period_str=""
 	if [ -n "$dev" ] && [ -r "/sys/class/net/$dev/statistics/rx_bytes" ]; then
 		local rxb txb
 		rxb=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null || echo 0)
 		txb=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || echo 0)
 		traffic_str="Tải xuống: $(human_bytes "$rxb") / Tải lên: $(human_bytes "$txb")"
+		if command -v dd_traffic_sample >/dev/null 2>&1 && command -v dd_traffic_read_kv >/dev/null 2>&1; then
+			local _tk="${iface:-$dev}" DAY_DATE="" DAY_RX=0 DAY_TX=0 DAY_MB="0" MON_DATE="" MON_RX=0 MON_TX=0 MON_MB="0"
+			dd_traffic_sample "$_tk" "$dev" 0 2>/dev/null || true
+			eval "$(dd_traffic_read_kv "$_tk" 2>/dev/null | grep -E '^(DAY|MON)_(DATE|RX|TX|MB)=[0-9.-]+$')"
+			traffic_period_str="Hôm nay: $(human_bytes $(( ${DAY_RX:-0} + ${DAY_TX:-0} ))) • Tháng ${MON_DATE}: $(human_bytes $(( ${MON_RX:-0} + ${MON_TX:-0} )))"
+		fi
 	fi
 
 	local imei="${META_IMEI:-$C_IMEI}"
@@ -1069,6 +1082,7 @@ append_modem_entry() {
 			[ -n "$imei" ] && add_item "Base Information" "Số IMEI" "$imei"
 			[ -n "$temp_str" ] && add_item "Base Information" "Nhiệt độ Modem" "$temp_str"
 			[ -n "$traffic_str" ] && add_item "Base Information" "Lưu lượng phiên" "$traffic_str"
+			[ -n "$traffic_period_str" ] && add_item "Base Information" "Lưu lượng Ngày / Tháng" "$traffic_period_str"
 			[ -n "$net_str" ] && add_item "SIM Information" "Nhà mạng & Sóng" "$net_str"
 			add_item "Cell Information" "LTE chính" "$C_LTE_PRIMARY"
 			add_item "Cell Information" "Sóng mang LTE phụ đang hoạt động" "$C_LTE_SECONDARY"

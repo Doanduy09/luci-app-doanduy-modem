@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T04:56:33.581Z",
+      "verified_at": "2026-12-27T06:05:12.640Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -78,11 +78,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
-          "sha256": "53efc4995f35a50eaf3fbcf47e4b73ba3ab190627bdb58556cb148a717186431",
+          "sha256": "b85369ad9377b6097c50cf61148225be03695e4859c88467a07fdbd9e10a97bc",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh": {
-          "sha256": "c7c7212358c4e14f5b67256f3cf1680d1380bee3d226061ab49f139d365d23a3",
+          "sha256": "3bad8ee8737693e908978ac4a525c1918a33a06a071b351cd7728520558ad6ea",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
@@ -122,7 +122,7 @@
           "mode": "100644"
         },
         "scenarios/00-core-shared/check-core.sh": {
-          "sha256": "c34f575f2b6c847b24035190112974c5ae8a80fb5d0270fd28a977d2ac7c44bf",
+          "sha256": "2a5bf740469fae841333469770aea15a4450e746205e692305452f9b37d4c564",
           "mode": "100755"
         },
         "scenarios/00-core-shared/manifest.json": {
@@ -135,7 +135,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T02:22:53.341Z",
+      "verified_at": "2026-12-27T06:05:38.822Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -170,7 +170,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "eab421c4e5e555e8c323235d6de99d9aa6c1f7373ba628eef78f2fa55c69738a",
+          "sha256": "d5bdd508438732c472a8a2ce5c097422880e5ad04856ddca579f98343bb2170e",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -215,7 +215,7 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T04:57:18.228Z",
+      "verified_at": "2026-12-27T06:06:20.029Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
@@ -247,7 +247,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "7e2ee7deea17fe8be8823fbfd69b2239bfcea313d608b5cf57d8f747bcd3809f",
+          "sha256": "6b7c982538d6c4cb1a711aa053281ec27a799d4a50cb9cfd31fd7e6d17b21a83",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -259,7 +259,7 @@
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check-sms.sh": {
-          "sha256": "6e68822bbeece9fccc63162775732f0a7286014849a0867af53cfd1219269477",
+          "sha256": "cd39660c2aab97ebd3f21268fe8992c7646add477eae6b0d5cec68672db5ce86",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check.ps1": {
@@ -280,7 +280,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T04:57:57.084Z",
+      "verified_at": "2026-12-27T06:06:56.742Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -288,7 +288,7 @@
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js": {
-          "sha256": "cf7df34b55779ad8a03f38ca52a769238711fcc66bc0bfc94ebc2427ad7f158b",
+          "sha256": "2a851bf60ae05919aa81f2395ac21aacf095f45ca8d171331ac639816b2e8492",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
@@ -316,7 +316,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
-          "sha256": "d215def6a45e9dfd53ffe5b8da6b61f81f9a2b4eccf38062d8b16ccaba31a471",
+          "sha256": "0662e9489b41b09cfad0fc02ad7bac3ca5b56c08e58021a1edeabe2212038325",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/README.md": {
@@ -328,7 +328,7 @@
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {
-          "sha256": "55a6025867a7934d5e0786e6e6c2451bd5cab3ed42f8a0737e9ccab0564df00b",
+          "sha256": "8a4eacbc680f2549f5e8078a9ae74bb4a64ff9716191e75cd46deda396a237a6",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check.ps1": {
@@ -425,8 +425,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-26T09:40:17.967Z",
-      "verified_on": "debian-lab-r227",
+      "verified_at": "2026-12-27T06:07:01.618Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -476,7 +476,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json": {
-          "sha256": "47aacf224cc589235f5a6365ef2e5b641a3c5c07f5565abec0c9e3a85d9af16e",
+          "sha256": "416e43d06a732fbec5303223fc729b1d620ec399d10d36f21f272a890dd3491b",
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/README.md": {
