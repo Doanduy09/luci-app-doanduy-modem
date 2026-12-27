@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-26T09:25:19.995Z",
-      "verified_on": "debian-lab-r227",
+      "verified_at": "2026-12-27T04:56:33.581Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -74,7 +74,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_catalog.sh": {
-          "sha256": "30062e857c885142bf8a741c0370e8aff2a07acfade2222fb8a2af35db629c81",
+          "sha256": "7945d6ccf5b54cbbb17038b2980f4ffaae62ac9261cd7dd1d987bada6f9d8920",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
@@ -82,7 +82,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh": {
-          "sha256": "e5945957f19acb699271d09002b668ffc5d05aa6d9f1e9917fa26ed036e5eb95",
+          "sha256": "c7c7212358c4e14f5b67256f3cf1680d1380bee3d226061ab49f139d365d23a3",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
@@ -122,7 +122,7 @@
           "mode": "100644"
         },
         "scenarios/00-core-shared/check-core.sh": {
-          "sha256": "a1c0e8c5645480d1b1ebafdfe02f7a5437d92e7b91b605456651a066f19c2416",
+          "sha256": "c34f575f2b6c847b24035190112974c5ae8a80fb5d0270fd28a977d2ac7c44bf",
           "mode": "100755"
         },
         "scenarios/00-core-shared/manifest.json": {
@@ -215,8 +215,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-25T17:04:33.685Z",
-      "verified_on": "debian-lab-r226",
+      "verified_at": "2026-12-27T04:57:18.228Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
         "sh scenarios/02-sim-sms/check-sms.sh"
@@ -247,7 +247,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "a563be0ecd2f3bc165d38e18d63e845aae2a3715726ae06610a18ef1888b6cfe",
+          "sha256": "7e2ee7deea17fe8be8823fbfd69b2239bfcea313d608b5cf57d8f747bcd3809f",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -259,7 +259,7 @@
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check-sms.sh": {
-          "sha256": "275b3f3f22077a561edf118e2d7280af7dfff4fafcc8b190e88cd11ee6d9d1b9",
+          "sha256": "6e68822bbeece9fccc63162775732f0a7286014849a0867af53cfd1219269477",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/check.ps1": {
@@ -280,15 +280,15 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-25T17:04:33.832Z",
-      "verified_on": "debian-lab-r226",
+      "verified_at": "2026-12-27T04:57:57.084Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js": {
-          "sha256": "499c1f76851244d2bca1e6bc5a93a3bc30c8b6a97baa4f69a8539c353725fe15",
+          "sha256": "cf7df34b55779ad8a03f38ca52a769238711fcc66bc0bfc94ebc2427ad7f158b",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
@@ -316,7 +316,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
-          "sha256": "081a402ed356e948ad5395fe2464c483848a09880d321c6d998ca247cfe177c5",
+          "sha256": "d215def6a45e9dfd53ffe5b8da6b61f81f9a2b4eccf38062d8b16ccaba31a471",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/README.md": {
@@ -328,7 +328,7 @@
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {
-          "sha256": "7633fe7540be1925489479d8540f22fdc2b369a9240571ce8d5f13435133039b",
+          "sha256": "55a6025867a7934d5e0786e6e6c2451bd5cab3ed42f8a0737e9ccab0564df00b",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check.ps1": {

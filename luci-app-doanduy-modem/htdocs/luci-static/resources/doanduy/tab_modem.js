@@ -1094,12 +1094,12 @@ return baseclass.extend({
                         return;
                     }
                     var tbl = E('div', { style: 'padding: 8px 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #cbd5e1; font-size: 11.5px; color: #0f172a;' }, [
-                        E('div', { style: 'font-weight: 800; margin-bottom: 6px;' }, '📡 Trạm lân cận (' + list.length + '):')
+                        E('div', { style: 'font-weight: 800; margin-bottom: 6px;' }, ['📡 Trạm lân cận (' + list.length + '):'])
                     ]);
                     list.slice(0, 8).forEach(function(c) {
                         var isNr = /nr|5g/i.test(String(c.rat || ''));
                         var row = E('div', { style: 'display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; border-top: 1px dashed #e2e8f0;' }, [
-                            E('span', { style: 'font-family: monospace;' }, (c.rat || 'LTE') + ' (' + (c.scope || '-') + ') • PCI ' + (c.pci || '--') + ' • Kênh ' + (c.earfcn || '--') + ' • RSRP ' + (c.rsrp || '--') + ' dBm | RSRQ ' + (c.rsrq || '--'))
+                            E('span', { style: 'font-family: monospace;' }, [(c.rat || 'LTE') + ' (' + (c.scope || '-') + ') • PCI ' + (c.pci || '--') + ' • Kênh ' + (c.earfcn || '--') + ' • RSRP ' + (c.rsrp || '--') + ' dBm | RSRQ ' + (c.rsrq || '--')])
                         ]);
                         if (c.lockable && /^[0-9]+$/.test(String(c.pci || '')) && /^[0-9]+$/.test(String(c.earfcn || ''))) {
                             row.appendChild(E('button', {
@@ -1115,6 +1115,10 @@ return baseclass.extend({
                                     clArfcnInput.value = String(c.earfcn);
                                     syncManualClFields();
                                     if (isNr) {
+                                        try {
+                                            if (clScsSel && clScsSel.scrollIntoView) clScsSel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                            if (clScsSel && clScsSel.focus) clScsSel.focus();
+                                        } catch (e) {}
                                         ui.addNotification(null, E('p', ['ℹ️ Đã điền PCI/NR-ARFCN — vui lòng chọn thêm SCS (kHz) và NR Band trước khi khóa 5G NR!']), 'info');
                                         return;
                                     }
@@ -1126,7 +1130,7 @@ return baseclass.extend({
                                         ui.addNotification(null, E('p', ['❌ Lỗi khóa trạm: ' + err]), 'error');
                                     });
                                 }
-                            }, '📌 Khóa trạm này'));
+                            }, [isNr ? '📌 Điền khóa 5G NR' : '📌 Khóa trạm này']));
                         }
                         tbl.appendChild(row);
                     });
@@ -1246,6 +1250,47 @@ return baseclass.extend({
                     ])
                 ])
             ]));
+            var caList = Array.isArray(ci.ca_carriers) ? ci.ca_carriers.filter(function(x) { return x && x.band; }) : [];
+            if (caList.length > 0) {
+                var caChips = E('div', { style: 'display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;' });
+                caList.forEach(function(cc) {
+                    var isNrCc = /5g|nr/i.test(String(cc.rat || '')) || /^n/i.test(String(cc.band || ''));
+                    var isPcc = /^pcc$/i.test(String(cc.role || ''));
+                    var chipBg = isNrCc ? '#f0fdf4' : (isPcc ? '#eff6ff' : '#f8fafc');
+                    var chipBd = isNrCc ? '#86efac' : (isPcc ? '#93c5fd' : '#cbd5e1');
+                    var badgeBg = isNrCc ? '#15803d' : (isPcc ? '#1d4ed8' : '#475569');
+                    var metaParts = [];
+                    if (cc.pci) metaParts.push('PCI ' + cc.pci);
+                    if (cc.arfcn) metaParts.push('CH ' + cc.arfcn);
+                    if (cc.rsrp) metaParts.push('RSRP ' + cc.rsrp + ' dBm');
+                    if (cc.sinr) metaParts.push('SINR ' + cc.sinr + ' dB');
+                    caChips.appendChild(E('div', {
+                        style: 'padding: 6px 10px; border-radius: 7px; background: ' + chipBg + '; border: 1px solid ' + chipBd + '; font-size: 11.5px; color: #0f172a; min-width: 155px;'
+                    }, [
+                        E('div', { style: 'display: flex; align-items: center; gap: 6px; font-weight: 800;' }, [
+                            E('span', { style: 'display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; color: #ffffff; background: ' + badgeBg + ';' }, [String(cc.role || 'CC')]),
+                            E('span', {}, [String(cc.band) + (cc.bw_mhz ? (' • ' + cc.bw_mhz + ' MHz') : '')])
+                        ]),
+                        metaParts.length > 0
+                            ? E('div', { style: 'margin-top: 3px; font-family: monospace; font-size: 10.5px; color: #475569;' }, [metaParts.join(' | ')])
+                            : E('div', { style: 'margin-top: 3px; font-size: 10.5px; color: #64748b;' }, [String(cc.rat || (isNrCc ? '5G NR' : '4G LTE'))])
+                    ]));
+                });
+                var caHdrChildren = [
+                    E('span', { style: 'font-weight: 800; font-size: 12px; color: #0f172a;' }, ['⚡ Gộp Sóng Mang (Carrier Aggregation • ' + caList.length + ' sóng)'])
+                ];
+                if (ci.ca_total_bw_mhz && String(ci.ca_total_bw_mhz).trim() !== '') {
+                    caHdrChildren.push(E('span', {
+                        style: 'display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #dcfce7; color: #166534; border: 1px solid #86efac;'
+                    }, ['Tổng băng thông: ' + ci.ca_total_bw_mhz + ' MHz']));
+                }
+                cellGridBox.appendChild(E('div', {
+                    style: 'margin-top: 10px; background: #ffffff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 9px 12px;'
+                }, [
+                    E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;' }, caHdrChildren),
+                    caChips
+                ]));
+            }
             var sparkSvg = buildRfSparklineSvg(ci.rf_history);
             if (sparkSvg) {
                 cellGridBox.appendChild(E('div', { style: 'margin-top: 10px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 12px;' }, [

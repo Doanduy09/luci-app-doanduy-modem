@@ -149,4 +149,12 @@ fi
 	' _ "$_dd_mc_lib" "$TD/mm_lease_fn.sh" "$MM_PAUSE_DIR" "$MM_LEASE_ID"
 )
 
-echo "PASS: 02-sim-sms Track M2 JSON multiline escaping, SMS_SEND_ERR escaping, GSM-7/ASCII PDU routing, 255-segment cap & r218 mm_lease_run dd_timeout_run passed."
+# 6. r229: Verify CA JSON fields in getCellInfo, expanded supports_cell_lock (RM551/RW350/SIMCom/Gosuncn), and Fibocom/Quectel neighbor dBm conversion
+grep -q '"ca_carriers":%s,"ca_total_bw_mhz":"%s","ca_summary":"%s"' "$SMS_RPCD"
+grep -q 'rm551|rg50|rg52|rg530|rg650' "$SMS_RPCD"
+grep -q 'simcom|sim82|sim83|1e0e|gosuncn|gm800|305a' "$SMS_RPCD"
+grep -q 'rv - 156' "$SMS_RPCD"
+grep -q 'rv - 140' "$SMS_RPCD"
+grep -q 'rat ~ /\^(NR|NR5G)/' "$SMS_RPCD"
+
+echo "PASS: 02-sim-sms Track M2 + r218 mm_lease_run + r229 CA/cell-lock/neighbor checks passed."

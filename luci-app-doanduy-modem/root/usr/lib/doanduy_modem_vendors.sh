@@ -118,7 +118,7 @@ dd_quectel_subfamily() {
 dd_vendor_parse_rf_output() {
 	local vendor="$1" raw="$2" temp_raw="${3:-}"
 	local _rat="" _lte_p="" _lte_s="" _nr_p="" _nr_s="" _rsrp="" _rsrq="" _sinr="" _temp="" _pci="" _arfcn=""
-	[ -n "$raw" ] || return 1
+	[ -n "$raw" ] || [ -n "$temp_raw" ] || return 1
 	raw=$(printf '%s\n' "$raw" | tr -d '\r')
 	temp_raw=$(printf '%s\n' "$temp_raw" | tr -d '\r')
 	case "$vendor" in
@@ -141,8 +141,10 @@ $(printf '%s\n' "$raw" | awk -F'[:,]' '
 			')
 EOF_HW
 			_temp=$(printf '%s\n' "$temp_raw" | awk -F'[:,]' '/\^CHIPTEMP:/{m=0; for(i=2;i<=NF;i++){v=$i+0; if(v>=100) v=int(v/10); if(v>=10 && v<=120 && v>m) m=v} if(m>0) print m; exit}')
-			_lte_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:.*,6,/{b=$4+0; if(b>0){print "B" b; exit}}')
-			_nr_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:.*,7,/{b=$4+0; if(b>0){print "n" b; exit}}')
+			_lte_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:/{if(($3+0)==6){b=$4+0; if(b>0){print "B" b; exit}}}')
+			_lte_s=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:/{if(($3+0)==6){c++; b=$4+0; if(c>1 && b>0){s=(s==""?"B" b:s " + B" b)}}} END{if(s!="") print s}')
+			_nr_p=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:/{if(($3+0)==7){b=$4+0; if(b>0){print "n" b; exit}}}')
+			_nr_s=$(printf '%s\n' "$raw" | awk -F'[:,]' '/\^HFREQINFO:/{if(($3+0)==7){c++; b=$4+0; if(c>1 && b>0){s=(s==""?"n" b:s " + n" b)}}} END{if(s!="") print s}')
 			;;
 		simcom)
 			# +CPSI: LTE,Online,...,EUTRAN-BAND3,1650,...,rsrq,rsrp,rssi,snr
@@ -187,7 +189,19 @@ EOF_SC
 			_rsrp=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRP[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
 			_rsrq=$(printf '%s\n' "$raw" | sed -nE 's/.*RSRQ[^0-9-]*(-[0-9]+).*/\1/p' | head -n 1)
 			_sinr=$(printf '%s\n' "$raw" | sed -nE 's/.*SINR[^0-9-]*(-?[0-9]+).*/\1/p' | head -n 1)
-			_temp=$(printf '%s\n' "$temp_raw" | sed -nE 's/.*[^0-9]([1-9][0-9]|1[01][0-9])[[:space:]]*C?.*/\1/p' | head -n 1)
+			_temp=$(printf '%s\n' "$temp_raw" | awk '
+				tolower($0) ~ /temp|therm|tsens|pa_therm|modem_skin|[0-9]+[[:space:]]*c/ {
+					line=$0
+					while (match(line, /[0-9]+/)) {
+						v = substr(line, RSTART, RLENGTH) + 0
+						if (v >= 1000 && v <= 120000) v = int(v / 1000)
+						else if (v >= 150 && v <= 1200) v = int(v / 10)
+						if (v >= 15 && v <= 115 && v > m) m = v
+						line = substr(line, RSTART + RLENGTH)
+					}
+				}
+				END { if (m > 0) print m }
+			')
 			;;
 		telit)
 			# #RFSTS: ... / #TEMPMON: <id>,<temp>
@@ -247,6 +261,180 @@ EOF_CESQ
 	esac
 	printf "V_RAT='%s'\nV_LTE_PRI='%s'\nV_LTE_SEC='%s'\nV_NR_PRI='%s'\nV_NR_SEC='%s'\nV_RSRP='%s'\nV_RSRQ='%s'\nV_SINR='%s'\nV_TEMP='%s'\nV_PCI='%s'\nV_ARFCN='%s'\n" \
 		"$_rat" "$_lte_p" "$_lte_s" "$_nr_p" "$_nr_s" "$_rsrp" "$_rsrq" "$_sinr" "$_temp" "$_pci" "$_arfcn"
+}
+
+# Parse active Carrier Aggregation (PCC + SCCs) with exact MHz bandwidth for Quectel/Fibocom/Sierra.
+# Outputs pipe-delimited lines: role|rat|band|bw_mhz|arfcn|pci|rsrp|rsrq|sinr
+dd_parse_ca_carriers() {
+	local vendor="$1" raw="${2:-}"
+	[ -n "$raw" ] || return 0
+	printf '%s\n' "$raw" | tr -d '\r' | awk -v vendor="$vendor" '
+		function lte_rb_mhz(v) {
+			v += 0
+			if (v == 6) return "1.4"
+			if (v == 15) return "3"
+			if (v == 25) return "5"
+			if (v == 50) return "10"
+			if (v == 75) return "15"
+			if (v == 100) return "20"
+			if (v == 5 || v == 10 || v == 20) return v ""
+			return ""
+		}
+		function nr_bw_mhz(v) {
+			v += 0
+			if (v == 0) return "5"
+			if (v == 1) return "10"
+			if (v == 2) return "15"
+			if (v == 3) return "20"
+			if (v == 4) return "25"
+			if (v == 5) return "30"
+			if (v == 6) return "40"
+			if (v == 7) return "50"
+			if (v == 8) return "60"
+			if (v == 9) return "70"
+			if (v == 10) return "80"
+			if (v == 11) return "90"
+			if (v == 12) return "100"
+			if (v == 13) return "200"
+			if (v == 14) return "400"
+			if (v == 20 || v == 25 || v == 30 || v == 40 || v == 50 || v == 60 || v == 70 || v == 80 || v == 90 || v == 100 || v == 200 || v == 400) return v ""
+			return ""
+		}
+		function fib_band(code, b) {
+			gsub(/[^0-9]/, "", code)
+			if (code == "") return ""
+			b = code + 0
+			if (b > 100 && b < 500) return "B" (b - 100)
+			if (b >= 50000 && b < 51000) { b -= 50000; if (b >= 1 && b <= 512) return "n" b }
+			if (b >= 5000 && b < 6000) { b -= 5000; if (b >= 1 && b <= 512) return "n" b }
+			if (b >= 500 && b < 1000) { b -= 500; if (b >= 1 && b <= 512) return "n" b }
+			return ""
+		}
+		function clean_rf(v) {
+			gsub(/[[:space:]"]/, "", v)
+			if (v !~ /^-?[0-9]+(\.[0-9]+)?$/) return ""
+			if (v == "-32768" || v == "32767" || v == "255" || v == "-255") return ""
+			return v
+		}
+		vendor == "quectel" && /^[[:space:]]*\+QCAINFO:/ {
+			n = split($0, row, ",")
+			for (i = 1; i <= n; i++) gsub(/[[:space:]"]/, "", row[i])
+			role = ""
+			if (row[1] ~ /:PCC$/) role = "PCC"
+			else if (row[1] ~ /:SCC$/) role = "SCC"
+			if (role == "") next
+			if (row[4] !~ /^(LTE|NR5G)BAND[1-9][0-9]*$/) next
+			# For SCC: require active state == 2 for LTE, or valid NR5G SCC (state 1 or 2)
+			if (role == "SCC" && row[4] ~ /^LTEBAND/ && row[5] != "2") next
+			if (role == "SCC" && row[4] ~ /^NR5GBAND/ && row[5] != "2" && row[5] != "1") next
+			band = row[4]
+			rat = (band ~ /^NR5GBAND/) ? "5G NR" : "4G LTE"
+			sub(/^LTEBAND/, "B", band)
+			sub(/^NR5GBAND/, "n", band)
+			arfcn = (row[2] ~ /^[0-9]+$/) ? row[2] : ""
+			bw = (rat == "5G NR") ? nr_bw_mhz(row[3]) : lte_rb_mhz(row[3])
+			pci = (n >= 6 && row[6] ~ /^[0-9]+$/) ? row[6] : ""
+			rsrp = (n >= 7) ? clean_rf(row[7]) : ""
+			rsrq = (n >= 8) ? clean_rf(row[8]) : ""
+			sinr = (n >= 10) ? clean_rf(row[10]) : ((n >= 9 && rat == "5G NR") ? clean_rf(row[9]) : "")
+			printf "%s|%s|%s|%s|%s|%s|%s|%s|%s\n", role, rat, band, bw, arfcn, pci, rsrp, rsrq, sinr
+		}
+		vendor == "fibocom" {
+			line = $0
+			sub(/^[[:space:]]*(\+GTCAINFO:[[:space:]]*)?/, "", line)
+			if (line ~ /^(PCC|SCC[[:space:]]*[0-9]+)[[:space:]]*:/) {
+				role = line; sub(/:.*/, "", role); gsub(/[[:space:]]+/, "", role)
+				sub(/^[^:]*:/, "", line); gsub(/[[:space:]]/, "", line)
+				n = split(line, row, ",")
+				if (role == "PCC") {
+					band = fib_band(row[1])
+					if (band == "") next
+					rat = (band ~ /^n/) ? "5G NR" : "4G LTE"
+					pci = (n >= 2 && row[2] ~ /^[0-9]+$/) ? row[2] : ""
+					arfcn = (n >= 3 && row[3] ~ /^[0-9]+$/) ? row[3] : ""
+					bw = (n >= 4 && row[4] ~ /^[0-9]+$/) ? ((rat == "5G NR") ? nr_bw_mhz(row[4]) : lte_rb_mhz(row[4])) : ""
+					printf "PCC|%s|%s|%s|%s|%s|||\n", rat, band, bw, arfcn, pci
+				} else if (row[1] == "2") {
+					band = fib_band(row[3])
+					if (band == "") next
+					rat = (band ~ /^n/) ? "5G NR" : "4G LTE"
+					pci = (n >= 4 && row[4] ~ /^[0-9]+$/) ? row[4] : ""
+					arfcn = (n >= 5 && row[5] ~ /^[0-9]+$/) ? row[5] : ""
+					bw = (n >= 6 && row[6] ~ /^[0-9]+$/) ? ((rat == "5G NR") ? nr_bw_mhz(row[6]) : lte_rb_mhz(row[6])) : ""
+					printf "%s|%s|%s|%s|%s|%s|||\n", role, rat, band, bw, arfcn, pci
+				}
+			}
+		}
+		vendor == "sierra" {
+			if (match($0, /LTE band:[[:space:]]*B[0-9]+/)) {
+				b = substr($0, RSTART, RLENGTH); sub(/.*:/, "", b); gsub(/[[:space:]]/, "", b)
+				s_lte_b = b
+			}
+			if (match($0, /LTE bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) {
+				w = substr($0, RSTART, RLENGTH); sub(/.*:/, "", w); sub(/MHz.*/, "", w); gsub(/[[:space:]]/, "", w)
+				s_lte_bw = w
+			}
+			if (match($0, /LTE Rx chan:[[:space:]]*[0-9]+/)) {
+				c = substr($0, RSTART, RLENGTH); sub(/.*:/, "", c); gsub(/[[:space:]]/, "", c)
+				s_lte_ch = c
+			}
+			if (match($0, /LTE S(CC|SC)[0-9]+ state:[[:space:]]*ACTIVE/)) {
+				scc_n = substr($0, RSTART, RLENGTH); gsub(/[^0-9]/, "", scc_n)
+				sb = ""; sw = ""
+				if (match($0, /band:[[:space:]]*B[0-9]+/)) { sb = substr($0, RSTART, RLENGTH); sub(/.*:/, "", sb); gsub(/[[:space:]]/, "", sb) }
+				if (match($0, /bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) { sw = substr($0, RSTART, RLENGTH); sub(/.*:/, "", sw); sub(/MHz.*/, "", sw); gsub(/[[:space:]]/, "", sw) }
+				if (sb != "") { s_scc_cnt++; s_scc_b[s_scc_cnt] = sb; s_scc_bw[s_scc_cnt] = sw; s_scc_id[s_scc_cnt] = (scc_n != "" ? "SCC" scc_n : "SCC") }
+			}
+			if (match($0, /NR5G band:[[:space:]]*[nN]?[1-9][0-9]*/)) {
+				nb = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nb); gsub(/[[:space:]]/, "", nb); sub(/^[nN]/, "n", nb)
+				if (nb ~ /^[0-9]+$/) nb = "n" nb
+				s_nr_b = nb
+			}
+			if (match($0, /NR5G bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) {
+				nw = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nw); sub(/MHz.*/, "", nw); gsub(/[[:space:]]/, "", nw)
+				s_nr_bw = nw
+			}
+			if (match($0, /NR5G Rx chan:[[:space:]]*[0-9]+/)) {
+				nc = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nc); gsub(/[[:space:]]/, "", nc)
+				s_nr_ch = nc
+			}
+		}
+		END {
+			if (vendor == "sierra") {
+				if (s_lte_b != "") printf "PCC|4G LTE|%s|%s|%s||||\n", s_lte_b, s_lte_bw, s_lte_ch
+				for (i = 1; i <= s_scc_cnt; i++) printf "%s|4G LTE|%s|%s|||||\n", s_scc_id[i], s_scc_b[i], s_scc_bw[i]
+				if (s_nr_b != "") printf "%s|5G NR|%s|%s|%s||||\n", (s_lte_b != "" ? "SCC" : "PCC"), s_nr_b, s_nr_bw, s_nr_ch
+			}
+		}
+	'
+}
+
+# Serialize dd_parse_ca_carriers lines into 3 lines:
+#   Line 1: JSON array [{"role":...,"rat":...,"band":...,"bw_mhz":...,"arfcn":...,"pci":...,"rsrp":...,"sinr":...}]
+#   Line 2: Total aggregated bandwidth MHz (numeric string or empty)
+#   Line 3: Human summary (e.g. "B3 (20MHz) + B1 (20MHz) + n78 (100MHz)")
+dd_ca_carriers_to_json() {
+	awk -F'|' '
+		BEGIN { n = 0; tot = 0; json = "["; sum = "" }
+		NF >= 3 && $3 != "" {
+			role=$1; rat=$2; band=$3; bw=$4; arfcn=$5; pci=$6; rsrp=$7; rsrq=$8; sinr=$9
+			gsub(/[^A-Za-z0-9._ -]/, "", role); gsub(/[^A-Za-z0-9._ -]/, "", rat)
+			gsub(/[^A-Za-z0-9]/, "", band); gsub(/[^0-9.]/, "", bw)
+			gsub(/[^0-9]/, "", arfcn); gsub(/[^0-9]/, "", pci)
+			gsub(/[^0-9.-]/, "", rsrp); gsub(/[^0-9.-]/, "", rsrq); gsub(/[^0-9.-]/, "", sinr)
+			if (n > 0) json = json ","
+			json = json sprintf("{\"role\":\"%s\",\"rat\":\"%s\",\"band\":\"%s\",\"bw_mhz\":\"%s\",\"arfcn\":\"%s\",\"pci\":\"%s\",\"rsrp\":\"%s\",\"rsrq\":\"%s\",\"sinr\":\"%s\"}", role, rat, band, bw, arfcn, pci, rsrp, rsrq, sinr)
+			lbl = band (bw != "" ? " (" bw "MHz)" : "")
+			sum = (sum == "" ? lbl : sum " + " lbl)
+			if (bw ~ /^[0-9]+(\.[0-9]+)?$/) tot += (bw + 0)
+			n++
+		}
+		END {
+			json = json "]"
+			tot_s = (tot > 0) ? ((tot == int(tot)) ? sprintf("%d", tot) : sprintf("%.1f", tot)) : ""
+			printf "%s\n%s\n%s\n", json, tot_s, sum
+		}
+	'
 }
 
 dd_vendor_rf_cmds() {

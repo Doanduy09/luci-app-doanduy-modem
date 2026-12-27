@@ -537,6 +537,49 @@ fi
 	[ "$(cat "$_t13_d/sys/class/gpio/5gpower/value")" = "0" ] || { echo "T13 FAIL: interrupted obligation not restored" >&2; exit 1; }
 	[ ! -e "$_t13_d/obl/5gpower.obl" ] || { echo "T13 FAIL: obligation file not cleared" >&2; exit 1; }
 	rm -rf "$_t13_d"
+
+	# r229: Flagship 5G modem band tables must be populated (LTE + 5G NR SA + NSA)
+	for _m in fm350-gl fm190w-gl em9291 t99w175 t99w640 fn990a40 srm825n rm551e-gl-00; do
+		_mc=$(dd_catalog_model_caps "$_m")
+		[ -n "$(printf '%s' "$_mc" | cut -d'|' -f3)" ] || { echo "r229 FAIL: $_m missing LTE bands" >&2; exit 1; }
+		[ -n "$(printf '%s' "$_mc" | cut -d'|' -f4)" ] || { echo "r229 FAIL: $_m missing 5G SA bands" >&2; exit 1; }
+		[ -n "$(printf '%s' "$_mc" | cut -d'|' -f5)" ] || { echo "r229 FAIL: $_m missing 5G NSA bands" >&2; exit 1; }
+	done
+
+	# r229: Universal CA parser (Quectel, Fibocom, Sierra) + JSON & total MHz bandwidth
+	_qca_in='+QCAINFO: "PCC",1700,100,"LTE BAND 3",1,220,-90,-10,-62,15
++QCAINFO: "SCC",3000,100,"LTE BAND 7",2,230,-94,-11,-66,12
++QCAINFO: "SCC",100,100,"LTE BAND 1",1,231,-98,-12,-70,8
++QCAINFO: "SCC",629000,12,"NR5G BAND 78",2,222,-88,-10,20'
+	_qca_res=$(dd_parse_ca_carriers quectel "$_qca_in" | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_qca_res" | sed -n '2p')" = "140" ] || { echo "r229 FAIL: Quectel CA total BW != 140: $_qca_res" >&2; exit 1; }
+	printf '%s\n' "$_qca_res" | sed -n '1p' | grep -q '"band":"n78","bw_mhz":"100"' || { echo "r229 FAIL: Quectel n78 100MHz missing" >&2; exit 1; }
+	! printf '%s\n' "$_qca_res" | sed -n '1p' | grep -q '"band":"B1"' || { echo "r229 FAIL: inactive Quectel LTE SCC B1 must be excluded" >&2; exit 1; }
+
+	_fca_in='+GTCAINFO:
+1.LTE
+PCC: 103,220,1700,100
+SCC 1: 2,0,107,230,3000,100
+SCC2: 1,0,101,231,100,100'
+	_fca_res=$(dd_parse_ca_carriers fibocom "$_fca_in" | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_fca_res" | sed -n '2p')" = "40" ] || { echo "r229 FAIL: Fibocom CA total BW != 40: $_fca_res" >&2; exit 1; }
+	printf '%s\n' "$_fca_res" | sed -n '1p' | grep -q '"band":"B3","bw_mhz":"20","arfcn":"1700","pci":"220"' || { echo "r229 FAIL: Fibocom PCC PCI/ARFCN order wrong: $_fca_res" >&2; exit 1; }
+
+	_sca_in='System mode: ENDC            PS state: Attached
+LTE band: B7                  LTE bw: 20 MHz
+LTE SCC1 state:ACTIVE         LTE SCC1 band: B3
+SCC1 NR5G band: n78           SCC1 NR5G bw: 50 MHz'
+	_sca_res=$(dd_parse_ca_carriers sierra "$_sca_in" | dd_ca_carriers_to_json)
+	[ "$(printf '%s\n' "$_sca_res" | sed -n '2p')" = "70" ] || { echo "r229 FAIL: Sierra CA total BW != 70: $_sca_res" >&2; exit 1; }
+
+	# r229: Huawei multi-carrier SCC + Foxconn labeled thermal parsing
+	_hw_out=$(dd_vendor_parse_rf_output huawei '^HFREQINFO: 0,6,3,1700,21450,20000,1950,17500,20000
+^HFREQINFO: 0,6,7,3000,26550,20000,21000,25350,20000' '')
+	printf '%s\n' "$_hw_out" | grep -q "V_LTE_PRI='B3'" || { echo "r229 FAIL: Huawei V_LTE_PRI != B3" >&2; exit 1; }
+	printf '%s\n' "$_hw_out" | grep -q "V_LTE_SEC='B7'" || { echo "r229 FAIL: Huawei V_LTE_SEC != B7" >&2; exit 1; }
+	printf '%s\n' "$_hw_out" | grep -q "V_NR_PRI=''" || { echo "r229 FAIL: Huawei LTE B7 falsely parsed as NR: $_hw_out" >&2; exit 1; }
+	_fx_out=$(dd_vendor_parse_rf_output foxconn '' 'TEMP: 54000')
+	printf '%s\n' "$_fx_out" | grep -q "V_TEMP='54'" || { echo "r229 FAIL: Foxconn temp != 54: $_fx_out" >&2; exit 1; }
 )
 
-echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 unit tests passed."
+echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 + r229 CA/catalog unit tests passed."

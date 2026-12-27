@@ -53,6 +53,7 @@ load_safe_kv() {
 			C_PCT) C_PCT="$_v" ;; C_MODEL) C_MODEL="$_v" ;; C_REV) C_REV="$_v" ;; C_IMEI) C_IMEI="$_v" ;;
 			C_EXTRA) C_EXTRA="$_v" ;; C_LTE_PRIMARY) C_LTE_PRIMARY="$_v" ;; C_LTE_SECONDARY) C_LTE_SECONDARY="$_v" ;;
 			C_NR) C_NR="$_v" ;; C_NR_SECONDARY) C_NR_SECONDARY="$_v" ;;
+			C_CA_BW) C_CA_BW="$_v" ;; C_CA_SUM) C_CA_SUM="$_v" ;;
 			META_IFACE) META_IFACE="$_v" ;; META_IFNAME) META_IFNAME="$_v" ;; META_DRV) META_DRV="$_v" ;;
 			META_MODE) META_MODE="$_v" ;; META_VENDOR) META_VENDOR="$_v" ;; META_PLATFORM) META_PLATFORM="$_v" ;;
 			META_AT_PORT) META_AT_PORT="$_v" ;; META_CTRL_DEV) META_CTRL_DEV="$_v" ;;
@@ -113,8 +114,8 @@ is_wwan_netdev() {
 }
 
 netdev_bus_info() {
-	local dev="$1" base rel d vid pid mfg prod pcie_slot=""
-	BUS_TYPE=""; USB_VID=""; USB_PID=""; SYS_MFG=""; SYS_PROD=""; USB_ROOT=""; PCIE_SLOT=""; USB_SPEED=""; USB_BCD=""
+	local dev="$1" base rel d vid pid mfg prod pcie_slot="" _pspd="" _pwid=""
+	BUS_TYPE=""; USB_VID=""; USB_PID=""; SYS_MFG=""; SYS_PROD=""; USB_ROOT=""; PCIE_SLOT=""; PCIE_LINK=""; USB_SPEED=""; USB_BCD=""
 	[ -n "$dev" ] && base=$(readlink -f "/sys/class/net/$dev/device" 2>/dev/null)
 	[ -d "$base" ] || return 0
 	for rel in "" "/.." "/../.."; do
@@ -139,6 +140,22 @@ netdev_bus_info() {
 				[ -r "$d/vendor" ] && [ -r "$d/device" ] || continue
 				BUS_TYPE="PCIe"
 				PCIE_SLOT="$pcie_slot"
+				if [ -r "$d/current_link_speed" ]; then
+					_pspd=$(san "$(cat "$d/current_link_speed" 2>/dev/null)")
+					case "$_pspd" in *Unknown*|*unknown*|'') _pspd="" ;; esac
+					_pspd=$(printf '%s' "$_pspd" | sed 's/ PCIe$//')
+				fi
+				if [ -r "$d/current_link_width" ]; then
+					_pwid=$(tr -cd '0-9' < "$d/current_link_width" 2>/dev/null)
+					case "$_pwid" in ''|0|255) _pwid="" ;; esac
+				fi
+				if [ -n "$_pspd" ] && [ -n "$_pwid" ]; then
+					PCIE_LINK="${_pspd} x${_pwid}"
+				elif [ -n "$_pspd" ]; then
+					PCIE_LINK="${_pspd}"
+				elif [ -n "$_pwid" ]; then
+					PCIE_LINK="x${_pwid}"
+				fi
 				return 0
 				;;
 		esac
@@ -351,7 +368,7 @@ read_carrier_bands() {
 read_rf_telemetry_cached() {
 	local key="$1" port="$2" vendor="$3" mode="$4" drv="$5" need_id="$6" iface="${7:-}"
 	C_OP="" C_RAT="" C_BAND="" C_RSRP="" C_RSRQ="" C_SINR="" C_CSQ="" C_TEMP="" C_PCT="" C_MODEL="" C_REV="" C_IMEI="" C_EXTRA=""
-	C_LTE_PRIMARY="" C_LTE_SECONDARY="" C_NR="" C_NR_SECONDARY=""
+	C_LTE_PRIMARY="" C_LTE_SECONDARY="" C_NR="" C_NR_SECONDARY="" C_CA_BW="" C_CA_SUM=""
 	[ "$mode" = "phone_dhcp" ] || [ "$drv" = "ipheth" ] && return 0
 
 	local safe_key cache_file now mtime=0
@@ -402,6 +419,7 @@ read_rf_telemetry_cached() {
 		local lte_band="" nr_band="" nr_pci="" lte_rsrp="" lte_rsrq="" lte_sinr=""
 		local nr_rsrp="" nr_rsrq="" nr_sinr="" ca_rows="" carrier_role carrier_band
 		local lte_primary="" lte_secondary="" nr_primary="" nr_secondary=""
+		local ca_raw="" ca_vendor="" ca_bw_mhz="" ca_sum="" _ca_out=""
 
 		cops_out=$(safe_at_query "$port" "AT+COPS?")
 		op=$(printf '%s\n' "$cops_out" | sed -n 's/.*+COPS:[[:space:]]*[0-9]*,[0-9]*,"\([^"]*\)".*/\1/p' | head -n 1)
@@ -502,9 +520,13 @@ EOF
 			fi
 			temp_out=$(safe_at_query "$port" "AT+QTEMP")
 			max_t=$(printf '%s\n' "$temp_out" | grep -oE '"-?[0-9]+"' | tr -d '"' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
-			ca_rows=$(safe_at_query "$port" "AT+QCAINFO" | read_carrier_bands quectel)
+			ca_raw=$(safe_at_query "$port" "AT+QCAINFO")
+			ca_vendor="quectel"
+			ca_rows=$(printf '%s\n' "$ca_raw" | read_carrier_bands quectel)
 		elif [ "$vendor" = "sierra" ] || [ "$USB_VID" = "1199" ]; then
 			rf_out=$(safe_at_query "$port" "AT!GSTATUS?")
+			ca_raw="$rf_out"
+			ca_vendor="sierra"
 			ca_rows=$(printf '%s\n' "$rf_out" | read_carrier_bands sierra)
 			[ -n "$rf_out" ] && {
 				rat=$(printf '%s\n' "$rf_out" | sed -n 's/.*System mode:[[:space:]]*\([^[:space:]]*\).*/\1/p' | head -n 1)
@@ -576,7 +598,9 @@ EOF
 			elif [ -n "$lte_rsrp" ]; then
 				rsrp="$lte_rsrp"
 			fi
-			ca_rows=$(safe_at_query "$port" "AT+GTCAINFO?" | read_carrier_bands fibocom)
+			ca_raw=$(safe_at_query "$port" "AT+GTCAINFO?")
+			ca_vendor="fibocom"
+			ca_rows=$(printf '%s\n' "$ca_raw" | read_carrier_bands fibocom)
 			temp_out=$(safe_at_query "$port" "AT+GTSENRDTEMP=1")
 			max_t=$(printf '%s\n' "$temp_out" | sed -n 's/.*+GTSENRDTEMP:[[:space:]]*\(.*\)/\1/p' | awk -F',' '{for(i=1;i<=NF;i++){gsub(/[^0-9.-]/,"",$i); if($i!=""){v=$i+0; if(v>=1000) v=int(v/1000); if(v>=10 && v<=120 && v>m) m=v}}} END{if(m>0) printf "%.0f", m}')
 			if [ -z "$lte_band" ] && [ -z "$nr_band" ]; then
@@ -667,7 +691,7 @@ EOF_XMM_RF
 			fi
 		elif command -v dd_vendor_normalize >/dev/null 2>&1 && command -v dd_vendor_parse_rf_output >/dev/null 2>&1; then
 			local _vn="" _vcmds="" _vq_rf="" _vq_tmp="" _v_raw="" _v_tmp="" V_RAT="" V_LTE_PRI="" V_LTE_SEC="" V_NR_PRI="" V_NR_SEC="" V_RSRP="" V_RSRQ="" V_SINR="" V_TEMP="" V_PCI="" V_ARFCN=""
-			_vn=$(dd_vendor_normalize "${vendor} ${USB_VID}:${USB_PID} ${model}")
+			_vn=$(dd_vendor_normalize "${vendor} ${USB_VID:-}:${USB_PID:-} ${model}")
 			if [ "$_vn" != "generic" ] && [ "$_vn" != "quectel" ] && [ "$_vn" != "sierra" ] && [ "$_vn" != "fibocom" ]; then
 				_vcmds=$(dd_vendor_rf_cmds "$_vn")
 				_vq_rf="${_vcmds%%|*}"
@@ -726,6 +750,14 @@ EOF
 		fi
 		band="${lte_primary}${nr_primary:+${lte_primary:+ + }${nr_primary}}"
 
+		if [ -n "$ca_raw" ] && [ -n "$ca_vendor" ] && command -v dd_parse_ca_carriers >/dev/null 2>&1 && command -v dd_ca_carriers_to_json >/dev/null 2>&1; then
+			_ca_out=$(dd_parse_ca_carriers "$ca_vendor" "$ca_raw" 2>/dev/null | dd_ca_carriers_to_json 2>/dev/null || true)
+			if [ -n "$_ca_out" ]; then
+				ca_bw_mhz=$(printf '%s\n' "$_ca_out" | sed -n '2p')
+				ca_sum=$(printf '%s\n' "$_ca_out" | sed -n '3p')
+			fi
+		fi
+
 		if [ -z "$rsrp" ]; then
 			rf_out=$(safe_at_query "$port" "AT+CSQ")
 			csq=$(printf '%s\n' "$rf_out" | sed -n 's/.*+CSQ:[[:space:]]*\([0-9]*\),.*/\1/p' | head -n 1)
@@ -748,7 +780,11 @@ EOF
 				extra="RSRP ${rsrp} dBm"
 				case "$rsrq" in -[0-9]*) extra="$extra | RSRQ ${rsrq} dB" ;; esac
 				case "$sinr" in ''|'-'|'255') ;; *) extra="$extra | SNR ${sinr} dB" ;; esac
-				[ -n "${xlec_bw:-}" ] && extra="$extra | BW ${xlec_bw}"
+				if [ -n "${xlec_bw:-}" ]; then
+					extra="$extra | BW ${xlec_bw}"
+				elif [ -n "${ca_bw_mhz:-}" ]; then
+					extra="$extra | BW ${ca_bw_mhz} MHz"
+				fi
 				;;
 		esac
 
@@ -777,6 +813,8 @@ C_LTE_PRIMARY='$(san "$lte_primary")'
 C_LTE_SECONDARY='$(san "$lte_secondary")'
 C_NR='$(san "$nr_primary")'
 C_NR_SECONDARY='$(san "$nr_secondary")'
+C_CA_BW='$(san "$ca_bw_mhz")'
+C_CA_SUM='$(san "$ca_sum")'
 C_RSRP='$(san "$rsrp")'
 C_RSRQ='$(san "$rsrq")'
 C_SINR='$(san "$sinr")'
@@ -949,7 +987,11 @@ append_modem_entry() {
 	if [ "$BUS_TYPE" = "USB" ] && [ -n "$USB_VID" ]; then
 		hw_str="USB (${USB_VID}:${USB_PID})"
 	elif [ "$BUS_TYPE" = "PCIe" ] && [ -n "$PCIE_SLOT" ]; then
-		hw_str="PCIe ($PCIE_SLOT)"
+		if [ -n "$PCIE_LINK" ]; then
+			hw_str="PCIe ($PCIE_SLOT, $PCIE_LINK)"
+		else
+			hw_str="PCIe ($PCIE_SLOT)"
+		fi
 	else
 		hw_str="${BUS_TYPE:-Modem}"
 	fi
@@ -987,8 +1029,8 @@ append_modem_entry() {
 	if [ "$BUS_TYPE" = "USB" ] && [ "$USB_SPEED" = "480" ]; then
 		local _u3_cap=0
 		case "$USB_BCD" in 03*|3.*) _u3_cap=1 ;; esac
-		case "${USB_VID}:${USB_PID}" in 1199:9091|1199:90d3|2c7c:0800|2c7c:0801|2c7c:0900|2cb7:0a05|0e8d:7127) _u3_cap=1 ;; esac
-		case "$model_full" in *EM919*|*EM75*|*RM50*|*RM52*|*FM350*|*FM150*|*FM160*|*SIM82*) _u3_cap=1 ;; esac
+		case "${USB_VID}:${USB_PID}" in 1199:9091|1199:90d3|1199:90e1|1199:90e3|2c7c:0800|2c7c:0801|2c7c:0803|2c7c:0805|2c7c:0900|2c7c:0901|2cb7:0a05|2cb7:0104|2cb7:0105|2cb7:0115|0e8d:7127|413c:81e0|413c:81e4|05c6:90d5) _u3_cap=1 ;; esac
+		case "$model_full" in *EM919*|*EM929*|*EM75*|*RM50*|*RM52*|*RM530*|*RM550*|*RM551*|*RG530*|*RG650*|*FM350*|*RW350*|*FM150*|*FM160*|*FM170*|*FM190*|*T99W*|*FN990*|*SIM82*|*SIM83*|*GM800*) _u3_cap=1 ;; esac
 		if [ "$_u3_cap" = "1" ]; then
 			usb_downgrade=1
 			usb_warn="⚠️ Đang chạy USB 2.0 (480 Mbps) — Cắm sang cổng USB 3.0 để đạt tốc độ tối đa"
@@ -1007,8 +1049,10 @@ append_modem_entry() {
 		[ -n "$card_id" ] && json_add_string "card_id" "$card_id"
 		[ -n "$at_port" ] && json_add_string "at_port" "$at_port"
 		[ -n "$USB_SPEED" ] && json_add_string "usb_speed" "$USB_SPEED"
+		[ -n "$PCIE_LINK" ] && json_add_string "pcie_link" "$PCIE_LINK"
 		json_add_boolean "usb_downgrade" "$usb_downgrade"
 		[ -n "$C_TEMP" ] && json_add_string "temp_c" "$C_TEMP"
+		[ -n "$C_CA_BW" ] && json_add_string "ca_total_bw_mhz" "$C_CA_BW"
 		json_add_array "modem_info"
 			add_item() {
 				[ -n "$3" ] || return 0
@@ -1030,6 +1074,7 @@ append_modem_entry() {
 			add_item "Cell Information" "Sóng mang LTE phụ đang hoạt động" "$C_LTE_SECONDARY"
 			add_item "Cell Information" "Băng 5G NR" "$C_NR"
 			add_item "Cell Information" "Sóng mang 5G NR phụ đang hoạt động" "$C_NR_SECONDARY"
+			[ -n "$C_CA_BW" ] && add_item "Cell Information" "Tổng băng thông (CA)" "${C_CA_BW} MHz${C_CA_SUM:+ (${C_CA_SUM})}"
 			if [ -z "$C_LTE_PRIMARY$C_LTE_SECONDARY$C_NR$C_NR_SECONDARY$sim_str" ]; then
 				add_item "Cell Information" "Băng tần" "${C_BAND:-Chưa có dữ liệu từ modem}"
 			fi

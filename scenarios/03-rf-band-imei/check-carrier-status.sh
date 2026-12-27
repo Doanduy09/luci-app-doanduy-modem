@@ -8,6 +8,8 @@ trap 'rm -rf "$test_dir"' EXIT
 sed -e '/^\. \/usr\/share\/libubox\/jshn.sh$/d' \
     -e '/^case "\$1" in$/,$d' \
     -e 's|/tmp/|$test_dir/|g' "$rpc" > "$test_dir/rpc"
+DOANDUY_MODEM_VENDORS_LIB="$root/luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh"
+export DOANDUY_MODEM_VENDORS_LIB
 . "$test_dir/rpc"
 AT_LOCK="$test_dir/at.lock"
 USB_VID=''
@@ -131,4 +133,28 @@ read_rf_telemetry_cached fib_xmm_hex /dev/null fibocom "" "" 0
 assert_equal "$C_SINR" ''
 assert_equal "$(tr -d '\r\n' < "$test_dir/modem_temp_c")" '49'
 
-printf 'Carrier status passed (Quectel, Sierra, Fibocom, Intel XMM CA/XLEC/temp, generic, URC-stripped model parsing, independent caches).\n'
+# r229: Verify CA aggregated bandwidth MHz (Quectel 140 MHz, Sierra 70 MHz, Fibocom 40 MHz) & C_EXTRA BW tag
+read_rf_telemetry_cached quec2 /dev/null quectel "" "" 0
+assert_equal "$C_CA_BW" '140'
+case "$C_EXTRA" in
+	*"BW 140 MHz"*) ;;
+	*) printf 'Expected BW 140 MHz in C_EXTRA, got [%s]\n' "$C_EXTRA" >&2; exit 1 ;;
+esac
+read_rf_telemetry_cached sier1 /dev/null sierra "" "" 0
+assert_equal "$C_CA_BW" '70'
+read_rf_telemetry_cached fib1 /dev/null fibocom "" "" 0
+assert_equal "$C_CA_BW" '40'
+
+# r229: Verify PCIe link speed/width parsing & expanded USB3 downgrade list + tab_modem.js syntax & CA UI
+grep -q 'current_link_speed' "$rpc"
+grep -q 'current_link_width' "$rpc"
+grep -q 'RM551' "$rpc"
+grep -q 'ca_total_bw_mhz' "$rpc"
+tab_js="$root/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js"
+if command -v node >/dev/null 2>&1; then
+	node --check "$tab_js"
+fi
+grep -q 'ci.ca_carriers' "$tab_js"
+grep -q 'ca_total_bw_mhz' "$tab_js"
+
+printf 'Carrier status passed (Quectel, Sierra, Fibocom, Intel XMM CA/XLEC/temp, r229 CA BW/PCIe link/tab_modem UI, generic, URC-stripped model parsing, independent caches).\n'
