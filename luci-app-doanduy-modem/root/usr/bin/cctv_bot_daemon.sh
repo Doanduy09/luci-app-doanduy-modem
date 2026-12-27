@@ -3235,11 +3235,11 @@ dispatch_video_internal() {
 			_disp_ret 1; return $?
 		fi
 		chmod 600 "$_tg_cfg" "$_tg_res_f" 2>/dev/null || { rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true; enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"; _disp_ret 1; return $?; }
-		trap 'rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true' EXIT INT TERM
+		_tg_cleanup_tmp() { rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true; }
 		printf 'url = "https://api.telegram.org/bot%s/sendVideo"\n' "$safe_btok" > "$_tg_cfg"
 		_tg_do_post() {
 			local _field="$1"
-			printf '# %s\n' "$_field" | "$CURL_BIN" -4 -sS --http1.1 --no-buffer --connect-timeout 15 --speed-limit 10240 --speed-time 30 -m 240 --retry 1 $_mbim_pace -K "$_tg_cfg" -K - \
+			printf '# %s\n' "$_field" | "$CURL_BIN" -sS --http1.1 --no-buffer --connect-timeout 15 --speed-limit 10240 --speed-time 30 -m 240 --retry 1 $_mbim_pace -K "$_tg_cfg" -K - \
 				--form-string "chat_id=${c_id}" \
 				-F "${_field}=@${video_file}" \
 				--form-string "caption=${cap}" \
@@ -3249,8 +3249,7 @@ dispatch_video_internal() {
 		_run_abortable_under_vault_revoking _tg_do_post "video" || _tg_trc=$?
 		res=$(cat "$_tg_res_f" 2>/dev/null || true)
 		if [ "$_tg_trc" -eq 125 ]; then
-			rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true
-			trap - EXIT INT TERM
+			_tg_cleanup_tmp
 			logger -t cctv_bot "⚠️ Hủy gửi Telegram cho ${cam_name} do Kho Key đang cập nhật quyền!"
 			enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
 			_disp_ret 1; return $?
@@ -3262,15 +3261,13 @@ dispatch_video_internal() {
 			_run_abortable_under_vault_revoking _tg_do_post "document" || _tg_trc=$?
 			res=$(cat "$_tg_res_f" 2>/dev/null || true)
 			if [ "$_tg_trc" -eq 125 ]; then
-				rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true
-				trap - EXIT INT TERM
+				_tg_cleanup_tmp
 				logger -t cctv_bot "⚠️ Hủy gửi Telegram (sendDocument) cho ${cam_name} do Kho Key đang cập nhật quyền!"
 				enforce_failed_cache_cap "$(dirname "$video_file")" "$video_file"
 				_disp_ret 1; return $?
 			fi
 		fi
-		rm -f "$_tg_cfg" "$_tg_res_f" 2>/dev/null || true
-		trap - EXIT INT TERM
+		_tg_cleanup_tmp
 		if echo "$res" | grep -q '"ok":true'; then
 			tg_ok=1
 			# N19 + Grok A3: Durably publish Telegram receipt (dirfd O_EXCL + fsync + rename + full ancestor fsync) and propagate failure!

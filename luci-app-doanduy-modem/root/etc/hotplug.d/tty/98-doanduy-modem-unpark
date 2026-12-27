@@ -1,5 +1,6 @@
 #!/bin/sh
 # Wake parked duydoan5g dialer automatically when a cellular ttyUSB/wwan AT port attaches with a valid SIM
+case "$0" in *.apk-new|*.pre-upgrade.bak) exit 0 ;; esac
 [ "$ACTION" = "add" ] || exit 0
 case "$DEVNAME" in
 	ttyACM*|ttyUSB*|wwan*at*|mhi_DUN*|ttyFMI*) ;;
@@ -11,10 +12,11 @@ esac
 if command -v dd_port_allowed_for_usb >/dev/null 2>&1; then
 	dd_port_allowed_for_usb "/dev/${DEVNAME}" >/dev/null 2>&1 || exit 0
 fi
+_lock_key=$(printf '%s' "$DEVNAME" | tr -cd 'A-Za-z0-9_-')
 (
 	{ command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true
 	mkdir -p /var/lock 2>/dev/null || true
-	{ command exec 6>"/var/lock/dd_unpark_hotplug.lock"; } 2>/dev/null || exit 0
+	{ command exec 6>"/var/lock/dd_unpark_hp_${_lock_key:-tty}.lock"; } 2>/dev/null || exit 0
 	command -v flock >/dev/null 2>&1 && { flock -n 6 || exit 0; }
 	. /usr/lib/doanduy_dialer_stash.sh
 	sleep 2

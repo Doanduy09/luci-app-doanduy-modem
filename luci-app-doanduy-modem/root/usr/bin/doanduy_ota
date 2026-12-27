@@ -1145,6 +1145,11 @@ cmd_upgrade_rom() {
 			sleep 2
 			{ command exec 1000>&-; } 2>/dev/null || true
 			if ! sysupgrade "$fw_path" >/tmp/doanduy_ota_sysup_run.log 2>&1; then
+				if [ -n "${_cs_dir:-}" ] && [ -f "${_wcfg}.pre_cross_stack.bak" ] && [ ! -f "$_wcfg" ]; then
+					cp -f "${_wcfg}.pre_cross_stack.bak" "$_wcfg" 2>/dev/null || true
+					rm -f "${_wcfg}.cross_stack_pending" 2>/dev/null || true
+				fi
+				[ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
 				rm -f "$fw_path"
 				set_job_state "error" "sysupgrade thất bại khi ghi Firmware — kiểm tra /tmp/doanduy_ota_sysup_run.log!" "rom" 0
 			fi
@@ -1279,8 +1284,8 @@ cmd_mesh_upgrade() {
 				local d = cj.decode(f:read("*a") or ""); f:close()
 				if type(d) ~= "table" or type(d.peers) ~= "table" then os.exit(1) end
 				table.sort(d.peers, function(a, b)
-					local ta = tonumber(a.tier or a.hop) or 1
-					local tb = tonumber(b.tier or b.hop) or 1
+					local ta = tonumber(a.tier_depth or a.tier or a.hop) or 1
+					local tb = tonumber(b.tier_depth or b.tier or b.hop) or 1
 					if ta ~= tb then return ta > tb end
 					return tostring(a.ip or "") > tostring(b.ip or "")
 				end)
@@ -1411,6 +1416,9 @@ cmd_cron_tick() {
 	read_uci_cfg
 	local now checked_at=0 interval_sec=$((CFG_INTERVAL * 3600))
 	now=$(date +%s)
+	if [ -f /etc/openwrt_release ] && [ "${now:-0}" -lt 1700000000 ] 2>/dev/null; then
+		return 0
+	fi
 	if [ -r "$STATE_FILE" ]; then
 		checked_at=$(jsonfilter -i "$STATE_FILE" -e '@.checked_at' 2>/dev/null | tr -dc '0-9')
 	fi
@@ -1422,18 +1430,21 @@ cmd_cron_tick() {
 	[ "$CFG_MODE" = "manual" ] && return 0
 
 	# Check night window match ([0..45] min at/after night_time HH:MM, modular across midnight)
-	local nh nm cur_h cur_m target_m now_m diff today
+	local nh nm cur_h cur_m target_m now_m diff today _w_ep
 	nh=$(printf '%s' "$CFG_NIGHT" | awk -F: '{print ($1+0)}')
 	nm=$(printf '%s' "$CFG_NIGHT" | awk -F: '{print ($2+0)}')
-	cur_h=$(date -d "@$now" +%H | sed 's/^0//'); [ -n "$cur_h" ] || cur_h=0
-	cur_m=$(date -d "@$now" +%M | sed 's/^0//'); [ -n "$cur_m" ] || cur_m=0
+	cur_h=$(date -D %s -d "$now" +%H 2>/dev/null || date -d "@$now" +%H 2>/dev/null || date +%H)
+	cur_m=$(date -D %s -d "$now" +%M 2>/dev/null || date -d "@$now" +%M 2>/dev/null || date +%M)
+	cur_h=$(printf '%s' "$cur_h" | sed 's/^0//'); [ -n "$cur_h" ] || cur_h=0
+	cur_m=$(printf '%s' "$cur_m" | sed 's/^0//'); [ -n "$cur_m" ] || cur_m=0
 	target_m=$((nh * 60 + nm))
 	now_m=$((cur_h * 60 + cur_m))
 	diff=$(( (now_m - target_m + 1440) % 1440 ))
 	[ "$diff" -le 45 ] || return 0
 
 	# The same window may straddle midnight. Serialize the full app + ROM chain.
-	today=$(date -d "@$((now - diff * 60))" +%Y-%m-%d) || return 1
+	_w_ep=$((now - diff * 60))
+	today=$(date -D %s -d "$_w_ep" +%Y-%m-%d 2>/dev/null || date -d "@$_w_ep" +%Y-%m-%d 2>/dev/null) || return 1
 	[ -n "$today" ] || return 1
 	[ "$LAST_AUTO_DATE" = "$today" ] && return 0
 	acquire_lock || return 1

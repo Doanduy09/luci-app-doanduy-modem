@@ -5266,6 +5266,8 @@ local BLOCKED_UCI_METHODS = {
 }
 local SENSITIVE_UCI_PKGS = {
 	camera = true, cctv_bot = true, doanduy_vault = true, dropbear = true, uhttpd = true, rpcd = true,
+	wireless = true, network = true, doanduy_mesh = true, passwall = true, passwall2 = true,
+	shadowsocksr = true, openclash = true, mihomo = true, doanduy_mwan = true, doanduy_ota = true,
 }
 local BLOCKED_REMOTE_METHODS = {
 	tailscaleUp = true, tailscaleDown = true, toggleWanPort = true, startTunnel = true, stopTunnel = true,

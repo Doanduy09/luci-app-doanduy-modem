@@ -4403,7 +4403,7 @@ EOF_DL
     if [ "$score" -lt 2 ]; then
         local _l7_to=1 _cf_f="${pdir}/l7_cf.$$" _gh_f="${pdir}/l7_gh.$$" _gs_f="${pdir}/l7_gs.$$" _gs_out=""
         case "$_p_kind" in
-            ethernet|pppoe) [ "${PROBE_TIMEOUT:-1}" -le 1 ] 2>/dev/null && _l7_to="0.4" ;;
+            ethernet|pppoe) [ "${PROBE_TIMEOUT:-1}" -le 1 ] 2>/dev/null && _l7_to="1.2" ;;
         esac
         ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code} %{time_starttransfer} %{time_connect}' --connect-timeout "$_l7_to" --max-time "$_l7_to" https://cp.cloudflare.com/generate_204 2>/dev/null || echo "000 0 0" ) > "$_cf_f" &
         ( curl -4 --interface "$curl_if" -s -o /dev/null -w '%{http_code}' --connect-timeout "$_l7_to" --max-time "$_l7_to" http://connectivitycheck.gstatic.com/generate_204 2>/dev/null || echo "000" ) > "$_gh_f" &
@@ -6798,7 +6798,9 @@ EOF_FL_W
         echo "    set game_udp_ports {"
         echo "        type inet_service"
         echo "        flags interval"
-        echo "        elements = { 88, 500, 1935, 3074, 3478-3497, 3544, 3658, 4500, 5000-5500, 7777-7799, 8801-8810, 9000-9100, 9946, 9988, 10000-10100, 14000-14020, 19302-19309, 27000-27100, 30000-30100, 42127, 50000-50099 }"
+        if [ "$_in_place_nft" != "1" ]; then
+            echo "        elements = { 88, 500, 1935, 3074, 3478-3497, 3544, 3658, 4500, 5000-5500, 7777-7799, 8801-8810, 9000-9100, 9946, 9988, 10000-10100, 14000-14020, 19302-19309, 27000-27100, 30000-30100, 42127, 50000-50099 }"
+        fi
         echo "    }"
         if nft_supports_first_dst; then
             echo "    set first_dst_v4 {"

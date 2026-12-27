@@ -34,6 +34,8 @@ etc/config/adshield_status
 etc/config/adshield_family
 etc/config/adshield_custom.conf
 etc/config/clean_dns.conf
+etc/config/clean_dns.disabled
+etc/doanduy_mwan.usage
 etc/config/sms_custom_time.dat
 etc/config/sms_renew_package.dat
 etc/config/sms_renew_dest.dat

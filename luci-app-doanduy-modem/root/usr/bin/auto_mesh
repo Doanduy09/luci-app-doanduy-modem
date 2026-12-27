@@ -3694,13 +3694,16 @@ scan_for_master_mesh() {
 	fi
 
 	# Fallback cho ath11k 5G-Low HE160 khi AP chặn/sót scan (-EBUSY): tạm hạ AP tạo STA ảo dd_scan rồi khôi phục
+	# Tuyệt đối KHÔNG hạ Wi-Fi nếu đang có máy khách kết nối trên radio đó (tránh văng Wi-Fi 5G mỗi 90s ở chế độ chạy ẩn 24/7!)
 	if [ "$need_fb" = "1" ] && [ "${MESH_SCAN_NO_DDSCAN:-0}" != "1" ] && command -v iw >/dev/null 2>&1; then
-		local now_fb last_fb
+		local now_fb last_fb _fb_cd=90 _fb_misses=0
 		now_fb=$(mono_now)
 		last_fb=$(cat /tmp/doanduy_mesh_ddscan_ts 2>/dev/null || echo 0)
-		if [ $((now_fb - ${last_fb:-0})) -ge 90 ] || [ "$now_fb" -lt "${last_fb:-0}" ]; then
+		_fb_misses=$(get_scan_misses 2>/dev/null || echo 0)
+		[ "${_fb_misses:-0}" -gt 10 ] 2>/dev/null && _fb_cd=300
+		if [ $((now_fb - ${last_fb:-0})) -ge "$_fb_cd" ] || [ "$now_fb" -lt "${last_fb:-0}" ]; then
 			echo "$now_fb" > /tmp/doanduy_mesh_ddscan_ts 2>/dev/null || true
-			local phy_dev band
+			local phy_dev band _has_cli _chk_if
 			for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
 				[ "$(uci -q get "wireless.${dev}.disabled")" = "1" ] && continue
 				[ "$(command -v _mesh_radio_drv_type >/dev/null 2>&1 && _mesh_radio_drv_type "$dev" || echo mac80211)" = "mtwifi" ] && continue
@@ -3709,6 +3712,14 @@ scan_for_master_mesh() {
 			[ "$band" = "5g" ] || [ "$band" = "6g" ] || continue
 			phy_dev=$(get_phy_for_radio "$dev")
 			[ -n "$phy_dev" ] || continue
+			_has_cli=0
+			for _chk_if in $(iw dev 2>/dev/null | awk -v p="$phy_dev" '/^phy#/{in_p=($0=="phy#"substr(p,4))} in_p && /Interface /{print $2}'); do
+				if iw dev "$_chk_if" station dump 2>/dev/null | grep -q '^Station '; then
+					_has_cli=1
+					break
+				fi
+			done
+			[ "$_has_cli" = "1" ] && continue
 			iw dev dd_scan del 2>/dev/null || true
 			iw dev 2>/dev/null | awk -v p="$phy_dev" '/^phy#/{in_p=($0=="phy#"substr(p,4))} in_p && /type managed/{found=1} END{exit !found}' && continue
 			wifi down "$dev" >/dev/null 2>&1 || true
@@ -6151,6 +6162,7 @@ configure_roaming_on_user_aps() {
 				_record_ap_field_orig "$iface" "ieee80211r" "$_o11r" "1" || continue
 				_mesh_wops_emit "set ${iface}.ieee80211r=1"
 				_mesh_wops_emit "set ${iface}.ft_over_ds=0"
+				_mesh_wops_emit "set ${iface}.ft_psk_generate_local=1"
 				_mesh_wops_emit "set ${iface}.mobility_domain=${_md}"
 				changed=1
 			fi
@@ -8546,7 +8558,11 @@ _ensure_node_relay_ap_locked() {
 				if [ "$dfs_dead" = "1" ] && [ "$relay_ch" != "149" ] && radio_supports_channel "$radio" 149; then
 					touch "/tmp/doanduy_mesh_dfs_blocked_${radio}"
 					_mesh_wops_emit "set ${radio}.channel=149"
-					case "$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null)" in *160*) _mesh_wops_emit "set ${radio}.htmode=HE80" ;; esac
+					case "$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null)" in
+						EHT160*) _mesh_wops_emit "set ${radio}.htmode=EHT80" ;;
+						VHT160*) _mesh_wops_emit "set ${radio}.htmode=VHT80" ;;
+						*160*) _mesh_wops_emit "set ${radio}.htmode=HE80" ;;
+					esac
 					changed=1
 					log_mesh "Relay Radio $radio ($rap_dfs_if) bị treo DFS trên kênh $relay_ch -> Tự động chuyển về kênh sạch non-DFS 149."
 				fi
@@ -8578,7 +8594,10 @@ _ensure_node_relay_ap_locked() {
 		else
 			[ -n "$_relay_cap_f" ] && rm -f "$_relay_cap_f" 2>/dev/null || true
 			if [ "$changed" = "1" ]; then
-				_mesh_wops_commit "$_MESH_WOPS_FILE" && _mesh_ensure_node_bh_net || true; safe_wifi_reload 0
+				if _mesh_wops_commit "$_MESH_WOPS_FILE"; then
+					_mesh_ensure_node_bh_net || true
+					safe_wifi_reload 0
+				fi
 			else
 				rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
 				_mesh_ensure_node_bh_net || true
@@ -13334,7 +13353,7 @@ EOF
 	fi
 	[ "$_rsc_rlocked" = "1" ] && { command exec 5>&-; } 2>/dev/null || true
 	if _mesh_is_wan_web_exposed; then
-		rm -f /www/mesh_node_info.json /www/mesh_lan_hosts.json 2>/dev/null || true
+		rm -f /www/mesh_node_info.json /www/mesh_lan_hosts.json /www/mesh_topology.json 2>/dev/null || true
 	else
 		[ -L /www/mesh_node_info.json ] || ln -sf /tmp/mesh_node_info.json /www/mesh_node_info.json 2>/dev/null || true
 	fi
@@ -13380,7 +13399,7 @@ EOF
 	[ "$CFG_ENABLED" = "1" ] && [ "$auto_idle" = "false" ] && is_en=true
 	if [ "$auto_idle" = "false" ] && [ "$CFG_ENABLED" = "1" ] && [ "$CFG_MODE" != "standalone" ]; then
 		if [ "$role" = "controller" ]; then
-			if [ "${auth_pcnt:-0}" -eq 0 ]; then
+			if [ "${auth_pcnt:-0}" -eq 0 ] && { [ "${CFG_ALWAYS_ON:-1}" != "1" ] || [ "${pair_rem:-0}" -gt 0 ] || [ -f /tmp/doanduy_mesh_wps_searching ]; }; then
 				searching=true
 			elif [ -f /tmp/doanduy_mesh_wps_searching ]; then
 				local _wbase=0
@@ -13486,7 +13505,11 @@ EOF
 	[ -L "$CACHE_FILE" ] && rm -f "$CACHE_FILE" 2>/dev/null || true
 	mv -f "$_cf2_tmp" "$CACHE_FILE" 2>/dev/null || rm -f "$_cf2_tmp" 2>/dev/null || true
 	fi
-	[ -L /www/mesh_topology.json ] || ln -sf "$CACHE_FILE" /www/mesh_topology.json 2>/dev/null || true
+	if _mesh_is_wan_web_exposed; then
+		rm -f /www/mesh_topology.json 2>/dev/null || true
+	else
+		[ -L /www/mesh_topology.json ] || ln -sf "$CACHE_FILE" /www/mesh_topology.json 2>/dev/null || true
+	fi
 	command -v _try_finalize_pending_ops >/dev/null 2>&1 && _try_finalize_pending_ops
 	update_mesh_led "$searching"
 }
@@ -14516,7 +14539,9 @@ reconcile_once() {
 	fi
 
 	# Chưa ghép Mesh -> Thử onboarding nếu có DOANDUY_MESH_JOIN trước khi dò sóng Chính để không bị kẹt khóa ngẫu nhiên cũ
+	local _did_onboard_try=0
 	if [ "$CFG_MODE" != "controller" ] && { [ "$CFG_MODE" = "node" ] || [ "$_has_usable_hw" != "1" ]; } && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)" != "paired" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1; then
+		_did_onboard_try=1
 		if _mesh_try_join_onboarding; then
 			get_mesh_cfg
 		fi
@@ -14526,7 +14551,7 @@ reconcile_once() {
 		log_mesh "Phát hiện sóng tối ưu ($FOUND_MESH_SSID tầng $FOUND_MESH_TIER kênh $FOUND_MESH_CHAN trên ${FOUND_MESH_RADIO:-auto} BSSID $FOUND_MESH_BSSID) -> Tự động ghép làm Router Phụ!"
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
-	elif { [ "$CFG_MODE" = "node" ] || [ "$_has_usable_hw" != "1" ]; } && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding && scan_for_master_mesh; then
+	elif [ "$_did_onboard_try" != "1" ] && { [ "$CFG_MODE" = "node" ] || [ "$_has_usable_hw" != "1" ]; } && command -v _mesh_try_join_onboarding >/dev/null 2>&1 && _mesh_try_join_onboarding && scan_for_master_mesh; then
 		is_epoch_current "$my_epoch" || return 0
 		rm -f "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE"
 		apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"
@@ -15196,10 +15221,12 @@ run_daemon() {
 			role=$(get_active_role)
 			if [ "$role" = "searching_node" ]; then
 				misses=$(get_scan_misses)
-				if [ "$misses" -gt 20 ]; then
-					sleep 30
+				if [ "$misses" -gt 40 ]; then
+					sleep 90
+				elif [ "$misses" -gt 20 ]; then
+					sleep 45
 				elif [ "$misses" -gt 10 ]; then
-					sleep 12
+					sleep 15
 				else
 					sleep 4
 				fi

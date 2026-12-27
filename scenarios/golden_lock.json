@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T06:05:12.640Z",
+      "verified_at": "2026-12-27T15:54:21.195Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -46,7 +46,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark": {
-          "sha256": "f67c9024f699b5b9a38a1c900ec488be4cfd8140956ef8744501f95c420bdc91",
+          "sha256": "66e8b532827682bc28daf1ded9320bbe959e89e98668ec335d2668b39943482c",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_access": {
@@ -66,7 +66,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_access": {
-          "sha256": "8673cd9c0745b976add5a631a058e5b595f6d540e1edfdb920e3a2e00577c022",
+          "sha256": "e4c5920fb3be106e3b5ffa9d7a926d5c88db7ca9a0b33b3b9acac1d191207b9d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh": {
@@ -78,11 +78,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh": {
-          "sha256": "b85369ad9377b6097c50cf61148225be03695e4859c88467a07fdbd9e10a97bc",
+          "sha256": "1bd5f5edfc9fc913af49020354be5afec585cafe76990cfbbdabd50f50140373",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh": {
-          "sha256": "3bad8ee8737693e908978ac4a525c1918a33a06a071b351cd7728520558ad6ea",
+          "sha256": "ac7864ae623b0d7098902fbbd8bcd154c58863e7e38d67abfadfb44a23dae8ff",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
@@ -94,7 +94,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
-          "sha256": "0e9382dfbe0ffe218ec59dce4895f2876581d05b67b4e2dde48511f918a0ed4f",
+          "sha256": "297704fdc1f8e42f4cd9d7ab49030dad8b11fedf5e78d217aee6c44032fe2ec3",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_udp_relay.lua": {
@@ -135,7 +135,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T06:05:38.822Z",
+      "verified_at": "2026-12-27T15:50:39.031Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -158,7 +158,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "977b0eb683e7a70820c98e38f897684692e4e176098a0d76da30a49a613aed8b",
+          "sha256": "dee1bb27552aa087284422dd7d0e30b57dd35cd4aa4506032b518a210333e636",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -170,7 +170,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "d5bdd508438732c472a8a2ce5c097422880e5ad04856ddca579f98343bb2170e",
+          "sha256": "bd79a3960ef507d27b22f522f732a72361334cbeeb0926cb1d57e0659e20a7de",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -215,7 +215,7 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T10:32:49.381Z",
+      "verified_at": "2026-12-27T15:55:06.999Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
@@ -223,7 +223,7 @@
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sms.js": {
-          "sha256": "2197f8ec27303e1f396f23fa30275036317f171e59c8772a90cbe722b36bcfc0",
+          "sha256": "4ad913029a5e936016305bfff8d62b9aa85b3bbbc46edfe907ade9371dd4c591",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh": {
@@ -235,7 +235,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua": {
-          "sha256": "f2746907de52301be57e0b629781e11f9291355f5bd9a599e2f5b1b824a637af",
+          "sha256": "276676e0d6bd25cea3d161287faeee6c19185049b3f504d8fd7e935becd55502",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mbim_qmi_sms.lua": {
@@ -243,11 +243,11 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.sim": {
-          "sha256": "c93b1756d2c1da9b5e67b06cf0e103ddf889c1f7ed4e8499ee6deb1a08c1cf7d",
+          "sha256": "c5e58fdb3c9367653f591741c83c353576ebc915ef40d69db5e812929acfecfa",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "9338826a215d4df4648fd4b1c7f74656c61aa1b87b0d366ced216cc6f54e1616",
+          "sha256": "6d2a29163c9c2ddb468912d6a97c6c4eedc5b1f5ab2e360412a4f9f476f82ae7",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -280,7 +280,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T10:33:27.798Z",
+      "verified_at": "2026-12-27T15:55:47.270Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -288,7 +288,7 @@
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js": {
-          "sha256": "8c686d51d39c3cfed5fb6e53a20fe5a405f84f5f821d27217239aa9643662a29",
+          "sha256": "8d8b3d8ed59d2b26387cc0dcb1e16788a271d9c836f7fc0edb52b51f7fb9b32a",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/view/status/include/11_modem.js": {
@@ -316,7 +316,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl": {
-          "sha256": "7bb87497a77f5c6778897c8f3e9ef399b4fd8e8babba4f21c90a1fbdb7c51cc8",
+          "sha256": "50b9e7497d0b59ddf16ec341d0eafac7a4f2aa7e237730c58aa8101b7a863fb1",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/README.md": {
@@ -349,14 +349,14 @@
       "title": "Nhóm 04: Telegram Đa Bot, AI Sentinel, Kho Key Đa Tài Khoản & Kết Nối Từ Xa",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T09:19:30.195Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-27T15:51:58.325Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/04-sentinel-telegram-remote/check-camera-sentinel.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_sentinel.js": {
-          "sha256": "bcb3a9133dc973158d5ab0f71a93a36baefa7eaf0975af431064702d7eec2721",
+          "sha256": "0de6cc1458a254c8eeb5fbde588f631c0bfaf57e535484a219e9c5f7cdf7005e",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/init.d/cloud_cam_nvr": {
@@ -372,7 +372,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cctv_bot_daemon.sh": {
-          "sha256": "2c55a58f90672e53b8caa151c7e8b8257b0724605235288080f826128c665c68",
+          "sha256": "a85ada7ae3a3683a83b61373bb70f86c35d416819ad3cfd6f3721241f09b999d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/cloud_cam_recorder_daemon.sh": {
@@ -380,7 +380,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh": {
-          "sha256": "a3f2efeee16f95519a5491db2768003dc533d670d11e4b45b40e8dd9c220e1b0",
+          "sha256": "e81b89a84c23e38ace1f0cd0e2ede90aa22debfa3bd67b77627830e698067aed",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/remote_web_tunnel.sh": {
@@ -388,11 +388,11 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/send_telegram": {
-          "sha256": "1ed1e92ea62f7b2aa6cac947c92d43fb49d4f36d4eaae1dabed1a59babf40669",
+          "sha256": "3ec5b2c403decce8a36e7bf986807ce0146691bdeaaaf1fcb0ebbb26abe8d749",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.remote": {
-          "sha256": "9f32bb35062769281c81c2a538b32a1f7d99254ffff0798aa62f5b40e5bd95a9",
+          "sha256": "fba3e4e02b37644e5af9c7d8dbaebd5f3a639b3c495d8e1ce8b645ac150887f4",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.vault": {
@@ -425,7 +425,7 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T06:07:01.618Z",
+      "verified_at": "2026-12-27T15:52:03.566Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
@@ -440,19 +440,19 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/adshield": {
-          "sha256": "1274d47520f9c5f5770959534726727a28be940757f3518d6170e98e52b22cec",
+          "sha256": "1c147a05b6db68daa4467a33f6c80a45f9a9feb790e72ebe7ccf3c41bf5d2720",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/clean_dns.sh": {
-          "sha256": "5dd4c04a4e9f19fa33ffbf14f71656c80ae297aa2a071d1d76d3643702201bd2",
+          "sha256": "287207b16fb8a2db949558a3160b4e43057089c7ad500cc35e170618249052de",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "27aea32a5647e3ba2a7ca4db0da310978da6f7b2c3b34da176c2a076401d2b42",
+          "sha256": "080b69a532b72399d2033a9d7910de5e67952671f2684f01949b044925f9b2e9",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh": {
-          "sha256": "136a02a786b59ddfc4a55d31a2d575db877e6d4fe08129fd1c234f4fe00f4775",
+          "sha256": "67ef48cb01201b7afb42331581dd001c30934ccd63c167de6e353bc0f00f22e6",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/logall": {
@@ -464,7 +464,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.adshield": {
-          "sha256": "ec3cedd870899eabc0beda472fad0d9c4f50bd28349a5893fdd4436151dcbe4a",
+          "sha256": "1dfa0097d98ce7dd4bdf2199564ecbe29f3b763b4d912f2d47bd41205483717b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.opt": {
@@ -505,18 +505,18 @@
       "title": "Nhóm 06: Nhà Thông Minh Tự Nhận Diện IP, Thiết Bị Vô Hạn, S06 IR & Voice ESP32",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-19T09:19:30.201Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-27T15:52:11.254Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/06-smarthome/check-smarthome.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome.js": {
-          "sha256": "597442e063ea4c903e1833d7846aa5c0b0c6474ad8ecfb39a62623a7e16b3761",
+          "sha256": "3e47bf6b4dbacff120b7c4714cceb77461c94ba59d99bc357b8464f9f1d5a158",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/smarthome_modal.js": {
-          "sha256": "e7a778071c8e01c5c9a48e7d2e93c7f1d7c9b4a78bbe742c85467711c2e5131c",
+          "sha256": "2828eb841ad4c198a08d289355b3d82966df4f97059772e0d5129f6191e02826",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/ac_ir_protocols.lua": {
@@ -577,7 +577,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T11:27:02.780Z",
+      "verified_at": "2026-12-27T15:52:22.383Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -596,7 +596,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "9187d57c5a7a66bcb1bef2c6c6479b9344f1243d40f462607862950b3bf4971c",
+          "sha256": "7634e09e44e69e4f8eca11d8b2f11ebeeeb33e0cb0e7e57175e3312b10be44e6",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -604,7 +604,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh": {
-          "sha256": "1f21f134f117fc0f0aa702e0bfbdcb1276b7cf46bfaab91ccf89cda3ad151535",
+          "sha256": "d76b948622dff0ce842aa0a44f3c306a0e109352c7a4480006140e00fb69d5f9",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/README.md": {
@@ -625,14 +625,14 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T11:27:08.655Z",
+      "verified_at": "2026-12-27T15:52:28.397Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/pw_hub.js": {
-          "sha256": "6fe896bf6c6ad503de7aafb84ac184d53c60aa94a1517fae1822afc2828fef61",
+          "sha256": "efbeb87800a020d55bfe0c0b5db62475c7fd7fa27b0d69c2ee28606d9ab5469d",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mwan.js": {
@@ -652,19 +652,19 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "9187d57c5a7a66bcb1bef2c6c6479b9344f1243d40f462607862950b3bf4971c",
+          "sha256": "7634e09e44e69e4f8eca11d8b2f11ebeeeb33e0cb0e7e57175e3312b10be44e6",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
-          "sha256": "27aea32a5647e3ba2a7ca4db0da310978da6f7b2c3b34da176c2a076401d2b42",
+          "sha256": "080b69a532b72399d2033a9d7910de5e67952671f2684f01949b044925f9b2e9",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "6e33852df78a0994bb4da51c298452e6e35f68f03caa9b6d288028dba52f7096",
+          "sha256": "d9c227032c7c1ea669081bf10714556da4acd6bff44f28a60bc98f62bcef687d",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
-          "sha256": "df386d7f7ca258dbe38021b16b43bcb973b42947600efb2b933d0ed8546912e7",
+          "sha256": "83bc47772046a7c2da79aec46ce3824e4b6a307926e4c6b9bdcc435ffd6112ed",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/passwall_vless.lua": {
@@ -672,7 +672,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan": {
-          "sha256": "2b4a17447644e72f4f21999e886c904d597f0d1b95581aacffb476a6ce782fc0",
+          "sha256": "1e8cee3427064d62c092ae8da61e62663bbf0ee3d4372817b5cdbcdb391c5289",
           "mode": "100755"
         },
         "scenarios/08-multiwan/README.md": {
@@ -693,7 +693,7 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T02:35:00.834Z",
+      "verified_at": "2026-12-27T15:57:06.306Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
@@ -716,27 +716,27 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/lib/upgrade/keep.d/luci-app-doanduy-modem": {
-          "sha256": "cb0764a65a99259e17eed9a04d9f740e3c57d213b4c60f329ba656752a104680",
+          "sha256": "7175419501677cbbe899aa59396c5ebdaac6dad434e8976f9477fc9b61180b18",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "859cc269369c765b1d8bde5c11b4da710c683f4643327e15181fed2e0703676f",
+          "sha256": "6a374cc14bf8138d085cdbce14fbb01828d9d840b51d1c720d2a8732d8882d09",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {
-          "sha256": "42c9b1acba8780830d21deb2be46cee568c4014744a27df92d8e21eb1937f9e2",
+          "sha256": "62e86f8a78e047a23893b0998eb64740fde80cb47656dd056b7966c32d9b9dec",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_cgi_guard.sh": {
-          "sha256": "f4c8c9b0583be73bdc88484f8f4b20f1175edcedcf379184c26cf1c3cfc2fe2e",
+          "sha256": "92d99f9a5d77668f616a85756c41eaaf0b26f87592eea083cf696d30fcbc1c18",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota": {
-          "sha256": "d0b0ff4bc01ff99760f157545f4562f576b306e11286df7537dc781f3a87acf9",
+          "sha256": "3bf62785035f17e2c1cd504473aaa266164837fd8b5fd7f4b7b8ac8f1be03983",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota": {
-          "sha256": "277ca4c90807c8e8ec28b2e51ff826fe33c2c9e1cfb444f61447d274df50d6fc",
+          "sha256": "7891120556b6d73a9ed17767170cb8d8281d6cd35f6cbbbe7af41a88caf4d50f",
           "mode": "100755"
         },
         "scenarios/09-ota/README.md": {
@@ -765,7 +765,7 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T02:35:00.891Z",
+      "verified_at": "2026-12-27T15:57:06.366Z",
       "verified_on": "executed-checks",
       "checks": [],
       "files": {
@@ -782,7 +782,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/Makefile": {
-          "sha256": "3c31359c3ff80eeac718bd9afd07c41443f0f0ad4753cbaa900ba417f8d5e604",
+          "sha256": "1aa08b70934556e061b294b149a9a920f6d1df36f453e1e7368ca91a84f51071",
           "mode": "100644"
         },
         "scenarios/golden_lock.mjs": {

@@ -416,10 +416,11 @@ return baseclass.extend({
                 drvSel.appendChild(E('option', { value: d.key, selected: (d.key === prof.suggested_driver) ? 'selected' : null }, d.label));
             });
 
+            var isTuyaAuto = (drvSel.value === 'tuya_switch' || prof.suggested_driver === 'tuya_ir' || (prof.target_type === 'controller' && prof.driver === 'tuya_ir'));
             var tuyaDidIn = E('input', { type: 'text', class: 'cbi-input-text', value: (prof.meta && prof.meta.tuya_device_id) || '', placeholder: 'Device ID', style: 'width: 100%; box-sizing: border-box;' });
             var tuyaKeyIn = E('input', { type: 'password', class: 'cbi-input-text', placeholder: 'Local Key 16 ký tự', style: 'width: 100%; box-sizing: border-box;' });
             var tuyaDpIn  = E('input', { type: 'text', class: 'cbi-input-text', value: '1', placeholder: '1, 2, 3...', style: 'width: 100%; box-sizing: border-box;' });
-            var tuyaBox = E('div', { style: 'display: ' + (drvSel.value === 'tuya_switch' ? 'grid' : 'none') + '; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 8px;' }, [
+            var tuyaBox = E('div', { style: 'display: ' + (isTuyaAuto ? 'grid' : 'none') + '; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 8px;' }, [
                 E('div', {}, [ E('div', { style: 'font-size: 11px; font-weight: 700;' }, 'Tuya Device ID'), tuyaDidIn ]),
                 E('div', {}, [ E('div', { style: 'font-size: 11px; font-weight: 700;' }, 'Local Key (16 ký tự)'), tuyaKeyIn ]),
                 E('div', {}, [ E('div', { style: 'font-size: 11px; font-weight: 700;' }, 'Kênh (DP)'), tuyaDpIn ])

@@ -47,7 +47,11 @@ _key=$(uci -q get doanduy_mesh.mesh.key 2>/dev/null || true)
 _now=$(date +%s)
 _diff=$((_now - _ts))
 [ "$_diff" -lt 0 ] && _diff=$((- _diff))
-[ "$_diff" -le 90 ] || { echo '{"error":"stale_timestamp"}'; exit 0; }
+_pre_ntp_ro=0
+if [ "${_now:-0}" -lt 1700000000 ] 2>/dev/null && [ "${_ts:-0}" -ge 1700000000 ] 2>/dev/null; then
+	case "$_act" in status|vitals|check_cached) _pre_ntp_ro=1 ;; esac
+fi
+[ "$_diff" -le 90 ] || [ "$_pre_ntp_ro" = "1" ] || { echo '{"error":"stale_timestamp"}'; exit 0; }
 
 _exp=$(printf 'ddota-v1|%s|%s|%s|%s' "$_key" "$_act" "$_ts" "$_nonce" | sha256sum | awk '{print tolower($1)}')
 [ "$_exp" = "$_sig" ] || { echo '{"error":"invalid_sig"}'; exit 0; }
@@ -58,7 +62,14 @@ if [ -L "$_ota_npdir" ] || [ -L "$_ota_ndir" ] || ! (umask 077; mkdir -p -m 0700
 	echo '{"error":"nonce_store_err"}'
 	exit 0
 fi
-find "$_ota_ndir" -mindepth 1 -maxdepth 1 -mmin +5 -exec rm -rf {} + 2>/dev/null || true
+if ! find "$_ota_ndir" -mindepth 1 -maxdepth 1 -mmin +5 -exec rm -rf {} + 2>/dev/null; then
+	for _nd in "$_ota_ndir"/*; do
+		[ -d "$_nd" ] || continue
+		_nts="${_nd##*/}"; _nts="${_nts%%_*}"
+		case "$_nts" in ''|*[!0-9]*) rm -rf "$_nd" 2>/dev/null || true; continue ;; esac
+		[ "$_now" -ge 1700000000 ] 2>/dev/null && [ $((_now - _nts)) -gt 300 ] && rm -rf "$_nd" 2>/dev/null || true
+	done
+fi
 mkdir "${_ota_ndir}/${_nonce}" 2>/dev/null || { echo '{"error":"replay_detected"}'; exit 0; }
 
 _ota_bin="${DOANDUY_OTA_BIN:-/usr/bin/doanduy_ota}"

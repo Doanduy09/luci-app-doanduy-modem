@@ -61,8 +61,8 @@ case "$1" in
 				if [ "$(cat /etc/config/adshield_status 2>/dev/null | tr -d ' \r\n')" = "0" ]; then
 					echo '{"success":false,"message":"Micro AdShield đang tắt — hãy bật AdShield trước khi cập nhật bộ lọc."}'
 				elif command -v flock >/dev/null 2>&1; then
-					mkdir -p /var/run 2>/dev/null
-					exec 8>/var/run/adshield.lock
+					mkdir -p /var/lock 2>/dev/null
+					exec 8>/var/lock/doanduy_adshield.lock
 					if ! flock -n 8 2>/dev/null; then
 						{ command exec 8>&-; } 2>/dev/null || true
 						echo '{"success":false,"busy":true,"message":"Quá trình cập nhật Micro AdShield đang diễn ra, vui lòng chờ..."}'

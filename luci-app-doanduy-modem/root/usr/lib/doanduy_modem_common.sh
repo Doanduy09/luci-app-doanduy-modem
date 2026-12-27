@@ -1189,53 +1189,78 @@ dd_traffic_sample() {
 	[ -n "$rx" ] || rx=0
 	[ -n "$tx" ] || tx=0
 	mkdir -p "$ram_dir" 2>/dev/null || return 1
-	today="${DD_TRAFFIC_DATE:-$(date +%Y-%m-%d 2>/dev/null || echo 1970-01-01)}"
-	month=$(printf '%s' "$today" | cut -c1-7)
 	now_ep=$(date +%s 2>/dev/null || echo 0)
+	case "$now_ep" in ''|*[!0-9]*) now_ep=0 ;; esac
+	local _ntp_ok=0
+	if [ -n "${DD_TRAFFIC_DATE:-}" ]; then
+		today="$DD_TRAFFIC_DATE"
+		_ntp_ok=1
+	else
+		today=$(date +%Y-%m-%d 2>/dev/null || echo 1970-01-01)
+		[ "$now_ep" -ge 1735689600 ] 2>/dev/null && _ntp_ok=1
+	fi
+	month=$(printf '%s' "$today" | cut -c1-7)
 	local ram_st="${ram_dir}/stats_${safe_k}"
 	local pst_st="${pst_dir}/stats_${safe_k}"
 	local cur_f="${ram_dir}/last_${safe_k}"
 	local fl_f="${ram_dir}/flush_${safe_k}"
-	if [ ! -f "$ram_st" ] && [ -f "$pst_st" ]; then
-		cp -f "$pst_st" "$ram_st" 2>/dev/null || true
-	fi
-	if [ -r "$ram_st" ]; then
-		IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "$ram_st" 2>/dev/null || true
-	fi
-	case "$d_rx" in ''|*[!0-9]*) d_rx=0 ;; esac
-	case "$d_tx" in ''|*[!0-9]*) d_tx=0 ;; esac
-	case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
-	case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
-	if [ "$d_date" != "$today" ]; then
-		d_date="$today"; d_rx=0; d_tx=0; rolled=1
-	fi
-	if [ "$m_date" != "$month" ]; then
-		m_date="$month"; m_rx=0; m_tx=0; rolled=1
-	fi
-	if [ -r "$cur_f" ]; then
-		IFS='|' read -r prev_rx prev_tx < "$cur_f" 2>/dev/null || true
-		case "$prev_rx" in ''|*[!0-9]*) prev_rx="" ;; esac
-		case "$prev_tx" in ''|*[!0-9]*) prev_tx="" ;; esac
-	fi
-	if [ -n "$prev_rx" ] && [ -n "$prev_tx" ]; then
-		drx=$(awk -v c="$rx" -v p="$prev_rx" 'BEGIN{printf "%.0f", (c>=p ? c-p : c)}')
-		dtx=$(awk -v c="$tx" -v p="$prev_tx" 'BEGIN{printf "%.0f", (c>=p ? c-p : c)}')
-		d_rx=$(awk -v a="$d_rx" -v b="$drx" 'BEGIN{printf "%.0f", a+b}')
-		d_tx=$(awk -v a="$d_tx" -v b="$dtx" 'BEGIN{printf "%.0f", a+b}')
-		m_rx=$(awk -v a="$m_rx" -v b="$drx" 'BEGIN{printf "%.0f", a+b}')
-		m_tx=$(awk -v a="$m_tx" -v b="$dtx" 'BEGIN{printf "%.0f", a+b}')
-	fi
-	printf '%s|%s\n' "$rx" "$tx" > "${cur_f}.tmp.$$" 2>/dev/null && mv -f "${cur_f}.tmp.$$" "$cur_f" 2>/dev/null || rm -f "${cur_f}.tmp.$$" 2>/dev/null
-	printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${ram_st}.tmp.$$" 2>/dev/null && mv -f "${ram_st}.tmp.$$" "$ram_st" 2>/dev/null || rm -f "${ram_st}.tmp.$$" 2>/dev/null
-	[ -r "$fl_f" ] && last_fl=$(tr -cd '0-9' < "$fl_f" 2>/dev/null || echo 0)
-	case "$last_fl" in ''|*[!0-9]*) last_fl=0 ;; esac
-	if [ "$force_flush" = "1" ] || [ "$rolled" = "1" ] || [ "$last_fl" -eq 0 ] || [ $((now_ep - last_fl)) -ge 900 ]; then
-		if mkdir -p "$pst_dir" 2>/dev/null; then
-			printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${pst_st}.tmp.$$" 2>/dev/null && \
-				mv -f "${pst_st}.tmp.$$" "$pst_st" 2>/dev/null || rm -f "${pst_st}.tmp.$$" 2>/dev/null
-			printf '%s\n' "$now_ep" > "$fl_f" 2>/dev/null || true
+	local _lk_f="${ram_dir}/lock_${safe_k}"
+	(
+		if command -v flock >/dev/null 2>&1; then
+			_fw=0
+			while ! flock -x -n 9 2>/dev/null; do
+				_fw=$((_fw + 1))
+				[ "$_fw" -ge 10 ] && exit 0
+				usleep 200000 2>/dev/null || sleep 1
+			done
 		fi
-	fi
+		if [ ! -f "$ram_st" ] && [ -f "$pst_st" ]; then
+			cp -f "$pst_st" "$ram_st" 2>/dev/null || true
+		fi
+		if [ -r "$ram_st" ]; then
+			IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "$ram_st" 2>/dev/null || true
+		fi
+		case "$d_rx" in ''|*[!0-9]*) d_rx=0 ;; esac
+		case "$d_tx" in ''|*[!0-9]*) d_tx=0 ;; esac
+		case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
+		case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
+		if [ "$_ntp_ok" = "1" ]; then
+			if [ "$d_date" != "$today" ]; then
+				d_date="$today"; d_rx=0; d_tx=0; rolled=1
+			fi
+			if [ "$m_date" != "$month" ]; then
+				m_date="$month"; m_rx=0; m_tx=0; rolled=1
+			fi
+		else
+			[ -n "$d_date" ] || d_date="$today"
+			[ -n "$m_date" ] || m_date="$month"
+		fi
+		if [ -r "$cur_f" ]; then
+			IFS='|' read -r prev_rx prev_tx < "$cur_f" 2>/dev/null || true
+			case "$prev_rx" in ''|*[!0-9]*) prev_rx="" ;; esac
+			case "$prev_tx" in ''|*[!0-9]*) prev_tx="" ;; esac
+		fi
+		if [ -n "$prev_rx" ] && [ -n "$prev_tx" ]; then
+			IFS='|' read -r d_rx d_tx m_rx m_tx <<EOF_TRK
+$(awk -v rx="$rx" -v tx="$tx" -v prx="$prev_rx" -v ptx="$prev_tx" -v dr="$d_rx" -v dt="$d_tx" -v mr="$m_rx" -v mt="$m_tx" 'BEGIN{
+	drx = (rx >= prx ? rx - prx : rx);
+	dtx = (tx >= ptx ? tx - ptx : tx);
+	printf "%.0f|%.0f|%.0f|%.0f\n", dr + drx, dt + dtx, mr + drx, mt + dtx;
+}')
+EOF_TRK
+		fi
+		printf '%s|%s\n' "$rx" "$tx" > "${cur_f}.tmp.$$" 2>/dev/null && mv -f "${cur_f}.tmp.$$" "$cur_f" 2>/dev/null || rm -f "${cur_f}.tmp.$$" 2>/dev/null
+		printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${ram_st}.tmp.$$" 2>/dev/null && mv -f "${ram_st}.tmp.$$" "$ram_st" 2>/dev/null || rm -f "${ram_st}.tmp.$$" 2>/dev/null
+		[ -r "$fl_f" ] && last_fl=$(tr -cd '0-9' < "$fl_f" 2>/dev/null || echo 0)
+		case "$last_fl" in ''|*[!0-9]*) last_fl=0 ;; esac
+		if [ "$_ntp_ok" = "1" ] && { [ "$force_flush" = "1" ] || [ "$rolled" = "1" ] || [ "$last_fl" -eq 0 ] || [ $((now_ep - last_fl)) -ge 900 ]; }; then
+			if mkdir -p "$pst_dir" 2>/dev/null; then
+				printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${pst_st}.tmp.$$" 2>/dev/null && \
+					mv -f "${pst_st}.tmp.$$" "$pst_st" 2>/dev/null || rm -f "${pst_st}.tmp.$$" 2>/dev/null
+				printf '%s\n' "$now_ep" > "$fl_f" 2>/dev/null || true
+			fi
+		fi
+	) 9>"$_lk_f"
 	return 0
 }
 

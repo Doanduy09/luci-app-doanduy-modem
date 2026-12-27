@@ -1285,6 +1285,7 @@ disable_clean_dns() {
         fi
         [ "$_legacy_cleaned" -eq 1 ] && rm -f "$LEGACY_UCI_PROV_FILE" 2>/dev/null || true
         rm -rf "$bk_dir" 2>/dev/null || true
+        touch "${PERM_CONF%.conf}.disabled" 2>/dev/null || true
         return 0
     }
     with_dnsmasq_lock _disable_clean_dns_locked || return 1
@@ -1313,6 +1314,7 @@ status_doh_shield() {
 
 case "$1" in
     on|enable|start)
+        rm -f "${PERM_CONF%.conf}.disabled" 2>/dev/null || true
         enable_clean_dns
         ;;
     off|disable|stop)
@@ -1333,6 +1335,7 @@ case "$1" in
         ;;
     restore_boot)
         is_mesh_l2_paused && exit 0
+        [ -f "${PERM_CONF%.conf}.disabled" ] && exit 0
         if [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null)" = "1" ] || [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null)" = "1" ]; then
             exit 0
         fi

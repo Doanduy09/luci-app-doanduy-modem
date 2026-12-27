@@ -1004,9 +1004,14 @@ case "$1" in
 				[ -n "$_exec_ack" ] && [ ! -L "$_exec_ack" ] && rm -f "$_exec_ack" 2>/dev/null || true
 				[ -n "$_admit_ack" ] && [ ! -L "$_admit_ack" ] && rm -f "$_admit_ack" 2>/dev/null || true
 				if [ "$_spawn_bad" -eq 1 ] || [ "$_admit_ok" -ne 1 ]; then
+					[ -n "$_slog" ] && [ ! -L "$_slog" ] && rm -f "$_slog" 2>/dev/null || true
 					echo '{"status":"error","code":"spawn_failed","message":"Không thể nhận khóa gia hạn SMS (đang có tiến trình gia hạn khác chạy hoặc khởi chạy thất bại)!"}'
 					exit 0
 				fi
+				# Prune previous manual test log files (keep only current run) so tmpfs never leaks
+				for _old_sl in /tmp/.sms_manual_test.*; do
+					[ -f "$_old_sl" ] && [ "$_old_sl" != "$_slog" ] && rm -f "$_old_sl" 2>/dev/null || true
+				done
 				json_init
 				json_add_string "status" "success"
 				json_add_string "package" "$pkg"
@@ -1154,7 +1159,7 @@ case "$1" in
 				# ICCID-keyed Circuit Breaker (never credits another SIM!)
 				cb_ready=1
 				if [ -n "$active" ]; then
-					if [ -f "/tmp/sms_scheduled_sent_${today}_${active}" ]; then
+					if [ -f "/var/run/doanduy/sms_scheduled_sent_${today}_${active}" ] || [ -f "/tmp/sms_scheduled_sent_${today}_${active}" ]; then
 						cb_ready=0
 					elif [ "$tx_date" = "$today" ] && [ "$tx_iccid" = "$active" ]; then
 						case "$tx_phase" in

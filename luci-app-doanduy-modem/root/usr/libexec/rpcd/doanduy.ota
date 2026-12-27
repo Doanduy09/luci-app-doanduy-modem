@@ -24,9 +24,9 @@ _ota_health() {
 	for tool in arping bridge stty; do
 		command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
 	done
-	if [ -d /sys/module/nf_tables_bridge ] || [ -d /sys/module/nft_bridge ]; then
+	if [ -d /sys/module/nf_tables_bridge ] || [ -d /sys/module/nft_bridge ] || [ -d /sys/module/nft_meta_bridge ] || [ -d /sys/module/nft_reject_bridge ]; then
 		bridge=loaded
-	elif [ -f "/lib/modules/$(uname -r)/nf_tables_bridge.ko" ]; then
+	elif ls "/lib/modules/$(uname -r)"/nf_tables_bridge.ko* "/lib/modules/$(uname -r)"/nft_meta_bridge.ko* "/lib/modules/$(uname -r)"/nft_reject_bridge.ko* >/dev/null 2>&1; then
 		bridge=installed
 	fi
 	tmp=$(df -Pk /tmp 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/ {print $4}')

@@ -37,8 +37,8 @@ var callSetGnssState      = rpc.declare({ object: 'luci.sms-status', method: 'se
 var callSoftBusRebind     = rpc.declare({ object: 'luci.sms-status', method: 'softBusRebind', params: ['iface', 'expected_card_id', 'port', 'expected_gen_tag'], expect: { } });
 var callGetCardNetConfig  = rpc.declare({ object: 'luci.sms-status', method: 'getCardNetConfig', params: ['iface'], expect: { } });
 var callSaveCardNetConfig = rpc.declare({ object: 'luci.sms-status', method: 'saveCardNetConfig', params: ['iface', 'apn', 'pdptype', 'mtu'], expect: { } });
-var callGetRfStatus       = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', expect: { } });
-var callChangeIMEI        = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id'] });
+var callGetRfStatus       = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', params: ['iface', 'port'], expect: { } });
+var callChangeIMEI        = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id', 'iface', 'port'] });
 var callRestoreIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
 var callSetTTL            = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
 

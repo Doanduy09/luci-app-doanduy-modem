@@ -1043,7 +1043,7 @@ dd_usb_mode_cmd() {
 			local fv=""
 			case "$sub:$mode" in
 				mediatek:rndis) fv=41 ;; mediatek:mbim) fv=40 ;;
-				*:qmi) fv=17 ;; *:mbim) fv=18 ;; *:ecm) fv=18 ;; *:rndis) fv=24 ;; *:ncm) fv=36 ;;
+				*:qmi) fv=17 ;; *:mbim) fv=30 ;; *:ecm) fv=18 ;; *:rndis) fv=24 ;; *:ncm) fv=36 ;;
 				*) return 1 ;;
 			esac
 			printf 'AT+GTUSBMODE?|AT+GTUSBMODE=%s|1\n' "$fv"
@@ -1067,7 +1067,7 @@ dd_usb_mode_cmd() {
 		sierra)
 			local sr=""
 			case "$mode" in
-				mbim) sr=1,1,8 ;; qmi) sr=1,1,9 ;;
+				mbim) sr=1,1,100D ;; qmi) sr=1,1,10D ;;
 				*) return 1 ;;
 			esac
 			printf 'AT!USBCOMP?|AT!USBCOMP=%s|1\n' "$sr"

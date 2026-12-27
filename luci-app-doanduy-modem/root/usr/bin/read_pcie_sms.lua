@@ -942,8 +942,13 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
 
     local rem_bytes = #bytes - pos + 1
     local req_bytes = (alphabet == 0) and math.ceil(udl * 7 / 8) or udl
-    -- Require exact payload byte count (no truncated AND no excess trailing bytes beyond UDL!)
-    if rem_bytes ~= req_bytes then return nil, "malformed" end
+    -- Reject truncated PDUs or non-0xFF garbage trailing bytes (allow standard 0xFF SIM record padding)
+    if rem_bytes < req_bytes then return nil, "malformed" end
+    if rem_bytes > req_bytes then
+        for p_pad = pos + req_bytes, #bytes do
+            if bytes[p_pad] ~= 0xFF then return nil, "malformed" end
+        end
+    end
 
     local ref, part, parts, udh_iei = nil, nil, nil, nil
     local udhl = 0
@@ -991,7 +996,16 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
         local start_u = udhi and (pos + 1 + udhl) or pos
         local end_u = pos + udl - 1
         local raw = {}
-        for j = start_u, end_u do raw[#raw + 1] = string.char(bytes[j]) end
+        for j = start_u, end_u do
+            local bv = bytes[j]
+            if bv >= 32 and bv <= 126 then
+                raw[#raw + 1] = string.char(bv)
+            elseif bv == 9 or bv == 10 or bv == 13 then
+                raw[#raw + 1] = string.char(bv)
+            else
+                raw[#raw + 1] = string.format("\\x%02X", bv)
+            end
+        end
         body = table.concat(raw)
     end
 

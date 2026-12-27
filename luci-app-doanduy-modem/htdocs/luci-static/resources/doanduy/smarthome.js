@@ -325,8 +325,8 @@ return baseclass.extend({
                         E('span', { style: 'font-weight: 800; font-size: 13px; color: ' + (camOn ? '#047857' : '#b91c1c') + ';' }, [ camOn ? '📹 Sẵn sàng trên LAN' : '🔴 Chưa phản hồi' ]),
                         E('div', { style: 'display: flex; gap: 6px; flex-wrap: wrap;' }, [
                             dev.web_url ? mkBtn('🌐 Mở Camera', 'background: #2563eb; color: #fff; border-color: #2563eb; font-size: 12px;', function() {
-                                if (dev.web_url_redacted) {
-                                    ui.addNotification(null, E('p', ['🔒 URL Camera có chứa thông tin xác thực đã bị ẩn — vui lòng chỉnh sửa URL sạch (không chứa token/mật khẩu) trước khi mở!']), 'warning');
+                                if (dev.web_url_redacted || !/^https?:\/\//i.test(String(dev.web_url || ''))) {
+                                    ui.addNotification(null, E('p', ['🔒 URL Camera không hợp lệ hoặc chứa thông tin xác thực đã bị ẩn — vui lòng dùng URL http(s) sạch trước khi mở!']), 'warning');
                                     return;
                                 }
                                 window.open(dev.web_url, '_blank', 'noopener');
@@ -446,10 +446,10 @@ return baseclass.extend({
                             var btnWrap = E('div', { style: 'display: inline-flex; align-items: center; gap: 2px;' }, [
                                 mkBtn((act.icon ? (act.icon + ' ') : '') + act.label, aSt, function() {
                                     if (act.kind === 'open_url') {
-                                        if (act.url && !act.url_redacted && !act.requires_edit) {
+                                        if (act.url && !act.url_redacted && !act.requires_edit && /^https?:\/\//i.test(String(act.url))) {
                                             window.open(act.url, '_blank', 'noopener');
                                         } else {
-                                            ui.addNotification(null, E('p', ['🔒 URL của nút [' + act.label + '] có chứa thông tin xác thực đã bị ẩn — vui lòng chỉnh sửa nút lệnh bằng URL không chứa mật khẩu/token để mở trực tiếp!']), 'warning');
+                                            ui.addNotification(null, E('p', ['🔒 URL của nút [' + act.label + '] không hợp lệ hoặc có chứa thông tin xác thực đã bị ẩn — vui lòng dùng URL http(s) sạch!']), 'warning');
                                         }
                                     } else {
                                         sendCtrl(dev.id, 'action', '', act.id);

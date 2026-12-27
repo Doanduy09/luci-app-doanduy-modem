@@ -7555,7 +7555,8 @@ EOF_MM_PASS2
                 [ -z "$_gu_sk" ] && _gu_sk="default"
                 _gu_sys_drv="${STM_SYSFS:-}"
                 if [ -n "$_gu_sys_drv" ] && [ -d "$_gu_sys_drv" ]; then
-                    _gu_drv=$(find "$(dirname "$_gu_sys_drv")" -maxdepth 3 -path '*/net/*/device/driver' -exec readlink -f {} \; 2>/dev/null | head -n 1 | xargs -r basename 2>/dev/null || true)
+                    _gu_drv_p=$(find "$(dirname "$_gu_sys_drv")" -maxdepth 3 -path '*/net/*/device/driver' -exec readlink -f {} \; 2>/dev/null | head -n 1 || true)
+                    [ -n "$_gu_drv_p" ] && _gu_drv=$(basename "$_gu_drv_p" 2>/dev/null || true)
                 fi
                 [ -n "$_gu_drv" ] || _gu_drv=$(printf '%s' "$_um_meta" | sed -nE 's/.*META_DRV=.([^'\'']+).*/\1/p' | head -n 1 || true)
                 if command -v dd_reconcile_usbmode_intent >/dev/null 2>&1; then
@@ -7649,7 +7650,11 @@ EOF_MM_PASS2
                         exit 0
                     fi
                     if [ "$_su_rst" = "1" ]; then
-                        send_at_direct "$port" "AT+CFUN=1,1" >/dev/null 2>&1 || true
+                        case "$_su_v" in
+                            fibocom) send_at_direct "$port" "AT+CFUN=15" >/dev/null 2>&1 || send_at_direct "$port" "AT+CFUN=1,1" >/dev/null 2>&1 || true ;;
+                            sierra) send_at_direct "$port" "AT!RESET" >/dev/null 2>&1 || send_at_direct "$port" "AT+CFUN=1,1" >/dev/null 2>&1 || true ;;
+                            *) send_at_direct "$port" "AT+CFUN=1,1" >/dev/null 2>&1 || true ;;
+                        esac
                     fi
                     printf '{"success":true,"vendor":"%s","mode":"%s","driver":"%s","restarted_card":%s,"message":"Đã chuyển chế độ USB sang %s (%s) và khởi động lại RIÊNG card modem (không reboot router)!"}\n' \
                         "$(json_esc "$_su_v")" "$(json_esc "$_su_mode")" "$(json_esc "$_su_drv")" \
@@ -8308,8 +8313,19 @@ EOF_GN
                 _gn_act=$([ "$_gn_req" = "1" ] && echo "enable" || echo "disable")
                 _gn_cmd=$(dd_gnss_cmd "$_gn_v" "$_gn_act" 2>/dev/null || true)
                 [ -n "$_gn_cmd" ] || { echo '{"success":false,"message":"Card modem không hỗ trợ bật/tắt GNSS qua AT!"}'; exit 0; }
-                _gn_out=$(send_at_direct "$port" "$_gn_cmd" 2>/dev/null | tr -d '\r' || true)
-                if printf '%s\n' "$_gn_out" | grep -qiE '(^OK$|already|enabled)'; then
+                _gn_out=$( (
+                    if command -v flock >/dev/null 2>&1; then
+                        _gw=0
+                        while ! flock -x -n 9 2>/dev/null; do
+                            _gw=$((_gw + 1))
+                            [ "$_gw" -ge 25 ] && exit 1
+                            usleep 200000 2>/dev/null || sleep 1
+                        done
+                    fi
+                    export _MODEM_AT_LOCKED=1 _AT_FLOCKED=1
+                    send_at_direct "$port" "$_gn_cmd" 2>/dev/null | tr -d '\r' || true
+                ) 9>"$(dd_at_lock_file_for_port "$port")" )
+                if printf '%s\n' "$_gn_out" | grep -qiE '(^OK$|already[[:space:]]+enabled|already[[:space:]]+disabled|505)' && ! printf '%s\n' "$_gn_out" | grep -qiE 'not[[:space:]]+enabled'; then
                     printf '{"success":true,"enabled":%s,"message":"Đã %s bộ thu GNSS/GPS trên card (%s)!"}\n' \
                         "$([ "$_gn_req" = "1" ] && echo true || echo false)" \
                         "$([ "$_gn_req" = "1" ] && echo "BẬT" || echo "TẮT")" "$(json_esc "$_gn_cmd")"
@@ -8327,22 +8343,34 @@ EOF_GN
                 if ! acquire_sms_renew_shared_lock; then
                     echo '{"success":false,"code":"renewal_in_progress","message":"Đang gia hạn SMS — tạm hoãn Reset Bus!"}'; exit 0
                 fi
+                _sb_if="${STM_IFACE:-$req_iface}"
                 _sb_sys=""
                 [ -n "${STM_PORT:-}" ] && _sb_sys=$(resolve_char_dev_sysfs "$STM_PORT" 2>/dev/null || true)
-                if [ -z "$_sb_sys" ] && [ -n "$req_iface" ] && command -v ubus >/dev/null 2>&1; then
-                    _sb_nd=$(ubus call "network.interface.${req_iface}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+                if [ -z "$_sb_sys" ] && [ -n "$_sb_if" ] && command -v ubus >/dev/null 2>&1; then
+                    _sb_nd=$(ubus call "network.interface.${_sb_if}" status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || true)
                     [ -n "$_sb_nd" ] && [ -e "/sys/class/net/${_sb_nd}/device" ] && _sb_sys=$(readlink -f "/sys/class/net/${_sb_nd}/device" 2>/dev/null || true)
                 fi
                 if [ -z "$_sb_sys" ] || ! command -v dd_soft_bus_rebind >/dev/null 2>&1; then
                     echo '{"success":false,"message":"Không xác định được thiết bị USB/PCIe đơn lẻ để Reset Bus an toàn!"}'; exit 0
                 fi
+                _sb_lrc=0
+                _stm_acquire_card_lock "$STM_CARD_KEY" || _sb_lrc=$?
+                if [ "$_sb_lrc" -ne 0 ]; then
+                    echo '{"success":false,"code":"card_busy","message":"Card modem đang bận thao tác khác!"}'; exit 0
+                fi
+                if [ -n "$_sb_if" ]; then
+                    ubus call "network.interface.${_sb_if}" down >/dev/null 2>&1 || ifdown "$_sb_if" >/dev/null 2>&1 || true
+                    sleep 1
+                fi
                 _sb_res=$(dd_soft_bus_rebind "$_sb_sys" 2>/dev/null || true)
+                _stm_release_card_lock
                 case "$_sb_res" in
                     ok:*)
-                        [ -n "$req_iface" ] && ( sleep 2; ubus call "network.interface.${req_iface}" up >/dev/null 2>&1 || ifup "$req_iface" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                        [ -n "$_sb_if" ] && ( sleep 2; ubus call "network.interface.${_sb_if}" up >/dev/null 2>&1 || ifup "$_sb_if" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
                         printf '{"success":true,"result":"%s","message":"Đã Reset mềm Bus USB/PCIe (%s) chỉ riêng card này và đang gọi lại mạng!"}\n' "$(json_esc "$_sb_res")" "$(json_esc "$_sb_res")"
                         ;;
                     *)
+                        [ -n "$_sb_if" ] && ( ubus call "network.interface.${_sb_if}" up >/dev/null 2>&1 || ifup "$_sb_if" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
                         printf '{"success":false,"code":"%s","message":"Không thể Reset mềm Bus (%s) — hãy thử Khởi động lại card WWAN."}\n' "$(json_esc "$_sb_res")" "$(json_esc "$_sb_res")"
                         ;;
                 esac
@@ -8384,8 +8412,8 @@ EOF_GN
                 uci -q set "network.${_cn_if}.pdptype=${_cn_pdp}"
                 uci -q set "network.${_cn_if}.mtu=${_cn_mtu}"
                 if uci -q commit network; then
-                    ( sleep 1; ubus call "network.interface.${_cn_if}" down >/dev/null 2>&1 || ifdown "$_cn_if" >/dev/null 2>&1; sleep 1; ubus call "network.interface.${_cn_if}" up >/dev/null 2>&1 || ifup "$_cn_if" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
-                    printf '{"success":true,"iface":"%s","apn":"%s","pdptype":"%s","mtu":"%s","message":"Đã lưu cấu hình riêng cho card %s (APN=%s, PDP=%s, MTU=%s) và đang quay số lại!"}\n' \
+                    ( sleep 1; ubus call network reload >/dev/null 2>&1 || true; sleep 1; ubus call "network.interface.${_cn_if}" down >/dev/null 2>&1 || ifdown "$_cn_if" >/dev/null 2>&1; sleep 1; ubus call "network.interface.${_cn_if}" up >/dev/null 2>&1 || ifup "$_cn_if" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                    printf '{"success":true,"iface":"%s","apn":"%s","pdptype":"%s","mtu":"%s","message":"Đã lưu cấu hình riêng cho card %s (APN=%s, PDP=%s, MTU=%s) và nạp lại netifd quay số ngay!"}\n' \
                         "$(json_esc "$_cn_if")" "$(json_esc "$_cn_apn")" "$(json_esc "$_cn_pdp")" "$(json_esc "$_cn_mtu")" \
                         "$(json_esc "$_cn_if")" "$(json_esc "${_cn_apn:-auto}")" "$(json_esc "$_cn_pdp")" "$(json_esc "$_cn_mtu")"
                 else

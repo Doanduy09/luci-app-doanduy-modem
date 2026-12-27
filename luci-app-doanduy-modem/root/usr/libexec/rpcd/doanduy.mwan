@@ -2922,7 +2922,13 @@ elseif cmd == "call" then
 			local sock = nixio.socket("inet", "dgram")
 			if not sock then return { success = false, message = "Không mở được socket UDP!" } end
 			pcall(function() sock:setopt("socket", "broadcast", 1) end)
-			local ok_s = pcall(function() sock:sendto(pkt, "255.255.255.255", 9) end)
+			local lan_ip = trim(uci_get("network", "lan", "ipaddr") or "")
+			local lan_bcast = lan_ip:match("^(%d+%.%d+%.%d+)%.%d+$")
+			local ok_s = false
+			if lan_bcast then
+				ok_s = pcall(function() sock:sendto(pkt, lan_bcast .. ".255", 9) end) or ok_s
+			end
+			ok_s = pcall(function() sock:sendto(pkt, "255.255.255.255", 9) end) or ok_s
 			pcall(function() sock:close() end)
 			if not ok_s then return { success = false, message = "Gửi gói đánh thức Wake-on-LAN thất bại!" } end
 			return { success = true, message = "⚡ Đã gửi gói đánh thức Wake-on-LAN (UDP:9) tới " .. mac .. "!" }
@@ -2944,7 +2950,7 @@ elseif cmd == "call" then
 				local it = nixio_fs.dir("/sys/class/net")
 				if it then
 					for dev in it do
-						if dev:match("^[A-Za-z0-9_.-]+$") and (dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") or dev:match("^usb%d")) then
+						if dev:match("^[A-Za-z0-9_.-]+$") and (dev:match("^wwan") or dev:match("^rmnet") or dev:match("^mhi_hwip") or dev:match("^usb%d") or dev:match("^ccmni")) then
 							if en then
 								local ok_tc = run_exec_argv("tc", { "qdisc", "replace", "dev", dev, "root", "cake", "bandwidth", tostring(up) .. "Mbit", "besteffort", "nat", "dual-srchost" })
 								if ok_tc then applied[#applied + 1] = dev end

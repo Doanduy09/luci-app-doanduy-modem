@@ -127,7 +127,25 @@ if ! check_rate_limit; then
     exit 0
 fi
 
-clean_msg=$(printf '%s' "$msg" | awk 'BEGIN{ORS="\n"} {gsub(/\\n/,"\n"); print}' | cut -c1-4000)
+utf8_trunc_4000() {
+    if command -v lua >/dev/null 2>&1; then
+        lua -e '
+            local s = io.read("*a") or ""
+            s = s:gsub("\\n", "\n")
+            if #s > 3900 then
+                local i = 3900
+                while i > 0 and (string.byte(s, i) >= 128 and string.byte(s, i) < 192) do i = i - 1 end
+                if i > 0 and string.byte(s, i) >= 192 then i = i - 1 end
+                s = s:sub(1, i)
+            end
+            io.write(s)
+        ' 2>/dev/null
+    else
+        awk 'BEGIN{ORS="\n"} {gsub(/\\n/,"\n"); print}' | cut -c1-3900
+    fi
+}
+
+clean_msg=$(printf '%s' "$msg" | utf8_trunc_4000)
 
 safe_tg_tok=$(printf '%s' "$BOT_TOKEN" | tr -cd 'A-Za-z0-9:_-')
 [ -n "$safe_tg_tok" ] || exit 0
@@ -165,7 +183,7 @@ record_rate_limit "$res"
 
 if ! printf '%s' "$res" | grep -q '"ok":true'; then
     check_rate_limit || exit 1
-    plain_text=$(printf '%s' "$clean_msg" | sed 's/<[^>]*>/ /g' | tr -s ' ' | cut -c 1-4000)
+    plain_text=$(printf '%s' "$clean_msg" | sed 's/<[^>]*>/ /g' | tr -s ' ' | utf8_trunc_4000)
     if command -v curl >/dev/null 2>&1 && ! curl --version 2>/dev/null | grep -qi 'uclient-fetch'; then
         set -- -d "chat_id=${ADMIN_CHAT_ID}" --data-urlencode "text=${plain_text}"
         case "$markup" in

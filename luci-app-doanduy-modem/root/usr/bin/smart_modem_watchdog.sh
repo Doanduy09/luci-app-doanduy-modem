@@ -4094,17 +4094,25 @@ wd_try_smart_sim_switch() {
     _spec=$(dd_sim_slot_cmd "$_vn" 1 2>/dev/null || true)
     [ -n "$_spec" ] || return 1
     _qcmd="${_spec%%|*}"
-    _qout=$(wd_send_at "$_port" "$_qcmd" 4000 2>/dev/null | tr -d '\r' || true)
+    _qout=$(wd_at_cmd "$_port" "$_qcmd" 4 2>/dev/null | tr -d '\r' || true)
     case "$_vn" in
         sierra)
             _cur_slot=$(printf '%s\n' "$_qout" | sed -nE 's/.*!UIMS:[[:space:]]*([01]).*/\1/p' | head -n 1)
-            [ "$_cur_slot" = "0" ] && _cur_slot=1
-            [ "$_cur_slot" = "1" ] && _cur_slot=2
+            if [ "$_cur_slot" = "0" ]; then
+                _cur_slot=1
+            elif [ "$_cur_slot" = "1" ]; then
+                _cur_slot=2
+            fi
             ;;
         *)
             _cur_slot=$(printf '%s\n' "$_qout" | grep -oE '(QUIMSLOT|GTSETSIM|HVSST|SWITCH_SLOT):[[:space:]]*[0-2]' | grep -oE '[0-2]$' | head -n 1 || true)
-            [ "$_vn" = "thales" ] && [ "$_cur_slot" = "0" ] && _cur_slot=1
-            [ "$_vn" = "thales" ] && [ "$_cur_slot" = "1" ] && _cur_slot=2
+            if [ "$_vn" = "thales" ]; then
+                if [ "$_cur_slot" = "0" ]; then
+                    _cur_slot=1
+                elif [ "$_cur_slot" = "1" ]; then
+                    _cur_slot=2
+                fi
+            fi
             ;;
     esac
     if [ "$_cur_slot" != "1" ] && [ "$_cur_slot" != "2" ] && [ -r "$_cur_f" ]; then
@@ -4120,7 +4128,7 @@ wd_try_smart_sim_switch() {
     _spec=$(dd_sim_slot_cmd "$_vn" "$_tgt_slot" 2>/dev/null || true)
     [ -n "$_spec" ] || return 1
     _scmd=$(printf '%s' "$_spec" | cut -d'|' -f2)
-    _sout=$(wd_send_at "$_port" "$_scmd" 6000 2>/dev/null | tr -d '\r' || true)
+    _sout=$(wd_at_cmd "$_port" "$_scmd" 6 2>/dev/null | tr -d '\r' || true)
     if printf '%s\n' "$_sout" | grep -qx 'OK'; then
         mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
         printf '%s\n' "$_tgt_slot" > "$_cur_f" 2>/dev/null || true
@@ -4131,7 +4139,11 @@ wd_try_smart_sim_switch() {
             send_tg_alert "🔄 <b>[DUAL-SIM THÔNG MINH — ${_if}]</b> Đã tự động chuyển từ <b>SIM ${_cur_slot}</b> sang <b>SIM ${_tgt_slot}</b> (lý do: ${_reason}). Đang quay số lại..."
         fi
         ubus call "network.interface.${_if}" down 2>/dev/null || ifdown "$_if" 2>/dev/null || true
-        sleep 2
+        if command -v wait_wwan_teardown >/dev/null 2>&1; then
+            wait_wwan_teardown "$_if" 10 2>/dev/null || sleep 2
+        else
+            sleep 2
+        fi
         ubus call "network.interface.${_if}" up 2>/dev/null || ifup "$_if" 2>/dev/null || true
         return 0
     fi
@@ -4359,6 +4371,10 @@ process_watchdog_iface() {
     fi
 
     CUR_TS=$(mono_sec)
+    if [ ! -f "${WD_STATE_DIR}/outage_since_${ACT_IFACE}" ]; then
+        mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+        printf '%s\n' "$CUR_TS" > "${WD_STATE_DIR}/outage_since_${ACT_IFACE}" 2>/dev/null || true
+    fi
     if [ $(( CUR_TS - LAST_RECOVER_TS )) -lt 60 ]; then
         echo "$(date): Đang trong thời gian chờ modem ổn định sau lần chữa trước (${ACT_IFACE}, Cooldown 60s)..." >> "$LOG_FILE"
         IFACE_NEXT_SLEEP=10
@@ -4866,15 +4882,22 @@ while true; do
         done
         SLEEP_INTERVAL="$NEXT_SLEEP"
     else
-        # Multi-WWAN independent per-interface workers: a failing modem's recovery never delays the other modem's lease check!
-        mkdir -p "${WD_LOCK_DIR:-/var/lock}" 2>/dev/null || true
+        # Multi-WWAN independent per-interface workers honoring per-iface next_due deadlines!
+        mkdir -p "${WD_LOCK_DIR:-/var/lock}" "$WD_STATE_DIR" 2>/dev/null || true
+        _mw_now=$(mono_sec)
         for ACT_IFACE in $IFACE_LIST; do
+            _due_f="${WD_STATE_DIR}/next_due_${ACT_IFACE}"
+            _due_ts=0
+            [ -r "$_due_f" ] && _due_ts=$(tr -cd '0-9' < "$_due_f" 2>/dev/null || echo 0)
+            [ "${_due_ts:-0}" -gt "$_mw_now" ] 2>/dev/null && continue
             (
                 { command exec 8>&-; } 2>/dev/null || true
                 if command -v flock >/dev/null 2>&1; then
                     flock -x -n 3 2>/dev/null || exit 0
                 fi
                 process_watchdog_iface "$ACT_IFACE"
+                _w_end=$(mono_sec)
+                printf '%s\n' "$(( _w_end + ${IFACE_NEXT_SLEEP:-20} ))" > "${WD_STATE_DIR}/next_due_${ACT_IFACE}" 2>/dev/null || true
             ) 3>>"${WD_LOCK_DIR:-/var/lock}/duydoan5g_wd_worker_${ACT_IFACE}.lock" </dev/null &
         done
         SLEEP_INTERVAL=5

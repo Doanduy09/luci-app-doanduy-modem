@@ -155,7 +155,8 @@ return baseclass.extend({
                 ]));
             });
             if (keep && !seen[keep]) {
-                ifaceSel.appendChild(E('option', { value: keep }, [ txt('🎯 V2Ray đi qua: ' + keep) ]));
+                ifaceSel.appendChild(E('option', { value: keep }, [ txt('🎯 V2Ray đi qua: ' + keep + ' (tạm ẩn/rớt)') ]));
+                seen[keep] = true;
             }
             if (!ifaceSel.options.length) {
                 ifaceSel.appendChild(E('option', { value: 'duydoan_5g' }, [ txt('🎯 V2Ray đi qua: duydoan_5g') ]));

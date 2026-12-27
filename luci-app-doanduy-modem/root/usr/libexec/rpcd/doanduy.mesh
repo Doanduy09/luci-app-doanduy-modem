@@ -745,13 +745,18 @@ end' 2>/dev/null | tr -dc '0-9')
 						for _ld in /sys/class/leds/*; do
 							[ -w "$_ld/trigger" ] || continue
 							_orig=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$_ld/trigger" 2>/dev/null)
-							_saved="${_saved}${_ld}|${_orig:-none}
+							_odev=""
+							[ -r "$_ld/device_name" ] && _odev=$(cat "$_ld/device_name" 2>/dev/null | tr -d '\r\n' || true)
+							_saved="${_saved}${_ld}|${_orig:-none}|${_odev}
 "
 							echo timer > "$_ld/trigger" 2>/dev/null || true
+							[ -w "$_ld/delay_on" ] && echo 120 > "$_ld/delay_on" 2>/dev/null || true
+							[ -w "$_ld/delay_off" ] && echo 120 > "$_ld/delay_off" 2>/dev/null || true
 						done
 						sleep 15
-						printf '%s' "$_saved" | while IFS='|' read -r _ld _ot; do
+						printf '%s' "$_saved" | while IFS='|' read -r _ld _ot _od; do
 							[ -n "$_ld" ] && [ -w "$_ld/trigger" ] && echo "$_ot" > "$_ld/trigger" 2>/dev/null || true
+							[ -n "$_od" ] && [ -w "$_ld/device_name" ] && echo "$_od" > "$_ld/device_name" 2>/dev/null || true
 						done
 					) </dev/null >/dev/null 2>&1 &
 					echo '{"success":true,"message":"Đang nháy đèn LED Router này trong 15 giây!"}'

@@ -1414,6 +1414,8 @@ return baseclass.extend({
                 if (liveState === 'unknown' || uciOpen) return '#d97706';
                 return '#64748b';
             }
+            var _actEl = (typeof document !== 'undefined') ? document.activeElement : null;
+            if (!(_actEl && wanPortBox.contains(_actEl) && (_actEl.tagName === 'INPUT' || _actEl.tagName === 'SELECT'))) {
             wanPortBox.innerHTML = '';
             wanPortBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 9px;' }, [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a;' }, '2️⃣ Tự Mở Port Từ Router (Firewall WAN):'),
@@ -1448,11 +1450,13 @@ return baseclass.extend({
                     }, sshNeedClose ? '🔒 Đóng SSH' : '🔓 Mở Port SSH')
                 ])
             ]));
+            }
 
             var tunBadgeColor = (st.tunnel_status === 'EXPIRING') ? '#dc2626' : (st.tunnel_url ? '#16a34a' : '#64748b');
             var tunBadgeLabel = (st.tunnel_status === 'EXPIRING')
                 ? ('⚠️ Hết hạn — đang đóng tiến trình (' + (st.tunnel_type || 'Tunnel') + ')')
                 : (st.tunnel_url ? ('🟢 Đang MỞ (' + (st.tunnel_type || 'Tunnel') + ', ~' + (st.tunnel_remaining || 0) + ' phút)') : '⚪ Đang ĐÓNG');
+            if (!(_actEl && tunnelBox.contains(_actEl) && (_actEl.tagName === 'INPUT' || _actEl.tagName === 'SELECT'))) {
             tunnelBox.innerHTML = '';
             tunnelBox.appendChild(E('div', { style: 'background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 14px;' }, [
                 E('div', { style: 'font-weight: 750; font-size: 13px; color: #0f172a; margin-bottom: 6px;' }, [
@@ -1485,6 +1489,7 @@ return baseclass.extend({
                     }, '⏹️ Đóng Tunnel')
                 ])
             ]));
+            }
         }
         renderRemotePanel(remoteState);
         if (remoteState && remoteState._load_incomplete) {

@@ -1754,8 +1754,8 @@ UCODE_TS_KEY
 					wan_write_file_0600_atomic "$meta_file" "$_meta_body" >/dev/null 2>&1 || true
 					if [ "$svc" = "luci" ]; then
 						_www_d="${DOANDUY_WWW_DIR:-/www}"
-						for _m_sym in "${_www_d}/mesh_lan_hosts.json" "${_www_d}/mesh_node_info.json"; do
-							[ -L "$_m_sym" ] && rm -f "$_m_sym" 2>/dev/null || true
+						for _m_sym in "${_www_d}/mesh_lan_hosts.json" "${_www_d}/mesh_node_info.json" "${_www_d}/mesh_topology.json"; do
+							[ -L "$_m_sym" ] || [ -f "$_m_sym" ] && rm -f "$_m_sym" 2>/dev/null || true
 						done
 					fi
 					fw_apply_ok=0

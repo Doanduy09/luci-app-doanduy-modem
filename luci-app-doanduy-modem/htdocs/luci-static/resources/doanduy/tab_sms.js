@@ -473,13 +473,16 @@ return baseclass.extend({
             var txPhaseLabels = {
                 idle: { text: '⚪ Chờ lịch', bg: '#f1f5f9', fg: '#475569' },
                 submitting: { text: '🟡 Đang gửi SMS', bg: '#fef9c3', fg: '#854d0e' },
+                pkg_armed: { text: '🟡 Đã chuẩn bị gửi gói', bg: '#fef9c3', fg: '#854d0e' },
                 awaiting_confirmation: { text: '🟠 Trạng thái cũ (cần kiểm tra)', bg: '#ffedd5', fg: '#9a3412' },
                 confirm_pending: { text: '🟠 Chờ gửi Y (4s)', bg: '#ffedd5', fg: '#9a3412' },
                 confirm_submitting: { text: '🟠 Đang gửi xác nhận Y', bg: '#ffedd5', fg: '#9a3412' },
+                y_armed: { text: '🟠 Đang khóa gửi xác nhận Y', bg: '#ffedd5', fg: '#9a3412' },
                 submitted: { text: '🔵 Đã gửi gói + Y', bg: '#dbeafe', fg: '#1e40af' },
                 renewed: { text: '🟢 Đã gia hạn', bg: '#dcfce7', fg: '#166534' },
                 failed: { text: '🔴 Thất bại', bg: '#fee2e2', fg: '#991b1b' },
-                uncertain: { text: '🟣 Cần kiểm tra (chống gửi đúp)', bg: '#f3e8ff', fg: '#6b21a8' }
+                uncertain: { text: '🟣 Cần kiểm tra (chống gửi đúp)', bg: '#f3e8ff', fg: '#6b21a8' },
+                AMBIGUOUS_HOLD: { text: '⚠️ Tạm dừng cần kiểm tra hộp thư (chống gửi đúp)', bg: '#fef3c7', fg: '#92400e' }
             };
             var txBadgeSpan = E('span', {
                 style: 'font-size: 11.5px; font-weight: 750; padding: 3px 9px; border-radius: 6px;'
@@ -1079,7 +1082,10 @@ return baseclass.extend({
                                 return;
                             }
                             if (!rep || rep.success === false) {
-                                ui.addNotification(null, E('p', ['⚠️ Đã gửi lệnh tra cước nhưng làm mới hộp thư thất bại: ' + ((rep && rep.message) || 'modem bận')]), 'warning');
+                                var warnTxt = '⚠️ Đã gửi lệnh tra cước nhưng làm mới hộp thư thất bại: ' + ((rep && rep.message) || 'modem bận — hãy bấm Đọc lại SMS');
+                                inboxContainer.innerHTML = '';
+                                inboxContainer.appendChild(E('div', { style: 'padding: 16px; color: #b45309; font-weight: 700;' }, [warnTxt]));
+                                ui.addNotification(null, E('p', [warnTxt]), 'warning');
                                 if (needPostRef) syncInboxIdentity.triggerPostDeleteRefresh();
                                 return;
                             }

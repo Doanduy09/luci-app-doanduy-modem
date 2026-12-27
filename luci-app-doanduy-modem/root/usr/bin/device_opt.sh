@@ -646,7 +646,8 @@ cmd_apply() {
 		cc="bbr"
 	fi
 	rm -f "$LEGACY_CONF" "$LEGACY_BEAST_CONF" 2>/dev/null
-	cat <<EOF > "$OPT_CONF"
+	local _opt_tmp="${OPT_CONF}.tmp.$$"
+	cat <<EOF > "$_opt_tmp"
 # DOANDUY 5G Hardware-Adaptive Sysctl (${RAM_TIER} / ${SOC_TYPE})
 net.netfilter.nf_conntrack_max = ${CFG_CONNTRACK}
 net.core.rmem_default = ${CFG_RDEF}
@@ -672,6 +673,11 @@ vm.swappiness = ${CFG_SWAP}
 vm.vfs_cache_pressure = 60
 vm.page-cluster = 0
 EOF
+	if [ -f "$OPT_CONF" ] && cmp -s "$_opt_tmp" "$OPT_CONF" 2>/dev/null; then
+		rm -f "$_opt_tmp" 2>/dev/null || true
+	else
+		mv -f "$_opt_tmp" "$OPT_CONF" 2>/dev/null || { cat "$_opt_tmp" > "$OPT_CONF" 2>/dev/null; rm -f "$_opt_tmp" 2>/dev/null || true; }
+	fi
 	if ! sysctl -e -p "$OPT_CONF" >/dev/null 2>&1; then
 		local _sk="" _sv=""
 		while IFS='=' read -r _sk _sv; do

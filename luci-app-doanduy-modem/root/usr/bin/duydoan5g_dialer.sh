@@ -6760,7 +6760,7 @@ while [ "$STOP_REQ" = "0" ]; do
     connected=1
     MBIM_RECON_MISSING_FAM=0
     if [ -c "$CTRL_DEV" ]; then
-        if [ "$MODE" = "cm_mbim" ] || [ "$NET_DRV" = "cdc_mbim" ]; then
+        if [ "$MODE" = "cm_mbim" ] || { [ "$MODE" != "cm_qmi" ] && [ "$NET_DRV" = "cdc_mbim" ]; }; then
             run_native_mbim && connected=0
         else
             run_native_qmi && connected=0
@@ -6820,8 +6820,9 @@ while [ "$STOP_REQ" = "0" ]; do
                     [ "$PROTO_FALLBACK_WINDOW_START" -eq 0 ] || [ $((_now_fb - PROTO_FALLBACK_WINDOW_START)) -gt 900 ] && { PROTO_FALLBACK_WINDOW_START="$_now_fb"; PROTO_FALLBACK_COUNT=0; }
                     if [ "$PROTO_FALLBACK_COUNT" -lt 2 ] && [ "$_now_fb" -ge "$PROTO_FALLBACK_COOLDOWN_UNTIL" ]; then
                         _alt_mode=""
-                        if [ "$MODE" = "cm_mbim" ] && [ -e "/sys/class/net/$IFNAME/qmi" ]; then
+                        if [ "$MODE" = "cm_mbim" ] && { [ -e "/sys/class/net/$IFNAME/qmi" ] || [ -c "${CTRL_DEV%mbim*}qmi0" ]; }; then
                             _alt_mode="cm_qmi"
+                            [ -c "${CTRL_DEV%mbim*}qmi0" ] && CTRL_DEV="${CTRL_DEV%mbim*}qmi0"
                         elif [ "$MODE" = "cm_qmi" ] && [ -c "${AT_PORT:-}" ] && [ "$NET_DRV" != "qmi_wwan" ]; then
                             _alt_mode="at_dhcp"
                         fi

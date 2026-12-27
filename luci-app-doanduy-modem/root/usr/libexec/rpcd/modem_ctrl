@@ -519,7 +519,7 @@ EOF
 				rsrp="$lte_rsrp"; rsrq="$lte_rsrq"; sinr="$lte_sinr"
 			fi
 			temp_out=$(safe_at_query "$port" "AT+QTEMP")
-			max_t=$(printf '%s\n' "$temp_out" | grep -oE '"-?[0-9]+"' | tr -d '"' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
+			max_t=$(printf '%s\n' "$temp_out" | grep -i '+QTEMP:' | grep -oE '(-?[0-9]+)' | awk '$1>=10 && $1<=120 {if($1>m)m=$1} END{if(m>0)print m}')
 			ca_raw=$(safe_at_query "$port" "AT+QCAINFO")
 			ca_vendor="quectel"
 			ca_rows=$(printf '%s\n' "$ca_raw" | read_carrier_bands quectel)

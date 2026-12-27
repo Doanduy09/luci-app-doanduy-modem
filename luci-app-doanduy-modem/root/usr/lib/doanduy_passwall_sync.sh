@@ -271,11 +271,14 @@ _pw_sync_on_locked() {
 	# 3. Deconflict CleanDNS / Watchdog upstream_failover (prevents plaintext DNS leak bypassing 2003->2002)
 	_pw_with_lock "$PW_DNS_LOCK" _pw_strip_clean_dns_locked || true
 
-	# 4. Deconflict software/hardware offload, loose RPF for Multi-WAN/Donor & QCA NSS ECM (prevents TProxy/Redirect bypass & doubles VLESS speed)
+	# 4. Deconflict software/hardware offload, loose RPF for Multi-WAN/Donor, QCA NSS ECM & MTK HNAT (prevents TProxy/Redirect bypass & doubles VLESS speed)
 	sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
 	_pw_with_lock "$PW_FW_LOCK" _pw_set_offload_locked 0 0 || true
 	if _pw_ecm_active && [ -x /etc/init.d/qca-nss-ecm ]; then
 		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+	fi
+	if [ -w /sys/kernel/debug/hnat/hook_toggle ] && [ "$(cat /sys/kernel/debug/hnat/hook_toggle 2>/dev/null | tr -cd '01')" = "1" ]; then
+		echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null || true
 	fi
 
 	# 5. Prevent dead cellular IPv6 / Happy-Eyeballs browser stall when ipv6_tproxy=0
@@ -318,9 +321,11 @@ _pw_sync_off_locked() {
 		return 0
 	fi
 	rm -f /var/run/doanduy_mwan/wan_*.tunnel_only 2>/dev/null || true
+	local _had_v4_conf=0
+	[ -f /tmp/dnsmasq.d/99-doanduy-pw-v4only.conf ] && _had_v4_conf=1
 	_pw_remove_v4_dns_conf
 	[ -f "$PW_SYNC_SNAP" ] || {
-		_pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true
+		[ "$_had_v4_conf" = "1" ] && { _pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true; }
 		return 0
 	}
 

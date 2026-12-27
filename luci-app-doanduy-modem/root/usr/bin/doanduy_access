@@ -55,6 +55,9 @@ is_schedule_active() {
     set -- $(date '+%Y %H %M' 2>/dev/null || echo '0 0 0')
     yr="$1"; ch="$2"; cm="$3"
     [ "${yr:-0}" -ge 2025 ] 2>/dev/null || return 1
+    if [ -f /etc/openwrt_release ] && [ "${DOANDUY_ACCESS_SKIP_NTP_GUARD:-0}" != "1" ] && [ ! -f /var/run/doanduy_ntp_synced ]; then
+        return 1
+    fi
     cur=$(hhmm_to_min "${ch}:${cm}")
     sm=$(hhmm_to_min "$s")
     em=$(hhmm_to_min "$e")
@@ -1025,7 +1028,7 @@ cmd_set() {
     case "$mode" in allow|block|schedule) ;; *) mode="allow" ;; esac
     is_hhmm "$st" || st="22:30"
     is_hhmm "$en" || en="06:30"
-    name=$(printf '%s' "$name" | tr -cd 'A-Za-z0-9_. -' | cut -c1-48)
+    name=$(printf '%s' "$name" | tr -d '\000-\037\177\"'"'"'\\;`$<>|' | cut -c1-64)
     pin=$(printf '%s' "$pin" | tr -cd 'A-Za-z0-9_.-' | cut -c1-32)
 
     if [ "$mode" != "allow" ] || [ -n "$pin" ]; then

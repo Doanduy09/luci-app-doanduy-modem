@@ -31,6 +31,7 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/doanduy_access
 /etc/config/doanduy_ota
 /etc/config/doanduy_5g_stash
+/etc/config/doanduy_traffic
 /etc/doanduy_mwan.slots
 /etc/doanduy_mwan.usage
 /etc/doanduy_mwan_banking_paths
@@ -62,6 +63,7 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/adshield_family
 /etc/config/adshield_custom.conf
 /etc/config/clean_dns.conf
+/etc/config/clean_dns.disabled
 /etc/config/sms_custom_time.dat
 /etc/config/sms_renew_package.dat
 /etc/config/sms_renew_dest.dat
