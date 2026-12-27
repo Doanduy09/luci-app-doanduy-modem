@@ -577,14 +577,14 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T02:58:29.627Z",
+      "verified_at": "2026-12-27T10:02:39.347Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js": {
-          "sha256": "b93f2cb2e46417a6237a2061740a7d93de0a9e3612c50a4946471e18da2be7de",
+          "sha256": "509de0f4530f5efd74da212e6c03dd411e5a46a4988f17914ffa62af862e88b6",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js": {

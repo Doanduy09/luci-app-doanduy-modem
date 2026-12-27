@@ -1,4 +1,5 @@
 'use strict';
+'require baseclass';
 'require uci';
 
 (function() {
@@ -198,3 +199,5 @@
 	else
 		boot();
 })();
+
+return baseclass.extend({});
