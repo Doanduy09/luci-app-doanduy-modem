@@ -2756,9 +2756,61 @@ tune_wwan_datapath() {
     ethtool -K "$IFNAME" gso on 2>/dev/null || true
 }
 
+mark_last_ip_dropped() {
+    local _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _ov4="" _ov6="" _od=""
+    [ -r "$_lip_f" ] || return 0
+    IFS='|' read -r _ov4 _ov6 _od < "$_lip_f" 2>/dev/null || true
+    [ -n "${_ov4}${_ov6}" ] || return 0
+    mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
+    printf '%s|%s|1\n' "$_ov4" "$_ov6" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
+}
+
+flush_stale_datapath_on_ip_change() {
+    local old_v4="${1:-}" old_v6="${2:-}" new_v4="${3:-}" new_v6="${4:-}" was_drop="${5:-0}"
+    local need_flush=0
+    if [ "$was_drop" = "1" ] && [ -n "${old_v4}${old_v6}${new_v4}${new_v6}" ]; then
+        need_flush=1
+    elif [ -n "$old_v4" ] && [ "$old_v4" != "$new_v4" ]; then
+        need_flush=1
+    elif [ -n "$old_v6" ] && [ "$old_v6" != "$new_v6" ]; then
+        need_flush=1
+    fi
+    [ "$need_flush" -eq 1 ] || return 0
+    ip route flush cache 2>/dev/null || true
+    if command -v conntrack >/dev/null 2>&1; then
+        if [ -n "$old_v4" ]; then
+            conntrack -D -f ipv4 -s "$old_v4" >/dev/null 2>&1 || true
+            conntrack -D -f ipv4 -q "$old_v4" >/dev/null 2>&1 || true
+        fi
+        if [ "$was_drop" = "1" ] && [ -n "$new_v4" ] && [ "$new_v4" != "$old_v4" ]; then
+            conntrack -D -f ipv4 -s "$new_v4" >/dev/null 2>&1 || true
+            conntrack -D -f ipv4 -q "$new_v4" >/dev/null 2>&1 || true
+        fi
+        if [ -n "$old_v6" ]; then
+            conntrack -D -f ipv6 -s "$old_v6" >/dev/null 2>&1 || true
+            conntrack -D -f ipv6 -q "$old_v6" >/dev/null 2>&1 || true
+        fi
+    fi
+    if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+        nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+    fi
+    if [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ]; then
+        echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+    fi
+    logger -t duydoan5g "Flushed stale conntrack/flowtable on $interface ($IFNAME) after IP change/recovery (${old_v4:-none} -> ${new_v4:-none})"
+}
+
 publish_netifd_up() {
     local v4="$1" m4="$2" gw4="$3" v6="$4" m6="$5" gw6="$6" extra_dns="$7" v6_mtu="${8:-}"
     local d added_dns="" has_v4_dns=0 has_v6_dns=0 pre_v6_mtu=""
+    local _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _prev_v4="" _prev_v6="" _prev_drop="0" _live_v4="" _live_v6=""
+    if [ -r "$_lip_f" ]; then
+        IFS='|' read -r _prev_v4 _prev_v6 _prev_drop < "$_lip_f" 2>/dev/null || true
+    fi
+    _live_v4=$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+    _live_v6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{sub(/\/.*/,"",$2); print $2; exit}')
+    [ -n "$_live_v4" ] && _prev_v4="$_live_v4"
+    [ -n "$_live_v6" ] && _prev_v6="$_live_v6"
     clamp_mtu
     tune_wwan_datapath
     if [ -n "$v6" ]; then
@@ -2798,6 +2850,9 @@ publish_netifd_up() {
         [ "$has_v6_dns" = 1 ] || proto_add_dns_server "2001:4860:4860::8888"
     fi
     proto_send_update "$interface" || return 1
+    flush_stale_datapath_on_ip_change "$_prev_v4" "$_prev_v6" "$v4" "$v6" "${_prev_drop:-0}"
+    mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
+    printf '%s|%s|0\n' "$v4" "$v6" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
     if [ -w /sys/kernel/debug/hnat/hook_toggle ] && grep -qE "^DRIVER=(cdc_mbim|qmi_wwan)$" "/sys/class/net/${IFNAME}/device/uevent" 2>/dev/null; then
         if [ ! -r /sys/kernel/debug/hnat/external_interface ] || awk -v n="$IFNAME" '$1=="ext" && $4==n{f=1} END{exit !f}' /sys/kernel/debug/hnat/external_interface 2>/dev/null; then
             if grep -q "enabled" /sys/kernel/debug/hnat/hook_toggle 2>/dev/null; then
@@ -3973,6 +4028,7 @@ run_native_qmi() {
     stop_qmi_sessions || true
     [ -n "${qmap_mux:-}" ] && qmap_teardown_subif || true
     if [ "$STOP_REQ" = "0" ]; then
+        mark_last_ip_dropped 2>/dev/null || true
         proto_init_update "$IFNAME" 0
         proto_send_update "$interface"
     fi
@@ -5451,16 +5507,38 @@ run_native_mbim() {
                 missing_v6_req=0
             fi
         fi
-        # Lightweight idle keepalive every 20s prevents 60m carrier/MBIM bearer sleep when idle
+        # Lightweight idle keepalive every 20s prevents 60m carrier/MBIM bearer sleep and detects silent bearer drop / IP change
         _ka_ticks=$((_ka_ticks + 1))
         if [ "$_ka_ticks" -ge 4 ]; then
             _ka_ticks=0
             _ka_cur_rx=$(cat "/sys/class/net/$IFNAME/statistics/rx_bytes" 2>/dev/null || echo 0)
             if [ $(( _ka_cur_rx - _ka_prev_rx )) -lt 2048 ] 2>/dev/null; then
+                local _ka_ok=0
                 if [ -n "$live4" ]; then
-                    ping -4 -I "$IFNAME" -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || true
+                    ping -4 -I "$IFNAME" -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 && _ka_ok=1
                 elif [ -n "$live6" ]; then
-                    ping -6 -I "$IFNAME" -c 1 -W 1 2606:4700:4700::1111 >/dev/null 2>&1 || true
+                    ping -6 -I "$IFNAME" -c 1 -W 1 2606:4700:4700::1111 >/dev/null 2>&1 && _ka_ok=1
+                fi
+                if [ "$_ka_ok" -eq 0 ]; then
+                    local _ka_cfg="" _ka_v4="" _ka_v6=""
+                    _ka_cfg=$(mbim_run_to 5 umbim -n -t "$UMBIM_TID" -d "$CTRL_DEV" config 2>/dev/null || true)
+                    UMBIM_TID=$((UMBIM_TID + 1))
+                    mbim_persist_session "active" "$UMBIM_TID" || true
+                    if [ -n "$_ka_cfg" ]; then
+                        _ka_v4=$(printf '%s\n' "$_ka_cfg" | awk '/ipv4address:/{a=$2; sub(/\/.*/,"",a); if(a!="0.0.0.0") print a; exit}')
+                        _ka_v6=$(printf '%s\n' "$_ka_cfg" | awk '/ipv6address:/{a=$2; split(a,p,"/"); low=tolower(p[1]); if(low!="" && low!="::" && low!~/^fe[89ab]/ && low!~/^ff/ && low!~/^0:0:0:0:0:0:0:0$/){print p[1]; exit}}')
+                    fi
+                    if [ -z "$_ka_v4" ] && [ -z "$_ka_v6" ]; then
+                        missed_addresses=$((missed_addresses + 1))
+                        if [ "$missed_addresses" -ge 3 ]; then
+                            logger -t duydoan5g "MBIM bearer lost IP during keepalive on $IFNAME; reconnecting"
+                            break
+                        fi
+                    elif { [ -n "$_ka_v4" ] && [ "$_ka_v4" != "$UMBIM_LAST_V4" ]; } || \
+                         { [ -n "$_ka_v6" ] && [ "$_ka_v6" != "$UMBIM_LAST_V6" ]; }; then
+                        logger -t duydoan5g "MBIM IP changed on $IFNAME (${UMBIM_LAST_V4:-none} -> ${_ka_v4:-none}); refreshing netifd"
+                        publish_umbim_config "$_ka_cfg" || true
+                    fi
                 fi
             fi
             _ka_prev_rx="$_ka_cur_rx"
@@ -5468,6 +5546,7 @@ run_native_mbim() {
         sleep 5
     done
     if [ "$STOP_REQ" = "0" ]; then
+        mark_last_ip_dropped 2>/dev/null || true
         mbim_close_session "$UMBIM_TID" || true
         proto_init_update "$IFNAME" 0
         proto_send_update "$interface"
@@ -5481,6 +5560,7 @@ reexec_on_vanish() {
     if [ -d "/sys/class/net/$IFNAME" ] && { [ -z "$CTRL_DEV" ] || [ -c "$CTRL_DEV" ]; }; then
         return 0
     fi
+    mark_last_ip_dropped 2>/dev/null || true
     proto_init_update "$IFNAME" 0
     proto_send_update "$interface"
     if [ ! -s /etc/custom_at_port ] && [ -n "${AT_PORT:-}" ] && [ -r /tmp/master_sms_port ] && [ "$(tr -d ' \r\n\t' < /tmp/master_sms_port 2>/dev/null)" = "$AT_PORT" ]; then
@@ -5861,6 +5941,7 @@ run_fm350_usb_dial() {
             t=$((t + 1)); sleep 2
         done
         if [ -z "$v4" ] && [ -z "$v6" ]; then
+            rm -f "$DIALING_FLAG" 2>/dev/null || true
             sleep 5
             continue
         fi
@@ -5880,6 +5961,7 @@ run_fm350_usb_dial() {
             last_sig="${v4}|${gw4}|${v6}"
             rm -f "$DIALING_FLAG" 2>/dev/null || true
         else
+            rm -f "$DIALING_FLAG" 2>/dev/null || true
             sleep 3
             continue
         fi
@@ -5938,6 +6020,7 @@ run_fm350_usb_dial() {
             fi
         done
         if [ "$STOP_REQ" = "0" ]; then
+            mark_last_ip_dropped 2>/dev/null || true
             proto_init_update "$IFNAME" 0
             proto_send_update "$interface"
             sleep 3
@@ -6289,6 +6372,7 @@ EOF_XMM_RDP
         done
         if [ -z "$v4" ] && [ -z "$v6" ]; then
             logger -t duydoan5g "Intel XMM PDP $cid did not yield IPv4/IPv6 address yet on $IFNAME; retrying"
+            rm -f "$DIALING_FLAG" 2>/dev/null || true
             interruptible_sleep 4
             continue
         fi
@@ -6303,6 +6387,7 @@ EOF_XMM_RDP
             if ! printf '%s' "$_cgdata_out" | grep -qiE 'CONNECT|OK' || printf '%s' "$_cgdata_out" | grep -qiE '(^|[^A-Z])(ERROR|\+CME ERROR)'; then
                 logger -t duydoan5g "Intel XMM AT+CGDATA M-RAW_IP failed/rejected on $XMM_DIAL_PORT; recovering and retrying"
                 _xmm_pre_dial_teardown
+                rm -f "$DIALING_FLAG" 2>/dev/null || true
                 interruptible_sleep 3
                 continue
             fi
@@ -6318,6 +6403,7 @@ EOF_XMM_RDP
             smart_record_golden_apn 2>/dev/null || true
             rm -f "$DIALING_FLAG" 2>/dev/null || true
         else
+            rm -f "$DIALING_FLAG" 2>/dev/null || true
             interruptible_sleep 3
             continue
         fi
@@ -6379,6 +6465,7 @@ EOF_XMM_RDP2
             fi
         done
         if [ "$STOP_REQ" = "0" ]; then
+            mark_last_ip_dropped 2>/dev/null || true
             proto_init_update "$IFNAME" 0
             proto_send_update "$interface"
             interruptible_sleep 3
@@ -6401,7 +6488,7 @@ run_at_dhcp_monitor() {
     touch "$DIALING_FLAG" 2>/dev/null || true
     dd_phase_set "DIAL" "dhcp_monitor"
 
-    local check_cid="$MODEM_PDP_IDX" is_auto=0 had_initial_at=0 at_boot_retries=0 want_v4=1 want_v6=0 pdp_miss=0 cgp v4 v6 cur_sig last_sig="" prev_carrier="" cur_carrier=""
+    local check_cid="$MODEM_PDP_IDX" is_auto=0 had_initial_at=0 at_boot_retries=0 want_v4=1 want_v6=0 pdp_miss=0 dhcp_no_ip_ticks=0 cgp v4 v6 cur_sig last_sig="" prev_carrier="" cur_carrier=""
     [ -c "${AT_PORT:-}" ] && had_initial_at=1
     case "$pdptype" in
         ip|ipv4) want_v6=0 ;;
@@ -6441,10 +6528,27 @@ run_at_dhcp_monitor() {
         fi
         interruptible_sleep 15
         [ "$STOP_REQ" = "0" ] || break
-        if [ -n "$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | head -n 1)" ]; then
+        local _dh_v4="" _dh_v6="" _lip_f="${WWAN_RUN_DIR:-/var/run/doanduy}/last_ip_${interface}" _pv4="" _pv6="" _pdrop="0"
+        _dh_v4=$(ip -4 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+        _dh_v6=$(ip -6 addr show dev "$IFNAME" scope global 2>/dev/null | awk '/inet6 /{sub(/\/.*/,"",$2); print $2; exit}')
+        if [ -n "${_dh_v4}${_dh_v6}" ]; then
+            dhcp_no_ip_ticks=0
+            if [ -r "$_lip_f" ]; then
+                IFS='|' read -r _pv4 _pv6 _pdrop < "$_lip_f" 2>/dev/null || true
+            fi
+            flush_stale_datapath_on_ip_change "$_pv4" "$_pv6" "$_dh_v4" "$_dh_v6" "${_pdrop:-0}"
+            mkdir -p "${WWAN_RUN_DIR:-/var/run/doanduy}" 2>/dev/null || true
+            printf '%s|%s|0\n' "$_dh_v4" "$_dh_v6" > "${_lip_f}.tmp.$$" 2>/dev/null && mv -f "${_lip_f}.tmp.$$" "$_lip_f" 2>/dev/null || rm -f "${_lip_f}.tmp.$$" 2>/dev/null || true
             dd_phase_set "ONLINE" "connected"
             smart_record_golden_apn
             rm -f "$DIALING_FLAG" 2>/dev/null || true
+        else
+            mark_last_ip_dropped 2>/dev/null || true
+            dhcp_no_ip_ticks=$((dhcp_no_ip_ticks + 1))
+            if [ "$dhcp_no_ip_ticks" -ge 2 ]; then
+                rm -f "$DIALING_FLAG" 2>/dev/null || true
+                [ "$PHASE_CUR" = "DIAL" ] && dd_phase_set "BACKOFF" "dhcp_no_ip"
+            fi
         fi
         detach_bridge_master
         clamp_mtu
@@ -6736,6 +6840,7 @@ while [ "$STOP_REQ" = "0" ]; do
                 ;;
         esac
         [ "$fail_streak" -lt 4 ] && fail_streak=$((fail_streak + 1))
+        rm -f "$DIALING_FLAG" 2>/dev/null || true
         dd_phase_set "BACKOFF" "$LAST_FAIL_CAUSE"
     fi
     if [ "$MODE" = "at_dhcp" ]; then

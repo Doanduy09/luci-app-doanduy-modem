@@ -687,6 +687,13 @@ sed -n '/^sample_wwan_health()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
     _my_real_ticks=$(sed 's/^.*)[[:space:]]*//' "/proc/$$/stat" 2>/dev/null | awk '{print $20}' | tr -cd '0-9')
     printf 'iface=duydoan_5g\nphase=DIAL\npid=%s\nstart_ticks=%s\n' "$$" "${_my_real_ticks:-1}" > "$WD_RUN_DIR/modem/slot1/phase"
     wd_dialer_phase_protected duydoan_5g
+    # Stuck DIAL phase with since >= 90s MUST expire protection so IP-loss card reboot can run!
+    WD_UP_NOW=150
+    printf 'iface=duydoan_5g\nphase=DIAL\npid=%s\nstart_ticks=%s\nsince=100\n' "$$" "${_my_real_ticks:-1}" > "$WD_RUN_DIR/modem/slot1/phase"
+    wd_dialer_phase_protected duydoan_5g
+    WD_UP_NOW=195
+    if wd_dialer_phase_protected duydoan_5g; then exit 1; fi
+    WD_UP_NOW=100
     # Mismatched start_ticks (PID reuse) MUST NOT stay protected!
     printf 'iface=duydoan_5g\nphase=DIAL\npid=%s\nstart_ticks=999999999\n' "$$" > "$WD_RUN_DIR/modem/slot1/phase"
     if wd_dialer_phase_protected duydoan_5g; then exit 1; fi

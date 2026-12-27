@@ -1818,29 +1818,85 @@ wd_profile_matches_card() {
     return 0
 }
 
+_wd_select_card_reboot_cmds() {
+    local iface="$1" identity="$2" model="$3" vendor="" hint=""
+    vendor=$(read_live_iface_meta_field "$iface" META_VENDOR 2>/dev/null || true)
+    hint="${vendor} ${model} ${identity}"
+    if command -v dd_vendor_normalize >/dev/null 2>&1; then
+        vendor=$(dd_vendor_normalize "$hint" 2>/dev/null || echo "generic")
+    else
+        case "$(printf '%s' "$hint" | tr 'A-Z' 'a-z')" in
+            *sierra*|*1199*|*18d7*|*em919*|*em929*|*em75*|*em74*|*mc74*) vendor="sierra" ;;
+            *fibocom*|*2cb7*|*8087*|*0e8d:712*|*14c3:4d75*|*1508*|*fm350*|*fm150*|*fm160*|*fm190*|*fm650*|*l850*|*l860*) vendor="fibocom" ;;
+            *huawei*|*12d1*|*12dc*|*3466*|*mt5700*|*mh5000*) vendor="huawei" ;;
+            *quectel*|*2c7c*|*1eac*|*rm5*|*rg5*|*rg200*|*em12*|*em16*|*ec25*|*eg25*) vendor="quectel" ;;
+            *) vendor="generic" ;;
+        esac
+    fi
+    case "$vendor" in
+        sierra)  printf 'AT!RESET|AT+CFUN=1,1\n' ;;
+        fibocom) printf 'AT+CFUN=15|AT+CFUN=1,1\n' ;;
+        huawei)  printf 'AT+CFUN=1,1|AT^RESET\n' ;;
+        *)       printf 'AT+CFUN=1,1|\n' ;;
+    esac
+}
+
+_wd_wait_card_reenum() {
+    local node="$1" identity="$2" min_s="${3:-10}" max_s="${4:-20}" waited=0
+    [ "$min_s" -gt 0 ] 2>/dev/null && sleep "$min_s"
+    while [ "$waited" -lt "$max_s" ]; do
+        if wd_card_ids_compatible "$identity" "$(wwan_card_identity "$node" 2>/dev/null || true)"; then
+            [ "$min_s" -gt 0 ] 2>/dev/null && sleep 2
+            return 0
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 0
+}
+
 reset_wwan_after_ip_loss() {
-    local iface="$1" node="$2" identity="$3" issued_flag="${4:-}" port="" port_sysfs="" model="" method='' bus="" addr="" reply="" result="" status="" dev="" slot_pre='' slot_key='' ctrl_pre='' rec_lock='' slot_lock='' lock_dir="${WD_LOCK_DIR:-/var/lock}"
+    local iface="$1" node="$2" identity="$3" issued_flag="${4:-}" allow_with_ip="${5:-0}"
+    local port="" port_sysfs="" model="" method='' fallback_hw='' bus="" addr="" reply="" result="" status="" dev="" slot_pre='' slot_key='' ctrl_pre='' rec_lock='' slot_lock='' lock_dir="${WD_LOCK_DIR:-/var/lock}"
+    local at_cmd_pair="" at_cmd_primary="AT+CFUN=1,1" at_cmd_fallback="" board_name=""
     wd_card_ids_compatible "$identity" "$(wwan_card_identity "$node" 2>/dev/null || true)" || return 1
     wd_sms_renew_busy && return 1
     port=$(wwan_bound_port "$iface" "$node" 2>/dev/null) || port=''
+    if [ -z "$port" ] && command -v wd_t3_find_port_in_slot >/dev/null 2>&1; then
+        port=$(wd_t3_find_port_in_slot "$node" "" "" 2>/dev/null || true)
+    fi
     [ -n "$port" ] && port_sysfs=$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)
-    if [ -n "$port" ] && [ -n "$port_sysfs" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
-        model=$(wd_at_cmd "$port" 'AT+CGMM' 4 "$port_sysfs" | tr -d '\r')
-        if printf '%s\n' "$model" | grep -Eq '^RM50[025][Q][A-Z0-9_-]*$|^RM510Q[A-Z0-9_-]*$|^RG50[012]Q[A-Z0-9_-]*$'; then
-            method=quectel-modem-reboot
-        fi
+    if [ -n "$port" ] && [ -c "$port" ] && [ -n "$port_sysfs" ] && [ -x /usr/bin/read_pcie_sms.lua ]; then
+        model=$(wd_at_cmd "$port" 'AT+CGMM' 4 "$port_sysfs" 2>/dev/null | tr -d '\r')
+        at_cmd_pair=$(_wd_select_card_reboot_cmds "$iface" "$identity" "$model")
+        at_cmd_primary="${at_cmd_pair%%|*}"
+        at_cmd_fallback="${at_cmd_pair#*|}"
+        [ -n "$at_cmd_primary" ] || at_cmd_primary="AT+CFUN=1,1"
+        method=at-modem-reboot
+    fi
+    case "$identity" in
+        usb:*)
+            if command -v usbreset >/dev/null 2>&1; then
+                fallback_hw=usb-device-reset
+            elif [ -w "$node/authorized" ]; then
+                fallback_hw=usb-authorized-reset
+            fi
+            ;;
+        pci:*) [ -w "$node/reset" ] && fallback_hw=pci-function-reset ;;
+    esac
+    if command -v dd_get_board_name >/dev/null 2>&1; then
+        board_name=$(dd_get_board_name 2>/dev/null || true)
     fi
     if [ -z "$method" ]; then
-        case "$identity" in
-            usb:*)
-                if command -v usbreset >/dev/null 2>&1; then
-                    method=usb-device-reset
-                elif [ -w "$node/authorized" ]; then
-                    method=usb-authorized-reset
-                fi
-                ;;
-            pci:*) [ -w "$node/reset" ] && method=pci-function-reset ;;
-        esac
+        if [ -n "$board_name" ] && command -v dd_exec_slot_hard_power_cycle >/dev/null 2>&1 && command -v dd_board_slot_profile >/dev/null 2>&1; then
+            local _probe_sl=""
+            _probe_sl=$(wd_resolve_iface_slot "$iface" "" "$node" 2>/dev/null || true)
+            _probe_sl="${_probe_sl#usb:}"; _probe_sl="${_probe_sl#pci:}"
+            if [ -n "$_probe_sl" ] && dd_board_slot_profile "$board_name" "$_probe_sl" >/dev/null 2>&1; then
+                method=gpio-power-cycle
+            fi
+        fi
+        [ -z "$method" ] && method="$fallback_hw"
     fi
     [ -n "$method" ] || return 1
     if command -v wd_power_budget_allow >/dev/null 2>&1 && ! wd_power_budget_allow "$iface"; then
@@ -1851,7 +1907,7 @@ reset_wwan_after_ip_loss() {
     watchdog_interface_enabled "$iface" "$status" || return 1
     wd_profile_matches_card "$iface" "$node" "$identity" "$status" || return 1
     dev=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
-    if wwan_has_global_address "$dev" "$iface"; then
+    if [ "$allow_with_ip" != "1" ] && wwan_has_global_address "$dev" "$iface"; then
         logger -t doanduy-watchdog "iface=$iface reason=ip-restored recovery=cancelled"
         return 1
     fi
@@ -1874,7 +1930,7 @@ reset_wwan_after_ip_loss() {
         watchdog_interface_enabled "$iface" "$status" || exit 1
         # Revalidate current profile-to-card binding UNDER recovery lock immediately BEFORE ubus down!
         wd_profile_matches_card "$iface" "$node" "$identity" "$status" || exit 1
-        logger -t doanduy-watchdog "iface=$iface reason=lost-ip recovery=$method"
+        logger -t doanduy-watchdog "iface=$iface reason=$([ "$allow_with_ip" = "1" ] && echo dead-after-ip || echo lost-ip) recovery=$method cmd=${at_cmd_primary:-hw}"
         need_td=$(wd_prepare_teardown_marker "$iface" "$status")
         wd_t3_write_state "$iface" "down_done" "$slot_pre" "$node" "$identity" "$port" "$port_sysfs" || exit 1
         if ! ubus call "network.interface.$iface" down >/dev/null 2>&1 4>&- 5>&- && ! ifdown "$iface" >/dev/null 2>&1 4>&- 5>&-; then
@@ -1899,10 +1955,45 @@ reset_wwan_after_ip_loss() {
                 _lr_abort_restore
             fi
         fi
+        _lr_exec_hw_fallback() {
+            local _hw_m="$1" _slot_bare=""
+            _slot_bare="${slot_pre#usb:}"; _slot_bare="${_slot_bare#pci:}"
+            if [ "$_hw_m" = "gpio-power-cycle" ] && [ -n "$board_name" ] && [ -n "$_slot_bare" ] && command -v dd_exec_slot_hard_power_cycle >/dev/null 2>&1; then
+                if [ "$(dd_exec_slot_hard_power_cycle "$board_name" "$_slot_bare" "auto" 2>/dev/null || true)" = "ok" ]; then
+                    command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" force || true
+                    [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                    _wd_wait_card_reenum "$node" "$identity" "${WD_GPIO_REBOOT_MIN_WAIT:-8}" "${WD_GPIO_REBOOT_MAX_WAIT:-22}"
+                    return 0
+                fi
+                _hw_m="$fallback_hw"
+            fi
+            case "$_hw_m" in
+                usb-device-reset)
+                    bus=$(cat "$node/busnum" 2>/dev/null); addr=$(cat "$node/devnum" 2>/dev/null)
+                    if [ -n "$bus" ] && [ -n "$addr" ] && { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1; then
+                        [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                        _wd_wait_card_reenum "$node" "$identity" "${WD_USB_RESET_WAIT:-5}" "${WD_USB_REENUM_WAIT:-10}"
+                        return 0
+                    fi ;;
+                usb-authorized-reset)
+                    if [ -w "$node/authorized" ] && { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && echo 0 > "$node/authorized" 2>/dev/null && { sleep 1; echo 1 > "$node/authorized" 2>/dev/null; }; then
+                        [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                        _wd_wait_card_reenum "$node" "$identity" "${WD_USB_RESET_WAIT:-5}" "${WD_USB_REENUM_WAIT:-10}"
+                        return 0
+                    fi ;;
+                pci-function-reset)
+                    if [ -w "$node/reset" ] && { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && printf '1\n' > "$node/reset" 2>/dev/null; then
+                        [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
+                        _wd_wait_card_reenum "$node" "$identity" "${WD_USB_RESET_WAIT:-5}" "${WD_USB_REENUM_WAIT:-10}"
+                        return 0
+                    fi ;;
+            esac
+            return 1
+        }
         if wd_card_ids_compatible "$identity" "$(wwan_card_identity "$node" 2>/dev/null || true)"; then
             case "$method" in
-                quectel-modem-reboot)
-                    if [ -n "$port" ] && [ -n "$port_sysfs" ] && [ "$(wwan_bound_port "$iface" "$node" 2>/dev/null)" = "$port" ]; then
+                at-modem-reboot|quectel-modem-reboot)
+                    if [ -n "$port" ] && [ -n "$port_sysfs" ] && [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ]; then
                         _at_rc=0
                         reply=$(
                             { command exec 5>&- 6>&-; } 2>/dev/null || true
@@ -1919,7 +2010,11 @@ reset_wwan_after_ip_loss() {
                             [ "$(wd_resolve_port_sysfs "$port" 2>/dev/null || true)" = "$port_sysfs" ] || exit 79
                             _raw_rc=0
                             # Invoke read_pcie_sms.lua directly with --at-timeout (NO BusyBox timeout!) keeping FD 9 solely on the leaf I/O process!
-                            _raw_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 6000 --expect-sysfs "$port_sysfs" --at 'AT+CFUN=1,1' ) 2>/dev/null ) || _raw_rc=$?
+                            _raw_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 6000 --expect-sysfs "$port_sysfs" --at "$at_cmd_primary" ) 2>/dev/null ) || _raw_rc=$?
+                            if { [ "$_raw_rc" -eq 3 ] || printf '%s\n' "$_raw_out" | tr -d '\r' | grep -qE '^ERROR$|\+CME ERROR'; } && [ -n "$at_cmd_fallback" ]; then
+                                _raw_rc=0
+                                _raw_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 6000 --expect-sysfs "$port_sysfs" --at "$at_cmd_fallback" ) 2>/dev/null ) || _raw_rc=$?
+                            fi
                             # Pre-write rejection (75=lock, 79=identity mismatch, 1=open/no-response before write, 3=clean ERROR) MUST NOT consume the recovery attempt!
                             if [ "$_raw_rc" -eq 75 ] || [ "$_raw_rc" -eq 79 ] || [ "$_raw_rc" -eq 1 ] || [ "$_raw_rc" -eq 3 ]; then
                                 exit "$_raw_rc"
@@ -1929,49 +2024,35 @@ reset_wwan_after_ip_loss() {
                             printf '%s' "$_raw_out" | tr -d '\r'
                             exit 0
                         ) 9>"$(_wd_at_lock_for_port "$port")" || _at_rc=$?
-                        if [ "$_at_rc" -ne 0 ]; then
-                            _lr_abort_restore
-                        fi
-                        if printf '%s\n' "$reply" | grep -qx OK; then result=acknowledged; else result=unconfirmed; fi
-                        logger -t doanduy-watchdog "iface=$iface modem_reboot=$result"
-                        sleep 15
-                    else
-                        _lr_abort_restore
-                    fi ;;
-                usb-device-reset)
-                    bus=$(cat "$node/busnum" 2>/dev/null); addr=$(cat "$node/devnum" 2>/dev/null)
-                    if [ -n "$bus" ] && [ -n "$addr" ]; then
-                        if { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && usbreset "$(printf '%03d/%03d' "$bus" "$addr")" >/dev/null 2>&1; then
-                            [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
-                            sleep 5
+                        if [ "$_at_rc" -eq 0 ]; then
+                            if printf '%s\n' "$reply" | grep -qx OK; then result=acknowledged; else result=unconfirmed; fi
+                            logger -t doanduy-watchdog "iface=$iface modem_reboot=$result cmd=$at_cmd_primary"
+                            _wd_wait_card_reenum "$node" "$identity" "${WD_REBOOT_MIN_WAIT:-12}" "${WD_REBOOT_MAX_WAIT:-20}"
+                        elif [ "$_at_rc" -ne 79 ] && [ "$_at_rc" -ne 75 ] && _lr_exec_hw_fallback "${board_name:+gpio-power-cycle}"; then
+                            logger -t doanduy-watchdog "iface=$iface modem_reboot=at_failed_hw_fallback_ok rc=$_at_rc"
+                        elif [ "$_at_rc" -ne 79 ] && [ "$_at_rc" -ne 75 ] && [ -n "$fallback_hw" ] && _lr_exec_hw_fallback "$fallback_hw"; then
+                            logger -t doanduy-watchdog "iface=$iface modem_reboot=at_failed_${fallback_hw}_ok rc=$_at_rc"
                         else
                             _lr_abort_restore
                         fi
+                    elif [ -n "$fallback_hw" ] && _lr_exec_hw_fallback "$fallback_hw"; then
+                        logger -t doanduy-watchdog "iface=$iface modem_reboot=port_shifted_${fallback_hw}_ok"
                     else
                         _lr_abort_restore
                     fi ;;
-                usb-authorized-reset)
-                    if [ -w "$node/authorized" ]; then
-                        if { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && echo 0 > "$node/authorized" 2>/dev/null && { sleep 1; echo 1 > "$node/authorized" 2>/dev/null; }; then
-                            [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
-                            sleep 5
-                        else
-                            _lr_abort_restore
-                        fi
-                    else
-                        _lr_abort_restore
-                    fi ;;
-                pci-function-reset)
-                    if { ! command -v wd_power_budget_charge >/dev/null 2>&1 || wd_power_budget_charge "$iface"; } && printf '1\n' > "$node/reset" 2>/dev/null; then
-                        [ -n "$issued_flag" ] && printf '1\n' > "$issued_flag" 2>/dev/null || true
-                        sleep 5
-                    else
-                        _lr_abort_restore
-                    fi ;;
+                gpio-power-cycle|usb-device-reset|usb-authorized-reset|pci-function-reset)
+                    _lr_exec_hw_fallback "$method" || _lr_abort_restore
+                    ;;
             esac
         else
             _lr_abort_restore
         fi
+        # Clear stale route cache / flowtable / ECM before raising the freshly rebooted WWAN card
+        ip route flush cache 2>/dev/null || true
+        if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+            nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+        fi
+        [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
         { command exec 6>&-; } 2>/dev/null || true
         wd_t3_write_state "$iface" "up_pending" "$slot_pre" "$node" "$identity" "$port" "$port_sysfs" || true
         wd_restore_intended_up "$iface" 1 || exit 1
@@ -2032,12 +2113,23 @@ monitor_wwan_lease() {
     [ -n "$dev" ] && ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 ' && has6_now=1
     if wwan_has_global_address "$dev" "$iface"; then
         if grep -qx "META_MODE='phone_dhcp'" "/tmp/duydoan5g_modem_meta_$iface" 2>/dev/null; then
-            rm -f "$lstate" 2>/dev/null || true
+            rm -f "$lstate" "${cooldown}.reacquired" "${cooldown}.ip4" 2>/dev/null || true
             LEASE_CARD_IFACE=''
             return 1
         fi
         node=$(wwan_physical_node "/sys/class/net/$dev/device") || { LEASE_CARD_IFACE=''; return 1; }
         card_id=$(wwan_card_identity "$node") || { LEASE_CARD_IFACE=''; return 1; }
+        local _prev_lost="" _cur_ip4="" _prev_ip4="" _now_rec=""
+        [ -r "$lstate" ] && _prev_lost=$(lease_state_kv "$lstate" LOST_AT)
+        [ -n "$dev" ] && _cur_ip4=$(ip -4 addr show dev "$dev" scope global 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')
+        [ -r "${cooldown}.ip4" ] && _prev_ip4=$(tr -cd '0-9.' < "${cooldown}.ip4" 2>/dev/null || true)
+        if [ -n "$_prev_lost" ] || { [ -n "$_prev_ip4" ] && [ -n "$_cur_ip4" ] && [ "$_prev_ip4" != "$_cur_ip4" ]; }; then
+            _now_rec=$(mono_sec)
+            ( umask 077; printf '%s\n' "$_now_rec" > "${cooldown}.reacquired" ) 2>/dev/null || true
+        fi
+        if [ -n "$_cur_ip4" ]; then
+            ( umask 077; printf '%s\n' "$_cur_ip4" > "${cooldown}.ip4" ) 2>/dev/null || true
+        fi
         lease_state_write "$lstate" "$node" "$card_id" "" "0" "$has4_now" "0" "$has6_now" "none" "none" || true
         LEASE_CARD_NODE=$node
         LEASE_CARD_ID=$card_id
@@ -2089,16 +2181,20 @@ monitor_wwan_lease() {
         lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" "${had_v4:-0}" "0" "${had_v6:-0}" "${reset_scope:-none}" "$_cur_fam" || true
     fi
     WWAN_IP_LOSS_PENDING=1
-    # Never cut off an active in-progress dialer (including DIAL/BACKOFF/PREFLIGHT phase) or upgrade window!
+    # Never cut off an active in-progress dialer (including DIAL/BACKOFF/PREFLIGHT phase) or upgrade window,
+    # but never allow stale dialing flags or prolonged deferral to starve recovery indefinitely!
     if command -v wd_dialer_phase_protected >/dev/null 2>&1 && wd_dialer_phase_protected "$iface"; then
+        [ "$((now - lost_at))" -ge 120 ] && WWAN_IP_LOSS_PENDING=0
         return 1
     fi
     if [ -f "/tmp/duydoan5g_dialing_${iface}" ] || [ -f /tmp/duydoan5g_dialing ]; then
-        local _dpid=""
-        _dpid=$(cat "${WD_RUN_DIR:-/var/run}/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
-        [ -z "$_dpid" ] && _dpid=$(cat "/var/run/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
-        if { [ -n "$_dpid" ] && kill -0 "$_dpid" 2>/dev/null; } || [ "$((now - lost_at))" -lt 60 ]; then
-            return 1
+        if [ "$((now - lost_at))" -lt 90 ]; then
+            local _dpid=""
+            _dpid=$(cat "${WD_RUN_DIR:-/var/run}/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+            [ -z "$_dpid" ] && _dpid=$(cat "/var/run/duydoan5g_${iface}.pid" 2>/dev/null | tr -cd '0-9')
+            if { [ -n "$_dpid" ] && kill -0 "$_dpid" 2>/dev/null; } || [ "$((now - lost_at))" -lt 60 ]; then
+                return 1
+            fi
         fi
     fi
     [ "$((now - lost_at))" -ge 30 ] || return 1
@@ -2133,6 +2229,7 @@ monitor_wwan_lease() {
     fi
     rm -f "$issued_flag" 2>/dev/null || true
     lease_state_write "$lstate" "$card_node" "$card_id" "$lost_at" "0" "${had_v4:-0}" "$((now + 15))" "${had_v6:-0}" "${reset_scope:-none}" "$_cur_fam" || true
+    [ "$((now - lost_at))" -ge 120 ] && WWAN_IP_LOSS_PENDING=0
     return 1
 }
 
@@ -3864,6 +3961,12 @@ wd_dialer_phase_protected() {
                         if [ -n "$_since" ] && [ -n "$_now_s" ] && [ "$_since" -gt 0 ] 2>/dev/null && [ "$_now_s" -ge "$_since" ] 2>/dev/null && [ $((_now_s - _since)) -ge 180 ]; then
                             continue
                         fi
+                    else
+                        _since=$(awk -F= '$1=="since"{print $2; exit}' "$_pf" 2>/dev/null | tr -cd '0-9')
+                        _now_s=$(mono_sec 2>/dev/null | tr -cd '0-9')
+                        if [ -n "$_since" ] && [ -n "$_now_s" ] && [ "$_since" -gt 0 ] 2>/dev/null && [ "$_now_s" -ge "$_since" ] 2>/dev/null && [ $((_now_s - _since)) -ge 90 ]; then
+                            continue
+                        fi
                     fi
                     return 0
                 fi
@@ -4039,6 +4142,7 @@ process_watchdog_iface() {
 
     if check_internet_status "$ACT_IFACE"; then
         _wd_cleanup_failover_dns "$ACT_IFACE"
+        rm -f "/tmp/doanduy-lease-reset-${ACT_IFACE}.reacquired" "${WD_STATE_DIR}/degraded_${ACT_IFACE}" 2>/dev/null || true
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
         HEALTHY_STREAK=$(( ${HEALTHY_STREAK:-0} + 1 ))
@@ -4056,14 +4160,31 @@ process_watchdog_iface() {
     fi
 
     sample_wwan_health "$ACT_IFACE"
-    # Family-aware partial degradation: if IPv4 or IPv6 is STILL UP, NEVER run Tier 3/4 disruptive modem resets!
-    if [ "$WATCHDOG_FAMILY_STATE" = "v4_up_v6_degraded" ] || [ "$WATCHDOG_FAMILY_STATE" = "v6_up_v4_degraded" ]; then
+    # Family-aware partial degradation: keep surviving IPv4 undisturbed when only IPv6 degrades,
+    # but if IPv4 is dead while IPv6 survives (v6_up_v4_degraded) for >=3 cycles (~45s), escalate to full recovery!
+    if [ "$WATCHDOG_FAMILY_STATE" = "v4_up_v6_degraded" ]; then
         FAIL_STREAK=0
         SILENT_FREEZE_CNT=0
         IFACE_NEXT_SLEEP=15
         heal_tier1_dns_mss "$ACT_IFACE" >/dev/null 2>&1 || true
         save_iface_wd_state "$ACT_IFACE"
         return 0
+    elif [ "$WATCHDOG_FAMILY_STATE" = "v6_up_v4_degraded" ]; then
+        local _deg_f="${WD_STATE_DIR}/degraded_${ACT_IFACE}" _deg_c=0
+        mkdir -p "$WD_STATE_DIR" 2>/dev/null || true
+        [ -r "$_deg_f" ] && _deg_c=$(tr -cd '0-9' < "$_deg_f" 2>/dev/null || echo 0)
+        _deg_c=$(( ${_deg_c:-0} + 1 ))
+        printf '%s\n' "$_deg_c" > "$_deg_f" 2>/dev/null || true
+        if [ "$_deg_c" -lt 3 ]; then
+            FAIL_STREAK=0
+            SILENT_FREEZE_CNT=0
+            IFACE_NEXT_SLEEP=15
+            heal_tier1_dns_mss "$ACT_IFACE" >/dev/null 2>&1 || true
+            save_iface_wd_state "$ACT_IFACE"
+            return 0
+        fi
+        rm -f "$_deg_f" 2>/dev/null || true
+        echo "$(date): [Dual-Stack Escalate] IPv4 mất kết nối liên tục trên ${ACT_IFACE} dù IPv6 còn sống -> chuyển sang phục hồi phiên/khởi động lại card!" >> "$LOG_FILE"
     fi
     if [ ! -f "/tmp/duydoan5g_dialing_${ACT_IFACE}" ] && [ ! -f /tmp/duydoan5g_dialing ] && wd_iface_no_sim "$ACT_IFACE"; then
         FAIL_STREAK=0
@@ -4103,6 +4224,45 @@ process_watchdog_iface() {
         IFACE_NEXT_SLEEP=10
         save_iface_wd_state "$ACT_IFACE"
         return 0
+    fi
+
+    # Nếu card vừa mất IP và lấy lại IP mới nhưng không thông mạng -> khởi động lại card WWAN để xả RAM baseband!
+    local _reacq_f="/tmp/doanduy-lease-reset-${ACT_IFACE}.reacquired" _reacq_ts=""
+    if [ -r "$_reacq_f" ] && [ "${FAIL_STREAK:-0}" -ge 1 ]; then
+        _reacq_ts=$(tr -cd '0-9' < "$_reacq_f" 2>/dev/null || echo 0)
+        if [ "${_reacq_ts:-0}" -gt 0 ] && [ "$CUR_TS" -ge "$_reacq_ts" ] && [ $((CUR_TS - _reacq_ts)) -lt 180 ]; then
+            local _ra_st="" _ra_dev="" _ra_node="" _ra_cid="" _ra_ls="/tmp/doanduy-lease-reset-${ACT_IFACE}.state"
+            _ra_st=$(ubus call "network.interface.${ACT_IFACE}" status 2>/dev/null || true)
+            _ra_dev=$(printf '%s' "$_ra_st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+            [ -n "$_ra_dev" ] && [ -e "/sys/class/net/$_ra_dev/device" ] && _ra_node=$(wwan_physical_node "/sys/class/net/$_ra_dev/device" 2>/dev/null || true)
+            [ -n "$_ra_node" ] && _ra_cid=$(wwan_card_identity "$_ra_node" 2>/dev/null || true)
+            [ -z "$_ra_node" ] && _ra_node=$(lease_state_kv "$_ra_ls" NODE 2>/dev/null || true)
+            [ -z "$_ra_cid" ] && _ra_cid=$(lease_state_kv "$_ra_ls" ID 2>/dev/null || true)
+            if [ -n "$_ra_node" ] && [ -n "$_ra_cid" ] && wd_power_budget_allow "$ACT_IFACE"; then
+                rm -f "$_reacq_f" 2>/dev/null || true
+                echo "$(date): [IP Reacquired Dead] Card ${ACT_IFACE} vừa mất IP và lấy lại IP nhưng không chạy mạng -> Khởi động lại card WWAN để giải phóng RAM baseband!" >> "$LOG_FILE"
+                rotate_log_if_needed
+                START_HEAL_S=$(mono_sec)
+                if reset_wwan_after_ip_loss "$ACT_IFACE" "$_ra_node" "$_ra_cid" "" "1"; then
+                    LAST_RECOVER_TS=$(mono_sec)
+                    DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
+                    FAIL_STREAK=0
+                    SILENT_FREEZE_CNT=0
+                    reconcile_wwan_rps "$ACT_IFACE"
+                    echo "$(date): [Card Reboot Thành Công] Đã khởi động lại card WWAN (${ACT_IFACE}) xả RAM và khôi phục mạng sau ${DUR}s!" >> "$LOG_FILE"
+                    send_tg_alert "🔄 <b>BÁC SĨ 5G: ĐÃ KHỞI ĐỘNG LẠI CARD WWAN (${ACT_IFACE})</b>
+━━━━━━━━━━━━━━━━━━━
+⚡ <b>Thời gian xử lý:</b> ~${DUR} giây
+🛡️ <b>Lý do:</b> Mất IP & lấy lại IP mới nhưng card treo data-plane
+🧹 <b>Phương thức:</b> Khởi động lại card WWAN giải phóng RAM & xả NAT cũ
+🌐 <b>Trạng thái:</b> Đã thông mạng trở lại (Wi-Fi/LAN không gián đoạn)!"
+                    save_iface_wd_state "$ACT_IFACE"
+                    return 0
+                fi
+            fi
+        else
+            rm -f "$_reacq_f" 2>/dev/null || true
+        fi
     fi
 
     # Kiểm tra Silent PDP Freeze (TX > 0 nhưng RX = 0)
@@ -4229,78 +4389,106 @@ process_watchdog_iface() {
             return 0
         fi
         t4_was_en=1
-        echo "$(date): [Tầng 4 Cứu Hộ Cứng] Cả 3 tầng trước chưa khôi phục (${ACT_IFACE}). Khởi động lại giao diện WWAN..." >> "$LOG_FILE"
+        echo "$(date): [Tầng 4 Cứu Hộ Cứng] Cả 3 tầng trước chưa khôi phục (${ACT_IFACE}). Khởi động lại card WWAN để xả RAM..." >> "$LOG_FILE"
         rotate_log_if_needed
 
         t4_dev=$(printf '%s' "$if_json" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
         [ -n "$t4_dev" ] && [ -e "/sys/class/net/$t4_dev/device" ] && t4_node=$(wwan_physical_node "/sys/class/net/$t4_dev/device" 2>/dev/null || true)
-        local t4_cid=""
+        local t4_cid="" _t4_ls="/tmp/doanduy-lease-reset-${ACT_IFACE}.state"
         [ -n "$t4_node" ] && t4_cid=$(wwan_card_identity "$t4_node" 2>/dev/null || true)
+        [ -z "$t4_node" ] && t4_node=$(lease_state_kv "$_t4_ls" NODE 2>/dev/null || true)
+        [ -z "$t4_cid" ] && t4_cid=$(lease_state_kv "$_t4_ls" ID 2>/dev/null || true)
         t4_slot=$(wd_resolve_iface_slot "$ACT_IFACE" "$t4_dev" "$t4_node")
         t4_key=$(wd_slot_key "$ACT_IFACE" "$t4_slot")
         t4_ctrl=$(read_live_iface_meta_field "$ACT_IFACE" META_CTRL_DEV "$t4_slot")
         t4_lock_dir="${WD_LOCK_DIR:-/var/lock}"
         mkdir -p "$t4_lock_dir" 2>/dev/null || true
 
-        logger -t doanduy-watchdog "iface=$ACT_IFACE recovery=netifd-restart"
-        (
-            { command exec 8>&-; } 2>/dev/null || true
-            if command -v flock >/dev/null 2>&1; then
-                flock -s -n 4 2>/dev/null || exit 1
-                flock -x -n 5 2>/dev/null || exit 1
+        # Prefer full WWAN card reboot (AT+CFUN=1,1 / AT!RESET / AT+CFUN=15 -> GPIO/USB/PCIe) to clear modem baseband RAM!
+        local _t4_card_rebooted=0
+        if [ -n "$t4_node" ] && [ -n "$t4_cid" ]; then
+            if reset_wwan_after_ip_loss "$ACT_IFACE" "$t4_node" "$t4_cid" "" "1"; then
+                _t4_card_rebooted=1
+                if check_internet_status "$ACT_IFACE" || wait_recovery_online 15 "$ACT_IFACE"; then
+                    LAST_RECOVER_TS=$(mono_sec)
+                    DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
+                    echo "$(date): [Tầng 4 Thành Công] Đã khởi động lại card WWAN (${ACT_IFACE}) xả RAM và khôi phục kết nối sau ${DUR}s!" >> "$LOG_FILE"
+                    rotate_log_if_needed
+                    FAIL_STREAK=0
+                    reconcile_wwan_rps "$ACT_IFACE"
+                    send_tg_alert "🚀 <b>BÁC SĨ 5G: TỰ CHỮA LÀNH CỨNG THÀNH CÔNG! (Tầng 4 - ${ACT_IFACE})</b>
+━━━━━━━━━━━━━━━━━━━
+⚡ <b>Thời gian xử lý:</b> ~${DUR} giây
+🛡️ <b>Phương thức:</b> Khởi động lại card WWAN xả RAM Baseband & Re-enumeration
+🌐 <b>Trạng thái:</b> Đã kết nối Internet thành công, không cần khởi động lại Router!"
+                    save_iface_wd_state "$ACT_IFACE"
+                    return 0
+                fi
             fi
-            [ -f /tmp/sms_sending.lock ] && exit 1
-            wd_sms_pending_tx_active && exit 1
-            _t4_st=$(ubus call "network.interface.$ACT_IFACE" status 2>/dev/null || true)
-            watchdog_interface_enabled "$ACT_IFACE" "$_t4_st" || exit 1
-            [ -z "$t4_node" ] || [ -z "$t4_cid" ] || wd_profile_matches_card "$ACT_IFACE" "$t4_node" "$t4_cid" "$_t4_st" || exit 1
-            _t4_need_td=$(wd_prepare_teardown_marker "$ACT_IFACE" "$_t4_st")
-            wd_t3_write_state "$ACT_IFACE" "down_done" "$t4_slot" "$t4_node" "$t4_cid" "" "" || exit 1
-            if ubus call "network.interface.$ACT_IFACE" down 2>/dev/null 4>&- 5>&- || ifdown "$ACT_IFACE" 2>/dev/null 4>&- 5>&-; then
-                wd_power_budget_charge "$ACT_IFACE" force || true
-                if wait_wwan_teardown "$ACT_IFACE" "$t4_slot" "${WD_TEARDOWN_WAIT:-12}" "$t4_ctrl" "$t4_dev" "$_t4_need_td"; then
-                    wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
-                    wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || exit 1
+        fi
+
+        if [ "$_t4_card_rebooted" -eq 0 ]; then
+            logger -t doanduy-watchdog "iface=$ACT_IFACE recovery=netifd-restart"
+            (
+                { command exec 8>&-; } 2>/dev/null || true
+                if command -v flock >/dev/null 2>&1; then
+                    flock -s -n 4 2>/dev/null || exit 1
+                    flock -x -n 5 2>/dev/null || exit 1
+                fi
+                [ -f /tmp/sms_sending.lock ] && exit 1
+                wd_sms_pending_tx_active && exit 1
+                _t4_st=$(ubus call "network.interface.$ACT_IFACE" status 2>/dev/null || true)
+                watchdog_interface_enabled "$ACT_IFACE" "$_t4_st" || exit 1
+                [ -z "$t4_node" ] || [ -z "$t4_cid" ] || wd_profile_matches_card "$ACT_IFACE" "$t4_node" "$t4_cid" "$_t4_st" || exit 1
+                _t4_need_td=$(wd_prepare_teardown_marker "$ACT_IFACE" "$_t4_st")
+                wd_t3_write_state "$ACT_IFACE" "down_done" "$t4_slot" "$t4_node" "$t4_cid" "" "" || exit 1
+                if ubus call "network.interface.$ACT_IFACE" down 2>/dev/null 4>&- 5>&- || ifdown "$ACT_IFACE" 2>/dev/null 4>&- 5>&-; then
+                    wd_power_budget_charge "$ACT_IFACE" force || true
+                    if wait_wwan_teardown "$ACT_IFACE" "$t4_slot" "${WD_TEARDOWN_WAIT:-12}" "$t4_ctrl" "$t4_dev" "$_t4_need_td"; then
+                        wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
+                        wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || exit 1
+                    else
+                        logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 result=teardown_timeout"
+                        wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
+                        wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || true
+                        exit 1
+                    fi
                 else
-                    logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 result=teardown_timeout"
-                    wd_t3_write_state "$ACT_IFACE" "up_pending" "$t4_slot" "$t4_node" "$t4_cid" "" "" || true
-                    wd_restore_intended_up "$ACT_IFACE" "$t4_was_en" || true
+                    wd_t3_clear_state "$ACT_IFACE"
                     exit 1
                 fi
-            else
-                wd_t3_clear_state "$ACT_IFACE"
-                exit 1
-            fi
-        ) 4>>"${t4_lock_dir}/doanduy_sms_renew.lock" 5>>"${t4_lock_dir}/duydoan5g_recovery_${t4_key}.lock" || true
-        LAST_RECOVER_TS=$(mono_sec)
-
-        if wait_recovery_online 30 "$ACT_IFACE"; then
+            ) 4>>"${t4_lock_dir}/doanduy_sms_renew.lock" 5>>"${t4_lock_dir}/duydoan5g_recovery_${t4_key}.lock" || true
             LAST_RECOVER_TS=$(mono_sec)
-            DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
-            echo "$(date): [Tầng 4 Thành Công] Khởi động lại giao diện WWAN (${ACT_IFACE}) đã khôi phục kết nối sau ${DUR}s!" >> "$LOG_FILE"
-            rotate_log_if_needed
-            FAIL_STREAK=0
-            reconcile_wwan_rps "$ACT_IFACE"
-            send_tg_alert "🚀 <b>BÁC SĨ 5G: TỰ CHỮA LÀNH CỨNG THÀNH CÔNG! (Tầng 4 - ${ACT_IFACE})</b>
+
+            if wait_recovery_online 30 "$ACT_IFACE"; then
+                LAST_RECOVER_TS=$(mono_sec)
+                DUR=$(( LAST_RECOVER_TS - START_HEAL_S ))
+                echo "$(date): [Tầng 4 Thành Công] Khởi động lại giao diện WWAN (${ACT_IFACE}) đã khôi phục kết nối sau ${DUR}s!" >> "$LOG_FILE"
+                rotate_log_if_needed
+                FAIL_STREAK=0
+                reconcile_wwan_rps "$ACT_IFACE"
+                send_tg_alert "🚀 <b>BÁC SĨ 5G: TỰ CHỮA LÀNH CỨNG THÀNH CÔNG! (Tầng 4 - ${ACT_IFACE})</b>
 ━━━━━━━━━━━━━━━━━━━
 ⚡ <b>Thời gian xử lý:</b> ~${DUR} giây
 🛡️ <b>Phương thức:</b> Khởi động lại giao diện WWAN & Re-enumeration
 🌐 <b>Trạng thái:</b> Đã kết nối Internet thành công, không cần khởi động lại Router!"
-            save_iface_wd_state "$ACT_IFACE"
-            return 0
+                save_iface_wd_state "$ACT_IFACE"
+                return 0
+            fi
         fi
 
         DUR=$(( $(mono_sec) - START_HEAL_S ))
         # Tier-4 last-resort hardware GPIO/LED power recovery (strictly board-profiled, shared-rail guarded, monotonic cooldown)
         if command -v dd_exec_slot_hard_power_cycle >/dev/null 2>&1 && command -v dd_get_board_name >/dev/null 2>&1 && [ -n "${t4_slot:-}" ]; then
-            local _t4_board="" _t4_pwr_res=""
+            local _t4_board="" _t4_pwr_res="" _t4_slot_bare=""
+            _t4_slot_bare="${t4_slot#usb:}"; _t4_slot_bare="${_t4_slot_bare#pci:}"
             _t4_board=$(dd_get_board_name 2>/dev/null || true)
-            if [ -n "$_t4_board" ] && wd_power_budget_allow "$ACT_IFACE" 2>/dev/null; then
-                _t4_pwr_res=$(dd_exec_slot_hard_power_cycle "$_t4_board" "$t4_slot" "auto" 2>/dev/null || true)
+            if [ -n "$_t4_board" ] && [ -n "$_t4_slot_bare" ] && wd_power_budget_allow "$ACT_IFACE" 2>/dev/null; then
+                _t4_pwr_res=$(dd_exec_slot_hard_power_cycle "$_t4_board" "$_t4_slot_bare" "auto" 2>/dev/null || true)
                 case "$_t4_pwr_res" in
                     ok)
                         wd_power_budget_charge "$ACT_IFACE" force 2>/dev/null || true
-                        logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 gpio_power_cycle=ok board=$_t4_board slot=$t4_slot"
+                        logger -t doanduy-watchdog "iface=$ACT_IFACE tier=4 gpio_power_cycle=ok board=$_t4_board slot=$_t4_slot_bare"
                         if wait_recovery_online 45 "$ACT_IFACE"; then
                             FAIL_STREAK=0
                             save_iface_wd_state "$ACT_IFACE"
@@ -4323,7 +4511,7 @@ process_watchdog_iface() {
         send_tg_alert "⚠️ <b>BÁC SĨ 5G CẢNH BÁO: MẠNG ${ACT_IFACE} CHƯA KHÔI PHỤC!</b>
 ━━━━━━━━━━━━━━━━━━━
 ⏱️ <b>Thời gian chẩn đoán:</b> ${DUR} giây
-🔍 <b>Kết quả:</b> Đã thử Tầng 1 (DNS/MSS), Tầng 2 (Làm mới WWAN), Tầng 3 (CFUN 4/1), Tầng 4 (khởi động lại giao diện WWAN).
+🔍 <b>Kết quả:</b> Đã thử Tầng 1 (DNS/MSS), Tầng 2 (Làm mới WWAN), Tầng 3 (CFUN 4/1), Tầng 4 (khởi động lại card WWAN xả RAM).
 💡 <b>Nguyên nhân có thể:</b> Trạm phát BTS khu vực đang mất sóng hoặc SIM hết hạn gói cước."
     fi
     save_iface_wd_state "$ACT_IFACE"

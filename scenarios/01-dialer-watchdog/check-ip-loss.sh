@@ -123,4 +123,73 @@ v4_c=0; fixture_tick=6000; monitor_wwan_lease iface_c || true
 fixture_tick=6045; monitor_wwan_lease iface_c || true
 [ -z "$reset_ifaces" ]
 
-echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, phase guard, pending session, one reset, manual down, device replacement, and dual-WWAN per-interface isolation.'
+# S01-c2: Vendor-aware WWAN card reboot commands (free modem RAM across Quectel RM520N, Sierra, Fibocom, Huawei)
+[ "$(_wd_select_card_reboot_cmds iface_a 'usb:1-1:1199:90d3:' 'EM9191')" = "AT!RESET|AT+CFUN=1,1" ]
+[ "$(_wd_select_card_reboot_cmds iface_a 'usb:2-1:0e8d:7127:' 'FM350-GL')" = "AT+CFUN=15|AT+CFUN=1,1" ]
+[ "$(_wd_select_card_reboot_cmds iface_a 'usb:2-1:2c7c:0801:' 'RM520N-GL')" = "AT+CFUN=1,1|" ]
+[ "$(_wd_select_card_reboot_cmds iface_a 'usb:2-1:12d1:1506:' 'MH5000')" = "AT+CFUN=1,1|AT^RESET" ]
+
+# S01-c3: Stale duydoan5g_dialing_<iface> + live PID MUST NOT block IP-loss card reboot forever (capped at 90s),
+# and reacquiring IP after IP loss MUST write .reacquired marker so dead-after-reacquire triggers card reboot!
+(
+    sed -n '/^watchdog_interface_enabled()/,/^heal_tier2_wwan_session()/p' "$source_file" |
+        sed "\$d;s|/tmp/doanduy-lease-reset-|$fixture/c3-|g;s|/tmp/sms_sending.lock|$fixture/sms.lock|g;s|/tmp/duydoan5g_dialing_|$fixture/dialing_|g" > "$fixture/lease_c3.sh"
+    . "$fixture/lease_c3.sh"
+    WD_RUN_DIR="$fixture/run"
+    mkdir -p "$WD_RUN_DIR"
+    printf '%s\n' "$$" > "$WD_RUN_DIR/duydoan5g_iface_d.pid"
+    c3_v4=1; c3_ip="10.20.30.40"; c3_resets=0; fixture_tick=7000
+    uci() { case "$3" in *.proto) echo duydoan5g ;; *.pdptype) echo ip ;; esac; }
+    mono_sec() { echo "$fixture_tick"; }
+    ubus() { echo '{}'; }
+    jsonfilter() { case "$2" in '@.l3_device') echo wwan0 ;; '@.autostart') echo true ;; '@.pending') echo false ;; esac; }
+    ip() { [ "$1" = "-4" ] && [ "$c3_v4" = "1" ] && echo "inet ${c3_ip}/24"; }
+    wwan_physical_node() { echo /sys/devices/fixture/card_d; }
+    wwan_card_identity() { echo "usb:2-1:2c7c:0801:ser1"; }
+    wd_dialer_phase_protected() { return 1; }
+    reset_wwan_after_ip_loss() { c3_resets=$((c3_resets + 1)); return 0; }
+
+    monitor_wwan_lease iface_d || true
+    # Lose IP while stale dialing flag & live PID exist
+    touch "$fixture/dialing_iface_d"
+    c3_v4=0; fixture_tick=7010; monitor_wwan_lease iface_d || true
+    # At +50s (<90s), dialing guard still defers
+    fixture_tick=7060; monitor_wwan_lease iface_d || true
+    [ "$c3_resets" -eq 0 ]
+    # At +95s (>=90s), stale dialing flag MUST NOT block card reboot!
+    fixture_tick=7105; monitor_wwan_lease iface_d || true
+    [ "$c3_resets" -eq 1 ]
+    # Reacquire a new IP after loss -> .reacquired marker MUST be written
+    rm -f "$fixture/dialing_iface_d" "$fixture/c3-iface_d.reacquired"
+    c3_v4=1; c3_ip="10.20.30.99"; fixture_tick=7150; monitor_wwan_lease iface_d || true
+    [ -s "$fixture/c3-iface_d.reacquired" ]
+)
+
+# S01-c4: Dialer flush_stale_datapath_on_ip_change MUST purge conntrack + fw4 flowtable on IP change or post-drop recovery
+(
+    dialer_file="luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh"
+    sed -n '/^mark_last_ip_dropped()/,/^publish_netifd_up()/p' "$dialer_file" | sed '$d' > "$fixture/flush.sh"
+    . "$fixture/flush.sh"
+    interface="duydoan_5g"; IFNAME="wwan0"; WWAN_RUN_DIR="$fixture/drun"
+    FLUSH_LOG="$fixture/flush.log"; : > "$FLUSH_LOG"
+    ip() { printf 'ip %s\n' "$*" >> "$FLUSH_LOG"; }
+    conntrack() { printf 'conntrack %s\n' "$*" >> "$FLUSH_LOG"; }
+    nft() { printf 'nft %s\n' "$*" >> "$FLUSH_LOG"; return 0; }
+    logger() { :; }
+    # Same IP without drop -> no flush
+    flush_stale_datapath_on_ip_change "10.1.1.2" "" "10.1.1.2" "" "0"
+    [ ! -s "$FLUSH_LOG" ]
+    # Changed IPv4 -> must flush old IPv4 conntrack + fw4 flowtable + route cache
+    flush_stale_datapath_on_ip_change "10.1.1.2" "" "10.1.1.9" "" "0"
+    grep -q 'conntrack -D -f ipv4 -s 10.1.1.2' "$FLUSH_LOG"
+    grep -q 'conntrack -D -f ipv4 -q 10.1.1.2' "$FLUSH_LOG"
+    grep -q 'nft flush flowtable inet fw4 ft' "$FLUSH_LOG"
+    grep -q 'ip route flush cache' "$FLUSH_LOG"
+    # Reacquired same IP after drop (was_drop=1) -> must STILL flush stale flows!
+    : > "$FLUSH_LOG"
+    flush_stale_datapath_on_ip_change "10.1.1.9" "" "10.1.1.9" "" "1"
+    grep -q 'conntrack -D -f ipv4 -s 10.1.1.9' "$FLUSH_LOG"
+    grep -q 'nft flush flowtable inet fw4 ft' "$FLUSH_LOG"
+)
+
+echo 'IP loss passed: initial startup, IPv6 remaining, delay, SMS lock, phase guard, pending session, one reset, manual down, device replacement, dual-WWAN per-interface isolation, vendor card reboot, stale dialing timeout, IP-reacquire marker, and conntrack/flowtable flush.'

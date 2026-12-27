@@ -8000,6 +8000,35 @@ EOF_PEND
         check_duplicate_public_ips "0"
     fi
 
+    # Flush stale NAT/conntrack/flowtable entries whenever any WAN changes IPv4 (even fast reconnects without DOWN transition)
+    if [ "$force_topo" = "1" ] || [ "$route_sync_needed" = "1" ]; then
+        local _ipchg_any=0 _ipc_idx="" _ipc_if="" _ipc_dev="" _ipc_ip4="" _ipc_rest="" _ipc_prev=""
+        while IFS='|' read -r _ipc_idx _ipc_if _ipc_dev _ipc_ip4 _ipc_rest; do
+            [ -n "$_ipc_idx" ] || continue
+            _ipc_prev=$(cat "$RUN_DIR/wan_${_ipc_idx}.last_ip4" 2>/dev/null || true)
+            if [ -n "$_ipc_prev" ] && is_ipv4 "$_ipc_prev" && [ "$_ipc_prev" != "$_ipc_ip4" ]; then
+                _ipchg_any=1
+                if command -v conntrack >/dev/null 2>&1; then
+                    conntrack -D -f ipv4 -s "$_ipc_prev" >/dev/null 2>&1 || true
+                    conntrack -D -f ipv4 -q "$_ipc_prev" >/dev/null 2>&1 || true
+                fi
+                log_evt "link_event wan_ip_changed iface=$_ipc_if slot=$_ipc_idx old=$_ipc_prev new=${_ipc_ip4:-none}"
+            fi
+            if [ -n "$_ipc_ip4" ] && is_ipv4 "$_ipc_ip4"; then
+                printf '%s\n' "$_ipc_ip4" > "$RUN_DIR/wan_${_ipc_idx}.last_ip4" 2>/dev/null || true
+            fi
+        done <<EOF_IPCHG
+$WAN_LIST
+EOF_IPCHG
+        if [ "$_ipchg_any" = "1" ]; then
+            ip route flush cache 2>/dev/null || true
+            [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+            if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+
     if [ "$route_sync_needed" = "1" ] || [ "$has_new_pending" = "1" ] || [ "$need_full_rebuild" = "1" ] || [ $((now - ${LAST_ROUTE_TS:-0})) -ge 60 ]; then
         setup_wan_routing
         LAST_ROUTE_TS="$now"

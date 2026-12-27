@@ -135,8 +135,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-26T09:25:20.113Z",
-      "verified_on": "debian-lab-r227",
+      "verified_at": "2026-12-27T00:49:15.491Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -158,7 +158,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "5022e2a42e981e5e29d35f3b56624b7574e53690675db7ce84e16c8698e39121",
+          "sha256": "d8b6573a6ab9ae748f05fe5275e71444c4090c8cd547f5b4c95dd053ffd89649",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -170,7 +170,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "0c7f1db65c6b70fa0b1684d011da129451281b3c3c76b228789503ec9ca7ff2f",
+          "sha256": "d423e40c74a8b249557bbe1f8a7a45c91fb58a8233b7b6c95bb2924ab84d9f55",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -182,7 +182,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-ip-loss.sh": {
-          "sha256": "6b8173f40fd5de5186a4fa026872c2e98e8b2ebfd8b34288d88ee49b3b8e2985",
+          "sha256": "b6f69d3b2f07d627683bca68e12ccf33a3dc6f1fda4f1b3de19e4248ccb1f315",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-mbim.sh": {
@@ -190,7 +190,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-watchdog.sh": {
-          "sha256": "ec2857f04682559035a62ff7229186772495f97bc50f296baf7a74a06720d29c",
+          "sha256": "3628a33be6be2c5547e070a083f5f19314307b3e55123abaeab1d1e79d197fd4",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-wwan.sh": {
@@ -625,8 +625,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-26T09:42:00.494Z",
-      "verified_on": "debian-lab-r227",
+      "verified_at": "2026-12-27T00:49:21.446Z",
+      "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -660,7 +660,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "1f7d71a5ef6c903a32b681e8d1368bcc1c9bd41adf4ce0a444ecaa3f0e068c94",
+          "sha256": "6e33852df78a0994bb4da51c298452e6e35f68f03caa9b6d288028dba52f7096",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
