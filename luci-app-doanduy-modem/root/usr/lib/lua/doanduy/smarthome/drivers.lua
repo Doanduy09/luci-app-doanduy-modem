@@ -868,11 +868,11 @@ local function refresh_live_switch_state(drv, target, btn_id, cfg)
         end
       end
     end
-  elseif drv == "tuya_switch" and ok_tuya and type(tuya_v35.get_dps) == "function" then
+  elseif drv == "tuya_switch" and ok_tuya and type(tuya_v35.status) == "function" then
     local dp = tostring(target.dp or "1")
     local lkey = get_entity_key(target.id, cfg)
     if #lkey == 16 then
-      local okd, dps = pcall(tuya_v35.get_dps, target.ip, target.device_id, lkey, 2, target.tuya_version)
+      local okd, dps = pcall(tuya_v35.status, target.ip, target.device_id, lkey, 2, target.tuya_version)
       if okd and type(dps) == "table" and type(dps[dp]) == "boolean" then
         return dps[dp]
       end

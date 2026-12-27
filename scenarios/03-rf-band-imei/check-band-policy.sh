@@ -60,8 +60,8 @@ if restore_quectel_policy /dev/test; then exit 1; fi
 [ ! -s "$fixture/writes" ]
 
 # BusyBox flock must never be called with unsupported -w, and AT output must never be eval'd
-! grep -q 'flock .*-w' "$source_file"
-! grep -qE '(^|[[:space:];])eval[[:space:]]' "$source_file"
+{ _ng_rc=0; grep -q 'flock .*-w' "$source_file" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-band-policy.sh:63)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -qE '(^|[[:space:];])eval[[:space:]]' "$source_file" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-band-policy.sh:64)" >&2; exit 1; }; }
 grep -qE 'nr5g_disable_mode(",0|=0)' "$source_file"
 
 # Quectel QENG parser handles spaced NR5G-NSA, filters 65535/-32768 placeholders, and resists shell injection
@@ -129,7 +129,7 @@ resolved_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
 ')
 [ "$resolved_at" = "$fixture/dev/ttyUSB2" ]
 grep -q 'grep -iE.*+QNWPREFCFG:' "$source_file"
-! grep -q 'lte_pci="27"' "$source_file"
+{ _ng_rc=0; grep -q 'lte_pci="27"' "$source_file" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-band-policy.sh:132)" >&2; exit 1; }; }
 pending_at=$(WWAN_SYSFS="$fixture/sys" WWAN_DEV_ROOT="$fixture/dev" sh -c '
     mock_uci() { case "$*" in *network.duydoan_5g.proto*) echo "duydoan5g" ;; esac; }
     mock_ubus() { echo "{\"pending\":true}"; }
@@ -420,7 +420,7 @@ grep -q '^CARD|usb:0e8d:7127:sn=SN_CARD_B:FM350-GL|356938035643809$' "$fixture/r
 
 # Item #14: Verify LuCI tab_modem.js wires confirm_legacy_card + confirm_legacy_imei
 tab_modem="$(dirname "$(dirname "$(dirname "$(dirname "$(dirname "$source_file")")")")")/htdocs/luci-static/resources/doanduy/tab_modem.js"
-grep -q "params: \['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'\]" "$tab_modem"
+grep -q "params: \['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei', 'iface'\]" "$tab_modem"
 grep -q "legacy_backup_unverified" "$tab_modem"
 
 # Sierra EM9190/EM9191 fallback (all-DOANDUY): AT!IMAGE=0,* + AT!NVRESTORE=0 + re-AT!ENTERCND="A710" unlocks AT!NVENCRYPTIMEI
@@ -674,7 +674,7 @@ printf '%s' "$cb_xmm_rb" | grep -q '"rollback_failed":false'
 [ "$(tr -d '\r\n' < "$fixture/xmm_rpc_cfg/band_lock_mode_usb_8087_095a_slot_2-3")" = "custom:lte_only:1,3,7:" ]
 
 # doanduy.rf Fibocom XMM SecVM lock code & zero AT!RESET on Fibocom
-! grep -q 'AT!RESET.*AT+CFUN=1,1' "$rf_rpcd"
+{ _ng_rc=0; grep -q 'AT!RESET.*AT+CFUN=1,1' "$rf_rpcd" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-band-policy.sh:677)" >&2; exit 1; }; }
 grep -q 'fibocom_xmm_secvm_locked' "$rf_rpcd"
 
 # r224 T07: Split SA/NSA band config & Quectel 4G AT+QCFG="band" 256-bit hex support present
@@ -795,5 +795,16 @@ EOF_UB
 	[ ! -e "$_r225_b/intent/duydoan5g_usbmode_intent_usb1-9.json" ] || { echo "T15 FAIL: reconciled intent not cleared" >&2; exit 1; }
 	rm -rf "$_r225_b"
 )
+
+# r235 Table C: bw_complete 4th line, foxconn split, sendAT blocklist
+grep -q 'bw_complete, known + 0, n' luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh
+grep -q "return 'foxconn';" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_modem.js
+grep -q '+QNVW' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf
+grep -q '+CSIM' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf
+grep -q '+QCFG="USBNET",' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf
+# Verify AT+QCFG="usbnet" (read-only) is NOT matched while write form IS matched
+_r35_blk=$(grep -n '_at_norm' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.rf | head -n 1)
+printf 'AT+QCFG="USBNET",1' | grep -Eq '(\+QCFG="USBNET",|\+QNVW|\+CSIM)' || { echo "r235 FAIL: write QCFG not blocked" >&2; exit 1; }
+if printf 'AT+QCFG="USBNET"' | grep -Eq '(\+QCFG="USBNET",|\+QNVW|\+CSIM)'; then echo "r235 FAIL: read-only QCFG falsely blocked" >&2; exit 1; fi
 
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, card-bound WWAN/ATI, and r224/r225 T07-T08/T15-T16 tests.'

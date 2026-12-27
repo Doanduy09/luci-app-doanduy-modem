@@ -5584,7 +5584,7 @@ reexec_on_vanish() {
             export DUYDOAN5G_CRED_FILE="$cred_f"
         fi
     fi
-    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$configured_apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "$user_pdp_index" "$force_apn" "$user_device" "$wwan_proto"
+    exec /usr/bin/duydoan5g_dialer.sh "$interface" "$configured_apn" "$pdptype" "$mtu" "$metric" "" "" "" "$auth" "0" "${user_pdp_index:-}" "${force_apn:-0}" "${user_device:-}" "${wwan_proto:-}" "${qmap_mux:-}" "${auto_apn:-}" "${passthrough_mode:-}" "${passthrough_port:-}" "${passthrough_mgmt_ip:-}"
 }
 
 run_mtk_pcie_dial() {

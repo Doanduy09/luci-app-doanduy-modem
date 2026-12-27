@@ -28,7 +28,7 @@ case "$1" in
 		echo '{"status":{},"toggle":{"action":"string"},"family":{"action":"string"},"update":{},"addBlock":{"domain":"string"},"addAllow":{"domain":"string"},"cleanDns":{"action":"string"}}'
 		;;
 	call)
-		IFS= read -r input || true
+		input=$(cat 2>/dev/null || true)
 		case "$2" in
 			status)
 				build_status

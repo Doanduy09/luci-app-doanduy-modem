@@ -128,7 +128,11 @@ _sms_read_net_committed() {
         if [ "$_rc" -eq 0 ]; then
             _content=$(cat "$_f" 2>/dev/null || true)
             rm -f "$_f" 2>/dev/null || true
-            eval "$_dest_var=\$_content"
+            case "$_dest_var" in
+                _cm_net_cfg) _cm_net_cfg="$_content" ;;
+                _mm_net_c) _mm_net_c="$_content" ;;
+                *) return 1 ;;
+            esac
             return 0
         fi
         rm -f "$_f" 2>/dev/null || true
@@ -4767,6 +4771,9 @@ EOF_OL
                 ca_vendor=""
                 ca_carriers_json="[]"
                 ca_total_bw_mhz=""
+                ca_bw_complete="1"
+                ca_bw_known="0"
+                ca_bw_total="0"
                 ca_summary=""
 
                 if is_sierra_modem "$port"; then
@@ -4986,6 +4993,15 @@ EOF
                         ca_carriers_json=$(printf '%s\n' "$_ca_parsed" | sed -n '1p')
                         ca_total_bw_mhz=$(printf '%s\n' "$_ca_parsed" | sed -n '2p')
                         ca_summary=$(printf '%s\n' "$_ca_parsed" | sed -n '3p')
+                        _ca_bw_meta=$(printf '%s\n' "$_ca_parsed" | sed -n '4p')
+                        if [ -n "$_ca_bw_meta" ]; then
+                            ca_bw_complete=$(printf '%s' "$_ca_bw_meta" | cut -d'|' -f1 | tr -cd '01')
+                            ca_bw_known=$(printf '%s' "$_ca_bw_meta" | cut -d'|' -f2 | tr -cd '0-9')
+                            ca_bw_total=$(printf '%s' "$_ca_bw_meta" | cut -d'|' -f3 | tr -cd '0-9')
+                            [ -n "$ca_bw_complete" ] || ca_bw_complete="1"
+                            [ -n "$ca_bw_known" ] || ca_bw_known="0"
+                            [ -n "$ca_bw_total" ] || ca_bw_total="0"
+                        fi
                         [ -z "$ca_carriers_json" ] && ca_carriers_json="[]"
                     fi
                 fi
@@ -5101,12 +5117,12 @@ EOF
                     [ -z "$rf_hist_json" ] && rf_hist_json="[]"
                 fi
 
-                printf '{"success":true,"lte_band":"%s","lte_tac":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","modem_temp":"%s","thermal_state":"%s","rf_history":%s,"ca_carriers":%s,"ca_total_bw_mhz":"%s","ca_summary":"%s","is_cell_locked":%s,"cell_lock_quarantined":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
+                printf '{"success":true,"lte_band":"%s","lte_tac":"%s","lte_cellid":"%s","lte_pci":"%s","lte_earfcn":"%s","lte_rsrp":"%s","lte_sinr":"%s","nr_band":"%s","nr_pci":"%s","nr_arfcn":"%s","nr_rsrp":"%s","nr_sinr":"%s","modem_temp":"%s","thermal_state":"%s","rf_history":%s,"ca_carriers":%s,"ca_total_bw_mhz":"%s","ca_summary":"%s","ca_bw_complete":%s,"ca_bw_known":%s,"ca_bw_total":%s,"is_cell_locked":%s,"cell_lock_quarantined":%s,"locked_details":"%s","supports_cell_lock":%s,"carrier_name":"%s"}\n' \
                     "$(json_esc "${lte_band:---}")" "$(json_esc "${lte_tac:---}")" "$(json_esc "${lte_cellid:---}")" "$(json_esc "${lte_pci:---}")" "$(json_esc "${lte_earfcn:---}")" "$(json_esc "${lte_rsrp:---}")" "$(json_esc "${lte_sinr:---}")" \
                     "$(json_esc "${nr_band:---}")" "$(json_esc "${nr_pci:---}")" "$(json_esc "${nr_arfcn:---}")" "$(json_esc "${nr_rsrp:---}")" "$(json_esc "${nr_sinr:---}")" \
                     "$(json_esc "${modem_temp:-}")" "$thermal_state" "$rf_hist_json" \
                     "${ca_carriers_json:-[]}" "$(json_esc "${ca_total_bw_mhz:-}")" "$(json_esc "${ca_summary:-}")" \
-                    "$is_locked" "$cell_lock_quarantined" "$(json_esc "$locked_details")" "$supports_cell_lock" "$(json_esc "$carrier_name")"
+                    "${ca_bw_complete:-1}" "${ca_bw_known:-0}" "${ca_bw_total:-0}" "$is_locked" "$cell_lock_quarantined" "$(json_esc "$locked_details")" "$supports_cell_lock" "$(json_esc "$carrier_name")"
                 ;;
             getNeighbours)
                 req_iface=$(_stm_json_str iface | tr -cd 'A-Za-z0-9_-')
@@ -6367,7 +6383,7 @@ EOF
                         _rec_gen_rc=0
                         _rec_cur_gen=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; } 2>/dev/null || true; _QMI_FLOCKED_DEV="$_rec_qdev" dd_timeout_run 5 /usr/bin/read_pcie_sms.lua --qmi-gen "$_rec_qdev" ) 2>/dev/null | tr -d '\r\n') || _rec_gen_rc=$?
                         case "$_rec_cur_gen" in
-                            v2:b=*) ;;
+                            v2:b=*|v3:b=*) ;;
                             *) _rec_gen_rc=1; _rec_cur_gen="" ;;
                         esac
                         if [ "$_rec_gen_rc" -ne 0 ] || [ -z "$_rec_cur_gen" ]; then
@@ -7730,6 +7746,7 @@ EOF_MM_PASS2
                         _ss_wd="${WD_STATE_DIR:-/var/run/doanduy/wd-state}"
                         mkdir -p "$_ss_wd" 2>/dev/null || true
                         printf '%s\n' "$_ss_slot" > "${_ss_wd}/active_sim_${_ss_if}" 2>/dev/null || true
+                        rm -f "${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}/last_${_ss_if}_sim1" "${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}/last_${_ss_if}_sim2" "${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}/last_${_ss_if}" 2>/dev/null || true
                     fi
                     if [ -n "${STM_CARD_KEY:-}" ]; then
                         mkdir -p "$_ss_cfg" "$_ss_tmp" 2>/dev/null || true
@@ -8152,12 +8169,37 @@ EOF_PC
                     _tq_dev=$(printf '%s' "$_tq_st" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
                     [ -z "$_tq_dev" ] && _tq_dev=$(printf '%s' "$_tq_st" | jsonfilter -e '@.device' 2>/dev/null || true)
                 fi
-                if [ -n "$_tq_dev" ] && command -v dd_traffic_sample >/dev/null 2>&1; then
-                    dd_traffic_sample "$_tq_if" "$_tq_dev" 0 2>/dev/null || true
+                _tq_wd="${WD_STATE_DIR:-/var/run/doanduy/wd-state}"
+                _tq_asim=""
+                [ -r "${_tq_wd}/active_sim_${_tq_if}" ] && _tq_asim=$(tr -cd '12' < "${_tq_wd}/active_sim_${_tq_if}" 2>/dev/null | head -c 1)
+                _tq_key="${_tq_if}_sim${_tq_asim:-1}"
+                _tq_ram="${DD_TRAFFIC_RAM_DIR:-/tmp/dd_traffic}"
+                _tq_pst="${DD_TRAFFIC_PERSIST_DIR:-/etc/config/doanduy_traffic}"
+                if [ "${_tq_asim:-1}" = "1" ] && [ ! -r "${_tq_ram}/stats_${_tq_key}" ] && [ ! -r "${_tq_pst}/stats_${_tq_key}" ]; then
+                    mkdir -p "$_tq_ram" 2>/dev/null || true
+                    [ -r "${_tq_ram}/stats_${_tq_if}" ] && cp -f "${_tq_ram}/stats_${_tq_if}" "${_tq_ram}/stats_${_tq_key}" 2>/dev/null ||                         { [ -r "${_tq_pst}/stats_${_tq_if}" ] && cp -f "${_tq_pst}/stats_${_tq_if}" "${_tq_ram}/stats_${_tq_key}" 2>/dev/null; } || true
+                fi
+                if [ ! -e "${_tq_wd}/pending_sim_${_tq_if}" ] && [ -n "$_tq_dev" ] && command -v dd_traffic_sample >/dev/null 2>&1; then
+                    dd_traffic_sample "$_tq_key" "$_tq_dev" 0 2>/dev/null || true
                 fi
                 DAY_DATE="" DAY_RX=0 DAY_TX=0 DAY_MB="0.0" MON_DATE="" MON_RX=0 MON_TX=0 MON_MB="0.0"
                 if command -v dd_traffic_read_kv >/dev/null 2>&1; then
-                    eval "$(dd_traffic_read_kv "$_tq_if" 2>/dev/null | grep -E '^(DAY|MON)_(DATE|RX|TX|MB)=[0-9.-]+$')"
+                    _tq_kv=$(dd_traffic_read_kv "$_tq_key" 2>/dev/null || true)
+                    while IFS='=' read -r _tk _tv; do
+                        case "$_tv" in ''|*[!0-9.-]*) continue ;; esac
+                        case "$_tk" in
+                            DAY_DATE) DAY_DATE="$_tv" ;;
+                            DAY_RX) DAY_RX="$_tv" ;;
+                            DAY_TX) DAY_TX="$_tv" ;;
+                            DAY_MB) DAY_MB="$_tv" ;;
+                            MON_DATE) MON_DATE="$_tv" ;;
+                            MON_RX) MON_RX="$_tv" ;;
+                            MON_TX) MON_TX="$_tv" ;;
+                            MON_MB) MON_MB="$_tv" ;;
+                        esac
+                    done <<EOF_TQ_KV
+$_tq_kv
+EOF_TQ_KV
                 fi
                 AUTO_SIM_FAILOVER=0 PRIMARY_SIM=1 FAILOVER_MIN=3 FAILBACK_MIN=30 SWITCH_ON_QUOTA=0 DAILY_LIMIT_MB=0 MONTHLY_LIMIT_MB=0 ALERT_PCT=80 TG_ALERT=1
                 if command -v dd_smart_sim_load_conf >/dev/null 2>&1; then
@@ -8205,6 +8247,10 @@ EOF_PC
                 [ -z "$_rq_if" ] && _rq_if="duydoan_5g"
                 [ "$_rq_sc" = "day" ] || _rq_sc="all"
                 if command -v dd_traffic_reset >/dev/null 2>&1; then
+                    _rq_wd="${WD_STATE_DIR:-/var/run/doanduy/wd-state}"
+                    _rq_asim=""
+                    [ -r "${_rq_wd}/active_sim_${_rq_if}" ] && _rq_asim=$(tr -cd '12' < "${_rq_wd}/active_sim_${_rq_if}" 2>/dev/null | head -c 1)
+                    dd_traffic_reset "${_rq_if}_sim${_rq_asim:-1}" "$_rq_sc"
                     dd_traffic_reset "$_rq_if" "$_rq_sc"
                     printf '{"success":true,"message":"Đã đặt lại bộ đếm lưu lượng (%s) cho %s!"}\n' "$(json_esc "$_rq_sc")" "$(json_esc "$_rq_if")"
                 else
@@ -8400,18 +8446,35 @@ EOF_GN
                 else
                     _cn_mtu="1460"
                 fi
-                if [ -z "$(uci -q get "network.${_cn_if}" 2>/dev/null || true)" ]; then
-                    printf '{"success":false,"message":"Không tìm thấy giao diện %s trong /etc/config/network!"}\n' "$(json_esc "$_cn_if")"
+                _cn_proto_chk=$(uci -q get "network.${_cn_if}.proto" 2>/dev/null || true)
+                if [ "$_cn_proto_chk" != "duydoan5g" ] && [ "$_cn_proto_chk" != "qmi" ] && [ "$_cn_proto_chk" != "mbim" ] && [ "$_cn_proto_chk" != "modemmanager" ]; then
+                    printf '{"success":false,"message":"Giao diện %s không phải interface WWAN do modem quản lý!"}\n' "$(json_esc "$_cn_if")"
                     exit 0
                 fi
-                if [ -n "$_cn_apn" ]; then
-                    uci -q set "network.${_cn_if}.apn=${_cn_apn}"
-                else
-                    uci -q delete "network.${_cn_if}.apn" 2>/dev/null || true
+                _cn_ops=$(mktemp /tmp/.sms_cn_ops.XXXXXX 2>/dev/null || printf '/tmp/.sms_cn_ops.%s' "$$")
+                {
+                    if [ -n "$_cn_apn" ]; then
+                        printf 'set %s.apn=%s\n' "$_cn_if" "$_cn_apn"
+                    else
+                        printf 'delete %s.apn\n' "$_cn_if"
+                    fi
+                    printf 'set %s.pdptype=%s\nset %s.mtu=%s\n' "$_cn_if" "$_cn_pdp" "$_cn_if" "$_cn_mtu"
+                } > "$_cn_ops"
+                _cn_tx_rc=0
+                _sms_uci_tx_commit network "$_cn_ops" 0 || _cn_tx_rc=$?
+                rm -f "$_cn_ops" 2>/dev/null || true
+                _cn_ok=0
+                if [ "$_cn_tx_rc" -eq 0 ]; then
+                    _cn_ok=1
+                elif [ "$_cn_tx_rc" -eq 4 ]; then
+                    _cn_disk_d="${DOANDUY_UCI_CFG_DIR:-/etc/config}"
+                    if [ "$(uci -q -c "$_cn_disk_d" -P /var/empty get "network.${_cn_if}.apn" 2>/dev/null || true)" = "$_cn_apn" ] && \
+                       [ "$(uci -q -c "$_cn_disk_d" -P /var/empty get "network.${_cn_if}.pdptype" 2>/dev/null || true)" = "$_cn_pdp" ] && \
+                       [ "$(uci -q -c "$_cn_disk_d" -P /var/empty get "network.${_cn_if}.mtu" 2>/dev/null || true)" = "$_cn_mtu" ]; then
+                        _cn_ok=1
+                    fi
                 fi
-                uci -q set "network.${_cn_if}.pdptype=${_cn_pdp}"
-                uci -q set "network.${_cn_if}.mtu=${_cn_mtu}"
-                if uci -q commit network; then
+                if [ "$_cn_ok" -eq 1 ]; then
                     ( sleep 1; ubus call network reload >/dev/null 2>&1 || true; sleep 1; ubus call "network.interface.${_cn_if}" down >/dev/null 2>&1 || ifdown "$_cn_if" >/dev/null 2>&1; sleep 1; ubus call "network.interface.${_cn_if}" up >/dev/null 2>&1 || ifup "$_cn_if" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
                     printf '{"success":true,"iface":"%s","apn":"%s","pdptype":"%s","mtu":"%s","message":"Đã lưu cấu hình riêng cho card %s (APN=%s, PDP=%s, MTU=%s) và nạp lại netifd quay số ngay!"}\n' \
                         "$(json_esc "$_cn_if")" "$(json_esc "$_cn_apn")" "$(json_esc "$_cn_pdp")" "$(json_esc "$_cn_mtu")" \

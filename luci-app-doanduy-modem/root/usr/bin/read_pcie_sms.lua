@@ -931,7 +931,7 @@ local function decode_pdu(idx, storage, hex, expected_tpdu_len)
 
     local udl = bytes[pos]; pos = pos + 1
     local alphabet = 0
-    if band(dcs, 0xC0) == 0x00 or band(dcs, 0xF0) == 0xF0 then
+    if band(dcs, 0xC0) == 0x00 or band(dcs, 0xE0) == 0x40 or band(dcs, 0xF0) == 0xF0 then
         local enc = band(dcs, 0x0C)
         if enc == 0x04 then alphabet = 1
         elseif enc == 0x08 then alphabet = 2 end

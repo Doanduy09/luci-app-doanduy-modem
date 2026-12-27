@@ -1555,7 +1555,7 @@ case "$1" in
 					*) echo '{"success":false,"message":"Lệnh AT phải bắt đầu bằng AT!"}'; exit 0 ;;
 				esac
 				_at_norm=$(printf '%s' "$cmd" | tr -d ' \t\r\n' | tr 'a-z' 'A-Z')
-				if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|15|1,1)([^0-9]|$)|\+EGMR=1,|\+EGMREXT=|\+SIMEI=|\+MODIMEI=|\+QPRTP|!NVENCRYPTIMEI|!NVIMEIUNLOCK|!NVRESTORE|!OPENLOCK|!IMAGE=|\+CPIN=|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
+				if printf '%s' "$_at_norm" | grep -Eq '(\+CFUN=(0|4|5|6|7|15|1,1)([^0-9]|$)|\+EGMR=1,|\+EGMREXT=|\+GTSN=1,|\+QNVFW|\+QNVW|\+CUSBPIDSWITCH|\+GTUSBMODE=|!USBCOMP=|\+QCFG="USBNET",|\+CSIM|\+CRSM|\+SIMEI=|\+MODIMEI=|\+QPRTP|!NVENCRYPTIMEI|!NVIMEIUNLOCK|!NVRESTORE|!OPENLOCK|!IMAGE=|\+CPIN=|\+CLCK=|\+CPWD|\+QPOWD|\+CPOF|!RESET|!RMARESET|\^RESET|(^|;|AT)&F([0-9]|$|;))'; then
 					echo '{"success":false,"blocked":true,"message":"Lệnh AT bị chặn trong Terminal (AT+CFUN=0/4/1,1, ghi IMEI +EGMR=1, khóa/đổi PIN +CLCK/+CPWD, hoặc reset gốc) — vui lòng dùng mục chức năng chuyên biệt!"}'
 					exit 0
 				fi

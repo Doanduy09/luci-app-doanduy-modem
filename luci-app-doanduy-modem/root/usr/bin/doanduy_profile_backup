@@ -53,6 +53,10 @@ etc/doanduy_mwan.slots
 etc/doanduy_mwan_banking_paths
 etc/custom_ttl.dat
 etc/config/emergency_phone.dat
+etc/config/doanduy_5g_stash
+etc/dropbear/duytv_tunnel_id
+etc/config/doanduy_pwr_obligations
+etc/config/doanduy_apn_cache.dat
 "
 
 ROOT_DIR="${DOANDUY_BACKUP_ROOT:-/}"
@@ -85,7 +89,7 @@ is_allowed_rel() {
 
 is_secret_rel() {
 	case "$1" in
-		etc/config/camera|etc/config/cctv_bot|etc/config/sentinel_*|etc/config/doanduy_mesh|etc/config/doanduy_mesh_peer_map|etc/duytv_s06_config.json|*vault*|*telegram*|*authkey*|*gemini*|*imei*|*smarthome*|*at_pins*|*iccid*|*emergency_phone*)
+		etc/config/camera|etc/config/cctv_bot|etc/config/sentinel_*|etc/config/doanduy_mesh|etc/config/doanduy_mesh_peer_map|etc/duytv_s06_config.json|*vault*|*telegram*|*authkey*|*gemini*|*imei*|*smarthome*|*at_pins*|*iccid*|*emergency_phone*|*tunnel_id*)
 			return 0
 			;;
 	esac

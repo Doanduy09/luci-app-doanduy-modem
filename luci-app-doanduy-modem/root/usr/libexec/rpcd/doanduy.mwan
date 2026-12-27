@@ -2922,7 +2922,7 @@ elseif cmd == "call" then
 			local sock = nixio.socket("inet", "dgram")
 			if not sock then return { success = false, message = "Không mở được socket UDP!" } end
 			pcall(function() sock:setopt("socket", "broadcast", 1) end)
-			local lan_ip = trim(uci_get("network", "lan", "ipaddr") or "")
+			local lan_ip = trim(uci_get("network.lan.ipaddr") or "")
 			local lan_bcast = lan_ip:match("^(%d+%.%d+%.%d+)%.%d+$")
 			local ok_s = false
 			if lan_bcast then

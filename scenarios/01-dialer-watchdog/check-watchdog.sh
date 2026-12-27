@@ -90,7 +90,7 @@ echo "4g_ca" > "$fixture/band_cfg"
 wd_at_cmd() { echo "$2" >> "$fixture/at_calls"; echo "System mode: LTE"; }
 monitor_5g_recovery
 monitor_5g_recovery
-! grep -q 'SELRAT=' "$fixture/at_calls"
+{ _ng_rc=0; grep -q 'SELRAT=' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:93)" >&2; exit 1; }; }
 rm -f "$fixture/band_cfg"
 
 # Case B: Pure 4G area (no seen_5g, COPS AcT=7) -> never toggles RF
@@ -104,7 +104,7 @@ wd_at_cmd() {
 }
 monitor_5g_recovery
 monitor_5g_recovery
-! grep -qE 'SELRAT=0F|CFUN=4' "$fixture/at_calls"
+{ _ng_rc=0; grep -qE 'SELRAT=0F|CFUN=4' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:107)" >&2; exit 1; }; }
 
 # Case C: Sierra EM9190 stuck on 4G at SELRAT=00 with EN-DC tower (+COPS AcT=13) -> Stage A sets SELRAT=0F with 0s drop
 : > "$fixture/at_calls"
@@ -123,7 +123,7 @@ wd_at_cmd() {
 monitor_5g_recovery
 monitor_5g_recovery
 grep -qx 'AT!SELRAT=0F' "$fixture/at_calls"
-! grep -qE 'SELRAT=04|CFUN=4' "$fixture/at_calls"
+{ _ng_rc=0; grep -qE 'SELRAT=04|CFUN=4' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:126)" >&2; exit 1; }; }
 [ -f "$fixture/seen_tmp" ]
 [ "$NR_RETRY_CNT" -eq 0 ]
 
@@ -142,7 +142,7 @@ modem_link_is_idle() { return 0; }
 monitor_5g_recovery
 monitor_5g_recovery
 monitor_5g_recovery
-! grep -qE 'AT!SELRAT=04|AT\+CFUN=4|AT\+CFUN=1' "$fixture/at_calls"
+{ _ng_rc=0; grep -qE 'AT!SELRAT=04|AT\+CFUN=4|AT\+CFUN=1' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:145)" >&2; exit 1; }; }
 
 # Verify Stage A cooldown blocks repeated RAT writes for 1 hour even after transient 5G sample
 STUCK_4G_STREAK=0; NR_NEXT_TRY_TS=0; MOCK_NOW=2500
@@ -165,7 +165,7 @@ grep -qx 'AT!SELRAT=0F' "$fixture/at_calls"
 MOCK_NOW=3000
 monitor_5g_recovery
 monitor_5g_recovery
-! grep -qE 'SELRAT=|CFUN=' "$fixture/at_calls"
+{ _ng_rc=0; grep -qE 'SELRAT=|CFUN=' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:168)" >&2; exit 1; }; }
 
 # Case D2: Sierra EM9190 02.08 (no 0F) with bmode=auto & LTE,NR5G enforces AT!SELACQ=NR5G,LTE via Stage A
 printf 'auto\n' > "$fixture/band_cfg"
@@ -184,7 +184,7 @@ wd_at_cmd() {
 monitor_5g_recovery
 monitor_5g_recovery
 grep -qx 'AT!SELACQ=NR5G,LTE' "$fixture/at_calls"
-! grep -q 'CFUN=' "$fixture/at_calls"
+{ _ng_rc=0; grep -q 'CFUN=' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:187)" >&2; exit 1; }; }
 rm -f "$fixture/band_cfg"
 
 
@@ -210,7 +210,7 @@ monitor_5g_recovery
 monitor_5g_recovery
 grep -qx 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' "$fixture/at_calls"
 grep -qx 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' "$fixture/at_calls"
-! grep -q 'AT+CFUN=4' "$fixture/at_calls"
+{ _ng_rc=0; grep -q 'AT+CFUN=4' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:213)" >&2; exit 1; }; }
 
 # Case F: Fibocom FM350-GL at GTACT=20 preserves locked bands and switches to 17,6,3,<bands>
 cat > "$fixture/meta" << 'EOF'
@@ -232,7 +232,7 @@ wd_at_cmd() {
 monitor_5g_recovery
 monitor_5g_recovery
 grep -qx 'AT+GTACT=17,6,3,101,103,5041,5078' "$fixture/at_calls"
-! grep -q 'AT+CFUN=4' "$fixture/at_calls"
+{ _ng_rc=0; grep -q 'AT+CFUN=4' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:235)" >&2; exit 1; }; }
 
 # Case F2: 4G Fibocom (no 17 in AT+GTACT=?) must NOT be pushed AT+GTACT=17,6,3
 : > "$fixture/at_calls"
@@ -245,7 +245,7 @@ wd_at_cmd() {
     esac
 }
 enforce_5g_priority_stage_a /dev/ttyUSB2 fibocom qualcomm "$fixture/band_cfg" "$fixture/band_tmp" && exit 1
-! grep -q 'AT+GTACT=17' "$fixture/at_calls"
+{ _ng_rc=0; grep -q 'AT+GTACT=17' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:248)" >&2; exit 1; }; }
 
 # Case G: SIMCom 5G (SIM8200) switches CNMP=2 -> CNMP=109 when supported, Foxconn uses universal Stage B CFUN=4/1
 cat > "$fixture/meta" << 'EOF'
@@ -285,7 +285,7 @@ wd_at_cmd() {
 }
 monitor_5g_recovery
 monitor_5g_recovery
-! grep -qE 'AT\+CFUN=4|AT\+CFUN=1' "$fixture/at_calls"
+{ _ng_rc=0; grep -qE 'AT\+CFUN=4|AT\+CFUN=1' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:288)" >&2; exit 1; }; }
 
 # 3. S01-1: Verify dialer PID vs udhcpc PID separation + META_SLOT/META_PDP_IDX publication
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -343,7 +343,7 @@ sed -n '/^read_iface_meta_field() {$/,/^predictive_bts_cell_lock() {$/p' "$diale
         -e 's|\[ -x /usr/bin/doanduy-modem-port \]|false|g' > "$fixture/t_tiers.sh"
 
 # Verify Tier 2 no longer kills umbim before netifd teardown and Tier 1 uses doanduy_dnsmasq.lock
-! grep -q 'pgrep -f.*umbim' "$dialer"
+{ _ng_rc=0; grep -q 'pgrep -f.*umbim' "$dialer" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:346)" >&2; exit 1; }; }
 grep -q 'doanduy_dnsmasq.lock' "$dialer"
 
 (
@@ -451,8 +451,8 @@ grep -q 'doanduy_dnsmasq.lock' "$dialer"
     : > "$fixture/t_ubus"; MOCK_UP=false; MOCK_AUTOSTART=false
     if heal_tier2_wwan_session wwan_a >/dev/null 2>&1; then exit 1; fi
     if heal_tier3_cfun_cell_failover wwan_a >/dev/null 2>&1; then exit 1; fi
-    ! grep -q ' up$' "$fixture/t_ubus"
-    ! grep -q ' down$' "$fixture/t_ubus"
+    { _ng_rc=0; grep -q ' up$' "$fixture/t_ubus" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:454)" >&2; exit 1; }; }
+    { _ng_rc=0; grep -q ' down$' "$fixture/t_ubus" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:455)" >&2; exit 1; }; }
     MOCK_AUTOSTART=true
 
     # S01-1 / Item #4: Hold physical-slot lock while running Tier 3 -> MUST abort CFUN, restore up, return 1
@@ -465,7 +465,7 @@ grep -q 'doanduy_dnsmasq.lock' "$dialer"
     kill "$hold_pid" 2>/dev/null || true
     wait "$hold_pid" 2>/dev/null || true
     [ "$t3_rc" -ne 0 ]
-    ! grep -q 'CFUN=' "$fixture/t_at"
+    { _ng_rc=0; grep -q 'CFUN=' "$fixture/t_at" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:468)" >&2; exit 1; }; }
     grep -q 'call network.interface.wwan_a up' "$fixture/t_ubus"
 
     # S01-2 / Item #5: Tier 2 with at_dhcp + pdp_index=4 sends bound AT PDP with expect-sysfs (NOT global ttyUSB9)
@@ -474,7 +474,7 @@ grep -q 'doanduy_dnsmasq.lock' "$dialer"
     grep -q "$fixture/t_tmp/ttyUSB2|AT+CGDCONT=4,\"IPV4V6\",\"v-internet\"|.*/1-2/1-2:1.2" "$fixture/t_at"
     grep -q "$fixture/t_tmp/ttyUSB2|AT+CGACT=0,4|.*/1-2/1-2:1.2" "$fixture/t_at"
     grep -q "$fixture/t_tmp/ttyUSB2|AT+CGACT=1,4|.*/1-2/1-2:1.2" "$fixture/t_at"
-    ! grep -q 'ttyUSB9' "$fixture/t_at"
+    { _ng_rc=0; grep -q 'ttyUSB9' "$fixture/t_at" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:477)" >&2; exit 1; }; }
 
     # Item #5: Tier 2 with vendor-specific session (xmm) falls back to netifd-only recovery (ZERO AT commands!)
     sed 's/at_cgact/at_dhcp/' "$fixture/t_tmp/duydoan5g_modem_meta_wwan_a" > "$fixture/t_tmp/meta_xmm"
@@ -536,7 +536,7 @@ kill "$hold_pid" 2>/dev/null || true
 wait "$hold_pid" 2>/dev/null || true
 [ "$rw_rc" -ne 0 ]
 [ ! -s "$fixture/rw_ifup" ]
-! grep -q 'wwan_down up' "$fixture/rw_ubus"
+{ _ng_rc=0; grep -q 'wwan_down up' "$fixture/rw_ubus" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:539)" >&2; exit 1; }; }
 
 # Held SMS renewal lock aborts restart_wwan with rc=75 without touching any interface
 : > "$fixture/rw_ubus"
@@ -593,7 +593,7 @@ chmod +x "$fixture/hp_bin/"*
 : > "$fixture/hp_ups"
 PATH="$fixture/hp_bin:$PATH" ACTION=add INTERFACE=wwan1 WWAN_SYSFS="$fixture/hp_sys" WWAN_TMP_DIR="$fixture/hp_tmp" WWAN_LOCK_DIR="$fixture/hp_lock" WWAN_HOTPLUG_DELAY=0 WWAN_HOTPLUG_SYNC=1 sh "$fixture/99_wwan_net.sh"
 grep -qx 'call network.interface.if_card_b up' "$fixture/hp_ups"
-! grep -q 'if_dis\|if_noauto\|if_admin_down\|if_card_a\|if_auto_unbound' "$fixture/hp_ups"
+{ _ng_rc=0; grep -q 'if_dis\|if_noauto\|if_admin_down\|if_card_a\|if_auto_unbound' "$fixture/hp_ups" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-watchdog.sh:596)" >&2; exit 1; }; }
 # 6b. Administratively down profile on wwan2 (usb:1-4) does NOT wake up AND does NOT fall back to unbound auto
 : > "$fixture/hp_ups"
 PATH="$fixture/hp_bin:$PATH" ACTION=add INTERFACE=wwan2 WWAN_SYSFS="$fixture/hp_sys" WWAN_TMP_DIR="$fixture/hp_tmp" WWAN_LOCK_DIR="$fixture/hp_lock" WWAN_HOTPLUG_DELAY=0 WWAN_HOTPLUG_SYNC=1 sh "$fixture/99_wwan_net.sh"
@@ -669,7 +669,7 @@ sed -n '/^sample_wwan_health()/,/^}/p' "$dialer" >> "$WD_H_FIX/wd_funcs.sh"
         _rc=0
         wd_at_cmd "/dev/null" "ATI" 3 "$WD_H_FIX/sys/usb_other" >/dev/null 2>&1 || _rc=$?
         [ "$_rc" -eq 79 ]
-        ! grep -q 'SMS_TOOL:' "$WD_H_AT_LOG" 2>/dev/null
+        { _ng_rc=0; grep -q 'SMS_TOOL:' "$WD_H_AT_LOG" 2>/dev/null || _ng_rc=$?; [ "$_ng_rc" -ne 0 ] || { echo "FAIL: unexpected match (check-watchdog.sh:672)" >&2; exit 1; }; }
     ) 9>"$WD_H_FIX/modem_at.lock"
 )
 
@@ -771,5 +771,164 @@ monitor_5g_recovery
 [ ! -s "$fixture/at_calls" ]
 grep -q 'iosm' "$dialer"
 rm -rf "$WD_H_FIX"
+
+# r235 Table C: soft vs hw budget separation + dedicated_bridge + teardown slot arg
+(
+	_pb35=$(mktemp -d)
+	_wd_src="luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+	sed -n '/^wd_post_upgrade_active()/,/^wd_power_budget_charge()/,/^}/p' "$_wd_src" >/dev/null 2>&1 || true
+	grep -q 'wd_soft_budget_' "$_wd_src"
+	grep -q 'wait_wwan_teardown "\$_if" "\$_sw_slot_id" 10' "$_wd_src"
+	grep -q '_is_ded_bridge=1' "$_wd_src"
+grep -q 'soft_bus_rebind=teardown_timeout restoring_up' "$_wd_src"
+grep -q '_t4_defer_hw=1' "$_wd_src"
+grep -q '"\$_vn" = "sierra"' "$_wd_src"
+	mkdir -p "$_pb35/run" "$_pb35/etc" "$_pb35/lock"
+	cat > "$_pb35/pb_fn.sh" << EOF_PB
+WD_POWER_BUDGET_FILE="$_pb35/etc/.duydoan_power_budget"
+WD_POST_UPGRADE_FLAG="$_pb35/etc/.post_upg"
+WD_LOCK_DIR="$_pb35/lock"
+mono_sec() { echo 500; }
+EOF_PB
+	awk '/^wd_post_upgrade_active\(\)/{f=1} f{print} /^wd_power_budget_charge\(\)/{c=1} c&&/^}$/{exit}' "$_wd_src" >> "$_pb35/pb_fn.sh"
+	sed -i 's|/var/run/doanduy/wd_soft_budget_|'"$_pb35"'/run/wd_soft_budget_|g' "$_pb35/pb_fn.sh"
+	busybox ash -c ". '$_pb35/pb_fn.sh'; wd_power_budget_charge if0 force soft; wd_power_budget_allow if0 hw || exit 11; wd_power_budget_charge if0 force hw; if wd_power_budget_allow if0 hw; then exit 12; fi" || { echo "r235 FAIL: soft/hw power budget separation failed ($?)" >&2; exit 1; }
+	rm -rf "$_pb35"
+)
+
+# r235 behavioral: Sierra AT!UIMS? 0-based readback + inhibit path + traffic baseline reset
+(
+	_b1=$(mktemp -d)
+	_wd_src="luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+	mkdir -p "$_b1/wd" "$_b1/tr" "$_b1/lock" "$_b1/tmp" "$_b1/etc" "$_b1/bin"
+	cat > "$_b1/bin/doanduy-modem-port" << 'EOF_MP'
+#!/bin/sh
+echo "/dev/null"
+EOF_MP
+	chmod 755 "$_b1/bin/doanduy-modem-port"
+	cat > "$_b1/sw_fn.sh" << EOF_SW
+WD_STATE_DIR="$_b1/wd"
+DD_TRAFFIC_RAM_DIR="$_b1/tr"
+WWAN_TMP_DIR="$_b1/tmp"
+DOANDUY_UCI_CFG_DIR="$_b1/etc"
+wlog() { :; }
+send_tg_alert() { :; }
+wd_resolve_iface_netdev() { echo "wwan0"; }
+WD_SIM_RB_SLEEP=0
+dd_smart_sim_load_conf() { AUTO_SIM_FAILOVER=1; PRIMARY_SIM=1; }
+wd_sms_renew_busy() { return 1; }
+mono_sec() { echo 900; }
+dd_vendor_normalize() { echo "sierra"; }
+wd_resolve_iface_slot() { echo "usb:1-1"; }
+wait_wwan_teardown() { return 0; }
+ubus() { echo "ubus \$*" >> "\$MOCK_UBUS"; return 0; }
+ifdown() { echo "ifdown \$*" >> "\$MOCK_UBUS"; return 0; }
+ifup() { echo "ifup \$*" >> "\$MOCK_UBUS"; return 0; }
+dd_sim_slot_cmd() { printf 'AT!UIMS?|AT!UIMS=%s|0\n' "\$((\$2 - 1))"; }
+wd_at_cmd() {
+  case "\$2" in
+    'AT!UIMS=1') : > "\$MOCK_SWITCHED"; echo "OK" ;;
+    'AT!UIMS?')
+      if [ -f "\$MOCK_SWITCHED" ]; then
+        cat "\$MOCK_UIMS_POST"
+      else
+        printf '!UIMS: 0\nOK\n'
+      fi
+      ;;
+  esac
+}
+EOF_SW
+	awk '/^wd_reconcile_pending_sim\(\)/{f=1} f{print} f&&/^}$/{exit}' "$_wd_src" >> "$_b1/sw_fn.sh"
+	awk '/^wd_traffic_and_quota_tick\(\)/{f=1} f{print} f&&/^}$/{exit}' "$_wd_src" >> "$_b1/sw_fn.sh"
+	awk '/^wd_try_smart_sim_switch\(\)/{f=1} f{print} f&&/^}$/{exit}' "$_wd_src" >> "$_b1/sw_fn.sh"
+	sed -i "s|/usr/bin/doanduy-modem-port|$_b1/bin/doanduy-modem-port|g; s|/tmp/duydoan5g_pin_inhibit_|$_b1/tmp/duydoan5g_pin_inhibit_|g; s|/etc/config/.duydoan5g_pin_inhibit_|$_b1/etc/.duydoan5g_pin_inhibit_|g" "$_b1/sw_fn.sh"
+	# Case A: readback returns !UIMS: 0 (SIM1) when switching to SIM2 -> MUST fail & write dotless inhibit & restore up
+	printf '!UIMS: 0\nOK\n' > "$_b1/uims_post"
+	: > "$_b1/ubus"; rm -f "$_b1/switched"
+	if MOCK_UBUS="$_b1/ubus" MOCK_SWITCHED="$_b1/switched" MOCK_UIMS_POST="$_b1/uims_post" busybox ash -c ". '$_b1/sw_fn.sh'; wd_try_smart_sim_switch duydoan_5g manual 2"; then
+		echo "r235 FAIL: Sierra stale readback !UIMS: 0 accepted!" >&2; exit 1
+	fi
+	[ -f "$_b1/tmp/duydoan5g_pin_inhibit_duydoan_5g" ] || { echo "r235 FAIL: missing dotless RAM pin inhibit!" >&2; exit 1; }
+	grep -q 'up' "$_b1/ubus" || { echo "r235 FAIL: interface not restored up after readback mismatch!" >&2; exit 1; }
+	# Case B: readback returns !UIMS: 1 (SIM2) -> MUST succeed and clear last_* baseline
+	printf '!UIMS: 1\nOK\n' > "$_b1/uims_post"
+	rm -f "$_b1/switched"
+	echo "999|888" > "$_b1/tr/last_duydoan_5g_sim1"
+	echo "999|888" > "$_b1/tr/last_duydoan_5g_sim2"
+	MOCK_UBUS="$_b1/ubus" MOCK_SWITCHED="$_b1/switched" MOCK_UIMS_POST="$_b1/uims_post" busybox ash -c ". '$_b1/sw_fn.sh'; wd_try_smart_sim_switch duydoan_5g manual 2" || { echo "r235 FAIL: Sierra valid !UIMS: 1 rejected!" >&2; exit 1; }
+	[ ! -e "$_b1/tr/last_duydoan_5g_sim1" ] && [ ! -e "$_b1/tr/last_duydoan_5g_sim2" ] || { echo "r235 FAIL: last_* traffic baseline not cleared!" >&2; exit 1; }
+	# Case C: empty readback after 3 retries -> MUST return 1, write pending_sim, and NOT update active_sim
+	printf 'ERROR\n' > "$_b1/uims_post"
+	rm -f "$_b1/switched" "$_b1/wd/active_sim_duydoan_5g" "$_b1/wd/pending_sim_duydoan_5g" "$_b1/wd/sim_switch_ts_duydoan_5g"
+	if MOCK_UBUS="$_b1/ubus" MOCK_SWITCHED="$_b1/switched" MOCK_UIMS_POST="$_b1/uims_post" busybox ash -c ". '$_b1/sw_fn.sh'; wd_try_smart_sim_switch duydoan_5g manual 2"; then
+		echo "r235 FAIL: empty Sierra readback accepted!" >&2; exit 1
+	fi
+	[ -f "$_b1/wd/pending_sim_duydoan_5g" ] || { echo "r235 FAIL: missing pending_sim on empty readback!" >&2; exit 1; }
+	[ ! -e "$_b1/wd/active_sim_duydoan_5g" ] || { echo "r235 FAIL: active_sim written on empty readback!" >&2; exit 1; }
+	# Case D: pending_sim pauses wd_traffic_and_quota_tick while readback still ERROR, then reconciles to SIM 2 and clears baseline/pending
+	: > "$_b1/sample_called"
+	printf 'dd_traffic_sample() { echo called >> "%s/sample_called"; }\n' "$_b1" >> "$_b1/sw_fn.sh"
+	: > "$_b1/switched"
+	echo "555|444" > "$_b1/tr/last_duydoan_5g_sim1"
+	if MOCK_UBUS="$_b1/ubus" MOCK_SWITCHED="$_b1/switched" MOCK_UIMS_POST="$_b1/uims_post" busybox ash -c ". '$_b1/sw_fn.sh'; wd_reconcile_pending_sim duydoan_5g"; then
+		echo "r235 FAIL: pending_sim reconciled despite ERROR readback!" >&2; exit 1
+	fi
+	[ -f "$_b1/wd/pending_sim_duydoan_5g" ] && [ ! -e "$_b1/wd/active_sim_duydoan_5g" ] || { echo "r235 FAIL: pending_sim cleared early!" >&2; exit 1; }
+	MOCK_UBUS="$_b1/ubus" MOCK_SWITCHED="$_b1/switched" MOCK_UIMS_POST="$_b1/uims_post" busybox ash -c ". '$_b1/sw_fn.sh'; wd_traffic_and_quota_tick duydoan_5g"
+	[ ! -s "$_b1/sample_called" ] || { echo "r235 FAIL: wd_traffic_and_quota_tick sampled while pending_sim!" >&2; exit 1; }
+	printf '!UIMS: 1\nOK\n' > "$_b1/uims_post"
+	MOCK_UBUS="$_b1/ubus" MOCK_SWITCHED="$_b1/switched" MOCK_UIMS_POST="$_b1/uims_post" busybox ash -c ". '$_b1/sw_fn.sh'; wd_reconcile_pending_sim duydoan_5g" || { echo "r235 FAIL: pending_sim failed to reconcile SIM 2!" >&2; exit 1; }
+	[ ! -e "$_b1/wd/pending_sim_duydoan_5g" ] && [ "$(cat "$_b1/wd/active_sim_duydoan_5g")" = "2" ] && [ ! -e "$_b1/tr/last_duydoan_5g_sim1" ] || { echo "r235 FAIL: pending_sim reconcile state invalid!" >&2; exit 1; }
+	rm -rf "$_b1"
+)
+
+# r235 behavioral: Tier-4a teardown timeout restores intended-up & lock contention defers both Tier-4a and Tier-4b GPIO
+(
+	_b4=$(mktemp -d)
+	_wd_src="luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
+	mkdir -p "$_b4/node" "$_b4/lock" "$_b4/state"
+	sed -n '/# Tier-4a: Soft single-device/,/deferred reason=\$_t4_pwr_res/p' "$_wd_src" > "$_b4/t4_snip.sh"
+	cat > "$_b4/run_t4.sh" << 'EOF_T4'
+ACT_IFACE="wwan_t4"
+t4_node="$1/node"
+t4_cid="cid1"
+t4_slot="usb:1-1"
+t4_ctrl=""
+t4_dev=""
+t4_key="slot1"
+t4_lock_dir="$1/lock"
+WD_TEARDOWN_WAIT=1
+FAIL_STREAK=5
+ubus() { echo "ubus $*" >> "$MOCK_UBUS"; return 0; }
+ifdown() { echo "ifdown $*" >> "$MOCK_UBUS"; return 0; }
+ifup() { echo "ifup $*" >> "$MOCK_UBUS"; return 0; }
+logger() { :; }
+wd_power_budget_allow() { return 0; }
+wd_power_budget_charge() { return 0; }
+wd_sms_pending_tx_active() { return 1; }
+wd_profile_matches_card() { return 0; }
+wait_wwan_teardown() { return "${MOCK_TD_RC:-0}"; }
+dd_soft_bus_rebind() { echo "rebind" >> "$MOCK_ACTS"; echo "ok:usb:1-1"; }
+dd_exec_slot_hard_power_cycle() { echo "gpio" >> "$MOCK_ACTS"; echo "ok"; }
+dd_get_board_name() { echo "asus,tuf-ax4200"; }
+wait_recovery_online() { return 1; }
+save_iface_wd_state() { :; }
+_run_t4() {
+EOF_T4
+	cat "$_b4/t4_snip.sh" >> "$_b4/run_t4.sh"
+	printf '                esac\n            fi\n        fi\n}\n_run_t4\n' >> "$_b4/run_t4.sh"
+	# Case A: teardown timeout -> restores up, does NOT call rebind
+	: > "$_b4/ubus"; : > "$_b4/acts"
+	MOCK_TD_RC=1 MOCK_UBUS="$_b4/ubus" MOCK_ACTS="$_b4/acts" busybox ash "$_b4/run_t4.sh" "$_b4"
+	grep -q 'network.interface.wwan_t4 down' "$_b4/ubus" || { echo "r235 FAIL: Tier-4a did not down iface" >&2; exit 1; }
+	grep -q 'network.interface.wwan_t4 up' "$_b4/ubus" || { echo "r235 FAIL: Tier-4a teardown timeout left iface down!" >&2; exit 1; }
+	if grep -q 'rebind' "$_b4/acts"; then echo "r235 FAIL: rebind ran after teardown timeout!" >&2; exit 1; fi
+	if grep -q 'gpio' "$_b4/acts"; then echo "r235 FAIL: GPIO ran after teardown timeout!" >&2; exit 1; fi
+	# Case B: SMS lock held -> NEITHER rebind NOR GPIO runs
+	: > "$_b4/ubus"; : > "$_b4/acts"
+	flock -x "$_b4/lock/doanduy_sms_renew.lock" env MOCK_TD_RC=0 MOCK_UBUS="$_b4/ubus" MOCK_ACTS="$_b4/acts" busybox ash "$_b4/run_t4.sh" "$_b4"
+	if [ -s "$_b4/acts" ]; then echo "r235 FAIL: Tier-4 ran while SMS lock held: $(cat "$_b4/acts")" >&2; exit 1; fi
+	rm -rf "$_b4"
+)
 
 echo 'Watchdog passed IPv6-only, alternate default route, captive portal, missing-link, all-WWAN 5G recovery, positive teardown, recovery lock, netifd-only fallback, renewal lock, restart_wwan, dnsmasq lock, strict hotplug, and dialer hardening tests.'

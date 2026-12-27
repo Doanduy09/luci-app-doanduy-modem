@@ -106,7 +106,7 @@ PYEOF
 # - ASR 2ecc/1286 4G + 5G generation map
 # - dd_timeout_run timeout=124, FD-6/FD-9 caller preservation & zero BusyBox flock FD-9 child leak
 # - mesh_udp_relay.lua RFC1918 LAN support (10.0.0.0/8, 172.16.0.0/12 excluding 172.31.250/252/253)
-! grep -q 'usbutils' luci-app-doanduy-modem/Makefile
+{ _ng_rc=0; grep -q 'usbutils' luci-app-doanduy-modem/Makefile || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-core.sh:109)" >&2; exit 1; }; }
 
 TD_R217=$(mktemp -d /tmp/dd_core_r217.XXXXXX)
 trap 'rm -rf "$TD_R217"' EXIT
@@ -310,7 +310,7 @@ EOF_MOCK_IFDN
 	chmod +x "$TD_R217/uci_bin/uci" "$TD_R217/uci_bin/ifup" "$TD_R217/uci_bin/ifdown"
 	PATH="$TD_R217/uci_bin:$PATH" DOANDUY_STASH_NO_RELOAD=1 dd_dialer_park_iface "duydoan_5g" "no_sim"
 	grep -q "doanduy_5g_stash.duydoan_5g.wwan_proto='mbim'" "$ST_DB"
-	! grep -q "^network\.duydoan_5g\." "$ST_DB"
+	{ _ng_rc=0; grep -q "^network\.duydoan_5g\." "$ST_DB" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-core.sh:313)" >&2; exit 1; }; }
 	: > "$ST_ORDER"
 	PATH="$TD_R217/uci_bin:$PATH" DOANDUY_UBUS_BIN="$TD_R217/uci_bin/no_ubus" DOANDUY_IFUP_BIN="$TD_R217/uci_bin/ifup" dd_dialer_unpark_iface "duydoan_5g"
 	grep -q "network.duydoan_5g.wwan_proto='mbim'" "$ST_DB"
@@ -647,6 +647,26 @@ NR5G band: n78  NR5G bw: 100 MHz' | dd_ca_carriers_to_json)
 	: > "$_t30/sys/bus/pci/drivers/mhi-pci-generic/bind"
 	[ "$(DD_SYSFS_ROOT="$_t30/sys" DD_REBIND_SLEEP_SEC=0 dd_soft_bus_rebind "$_t30/sys/bus/pci/devices/0000:01:00.0")" = "ok:pci:0000:01:00.0" ] || { echo "r230 FAIL: PCIe soft rebind failed" >&2; exit 1; }
 	rm -rf "$_t30"
+)
+
+# r235 Table C: pre-NTP backward correction, cold-boot day reset preserving month, dialer stash fields
+(
+	_t35=$(mktemp -d)
+	mkdir -p "$_t35/ram" "$_t35/pst" "$_t35/sys/class/net/wwan0/statistics"
+	echo 1000 > "$_t35/sys/class/net/wwan0/statistics/rx_bytes"
+	echo 500 > "$_t35/sys/class/net/wwan0/statistics/tx_bytes"
+	. luci-app-doanduy-modem/root/usr/lib/doanduy_modem_common.sh
+	printf '2028-05-01|1048576|0|2028-05|5242880|1048576\n' > "$_t35/pst/stats_card1"
+	DD_TRAFFIC_RAM_DIR="$_t35/ram" DD_TRAFFIC_PERSIST_DIR="$_t35/pst" DD_SYSFS_ROOT="$_t35/sys" DD_TRAFFIC_DATE="2026-12-27" DD_TRAFFIC_NTP_SYNCED=1 dd_traffic_sample card1 wwan0
+	grep -q '^2026-12-27|' "$_t35/ram/stats_card1" || { echo "r235 FAIL: NTP backward rollover failed" >&2; exit 1; }
+	# Cold-boot reset day preserves monthly bytes from persistent dir
+	rm -f "$_t35/ram/stats_card1"
+	printf '2026-12-27|1000|2000|2026-12|9999999|8888888\n' > "$_t35/pst/stats_card1"
+	DD_TRAFFIC_RAM_DIR="$_t35/ram" DD_TRAFFIC_PERSIST_DIR="$_t35/pst" DD_TRAFFIC_DATE="2026-12-27" dd_traffic_reset card1 day
+	grep -q '^2026-12-27|0|0|2026-12|9999999|8888888$' "$_t35/ram/stats_card1" || { echo "r235 FAIL: cold-boot day reset lost month bytes" >&2; exit 1; }
+	grep -q 'qmap_mux' luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh
+	grep -q 'passthrough_mode' luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh
+	rm -rf "$_t35"
 )
 
 echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 + r229/r230 CA/GNSS/Quota/Rebind unit tests passed."

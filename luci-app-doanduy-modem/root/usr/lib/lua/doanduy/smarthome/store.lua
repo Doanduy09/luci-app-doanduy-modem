@@ -270,17 +270,47 @@ end
 
 local function read_lan_hosts()
   local hosts = {}
+  local function is_private_lan_ip_local(ip)
+    local a, b, c, d = tostring(ip or ""):match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    a, b, c, d = tonumber(a), tonumber(b), tonumber(c), tonumber(d)
+    if not (a and b and c and d) or a > 255 or b > 255 or c > 255 or d > 255 then return false end
+    if a == 10 then return true end
+    if a == 172 and b >= 16 and b <= 31 then return true end
+    if a == 192 and b == 168 then return true end
+    return false
+  end
+  local self_ips = { ["192.168.1.1"] = true }
+  local lan_dev = "br-lan"
+  local dp = io.popen("uci -q get network.lan.device 2>/dev/null || uci -q get network.lan.ifname 2>/dev/null")
+  if dp then
+    local dv = (dp:read("*l") or ""):match("^(%S+)")
+    dp:close()
+    if dv and dv ~= "" then lan_dev = dv end
+  end
+  local ip_p = io.popen("ip -4 -o addr show 2>/dev/null")
+  if ip_p then
+    for ln in (ip_p:read("*a") or ""):gmatch("[^\r\n]+") do
+      local dv, addr = ln:match("^%d+:%s+(%S+)%s+inet%s+(%d+%.%d+%.%d+%.%d+)/")
+      if addr and dv == lan_dev then self_ips[addr] = true end
+    end
+    ip_p:close()
+  end
+  local function is_lan_dev(dv)
+    if not dv or dv == "" then return false end
+    if dv == lan_dev or dv == "br-lan" then return true end
+    return dv:match("^" .. lan_dev:gsub("([^%w])", "%%%1") .. "%.") ~= nil
+  end
   local dl = read_file("/tmp/dhcp.leases") or ""
   for line in dl:gmatch("[^\r\n]+") do
     local _, mac, ip, hname = line:match("^(%d+)%s+(%S+)%s+(%S+)%s+(%S+)")
-    if ip and mac and ip:match("^192%.168%.%d+%.%d+$") and ip ~= "192.168.1.1" then
+    if ip and mac and is_private_lan_ip_local(ip) and not self_ips[ip] then
       hosts[ip] = { ip = ip, mac = mac:lower(), name = (hname ~= "*") and hname or "", online = false }
     end
   end
   local arp = read_file("/proc/net/arp") or ""
   for line in arp:gmatch("[^\r\n]+") do
-    local ip, flags, mac = line:match("^(192%.168%.%d+%.%d+)%s+%S+%s+(%S+)%s+([%x:]+)")
-    if ip and mac and mac ~= "00:00:00:00:00:00" and ip ~= "192.168.1.1" then
+    local ip, flags, mac, adev = line:match("^(%d+%.%d+%.%d+%.%d+)%s+%S+%s+(%S+)%s+([%x:]+)%s+%S+%s+(%S+)")
+    if ip and mac and mac ~= "00:00:00:00:00:00" and is_private_lan_ip_local(ip) and not self_ips[ip] and is_lan_dev(adev) then
       local cur = hosts[ip] or { ip = ip, name = "" }
       cur.mac = mac:lower()
       cur.online = (flags == "0x2")
@@ -292,11 +322,11 @@ local function read_lan_hosts()
     local nraw = np:read("*a") or ""
     np:close()
     for line in nraw:gmatch("[^\r\n]+") do
-      local nip, nmac, nst = line:match("^(192%.168%.%d+%.%d+)%s+dev%s+%S+%s+lladdr%s+([%x:]+)%s+(%u+)")
+      local nip, ndev, nmac, nst = line:match("^(%d+%.%d+%.%d+%.%d+)%s+dev%s+(%S+)%s+lladdr%s+([%x:]+)%s+(%u+)")
       if not nip then
-        nip, nst = line:match("^(192%.168%.%d+%.%d+)%s+dev%s+%S+%s+(%u+)")
+        nip, ndev, nst = line:match("^(%d+%.%d+%.%d+%.%d+)%s+dev%s+(%S+)%s+(%u+)")
       end
-      if nip and nip ~= "192.168.1.1" and nst then
+      if nip and is_private_lan_ip_local(nip) and not self_ips[nip] and is_lan_dev(ndev) and nst then
         local cur = hosts[nip] or { ip = nip, mac = "", name = "" }
         if nmac and nmac ~= "" then cur.mac = nmac:lower() end
         cur.neigh_state = nst

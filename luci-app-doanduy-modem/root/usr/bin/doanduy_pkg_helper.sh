@@ -68,7 +68,7 @@ pkg_install() {
 	case "$mgr" in
 		apk)
 			if [ -f "$target" ]; then
-				apk add --reinstall --force-overwrite --no-network --allow-untrusted "$target" || apk add --force-overwrite --no-network --allow-untrusted "$target" || apk add --reinstall --force-overwrite --allow-untrusted "$target" || apk add --force-overwrite --allow-untrusted "$target"
+				apk add --force-reinstall --force-overwrite --no-network --allow-untrusted "$target" || apk add --force-overwrite --no-network --allow-untrusted "$target" || apk add --force-reinstall --force-overwrite --allow-untrusted "$target" || apk add --force-overwrite --allow-untrusted "$target"
 			else
 				apk update >/dev/null 2>&1 || return 1
 				if [ "$nodeps" = "1" ]; then
@@ -81,9 +81,9 @@ pkg_install() {
 		opkg)
 			if [ -f "$target" ]; then
 				if [ "$nodeps" = "1" ]; then
-					opkg install --force-reinstall --nodeps "$target"
+					opkg install --force-reinstall --force-overwrite --nodeps "$target"
 				else
-					opkg install --force-reinstall "$target"
+					opkg install --force-reinstall --force-overwrite "$target"
 				fi
 			else
 				opkg update >/dev/null 2>&1 || true

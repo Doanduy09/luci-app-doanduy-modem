@@ -20,7 +20,7 @@ fi
 # 2. Verify 45MB cap (47185920) in recorder daemon, no ICMP ping gate, & immediate rm -f after ok:true in bot daemon
 grep -q 'seg_fs=47185920' "$REC"
 grep -q -- '-fs "${max_fs:-47185920}"' "$REC"
-! grep -qE '(^|[[:space:]|&;])ping[[:space:]]+-c' "$REC"
+{ _ng_rc=0; grep -qE '(^|[[:space:]|&;])ping[[:space:]]+-c' "$REC" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:23)" >&2; exit 1; }; }
 grep -q 'rm -f "\$video_file"' "$BOT"
 
 # 3. Functional test of cctv_bot_daemon.sh: archive to local NAS + immediate delete after Telegram ok:true
@@ -803,7 +803,7 @@ _rem_out=$(printf '{"service":"luci","enable":true,"port":8080}\n' | \
 	PATH="$TMP_T/rtest/bin:$PATH" sh "$REMOTE" call toggleWanPort)
 echo "$_rem_out" | grep -q '"success":false'
 echo "$_rem_out" | grep -q '"rollback_applied":true'
-! grep -q 'firewall.doanduy_wan_luci' "$TMP_T/rtest/fw.state"
+{ _ng_rc=0; grep -q 'firewall.doanduy_wan_luci' "$TMP_T/rtest/fw.state" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:806)" >&2; exit 1; }; }
 [ ! -e "$TMP_T/rtest/nft.d/input_wan/95-doanduy-wan-luci.nft" ]
 [ ! -e "$TMP_T/rtest/nft.d/dstnat_wan/95-doanduy-wan-luci.nft" ]
 
@@ -1214,9 +1214,9 @@ sed -n "/^config host 'dd_cam_54ef44aabbcc'/,/^config /p" "$TMP_T/dhcp_test/etc/
 sed -n "/^config host 'dd_cam_54ef44aabbcc'/,/^config /p" "$TMP_T/dhcp_test/etc/dhcp" | grep -q "option mac '54:ef:44:aa:bb:cc'"
 sed -n "/^config host 'dd_cam_54ef44aabbcc'/,/^config /p" "$TMP_T/dhcp_test/etc/dhcp" | grep -q "option leasetime 'infinite'"
 [ "$(grep -c "^config host 'dd_cam_30245092c72c'" "$TMP_T/dhcp_test/etc/dhcp")" -eq 1 ]
-! grep -q "dd_cam_66778899aabb" "$TMP_T/dhcp_test/etc/dhcp"
-! grep -q "dd_cam_aabbcc112233" "$TMP_T/dhcp_test/etc/dhcp"
-! grep -q "dd_cam_445566778899" "$TMP_T/dhcp_test/etc/dhcp"
+{ _ng_rc=0; grep -q "dd_cam_66778899aabb" "$TMP_T/dhcp_test/etc/dhcp" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:1217)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q "dd_cam_aabbcc112233" "$TMP_T/dhcp_test/etc/dhcp" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:1218)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q "dd_cam_445566778899" "$TMP_T/dhcp_test/etc/dhcp" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:1219)" >&2; exit 1; }; }
 grep -q "^config host 'r1_d751'" "$TMP_T/dhcp_test/etc/dhcp"
 [ "$(wc -l < "$TMP_T/dhcp_test/dnsmasq_reload.count" | tr -dc '0-9')" -eq 1 ]
 
@@ -1259,7 +1259,7 @@ CCTV_TCP_PROBE_CMD="$TMP_T/dhcp_test/bin/probe_tcp" CCTV_DNSMASQ_INIT="$TMP_T/dh
 CCTV_DHCP_LEASES="$TMP_T/dhcp_test/leases" CCTV_ARP_FILE="$TMP_T/dhcp_test/arp" \
 CCTV_SYS_NET_DIR="$TMP_T/dhcp_test/sysnet" TMP_T="$TMP_T" \
 sh "$REC" sync_dhcp
-! grep -q "dd_cam_54ef44aabbcc" "$TMP_T/dhcp_test/etc/dhcp"
+{ _ng_rc=0; grep -q "dd_cam_54ef44aabbcc" "$TMP_T/dhcp_test/etc/dhcp" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:1262)" >&2; exit 1; }; }
 grep -q "^config host 'dd_cam_30245092c72c'" "$TMP_T/dhcp_test/etc/dhcp"
 grep -q "^config host 'r1_d751'" "$TMP_T/dhcp_test/etc/dhcp"
 [ "$(wc -l < "$TMP_T/dhcp_test/dnsmasq_reload.count" | tr -dc '0-9')" -eq 2 ]
@@ -1359,7 +1359,7 @@ _ok_tg_out=$(printf '{\n  "token": "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh
 printf '%s' "$_ok_tg_out" | grep -q '"success":true'
 grep -q -- '--data-urlencode chat_id=-100987654321' "$TMP_T/vtg/curl.argv"
 grep -q 'Bot &lt;Main&gt; &amp; Alert' "$TMP_T/vtg/curl.argv"
-! grep -q 'Bot <Main>' "$TMP_T/vtg/curl.argv"
+{ _ng_rc=0; grep -q 'Bot <Main>' "$TMP_T/vtg/curl.argv" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-camera-sentinel.sh:1362)" >&2; exit 1; }; }
 
 # 14c. doanduy.vault testNas rejects local router IPs and WAN-routed double-NAT IPs, accepts LAN br-lan IP
 cat > "$TMP_T/vtg/bin/ip" << 'EOF'
@@ -1451,5 +1451,11 @@ _smb_ok=$(printf '{\n  "uri": "smb://192.168.1.150/CCTV",\n  "auth": "nasuser:na
 printf '%s' "$_smb_ok" | grep -q '"success":true'
 _sftp_ok=$(printf '{"uri":"sftp://192.168.1.1:2222/CCTV"}\n' | _run_vault_nouc testNas)
 printf '%s' "$_sftp_ok" | grep -q '"success":true'
+
+# r235 Table C: explicit empty vault token + chat_id_mismatch + connect-timeout
+grep -q 'connect-timeout 3' luci-app-doanduy-modem/root/usr/bin/send_telegram
+grep -q 'chat_id_mismatch' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.vault
+grep -q 'if \[ -z "\$_t_saved_cid" \]; then' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.vault
+grep -q 'connect-timeout 3' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.vault
 
 echo "Scenario 04 Camera Sentinel checks passed (ICMP-silent RTSP, Vault Hydration/Corrupt Guard, Orphan .part, Concurrent Upload, Remote Rollback, NVR Watchdog, Auto DHCP Pinning, r202 cctv_clips & Vault Hardening)."

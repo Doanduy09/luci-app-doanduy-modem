@@ -27,12 +27,12 @@ trap 'rm -rf "$TD"' EXIT
 
 # 2. Static & structural invariants
 grep -q 'ttyACM\*|ttyUSB\*' "$UNPARK"
-! grep -q 'AT+XDATACHANNEL=0' "$DIALER"
+{ _ng_rc=0; grep -q 'AT+XDATACHANNEL=0' "$DIALER" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-dialer.sh:30)" >&2; exit 1; }; }
 grep -q 'iosm)' "$DIALER"
 grep -q 'PROTO="xmm"' "$DIALER"
 grep -q 'iosm) mode="xmm_pcie"' "$MODEM_CTRL"
-! grep -q '\${cache_file}\.tmp' "$MODEM_CTRL"
-! grep -q '/tmp/duydoan5g_signal_cache_json\.tmp' "$MODEM_CTRL"
+{ _ng_rc=0; grep -q '\${cache_file}\.tmp' "$MODEM_CTRL" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-dialer.sh:34)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q '/tmp/duydoan5g_signal_cache_json\.tmp' "$MODEM_CTRL" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-dialer.sh:35)" >&2; exit 1; }; }
 
 # 3. Functional test of 98-doanduy-modem-unpark DEVNAME filter (ttyACM0 accepted past filter, ttyS0 rejected)
 awk '/^\[ -s \/etc\/config\/doanduy_5g_stash/{print "echo ACCEPTED"; exit} {print}' "$UNPARK" > "$TD/unpark_filter.sh"
@@ -165,8 +165,8 @@ EOF
 	grep -q '|1430$' "$PUB_OUT"
 	grep -q 'AT+CGDCONT=1,"IPV4V6","v-internet"' "$AT_LOG"
 	grep -q 'AT+CGACT=1,1' "$AT_LOG"
-	! grep -q 'XDATACHANNEL' "$AT_LOG"
-	! grep -q 'CGDATA' "$AT_LOG"
+	{ _ng_rc=0; grep -q 'XDATACHANNEL' "$AT_LOG" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-dialer.sh:168)" >&2; exit 1; }; }
+	{ _ng_rc=0; grep -q 'CGDATA' "$AT_LOG" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-dialer.sh:169)" >&2; exit 1; }; }
 )
 
 # 8. Functional test of USB NCM L860-GL: empty/ERROR AT+CGDATA MUST NOT false-connect & MUST trigger +++/ATH recovery on XMM_DIAL_PORT != XMM_CTRL_PORT

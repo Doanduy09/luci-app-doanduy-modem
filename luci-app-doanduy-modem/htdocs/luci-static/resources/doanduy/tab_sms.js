@@ -7,8 +7,8 @@
 
 var callFetchSMS         = rpc.declare({ object: 'luci.sms-status', method: 'fetchSMSNow', expect: { } });
 var callDeleteAllSMS     = rpc.declare({ object: 'luci.sms-status', method: 'deleteAllSMS', params: ['modem_id', 'iccid', 'backend', 'imei', 'transport_gen', 'iserial'], expect: { } });
-var callDeleteSingleSMS  = rpc.declare({ object: 'luci.sms-status', method: 'deleteSingleSMS', params: ['indices', 'storage', 'modem_id', 'iccid', 'fingerprint', 'backend'], expect: { } });
-var callSendSMS          = rpc.declare({ object: 'luci.sms-status', method: 'sendSMS', params: ['target', 'msg'] });
+var callDeleteSingleSMS  = rpc.declare({ object: 'luci.sms-status', method: 'deleteSingleSMS', params: ['indices', 'storage', 'modem_id', 'iccid', 'fingerprint', 'backend', 'transport_gen'], expect: { } });
+var callSendSMS          = rpc.declare({ object: 'luci.sms-status', method: 'sendSMS', params: ['target', 'msg', 'iface', 'expected_card_id', 'port', 'expected_gen_tag', 'expected_iccid'] });
 var callCheckDataBalance = rpc.declare({ object: 'luci.sms-status', method: 'checkDataBalance', expect: { } });
 var callSetSmsTgMirror   = rpc.declare({ object: 'luci.sms-status', method: 'setSmsTgMirror', params: ['enabled'], expect: { } });
 var callGetSimLockState  = rpc.declare({ object: 'luci.sms-status', method: 'getSimLockState', params: ['iface'], expect: { } });
@@ -246,7 +246,7 @@ function parseAndRenderSMS(rawOrStructured, modemId, onInboxRefresh) {
                     var runSlotSeq = function(idx) {
                         if (idx >= targets.length) return Promise.resolve();
                         var tgt = targets[idx];
-                        return callDeleteSingleSMS(tgt.id, tgt.store, item.modemId, item.iccid || '', tgt.fp, item.backend || 'at').then(function(res) {
+                        return callDeleteSingleSMS(tgt.id, tgt.store, item.modemId, item.iccid || '', tgt.fp, item.backend || 'at', tgt.gen || item.transport_gen || '').then(function(res) {
                             if (res && res.success === true) {
                                 deletedAny = true;
                                 if (typeof onInboxRefresh === 'function' && typeof onInboxRefresh.markDeleted === 'function') {

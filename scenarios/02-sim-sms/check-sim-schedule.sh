@@ -296,7 +296,7 @@ grep -qE -- '--expect-sysfs .*/1-3/1-3:1\.2 .*--at AT\+CFUN=1' "$FIXTURE/r_lua_c
 # Verify Phase 3 bounced ONLY wwan_b while owned doanduy_sms_renew.lock was HELD (lock=1), NEVER touched duydoan_5g, and released lock after exit!
 grep -q 'call network.interface.wwan_b down|lock=1' "$FIXTURE/r_ubus_log"
 grep -q 'call network.interface.wwan_b up|lock=1' "$FIXTURE/r_ubus_log"
-! grep -q 'network.interface.duydoan_5g down' "$FIXTURE/r_ubus_log"
+{ _ng_rc=0; grep -q 'network.interface.duydoan_5g down' "$FIXTURE/r_ubus_log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-sim-schedule.sh:299)" >&2; exit 1; }; }
 ( flock -x -n 6 2>/dev/null ) 6>>"$FIXTURE/r_lock/doanduy_sms_renew.lock"
 grep -q '"sms_status":"submitted"' "$FIXTURE/r_tmp/last_renew_success.json"
 grep -q '"cfun_ack":"both_ok"' "$FIXTURE/r_tmp/last_renew_success.json"
@@ -332,7 +332,7 @@ MOCK_SEND_RC=75 PATH="$FIXTURE/r_bin:$PATH" DOANDUY_UCI_CFG_DIR="$FIXTURE/r_cfg"
     SMS_LOCK_RETRY_MAX=1 SMS_LOCK_RETRY_DELAY=0 sh "$FIXTURE/r_renew_e2e.sh" --manual >/dev/null 2>&1 || p75_rc=$?
 [ "$p75_rc" -eq 75 ]
 grep -qx 'LAST_TX_PHASE=failed' "$FIXTURE/r_etc/sms_schedule_state.dat"
-! grep -qx 'LAST_TX_PHASE=uncertain' "$FIXTURE/r_etc/sms_schedule_state.dat"
+{ _ng_rc=0; grep -qx 'LAST_TX_PHASE=uncertain' "$FIXTURE/r_etc/sms_schedule_state.dat" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-sim-schedule.sh:335)" >&2; exit 1; }; }
 
 rm -f "$FIXTURE/r_etc/doanduy_sms_tx_ledger" "$FIXTURE/r_etc/sim_last_sent.dat" "$FIXTURE/r_tmp/sms_scheduled_sent_"* "$FIXTURE/r_run/sms_scheduled_sent_"*
 printf 'RENEW_PKG=5G150N\nRENEW_DEST=191\n' > "$FIXTURE/r_etc/sms_schedule_state.dat"

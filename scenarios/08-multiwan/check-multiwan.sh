@@ -114,7 +114,7 @@ uci() {
 if is_mwan_lan_managed; then exit 1; fi
 
 # 4. Verify UI no longer hardcodes 192.168.18.1, supports live preview & router IP badge, and device_opt.sh recognizes qualcomm_ppe & Multi-WAN offload guard
-! grep -q '192\.168\.18\.1' "$MWAN_JS"
+{ _ng_rc=0; grep -q '192\.168\.18\.1' "$MWAN_JS" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:117)" >&2; exit 1; }; }
 grep -q 'suggested_lan_ip' "$MWAN_JS"
 grep -q 'preview_wans' "$MWAN_JS"
 grep -q 'lanAddrBadge' "$MWAN_JS"
@@ -216,7 +216,7 @@ rmdir "$MWAN_SYS_NET/dd_dw_1"
 unset BAL_COUNT
 
 # 6. Verify ZERO blind `ip route flush table` + foreign route preservation + stale LAN prefix cleanup on renumbering!
-! grep -q 'ip route flush table' "$MWAN_BIN"
+{ _ng_rc=0; grep -q 'ip route flush table' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:219)" >&2; exit 1; }; }
 grep -q 'reconcile_table_routes' "$MWAN_BIN"
 
 # Refuse non-MWAN / main table claim
@@ -279,16 +279,16 @@ printf '101 10.99.0.0/16 dev wg0 proto static\n' >> "$ROUTE_DB"
 get_lan_info() { LAN_ROUTES="192.168.2.0/24|br-lan|192.168.2.1"; }
 setup_wan_routing
 grep -q '^101 192\.168\.2\.0/24 .*proto 199' "$ROUTE_DB"
-! grep -q '^101 192\.168\.1\.0/24 ' "$ROUTE_DB"
+{ _ng_rc=0; grep -q '^101 192\.168\.1\.0/24 ' "$ROUTE_DB" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:282)" >&2; exit 1; }; }
 grep -q '^115 192\.168\.2\.0/24 .*proto 199' "$ROUTE_DB"
-! grep -q '^115 192\.168\.1\.0/24 ' "$ROUTE_DB"
+{ _ng_rc=0; grep -q '^115 192\.168\.1\.0/24 ' "$ROUTE_DB" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:284)" >&2; exit 1; }; }
 grep -q '^101 10\.99\.0\.0/16 dev wg0' "$ROUTE_DB"
 grep -q 'WARN foreign_route_detected table=101' "$LOG_FILE"
 
 # Step D: Full table cleanup deletes ONLY owned proto 199 routes, leaving foreign 10.99.0.0/16 intact!
 reconcile_table_routes 101 ""
-! grep -q '^101 192\.168\.2\.0/24 ' "$ROUTE_DB"
-! grep -q '^101 default ' "$ROUTE_DB"
+{ _ng_rc=0; grep -q '^101 192\.168\.2\.0/24 ' "$ROUTE_DB" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:290)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q '^101 default ' "$ROUTE_DB" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:291)" >&2; exit 1; }; }
 grep -q '^101 10\.99\.0\.0/16 dev wg0' "$ROUTE_DB"
 
 # Step E: Legacy r89 upgrade migration on table 102 (positive r89 routes allowed; colliding foreign route refused!)
@@ -372,7 +372,7 @@ mkdir -p "$RUN_DIR/probe_1"
 WAN_LIST="1|wan|lo|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5101|5201|1|1"
 probe_one_wan "1" "lo" "10.0.0.2" "1" "$RUN_DIR/pres_h" "100"
 grep -q -- '--interface if!lo' "$RUN_DIR/curl_args.log"
-! grep -q -- 'host!10.0.0.2' "$RUN_DIR/curl_args.log"
+{ _ng_rc=0; grep -q -- 'host!10.0.0.2' "$RUN_DIR/curl_args.log" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:375)" >&2; exit 1; }; }
 unset -f curl ping ip
 grep -q 'meta mark 0x00000001 return' "$fixture/mwan_lib.sh"
 grep -q 'meta mark & 0x00ffffff == 0x00000001 return' "$fixture/mwan_lib.sh"
@@ -398,7 +398,7 @@ grep -q 'passwall2.@global\[0\].enabled' "$DEV_OPT"
 grep -q 'pwQuickSetup' "$MWAN_RPCD"
 grep -q 'pwQuickSetup' "$PW_HUB_JS"
 grep -q 'pwHub' "$MWAN_JS"
-! grep -q 'pwHub\.renderCard' "$MODEM_JS"
+{ _ng_rc=0; grep -q 'pwHub\.renderCard' "$MODEM_JS" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:401)" >&2; exit 1; }; }
 grep -q "switchTab('mwan')" "$MODEM_JS"
 grep -q 'pw_multiwan.flag' "$fixture/mwan_lib.sh"
 grep -q 'pw_hybrid.flag' "$fixture/mwan_lib.sh"
@@ -726,7 +726,7 @@ grep -q 'use-application-dns\.net' "$MWAN_BIN"
 grep -q 'qca-nss-ecm stop' "$MWAN_BIN"
 grep -q 'th dport 53 counter jump pick_game' "$MWAN_BIN"
 grep -q 'xray_tproxy' "$PW_SYNC"
-! grep -q 'qdisc="fq"' "$DEV_OPT"
+{ _ng_rc=0; grep -q 'qdisc="fq"' "$DEV_OPT" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:729)" >&2; exit 1; }; }
 
 # I11: Quota spillover (with all-exceeded fallback), Safe-Mode confirm/rollback contracts, and AT/procd hardening
 MODE="balance"; WEIGHT_MODE="auto"; GAME_WAN=""; BANK_WAN=""
@@ -837,8 +837,8 @@ sh -n "$TX_SH" "$COMMON_SH" "$RF_RPCD" "$SMS_RPCD" "$WD_BIN" "$AUTO_INIT" "$MWAN
     exec 5>"$fixture/fw2.lock"
     : 4>&- 5>&-
 )
-! grep -q 'doanduy_access apply' "$MWAN_INIT"
-! grep -q 'uci -q revert firewall' "$ROOT/luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh"
+{ _ng_rc=0; grep -q 'doanduy_access apply' "$MWAN_INIT" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:840)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q 'uci -q revert firewall' "$ROOT/luci-app-doanduy-modem/root/usr/bin/doanduy_remote_auto.sh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:841)" >&2; exit 1; }; }
 if command -v lua5.1 >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; then
     LUA_BIN=$(command -v lua5.1 2>/dev/null || command -v lua)
     MWAN_RPCD_PATH="$MWAN_RPCD" "$LUA_BIN" -e '
@@ -952,7 +952,7 @@ RBEOF
     SM_DIR="$sm_dir" MOCK_TX_MODE=fail sh "$sm_dir/rb.sh"
     [ -f "$sm_dir/sm.state" ] && [ -f "$sm_dir/rb.sh" ]
     grep -qx 'state=rollback_failed' "$sm_dir/run/fix_subnet_result"
-    ! grep -qx 'state=rolled_back' "$sm_dir/run/fix_subnet_result"
+    { _ng_rc=0; grep -qx 'state=rolled_back' "$sm_dir/run/fix_subnet_result" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:955)" >&2; exit 1; }; }
     SM_DIR="$sm_dir" MOCK_TX_MODE=conflict sh "$sm_dir/rb.sh"
     [ ! -f "$sm_dir/sm.state" ] && [ ! -f "$sm_dir/rb.sh" ]
     grep -qx 'state=conflict' "$sm_dir/run/fix_subnet_result"
@@ -1107,9 +1107,9 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
 
     # 3) apply_ipv6_guard rejects all unmarked forward_guard WAN transit (no fe80::/10 forward leak) and restricts output_guard to != { fe80::/10, ff02::/16 }
     # Also ensure monotonic TCP MSS clamp (never unconditionally overwrite with 'set rt mtu')
-    ! grep -q 'tcp option maxseg size set rt mtu' "$MWAN_BIN"
+    { _ng_rc=0; grep -q 'tcp option maxseg size set rt mtu' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1110)" >&2; exit 1; }; }
     grep -q 'tcp option maxseg size > \${_m_mss} tcp option maxseg size set \${_m_mss}' "$MWAN_BIN"
-    ! grep -q 'ip6 daddr 2000::/3' "$MWAN_BIN"
+    { _ng_rc=0; grep -q 'ip6 daddr 2000::/3' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1112)" >&2; exit 1; }; }
     grep -q '        counter reject with icmpv6 type no-route' "$MWAN_BIN"
     grep -q '        counter reject with icmpv6 type admin-prohibited' "$MWAN_BIN"
     grep -q 'ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } return' "$MWAN_BIN"
@@ -1178,10 +1178,10 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     grep -q 'apply_wwan_cake_for_dev' "$MWAN_BIN"
 
     # 6) Track M1 r215 Regressions: non-base mwan_forward, dynamic MTU sig, balance fallback, PassWall ct mark + dead WAN IP conntrack flush, passwall_vless guard & Watchdog MSS/mktemp/wlog
-    ! grep -q 'type filter hook forward priority mangle' "$MWAN_BIN"
+    { _ng_rc=0; grep -q 'type filter hook forward priority mangle' "$MWAN_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1181)" >&2; exit 1; }; }
     grep -q 'chain mwan_forward {' "$MWAN_BIN"
     grep -q 'mode = "balance" end' "$MWAN_RPCD"
-    ! grep -q 'then mode = "sticky" end' "$MWAN_RPCD"
+    { _ng_rc=0; grep -q 'then mode = "sticky" end' "$MWAN_RPCD" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1184)" >&2; exit 1; }; }
     grep -q '\${MODE:-balance}' "$MWAN_BIN"
     [ "$(grep -c 'if passwall_vless then' "$MWAN_RPCD")" -ge 3 ]
 
@@ -1211,15 +1211,16 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     is_ipv4() { case "${1:-}" in [0-9]*.[0-9]*.[0-9]*.[0-9]*) return 0 ;; *) return 1 ;; esac; }
     conntrack() { echo "$*" >> "$ct_log"; return 0; }
     ! purge_dead_wan_flows "test_pw_failover" "1" "1"
-    grep -q '^-D -f ipv4 -s 10.0.0.2$' "$ct_log"
-    grep -q '^-D -f ipv4 -q 10.0.0.2$' "$ct_log"
+    grep -q '^-D -f ipv4 -m 0x01000000/0x0f000000 -s 10.0.0.2$' "$ct_log"
+    grep -q '^-D -f ipv4 -m 0x01000000/0x0f000000 -q 10.0.0.2$' "$ct_log"
+    if grep -q '^-D -f ipv4 -s 10.0.0.2$' "$ct_log"; then echo 'r235 FAIL: unscoped dead-slot delete in multi-WAN!' >&2; exit 1; fi
     grep -q '^-D -f ipv4 -m 0x01000000/0x0f000000$' "$ct_log"
 
     WD_BIN="$ROOT/luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh"
     sh -n "$WD_BIN"
-    ! grep -q 'maxseg size set rt mtu' "$WD_BIN"
-    ! grep -q '\blog_msg\b' "$WD_BIN"
-    ! grep -q '/tmp/.*\.json\.tmp' "$WD_BIN"
+    { _ng_rc=0; grep -q 'maxseg size set rt mtu' "$WD_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1220)" >&2; exit 1; }; }
+    { _ng_rc=0; grep -q '\blog_msg\b' "$WD_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1221)" >&2; exit 1; }; }
+    { _ng_rc=0; grep -q '/tmp/.*\.json\.tmp' "$WD_BIN" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-multiwan.sh:1222)" >&2; exit 1; }; }
     grep -q 'wlog ' "$WD_BIN"
     sed -n '/^apply_mss_clamping() {$/,/^}$/p' "$WD_BIN" > "$v6_box/fn_wd_mss.sh"
     . "$v6_box/fn_wd_mss.sh"
@@ -1362,6 +1363,45 @@ grep -q 'Refusing commit for' luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx
     MOCK_NEXT_RX=42768
     probe_one_wan "2" "wwan0" "10.0.0.2" "1" "$r217_box/p_out4" "106"
     grep -q '^FAIL|0|999$' "$r217_box/p_out4"
+)
+
+# r235 Table C: hook_toggle enabled text, 99-doanduy-v4.conf, uci_get 1-arg, mwan6 fail-closed, ECM skip
+grep -q '1|\*enabled\*)' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
+grep -q '0x%02x000000' luci-app-doanduy-modem/root/usr/bin/doanduy_mwan
+grep -q '0x0f000000' luci-app-doanduy-modem/root/usr/bin/doanduy_mwan
+grep -q '99-doanduy-v4.conf' luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh
+grep -q 'uci_get("network.lan.ipaddr")' luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mwan
+grep -q 'elif \[ "\$IPV6_MODE" = "block_leak" \]; then' luci-app-doanduy-modem/root/usr/bin/doanduy_mwan
+grep -q 'ecm_global_defunct_skipped other_healthy_wan=1' luci-app-doanduy-modem/root/usr/bin/doanduy_mwan
+
+# r235 behavioral: 2-WAN IP-change uses slot mark 0x02000000/0x0f000000 (no unscoped -s delete) and skips ECM defunct_all
+(
+    _b8=$(mktemp -d)
+    mkdir -p "$_b8/bin" "$_b8/run"
+    printf '10.0.0.2\n' > "$_b8/run/wan_2.last_ip4"
+    printf '10.0.0.1\n' > "$_b8/run/wan_1.last_ip4"
+    cat > "$_b8/bin/conntrack" << 'EOF_CT'
+#!/bin/sh
+echo "conntrack $*" >> "$MOCK_CT_LOG"
+EOF_CT
+    chmod 755 "$_b8/bin/conntrack"
+    sed -n '/local _ipchg_any=0 _other_healthy=0/,/ecm_global_defunct_skipped/p' luci-app-doanduy-modem/root/usr/bin/doanduy_mwan > "$_b8/snip.sh"
+    {
+        printf 'RUN_DIR="%s/run"\n' "$_b8"
+        printf 'WAN_LIST="1|wan1|eth1|10.0.0.1|ok\n2|wan2|wwan0|10.0.0.9|ok"\n'
+        printf 'is_ipv4() { case "$1" in *.*.*.*) return 0;; *) return 1;; esac; }\n'
+        printf 'is_uint() { case "$1" in ""|*[!0-9]*) return 1;; *) return 0;; esac; }\n'
+        printf 'log_evt() { echo "$*" >> "%s/evt.log"; }\n' "$_b8"
+        printf 'ip() { :; }\n'
+        printf '_run_snip() {\n'
+        cat "$_b8/snip.sh"
+        printf '            fi\n        fi\n}\n_run_snip\n'
+    } > "$_b8/test_ct.sh"
+    MOCK_CT_LOG="$_b8/ct.log" PATH="$_b8/bin:$PATH" busybox ash "$_b8/test_ct.sh"
+    grep -q 'conntrack -D -f ipv4 -m 0x02000000/0x0f000000 -s 10.0.0.2' "$_b8/ct.log" || { echo "r235 FAIL: missing slot-scoped mark delete: $(cat "$_b8/ct.log")" >&2; exit 1; }
+    if grep -q 'conntrack -D -f ipv4 -s 10.0.0.2' "$_b8/ct.log"; then echo "r235 FAIL: unscoped conntrack delete ran in multi-WAN!" >&2; exit 1; fi
+    grep -q 'ecm_global_defunct_skipped other_healthy_wan=1' "$_b8/evt.log" || { echo "r235 FAIL: ECM defunct_all not skipped!" >&2; exit 1; }
+    rm -rf "$_b8"
 )
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, Dual-Master Donor WAN, and r217 <2.2s Wired Failover / Cellular rx_bytes Guard / Fast NFT Flowtable Purge tests."

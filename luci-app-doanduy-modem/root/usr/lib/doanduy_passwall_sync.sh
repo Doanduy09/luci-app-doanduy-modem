@@ -38,7 +38,7 @@ _pw_ensure_nft_bypass() {
 		for _ch in PSW2_MANGLE PSW2_NAT PSW2_OUTPUT_MANGLE PSW2_OUTPUT_NAT PSW_MANGLE PSW_NAT PSW_OUTPUT_MANGLE PSW_OUTPUT_NAT; do
 			nft list chain inet "$_tbl" "$_ch" >/dev/null 2>&1 || continue
 			if ! nft list chain inet "$_tbl" "$_ch" 2>/dev/null | grep -q 'DD_MESH_DONOR_BYPASS'; then
-				nft insert rule inet "$_tbl" "$_ch" ip daddr 172.31.253.0/24 counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true
+				nft insert rule inet "$_tbl" "$_ch" ip daddr { 172.31.250.0/24, 172.31.252.0/24, 172.31.253.0/24 } counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true
 				case "$_ch" in
 					*OUTPUT*) nft insert rule inet "$_tbl" "$_ch" oifname \"dd_dw_*\" counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true ;;
 					*) nft insert rule inet "$_tbl" "$_ch" iifname \"dd_dw_*\" counter return comment \"DD_MESH_DONOR_BYPASS\" 2>/dev/null || true ;;
@@ -277,8 +277,12 @@ _pw_sync_on_locked() {
 	if _pw_ecm_active && [ -x /etc/init.d/qca-nss-ecm ]; then
 		/etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
 	fi
-	if [ -w /sys/kernel/debug/hnat/hook_toggle ] && [ "$(cat /sys/kernel/debug/hnat/hook_toggle 2>/dev/null | tr -cd '01')" = "1" ]; then
-		echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null || true
+	if [ -w /sys/kernel/debug/hnat/hook_toggle ]; then
+		_ht_val=$(cat /sys/kernel/debug/hnat/hook_toggle 2>/dev/null | tr -d ' \t\r\n' | tr 'A-Z' 'a-z')
+		case "$_ht_val" in
+			*disabled*|0) ;;
+			1|*enabled*) echo 0 > /sys/kernel/debug/hnat/hook_toggle 2>/dev/null || true ;;
+		esac
 	fi
 
 	# 5. Prevent dead cellular IPv6 / Happy-Eyeballs browser stall when ipv6_tproxy=0
@@ -322,7 +326,9 @@ _pw_sync_off_locked() {
 	fi
 	rm -f /var/run/doanduy_mwan/wan_*.tunnel_only 2>/dev/null || true
 	local _had_v4_conf=0
-	[ -f /tmp/dnsmasq.d/99-doanduy-pw-v4only.conf ] && _had_v4_conf=1
+	for _v4f in /tmp/dnsmasq.d/99-doanduy-v4.conf /tmp/dnsmasq.*.d/99-doanduy-v4.conf /tmp/etc/passwall2/acl/*/99-doanduy-v4.conf /tmp/etc/passwall2_tmp/dnsmasq_acl_*/99-doanduy-v4.conf /tmp/dnsmasq.d/99-doanduy-pw-v4only.conf; do
+		[ -f "$_v4f" ] && { _had_v4_conf=1; break; }
+	done
 	_pw_remove_v4_dns_conf
 	[ -f "$PW_SYNC_SNAP" ] || {
 		[ "$_had_v4_conf" = "1" ] && { _pw_with_lock "$PW_DNS_LOCK" _pw_reload_dns_ra || true; }

@@ -86,6 +86,14 @@ doanduy_read_wed_state() {
 			fi
 		fi
 	done
+	for _p in "${_r}/sys/module/mtk_warp/parameters/wed_enable" "${_r}/proc/warp_ctrl/warp0/wed"; do
+		if [ -r "$_p" ]; then
+			_v=$(tr -d ' \t\r\n' < "$_p" 2>/dev/null)
+			case "$_v" in
+				Y|1|enabled|enable) printf 'Y'; return 0 ;;
+			esac
+		fi
+	done
 	printf 'N'
 	return 1
 }

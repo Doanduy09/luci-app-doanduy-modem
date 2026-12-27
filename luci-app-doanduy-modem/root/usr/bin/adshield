@@ -1600,7 +1600,7 @@ EOF_FAMILY
             if ($0 == "") next
             dom = tolower($0)
             # Strict RFC DNS hostname validation (blocks "/" or whitespace injection from untrusted feeds)
-            if (dom !~ /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/) next
+            if (dom !~ /^[a-z0-9]([a-z0-9_-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]*[a-z0-9])?)+$/) next
 
             # 1. User Whitelist luôn được tôn trọng trước tiên (kể cả khi người dùng chủ động mở ngoại lệ)
             if (dom in user_wl) next
@@ -2311,6 +2311,11 @@ do_update() {
 
 _ad_run_serialized() {
     local _fn="$1" _lf="/var/lock/doanduy_adshield.lock" _rc=0
+    # Avoid self-lock timeout when rpcd/doanduy.adshield already holds flock on inherited FD 8 for the same lock file
+    if [ "${ADSHIELD_LOCKED:-0}" = "1" ] && [ -e "/proc/$$/fd/8" ]; then
+        "$_fn"
+        return $?
+    fi
     mkdir -p /var/lock 2>/dev/null || true
     (
         if command -v flock >/dev/null 2>&1; then

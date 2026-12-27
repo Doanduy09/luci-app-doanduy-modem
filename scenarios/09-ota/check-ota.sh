@@ -154,7 +154,7 @@ fi
 
 # Verify init.d/doanduy_ota uses add (never invalid set) with doanduy_crontab_update
 grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" add' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
-! grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" set' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota
+{ _ng_rc=0; grep -q 'doanduy_crontab_update "/usr/bin/doanduy_ota cron_tick" set' luci-app-doanduy-modem/root/etc/init.d/doanduy_ota || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:157)" >&2; exit 1; }; }
 
 # Verify heal_emmc repairs BOTH _ddlog form and standard pipe form (cut -d' ' -f1) safely
 cat << 'EOF_EMMC' > "$TD/emmc.sh"
@@ -168,7 +168,7 @@ _emmc_pipe_dd() {
 }
 EOF_EMMC
 DOANDUY_OTA_EMMC_SCRIPT="$TD/emmc.sh" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota heal_emmc
-! grep -q "records out.*cut -d' ' -f1" "$TD/emmc.sh"
+{ _ng_rc=0; grep -q "records out.*cut -d' ' -f1" "$TD/emmc.sh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:171)" >&2; exit 1; }; }
 sh -n "$TD/emmc.sh"
 printf '72320+0 records out\n' > "$TD/ddlog"
 _got_blk=$(sh -c '. "$1"; _ddlog="$2"; _drc=0; _emmc_checked_tar_dd' _ "$TD/emmc.sh" "$TD/ddlog")
@@ -180,7 +180,7 @@ _got_pipe=$(sh -c '. "$1"; _emmc_pipe_dd "$2"; printf "%s" "$EMMC_ROOTFS_BLOCKS"
 [ "$_got_pipe" = "10911" ]
 
 # Makefile must not hard-depend on +kmod-gre (breaks standalone App OTA on routers built without kmod-gre)
-! grep -q '+kmod-gre' luci-app-doanduy-modem/Makefile
+{ _ng_rc=0; grep -q '+kmod-gre' luci-app-doanduy-modem/Makefile || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:183)" >&2; exit 1; }; }
 
 # Verify guard_procd unlinks a procd_*.lock held by a background daemon while keeping unlocked locks
 if command -v flock >/dev/null 2>&1; then
@@ -211,8 +211,8 @@ awk -v r="2026.12.13-0900-r1000000000000-a1" -v l="2026.12.13-0900-r49000000000-
 
 
 # Verify LuCI E() array wrapping and disabled: ... ? true : null in tab_ota.js
-! grep -qE "E\('div', \{\}, '•" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
-! grep -q "disabled: !" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+{ _ng_rc=0; grep -qE "E\('div', \{\}, '•" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:214)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q "disabled: !" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:215)" >&2; exit 1; }; }
 grep -q "fmtRomBuild" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
 grep -q "renderChangelogBox" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
 grep -q "Cải tiến ở bản này" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
@@ -285,8 +285,8 @@ case "$_mk_rel" in
   ''|*[!0-9]*) echo "Invalid PKG_RELEASE in Makefile: $_mk_rel" >&2; exit 1 ;;
 esac
 [ "$_mk_rel" -ge 228 ]
-! grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
-! grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
+{ _ng_rc=0; grep -q 'exec.*-N.*-I ' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:288)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q 'exec.*-N.*-y' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:289)" >&2; exit 1; }; }
 grep -q 'export HOME=/root' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 grep -q 'known_hosts' luci-app-doanduy-modem/root/etc/init.d/doanduy_vm_tunnel
 (
@@ -317,13 +317,15 @@ grep -q '+PACKAGE_luci-base:ucode ' luci-app-doanduy-modem/Makefile
 grep -q '+PACKAGE_luci-base:ucode-mod-fs ' luci-app-doanduy-modem/Makefile
 grep -q '+PACKAGE_luci-base:ucode-mod-uci ' luci-app-doanduy-modem/Makefile
 sed -n '/^define Package\/\$(PKG_NAME)\/conffiles$/,/^endef$/p' luci-app-doanduy-modem/Makefile | sed '1d;$d' > "$TD/mk_conffiles"
-[ "$(cat "$TD/mk_conffiles")" = "$(cat luci-app-doanduy-modem/root/lib/upgrade/keep.d/luci-app-doanduy-modem)" ]
+if grep -qE '(/$|\*)' "$TD/mk_conffiles"; then echo "FAIL: dir or glob found in Makefile conffiles" >&2; exit 1; fi
+[ "$(cat "$TD/mk_conffiles")" = "$(grep -vE '(/$|\*)' luci-app-doanduy-modem/root/lib/upgrade/keep.d/luci-app-doanduy-modem)" ]
+grep -qxF '/etc/config/doanduy_traffic/' luci-app-doanduy-modem/root/lib/upgrade/keep.d/luci-app-doanduy-modem
 grep -qxF '/etc/custom_ttl.dat' "$TD/mk_conffiles"
 grep -qxF '/etc/config/emergency_phone.dat' "$TD/mk_conffiles"
 grep -qxF '/etc/dropbear/duytv_tunnel_id' "$TD/mk_conffiles"
 
 # Verify mesh_probe has 0 ENOTDIR "/dev/null" uci.cursor bugs and enforces IFF_UP + AP-only netdev filter
-! grep -q 'cursor("/etc/config",[[:space:]]*"/dev/null")' luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
+{ _ng_rc=0; grep -q 'cursor("/etc/config",[[:space:]]*"/dev/null")' luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:328)" >&2; exit 1; }; }
 grep -q '/var/run/doanduy_mesh/probe_nonces' luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe
 grep -q '/var/run/doanduy_mesh/ota_nonces' luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
 grep -q 'doanduy_locate_led.lock' luci-app-doanduy-modem/root/www/cgi-bin/mesh_ota
@@ -513,7 +515,7 @@ if command -v jsonfilter >/dev/null 2>&1 && command -v uci >/dev/null 2>&1; then
   : > "$TD/ota_uci/doanduy_ota"
   printf '{"mode":"auto_app","night_time":"25:00","check_interval_hours":6,"telegram_notify":"1","auto_mesh_leaves":"1"}\n' | \
     DOANDUY_UCI_CFG_DIR="$TD/ota_uci" DOANDUY_UCI_LOCK_DIR="$TD/ota_ulock" sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota call setConfig >/dev/null
-  ! grep -q '25:00' "$TD/ota_uci/doanduy_ota"
+  { _ng_rc=0; grep -q '25:00' "$TD/ota_uci/doanduy_ota" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:518)" >&2; exit 1; }; }
   printf '{"mode":"auto_app","night_time":"23:45"}\n' | \
     DOANDUY_UCI_CFG_DIR="$TD/ota_uci" DOANDUY_UCI_LOCK_DIR="$TD/ota_ulock" sh luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.ota call setConfig >/dev/null
   grep -q "option night_time '23:45'" "$TD/ota_uci/doanduy_ota"
@@ -544,15 +546,15 @@ EOF
 fi
 
 # Track M2 Regressions: doanduy_ota ucode getenv() injection immunity, mktemp /tmp/dd_ota_XXXXXX hygiene, & 5-file LuCI E() DOM XSS zero-bare-string guard
-! grep -qE 'app_tmp="/tmp/|rom_tmp="/tmp/|fw_path="/tmp/ota_fw_|tmp_out="/tmp/\.mesh_ota_|loc_f="/tmp/\.dd_mchk_|/tmp/\.dd_mchk_.*_\$\$' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+{ _ng_rc=0; grep -qE 'app_tmp="/tmp/|rom_tmp="/tmp/|fw_path="/tmp/ota_fw_|tmp_out="/tmp/\.mesh_ota_|loc_f="/tmp/\.dd_mchk_|/tmp/\.dd_mchk_.*_\$\$' luci-app-doanduy-modem/root/usr/bin/doanduy_ota || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:549)" >&2; exit 1; }; }
 grep -q 'getenv("DD_ROM_TMP")' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
 grep -q 'getenv("DD_BOARD_NAME")' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
-! grep -q 'readfile(".*"\\$' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+{ _ng_rc=0; grep -q 'readfile(".*"\\$' luci-app-doanduy-modem/root/usr/bin/doanduy_ota || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:552)" >&2; exit 1; }; }
 
 if command -v jsonfilter >/dev/null 2>&1 && { command -v ucode >/dev/null 2>&1 || command -v lua >/dev/null 2>&1; }; then
   printf 'jdcloud"); print("PWNED_UCODE_INJECTION"); //\n' > "$TD/inj_board"
   DOANDUY_BOARD_NAME_FILE="$TD/inj_board" PATH="$TD/mocks:$PATH" sh luci-app-doanduy-modem/root/usr/bin/doanduy_ota check > "$TD/inj_chk.out"
-  ! grep -q 'PWNED_UCODE_INJECTION' "$TD/inj_chk.out"
+  { _ng_rc=0; grep -q 'PWNED_UCODE_INJECTION' "$TD/inj_chk.out" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-ota.sh:557)" >&2; exit 1; }; }
   grep -q '"board_not_in_manifest"' "$TD/inj_chk.out"
 fi
 
@@ -917,5 +919,95 @@ if command -v python3 >/dev/null 2>&1; then
     exit 1
   fi
 fi
+
+# r235 Table C: apk --force-reinstall, post-install version verify, stale idle reject, controller skip, secret tunnel_id
+grep -q 'apk add --force-reinstall' luci-app-doanduy-modem/root/usr/bin/doanduy_pkg_helper.sh
+grep -q 'version_mismatch' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+grep -q '_saw_busy' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+grep -q 'DOANDUY_OTA_SKIP_CONTROLLER' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+grep -q '4194304' luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_ota.js
+grep -q 'etc/dropbear/duytv_tunnel_id' luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup
+grep -q '\*tunnel_id\*' luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup
+grep -q 'Ed25519PublicKey' .github/workflows/build-ipk.yml
+grep -q 'detect_app_info' luci-app-doanduy-modem/root/usr/bin/doanduy_ota
+grep -q 'Missing luci-app-doanduy-modem/root/etc/doanduy/ota.pub' .github/workflows/build-ipk.yml
+
+# r235 behavioral: post-install version verification via detect_app_info (mismatch -> error, match -> done)
+(
+  _b9=$(mktemp -d)
+  mkdir -p "$_b9/bin" "$_b9/state" "$_b9/etc" "$_b9/pkg"
+  printf 'dummy-apk-payload\n' > "$_b9/pkg/luci-app-doanduy-modem-2.9.0-r235.apk"
+  _b9_sha=$(sha256sum "$_b9/pkg/luci-app-doanduy-modem-2.9.0-r235.apk" | awk '{print $1}')
+  _b9_sz=$(wc -c < "$_b9/pkg/luci-app-doanduy-modem-2.9.0-r235.apk" | tr -dc '0-9')
+  printf '{"version":"2.9.0-r235","tag":"v2.9.0-r235","latest":"2.9.0-r235","apk":{"url":"file://%s/pkg/luci-app-doanduy-modem-2.9.0-r235.apk","file":"luci-app-doanduy-modem-2.9.0-r235.apk","sha256":"%s","size":%s}}\n' "$_b9" "$_b9_sha" "$_b9_sz" > "$_b9/latest.json"
+  cat > "$_b9/bin/jsonfilter" << 'EOF_JF9'
+#!/usr/bin/env python3
+import json, sys
+src, expr = None, None
+a = sys.argv[1:]
+i = 0
+while i < len(a):
+    if a[i] == "-i" and i + 1 < len(a): src = open(a[i+1], encoding="utf-8").read(); i += 2
+    elif a[i] == "-e" and i + 1 < len(a): expr = a[i+1]; i += 2
+    else: i += 1
+if src is None: src = sys.stdin.read()
+try: obj = json.loads(src)
+except Exception: sys.exit(1)
+if not expr or not expr.startswith("@."): sys.exit(1)
+cur = obj
+for part in expr[2:].split("."):
+    if isinstance(cur, dict) and part in cur: cur = cur[part]
+    else: sys.exit(1)
+if isinstance(cur, bool): print("true" if cur else "false")
+elif isinstance(cur, (dict, list)): print(json.dumps(cur))
+else: print(cur)
+EOF_JF9
+  cat > "$_b9/bin/apk" << 'EOF_APK'
+#!/bin/sh
+if [ "$1" = "list" ] && [ "$2" = "-I" ]; then
+  cat "${MOCK_APK_VER_FILE}" 2>/dev/null || true
+fi
+exit 0
+EOF_APK
+  cat > "$_b9/bin/curl" << 'EOF_CURL'
+#!/bin/sh
+out=""; src=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; prev=""; continue; fi
+  case "$a" in
+    -o) prev="-o" ;;
+    --connect-timeout|--max-time|--retry|--retry-delay|-C) prev="$a" ;;
+    file://*) src="${a#file://}" ;;
+    *) prev="" ;;
+  esac
+done
+[ -n "$out" ] && [ -n "$src" ] && [ -f "$src" ] && cp -f "$src" "$out"
+EOF_CURL
+  cat > "$_b9/bin/doanduy_pkg_helper.sh" << 'EOF_PKGH'
+#!/bin/sh
+[ "$1" = "manager" ] && { echo apk; exit 0; }
+if [ "$1" = "install" ]; then
+  [ -n "${MOCK_INSTALL_WRITE_VER:-}" ] && printf 'luci-app-doanduy-modem-%s noarch\n' "$MOCK_INSTALL_WRITE_VER" > "$MOCK_APK_VER_FILE"
+  exit 0
+fi
+exit 1
+EOF_PKGH
+  chmod 755 "$_b9/bin/jsonfilter" "$_b9/bin/apk" "$_b9/bin/curl" "$_b9/bin/doanduy_pkg_helper.sh"
+  printf 'luci-app-doanduy-modem-2.9.0-r234 noarch\n' > "$_b9/apk_ver"
+  sed "s|/usr/bin/doanduy_pkg_helper.sh|$_b9/bin/doanduy_pkg_helper.sh|g" luci-app-doanduy-modem/root/usr/bin/doanduy_ota > "$_b9/ota.sh"
+  chmod 755 "$_b9/ota.sh"
+  # Case A: install exits 0 but version stays r234 -> MUST fail with version_mismatch
+  if MOCK_APK_VER_FILE="$_b9/apk_ver" DOANDUY_OTA_SKIP_USIGN=1 DOANDUY_OTA_SKIP_SPACE_CHECK=1 DOANDUY_OTA_STATE_FILE="$_b9/state/s.json" DOANDUY_OTA_JOB_FILE="$_b9/state/j.json" DOANDUY_OTA_LOCK_FILE="$_b9/state/l" DOANDUY_OTA_TEST_PKG_MGR=apk DOANDUY_APP_MANIFEST_URL="file://$_b9/latest.json" PATH="$_b9/bin:$PATH" DOANDUY_OTA_TEST_APP_VER="" busybox ash "$_b9/ota.sh" upgrade_app > "$_b9/a.out" 2>&1; then
+    echo "r235 FAIL: version_mismatch did not fail!" >&2; exit 1
+  fi
+  grep -q 'version_mismatch' "$_b9/a.out" || { echo "r235 FAIL: missing version_mismatch json: $(cat "$_b9/a.out")" >&2; exit 1; }
+  grep -q '"state":"error"' "$_b9/state/j.json" || { echo "r235 FAIL: job state not error" >&2; exit 1; }
+  # Case B: install updates version to r235 -> MUST succeed & mark done
+  printf 'luci-app-doanduy-modem-2.9.0-r234 noarch\n' > "$_b9/apk_ver"
+  MOCK_APK_VER_FILE="$_b9/apk_ver" MOCK_INSTALL_WRITE_VER="2.9.0-r235" DOANDUY_OTA_SKIP_USIGN=1 DOANDUY_OTA_SKIP_SPACE_CHECK=1 DOANDUY_OTA_STATE_FILE="$_b9/state/s.json" DOANDUY_OTA_JOB_FILE="$_b9/state/j.json" DOANDUY_OTA_LOCK_FILE="$_b9/state/l" DOANDUY_OTA_TEST_PKG_MGR=apk DOANDUY_APP_MANIFEST_URL="file://$_b9/latest.json" PATH="$_b9/bin:$PATH" DOANDUY_OTA_TEST_APP_VER="" busybox ash "$_b9/ota.sh" upgrade_app > "$_b9/b.out" 2>&1 || { echo "r235 FAIL: matching version failed: $(cat "$_b9/b.out")" >&2; exit 1; }
+  grep -q '"ok":true' "$_b9/b.out" || { echo "r235 FAIL: ok!=true" >&2; exit 1; }
+  grep -q '"state":"done"' "$_b9/state/j.json" || { echo "r235 FAIL: job state not done" >&2; exit 1; }
+  rm -rf "$_b9"
+)
 
 echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard, 40-iter mesh leaf wait & CI auto-OTA versioning passed."

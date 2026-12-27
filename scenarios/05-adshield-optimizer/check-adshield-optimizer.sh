@@ -143,7 +143,7 @@ if TEST_FAIL_ON_CALL=1 run_adshield family on >/dev/null 2>&1; then
 fi
 [ "$(cat "$TMP_T/etc/family")" = "0" ]
 grep -q 'old.example' "$TMP_T/dnsmasq.d/adblock.conf"
-! grep -q 'forcesafesearch' "$TMP_T/dnsmasq.d/adblock.conf"
+{ _ng_rc=0; grep -q 'forcesafesearch' "$TMP_T/dnsmasq.d/adblock.conf" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-adshield-optimizer.sh:146)" >&2; exit 1; }; }
 
 # 3b. add_block fails reload #1 -> rolls back BOTH custom.conf AND adblock.conf
 rm -f "$TMP_T/dnsmasq.cnt"
@@ -151,7 +151,7 @@ if TEST_FAIL_ON_CALL=1 run_adshield add_block evil-new.example >/dev/null 2>&1; 
 	echo "ERROR: adshield add_block should have failed on reload error" >&2
 	exit 1
 fi
-! grep -q 'evil-new.example' "$TMP_T/etc/custom.conf"
+{ _ng_rc=0; grep -q 'evil-new.example' "$TMP_T/etc/custom.conf" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-adshield-optimizer.sh:154)" >&2; exit 1; }; }
 grep -q '+oldblocked.example' "$TMP_T/etc/custom.conf"
 grep -q 'old.example' "$TMP_T/dnsmasq.d/adblock.conf"
 
@@ -161,7 +161,7 @@ if TEST_FAIL_ON_CALL=1 run_adshield add_allow allow-new.example >/dev/null 2>&1;
 	echo "ERROR: adshield add_allow should have failed on reload error" >&2
 	exit 1
 fi
-! grep -q 'allow-new.example' "$TMP_T/etc/custom.conf"
+{ _ng_rc=0; grep -q 'allow-new.example' "$TMP_T/etc/custom.conf" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-adshield-optimizer.sh:164)" >&2; exit 1; }; }
 grep -q 'old.example' "$TMP_T/dnsmasq.d/adblock.conf"
 
 # 4. Verify unified doanduy_dnsmasq.lock serializes clean_dns.sh against another holder
@@ -302,7 +302,7 @@ NODEEOF
 fi
 grep -q '_dd_monitor_only=1' "$UCI_DEF"
 grep -q '.network.pre_doanduy.bak' "$UCI_DEF"
-! grep -qE '^[[:space:]]*delete wwan0$' "$UCI_DEF"
+{ _ng_rc=0; grep -qE '^[[:space:]]*delete wwan0$' "$UCI_DEF" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-adshield-optimizer.sh:305)" >&2; exit 1; }; }
 rc=0
 grep -q 'printf.*cronloglevel=.*'\''9'\''' "$UCI_DEF" || rc=$?
 [ "$rc" -eq 1 ]
@@ -367,7 +367,7 @@ U9EOF
 # 10. r202 AdShield strict domain regex validation in add_custom_domain() & add_allow_domain() + doanduy.opt multiline stdin
 RPCD_OPT="$REPO_ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.opt"
 sh -n "$RPCD_OPT"
-! grep -q 'read -r input' "$RPCD_OPT"
+{ _ng_rc=0; grep -q 'read -r input' "$RPCD_OPT" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-adshield-optimizer.sh:370)" >&2; exit 1; }; }
 grep -q 'add_custom_domain()' "$ADSHIELD"
 grep -q 'add_allow_domain()' "$ADSHIELD"
 
@@ -554,7 +554,7 @@ EOF_CS_UCI
 	grep -q "option encryption 'sae-mixed'" "$CS_DIR/etc/config/wireless"
 	grep -q "option key 'MatKhau5GVIP!'" "$CS_DIR/etc/config/wireless"
 	grep -q "option country 'VN'" "$CS_DIR/etc/config/wireless"
-	! grep -q "DOANDUY_MESH" "$CS_DIR/etc/config/wireless"
+	{ _ng_rc=0; grep -q "DOANDUY_MESH" "$CS_DIR/etc/config/wireless" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-adshield-optimizer.sh:557)" >&2; exit 1; }; }
 	grep -q "^wifi:config$" "$CS_DIR/wifi.log"
 	grep -q "^commit:wireless$" "$CS_DIR/wifi.log"
 	grep -q "^wifi:reload$" "$CS_DIR/wifi.log"
@@ -698,6 +698,21 @@ EOF_SRC_MAC
 	# Verify downstream consumers preserve 1/1 on unknown hardware (never silently downgrade 1/1 -> 1/0)
 	grep -q 'TARGET_FLOW_REASON="unknown_preserve"' "$MWAN"
 	grep -q 'elif \[ "\$SOC_TYPE" = "generic" \]; then' "$DEV_OPT"
+)
+
+# r235 Table C: inherited FD8 bypass, dynamic CPU masks, mtk_warp WED honest detection
+(
+	_t5=$(mktemp -d)
+	mkdir -p "$_t5/sys/module/mtk_warp/parameters" "$_t5/proc/warp_ctrl/warp0"
+	echo N > "$_t5/sys/module/mtk_warp/parameters/wed_enable"
+	echo disabled > "$_t5/proc/warp_ctrl/warp0/wed"
+	. luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh
+	[ "$(DOANDUY_OFFLOAD_ROOT="$_t5" doanduy_read_wed_state || true)" = "N" ] || { echo "r235 FAIL: mtk_warp disabled reported Y" >&2; exit 1; }
+	echo enabled > "$_t5/proc/warp_ctrl/warp0/wed"
+	[ "$(DOANDUY_OFFLOAD_ROOT="$_t5" doanduy_read_wed_state)" = "Y" ] || { echo "r235 FAIL: mtk_warp enabled reported N" >&2; exit 1; }
+	grep -q '_c="${HW_CORES:-1}"' "$DEV_OPT"
+	grep -q '1 << (3 % _c)' "$DEV_OPT"
+	rm -rf "$_t5"
 )
 
 echo "Scenario 05 AdShield & Optimizer checks passed (Unified dnsmasq lock, transactional rollback, Multi-WAN offload guard, failure propagation, strict domain regex, r217 ACL, cross-stack Wi-Fi recovery & 14-case hardware offload matrix)."

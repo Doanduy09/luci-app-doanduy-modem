@@ -39,7 +39,7 @@ var callGetCardNetConfig  = rpc.declare({ object: 'luci.sms-status', method: 'ge
 var callSaveCardNetConfig = rpc.declare({ object: 'luci.sms-status', method: 'saveCardNetConfig', params: ['iface', 'apn', 'pdptype', 'mtu'], expect: { } });
 var callGetRfStatus       = rpc.declare({ object: 'doanduy.rf', method: 'getStatus', params: ['iface', 'port'], expect: { } });
 var callChangeIMEI        = rpc.declare({ object: 'doanduy.rf', method: 'changeIMEI', params: ['imei', 'brand', 'expected_card_id', 'iface', 'port'] });
-var callRestoreIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei'], expect: { } });
+var callRestoreIMEI       = rpc.declare({ object: 'doanduy.rf', method: 'restoreIMEI', params: ['expected_card_id', 'confirm_legacy_card', 'confirm_legacy_imei', 'iface'], expect: { } });
 var callSetTTL            = rpc.declare({ object: 'doanduy.rf', method: 'setTTL', params: ['ttl'] });
 
 return baseclass.extend({
@@ -513,7 +513,7 @@ return baseclass.extend({
                     return;
                 }
                 savePortBtn.disabled = true;
-                callSetPort(chosen).then(function(res) {
+                callSetPort(chosen, selectedIface || '', selectedCardId || '', selectedGenTag || '').then(function(res) {
                     savePortBtn.disabled = false;
                     if (!res || res.success !== true) {
                         atPortSelect.value = prevPort;
@@ -624,7 +624,7 @@ return baseclass.extend({
                 if (!im.match(/^[0-9]{15}$/)) { alert('IMEI phải đủ 15 chữ số!'); return; }
                 refreshRfStatus(applyImeiBtn, '📲 Đổi IMEI', function(liveCard) {
                     if (!confirm("Xác nhận đổi IMEI cho card [" + liveCard + "] sang: " + im + "? Modem sẽ khởi động lại sóng.")) return;
-                    callChangeIMEI(im, 'auto', liveCard).then(function(r) {
+                    callChangeIMEI(im, 'auto', liveCard, selectedIface || '', savedActivePort || '').then(function(r) {
                         ui.addNotification(null, E('p', [(r && r.message) || '✅ Đã đổi IMEI thành công!']), r && r.success === false ? 'error' : 'info');
                     }).catch(function(err) {
                         ui.addNotification(null, E('p', ['❌ Lỗi đổi IMEI: ' + err]), 'error');
@@ -638,7 +638,7 @@ return baseclass.extend({
             style: 'font-weight: 700; font-size: 12px; padding: 6px 12px; border-radius: 6px; background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; cursor: pointer;',
             click: function() {
                 var runRestore = function(expCard, cCard, cImei) {
-                    callRestoreIMEI(expCard || '', cCard || '', cImei || '').then(function(r) {
+                    callRestoreIMEI(expCard || '', cCard || '', cImei || '', selectedIface || '').then(function(r) {
                         if (r && r.success === false && r.code === 'legacy_backup_unverified' && r.card_id && r.legacy_original_imei && !cCard) {
                             var legPrompt = 'Phát hiện bản sao lưu original_imei.dat dạng cũ (' + r.legacy_original_imei + ') chưa gắn danh tính card.\n\n' +
                                 'Xác nhận bản sao lưu này thuộc ĐÚNG card modem hiện tại:\n' + r.card_id + '\nvà tiến hành khôi phục?';
@@ -1291,9 +1291,15 @@ return baseclass.extend({
                     E('span', { style: 'font-weight: 800; font-size: 12px; color: #0f172a;' }, ['⚡ Gộp Sóng Mang (Carrier Aggregation • ' + caList.length + ' sóng)'])
                 ];
                 if (ci.ca_total_bw_mhz && String(ci.ca_total_bw_mhz).trim() !== '') {
+                    var bwPartial = (ci.ca_bw_complete === 0 || ci.ca_bw_complete === '0');
+                    var bwLabel = bwPartial
+                        ? ('Tổng tạm tính: ' + ci.ca_total_bw_mhz + ' MHz (' + (ci.ca_bw_known || 0) + '/' + (ci.ca_bw_total || caList.length) + ' sóng)')
+                        : ('Tổng băng thông: ' + ci.ca_total_bw_mhz + ' MHz');
                     caHdrChildren.push(E('span', {
-                        style: 'display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #dcfce7; color: #166534; border: 1px solid #86efac;'
-                    }, ['Tổng băng thông: ' + ci.ca_total_bw_mhz + ' MHz']));
+                        style: bwPartial
+                            ? 'display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #fef3c7; color: #92400e; border: 1px solid #fcd34d;'
+                            : 'display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; background: #dcfce7; color: #166534; border: 1px solid #86efac;'
+                    }, [bwLabel]));
                 }
                 cellGridBox.appendChild(E('div', {
                     style: 'margin-top: 10px; background: #ffffff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 9px 12px;'
@@ -1461,7 +1467,8 @@ return baseclass.extend({
             if (hint.indexOf('fibocom') !== -1 || hint.indexOf('fm350') !== -1 || hint.indexOf('l860') !== -1 || hint.indexOf('l850') !== -1 || hint.indexOf('xmm7') !== -1 || hint.indexOf('8087') !== -1 || hint.indexOf('fm150') !== -1 || hint.indexOf('fm160') !== -1 || hint.indexOf('0e8d:712') !== -1 || hint.indexOf('2cb7') !== -1 || hint.indexOf('1782') !== -1) return 'fibocom';
             if (hint.indexOf('sierra') !== -1 || hint.indexOf('1199') !== -1 || /em91|em75|mc74|dw58/.test(hint)) return 'sierra';
             if (hint.indexOf('simcom') !== -1 || hint.indexOf('1e0e') !== -1 || hint.indexOf('sim8') !== -1) return 'simcom';
-            if (hint.indexOf('meig') !== -1 || hint.indexOf('2dee') !== -1 || hint.indexOf('slm') !== -1 || hint.indexOf('srm') !== -1 || hint.indexOf('foxconn') !== -1 || hint.indexOf('t99w') !== -1) return 'meig';
+            if (hint.indexOf('foxconn') !== -1 || hint.indexOf('t99w') !== -1) return 'foxconn';
+            if (hint.indexOf('meig') !== -1 || hint.indexOf('2dee') !== -1 || hint.indexOf('slm') !== -1 || hint.indexOf('srm') !== -1) return 'meig';
             return 'generic';
         }
         var vendorPresetLabels = {
@@ -1469,7 +1476,8 @@ return baseclass.extend({
             fibocom: 'Fibocom (FM350-GL 5G / L860-GL & L850-GL XMM 4G)',
             sierra:  'Sierra Wireless (EM919x / EM7565 / DW58)',
             simcom:  'SIMCom (SIM8200 / SIM8202 / SIM7600)',
-            meig:    'MeiG / Foxconn (SLM / SRM / T99W)',
+            meig:    'MeiG (SLM / SRM)',
+            foxconn: 'Foxconn (T99W)',
             generic: 'Chuẩn 3GPP Chung (Mọi Card)'
         };
         var vendorCmdCatalog = {
@@ -1518,6 +1526,11 @@ return baseclass.extend({
                 { cmd: 'AT+SGCELLINFO?', label: '🔬 AT+SGCELLINFO? (Cell Info)' },
                 { cmd: 'AT+CGPADDR', label: '🌐 AT+CGPADDR (IP WAN)' },
                 { cmd: 'AT+TEMP', label: '🌡️ AT+TEMP (Nhiệt độ)' }
+            ],
+            foxconn: [
+                { cmd: 'AT^DEBUG?', label: '🔬 AT^DEBUG? (Cell Info)' },
+                { cmd: 'AT+CGPADDR', label: '🌐 AT+CGPADDR (IP WAN)' },
+                { cmd: 'AT^TEMP?', label: '🌡️ AT^TEMP? (Nhiệt độ)' }
             ],
             generic: [
                 { cmd: 'AT+CGPADDR', label: '🌐 AT+CGPADDR (IP WAN)' },

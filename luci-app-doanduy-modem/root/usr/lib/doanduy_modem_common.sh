@@ -1184,14 +1184,12 @@ dd_traffic_sample() {
 	safe_k=$(printf '%s' "${key:-default}" | tr -cd 'A-Za-z0-9_-')
 	[ -n "$safe_k" ] && [ -n "$netdev" ] || return 1
 	[ -r "${sys_root}/class/net/${netdev}/statistics/rx_bytes" ] || return 1
-	rx=$(tr -cd '0-9' < "${sys_root}/class/net/${netdev}/statistics/rx_bytes" 2>/dev/null || echo 0)
-	tx=$(tr -cd '0-9' < "${sys_root}/class/net/${netdev}/statistics/tx_bytes" 2>/dev/null || echo 0)
-	[ -n "$rx" ] || rx=0
-	[ -n "$tx" ] || tx=0
 	mkdir -p "$ram_dir" 2>/dev/null || return 1
 	now_ep=$(date +%s 2>/dev/null || echo 0)
 	case "$now_ep" in ''|*[!0-9]*) now_ep=0 ;; esac
 	local _ntp_ok=0
+	local _ntp_synced=0
+	if [ "${DD_TRAFFIC_NTP_SYNCED:-0}" = "1" ] || [ -f /var/run/ntpd.synced ]; then _ntp_synced=1; fi
 	if [ -n "${DD_TRAFFIC_DATE:-}" ]; then
 		today="$DD_TRAFFIC_DATE"
 		_ntp_ok=1
@@ -1214,6 +1212,10 @@ dd_traffic_sample() {
 				usleep 200000 2>/dev/null || sleep 1
 			done
 		fi
+		rx=$(tr -cd '0-9' < "${sys_root}/class/net/${netdev}/statistics/rx_bytes" 2>/dev/null || echo 0)
+		tx=$(tr -cd '0-9' < "${sys_root}/class/net/${netdev}/statistics/tx_bytes" 2>/dev/null || echo 0)
+		[ -n "$rx" ] || rx=0
+		[ -n "$tx" ] || tx=0
 		if [ ! -f "$ram_st" ] && [ -f "$pst_st" ]; then
 			cp -f "$pst_st" "$ram_st" 2>/dev/null || true
 		fi
@@ -1225,11 +1227,11 @@ dd_traffic_sample() {
 		case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
 		case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
 		if [ "$_ntp_ok" = "1" ]; then
-			if [ "$d_date" != "$today" ]; then
-				d_date="$today"; d_rx=0; d_tx=0; rolled=1
+			if [ -z "$d_date" ] || [ "$today" \> "$d_date" ] || { [ "$_ntp_synced" = "1" ] && [ "$d_date" \> "$today" ]; }; then
+				[ "$d_date" != "$today" ] && { d_date="$today"; d_rx=0; d_tx=0; rolled=1; }
 			fi
-			if [ "$m_date" != "$month" ]; then
-				m_date="$month"; m_rx=0; m_tx=0; rolled=1
+			if [ -z "$m_date" ] || [ "$month" \> "$m_date" ] || { [ "$_ntp_synced" = "1" ] && [ "$m_date" \> "$month" ]; }; then
+				[ "$m_date" != "$month" ] && { m_date="$month"; m_rx=0; m_tx=0; rolled=1; }
 			fi
 		else
 			[ -n "$d_date" ] || d_date="$today"
@@ -1281,8 +1283,8 @@ dd_traffic_read_kv() {
 	case "$d_tx" in ''|*[!0-9]*) d_tx=0 ;; esac
 	case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
 	case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
-	[ "$d_date" != "$today" ] && { d_date="$today"; d_rx=0; d_tx=0; }
-	[ "$m_date" != "$month" ] && { m_date="$month"; m_rx=0; m_tx=0; }
+	if [ -z "$d_date" ] || [ "$today" \> "$d_date" ]; then d_date="$today"; d_rx=0; d_tx=0; fi
+	if [ -z "$m_date" ] || [ "$month" \> "$m_date" ]; then m_date="$month"; m_rx=0; m_tx=0; fi
 	awk -v dd="$d_date" -v dr="$d_rx" -v dt="$d_tx" -v md="$m_date" -v mr="$m_rx" -v mt="$m_tx" 'BEGIN{
 		printf "DAY_DATE=%s\nDAY_RX=%.0f\nDAY_TX=%.0f\nDAY_MB=%.1f\nMON_DATE=%s\nMON_RX=%.0f\nMON_TX=%.0f\nMON_MB=%.1f\n",
 			dd, dr, dt, (dr+dt)/1048576.0, md, mr, mt, (mr+mt)/1048576.0
@@ -1298,16 +1300,26 @@ dd_traffic_reset() {
 	today="${DD_TRAFFIC_DATE:-$(date +%Y-%m-%d 2>/dev/null || echo 1970-01-01)}"
 	month=$(printf '%s' "$today" | cut -c1-7)
 	mkdir -p "$ram_dir" "$pst_dir" 2>/dev/null || true
-	if [ "$scope" = "day" ] && [ -r "${ram_dir}/stats_${safe_k}" ]; then
-		IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "${ram_dir}/stats_${safe_k}" 2>/dev/null || true
-		d_date="$today"; d_rx=0; d_tx=0
-		[ "$m_date" != "$month" ] && { m_date="$month"; m_rx=0; m_tx=0; }
-	else
-		d_date="$today"; d_rx=0; d_tx=0; m_date="$month"; m_rx=0; m_tx=0
-	fi
-	printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${ram_dir}/stats_${safe_k}" 2>/dev/null || true
-	printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${pst_dir}/stats_${safe_k}" 2>/dev/null || true
-	rm -f "${ram_dir}/last_${safe_k}" 2>/dev/null || true
+	local _lk_f="${ram_dir}/lock_${safe_k}" _src=""
+	(
+		if command -v flock >/dev/null 2>&1; then
+			_fw=0; while ! flock -x -n 9 2>/dev/null; do _fw=$((_fw + 1)); [ "$_fw" -ge 10 ] && exit 1; usleep 200000 2>/dev/null || sleep 1; done
+		fi
+		[ -r "${ram_dir}/stats_${safe_k}" ] && _src="${ram_dir}/stats_${safe_k}"
+		[ -z "$_src" ] && [ -r "${pst_dir}/stats_${safe_k}" ] && _src="${pst_dir}/stats_${safe_k}"
+		if [ "$scope" = "day" ] && [ -n "$_src" ]; then
+			IFS='|' read -r d_date d_rx d_tx m_date m_rx m_tx < "$_src" 2>/dev/null || true
+			case "$m_rx" in ''|*[!0-9]*) m_rx=0 ;; esac
+			case "$m_tx" in ''|*[!0-9]*) m_tx=0 ;; esac
+			d_date="$today"; d_rx=0; d_tx=0
+			if [ -z "$m_date" ] || [ "$month" \> "$m_date" ]; then m_date="$month"; m_rx=0; m_tx=0; fi
+		else
+			d_date="$today"; d_rx=0; d_tx=0; m_date="$month"; m_rx=0; m_tx=0
+		fi
+		printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${ram_dir}/stats_${safe_k}.tmp.$$" 2>/dev/null && mv -f "${ram_dir}/stats_${safe_k}.tmp.$$" "${ram_dir}/stats_${safe_k}" 2>/dev/null || rm -f "${ram_dir}/stats_${safe_k}.tmp.$$" 2>/dev/null
+		printf '%s|%s|%s|%s|%s|%s\n' "$d_date" "$d_rx" "$d_tx" "$m_date" "$m_rx" "$m_tx" > "${pst_dir}/stats_${safe_k}.tmp.$$" 2>/dev/null && mv -f "${pst_dir}/stats_${safe_k}.tmp.$$" "${pst_dir}/stats_${safe_k}" 2>/dev/null || rm -f "${pst_dir}/stats_${safe_k}.tmp.$$" 2>/dev/null
+		rm -f "${ram_dir}/last_${safe_k}" 2>/dev/null || true
+	) 9>"$_lk_f"
 }
 
 # --- r230: Safe Non-Executing KV Loader/Saver for Dual-SIM Failover & Data Quota ---

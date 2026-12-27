@@ -259,7 +259,7 @@ dd_dialer_unpark_iface() {
 				[ -n "$_nops" ] || continue
 				{
 					printf 'set %s=interface\nset %s.proto=duydoan5g\n' "$_if" "$_if"
-					for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device wwan_proto defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname; do
+					for _k in apn pdptype mtu metric peerdns pincode username password auth delay pdp_index force_apn device wwan_proto defaultroute ipv6 ip4table ip6table delegate norelease doanduy_wwan_profile ifname qmap_mux auto_apn passthrough_mode passthrough_port passthrough_mgmt_ip; do
 						_v=$(_dd_uci -q get "${DD_STASH_UCI}.${_if}.${_k}" 2>/dev/null || true)
 						[ -n "$_v" ] && printf 'set %s.%s=%s\n' "$_if" "$_k" "$_v"
 					done

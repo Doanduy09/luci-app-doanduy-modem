@@ -6147,15 +6147,20 @@ EOF_WL6
             log_evt "ERROR nft_v6_syntax_failed"
             return 1
         fi
-    elif [ "$IPV6_MODE" = "block_leak" ] && [ -n "$wan_elems" ]; then
+    elif [ "$IPV6_MODE" = "block_leak" ]; then
         {
             echo "table ip6 doanduy_mwan6"
             echo "delete table ip6 doanduy_mwan6"
             echo "table ip6 doanduy_mwan6 {"
-            echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
+            [ -n "$wan_elems" ] && echo "    set wan_devs { type ifname; elements = { ${wan_elems} }; }"
+            [ -n "$lan_elems" ] && echo "    set lan_devs { type ifname; elements = { ${lan_elems} }; }"
             echo "    chain forward_guard {"
             echo "        type filter hook forward priority filter - 5; policy accept;"
-            echo "        oifname != @wan_devs return"
+            if [ -n "$wan_elems" ]; then
+                echo "        oifname != @wan_devs return"
+            elif [ -n "$lan_elems" ]; then
+                echo "        oifname @lan_devs return${_lan_vlan_oif_ret}"
+            fi
             echo "        meta mark ${PASSWALL_MARK} return"
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
@@ -6164,7 +6169,11 @@ EOF_WL6
             echo "    }"
             echo "    chain output_guard {"
             echo "        type filter hook output priority filter - 5; policy accept;"
-            echo "        oifname != @wan_devs return"
+            if [ -n "$wan_elems" ]; then
+                echo "        oifname != @wan_devs return"
+            elif [ -n "$lan_elems" ]; then
+                echo "        oifname @lan_devs return${_lan_vlan_oif_ret}"
+            fi
             echo "        meta mark ${PASSWALL_MARK} return"
             echo "        meta mark 0x00000001 return"
             echo "        meta mark & 0x00ffffff == 0x00000001 return"
@@ -6289,12 +6298,16 @@ purge_dead_wan_flows() {
         ct_ok=1
         for ds in $dead_slots; do
             is_uint "$ds" || continue
+            dmark=$(printf '0x%02x000000' "$ds")
             _ds_ip4=$(printf '%s\n' "${WAN_LIST:-}" | awk -F'|' -v s="$ds" '$1==s {print $4; exit}')
             if [ -n "$_ds_ip4" ] && is_ipv4 "$_ds_ip4"; then
-                conntrack -D -f ipv4 -s "$_ds_ip4" >/dev/null 2>&1 || true
-                conntrack -D -f ipv4 -q "$_ds_ip4" >/dev/null 2>&1 || true
+                conntrack -D -f ipv4 -m "${dmark}/0x0f000000" -s "$_ds_ip4" >/dev/null 2>&1 || true
+                conntrack -D -f ipv4 -m "${dmark}/0x0f000000" -q "$_ds_ip4" >/dev/null 2>&1 || true
+                if [ "$(printf '%s\n' "${WAN_LIST:-}" | grep -c '|' 2>/dev/null || echo 0)" -le 1 ]; then
+                    conntrack -D -f ipv4 -s "$_ds_ip4" >/dev/null 2>&1 || true
+                    conntrack -D -f ipv4 -q "$_ds_ip4" >/dev/null 2>&1 || true
+                fi
             fi
-            dmark=$(printf '0x%02x000000' "$ds")
             conntrack -D -f ipv4 -m "${dmark}/0x0f000000" >/dev/null 2>&1 || ct_ok=0
         done
         if [ "$ct_ok" = "1" ]; then
@@ -8004,17 +8017,27 @@ EOF_PEND
 
     # Flush stale NAT/conntrack/flowtable entries whenever any WAN changes IPv4 (even fast reconnects without DOWN transition)
     if [ "$force_topo" = "1" ] || [ "$route_sync_needed" = "1" ]; then
-        local _ipchg_any=0 _ipc_idx="" _ipc_if="" _ipc_dev="" _ipc_ip4="" _ipc_rest="" _ipc_prev=""
+        local _ipchg_any=0 _other_healthy=0 _ipc_idx="" _ipc_if="" _ipc_dev="" _ipc_ip4="" _ipc_rest="" _ipc_prev="" _ipc_mark="" _wan_cnt=0
+        _wan_cnt=$(printf '%s\n' "$WAN_LIST" | grep -c '|' 2>/dev/null || echo 0)
         while IFS='|' read -r _ipc_idx _ipc_if _ipc_dev _ipc_ip4 _ipc_rest; do
             [ -n "$_ipc_idx" ] || continue
             _ipc_prev=$(cat "$RUN_DIR/wan_${_ipc_idx}.last_ip4" 2>/dev/null || true)
             if [ -n "$_ipc_prev" ] && is_ipv4 "$_ipc_prev" && [ "$_ipc_prev" != "$_ipc_ip4" ]; then
                 _ipchg_any=1
                 if command -v conntrack >/dev/null 2>&1; then
-                    conntrack -D -f ipv4 -s "$_ipc_prev" >/dev/null 2>&1 || true
-                    conntrack -D -f ipv4 -q "$_ipc_prev" >/dev/null 2>&1 || true
+                    if is_uint "$_ipc_idx"; then
+                        _ipc_mark=$(printf '0x%02x000000' "$_ipc_idx")
+                        conntrack -D -f ipv4 -m "${_ipc_mark}/0x0f000000" -s "$_ipc_prev" >/dev/null 2>&1 || true
+                        conntrack -D -f ipv4 -m "${_ipc_mark}/0x0f000000" -q "$_ipc_prev" >/dev/null 2>&1 || true
+                    fi
+                    if [ "${_wan_cnt:-0}" -le 1 ]; then
+                        conntrack -D -f ipv4 -s "$_ipc_prev" >/dev/null 2>&1 || true
+                        conntrack -D -f ipv4 -q "$_ipc_prev" >/dev/null 2>&1 || true
+                    fi
                 fi
                 log_evt "link_event wan_ip_changed iface=$_ipc_if slot=$_ipc_idx old=$_ipc_prev new=${_ipc_ip4:-none}"
+            elif [ -n "$_ipc_ip4" ] && is_ipv4 "$_ipc_ip4"; then
+                _other_healthy=1
             fi
             if [ -n "$_ipc_ip4" ] && is_ipv4 "$_ipc_ip4"; then
                 printf '%s\n' "$_ipc_ip4" > "$RUN_DIR/wan_${_ipc_idx}.last_ip4" 2>/dev/null || true
@@ -8024,9 +8047,13 @@ $WAN_LIST
 EOF_IPCHG
         if [ "$_ipchg_any" = "1" ]; then
             ip route flush cache 2>/dev/null || true
-            [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
-            if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
-                nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+            if [ "$_other_healthy" = "0" ]; then
+                [ -w /sys/kernel/debug/ecm/ecm_db/defunct_all ] && echo 1 > /sys/kernel/debug/ecm/ecm_db/defunct_all 2>/dev/null || true
+                if command -v nft >/dev/null 2>&1 && nft list flowtable inet fw4 ft >/dev/null 2>&1; then
+                    nft flush flowtable inet fw4 ft >/dev/null 2>&1 || true
+                fi
+            else
+                log_evt "link_event ecm_global_defunct_skipped other_healthy_wan=1"
             fi
         fi
     fi

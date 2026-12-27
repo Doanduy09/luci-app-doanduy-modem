@@ -165,4 +165,25 @@ for _m in getTrafficQuota saveSmartSimQuota resetTrafficQuota runNetDiag getGnss
 	grep -q "${_m})" "$SMS_RPCD"
 done
 
+# r235 Table C: v2|v3 QMI ledger, DCS 0x40..0x5F, saveCardNetConfig guard
+grep -q 'v2:b=\*|v3:b=\*' "$SMS_RPCD"
+grep -q '0x40' luci-app-doanduy-modem/root/usr/bin/read_pcie_sms.lua
+grep -q '_sms_uci_tx_commit network "\$_cn_ops" 0' "$SMS_RPCD"
+grep -q 'ca_bw_complete' "$SMS_RPCD"
+
+# r235 behavioral: getTrafficQuota / resetTrafficQuota align with watchdog _simN key
+(
+	_b2=$(mktemp -d)
+	mkdir -p "$_b2/wd" "$_b2/ram" "$_b2/pst"
+	echo "2" > "$_b2/wd/active_sim_duydoan_5g"
+	printf '2026-12-27|1048576|1048576|2026-12|5242880|5242880\n' > "$_b2/ram/stats_duydoan_5g_sim2"
+	cp -f "$_b2/ram/stats_duydoan_5g_sim2" "$_b2/pst/stats_duydoan_5g_sim2"
+	_g2=$(WD_STATE_DIR="$_b2/wd" DD_TRAFFIC_RAM_DIR="$_b2/ram" DD_TRAFFIC_PERSIST_DIR="$_b2/pst" DD_TRAFFIC_DATE="2026-12-27" sh -c 'printf "%s" "{\"iface\":\"duydoan_5g\"}" | sh "$1" call getTrafficQuota' _ "$SMS_RPCD" 2>/dev/null || true)
+	printf '%s' "$_g2" | grep -q '"day_mb":"2.0"' || { echo "r235 FAIL: getTrafficQuota did not read sim2 day_mb=2.0: $_g2" >&2; exit 1; }
+	printf '%s' "$_g2" | grep -q '"mon_mb":"10.0"' || { echo "r235 FAIL: getTrafficQuota did not read sim2 mon_mb=10.0: $_g2" >&2; exit 1; }
+	WD_STATE_DIR="$_b2/wd" DD_TRAFFIC_RAM_DIR="$_b2/ram" DD_TRAFFIC_PERSIST_DIR="$_b2/pst" DD_TRAFFIC_DATE="2026-12-27" sh -c 'printf "%s" "{\"iface\":\"duydoan_5g\",\"scope\":\"day\"}" | sh "$1" call resetTrafficQuota' _ "$SMS_RPCD" >/dev/null 2>&1 || true
+	grep -q '^2026-12-27|0|0|2026-12|5242880|5242880$' "$_b2/ram/stats_duydoan_5g_sim2" || { echo "r235 FAIL: resetTrafficQuota day did not reset sim2 day while keeping month: $(cat "$_b2/ram/stats_duydoan_5g_sim2")" >&2; exit 1; }
+	rm -rf "$_b2"
+)
+
 echo "PASS: 02-sim-sms Track M2 + r218 mm_lease_run + r229/r230 CA/cell-lock/neighbor/quota/diag/GNSS checks passed."

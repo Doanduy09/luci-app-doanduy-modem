@@ -19,9 +19,15 @@ TG_ADMIN_ID=""
 TG_AUTODEL=""
 for _cf in /etc/config/router_secrets.conf /etc/config/personal_vault.conf /etc/config/telegram_bot.conf /etc/config/doanduy_vault; do
     if [ -f "$_cf" ]; then
-        _v=$(read_kv "$_cf" TG_BOT_TOKEN); [ -n "$_v" ] && TG_BOT_TOKEN="$_v"
-        _v=$(read_kv "$_cf" TG_ADMIN_ID); [ -n "$_v" ] && TG_ADMIN_ID="$_v"
-        _v=$(read_kv "$_cf" TG_AUTODEL); [ -n "$_v" ] && TG_AUTODEL="$_v"
+        if [ "$_cf" = "/etc/config/doanduy_vault" ]; then
+            grep -qE '^[[:space:]]*TG_BOT_TOKEN=' "$_cf" 2>/dev/null && TG_BOT_TOKEN=$(read_kv "$_cf" TG_BOT_TOKEN)
+            grep -qE '^[[:space:]]*TG_ADMIN_ID=' "$_cf" 2>/dev/null && TG_ADMIN_ID=$(read_kv "$_cf" TG_ADMIN_ID)
+            grep -qE '^[[:space:]]*TG_AUTODEL=' "$_cf" 2>/dev/null && TG_AUTODEL=$(read_kv "$_cf" TG_AUTODEL)
+        else
+            _v=$(read_kv "$_cf" TG_BOT_TOKEN); [ -n "$_v" ] && TG_BOT_TOKEN="$_v"
+            _v=$(read_kv "$_cf" TG_ADMIN_ID); [ -n "$_v" ] && TG_ADMIN_ID="$_v"
+            _v=$(read_kv "$_cf" TG_AUTODEL); [ -n "$_v" ] && TG_AUTODEL="$_v"
+        fi
     fi
 done
 [ -n "$TG_BOT_TOKEN" ] && BOT_TOKEN="$TG_BOT_TOKEN"
@@ -33,9 +39,9 @@ _tg_curl_post() {
     shift
     for ip in 149.154.166.110 149.154.167.220 ""; do
         if [ -n "$ip" ]; then
-            r=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$safe_tg_tok" "$ep" | curl -4 --http1.1 -s -m 10 --resolve "api.telegram.org:443:${ip}" -X POST -K - "$@" 2>/dev/null)
+            r=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$safe_tg_tok" "$ep" | curl -4 --http1.1 -s --connect-timeout 3 -m 8 --resolve "api.telegram.org:443:${ip}" -X POST -K - "$@" 2>/dev/null)
         else
-            r=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$safe_tg_tok" "$ep" | curl -4 --http1.1 -s -m 10 -X POST -K - "$@" 2>/dev/null)
+            r=$(printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$safe_tg_tok" "$ep" | curl -4 --http1.1 -s --connect-timeout 3 -m 8 -X POST -K - "$@" 2>/dev/null)
         fi
         if printf '%s' "$r" | grep -q '"ok":true'; then
             printf '%s' "$r"

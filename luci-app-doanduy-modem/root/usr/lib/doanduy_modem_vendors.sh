@@ -395,6 +395,12 @@ dd_parse_ca_carriers() {
 			if (v == 20 || v == 25 || v == 30 || v == 40 || v == 50 || v == 60 || v == 70 || v == 80 || v == 90 || v == 100 || v == 200 || v == 400) return v ""
 			return ""
 		}
+		function fib_nr_bw_mhz(v) {
+			# Only accept unambiguous standard MHz values; keep unverified Fibocom NR enum/RB codes unknown (bw_complete=0)
+			v += 0
+			if (v == 5 || v == 10 || v == 15 || v == 20 || v == 25 || v == 30 || v == 40 || v == 50 || v == 60 || v == 70 || v == 80 || v == 90 || v == 100 || v == 200 || v == 400) return v ""
+			return ""
+		}
 		function khz_to_mhz(k, m) {
 			gsub(/[^0-9]/, "", k)
 			if (k == "" || (k + 0) <= 0) return ""
@@ -453,7 +459,7 @@ dd_parse_ca_carriers() {
 					rat = (band ~ /^n/) ? "5G NR" : "4G LTE"
 					pci = (n >= 2 && row[2] ~ /^[0-9]+$/) ? row[2] : ""
 					arfcn = (n >= 3 && row[3] ~ /^[0-9]+$/) ? row[3] : ""
-					bw = (n >= 4 && row[4] ~ /^[0-9]+$/) ? ((rat == "5G NR") ? nr_bw_mhz(row[4]) : lte_rb_mhz(row[4])) : ""
+					bw = (n >= 4 && row[4] ~ /^[0-9]+$/) ? ((rat == "5G NR") ? fib_nr_bw_mhz(row[4]) : lte_rb_mhz(row[4])) : ""
 					printf "PCC|%s|%s|%s|%s|%s|||\n", rat, band, bw, arfcn, pci
 				} else if (row[1] == "2") {
 					band = fib_band(row[3])
@@ -461,7 +467,7 @@ dd_parse_ca_carriers() {
 					rat = (band ~ /^n/) ? "5G NR" : "4G LTE"
 					pci = (n >= 4 && row[4] ~ /^[0-9]+$/) ? row[4] : ""
 					arfcn = (n >= 5 && row[5] ~ /^[0-9]+$/) ? row[5] : ""
-					bw = (n >= 6 && row[6] ~ /^[0-9]+$/) ? ((rat == "5G NR") ? nr_bw_mhz(row[6]) : lte_rb_mhz(row[6])) : ""
+					bw = (n >= 6 && row[6] ~ /^[0-9]+$/) ? ((rat == "5G NR") ? fib_nr_bw_mhz(row[6]) : lte_rb_mhz(row[6])) : ""
 					printf "%s|%s|%s|%s|%s|%s|||\n", role, rat, band, bw, arfcn, pci
 				}
 			}
@@ -625,13 +631,14 @@ dd_ca_carriers_to_json() {
 			json = json sprintf("{\"role\":\"%s\",\"rat\":\"%s\",\"band\":\"%s\",\"bw_mhz\":\"%s\",\"arfcn\":\"%s\",\"pci\":\"%s\",\"rsrp\":\"%s\",\"rsrq\":\"%s\",\"sinr\":\"%s\"}", role, rat, band, bw, arfcn, pci, rsrp, rsrq, sinr)
 			lbl = band (bw != "" ? " (" bw "MHz)" : "")
 			sum = (sum == "" ? lbl : sum " + " lbl)
-			if (bw ~ /^[0-9]+(\.[0-9]+)?$/) tot += (bw + 0)
+			if (bw ~ /^[0-9]+(\.[0-9]+)?$/) { tot += (bw + 0); known++ }
 			n++
 		}
 		END {
 			json = json "]"
 			tot_s = (tot > 0) ? ((tot == int(tot)) ? sprintf("%d", tot) : sprintf("%.1f", tot)) : ""
-			printf "%s\n%s\n%s\n", json, tot_s, sum
+			bw_complete = (n > 0 && known == n) ? 1 : 0
+			printf "%s\n%s\n%s\n%d|%d|%d\n", json, tot_s, sum, bw_complete, known + 0, n
 		}
 	'
 }

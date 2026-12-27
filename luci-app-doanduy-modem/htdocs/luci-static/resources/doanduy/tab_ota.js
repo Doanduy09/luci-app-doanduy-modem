@@ -383,7 +383,7 @@ return baseclass.extend({
 			var f = inpBackupFile.files && inpBackupFile.files[0];
 			inpBackupFile.value = '';
 			if (!f) return;
-			if (f.size > 524288) { ui.addNotification(null, E('p', '❌ Tệp cấu hình DoanDuy vượt quá 512 KB!'), 'error'); return; }
+			if (f.size > 4194304) { ui.addNotification(null, E('p', '❌ Tệp cấu hình DoanDuy vượt quá 4 MB!'), 'error'); return; }
 			var reader = new FileReader();
 			reader.onload = function() {
 				var bytes = new Uint8Array(reader.result);

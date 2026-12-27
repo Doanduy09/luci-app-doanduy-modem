@@ -63,7 +63,7 @@ grep -q 'Uplink \${target_ip:-DHCP}' "$auto_mesh"
 grep -q 'ensure_mesh_buttons' "$init_sh"
 grep -q 'handle_controller_cmd' "$auto_mesh"
 grep -q 'handle_node_cmd' "$auto_mesh"
-! grep -qE '\$\{[A-Za-z0-9_]+//' "$auto_mesh"
+{ _ng_rc=0; grep -qE '\$\{[A-Za-z0-9_]+//' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:66)" >&2; exit 1; }; }
 
 # Extract & run handle_pair_cmd + reconcile_once controller->node guard in isolated harness
 sed -n '/^handle_pair_cmd() {$/,/^handle_controller_cmd() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_pair.sh"
@@ -374,7 +374,7 @@ probe_wired_mesh_upstream
 unset -f ip sysctl ping curl
 
 # Case 3d: Verify rpcd setConfig preserves arg[1] instead of overwritten stdin
-! grep -q 'local raw = io.read' "$mesh_rpcd"
+{ _ng_rc=0; grep -q 'local raw = io.read' "$mesh_rpcd" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:377)" >&2; exit 1; }; }
 grep -q 'local raw = arg\[1\]' "$mesh_rpcd"
 
 # Case 4: release_wired_wan_uplink restores wan/wan6 and clears wired device
@@ -410,11 +410,11 @@ evsw_lua="$mod_dir/root/usr/libexec/doanduy_evsw_watch.lua"
 if command -v luac5.1 >/dev/null 2>&1; then
   luac5.1 -p "$evsw_lua"
 fi
-! grep -q 'etype == 5 and (ecode == 265 or ecode == 256)' "$evsw_lua"
+{ _ng_rc=0; grep -q 'etype == 5 and (ecode == 265 or ecode == 256)' "$evsw_lua" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:413)" >&2; exit 1; }; }
 grep -q 'SW_MAX = 16' "$evsw_lua"
 grep -q 'gen_random_mesh_key' "$auto_mesh"
 grep -q 'has_existing_active_backhaul' "$auto_mesh"
-! grep -q '\[ -z "\$CFG_KEY" \] && CFG_KEY="\$DEFAULT_MESH_KEY"' "$auto_mesh"
+{ _ng_rc=0; grep -q '\[ -z "\$CFG_KEY" \] && CFG_KEY="\$DEFAULT_MESH_KEY"' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:417)" >&2; exit 1; }; }
 
 sed -n '/^gen_random_mesh_key() {$/,/^# Tìm netdev interface/p' "$auto_mesh" | sed '$d' > "$fixture/fn_key.sh"
 . "$fixture/fn_key.sh"
@@ -480,7 +480,7 @@ grep -q '"peer_count": 0' "$CACHE_FILE"
 grep -q '"peers": \[\]' "$CACHE_FILE"
 
 # Case 8: RPCD run_bg avoids broken nixio wfd:fcntl, _fail_op_launch updates last_op, UI/auto_mesh surface r1_lan_tunnel & disconnected node
-! grep -q 'fcntl(' "$mesh_rpcd"
+{ _ng_rc=0; grep -q 'fcntl(' "$mesh_rpcd" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:483)" >&2; exit 1; }; }
 grep -q 'msg ~= "OK"' "$mesh_rpcd"
 grep -q '_lastf="/tmp/doanduy_mesh_last_op.json"' "$mesh_rpcd"
 grep -q '"r1_lan_tunnel_active":' "$auto_mesh"
@@ -501,7 +501,7 @@ fi
 grep -q 'doanduy_mesh_udp_relay.lock' "$udp_lua"
 grep -q 'printf '\''%s\\n'\'' "\$keep_pid" > "\$UDP_RELAY_PID"' "$auto_mesh"
 grep -q 'n\.open_flags("wronly", "creat", "excl")' "$auto_mesh"
-! grep -q 'n\.open(_hfn, {"wronly"' "$auto_mesh"
+{ _ng_rc=0; grep -q 'n\.open(_hfn, {"wronly"' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:504)" >&2; exit 1; }; }
 grep -q 'pre_mesh_dhcp_dhcpv4' "$auto_mesh"
 grep -q 'lan\.dhcpv4=server' "$auto_mesh"
 grep -q '|hr:' "$mesh_probe"
@@ -527,7 +527,7 @@ ip() {
 }
 _mesh_expire_stale_peer_routes " 192.168.1.145/32| "
 unset -f ip
-! grep -qxF "192.168.1.145" "$fixture/deleted_routes"
+{ _ng_rc=0; grep -qxF "192.168.1.145" "$fixture/deleted_routes" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:530)" >&2; exit 1; }; }
 grep -qxF "192.168.1.99" "$fixture/deleted_routes"
 
 # Case 10: Multi-Node onboarding window + Multi-WAN shifted subnet 192.168.2.x support + node preservation
@@ -588,11 +588,11 @@ ubus() {
 jsonfilter() { echo "phy1-ap9"; }
 MESH_DHCP_LEASES="$fixture/dhcp.leases" _mesh_kick_stale_ap_clients "192.168.10.1"
 unset -f ubus jsonfilter
-! grep -q '192\.168\.11\.227' "$fixture/dhcp.leases"
+{ _ng_rc=0; grep -q '192\.168\.11\.227' "$fixture/dhcp.leases" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:591)" >&2; exit 1; }; }
 grep -q '192\.168\.10\.249' "$fixture/dhcp.leases"
 grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
-! grep -q '30:24:50:92:c7:2c' "$fixture/kicked_stas"
-! grep -q 'hostapd\.phy1-ap9' "$fixture/kicked_stas"
+{ _ng_rc=0; grep -q '30:24:50:92:c7:2c' "$fixture/kicked_stas" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:594)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q 'hostapd\.phy1-ap9' "$fixture/kicked_stas" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:595)" >&2; exit 1; }; }
 
 # Case 13: Bonded Mesh Node (wan + mesh_uplink) preserves 192.168.1.1x role & bidirectional reboot-rejoin durability
 (
@@ -1007,20 +1007,20 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   touch "$MESH_SYS_NET/br-lan/brif/dd_l2_tun"
   ip() {
     if [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ]; then
-      echo "21: dd_l2_tun@phy1-sta0: <UP> mtu 1500 gretap remote 172.31.253.1 local 172.31.253.10 dev phy1-sta0 ttl inherit"
+      echo "21: dd_l2_tun@phy1-sta0: <UP> mtu 1500 gretap remote 172.31.253.1 local 172.31.253.10 dev phy1-sta0 ttl 64 tos inherit"
       return 0
     fi
     echo "ip $*" >> "$fixture/f14_gre_cmds"
     return 0
   }
   _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
-  ! grep -q 'ip link del' "$fixture/f14_gre_cmds"
-  ! grep -q 'ip link add' "$fixture/f14_gre_cmds"
+  { _ng_rc=0; grep -q 'ip link del' "$fixture/f14_gre_cmds" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1017)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'ip link add' "$fixture/f14_gre_cmds" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1018)" >&2; exit 1; }; }
   # Only MTU drift fixes MTU in-place without recreating healthy GRETAP tunnel; failed add records error marker
   echo 1400 > "$MESH_SYS_NET/dd_l2_tun/mtu"
   : > "$fixture/f14_gre_cmds"
   _mesh_ensure_gretap_link "dd_l2_tun" "172.31.253.10" "172.31.253.1" "phy1-sta0" "br-lan"
-  ! grep -q 'ip link del' "$fixture/f14_gre_cmds"
+  { _ng_rc=0; grep -q 'ip link del' "$fixture/f14_gre_cmds" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1023)" >&2; exit 1; }; }
   grep -q 'ip link set dev dd_l2_tun mtu 1500' "$fixture/f14_gre_cmds"
   FLAT_L2_GRETAP_ERR_FILE="$fixture/gretap.err"
   ip() {
@@ -1081,7 +1081,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   _mesh_get_underlay_gateway() { echo "172.31.253.1"; }
   _mesh_kick_stale_ap_clients() { :; }
   reconcile_once
-  ! grep -q 'FLUSHED' "$fixture/f14_flushed"
+  { _ng_rc=0; grep -q 'FLUSHED' "$fixture/f14_flushed" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1084)" >&2; exit 1; }; }
 )
 
 # Case 15 (r160): mesh_join dhcpv4=server + dnsmasq range self-heal, mesh_bssid affinity (+5000), and key/ssid mismatch trigger in reconcile_once
@@ -1697,7 +1697,7 @@ grep -q 'relay_auth' "$mod_dir/root/www/cgi-bin/mesh_probe"
 # Case 21 (r184): MTK mt_wifi Relay AP BSSID zero-MAC sysfs fallback, disabled-AP fail-closed, mesh_probe apcli* skip, and fw4 dd_dw_+ donor zone
 grep -q 'add_list mesh_donor_zone.device=dd_dw_+' "$auto_mesh"
 grep -q 'add_list mesh_donor_wan_zone.device=dd_dw_+' "$auto_mesh"
-! grep -q 'set mesh_donor_wan_to_lan=forwarding' "$auto_mesh"
+{ _ng_rc=0; grep -q 'set mesh_donor_wan_to_lan=forwarding' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1700)" >&2; exit 1; }; }
 grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
 (
   _mtk_d=$(mktemp -d)
@@ -1752,10 +1752,10 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'tcp sport 80 ip dscp set cs6' "$auto_mesh"
   grep -q 'ether type ip tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$auto_mesh"
   grep -q 'ether type ip6 tcp flags syn / syn,rst tcp option maxseg size > 1300 tcp option maxseg size set 1300' "$auto_mesh"
-  ! grep -q 'vlan type ip tcp flags syn' "$auto_mesh"
-  ! grep -q 'vlan type ip6 tcp flags syn' "$auto_mesh"
-  ! grep -q 'ether type { ip, ip6 }' "$auto_mesh"
-  ! grep -q 'vlan type { ip, ip6 }' "$auto_mesh"
+  { _ng_rc=0; grep -q 'vlan type ip tcp flags syn' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1755)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'vlan type ip6 tcp flags syn' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1756)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'ether type { ip, ip6 }' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1757)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'vlan type { ip, ip6 }' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1758)" >&2; exit 1; }; }
   grep -q 'logger -t doanduy_mesh "dd_mesh_l2_guard nft apply failed:' "$auto_mesh"
   (
     set -eu
@@ -1807,14 +1807,14 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     _mesh_apply_l2_runtime_guards "" ""
     [ "$(cat "$_l2g_apply_cnt")" = "1" ]
     [ -s "$_l2g_test_nft" ]
-    ! grep -q '%s' "$_l2g_test_nft"
-    ! grep -q 'ibrname' "$_l2g_test_nft"
+    { _ng_rc=0; grep -q '%s' "$_l2g_test_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1810)" >&2; exit 1; }; }
+    { _ng_rc=0; grep -q 'ibrname' "$_l2g_test_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1811)" >&2; exit 1; }; }
     grep -q '^delete table bridge dd_mesh_l2_guard$' "$_l2g_test_nft"
     grep -q '^delete table inet dd_mesh_l2_l3_guard$' "$_l2g_test_nft"
     grep -q '^delete table arp dd_mesh_l2_arp_guard$' "$_l2g_test_nft"
     grep -q 'set lan_ports' "$_l2g_test_nft"
     grep -q '"lan1"' "$_l2g_test_nft"
-    ! grep -q '"dd_l2_n10"' "$_l2g_test_nft"
+    { _ng_rc=0; grep -q '"dd_l2_n10"' "$_l2g_test_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1817)" >&2; exit 1; }; }
     grep -q 'meta iifname @lan_ports ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta iifname @lan_ports vlan type ip @ll,240,24 0xac1ffd drop' "$_l2g_test_nft"
     grep -q 'meta iifname @lan_ports vlan type arp @ll,336,24 0xac1ffd drop' "$_l2g_test_nft"
@@ -1835,7 +1835,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'table arp dd_mesh_l2_arp_guard' "$_l2g_test_nft"
     grep -q 'meta iifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
-    ! grep -q 'meta nfproto ipv6 drop' "$_l2g_test_nft"
+    { _ng_rc=0; grep -q 'meta nfproto ipv6 drop' "$_l2g_test_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1838)" >&2; exit 1; }; }
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
     [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
     # Verify Flat-L2 node mode (dd_l2_tun) blocks LAN->non-LAN IPv6 transit (seals donor ip6table=299 rule 20000) & stays idempotent
@@ -2014,8 +2014,8 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'dd_at_lock_file_for_port' "$uci_def"
 
   # 23b: STP forward_delay uses legal kernel 200 (2s) with zero 100/400 writes and persists forward_delay=2
-  ! grep -q 'echo 100 > /sys/class/net/br-lan/bridge/forward_delay' "$auto_mesh"
-  ! grep -q 'echo 400 > ' "$auto_mesh"
+  { _ng_rc=0; grep -q 'echo 100 > /sys/class/net/br-lan/bridge/forward_delay' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2017)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'echo 400 > ' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2018)" >&2; exit 1; }; }
   grep -q 'echo 200 > /sys/class/net/br-lan/bridge/forward_delay' "$auto_mesh"
   grep -q 'forward_delay=2' "$auto_mesh"
 
@@ -2042,9 +2042,9 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   grep -q 'ZX7981PD' "$auto_mesh"
   grep -q 'AX6600' "$auto_mesh"
   grep -q 'delete mesh_sta.bssid' "$auto_mesh"
-  ! grep -q 'doanduy_uci_tx_commit "\$MESH_UCI"' "$auto_mesh"
+  { _ng_rc=0; grep -q 'doanduy_uci_tx_commit "\$MESH_UCI"' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2045)" >&2; exit 1; }; }
   grep -q 'service_stopped()' "$mesh_init"
-  ! grep -q 'pgrep -f "/usr/bin/auto_mesh daemon"' "$mesh_init"
+  { _ng_rc=0; grep -q 'pgrep -f "/usr/bin/auto_mesh daemon"' "$mesh_init" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2047)" >&2; exit 1; }; }
   grep -q '/var/run/doanduy_locate_led.lock' "$mesh_rpcd"
   grep -q "while IFS='|' read -r _ld _ot" "$mesh_rpcd"
   grep -q 'var nextVitals = {};' "$mesh_js"
@@ -2052,7 +2052,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   # 23e: Separate EXIT vs INT/TERM traps, double-forked FD-closed arping, IPv6 SADR route selector extraction, _mesh_is_wan_web_exposed & sync_node_services l2_node IPv6 flush
   grep -q "trap 'exit 130' INT" "$auto_mesh"
   grep -q "trap 'exit 143' TERM" "$auto_mesh"
-  ! grep -q 'EXIT INT TERM' "$auto_mesh"
+  { _ng_rc=0; grep -q 'EXIT INT TERM' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2055)" >&2; exit 1; }; }
   grep -q 'command exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-' "$auto_mesh"
   sed -n '/^_mesh_is_wan_web_exposed() {$/,/^}$/p' "$auto_mesh" > "$fixture/fn_ip6sadr.sh"
   sed -n '/^_mesh_extract_nonll_ip6_route_specs() {$/,/^}$/p' "$auto_mesh" >> "$fixture/fn_ip6sadr.sh"
@@ -2199,7 +2199,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   }
   _mesh_apply_l2_runtime_guards "dd_l2_n14" "br-meshbh"
   [ "$(cat "$c24_cnt_f")" = "1" ]
-  ! grep -q 'meta nfproto ipv6 drop' "$c24_nft"
+  { _ng_rc=0; grep -q 'meta nfproto ipv6 drop' "$c24_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2202)" >&2; exit 1; }; }
   grep -q '0xa1ffd drop' "$c24_nft"
   # Canonical 0xa1ffd (no leading 0x0a) MUST be idempotent on second call
   _mesh_apply_l2_runtime_guards "dd_l2_n14" "br-meshbh"
@@ -2323,7 +2323,7 @@ BSS de:d8:7c:54:8c:d9(on phy1-sta0)
   # Multi-hop Relay without root_bssid MUST NOT poison orig_master_bssid with Relay's AA:BB:CC:DD:EE:10
   MOCK_PROBE_JSON='{"role":"node","temp_master":false,"root_bssid":""}' reconcile_once
   grep -q 'set mesh.last_master_bssid=AA:BB:CC:DD:EE:10' "$c24_dir/uci_ops"
-  ! grep -q 'orig_master_bssid' "$c24_dir/uci_ops"
+  { _ng_rc=0; grep -q 'orig_master_bssid' "$c24_dir/uci_ops" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2326)" >&2; exit 1; }; }
   # Multi-hop Relay reporting valid root_bssid=DE:D8:7C:54:8C:D8 propagates true Root Master BSSID!
   : > "$c24_dir/uci_ops"
   MOCK_PROBE_JSON='{"role":"node","temp_master":false,"root_bssid":"DE:D8:7C:54:8C:D8"}' reconcile_once
@@ -2381,14 +2381,14 @@ BSS de:d8:7c:54:8c:d9(on phy1-sta0)
 
   # 24e: get_mesh_peers_json 4-field empty output, Donor conntrack cleanup, and doanduy.mesh /tmp cleanup + CIDR strip + shifted LAN RFC1918 node_ip
   grep -q 'echo "0|0|false|\[\]"' "$auto_mesh"
-  ! grep -q 'echo "0|0|\[\]"' "$auto_mesh"
+  { _ng_rc=0; grep -q 'echo "0|0|\[\]"' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2384)" >&2; exit 1; }; }
   grep -q 'conntrack -D -q "\$_od_ip"' "$auto_mesh"
   grep -q 'os.remove(ops_file)' "$mesh_rpcd"
   [ "$(grep -c 'network.lan.ipaddr 2>/dev/null | cut -d/ -f1 | tr -cd' "$mesh_rpcd")" -ge 3 ]
   grep -q '(\$1==192 && \$2==168) || \$1==10 || (\$1==172 && \$2>=16 && \$2<=31)' "$mesh_rpcd"
 
   # 24f: Round-3 mesh_probe nonce mandatory across ALL callers, Wired Flat-L2 & RFC1918 verify_unique_node_ip + early-boot auto-mode IPv6 L2 guard
-  ! grep -q 'cgi-bin/mesh_probe"' "$auto_mesh"
+  { _ng_rc=0; grep -q 'cgi-bin/mesh_probe"' "$auto_mesh" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2391)" >&2; exit 1; }; }
   grep -q 'cgi-bin/mesh_probe?nonce=\${_rc_non}' "$auto_mesh"
   grep -q '_wired_l2=1' "$auto_mesh"
   grep -q '_mesh_is_l2_mode_active; }; then' "$auto_mesh"
@@ -2555,7 +2555,7 @@ EOF_DUMP
     grep -q 'nexthop via 100.64.2.1 dev wwan1 weight 1' "$IP_LOG"
     grep -q 'nexthop via 192.0.2.1 dev eth1 weight 1' "$IP_LOG"
     grep -q 'nexthop via 198.51.100.1 dev wlan0 weight 1' "$IP_LOG"
-    ! grep -q 'table 299.*phy1-sta0' "$IP_LOG"
+    { _ng_rc=0; grep -q 'table 299.*phy1-sta0' "$IP_LOG" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2558)" >&2; exit 1; }; }
     # Anti-loop invariant (c): dynamic TCPMSS clamp on dd_dw_* (wwan0 MTU 1400 -> dmtu 1400 -> MSS 1360)
     grep -q 'oifname "dd_dw_\*" tcp flags syn / syn,rst tcp option maxseg size > 1360 tcp option maxseg size set 1360' "$NFT_LOG"
 
@@ -2783,13 +2783,13 @@ EOF_F25
   grep -q 'r1_mesh_rescue' "$_clean_js"
   grep -q 'br-meshbh' "$_clean_js"
   grep -q "uci\.load('doanduy_mesh')" "$_clean_js"
-  ! grep -q 'dd-mesh-ifaces-toggle-bar' "$_clean_js"
-  ! grep -q "document\.querySelector('\.cbi-section-table')" "$_clean_js"
-  ! grep -q 'cbi-section-table, \.cbi-section-table' "$_clean_js"
-  ! grep -q 'row\.remove(' "$_clean_js"
+  { _ng_rc=0; grep -q 'dd-mesh-ifaces-toggle-bar' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2786)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q "document\.querySelector('\.cbi-section-table')" "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2787)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'cbi-section-table, \.cbi-section-table' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2788)" >&2; exit 1; }; }
+  { _ng_rc=0; grep -q 'row\.remove(' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2789)" >&2; exit 1; }; }
   grep -q "'require baseclass';" "$_clean_js"
   grep -q 'return baseclass\.extend(' "$_clean_js"
-  ! grep -q 'innerHTML' "$_clean_js"
+  { _ng_rc=0; grep -q 'innerHTML' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2792)" >&2; exit 1; }; }
   grep -q 'Hết 10 phút không tìm thấy Router Mesh -> Tự động tắt Auto-Mesh' "$auto_mesh"
 
   # 25s: Continuous hidden Auto-Mesh by default (CFG_ALWAYS_ON=1): never sleeps/idles after 10 min, auto-clears stale idle/dormant flags on upgrade, while always_on=0 keeps legacy 10-min idle opt-out
@@ -2873,5 +2873,10 @@ EOF_F25
     [ -f "$IDLE_FLAG_FILE" ]
   )
 )
+
+# r235 Table C: standalone residual cleanup & strict mesh_owned_lan_rescue
+grep -q '_mesh_has_ctrl_fw_residual' luci-app-doanduy-modem/root/usr/bin/auto_mesh
+grep -q 'nft delete table bridge dd_bh_guard' luci-app-doanduy-modem/root/usr/bin/auto_mesh
+grep -F "mesh_owned_lan_rescue') === '1' && /\.254$/.test(ip)" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js >/dev/null
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."

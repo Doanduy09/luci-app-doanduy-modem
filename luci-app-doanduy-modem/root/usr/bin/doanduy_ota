@@ -169,6 +169,9 @@ detect_app_info() {
 		APP_VERSION="$DOANDUY_OTA_TEST_APP_VER"
 	elif [ "$PKG_MGR" = "apk" ]; then
 		APP_VERSION=$(apk list -I luci-app-doanduy-modem 2>/dev/null | sed -n 's/^luci-app-doanduy-modem-\([0-9][0-9.]*-r[0-9]*\).*/\1/p' | head -n 1)
+		if [ -z "$APP_VERSION" ] && [ -r /lib/apk/db/installed ]; then
+			APP_VERSION=$(awk 'BEGIN{p=0} /^P:luci-app-doanduy-modem$/{p=1;next} /^$/{p=0} p&&/^V:/{print substr($0,3);exit}' /lib/apk/db/installed 2>/dev/null | tr -d '\r')
+		fi
 	elif [ "$PKG_MGR" = "opkg" ]; then
 		APP_VERSION=$(opkg status luci-app-doanduy-modem 2>/dev/null | sed -n 's/^Version:[[:space:]]*//p' | head -n 1 | tr -d '\r')
 	fi
@@ -856,7 +859,16 @@ cmd_upgrade_app() {
 		echo '{"ok":false,"error":"install_failed"}'
 		return 1
 	fi
-	rm -f "$tmp_pkg" /tmp/doanduy_ota_install.log /etc/config/doanduy_*.apk-new /etc/config/doanduy_*-opkg 2>/dev/null || true
+	rm -f "$tmp_pkg" /tmp/doanduy_ota_install.log /etc/config/doanduy_mwan.apk-new /etc/config/doanduy_ota.apk-new /etc/config/doanduy_mesh.apk-new /etc/config/doanduy_access.apk-new /etc/config/doanduy_mwan-opkg /etc/config/doanduy_ota-opkg /etc/config/doanduy_mesh-opkg /etc/config/doanduy_access-opkg 2>/dev/null || true
+	if [ "${DOANDUY_OTA_TEST_SKIP_VERIFY:-0}" != "1" ]; then
+		detect_app_info
+		if [ "$APP_VERSION" != "$new_v" ]; then
+			[ "$rom_pre" -eq 1 ] || set_job_state "error" "Xác minh phiên bản sau cài thất bại (thực tế: ${APP_VERSION:-unknown}, kỳ vọng: ${new_v})!" "app" 0
+			[ "$lock_held" -eq 1 ] || release_lock
+			echo "{\"ok\":false,\"error\":\"version_mismatch\",\"expected\":\"$new_v\",\"actual\":\"${APP_VERSION:-unknown}\"}"
+			return 1
+		fi
+	fi
 	cmd_check >/dev/null || true
 	if [ "$rom_pre" -ne 1 ]; then
 		set_job_state "done" "Đã nâng cấp App lên ${new_v} thành công (không cần reboot)!" "app" 100
@@ -1305,6 +1317,8 @@ cmd_mesh_upgrade() {
 		[ "$l_app_ok" = "true" ] || { set_job_state "error" "Node phụ ${ip} lỗi kiểm tra App manifest — dừng bảo vệ cụm Mesh!" "mesh" 0; return 1; }
 		l_app_av=$(printf '%s' "$resp" | jsonfilter -e '@.app.update_available' 2>/dev/null || echo false)
 		if [ "$l_app_av" = "true" ]; then
+			local _l_app_tgt="" _l_app_cur="" _saw_busy=0
+			_l_app_tgt=$(printf '%s' "$resp" | jsonfilter -e '@.app.latest' 2>/dev/null || true)
 			set_job_state "mesh_leaf" "Đang nâng App (bảo vệ hệ thống) trên Node phụ ${ip}..." "mesh" 30
 			local _arsp="" _aok="" _aw=0 _ajst="" _ajerr="" _aleaf_done=0 _amax="${DOANDUY_OTA_LEAF_APP_MAX_POLLS:-40}" _aslp="${DOANDUY_OTA_LEAF_APP_POLL_SLEEP:-3}"
 			_arsp=$(mesh_sign_call "$ip" "upgrade_app" 2>/dev/null || echo "")
@@ -1317,12 +1331,25 @@ cmd_mesh_upgrade() {
 				[ -n "$l_st" ] || continue
 				_ajst=$(printf '%s' "$l_st" | jsonfilter -e '@.job.state' 2>/dev/null || true)
 				_ajerr=$(printf '%s' "$l_st" | jsonfilter -e '@.job.error' 2>/dev/null || true)
+				_l_app_cur=$(printf '%s' "$l_st" | jsonfilter -e '@.app_version' 2>/dev/null || true)
 				if [ "$_ajst" = "error" ] || [ -n "$_ajerr" ]; then
 					set_job_state "error" "Nâng App Node phụ ${ip} lỗi (${_ajerr:-$_ajst}) — dừng bảo vệ cụm Mesh!" "mesh" 0
 					return 1
 				fi
 				case "$_ajst" in
-					done|idle) _aleaf_done=1; break ;;
+					starting|downloading|verifying|installing|app_pre|running) _saw_busy=1 ;;
+					done)
+						if [ -z "$_l_app_tgt" ] || [ "$_l_app_cur" = "$_l_app_tgt" ]; then
+							_aleaf_done=1; break
+						fi
+						;;
+					idle)
+						if [ "$_saw_busy" -eq 1 ] && { [ -z "$_l_app_tgt" ] || [ "$_l_app_cur" = "$_l_app_tgt" ]; }; then
+							_aleaf_done=1; break
+						elif [ -n "$_l_app_tgt" ] && [ "$_l_app_cur" = "$_l_app_tgt" ]; then
+							_aleaf_done=1; break
+						fi
+						;;
 				esac
 			done
 			if [ "$_aleaf_done" -ne 1 ]; then
@@ -1368,6 +1395,11 @@ cmd_mesh_upgrade() {
 		fi
 	done
 
+	if [ "${DOANDUY_OTA_SKIP_CONTROLLER:-0}" = "1" ]; then
+		set_job_state "done" "Đã hoàn tất nâng cấp Node phụ; bỏ qua Controller theo DOANDUY_OTA_SKIP_CONTROLLER=1." "mesh" 100
+		echo "{\"ok\":true,\"channel\":\"mesh_${kind}\",\"controller_skipped\":true}"
+		return 0
+	fi
 	if [ "$kind" = "app" ]; then
 		cmd_upgrade_app --lock-held
 	else

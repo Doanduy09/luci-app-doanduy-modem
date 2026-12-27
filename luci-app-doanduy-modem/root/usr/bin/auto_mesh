@@ -4534,6 +4534,8 @@ _mesh_install_bh_loop_guard() {
 	if command -v nft >/dev/null 2>&1; then
 		local _mbh_ip="" _bh_p="" _bh_if="" _bh_oct=""
 		_mbh_ip=$(ip -4 addr show dev br-meshbh 2>/dev/null | awk '/inet /{split($2,a,"/"); print a[1]; exit}')
+		[ -n "$_mbh_ip" ] || _mbh_ip=$(ip -d link show dev dd_bh_tun 2>/dev/null | sed -n 's/.* local \([0-9.]*\) .*/\1/p' | head -n 1)
+		[ -n "$_mbh_ip" ] || _mbh_ip=$(ip -4 addr show dev "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" 2>/dev/null | awk '/inet 172\.31\.253\./{split($2,a,"/"); print a[1]; exit}')
 		{
 			printf 'add table bridge dd_bh_guard\nflush table bridge dd_bh_guard\ntable bridge dd_bh_guard {\n\tchain bh_fwd {\n\t\ttype filter hook forward priority -10; policy accept;\n\t\toifname "dd_l2_*" ether type ip ip daddr 172.31.253.0/24 ip protocol gre counter drop\n'
 			if [ -n "$_mbh_ip" ] && [ "$_mbh_ip" != "172.31.253.1" ]; then
@@ -7535,7 +7537,7 @@ apply_controller_role() {
 	_mesh_sync_node_upstream_hosts "controller" "" "${target_ip:-192.168.1.1}" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	sysctl -w net.ipv4.conf.br-lan.rp_filter=2 >/dev/null 2>&1 || true
 	sysctl -w net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2 >/dev/null 2>&1 || true
-	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || { _mesh_can_teardown_ctrl_bh "$mode_after" && _mesh_has_ctrl_fw_residual; }; then
+	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gre 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
 		local _cfw_ops=""
 		_cfw_ops=$(mktemp /tmp/dd_mesh_cfw.XXXXXX 2>/dev/null || true)
 		if [ -n "$_cfw_ops" ] && [ -f "$_cfw_ops" ]; then
@@ -10299,10 +10301,23 @@ restore_default_standalone() {
 	_mesh_teardown_l2_tunnels "${FLAT_L2_TUN_PREFIX:-dd_l2_}"
 	command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 	command -v _mesh_teardown_ctrl_donor_peers >/dev/null 2>&1 && _mesh_teardown_ctrl_donor_peers || true
+	if _mesh_can_teardown_ctrl_bh "$mode_after"; then
+		local _dd_bh_p="" _dd_bh_if=""
+		for _dd_bh_p in "${MESH_SYS_NET:-/sys/class/net}/dd_bh_tun" "${MESH_SYS_NET:-/sys/class/net}"/dd_bh_n[0-9]*; do
+			[ -e "$_dd_bh_p" ] || continue
+			_dd_bh_if="${_dd_bh_p##*/}"
+			ip link set dev "$_dd_bh_if" nomaster 2>/dev/null || true
+			ip link set dev "$_dd_bh_if" down 2>/dev/null || true
+			ip link del dev "$_dd_bh_if" 2>/dev/null || true
+		done
+	fi
+	if command -v nft >/dev/null 2>&1 && _mesh_can_teardown_ctrl_bh "$mode_after"; then
+		nft delete table bridge dd_bh_guard >/dev/null 2>&1 || true
+	fi
 	stop_mesh_udp_relay
 	_mesh_sync_node_upstream_hosts "off" "" "" "" "$(_get_lan_l3_device 2>/dev/null || echo br-lan)"
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
-	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ]; then
+	if [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_zone 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_lan_to_uplink 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_to_lan 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_gw 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_mgmt 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_uplink_allow_lan_icmp 2>/dev/null)" ] || [ -n "$(_mesh_uci_get_committed firewall mesh_voice_dnat 2>/dev/null)" ] || { _mesh_can_teardown_ctrl_bh "$mode_after" && _mesh_has_ctrl_fw_residual; }; then
 		if ! ( umask 077; mkdir -p "$(dirname "$UNMESH_FW_RELOAD_PENDING")" 2>/dev/null && : > "$UNMESH_FW_RELOAD_PENDING" ) 2>/dev/null || [ ! -f "$UNMESH_FW_RELOAD_PENDING" ]; then
 			_fw_ok=0
 		else

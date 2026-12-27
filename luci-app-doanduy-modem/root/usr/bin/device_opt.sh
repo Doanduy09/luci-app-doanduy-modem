@@ -458,12 +458,18 @@ apply_soc_tuning() {
 			while IFS= read -r irq_line; do
 				irq_id=$(printf '%s' "$irq_line" | sed -n 's/^[[:space:]]*\([0-9][0-9]*\):.*/\1/p')
 				[ -n "$irq_id" ] && [ -w "/proc/irq/$irq_id/smp_affinity" ] || continue
+				_c="${HW_CORES:-1}"; [ "$_c" -ge 1 ] 2>/dev/null || _c=1
+				_m0=$(printf '%x' "$(( 1 << (0 % _c) ))")
+				_m1=$(printf '%x' "$(( 1 << (1 % _c) ))")
+				_m2=$(printf '%x' "$(( 1 << (2 % _c) ))")
+				_m3=$(printf '%x' "$(( 1 << (3 % _c) ))")
+				_ml=$(printf '%x' "$(( 1 << ((_c - 1) % _c) ))")
 				case "$irq_line" in
-					*nss_queue0*|*nss*0*) echo 1 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*nss_queue1*|*nss*1*) echo 2 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*nss_queue2*|*nss*2*) echo 4 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*nss_queue3*|*nss*3*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
-					*xhci-hcd*|*xhci_hcd*|*mhi*) echo 8 > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue0*|*nss*0*) echo "$_m0" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue1*|*nss*1*) echo "$_m1" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue2*|*nss*2*) echo "$_m2" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*nss_queue3*|*nss*3*) echo "$_m3" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
+					*xhci-hcd*|*xhci_hcd*|*mhi*) echo "$_ml" > "/proc/irq/$irq_id/smp_affinity" 2>/dev/null || true ;;
 				esac
 			done < /proc/interrupts
 		fi

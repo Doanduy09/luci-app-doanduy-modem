@@ -178,13 +178,13 @@ _hit_b=$(awk -F'|' -v ic="$_ic_b" '($1 "~") == (ic "~") && ($3+0)>=3 {print $2; 
 dd_card_pin_write "pci_0000_01_00_0" "" "/dev/wwan0at0" "pci:0000:01:00.0" "$fixture/at_pins.dat"
 [ "$(dd_card_pin_port "pci_0000_01_00_0" "$fixture/at_pins.dat")" = "/dev/wwan0at0" ]
 # 2. Stash probe MUST refuse binary QMI/MBIM endpoints and unpark hotplug MUST NOT match cdc-wdm*
-! grep -q 'cdc-wdm\*' luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark
+{ _ng_rc=0; grep -q 'cdc-wdm\*' luci-app-doanduy-modem/root/etc/hotplug.d/tty/98-doanduy-modem-unpark || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-wwan.sh:181)" >&2; exit 1; }; }
 grep -q '\*cdc-wdm\*|\*mbim\*|\*qmi\*' luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh
 # 3. Watchdog _fw_lock MUST NOT evaluate to /var/lock/ directory; teardown default MUST target /var/run
 grep -q 'local _fw_lock="\${DOANDUY_FIREWALL_LOCK:-\${WD_LOCK_DIR:-/var/lock}/doanduy_firewall.lock}"' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
 grep -q 'local run_dir="\${WWAN_RUN_DIR:-/var/run}"' luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh
 # 4. Dialer native_qmi_stop_call MUST NOT have inverted `[ -c "$CTRL_DEV" ] && return 1`, and Neoway VID MUST match
-! grep -q '\[ -c "\$CTRL_DEV" \] && return 1' "$dialer"
+{ _ng_rc=0; grep -q '\[ -c "\$CTRL_DEV" \] && return 1' "$dialer" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-wwan.sh:187)" >&2; exit 1; }; }
 grep -q '\*#3763:\*' "$dialer"
 # 5. modem_ctrl POSIX sed -nE MUST match multi-WWAN protos and negative Sierra SINR
 [ "$(printf "network.wan5g.proto='duydoan5g'\nnetwork.wwan2.proto='mbim'\n" | sed -nE "s/^network\.([^.=]*)\.proto='(duydoan5g|qmi|mbim|ncm|modemmanager|3g)'$/\1/p" | tr '\n' ' ')" = "wan5g wwan2 " ]
@@ -255,7 +255,7 @@ for _no_hard_lk in \
     luci-app-doanduy-modem/root/usr/libexec/rpcd/modem_ctrl \
     luci-app-doanduy-modem/root/usr/bin/daily_vip_renew.sh \
     luci-app-doanduy-modem/root/usr/lib/doanduy_dialer_stash.sh; do
-    ! grep -qE '9>[[:space:]]*"?/var/lock/modem_at\.lock' "$_no_hard_lk"
+    { _ng_rc=0; grep -qE '9>[[:space:]]*"?/var/lock/modem_at\.lock' "$_no_hard_lk" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-wwan.sh:258)" >&2; exit 1; }; }
 done
 
 # (a) _resolve_xmm_usb_channels selects ttyACM2 (ifnum=06) as XMM_CTRL_PORT over ttyACM1 (04) and ttyACM0 (02), and resolves XMM_NCM_IDX
@@ -447,7 +447,7 @@ Bus 001 Device 010: ID 12d1:1f01 Huawei Technologies Co., Ltd. E353/E3131 (Mass 
     if dd_lsusb_eval_slot "pci:0000:05:00.0"; then exit 1; fi
 
     # Guard against GNU BRE sed alternation (\|) in luci.sms-status (BusyBox musl sed requires -E)
-    ! grep -q 'sed -n ".*\\|' luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status
+    { _ng_rc=0; grep -q 'sed -n ".*\\|' luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-wwan.sh:450)" >&2; exit 1; }; }
 
     # Hostless 4G DHCP run_at_dhcp_monitor regression: LSUSB_HOSTLESS_DHCP=1 + AT_PORT="" MUST set is_auto=1 and spawn udhcpc
     sed -n '/^run_at_dhcp_monitor() {$/,/^}$/p' "$dialer" | sed "s|/sbin/udhcpc|$ls_fix/fake_udhcpc|g" > "$ls_fix/dhcp_mon.sh"

@@ -4,7 +4,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 SH_RPCD="$ROOT/luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.smarthome"
 CAT_LUA="$ROOT/luci-app-doanduy-modem/root/usr/lib/lua/doanduy/smarthome/catalog.lua"
 
-! grep -qE 'flock[[:space:]]+-x[[:space:]]+-w' "$SH_RPCD"
+{ _ng_rc=0; grep -qE 'flock[[:space:]]+-x[[:space:]]+-w' "$SH_RPCD" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-smarthome.sh:7)" >&2; exit 1; }; }
 grep -qE 'flock (%s|-x) -n' "$SH_RPCD"
 grep -q 'if cat_filter == "" then cat_filter = "all" end' "$CAT_LUA"
 
@@ -208,9 +208,15 @@ assert(added.rtsp_url == "rtsps://cam:sec%ret@192.168.1.75", "end-of-string rtsp
 LUA_NET_TEST
 fi
 
-! grep -q '192\.168\.1\.130' "$ST_LUA"
-! grep -q 'a3fc144d9c06ae63b5bqj0' "$ST_LUA"
+{ _ng_rc=0; grep -q '192\.168\.1\.130' "$ST_LUA" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-smarthome.sh:211)" >&2; exit 1; }; }
+{ _ng_rc=0; grep -q 'a3fc144d9c06ae63b5bqj0' "$ST_LUA" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-smarthome.sh:212)" >&2; exit 1; }; }
 grep -q '!pane.isConnected' "$SH_JS"
 grep -q 'clearInterval(pollTimer)' "$SH_JS"
+
+# r235 Table C: tuya_v35.status & private RFC1980 LAN host discovery
+grep -q 'tuya_v35.status' luci-app-doanduy-modem/root/usr/lib/lua/doanduy/smarthome/drivers.lua
+if grep -q 'tuya_v35.get_dps' luci-app-doanduy-modem/root/usr/lib/lua/doanduy/smarthome/drivers.lua; then echo "r235 FAIL: stale tuya_v35.get_dps remains" >&2; exit 1; fi
+grep -q 'is_private_lan_ip_local' "$ST_LUA"
+grep -q 'is_lan_dev' "$ST_LUA"
 
 echo "SmartHome passed BusyBox flock, catalog, cross-mesh host aggregation, Voice Hub, malformed-registry guard, controller ref, MAC IP healing, non-br-lan SSRF guard, and pollTimer cleanup checks."

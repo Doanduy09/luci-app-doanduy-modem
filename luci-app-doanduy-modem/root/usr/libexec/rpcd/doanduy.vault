@@ -5350,12 +5350,15 @@ UCODE_PATCH_CAM
 				t_bid=$(echo "$input" | jsonfilter -e '$.bot_id' 2>/dev/null | tr -d ' \r\n')
 				if [ -z "$t_tok" ] && [ -n "$t_bid" ]; then
 					# Resolve saved bot strictly by stable bot_id with the EXACT same source precedence as `get`!
+					_t_pair=""
+					_t_saved_cid=""
 					if command -v ucode >/dev/null 2>&1; then
-						t_tok=$(ucode - "$MULTI_FILE" "$BOTS_JSON" "$t_bid" "$TG_BOT_TOKEN" << 'UCODE_TEST_TG' 2>/dev/null || true
+						_t_pair=$(ucode - "$MULTI_FILE" "$BOTS_JSON" "$t_bid" "$TG_BOT_TOKEN" "$TG_ADMIN_ID" << 'UCODE_TEST_TG' 2>/dev/null || true
 import { readfile } from 'fs';
 try {
 	let bid = ARGV[2] || '';
 	let leg_tok = ARGV[3] || '';
+	let leg_cid = ARGV[4] || '';
 	let raw_m = readfile(ARGV[0]);
 	let d = (raw_m && raw_m != '') ? json(raw_m) : {};
 	if (type(d) != 'object') d = {};
@@ -5364,7 +5367,7 @@ try {
 			let b = d.telegram_bots[i] || {};
 			let sid = (b.id && '' + b.id != '') ? ('' + b.id) : ('bot_' + (i + 1));
 			if (sid == bid && (b.token || '') != '') {
-				printf('%s', b.token);
+				printf('%s\n%s', b.token, '' + (b.chat_id || b.admin_id || ''));
 				exit(0);
 			}
 		}
@@ -5372,7 +5375,7 @@ try {
 	}
 	if (d.tg_bot_token != null || d.tg_admin_id != null) {
 		if (bid == 'bot_1' && ('' + (d.tg_bot_token || '')) != '') {
-			printf('%s', d.tg_bot_token);
+			printf('%s\n%s', d.tg_bot_token, '' + (d.tg_admin_id || ''));
 			exit(0);
 		}
 		exit(2);
@@ -5387,28 +5390,40 @@ try {
 			let b = leg_bots[i] || {};
 			let sid = (b.id && '' + b.id != '') ? ('' + b.id) : ('bot_' + (i + 1));
 			if (sid == bid && (b.token || '') != '') {
-				printf('%s', b.token);
+				printf('%s\n%s', b.token, '' + (b.chat_id || b.admin_id || ''));
 				exit(0);
 			}
 		}
 		exit(2);
 	}
 	if (bid == 'bot_1' && leg_tok != '') {
-		printf('%s', leg_tok);
+		printf('%s\n%s', leg_tok, leg_cid);
 		exit(0);
 	}
 } catch(e) {}
 exit(2);
 UCODE_TEST_TG
 )
+						t_tok=$(printf '%s\n' "$_t_pair" | sed -n '1p')
+						_t_saved_cid=$(printf '%s\n' "$_t_pair" | sed -n '2p' | tr -d ' \r\n')
 					elif [ "$t_bid" = "bot_1" ] && [ ! -f "$MULTI_FILE" ] && [ -n "$TG_BOT_TOKEN" ]; then
 						t_tok="$TG_BOT_TOKEN"
+						_t_saved_cid="$TG_ADMIN_ID"
 					fi
 					if [ -z "$t_tok" ]; then
 						json_init
 						json_add_boolean "success" 0
 						json_add_string "message" "Không tìm thấy Token đã lưu cho Bot [${t_bid}] — hãy nhập Token mới hoặc bấm Lưu / Nạp Lại Vault trước khi test!"
 						json_dump
+						exit 0
+					fi
+					if [ -z "$_t_saved_cid" ]; then
+						echo '{"success":false,"code":"chat_id_mismatch","message":"Bot đã lưu chưa có Chat ID cố định — vui lòng nhập Token mới hoặc lưu lại Chat ID trước khi gửi thử!"}'
+						exit 0
+					elif [ -z "$t_id" ]; then
+						t_id="$_t_saved_cid"
+					elif [ "$t_id" != "$_t_saved_cid" ]; then
+						echo '{"success":false,"code":"chat_id_mismatch","message":"Chat ID không khớp với cấu hình Bot đã lưu — vui lòng nhập Token mới nếu muốn thử Chat ID khác!"}'
 						exit 0
 					fi
 				elif [ -z "$t_tok" ] && [ -z "$t_bid" ]; then
@@ -5439,10 +5454,10 @@ Trạng thái: Kết nối Telegram hoạt động bình thường!"
 				if command -v curl >/dev/null 2>&1; then
 					for _tg_ip in 149.154.166.110 149.154.167.220 ""; do
 						if [ -n "$_tg_ip" ]; then
-							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s -m 10 --resolve "api.telegram.org:443:${_tg_ip}" -X POST -K - \
+							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s --connect-timeout 3 -m 10 --resolve "api.telegram.org:443:${_tg_ip}" -X POST -K - \
 								--data-urlencode "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
 						else
-							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s -m 10 -X POST -K - \
+							res=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$t_tok" | curl -4 --http1.1 -s --connect-timeout 3 -m 10 -X POST -K - \
 								--data-urlencode "chat_id=${t_id}" -d "parse_mode=HTML" --data-urlencode "text=${nl_msg}" 2>/dev/null)
 						fi
 						echo "$res" | grep -q '"ok":true' && break

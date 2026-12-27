@@ -21,8 +21,8 @@
 		r1_mesh_rescue: true,
 		mesh_donor_tun: true
 	};
-	var INTERNAL_PREFIX_RE = /^(?:mesh_donor_|dd_dw_|dd_l2_)[A-Za-z0-9_.-]+$/;
-	var INTERNAL_DEV_NAME_RE = /^(?:br-meshbh|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+)$/;
+	var INTERNAL_PREFIX_RE = /^(?:mesh_donor_|dd_dw_|dd_l2_|dd_bh_|dd_marp)[A-Za-z0-9_.-]*$/;
+	var INTERNAL_DEV_NAME_RE = /^(?:br-meshbh|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+|dd_bh_tun|dd_bh_n[0-9]+|dd_marp[0-9]+)$/;
 	var observer = null;
 	var observedNode = null;
 	var rafPending = false;
@@ -62,13 +62,7 @@
 		var lanDev = String(uci.get('network', 'lan', 'device') || 'br-lan');
 		if (dev !== 'br-lan' && dev !== lanDev)
 			return false;
-		if (uci.get('doanduy_mesh', 'mesh', 'mesh_owned_lan_rescue') === '1') {
-			return /\.254$/.test(ip);
-		}
-		var lanIp = String(uci.get('network', 'lan', 'ipaddr') || '192.168.1.1').split('/')[0];
-		var parts = lanIp.split('.');
-		var pfx = (parts.length === 4) ? (parts[0] + '.' + parts[1] + '.' + parts[2]) : '192.168.1';
-		return (ip === pfx + '.254' || ip === '192.168.1.254');
+		return (uci.get('doanduy_mesh', 'mesh', 'mesh_owned_lan_rescue') === '1' && /\.254$/.test(ip));
 	}
 
 	function isInternalSid(sid) {
@@ -93,7 +87,7 @@
 		var nameCell = row.querySelector('.td[data-name="name"], .td[data-name="device"], td[data-name="name"], td[data-name="device"], .td:first-child, td:first-child');
 		if (nameCell) {
 			var txt = String(nameCell.textContent || '');
-			if (/(?:^|[\s:(])(?:br-meshbh|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+)(?:$|[\s:),])/.test(txt))
+			if (/(?:^|[\s:(])(?:br-meshbh|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+|dd_bh_tun|dd_bh_n[0-9]+|dd_marp[0-9]+)(?:$|[\s:),])/.test(txt))
 				return true;
 		}
 		return false;
@@ -118,7 +112,7 @@
 	}
 
 	function findObserverRoot() {
-		return document.getElementById('maincontent') || document.querySelector('.main-content') || findOverviewScope();
+		return document.getElementById('view') || document.getElementById('maincontent') || document.querySelector('.main-content') || findOverviewScope();
 	}
 
 	function setClassState(el, cls, want) {

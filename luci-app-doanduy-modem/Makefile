@@ -31,7 +31,6 @@ define Package/$(PKG_NAME)/conffiles
 /etc/config/doanduy_access
 /etc/config/doanduy_ota
 /etc/config/doanduy_5g_stash
-/etc/config/doanduy_traffic
 /etc/doanduy_mwan.slots
 /etc/doanduy_mwan.usage
 /etc/doanduy_mwan_banking_paths
@@ -82,6 +81,8 @@ define Package/$(PKG_NAME)/conffiles
 /etc/custom_ttl.dat
 /etc/config/emergency_phone.dat
 /etc/dropbear/duytv_tunnel_id
+/etc/config/doanduy_pwr_obligations
+/etc/config/doanduy_apn_cache.dat
 endef
 
 define Package/$(PKG_NAME)/postinst
