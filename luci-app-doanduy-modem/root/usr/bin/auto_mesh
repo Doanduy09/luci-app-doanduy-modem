@@ -14527,8 +14527,13 @@ reconcile_once() {
 	else
 		is_epoch_current "$my_epoch" || return 0
 		if [ "$(get_pairing_remaining)" -le 0 ] 2>/dev/null; then
+			if [ "$CFG_MODE" != "node" ] && _mesh_can_teardown_ctrl_bh "idle"; then
+				enter_auto_idle "Hết 10 phút không tìm thấy Router Mesh -> Tự động tắt Auto-Mesh & dọn giao diện nội bộ (sẽ tự bật lại sau khi khởi động lại router)!"
+				return 0
+			fi
 			rm -f "$PAIR_UNTIL_FILE" /tmp/doanduy_mesh_wps_searching
 			command -v _mesh_close_join_window >/dev/null 2>&1 && _mesh_close_join_window || true
+			command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 		fi
 		misses=$(get_scan_misses)
 		echo $((misses + 1)) > "$SCAN_MISS_FILE"

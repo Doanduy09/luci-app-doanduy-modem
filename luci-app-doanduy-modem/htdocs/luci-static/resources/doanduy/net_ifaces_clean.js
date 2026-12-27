@@ -11,19 +11,28 @@
 		return;
 	window.__ddMeshIfacesCleanInstalled = true;
 
-	var STORAGE_KEY = 'dd_mesh_ifaces_expanded';
 	var STYLE_ID = 'dd-mesh-ifaces-clean-style';
-	var BAR_ID = 'dd-mesh-ifaces-toggle-bar';
-	var ALWAYS_INTERNAL = { mesh_bh: true, mesh_uplink: true, r1backhaul: true };
+	var ALWAYS_INTERNAL = {
+		mesh_bh: true,
+		mesh_uplink: true,
+		mesh_join: true,
+		r1backhaul: true,
+		r1_mesh_rescue: true,
+		mesh_donor_tun: true
+	};
+	var INTERNAL_PREFIX_RE = /^(?:mesh_donor_|dd_dw_|dd_l2_)[A-Za-z0-9_.-]+$/;
+	var INTERNAL_DEV_NAME_RE = /^(?:br-meshbh|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+)$/;
 	var observer = null;
 	var observedNode = null;
 	var rafPending = false;
-	var expanded = false;
+	var debugShowAll = false;
 
 	try {
-		expanded = (window.sessionStorage.getItem(STORAGE_KEY) === '1');
+		if (window.location && typeof window.location.search === 'string') {
+			debugShowAll = /(?:^|[?&])show_mesh=1(?:&|$)/.test(window.location.search);
+		}
 	} catch (e) {
-		expanded = false;
+		debugShowAll = false;
 	}
 
 	function ensureStyle() {
@@ -31,10 +40,7 @@
 			return;
 		var st = document.createElement('style');
 		st.id = STYLE_ID;
-		st.textContent =
-			'.dd-mesh-collapsed .dd-mesh-internal-row{display:none !important;}' +
-			'#' + BAR_ID + '{display:flex;align-items:center;justify-content:flex-start;margin:0.5rem 0 0.25rem 0;}' +
-			'#' + BAR_ID + ' button{font-size:0.85em;}';
+		st.textContent = '.dd-mesh-collapsed .dd-mesh-internal-row{display:none !important;}';
 		document.head.appendChild(st);
 	}
 
@@ -65,10 +71,30 @@
 	}
 
 	function isInternalSid(sid) {
-		if (ALWAYS_INTERNAL[sid])
+		if (!sid)
+			return false;
+		if (ALWAYS_INTERNAL[sid] || INTERNAL_PREFIX_RE.test(sid))
 			return true;
 		if (sid === 'lan_rescue')
 			return isManagedLanRescue();
+		return false;
+	}
+
+	function isInternalDeviceRow(row) {
+		var sid = row.getAttribute('data-sid') || '';
+		if (sid === 'mesh_bh_dev' || INTERNAL_PREFIX_RE.test(sid))
+			return true;
+		if (sid && typeof uci !== 'undefined' && uci && typeof uci.get === 'function') {
+			var devName = String(uci.get('network', sid, 'name') || '');
+			if (INTERNAL_DEV_NAME_RE.test(devName))
+				return true;
+		}
+		var nameCell = row.querySelector('.td[data-name="name"], .td[data-name="device"], td[data-name="name"], td[data-name="device"], .td:first-child, td:first-child');
+		if (nameCell) {
+			var txt = String(nameCell.textContent || '');
+			if (/(?:^|[\s:(])(?:br-meshbh|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+)(?:$|[\s:),])/.test(txt))
+				return true;
+		}
 		return false;
 	}
 
@@ -81,53 +107,45 @@
 		return scope ? scope.querySelector('.cbi-section-table') : null;
 	}
 
+	function findDeviceScope() {
+		return document.querySelector('#cbi-network-device, .cbi-section[data-section-id="device"]');
+	}
+
+	function findDeviceContainer() {
+		var scope = findDeviceScope();
+		return scope ? scope.querySelector('.cbi-section-table') : null;
+	}
+
 	function findObserverRoot() {
-		return findOverviewScope() || document.getElementById('maincontent') || document.querySelector('.main-content');
+		return document.getElementById('maincontent') || document.querySelector('.main-content') || findOverviewScope();
 	}
 
-	function updateBar(container, count) {
-		var bar = document.getElementById(BAR_ID);
-		if (count <= 0) {
-			if (bar && bar.parentNode)
-				bar.parentNode.removeChild(bar);
-			container.classList.remove('dd-mesh-collapsed');
+	function setClassState(el, cls, want) {
+		if (!el)
 			return;
-		}
-		if (!bar) {
-			bar = document.createElement('div');
-			bar.id = BAR_ID;
-			var btn = document.createElement('button');
-			btn.type = 'button';
-			btn.className = 'btn cbi-button cbi-button-neutral';
-			btn.addEventListener('click', function() {
-				expanded = !expanded;
-				try {
-					window.sessionStorage.setItem(STORAGE_KEY, expanded ? '1' : '0');
-				} catch (e) {}
-				applyCollapse();
-			});
-			bar.appendChild(btn);
-			if (container.parentNode)
-				container.parentNode.insertBefore(bar, container.nextSibling);
-		}
-		var b = bar.firstChild;
-		if (b) {
-			var wantExpanded = expanded ? 'true' : 'false';
-			var wantText = expanded
-				? ('\u25BE \u1EA8n giao di\u1EC7n n\u1ED9i b\u1ED9 Auto-Mesh (' + count + ')')
-				: ('\u25B8 Hi\u1EC7n giao di\u1EC7n n\u1ED9i b\u1ED9 Auto-Mesh (' + count + ')');
-			if (b.getAttribute('aria-expanded') !== wantExpanded)
-				b.setAttribute('aria-expanded', wantExpanded);
-			if (b.textContent !== wantText)
-				b.textContent = wantText;
-		}
-		if (expanded)
-			container.classList.remove('dd-mesh-collapsed');
-		else
-			container.classList.add('dd-mesh-collapsed');
+		var has = el.classList.contains(cls);
+		if (want && !has)
+			el.classList.add(cls);
+		else if (!want && has)
+			el.classList.remove(cls);
 	}
 
-	function applyCollapse() {
+	function hideInternalRows(container, matcher) {
+		if (!container)
+			return;
+		var rows = container.querySelectorAll('.cbi-section-table-row');
+		var count = 0;
+		for (var i = 0; i < rows.length; i++) {
+			var row = rows[i];
+			var internal = matcher(row);
+			setClassState(row, 'dd-mesh-internal-row', internal);
+			if (internal)
+				count++;
+		}
+		setClassState(container, 'dd-mesh-collapsed', !debugShowAll && count > 0);
+	}
+
+	function applyHide() {
 		rafPending = false;
 		var obsRoot = findObserverRoot();
 		if (obsRoot && observedNode !== obsRoot) {
@@ -137,42 +155,39 @@
 			observer = new MutationObserver(scheduleApply);
 			observer.observe(obsRoot, { childList: true, subtree: true });
 		}
-		var container = findOverviewContainer();
-		if (!container)
+		var ifaceContainer = findOverviewContainer();
+		var devContainer = findDeviceContainer();
+		if (!ifaceContainer && !devContainer)
 			return;
 		ensureStyle();
-		var rows = container.querySelectorAll('.cbi-section-table-row[data-sid]');
-		var count = 0;
-		for (var i = 0; i < rows.length; i++) {
-			var row = rows[i];
-			var sid = row.getAttribute('data-sid') || '';
-			if (isInternalSid(sid)) {
-				row.classList.add('dd-mesh-internal-row');
-				count++;
-			} else {
-				row.classList.remove('dd-mesh-internal-row');
-			}
-		}
-		updateBar(container, count);
+		hideInternalRows(ifaceContainer, function(row) {
+			return isInternalSid(row.getAttribute('data-sid') || '');
+		});
+		hideInternalRows(devContainer, isInternalDeviceRow);
 	}
 
 	function scheduleApply() {
 		if (rafPending)
 			return;
 		rafPending = true;
-		window.requestAnimationFrame(applyCollapse);
+		window.requestAnimationFrame(applyHide);
 	}
 
 	function boot() {
-		applyCollapse();
+		try {
+			if (typeof uci !== 'undefined' && uci && typeof uci.load === 'function') {
+				Promise.resolve(uci.load('doanduy_mesh')).then(scheduleApply).catch(function() {});
+			}
+		} catch (e) {}
+		applyHide();
 		var retries = 0;
 		var timer = window.setInterval(function() {
 			retries++;
-			if (findOverviewContainer()) {
-				applyCollapse();
-				if (retries >= 3)
+			if (findOverviewContainer() || findDeviceContainer()) {
+				applyHide();
+				if (retries >= 5)
 					window.clearInterval(timer);
-			} else if (retries >= 20) {
+			} else if (retries >= 25) {
 				window.clearInterval(timer);
 			}
 		}, 400);

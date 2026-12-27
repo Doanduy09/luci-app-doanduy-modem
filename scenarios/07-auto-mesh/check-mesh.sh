@@ -2769,7 +2769,7 @@ EOF_F25
   # Stale epoch fails even with clean reload
   ! MOCK_WCOMMIT=0 MOCK_WRELOAD=0 MOCK_AP_EXISTS=0 MOCK_EP_OK=0 _mesh_detach_ctrl_backhaul_ap_sync "1"
 
-  # 25r: LuCI net_ifaces_clean.js syntax check, strict overview selector, stable parent observer, MutationObserver loop guard & non-destructive CSS contract
+  # 25r: LuCI net_ifaces_clean.js syntax check, complete internal Mesh interface+device hiding (no toggle bar clutter), strict selector, MutationObserver loop guard & offline 10m idle teardown
   _clean_js="$mod_dir/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js"
   [ -f "$_clean_js" ]
   if command -v node >/dev/null 2>&1; then
@@ -2778,11 +2778,17 @@ EOF_F25
   grep -q 'dd-mesh-collapsed .dd-mesh-internal-row' "$_clean_js"
   grep -q "admin/network/network" "$_clean_js"
   grep -q 'findObserverRoot' "$_clean_js"
-  grep -q 'b\.textContent !== wantText' "$_clean_js"
+  grep -q 'mesh_join' "$_clean_js"
+  grep -q 'mesh_donor_' "$_clean_js"
+  grep -q 'r1_mesh_rescue' "$_clean_js"
+  grep -q 'br-meshbh' "$_clean_js"
+  grep -q "uci\.load('doanduy_mesh')" "$_clean_js"
+  ! grep -q 'dd-mesh-ifaces-toggle-bar' "$_clean_js"
   ! grep -q "document\.querySelector('\.cbi-section-table')" "$_clean_js"
   ! grep -q 'cbi-section-table, \.cbi-section-table' "$_clean_js"
   ! grep -q 'row\.remove(' "$_clean_js"
   ! grep -q 'innerHTML' "$_clean_js"
+  grep -q 'Hết 10 phút không tìm thấy Router Mesh -> Tự động tắt Auto-Mesh' "$auto_mesh"
 )
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."
