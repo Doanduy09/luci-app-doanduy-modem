@@ -2015,8 +2015,8 @@ reset_wwan_after_ip_loss() {
                                 _raw_rc=0
                                 _raw_out=$( ( { command exec 4>&- 5>&- 6>&- 7>&- 8>&-; } 2>/dev/null || true; exec /usr/bin/read_pcie_sms.lua -p "$port" --at-timeout 6000 --expect-sysfs "$port_sysfs" --at "$at_cmd_fallback" ) 2>/dev/null ) || _raw_rc=$?
                             fi
-                            # Pre-write rejection (75=lock, 79=identity mismatch, 1=open/no-response before write, 3=clean ERROR) MUST NOT consume the recovery attempt!
-                            if [ "$_raw_rc" -eq 75 ] || [ "$_raw_rc" -eq 79 ] || [ "$_raw_rc" -eq 1 ] || [ "$_raw_rc" -eq 3 ]; then
+                            # Pre-write rejection (72=port absent/open failed, 75=lock, 79=identity mismatch, 1=open/no-response before write, 3=clean ERROR) MUST NOT consume the recovery attempt!
+                            if [ "$_raw_rc" -eq 72 ] || [ "$_raw_rc" -eq 75 ] || [ "$_raw_rc" -eq 79 ] || [ "$_raw_rc" -eq 1 ] || [ "$_raw_rc" -eq 3 ]; then
                                 exit "$_raw_rc"
                             fi
                             command -v wd_power_budget_charge >/dev/null 2>&1 && wd_power_budget_charge "$iface" force || true
@@ -4249,13 +4249,17 @@ process_watchdog_iface() {
                     FAIL_STREAK=0
                     SILENT_FREEZE_CNT=0
                     reconcile_wwan_rps "$ACT_IFACE"
-                    echo "$(date): [Card Reboot Thành Công] Đã khởi động lại card WWAN (${ACT_IFACE}) xả RAM và khôi phục mạng sau ${DUR}s!" >> "$LOG_FILE"
-                    send_tg_alert "🔄 <b>BÁC SĨ 5G: ĐÃ KHỞI ĐỘNG LẠI CARD WWAN (${ACT_IFACE})</b>
+                    if check_internet_status "$ACT_IFACE"; then
+                        echo "$(date): [Card Reboot Thành Công] Đã khởi động lại card WWAN (${ACT_IFACE}) xả RAM và khôi phục mạng sau ${DUR}s!" >> "$LOG_FILE"
+                        send_tg_alert "🔄 <b>BÁC SĨ 5G: ĐÃ KHỞI ĐỘNG LẠI CARD WWAN (${ACT_IFACE})</b>
 ━━━━━━━━━━━━━━━━━━━
 ⚡ <b>Thời gian xử lý:</b> ~${DUR} giây
 🛡️ <b>Lý do:</b> Mất IP & lấy lại IP mới nhưng card treo data-plane
 🧹 <b>Phương thức:</b> Khởi động lại card WWAN giải phóng RAM & xả NAT cũ
 🌐 <b>Trạng thái:</b> Đã thông mạng trở lại (Wi-Fi/LAN không gián đoạn)!"
+                    else
+                        echo "$(date): [Card Reboot] Đã khởi động lại card WWAN (${ACT_IFACE}) xả RAM (${DUR}s), đang chờ modem đăng ký sóng/nhận IP..." >> "$LOG_FILE"
+                    fi
                     save_iface_wd_state "$ACT_IFACE"
                     return 0
                 fi

@@ -342,6 +342,7 @@ cleanup_and_exit() {
     trap '' TERM INT HUP
     STOP_REQ=1
     [ -n "${_DD_SLEEP_PID:-}" ] && kill "$_DD_SLEEP_PID" 2>/dev/null || true
+    mark_last_ip_dropped 2>/dev/null || true
     dd_phase_set "TEARDOWN" "signal_stop" 2>/dev/null || true
     rm -f "$DIALING_FLAG"
     if [ -n "$QMI_CID4$QMI_CID6$QMI_HANDLE4$QMI_HANDLE6" ]; then

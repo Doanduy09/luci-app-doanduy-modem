@@ -135,7 +135,7 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T00:49:15.491Z",
+      "verified_at": "2026-12-27T02:22:53.341Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
@@ -158,7 +158,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "d8b6573a6ab9ae748f05fe5275e71444c4090c8cd547f5b4c95dd053ffd89649",
+          "sha256": "977b0eb683e7a70820c98e38f897684692e4e176098a0d76da30a49a613aed8b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -170,7 +170,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "d423e40c74a8b249557bbe1f8a7a45c91fb58a8233b7b6c95bb2924ab84d9f55",
+          "sha256": "eab421c4e5e555e8c323235d6de99d9aa6c1f7373ba628eef78f2fa55c69738a",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
