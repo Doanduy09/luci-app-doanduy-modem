@@ -1926,7 +1926,10 @@ return baseclass.extend({
                         netDiagOutEl.textContent = 'Không đo được đường truyền.';
                         return;
                     }
-                    var mtuLbl = r.mtu_probe === 'ok' ? 'OK (Không phân mảnh)' : (r.mtu_probe === 'fragmented' ? '⚠️ Bị phân mảnh — nên hạ MTU' : 'Chưa rõ');
+                    var mtuLbl = r.mtu_probe === 'ok' ? 'OK (DF Không phân mảnh)' :
+                        (r.mtu_probe === 'ok_large_pkt' ? 'OK (Gói lớn thông suốt)' :
+                        (r.mtu_probe === 'fragmented' ? '⚠️ Bị phân mảnh — nên hạ MTU' :
+                        (r.mtu_probe === 'probe_fail' ? '⚠️ Gói lớn không thông — thử hạ MTU 1420' : 'Chưa rõ')));
                     netDiagOutEl.textContent =
                         'Iface: ' + (r.iface || '--') + ' (' + (r.netdev || '--') + ')\n' +
                         'IPv4: ' + (r.ipv4 || '--') + (r.is_cgnat ? ' [⚠️ CGNAT]' : ' [🌐 Public]') + ' | IPv6: ' + (r.ipv6 || 'Không có') + '\n' +

@@ -2787,6 +2787,8 @@ EOF_F25
   ! grep -q "document\.querySelector('\.cbi-section-table')" "$_clean_js"
   ! grep -q 'cbi-section-table, \.cbi-section-table' "$_clean_js"
   ! grep -q 'row\.remove(' "$_clean_js"
+  grep -q "'require baseclass';" "$_clean_js"
+  grep -q 'return baseclass\.extend(' "$_clean_js"
   ! grep -q 'innerHTML' "$_clean_js"
   grep -q 'Hết 10 phút không tìm thấy Router Mesh -> Tự động tắt Auto-Mesh' "$auto_mesh"
 )

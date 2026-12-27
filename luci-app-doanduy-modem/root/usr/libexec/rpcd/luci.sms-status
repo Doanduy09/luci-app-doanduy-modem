@@ -7722,6 +7722,9 @@ EOF_MM_PASS2
                             _ss_mtmp="${_ss_tmp}/.dd_meta_strip.$$"
                             grep -v '^META_ICCID=' "$_ss_meta" > "$_ss_mtmp" 2>/dev/null && mv -f "$_ss_mtmp" "$_ss_meta" || rm -f "$_ss_mtmp" 2>/dev/null || true
                         fi
+                        _ss_wd="${WD_STATE_DIR:-/var/run/doanduy/wd-state}"
+                        mkdir -p "$_ss_wd" 2>/dev/null || true
+                        printf '%s\n' "$_ss_slot" > "${_ss_wd}/active_sim_${_ss_if}" 2>/dev/null || true
                     fi
                     if [ -n "${STM_CARD_KEY:-}" ]; then
                         mkdir -p "$_ss_cfg" "$_ss_tmp" 2>/dev/null || true
@@ -8156,7 +8159,8 @@ EOF_PC
                     dd_smart_sim_load_conf "$_tq_if"
                 fi
                 _tq_asim=""
-                [ -r "/tmp/duydoan_wd_state/active_sim_${_tq_if}" ] && _tq_asim=$(tr -cd '12' < "/tmp/duydoan_wd_state/active_sim_${_tq_if}" 2>/dev/null | head -c 1)
+                _tq_wd="${WD_STATE_DIR:-/var/run/doanduy/wd-state}"
+                [ -r "${_tq_wd}/active_sim_${_tq_if}" ] && _tq_asim=$(tr -cd '12' < "${_tq_wd}/active_sim_${_tq_if}" 2>/dev/null | head -c 1)
                 printf '{"success":true,"iface":"%s","day_date":"%s","day_mb":"%s","mon_date":"%s","mon_mb":"%s","active_sim":"%s","auto_sim_failover":%s,"primary_sim":%s,"failover_min":%s,"failback_min":%s,"switch_on_quota":%s,"daily_limit_mb":%s,"monthly_limit_mb":%s,"alert_pct":%s,"tg_alert":%s}\n' \
                     "$(json_esc "$_tq_if")" "$(json_esc "${DAY_DATE:-}")" "$(json_esc "${DAY_MB:-0.0}")" \
                     "$(json_esc "${MON_DATE:-}")" "$(json_esc "${MON_MB:-0.0}")" "$(json_esc "${_tq_asim:-${PRIMARY_SIM:-1}}")" \
@@ -8232,10 +8236,18 @@ EOF_PC
                 if [ -n "$_nd_dev" ] && [ -n "$_nd_mtu" ] && [ "$_nd_mtu" -ge 1280 ] 2>/dev/null; then
                     _nd_psize=$(( _nd_mtu - 28 ))
                     [ "$_nd_psize" -gt 1472 ] && _nd_psize=1472
-                    if dd_timeout_run 3 ping -I "$_nd_dev" -M do -c 1 -W 2 -s "$_nd_psize" 1.1.1.1 >/dev/null 2>&1; then
-                        _nd_mtu_ok="ok"
+                    if dd_timeout_run 2 ping -M do -c 1 -W 1 127.0.0.1 >/dev/null 2>&1; then
+                        if dd_timeout_run 3 ping -I "$_nd_dev" -M do -c 1 -W 2 -s "$_nd_psize" 1.1.1.1 >/dev/null 2>&1; then
+                            _nd_mtu_ok="ok"
+                        else
+                            _nd_mtu_ok="fragmented"
+                        fi
                     else
-                        _nd_mtu_ok="fragmented"
+                        if dd_timeout_run 3 ping -I "$_nd_dev" -c 1 -W 2 -s "$_nd_psize" 1.1.1.1 >/dev/null 2>&1; then
+                            _nd_mtu_ok="ok_large_pkt"
+                        else
+                            _nd_mtu_ok="probe_fail"
+                        fi
                     fi
                 fi
                 _nd_dns_ok="false"
@@ -8364,7 +8376,11 @@ EOF_GN
                     printf '{"success":false,"message":"Không tìm thấy giao diện %s trong /etc/config/network!"}\n' "$(json_esc "$_cn_if")"
                     exit 0
                 fi
-                uci -q set "network.${_cn_if}.apn=${_cn_apn}"
+                if [ -n "$_cn_apn" ]; then
+                    uci -q set "network.${_cn_if}.apn=${_cn_apn}"
+                else
+                    uci -q delete "network.${_cn_if}.apn" 2>/dev/null || true
+                fi
                 uci -q set "network.${_cn_if}.pdptype=${_cn_pdp}"
                 uci -q set "network.${_cn_if}.mtu=${_cn_mtu}"
                 if uci -q commit network; then

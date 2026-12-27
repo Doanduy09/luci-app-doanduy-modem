@@ -1020,10 +1020,12 @@ append_modem_entry() {
 		txb=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || echo 0)
 		traffic_str="Tải xuống: $(human_bytes "$rxb") / Tải lên: $(human_bytes "$txb")"
 		if command -v dd_traffic_sample >/dev/null 2>&1 && command -v dd_traffic_read_kv >/dev/null 2>&1; then
-			local _tk="${iface:-$dev}" DAY_DATE="" DAY_RX=0 DAY_TX=0 DAY_MB="0" MON_DATE="" MON_RX=0 MON_TX=0 MON_MB="0"
+			local _tk="${iface:-$dev}" DAY_DATE="" DAY_RX=0 DAY_TX=0 DAY_MB="0" MON_DATE="" MON_RX=0 MON_TX=0 MON_MB="0" _dtot=0 _mtot=0
 			dd_traffic_sample "$_tk" "$dev" 0 2>/dev/null || true
 			eval "$(dd_traffic_read_kv "$_tk" 2>/dev/null | grep -E '^(DAY|MON)_(DATE|RX|TX|MB)=[0-9.-]+$')"
-			traffic_period_str="Hôm nay: $(human_bytes $(( ${DAY_RX:-0} + ${DAY_TX:-0} ))) • Tháng ${MON_DATE}: $(human_bytes $(( ${MON_RX:-0} + ${MON_TX:-0} )))"
+			_dtot=$(awk -v a="${DAY_RX:-0}" -v b="${DAY_TX:-0}" 'BEGIN{printf "%.0f", a+b}')
+			_mtot=$(awk -v a="${MON_RX:-0}" -v b="${MON_TX:-0}" 'BEGIN{printf "%.0f", a+b}')
+			traffic_period_str="Hôm nay: $(human_bytes "$_dtot") • Tháng ${MON_DATE}: $(human_bytes "$_mtot")"
 		fi
 	fi
 
