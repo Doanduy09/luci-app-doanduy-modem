@@ -2910,6 +2910,36 @@ for (const okd of ["br-meshbh", "br-r1back", "dd_bh_tun", "dd_bh_n1", "dd_dw_1"]
 if (!src.includes("dd-mesh-ifaces-toggle-bar")) throw new Error("missing toggle bar");
 if (!src.includes("uci.load(\x27network\x27)")) throw new Error("missing uci.load(network)");
 if (!src.includes("marker === \x270\x27")) throw new Error("missing explicit marker=0 guard");
+const fnMatch = src.match(/function isInternalDeviceRow\(row\) \{[\s\S]*?\n\t\}/);
+if (!fnMatch) throw new Error("missing isInternalDeviceRow");
+const isInternalDeviceRow = new Function("INTERNAL_PREFIX_RE", "INTERNAL_DEV_NAME_RE", "uci", fnMatch[0] + "; return isInternalDeviceRow;")(prefRe, devRe, { get: () => "" });
+const mkRow = (sid, id, text) => ({
+  id: id || "",
+  getAttribute: (k) => k === "data-sid" ? sid : "",
+  querySelector: () => text == null ? null : ({ textContent: text }),
+});
+for (const r of [
+  mkRow("dev:dd_l2_n10", "cbi-network-dev:dd_l2_n10", "Loại: Bộ tương hợp ethernetThiết bị: dd_l2_n10Đã kết nối: có"),
+  mkRow("dev:dd_l2_tun", "cbi-network-dev:dd_l2_tun", "Loại: Bộ tương hợp ethernetThiết bị: dd_l2_tunĐã kết nối: có"),
+  mkRow("r1backdev", "cbi-network-r1backdev", "Loại: BridgeThiết bị: br-r1backĐã kết nối: có"),
+  mkRow("mesh_bh_dev", "cbi-network-mesh_bh_dev", "Loại: BridgeThiết bị: br-meshbhĐã kết nối: có"),
+  mkRow("", "cbi-network-dev:dd_l2_n14", "Thiết bị: dd_l2_n14Đã kết nối: có"),
+  mkRow("cfg999", "cbi-network-cfg999", "Thiết bị: dd_l2_n14Đã kết nối: có"),
+]) {
+  if (!isInternalDeviceRow(r)) throw new Error("expected internal dev row hidden: " + JSON.stringify({ id: r.id, sid: r.getAttribute("data-sid") }));
+}
+for (const r of [
+  mkRow("dev:lan1", "cbi-network-dev:lan1", "Thiết bị: lan1Đã kết nối: có"),
+  mkRow("dev:wwan0", "cbi-network-dev:wwan0", "Thiết bị: wwan0Đã kết nối: có"),
+  mkRow("dev:phy0-ap0", "cbi-network-dev:phy0-ap0", "Thiết bị: phy0-ap0Đã kết nối: có"),
+  mkRow("cfg030f15", "cbi-network-cfg030f15", "Thiết bị: br-lanĐã kết nối: có"),
+  mkRow("dev:mesh_donor_custom", "cbi-network-dev:mesh_donor_custom", "Thiết bị: mesh_donor_customĐã kết nối: có"),
+  mkRow("dev:br-r1backData", "cbi-network-dev:br-r1backData", "Thiết bị: br-r1backDataĐã kết nối: có"),
+  mkRow("dev:br-meshbhLink", "cbi-network-dev:br-meshbhLink", "Thiết bị: br-meshbhLinkĐã kết nối: có"),
+  mkRow("cfg888", "cbi-network-cfg888", "Thiết bị: br-r1backTypeName"),
+]) {
+  if (isInternalDeviceRow(r)) throw new Error("unexpected internal dev row hidden: " + JSON.stringify({ id: r.id, sid: r.getAttribute("data-sid") }));
+}
 ' "$clean_js"
 fi
 (

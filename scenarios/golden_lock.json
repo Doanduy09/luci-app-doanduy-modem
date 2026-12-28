@@ -584,7 +584,7 @@
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js": {
-          "sha256": "5ea708000f0610c9732ea17ccbf335ef847ace6f49c20842370da6805f04e076",
+          "sha256": "2174f7f5283a47fc57a15b894a4fe7a44296160ec0228118732630e06213f1d3",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js": {
@@ -612,7 +612,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "c0c0169c317f77d37851ad5252d4d6bd0b13a5eed5ba7b19c3b734be64782117",
+          "sha256": "d9a6feaa9aa76e765c72ecf9cba6272fedf1c76d290a8640359d16769e73a030",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {

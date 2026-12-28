@@ -107,7 +107,11 @@
 
 	function isInternalDeviceRow(row) {
 		var sid = row.getAttribute('data-sid') || '';
-		if (sid === 'mesh_bh_dev' || sid === 'r1backhaul_dev' || INTERNAL_PREFIX_RE.test(sid))
+		if (!sid && row.id && row.id.indexOf('cbi-network-') === 0)
+			sid = row.id.slice('cbi-network-'.length);
+		var bareSid = sid.indexOf('dev:') === 0 ? sid.slice(4) : sid;
+		if (sid === 'mesh_bh_dev' || sid === 'r1backhaul_dev' || sid === 'r1backdev' ||
+		    INTERNAL_PREFIX_RE.test(bareSid) || INTERNAL_DEV_NAME_RE.test(bareSid))
 			return true;
 		if (sid && typeof uci !== 'undefined' && uci && typeof uci.get === 'function') {
 			var devName = String(uci.get('network', sid, 'name') || '');
@@ -117,7 +121,7 @@
 		var nameCell = row.querySelector('.td[data-name="name"], .td[data-name="device"], td[data-name="name"], td[data-name="device"], .td:first-child, td:first-child');
 		if (nameCell) {
 			var txt = String(nameCell.textContent || '');
-			if (/(?:^|[\s:(])(?:br-meshbh|br-r1back|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+|dd_bh_tun|dd_bh_n[0-9]+|dd_marp[0-9]+)(?:$|[\s:),])/.test(txt))
+			if (/(?:^|[\s:(])(?:br-meshbh|br-r1back|dd_dw_[A-Za-z0-9_.-]+|dd_l2_[A-Za-z0-9_.-]+|dd_bh_tun|dd_bh_n[0-9]+|dd_marp[0-9]+)(?=$|[\s:),]|(?:\u0110\u00e3 k\u1ebft n\u1ed1i:|Connected:|Type:|Lo\u1ea1i:))/.test(txt))
 				return true;
 		}
 		return false;
