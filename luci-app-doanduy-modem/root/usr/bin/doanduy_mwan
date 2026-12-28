@@ -1385,28 +1385,64 @@ is_fw4_true() {
     esac
 }
 
+_mwan_has_pinned_clients() {
+    [ -n "${DOANDUY_MWAN_TEST_PINNED:-}" ] && { [ "$DOANDUY_MWAN_TEST_PINNED" = "1" ] && return 0 || return 1; }
+    if [ -r /etc/config/doanduy_access ] && grep -q "option pin_wan " /etc/config/doanduy_access 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
 compute_mwan_offload_target() {
     TARGET_FLOW_SW=0
     TARGET_FLOW_HW=0
     TARGET_FLOW_REASON="no_flowtable"
-    if [ -f "${DOANDUY_TTL_NFT_FILE:-/etc/nftables.d/10-custom-ttl.nft}" ] || [ -f "${DOANDUY_TTL_CUSTOM_NFT_FILE:-/etc/nftables.d/99-doanduy-custom-ttl.nft}" ]; then
+    TARGET_ECM=0
+    TARGET_ECM_REASON="unknown"
+    if [ -f "${DOANDUY_TTL_NFT_FILE:-/etc/nftables.d/10-custom-ttl.nft}" ] || [ -f "${DOANDUY_TTL_CUSTOM_NFT_FILE:-/etc/nftables.d/99-doanduy-custom-ttl.nft}" ] || [ -f /var/run/doanduy_ecm_ttl_stopped ]; then
         TARGET_FLOW_REASON="custom_ttl"
+        TARGET_ECM_REASON="ttl"
         return 0
     fi
     if { [ -x /etc/init.d/xray_tproxy ] && /etc/init.d/xray_tproxy enabled 2>/dev/null; } || \
        { [ -x /etc/init.d/mihomo ] && /etc/init.d/mihomo enabled 2>/dev/null; } || \
        [ "$(uci -q get passwall2.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
-       [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ]; then
+       [ "$(uci -q get passwall.@global[0].enabled 2>/dev/null || echo 0)" = "1" ] || \
+       [ "$(uci -q get nikki.config.enabled 2>/dev/null || echo 0)" = "1" ] || \
+       [ -f /etc/config/doanduy_pw_snapshot ]; then
         TARGET_FLOW_REASON="tproxy_service"
+        TARGET_ECM_REASON="passwall"
         return 0
     fi
-    local _act_wans="${BAL_COUNT:-${UP_COUNT:-}}" _has_dd_dw=0 _dw_d=""
+    local _act_wans="${BAL_COUNT:-${UP_COUNT:-}}" _up_w="${UP_COUNT:-}" _bal_w="${BAL_COUNT:-}" _has_dd_dw=0 _dw_d=""
     for _dw_d in "${MWAN_SYS_NET:-/sys/class/net}"/dd_dw_*; do
         [ -e "$_dw_d" ] && { _has_dd_dw=1; break; }
     done
     if [ "$_has_dd_dw" = "1" ]; then
         TARGET_FLOW_REASON="mesh_donor_gre"
+        TARGET_ECM_REASON="multiwan_donor_gre"
         return 0
+    fi
+    if [ -n "$_up_w" ] && [ "${_up_w:-0}" -eq 0 ] 2>/dev/null; then
+        TARGET_ECM="hold"
+        TARGET_ECM_REASON="no_up_wan"
+    elif [ "${_up_w:-0}" -ge 2 ] 2>/dev/null || [ "${_bal_w:-0}" -ge 2 ] 2>/dev/null; then
+        TARGET_ECM=0
+        TARGET_ECM_REASON="multiwan_steering"
+    elif _mwan_has_pinned_clients; then
+        TARGET_ECM=0
+        TARGET_ECM_REASON="policy_steering"
+    elif [ -z "$_up_w" ]; then
+        TARGET_ECM="hold"
+        TARGET_ECM_REASON="topology_pending"
+    elif [ "${_up_w:-0}" -eq 1 ] 2>/dev/null && [ "${_bal_w:-1}" -le 1 ] 2>/dev/null; then
+        if [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
+            TARGET_ECM=1
+            TARGET_ECM_REASON="nss_solo_fastpath"
+        else
+            TARGET_ECM=0
+            TARGET_ECM_REASON="no_ecm"
+        fi
     fi
     if [ "${MODE:-balance}" != "failover" ] && { [ -z "$_act_wans" ] || [ "${_act_wans:-0}" -ge 2 ] 2>/dev/null; }; then
         TARGET_FLOW_REASON="mwan_mark_balance"
@@ -1621,6 +1657,59 @@ _mwan_quiesce_ecm() {
     fi
 }
 
+_mwan_reconcile_ecm_policy() {
+    local _ecm_tgt="${TARGET_ECM:-hold}" _ecm_sv="" _now_e=0 _solo_t0=0 _hyst="${DOANDUY_ECM_SOLO_HYST_S:-60}"
+    if [ "$_ecm_tgt" = "0" ]; then
+        rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        _mwan_quiesce_ecm
+        return 0
+    fi
+    if [ "$_ecm_tgt" != "1" ]; then
+        rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        return 0
+    fi
+    # Solo WAN eligible: restore ECM ONLY when BOTH ecm_quiesced marker exists AND saved_ecm=1 (never override user-disabled ECM!)
+    _ecm_sv=$(_mwan_uci_get_committed doanduy_mwan main.saved_ecm 2>/dev/null) || _ecm_sv=""
+    if [ ! -f "$RUN_DIR/ecm_quiesced" ] || [ "$_ecm_sv" != "1" ]; then
+        rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        return 0
+    fi
+    _now_e=$(mono_s 2>/dev/null || echo 0)
+    [ -r "$RUN_DIR/ecm_solo_since" ] && _solo_t0=$(tr -cd '0-9' < "$RUN_DIR/ecm_solo_since" 2>/dev/null || echo 0)
+    if [ "${_solo_t0:-0}" -eq 0 ] || [ "$_now_e" -lt "${_solo_t0:-0}" ]; then
+        printf '%s\n' "$_now_e" > "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        _solo_t0="$_now_e"
+    fi
+    [ $((_now_e - _solo_t0)) -ge "$_hyst" ] 2>/dev/null || return 0
+    local _ecm_ok=0 _prev_v4="1" _prev_v6="1"
+    if [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
+        [ "${DOANDUY_MWAN_TEST_ECM_START_FAIL:-0}" = "1" ] || _ecm_ok=1
+    elif [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null; then
+        [ -r /sys/kernel/debug/ecm/front_end_ipv4_stop ] && _prev_v4=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || echo 1)
+        [ -r /sys/kernel/debug/ecm/front_end_ipv6_stop ] && _prev_v6=$(tr -d ' \r\n' < /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || echo 1)
+        if /etc/init.d/qca-nss-ecm start >/dev/null 2>&1 && /etc/init.d/qca-nss-ecm running >/dev/null 2>&1; then
+            _ecm_ok=1
+            if [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ]; then
+                echo 0 > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || _ecm_ok=0
+            fi
+            if [ "$_ecm_ok" -eq 1 ] && [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ]; then
+                echo 0 > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || _ecm_ok=0
+            fi
+            if [ "$_ecm_ok" -ne 1 ]; then
+                [ -w /sys/kernel/debug/ecm/front_end_ipv4_stop ] && echo "${_prev_v4:-1}" > /sys/kernel/debug/ecm/front_end_ipv4_stop 2>/dev/null || true
+                [ -w /sys/kernel/debug/ecm/front_end_ipv6_stop ] && echo "${_prev_v6:-1}" > /sys/kernel/debug/ecm/front_end_ipv6_stop 2>/dev/null || true
+                /etc/init.d/qca-nss-ecm stop >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+    if [ "$_ecm_ok" -eq 1 ]; then
+        rm -f "$RUN_DIR/ecm_quiesced" "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        log_evt "offload_ecm_restored_for_solo_wan reason=${TARGET_ECM_REASON:-nss_solo_fastpath}"
+    else
+        log_evt "WARN offload_ecm_restore_failed reason=${TARGET_ECM_REASON:-nss_solo_fastpath}"
+    fi
+}
+
 # Transactional offload & firewall zone manager (locked under /var/lock/doanduy_firewall.lock from ownership check through reload & verified rollback)
 prepare_mwan_system_state() {
     SETUP_PHASE="preparing_firewall_offload"
@@ -1708,7 +1797,7 @@ prepare_mwan_system_state() {
         return 1
     fi
     LAST_OFFLOAD_ERR_TS=0
-    [ "$TARGET_FLOW_SW" = "0" ] && _mwan_quiesce_ecm
+    _mwan_reconcile_ecm_policy
     LAST_APPLIED_FLOW_SW="$TARGET_FLOW_SW"
     LAST_APPLIED_FLOW_HW="$TARGET_FLOW_HW"
     [ -f "$RUN_DIR/fw_reload_needed" ] && MWAN_FW_RELOAD_NEEDED=1
@@ -1719,6 +1808,7 @@ prepare_mwan_system_state() {
 reconcile_mwan_offload_target() {
     local _prev_sw="${LAST_APPLIED_FLOW_SW:-}" _prev_hw="${LAST_APPLIED_FLOW_HW:-}" _now_o=0
     compute_mwan_offload_target
+    _mwan_reconcile_ecm_policy
     if [ "$TARGET_FLOW_SW" != "$_prev_sw" ] || [ "$TARGET_FLOW_HW" != "$_prev_hw" ]; then
         _now_o=$(mono_s 2>/dev/null || echo 0)
         if [ "${LAST_OFFLOAD_ERR_TS:-0}" -gt 0 ] 2>/dev/null && [ "$_now_o" -ge "${LAST_OFFLOAD_ERR_TS:-0}" ] 2>/dev/null && [ $((_now_o - LAST_OFFLOAD_ERR_TS)) -lt 60 ]; then
@@ -7925,7 +8015,7 @@ daemon_tick_step() {
     fi
 
     if [ "$force_topo" = "1" ]; then
-        [ "${TARGET_FLOW_SW:-0}" = "0" ] && _mwan_quiesce_ecm
+        _mwan_reconcile_ecm_policy
         cur_v6_sig=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1)}}' | sort -u | tr '\n' ' ')
         if [ "$cur_v6_sig" != "${LAST_V6_SIG:-}" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then
             if [ "$IPV6_MODE" = "block_leak" ] || [ "$(_mwan_calc_he_donor_only)" = "1" ] || [ -f "$RUN_DIR/need_v6_apply" ]; then

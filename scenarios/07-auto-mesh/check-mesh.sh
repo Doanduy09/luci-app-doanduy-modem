@@ -2963,3 +2963,119 @@ EOF_ARG
   [ "$_o1" = "$_o2" ] || { echo "r236 ARGON FAIL: modified unexpected template!" >&2; exit 1; }
   rm -rf "$_ar"
 )
+
+# r238: hidden backhaul AP migration, directed discovery, explicit Pair-only & fail-closed yield helper
+grep -q 'set mesh_backhaul_ap.hidden=1' "$auto_mesh"
+if grep -q 'set mesh_backhaul_ap.hidden=0' "$auto_mesh"; then
+  echo "r238 FAIL: found mesh_backhaul_ap.hidden=0" >&2; exit 1
+fi
+grep -q '_mesh_should_probe_existing_master' "$auto_mesh"
+grep -q '_mesh_try_yield_to_existing_master' "$auto_mesh"
+grep -q 'SiteSurvey="$_target_ssid"' "$auto_mesh"
+grep -q 'scan ssid "$CFG_SSID"' "$auto_mesh"
+grep -q 'doanduy_mtwifi_survey.lock' "$auto_mesh"
+if grep -q 'flock -w ' "$auto_mesh"; then
+  echo "r238 FAIL: non-portable flock -w still present" >&2; exit 1
+fi
+if sed -n '/^run_daemon() {$/,/^}/p' "$auto_mesh" | grep -q '_mesh_open_join_window'; then
+  echo "r238 FAIL: run_daemon must NOT auto-open DOANDUY_MESH_JOIN (ACK #2)" >&2; exit 1
+fi
+(
+  _y238=$(mktemp -d "${TMPDIR:-/tmp}/dd_y238.XXXXXX")
+  trap 'rm -rf "$_y238"' EXIT INT TERM
+  cat > "$_y238/t.sh" << 'EOF_Y'
+set -eu
+MESH_UCI="doanduy_mesh"; CFG_ENABLED=1; CFG_MODE=auto; CFG_DONOR_UPLINK=auto
+HAD_PEER_FILE="$1/no_had"; PEER_IP_MAP_FILE="$1/peer_map"; CACHE_FILE="$1/status.json"
+PENDING_NODE_OP_FILE="$1/no_pend"; DOANDUY_MESH_TEST_ALLOW_YIELD=1
+count_live_backhaul_stas() {
+  [ "${MOCK_STA_ERR:-0}" = "1" ] && return 1
+  printf '%s' "${MOCK_STAS-0}"
+}
+jsonfilter() {
+  [ "${MOCK_JF_ERR:-0}" = "1" ] && return 1
+  printf '%s' "${MOCK_AUTH-0}"
+}
+_mesh_uci_get_committed() {
+  case "$2" in
+    mesh) [ "${MOCK_UCI_ERR:-0}" = "1" ] && return 1; printf '%s' "mesh" ;;
+    mesh.pairing_history) [ "${MOCK_UCI_ERR:-0}" = "1" ] && return 1; printf '%s' "${MOCK_HIST-unpaired}" ;;
+    mesh.was_root_master) [ "${MOCK_WRM_ERR:-0}" = "1" ] && return 2; printf '%s' "${MOCK_WRM-0}" ;;
+    mesh.paired_peers) printf '%s' "${MOCK_PEERS-}" ;;
+    *) return 1 ;;
+  esac
+}
+assert_no_yield() {
+  _lbl="$1"
+  if _mesh_should_probe_existing_master; then
+    echo "r238 FAIL: expected NO yield for $_lbl" >&2; exit 1
+  fi
+}
+assert_yield() {
+  _lbl="$1"
+  if ! _mesh_should_probe_existing_master; then
+    echo "r238 FAIL: expected yield for $_lbl" >&2; exit 1
+  fi
+}
+EOF_Y
+  sed -n '/^_mesh_should_probe_existing_master() {$/,/^}$/p' "$auto_mesh" >> "$_y238/t.sh"
+  cat >> "$_y238/t.sh" << 'EOF_Y2'
+# Affirmative unpaired 0-peer auto router -> MUST probe
+MOCK_HIST=unpaired; assert_yield "clean_unpaired"
+# Empty pairing_history (without colon fallback!) -> MUST NOT yield
+MOCK_HIST=""; assert_no_yield "empty_hist"
+MOCK_HIST=unpaired
+# Unreadable UCI -> MUST NOT yield
+MOCK_UCI_ERR=1; assert_no_yield "uci_err"; MOCK_UCI_ERR=0
+# Backend read error on optional flag -> MUST NOT yield
+MOCK_WRM_ERR=1; assert_no_yield "wrm_read_err"; MOCK_WRM_ERR=0
+# Already paired / saved peers -> MUST NOT yield
+MOCK_HIST=paired; assert_no_yield "paired"; MOCK_HIST=unpaired
+MOCK_WRM=1; assert_no_yield "was_root_master"; MOCK_WRM=0
+MOCK_PEERS="aa:bb:cc:dd:ee:ff"; assert_no_yield "paired_peers"; MOCK_PEERS=""
+# Active peer map entry or symlink -> MUST NOT yield
+echo "dc:d8:7b:4a:5a:eb|192.168.1.13" > "$1/peer_map"; assert_no_yield "peer_map_entry"; rm -f "$1/peer_map"
+ln -s /nonexistent "$1/peer_map"; assert_no_yield "peer_map_symlink"; rm -f "$1/peer_map"
+# Live backhaul STA / error / non-numeric -> MUST NOT yield
+MOCK_STAS=1; assert_no_yield "live_sta"; MOCK_STAS=0
+MOCK_STAS="bad"; assert_no_yield "non_numeric_sta"; MOCK_STAS=0
+MOCK_STA_ERR=1; assert_no_yield "sta_err"; MOCK_STA_ERR=0
+# Corrupt status.json / authorized peer -> MUST NOT yield
+echo '{"authorized_peer_count":1}' > "$1/status.json"
+MOCK_AUTH=1; assert_no_yield "auth_peer"; MOCK_AUTH=0
+MOCK_JF_ERR=1; assert_no_yield "corrupt_status_json"; MOCK_JF_ERR=0
+rm -f "$1/status.json"
+# Locked controller -> MUST NOT yield
+CFG_MODE=controller; assert_no_yield "locked_controller"; CFG_MODE=auto
+# Also verify _mesh_try_yield_to_existing_master yields ONLY on verified onboarding
+cat > "$1/try_y.sh" << 'EOF_TY'
+set -eu
+YIELD_PROBE_TS_FILE="$1/yts"; DOANDUY_MESH_TEST_NO_JITTER=1; TY_RES="$1/res"
+PAIR_UNTIL_FILE="$1/pu"; SCAN_MISS_FILE="$1/sm"; NUDGE_DONE_FILE="$1/nd"
+LOST_TS_FILE="$1/lt"; CTRL_LOST_TS_FILE="$1/clt"
+WIRED_MESH_DEV="eth0"; WIRED_MESH_GW="192.168.1.1"; WIRED_MESH_TIER="1"
+FOUND_MESH_SSID="DOANDUY_MESH"; FOUND_MESH_CHAN="36"; FOUND_MESH_BSSID="dc:d8:7b:54:8c:d4"
+FOUND_MESH_RADIO="radio0"; FOUND_MESH_TIER="1"
+mono_now() { echo 100; }
+is_epoch_current() { return 0; }
+log_mesh() { :; }
+get_mesh_cfg() { :; }
+probe_wired_mesh_upstream() { return 1; }
+_mesh_try_join_onboarding() { [ "${MOCK_JOIN_OK:-0}" = "1" ]; }
+scan_for_master_mesh() { [ "${MOCK_SCAN_OK:-0}" = "1" ]; }
+apply_node_role() { echo "YIELDED_NODE" > "$TY_RES"; return 0; }
+EOF_TY
+EOF_Y2
+  busybox ash "$_y238/t.sh" "$_y238"
+  sed -n '/^_mesh_try_yield_to_existing_master() {$/,/^}$/p' "$auto_mesh" >> "$_y238/try_y.sh"
+  cat >> "$_y238/try_y.sh" << 'EOF_TY2'
+MOCK_JOIN_OK=0; MOCK_SCAN_OK=1
+if _mesh_try_yield_to_existing_master 1; then echo "r238 FAIL: yielded without JOIN" >&2; exit 1; fi
+rm -f "$1/yts"
+MOCK_JOIN_OK=1; MOCK_SCAN_OK=1
+if ! _mesh_try_yield_to_existing_master 1; then echo "r238 FAIL: did not yield with JOIN" >&2; exit 1; fi
+grep -q '^YIELDED_NODE$' "$1/res"
+EOF_TY2
+  busybox ash "$_y238/try_y.sh" "$_y238"
+)
+echo "r238 Auto-Mesh hidden backhaul, directed scan & 2-modem yield checks passed."

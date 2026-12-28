@@ -1405,3 +1405,65 @@ EOF_CT
 )
 
 echo "Scenario 08 Multi-WAN passed syntax, CIDR overlap, safe LAN picker, dnsmasq lock/latch, Auto-Mesh guard, offload restore, owned-route foreign preservation, LAN renumbering cleanup, fw4.state self-heal, ip -d -N RTN normalization, TProxy SO_BINDTODEVICE/fwmark-1 safety, PassWall2 VLESS, Multi-Engine Auto-Proxy Hub, PassWall DNS banking sync, RPS reconcile, Hybrid Direct/Game routing, Down-Slot Probe & Auto-Enable, Wave 3 De-Conflict, Wave 2 Smart Dialer, Dual-Master Donor WAN, and r217 <2.2s Wired Failover / Cellular rx_bytes Guard / Fast NFT Flowtable Purge tests."
+
+# r238: decoupled TARGET_ECM policy (solo -> 2-WAN -> solo with 60s hysteresis, saved_ecm=0, PassWall, TTL, donor)
+(
+    _e238=$(mktemp -d "${TMPDIR:-/tmp}/dd_e238.XXXXXX")
+    trap 'rm -rf "$_e238"' EXIT INT TERM
+    mkdir -p "$_e238/run" "$_e238/snet"
+    cat > "$_e238/t.sh" << 'EOF_E'
+set -eu
+RUN_DIR="$1/run"; MWAN_SYS_NET="$1/snet"; EVT_LOG="$1/evt.log"; DOANDUY_MWAN_TEST_HAS_ECM=1; DOANDUY_MWAN_TEST_PINNED=0
+DOANDUY_TTL_NFT_FILE="$1/no_ttl"; DOANDUY_TTL_CUSTOM_NFT_FILE="$1/no_ttl2"
+DOANDUY_ECM_SOLO_HYST_S=60; MOCK_NOW=100; MOCK_SAVED_ECM=1
+uci() { echo "0"; }
+mono_s() { echo "$MOCK_NOW"; }
+log_evt() { echo "$*" >> "$EVT_LOG"; }
+_mwan_uci_get_committed() {
+    case "$2" in
+        main.saved_ecm) echo "$MOCK_SAVED_ECM" ;;
+        *) echo "" ;;
+    esac
+}
+_mwan_quiesce_ecm() { echo "1" > "$RUN_DIR/ecm_quiesced"; echo "QUIESCE" >> "$RUN_DIR/actions"; }
+EOF_E
+    sed -n '/^_mwan_has_pinned_clients() {$/,/^}$/p' "$MWAN_BIN" >> "$_e238/t.sh"
+    sed -n '/^compute_mwan_offload_target() {$/,/^}$/p' "$MWAN_BIN" >> "$_e238/t.sh"
+    sed -n '/^_mwan_reconcile_ecm_policy() {$/,/^}$/p' "$MWAN_BIN" >> "$_e238/t.sh"
+    cat >> "$_e238/t.sh" << 'EOF_E2'
+# 1) Solo WAN -> TARGET_ECM=1
+UP_COUNT=1; BAL_COUNT=1; MODE=balance; compute_mwan_offload_target
+[ "$TARGET_ECM" = "1" ] && [ "$TARGET_ECM_REASON" = "nss_solo_fastpath" ]
+# 2) Donor GRE active -> TARGET_ECM=0 even with UP_COUNT=1
+touch "$MWAN_SYS_NET/dd_dw_1"; compute_mwan_offload_target
+[ "$TARGET_ECM" = "0" ] && [ "$TARGET_ECM_REASON" = "multiwan_donor_gre" ]
+rm -f "$MWAN_SYS_NET/dd_dw_1"
+# 3) 2 WANs UP -> TARGET_ECM=0 & quiesced
+UP_COUNT=2; BAL_COUNT=2; compute_mwan_offload_target
+[ "$TARGET_ECM" = "0" ] && _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_quiesced" ]
+# 4) Back to solo -> respects 60s hysteresis before clearing ecm_quiesced
+UP_COUNT=1; BAL_COUNT=1; compute_mwan_offload_target
+MOCK_NOW=100; _mwan_reconcile_ecm_policy; [ -f "$RUN_DIR/ecm_quiesced" ]
+MOCK_NOW=140; _mwan_reconcile_ecm_policy; [ -f "$RUN_DIR/ecm_quiesced" ]
+MOCK_NOW=161; _mwan_reconcile_ecm_policy; [ ! -f "$RUN_DIR/ecm_quiesced" ]
+# 5) saved_ecm=0 WITH ecm_quiesced marker still present -> MUST NOT auto-start ECM or clear marker
+MOCK_SAVED_ECM=0; echo "1" > "$RUN_DIR/ecm_quiesced"; rm -f "$RUN_DIR/ecm_solo_since"
+MOCK_NOW=300; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_quiesced" ] && [ ! -f "$RUN_DIR/ecm_solo_since" ]
+MOCK_NOW=400; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_quiesced" ] && [ ! -f "$RUN_DIR/ecm_solo_since" ]
+# 5b) saved_ecm=1 + marker present + start failure -> MUST keep ecm_quiesced marker for retry
+MOCK_SAVED_ECM=1; DOANDUY_MWAN_TEST_ECM_START_FAIL=1
+MOCK_NOW=500; _mwan_reconcile_ecm_policy
+MOCK_NOW=600; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_quiesced" ]
+DOANDUY_MWAN_TEST_ECM_START_FAIL=0
+# 6) TTL file -> TARGET_ECM=0
+touch "$1/no_ttl"; compute_mwan_offload_target
+[ "$TARGET_ECM" = "0" ] && [ "$TARGET_ECM_REASON" = "ttl" ]
+rm -f "$1/no_ttl"
+EOF_E2
+    busybox ash "$_e238/t.sh" "$_e238"
+)
+echo "r238 Multi-WAN decoupled TARGET_ECM policy tests passed."

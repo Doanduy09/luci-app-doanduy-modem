@@ -990,7 +990,7 @@ return baseclass.extend({
             } else {
                 topoPill.style.display = 'none';
             }
-            btnOn.textContent  = (peers.length > 0 && isEnabled) ? '➕ Thêm Node' : 'Bật';
+            btnOn.textContent  = (peers.length > 0 && isEnabled) ? '➕ Thêm router mới (3p)' : 'Bật';
             btnOn.style.opacity  = isEnabled ? '1' : '0.88';
             btnOff.style.opacity = (!isEnabled) ? '0.6' : '1';
 
