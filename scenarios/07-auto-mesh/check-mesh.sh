@@ -962,6 +962,7 @@ grep -q 'hostapd\.phy0-ap0.*a0:bd:1d:d5:2e:e6' "$fixture/kicked_stas"
   sync_node_services() { echo "$1" > "$fixture/f14_svc_called"; return 0; }
   date() { [ "$1" = "+%s" ] && echo "560" || echo "0"; }
   mono_now() { echo "560"; }
+  _mesh_mono_uptime_int() { echo "560"; }
   check_direct_internet() { return 1; }
   restore_called=0
   restore_default_standalone() { restore_called=1; }
@@ -1246,6 +1247,7 @@ sh -n "$mod_dir/root/www/cgi-bin/mesh_probe"
   sed -n '/^_mesh_radio_drv_type() {$/,/^get_local_uplink_info() {$/p' "$auto_mesh" | sed '$d' > "$fixture/fn_mtw.sh"
   sed -i "s|/sys/class/net/|$fixture/sys16/|g" "$fixture/fn_mtw.sh"
   mkdir -p "$fixture/sys16/rax0"
+  MESH_SYS_NET="$fixture/sys16"
   uci() {
     case "$*" in
       "-q get wireless.radio1.type") echo "mtwifi" ;;
@@ -3084,7 +3086,7 @@ echo "r238 Auto-Mesh hidden backhaul, directed scan & 2-modem yield checks passe
 # r239 regression checks:
 # 1) Hidden _R relay scan on mt_wifi when CFG_PREFER_RELAY=1 or Tier-1 RSSI < -75 dBm
 grep -q '_need_rel_scan' "$auto_mesh"
-grep -q 'CFG_PREFER_RELAY.*= "1".*ESSID:' "$auto_mesh"
+grep -q 'CFG_PREFER_RELAY.*= "1"' "$auto_mesh"
 # 2) ath11k onboarding duplicate backhaul teardown + bounded retry + rollback
 grep -q 'dd_mesh_obap' "$auto_mesh"
 # 3) CN/100 invalid DFS radio channel heal -> 149/36
@@ -3371,4 +3373,517 @@ grep -qx 'DOANDUY_MESH_R' "$TDIR/scans"
 EOF_S239B
   busybox ash "$_s239/t.sh" "$_s239"
 )
-echo "r239 regression checks passed."
+# 10) r241 M08 mtwifi recovery quiesce, single-pass live Tier-1, L2 >30s atomic fallback, & _dp_unrel hysteresis
+(
+  _r241=$(mktemp -d)
+  trap 'rm -rf "$_r241"' EXIT
+  # 10a) _mesh_mtwifi_resolve_recovery_apcli + single-session quiesce + partial fail restore + SIGTERM + missing flock
+  cat > "$_r241/t10a.sh" << 'EOF_10A'
+set -eu
+TDIR="$1"
+MESH_SYS_NET="$TDIR/sys"
+MESH_MTWIFI_SURVEY_LOCK="$TDIR/survey.lock"
+MESH_APCLI_RESTORE_PENDING_FILE="$TDIR/apcli_restore.pending"
+CFG_SSID="DOANDUY_MESH"; LEGACY_MESH_SSID="SysMesh_Athena"; CFG_PREFER_RELAY=1
+MESH_SCAN_NO_DDSCAN=1; MESH_SCAN_TIER1_ONLY=0
+FOUND_MESH_SSID=""; FOUND_MESH_CHAN=""; FOUND_MESH_BSSID=""; FOUND_MESH_RADIO=""; FOUND_MESH_SIG=""; FOUND_MESH_TIER=""
+get_all_local_macs() { echo ",00:00:00:00:00:01,"; }
+_mesh_mono_uptime_int() { echo 200; }
+_mesh_all_scan_ifaces() { echo "${MOCK_IFACES:-rax0}"; }
+get_radio_ifname() {
+  case "${1:-}" in
+    radio0) echo "ra0" ;;
+    *) echo "rax0" ;;
+  esac
+}
+get_radio_for_ifname() {
+  case "${1:-}" in
+    ra0|apcli0) echo "radio0" ;;
+    *) echo "MT7981_1_2" ;;
+  esac
+}
+_mesh_radio_drv_type() { echo "mtwifi"; }
+_mesh_parse_wifi_bssid() { grep -oE '([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}' | head -n 1 || true; }
+log_mesh() { echo "$*" >> "$TDIR/mesh.log"; }
+iw() { echo "iw:$*" >> "$TDIR/iw.log"; return 1; }
+uci() {
+  case "$*" in
+    "show wireless")
+      if [ "${MOCK_TWO_RADIOS:-0}" = "1" ]; then
+        printf 'wireless.MT7981_1_2=wifi-device\nwireless.radio0=wifi-device\n'
+      else
+        echo "wireless.MT7981_1_2=wifi-device"
+      fi ;;
+    "-q get wireless.radio0.disabled") echo "0" ;;
+    "-q get wireless.radio0.band") echo "2g" ;;
+    "-q get wireless.MT7981_1_2.disabled") echo "0" ;;
+    "-q get wireless.MT7981_1_2.band") echo "5g" ;;
+  esac
+}
+_mesh_uci_get_committed() {
+  case "$2" in
+    mesh_sta) echo "wifi-iface" ;;
+    mesh_sta.disabled) echo "0" ;;
+    mesh_sta.device) echo "MT7981_1_2" ;;
+    *) echo "" ;;
+  esac
+}
+iwconfig() {
+  [ "${MOCK_IWC_FAIL:-0}" = "1" ] && return 1
+  if [ "${MOCK_ASSOC:-0}" = "1" ]; then
+    echo "apclix0  ESSID:\"DOANDUY_MESH\"  Access Point: AA:BB:CC:DD:EE:01"
+  else
+    echo "apclix0  ESSID:\"\"  Access Point: Not-Associated"
+  fi
+}
+iwpriv() {
+  echo "$*" >> "$TDIR/iwpriv.log"
+  case "$*" in
+    *"ApCliEnable=0"*) [ "${MOCK_EN0_FAIL:-0}" = "1" ] && return 1 || return 0 ;;
+    *"ApCliEnable=1"*) [ "${MOCK_EN1_FAIL:-0}" = "1" ] && return 1 || return 0 ;;
+    *"set SiteSurvey="*) [ "${MOCK_SV_FAIL:-0}" = "1" ] && return 1 || return 0 ;;
+    *"get_site_survey"*)
+      if [ "${1:-}" = "ra0" ] && [ "${MOCK_TWO_RADIOS:-0}" = "1" ]; then
+        printf '1  6   DOANDUY_MESH_R  AA:BB:CC:DD:EE:09  WPA2PSK/AES  200  96\n'
+        return 0
+      fi
+      if [ "${MOCK_T1_PRESENT:-1}" = "1" ]; then
+        printf '1  36  DOANDUY_MESH    AA:BB:CC:DD:EE:01  WPA2PSK/AES  200  %s\n' "${MOCK_T1_PCT:-80}"
+      fi
+      if [ "${MOCK_R_PRESENT:-1}" = "1" ]; then
+        printf '2  36  DOANDUY_MESH_R  AA:BB:CC:DD:EE:02  WPA2PSK/AES  200  %s\n' "${MOCK_R_PCT:-90}"
+      fi
+      return 0 ;;
+  esac
+  return 0
+}
+flock() {
+  [ "${MOCK_NO_FLOCK:-0}" = "1" ] && return 1
+  if [ "${MOCK_FLOCK_BUSY_ONCE:-0}" = "1" ]; then
+    if [ ! -f "$TDIR/fl_once" ]; then
+      : > "$TDIR/fl_once"
+      return 1
+    fi
+  fi
+  return 0
+}
+sleep() {
+  if [ "${MOCK_ASSOC_ON_SLEEP:-0}" = "1" ] && [ -f "$TDIR/fl_once" ]; then
+    MOCK_ASSOC=1
+  fi
+  return 0
+}
+mkdir -p "$MESH_SYS_NET/rax0" "$MESH_SYS_NET/ra0" "$MESH_SYS_NET/apclix0" "$MESH_SYS_NET/apcli0"
+echo "0x1003" > "$MESH_SYS_NET/rax0/flags"
+echo "0x1003" > "$MESH_SYS_NET/ra0/flags"
+echo "0x1003" > "$MESH_SYS_NET/apclix0/flags"
+echo "0x1003" > "$MESH_SYS_NET/apcli0/flags"
+echo "0" > "$MESH_SYS_NET/apclix0/carrier"
+echo "0" > "$MESH_SYS_NET/apcli0/carrier"
+echo "down" > "$MESH_SYS_NET/apclix0/operstate"
+echo "down" > "$MESH_SYS_NET/apcli0/operstate"
+EOF_10A
+  sed -n '/^_mesh_mtwifi_resolve_recovery_apcli() {$/,/^}$/p' "$auto_mesh" >> "$_r241/t10a.sh"
+  sed -n '/^_mesh_mtwifi_apcli_restore_allowed() {$/,/^}$/p' "$auto_mesh" >> "$_r241/t10a.sh"
+  sed -n '/^_mesh_scan_wifi_raw() {$/,/^_mesh_try_join_onboarding() {$/p' "$auto_mesh" | sed '$d' >> "$_r241/t10a.sh"
+  sed -n '/^scan_for_master_mesh() {$/,/^}$/p' "$auto_mesh" >> "$_r241/t10a.sh"
+  cat >> "$_r241/t10a.sh" << 'EOF_10AB'
+# 1) Associated -> MUST NOT resolve/quiesce
+MOCK_ASSOC=1
+if _mesh_mtwifi_resolve_recovery_apcli rax0 >/dev/null; then exit 1; fi
+# 2) carrier=1 -> MUST NOT resolve/quiesce
+MOCK_ASSOC=0; echo "1" > "$MESH_SYS_NET/apclix0/carrier"
+if _mesh_mtwifi_resolve_recovery_apcli rax0 >/dev/null; then exit 1; fi
+echo "0" > "$MESH_SYS_NET/apclix0/carrier"
+# 3) iwconfig fails (unknown state) -> MUST NOT resolve/quiesce
+MOCK_IWC_FAIL=1
+if _mesh_mtwifi_resolve_recovery_apcli rax0 >/dev/null; then exit 1; fi
+MOCK_IWC_FAIL=0
+# 4) Non-recovery call -> MUST NOT disable ApCli
+: > "$TDIR/iwpriv.log"
+MESH_MTWIFI_RECOVERY_QUIESCE=0 scan_for_master_mesh
+if grep -q 'ApCliEnable=0' "$TDIR/iwpriv.log"; then exit 1; fi
+if grep -q 'ApCliAutoConnect=0' "$TDIR/iwpriv.log"; then exit 1; fi
+# 5) Recovery + MESH_SCAN_PREFER_LIVE_TIER1=1 with live Tier-1 -> SINGLE survey, chooses DOANDUY_MESH even with CFG_PREFER_RELAY=1, restores ONCE!
+: > "$TDIR/iwpriv.log"
+MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH" ]
+[ "$FOUND_MESH_TIER" = "1" ]
+[ "$(grep -c 'SiteSurvey=' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+# 5b) Codex P1 #4: Primary -82 dBm (pct=36) vs cached Relay -52 dBm (pct=96) across 1 & 2 radios -> Primary MUST win!
+: > "$TDIR/iwpriv.log"
+MOCK_T1_PCT=36 MOCK_R_PCT=96 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH" ]
+[ "$FOUND_MESH_TIER" = "1" ]
+: > "$TDIR/iwpriv.log"
+MOCK_TWO_RADIOS=1 MOCK_IFACES="ra0 rax0" MOCK_T1_PCT=36 MOCK_R_PCT=96 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH" ]
+[ "$FOUND_MESH_TIER" = "1" ]
+[ "$FOUND_MESH_RADIO" = "MT7981_1_2" ]
+MOCK_TWO_RADIOS=0; MOCK_IFACES="rax0"; MOCK_T1_PCT=80; MOCK_R_PCT=90
+# 6) Recovery + Tier-1 absent -> falls through to _R in SAME quiesce session (1 disable, 1 restore, 2 surveys)!
+: > "$TDIR/iwpriv.log"
+MOCK_T1_PRESENT=0 MOCK_R_PRESENT=1 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH_R" ]
+[ "$FOUND_MESH_TIER" = "2" ]
+[ "$(grep -c 'SiteSurvey=' "$TDIR/iwpriv.log")" -eq 2 ]
+[ "$(grep -c 'ApCliAutoConnect=0' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+# 6b) Codex P1 #1: Association changes while waiting for flock -> MUST NOT disable ApCli!
+: > "$TDIR/iwpriv.log"; rm -f "$TDIR/fl_once"
+MOCK_T1_PRESENT=1 MOCK_ASSOC=0 MOCK_FLOCK_BUSY_ONCE=1 MOCK_ASSOC_ON_SLEEP=1 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+if grep -q 'ApCliAutoConnect=0' "$TDIR/iwpriv.log"; then exit 1; fi
+if grep -q 'ApCliEnable=0' "$TDIR/iwpriv.log"; then exit 1; fi
+MOCK_FLOCK_BUSY_ONCE=0; MOCK_ASSOC_ON_SLEEP=0; MOCK_ASSOC=0
+# 7) Partial failure: ApCliAutoConnect=0 succeeds, ApCliEnable=0 fails -> MUST STILL restore once!
+: > "$TDIR/iwpriv.log"
+MOCK_EN0_FAIL=1 MOCK_T1_PRESENT=1 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+MOCK_EN0_FAIL=0
+# 7b) Codex P1 #2: Restore failure retries 3x, logs WARN, keeps pending marker; next call self-heals!
+: > "$TDIR/iwpriv.log"; : > "$TDIR/mesh.log"; rm -f "$MESH_APCLI_RESTORE_PENDING_FILE"
+MOCK_EN1_FAIL=1 MOCK_T1_PRESENT=1 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 3 ]
+grep -q 'WARN:' "$TDIR/mesh.log"
+[ -s "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+grep -qx 'apclix0' "$MESH_APCLI_RESTORE_PENDING_FILE"
+MOCK_EN1_FAIL=0; : > "$TDIR/iwpriv.log"
+MESH_MTWIFI_RECOVERY_QUIESCE=0 scan_for_master_mesh
+[ ! -e "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+# 7c) Pending marker held under active survey lock MUST NOT restore; disabled mesh_sta clears marker without re-enabling!
+printf 'apclix0\n' > "$MESH_APCLI_RESTORE_PENDING_FILE"
+: > "$TDIR/iwpriv.log"
+MOCK_NO_FLOCK=1 MESH_MTWIFI_RECOVERY_QUIESCE=0 scan_for_master_mesh || true
+[ -s "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+if grep -q 'ApCliEnable=1' "$TDIR/iwpriv.log"; then exit 1; fi
+MOCK_NO_FLOCK=0
+: > "$TDIR/iwpriv.log"
+(
+  _mesh_uci_get_committed() {
+    case "$2" in
+      mesh_sta) echo "wifi-iface" ;;
+      mesh_sta.disabled) echo "1" ;;
+      mesh_sta.device) echo "MT7981_1_2" ;;
+      *) echo "" ;;
+    esac
+  }
+  MESH_MTWIFI_RECOVERY_QUIESCE=0 scan_for_master_mesh || true
+)
+[ ! -e "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+if grep -q 'ApCliEnable=1' "$TDIR/iwpriv.log"; then exit 1; fi
+# 7d) SIGTERM right during first mutation (ApCliAutoConnect=0) MUST STILL restore once!
+: > "$TDIR/iwpriv.log"; : > "$TDIR/iw.log"
+_sig7d_rc=0
+(
+  iwpriv() {
+    echo "$*" >> "$TDIR/iwpriv.log"
+    case "$*" in
+      *"ApCliAutoConnect=0"*)
+        read -r _spid _ < /proc/self/stat
+        kill -TERM "$_spid" 2>/dev/null || true
+        return 0 ;;
+    esac
+    return 0
+  }
+  MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh >/dev/null 2>&1
+) || _sig7d_rc=$?
+[ "$_sig7d_rc" -eq 143 ] || [ "$_sig7d_rc" -eq 130 ]
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+# 7e) mesh_sta disabled mid-survey -> restore MUST skip ApCliEnable=1/AutoConnect=3 and clear pending marker!
+: > "$TDIR/iwpriv.log"; rm -f "$TDIR/mid_dis" "$MESH_APCLI_RESTORE_PENDING_FILE"
+(
+  _mesh_uci_get_committed() {
+    case "$2" in
+      mesh_sta) echo "wifi-iface" ;;
+      mesh_sta.disabled) [ -f "$TDIR/mid_dis" ] && echo "1" || echo "0" ;;
+      mesh_sta.device) echo "MT7981_1_2" ;;
+      *) echo "" ;;
+    esac
+  }
+  sleep() {
+    if [ "${1:-}" = "1" ] && [ "${_MT_SURVEY_LOCK_HELD:-0}" = "1" ]; then
+      : > "$TDIR/mid_dis"
+    fi
+    return 0
+  }
+  MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh >/dev/null 2>&1 || true
+)
+[ ! -e "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+if grep -q 'ApCliEnable=1' "$TDIR/iwpriv.log"; then exit 1; fi
+if grep -q 'ApCliAutoConnect=3' "$TDIR/iwpriv.log"; then exit 1; fi
+# 7f) Transient UCI read error (rc=2) during pending recovery & quiesced restore retries 3x, logs WARN, and preserves marker without restoring!
+printf 'apclix0\n' > "$MESH_APCLI_RESTORE_PENDING_FILE"
+: > "$TDIR/iwpriv.log"
+(
+  _mesh_uci_get_committed() { return 2; }
+  MESH_MTWIFI_RECOVERY_QUIESCE=0 scan_for_master_mesh || true
+)
+[ -s "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+if grep -q 'ApCliEnable=1' "$TDIR/iwpriv.log"; then exit 1; fi
+rm -f "$MESH_APCLI_RESTORE_PENDING_FILE"
+: > "$TDIR/iwpriv.log"; : > "$TDIR/mesh.log"; rm -f "$TDIR/mid_err"
+(
+  _mesh_uci_get_committed() {
+    [ -f "$TDIR/mid_err" ] && return 2
+    case "$2" in
+      mesh_sta) echo "wifi-iface" ;;
+      mesh_sta.disabled) echo "0" ;;
+      mesh_sta.device) echo "MT7981_1_2" ;;
+      *) echo "" ;;
+    esac
+  }
+  sleep() {
+    if [ "${1:-}" = "1" ] && [ "${_MT_SURVEY_LOCK_HELD:-0}" = "1" ]; then
+      : > "$TDIR/mid_err"
+    fi
+    return 0
+  }
+  MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh >/dev/null 2>&1 || true
+)
+[ -s "$MESH_APCLI_RESTORE_PENDING_FILE" ]
+grep -q 'WARN:' "$TDIR/mesh.log"
+if grep -q 'ApCliEnable=1' "$TDIR/iwpriv.log"; then exit 1; fi
+# 7g) Discrepancy: committed lookup returns rc=1 while `uci show wireless` still lists mesh_sta / mesh_sta.device -> MUST return 2 & preserve marker!
+printf 'apclix0\n' > "$MESH_APCLI_RESTORE_PENDING_FILE"
+(
+  uci() {
+    case "$*" in
+      "show wireless") printf 'wireless.MT7981_1_2=wifi-device\nwireless.mesh_sta=wifi-iface\nwireless.mesh_sta.device=MT7981_1_2\n' ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_uci_get_committed() { return 1; }
+  _drc=0; _mesh_mtwifi_apcli_restore_allowed apclix0 || _drc=$?
+  [ "$_drc" -eq 2 ]
+)
+(
+  uci() {
+    case "$*" in
+      "show wireless") printf 'wireless.MT7981_1_2=wifi-device\nwireless.mesh_sta=wifi-iface\nwireless.mesh_sta.device=MT7981_1_2\n' ;;
+      *) echo "" ;;
+    esac
+  }
+  _mesh_uci_get_committed() {
+    case "$2" in
+      mesh_sta) echo "wifi-iface" ;;
+      mesh_sta.device) return 1 ;;
+      *) echo "" ;;
+    esac
+  }
+  _drc=0; _mesh_mtwifi_apcli_restore_allowed apclix0 || _drc=$?
+  [ "$_drc" -eq 2 ]
+)
+rm -f "$MESH_APCLI_RESTORE_PENDING_FILE" "$TDIR/mid_err"
+# 8) Missing flock -> MUST NOT quiesce ApCli!
+: > "$TDIR/iwpriv.log"
+command() {
+  if [ "${1:-}" = "-v" ] && [ "${2:-}" = "flock" ]; then return 1; fi
+  builtin command "$@"
+}
+if _mesh_mtwifi_resolve_recovery_apcli rax0 >/dev/null; then exit 1; fi
+if grep -q 'ApCliAutoConnect=0' "$TDIR/iwpriv.log"; then exit 1; fi
+# 9) Survey failure -> restores once!
+unset -f command
+: > "$TDIR/iwpriv.log"
+MOCK_SV_FAIL=1 MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+# 10) Codex P1 #3: 2-radio abort/SIGTERM mid-survey -> restores once, returns 130/143, 0 surveys on 2nd radio, 0 iw fallback!
+MOCK_SV_FAIL=0; MOCK_T1_PRESENT=0; MOCK_R_PRESENT=1; MOCK_TWO_RADIOS=1; MOCK_IFACES="rax0 ra0"
+: > "$TDIR/iwpriv.log"; : > "$TDIR/iw.log"
+_sig10_rc=0
+(
+  sleep() {
+    if [ "${1:-}" = "1" ] && [ "${_MT_SURVEY_LOCK_HELD:-0}" = "1" ]; then
+      return 130
+    fi
+    return 0
+  }
+  MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh >/dev/null 2>&1
+) || _sig10_rc=$?
+[ "$_sig10_rc" -eq 130 ]
+[ "$(grep -c 'SiteSurvey=' "$TDIR/iwpriv.log")" -eq 1 ]
+if grep -q '^ra0 set SiteSurvey=' "$TDIR/iwpriv.log"; then exit 1; fi
+if [ -s "$TDIR/iw.log" ]; then exit 1; fi
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+# 10.2: real POSIX SIGTERM delivered to quiesce subshell + survey child without hanging or scanning 2nd radio
+: > "$TDIR/iwpriv.log"; : > "$TDIR/iw.log"
+_sig102_rc=0
+(
+  sleep() {
+    if [ "${1:-}" = "1" ] && [ "${_MT_SURVEY_LOCK_HELD:-0}" = "1" ]; then
+      read -r _spid _ _ _ppid _ < /proc/self/stat
+      kill -TERM "$_ppid" "$_spid" 2>/dev/null || true
+      command sleep 0.2
+      return 143
+    fi
+    return 0
+  }
+  MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh >/dev/null 2>&1
+) || _sig102_rc=$?
+[ "$_sig102_rc" -eq 143 ] || [ "$_sig102_rc" -eq 130 ]
+[ "$(grep -c 'SiteSurvey=' "$TDIR/iwpriv.log")" -eq 1 ]
+if grep -q '^ra0 set SiteSurvey=' "$TDIR/iwpriv.log"; then exit 1; fi
+if [ -s "$TDIR/iw.log" ]; then exit 1; fi
+[ "$(grep -c 'ApCliEnable=1' "$TDIR/iwpriv.log")" -eq 1 ]
+[ "$(grep -c 'ApCliAutoConnect=3' "$TDIR/iwpriv.log")" -eq 1 ]
+MOCK_TWO_RADIOS=0; MOCK_IFACES="rax0"; MOCK_T1_PRESENT=1
+EOF_10AB
+  busybox ash "$_r241/t10a.sh" "$_r241"
+
+  # 10b) L2 >30s atomic fallback: _R with BSSID, _R without BSSID, commit/reload failure retry, epoch guard, custom/L3/wired guard
+  printf 'run_fb_blk() {\n' > "$_r241/fb.sh"
+  awk '
+    /if \[ "\$elapsed" -gt 30 \] && \[ -z "\$wired_up_dev" \] && _mesh_is_l2_mode_active/ { on=1 }
+    on { print }
+    on && /^\t\t\t\t\t\tfi$/ { exit }
+  ' "$auto_mesh" >> "$_r241/fb.sh"
+  printf '}\n' >> "$_r241/fb.sh"
+  [ -s "$_r241/fb.sh" ]
+  busybox ash -n "$_r241/fb.sh"
+  cat > "$_r241/t10b.sh" << 'EOF_10B'
+set -eu
+TDIR="$1"
+CFG_SSID="DOANDUY_MESH"; _switched=0; elapsed=40; now_s=100; wired_up_dev=""; _l2_ugw="172.31.253.1"; up_dev="apclix0"; _l2_ldev="br-lan"; up_gw="192.168.1.1"; my_epoch="1"
+LOST_TS_FILE="$TDIR/lost"; echo "60" > "$LOST_TS_FILE"
+_mesh_is_l2_mode_active() { [ "${MOCK_L2:-1}" = "1" ]; }
+is_epoch_current() { [ "${MOCK_EPOCH_OK:-1}" = "1" ]; }
+ping() { return 1; }
+_mesh_uci_get_committed() {
+  case "$2" in
+    mesh_sta.bssid) echo "${MOCK_BSS:-}" ;;
+    mesh_sta.ssid) echo "${MOCK_SSID:-}" ;;
+  esac
+}
+_mesh_wops_begin() { mktemp "$TDIR/wops.XXXXXX"; }
+_mesh_wops_commit() {
+  [ "${MOCK_COMMIT_OK:-1}" = "1" ] || return 1
+  cat "$1" >> "$TDIR/commits"
+  rm -f "$1"
+  return 0
+}
+safe_wifi_reload_sync() {
+  echo "reload" >> "$TDIR/reloads"
+  [ "${MOCK_RELOAD_OK:-1}" = "1" ]
+}
+log_mesh() { echo "$*" >> "$TDIR/log"; }
+sed "s|/tmp/doanduy_mesh_fb_reload_pending|$TDIR/fb_pend|g; s|/tmp/doanduy_mesh_nudge_ts|$TDIR/nudge_ts|g" "$TDIR/fb.sh" > "$TDIR/fb_run.sh"
+. "$TDIR/fb_run.sh"
+reset_mocks() { : > "$TDIR/commits"; : > "$TDIR/reloads"; : > "$TDIR/log"; rm -f "$TDIR/fb_pend" "$TDIR/nudge_ts"; }
+# Case 1: _R with BSSID -> deletes bssid AND resets ssid=DOANDUY_MESH in 1 batch, reloads sync, keeps LOST_TS_FILE!
+reset_mocks; MOCK_SSID="DOANDUY_MESH_R"; MOCK_BSS="AA:BB:CC:DD:EE:02"
+run_fb_blk
+grep -qx 'delete mesh_sta.bssid' "$TDIR/commits"
+grep -qx 'set mesh_sta.ssid=DOANDUY_MESH' "$TDIR/commits"
+[ "$(wc -l < "$TDIR/reloads")" -eq 1 ]
+[ ! -e "$TDIR/fb_pend" ]
+[ -f "$LOST_TS_FILE" ]
+# Case 2: _R without BSSID -> still resets ssid=DOANDUY_MESH!
+reset_mocks; MOCK_SSID="DOANDUY_MESH_R"; MOCK_BSS=""
+run_fb_blk
+grep -qx 'set mesh_sta.ssid=DOANDUY_MESH' "$TDIR/commits"
+[ "$(wc -l < "$TDIR/reloads")" -eq 1 ]
+# Case 3: Reload failure -> keeps _fb_pend, retries reload on next tick WITHOUT rewriting UCI!
+reset_mocks; MOCK_SSID="DOANDUY_MESH_R"; MOCK_BSS="AA:BB:CC:DD:EE:02"; MOCK_RELOAD_OK=0
+run_fb_blk
+[ -f "$TDIR/fb_pend" ]
+[ ! -s "$TDIR/nudge_ts" ]
+MOCK_SSID="DOANDUY_MESH"; MOCK_BSS=""; MOCK_RELOAD_OK=1; : > "$TDIR/commits"
+run_fb_blk
+[ ! -s "$TDIR/commits" ]
+[ "$(wc -l < "$TDIR/reloads")" -eq 2 ]
+[ ! -e "$TDIR/fb_pend" ]
+# Case 4: Already clean DOANDUY_MESH with no BSSID -> 0 writes, 0 reloads!
+reset_mocks; MOCK_SSID="DOANDUY_MESH"; MOCK_BSS=""
+run_fb_blk
+[ ! -s "$TDIR/commits" ]; [ ! -s "$TDIR/reloads" ]
+# Case 5: Custom SSID with BSSID -> UNTOUCHED (Codex Condition #2)!
+reset_mocks; MOCK_SSID="MyCustomUp"; MOCK_BSS="11:22:33:44:55:66"; : > "$TDIR/fb_pend"
+run_fb_blk
+[ ! -s "$TDIR/commits" ]; [ ! -s "$TDIR/reloads" ]; [ ! -e "$TDIR/fb_pend" ]
+# Case 6: L3 mode / wired / stale epoch -> UNTOUCHED!
+reset_mocks; MOCK_SSID="DOANDUY_MESH_R"; MOCK_BSS="AA:BB:CC:DD:EE:02"; MOCK_L2=0
+run_fb_blk
+[ ! -s "$TDIR/commits" ]; [ ! -s "$TDIR/reloads" ]
+reset_mocks; MOCK_L2=1; wired_up_dev="eth1"
+run_fb_blk
+[ ! -s "$TDIR/commits" ]; [ ! -s "$TDIR/reloads" ]
+reset_mocks; wired_up_dev=""; MOCK_EPOCH_OK=0
+run_fb_blk
+[ ! -s "$TDIR/commits" ]; [ ! -s "$TDIR/reloads" ]
+# Case 7: Commit failure -> no reload, no _fb_pend!
+reset_mocks; MOCK_EPOCH_OK=1; MOCK_COMMIT_OK=0
+run_fb_blk
+[ ! -s "$TDIR/reloads" ]; [ ! -e "$TDIR/fb_pend" ]
+EOF_10B
+  busybox ash "$_r241/t10b.sh" "$_r241"
+
+  # 10c) Dynamic Path _dp_unrel hysteresis, 2 consecutive scans, 1->0 bypass survival, & cooldown
+  printf 'run_unrel_blk() {\n' > "$_r241/ur.sh"
+  awk '
+    /elif \[ "\$CFG_PREFER_RELAY" != "1" \] && \[ -n "\$CFG_SSID" \] && \[ "\$_dp_cur_ssid" = "\$\{CFG_SSID\}_R" \]; then/ { on=1; next }
+    on && /^\t\t\t\tfi$/ { exit }
+    on { print }
+  ' "$auto_mesh" >> "$_r241/ur.sh"
+  printf '}\n' >> "$_r241/ur.sh"
+  [ -s "$_r241/ur.sh" ]
+  busybox ash -n "$_r241/ur.sh"
+  cat > "$_r241/t10c.sh" << 'EOF_10C'
+set -eu
+TDIR="$1"
+CFG_SSID="DOANDUY_MESH"; CFG_PREFER_RELAY=0; _dp_cur_ssid="DOANDUY_MESH_R"; _dp_cur_bss="AA:BB:CC:DD:EE:02"; my_epoch="1"
+_ur_clk=1000
+_mesh_mono_uptime_int() { echo "$_ur_clk"; }
+is_epoch_current() { return 0; }
+log_mesh() { :; }
+refresh_status_cache() { :; }
+apply_node_role() { echo "$1|$3|$4|$5" >> "$TDIR/roams"; return 0; }
+scan_for_master_mesh() {
+  [ "${MOCK_SC_OK:-1}" = "1" ] || return 1
+  FOUND_MESH_SSID="${MOCK_F_SSID:-DOANDUY_MESH}"
+  FOUND_MESH_CHAN="36"
+  FOUND_MESH_BSSID="${MOCK_F_BSS:-AA:BB:CC:DD:EE:01}"
+  FOUND_MESH_RADIO="MT7981_1_2"
+  FOUND_MESH_SIG="${MOCK_F_SIG:--65}"
+  FOUND_MESH_TIER="${MOCK_F_TIER:-1}"
+  return 0
+}
+sed "s|/tmp/doanduy_mesh_roam_ts|$TDIR/roam_ts|g; s|/tmp/doanduy_mesh_unrel_bypass|$TDIR/bypass|g; s|/tmp/doanduy_mesh_unrel_cand|$TDIR/cand|g; s|/tmp/doanduy_mesh_unrel_scan_ts|$TDIR/scan_ts|g; s|/tmp/doanduy_mesh_weak_sig_cnt|$TDIR/wcnt|g; s|/tmp/doanduy_mesh_bssid_blacklist|$TDIR/bl|g" "$TDIR/ur.sh" > "$TDIR/ur_run.sh"
+. "$TDIR/ur_run.sh"
+reset_ur() { rm -f "$TDIR/roams" "$TDIR/roam_ts" "$TDIR/bypass" "$TDIR/cand" "$TDIR/scan_ts" "$TDIR/bl"; : > "$TDIR/roams"; }
+# Case 1: Relay -52, Primary -85 or -75 -> STAYS on Relay!
+reset_ur; _dp_cur_sig="-52"; MOCK_F_SIG="-85"; run_unrel_blk; [ ! -s "$TDIR/roams" ]; [ ! -e "$TDIR/cand" ]
+_ur_clk=1200; MOCK_F_SIG="-75"; run_unrel_blk; [ ! -s "$TDIR/roams" ]; [ ! -e "$TDIR/cand" ]
+# Case 2: Relay -68, Primary -65 -> 1st scan sets cand only; 2nd consecutive identical BSSID roams!
+reset_ur; _dp_cur_sig="-68"; MOCK_F_SIG="-65"; _ur_clk=1000
+run_unrel_blk; [ ! -s "$TDIR/roams" ]; [ -f "$TDIR/cand" ]
+_ur_clk=1025; run_unrel_blk; [ "$(wc -l < "$TDIR/roams")" -eq 1 ]; grep -q '^DOANDUY_MESH|AA:BB:CC:DD:EE:01|' "$TDIR/roams"
+# Case 3: Interleaved failure resets streak!
+reset_ur; _dp_cur_sig="-68"; MOCK_F_SIG="-65"; _ur_clk=1000
+run_unrel_blk; [ -f "$TDIR/cand" ]
+_ur_clk=1025; MOCK_SC_OK=0; run_unrel_blk; [ ! -e "$TDIR/cand" ]; [ ! -s "$TDIR/roams" ]
+_ur_clk=1250; MOCK_SC_OK=1; run_unrel_blk; [ ! -s "$TDIR/roams" ]; [ -f "$TDIR/cand" ]
+# Case 4: BSSID change resets streak!
+reset_ur; _dp_cur_sig="-68"; MOCK_F_SIG="-65"; MOCK_F_BSS="AA:BB:CC:DD:EE:01"; _ur_clk=1000
+run_unrel_blk; [ -f "$TDIR/cand" ]
+_ur_clk=1025; MOCK_F_BSS="AA:BB:CC:DD:EE:99"; run_unrel_blk; [ ! -s "$TDIR/roams" ]; grep -q '^AA:BB:CC:DD:EE:99|' "$TDIR/cand"
+# Case 5: Active 300s cooldown blocks without bypass; bypass survives BOTH confirmation scans & roams!
+reset_ur; echo 950 > "$TDIR/roam_ts"; _dp_cur_sig="-68"; MOCK_F_SIG="-65"; MOCK_F_BSS="AA:BB:CC:DD:EE:01"; _ur_clk=1000
+run_unrel_blk; [ ! -e "$TDIR/cand" ]; [ ! -s "$TDIR/roams" ]
+: > "$TDIR/bypass"; run_unrel_blk; [ -f "$TDIR/cand" ]; [ -f "$TDIR/bypass" ]; [ ! -s "$TDIR/roams" ]
+_ur_clk=1025; run_unrel_blk; [ "$(wc -l < "$TDIR/roams")" -eq 1 ]; [ ! -e "$TDIR/bypass" ]; [ ! -e "$TDIR/cand" ]
+# Case 6: Unknown relay RSSI -> requires Primary >= -70 dBm!
+reset_ur; _dp_cur_sig=""; MOCK_F_SIG="-72"; _ur_clk=1000
+run_unrel_blk; [ ! -e "$TDIR/cand" ]
+_ur_clk=1200; MOCK_F_SIG="-69"; run_unrel_blk; [ -f "$TDIR/cand" ]
+EOF_10C
+  busybox ash "$_r241/t10c.sh" "$_r241"
+)
+echo "r239+r241 regression checks passed."

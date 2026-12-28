@@ -375,6 +375,76 @@ _mesh_all_scan_ifaces() {
 	printf '%s\n' "$_out"
 }
 
+_mesh_mtwifi_resolve_recovery_apcli() {
+	local _wif="${1:-}" _r="" _apcli="" _sn="${MESH_SYS_NET:-/sys/class/net}" _flags="" _car="" _op="" _iwc="" _b="" _mdev="" _mdis=""
+	[ -n "$_wif" ] || return 1
+	command -v flock >/dev/null 2>&1 || return 1
+	command -v iwpriv >/dev/null 2>&1 || return 1
+	command -v iwconfig >/dev/null 2>&1 || return 1
+	_r=$(get_radio_for_ifname "$_wif" 2>/dev/null || true)
+	[ -n "$_r" ] || return 1
+	[ "$(_mesh_radio_drv_type "$_r")" = "mtwifi" ] || return 1
+	[ -n "$(_mesh_uci_get_committed wireless mesh_sta 2>/dev/null || true)" ] || return 1
+	_mdis=$(_mesh_uci_get_committed wireless mesh_sta.disabled 2>/dev/null || echo "0")
+	[ "$_mdis" != "1" ] || return 1
+	_mdev=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
+	[ "$_mdev" = "$_r" ] || return 1
+	case "$_wif" in
+		apcli*) _apcli="$_wif" ;;
+		rax*) _apcli="apclix0" ;;
+		rai*) _apcli="apclii0" ;;
+		ra*) _apcli="apcli0" ;;
+		*) return 1 ;;
+	esac
+	[ -d "${_sn}/${_apcli}" ] || return 1
+	[ -r "${_sn}/${_apcli}/flags" ] || return 1
+	_flags=$(cat "${_sn}/${_apcli}/flags" 2>/dev/null || true)
+	case "$_flags" in *[13579bdfBDF]) ;; *) return 1 ;; esac
+	[ -r "${_sn}/${_apcli}/carrier" ] || return 1
+	_car=$(cat "${_sn}/${_apcli}/carrier" 2>/dev/null || true)
+	[ "$_car" = "0" ] || return 1
+	[ -r "${_sn}/${_apcli}/operstate" ] || return 1
+	_op=$(cat "${_sn}/${_apcli}/operstate" 2>/dev/null || true)
+	[ "$_op" != "up" ] || return 1
+	_iwc=$(iwconfig "$_apcli" 2>/dev/null) || return 1
+	[ -n "$_iwc" ] || return 1
+	_b=$(printf '%s\n' "$_iwc" | _mesh_parse_wifi_bssid)
+	[ -z "$_b" ] || return 1
+	printf '%s\n' "$_apcli"
+	return 0
+}
+
+_mesh_mtwifi_apcli_restore_allowed() {
+	local _ap="${1:-}" _st="" _st_rc=0 _dis="" _dis_rc=0 _mdev="" _mdev_rc=0 _rdev="" _drv="" _wp="" _wp_rc=0
+	[ -n "$_ap" ] || return 1
+	_st=$(_mesh_uci_get_committed wireless mesh_sta 2>/dev/null) || _st_rc=$?
+	if [ "$_st_rc" -gt 1 ]; then return 2; fi
+	if [ "$_st_rc" -eq 1 ] || [ -z "$_st" ]; then
+		_wp=$(uci show wireless 2>/dev/null) || _wp_rc=$?
+		if [ "$_wp_rc" -ne 0 ] || [ -z "$_wp" ]; then return 2; fi
+		printf '%s\n' "$_wp" | grep -q '^wireless\.mesh_sta=' && return 2
+		return 1
+	fi
+	_dis=$(_mesh_uci_get_committed wireless mesh_sta.disabled 2>/dev/null) || _dis_rc=$?
+	if [ "$_dis_rc" -gt 1 ]; then return 2; fi
+	if [ "$_dis_rc" -eq 0 ] && [ "$_dis" = "1" ]; then return 1; fi
+	_mdev=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null) || _mdev_rc=$?
+	if [ "$_mdev_rc" -gt 1 ]; then return 2; fi
+	if [ "$_mdev_rc" -eq 1 ] || [ -z "$_mdev" ]; then
+		_wp=$(uci show wireless 2>/dev/null) || _wp_rc=$?
+		if [ "$_wp_rc" -ne 0 ] || [ -z "$_wp" ]; then return 2; fi
+		printf '%s\n' "$_wp" | grep -q '^wireless\.mesh_sta\.device=' && return 2
+		return 1
+	fi
+	_rdev=$(get_radio_for_ifname "$_ap" 2>/dev/null || true)
+	[ -n "$_rdev" ] || return 2
+	[ "$_rdev" = "$_mdev" ] || return 1
+	_drv=$(_mesh_radio_drv_type "$_rdev" 2>/dev/null || true)
+	[ -n "$_drv" ] || return 2
+	[ "$_drv" = "mtwifi" ] || return 1
+	return 0
+}
+
 _mesh_scan_wifi_raw() {
 	local _if="${1:-}" _target_ssid="${2:-}" _r="" _dt="" _ap="" _sv="" _mt_lk="${MESH_MTWIFI_SURVEY_LOCK:-/var/lock/doanduy_mtwifi_survey.lock}"
 	[ -n "$_if" ] || return 0
@@ -390,16 +460,49 @@ _mesh_scan_wifi_raw() {
 					;;
 				*) _ap="$_if" ;;
 			esac
-			if [ -d "/sys/class/net/${_ap}" ] && { [ ! -r "/sys/class/net/${_ap}/flags" ] || case "$(cat "/sys/class/net/${_ap}/flags" 2>/dev/null)" in *[13579bdfBDF]) true ;; *) false ;; esac; }; then
-				_sv=$(
+			local _snet="${MESH_SYS_NET:-/sys/class/net/}"
+			_snet="${_snet%/}"
+			if [ -d "${_snet}/${_ap}" ] && { [ ! -r "${_snet}/${_ap}/flags" ] || case "$(cat "${_snet}/${_ap}/flags" 2>/dev/null)" in *[13579bdfBDF]) true ;; *) false ;; esac; }; then
+				local _sv_rc=0 _sl_rc=0 _sv_ok=0 _sw_i=0
+				if [ "${_MT_SURVEY_LOCK_HELD:-0}" = "1" ]; then
+					if [ -n "$_target_ssid" ]; then
+						iwpriv "$_ap" set SiteSurvey="$_target_ssid" >/dev/null 2>&1 && _sv_ok=1
+						[ "$_sv_ok" -eq 1 ] || { iwpriv "$_ap" set SiteSurvey=1 >/dev/null 2>&1 && _sv_ok=1; }
+					else
+						iwpriv "$_ap" set SiteSurvey=1 >/dev/null 2>&1 && _sv_ok=1
+					fi
+					if [ "$_sv_ok" -eq 1 ]; then
+						if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ]; then
+							_sw_i=0
+							while [ "$_sw_i" -lt 5 ]; do
+								_sl_rc=0
+								sleep 1 || _sl_rc=$?
+								if [ "${_mt_aborted:-0}" = "1" ] || [ "$_sl_rc" -ge 128 ]; then
+									[ "$_sl_rc" -ge 128 ] && return "$_sl_rc"
+									return 130
+								fi
+								_sw_i=$((_sw_i + 1))
+							done
+						else
+							_sl_rc=0
+							sleep 2 || _sl_rc=$?
+							if [ "$_sl_rc" -ge 128 ]; then
+								return "$_sl_rc"
+							fi
+						fi
+						_sv=$(iwpriv "$_ap" get_site_survey 2>/dev/null || true)
+					fi
+				else
 					mkdir -p "$(dirname "$_mt_lk")" 2>/dev/null || true
-					(
+					_sv=$( (
 						if command -v flock >/dev/null 2>&1; then
 							_fl_try=0
 							while ! flock -n 9 2>/dev/null; do
 								_fl_try=$((_fl_try + 1))
 								[ "$_fl_try" -ge 6 ] && exit 0
-								sleep 1
+								_sl_rc=0
+								sleep 1 || _sl_rc=$?
+								[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
 							done
 						fi
 						_sv_ok=0
@@ -410,10 +513,28 @@ _mesh_scan_wifi_raw() {
 							iwpriv "$_ap" set SiteSurvey=1 >/dev/null 2>&1 && _sv_ok=1
 						fi
 						[ "$_sv_ok" -eq 1 ] || exit 1
-						sleep 2
+						if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ]; then
+							_sw_i=0
+							while [ "$_sw_i" -lt 5 ]; do
+								_sl_rc=0
+								sleep 1 || _sl_rc=$?
+								if [ "${_mt_aborted:-0}" = "1" ] || [ "$_sl_rc" -ge 128 ]; then
+									[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
+									exit 130
+								fi
+								_sw_i=$((_sw_i + 1))
+							done
+						else
+							_sl_rc=0
+							sleep 2 || _sl_rc=$?
+							[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
+						fi
 						iwpriv "$_ap" get_site_survey 2>/dev/null || exit 1
-					) 9>"$_mt_lk"
-				)
+					) 9>"$_mt_lk" ) || _sv_rc=$?
+					if [ "$_sv_rc" -eq 130 ] || [ "$_sv_rc" -eq 143 ]; then
+						return "$_sv_rc"
+					fi
+				fi
 				if [ -n "$_sv" ]; then
 					printf '%s\n' "$_sv" | awk '
 						/^[0-9]+[ \t]+/ && match($0, /[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}/) {
@@ -436,6 +557,7 @@ _mesh_scan_wifi_raw() {
 				fi
 			fi
 		fi
+		return 0
 	fi
 	case "$_if" in apcli*) return 0 ;; esac
 	if [ -r "/sys/class/net/${_if}/flags" ]; then
@@ -3563,7 +3685,7 @@ parse_iw_scan_mesh() {
 	local _tgt_bss=""
 	[ -n "${MESH_SCAN_TARGET_BSSID:-}" ] && _tgt_bss=$(printf '%s' "$MESH_SCAN_TARGET_BSSID" | tr 'a-z' 'A-Z' | tr -cd '0-9A-F:')
 	[ -n "${MESH_SCAN_EXCLUDE_BSSID:-}" ] && my_macs="${my_macs},$(printf '%s' "$MESH_SCAN_EXCLUDE_BSSID" | tr 'a-z' 'A-Z'),"
-	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
+	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
 		BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
 		function flush_bss() {
 			if ((essid == s1 || essid == s2 || (s3 != "" && essid == s3)) && bssid != "" && index(own, "," bssid ",") == 0) {
@@ -3573,7 +3695,9 @@ parse_iw_scan_mesh() {
 				obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
 				tbon = (tgt != "" && (essid == s1 || essid == s2) && (bssid == tgt || (length(tgt) == 17 && substr(bssid, 1, 14) == substr(tgt, 1, 14)))) ? 10000 : 0
 				tier = (obon > 0 || essid == s1 || essid == s2) ? 1 : 2
-				if (pref_r == "1" && essid == s3 && obon == 0 && tbon == 0) {
+				if (p_t1 == "1" && tier == 1) {
+					sc = 20000 + tbon + obon + wbon + s
+				} else if (pref_r == "1" && essid == s3 && obon == 0 && tbon == 0) {
 					sc = 2000 + wbon + s
 				} else {
 					sc = tbon + obon + ((tier == 1 && s >= -78) ? 1000 : 0) + wbon + s
@@ -3634,34 +3758,194 @@ scan_for_master_mesh() {
 	local _tgt_bss=""
 	[ -n "${MESH_SCAN_TARGET_BSSID:-}" ] && _tgt_bss=$(printf '%s' "$MESH_SCAN_TARGET_BSSID" | tr 'a-z' 'A-Z' | tr -cd '0-9A-F:')
 	[ -n "${MESH_SCAN_EXCLUDE_BSSID:-}" ] && _bl_bss="${_bl_bss}$(printf '%s' "$MESH_SCAN_EXCLUDE_BSSID" | tr 'a-z' 'A-Z'),"
+	local _pend_f="${MESH_APCLI_RESTORE_PENDING_FILE:-/tmp/doanduy_mesh_apcli_restore_pending}" _p_if="" _p_lk="${MESH_MTWIFI_SURVEY_LOCK:-/var/lock/doanduy_mtwifi_survey.lock}"
+	if [ -s "$_pend_f" ] && command -v iwpriv >/dev/null 2>&1 && command -v flock >/dev/null 2>&1; then
+		mkdir -p "$(dirname "$_p_lk")" 2>/dev/null || true
+		(
+			flock -n 9 2>/dev/null || exit 0
+			[ -s "$_pend_f" ] || exit 0
+			_p_if=$(head -n 1 "$_pend_f" 2>/dev/null | tr -cd 'a-z0-9')
+			case "$_p_if" in
+				apcli*)
+					_pa_rc=0
+					_mesh_mtwifi_apcli_restore_allowed "$_p_if" || _pa_rc=$?
+					if [ "$_pa_rc" -eq 0 ]; then
+						if iwpriv "$_p_if" set ApCliEnable=1 >/dev/null 2>&1 && iwpriv "$_p_if" set ApCliAutoConnect=3 >/dev/null 2>&1; then
+							rm -f "$_pend_f" 2>/dev/null || true
+						fi
+					elif [ "$_pa_rc" -eq 1 ]; then
+						rm -f "$_pend_f" 2>/dev/null || true
+					fi
+					;;
+				*) rm -f "$_pend_f" 2>/dev/null || true ;;
+			esac
+		) 9>"$_p_lk"
+	fi
 
 	for w_if in $cand_ifs; do
 		[ -n "$w_if" ] || continue
 		raw=""
 		best_line=""
-		raw=$(_mesh_scan_wifi_raw "$w_if" "$CFG_SSID")
-		if [ -n "$relay_ssid" ]; then
-			local _need_rel_scan=0 _best_t1_sig=""
-			if [ "$CFG_PREFER_RELAY" = "1" ] || ! printf '%s\n' "$raw" | grep -Fq "ESSID: \"${CFG_SSID}\""; then
-				_need_rel_scan=1
-			else
-				_best_t1_sig=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" '
-					BEGIN { b=-999; es=""; sig=-95 }
-					function fl(){ if (es==s1 && sig+0>b) b=sig+0 }
-					/^Cell /{ fl(); es=""; sig=-95 }
-					/ESSID:/{ p=index($0,"\""); if(p>0){ r=substr($0,p+1); q=index(r,"\""); if(q>0) es=substr(r,1,q-1) } }
-					/Signal:/{ for(i=1;i<=NF;i++) if($i=="Signal:"){ sig=$(i+1); gsub(/[^0-9-]/,"",sig) } }
-					END{ fl(); if(b>-999) print b }')
-				[ -z "$_best_t1_sig" ] || [ "$_best_t1_sig" -lt -75 ] 2>/dev/null && _need_rel_scan=1
+		local _q_apcli="" _mt_lk="${MESH_MTWIFI_SURVEY_LOCK:-/var/lock/doanduy_mtwifi_survey.lock}" _raw_rc=0
+		if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ] && [ "${_MT_SURVEY_LOCK_HELD:-0}" != "1" ]; then
+			_q_apcli=$(_mesh_mtwifi_resolve_recovery_apcli "$w_if" 2>/dev/null || true)
+		fi
+		if [ -n "$_q_apcli" ]; then
+			mkdir -p "$(dirname "$_mt_lk")" 2>/dev/null || true
+			raw=$(
+				(
+					_mt_quiesced=0
+					_mt_aborted=0
+					_mt_restore_apcli() {
+						[ "${_mt_quiesced:-0}" = "1" ] || return 0
+						_rt=0; _en_ok=0; _ac_ok=0
+						while [ "$_rt" -lt 3 ]; do
+							_ra_rc=0
+							_mesh_mtwifi_apcli_restore_allowed "$_q_apcli" || _ra_rc=$?
+							if [ "$_ra_rc" -eq 1 ]; then
+								_mt_quiesced=0
+								rm -f "$_pend_f" 2>/dev/null || true
+								return 0
+							elif [ "$_ra_rc" -ge 2 ]; then
+								_rt=$((_rt + 1))
+								[ "$_rt" -lt 3 ] && sleep 1
+								continue
+							fi
+							[ "$_en_ok" -eq 1 ] || { iwpriv "$_q_apcli" set ApCliEnable=1 >/dev/null 2>&1 && _en_ok=1; }
+							[ "$_ac_ok" -eq 1 ] || { iwpriv "$_q_apcli" set ApCliAutoConnect=3 >/dev/null 2>&1 && _ac_ok=1; }
+							if [ "$_en_ok" -eq 1 ] && [ "$_ac_ok" -eq 1 ]; then
+								_mt_quiesced=0
+								rm -f "$_pend_f" 2>/dev/null || true
+								return 0
+							fi
+							_rt=$((_rt + 1))
+							[ "$_rt" -lt 3 ] && sleep 1
+						done
+						_mt_quiesced=0
+						printf '%s\n' "$_q_apcli" > "$_pend_f" 2>/dev/null || true
+						if command -v log_mesh >/dev/null 2>&1; then
+							log_mesh "WARN: Khôi phục $_q_apcli thất bại (en=$_en_ok ac=$_ac_ok) -> giữ cờ pending $_pend_f"
+						elif command -v logger >/dev/null 2>&1; then
+							logger -t doanduy-mesh "WARN: restore $_q_apcli failed (en=$_en_ok ac=$_ac_ok)" 2>/dev/null || true
+						fi
+						return 0
+					}
+					trap '_mt_restore_apcli' EXIT
+					trap '_mt_aborted=1; _mt_restore_apcli; trap - EXIT; trap - INT; trap - TERM; exit 130' INT
+					trap '_mt_aborted=1; _mt_restore_apcli; trap - EXIT; trap - INT; trap - TERM; exit 143' TERM
+					_fl_try=0
+					while ! flock -n 9 2>/dev/null; do
+						_fl_try=$((_fl_try + 1))
+						[ "$_fl_try" -ge 6 ] && exit 0
+						_sl_rc=0
+						sleep 1 || _sl_rc=$?
+						[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
+					done
+					_re_apcli=$(_mesh_mtwifi_resolve_recovery_apcli "$w_if" 2>/dev/null || true)
+					_q_quiesce_active=0
+					if [ -n "$_re_apcli" ] && [ "$_re_apcli" = "$_q_apcli" ]; then
+						printf '%s\n' "$_q_apcli" > "$_pend_f" 2>/dev/null || true
+						_mt_quiesced=1
+						_q_ac0_ok=0; _q_en0_ok=0
+						iwpriv "$_q_apcli" set ApCliAutoConnect=0 >/dev/null 2>&1 && _q_ac0_ok=1
+						[ "${_mt_aborted:-0}" = "1" ] && exit 130
+						iwpriv "$_q_apcli" set ApCliEnable=0 >/dev/null 2>&1 && _q_en0_ok=1
+						[ "${_mt_aborted:-0}" = "1" ] && exit 130
+						if [ "$_q_ac0_ok" -eq 1 ] || [ "$_q_en0_ok" -eq 1 ]; then
+							_q_quiesce_active=1
+							_sl_rc=0
+							sleep 1 || _sl_rc=$?
+							[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
+						else
+							_mt_quiesced=0
+							rm -f "$_pend_f" 2>/dev/null || true
+						fi
+					fi
+					[ "${_mt_aborted:-0}" = "1" ] && exit 130
+					_MT_SURVEY_LOCK_HELD=1
+					_q_rc=0
+					_q_raw=$(MESH_MTWIFI_RECOVERY_QUIESCE="$_q_quiesce_active" _mesh_scan_wifi_raw "$w_if" "$CFG_SSID") || _q_rc=$?
+					if [ "$_q_rc" -eq 130 ] || [ "$_q_rc" -eq 143 ] || [ "${_mt_aborted:-0}" = "1" ]; then
+						exit "${_q_rc:-130}"
+					fi
+					if [ -n "$relay_ssid" ]; then
+						_q_need_rel=0
+						_q_live_t1=$(printf '%s\n' "$_q_raw" | awk -v s1="$CFG_SSID" -v own="$my_macs" -v bl="$_bl_bss" '
+							BEGIN{ hit=0; bss=""; es="" }
+							function fl(){ if (es==s1 && bss!="" && index(own,","bss",")==0 && index(bl,","bss",")==0) hit=1 }
+							/^Cell /{ fl(); bss=toupper($NF); es="" }
+							/ESSID:/{ p=index($0,"\""); if(p>0){ r=substr($0,p+1); q=index(r,"\""); if(q>0) es=substr(r,1,q-1) } }
+							END{ fl(); print hit }')
+						if [ "${MESH_SCAN_PREFER_LIVE_TIER1:-0}" = "1" ]; then
+							[ "$_q_live_t1" = "1" ] || _q_need_rel=1
+						elif [ "$CFG_PREFER_RELAY" = "1" ] || [ "$_q_live_t1" != "1" ]; then
+							_q_need_rel=1
+						else
+							_q_t1_sig=$(printf '%s\n' "$_q_raw" | awk -v s1="$CFG_SSID" '
+								BEGIN { b=-999; es=""; sig=-95 }
+								function fl(){ if (es==s1 && sig+0>b) b=sig+0 }
+								/^Cell /{ fl(); es=""; sig=-95 }
+								/ESSID:/{ p=index($0,"\""); if(p>0){ r=substr($0,p+1); q=index(r,"\""); if(q>0) es=substr(r,1,q-1) } }
+								/Signal:/{ for(i=1;i<=NF;i++) if($i=="Signal:"){ sig=$(i+1); gsub(/[^0-9-]/,"",sig) } }
+								END{ fl(); if(b>-999) print b }')
+							[ -z "$_q_t1_sig" ] || [ "$_q_t1_sig" -lt -75 ] 2>/dev/null && _q_need_rel=1
+						fi
+						if [ "$_q_need_rel" = "1" ] && [ "${_mt_aborted:-0}" != "1" ]; then
+							_q_rc=0
+							_q_rel=$(MESH_MTWIFI_RECOVERY_QUIESCE="$_q_quiesce_active" _mesh_scan_wifi_raw "$w_if" "$relay_ssid") || _q_rc=$?
+							if [ "$_q_rc" -eq 130 ] || [ "$_q_rc" -eq 143 ] || [ "${_mt_aborted:-0}" = "1" ]; then
+								exit "${_q_rc:-130}"
+							fi
+							[ -n "$_q_rel" ] && _q_raw="${_q_raw}
+${_q_rel}"
+						fi
+					fi
+					[ -n "$_q_raw" ] && printf '%s\n' "$_q_raw"
+				) 9>"$_mt_lk"
+			) || _raw_rc=$?
+			if [ "$_raw_rc" -eq 130 ] || [ "$_raw_rc" -eq 143 ]; then
+				return "$_raw_rc"
 			fi
-			if [ "$_need_rel_scan" = "1" ]; then
-				_raw_rel=$(_mesh_scan_wifi_raw "$w_if" "$relay_ssid")
-				[ -n "$_raw_rel" ] && raw="${raw}
+		else
+			raw=$(_mesh_scan_wifi_raw "$w_if" "$CFG_SSID") || _raw_rc=$?
+			if [ "$_raw_rc" -eq 130 ] || [ "$_raw_rc" -eq 143 ]; then
+				return "$_raw_rc"
+			fi
+			if [ -n "$relay_ssid" ]; then
+				local _need_rel_scan=0 _best_t1_sig="" _live_t1=0
+				_live_t1=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v own="$my_macs" -v bl="$_bl_bss" '
+					BEGIN{ hit=0; bss=""; es="" }
+					function fl(){ if (es==s1 && bss!="" && index(own,","bss",")==0 && index(bl,","bss",")==0) hit=1 }
+					/^Cell /{ fl(); bss=toupper($NF); es="" }
+					/ESSID:/{ p=index($0,"\""); if(p>0){ r=substr($0,p+1); q=index(r,"\""); if(q>0) es=substr(r,1,q-1) } }
+					END{ fl(); print hit }')
+				if [ "${MESH_SCAN_PREFER_LIVE_TIER1:-0}" = "1" ]; then
+					[ "$_live_t1" = "1" ] || _need_rel_scan=1
+				elif [ "$CFG_PREFER_RELAY" = "1" ] || [ "$_live_t1" != "1" ]; then
+					_need_rel_scan=1
+				else
+					_best_t1_sig=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" '
+						BEGIN { b=-999; es=""; sig=-95 }
+						function fl(){ if (es==s1 && sig+0>b) b=sig+0 }
+						/^Cell /{ fl(); es=""; sig=-95 }
+						/ESSID:/{ p=index($0,"\""); if(p>0){ r=substr($0,p+1); q=index(r,"\""); if(q>0) es=substr(r,1,q-1) } }
+						/Signal:/{ for(i=1;i<=NF;i++) if($i=="Signal:"){ sig=$(i+1); gsub(/[^0-9-]/,"",sig) } }
+						END{ fl(); if(b>-999) print b }')
+					[ -z "$_best_t1_sig" ] || [ "$_best_t1_sig" -lt -75 ] 2>/dev/null && _need_rel_scan=1
+				fi
+				if [ "$_need_rel_scan" = "1" ]; then
+					_raw_rc=0
+					_raw_rel=$(_mesh_scan_wifi_raw "$w_if" "$relay_ssid") || _raw_rc=$?
+					if [ "$_raw_rc" -eq 130 ] || [ "$_raw_rc" -eq 143 ]; then
+						return "$_raw_rc"
+					fi
+					[ -n "$_raw_rel" ] && raw="${raw}
 ${_raw_rel}"
+				fi
 			fi
 		fi
 		if [ -n "$raw" ]; then
-			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
+			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
 				BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
 				function flush_cell() {
 					if ((essid == s1 || essid == s2 || (s3 != "" && essid == s3)) && bssid != "" && index(own, "," bssid ",") == 0 && index(bl, "," bssid ",") == 0) {
@@ -3671,7 +3955,9 @@ ${_raw_rel}"
 						obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
 						tbon = (tgt != "" && (essid == s1 || essid == s2) && (bssid == tgt || (length(tgt) == 17 && substr(bssid, 1, 14) == substr(tgt, 1, 14)))) ? 10000 : 0
 						tier = (obon > 0 || essid == s1 || essid == s2) ? 1 : 2
-						if (pref_r == "1" && essid == s3 && obon == 0 && tbon == 0) {
+						if (p_t1 == "1" && tier == 1) {
+							sc = 20000 + tbon + obon + wbon + s
+						} else if (pref_r == "1" && essid == s3 && obon == 0 && tbon == 0) {
 							sc = 2000 + wbon + s
 						} else {
 							sc = tbon + obon + ((tier == 1 && s >= -78) ? 1000 : 0) + wbon + s
@@ -3748,7 +4034,9 @@ ${_raw_iw_rel}"
 	else
 		b_ch=$(printf '%s' "$best_out" | cut -d'|' -f2)
 		b_tier=$(printf '%s' "$best_out" | cut -d'|' -f5)
-		if { [ "$scan_5g_ok" != "1" ] || [ "$empty_5g_fb" = "1" ]; } && { [ "${b_ch:-0}" -ge 149 ] 2>/dev/null || { [ "$CFG_PREFER_RELAY" != "1" ] && [ "${b_tier:-2}" != "1" ]; }; }; then
+		local _eff_pref_r_fb="$CFG_PREFER_RELAY"
+		[ "${MESH_SCAN_PREFER_LIVE_TIER1:-0}" = "1" ] && _eff_pref_r_fb="0"
+		if { [ "$scan_5g_ok" != "1" ] || [ "$empty_5g_fb" = "1" ]; } && { [ "${b_ch:-0}" -ge 149 ] 2>/dev/null || { [ "$_eff_pref_r_fb" != "1" ] && [ "${b_tier:-2}" != "1" ]; }; }; then
 			need_fb=1
 		fi
 	fi
@@ -14345,6 +14633,7 @@ reconcile_once() {
 			command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 		fi
 		if [ "$up_ok" = "1" ]; then
+			rm -f /tmp/doanduy_mesh_fb_reload_pending /tmp/doanduy_mesh_failover_ts 2>/dev/null || true
 			if { [ "${CFG_DONOR_UPLINK:-0}" = "1" ] || { command -v _mesh_is_donor_enabled >/dev/null 2>&1 && _mesh_is_donor_enabled "node"; }; } && { _mesh_is_l2_mode_active || [ ! -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ]; }; then
 				command -v _mesh_sync_node_donor_uplink >/dev/null 2>&1 && _mesh_sync_node_donor_uplink || true
 			else
@@ -14620,6 +14909,16 @@ reconcile_once() {
 					[ "$(awk -v n="$_dp_now" -v b="$_dp_cur_bss" 'toupper($1)==b && $2+0>n {print 1; exit}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true)" = "1" ] && _dp_bl=1
 				fi
 				[ "$CFG_PREFER_RELAY" = "1" ] && [ "$_dp_cur_ssid" != "${CFG_SSID}_R" ] && _dp_prefr=1
+				local _prev_pr=""
+				[ -r /tmp/doanduy_mesh_last_pref_r ] && _prev_pr=$(tr -cd '0-9' < /tmp/doanduy_mesh_last_pref_r 2>/dev/null || true)
+				printf '%s\n' "$CFG_PREFER_RELAY" > /tmp/doanduy_mesh_last_pref_r 2>/dev/null || true
+				if [ "$_prev_pr" = "1" ] && [ "$CFG_PREFER_RELAY" != "1" ] && [ "$_dp_cur_ssid" = "${CFG_SSID}_R" ]; then
+					: > /tmp/doanduy_mesh_unrel_bypass 2>/dev/null || true
+					rm -f /tmp/doanduy_mesh_unrel_scan_ts /tmp/doanduy_mesh_unrel_cand 2>/dev/null || true
+				fi
+				if [ "$CFG_PREFER_RELAY" = "1" ] || [ "$_dp_cur_ssid" != "${CFG_SSID}_R" ]; then
+					rm -f /tmp/doanduy_mesh_unrel_cand /tmp/doanduy_mesh_unrel_bypass 2>/dev/null || true
+				fi
 				if [ "$_dp_bl" = "0" ] && printf '%s' "$_dp_cur_sig" | grep -qE '^-[0-9]+$' && [ "$_dp_cur_sig" -lt -80 ] 2>/dev/null && [ "$_dp_cur_sig" -gt -115 ] 2>/dev/null; then
 					_dp_wcnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_weak_sig_cnt 2>/dev/null || echo 0)
 					_dp_wcnt=$(( ${_dp_wcnt:-0} + 1 ))
@@ -14665,6 +14964,60 @@ reconcile_once() {
 									refresh_status_cache
 									return 0
 								fi
+							fi
+						fi
+					fi
+				elif [ "$CFG_PREFER_RELAY" != "1" ] && [ -n "$CFG_SSID" ] && [ "$_dp_cur_ssid" = "${CFG_SSID}_R" ]; then
+					# Dynamic Path _dp_unrel: prefer_relay=0 on Relay _R returns to strong Tier-1 Primary with hysteresis & 2 consecutive scans
+					local _ur_now=0 _ur_rlast=0 _ur_last=0 _ur_int=180 _ur_qual=0 _ur_bss="" _ur_bl=0 _ur_ok_sig=0 _ur_pc="" _ur_pbss="" _ur_pts=0
+					_ur_now=$(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || mono_now)
+					_ur_rlast=0
+					[ -r /tmp/doanduy_mesh_roam_ts ] && _ur_rlast=$(tr -cd '0-9' < /tmp/doanduy_mesh_roam_ts 2>/dev/null || echo 0)
+					[ -n "$_ur_rlast" ] || _ur_rlast=0
+					if [ -f /tmp/doanduy_mesh_unrel_bypass ] || [ "$_ur_rlast" -eq 0 ] || [ "$_ur_now" -lt "$_ur_rlast" ] || [ $((_ur_now - _ur_rlast)) -ge 300 ]; then
+						{ [ -f /tmp/doanduy_mesh_unrel_cand ] || [ -f /tmp/doanduy_mesh_unrel_bypass ]; } && _ur_int=20
+						_ur_last=$(cat /tmp/doanduy_mesh_unrel_scan_ts 2>/dev/null | tr -cd '0-9' || echo 0)
+						[ -n "$_ur_last" ] || _ur_last=0
+						if [ "$_ur_now" -lt "$_ur_last" ] || [ $((_ur_now - _ur_last)) -ge "$_ur_int" ]; then
+							printf '%s\n' "$_ur_now" > /tmp/doanduy_mesh_unrel_scan_ts 2>/dev/null || true
+							if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 scan_for_master_mesh; then
+								_ur_bss=$(printf '%s' "${FOUND_MESH_BSSID:-}" | tr 'a-z' 'A-Z')
+								if [ "${FOUND_MESH_TIER:-2}" = "1" ] && [ "${FOUND_MESH_SSID:-}" = "$CFG_SSID" ] && printf '%s' "$_ur_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' && [ "$_ur_bss" != "$_dp_cur_bss" ]; then
+									if [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+										[ "$(awk -v n="$_ur_now" -v b="$_ur_bss" 'toupper($1)==b && $2+0>n {print 1; exit}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true)" = "1" ] && _ur_bl=1
+									fi
+									if [ "$_ur_bl" = "0" ] && printf '%s' "${FOUND_MESH_SIG:-}" | grep -qE '^-[0-9]+$' && [ "$FOUND_MESH_SIG" -ge -75 ] 2>/dev/null; then
+										if printf '%s' "$_dp_cur_sig" | grep -qE '^-[0-9]+$' && [ "$_dp_cur_sig" -gt -115 ] 2>/dev/null; then
+											if [ "$FOUND_MESH_SIG" -ge $(( _dp_cur_sig - 10 )) ] 2>/dev/null && { [ "$_dp_cur_sig" -lt -60 ] 2>/dev/null || [ "$FOUND_MESH_SIG" -ge -70 ] 2>/dev/null; }; then
+												_ur_ok_sig=1
+											fi
+										elif [ "$FOUND_MESH_SIG" -ge -70 ] 2>/dev/null; then
+											_ur_ok_sig=1
+										fi
+										[ "$_ur_ok_sig" = "1" ] && _ur_qual=1
+									fi
+								fi
+							fi
+							if [ "$_ur_qual" = "1" ]; then
+								_ur_pc=$(cat /tmp/doanduy_mesh_unrel_cand 2>/dev/null || true)
+								_ur_pbss=${_ur_pc%%|*}
+								_ur_pts=${_ur_pc#*|}
+								case "$_ur_pts" in ''|*[!0-9]*) _ur_pts=0 ;; esac
+								if [ "$_ur_pbss" = "$_ur_bss" ] && [ "$_ur_pts" -gt 0 ] && [ "$_ur_now" -ge "$_ur_pts" ] && [ $((_ur_now - _ur_pts)) -le 120 ]; then
+									if is_epoch_current "$my_epoch"; then
+										log_mesh "Dynamic Path (prefer_relay=0): 2 lần quét xác nhận Router Chính ${FOUND_MESH_SSID} (${_ur_bss}, ${FOUND_MESH_SIG} dBm) -> Quay về Tầng 1!"
+										if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$_ur_bss" "$FOUND_MESH_RADIO" "1"; then
+											printf '%s\n' "$_ur_now" > /tmp/doanduy_mesh_roam_ts 2>/dev/null || true
+											rm -f /tmp/doanduy_mesh_unrel_cand /tmp/doanduy_mesh_unrel_bypass /tmp/doanduy_mesh_weak_sig_cnt 2>/dev/null || true
+											refresh_status_cache
+											return 0
+										fi
+									fi
+								else
+									printf '%s|%s\n' "$_ur_bss" "$_ur_now" > /tmp/doanduy_mesh_unrel_cand 2>/dev/null || true
+								fi
+							else
+								rm -f /tmp/doanduy_mesh_unrel_cand /tmp/doanduy_mesh_unrel_bypass 2>/dev/null || true
 							fi
 						fi
 					fi
@@ -14721,6 +15074,7 @@ reconcile_once() {
 				fi
 			fi
 		else
+			rm -f /tmp/doanduy_mesh_unrel_cand /tmp/doanduy_mesh_unrel_bypass 2>/dev/null || true
 			is_epoch_current "$my_epoch" || return 0
 			local wired_up_dev wired_car=1 wired_timeout=210 _n_paired="" _last_nudge=0 _cur_sb="" _cur_sr="" _cur_sc=""
 			_n_paired=$(_mesh_uci_get_committed "$MESH_UCI" mesh.pairing_history 2>/dev/null || true)
@@ -14872,15 +15226,28 @@ reconcile_once() {
 							_bl_added=1
 						fi
 						if command -v _mesh_try_join_onboarding >/dev/null 2>&1; then _mesh_try_join_onboarding || true; fi
-						if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh; then
+						local _ff_cur_ss="" _ff_pft1=0 _ff_rc=0
+						_ff_cur_ss=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+						[ -n "$CFG_SSID" ] && [ "$_ff_cur_ss" = "${CFG_SSID}_R" ] && _ff_pft1=1
+						MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1="$_ff_pft1" scan_for_master_mesh || _ff_rc=$?
+						if [ "$_ff_rc" -eq 130 ] || [ "$_ff_rc" -eq 143 ]; then
+							if [ "$_bl_added" = "1" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+								grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+								mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+							fi
+							return "$_ff_rc"
+						fi
+						if [ "$_ff_rc" -eq 0 ]; then
 							_cur_sb=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
 							_cur_sr=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
 							_cur_sc=$([ -n "$_cur_sr" ] && _mesh_uci_get_committed wireless "${_cur_sr}.channel" 2>/dev/null || true)
 							if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.key 2>/dev/null || true)" != "$CFG_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)" != "$FOUND_MESH_SSID" ] || { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; }; then
-								log_mesh "Fast Failover (${elapsed}s): tự chuyển sang node Mesh sống ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
-								if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
-									rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
-									_switched=1
+								if is_epoch_current "$my_epoch"; then
+									log_mesh "Fast Failover (${elapsed}s): tự chuyển sang node Mesh sống ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
+									if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
+										rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_fb_reload_pending
+										_switched=1
+									fi
 								fi
 							fi
 						fi
@@ -14893,10 +15260,49 @@ reconcile_once() {
 								rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
 							fi
 						fi
-						if [ "$elapsed" -gt 30 ] && _mesh_is_l2_mode_active && [ "$_switched" = "0" ] && [ -n "$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null || true)" ]; then
-							if _mesh_wops_emit "delete mesh_sta.bssid"; then
-								log_mesh "Mất kết nối Controller ${elapsed}s (>30s) -> Tự gỡ ghim BSSID trên mesh_sta để tự động roam sang Master tạm thời!"
-								safe_wifi_reload 0
+						if [ "$elapsed" -gt 30 ] && [ -z "$wired_up_dev" ] && _mesh_is_l2_mode_active && [ "$_switched" = "0" ] && [ -n "$CFG_SSID" ]; then
+							local _fb_bss="" _fb_ssid="" _fb_pend="/tmp/doanduy_mesh_fb_reload_pending" _fb_wops="" _fb_need_commit=0 _fb_commit_ok=1
+							_fb_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null || true)
+							_fb_ssid=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+							if [ "$_fb_ssid" = "$CFG_SSID" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ]; then
+								if [ -n "$_fb_bss" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ] || [ -f "$_fb_pend" ]; then
+									local _fb_still_down=1
+									if [ -n "${_l2_ugw:-}" ] && [ -n "${up_dev:-}" ] && ping -c 1 -W 1 -I "$up_dev" "$_l2_ugw" >/dev/null 2>&1; then
+										_fb_still_down=0
+									elif ping -c 1 -W 1 -I "${_l2_ldev:-br-lan}" "${up_gw:-192.168.1.1}" >/dev/null 2>&1; then
+										_fb_still_down=0
+									fi
+									if [ "$_fb_still_down" = "1" ] && is_epoch_current "$my_epoch"; then
+										if [ -n "$_fb_bss" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ]; then
+											_fb_need_commit=1
+											_fb_commit_ok=0
+											_fb_wops=$(_mesh_wops_begin)
+											if [ -n "$_fb_wops" ] && [ -f "$_fb_wops" ] && [ -w "$_fb_wops" ]; then
+												{
+													[ -n "$_fb_bss" ] && printf 'delete mesh_sta.bssid\n'
+													[ "$_fb_ssid" = "${CFG_SSID}_R" ] && printf 'set mesh_sta.ssid=%s\n' "$CFG_SSID"
+												} > "$_fb_wops"
+												if is_epoch_current "$my_epoch" && _mesh_wops_commit "$_fb_wops"; then
+													_fb_commit_ok=1
+													: > "$_fb_pend" 2>/dev/null || true
+												else
+													rm -f "$_fb_wops" 2>/dev/null || true
+												fi
+											fi
+										fi
+										if [ "$_fb_commit_ok" = "1" ] && [ -f "$_fb_pend" ] && is_epoch_current "$my_epoch"; then
+											if safe_wifi_reload_sync; then
+												rm -f "$_fb_pend" 2>/dev/null || true
+												echo "$now_s" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
+												log_mesh "Mất kết nối Controller ${elapsed}s (>30s) -> Đã gỡ ghim BSSID / đặt lại SSID=${CFG_SSID} và nạp lại Wi-Fi để tự roam!"
+											else
+												log_mesh "WARN Mất kết nối ${elapsed}s: safe_wifi_reload_sync thất bại -> giữ cờ retry vòng sau."
+											fi
+										fi
+									fi
+								fi
+							else
+								rm -f "$_fb_pend" 2>/dev/null || true
 							fi
 						fi
 					fi
