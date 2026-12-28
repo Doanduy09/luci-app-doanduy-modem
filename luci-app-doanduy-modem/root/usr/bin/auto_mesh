@@ -3722,11 +3722,21 @@ parse_iw_scan_mesh() {
 	local _tgt_bss=""
 	[ -n "${MESH_SCAN_TARGET_BSSID:-}" ] && _tgt_bss=$(printf '%s' "$MESH_SCAN_TARGET_BSSID" | tr 'a-z' 'A-Z' | tr -cd '0-9A-F:')
 	[ -n "${MESH_SCAN_EXCLUDE_BSSID:-}" ] && my_macs="${my_macs},$(printf '%s' "$MESH_SCAN_EXCLUDE_BSSID" | tr 'a-z' 'A-Z'),"
-	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v allow_hid="${MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID:-0}" -v has_key="$([ -n "${CFG_KEY:-}" ] && echo 1 || echo 0)" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
-		BEGIN { best_score=-9999; bssid=""; essid=""; is_hid=0; chan=""; sig=-95; has_wpa_rsn=0 }
+	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v allow_hid="${MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID:-0}" -v has_key="$([ -n "${CFG_KEY:-}" ] && echo 1 || echo 0)" -v max_age="${MESH_SCAN_MAX_SEEN_MS:-}" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
+		BEGIN { best_score=-9999; bssid=""; essid=""; seen_ssid=0; is_hid=0; chan=""; freq_mhz=0; sig=-95; has_wpa_rsn=0; has_priv=0; age_ms=-1 }
 		function flush_bss() {
+			if (max_age != "") {
+				if (age_ms < 0 || age_ms > max_age + 0) return
+				if (!((has_key == "1" && has_wpa_rsn == 1) || (has_key == "0" && has_wpa_rsn == 0 && has_priv == 0))) return
+			}
+			if (chan == "" && freq_mhz > 0) {
+				if (freq_mhz == 2484) chan = "14"
+				else if (freq_mhz >= 2412 && freq_mhz <= 2472) chan = sprintf("%d", int((freq_mhz - 2407) / 5))
+				else if (freq_mhz >= 5180 && freq_mhz <= 5885) chan = sprintf("%d", int((freq_mhz - 5000) / 5))
+				else if (freq_mhz >= 5955 && freq_mhz <= 7115) chan = sprintf("%d", int((freq_mhz - 5950) / 5))
+			}
 			eff_es = essid
-			if (allow_hid == "1" && eff_es == "" && is_hid == 1 && (has_key == "0" || has_wpa_rsn == 1)) {
+			if (allow_hid == "1" && eff_es == "" && (is_hid == 1 || (seen_ssid == 0 && (chan != "" || freq_mhz > 0) && max_age != "" && age_ms >= 0 && age_ms <= max_age + 0)) && ((has_key == "1" && has_wpa_rsn == 1) || (has_key == "0" && has_wpa_rsn == 0 && has_priv == 0))) {
 				if (length(tgt) == 17) {
 					if (bssid == tgt) eff_es = s1
 				} else if (length(ob) == 17 && bssid == ob) {
@@ -3753,15 +3763,33 @@ parse_iw_scan_mesh() {
 				}
 			}
 		}
-		/^BSS / { flush_bss(); split($2, a, "("); bssid=toupper(a[1]); essid=""; is_hid=0; chan=""; sig=-95; has_wpa_rsn=0 }
+		/^BSS / { flush_bss(); split($2, a, "("); bssid=toupper(a[1]); essid=""; seen_ssid=0; is_hid=0; chan=""; freq_mhz=0; sig=-95; has_wpa_rsn=0; has_priv=0; age_ms=-1 }
+		/^[[:space:]]*capability:.*Privacy/ { has_priv=1 }
+		/^[[:space:]]*freq:[[:space:]]*/ { freq_mhz = int($2 + 0) }
+		/^[[:space:]]*last seen:[[:space:]]*/ {
+			ls = $0
+			sub(/^[[:space:]]*last seen:[[:space:]]*/, "", ls)
+			sub(/[[:space:]]*ago[[:space:]]*$/, "", ls)
+			if (ls ~ /^[0-9]+(\.[0-9]+)?[[:space:]]*ms$/) {
+				sub(/[[:space:]]*ms$/, "", ls)
+				age_ms = int((ls + 0) + 0.5)
+			} else if (ls ~ /^[0-9]+(\.[0-9]+)?[[:space:]]*s$/) {
+				sub(/[[:space:]]*s$/, "", ls)
+				age_ms = int((ls + 0) * 1000 + 0.5)
+			} else {
+				age_ms = -1
+			}
+		}
 		/^[[:space:]]*(RSN|WPA):/ { has_wpa_rsn=1 }
-		/^[[:space:]]*SSID:[[:space:]]*$/ { essid=""; is_hid=1; next }
+		/^[[:space:]]*SSID:[[:space:]]*$/ { seen_ssid=1; essid=""; is_hid=1; next }
 		/^[[:space:]]*SSID: / {
+			seen_ssid=1
 			raw_es = $0
 			sub(/^[[:space:]]*SSID:[[:space:]]*/, "", raw_es)
 			if (raw_es == "" || raw_es ~ /^(\\x00)+$/) { essid=""; is_hid=1 }
 			else { essid=raw_es; is_hid=0 }
 		}
+		/DS Parameter set: channel / { if (chan == "") { chan=$NF; gsub(/[^0-9]/, "", chan) } }
 		/primary channel:/ { chan=$NF; gsub(/[^0-9]/, "", chan) }
 		/^[[:space:]]*signal:/ { sig=$2; sub(/\..*/, "", sig) }
 		END { flush_bss(); if (best_out != "") print best_out }
@@ -4123,6 +4151,26 @@ ${_raw_rel}"
 					raw="${raw}
 ${_raw_iw_rel}"
 					best_line=$(printf '%s\n' "$_raw_iw_rel" | parse_iw_scan_mesh "$relay_ssid" "$my_macs")
+				fi
+			fi
+		fi
+
+		if [ "${MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID:-0}" = "1" ] && ! { [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ] && [ "$_mt_is_mtwifi" = "1" ]; } && command -v iw >/dev/null 2>&1 && [ -d "${MESH_SYS_NET:-/sys/class/net}/$w_if" ]; then
+			local _cur_bl_bss=""
+			[ -n "$best_line" ] && _cur_bl_bss=$(printf '%s' "$best_line" | cut -d'|' -f3 | tr 'a-z' 'A-Z')
+			if [ -z "$best_line" ] || { [ -n "$_tgt_bss" ] && [ "$_cur_bl_bss" != "$_tgt_bss" ]; }; then
+				local _raw_iw_dump="" _dump_bl="" _dump_sc="" _cur_sc=""
+				_raw_iw_dump=$(iw dev "$w_if" scan dump 2>/dev/null || true)
+				if [ -n "$_raw_iw_dump" ]; then
+					_dump_bl=$(printf '%s\n' "$_raw_iw_dump" | MESH_SCAN_MAX_SEEN_MS="${MESH_SCAN_DUMP_MAX_SEEN_MS:-15000}" parse_iw_scan_mesh "$relay_ssid" "$my_macs")
+					if [ -n "$_dump_bl" ]; then
+						_dump_sc=$(printf '%s' "$_dump_bl" | cut -d'|' -f6)
+						_cur_sc=$([ -n "$best_line" ] && printf '%s' "$best_line" | cut -d'|' -f6 || echo -9999)
+						if [ -z "$best_line" ] || [ "${_dump_sc:--9999}" -gt "${_cur_sc:--9999}" ] 2>/dev/null; then
+							best_line="$_dump_bl"
+							raw="$_raw_iw_dump"
+						fi
+					fi
 				fi
 			fi
 		fi

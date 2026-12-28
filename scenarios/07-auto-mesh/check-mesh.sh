@@ -4341,7 +4341,7 @@ Cell 06 - Address: AA:BB:CC:DD:EE:11
 	  Encryption: none
 EOF_C5
 if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
-# 6) parse_iw_scan_mesh: SSID \x00\x00\x00 + RSN -> MATCHES; Privacy-only/missing/open/mixed-NUL/missing-SSID -> REJECTED!
+# 6) parse_iw_scan_mesh: SSID \x00\x00\x00 + RSN -> MATCHES; omitted-SSID ath11k dump with freq/chan + RSN -> MATCHES; truncated stub/open/WEP/mixed-NUL/key-mismatch -> REJECTED!
 _iw_ok=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tDS Parameter set: channel 36\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
 [ -n "$_iw_ok" ]
 printf '%s' "$_iw_ok" | grep -q '^DOANDUY_MESH|36|AA:BB:CC:DD:EE:11|-24|1|'
@@ -4349,8 +4349,16 @@ _iw_open=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tc
 [ -z "$_iw_open" ]
 _iw_wep=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tprimary channel: 36\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
 [ -z "$_iw_wep" ]
-_iw_noss=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
-[ -z "$_iw_noss" ]
+_iw_noss_ath=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tfreq: 5180.0\n\tsignal: -22.00 dBm\n\tlast seen: 80 ms ago\n\tRSN:\n\t\t * primary channel: 36\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 MESH_SCAN_MAX_SEEN_MS=15000 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+printf '%s' "$_iw_noss_ath" | grep -q '^DOANDUY_MESH|36|AA:BB:CC:DD:EE:11|-22|1|'
+_iw_noss_noage=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tfreq: 5180.0\n\tsignal: -22.00 dBm\n\tlast seen: 80 ms ago\n\tRSN:\n\t\t * primary channel: 36\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_noss_noage" ]
+_iw_open_wep=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tfreq: 5180.0\n\tcapability: ESS Privacy\n\tsignal: -22.00 dBm\n\tSSID: \\x00\\x00\\x00\n\tlast seen: 80 ms ago\n\tprimary channel: 36\n' | CFG_KEY="" MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 MESH_SCAN_MAX_SEEN_MS=15000 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_open_wep" ]
+_iw_noss_stub=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_noss_stub" ]
+_iw_key_mismatch=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tfreq: 5180.0\n\tsignal: -22.00 dBm\n\tlast seen: 80 ms ago\n\tRSN:\n' | CFG_KEY="" MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_key_mismatch" ]
 _iw_mix=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00DOANDUY_MESH\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
 [ -z "$_iw_mix" ]
 # 7) Missing Encryption line in iwinfo -> REJECTED!
@@ -4395,6 +4403,70 @@ printf 'AA:BB:CC:DD:EE:11 9999\n' > "$TDIR/bl10f"
 _iw_bl=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
 rm -f "$TDIR/bl10f"
 [ -z "$_iw_bl" ]
+# 11) r244 ath11k scan dump fallback when iwinfo fails (Netlink error) and iw scan returns -16 EBUSY
+_mesh_scan_wifi_raw() { echo "Netlink error while awaiting scan results: No event received" >&2; return 1; }
+iw() {
+  case "$*" in
+    *" scan dump"*) cat "$TDIR/mock_iw_dump" ;;
+    *" scan "*) echo "command failed: Resource busy (-16)" >&2; return 240 ;;
+    *) return 0 ;;
+  esac
+}
+cat > "$TDIR/mock_iw_dump" << 'EOF_D1'
+BSS aa:bb:cc:dd:ee:11(on phy2-ap0)
+	freq: 5180.0
+	capability: ESS (0x1111)
+	signal: -22.00 dBm
+	last seen: 80 ms ago
+	RSN:	 * Version: 1
+		 * primary channel: 36
+EOF_D1
+MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh
+[ "$FOUND_MESH_BSSID" = "AA:BB:CC:DD:EE:11" ]
+[ "$FOUND_MESH_CHAN" = "36" ]
+sed 's/last seen: 80 ms ago/last seen: 1.200s ago/' "$TDIR/mock_iw_dump" > "$TDIR/mock_iw_dump.tmp" && mv "$TDIR/mock_iw_dump.tmp" "$TDIR/mock_iw_dump"
+MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh
+[ "$FOUND_MESH_BSSID" = "AA:BB:CC:DD:EE:11" ]
+sed 's/last seen: 1.200s ago/last seen: 16000 ms ago/' "$TDIR/mock_iw_dump" > "$TDIR/mock_iw_dump.tmp" && mv "$TDIR/mock_iw_dump.tmp" "$TDIR/mock_iw_dump"
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+sed 's/last seen: 16000 ms ago/last seen: 25.000s ago/' "$TDIR/mock_iw_dump" > "$TDIR/mock_iw_dump.tmp" && mv "$TDIR/mock_iw_dump.tmp" "$TDIR/mock_iw_dump"
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+grep -v 'last seen:' "$TDIR/mock_iw_dump" > "$TDIR/mock_iw_dump.tmp" && mv "$TDIR/mock_iw_dump.tmp" "$TDIR/mock_iw_dump"
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+cat > "$TDIR/mock_iw_dump" << 'EOF_D2'
+BSS aa:bb:cc:dd:ee:11(on phy2-ap0)
+	freq: 5180.0
+	capability: ESS (0x1111)
+	signal: -22.00 dBm
+	last seen: 80 ms ago
+	RSN:	 * Version: 1
+		 * primary channel: 36
+EOF_D2
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" scan_for_master_mesh; then exit 1; fi
+# Verify freq-only channel derivation (use 5745 -> 149, NOT default 36!)
+sed 's/freq: 5180.0/freq: 5745.0/' "$TDIR/mock_iw_dump" | grep -v 'primary channel:' > "$TDIR/mock_iw_dump.tmp" && mv "$TDIR/mock_iw_dump.tmp" "$TDIR/mock_iw_dump"
+MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh
+[ "$FOUND_MESH_BSSID" = "AA:BB:CC:DD:EE:11" ]
+[ "$FOUND_MESH_CHAN" = "149" ]
+# Verify non-target visible sibling from iwinfo does NOT suppress exact-target scan dump recovery
+_mesh_scan_wifi_raw() {
+  printf 'Cell 01 - Address: AA:BB:CC:DD:EE:10\n\t  ESSID: "DOANDUY_MESH"\n\t  Channel: 36\n\t  Signal: -25 dBm\n\t  Encryption: WPA PSK (CCMP)\n'
+}
+MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh
+[ "$FOUND_MESH_BSSID" = "AA:BB:CC:DD:EE:11" ]
+[ "$FOUND_MESH_CHAN" = "149" ]
+# Fresh visible exact-BSSID open network in scan dump while CFG_KEY set -> REJECTED!
+_mesh_scan_wifi_raw() { echo "Netlink error while awaiting scan results: No event received" >&2; return 1; }
+cat > "$TDIR/mock_iw_dump" << 'EOF_D3'
+BSS aa:bb:cc:dd:ee:11(on phy2-ap0)
+	freq: 5180.0
+	capability: ESS
+	signal: -20.00 dBm
+	last seen: 50 ms ago
+	SSID: DOANDUY_MESH
+	primary channel: 36
+EOF_D3
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
 EOF_10F
   busybox ash "$_r241/t10f.sh" "$_r241"
   dash "$_r241/t10f.sh" "$_r241"
