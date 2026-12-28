@@ -4808,9 +4808,12 @@ EOF_OL
                     nr_pci=$(printf '%s\n' "$nrinfo" | grep -i "NR5G PCI:" | sed 's/.*NR5G PCI:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
                     if [ -z "$nr_pci" ]; then
                         _nr_cid=$(printf '%s\n' "$nrinfo" | grep -i "NR5G Cell ID:" | sed 's/.*NR5G Cell ID:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                        if [ -z "$_nr_cid" ] && printf '%s\n' "$nrinfo" | grep -qiE 'Connectivity Mode:[[:space:]]*(NSA|SA)|NR5G'; then
+                            _nr_cid=$(printf '%s\n' "$nrinfo" | grep -iE '^[[:space:]]*Cell ID:[[:space:]]*[0-9]+' | head -n 1 | sed 's/.*Cell ID:[[:space:]]*//' | awk '{print $1}' | tr -d '\r\n ')
+                        fi
                         case "$_nr_cid" in
                             ''|*[!0-9]*) ;;
-                            *) [ "$_nr_cid" -le 1007 ] && nr_pci="$_nr_cid" ;;
+                            *) [ "$_nr_cid" -ge 0 ] && [ "$_nr_cid" -le 1007 ] && nr_pci="$_nr_cid" ;;
                         esac
                     fi
 

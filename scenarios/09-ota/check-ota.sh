@@ -1010,4 +1010,127 @@ EOF_PKGH
   rm -rf "$_b9"
 )
 
-echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard, 40-iter mesh leaf wait & CI auto-OTA versioning passed."
+# r236: 6 behavioral tests for async sysupgrade(0) handoff, stage2 active hold, failure cleanup, lock rejection & cross-stack restore
+(
+  _r236=$(mktemp -d "${TMPDIR:-/tmp}/dd_ota_r236.XXXXXX")
+  trap 'rm -rf "$_r236"' EXIT INT TERM
+  mkdir -p "$_r236/bin" "$_r236/state" "$_r236/tmp"
+  _img_src="$_r236/fw.bin"
+  printf 'DOANDUY_R236_TEST_IMAGE_PAYLOAD_1234567890' > "$_img_src"
+  _img_sha=$(sha256sum "$_img_src" | awk '{print $1}')
+  _img_sz=$(wc -c < "$_img_src" | tr -dc '0-9')
+  cat > "$_r236/state/s.json" << EOF_R236_S
+{"app":{"update_available":false},"rom":{"ok":true,"update_available":true,"can_auto":true,"url":"file://$_img_src","sha256":"$_img_sha","size":$_img_sz,"image":"test.bin","current_version":"2026.12.14","latest_version":"2026.12.28","group":"Duydoan-6.12-FullNSS-IPQ60xx-Passwall","tag":"t"}}
+EOF_R236_S
+  cat > "$_r236/bin/jsonfilter" << 'EOF_JF'
+#!/bin/sh
+_file="" _expr=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i) _file="$2"; shift 2 ;;
+    -e) _expr="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "${_MOCK_STATE_JSON:-}" ] && _file="$_MOCK_STATE_JSON"
+[ -f "$_file" ] || exit 1
+python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+e = sys.argv[2].lstrip("@.")
+for p in e.split("."):
+    if isinstance(d, dict) and p in d:
+        d = d[p]
+    else:
+        sys.exit(1)
+if isinstance(d, bool): print("true" if d else "false")
+else: print(d)
+' "$_file" "$_expr"
+EOF_JF
+  cat > "$_r236/bin/curl" << 'EOF_CURL'
+#!/bin/sh
+out="" src=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    file://*) src="${1#file://}"; shift ;;
+    *) shift ;;
+  esac
+done
+[ -n "$out" ] && [ -n "$src" ] && [ -f "$src" ] && cp -f "$src" "$out"
+EOF_CURL
+  cat > "$_r236/bin/sysupgrade" << 'EOF_SU'
+#!/bin/sh
+if [ "${1:-}" = "-T" ]; then exit 0; fi
+printf '%s\n' "$1" > "$MOCK_FW_PATH_OUT"
+[ -n "${MOCK_SU_RC:-}" ] && exit "$MOCK_SU_RC"
+exit 0
+EOF_SU
+  chmod 755 "$_r236/bin/jsonfilter" "$_r236/bin/curl" "$_r236/bin/sysupgrade"
+  # Patch cmd_check & ram_info cleanly in temp copy so upgrade_rom reads our controlled state JSON and uses $_r236/tmp
+  sed -e 's|cmd_check >/dev/null|true|g' \
+      -e 's|mktemp /tmp/dd_ota_XXXXXX|mktemp '"$_r236"'/tmp/dd_ota_XXXXXX|g' \
+      -e 's|TMP_FREE_KB=0|TMP_FREE_KB=999999|g' \
+      -e 's|MEM_AVAIL_KB=0|MEM_AVAIL_KB=999999|g' \
+      -e 's|/etc/init.d/cloud_cam_nvr|'"$_r236"'/bin/mock_nvr|g' \
+      -e 's|pgrep -f cloud_cam_recorder_daemon|test -f '"$_r236"'/nvr_running|g' \
+      -e 's|sysupgrade "$fw_path"|'"$_r236"'/bin/sysupgrade "$fw_path"|g' \
+      -e 's|sysupgrade -T "$fw_path"|'"$_r236"'/bin/sysupgrade -T "$fw_path"|g' \
+      luci-app-doanduy-modem/root/usr/bin/doanduy_ota > "$_r236/ota.sh"
+  cat > "$_r236/bin/mock_nvr" << EOF_NVR
+#!/bin/sh
+echo "\$1" >> "$_r236/nvr.log"
+exit 0
+EOF_NVR
+  chmod 755 "$_r236/ota.sh" "$_r236/bin/mock_nvr"
+
+  # Test 1 & 6: Async sysupgrade(0) exits immediately, parent exits immediately; consumer reads image intact after 1s & during hold
+  rm -f "$_r236/fw_path" "$_r236/state/l" "$_r236/state/j.json" "$_r236/stage2_active"
+  rm -rf "$_r236/state/l.d"
+  : > "$_r236/stage2_active"
+  MOCK_FW_PATH_OUT="$_r236/fw_path" DOANDUY_OTA_SKIP_USIGN=1 DOANDUY_OTA_PRE_SYSUP_SLEEP=0 DOANDUY_OTA_STAGE2_HOLD_SEC=2 DOANDUY_OTA_STAGE2_POLL_SEC=1 DOANDUY_OTA_STAGE2_MAX_WAIT_SEC=3 DOANDUY_OTA_STAGE2_ACTIVE_FILE="$_r236/stage2_active" DOANDUY_OTA_SYSUP_RUN_LOG="$_r236/sysup.log" DOANDUY_OTA_STATE_FILE="$_r236/state/s.json" DOANDUY_OTA_JOB_FILE="$_r236/state/j.json" DOANDUY_OTA_LOCK_FILE="$_r236/state/l" DOANDUY_OTA_LOCK_DIR="$_r236/state/l.d" PATH="$_r236/bin:$PATH" busybox ash "$_r236/ota.sh" upgrade_rom > "$_r236/t1.out" 2>&1 || { echo "r236 OTA T1 FAIL: $(cat "$_r236/t1.out")" >&2; exit 1; }
+  sleep 1
+  _captured_fw=$(cat "$_r236/fw_path" 2>/dev/null || true)
+  [ -n "$_captured_fw" ] && [ -f "$_captured_fw" ] || { echo "r236 OTA T1 FAIL: firmware deleted early after async sysupgrade(0)!" >&2; exit 1; }
+  [ "$(sha256sum "$_captured_fw" | awk '{print $1}')" = "$_img_sha" ] || { echo "r236 OTA T1 FAIL: sha mismatch!" >&2; exit 1; }
+  grep -q '"state":"flashing"' "$_r236/state/j.json" || { echo "r236 OTA T1 FAIL: job_state not flashing!" >&2; exit 1; }
+
+  # Test 2: stage2 remains active BEYOND both 2s hold AND 3s max -> firmware, lock & PID MUST still remain intact!
+  sleep 4
+  [ -f "$_captured_fw" ] || { echo "r236 OTA T2 FAIL: firmware deleted while stage2 still active past MAX_WAIT_SEC!" >&2; exit 1; }
+  # Unknown state (rc=2) MUST also keep firmware & lock intact!
+  : > "$_r236/stage2_active.unknown"
+  rm -f "$_r236/stage2_active"
+  sleep 2
+  [ -f "$_captured_fw" ] || { echo "r236 OTA T2u FAIL: firmware deleted while stage2 state=unknown!" >&2; exit 1; }
+
+  # Test 4: REAL concurrent 2nd doanduy_ota upgrade_rom invocation -> MUST be rejected with ota_locked!
+  if MOCK_FW_PATH_OUT="$_r236/fw_path2" DOANDUY_OTA_SKIP_USIGN=1 DOANDUY_OTA_PRE_SYSUP_SLEEP=0 DOANDUY_OTA_LOCK_TRIES=1 DOANDUY_OTA_STATE_FILE="$_r236/state/s.json" DOANDUY_OTA_JOB_FILE="$_r236/state/j.json" DOANDUY_OTA_LOCK_FILE="$_r236/state/l" DOANDUY_OTA_LOCK_DIR="$_r236/state/l.d" PATH="$_r236/bin:$PATH" busybox ash "$_r236/ota.sh" upgrade_rom > "$_r236/t4.out" 2>&1; then
+    echo "r236 OTA T4 FAIL: concurrent 2nd upgrade_rom was NOT rejected!" >&2; exit 1
+  fi
+  grep -q 'ota_locked' "$_r236/t4.out" || { echo "r236 OTA T4 FAIL: missing ota_locked in $(cat "$_r236/t4.out")" >&2; exit 1; }
+  [ -f "$_r236/state/l.d/pid" ] && kill -0 "$(cat "$_r236/state/l.d/pid")" 2>/dev/null || { echo "r236 OTA T4 FAIL: lock pid missing/dead while stage2 active!" >&2; exit 1; }
+
+  # Clear stage2_active.unknown -> worker confirms stage2 exited (rc=1) without reboot -> cleans up & marks error
+  rm -f "$_r236/stage2_active.unknown"
+  sleep 2
+  [ ! -f "$_captured_fw" ] || { echo "r236 OTA T2b FAIL: stale firmware not cleaned after confirmed stage2 exit!" >&2; exit 1; }
+  grep -q '"state":"error"' "$_r236/state/j.json" || { echo "r236 OTA T2b FAIL: job_state not error after dead stage2!" >&2; exit 1; }
+
+  # Test 3 & 5: Non-zero sysupgrade failure -> cleanup immediately, restore NVR, restore cross-stack wireless backup
+  rm -f "$_r236/fw_path" "$_r236/nvr.log" "$_r236/state/j.json"
+  : > "$_r236/nvr_running"
+  printf "config wifi-device 'radio0'\n\toption type 'mtwifi'\n" > "$_r236/wireless"
+  printf '{"app":{"update_available":false},"rom":{"ok":true,"update_available":true,"can_auto":true,"url":"file://%s","sha256":"%s","size":%s,"image":"Master-test.bin","current_version":"2026.12.14","latest_version":"2026.12.28","group":"Master-K6.18","tag":"Master-K6.18"}}\n' "$_img_src" "$_img_sha" "$_img_sz" > "$_r236/state/s_cs.json"
+  MOCK_FW_PATH_OUT="$_r236/fw_path" MOCK_SU_RC=1 DOANDUY_OTA_WIRELESS_CFG="$_r236/wireless" DOANDUY_OTA_SKIP_USIGN=1 DOANDUY_OTA_PRE_SYSUP_SLEEP=0 DOANDUY_OTA_SYSUP_RUN_LOG="$_r236/sysup.log" DOANDUY_OTA_STATE_FILE="$_r236/state/s_cs.json" DOANDUY_OTA_JOB_FILE="$_r236/state/j.json" DOANDUY_OTA_LOCK_FILE="$_r236/state/l" DOANDUY_OTA_LOCK_DIR="$_r236/state/l.d" PATH="$_r236/bin:$PATH" busybox ash "$_r236/ota.sh" upgrade_rom > "$_r236/t3.out" 2>&1 || { echo "r236 OTA T3 FAIL: $(cat "$_r236/t3.out")" >&2; exit 1; }
+  sleep 1
+  _fail_fw=$(cat "$_r236/fw_path" 2>/dev/null || true)
+  [ -n "$_fail_fw" ] && [ ! -f "$_fail_fw" ] || { echo "r236 OTA T3 FAIL: failed sysupgrade did not delete fw_path!" >&2; exit 1; }
+  grep -q '"state":"error"' "$_r236/state/j.json" || { echo "r236 OTA T3 FAIL: job_state not error on rc=1!" >&2; exit 1; }
+  grep -q 'start' "$_r236/nvr.log" || { echo "r236 OTA T3 FAIL: NVR not restarted on rc=1!" >&2; exit 1; }
+  grep -q "option type 'mtwifi'" "$_r236/wireless" || { echo "r236 OTA T5 FAIL: cross-stack wireless backup not restored!" >&2; exit 1; }
+  [ ! -e "$_r236/wireless.cross_stack_pending" ] || { echo "r236 OTA T5 FAIL: cross_stack_pending not removed!" >&2; exit 1; }
+  rm -rf "$_r236"
+)
+
+echo "PASS: 09-ota static + mock checksum, CGI LAN guard, mesh_probe IFF_UP, profile_backup bomb/0600, inherited flock guard, x86 EFI/BIOS selection, cross-stack Wi-Fi guard, 40-iter mesh leaf wait, CI auto-OTA versioning & r236 async sysupgrade handoff (6/6) passed."

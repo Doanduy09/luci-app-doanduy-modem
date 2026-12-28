@@ -565,7 +565,8 @@ do_postinst() {
 			logger -t luci-app-doanduy-modem -p daemon.err "postinst: uci-defaults 99-luci-app-doanduy-modem failed" 2>/dev/null || true
 		fi
 	fi
-	rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
+	_dd_sync_argon_head_cache || true
+	rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/preload/doanduy_net_ifaces_clean.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
 	rm -f /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh /tmp/luci-indexcache* 2>/dev/null || true
 	# Retire legacy sysfixtine/all monolith installer so reboots NEVER overwrite packaged files back to legacy snapshots.
 	local _leg_sv=""
@@ -1398,14 +1399,35 @@ do_prerm() {
 	return 0
 }
 
+_dd_sync_argon_head_cache() {
+	local _af="${DOANDUY_ARGON_HEAD_UT:-/usr/share/ucode/luci/template/themes/argon/head.ut}" _tmp=""
+	[ -f "$_af" ] && [ ! -L "$_af" ] || return 0
+	grep -q 'pkgs_update_time' "$_af" 2>/dev/null && return 0
+	grep -qF '<script src="{{ resource }}/luci.js?v={{ version.luciversion }}"></script>' "$_af" 2>/dev/null || return 0
+	_tmp="${_af}.ddtmp.$$"
+	sed \
+		-e 's|cbi\.js?v={{ version\.luciversion }}"|cbi.js?v={{ version.luciversion }}{{ pkgs_update_time ? '"'"'-'"'"' + pkgs_update_time : '"'"''"'"' }}"|g' \
+		-e 's|luci\.js?v={{ version\.luciversion }}"|luci.js?v={{ version.luciversion }}{{ pkgs_update_time ? '"'"'-'"'"' + pkgs_update_time : '"'"''"'"' }}"|g' \
+		"$_af" > "$_tmp" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null || true; return 1; }
+	if [ ! -s "$_tmp" ] || ! grep -qF 'luci.js?v={{ version.luciversion }}{{ pkgs_update_time ? '"'"'-'"'"' + pkgs_update_time : '"'"''"'"' }}"' "$_tmp" 2>/dev/null; then
+		rm -f "$_tmp" 2>/dev/null || true
+		return 1
+	fi
+	chmod 644 "$_tmp" 2>/dev/null || true
+	mv -f "$_tmp" "$_af" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null || true; return 1; }
+	rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+	return 0
+}
+
 case "${1:-}" in
 	postinst) shift; do_postinst "$@" ;;
 	prerm) shift; do_prerm "$@" ;;
 	enqueue_rpcd) do_enqueue_rpcd ;;
 	refresh_rpcd) do_refresh_rpcd ;;
+	sync_luci_cache) _dd_sync_argon_head_cache ;;
 	worker) do_worker ;;
 	*)
-		echo "Usage: $0 {postinst|prerm|enqueue_rpcd|refresh_rpcd|worker}" >&2
+		echo "Usage: $0 {postinst|prerm|enqueue_rpcd|refresh_rpcd|sync_luci_cache|worker}" >&2
 		exit 1
 		;;
 esac

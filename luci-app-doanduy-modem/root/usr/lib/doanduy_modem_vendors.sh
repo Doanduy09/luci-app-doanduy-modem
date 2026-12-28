@@ -492,10 +492,14 @@ dd_parse_ca_carriers() {
 				if (match($0, /bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) { sw = substr($0, RSTART, RLENGTH); sub(/.*:/, "", sw); sub(/MHz.*/, "", sw); gsub(/[[:space:]]/, "", sw) }
 				if (sb != "") { s_scc_cnt++; s_scc_b[s_scc_cnt] = sb; s_scc_bw[s_scc_cnt] = sw; s_scc_id[s_scc_cnt] = (scc_n != "" ? "SCC" scc_n : "SCC") }
 			}
+			if ($0 ~ /System mode:[[:space:]]*(ENDC|NR5G)/) s_sys_nr = 1
+			if (tolower($0) ~ /nr5g band:[[:space:]]*no band/) s_nr_noband = 1
+			if ($0 ~ /NR5G RSRP[^:]*:[[:space:]]*-[0-9]+/) s_nr_rsrp = 1
 			if (match($0, /NR5G band:[[:space:]]*[nN]?[1-9][0-9]*/)) {
 				nb = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nb); gsub(/[[:space:]]/, "", nb); sub(/^[nN]/, "n", nb)
 				if (nb ~ /^[0-9]+$/) nb = "n" nb
 				s_nr_b = nb
+				s_nr_noband = 0
 			}
 			if (match($0, /NR5G bw:[[:space:]]*[0-9]+(\.[0-9]+)?[[:space:]]*MHz/)) {
 				nw = substr($0, RSTART, RLENGTH); sub(/.*:/, "", nw); sub(/MHz.*/, "", nw); gsub(/[[:space:]]/, "", nw)
@@ -602,6 +606,19 @@ dd_parse_ca_carriers() {
 		}
 		END {
 			if (vendor == "sierra") {
+				if (s_nr_b == "" && s_sys_nr == 1 && s_nr_rsrp == 1 && (s_nr_ch + 0) > 0) {
+					nch = s_nr_ch + 0
+					if (nch >= 499200 && nch <= 537999) s_nr_b = "n41"
+					else if (nch >= 620000 && nch <= 653333) s_nr_b = "n78"
+					else if (nch >= 653334 && nch <= 693333) s_nr_b = "n77"
+					else if (nch >= 693334 && nch <= 733333) s_nr_b = "n79"
+					else if (nch >= 422000 && nch <= 434000) s_nr_b = "n1"
+					else if (nch >= 361000 && nch <= 376000) s_nr_b = "n3"
+					else if (nch >= 460000 && nch <= 480000) s_nr_b = "n40"
+					else if (nch >= 185000 && nch <= 192000) s_nr_b = "n8"
+					else if (nch >= 151600 && nch <= 160600) s_nr_b = "n28"
+					if (s_nr_b != "" && s_nr_noband == 1) s_nr_bw = ""
+				}
 				if (s_lte_b != "") printf "PCC|4G LTE|%s|%s|%s||||\n", s_lte_b, s_lte_bw, s_lte_ch
 				for (i = 1; i <= s_scc_cnt; i++) printf "%s|4G LTE|%s|%s|||||\n", s_scc_id[i], s_scc_b[i], s_scc_bw[i]
 				if (s_nr_b != "") printf "%s|5G NR|%s|%s|%s||||\n", (s_lte_b != "" ? "SCC" : "PCC"), s_nr_b, s_nr_bw, s_nr_ch

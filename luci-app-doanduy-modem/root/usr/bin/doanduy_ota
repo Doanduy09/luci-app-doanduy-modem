@@ -260,7 +260,7 @@ acquire_lock() {
 		exec 7>"$LOCK_FILE" 2>/dev/null || return 1
 		while ! flock -x -n 7 2>/dev/null; do
 			tries=$((tries + 1))
-			if [ "$tries" -ge 30 ]; then
+			if [ "$tries" -ge "${DOANDUY_OTA_LOCK_TRIES:-30}" ]; then
 				{ command exec 7>&-; } 2>/dev/null || true
 				return 1
 			fi
@@ -280,7 +280,7 @@ acquire_lock() {
 			continue
 		fi
 		tries=$((tries + 1))
-		if [ "$tries" -ge 30 ]; then
+		if [ "$tries" -ge "${DOANDUY_OTA_LOCK_TRIES:-30}" ]; then
 			[ "$have_fl" -eq 1 ] && { command exec 7>&-; } 2>/dev/null || true
 			return 1
 		fi
@@ -1148,27 +1148,93 @@ cmd_upgrade_rom() {
 	fi
 	guard_procd_init_locks
 	send_tg_note "🔄 <b>[OTA ROM Đang Nạp]</b> $(uci -q get system.@system[0].hostname 2>/dev/null || hostname) đã xác thực SHA-256 + sysupgrade -T -> bắt đầu cập nhật ROM <code>${new_v}</code> (giữ nguyên 5G/Mesh)."
+	_ota_stage2_state() {
+		# Returns: 0 = active, 1 = confirmed inactive, 2 = unknown (fail-closed: keep image & lock!)
+		if [ -n "${DOANDUY_OTA_STAGE2_ACTIVE_FILE:-}" ]; then
+			[ -f "${DOANDUY_OTA_STAGE2_ACTIVE_FILE}.unknown" ] && return 2
+			[ -e "$DOANDUY_OTA_STAGE2_ACTIVE_FILE" ] && return 0
+			return 1
+		fi
+		local _proc_dir="${DOANDUY_OTA_PROC_DIR:-/proc}" _pf="" _cmd="" _seen=0
+		[ -d "$_proc_dir" ] && [ -r "$_proc_dir" ] || return 2
+		for _pf in "$_proc_dir"/[0-9]*/cmdline; do
+			[ -e "$_pf" ] || continue
+			[ -r "$_pf" ] || return 2
+			_seen=1
+			_cmd=$(tr '\000' ' ' < "$_pf" 2>/dev/null) || return 2
+			case "$_cmd" in
+				*"/sbin/upgraded"*|*"/lib/upgrade/stage2"*|*"/lib/upgrade/do_stage2"*|*"/sbin/sysupgrade "*)
+					return 0 ;;
+			esac
+		done
+		[ "$_seen" -eq 1 ] || return 2
+		return 1
+	}
+
 	if [ -z "${DOANDUY_OTA_SKIP_SYSUPGRADE:-}" ]; then
 		trap - EXIT INT TERM
 		LOCK_OWNED=0
-		rm -f "${LOCK_DIR}/pid" 2>/dev/null || true
 		# Background upgrade subshell inherits open flock FD 7 on /var/run/doanduy_ota.lock across parent exit!
 		(
-			sleep 2
+			_pre_sleep="${DOANDUY_OTA_PRE_SYSUP_SLEEP:-2}"
+			case "$_pre_sleep" in ''|*[!0-9]*) _pre_sleep=2 ;; esac
+			[ "$_pre_sleep" -gt 0 ] && sleep "$_pre_sleep"
 			{ command exec 1000>&-; } 2>/dev/null || true
-			if ! sysupgrade "$fw_path" >/tmp/doanduy_ota_sysup_run.log 2>&1; then
+			if ! sysupgrade "$fw_path" >"${DOANDUY_OTA_SYSUP_RUN_LOG:-/tmp/doanduy_ota_sysup_run.log}" 2>&1; then
 				if [ -n "${_cs_dir:-}" ] && [ -f "${_wcfg}.pre_cross_stack.bak" ] && [ ! -f "$_wcfg" ]; then
 					cp -f "${_wcfg}.pre_cross_stack.bak" "$_wcfg" 2>/dev/null || true
 					rm -f "${_wcfg}.cross_stack_pending" 2>/dev/null || true
 				fi
-				[ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
-				rm -f "$fw_path"
+				[ "${nvr_was_running:-0}" -eq 1 ] && [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
+				rm -f "$fw_path" 2>/dev/null || true
 				set_job_state "error" "sysupgrade thất bại khi ghi Firmware — kiểm tra /tmp/doanduy_ota_sysup_run.log!" "rom" 0
+				rm -rf "$LOCK_DIR" 2>/dev/null || true
+				{ command exec 7>&-; } 2>/dev/null || true
+			else
+				# sysupgrade(0) on OpenWrt 25.12 hands off asynchronously to procd/stage2/upgraded:
+				# NEVER delete $fw_path or release FD 7/LOCK_DIR while stage2 may still read the image!
+				_hold_sec="${DOANDUY_OTA_STAGE2_HOLD_SEC:-180}"
+				_max_sec="${DOANDUY_OTA_STAGE2_MAX_WAIT_SEC:-900}"
+				_poll_sec="${DOANDUY_OTA_STAGE2_POLL_SEC:-5}"
+				case "$_hold_sec" in ''|*[!0-9]*) _hold_sec=180 ;; esac
+				case "$_max_sec" in ''|*[!0-9]*) _max_sec=900 ;; esac
+				case "$_poll_sec" in ''|*[!0-9]*|0) _poll_sec=5 ;; esac
+				_waited=0
+				while [ "$_waited" -lt "$_hold_sec" ]; do
+					_step="$_poll_sec"
+					[ $(( _hold_sec - _waited )) -lt "$_step" ] && _step=$(( _hold_sec - _waited ))
+					sleep "$_step"
+					_waited=$(( _waited + _step ))
+				done
+				# After initial hold, keep image, FD7 & PID intact as long as stage2/upgraded/sysupgrade is active OR state is unknown (rc!=1).
+				_warned_max=0
+				while true; do
+					_s2_rc=0
+					_ota_stage2_state || _s2_rc=$?
+					[ "$_s2_rc" -eq 1 ] && break
+					if [ "$_waited" -ge "$_max_sec" ] && [ "$_warned_max" -eq 0 ]; then
+						logger -t doanduy_ota "stage2 state=${_s2_rc} still held past ${_max_sec}s; keeping image and lock intact" 2>/dev/null || true
+						_warned_max=1
+					fi
+					sleep "$_poll_sec"
+					_waited=$(( _waited + _poll_sec ))
+				done
+				# Only clean up when _ota_stage2_state strictly confirms inactive (rc=1) AND system did not reboot.
+				if [ "${_s2_rc:-2}" -eq 1 ]; then
+					if [ -n "${_cs_dir:-}" ] && [ -f "${_wcfg}.pre_cross_stack.bak" ] && [ ! -f "$_wcfg" ]; then
+						cp -f "${_wcfg}.pre_cross_stack.bak" "$_wcfg" 2>/dev/null || true
+						rm -f "${_wcfg}.cross_stack_pending" 2>/dev/null || true
+					fi
+					[ "${nvr_was_running:-0}" -eq 1 ] && [ -x /etc/init.d/cloud_cam_nvr ] && /etc/init.d/cloud_cam_nvr start >/dev/null 2>&1 || true
+					rm -f "$fw_path" 2>/dev/null || true
+					set_job_state "error" "sysupgrade/stage2 đã dừng nhưng hệ thống không khởi động lại — kiểm tra /tmp/doanduy_ota_sysup_run.log!" "rom" 0
+					rm -rf "$LOCK_DIR" 2>/dev/null || true
+					{ command exec 7>&-; } 2>/dev/null || true
+				fi
 			fi
-			rm -f "$fw_path" 2>/dev/null || true
-			rm -rf "$LOCK_DIR" 2>/dev/null || true
-			{ command exec 7>&-; } 2>/dev/null || true
 		) </dev/null >/dev/null 2>&1 &
+		_bg_pid=$!
+		[ -n "$_bg_pid" ] && [ -d "$LOCK_DIR" ] && kill -0 "$_bg_pid" 2>/dev/null && printf '%s\n' "$_bg_pid" > "${LOCK_DIR}/pid" 2>/dev/null || true
 		{ command exec 7>&-; } 2>/dev/null || true
 	else
 		rm -f "$fw_path"

@@ -32,6 +32,11 @@
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js",
       "router": "/www/luci-static/resources/doanduy/net_ifaces_clean.js",
       "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/preload/doanduy_net_ifaces_clean.js",
+      "router": "/www/luci-static/resources/preload/doanduy_net_ifaces_clean.js",
+      "mode": "644"
     }
   ]
 }

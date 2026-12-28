@@ -2783,7 +2783,7 @@ EOF_F25
   grep -q 'r1_mesh_rescue' "$_clean_js"
   grep -q 'br-meshbh' "$_clean_js"
   grep -q "uci\.load('doanduy_mesh')" "$_clean_js"
-  { _ng_rc=0; grep -q 'dd-mesh-ifaces-toggle-bar' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2786)" >&2; exit 1; }; }
+  grep -q 'dd-mesh-ifaces-toggle-bar' "$_clean_js"
   { _ng_rc=0; grep -q "document\.querySelector('\.cbi-section-table')" "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2787)" >&2; exit 1; }; }
   { _ng_rc=0; grep -q 'cbi-section-table, \.cbi-section-table' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2788)" >&2; exit 1; }; }
   { _ng_rc=0; grep -q 'row\.remove(' "$_clean_js" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2789)" >&2; exit 1; }; }
@@ -2877,6 +2877,59 @@ EOF_F25
 # r235 Table C: standalone residual cleanup & strict mesh_owned_lan_rescue
 grep -q '_mesh_has_ctrl_fw_residual' luci-app-doanduy-modem/root/usr/bin/auto_mesh
 grep -q 'nft delete table bridge dd_bh_guard' luci-app-doanduy-modem/root/usr/bin/auto_mesh
-grep -F "mesh_owned_lan_rescue') === '1' && /\.254$/.test(ip)" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js >/dev/null
+grep -F "uci.get('doanduy_mesh', 'mesh', 'mesh_owned_lan_rescue')" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js >/dev/null
+grep -F "if (marker === '0')" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js >/dev/null
+grep -F "if (marker === '1')" luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js >/dev/null
 
 echo "Auto-Mesh passed button contract, active-peer preservation, STA resolution, Tier-2..5 multi-hop tree, leaf relay gate, per-band Wi-Fi, per-cluster key, ZX7981PD controller isolation, EV_SW range, host-route proxy-ARP, multi-node onboarding, Multi-WAN subnet sync, bonded-node reboot rejoin, Flat L2 192.168.1.x unified LAN, mtwifi SiteSurvey, Dual-Master & L3-Node Donor bonding, RFC1918 LAN support, and Primary Power-Loss Temporary Master Election + Auto-Restoration."
+
+# r236: Verify preload module, narrowed net_ifaces_clean.js rules, toggle banner, and idempotent Argon head.ut cache helper
+preload_js="luci-app-doanduy-modem/htdocs/luci-static/resources/preload/doanduy_net_ifaces_clean.js"
+clean_js="luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js"
+[ -f "$preload_js" ] || { echo "r236 MESH FAIL: missing $preload_js" >&2; exit 1; }
+if command -v node >/dev/null 2>&1; then
+  node --check "$preload_js"
+  node --check "$clean_js"
+  node -e '
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const mPref = src.match(/var INTERNAL_PREFIX_RE = (\/.*\/);/);
+const mDev = src.match(/var INTERNAL_DEV_NAME_RE = (\/.*\/);/);
+if (!mPref || !mDev) throw new Error("missing regex");
+const prefRe = eval(mPref[1]);
+const devRe = eval(mDev[1]);
+for (const ok of ["mesh_donor_1", "mesh_donor_tun", "dd_dw_1", "dd_l2_tun", "dd_bh_tun", "dd_bh_n1", "dd_marp0"]) {
+  if (!prefRe.test(ok)) throw new Error("expected prefix match: " + ok);
+}
+for (const bad of ["mesh_donor_custom", "lan", "wan", "duydoan_5g", "zx_wan"]) {
+  if (prefRe.test(bad)) throw new Error("unexpected prefix match: " + bad);
+}
+for (const okd of ["br-meshbh", "br-r1back", "dd_bh_tun", "dd_bh_n1", "dd_dw_1"]) {
+  if (!devRe.test(okd)) throw new Error("expected dev match: " + okd);
+}
+if (!src.includes("dd-mesh-ifaces-toggle-bar")) throw new Error("missing toggle bar");
+if (!src.includes("uci.load(\x27network\x27)")) throw new Error("missing uci.load(network)");
+if (!src.includes("marker === \x270\x27")) throw new Error("missing explicit marker=0 guard");
+' "$clean_js"
+fi
+(
+  _ar=$(mktemp -d "${TMPDIR:-/tmp}/dd_argon_r236.XXXXXX")
+  trap 'rm -rf "$_ar"' EXIT INT TERM
+  cat > "$_ar/head.ut" << 'EOF_ARG'
+	<script src="{{ resource }}/cbi.js?v={{ version.luciversion }}"></script>
+	<script src="{{ resource }}/luci.js?v={{ version.luciversion }}"></script>
+EOF_ARG
+  DOANDUY_ARGON_HEAD_UT="$_ar/head.ut" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  grep -qF 'luci.js?v={{ version.luciversion }}{{ pkgs_update_time ? '\''-'\'' + pkgs_update_time : '\'''\'' }}"' "$_ar/head.ut" || { echo "r236 ARGON FAIL: luci.js not patched" >&2; exit 1; }
+  _h1=$(sha256sum "$_ar/head.ut" | awk '{print $1}')
+  DOANDUY_ARGON_HEAD_UT="$_ar/head.ut" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  _h2=$(sha256sum "$_ar/head.ut" | awk '{print $1}')
+  [ "$_h1" = "$_h2" ] || { echo "r236 ARGON FAIL: not idempotent!" >&2; exit 1; }
+  # Non-matching template MUST remain untouched
+  printf '<script src="{{ resource }}/other.js?v=1"></script>\n' > "$_ar/other.ut"
+  _o1=$(sha256sum "$_ar/other.ut" | awk '{print $1}')
+  DOANDUY_ARGON_HEAD_UT="$_ar/other.ut" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  _o2=$(sha256sum "$_ar/other.ut" | awk '{print $1}')
+  [ "$_o1" = "$_o2" ] || { echo "r236 ARGON FAIL: modified unexpected template!" >&2; exit 1; }
+  rm -rf "$_ar"
+)

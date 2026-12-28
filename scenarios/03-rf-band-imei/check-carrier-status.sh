@@ -163,4 +163,56 @@ grep -q 'callSoftBusRebind' "$tab_js"
 grep -q 'callSaveCardNetConfig' "$tab_js"
 grep -q 'dd_traffic_sample' "$rpc"
 
-printf 'Carrier status passed (Quectel, Sierra, Fibocom, Intel XMM, r229/r230 CA BW/PCIe/traffic/pro UI, generic, URC-stripped model parsing, independent caches).\n'
+# r236: Dual-fixture Sierra EM9190 CA parsing (.1 explicit SCC1 n41 100MHz vs .13 ENDC No band + 5MHz dummy -> partial BW) + LTE-only negative test
+_r236_s1=$(cat << 'EOF_S1'
+System mode:   ENDC        	PS state:    Attached
+LTE band:      B3     		LTE bw:      20 MHz
+LTE Rx chan:   1700		LTE Tx chan: 19700
+SCC1 NR5G band:       n41    	SCC1 NR5G bw:         100 MHz
+SCC1 NR5G Rx chan:    510000
+NR5G RSRP (dBm): -91		NR5G RSRQ (dB):  -11
+EOF_S1
+)
+_r236_s1_out=$(dd_parse_ca_carriers sierra "$_r236_s1" | dd_ca_carriers_to_json)
+assert_equal "$(printf '%s\n' "$_r236_s1_out" | sed -n '2p')" '120'
+assert_equal "$(printf '%s\n' "$_r236_s1_out" | sed -n '4p')" '1|2|2'
+
+_r236_s13=$(cat << 'EOF_S13'
+System mode:   ENDC        	PS state:    Attached
+LTE band:      B3     		LTE bw:      20 MHz
+LTE Rx chan:   1700		LTE Tx chan: 19700
+NR5G band:       No band	NR5G bw:         5 MHz
+NR5G Rx chan:    510000		NR5G Tx chan:    510000
+NR5G RSRP (dBm): -87		NR5G RSRQ (dB):  -11
+EOF_S13
+)
+_r236_s13_out=$(dd_parse_ca_carriers sierra "$_r236_s13" | dd_ca_carriers_to_json)
+assert_equal "$(printf '%s\n' "$_r236_s13_out" | sed -n '2p')" '20'
+assert_equal "$(printf '%s\n' "$_r236_s13_out" | sed -n '3p')" 'B3 (20MHz) + n41'
+assert_equal "$(printf '%s\n' "$_r236_s13_out" | sed -n '4p')" '0|1|2'
+
+# LTE-only with stale NR5G Rx chan MUST NOT fabricate n41!
+_r236_lte=$(cat << 'EOF_LTE'
+System mode:   LTE         	PS state:    Attached
+LTE band:      B3     		LTE bw:      20 MHz
+LTE Rx chan:   1700		LTE Tx chan: 19700
+NR5G band:       No band	NR5G bw:         5 MHz
+NR5G Rx chan:    510000		NR5G Tx chan:    510000
+NR5G RSRP (dBm): -87		NR5G RSRQ (dB):  -11
+EOF_LTE
+)
+_r236_lte_out=$(dd_parse_ca_carriers sierra "$_r236_lte" | dd_ca_carriers_to_json)
+assert_equal "$(printf '%s\n' "$_r236_lte_out" | sed -n '3p')" 'B3 (20MHz)'
+assert_equal "$(printf '%s\n' "$_r236_lte_out" | sed -n '4p')" '1|1|1'
+
+# Verify AT!NRINFO? Cell ID fallback accepts 0..1007 inside NR context
+sms_rpc="$root/luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status"
+_nr_pci_snip=$(sed -n '/nr_pci=$(printf.*NR5G PCI:/,/^                    fi$/p' "$sms_rpc")
+[ -n "$_nr_pci_snip" ] || { echo "r236 PCI FAIL: could not extract nr_pci snippet" >&2; exit 1; }
+_run_nr_pci() { nrinfo="$1" nr_pci=""; eval "$_nr_pci_snip"; printf '%s' "$nr_pci"; }
+assert_equal "$(_run_nr_pci "$(printf 'Connectivity Mode: NSA\nCell ID:         603\n')")" '603'
+assert_equal "$(_run_nr_pci "$(printf 'Connectivity Mode: SA\nCell ID:         0\n')")" '0'
+assert_equal "$(_run_nr_pci "$(printf 'Cell ID:         603\n')")" ''
+assert_equal "$(_run_nr_pci "$(printf 'Connectivity Mode: NSA\nCell ID:         1008\n')")" ''
+
+printf 'Carrier status passed (Quectel, Sierra dual-fixture r236, Fibocom, Intel XMM, r229/r230 CA BW/PCIe/traffic/pro UI, generic, URC-stripped model parsing, independent caches).\n'
