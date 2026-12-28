@@ -3184,16 +3184,17 @@ EOF_O239B
   printf 'run_l2_blk() {\n' > "$_l2_239/blk.sh"
   awk '
     /if \[ -f "\$\{FLAT_L2_RESCUE_FLAG/ { on=1 }
-    on && /^\t\t\t\telse$/ { exit }
     on { print }
+    on && /^\t\t\t\tfi$/ { exit }
   ' "$auto_mesh" >> "$_l2_239/blk.sh"
-  printf 'fi\n}\n' >> "$_l2_239/blk.sh"
+  printf '[ "${_l2_keep_lost:-0}" = "1" ] || rm -f "$LOST_TS_FILE"\n}\n' >> "$_l2_239/blk.sh"
   [ -s "$_l2_239/blk.sh" ]
   busybox ash -n "$_l2_239/blk.sh"
   cat > "$_l2_239/t.sh" << 'EOF_L2T'
 set -eu
 TDIR="$1"
 FLAT_L2_RESCUE_FLAG="$TDIR/rescue_flag"
+LOST_TS_FILE="$TDIR/lost"
 TEMP_MASTER_FLAG="$TDIR/tm_flag"
 MESH_SYS_NET="$TDIR/sysnet"
 FLAT_L2_NODE_TUN="dd_l2_tun"
@@ -3203,8 +3204,14 @@ mkdir -p "$TDIR/dm_conf" "$MESH_SYS_NET/br-lan"
 printf '#!/bin/sh\n[ "$1" = "running" ] && exit "${MOCK_DM_RUN:-0}"\nexit 0\n' > "$DOANDUY_DNSMASQ_INIT"
 chmod +x "$DOANDUY_DNSMASQ_INIT"
 sync_node_services() { return "${MOCK_SYNC_RC:-0}"; }
-_mesh_uci_get_committed() { echo "1"; }
-_mesh_ensure_node_l2_tunnel() { echo "called" >> "$TDIR/tun_calls"; return "${MOCK_TUN_RC:-0}"; }
+_mesh_uci_get_committed() { echo "${MOCK_DHCP_IGNORE:-0}"; }
+_mesh_ensure_node_l2_tunnel() {
+  echo "called:reattach=${MESH_ALLOW_RESCUE_REATTACH:-0}" >> "$TDIR/tun_calls"
+  if [ ! -f "$FLAT_L2_RESCUE_FLAG" ] || [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; then
+    [ "${MOCK_TUN_ATTACH:-1}" = "1" ] && ln -sfn "$MESH_SYS_NET/br-lan" "$MESH_SYS_NET/dd_l2_tun/master"
+  fi
+  return "${MOCK_TUN_RC:-0}"
+}
 _mesh_kick_stale_ap_clients() { :; }
 uci() {
   case "$*" in
@@ -3245,13 +3252,39 @@ echo "port=53" > "$TDIR/dm_conf/dnsmasq.conf.main"
 ln -sfn "$TDIR/missing_conf" "$TDIR/dm_conf/dnsmasq.conf.second"
 run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
 rm -f "$TDIR/dm_conf/dnsmasq.conf.second"
-# Case 3: DNS-only conf, tunnel exists but NOT attached to br-lan -> tunnel called, keeps flag!
+# Case 3: DNS-only conf, tunnel exists and mock refuses to attach -> tunnel called with reattach=1, keeps flag!
 rm -f "$MESH_SYS_NET/dd_l2_tun/master"
-run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ -s "$TDIR/tun_calls" ]
+MOCK_TUN_ATTACH=0 run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; grep -qx 'called:reattach=1' "$TDIR/tun_calls"
 # Case 4: DNS-only conf + explicit non-LAN guest/mesh_join ranges on distinct subnets, tunnel UP AND master=br-lan -> removes flag!
 printf 'port=53\ndhcp-range=set:mesh_join,192.168.252.10,192.168.252.20,2m\ndhcp-range=set:guest,192.168.99.10,192.168.99.50,12h\n' > "$TDIR/dm_conf/dnsmasq.conf.main"
 ln -sfn "$MESH_SYS_NET/br-lan" "$MESH_SYS_NET/dd_l2_tun/master"
-MOCK_LAN_IP="192.168.1.10" MOCK_LAN_MASK="255.255.255.0" run_case; [ ! -e "$FLAT_L2_RESCUE_FLAG" ]; [ -s "$TDIR/tun_calls" ]
+MOCK_LAN_IP="192.168.1.10" MOCK_LAN_MASK="255.255.255.0" run_case; [ ! -e "$FLAT_L2_RESCUE_FLAG" ]; grep -qx 'called:reattach=1' "$TDIR/tun_calls"
+# Case 5 (r240 live P0 regression): UCI dhcp.lan.ignore=0 (left by rescue DHCP!) + dnsmasq stopped + tunnel initially nomaster -> MUST reattach with MESH_ALLOW_RESCUE_REATTACH=1 and clear flag!
+rm -f "$MESH_SYS_NET/dd_l2_tun/master"
+MOCK_DHCP_IGNORE=0 MOCK_DM_RUN=1 MOCK_TUN_ATTACH=1 run_case
+[ ! -e "$FLAT_L2_RESCUE_FLAG" ]
+grep -qx 'called:reattach=1' "$TDIR/tun_calls"
+[ -e "$MESH_SYS_NET/dd_l2_tun/master" ]
+# Case 6 (Codex r240 P1): missing init script OR init running rc=2 -> fail-closed (unverified dnsmasq state!)
+_orig_dmi="$DOANDUY_DNSMASQ_INIT"
+DOANDUY_DNSMASQ_INIT="$TDIR/no_such_init" run_case
+[ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+DOANDUY_DNSMASQ_INIT="$_orig_dmi"
+MOCK_DM_RUN=2 run_case
+[ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+# Case 7 (Codex r240 Spot C P1): LOST_TS_FILE >=10s -> does NOT kick & keeps LOST_TS_FILE when unattached; DOES kick & removes LOST_TS_FILE without manual reset when UP + master=br-lan
+rm -f "$FLAT_L2_RESCUE_FLAG"
+_mesh_kick_stale_ap_clients() { echo "kicked" >> "$TDIR/kicks"; }
+NODE_PAUSED_FLAG="$TDIR/np"; : > "$NODE_PAUSED_FLAG"
+NODE_SVC_MODE_FILE="$TDIR/sm"; echo "l2_node" > "$NODE_SVC_MODE_FILE"
+LOST_TS_FILE="$TDIR/lost"; echo "10" > "$LOST_TS_FILE"
+now_s=30
+rm -f "$MESH_SYS_NET/dd_l2_tun/master" "$TDIR/kicks" "$TDIR/tun_calls"
+MOCK_TUN_ATTACH=0 run_l2_blk
+[ ! -s "$TDIR/kicks" ]; [ -f "$LOST_TS_FILE" ]
+rm -f "$TDIR/kicks" "$TDIR/tun_calls"
+MOCK_TUN_ATTACH=1 run_l2_blk
+[ -s "$TDIR/kicks" ]; [ ! -e "$LOST_TS_FILE" ]
 EOF_L2T
   busybox ash "$_l2_239/t.sh" "$_l2_239"
 )

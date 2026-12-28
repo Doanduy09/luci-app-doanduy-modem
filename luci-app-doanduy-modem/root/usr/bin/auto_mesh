@@ -4649,7 +4649,7 @@ _mesh_ensure_gretap_link() {
 		fi
 	fi
 	ip link set dev "$_ifn" mtu 1500 2>/dev/null || true
-	if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ]; then
+	if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && { [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; }; then
 		if ! _gre_err=$(ip link set dev "$_ifn" master "$_ldev" 2>&1); then
 			printf 'master:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
 			logger -t doanduy-mesh "GRETAP master bind failed ($_ifn -> $_ldev): ${_gre_err:-unknown}" 2>/dev/null || true
@@ -14359,9 +14359,32 @@ reconcile_once() {
 						log_mesh "WARN sync_node_services l2_node that bai -> tam hoan gan lai dd_l2_tun"
 					else
 						if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
-							if [ "$(_mesh_uci_get_committed dhcp lan.ignore 2>/dev/null || echo 0)" != "1" ] && [ "$(_mesh_uci_get_committed dhcp lan.dhcpv4 2>/dev/null || true)" != "disabled" ]; then
+							local _l2_dm_running=0 _l2_dm_checked=0 _l2_irc=0 _l2_prc=0
+							if [ -x "${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" ]; then
+								_l2_irc=0
+								"${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" running >/dev/null 2>&1 || _l2_irc=$?
+								if [ "$_l2_irc" -eq 0 ]; then
+									_l2_dm_checked=1; _l2_dm_running=1
+								elif [ "$_l2_irc" -eq 1 ]; then
+									_l2_dm_checked=1
+								else
+									_l2_dm_stopped=0
+								fi
+							fi
+							if [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] && command -v pidof >/dev/null 2>&1; then
+								_l2_prc=0
+								pidof dnsmasq >/dev/null 2>&1 || _l2_prc=$?
+								if [ "$_l2_prc" -eq 0 ]; then
+									_l2_dm_checked=1; _l2_dm_running=1
+								elif [ "$_l2_prc" -eq 1 ]; then
+									_l2_dm_checked=1
+								else
+									_l2_dm_stopped=0
+								fi
+							fi
+							if [ "$_l2_dm_checked" -ne 1 ]; then
 								_l2_dm_stopped=0
-							elif [ -x "${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" ] && "${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" running >/dev/null 2>&1; then
+							elif [ "$_l2_dm_running" = "1" ]; then
 								# Fail-closed: allow DNS-only dnsmasq (plus explicit non-LAN tagged ranges on a verified distinct CIDR subnet) ONLY when all matching configs are readable regular files
 								local _l2_dconf_seen=0 _l2_dr_bad=0 _l2_lan_raw="" _l2_lan_ip="" _l2_lan_mask="" _l2_lan_cidr=""
 								_l2_lan_raw=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1; exit}' || true)
@@ -14431,7 +14454,7 @@ reconcile_once() {
 						fi
 						if [ "$_l2_dm_stopped" != "1" ]; then
 							log_mesh "WARN rescue DHCP runtime chua dung -> tam hoan gan lai dd_l2_tun tranh dual-DHCP"
-						elif _mesh_ensure_node_l2_tunnel; then
+						elif MESH_ALLOW_RESCUE_REATTACH=1 _mesh_ensure_node_l2_tunnel; then
 							if [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
 								_l2_tun_ok=1
 							else
@@ -14463,10 +14486,38 @@ reconcile_once() {
 						sync_node_services l2_node || true
 						command -v _mesh_guard_mtk_wed_rps >/dev/null 2>&1 && _mesh_guard_mtk_wed_rps || true
 					fi
+					local _l2_keep_lost=0
+					if [ -f "$LOST_TS_FILE" ]; then
+						local _l2_lost_t0=0 _c_tun_ok=0 _c_td="" _c_tf="" _c_mn=""
+						_l2_lost_t0=$(tr -cd '0-9' < "$LOST_TS_FILE" 2>/dev/null || echo 0)
+						if _mesh_ensure_node_l2_tunnel; then
+							if [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
+								_c_tun_ok=1
+							else
+								_c_td="${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}"
+								if [ -d "$_c_td" ] && [ -r "${_c_td}/flags" ] && [ -e "${_c_td}/master" ]; then
+									_c_tf=$(cat "${_c_td}/flags" 2>/dev/null || echo 0)
+									_c_mn=$(basename "$(readlink -f "${_c_td}/master" 2>/dev/null)" 2>/dev/null || true)
+									case "$_c_tf" in
+										*[13579bdfBDF]) [ "$_c_mn" = "br-lan" ] && _c_tun_ok=1 ;;
+									esac
+								fi
+							fi
+						fi
+						if [ "$_c_tun_ok" = "1" ]; then
+							if [ "${_l2_lost_t0:-0}" -gt 0 ] && [ $((now_s - _l2_lost_t0)) -ge 10 ]; then
+								_mesh_kick_stale_ap_clients "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)" || true
+							fi
+						else
+							log_mesh "WARN dd_l2_tun chua UP/attach br-lan -> giu LOST_TS_FILE va khong kick client"
+							_l2_keep_lost=1
+						fi
+					fi
 				fi
 			fi
 			is_epoch_current "$my_epoch" || return 0
-			rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
+			[ "${_l2_keep_lost:-0}" = "1" ] || rm -f "$LOST_TS_FILE"
+			rm -f "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
 			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && probe_wired_mesh_upstream; then
 				log_mesh "Phát hiện dây mạng nối tới Router Chính trên $WIRED_MESH_DEV -> Chuyển sang Mesh Dây tốc độ cao!"
 				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER" || { refresh_status_cache; return 1; }

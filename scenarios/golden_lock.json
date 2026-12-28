@@ -577,8 +577,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T10:28:31.803Z",
-      "verified_on": "Debian VM ash 17/17 suites + Codex R7 APPROVE_TO_PUSH",
+      "verified_at": "2026-12-28T11:30:24.944Z",
+      "verified_on": "Debian VM ash PASS_R240_R3_VM + Codex R3 APPROVE_TO_PUSH",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -600,7 +600,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "6455772c2af152846bd26e3081f7c08aba4cef01dc028b2c3b327348baa503a5",
+          "sha256": "b4829ebfc9f7956cb496ebd88f8527db7a9afc7bb0e85d7ff29c8d64b9a11b7f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -616,7 +616,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "099213360f4cdf21c45edf4a3103cb54016a9edb8891c4980918df8ee77702ac",
+          "sha256": "321947d1501cd7e0ab07fb26cd3f91fbc60704c33971e4d9e69d4d1f9364df3a",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -629,8 +629,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T10:28:31.936Z",
-      "verified_on": "Debian VM ash 17/17 suites + Codex R7 APPROVE_TO_PUSH",
+      "verified_at": "2026-12-28T11:30:25.079Z",
+      "verified_on": "Debian VM ash PASS_R240_R3_VM + Codex R3 APPROVE_TO_PUSH",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -656,7 +656,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "6455772c2af152846bd26e3081f7c08aba4cef01dc028b2c3b327348baa503a5",
+          "sha256": "b4829ebfc9f7956cb496ebd88f8527db7a9afc7bb0e85d7ff29c8d64b9a11b7f",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
