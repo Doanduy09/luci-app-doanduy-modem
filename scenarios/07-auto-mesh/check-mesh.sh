@@ -4273,5 +4273,130 @@ if grep -q '^UCI:dhcp:' "$TDIR/ev.log"; then exit 1; fi
 EOF_10E
   busybox ash "$_r241/t10e.sh" "$_r241"
   dash "$_r241/t10e.sh" "$_r241"
+
+  # 10f) r243 M04: ath11k hidden-SSID (ESSID: unknown / SSID: \x00) exact-BSSID Temp Master step-down matching
+  {
+    printf 'CFG_SSID="DOANDUY_MESH"\nLEGACY_MESH_SSID="DOANDUY_LEGACY"\nCFG_KEY="secret"\nCFG_PREFER_RELAY="0"\n'
+    printf 'MESH_SYS_NET="%s/sn10f"\nONBOARD_BSSID_FILE="%s/no_ob10f"\n' "$_r241" "$_r241"
+    awk '/^parse_iw_scan_mesh\(\) \{/,/^\}/' "$auto_mesh"
+    awk '/^scan_for_master_mesh\(\) \{/,/^\}/' "$auto_mesh"
+  } | sed "s|/tmp/doanduy_mesh_bssid_blacklist|$_r241/bl10f|g" > "$_r241/r243_lib.sh"
+  busybox ash -n "$_r241/r243_lib.sh"
+  cat > "$_r241/t10f.sh" << 'EOF_10F'
+set -eu
+TDIR="$1"
+mkdir -p "$TDIR/sn10f/phy2-ap0"
+printf '0x1003\n' > "$TDIR/sn10f/phy2-ap0/flags"
+uci() {
+  case "$*" in
+    "show wireless") echo "wireless.radio2=wifi-device" ;;
+    "-q get wireless.radio2.disabled") echo "0" ;;
+    "-q get wireless.radio2.band") echo "5g" ;;
+    *) return 1 ;;
+  esac
+}
+_mesh_mono_uptime_int() { echo 1000; }
+get_all_local_macs() { echo ",FF:FF:FF:FF:FF:FF,"; }
+_mesh_all_scan_ifaces() { echo "phy2-ap0"; }
+get_radio_ifname() { echo "phy2-ap0"; }
+get_radio_for_ifname() { echo "radio2"; }
+_mesh_radio_drv_type() { echo "mac80211"; }
+get_active_role() { echo "controller"; }
+_mesh_scan_wifi_raw() { cat "$TDIR/mock_iwinfo"; }
+iw() { echo "command failed: Resource busy (-16)" >&2; return 240; }
+. "$TDIR/r243_lib.sh"
+# 1) Hidden ESSID: unknown + exact target BSSID + WPA PSK + allow_hid=1 -> MATCHES!
+cat > "$TDIR/mock_iwinfo" << 'EOF_C1'
+Cell 06 - Address: AA:BB:CC:DD:EE:11
+	  ESSID: unknown
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -22 dBm  Quality: 70/70
+	  Encryption: WPA PSK (CCMP)
+EOF_C1
+MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH" ]
+[ "$FOUND_MESH_BSSID" = "AA:BB:CC:DD:EE:11" ]
+[ "$FOUND_MESH_CHAN" = "36" ]
+[ "$FOUND_MESH_TIER" = "1" ]
+# 2) Without allow_hid=1 -> REJECTED!
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" scan_for_master_mesh; then exit 1; fi
+# 3) Adjacent VAP (same 5-octet prefix, different last byte) -> REJECTED!
+sed 's/AA:BB:CC:DD:EE:11/AA:BB:CC:DD:EE:10/' "$TDIR/mock_iwinfo" > "$TDIR/mock_iwinfo.tmp" && mv "$TDIR/mock_iwinfo.tmp" "$TDIR/mock_iwinfo"
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+# 4) Exact BSSID broadcasting visible foreign SSID -> REJECTED!
+cat > "$TDIR/mock_iwinfo" << 'EOF_C4'
+Cell 06 - Address: AA:BB:CC:DD:EE:11
+	  ESSID: "ForeignAP"
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -22 dBm  Quality: 70/70
+	  Encryption: WPA PSK (CCMP)
+EOF_C4
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+# 5) Exact BSSID with ESSID: unknown + Encryption: none while CFG_KEY set -> REJECTED!
+cat > "$TDIR/mock_iwinfo" << 'EOF_C5'
+Cell 06 - Address: AA:BB:CC:DD:EE:11
+	  ESSID: unknown
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -22 dBm  Quality: 70/70
+	  Encryption: none
+EOF_C5
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+# 6) parse_iw_scan_mesh: SSID \x00\x00\x00 + RSN -> MATCHES; Privacy-only/missing/open/mixed-NUL/missing-SSID -> REJECTED!
+_iw_ok=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tDS Parameter set: channel 36\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -n "$_iw_ok" ]
+printf '%s' "$_iw_ok" | grep -q '^DOANDUY_MESH|36|AA:BB:CC:DD:EE:11|-24|1|'
+_iw_open=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS\n\tSSID: \\x00\\x00\\x00\n\tprimary channel: 36\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_open" ]
+_iw_wep=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tprimary channel: 36\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_wep" ]
+_iw_noss=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_noss" ]
+_iw_mix=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00DOANDUY_MESH\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+[ -z "$_iw_mix" ]
+# 7) Missing Encryption line in iwinfo -> REJECTED!
+cat > "$TDIR/mock_iwinfo" << 'EOF_C7'
+Cell 06 - Address: AA:BB:CC:DD:EE:11
+	  ESSID: unknown
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -22 dBm  Quality: 70/70
+EOF_C7
+if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+# 8) Stale ONBOARD_BSSID_FILE ignored when allow_hid=0 OR when different explicit tgt supplied!
+echo "AA:BB:CC:DD:EE:11" > "$TDIR/stale_ob10f"
+cat > "$TDIR/mock_iwinfo" << 'EOF_C8'
+Cell 06 - Address: AA:BB:CC:DD:EE:11
+	  ESSID: unknown
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -22 dBm  Quality: 70/70
+	  Encryption: WPA PSK (CCMP)
+EOF_C8
+if ONBOARD_BSSID_FILE="$TDIR/stale_ob10f" MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 scan_for_master_mesh; then exit 1; fi
+if ONBOARD_BSSID_FILE="$TDIR/stale_ob10f" MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:99" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh; then exit 1; fi
+# 9) Weaker exact hidden target (-70 dBm) strictly BEATS stronger visible sibling VAP (-30 dBm)!
+cat > "$TDIR/mock_iwinfo" << 'EOF_C9'
+Cell 01 - Address: AA:BB:CC:DD:EE:10
+	  ESSID: "DOANDUY_MESH"
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -30 dBm  Quality: 70/70
+	  Encryption: WPA PSK (CCMP)
+Cell 02 - Address: AA:BB:CC:DD:EE:11
+	  ESSID: unknown
+	  Mode: Master  Frequency: 5.180 GHz  Band: 5 GHz  Channel: 36
+	  Signal: -70 dBm  Quality: 40/70
+	  Encryption: WPA PSK (CCMP)
+EOF_C9
+echo "AA:BB:CC:DD:EE:10" > "$TDIR/sib_ob10f"
+ONBOARD_BSSID_FILE="$TDIR/sib_ob10f" MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh
+[ "$FOUND_MESH_BSSID" = "AA:BB:CC:DD:EE:11" ]
+_iw_comp=$(printf 'BSS aa:bb:cc:dd:ee:10(on phy2-ap0)\n\tsignal: -30.00 dBm\n\tSSID: DOANDUY_MESH\n\tprimary channel: 36\nBSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -70.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tprimary channel: 36\n\tRSN:\n' | ONBOARD_BSSID_FILE="$TDIR/sib_ob10f" MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+printf '%s' "$_iw_comp" | grep -q '^DOANDUY_MESH|36|AA:BB:CC:DD:EE:11|-70|1|'
+# 10) Blacklisted target in parse_iw_scan_mesh -> REJECTED!
+printf 'AA:BB:CC:DD:EE:11 9999\n' > "$TDIR/bl10f"
+_iw_bl=$(printf 'BSS aa:bb:cc:dd:ee:11(on phy2-ap0)\n\tsignal: -24.00 dBm\n\tcapability: ESS Privacy\n\tSSID: \\x00\\x00\\x00\n\tprimary channel: 36\n\tRSN:\n' | MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC:DD:EE:11" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 parse_iw_scan_mesh "" ",FF:FF:FF:FF:FF:FF,")
+rm -f "$TDIR/bl10f"
+[ -z "$_iw_bl" ]
+EOF_10F
+  busybox ash "$_r241/t10f.sh" "$_r241"
+  dash "$_r241/t10f.sh" "$_r241"
 )
 echo "r239+r241+r242 regression checks passed."

@@ -3722,31 +3722,46 @@ parse_iw_scan_mesh() {
 	local _tgt_bss=""
 	[ -n "${MESH_SCAN_TARGET_BSSID:-}" ] && _tgt_bss=$(printf '%s' "$MESH_SCAN_TARGET_BSSID" | tr 'a-z' 'A-Z' | tr -cd '0-9A-F:')
 	[ -n "${MESH_SCAN_EXCLUDE_BSSID:-}" ] && my_macs="${my_macs},$(printf '%s' "$MESH_SCAN_EXCLUDE_BSSID" | tr 'a-z' 'A-Z'),"
-	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
-		BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
+	awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v allow_hid="${MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID:-0}" -v has_key="$([ -n "${CFG_KEY:-}" ] && echo 1 || echo 0)" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
+		BEGIN { best_score=-9999; bssid=""; essid=""; is_hid=0; chan=""; sig=-95; has_wpa_rsn=0 }
 		function flush_bss() {
-			if ((essid == s1 || essid == s2 || (s3 != "" && essid == s3)) && bssid != "" && index(own, "," bssid ",") == 0) {
+			eff_es = essid
+			if (allow_hid == "1" && eff_es == "" && is_hid == 1 && (has_key == "0" || has_wpa_rsn == 1)) {
+				if (length(tgt) == 17) {
+					if (bssid == tgt) eff_es = s1
+				} else if (length(ob) == 17 && bssid == ob) {
+					eff_es = s1
+				}
+			}
+			if ((eff_es == s1 || eff_es == s2 || (s3 != "" && eff_es == s3)) && bssid != "" && index(own, "," bssid ",") == 0) {
 				s = sig + 0
 				if (min_s != "" && s < min_s + 0) return
 				wbon = (chan+0 >= 36 ? 25 : 0) + ((chan+0 >= 36 && chan+0 < 149 && s >= -78) ? 15 : 0)
-				obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
-				tbon = (tgt != "" && (essid == s1 || essid == s2) && (bssid == tgt || (length(tgt) == 17 && substr(bssid, 1, 14) == substr(tgt, 1, 14)))) ? 10000 : 0
-				tier = (obon > 0 || essid == s1 || essid == s2) ? 1 : 2
+				obon = (tgt == "" && ob != "" && bssid == ob && (eff_es == s1 || eff_es == s2)) ? 5000 : 0
+				tbon = (tgt != "" && (eff_es == s1 || eff_es == s2)) ? ((bssid == tgt) ? 12000 : ((length(tgt) == 17 && substr(bssid, 1, 14) == substr(tgt, 1, 14)) ? 10000 : 0)) : 0
+				tier = (obon > 0 || eff_es == s1 || eff_es == s2) ? 1 : 2
 				if (p_t1 == "1" && tier == 1) {
 					sc = 20000 + tbon + obon + wbon + s
-				} else if (pref_r == "1" && essid == s3 && obon == 0 && tbon == 0) {
+				} else if (pref_r == "1" && eff_es == s3 && obon == 0 && tbon == 0) {
 					sc = 2000 + wbon + s
 				} else {
 					sc = tbon + obon + ((tier == 1 && s >= -78) ? 1000 : 0) + wbon + s
 				}
 				if (sc > best_score) {
 					best_score = sc
-					best_out = essid "|" (chan != "" ? chan : "36") "|" bssid "|" s "|" tier "|" sc
+					best_out = eff_es "|" (chan != "" ? chan : "36") "|" bssid "|" s "|" tier "|" sc
 				}
 			}
 		}
-		/^BSS / { flush_bss(); split($2, a, "("); bssid=toupper(a[1]); essid=""; chan=""; sig=-95 }
-		/^[[:space:]]*SSID: / { sub(/^[[:space:]]*SSID: /, ""); essid=$0 }
+		/^BSS / { flush_bss(); split($2, a, "("); bssid=toupper(a[1]); essid=""; is_hid=0; chan=""; sig=-95; has_wpa_rsn=0 }
+		/^[[:space:]]*(RSN|WPA):/ { has_wpa_rsn=1 }
+		/^[[:space:]]*SSID:[[:space:]]*$/ { essid=""; is_hid=1; next }
+		/^[[:space:]]*SSID: / {
+			raw_es = $0
+			sub(/^[[:space:]]*SSID:[[:space:]]*/, "", raw_es)
+			if (raw_es == "" || raw_es ~ /^(\\x00)+$/) { essid=""; is_hid=1 }
+			else { essid=raw_es; is_hid=0 }
+		}
 		/primary channel:/ { chan=$NF; gsub(/[^0-9]/, "", chan) }
 		/^[[:space:]]*signal:/ { sig=$2; sub(/\..*/, "", sig) }
 		END { flush_bss(); if (best_out != "") print best_out }
@@ -4026,37 +4041,62 @@ ${_raw_rel}"
 			_mt_surveyed_aps="${_mt_surveyed_aps}${_mt_r}:${_mt_ap} "
 		fi
 		if [ -n "$raw" ]; then
-			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
-				BEGIN { best_score=-9999; bssid=""; essid=""; chan=""; sig=-95 }
+			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v allow_hid="${MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID:-0}" -v has_key="$([ -n "${CFG_KEY:-}" ] && echo 1 || echo 0)" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
+				BEGIN { best_score=-9999; bssid=""; essid=""; is_hid=0; chan=""; sig=-95; has_wpa_rsn=0 }
 				function flush_cell() {
-					if ((essid == s1 || essid == s2 || (s3 != "" && essid == s3)) && bssid != "" && index(own, "," bssid ",") == 0 && index(bl, "," bssid ",") == 0) {
+					eff_es = essid
+					if (allow_hid == "1" && eff_es == "" && is_hid == 1 && (has_key == "0" || has_wpa_rsn == 1)) {
+						if (length(tgt) == 17) {
+							if (bssid == tgt) eff_es = s1
+						} else if (length(ob) == 17 && bssid == ob) {
+							eff_es = s1
+						}
+					}
+					if ((eff_es == s1 || eff_es == s2 || (s3 != "" && eff_es == s3)) && bssid != "" && index(own, "," bssid ",") == 0 && index(bl, "," bssid ",") == 0) {
 						s = sig + 0
 						if (min_s != "" && s < min_s + 0) return
 						wbon = (chan+0 >= 36 ? 25 : 0) + ((chan+0 >= 36 && chan+0 < 149 && s >= -78) ? 15 : 0)
-						obon = (ob != "" && bssid == ob && (essid == s1 || essid == s2)) ? 5000 : 0
-						tbon = (tgt != "" && (essid == s1 || essid == s2) && (bssid == tgt || (length(tgt) == 17 && substr(bssid, 1, 14) == substr(tgt, 1, 14)))) ? 10000 : 0
-						tier = (obon > 0 || essid == s1 || essid == s2) ? 1 : 2
+						obon = (tgt == "" && ob != "" && bssid == ob && (eff_es == s1 || eff_es == s2)) ? 5000 : 0
+						tbon = (tgt != "" && (eff_es == s1 || eff_es == s2)) ? ((bssid == tgt) ? 12000 : ((length(tgt) == 17 && substr(bssid, 1, 14) == substr(tgt, 1, 14)) ? 10000 : 0)) : 0
+						tier = (obon > 0 || eff_es == s1 || eff_es == s2) ? 1 : 2
 						if (p_t1 == "1" && tier == 1) {
 							sc = 20000 + tbon + obon + wbon + s
-						} else if (pref_r == "1" && essid == s3 && obon == 0 && tbon == 0) {
+						} else if (pref_r == "1" && eff_es == s3 && obon == 0 && tbon == 0) {
 							sc = 2000 + wbon + s
 						} else {
 							sc = tbon + obon + ((tier == 1 && s >= -78) ? 1000 : 0) + wbon + s
 						}
 						if (sc > best_score) {
 							best_score = sc
-							best_out = essid "|" (chan != "" ? chan : "36") "|" bssid "|" s "|" tier "|" sc
+							best_out = eff_es "|" (chan != "" ? chan : "36") "|" bssid "|" s "|" tier "|" sc
 						}
 					}
 				}
-				/^Cell / { flush_cell(); bssid=toupper($NF); essid=""; chan=""; sig=-95 }
+				/^Cell / { flush_cell(); bssid=toupper($NF); essid=""; is_hid=0; chan=""; sig=-95; has_wpa_rsn=0 }
 				/ESSID:/ {
 					p = index($0, "\"")
 					if (p > 0) {
 						rest = substr($0, p + 1)
 						q = index(rest, "\"")
-						if (q > 0) essid = substr(rest, 1, q - 1)
+						if (q > 0) {
+							essid = substr(rest, 1, q - 1)
+							is_hid = (essid == "" ? 1 : 0)
+						}
+					} else {
+						raw_es = $0
+						sub(/.*ESSID:[ \t]*/, "", raw_es)
+						gsub(/[ \t\r]+$/, "", raw_es)
+						if (raw_es == "unknown" || raw_es == "") {
+							essid = ""
+							is_hid = 1
+						} else {
+							essid = raw_es
+							is_hid = 0
+						}
 					}
+				}
+				/Encryption:/ {
+					if (tolower($0) ~ /(wpa|rsn|sae|psk)/) has_wpa_rsn = 1
 				}
 				/Channel:/ { chan = $NF; gsub(/[^0-9]/, "", chan) }
 				/Signal:/ {
@@ -14358,7 +14398,7 @@ reconcile_once() {
 		[ -r /tmp/doanduy_mesh_tm_probe_ts ] && _tm_pchk=$(tr -cd '0-9' < /tmp/doanduy_mesh_tm_probe_ts 2>/dev/null || echo 0)
 		if [ -n "$_tm_orig" ] && [ $((now_s - ${_tm_pts:-0})) -ge 20 ] && { [ "${_tm_pchk:-0}" -eq 0 ] || [ "$now_s" -lt "${_tm_pchk:-0}" ] || [ $((now_s - ${_tm_pchk:-0})) -ge 20 ]; }; then
 			echo "$now_s" > /tmp/doanduy_mesh_tm_probe_ts 2>/dev/null || true
-			if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="$_tm_orig" scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ] && _mesh_bssid_matches_orig "$FOUND_MESH_BSSID" "$_tm_orig"; then
+			if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="$_tm_orig" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ] && _mesh_bssid_matches_orig "$FOUND_MESH_BSSID" "$_tm_orig"; then
 				is_epoch_current "$my_epoch" || return 0
 				rm -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" /tmp/doanduy_mesh_tm_probe_ts /tmp/doanduy_mesh_tm_noinet_ts "$CTRL_LOST_TS_FILE" "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
 				local _tm_cops="" _tm_pld="" _tm_nip=""
@@ -14484,7 +14524,7 @@ reconcile_once() {
 				_rjt_now=$(mono_now)
 				if [ $((_rjt_now - ${_rjt_prev:-0})) -ge 45 ]; then
 					echo "$_rjt_now" > /tmp/doanduy_mesh_rejoin_probe_ts 2>/dev/null || true
-					if MESH_SCAN_NO_DDSCAN=1 scan_for_master_mesh && [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" = "$_saved_mb" ]; then
+					if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TARGET_BSSID="$_saved_mb" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh && [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" = "$_saved_mb" ]; then
 						is_epoch_current "$my_epoch" || return 0
 						rm -f "$CTRL_LOST_TS_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" /tmp/doanduy_mesh_nudge_ts
 						log_mesh "Phát hiện Router Chính cũ ($_saved_mb) đã hoạt động trở lại -> Tự quay về Router Phụ (192.168.1.1x) tránh trùng IP 192.168.1.1!"
@@ -15472,7 +15512,7 @@ reconcile_once() {
 				_tm_wait=$(_mesh_temp_master_elect_wait)
 				if [ "$elapsed" -ge "${_tm_wait:-120}" ]; then
 					local _tm_seen_m=0 _tm_ld=""
-					if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ]; then
+					if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="$_tm_orig_b" MESH_SCAN_ALLOW_HIDDEN_TARGET_BSSID=1 scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ]; then
 						_tm_seen_m=1
 						log_mesh "Phát hiện Master sống ($FOUND_MESH_SSID $FOUND_MESH_BSSID) trước khi bầu chọn -> Bám ngay làm Router Phụ!"
 						rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts
