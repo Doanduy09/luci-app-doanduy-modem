@@ -2516,7 +2516,7 @@ with_dnsmasq_lock() {
 				sleep 1
 			done
 		fi
-		"$@"
+		MESH_DNSMASQ_HOLD_LOCK=1 "$@"
 	)
 }
 
@@ -5092,43 +5092,332 @@ _mesh_install_bh_loop_guard() {
 	done
 }
 
+_mesh_quiesce_qca_nss_gre_l2() {
+	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
+	local _smod="${MESH_SYS_MOD:-/sys/module}" _snet="${MESH_SYS_NET:-/sys/class/net}" _ecm_def="${MESH_ECM_DEFUNCT:-/sys/kernel/debug/ecm/ecm_db/defunct_all}"
+	local _gre_stats="${MESH_NSS_GRE_STATS:-/sys/kernel/debug/qca-nss-drv/stats/gre}"
+	local _fail_f="${MESH_QCA_GRE_FAIL_FLAG:-/tmp/doanduy_mesh_qca_gre_unload_failed}"
+	local _lk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}"
+	[ -d "${_smod}/qca_nss_gre" ] || { rm -f "$_fail_f" 2>/dev/null || true; return 0; }
+	[ -f "$_fail_f" ] && return 0
+	command -v rmmod >/dev/null 2>&1 || { printf '' > "$_fail_f" 2>/dev/null || true; return 0; }
+	if ! command -v flock >/dev/null 2>&1; then
+		if rmmod qca_nss_gre >/dev/null 2>&1 || [ ! -d "${_smod}/qca_nss_gre" ]; then
+			rm -f "$_fail_f" 2>/dev/null || true
+			[ -w "$_ecm_def" ] && printf '1\n' > "$_ecm_def" 2>/dev/null || true
+		else
+			printf '' > "$_fail_f" 2>/dev/null || true
+		fi
+		return 0
+	fi
+	mkdir -p "$(dirname "$_lk")" 2>/dev/null || true
+	(
+		local _rb_dm_lk="${DOANDUY_DNSMASQ_LOCK:-/var/lock/doanduy_dnsmasq.lock}"
+		if [ "${MESH_QCA_GRE_HOLD_LOCK:-0}" != "1" ]; then
+			# Lock order: acquire fd 7 (dnsmasq) BEFORE fd 9 (gre) when not already held
+			if [ "${MESH_DNSMASQ_HOLD_LOCK:-0}" != "1" ]; then
+				mkdir -p "$(dirname "$_rb_dm_lk")" 2>/dev/null || true
+				exec 7>"$_rb_dm_lk" 2>/dev/null || exit 75
+				flock -n 7 2>/dev/null || exit 75
+			fi
+			exec 9>"$_lk" 2>/dev/null || exit 75
+			flock -n 9 2>/dev/null || exit 75
+		fi
+		[ -d "${_smod}/qca_nss_gre" ] || { rm -f "$_fail_f" 2>/dev/null || true; exit 0; }
+		[ -f "$_fail_f" ] && exit 0
+		local _rm_err="" _rm_rc=0
+		_rm_err=$(rmmod qca_nss_gre 2>&1) || _rm_rc=$?
+		if [ "$_rm_rc" -eq 0 ] || [ ! -d "${_smod}/qca_nss_gre" ]; then
+			rm -f "$_fail_f" 2>/dev/null || true
+			[ -w "$_ecm_def" ] && printf '1\n' > "$_ecm_def" 2>/dev/null || true
+			exit 0
+		fi
+		case "$_rm_err" in
+			*"in use"*|*"Resource busy"*|*"EBUSY"*|*"is used by"*)
+				local _h_out="" _gs_snap=""
+				if [ ! -d "${_smod}/qca_nss_gre/holders" ] || [ ! -r "$_gre_stats" ]; then
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				if ! _h_out=$(ls -A "${_smod}/qca_nss_gre/holders" 2>/dev/null) || [ -n "$_h_out" ]; then
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				if ! _gs_snap=$(cat "$_gre_stats" 2>/dev/null) || [ -z "$_gs_snap" ]; then
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				if printf '%s\n' "$_gs_snap" | grep 'netdevice=' | grep -vqE 'netdevice=dd_(l2|dw|bh)_[A-Za-z0-9_.-]*([[:space:]]|$)'; then
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				local _owned_devs="" _gd="" _rb_f="" _cur_d="" _t_type="" _t_loc="" _t_rem="" _t_dev="" _t_ttl="" _t_ikey="" _t_okey="" _t_mas="" _t_mtu="" _t_up="" _t_iso="" _t_hp="" _snap_cnt=0 _rb_ok=1 _rm2_ok=0
+				_owned_devs=$(printf '%s\n' "$_gs_snap" | sed -n 's/.*netdevice=\(dd_\(l2\|dw\|bh\)_[A-Za-z0-9_.-]*\).*/\1/p' | sort -u)
+				if [ -z "$_owned_devs" ]; then
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				_rb_f=$(mktemp "${MESH_GRE_RB_DIR:-/tmp}/dd_gre_rb.XXXXXX" 2>/dev/null || true)
+				if [ -z "$_rb_f" ]; then
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				# Pass 1: validate & snapshot EVERY owned gretap tunnel BEFORE deleting ANY
+				for _gd in $_owned_devs; do
+					if [ ! -e "${_snet}/${_gd}" ]; then
+						rm -f "$_rb_f" 2>/dev/null || true
+						printf '' > "$_fail_f" 2>/dev/null || true
+						exit 0
+					fi
+					if ! _cur_d=$(ip -d link show dev "$_gd" 2>/dev/null) || [ -z "$_cur_d" ]; then
+						rm -f "$_rb_f" 2>/dev/null || true
+						printf '' > "$_fail_f" 2>/dev/null || true
+						exit 0
+					fi
+					_t_type=$(printf '%s\n' "$_cur_d" | awk '/^[[:space:]]*(gretap|gre)[[:space:]]/{print $1; exit}')
+					_t_loc=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="local"){print $(i+1); exit}}')
+					_t_rem=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="remote"){print $(i+1); exit}}')
+					_t_dev=$(printf '%s\n' "$_cur_d" | awk '/remote /{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+					_t_ttl=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="ttl"){print $(i+1); exit}}')
+					_t_ikey=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="ikey"){print $(i+1); exit}}')
+					_t_okey=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="okey"){print $(i+1); exit}}')
+					_t_mas=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="master"){print $(i+1); exit}}')
+					_t_mtu=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="mtu"){print $(i+1); exit}}')
+					_t_up=$(printf '%s\n' "$_cur_d" | awk 'NR==1{if(match($0,/<[^>]*>/)){f=substr($0,RSTART+1,RLENGTH-2); n=split(f,a,","); for(i=1;i<=n;i++) if(a[i]=="UP"){print 1; exit}} print 0}')
+					_t_iso=""
+					_t_hp=""
+					if [ -e "${_snet}/${_gd}/brport/isolated" ]; then
+						if ! _t_iso=$(cat "${_snet}/${_gd}/brport/isolated" 2>/dev/null); then
+							rm -f "$_rb_f" 2>/dev/null || true
+							printf '' > "$_fail_f" 2>/dev/null || true
+							exit 0
+						fi
+						case "$_t_iso" in ''|*[!0-9]*) rm -f "$_rb_f" 2>/dev/null || true; printf '' > "$_fail_f" 2>/dev/null || true; exit 0 ;; esac
+					fi
+					if [ -e "${_snet}/${_gd}/brport/hairpin_mode" ]; then
+						if ! _t_hp=$(cat "${_snet}/${_gd}/brport/hairpin_mode" 2>/dev/null); then
+							rm -f "$_rb_f" 2>/dev/null || true
+							printf '' > "$_fail_f" 2>/dev/null || true
+							exit 0
+						fi
+						case "$_t_hp" in ''|*[!0-9]*) rm -f "$_rb_f" 2>/dev/null || true; printf '' > "$_fail_f" 2>/dev/null || true; exit 0 ;; esac
+					fi
+					# Controller backhaul tunnels ALWAYS require mandatory bridge-port isolation
+					case "$_gd" in dd_bh_n*) _t_iso="1" ;; esac
+					# Exclude routed GRE tunnels and incomplete snapshots from destructive recovery
+					if [ "$_t_type" != "gretap" ] || [ -z "$_t_loc" ] || [ -z "$_t_rem" ]; then
+						rm -f "$_rb_f" 2>/dev/null || true
+						printf '' > "$_fail_f" 2>/dev/null || true
+						exit 0
+					fi
+					if ! printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$_gd" "$_t_type" "$_t_loc" "$_t_rem" "$_t_dev" "$_t_ttl" "$_t_ikey" "$_t_okey" "$_t_mas" "$_t_mtu" "$_t_up" "$_t_iso" "$_t_hp" >> "$_rb_f" 2>/dev/null; then
+						rm -f "$_rb_f" 2>/dev/null || true
+						printf '' > "$_fail_f" 2>/dev/null || true
+						exit 0
+					fi
+					_snap_cnt=$((_snap_cnt + 1))
+				done
+				if [ "$_snap_cnt" -le 0 ] || [ ! -s "$_rb_f" ]; then
+					rm -f "$_rb_f" 2>/dev/null || true
+					printf '' > "$_fail_f" 2>/dev/null || true
+					exit 0
+				fi
+				# If caller already holds fd 9 without fd 7, verify fd 7 non-blocking BEFORE destructive Pass 2
+				local _rb_need_dm_lock=0
+				if [ "${MESH_DNSMASQ_HOLD_LOCK:-0}" != "1" ] && [ "${MESH_QCA_GRE_HOLD_LOCK:-0}" = "1" ] && [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" != "1" ]; then
+					while IFS='|' read -r _gd _t_type _t_loc _t_rem _t_dev _t_ttl _t_ikey _t_okey _t_mas _t_mtu _t_up _t_iso _t_hp; do
+						case "$_gd:$_t_mas" in
+							dd_l2_*:*|*:br-lan) _rb_need_dm_lock=1 ;;
+						esac
+					done < "$_rb_f"
+					if [ "$_rb_need_dm_lock" -eq 1 ]; then
+						mkdir -p "$(dirname "$_rb_dm_lk")" 2>/dev/null || true
+						exec 7>"$_rb_dm_lk" 2>/dev/null || { rm -f "$_rb_f" 2>/dev/null || true; exit 75; }
+						flock -n 7 2>/dev/null || { rm -f "$_rb_f" 2>/dev/null || true; exit 75; }
+					fi
+				fi
+				# Persist any required isolation marker BEFORE destructive Pass 2 so failed add/master never loses it
+				while IFS='|' read -r _gd _t_type _t_loc _t_rem _t_dev _t_ttl _t_ikey _t_okey _t_mas _t_mtu _t_up _t_iso _t_hp; do
+					[ -n "$_gd" ] || continue
+					if [ -n "$_t_iso" ]; then
+						if ! printf '%s\n' "$_t_iso" > "${_fail_f}.iso_${_gd}" 2>/dev/null; then
+							rm -f "$_rb_f" 2>/dev/null || true
+							printf '' > "$_fail_f" 2>/dev/null || true
+							exit 0
+						fi
+					fi
+				done < "$_rb_f"
+				# Pass 2: delete ONLY snapshotted tunnels & retry rmmod
+				while IFS='|' read -r _gd _t_type _t_loc _t_rem _t_dev _t_ttl _t_ikey _t_okey _t_mas _t_mtu _t_up _t_iso _t_hp; do
+					[ -n "$_gd" ] || continue
+					[ -e "${_snet}/${_gd}" ] || continue
+					ip link set dev "$_gd" nomaster >/dev/null 2>&1 || true
+					ip link set dev "$_gd" down >/dev/null 2>&1 || true
+					ip link del dev "$_gd" >/dev/null 2>&1 || true
+				done < "$_rb_f"
+				if rmmod qca_nss_gre >/dev/null 2>&1 || [ ! -d "${_smod}/qca_nss_gre" ]; then
+					_rm2_ok=1
+					rm -f "$_fail_f" 2>/dev/null || true
+					[ -w "$_ecm_def" ] && printf '1\n' > "$_ecm_def" 2>/dev/null || true
+				else
+					printf '' > "$_fail_f" 2>/dev/null || true
+				fi
+				local _rb_res_flag="${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" _iso_ok=1 _did_master=0 _can_attach=1 _need_dm_chk=0
+				# ALWAYS reconstruct every snapshotted gretap tunnel after EITHER rmmod outcome
+				while IFS='|' read -r _gd _t_type _t_loc _t_rem _t_dev _t_ttl _t_ikey _t_okey _t_mas _t_mtu _t_up _t_iso _t_hp; do
+					[ -n "$_gd" ] || continue
+					if [ -e "${_snet}/${_gd}" ]; then
+						_cur_d=$(ip -d link show dev "$_gd" 2>/dev/null || true)
+						local _c_type="" _c_loc="" _c_rem="" _c_dev="" _c_ikey="" _c_okey=""
+						_c_type=$(printf '%s\n' "$_cur_d" | awk '/^[[:space:]]*(gretap|gre)[[:space:]]/{print $1; exit}')
+						_c_loc=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="local"){print $(i+1); exit}}')
+						_c_rem=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="remote"){print $(i+1); exit}}')
+						_c_dev=$(printf '%s\n' "$_cur_d" | awk '/remote /{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+						_c_ikey=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="ikey"){print $(i+1); exit}}')
+						_c_okey=$(printf '%s\n' "$_cur_d" | awk '{for(i=1;i<=NF;i++) if($i=="okey"){print $(i+1); exit}}')
+						if [ "$_c_type" != "$_t_type" ] || [ "$_c_loc" != "$_t_loc" ] || [ "$_c_rem" != "$_t_rem" ] || [ "$_c_dev" != "$_t_dev" ] || [ "$_c_ikey" != "$_t_ikey" ] || [ "$_c_okey" != "$_t_okey" ]; then
+							_rb_ok=0
+							continue
+						fi
+					else
+						if ! ip link add "$_gd" type "$_t_type" local "$_t_loc" remote "$_t_rem" ${_t_dev:+dev "$_t_dev"} ${_t_ttl:+ttl "$_t_ttl"} ${_t_ikey:+ikey "$_t_ikey"} ${_t_okey:+okey "$_t_okey"} nopmtudisc ignore-df tos inherit >/dev/null 2>&1; then
+							_rb_ok=0
+							continue
+						fi
+					fi
+					[ -n "$_t_mtu" ] && { ip link set dev "$_gd" mtu "$_t_mtu" >/dev/null 2>&1 || _rb_ok=0; }
+					_iso_ok=1
+					_did_master=0
+					_can_attach=1
+					if [ -n "$_t_mas" ]; then
+						_need_dm_chk=0
+						case "$_gd:$_t_mas" in
+							dd_l2_*:*|*:br-lan) [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" != "1" ] && _need_dm_chk=1 ;;
+						esac
+						if [ "$_need_dm_chk" -eq 1 ] && [ -f "$_rb_res_flag" ]; then
+							_can_attach=0
+							logger -t doanduy-mesh "WARN: skipping $_gd master $_t_mas reattach while rescue DHCP is active" 2>/dev/null || true
+						else
+							if ip link set dev "$_gd" master "$_t_mas" >/dev/null 2>&1; then
+								_did_master=1
+							else
+								_can_attach=0
+								_rb_ok=0
+							fi
+						fi
+						if [ "$_did_master" -eq 1 ]; then
+							if [ -n "$_t_iso" ]; then
+								if [ -w "${_snet}/${_gd}/brport/isolated" ] && printf '%s\n' "$_t_iso" > "${_snet}/${_gd}/brport/isolated" 2>/dev/null; then
+									:
+								else
+									_iso_ok=0
+									_rb_ok=0
+								fi
+							fi
+							if [ -n "$_t_hp" ]; then
+								if [ -w "${_snet}/${_gd}/brport/hairpin_mode" ]; then
+									printf '%s\n' "$_t_hp" > "${_snet}/${_gd}/brport/hairpin_mode" 2>/dev/null || _rb_ok=0
+								else
+									_rb_ok=0
+								fi
+							fi
+							if [ "$_iso_ok" -eq 0 ]; then
+								ip link set dev "$_gd" nomaster >/dev/null 2>&1 || true
+							elif [ -n "$_t_iso" ]; then
+								rm -f "${_fail_f}.iso_${_gd}" 2>/dev/null || true
+							fi
+						fi
+					fi
+					if [ "$_iso_ok" -eq 1 ] && [ "$_can_attach" -eq 1 ] && [ "$_t_up" = "1" ]; then
+						ip link set dev "$_gd" up >/dev/null 2>&1 || _rb_ok=0
+					fi
+				done < "$_rb_f"
+				if [ "$_rb_ok" -eq 1 ]; then
+					rm -f "$_rb_f" 2>/dev/null || true
+				else
+					logger -t doanduy-mesh "WARN: GRETAP rebuild incomplete (rm2_ok=$_rm2_ok); keeping $_rb_f" 2>/dev/null || true
+					exit 1
+				fi
+				;;
+			*)
+				printf '' > "$_fail_f" 2>/dev/null || true
+				;;
+		esac
+	)
+	return $?
+}
+
 _mesh_ensure_gretap_link() {
 	local _ifn="$1" _loc="$2" _rem="$3" _dev="$4" _ldev="${5:-br-lan}"
 	local _snet="${MESH_SYS_NET:-/sys/class/net}" _err_file="${FLAT_L2_GRETAP_ERR_FILE:-/tmp/doanduy_mesh_gretap_err}"
-	local _gre_err=""
+	local _glk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}" _gl_i=0 _gl_rc=0 _gre_err="" _need=0 _cur_d=""
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	[ -n "$_ifn" ] && [ -n "$_loc" ] && [ -n "$_rem" ] && [ -n "$_dev" ] || { printf 'invalid_args\n' > "$_err_file" 2>/dev/null || true; return 1; }
 	[ -d "${_snet}/${_dev}" ] && [ -d "${_snet}/${_ldev}" ] || { printf 'missing_dev:%s:%s\n' "$_dev" "$_ldev" > "$_err_file" 2>/dev/null || true; return 1; }
-	local _need=0 _cur_d=""
-	if [ ! -d "${_snet}/${_ifn}" ]; then
-		_need=1
-	else
-		_cur_d=$(ip -d link show dev "$_ifn" 2>/dev/null || true)
-		printf '%s' "$_cur_d" | grep -q "gretap.*remote ${_rem} .*local ${_loc} " || _need=1
-		printf '%s' "$_cur_d" | grep -q " dev ${_dev} " || _need=1
-		printf '%s' "$_cur_d" | grep -q "tos inherit" || _need=1
-	fi
-	if [ "$_need" = "1" ]; then
-		command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
-		ip link set dev "$_ifn" nomaster 2>/dev/null || true
-		ip link del dev "$_ifn" 2>/dev/null || true
-		if ! _gre_err=$(ip link add "$_ifn" type gretap local "$_loc" remote "$_rem" dev "$_dev" ttl 64 nopmtudisc ignore-df tos inherit 2>&1); then
-			printf 'add:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
-			logger -t doanduy-mesh "GRETAP add failed ($_ifn local=$_loc remote=$_rem dev=$_dev): ${_gre_err:-unknown}" 2>/dev/null || true
-			return 1
+	mkdir -p "$(dirname "$_glk")" 2>/dev/null || true
+	(
+		if command -v flock >/dev/null 2>&1; then
+			exec 9>"$_glk" 2>/dev/null || exit 75
+			while ! flock -n 9 2>/dev/null; do
+				_gl_i=$((_gl_i + 1))
+				[ "$_gl_i" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75
+				sleep 1
+			done
 		fi
-	fi
-	ip link set dev "$_ifn" mtu 1500 2>/dev/null || true
-	if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && { [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; }; then
-		if ! _gre_err=$(ip link set dev "$_ifn" master "$_ldev" 2>&1); then
-			printf 'master:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
-			logger -t doanduy-mesh "GRETAP master bind failed ($_ifn -> $_ldev): ${_gre_err:-unknown}" 2>/dev/null || true
-			return 1
+		MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_qca_nss_gre_l2 || exit $?
+		if [ ! -d "${_snet}/${_ifn}" ]; then
+			_need=1
+		else
+			_cur_d=$(ip -d link show dev "$_ifn" 2>/dev/null || true)
+			printf '%s' "$_cur_d" | grep -q "gretap.*remote ${_rem} .*local ${_loc} " || _need=1
+			printf '%s' "$_cur_d" | grep -q " dev ${_dev} " || _need=1
+			printf '%s' "$_cur_d" | grep -q "tos inherit" || _need=1
 		fi
-	fi
-	if ! _gre_err=$(ip link set dev "$_ifn" up 2>&1); then
-		printf 'up:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
-		logger -t doanduy-mesh "GRETAP link up failed ($_ifn): ${_gre_err:-unknown}" 2>/dev/null || true
+		if [ "$_need" = "1" ]; then
+			command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
+			ip link set dev "$_ifn" nomaster 2>/dev/null || true
+			ip link del dev "$_ifn" 2>/dev/null || true
+			if ! _gre_err=$(ip link add "$_ifn" type gretap local "$_loc" remote "$_rem" dev "$_dev" ttl 64 nopmtudisc ignore-df tos inherit 2>&1); then
+				printf 'add:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
+				logger -t doanduy-mesh "GRETAP add failed ($_ifn local=$_loc remote=$_rem dev=$_dev): ${_gre_err:-unknown}" 2>/dev/null || true
+				exit 1
+			fi
+		fi
+		ip link set dev "$_ifn" mtu 1500 2>/dev/null || true
+		if [ ! -e "${_snet}/${_ldev}/brif/${_ifn}" ] && { [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; }; then
+			if ! _gre_err=$(ip link set dev "$_ifn" master "$_ldev" 2>&1); then
+				printf 'master:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
+				logger -t doanduy-mesh "GRETAP master bind failed ($_ifn -> $_ldev): ${_gre_err:-unknown}" 2>/dev/null || true
+				exit 1
+			fi
+		fi
+		local _iso_req_f="${MESH_QCA_GRE_FAIL_FLAG:-/tmp/doanduy_mesh_qca_gre_unload_failed}.iso_${_ifn}" _iso_req_v=""
+		if [ -f "$_iso_req_f" ]; then
+			_iso_req_v=$(cat "$_iso_req_f" 2>/dev/null || true)
+			case "$_iso_req_v" in ''|*[!0-9]*) _iso_req_v="1" ;; esac
+			if [ -e "${_snet}/${_ldev}/brif/${_ifn}" ] || [ -e "${_snet}/${_ifn}/brport/isolated" ]; then
+				if [ -w "${_snet}/${_ifn}/brport/isolated" ] && printf '%s\n' "$_iso_req_v" > "${_snet}/${_ifn}/brport/isolated" 2>/dev/null; then
+					rm -f "$_iso_req_f" 2>/dev/null || true
+				else
+					ip link set dev "$_ifn" nomaster 2>/dev/null || true
+					printf 'iso_restore_failed:%s\n' "$_ifn" > "$_err_file" 2>/dev/null || true
+					logger -t doanduy-mesh "GRETAP isolation restore failed ($_ifn req=$_iso_req_v)" 2>/dev/null || true
+					exit 1
+				fi
+			else
+				ip link set dev "$_ifn" nomaster 2>/dev/null || true
+				printf 'iso_restore_failed:%s\n' "$_ifn" > "$_err_file" 2>/dev/null || true
+				exit 1
+			fi
+		fi
+		if ! _gre_err=$(ip link set dev "$_ifn" up 2>&1); then
+			printf 'up:%s:%s\n' "$_ifn" "${_gre_err:-failed}" > "$_err_file" 2>/dev/null || true
+			logger -t doanduy-mesh "GRETAP link up failed ($_ifn): ${_gre_err:-unknown}" 2>/dev/null || true
+			exit 1
+		fi
+	) || _gl_rc=$?
+	if [ "$_gl_rc" -ne 0 ]; then
+		[ "$_gl_rc" -eq 75 ] && { printf 'gre_lock_busy:%s\n' "$_ifn" > "$_err_file" 2>/dev/null || true; }
 		return 1
 	fi
 	rm -f "$_err_file" 2>/dev/null || true
@@ -5757,10 +6046,23 @@ _mesh_sync_node_donor_uplink() {
 		printf '%s' "$_cur_td" | grep -q "tos inherit" || _need_tun=1
 	fi
 	if [ "$_need_tun" = "1" ]; then
-		command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
-		ip link set dev "$_tun" down 2>/dev/null || true
-		ip link del dev "$_tun" 2>/dev/null || true
-		ip link add "$_tun" type gre local "$_loc" remote "$_rem" dev "$_udev" ikey "$_kno" okey "$_kno" nopmtudisc ignore-df tos inherit 2>/dev/null || return 1
+		local _glk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}" _gl_i=0
+		mkdir -p "$(dirname "$_glk")" 2>/dev/null || true
+		(
+			if command -v flock >/dev/null 2>&1; then
+				exec 9>"$_glk" 2>/dev/null || exit 75
+				while ! flock -n 9 2>/dev/null; do
+					_gl_i=$((_gl_i + 1))
+					[ "$_gl_i" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75
+					sleep 1
+				done
+			fi
+			MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_qca_nss_gre_l2 || exit $?
+			command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
+			ip link set dev "$_tun" down 2>/dev/null || true
+			ip link del dev "$_tun" 2>/dev/null || true
+			ip link add "$_tun" type gre local "$_loc" remote "$_rem" dev "$_udev" ikey "$_kno" okey "$_kno" nopmtudisc ignore-df tos inherit 2>/dev/null || exit 1
+		) || return 1
 	fi
 	for _old_t in $(ip -o link show 2>/dev/null | awk -F': ' '/dd_dw_/{sub(/@.*/,"",$2); print $2}'); do
 		[ "$_old_t" = "$_tun" ] && continue
@@ -6012,11 +6314,27 @@ EOF_DC
 			printf '%s' "$_cur_td" | grep -q "tos inherit" || _need_tun=1
 		fi
 		if [ "$_need_tun" = "1" ]; then
-			command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
-			ip link set dev "$_tun" down 2>/dev/null || true
-			ip link del dev "$_tun" 2>/dev/null || true
-			ip link add "$_tun" type gre local "$_cloc" remote "$_crem" dev "$_cdev" ikey "$_kno" okey "$_kno" nopmtudisc ignore-df tos inherit 2>/dev/null || continue
-			_wake=1
+			local _glk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}" _gl_i=0
+			mkdir -p "$(dirname "$_glk")" 2>/dev/null || true
+			if (
+				if command -v flock >/dev/null 2>&1; then
+					exec 9>"$_glk" 2>/dev/null || exit 75
+					while ! flock -n 9 2>/dev/null; do
+						_gl_i=$((_gl_i + 1))
+						[ "$_gl_i" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75
+						sleep 1
+					done
+				fi
+				MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_qca_nss_gre_l2 || exit $?
+				command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
+				ip link set dev "$_tun" down 2>/dev/null || true
+				ip link del dev "$_tun" 2>/dev/null || true
+				ip link add "$_tun" type gre local "$_cloc" remote "$_crem" dev "$_cdev" ikey "$_kno" okey "$_kno" nopmtudisc ignore-df tos inherit 2>/dev/null || exit 1
+			); then
+				_wake=1
+			else
+				continue
+			fi
 		fi
 		local _cd_mtu=1420
 		_cd_mtu=$(_mesh_calc_donor_tun_mtu "$_cdev")
@@ -6756,6 +7074,7 @@ configure_roaming_on_user_aps() {
 # - Qualcomm IPQ (qca-nss-ecm): Tắt nft flow_offloading để NSS ECM tăng tốc 100% không bị bypass
 # - MediaTek MT798x (WED / HNAT): Bật flow_offloading=1 + flow_offloading_hw=1
 optimize_hw_offload() {
+	_mesh_quiesce_qca_nss_gre_l2
 	local fw_lock="${DOANDUY_FIREWALL_LOCK:-/var/lock/doanduy_firewall.lock}"
 	mkdir -p "$(dirname "$fw_lock")" 2>/dev/null || true
 	(
@@ -8399,11 +8718,13 @@ EOF_RBMU
 	_rp_out=$(restore_paused_user_aps) || _wifi_commit_ok=0
 	[ "$_rp_out" = "1" ] && wifi_changed=1
 
-		if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
-			lua "$WIFI_HELPER" restore_orig >/dev/null 2>&1
-			if [ "$?" -eq 2 ]; then
-				wifi_changed=1
-				log_mesh "Thiết bị lên Router Chính -> Khôi phục Wi-Fi mặc định ban đầu trước khi phát sóng."
+		if [ "${MESH_ENTERING_TEMP_MASTER:-0}" != "1" ] && [ ! -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ] && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.temp_master_active 2>/dev/null || echo 0)" != "1" ]; then
+			if [ -f "$WIFI_HELPER" ] && command -v lua >/dev/null 2>&1; then
+				lua "$WIFI_HELPER" restore_orig >/dev/null 2>&1
+				if [ "$?" -eq 2 ]; then
+					wifi_changed=1
+					log_mesh "Thiết bị lên Router Chính -> Khôi phục Wi-Fi mặc định ban đầu trước khi phát sóng."
+				fi
 			fi
 		fi
 
@@ -8691,19 +9012,38 @@ EOF_NBHN
 				printf '%s' "$_bh_cur" | grep -q "tos inherit" || _bh_need=1
 				printf '%s' "$_bh_cur" | grep -q "ttl 64" || _bh_need=1
 			fi
-			if [ "$_bh_need" = "1" ]; then
-				command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
-				ip link set dev dd_bh_tun nomaster 2>/dev/null || true
-				ip link del dev dd_bh_tun 2>/dev/null || true
-				ip link add dd_bh_tun type gretap local "$_loc" remote "$_rem" dev "$_udev" ttl 64 ikey 253 okey 253 nopmtudisc ignore-df tos inherit 2>/dev/null || true
+			local _bh_ok_l=1 _glk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}" _gl_i=0
+			mkdir -p "$(dirname "$_glk")" 2>/dev/null || true
+			if (
+				if command -v flock >/dev/null 2>&1; then
+					exec 9>"$_glk" 2>/dev/null || exit 75
+					while ! flock -n 9 2>/dev/null; do
+						_gl_i=$((_gl_i + 1))
+						[ "$_gl_i" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75
+						sleep 1
+					done
+				fi
+				if [ "$_bh_need" = "1" ]; then
+					MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_qca_nss_gre_l2 || exit $?
+					command -v modprobe >/dev/null 2>&1 && modprobe ip_gre >/dev/null 2>&1 || true
+					ip link set dev dd_bh_tun nomaster 2>/dev/null || true
+					ip link del dev dd_bh_tun 2>/dev/null || true
+					ip link add dd_bh_tun type gretap local "$_loc" remote "$_rem" dev "$_udev" ttl 64 ikey 253 okey 253 nopmtudisc ignore-df tos inherit 2>/dev/null || exit 1
+				fi
+				_mesh_install_bh_loop_guard
+				ip link set dev dd_bh_tun mtu 1500 master "${_bh_dev}" up 2>/dev/null || exit 1
+			); then
+				_bh_ok_l=1
+			else
+				_bh_ok_l=0
 			fi
-			_mesh_install_bh_loop_guard
-			ip link set dev dd_bh_tun mtu 1500 master "${_bh_dev}" up 2>/dev/null || true
-			_mesh_apply_tun_rps dd_bh_tun
-			if command -v ethtool >/dev/null 2>&1; then
-				# Prevent GRO from coalescing nested GRETAP SKBs >1500B on Relay STA underlay before forwarding out Relay AP
-				ethtool -K dd_bh_tun gro off >/dev/null 2>&1 || true
-				ethtool -K "$_udev" gro off >/dev/null 2>&1 || true
+			if [ "$_bh_ok_l" = "1" ]; then
+				_mesh_apply_tun_rps dd_bh_tun
+				if command -v ethtool >/dev/null 2>&1; then
+					# Prevent GRO from coalescing nested GRETAP SKBs >1500B on Relay STA underlay before forwarding out Relay AP
+					ethtool -K dd_bh_tun gro off >/dev/null 2>&1 || true
+					ethtool -K "$_udev" gro off >/dev/null 2>&1 || true
+				fi
 			fi
 		fi
 	else
@@ -10266,10 +10606,11 @@ apply_node_role() {
 		local _an_tmops=""
 		_an_tmops=$(mktemp /tmp/dd_mesh_antm.XXXXXX 2>/dev/null || true)
 		if [ -n "$_an_tmops" ] && [ -f "$_an_tmops" ]; then
-			printf 'delete mesh.temp_master_active\n' > "$_an_tmops"
+			printf 'delete mesh.temp_master_active\ndelete mesh.synced_wifi_hash\n' > "$_an_tmops"
 			_mesh_uci_apply_isolated "$MESH_UCI" "$_an_tmops" 2>/dev/null || true
 			rm -f "$_an_tmops" 2>/dev/null || true
 		fi
+		rm -f /tmp/doanduy_mesh_applied_wifi_hash 2>/dev/null || true
 	fi
 	clear_mesh_mgmt_aliases
 	_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
@@ -12716,21 +13057,60 @@ EOF_KB1
 							printf '%s' "$_cbh_cur" | grep -q "tos inherit" || _cbh_need=1
 							printf '%s' "$_cbh_cur" | grep -q "ttl 64" || _cbh_need=1
 						fi
-						if [ "$_cbh_need" = "1" ]; then
-							ip route replace "${_bh_ip}/32" dev "$_cbh_dev" 2>/dev/null || true
-							ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
-							ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
-							ip link add "dd_bh_n${_bh_oct}" type gretap local "$_cbh_loc" remote "$_bh_ip" dev "$_cbh_dev" ttl 64 ikey 253 okey 253 nopmtudisc ignore-df tos inherit 2>/dev/null || true
+						local _cbh_ok_l=1 _glk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}" _gl_i=0
+						mkdir -p "$(dirname "$_glk")" 2>/dev/null || true
+						if (
+							if command -v flock >/dev/null 2>&1; then
+								exec 9>"$_glk" 2>/dev/null || exit 75
+								while ! flock -n 9 2>/dev/null; do
+									_gl_i=$((_gl_i + 1))
+									[ "$_gl_i" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75
+									sleep 1
+								done
+							fi
+							if [ "$_cbh_need" = "1" ]; then
+								MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_qca_nss_gre_l2 || exit $?
+								ip route replace "${_bh_ip}/32" dev "$_cbh_dev" 2>/dev/null || true
+								ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
+								ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
+								ip link add "dd_bh_n${_bh_oct}" type gretap local "$_cbh_loc" remote "$_bh_ip" dev "$_cbh_dev" ttl 64 ikey 253 okey 253 nopmtudisc ignore-df tos inherit 2>/dev/null || exit 1
+							fi
+							_mesh_install_bh_loop_guard
+							ip link set dev "dd_bh_n${_bh_oct}" mtu 1500 master "$_cbh_dev" 2>/dev/null || exit 1
+							local _bh_iso_f="${MESH_QCA_GRE_FAIL_FLAG:-/tmp/doanduy_mesh_qca_gre_unload_failed}.iso_dd_bh_n${_bh_oct}"
+							if [ -w "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/isolated" ] && printf '1\n' > "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/isolated" 2>/dev/null; then
+								rm -f "$_bh_iso_f" 2>/dev/null || true
+							else
+								printf '1\n' > "$_bh_iso_f" 2>/dev/null || true
+								ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
+								exit 1
+							fi
+							if [ -w "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/hairpin_mode" ]; then
+								printf '0\n' > "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/hairpin_mode" 2>/dev/null || true
+							fi
+							ip link set dev "dd_bh_n${_bh_oct}" up 2>/dev/null || exit 1
+						); then
+							_cbh_ok_l=1
+						else
+							_cbh_ok_l=0
 						fi
-						_mesh_install_bh_loop_guard
-						ip link set dev "dd_bh_n${_bh_oct}" mtu 1500 master "$_cbh_dev" up 2>/dev/null || true
-						[ -w "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/isolated" ] && echo 1 > "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/isolated" 2>/dev/null || true
-						[ -w "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/hairpin_mode" ] && echo 0 > "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}/brport/hairpin_mode" 2>/dev/null || true
-						_mesh_apply_tun_rps "dd_bh_n${_bh_oct}"
+						if [ "$_cbh_ok_l" = "1" ]; then _mesh_apply_tun_rps "dd_bh_n${_bh_oct}"; fi
 					elif [ -d "${MESH_SYS_NET:-/sys/class/net}/dd_bh_n${_bh_oct}" ]; then
-						ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
-						ip link set dev "dd_bh_n${_bh_oct}" down 2>/dev/null || true
-						ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
+						local _glk="${MESH_QCA_GRE_LOCK:-/var/lock/doanduy_mesh_qca_gre.lock}" _gl_i=0
+						mkdir -p "$(dirname "$_glk")" 2>/dev/null || true
+						(
+							if command -v flock >/dev/null 2>&1; then
+								exec 9>"$_glk" 2>/dev/null || exit 75
+								while ! flock -n 9 2>/dev/null; do
+									_gl_i=$((_gl_i + 1))
+									[ "$_gl_i" -ge "${MESH_GRE_LOCK_RETRIES:-5}" ] && exit 75
+									sleep 1
+								done
+							fi
+							ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
+							ip link set dev "dd_bh_n${_bh_oct}" down 2>/dev/null || true
+							ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
+						) || true
 					fi
 				fi
 				_bh_live_octs="${_bh_live_octs}n${_bh_oct} "
@@ -14452,10 +14832,11 @@ reconcile_once() {
 				local _tm_cops="" _tm_pld="" _tm_nip=""
 				_tm_cops=$(mktemp /tmp/dd_mesh_tmc.XXXXXX 2>/dev/null || true)
 				if [ -n "$_tm_cops" ] && [ -f "$_tm_cops" ]; then
-					printf 'delete mesh.temp_master_active\n' > "$_tm_cops"
+					printf 'delete mesh.temp_master_active\ndelete mesh.synced_wifi_hash\n' > "$_tm_cops"
 					_mesh_uci_apply_isolated "$MESH_UCI" "$_tm_cops" 2>/dev/null || true
 					rm -f "$_tm_cops" 2>/dev/null || true
 				fi
+				rm -f /tmp/doanduy_mesh_applied_wifi_hash 2>/dev/null || true
 				[ -x /etc/init.d/doanduy_mwan ] && /etc/init.d/doanduy_mwan stop >/dev/null 2>&1 || true
 				[ -x /usr/bin/doanduy_mwan ] && /usr/bin/doanduy_mwan cleanup >/dev/null 2>&1 || true
 				command -v _mesh_teardown_ctrl_donor_peers >/dev/null 2>&1 && _mesh_teardown_ctrl_donor_peers || true
@@ -14610,10 +14991,8 @@ reconcile_once() {
 		local _ctrl_ts=0
 		[ -f /tmp/doanduy_mesh_ctrl_ts ] && read -r _ctrl_ts < /tmp/doanduy_mesh_ctrl_ts 2>/dev/null || _ctrl_ts=0
 		if [ "$cur_role" != "controller" ] || [ ! -f /tmp/doanduy_mesh_ctrl_ts ] || [ $((now_s - ${_ctrl_ts:-0})) -ge 60 ] || [ ! -f /tmp/doanduy_mesh_offload_done ]; then
-			apply_controller_role
-			echo "$now_s" > /tmp/doanduy_mesh_ctrl_ts 2>/dev/null || true
+			local _auto_entering_tm=0 _auto_omb="" _auto_lm="" _auto_is_self=0 _auto_m="" _auto_tmops=""
 			if [ "$CFG_MODE" = "auto" ] && [ ! -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ] && [ "$(_mesh_uci_get_committed "$MESH_UCI" mesh.was_root_master 2>/dev/null || echo 0)" != "1" ]; then
-				local _auto_omb="" _auto_lm="" _auto_is_self=0 _auto_m="" _auto_tmops=""
 				_auto_omb=$(_mesh_uci_get_committed "$MESH_UCI" mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
 				if [ -n "$_auto_omb" ]; then
 					command -v get_all_local_macs >/dev/null 2>&1 && _auto_lm=$(get_all_local_macs 2>/dev/null || true)
@@ -14623,15 +15002,18 @@ reconcile_once() {
 							[ -n "$_auto_m" ] && _mesh_bssid_matches_orig "$_auto_m" "$_auto_omb" && { _auto_is_self=1; break; }
 						done
 					fi
-					if [ "$_auto_is_self" = "0" ]; then
-						printf '%s|%s\n' "$_auto_omb" "$now_s" > "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" 2>/dev/null || true
-						_auto_tmops=$(mktemp /tmp/dd_mesh_atm.XXXXXX 2>/dev/null || true)
-						if [ -n "$_auto_tmops" ] && [ -f "$_auto_tmops" ]; then
-							printf 'set mesh.temp_master_active=1\n' > "$_auto_tmops"
-							_mesh_uci_apply_isolated "$MESH_UCI" "$_auto_tmops" 2>/dev/null || true
-							rm -f "$_auto_tmops" 2>/dev/null || true
-						fi
-					fi
+					[ "$_auto_is_self" = "0" ] && _auto_entering_tm=1
+				fi
+			fi
+			MESH_ENTERING_TEMP_MASTER="$_auto_entering_tm" apply_controller_role
+			echo "$now_s" > /tmp/doanduy_mesh_ctrl_ts 2>/dev/null || true
+			if [ "$_auto_entering_tm" = "1" ] && [ -n "$_auto_omb" ]; then
+				printf '%s|%s\n' "$_auto_omb" "$now_s" > "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" 2>/dev/null || true
+				_auto_tmops=$(mktemp /tmp/dd_mesh_atm.XXXXXX 2>/dev/null || true)
+				if [ -n "$_auto_tmops" ] && [ -f "$_auto_tmops" ]; then
+					printf 'set mesh.temp_master_active=1\n' > "$_auto_tmops"
+					_mesh_uci_apply_isolated "$MESH_UCI" "$_auto_tmops" 2>/dev/null || true
+					rm -f "$_auto_tmops" 2>/dev/null || true
 				fi
 			fi
 			[ ! -f /tmp/doanduy_mesh_offload_done ] && optimize_hw_offload
@@ -15575,7 +15957,7 @@ reconcile_once() {
 					if [ "$_tm_seen_m" = "0" ]; then
 						log_mesh "⚡ Router Chính gốc ($_tm_orig_b) mất điện ${elapsed}s (>=${_tm_wait}s) -> Tự bầu làm MASTER TẠM THỜI cấp Internet cho toàn cụm Mesh!"
 						rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${FLAT_L2_RESCUE_PENDING_FLAG:-/tmp/doanduy_mesh_l2_rescue_pending}"
-						if apply_controller_role; then
+						if MESH_ENTERING_TEMP_MASTER=1 apply_controller_role; then
 							printf '%s|%s\n' "$_tm_orig_b" "$now_s" > "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" 2>/dev/null || true
 							local _tm_sops="" _tm_gip=""
 							_tm_sops=$(mktemp /tmp/dd_mesh_tms.XXXXXX 2>/dev/null || true)

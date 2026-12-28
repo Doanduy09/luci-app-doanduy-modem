@@ -4470,5 +4470,531 @@ if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 MESH_SCAN_TARGET_BSSID="AA:BB:CC
 EOF_10F
   busybox ash "$_r241/t10f.sh" "$_r241"
   dash "$_r241/t10f.sh" "$_r241"
+
+  # 10g) r245: _mesh_quiesce_qca_nss_gre_l2 + Temp Master restore_orig & synced_wifi_hash guards
+  awk '/^_mesh_quiesce_qca_nss_gre_l2\(\) \{/,/^\}/' "$auto_mesh" > "$_r241/r245_gre.sh"
+  awk '/^_mesh_ensure_gretap_link\(\) \{/,/^\}/' "$auto_mesh" >> "$_r241/r245_gre.sh"
+  busybox ash -n "$_r241/r245_gre.sh"
+  cat > "$_r241/t10g.sh" << 'EOF_10G'
+set -eu
+TDIR="$1"
+export DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk"
+modprobe() { return 0; }
+rm -rf "$TDIR/sysmod" "$TDIR/sysnet" "$TDIR/gre_fail" "$TDIR/gre_fail"* "$TDIR/gre_fail_m" "$TDIR/gre.lk" "$TDIR/gre_m.lk" "$TDIR/ecm_defunct" "$TDIR/ev.log" "$TDIR/rm_fail_once" "$TDIR/emptybin"
+# Case A: confirmed "in use" contention + empty holders/ + owned gretap netdevices -> unloads qca_nss_gre AND reconstructs BOTH dd_l2_n11/dd_bh_n14 (NOT eth0 / unowned dd_l2_other)
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n11/brport" "$TDIR/sysnet/dd_bh_n14" "$TDIR/sysnet/dd_l2_other" "$TDIR/sysnet/eth0"
+printf '1\n' > "$TDIR/sysnet/dd_l2_n11/brport/isolated"
+printf '1\n' > "$TDIR/sysnet/dd_l2_n11/brport/hairpin_mode"
+printf '0. nss interface id=35, netdevice=dd_l2_n11\n1. nss interface id=39, netdevice=dd_bh_n14\n' > "$TDIR/gre_stats"
+printf '' > "$TDIR/ecm_defunct"
+printf '' > "$TDIR/ev.log"
+printf '' > "$TDIR/rm_fail_once"
+rmmod() {
+  echo "RMMOD:$*" >> "$TDIR/ev.log"
+  if [ -f "$TDIR/rm_fail_once" ]; then
+    rm -f "$TDIR/rm_fail_once"
+    echo "rmmod: ERROR: Module qca_nss_gre is in use" >&2
+    return 1
+  fi
+  rm -rf "$TDIR/sysmod/qca_nss_gre"
+  return 0
+}
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ] && [ "$3" = "dev" ]; then
+    rm -rf "$TDIR/sysnet/$4"
+  elif [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    mkdir -p "$TDIR/sysnet/$3"
+  elif [ "$1" = "link" ] && [ "$2" = "set" ] && [ "$3" = "dev" ] && [ "$5" = "master" ]; then
+    mkdir -p "$TDIR/sysnet/$4/brport"
+    printf '0\n' > "$TDIR/sysnet/$4/brport/isolated"
+    printf '0\n' > "$TDIR/sysnet/$4/brport/hairpin_mode"
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    if [ "${IP_SHOW_FAIL:-0}" = "1" ]; then
+      return 1
+    fi
+    if [ "$5" = "dd_dw_1" ]; then
+      printf '12: %s: <POINTOPOINT,UP> mtu 1420\n    gre remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+    elif [ "$5" = "dd_bh_n14" ]; then
+      printf '11: %s: <BROADCAST,MULTICAST> mtu 1500 master br-lan\n    gretap remote 172.31.253.14 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+    else
+      printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+    fi
+  fi
+  return 0
+}
+. "$TDIR/r245_gre.sh"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_ECM_DEFUNCT="$TDIR/ecm_defunct" MESH_NSS_GRE_STATS="$TDIR/gre_stats" _mesh_quiesce_qca_nss_gre_l2
+[ ! -d "$TDIR/sysmod/qca_nss_gre" ]
+[ -d "$TDIR/sysnet/eth0" ]
+[ -d "$TDIR/sysnet/dd_l2_other" ]
+[ -d "$TDIR/sysnet/dd_l2_n11" ]
+[ -d "$TDIR/sysnet/dd_bh_n14" ]
+[ "$(cat "$TDIR/sysnet/dd_l2_n11/brport/isolated")" = "1" ]
+[ "$(cat "$TDIR/sysnet/dd_l2_n11/brport/hairpin_mode")" = "1" ]
+grep -q '^IP:link add dd_l2_n11 type gretap' "$TDIR/ev.log"
+grep -q '^IP:link add dd_bh_n14 type gretap' "$TDIR/ev.log"
+grep -q '^IP:link set dev dd_l2_n11 up$' "$TDIR/ev.log"
+if grep -q '^IP:link set dev dd_bh_n14 up$' "$TDIR/ev.log"; then exit 1; fi
+[ "$(cat "$TDIR/ecm_defunct")" = "1" ]
+# Case B: already unloaded -> strict no-op
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_ECM_DEFUNCT="$TDIR/ecm_defunct" _mesh_quiesce_qca_nss_gre_l2
+[ ! -s "$TDIR/ev.log" ]
+# Case C: first-try rmmod success -> does NOT tear down tunnels!
+mkdir -p "$TDIR/sysmod/qca_nss_gre" "$TDIR/sysnet/dd_l2_n12"
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_ECM_DEFUNCT="$TDIR/ecm_defunct" _mesh_quiesce_qca_nss_gre_l2
+[ -d "$TDIR/sysnet/dd_l2_n12" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+# Case D: permanent non-contention failure -> preserves tunnels, latches fail flag, skips repeat calls
+mkdir -p "$TDIR/sysmod/qca_nss_gre" "$TDIR/sysnet/dd_l2_n13"
+rmmod() { echo "RMMOD:$*" >> "$TDIR/ev.log"; echo "rmmod: Operation not permitted" >&2; return 1; }
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_ECM_DEFUNCT="$TDIR/ecm_defunct" _mesh_quiesce_qca_nss_gre_l2
+[ -d "$TDIR/sysnet/dd_l2_n13" ]
+[ -f "$TDIR/gre_fail" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_ECM_DEFUNCT="$TDIR/ecm_defunct" _mesh_quiesce_qca_nss_gre_l2
+[ ! -s "$TDIR/ev.log" ]
+# Case E: sysfs holders non-empty -> preserves tunnels & latches fail flag
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders/other_mod" "$TDIR/sysnet/dd_l2_n14"
+rmmod() { echo "RMMOD:$*" >> "$TDIR/ev.log"; echo "Module qca_nss_gre is in use" >&2; return 1; }
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_ECM_DEFUNCT="$TDIR/ecm_defunct" _mesh_quiesce_qca_nss_gre_l2
+[ -d "$TDIR/sysnet/dd_l2_n14" ]
+[ -f "$TDIR/gre_fail" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+# Case F: invalid _mesh_ensure_gretap_link args do NOT invoke rmmod
+rm -f "$TDIR/gre_fail"
+rm -rf "$TDIR/sysmod/qca_nss_gre/holders"
+printf '' > "$TDIR/ev.log"
+if MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" FLAT_L2_GRETAP_ERR_FILE="$TDIR/gerr" _mesh_ensure_gretap_link "" "" "" ""; then exit 1; fi
+[ ! -s "$TDIR/ev.log" ]
+# Case G: missing rmmod command latches fail flag & preserves tunnels
+mkdir -p "$TDIR/emptybin"
+printf '' > "$TDIR/ev.log"
+(
+  unset -f rmmod 2>/dev/null || true
+  PATH="$TDIR/emptybin" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail_m" MESH_QCA_GRE_LOCK="$TDIR/gre_m.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" _mesh_quiesce_qca_nss_gre_l2
+)
+[ -d "$TDIR/sysnet/dd_l2_n14" ]
+[ -f "$TDIR/gre_fail_m" ]
+# Case H: unowned contention (no dd_* in stats) -> preserves tunnels & latches fail flag
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n15"
+printf '0. nss interface id=40, netdevice=foreign_gre0\n' > "$TDIR/gre_stats_none"
+rmmod() { echo "RMMOD:$*" >> "$TDIR/ev.log"; echo "Module qca_nss_gre is in use" >&2; return 1; }
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_none" _mesh_quiesce_qca_nss_gre_l2
+[ -d "$TDIR/sysnet/dd_l2_n15" ]
+[ -f "$TDIR/gre_fail" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+# Case I: persistent busy across BOTH rmmod attempts -> rolls back dd_l2_n16, latches fail flag, repeat call is no-op (fully sandboxed)
+rm -f "$TDIR/gre_fail"
+rm -rf "$TDIR/rb_tmp_i"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n16" "$TDIR/rb_tmp_i"
+printf '0. nss interface id=41, netdevice=dd_l2_n16\n' > "$TDIR/gre_stats_p"
+printf '' > "$TDIR/ev.log"
+MESH_GRE_RB_DIR="$TDIR/rb_tmp_i" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_p" _mesh_quiesce_qca_nss_gre_l2
+[ -f "$TDIR/gre_fail" ]
+[ -d "$TDIR/sysnet/dd_l2_n16" ]
+[ "$(grep -c '^RMMOD:' "$TDIR/ev.log")" -eq 2 ]
+grep -q '^IP:link add dd_l2_n16 type gretap' "$TDIR/ev.log"
+printf '' > "$TDIR/ev.log"
+MESH_GRE_RB_DIR="$TDIR/rb_tmp_i" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_p" _mesh_quiesce_qca_nss_gre_l2
+[ ! -s "$TDIR/ev.log" ]
+rm -rf "$TDIR/rb_tmp_i"
+# Case J: routed gre tunnel (dd_dw_1) -> aborts before Pass 2, preserves BOTH tunnels, latches fail flag
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n17" "$TDIR/sysnet/dd_dw_1"
+printf '0. nss interface id=42, netdevice=dd_l2_n17\n1. nss interface id=43, netdevice=dd_dw_1\n' > "$TDIR/gre_stats_j"
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_j" _mesh_quiesce_qca_nss_gre_l2
+[ -f "$TDIR/gre_fail" ]
+[ -d "$TDIR/sysnet/dd_l2_n17" ]
+[ -d "$TDIR/sysnet/dd_dw_1" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+# Case K: failed ip -d link show -> aborts before Pass 2, preserves tunnel, latches fail flag
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n18"
+printf '0. nss interface id=44, netdevice=dd_l2_n18\n' > "$TDIR/gre_stats_k"
+printf '' > "$TDIR/ev.log"
+IP_SHOW_FAIL=1 MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_k" _mesh_quiesce_qca_nss_gre_l2
+[ -f "$TDIR/gre_fail" ]
+[ -d "$TDIR/sysnet/dd_l2_n18" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+# Case L: failed ip link add on isolated tunnel -> skips mtu/master/up, keeps rollback file AND .iso marker, blocks next _mesh_ensure_gretap_link
+rm -f "$TDIR/gre_fail" "$TDIR/gre_fail.iso_dd_l2_n21"
+rm -rf "$TDIR/rb_tmp"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n21/brport" "$TDIR/sysnet/br-lan" "$TDIR/sysnet/phy2-sta0" "$TDIR/rb_tmp"
+printf '1\n' > "$TDIR/sysnet/dd_l2_n21/brport/isolated"
+printf '0. nss interface id=45, netdevice=dd_l2_n21\n' > "$TDIR/gre_stats_l"
+printf '' > "$TDIR/ev.log"
+printf '' > "$TDIR/warn.log"
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ] && [ "$3" = "dev" ]; then
+    rm -rf "$TDIR/sysnet/$4"
+  elif [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    return 1
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+  fi
+  return 0
+}
+logger() { echo "$*" >> "$TDIR/warn.log"; }
+_l_rc=0
+MESH_GRE_RB_DIR="$TDIR/rb_tmp" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_l" _mesh_quiesce_qca_nss_gre_l2 || _l_rc=$?
+[ "$_l_rc" -eq 1 ]
+[ -f "$TDIR/gre_fail" ]
+[ -f "$TDIR/gre_fail.iso_dd_l2_n21" ]
+grep -q '^IP:link add dd_l2_n21 type gretap' "$TDIR/ev.log"
+if grep -q '^IP:link set dev dd_l2_n21 mtu' "$TDIR/ev.log"; then exit 1; fi
+if grep -q '^IP:link set dev dd_l2_n21 master' "$TDIR/ev.log"; then exit 1; fi
+if grep -q '^IP:link set dev dd_l2_n21 up$' "$TDIR/ev.log"; then exit 1; fi
+grep -q 'WARN: GRETAP rebuild incomplete' "$TDIR/warn.log"
+[ -n "$(ls -A "$TDIR/rb_tmp" 2>/dev/null || true)" ]
+# Subsequent reconcile recreates interface but MUST fail closed without isolation attribute
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    mkdir -p "$TDIR/sysnet/$3"
+  fi
+  return 0
+}
+printf '' > "$TDIR/ev.log"
+if MESH_GRE_RB_DIR="$TDIR/rb_tmp" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" FLAT_L2_GRETAP_ERR_FILE="$TDIR/gerr_l" _mesh_ensure_gretap_link dd_l2_n21 172.31.253.13 172.31.253.1 phy2-sta0 br-lan; then exit 1; fi
+grep -q '^iso_restore_failed:dd_l2_n21$' "$TDIR/gerr_l"
+if grep -q '^IP:link set dev dd_l2_n21 up$' "$TDIR/ev.log"; then exit 1; fi
+rm -rf "$TDIR/rb_tmp" "$TDIR/gre_fail.iso_dd_l2_n21"
+# Case T: originally UP dd_bh_n14 with MISSING brport/isolated -> enforces isolated=1, fails closed (rc=1, nomaster, zero up, persists .iso marker=1)
+rm -f "$TDIR/gre_fail" "$TDIR/gre_fail.iso_dd_bh_n14"
+rm -rf "$TDIR/rb_tmp_t" "$TDIR/sysnet/dd_bh_n14"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_bh_n14" "$TDIR/rb_tmp_t"
+[ ! -e "$TDIR/sysnet/dd_bh_n14/brport/isolated" ]
+printf '0. nss interface id=55, netdevice=dd_bh_n14\n' > "$TDIR/gre_stats_t"
+printf '' > "$TDIR/ev.log"
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ] && [ "$3" = "dev" ]; then
+    rm -rf "$TDIR/sysnet/$4"
+  elif [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    mkdir -p "$TDIR/sysnet/$3"
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    printf '11: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-meshbh\n    gretap remote 172.31.253.14 local 172.31.253.1 dev br-meshbh ttl 64 ikey 253 okey 253 tos inherit\n' "$5"
+  fi
+  return 0
+}
+_t_rc=0
+MESH_GRE_RB_DIR="$TDIR/rb_tmp_t" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_t.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm_t.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_t" _mesh_quiesce_qca_nss_gre_l2 || _t_rc=$?
+[ "$_t_rc" -eq 1 ]
+[ -f "$TDIR/gre_fail.iso_dd_bh_n14" ]
+[ "$(cat "$TDIR/gre_fail.iso_dd_bh_n14")" = "1" ]
+[ "$(grep -c '^IP:link set dev dd_bh_n14 nomaster$' "$TDIR/ev.log")" -ge 2 ]
+if grep -q '^IP:link set dev dd_bh_n14 up$' "$TDIR/ev.log"; then exit 1; fi
+rm -rf "$TDIR/rb_tmp_t" "$TDIR/gre_fail.iso_dd_bh_n14"
+# Case M: snapshot-write failure AFTER first successful snapshot -> aborts before Pass 2, zero detach/delete
+rm -f "$TDIR/gre_fail"
+rm -rf "$TDIR/rb_target"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n19" "$TDIR/sysnet/dd_l2_n20"
+printf '0. nss interface id=46, netdevice=dd_l2_n19\n1. nss interface id=47, netdevice=dd_l2_n20\n' > "$TDIR/gre_stats_m"
+printf '' > "$TDIR/ev.log"
+mktemp() { printf '' > "$TDIR/rb_target"; echo "$TDIR/rb_target"; }
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    if [ "$5" = "dd_l2_n20" ]; then
+      rm -f "$TDIR/rb_target"
+      mkdir -p "$TDIR/rb_target"
+    fi
+    printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+  fi
+  return 0
+}
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_m" _mesh_quiesce_qca_nss_gre_l2
+[ -f "$TDIR/gre_fail" ]
+[ -d "$TDIR/sysnet/dd_l2_n19" ]
+[ -d "$TDIR/sysnet/dd_l2_n20" ]
+if grep -q '^IP:link set dev dd_l2_n19 nomaster' "$TDIR/ev.log"; then exit 1; fi
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+unset -f mktemp
+rm -rf "$TDIR/rb_target"
+# Case N: invalid brport/isolated value -> fails closed before Pass 2, preserves tunnel, latches fail flag
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n22/brport"
+printf 'badval\n' > "$TDIR/sysnet/dd_l2_n22/brport/isolated"
+printf '0. nss interface id=48, netdevice=dd_l2_n22\n' > "$TDIR/gre_stats_n"
+printf '' > "$TDIR/ev.log"
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_n" _mesh_quiesce_qca_nss_gre_l2
+[ -f "$TDIR/gre_fail" ]
+[ -d "$TDIR/sysnet/dd_l2_n22" ]
+if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+# Case O: GRE lock contention returns 75 from quiesce and causes _mesh_ensure_gretap_link to abort without mutating tunnels
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre" "$TDIR/sysnet/br-lan" "$TDIR/sysnet/phy2-sta0"
+printf '' > "$TDIR/ev.log"
+if command -v flock >/dev/null 2>&1; then
+  (
+    exec 9>"$TDIR/gre_busy.lk"
+    flock -n 9
+    _q_rc=0
+    MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_busy.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" _mesh_quiesce_qca_nss_gre_l2 || _q_rc=$?
+    [ "$_q_rc" -eq 75 ]
+    if MESH_GRE_LOCK_RETRIES=1 MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_busy.lk" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" FLAT_L2_GRETAP_ERR_FILE="$TDIR/gerr" _mesh_ensure_gretap_link dd_l2_n23 172.31.253.13 172.31.253.1 phy2-sta0 br-lan; then exit 1; fi
+    grep -q '^gre_lock_busy:dd_l2_n23$' "$TDIR/gerr"
+    [ ! -s "$TDIR/ev.log" ]
+  )
+fi
+# Case P: failed ip link del after nomaster+down on matching identity -> skips add, restores master and up
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n24"
+printf '0. nss interface id=49, netdevice=dd_l2_n24\n' > "$TDIR/gre_stats_p2"
+printf '' > "$TDIR/ev.log"
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ]; then
+    return 1
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+  fi
+  return 0
+}
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_p2" _mesh_quiesce_qca_nss_gre_l2
+if grep -q '^IP:link add dd_l2_n24' "$TDIR/ev.log"; then exit 1; fi
+grep -q '^IP:link set dev dd_l2_n24 master br-lan$' "$TDIR/ev.log"
+grep -q '^IP:link set dev dd_l2_n24 up$' "$TDIR/ev.log"
+# Case Q: rescue DHCP flag activated between snapshot and reconstruction -> skips master br-lan reattach and up
+rm -f "$TDIR/gre_fail" "$TDIR/rescue_q"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n25"
+printf '0. nss interface id=50, netdevice=dd_l2_n25\n' > "$TDIR/gre_stats_q"
+printf '' > "$TDIR/ev.log"
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ] && [ "$3" = "dev" ]; then
+    rm -rf "$TDIR/sysnet/$4"
+    printf '1\n' > "$TDIR/rescue_q"
+  elif [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    mkdir -p "$TDIR/sysnet/$3"
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+  fi
+  return 0
+}
+MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/rescue_q" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_q" _mesh_quiesce_qca_nss_gre_l2
+[ -d "$TDIR/sysnet/dd_l2_n25" ]
+if grep -q '^IP:link set dev dd_l2_n25 master' "$TDIR/ev.log"; then exit 1; fi
+if grep -q '^IP:link set dev dd_l2_n25 up$' "$TDIR/ev.log"; then exit 1; fi
+rm -f "$TDIR/rescue_q"
+# Case R: failed brport/isolated restore -> detaches nomaster and does NOT bring interface up
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n26/brport" "$TDIR/rb_tmp_r"
+printf '1\n' > "$TDIR/sysnet/dd_l2_n26/brport/isolated"
+printf '0. nss interface id=51, netdevice=dd_l2_n26\n' > "$TDIR/gre_stats_r"
+printf '' > "$TDIR/ev.log"
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ] && [ "$3" = "dev" ]; then
+    rm -rf "$TDIR/sysnet/$4"
+  elif [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    mkdir -p "$TDIR/sysnet/$3"
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+  fi
+  return 0
+}
+_r_rc=0
+MESH_GRE_RB_DIR="$TDIR/rb_tmp_r" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_r" _mesh_quiesce_qca_nss_gre_l2 || _r_rc=$?
+[ "$_r_rc" -eq 1 ]
+[ "$(grep -c '^IP:link set dev dd_l2_n26 nomaster$' "$TDIR/ev.log")" -ge 2 ]
+if grep -q '^IP:link set dev dd_l2_n26 up$' "$TDIR/ev.log"; then exit 1; fi
+rm -rf "$TDIR/rb_tmp_r"
+# Case P2: failed ip link del with MISMATCHED identity -> returns 1, skips mtu/master/up, keeps rollback file
+rm -f "$TDIR/gre_fail"
+rm -rf "$TDIR/rb_tmp_p2"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n27" "$TDIR/rb_tmp_p2"
+printf '0. nss interface id=52, netdevice=dd_l2_n27\n' > "$TDIR/gre_stats_p2m"
+printf '' > "$TDIR/ev.log"
+_p2_seen=0
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ]; then
+    return 1
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    if [ ! -f "$TDIR/p2_flag" ]; then
+      printf '1\n' > "$TDIR/p2_flag"
+      printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+    else
+      printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.99 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+    fi
+  fi
+  return 0
+}
+rm -f "$TDIR/p2_flag"
+_p2_rc=0
+MESH_GRE_RB_DIR="$TDIR/rb_tmp_p2" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_p2m" _mesh_quiesce_qca_nss_gre_l2 || _p2_rc=$?
+[ "$_p2_rc" -eq 1 ]
+if grep -q '^IP:link set dev dd_l2_n27 mtu' "$TDIR/ev.log"; then exit 1; fi
+if grep -q '^IP:link set dev dd_l2_n27 master' "$TDIR/ev.log"; then exit 1; fi
+if grep -q '^IP:link set dev dd_l2_n27 up$' "$TDIR/ev.log"; then exit 1; fi
+[ -n "$(ls -A "$TDIR/rb_tmp_p2" 2>/dev/null || true)" ]
+rm -rf "$TDIR/rb_tmp_p2" "$TDIR/p2_flag"
+# Case Q2: DNS lock contention BEFORE Pass 2 -> returns 75, zero deletions, fail flag NOT latched
+rm -f "$TDIR/gre_fail"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n28"
+printf '0. nss interface id=53, netdevice=dd_l2_n28\n' > "$TDIR/gre_stats_q2"
+printf '' > "$TDIR/ev.log"
+if command -v flock >/dev/null 2>&1; then
+  (
+    exec 7>"$TDIR/dm_busy.lk"
+    flock -n 7
+    _q2_rc=0
+    MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_q2.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm_busy.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_q2" _mesh_quiesce_qca_nss_gre_l2 || _q2_rc=$?
+    [ "$_q2_rc" -eq 75 ]
+    [ ! -f "$TDIR/gre_fail" ]
+    [ -d "$TDIR/sysnet/dd_l2_n28" ]
+    [ ! -s "$TDIR/ev.log" ]
+  )
+fi
+# Case Q3: nested DNS lock contention (MESH_QCA_GRE_HOLD_LOCK=1 with fd 9 held) -> returns 75, zero deletions, no fail latch, no retained rollback file
+rm -f "$TDIR/gre_fail"
+rm -rf "$TDIR/rb_tmp_q3"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n28b" "$TDIR/rb_tmp_q3"
+printf '0. nss interface id=53, netdevice=dd_l2_n28b\n' > "$TDIR/gre_stats_q3"
+printf '' > "$TDIR/ev.log"
+if command -v flock >/dev/null 2>&1; then
+  (
+    exec 7>"$TDIR/dm_busy.lk"
+    flock -n 7
+    exec 9>"$TDIR/gre_q3.lk"
+    flock -n 9
+    _q3_rc=0
+    MESH_QCA_GRE_HOLD_LOCK=1 MESH_GRE_RB_DIR="$TDIR/rb_tmp_q3" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_q3.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm_busy.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_q3" _mesh_quiesce_qca_nss_gre_l2 || _q3_rc=$?
+    [ "$_q3_rc" -eq 75 ]
+    [ ! -f "$TDIR/gre_fail" ]
+    [ -d "$TDIR/sysnet/dd_l2_n28b" ]
+    grep -q '^IP:-d link show dev dd_l2_n28b$' "$TDIR/ev.log"
+    if grep -q '^IP:link del' "$TDIR/ev.log"; then exit 1; fi
+    if grep -q '^IP:link set dev dd_l2_n28b nomaster' "$TDIR/ev.log"; then exit 1; fi
+    [ -z "$(ls -A "$TDIR/rb_tmp_q3" 2>/dev/null || true)" ]
+  )
+fi
+rm -rf "$TDIR/rb_tmp_q3"
+# Case R2: caller _mesh_ensure_gretap_link aborts on failed isolation restore AND stays blocked on 2nd call (fail_f already latched)
+rm -f "$TDIR/gre_fail" "$TDIR/gre_fail.iso_dd_l2_n29"
+rm -rf "$TDIR/rb_tmp_r2"
+mkdir -p "$TDIR/sysmod/qca_nss_gre/holders" "$TDIR/sysnet/dd_l2_n29/brport" "$TDIR/sysnet/br-lan" "$TDIR/sysnet/phy2-sta0" "$TDIR/rb_tmp_r2"
+printf '1\n' > "$TDIR/sysnet/dd_l2_n29/brport/isolated"
+printf '0. nss interface id=54, netdevice=dd_l2_n29\n' > "$TDIR/gre_stats_r2"
+printf '' > "$TDIR/ev.log"
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$1" = "link" ] && [ "$2" = "del" ] && [ "$3" = "dev" ]; then
+    rm -rf "$TDIR/sysnet/$4"
+  elif [ "$1" = "link" ] && [ "$2" = "add" ]; then
+    mkdir -p "$TDIR/sysnet/$3"
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    printf '10: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 master br-lan\n    gretap remote 172.31.253.1 local 172.31.253.13 dev phy2-sta0 ttl 64 tos inherit\n' "$5"
+  fi
+  return 0
+}
+if MESH_GRE_RB_DIR="$TDIR/rb_tmp_r2" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_r2.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm_r2.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_r2" FLAT_L2_GRETAP_ERR_FILE="$TDIR/gerr_r2" _mesh_ensure_gretap_link dd_l2_n29 172.31.253.13 172.31.253.1 phy2-sta0 br-lan; then exit 1; fi
+[ -f "$TDIR/gre_fail.iso_dd_l2_n29" ]
+if grep -q '^IP:link set dev dd_l2_n29 up$' "$TDIR/ev.log"; then exit 1; fi
+printf '' > "$TDIR/ev.log"
+if MESH_GRE_RB_DIR="$TDIR/rb_tmp_r2" MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail" MESH_QCA_GRE_LOCK="$TDIR/gre_r2.lk" DOANDUY_DNSMASQ_LOCK="$TDIR/dm_r2.lk" FLAT_L2_RESCUE_FLAG="$TDIR/no_rescue_flag" MESH_SYS_MOD="$TDIR/sysmod" MESH_SYS_NET="$TDIR/sysnet" MESH_NSS_GRE_STATS="$TDIR/gre_stats_r2" FLAT_L2_GRETAP_ERR_FILE="$TDIR/gerr_r2" _mesh_ensure_gretap_link dd_l2_n29 172.31.253.13 172.31.253.1 phy2-sta0 br-lan; then exit 1; fi
+grep -q '^iso_restore_failed:dd_l2_n29$' "$TDIR/gerr_r2"
+if grep -q '^IP:link set dev dd_l2_n29 up$' "$TDIR/ev.log"; then exit 1; fi
+rm -rf "$TDIR/rb_tmp_r2" "$TDIR/gre_fail.iso_dd_l2_n29"
+EOF_10G
+  sed -n '/if \[ "${MESH_ENTERING_TEMP_MASTER:-0}" != "1" \]/,/log_mesh "Thiết bị lên Router Chính/p' "$auto_mesh" > "$_r241/tm_blk.sh"
+  printf '\t\t\t\tfi\n\t\t\tfi\n\t\tfi\n' >> "$_r241/tm_blk.sh"
+  busybox ash -n "$_r241/tm_blk.sh"
+  busybox ash "$_r241/t10g.sh" "$_r241"
+  dash "$_r241/t10g.sh" "$_r241"
+  # Run behavioral Temp Master guard check under both ash & dash
+  cat > "$_r241/t10g_tm.sh" << 'EOF_TM'
+set -u
+TDIR="$1"
+MESH_UCI="doanduy_mesh"
+WIFI_HELPER="$TDIR/fake_wh.lua"
+TEMP_MASTER_FLAG="$TDIR/no_tm_flag"
+wifi_changed=0
+: > "$WIFI_HELPER"
+_mesh_uci_get_committed() { echo 0; }
+log_mesh() { echo "LOG:$*" >> "$TDIR/tm.log"; }
+lua() { echo "LUA:$*" >> "$TDIR/tm.log"; return 2; }
+: > "$TDIR/tm.log"
+MESH_ENTERING_TEMP_MASTER=1
+. "$TDIR/tm_blk.sh"
+[ ! -s "$TDIR/tm.log" ] || exit 1
+MESH_ENTERING_TEMP_MASTER=0
+. "$TDIR/tm_blk.sh"
+grep -q 'LUA:.*restore_orig' "$TDIR/tm.log" || exit 1
+[ "$wifi_changed" = "1" ] || exit 1
+EOF_TM
+  busybox ash "$_r241/t10g_tm.sh" "$_r241"
+  dash "$_r241/t10g_tm.sh" "$_r241"
+  # Behavioral hash-cleanup test for BOTH apply_node_role and reconcile_once step-down paths
+  awk '/^apply_node_role\(\) \{/,/clear_mesh_mgmt_aliases/' "$auto_mesh" \
+    | sed -n '/if \[ "\$(_mesh_uci_get_committed "\$MESH_UCI" mesh\.temp_master_active/,/^\tfi$/p' \
+    | sed "s|/tmp/doanduy_mesh_applied_wifi_hash|$_r241/app_wh|g" > "$_r241/hc_an.sh"
+  sed -n '/_tm_cops=\$(mktemp \/tmp\/dd_mesh_tmc/,/rm -f \/tmp\/doanduy_mesh_applied_wifi_hash/p' "$auto_mesh" \
+    | sed "s|/tmp/doanduy_mesh_applied_wifi_hash|$_r241/app_wh|g" > "$_r241/hc_rc.sh"
+  cat > "$_r241/t10g_hc.sh" << 'EOF_HC'
+set -eu
+TDIR="$1"
+MESH_UCI="doanduy_mesh"
+_mesh_uci_get_committed() { echo 1; }
+_mesh_uci_apply_isolated() { cat "$2" >> "$TDIR/uci_ops.log"; return 0; }
+: > "$TDIR/uci_ops.log"
+_run_hc_an() { . "$1/hc_an.sh"; }
+_run_hc_rc() { . "$1/hc_rc.sh"; }
+printf 'abc\n' > "$TDIR/app_wh"
+_run_hc_an "$TDIR"
+[ ! -e "$TDIR/app_wh" ]
+printf 'def\n' > "$TDIR/app_wh"
+_run_hc_rc "$TDIR"
+[ ! -e "$TDIR/app_wh" ]
+[ "$(grep -c '^delete mesh\.synced_wifi_hash$' "$TDIR/uci_ops.log")" -eq 2 ]
+EOF_HC
+  busybox ash "$_r241/t10g_hc.sh" "$_r241"
+  dash "$_r241/t10g_hc.sh" "$_r241"
+  # Verify both election paths pass MESH_ENTERING_TEMP_MASTER
+  grep -Fq 'MESH_ENTERING_TEMP_MASTER="$_auto_entering_tm" apply_controller_role' "$auto_mesh"
+  grep -q 'MESH_ENTERING_TEMP_MASTER=1 apply_controller_role' "$auto_mesh"
+  # Case S: backhaul creation & existing-maintenance paths (_bh_need=1 AND 0, _cbh_need=1 AND 0) run inside GRE lock
+  sed -n '/local _bh_ok_l=1/,/ethtool -K "\$_udev" gro off/p' "$auto_mesh" > "$_r241/bh_tun.sh"
+  printf '\t\t\t\tfi\n\t\t\tfi\n' >> "$_r241/bh_tun.sh"
+  sed -n '/local _cbh_ok_l=1/,/_mesh_apply_tun_rps "dd_bh_n/p' "$auto_mesh" > "$_r241/bh_ctrl.sh"
+  cat > "$_r241/t10g_bh.sh" << 'EOF_BH'
+set -eu
+TDIR="$1"
+ip() { echo "IP:$*" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_quiesce_qca_nss_gre_l2() { echo "QUIESCE" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_install_bh_loop_guard() { echo "GUARD" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_apply_tun_rps() { echo "RPS:$*" >> "$TDIR/bh_ev.log"; return 0; }
+ethtool() { echo "ETHTOOL:$*" >> "$TDIR/bh_ev.log"; return 0; }
+_loc=172.31.253.14; _rem=172.31.253.1; _udev=phy1-sta0; _bh_dev=br-meshbh
+_bh_oct=14; _bh_ip=172.31.253.14; _cbh_loc=172.31.253.1; _cbh_dev=br-meshbh
+MESH_QCA_GRE_LOCK="$TDIR/bh_busy.lk"
+MESH_GRE_LOCK_RETRIES=1
+if command -v flock >/dev/null 2>&1; then
+  printf '' > "$TDIR/bh_ev.log"
+  (
+    exec 9>"$TDIR/bh_busy.lk"
+    flock -n 9
+    _run_bh1() { . "$TDIR/bh_tun.sh"; }
+    _run_bh2() { . "$TDIR/bh_ctrl.sh"; }
+    _bh_need=1; _cbh_need=1; _run_bh1; _run_bh2
+    _bh_need=0; _cbh_need=0; _run_bh1; _run_bh2
+    [ ! -s "$TDIR/bh_ev.log" ]
+  )
+fi
+EOF_BH
+  busybox ash "$_r241/t10g_bh.sh" "$_r241"
+  dash "$_r241/t10g_bh.sh" "$_r241"
 )
 echo "r239+r241+r242 regression checks passed."
