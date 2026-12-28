@@ -3206,6 +3206,18 @@ mkdir -p "$TDIR/dm_conf" "$MESH_SYS_NET/br-lan"
 printf '#!/bin/sh\n[ "$1" = "running" ] && exit "${MOCK_DM_RUN:-0}"\nexit 0\n' > "$DOANDUY_DNSMASQ_INIT"
 chmod +x "$DOANDUY_DNSMASQ_INIT"
 sync_node_services() { return "${MOCK_SYNC_RC:-0}"; }
+my_epoch=1
+is_epoch_current() { [ "${MOCK_EPOCH_OK:-1}" = "1" ]; }
+_mesh_is_l2_mode_active() { [ "${MOCK_L2:-1}" = "1" ]; }
+with_dnsmasq_lock() {
+  (
+    if [ "${MOCK_DM_ACTIVE_IN_LOCK:-0}" = "1" ]; then
+      export MOCK_DM_RUN=0
+      printf 'dhcp-range=192.168.1.200,192.168.1.240,2m\n' > "$TDIR/dm_conf/dnsmasq.conf.cfg"
+    fi
+    "$@"
+  )
+}
 _mesh_uci_get_committed() { echo "${MOCK_DHCP_IGNORE:-0}"; }
 _mesh_ensure_node_l2_tunnel() {
   echo "called:reattach=${MESH_ALLOW_RESCUE_REATTACH:-0}" >> "$TDIR/tun_calls"
@@ -3287,6 +3299,17 @@ MOCK_TUN_ATTACH=0 run_l2_blk
 rm -f "$TDIR/kicks" "$TDIR/tun_calls"
 MOCK_TUN_ATTACH=1 run_l2_blk
 [ -s "$TDIR/kicks" ]; [ ! -e "$LOST_TS_FILE" ]
+# Case 8 (Codex r242 round-3 P1 #1): DHCP becomes active during lock acquisition -> NO reattachment, rescue flag preserved!
+rm -f "$MESH_SYS_NET/dd_l2_tun/master" "$TDIR/kicks" "$TDIR/tun_calls" "$TDIR/dm_conf"/*
+: > "$FLAT_L2_RESCUE_FLAG"
+MOCK_DM_RUN=1 MOCK_DM_ACTIVE_IN_LOCK=1 MOCK_TUN_ATTACH=1 run_l2_blk
+[ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]; [ ! -e "$MESH_SYS_NET/dd_l2_tun/master" ]
+unset MOCK_DM_ACTIVE_IN_LOCK
+# Case 9 (Codex r242 round-4 P1 #1): Successful reattach inside subshell lock MUST kick clients exactly once!
+rm -f "$MESH_SYS_NET/dd_l2_tun/master" "$TDIR/kicks" "$TDIR/tun_calls" "$TDIR/dm_conf"/*
+: > "$FLAT_L2_RESCUE_FLAG"
+MOCK_DM_RUN=1 MOCK_TUN_ATTACH=1 run_l2_blk
+[ ! -e "$FLAT_L2_RESCUE_FLAG" ]; [ "$(wc -l < "$TDIR/kicks")" -eq 1 ]
 EOF_L2T
   busybox ash "$_l2_239/t.sh" "$_l2_239"
 )
@@ -3741,9 +3764,9 @@ EOF_10AB
   # 10b) L2 >30s atomic fallback: _R with BSSID, _R without BSSID, commit/reload failure retry, epoch guard, custom/L3/wired guard
   printf 'run_fb_blk() {\n' > "$_r241/fb.sh"
   awk '
-    /if \[ "\$elapsed" -gt 30 \] && \[ -z "\$wired_up_dev" \] && _mesh_is_l2_mode_active/ { on=1 }
+    /if \[ "\$_ff_switched" = "0" \] && \[ "\$elapsed" -gt 30 \] && \[ -z "\$wired_up_dev" \] && _mesh_is_l2_mode_active/ { on=1 }
     on { print }
-    on && /^\t\t\t\t\t\tfi$/ { exit }
+    on && /^\t\t\t\t\tfi$/ { exit }
   ' "$auto_mesh" >> "$_r241/fb.sh"
   printf '}\n' >> "$_r241/fb.sh"
   [ -s "$_r241/fb.sh" ]
@@ -3751,11 +3774,13 @@ EOF_10AB
   cat > "$_r241/t10b.sh" << 'EOF_10B'
 set -eu
 TDIR="$1"
-CFG_SSID="DOANDUY_MESH"; _switched=0; elapsed=40; now_s=100; wired_up_dev=""; _l2_ugw="172.31.253.1"; up_dev="apclix0"; _l2_ldev="br-lan"; up_gw="192.168.1.1"; my_epoch="1"
+CFG_SSID="DOANDUY_MESH"; _ff_switched=0; _switched=0; elapsed=40; now_s=100; wired_up_dev=""; _l2_ugw="172.31.253.1"; up_dev="apclix0"; _l2_ldev="br-lan"; up_gw="192.168.1.1"; my_epoch="1"
+mono_now() { echo "$now_s"; }
 LOST_TS_FILE="$TDIR/lost"; echo "60" > "$LOST_TS_FILE"
 _mesh_is_l2_mode_active() { [ "${MOCK_L2:-1}" = "1" ]; }
 is_epoch_current() { [ "${MOCK_EPOCH_OK:-1}" = "1" ]; }
 ping() { return 1; }
+_ff_probe_up() { ping -c 1 -W 1 -I "${up_dev:-apclix0}" "${_l2_ugw:-172.31.253.1}" >/dev/null 2>&1; }
 _mesh_uci_get_committed() {
   case "$2" in
     mesh_sta.bssid) echo "${MOCK_BSS:-}" ;;
@@ -3885,5 +3910,368 @@ run_unrel_blk; [ ! -e "$TDIR/cand" ]
 _ur_clk=1200; MOCK_F_SIG="-69"; run_unrel_blk; [ -f "$TDIR/cand" ]
 EOF_10C
   busybox ash "$_r241/t10c.sh" "$_r241"
+
+  # 10d) r242 M08: _mesh_sta_carrier_zero, 5G-first + mt_wifi _ap dedup + Tier-1 strong early-break + 0 iw fallback + rescue DHCP guard-first ordering
+  {
+    printf 'CFG_SSID="DOANDUY_MESH"\nLEGACY_MESH_SSID="DOANDUY_LEGACY"\nCFG_PREFER_RELAY="1"\n'
+    printf 'MESH_SYS_NET="%s/sn10d"\n' "$_r241"
+    printf 'MESH_MTWIFI_SURVEY_LOCK="%s/mt10d.lock"\n' "$_r241"
+    printf 'MESH_APCLI_RESTORE_PENDING_FILE="%s/pend10d"\n' "$_r241"
+    awk '/^_mesh_sta_carrier_zero\(\) \{/,/^\}/' "$auto_mesh"
+    awk '/^_mesh_mtwifi_resolve_recovery_apcli\(\) \{/,/^\}/' "$auto_mesh"
+    awk '/^_mesh_mtwifi_apcli_restore_allowed\(\) \{/,/^\}/' "$auto_mesh"
+    awk '/^_mesh_scan_wifi_raw\(\) \{/,/^\}/' "$auto_mesh"
+    awk '/^parse_iw_scan_mesh\(\) \{/,/^\}/' "$auto_mesh"
+    awk '/^scan_for_master_mesh\(\) \{/,/^\}/' "$auto_mesh"
+  } > "$_r241/r242_lib.sh"
+  busybox ash -n "$_r241/r242_lib.sh"
+  cat > "$_r241/t10d.sh" << 'EOF_10D'
+set -eu
+TDIR="$1"
+mkdir -p "$TDIR/sn10d/apclix0" "$TDIR/sn10d/rax0" "$TDIR/sn10d/ra0" "$TDIR/sn10d/eth1"
+printf '0x1003\n' > "$TDIR/sn10d/apclix0/flags"
+printf '0\n' > "$TDIR/sn10d/apclix0/carrier"
+printf 'down\n' > "$TDIR/sn10d/apclix0/operstate"
+printf '0x1003\n' > "$TDIR/sn10d/rax0/flags"
+printf '0x1003\n' > "$TDIR/sn10d/ra0/flags"
+printf '0x1003\n' > "$TDIR/sn10d/eth1/flags"
+printf '0\n' > "$TDIR/sn10d/eth1/carrier"
+uci() {
+  if [ "${1:-}" = "-q" ] && [ "${2:-}" = "get" ]; then
+    case "${3:-}" in
+      network.mesh_uplink.device) echo "${MOCK_WIRED_DEV:-}"; return 0 ;;
+      wireless.mesh_sta) echo "wifi-iface"; return 0 ;;
+      wireless.mesh_sta.disabled) echo "0"; return 0 ;;
+      wireless.mesh_sta.device) echo "MT7981_1_2"; return 0 ;;
+      wireless.MT7981_1_1.band) echo "2g"; return 0 ;;
+      wireless.MT7981_1_2.band) echo "5g"; return 0 ;;
+      wireless.MT7981_1_2.phy) echo "rax0"; return 0 ;;
+      wireless.MT7981_1_1.phy) echo "ra0"; return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+_mesh_uci_get_committed() { uci -q get "${1}.${2}"; }
+_mesh_mono_uptime_int() { echo 1000; }
+get_all_local_macs() { echo ",FF:FF:FF:FF:FF:FF,"; }
+_mesh_all_scan_ifaces() { echo "${MOCK_CANDS:-ra0 apclix0 rax0}"; }
+_mesh_radio_drv_type() {
+  case "${1:-}" in MT7981_*) echo "mtwifi" ;; *) echo "mac80211" ;; esac
+}
+get_radio_for_ifname() {
+  case "${1:-}" in
+    ra0|apcli0) echo "MT7981_1_1" ;;
+    rax0|apclix0) echo "MT7981_1_2" ;;
+    *) echo "" ;;
+  esac
+}
+get_radio_ifname() { echo ""; }
+get_mesh_sta_ifname() { echo "${MOCK_STA_IF:-apclix0}"; }
+_mesh_parse_wifi_bssid() { awk 'match($0, /[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}/){print toupper(substr($0,RSTART,RLENGTH)); exit}'; }
+iwconfig() { echo 'apclix0 ESSID:"" Access Point: Not-Associated'; }
+iw() { echo "IW $*" >> "$TDIR/iw10d.log"; return 1; }
+ip() { return 0; }
+sleep() { return 0; }
+iwpriv() {
+  echo "$*" >> "$TDIR/iwpriv10d.log"
+  local _if="$1" _cmd="$2" _arg="${3:-}"
+  if [ "$_cmd" = "set" ]; then
+    case "$_arg" in
+      SiteSurvey=*) LAST_SV_IF="$_if"; LAST_SV_SS="${_arg#SiteSurvey=}"; return 0 ;;
+      *) return 0 ;;
+    esac
+  fi
+  if [ "$_cmd" = "get_site_survey" ]; then
+    if [ -n "${MOCK_SV_FAIL_RC:-}" ] && [ "${MOCK_SV_FAIL_IF:-}" = "$_if" ] && { [ -z "${MOCK_SV_FAIL_SS:-}" ] || [ "${LAST_SV_SS:-}" = "$MOCK_SV_FAIL_SS" ]; }; then
+      return "$MOCK_SV_FAIL_RC"
+    fi
+    if [ "${MOCK_SV_FAIL_IF:-}" = "$_if" ] && { [ -z "${MOCK_SV_FAIL_SS:-}" ] || [ "${LAST_SV_SS:-}" = "$MOCK_SV_FAIL_SS" ]; }; then
+      return 1
+    fi
+    if [ "$_if" = "rax0" ] && [ "${MOCK_T1_SIG:-}" != "" ]; then
+      printf '1  36  %s    11:22:33:44:55:66  WPA2PSK/AES  200  %s\n' "${MOCK_T1_SS:-DOANDUY_MESH}" "$MOCK_T1_SIG"
+      return 0
+    fi
+    return 0
+  fi
+  return 0
+}
+. "$TDIR/r242_lib.sh"
+# Test 1: _mesh_sta_carrier_zero positive wireless STA guards (reject usb0/wwan0/pppoe-wan/eth1)
+MOCK_WIRED_DEV="" MOCK_STA_IF="apclix0" _mesh_sta_carrier_zero "apclix0"
+if MOCK_WIRED_DEV="eth1" _mesh_sta_carrier_zero "apclix0"; then exit 1; fi
+for _bad_if in eth1 usb0 wwan0 pppoe-wan ra0 rax0 rai0; do
+  mkdir -p "$TDIR/sn10d/$_bad_if"
+  printf '0x1003\n' > "$TDIR/sn10d/$_bad_if/flags"
+  printf '0\n' > "$TDIR/sn10d/$_bad_if/carrier"
+  if _mesh_sta_carrier_zero "$_bad_if"; then exit 1; fi
+done
+printf '1\n' > "$TDIR/sn10d/apclix0/carrier"
+if _mesh_sta_carrier_zero "apclix0"; then exit 1; fi
+printf '0\n' > "$TDIR/sn10d/apclix0/carrier"
+printf '0x1002\n' > "$TDIR/sn10d/apclix0/flags"
+if _mesh_sta_carrier_zero "apclix0"; then exit 1; fi
+printf '0x1003\n' > "$TDIR/sn10d/apclix0/flags"
+# Test 2: Reversed order (ra0 apclix0 rax0), strong primary Tier-1 (-68 dBm -> pct 64) -> surveys rax0 FIRST & ONLY ONCE, skips ra0 & duplicate apclix0, zero iw fallback!
+: > "$TDIR/iwpriv10d.log"; : > "$TDIR/iw10d.log"
+MOCK_CANDS="ra0 apclix0 rax0" MOCK_T1_SIG="64" MOCK_T1_SS="DOANDUY_MESH" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH" ]
+[ "$FOUND_MESH_BSSID" = "11:22:33:44:55:66" ]
+[ "$FOUND_MESH_TIER" = "1" ]
+[ "$(grep -c 'SiteSurvey=' "$TDIR/iwpriv10d.log")" -eq 1 ]
+grep -q '^rax0 set SiteSurvey=' "$TDIR/iwpriv10d.log"
+if grep -q '^ra0 set SiteSurvey=' "$TDIR/iwpriv10d.log"; then exit 1; fi
+if grep -qE '^IW dev (ra0|rax0|apcli)' "$TDIR/iw10d.log" 2>/dev/null; then exit 1; fi
+# Test 3: Strong LEGACY_MESH_SSID does NOT early-break; still checks ra0 & deduplicates apclix0/rax0!
+: > "$TDIR/iwpriv10d.log"; : > "$TDIR/iw10d.log"
+MOCK_CANDS="ra0 apclix0 rax0" MOCK_T1_SIG="64" MOCK_T1_SS="DOANDUY_LEGACY" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh
+[ "$(grep -c '^rax0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 1 ]
+[ "$(grep -c '^rax0 set SiteSurvey=DOANDUY_MESH_R$' "$TDIR/iwpriv10d.log")" -eq 1 ]
+if ! grep -q '^ra0 set SiteSurvey=' "$TDIR/iwpriv10d.log"; then exit 1; fi
+if grep -qE '^IW dev (ra0|rax0|apcli)' "$TDIR/iw10d.log" 2>/dev/null; then exit 1; fi
+# Test 4: Empty SUCCESSFUL survey deduplicates alias, FAILED survey does NOT deduplicate!
+mkdir -p "$TDIR/sn10d/apcli0"
+printf '0x1003\n' > "$TDIR/sn10d/apcli0/flags"
+: > "$TDIR/iwpriv10d.log"
+MOCK_CANDS="ra0 apcli0" MOCK_T1_SIG="" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c '^ra0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 1 ]
+: > "$TDIR/iwpriv10d.log"
+MOCK_CANDS="ra0 apcli0" MOCK_T1_SIG="" MOCK_SV_FAIL_IF="ra0" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c '^ra0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 2 ]
+# Test 5: Quiesced apclix0/rax0 alias (carrier=0 triggers real ApCliEnable=0/1 quiesce!)
+printf '0\n' > "$TDIR/sn10d/apclix0/carrier"
+: > "$TDIR/iwpriv10d.log"
+MOCK_CANDS="rax0 apclix0" MOCK_T1_SIG="" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+grep -q '^apclix0 set ApCliEnable=0$' "$TDIR/iwpriv10d.log"
+grep -q '^apclix0 set ApCliEnable=1$' "$TDIR/iwpriv10d.log"
+[ "$(grep -c '^rax0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 1 ]
+# Mixed primary-fail / relay-ok -> rc=2 -> alias NOT deduplicated (retries rax0!)
+: > "$TDIR/iwpriv10d.log"
+MOCK_CANDS="rax0 apclix0" MOCK_T1_SIG="" MOCK_SV_FAIL_IF="rax0" MOCK_SV_FAIL_SS="DOANDUY_MESH" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c '^rax0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 2 ]
+# Mixed primary-ok / relay-fail -> rc=2 -> alias NOT deduplicated (retries rax0!)
+: > "$TDIR/iwpriv10d.log"
+MOCK_CANDS="rax0 apclix0" MOCK_T1_SIG="" MOCK_SV_FAIL_IF="rax0" MOCK_SV_FAIL_SS="DOANDUY_MESH_R" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || true
+[ "$(grep -c '^rax0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 2 ]
+# Test 6: get_site_survey SIGTERM (143) propagates cleanly without continuing to alias!
+: > "$TDIR/iwpriv10d.log"
+_sig_rc=0
+MOCK_CANDS="rax0 apclix0" MOCK_T1_SIG="" MOCK_SV_FAIL_IF="rax0" MOCK_SV_FAIL_SS="DOANDUY_MESH" MOCK_SV_FAIL_RC="143" MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1=1 scan_for_master_mesh || _sig_rc=$?
+[ "$_sig_rc" -eq 143 ]
+[ "$(grep -c '^rax0 set SiteSurvey=DOANDUY_MESH$' "$TDIR/iwpriv10d.log")" -eq 1 ]
+EOF_10D
+  busybox ash "$_r241/t10d.sh" "$_r241"
+
+  # 10e) Behavioral control-flow tests (fully sandboxed to $_r241, zero mutation of /tmp/doanduy_mesh_*)
+  awk '/^			now_s=\$\(mono_now\)$/{if(!s){f=1;s=1}} f{print} /^			elif \[ "\$_ff_switched" = "0" \] && \[ "\$_ff_in_grace" = "0" \]; then$/{if(f) exit}' "$auto_mesh" > "$_r241/ff_blk.raw"
+  printf '\t\t\t\t:\n\t\t\tfi\n' >> "$_r241/ff_blk.raw"
+  sed "s|/tmp/doanduy_mesh_|${_r241}/dm_|g; s|/tmp/\.dd_bl\.|${_r241}/bl_|g" "$_r241/ff_blk.raw" > "$_r241/ff_blk.sh"
+  [ "$(wc -l < "$_r241/ff_blk.sh")" -ge 150 ]
+  busybox ash -n "$_r241/ff_blk.sh"
+  cat > "$_r241/t10e.sh" << 'EOF_10E'
+set -eu
+TDIR="$1"
+export HOME="$TDIR"
+_clk_f="$TDIR/clk"
+mono_now() { cat "$_clk_f"; }
+_mesh_mono_uptime_int() { cat "$_clk_f"; }
+log_mesh() { echo "$*" >> "$TDIR/mesh.log"; }
+is_epoch_current() { [ "${MOCK_EPOCH_OK:-1}" = "1" ]; }
+_get_role_epoch() { echo 1; }
+_mesh_is_l2_mode_active() { [ "${MOCK_L2:-1}" = "1" ]; }
+_mesh_should_use_flat_l2() { return 1; }
+_get_lan_l3_device() { echo "br-lan"; }
+_mesh_uci_get_committed() {
+  case "${1}.${2}" in
+    wireless.mesh_sta.bssid) echo "${MOCK_CUR_BSS:-AA:BB:CC:DD:EE:01}" ;;
+    wireless.mesh_sta.ssid) echo "${MOCK_CUR_SS:-DOANDUY_MESH_R}" ;;
+    wireless.mesh_sta.device) echo "MT7981_1_2" ;;
+    wireless.MT7981_1_2.channel) echo "36" ;;
+    wireless.mesh_sta.key) echo "secret" ;;
+    doanduy_mesh.mesh.temp_master_failover) echo "0" ;;
+    *) echo "" ;;
+  esac
+}
+get_local_uplink_info() { echo "AA:BB:CC:DD:EE:01|"; }
+check_direct_internet() { return 1; }
+_mesh_temp_master_elect_wait() { echo 120; }
+_mesh_wops_begin() { _wf="$TDIR/wops"; : > "$_wf"; echo "$_wf"; }
+_mesh_wops_commit() { echo "WOPS:$(tr '\n' ';' < "$1")" >> "$TDIR/ev.log"; return 0; }
+safe_wifi_reload_sync() { echo "WIFI_RELOAD" >> "$TDIR/ev.log"; return 0; }
+_mesh_uci_apply_isolated() { echo "UCI:$1:$(tr '\n' ';' < "$2")" >> "$TDIR/ev.log"; return 0; }
+with_dnsmasq_lock() {
+  echo "LOCK_ENTER" >> "$TDIR/ev.log"
+  [ "${MOCK_RECOVER_IN_LOCK:-0}" = "1" ] && MOCK_PING_UP=1
+  "$@"
+}
+ping() {
+  echo "PING:$*" >> "$TDIR/ping.log"
+  if [ "${MOCK_PING_UP:-0}" = "1" ]; then
+    [ -z "${MOCK_PING_REQ_IF:-}" ] && return 0
+    case "$*" in *"-I ${MOCK_PING_REQ_IF} "*) return 0 ;; esac
+  fi
+  return 1
+}
+udhcpc() {
+  echo "UDHCPC" >> "$TDIR/ev.log"
+  [ "${MOCK_RECOVER_IN_UDHCPC:-0}" = "1" ] && MOCK_PING_UP=1
+  return 1
+}
+scan_for_master_mesh() {
+  echo "SCAN" >> "$TDIR/ev.log"
+  echo "${MOCK_SCAN_END:-$(( $(cat "$_clk_f") + 5 ))}" > "$_clk_f"
+  if [ "${MOCK_SCAN_RC:-0}" -eq 0 ]; then
+    FOUND_MESH_SSID="DOANDUY_MESH"
+    FOUND_MESH_CHAN="36"
+    FOUND_MESH_BSSID="11:22:33:44:55:66"
+    FOUND_MESH_RADIO="MT7981_1_2"
+    FOUND_MESH_SIG="-65"
+    FOUND_MESH_TIER="1"
+    return 0
+  fi
+  FOUND_MESH_SSID=""; FOUND_MESH_BSSID=""
+  return "${MOCK_SCAN_RC:-1}"
+}
+ip() {
+  echo "IP:$*" >> "$TDIR/ev.log"
+  if [ "$*" = "link set dev dd_l2_tun nomaster" ] && [ "${MOCK_NOMASTER_FAIL:-0}" = "0" ]; then
+    rm -f "$TDIR/sn10e/dd_l2_tun/master"
+  fi
+  return 0
+}
+apply_node_role() { echo "SWITCH:$1:$3" >> "$TDIR/ev.log"; return 0; }
+restore_default_standalone() { echo "STANDALONE" >> "$TDIR/ev.log"; return 0; }
+start_pairing_window() { :; }
+_mesh_try_join_onboarding() { :; }
+reset_e() {
+  rm -f "$TDIR"/dm_* "$TDIR"/bl_* "$TDIR/rd_flag" "$TDIR/rd_pend" "$TDIR/ev.log" "$TDIR/ping.log" "$TDIR/mesh.log" "$TDIR/dm.log"
+  rm -rf "$TDIR/sn10e"
+  mkdir -p "$TDIR/sn10e/dd_l2_tun"
+  : > "$TDIR/ev.log"; : > "$TDIR/ping.log"; : > "$TDIR/mesh.log"; : > "$TDIR/dm.log"
+  MESH_SYS_NET="$TDIR/sn10e"
+  FLAT_L2_NODE_TUN="dd_l2_tun"
+  FLAT_L2_RESCUE_FLAG="$TDIR/rd_flag"
+  FLAT_L2_RESCUE_PENDING_FLAG="$TDIR/rd_pend"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=1
+  unset DOANDUY_DNSMASQ_INIT 2>/dev/null || true
+  NUDGE_DONE_FILE="$TDIR/nudge"
+  HAD_PEER_FILE="$TDIR/had_peer"
+  LOST_TS_FILE="$TDIR/lost_ts"
+  SCAN_MISS_FILE="$TDIR/scan_miss"
+  PAIR_WINDOW_SEC=600
+  MESH_UCI="doanduy_mesh"
+  CFG_SSID="DOANDUY_MESH"; CFG_KEY="secret"; CFG_MODE="auto"
+  _n_paired="paired"; wired_up_dev=""; wired_timeout=210
+  _l2_ugw="172.31.253.1"; _l2_ldev="br-lan"; up_dev="apclix0"; up_gw="192.168.1.1"
+  my_epoch=1; lost_first=1000
+  MOCK_L2=1; MOCK_PING_UP=0; MOCK_PING_REQ_IF=""; MOCK_SCAN_RC=0; MOCK_SCAN_END=""
+  MOCK_RECOVER_IN_UDHCPC=0; MOCK_RECOVER_IN_LOCK=0; MOCK_NOMASTER_FAIL=0
+  FOUND_MESH_SSID=""; FOUND_MESH_CHAN=""; FOUND_MESH_BSSID=""; FOUND_MESH_RADIO=""; FOUND_MESH_SIG=""; FOUND_MESH_TIER=""
+}
+run_blk() {
+  _run_once() { . "$TDIR/ff_blk.sh"; }
+  _run_once
+}
+# Case A: L3 mode (timeout ELIGIBLE!), successful switch crossing wired_timeout (215s) -> NO standalone restore!
+reset_e; MOCK_L2=0; echo 1205 > "$_clk_f"; MOCK_SCAN_END=1215
+run_blk
+grep -q '^SWITCH:DOANDUY_MESH:11:22:33:44:55:66$' "$TDIR/ev.log"
+if grep -q '^STANDALONE$' "$TDIR/ev.log"; then exit 1; fi
+# Case B: Grace window at +13s AND +24s (PAST 12s scan throttle!) -> ZERO scans, ZERO switches, ZERO unpins, ZERO rescue DHCP!
+MOCK_L2=1; : > "$TDIR/ev.log"; echo 1228 > "$_clk_f"; MOCK_SCAN_RC=0; MOCK_SCAN_END=1230
+run_blk
+if grep -qE '^(SCAN|SWITCH:|WOPS:|WIFI_RELOAD|UCI:dhcp:)' "$TDIR/ev.log"; then exit 1; fi
+: > "$TDIR/ev.log"; echo 1239 > "$_clk_f"; MOCK_SCAN_RC=0; MOCK_SCAN_END=1240
+run_blk
+if grep -qE '^(SCAN|SWITCH:|WOPS:|WIFI_RELOAD|UCI:dhcp:)' "$TDIR/ev.log"; then exit 1; fi
+# Case C: After grace window expires (>=25s post-switch) -> rescue DHCP activates!
+echo 1245 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1246
+run_blk
+grep -q '^UCI:dhcp:' "$TDIR/ev.log"
+[ -f "$TDIR/rd_flag" ] && [ ! -f "$TDIR/rd_pend" ]
+# Case D: Upstream recovers during lock acquisition -> NO rescue DHCP!
+reset_e; echo 1060 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1062; MOCK_RECOVER_IN_LOCK=1
+run_blk
+if grep -q '^UCI:dhcp:' "$TDIR/ev.log"; then exit 1; fi
+[ ! -f "$TDIR/rd_flag" ]
+# Case E: Failed scan starting at 23s and finishing at 48s -> immediate L2 unpin!
+reset_e; echo 1023 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1048
+run_blk
+grep -q '^WOPS:.*delete mesh_sta.bssid' "$TDIR/ev.log"
+grep -q '^WIFI_RELOAD$' "$TDIR/ev.log"
+# Case F: L3 uplink recovers during scan crossing 210s (must probe up_dev apclix0, NOT br-lan) -> 0 SWITCH, 0 STANDALONE!
+reset_e; MOCK_L2=0; MOCK_PING_UP=1; MOCK_PING_REQ_IF="apclix0"; echo 1205 > "$_clk_f"; MOCK_SCAN_RC=0; MOCK_SCAN_END=1215
+run_blk
+if grep -qE '^(SWITCH:|STANDALONE)' "$TDIR/ev.log"; then exit 1; fi
+if grep -q 'PING:.*-I br-lan' "$TDIR/ping.log"; then exit 1; fi
+# Case G: Repeated switch failure (_ff_try_cnt >= 2) in L3 mode crossing wired_timeout -> SWITCH fires, 0 STANDALONE!
+reset_e; MOCK_L2=0; printf '1\n' > "$TDIR/dm_ff_sw_cnt"; echo 1210 > "$_clk_f"; MOCK_SCAN_RC=0; MOCK_SCAN_END=1215
+run_blk
+grep -q '^SWITCH:DOANDUY_MESH:11:22:33:44:55:66$' "$TDIR/ev.log"
+if grep -q '^STANDALONE$' "$TDIR/ev.log"; then exit 1; fi
+# Same repeat-switch case in L2 mode -> rescue DHCP activates immediately without extra 25s grace!
+reset_e; MOCK_L2=1; printf '1\n' > "$TDIR/dm_ff_sw_cnt"; echo 1210 > "$_clk_f"; MOCK_SCAN_RC=0; MOCK_SCAN_END=1215
+run_blk
+grep -q '^UCI:dhcp:' "$TDIR/ev.log"
+[ -f "$TDIR/rd_flag" ] && [ ! -f "$TDIR/rd_pend" ]
+# Case H: Upstream recovers during udhcpc -> NO rescue DHCP, NO rd_flag!
+reset_e; echo 1060 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1062; MOCK_RECOVER_IN_UDHCPC=1
+run_blk
+if grep -q '^UCI:dhcp:' "$TDIR/ev.log"; then exit 1; fi
+[ ! -f "$TDIR/rd_flag" ]
+# Case I: Failed dnsmasq restart keeps rd_flag + sets rd_pend; next tick retries restart ONLY (no re-UCI) and clears rd_pend!
+reset_e
+printf '#!/bin/sh\necho "DM:$*" >> "%s/dm.log"\n[ "$(cat "%s/dm.rc" 2>/dev/null || echo 0)" -eq 0 ]\n' "$TDIR" "$TDIR" > "$TDIR/mock_dm"
+chmod +x "$TDIR/mock_dm"
+echo 1 > "$TDIR/dm.rc"
+DOANDUY_DNSMASQ_INIT="$TDIR/mock_dm"
+echo 1060 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1062
+run_blk
+[ -f "$TDIR/rd_flag" ] && [ -f "$TDIR/rd_pend" ]
+[ "$(grep -c '^DM:restart$' "$TDIR/dm.log")" -eq 1 ]
+[ "$(grep -c '^UCI:dhcp:' "$TDIR/ev.log")" -eq 1 ]
+echo 0 > "$TDIR/dm.rc"; echo 1075 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1077
+run_blk
+[ -f "$TDIR/rd_flag" ] && [ ! -f "$TDIR/rd_pend" ]
+[ "$(grep -c '^DM:restart$' "$TDIR/dm.log")" -eq 2 ]
+[ "$(grep -c '^UCI:dhcp:' "$TDIR/ev.log")" -eq 1 ]
+# Case J: Real sysfs/ip path (no SKIP_KERNEL) — failed nomaster detach -> 0 UCI, 0 DM restart, no rd_flag!
+reset_e; unset DOANDUY_MESH_TEST_SKIP_KERNEL
+printf '#!/bin/sh\nif [ -e "%s/sn10e/dd_l2_tun/master" ]; then echo "DM_REJECT_MASTER" >> "%s/dm.log"; exit 1; fi\necho "DM:$*" >> "%s/dm.log"\n[ "$(cat "%s/dm.rc" 2>/dev/null || echo 0)" -eq 0 ]\n' "$TDIR" "$TDIR" "$TDIR" "$TDIR" > "$TDIR/mock_dm"
+chmod +x "$TDIR/mock_dm"
+DOANDUY_DNSMASQ_INIT="$TDIR/mock_dm"; echo 0 > "$TDIR/dm.rc"
+: > "$TDIR/sn10e/dd_l2_tun/master"; MOCK_NOMASTER_FAIL=1
+echo 1060 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1062
+run_blk
+if grep -q '^UCI:dhcp:' "$TDIR/ev.log"; then exit 1; fi
+[ ! -f "$TDIR/rd_flag" ] && [ ! -s "$TDIR/dm.log" ]
+# Case J2: Failed detachment during retry -> BOTH rd_flag and rd_pend survive, 0 DM restart!
+: > "$TDIR/ev.log"; : > "$TDIR/dm.log"; : > "$TDIR/rd_flag"; : > "$TDIR/rd_pend"; : > "$TDIR/sn10e/dd_l2_tun/master"; MOCK_NOMASTER_FAIL=1
+echo 1070 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1072
+run_blk
+[ -f "$TDIR/rd_flag" ] && [ -f "$TDIR/rd_pend" ] && [ ! -s "$TDIR/dm.log" ]
+# Case K: Fresh ev.log — retry while master re-attached -> detaches FIRST, mock_dm rejects if master exists, then restarts!
+: > "$TDIR/ev.log"; : > "$TDIR/dm.log"; : > "$TDIR/rd_flag"; : > "$TDIR/rd_pend"; : > "$TDIR/sn10e/dd_l2_tun/master"; MOCK_NOMASTER_FAIL=0
+echo 1075 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1077
+run_blk
+grep -q '^IP:link set dev dd_l2_tun nomaster$' "$TDIR/ev.log"
+[ ! -e "$TDIR/sn10e/dd_l2_tun/master" ] && [ ! -f "$TDIR/rd_pend" ]
+[ "$(grep -c '^DM:restart$' "$TDIR/dm.log")" -eq 1 ]
+if grep -q '^DM_REJECT_MASTER$' "$TDIR/dm.log"; then exit 1; fi
+# Case L: Recovery during retry lock -> 0 DM restart, keeps rd_pend intact!
+: > "$TDIR/rd_flag"; : > "$TDIR/rd_pend"; : > "$TDIR/dm.log"; MOCK_RECOVER_IN_LOCK=1
+echo 1090 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1092
+run_blk
+[ ! -s "$TDIR/dm.log" ] && [ -f "$TDIR/rd_pend" ]
+# Case M (Codex r242 round-4 P1 #2): Invalid pending-marker path -> 0 DHCP commits, 0 orphaned rd_flag!
+reset_e; FLAT_L2_RESCUE_PENDING_FLAG="$TDIR/no_such_dir/rd_pend"
+echo 1060 > "$_clk_f"; MOCK_SCAN_RC=1; MOCK_SCAN_END=1062
+run_blk
+if grep -q '^UCI:dhcp:' "$TDIR/ev.log"; then exit 1; fi
+[ ! -f "$TDIR/rd_flag" ]
+EOF_10E
+  busybox ash "$_r241/t10e.sh" "$_r241"
+  dash "$_r241/t10e.sh" "$_r241"
 )
-echo "r239+r241 regression checks passed."
+echo "r239+r241+r242 regression checks passed."

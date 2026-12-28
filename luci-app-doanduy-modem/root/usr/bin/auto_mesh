@@ -375,6 +375,27 @@ _mesh_all_scan_ifaces() {
 	printf '%s\n' "$_out"
 }
 
+_mesh_sta_carrier_zero() {
+	local _sc_if="${1:-}" _sn="${MESH_SYS_NET:-/sys/class/net}" _fl="" _car="" _cfg_sta=""
+	[ -n "$(uci -q get network.mesh_uplink.device 2>/dev/null || true)" ] && return 1
+	_cfg_sta=$(get_mesh_sta_ifname 2>/dev/null || true)
+	[ -n "$_sc_if" ] || _sc_if="$_cfg_sta"
+	[ -n "$_sc_if" ] || return 1
+	if [ -n "$_cfg_sta" ]; then
+		[ "$_sc_if" = "$_cfg_sta" ] || return 1
+	else
+		case "$_sc_if" in
+			apcli*|phy*-sta*) ;;
+			*) return 1 ;;
+		esac
+	fi
+	[ -d "${_sn}/${_sc_if}" ] && [ -r "${_sn}/${_sc_if}/flags" ] && [ -r "${_sn}/${_sc_if}/carrier" ] || return 1
+	_fl=$(cat "${_sn}/${_sc_if}/flags" 2>/dev/null || true)
+	case "$_fl" in *[13579bdfBDF]) ;; *) return 1 ;; esac
+	_car=$(cat "${_sn}/${_sc_if}/carrier" 2>/dev/null || true)
+	[ "$_car" = "0" ]
+}
+
 _mesh_mtwifi_resolve_recovery_apcli() {
 	local _wif="${1:-}" _r="" _apcli="" _sn="${MESH_SYS_NET:-/sys/class/net}" _flags="" _car="" _op="" _iwc="" _b="" _mdev="" _mdis=""
 	[ -n "$_wif" ] || return 1
@@ -490,7 +511,14 @@ _mesh_scan_wifi_raw() {
 								return "$_sl_rc"
 							fi
 						fi
-						_sv=$(iwpriv "$_ap" get_site_survey 2>/dev/null || true)
+						_sv=$(iwpriv "$_ap" get_site_survey 2>/dev/null) || {
+							_sv_rc=$?
+							if [ "$_sv_rc" -ne 130 ] && [ "$_sv_rc" -ne 143 ]; then
+								_sv_rc=2
+							fi
+						}
+					else
+						_sv_rc=2
 					fi
 				else
 					mkdir -p "$(dirname "$_mt_lk")" 2>/dev/null || true
@@ -499,7 +527,7 @@ _mesh_scan_wifi_raw() {
 							_fl_try=0
 							while ! flock -n 9 2>/dev/null; do
 								_fl_try=$((_fl_try + 1))
-								[ "$_fl_try" -ge 6 ] && exit 0
+								[ "$_fl_try" -ge 6 ] && exit 2
 								_sl_rc=0
 								sleep 1 || _sl_rc=$?
 								[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
@@ -512,7 +540,7 @@ _mesh_scan_wifi_raw() {
 						else
 							iwpriv "$_ap" set SiteSurvey=1 >/dev/null 2>&1 && _sv_ok=1
 						fi
-						[ "$_sv_ok" -eq 1 ] || exit 1
+						[ "$_sv_ok" -eq 1 ] || exit 2
 						if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ]; then
 							_sw_i=0
 							while [ "$_sw_i" -lt 5 ]; do
@@ -529,11 +557,20 @@ _mesh_scan_wifi_raw() {
 							sleep 2 || _sl_rc=$?
 							[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
 						fi
-						iwpriv "$_ap" get_site_survey 2>/dev/null || exit 1
+						iwpriv "$_ap" get_site_survey 2>/dev/null || {
+							_gss_rc=$?
+							if [ "$_gss_rc" -eq 130 ] || [ "$_gss_rc" -eq 143 ]; then
+								exit "$_gss_rc"
+							fi
+							exit 2
+						}
 					) 9>"$_mt_lk" ) || _sv_rc=$?
 					if [ "$_sv_rc" -eq 130 ] || [ "$_sv_rc" -eq 143 ]; then
 						return "$_sv_rc"
 					fi
+				fi
+				if [ "$_sv_rc" -ne 0 ]; then
+					return "$_sv_rc"
 				fi
 				if [ -n "$_sv" ]; then
 					printf '%s\n' "$_sv" | awk '
@@ -3737,7 +3774,7 @@ scan_for_master_mesh() {
 		[ -n "$w_if" ] && case " $cand_ifs " in *" $w_if "*) ;; *) cand_ifs="$cand_ifs $w_if" ;; esac
 	done
 	for w_if in $(_mesh_all_scan_ifaces) wlan1 wlan0 phy0-ap0 phy1-ap0 phy2-ap0; do
-		if [ -d "/sys/class/net/$w_if" ]; then
+		if [ -d "${MESH_SYS_NET:-/sys/class/net}/$w_if" ]; then
 			case " $cand_ifs " in *" $w_if "*) ;; *) cand_ifs="$cand_ifs $w_if" ;; esac
 		fi
 	done
@@ -3746,6 +3783,25 @@ scan_for_master_mesh() {
 	_bl_now=$(_mesh_mono_uptime_int)
 	if [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
 		_bl_bss=$(awk -v n="$_bl_now" 'BEGIN{o=","} $2+0 > n {o = o toupper($1) ","} END{print o}' /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || echo ",")
+	fi
+	if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ]; then
+		local _c_pref_rad="" _c_hi_p="" _c_hi="" _c_lo="" _c_r="" _c_b=""
+		_c_pref_rad=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
+		for w_if in $cand_ifs; do
+			[ -n "$w_if" ] || continue
+			_c_r=$(get_radio_for_ifname "$w_if" 2>/dev/null || true)
+			_c_b=$([ -n "$_c_r" ] && uci -q get "wireless.${_c_r}.band" 2>/dev/null || true)
+			if [ "$_c_b" = "5g" ] || [ "$_c_b" = "6g" ]; then
+				if [ -n "$_c_pref_rad" ] && [ "$_c_r" = "$_c_pref_rad" ]; then
+					_c_hi_p="${_c_hi_p} ${w_if}"
+				else
+					_c_hi="${_c_hi} ${w_if}"
+				fi
+			else
+				_c_lo="${_c_lo} ${w_if}"
+			fi
+		done
+		cand_ifs="${_c_hi_p} ${_c_hi} ${_c_lo}"
 	fi
 	if command -v _mesh_get_scan_descendant_guard >/dev/null 2>&1; then
 		local _sfm_gd=""
@@ -3782,11 +3838,27 @@ scan_for_master_mesh() {
 		) 9>"$_p_lk"
 	fi
 
+	local _mt_surveyed_aps=" "
 	for w_if in $cand_ifs; do
 		[ -n "$w_if" ] || continue
 		raw=""
 		best_line=""
-		local _q_apcli="" _mt_lk="${MESH_MTWIFI_SURVEY_LOCK:-/var/lock/doanduy_mtwifi_survey.lock}" _raw_rc=0
+		local _q_apcli="" _mt_lk="${MESH_MTWIFI_SURVEY_LOCK:-/var/lock/doanduy_mtwifi_survey.lock}" _raw_rc=0 _mt_r="" _mt_dt="" _mt_ap="" _mt_is_mtwifi=0
+		_mt_r=$(get_radio_for_ifname "$w_if" 2>/dev/null || true)
+		[ -n "$_mt_r" ] && _mt_dt=$(_mesh_radio_drv_type "$_mt_r" 2>/dev/null || true)
+		if [ "$_mt_dt" = "mtwifi" ] || case "$w_if" in ra[0-9]*|rax[0-9]*|rai[0-9]*|apcli*) true ;; *) false ;; esac; then
+			_mt_is_mtwifi=1
+		fi
+		if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ] && [ "$_mt_is_mtwifi" = "1" ]; then
+			case "$w_if" in
+				apcli*)
+					[ -n "$_mt_r" ] && _mt_ap=$(uci -q get "wireless.${_mt_r}.phy" 2>/dev/null || true)
+					[ -n "$_mt_ap" ] || case "$w_if" in apclix*) _mt_ap="rax0" ;; apclii*) _mt_ap="rai0" ;; *) _mt_ap="ra0" ;; esac
+					;;
+				*) _mt_ap="$w_if" ;;
+			esac
+			case "$_mt_surveyed_aps" in *" ${_mt_r}:${_mt_ap} "*) continue ;; esac
+		fi
 		if [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ] && [ "${_MT_SURVEY_LOCK_HELD:-0}" != "1" ]; then
 			_q_apcli=$(_mesh_mtwifi_resolve_recovery_apcli "$w_if" 2>/dev/null || true)
 		fi
@@ -3836,7 +3908,7 @@ scan_for_master_mesh() {
 					_fl_try=0
 					while ! flock -n 9 2>/dev/null; do
 						_fl_try=$((_fl_try + 1))
-						[ "$_fl_try" -ge 6 ] && exit 0
+						[ "$_fl_try" -ge 6 ] && exit 2
 						_sl_rc=0
 						sleep 1 || _sl_rc=$?
 						[ "$_sl_rc" -ge 128 ] && exit "$_sl_rc"
@@ -3863,11 +3935,12 @@ scan_for_master_mesh() {
 					fi
 					[ "${_mt_aborted:-0}" = "1" ] && exit 130
 					_MT_SURVEY_LOCK_HELD=1
-					_q_rc=0
+					_q_rc=0; _q_all_rc=0
 					_q_raw=$(MESH_MTWIFI_RECOVERY_QUIESCE="$_q_quiesce_active" _mesh_scan_wifi_raw "$w_if" "$CFG_SSID") || _q_rc=$?
 					if [ "$_q_rc" -eq 130 ] || [ "$_q_rc" -eq 143 ] || [ "${_mt_aborted:-0}" = "1" ]; then
 						exit "${_q_rc:-130}"
 					fi
+					[ "$_q_rc" -ne 0 ] && _q_all_rc=2
 					if [ -n "$relay_ssid" ]; then
 						_q_need_rel=0
 						_q_live_t1=$(printf '%s\n' "$_q_raw" | awk -v s1="$CFG_SSID" -v own="$my_macs" -v bl="$_bl_bss" '
@@ -3896,21 +3969,25 @@ scan_for_master_mesh() {
 							if [ "$_q_rc" -eq 130 ] || [ "$_q_rc" -eq 143 ] || [ "${_mt_aborted:-0}" = "1" ]; then
 								exit "${_q_rc:-130}"
 							fi
+							[ "$_q_rc" -ne 0 ] && _q_all_rc=2
 							[ -n "$_q_rel" ] && _q_raw="${_q_raw}
 ${_q_rel}"
 						fi
 					fi
 					[ -n "$_q_raw" ] && printf '%s\n' "$_q_raw"
+					exit "$_q_all_rc"
 				) 9>"$_mt_lk"
 			) || _raw_rc=$?
 			if [ "$_raw_rc" -eq 130 ] || [ "$_raw_rc" -eq 143 ]; then
 				return "$_raw_rc"
 			fi
 		else
-			raw=$(_mesh_scan_wifi_raw "$w_if" "$CFG_SSID") || _raw_rc=$?
-			if [ "$_raw_rc" -eq 130 ] || [ "$_raw_rc" -eq 143 ]; then
-				return "$_raw_rc"
+			local _r1_rc=0 _r2_rc=0
+			raw=$(_mesh_scan_wifi_raw "$w_if" "$CFG_SSID") || _r1_rc=$?
+			if [ "$_r1_rc" -eq 130 ] || [ "$_r1_rc" -eq 143 ]; then
+				return "$_r1_rc"
 			fi
+			[ "$_r1_rc" -ne 0 ] && _raw_rc=2
 			if [ -n "$relay_ssid" ]; then
 				local _need_rel_scan=0 _best_t1_sig="" _live_t1=0
 				_live_t1=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v own="$my_macs" -v bl="$_bl_bss" '
@@ -3934,15 +4011,19 @@ ${_q_rel}"
 					[ -z "$_best_t1_sig" ] || [ "$_best_t1_sig" -lt -75 ] 2>/dev/null && _need_rel_scan=1
 				fi
 				if [ "$_need_rel_scan" = "1" ]; then
-					_raw_rc=0
-					_raw_rel=$(_mesh_scan_wifi_raw "$w_if" "$relay_ssid") || _raw_rc=$?
-					if [ "$_raw_rc" -eq 130 ] || [ "$_raw_rc" -eq 143 ]; then
-						return "$_raw_rc"
+					_r2_rc=0
+					_raw_rel=$(_mesh_scan_wifi_raw "$w_if" "$relay_ssid") || _r2_rc=$?
+					if [ "$_r2_rc" -eq 130 ] || [ "$_r2_rc" -eq 143 ]; then
+						return "$_r2_rc"
 					fi
+					[ "$_r2_rc" -ne 0 ] && _raw_rc=2
 					[ -n "$_raw_rel" ] && raw="${raw}
 ${_raw_rel}"
 				fi
 			fi
+		fi
+		if [ -n "$_mt_ap" ] && [ "$_raw_rc" -eq 0 ]; then
+			_mt_surveyed_aps="${_mt_surveyed_aps}${_mt_r}:${_mt_ap} "
 		fi
 		if [ -n "$raw" ]; then
 			best_line=$(printf '%s\n' "$raw" | awk -v s1="$CFG_SSID" -v s2="$LEGACY_MESH_SSID" -v s3="$relay_ssid" -v own="$my_macs" -v bl="$_bl_bss" -v pref_r="$CFG_PREFER_RELAY" -v p_t1="${MESH_SCAN_PREFER_LIVE_TIER1:-0}" -v ob="$ob_bss" -v tgt="$_tgt_bss" -v min_s="${MESH_SCAN_MIN_SIG:-}" '
@@ -3985,7 +4066,7 @@ ${_raw_rel}"
 			')
 		fi
 
-		if [ -z "$best_line" ] && command -v iw >/dev/null 2>&1 && [ -d "/sys/class/net/$w_if" ]; then
+		if [ -z "$best_line" ] && ! { [ "${MESH_MTWIFI_RECOVERY_QUIESCE:-0}" = "1" ] && [ "$_mt_is_mtwifi" = "1" ]; } && command -v iw >/dev/null 2>&1 && [ -d "${MESH_SYS_NET:-/sys/class/net}/$w_if" ]; then
 			ip link set "$w_if" up 2>/dev/null || true
 			# Directed probe for hidden backhaul (no ap-force on serving controller); fallback single-SSID if driver rejects multi-SSID
 			if [ -n "$relay_ssid" ]; then
@@ -4022,6 +4103,19 @@ ${_raw_iw_rel}"
 				best_score="$score"
 				best_out="$best_line"
 				best_wif="$w_if"
+			fi
+			if [ "${MESH_SCAN_PREFER_LIVE_TIER1:-0}" = "1" ] && { [ "$w_band" = "5g" ] || [ "$w_band" = "6g" ]; } && [ -n "$best_out" ]; then
+				local _eb_ss="" _eb_bss="" _eb_sig="" _eb_t=""
+				_eb_ss=$(printf '%s' "$best_out" | cut -d'|' -f1)
+				_eb_bss=$(printf '%s' "$best_out" | cut -d'|' -f3 | tr 'a-z' 'A-Z')
+				_eb_sig=$(printf '%s' "$best_out" | cut -d'|' -f4)
+				_eb_t=$(printf '%s' "$best_out" | cut -d'|' -f5)
+				if [ "$_eb_t" = "1" ] && [ "$_eb_ss" = "$CFG_SSID" ] && \
+				   printf '%s' "$_eb_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' && \
+				   { [ -z "$_tgt_bss" ] || [ "$_eb_bss" = "$_tgt_bss" ]; } && \
+				   printf '%s' "$_eb_sig" | grep -qE '^-[0-9]+$' && [ "$_eb_sig" -ge -75 ] 2>/dev/null; then
+					break
+				fi
 			fi
 		fi
 	done
@@ -4958,6 +5052,7 @@ _mesh_ensure_gretap_link() {
 
 _mesh_ensure_node_l2_tunnel() {
 	_mesh_is_l2_mode_active || return 0
+	[ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ] || [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || return 0
 	if [ -f "$WIRED_WAN_MARKER" ]; then
 		if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -e "/sys/class/net/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ]; then
 			ip link set dev "${FLAT_L2_NODE_TUN:-dd_l2_tun}" nomaster 2>/dev/null || true
@@ -5009,7 +5104,15 @@ _mesh_ensure_node_l2_tunnel() {
 	fi
 	case "$_loc:$_rem:$_udev" in
 		${FLAT_BH_PFX:-172.31.253}.*:${FLAT_BH_PFX:-172.31.253}.*:?*)
-			_mesh_ensure_gretap_link "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev" || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
+			_l2_attach_gretap_locked() {
+				[ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ] || [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || return 0
+				_mesh_ensure_gretap_link "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev"
+			}
+			if [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; then
+				_l2_attach_gretap_locked || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
+			else
+				with_dnsmasq_lock _l2_attach_gretap_locked || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
+			fi
 			;;
 	esac
 }
@@ -14607,14 +14710,16 @@ reconcile_once() {
 			up_st_up=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null || true)
 			up_st_ip=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null || true)
 			if [ "$up_st_up" != "true" ] || [ -z "$up_st_ip" ]; then
-				ifup mesh_uplink >/dev/null 2>&1 || true
-				sleep 2
-				up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || echo "$up_dev")
-				if _mesh_is_l2_mode_active && [ -n "$_l2_ugw" ] && [ -n "$up_dev" ]; then
-					ping -c 1 -W 1 -I "$up_dev" "$_l2_ugw" >/dev/null 2>&1 && up_ok=1
-					[ "$up_ok" = "1" ] && _mesh_ensure_node_l2_tunnel || true
-				else
-					ping -c 1 -W 1 ${up_dev:+-I "$up_dev"} "$up_gw" >/dev/null 2>&1 && up_ok=1
+				if ! { command -v _mesh_sta_carrier_zero >/dev/null 2>&1 && _mesh_sta_carrier_zero "$up_dev"; }; then
+					ifup mesh_uplink >/dev/null 2>&1 || true
+					sleep 2
+					up_dev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null || echo "$up_dev")
+					if _mesh_is_l2_mode_active && [ -n "$_l2_ugw" ] && [ -n "$up_dev" ]; then
+						ping -c 1 -W 1 -I "$up_dev" "$_l2_ugw" >/dev/null 2>&1 && up_ok=1
+						[ "$up_ok" = "1" ] && _mesh_ensure_node_l2_tunnel || true
+					else
+						ping -c 1 -W 1 ${up_dev:+-I "$up_dev"} "$up_gw" >/dev/null 2>&1 && up_ok=1
+					fi
 				fi
 			fi
 			if [ "$up_ok" = "0" ]; then
@@ -14633,7 +14738,7 @@ reconcile_once() {
 			command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 		fi
 		if [ "$up_ok" = "1" ]; then
-			rm -f /tmp/doanduy_mesh_fb_reload_pending /tmp/doanduy_mesh_failover_ts 2>/dev/null || true
+			rm -f /tmp/doanduy_mesh_fb_reload_pending /tmp/doanduy_mesh_failover_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts 2>/dev/null || true
 			if { [ "${CFG_DONOR_UPLINK:-0}" = "1" ] || { command -v _mesh_is_donor_enabled >/dev/null 2>&1 && _mesh_is_donor_enabled "node"; }; } && { _mesh_is_l2_mode_active || [ ! -f "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" ]; }; then
 				command -v _mesh_sync_node_donor_uplink >/dev/null 2>&1 && _mesh_sync_node_donor_uplink || true
 			else
@@ -14647,120 +14752,136 @@ reconcile_once() {
 					if ! sync_node_services l2_node; then
 						log_mesh "WARN sync_node_services l2_node that bai -> tam hoan gan lai dd_l2_tun"
 					else
-						if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
-							local _l2_dm_running=0 _l2_dm_checked=0 _l2_irc=0 _l2_prc=0
-							if [ -x "${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" ]; then
-								_l2_irc=0
-								"${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" running >/dev/null 2>&1 || _l2_irc=$?
-								if [ "$_l2_irc" -eq 0 ]; then
-									_l2_dm_checked=1; _l2_dm_running=1
-								elif [ "$_l2_irc" -eq 1 ]; then
-									_l2_dm_checked=1
-								else
-									_l2_dm_stopped=0
-								fi
-							fi
-							if [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] && command -v pidof >/dev/null 2>&1; then
-								_l2_prc=0
-								pidof dnsmasq >/dev/null 2>&1 || _l2_prc=$?
-								if [ "$_l2_prc" -eq 0 ]; then
-									_l2_dm_checked=1; _l2_dm_running=1
-								elif [ "$_l2_prc" -eq 1 ]; then
-									_l2_dm_checked=1
-								else
-									_l2_dm_stopped=0
-								fi
-							fi
-							if [ "$_l2_dm_checked" -ne 1 ]; then
-								_l2_dm_stopped=0
-							elif [ "$_l2_dm_running" = "1" ]; then
-								# Fail-closed: allow DNS-only dnsmasq (plus explicit non-LAN tagged ranges on a verified distinct CIDR subnet) ONLY when all matching configs are readable regular files
-								local _l2_dconf_seen=0 _l2_dr_bad=0 _l2_lan_raw="" _l2_lan_ip="" _l2_lan_mask="" _l2_lan_cidr=""
-								_l2_lan_raw=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1; exit}' || true)
-								case "$_l2_lan_raw" in
-									*/*) _l2_lan_ip="${_l2_lan_raw%%/*}"; _l2_lan_cidr="${_l2_lan_raw#*/}" ;;
-									*) _l2_lan_ip="$_l2_lan_raw"; _l2_lan_mask=$(uci -q get network.lan.netmask 2>/dev/null || true) ;;
-								esac
-								for _l2_dconf in ${DOANDUY_DNSMASQ_CONF_GLOB:-/var/etc/dnsmasq.conf*}; do
-									[ -e "$_l2_dconf" ] || [ -L "$_l2_dconf" ] || continue
-									_l2_dconf_seen=1
-									if [ ! -f "$_l2_dconf" ] || [ ! -r "$_l2_dconf" ]; then
+						_l2_rescue_reattach_locked() {
+							is_epoch_current "$my_epoch" || return 2
+							_mesh_is_l2_mode_active || return 2
+							[ -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || return 2
+							_l2_dm_stopped=1
+							_l2_tun_ok=0
+							if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
+								local _l2_dm_running=0 _l2_dm_checked=0 _l2_irc=0 _l2_prc=0
+								if [ -x "${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" ]; then
+									_l2_irc=0
+									"${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}" running >/dev/null 2>&1 || _l2_irc=$?
+									if [ "$_l2_irc" -eq 0 ]; then
+										_l2_dm_checked=1; _l2_dm_running=1
+									elif [ "$_l2_irc" -eq 1 ]; then
+										_l2_dm_checked=1
+									else
 										_l2_dm_stopped=0
-										break
 									fi
-									_l2_dr_bad=$(awk -v lip="$_l2_lan_ip" -v lmask="$_l2_lan_mask" -v lcidr="$_l2_lan_cidr" '
-										function ip2n(s,   o, i) {
-											if (split(s, o, ".") != 4) return -1
-											for (i=1; i<=4; i++) if (o[i] !~ /^[0-9]+$/ || o[i]+0 < 0 || o[i]+0 > 255) return -1
-											return (((o[1]+0)*256 + (o[2]+0))*256 + (o[3]+0))*256 + (o[4]+0)
-										}
-										function cidr2m(c,   m, i) {
-											if (c !~ /^[0-9]+$/ || c+0 < 1 || c+0 > 32) return -1
-											m = 0
-											for (i=31; i>=32-(c+0); i--) m += 2^i
-											return m
-										}
-										function in_lan(ipn,   i, p) {
-											for (i=31; i>=0; i--) {
-												p = 2^i
-												if (int(lm / p) % 2) {
-													if ((int(ipn / p) % 2) != (int(ln / p) % 2)) return 0
-												}
-											}
-											return 1
-										}
-										BEGIN {
-											ln = ip2n(lip)
-											lm = (lcidr != "") ? cidr2m(lcidr) : ip2n(lmask)
-										}
-										/^[[:space:]]*dhcp-range=/ {
-											line = $0
-											sub(/^[[:space:]]*dhcp-range=/, "", line)
-											if (line ~ /^((set:)?(lan|br-lan),|.*(set:lan,|set:br-lan,|interface:br-lan(,|$)|interface:lan(,|$)))/) { print 1; exit }
-											if (line !~ /^(set:[A-Za-z0-9_.-]+,|interface:[A-Za-z0-9_.-]+,)/) { print 1; exit }
-											if (ln < 0 || lm <= 0) { print 1; exit }
-											n = split(line, f, ",")
-											ips = 0; lo = -1; hi = -1
-											for (i=1; i<=n; i++) {
-												v = ip2n(f[i])
-												if (v >= 0) {
-													ips++
-													if (ips == 1) lo = v
-													else if (ips == 2) hi = v
-													if (in_lan(v)) { print 1; exit }
-												}
-											}
-											if (ips < 2 || (lo >= 0 && hi >= lo && ln >= lo && ln <= hi)) { print 1; exit }
-										}
-									' "$_l2_dconf" 2>/dev/null || echo 1)
-									if [ -n "$_l2_dr_bad" ]; then
+								fi
+								if [ -z "${DOANDUY_DNSMASQ_INIT:-}" ] && command -v pidof >/dev/null 2>&1; then
+									_l2_prc=0
+									pidof dnsmasq >/dev/null 2>&1 || _l2_prc=$?
+									if [ "$_l2_prc" -eq 0 ]; then
+										_l2_dm_checked=1; _l2_dm_running=1
+									elif [ "$_l2_prc" -eq 1 ]; then
+										_l2_dm_checked=1
+									else
 										_l2_dm_stopped=0
-										break
 									fi
-								done
-								[ "$_l2_dconf_seen" -eq 1 ] || _l2_dm_stopped=0
-							fi
-						fi
-						if [ "$_l2_dm_stopped" != "1" ]; then
-							log_mesh "WARN rescue DHCP runtime chua dung -> tam hoan gan lai dd_l2_tun tranh dual-DHCP"
-						elif MESH_ALLOW_RESCUE_REATTACH=1 _mesh_ensure_node_l2_tunnel; then
-							if [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
-								_l2_tun_ok=1
-							else
-								_l2_td="${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}"
-								if [ -d "$_l2_td" ] && [ -r "${_l2_td}/flags" ] && [ -e "${_l2_td}/master" ]; then
-									_l2_tflags=$(cat "${_l2_td}/flags" 2>/dev/null || echo 0)
-									_l2_mname=$(basename "$(readlink -f "${_l2_td}/master" 2>/dev/null)" 2>/dev/null || true)
-									case "$_l2_tflags" in
-										*[13579bdfBDF]) [ "$_l2_mname" = "br-lan" ] && _l2_tun_ok=1 ;;
+								fi
+								if [ "$_l2_dm_checked" -ne 1 ]; then
+									_l2_dm_stopped=0
+								elif [ "$_l2_dm_running" = "1" ]; then
+									# Fail-closed: allow DNS-only dnsmasq (plus explicit non-LAN tagged ranges on a verified distinct CIDR subnet) ONLY when all matching configs are readable regular files
+									local _l2_dconf_seen=0 _l2_dr_bad=0 _l2_lan_raw="" _l2_lan_ip="" _l2_lan_mask="" _l2_lan_cidr=""
+									_l2_lan_raw=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1; exit}' || true)
+									case "$_l2_lan_raw" in
+										*/*) _l2_lan_ip="${_l2_lan_raw%%/*}"; _l2_lan_cidr="${_l2_lan_raw#*/}" ;;
+										*) _l2_lan_ip="$_l2_lan_raw"; _l2_lan_mask=$(uci -q get network.lan.netmask 2>/dev/null || true) ;;
 									esac
+									for _l2_dconf in ${DOANDUY_DNSMASQ_CONF_GLOB:-/var/etc/dnsmasq.conf*}; do
+										[ -e "$_l2_dconf" ] || [ -L "$_l2_dconf" ] || continue
+										_l2_dconf_seen=1
+										if [ ! -f "$_l2_dconf" ] || [ ! -r "$_l2_dconf" ]; then
+											_l2_dm_stopped=0
+											break
+										fi
+										_l2_dr_bad=$(awk -v lip="$_l2_lan_ip" -v lmask="$_l2_lan_mask" -v lcidr="$_l2_lan_cidr" '
+											function ip2n(s,   o, i) {
+												if (split(s, o, ".") != 4) return -1
+												for (i=1; i<=4; i++) if (o[i] !~ /^[0-9]+$/ || o[i]+0 < 0 || o[i]+0 > 255) return -1
+												return (((o[1]+0)*256 + (o[2]+0))*256 + (o[3]+0))*256 + (o[4]+0)
+											}
+											function cidr2m(c,   m, i) {
+												if (c !~ /^[0-9]+$/ || c+0 < 1 || c+0 > 32) return -1
+												m = 0
+												for (i=31; i>=32-(c+0); i--) m += 2^i
+												return m
+											}
+											function in_lan(ipn,   i, p) {
+												for (i=31; i>=0; i--) {
+													p = 2^i
+													if (int(lm / p) % 2) {
+														if ((int(ipn / p) % 2) != (int(ln / p) % 2)) return 0
+													}
+												}
+												return 1
+											}
+											BEGIN {
+												ln = ip2n(lip)
+												lm = (lcidr != "") ? cidr2m(lcidr) : ip2n(lmask)
+											}
+											/^[[:space:]]*dhcp-range=/ {
+												line = $0
+												sub(/^[[:space:]]*dhcp-range=/, "", line)
+												if (line ~ /^((set:)?(lan|br-lan),|.*(set:lan,|set:br-lan,|interface:br-lan(,|$)|interface:lan(,|$)))/) { print 1; exit }
+												if (line !~ /^(set:[A-Za-z0-9_.-]+,|interface:[A-Za-z0-9_.-]+,)/) { print 1; exit }
+												if (ln < 0 || lm <= 0) { print 1; exit }
+												n = split(line, f, ",")
+												ips = 0; lo = -1; hi = -1
+												for (i=1; i<=n; i++) {
+													v = ip2n(f[i])
+													if (v >= 0) {
+														ips++
+														if (ips == 1) lo = v
+														else if (ips == 2) hi = v
+														if (in_lan(v)) { print 1; exit }
+													}
+												}
+												if (ips < 2 || (lo >= 0 && hi >= lo && ln >= lo && ln <= hi)) { print 1; exit }
+											}
+										' "$_l2_dconf" 2>/dev/null || echo 1)
+										if [ -n "$_l2_dr_bad" ]; then
+											_l2_dm_stopped=0
+											break
+										fi
+									done
+									[ "$_l2_dconf_seen" -eq 1 ] || _l2_dm_stopped=0
 								fi
 							fi
-						fi
-						if [ "$_l2_tun_ok" = "1" ]; then
-							rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
+							if [ "$_l2_dm_stopped" != "1" ]; then
+								return 3
+							fi
+							if MESH_ALLOW_RESCUE_REATTACH=1 _mesh_ensure_node_l2_tunnel; then
+								if [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; then
+									_l2_tun_ok=1
+								else
+									_l2_td="${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}"
+									if [ -d "$_l2_td" ] && [ -r "${_l2_td}/flags" ] && [ -e "${_l2_td}/master" ]; then
+										_l2_tflags=$(cat "${_l2_td}/flags" 2>/dev/null || echo 0)
+										_l2_mname=$(basename "$(readlink -f "${_l2_td}/master" 2>/dev/null)" 2>/dev/null || true)
+										case "$_l2_tflags" in
+											*[13579bdfBDF]) [ "$_l2_mname" = "br-lan" ] && _l2_tun_ok=1 ;;
+										esac
+									fi
+								fi
+								if [ "$_l2_tun_ok" = "1" ]; then
+									rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${FLAT_L2_RESCUE_PENDING_FLAG:-/tmp/doanduy_mesh_l2_rescue_pending}" 2>/dev/null || true
+									return 0
+								fi
+							fi
+							return 1
+						}
+						local _ra_lck_rc=0
+						with_dnsmasq_lock _l2_rescue_reattach_locked || _ra_lck_rc=$?
+						if [ "$_ra_lck_rc" -eq 0 ]; then
 							_mesh_kick_stale_ap_clients "$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)" || true
-						else
+						elif [ "$_ra_lck_rc" -eq 3 ]; then
+							log_mesh "WARN rescue DHCP runtime chua dung -> tam hoan gan lai dd_l2_tun tranh dual-DHCP"
+						elif [ "$_ra_lck_rc" -ne 2 ]; then
 							log_mesh "WARN dd_l2_tun chua UP/attach br-lan -> giu rescue flag de thu lai"
 						fi
 					fi
@@ -14806,7 +14927,7 @@ reconcile_once() {
 			fi
 			is_epoch_current "$my_epoch" || return 0
 			[ "${_l2_keep_lost:-0}" = "1" ] || rm -f "$LOST_TS_FILE"
-			rm -f "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
+			rm -f "$NUDGE_DONE_FILE" "$PAIR_UNTIL_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts
 			if [ ! -f "$WIRED_WAN_MARKER" ] && [ -z "$(uci -q get network.mesh_uplink.device 2>/dev/null)" ] && probe_wired_mesh_upstream; then
 				log_mesh "Phát hiện dây mạng nối tới Router Chính trên $WIRED_MESH_DEV -> Chuyển sang Mesh Dây tốc độ cao!"
 				apply_wired_node_role "$WIRED_MESH_DEV" "$WIRED_MESH_GW" "$WIRED_MESH_TIER" || { refresh_status_cache; return 1; }
@@ -15104,46 +15225,257 @@ reconcile_once() {
 				refresh_status_cache
 				return 0
 			fi
-			if _mesh_is_l2_mode_active && [ "$elapsed" -ge 45 ] && [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] && ! check_direct_internet >/dev/null 2>&1; then
-				local _l2_ld="" _dhcp_seen=0
-				_l2_ld=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
-				if command -v udhcpc >/dev/null 2>&1 && udhcpc -n -q -t 2 -i "$_l2_ld" -s /bin/true >/dev/null 2>&1; then
-					_dhcp_seen=1
+			now_s=$(mono_now)
+			elapsed=$((now_s - lost_first))
+			local _ff_switched=0 _ff_last_fo=0 _ff_try_cnt=0 _ff_sw_ts=0 _ff_in_grace=0 _ff_reup=0
+			_ff_probe_up() {
+				if _mesh_is_l2_mode_active; then
+					if [ -n "${_l2_ugw:-}" ] && [ -n "${up_dev:-}" ] && ping -c 1 -W 1 -I "$up_dev" "$_l2_ugw" >/dev/null 2>&1; then
+						return 0
+					elif ping -c 1 -W 1 -I "${_l2_ldev:-br-lan}" "${up_gw:-192.168.1.1}" >/dev/null 2>&1; then
+						return 0
+					fi
+				elif ping -c 1 -W 1 ${up_dev:+-I "$up_dev"} "${up_gw:-192.168.1.1}" >/dev/null 2>&1; then
+					return 0
 				fi
-				if [ "$_dhcp_seen" = "0" ] && { [ -x /etc/init.d/dnsmasq ] || [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; }; then
-					_l2_rescue_dhcp_locked() {
-						local _rdops="" _rrc=0
-						_rdops=$(mktemp /tmp/dd_mesh_l2rd.XXXXXX 2>/dev/null || true)
-						[ -n "$_rdops" ] && [ -f "$_rdops" ] || return 1
-						printf 'set lan.ignore=0\nset lan.dhcpv4=server\nset lan.start=200\nset lan.limit=40\nset lan.leasetime=2m\n' > "$_rdops"
-						_mesh_uci_apply_isolated dhcp "$_rdops" || _rrc=$?
-						rm -f "$_rdops" 2>/dev/null || true
-						[ "$_rrc" -eq 0 ] || [ "$_rrc" -eq 3 ] || return 1
-						if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -x /etc/init.d/dnsmasq ]; then
-							/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || return 1
+				return 1
+			}
+			# Evaluate bounded post-switch association grace BEFORE Fast Failover so we don't blacklist/quiesce the brand-new parent!
+			[ -r /tmp/doanduy_mesh_ff_sw_cnt ] && _ff_try_cnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_ff_sw_cnt 2>/dev/null || echo 0) || _ff_try_cnt=0
+			[ -r /tmp/doanduy_mesh_ff_sw_ts ] && _ff_sw_ts=$(tr -cd '0-9' < /tmp/doanduy_mesh_ff_sw_ts 2>/dev/null || echo 0) || _ff_sw_ts=0
+			if [ "${_ff_sw_ts:-0}" -gt 0 ] && [ "$now_s" -ge "${_ff_sw_ts:-0}" ] && [ $((now_s - _ff_sw_ts)) -lt 25 ] && [ "${_ff_try_cnt:-0}" -le 1 ]; then
+				_ff_in_grace=1
+			fi
+			# Fast parent failover FIRST (>= 10s, before blocking udhcpc rescue DHCP / Temp Master / nudge!)
+			if [ "$_ff_in_grace" = "0" ] && [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 10 ]; then
+				[ -r /tmp/doanduy_mesh_failover_ts ] && _ff_last_fo=$(tr -cd '0-9' < /tmp/doanduy_mesh_failover_ts 2>/dev/null || echo 0)
+				if [ "${_ff_last_fo:-0}" -eq 0 ] || [ "$now_s" -lt "${_ff_last_fo:-0}" ] || [ $((now_s - _ff_last_fo)) -ge 12 ]; then
+					local _dead_bss="" _bl_exp=0 _bl_added=0 _ff_t0="$now_s" _ff_t1=0
+					_dead_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+					[ -n "$_dead_bss" ] || _dead_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
+					printf '%s' "$_dead_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || _dead_bss=""
+					if [ -n "$_dead_bss" ] && ! { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2; }; then
+						local _bl_now=0
+						_bl_now=$(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+						_bl_exp=$((_bl_now + 90))
+						if [ -f /tmp/doanduy_mesh_bssid_blacklist ]; then
+							awk -v now="$_bl_now" -v b="$_dead_bss" 'NF>=2 && ($2+0)>now && $1!=b {print $1, $2}' /tmp/doanduy_mesh_bssid_blacklist > /tmp/.dd_bl.$$ 2>/dev/null || true
+							printf '%s %s\n' "$_dead_bss" "$_bl_exp" >> /tmp/.dd_bl.$$ 2>/dev/null && mv -f /tmp/.dd_bl.$$ /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/.dd_bl.$$ 2>/dev/null || true
+						else
+							printf '%s %s\n' "$_dead_bss" "$_bl_exp" > /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true
+						fi
+						_bl_added=1
+					fi
+					if [ "$_n_paired" != "paired" ] && command -v _mesh_try_join_onboarding >/dev/null 2>&1; then _mesh_try_join_onboarding || true; fi
+					local _ff_cur_ss="" _ff_pft1=0 _ff_rc=0 _ff_reup=0
+					_ff_cur_ss=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+					[ -n "$CFG_SSID" ] && [ "$_ff_cur_ss" = "${CFG_SSID}_R" ] && _ff_pft1=1
+					MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1="$_ff_pft1" scan_for_master_mesh || _ff_rc=$?
+					_ff_t1=$(mono_now)
+					now_s="$_ff_t1"
+					elapsed=$((now_s - lost_first))
+					printf '%s\n' "$_ff_t1" > /tmp/doanduy_mesh_failover_ts 2>/dev/null || true
+					if [ "$_ff_rc" -eq 130 ] || [ "$_ff_rc" -eq 143 ]; then
+						if [ "$_bl_added" = "1" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+							grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+							mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+						fi
+						return "$_ff_rc"
+					fi
+					log_mesh "Fast Failover scan: rc=$_ff_rc dur=$((_ff_t1 - _ff_t0))s ssid=${FOUND_MESH_SSID:-none} sig=${FOUND_MESH_SIG:-na} tier=${FOUND_MESH_TIER:-na}"
+					if [ "$_ff_rc" -eq 0 ]; then
+						_cur_sb=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
+						_cur_sr=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
+						_cur_sc=$([ -n "$_cur_sr" ] && _mesh_uci_get_committed wireless "${_cur_sr}.channel" 2>/dev/null || true)
+						if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.key 2>/dev/null || true)" != "$CFG_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)" != "$FOUND_MESH_SSID" ] || { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; }; then
+							_ff_probe_up && _ff_reup=1
+							if [ "$_ff_reup" = "0" ] && is_epoch_current "$my_epoch"; then
+								now_s=$(mono_now); elapsed=$((now_s - lost_first))
+								log_mesh "Fast Failover (${elapsed}s): tự chuyển sang node Mesh sống ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
+								if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
+									rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_fb_reload_pending
+									_ff_switched=1
+									[ -r /tmp/doanduy_mesh_ff_sw_cnt ] && _ff_try_cnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_ff_sw_cnt 2>/dev/null || echo 0) || _ff_try_cnt=0
+									printf '%s\n' "$(( ${_ff_try_cnt:-0} + 1 ))" > /tmp/doanduy_mesh_ff_sw_cnt 2>/dev/null || true
+									now_s=$(mono_now); elapsed=$((now_s - lost_first))
+									printf '%s\n' "$now_s" > /tmp/doanduy_mesh_ff_sw_ts 2>/dev/null || true
+									command -v _get_role_epoch >/dev/null 2>&1 && my_epoch=$(_get_role_epoch) || true
+								fi
+							fi
+						fi
+					fi
+					if [ "$_bl_added" = "1" ] && [ "$_ff_switched" = "0" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+						local _grc=0
+						grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || _grc=$?
+						if [ "$_grc" -le 1 ]; then
+							mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+						else
+							rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+						fi
+					fi
+					if [ "$_ff_reup" = "1" ]; then
+						if [ "$_bl_added" = "1" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
+							local _grc_r=0
+							grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || _grc_r=$?
+							if [ "$_grc_r" -le 1 ]; then
+								mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+							else
+								rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
+							fi
 						fi
 						return 0
-					}
-					if with_dnsmasq_lock _l2_rescue_dhcp_locked; then
-						: > "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" 2>/dev/null || true
-						[ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ] && ip link set dev "${FLAT_L2_NODE_TUN:-dd_l2_tun}" nomaster 2>/dev/null || true
-						log_mesh "Router Chính tạm mất >45s -> Kích hoạt DHCP dự phòng cục bộ (.200-.240, lease 2p) giữ truy cập LAN!"
+					fi
+					if [ "$_ff_switched" = "0" ] && [ "$elapsed" -gt 30 ] && [ -z "$wired_up_dev" ] && _mesh_is_l2_mode_active && [ -n "$CFG_SSID" ]; then
+						local _fb_bss="" _fb_ssid="" _fb_pend="/tmp/doanduy_mesh_fb_reload_pending" _fb_wops="" _fb_need_commit=0 _fb_commit_ok=1
+						_fb_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null || true)
+						_fb_ssid=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+						if [ "$_fb_ssid" = "$CFG_SSID" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ]; then
+							if [ -n "$_fb_bss" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ] || [ -f "$_fb_pend" ]; then
+								local _fb_still_down=1
+								_ff_probe_up && _fb_still_down=0
+								if [ "$_fb_still_down" = "1" ] && is_epoch_current "$my_epoch"; then
+									if [ -n "$_fb_bss" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ]; then
+										_fb_need_commit=1
+										_fb_commit_ok=0
+										_fb_wops=$(_mesh_wops_begin)
+										if [ -n "$_fb_wops" ] && [ -f "$_fb_wops" ] && [ -w "$_fb_wops" ]; then
+											{
+												[ -n "$_fb_bss" ] && printf 'delete mesh_sta.bssid\n'
+												[ "$_fb_ssid" = "${CFG_SSID}_R" ] && printf 'set mesh_sta.ssid=%s\n' "$CFG_SSID"
+											} > "$_fb_wops"
+											if is_epoch_current "$my_epoch" && _mesh_wops_commit "$_fb_wops"; then
+												_fb_commit_ok=1
+												: > "$_fb_pend" 2>/dev/null || true
+											else
+												rm -f "$_fb_wops" 2>/dev/null || true
+											fi
+										fi
+									fi
+									if [ "$_fb_commit_ok" = "1" ] && [ -f "$_fb_pend" ] && is_epoch_current "$my_epoch"; then
+										if safe_wifi_reload_sync; then
+											rm -f "$_fb_pend" 2>/dev/null || true
+											echo "$(mono_now)" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
+											log_mesh "Mất kết nối Controller ${elapsed}s (>30s) -> Đã gỡ ghim BSSID / đặt lại SSID=${CFG_SSID} và nạp lại Wi-Fi để tự roam!"
+										else
+											log_mesh "WARN Mất kết nối ${elapsed}s: safe_wifi_reload_sync thất bại -> giữ cờ retry vòng sau."
+										fi
+									fi
+								fi
+							fi
+						else
+							rm -f "$_fb_pend" 2>/dev/null || true
+						fi
 					fi
 				fi
 			fi
+			now_s=$(mono_now)
+			elapsed=$((now_s - lost_first))
+			[ -r /tmp/doanduy_mesh_ff_sw_cnt ] && _ff_try_cnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_ff_sw_cnt 2>/dev/null || echo 0) || _ff_try_cnt=0
+			[ -r /tmp/doanduy_mesh_ff_sw_ts ] && _ff_sw_ts=$(tr -cd '0-9' < /tmp/doanduy_mesh_ff_sw_ts 2>/dev/null || echo 0) || _ff_sw_ts=0
+			if [ "$_ff_switched" = "1" ] && [ "${_ff_try_cnt:-0}" -le 1 ]; then
+				_ff_in_grace=1
+			elif [ "${_ff_sw_ts:-0}" -gt 0 ] && [ "$now_s" -ge "${_ff_sw_ts:-0}" ] && [ $((now_s - _ff_sw_ts)) -lt 25 ] && [ "${_ff_try_cnt:-0}" -le 1 ]; then
+				_ff_in_grace=1
+			fi
+			if [ "$_ff_in_grace" = "0" ] && _mesh_is_l2_mode_active && [ "$elapsed" -ge 45 ] && ! check_direct_internet >/dev/null 2>&1; then
+				local _rd_flag="${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}"
+				local _rd_pend="${FLAT_L2_RESCUE_PENDING_FLAG:-/tmp/doanduy_mesh_l2_rescue_pending}"
+				local _dm_init="${DOANDUY_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+				if [ -f "$_rd_flag" ] && [ -f "$_rd_pend" ]; then
+					_l2_rescue_retry_locked() {
+						local _rt_tun="${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}"
+						[ -f "$_rd_flag" ] && [ -f "$_rd_pend" ] || return 0
+						is_epoch_current "$my_epoch" || return 2
+						_mesh_is_l2_mode_active || return 2
+						_ff_probe_up && return 2
+						if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "$_rt_tun" ] && [ -e "${_rt_tun}/master" ]; then
+							ip link set dev "${FLAT_L2_NODE_TUN:-dd_l2_tun}" nomaster 2>/dev/null || true
+							[ ! -e "${_rt_tun}/master" ] || return 1
+						fi
+						if [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -z "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+							rm -f "$_rd_pend" 2>/dev/null || true
+							return 0
+						elif [ -x "$_dm_init" ]; then
+							"$_dm_init" restart </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || return 1
+							rm -f "$_rd_pend" 2>/dev/null || true
+							return 0
+						fi
+						return 1
+					}
+					if with_dnsmasq_lock _l2_rescue_retry_locked; then
+						log_mesh "Thử lại khởi động DHCP dự phòng cục bộ thành công!"
+					fi
+				elif [ ! -f "$_rd_flag" ]; then
+					local _l2_ld="" _dhcp_seen=0 _rd_up=0
+					_ff_probe_up && _rd_up=1
+					if [ "$_rd_up" = "0" ] && is_epoch_current "$my_epoch"; then
+						_l2_ld=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
+						if command -v udhcpc >/dev/null 2>&1 && udhcpc -n -q -t 2 -i "$_l2_ld" -s /bin/true >/dev/null 2>&1; then
+							_dhcp_seen=1
+						fi
+						if [ "$_dhcp_seen" = "0" ] && is_epoch_current "$my_epoch" && { [ -x "$_dm_init" ] || [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ]; }; then
+							_l2_rescue_dhcp_locked() {
+								local _rdops="" _rrc=0 _rd_tun="${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_NODE_TUN:-dd_l2_tun}"
+								# Revalidate INSIDE lock immediately before isolating tunnel / committing rescue DHCP
+								is_epoch_current "$my_epoch" || return 2
+								_mesh_is_l2_mode_active || return 2
+								[ ! -f "$_rd_flag" ] || return 2
+								_ff_probe_up && return 2
+								# Guard FIRST, detach & VERIFY nomaster BEFORE starting rescue dnsmasq (zero dual-DHCP window!)
+								( printf '' > "$_rd_flag" ) 2>/dev/null || return 1
+								if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -d "$_rd_tun" ]; then
+									ip link set dev "${FLAT_L2_NODE_TUN:-dd_l2_tun}" nomaster 2>/dev/null || true
+									if [ -e "${_rd_tun}/master" ]; then
+										rm -f "$_rd_flag" 2>/dev/null || true
+										return 1
+									fi
+								fi
+								# Create pending marker BEFORE committing rescue UCI so retry state can never be silently lost
+								( printf '' > "$_rd_pend" ) 2>/dev/null || { rm -f "$_rd_flag" 2>/dev/null || true; return 1; }
+								_rdops=$(mktemp /tmp/dd_mesh_l2rd.XXXXXX 2>/dev/null || true)
+								if [ -z "$_rdops" ] || [ ! -f "$_rdops" ]; then
+									rm -f "$_rd_flag" "$_rd_pend" 2>/dev/null || true
+									return 1
+								fi
+								printf 'set lan.ignore=0\nset lan.dhcpv4=server\nset lan.start=200\nset lan.limit=40\nset lan.leasetime=2m\n' > "$_rdops"
+								_mesh_uci_apply_isolated dhcp "$_rdops" || _rrc=$?
+								rm -f "$_rdops" 2>/dev/null || true
+								if [ "$_rrc" -ne 0 ] && [ "$_rrc" -ne 3 ]; then
+									rm -f "$_rd_flag" "$_rd_pend" 2>/dev/null || true
+									return 1
+								fi
+								if [ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && [ -z "${DOANDUY_DNSMASQ_INIT:-}" ]; then
+									rm -f "$_rd_pend" 2>/dev/null || true
+									return 0
+								elif [ -x "$_dm_init" ]; then
+									"$_dm_init" restart </dev/null >/dev/null 2>&1 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- || return 1
+									rm -f "$_rd_pend" 2>/dev/null || true
+									return 0
+								fi
+								return 1
+							}
+							if with_dnsmasq_lock _l2_rescue_dhcp_locked; then
+								log_mesh "Router Chính tạm mất >45s -> Kích hoạt DHCP dự phòng cục bộ (.200-.240, lease 2p) giữ truy cập LAN!"
+							fi
+						fi
+					fi
+				fi
+			fi
+			now_s=$(mono_now)
+			elapsed=$((now_s - lost_first))
 			# Q4: Router Chính mất điện hoàn toàn -> Node phụ có Internet tự bầu làm MASTER TẠM THỜI (chờ lệch nhịp theo phần cứng + chống split-brain qua scan & arping)
 			local _tm_en="" _tm_orig_b="" _tm_wait=120
 			_tm_en=$(_mesh_uci_get_committed "$MESH_UCI" mesh.temp_master_failover 2>/dev/null || echo "1")
 			_tm_orig_b=$(_mesh_uci_get_committed "$MESH_UCI" mesh.orig_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
 			[ -n "$_tm_orig_b" ] || _tm_orig_b=$(_mesh_uci_get_committed "$MESH_UCI" mesh.last_master_bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
-			if [ "$_tm_en" != "0" ] && [ "$_n_paired" = "paired" ] && [ -n "$_tm_orig_b" ] && [ "$elapsed" -ge 30 ] && check_direct_internet >/dev/null 2>&1; then
+			if [ "$_ff_switched" = "0" ] && [ "$_ff_in_grace" = "0" ] && [ "$_tm_en" != "0" ] && [ "$_n_paired" = "paired" ] && [ -n "$_tm_orig_b" ] && [ "$elapsed" -ge 30 ] && check_direct_internet >/dev/null 2>&1; then
 				_tm_wait=$(_mesh_temp_master_elect_wait)
 				if [ "$elapsed" -ge "${_tm_wait:-120}" ]; then
 					local _tm_seen_m=0 _tm_ld=""
 					if MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_TIER1_ONLY=1 scan_for_master_mesh && [ "${FOUND_MESH_TIER:-1}" = "1" ]; then
 						_tm_seen_m=1
 						log_mesh "Phát hiện Master sống ($FOUND_MESH_SSID $FOUND_MESH_BSSID) trước khi bầu chọn -> Bám ngay làm Router Phụ!"
-						rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts
+						rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts
 						apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "1"
 						refresh_status_cache
 						return 0
@@ -15154,7 +15486,7 @@ reconcile_once() {
 					fi
 					if [ "$_tm_seen_m" = "0" ]; then
 						log_mesh "⚡ Router Chính gốc ($_tm_orig_b) mất điện ${elapsed}s (>=${_tm_wait}s) -> Tự bầu làm MASTER TẠM THỜI cấp Internet cho toàn cụm Mesh!"
-						rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}"
+						rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_failover_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${FLAT_L2_RESCUE_PENDING_FLAG:-/tmp/doanduy_mesh_l2_rescue_pending}"
 						if apply_controller_role; then
 							printf '%s|%s\n' "$_tm_orig_b" "$now_s" > "${TEMP_MASTER_FLAG:-/tmp/doanduy_mesh_temp_master}" 2>/dev/null || true
 							local _tm_sops="" _tm_gip=""
@@ -15175,136 +15507,40 @@ reconcile_once() {
 					fi
 				fi
 			fi
-			if [ "$elapsed" -ge "$wired_timeout" ] && { ! _mesh_is_l2_mode_active || [ "$_n_paired" != "paired" ] || check_direct_internet >/dev/null 2>&1; }; then
-				rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}"
+			now_s=$(mono_now)
+			elapsed=$((now_s - lost_first))
+			if [ "$_ff_switched" = "0" ] && [ "$_ff_in_grace" = "0" ] && [ "$elapsed" -ge "$wired_timeout" ] && { ! _mesh_is_l2_mode_active || [ "$_n_paired" != "paired" ] || check_direct_internet >/dev/null 2>&1; }; then
+				if _ff_probe_up || ! is_epoch_current "$my_epoch"; then
+					return 0
+				fi
+				rm -f "$HAD_PEER_FILE" "$NUDGE_DONE_FILE" "$LOST_TS_FILE" "$SCAN_MISS_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_ff_sw_cnt /tmp/doanduy_mesh_ff_sw_ts "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${FLAT_L2_RESCUE_PENDING_FLAG:-/tmp/doanduy_mesh_l2_rescue_pending}"
 				restore_default_standalone "auto"
 				start_pairing_window "$PAIR_WINDOW_SEC"
 				log_mesh "Mất kết nối Mesh quá ${wired_timeout}s -> Khôi phục IP mặc định 192.168.1.1 và mở lại cửa sổ dò 10 phút!"
-			else
+			elif [ "$_ff_switched" = "0" ] && [ "$_ff_in_grace" = "0" ]; then
 				[ -r /tmp/doanduy_mesh_nudge_ts ] && _last_nudge=$(tr -cd '0-9' < /tmp/doanduy_mesh_nudge_ts 2>/dev/null || echo 0)
-				local _nudge_int=45 _last_fo=0
+				local _nudge_int=45
 				[ "$_n_paired" != "paired" ] && _nudge_int=15
 				if [ "$elapsed" -ge 5 ] && { [ "${_last_nudge:-0}" -eq 0 ] || [ $((now_s - _last_nudge)) -ge "$_nudge_int" ]; }; then
-					echo "$now_s" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
-					touch "$NUDGE_DONE_FILE"
-					ifup mesh_uplink >/dev/null 2>&1 || true
-					uinfo=$(get_local_uplink_info)
-					ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
-					if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID" && [ "$elapsed" -lt 15 ]; then
-						probe_tier2_gateway >/dev/null 2>&1 || true
-						if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; then
-							local _u2_rd="" _u2_ch="" _u2_ss=""
-							_u2_rd=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || get_best_mesh_radio)
-							_u2_ch=$(_mesh_uci_get_committed wireless "${_u2_rd}.channel" 2>/dev/null || echo "36")
-							_u2_ss=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || echo "$CFG_SSID")
-							if apply_node_role "$_u2_ss" "$_u2_ch" "$ubssid" "$_u2_rd" "2"; then
-								rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
-							fi
-						fi
-					fi
-					log_mesh "Tạm gián đoạn Uplink (${elapsed}s/${wired_timeout}s) -> Đang giữ cấu hình Node & làm mới kết nối mesh_uplink..."
-				fi
-				# Fast parent failover (>= 10s mất đường tới Router Chính, kể cả khi Relay cha vẫn bật sóng AP nhưng đứt uplink!)
-				if [ -z "$wired_up_dev" ] && [ "$elapsed" -ge 10 ]; then
-					[ -r /tmp/doanduy_mesh_failover_ts ] && _last_fo=$(tr -cd '0-9' < /tmp/doanduy_mesh_failover_ts 2>/dev/null || echo 0)
-					if [ "${_last_fo:-0}" -eq 0 ] || [ "$now_s" -lt "${_last_fo:-0}" ] || [ $((now_s - _last_fo)) -ge 12 ]; then
-						echo "$now_s" > /tmp/doanduy_mesh_failover_ts 2>/dev/null || true
-						local _dead_bss="" _bl_exp=0 _bl_added=0 _switched=0
-						_dead_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
-						[ -n "$_dead_bss" ] || _dead_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
-						printf '%s' "$_dead_bss" | grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || _dead_bss=""
-						if [ -n "$_dead_bss" ] && ! { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2; }; then
-							local _bl_now=0
-							_bl_now=$(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
-							_bl_exp=$((_bl_now + 90))
-							if [ -f /tmp/doanduy_mesh_bssid_blacklist ]; then
-								awk -v now="$_bl_now" -v b="$_dead_bss" 'NF>=2 && ($2+0)>now && $1!=b {print $1, $2}' /tmp/doanduy_mesh_bssid_blacklist > /tmp/.dd_bl.$$ 2>/dev/null || true
-								printf '%s %s\n' "$_dead_bss" "$_bl_exp" >> /tmp/.dd_bl.$$ 2>/dev/null && mv -f /tmp/.dd_bl.$$ /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/.dd_bl.$$ 2>/dev/null || true
-							else
-								printf '%s %s\n' "$_dead_bss" "$_bl_exp" > /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || true
-							fi
-							_bl_added=1
-						fi
-						if command -v _mesh_try_join_onboarding >/dev/null 2>&1; then _mesh_try_join_onboarding || true; fi
-						local _ff_cur_ss="" _ff_pft1=0 _ff_rc=0
-						_ff_cur_ss=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
-						[ -n "$CFG_SSID" ] && [ "$_ff_cur_ss" = "${CFG_SSID}_R" ] && _ff_pft1=1
-						MESH_MTWIFI_RECOVERY_QUIESCE=1 MESH_SCAN_NO_DDSCAN=1 MESH_SCAN_PREFER_LIVE_TIER1="$_ff_pft1" scan_for_master_mesh || _ff_rc=$?
-						if [ "$_ff_rc" -eq 130 ] || [ "$_ff_rc" -eq 143 ]; then
-							if [ "$_bl_added" = "1" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
-								grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
-								mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
-							fi
-							return "$_ff_rc"
-						fi
-						if [ "$_ff_rc" -eq 0 ]; then
-							_cur_sb=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null | tr 'a-z' 'A-Z' || true)
-							_cur_sr=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
-							_cur_sc=$([ -n "$_cur_sr" ] && _mesh_uci_get_committed wireless "${_cur_sr}.channel" 2>/dev/null || true)
-							if [ "$(printf '%s' "$FOUND_MESH_BSSID" | tr 'a-z' 'A-Z')" != "$_cur_sb" ] || [ "${FOUND_MESH_CHAN:-36}" != "${_cur_sc:-36}" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.key 2>/dev/null || true)" != "$CFG_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)" != "$FOUND_MESH_SSID" ] || { [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; }; then
-								if is_epoch_current "$my_epoch"; then
-									log_mesh "Fast Failover (${elapsed}s): tự chuyển sang node Mesh sống ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
-									if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
-										rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_fb_reload_pending
-										_switched=1
-									fi
+					if ! { command -v _mesh_sta_carrier_zero >/dev/null 2>&1 && _mesh_sta_carrier_zero "$up_dev"; } || [ "$elapsed" -ge 60 ]; then
+						echo "$now_s" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
+						touch "$NUDGE_DONE_FILE"
+						ifup mesh_uplink >/dev/null 2>&1 || true
+						uinfo=$(get_local_uplink_info)
+						ubssid=$(printf '%s' "$uinfo" | cut -d'|' -f1)
+						if [ -n "$ubssid" ] && _mesh_sta_is_associated "$ubssid" "$CFG_SSID" && [ "$elapsed" -lt 15 ]; then
+							probe_tier2_gateway >/dev/null 2>&1 || true
+							if [ "$(cat "${NODE_SVC_MODE_FILE:-/tmp/doanduy_mesh_svc_mode}" 2>/dev/null)" != "l2_node" ] && _mesh_should_use_flat_l2 && [ "$CFG_MODE" != "controller" ]; then
+								local _u2_rd="" _u2_ch="" _u2_ss=""
+								_u2_rd=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || get_best_mesh_radio)
+								_u2_ch=$(_mesh_uci_get_committed wireless "${_u2_rd}.channel" 2>/dev/null || echo "36")
+								_u2_ss=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || echo "$CFG_SSID")
+								if apply_node_role "$_u2_ss" "$_u2_ch" "$ubssid" "$_u2_rd" "2"; then
+									rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts
 								fi
 							fi
 						fi
-						if [ "$_bl_added" = "1" ] && [ "$_switched" = "0" ] && [ -r /tmp/doanduy_mesh_bssid_blacklist ]; then
-							local _grc=0
-							grep -vxF "${_dead_bss} ${_bl_exp}" /tmp/doanduy_mesh_bssid_blacklist > /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || _grc=$?
-							if [ "$_grc" -le 1 ]; then
-								mv -f /tmp/doanduy_mesh_bssid_blacklist.tmp /tmp/doanduy_mesh_bssid_blacklist 2>/dev/null || rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
-							else
-								rm -f /tmp/doanduy_mesh_bssid_blacklist.tmp 2>/dev/null || true
-							fi
-						fi
-						if [ "$elapsed" -gt 30 ] && [ -z "$wired_up_dev" ] && _mesh_is_l2_mode_active && [ "$_switched" = "0" ] && [ -n "$CFG_SSID" ]; then
-							local _fb_bss="" _fb_ssid="" _fb_pend="/tmp/doanduy_mesh_fb_reload_pending" _fb_wops="" _fb_need_commit=0 _fb_commit_ok=1
-							_fb_bss=$(_mesh_uci_get_committed wireless mesh_sta.bssid 2>/dev/null || true)
-							_fb_ssid=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
-							if [ "$_fb_ssid" = "$CFG_SSID" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ]; then
-								if [ -n "$_fb_bss" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ] || [ -f "$_fb_pend" ]; then
-									local _fb_still_down=1
-									if [ -n "${_l2_ugw:-}" ] && [ -n "${up_dev:-}" ] && ping -c 1 -W 1 -I "$up_dev" "$_l2_ugw" >/dev/null 2>&1; then
-										_fb_still_down=0
-									elif ping -c 1 -W 1 -I "${_l2_ldev:-br-lan}" "${up_gw:-192.168.1.1}" >/dev/null 2>&1; then
-										_fb_still_down=0
-									fi
-									if [ "$_fb_still_down" = "1" ] && is_epoch_current "$my_epoch"; then
-										if [ -n "$_fb_bss" ] || [ "$_fb_ssid" = "${CFG_SSID}_R" ]; then
-											_fb_need_commit=1
-											_fb_commit_ok=0
-											_fb_wops=$(_mesh_wops_begin)
-											if [ -n "$_fb_wops" ] && [ -f "$_fb_wops" ] && [ -w "$_fb_wops" ]; then
-												{
-													[ -n "$_fb_bss" ] && printf 'delete mesh_sta.bssid\n'
-													[ "$_fb_ssid" = "${CFG_SSID}_R" ] && printf 'set mesh_sta.ssid=%s\n' "$CFG_SSID"
-												} > "$_fb_wops"
-												if is_epoch_current "$my_epoch" && _mesh_wops_commit "$_fb_wops"; then
-													_fb_commit_ok=1
-													: > "$_fb_pend" 2>/dev/null || true
-												else
-													rm -f "$_fb_wops" 2>/dev/null || true
-												fi
-											fi
-										fi
-										if [ "$_fb_commit_ok" = "1" ] && [ -f "$_fb_pend" ] && is_epoch_current "$my_epoch"; then
-											if safe_wifi_reload_sync; then
-												rm -f "$_fb_pend" 2>/dev/null || true
-												echo "$now_s" > /tmp/doanduy_mesh_nudge_ts 2>/dev/null || true
-												log_mesh "Mất kết nối Controller ${elapsed}s (>30s) -> Đã gỡ ghim BSSID / đặt lại SSID=${CFG_SSID} và nạp lại Wi-Fi để tự roam!"
-											else
-												log_mesh "WARN Mất kết nối ${elapsed}s: safe_wifi_reload_sync thất bại -> giữ cờ retry vòng sau."
-											fi
-										fi
-									fi
-								fi
-							else
-								rm -f "$_fb_pend" 2>/dev/null || true
-							fi
-						fi
+						log_mesh "Tạm gián đoạn Uplink (${elapsed}s/${wired_timeout}s) -> Đang giữ cấu hình Node & làm mới kết nối mesh_uplink..."
 					fi
 				fi
 			fi
