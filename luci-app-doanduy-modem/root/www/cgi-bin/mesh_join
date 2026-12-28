@@ -53,6 +53,9 @@ _ctrl_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
 [ -n "$_ctrl_ip" ] || _ctrl_ip="192.168.1.1"
 _role=$(jsonfilter -i /tmp/mesh_node_info.json -e '@.role' 2>/dev/null || echo "controller")
 _mbssid=$(jsonfilter -i /tmp/mesh_node_info.json -e '@.mesh_bssid' 2>/dev/null | tr 'a-z' 'A-Z' || true)
+_bh_dev=$(uci -q get wireless.mesh_backhaul_ap.device 2>/dev/null || true)
+_mchan=""
+[ -n "$_bh_dev" ] && _mchan=$(uci -q get "wireless.${_bh_dev}.channel" 2>/dev/null | tr -cd '0-9' || true)
 
 if [ -z "$_key" ] || [ "$_key" = "DoanduyMesh@2026!Sec" ]; then
 	printf 'Status: 403 Forbidden\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
@@ -76,5 +79,5 @@ done
 _used_csv=$(printf '%s\n' $_used_ips | awk 'NF && !seen[$1]++ {out = (out=="" ? $1 : out "," $1)} END{printf "%s", out}')
 
 printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
-printf '{"ok":true,"ssid":"%s","key":"%s","cluster_id":"%s","controller_ip":"%s","mesh_bssid":"%s","role":"%s","used_ips":"%s","ttl":%d}\n' \
-	"$(_je "$_ssid")" "$(_je "$_key")" "$(_je "$_cid")" "$(_je "$_ctrl_ip")" "$(_je "$_mbssid")" "$(_je "$_role")" "$(_je "$_used_csv")" "${_ttl:-0}"
+printf '{"ok":true,"ssid":"%s","key":"%s","cluster_id":"%s","controller_ip":"%s","mesh_bssid":"%s","mesh_channel":"%s","role":"%s","used_ips":"%s","ttl":%d}\n' \
+	"$(_je "$_ssid")" "$(_je "$_key")" "$(_je "$_cid")" "$(_je "$_ctrl_ip")" "$(_je "$_mbssid")" "$(_je "$_mchan")" "$(_je "$_role")" "$(_je "$_used_csv")" "${_ttl:-0}"

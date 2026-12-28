@@ -1467,3 +1467,50 @@ EOF_E2
     busybox ash "$_e238/t.sh" "$_e238"
 )
 echo "r238 Multi-WAN decoupled TARGET_ECM policy tests passed."
+
+# r239: One-shot per-boot cold-boot ECM gate (never restarts user-stopped ECM, fails closed on UCI read error)
+(
+  _m239=$(mktemp -d)
+  trap 'rm -rf "$_m239"' EXIT
+  cat > "$_m239/t.sh" << 'EOF_M239'
+set -eu
+RUN_DIR="$1/run"; mkdir -p "$RUN_DIR"
+TARGET_ECM="1"; TARGET_ECM_REASON="nss_solo_fastpath"
+DOANDUY_ECM_SOLO_HYST_S=0; DOANDUY_MWAN_TEST_HAS_ECM=1; DOANDUY_MWAN_TEST_COLD_ECM=1
+mono_s() { echo 100; }
+log_evt() { echo "$*" >> "$RUN_DIR/log"; }
+_mwan_quiesce_ecm() { echo "quiesced" >> "$RUN_DIR/log"; }
+_mwan_uci_get_committed() {
+  [ "${MOCK_UCI_RC:-1}" -eq 0 ] && echo "${MOCK_SV:-}"
+  return "${MOCK_UCI_RC:-1}"
+}
+EOF_M239
+  sed -n '/^_mwan_reconcile_ecm_policy() {$/,/^}$/p' "$MWAN_BIN" >> "$_m239/t.sh"
+  cat >> "$_m239/t.sh" << 'EOF_M239B'
+# 1) UCI read error (rc=2) -> MUST NOT cold-start ECM
+MOCK_UCI_RC=2; _mwan_reconcile_ecm_policy
+[ ! -e "$RUN_DIR/ecm_cold_boot_checked" ]
+! grep -q 'offload_ecm_restored' "$RUN_DIR/log" 2>/dev/null || exit 1
+# 2) saved_ecm=0 (user disabled) -> MUST NOT cold-start ECM
+MOCK_UCI_RC=0; MOCK_SV=0; _mwan_reconcile_ecm_policy
+[ ! -e "$RUN_DIR/ecm_cold_boot_checked" ]
+# 3) Cold boot unset (rc=1) -> starts ONCE and writes ecm_cold_boot_checked
+MOCK_UCI_RC=1; _mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_cold_boot_checked" ]
+grep -q 'offload_ecm_restored' "$RUN_DIR/log"
+# 4) Second call after user stops ECM -> MUST NOT restart
+: > "$RUN_DIR/log"
+_mwan_reconcile_ecm_policy
+! grep -q 'offload_ecm_restored' "$RUN_DIR/log" 2>/dev/null || exit 1
+# 5) Boot with ECM already running -> marks checked -> user manually stops ECM -> MUST NOT restart
+rm -f "$RUN_DIR/ecm_cold_boot_checked" "$RUN_DIR/ecm_solo_since"; : > "$RUN_DIR/log"
+DOANDUY_MWAN_TEST_ECM_LOADED=1; MOCK_UCI_RC=1
+_mwan_reconcile_ecm_policy
+[ -f "$RUN_DIR/ecm_cold_boot_checked" ]
+DOANDUY_MWAN_TEST_ECM_LOADED=0
+_mwan_reconcile_ecm_policy
+! grep -q 'offload_ecm_restored' "$RUN_DIR/log" 2>/dev/null || exit 1
+EOF_M239B
+  busybox ash "$_m239/t.sh" "$_m239"
+)
+echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."

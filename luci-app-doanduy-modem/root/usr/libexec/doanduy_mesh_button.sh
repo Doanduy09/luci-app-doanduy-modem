@@ -5,8 +5,29 @@
 
 TIMEOUT_FLAG="/tmp/doanduy_mesh_btn_timeout"
 DEBOUNCE_FILE="/tmp/doanduy_mesh_btn_ts"
+UNMESH_LOCK_FILE="/var/lock/doanduy_mesh_btn_unmesh.lock"
 
 [ -x /usr/bin/auto_mesh ] || exit 0
+
+_trigger_unmesh_once() {
+	mkdir -p "$(dirname "$UNMESH_LOCK_FILE")" 2>/dev/null || true
+	if command -v flock >/dev/null 2>&1; then
+		(
+			exec 9>"$UNMESH_LOCK_FILE"
+			flock -n 9 || exit 0
+			/usr/bin/auto_mesh button_unmesh
+			sleep 2
+		) >/dev/null 2>&1 &
+		return 0
+	fi
+	if mkdir "${UNMESH_LOCK_FILE}.d" 2>/dev/null; then
+		(
+			/usr/bin/auto_mesh button_unmesh
+			sleep 2
+			rmdir "${UNMESH_LOCK_FILE}.d" 2>/dev/null || true
+		) >/dev/null 2>&1 &
+	fi
+}
 
 case "$ACTION" in
 	pressed)
@@ -15,7 +36,7 @@ case "$ACTION" in
 		;;
 	timeout)
 		touch "$TIMEOUT_FLAG"
-		( /usr/bin/auto_mesh button_unmesh ) >/dev/null 2>&1 &
+		_trigger_unmesh_once
 		exit 0
 		;;
 	released)
@@ -30,7 +51,7 @@ case "$ACTION" in
 		fi
 		echo "$now_s" > "$DEBOUNCE_FILE"
 		if [ "${SEEN:-0}" -ge 10 ]; then
-			( /usr/bin/auto_mesh button_unmesh ) >/dev/null 2>&1 &
+			_trigger_unmesh_once
 		else
 			( /usr/bin/auto_mesh button_toggle ) >/dev/null 2>&1 &
 		fi

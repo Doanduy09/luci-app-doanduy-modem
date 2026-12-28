@@ -20,6 +20,7 @@ trap 'rm -rf "$fixture"' EXIT
 
 sed -e "s|/tmp/doanduy_mesh_btn_timeout|$fixture/timeout|g" \
     -e "s|/tmp/doanduy_mesh_btn_ts|$fixture/ts|g" \
+    -e "s|/var/lock/doanduy_mesh_btn_unmesh.lock|$fixture/unmesh.lock|g" \
     -e "s|/usr/bin/auto_mesh|$fixture/mock_auto_mesh|g" \
     "$btn_sh" > "$fixture/btn.sh"
 chmod +x "$fixture/btn.sh"
@@ -49,7 +50,7 @@ ACTION=released SEEN=10 sh "$fixture/btn.sh"
 wait_btn_calls
 grep -qx 'button_unmesh' "$fixture/btn_calls"
 
-rm -f "$fixture/ts" "$fixture/btn_calls"
+rm -f "$fixture/ts" "$fixture/btn_calls" "$fixture/unmesh.lock"
 ACTION=timeout sh "$fixture/btn.sh"
 wait_btn_calls
 grep -qx 'button_unmesh' "$fixture/btn_calls"
@@ -3079,3 +3080,262 @@ EOF_TY2
   busybox ash "$_y238/try_y.sh" "$_y238"
 )
 echo "r238 Auto-Mesh hidden backhaul, directed scan & 2-modem yield checks passed."
+
+# r239 regression checks:
+# 1) Hidden _R relay scan on mt_wifi when CFG_PREFER_RELAY=1 or Tier-1 RSSI < -75 dBm
+grep -q '_need_rel_scan' "$auto_mesh"
+grep -q 'CFG_PREFER_RELAY.*= "1".*ESSID:' "$auto_mesh"
+# 2) ath11k onboarding duplicate backhaul teardown + bounded retry + rollback
+grep -q 'dd_mesh_obap' "$auto_mesh"
+# 3) CN/100 invalid DFS radio channel heal -> 149/36
+grep -q '"\$_cc" = "CN" \] && \[ "\$cur_c" = "100"' "$auto_mesh"
+# 4) l2_rescue_dhcp disables local DHCP BEFORE re-attaching dd_l2_tun
+grep -q 'tam hoan gan lai dd_l2_tun tranh dual-DHCP' "$auto_mesh"
+# 5) Temp Master rehydrate on reconcile
+grep -q 'temp_master_active.*reconcile_once' "$auto_mesh" || grep -A2 'temp_master_active 2>/dev/null' "$auto_mesh" | grep -q 'reconcile_once'
+# 6) Button atomic unmesh lock (flock-based, no age-breaking race)
+grep -q 'UNMESH_LOCK_FILE' "$btn_sh"
+grep -q 'flock -n 9' "$btn_sh"
+# 7) mesh_join emits mesh_channel
+grep -q '"mesh_channel"' "$mesh_join"
+# 8) Concurrent execution check: two simultaneous button_unmesh triggers (timeout + released SEEN=11 with NO timeout flag) invoke button_unmesh EXACTLY ONCE
+(
+  _b239=$(mktemp -d)
+  trap 'rm -rf "$_b239"' EXIT
+  sed -e "s|/tmp/doanduy_mesh_btn_timeout|$_b239/timeout|g" \
+      -e "s|/tmp/doanduy_mesh_btn_ts|$_b239/ts|g" \
+      -e "s|/var/lock/doanduy_mesh_btn_unmesh.lock|$_b239/unmesh.lock|g" \
+      -e "s|/usr/bin/auto_mesh|$_b239/mock_am|g" \
+      "$btn_sh" > "$_b239/btn.sh"
+  chmod +x "$_b239/btn.sh"
+  printf '#!/bin/sh\necho "$*" >> "%s/calls"\nsleep 1\n' "$_b239" > "$_b239/mock_am"
+  chmod +x "$_b239/mock_am"
+  ( ACTION=released SEEN=11 sh "$_b239/btn.sh" ) &
+  ( ACTION=released SEEN=11 sh "$_b239/btn.sh" ) &
+  wait
+  sleep 2
+  [ "$(grep -cx 'button_unmesh' "$_b239/calls" 2>/dev/null || echo 0)" -eq 1 ]
+)
+# 8b) Live execution check: onboarding duplicate AP disables (not deletes), restores disabled state on scan fail, and respects epoch change
+(
+  _o239=$(mktemp -d)
+  trap 'rm -rf "$_o239"' EXIT
+  cat > "$_o239/t.sh" << 'EOF_O239'
+set -eu
+TDIR="$1"
+YIELD_PROBE_TS_FILE="$TDIR/yts"; DOANDUY_MESH_TEST_NO_JITTER=1
+PAIR_UNTIL_FILE="$TDIR/pu"; SCAN_MISS_FILE="$TDIR/sm"; NUDGE_DONE_FILE="$TDIR/nd"
+LOST_TS_FILE="$TDIR/lt"; CTRL_LOST_TS_FILE="$TDIR/clt"
+mono_now() { echo 100; }
+is_epoch_current() { [ "${MOCK_EP_OK:-1}" = "1" ]; }
+log_mesh() { :; }
+get_mesh_cfg() { :; }
+probe_wired_mesh_upstream() { return 1; }
+_mesh_try_join_onboarding() { return 0; }
+scan_for_master_mesh() { return 1; }
+_mesh_uci_get_committed() {
+  case "$2" in
+    mesh_backhaul_ap) echo "wifi-iface" ;;
+    mesh_backhaul_ap.disabled)
+      if [ "${MOCK_AP_STATE:-unset}" = "1" ]; then echo "1"
+      elif [ "${MOCK_PREV_DIS:-unset}" = "unset" ]; then return 1
+      else echo "$MOCK_PREV_DIS"; fi ;;
+  esac
+}
+_mesh_uci_apply_isolated() {
+  cat "$2" >> "$TDIR/ops"
+  grep -q 'mesh_backhaul_ap.disabled=1' "$2" && MOCK_AP_STATE=1
+  grep -q 'delete mesh_backhaul_ap.disabled' "$2" && MOCK_AP_STATE=unset
+  return "${MOCK_APPLY_RC:-0}"
+}
+safe_wifi_reload_sync() { echo "reload" >> "$TDIR/reloads"; return "${MOCK_RELOAD_RC:-0}"; }
+apply_node_role() { echo "node" >> "$TDIR/roles"; return 0; }
+apply_controller_role() { echo "ctrl" >> "$TDIR/roles"; return 0; }
+EOF_O239
+  sed -n '/^_mesh_try_yield_to_existing_master() {$/,/^}$/p' "$auto_mesh" >> "$_o239/t.sh"
+  cat >> "$_o239/t.sh" << 'EOF_O239B'
+# Scan fails -> disables then deletes disabled flag (restores unset), NEVER calls apply_controller_role
+MOCK_AP_STATE=unset
+if _mesh_try_yield_to_existing_master 1; then exit 1; fi
+grep -qx 'set mesh_backhaul_ap.disabled=1' "$TDIR/ops"
+grep -qx 'delete mesh_backhaul_ap.disabled' "$TDIR/ops"
+[ "$MOCK_AP_STATE" = "unset" ]
+[ ! -e "$TDIR/roles" ]
+# Reload fails -> STILL rolls back disabled=1 (since UCI commit succeeded before reload!) & never calls apply_controller_role
+: > "$TDIR/ops"; : > "$TDIR/reloads"; rm -f "$TDIR/yts"; MOCK_AP_STATE=unset
+MOCK_RELOAD_RC=1
+if _mesh_try_yield_to_existing_master 1; then exit 1; fi
+grep -qx 'set mesh_backhaul_ap.disabled=1' "$TDIR/ops"
+grep -qx 'delete mesh_backhaul_ap.disabled' "$TDIR/ops"
+[ "$MOCK_AP_STATE" = "unset" ]
+[ ! -e "$TDIR/roles" ]
+# Epoch changed -> refuses to proceed
+rm -f "$TDIR/yts"; : > "$TDIR/ops"
+MOCK_RELOAD_RC=0; MOCK_EP_OK=0
+if _mesh_try_yield_to_existing_master 1; then exit 1; fi
+[ ! -s "$TDIR/ops" ]
+EOF_O239B
+  busybox ash "$_o239/t.sh" "$_o239"
+)
+# 8c) Behavioral check: l2_rescue_dhcp fails closed on missing conf / active LAN dhcp-range / unattached tunnel, passes DNS-only + UP br-lan tunnel
+(
+  _l2_239=$(mktemp -d)
+  trap 'rm -rf "$_l2_239"' EXIT
+  printf 'run_l2_blk() {\n' > "$_l2_239/blk.sh"
+  awk '
+    /if \[ -f "\$\{FLAT_L2_RESCUE_FLAG/ { on=1 }
+    on && /^\t\t\t\telse$/ { exit }
+    on { print }
+  ' "$auto_mesh" >> "$_l2_239/blk.sh"
+  printf 'fi\n}\n' >> "$_l2_239/blk.sh"
+  [ -s "$_l2_239/blk.sh" ]
+  busybox ash -n "$_l2_239/blk.sh"
+  cat > "$_l2_239/t.sh" << 'EOF_L2T'
+set -eu
+TDIR="$1"
+FLAT_L2_RESCUE_FLAG="$TDIR/rescue_flag"
+TEMP_MASTER_FLAG="$TDIR/tm_flag"
+MESH_SYS_NET="$TDIR/sysnet"
+FLAT_L2_NODE_TUN="dd_l2_tun"
+DOANDUY_DNSMASQ_INIT="$TDIR/mock_dm"
+DOANDUY_DNSMASQ_CONF_GLOB="$TDIR/dm_conf/*"
+mkdir -p "$TDIR/dm_conf" "$MESH_SYS_NET/br-lan"
+printf '#!/bin/sh\n[ "$1" = "running" ] && exit "${MOCK_DM_RUN:-0}"\nexit 0\n' > "$DOANDUY_DNSMASQ_INIT"
+chmod +x "$DOANDUY_DNSMASQ_INIT"
+sync_node_services() { return "${MOCK_SYNC_RC:-0}"; }
+_mesh_uci_get_committed() { echo "1"; }
+_mesh_ensure_node_l2_tunnel() { echo "called" >> "$TDIR/tun_calls"; return "${MOCK_TUN_RC:-0}"; }
+_mesh_kick_stale_ap_clients() { :; }
+uci() {
+  case "$*" in
+    *network.lan.ipaddr*) echo "${MOCK_LAN_IP:-192.168.1.10/24}" ;;
+    *network.lan.netmask*) echo "${MOCK_LAN_MASK:-}" ;;
+    *) echo "192.168.1.10" ;;
+  esac
+}
+log_mesh() { echo "$*" >> "$TDIR/log"; }
+. "$TDIR/blk.sh"
+run_case() {
+  : > "$FLAT_L2_RESCUE_FLAG"; : > "$TDIR/log"; : > "$TDIR/tun_calls"
+  run_l2_blk
+}
+# Pre-create UP tunnel attached to br-lan so Cases 1-2 prove the DHCP guard blocks _mesh_ensure_node_l2_tunnel itself!
+mkdir -p "$MESH_SYS_NET/dd_l2_tun"; echo "0x1003" > "$MESH_SYS_NET/dd_l2_tun/flags"
+ln -sfn "$MESH_SYS_NET/br-lan" "$MESH_SYS_NET/dd_l2_tun/master"
+# Case 1: dnsmasq running but NO config file -> fail-closed (keeps flag, tunnel NOT called!)
+MOCK_DM_RUN=0; rm -f "$TDIR/dm_conf/"*
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+# Case 2a: active LAN dhcp-range (set:lan, plain lan, untagged, guest/mesh_join overlapping /24) -> fail-closed!
+echo "dhcp-range=set:lan,192.168.1.200,192.168.1.240,2m" > "$TDIR/dm_conf/dnsmasq.conf.main"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+echo "dhcp-range=lan,192.168.1.200,192.168.1.240,2m" > "$TDIR/dm_conf/dnsmasq.conf.main"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+echo "dhcp-range=192.168.1.200,192.168.1.240,2m" > "$TDIR/dm_conf/dnsmasq.conf.main"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+echo "dhcp-range=set:guest,192.168.1.200,192.168.1.240,2m" > "$TDIR/dm_conf/dnsmasq.conf.main"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+echo "dhcp-range=set:mesh_join,192.168.1.200,192.168.1.240,2m" > "$TDIR/dm_conf/dnsmasq.conf.main"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+# Case 2b: /16 LAN makes 192.168.99.x overlap LAN -> fail-closed; missing netmask/CIDR -> fail-closed!
+echo "dhcp-range=set:guest,192.168.99.10,192.168.99.50,12h" > "$TDIR/dm_conf/dnsmasq.conf.main"
+MOCK_LAN_IP="192.168.1.10/16" run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+MOCK_LAN_IP="192.168.1.10" MOCK_LAN_MASK="" run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+# Case 2c: multi-instance (1 DNS-only + 1 broken symlink config) -> fail-closed!
+echo "port=53" > "$TDIR/dm_conf/dnsmasq.conf.main"
+ln -sfn "$TDIR/missing_conf" "$TDIR/dm_conf/dnsmasq.conf.second"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ ! -s "$TDIR/tun_calls" ]
+rm -f "$TDIR/dm_conf/dnsmasq.conf.second"
+# Case 3: DNS-only conf, tunnel exists but NOT attached to br-lan -> tunnel called, keeps flag!
+rm -f "$MESH_SYS_NET/dd_l2_tun/master"
+run_case; [ -f "$FLAT_L2_RESCUE_FLAG" ]; [ -s "$TDIR/tun_calls" ]
+# Case 4: DNS-only conf + explicit non-LAN guest/mesh_join ranges on distinct subnets, tunnel UP AND master=br-lan -> removes flag!
+printf 'port=53\ndhcp-range=set:mesh_join,192.168.252.10,192.168.252.20,2m\ndhcp-range=set:guest,192.168.99.10,192.168.99.50,12h\n' > "$TDIR/dm_conf/dnsmasq.conf.main"
+ln -sfn "$MESH_SYS_NET/br-lan" "$MESH_SYS_NET/dd_l2_tun/master"
+MOCK_LAN_IP="192.168.1.10" MOCK_LAN_MASK="255.255.255.0" run_case; [ ! -e "$FLAT_L2_RESCUE_FLAG" ]; [ -s "$TDIR/tun_calls" ]
+EOF_L2T
+  busybox ash "$_l2_239/t.sh" "$_l2_239"
+)
+# 8d) Static guard: _td_cur never writes symlink-unsafe redirect to /tmp/doanduy_mesh_tier_depth
+! sed -n '8298,8335p' "$auto_mesh" | grep -q '> /tmp/doanduy_mesh_tier_depth'
+# 8e) Real Temp Master rehydrate block test: /tmp wiped, CFG_MODE=node, temp_master_active=1
+(
+  _tm239=$(mktemp -d)
+  trap 'rm -rf "$_tm239"' EXIT
+  printf 'run_tm_blk() {\n' > "$_tm239/blk.sh"
+  awk '
+    /# 0\. Master Tạm Thời/ { on=1; next }
+    on { print }
+    on && /^[[:space:]]*fi$/ { exit }
+  ' "$auto_mesh" >> "$_tm239/blk.sh"
+  printf '}\n' >> "$_tm239/blk.sh"
+  [ -s "$_tm239/blk.sh" ]
+  busybox ash -n "$_tm239/blk.sh"
+  cat > "$_tm239/t.sh" << 'EOF_TM239'
+set -eu
+TDIR="$1"
+TEMP_MASTER_FLAG="$TDIR/tm_flag"
+MESH_UCI="doanduy_mesh"
+CFG_MODE="node"
+cur_role="controller"
+rm -f "$TEMP_MASTER_FLAG"
+_mesh_uci_get_committed() {
+  case "$2" in
+    mesh.temp_master_active) echo "1" ;;
+    mesh.orig_master_bssid) echo "AA:BB:CC:DD:EE:01" ;;
+    *) return 1 ;;
+  esac
+}
+. "$TDIR/blk.sh"
+run_tm_blk
+[ -f "$TEMP_MASTER_FLAG" ]
+grep -q '^AA:BB:CC:DD:EE:01|0$' "$TEMP_MASTER_FLAG"
+EOF_TM239
+  busybox ash "$_tm239/t.sh" "$_tm239"
+)
+# 9) Live execution check: mt_wifi hidden _R scan runs when Tier-1 RSSI is -82 dBm or CFG_PREFER_RELAY=1
+(
+  _s239=$(mktemp -d)
+  trap 'rm -rf "$_s239"' EXIT
+  cat > "$_s239/t.sh" << 'EOF_S239'
+set -eu
+TDIR="$1"
+CFG_SSID="DOANDUY_MESH"; LEGACY_MESH_SSID="SysMesh_Athena"; CFG_PREFER_RELAY=1
+MESH_SCAN_NO_DDSCAN=1; MESH_SCAN_TIER1_ONLY=0
+FOUND_MESH_SSID=""; FOUND_MESH_CHAN=""; FOUND_MESH_BSSID=""; FOUND_MESH_RADIO=""; FOUND_MESH_SIG=""; FOUND_MESH_TIER=""
+get_all_local_macs() { echo ",00:00:00:00:00:01,"; }
+_mesh_mono_uptime_int() { echo 100; }
+_mesh_all_scan_ifaces() { echo "ra0"; }
+get_radio_ifname() { echo "ra0"; }
+get_radio_for_ifname() { echo "radio0"; }
+_mesh_radio_drv_type() { echo "mtwifi"; }
+uci() {
+  case "$*" in
+    "show wireless") echo "wireless.radio0=wifi-device" ;;
+    "-q get wireless.radio0.disabled") echo "0" ;;
+    "-q get wireless.radio0.band") echo "5g" ;;
+  esac
+}
+_mesh_scan_wifi_raw() {
+  echo "$2" >> "$TDIR/scans"
+  if [ "$2" = "DOANDUY_MESH" ]; then
+    printf 'Cell 01 - Address: AA:BB:CC:DD:EE:01\n\tESSID: "DOANDUY_MESH"\n\tChannel: 36\n\tSignal: -82 dBm\n'
+  elif [ "$2" = "DOANDUY_MESH_R" ]; then
+    printf 'Cell 02 - Address: AA:BB:CC:DD:EE:02\n\tESSID: "DOANDUY_MESH_R"\n\tChannel: 149\n\tSignal: -52 dBm\n'
+  fi
+}
+EOF_S239
+  sed -n '/^scan_for_master_mesh() {$/,/^}$/p' "$auto_mesh" >> "$_s239/t.sh"
+  cat >> "$_s239/t.sh" << 'EOF_S239B'
+scan_for_master_mesh
+grep -qx 'DOANDUY_MESH_R' "$TDIR/scans"
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH_R" ]
+[ "$FOUND_MESH_TIER" = "2" ]
+# Also when CFG_PREFER_RELAY=0 and Tier-1 RSSI is -82 dBm (< -75 dBm), MUST still scan _R!
+: > "$TDIR/scans"; CFG_PREFER_RELAY=0
+scan_for_master_mesh
+grep -qx 'DOANDUY_MESH_R' "$TDIR/scans"
+[ "$FOUND_MESH_SSID" = "DOANDUY_MESH_R" ]
+EOF_S239B
+  busybox ash "$_s239/t.sh" "$_s239"
+)
+echo "r239 regression checks passed."

@@ -1668,9 +1668,28 @@ _mwan_reconcile_ecm_policy() {
         rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
         return 0
     fi
-    # Solo WAN eligible: restore ECM ONLY when BOTH ecm_quiesced marker exists AND saved_ecm=1 (never override user-disabled ECM!)
-    _ecm_sv=$(_mwan_uci_get_committed doanduy_mwan main.saved_ecm 2>/dev/null) || _ecm_sv=""
-    if [ ! -f "$RUN_DIR/ecm_quiesced" ] || [ "$_ecm_sv" != "1" ]; then
+    # Solo WAN eligible: restore ECM when quiesced+saved_ecm=1 OR one-shot per-boot cold start (uptime<=300s) when ECM was never loaded & saved_ecm is unset/1
+    local _ecm_sv_rc=0 _ecm_cold_ok=0 _ecm_boot_f="$RUN_DIR/ecm_cold_boot_checked" _ecm_loaded=0 _ecm_up_s=0
+    if [ "${DOANDUY_MWAN_TEST_ECM_LOADED:-0}" = "1" ] || grep -q '^ecm ' /proc/modules 2>/dev/null; then
+        _ecm_loaded=1
+    fi
+    _ecm_up_s=$(mono_s 2>/dev/null || echo 0)
+    if [ ! -f "$_ecm_boot_f" ] && { [ "$_ecm_loaded" -eq 1 ] || [ "${_ecm_up_s:-0}" -gt 300 ] 2>/dev/null; }; then
+        : > "$_ecm_boot_f" 2>/dev/null || true
+    fi
+    _ecm_sv=$(_mwan_uci_get_committed doanduy_mwan main.saved_ecm 2>/dev/null) || _ecm_sv_rc=$?
+    if [ "$_ecm_sv_rc" -gt 1 ]; then
+        rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
+        return 0
+    fi
+    if [ ! -f "$RUN_DIR/ecm_quiesced" ] && [ ! -f "$_ecm_boot_f" ] && [ "$_ecm_loaded" -eq 0 ] && [ "${_ecm_up_s:-0}" -le 300 ] 2>/dev/null; then
+        if [ "${DOANDUY_MWAN_TEST_COLD_ECM:-0}" = "1" ] && [ "${_ecm_sv:-}" != "0" ]; then
+            _ecm_cold_ok=1
+        elif [ "${_ecm_sv:-}" != "0" ] && [ -x /etc/init.d/qca-nss-ecm ] && /etc/init.d/qca-nss-ecm enabled 2>/dev/null && grep -q '^qca_nss_drv ' /proc/modules 2>/dev/null; then
+            _ecm_cold_ok=1
+        fi
+    fi
+    if [ "$_ecm_cold_ok" -eq 0 ] && { [ ! -f "$RUN_DIR/ecm_quiesced" ] || [ "$_ecm_sv" != "1" ]; }; then
         rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
         return 0
     fi
@@ -1681,6 +1700,7 @@ _mwan_reconcile_ecm_policy() {
         _solo_t0="$_now_e"
     fi
     [ $((_now_e - _solo_t0)) -ge "$_hyst" ] 2>/dev/null || return 0
+    [ "$_ecm_cold_ok" -eq 1 ] && : > "$_ecm_boot_f" 2>/dev/null || true
     local _ecm_ok=0 _prev_v4="1" _prev_v6="1"
     if [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
         [ "${DOANDUY_MWAN_TEST_ECM_START_FAIL:-0}" = "1" ] || _ecm_ok=1

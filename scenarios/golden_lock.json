@@ -15,8 +15,8 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T05:17:12.493Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2026-12-28T10:28:31.668Z",
+      "verified_on": "Debian VM ash 17/17 suites + Codex R7 APPROVE_TO_PUSH",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
       ],
@@ -106,11 +106,11 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/doanduy_mesh_button.sh": {
-          "sha256": "5571b42a10a3a6482ce329a345dc3fce24afd0be4f9f912fba2b38ad878dc4d5",
+          "sha256": "b43c9e6f2e095d7f1d6702e70ce3ce1bdefd7b607574ae7889bf60596b4d05f0",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_join": {
-          "sha256": "d4a868a4bcea7f5721601bb4c988be9272b835e6c86d30f401d7d77805ce86de",
+          "sha256": "367319a8f64f4366c689b0ea03f485329bff641310cf14a18618b715502c93f1",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe": {
@@ -577,8 +577,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T07:14:34.416Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-28T10:28:31.803Z",
+      "verified_on": "Debian VM ash 17/17 suites + Codex R7 APPROVE_TO_PUSH",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -600,7 +600,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "edf9d9e72516dd9a44d12a86b82b6e15367477472f21397fc4411c6d06ddd56b",
+          "sha256": "6455772c2af152846bd26e3081f7c08aba4cef01dc028b2c3b327348baa503a5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -616,7 +616,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "1b6fa5cd2bfb4287286a878adb328aab044510992d7ee727b50aca71b6c206fc",
+          "sha256": "099213360f4cdf21c45edf4a3103cb54016a9edb8891c4980918df8ee77702ac",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -629,8 +629,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T08:47:38.453Z",
-      "verified_on": "manual-verified",
+      "verified_at": "2026-12-28T10:28:31.936Z",
+      "verified_on": "Debian VM ash 17/17 suites + Codex R7 APPROVE_TO_PUSH",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -656,7 +656,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "edf9d9e72516dd9a44d12a86b82b6e15367477472f21397fc4411c6d06ddd56b",
+          "sha256": "6455772c2af152846bd26e3081f7c08aba4cef01dc028b2c3b327348baa503a5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
@@ -664,7 +664,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_mwan": {
-          "sha256": "8f14a39c1822ba34177ea71218bc39d3c76b69433f62be68560fc3188b19b344",
+          "sha256": "d6eb5e86edd373743d0a762dfe91d0427c953a0a12e5d01bc1f19810edbc29ef",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_passwall_sync.sh": {
@@ -684,7 +684,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "0231f1334a99fd0ff957654c80301a39b6b061bf1bf429a94b0b5778d1de11aa",
+          "sha256": "8fa527ed563214662ba51330fb43ade5158774bcb955903867a10c9ea5ed97d8",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {
