@@ -4997,4 +4997,288 @@ EOF_BH
   busybox ash "$_r241/t10g_bh.sh" "$_r241"
   dash "$_r241/t10g_bh.sh" "$_r241"
 )
-echo "r239+r241+r242 regression checks passed."
+# 10h) r246: heterogeneous GRETAP underlay MTU sync (_mesh_live_underlay_mtu, _mesh_sync_node_ctrl_umtu, _mesh_apply_l2_runtime_guards, controller /32 route mtu 1500)
+(
+  _r246=$(mktemp -d)
+  trap 'rm -rf "$_r246"' EXIT
+  awk '/^_mesh_live_underlay_mtu\(\) \{/,/^\}/' "$auto_mesh" > "$_r246/mtu.sh"
+  awk '/^_mesh_sync_node_ctrl_umtu\(\) \{/,/^\}/' "$auto_mesh" >> "$_r246/mtu.sh"
+  sed -n '/^_mesh_apply_l2_runtime_guards() {$/,/^_mesh_teardown_l2_tunnels() {$/p' "$auto_mesh" | sed '$d' >> "$_r246/mtu.sh"
+  sed -n '/local _bh_rt_dev="\${FLAT_BH_DEV:-br-meshbh}"/,/local _had_l2_tun=0/p' "$auto_mesh" | sed '$d' > "$_r246/rt_sync.sh"
+  [ -s "$_r246/mtu.sh" ]
+  [ -s "$_r246/rt_sync.sh" ]
+  cat > "$_r246/t10h.sh" << 'EOF_10H'
+set -eu
+TDIR="$1"
+auto_mesh="$2"
+. "$TDIR/mtu.sh"
+_get_lan_l3_device() { echo br-lan; }
+get_active_role() { echo "$FAKE_ROLE"; }
+get_mesh_sta_ifname() { echo "$FAKE_STA"; }
+_mesh_mono_uptime_int() { echo "${FAKE_MONO:-120}"; }
+_mesh_is_l2_mode_active() { [ "${FAKE_L2:-1}" = "1" ]; }
+get_local_uplink_info() { echo "${FAKE_UBSS:-DE:D8:7C:54:8C:D8}|-40|1200"; }
+_mesh_uci_get_committed() {
+  case "$2" in
+    mesh_sta.ssid) echo "${FAKE_STA_SSID:-DOANDUY_MESH}" ;;
+    lan.gateway) echo "${FAKE_LAN_GW:-192.168.1.1}" ;;
+    mesh_uplink.device) echo "${FAKE_MUP_DEV:-}" ;;
+    *) echo "" ;;
+  esac
+}
+jsonfilter() {
+  case "${1:-}:${2:-}:${3:-}" in
+    -e:@.underlay_mtu:)
+      sed -n 's/.*"underlay_mtu":[[:space:]]*\([0-9]*\).*/\1/p'
+      ;;
+    *) cat >/dev/null ;;
+  esac
+}
+logger() { :; }
+nft() { echo "NFT:$*" >> "$TDIR/nft.log"; return 0; }
+sysctl() { echo "SYSCTL:$*" >> "$TDIR/sysctl.log"; return 0; }
+ip() {
+  echo "IP:$*" >> "$TDIR/ip.log"
+  if [ "$1" = "link" ] && [ "$2" = "set" ] && [ "$3" = "dev" ] && [ "$5" = "mtu" ]; then
+    local _d="$4" _m="$6"
+    if [ -r "$MESH_SYS_NET/$_d/maxmtu" ]; then
+      local _mx
+      _mx=$(cat "$MESH_SYS_NET/$_d/maxmtu")
+      [ "$_m" -le "$_mx" ] || return 1
+    fi
+    printf '%s\n' "$_m" > "$MESH_SYS_NET/$_d/mtu"
+    return 0
+  fi
+  return 0
+}
+
+SN="$TDIR/sysnet"
+SM="$TDIR/sysmod"
+mkdir -p "$SN/br-meshbh/brif" "$SN/phy2-ap0" "$SN/dd_bh_n14" "$SN/br-lan" "$SN/dd_l2_tun" "$SM/ip_gre/parameters"
+printf '1\n' > "$SM/ip_gre/parameters/log_ecn_error"
+printf '1500\n' > "$SN/br-meshbh/mtu"
+printf '1500\n' > "$SN/phy2-ap0/mtu"
+printf '1550\n' > "$SN/phy2-ap0/maxmtu"
+printf '1500\n' > "$SN/dd_bh_n14/mtu"
+printf '1500\n' > "$SN/dd_bh_n14/maxmtu"
+ln -s "$SN/phy2-ap0" "$SN/br-meshbh/brif/phy2-ap0"
+ln -s "$SN/dd_bh_n14" "$SN/br-meshbh/brif/dd_bh_n14"
+: > "$TDIR/ip.log"; : > "$TDIR/nft.log"; : > "$TDIR/sysctl.log"
+
+# Controller with ath11k phys port -> raises phys + br-meshbh to 1550, keeps dd_bh_n14 at 1500, isolates sysfs/sysctl
+MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TEST_ENABLE_MTU_GUARD=1 FAKE_ROLE=controller _mesh_apply_l2_runtime_guards "dd_l2_n10" "br-meshbh"
+[ "$(cat "$SN/phy2-ap0/mtu")" = "1550" ]
+[ "$(cat "$SN/br-meshbh/mtu")" = "1550" ]
+[ "$(cat "$SN/dd_bh_n14/mtu")" = "1500" ]
+[ "$(cat "$SM/ip_gre/parameters/log_ecn_error")" = "0" ]
+[ ! -s "$TDIR/sysctl.log" ]
+[ "$(MESH_SYS_NET="$SN" _mesh_live_underlay_mtu controller)" = "1550" ]
+
+# Controller with mt_wifi port (maxmtu=1500) -> keeps br-meshbh at 1500
+printf '1500\n' > "$SN/phy2-ap0/mtu"
+printf '1500\n' > "$SN/phy2-ap0/maxmtu"
+MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TEST_ENABLE_MTU_GUARD=1 FAKE_ROLE=controller _mesh_apply_l2_runtime_guards "dd_l2_n11" "br-meshbh"
+[ "$(cat "$SN/br-meshbh/mtu")" = "1500" ]
+[ "$(MESH_SYS_NET="$SN" _mesh_live_underlay_mtu controller)" = "1500" ]
+
+# Controller with empty brif -> 1500
+rm -f "$SN/br-meshbh/brif/phy2-ap0" "$SN/br-meshbh/brif/dd_bh_n14"
+printf '1550\n' > "$SN/br-meshbh/mtu"
+MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TEST_ENABLE_MTU_GUARD=1 FAKE_ROLE=controller _mesh_apply_l2_runtime_guards "dd_l2_n10" "br-meshbh"
+[ "$(cat "$SN/br-meshbh/mtu")" = "1500" ]
+[ "$(MESH_SYS_NET="$SN" _mesh_live_underlay_mtu controller)" = "1500" ]
+
+# Node STA fail-closed MTU tests
+mkdir -p "$SN/phy2-sta0"
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550\n' > "$SN/phy2-sta0/maxmtu"
+printf '1\n' > "$TDIR/td"
+rm -f "$TDIR/ctrl_umtu"
+
+# Absent cache -> MUST downgrade 1550 -> 1500
+CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+# Fresh valid cache -> upgrades 1500 -> 1550
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_MONO=120 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1550" ]
+[ "$(MESH_SYS_NET="$SN" MESH_TIER_DEPTH_FILE="$TDIR/td" FAKE_STA=phy2-sta0 _mesh_live_underlay_mtu node)" = "1550" ]
+
+# Stale (>180s), mismatched gateway, and mismatched BSSID -> downgrade 1550 -> 1500
+FAKE_MONO=350 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+FAKE_MONO=120 FAKE_LAN_GW=192.168.9.1 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+FAKE_MONO=120 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=AA:BB:CC:DD:EE:99 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+# Cap to 1500 when ctrl_umtu=1500, tier_depth=2, or _R relay SSID
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1500|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+FAKE_MONO=120 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+printf '2\n' > "$TDIR/td"
+CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+[ "$(MESH_SYS_NET="$SN" MESH_TIER_DEPTH_FILE="$TDIR/td" FAKE_STA=phy2-sta0 _mesh_live_underlay_mtu node)" = "1500" ]
+
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1\n' > "$TDIR/td"
+CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH_R FAKE_ROLE=node FAKE_STA=phy2-sta0 MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_apply_l2_runtime_guards "dd_l2_tun" "phy2-sta0"
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+# _mesh_sync_node_ctrl_umtu: missing underlay_mtu purges cache, downgrades STA 1550->1500, and installs dd_mesh_mss
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+: > "$TDIR/nft.log"
+CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_sync_node_ctrl_umtu '{"role":"controller"}' "192.168.1.1" "0"
+[ ! -e "$TDIR/ctrl_umtu" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+grep -q 'NFT:-f -' "$TDIR/nft.log"
+
+# _mesh_sync_node_ctrl_umtu: wired marker or mesh_uplink.device purges cache and NEVER mutates MTU
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+: > "$TDIR/ip.log"; : > "$TDIR/wired_on"
+CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/wired_on" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_sync_node_ctrl_umtu '{"underlay_mtu":1500}' "192.168.1.1" "0"
+[ ! -e "$TDIR/ctrl_umtu" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1550" ]
+[ ! -s "$TDIR/ip.log" ]
+
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+FAKE_MUP_DEV=eth1 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_sync_node_ctrl_umtu '{"underlay_mtu":1500}' "192.168.1.1" "0"
+[ ! -e "$TDIR/ctrl_umtu" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1550" ]
+[ ! -s "$TDIR/ip.log" ]
+
+# _mesh_sync_node_ctrl_umtu with preserve_ts=1 keeps original timestamp (never extends 180s freshness window)
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+FAKE_MUP_DEV="" FAKE_MONO=250 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_sync_node_ctrl_umtu '{"underlay_mtu":1550}' "192.168.1.1" "0" "" 1
+[ "$(cat "$TDIR/ctrl_umtu")" = "1550|192.168.1.1|DE:D8:7C:54:8C:D8|100" ]
+
+# Missing cache on _preserve_ts=1 stays absent (never creates fresh timestamp from unchanged snapshot)
+rm -f "$TDIR/ctrl_umtu"
+FAKE_MUP_DEV="" FAKE_MONO=250 CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 _mesh_sync_node_ctrl_umtu '{"underlay_mtu":1550}' "192.168.1.1" "0" "" 1
+[ ! -e "$TDIR/ctrl_umtu" ]
+
+# get_mesh_peers_json node-branch failure paths (failed ping & empty HTTP response) purge cache and downgrade STA 1550->1500
+sed -n '/^get_mesh_peers_json() {$/,/^	\[ "\$role" = "controller" \]/p' "$auto_mesh" \
+  | sed -e '$d' \
+        -e "s|/tmp/master_topo_auth.json|$TDIR/master_topo_auth.json|g" \
+        -e "s|/tmp/master_ctrl_topo.json|$TDIR/master_ctrl_topo.json|g" \
+        -e "s|/tmp/master_topo_cache.json|$TDIR/master_topo_cache.json|g" \
+        -e "s|/tmp/dd_topo_hwm|$TDIR/dd_topo_hwm|g" \
+        -e "s|/tmp/\.dd_mtopo|$TDIR/.dd_mtopo|g" \
+        -e "s|/www/mesh_ctrl_topo.json|$TDIR/www_mesh_ctrl_topo.json|g" \
+  > "$TDIR/gpj_node.sh"
+printf '}\n' >> "$TDIR/gpj_node.sh"
+. "$TDIR/gpj_node.sh"
+_mesh_sync_ctrl_marp() { :; }
+get_upstream_gateway() { echo 192.168.1.1; }
+_mesh_fetch_cluster_mwan_cache() { :; }
+json_esc() { printf '%s' "$1"; }
+ping() { return "${FAKE_PING_RC:-1}"; }
+fetch_http_fast() { printf '%s' "${FAKE_HTTP:-}"; }
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+FAKE_PING_RC=1 FAKE_HTTP="" FAKE_MUP_DEV="" FAKE_MONO=120 LOCAL_MAC_CACHE="02:00:00:00:00:10" LOCAL_NAME_CACHE="n10" LOCAL_MODEL_CACHE="m10" CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+[ ! -e "$TDIR/ctrl_umtu" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+FAKE_PING_RC=0 FAKE_HTTP="" FAKE_MUP_DEV="" FAKE_MONO=120 LOCAL_MAC_CACHE="02:00:00:00:00:10" LOCAL_NAME_CACHE="n10" LOCAL_MODEL_CACHE="m10" CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+[ ! -e "$TDIR/ctrl_umtu" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+
+# Real get_mesh_peers_json node-branch test with authenticated topology fixture:
+# 1) stable BSSID positive control -> writes 1550 cache and allows phy2-sta0 mtu 1550
+# 2) mid-fetch BSSID swap during fetch_http_fast -> rejects 1550 cache and downgrades phy2-sta0 1550->1500
+_mesh_topo_sig() { echo "aabbccddeeff0011"; }
+_mesh_topo_kfp() { echo "1122334455667788"; }
+_mesh_topo_hwm_file() { echo "$TDIR/hwm_ts"; }
+jsonfilter() {
+  local _src="" _expr="" _has_i=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -i) _src=$(cat "$2" 2>/dev/null || true); _has_i=1; shift 2 ;;
+      -e) _expr="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  [ "$_has_i" -eq 1 ] || _src=$(cat 2>/dev/null || true)
+  case "$_expr" in
+    @.role) printf '%s' "$_src" | sed -n 's/.*"role"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.mesh_ssid) printf '%s' "$_src" | sed -n 's/.*"mesh_ssid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.master_ip) printf '%s' "$_src" | sed -n 's/.*"master_ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.topo_sig) printf '%s' "$_src" | sed -n 's/.*"topo_sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.routed_incomplete) printf '%s' "$_src" | sed -n 's/.*"routed_incomplete"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' ;;
+    @.ts) printf '%s' "$_src" | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.underlay_mtu) printf '%s' "$_src" | sed -n 's/.*"underlay_mtu"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.peer_count) printf '%s' "$_src" | sed -n 's/.*"peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.authorized_peer_count) printf '%s' "$_src" | sed -n 's/.*"authorized_peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    *) : ;;
+  esac
+}
+lua() { return 0; }
+_fake_ts=$(date +%s)
+_fake_mtopo=$(printf '{\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "underlay_mtu": 1550,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10"}]\n}\n' "$_fake_ts")
+rm -f "$TDIR/hwm_ts" "$TDIR/ctrl_umtu" "$TDIR/master_topo_auth.json" "$TDIR/master_ctrl_topo.json" "$TDIR/master_topo_cache.json" "$TDIR/www_mesh_ctrl_topo.json"
+printf '1500\n' > "$SN/phy2-sta0/mtu"
+FAKE_PING_RC=0 FAKE_HTTP="$_fake_mtopo" FAKE_MUP_DEV="" FAKE_MONO=120 LOCAL_MAC_CACHE="02:00:00:00:00:10" LOCAL_NAME_CACHE="n10" LOCAL_MODEL_CACHE="m10" CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+[ "$(cat "$TDIR/ctrl_umtu")" = "1550|192.168.1.1|DE:D8:7C:54:8C:D8|120" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1550" ]
+
+# Same authenticated fixture with a real BSSID swap inside fetch_http_fast -> MUST reject and downgrade 1550->1500
+_fake_ts2=$((_fake_ts + 1))
+_fake_mtopo2=$(printf '{\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "underlay_mtu": 1550,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10"}]\n}\n' "$_fake_ts2")
+printf '0\n' > "$TDIR/ub_cnt"
+printf '1550\n' > "$SN/phy2-sta0/mtu"
+printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
+get_local_uplink_info() {
+  if [ "$(cat "$TDIR/ub_cnt")" = "0" ]; then
+    echo "DE:D8:7C:54:8C:D8|-40|1200"
+  else
+    echo "AA:BB:CC:DD:EE:99|-40|1200"
+  fi
+}
+fetch_http_fast() {
+  printf '1\n' > "$TDIR/ub_cnt"
+  printf '%s' "$FAKE_HTTP"
+}
+FAKE_PING_RC=0 FAKE_HTTP="$_fake_mtopo2" FAKE_MUP_DEV="" FAKE_MONO=120 LOCAL_MAC_CACHE="02:00:00:00:00:10" LOCAL_NAME_CACHE="n10" LOCAL_MODEL_CACHE="m10" CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+[ ! -e "$TDIR/ctrl_umtu" ]
+[ "$(cat "$SN/phy2-sta0/mtu")" = "1500" ]
+get_local_uplink_info() { echo "${FAKE_UBSS:-DE:D8:7C:54:8C:D8}|-40|1200"; }
+fetch_http_fast() { printf '%s' "${FAKE_HTTP:-}"; }
+
+# Controller /32 route mtu 1500 sync tests (mt_wifi, idempotent, ath11k cleanup, ath11k relay strip)
+run_rt() {
+  _bh_ip="$1"; _bh_need_mtu1500="$2"; _bh_pr_mbss="$3"; _bh_pr_td="$4"; _bh_cur_rts="$5"
+  FLAT_BH_DEV=br-meshbh; FLAT_BH_PFX=172.31.253; MAX_MESH_TIER=5
+  . "$TDIR/rt_sync.sh"
+}
+: > "$TDIR/ip.log"
+run_rt 172.31.253.11 1 "" 1 "172.31.253.0/24 proto kernel scope link src 172.31.253.1"
+grep -q 'IP:route replace 172.31.253.11/32 dev br-meshbh src 172.31.253.1 mtu 1500' "$TDIR/ip.log"
+: > "$TDIR/ip.log"
+run_rt 172.31.253.11 1 "" 1 "172.31.253.11 scope link src 172.31.253.1 mtu 1500"
+[ ! -s "$TDIR/ip.log" ]
+: > "$TDIR/ip.log"
+run_rt 172.31.253.10 0 "" 1 "172.31.253.10 scope link src 172.31.253.1 mtu 1500"
+grep -q 'IP:route del 172.31.253.10/32 dev br-meshbh' "$TDIR/ip.log"
+: > "$TDIR/ip.log"
+run_rt 172.31.253.10 0 "AA:BB:CC:DD:EE:02" 1 "172.31.253.10 scope link src 172.31.253.1 mtu 1500"
+grep -q 'IP:route replace 172.31.253.10/32 dev br-meshbh src 172.31.253.1$' "$TDIR/ip.log"
+EOF_10H
+  busybox ash "$_r246/t10h.sh" "$_r246" "$auto_mesh"
+  dash "$_r246/t10h.sh" "$_r246" "$auto_mesh"
+)
+echo "r239+r241+r242+r246 regression checks passed."

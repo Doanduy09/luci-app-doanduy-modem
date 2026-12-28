@@ -4726,41 +4726,196 @@ _mesh_list_has_tok() {
 	return 1
 }
 
+# [VERIFIED-GOLDEN: r245-r246-gretap-underlay-mtu-guard | 2026-12-29 | DO NOT MODIFY UNLESS TARGETED]
+_mesh_live_underlay_mtu() {
+	local _mr="${1:-}" _snet="${MESH_SYS_NET:-/sys/class/net}" _bh_dev="${FLAT_BH_DEV:-br-meshbh}" _m=1500 _p="" _pm=0 _min=0 _have=0 _td=1 _udev=""
+	if [ -z "$_mr" ] && command -v get_active_role >/dev/null 2>&1; then
+		_mr=$(get_active_role 2>/dev/null || true)
+	fi
+	if [ "$_mr" = "controller" ]; then
+		if [ -d "${_snet}/${_bh_dev}" ]; then
+			_m=$(cat "${_snet}/${_bh_dev}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+			case "$_m" in ''|*[!0-9]*) _m=1500 ;; esac
+			for _p in "${_snet}/${_bh_dev}/brif"/*; do
+				[ -e "$_p" ] || continue
+				_p=$(basename "$_p")
+				case "$_p" in dd_bh_*) continue ;; esac
+				[ -r "${_snet}/${_p}/mtu" ] || continue
+				_pm=$(cat "${_snet}/${_p}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+				case "$_pm" in ''|*[!0-9]*) continue ;; esac
+				if [ "$_pm" -ge 68 ] && [ "$_pm" -le 9000 ]; then
+					if [ "$_have" -eq 0 ] || [ "$_pm" -lt "$_min" ]; then
+						_min="$_pm"
+						_have=1
+					fi
+				fi
+			done
+			if [ "$_have" -eq 1 ]; then
+				[ "$_min" -lt "$_m" ] && _m="$_min"
+			else
+				_m=1500
+			fi
+		fi
+	else
+		if [ -r "${MESH_TIER_DEPTH_FILE:-/tmp/doanduy_mesh_tier_depth}" ]; then
+			_td=$(tr -cd '0-9' < "${MESH_TIER_DEPTH_FILE:-/tmp/doanduy_mesh_tier_depth}" 2>/dev/null || echo 1)
+			case "$_td" in ''|*[!0-9]*) _td=1 ;; esac
+		fi
+		if [ "${_td:-1}" -ge 2 ] 2>/dev/null; then
+			echo 1500
+			return 0
+		fi
+		if [ "$_snet" = "/sys/class/net" ] && command -v ubus >/dev/null 2>&1; then
+			_udev=$(ubus call network.interface.mesh_uplink status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null | head -n 1 || true)
+		fi
+		[ -n "$_udev" ] || { command -v get_mesh_sta_ifname >/dev/null 2>&1 && _udev=$(get_mesh_sta_ifname 2>/dev/null || true); }
+		if [ -n "$_udev" ] && [ -r "${_snet}/${_udev}/mtu" ]; then
+			_m=$(cat "${_snet}/${_udev}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+		fi
+	fi
+	case "$_m" in ''|*[!0-9]*) _m=1500 ;; esac
+	if [ "$_m" -lt 68 ] || [ "$_m" -gt 9000 ]; then
+		_m=1500
+	fi
+	echo "$_m"
+}
+# [/VERIFIED-GOLDEN]
+
+_mesh_sync_node_ctrl_umtu() {
+	local _mt="${1:-}" _mip="${2:-}" _rel="${3:-0}" _ubss_h="${4:-}" _preserve_ts="${5:-0}" _cf="${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" _snet="${MESH_SYS_NET:-/sys/class/net}"
+	local _mc_umtu="" _cur_ubss="" _now_m=0 _ctmp="" _mc_sdev="" _o_um="" _o_ip="" _o_bss="" _o_ts="" _keep_existing=0
+	if [ "$_rel" = "1" ] || [ -f "${WIRED_WAN_MARKER:-/tmp/doanduy_mesh_wired_wan}" ] || [ -n "$(command -v _mesh_uci_get_committed >/dev/null 2>&1 && _mesh_uci_get_committed network mesh_uplink.device 2>/dev/null || true)" ]; then
+		rm -f "$_cf" 2>/dev/null || true
+		return 0
+	fi
+	[ -n "$_mt" ] && _mc_umtu=$(printf '%s' "$_mt" | jsonfilter -e '@.underlay_mtu' 2>/dev/null | tr -cd '0-9' || true)
+	_cur_ubss=$(printf '%s' "$_ubss_h" | tr 'a-z' 'A-Z')
+	if [ -z "$_cur_ubss" ] && command -v get_local_uplink_info >/dev/null 2>&1; then
+		_cur_ubss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
+	fi
+	case "$_cur_ubss" in
+		[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+			case "$_cur_ubss" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _cur_ubss="" ;; esac ;;
+		*) _cur_ubss="" ;;
+	esac
+	if [ -n "$_mip" ] && [ -n "$_cur_ubss" ] && [ -n "$_mc_umtu" ] && [ "$_mc_umtu" -ge 68 ] 2>/dev/null && [ "$_mc_umtu" -le 9000 ] 2>/dev/null; then
+		if [ "$_preserve_ts" = "1" ] && [ -r "$_cf" ]; then
+			IFS='|' read -r _o_um _o_ip _o_bss _o_ts < "$_cf" 2>/dev/null || true
+			_o_bss=$(printf '%s' "$_o_bss" | tr 'a-z' 'A-Z')
+			case "$_o_ts" in ''|*[!0-9]*) _o_ts="" ;; esac
+			if [ "$_o_um" = "$_mc_umtu" ] && [ "$_o_ip" = "$_mip" ] && [ "$_o_bss" = "$_cur_ubss" ] && [ -n "$_o_ts" ] && [ "$_o_ts" -gt 0 ] 2>/dev/null; then
+				_keep_existing=1
+			fi
+		fi
+		if [ "$_preserve_ts" = "1" ] && [ "$_keep_existing" = "0" ]; then
+			rm -f "$_cf" 2>/dev/null || true
+		elif [ "$_keep_existing" = "0" ]; then
+			_now_m=$(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+			case "$_now_m" in ''|*[!0-9]*) _now_m=0 ;; esac
+			_ctmp=$(umask 022 && mktemp "${_cf}.XXXXXX" 2>/dev/null || true)
+			if [ -n "$_ctmp" ] && [ -f "$_ctmp" ] && printf '%s|%s|%s|%s\n' "$_mc_umtu" "$_mip" "$_cur_ubss" "$_now_m" > "$_ctmp" 2>/dev/null; then
+				chmod 644 "$_ctmp" 2>/dev/null || true
+				mv -f "$_ctmp" "$_cf" 2>/dev/null || rm -f "$_ctmp" 2>/dev/null || true
+			else
+				rm -f "$_ctmp" "$_cf" 2>/dev/null || true
+			fi
+		fi
+	else
+		rm -f "$_cf" 2>/dev/null || true
+	fi
+	if [ -z "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && command -v _mesh_is_l2_mode_active >/dev/null 2>&1 && _mesh_is_l2_mode_active && [ -d "${_snet}/${FLAT_L2_NODE_TUN:-dd_l2_tun}" ]; then
+		_mc_sdev=$(command -v get_mesh_sta_ifname >/dev/null 2>&1 && get_mesh_sta_ifname 2>/dev/null || true)
+		if [ -n "$_mc_sdev" ] && [ -d "${_snet}/${_mc_sdev}" ]; then
+			_mesh_apply_l2_runtime_guards "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_mc_sdev"
+		fi
+	fi
+}
+
 _mesh_apply_l2_runtime_guards() {
-	local _tun_if="${1:-}" _udev="${2:-}" _ldev="br-lan" _ncpu=1 _rps="2" _lm="" _umtu=1500
+	local _tun_if="${1:-}" _udev="${2:-}" _ldev="br-lan" _ncpu=1 _rps="2" _lm="" _umtu=1500 _snet_m="${MESH_SYS_NET:-/sys/class/net}" _smod_m="${MESH_SYS_MOD:-/sys/module}"
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	_ldev=$(_get_lan_l3_device 2>/dev/null || echo br-lan)
-	[ -w /sys/module/ip_gre/parameters/log_ecn_error ] && echo 0 > /sys/module/ip_gre/parameters/log_ecn_error 2>/dev/null || true
-	sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0 net.bridge.bridge-nf-call-arptables=0 >/dev/null 2>&1 || true
-	if [ -n "$_tun_if" ] && [ -d "/sys/class/net/${_tun_if}" ]; then
-		[ -w "/sys/class/net/${_tun_if}/brport/hairpin_mode" ] && echo 0 > "/sys/class/net/${_tun_if}/brport/hairpin_mode" 2>/dev/null || true
+	[ -w "${_smod_m}/ip_gre/parameters/log_ecn_error" ] && echo 0 > "${_smod_m}/ip_gre/parameters/log_ecn_error" 2>/dev/null || true
+	[ "$_snet_m" = "/sys/class/net" ] && sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0 net.bridge.bridge-nf-call-arptables=0 >/dev/null 2>&1 || true
+	if [ -n "$_tun_if" ] && [ -d "${_snet_m}/${_tun_if}" ]; then
+		[ -w "${_snet_m}/${_tun_if}/brport/hairpin_mode" ] && echo 0 > "${_snet_m}/${_tun_if}/brport/hairpin_mode" 2>/dev/null || true
 		_ncpu=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 		[ "${_ncpu:-1}" -ge 4 ] 2>/dev/null && _rps="e" || _rps="2"
-		[ -w "/sys/class/net/${_tun_if}/queues/rx-0/rps_cpus" ] && echo "$_rps" > "/sys/class/net/${_tun_if}/queues/rx-0/rps_cpus" 2>/dev/null || true
+		[ -w "${_snet_m}/${_tun_if}/queues/rx-0/rps_cpus" ] && echo "$_rps" > "${_snet_m}/${_tun_if}/queues/rx-0/rps_cpus" 2>/dev/null || true
 	fi
-	[ -w "/sys/class/net/${_ldev}/bridge/ageing_time" ] && echo 3000 > "/sys/class/net/${_ldev}/bridge/ageing_time" 2>/dev/null || true
-	if [ -w "/sys/class/net/${_ldev}/bridge/multicast_querier" ]; then
+	[ -w "${_snet_m}/${_ldev}/bridge/ageing_time" ] && echo 3000 > "${_snet_m}/${_ldev}/bridge/ageing_time" 2>/dev/null || true
+	if [ -w "${_snet_m}/${_ldev}/bridge/multicast_querier" ]; then
 		local _mq_role=""
 		command -v get_active_role >/dev/null 2>&1 && _mq_role=$(get_active_role 2>/dev/null || true)
 		if [ "$_mq_role" = "controller" ]; then
-			echo 1 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true
+			echo 1 > "${_snet_m}/${_ldev}/bridge/multicast_querier" 2>/dev/null || true
 		else
-			echo 0 > "/sys/class/net/${_ldev}/bridge/multicast_querier" 2>/dev/null || true
+			echo 0 > "${_snet_m}/${_ldev}/bridge/multicast_querier" 2>/dev/null || true
 		fi
 	fi
-	if [ "${MESH_SYS_NET:-/sys/class/net}" = "/sys/class/net" ] && [ -n "$_udev" ] && [ -d "/sys/class/net/${_udev}" ]; then
-		_umtu=$(cat "/sys/class/net/${_udev}/mtu" 2>/dev/null || echo 1500)
-		if [ "${_umtu:-1500}" -lt 1550 ] 2>/dev/null; then
-			ip link set dev "$_udev" mtu 1550 2>/dev/null || true
-			_umtu=$(cat "/sys/class/net/${_udev}/mtu" 2>/dev/null || echo 1500)
-		fi
+	if { [ "$_snet_m" = "/sys/class/net" ] || [ "${MESH_TEST_ENABLE_MTU_GUARD:-0}" = "1" ]; } && [ -n "$_udev" ] && [ -d "${_snet_m}/${_udev}" ]; then
+		_umtu=$(cat "${_snet_m}/${_udev}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+		case "$_umtu" in ''|*[!0-9]*) _umtu=1500 ;; esac
 		if [ "$_udev" = "${FLAT_BH_DEV:-br-meshbh}" ]; then
-			local _bh_p=""
-			for _bh_p in "/sys/class/net/${FLAT_BH_DEV:-br-meshbh}"/brif/*; do
+			local _bh_p="" _pmtu=1500 _min_bh_mtu=1500 _have_phys=0
+			for _bh_p in "${_snet_m}/${FLAT_BH_DEV:-br-meshbh}"/brif/*; do
 				[ -e "$_bh_p" ] || continue
 				_bh_p=$(basename "$_bh_p")
-				[ "$(cat "/sys/class/net/${_bh_p}/mtu" 2>/dev/null || echo 1500)" -lt 1550 ] 2>/dev/null && ip link set dev "$_bh_p" mtu 1550 2>/dev/null || true
+				case "$_bh_p" in dd_bh_*) continue ;; esac
+				_pmtu=$(cat "${_snet_m}/${_bh_p}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+				case "$_pmtu" in ''|*[!0-9]*) _pmtu=1500 ;; esac
+				if [ "$_pmtu" -lt 1550 ] 2>/dev/null; then
+					ip link set dev "$_bh_p" mtu 1550 2>/dev/null || true
+					_pmtu=$(cat "${_snet_m}/${_bh_p}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+					case "$_pmtu" in ''|*[!0-9]*) _pmtu=1500 ;; esac
+				fi
+				if [ "$_pmtu" -ge 68 ] && [ "$_pmtu" -le 9000 ]; then
+					if [ "$_have_phys" -eq 0 ] || [ "$_pmtu" -lt "$_min_bh_mtu" ]; then
+						_min_bh_mtu="$_pmtu"
+						_have_phys=1
+					fi
+				fi
 			done
+			[ "$_have_phys" -eq 0 ] && _min_bh_mtu=1500
+			if [ "${_umtu:-1500}" -ne "$_min_bh_mtu" ] 2>/dev/null; then
+				ip link set dev "$_udev" mtu "$_min_bh_mtu" 2>/dev/null || true
+			fi
+			_umtu=$(cat "${_snet_m}/${_udev}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+			case "$_umtu" in ''|*[!0-9]*) _umtu=1500 ;; esac
+		else
+			local _td_l2=1 _sta_ss_m="" _allow_1550=0 _c_um="" _c_ip="" _c_bss="" _c_mono="" _now_m=0 _exp_gw="" _live_bss=""
+			if [ -r "${MESH_TIER_DEPTH_FILE:-/tmp/doanduy_mesh_tier_depth}" ]; then
+				_td_l2=$(tr -cd '0-9' < "${MESH_TIER_DEPTH_FILE:-/tmp/doanduy_mesh_tier_depth}" 2>/dev/null || echo 1)
+				case "$_td_l2" in ''|*[!0-9]*) _td_l2=1 ;; esac
+			fi
+			command -v _mesh_uci_get_committed >/dev/null 2>&1 && _sta_ss_m=$(_mesh_uci_get_committed wireless mesh_sta.ssid 2>/dev/null || true)
+			if [ "${_td_l2:-1}" -lt 2 ] 2>/dev/null && { [ -z "${CFG_SSID:-}" ] || [ "$_sta_ss_m" != "${CFG_SSID}_R" ]; } && [ -r "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" ]; then
+				IFS='|' read -r _c_um _c_ip _c_bss _c_mono < "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
+				_c_bss=$(printf '%s' "$_c_bss" | tr 'a-z' 'A-Z')
+				case "$_c_um" in ''|*[!0-9]*) _c_um="" ;; esac
+				case "$_c_mono" in ''|*[!0-9]*) _c_mono="" ;; esac
+				case "$_c_bss" in
+					[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+						case "$_c_bss" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _c_bss="" ;; esac ;;
+					*) _c_bss="" ;;
+				esac
+				if [ -n "$_c_um" ] && [ "$_c_um" -ge 1542 ] 2>/dev/null && [ "$_c_um" -le 9000 ] 2>/dev/null && [ -n "$_c_mono" ] && [ "$_c_mono" -gt 0 ] 2>/dev/null && [ -n "$_c_ip" ] && [ -n "$_c_bss" ]; then
+					_now_m=$(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+					case "$_now_m" in ''|*[!0-9]*) _now_m=0 ;; esac
+					_exp_gw=$(command -v _mesh_uci_get_committed >/dev/null 2>&1 && _mesh_uci_get_committed network lan.gateway 2>/dev/null || true)
+					_live_bss=$(command -v get_local_uplink_info >/dev/null 2>&1 && get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
+					if [ "$_now_m" -ge "$_c_mono" ] 2>/dev/null && [ $((_now_m - _c_mono)) -le 180 ] 2>/dev/null && { [ -z "$_exp_gw" ] || [ "$_c_ip" = "$_exp_gw" ]; } && [ -n "$_live_bss" ] && [ "$_c_bss" = "$_live_bss" ]; then
+						_allow_1550=1
+					fi
+				fi
+			fi
+			if [ "$_allow_1550" = "1" ]; then
+				[ "${_umtu:-1500}" -lt 1550 ] 2>/dev/null && ip link set dev "$_udev" mtu 1550 2>/dev/null || true
+			elif [ "${_umtu:-1500}" -gt 1500 ] 2>/dev/null; then
+				ip link set dev "$_udev" mtu 1500 2>/dev/null || true
+			fi
+			_umtu=$(cat "${_snet_m}/${_udev}/mtu" 2>/dev/null | tr -cd '0-9' || echo 1500)
+			case "$_umtu" in ''|*[!0-9]*) _umtu=1500 ;; esac
 		fi
 		if [ "${_umtu:-1500}" -lt 1542 ] 2>/dev/null; then
 			if command -v nft >/dev/null 2>&1 && { ! nft list table inet dd_mesh_mss >/dev/null 2>&1 || ! nft list table inet dd_mesh_mss 2>/dev/null | grep -q 'dd_l2_\*'; }; then
@@ -5092,6 +5247,7 @@ _mesh_install_bh_loop_guard() {
 	done
 }
 
+# [VERIFIED-GOLDEN: r245-qca-nss-gre-quiesce-lock | 2026-12-29 | DO NOT MODIFY UNLESS TARGETED]
 _mesh_quiesce_qca_nss_gre_l2() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
 	local _smod="${MESH_SYS_MOD:-/sys/module}" _snet="${MESH_SYS_NET:-/sys/class/net}" _ecm_def="${MESH_ECM_DEFUNCT:-/sys/kernel/debug/ecm/ecm_db/defunct_all}"
@@ -5426,6 +5582,7 @@ _mesh_ensure_gretap_link() {
 	_mesh_install_bh_loop_guard
 	return 0
 }
+# [/VERIFIED-GOLDEN]
 
 _mesh_ensure_node_l2_tunnel() {
 	_mesh_is_l2_mode_active || return 0
@@ -8328,7 +8485,7 @@ _mesh_can_teardown_ctrl_bh() {
 apply_controller_role() {
 	_bump_role_epoch >/dev/null
 	printf '0\n' > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
-	rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" /tmp/doanduy_mesh_descendant_macs /tmp/doanduy_cluster_mwan.json 2>/dev/null || true
+	rm -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" "${CTRL_AP_DETACH_RELOAD_PENDING:-/tmp/doanduy_mesh_ctrl_ap_reload_pending}" "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" /tmp/doanduy_mesh_descendant_macs /tmp/doanduy_cluster_mwan.json 2>/dev/null || true
 	_mesh_teardown_l2_tunnels "${FLAT_L2_NODE_TUN:-dd_l2_tun}"
 	command -v _mesh_teardown_node_donor_uplink >/dev/null 2>&1 && _mesh_teardown_node_donor_uplink || true
 	sync_node_services restore
@@ -10619,6 +10776,7 @@ apply_node_role() {
 	local target_ssid="${1:-$CFG_SSID}" target_chan="${2:-36}" target_bssid="$3" target_radio="$4" target_tier="${5:-$FOUND_MESH_TIER}"
 	case "$target_tier" in ''|*[!0-9]*) target_tier=1 ;; esac
 	printf '%s\n' "$target_tier" > /tmp/doanduy_mesh_tier_depth 2>/dev/null || true
+	rm -f "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
 	local radio target_ip cur_up_ip cur_lan_ip oct sub_lan_ip wifi_changed=0 net_changed=0 dhcp_changed=0 fw_changed=0 target_key="$CFG_KEY" seed _up_gw="" _up_pfx="192.168.1"
 	[ "$target_ssid" = "$LEGACY_MESH_SSID" ] && target_key="SysMeshKey@2026!Sec"
 	if [ -n "$target_radio" ] && radio_supports_channel "$target_radio" "$target_chan"; then
@@ -10804,8 +10962,10 @@ apply_node_role() {
 	elif [ "$_n_flat_l2" = "1" ]; then
 		_n_underlay_ip="${FLAT_BH_PFX:-172.31.253}.${oct}"
 		_n_underlay_gw="${FLAT_BH_PFX:-172.31.253}.1"
-		local _mp_probe="" _mp_m_ip=""
-		_mp_probe=$(fetch_http_fast "http://${_n_underlay_gw}/cgi-bin/mesh_probe?nonce=l2chk_${oct}_$$" || true)
+		local _mp_non="l2chk_${oct}_$$" _mp_probe="" _mp_m_ip="" _mp_m_role="" _mp_m_mac="" _mp_m_sub="" _mp_m_hr="" _mp_m_cs="" _mp_m_ts="" _mp_m_non="" _mp_m_auth="" _mp_exp="" _mp_m_umtu="" _mp_tbss="" _mp_pre_bss="" _mp_post_bss="" _mp_now_m=0 _mp_ctmp=""
+		command -v get_local_uplink_info >/dev/null 2>&1 && _mp_pre_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
+		_mp_probe=$(fetch_http_fast "http://${_n_underlay_gw}/cgi-bin/mesh_probe?nonce=${_mp_non}" || true)
+		command -v get_local_uplink_info >/dev/null 2>&1 && _mp_post_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
 		_mp_m_ip=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.ip' 2>/dev/null || true)
 		case "$_mp_m_ip" in
 			[0-9]*.[0-9]*.[0-9]*.[0-9]*) _n_master_lan="$_mp_m_ip" ;;
@@ -10815,6 +10975,39 @@ apply_node_role() {
 			[0-9]*.[0-9]*.[0-9]*.[0-9]*) ;;
 			*) _n_master_lan="192.168.1.1" ;;
 		esac
+		_mp_m_role=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.role' 2>/dev/null || true)
+		_mp_m_mac=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.mac' 2>/dev/null | tr 'a-z' 'A-Z' || true)
+		_mp_m_sub=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.lan_subnet' 2>/dev/null || true)
+		_mp_m_hr=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.host_routes' 2>/dev/null | tr -cd '0-9.,' || true)
+		_mp_m_ts=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9' || true)
+		_mp_m_non=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.nonce' 2>/dev/null | tr -cd 'A-Za-z0-9_-' || true)
+		_mp_m_auth=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.mesh_auth' 2>/dev/null || true)
+		_mp_m_umtu=$(printf '%s' "$_mp_probe" | jsonfilter -e '@.underlay_mtu' 2>/dev/null | tr -cd '0-9' || true)
+		_mp_tbss=$(printf '%s' "$target_bssid" | tr 'a-z' 'A-Z')
+		case "$_mp_tbss" in
+			[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+				case "$_mp_tbss" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _mp_tbss="" ;; esac ;;
+			*) _mp_tbss="" ;;
+		esac
+		if [ "$target_tier" = "1" ] && [ "$_mp_m_role" = "controller" ] && [ "$_mp_m_non" = "$_mp_non" ] && [ -n "$_mp_m_auth" ] && [ -n "$_mp_tbss" ] && [ "$_mp_pre_bss" = "$_mp_tbss" ] && [ "$_mp_post_bss" = "$_mp_tbss" ] && command -v _mesh_sta_is_associated >/dev/null 2>&1 && _mesh_sta_is_associated "$target_bssid" "$target_ssid" && [ -n "$_mp_m_umtu" ] && [ "$_mp_m_umtu" -ge 68 ] 2>/dev/null && [ "$_mp_m_umtu" -le 9000 ] 2>/dev/null; then
+			_mp_m_cs=$(_mesh_extract_children_subs "$_mp_probe")
+			_mp_exp=$(_mesh_peer_auth_sig "$target_key" "$target_ssid" "$_mp_m_role" "$_mp_m_ip" "$_mp_m_mac" "$_mp_m_sub" "$_mp_m_cs" "${_mp_m_ts:-0}" "$_mp_non" "$_mp_m_hr")
+			if [ -n "$_mp_exp" ] && [ "$_mp_m_auth" = "$_mp_exp" ]; then
+				_mp_now_m=$(command -v _mesh_mono_uptime_int >/dev/null 2>&1 && _mesh_mono_uptime_int || awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
+				case "$_mp_now_m" in ''|*[!0-9]*) _mp_now_m=0 ;; esac
+				_mp_ctmp=$(umask 022 && mktemp "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}.XXXXXX" 2>/dev/null || true)
+				if [ -n "$_mp_ctmp" ] && [ -f "$_mp_ctmp" ] && printf '%s|%s|%s|%s\n' "$_mp_m_umtu" "$_n_master_lan" "$_mp_tbss" "$_mp_now_m" > "$_mp_ctmp" 2>/dev/null; then
+					chmod 644 "$_mp_ctmp" 2>/dev/null || true
+					mv -f "$_mp_ctmp" "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || rm -f "$_mp_ctmp" 2>/dev/null || true
+				else
+					rm -f "$_mp_ctmp" "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
+				fi
+			else
+				rm -f "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
+			fi
+		else
+			rm -f "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
+		fi
 		sub_lan_ip="${_n_master_lan%.*}.${oct}"
 		target_ip="$_n_underlay_ip"
 		if [ "$_has_lres" = "1" ] || [ "$cur_up_ip" != "$_n_underlay_ip" ] || [ "$cur_lan_ip" != "$sub_lan_ip" ] || [ "$_cur_up_proto" != "static" ] || [ "$_cur_up_gw" != "$_n_underlay_gw" ] || [ "$_cur_lan_gw" != "$_n_master_lan" ]; then
@@ -11157,7 +11350,7 @@ restore_default_standalone() {
 	export _MESH_WOPS_FILE
 	ensure_mesh_uci
 	clear_mesh_mgmt_aliases
-	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/master_topo_auth.json /tmp/master_topo_auth.meta /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
+	rm -f "$LOST_TS_FILE" "$NUDGE_DONE_FILE" "${JOIN_UNTIL_FILE:-/tmp/doanduy_mesh_join_until_epoch}" "${ONBOARD_GW_FILE:-/tmp/doanduy_mesh_onboard_gw}" "${ONBOARD_BSSID_FILE:-/tmp/doanduy_mesh_onboard_bssid}" "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" /www/mesh_wifi_profile.enc /tmp/mesh_wifi_profile.enc /tmp/mesh_wifi_pub_hash /tmp/master_topo_auth.json /tmp/master_topo_auth.meta /tmp/doanduy_mesh_relay_blocked_* /tmp/doanduy_mesh_relay_ts /tmp/doanduy_mesh_dfs_blocked_* /tmp/doanduy_mesh_offload_done /tmp/doanduy_mesh_2g_opt_done /tmp/doanduy_mesh_hygiene_done /tmp/doanduy_mesh_dead_cnt_*
 	command -v teardown_mesh_join_ap >/dev/null 2>&1 && teardown_mesh_join_ap || true
 	local _rp_out=""
 	_rp_out=$(restore_paused_user_aps) || _wifi_commit_ok=0
@@ -12717,9 +12910,11 @@ get_mesh_peers_json() {
 	local role="$1" lip="$2" master_bssid="$3" peer_count=0 auth_peer_count=0 _routed_inc="false" peer_list="" up_gw
 	up_gw=$(get_upstream_gateway)
 	if [ "$role" = "node" ]; then
+		local _umtu_synced=0
 		_mesh_sync_ctrl_marp "$(_get_lan_l3_device 2>/dev/null || echo br-lan)" ""
 		if ping -c 1 -W 1 "$up_gw" >/dev/null 2>&1; then
-			local mtopo mpeers mcnt macnt _mtopo_relayed=0 _ctopo=""
+			local mtopo mpeers mcnt macnt _mtopo_relayed=0 _ctopo="" _mt_pre_bss="" _mt_post_bss="" _mt_stable_bss=""
+			command -v get_local_uplink_info >/dev/null 2>&1 && _mt_pre_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
 			mtopo=$(fetch_http_fast "http://${up_gw}/mesh_topology.json")
 			if [ -n "$mtopo" ] && command -v jsonfilter >/dev/null 2>&1; then
 				if [ "$(printf '%s' "$mtopo" | jsonfilter -e '@.role' 2>/dev/null || true)" = "node" ]; then
@@ -12730,6 +12925,8 @@ get_mesh_peers_json() {
 					fi
 				fi
 			fi
+			command -v get_local_uplink_info >/dev/null 2>&1 && _mt_post_bss=$(get_local_uplink_info 2>/dev/null | cut -d'|' -f1 | tr 'a-z' 'A-Z' || true)
+			[ -n "$_mt_pre_bss" ] && [ "$_mt_pre_bss" = "$_mt_post_bss" ] && _mt_stable_bss="$_mt_pre_bss"
 			local _mtopo_ts=""
 			[ -n "$mtopo" ] && command -v jsonfilter >/dev/null 2>&1 && _mtopo_ts=$(printf '%s' "$mtopo" | jsonfilter -e '@.ts' 2>/dev/null | tr -cd '0-9' || true)
 			_mesh_fetch_cluster_mwan_cache "$up_gw" "$_mtopo_ts"
@@ -12859,6 +13056,10 @@ get_mesh_peers_json() {
 							if [ -n "$_mc_tmp" ] && [ -f "$_mc_tmp" ]; then
 								printf '%s\n' "$mtopo" > "$_mc_tmp" 2>/dev/null && chmod 644 "$_mc_tmp" 2>/dev/null && mv -f "$_mc_tmp" /tmp/master_ctrl_topo.json 2>/dev/null || rm -f "$_mc_tmp" 2>/dev/null || true
 							fi
+							if [ -n "$_mt_stable_bss" ]; then
+								_umtu_synced=1
+								_mesh_sync_node_ctrl_umtu "$mtopo" "$_m_mip" "$_mtopo_relayed" "$_mt_stable_bss"
+							fi
 							[ "$(readlink /www/mesh_ctrl_topo.json 2>/dev/null || true)" = "/tmp/master_ctrl_topo.json" ] || ln -sfn /tmp/master_ctrl_topo.json /www/mesh_ctrl_topo.json 2>/dev/null || true
 						fi
 					elif [ "$_m_same_snap" = "1" ] && [ "$_sa_ts" = "$_mtopo_ts" ] && [ "$_sa_gw" = "$_m_mip" ] && [ "$_sa_ssid" = "$CFG_SSID" ] && [ -n "$_cur_kfp" ] && [ "$_sa_kfp" = "$_cur_kfp" ] && [ -n "$_sa_sig" ] && [ "$_sa_sig" = "$_m_sig" ] && [ "$_sa_ri" = "$_m_ri" ]; then
@@ -12887,9 +13088,16 @@ get_mesh_peers_json() {
 								printf '%s\n' "$mtopo" > "$_mc_rep" 2>/dev/null && chmod 644 "$_mc_rep" 2>/dev/null && mv -f "$_mc_rep" /tmp/master_ctrl_topo.json 2>/dev/null || rm -f "$_mc_rep" 2>/dev/null || true
 							fi
 						fi
+						if [ -n "$_mt_stable_bss" ]; then
+							_umtu_synced=1
+							_mesh_sync_node_ctrl_umtu "$mtopo" "$_m_mip" "$_mtopo_relayed" "$_mt_stable_bss" 1
+						fi
 						[ "$(readlink /www/mesh_ctrl_topo.json 2>/dev/null || true)" = "/tmp/master_ctrl_topo.json" ] || ln -sfn /tmp/master_ctrl_topo.json /www/mesh_ctrl_topo.json 2>/dev/null || true
+					else
+						rm -f "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
 					fi
 				fi
+				[ "$_umtu_synced" = "1" ] || _mesh_sync_node_ctrl_umtu "" "" "0"
 				mcnt=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.peer_count' 2>/dev/null | tr -cd '0-9')
 				macnt=$(jsonfilter -i /tmp/master_topo_cache.json -e '@.authorized_peer_count' 2>/dev/null | tr -cd '0-9')
 				[ -n "$macnt" ] || macnt="${mcnt:-0}"
@@ -12899,6 +13107,7 @@ get_mesh_peers_json() {
 					return 0
 				fi
 			fi
+			[ "$_umtu_synced" = "1" ] || _mesh_sync_node_ctrl_umtu "" "" "0"
 			local uinfo usig urate sig_txt
 			uinfo=$(get_local_uplink_info)
 			usig=$(printf '%s' "$uinfo" | cut -d'|' -f2)
@@ -12911,6 +13120,7 @@ get_mesh_peers_json() {
 			printf '%s|%s|true|[%s]\n' "$peer_count" "$auth_peer_count" "$peer_list"
 			return 0
 		fi
+		[ "$_umtu_synced" = "1" ] || _mesh_sync_node_ctrl_umtu "" "" "0"
 		echo "0|0|true|[]"
 		return 0
 	fi
@@ -13008,11 +13218,13 @@ EOF_KB1
 			fi
 			wait 2>/dev/null || true
 		fi
+		local _bh_cur_rts=""
+		_bh_cur_rts=$(ip -4 route show dev "${FLAT_BH_DEV:-br-meshbh}" 2>/dev/null || true)
 		_bh_arps=$(awk -v pfx="${FLAT_BH_PFX:-172.31.253}" -v bdev="${FLAT_BH_DEV:-br-meshbh}" 'NR>1 && $3!="0x0" && $6==bdev && index($1, pfx ".")==1 {split($1,a,"."); if (a[4] ~ /^[1-9][0-9]$/) print $1 "|" toupper($4)}' "$arp_file" 2>/dev/null | sort -u)
 		while IFS='|' read -r _bh_ip _bh_mac; do
 			[ -n "$_bh_ip" ] || continue
 			_bh_oct="${_bh_ip##*.}"
-			local _bh_non="" _bh_pr="" _bh_pr_role="" _bh_pr_ip="" _bh_pr_mac="" _bh_pr_sub="" _bh_pr_auth="" _bh_pr_ts="" _bh_pr_non="" _bh_pr_hr="" _bh_pr_cs="" _bh_pr_dn="" _bh_exp="" _bh_ok=0
+			local _bh_non="" _bh_pr="" _bh_pr_role="" _bh_pr_ip="" _bh_pr_mac="" _bh_pr_sub="" _bh_pr_auth="" _bh_pr_ts="" _bh_pr_non="" _bh_pr_hr="" _bh_pr_cs="" _bh_pr_dn="" _bh_pr_umtu="" _bh_need_mtu1500=0 _bh_exp="" _bh_ok=0
 			_bh_non="bh$(date +%s 2>/dev/null || echo 0)_${_bh_oct}"
 			_bh_pr=$(fetch_http_fast "http://${_bh_ip}/cgi-bin/mesh_probe?nonce=${_bh_non}" || true)
 			[ -n "$_bh_pr" ] || continue
@@ -13027,6 +13239,11 @@ EOF_KB1
 			_bh_pr_dn=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.donor_uplink' 2>/dev/null || true)
 			_bh_pr_mbss=$(printf '%s' "$_bh_pr" | _mesh_decode_valid_bssid_json)
 			_bh_pr_td=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.tier_depth' 2>/dev/null | tr -cd '0-9' || true)
+			_bh_pr_umtu=$(printf '%s' "$_bh_pr" | jsonfilter -e '@.underlay_mtu' 2>/dev/null | tr -cd '0-9' || true)
+			if [ -z "$_bh_pr_umtu" ] || [ "$_bh_pr_umtu" -lt 68 ] 2>/dev/null || [ "$_bh_pr_umtu" -gt 9000 ] 2>/dev/null || [ "${_bh_pr_td:-1}" -ge 2 ] 2>/dev/null; then
+				_bh_pr_umtu=1500
+			fi
+			[ "${_bh_pr_umtu:-1500}" -lt 1542 ] 2>/dev/null && _bh_need_mtu1500=1
 			[ "$_bh_pr_role" = "node" ] && [ "$_bh_pr_non" = "$_bh_non" ] && [ -n "$_bh_pr_auth" ] || continue
 			_bh_pr_cs=$(_mesh_extract_children_subs "$_bh_pr")
 			_bh_exp=$(_mesh_peer_auth_sig "$CFG_KEY" "$CFG_SSID" "$_bh_pr_role" "$_bh_pr_ip" "$_bh_pr_mac" "$_bh_pr_sub" "$_bh_pr_cs" "${_bh_pr_ts:-0}" "$_bh_non" "$_bh_pr_hr")
@@ -13034,6 +13251,31 @@ EOF_KB1
 				_bh_ok=1
 			fi
 			if [ "$_bh_ok" = "1" ]; then
+				local _bh_rt_dev="${FLAT_BH_DEV:-br-meshbh}" _bh_rt_src="${FLAT_BH_PFX:-172.31.253}.1" _bh_rt_flags="" _bh_has_rt=0 _bh_has_m1500=0 _bh_has_amtu=0
+				_bh_rt_flags=$(printf '%s\n' "$_bh_cur_rts" | awk -v ip="$_bh_ip" '
+					$1 == ip || $1 == ip "/32" {
+						hr=1
+						for (i=2; i<NF; i++) {
+							if ($i == "mtu") {
+								am=1
+								if ($(i+1) == "1500") m15=1
+							}
+						}
+					}
+					END { printf "%d %d %d\n", hr+0, m15+0, am+0 }
+				')
+				IFS=' ' read -r _bh_has_rt _bh_has_m1500 _bh_has_amtu << EOF_BHRF
+$_bh_rt_flags
+EOF_BHRF
+				if [ "$_bh_need_mtu1500" = "1" ]; then
+					[ "$_bh_has_m1500" = "1" ] || ip route replace "${_bh_ip}/32" dev "$_bh_rt_dev" src "$_bh_rt_src" mtu 1500 2>/dev/null || true
+				else
+					if [ -n "$_bh_pr_mbss" ] && [ "${_bh_pr_td:-1}" -lt "${MAX_MESH_TIER:-5}" ]; then
+						[ "$_bh_has_amtu" = "1" ] && ip route replace "${_bh_ip}/32" dev "$_bh_rt_dev" src "$_bh_rt_src" 2>/dev/null || true
+					elif [ "$_bh_has_rt" = "1" ]; then
+						ip route del "${_bh_ip}/32" dev "$_bh_rt_dev" 2>/dev/null || true
+					fi
+				fi
 				local _had_l2_tun=0
 				[ -d "${MESH_SYS_NET:-/sys/class/net}/${FLAT_L2_TUN_PREFIX:-dd_l2_}n${_bh_oct}" ] && _had_l2_tun=1
 				rm -f "/tmp/doanduy_mesh_tun_miss_n${_bh_oct}" 2>/dev/null || true
@@ -13070,7 +13312,11 @@ EOF_KB1
 							fi
 							if [ "$_cbh_need" = "1" ]; then
 								MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_qca_nss_gre_l2 || exit $?
-								ip route replace "${_bh_ip}/32" dev "$_cbh_dev" 2>/dev/null || true
+								if [ "$_bh_need_mtu1500" = "1" ]; then
+									ip route replace "${_bh_ip}/32" dev "$_cbh_dev" src "$_cbh_loc" mtu 1500 2>/dev/null || true
+								else
+									ip route replace "${_bh_ip}/32" dev "$_cbh_dev" src "$_cbh_loc" 2>/dev/null || true
+								fi
 								ip link set dev "dd_bh_n${_bh_oct}" nomaster 2>/dev/null || true
 								ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
 								ip link add "dd_bh_n${_bh_oct}" type gretap local "$_cbh_loc" remote "$_bh_ip" dev "$_cbh_dev" ttl 64 ikey 253 okey 253 nopmtudisc ignore-df tos inherit 2>/dev/null || exit 1
@@ -13111,6 +13357,7 @@ EOF_KB1
 							ip link set dev "dd_bh_n${_bh_oct}" down 2>/dev/null || true
 							ip link del dev "dd_bh_n${_bh_oct}" 2>/dev/null || true
 						) || true
+						[ "$_bh_need_mtu1500" = "0" ] && ip route del "${_bh_ip}/32" dev "${FLAT_BH_DEV:-br-meshbh}" 2>/dev/null || true
 					fi
 				fi
 				_bh_live_octs="${_bh_live_octs}n${_bh_oct} "
@@ -13143,6 +13390,7 @@ EOF_BHARP
 						continue
 					fi
 					rm -f "/tmp/doanduy_mesh_tun_miss_${_tsfx}" 2>/dev/null || true
+					[ -n "$_toct" ] && ip route del "${FLAT_BH_PFX:-172.31.253}.${_toct}/32" dev "${FLAT_BH_DEV:-br-meshbh}" 2>/dev/null || true
 					ip link set dev "$_tbn" nomaster 2>/dev/null || true; ip link set dev "$_tbn" down 2>/dev/null || true; ip link del dev "$_tbn" 2>/dev/null || true; ip link set dev "dd_bh_${_tsfx}" nomaster 2>/dev/null || true; ip link set dev "dd_bh_${_tsfx}" down 2>/dev/null || true; ip link del dev "dd_bh_${_tsfx}" 2>/dev/null || true
 					;;
 			esac
@@ -14295,10 +14543,16 @@ refresh_status_cache() {
 	if [ "$_rsc_rlocked" = "1" ] && command -v _mesh_relay_auth_sig >/dev/null 2>&1; then
 		_ni_rel_auth=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "$role" "$lip" "$lmac" "${_ni_ts:-0}" "" "$mbssid" "$_ni_reloff" "$ubssid" "$_ni_td" "$_ni_cinc" 2>/dev/null || true)
 	fi
+	local _ni_umtu=1500
+	_ni_umtu=$(_mesh_live_underlay_mtu "$role" 2>/dev/null | tr -cd '0-9' || echo 1500)
+	case "$_ni_umtu" in ''|*[!0-9]*) _ni_umtu=1500 ;; esac
+	if [ "$_ni_umtu" -lt 68 ] || [ "$_ni_umtu" -gt 9000 ]; then
+		_ni_umtu=1500
+	fi
 	_ni_tmp=$(mktemp /tmp/mesh_node_info.XXXXXX 2>/dev/null || true)
 	if [ -n "$_ni_tmp" ] && [ ! -L "$_ni_tmp" ] && [ -f "$_ni_tmp" ] && [ ! -L /tmp/mesh_node_info.json ]; then
 		cat <<EOF > "$_ni_tmp"
-{"role":"$(json_esc "$role")","hostname":"$(json_esc "$lname")","model":"$(json_esc "$bmodel")","ip":"$(json_esc "$lip")","lan_subnet":"$(json_esc "$lan_sub")","host_routes":"$(json_esc "$_ni_hroutes")","mac":"$(json_esc "$lmac")","mesh_bssid":"$(json_esc "$mbssid")","tier_depth":${_ni_td},"max_tier":${MAX_MESH_TIER:-5},"relay_ap_off":${_ni_reloff},"children_incomplete":${_ni_cinc},"relay_auth":"$(json_esc "$_ni_rel_auth")","uplink_bssid":"$(json_esc "$ubssid")","uplink_signal":"$(json_esc "$usig_lbl")","ts":${_ni_ts:-0},"mesh_auth":"$(json_esc "$_ni_auth")","children":$children_js}
+{"role":"$(json_esc "$role")","hostname":"$(json_esc "$lname")","model":"$(json_esc "$bmodel")","ip":"$(json_esc "$lip")","lan_subnet":"$(json_esc "$lan_sub")","host_routes":"$(json_esc "$_ni_hroutes")","mac":"$(json_esc "$lmac")","mesh_bssid":"$(json_esc "$mbssid")","tier_depth":${_ni_td},"max_tier":${MAX_MESH_TIER:-5},"underlay_mtu":${_ni_umtu},"relay_ap_off":${_ni_reloff},"children_incomplete":${_ni_cinc},"relay_auth":"$(json_esc "$_ni_rel_auth")","uplink_bssid":"$(json_esc "$ubssid")","uplink_signal":"$(json_esc "$usig_lbl")","ts":${_ni_ts:-0},"mesh_auth":"$(json_esc "$_ni_auth")","children":$children_js}
 EOF
 		chmod 644 "$_ni_tmp" 2>/dev/null || true
 		mv -f "$_ni_tmp" /tmp/mesh_node_info.json 2>/dev/null || rm -f "$_ni_tmp" 2>/dev/null || true
@@ -14450,6 +14704,7 @@ EOF
   "peer_count": ${pcnt:-0},
   "authorized_peer_count": ${auth_pcnt:-0},
   "reserved_ips": $([ "$role" = "controller" ] && _mesh_reserved_ips_json || echo "{}"),
+  "underlay_mtu": ${_ni_umtu:-1500},
   "peers": $pjson
 }
 EOF
@@ -15763,7 +16018,7 @@ reconcile_once() {
 								now_s=$(mono_now); elapsed=$((now_s - lost_first))
 								log_mesh "Fast Failover (${elapsed}s): tự chuyển sang node Mesh sống ${FOUND_MESH_SSID} (${FOUND_MESH_BSSID}, ${FOUND_MESH_SIG:-?} dBm, Tier ${FOUND_MESH_TIER:-1})."
 								if apply_node_role "$FOUND_MESH_SSID" "$FOUND_MESH_CHAN" "$FOUND_MESH_BSSID" "$FOUND_MESH_RADIO" "$FOUND_MESH_TIER"; then
-									rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_fb_reload_pending
+									rm -f "$NUDGE_DONE_FILE" /tmp/doanduy_mesh_nudge_ts /tmp/doanduy_mesh_fb_reload_pending "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}"
 									_ff_switched=1
 									[ -r /tmp/doanduy_mesh_ff_sw_cnt ] && _ff_try_cnt=$(tr -cd '0-9' < /tmp/doanduy_mesh_ff_sw_cnt 2>/dev/null || echo 0) || _ff_try_cnt=0
 									printf '%s\n' "$(( ${_ff_try_cnt:-0} + 1 ))" > /tmp/doanduy_mesh_ff_sw_cnt 2>/dev/null || true
@@ -15815,6 +16070,7 @@ reconcile_once() {
 											} > "$_fb_wops"
 											if is_epoch_current "$my_epoch" && _mesh_wops_commit "$_fb_wops"; then
 												_fb_commit_ok=1
+												rm -f "${MESH_CTRL_UMTU_FILE:-/tmp/doanduy_mesh_ctrl_umtu}" 2>/dev/null || true
 												: > "$_fb_pend" 2>/dev/null || true
 											else
 												rm -f "$_fb_wops" 2>/dev/null || true

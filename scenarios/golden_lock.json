@@ -577,8 +577,8 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T20:40:13.273Z",
-      "verified_on": "debian-vm-ash-dash-r245",
+      "verified_at": "2026-12-28T23:18:04.325Z",
+      "verified_on": "debian-vm-ash-dash-r246",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
@@ -600,7 +600,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "7aa9bb7dc1c06d8707d855e16dc17698c2da6d1344e31e9ff2d033915b3da3ce",
+          "sha256": "56363f03185a4c59ab5e25a0f705347b6d55344c33fde1317c19c55c4feb8144",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -616,7 +616,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "cc2ca0f334ea9c0b314eb73f8891a7e837be8b5fe00aaf82a1842c2151c11b77",
+          "sha256": "47b8ff815ffebf7f9d66d50b4d998cce3193712709b81a048806508be0de03e9",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -629,8 +629,8 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T20:40:13.403Z",
-      "verified_on": "debian-vm-multiwan-r245",
+      "verified_at": "2026-12-28T23:18:04.508Z",
+      "verified_on": "debian-vm-multiwan-r246",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
       ],
@@ -656,7 +656,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "7aa9bb7dc1c06d8707d855e16dc17698c2da6d1344e31e9ff2d033915b3da3ce",
+          "sha256": "56363f03185a4c59ab5e25a0f705347b6d55344c33fde1317c19c55c4feb8144",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {
