@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:04.377Z",
+      "verified_at": "2026-12-28T05:17:12.493Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -82,7 +82,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_modem_vendors.sh": {
-          "sha256": "170620ca6a0f362127705bf901ad794e3ed293230958009e660857d68ada8bdd",
+          "sha256": "bd013a6a7f88a00e82afd90b0c1f67baa40a24a71d51825e9f3baa5b91845ad6",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
@@ -90,7 +90,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
-          "sha256": "a27291c65091f23f54a51a093d1edebf33d3888bea888bc7a9e9ae132a7f020b",
+          "sha256": "d3a684e3dc477eb5282830ca905589b096af863a065830261f06279f3b89a606",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
@@ -215,7 +215,7 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:18:24.042Z",
+      "verified_at": "2026-12-28T05:17:12.493Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
@@ -247,7 +247,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "e3161c6e34035b179215036321a664504541c77f1480f10052a656b6b7aa2675",
+          "sha256": "38cd6d055392199a59571cb9081b3decefc4d9b0dd19732e0042b915e4fac152",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -280,7 +280,7 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:04.752Z",
+      "verified_at": "2026-12-28T05:17:12.493Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
@@ -328,7 +328,7 @@
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {
-          "sha256": "8a4eacbc680f2549f5e8078a9ae74bb4a64ff9716191e75cd46deda396a237a6",
+          "sha256": "16428e2f720f1440b914a3ea20d2a1b902a915ef056dd85ad792959f05634c5f",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check.ps1": {
@@ -577,14 +577,14 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:05.242Z",
+      "verified_at": "2026-12-28T05:17:12.493Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
       ],
       "files": {
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/net_ifaces_clean.js": {
-          "sha256": "8538dad666fa38516e6a3a565ec274460c854a862b5577f750343c79cb2d2147",
+          "sha256": "5ea708000f0610c9732ea17ccbf335ef847ace6f49c20842370da6805f04e076",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js": {
@@ -612,11 +612,15 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "60730d7ae82b61889356500d1f3c8278ae2223a25e31d3b7519d0c1b0fce2b75",
+          "sha256": "c0c0169c317f77d37851ad5252d4d6bd0b13a5eed5ba7b19c3b734be64782117",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
-          "sha256": "43b73857c77e140fce4a55a0d470da3b627af23a8678e2baee64b8158792610b",
+          "sha256": "d330f66fc2e47fa24df087406f15a9728772dae3577a33643bb91ad89eb90845",
+          "mode": "100644"
+        },
+        "luci-app-doanduy-modem/htdocs/luci-static/resources/preload/doanduy_net_ifaces_clean.js": {
+          "sha256": "4f2a1442cb62237d58e4bc7635b441d6d937702d2e881b7cd9cf516ca201e38e",
           "mode": "100644"
         }
       }
@@ -693,7 +697,7 @@
       "title": "Nhóm 09: Hệ Thống Cập Nhật OTA Kép (App + ROM + Mesh)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:05.611Z",
+      "verified_at": "2026-12-28T05:17:12.493Z",
       "verified_on": "executed-checks",
       "checks": [
         "sh scenarios/09-ota/check-ota.sh"
@@ -720,7 +724,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_ota": {
-          "sha256": "4a5614a04b13755c8f17b3ce3884c8ad1ce041bf5197525c6015852b2056f536",
+          "sha256": "47bc854eedb6f41c7221bb9e65b36cb471827e51131b4ceb982622d65dca2635",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/doanduy_profile_backup": {
@@ -748,7 +752,7 @@
           "mode": "100644"
         },
         "scenarios/09-ota/check-ota.sh": {
-          "sha256": "5b393b2f2481c9b8d26e9e3eca5420e50fafaa8f5779b9a9cf4837375588fcd5",
+          "sha256": "2684deb729caa4290f836a49e94af5e28b5ddc7b8369bb7326cd657b0c18899f",
           "mode": "100755"
         },
         "scenarios/09-ota/check-stability.sh": {
