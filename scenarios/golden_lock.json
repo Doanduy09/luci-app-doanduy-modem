@@ -577,7 +577,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-29T15:35:13.101Z",
+      "verified_at": "2026-12-29T16:02:54.097Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -600,7 +600,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "984f3117664f72982dbdcc481dc59e892cc6a6cf4aabc24fd7c2481d84a57519",
+          "sha256": "2ae6f4214b0327957db357302dcb78bae11c4ad4b5379c8ab13f4e32a3301f4b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -629,7 +629,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-29T15:35:13.177Z",
+      "verified_at": "2026-12-29T16:03:28.171Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -656,7 +656,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "984f3117664f72982dbdcc481dc59e892cc6a6cf4aabc24fd7c2481d84a57519",
+          "sha256": "2ae6f4214b0327957db357302dcb78bae11c4ad4b5379c8ab13f4e32a3301f4b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {

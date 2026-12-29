@@ -4710,7 +4710,7 @@ _mesh_alloc_peer_hop_slot() {
 			[ "$_pick" -eq 0 ] && [ "$_oldest_s" -ge 2 ] && _pick="$_oldest_s"
 			[ "$_pick" -ge 2 ] && [ "$_pick" -le 254 ] || { printf "0"; exit 1; }
 			_tmp=$(mktemp "${_f}.tmp.XXXXXX" 2>/dev/null || echo "${_f}.tmp.$$")
-			if [ -r "$_f" ]; then awk -F"|" -v m="$_mac" -v p="$_pick" "NF>=2 && \$1!=m && \$2+0!=p {print \$1 "|" \$2 "|" (\$3+0)}" "$_f" > "$_tmp" 2>/dev/null || : > "$_tmp"; else : > "$_tmp"; fi
+			if [ -r "$_f" ]; then awk -F"|" -v sep="|" -v m="$_mac" -v p="$_pick" "NF>=2 && \$1!=m && \$2+0!=p {print \$1 sep \$2 sep (\$3+0)}" "$_f" > "$_tmp" 2>/dev/null || : > "$_tmp"; else : > "$_tmp"; fi
 			printf "%s|%s|%s\n" "$_mac" "$_pick" "$_now" >> "$_tmp"
 			mv -f "$_tmp" "$_f" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null || true; printf "0"; exit 1; }
 			printf "%s" "$_pick"
@@ -6034,7 +6034,7 @@ _mesh_verify_fw4_bh_dispatch() {
 	printf '%s\n' "$_in" | awk -v z="input_${_zone}" -v i="\"${_exp_if}\"" 'index($0, "jump " z) > 0 && index($0, i) > 0 {ok=1} END{exit !ok}' || return 1
 	_zc=$(nft list chain inet fw4 "input_${_zone}" 2>/dev/null || true)
 	[ -n "$_zc" ] || return 1
-	_rj=$(printf '%s\n' "$_zc" | awk -v z="reject_from_${_zone}" 'index($0, "jump " z) > 0 || index($0, "jump handle_reject") > 0 {print NR; exit}')
+	_rj=$(printf '%s\n' "$_zc" | awk -v z="reject_from_${_zone}" 'index($0, "jump " z) > 0 || (index($0, "jump handle_reject") > 0 && $0 !~ /meta l4proto/ && $0 !~ /ip saddr/ && $0 !~ /ip daddr/) {print NR; exit}')
 	[ -n "$_rj" ] || _rj=999999
 	case "$_mode" in
 		controller)
@@ -6045,9 +6045,11 @@ _mesh_verify_fw4_bh_dispatch() {
 			printf '%s\n' "$_zc" | awk -v rj="$_rj" 'NR<rj && /meta l4proto gre/ && /172\.31\.249\.0\/24/ && /172\.31\.251\.0\/24/ && /accept/ {ok=1} END{exit !ok}' || return 1
 			;;
 		child)
-			printf '%s\n' "$_zc" | awk -v rj="$_rj" 'NR<rj && /meta l4proto gre/ && /172\.31\.251\.0\/24/ && /172\.31\.249\.0\/24/ && /accept/ {ok=1} END{exit !ok}' || return 1
-			if [ -n "$_extra" ]; then
-				printf '%s\n' "$_zc" | awk -v rj="$_rj" -v d="$_extra" 'NR<rj && /meta l4proto gre/ && /172\.31\.253\.1/ && index($0, d)>0 && /accept/ {ok=1} END{exit !ok}' || return 1
+			if ! printf '%s\n' "$_zc" | awk -v rj="$_rj" 'NR<rj && /meta l4proto gre/ && $0 !~ /ip saddr/ && $0 !~ /ip daddr/ && /accept/ {ok=1} END{exit !ok}'; then
+				printf '%s\n' "$_zc" | awk -v rj="$_rj" 'NR<rj && /meta l4proto gre/ && /172\.31\.251\.0\/24/ && /172\.31\.249\.0\/24/ && /accept/ {ok=1} END{exit !ok}' || return 1
+				if [ -n "$_extra" ]; then
+					printf '%s\n' "$_zc" | awk -v rj="$_rj" -v d="$_extra" 'NR<rj && /meta l4proto gre/ && /172\.31\.253\.1/ && index($0, d)>0 && /accept/ {ok=1} END{exit !ok}' || return 1
+				fi
 			fi
 			;;
 		wired)
