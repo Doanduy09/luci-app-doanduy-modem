@@ -5282,3 +5282,210 @@ EOF_10H
   dash "$_r246/t10h.sh" "$_r246" "$auto_mesh"
 )
 echo "r239+r241+r242+r246 regression checks passed."
+
+# r247: sta_mac L2 child completeness via REAL Controller emit -> ALL 3 consumers + REAL _m_same_snap writer + independent TTL90 vs first_mono<=180 + cold-start lock check
+(
+  _r247=$(mktemp -d)
+  trap 'rm -rf "$_r247"' EXIT
+  _mp_src="$mod_dir/root/www/cgi-bin/mesh_probe"
+  sed -n '/^_mesh_hmac_sha256() {$/,/^}/p' "$auto_mesh" > "$_r247/fn.sh"
+  sed -n '/^_mesh_relay_auth_sig() {$/,/^}/p' "$auto_mesh" >> "$_r247/fn.sh"
+  sed -n '/^_mesh_auth_lookup_self_tier() {$/,/^}/p' "$auto_mesh" | sed "s|/tmp/master_topo_auth.json|$_r247/mta.json|g" >> "$_r247/fn.sh"
+  sed -n '/^_mesh_get_scan_descendant_guard() {$/,/^}/p' "$auto_mesh" | sed "s|/tmp/master_topo_auth.json|$_r247/mta.json|g" >> "$_r247/fn.sh"
+  sed -n '/^ensure_node_relay_ap() {$/,/^}/p' "$auto_mesh" | sed "s|/tmp/doanduy_mesh_tier_depth|$_r247/td|g; s|/var/lock/doanduy_mesh_relay.lock|$_r247/rlk|g" >> "$_r247/fn.sh"
+  # Extract REAL Controller two-phase MAC claim + emit block
+  sed -n '/# Two-phase global MAC ownership/,/\[ -n "\$_tmp_catt" \] && rm -f "\$_tmp_catt"/p' "$auto_mesh" > "$_r247/ctrl_emit.sh"
+  # Extract REAL refresh_status_cache L2 completeness check block
+  sed -n '/elif \[ -n "\$(printf .*_l2_cmacs/,/^\t\t\tfi$/p' "$auto_mesh" | sed -e '1s/^			elif/if/' -e "s|/tmp/master_topo_auth.json|$_r247/mta.json|g" > "$_r247/rsc_l2.sh"
+  # Extract REAL mesh_probe LIVE_ST check block
+  sed -n '/_kfp_p=\$(printf/,/^\t\t\telse$/p' "$_mp_src" | sed -e '$d' -e "s|/tmp/master_topo_auth.json|$_r247/mta.json|g" > "$_r247/mp_l2.sh"
+  printf '\t\t\tfi\n' >> "$_r247/mp_l2.sh"
+  # Extract REAL get_mesh_peers_json node-branch (_m_same_snap=1 writer)
+  sed -n '/^get_mesh_peers_json() {$/,/^	\[ "\$role" = "controller" \]/p' "$auto_mesh" \
+    | sed -e '$d' \
+          -e "s|/tmp/master_topo_auth.json|$_r247/mta.json|g" \
+          -e "s|/tmp/master_ctrl_topo.json|$_r247/mct.json|g" \
+          -e "s|/tmp/master_topo_cache.json|$_r247/mtc.json|g" \
+          -e "s|/tmp/dd_topo_hwm|$_r247/hwm|g" \
+          -e "s|/tmp/\.dd_mtopo|$_r247/.dd_mtopo|g" \
+          -e "s|/www/mesh_ctrl_topo.json|$_r247/www_mct.json|g" \
+    > "$_r247/gpj_node.sh"
+  printf '}\n' >> "$_r247/gpj_node.sh"
+
+  cat <<'EOF_R247' > "$_r247/run.sh"
+set -eu
+TDIR="$1"
+. "$TDIR/fn.sh"
+. "$TDIR/gpj_node.sh"
+CFG_KEY="ClusterKey#2026!R247"
+CFG_SSID="DOANDUY_MESH"
+DEFAULT_MESH_KEY="DoanduyMesh@2026!Sec"
+CFG_RELAY_AP=1
+MAX_MESH_TIER=5
+_mesh_topo_kfp() { echo "aabbccddeeff0011"; }
+_mesh_topo_sig() { echo "aabbccddeeff0011"; }
+_mesh_topo_hwm_file() { echo "$TDIR/hwm_ts"; }
+_mesh_mono_uptime_int() { echo "${FAKE_NM:-200}"; }
+_mesh_sync_ctrl_marp() { :; }
+_mesh_sync_node_ctrl_umtu() { :; }
+_mesh_fetch_cluster_mwan_cache() { :; }
+get_upstream_gateway() { echo "192.168.1.1"; }
+get_node_ip() { echo "192.168.1.10"; }
+_mesh_uci_get_committed() { echo "${FAKE_STA_SSID:-DOANDUY_MESH_R}"; }
+_mesh_get_live_direct_child_macs() { printf '%s\n' "${FAKE_LIVE_MAC:-02:11:22:33:44:14}"; return 0; }
+json_esc() { printf '%s' "$1"; }
+_calc_mesh_tq() { echo 200; }
+ping() { return 0; }
+fetch_http_fast() { printf '%s' "${FAKE_HTTP:-}"; }
+jsonfilter() {
+  local _src="" _expr="" _has_i=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -i) _src=$(cat "$2" 2>/dev/null || true); _has_i=1; shift 2 ;;
+      -e) _expr="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  [ "$_has_i" -eq 1 ] || _src=$(cat 2>/dev/null || true)
+  case "$_expr" in
+    @.role) printf '%s' "$_src" | sed -n 's/.*"role"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.mesh_ssid) printf '%s' "$_src" | sed -n 's/.*"mesh_ssid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.master_ip) printf '%s' "$_src" | sed -n 's/.*"master_ip"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.gw) printf '%s' "$_src" | sed -n 's/.*"gw"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.ssid) printf '%s' "$_src" | sed -n 's/.*"ssid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.kfp) printf '%s' "$_src" | sed -n 's/.*"kfp"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.sig) printf '%s' "$_src" | sed -n 's/.*"sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.topo_sig) printf '%s' "$_src" | sed -n 's/.*"topo_sig"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
+    @.routed_incomplete) printf '%s' "$_src" | sed -n 's/.*"routed_incomplete"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' ;;
+    @.ts) printf '%s' "$_src" | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.peer_count) printf '%s' "$_src" | sed -n 's/.*"peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.authorized_peer_count) printf '%s' "$_src" | sed -n 's/.*"authorized_peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    *) : ;;
+  esac
+}
+
+# 1) _mesh_relay_auth_sig 12-arg backward compat vs 13-arg sta_mac binding
+_s12=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.1.14" "AA:00:00:00:00:14" "1798000000" "n1" "" "true" "DE:00:00:00:00:10" "2" "false")
+_s12e=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.1.14" "AA:00:00:00:00:14" "1798000000" "n1" "" "true" "DE:00:00:00:00:10" "2" "false" "")
+_s13=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.1.14" "AA:00:00:00:00:14" "1798000000" "n1" "" "true" "DE:00:00:00:00:10" "2" "false" "02:11:22:33:44:14")
+_s13b=$(_mesh_relay_auth_sig "$CFG_KEY" "$CFG_SSID" "node" "192.168.1.14" "AA:00:00:00:00:14" "1798000000" "n1" "" "true" "DE:00:00:00:00:10" "2" "false" "02:11:22:33:44:99")
+[ "${#_s12}" -eq 64 ] || exit 1
+[ "$_s12" = "$_s12e" ] || exit 1
+[ "$_s13" != "$_s12" ] || exit 1
+[ "$_s13" != "$_s13b" ] || exit 1
+
+if lua -e 'require("cjson.safe")' 2>/dev/null; then
+  # 2) REAL Controller emit -> ALL 3 REAL consumers:
+  # Case A: B(.12).sta_mac collides with A(.14).mac (02:00:00:00:00:14) -> routed_incomplete=true, B sta_mac="", A mac_ambig=true, ALL 3 consumers reject!
+  _run_ctrl_emit() {
+    _claimed_mac_owner=" "; _ambig_macs=" "; _routed_inc="false"; _cip_to_aip_map=" "; peer_list=""; peer_count=0; auth_peer_count=0; _peer_tq_map=" "
+    _tmp_tn_out="$TDIR/tn.out"; _tmp_catt="$TDIR/catt.out"; : > "$_tmp_catt"
+    printf '%s\n' "$1" > "$_tmp_tn_out"
+    . "$TDIR/ctrl_emit.sh"
+  }
+  _run_ctrl_emit "$(printf '192.168.1.10|192.168.1.1|02:00:00:00:00:10|02:11:22:33:44:10|n10|m10|DE:00:00:00:00:10|-40 dBm|1|0|true|220\n192.168.1.14|192.168.1.10|02:00:00:00:00:14|02:11:22:33:44:14|n14|m14||-45 dBm|2|0|false|200\n192.168.1.12|192.168.1.1|02:00:00:00:00:12|02:00:00:00:00:14|n12|m12||-42 dBm|1|0|false|210')"
+  [ "$_routed_inc" = "true" ] || exit 1
+  printf '%s' "$peer_list" | grep -q '"ip":"192.168.1.12".*"sta_mac":""' || exit 1
+  printf '%s' "$peer_list" | grep -q '"ip":"192.168.1.14".*"mac_ambig":true' || exit 1
+  printf '{"mono":190,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1798000000,"kfp":"aabbccddeeff0011","sig":"00","routed_incomplete":%s,"peers":[%s]}\n' "$_routed_inc" "$peer_list" > "$TDIR/mta.json"
+  # 2a) Guard rejects
+  _ga=$(FAKE_NM=200 FAKE_LIVE_MAC="02:00:00:00:00:14" _mesh_get_scan_descendant_guard)
+  printf '%s\n' "$_ga" | grep -qx '__DENY_RELAY__' || exit 1
+  # 2b) REAL refresh_status_cache L2 block rejects
+  _ni_cinc="false"; up_gw="192.168.1.1"; lip="192.168.1.10"; _l2_cmacs="02:00:00:00:00:14"; FAKE_NM=200
+  . "$TDIR/rsc_l2.sh"
+  [ "$_ni_cinc" = "true" ] || exit 1
+  # 2c) REAL mesh_probe LIVE_ST block (IS_L2=1, even with d.children containing the MAC!) rejects
+  _live_st_ok=1; _live_st_err=0; _live_st_macs="02:00:00:00:00:14,"; _key="$CFG_KEY"; _ssid="$CFG_SSID"; _ip="192.168.1.10"; _cinc="false"
+  _info_raw='{"children":[{"mac":"02:00:00:00:00:14"}]}'
+  mkdir -p "$TDIR/bin"
+  cat > "$TDIR/bin/cut" <<'EOC'
+#!/bin/sh
+if [ "${2:-}" = "/proc/uptime" ]; then echo 200; else exec /usr/bin/cut "$@"; fi
+EOC
+  cat > "$TDIR/bin/uci" <<'EOC'
+#!/bin/sh
+case "$*" in *network.lan.gateway*) echo 192.168.1.1 ;; *network.mesh_uplink.ipaddr*) echo 172.31.253.10 ;; *) exit 1 ;; esac
+EOC
+  chmod +x "$TDIR/bin/cut" "$TDIR/bin/uci"
+  PATH="$TDIR/bin:$PATH" . "$TDIR/mp_l2.sh"
+  [ "$_cinc" = "true" ] || exit 1
+
+  # Case A2: Same colliding topology (A.mac ambiguous, A.sta_mac=02:11:22:33:44:14 unique) -> both completeness signers ACCEPT clean STA MAC while guard still denies!
+  _ga2=$(FAKE_NM=200 FAKE_LIVE_MAC="02:11:22:33:44:14" _mesh_get_scan_descendant_guard)
+  printf '%s\n' "$_ga2" | grep -qx '__DENY_RELAY__' || exit 1
+  _ni_cinc="false"; _l2_cmacs="02:11:22:33:44:14"; FAKE_NM=200
+  . "$TDIR/rsc_l2.sh"
+  [ "$_ni_cinc" = "false" ] || exit 1
+  _live_st_macs="02:11:22:33:44:14,"; _cinc="false"; _info_raw='{"children":[]}'
+  PATH="$TDIR/bin:$PATH" . "$TDIR/mp_l2.sh"
+  [ "$_cinc" = "false" ] || exit 1
+
+  # Case B: Non-colliding direct child (sta_mac != mac) -> ALL 3 REAL consumers ACCEPT!
+  _run_ctrl_emit "$(printf '192.168.1.10|192.168.1.1|02:00:00:00:00:10|02:11:22:33:44:10|n10|m10|DE:00:00:00:00:10|-40 dBm|1|0|true|220\n192.168.1.14|192.168.1.10|02:00:00:00:00:14|02:11:22:33:44:14|n14|m14||-45 dBm|2|0|false|200')"
+  [ "$_routed_inc" = "false" ] || exit 1
+  printf '{"mono":190,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1798000000,"kfp":"aabbccddeeff0011","sig":"00","routed_incomplete":%s,"peers":[%s]}\n' "$_routed_inc" "$peer_list" > "$TDIR/mta.json"
+  _gb=$(FAKE_NM=200 FAKE_LIVE_MAC="02:11:22:33:44:14" _mesh_get_scan_descendant_guard)
+  ! printf '%s\n' "$_gb" | grep -qx '__DENY_RELAY__' || exit 1
+  _ni_cinc="false"; _l2_cmacs="02:11:22:33:44:14"; FAKE_NM=200
+  . "$TDIR/rsc_l2.sh"
+  [ "$_ni_cinc" = "false" ] || exit 1
+  _live_st_macs="02:11:22:33:44:14,"; _cinc="false"; _info_raw='{"children":[]}'
+  PATH="$TDIR/bin:$PATH" . "$TDIR/mp_l2.sh"
+  [ "$_cinc" = "false" ] || exit 1
+
+  # Case C: Cross-branch sta_mac (valid, parent_ip != self) -> guard rejects
+  printf '{"mono":190,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1798000000,"kfp":"aabbccddeeff0011","sig":"00","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","parent_ip":"192.168.1.1","mac":"02:00:00:00:00:10","sta_mac":"02:11:22:33:44:10","mesh_bssid":"DE:00:00:00:00:10","tier_depth":1,"relay_ap":true},{"ip":"192.168.1.14","parent_ip":"192.168.1.1","mac":"02:00:00:00:00:14","sta_mac":"02:11:22:33:44:14","mesh_bssid":"","tier_depth":2,"relay_ap":false}]}\n' > "$TDIR/mta.json"
+  _gc=$(FAKE_NM=200 FAKE_LIVE_MAC="02:11:22:33:44:14" _mesh_get_scan_descendant_guard)
+  printf '%s\n' "$_gc" | grep -qx '__DENY_RELAY__' || exit 1
+
+  # 3) REAL get_mesh_peers_json node-branch _m_same_snap=1 writer tests
+  _now_ts=$(date +%s)
+  _same_mtopo=$(printf '{\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10","tier_depth":3}]\n}\n' "$_now_ts")
+  mkdir -p "$TDIR/hwm"
+  printf '%s\n' "$_now_ts" > "$TDIR/hwm_ts"
+  # 3a) Valid refresh within first_mono + 180 -> updates mono=250, preserves first_mono=100
+  printf '{"mono":190,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":%s,"kfp":"aabbccddeeff0011","sig":"aabbccddeeff0011","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","tier_depth":3}]}\n' "$_now_ts" > "$TDIR/mta.json"
+  FAKE_NM=250 FAKE_HTTP="$_same_mtopo" get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+  grep -q '"mono":250,"first_mono":100,' "$TDIR/mta.json" || exit 1
+  # 3b) Beyond first_mono + 180 (nm=285) -> MUST NOT refresh mono
+  FAKE_NM=285 FAKE_HTTP="$_same_mtopo" get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+  grep -q '"mono":250,"first_mono":100,' "$TDIR/mta.json" || exit 1
+  # 3c) Malformed mono=190.5 or first_mono="bad" -> writer MUST NOT launder into valid cache!
+  for _bad_w in \
+    "{\"mono\":190.5,\"first_mono\":100,\"gw\":\"192.168.1.1\",\"up_gw\":\"192.168.1.1\",\"ssid\":\"DOANDUY_MESH\",\"ts\":${_now_ts},\"kfp\":\"aabbccddeeff0011\",\"sig\":\"aabbccddeeff0011\",\"routed_incomplete\":false,\"peers\":[{\"ip\":\"192.168.1.10\",\"tier_depth\":3}]}" \
+    "{\"mono\":190,\"first_mono\":\"bad\",\"gw\":\"192.168.1.1\",\"up_gw\":\"192.168.1.1\",\"ssid\":\"DOANDUY_MESH\",\"ts\":${_now_ts},\"kfp\":\"aabbccddeeff0011\",\"sig\":\"aabbccddeeff0011\",\"routed_incomplete\":false,\"peers\":[{\"ip\":\"192.168.1.10\",\"tier_depth\":3}]}"; do
+    printf '%s\n' "$_bad_w" > "$TDIR/mta.json"
+    FAKE_NM=210 FAKE_HTTP="$_same_mtopo" get_mesh_peers_json node 192.168.1.10 "" >/dev/null
+    ! grep -q '"mono":210,' "$TDIR/mta.json" || exit 1
+    if FAKE_NM=210 _mesh_auth_lookup_self_tier 192.168.1.1 192.168.1.10 5 >/dev/null 2>&1; then exit 1; fi
+  done
+
+  # 4) Independent TTL90 vs first_mono<=180 checks
+  printf '{"mono":250,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1798000000,"kfp":"aabbccddeeff0011","sig":"00","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","tier_depth":3}]}\n' > "$TDIR/mta.json"
+  [ "$(FAKE_NM=280 _mesh_auth_lookup_self_tier 192.168.1.1 192.168.1.10 5)" = "3" ] || exit 1
+  if FAKE_NM=281 _mesh_auth_lookup_self_tier 192.168.1.1 192.168.1.10 5 >/dev/null 2>&1; then exit 1; fi
+  printf '{"mono":150,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1798000000,"kfp":"aabbccddeeff0011","sig":"00","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","tier_depth":3}]}\n' > "$TDIR/mta.json"
+  if FAKE_NM=241 _mesh_auth_lookup_self_tier 192.168.1.1 192.168.1.10 5 >/dev/null 2>&1; then exit 1; fi
+
+  # 5) ensure_node_relay_ap() cold-start fetches OUTSIDE MESH_RELAY_LOCK (verified via independent FD 9)
+  rm -f "$TDIR/mta.json" "$TDIR/calls.log"
+  printf '3\n' > "$TDIR/td"
+  get_mesh_cfg() { :; }
+  get_mesh_peers_json() {
+    ( flock -n 9 ) 9>>"$TDIR/rlk" || exit 1
+    printf 'FETCH:%s:%s\n' "$1" "$2" >> "$TDIR/calls.log"
+    printf '{"mono":200,"first_mono":200,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":1798000000,"kfp":"aabbccddeeff0011","sig":"00","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","tier_depth":3}]}\n' > "$TDIR/mta.json"
+  }
+  _ensure_node_relay_ap_locked() {
+    if ( flock -n 9 ) 9>>"$TDIR/rlk"; then exit 1; fi
+    printf 'LOCKED:%s:%s\n' "$1" "$(FAKE_NM=200 _mesh_auth_lookup_self_tier 192.168.1.1 192.168.1.10 5)" >> "$TDIR/calls.log"
+  }
+  FAKE_NM=200 ensure_node_relay_ap
+  [ "$(cat "$TDIR/calls.log")" = "$(printf 'FETCH:node:192.168.1.10\nLOCKED:1:3')" ] || exit 1
+fi
+EOF_R247
+  busybox ash -e "$_r247/run.sh" "$_r247"
+  dash -e "$_r247/run.sh" "$_r247"
+)
+echo "r247 sta_mac & tier_gate regression checks passed."

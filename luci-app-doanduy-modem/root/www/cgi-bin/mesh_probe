@@ -443,6 +443,15 @@ if [ "$_role" = "node" ]; then
 				fi
 			done
 		fi
+		_sta_mac=""
+		if [ -n "$_sta_if" ] && [ -r "/sys/class/net/${_sta_if}/address" ]; then
+			_sta_mac=$(tr 'a-z' 'A-Z' < "/sys/class/net/${_sta_if}/address" 2>/dev/null | tr -d ' \t\r\n' || true)
+			case "$_sta_mac" in
+				[0-9A-F][02468ACE]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F]:[0-9A-F][0-9A-F])
+					case "$_sta_mac" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) _sta_mac="" ;; esac ;;
+				*) _sta_mac="" ;;
+			esac
+		fi
 		_live_ub=""
 		if [ -n "$_sta_if" ] && [ -d "/sys/class/net/${_sta_if}" ]; then
 			case "$_sta_if" in
@@ -603,30 +612,86 @@ if [ "$_role" = "node" ] && [ "$_cinc" = "false" ]; then
 		elif [ -n "$(printf '%s' "$_live_st_macs" | tr -d ', \t\r\n')" ]; then
 			_kfp_p=$(printf 'ddmesh-kfp|%s' "$_key" | sha256sum 2>/dev/null | awk '{print substr($1,1,16)}')
 			_mono_p=$(cut -d. -f1 /proc/uptime 2>/dev/null | tr -cd '0-9')
+			_svc_m_p=$(cat /tmp/doanduy_mesh_svc_mode 2>/dev/null || true)
+			_is_l2_p=0
+			if [ "$_svc_m_p" = "l2_node" ] || [ -d /sys/class/net/dd_l2_tun ]; then
+				_is_l2_p=1
+			elif [ "$_svc_m_p" != "l3_node" ]; then
+				_lgw_p=$(uci -q get network.lan.gateway 2>/dev/null | cut -d/ -f1 || true)
+				_uip_p=$(uci -q get network.mesh_uplink.ipaddr 2>/dev/null | cut -d/ -f1 || true)
+				case "$_uip_p" in 172.31.253.*) [ -n "$_lgw_p" ] && _is_l2_p=1 ;; esac
+			fi
+			_exp_gw_p=""
+			if [ "$_is_l2_p" = "1" ]; then
+				_exp_gw_p=$(uci -q get network.lan.gateway 2>/dev/null | cut -d/ -f1 || true)
+				[ -n "$_exp_gw_p" ] || _exp_gw_p=$(uci -q get doanduy_mesh.mesh.master_lan_ip 2>/dev/null | cut -d/ -f1 || true)
+				[ -n "$_exp_gw_p" ] || _exp_gw_p="192.168.1.1"
+			else
+				_exp_gw_p=$(ip -4 route show default 2>/dev/null | awk '/default via/{print $3; exit}' || true)
+				[ -n "$_exp_gw_p" ] || _exp_gw_p=$(uci -q get doanduy_mesh.mesh.master_lan_ip 2>/dev/null | cut -d/ -f1 || true)
+				[ -n "$_exp_gw_p" ] || _exp_gw_p=$(uci -q get network.lan.gateway 2>/dev/null | cut -d/ -f1 || true)
+			fi
 			if command -v lua >/dev/null 2>&1; then
-				if ! printf '%s' "$_info_raw" | LIVE_ST="$_live_st_macs" EXP_KFP="$_kfp_p" EXP_SSID="$_ssid" NOW_M="${_mono_p:-0}" lua -e '
+				if ! printf '%s' "$_info_raw" | LIVE_ST="$_live_st_macs" EXP_KFP="$_kfp_p" EXP_SSID="$_ssid" EXP_GW="$_exp_gw_p" IS_L2="$_is_l2_p" SELF_IP="$_ip" NOW_M="${_mono_p:-0}" lua -e '
 					local ok,c=pcall(require,"cjson.safe"); if not ok then os.exit(1) end
 					local d=c.decode(io.read("*a") or "")
 					if type(d)~="table" then os.exit(1) end
-					local have={}
-					if type(d.children)=="table" then
+					local function vum(v)
+						if type(v)~="string" or #v~=17 then return nil end
+						local u=v:upper()
+						if u:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and u~="00:00:00:00:00:00" and u~="FF:FF:FF:FF:FF:FF" then
+							local fb=tonumber(u:sub(2,2),16); if fb and (fb%2)==0 then return u end
+						end
+						return nil
+					end
+					local is_l2=(os.getenv("IS_L2")=="1")
+					local exp_gw=os.getenv("EXP_GW") or ""
+					local have,owner,ambig={},{},{}
+					if not is_l2 and type(d.children)=="table" then
 						for _,ch in ipairs(d.children) do
-							if type(ch)=="table" and type(ch.mac)=="string" then have[ch.mac:upper()]=true end
+							if type(ch)=="table" then
+								local cm=vum(ch.mac); if cm then have[cm]=true end
+							end
 						end
 					end
+					local sip=os.getenv("SELF_IP") or ""
 					local f=io.open("/tmp/master_topo_auth.json","r")
 					if f then
 						local td=c.decode(f:read("*a") or ""); f:close()
-						local nm=tonumber(os.getenv("NOW_M")) or 0
-						if type(td)=="table" and type(td.peers)=="table" and td.kfp==os.getenv("EXP_KFP") and td.ssid==os.getenv("EXP_SSID") and type(td.mono)=="number" and nm>=td.mono and (nm-td.mono)<=90 then
+						local nm=tonumber(os.getenv("NOW_M"))
+						local am=(type(td)=="table" and type(td.mono)=="number" and td.mono==math.floor(td.mono)) and td.mono or nil
+						local fm=nil
+						if type(td)=="table" then
+							if td.first_mono==nil then fm=am
+							elseif type(td.first_mono)=="number" and td.first_mono==math.floor(td.first_mono) then fm=td.first_mono end
+						end
+						local gw_ok=(#exp_gw>0 and (td.gw==exp_gw or td.up_gw==exp_gw))
+						if type(td)=="table" and type(td.peers)=="table" and gw_ok and td.kfp==os.getenv("EXP_KFP") and td.ssid==os.getenv("EXP_SSID") and nm and am and fm and fm<=am and am<=nm and (nm-am)<=90 and (nm-fm)<=180 then
+							local self_ids={[sip]=true}
 							for _,p in ipairs(td.peers) do
-								if type(p)=="table" and type(p.mac)=="string" then have[p.mac:upper()]=true end
+								if type(p)=="table" and (p.ip==sip or p.real_ip==sip) then
+									if p.ip then self_ids[p.ip]=true end
+									if type(p.real_ip)=="string" and #p.real_ip>0 then self_ids[p.real_ip]=true end
+								end
+							end
+							for _,p in ipairs(td.peers) do
+								if type(p)=="table" and p.ip then
+									local p_amb=(p.mac_ambig~=nil and p.mac_ambig~=false)
+									local is_dir=(type(p.parent_ip)=="string" and self_ids[p.parent_ip]==true)
+									for i,rawm in ipairs({p.mac, p.sta_mac}) do
+										local mu=vum(rawm)
+										if mu then
+											if (i==1 and p_amb) or (owner[mu] and owner[mu]~=p.ip) then ambig[mu]=true; have[mu]=nil
+											elseif not ambig[mu] then owner[mu]=p.ip; if is_dir then have[mu]=true end end
+										end
+									end
+								end
 							end
 						end
 					end
 					for m in (os.getenv("LIVE_ST") or ""):gmatch("[^,]+") do
 						m=m:upper()
-						if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and not have[m] then os.exit(1) end
+						if m:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") and (ambig[m] or not have[m]) then os.exit(1) end
 					end
 					os.exit(0)
 				' 2>/dev/null; then
@@ -641,7 +706,9 @@ fi
 if [ "$_rel_locked" = "1" ] && [ "$_info_fresh" = "1" ] && [ -n "$_cinc" ] && { [ "$_role" != "node" ] || [ "$_has_sta" != "1" ] || [ -n "$_ubssid" ]; } && command -v lua >/dev/null 2>&1 && command -v sha256sum >/dev/null 2>&1; then
 	_rh_tmp=$(umask 077 && mktemp /tmp/.dd_rhm.XXXXXX 2>/dev/null || true)
 	if [ -n "$_rh_tmp" ] && [ -f "$_rh_tmp" ] && [ ! -L "$_rh_tmp" ]; then
-		_rel_auth=$(HMAC_KEY="$_key" HMAC_MSG="ddmesh-rel-v3|${_ssid}|${_role}|${_ip}|${_mac}|${_ts}|${_nonce}|${_mbssid}|${_reloff}|${_ubssid}|${_tier_depth:-1}|${_cinc}" HMAC_TMP="$_rh_tmp" lua -e '
+		_rel_msg="ddmesh-rel-v3|${_ssid}|${_role}|${_ip}|${_mac}|${_ts}|${_nonce}|${_mbssid}|${_reloff}|${_ubssid}|${_tier_depth:-1}|${_cinc}"
+		[ -n "${_sta_mac:-}" ] && _rel_msg="${_rel_msg}|${_sta_mac}"
+		_rel_auth=$(HMAC_KEY="$_key" HMAC_MSG="$_rel_msg" HMAC_TMP="$_rh_tmp" lua -e '
 			local k=os.getenv("HMAC_KEY") or ""
 			local m=os.getenv("HMAC_MSG") or ""
 			local tf=os.getenv("HMAC_TMP") or ""
@@ -736,10 +803,11 @@ if command -v ucode >/dev/null 2>&1; then
 		else if (ARGV[13] == "false") d.children_incomplete = false;
 		d.temp_master = (ARGV[14] == "true");
 		d.root_bssid = ARGV[15];
+		d.sta_mac = ARGV[16] || "";
 		print(sprintf("%J", d));
-	' "$_ts" "$_nonce" "$_auth" "$_mono_up" "$_boot_id" "$_tier_depth" "$_ancestors" "$_donor_en" "$_donor_slot" "$_mbssid" "$_reloff" "$_rel_auth" "$_ubssid" "$_cinc" "$_temp_master" "$_root_bssid" 2>/dev/null
+	' "$_ts" "$_nonce" "$_auth" "$_mono_up" "$_boot_id" "$_tier_depth" "$_ancestors" "$_donor_en" "$_donor_slot" "$_mbssid" "$_reloff" "$_rel_auth" "$_ubssid" "$_cinc" "$_temp_master" "$_root_bssid" "${_sta_mac:-}" 2>/dev/null
 elif command -v lua >/dev/null 2>&1; then
-	printf '%s' "$_info_raw" | P_TS="${_ts:-0}" P_NONCE="$_nonce" P_AUTH="$_auth" P_MONO="${_mono_up:-0}" P_BID="$_boot_id" P_TD="${_tier_depth:-1}" P_ANC="$_ancestors" P_DEN="$_donor_en" P_DSL="$_donor_slot" P_MB="$_mbssid" P_ROFF="$_reloff" P_RA="$_rel_auth" P_UB="$_ubssid" P_CINC="$_cinc" P_TM="$_temp_master" P_RB="$_root_bssid" lua -e '
+	printf '%s' "$_info_raw" | P_TS="${_ts:-0}" P_NONCE="$_nonce" P_AUTH="$_auth" P_MONO="${_mono_up:-0}" P_BID="$_boot_id" P_TD="${_tier_depth:-1}" P_ANC="$_ancestors" P_DEN="$_donor_en" P_DSL="$_donor_slot" P_MB="$_mbssid" P_ROFF="$_reloff" P_RA="$_rel_auth" P_UB="$_ubssid" P_CINC="$_cinc" P_TM="$_temp_master" P_RB="$_root_bssid" P_SM="${_sta_mac:-}" lua -e '
 		local ok,c=pcall(require,"cjson.safe"); if not ok then os.exit(1) end
 		local d=c.decode(io.read("*a") or "{}")
 		if type(d)~="table" then d={} end
@@ -761,6 +829,7 @@ elif command -v lua >/dev/null 2>&1; then
 		if ci=="true" then d.children_incomplete=true elseif ci=="false" then d.children_incomplete=false end
 		d.temp_master=(os.getenv("P_TM")=="true")
 		d.root_bssid=os.getenv("P_RB") or ""
+		d.sta_mac=os.getenv("P_SM") or ""
 		local empty_ch=(type(d.children)~="table" or #d.children==0)
 		if empty_ch then d.children=nil end
 		local out=c.encode(d) or "{}"
@@ -768,9 +837,9 @@ elif command -v lua >/dev/null 2>&1; then
 			out=out:sub(1,-2)..((#out>2) and "," or "").."\"children\":[]}"
 		end
 		io.write(out.."\n")
-	' 2>/dev/null || printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","temp_master":%s,"root_bssid":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
-		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_temp_master" "$_root_bssid" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
+	' 2>/dev/null || printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","sta_mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","temp_master":%s,"root_bssid":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
+		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "${_sta_mac:-}" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_temp_master" "$_root_bssid" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
 else
-	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","temp_master":%s,"root_bssid":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
-		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_temp_master" "$_root_bssid" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
+	printf '{"role":"%s","ip":"%s","lan_subnet":"%s","host_routes":"%s","mac":"%s","sta_mac":"%s","mesh_bssid":"%s","uplink_bssid":"%s","relay_ap_off":%s,"relay_auth":"%s","temp_master":%s,"root_bssid":"%s","ts":%s,"nonce":"%s","mesh_auth":"%s","mono_uptime":%s,"boot_id":"%s","tier_depth":%s,"ancestor_ids":"%s","donor_uplink":%s,"donor_slot_id":%s,"children":[]}\n' \
+		"$_role" "$_ip" "$_sub" "$_hroutes" "$_mac" "${_sta_mac:-}" "$_mbssid" "$_ubssid" "$_reloff" "$_rel_auth" "$_temp_master" "$_root_bssid" "$_ts" "$_nonce" "$_auth" "${_mono_up:-0}" "$_boot_id" "${_tier_depth:-1}" "$_ancestors" "$([ "$_donor_en" = "1" ] && echo true || echo false)" "${_donor_slot:-0}"
 fi
