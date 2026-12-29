@@ -1,0 +1,24 @@
+--- a/.github/workflows/build-ipk.yml
++++ b/.github/workflows/build-ipk.yml
+@@ -537,8 +537,16 @@
+           APK_META=$("$APK_BIN" adbdump "$APK_FILE")
+-          printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*name:[[:space:]]*luci-app-doanduy-modem[[:space:]]*$'
+-          printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER}-r${PKG_REL}[[:space:]]*$"
+-          printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*user:[[:space:]]*root[[:space:]]*$'
+-          ! printf '%s\n' "$APK_META" | grep -Ev '^[[:space:]]*(user|group):[[:space:]]*root[[:space:]]*$' | grep -Eq '^[[:space:]]*(user|group):'
++          # Avoid SIGPIPE under pipefail when grep -q matches before adbdump is drained.
++          grep -Eq '^[[:space:]]*name:[[:space:]]*luci-app-doanduy-modem[[:space:]]*$' <<< "$APK_META"
++          grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER//./\\.}-r${PKG_REL}[[:space:]]*$" <<< "$APK_META"
++          grep -Eq '^[[:space:]]*user:[[:space:]]*root[[:space:]]*$' <<< "$APK_META"
++          awk '
++            /^[[:space:]]*(user|group):/ && !/^[[:space:]]*(user|group):[[:space:]]*root[[:space:]]*$/ { exit 1 }
++          ' <<< "$APK_META"
+           for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 tc-tiny kmod-gre kmod-sched-cake; do
+-            printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*-[[:space:]]*${req_dep}[[:space:]]*$"
++            awk -v dep="$req_dep" '
++              /^  depends:/ { deps = 1; next }
++              /^[^ ]|^  [^ ]/ { deps = 0 }
++              deps && /^    - / && NF == 2 && $2 == dep { found = 1 }
++              END { exit !found }
++            ' <<< "$APK_META"
+           done
