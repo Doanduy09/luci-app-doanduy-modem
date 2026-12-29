@@ -997,7 +997,7 @@ estimate_hw_prior_mbps() {
     kind="$1"; dev="$2"
     case "$kind" in
         5g_modem) echo "300" ;;
-        mesh_donor) echo "80" ;;
+        mesh_donor) echo "180" ;;
         wifi_sta)
             br=""
             if command -v iwinfo >/dev/null 2>&1; then
@@ -5396,7 +5396,7 @@ update_passive_throughput_and_weights() {
         _prev_psig=$(cat "$RUN_DIR/wan_${idx}.path_sig" 2>/dev/null || true)
         if [ "$_prev_psig" != "$_path_sig" ]; then
             echo "$_path_sig" > "$RUN_DIR/wan_${idx}.path_sig"
-            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.base_rtt" 2>/dev/null || true
+            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" 2>/dev/null || true
         fi
 
         # 1) Real-throughput EWMA on fast tick windows (>=15 Mbps loaded intervals)
@@ -5459,6 +5459,19 @@ update_passive_throughput_and_weights() {
             fi
         elif [ "$wkind" = "mesh_donor" ] && [ "$peak_mbps" -ge 15 ] && [ "$peak_hits" -ge 2 ]; then
             cap_mbps="$peak_mbps"
+            _df_f="$RUN_DIR/wan_${idx}.donor_floor_active"
+            if [ "$cong_flag" = "1" ] || [ "$peak_hits" -ge 12 ] || [ "$peak_mbps" -ge 150 ]; then
+                rm -f "$_df_f" 2>/dev/null || true
+            elif [ "$peak_mbps" -ge 60 ] && [ "$peak_mbps" -lt "$prior_mbps" ]; then
+                cur_share=$(cat "$RUN_DIR/wan_${idx}.target_share_pct" 2>/dev/null || echo 100)
+                is_uint "$cur_share" || cur_share=100
+                if [ -f "$_df_f" ] || [ "$cur_share" -lt 35 ]; then
+                    echo "1" > "$_df_f"
+                    [ "$cap_mbps" -lt 150 ] && cap_mbps=150
+                fi
+            else
+                rm -f "$_df_f" 2>/dev/null || true
+            fi
             [ "$cap_mbps" -lt 20 ] && cap_mbps=20
             wsrc="passive_peak"
         elif [ "$peak_mbps" -ge 40 ] || { [ "$peak_mbps" -ge 15 ] && { [ $((peak_mbps * 100)) -gt $((prior_mbps * 120)) ] || [ "$peak_hits" -ge 4 ]; }; }; then
