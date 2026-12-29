@@ -5396,7 +5396,7 @@ update_passive_throughput_and_weights() {
         _prev_psig=$(cat "$RUN_DIR/wan_${idx}.path_sig" 2>/dev/null || true)
         if [ "$_prev_psig" != "$_path_sig" ]; then
             echo "$_path_sig" > "$RUN_DIR/wan_${idx}.path_sig"
-            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" 2>/dev/null || true
+            rm -f "$RUN_DIR/wan_${idx}.peak_mbps" "$RUN_DIR/wan_${idx}.peak_hits" "$RUN_DIR/wan_${idx}.cong_since" "$RUN_DIR/wan_${idx}.base_rtt" "$RUN_DIR/wan_${idx}.donor_floor_active" "$RUN_DIR/wan_${idx}.donor_floor_cooldown_until" 2>/dev/null || true
         fi
 
         # 1) Real-throughput EWMA on fast tick windows (>=15 Mbps loaded intervals)
@@ -5449,6 +5449,14 @@ update_passive_throughput_and_weights() {
         bench_mbps=$(get_wan_bench_mbps "$iface" "${dev}|${gw4}")
         cap_mbps="$prior_mbps"
         wsrc="hw_prior"
+        _df_f="$RUN_DIR/wan_${idx}.donor_floor_active"
+        _df_cd="$RUN_DIR/wan_${idx}.donor_floor_cooldown_until"
+        if [ "$wkind" != "mesh_donor" ] || [ "$bench_mbps" -gt 0 ]; then
+            rm -f "$_df_f" "$_df_cd" 2>/dev/null || true
+        elif [ -f "$_df_f" ] && { [ "$peak_mbps" -lt 15 ] || [ "$peak_hits" -lt 2 ]; }; then
+            rm -f "$_df_f" 2>/dev/null || true
+            echo $((now_wt + 300)) > "$_df_cd"
+        fi
         if [ "$bench_mbps" -gt 0 ]; then
             if [ "$peak_mbps" -ge 15 ] && [ $((peak_mbps * 100)) -gt $((bench_mbps * 120)) ]; then
                 cap_mbps="$peak_mbps"
@@ -5459,18 +5467,31 @@ update_passive_throughput_and_weights() {
             fi
         elif [ "$wkind" = "mesh_donor" ] && [ "$peak_mbps" -ge 15 ] && [ "$peak_hits" -ge 2 ]; then
             cap_mbps="$peak_mbps"
-            _df_f="$RUN_DIR/wan_${idx}.donor_floor_active"
-            if [ "$cong_flag" = "1" ] || [ "$peak_hits" -ge 12 ] || [ "$peak_mbps" -ge 150 ]; then
+            _floor_cap="$prior_mbps"
+            [ "$_floor_cap" -gt 150 ] && _floor_cap=150
+            [ "$_floor_cap" -lt 20 ] && _floor_cap=20
+            _df_cd_until=$(cat "$_df_cd" 2>/dev/null || echo 0)
+            is_uint "$_df_cd_until" || _df_cd_until=0
+            if [ "$cong_flag" = "1" ] || [ "$peak_mbps" -ge "$_floor_cap" ]; then
                 rm -f "$_df_f" 2>/dev/null || true
-            elif [ "$peak_mbps" -ge 60 ] && [ "$peak_mbps" -lt "$prior_mbps" ]; then
+                [ "$cong_flag" = "1" ] && echo $((now_wt + 300)) > "$_df_cd"
+            elif [ -f "$_df_f" ]; then
+                _df_meta=$(cat "$_df_f" 2>/dev/null || true)
+                _df_t0="${_df_meta%%|*}"
+                _df_h0="${_df_meta#*|}"
+                if is_uint "$_df_t0" && is_uint "$_df_h0" && [ "$now_wt" -ge "$_df_t0" ] && [ "$peak_hits" -ge "$_df_h0" ] && [ $((now_wt - _df_t0)) -lt 180 ] && [ $((peak_hits - _df_h0)) -lt 12 ] && [ "$peak_mbps" -ge 35 ]; then
+                    [ "$cap_mbps" -lt "$_floor_cap" ] && cap_mbps="$_floor_cap"
+                else
+                    rm -f "$_df_f" 2>/dev/null || true
+                    echo $((now_wt + 300)) > "$_df_cd"
+                fi
+            elif [ "$peak_mbps" -ge 35 ] && [ "$peak_mbps" -lt "$_floor_cap" ] && [ "$now_wt" -ge "$_df_cd_until" ]; then
                 cur_share=$(cat "$RUN_DIR/wan_${idx}.target_share_pct" 2>/dev/null || echo 100)
                 is_uint "$cur_share" || cur_share=100
-                if [ -f "$_df_f" ] || [ "$cur_share" -lt 35 ]; then
-                    echo "1" > "$_df_f"
-                    [ "$cap_mbps" -lt 150 ] && cap_mbps=150
+                if [ "$cur_share" -ge 5 ] && [ "$cur_share" -lt 35 ]; then
+                    printf '%s|%s\n' "$now_wt" "$peak_hits" > "$_df_f"
+                    [ "$cap_mbps" -lt "$_floor_cap" ] && cap_mbps="$_floor_cap"
                 fi
-            else
-                rm -f "$_df_f" 2>/dev/null || true
             fi
             [ "$cap_mbps" -lt 20 ] && cap_mbps=20
             wsrc="passive_peak"
