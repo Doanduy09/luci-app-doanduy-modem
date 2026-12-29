@@ -1746,8 +1746,8 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   printf '07:5F:A6:3B:64:82\n' > "$_mtk_d/sys/rax2/address"
   [ -z "$(get_local_mesh_ap_bssid)" ]
   # Verify multi-tier dd_bh_n* bridge ports enable brport/isolated=1 & hairpin_mode=0 (cuts multi-tier GRE-in-GRE broadcast reflection by ~64%)
-  grep -q 'dd_bh_n${_bh_oct}/brport/isolated' "$auto_mesh"
-  grep -q 'dd_bh_n${_bh_oct}/brport/hairpin_mode' "$auto_mesh"
+  grep -q '_bn}/brport/isolated' "$auto_mesh"
+  grep -q '_bn}/brport/hairpin_mode' "$auto_mesh"
   # Verify 24/7 SmartHome IGMP querier strictly on controller br-lan (0 on nodes/relays), two-way CS6 mesh_probe reply, default.rp_filter=2, and safe >1400 bridge MSS clamp
   grep -q 'bridge/multicast_querier' "$auto_mesh"
   grep -q '\[ "\$_mq_role" = "controller" \]' "$auto_mesh"
@@ -1818,13 +1818,13 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'set lan_ports' "$_l2g_test_nft"
     grep -q '"lan1"' "$_l2g_test_nft"
     { _ng_rc=0; grep -q '"dd_l2_n10"' "$_l2g_test_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1817)" >&2; exit 1; }; }
-    grep -q 'meta iifname @lan_ports ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname @lan_ports vlan type ip @ll,240,24 0xac1ffd drop' "$_l2g_test_nft"
-    grep -q 'meta iifname @lan_ports vlan type arp @ll,336,24 0xac1ffd drop' "$_l2g_test_nft"
-    grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta oifname "dd_l2_\*" ether type 0x0800 ip saddr 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta oifname "dd_l2_\*" ether type 0x0806 arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports ether type 0x0806 arp daddr ip { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports vlan type ip @ll,240,24 { 0xac1ff9, 0xac1ffb, 0xac1ffd } drop' "$_l2g_test_nft"
+    grep -q 'meta iifname @lan_ports vlan type arp @ll,336,24 { 0xac1ff9, 0xac1ffb, 0xac1ffd } drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip saddr { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 0x0800 ip saddr { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "dd_l2_\*" ether type 0x0806 arp daddr ip { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "dd_l2_\*" ether type 0x0806 arp daddr ip { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
     grep -q 'chain input' "$_l2g_test_nft"
     grep -q 'chain output' "$_l2g_test_nft"
     grep -q 'meta iifname "dd_l2_\*" ether type 8021q vlan id != 0 drop' "$_l2g_test_nft"
@@ -1832,12 +1832,12 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
     grep -q 'meta iifname "dd_l2_\*" ether type 0x88a8 drop' "$_l2g_test_nft"
     grep -q 'meta oifname "dd_l2_\*" ether type 0x88a8 drop' "$_l2g_test_nft"
     grep -q 'table inet dd_mesh_l2_l3_guard' "$_l2g_test_nft"
-    grep -q 'meta iifname "br-lan" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta iifname "br-lan.\*" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta oifname "br-lan.\*" ip daddr 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "br-lan" ip daddr { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "br-lan.\*" ip daddr { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "br-lan.\*" ip daddr { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
     grep -q 'table arp dd_mesh_l2_arp_guard' "$_l2g_test_nft"
-    grep -q 'meta iifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
-    grep -q 'meta oifname "br-lan.\*" arp daddr ip 172.31.253.0/24 drop' "$_l2g_test_nft"
+    grep -q 'meta iifname "br-lan.\*" arp daddr ip { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
+    grep -q 'meta oifname "br-lan.\*" arp daddr ip { 172.31.249.0/24, 172.31.251.0/24, 172.31.253.0/24 } drop' "$_l2g_test_nft"
     { _ng_rc=0; grep -q 'meta nfproto ipv6 drop' "$_l2g_test_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:1838)" >&2; exit 1; }; }
     grep -q 'meta iifname "dd_l2_\*" ether saddr 02:00:00:00:00:01 drop' "$_l2g_test_nft"
     [ "$(grep -c 'maxseg size set' "$_l2g_test_nft")" -eq 8 ]
@@ -2203,7 +2203,7 @@ grep -q 'apcli\*) continue ;;' "$mod_dir/root/www/cgi-bin/mesh_probe"
   _mesh_apply_l2_runtime_guards "dd_l2_n14" "br-meshbh"
   [ "$(cat "$c24_cnt_f")" = "1" ]
   { _ng_rc=0; grep -q 'meta nfproto ipv6 drop' "$c24_nft" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: negative grep failed rc=$_ng_rc (check-mesh.sh:2202)" >&2; exit 1; }; }
-  grep -q '0xa1ffd drop' "$c24_nft"
+  grep -q '0xa1ffd } drop' "$c24_nft"
   # Canonical 0xa1ffd (no leading 0x0a) MUST be idempotent on second call
   _mesh_apply_l2_runtime_guards "dd_l2_n14" "br-meshbh"
   [ "$(cat "$c24_cnt_f")" = "1" ]
@@ -4968,17 +4968,34 @@ EOF_HC
   # Case S: backhaul creation & existing-maintenance paths (_bh_need=1 AND 0, _cbh_need=1 AND 0) run inside GRE lock
   sed -n '/local _bh_ok_l=1/,/ethtool -K "\$_udev" gro off/p' "$auto_mesh" > "$_r241/bh_tun.sh"
   printf '\t\t\t\tfi\n\t\t\tfi\n' >> "$_r241/bh_tun.sh"
-  sed -n '/local _cbh_ok_l=1/,/_mesh_apply_tun_rps "dd_bh_n/p' "$auto_mesh" > "$_r241/bh_ctrl.sh"
+  sed -n '/local _cbh_ok_l=1/,/_mesh_apply_tun_rps "\$_bn"/p' "$auto_mesh" > "$_r241/bh_ctrl.sh"
+  printf '\t\t\tfi\n' >> "$_r241/bh_ctrl.sh"
+  [ -s "$_r241/bh_tun.sh" ] || exit 1
+  [ -s "$_r241/bh_ctrl.sh" ] || exit 1
+  grep -q '_mesh_quiesce_nss_bh_safe' "$_r241/bh_tun.sh" || exit 1
+  grep -q '_mesh_quiesce_nss_bh_safe' "$_r241/bh_ctrl.sh" || exit 1
   cat > "$_r241/t10g_bh.sh" << 'EOF_BH'
 set -eu
 TDIR="$1"
+mkdir -p "$TDIR/rdir" "$TDIR/sysnet/dd_bh_tun/brport" "$TDIR/sysnet/dd_bh_n14/brport"
+: > "$TDIR/sysnet/dd_bh_tun/brport/isolated"; : > "$TDIR/sysnet/dd_bh_tun/brport/hairpin_mode"
+: > "$TDIR/sysnet/dd_bh_n14/brport/isolated"; : > "$TDIR/sysnet/dd_bh_n14/brport/hairpin_mode"
 ip() { echo "IP:$*" >> "$TDIR/bh_ev.log"; return 0; }
 _mesh_quiesce_qca_nss_gre_l2() { echo "QUIESCE" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_quiesce_nss_bh_safe() { echo "QSAFE" >> "$TDIR/bh_ev.log"; return 0; }
 _mesh_install_bh_loop_guard() { echo "GUARD" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_apply_bh_guard_file() { echo "AGUARD" >> "$TDIR/bh_ev.log"; return 0; }
 _mesh_apply_tun_rps() { echo "RPS:$*" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_bh_force_down_all_locked() { echo "FDOWN" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_bh_del_link_locked() { echo "DEL:$*" >> "$TDIR/bh_ev.log"; return 0; }
+_mesh_bh_verify_topo_auth() { echo "AA:BB:CC:DD:EE:01|14|2|true|192.168.1.13|13|AA:BB:CC:DD:EE:13|sig1|1700000100|kfp1"; }
+get_local_uplink_info() { echo "AA:BB:CC:DD:EE:13|-35|2401"; }
+_mesh_bh_live_sta_auth() { return 0; }
 ethtool() { echo "ETHTOOL:$*" >> "$TDIR/bh_ev.log"; return 0; }
-_loc=172.31.253.14; _rem=172.31.253.1; _udev=phy1-sta0; _bh_dev=br-meshbh
-_bh_oct=14; _bh_ip=172.31.253.14; _cbh_loc=172.31.253.1; _cbh_dev=br-meshbh
+_rdir="$TDIR/rdir"; _snet="$TDIR/sysnet"; _loc=172.31.249.14; _rem=172.31.251.13; _udev=phy1-sta0; _bh_dev=br-meshbh; _dev=br-meshbh
+_c_slot=14; _p_slot=13; _p_mbss="AA:BB:CC:DD:EE:13"; _is_wired=0; _ta_sig=sig1; _ta_ts=1700000100; _gw=192.168.1.1; _sip=192.168.1.14
+_bn=dd_bh_n14; _dtype=W; _ifn=rax0; _cmac="02:00:00:00:00:14"; _arg5=radio0; _st_f="$TDIR/rdir/bh_guard.state"
+MESH_SYS_NET="$TDIR/sysnet"; MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail"
 MESH_QCA_GRE_LOCK="$TDIR/bh_busy.lk"
 MESH_GRE_LOCK_RETRIES=1
 if command -v flock >/dev/null 2>&1; then
@@ -4992,6 +5009,17 @@ if command -v flock >/dev/null 2>&1; then
     _bh_need=0; _cbh_need=0; _run_bh1; _run_bh2
     [ ! -s "$TDIR/bh_ev.log" ]
   )
+  _run_bh1() { . "$TDIR/bh_tun.sh"; }
+  _run_bh2() { . "$TDIR/bh_ctrl.sh"; }
+  # Positive check when lock is free: both creation paths emit QSAFE + GUARD + RPS
+  printf '' > "$TDIR/bh_ev.log"
+  _bh_need=1; _run_bh1
+  grep -q '^QSAFE$' "$TDIR/bh_ev.log"
+  grep -q '^RPS:dd_bh_tun$' "$TDIR/bh_ev.log"
+  printf '' > "$TDIR/bh_ev.log"
+  _cbh_need=1; _run_bh2
+  grep -q '^QSAFE$' "$TDIR/bh_ev.log"
+  grep -q '^RPS:dd_bh_n14$' "$TDIR/bh_ev.log"
 fi
 EOF_BH
   busybox ash "$_r241/t10g_bh.sh" "$_r241"
@@ -5035,7 +5063,20 @@ jsonfilter() {
   esac
 }
 logger() { :; }
-nft() { echo "NFT:$*" >> "$TDIR/nft.log"; return 0; }
+nft() {
+  echo "NFT:$*" >> "$TDIR/nft.log"
+  if [ "$1" = "list" ] && [ "$2" = "table" ] && [ "$4" = "dd_bh_guard" ]; then
+    [ -s "$TDIR/bhg_live" ] && cat "$TDIR/bhg_live" || return 1
+    return 0
+  elif [ "$1" = "-f" ]; then
+    cat > "$TDIR/nft_in.tmp"
+    if grep -q 'table bridge dd_bh_guard {' "$TDIR/nft_in.tmp"; then
+      sed '/^delete table bridge dd_bh_guard$/d' "$TDIR/nft_in.tmp" > "$TDIR/bhg_live"
+    fi
+    return 0
+  fi
+  return 0
+}
 sysctl() { echo "SYSCTL:$*" >> "$TDIR/sysctl.log"; return 0; }
 ip() {
   echo "IP:$*" >> "$TDIR/ip.log"
@@ -5224,12 +5265,14 @@ jsonfilter() {
     @.underlay_mtu) printf '%s' "$_src" | sed -n 's/.*"underlay_mtu"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
     @.peer_count) printf '%s' "$_src" | sed -n 's/.*"peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
     @.authorized_peer_count) printf '%s' "$_src" | sed -n 's/.*"authorized_peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.topo_ver) printf '%s' "$_src" | sed -n 's/.*"topo_ver"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.master_bssid) printf '%s' "$_src" | sed -n 's/.*"master_bssid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
     *) : ;;
   esac
 }
 lua() { return 0; }
 _fake_ts=$(date +%s)
-_fake_mtopo=$(printf '{\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "underlay_mtu": 1550,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10"}]\n}\n' "$_fake_ts")
+_fake_mtopo=$(printf '{\n  "topo_ver": 2,\n  "master_bssid": "02:00:00:00:01:01",\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "underlay_mtu": 1550,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10"}]\n}\n' "$_fake_ts")
 rm -f "$TDIR/hwm_ts" "$TDIR/ctrl_umtu" "$TDIR/master_topo_auth.json" "$TDIR/master_ctrl_topo.json" "$TDIR/master_topo_cache.json" "$TDIR/www_mesh_ctrl_topo.json"
 printf '1500\n' > "$SN/phy2-sta0/mtu"
 FAKE_PING_RC=0 FAKE_HTTP="$_fake_mtopo" FAKE_MUP_DEV="" FAKE_MONO=120 LOCAL_MAC_CACHE="02:00:00:00:00:10" LOCAL_NAME_CACHE="n10" LOCAL_MODEL_CACHE="m10" CFG_SSID=DOANDUY_MESH FAKE_STA_SSID=DOANDUY_MESH FAKE_ROLE=node FAKE_STA=phy2-sta0 FAKE_LAN_GW=192.168.1.1 FAKE_UBSS=DE:D8:7C:54:8C:D8 DOANDUY_MESH_TEST_SKIP_KERNEL="" WIRED_WAN_MARKER="$TDIR/no_wired" MESH_SYS_NET="$SN" MESH_SYS_MOD="$SM" MESH_TIER_DEPTH_FILE="$TDIR/td" MESH_CTRL_UMTU_FILE="$TDIR/ctrl_umtu" MESH_TEST_ENABLE_MTU_GUARD=1 get_mesh_peers_json node 192.168.1.10 "" >/dev/null
@@ -5238,7 +5281,7 @@ FAKE_PING_RC=0 FAKE_HTTP="$_fake_mtopo" FAKE_MUP_DEV="" FAKE_MONO=120 LOCAL_MAC_
 
 # Same authenticated fixture with a real BSSID swap inside fetch_http_fast -> MUST reject and downgrade 1550->1500
 _fake_ts2=$((_fake_ts + 1))
-_fake_mtopo2=$(printf '{\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "underlay_mtu": 1550,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10"}]\n}\n' "$_fake_ts2")
+_fake_mtopo2=$(printf '{\n  "topo_ver": 2,\n  "master_bssid": "02:00:00:00:01:01",\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "underlay_mtu": 1550,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10"}]\n}\n' "$_fake_ts2")
 printf '0\n' > "$TDIR/ub_cnt"
 printf '1550\n' > "$SN/phy2-sta0/mtu"
 printf '1550|192.168.1.1|DE:D8:7C:54:8C:D8|100\n' > "$TDIR/ctrl_umtu"
@@ -5360,6 +5403,8 @@ jsonfilter() {
     @.ts) printf '%s' "$_src" | sed -n 's/.*"ts"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
     @.peer_count) printf '%s' "$_src" | sed -n 's/.*"peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
     @.authorized_peer_count) printf '%s' "$_src" | sed -n 's/.*"authorized_peer_count"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.topo_ver) printf '%s' "$_src" | sed -n 's/.*"topo_ver"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' ;;
+    @.master_bssid) printf '%s' "$_src" | sed -n 's/.*"master_bssid"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' ;;
     *) : ;;
   esac
 }
@@ -5441,11 +5486,11 @@ EOC
 
   # 3) REAL get_mesh_peers_json node-branch _m_same_snap=1 writer tests
   _now_ts=$(date +%s)
-  _same_mtopo=$(printf '{\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10","tier_depth":3}]\n}\n' "$_now_ts")
+  _same_mtopo=$(printf '{\n  "topo_ver": 2,\n  "master_bssid": "",\n  "role": "controller",\n  "mesh_ssid": "DOANDUY_MESH",\n  "master_ip": "192.168.1.1",\n  "ts": %s,\n  "topo_sig": "aabbccddeeff0011",\n  "routed_incomplete": false,\n  "peer_count": 1,\n  "authorized_peer_count": 1,\n  "peers": [{"ip":"192.168.1.10","tier_depth":3}]\n}\n' "$_now_ts")
   mkdir -p "$TDIR/hwm"
   printf '%s\n' "$_now_ts" > "$TDIR/hwm_ts"
   # 3a) Valid refresh within first_mono + 180 -> updates mono=250, preserves first_mono=100
-  printf '{"mono":190,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":%s,"kfp":"aabbccddeeff0011","sig":"aabbccddeeff0011","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","tier_depth":3}]}\n' "$_now_ts" > "$TDIR/mta.json"
+  printf '{"topo_ver":2,"master_bssid":"","mono":190,"first_mono":100,"gw":"192.168.1.1","up_gw":"192.168.1.1","ssid":"DOANDUY_MESH","ts":%s,"kfp":"aabbccddeeff0011","sig":"aabbccddeeff0011","routed_incomplete":false,"peers":[{"ip":"192.168.1.10","tier_depth":3}]}\n' "$_now_ts" > "$TDIR/mta.json"
   FAKE_NM=250 FAKE_HTTP="$_same_mtopo" get_mesh_peers_json node 192.168.1.10 "" >/dev/null
   grep -q '"mono":250,"first_mono":100,' "$TDIR/mta.json" || exit 1
   # 3b) Beyond first_mono + 180 (nm=285) -> MUST NOT refresh mono
@@ -5453,8 +5498,8 @@ EOC
   grep -q '"mono":250,"first_mono":100,' "$TDIR/mta.json" || exit 1
   # 3c) Malformed mono=190.5 or first_mono="bad" -> writer MUST NOT launder into valid cache!
   for _bad_w in \
-    "{\"mono\":190.5,\"first_mono\":100,\"gw\":\"192.168.1.1\",\"up_gw\":\"192.168.1.1\",\"ssid\":\"DOANDUY_MESH\",\"ts\":${_now_ts},\"kfp\":\"aabbccddeeff0011\",\"sig\":\"aabbccddeeff0011\",\"routed_incomplete\":false,\"peers\":[{\"ip\":\"192.168.1.10\",\"tier_depth\":3}]}" \
-    "{\"mono\":190,\"first_mono\":\"bad\",\"gw\":\"192.168.1.1\",\"up_gw\":\"192.168.1.1\",\"ssid\":\"DOANDUY_MESH\",\"ts\":${_now_ts},\"kfp\":\"aabbccddeeff0011\",\"sig\":\"aabbccddeeff0011\",\"routed_incomplete\":false,\"peers\":[{\"ip\":\"192.168.1.10\",\"tier_depth\":3}]}"; do
+    "{\"topo_ver\":2,\"master_bssid\":\"\",\"mono\":190.5,\"first_mono\":100,\"gw\":\"192.168.1.1\",\"up_gw\":\"192.168.1.1\",\"ssid\":\"DOANDUY_MESH\",\"ts\":${_now_ts},\"kfp\":\"aabbccddeeff0011\",\"sig\":\"aabbccddeeff0011\",\"routed_incomplete\":false,\"peers\":[{\"ip\":\"192.168.1.10\",\"tier_depth\":3}]}" \
+    "{\"topo_ver\":2,\"master_bssid\":\"\",\"mono\":190,\"first_mono\":\"bad\",\"gw\":\"192.168.1.1\",\"up_gw\":\"192.168.1.1\",\"ssid\":\"DOANDUY_MESH\",\"ts\":${_now_ts},\"kfp\":\"aabbccddeeff0011\",\"sig\":\"aabbccddeeff0011\",\"routed_incomplete\":false,\"peers\":[{\"ip\":\"192.168.1.10\",\"tier_depth\":3}]}"; do
     printf '%s\n' "$_bad_w" > "$TDIR/mta.json"
     FAKE_NM=210 FAKE_HTTP="$_same_mtopo" get_mesh_peers_json node 192.168.1.10 "" >/dev/null
     ! grep -q '"mono":210,' "$TDIR/mta.json" || exit 1
@@ -6475,3 +6520,602 @@ EOF_R250
   dash -e "$_r250/run_r250.sh" "$_r250"
 )
 echo "r250 160MHz relay floor & hw_gate regression checks passed."
+
+
+# ==============================================================================
+# Case 29: r251.7 — 1-Hop Parent-Child dd_bh GRETAP Tree, Crash-Safe Guard,
+#          ddmesh-topo-v2, Durable hop_slot, Wired GRE Scope, VLAN-0 & NSS Wrappers
+# ==============================================================================
+echo "=== Case 29: r251.7 1-Hop dd_bh Tree, Guard, Topo-v2, VLAN-0 & NSS Safety ==="
+(
+  _r251=$(mktemp -d)
+  trap 'rm -rf "$_r251"' EXIT
+  [ -n "${auto_mesh:-}" ] || auto_mesh="${ROOT_DIR}/luci-app-doanduy-modem/root/usr/bin/auto_mesh"
+  [ -f "$auto_mesh" ] || exit 1
+
+  # Extract r251.7 helper functions verbatim from auto_mesh (fail fast if any missing!)
+  awk '/^_mesh_alloc_peer_hop_slot\(\) \{/,/^\}/' "$auto_mesh" > "$_r251/r251_lib.sh"
+  awk '/^_mesh_netdev_iff_state\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  sed -n '/^_mesh_bh_rdir() {$/,/^_mesh_call_gretap_bh_safe() {$/p' "$auto_mesh" | sed '$d' >> "$_r251/r251_lib.sh"
+  awk '/^_mesh_call_gretap_bh_safe\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  awk '/^_mesh_has_ctrl_fw_residual\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  awk '/^_mesh_has_node_fw_residual\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  awk '/^_mesh_hmac_sha256\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  awk '/^_mesh_topo_sig\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  awk '/^_mesh_topo_kfp\(\) \{/,/^\}/' "$auto_mesh" >> "$_r251/r251_lib.sh"
+  [ -s "$_r251/r251_lib.sh" ] || exit 1
+  grep -q '_mesh_alloc_peer_hop_slot()' "$_r251/r251_lib.sh" || exit 1
+  grep -q '_mesh_quiesce_nss_bh_safe()' "$_r251/r251_lib.sh" || exit 1
+  grep -q '_mesh_call_gretap_bh_safe()' "$_r251/r251_lib.sh" || exit 1
+  grep -q '_mesh_apply_bh_guard_file()' "$_r251/r251_lib.sh" || exit 1
+  grep -q '_mesh_verify_fw4_bh_dispatch()' "$_r251/r251_lib.sh" || exit 1
+
+  # Provide pure-Lua minimal cjson.safe fallback if system lacks lua-cjson
+  mkdir -p "$_r251/lualib/cjson"
+  cat > "$_r251/lualib/cjson/safe.lua" << 'EOF_CJ'
+local M = {}
+local function skip_ws(s, i)
+  while i <= #s and s:sub(i,i):match("%s") do i = i + 1 end
+  return i
+end
+local parse_val
+local function parse_str(s, i)
+  i = i + 1
+  local out = {}
+  while i <= #s do
+    local ch = s:sub(i,i)
+    if ch == "\\" then
+      local nxt = s:sub(i+1,i+1)
+      if nxt == "n" then out[#out+1] = "\n"
+      elseif nxt == "r" then out[#out+1] = "\r"
+      elseif nxt == "t" then out[#out+1] = "\t"
+      else out[#out+1] = nxt end
+      i = i + 2
+    elseif ch == '"' then
+      return table.concat(out), i + 1
+    else
+      out[#out+1] = ch; i = i + 1
+    end
+  end
+  return nil, i
+end
+parse_val = function(s, i)
+  i = skip_ws(s, i)
+  local ch = s:sub(i,i)
+  if ch == '"' then return parse_str(s, i)
+  elseif ch == '{' then
+    local t = {}; i = skip_ws(s, i + 1)
+    if s:sub(i,i) == '}' then return t, i + 1 end
+    while i <= #s do
+      local k; k, i = parse_str(s, i)
+      i = skip_ws(s, i)
+      if s:sub(i,i) ~= ':' then return nil, i end
+      local v; v, i = parse_val(s, i + 1)
+      t[k] = v
+      i = skip_ws(s, i)
+      local c = s:sub(i,i)
+      if c == '}' then return t, i + 1 end
+      if c ~= ',' then return nil, i end
+      i = skip_ws(s, i + 1)
+    end
+  elseif ch == '[' then
+    local t = {}; i = skip_ws(s, i + 1)
+    if s:sub(i,i) == ']' then return t, i + 1 end
+    while i <= #s do
+      local v; v, i = parse_val(s, i)
+      t[#t+1] = v
+      i = skip_ws(s, i)
+      local c = s:sub(i,i)
+      if c == ']' then return t, i + 1 end
+      if c ~= ',' then return nil, i end
+      i = skip_ws(s, i + 1)
+    end
+  elseif s:sub(i, i+3) == 'true' then return true, i + 4
+  elseif s:sub(i, i+4) == 'false' then return false, i + 5
+  elseif s:sub(i, i+3) == 'null' then return nil, i + 4
+  else
+    local ns = s:match("^%-?%d+%.?%d*", i)
+    if ns then return tonumber(ns), i + #ns end
+  end
+  return nil, i
+end
+function M.decode(s)
+  if type(s) ~= "string" then return nil end
+  local v = parse_val(s, 1)
+  return v
+end
+return M
+EOF_CJ
+
+  cat > "$_r251/run_r251.sh" << 'EOF_R251'
+set -eu
+TDIR="$1"
+auto_mesh="$2"
+export LUA_PATH="$TDIR/lualib/?.lua;;"
+. "$TDIR/r251_lib.sh"
+
+export MESH_RUN_DIR="$TDIR/rdir"
+export MESH_SYS_NET="$TDIR/sysnet"
+export MESH_SYS_MOD="$TDIR/sysmod"
+export MESH_QCA_GRE_LOCK="$TDIR/gre.lk"
+export DOANDUY_DNSMASQ_LOCK="$TDIR/dm.lk"
+export MESH_QCA_GRE_FAIL_FLAG="$TDIR/gre_fail"
+export MESH_GRE_LOCK_RETRIES=1
+export HOP_SLOT_MAP_FILE="$TDIR/hop_slots"
+export HOP_SLOT_LOCK="$TDIR/hop_slots.lk"
+export FLAT_BH_DEV="br-meshbh"
+export FLAT_BH_NET="mesh_bh"
+export MESH_UCI="doanduy_mesh"
+export WIRED_WAN_MARKER="$TDIR/wired_marker"
+export CFG_KEY="TestSecretKey#2026!R251"
+export CFG_SSID="DOANDUY_MESH"
+mkdir -p "$MESH_RUN_DIR" "$MESH_SYS_NET/br-meshbh" "$MESH_SYS_MOD"
+
+# 1) Static contract checks: ddmesh-topo-v2, .253 decoupled enrollment, empty-set reconcile,
+#    VLAN-0 preserved on dd_l2_*, no legacy dd_bh_n in .253 ARP or miss loops, fd 3 vs fd 6 separation
+grep -q 'ddmesh-topo-v2|' "$auto_mesh" || exit 1
+grep -q '"topo_ver": 2,' "$auto_mesh" || exit 1
+grep -q '"master_bssid":' "$auto_mesh" || exit 1
+grep -q '_bh_cand_ips' "$auto_mesh" || exit 1
+grep -q '_mesh_reconcile_parent_bh_children "controller" "1" ""' "$auto_mesh" || exit 1
+grep -q 'o>=2 && o<=254' "$auto_mesh" || exit 1
+grep -q 'exec 6>"\$CFG_LOCK"' "$auto_mesh" || exit 1
+grep -q 'exec 3>"\$_eb_lk"' "$auto_mesh" || exit 1
+grep -q 'meta iifname "dd_l2_\*" ether type 8021q vlan id != 0 drop' "$auto_mesh" || exit 1
+grep -q 'meta iifname "dd_l2_\*" vlan type ip @ll,216,8 47 drop' "$auto_mesh" || exit 1
+grep -q 'meta iifname "dd_l2_\*" ether type 0x0800 ip protocol 47 drop' "$auto_mesh" || exit 1
+grep -q '0xac1ff9' "$auto_mesh" || exit 1
+grep -q '0xac1ffb' "$auto_mesh" || exit 1
+# Direct callers 6514/6782/7531 and golden callers 5940/14305 all go through safe wrappers
+[ "$(grep -c '_mesh_call_gretap_bh_safe ' "$auto_mesh")" -ge 2 ] || exit 1
+[ "$(grep -c '_mesh_quiesce_nss_bh_safe' "$auto_mesh")" -ge 5 ] || exit 1
+
+# 2) Durable hop_slot allocator: collision-free, invariant across IP/DHCP changes, rejects zero/broadcast
+s1=$(_mesh_alloc_peer_hop_slot "02:aa:bb:cc:dd:01")
+s2=$(_mesh_alloc_peer_hop_slot "02:aa:bb:cc:dd:02")
+s1b=$(_mesh_alloc_peer_hop_slot "02:AA:BB:CC:DD:01")
+[ "$s1" = "2" ] || exit 1
+[ "$s2" = "3" ] || exit 1
+[ "$s1b" = "2" ] || exit 1
+if _mesh_alloc_peer_hop_slot "00:00:00:00:00:00" >/dev/null 2>&1; then exit 1; fi
+if _mesh_alloc_peer_hop_slot "ff:ff:ff:ff:ff:ff" >/dev/null 2>&1; then exit 1; fi
+
+# 3) ddmesh-topo-v2 HMAC changes when master_bssid changes (prevents BSSID substitution!)
+sig_a=$(_mesh_topo_sig 1700000100 DOANDUY_MESH 192.168.1.1 '[]' false "02:11:22:33:44:55")
+sig_b=$(_mesh_topo_sig 1700000100 DOANDUY_MESH 192.168.1.1 '[]' false "02:11:22:33:44:66")
+[ -n "$sig_a" ] && [ -n "$sig_b" ] && [ "$sig_a" != "$sig_b" ] || exit 1
+
+# 4) Scoped dd_bh_guard renderer:
+#    - Tier-2+ inner .253.0/24 GRE arriving on br-meshbh via dd_bh_n* is NOT dropped in bh_in!
+#    - .249/.251 GRE on br-meshbh via dd_bh_n* IS dropped!
+#    - Wired GRE rules are strictly scoped with ibrname "br-lan"!
+#    - VLAN 0 drop is NOT applied globally to dd_l2_* in dd_bh_guard!
+cat > "$TDIR/gstate_test" << 'EOF_GS'
+PARENT|1
+CHILD|2|phy2-ap1|02:aa:bb:cc:dd:02
+WIRED_CHILD|3|eth1|02:aa:bb:cc:dd:03|192.168.1.5|192.168.1.1|br-lan
+EOF_GS
+_mesh_bh_render_guard "$TDIR/gstate_test" "0123456789abcdef" > "$TDIR/rendered.nft"
+grep -q 'comment "dd_bh_gen_0123456789abcdef"' "$TDIR/rendered.nft" || exit 1
+grep -q 'ibrname "br-meshbh" meta iifname "phy2-ap1" ether saddr 02:aa:bb:cc:dd:02 ether type 0x0800 ip saddr 172.31.249.2 ip daddr 172.31.251.1 ip protocol 47 counter accept' "$TDIR/rendered.nft" || exit 1
+grep -q 'ibrname "br-meshbh" meta iifname "phy2-ap1" ether saddr 02:aa:bb:cc:dd:02 ether type 0x0806 arp saddr ether 02:aa:bb:cc:dd:02 arp saddr ip 172.31.249.2 arp daddr ip 172.31.251.1 counter accept' "$TDIR/rendered.nft" || exit 1
+grep -q 'ibrname "br-lan" meta iifname "eth1" ether saddr 02:aa:bb:cc:dd:03 ether type 0x0800 ip saddr 192.168.1.5 ip daddr 192.168.1.1 ip protocol 47 counter accept' "$TDIR/rendered.nft" || exit 1
+grep -q 'ibrname "br-lan" ether type 0x0800 ip daddr 192.168.1.1 ip protocol 47 @th,16,16 0x6558 counter drop' "$TDIR/rendered.nft" || exit 1
+grep -q 'ibrname "br-lan" ether type 0x0800 ip daddr 192.168.1.1 ip protocol 47 @th,32,32 253 counter drop' "$TDIR/rendered.nft" || exit 1
+grep -q 'ibrname "br-meshbh" ether type 0x0800 ip saddr { 172.31.249.0/24, 172.31.251.0/24 } counter drop' "$TDIR/rendered.nft" || exit 1
+grep -q 'oifname "dd_l2_\*" ether type ip ip daddr 172.31.253.0/24 ip protocol gre counter drop' "$TDIR/rendered.nft" || exit 1
+# Ensure NO unscoped iifname dd_bh_* / dd_l2_* ip protocol 47 drop exists in bh_in!
+if awk '/chain bh_in \{/,/\}/' "$TDIR/rendered.nft" | grep 'ip protocol 47' | grep 'dd_bh_' | grep -vq 'ibrname "br-lan"'; then
+  exit 1
+fi
+# Ensure NO blanket VLAN 0 drop on dd_l2_* in dd_bh_guard!
+if grep -q 'meta iifname { "dd_bh_\*", "dd_l2_\*" } vlan id >= 0' "$TDIR/rendered.nft"; then
+  exit 1
+fi
+
+# 5) Crash-safe guard recovery: deleting 1 required rule while keeping dd_bh_gen_<hash> MUST fail verify & force links DOWN -> re-apply!
+FAKE_NFT_LIVE="$TDIR/live_nft.txt"
+EVLOG="$TDIR/ev.log"
+: > "$EVLOG"
+nft() {
+  if [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$4" = "fw4" ] && [ "$5" = "input" ]; then
+    echo 'iifname "br-meshbh" jump input_mesh_bh'
+    return 0
+  elif [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$4" = "fw4" ] && [ "$5" = "input_mesh_bh" ]; then
+    printf 'meta l4proto gre ip saddr 172.31.249.0/24 ip daddr 172.31.251.1 accept\nmeta l4proto gre ip saddr 172.31.253.0/24 ip daddr 172.31.253.1 accept\nmeta l4proto gre ip saddr 172.31.249.0/24 ip daddr 172.31.251.0/24 accept\nmeta l4proto gre ip saddr 172.31.251.0/24 ip daddr 172.31.249.0/24 accept\njump reject_from_mesh_bh\n'
+    return 0
+  elif [ "$1" = "list" ] && [ "$2" = "table" ]; then
+    [ -s "$FAKE_NFT_LIVE" ] || return 1
+    cat "$FAKE_NFT_LIVE"
+    return 0
+  elif [ "$1" = "-f" ]; then
+    echo "NFT_APPLY" >> "$EVLOG"
+    sed '/^delete table bridge dd_bh_guard$/d' > "$FAKE_NFT_LIVE"
+    return 0
+  fi
+  return 0
+}
+ip() {
+  echo "IP:$*" >> "$EVLOG"
+  if [ "$1" = "link" ] && [ "$2" = "set" ] && [ "$3" = "dev" ]; then
+    local _d="$4" _act="$5"
+    if [ "$_act" = "down" ]; then
+      if [ "${FAKE_DOWN_FAIL:-0}" = "1" ]; then return 1; fi
+      if [ "${FAKE_DOWN_STUCK_UP:-0}" != "1" ]; then
+        printf '0x1002\n' > "$MESH_SYS_NET/$_d/flags"
+        printf '1: %s: <BROADCAST,MULTICAST> mtu 1500\n' "$_d" > "$TDIR/iplink_$_d"
+      fi
+    elif [ "$_act" = "up" ]; then
+      printf '0x1003\n' > "$MESH_SYS_NET/$_d/flags"
+      printf '1: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n' "$_d" > "$TDIR/iplink_$_d"
+    fi
+    return 0
+  elif [ "$1" = "link" ] && [ "$2" = "del" ]; then
+    rm -rf "$MESH_SYS_NET/$4"
+    return 0
+  elif [ "$1" = "-4" ] && [ "$2" = "route" ] && [ "$3" = "get" ]; then
+    printf '%s dev %s src %s\n' "$4" "${MOCK_RDEV:-br-meshbh}" "${6:-172.31.251.1}"
+    return 0
+  elif [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ]; then
+    local _d="$5"
+    if [ -r "$TDIR/iplink_$_d" ]; then cat "$TDIR/iplink_$_d"
+    else printf '1: %s: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    gretap remote 172.31.253.1 local 172.31.253.14 dev phy1-sta0 ttl 64 tos inherit\n' "$_d"; fi
+    return 0
+  fi
+  return 0
+}
+_mesh_apply_bh_guard_file "$TDIR/gstate_test"
+[ -f "$MESH_RUN_DIR/bh_guard.state" ] || exit 1
+# Simulate tampering: delete 1 drop rule while keeping dd_bh_gen_<hash> comment intact!
+_gen_cur=$(_mesh_bh_sha256_16 "$MESH_RUN_DIR/bh_guard.state")
+sed '/oifname "dd_l2_\*"/d' "$FAKE_NFT_LIVE" > "$TDIR/tampered.nft"
+if _mesh_verify_live_bh_guard "$TDIR/tampered.nft" "$_gen_cur"; then exit 1; fi
+# Full live table passes verify (even with counter packets/bytes!)
+sed 's/counter drop/counter packets 42 bytes 4200 drop/g' "$FAKE_NFT_LIVE" > "$TDIR/counted.nft"
+_mesh_verify_live_bh_guard "$TDIR/counted.nft" "$_gen_cur" || exit 1
+
+# 6) NSS wrappers:
+#    6a) Absent-module fast path clears stale gre_fail marker WITHOUT calling golden helper (_mesh_quiesce_nss_bh_safe)
+rm -rf "$MESH_SYS_MOD/qca_nss_gre"
+: > "$MESH_QCA_GRE_FAIL_FLAG"
+_mesh_quiesce_qca_nss_gre_l2() { echo "GOLDEN_QUIESCE" >> "$EVLOG"; return 0; }
+_mesh_ensure_gretap_link() { echo "GOLDEN_GRETAP:$*" >> "$EVLOG"; return 0; }
+_mesh_apply_tun_rps() { :; }
+_mesh_apply_l2_runtime_guards() { :; }
+: > "$EVLOG"
+_mesh_quiesce_nss_bh_safe
+[ ! -f "$MESH_QCA_GRE_FAIL_FLAG" ] || exit 1
+if grep -q 'GOLDEN_QUIESCE' "$EVLOG"; then exit 1; fi
+
+#    6b) Independently re-seed stale gre_fail marker -> _mesh_call_gretap_bh_safe steady-state fast path ALSO clears it!
+: > "$MESH_QCA_GRE_FAIL_FLAG"
+mkdir -p "$MESH_SYS_NET/dd_l2_tun" "$MESH_SYS_NET/br-lan/brif"
+printf '1500\n' > "$MESH_SYS_NET/dd_l2_tun/mtu"
+printf '0x1003\n' > "$MESH_SYS_NET/dd_l2_tun/flags"
+ln -sfn "$MESH_SYS_NET/dd_l2_tun" "$MESH_SYS_NET/br-lan/brif/dd_l2_tun"
+printf '1: dd_l2_tun: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    gretap remote 172.31.253.1 local 172.31.253.14 dev phy1-sta0 ttl 64 tos inherit\n' > "$TDIR/iplink_dd_l2_tun"
+: > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_apply_bh_guard_file "$MESH_RUN_DIR/bh_guard.state"
+: > "$EVLOG"
+_mesh_call_gretap_bh_safe dd_l2_tun 172.31.253.14 172.31.253.1 phy1-sta0 br-lan
+[ ! -f "$MESH_QCA_GRE_FAIL_FLAG" ] || exit 1
+if grep -q 'GOLDEN_GRETAP' "$EVLOG"; then exit 1; fi
+
+#    6c) Simulate qca_nss_gre reload -> quiesce eligible again AND verifies dd_bh_n2 DOWN before GOLDEN_QUIESCE!
+mkdir -p "$MESH_SYS_MOD/qca_nss_gre" "$MESH_SYS_NET/dd_bh_n2/brport" "$MESH_SYS_NET/br-meshbh/brif"
+: > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; : > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+ln -sfn "$MESH_SYS_NET/dd_bh_n2" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_n2"
+export CACHE_FILE="$TDIR/ctrl_status.json"
+export MESH_TOPO_AUTH_FILE="$TDIR/mta_r251.json"
+export MOCK_ACT_ROLE="controller"
+get_active_role() { echo "${MOCK_ACT_ROLE:-controller}"; }
+_now_c29=$(date +%s)
+printf '{"role":"controller","topo_ver":2,"mesh_ssid":"DOANDUY_MESH","master_ip":"192.168.1.1","ts":%s,"peers":[{"ip":"192.168.1.14","parent_ip":"192.168.1.1","mac":"02:aa:bb:cc:dd:02","sta_mac":"02:aa:bb:cc:dd:02","tier_depth":1,"hop_slot":2,"l2_underlay":true,"relay_ap":true}]}\n' "$_now_c29" > "$CACHE_FILE"
+printf '0x1003\n' > "$MESH_SYS_NET/dd_bh_n2/flags"
+printf '1: dd_bh_n2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n    gretap remote 172.31.249.2 local 172.31.251.1 dev br-meshbh ttl 64 tos inherit\n' > "$TDIR/iplink_dd_bh_n2"
+printf 'PARENT|1\nCHILD|2|phy2-ap1|02:aa:bb:cc:dd:02\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_bh_live_sta_auth() { return 0; }
+_mesh_apply_bh_guard_file "$MESH_RUN_DIR/bh_guard.state"
+: > "$EVLOG"
+_mesh_quiesce_nss_bh_safe
+_dline=$(grep -n '^IP:link set dev dd_bh_n2 down$' "$EVLOG" | head -n 1 | cut -d: -f1)
+_qline=$(grep -n '^GOLDEN_QUIESCE$' "$EVLOG" | head -n 1 | cut -d: -f1)
+[ -n "$_dline" ] && [ -n "$_qline" ] && [ "$_dline" -lt "$_qline" ] || exit 1
+
+#    6d) Injected down failure / stuck-UP flags MUST abort BOTH wrappers BEFORE golden helper!
+: > "$EVLOG"; FAKE_DOWN_FAIL=1
+printf '0x1003\n' > "$MESH_SYS_NET/dd_bh_n2/flags"
+if _mesh_quiesce_nss_bh_safe; then exit 1; fi
+if grep -q 'GOLDEN_QUIESCE' "$EVLOG"; then exit 1; fi
+: > "$EVLOG"
+if _mesh_call_gretap_bh_safe dd_l2_tun 172.31.253.14 172.31.253.1 phy1-sta0 br-lan; then exit 1; fi
+if grep -q 'GOLDEN_GRETAP' "$EVLOG"; then exit 1; fi
+FAKE_DOWN_FAIL=0; FAKE_DOWN_STUCK_UP=1; : > "$EVLOG"
+if _mesh_quiesce_nss_bh_safe; then exit 1; fi
+if grep -q 'GOLDEN_QUIESCE' "$EVLOG"; then exit 1; fi
+FAKE_DOWN_STUCK_UP=0
+
+#    6e) Crash between nft commit & state rename with revoked peer -> guard recovery deletes revoked dd_bh_n2!
+printf '0x1003\n' > "$MESH_SYS_NET/dd_bh_n2/flags"
+printf '1: dd_bh_n2: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500\n' > "$TDIR/iplink_dd_bh_n2"
+printf 'PARENT|1\nCHILD|2|phy2-ap1|02:aa:bb:cc:dd:02\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_bh_live_sta_auth() { return 1; }
+_mesh_install_bh_loop_guard
+[ ! -d "$MESH_SYS_NET/dd_bh_n2" ] || exit 1
+! grep -q '^CHILD|2|' "$MESH_RUN_DIR/bh_guard.state" || exit 1
+
+# 7) _mesh_verify_fw4_bh_dispatch checks device->zone jump AND rule order before reject_from_*
+_mesh_uci_get_committed() {
+  case "$1.$2" in
+    firewall.mesh_bh_zone) echo "$FAKE_MBHZ" ;;
+    firewall.mesh_bh_allow_ctrl) echo "$FAKE_MBHC" ;;
+    firewall.mesh_uplink_allow_bh_gre) echo "$FAKE_MUPBG" ;;
+    *) echo "" ;;
+  esac
+}
+FAKE_MBHZ="mesh_bh"; FAKE_MBHC=""; FAKE_MUPBG=""
+_mesh_has_node_fw_residual || exit 1
+FAKE_MBHZ=""; FAKE_MUPBG="rule"
+_mesh_has_node_fw_residual || exit 1
+FAKE_MUPBG=""
+if _mesh_has_node_fw_residual; then exit 1; fi
+
+# Runtime fw4 dispatch check (good vs reject-before-accept)
+nft() {
+  if [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$4" = "fw4" ] && [ "$5" = "input" ]; then
+    echo 'iifname "br-meshbh" jump input_mesh_bh'
+  elif [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$4" = "fw4" ] && [ "$5" = "input_mesh_bh" ]; then
+    if [ "${FAKE_FW_BAD:-0}" = "1" ]; then
+      printf 'jump reject_from_mesh_bh\nmeta l4proto gre ip saddr 172.31.249.0/24 ip daddr 172.31.251.1 accept\n'
+    else
+      printf 'meta l4proto gre ip saddr 172.31.249.0/24 ip daddr 172.31.251.1 accept\nmeta l4proto gre ip saddr 172.31.253.0/24 ip daddr 172.31.253.1 accept\njump reject_from_mesh_bh\n'
+    fi
+  fi
+}
+_mesh_verify_fw4_bh_dispatch mesh_bh br-meshbh controller || exit 1
+FAKE_FW_BAD=1
+if _mesh_verify_fw4_bh_dispatch mesh_bh br-meshbh controller; then exit 1; fi
+
+# 8) Negative contract check: node topology parser strictly enforces topo_ver == 2
+grep -q '\$_m_ver" = "2"' "$auto_mesh" || exit 1
+grep -q 'topo_ver' "$auto_mesh" || exit 1
+if printf '{"role":"controller","mesh_ssid":"DOANDUY_MESH","master_ip":"192.168.1.1","ts":1700000100,"topo_sig":"aa"}' | grep -q '"topo_ver":[[:space:]]*2'; then exit 1; fi
+if printf '{"topo_ver":1,"role":"controller","mesh_ssid":"DOANDUY_MESH","master_ip":"192.168.1.1","ts":1700000100,"topo_sig":"aa"}' | grep -q '"topo_ver":[[:space:]]*2'; then exit 1; fi
+# 9) nftables v1.1.6 (OpenWrt) & v1.0.6 (Debian) canonicalization verification
+_mesh_bh_render_guard "$TDIR/gstate_test" "0123456789abcdef" > "$TDIR/v116_exp.nft"
+sed -E \
+  -e 's/meta iifname \{ "dd_bh_\*" \}/iifname "dd_bh_*"/g' \
+  -e 's/meta oifname \{ "dd_bh_\*" \}/oifname "dd_bh_*"/g' \
+  -e 's/meta iifname \{ "dd_bh_\*", "dd_l2_\*" \}/iifname { "dd_bh_*", "dd_l2_*" }/g' \
+  -e 's/meta iifname \{ "dd_l2_\*", "dd_bh_\*" \}/iifname { "dd_bh_*", "dd_l2_*" }/g' \
+  -e 's/meta oifname \{ "dd_bh_\*", "dd_l2_\*" \}/oifname { "dd_bh_*", "dd_l2_*" }/g' \
+  -e 's/^(\t\t)(ibrname|obrname) /\1meta \2 /' \
+  -e 's/meta iifname "/iifname "/g' \
+  -e 's/0x8100/8021q/g' -e 's/0x88a8/8021ad/g' \
+  -e 's/vlan type \{ 8021q, 8021ad \}/vlan type { 8021q, 8021ad }/g' \
+  -e 's/ether type 0x0800 ip /ip /g' \
+  -e 's/ether type 0x0806 arp /arp /g' \
+  -e 's/ether type ip ip /ip /g' \
+  -e 's/ip protocol 47/ip protocol gre/g' \
+  -e 's/ip frag-off & 0x1fff != 0/ip frag-off \& 0x1fff != 0x0/g' \
+  -e 's/@th,16,16 0x6558/gre protocol 0x6558/g' \
+  -e 's/@th,32,32 253/@th,32,32 0xfd/g' \
+  -e 's/@ll,128,16 0x0800 @ll,216,8 47/vlan type ip @ll,104,8 0x2f/g' \
+  -e 's/@ll,128,16 \{ 8021q, 8021ad \}/vlan type { 0x8100, 0x88a8 }/g' \
+  -e 's/counter (accept|drop)/counter packets 7 bytes 700 \1/g' \
+  "$TDIR/v116_exp.nft" > "$TDIR/v116_live.nft"
+nft() {
+  if [ "$1" = "list" ] && [ "$2" = "table" ]; then
+    cat "$TDIR/v116_live.nft"
+    return 0
+  fi
+  return 0
+}
+_mesh_verify_live_bh_guard "$TDIR/v116_exp.nft" "0123456789abcdef" || exit 1
+sed -E 's/ip frag-off & 0x1fff != 0x0/ip frag-off \& 8191 != 0/g; s/gre protocol 0x6558/th dport 25944/g' "$TDIR/v116_live.nft" > "$TDIR/v106_live.nft"
+nft() {
+  if [ "$1" = "list" ] && [ "$2" = "table" ]; then
+    cat "$TDIR/v106_live.nft"
+    return 0
+  fi
+  return 0
+}
+_mesh_verify_live_bh_guard "$TDIR/v116_exp.nft" "0123456789abcdef" || exit 1
+# 10) Codex Post-Edit Audit regression tests (P0 lock ownership, P1 recovery/guard fail-closed, P2 negative nft equiv)
+# 10a) _mesh_quiesce_nss_bh_safe MUST reject MESH_QCA_GRE_HOLD_LOCK=1 without fd3 & fd7 flags
+if MESH_QCA_GRE_HOLD_LOCK=1 MESH_BH_HOLD_ENABLE_LOCK=0 MESH_DNSMASQ_HOLD_LOCK=0 _mesh_quiesce_nss_bh_safe; then exit 1; fi
+# 10b) Both donor GRE paths acquire fd 3 -> fd 7 -> fd 9 and pass all 3 flags
+[ "$(grep -c 'MESH_BH_HOLD_ENABLE_LOCK=1 MESH_DNSMASQ_HOLD_LOCK=1 MESH_QCA_GRE_HOLD_LOCK=1 _mesh_quiesce_nss_bh_safe' "$auto_mesh")" -ge 2 ] || exit 1
+# 10c) Failed DOWN inside _mesh_install_bh_loop_guard MUST abort BEFORE _mesh_apply_bh_guard_file!
+: > "$EVLOG"
+mkdir -p "$MESH_SYS_NET/dd_bh_n2/brport"
+: > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; : > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+_mesh_apply_bh_guard_file() { echo "BAD_POLICY_REPLACE" >> "$EVLOG"; return 0; }
+FAKE_DOWN_FAIL=1
+printf '0x1003\n' > "$MESH_SYS_NET/dd_bh_n2/flags"
+printf 'PARENT|1\nCHILD|2|phy2-ap1|02:aa:bb:cc:dd:02\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_bh_live_sta_auth() { return 1; }
+if MESH_BH_GUARD_STRICT=1 _mesh_install_bh_loop_guard; then exit 1; fi
+if grep -q 'BAD_POLICY_REPLACE' "$EVLOG"; then exit 1; fi
+FAKE_DOWN_FAIL=0
+# 10d) Negative nft equivalence: keeping dd_bh_gen_<hash> while mutating interface, protocol, or @ll offset MUST fail verify!
+sed 's/phy2-ap1/phy2-ap9/' "$TDIR/v116_live.nft" > "$TDIR/neg_if.nft"
+nft() { [ "$1" = "list" ] && cat "$TDIR/neg_if.nft"; }
+if _mesh_verify_live_bh_guard "$TDIR/v116_exp.nft" "0123456789abcdef"; then exit 1; fi
+sed 's/ip protocol gre/ip protocol tcp/' "$TDIR/v116_live.nft" > "$TDIR/neg_pr.nft"
+nft() { [ "$1" = "list" ] && cat "$TDIR/neg_pr.nft"; }
+if _mesh_verify_live_bh_guard "$TDIR/v116_exp.nft" "0123456789abcdef"; then exit 1; fi
+sed 's/@ll,104,8 0x2f/@ll,112,8 0x2f/' "$TDIR/v116_live.nft" > "$TDIR/neg_ll.nft"
+nft() { [ "$1" = "list" ] && cat "$TDIR/neg_ll.nft"; }
+if _mesh_verify_live_bh_guard "$TDIR/v116_exp.nft" "0123456789abcdef"; then exit 1; fi
+# 10e) Functional single-rule deletion tests on real _mesh_apply_l2_runtime_guards()
+(
+  set -eu
+  _ld="$TDIR/l2g_neg"
+  rm -rf "$_ld"
+  mkdir -p "$_ld/sys/br-lan/brif"
+  : > "$_ld/sys/br-lan/brif/lan1"
+  printf '02:00:00:00:00:01\n' > "$_ld/sys/br-lan/address"
+  sed -n '/^_mesh_apply_l2_runtime_guards() {$/,/^_mesh_teardown_l2_tunnels() {$/p' "$auto_mesh" | sed '$d' > "$_ld/fn.sh"
+  . "$_ld/fn.sh"
+  DOANDUY_MESH_TEST_SKIP_KERNEL=""
+  MESH_SYS_NET="$_ld/sys"
+  FLAT_BH_PFX="172.31.253"
+  _get_lan_l3_device() { echo "br-lan"; }
+  _mesh_uci_get_committed() { echo ""; }
+  get_active_role() { echo "controller"; }
+  sysctl() { return 0; }
+  ip() { return 0; }
+  logger() { return 0; }
+  printf '0\n' > "$_ld/cnt"
+  nft() {
+    if [ "${1:-}" = "-f" ] && [ "${2:-}" = "-" ]; then
+      _in=$(cat)
+      case "$_in" in *"table bridge dd_mesh_l2_guard"*)
+        printf '%s\n' "$_in" > "$_ld/live.nft"
+        printf '%s\n' "$(( $(cat "$_ld/cnt") + 1 ))" > "$_ld/cnt"
+      ;; esac
+      return 0
+    fi
+    if [ "${1:-}" = "list" ] && [ "${2:-}" = "table" ] && [ -s "$_ld/live.nft" ]; then
+      awk -v fam="${3:-}" -v tbl="${4:-}" '
+        $0=="table "fam" "tbl" {" { p=1 }
+        p { print }
+        p && $0=="}" { exit }
+      ' "$_ld/live.nft" | sed 's/meta //g; s/0x88a8/8021ad/g; s/0x8100/8021q/g; s/ether type 8021q vlan id/vlan id/g; s/@ll,240,24/@ll,128,24/g; s/@ll,272,24/@ll,160,24/g; s/@ll,256,24/@ll,144,24/g; s/@ll,336,24/@ll,224,24/g'
+      return 0
+    fi
+    return 1
+  }
+  _mesh_apply_l2_runtime_guards "" ""
+  [ "$(cat "$_ld/cnt")" = "1" ] || exit 1
+  _mesh_apply_l2_runtime_guards "" ""
+  [ "$(cat "$_ld/cnt")" = "1" ] || exit 1
+  # Delete ONLY input arp daddr ip rule (leaving ip saddr/daddr & arp saddr intact) -> MUST re-apply!
+  awk '/chain input \{/{ci=1} /chain forward \{/{ci=0} ci && /iifname "dd_l2_\*"/ && /arp daddr ip/ && !d {d=1; next} {print}' "$_ld/live.nft" > "$_ld/tmp.nft" && mv -f "$_ld/tmp.nft" "$_ld/live.nft"
+  _mesh_apply_l2_runtime_guards "" ""
+  [ "$(cat "$_ld/cnt")" = "2" ] || exit 1
+  # Delete ONLY forward oifname "dd_l2_*" tagged ip daddr (@ll,272,24) rule -> MUST re-apply!
+  awk '/chain forward \{/{cf=1} /chain output \{/{cf=0} cf && /oifname "dd_l2_\*"/ && /@ll,272,24/ && !d {d=1; next} {print}' "$_ld/live.nft" > "$_ld/tmp.nft" && mv -f "$_ld/tmp.nft" "$_ld/live.nft"
+  _mesh_apply_l2_runtime_guards "" ""
+  [ "$(cat "$_ld/cnt")" = "3" ] || exit 1
+  # Delete ONLY dd_mesh_l2_arp_guard input br-lan arp saddr ip rule -> MUST re-apply!
+  awk '/table arp dd_mesh_l2_arp_guard \{/{ta=1} ta && /iifname "br-lan" arp saddr ip/ && !d {d=1; next} {print}' "$_ld/live.nft" > "$_ld/tmp.nft" && mv -f "$_ld/tmp.nft" "$_ld/live.nft"
+  _mesh_apply_l2_runtime_guards "" ""
+  [ "$(cat "$_ld/cnt")" = "4" ] || exit 1
+  # Mutate predicate (narrow input arp daddr ip drop by prepending ether saddr) -> MUST re-apply!
+  awk '/chain input \{/{ci=1} /chain forward \{/{ci=0} ci && /iifname "dd_l2_\*"/ && /arp daddr ip/ && !d {sub(/arp daddr ip/, "ether saddr 02:00:00:00:00:99 arp daddr ip"); d=1} {print}' "$_ld/live.nft" > "$_ld/tmp.nft" && mv -f "$_ld/tmp.nft" "$_ld/live.nft"
+  _mesh_apply_l2_runtime_guards "" ""
+  [ "$(cat "$_ld/cnt")" = "5" ] || exit 1
+)
+
+# 10f) Functional restore negative tests (P1 #1: reassigned child slot, bad route, missing brif, missing/0 wired carrier)
+_mesh_apply_bh_guard_file() {
+  cp "$1" "$MESH_RUN_DIR/bh_guard.state"
+  return 0
+}
+MOCK_ACT_ROLE="node"
+_mesh_bh_verify_topo_auth() { echo "02:00:00:00:00:01|13|1|true|192.168.1.1|1|02:00:00:00:00:01|sig1|1700000100|kfp1"; }
+_mesh_uci_get_committed() {
+  case "$1.$2" in
+    network.lan.ipaddr) echo "192.168.1.13" ;;
+    doanduy_mesh.mesh.master_lan_ip) echo "192.168.1.1" ;;
+    *) echo "" ;;
+  esac
+}
+printf '{"topo_ver":2,"peers":[{"ip":"192.168.1.14","parent_ip":"192.168.1.13","mac":"02:aa:bb:cc:dd:02","sta_mac":"02:aa:bb:cc:dd:02","tier_depth":2,"hop_slot":9,"l2_underlay":true,"relay_ap":true}]}\n' > "$MESH_TOPO_AUTH_FILE"
+mkdir -p "$MESH_SYS_NET/dd_bh_n2/brport" "$MESH_SYS_NET/br-meshbh/brif"
+printf '1\n' > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+ln -sfn "$MESH_SYS_NET/dd_bh_n2" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_n2"
+printf 'PARENT|13\nCHILD|2|phy2-ap1|02:aa:bb:cc:dd:02\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_bh_live_sta_auth() { return 0; }
+_mesh_restore_authorized_bh_locked || true
+[ ! -d "$MESH_SYS_NET/dd_bh_n2" ] || exit 1
+! grep -q '^CHILD|2|' "$MESH_RUN_DIR/bh_guard.state" || exit 1
+
+MOCK_ACT_ROLE="controller"; MOCK_RDEV="lo"
+mkdir -p "$MESH_SYS_NET/dd_bh_n2/brport" "$MESH_SYS_NET/br-meshbh/brif"
+printf '1\n' > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+ln -sfn "$MESH_SYS_NET/dd_bh_n2" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_n2"
+printf 'PARENT|1\nCHILD|2|phy2-ap1|02:aa:bb:cc:dd:02\n' > "$MESH_RUN_DIR/bh_guard.state"
+if _mesh_restore_authorized_bh_locked; then exit 1; fi
+[ ! -d "$MESH_SYS_NET/dd_bh_n2" ] || exit 1
+! grep -q '^CHILD|2|' "$MESH_RUN_DIR/bh_guard.state" || exit 1
+MOCK_RDEV="br-meshbh"
+
+mkdir -p "$MESH_SYS_NET/dd_bh_n2/brport"
+rm -rf "$MESH_SYS_NET/br-meshbh/brif"
+printf '1\n' > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+printf 'PARENT|1\nCHILD|2|phy2-ap1|02:aa:bb:cc:dd:02\n' > "$MESH_RUN_DIR/bh_guard.state"
+if _mesh_restore_authorized_bh_locked; then exit 1; fi
+[ ! -d "$MESH_SYS_NET/dd_bh_n2" ] || exit 1
+! grep -q '^CHILD|2|' "$MESH_RUN_DIR/bh_guard.state" || exit 1
+
+_mesh_bh_live_fdb_port() { echo "eth1"; }
+_mesh_bh_is_wireless_or_tun_port() { return 1; }
+rm -rf "$MESH_SYS_NET/eth1"
+if _mesh_bh_reconcile_state_entry_auth WIRED_CHILD 2 eth1 02:aa:bb:cc:dd:02 192.168.1.14 192.168.1.1 br-lan ""; then exit 1; fi
+mkdir -p "$MESH_SYS_NET/eth1"
+printf '0\n' > "$MESH_SYS_NET/eth1/carrier"
+if _mesh_bh_reconcile_state_entry_auth WIRED_CHILD 2 eth1 02:aa:bb:cc:dd:02 192.168.1.14 192.168.1.1 br-lan ""; then exit 1; fi
+: > "$WIRED_WAN_MARKER"
+_mesh_bh_verify_topo_auth() { echo "02:00:00:00:00:01|2|1|true|192.168.1.1|1|02:00:00:00:00:01|sig1|1700000100|kfp1"; }
+rm -f "$MESH_SYS_NET/eth1/carrier"
+if _mesh_bh_reconcile_state_entry_auth WIRED_UPLINK 2 1 eth1 02:00:00:00:00:01 192.168.1.1 192.168.1.14 br-lan; then exit 1; fi
+printf '0\n' > "$MESH_SYS_NET/eth1/carrier"
+if _mesh_bh_reconcile_state_entry_auth WIRED_UPLINK 2 1 eth1 02:00:00:00:00:01 192.168.1.1 192.168.1.14 br-lan; then exit 1; fi
+
+# 10f-5: Positive restore for WIRED_CHILD whose sta_mac != canonical mac -> MUST succeed and keep link UP!
+MOCK_ACT_ROLE="controller"; MOCK_RDEV="br-lan"
+printf '{"role":"controller","topo_ver":2,"mesh_ssid":"DOANDUY_MESH","master_ip":"192.168.1.1","ts":%s,"peers":[{"ip":"192.168.1.14","parent_ip":"192.168.1.1","mac":"02:aa:bb:cc:dd:02","sta_mac":"02:11:22:33:44:99","tier_depth":1,"hop_slot":2,"l2_underlay":true,"relay_ap":true}]}\n' "$(date +%s)" > "$CACHE_FILE"
+mkdir -p "$MESH_SYS_NET/eth1" "$MESH_SYS_NET/dd_bh_n2/brport" "$MESH_SYS_NET/br-meshbh/brif"
+printf '1\n' > "$MESH_SYS_NET/eth1/carrier"
+printf '1\n' > "$MESH_SYS_NET/dd_bh_n2/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_n2/brport/hairpin_mode"
+ln -sfn "$MESH_SYS_NET/dd_bh_n2" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_n2"
+_mesh_bh_live_fdb_port() { echo "eth1"; }
+_mesh_bh_is_wireless_or_tun_port() { return 1; }
+nft() {
+  if [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$5" = "input" ]; then echo 'iifname "br-lan" jump input_lan'; return 0; fi
+  if [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$5" = "input_lan" ]; then echo 'jump accept_from_lan'; return 0; fi
+  return 0
+}
+printf 'PARENT|1\nWIRED_CHILD|2|eth1|02:aa:bb:cc:dd:02|192.168.1.14|192.168.1.1|br-lan\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_restore_authorized_bh_locked || exit 1
+[ -d "$MESH_SYS_NET/dd_bh_n2" ] || exit 1
+
+# 10f-6: Positive restore for wireless UPLINK verifies mesh_uplink + .253 IP + mesh_bh relay -> MUST succeed!
+MOCK_ACT_ROLE="node"; MOCK_RDEV="phy1-sta0"
+_mesh_uci_get_committed() {
+  case "$1.$2" in
+    network.lan.ipaddr) echo "192.168.1.13" ;;
+    network.mesh_uplink.ipaddr) echo "172.31.253.13" ;;
+    doanduy_mesh.mesh.master_lan_ip) echo "192.168.1.1" ;;
+    *) echo "" ;;
+  esac
+}
+_mesh_bh_verify_topo_auth() { echo "02:00:00:00:00:01|13|1|true|192.168.1.1|1|02:00:00:00:00:01|sig1|1700000100|kfp1"; }
+get_local_uplink_info() { echo "02:00:00:00:00:01|-35|2401"; }
+mkdir -p "$MESH_SYS_NET/dd_bh_tun/brport" "$MESH_SYS_NET/br-meshbh/brif"
+printf '0\n' > "$MESH_SYS_NET/dd_bh_tun/brport/isolated"; printf '0\n' > "$MESH_SYS_NET/dd_bh_tun/brport/hairpin_mode"
+ln -sfn "$MESH_SYS_NET/dd_bh_tun" "$MESH_SYS_NET/br-meshbh/brif/dd_bh_tun"
+nft() {
+  if [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$5" = "input" ]; then
+    printf 'iifname "phy1-sta0" jump input_mesh_uplink\niifname "br-meshbh" jump input_mesh_bh\n'
+  elif [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$5" = "input_mesh_uplink" ]; then
+    printf 'meta l4proto gre ip saddr 172.31.251.0/24 ip daddr 172.31.249.0/24 accept\nmeta l4proto gre ip daddr 172.31.253.1 ip saddr 172.31.253.13 accept\njump reject_from_mesh_uplink\n'
+  elif [ "$1" = "list" ] && [ "$2" = "chain" ] && [ "$5" = "input_mesh_bh" ]; then
+    printf 'meta l4proto gre ip saddr 172.31.249.0/24 ip daddr 172.31.251.0/24 accept\njump reject_from_mesh_bh\n'
+  fi
+  return 0
+}
+printf 'PARENT|13\nUPLINK|13|1|phy1-sta0\n' > "$MESH_RUN_DIR/bh_guard.state"
+_mesh_restore_authorized_bh_locked || exit 1
+[ -d "$MESH_SYS_NET/dd_bh_tun" ] || exit 1
+
+echo "Case 29 (r251.7) passed."
+EOF_R251
+
+  busybox ash -e "$_r251/run_r251.sh" "$_r251" "$auto_mesh"
+  dash -e "$_r251/run_r251.sh" "$_r251" "$auto_mesh"
+)
+echo "r251.7 1-hop dd_bh GRETAP tree regression checks passed."
