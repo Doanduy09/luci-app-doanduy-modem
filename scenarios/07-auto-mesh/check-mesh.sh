@@ -7273,3 +7273,446 @@ EOF_R251
   dash -e "$_r251/run_r251.sh" "$_r251" "$auto_mesh"
 )
 echo "r251.7 1-hop dd_bh GRETAP tree regression checks passed."
+
+# 4. Mesh 3D Real-Hardware Library, Matcher, Cutout, Topology & Icon Cache Checks (r252)
+if command -v node >/dev/null 2>&1; then
+  node - << 'NODEEOF_M3D'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = process.cwd();
+const resDir = path.join(root, 'luci-app-doanduy-modem', 'htdocs', 'luci-static', 'resources', 'doanduy');
+const routersDir = path.join(resDir, 'routers');
+const manifestPath = path.join(routersDir, 'manifest.json');
+const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+
+// 4.1 Verify all 90 WebP ASCII LF JSON assets
+assert.equal(manifest.devices.length, 90, 'Expected 90 devices in manifest.json');
+let totalBytes = 0;
+const kwMap = new Map();
+for (const dev of manifest.devices) {
+  const fp = path.join(routersDir, dev.asset);
+  assert.ok(fs.existsSync(fp), 'Missing asset: ' + dev.asset);
+  const rawBuf = fs.readFileSync(fp);
+  assert.equal(rawBuf.includes(0x0d), false, 'CR byte found in ' + dev.asset);
+  totalBytes += rawBuf.length;
+  const doc = JSON.parse(rawBuf.toString('utf8'));
+  assert.equal(doc.id, dev.id);
+  assert.ok(/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/.test(doc.dataUrl), 'Bad dataUrl in ' + dev.asset);
+  const bin = Buffer.from(doc.dataUrl.slice('data:image/webp;base64,'.length), 'base64');
+  assert.equal(bin.subarray(0, 4).toString('ascii'), 'RIFF', 'Bad RIFF in ' + dev.asset);
+  assert.equal(bin.subarray(8, 12).toString('ascii'), 'WEBP', 'Bad WEBP in ' + dev.asset);
+  assert.ok(doc.w >= 16 && doc.w <= 384 && doc.h >= 16 && doc.h <= 384, 'Bad dims in ' + dev.asset);
+  for (const kw of dev.match_keywords || []) {
+    const kl = kw.toLowerCase().trim();
+    assert.ok(!kwMap.has(kl), 'Duplicate keyword: ' + kl + ' in ' + kwMap.get(kl) + ' and ' + dev.id);
+    kwMap.set(kl, dev.id);
+  }
+}
+assert.ok(totalBytes <= 750 * 1024, 'ASCII JSON total too large: ' + totalBytes);
+
+// Helper to load LuCI baseclass module in Node VM
+function loadLuciMod(relPath, deps) {
+  const src = fs.readFileSync(relPath, 'utf8');
+  assert.equal(src.includes('\r'), false, 'CR found in ' + relPath);
+  const cleaned = src.replace(/^'require\s+[^']+';\s*$/gm, '');
+  const sandbox = Object.assign({
+    baseclass: { extend: (o) => o },
+    console, setTimeout, clearTimeout, setInterval, clearInterval, Date, Math, Object, Array, Number, String, Boolean, RegExp, JSON, Promise, Error, Uint8Array, Int32Array,
+  }, deps || {});
+  return vm.runInNewContext('(function(){\n' + cleaned + '\n})()', sandbox);
+}
+
+const matcher = loadLuciMod(path.join(resDir, 'mesh_router_matcher.js'));
+const cutout = loadLuciMod(path.join(resDir, 'mesh_cutout.js'));
+
+// 4.2 Matcher: 90/90 self-match + WAX202/WAX206 + Anh Duy 6 routers + randomized MAC + remote master
+for (const dev of manifest.devices) {
+  const r = matcher.resolveRouter({ model: dev.title }, manifest, {});
+  assert.equal(r.id, dev.id, 'Self-match failed for ' + dev.id + ' (got ' + r.id + ')');
+}
+assert.equal(matcher.resolveRouter({ model: 'NETGEAR WAX202' }, manifest, {}).id, 'netgear_wax202');
+assert.equal(matcher.resolveRouter({ model: 'NETGEAR WAX206' }, manifest, {}).id, 'netgear_wax206');
+assert.equal(matcher.resolveRouter({ model: 'JDCloud RE-CS-02' }, manifest, {}).id, 'jdcloud_athena');
+assert.equal(matcher.resolveRouter({ model: 'Wireless-Tag ZX7981PD (5G CPE DOAN BANG DUY)' }, manifest, {}).id, 'wt_zx7981pd');
+assert.equal(matcher.resolveRouter({ model: 'SDMC NR3053' }, manifest, {}).id, 'sdmc_nr3053');
+assert.equal(matcher.resolveRouter({ model: 'ASUS TUF-AX4200' }, manifest, {}).id, 'asus_tuf_ax4200');
+assert.equal(matcher.resolveRouter({ model: 'ASUS TUF-AX6000' }, manifest, {}).id, 'asus_tuf_ax6000');
+assert.equal(matcher.resolveRouter({ model: 'Unknown XYZ-9999', mac: '02:11:22:33:44:55' }, manifest, {}).matchedBy, 'fallback', 'LA/random MAC must be skipped');
+assert.equal(matcher.resolveRouter({ model: 'Router Chính', isRemoteMaster: true }, manifest, {}).needsAutoFetch, false, 'Generic remote master must not auto-fetch');
+assert.equal(matcher.resolveRouter({ model: 'My Custom Brand X9000' }, manifest, { my_custom_brand_x9000: { model: 'My Custom Brand X9000' } }).matchedBy, 'custom_cache');
+
+// 4.3 Cutout sanitizer & allowlist
+assert.equal(cutout.sanitizeModelForSearch('ASUS RT-BE88U 192.168.1.9 AA:BB:CC:DD:EE:FF'), 'ASUS RT-BE88U');
+assert.equal(cutout.sanitizeModelForSearch('Router Phụ'), '');
+assert.equal(cutout.isAllowedThumbnailUrl('https://ts2.mm.bing.net/th?id=OIP.abc123_XYZ-9'), true);
+assert.equal(cutout.isAllowedThumbnailUrl('http://127.0.0.1/admin'), false);
+assert.equal(cutout.isAllowedThumbnailUrl('https://evil.example/th?id=OIP.abc'), false);
+assert.equal(cutout.isSafeRasterDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+assert.equal(cutout.isSafeRasterDataUrl('javascript:alert(1)'), false);
+
+// 4.3b Transient RPC error (e.g. 'busy') & thumbnail network failure MUST NOT trigger 24h negative caching
+(async () => {
+  let negSaveCalls = 0;
+  const rBusy = await cutout.autoDiscoverAndSave({
+    slug: 'transient_busy_model',
+    model: 'ASUS RT-BE99',
+    rpc: {
+      discoverIcon: () => Promise.resolve({ success: false, code: 'busy' }),
+      saveIcon: (_s, _m, _d, neg) => { if (neg) negSaveCalls++; return Promise.resolve({ success: true }); },
+    },
+  });
+  assert.equal(rBusy.ok, false);
+  assert.equal(rBusy.retryable, true);
+  assert.equal(negSaveCalls, 0, 'Transient busy error must not persist negative cache');
+  assert.equal(cutout.isNegativeCached('transient_busy_model', {}), false, 'Transient busy error must not mark client negative cache');
+
+  let thumbNegCalls = 0;
+  const cutoutFailThumb = loadLuciMod(path.join(resDir, 'mesh_cutout.js'), {
+    fetch: () => Promise.reject(new Error('network_down')),
+  });
+  const rThumb = await cutoutFailThumb.autoDiscoverAndSave({
+    slug: 'thumb_fail_model',
+    model: 'ASUS RT-BE98',
+    rpc: {
+      discoverIcon: () => Promise.resolve({ success: true, candidates: [{ url: 'https://ts1.mm.bing.net/th?id=OIP.test123' }] }),
+      saveIcon: (_s, _m, _d, neg) => { if (neg) thumbNegCalls++; return Promise.resolve({ success: true }); },
+    },
+  });
+  assert.equal(rThumb.ok, false);
+  assert.equal(rThumb.retryable, true);
+  assert.equal(rThumb.reason, 'thumb_fetch_failed');
+  assert.equal(thumbNegCalls, 0, 'Thumbnail network error must not persist negative cache');
+  assert.equal(cutoutFailThumb.isNegativeCached('thumb_fail_model', {}), false);
+
+  let mixNegCalls = 0;
+  const cutoutMix = loadLuciMod(path.join(resDir, 'mesh_cutout.js'), {
+    fetch: (u) => String(u).endsWith('1') ? Promise.resolve(new Response(new Blob(['x'], { type: 'image/jpeg' }))) : Promise.reject(new Error('offline')),
+    Blob, Response,
+    URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+    Image: class { set src(_x) { this.naturalWidth = this.naturalHeight = 40; this.onload(); } },
+    document: { createElement: () => ({ getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8Array(40 * 40 * 4) }) }) }) },
+  });
+  const rMix = await cutoutMix.autoDiscoverAndSave({
+    slug: 'mix_fail_model',
+    model: 'ASUS RT-BE97',
+    rpc: {
+      discoverIcon: () => Promise.resolve({ success: true, candidates: [{ url: 'https://ts1.mm.bing.net/th?id=OIP.mix1' }, { url: 'https://ts2.mm.bing.net/th?id=OIP.mix2' }] }),
+      saveIcon: (_s, _m, _d, neg) => { if (neg) mixNegCalls++; return Promise.resolve({ success: true }); },
+    },
+  });
+  assert.equal(rMix.retryable, true, 'Mixed low-score + fetch error must remain retryable');
+  assert.equal(mixNegCalls, 0, 'Mixed low-score + fetch error must not persist negative cache');
+})().catch((e) => { console.error(e); process.exit(1); });
+
+// 4.4 Topology normalizer edge cases + 100-toggle rAF leak check
+let rafSeq = 1;
+const activeRafs = new Set();
+function makeEl(tag, attrs, children) {
+  const el = {
+    tag, attrs: attrs || {}, style: {}, dataset: {}, children: [], isConnected: true, offsetParent: {},
+    className: (attrs && attrs.class) || '', textContent: '',
+    appendChild(c) { this.children.push(c); return c; },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); },
+    get firstChild() { return this.children[0] || null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, bottom: 200 }; },
+    getContext() { return null; },
+  };
+  for (const ch of (children || [])) el.appendChild(ch);
+  return el;
+}
+const mesh3d = loadLuciMod(path.join(resDir, 'mesh_3d.js'), {
+  matcher, cutout,
+  E: makeEl,
+  document: { hidden: false, head: makeEl('head'), getElementById: () => null, createElement: makeEl, addEventListener: () => {}, removeEventListener: () => {} },
+  window: { devicePixelRatio: 2, addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) },
+  fetch: () => Promise.resolve({ ok: false }),
+  requestAnimationFrame: () => { const id = rafSeq++; activeRafs.add(id); return id; },
+  cancelAnimationFrame: (id) => { activeRafs.delete(id); },
+});
+
+const searching = mesh3d.normalizeTopology({ success: true, role: 'searching_node', local_ip: '192.168.1.10', board_model: 'JDCloud RE-CS-02', peers: [] }, {});
+assert.equal(searching.floors.length, 1);
+assert.equal(searching.nodes[0].isSearching, true);
+
+const cycle = mesh3d.normalizeTopology({
+  success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-CS-02',
+  peers: [
+    { ip: '192.168.1.10', parent_ip: '192.168.1.11', model: 'SDMC NR3053' },
+    { ip: '192.168.1.11', parent_ip: '192.168.1.10', model: 'ASUS TUF-AX4200' },
+    { ip: '192.168.1.12', parent_ip: '192.168.1.12', model: 'ASUS TUF-AX6000' },
+    { ip: '192.168.1.12', parent_ip: '192.168.1.1', model: 'DUP' },
+    { ip: '192.168.1.13', parent_ip: '192.168.99.99', model: 'ZX7981PD', donor_slot_id: 2 },
+  ]
+}, {});
+assert.equal(cycle.nodes.length, 5, 'Duplicate IP must be deduplicated');
+assert.equal(cycle.edges.length, 4, 'All non-root nodes must attach without cycle crash');
+
+const fleet16 = mesh3d.normalizeTopology({
+  success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-CS-02',
+  peers: Array.from({ length: 15 }, (_, i) => ({ ip: '192.168.1.' + (10 + i), parent_ip: i < 5 ? '192.168.1.1' : ('192.168.1.' + (10 + (i % 5))), model: 'SDMC NR3053' }))
+}, {});
+assert.equal(fleet16.nodes.length, 16);
+assert.equal(fleet16.floors.length, 3);
+
+const ctrl = mesh3d.createController({ container: makeEl('div'), rpc: {} });
+for (let t = 0; t < 100; t++) {
+  ctrl.setActive(true);
+  ctrl.update(searching ? { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', peers: [] } : null, {});
+  ctrl.setActive(false);
+}
+assert.equal(ctrl.isAnimating(), false, 'rAF must stop after setActive(false)');
+assert.equal(activeRafs.size, 0, 'No leaked rAF handles after 100 toggles');
+ctrl.destroy();
+
+// 4.4b Unchanged-topology polling retries transient AUTO discovery after 60s backoff
+(async () => {
+  let fakeNow = 1000000;
+  const origNow = Date.now;
+  Date.now = () => fakeNow;
+  let discoverCalls = 0;
+  const sampleDataUrl = JSON.parse(fs.readFileSync(path.join(routersDir, manifest.devices[0].asset), 'utf8')).dataUrl;
+  const mesh3dRetry = loadLuciMod(path.join(resDir, 'mesh_3d.js'), {
+    matcher,
+    cutout: Object.assign({}, cutout, {
+      autoDiscoverAndSave: () => {
+        discoverCalls++;
+        return Promise.resolve({ ok: false, cutoutOk: true, savedOk: false, retryable: true, dataUrl: sampleDataUrl, reason: 'low_flash_space' });
+      }
+    }),
+    E: makeEl,
+    document: { hidden: false, head: makeEl('head'), getElementById: () => null, createElement: makeEl, addEventListener: () => {}, removeEventListener: () => {} },
+    window: { devicePixelRatio: 1, addEventListener: () => {}, removeEventListener: () => {}, matchMedia: () => ({ matches: false }) },
+    fetch: (u) => String(u).includes('manifest.json') ? Promise.resolve({ ok: true, json: () => Promise.resolve(manifest) }) : Promise.resolve({ ok: false }),
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+  });
+  const rc = mesh3dRetry.createController({ container: makeEl('div'), rpc: { getIcons: () => Promise.resolve({ success: true, items: {}, neg: {} }) } });
+  const unknownSt = { success: true, role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'ZZZ-BrandNew-X999', peers: [] };
+  rc.setActive(true);
+  rc.update(unknownSt, {});
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(discoverCalls, 1, 'Initial discovery must fire once');
+  fakeNow += 30000;
+  rc.update(unknownSt, {});
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(discoverCalls, 1, 'Must respect 60s backoff on unchanged topology');
+  fakeNow += 35000;
+  rc.update(unknownSt, {});
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(discoverCalls, 2, 'Must retry discovery after 60s backoff even when topology is unchanged');
+  rc.destroy();
+  Date.now = origNow;
+})().catch((e) => { console.error(e); process.exit(1); });
+
+// 4.5 Check ACL parity & LF across new files
+const rpcdSrc = fs.readFileSync(path.join(root, 'luci-app-doanduy-modem/root/usr/libexec/rpcd/doanduy.mesh'), 'utf8');
+assert.equal(rpcdSrc.includes('\r'), false);
+assert.ok(rpcdSrc.includes('getRouterIcons') && rpcdSrc.includes('discoverRouterIcon') && rpcdSrc.includes('saveRouterIcon') && rpcdSrc.includes('deleteRouterIcon'));
+const luaSrc = fs.readFileSync(path.join(root, 'luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua'), 'utf8');
+assert.equal(luaSrc.includes('\r'), false);
+console.log('Mesh 3D asset/matcher/cutout/topology checks passed: 90 assets (' + Math.round(totalBytes / 1024) + ' KiB ASCII JSON)');
+NODEEOF_M3D
+fi
+
+if command -v luac5.1 >/dev/null 2>&1; then
+  luac5.1 -p luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua
+fi
+
+LUA_BIN=""
+command -v lua5.1 >/dev/null 2>&1 && LUA_BIN="lua5.1"
+[ -z "$LUA_BIN" ] && command -v lua >/dev/null 2>&1 && LUA_BIN="lua"
+if [ -n "$LUA_BIN" ]; then
+  (
+  _ic_t=$(mktemp -d)
+  trap 'rm -rf "$_ic_t"' EXIT
+  mkdir -p "$_ic_t/cache" "$_ic_t/lock"
+  _sample_b64=$(node -e 'const fs=require("fs");const d=JSON.parse(fs.readFileSync("luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/jdcloud_athena.json","utf8"));console.log(d.dataUrl);')
+  cat > "$_ic_t/run_lua_test.lua" << 'LUAHARN'
+-- Ensure cjson.safe + nixio are available (real OpenWrt modules if installed, else deterministic CI shim)
+local ok_cj = pcall(require, "cjson.safe")
+if not ok_cj then
+  local function jesc(s)
+    return (tostring(s):gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\n', '\\n'):gsub('\r', '\\r'):gsub('\t', '\\t'))
+  end
+  local function encode(v)
+    local t = type(v)
+    if v == nil then return "null" end
+    if t == "boolean" then return v and "true" or "false" end
+    if t == "number" then return tostring(v) end
+    if t == "string" then return '"' .. jesc(v) .. '"' end
+    if t == "table" then
+      local is_arr = (#v > 0)
+      local out = {}
+      if is_arr then
+        for i = 1, #v do out[i] = encode(v[i]) end
+        return "[" .. table.concat(out, ",") .. "]"
+      else
+        for k, val in pairs(v) do out[#out + 1] = '"' .. jesc(k) .. '":' .. encode(val) end
+        return "{" .. table.concat(out, ",") .. "}"
+      end
+    end
+    return "null"
+  end
+  local function decode(str)
+    if type(str) ~= "string" then return nil end
+    local i, n = 1, #str
+    local function ws() while i <= n and str:sub(i,i):match("%s") do i = i + 1 end end
+    local parse
+    local function pstr()
+      i = i + 1
+      local out = {}
+      while i <= n do
+        local c = str:sub(i,i)
+        if c == '"' then i = i + 1; return table.concat(out) end
+        if c == '\\' then
+          local e = str:sub(i+1,i+1)
+          if e == 'n' then out[#out+1]='\n' elseif e == 'r' then out[#out+1]='\r'
+          elseif e == 't' then out[#out+1]='\t' else out[#out+1]=e end
+          i = i + 2
+        else out[#out+1]=c; i = i + 1 end
+      end
+      return nil
+    end
+    parse = function()
+      ws(); local c = str:sub(i,i)
+      if c == '"' then return pstr() end
+      if c == '{' then
+        i = i + 1; local o = {}; ws()
+        if str:sub(i,i) == '}' then i = i + 1; return o end
+        while i <= n do
+          ws(); local k = pstr(); ws(); if str:sub(i,i) ~= ':' then return nil end; i = i + 1
+          local v = parse(); if k == nil then return nil end; o[k] = v; ws()
+          local sep = str:sub(i,i); if sep == '}' then i = i + 1; return o end
+          if sep ~= ',' then return nil end; i = i + 1
+        end
+        return nil
+      end
+      if c == '[' then
+        i = i + 1; local a = {}; ws()
+        if str:sub(i,i) == ']' then i = i + 1; return a end
+        while i <= n do
+          a[#a+1] = parse(); ws()
+          local sep = str:sub(i,i); if sep == ']' then i = i + 1; return a end
+          if sep ~= ',' then return nil end; i = i + 1
+        end
+        return nil
+      end
+      if str:sub(i,i+3) == "true" then i = i + 4; return true end
+      if str:sub(i,i+4) == "false" then i = i + 5; return false end
+      if str:sub(i,i+3) == "null" then i = i + 4; return nil end
+      local num = str:match("^%-?%d+%.?%d*", i)
+      if num then i = i + #num; return tonumber(num) end
+      return nil
+    end
+    return parse()
+  end
+  package.preload["cjson.safe"] = function() return { encode = encode, decode = decode } end
+end
+local ok_nx = pcall(require, "nixio")
+if not ok_nx then
+  local function sh_q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+  local function lstat(p)
+    local h = io.popen("stat -c '%F %s' " .. sh_q(p) .. " 2>/dev/null", "r")
+    local line = h and h:read("*l") or nil; if h then h:close() end
+    if not line then return nil end
+    local sz = tonumber(line:match("(%d+)$")) or 0
+    if line:find("symbolic link", 1, true) then return { type = "lnk", size = sz } end
+    if line:find("directory", 1, true) then return { type = "dir", size = sz } end
+    if line:find("regular", 1, true) then return { type = "reg", size = sz } end
+    return { type = "other", size = sz }
+  end
+  local function stat_f(p)
+    local h = io.popen("stat -L -c '%F %s' " .. sh_q(p) .. " 2>/dev/null", "r")
+    local line = h and h:read("*l") or nil; if h then h:close() end
+    if not line then return nil end
+    local sz = tonumber(line:match("(%d+)$")) or 0
+    if line:find("directory", 1, true) then return { type = "dir", size = sz } end
+    if line:find("regular", 1, true) then return { type = "reg", size = sz } end
+    return { type = "other", size = sz }
+  end
+  local nx = {
+    getpid = function() return 12345 end,
+    open_flags = function() return "w+" end,
+    open = function(p, fl, _m)
+      if os.getenv("MOCK_LOCK_FAIL") == "1" and p:find("doanduy_mesh_icon.lock", 1, true) then return nil end
+      local mode = (fl == "w+") and "wb" or "wb"
+      local f = io.open(p, mode)
+      if not f then return nil end
+      return {
+        lock = function() return os.getenv("MOCK_LOCK_BUSY") ~= "1" end,
+        write = function(_, s) local ok = f:write(s); return ok and #s or nil end,
+        close = function() return f:close() end
+      }
+    end,
+    fs = {
+      lstat = lstat,
+      stat = stat_f,
+      mkdir = function(p) return os.execute("mkdir -p " .. sh_q(p)) == 0 or os.execute("mkdir -p " .. sh_q(p)) == true end,
+      chmod = function(p, m) return os.execute("chmod " .. sh_q(m) .. " " .. sh_q(p)) == 0 or os.execute("chmod " .. sh_q(m) .. " " .. sh_q(p)) == true end,
+      dir = function(p)
+        local h = io.popen("ls -A1 " .. sh_q(p) .. " 2>/dev/null", "r")
+        local items = {}
+        if h then for fn in h:lines() do items[#items+1] = fn end; h:close() end
+        local idx = 0
+        return function() idx = idx + 1; return items[idx] end
+      end
+    }
+  }
+  package.preload["nixio"] = function() return nx end
+end
+local script = table.remove(arg, 1)
+dofile(script)
+LUAHARN
+  _ic_env="DOANDUY_CUSTOM_ICON_DIR=$_ic_t/cache DOANDUY_ICON_NEG_FILE=$_ic_t/neg.json DOANDUY_ICON_LOCK_DIR=$_ic_t/lock DOANDUY_ICON_FREE_KB=4096"
+  # Valid WebP save + get + delete
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon" <<EOF | grep -q '"success":true'
+{"slug":"test_router_1","model":"Test Router 1","dataUrl":"$_sample_b64"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua getRouterIcons" <<'EOF' | grep -q '"test_router_1"'
+{"slug":""}
+EOF
+  # Reject SVG XSS, malformed Base64 padding, and PNG without IDAT
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon" <<'EOF' | grep -q '"success":false'
+{"slug":"evil_svg","model":"Evil","dataUrl":"data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+"}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon" <<'EOF' | grep -q 'invalid_image_bytes'
+{"slug":"bad_b64","model":"Bad","dataUrl":"data:image/png;base64,AA=A"}
+EOF
+  # Reject low flash space without deleting existing cache
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=512 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon <<EOF | grep -q 'low_flash_space'
+{"slug":"low_flash_test","model":"Low Flash","dataUrl":"$_sample_b64"}
+EOF
+  [ -f "$_ic_t/cache/test_router_1.json" ]
+  # Reject symlink target
+  ln -s /etc/passwd "$_ic_t/cache/sym_test.json"
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon" <<EOF | grep -q 'target_symlink'
+{"slug":"sym_test","model":"Sym","dataUrl":"$_sample_b64"}
+EOF
+  # Delete cleans up
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua deleteRouterIcon" <<'EOF' | grep -q '"success":true'
+{"slug":"test_router_1"}
+EOF
+  [ ! -e "$_ic_t/cache/test_router_1.json" ]
+  # Fail closed when locking is unavailable or busy
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 MOCK_LOCK_FAIL=1 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon <<EOF | grep -q 'lock_unavailable'
+{"slug":"lock_fail_test","model":"Lock Fail","dataUrl":"$_sample_b64"}
+EOF
+  DOANDUY_CUSTOM_ICON_DIR="$_ic_t/cache" DOANDUY_ICON_NEG_FILE="$_ic_t/neg.json" DOANDUY_ICON_LOCK_DIR="$_ic_t/lock" DOANDUY_ICON_FREE_KB=4096 MOCK_LOCK_BUSY=1 \
+    "$LUA_BIN" "$_ic_t/run_lua_test.lua" luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon <<'EOF' | grep -q '"code":"busy"'
+{"model":"Busy Test X100"}
+EOF
+  # Negative cache
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua saveRouterIcon" <<'EOF' | grep -q '"negative_cached":true'
+{"slug":"miss_model_99","model":"Miss Model 99","negative":true}
+EOF
+  eval "$_ic_env $LUA_BIN $_ic_t/run_lua_test.lua luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_icon_cache.lua discoverRouterIcon" <<'EOF' | grep -q '"cached_miss":true'
+{"model":"Miss Model 99"}
+EOF
+  )
+  echo "mesh_icon_cache.lua security & quota tests passed."
+fi

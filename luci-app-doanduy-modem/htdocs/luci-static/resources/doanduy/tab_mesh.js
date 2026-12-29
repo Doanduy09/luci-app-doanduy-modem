@@ -3,6 +3,7 @@
 'require baseclass';
 'require rpc';
 'require ui';
+'require doanduy.mesh_3d as mesh3d';
 
 var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', params: ['op_id'], expect: { } });
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
@@ -11,6 +12,10 @@ var callMeshGetDetails = rpc.declare({ object: 'doanduy.mesh', method: 'getDetai
 var callMeshGetVitals  = rpc.declare({ object: 'doanduy.mesh', method: 'getVitals', expect: { } });
 var callMeshNodeAction = rpc.declare({ object: 'doanduy.mesh', method: 'nodeAction', params: ['ip', 'action'], expect: { } });
 var callMeshSetConfig  = rpc.declare({ object: 'doanduy.mesh', method: 'setConfig', params: ['relay_ap', 'prefer_relay', 'mesh_ssid', 'mesh_key', 'keep_mesh_key', 'force_rotate', 'topology', 'donor_uplink'], expect: { } });
+var callMeshGetIcons     = rpc.declare({ object: 'doanduy.mesh', method: 'getRouterIcons', params: ['slug'], expect: { } });
+var callMeshDiscoverIcon = rpc.declare({ object: 'doanduy.mesh', method: 'discoverRouterIcon', params: ['model', 'force'], expect: { } });
+var callMeshSaveIcon     = rpc.declare({ object: 'doanduy.mesh', method: 'saveRouterIcon', params: ['slug', 'model', 'dataUrl', 'negative'], expect: { } });
+var callMeshDeleteIcon   = rpc.declare({ object: 'doanduy.mesh', method: 'deleteRouterIcon', params: ['slug'], expect: { } });
 
 function ensureTreeStyles() {
     if (document.getElementById('dd-mesh-tree-css')) return;
@@ -317,6 +322,64 @@ return baseclass.extend({
         }, 'Đổi vai trò');
 
         var treeStage = E('div', { class: 'dd-tree-stage' }, '');
+        var mesh3dStage = E('div', { style: 'display: none; margin-top: 12px;' });
+        var viewMode = '2d';
+        var mesh3dCtrl = null;
+
+        function updateViewToggleUi() {
+            var is3d = (viewMode === '3d');
+            btnView2d.style.background = !is3d ? '#2563eb' : 'transparent';
+            btnView2d.style.color      = !is3d ? '#ffffff' : '#475569';
+            btnView3d.style.background = is3d ? '#0e7490' : 'transparent';
+            btnView3d.style.color      = is3d ? '#ffffff' : '#475569';
+        }
+
+        function switchViewMode(mode) {
+            var next = (mode === '3d') ? '3d' : '2d';
+            if (viewMode === next) return;
+            viewMode = next;
+            updateViewToggleUi();
+            if (viewMode === '3d') {
+                treeStage.style.display = 'none';
+                mesh3dStage.style.display = 'block';
+                if (!mesh3dCtrl && mesh3d && typeof mesh3d.createController === 'function') {
+                    mesh3dCtrl = mesh3d.createController({
+                        container: mesh3dStage,
+                        onNodeAction: handleNodeAction,
+                        rpc: {
+                            getIcons: callMeshGetIcons,
+                            discoverIcon: callMeshDiscoverIcon,
+                            saveIcon: callMeshSaveIcon,
+                            deleteIcon: callMeshDeleteIcon
+                        }
+                    });
+                }
+                if (mesh3dCtrl) {
+                    mesh3dCtrl.setActive(true);
+                    if (latestState) mesh3dCtrl.update(latestState, fleetVitals);
+                }
+            } else {
+                mesh3dStage.style.display = 'none';
+                treeStage.style.display = '';
+                if (mesh3dCtrl) mesh3dCtrl.setActive(false);
+            }
+        }
+
+        var btnView2d = E('button', {
+            type: 'button',
+            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: #2563eb; color: #ffffff;',
+            click: function() { switchViewMode('2d'); }
+        }, '🌿 2D Cây');
+
+        var btnView3d = E('button', {
+            type: 'button',
+            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: transparent; color: #475569;',
+            click: function() { switchViewMode('3d'); }
+        }, '🧊 3D Thực Tế');
+
+        var viewToggleWrap = E('div', {
+            style: 'display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; background: #e2e8f0; border: 1px solid #cbd5e1;'
+        }, [btnView2d, btnView3d]);
 
         var r1TunnelBanner = E('div', {
             style: 'display: none; margin-top: 10px; padding: 9px 12px; border-radius: 10px; background: #eff6ff; border: 1px solid #93c5fd; color: #1e40af; font-size: 12.5px; font-weight: 700;'
@@ -1101,6 +1164,7 @@ return baseclass.extend({
                     ])
                 ]);
                 treeStage.appendChild(singleTree);
+                if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
                 return;
             }
 
@@ -1174,6 +1238,7 @@ return baseclass.extend({
             ]);
 
             treeStage.appendChild(rootTree);
+            if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
         }
 
         function handleNodeAction(ip, action) {
@@ -1216,6 +1281,7 @@ return baseclass.extend({
                         topoPill
                     ]),
                     E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
+                        viewToggleWrap,
                         selRoleMode,
                         btnApplyRole,
                         btnOn,
@@ -1225,6 +1291,7 @@ return baseclass.extend({
                 r1TunnelBanner,
                 opErrorBanner,
                 treeStage,
+                mesh3dStage,
                 wifiCard,
                 advCard
             ])
@@ -1242,10 +1309,14 @@ return baseclass.extend({
                 }
             } else if (meshMountedOnce) {
                 clearInterval(meshPollTimer);
+                if (mesh3dCtrl && typeof mesh3dCtrl.destroy === 'function') mesh3dCtrl.destroy();
             }
         }, 5000);
 
-        pane._onShow = refreshMesh;
+        pane._onShow = function() {
+            if (document.body.contains(pane)) meshMountedOnce = true;
+            return refreshMesh();
+        };
         return pane;
     }
 });
