@@ -1,0 +1,1502 @@
+{
+  "version": "3.0.0",
+  "basePath": "/luci-static/resources/doanduy/routers/",
+  "fallbacks": {
+    "cpe5g": "huawei_5g_cpe",
+    "mobile5g": "android_5g_usb",
+    "gaming": "asus_tuf_ax4200",
+    "mesh": "sdmc_nr3053"
+  },
+  "devices": [
+    {
+      "id": "android_5g_usb",
+      "asset": "android_5g_usb.json",
+      "title": "Android 5G USB Tether",
+      "short": "Android 5G",
+      "category": "mobile5g",
+      "chipset": "RNDIS / NCM Modem",
+      "accel": "USB3",
+      "antennas": 0,
+      "match_keywords": [
+        "android",
+        "rndis",
+        "ncm",
+        "zflip",
+        "galaxy",
+        "samsung",
+        "pixel",
+        "usb0",
+        "tether"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_gt_ax11000",
+      "asset": "asus_gt_ax11000.json",
+      "title": "ASUS ROG GT-AX11000",
+      "short": "GT-AX11000",
+      "category": "gaming",
+      "chipset": "BCM4908 · Tri-Band",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "gt-ax11000",
+        "ax11000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_gt_axe11000",
+      "asset": "asus_gt_axe11000.json",
+      "title": "ASUS ROG GT-AXE11000",
+      "short": "GT-AXE11000",
+      "category": "flagship",
+      "chipset": "Wi-Fi 6E · 2.5G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "gt-axe11000",
+        "axe11000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_gt_axe16000",
+      "asset": "asus_gt_axe16000.json",
+      "title": "ASUS ROG GT-AXE16000",
+      "short": "GT-AXE16000",
+      "category": "flagship",
+      "chipset": "Quad-Band · Dual 10G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "gt-axe16000",
+        "axe16000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rog_ax6000",
+      "asset": "asus_rog_ax6000.json",
+      "title": "ASUS ROG GT-AX6000",
+      "short": "GT-AX6000",
+      "category": "gaming",
+      "chipset": "BCM4912 · Dual 2.5G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "gt-ax6000",
+        "rog-ax6000",
+        "rapture"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ac68u",
+      "asset": "asus_rt_ac68u.json",
+      "title": "ASUS RT-AC68U",
+      "short": "RT-AC68U",
+      "category": "mesh",
+      "chipset": "BCM4708 · AC1900",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ac68u",
+        "ac68u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ac86u",
+      "asset": "asus_rt_ac86u.json",
+      "title": "ASUS RT-AC86U",
+      "short": "RT-AC86U",
+      "category": "gaming",
+      "chipset": "BCM4906 · AC2900",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ac86u",
+        "ac86u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ac88u",
+      "asset": "asus_rt_ac88u.json",
+      "title": "ASUS RT-AC88U",
+      "short": "RT-AC88U",
+      "category": "gaming",
+      "chipset": "BCM47094 · 8x LAN",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ac88u",
+        "ac88u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ax3000",
+      "asset": "asus_rt_ax3000.json",
+      "title": "ASUS RT-AX3000",
+      "short": "RT-AX3000",
+      "category": "mesh",
+      "chipset": "BCM6750 · AX3000",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax3000",
+        "asus-ax3000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ax57",
+      "asset": "asus_rt_ax57.json",
+      "title": "ASUS RT-AX57 / AX55",
+      "short": "RT-AX57",
+      "category": "mesh",
+      "chipset": "BCM6756 · AX3000",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax57",
+        "rt-ax55",
+        "rt-ax53u",
+        "rt-ax56u"
+      ],
+      "mac_prefixes": [
+        "fc:34:97"
+      ]
+    },
+    {
+      "id": "asus_rt_ax58u",
+      "asset": "asus_rt_ax58u.json",
+      "title": "ASUS RT-AX58U",
+      "short": "RT-AX58U",
+      "category": "mesh",
+      "chipset": "BCM6750 · AX3000",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax58u",
+        "ax58u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ax68u",
+      "asset": "asus_rt_ax68u.json",
+      "title": "ASUS RT-AX68U",
+      "short": "RT-AX68U",
+      "category": "mesh",
+      "chipset": "BCM4906 · AX2700",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax68u",
+        "ax68u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ax82u",
+      "asset": "asus_rt_ax82u.json",
+      "title": "ASUS RT-AX82U",
+      "short": "RT-AX82U",
+      "category": "gaming",
+      "chipset": "BCM6750 · AURA RGB",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax82u",
+        "ax82u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_rt_ax86u",
+      "asset": "asus_rt_ax86u.json",
+      "title": "ASUS RT-AX86U Pro",
+      "short": "RT-AX86U",
+      "category": "gaming",
+      "chipset": "BCM4912 · AX5700",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax86u",
+        "ax86u"
+      ],
+      "mac_prefixes": [
+        "04:42:1a",
+        "50:eb:f6"
+      ]
+    },
+    {
+      "id": "asus_rt_ax88u",
+      "asset": "asus_rt_ax88u.json",
+      "title": "ASUS RT-AX88U Pro",
+      "short": "RT-AX88U",
+      "category": "gaming",
+      "chipset": "BCM4912 · Dual 2.5G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-ax88u",
+        "ax88u"
+      ],
+      "mac_prefixes": [
+        "a8:5e:45"
+      ]
+    },
+    {
+      "id": "asus_rt_be88u",
+      "asset": "asus_rt_be88u.json",
+      "title": "ASUS RT-BE88U (Wi-Fi 7)",
+      "short": "RT-BE88U",
+      "category": "flagship",
+      "chipset": "BCM4916 · 10G Wi-Fi 7",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rt-be88u",
+        "be88u",
+        "be86u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_tuf_ax4200",
+      "asset": "asus_tuf_ax4200.json",
+      "title": "ASUS TUF-AX4200",
+      "short": "TUF-AX4200",
+      "category": "gaming",
+      "chipset": "MT7986A · Filogic 830",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "tuf-ax4200",
+        "tuf_ax4200",
+        "ax4200"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_tuf_ax5400",
+      "asset": "asus_tuf_ax5400.json",
+      "title": "ASUS TUF-AX5400",
+      "short": "TUF-AX5400",
+      "category": "gaming",
+      "chipset": "BCM6750 · AX5400",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "tuf-ax5400",
+        "tuf_ax5400",
+        "ax5400"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_tuf_ax6000",
+      "asset": "asus_tuf_ax6000.json",
+      "title": "ASUS TUF-AX6000",
+      "short": "TUF-AX6000",
+      "category": "gaming",
+      "chipset": "MT7986A · Filogic 830",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "tuf-ax6000",
+        "tuf_ax6000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "asus_zenwifi_xt8",
+      "asset": "asus_zenwifi_xt8.json",
+      "title": "ASUS ZenWiFi XT8",
+      "short": "ZenWiFi XT8",
+      "category": "mesh",
+      "chipset": "Tri-Band Mesh · 2.5G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "zenwifi",
+        "xt8",
+        "xd6",
+        "xt9",
+        "et8"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "bananapi_bpir3",
+      "asset": "bananapi_bpir3.json",
+      "title": "Banana Pi BPI-R3 / BPI-R4",
+      "short": "BPI-R3",
+      "category": "flagship",
+      "chipset": "MT7986A · Dual SFP+",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "bpi-r3",
+        "bpi-r4",
+        "bpi-r3-mini",
+        "bananapi",
+        "banana-pi"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "cmcc_rax3000m",
+      "asset": "cmcc_rax3000m.json",
+      "title": "CMCC RAX3000M / H3C NX30 Pro",
+      "short": "NX30 / RAX",
+      "category": "mesh",
+      "chipset": "MT7981B · AX3000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "rax3000m",
+        "rax3000z",
+        "nx30",
+        "h3c",
+        "cmcc"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "cudy_wr3000",
+      "asset": "cudy_wr3000.json",
+      "title": "Cudy WR3000 / TR3000",
+      "short": "Cudy WR3000",
+      "category": "mesh",
+      "chipset": "MT7981B · AX3000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "cudy",
+        "wr3000",
+        "tr3000",
+        "x6",
+        "ap3000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "cudy_x6",
+      "asset": "cudy_x6.json",
+      "title": "Cudy X6 (AX1800)",
+      "short": "Cudy X6",
+      "category": "mesh",
+      "chipset": "MT7621 · OpenWrt",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "cudy-x6",
+        "cudy x6"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "diy_5g_box",
+      "asset": "diy_5g_box.json",
+      "title": "5G Industrial Box (RM520N)",
+      "short": "5G Box",
+      "category": "cpe5g",
+      "chipset": "Quectel RM520N / FM350",
+      "accel": "QMI / MBIM",
+      "antennas": 0,
+      "match_keywords": [
+        "rm520n",
+        "rm500",
+        "fm350",
+        "fm160",
+        "quectel",
+        "fibocom",
+        "5g-box"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "dlink_dap_x1860",
+      "asset": "dlink_dap_x1860.json",
+      "title": "D-Link DAP-X1860",
+      "short": "DAP-X1860",
+      "category": "mesh",
+      "chipset": "MT7621 · AX1800 Ext",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "dap-x1860",
+        "dap x1860"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "dlink_dir_853",
+      "asset": "dlink_dir_853.json",
+      "title": "D-Link DIR-853",
+      "short": "DIR-853",
+      "category": "mesh",
+      "chipset": "MT7621 · AC1300",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "dir-853",
+        "dlink-853",
+        "d-link"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "fpt_ax3000",
+      "asset": "fpt_ax3000.json",
+      "title": "FPT AX3000C / Wi-Fi 6 ISP",
+      "short": "FPT AX3000",
+      "category": "mesh",
+      "chipset": "AX3000 ISP Mesh",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "fpt",
+        "ax3000c",
+        "ew12s",
+        "ew30sx",
+        "igate"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "glinet_axt1800",
+      "asset": "glinet_axt1800.json",
+      "title": "GL.iNet Slate AX (GL-AXT1800)",
+      "short": "Slate AX",
+      "category": "mesh",
+      "chipset": "IPQ6000 · Travel AX",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "gl-axt1800",
+        "axt1800",
+        "slate ax"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "glinet_mt3000",
+      "asset": "glinet_mt3000.json",
+      "title": "GL.iNet Beryl AX (GL-MT3000)",
+      "short": "Beryl AX",
+      "category": "mesh",
+      "chipset": "MT7981B · 2.5G Travel",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "gl-mt3000",
+        "mt3000",
+        "beryl",
+        "gl-mt2500",
+        "brume"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "glinet_mt6000",
+      "asset": "glinet_mt6000.json",
+      "title": "GL.iNet Flint 2 (GL-MT6000)",
+      "short": "Flint 2",
+      "category": "flagship",
+      "chipset": "MT7986A · Dual 2.5G",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "gl-mt6000",
+        "mt6000",
+        "flint 2",
+        "flint2"
+      ],
+      "mac_prefixes": [
+        "94:83:c4"
+      ]
+    },
+    {
+      "id": "glinet_x3000",
+      "asset": "glinet_x3000.json",
+      "title": "GL.iNet Spitz AX (GL-X3000)",
+      "short": "Spitz 5G",
+      "category": "cpe5g",
+      "chipset": "MT7981 + 5G NR",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "gl-x3000",
+        "x3000",
+        "spitz",
+        "gl-xe3000",
+        "puli"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "huawei_5g_cpe",
+      "asset": "huawei_5g_cpe.json",
+      "title": "Huawei 5G CPE Pro (H122-373)",
+      "short": "Huawei 5G",
+      "category": "cpe5g",
+      "chipset": "5G NR Balong 5000",
+      "accel": "HW-NAT",
+      "antennas": 0,
+      "match_keywords": [
+        "5g-cpe-pro",
+        "h122",
+        "h112",
+        "h155",
+        "huawei-5g",
+        "huawei"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "huawei_ws5200",
+      "asset": "huawei_ws5200.json",
+      "title": "Huawei WS5200",
+      "short": "WS5200",
+      "category": "mesh",
+      "chipset": "Hi5651 · AC1200",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "ws5200",
+        "ws5200-v2"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "jcg_q30_pro",
+      "asset": "jcg_q30_pro.json",
+      "title": "JCG Q30 Pro",
+      "short": "JCG Q30",
+      "category": "mesh",
+      "chipset": "MT7981B · AX3000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "q30-pro",
+        "q30 pro",
+        "jcg"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "jdcloud_arthur",
+      "asset": "jdcloud_arthur.json",
+      "title": "JDCloud RE-CP-02 (Arthur)",
+      "short": "Arthur",
+      "category": "mesh",
+      "chipset": "IPQ6000 · AX1800 Pro",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "re-cp-02",
+        "arthur",
+        "ax1800 pro",
+        "ax1800pro"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "jdcloud_athena",
+      "asset": "jdcloud_athena.json",
+      "title": "JDCloud RE-CS-02 (Athena)",
+      "short": "Athena",
+      "category": "flagship",
+      "chipset": "IPQ6010 · AX6600",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "re-cs-02",
+        "athena",
+        "ax6600",
+        "jdcloud-ax6600",
+        "jdcloud ax6600"
+      ],
+      "mac_prefixes": [
+        "d4:da:21"
+      ]
+    },
+    {
+      "id": "jdcloud_luban",
+      "asset": "jdcloud_luban.json",
+      "title": "JDCloud RE-SS-01 (Luban)",
+      "short": "Luban",
+      "category": "mesh",
+      "chipset": "MT7621 · AX1800",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "re-ss-01",
+        "re-cp-03",
+        "luban",
+        "re-cs-07",
+        "baili"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "linksys_e8450",
+      "asset": "linksys_e8450.json",
+      "title": "Linksys E8450 / Belkin RT3200",
+      "short": "E8450",
+      "category": "mesh",
+      "chipset": "MT7622 · AX3200",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "e8450",
+        "rt3200",
+        "belkin",
+        "linksys-e8450"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "linksys_ea8500",
+      "asset": "linksys_ea8500.json",
+      "title": "Linksys EA8500",
+      "short": "EA8500",
+      "category": "mesh",
+      "chipset": "IPQ8064 · AC2600",
+      "accel": "NSS",
+      "antennas": 0,
+      "match_keywords": [
+        "ea8500",
+        "linksys-ea8500"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "linksys_mr7350",
+      "asset": "linksys_mr7350.json",
+      "title": "Linksys MR7350",
+      "short": "MR7350",
+      "category": "mesh",
+      "chipset": "IPQ6000 · AX1800",
+      "accel": "NSS",
+      "antennas": 0,
+      "match_keywords": [
+        "mr7350",
+        "linksys-mr7350"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "linksys_mx4200",
+      "asset": "linksys_mx4200.json",
+      "title": "Linksys Velop MX4200",
+      "short": "Velop MX4200",
+      "category": "mesh",
+      "chipset": "IPQ8174 · Tri-Band",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "mx4200",
+        "mx5300",
+        "mx2000",
+        "velop"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "linksys_wrt1900acs",
+      "asset": "linksys_wrt1900acs.json",
+      "title": "Linksys WRT1900ACS",
+      "short": "WRT1900ACS",
+      "category": "flagship",
+      "chipset": "Marvell Armada 385",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "wrt1900acs",
+        "wrt1900"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "linksys_wrt3200acm",
+      "asset": "linksys_wrt3200acm.json",
+      "title": "Linksys WRT3200ACM",
+      "short": "WRT3200ACM",
+      "category": "flagship",
+      "chipset": "Marvell Armada 385",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "wrt3200acm",
+        "wrt3200",
+        "wrt32x"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "mercusys_mr80x",
+      "asset": "mercusys_mr80x.json",
+      "title": "Mercusys MR80X / MR90X",
+      "short": "MR80X",
+      "category": "mesh",
+      "chipset": "AX3000 / MT7986",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "mercusys",
+        "mr80x",
+        "mr90x",
+        "mr70x"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "mikrotik_rb4011",
+      "asset": "mikrotik_rb4011.json",
+      "title": "MikroTik RB4011iGS+5HacQ2HnD",
+      "short": "RB4011",
+      "category": "flagship",
+      "chipset": "AL21400 · 10G SFP+",
+      "accel": "FastTrack",
+      "antennas": 0,
+      "match_keywords": [
+        "rb4011",
+        "mikrotik-rb4011",
+        "mikrotik"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "nanopi_r4s",
+      "asset": "nanopi_r4s.json",
+      "title": "FriendlyARM NanoPi R4S",
+      "short": "NanoPi R4S",
+      "category": "flagship",
+      "chipset": "RK3399 · Dual GbE",
+      "accel": "SoftRouter",
+      "antennas": 0,
+      "match_keywords": [
+        "nanopi-r4s",
+        "nanopi r4s",
+        "r4s"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_m6",
+      "asset": "netgear_m6.json",
+      "title": "Netgear Nighthawk M6 (5G)",
+      "short": "M6 5G",
+      "category": "mobile5g",
+      "chipset": "SDX62 · Pocket 5G",
+      "accel": "USB / Eth",
+      "antennas": 0,
+      "match_keywords": [
+        "nighthawk m6",
+        "mr6150",
+        "mr6500",
+        "mr5200",
+        "netgear-m6",
+        "m5"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_r7000",
+      "asset": "netgear_r7000.json",
+      "title": "Netgear Nighthawk R7000",
+      "short": "R7000",
+      "category": "mesh",
+      "chipset": "BCM4709 · AC1900",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "r7000",
+        "nighthawk-r7000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_r7800",
+      "asset": "netgear_r7800.json",
+      "title": "Netgear Nighthawk X4S R7800",
+      "short": "R7800",
+      "category": "flagship",
+      "chipset": "IPQ8065 · AC2600",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "r7800",
+        "nighthawk-r7800"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_rax120",
+      "asset": "netgear_rax120.json",
+      "title": "Netgear Nighthawk RAX120",
+      "short": "RAX120",
+      "category": "flagship",
+      "chipset": "IPQ8074 · 5G LAN",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "rax120",
+        "nighthawk-rax120"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_rax40",
+      "asset": "netgear_rax40.json",
+      "title": "Netgear Nighthawk RAX40",
+      "short": "RAX40",
+      "category": "mesh",
+      "chipset": "Intel GRX350 · AX3000",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "rax40",
+        "nighthawk-rax40"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_rax80",
+      "asset": "netgear_rax80.json",
+      "title": "Netgear Nighthawk RAX80",
+      "short": "RAX80",
+      "category": "gaming",
+      "chipset": "BCM4908 · AX6000",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "rax80",
+        "nighthawk-rax80"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_wax202",
+      "asset": "netgear_wax202.json",
+      "title": "Netgear WAX202",
+      "short": "WAX202",
+      "category": "mesh",
+      "chipset": "MT7621 · AX1800",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "wax202",
+        "netgear-wax202"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_wax204",
+      "asset": "netgear_wax204.json",
+      "title": "Netgear WAX204",
+      "short": "WAX204",
+      "category": "mesh",
+      "chipset": "MT7621 · AX1800",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "wax204",
+        "netgear-wax204"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "netgear_wax206",
+      "asset": "netgear_wax206.json",
+      "title": "Netgear WAX206 / WAX202",
+      "short": "WAX206",
+      "category": "mesh",
+      "chipset": "MT7622 · 2.5G AP",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "wax206",
+        "wax214",
+        "rax50",
+        "netgear"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "redmi_ax5400",
+      "asset": "redmi_ax5400.json",
+      "title": "Redmi Router AX5400",
+      "short": "Redmi AX5400",
+      "category": "mesh",
+      "chipset": "IPQ5018 · AX5400",
+      "accel": "NSS",
+      "antennas": 0,
+      "match_keywords": [
+        "redmi-ax5400",
+        "redmi,ax5400",
+        "ax5400-gaming"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "redmi_ax6000",
+      "asset": "redmi_ax6000.json",
+      "title": "Redmi Router AX6000",
+      "short": "Redmi AX6000",
+      "category": "gaming",
+      "chipset": "MT7986A · AX6000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "redmi-router-ax6000",
+        "redmi-ax6000",
+        "redmi,ax6000"
+      ],
+      "mac_prefixes": [
+        "88:c3:97",
+        "9c:9d:7e"
+      ]
+    },
+    {
+      "id": "ruijie_x32_pro",
+      "asset": "ruijie_x32_pro.json",
+      "title": "Ruijie RG-EW3200GX Pro",
+      "short": "Ruijie X32",
+      "category": "mesh",
+      "chipset": "MT7622 + MT7915",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "ew3200",
+        "x32-pro",
+        "x32 pro",
+        "ruijie",
+        "reyee"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "sdmc_nr3053",
+      "asset": "sdmc_nr3053.json",
+      "title": "Viettel SDMC NR3053",
+      "short": "NR3053",
+      "category": "mesh",
+      "chipset": "MT7981BA · AX3000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "nr3053",
+        "sdmc",
+        "viettel-nr3053"
+      ],
+      "mac_prefixes": [
+        "98:c9:be"
+      ]
+    },
+    {
+      "id": "tplink_archer_ax50",
+      "asset": "tplink_archer_ax50.json",
+      "title": "TP-Link Archer AX50",
+      "short": "Archer AX50",
+      "category": "mesh",
+      "chipset": "Intel GRX350 · AX3000",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-ax50",
+        "archer ax50",
+        "ax50"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_archer_ax6000",
+      "asset": "tplink_archer_ax6000.json",
+      "title": "TP-Link Archer AX6000",
+      "short": "Archer AX6000",
+      "category": "flagship",
+      "chipset": "BCM4908 · 2.5G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-ax6000",
+        "archer ax6000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_archer_ax72",
+      "asset": "tplink_archer_ax72.json",
+      "title": "TP-Link Archer AX72 Pro",
+      "short": "Archer AX72",
+      "category": "gaming",
+      "chipset": "AX5400 · 2.5G",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-ax72",
+        "archer ax72",
+        "ax72"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_archer_ax90",
+      "asset": "tplink_archer_ax90.json",
+      "title": "TP-Link Archer AX90",
+      "short": "Archer AX90",
+      "category": "flagship",
+      "chipset": "Tri-Band AX6600",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-ax90",
+        "archer ax90",
+        "ax90",
+        "ax95"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_archer_be800",
+      "asset": "tplink_archer_be800.json",
+      "title": "TP-Link Archer BE800 (Wi-Fi 7)",
+      "short": "BE800",
+      "category": "flagship",
+      "chipset": "BE19000 · 10G AUTO",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "be800",
+        "archer-be800",
+        "be900",
+        "be550"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_archer_c6",
+      "asset": "tplink_archer_c6.json",
+      "title": "TP-Link Archer C6",
+      "short": "Archer C6",
+      "category": "mesh",
+      "chipset": "MT7621 · AC1200",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-c6",
+        "archer c6",
+        "c6u"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_archer_c7",
+      "asset": "tplink_archer_c7.json",
+      "title": "TP-Link Archer C7",
+      "short": "Archer C7",
+      "category": "mesh",
+      "chipset": "QCA9563 · AC1750",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-c7",
+        "archer c7",
+        "a7"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_ax73",
+      "asset": "tplink_ax73.json",
+      "title": "TP-Link Archer AX73",
+      "short": "Archer AX73",
+      "category": "mesh",
+      "chipset": "AX5400 · 6 Antennas",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "archer-ax73",
+        "ax73",
+        "ax55",
+        "tplink",
+        "tp-link"
+      ],
+      "mac_prefixes": [
+        "50:c7:bf",
+        "b0:be:76",
+        "c0:06:c3"
+      ]
+    },
+    {
+      "id": "tplink_deco_m4",
+      "asset": "tplink_deco_m4.json",
+      "title": "TP-Link Deco M4 / S4",
+      "short": "Deco M4",
+      "category": "mesh",
+      "chipset": "Mesh Cylinder AC1200",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "deco-m4",
+        "deco m4",
+        "deco-s4",
+        "deco-e4"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_deco_x50",
+      "asset": "tplink_deco_x50.json",
+      "title": "TP-Link Deco X50 / XE75",
+      "short": "Deco X50",
+      "category": "mesh",
+      "chipset": "Mesh Cylinder AX3000",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "deco-x50",
+        "deco x50",
+        "deco-x20",
+        "xe75"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_deco_x60",
+      "asset": "tplink_deco_x60.json",
+      "title": "TP-Link Deco X60 (Mesh)",
+      "short": "Deco X60",
+      "category": "mesh",
+      "chipset": "AX5400 Mesh Kit",
+      "accel": "FlowOffload",
+      "antennas": 0,
+      "match_keywords": [
+        "deco-x60",
+        "deco x60"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_eap225",
+      "asset": "tplink_eap225.json",
+      "title": "TP-Link Omada EAP225-Outdoor",
+      "short": "EAP225",
+      "category": "mesh",
+      "chipset": "Outdoor AP AC1200",
+      "accel": "PoE",
+      "antennas": 0,
+      "match_keywords": [
+        "eap225",
+        "eap225-outdoor"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_eap610",
+      "asset": "tplink_eap610.json",
+      "title": "TP-Link Omada EAP610-Outdoor",
+      "short": "EAP610",
+      "category": "mesh",
+      "chipset": "Outdoor AP AX1800",
+      "accel": "PoE",
+      "antennas": 0,
+      "match_keywords": [
+        "eap610",
+        "eap610-outdoor"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_er605",
+      "asset": "tplink_er605.json",
+      "title": "TP-Link Omada ER605",
+      "short": "ER605",
+      "category": "flagship",
+      "chipset": "MT7621 · Multi-WAN",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "er605",
+        "tl-r605",
+        "omada-er605"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "tplink_xdr6088",
+      "asset": "tplink_xdr6088.json",
+      "title": "TP-Link TL-XDR6088",
+      "short": "XDR6088",
+      "category": "flagship",
+      "chipset": "MT7986A · Dual 2.5G",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "xdr6088",
+        "xdr6086",
+        "xdr4288",
+        "xdr5480"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "unicom_vn007",
+      "asset": "unicom_vn007.json",
+      "title": "Unicom VN007+ 5G CPE",
+      "short": "VN007+",
+      "category": "cpe5g",
+      "chipset": "Unisoc V510 5G",
+      "accel": "HW-NAT",
+      "antennas": 0,
+      "match_keywords": [
+        "vn007",
+        "vn007+",
+        "vn009",
+        "unicom-5g"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "unifi_ac_pro",
+      "asset": "unifi_ac_pro.json",
+      "title": "Ubiquiti UniFi UAP-AC-PRO",
+      "short": "UAP-AC-PRO",
+      "category": "mesh",
+      "chipset": "QCA9563 · PoE AP",
+      "accel": "PoE",
+      "antennas": 0,
+      "match_keywords": [
+        "uap-ac-pro",
+        "unifi-ac-pro",
+        "ac-pro"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "unifi_u6_lite",
+      "asset": "unifi_u6_lite.json",
+      "title": "Ubiquiti UniFi U6-Lite",
+      "short": "U6-Lite",
+      "category": "mesh",
+      "chipset": "MT7621 · Wi-Fi 6 AP",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "u6-lite",
+        "u6 lite",
+        "unifi-u6"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "wt_zx7981pd",
+      "asset": "wt_zx7981pd.json",
+      "title": "Wireless-Tag ZX7981PD",
+      "short": "5G CPE",
+      "category": "cpe5g",
+      "chipset": "MT7981BA + M.2 5G",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "zx7981",
+        "zx7981pd",
+        "zx7981pm",
+        "wireless-tag",
+        "doan bang duy"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_4a_gigabit",
+      "asset": "xiaomi_4a_gigabit.json",
+      "title": "Xiaomi Mi Router 4A Gigabit",
+      "short": "Mi 4A",
+      "category": "mesh",
+      "chipset": "MT7621 · AC1200",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "4a-gigabit",
+        "mi-router-4a",
+        "r4ag",
+        "r4a"
+      ],
+      "mac_prefixes": [
+        "64:64:4a"
+      ]
+    },
+    {
+      "id": "xiaomi_ac2100",
+      "asset": "xiaomi_ac2100.json",
+      "title": "Xiaomi / Redmi AC2100",
+      "short": "Mi AC2100",
+      "category": "mesh",
+      "chipset": "MT7621 · AC2100",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "ac2100",
+        "rm2100",
+        "mi-router-ac2100"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_ax3000t",
+      "asset": "xiaomi_ax3000t.json",
+      "title": "Xiaomi Router AX3000T",
+      "short": "AX3000T",
+      "category": "mesh",
+      "chipset": "MT7981B · AX3000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "ax3000t",
+        "mi-router-ax3000t",
+        "xiaomi-ax3000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_ax3600",
+      "asset": "xiaomi_ax3600.json",
+      "title": "Xiaomi AIoT AX3600",
+      "short": "AX3600",
+      "category": "flagship",
+      "chipset": "IPQ8071A · AX3600",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "ax3600",
+        "mi-router-ax3600"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_ax6000",
+      "asset": "xiaomi_ax6000.json",
+      "title": "Xiaomi Mi Router AX6000",
+      "short": "Mi AX6000",
+      "category": "flagship",
+      "chipset": "IPQ5018 · 2.5G",
+      "accel": "NSS",
+      "antennas": 0,
+      "match_keywords": [
+        "mi-router-ax6000",
+        "xiaomi-ax6000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_ax9000",
+      "asset": "xiaomi_ax9000.json",
+      "title": "Xiaomi Router AX9000",
+      "short": "AX9000",
+      "category": "flagship",
+      "chipset": "IPQ8072A · Tri-Band",
+      "accel": "NSS-DRV",
+      "antennas": 0,
+      "match_keywords": [
+        "ax9000",
+        "mi-router-ax9000"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_be6500",
+      "asset": "xiaomi_be6500.json",
+      "title": "Xiaomi Router BE6500",
+      "short": "BE6500",
+      "category": "flagship",
+      "chipset": "Wi-Fi 7 · 4x 2.5G",
+      "accel": "NSS",
+      "antennas": 0,
+      "match_keywords": [
+        "be6500",
+        "be7000",
+        "be5000",
+        "be3600"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "xiaomi_wr30u",
+      "asset": "xiaomi_wr30u.json",
+      "title": "Xiaomi Router WR30U",
+      "short": "WR30U",
+      "category": "mesh",
+      "chipset": "MT7981B · AX3000",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "wr30u",
+        "cr8808",
+        "cr8806",
+        "cr8809"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "zte_h196a",
+      "asset": "zte_h196a.json",
+      "title": "ZTE ZXHN H196A Mesh",
+      "short": "ZTE H196A",
+      "category": "mesh",
+      "chipset": "Cube EasyMesh",
+      "accel": "SW-Offload",
+      "antennas": 0,
+      "match_keywords": [
+        "h196a",
+        "h196",
+        "h3601p",
+        "zte-mesh",
+        "zte,zxhn"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "zte_mc801a",
+      "asset": "zte_mc801a.json",
+      "title": "ZTE 5G CPE MC801A / MC888",
+      "short": "ZTE MC801A",
+      "category": "cpe5g",
+      "chipset": "SDX55 / SDX62 5G",
+      "accel": "QMI / HW-NAT",
+      "antennas": 0,
+      "match_keywords": [
+        "mc801a",
+        "mc801",
+        "mc888",
+        "mc889",
+        "mc7010",
+        "zte-5g"
+      ],
+      "mac_prefixes": []
+    },
+    {
+      "id": "zyxel_nwa50ax",
+      "asset": "zyxel_nwa50ax.json",
+      "title": "Zyxel NWA50AX",
+      "short": "NWA50AX",
+      "category": "mesh",
+      "chipset": "MT7981 · Wi-Fi 6 AP",
+      "accel": "HNAT",
+      "antennas": 0,
+      "match_keywords": [
+        "nwa50ax",
+        "zyxel-nwa50ax",
+        "zyxel"
+      ],
+      "mac_prefixes": []
+    }
+  ]
+}
