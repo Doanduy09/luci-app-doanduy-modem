@@ -7982,7 +7982,7 @@ EOF_NH
 
 _mesh_sync_ctrl_donor_peers() {
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
-	local _cands="$1" _slots_f="/tmp/doanduy_mesh_donor_slots" _live_slots="" _n_ch=0 _f_ch=0 _wake=0
+	local _cands="$1" _slots_f="${MESH_DONOR_SLOTS_FILE:-/tmp/doanduy_mesh_donor_slots}" _live_slots="" _n_ch=0 _f_ch=0 _wake=0
 	local _cand="" _cmac="" _cloc="" _crem="" _cdev="" _slot="" _s="" _map_json=""
 	[ -f "$_slots_f" ] || : > "$_slots_f" 2>/dev/null || true
 	for _cand in $_cands; do
@@ -16427,17 +16427,6 @@ EOF_BHARP
 				fi
 			done
 		fi
-		if [ "$_peer_auth_ok" = "1" ] && [ "$(printf '%s' "$pmeta" | jsonfilter -e '@.donor_uplink' 2>/dev/null || true)" = "true" ] && [ -n "$nmac" ]; then
-			local _dm_entry="" _dm_bh_ip=""
-			for _dm_entry in $_bh_d_map; do
-				case "$_dm_entry" in "${nmac}|"*) _dm_bh_ip="${_dm_entry#*|}" ;; esac
-			done
-			if [ -n "$_dm_bh_ip" ]; then
-				_donor_cands="${_donor_cands} ${nmac}|${FLAT_BH_PFX:-172.31.253}.1|${_dm_bh_ip}|${FLAT_BH_DEV:-br-meshbh}"
-			else
-				_donor_cands="${_donor_cands} ${nmac}|${lip}|${nip}|${lan_dev}"
-			fi
-		fi
 		ap_m=$(parse_dump_peer_metrics "$wds_dump" "$nmac")
 		ap_s="${ap_m%|*}"
 		ap_r="${ap_m#*|}"
@@ -16520,6 +16509,39 @@ EOF_RQ2
 		else
 			_routed_inc="true"
 		fi
+		# r251.9: select controller donor transport strictly after relay auth (prevent wireless .253 -> br-lan flip & ECM reset)
+		if [ "$_peer_auth_ok" = "1" ] && [ "$_rdonor" = "true" ] && [ -n "$nmac" ]; then
+			local _dm_entry="" _dm_bh_ip="" _dm_slot="" _dm_has_bh_tun=0 _dm_fdb_p=""
+			for _dm_entry in $_bh_d_map; do
+				case "$_dm_entry" in "${nmac}|"*) _dm_bh_ip="${_dm_entry#*|}" ;; esac
+			done
+			if [ -n "$_dm_bh_ip" ]; then
+				case " ${_donor_cands} " in
+					*" ${nmac}|"*) ;;
+					*) _donor_cands="${_donor_cands} ${nmac}|${FLAT_BH_PFX:-172.31.253}.1|${_dm_bh_ip}|${FLAT_BH_DEV:-br-meshbh}" ;;
+				esac
+			else
+				[ -r "${MESH_DONOR_SLOTS_FILE:-/tmp/doanduy_mesh_donor_slots}" ] && _dm_slot=$(awk -F'|' -v m="$nmac" '$1==m{print $2; exit}' "${MESH_DONOR_SLOTS_FILE:-/tmp/doanduy_mesh_donor_slots}" 2>/dev/null | tr -cd '0-9')
+				if [ -n "$_dm_slot" ] && [ -d "${MESH_SYS_NET:-/sys/class/net}/dd_dw_${_dm_slot}" ]; then
+					ip -d link show dev "dd_dw_${_dm_slot}" 2>/dev/null | grep -q "gre.*local ${FLAT_BH_PFX:-172.31.253}\.1 " && _dm_has_bh_tun=1
+				fi
+				if [ -n "$_j_sub" ] && [ "$_j_sub" != "${lan_prefix}.0/24" ] && ! is_r1_lan_tunnel_active && [ "$_dm_has_bh_tun" -eq 0 ]; then
+					case " ${_donor_cands} " in
+						*" ${nmac}|"*) ;;
+						*) _donor_cands="${_donor_cands} ${nmac}|${lip}|${nip}|${lan_dev}" ;;
+					esac
+				elif [ "$_j_sub" = "${lan_prefix}.0/24" ] && [ "$_rel_auth_ok" = "1" ] && [ -z "$rubssid" ] && [ -z "$_cand_smac" ] && [ ! -s "${_bh_cache_dir}/${nip}.json" ]; then
+					_dm_fdb_p=$(_mesh_bh_live_fdb_port "$lan_dev" "$nmac" 2>/dev/null || true)
+					if [ -n "$_dm_fdb_p" ] && [ -e "${MESH_SYS_NET:-/sys/class/net}/${lan_dev}/brif/${_dm_fdb_p}" ] && ! _mesh_bh_is_wireless_or_tun_port "$_dm_fdb_p"; then
+						case " ${_donor_cands} " in
+							*" ${nmac}|"*) ;;
+							*) _donor_cands="${_donor_cands} ${nmac}|${lip}|${nip}|${lan_dev}" ;;
+						esac
+					fi
+				fi
+			fi
+		fi
+		# /r251.9
 		if [ "$_rdonor" = "true" ]; then
 			local _auth_dslot=""
 			[ -r /tmp/doanduy_mesh_donor_slots ] && [ -n "$nmac" ] && _auth_dslot=$(awk -F'|' -v m="$nmac" '$1==m{print $2; exit}' /tmp/doanduy_mesh_donor_slots 2>/dev/null | tr -cd '0-9')
@@ -16587,7 +16609,7 @@ EOF_CH_L
 		_dm_mac="${_dm_entry%%|*}"
 		_dm_bh_ip="${_dm_entry#*|}"
 		[ -n "$_dm_mac" ] && [ -n "$_dm_bh_ip" ] || continue
-		case "$_donor_cands " in
+		case " ${_donor_cands} " in
 			*" ${_dm_mac}|"*) ;;
 			*) _donor_cands="${_donor_cands} ${_dm_mac}|${FLAT_BH_PFX:-172.31.253}.1|${_dm_bh_ip}|${FLAT_BH_DEV:-br-meshbh}" ;;
 		esac

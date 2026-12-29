@@ -7112,6 +7112,107 @@ printf 'PARENT|13\nUPLINK|13|1|phy1-sta0\n' > "$MESH_RUN_DIR/bh_guard.state"
 _mesh_restore_authorized_bh_locked || exit 1
 [ -d "$MESH_SYS_NET/dd_bh_tun" ] || exit 1
 
+# 10f-7: r251.9 donor candidate selection stability (wireless .253 miss -> omit, 2-miss expire, direct wired ok, relayed wired omit)
+sed -n '/^_mesh_bh_is_wireless_or_tun_port() {$/,/^}$/p' "$2" > "$1/iswt.sh"
+. "$1/iswt.sh"
+{
+  echo "_test_r2519_sel() {"
+  sed -n '/# r251\.9:/,/# \/r251\.9/p' "$2"
+  echo "}"
+} > "$1/r251_9_sel.sh"
+. "$1/r251_9_sel.sh"
+MESH_DONOR_SLOTS_FILE="$1/donor_slots"
+FLAT_BH_PFX="172.31.253"
+FLAT_BH_DEV="br-meshbh"
+MESH_SYS_NET="$1/dnet"
+_bh_cache_dir="$1/bhcache"
+mkdir -p "$MESH_SYS_NET/br-lan/brif/lan1" "$MESH_SYS_NET/br-lan/brif/dd_l2_n13" "$MESH_SYS_NET/dd_dw_2" "$_bh_cache_dir"
+is_r1_lan_tunnel_active() { return 1; }
+_mesh_bh_live_fdb_port() { echo "$MOCK_FDB_PORT"; }
+lan_dev="br-lan"; lip="192.168.1.1"; lan_prefix="192.168.1"
+nmac="02:AA:BB:CC:DD:14"; nip="192.168.1.14"; _j_sub="192.168.1.0/24"
+_peer_auth_ok=1; _rdonor="true"; _rel_auth_ok=1; rubssid="02:00:00:00:00:13"; _cand_smac=""
+printf '%s|2\n' "$nmac" > "$MESH_DONOR_SLOTS_FILE"
+ip() {
+  if [ "$1" = "-d" ] && [ "$2" = "link" ] && [ "$3" = "show" ] && [ "$4" = "dev" ] && [ "$5" = "dd_dw_2" ]; then
+    echo "gre remote 172.31.253.44 local 172.31.253.1 dev br-meshbh ikey 2502 okey 2502 tos inherit"
+    return 0
+  fi
+  return 0
+}
+# (1a) Hit with .253.44 suffix != .14 LAN suffix
+_bh_d_map="${nmac}|172.31.253.44"; _donor_cands=""
+_test_r2519_sel
+[ "$_donor_cands" = " ${nmac}|172.31.253.1|172.31.253.44|br-meshbh" ] || { echo "FAIL 1a: $_donor_cands"; exit 1; }
+# (1b) Single underlay miss while LAN probe succeeds (wireless L2) -> MUST omit (never flip to br-lan!)
+_bh_d_map=""; _donor_cands=""; MOCK_FDB_PORT="dd_l2_n44"
+_test_r2519_sel
+[ -z "$_donor_cands" ] || { echo "FAIL 1b: $_donor_cands"; exit 1; }
+# (1c) Single miss preserves healthy dd_dw_2 slot via _mesh_sync_ctrl_donor_peers hysteresis (_mc=1 < 2)
+mkdir -p "$1/d_tmp"
+_mesh_uci_get_committed() {
+  case "$1.$2" in
+    network.mesh_donor_2.ipaddr) echo "172.31.250.5" ;;
+    network.mesh_donor_2.gateway) echo "172.31.250.6" ;;
+    network.mesh_donor_2.device) echo "dd_dw_2" ;;
+    network.mesh_donor_2.mtu) echo "1420" ;;
+    network.mesh_donor_2) echo "interface" ;;
+    firewall.mesh_donor_wan_zone) echo "zone" ;;
+    firewall.mesh_donor_wan_zone.device) echo "dd_dw_+" ;;
+    firewall.mesh_donor_wan_zone.network) echo "mesh_donor_2" ;;
+    *) echo "" ;;
+  esac
+}
+_d_sync_log="$1/d_sync.log"; : > "$_d_sync_log"
+(
+  sed -n '/^_mesh_sync_ctrl_donor_peers() {$/,/^_mesh_controller_has_donor_internet() {$/p' "$2" | sed '$d' \
+    | sed "s|/tmp/doanduy_mesh_donor_miss_|$1/dmiss_|g; s|/tmp/mesh_donor_map.json|$1/dmap.json|g; s|/www/mesh_donor_map.json|$1/wdmap.json|g; s|/tmp/doanduy_mesh_donor_cands_count|$1/dcnt|g; s|\[ -x /etc/init.d/network \] && /etc/init.d/network reload|_mock_net_init reload|g; s|\[ -x /etc/init.d/firewall \] && /etc/init.d/firewall reload|_mock_fw_init reload|g" > "$1/dsync.sh"
+  _mock_net_init() { echo "NET_RELOAD" >> "$_d_sync_log"; }
+  _mock_fw_init() { echo "FW_RELOAD" >> "$_d_sync_log"; }
+  _mesh_quiesce_nss_bh_safe() { echo "QUIESCE" >> "$_d_sync_log"; return 0; }
+  _mesh_calc_donor_tun_mtu() { echo "1420"; }
+  _mesh_apply_tun_rps() { :; }
+  _mesh_ensure_donor_mss() { :; }
+  _mesh_uci_apply_isolated() { echo "UCI" >> "$_d_sync_log"; return 0; }
+  ifup() { echo "IFUP:$*" >> "$_d_sync_log"; return 0; }
+  sysctl() { :; }
+  ip() {
+    case "$*" in
+      "-d link show dev dd_dw_2") echo "gre remote 172.31.253.44 local 172.31.253.1 dev br-meshbh ikey 2502 okey 2502 tos inherit"; return 0 ;;
+      "-4 addr show dev dd_dw_2") echo "    inet 172.31.250.5/30 peer 172.31.250.6/30 scope global dd_dw_2"; return 0 ;;
+      "link del dev dd_dw_2"*) echo "DEL_DD_DW_2" >> "$_d_sync_log"; rm -rf "$MESH_SYS_NET/dd_dw_2"; return 0 ;;
+    esac
+    return 0
+  }
+  . "$1/dsync.sh"
+  _mesh_sync_ctrl_donor_peers ""
+  [ ! -s "$_d_sync_log" ] || { echo "FAIL 1c churn: $(cat "$_d_sync_log")"; exit 1; }
+  [ -d "$MESH_SYS_NET/dd_dw_2" ] || { echo "FAIL 1c deleted on miss 1"; exit 1; }
+  # Next cycle hit clears miss counter
+  _mesh_sync_ctrl_donor_peers "${nmac}|172.31.253.1|172.31.253.44|br-meshbh"
+  [ ! -e "$1/dmiss_2" ] || { echo "FAIL 1c miss counter not cleared"; exit 1; }
+  [ ! -s "$_d_sync_log" ] || { echo "FAIL 1c hit churn: $(cat "$_d_sync_log")"; exit 1; }
+  # (2) Two consecutive misses expire dd_dw_2 cleanly
+  _mesh_sync_ctrl_donor_peers ""
+  [ -d "$MESH_SYS_NET/dd_dw_2" ] || { echo "FAIL 2a deleted early"; exit 1; }
+  _mesh_sync_ctrl_donor_peers ""
+  grep -q '^DEL_DD_DW_2$' "$_d_sync_log" || { echo "FAIL 2b did not expire on miss 2"; exit 1; }
+  grep -q '^NET_RELOAD$' "$_d_sync_log" || { echo "FAIL 2b missing NET_RELOAD"; exit 1; }
+  grep -q '^FW_RELOAD$' "$_d_sync_log" || { echo "FAIL 2b missing FW_RELOAD"; exit 1; }
+) || exit 1
+# (3) Direct physical wired L2 donor -> emits br-lan tuple
+nmac="02:AA:BB:CC:DD:15"; nip="192.168.1.15"; rubssid=""; _cand_smac=""; _bh_d_map=""; _donor_cands=""; MOCK_FDB_PORT="lan1"
+_test_r2519_sel
+[ "$_donor_cands" = " ${nmac}|192.168.1.1|192.168.1.15|br-lan" ] || { echo "FAIL 3 wired direct: $_donor_cands"; exit 1; }
+# (4) Wired donor behind wireless relay (FDB on dd_l2_n13) -> MUST omit
+_donor_cands=""; MOCK_FDB_PORT="dd_l2_n13"
+_test_r2519_sel
+[ -z "$_donor_cands" ] || { echo "FAIL 4 relayed wired: $_donor_cands"; exit 1; }
+# (5) Routed L3 donor with no existing .253 binding -> emits br-lan tuple
+_j_sub="192.168.20.0/24"; _donor_cands=""; MOCK_FDB_PORT=""
+_test_r2519_sel
+[ "$_donor_cands" = " ${nmac}|192.168.1.1|192.168.1.15|br-lan" ] || { echo "FAIL 5 routed: $_donor_cands"; exit 1; }
+
 echo "Case 29 (r251.7) passed."
 EOF_R251
 
