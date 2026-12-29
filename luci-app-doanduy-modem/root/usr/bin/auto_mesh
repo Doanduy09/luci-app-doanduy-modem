@@ -881,14 +881,16 @@ _mesh_wops_begin() {
 
 _mesh_wops_emit() {
 	local _line="$1"
-	if [ -n "${_MESH_WOPS_FILE:-}" ] && [ -w "$_MESH_WOPS_FILE" ]; then
-		printf '%s\n' "$_line" >> "$_MESH_WOPS_FILE"
+	if [ -n "${_MESH_WOPS_FILE:-}" ]; then
+		[ -f "$_MESH_WOPS_FILE" ] && [ -w "$_MESH_WOPS_FILE" ] || return 1
+		printf '%s\n' "$_line" >> "$_MESH_WOPS_FILE" || return 1
 		return 0
 	fi
+	[ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1
 	local _tf="" _rc=0
 	_tf=$(mktemp /tmp/dd_mesh_wone.XXXXXX 2>/dev/null || true)
 	[ -n "$_tf" ] && [ -f "$_tf" ] || return 1
-	printf '%s\n' "$_line" > "$_tf"
+	printf '%s\n' "$_line" > "$_tf" || { rm -f "$_tf" 2>/dev/null || true; return 1; }
 	_mesh_uci_apply_isolated wireless "$_tf" || _rc=$?
 	rm -f "$_tf" 2>/dev/null || true
 	return "$_rc"
@@ -3033,56 +3035,91 @@ radio_is_ath11k_nss_offload() {
 
 # Tách toàn bộ AP khỏi radio STA nếu thiết bị chạy ath11k NSS offload để giữ STA 160MHz thông suốt
 isolate_nss_offload_sta_radio() {
-	local radio="$1" changed=0 other_r=0 r_chk uap p_rem="" puap
+	local radio="$1" changed=0 other_r=0 r_chk uap p_rem="" puap _pdir="" _ptmp="" _pseen=" "
 	radio_is_ath11k_nss_offload || { echo 0; return 0; }
 	for r_chk in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
 		[ "$r_chk" = "$radio" ] && continue
-		[ "$(uci -q get "wireless.${r_chk}.disabled")" = "1" ] && continue
+		[ "$(_mesh_uci_get_committed wireless "${r_chk}.disabled" 2>/dev/null || uci -q get "wireless.${r_chk}.disabled" 2>/dev/null || true)" = "1" ] && continue
 		other_r=1
 		break
 	done
 	[ "$other_r" = "1" ] || { echo 0; return 0; }
 	if [ -f "$PAUSED_APS_FILE" ]; then
+		[ ! -L "$PAUSED_APS_FILE" ] || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
 		for puap in $(cat "$PAUSED_APS_FILE" 2>/dev/null); do
 			[ -n "$puap" ] || continue
-			if [ -n "$(_mesh_uci_get_committed wireless "${puap}" 2>/dev/null)" ] && [ "$(_mesh_uci_get_committed wireless "${puap}.device" 2>/dev/null)" != "$radio" ]; then
-				[ "$(_mesh_uci_get_committed wireless "${puap}.disabled" 2>/dev/null)" = "1" ] && { _mesh_wops_emit "set ${puap}.disabled=0"; changed=1; }
+			case "$_pseen" in *" ${puap} "*) continue ;; esac
+			[ -n "$(_mesh_uci_get_committed wireless "${puap}" 2>/dev/null)" ] || continue
+			if [ "$(_mesh_uci_get_committed wireless "${puap}.device" 2>/dev/null)" != "$radio" ]; then
+				if [ "$(_mesh_uci_get_committed wireless "${puap}.disabled" 2>/dev/null)" = "1" ]; then
+					_mesh_wops_emit "set ${puap}.disabled=0" || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
+					changed=1
+					# Keep puap recorded until committed UCI actually reflects disabled!=1 on a subsequent pass
+					p_rem="${p_rem}${puap}
+"
+					_pseen="${_pseen}${puap} "
+				fi
 			else
 				p_rem="${p_rem}${puap}
 "
+				_pseen="${_pseen}${puap} "
 			fi
 		done
-		if [ -n "$p_rem" ]; then printf '%s' "$p_rem" > "$PAUSED_APS_FILE"; else rm -f "$PAUSED_APS_FILE"; fi
 	fi
 	for uap in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
 		case "$uap" in mesh_backhaul_ap|mesh_sta) continue ;; esac
 		[ "$(_mesh_uci_get_committed wireless "${uap}.device" 2>/dev/null)" = "$radio" ] || continue
 		[ "$(_mesh_uci_get_committed wireless "${uap}.mode" 2>/dev/null)" = "ap" ] || continue
 		[ "$(_mesh_uci_get_committed wireless "${uap}.disabled" 2>/dev/null)" = "1" ] && continue
-		_mesh_wops_emit "set ${uap}.disabled=1"
-		mkdir -p /etc/config 2>/dev/null
-		grep -qx "$uap" "$PAUSED_APS_FILE" 2>/dev/null || echo "$uap" >> "$PAUSED_APS_FILE"
+		case "$_pseen" in
+			*" ${uap} "*) ;;
+			*)
+				p_rem="${p_rem}${uap}
+"
+				_pseen="${_pseen}${uap} "
+				;;
+		esac
+		_mesh_wops_emit "set ${uap}.disabled=1" || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
 		changed=1
 		log_mesh "ath11k NSS offload ($radio): tách AP '$uap' để giữ STA thuần 160MHz thông suốt."
 	done
+	if [ -n "$p_rem" ]; then
+		_pdir=$(dirname "$PAUSED_APS_FILE")
+		mkdir -p "$_pdir" 2>/dev/null || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
+		[ ! -L "$PAUSED_APS_FILE" ] || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
+		_ptmp=$(mktemp "${PAUSED_APS_FILE}.tmp.XXXXXX" 2>/dev/null || true)
+		if [ -n "$_ptmp" ] && [ -f "$_ptmp" ] && [ ! -L "$_ptmp" ] && printf '%s' "$p_rem" > "$_ptmp" 2>/dev/null && mv -f "$_ptmp" "$PAUSED_APS_FILE" 2>/dev/null; then
+			:
+		else
+			rm -f "$_ptmp" 2>/dev/null || true
+			[ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1
+		fi
+	else
+		rm -f "$PAUSED_APS_FILE" 2>/dev/null || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
+	fi
 	if [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null)" = "$radio" ]; then
-		_mesh_wops_emit "delete mesh_backhaul_ap"
+		_mesh_wops_emit "delete mesh_backhaul_ap" || { [ "${MESH_WOPS_STRICT:-0}" = "1" ] && return 1; }
 		changed=1
 	fi
 	echo "$changed"
+	return 0
 }
 
 # Kiểm tra radio có hỗ trợ băng thông siêu rộng >=160MHz (160/320MHz) và có kênh tương thích (không bị kẹt UNII-3 80MHz)
 radio_supports_wide_bw() {
 	local radio="$1" wif hlist band
 	[ -n "$radio" ] || return 1
-	band=$(uci -q get "wireless.${radio}.band")
+	band=$(_mesh_uci_get_committed wireless "${radio}.band" 2>/dev/null || uci -q get "wireless.${radio}.band" 2>/dev/null || true)
 	[ "$band" = "5g" ] || [ "$band" = "6g" ] || return 1
 	wif=$(get_radio_ifname "$radio")
 	if [ -n "$wif" ] && command -v iwinfo >/dev/null 2>&1; then
-		hlist=$(iwinfo "$wif" htmodelist 2>/dev/null)
+		hlist=$(iwinfo "$wif" htmodelist 2>/dev/null || true)
 	fi
-	[ -n "$hlist" ] || hlist=$(uci -q get "wireless.${radio}.htmode")
+	if [ -z "$hlist" ] && ! command -v iwinfo >/dev/null 2>&1; then
+		hlist=$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null || uci -q get "wireless.${radio}.htmode" 2>/dev/null || true)
+	elif [ -z "$hlist" ] && [ -z "$wif" ]; then
+		hlist=$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null || uci -q get "wireless.${radio}.htmode" 2>/dev/null || true)
+	fi
 	printf '%s' "$hlist" | grep -qE 'EHT320|EHT160|HE160|VHT160' || return 1
 	[ "$band" = "6g" ] && return 0
 	{ radio_supports_channel "$radio" 36 && radio_channel_is_non_dfs "$radio" 36; } || \
@@ -3090,25 +3127,253 @@ radio_supports_wide_bw() {
 	{ radio_supports_channel "$radio" 100 && radio_channel_is_non_dfs "$radio" 100; }
 }
 
-# Chọn radio Relay AP tối ưu: ưu tiên tách sang radio 5G/6G phụ >=160MHz; với ath11k NSS offload (cấm STA+AP cùng radio), dùng radio 5G/6G phụ bất kỳ (vd radio0 80MHz trên IPQ6018)
+_mesh_is_radio_relay_blocked() {
+	local _r="$1" _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}"
+	[ -n "$_r" ] || return 1
+	[ -f "${_rdir}/relay_blocked_${_r}" ] || [ -f "/tmp/doanduy_mesh_relay_blocked_${_r}" ]
+}
+
+_mesh_persist_radio_relay_blocked() {
+	local _r="$1" _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}" _btmp=""
+	[ -n "$_r" ] || return 1
+	mkdir -p -m 0755 "$_rdir" 2>/dev/null || true
+	[ -d "$_rdir" ] && [ ! -L "$_rdir" ] && [ ! -L "${_rdir}/relay_blocked_${_r}" ] || return 1
+	_btmp=$(mktemp "${_rdir}/.rb.XXXXXX" 2>/dev/null || true)
+	[ -n "$_btmp" ] && [ -f "$_btmp" ] && [ ! -L "$_btmp" ] || return 1
+	if printf '1\n' > "$_btmp" 2>/dev/null && chmod 644 "$_btmp" 2>/dev/null && mv -f "$_btmp" "${_rdir}/relay_blocked_${_r}" 2>/dev/null; then
+		[ ! -L "/tmp/doanduy_mesh_relay_blocked_${_r}" ] && touch "/tmp/doanduy_mesh_relay_blocked_${_r}" 2>/dev/null || true
+		return 0
+	fi
+	rm -f "$_btmp" 2>/dev/null || true
+	return 1
+}
+
+_mesh_record_bad_relay_ch() {
+	local _r="$1" _band="$2" _ch="$3" _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}" _bf="" _btmp="" _toks="" _t=""
+	[ -n "$_r" ] || return 1
+	mkdir -p -m 0755 "$_rdir" 2>/dev/null || true
+	[ -d "$_rdir" ] && [ ! -L "$_rdir" ] || return 1
+	_bf="${_rdir}/relay_bad_ch_${_r}"
+	[ ! -L "$_bf" ] || return 1
+	case "$_ch" in ''|*[!0-9]*) _ch="" ;; esac
+	[ -n "$_ch" ] && [ "$_ch" -gt 0 ] 2>/dev/null && _toks="ch_${_ch}"
+	if [ "$_band" = "6g" ]; then
+		_toks="${_toks} 6g_dead"
+	elif [ -n "$_ch" ] && [ "$_ch" -gt 0 ] 2>/dev/null; then
+		if [ "$_ch" -lt 100 ] 2>/dev/null; then
+			_toks="${_toks} low"
+		elif [ "$_ch" -lt 149 ] 2>/dev/null; then
+			_toks="${_toks} high"
+		fi
+		if [ "$_ch" -ge 52 ] 2>/dev/null && [ "$_ch" -le 144 ] 2>/dev/null; then
+			[ ! -L "/tmp/doanduy_mesh_dfs_blocked_${_r}" ] && touch "/tmp/doanduy_mesh_dfs_blocked_${_r}" 2>/dev/null || true
+		fi
+	else
+		_toks="${_toks} low high 6g_dead"
+	fi
+	_btmp=$(mktemp "${_rdir}/.rbc.XXXXXX" 2>/dev/null || true)
+	[ -n "$_btmp" ] && [ -f "$_btmp" ] && [ ! -L "$_btmp" ] || return 1
+	if [ -f "$_bf" ]; then
+		cat "$_bf" > "$_btmp" 2>/dev/null || { rm -f "$_btmp" 2>/dev/null || true; return 1; }
+	fi
+	for _t in $_toks; do
+		[ -n "$_t" ] || continue
+		grep -qxF "$_t" "$_btmp" 2>/dev/null || printf '%s\n' "$_t" >> "$_btmp" || { rm -f "$_btmp" 2>/dev/null || true; return 1; }
+	done
+	if chmod 644 "$_btmp" 2>/dev/null && mv -f "$_btmp" "$_bf" 2>/dev/null; then
+		return 0
+	fi
+	rm -f "$_btmp" 2>/dev/null || true
+	return 1
+}
+
+# Co-evaluate concrete wide (>=160MHz) primary channel + explicit wide HT mode on secondary relay radio (ZERO 80MHz fallback)
+pick_wide_relay_spec() {
+	local dev="$1" up_ch="${2:-}" cur_ch="${3:-}" excl_ch="${4:-}" _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}"
+	local band="" wif="" hlist="" _cands="" _m="" _w_ht="" _w_ch="" _up_blk="" _bf="" _c=""
+	[ -n "$dev" ] || return 1
+	_mesh_is_radio_relay_blocked "$dev" && return 1
+	radio_supports_wide_bw "$dev" || return 1
+	radio_has_mwan_sta "$dev" && return 1
+	band=$(_mesh_uci_get_committed wireless "${dev}.band" 2>/dev/null || uci -q get "wireless.${dev}.band" 2>/dev/null || true)
+	[ "$band" = "5g" ] || [ "$band" = "6g" ] || return 1
+	wif=$(get_radio_ifname "$dev")
+	if [ -n "$wif" ] && command -v iwinfo >/dev/null 2>&1; then
+		hlist=$(iwinfo "$wif" htmodelist 2>/dev/null || true)
+	fi
+	if [ -z "$hlist" ] && { ! command -v iwinfo >/dev/null 2>&1 || [ -z "$wif" ]; }; then
+		hlist=$(_mesh_uci_get_committed wireless "${dev}.htmode" 2>/dev/null || uci -q get "wireless.${dev}.htmode" 2>/dev/null || true)
+	fi
+	[ "$band" = "6g" ] && _cands="EHT320 EHT160 HE160" || _cands="EHT160 HE160 VHT160"
+	for _m in $_cands; do
+		if printf ' %s ' "$hlist" | grep -q " ${_m} "; then
+			_w_ht="$_m"
+			break
+		fi
+	done
+	[ -n "$_w_ht" ] || return 1
+	_bf="${_rdir}/relay_bad_ch_${dev}"
+	if [ "$band" = "6g" ]; then
+		[ -z "$excl_ch" ] || return 1
+		[ -f "$_bf" ] && grep -qxF "6g_dead" "$_bf" 2>/dev/null && return 1
+		local _6g_try=""
+		case "$cur_ch" in
+			5|21|37|53|69|85|101|117|133|149|165|181|197|213) _6g_try="$cur_ch 37 5 69 101" ;;
+			*) _6g_try="37 5 69 101" ;;
+		esac
+		for _c in $_6g_try; do
+			[ -f "$_bf" ] && grep -qxF "ch_${_c}" "$_bf" 2>/dev/null && continue
+			if radio_supports_channel "$dev" "$_c"; then
+				printf '%s|%s\n' "$_c" "$_w_ht"
+				return 0
+			fi
+		done
+		return 1
+	fi
+	case "$up_ch" in
+		''|*[!0-9]*) _up_blk="low" ;;
+		*)
+			if [ "$up_ch" -lt 100 ] 2>/dev/null; then
+				_up_blk="low"
+			elif [ "$up_ch" -lt 149 ] 2>/dev/null; then
+				_up_blk="high"
+			fi
+			;;
+	esac
+	_ch5_wide_usable() {
+		local _cc="$1"
+		case "$_cc" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$_cc" -ge 36 ] 2>/dev/null && [ "$_cc" -lt 149 ] 2>/dev/null || return 1
+		[ -n "$excl_ch" ] && [ "$_cc" = "$excl_ch" ] && return 1
+		[ -f "$_bf" ] && grep -qxF "ch_${_cc}" "$_bf" 2>/dev/null && return 1
+		if [ "$_cc" -lt 100 ] 2>/dev/null; then
+			[ "$_up_blk" = "low" ] && return 1
+			[ -f "$_bf" ] && grep -qxF "low" "$_bf" 2>/dev/null && return 1
+			[ "$_cc" -ge 52 ] 2>/dev/null && [ -f "/tmp/doanduy_mesh_dfs_blocked_${dev}" ] && return 1
+		else
+			[ "$_up_blk" = "high" ] && return 1
+			[ -f "$_bf" ] && grep -qxF "high" "$_bf" 2>/dev/null && return 1
+			[ -f "/tmp/doanduy_mesh_dfs_blocked_${dev}" ] && return 1
+		fi
+		radio_supports_channel "$dev" "$_cc" && radio_channel_is_non_dfs "$dev" "$_cc"
+	}
+	case "$cur_ch" in
+		''|*[!0-9]*) ;;
+		*)
+			if [ "$cur_ch" -ge 100 ] 2>/dev/null && [ "$cur_ch" -le 128 ] 2>/dev/null && _ch5_wide_usable "$cur_ch"; then
+				_w_ch="$cur_ch"
+			fi
+			;;
+	esac
+	if [ -z "$_w_ch" ] && _ch5_wide_usable 100; then
+		_w_ch="100"
+	fi
+	if [ -z "$_w_ch" ]; then
+		case "$cur_ch" in
+			''|*[!0-9]*) ;;
+			*)
+				if [ "$cur_ch" -ge 36 ] 2>/dev/null && [ "$cur_ch" -le 48 ] 2>/dev/null && _ch5_wide_usable "$cur_ch"; then
+					_w_ch="$cur_ch"
+				fi
+				;;
+		esac
+	fi
+	if [ -z "$_w_ch" ] && _ch5_wide_usable 36; then
+		_w_ch="36"
+	fi
+	if [ -z "$_w_ch" ] && _ch5_wide_usable 52; then
+		_w_ch="52"
+	fi
+	[ -n "$_w_ch" ] || return 1
+	printf '%s|%s\n' "$_w_ch" "$_w_ht"
+	return 0
+}
+
+# Verify shared-radio STA is live and actively operating at >=160MHz (supports both nl80211 and MediaTek mtwifi apcli*)
+uplink_sta_is_operating_wide() {
+	local uplink_radio="$1" sta_if="$2" _band="" _cht="" _cch="" _snet="${MESH_SYS_NET:-/sys/class/net}" _iw_s="" _iw_ch="" _iwi_s="" _st_ch="" _st_ht="" _ap_ifs="" _ap_if="" _ap_fl="" _ap_iwi="" _ap_ht="" _ap_wide=0 _ap_narrow=0
+	[ -n "$uplink_radio" ] && [ -n "$sta_if" ] || return 1
+	_band=$(_mesh_uci_get_committed wireless "${uplink_radio}.band" 2>/dev/null || uci -q get "wireless.${uplink_radio}.band" 2>/dev/null || true)
+	_cht=$(_mesh_uci_get_committed wireless "${uplink_radio}.htmode" 2>/dev/null || uci -q get "wireless.${uplink_radio}.htmode" 2>/dev/null || true)
+	_cch=$(_mesh_uci_get_committed wireless "${uplink_radio}.channel" 2>/dev/null || uci -q get "wireless.${uplink_radio}.channel" 2>/dev/null || true)
+	case "$_cht" in EHT320*|EHT160*|HE160*|VHT160*) ;; *) return 1 ;; esac
+	if [ "$_band" = "5g" ]; then
+		case "$_cch" in ''|*[!0-9]*) return 1 ;; esac
+		[ "$_cch" -gt 0 ] 2>/dev/null && [ "$_cch" -lt 149 ] 2>/dev/null || return 1
+	fi
+	[ -d "${_snet}/${sta_if}" ] && [ "$(cat "${_snet}/${sta_if}/carrier" 2>/dev/null)" = "1" ] || return 1
+	if command -v iw >/dev/null 2>&1 && _iw_s=$(iw dev "$sta_if" info 2>/dev/null) && printf '%s' "$_iw_s" | grep -q 'width:'; then
+		printf '%s' "$_iw_s" | grep -qE 'width:[[:space:]]*(160|320)[[:space:]]*MHz' || return 1
+		if [ "$_band" = "5g" ]; then
+			_iw_ch=$(printf '%s\n' "$_iw_s" | awk '/^[[:space:]]*channel[[:space:]]+[0-9]+/{print $2; exit}')
+			[ -n "$_iw_ch" ] && [ "$_iw_ch" -ge 149 ] 2>/dev/null && return 1
+		fi
+		return 0
+	fi
+	if command -v iwinfo >/dev/null 2>&1 && _iwi_s=$(iwinfo "$sta_if" info 2>/dev/null) && [ -n "$_iwi_s" ]; then
+		_st_ch=$(printf '%s\n' "$_iwi_s" | sed -n 's/.*Channel:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+		if [ "$_band" = "5g" ] && [ -n "$_st_ch" ] && [ "$_st_ch" -ge 149 ] 2>/dev/null; then
+			return 1
+		fi
+		_st_ht=$(printf '%s\n' "$_iwi_s" | sed -n 's/.*HT Mode:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' | head -n 1)
+		case "$_st_ht" in
+			EHT320*|EHT160*|HE160*|VHT160*) return 0 ;;
+			""|NOHT|unknown|UNKNOWN)
+				if command -v ubus >/dev/null 2>&1; then
+					_ap_ifs=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${uplink_radio}.interfaces[@.section!='mesh_sta' && @.section!='mesh_backhaul_ap'].ifname" 2>/dev/null || true)
+				fi
+				if [ -z "$_ap_ifs" ]; then
+					_ap_if=$(get_radio_ifname "$uplink_radio" 2>/dev/null || true)
+					case "$_ap_if" in apcli*|"") ;; *) _ap_ifs="$_ap_if" ;; esac
+				fi
+				for _ap_if in $_ap_ifs; do
+					case "$_ap_if" in apcli*|"$sta_if") continue ;; esac
+					[ -d "${_snet}/${_ap_if}" ] || continue
+					_ap_fl=$(cat "${_snet}/${_ap_if}/flags" 2>/dev/null || true)
+					case "$_ap_fl" in *[13579bdf]|*[13579BDF]) ;; *) continue ;; esac
+					_ap_iwi=$(iwinfo "$_ap_if" info 2>/dev/null || true)
+					[ -n "$_ap_iwi" ] || continue
+					_ap_ht=$(printf '%s\n' "$_ap_iwi" | sed -n 's/.*HT Mode:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' | head -n 1)
+					case "$_ap_ht" in
+						EHT320*|EHT160*|HE160*|VHT160*) _ap_wide=1 ;;
+						""|NOHT|unknown|UNKNOWN) ;;
+						*) _ap_narrow=1 ;;
+					esac
+				done
+				[ "$_ap_narrow" = "1" ] && return 1
+				[ "$_ap_wide" = "1" ] && return 0
+				iwinfo "$sta_if" assoclist 2>/dev/null | grep -qE '(160|320)MHz' && return 0
+				return 1
+				;;
+			*) return 1 ;;
+		esac
+	fi
+	return 1
+}
+
+# Chọn radio Relay AP tối ưu: ưu tiên tách sang radio 5G/6G phụ >=160MHz; TUYỆT ĐỐI không hạ về radio phụ 80MHz khi uplink >=160MHz!
 get_best_relay_radio() {
-	local uplink_radio="$1" dev dis band uplink_wide=0 _fb_radio=""
+	local uplink_radio="$1" dev dis band uplink_wide=0 _fb_radio="" up_ch="" dev_ch=""
 	radio_supports_wide_bw "$uplink_radio" && uplink_wide=1
+	up_ch=$(_mesh_uci_get_committed wireless "${uplink_radio}.channel" 2>/dev/null || uci -q get "wireless.${uplink_radio}.channel" 2>/dev/null || true)
 	for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
 		[ "$dev" = "$uplink_radio" ] && continue
-		dis=$(uci -q get "wireless.${dev}.disabled")
+		dis=$(_mesh_uci_get_committed wireless "${dev}.disabled" 2>/dev/null || uci -q get "wireless.${dev}.disabled" 2>/dev/null || true)
 		[ "$dis" = "1" ] && continue
-		band=$(uci -q get "wireless.${dev}.band")
+		band=$(_mesh_uci_get_committed wireless "${dev}.band" 2>/dev/null || uci -q get "wireless.${dev}.band" 2>/dev/null || true)
 		if [ "$band" = "5g" ] || [ "$band" = "6g" ]; then
+			_mesh_is_radio_relay_blocked "$dev" && continue
+			radio_has_mwan_sta "$dev" && continue
 			[ -n "$_fb_radio" ] || _fb_radio="$dev"
-			if [ "$uplink_wide" = "1" ] && ! radio_supports_wide_bw "$dev"; then
-				continue
+			if [ "$uplink_wide" = "1" ]; then
+				dev_ch=$(_mesh_uci_get_committed wireless "${dev}.channel" 2>/dev/null || uci -q get "wireless.${dev}.channel" 2>/dev/null || true)
+				pick_wide_relay_spec "$dev" "$up_ch" "$dev_ch" "" >/dev/null 2>&1 || continue
 			fi
 			echo "$dev"
 			return 0
 		fi
 	done
-	if [ -n "$_fb_radio" ] && command -v radio_is_ath11k_nss_offload >/dev/null 2>&1 && radio_is_ath11k_nss_offload; then
+	if [ -n "$_fb_radio" ] && [ "$uplink_wide" != "1" ] && command -v radio_is_ath11k_nss_offload >/dev/null 2>&1 && radio_is_ath11k_nss_offload; then
 		echo "$_fb_radio"
 		return 0
 	fi
@@ -3128,7 +3393,7 @@ radio_has_mwan_sta() {
 
 # Tối ưu công suất phát cực đại (Max TX Power) & độ rộng kênh tốc độ cao nhất tương thích kênh
 maximize_mesh_radio_perf() {
-	local radio="$1" changed=0 drv_type band cur_ht best_ht max_tx hlist wif dev c_country cur_ch ht_candidates
+	local radio="$1" _staged_ch="${2:-}" _staged_ht="${3:-}" changed=0 drv_type band cur_ht best_ht max_tx hlist wif dev c_country cur_ch ht_candidates _strict="${MESH_WOPS_STRICT:-0}"
 	[ -n "$radio" ] || return 0
 	# Không ghi đè kênh/HT160 trên radio đang chạy Wi-Fi Uplink của Multi-WAN (tránh đá rớt STA!)
 	if radio_has_mwan_sta "$radio"; then
@@ -3137,10 +3402,10 @@ maximize_mesh_radio_perf() {
 	fi
 	wif=$(get_radio_ifname "$radio")
 	[ -n "$wif" ] || wif="$radio"
-	drv_type=$(uci -q get "wireless.${radio}.type")
-	band=$(uci -q get "wireless.${radio}.band")
-	cur_ht=$(uci -q get "wireless.${radio}.htmode")
-	cur_ch=$(uci -q get "wireless.${radio}.channel")
+	drv_type=$(_mesh_uci_get_committed wireless "${radio}.type" 2>/dev/null || uci -q get "wireless.${radio}.type" 2>/dev/null || true)
+	band=$(_mesh_uci_get_committed wireless "${radio}.band" 2>/dev/null || uci -q get "wireless.${radio}.band" 2>/dev/null || true)
+	cur_ht="${_staged_ht:-$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null || uci -q get "wireless.${radio}.htmode" 2>/dev/null || true)}"
+	cur_ch="${_staged_ch:-$(_mesh_uci_get_committed wireless "${radio}.channel" 2>/dev/null || uci -q get "wireless.${radio}.channel" 2>/dev/null || true)}"
 
 	# Mở rộng băng thông tối đa an toàn theo kênh (kênh >= 149 UNII-3 tối đa 80MHz, tránh ép HE160 gây mất RX)
 	if { [ "$band" = "5g" ] || [ "$band" = "6g" ]; } && command -v iwinfo >/dev/null 2>&1; then
@@ -3157,13 +3422,13 @@ maximize_mesh_radio_perf() {
 				break
 			fi
 		done
-		if [ -n "$best_ht" ] && [ "$cur_ht" != "$best_ht" ]; then
+		if [ -z "$_staged_ht" ] && [ -n "$best_ht" ] && [ "$cur_ht" != "$best_ht" ]; then
 			if [ "$band" = "5g" ] && [ "$cur_ch" -ge 149 ] 2>/dev/null; then
-				_mesh_wops_emit "set ${radio}.htmode=${best_ht}"
+				_mesh_wops_emit "set ${radio}.htmode=${best_ht}" || { [ "$_strict" = "1" ] && return 1; }
 				changed=1
 			else
 				case "$cur_ht" in *160*|*320*) ;; *)
-					_mesh_wops_emit "set ${radio}.htmode=${best_ht}"
+					_mesh_wops_emit "set ${radio}.htmode=${best_ht}" || { [ "$_strict" = "1" ] && return 1; }
 					changed=1
 				;; esac
 			fi
@@ -3175,7 +3440,7 @@ maximize_mesh_radio_perf() {
 		[ "$(_mesh_uci_get_committed wireless "${dev}.disabled" 2>/dev/null)" = "1" ] && continue
 		c_country=$(_mesh_uci_get_committed wireless "${dev}.country" 2>/dev/null || true)
 		if [ -z "$c_country" ] || [ "$c_country" = "00" ]; then
-			_mesh_wops_emit "set ${dev}.country=US"
+			_mesh_wops_emit "set ${dev}.country=US" || { [ "$_strict" = "1" ] && return 1; }
 			changed=1
 		fi
 	done
@@ -3183,29 +3448,56 @@ maximize_mesh_radio_perf() {
 	# Đẩy công suất phát (txpower) lên mức cao nhất phần cứng hỗ trợ (giữ 100% cho mtwifi thay vì dBm!)
 	if [ "$drv_type" = "mtwifi" ]; then
 		if [ "$(_mesh_uci_get_committed wireless "${radio}.txpower" 2>/dev/null)" != "100" ]; then
-			_mesh_wops_emit "set ${radio}.txpower=100"
+			_mesh_wops_emit "set ${radio}.txpower=100" || { [ "$_strict" = "1" ] && return 1; }
 			changed=1
 		fi
 	elif command -v iwinfo >/dev/null 2>&1; then
 		max_tx=$(iwinfo "$wif" txpowerlist 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(tolower($i)=="dbm" && $(i-1)+0>m) m=$(i-1)+0} END{if(m>0) print m}')
 		if [ -n "$max_tx" ] && [ "$(_mesh_uci_get_committed wireless "${radio}.txpower" 2>/dev/null)" != "$max_tx" ]; then
-			_mesh_wops_emit "set ${radio}.txpower=${max_tx}"
+			_mesh_wops_emit "set ${radio}.txpower=${max_tx}" || { [ "$_strict" = "1" ] && return 1; }
 			changed=1
 		fi
 	fi
 
-	[ "$(_mesh_uci_get_committed wireless "${radio}.cell_density" 2>/dev/null)" != "0" ] && { _mesh_wops_emit "set ${radio}.cell_density=0"; changed=1; }
-	[ "$(_mesh_uci_get_committed wireless "${radio}.noscan" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.noscan=1"; changed=1; }
+	if [ "$(_mesh_uci_get_committed wireless "${radio}.cell_density" 2>/dev/null)" != "0" ]; then
+		_mesh_wops_emit "set ${radio}.cell_density=0" || { [ "$_strict" = "1" ] && return 1; }
+		changed=1
+	fi
+	if [ "$(_mesh_uci_get_committed wireless "${radio}.noscan" 2>/dev/null)" != "1" ]; then
+		_mesh_wops_emit "set ${radio}.noscan=1" || { [ "$_strict" = "1" ] && return 1; }
+		changed=1
+	fi
 
 	if [ "$drv_type" = "mtwifi" ]; then
-		[ "$(_mesh_uci_get_committed wireless "${radio}.txburst" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.txburst=1"; changed=1; }
-		[ "$(_mesh_uci_get_committed wireless "${radio}.beamforming" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.beamforming=1"; changed=1; }
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.txburst" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.txburst=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.beamforming" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.beamforming=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
 	else
-		[ "$(_mesh_uci_get_committed wireless "${radio}.he_su_beamformer" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.he_su_beamformer=1"; changed=1; }
-		[ "$(_mesh_uci_get_committed wireless "${radio}.he_mu_beamformer" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.he_mu_beamformer=1"; changed=1; }
-		[ "$(_mesh_uci_get_committed wireless "${radio}.su_beamformer" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.su_beamformer=1"; changed=1; }
-		[ "$(_mesh_uci_get_committed wireless "${radio}.mu_beamformer" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.mu_beamformer=1"; changed=1; }
-		[ "$(_mesh_uci_get_committed wireless "${radio}.ldpc" 2>/dev/null)" != "1" ] && { _mesh_wops_emit "set ${radio}.ldpc=1"; changed=1; }
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.he_su_beamformer" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.he_su_beamformer=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.he_mu_beamformer" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.he_mu_beamformer=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.su_beamformer" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.su_beamformer=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.mu_beamformer" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.mu_beamformer=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
+		if [ "$(_mesh_uci_get_committed wireless "${radio}.ldpc" 2>/dev/null)" != "1" ]; then
+			_mesh_wops_emit "set ${radio}.ldpc=1" || { [ "$_strict" = "1" ] && return 1; }
+			changed=1
+		fi
 	fi
 
 	# Bật STP trên br-lan (forward_delay 2s) để chống vòng lặp khi chạy đa tầng mà không chờ 30s
@@ -3215,20 +3507,24 @@ maximize_mesh_radio_perf() {
 	fi
 
 	echo "$changed"
+	return 0
 }
 
 maximize_all_5g_radios() {
-	local dev dis band wif max_tx any=0
+	local dev dis band wif max_tx any=0 _strict="${MESH_WOPS_STRICT:-0}" _mp_out="" _mp_rc=0
 	for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
 		dis=$(_mesh_uci_get_committed wireless "${dev}.disabled" 2>/dev/null || true)
 		[ "$dis" = "1" ] && continue
 		band=$(_mesh_uci_get_committed wireless "${dev}.band" 2>/dev/null || true)
 		if [ "$band" = "5g" ] || [ "$band" = "6g" ]; then
-			[ "$(maximize_mesh_radio_perf "$dev")" = "1" ] && any=1
+			_mp_rc=0
+			_mp_out=$(MESH_WOPS_STRICT="$_strict" maximize_mesh_radio_perf "$dev") || _mp_rc=$?
+			[ "$_strict" = "1" ] && [ "$_mp_rc" -ne 0 ] && return 1
+			[ "$_mp_out" = "1" ] && any=1
 		elif [ "$band" = "2g" ]; then
 			if [ "$(command -v _mesh_radio_drv_type >/dev/null 2>&1 && _mesh_radio_drv_type "$dev" || echo mac80211)" = "mtwifi" ]; then
 				if [ "$(_mesh_uci_get_committed wireless "${dev}.txpower" 2>/dev/null)" != "100" ]; then
-					_mesh_wops_emit "set ${dev}.txpower=100"
+					_mesh_wops_emit "set ${dev}.txpower=100" || { [ "$_strict" = "1" ] && return 1; }
 					any=1
 				fi
 			elif command -v iwinfo >/dev/null 2>&1; then
@@ -3236,13 +3532,14 @@ maximize_all_5g_radios() {
 				[ -n "$wif" ] || wif="$dev"
 				max_tx=$(iwinfo "$wif" txpowerlist 2>/dev/null | awk '{for(i=1;i<=NF;i++) if(tolower($i)=="dbm" && $(i-1)+0>m) m=$(i-1)+0} END{if(m>0) print m}')
 				if [ -n "$max_tx" ] && [ "$(_mesh_uci_get_committed wireless "${dev}.txpower" 2>/dev/null)" != "$max_tx" ]; then
-					_mesh_wops_emit "set ${dev}.txpower=${max_tx}"
+					_mesh_wops_emit "set ${dev}.txpower=${max_tx}" || { [ "$_strict" = "1" ] && return 1; }
 					any=1
 				fi
 			fi
 		fi
 	done
 	echo "$any"
+	return 0
 }
 
 has_local_modem_hw() {
@@ -8799,8 +9096,19 @@ EOF_RBMU
 			fi
 		fi
 
-		[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && wifi_changed=1
-		[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
+		local _c_mp="" _c_m5="" _c_rc=0
+		_c_mp=$(MESH_WOPS_STRICT=1 maximize_mesh_radio_perf "$radio") || _c_rc=$?
+		if [ "$_c_rc" -eq 0 ]; then
+			[ "$_c_mp" = "1" ] && wifi_changed=1
+			_c_m5=$(MESH_WOPS_STRICT=1 maximize_all_5g_radios) || _c_rc=$?
+			[ "$_c_rc" -eq 0 ] && [ "$_c_m5" = "1" ] && wifi_changed=1
+		fi
+		if [ "$_c_rc" -ne 0 ]; then
+			[ -n "$_MESH_WOPS_FILE" ] && rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
+			_MESH_WOPS_FILE=""
+			[ -n "$_rot_cap_f" ] && rm -f "$_rot_cap_f" 2>/dev/null || true
+			return 1
+		fi
 	fi
 
 	if [ "$preserve_existing_ap" = "1" ]; then
@@ -9311,8 +9619,363 @@ ensure_node_relay_ap() {
 	_ensure_node_relay_ap_locked 0
 }
 
+# Sysfs netdev IFF_UP classifier: 0=valid hex UP, 1=valid hex DOWN (confirmed inactive), 2=missing/unreadable/malformed flags (unknown!)
+_mesh_netdev_iff_state() {
+	local _nd="$1" _fl="" _hex=""
+	[ -f "${_nd}/flags" ] && [ ! -L "${_nd}/flags" ] || return 2
+	_fl=$(cat "${_nd}/flags" 2>/dev/null | tr -d ' \t\r\n' || true)
+	case "$_fl" in
+		0x?*|0X?*)
+			_hex="${_fl#0[xX]}"
+			case "$_hex" in ''|*[!0-9a-fA-F]*) return 2 ;; esac
+			case "$_hex" in
+				*[13579bdfBDF]) return 0 ;;
+				*[02468aceACE]) return 1 ;;
+			esac
+			;;
+	esac
+	return 2
+}
+
+# 3-state live Relay AP absence check: 0=confirmed absent across all wireless netdevs, 1=confirmed live Master "${_ss}_R" (identities in _LIVE_REL_IFS), 2=telemetry query error/unknown
+_mesh_check_live_relay_ap_absent() {
+	local _ss="${1:-${CFG_SSID:-}}" _snet="${MESH_SYS_NET:-/sys/class/net}" _wi="" _wd="" _w_out="" _iw_out="" _iw_ifs=" " _is_w=0 _iff_st=0 _q_tool=0 _q_err=0 _have_iwi=0 _have_ub=0 _iw_rc=0 _found_live=0 _res_if=""
+	_LIVE_REL_IFS=""
+	[ -n "$_ss" ] || return 0
+	_rec_live_rel() {
+		[ -n "$1" ] || return 0
+		case " ${_LIVE_REL_IFS} " in *" $1 "*) ;; *) _LIVE_REL_IFS="${_LIVE_REL_IFS:+$_LIVE_REL_IFS }$1" ;; esac
+		_found_live=1
+	}
+	if command -v resolve_mesh_backhaul_ap_ifname >/dev/null 2>&1; then
+		_res_if=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
+		[ -n "$_res_if" ] && _rec_live_rel "$_res_if"
+	fi
+	command -v iwinfo >/dev/null 2>&1 && { _have_iwi=1; _q_tool=1; }
+	command -v ubus >/dev/null 2>&1 && { _have_ub=1; _q_tool=1; }
+	if command -v iw >/dev/null 2>&1; then
+		_q_tool=1
+		_iw_rc=0
+		_iw_out=$(iw dev 2>/dev/null) || _iw_rc=$?
+		if [ "$_iw_rc" -ne 0 ]; then
+			if { [ "$_have_iwi" != "1" ] && [ "$_have_ub" != "1" ]; } || [ ! -d "$_snet" ] || ! ls "$_snet" >/dev/null 2>&1; then
+				_q_err=1
+			fi
+		elif printf '%s' "$_iw_out" | grep -q 'Interface'; then
+			for _wi in $(printf '%s\n' "$_iw_out" | awk '/Interface/{print $2}'); do
+				_iw_ifs="${_iw_ifs}${_wi} "
+				if [ -e "${_snet}/${_wi}" ]; then
+					_iff_st=0
+					_mesh_netdev_iff_state "${_snet}/${_wi}" || _iff_st=$?
+					[ "$_iff_st" -eq 1 ] && continue
+				else
+					_iff_st=0
+				fi
+				if _w_out=$(iw dev "$_wi" info 2>/dev/null) && [ -n "$_w_out" ]; then
+					if printf '%s\n' "$_w_out" | awk -v s="${_ss}_R" '/type AP$/{ap=1} /^[[:space:]]*ssid /{sub(/^[[:space:]]*ssid /,""); if($0==s) hit=1} END{exit !(ap && hit)}'; then
+						_rec_live_rel "$_wi"
+					elif [ "$_iff_st" -eq 2 ]; then
+						# Unreadable/malformed flags: accept non-relay ONLY if query positively established non-AP type or a distinct non-empty SSID!
+						if ! printf '%s\n' "$_w_out" | awk -v s="${_ss}_R" '/^[[:space:]]*type /{t=$2; if(t!="AP") nonap=1} /^[[:space:]]*ssid /{sub(/^[[:space:]]*ssid /,""); if(length($0)>0 && $0!=s) other=1} END{exit !(nonap || other)}'; then
+							_q_err=1
+						fi
+					fi
+				else
+					_q_err=1
+				fi
+			done
+		fi
+	fi
+	for _wd in "$_snet"/*; do
+		[ -e "$_wd" ] || continue
+		_wi="${_wd##*/}"
+		case "$_iw_ifs" in *" ${_wi} "*) continue ;; esac
+		case "$_wi" in apcli*|wds*|mon*|lo|br-*|eth*|lan*|wan*|dd_*|gre*|vxlan*|tailscale*) continue ;; esac
+		_is_w=0
+		if [ -d "$_wd/wireless" ] || [ -e "$_wd/phy80211" ]; then
+			_is_w=1
+		else
+			case "$_wi" in ra[0-9]*|rax[0-9]*|ath[0-9]*|wl[0-9]*|phy[0-9]*-ap*) _is_w=1 ;; esac
+		fi
+		[ "$_is_w" = "1" ] || continue
+		_iff_st=0
+		_mesh_netdev_iff_state "$_wd" || _iff_st=$?
+		[ "$_iff_st" -eq 1 ] && continue
+		if [ "$_have_iwi" = "1" ]; then
+			if _w_out=$(iwinfo "$_wi" info 2>/dev/null) && [ -n "$_w_out" ]; then
+				if printf '%s\n' "$_w_out" | grep -q 'Mode: Master' && printf '%s\n' "$_w_out" | grep -Fq "ESSID: \"${_ss}_R\""; then
+					_rec_live_rel "$_wi"
+				elif [ "$_iff_st" -eq 2 ]; then
+					if ! { printf '%s\n' "$_w_out" | grep -qE 'Mode: (Client|Monitor|Mesh Point|Ad-Hoc)' || { printf '%s\n' "$_w_out" | grep -q 'Mode: Master' && printf '%s\n' "$_w_out" | grep -q 'ESSID: "[^"][^"]*"' && ! printf '%s\n' "$_w_out" | grep -Fq "ESSID: \"${_ss}_R\""; }; }; then
+						_q_err=1
+					fi
+				fi
+			else
+				_q_err=1
+			fi
+		elif [ "$_have_ub" = "1" ]; then
+			if _w_out=$(ubus call iwinfo info "{\"device\":\"${_wi}\"}" 2>/dev/null) && [ -n "$_w_out" ]; then
+				local _umode="" _ussid=""
+				_umode=$(printf '%s' "$_w_out" | jsonfilter -e '@.mode' 2>/dev/null || true)
+				_ussid=$(printf '%s' "$_w_out" | jsonfilter -e '@.ssid' 2>/dev/null || true)
+				if { [ "$_umode" = "Master" ] || printf '%s' "$_w_out" | grep -qE '"mode"[[:space:]]*:[[:space:]]*"Master"'; } && [ "$_ussid" = "${_ss}_R" ]; then
+					_rec_live_rel "$_wi"
+				elif [ "$_iff_st" -eq 2 ]; then
+					if ! { { [ -n "$_umode" ] && [ "$_umode" != "Master" ]; } || { [ "$_umode" = "Master" ] && [ -n "$_ussid" ] && [ "$_ussid" != "${_ss}_R" ]; }; }; then
+						_q_err=1
+					fi
+				fi
+			else
+				_q_err=1
+			fi
+		else
+			_q_err=1
+		fi
+	done
+	[ "$_found_live" = "1" ] && return 1
+	[ "$_q_tool" = "1" ] || return 2
+	[ "$_q_err" = "1" ] && return 2
+	return 0
+}
+
+_mesh_map_ifname_to_radio() {
+	local _ifn="$1" _wjson="$2" _r=""
+	[ -n "$_ifn" ] || return 0
+	if [ -n "$_wjson" ]; then
+		for _r in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+			if printf '%s' "$_wjson" | jsonfilter -e "@.${_r}.interfaces[*].ifname" 2>/dev/null | grep -qxF "$_ifn"; then
+				printf '%s' "$_r"
+				return 0
+			fi
+		done
+	fi
+	return 0
+}
+
+# Read-only full-interface Relay AP classifier with strict precedence 2 (narrow / expired-unknown offender) > 1 (query err / missing / dup / grace) > 0 (verified wide)
+_mesh_verify_live_relay_ap_wide() {
+	local _exp_radio="$1" _t_ssid="$2" _req_wide="${3:-1}" _snet="${MESH_SYS_NET:-/sys/class/net}" _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}"
+	local _wjson="" _rap_if="" _wi="" _wd="" _iff_st=0 _is_w=0 _iw_out="" _iw_ifs=" " _w_out="" _iwi_o="" _ub_o=""
+	local _has_off=0 _q_err=0 _other_live=0 _tgt_ok=0 _have_iwi=0 _have_ub=0 _q_tool=0 _now_m=0
+	_BAD_REL_IF=""; _BAD_REL_DEV=""; _BAD_REL_CH=""; _OTHER_REL_IFS=""
+	[ -n "$_t_ssid" ] || return 1
+	_now_m=$(mono_now)
+	if command -v ubus >/dev/null 2>&1; then
+		_wjson=$(ubus call network.wireless status 2>/dev/null || true)
+		[ -n "$_wjson" ] && _rap_if=$(printf '%s' "$_wjson" | jsonfilter -e "@.${_exp_radio}.interfaces[@.section='mesh_backhaul_ap'].ifname" 2>/dev/null | head -n 1 || true)
+	fi
+	command -v iwinfo >/dev/null 2>&1 && { _have_iwi=1; _q_tool=1; }
+	command -v ubus >/dev/null 2>&1 && { _have_ub=1; _q_tool=1; }
+	_eval_matching_bss() {
+		local _b_if="$1" _b_cls="$2" _b_ch="$3" _odev="" _od_band="" _uf="" _fm=0 _ht=0 _utmp=""
+		_odev=$(_mesh_map_ifname_to_radio "$_b_if" "$_wjson")
+		[ -z "$_odev" ] && [ -n "$_rap_if" ] && [ "$_b_if" = "$_rap_if" ] && _odev="$_exp_radio"
+		[ -n "$_odev" ] && _od_band=$(_mesh_uci_get_committed wireless "${_odev}.band" 2>/dev/null || uci -q get "wireless.${_odev}.band" 2>/dev/null || true)
+		if [ "$_od_band" = "5g" ] && [ -n "$_b_ch" ] && [ "$_b_ch" -ge 149 ] 2>/dev/null; then
+			_b_cls="narrow"
+		fi
+		_uf="${_rdir}/relay_unk_bw_${_b_if}"
+		if [ "$_req_wide" = "1" ]; then
+			if [ "$_b_cls" = "wide" ]; then
+				rm -f "$_uf" 2>/dev/null || true
+				if [ -n "$_rap_if" ] && [ "$_b_if" = "$_rap_if" ]; then
+					_tgt_ok=1
+				else
+					_other_live=1
+					case " ${_OTHER_REL_IFS} " in *" ${_b_if} "*) ;; *) _OTHER_REL_IFS="${_OTHER_REL_IFS:+$_OTHER_REL_IFS }${_b_if}" ;; esac
+				fi
+			elif [ "$_b_cls" = "narrow" ]; then
+				rm -f "$_uf" 2>/dev/null || true
+				if [ "$_has_off" = "0" ]; then
+					_BAD_REL_IF="$_b_if"; _BAD_REL_DEV="$_odev"; _BAD_REL_CH="$_b_ch"
+				fi
+				_has_off=1
+			else
+				mkdir -p -m 0755 "$_rdir" 2>/dev/null || true
+				if [ -f "$_uf" ] && [ ! -L "$_uf" ]; then
+					IFS=' ' read -r _fm _ht < "$_uf" 2>/dev/null || { _fm=0; _ht=0; }
+				fi
+				case "$_fm" in ''|*[!0-9]*) _fm=0 ;; esac
+				case "$_ht" in ''|*[!0-9]*) _ht=0 ;; esac
+				[ "$_fm" -le 0 ] || [ "$_now_m" -lt "$_fm" ] && { _fm="$_now_m"; _ht=0; }
+				_ht=$((_ht + 1))
+				if [ "$_ht" -ge 3 ] || [ $((_now_m - _fm)) -ge 15 ]; then
+					rm -f "$_uf" 2>/dev/null || true
+					if [ "$_has_off" = "0" ]; then
+						_BAD_REL_IF="$_b_if"; _BAD_REL_DEV="$_odev"; _BAD_REL_CH="$_b_ch"
+					fi
+					_has_off=1
+				else
+					if [ -d "$_rdir" ] && [ ! -L "$_rdir" ] && [ ! -L "$_uf" ]; then
+						_utmp=$(mktemp "${_rdir}/.ru.XXXXXX" 2>/dev/null || true)
+						if [ -n "$_utmp" ] && [ -f "$_utmp" ]; then
+							printf '%s %s\n' "$_fm" "$_ht" > "$_utmp" 2>/dev/null && mv -f "$_utmp" "$_uf" 2>/dev/null || rm -f "$_utmp" 2>/dev/null || true
+						fi
+					fi
+				fi
+			fi
+		else
+			if [ -n "$_rap_if" ] && [ "$_b_if" = "$_rap_if" ] && [ "${_b_ch:-0}" -gt 0 ] 2>/dev/null; then
+				_tgt_ok=1
+			else
+				_other_live=1
+				case " ${_OTHER_REL_IFS} " in *" ${_b_if} "*) ;; *) _OTHER_REL_IFS="${_OTHER_REL_IFS:+$_OTHER_REL_IFS }${_b_if}" ;; esac
+			fi
+		fi
+	}
+	if command -v iw >/dev/null 2>&1; then
+		_q_tool=1
+		local _iw_rc=0
+		_iw_out=$(iw dev 2>/dev/null) || _iw_rc=$?
+		if [ "$_iw_rc" -ne 0 ]; then
+			if { [ "$_have_iwi" != "1" ] && [ "$_have_ub" != "1" ]; } || [ ! -d "$_snet" ] || ! ls "$_snet" >/dev/null 2>&1; then
+				_q_err=1
+			fi
+		elif printf '%s' "$_iw_out" | grep -q 'Interface'; then
+			for _wi in $(printf '%s\n' "$_iw_out" | awk '/Interface/{print $2}'); do
+				_iw_ifs="${_iw_ifs}${_wi} "
+				if [ -e "${_snet}/${_wi}" ]; then
+					_iff_st=0
+					_mesh_netdev_iff_state "${_snet}/${_wi}" || _iff_st=$?
+					[ "$_iff_st" -eq 1 ] && continue
+				else
+					_iff_st=0
+				fi
+				if _w_out=$(iw dev "$_wi" info 2>/dev/null) && [ -n "$_w_out" ]; then
+					if printf '%s\n' "$_w_out" | awk -v s="$_t_ssid" '/type AP$/{ap=1} /^[[:space:]]*ssid /{sub(/^[[:space:]]*ssid /,""); if($0==s) hit=1} END{exit !(ap && hit)}'; then
+						local _ich="" _icls="unknown"
+						_ich=$(printf '%s\n' "$_w_out" | awk '/^[[:space:]]*channel[[:space:]]+[0-9]+/{print $2; exit}')
+						if printf '%s' "$_w_out" | grep -qE 'width:[[:space:]]*(160|320)[[:space:]]*MHz'; then
+							_icls="wide"
+						elif printf '%s' "$_w_out" | grep -qE 'width:[[:space:]]*(20|40|80|5|10)[[:space:]]*MHz'; then
+							_icls="narrow"
+						elif [ "$_have_iwi" = "1" ] && _iwi_o=$(iwinfo "$_wi" info 2>/dev/null) && [ -n "$_iwi_o" ]; then
+							local _iht=""
+							_iht=$(printf '%s\n' "$_iwi_o" | sed -n 's/.*HT Mode:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' | head -n 1)
+							case "$_iht" in
+								EHT320*|EHT160*|HE160*|VHT160*) _icls="wide" ;;
+								EHT80*|HE80*|VHT80*|HT40*|HT20*|HE40*|HE20*|VHT40*|VHT20*) _icls="narrow" ;;
+							esac
+						fi
+						_eval_matching_bss "$_wi" "$_icls" "$_ich"
+					elif [ "$_iff_st" -eq 2 ]; then
+						if ! printf '%s\n' "$_w_out" | awk -v s="$_t_ssid" '/^[[:space:]]*type /{t=$2; if(t!="AP") nonap=1} /^[[:space:]]*ssid /{sub(/^[[:space:]]*ssid /,""); if(length($0)>0 && $0!=s) other=1} END{exit !(nonap || other)}'; then
+							_q_err=1
+						fi
+					fi
+				else
+					_q_err=1
+				fi
+			done
+		fi
+	fi
+	for _wd in "$_snet"/*; do
+		[ -e "$_wd" ] || continue
+		_wi="${_wd##*/}"
+		case "$_iw_ifs" in *" ${_wi} "*) continue ;; esac
+		case "$_wi" in apcli*|wds*|mon*|lo|br-*|eth*|lan*|wan*|dd_*|gre*|vxlan*|tailscale*) continue ;; esac
+		_is_w=0
+		if [ -d "$_wd/wireless" ] || [ -e "$_wd/phy80211" ]; then
+			_is_w=1
+		else
+			case "$_wi" in ra[0-9]*|rax[0-9]*|ath[0-9]*|wl[0-9]*|phy[0-9]*-ap*) _is_w=1 ;; esac
+		fi
+		[ "$_is_w" = "1" ] || continue
+		_iff_st=0
+		_mesh_netdev_iff_state "$_wd" || _iff_st=$?
+		[ "$_iff_st" -eq 1 ] && continue
+		if [ "$_have_iwi" = "1" ]; then
+			if _iwi_o=$(iwinfo "$_wi" info 2>/dev/null) && [ -n "$_iwi_o" ]; then
+				if printf '%s\n' "$_iwi_o" | grep -q 'Mode: Master' && printf '%s\n' "$_iwi_o" | grep -Fq "ESSID: \"${_t_ssid}\""; then
+					local _mch="" _mht="" _mcls="unknown"
+					_mch=$(printf '%s\n' "$_iwi_o" | sed -n 's/.*Channel:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+					_mht=$(printf '%s\n' "$_iwi_o" | sed -n 's/.*HT Mode:[[:space:]]*\([A-Za-z0-9_-]*\).*/\1/p' | head -n 1)
+					case "$_mht" in
+						EHT320*|EHT160*|HE160*|VHT160*) [ "${_mch:-0}" -gt 0 ] 2>/dev/null && _mcls="wide" ;;
+						EHT80*|HE80*|VHT80*|HT40*|HT20*|HE40*|HE20*|VHT40*|VHT20*) _mcls="narrow" ;;
+					esac
+					_eval_matching_bss "$_wi" "$_mcls" "$_mch"
+				elif [ "$_iff_st" -eq 2 ]; then
+					if ! { printf '%s\n' "$_iwi_o" | grep -qE 'Mode: (Client|Monitor|Mesh Point|Ad-Hoc)' || { printf '%s\n' "$_iwi_o" | grep -q 'Mode: Master' && printf '%s\n' "$_iwi_o" | grep -q 'ESSID: "[^"][^"]*"' && ! printf '%s\n' "$_iwi_o" | grep -Fq "ESSID: \"${_t_ssid}\""; }; }; then
+						_q_err=1
+					fi
+				fi
+			else
+				_q_err=1
+			fi
+		elif [ "$_have_ub" = "1" ]; then
+			if _ub_o=$(ubus call iwinfo info "{\"device\":\"${_wi}\"}" 2>/dev/null) && [ -n "$_ub_o" ]; then
+				local _umode_v="" _ussid_v=""
+				_umode_v=$(printf '%s' "$_ub_o" | jsonfilter -e '@.mode' 2>/dev/null || true)
+				_ussid_v=$(printf '%s' "$_ub_o" | jsonfilter -e '@.ssid' 2>/dev/null || true)
+				if { [ "$_umode_v" = "Master" ] || printf '%s' "$_ub_o" | grep -qE '"mode"[[:space:]]*:[[:space:]]*"Master"'; } && [ "$_ussid_v" = "$_t_ssid" ]; then
+					local _uch="" _uht="" _ucls="unknown"
+					_uch=$(printf '%s' "$_ub_o" | jsonfilter -e '@.channel' 2>/dev/null | tr -cd '0-9' || true)
+					_uht=$(printf '%s' "$_ub_o" | jsonfilter -e '@.htmodes[0]' 2>/dev/null || true)
+					case "$_uht" in
+						EHT320*|EHT160*|HE160*|VHT160*) [ "${_uch:-0}" -gt 0 ] 2>/dev/null && _ucls="wide" ;;
+						EHT80*|HE80*|VHT80*|HT40*|HT20*|HE40*|HE20*|VHT40*|VHT20*) _ucls="narrow" ;;
+					esac
+					_eval_matching_bss "$_wi" "$_ucls" "$_uch"
+				elif [ "$_iff_st" -eq 2 ]; then
+					if ! { { [ -n "$_umode_v" ] && [ "$_umode_v" != "Master" ]; } || { [ "$_umode_v" = "Master" ] && [ -n "$_ussid_v" ] && [ "$_ussid_v" != "$_t_ssid" ]; }; }; then
+						_q_err=1
+					fi
+				fi
+			else
+				_q_err=1
+			fi
+		else
+			_q_err=1
+		fi
+	done
+	[ "$_has_off" = "1" ] && return 2
+	[ "$_q_tool" = "1" ] || return 1
+	[ "$_q_err" = "1" ] && return 1
+	[ "$_other_live" = "1" ] && return 1
+	[ "$_tgt_ok" = "1" ] && return 0
+	return 1
+}
+
+_mesh_persist_relay_reload_pending() {
+	local _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}" _rp_tmp=""
+	mkdir -p -m 0755 "$_rdir" 2>/dev/null || true
+	[ -d "$_rdir" ] && [ ! -L "$_rdir" ] && [ ! -L "${_rdir}/relay_reload_pending" ] || return 1
+	_rp_tmp=$(mktemp "${_rdir}/.rp.XXXXXX" 2>/dev/null || true)
+	[ -n "$_rp_tmp" ] && [ -f "$_rp_tmp" ] && [ ! -L "$_rp_tmp" ] || return 1
+	if printf '1\n' > "$_rp_tmp" 2>/dev/null && chmod 644 "$_rp_tmp" 2>/dev/null && mv -f "$_rp_tmp" "${_rdir}/relay_reload_pending" 2>/dev/null; then
+		return 0
+	fi
+	rm -f "$_rp_tmp" 2>/dev/null || true
+	return 1
+}
+
+# Stop rogue/narrow live Relay BSS; allow_restart=1 ONLY after committed UCI no longer enables the offending BSS!
+_mesh_contain_live_relay_bss() {
+	local _wi="$1" _odev="$2" _allow_restart="${3:-0}"
+	if [ -n "$_wi" ]; then
+		ip link set dev "$_wi" down >/dev/null 2>&1 || true
+		command -v ubus >/dev/null 2>&1 && { ubus call "hostapd.${_wi}" disable >/dev/null 2>&1 || true; ubus call "hostapd.${_wi}" del_bss >/dev/null 2>&1 || true; }
+		command -v hostapd_cli >/dev/null 2>&1 && { hostapd_cli -i "$_wi" disable >/dev/null 2>&1 || true; }
+		command -v iw >/dev/null 2>&1 && { iw dev "$_wi" del >/dev/null 2>&1 || true; }
+	fi
+	if [ "$_allow_restart" = "1" ] && [ -x /sbin/wifi ]; then
+		local _abs_rc=0
+		_mesh_check_live_relay_ap_absent "$CFG_SSID" || _abs_rc=$?
+		if [ "$_abs_rc" -eq 1 ]; then
+			if [ -n "$_odev" ]; then
+				/sbin/wifi down "$_odev" >/dev/null 2>&1 || true
+				/sbin/wifi up "$_odev" >/dev/null 2>&1 || true
+			else
+				/sbin/wifi down >/dev/null 2>&1 || true
+				/sbin/wifi up >/dev/null 2>&1 || true
+			fi
+		fi
+	fi
+}
+
 _ensure_node_relay_ap_locked() {
-	local _have_lock="${1:-0}"
+	local _have_lock="${1:-0}" _rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}"
 	get_mesh_cfg
 	local _td_cur="" _sta_ss_rel=""
 	[ -f /tmp/doanduy_mesh_tier_depth ] && [ ! -L /tmp/doanduy_mesh_tier_depth ] && _td_cur=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || true)
@@ -9339,130 +10002,222 @@ _ensure_node_relay_ap_locked() {
 			_td_cur="${MAX_MESH_TIER:-5}"
 		fi
 	fi
-	# Mac dinh tat Relay AP (_R) tren Router Phu de khong phat du them 1 song Mesh; chi bat khi relay_ap=1 va tier_depth < MAX_MESH_TIER (mac dinh 5 tang)
-	if [ "$CFG_RELAY_AP" != "1" ] || [ "${_td_cur:-1}" -ge "${MAX_MESH_TIER:-5}" ] 2>/dev/null; then
-		local _cur_mbap="" _reload_ok=1 _need_reload=0
+
+	local uplink_radio="" radio="" sta_if="" uplink_up=0 _uplink_wide_cap=0 _supp_reason="" _iso_err=0 _snet="${MESH_SYS_NET:-/sys/class/net}"
+
+	_persist_rp_inline() {
+		if command -v _mesh_persist_relay_reload_pending >/dev/null 2>&1; then
+			_mesh_persist_relay_reload_pending
+			return $?
+		fi
+		mkdir -p -m 0755 "$_rdir" 2>/dev/null || true
+		[ -d "$_rdir" ] && [ ! -L "$_rdir" ] && [ ! -L "${_rdir}/relay_reload_pending" ] || return 1
+		local _t=""
+		_t=$(mktemp "${_rdir}/.rp.XXXXXX" 2>/dev/null || true)
+		[ -n "$_t" ] && [ -f "$_t" ] && [ ! -L "$_t" ] || return 1
+		printf '1\n' > "$_t" 2>/dev/null && chmod 644 "$_t" 2>/dev/null && mv -f "$_t" "${_rdir}/relay_reload_pending" 2>/dev/null || { rm -f "$_t" 2>/dev/null || true; return 1; }
+	}
+	_check_abs_inline() {
+		if command -v _mesh_check_live_relay_ap_absent >/dev/null 2>&1; then
+			_mesh_check_live_relay_ap_absent "$1"
+			return $?
+		elif command -v _mesh_live_relay_ap_active >/dev/null 2>&1; then
+			_mesh_live_relay_ap_active "$1" && return 1
+		fi
+		return 0
+	}
+
+	_complete_relay_suppression() {
+		local _s_reason="$1" _cur_mbap="" _reload_ok=1 _need_reload=0 _abs_rc=0 _LIVE_REL_IFS=""
+		[ "$_iso_err" = "1" ] && _reload_ok=0
 		if command -v _mesh_uci_get_committed >/dev/null 2>&1; then
 			_cur_mbap=$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || true)
 		else
 			_cur_mbap=$(uci -q get wireless.mesh_backhaul_ap 2>/dev/null || true)
 		fi
-		[ -e /var/run/doanduy_mesh/relay_reload_pending ] && _need_reload=1
+		[ -e "${_rdir}/relay_reload_pending" ] && _need_reload=1
 		if [ -n "$_cur_mbap" ]; then
-			# Crash-safe durability: clear tier_gate and persist reload obligation BEFORE committing UCI deletion!
-			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
-			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
-			local _rp_tmp="" _rp_ok=0
-			if [ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ]; then
-				_rp_tmp=$(mktemp /var/run/doanduy_mesh/.rp.XXXXXX 2>/dev/null || true)
-				if [ -n "$_rp_tmp" ] && [ -f "$_rp_tmp" ] && [ ! -L "$_rp_tmp" ]; then
-					printf '1\n' > "$_rp_tmp" 2>/dev/null && chmod 644 "$_rp_tmp" 2>/dev/null && mv -f "$_rp_tmp" /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null && _rp_ok=1 || rm -f "$_rp_tmp" 2>/dev/null || true
-				fi
-			fi
-			if [ "$_rp_ok" != "1" ]; then
+			rm -f "${_rdir}/relay_suppressed" 2>/dev/null || true
+			if ! _persist_rp_inline; then
 				_reload_ok=0
 			elif command -v _mesh_wops_commit >/dev/null 2>&1; then
 				local _ro_f=""
 				_ro_f=$(_mesh_wops_begin)
-				if [ -n "$_ro_f" ] && [ -f "$_ro_f" ]; then
-					printf 'delete mesh_backhaul_ap\n' > "$_ro_f"
-					if _mesh_wops_commit "$_ro_f"; then
-						_need_reload=1
-						log_mesh "Tắt trạm tiếp sóng phụ (${CFG_SSID}_R) để tránh phát dư thừa thêm 1 sóng Mesh trên Router Phụ."
-					else
-						_reload_ok=0
-					fi
+				if [ -n "$_ro_f" ] && [ -f "$_ro_f" ] && printf 'delete mesh_backhaul_ap\n' > "$_ro_f" 2>/dev/null && _mesh_wops_commit "$_ro_f"; then
+					_need_reload=1
+					log_mesh "Tắt trạm tiếp sóng phụ (${CFG_SSID}_R) để bảo toàn chuẩn băng thông / giới hạn tầng."
 				else
+					rm -f "$_ro_f" 2>/dev/null || true
 					_reload_ok=0
 				fi
 			else
-				uci -q delete wireless.mesh_backhaul_ap && uci -q commit wireless 2>/dev/null || true
-				_need_reload=1
-				log_mesh "Tắt trạm tiếp sóng phụ (${CFG_SSID}_R) để tránh phát dư thừa thêm 1 sóng Mesh trên Router Phụ."
+				if uci -q delete wireless.mesh_backhaul_ap && uci -q commit wireless 2>/dev/null; then
+					_need_reload=1
+				else
+					_reload_ok=0
+				fi
 			fi
 		fi
 		if [ "$_reload_ok" = "1" ] && [ "$_need_reload" = "1" ]; then
 			if command -v safe_wifi_reload_sync >/dev/null 2>&1; then
 				safe_wifi_reload_sync || _reload_ok=0
 			else
-				safe_wifi_reload 1
+				safe_wifi_reload 1 || _reload_ok=0
 			fi
 		fi
-		local _rel_ap_live=0
-		if command -v _mesh_live_relay_ap_active >/dev/null 2>&1; then
-			_mesh_live_relay_ap_active "$CFG_SSID" && _rel_ap_live=1
-		fi
-		if [ "$_reload_ok" = "1" ] && [ "$_rel_ap_live" = "1" ] && [ "$_need_reload" = "0" ]; then
-			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
-			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
-			[ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ] && printf '1\n' > /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
-			if command -v safe_wifi_reload_sync >/dev/null 2>&1; then
-				safe_wifi_reload_sync || _reload_ok=0
+		_abs_rc=0
+		_check_abs_inline "$CFG_SSID" || _abs_rc=$?
+		if [ "$_abs_rc" -eq 1 ]; then
+			rm -f "${_rdir}/relay_suppressed" 2>/dev/null || true
+			_persist_rp_inline || _reload_ok=0
+			if [ -z "$(command -v _mesh_uci_get_committed >/dev/null 2>&1 && _mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || uci -q get wireless.mesh_backhaul_ap 2>/dev/null || true)" ]; then
+				if [ "$_need_reload" = "0" ]; then
+					if command -v safe_wifi_reload_sync >/dev/null 2>&1; then
+						safe_wifi_reload_sync || _reload_ok=0
+					else
+						safe_wifi_reload 1 || _reload_ok=0
+					fi
+					_abs_rc=0
+					_check_abs_inline "$CFG_SSID" || _abs_rc=$?
+				fi
+				if [ "$_abs_rc" -eq 1 ] && command -v _mesh_contain_live_relay_bss >/dev/null 2>&1; then
+					local _sup_it=0 _t_ifs="" _li="" _ld="" _wjs_s=""
+					while [ "$_abs_rc" -eq 1 ] && [ "$_sup_it" -lt 3 ]; do
+						_sup_it=$((_sup_it + 1))
+						_t_ifs="$_LIVE_REL_IFS"
+						command -v ubus >/dev/null 2>&1 && _wjs_s=$(ubus call network.wireless status 2>/dev/null || true)
+						if [ -n "$_t_ifs" ]; then
+							for _li in $_t_ifs; do
+								_ld=""
+								command -v _mesh_map_ifname_to_radio >/dev/null 2>&1 && _ld=$(_mesh_map_ifname_to_radio "$_li" "$_wjs_s")
+								_mesh_contain_live_relay_bss "$_li" "${_ld:-$radio}" 1
+							done
+						else
+							_mesh_contain_live_relay_bss "" "$radio" 1
+						fi
+						_abs_rc=0
+						_check_abs_inline "$CFG_SSID" || _abs_rc=$?
+					done
+				fi
 			else
-				safe_wifi_reload 1
-			fi
-			_rel_ap_live=0
-			if command -v _mesh_live_relay_ap_active >/dev/null 2>&1; then
-				_mesh_live_relay_ap_active "$CFG_SSID" && _rel_ap_live=1
+				if command -v _mesh_contain_live_relay_bss >/dev/null 2>&1; then
+					local _t_ifs_nr="$_LIVE_REL_IFS" _li_nr="" _ld_nr="" _wjs_nr=""
+					command -v ubus >/dev/null 2>&1 && _wjs_nr=$(ubus call network.wireless status 2>/dev/null || true)
+					for _li_nr in $_t_ifs_nr; do
+						_ld_nr=""
+						command -v _mesh_map_ifname_to_radio >/dev/null 2>&1 && _ld_nr=$(_mesh_map_ifname_to_radio "$_li_nr" "$_wjs_nr")
+						_mesh_contain_live_relay_bss "$_li_nr" "${_ld_nr:-$radio}" 0
+					done
+				fi
+				_reload_ok=0
 			fi
 		fi
-		if [ "$_reload_ok" != "1" ] || [ "$_rel_ap_live" = "1" ]; then
-			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
-			[ "$_reload_ok" != "1" ] && [ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ] && printf '1\n' > /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
-			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
+		if [ "$_reload_ok" != "1" ] || [ "$_abs_rc" -ne 0 ]; then
+			_persist_rp_inline || true
+			rm -f "${_rdir}/relay_suppressed" 2>/dev/null || true
 			return 0
 		fi
-		rm -f /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
-		if [ "$CFG_RELAY_AP" = "1" ] && [ "$_have_lock" = "1" ]; then
-			mkdir -p -m 0755 /var/run/doanduy_mesh 2>/dev/null || true
-			if [ -d /var/run/doanduy_mesh ] && [ ! -L /var/run/doanduy_mesh ]; then
+		rm -f "${_rdir}/relay_reload_pending" 2>/dev/null || true
+		if [ -e "${_rdir}/relay_reload_pending" ]; then
+			rm -f "${_rdir}/relay_suppressed" 2>/dev/null || true
+			return 0
+		fi
+		if [ "$CFG_RELAY_AP" = "1" ] && [ "$_have_lock" = "1" ] && [ -n "$_s_reason" ]; then
+			mkdir -p -m 0755 "$_rdir" 2>/dev/null || true
+			if [ -d "$_rdir" ] && [ ! -L "$_rdir" ] && [ ! -L "${_rdir}/relay_suppressed" ]; then
 				local _rs_tmp=""
-				_rs_tmp=$(mktemp /var/run/doanduy_mesh/.rs.XXXXXX 2>/dev/null || true)
+				_rs_tmp=$(mktemp "${_rdir}/.rs.XXXXXX" 2>/dev/null || true)
 				if [ -n "$_rs_tmp" ] && [ -f "$_rs_tmp" ] && [ ! -L "$_rs_tmp" ]; then
-					printf 'tier_gate\n' > "$_rs_tmp" 2>/dev/null && chmod 644 "$_rs_tmp" 2>/dev/null && mv -f "$_rs_tmp" /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || rm -f "$_rs_tmp" 2>/dev/null || true
+					printf '%s\n' "$_s_reason" > "$_rs_tmp" 2>/dev/null && chmod 644 "$_rs_tmp" 2>/dev/null && mv -f "$_rs_tmp" "${_rdir}/relay_suppressed" 2>/dev/null || rm -f "$_rs_tmp" 2>/dev/null || true
 				fi
 			fi
 		else
-			rm -f /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true
+			rm -f "${_rdir}/relay_suppressed" 2>/dev/null || true
 		fi
 		return 0
+	}
+
+	if [ "$CFG_RELAY_AP" != "1" ]; then
+		_complete_relay_suppression ""
+		return 0
 	fi
-	rm -f /var/run/doanduy_mesh/relay_suppressed /var/run/doanduy_mesh/relay_reload_pending 2>/dev/null || true
-	local uplink_radio radio target_ssid target_key relay_ch changed=0
-	local _MESH_WOPS_FILE=""
-	_MESH_WOPS_FILE=$(_mesh_wops_begin)
-	export _MESH_WOPS_FILE
-	uplink_radio=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
+	if [ "${_td_cur:-1}" -ge "${MAX_MESH_TIER:-5}" ] 2>/dev/null; then
+		_complete_relay_suppression "tier_gate"
+		return 0
+	fi
+
+	if command -v _mesh_uci_get_committed >/dev/null 2>&1; then
+		uplink_radio=$(_mesh_uci_get_committed wireless mesh_sta.device 2>/dev/null || true)
+	else
+		uplink_radio=$(uci -q get wireless.mesh_sta.device 2>/dev/null || true)
+	fi
 	[ -z "$uplink_radio" ] && uplink_radio=$(get_best_mesh_radio)
-	radio=$(get_best_relay_radio "$uplink_radio")
-	target_ssid="${CFG_SSID}_R"
-	target_key="$CFG_KEY"
-
-	if [ "$radio" = "$uplink_radio" ] && radio_is_ath11k_nss_offload; then
-		[ "$(isolate_nss_offload_sta_radio "$uplink_radio")" = "1" ] && changed=1
-		if [ -n "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null)" ]; then
-			_mesh_wops_emit "delete mesh_backhaul_ap"
-			changed=1
-		fi
-		if [ "$changed" = "1" ]; then
-			_mesh_wops_commit "$_MESH_WOPS_FILE" && safe_wifi_reload 0
-		else
-			rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
-		fi
-		_MESH_WOPS_FILE=""
-		return 0
+	radio_supports_wide_bw "$uplink_radio" && _uplink_wide_cap=1
+	if command -v ubus >/dev/null 2>&1; then
+		sta_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${uplink_radio}.interfaces[@.section='mesh_sta'].ifname" 2>/dev/null | head -n 1 || true)
 	fi
-
-	# Kiểm tra uplink STA đã thực sự lên carrier=1 trước khi đánh giá AP lỗi (tránh tắt nhầm AP khi đang reconnect)
-	local sta_if uplink_up=0
-	sta_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${uplink_radio}.interfaces[@.section='mesh_sta'].ifname" 2>/dev/null | head -n 1)
-	if [ -n "$sta_if" ] && [ -d "/sys/class/net/$sta_if" ] && [ "$(cat "/sys/class/net/${sta_if}/carrier" 2>/dev/null)" = "1" ]; then
+	[ -n "$sta_if" ] || { command -v get_mesh_sta_ifname >/dev/null 2>&1 && sta_if=$(get_mesh_sta_ifname 2>/dev/null || true); }
+	if [ -n "$sta_if" ] && [ -d "${_snet}/${sta_if}" ] && [ "$(cat "${_snet}/${sta_if}/carrier" 2>/dev/null)" = "1" ]; then
 		uplink_up=1
 	fi
+	radio=$(get_best_relay_radio "$uplink_radio")
+	if [ "$radio" = "$uplink_radio" ]; then
+		if command -v radio_is_ath11k_nss_offload >/dev/null 2>&1 && radio_is_ath11k_nss_offload; then
+			_supp_reason="hw_gate"
+			local _iso_f="" _iso_out="" _iso_rc=0
+			_iso_f=$(_mesh_wops_begin)
+			if [ -n "$_iso_f" ] && [ -f "$_iso_f" ]; then
+				_MESH_WOPS_FILE="$_iso_f"
+				export _MESH_WOPS_FILE
+				_iso_out=$(MESH_WOPS_STRICT=1 isolate_nss_offload_sta_radio "$uplink_radio") || _iso_rc=$?
+				_MESH_WOPS_FILE=""
+				if [ "$_iso_rc" -ne 0 ]; then
+					rm -f "$_iso_f" 2>/dev/null || true
+					_iso_err=1
+				elif [ "$_iso_out" = "1" ]; then
+					if _mesh_persist_relay_reload_pending && _mesh_wops_commit "$_iso_f"; then
+						:
+					else
+						rm -f "$_iso_f" 2>/dev/null || true
+						_iso_err=1
+					fi
+				else
+					rm -f "$_iso_f" 2>/dev/null || true
+				fi
+			else
+				_iso_err=1
+			fi
+		elif _mesh_is_radio_relay_blocked "$radio"; then
+			_supp_reason="hw_gate"
+		elif [ "$_uplink_wide_cap" = "1" ]; then
+			if [ "$uplink_up" != "1" ] || ! uplink_sta_is_operating_wide "$uplink_radio" "$sta_if"; then
+				_supp_reason="hw_gate"
+			fi
+		fi
+	fi
+	if [ "$_supp_reason" = "hw_gate" ]; then
+		_complete_relay_suppression "hw_gate"
+		return 0
+	fi
+
+	# Active path: clear relay_suppressed ONLY (NEVER clear relay_reload_pending until live compliance proof!)
+	rm -f "${_rdir}/relay_suppressed" 2>/dev/null || true
+	local target_ssid="${CFG_SSID}_R" target_key="$CFG_KEY" relay_ch="" changed=0
+	local _MESH_WOPS_FILE=""
+	_MESH_WOPS_FILE=$(_mesh_wops_begin)
+	[ -n "$_MESH_WOPS_FILE" ] && [ -f "$_MESH_WOPS_FILE" ] || return 1
+	export _MESH_WOPS_FILE
+
+	_abort_relay_wops() {
+		[ -n "${_MESH_WOPS_FILE:-}" ] && rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
+		_MESH_WOPS_FILE=""
+		[ -n "${_relay_cap_f:-}" ] && rm -f "$_relay_cap_f" 2>/dev/null || true
+		return 1
+	}
 
 	# Auto-pause user APs sharing uplink_radio only after 20s reload grace, uplink_up=1, and 3 consecutive dead checks
 	if [ -f "$HAD_PEER_FILE" ] && [ "$uplink_up" = "1" ]; then
-		local now_ap last_ap uap uap_if op_ap car_ap iwi_ap dead_uap dc_u
+		local now_ap last_ap uap uap_if op_ap car_ap iwi_ap dead_uap dc_u _pdir_u="" _ptmp_u=""
 		now_ap=$(mono_now)
 		last_ap=$(cat "$LAST_RELOAD_FILE" 2>/dev/null || echo 0)
 		if [ $((now_ap - ${last_ap:-0})) -ge 20 ]; then
@@ -9472,10 +10227,10 @@ _ensure_node_relay_ap_locked() {
 				[ "$(_mesh_uci_get_committed wireless "${uap}.mode" 2>/dev/null)" = "ap" ] || continue
 				[ "$(_mesh_uci_get_committed wireless "${uap}.disabled" 2>/dev/null)" = "1" ] && continue
 				uap_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${uplink_radio}.interfaces[@.section='${uap}'].ifname" 2>/dev/null | head -n 1)
-				if [ -n "$uap_if" ] && [ -d "/sys/class/net/$uap_if" ]; then
+				if [ -n "$uap_if" ] && [ -d "${_snet}/$uap_if" ]; then
 					dead_uap=0
-					op_ap=$(cat "/sys/class/net/${uap_if}/operstate" 2>/dev/null || echo "")
-					car_ap=$(cat "/sys/class/net/${uap_if}/carrier" 2>/dev/null || echo "")
+					op_ap=$(cat "${_snet}/${uap_if}/operstate" 2>/dev/null || echo "")
+					car_ap=$(cat "${_snet}/${uap_if}/carrier" 2>/dev/null || echo "")
 					[ "$op_ap" = "down" ] && dead_uap=1
 					[ "$car_ap" = "0" ] && [ "$op_ap" != "up" ] && dead_uap=1
 					if command -v iwinfo >/dev/null 2>&1; then
@@ -9490,9 +10245,15 @@ _ensure_node_relay_ap_locked() {
 						dc_u=$((dc_u + 1))
 						echo "$dc_u" > "/tmp/doanduy_mesh_dead_cnt_${uap}" 2>/dev/null || true
 						if [ "$dc_u" -ge 3 ]; then
-							_mesh_wops_emit "set ${uap}.disabled=1"
-							mkdir -p /etc/config 2>/dev/null
-							grep -qx "$uap" "$PAUSED_APS_FILE" 2>/dev/null || echo "$uap" >> "$PAUSED_APS_FILE"
+							_pdir_u=$(dirname "$PAUSED_APS_FILE")
+							mkdir -p "$_pdir_u" 2>/dev/null || { _abort_relay_wops; return 1; }
+							if ! grep -qxF "$uap" "$PAUSED_APS_FILE" 2>/dev/null; then
+								_ptmp_u=$(mktemp "${PAUSED_APS_FILE}.tmp.XXXXXX" 2>/dev/null || true)
+								[ -n "$_ptmp_u" ] && [ -f "$_ptmp_u" ] || { _abort_relay_wops; return 1; }
+								[ -f "$PAUSED_APS_FILE" ] && cat "$PAUSED_APS_FILE" > "$_ptmp_u" 2>/dev/null || true
+								printf '%s\n' "$uap" >> "$_ptmp_u" 2>/dev/null && mv -f "$_ptmp_u" "$PAUSED_APS_FILE" 2>/dev/null || { rm -f "$_ptmp_u" 2>/dev/null || true; _abort_relay_wops; return 1; }
+							fi
+							_mesh_wops_emit "set ${uap}.disabled=1" || { _abort_relay_wops; return 1; }
 							rm -f "/tmp/doanduy_mesh_dead_cnt_${uap}"
 							changed=1
 							log_mesh "Radio $uplink_radio ($uap_if) không hỗ trợ STA+AP đồng thời -> Tạm ẩn AP '$uap' để dứt lỗi hostapd & giữ max băng thông."
@@ -9505,10 +10266,10 @@ _ensure_node_relay_ap_locked() {
 		fi
 	fi
 
-	# Router Dual-Band dùng chung 1 radio 5G: đợi kết nối Uplink ổn định (>= 1 chu kỳ) rồi mới dựng Relay AP
-	if [ "$radio" = "$uplink_radio" ] && [ ! -f "$HAD_PEER_FILE" ]; then
+	# Router Dual-Band 80MHz dùng chung 1 radio 5G: đợi kết nối Uplink ổn định (>= 1 chu kỳ) rồi mới dựng Relay AP
+	if [ "$radio" = "$uplink_radio" ] && [ "$_uplink_wide_cap" != "1" ] && [ ! -f "$HAD_PEER_FILE" ]; then
 		if [ "$changed" = "1" ]; then
-			_mesh_wops_commit "$_MESH_WOPS_FILE" && safe_wifi_reload 0
+			_mesh_persist_relay_reload_pending && _mesh_wops_commit "$_MESH_WOPS_FILE" && safe_wifi_reload 0 || rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
 		else
 			rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
 		fi
@@ -9516,12 +10277,7 @@ _ensure_node_relay_ap_locked() {
 		return 0
 	fi
 
-	# Nếu driver/phần cứng từ chối phát Relay AP cùng kênh 160MHz với STA (NO-CARRIER / Channel 0), tắt thay vì tạo AP chết (sau 3 lần lỗi liên tiếp khi uplink UP)
-	if [ "$radio" = "$uplink_radio" ] && [ -f "/tmp/doanduy_mesh_relay_blocked_${radio}" ]; then
-		rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
-		_MESH_WOPS_FILE=""
-		return 0
-	fi
+	# Nếu driver/phần cứng từ chối phát Relay AP cùng kênh với STA (NO-CARRIER / Channel 0), lưu relay_blocked TRƯỚC khi xóa & vào hw_gate
 	if [ "$radio" = "$uplink_radio" ] && [ "$uplink_up" = "1" ] && [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null)" = "$radio" ] && [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.disabled 2>/dev/null)" != "1" ]; then
 		local rts now_s rap_if dead_ap=0 op_r car_r dc_r
 		now_s=$(mono_now)
@@ -9531,9 +10287,9 @@ _ensure_node_relay_ap_locked() {
 		rts=$(cat /tmp/doanduy_mesh_relay_ts 2>/dev/null || echo 0)
 		if [ "${rts:-0}" -gt 0 ] && [ $((now_s - rts)) -ge 12 ]; then
 			rap_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${radio}.interfaces[@.section='mesh_backhaul_ap'].ifname" 2>/dev/null | head -n 1)
-			if [ -n "$rap_if" ] && [ -d "/sys/class/net/$rap_if" ]; then
-				op_r=$(cat "/sys/class/net/${rap_if}/operstate" 2>/dev/null || echo "")
-				car_r=$(cat "/sys/class/net/${rap_if}/carrier" 2>/dev/null || echo "")
+			if [ -n "$rap_if" ] && [ -d "${_snet}/$rap_if" ]; then
+				op_r=$(cat "${_snet}/${rap_if}/operstate" 2>/dev/null || echo "")
+				car_r=$(cat "${_snet}/${rap_if}/carrier" 2>/dev/null || echo "")
 				[ "$op_r" = "down" ] && dead_ap=1
 				[ "$car_r" = "0" ] && [ "$op_r" != "up" ] && dead_ap=1
 				if command -v iwinfo >/dev/null 2>&1; then
@@ -9547,15 +10303,12 @@ _ensure_node_relay_ap_locked() {
 				dc_r=$((dc_r + 1))
 				echo "$dc_r" > "/tmp/doanduy_mesh_dead_cnt_relay_${radio}" 2>/dev/null || true
 				if [ "$dc_r" -ge 3 ]; then
-					_mesh_wops_emit "delete mesh_backhaul_ap"
-					if _mesh_wops_commit "$_MESH_WOPS_FILE"; then
-						_MESH_WOPS_FILE=""
-						safe_wifi_reload 1
-						touch "/tmp/doanduy_mesh_relay_blocked_${radio}"
+					rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
+					_MESH_WOPS_FILE=""
+					if _mesh_persist_radio_relay_blocked "$radio" && _mesh_persist_relay_reload_pending; then
 						rm -f "/tmp/doanduy_mesh_dead_cnt_relay_${radio}"
-						log_mesh "Radio $radio ($rap_if) không hỗ trợ STA+AP đồng thời ở HE160 -> Tắt Relay AP để giữ Uplink 4804 Mbps tối đa."
-					else
-						_MESH_WOPS_FILE=""
+						log_mesh "Radio $radio ($rap_if) không hỗ trợ STA+AP đồng thời ở HE160 -> Tắt Relay AP để giữ Uplink tối đa."
+						_complete_relay_suppression "hw_gate"
 					fi
 					return 0
 				fi
@@ -9565,79 +10318,131 @@ _ensure_node_relay_ap_locked() {
 		fi
 	fi
 
+	local _staged_rel_ch="" _staged_rel_ht=""
 	if [ "$radio" != "$uplink_radio" ]; then
-		local rband up_ch need_ch=0
-		relay_ch=$(_mesh_uci_get_committed wireless "${radio}.channel" 2>/dev/null || true)
+		local rband up_ch _committed_rel_ch="" _failed_live_ch=""
+		_committed_rel_ch=$(_mesh_uci_get_committed wireless "${radio}.channel" 2>/dev/null || true)
+		relay_ch="$_committed_rel_ch"
 		rband=$(_mesh_uci_get_committed wireless "${radio}.band" 2>/dev/null || true)
 		up_ch=$(_mesh_uci_get_committed wireless "${uplink_radio}.channel" 2>/dev/null || true)
-		case "$relay_ch" in ''|auto|0) need_ch=1 ;; esac
-		if [ "$need_ch" = "0" ] && [ "$rband" = "5g" ] && radio_supports_wide_bw "$radio" && [ "${relay_ch:-0}" -ge 149 ] 2>/dev/null; then
-			if { [ ! -f "/tmp/doanduy_mesh_dfs_blocked_${radio}" ] && [ "${up_ch:-36}" -lt 100 ] 2>/dev/null && radio_supports_channel "$radio" 100 && radio_channel_is_non_dfs "$radio" 100; } || \
-			   { [ "${up_ch:-36}" != "36" ] && radio_supports_channel "$radio" 36 && radio_channel_is_non_dfs "$radio" 36; }; then
-				need_ch=1
-			fi
-		fi
-		if [ "$need_ch" = "1" ]; then
-			if [ "$rband" = "5g" ] && radio_supports_wide_bw "$radio"; then
-				if [ ! -f "/tmp/doanduy_mesh_dfs_blocked_${radio}" ] && [ "${up_ch:-36}" -lt 100 ] 2>/dev/null && radio_supports_channel "$radio" 100 && radio_channel_is_non_dfs "$radio" 100; then
-					_mesh_wops_emit "set ${radio}.channel=100"
-					changed=1
-				elif radio_supports_channel "$radio" 36 && radio_channel_is_non_dfs "$radio" 36; then
-					_mesh_wops_emit "set ${radio}.channel=36"
-					changed=1
-				elif radio_supports_channel "$radio" 149; then
-					_mesh_wops_emit "set ${radio}.channel=149"
-					changed=1
-				fi
-			elif radio_supports_channel "$radio" 149; then
-				_mesh_wops_emit "set ${radio}.channel=149"
-				changed=1
-			elif radio_supports_channel "$radio" 36; then
-				_mesh_wops_emit "set ${radio}.channel=36"
-				changed=1
-			fi
-		elif ! radio_supports_channel "$radio" "$relay_ch"; then
-			_mesh_wops_emit "set ${radio}.channel=auto"
-			changed=1
-		fi
-		[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && changed=1
 
-		# Tự phục hồi nếu Relay AP bị treo do DFS (vd kênh 100 Radar detection làm ath11k dead AP)
+		# Evaluate live dead/DFS Relay AP FIRST against committed/live channel BEFORE staging any replacement channel!
 		if [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null)" = "$radio" ] && [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.disabled 2>/dev/null)" != "1" ]; then
-			local rts_dfs now_dfs rap_dfs_if dfs_dead=0 car_val op_val iwi_out
+			local rts_dfs now_dfs rap_dfs_if dfs_dead=0 car_val op_val iwi_out _live_dch=""
 			now_dfs=$(mono_now)
 			rts_dfs=$(cat /tmp/doanduy_mesh_relay_ts 2>/dev/null || echo 0)
 			if [ "${rts_dfs:-0}" -gt 0 ] && [ $((now_dfs - rts_dfs)) -ge 15 ]; then
 				rap_dfs_if=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.${radio}.interfaces[@.section='mesh_backhaul_ap'].ifname" 2>/dev/null | head -n 1)
 				if [ -n "$rap_dfs_if" ]; then
-					if [ ! -d "/sys/class/net/$rap_dfs_if" ]; then
+					if [ ! -d "${_snet}/$rap_dfs_if" ]; then
 						dfs_dead=1
 					else
-						car_val=$(cat "/sys/class/net/${rap_dfs_if}/carrier" 2>/dev/null || echo "err")
-						op_val=$(cat "/sys/class/net/${rap_dfs_if}/operstate" 2>/dev/null || echo "")
+						car_val=$(cat "${_snet}/${rap_dfs_if}/carrier" 2>/dev/null || echo "err")
+						op_val=$(cat "${_snet}/${rap_dfs_if}/operstate" 2>/dev/null || echo "")
 						[ "$car_val" != "1" ] || [ "$op_val" = "down" ] && dfs_dead=1
+						if command -v iw >/dev/null 2>&1; then
+							_live_dch=$(iw dev "$rap_dfs_if" info 2>/dev/null | awk '/^[[:space:]]*channel[[:space:]]+[0-9]+/{print $2; exit}')
+						fi
 						if command -v iwinfo >/dev/null 2>&1; then
 							iwi_out=$(iwinfo "$rap_dfs_if" info 2>/dev/null)
+							[ -z "$_live_dch" ] && _live_dch=$(printf '%s\n' "$iwi_out" | sed -n 's/.*Channel:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
 							printf '%s' "$iwi_out" | grep -qE 'Channel: 0|Tx-Power: 0 dBm|HT Mode: NOHT' && dfs_dead=1
 						elif command -v ubus >/dev/null 2>&1; then
 							iwi_out=$(ubus call iwinfo info "{\"device\":\"${rap_dfs_if}\"}" 2>/dev/null || true)
+							[ -z "$_live_dch" ] && _live_dch=$(printf '%s' "$iwi_out" | jsonfilter -e '@.channel' 2>/dev/null | tr -cd '0-9' || true)
 							printf '%s' "$iwi_out" | grep -qE '"channel"[[:space:]]*:[[:space:]]*0([^0-9]|$)|"txpower"[[:space:]]*:[[:space:]]*0([^0-9]|$)' && dfs_dead=1
 						fi
 					fi
 				fi
-				if [ "$dfs_dead" = "1" ] && [ "$relay_ch" != "149" ] && radio_supports_channel "$radio" 149; then
-					touch "/tmp/doanduy_mesh_dfs_blocked_${radio}"
-					_mesh_wops_emit "set ${radio}.channel=149"
-					case "$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null)" in
-						EHT160*) _mesh_wops_emit "set ${radio}.htmode=EHT80" ;;
-						VHT160*) _mesh_wops_emit "set ${radio}.htmode=VHT80" ;;
-						*160*) _mesh_wops_emit "set ${radio}.htmode=HE80" ;;
-					esac
-					changed=1
-					log_mesh "Relay Radio $radio ($rap_dfs_if) bị treo DFS trên kênh $relay_ch -> Tự động chuyển về kênh sạch non-DFS 149."
+				if [ "$dfs_dead" = "1" ]; then
+					if [ "${_live_dch:-0}" -gt 0 ] 2>/dev/null; then
+						_failed_live_ch="$_live_dch"
+					else
+						_failed_live_ch="$_committed_rel_ch"
+					fi
+					if [ "$_uplink_wide_cap" = "1" ]; then
+						if [ "${_failed_live_ch:-0}" -gt 0 ] 2>/dev/null; then
+							_mesh_record_bad_relay_ch "$radio" "$rband" "$_failed_live_ch" || { _abort_relay_wops; return 1; }
+						else
+							_mesh_persist_radio_relay_blocked "$radio" || { _abort_relay_wops; return 1; }
+						fi
+					elif [ "$_committed_rel_ch" != "149" ] && radio_supports_channel "$radio" 149; then
+						touch "/tmp/doanduy_mesh_dfs_blocked_${radio}"
+						_mesh_wops_emit "set ${radio}.channel=149" || { _abort_relay_wops; return 1; }
+						_staged_rel_ch="149"
+						case "$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null)" in
+							EHT160*) _mesh_wops_emit "set ${radio}.htmode=EHT80" || { _abort_relay_wops; return 1; }; _staged_rel_ht="EHT80" ;;
+							VHT160*) _mesh_wops_emit "set ${radio}.htmode=VHT80" || { _abort_relay_wops; return 1; }; _staged_rel_ht="VHT80" ;;
+							*160*) _mesh_wops_emit "set ${radio}.htmode=HE80" || { _abort_relay_wops; return 1; }; _staged_rel_ht="HE80" ;;
+						esac
+						changed=1
+						log_mesh "Relay Radio $radio ($rap_dfs_if) bị treo DFS trên kênh $_failed_live_ch -> Tự động chuyển về kênh sạch non-DFS 149."
+					fi
 				fi
 			fi
 		fi
+
+		if [ "$_uplink_wide_cap" = "1" ]; then
+			local _wspec="" _w_ch="" _w_ht="" _cur_rht=""
+			_wspec=$(pick_wide_relay_spec "$radio" "$up_ch" "$_committed_rel_ch" "$_failed_live_ch" 2>/dev/null || true)
+			if [ -z "$_wspec" ]; then
+				rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
+				_MESH_WOPS_FILE=""
+				_mesh_persist_radio_relay_blocked "$radio" || return 1
+				_mesh_persist_relay_reload_pending || return 1
+				local _next_r=""
+				_next_r=$(get_best_relay_radio "$uplink_radio")
+				if [ "$_next_r" = "$uplink_radio" ] && { { command -v radio_is_ath11k_nss_offload >/dev/null 2>&1 && radio_is_ath11k_nss_offload; } || _mesh_is_radio_relay_blocked "$_next_r" || [ "$uplink_up" != "1" ] || ! uplink_sta_is_operating_wide "$uplink_radio" "$sta_if"; }; then
+					_complete_relay_suppression "hw_gate"
+					return 0
+				fi
+				local _df_f=""
+				_df_f=$(_mesh_wops_begin)
+				if [ -n "$_df_f" ] && [ -f "$_df_f" ] && printf 'delete mesh_backhaul_ap\n' > "$_df_f" 2>/dev/null && _mesh_wops_commit "$_df_f"; then
+					command -v safe_wifi_reload_sync >/dev/null 2>&1 && safe_wifi_reload_sync || true
+				else
+					rm -f "$_df_f" 2>/dev/null || true
+				fi
+				return 0
+			fi
+			_w_ch="${_wspec%%|*}"
+			_w_ht="${_wspec#*|}"
+			_cur_rht=$(_mesh_uci_get_committed wireless "${radio}.htmode" 2>/dev/null || true)
+			if [ "$_committed_rel_ch" != "$_w_ch" ]; then
+				_mesh_wops_emit "set ${radio}.channel=${_w_ch}" || { _abort_relay_wops; return 1; }
+				changed=1
+			fi
+			if [ "$_cur_rht" != "$_w_ht" ]; then
+				_mesh_wops_emit "set ${radio}.htmode=${_w_ht}" || { _abort_relay_wops; return 1; }
+				changed=1
+			fi
+			_staged_rel_ch="$_w_ch"
+			_staged_rel_ht="$_w_ht"
+		else
+			local need_ch=0
+			case "$_committed_rel_ch" in ''|auto|0) need_ch=1 ;; esac
+			if [ -z "$_staged_rel_ch" ]; then
+				if [ "$need_ch" = "1" ]; then
+					if radio_supports_channel "$radio" 149; then
+						_mesh_wops_emit "set ${radio}.channel=149" || { _abort_relay_wops; return 1; }
+						_staged_rel_ch="149"
+						changed=1
+					elif radio_supports_channel "$radio" 36; then
+						_mesh_wops_emit "set ${radio}.channel=36" || { _abort_relay_wops; return 1; }
+						_staged_rel_ch="36"
+						changed=1
+					fi
+				elif ! radio_supports_channel "$radio" "$_committed_rel_ch"; then
+					_mesh_wops_emit "set ${radio}.channel=auto" || { _abort_relay_wops; return 1; }
+					_staged_rel_ch="auto"
+					changed=1
+				fi
+			fi
+		fi
+		local _mp_r_out="" _mp_r_rc=0
+		_mp_r_out=$(MESH_WOPS_STRICT=1 maximize_mesh_radio_perf "$radio" "$_staged_rel_ch" "$_staged_rel_ht") || _mp_r_rc=$?
+		[ "$_mp_r_rc" -ne 0 ] && { _abort_relay_wops; return 1; }
+		[ "$_mp_r_out" = "1" ] && changed=1
 	fi
 
 	if [ -f /sys/class/net/br-lan/bridge/stp_state ]; then
@@ -9645,17 +10450,121 @@ _ensure_node_relay_ap_locked() {
 		echo 200 > /sys/class/net/br-lan/bridge/forward_delay 2>/dev/null || true
 	fi
 
+	_audit_and_enforce_live_relay() {
+		local _need_sync="$1" _sync_ok=1 _v_rc=0 _ae_it=0
+		local _BAD_REL_IF="" _BAD_REL_DEV="" _BAD_REL_CH="" _OTHER_REL_IFS="" _od="" _oband=""
+		if [ "$_need_sync" = "1" ]; then
+			if command -v safe_wifi_reload_sync >/dev/null 2>&1; then
+				safe_wifi_reload_sync || _sync_ok=0
+			else
+				safe_wifi_reload 1 || _sync_ok=0
+			fi
+		fi
+		if [ "$_uplink_wide_cap" != "1" ] && [ ! -e "${_rdir}/relay_reload_pending" ]; then
+			[ "$_sync_ok" = "1" ]
+			return $?
+		fi
+		while [ "$_ae_it" -lt 4 ]; do
+			_ae_it=$((_ae_it + 1))
+			_v_rc=0
+			_BAD_REL_IF=""; _BAD_REL_DEV=""; _BAD_REL_CH=""; _OTHER_REL_IFS=""
+			_mesh_verify_live_relay_ap_wide "$radio" "$target_ssid" "$_uplink_wide_cap" || _v_rc=$?
+			if [ "$_v_rc" -eq 0 ]; then
+				if [ "$_sync_ok" = "1" ]; then
+					rm -f "${_rdir}/relay_reload_pending" 2>/dev/null || true
+					[ ! -e "${_rdir}/relay_reload_pending" ]
+					return $?
+				fi
+				_mesh_persist_relay_reload_pending || true
+				return 1
+			fi
+			if [ "$_v_rc" -ne 2 ]; then
+				if [ -n "$_OTHER_REL_IFS" ]; then
+					local _oif="" _wjs_o="" _od_o="" _cap_o=""
+					_cap_o=$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null || true)
+					command -v ubus >/dev/null 2>&1 && _wjs_o=$(ubus call network.wireless status 2>/dev/null || true)
+					for _oif in $_OTHER_REL_IFS; do
+						_od_o=$(_mesh_map_ifname_to_radio "$_oif" "$_wjs_o")
+						if [ -n "$_od_o" ] && [ "$_od_o" != "$_cap_o" ]; then
+							_mesh_contain_live_relay_bss "$_oif" "$_od_o" 1
+						else
+							_mesh_contain_live_relay_bss "$_oif" "" 0
+						fi
+					done
+					_OTHER_REL_IFS=""
+					continue
+				fi
+				return 1
+			fi
+			local _cur_ap_dev="" _dur_ok=1
+			_cur_ap_dev=$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null || true)
+			_od="${_BAD_REL_DEV:-}"
+			_mesh_persist_relay_reload_pending || _dur_ok=0
+			if [ -z "$_od" ]; then
+				# Unmapped orphan BSS: NEVER attribute to committed _cur_ap_dev or block/delete a healthy replacement radio!
+				_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "" 0
+				continue
+			fi
+			if [ "$_od" = "$uplink_radio" ]; then
+				_mesh_persist_radio_relay_blocked "$_od" || _dur_ok=0
+			else
+				_oband=$(_mesh_uci_get_committed wireless "${_od}.band" 2>/dev/null || uci -q get "wireless.${_od}.band" 2>/dev/null || echo 5g)
+				if [ "${_BAD_REL_CH:-0}" -gt 0 ] 2>/dev/null; then
+					_mesh_record_bad_relay_ch "$_od" "$_oband" "$_BAD_REL_CH" || _dur_ok=0
+				else
+					_mesh_persist_radio_relay_blocked "$_od" || _dur_ok=0
+				fi
+				if ! pick_wide_relay_spec "$_od" "$(_mesh_uci_get_committed wireless "${uplink_radio}.channel" 2>/dev/null || true)" "" "${_BAD_REL_CH:-}" >/dev/null 2>&1; then
+					_mesh_persist_radio_relay_blocked "$_od" || _dur_ok=0
+				fi
+			fi
+			if [ -n "$_cur_ap_dev" ] && [ "$_cur_ap_dev" = "$_od" ]; then
+				if [ "$_dur_ok" != "1" ]; then
+					_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "$_od" 0
+					return 1
+				fi
+				local _next_cand=""
+				_next_cand=$(get_best_relay_radio "$uplink_radio")
+				if [ "$_next_cand" = "$uplink_radio" ] && { { command -v radio_is_ath11k_nss_offload >/dev/null 2>&1 && radio_is_ath11k_nss_offload; } || _mesh_is_radio_relay_blocked "$_next_cand" || [ "$uplink_up" != "1" ] || ! uplink_sta_is_operating_wide "$uplink_radio" "$sta_if"; }; then
+					_complete_relay_suppression "hw_gate"
+					return 0
+				fi
+				local _rm_f=""
+				_rm_f=$(_mesh_wops_begin)
+				if [ -n "$_rm_f" ] && [ -f "$_rm_f" ] && printf 'delete mesh_backhaul_ap\n' > "$_rm_f" 2>/dev/null && _mesh_wops_commit "$_rm_f"; then
+					command -v safe_wifi_reload_sync >/dev/null 2>&1 && safe_wifi_reload_sync || _sync_ok=0
+					_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "$_od" 1
+					continue
+				else
+					rm -f "$_rm_f" 2>/dev/null || true
+					_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "$_od" 0
+					return 1
+				fi
+			else
+				if [ -n "$_od" ] && [ "$_od" != "$_cur_ap_dev" ]; then
+					_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "$_od" 1
+				elif [ -z "$_cur_ap_dev" ]; then
+					_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "$_od" 1
+				else
+					_mesh_contain_live_relay_bss "${_BAD_REL_IF:-}" "$_od" 0
+				fi
+				continue
+			fi
+		done
+		return 1
+	}
+
 	# Live Upgrade Guard: atomically capture verified rotation approval under CFG_LOCK into mode-0600 file BEFORE mutating Relay AP!
 	local _relay_consume_rot=0 _relay_rot_cap=0 _relay_cap_f="" _pre_rap_if="" _rrot_sig=""
 	local _ROT_SNAP_KEY="" _ROT_SNAP_SSID="" _ROT_SNAP_FROT="" _ROT_SNAP_FSIG="" _ROT_SNAP_ACK="" _ROT_SNAP_ACK_PEER="" _ROT_SNAP_ACK_SIG=""
 	local _AP_BASE_CONF="" _AP_BASE_PROC="" _AP_BASE_UBUS="" _AP_BASE_HCLI=""
 	_relay_cap_f=$(_make_secret_tmp)
-	[ -n "$_relay_cap_f" ] && _DD_SECRET_TMPS="$_DD_SECRET_TMPS $_relay_cap_f"
-	if has_existing_active_backhaul; then
+	[ -n "$_relay_cap_f" ] && _DD_SECRET_TMPS="${_DD_SECRET_TMPS:-} $_relay_cap_f"
+	if has_existing_active_backhaul && [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null)" = "$radio" ]; then
 		_pre_rap_if=$(resolve_mesh_backhaul_ap_ifname 2>/dev/null || true)
 		if [ -n "$_relay_cap_f" ] && _capture_verified_key_rot "$_relay_cap_f" && _load_key_rot_capture "$_relay_cap_f"; then
 			_rrot_sig=$(mesh_key_sig "$_ROT_SNAP_KEY" "${_ROT_SNAP_SSID}_R")
-			if [ -n "$_pre_rap_if" ] && { [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.key 2>/dev/null || true)" != "$_ROT_SNAP_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.ssid 2>/dev/null || true)" != "${_ROT_SNAP_SSID}_R" ]; }; then
+			if [ -n "$_pre_rap_if" ] && { [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.key 2>/dev/null)" != "$_ROT_SNAP_KEY" ] || [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.ssid 2>/dev/null)" != "${_ROT_SNAP_SSID}_R" ]; }; then
 				_save_ap_rot_baseline "$_rrot_sig" "$_pre_rap_if"
 			fi
 			target_key="$_ROT_SNAP_KEY"
@@ -9663,20 +10572,30 @@ _ensure_node_relay_ap_locked() {
 			_relay_rot_cap=1
 		else
 			[ -n "$_relay_cap_f" ] && rm -f "$_relay_cap_f" 2>/dev/null || true
+			_relay_cap_f=""
 			if [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.hidden 2>/dev/null)" != "1" ]; then
-				_mesh_wops_emit "set mesh_backhaul_ap.hidden=1"
+				_mesh_wops_emit "set mesh_backhaul_ap.hidden=1" || { _abort_relay_wops; return 1; }
 				changed=1
 			fi
 			if [ "$changed" = "1" ]; then
+				_mesh_persist_relay_reload_pending || { _abort_relay_wops; return 1; }
 				if _mesh_wops_commit "$_MESH_WOPS_FILE"; then
+					_MESH_WOPS_FILE=""
 					_mesh_ensure_node_bh_net || true
-					safe_wifi_reload 0
+					_audit_and_enforce_live_relay 1 || true
+				else
+					_MESH_WOPS_FILE=""
 				fi
 			else
 				rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
+				_MESH_WOPS_FILE=""
 				_mesh_ensure_node_bh_net || true
+				if [ -e "${_rdir}/relay_reload_pending" ]; then
+					_audit_and_enforce_live_relay 1 || true
+				else
+					_audit_and_enforce_live_relay 0 || true
+				fi
 			fi
-			_MESH_WOPS_FILE=""
 			return 0
 		fi
 	fi
@@ -9693,17 +10612,19 @@ _ensure_node_relay_ap_locked() {
 	   [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.disabled 2>/dev/null)" = "1" ] || \
 	   [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.wds 2>/dev/null)" != "0" ] || \
 	   [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.device 2>/dev/null)" != "$radio" ]; then
-		_mesh_wops_emit "delete mesh_backhaul_ap"
-		_mesh_wops_emit "set mesh_backhaul_ap=wifi-iface"
-		_mesh_wops_emit "set mesh_backhaul_ap.device=${radio}"
-		_mesh_wops_emit "set mesh_backhaul_ap.mode=ap"
-		_mesh_wops_emit "set mesh_backhaul_ap.network=${FLAT_BH_NET:-mesh_bh}"
-		_mesh_wops_emit "set mesh_backhaul_ap.ssid=${target_ssid}"
-		_mesh_wops_emit "set mesh_backhaul_ap.encryption=psk2"
-		_mesh_wops_emit "set mesh_backhaul_ap.key=${target_key}"
-		_mesh_wops_emit "set mesh_backhaul_ap.wds=0"
-		_mesh_wops_emit "set mesh_backhaul_ap.hidden=1"
-		_mesh_wops_emit "set mesh_backhaul_ap.disabled=0"
+		{
+			_mesh_wops_emit "delete mesh_backhaul_ap" && \
+			_mesh_wops_emit "set mesh_backhaul_ap=wifi-iface" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.device=${radio}" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.mode=ap" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.network=${FLAT_BH_NET:-mesh_bh}" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.ssid=${target_ssid}" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.encryption=psk2" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.key=${target_key}" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.wds=0" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.hidden=1" && \
+			_mesh_wops_emit "set mesh_backhaul_ap.disabled=0"
+		} || { _abort_relay_wops; return 1; }
 		changed=1
 		if [ "$_relay_rot_cap" = "1" ]; then
 			_relay_consume_rot=1
@@ -9726,10 +10647,11 @@ _ensure_node_relay_ap_locked() {
 	fi
 
 	if [ "$changed" = "1" ]; then
-			if _mesh_wops_commit "$_MESH_WOPS_FILE"; then
-				_MESH_WOPS_FILE=""
-				_mesh_ensure_node_bh_net || true
-				mono_now > /tmp/doanduy_mesh_relay_ts 2>/dev/null || true
+		_mesh_persist_relay_reload_pending || { _abort_relay_wops; return 1; }
+		if _mesh_wops_commit "$_MESH_WOPS_FILE"; then
+			_MESH_WOPS_FILE=""
+			_mesh_ensure_node_bh_net || true
+			mono_now > /tmp/doanduy_mesh_relay_ts 2>/dev/null || true
 			if [ "$_relay_consume_rot" = "1" ]; then
 				_set_rkr_pend() {
 					local _rkp_ops=""
@@ -9743,11 +10665,12 @@ _ensure_node_relay_ap_locked() {
 				_load_ap_rot_baseline "$(mesh_key_sig "$_ROT_SNAP_KEY" "${_ROT_SNAP_SSID}_R")" || true
 				if safe_wifi_reload_sync && verify_mesh_backhaul_ap_live "${_ROT_SNAP_SSID}_R" "$_ROT_SNAP_KEY" "$_AP_BASE_CONF" "$_AP_BASE_HCLI" "$_AP_BASE_PROC" "$_AP_BASE_UBUS"; then
 					_clear_key_rot_if_unchanged "$_ROT_SNAP_KEY" "$_ROT_SNAP_SSID" "$_ROT_SNAP_FROT" "$_ROT_SNAP_FSIG" "$_ROT_SNAP_ACK" "$_ROT_SNAP_ACK_PEER" "$_ROT_SNAP_ACK_SIG"
+					_audit_and_enforce_live_relay 0 || true
 				else
 					log_mesh "⚠️ /sbin/wifi reload hoặc xác nhận hostapd AP thất bại sau khi lưu Relay AP — giữ nguyên cờ xoay khóa để thử lại!"
 				fi
 			else
-				safe_wifi_reload 0
+				_audit_and_enforce_live_relay 1 || true
 			fi
 			if [ "$radio" != "$uplink_radio" ]; then
 				log_mesh "Router Phụ đã thông mạng -> Bật tiếp sóng Mesh ($target_ssid trên $radio >=160MHz, tách biệt uplink $uplink_radio)."
@@ -9761,6 +10684,11 @@ _ensure_node_relay_ap_locked() {
 	else
 		rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
 		_MESH_WOPS_FILE=""
+		if [ -e "${_rdir}/relay_reload_pending" ]; then
+			_audit_and_enforce_live_relay 1 || true
+		else
+			_audit_and_enforce_live_relay 0 || true
+		fi
 	fi
 	[ -n "$_relay_cap_f" ] && rm -f "$_relay_cap_f" 2>/dev/null || true
 }
@@ -10869,20 +11797,36 @@ apply_node_role() {
 	fi
 	if [ "$preserve_existing_sta" != "1" ]; then
 		[ "$(heal_invalid_radio_channels)" = "1" ] && wifi_changed=1
+		local _n_staged_ch="" _n_mp="" _n_m5="" _n_iso="" _n_rc=0
 		if [ -n "$target_chan" ] && radio_supports_channel "$radio" "$target_chan" && [ "$(_mesh_uci_get_committed wireless "${radio}.channel" 2>/dev/null)" != "$target_chan" ]; then
-			_mesh_wops_emit "set ${radio}.channel=${target_chan}"
+			_mesh_wops_emit "set ${radio}.channel=${target_chan}" || _n_rc=1
+			_n_staged_ch="$target_chan"
 			wifi_changed=1
 		fi
 
-		[ "$(maximize_mesh_radio_perf "$radio")" = "1" ] && wifi_changed=1
-		[ "$(maximize_all_5g_radios)" = "1" ] && wifi_changed=1
+		if [ "$_n_rc" -eq 0 ]; then
+			_n_mp=$(MESH_WOPS_STRICT=1 maximize_mesh_radio_perf "$radio" "$_n_staged_ch") || _n_rc=$?
+			[ "$_n_rc" -eq 0 ] && [ "$_n_mp" = "1" ] && wifi_changed=1
+		fi
+		if [ "$_n_rc" -eq 0 ]; then
+			_n_m5=$(MESH_WOPS_STRICT=1 maximize_all_5g_radios) || _n_rc=$?
+			[ "$_n_rc" -eq 0 ] && [ "$_n_m5" = "1" ] && wifi_changed=1
+		fi
 
 		# Khi mới bắt đầu nối STA, tạm tắt relay AP cho tới khi ping thông uplink để chống loop
-		if [ -n "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null)" ] && ! ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
-			_mesh_wops_emit "delete mesh_backhaul_ap"
+		if [ "$_n_rc" -eq 0 ] && [ -n "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null)" ] && ! ping -c 1 -W 1 "$(get_upstream_gateway)" >/dev/null 2>&1; then
+			_mesh_wops_emit "delete mesh_backhaul_ap" || _n_rc=1
 			wifi_changed=1
 		fi
-		[ "$(isolate_nss_offload_sta_radio "$radio")" = "1" ] && wifi_changed=1
+		if [ "$_n_rc" -eq 0 ]; then
+			_n_iso=$(MESH_WOPS_STRICT=1 isolate_nss_offload_sta_radio "$radio") || _n_rc=$?
+			[ "$_n_rc" -eq 0 ] && [ "$_n_iso" = "1" ] && wifi_changed=1
+		fi
+		if [ "$_n_rc" -ne 0 ]; then
+			[ -n "$_MESH_WOPS_FILE" ] && rm -f "$_MESH_WOPS_FILE" 2>/dev/null || true
+			_MESH_WOPS_FILE=""
+			return 1
+		fi
 		if [ -n "$(_mesh_uci_get_committed wireless mesh_80211s 2>/dev/null)" ]; then
 			_mesh_wops_emit "delete mesh_80211s"
 			wifi_changed=1
@@ -14730,16 +15674,21 @@ refresh_status_cache() {
 			case "$ubssid" in 00:00:00:00:00:00|FF:FF:FF:FF:FF:FF) ubssid="" ;; esac ;;
 		*) ubssid="" ;;
 	esac
-	local _cur_td_ni="" _rel_supp="" _ni_td="1"
+	local _cur_td_ni="" _rel_supp="" _ni_td="1" _ni_rdir="${MESH_RELAY_STATE_DIR:-/var/run/doanduy_mesh}" _ni_abs_ok=0
 	[ -f /tmp/doanduy_mesh_tier_depth ] && [ ! -L /tmp/doanduy_mesh_tier_depth ] && _cur_td_ni=$(tr -cd '0-9' < /tmp/doanduy_mesh_tier_depth 2>/dev/null || true)
-	[ -f /var/run/doanduy_mesh/relay_suppressed ] && [ ! -L /var/run/doanduy_mesh/relay_suppressed ] && _rel_supp=$(tr -cd 'a-z_' < /var/run/doanduy_mesh/relay_suppressed 2>/dev/null || true)
+	[ -f "${_ni_rdir}/relay_suppressed" ] && [ ! -L "${_ni_rdir}/relay_suppressed" ] && _rel_supp=$(tr -cd 'a-z_' < "${_ni_rdir}/relay_suppressed" 2>/dev/null || true)
 	if [ "$role" = "controller" ]; then
 		_ni_td="0"
 	elif [ -n "$_cur_td_ni" ]; then
 		_ni_td=$(printf '%s' "$_cur_td_ni" | awk '{v=int($1+0); if(v<1)v=1; if(v>99)v=99; print v}')
 	fi
-	if [ "$_rsc_rlocked" = "1" ] && [ -z "$mbssid" ] && [ ! -e /var/run/doanduy_mesh/relay_reload_pending ] && { [ "$CFG_RELAY_AP" != "1" ] || [ "$_rel_supp" = "tier_gate" ]; }; then
-		if ! { command -v _mesh_live_relay_ap_active >/dev/null 2>&1 && _mesh_live_relay_ap_active "$CFG_SSID"; }; then
+	if [ "$_rsc_rlocked" = "1" ] && [ -z "$mbssid" ] && [ ! -e "${_ni_rdir}/relay_reload_pending" ] && { [ "$CFG_RELAY_AP" != "1" ] || [ "$_rel_supp" = "tier_gate" ] || [ "$_rel_supp" = "hw_gate" ]; }; then
+		if command -v _mesh_check_live_relay_ap_absent >/dev/null 2>&1; then
+			_mesh_check_live_relay_ap_absent "$CFG_SSID" && _ni_abs_ok=1
+		elif ! { command -v _mesh_live_relay_ap_active >/dev/null 2>&1 && _mesh_live_relay_ap_active "$CFG_SSID"; }; then
+			_ni_abs_ok=1
+		fi
+		if [ "$_ni_abs_ok" = "1" ]; then
 			_mesh_committed_relay_ap_state || _ni_rs=$?
 			[ "$_ni_rs" -eq 1 ] && _ni_reloff="true"
 		fi

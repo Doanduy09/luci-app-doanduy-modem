@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-29T10:41:14.729Z",
+      "verified_at": "2026-12-29T12:49:49.528Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -114,7 +114,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/www/cgi-bin/mesh_probe": {
-          "sha256": "416e4ed0198d7111a6017559523fab68f2a62f9adde415ddea64f5ced01c8723",
+          "sha256": "fbddf9d01bc6e7c0a5f7f95fec453ddc57624a0aacbe59489d7377828e9558be",
           "mode": "100755"
         },
         "scenarios/00-core-shared/README.md": {
@@ -577,7 +577,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-29T10:41:14.655Z",
+      "verified_at": "2026-12-29T12:49:49.598Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -600,7 +600,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "77ca74791c1caf5667d0fbaddce72c978d118dc67ead548a6046bfc0158694ce",
+          "sha256": "9a91360e56a6145a3e2ba24831c5ee7ee88a99ce47380f69458f33bbabd37fe3",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/lua/doanduy/mesh_wifi.lua": {
@@ -616,7 +616,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "7d2360163539c2099136981264b4afc55539f39f5e4d9c21cd2441769ba48910",
+          "sha256": "d93ada2d8721974e722e74815d314e4ebf13f4f0a19b23ce20bb03a1dced5130",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {
@@ -629,7 +629,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-29T10:41:14.804Z",
+      "verified_at": "2026-12-29T12:49:49.670Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -656,7 +656,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/auto_mesh": {
-          "sha256": "77ca74791c1caf5667d0fbaddce72c978d118dc67ead548a6046bfc0158694ce",
+          "sha256": "9a91360e56a6145a3e2ba24831c5ee7ee88a99ce47380f69458f33bbabd37fe3",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/device_opt.sh": {

@@ -322,7 +322,8 @@ if command -v ucode >/dev/null 2>&1; then
 		let sta_if = "";
 		try {
 			let u = require("uci");
-			let c = u.cursor("/etc/config");
+			let c = u.cursor(getenv("DOANDUY_UCI_CFG_DIR") || "/etc/config");
+			let rdir = getenv("MESH_RELAY_STATE_DIR") || "/var/run/doanduy_mesh";
 			if (c && c.load("doanduy_mesh") && c.load("wireless")) {
 				let rm = c.get("doanduy_mesh", "mesh", "relay_ap");
 				let sec = c.get_all("wireless", "mesh_backhaul_ap");
@@ -332,11 +333,12 @@ if command -v ucode >/dev/null 2>&1; then
 				if (sta && type(sta.ifname) == "string" && match(sta.ifname, /^[A-Za-z0-9_.-]+$/)) sta_if = sta.ifname;
 				if (!sec || sec.disabled == "1") {
 					mb = "";
-					if (locked && fresh == "1" && d.relay_ap_off === true && !lstat("/var/run/doanduy_mesh/relay_reload_pending")) {
+					if (locked && fresh == "1" && d.relay_ap_off === true && !lstat(rdir + "/relay_reload_pending")) {
 						let supp = false;
-						let ls = lstat("/var/run/doanduy_mesh/relay_suppressed");
+						let ls = lstat(rdir + "/relay_suppressed");
 						if (ls && ls.type == "file") {
-							supp = trim(readfile("/var/run/doanduy_mesh/relay_suppressed") || "") == "tier_gate";
+							let sv = trim(readfile(rdir + "/relay_suppressed") || "");
+							supp = (sv == "tier_gate" || sv == "hw_gate");
 						}
 						if (rm != "1" || supp) uci_off = true;
 					}
@@ -375,10 +377,11 @@ elif command -v lua >/dev/null 2>&1; then
 		local has_sta="2"
 		local sta_net="mesh_uplink"
 		local sta_if=""
-		local has_pend=(okfs and nfs and nfs.lstat and nfs.lstat("/var/run/doanduy_mesh/relay_reload_pending")~=nil) or false
+		local rdir=os.getenv("MESH_RELAY_STATE_DIR") or "/var/run/doanduy_mesh"
+		local has_pend=(okfs and nfs and nfs.lstat and nfs.lstat(rdir.."/relay_reload_pending")~=nil) or false
 		local oku,uci=pcall(require,"uci")
 		if oku and uci and uci.cursor then
-			local cu=uci.cursor("/etc/config")
+			local cu=uci.cursor(os.getenv("DOANDUY_UCI_CFG_DIR") or "/etc/config")
 			if cu and cu:load("doanduy_mesh") and cu:load("wireless") then
 				local rm=cu:get("doanduy_mesh","mesh","relay_ap")
 				local sec=cu:get_all("wireless","mesh_backhaul_ap")
@@ -390,13 +393,13 @@ elif command -v lua >/dev/null 2>&1; then
 					mb=""
 					if locked and fresh=="1" and d.relay_ap_off==true and not has_pend then
 						local supp=false
-						local ls=(okfs and nfs and nfs.lstat) and nfs.lstat("/var/run/doanduy_mesh/relay_suppressed") or nil
+						local ls=(okfs and nfs and nfs.lstat) and nfs.lstat(rdir.."/relay_suppressed") or nil
 						if ls and ls.type=="reg" then
-							local sf=io.open("/var/run/doanduy_mesh/relay_suppressed","r")
+							local sf=io.open(rdir.."/relay_suppressed","r")
 							if sf then
 								local sv=(sf:read(32) or ""):gsub("%s+","")
 								sf:close()
-								if sv=="tier_gate" then supp=true end
+								if sv=="tier_gate" or sv=="hw_gate" then supp=true end
 							end
 						end
 						if (rm~="1" or supp) then uci_off=true end

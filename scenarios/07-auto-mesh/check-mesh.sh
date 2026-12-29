@@ -5489,3 +5489,989 @@ EOF_R247
   dash -e "$_r247/run.sh" "$_r247"
 )
 echo "r247 sta_mac & tier_gate regression checks passed."
+# ==============================================================================
+# Case 28 (r250): 160MHz Wide-Bandwidth Relay Floor, hw_gate Suppression,
+# Crash-Safe Pending Lifecycle, Live Narrow/Unknown Containment & 3-State Absence
+# ==============================================================================
+(
+  _r250=$(mktemp -d)
+  trap 'rm -rf "$_r250"' EXIT
+  AM_SRC="$mod_dir/root/usr/bin/auto_mesh"
+  MP_SRC="$mod_dir/root/www/cgi-bin/mesh_probe"
+  TX_SRC="$mod_dir/root/usr/lib/doanduy_uci_tx.sh"
+  cp "$AM_SRC" "$_r250/auto_mesh"
+  cp "$MP_SRC" "$_r250/mesh_probe"
+  cp "$TX_SRC" "$_r250/uci_tx.sh"
+
+  cat > "$_r250/run_r250.sh" << 'EOF_R250'
+#!/bin/sh
+set -eu
+TDIR="$1"
+. "$TDIR/uci_tx.sh"
+
+# Extract REAL production functions from auto_mesh
+awk '
+  /^_mesh_wops_begin\(\) \{/,/^}$/ { print; next }
+  /^_mesh_wops_emit\(\) \{/,/^}$/ { print; next }
+  /^_mesh_wops_commit\(\) \{/,/^}$/ { print; next }
+  /^isolate_nss_offload_sta_radio\(\) \{/,/^has_local_modem_hw\(\) \{/ { if ($0 !~ /^has_local_modem_hw/) print; next }
+  /^_mesh_ensure_node_bh_net\(\) \{/,/^}$/ { print; next }
+  /^_mesh_live_relay_ap_active\(\) \{/,/^}$/ { print; next }
+  /^_mesh_netdev_iff_state\(\) \{/,/^get_mesh_sta_ifname\(\) \{/ { if ($0 !~ /^get_mesh_sta_ifname/) print; next }
+  /^_mesh_committed_relay_ap_state\(\) \{/,/^}$/ { print; next }
+' "$TDIR/auto_mesh" > "$TDIR/fns.sh"
+
+# Extract REAL refresh_status_cache relay_ap_off block from auto_mesh
+sed -n '/local _cur_td_ni="" _rel_supp=""/,/local _ni_stamac=""/p' "$TDIR/auto_mesh" | sed '$d' > "$TDIR/rsc_reloff.sh"
+
+# Extract REAL mesh_probe ucode and lua relay_suppressed blocks
+sed -n '/_rel_quad=\$(printf.*ucode -e/,/elif command -v lua/p' "$TDIR/mesh_probe" | sed '$d' > "$TDIR/mp_ucode.sh"
+sed -n '/_rel_quad=\$(printf.*INFO_PATH=/,/^fi$/p' "$TDIR/mesh_probe" | sed '$d' > "$TDIR/mp_lua.sh"
+
+. "$TDIR/fns.sh"
+
+export DOANDUY_UCI_CFG_DIR="$TDIR/etc/config"
+export DOANDUY_UCI_LOCK_DIR="$TDIR/lock"
+export MESH_RELAY_STATE_DIR="$TDIR/rstate"
+export MESH_SYS_NET="$TDIR/sysnet"
+export DOANDUY_MESH_TEST_SKIP_KERNEL=1
+mkdir -p "$DOANDUY_UCI_CFG_DIR" "$DOANDUY_UCI_LOCK_DIR" "$MESH_RELAY_STATE_DIR" "$MESH_SYS_NET" "$TDIR/tmp" "$TDIR/bin" "$TDIR/lualib/nixio" "$TDIR/lualib/cjson"
+
+cat > "$TDIR/bin/uci" << 'EOUCI'
+#!/usr/bin/env python3
+import os, re, sys
+
+cfg_dir = os.environ.get("DOANDUY_UCI_CFG_DIR", "/etc/config")
+args = sys.argv[1:]
+while args and args[0].startswith("-"):
+    f = args.pop(0)
+    if f in ("-c", "-t", "-p", "-P") and args:
+        v = args.pop(0)
+        if f == "-c":
+            cfg_dir = v
+
+def load_pkg(pkg):
+    p = os.path.join(cfg_dir, pkg)
+    secs = []
+    if not os.path.isfile(p):
+        return secs
+    cur = None
+    for raw in open(p, encoding="utf-8"):
+        s = raw.strip()
+        m = re.match(r"^config\s+(\S+)(?:\s+['\"]?([^'\"]+)['\"]?)?$", s)
+        if m:
+            cur = {"type": m.group(1), "name": m.group(2) or f"@anon_{len(secs)}", "opts": {}}
+            secs.append(cur)
+            continue
+        m = re.match(r"^(option|list)\s+(\S+)\s+['\"]?(.*?)['\"]?$", s)
+        if m and cur is not None:
+            k, v = m.group(2), m.group(3)
+            if m.group(1) == "list":
+                cur["opts"].setdefault(k, []).append(v)
+            else:
+                cur["opts"][k] = v
+    return secs
+
+def save_pkg(pkg, secs):
+    os.makedirs(cfg_dir, exist_ok=True)
+    lines = []
+    for s in secs:
+        lines.append(f"config {s['type']} '{s['name']}'")
+        for k, v in s["opts"].items():
+            if isinstance(v, list):
+                for item in v:
+                    lines.append(f"\tlist {k} '{item}'")
+            else:
+                lines.append(f"\toption {k} '{v}'")
+        lines.append("")
+    with open(os.path.join(cfg_dir, pkg), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+
+if not args:
+    sys.exit(1)
+cmd = args[0]
+if cmd == "commit":
+    sys.exit(0)
+target = args[1] if len(args) > 1 else ""
+if cmd == "show":
+    parts = target.split(".")
+    pkg = parts[0]
+    secs = load_pkg(pkg)
+    for s in secs:
+        if len(parts) > 1 and s["name"] != parts[1]:
+            continue
+        print(f"{pkg}.{s['name']}={s['type']}")
+        for k, v in s["opts"].items():
+            if isinstance(v, list):
+                print(f"{pkg}.{s['name']}.{k}='" + " ".join(v) + "'")
+            else:
+                print(f"{pkg}.{s['name']}.{k}='{v}'")
+    sys.exit(0)
+if cmd == "get":
+    parts = target.split(".")
+    if len(parts) < 2:
+        sys.exit(1)
+    secs = load_pkg(parts[0])
+    for s in secs:
+        if s["name"] == parts[1]:
+            if len(parts) == 2:
+                print(s["type"])
+                sys.exit(0)
+            if parts[2] in s["opts"]:
+                v = s["opts"][parts[2]]
+                print(" ".join(v) if isinstance(v, list) else v)
+                sys.exit(0)
+    sys.exit(1)
+if cmd == "set":
+    lhs, val = target.split("=", 1)
+    val = val.strip("'\"")
+    parts = lhs.split(".")
+    secs = load_pkg(parts[0])
+    sec = next((x for x in secs if x["name"] == parts[1]), None)
+    if len(parts) == 2:
+        if sec is None:
+            secs.append({"type": val, "name": parts[1], "opts": {}})
+        else:
+            sec["type"] = val
+    else:
+        if sec is None:
+            sec = {"type": "section", "name": parts[1], "opts": {}}
+            secs.append(sec)
+        sec["opts"][parts[2]] = val
+    save_pkg(parts[0], secs)
+    sys.exit(0)
+if cmd == "delete":
+    parts = target.split(".")
+    secs = load_pkg(parts[0])
+    if len(parts) == 2:
+        secs = [x for x in secs if x["name"] != parts[1]]
+    elif len(parts) >= 3:
+        for x in secs:
+            if x["name"] == parts[1]:
+                x["opts"].pop(parts[2], None)
+    save_pkg(parts[0], secs)
+    sys.exit(0)
+sys.exit(0)
+EOUCI
+chmod +x "$TDIR/bin/uci"
+
+cat > "$TDIR/bin/jsonfilter" << 'EOJF'
+#!/usr/bin/env python3
+import json, re, sys
+args = sys.argv[1:]
+raw = ""
+exprs = []
+i = 0
+while i < len(args):
+    if args[i] == "-i" and i + 1 < len(args):
+        raw = open(args[i + 1], encoding="utf-8").read()
+        i += 2
+    elif args[i] == "-e" and i + 1 < len(args):
+        exprs.append(args[i + 1])
+        i += 2
+    else:
+        i += 1
+if not raw:
+    raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    sys.exit(1)
+for e in exprs:
+    m = re.match(r"^@\.([A-Za-z0-9_-]+)\.interfaces\[\*\]\.ifname$", e)
+    if m:
+        for it in d.get(m.group(1), {}).get("interfaces", []):
+            if "ifname" in it:
+                print(it["ifname"])
+        continue
+    m = re.match(r"^@\.([A-Za-z0-9_-]+)\.interfaces\[@\.section='([^']+)'\]\.ifname$", e)
+    if m:
+        for it in d.get(m.group(1), {}).get("interfaces", []):
+            if it.get("section") == m.group(2) and "ifname" in it:
+                print(it["ifname"])
+        continue
+    m = re.match(r"^@\.([A-Za-z0-9_-]+)\.interfaces\[@\.section!='mesh_sta' && @\.section!='mesh_backhaul_ap'\]\.ifname$", e)
+    if m:
+        for it in d.get(m.group(1), {}).get("interfaces", []):
+            if it.get("section") not in ("mesh_sta", "mesh_backhaul_ap") and "ifname" in it:
+                print(it["ifname"])
+        continue
+    m = re.match(r"^@\.([A-Za-z0-9_-]+)$", e)
+    if m and isinstance(d, dict) and m.group(1) in d:
+        v = d[m.group(1)]
+        print("true" if v is True else ("false" if v is False else v))
+EOJF
+chmod +x "$TDIR/bin/jsonfilter"
+
+cat > "$TDIR/lualib/uci.lua" << 'EOLUCI'
+local M = {}
+local function parse_file(path)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local secs, cur = {}, nil
+  for line in f:lines() do
+    local s = line:match("^%s*(.-)%s*$")
+    local st, sn = s:match("^config%s+(%S+)%s+['\"]?([^'\"]+)['\"]?$")
+    if st and sn then
+      cur = { [".type"] = st, [".name"] = sn }
+      secs[sn] = cur
+    elseif cur then
+      local kw, ok, ov = s:match("^(%S+)%s+(%S+)%s+['\"]?(.-)['\"]?$")
+      if kw == "option" and ok then cur[ok] = ov end
+    end
+  end
+  f:close()
+  return secs
+end
+function M.cursor(cdir)
+  local dir = cdir or os.getenv("DOANDUY_UCI_CFG_DIR") or "/etc/config"
+  local pkgs = {}
+  local c = {}
+  function c:load(p)
+    local t = parse_file(dir .. "/" .. tostring(p))
+    if not t then return false end
+    pkgs[p] = t
+    return true
+  end
+  function c:get(p, s, o)
+    if not pkgs[p] then self:load(p) end
+    local sec = pkgs[p] and pkgs[p][s]
+    if not sec then return nil end
+    if not o then return sec[".type"] end
+    return sec[o]
+  end
+  function c:get_all(p, s)
+    if not pkgs[p] then self:load(p) end
+    return pkgs[p] and pkgs[p][s] or nil
+  end
+  return c
+end
+return M
+EOLUCI
+
+cat > "$TDIR/lualib/nixio/fs.lua" << 'EONFS'
+local M = {}
+local function stat_cmd(p, deref)
+  local fl = deref and "-L" or ""
+  local h = io.popen(string.format("stat %s -c '%%F|%%Y' %q 2>/dev/null", fl, p))
+  if not h then return nil end
+  local out = h:read("*l")
+  h:close()
+  if not out or out == "" then return nil end
+  local ft, mt = out:match("^(.-)|(%d+)$")
+  if not ft then return nil end
+  local t = "other"
+  if ft:find("regular") then t = "reg"
+  elseif ft:find("symbolic") then t = "lnk"
+  elseif ft:find("directory") then t = "dir" end
+  return { type = t, mtime = tonumber(mt) or 0 }
+end
+function M.stat(p) return stat_cmd(p, true) end
+function M.lstat(p) return stat_cmd(p, false) end
+return M
+EONFS
+
+cat > "$TDIR/lualib/cjson/safe.lua" << 'EOCJSON'
+local M = {}
+function M.decode(s)
+  if type(s) ~= "string" or not s:match("^%s*{.*}%s*$") then return nil end
+  local t = {}
+  for k, raw in s:gmatch('"([^"]+)"%s*:%s*([^,}]+)') do
+    local v = raw:match("^%s*(.-)%s*$")
+    if v:sub(1, 1) == '"' and v:sub(-1) == '"' then
+      t[k] = v:sub(2, -2)
+    elseif v == "true" then
+      t[k] = true
+    elseif v == "false" then
+      t[k] = false
+    elseif v == "null" then
+      t[k] = nil
+    else
+      t[k] = tonumber(v) or v
+    end
+  end
+  return t
+end
+return M
+EOCJSON
+
+export PATH="$TDIR/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export LUA_PATH="$TDIR/lualib/?.lua;;"
+
+PAUSED_APS_FILE="$DOANDUY_UCI_CFG_DIR/doanduy_mesh_paused_aps"
+HAD_PEER_FILE="$TDIR/tmp/had_peer"
+LAST_RELOAD_FILE="$TDIR/tmp/last_rel"
+WIRED_WAN_MARKER="$TDIR/tmp/no_wired"
+MESH_UCI="doanduy_mesh"
+FLAT_BH_NET="mesh_bh"
+FLAT_BH_DEV="br-meshbh"
+MAX_MESH_TIER=5
+_DD_SECRET_TMPS=""
+touch "$HAD_PEER_FILE"
+printf '0\n' > "$LAST_RELOAD_FILE"
+
+FAKE_MONO=100
+FAKE_NSS=1
+FAKE_RELOAD_RC=0
+FAKE_RELOAD_HOOK=""
+FAKE_IW_FAIL_IF=""
+FAKE_IWINFO_FAIL_IF=""
+FAKE_IP_DOWN_FAIL=0
+
+mono_now() { echo "$FAKE_MONO"; }
+log_mesh() { :; }
+_make_secret_tmp() { mktemp "$TDIR/tmp/sec.XXXXXX"; }
+has_existing_active_backhaul() { [ -n "$(_mesh_uci_get_committed wireless mesh_backhaul_ap 2>/dev/null || true)" ] && [ "$(_mesh_uci_get_committed wireless mesh_backhaul_ap.disabled 2>/dev/null || echo 0)" != "1" ]; }
+_capture_verified_key_rot() { return 1; }
+is_shared_default_key() { return 1; }
+resolve_mesh_backhaul_ap_ifname() { echo "${FAKE_RESOLVE_AP_IF:-}"; }
+radio_is_ath11k_nss_offload() { [ "$FAKE_NSS" = "1" ]; }
+_mesh_is_l2_mode_active() { [ "${FAKE_IS_L2:-1}" = "1" ]; }
+_mesh_uci_get_committed() { uci -c "$DOANDUY_UCI_CFG_DIR" -q get "${1}.${2}" 2>/dev/null; }
+_mesh_uci_apply_isolated() {
+  local pkg="$1" ops="$2" line="" cmd="" rest=""
+  [ "${FAKE_COMMIT_FAIL:-0}" = "1" ] && return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    cmd="${line%% *}"
+    rest="${line#* }"
+    case "$cmd" in
+      set) uci -c "$DOANDUY_UCI_CFG_DIR" -q set "${pkg}.${rest}" ;;
+      delete) uci -c "$DOANDUY_UCI_CFG_DIR" -q delete "${pkg}.${rest}" 2>/dev/null || true ;;
+      add_list) uci -c "$DOANDUY_UCI_CFG_DIR" -q add_list "${pkg}.${rest}" ;;
+      del_list) uci -c "$DOANDUY_UCI_CFG_DIR" -q del_list "${pkg}.${rest}" 2>/dev/null || true ;;
+    esac
+  done < "$ops"
+  uci -c "$DOANDUY_UCI_CFG_DIR" -q commit "$pkg"
+}
+uci() {
+  if [ "${1:-}" = "-c" ]; then
+    command uci "$@"
+  else
+    command uci -c "$DOANDUY_UCI_CFG_DIR" "$@"
+  fi
+}
+get_mesh_cfg() {
+  CFG_SSID="DOANDUY_MESH"
+  CFG_KEY="CustomMeshKey#2026"
+  CFG_RELAY_AP=$(uci -q get doanduy_mesh.mesh.relay_ap 2>/dev/null || echo 1)
+}
+get_best_mesh_radio() { echo "radio2"; }
+get_radio_ifname() {
+  case "$1" in
+    radio2) echo "phy2-sta0" ;;
+    radio0) echo "phy0-ap0" ;;
+    radio1) echo "phy1-ap0" ;;
+    *) echo "$1" ;;
+  esac
+}
+radio_supports_channel() {
+  case "$1:$2" in
+    radio2:36|radio2:52) return 0 ;;
+    radio0:100) [ "${R0_HAS_100:-0}" = "1" ] ;;
+    radio0:36) [ "${R0_HAS_36:-0}" = "1" ] ;;
+    radio0:149) return 0 ;;
+    radio1:100|radio1:36|radio1:149|radio1:37) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+radio_channel_is_non_dfs() {
+  case "$1:$2" in
+    *:36|*:149|*:37) return 0 ;;
+    *:100) [ "${CH100_NON_DFS:-1}" = "1" ] ;;
+    *) return 1 ;;
+  esac
+}
+safe_wifi_reload_sync() {
+  [ -n "$FAKE_RELOAD_HOOK" ] && eval "$FAKE_RELOAD_HOOK"
+  return "$FAKE_RELOAD_RC"
+}
+safe_wifi_reload() { safe_wifi_reload_sync; }
+
+# Mock iw / iwinfo / ubus / ip / wifi
+iw() {
+  if [ "${1:-}" = "dev" ] && [ $# -eq 1 ]; then
+    [ "${FAKE_IW_DEV_FAIL:-0}" = "1" ] && return 1
+    printf '%s\n' "${FAKE_IW_DEVS:-}"
+    return 0
+  fi
+  if [ "${1:-}" = "dev" ] && [ "${3:-}" = "info" ]; then
+    [ "${2:-}" = "$FAKE_IW_FAIL_IF" ] && return 1
+    local _v=""
+    eval "_v=\${FAKE_IW_INFO_$(echo "$2" | tr '-' '_'):-}"
+    [ -n "$_v" ] || return 1
+    printf '%s\n' "$_v"
+    return 0
+  fi
+  if [ "${1:-}" = "dev" ] && [ "${3:-}" = "del" ]; then
+    [ "${FAKE_IW_DEL_OK:-0}" = "1" ] && rm -rf "$MESH_SYS_NET/$2" && FAKE_IW_DEVS=""
+    return 0
+  fi
+  return 1
+}
+iwinfo() {
+  local ifn="$1" sub="$2"
+  [ "$ifn" = "$FAKE_IWINFO_FAIL_IF" ] && return 1
+  if [ "$sub" = "htmodelist" ]; then
+    case "$ifn" in
+      phy2*) echo "${R2_HTLIST:-HE20 HE40 HE80 HE160}" ;;
+      phy0*) echo "${R0_HTLIST:-HE20 HE40 HE80}" ;;
+      phy1*) echo "${R1_HTLIST:-HE20 HE40 HE80 HE160}" ;;
+      *) echo "HE20 HE40 HE80" ;;
+    esac
+    return 0
+  fi
+  if [ "$sub" = "txpowerlist" ]; then
+    echo "20 dBm (100 mW)"
+    return 0
+  fi
+  if [ "$sub" = "info" ]; then
+    local _iv=""
+    eval "_iv=\${FAKE_IWI_$(echo "$ifn" | tr '-' '_'):-}"
+    [ -n "$_iv" ] || return 1
+    printf '%s\n' "$_iv"
+    return 0
+  fi
+  return 1
+}
+ubus() {
+  if [ "${1:-}" = "call" ] && [ "${2:-}" = "network.wireless" ] && [ "${3:-}" = "status" ]; then
+    if [ -n "${FAKE_WSTATUS:-}" ]; then
+      printf '%s\n' "$FAKE_WSTATUS"
+    else
+      printf '{}\n'
+    fi
+    return 0
+  fi
+  return 0
+}
+ip() {
+  if [ "${1:-}" = "link" ] && [ "${2:-}" = "set" ] && [ "${3:-}" = "dev" ] && [ "${5:-}" = "down" ]; then
+    [ "$FAKE_IP_DOWN_FAIL" = "1" ] && return 1
+    printf '0x1002\n' > "$MESH_SYS_NET/$4/flags" 2>/dev/null || true
+    return 0
+  fi
+  return 0
+}
+
+reset_wireless() {
+  rm -rf "$MESH_SYS_NET"/* "$MESH_RELAY_STATE_DIR"/* "$TDIR/tmp"/doanduy_mesh_* /tmp/doanduy_mesh_dfs_blocked_radio* /tmp/doanduy_mesh_relay_blocked_radio* /tmp/doanduy_mesh_dead_cnt_relay_* 2>/dev/null || true
+  cat > "$DOANDUY_UCI_CFG_DIR/doanduy_mesh" << 'EOM'
+config mesh 'mesh'
+	option enabled '1'
+	option relay_ap '1'
+EOM
+  cat > "$DOANDUY_UCI_CFG_DIR/network" << 'EON'
+config interface 'lan'
+	option proto 'static'
+	option ipaddr '192.168.1.10'
+EON
+  cat > "$DOANDUY_UCI_CFG_DIR/wireless" << 'EOW'
+config wifi-device 'radio2'
+	option type 'mac80211'
+	option band '5g'
+	option channel '36'
+	option htmode 'HE160'
+	option country 'US'
+
+config wifi-device 'radio0'
+	option type 'mac80211'
+	option band '5g'
+	option channel '149'
+	option htmode 'HE80'
+	option country 'US'
+
+config wifi-iface 'mesh_sta'
+	option device 'radio2'
+	option mode 'sta'
+	option network 'mesh_uplink'
+	option ssid 'DOANDUY_MESH'
+	option key 'CustomMeshKey#2026'
+	option encryption 'psk2'
+	option disabled '0'
+
+config wifi-iface 'default_radio2'
+	option device 'radio2'
+	option mode 'ap'
+	option network 'lan'
+	option ssid 'User5G'
+	option disabled '0'
+EOW
+  mkdir -p "$MESH_SYS_NET/phy2-sta0/wireless"
+  printf '1\n' > "$MESH_SYS_NET/phy2-sta0/carrier"
+  printf 'up\n' > "$MESH_SYS_NET/phy2-sta0/operstate"
+  printf '0x1003\n' > "$MESH_SYS_NET/phy2-sta0/flags"
+  FAKE_IW_DEVS="Interface phy2-sta0"
+  FAKE_IW_INFO_phy2_sta0="$(printf 'Interface phy2-sta0\n\ttype managed\n\tchannel 36 (5180 MHz), width: 160 MHz, center1: 5250 MHz')"
+  FAKE_IWI_phy2_sta0='phy2-sta0 ESSID: "DOANDUY_MESH"
+          Mode: Client  Channel: 36 (5.180 GHz)  HT Mode: HE160'
+  FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"}]},"radio0":{"interfaces":[]}}'
+}
+
+# --- Test 1: ath11k_nss HE160 radio2 + HE80-only radio0 -> refuses radio0, suppresses via hw_gate, attests relay_ap_off=true in node cache + ucode/lua mesh_probe (both L2 & routed) ---
+reset_wireless
+FAKE_NSS=1; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+[ "$(get_best_relay_radio radio2)" = "radio2" ] || exit 1
+FAKE_IS_L2=1 _ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+[ "$(uci -q get doanduy_mesh.mesh.relay_ap)" = "1" ] || exit 1
+FAKE_IS_L2=0 _mesh_ensure_node_bh_net
+[ "$(uci -q get network.mesh_bh.ipaddr)" = "172.31.252.1" ] || exit 1
+FAKE_IS_L2=1 _mesh_ensure_node_bh_net
+
+# Verify refresh_status_cache + ucode & lua mesh_probe attest relay_ap_off=true with fresh state & lock, and fail closed if telemetry later fails!
+_run_rsc_reloff() { . "$TDIR/rsc_reloff.sh"; }
+role="node"; _rsc_rlocked="1"; mbssid=""; CFG_RELAY_AP="1"; CFG_SSID="DOANDUY_MESH"; _ni_reloff="false"; _ni_rs=0
+_run_rsc_reloff
+[ "$_ni_reloff" = "true" ] || exit 1
+_now_ts=$(date +%s)
+printf '{"role":"node","ip":"192.168.1.10","ts":%s,"relay_ap_off":true,"mesh_bssid":"","uplink_bssid":"DE:D8:7C:54:8C:D8","children_incomplete":false}\n' "$_now_ts" > "$TDIR/node_info.json"
+exec 6<"$TDIR/node_info.json"
+_info_raw=$(cat "$TDIR/node_info.json"); _info="$TDIR/node_info.json"; _ts="$_now_ts"; _tier_depth="1"; _rel_locked="1"
+if command -v ucode >/dev/null 2>&1; then
+  . "$TDIR/mp_ucode.sh"
+  printf '%s' "$_rel_quad" | grep -q '^|true|' || exit 1
+fi
+exec 6<"$TDIR/node_info.json"
+. "$TDIR/mp_lua.sh"
+printf '%s' "$_rel_quad" | grep -q '^|true|' || exit 1
+exec 6<&-
+
+# Telemetry loss AFTER suppression completed -> refresh_status_cache MUST NOT attest relay_ap_off=true!
+FAKE_IW_FAIL_IF="phy2-sta0"
+_ni_reloff="false"; _ni_rs=0
+_run_rsc_reloff
+[ "$_ni_reloff" = "false" ] || exit 1
+FAKE_IW_FAIL_IF=""
+
+# --- Test 2: PAUSED_APS_FILE retry safety on failed commit during NSS isolation ---
+reset_wireless
+uci set wireless.other_ap=wifi-iface
+uci set wireless.other_ap.device='radio0'
+uci set wireless.other_ap.mode='ap'
+uci set wireless.other_ap.disabled='1'
+uci commit wireless
+printf 'other_ap\n' > "$PAUSED_APS_FILE"
+FAKE_COMMIT_FAIL=1
+_ensure_node_relay_ap_locked 1 || true
+grep -qxF "other_ap" "$PAUSED_APS_FILE" || exit 1
+[ ! -f "$MESH_RELAY_STATE_DIR/relay_suppressed" ] || exit 1
+FAKE_COMMIT_FAIL=0
+_ensure_node_relay_ap_locked 1
+[ "$(uci -q get wireless.other_ap.disabled)" = "0" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+# --- Test 3: Wide-capable secondary radio0 initially on channel 149 -> stages channel 100 + HE160, clears pending ONLY after live >=160MHz verification ---
+reset_wireless
+R0_HTLIST="HE20 HE40 HE80 HE160"; R0_HAS_100=1; CH100_NON_DFS=1
+[ "$(get_best_relay_radio radio2)" = "radio0" ] || exit 1
+FAKE_RELOAD_HOOK='
+  mkdir -p "$MESH_SYS_NET/phy0-ap0/wireless"
+  printf "1\n" > "$MESH_SYS_NET/phy0-ap0/carrier"
+  printf "up\n" > "$MESH_SYS_NET/phy0-ap0/operstate"
+  printf "0x1003\n" > "$MESH_SYS_NET/phy0-ap0/flags"
+  FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy0-ap0"
+  FAKE_IW_INFO_phy0_ap0="$(printf "Interface phy0-ap0\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 100 (5500 MHz), width: 160 MHz, center1: 5570 MHz")"
+  FAKE_IWI_phy0_ap0="phy0-ap0 ESSID: \"DOANDUY_MESH_R\"
+          Mode: Master  Channel: 100 (5.500 GHz)  HT Mode: HE160"
+  FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"}]},\"radio0\":{\"interfaces\":[{\"section\":\"mesh_backhaul_ap\",\"ifname\":\"phy0-ap0\"}]}}"
+'
+_ensure_node_relay_ap_locked 1
+[ "$(uci -q get wireless.radio0.channel)" = "100" ] || exit 1
+[ "$(uci -q get wireless.radio0.htmode)" = "HE160" ] || exit 1
+[ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "radio0" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+FAKE_RELOAD_HOOK=""
+
+# --- Test 4: Dead-on-100 (up_ch=36) AND Dead-on-36 (up_ch=100) + different live vs staged channel -> records failed live channel & suppresses instead of falling back to 149 HE80 ---
+printf '50\n' > /tmp/doanduy_mesh_relay_ts
+FAKE_MONO=100
+printf '0\n' > "$MESH_SYS_NET/phy0-ap0/carrier"
+printf 'down\n' > "$MESH_SYS_NET/phy0-ap0/operstate"
+# Reload stops dead phy0-ap0
+FAKE_RELOAD_HOOK='rm -rf "$MESH_SYS_NET/phy0-ap0"; FAKE_IW_DEVS="Interface phy2-sta0"; FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"}]},\"radio0\":{\"interfaces\":[]}}"'
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ "$(uci -q get wireless.radio0.channel)" != "149" ] || exit 1
+grep -qxF "ch_100" "$MESH_RELAY_STATE_DIR/relay_bad_ch_radio0" || exit 1
+grep -qxF "high" "$MESH_RELAY_STATE_DIR/relay_bad_ch_radio0" || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+# Dead-on-36 with high-block uplink (up_ch=100) and committed channel=149 while live failed channel=36 -> blacklists 36 (low), NOT 100!
+reset_wireless
+R0_HTLIST="HE20 HE40 HE80 HE160"; R0_HAS_36=1; R0_HAS_100=1
+uci set wireless.radio2.channel='100'
+uci set wireless.radio0.channel='149'
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio0'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+FAKE_IW_INFO_phy2_sta0="$(printf 'Interface phy2-sta0\n\ttype managed\n\tchannel 100 (5500 MHz), width: 160 MHz')"
+mkdir -p "$MESH_SYS_NET/phy0-ap0/wireless"
+printf '0\n' > "$MESH_SYS_NET/phy0-ap0/carrier"
+printf 'down\n' > "$MESH_SYS_NET/phy0-ap0/operstate"
+printf '0x1003\n' > "$MESH_SYS_NET/phy0-ap0/flags"
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy0-ap0"
+FAKE_IW_INFO_phy0_ap0="$(printf 'Interface phy0-ap0\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 36 (5180 MHz), width: 160 MHz')"
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"}]},"radio0":{"interfaces":[{"section":"mesh_backhaul_ap","ifname":"phy0-ap0"}]}}'
+printf '50\n' > /tmp/doanduy_mesh_relay_ts
+FAKE_MONO=100
+FAKE_RELOAD_HOOK='rm -rf "$MESH_SYS_NET/phy0-ap0"; FAKE_IW_DEVS="Interface phy2-sta0"; FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"}]},\"radio0\":{\"interfaces\":[]}}"'
+_ensure_node_relay_ap_locked 1
+grep -qxF "ch_36" "$MESH_RELAY_STATE_DIR/relay_bad_ch_radio0" || exit 1
+grep -qxF "low" "$MESH_RELAY_STATE_DIR/relay_bad_ch_radio0" || exit 1
+! grep -qxF "ch_149" "$MESH_RELAY_STATE_DIR/relay_bad_ch_radio0" || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+# --- Test 5: Interruption after DFS deletion with second eligible wide radio1 available -> relay_reload_pending preserved across reselection until live wide proof ---
+reset_wireless
+R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+uci set wireless.radio1=wifi-device
+uci set wireless.radio1.type='mac80211'
+uci set wireless.radio1.band='5g'
+uci set wireless.radio1.channel='149'
+uci set wireless.radio1.htmode='HE80'
+uci set wireless.radio1.country='US'
+uci commit wireless
+printf '1\n' > "$MESH_RELAY_STATE_DIR/relay_reload_pending"
+# First pass: reload succeeds BUT replacement AP comes up only as missing -> pending MUST remain!
+FAKE_RELOAD_HOOK=""
+_ensure_node_relay_ap_locked 1
+[ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "radio1" ] || exit 1
+[ "$(uci -q get wireless.radio1.channel)" = "100" ] || exit 1
+[ "$(uci -q get wireless.radio1.htmode)" = "HE160" ] || exit 1
+[ -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+
+# Old 80MHz AP on phy0-ap0 survives reload alongside unreadable sibling phy9-ap0 -> precedence 2 > 1 contains phy0-ap0 (even when ip link down fails via iw del!), while sibling query error STILL retains pending!
+FAKE_IP_DOWN_FAIL=1; FAKE_IW_DEL_OK=1
+mkdir -p "$MESH_SYS_NET/phy0-ap0/wireless" "$MESH_SYS_NET/phy9-ap0/wireless" "$MESH_SYS_NET/phy1-ap0/wireless"
+for _i in phy0-ap0 phy9-ap0 phy1-ap0; do
+  printf '1\n' > "$MESH_SYS_NET/$_i/carrier"
+  printf 'up\n' > "$MESH_SYS_NET/$_i/operstate"
+  printf '0x1003\n' > "$MESH_SYS_NET/$_i/flags"
+done
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy0-ap0
+Interface phy1-ap0"
+FAKE_IW_INFO_phy0_ap0="$(printf 'Interface phy0-ap0\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 149 (5745 MHz), width: 80 MHz')"
+FAKE_IW_INFO_phy1_ap0="$(printf 'Interface phy1-ap0\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 100 (5500 MHz), width: 160 MHz')"
+FAKE_IWINFO_FAIL_IF="phy9-ap0"
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"}]},"radio0":{"interfaces":[]},"radio1":{"interfaces":[{"section":"mesh_backhaul_ap","ifname":"phy1-ap0"}]}}'
+_ensure_node_relay_ap_locked 1
+[ ! -d "$MESH_SYS_NET/phy0-ap0" ] || exit 1
+[ -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+# Clear sibling query error -> next pass verifies single 160MHz phy1-ap0 and clears pending!
+rm -rf "$MESH_SYS_NET/phy9-ap0"
+FAKE_IWINFO_FAIL_IF=""; FAKE_IP_DOWN_FAIL=0; FAKE_IW_DEL_OK=0
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy1-ap0"
+_ensure_node_relay_ap_locked 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+
+# --- Test 6: Shared-radio (non-NSS) reconnects & steady-state narrow drop + unknown-width expiry + dc_r>=3 crash recovery ---
+reset_wireless
+FAKE_NSS=0; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+# 6a) Stale HAD_PEER_FILE with carrier=0 -> MUST NOT create relay; suppresses via hw_gate!
+printf '0\n' > "$MESH_SYS_NET/phy2-sta0/carrier"
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+# 6b) STA comes up at 160MHz -> creates shared HE160 relay on radio2 and clears pending once verified
+printf '1\n' > "$MESH_SYS_NET/phy2-sta0/carrier"
+FAKE_RELOAD_HOOK='
+  mkdir -p "$MESH_SYS_NET/phy2-ap1/wireless"
+  printf "1\n" > "$MESH_SYS_NET/phy2-ap1/carrier"
+  printf "up\n" > "$MESH_SYS_NET/phy2-ap1/operstate"
+  printf "0x1003\n" > "$MESH_SYS_NET/phy2-ap1/flags"
+  FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy2-ap1"
+  FAKE_IW_INFO_phy2_ap1="$(printf "Interface phy2-ap1\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 36 (5180 MHz), width: 160 MHz")"
+  FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"},{\"section\":\"mesh_backhaul_ap\",\"ifname\":\"phy2-ap1\"}]},\"radio0\":{\"interfaces\":[]}}"
+'
+_ensure_node_relay_ap_locked 1
+[ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "radio2" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_suppressed" ] || exit 1
+FAKE_RELOAD_HOOK=""
+
+# 6c) Steady-state: STA stays 160MHz, but shared AP phy2-ap1 narrows to 80MHz -> immediate teardown + relay_blocked_radio2 + hw_gate!
+FAKE_IW_INFO_phy2_ap1="$(printf 'Interface phy2-ap1\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 36 (5180 MHz), width: 80 MHz')"
+FAKE_RELOAD_HOOK='rm -rf "$MESH_SYS_NET/phy2-ap1"; FAKE_IW_DEVS="Interface phy2-sta0"; FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"}]},\"radio0\":{\"interfaces\":[]}}"'
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ -f "$MESH_RELAY_STATE_DIR/relay_blocked_radio2" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+FAKE_RELOAD_HOOK=""
+
+# 6d) Unknown live width on active AP expires after 3 checks -> tears down & suppresses!
+reset_wireless
+FAKE_NSS=0; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+mkdir -p "$MESH_SYS_NET/phy2-ap1/wireless"
+printf '1\n' > "$MESH_SYS_NET/phy2-ap1/carrier"
+printf 'up\n' > "$MESH_SYS_NET/phy2-ap1/operstate"
+printf '0x1003\n' > "$MESH_SYS_NET/phy2-ap1/flags"
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio2'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.network='mesh_bh'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.key='CustomMeshKey#2026'
+uci set wireless.mesh_backhaul_ap.encryption='psk2'
+uci set wireless.mesh_backhaul_ap.wds='0'
+uci set wireless.mesh_backhaul_ap.hidden='1'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy2-ap1"
+FAKE_IW_INFO_phy2_ap1="$(printf 'Interface phy2-ap1\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 36 (5180 MHz)')"
+FAKE_IWI_phy2_ap1='phy2-ap1 ESSID: "DOANDUY_MESH_R"
+          Mode: Master  Channel: 36 (5.180 GHz)  HT Mode: NOHT'
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"},{"section":"mesh_backhaul_ap","ifname":"phy2-ap1"}]},"radio0":{"interfaces":[]}}'
+FAKE_MONO=100; _ensure_node_relay_ap_locked 1
+[ -n "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+FAKE_MONO=105; _ensure_node_relay_ap_locked 1
+[ -n "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+FAKE_RELOAD_HOOK='rm -rf "$MESH_SYS_NET/phy2-ap1"; FAKE_IW_DEVS="Interface phy2-sta0"; FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"}]},\"radio0\":{\"interfaces\":[]}}"'
+FAKE_MONO=110; _ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+# 6e) Shared-radio reconnect onto 80MHz parent tears down existing relay; dc_r>=3 reload failure persists block + pending and retries cleanly
+reset_wireless
+FAKE_NSS=0; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio2'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+FAKE_IW_INFO_phy2_sta0="$(printf 'Interface phy2-sta0\n\ttype managed\n\tchannel 36 (5180 MHz), width: 80 MHz')"
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+reset_wireless
+FAKE_NSS=0; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+mkdir -p "$MESH_SYS_NET/phy2-ap1/wireless"
+printf '0\n' > "$MESH_SYS_NET/phy2-ap1/carrier"
+printf 'down\n' > "$MESH_SYS_NET/phy2-ap1/operstate"
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio2'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"},{"section":"mesh_backhaul_ap","ifname":"phy2-ap1"}]},"radio0":{"interfaces":[]}}'
+printf '50\n' > /tmp/doanduy_mesh_relay_ts
+printf '2\n' > /tmp/doanduy_mesh_dead_cnt_relay_radio2
+FAKE_MONO=100; FAKE_RELOAD_RC=1; FAKE_RELOAD_HOOK=""
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ -f "$MESH_RELAY_STATE_DIR/relay_blocked_radio2" ] || exit 1
+[ -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+[ ! -f "$MESH_RELAY_STATE_DIR/relay_suppressed" ] || exit 1
+rm -rf "$MESH_SYS_NET/phy2-ap1"
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"}]},"radio0":{"interfaces":[]}}'
+FAKE_RELOAD_RC=0
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+# --- Test 7: Codex Post-Edit Audit P1 Regressions (7a reload-fail offender containment, 7b durable-state gate before UCI delete, 7c wide stale & renamed offender containment, 7d unreadable/malformed flags fail-closed) ---
+# 7a) Failed reload with relay_reload_pending MUST STILL scan and contain a surviving HE80 offender while retaining pending!
+reset_wireless
+FAKE_NSS=0; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio2'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.network='mesh_bh'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.key='CustomMeshKey#2026'
+uci set wireless.mesh_backhaul_ap.encryption='psk2'
+uci set wireless.mesh_backhaul_ap.wds='0'
+uci set wireless.mesh_backhaul_ap.hidden='1'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+mkdir -p "$MESH_SYS_NET/phy2-ap1/wireless"
+printf '1\n' > "$MESH_SYS_NET/phy2-ap1/carrier"
+printf 'up\n' > "$MESH_SYS_NET/phy2-ap1/operstate"
+printf '0x1003\n' > "$MESH_SYS_NET/phy2-ap1/flags"
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy2-ap1"
+FAKE_IW_INFO_phy2_ap1="$(printf 'Interface phy2-ap1\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 36 (5180 MHz), width: 80 MHz')"
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"},{"section":"mesh_backhaul_ap","ifname":"phy2-ap1"}]},"radio0":{"interfaces":[]}}'
+printf '1\n' > "$MESH_RELAY_STATE_DIR/relay_reload_pending"
+FAKE_RELOAD_RC=1; FAKE_IW_DEL_OK=1
+_ensure_node_relay_ap_locked 1
+[ -z "$(uci -q get wireless.mesh_backhaul_ap || true)" ] || exit 1
+[ ! -d "$MESH_SYS_NET/phy2-ap1" ] || exit 1
+[ -f "$MESH_RELAY_STATE_DIR/relay_blocked_radio2" ] || exit 1
+[ -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+[ ! -f "$MESH_RELAY_STATE_DIR/relay_suppressed" ] || exit 1
+FAKE_RELOAD_RC=0; FAKE_IW_DEL_OK=0
+
+# 7b) If durable state persistence fails (e.g. symlinked relay_blocked_radio2), live offender path MUST NOT commit delete mesh_backhaul_ap, while stopping BSS non-restartingly!
+reset_wireless
+FAKE_NSS=0; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio2'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.network='mesh_bh'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.key='CustomMeshKey#2026'
+uci set wireless.mesh_backhaul_ap.encryption='psk2'
+uci set wireless.mesh_backhaul_ap.wds='0'
+uci set wireless.mesh_backhaul_ap.hidden='1'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+mkdir -p "$MESH_SYS_NET/phy2-ap1/wireless"
+printf '1\n' > "$MESH_SYS_NET/phy2-ap1/carrier"
+printf 'up\n' > "$MESH_SYS_NET/phy2-ap1/operstate"
+printf '0x1003\n' > "$MESH_SYS_NET/phy2-ap1/flags"
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy2-ap1"
+FAKE_IW_INFO_phy2_ap1="$(printf 'Interface phy2-ap1\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 36 (5180 MHz), width: 80 MHz')"
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"},{"section":"mesh_backhaul_ap","ifname":"phy2-ap1"}]},"radio0":{"interfaces":[]}}'
+ln -s /dev/null "$MESH_RELAY_STATE_DIR/relay_blocked_radio2"
+_ensure_node_relay_ap_locked 1
+[ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "radio2" ] || exit 1
+[ "$(cat "$MESH_SYS_NET/phy2-ap1/flags")" = "0x1002" ] || exit 1
+rm -f "$MESH_RELAY_STATE_DIR/relay_blocked_radio2"
+
+# 7c) Wide 160MHz stale relay BSS during suppression AND renamed second narrow offender on active rescan both get per-BSS stop controls!
+reset_wireless
+FAKE_NSS=1; R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+mkdir -p "$MESH_SYS_NET/rax9/wireless"
+printf '1\n' > "$MESH_SYS_NET/rax9/carrier"
+printf 'up\n' > "$MESH_SYS_NET/rax9/operstate"
+printf '0x1003\n' > "$MESH_SYS_NET/rax9/flags"
+FAKE_IWI_rax9='rax9 ESSID: "DOANDUY_MESH_R"
+          Mode: Master  Channel: 36 (5.180 GHz)  HT Mode: HE160'
+_ensure_node_relay_ap_locked 1
+[ "$(cat "$MESH_SYS_NET/rax9/flags")" = "0x1002" ] || exit 1
+[ "$(cat "$MESH_RELAY_STATE_DIR/relay_suppressed")" = "hw_gate" ] || exit 1
+
+reset_wireless
+R0_HTLIST="HE20 HE40 HE80 HE160"; R0_HAS_100=1; CH100_NON_DFS=1
+mkdir -p "$MESH_SYS_NET/rax7/wireless" "$MESH_SYS_NET/rax8/wireless"
+for _i in rax7 rax8; do
+  printf '1\n' > "$MESH_SYS_NET/$_i/carrier"
+  printf 'up\n' > "$MESH_SYS_NET/$_i/operstate"
+  printf '0x1003\n' > "$MESH_SYS_NET/$_i/flags"
+done
+FAKE_IWI_rax7='rax7 ESSID: "DOANDUY_MESH_R"
+          Mode: Master  Channel: 149 (5.745 GHz)  HT Mode: HE80'
+FAKE_IWI_rax8='rax8 ESSID: "DOANDUY_MESH_R"
+          Mode: Master  Channel: 157 (5.785 GHz)  HT Mode: HE80'
+FAKE_RELOAD_HOOK='
+  mkdir -p "$MESH_SYS_NET/phy0-ap0/wireless"
+  printf "1\n" > "$MESH_SYS_NET/phy0-ap0/carrier"
+  printf "up\n" > "$MESH_SYS_NET/phy0-ap0/operstate"
+  printf "0x1003\n" > "$MESH_SYS_NET/phy0-ap0/flags"
+  FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy0-ap0"
+  FAKE_IW_INFO_phy0_ap0="$(printf "Interface phy0-ap0\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 100 (5500 MHz), width: 160 MHz")"
+  FAKE_WSTATUS="{\"radio2\":{\"interfaces\":[{\"section\":\"mesh_sta\",\"ifname\":\"phy2-sta0\"}]},\"radio0\":{\"interfaces\":[{\"section\":\"mesh_backhaul_ap\",\"ifname\":\"phy0-ap0\"}]}}"
+'
+_ensure_node_relay_ap_locked 1
+[ "$(cat "$MESH_SYS_NET/rax7/flags")" = "0x1002" ] || exit 1
+[ "$(cat "$MESH_SYS_NET/rax8/flags")" = "0x1002" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+FAKE_RELOAD_HOOK=""
+
+# 7d) Unreadable/malformed flags on a still-present wireless netdev MUST NOT count as confirmed absence unless query positively establishes non-relay state!
+reset_wireless
+mkdir -p "$MESH_SYS_NET/rax5/wireless"
+printf 'GARBAGE\n' > "$MESH_SYS_NET/rax5/flags"
+FAKE_IWI_rax5='rax5 ESSID: unknown
+          Mode: Master  Channel: 0 (0.000 GHz)  HT Mode: NOHT'
+_abs7=0
+_mesh_check_live_relay_ap_absent "DOANDUY_MESH" || _abs7=$?
+[ "$_abs7" -eq 2 ] || exit 1
+# Once query positively establishes distinct non-relay SSID, absence returns 0!
+FAKE_IWI_rax5='rax5 ESSID: "UserHome5G"
+          Mode: Master  Channel: 36 (5.180 GHz)  HT Mode: HE160'
+_abs7=0
+_mesh_check_live_relay_ap_absent "DOANDUY_MESH" || _abs7=$?
+[ "$_abs7" -eq 0 ] || exit 1
+
+# 7e) MediaTek mtwifi path: iw binary installed, `iw dev` returns non-zero, complete `iwinfo` sysfs coverage resolves both wide relay verification (0) and absence (0)!
+reset_wireless
+FAKE_IW_DEV_FAIL=1
+mkdir -p "$MESH_SYS_NET/rax1/wireless"
+printf '1\n' > "$MESH_SYS_NET/rax1/carrier"
+printf 'up\n' > "$MESH_SYS_NET/rax1/operstate"
+printf '0x1003\n' > "$MESH_SYS_NET/rax1/flags"
+FAKE_IWI_rax1='rax1 ESSID: "DOANDUY_MESH_R"
+          Mode: Master  Channel: 36 (5.180 GHz)  HT Mode: HE160'
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"},{"section":"mesh_backhaul_ap","ifname":"rax1"}]},"radio0":{"interfaces":[]}}'
+_v7e=0
+_mesh_verify_live_relay_ap_wide "radio2" "DOANDUY_MESH_R" 1 || _v7e=$?
+[ "$_v7e" -eq 0 ] || exit 1
+rm -rf "$MESH_SYS_NET/rax1"
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"}]},"radio0":{"interfaces":[]}}'
+_abs7e=0
+_mesh_check_live_relay_ap_absent "DOANDUY_MESH" || _abs7e=$?
+[ "$_abs7e" -eq 0 ] || exit 1
+# Whereas if an interface in sysnet ALSO fails iwinfo while iw dev fails, error is retained!
+mkdir -p "$MESH_SYS_NET/rax2/wireless"
+printf '0x1003\n' > "$MESH_SYS_NET/rax2/flags"
+FAKE_IWINFO_FAIL_IF="rax2"
+_abs7e=0
+_mesh_check_live_relay_ap_absent "DOANDUY_MESH" || _abs7e=$?
+[ "$_abs7e" -eq 2 ] || exit 1
+FAKE_IWINFO_FAIL_IF=""; FAKE_IW_DEV_FAIL=0
+
+# 7f) Unmapped HE80 orphan alongside healthy committed HE160 replacement relay on radio1 -> stops orphan non-restartingly, NEVER blocks radio1 or deletes mesh_backhaul_ap, and clears pending!
+reset_wireless
+R0_HTLIST="HE20 HE40 HE80"; R0_HAS_100=0
+uci set wireless.radio1=wifi-device
+uci set wireless.radio1.type='mac80211'
+uci set wireless.radio1.band='5g'
+uci set wireless.radio1.channel='100'
+uci set wireless.radio1.htmode='HE160'
+uci set wireless.radio1.country='US'
+uci set wireless.mesh_backhaul_ap=wifi-iface
+uci set wireless.mesh_backhaul_ap.device='radio1'
+uci set wireless.mesh_backhaul_ap.mode='ap'
+uci set wireless.mesh_backhaul_ap.network='mesh_bh'
+uci set wireless.mesh_backhaul_ap.ssid='DOANDUY_MESH_R'
+uci set wireless.mesh_backhaul_ap.key='CustomMeshKey#2026'
+uci set wireless.mesh_backhaul_ap.encryption='psk2'
+uci set wireless.mesh_backhaul_ap.wds='0'
+uci set wireless.mesh_backhaul_ap.hidden='1'
+uci set wireless.mesh_backhaul_ap.disabled='0'
+uci commit wireless
+mkdir -p "$MESH_SYS_NET/phy1-ap0/wireless" "$MESH_SYS_NET/rax7/wireless"
+for _i in phy1-ap0 rax7; do
+  printf '1\n' > "$MESH_SYS_NET/$_i/carrier"
+  printf 'up\n' > "$MESH_SYS_NET/$_i/operstate"
+  printf '0x1003\n' > "$MESH_SYS_NET/$_i/flags"
+done
+FAKE_IW_DEVS="Interface phy2-sta0
+Interface phy1-ap0"
+FAKE_IW_INFO_phy1_ap0="$(printf 'Interface phy1-ap0\n\ttype AP\n\tssid DOANDUY_MESH_R\n\tchannel 100 (5500 MHz), width: 160 MHz')"
+FAKE_IWI_rax7='rax7 ESSID: "DOANDUY_MESH_R"
+          Mode: Master  Channel: 149 (5.745 GHz)  HT Mode: HE80'
+FAKE_WSTATUS='{"radio2":{"interfaces":[{"section":"mesh_sta","ifname":"phy2-sta0"}]},"radio0":{"interfaces":[]},"radio1":{"interfaces":[{"section":"mesh_backhaul_ap","ifname":"phy1-ap0"}]}}'
+printf '1\n' > "$MESH_RELAY_STATE_DIR/relay_reload_pending"
+_ensure_node_relay_ap_locked 1
+[ "$(cat "$MESH_SYS_NET/rax7/flags")" = "0x1002" ] || exit 1
+[ "$(uci -q get wireless.mesh_backhaul_ap.device)" = "radio1" ] || exit 1
+[ ! -f "$MESH_RELAY_STATE_DIR/relay_blocked_radio1" ] || exit 1
+[ ! -f "$MESH_RELAY_STATE_DIR/relay_bad_ch_radio1" ] || exit 1
+[ ! -e "$MESH_RELAY_STATE_DIR/relay_reload_pending" ] || exit 1
+EOF_R250
+
+  busybox ash -e "$_r250/run_r250.sh" "$_r250"
+  dash -e "$_r250/run_r250.sh" "$_r250"
+)
+echo "r250 160MHz relay floor & hw_gate regression checks passed."
