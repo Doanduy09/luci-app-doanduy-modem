@@ -534,13 +534,13 @@ jobs:
           grep -qx '/etc/config/doanduy_mwan' verify_ipk/data/lib/upgrade/keep.d/luci-app-doanduy-modem
 
           # 2. Verify APKv3 metadata version, extraction & payload
-          APK_META=$("$APK_BIN" adbdump "$APK_FILE")
-          printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*name:[[:space:]]*luci-app-doanduy-modem[[:space:]]*$'
-          printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER}-r${PKG_REL}[[:space:]]*$"
-          printf '%s\n' "$APK_META" | grep -Eq '^[[:space:]]*user:[[:space:]]*root[[:space:]]*$'
-          ! printf '%s\n' "$APK_META" | grep -Ev '^[[:space:]]*(user|group):[[:space:]]*root[[:space:]]*$' | grep -Eq '^[[:space:]]*(user|group):'
+          "$APK_BIN" adbdump "$APK_FILE" > verify_ipk/adbdump.txt
+          grep -Eq '^[[:space:]]*name:[[:space:]]*luci-app-doanduy-modem[[:space:]]*$' verify_ipk/adbdump.txt
+          grep -Eq "^[[:space:]]*version:[[:space:]]*${PKG_VER}-r${PKG_REL}[[:space:]]*$" verify_ipk/adbdump.txt
+          grep -Eq '^[[:space:]]*user:[[:space:]]*root[[:space:]]*$' verify_ipk/adbdump.txt
+          awk '/^[[:space:]]*(user|group):/ && !/^[[:space:]]*(user|group):[[:space:]]*root[[:space:]]*$/ { exit 1 }' verify_ipk/adbdump.txt
           for req_dep in ucode ucode-mod-fs ucode-mod-uci coreutils-base64 tc-tiny kmod-gre kmod-sched-cake; do
-            printf '%s\n' "$APK_META" | grep -Eq "^[[:space:]]*-[[:space:]]*${req_dep}[[:space:]]*$"
+            grep -Eq "^[[:space:]]*-[[:space:]]*${req_dep}[[:space:]]*$" verify_ipk/adbdump.txt
           done
           "$APK_BIN" extract --allow-untrusted --destination verify_apk "$APK_FILE"
           test -x verify_apk/usr/bin/duydoan5g_dialer.sh
@@ -569,6 +569,12 @@ jobs:
 
           test -x verify_ipk/data/usr/bin/doanduy_ota
           test -x verify_apk/usr/bin/doanduy_ota
+          test -f verify_ipk/data/www/luci-static/resources/doanduy/mesh_3d.js
+          test -f verify_ipk/data/www/luci-static/resources/doanduy/routers/manifest.json
+          test -f verify_ipk/data/usr/lib/lua/doanduy/mesh_icon_cache.lua
+          test -f verify_apk/www/luci-static/resources/doanduy/mesh_3d.js
+          test -f verify_apk/www/luci-static/resources/doanduy/routers/manifest.json
+          test -f verify_apk/usr/lib/lua/doanduy/mesh_icon_cache.lua
           sha256sum "$IPK_FILE" "$APK_FILE" | tee sha256sums.txt
           rm -rf verify_ipk verify_apk
 

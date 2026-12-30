@@ -1149,8 +1149,8 @@
       "title": "CI Workflows, Makefile, Packaging & Lock Runner",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T13:26:54.433Z",
-      "verified_on": "untouched; build-ipk.yml auto-increments PKG_RELEASE",
+      "verified_at": "2026-12-30T00:11:36.645Z",
+      "verified_on": "Eliminated adbdump printf/grep SIGPIPE under pipefail + Mesh 3D payload assertions + Codex GO",
       "checks": [],
       "files": {
         ".githooks/pre-commit": {
@@ -1158,7 +1158,7 @@
           "mode": "100755"
         },
         ".github/workflows/build-ipk.yml": {
-          "sha256": "735bf55fb1984ddb2a2fc9a4783df6004388770d91e68f09cf0ba17a7651da64",
+          "sha256": "b305df321052c5d57bcd78dff62b5dfa0867741ea29192a91534f9f75dfc6558",
           "mode": "100644"
         },
         "atinout/Makefile": {
