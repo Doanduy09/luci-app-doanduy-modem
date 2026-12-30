@@ -425,8 +425,8 @@
       "title": "Nhóm 05: Chặn Quảng Cáo AdShield, Tối Ưu Phần Cứng, Đọc Log & Khung Hệ Thống",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:09:04.996Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2026-12-30T02:25:17.697Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/05-adshield-optimizer/check-adshield-optimizer.sh"
       ],
@@ -476,7 +476,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/share/rpcd/acl.d/luci-app-doanduy-modem.json": {
-          "sha256": "416e43d06a732fbec5303223fc729b1d620ec399d10d36f21f272a890dd3491b",
+          "sha256": "aa88ec175f3c295c12558a6dc6bd43b55e95a5441c25ae848e147a4710714806",
           "mode": "100644"
         },
         "scenarios/05-adshield-optimizer/README.md": {
