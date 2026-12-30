@@ -40,12 +40,33 @@ function slugifyModel(raw) {
 	return clean;
 }
 
+function isValidIpv4(ip) {
+	var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || '').trim());
+	if (!m) return false;
+	for (var i = 1; i <= 4; i++) {
+		if (m[i].length > 1 && m[i].charAt(0) === '0') return false;
+		var n = parseInt(m[i], 10);
+		if (n < 0 || n > 255) return false;
+	}
+	return true;
+}
+
+function isSocVerifiedMatch(rawInput, dev, matchedBy) {
+	if (matchedBy !== 'board_exact' && matchedBy !== 'model_exact') return false;
+	if (!dev || typeof dev.chipset !== 'string' || !dev.chipset.trim()) return false;
+	if (dev.chipset.indexOf('/') !== -1 || dev.chipset.indexOf('(') !== -1) return false;
+	var norm = normalizeText(rawInput);
+	if (!norm || norm.length < 4) return false;
+	if (/^(ax|ac|be|n|wifi)\s*\d{3,5}(\s+(pro|plus|max|ultra|mesh|gaming|router))?$/i.test(norm)) return false;
+	return true;
+}
+
 function isGenericOrEmptyLabel(raw) {
 	var s = normalizeText(raw);
 	if (!s || s.length < 4) return true;
 	if (GENERIC_LABELS[s]) return true;
 	// Reject bare IPv4 / IPv6 / MAC strings
-	if (/^\d{1,3}( \d{1,3}){3}$/.test(s)) return true;
+	if (isValidIpv4(String(raw || '').trim()) || /^\d{1,3}( \d{1,3}){3}$/.test(s)) return true;
 	if (/^([0-9a-f]{2} ){5}[0-9a-f]{2}$/.test(s)) return true;
 	if (!/[a-z]/.test(s) && !/\d/.test(s)) return true;
 	return false;
@@ -61,13 +82,43 @@ function isValidGlobalUnicastMac(mac) {
 	return m;
 }
 
+var VARIANT_SUFFIXES = {
+	'mini': true,
+	'pro': true,
+	'plus': true,
+	'max': true,
+	'ultra': true,
+	'lite': true,
+	'outdoor': true,
+	'indoor': true,
+	'wall': true,
+	'poe': true,
+	'se': true,
+	'xt': true,
+	'xl': true,
+	'air': true,
+	'nano': true,
+	'pico': true,
+	'gaming': true,
+	'enterprise': true,
+	'v2': true,
+	'v3': true,
+	'v4': true,
+	'v5': true
+};
+
 function keywordMatchesBoundary(hayNorm, kwNorm) {
 	if (!hayNorm || !kwNorm) return false;
 	if (hayNorm === kwNorm) return true;
 	var paddedHay = ' ' + hayNorm + ' ';
 	var paddedKw = ' ' + kwNorm + ' ';
-	if (paddedHay.indexOf(paddedKw) !== -1) return true;
-	// Also support comma/hyphen collapsed DTS tokens (e.g. "re-cs-02" vs "recs02" or "jdcloud,re-cs-02")
+	var idx = paddedHay.indexOf(paddedKw);
+	while (idx !== -1) {
+		var after = paddedHay.slice(idx + paddedKw.length).trim();
+		var nextTok = after ? after.split(' ')[0] : '';
+		if (!nextTok || !VARIANT_SUFFIXES[nextTok]) return true;
+		idx = paddedHay.indexOf(paddedKw, idx + 1);
+	}
 	return false;
 }
 
@@ -80,7 +131,7 @@ function findExactMatch(text, devices) {
 		for (var j = 0; j < kws.length; j++) {
 			if (normalizeText(kws[j]) === norm) return dev;
 		}
-		if (normalizeText(dev.title) === norm || normalizeText(dev.short) === norm) return dev;
+		if (normalizeText(dev.title) === norm) return dev;
 	}
 	return null;
 }
@@ -164,8 +215,8 @@ function resolveRouter(info, manifest, customMap) {
 					title: cRec.model || rawModel || cs,
 					short: rawModel || cRec.model || cs,
 					category: input.has5G ? 'cpe5g' : 'mesh',
-					chipset: 'AUTO Cache',
-					accel: '',
+					chipset: '',
+					socVerified: false,
 					matchedBy: 'custom_cache',
 					needsAutoFetch: false,
 					discoveryModel: ''
@@ -179,8 +230,14 @@ function resolveRouter(info, manifest, customMap) {
 
 	// Tier 1: Exact normalized DTS board_name alias -> boundary keyword match
 	if (rawBoard && !boardIsGeneric) {
-		matched = findExactMatch(rawBoard, devices) || findBoundaryKeywordMatch(rawBoard, devices);
-		if (matched) matchedBy = 'board_name';
+		var bExact = findExactMatch(rawBoard, devices);
+		if (bExact) {
+			matched = bExact;
+			matchedBy = 'board_exact';
+		} else {
+			matched = findBoundaryKeywordMatch(rawBoard, devices);
+			if (matched) matchedBy = 'board_name';
+		}
 	}
 
 	// Tier 2: Exact normalized model alias -> boundary-aware model/name keyword match
@@ -228,14 +285,14 @@ function resolveRouter(info, manifest, customMap) {
 			title: 'Mesh Router',
 			short: 'Mesh Router',
 			category: 'mesh',
-			chipset: 'OpenWrt',
-			accel: ''
+			chipset: ''
 		};
 		matchedBy = 'fallback';
 	}
 
 	var canDiscover = (matchedBy === 'fallback') && !modelIsGeneric && !(isRemoteMaster && modelIsGeneric);
 	var assetFile = matched.asset || (matched.id + '.json');
+	var socVerified = isSocVerifiedMatch(matchedBy === 'board_exact' ? rawBoard : rawModel, matched, matchedBy);
 
 	return {
 		id: matched.id,
@@ -245,8 +302,8 @@ function resolveRouter(info, manifest, customMap) {
 		title: matched.title || matched.id,
 		short: matched.short || matched.id,
 		category: matched.category || 'mesh',
-		chipset: matched.chipset || 'OpenWrt',
-		accel: matched.accel || '',
+		chipset: matchedBy === 'fallback' ? '' : (matched.chipset || ''),
+		socVerified: socVerified,
 		matchedBy: matchedBy,
 		needsAutoFetch: canDiscover,
 		discoveryModel: canDiscover ? rawModel : ''
@@ -258,6 +315,7 @@ return baseclass.extend({
 	normalizeText: normalizeText,
 	isGenericOrEmptyLabel: isGenericOrEmptyLabel,
 	isValidGlobalUnicastMac: isValidGlobalUnicastMac,
+	isValidIpv4: isValidIpv4,
 	resolveRouter: resolveRouter
 });
 // [/VERIFIED-GOLDEN]

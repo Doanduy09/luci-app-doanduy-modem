@@ -4,6 +4,11 @@
 'require rpc';
 'require ui';
 'require doanduy.mesh_3d as mesh3d';
+'require doanduy.mesh_router_matcher as matcher';
+
+function isValidIpv4(ip) {
+    return !!(matcher && typeof matcher.isValidIpv4 === 'function' && matcher.isValidIpv4(ip));
+}
 
 var callMeshStatus  = rpc.declare({ object: 'doanduy.mesh', method: 'status', params: ['op_id'], expect: { } });
 var callMeshSetMode = rpc.declare({ object: 'doanduy.mesh', method: 'setMode', params: ['mode', 'node_ip'], expect: { } });
@@ -73,7 +78,48 @@ function ensureTreeStyles() {
         '}',
         '.dd-router-node:hover { transform: translateY(-2px); }',
         '.dd-router-node.is-main { border-color: #2563eb; }',
-        '.dd-router-node.is-sub  { border-color: #0891b2; }'
+        '.dd-router-node.is-sub  { border-color: #0891b2; }',
+        'body.dd-mesh-fs-lock { overflow: hidden !important; }',
+        '.dd-mesh-pane-shell {',
+        '  border: 1px solid #cbd5e1; border-radius: 16px; padding: 16px 20px;',
+        '  background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%); min-height: 300px; box-sizing: border-box;',
+        '}',
+        '.dd-mesh-pane-shell.is-fullscreen {',
+        '  position: fixed; inset: 0; z-index: 9950; width: 100vw; height: 100vh; height: 100dvh;',
+        '  max-width: none; margin: 0; border: 0; border-radius: 0;',
+        '  display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden;',
+        '  padding: clamp(10px, 1.8vw, 20px) clamp(12px, 2.4vw, 30px) 28px;',
+        '  background: linear-gradient(180deg, #f1f5f9 0%, #ffffff 42%, #f8fafc 100%);',
+        '}',
+        '.dd-mesh-workspace { width: 100%; max-width: 1720px; margin: 0 auto; display: flex; flex-direction: column; flex: 1 1 auto; }',
+        '.dd-mesh-topbar {',
+        '  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;',
+        '  gap: 10px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;',
+        '}',
+        '.dd-mesh-pane-shell.is-fullscreen .dd-mesh-topbar {',
+        '  position: sticky; top: 0; z-index: 30; margin: 0 0 12px; padding: 10px 14px;',
+        '  border: 1px solid #cbd5e1; border-radius: 14px;',
+        '  background: rgba(255, 255, 255, 0.94); backdrop-filter: blur(10px);',
+        '  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);',
+        '}',
+        '.dd-mesh-pane-shell.is-fullscreen .dd-tree-stage {',
+        '  flex: 1 1 auto; min-height: clamp(260px, 50vh, 640px); align-items: center; width: 100%; box-sizing: border-box;',
+        '}',
+        '.dd-mesh-btn-fs {',
+        '  display: inline-flex; align-items: center; gap: 5px; font-weight: 800; font-size: 12px;',
+        '  padding: 6px 13px; border-radius: 999px; cursor: pointer; white-space: nowrap;',
+        '  border: 1.5px solid #cbd5e1; background: #ffffff; color: #0f172a; transition: all 0.16s ease;',
+        '}',
+        '.dd-mesh-btn-fs.is-exit { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }',
+        '.dd-mesh-btn-fs.is-exit:hover { background: #fee2e2; border-color: #f87171; }',
+        '.dd-mesh-btn-fs.is-enter:hover { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8; }',
+        '@media (max-width: 768px) {',
+        '  .dd-mesh-pane-shell.is-fullscreen { padding: 8px 10px 22px; }',
+        '  .dd-mesh-pane-shell.is-fullscreen .dd-mesh-topbar { padding: 8px 10px; gap: 8px; }',
+        '  .dd-tree li { padding: 20px 8px 0 8px; }',
+        '  .dd-router-node { min-width: 164px; padding: 12px 14px; }',
+        '  .dd-mesh-btn-fs { padding: 5px 10px; font-size: 11.5px; }',
+        '}'
     ].join('\n');
     document.head.appendChild(st);
 }
@@ -153,17 +199,18 @@ function createVisualNodeBox(opts) {
         ? 'linear-gradient(135deg, #1d4ed8, #2563eb)'
         : 'linear-gradient(135deg, #0e7490, #06b6d4)';
 
-    var safeUrl = (opts.clickableUrl && /^https?:\/\/[0-9A-Za-z.:\[\]-]+$/.test(opts.clickableUrl)) ? opts.clickableUrl : '';
+    var realIp = isValidIpv4(opts.ip) ? String(opts.ip).trim() : '';
+    var safeUrl = (realIp && opts.clickableUrl && /^https?:\/\/[0-9.]+$/.test(opts.clickableUrl)) ? opts.clickableUrl : '';
     var ipEl = safeUrl
         ? E('a', {
             href: safeUrl,
             target: '_blank',
             rel: 'noopener noreferrer',
             style: 'font-size: 13px; font-weight: 800; font-family: monospace; color: #0284c7; text-decoration: none; margin-top: 2px;'
-        }, [(opts.ip || '') + ' ↗'])
+        }, [realIp + ' ↗'])
         : E('div', {
             style: 'font-size: 13px; font-weight: 800; font-family: monospace; color: #475569; margin-top: 2px;'
-        }, [opts.ip || '192.168.1.1']);
+        }, [realIp || '—']);
 
     var card = E('div', {
         class: 'dd-router-node ' + (isPrimary ? 'is-main' : 'is-sub')
@@ -192,30 +239,32 @@ function createVisualNodeBox(opts) {
 
         ipEl,
 
-        opts.vitals ? E('div', {
-            style: 'font-size: 10.5px; font-weight: 700; color: ' + (opts.vitals.thermal_state === 'hot' ? '#b91c1c' : (opts.vitals.thermal_state === 'warm' ? '#b45309' : '#475569')) + '; background: ' + (opts.vitals.thermal_state === 'hot' ? '#fef2f2' : (opts.vitals.thermal_state === 'warm' ? '#fffbeb' : '#f1f5f9')) + '; border-radius: 6px; padding: 2px 8px; margin-top: 5px;'
-        }, [
-            (typeof opts.vitals.cpu_pct === 'number' ? ('CPU ' + opts.vitals.cpu_pct + '% · ') : '') +
-            (opts.vitals.temp_c ? (opts.vitals.temp_c + '°C · ') : '') +
-            (opts.vitals.mem_avail_mb ? (opts.vitals.mem_avail_mb + 'MB · ') : '') +
-            (opts.vitals.offload || 'CPU')
-        ]) : E('span'),
+        opts.vitals ? (function(v) {
+            var vParts = [];
+            if (typeof v.cpu_pct === 'number') vParts.push('CPU ' + v.cpu_pct + '%');
+            if (Number(v.temp_c || 0) > 0) vParts.push(v.temp_c + '°C');
+            if (Number(v.mem_avail_mb || 0) > 0) vParts.push(v.mem_avail_mb + 'MB');
+            if (v.offload) vParts.push(String(v.offload));
+            return vParts.length > 0 ? E('div', {
+                style: 'font-size: 10.5px; font-weight: 700; color: ' + (v.thermal_state === 'hot' ? '#b91c1c' : (v.thermal_state === 'warm' ? '#b45309' : '#475569')) + '; background: ' + (v.thermal_state === 'hot' ? '#fef2f2' : (v.thermal_state === 'warm' ? '#fffbeb' : '#f1f5f9')) + '; border-radius: 6px; padding: 2px 8px; margin-top: 5px;'
+            }, [vParts.join(' · ')]) : E('span');
+        })(opts.vitals) : E('span'),
 
-        opts.onNodeAction ? E('div', {
+        (opts.onNodeAction && realIp) ? E('div', {
             style: 'display: flex; gap: 5px; margin-top: 6px;'
         }, [
             E('button', {
                 type: 'button', class: 'btn',
                 title: 'Nháy đèn LED 15 giây để nhận diện vị trí router trong nhà',
                 style: 'padding: 2px 7px; font-size: 10.5px; border-radius: 6px;',
-                click: function() { opts.onNodeAction(opts.ip, 'locate_led'); }
+                click: function() { opts.onNodeAction(realIp, 'locate_led'); }
             }, ['💡 Đèn']),
-            (!isPrimary && opts.ip) ? E('button', {
+            !isPrimary ? E('button', {
                 type: 'button', class: 'btn',
                 title: 'Khởi động lại riêng Node phụ này',
                 style: 'padding: 2px 7px; font-size: 10.5px; border-radius: 6px; color: #b91c1c;',
                 click: function() {
-                    if (confirm('Khởi động lại Node phụ ' + opts.ip + '?')) opts.onNodeAction(opts.ip, 'reboot');
+                    if (confirm('Khởi động lại Node phụ ' + realIp + '?')) opts.onNodeAction(realIp, 'reboot');
                 }
             }, ['🔄 Reboot']) : E('span')
         ]) : E('span')
@@ -236,6 +285,7 @@ function createVisualNodeBox(opts) {
 // - Phụ gắn vào Phụ -> Tự động nằm ở Tầng dưới ngay dưới cục Phụ đó
 function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed, seenSet, depth) {
     var ip = nodeData.ip || '';
+    var realIp = isValidIpv4(ip) ? String(ip).trim() : '';
     var seen = seenSet || {};
     var curDepth = depth || 0;
     if (ip) seen[ip] = true;
@@ -247,16 +297,16 @@ function buildSubtreeLi(nodeData, childrenMap, currentIp, idxSeed, seenSet, dept
             isCurrent: ip === currentIp,
             roleText: nodeData.roleText,
             model: nodeData.model,
-            ip: ip,
+            ip: realIp,
             signal: nodeData.signal || '',
             tq: Number(nodeData.tq || 0),
             tierDepth: Number(nodeData.tierDepth || 0),
             donorSlotId: Number(nodeData.donorSlotId || 0),
             relayAp: !!nodeData.relayAp || ((childrenMap[ip] || []).length > 0 && !nodeData.isPrimary),
-            clickableUrl: (ip && ip !== currentIp) ? ('http://' + ip) : '',
+            clickableUrl: (realIp && ip !== currentIp) ? ('http://' + realIp) : '',
             vitals: nodeData.vitals || null,
             onNodeAction: nodeData.onNodeAction || null,
-            uid: idxSeed + '_' + ip.replace(/\./g, '_')
+            uid: idxSeed + '_' + String(ip || 'node').replace(/[^A-Za-z0-9_]/g, '_')
         })
     ]);
 
@@ -1145,8 +1195,10 @@ return baseclass.extend({
             }
             updateWifiPanelVisibility();
 
-            var currentIp = st.local_ip || '192.168.1.1';
-            var masterIp  = st.master_ip || '192.168.1.1';
+            var rawLocalIp = isValidIpv4(st.local_ip) ? String(st.local_ip).trim() : '';
+            var rawMasterIp = isValidIpv4(st.master_ip) ? String(st.master_ip).trim() : '';
+            var currentIp = rawLocalIp || '__local__';
+            var masterIp  = rawMasterIp || (role === 'node' ? '__master__' : currentIp);
 
             // Nếu máy chưa có mạng đang tự dò sóng (chưa ghép vào 192.168.1.1) -> Hiện đúng 1 hình Router ở chính giữa
             if (role === 'searching_node' && peers.length === 0) {
@@ -1245,7 +1297,8 @@ return baseclass.extend({
         }
 
         function handleNodeAction(ip, action) {
-            callMeshNodeAction(ip || '', action).then(function(r) {
+            if (!isValidIpv4(ip)) return;
+            callMeshNodeAction(String(ip).trim(), action).then(function(r) {
                 ui.addNotification(null, E('p', {}, [ (r && r.success ? '✅ ' : '❌ ') + ((r && r.message) || 'Đã gửi lệnh') ]), (r && r.success) ? 'info' : 'error');
             }).catch(function(e) {
                 ui.addNotification(null, E('p', {}, [ '❌ Lỗi điều khiển Node: ' + String(e && e.message || e) ]), 'error');
@@ -1270,25 +1323,32 @@ return baseclass.extend({
             return callMeshStatus('').then(renderState).catch(function() {});
         }
 
-        var pane = E('div', { style: 'display: none;' }, [
-            E('div', {
-                style: 'border: 1px solid #cbd5e1; border-radius: 16px; padding: 16px 20px; background: linear-gradient(180deg, #f8fafc 0%, #ffffff 100%); min-height: 300px;'
-            }, [
-                // Thanh tiêu đề tối giản: chỉ có Trạng thái bên trái & nút Bật / Tắt ngay trên đầu
-                E('div', {
-                    style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;'
-                }, [
-                    E('div', { style: 'display: flex; align-items: center; gap: 10px;' }, [
+        var isMeshFullscreen = false;
+
+        var btnExitFs = E('button', {
+            type: 'button',
+            class: 'dd-mesh-btn-fs is-enter',
+            title: 'Phóng toàn màn hình không gian Mesh',
+            click: function() { setMeshFullscreen(!isMeshFullscreen); }
+        }, '⛶ Toàn màn hình');
+
+        var meshShell = E('div', {
+            class: 'dd-mesh-pane-shell'
+        }, [
+            E('div', { class: 'dd-mesh-workspace' }, [
+                E('div', { class: 'dd-mesh-topbar' }, [
+                    E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
                         E('span', { style: 'font-weight: 900; font-size: 15.5px; color: #0f172a;' }, '🌐 Auto-Mesh'),
                         statusPill,
                         topoPill
                     ]),
-                    E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px;' }, [
+                    E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-end;' }, [
                         viewToggleWrap,
                         selRoleMode,
                         btnApplyRole,
                         btnOn,
-                        btnOff
+                        btnOff,
+                        btnExitFs
                     ])
                 ]),
                 r1TunnelBanner,
@@ -1300,24 +1360,139 @@ return baseclass.extend({
             ])
         ]);
 
+        var pane = E('div', { style: 'display: none;' }, [meshShell]);
+
+        function syncBodyScrollLock() {
+            if (typeof document === 'undefined' || !document.body) return;
+            var visible = (pane.style.display !== 'none');
+            var lock = isMeshFullscreen && visible;
+            if (document.body.classList && document.body.classList.toggle) {
+                document.body.classList.toggle('dd-mesh-fs-lock', lock);
+            } else {
+                var cur = String(document.body.className || '').replace(/\bdd-mesh-fs-lock\b/g, '').trim();
+                document.body.className = lock ? (cur ? (cur + ' dd-mesh-fs-lock') : 'dd-mesh-fs-lock') : cur;
+            }
+        }
+
+        function setMeshFullscreen(nextOn) {
+            isMeshFullscreen = !!nextOn;
+            meshShell.className = isMeshFullscreen ? 'dd-mesh-pane-shell is-fullscreen' : 'dd-mesh-pane-shell';
+            btnExitFs.className = isMeshFullscreen ? 'dd-mesh-btn-fs is-exit' : 'dd-mesh-btn-fs is-enter';
+            btnExitFs.textContent = isMeshFullscreen ? '✕ Thoát toàn màn hình' : '⛶ Toàn màn hình';
+            btnExitFs.title = isMeshFullscreen
+                ? 'Thu gọn về khung tab bình thường (Phím tắt: ESC)'
+                : 'Phóng toàn màn hình không gian Mesh';
+            syncBodyScrollLock();
+            if (mesh3dCtrl && typeof mesh3dCtrl.notifyResize === 'function') {
+                if (typeof requestAnimationFrame === 'function') {
+                    requestAnimationFrame(function() { mesh3dCtrl.notifyResize(); });
+                } else {
+                    mesh3dCtrl.notifyResize();
+                }
+            }
+        }
+
+        function hasOpenInner3dEscapeTarget() {
+            if (viewMode !== '3d' || !mesh3dStage || typeof mesh3dStage.querySelector !== 'function') return false;
+            var innerFs = mesh3dStage.querySelector('.dd-m3d-root.is-fs-fallback');
+            if (innerFs) return true;
+            var innerIns = mesh3dStage.querySelector('.dd-m3d-inspector');
+            if (innerIns && innerIns.style && innerIns.style.display !== 'none') return true;
+            return false;
+        }
+
+        function onMeshKeyDown(ev) {
+            if (!ev || ev.key !== 'Escape') return;
+            if (!isMeshFullscreen || pane.style.display === 'none') return;
+            if (hasOpenInner3dEscapeTarget()) return;
+            setMeshFullscreen(false);
+        }
+
+        if (typeof document !== 'undefined' && document.addEventListener) {
+            document.addEventListener('keydown', onMeshKeyDown, true);
+        }
+
         var meshMountedOnce = false;
         var meshInFlight = false;
-        var meshPollTimer = setInterval(function() {
+        var meshDestroyed = false;
+        var styleObserver = null;
+        var mountObserver = null;
+        var meshPollTimer = 0;
+
+        function handleVisibilityChange() {
+            if (meshDestroyed) return;
+            syncBodyScrollLock();
+            if (pane.style.display === 'none') {
+                if (mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') mesh3dCtrl.setActive(false);
+            } else if (viewMode === '3d' && mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') {
+                mesh3dCtrl.setActive(true);
+            }
+        }
+
+        function cleanupMeshRuntime() {
+            if (meshDestroyed) return;
+            meshDestroyed = true;
+            if (meshPollTimer) {
+                clearInterval(meshPollTimer);
+                meshPollTimer = 0;
+            }
+            if (styleObserver) {
+                try { styleObserver.disconnect(); } catch (e) {}
+                styleObserver = null;
+            }
+            if (mountObserver) {
+                try { mountObserver.disconnect(); } catch (e) {}
+                mountObserver = null;
+            }
+            if (typeof document !== 'undefined' && document.removeEventListener) {
+                document.removeEventListener('keydown', onMeshKeyDown, true);
+            }
+            isMeshFullscreen = false;
+            syncBodyScrollLock();
+            if (mesh3dCtrl && typeof mesh3dCtrl.destroy === 'function') mesh3dCtrl.destroy();
+        }
+
+        function ensureObservers() {
+            if (meshDestroyed || typeof MutationObserver !== 'function') return;
+            if (!styleObserver) {
+                try {
+                    styleObserver = new MutationObserver(handleVisibilityChange);
+                    styleObserver.observe(pane, { attributes: true, attributeFilter: ['style'] });
+                } catch (e) {}
+            }
+            if (!mountObserver && typeof document !== 'undefined' && document.body) {
+                try {
+                    mountObserver = new MutationObserver(function() {
+                        if (meshMountedOnce && !document.body.contains(pane)) {
+                            cleanupMeshRuntime();
+                        }
+                    });
+                    mountObserver.observe(document.body, { childList: true, subtree: true });
+                } catch (e) {}
+            }
+        }
+
+        ensureObservers();
+
+        meshPollTimer = setInterval(function() {
             var inDom = document.body.contains(pane);
             if (inDom) {
                 meshMountedOnce = true;
+                ensureObservers();
+                syncBodyScrollLock();
                 if (!document.hidden && pane.style.display !== 'none' && !meshInFlight) {
                     meshInFlight = true;
                     Promise.resolve(refreshMesh()).then(function() { meshInFlight = false; }, function() { meshInFlight = false; });
                 }
             } else if (meshMountedOnce) {
-                clearInterval(meshPollTimer);
-                if (mesh3dCtrl && typeof mesh3dCtrl.destroy === 'function') mesh3dCtrl.destroy();
+                cleanupMeshRuntime();
             }
         }, 5000);
 
         pane._onShow = function() {
             if (document.body.contains(pane)) meshMountedOnce = true;
+            ensureObservers();
+            setMeshFullscreen(true);
             return refreshMesh();
         };
         return pane;

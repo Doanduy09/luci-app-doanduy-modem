@@ -4,7 +4,7 @@
 'require doanduy.mesh_router_matcher as matcher';
 'require doanduy.mesh_cutout as cutout';
 
-var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r254';
+var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r256';
 var SAFE_DATAURL_RX = /^data:image\/(webp|png);base64,[A-Za-z0-9+/=]+$/;
 var SAFE_HTTP_URL_RX = /^https?:\/\/[0-9A-Za-z.:\[\]-]+$/;
 var MAX_FLOOR_DEPTH = 6;
@@ -254,14 +254,50 @@ function rectsOverlap(a, b) {
 	return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
+function isRealIpv4(ip) {
+	return matcher.isValidIpv4(ip);
+}
+
+function displayIp(ip) {
+	return isRealIpv4(ip) ? String(ip).trim() : '—';
+}
+
+function formatInspectorSub(node, resolved) {
+	var imgLabel = (!resolved.isOverride && resolved.matchedBy === 'fallback')
+		? 'Hình dự phòng'
+		: (resolved.short || 'Router');
+	var showSoc = !resolved.isOverride && resolved.socVerified === true && !!resolved.chipset;
+	return displayIp(node.ip)
+		+ (node.mac ? (' · ' + node.mac) : '')
+		+ ' · Hình: ' + imgLabel
+		+ (resolved.isOverride ? ' (đã ghim)' : '')
+		+ (showSoc ? (' · SoC: ' + resolved.chipset) : '');
+}
+
+function formatVitalsCpuTemp(v) {
+	if (!v) return '— · —';
+	var cpu = (typeof v.cpu_pct === 'number') ? (v.cpu_pct + '%') : '—';
+	var temp = (Number(v.temp_c || 0) > 0) ? (v.temp_c + '°C') : '—';
+	return cpu + ' · ' + temp;
+}
+
+function formatVitalsRamOffload(v) {
+	if (!v) return '— · —';
+	var ram = (Number(v.mem_avail_mb || 0) > 0) ? (v.mem_avail_mb + ' MB') : '—';
+	var off = v.offload ? String(v.offload) : '—';
+	return ram + ' · ' + off;
+}
+
 function normalizeTopology(st, fleetVitals) {
 	var vitalsMap = (fleetVitals && typeof fleetVitals === 'object') ? fleetVitals : {};
 	if (!st || st.success === false) return { nodes: [], edges: [], floors: [] };
 
 	var role = st.role || 'searching_node';
 	var peers = Array.isArray(st.peers) ? st.peers : [];
-	var currentIp = String(st.local_ip || '192.168.1.1');
-	var masterIp = String(st.master_ip || '192.168.1.1');
+	var rawLocalIp = isRealIpv4(st.local_ip) ? String(st.local_ip).trim() : '';
+	var rawMasterIp = isRealIpv4(st.master_ip) ? String(st.master_ip).trim() : '';
+	var currentIp = rawLocalIp || '__local__';
+	var masterIp = rawMasterIp || (role === 'node' ? '__master__' : currentIp);
 	var isSearching = !!st.searching;
 	var isR1Tunnel = !!st.r1_lan_tunnel_active;
 	var isEnabled = (!!st.enabled && !st.auto_idle && role !== 'standalone') || isR1Tunnel;
@@ -454,8 +490,8 @@ function getOverrideKeyForNode(node) {
 		var cm = matcher.isValidGlobalUnicastMac(node.mac);
 		if (cm) return 'mac:' + cm;
 	}
-	if (node && node.ip && /^\d{1,3}(\.\d{1,3}){3}$/.test(String(node.ip))) {
-		return 'ip:' + node.ip;
+	if (node && isRealIpv4(node.ip)) {
+		return 'ip:' + String(node.ip).trim();
 	}
 	return '';
 }
@@ -801,7 +837,7 @@ function createController(opts) {
 			var cm = matcher.isValidGlobalUnicastMac(node.mac);
 			if (cm) macKey = 'mac:' + cm;
 		}
-		var ipKey = (node && node.ip) ? ('ip:' + node.ip) : '';
+		var ipKey = (node && isRealIpv4(node.ip)) ? ('ip:' + String(node.ip).trim()) : '';
 		var matchedKey = '';
 		if (macKey && overridesMap[macKey]) matchedKey = macKey;
 		else if (ipKey && overridesMap[ipKey]) matchedKey = ipKey;
@@ -822,8 +858,8 @@ function createController(opts) {
 						title: devices[i].title || devices[i].id,
 						short: devices[i].short || devices[i].id,
 						category: devices[i].category || 'mesh',
-						chipset: devices[i].chipset || 'OpenWrt',
-						accel: devices[i].accel || '',
+						chipset: devices[i].chipset || '',
+						socVerified: false,
 						matchedBy: 'manual_override',
 						needsAutoFetch: false,
 						discoveryModel: ''
@@ -841,8 +877,8 @@ function createController(opts) {
 				title: customMeta[ov.id].model || ov.id,
 				short: customMeta[ov.id].model || ov.id,
 				category: 'custom',
-				chipset: 'AUTO Cache',
-				accel: '',
+				chipset: '',
+				socVerified: false,
 				matchedBy: 'manual_override',
 				needsAutoFetch: false,
 				discoveryModel: ''
@@ -988,6 +1024,11 @@ function createController(opts) {
 	function renderClientsIntoBox(clientsBox, ip, det) {
 		if (!clientsBox) return;
 		clearEl(clientsBox);
+		if (!isRealIpv4(ip)) {
+			clientsBox.appendChild(E('div', { style: 'font-size:11px;font-weight:800;color:#e2e8f0;margin-bottom:4px;' }, ['📱 Thiết bị kết nối']));
+			clientsBox.appendChild(E('div', { style: 'font-size:11px;color:#94a3b8;' }, 'Chưa có IP thực của Node để tra cứu client.'));
+			return;
+		}
 		var groups = (det && Array.isArray(det.node_hosts)) ? det.node_hosts : [];
 		var found = null;
 		for (var gi = 0; gi < groups.length; gi++) {
@@ -1023,11 +1064,11 @@ function createController(opts) {
 		var v = node.vitals || {};
 		var metrics = parseSignalMetrics(node.signal, node.tq);
 		insRefs.titleEl.textContent = node.model + ' — ' + node.roleText;
-		insRefs.subEl.textContent = node.ip + (node.mac ? (' · ' + node.mac) : '') + ' · Hình: ' + resolved.short + (resolved.isOverride ? ' (đã ghim)' : '');
-		insRefs.cpuEl.textContent = (typeof v.cpu_pct === 'number' ? (v.cpu_pct + '%') : '—') + ' · ' + (v.temp_c ? (v.temp_c + '°C') : '—');
-		insRefs.ramEl.textContent = (v.mem_avail_mb ? (v.mem_avail_mb + ' MB') : '—') + ' · ' + (v.offload || 'CPU');
+		insRefs.subEl.textContent = formatInspectorSub(node, resolved);
+		insRefs.cpuEl.textContent = formatVitalsCpuTemp(node.vitals);
+		insRefs.ramEl.textContent = formatVitalsRamOffload(node.vitals);
 		insRefs.upEl.textContent = formatUptime(v.uptime_s);
-		insRefs.bhEl.textContent = node.isPrimary ? 'Router Chính' : ((metrics.badge || node.signal || 'Chưa đo') + (metrics.tq > 0 ? (' · TQ ' + metrics.tq) : ''));
+		insRefs.bhEl.textContent = node.isPrimary ? 'Router Chính' : ((metrics.badge || node.signal || '—') + (metrics.tq > 0 ? (' · TQ ' + metrics.tq) : ''));
 		if (rpc.getDetails && (!detailsCache || (Date.now() - detailsCacheTs) >= DETAILS_CACHE_MS) && !detailsInflight) {
 			var myTok = inspectorToken;
 			var myIp = node.ip;
@@ -1139,7 +1180,7 @@ function createController(opts) {
 
 		var titleEl = E('div', { style: 'font-size:14px;font-weight:900;color:#f8fafc;' }, [node.model + ' — ' + node.roleText]);
 		var subEl = E('div', { style: 'font-size:11px;color:#7dd3fc;font-family:monospace;margin-top:2px;' }, [
-			node.ip + (node.mac ? (' · ' + node.mac) : '') + ' · Hình: ' + resolved.short + (resolved.isOverride ? ' (đã ghim)' : '')
+			formatInspectorSub(node, resolved)
 		]);
 		var msgEl = E('div', { class: 'dd-m3d-ins-msg', style: 'display:none;margin-top:8px;padding:6px 10px;border-radius:8px;border:1px solid rgba(248,113,113,0.45);font-size:11px;font-weight:700;' });
 
@@ -1149,10 +1190,10 @@ function createController(opts) {
 		]));
 		inspectorEl.appendChild(msgEl);
 
-		var cpuEl = E('div', { class: 'dd-m3d-stat-v' }, [(typeof v.cpu_pct === 'number' ? (v.cpu_pct + '%') : '—') + ' · ' + (v.temp_c ? (v.temp_c + '°C') : '—')]);
-		var ramEl = E('div', { class: 'dd-m3d-stat-v' }, [(v.mem_avail_mb ? (v.mem_avail_mb + ' MB') : '—') + ' · ' + (v.offload || 'CPU')]);
+		var cpuEl = E('div', { class: 'dd-m3d-stat-v' }, [formatVitalsCpuTemp(node.vitals)]);
+		var ramEl = E('div', { class: 'dd-m3d-stat-v' }, [formatVitalsRamOffload(node.vitals)]);
 		var upEl = E('div', { class: 'dd-m3d-stat-v' }, [formatUptime(v.uptime_s)]);
-		var bhEl = E('div', { class: 'dd-m3d-stat-v' }, [node.isPrimary ? 'Router Chính' : ((metrics.badge || node.signal || 'Chưa đo') + (metrics.tq > 0 ? (' · TQ ' + metrics.tq) : ''))]);
+		var bhEl = E('div', { class: 'dd-m3d-stat-v' }, [node.isPrimary ? 'Router Chính' : ((metrics.badge || node.signal || '—') + (metrics.tq > 0 ? (' · TQ ' + metrics.tq) : ''))]);
 
 		inspectorEl.appendChild(E('div', { class: 'dd-m3d-ins-grid' }, [
 			E('div', { class: 'dd-m3d-stat' }, [E('div', { class: 'dd-m3d-stat-k' }, 'CPU / Nhiệt'), cpuEl]),
@@ -1510,9 +1551,9 @@ function createController(opts) {
 		if (!v) return '';
 		var parts = [];
 		if (typeof v.cpu_pct === 'number') parts.push('CPU ' + v.cpu_pct + '%');
-		if (v.temp_c) parts.push(v.temp_c + '°C');
-		if (v.mem_avail_mb) parts.push(v.mem_avail_mb + 'MB');
-		parts.push(v.offload || 'CPU');
+		if (Number(v.temp_c || 0) > 0) parts.push(v.temp_c + '°C');
+		if (Number(v.mem_avail_mb || 0) > 0) parts.push(v.mem_avail_mb + 'MB');
+		if (v.offload) parts.push(String(v.offload));
 		return parts.join(' · ');
 	}
 
@@ -1553,7 +1594,8 @@ function createController(opts) {
 		if (selectedIp === node.ip) fullCls.push('is-selected');
 
 		var img = E('img', { class: 'dd-m3d-img', alt: node.model || 'Router', style: 'display: none;' });
-		var ph = E('div', { class: 'dd-m3d-img-ph' }, [resolved.short || 'Router']);
+		var phLabel = (!resolved.isOverride && resolved.matchedBy === 'fallback') ? (node.model || 'Router') : (resolved.short || 'Router');
+		var ph = E('div', { class: 'dd-m3d-img-ph' }, [phLabel]);
 		var pedestalChildren = [E('div', { class: 'dd-m3d-ring' }), ph, img];
 		if (node.isSearching) pedestalChildren.push(E('div', { class: 'dd-m3d-pulse' }));
 		var pedestal = E('div', {
@@ -1562,10 +1604,11 @@ function createController(opts) {
 			click: function() { openInspector(node.ip); }
 		}, pedestalChildren);
 
-		var safeUrl = (!node.isCurrent && node.ip && SAFE_HTTP_URL_RX.test('http://' + node.ip)) ? ('http://' + node.ip) : '';
+		var realIp = isRealIpv4(node.ip) ? node.ip : '';
+		var safeUrl = (!node.isCurrent && realIp && SAFE_HTTP_URL_RX.test('http://' + realIp)) ? ('http://' + realIp) : '';
 		var ipEl = safeUrl
-			? E('a', { class: 'dd-m3d-ip', href: safeUrl, target: '_blank', rel: 'noopener noreferrer' }, [node.ip + ' ↗'])
-			: E('div', { class: 'dd-m3d-ip' }, [node.ip || '']);
+			? E('a', { class: 'dd-m3d-ip', href: safeUrl, target: '_blank', rel: 'noopener noreferrer' }, [realIp + ' ↗'])
+			: E('div', { class: 'dd-m3d-ip' }, [displayIp(node.ip)]);
 
 		var sigMetrics = parseSignalMetrics(node.signal, node.tq);
 		var sigText = node.signal
@@ -1620,18 +1663,18 @@ function createController(opts) {
 				click: function() { openInspector(node.ip); }
 			}, ['🔍'])
 		];
-		if (onNodeAction) {
+		if (onNodeAction && realIp) {
 			actionBtns.push(E('button', {
 				type: 'button', class: 'dd-m3d-btn',
 				title: 'Nháy đèn LED 15 giây để nhận diện vị trí router',
-				click: function() { onNodeAction(node.ip, 'locate_led'); }
+				click: function() { onNodeAction(realIp, 'locate_led'); }
 			}, ['💡 Đèn']));
-			if (!node.isPrimary && node.ip) {
+			if (!node.isPrimary) {
 				actionBtns.push(E('button', {
 					type: 'button', class: 'dd-m3d-btn is-danger',
 					title: 'Khởi động lại riêng Node phụ này',
 					click: function() {
-						if (confirm('Khởi động lại Node phụ ' + node.ip + '?')) onNodeAction(node.ip, 'reboot');
+						if (confirm('Khởi động lại Node phụ ' + realIp + '?')) onNodeAction(realIp, 'reboot');
 					}
 				}, ['🔄']));
 			}
@@ -1810,8 +1853,24 @@ function createController(opts) {
 		}
 	}
 
+	function notifyResize() {
+		if (!active || destroyed) return;
+		var aw = (scrollerEl && scrollerEl.clientWidth) ? (scrollerEl.clientWidth - 28) : 680;
+		var maxR = 1;
+		if (lastState) {
+			var tp = normalizeTopology(lastState, lastVitals);
+			for (var i = 0; i < tp.floors.length; i++) {
+				if (tp.floors[i].length > maxR) maxR = tp.floors[i].length;
+			}
+		}
+		sceneNatW = Math.max(680, maxR * 218 + 40, aw);
+		sceneEl.style.minWidth = sceneNatW + 'px';
+		sceneEl.style.width = sceneNatW + 'px';
+		applyZoom(zoomScale);
+	}
+
 	function onWindowResize() {
-		if (active && !destroyed) recomputeEdgesAndSize();
+		notifyResize();
 	}
 
 	if (typeof document !== 'undefined' && document.addEventListener) {
@@ -1875,6 +1934,7 @@ function createController(opts) {
 		openInspector: openInspector,
 		closeInspector: closeInspector,
 		applyZoom: applyZoom,
+		notifyResize: notifyResize,
 		toggleFullscreen: toggleFullscreen,
 		getEdgeGeoms: function() { return edgeGeoms.slice(); },
 		getOverrideKeyForNode: getOverrideKeyForNode,

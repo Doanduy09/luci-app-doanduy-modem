@@ -7289,11 +7289,11 @@ const routersDir = path.join(resDir, 'routers');
 const manifestPath = path.join(routersDir, 'manifest.json');
 const manifestRaw = fs.readFileSync(manifestPath);
 assert.equal(manifestRaw.includes(0x0d), false, 'CR byte found in manifest.json');
-assert.ok(manifestRaw.length <= 110 * 1024, 'manifest.json too large: ' + manifestRaw.length);
+assert.ok(manifestRaw.length <= 240 * 1024, 'manifest.json must stay < 262144B Lua cap: ' + manifestRaw.length);
 const manifest = JSON.parse(manifestRaw.toString('utf8'));
 
-// 4.1 Verify all 210..240 WebP ASCII LF JSON assets + unique SHA256 + budgets
-assert.ok(manifest.devices.length >= 210 && manifest.devices.length <= 240, 'Expected 210..240 devices in manifest.json, got ' + manifest.devices.length);
+// 4.1 Verify all 340..400 WebP ASCII LF JSON assets + unique SHA256 + budgets
+assert.ok(manifest.devices.length >= 340 && manifest.devices.length <= 400, 'Expected 340..400 devices in manifest.json, got ' + manifest.devices.length);
 let totalBytes = 0;
 let rawWebpBytes = 0;
 const kwMap = new Map();
@@ -7315,14 +7315,21 @@ for (const dev of manifest.devices) {
   shaSet.add(sh);
   rawWebpBytes += bin.length;
   assert.ok(doc.w >= 16 && doc.w <= 384 && doc.h >= 16 && doc.h <= 384, 'Bad dims in ' + dev.asset);
+  assert.equal(dev.accel, undefined, 'Fabricated static accel field must be absent in ' + dev.id);
+  assert.equal(dev.antennas, undefined, 'Unverified static antennas field must be absent in ' + dev.id);
+  assert.equal(typeof dev.chipset, 'string', 'chipset must be a string in ' + dev.id);
+  if (dev.chipset) {
+    assert.ok(!/wi-fi|mesh|tri-band|quad-band|auto|openwrt|cylinder|outdoor|antenna|cube|router|10g|2\.5g|ax\d{4}|ac\d{4}|be\d{4,5}|·|poe|usb|softrouter|flowoffload|aura|rgb|pocket|travel|isp/i.test(dev.chipset), 'Banned marketing/bogus token in chipset for ' + dev.id + ': ' + dev.chipset);
+    assert.ok(!/^(arm64|x86_64|mips|aarch64)$/i.test(dev.chipset), 'Generic CPU arch must never be used as chipset in ' + dev.id + ': ' + dev.chipset);
+  }
   for (const kw of dev.match_keywords || []) {
     const kl = kw.toLowerCase().trim();
     assert.ok(!kwMap.has(kl), 'Duplicate keyword: ' + kl + ' in ' + kwMap.get(kl) + ' and ' + dev.id);
     kwMap.set(kl, dev.id);
   }
 }
-assert.ok(rawWebpBytes <= 1250 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
-assert.ok(totalBytes <= 1650 * 1024, 'ASCII JSON total too large: ' + totalBytes);
+assert.ok(rawWebpBytes <= 2400 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
+assert.ok(totalBytes <= 3300 * 1024, 'ASCII JSON total too large: ' + totalBytes);
 
 // Helper to load LuCI baseclass module in Node VM
 function loadLuciMod(relPath, deps) {
@@ -7339,11 +7346,33 @@ function loadLuciMod(relPath, deps) {
 const matcher = loadLuciMod(path.join(resDir, 'mesh_router_matcher.js'));
 const cutout = loadLuciMod(path.join(resDir, 'mesh_cutout.js'));
 
-// 4.2 Matcher: 90/90 self-match + WAX202/WAX206 + Anh Duy 6 routers + randomized MAC + remote master
+// 4.2 Matcher: 215/215 self-match + primary-source ground truths + negative alias checks
+const byId = Object.fromEntries(manifest.devices.map((d) => [d.id, d]));
+assert.equal(byId.jdcloud_arthur.chipset, 'Qualcomm IPQ6000');
+assert.equal(byId.jdcloud_luban.chipset, 'MediaTek MT7621AT');
+assert.equal(byId.zyxel_nwa50ax.chipset, 'MediaTek MT7621AT');
+assert.equal(byId.zyxel_nr7101.chipset, 'MediaTek MT7621AT');
+assert.equal(byId.dasan_h660gm.chipset, 'EcoNet EN7528');
+assert.equal(byId.tplink_archer_be800.chipset, 'Qualcomm IPQ9574');
+assert.equal(byId.tplink_deco_xe75.chipset, '', 'Deco XE75 Pro must not reuse non-Pro XE75 SoC');
+assert.equal(byId.tplink_eap650.chipset, '', 'Indoor EAP650 must not reuse Outdoor IPQ5018');
+assert.equal(byId.tplink_deco_x50.chipset, '', 'Deco X50 must not reuse X50-PoE v2 SoC');
+assert.ok(!/realtek/i.test(byId.nokia_g2425g.chipset));
+assert.ok(!/mediatek/i.test(byId.vnpt_ew12s.chipset));
+
 for (const dev of manifest.devices) {
   const r = matcher.resolveRouter({ model: dev.title }, manifest, {});
   assert.equal(r.id, dev.id, 'Self-match failed for ' + dev.id + ' (got ' + r.id + ')');
 }
+assert.equal(matcher.resolveRouter({ model: 'JDCloud RE-SS-01' }, manifest, {}).id, 'jdcloud_arthur');
+assert.equal(matcher.resolveRouter({ model: 'JDCloud Arthur' }, manifest, {}).id, 'jdcloud_arthur');
+assert.equal(matcher.resolveRouter({ model: 'JDCloud RE-CP-02' }, manifest, {}).id, 'jdcloud_luban');
+assert.equal(matcher.resolveRouter({ model: 'JDCloud Luban' }, manifest, {}).id, 'jdcloud_luban');
+assert.equal(matcher.resolveRouter({ board_name: 'nr3053' }, manifest, {}).matchedBy, 'board_exact');
+assert.equal(matcher.resolveRouter({ board_name: 'sdmc_nr3053' }, manifest, {}).matchedBy, 'board_name');
+assert.equal(matcher.resolveRouter({ model: 'TP-Link EAP670' }, manifest, {}).matchedBy, 'fallback', 'EAP670 must not match EAP650');
+assert.equal(matcher.resolveRouter({ model: 'Ubiquiti U6-LR' }, manifest, {}).matchedBy, 'fallback', 'U6-LR must not match U6-Pro');
+assert.equal(matcher.resolveRouter({ model: 'Teltonika RUT956' }, manifest, {}).matchedBy, 'fallback', 'RUT956 must not match RUT955');
 assert.equal(matcher.resolveRouter({ model: 'NETGEAR WAX202' }, manifest, {}).id, 'netgear_wax202');
 assert.equal(matcher.resolveRouter({ model: 'NETGEAR WAX206' }, manifest, {}).id, 'netgear_wax206');
 assert.equal(matcher.resolveRouter({ model: 'JDCloud RE-CS-02' }, manifest, {}).id, 'jdcloud_athena');
@@ -7352,8 +7381,21 @@ assert.equal(matcher.resolveRouter({ model: 'SDMC NR3053' }, manifest, {}).id, '
 assert.equal(matcher.resolveRouter({ model: 'ASUS TUF-AX4200' }, manifest, {}).id, 'asus_tuf_ax4200');
 assert.equal(matcher.resolveRouter({ model: 'ASUS TUF-AX6000' }, manifest, {}).id, 'asus_tuf_ax6000');
 assert.equal(matcher.resolveRouter({ model: 'Unknown XYZ-9999', mac: '02:11:22:33:44:55' }, manifest, {}).matchedBy, 'fallback', 'LA/random MAC must be skipped');
+assert.equal(matcher.resolveRouter({ model: 'Unknown XYZ-9999' }, manifest, {}).chipset, '', 'Fallback must never invent chipset');
+// Duydoan-IPQ-MDT DTS ground-truth & cross-model negative checks
+assert.equal(matcher.resolveRouter({ board_name: 'viettel,nr3053' }, manifest, {}).id, 'sdmc_nr3053');
+assert.equal(matcher.resolveRouter({ board_name: 'wirelesstag,zx7981pd' }, manifest, {}).id, 'wt_zx7981pd');
+assert.equal(matcher.resolveRouter({ board_name: 'xiaomi,be7000' }, manifest, {}).id, 'xiaomi_be7000');
+assert.equal(matcher.resolveRouter({ board_name: 'glinet,gl-be6500' }, manifest, {}).id, 'gl_inet_gl_be6500');
+assert.equal(matcher.resolveRouter({ board_name: 'jdcloud,re-cs-06' }, manifest, {}).id, 'jdcloud_be6500');
+assert.notEqual(matcher.resolveRouter({ board_name: 'friendlyarm,nanopi-m5' }, manifest, {}).id, 'netgear_m6', 'NanoPi M5 must not match Netgear M6');
+assert.notEqual(matcher.resolveRouter({ board_name: 'asus,zenwifi-bt8' }, manifest, {}).id, 'asus_zenwifi_xt8', 'ZenWiFi BT8 must not match ZenWiFi XT8');
+assert.notEqual(matcher.resolveRouter({ board_name: 'asus,zenwifi-xt9' }, manifest, {}).id, 'asus_zenwifi_xt8', 'ZenWiFi XT9 must not match ZenWiFi XT8');
+assert.notEqual(matcher.resolveRouter({ board_name: 'asus,zenwifi-et8' }, manifest, {}).id, 'asus_zenwifi_xt8', 'ZenWiFi ET8 must not match ZenWiFi XT8');
+assert.notEqual(matcher.resolveRouter({ board_name: 'zte,zxhn-f7615v2' }, manifest, {}).id, 'zte_h196a', 'ZTE F7615v2 must not match H196A');
 assert.equal(matcher.resolveRouter({ model: 'Router Chính', isRemoteMaster: true }, manifest, {}).needsAutoFetch, false, 'Generic remote master must not auto-fetch');
 assert.equal(matcher.resolveRouter({ model: 'My Custom Brand X9000' }, manifest, { my_custom_brand_x9000: { model: 'My Custom Brand X9000' } }).matchedBy, 'custom_cache');
+assert.equal(matcher.resolveRouter({ model: 'My Custom Brand X9000' }, manifest, { my_custom_brand_x9000: { model: 'My Custom Brand X9000' } }).chipset, '', 'Custom cache must never invent chipset');
 
 // 4.3 Cutout sanitizer & allowlist
 assert.equal(cutout.sanitizeModelForSearch('ASUS RT-BE88U 192.168.1.9 AA:BB:CC:DD:EE:FF'), 'ASUS RT-BE88U');
@@ -7761,7 +7803,167 @@ for (const sz of [1, 6, 12, 32]) {
   fullCtrl.openInspector('192.168.1.1');
   fullCtrl.closeInspector();
   assert.equal(findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-item')).length, 0);
+
+  // Zero-fabrication UI tests: missing IP, missing vitals, measured CPU 0%, fallback label, no SoC on non-exact match
+  fullCtrl.update({ success: true, role: 'controller', local_ip: '', master_ip: '', board_model: 'Unknown Custom Box 999', peers: [] }, {});
+  const noIpText = textOf(fullCtrl.element);
+  assert.ok(!noIpText.includes('192.168.1.1'), 'Missing local_ip must not fabricate 192.168.1.1');
+  assert.ok(!noIpText.includes('__local__'), 'Internal __local__ key must never leak to UI');
+  fullCtrl.openInspector('__local__');
+  const zfText = textOf(fullCtrl.element);
+  assert.ok(zfText.includes('Hình dự phòng'), 'Fallback node must display Hình dự phòng');
+  assert.ok(!zfText.includes('SDMC NR3053'), 'Fallback node must not claim fallback model name');
+  assert.ok(!zfText.includes('SoC:'), 'Fallback node must not show SoC');
+  assert.ok(zfText.includes('— · —'), 'Missing vitals must render — · —');
+  assert.ok(!zfText.includes('OpenWrt'), 'Must not invent OpenWrt chipset');
+  // Real measured cpu_pct === 0 must be displayed honestly as 0% (not replaced by —)
+  fullCtrl.update({ success: true, role: 'controller', local_ip: '192.168.5.1', master_ip: '192.168.5.1', board_model: 'SDMC NR3053', peers: [] }, { '192.168.5.1': { cpu_pct: 0, temp_c: 0, mem_avail_mb: 0, offload: '' } });
+  fullCtrl.openInspector('192.168.5.1');
+  const zeroCpuText = textOf(fullCtrl.element);
+  assert.ok(zeroCpuText.includes('0% · —'), 'Measured CPU 0% must display honestly as 0% · —');
+  assert.ok(!zeroCpuText.includes('MB · CPU'), 'Empty offload must not fabricate CPU offload');
+  // Exact match with verified SoC displays SoC; non-exact boundary/override/revision-qualified matches hide SoC
+  fullCtrl.update({ success: true, role: 'controller', local_ip: '192.168.5.2', master_ip: '192.168.5.2', board_model: 'JDCloud RE-SS-01', peers: [] }, {});
+  fullCtrl.openInspector('192.168.5.2');
+  assert.ok(textOf(fullCtrl.element).includes('SoC: Qualcomm IPQ6000'), 'Exact model match should display verified SoC');
+  fullCtrl.update({ success: true, role: 'controller', local_ip: '192.168.5.3', master_ip: '192.168.5.3', board_model: 'Custom JDCloud RE-SS-01 Mod', peers: [] }, {});
+  fullCtrl.openInspector('192.168.5.3');
+  assert.ok(!textOf(fullCtrl.element).includes('SoC:'), 'Non-exact boundary match must not display SoC');
+  // Revision-qualified single-SoC string (e.g. EC220-G5 (v2)) and multi-rev (MR80X v2/v3) must hide SoC
+  for (const revModel of ['TP-Link EC220-G5', 'Mercusys MR80X']) {
+    const rm = matcher.resolveRouter({ model: revModel }, manifest, {});
+    assert.equal(rm.socVerified, false, revModel + ' must not set socVerified=true without confirmed hardware revision');
+    fullCtrl.update({ success: true, role: 'controller', local_ip: '192.168.5.4', master_ip: '192.168.5.4', board_model: revModel, peers: [] }, {});
+    fullCtrl.openInspector('192.168.5.4');
+    assert.ok(!textOf(fullCtrl.element).includes('SoC:'), revModel + ' must not render unverified SoC in Inspector');
+  }
+  // Exact-alias speed-tier, ambiguous short-label, and cross-model negative matrix
+  for (const badAlias of ['AX4200', 'AX6600', 'AX1800 Pro', 'AX3600', 'AX9000', 'BE800', 'BE6500', 'EAP225', 'EAP610', 'BPI-R3-Mini', 'Brume', 'Beryl', 'EC220', 'MR70X', 'Puli']) {
+    const br = matcher.resolveRouter({ model: badAlias }, manifest, {});
+    assert.equal(br.socVerified, false, badAlias + ' must never set socVerified=true');
+    if (badAlias === 'Brume' || badAlias === 'Beryl') assert.notEqual(br.id, 'glinet_mt3000', badAlias + ' must not match glinet_mt3000');
+    if (badAlias === 'MR70X') assert.notEqual(br.id, 'mercusys_mr80x', 'MR70X must not match mercusys_mr80x');
+    if (badAlias === 'Puli') assert.notEqual(br.id, 'glinet_x3000', 'Puli must not match glinet_x3000');
+    if (badAlias === 'EAP225') assert.notEqual(br.id, 'tplink_eap225', 'Indoor EAP225 must not match Outdoor EAP225');
+    if (badAlias === 'EAP610') assert.notEqual(br.id, 'tplink_eap610', 'Indoor EAP610 must not match Outdoor EAP610');
+    if (badAlias === 'BPI-R3-Mini') assert.notEqual(br.id, 'bananapi_bpir3', 'BPI-R3-Mini must not match standard BPI-R3');
+    fullCtrl.update({ success: true, role: 'controller', local_ip: '192.168.5.5', master_ip: '192.168.5.5', board_model: badAlias, peers: [] }, {});
+    fullCtrl.openInspector('192.168.5.5');
+    assert.ok(!textOf(fullCtrl.element).includes('SoC:'), badAlias + ' must never display SoC in Inspector');
+  }
+  // Positive single-SoC unambiguous exact matches
+  for (const [goodModel, expId] of [['JDCloud RE-SS-01', 'jdcloud_arthur'], ['ASUS TUF-AX4200', 'asus_tuf_ax4200'], ['GL.iNet Beryl AX (GL-MT3000)', 'glinet_mt3000']]) {
+    const gr = matcher.resolveRouter({ model: goodModel }, manifest, {});
+    assert.equal(gr.id, expId, goodModel + ' must match ' + expId);
+    assert.equal(gr.socVerified, true, goodModel + ' must set socVerified=true');
+  }
+  // OUI / name / manual_override must never set socVerified=true
+  assert.equal(matcher.resolveRouter({ model: 'Unknown Box', name: 'JDCloud RE-SS-01' }, manifest, {}).socVerified, false);
+  // Strict IPv4 validation
+  assert.equal(matcher.isValidIpv4('192.168.1.10'), true);
+  assert.equal(matcher.isValidIpv4('999.999.999.999'), false);
+  assert.equal(matcher.isValidIpv4('192.168.001.01'), false);
+  assert.equal(matcher.isValidIpv4('__local__'), false);
+  assert.equal(m3dFull.getOverrideKeyForNode({ ip: '999.999.999.999' }), '');
+  assert.equal(m3dFull.getOverrideKeyForNode({ ip: '192.168.001.01' }), '');
+  assert.equal(m3dFull.getOverrideKeyForNode({ ip: '__local__' }), '');
+  assert.equal(m3dFull.getOverrideKeyForNode({ ip: '192.168.1.10' }), 'ip:192.168.1.10');
   fullCtrl.destroy();
+
+  // 4.4e 2D tab_mesh.js regression: zero-fabrication missing IP + responsive auto-fullscreen + balanced Exit / ESC + immediate hide/unmount cleanup
+  const tabBodyClasses = new Set();
+  const tabDocListeners = Object.create(null);
+  let tabInDom = true;
+  const tabBody = Object.assign(makeEl('body'), {
+    contains: () => tabInDom,
+    classList: { toggle: (c, on) => on ? tabBodyClasses.add(c) : tabBodyClasses.delete(c), contains: (c) => tabBodyClasses.has(c) }
+  });
+  const tabDoc = {
+    hidden: false, head: makeEl('head'), body: tabBody, getElementById: () => null, createElement: makeEl,
+    addEventListener: (ev, fn) => { (tabDocListeners[ev] = tabDocListeners[ev] || []).push(fn); },
+    removeEventListener: (ev, fn) => { if (tabDocListeners[ev]) tabDocListeners[ev] = tabDocListeners[ev].filter((f) => f !== fn); },
+  };
+  let mockStatusPayload = { success: true, role: 'controller', local_ip: '', master_ip: '', board_model: 'JDCloud RE-SS-01', peers: [] };
+  const tabIntervals = [];
+  const clearedIntervals = [];
+  const mockObservers = [];
+  class MockMutationObserver {
+    constructor(cb) { this.cb = cb; this.target = null; this.disconnected = false; mockObservers.push(this); }
+    observe(target, opts) { this.target = target; this.opts = opts; }
+    disconnect() { this.disconnected = true; }
+  }
+  const m3dActiveEvents = [];
+  let m3dDestroyed = false;
+  const tabMeshMod = loadLuciMod(path.join(resDir, 'tab_mesh.js'), {
+    matcher,
+    mesh3d: { createController: () => ({ setActive(on) { m3dActiveEvents.push(!!on); }, update() {}, notifyResize() {}, destroy() { m3dDestroyed = true; } }) },
+    rpc: {
+      declare: (def) => (..._args) => {
+        if (def.method === 'status') return Promise.resolve(mockStatusPayload);
+        if (def.method === 'getVitals') return Promise.resolve({ nodes: [] });
+        return Promise.resolve({ success: true });
+      }
+    },
+    ui: { addNotification: () => {} },
+    E: makeEl,
+    document: tabDoc,
+    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    MutationObserver: MockMutationObserver,
+    confirm: () => true,
+    setInterval: (fn) => { tabIntervals.push(fn); return tabIntervals.length; },
+    clearInterval: (id) => { clearedIntervals.push(id); },
+    setTimeout: () => 0,
+    requestAnimationFrame: (fn) => { fn(); return 0; },
+  });
+  const tabPane = tabMeshMod.renderPane({});
+  const mockParent = makeEl('div');
+  tabPane.parentNode = mockParent;
+  tabPane.style.display = 'block';
+  await tabPane._onShow();
+  await new Promise((r) => setTimeout(r, 15));
+  const meshShell = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-pane-shell'))[0];
+  assert.ok(meshShell && hasCls(meshShell, 'is-fullscreen'), 'Entering Mesh tab must open fullscreen overlay');
+  assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Fullscreen Mesh must lock background scroll');
+  const exitBtn = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-btn-fs'))[0];
+  assert.ok(exitBtn && textOf(exitBtn).includes('Thoát toàn màn hình'), 'Fullscreen Mesh must display Exit button');
+  const tree2dText = textOf(tabPane);
+  assert.ok(tree2dText.includes('JDCloud RE-SS-01') && tree2dText.includes('—'), '2D missing IP must render —');
+  assert.ok(!tree2dText.includes('192.168.1.1'), '2D missing local_ip must not fabricate 192.168.1.1');
+  assert.ok(!tree2dText.includes('__local__') && !tree2dText.includes('__master__'), '2D internal keys must never leak');
+  assert.equal(findAll(tabPane, (e) => e.tag === 'a' && String(e.attrs && e.attrs.href || '').startsWith('http://')).length, 0, 'Missing IP must produce no http:// link');
+  assert.equal(findAll(tabPane, (e) => e.tag === 'button' && textOf(e).includes('Đèn')).length, 0, 'Missing IP must produce no node action button');
+  exitBtn.attrs.click();
+  assert.ok(!hasCls(meshShell, 'is-fullscreen'), 'Clicking Exit must leave fullscreen');
+  assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'Exiting fullscreen must unlock body scroll');
+  assert.ok(textOf(exitBtn).includes('Toàn màn hình'), 'Inline mode button must switch to enter fullscreen');
+  exitBtn.attrs.click();
+  assert.ok(hasCls(meshShell, 'is-fullscreen'), 'Clicking enter button must re-enter fullscreen');
+  for (const fn of (tabDocListeners.keydown || [])) fn({ key: 'Escape' });
+  assert.ok(!hasCls(meshShell, 'is-fullscreen'), 'ESC must exit Mesh fullscreen');
+  assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'ESC exit must unlock body scroll');
+  // Immediate hide cleanup (without waiting for 5s poll timer)
+  await tabPane._onShow();
+  findAll(tabPane, (e) => e.tag === 'button' && textOf(e).includes('3D Thực Tế'))[0].attrs.click();
+  assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Re-opening Mesh must lock scroll');
+  const styleObs = mockObservers.find((o) => o.target === tabPane);
+  const mountObs = mockObservers.find((o) => o.target === tabBody);
+  assert.ok(styleObs && mountObs, 'Both style and body mount MutationObservers must be active');
+  assert.ok(mountObs.opts && mountObs.opts.childList === true && mountObs.opts.subtree === true, 'Mount observer must observe document.body subtree for ancestor removal');
+  tabPane.style.display = 'none';
+  styleObs.cb();
+  assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'Hiding Mesh tab must immediately unlock body scroll');
+  assert.equal(m3dActiveEvents[m3dActiveEvents.length - 1], false, 'Hiding Mesh tab must immediately deactivate 3D controller');
+  // Immediate unmount cleanup on ancestor removal (without waiting for 5s poll timer)
+  tabPane.style.display = 'block';
+  styleObs.cb();
+  assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Showing fullscreen Mesh tab again must restore scroll lock');
+  tabInDom = false;
+  mountObs.cb([{ type: 'childList', removedNodes: [mockParent] }]);
+  assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'Removing ancestor containing Mesh tab must immediately unlock body scroll');
+  assert.equal(m3dDestroyed, true, 'Unmounting Mesh tab must immediately destroy 3D controller');
+  assert.equal(clearedIntervals.length, 1, 'Unmounting Mesh tab must clear poll interval immediately');
+  assert.equal((tabDocListeners.keydown || []).length, 0, 'Unmounting Mesh tab must remove keydown listener immediately');
+  assert.equal(styleObs.disconnected && mountObs.disconnected, true, 'Both observers must disconnect on cleanup');
 })().catch((e) => { console.error(e); process.exit(1); });
 
 // 4.5 Check ACL parity & LF across new files

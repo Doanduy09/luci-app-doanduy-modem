@@ -14,9 +14,7 @@
       "title": "Android 5G USB Tether",
       "short": "Android 5G",
       "category": "mobile5g",
-      "chipset": "RNDIS / NCM Modem",
-      "accel": "USB3",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "android",
         "rndis",
@@ -36,12 +34,9 @@
       "title": "ASUS ROG GT-AX11000",
       "short": "GT-AX11000",
       "category": "gaming",
-      "chipset": "BCM4908 \u00b7 Tri-Band",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
-        "gt-ax11000",
-        "ax11000"
+        "gt-ax11000"
       ],
       "mac_prefixes": []
     },
@@ -51,9 +46,7 @@
       "title": "ASUS ROG GT-AXE11000",
       "short": "GT-AXE11000",
       "category": "flagship",
-      "chipset": "Wi-Fi 6E \u00b7 2.5G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "gt-axe11000",
         "axe11000"
@@ -66,9 +59,7 @@
       "title": "ASUS ROG GT-AXE16000",
       "short": "GT-AXE16000",
       "category": "flagship",
-      "chipset": "Quad-Band \u00b7 Dual 10G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "gt-axe16000",
         "axe16000"
@@ -80,9 +71,7 @@
       "title": "ASUS ROG Rapture GT-BE98",
       "short": "ROG GT-BE98",
       "category": "gaming",
-      "chipset": "BCM4916",
-      "accel": "HW",
-      "antennas": 8,
+      "chipset": "",
       "asset": "asus_gt_be98.json",
       "match_keywords": [
         "gt-be98",
@@ -95,9 +84,7 @@
       "title": "ASUS ROG GT-AX6000",
       "short": "GT-AX6000",
       "category": "gaming",
-      "chipset": "BCM4912 \u00b7 Dual 2.5G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "gt-ax6000",
         "rog-ax6000",
@@ -110,9 +97,7 @@
       "title": "ASUS RT-AC58U / RT-ACRH13",
       "short": "RT-AC58U",
       "category": "mesh",
-      "chipset": "IPQ4019",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "Qualcomm Atheros IPQ4018 (v1) / Qualcomm QCN5502 (v2)",
       "asset": "asus_rt_ac58u.json",
       "match_keywords": [
         "rt-ac58u",
@@ -125,9 +110,7 @@
       "title": "ASUS RT-AC68U",
       "short": "RT-AC68U",
       "category": "mesh",
-      "chipset": "BCM4708 \u00b7 AC1900",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "Broadcom BCM4708A0",
       "match_keywords": [
         "rt-ac68u",
         "ac68u"
@@ -140,9 +123,7 @@
       "title": "ASUS RT-AC86U",
       "short": "RT-AC86U",
       "category": "gaming",
-      "chipset": "BCM4906 \u00b7 AC2900",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ac86u",
         "ac86u"
@@ -155,9 +136,7 @@
       "title": "ASUS RT-AC88U",
       "short": "RT-AC88U",
       "category": "gaming",
-      "chipset": "BCM47094 \u00b7 8x LAN",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "Broadcom BCM4709C0KFEBG",
       "match_keywords": [
         "rt-ac88u",
         "ac88u"
@@ -170,9 +149,7 @@
       "title": "ASUS RT-AX3000",
       "short": "RT-AX3000",
       "category": "mesh",
-      "chipset": "BCM6750 \u00b7 AX3000",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax3000",
         "asus-ax3000"
@@ -184,9 +161,7 @@
       "title": "ASUS RT-AX53U / RT-AX1800U",
       "short": "RT-AX53U",
       "category": "mesh",
-      "chipset": "MT7621+MT7915",
-      "accel": "HW-Flow",
-      "antennas": 4,
+      "chipset": "MediaTek MT7621AT",
       "asset": "asus_rt_ax53u.json",
       "match_keywords": [
         "rt-ax53u",
@@ -200,9 +175,7 @@
       "title": "ASUS RT-AX57 / AX55",
       "short": "RT-AX57",
       "category": "mesh",
-      "chipset": "BCM6756 \u00b7 AX3000",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax57",
         "rt-ax55",
@@ -218,9 +191,7 @@
       "title": "ASUS RT-AX58U",
       "short": "RT-AX58U",
       "category": "mesh",
-      "chipset": "BCM6750 \u00b7 AX3000",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax58u",
         "ax58u"
@@ -232,9 +203,7 @@
       "title": "ASUS RT-AX59U",
       "short": "RT-AX59U",
       "category": "mesh",
-      "chipset": "MT7986",
-      "accel": "WED",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986AV",
       "asset": "asus_rt_ax59u.json",
       "match_keywords": [
         "rt-ax59u",
@@ -247,9 +216,7 @@
       "title": "ASUS RT-AX68U",
       "short": "RT-AX68U",
       "category": "mesh",
-      "chipset": "BCM4906 \u00b7 AX2700",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax68u",
         "ax68u"
@@ -262,9 +229,7 @@
       "title": "ASUS RT-AX82U",
       "short": "RT-AX82U",
       "category": "gaming",
-      "chipset": "BCM6750 \u00b7 AURA RGB",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax82u",
         "ax82u"
@@ -277,9 +242,7 @@
       "title": "ASUS RT-AX86U Pro",
       "short": "RT-AX86U",
       "category": "gaming",
-      "chipset": "BCM4912 \u00b7 AX5700",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax86u",
         "ax86u"
@@ -295,9 +258,7 @@
       "title": "ASUS RT-AX88U Pro",
       "short": "RT-AX88U",
       "category": "gaming",
-      "chipset": "BCM4912 \u00b7 Dual 2.5G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-ax88u",
         "ax88u"
@@ -311,9 +272,7 @@
       "title": "ASUS RT-AX89X 10G",
       "short": "RT-AX89X",
       "category": "gaming",
-      "chipset": "IPQ8078",
-      "accel": "NSS",
-      "antennas": 8,
+      "chipset": "Qualcomm IPQ8074A",
       "asset": "asus_rt_ax89x.json",
       "match_keywords": [
         "rt-ax89x",
@@ -325,9 +284,7 @@
       "title": "ASUS RT-BE58U (Wi-Fi 7)",
       "short": "RT-BE58U",
       "category": "gaming",
-      "chipset": "BCM6765",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "asus_rt_be58u.json",
       "match_keywords": [
         "rt-be58u",
@@ -340,9 +297,7 @@
       "title": "ASUS RT-BE88U (Wi-Fi 7)",
       "short": "RT-BE88U",
       "category": "flagship",
-      "chipset": "BCM4916 \u00b7 10G Wi-Fi 7",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rt-be88u",
         "be88u",
@@ -355,9 +310,7 @@
       "title": "ASUS RT-BE92U (Wi-Fi 7)",
       "short": "RT-BE92U",
       "category": "gaming",
-      "chipset": "BCM6766",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "asus_rt_be92u.json",
       "match_keywords": [
         "rt-be92u",
@@ -369,9 +322,7 @@
       "title": "ASUS RT-BE96U (Wi-Fi 7)",
       "short": "RT-BE96U",
       "category": "gaming",
-      "chipset": "BCM4916",
-      "accel": "HW",
-      "antennas": 8,
+      "chipset": "",
       "asset": "asus_rt_be96u.json",
       "match_keywords": [
         "rt-be96u",
@@ -383,9 +334,7 @@
       "title": "ASUS TUF-AX3000 V2",
       "short": "TUF-AX3000",
       "category": "gaming",
-      "chipset": "BCM6756",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "asus_tuf_ax3000.json",
       "match_keywords": [
         "tuf-ax3000",
@@ -398,13 +347,11 @@
       "title": "ASUS TUF-AX4200",
       "short": "TUF-AX4200",
       "category": "gaming",
-      "chipset": "MT7986A \u00b7 Filogic 830",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986AV",
       "match_keywords": [
         "tuf-ax4200",
         "tuf_ax4200",
-        "ax4200"
+        "asus,tuf-ax4200"
       ],
       "mac_prefixes": []
     },
@@ -414,13 +361,10 @@
       "title": "ASUS TUF-AX5400",
       "short": "TUF-AX5400",
       "category": "gaming",
-      "chipset": "BCM6750 \u00b7 AX5400",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "tuf-ax5400",
-        "tuf_ax5400",
-        "ax5400"
+        "tuf_ax5400"
       ],
       "mac_prefixes": []
     },
@@ -430,12 +374,11 @@
       "title": "ASUS TUF-AX6000",
       "short": "TUF-AX6000",
       "category": "gaming",
-      "chipset": "MT7986A \u00b7 Filogic 830",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986AV",
       "match_keywords": [
         "tuf-ax6000",
-        "tuf_ax6000"
+        "tuf_ax6000",
+        "asus,tuf-ax6000"
       ],
       "mac_prefixes": []
     },
@@ -444,9 +387,7 @@
       "title": "ASUS TUF Gaming BE3600",
       "short": "TUF-BE3600",
       "category": "gaming",
-      "chipset": "BCM6764L",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "asus_tuf_be3600.json",
       "match_keywords": [
         "tuf-be3600",
@@ -458,9 +399,7 @@
       "title": "ASUS ZenWiFi Pro ET12",
       "short": "ZenWiFi ET12",
       "category": "mesh",
-      "chipset": "BCM4912",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "asus_zenwifi_et12.json",
       "match_keywords": [
         "zenwifi et12",
@@ -473,9 +412,7 @@
       "title": "ASUS ZenWiFi XD6",
       "short": "ZenWiFi XD6",
       "category": "mesh",
-      "chipset": "BCM6750",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "asus_zenwifi_xd6.json",
       "match_keywords": [
         "zenwifi xd6",
@@ -488,29 +425,23 @@
       "title": "ASUS ZenWiFi XT8",
       "short": "ZenWiFi XT8",
       "category": "mesh",
-      "chipset": "Tri-Band Mesh \u00b7 2.5G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
-        "zenwifi",
         "xt8",
-        "xt9",
-        "et8"
+        "zenwifi xt8"
       ],
       "mac_prefixes": []
     },
     {
       "id": "bananapi_bpir3",
       "asset": "bananapi_bpir3.json",
-      "title": "Banana Pi BPI-R3 / BPI-R4",
+      "title": "Banana Pi BPI-R3",
       "short": "BPI-R3",
       "category": "flagship",
-      "chipset": "MT7986A \u00b7 Dual SFP+",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986A",
       "match_keywords": [
         "bpi-r3",
-        "bpi-r3-mini"
+        "bananapi,bpi-r3"
       ],
       "mac_prefixes": []
     },
@@ -519,14 +450,12 @@
       "title": "Banana Pi BPI-R4 (Wi-Fi 7)",
       "short": "BPI-R4",
       "category": "enterprise",
-      "chipset": "MT7988A",
-      "accel": "WED",
-      "antennas": 4,
+      "chipset": "MediaTek MT7988AV",
       "asset": "bananapi_bpir4.json",
       "match_keywords": [
         "bpi-r4",
         "bananapi bpi-r4",
-        "mt7988a"
+        "bananapi,bpi-r4"
       ]
     },
     {
@@ -534,9 +463,7 @@
       "title": "Buffalo WXR-5950AX12",
       "short": "WXR-5950AX12",
       "category": "gaming",
-      "chipset": "IPQ8074",
-      "accel": "NSS",
-      "antennas": 4,
+      "chipset": "Qualcomm IPQ8074A",
       "asset": "buffalo_wxr_5950ax12.json",
       "match_keywords": [
         "wxr-5950ax12",
@@ -546,18 +473,14 @@
     {
       "id": "cmcc_rax3000m",
       "asset": "cmcc_rax3000m.json",
-      "title": "CMCC RAX3000M / H3C NX30 Pro",
-      "short": "NX30 / RAX",
+      "title": "CMCC RAX3000M",
+      "short": "RAX3000M",
       "category": "mesh",
-      "chipset": "MT7981B \u00b7 AX3000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "match_keywords": [
         "rax3000m",
         "rax3000z",
-        "nx30",
-        "h3c",
-        "cmcc"
+        "cmcc,rax3000m"
       ],
       "mac_prefixes": []
     },
@@ -566,9 +489,7 @@
       "title": "Cudy LT18 4G+ Cat18",
       "short": "Cudy LT18",
       "category": "cpe5g",
-      "chipset": "MT7621",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "cudy_lt18.json",
       "match_keywords": [
         "cudy lt18",
@@ -581,9 +502,7 @@
       "title": "Cudy M3000 AX3000 Mesh",
       "short": "Cudy M3000",
       "category": "mesh",
-      "chipset": "MT7981B",
-      "accel": "WED",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981BA",
       "asset": "cudy_m3000.json",
       "match_keywords": [
         "cudy m3000"
@@ -594,30 +513,28 @@
       "title": "Cudy P5 AX3000 5G CPE",
       "short": "Cudy P5 5G",
       "category": "cpe5g",
-      "chipset": "MT7981+T750",
-      "accel": "WED",
-      "antennas": 4,
+      "chipset": "Qualcomm IPQ5018",
       "asset": "cudy_p5.json",
       "match_keywords": [
         "cudy p5",
-        "p5 5g"
+        "p5 5g",
+        "cudy,p5",
+        "cudy,p5-ubootmod"
       ]
     },
     {
       "id": "cudy_wr3000",
       "asset": "cudy_wr3000.json",
-      "title": "Cudy WR3000 / TR3000",
+      "title": "Cudy WR3000",
       "short": "Cudy WR3000",
       "category": "mesh",
-      "chipset": "MT7981B \u00b7 AX3000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981BA",
       "match_keywords": [
         "wr3000",
         "tr3000",
-        "x6",
         "ap3000",
-        "cudy wr3000"
+        "cudy wr3000",
+        "cudy,wr3000-v1"
       ],
       "mac_prefixes": []
     },
@@ -627,9 +544,7 @@
       "title": "Cudy X6 (AX1800)",
       "short": "Cudy X6",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 OpenWrt",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621A (v1) / MediaTek MT7621AT (v2)",
       "match_keywords": [
         "cudy-x6",
         "cudy x6"
@@ -641,9 +556,7 @@
       "title": "Dasan H660GM-A GPON",
       "short": "Dasan H660GM",
       "category": "isp",
-      "chipset": "EcoNet",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "EcoNet EN7528",
       "asset": "dasan_h660gm.json",
       "match_keywords": [
         "h660gm",
@@ -656,9 +569,7 @@
       "title": "5G Industrial Box (RM520N)",
       "short": "5G Box",
       "category": "cpe5g",
-      "chipset": "Quectel RM520N / FM350",
-      "accel": "QMI / MBIM",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rm520n",
         "rm500",
@@ -676,9 +587,7 @@
       "title": "D-Link DAP-X1860",
       "short": "DAP-X1860",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AX1800 Ext",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621",
       "match_keywords": [
         "dap-x1860",
         "dap x1860"
@@ -690,9 +599,7 @@
       "title": "D-Link DIR-2150 / DIR-1960",
       "short": "D-Link DIR-2150",
       "category": "mesh",
-      "chipset": "MT7621",
-      "accel": "SW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "dlink_dir_2150.json",
       "match_keywords": [
         "dir-2150",
@@ -705,13 +612,10 @@
       "title": "D-Link DIR-853",
       "short": "DIR-853",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AC1300",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "match_keywords": [
         "dir-853",
-        "dlink-853",
-        "d-link"
+        "dlink-853"
       ],
       "mac_prefixes": []
     },
@@ -720,9 +624,7 @@
       "title": "D-Link EAGLE PRO AI M32",
       "short": "D-Link M32",
       "category": "mesh",
-      "chipset": "MT7621+MT7915",
-      "accel": "HW-Flow",
-      "antennas": 0,
+      "chipset": "MediaTek MT7622BV",
       "asset": "dlink_eagle_m32.json",
       "match_keywords": [
         "eagle pro m32",
@@ -736,11 +638,8 @@
       "title": "FPT AX3000C / Wi-Fi 6 ISP",
       "short": "FPT AX3000",
       "category": "mesh",
-      "chipset": "AX3000 ISP Mesh",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
-        "fpt",
         "ax3000c",
         "igate"
       ],
@@ -751,9 +650,7 @@
       "title": "GL.iNet Slate Plus (GL-A1300)",
       "short": "Slate Plus",
       "category": "mesh",
-      "chipset": "IPQ4018",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "Qualcomm Atheros IPQ4018",
       "asset": "glinet_a1300.json",
       "match_keywords": [
         "gl-a1300",
@@ -765,9 +662,7 @@
       "title": "GL.iNet Slate (GL-AR750S)",
       "short": "Slate AR750S",
       "category": "mesh",
-      "chipset": "QCA9563",
-      "accel": "SW",
-      "antennas": 2,
+      "chipset": "Qualcomm Atheros QCA9563",
       "asset": "glinet_ar750s.json",
       "match_keywords": [
         "gl-ar750s",
@@ -779,13 +674,13 @@
       "title": "GL.iNet Flint (GL-AX1800)",
       "short": "Flint",
       "category": "mesh",
-      "chipset": "IPQ6000",
-      "accel": "NSS",
-      "antennas": 4,
+      "chipset": "Qualcomm IPQ6000",
       "asset": "glinet_ax1800.json",
       "match_keywords": [
         "gl-ax1800",
-        "glinet flint"
+        "glinet flint",
+        "glinet,gl-ax1800",
+        "glinet,ax1800"
       ]
     },
     {
@@ -794,13 +689,12 @@
       "title": "GL.iNet Slate AX (GL-AXT1800)",
       "short": "Slate AX",
       "category": "mesh",
-      "chipset": "IPQ6000 \u00b7 Travel AX",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ6000",
       "match_keywords": [
         "gl-axt1800",
         "axt1800",
-        "slate ax"
+        "slate ax",
+        "glinet,gl-axt1800"
       ],
       "mac_prefixes": []
     },
@@ -809,9 +703,7 @@
       "title": "GL.iNet Slate 7 (GL-BE3600)",
       "short": "Slate 7",
       "category": "mesh",
-      "chipset": "IPQ5312",
-      "accel": "PPE",
-      "antennas": 2,
+      "chipset": "",
       "asset": "glinet_be3600.json",
       "match_keywords": [
         "gl-be3600",
@@ -823,13 +715,12 @@
       "title": "GL.iNet Flint 3 (GL-BE9300)",
       "short": "Flint 3",
       "category": "gaming",
-      "chipset": "IPQ5332",
-      "accel": "PPE",
-      "antennas": 6,
+      "chipset": "Qualcomm IPQ5332",
       "asset": "glinet_be9300.json",
       "match_keywords": [
         "gl-be9300",
-        "flint 3"
+        "flint 3",
+        "glinet,gl-be9300"
       ]
     },
     {
@@ -837,9 +728,7 @@
       "title": "GL.iNet Brume 2 (GL-MT2500)",
       "short": "Brume 2",
       "category": "enterprise",
-      "chipset": "MT7981B",
-      "accel": "WED",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "asset": "glinet_mt2500.json",
       "match_keywords": [
         "gl-mt2500",
@@ -852,14 +741,12 @@
       "title": "GL.iNet Beryl AX (GL-MT3000)",
       "short": "Beryl AX",
       "category": "mesh",
-      "chipset": "MT7981B \u00b7 2.5G Travel",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981BA",
       "match_keywords": [
         "gl-mt3000",
         "mt3000",
-        "beryl",
-        "brume"
+        "beryl ax",
+        "glinet,gl-mt3000"
       ],
       "mac_prefixes": []
     },
@@ -869,14 +756,13 @@
       "title": "GL.iNet Flint 2 (GL-MT6000)",
       "short": "Flint 2",
       "category": "flagship",
-      "chipset": "MT7986A \u00b7 Dual 2.5G",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986AV",
       "match_keywords": [
         "gl-mt6000",
         "mt6000",
         "flint 2",
-        "flint2"
+        "flint2",
+        "glinet,gl-mt6000"
       ],
       "mac_prefixes": [
         "94:83:c4"
@@ -887,9 +773,7 @@
       "title": "GL.iNet Opal (GL-SFT1200)",
       "short": "Opal SFT1200",
       "category": "mesh",
-      "chipset": "SiFlower SF19A28",
-      "accel": "SW",
-      "antennas": 2,
+      "chipset": "",
       "asset": "glinet_sft1200.json",
       "match_keywords": [
         "gl-sft1200",
@@ -902,14 +786,12 @@
       "title": "GL.iNet Spitz AX (GL-X3000)",
       "short": "Spitz 5G",
       "category": "cpe5g",
-      "chipset": "MT7981 + 5G NR",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "match_keywords": [
         "gl-x3000",
         "x3000",
-        "spitz",
-        "puli"
+        "spitz ax",
+        "glinet,gl-x3000"
       ],
       "mac_prefixes": []
     },
@@ -918,9 +800,7 @@
       "title": "GL.iNet Puli (GL-XE300)",
       "short": "GL-XE300",
       "category": "cpe5g",
-      "chipset": "QCA9531",
-      "accel": "SW",
-      "antennas": 2,
+      "chipset": "Qualcomm Atheros QCA9531",
       "asset": "glinet_xe300.json",
       "match_keywords": [
         "gl-xe300",
@@ -933,14 +813,13 @@
       "title": "GL.iNet Puli AX (GL-XE3000)",
       "short": "GL-XE3000 5G",
       "category": "cpe5g",
-      "chipset": "MT7981+RM520N",
-      "accel": "WED",
-      "antennas": 6,
+      "chipset": "MediaTek MT7981A",
       "asset": "glinet_xe3000.json",
       "match_keywords": [
         "gl-xe3000",
         "xe3000",
-        "puli ax"
+        "puli ax",
+        "glinet,gl-xe3000"
       ]
     },
     {
@@ -948,9 +827,7 @@
       "title": "H3C Magic NX30 Pro",
       "short": "H3C NX30 Pro",
       "category": "mesh",
-      "chipset": "MT7981B",
-      "accel": "WED",
-      "antennas": 5,
+      "chipset": "MediaTek MT7981BA",
       "asset": "h3c_nx30_pro.json",
       "match_keywords": [
         "nx30 pro",
@@ -962,13 +839,12 @@
       "title": "H3C Magic NX54",
       "short": "H3C NX54",
       "category": "mesh",
-      "chipset": "IPQ5018",
-      "accel": "HW",
-      "antennas": 6,
+      "chipset": "Qualcomm IPQ5018",
       "asset": "h3c_nx54.json",
       "match_keywords": [
         "nx54",
-        "h3c nx54"
+        "h3c nx54",
+        "h3c,magic-nx54"
       ]
     },
     {
@@ -977,16 +853,13 @@
       "title": "Huawei 5G CPE Pro (H122-373)",
       "short": "Huawei 5G",
       "category": "cpe5g",
-      "chipset": "5G NR Balong 5000",
-      "accel": "HW-NAT",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "5g-cpe-pro",
         "h122",
         "h112",
         "h155",
-        "huawei-5g",
-        "huawei"
+        "huawei-5g"
       ],
       "mac_prefixes": []
     },
@@ -995,9 +868,7 @@
       "title": "Huawei WiFi AX3 Pro",
       "short": "Huawei AX3 Pro",
       "category": "mesh",
-      "chipset": "HiSilicon Gigahome",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "huawei_ax3_pro.json",
       "match_keywords": [
         "ax3 pro",
@@ -1010,9 +881,7 @@
       "title": "Huawei B311-221 4G CPE",
       "short": "Huawei B311",
       "category": "cpe5g",
-      "chipset": "HiSilicon",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "huawei_b311.json",
       "match_keywords": [
         "b311-221",
@@ -1024,9 +893,7 @@
       "title": "Huawei B535-232 4G+ CPE",
       "short": "Huawei B535",
       "category": "cpe5g",
-      "chipset": "Balong 720",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "huawei_b535.json",
       "match_keywords": [
         "b535-232",
@@ -1039,9 +906,7 @@
       "title": "Huawei B818-263 4G Prime",
       "short": "Huawei B818",
       "category": "cpe5g",
-      "chipset": "Balong 765",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "huawei_b818.json",
       "match_keywords": [
         "b818-263",
@@ -1053,9 +918,7 @@
       "title": "Huawei OptiXstar EG8145X6",
       "short": "EG8145X6",
       "category": "isp",
-      "chipset": "HiSilicon Wi-Fi 6",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "",
       "asset": "huawei_eg8145x6.json",
       "match_keywords": [
         "eg8145x6",
@@ -1068,9 +931,7 @@
       "title": "Huawei EchoLife HG8145V5",
       "short": "HG8145V5",
       "category": "isp",
-      "chipset": "HiSilicon SD5117",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "",
       "asset": "huawei_hg8145v5.json",
       "match_keywords": [
         "hg8145v5",
@@ -1084,9 +945,7 @@
       "title": "Huawei WS5200",
       "short": "WS5200",
       "category": "mesh",
-      "chipset": "Hi5651 \u00b7 AC1200",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "ws5200",
         "ws5200-v2"
@@ -1098,9 +957,7 @@
       "title": "JCG Q20 AX1800",
       "short": "JCG Q20",
       "category": "mesh",
-      "chipset": "MT7621+MT7915",
-      "accel": "HW-Flow",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "asset": "jcg_q20.json",
       "match_keywords": [
         "jcg q20"
@@ -1112,30 +969,26 @@
       "title": "JCG Q30 Pro",
       "short": "JCG Q30",
       "category": "mesh",
-      "chipset": "MT7981B \u00b7 AX3000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "match_keywords": [
         "q30-pro",
-        "q30 pro",
-        "jcg"
+        "q30 pro"
       ],
       "mac_prefixes": []
     },
     {
       "id": "jdcloud_arthur",
       "asset": "jdcloud_arthur.json",
-      "title": "JDCloud RE-CP-02 (Arthur)",
-      "short": "Arthur",
+      "title": "JDCloud RE-SS-01 (Arthur)",
+      "short": "JDCloud Arthur",
       "category": "mesh",
-      "chipset": "IPQ6000 \u00b7 AX1800 Pro",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ6000",
       "match_keywords": [
-        "re-cp-02",
         "arthur",
-        "ax1800 pro",
-        "ax1800pro"
+        "re-ss-01",
+        "jdcloud arthur",
+        "jdcloud re-ss-01",
+        "jdcloud,re-ss-01"
       ],
       "mac_prefixes": []
     },
@@ -1145,15 +998,13 @@
       "title": "JDCloud RE-CS-02 (Athena)",
       "short": "Athena",
       "category": "flagship",
-      "chipset": "IPQ6010 \u00b7 AX6600",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ6010",
       "match_keywords": [
         "re-cs-02",
         "athena",
-        "ax6600",
         "jdcloud-ax6600",
-        "jdcloud ax6600"
+        "jdcloud ax6600",
+        "jdcloud,re-cs-02"
       ],
       "mac_prefixes": [
         "d4:da:21"
@@ -1162,18 +1013,19 @@
     {
       "id": "jdcloud_luban",
       "asset": "jdcloud_luban.json",
-      "title": "JDCloud RE-SS-01 (Luban)",
-      "short": "Luban",
+      "title": "JDCloud RE-CP-02 (Luban)",
+      "short": "JDCloud Luban",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AX1800",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "match_keywords": [
-        "re-ss-01",
         "re-cp-03",
         "luban",
         "re-cs-07",
-        "baili"
+        "baili",
+        "re-cp-02",
+        "jdcloud luban",
+        "jdcloud re-cp-02",
+        "jdcloud,re-cp-02"
       ],
       "mac_prefixes": []
     },
@@ -1183,14 +1035,14 @@
       "title": "Linksys E8450 / Belkin RT3200",
       "short": "E8450",
       "category": "mesh",
-      "chipset": "MT7622 \u00b7 AX3200",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7622BV",
       "match_keywords": [
         "e8450",
         "rt3200",
-        "belkin",
-        "linksys-e8450"
+        "linksys-e8450",
+        "belkin rt3200",
+        "linksys,e8450",
+        "linksys,e8450-ubi"
       ],
       "mac_prefixes": []
     },
@@ -1200,9 +1052,7 @@
       "title": "Linksys EA8500",
       "short": "EA8500",
       "category": "mesh",
-      "chipset": "IPQ8064 \u00b7 AC2600",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros IPQ8064",
       "match_keywords": [
         "ea8500",
         "linksys-ea8500"
@@ -1215,12 +1065,11 @@
       "title": "Linksys MR7350",
       "short": "MR7350",
       "category": "mesh",
-      "chipset": "IPQ6000 \u00b7 AX1800",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ6028",
       "match_keywords": [
         "mr7350",
-        "linksys-mr7350"
+        "linksys-mr7350",
+        "linksys,mr7350"
       ],
       "mac_prefixes": []
     },
@@ -1229,12 +1078,11 @@
       "title": "Linksys MR8300 Tri-Band",
       "short": "MR8300",
       "category": "mesh",
-      "chipset": "IPQ4019",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "Qualcomm Atheros IPQ4019",
       "asset": "linksys_mr8300.json",
       "match_keywords": [
-        "mr8300"
+        "mr8300",
+        "linksys,mr8300"
       ]
     },
     {
@@ -1242,9 +1090,7 @@
       "title": "Linksys MR9600 AX6000",
       "short": "MR9600",
       "category": "mesh",
-      "chipset": "BCM4908",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "linksys_mr9600.json",
       "match_keywords": [
         "mr9600"
@@ -1256,13 +1102,10 @@
       "title": "Linksys Velop MX4200",
       "short": "Velop MX4200",
       "category": "mesh",
-      "chipset": "IPQ8174 \u00b7 Tri-Band",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8174",
       "match_keywords": [
         "mx4200",
-        "mx2000",
-        "velop"
+        "linksys,mx4200v1"
       ],
       "mac_prefixes": []
     },
@@ -1271,14 +1114,13 @@
       "title": "Linksys Velop LN1301 / MX4300",
       "short": "Linksys LN1301",
       "category": "mesh",
-      "chipset": "IPQ8174",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8174",
       "asset": "linksys_mx4300.json",
       "match_keywords": [
         "ln1301",
         "mx4300",
-        "velop mx4300"
+        "velop mx4300",
+        "linksys,mx4300"
       ]
     },
     {
@@ -1286,13 +1128,12 @@
       "title": "Linksys Velop MX5300",
       "short": "Velop MX5300",
       "category": "mesh",
-      "chipset": "IPQ8074",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8072A",
       "asset": "linksys_mx5300.json",
       "match_keywords": [
         "mx5300",
-        "velop mx5300"
+        "velop mx5300",
+        "linksys,mx5300"
       ]
     },
     {
@@ -1301,9 +1142,7 @@
       "title": "Linksys WRT1900ACS",
       "short": "WRT1900ACS",
       "category": "flagship",
-      "chipset": "Marvell Armada 385",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "Marvell Armada 385 88F6820",
       "match_keywords": [
         "wrt1900acs",
         "wrt1900"
@@ -1316,9 +1155,7 @@
       "title": "Linksys WRT3200ACM",
       "short": "WRT3200ACM",
       "category": "flagship",
-      "chipset": "Marvell Armada 385",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "Marvell Armada 385 88F6820",
       "match_keywords": [
         "wrt3200acm",
         "wrt3200"
@@ -1330,9 +1167,7 @@
       "title": "Linksys WRT32X Gaming",
       "short": "WRT32X",
       "category": "gaming",
-      "chipset": "Armada 385",
-      "accel": "SW",
-      "antennas": 4,
+      "chipset": "Marvell Armada 385 88F6820",
       "asset": "linksys_wrt32x.json",
       "match_keywords": [
         "wrt32x"
@@ -1341,16 +1176,15 @@
     {
       "id": "mercusys_mr80x",
       "asset": "mercusys_mr80x.json",
-      "title": "Mercusys MR80X / MR90X",
-      "short": "MR80X",
+      "title": "Mercusys MR80X",
+      "short": "Mercusys MR80X",
       "category": "mesh",
-      "chipset": "AX3000 / MT7986",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ5018 (v2) / MediaTek MT7981BA (v3)",
       "match_keywords": [
         "mr80x",
-        "mr70x",
-        "mercusys mr80x"
+        "mercusys mr80x",
+        "mercusys,mr80x-v2",
+        "mercusys,mr80x-v3"
       ],
       "mac_prefixes": []
     },
@@ -1359,13 +1193,12 @@
       "title": "Mercusys MR90X",
       "short": "Mercusys MR90X",
       "category": "mesh",
-      "chipset": "MT7986",
-      "accel": "WED",
-      "antennas": 8,
+      "chipset": "MediaTek MT7986BLA",
       "asset": "mercusys_mr90x.json",
       "match_keywords": [
         "mr90x",
-        "mercusys mr90x"
+        "mercusys mr90x",
+        "mercusys,mr90x-v1"
       ]
     },
     {
@@ -1373,9 +1206,7 @@
       "title": "MikroTik Chateau 5G ax",
       "short": "Chateau 5G",
       "category": "cpe5g",
-      "chipset": "IPQ6010",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "mikrotik_chateau_5g.json",
       "match_keywords": [
         "chateau 5g",
@@ -1388,9 +1219,7 @@
       "title": "MikroTik hAP ac2",
       "short": "hAP ac2",
       "category": "enterprise",
-      "chipset": "IPQ4018",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "mikrotik_hap_ac2.json",
       "match_keywords": [
         "hap ac2",
@@ -1402,9 +1231,7 @@
       "title": "MikroTik hAP ax2",
       "short": "hAP ax2",
       "category": "enterprise",
-      "chipset": "IPQ6010",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "mikrotik_hap_ax2.json",
       "match_keywords": [
         "hap ax2",
@@ -1416,9 +1243,7 @@
       "title": "MikroTik hAP ax3",
       "short": "hAP ax3",
       "category": "enterprise",
-      "chipset": "IPQ6010",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "",
       "asset": "mikrotik_hap_ax3.json",
       "match_keywords": [
         "hap ax3",
@@ -1430,9 +1255,7 @@
       "title": "MikroTik hEX RB750Gr3",
       "short": "hEX RB750Gr3",
       "category": "enterprise",
-      "chipset": "MT7621A",
-      "accel": "SW",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "asset": "mikrotik_hex_rb750gr3.json",
       "match_keywords": [
         "rb750gr3",
@@ -1445,13 +1268,10 @@
       "title": "MikroTik RB4011iGS+5HacQ2HnD",
       "short": "RB4011",
       "category": "flagship",
-      "chipset": "AL21400 \u00b7 10G SFP+",
-      "accel": "FastTrack",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rb4011",
-        "mikrotik-rb4011",
-        "mikrotik"
+        "mikrotik-rb4011"
       ],
       "mac_prefixes": []
     },
@@ -1461,13 +1281,12 @@
       "title": "FriendlyARM NanoPi R4S",
       "short": "NanoPi R4S",
       "category": "flagship",
-      "chipset": "RK3399 \u00b7 Dual GbE",
-      "accel": "SoftRouter",
-      "antennas": 0,
+      "chipset": "Rockchip RK3399",
       "match_keywords": [
         "nanopi-r4s",
         "nanopi r4s",
-        "r4s"
+        "r4s",
+        "friendlyarm,nanopi-r4s"
       ],
       "mac_prefixes": []
     },
@@ -1476,13 +1295,12 @@
       "title": "FriendlyElec NanoPi R6C",
       "short": "NanoPi R6C",
       "category": "enterprise",
-      "chipset": "RK3588S",
-      "accel": "SW",
-      "antennas": 0,
+      "chipset": "Rockchip RK3588S",
       "asset": "nanopi_r6c.json",
       "match_keywords": [
         "nanopi r6c",
-        "r6c"
+        "r6c",
+        "friendlyarm,nanopi-r6c"
       ]
     },
     {
@@ -1490,9 +1308,7 @@
       "title": "Netgear Nighthawk M1 (MR1100)",
       "short": "Nighthawk M1",
       "category": "cpe5g",
-      "chipset": "SDX16",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "netgear_m1_mr1100.json",
       "match_keywords": [
         "mr1100",
@@ -1504,9 +1320,7 @@
       "title": "Netgear Nighthawk M5 (MR5200)",
       "short": "Nighthawk M5",
       "category": "cpe5g",
-      "chipset": "SDX55",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "netgear_m5_mr5200.json",
       "match_keywords": [
         "mr5200",
@@ -1519,15 +1333,12 @@
       "title": "Netgear Nighthawk M6 (5G)",
       "short": "M6 5G",
       "category": "mobile5g",
-      "chipset": "SDX62 \u00b7 Pocket 5G",
-      "accel": "USB / Eth",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "nighthawk m6",
         "mr6150",
         "mr6500",
-        "netgear-m6",
-        "m5"
+        "netgear-m6"
       ],
       "mac_prefixes": []
     },
@@ -1536,9 +1347,7 @@
       "title": "Netgear Orbi RBK752 / RBK852",
       "short": "Orbi RBK752",
       "category": "mesh",
-      "chipset": "IPQ8074",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "",
       "asset": "netgear_orbi_rbk752.json",
       "match_keywords": [
         "rbk752",
@@ -1552,13 +1361,10 @@
       "title": "Netgear R6220 AC1200",
       "short": "Netgear R6220",
       "category": "mesh",
-      "chipset": "MT7621ST",
-      "accel": "SW",
-      "antennas": 2,
+      "chipset": "MediaTek MT7621ST",
       "asset": "netgear_r6220.json",
       "match_keywords": [
-        "r6220",
-        "r6350"
+        "r6220"
       ]
     },
     {
@@ -1567,9 +1373,7 @@
       "title": "Netgear Nighthawk R7000",
       "short": "R7000",
       "category": "mesh",
-      "chipset": "BCM4709 \u00b7 AC1900",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "Broadcom BCM4709A0",
       "match_keywords": [
         "r7000",
         "nighthawk-r7000"
@@ -1582,9 +1386,7 @@
       "title": "Netgear Nighthawk X4S R7800",
       "short": "R7800",
       "category": "flagship",
-      "chipset": "IPQ8065 \u00b7 AC2600",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros IPQ8065",
       "match_keywords": [
         "r7800",
         "nighthawk-r7800"
@@ -1597,12 +1399,11 @@
       "title": "Netgear Nighthawk RAX120",
       "short": "RAX120",
       "category": "flagship",
-      "chipset": "IPQ8074 \u00b7 5G LAN",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8074A",
       "match_keywords": [
         "rax120",
-        "nighthawk-rax120"
+        "nighthawk-rax120",
+        "netgear,rax120"
       ],
       "mac_prefixes": []
     },
@@ -1612,9 +1413,7 @@
       "title": "Netgear Nighthawk RAX40",
       "short": "RAX40",
       "category": "mesh",
-      "chipset": "Intel GRX350 \u00b7 AX3000",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rax40",
         "nighthawk-rax40"
@@ -1626,9 +1425,7 @@
       "title": "Netgear Nighthawk RAX50",
       "short": "Nighthawk RAX50",
       "category": "mesh",
-      "chipset": "BCM6750",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "netgear_rax50.json",
       "match_keywords": [
         "rax50",
@@ -1640,9 +1437,7 @@
       "title": "Netgear Nighthawk RAX70",
       "short": "Nighthawk RAX70",
       "category": "mesh",
-      "chipset": "BCM6755",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "netgear_rax70.json",
       "match_keywords": [
         "rax70",
@@ -1655,9 +1450,7 @@
       "title": "Netgear Nighthawk RAX80",
       "short": "RAX80",
       "category": "gaming",
-      "chipset": "BCM4908 \u00b7 AX6000",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "rax80",
         "nighthawk-rax80"
@@ -1670,12 +1463,11 @@
       "title": "Netgear WAX202",
       "short": "WAX202",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AX1800",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621A",
       "match_keywords": [
         "wax202",
-        "netgear-wax202"
+        "netgear-wax202",
+        "netgear,wax202"
       ],
       "mac_prefixes": []
     },
@@ -1685,9 +1477,7 @@
       "title": "Netgear WAX204",
       "short": "WAX204",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AX1800",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "wax204",
         "netgear-wax204"
@@ -1697,16 +1487,13 @@
     {
       "id": "netgear_wax206",
       "asset": "netgear_wax206.json",
-      "title": "Netgear WAX206 / WAX202",
-      "short": "WAX206",
+      "title": "Netgear WAX206",
+      "short": "Netgear WAX206",
       "category": "mesh",
-      "chipset": "MT7622 \u00b7 2.5G AP",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7622BV",
       "match_keywords": [
         "wax206",
-        "wax214",
-        "netgear"
+        "netgear,wax206"
       ],
       "mac_prefixes": []
     },
@@ -1715,9 +1502,7 @@
       "title": "Nokia FastMile 5G Gateway 3.2",
       "short": "FastMile 5G",
       "category": "cpe5g",
-      "chipset": "SDX55",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "nokia_fastmile_5g.json",
       "match_keywords": [
         "fastmile 5g",
@@ -1729,9 +1514,7 @@
       "title": "Nokia G-2425G-A GPON",
       "short": "Nokia G-2425G",
       "category": "isp",
-      "chipset": "Realtek",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "",
       "asset": "nokia_g2425g.json",
       "match_keywords": [
         "g-2425g",
@@ -1740,17 +1523,14 @@
     },
     {
       "id": "oppo_5g_cpe_t1a",
-      "title": "OPPO 5G CPE T1a / T2",
+      "title": "OPPO 5G CPE T1a",
       "short": "OPPO 5G T1a",
       "category": "cpe5g",
-      "chipset": "SDX55",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "oppo_5g_cpe_t1a.json",
       "match_keywords": [
         "cpe t1a",
-        "oppo t1a",
-        "oppo 5g cpe"
+        "oppo t1a"
       ]
     },
     {
@@ -1758,9 +1538,7 @@
       "title": "Orange Pi R1 Plus LTS",
       "short": "OPi R1+ LTS",
       "category": "enterprise",
-      "chipset": "RK3328",
-      "accel": "SW",
-      "antennas": 0,
+      "chipset": "Rockchip RK3328",
       "asset": "orangepi_r1_plus.json",
       "match_keywords": [
         "orange pi r1 plus",
@@ -1772,9 +1550,7 @@
       "title": "Raspberry Pi 4 Model B",
       "short": "RPi 4B",
       "category": "enterprise",
-      "chipset": "BCM2711",
-      "accel": "SW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "raspberry_pi_4b.json",
       "match_keywords": [
         "raspberry pi 4",
@@ -1786,9 +1562,7 @@
       "title": "Raspberry Pi 5",
       "short": "RPi 5",
       "category": "enterprise",
-      "chipset": "BCM2712",
-      "accel": "SW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "raspberry_pi_5.json",
       "match_keywords": [
         "raspberry pi 5",
@@ -1800,13 +1574,13 @@
       "title": "Redmi Router AX5",
       "short": "Redmi AX5",
       "category": "mesh",
-      "chipset": "IPQ6000",
-      "accel": "NSS",
-      "antennas": 4,
+      "chipset": "Qualcomm IPQ6000",
       "asset": "redmi_ax5.json",
       "match_keywords": [
         "redmi ax5",
-        "ra67"
+        "ra67",
+        "redmi,ax5",
+        "redmi,ax5-jdcloud"
       ]
     },
     {
@@ -1815,9 +1589,7 @@
       "title": "Redmi Router AX5400",
       "short": "Redmi AX5400",
       "category": "mesh",
-      "chipset": "IPQ5018 \u00b7 AX5400",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ5018",
       "match_keywords": [
         "redmi-ax5400",
         "redmi,ax5400",
@@ -1830,13 +1602,13 @@
       "title": "Redmi Router AX6",
       "short": "Redmi AX6",
       "category": "mesh",
-      "chipset": "IPQ8071A",
-      "accel": "NSS",
-      "antennas": 6,
+      "chipset": "Qualcomm IPQ8071",
       "asset": "redmi_ax6.json",
       "match_keywords": [
         "redmi ax6",
-        "ra69"
+        "ra69",
+        "redmi,ax6",
+        "redmi,ax6-stock"
       ]
     },
     {
@@ -1845,13 +1617,15 @@
       "title": "Redmi Router AX6000",
       "short": "Redmi AX6000",
       "category": "gaming",
-      "chipset": "MT7986A \u00b7 AX6000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986A",
       "match_keywords": [
         "redmi-router-ax6000",
         "redmi-ax6000",
-        "redmi,ax6000"
+        "redmi,ax6000",
+        "xiaomi,redmi-router-ax6000",
+        "xiaomi,redmi-router-ax6000-stock",
+        "xiaomi,redmi-router-ax6000-ubootmod",
+        "xiaomi,redmi-router-ax6000-mtkuboot"
       ],
       "mac_prefixes": [
         "88:c3:97",
@@ -1863,9 +1637,7 @@
       "title": "Ruijie Reyee RG-EW1200G Pro",
       "short": "EW1200G Pro",
       "category": "mesh",
-      "chipset": "MT7621",
-      "accel": "SW",
-      "antennas": 6,
+      "chipset": "MediaTek MT7621",
       "asset": "ruijie_ew1200g.json",
       "match_keywords": [
         "ew1200g",
@@ -1878,15 +1650,11 @@
       "title": "Ruijie RG-EW3200GX Pro",
       "short": "Ruijie X32",
       "category": "mesh",
-      "chipset": "MT7622 + MT7915",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7622BV",
       "match_keywords": [
         "ew3200",
         "x32-pro",
-        "x32 pro",
-        "ruijie",
-        "reyee"
+        "x32 pro"
       ],
       "mac_prefixes": []
     },
@@ -1895,13 +1663,12 @@
       "title": "Ruijie Tianxie X60 Pro",
       "short": "Ruijie X60 Pro",
       "category": "mesh",
-      "chipset": "MT7986",
-      "accel": "WED",
-      "antennas": 8,
+      "chipset": "MediaTek MT7986A",
       "asset": "ruijie_x60_pro.json",
       "match_keywords": [
         "ruijie x60",
-        "x60 pro"
+        "x60 pro",
+        "ruijie,rg-x60-pro"
       ]
     },
     {
@@ -1910,13 +1677,12 @@
       "title": "Viettel SDMC NR3053",
       "short": "NR3053",
       "category": "mesh",
-      "chipset": "MT7981BA \u00b7 AX3000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "match_keywords": [
         "nr3053",
-        "sdmc",
-        "viettel-nr3053"
+        "viettel-nr3053",
+        "sdmc,mt3053",
+        "viettel,nr3053"
       ],
       "mac_prefixes": [
         "98:c9:be"
@@ -1927,9 +1693,7 @@
       "title": "5G Industrial Aluminum Box",
       "short": "Industrial 5G",
       "category": "cpe5g",
-      "chipset": "RM520N / EM9190",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "sierra_em9190_box.json",
       "match_keywords": [
         "em9190",
@@ -1942,9 +1706,7 @@
       "title": "TCL LinkHub 5G (HH500V)",
       "short": "TCL HH500V",
       "category": "cpe5g",
-      "chipset": "SDX55",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8072A",
       "asset": "tcl_hh500v.json",
       "match_keywords": [
         "hh500v",
@@ -1953,31 +1715,25 @@
     },
     {
       "id": "teltonika_rut240",
-      "title": "Teltonika RUT240 / RUT241",
+      "title": "Teltonika RUT240",
       "short": "RUT240",
       "category": "cpe5g",
-      "chipset": "QCA9531",
-      "accel": "SW",
-      "antennas": 3,
+      "chipset": "",
       "asset": "teltonika_rut240.json",
       "match_keywords": [
         "rut240",
-        "rut241",
         "teltonika rut240"
       ]
     },
     {
       "id": "teltonika_rut955",
-      "title": "Teltonika RUT955 / RUT956",
+      "title": "Teltonika RUT955",
       "short": "RUT955",
       "category": "cpe5g",
-      "chipset": "QCA9531",
-      "accel": "SW",
-      "antennas": 4,
+      "chipset": "Atheros AR9344",
       "asset": "teltonika_rut955.json",
       "match_keywords": [
         "rut955",
-        "rut956",
         "teltonika rut955"
       ]
     },
@@ -1986,9 +1742,7 @@
       "title": "Teltonika RUTX11 Industrial",
       "short": "RUTX11",
       "category": "cpe5g",
-      "chipset": "IPQ4019",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "Qualcomm Atheros IPQ4018",
       "asset": "teltonika_rutx11.json",
       "match_keywords": [
         "rutx11",
@@ -2001,9 +1755,7 @@
       "title": "Teltonika RUTX50 Industrial 5G",
       "short": "RUTX50 5G",
       "category": "cpe5g",
-      "chipset": "IPQ4019+RG501Q",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "Qualcomm Atheros IPQ4018",
       "asset": "teltonika_rutx50.json",
       "match_keywords": [
         "rutx50",
@@ -2015,9 +1767,7 @@
       "title": "Tenda RX12 Pro AX3000",
       "short": "Tenda RX12 Pro",
       "category": "isp",
-      "chipset": "BCM6756",
-      "accel": "HW",
-      "antennas": 5,
+      "chipset": "",
       "asset": "tenda_rx12_pro.json",
       "match_keywords": [
         "rx12 pro",
@@ -2030,9 +1780,7 @@
       "title": "Tenda TX9 Pro AX3000",
       "short": "Tenda TX9 Pro",
       "category": "isp",
-      "chipset": "GRX350",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "tenda_tx9_pro.json",
       "match_keywords": [
         "tx9 pro",
@@ -2044,13 +1792,12 @@
       "title": "TOTOLINK X5000R AX1800",
       "short": "TOTOLINK X5000R",
       "category": "isp",
-      "chipset": "MT7621+MT7915",
-      "accel": "HW-Flow",
-      "antennas": 4,
+      "chipset": "MediaTek MT7621AT",
       "asset": "totolink_x5000r.json",
       "match_keywords": [
         "x5000r",
-        "totolink x5000r"
+        "totolink x5000r",
+        "totolink,x5000r"
       ]
     },
     {
@@ -2058,13 +1805,12 @@
       "title": "TOTOLINK X6000R AX3000",
       "short": "TOTOLINK X6000R",
       "category": "isp",
-      "chipset": "MT7981B",
-      "accel": "WED",
-      "antennas": 4,
+      "chipset": "MediaTek MT7981B",
       "asset": "totolink_x6000r.json",
       "match_keywords": [
         "x6000r",
-        "totolink x6000r"
+        "totolink x6000r",
+        "totolink,x6000r"
       ]
     },
     {
@@ -2072,9 +1818,7 @@
       "title": "TP-Link Archer A7",
       "short": "Archer A7",
       "category": "mesh",
-      "chipset": "QCA9563",
-      "accel": "SW",
-      "antennas": 3,
+      "chipset": "Qualcomm Atheros QCA9563",
       "asset": "tplink_archer_a7.json",
       "match_keywords": [
         "archer a7"
@@ -2085,13 +1829,10 @@
       "title": "TP-Link Archer AX10 / AX1500",
       "short": "Archer AX10",
       "category": "mesh",
-      "chipset": "BCM6750",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "tplink_archer_ax10.json",
       "match_keywords": [
-        "archer ax10",
-        "ax1500"
+        "archer ax10"
       ]
     },
     {
@@ -2099,9 +1840,7 @@
       "title": "TP-Link Archer AX20",
       "short": "Archer AX20",
       "category": "mesh",
-      "chipset": "BCM6755",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "tplink_archer_ax20.json",
       "match_keywords": [
         "archer ax20"
@@ -2113,9 +1852,7 @@
       "title": "TP-Link Archer AX50",
       "short": "Archer AX50",
       "category": "mesh",
-      "chipset": "Intel GRX350 \u00b7 AX3000",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "archer-ax50",
         "archer ax50",
@@ -2128,9 +1865,7 @@
       "title": "TP-Link Archer AX53 / AX55",
       "short": "Archer AX55",
       "category": "mesh",
-      "chipset": "IPQ5018",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "tplink_archer_ax53.json",
       "match_keywords": [
         "archer ax53",
@@ -2143,9 +1878,7 @@
       "title": "TP-Link Archer AX6000",
       "short": "Archer AX6000",
       "category": "flagship",
-      "chipset": "BCM4908 \u00b7 2.5G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "archer-ax6000",
         "archer ax6000"
@@ -2158,9 +1891,7 @@
       "title": "TP-Link Archer AX72 Pro",
       "short": "Archer AX72",
       "category": "gaming",
-      "chipset": "AX5400 \u00b7 2.5G",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "archer-ax72",
         "archer ax72",
@@ -2173,9 +1904,7 @@
       "title": "TP-Link Archer AX80",
       "short": "Archer AX80",
       "category": "mesh",
-      "chipset": "MT7986",
-      "accel": "WED",
-      "antennas": 4,
+      "chipset": "MediaTek MT7986AV (v1 US/RU/CA) / MediaTek MT7986B (v1 EU)",
       "asset": "tplink_archer_ax80.json",
       "match_keywords": [
         "archer ax80"
@@ -2187,9 +1916,7 @@
       "title": "TP-Link Archer AX90",
       "short": "Archer AX90",
       "category": "flagship",
-      "chipset": "Tri-Band AX6600",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "archer-ax90",
         "archer ax90",
@@ -2203,9 +1930,7 @@
       "title": "TP-Link Archer AXE75",
       "short": "Archer AXE75",
       "category": "mesh",
-      "chipset": "Wi-Fi 6E",
-      "accel": "HW",
-      "antennas": 6,
+      "chipset": "",
       "asset": "tplink_archer_axe75.json",
       "match_keywords": [
         "archer axe75",
@@ -2217,13 +1942,11 @@
       "title": "TP-Link Archer BE230",
       "short": "Archer BE230",
       "category": "mesh",
-      "chipset": "Wi-Fi 7 BE3600",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "Broadcom BCM6764",
       "asset": "tplink_archer_be230.json",
       "match_keywords": [
         "archer be230",
-        "be230"
+        "archer-be230"
       ]
     },
     {
@@ -2231,27 +1954,23 @@
       "title": "TP-Link Archer BE550",
       "short": "Archer BE550",
       "category": "mesh",
-      "chipset": "Wi-Fi 7 Tri-Band",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_archer_be550.json",
       "match_keywords": [
         "archer be550",
-        "be550"
+        "archer-be550"
       ]
     },
     {
       "id": "tplink_archer_be800",
       "asset": "tplink_archer_be800.json",
       "title": "TP-Link Archer BE800 (Wi-Fi 7)",
-      "short": "BE800",
+      "short": "Archer BE800",
       "category": "flagship",
-      "chipset": "BE19000 \u00b7 10G AUTO",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ9574",
       "match_keywords": [
-        "be800",
-        "archer-be800"
+        "archer-be800",
+        "archer be800"
       ],
       "mac_prefixes": []
     },
@@ -2260,13 +1979,11 @@
       "title": "TP-Link Archer BE900",
       "short": "Archer BE900",
       "category": "gaming",
-      "chipset": "Wi-Fi 7 Quad-Band",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_archer_be900.json",
       "match_keywords": [
-        "be900",
-        "archer be900"
+        "archer be900",
+        "archer-be900"
       ]
     },
     {
@@ -2274,9 +1991,7 @@
       "title": "TP-Link Archer C20 / C50",
       "short": "Archer C20",
       "category": "mesh",
-      "chipset": "MT7628",
-      "accel": "SW",
-      "antennas": 3,
+      "chipset": "",
       "asset": "tplink_archer_c20.json",
       "match_keywords": [
         "archer c20",
@@ -2289,9 +2004,7 @@
       "title": "TP-Link Archer C6",
       "short": "Archer C6",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AC1200",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros QCA9563 (v2) / MediaTek MT7621DAT (v3)",
       "match_keywords": [
         "archer-c6",
         "archer c6",
@@ -2305,9 +2018,7 @@
       "title": "TP-Link Archer C7",
       "short": "Archer C7",
       "category": "mesh",
-      "chipset": "QCA9563 \u00b7 AC1750",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros QCA9558 (v1-v3) / Qualcomm Atheros QCA9563 (v4-v5)",
       "match_keywords": [
         "archer-c7",
         "archer c7",
@@ -2321,15 +2032,11 @@
       "title": "TP-Link Archer AX73",
       "short": "Archer AX73",
       "category": "mesh",
-      "chipset": "AX5400 \u00b7 6 Antennas",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "archer-ax73",
         "ax73",
-        "ax55",
-        "tplink",
-        "tp-link"
+        "ax55"
       ],
       "mac_prefixes": [
         "50:c7:bf",
@@ -2342,9 +2049,7 @@
       "title": "TP-Link Deco BE85",
       "short": "Deco BE85",
       "category": "mesh",
-      "chipset": "Wi-Fi 7 Mesh",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_deco_be85.json",
       "match_keywords": [
         "deco be85",
@@ -2357,9 +2062,7 @@
       "title": "TP-Link Deco M4 / S4",
       "short": "Deco M4",
       "category": "mesh",
-      "chipset": "Mesh Cylinder AC1200",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "deco-m4",
         "deco m4",
@@ -2373,9 +2076,7 @@
       "title": "TP-Link Deco X20",
       "short": "Deco X20",
       "category": "mesh",
-      "chipset": "IPQ6000",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_deco_x20.json",
       "match_keywords": [
         "deco x20"
@@ -2384,12 +2085,10 @@
     {
       "id": "tplink_deco_x50",
       "asset": "tplink_deco_x50.json",
-      "title": "TP-Link Deco X50 / XE75",
+      "title": "TP-Link Deco X50",
       "short": "Deco X50",
       "category": "mesh",
-      "chipset": "Mesh Cylinder AX3000",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "deco-x50",
         "deco x50"
@@ -2402,9 +2101,7 @@
       "title": "TP-Link Deco X60 (Mesh)",
       "short": "Deco X60",
       "category": "mesh",
-      "chipset": "AX5400 Mesh Kit",
-      "accel": "FlowOffload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "deco-x60",
         "deco x60"
@@ -2416,9 +2113,7 @@
       "title": "TP-Link Deco XE75 Pro",
       "short": "Deco XE75",
       "category": "mesh",
-      "chipset": "Wi-Fi 6E Mesh",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_deco_xe75.json",
       "match_keywords": [
         "deco xe75",
@@ -2429,14 +2124,12 @@
       "id": "tplink_eap225",
       "asset": "tplink_eap225.json",
       "title": "TP-Link Omada EAP225-Outdoor",
-      "short": "EAP225",
+      "short": "EAP225-Outdoor",
       "category": "mesh",
-      "chipset": "Outdoor AP AC1200",
-      "accel": "PoE",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros QCA9563",
       "match_keywords": [
-        "eap225",
-        "eap225-outdoor"
+        "eap225-outdoor",
+        "omada eap225-outdoor"
       ],
       "mac_prefixes": []
     },
@@ -2444,14 +2137,12 @@
       "id": "tplink_eap610",
       "asset": "tplink_eap610.json",
       "title": "TP-Link Omada EAP610-Outdoor",
-      "short": "EAP610",
+      "short": "EAP610-Outdoor",
       "category": "mesh",
-      "chipset": "Outdoor AP AX1800",
-      "accel": "PoE",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ6018",
       "match_keywords": [
-        "eap610",
-        "eap610-outdoor"
+        "eap610-outdoor",
+        "omada eap610-outdoor"
       ],
       "mac_prefixes": []
     },
@@ -2460,13 +2151,10 @@
       "title": "TP-Link Omada EAP650",
       "short": "Omada EAP650",
       "category": "enterprise",
-      "chipset": "MT7986",
-      "accel": "WED",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_eap650.json",
       "match_keywords": [
-        "eap650",
-        "eap670"
+        "eap650"
       ]
     },
     {
@@ -2474,13 +2162,11 @@
       "title": "TP-Link EC220-G5 AC1200",
       "short": "EC220-G5",
       "category": "isp",
-      "chipset": "MT7621",
-      "accel": "SW",
-      "antennas": 4,
+      "chipset": "MediaTek MT7620A (v2)",
       "asset": "tplink_ec220_g5.json",
       "match_keywords": [
         "ec220-g5",
-        "ec220"
+        "tp-link ec220-g5"
       ]
     },
     {
@@ -2489,9 +2175,7 @@
       "title": "TP-Link Omada ER605",
       "short": "ER605",
       "category": "flagship",
-      "chipset": "MT7621 \u00b7 Multi-WAN",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "match_keywords": [
         "er605",
         "tl-r605",
@@ -2504,9 +2188,7 @@
       "title": "TP-Link Omada ER7206",
       "short": "Omada ER7206",
       "category": "enterprise",
-      "chipset": "MT7621",
-      "accel": "SW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_er7206.json",
       "match_keywords": [
         "er7206",
@@ -2515,17 +2197,13 @@
     },
     {
       "id": "tplink_hx220",
-      "title": "TP-Link HX220 / VX420-G2v",
+      "title": "TP-Link HX220",
       "short": "TP-Link HX220",
       "category": "isp",
-      "chipset": "ISP Wi-Fi 6",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "tplink_hx220.json",
       "match_keywords": [
-        "hx220",
-        "vx420-g2v",
-        "vx420"
+        "hx220"
       ]
     },
     {
@@ -2533,9 +2211,7 @@
       "title": "TP-Link TL-WDR4300",
       "short": "TL-WDR4300",
       "category": "mesh",
-      "chipset": "AR9344",
-      "accel": "SW",
-      "antennas": 3,
+      "chipset": "Atheros AR9344",
       "asset": "tplink_wdr4300.json",
       "match_keywords": [
         "wdr4300",
@@ -2547,9 +2223,7 @@
       "title": "TP-Link TL-WR1043ND",
       "short": "TL-WR1043ND",
       "category": "mesh",
-      "chipset": "QCA9558",
-      "accel": "SW",
-      "antennas": 3,
+      "chipset": "Atheros AR9132 (v1) / Qualcomm Atheros QCA9558 (v2-v3) / Qualcomm Atheros QCA9563 (v4)",
       "asset": "tplink_wr1043nd.json",
       "match_keywords": [
         "wr1043nd",
@@ -2561,9 +2235,7 @@
       "title": "TP-Link TL-WR841N",
       "short": "TL-WR841N",
       "category": "mesh",
-      "chipset": "QCA9533",
-      "accel": "SW",
-      "antennas": 2,
+      "chipset": "Atheros AR7130 (v1) / Qualcomm Atheros QCA9533 (v9-v12) / MediaTek MT7628N (v13) / MediaTek MT7628NN (v14)",
       "asset": "tplink_wr841n.json",
       "match_keywords": [
         "wr841n",
@@ -2575,9 +2247,7 @@
       "title": "TP-Link TL-XDR5480",
       "short": "TL-XDR5480",
       "category": "mesh",
-      "chipset": "IPQ5018",
-      "accel": "HW",
-      "antennas": 6,
+      "chipset": "",
       "asset": "tplink_xdr5480.json",
       "match_keywords": [
         "xdr5480",
@@ -2589,9 +2259,7 @@
       "title": "TP-Link TL-XDR6086",
       "short": "TL-XDR6086",
       "category": "mesh",
-      "chipset": "MT7986",
-      "accel": "WED",
-      "antennas": 6,
+      "chipset": "MediaTek MT7986AV",
       "asset": "tplink_xdr6086.json",
       "match_keywords": [
         "xdr6086",
@@ -2604,9 +2272,7 @@
       "title": "TP-Link TL-XDR6088",
       "short": "XDR6088",
       "category": "flagship",
-      "chipset": "MT7986A \u00b7 Dual 2.5G",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7986AV",
       "match_keywords": [
         "xdr6088",
         "xdr4288"
@@ -2619,9 +2285,7 @@
       "title": "Unicom VN007+ 5G CPE",
       "short": "VN007+",
       "category": "cpe5g",
-      "chipset": "Unisoc V510 5G",
-      "accel": "HW-NAT",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "vn007",
         "vn007+",
@@ -2636,9 +2300,7 @@
       "title": "Ubiquiti UniFi UAP-AC-PRO",
       "short": "UAP-AC-PRO",
       "category": "mesh",
-      "chipset": "QCA9563 \u00b7 PoE AP",
-      "accel": "PoE",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros QCA9563",
       "match_keywords": [
         "uap-ac-pro",
         "unifi-ac-pro",
@@ -2651,9 +2313,7 @@
       "title": "Ubiquiti UniFi Express (UX)",
       "short": "UniFi Express",
       "category": "enterprise",
-      "chipset": "IPQ5018",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "unifi_express.json",
       "match_keywords": [
         "unifi express"
@@ -2665,29 +2325,24 @@
       "title": "Ubiquiti UniFi U6-Lite",
       "short": "U6-Lite",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 Wi-Fi 6 AP",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "match_keywords": [
         "u6-lite",
         "u6 lite",
-        "unifi-u6"
+        "unifi u6-lite"
       ],
       "mac_prefixes": []
     },
     {
       "id": "unifi_u6_pro",
-      "title": "Ubiquiti UniFi U6-Pro / U6-LR",
+      "title": "Ubiquiti UniFi U6-Pro",
       "short": "UniFi U6-Pro",
       "category": "enterprise",
-      "chipset": "IPQ5018",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "unifi_u6_pro.json",
       "match_keywords": [
         "u6-pro",
-        "u6 pro",
-        "u6-lr"
+        "u6 pro"
       ]
     },
     {
@@ -2695,9 +2350,7 @@
       "title": "Ubiquiti UniFi U7-Pro (Wi-Fi 7)",
       "short": "UniFi U7-Pro",
       "category": "enterprise",
-      "chipset": "IPQ5322",
-      "accel": "PPE",
-      "antennas": 0,
+      "chipset": "",
       "asset": "unifi_u7_pro.json",
       "match_keywords": [
         "u7-pro",
@@ -2709,9 +2362,7 @@
       "title": "Ubiquiti UniFi Dream Machine Pro",
       "short": "UDM-Pro",
       "category": "enterprise",
-      "chipset": "AL-324",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "unifi_udm_pro.json",
       "match_keywords": [
         "udm-pro",
@@ -2723,9 +2374,7 @@
       "title": "Ubiquiti UniFi Dream Router",
       "short": "UniFi UDR",
       "category": "enterprise",
-      "chipset": "MT7622",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "unifi_udr.json",
       "match_keywords": [
         "dream router",
@@ -2737,9 +2386,7 @@
       "title": "VNPT iGate EW12S / EW12SX",
       "short": "iGate EW12SX",
       "category": "isp",
-      "chipset": "Mediatek",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "vnpt_ew12s.json",
       "match_keywords": [
         "ew12s",
@@ -2752,9 +2399,7 @@
       "title": "VNPT iGate EW30SX Wi-Fi 6",
       "short": "iGate EW30SX",
       "category": "isp",
-      "chipset": "Wi-Fi 6 Mesh",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "vnpt_ew30sx.json",
       "match_keywords": [
         "ew30sx",
@@ -2767,9 +2412,7 @@
       "title": "VNPT iGate GW040-H",
       "short": "iGate GW040-H",
       "category": "isp",
-      "chipset": "EcoNet EN7512",
-      "accel": "HW",
-      "antennas": 2,
+      "chipset": "",
       "asset": "vnpt_gw040h.json",
       "match_keywords": [
         "gw040",
@@ -2783,15 +2426,16 @@
       "title": "Wireless-Tag ZX7981PD",
       "short": "5G CPE",
       "category": "cpe5g",
-      "chipset": "MT7981BA + M.2 5G",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "match_keywords": [
         "zx7981",
         "zx7981pd",
         "zx7981pm",
         "wireless-tag",
-        "doan bang duy"
+        "doan bang duy",
+        "wirelesstag,zx7981pd",
+        "wirelesstag,zx7981pd-ubootmod",
+        "wirelesstag,zx7981pd-stock"
       ],
       "mac_prefixes": []
     },
@@ -2800,9 +2444,7 @@
       "title": "Intel N100 Soft Router Mini PC",
       "short": "x86 N100",
       "category": "enterprise",
-      "chipset": "Intel N100",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "x86_n100_minipc.json",
       "match_keywords": [
         "n100",
@@ -2817,9 +2459,7 @@
       "title": "Xiaomi Mi Router 4A Gigabit",
       "short": "Mi 4A",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AC1200",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "4a-gigabit",
         "mi-router-4a",
@@ -2836,13 +2476,12 @@
       "title": "Xiaomi / Redmi AC2100",
       "short": "Mi AC2100",
       "category": "mesh",
-      "chipset": "MT7621 \u00b7 AC2100",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621A",
       "match_keywords": [
-        "ac2100",
         "rm2100",
-        "mi-router-ac2100"
+        "mi-router-ac2100",
+        "xiaomi ac2100",
+        "redmi ac2100"
       ],
       "mac_prefixes": []
     },
@@ -2851,13 +2490,12 @@
       "title": "Xiaomi Mi Router AX1800",
       "short": "Xiaomi AX1800",
       "category": "mesh",
-      "chipset": "IPQ6000",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ6000",
       "asset": "xiaomi_ax1800.json",
       "match_keywords": [
         "xiaomi ax1800",
-        "rm1800"
+        "rm1800",
+        "xiaomi,ax1800"
       ]
     },
     {
@@ -2866,13 +2504,12 @@
       "title": "Xiaomi Router AX3000T",
       "short": "AX3000T",
       "category": "mesh",
-      "chipset": "MT7981B \u00b7 AX3000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981BA",
       "match_keywords": [
         "ax3000t",
         "mi-router-ax3000t",
-        "xiaomi-ax3000"
+        "xiaomi-ax3000",
+        "xiaomi,mi-router-ax3000t"
       ],
       "mac_prefixes": []
     },
@@ -2882,12 +2519,12 @@
       "title": "Xiaomi AIoT AX3600",
       "short": "AX3600",
       "category": "flagship",
-      "chipset": "IPQ8071A \u00b7 AX3600",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8071A",
       "match_keywords": [
-        "ax3600",
-        "mi-router-ax3600"
+        "mi-router-ax3600",
+        "xiaomi ax3600",
+        "aiot ax3600",
+        "xiaomi,ax3600"
       ],
       "mac_prefixes": []
     },
@@ -2896,9 +2533,7 @@
       "title": "Xiaomi Router AX5400 Gaming",
       "short": "AX5400 Gaming",
       "category": "gaming",
-      "chipset": "IPQ5018",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "xiaomi_ax5400_gaming.json",
       "match_keywords": [
         "xiaomi ax5400"
@@ -2910,9 +2545,7 @@
       "title": "Xiaomi Mi Router AX6000",
       "short": "Mi AX6000",
       "category": "flagship",
-      "chipset": "IPQ5018 \u00b7 2.5G",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ5018",
       "match_keywords": [
         "mi-router-ax6000",
         "xiaomi-ax6000"
@@ -2925,12 +2558,11 @@
       "title": "Xiaomi Router AX9000",
       "short": "AX9000",
       "category": "flagship",
-      "chipset": "IPQ8072A \u00b7 Tri-Band",
-      "accel": "NSS-DRV",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8072A",
       "match_keywords": [
-        "ax9000",
-        "mi-router-ax9000"
+        "mi-router-ax9000",
+        "xiaomi ax9000",
+        "xiaomi,ax9000"
       ],
       "mac_prefixes": []
     },
@@ -2939,13 +2571,11 @@
       "title": "Xiaomi Router BE10000",
       "short": "Xiaomi BE10000",
       "category": "gaming",
-      "chipset": "IPQ9570",
-      "accel": "PPE",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ9574",
       "asset": "xiaomi_be10000.json",
       "match_keywords": [
         "xiaomi be10000",
-        "be10000"
+        "xiaomi,be10000"
       ]
     },
     {
@@ -2953,13 +2583,10 @@
       "title": "Xiaomi Router BE3600",
       "short": "Xiaomi BE3600",
       "category": "mesh",
-      "chipset": "IPQ5312",
-      "accel": "PPE",
-      "antennas": 4,
+      "chipset": "",
       "asset": "xiaomi_be3600.json",
       "match_keywords": [
-        "xiaomi be3600",
-        "be3600 pro"
+        "xiaomi be3600"
       ]
     },
     {
@@ -2968,13 +2595,10 @@
       "title": "Xiaomi Router BE6500",
       "short": "BE6500",
       "category": "flagship",
-      "chipset": "Wi-Fi 7 \u00b7 4x 2.5G",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ5332",
       "match_keywords": [
-        "be6500",
-        "be5000",
-        "be3600"
+        "xiaomi be6500",
+        "xiaomi,be6500"
       ],
       "mac_prefixes": []
     },
@@ -2983,13 +2607,11 @@
       "title": "Xiaomi Router BE7000",
       "short": "Xiaomi BE7000",
       "category": "mesh",
-      "chipset": "IPQ9554",
-      "accel": "PPE",
-      "antennas": 7,
+      "chipset": "Qualcomm IPQ9554",
       "asset": "xiaomi_be7000.json",
       "match_keywords": [
-        "be7000",
-        "xiaomi be7000"
+        "xiaomi be7000",
+        "xiaomi,be7000"
       ]
     },
     {
@@ -2997,14 +2619,15 @@
       "title": "Xiaomi CR6606 / CR6608 / CR6609",
       "short": "Xiaomi CR6608",
       "category": "mesh",
-      "chipset": "MT7621+MT7915",
-      "accel": "HW-Flow",
-      "antennas": 4,
+      "chipset": "MediaTek MT7621AT",
       "asset": "xiaomi_cr6608.json",
       "match_keywords": [
         "cr6606",
         "cr6608",
-        "cr6609"
+        "cr6609",
+        "xiaomi,mi-router-cr6608",
+        "xiaomi,mi-router-cr6606",
+        "xiaomi,mi-router-cr6609"
       ]
     },
     {
@@ -3013,14 +2636,13 @@
       "title": "Xiaomi Router WR30U",
       "short": "WR30U",
       "category": "mesh",
-      "chipset": "MT7981B \u00b7 AX3000",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7981B",
       "match_keywords": [
         "wr30u",
         "cr8808",
         "cr8806",
-        "cr8809"
+        "cr8809",
+        "xiaomi,mi-router-wr30u"
       ],
       "mac_prefixes": []
     },
@@ -3029,13 +2651,10 @@
       "title": "ZTE AX3000 Pro Wi-Fi 6",
       "short": "ZTE AX3000 Pro",
       "category": "isp",
-      "chipset": "Qualcomm IPQ5018",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "zte_ax3000_pro.json",
       "match_keywords": [
-        "zte ax3000 pro",
-        "ax3000 pro"
+        "zte ax3000 pro"
       ]
     },
     {
@@ -3043,9 +2662,7 @@
       "title": "ZTE ZXHN F6600P Wi-Fi 6",
       "short": "ZTE F6600P",
       "category": "isp",
-      "chipset": "ZTE Wi-Fi 6",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "zte_f6600p.json",
       "match_keywords": [
         "f6600p",
@@ -3058,9 +2675,7 @@
       "title": "ZTE ZXHN F670L GPON",
       "short": "ZTE F670L",
       "category": "isp",
-      "chipset": "ZTE ZX279128",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "zte_f670l.json",
       "match_keywords": [
         "f670l",
@@ -3074,9 +2689,7 @@
       "title": "ZTE ZXHN F670Y GPON",
       "short": "ZTE F670Y",
       "category": "isp",
-      "chipset": "ZTE ZX279128",
-      "accel": "HW",
-      "antennas": 4,
+      "chipset": "",
       "asset": "zte_f670y.json",
       "match_keywords": [
         "f670y",
@@ -3090,9 +2703,7 @@
       "title": "ZTE ZXHN F680 GPON",
       "short": "ZTE F680",
       "category": "isp",
-      "chipset": "ZTE ZX279128",
-      "accel": "HW",
-      "antennas": 6,
+      "chipset": "",
       "asset": "zte_f680.json",
       "match_keywords": [
         "f680",
@@ -3106,14 +2717,10 @@
       "title": "ZTE ZXHN H196A Mesh",
       "short": "ZTE H196A",
       "category": "mesh",
-      "chipset": "Cube EasyMesh",
-      "accel": "SW-Offload",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "h196a",
-        "h196",
-        "zte-mesh",
-        "zte,zxhn"
+        "h196"
       ],
       "mac_prefixes": []
     },
@@ -3122,9 +2729,7 @@
       "title": "ZTE ZXHN H3601P AX3000",
       "short": "ZTE H3601P",
       "category": "isp",
-      "chipset": "ZTE Wi-Fi 6",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "zte_h3601p.json",
       "match_keywords": [
         "h3601p",
@@ -3135,12 +2740,10 @@
     {
       "id": "zte_mc801a",
       "asset": "zte_mc801a.json",
-      "title": "ZTE 5G CPE MC801A / MC888",
+      "title": "ZTE 5G CPE MC801A",
       "short": "ZTE MC801A",
       "category": "cpe5g",
-      "chipset": "SDX55 / SDX62 5G",
-      "accel": "QMI / HW-NAT",
-      "antennas": 0,
+      "chipset": "",
       "match_keywords": [
         "mc801a",
         "mc801",
@@ -3155,9 +2758,7 @@
       "title": "ZTE 5G CPE MC888 Pro",
       "short": "ZTE MC888",
       "category": "cpe5g",
-      "chipset": "SDX62",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "zte_mc888.json",
       "match_keywords": [
         "mc888",
@@ -3170,9 +2771,7 @@
       "title": "ZTE MF286D LTE CPE",
       "short": "ZTE MF286D",
       "category": "cpe5g",
-      "chipset": "IPQ4019",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "Qualcomm Atheros IPQ4019",
       "asset": "zte_mf286d.json",
       "match_keywords": [
         "mf286d",
@@ -3185,9 +2784,7 @@
       "title": "ZTE MU5001 5G Mobile WiFi",
       "short": "ZTE MU5001",
       "category": "cpe5g",
-      "chipset": "SDX55",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "",
       "asset": "zte_mu5001.json",
       "match_keywords": [
         "mu5001",
@@ -3200,9 +2797,7 @@
       "title": "Zyxel Armor G5 (NBG7815)",
       "short": "Armor G5",
       "category": "gaming",
-      "chipset": "IPQ8074",
-      "accel": "NSS",
-      "antennas": 0,
+      "chipset": "Qualcomm IPQ8074A",
       "asset": "zyxel_nbg7815.json",
       "match_keywords": [
         "nbg7815",
@@ -3214,9 +2809,7 @@
       "title": "Zyxel NR5101 5G CPE",
       "short": "Zyxel NR5101",
       "category": "cpe5g",
-      "chipset": "MT7622+MT7915",
-      "accel": "WED",
-      "antennas": 0,
+      "chipset": "",
       "asset": "zyxel_nr5101.json",
       "match_keywords": [
         "nr5101",
@@ -3229,9 +2822,7 @@
       "title": "Zyxel NR7101 Outdoor 5G",
       "short": "Zyxel NR7101",
       "category": "cpe5g",
-      "chipset": "MT7621+T700",
-      "accel": "HW",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "asset": "zyxel_nr7101.json",
       "match_keywords": [
         "nr7101",
@@ -3244,15 +2835,1780 @@
       "title": "Zyxel NWA50AX",
       "short": "NWA50AX",
       "category": "mesh",
-      "chipset": "MT7981 \u00b7 Wi-Fi 6 AP",
-      "accel": "HNAT",
-      "antennas": 0,
+      "chipset": "MediaTek MT7621AT",
       "match_keywords": [
         "nwa50ax",
-        "zyxel-nwa50ax",
-        "zyxel"
+        "zyxel-nwa50ax"
       ],
       "mac_prefixes": []
+    },
+    {
+      "id": "8devices_habanero_dvk",
+      "asset": "8devices_habanero_dvk.json",
+      "title": "8devices Habanero DVK",
+      "short": "8devices Habanero DVK",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "8devices habanero dvk",
+        "8dev,habanero-dvk"
+      ]
+    },
+    {
+      "id": "9tripod_x3568_v4",
+      "asset": "9tripod_x3568_v4.json",
+      "title": "9Tripod X3568 v4",
+      "short": "9Tripod X3568 v4",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "9tripod x3568 v4",
+        "9tripod,x3568-v4",
+        "ninetripod,x3568-v4"
+      ]
+    },
+    {
+      "id": "abt_asr3000",
+      "asset": "abt_asr3000.json",
+      "title": "ABT ASR3000",
+      "short": "ABT ASR3000",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "abt asr3000",
+        "abt,asr3000"
+      ]
+    },
+    {
+      "id": "acer_connect_vero_w6m",
+      "asset": "acer_connect_vero_w6m.json",
+      "title": "Acer Connect Vero W6m",
+      "short": "Acer Connect Vero W6m",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "acer connect vero w6m",
+        "acer,vero-w6m"
+      ]
+    },
+    {
+      "id": "acer_predator_connect_w6",
+      "asset": "acer_predator_connect_w6.json",
+      "title": "Acer Predator Connect W6",
+      "short": "Acer Predator Connect",
+      "category": "gaming",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "acer predator connect w6",
+        "acer,predator-w6"
+      ]
+    },
+    {
+      "id": "acer_predator_connect_w6d",
+      "asset": "acer_predator_connect_w6d.json",
+      "title": "Acer Predator Connect W6d",
+      "short": "Acer Predator Connect",
+      "category": "gaming",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "acer predator connect w6d",
+        "acer,predator-w6d"
+      ]
+    },
+    {
+      "id": "acer_predator_connect_w6x",
+      "asset": "acer_predator_connect_w6x.json",
+      "title": "Acer Predator Connect W6x",
+      "short": "Acer Predator Connect",
+      "category": "gaming",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "acer predator connect w6x",
+        "acer,predator-w6x-ubootmod",
+        "acer,predator-w6x-stock",
+        "acer,predator-w6x"
+      ]
+    },
+    {
+      "id": "adtran_sdg_8612",
+      "asset": "adtran_sdg_8612.json",
+      "title": "Adtran SDG-8612",
+      "short": "Adtran SDG-8612",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "adtran sdg-8612",
+        "smartrg,sdg-8612"
+      ]
+    },
+    {
+      "id": "adtran_sdg_8632",
+      "asset": "adtran_sdg_8632.json",
+      "title": "Adtran SDG-8632",
+      "short": "Adtran SDG-8632",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "adtran sdg-8632",
+        "smartrg,sdg-8632"
+      ]
+    },
+    {
+      "id": "adtran_sdg_8733",
+      "asset": "adtran_sdg_8733.json",
+      "title": "Adtran SDG-8733",
+      "short": "Adtran SDG-8733",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7988A",
+      "match_keywords": [
+        "adtran sdg-8733",
+        "smartrg,sdg-8733"
+      ]
+    },
+    {
+      "id": "aigo_ags21",
+      "asset": "aigo_ags21.json",
+      "title": "AIGO AGS21",
+      "short": "AIGO AGS21",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "aigo ags21",
+        "aigo,ags21"
+      ]
+    },
+    {
+      "id": "airoha_en7523_ax3000_router",
+      "asset": "airoha_en7523_ax3000_router.json",
+      "title": "Airoha EN7523 AX3000 Router",
+      "short": "Airoha EN7523 AX3000",
+      "category": "mesh",
+      "chipset": "Airoha EN7523",
+      "match_keywords": [
+        "airoha en7523 ax3000 router",
+        "airoha,en7523-ax3000-router"
+      ]
+    },
+    {
+      "id": "airpi_ap3000m",
+      "asset": "airpi_ap3000m.json",
+      "title": "Airpi AP3000M",
+      "short": "Airpi AP3000M",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "airpi ap3000m",
+        "airpi,ap3000m"
+      ]
+    },
+    {
+      "id": "airtel_airfiber_aap4221zy",
+      "asset": "airtel_airfiber_aap4221zy.json",
+      "title": "Airtel AirFiber AAP4221ZY",
+      "short": "Airtel AirFiber AAP422",
+      "category": "isp",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "airtel airfiber aap4221zy",
+        "airtel,aap4221zy"
+      ]
+    },
+    {
+      "id": "alfa_network_ap120c_ax",
+      "asset": "alfa_network_ap120c_ax.json",
+      "title": "ALFA Network AP120C-AX",
+      "short": "ALFA Network AP120C-AX",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ6000",
+      "match_keywords": [
+        "alfa network ap120c-ax",
+        "alfa-network,ap120c-ax"
+      ]
+    },
+    {
+      "id": "aliyun_ap8220",
+      "asset": "aliyun_ap8220.json",
+      "title": "Aliyun AP8220",
+      "short": "Aliyun AP8220",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ8071",
+      "match_keywords": [
+        "aliyun ap8220",
+        "aliyun,ap8220"
+      ]
+    },
+    {
+      "id": "amped_wireless_ally_r1900k",
+      "asset": "amped_wireless_ally_r1900k.json",
+      "title": "Amped Wireless ALLY-R1900K",
+      "short": "Amped Wireless ALLY-R1",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "amped wireless ally-r1900k",
+        "ampedwireless,ally-r1900k"
+      ]
+    },
+    {
+      "id": "anysafe_e1",
+      "asset": "anysafe_e1.json",
+      "title": "AnySafe E1",
+      "short": "AnySafe E1",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6010",
+      "match_keywords": [
+        "anysafe e1",
+        "anysafe,e1"
+      ]
+    },
+    {
+      "id": "arcadyan_aw1000",
+      "asset": "arcadyan_aw1000.json",
+      "title": "Arcadyan AW1000",
+      "short": "Arcadyan AW1000",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8072",
+      "match_keywords": [
+        "arcadyan aw1000",
+        "arcadyan,aw1000"
+      ]
+    },
+    {
+      "id": "arcadyan_mozart",
+      "asset": "arcadyan_mozart.json",
+      "title": "Arcadyan Mozart",
+      "short": "Arcadyan Mozart",
+      "category": "mesh",
+      "chipset": "MediaTek MT7988A",
+      "match_keywords": [
+        "arcadyan mozart",
+        "arcadyan,mozart"
+      ]
+    },
+    {
+      "id": "ariaboard_photonicat",
+      "asset": "ariaboard_photonicat.json",
+      "title": "Ariaboard Photonicat",
+      "short": "Ariaboard Photonicat",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "ariaboard photonicat",
+        "ariaboard,photonicat"
+      ]
+    },
+    {
+      "id": "armsom_sige7",
+      "asset": "armsom_sige7.json",
+      "title": "ArmSoM Sige7",
+      "short": "ArmSoM Sige7",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3588",
+      "match_keywords": [
+        "armsom sige7",
+        "armsom,sige7"
+      ]
+    },
+    {
+      "id": "aruba_ap_303",
+      "asset": "aruba_ap_303.json",
+      "title": "Aruba AP-303",
+      "short": "Aruba AP-303",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "aruba ap-303",
+        "aruba,ap-303"
+      ]
+    },
+    {
+      "id": "aruba_ap_365",
+      "asset": "aruba_ap_365.json",
+      "title": "Aruba AP-365",
+      "short": "Aruba AP-365",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "aruba ap-365",
+        "aruba,ap-365"
+      ]
+    },
+    {
+      "id": "asus_4g_ax56",
+      "asset": "asus_4g_ax56.json",
+      "title": "ASUS 4G-AX56",
+      "short": "ASUS 4G-AX56",
+      "category": "cpe5g",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "asus 4g-ax56",
+        "asus,4g-ax56"
+      ]
+    },
+    {
+      "id": "asus_lyra_map_ac2200",
+      "asset": "asus_lyra_map_ac2200.json",
+      "title": "ASUS Lyra (MAP-AC2200)",
+      "short": "ASUS Lyra (MAP-AC2200)",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "asus lyra (map-ac2200)",
+        "asus,map-ac2200"
+      ]
+    },
+    {
+      "id": "asus_lyra_mini_map_ac1300",
+      "asset": "asus_lyra_mini_map_ac1300.json",
+      "title": "ASUS Lyra Mini (MAP-AC1300)",
+      "short": "ASUS Lyra Mini (MAP-AC",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4018",
+      "match_keywords": [
+        "asus lyra mini (map-ac1300)",
+        "asus,map-ac1300"
+      ]
+    },
+    {
+      "id": "asus_rt_ac42u",
+      "asset": "asus_rt_ac42u.json",
+      "title": "ASUS RT-AC42U",
+      "short": "ASUS RT-AC42U",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "asus rt-ac42u",
+        "asus,rt-ac42u"
+      ]
+    },
+    {
+      "id": "asus_rt_ac85p",
+      "asset": "asus_rt_ac85p.json",
+      "title": "ASUS RT-AC85P",
+      "short": "ASUS RT-AC85P",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "asus rt-ac85p",
+        "asus,rt-ac85p"
+      ]
+    },
+    {
+      "id": "asus_rt_ax52",
+      "asset": "asus_rt_ax52.json",
+      "title": "ASUS RT-AX52",
+      "short": "ASUS RT-AX52",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "asus rt-ax52",
+        "asus,rt-ax52"
+      ]
+    },
+    {
+      "id": "asus_rt_ax54",
+      "asset": "asus_rt_ax54.json",
+      "title": "ASUS RT-AX54",
+      "short": "ASUS RT-AX54",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "asus rt-ax54",
+        "asus,rt-ax54"
+      ]
+    },
+    {
+      "id": "asus_rt_ax57m",
+      "asset": "asus_rt_ax57m.json",
+      "title": "ASUS RT-AX57M",
+      "short": "ASUS RT-AX57M",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "asus rt-ax57m",
+        "asus,rt-ax57m"
+      ]
+    },
+    {
+      "id": "asus_tuf_ax4200q",
+      "asset": "asus_tuf_ax4200q.json",
+      "title": "ASUS TUF-AX4200Q",
+      "short": "ASUS TUF-AX4200Q",
+      "category": "gaming",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "asus tuf-ax4200q",
+        "asus,tuf-ax4200q"
+      ]
+    },
+    {
+      "id": "asus_zenwifi_bt8",
+      "asset": "asus_zenwifi_bt8.json",
+      "title": "ASUS ZenWiFi BT8",
+      "short": "ASUS ZenWiFi BT8",
+      "category": "mesh",
+      "chipset": "MediaTek MT7988A",
+      "match_keywords": [
+        "asus zenwifi bt8",
+        "asus,zenwifi-bt8",
+        "asus,zenwifi-bt8-ubootmod"
+      ]
+    },
+    {
+      "id": "avm_fritz_box_4040",
+      "asset": "avm_fritz_box_4040.json",
+      "title": "AVM FRITZ!Box 4040",
+      "short": "FRITZ!Box 4040",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4018",
+      "match_keywords": [
+        "avm fritz!box 4040",
+        "avm,fritzbox-4040"
+      ]
+    },
+    {
+      "id": "avm_fritz_box_4050",
+      "asset": "avm_fritz_box_4050.json",
+      "title": "AVM FRITZ!Box 4050",
+      "short": "FRITZ!Box 4050",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "avm fritz!box 4050",
+        "avm,fritzbox-4050"
+      ]
+    },
+    {
+      "id": "avm_fritz_box_7530",
+      "asset": "avm_fritz_box_7530.json",
+      "title": "AVM FRITZ!Box 7530",
+      "short": "FRITZ!Box 7530",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "avm fritz!box 7530",
+        "avm,fritzbox-7530"
+      ]
+    },
+    {
+      "id": "avm_fritz_repeater_3000",
+      "asset": "avm_fritz_repeater_3000.json",
+      "title": "AVM FRITZ!Repeater 3000",
+      "short": "FRITZ!Repeater 3000",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "avm fritz!repeater 3000",
+        "avm,fritzrepeater-3000"
+      ]
+    },
+    {
+      "id": "banana_pi_bpi_r4_lite",
+      "asset": "banana_pi_bpi_r4_lite.json",
+      "title": "Banana Pi BPi-R4 Lite",
+      "short": "Banana Pi BPi-R4 Lite",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7987A",
+      "match_keywords": [
+        "banana pi bpi-r4 lite",
+        "bananapi,bpi-r4-lite"
+      ]
+    },
+    {
+      "id": "bazis_ax3000wm",
+      "asset": "bazis_ax3000wm.json",
+      "title": "Bazis AX3000WM",
+      "short": "Bazis AX3000WM",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "bazis ax3000wm",
+        "bazis,ax3000wm"
+      ]
+    },
+    {
+      "id": "beeline_smartbox_pro",
+      "asset": "beeline_smartbox_pro.json",
+      "title": "Beeline SmartBox PRO",
+      "short": "Beeline SmartBox PRO",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "beeline smartbox pro",
+        "beeline,smartbox-pro"
+      ]
+    },
+    {
+      "id": "beeline_smartbox_turbo",
+      "asset": "beeline_smartbox_turbo.json",
+      "title": "Beeline SmartBox TURBO",
+      "short": "Beeline SmartBox TURBO",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "beeline smartbox turbo",
+        "beeline,smartbox-turbo"
+      ]
+    },
+    {
+      "id": "buffalo_wsr_2533dhp2",
+      "asset": "buffalo_wsr_2533dhp2.json",
+      "title": "Buffalo WSR-2533DHP2",
+      "short": "Buffalo WSR-2533DHP2",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622BV",
+      "match_keywords": [
+        "buffalo wsr-2533dhp2",
+        "buffalo,wsr-2533dhp2"
+      ]
+    },
+    {
+      "id": "buffalo_wsr_3000ax4p",
+      "asset": "buffalo_wsr_3000ax4p.json",
+      "title": "BUFFALO WSR-3000AX4P",
+      "short": "BUFFALO WSR-3000AX4P",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "buffalo wsr-3000ax4p",
+        "buffalo,wsr-3000ax4p"
+      ]
+    },
+    {
+      "id": "buffalo_wsr_3200ax4s",
+      "asset": "buffalo_wsr_3200ax4s.json",
+      "title": "Buffalo WSR-3200AX4S",
+      "short": "Buffalo WSR-3200AX4S",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622BV",
+      "match_keywords": [
+        "buffalo wsr-3200ax4s",
+        "buffalo,wsr-3200ax4s"
+      ]
+    },
+    {
+      "id": "buffalo_wsr_6000ax8",
+      "asset": "buffalo_wsr_6000ax8.json",
+      "title": "Buffalo WSR-6000AX8",
+      "short": "Buffalo WSR-6000AX8",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986B",
+      "match_keywords": [
+        "buffalo wsr-6000ax8",
+        "buffalo,wsr-6000ax8"
+      ]
+    },
+    {
+      "id": "buffalo_wtr_m2133hp",
+      "asset": "buffalo_wtr_m2133hp.json",
+      "title": "Buffalo WTR-M2133HP",
+      "short": "Buffalo WTR-M2133HP",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "buffalo wtr-m2133hp",
+        "buffalo,wtr-m2133hp"
+      ]
+    },
+    {
+      "id": "cambium_networks_xe3_4",
+      "asset": "cambium_networks_xe3_4.json",
+      "title": "Cambium Networks XE3-4",
+      "short": "XE3-4",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ6010",
+      "match_keywords": [
+        "cambium networks xe3-4",
+        "cambiumnetworks,xe3-4"
+      ]
+    },
+    {
+      "id": "cell_c_rtl30vw",
+      "asset": "cell_c_rtl30vw.json",
+      "title": "Cell C RTL30VW",
+      "short": "Cell C RTL30VW",
+      "category": "cpe5g",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "cell c rtl30vw",
+        "cellc,rtl30vw"
+      ]
+    },
+    {
+      "id": "cetron_ct3003",
+      "asset": "cetron_ct3003.json",
+      "title": "Cetron CT3003",
+      "short": "Cetron CT3003",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "cetron ct3003",
+        "cetron,ct3003-ubootmod",
+        "cetron,ct3003",
+        "cetron,ct3003-stock"
+      ]
+    },
+    {
+      "id": "cisco_meraki_gx20",
+      "asset": "cisco_meraki_gx20.json",
+      "title": "Cisco Meraki GX20",
+      "short": "Meraki GX20",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "cisco meraki gx20",
+        "meraki,gx20"
+      ]
+    },
+    {
+      "id": "cisco_meraki_mr33",
+      "asset": "cisco_meraki_mr33.json",
+      "title": "Cisco Meraki MR33",
+      "short": "Meraki MR33",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "cisco meraki mr33",
+        "meraki,mr33"
+      ]
+    },
+    {
+      "id": "cmcc_a10",
+      "asset": "cmcc_a10.json",
+      "title": "CMCC A10",
+      "short": "CMCC A10",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "cmcc a10",
+        "cmcc,a10-ubootmod",
+        "cmcc,a10",
+        "cmcc,a10-stock"
+      ]
+    },
+    {
+      "id": "cmcc_pz_l8",
+      "asset": "cmcc_pz_l8.json",
+      "title": "CMCC PZ-L8",
+      "short": "CMCC PZ-L8",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "cmcc pz-l8",
+        "cmcc,pz-l8"
+      ]
+    },
+    {
+      "id": "cmcc_rax3000me",
+      "asset": "cmcc_rax3000me.json",
+      "title": "CMCC RAX3000Me",
+      "short": "CMCC RAX3000Me",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "cmcc rax3000me",
+        "cmcc,rax3000me"
+      ]
+    },
+    {
+      "id": "cmcc_rm2_6",
+      "asset": "cmcc_rm2_6.json",
+      "title": "CMCC RM2-6",
+      "short": "CMCC RM2-6",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8070",
+      "match_keywords": [
+        "cmcc rm2-6",
+        "cmcc,rm2-6"
+      ]
+    },
+    {
+      "id": "cmcc_xr30",
+      "asset": "cmcc_xr30.json",
+      "title": "CMCC XR30",
+      "short": "CMCC XR30",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "cmcc xr30",
+        "cmcc,xr30-emmc",
+        "cmcc,xr30-mtkuboot"
+      ]
+    },
+    {
+      "id": "cmiot_ax18",
+      "asset": "cmiot_ax18.json",
+      "title": "CMIOT AX18",
+      "short": "CMIOT AX18",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6000",
+      "match_keywords": [
+        "cmiot ax18",
+        "cmiot,ax18"
+      ]
+    },
+    {
+      "id": "comfast_cf_e393ax",
+      "asset": "comfast_cf_e393ax.json",
+      "title": "COMFAST CF-E393AX",
+      "short": "COMFAST CF-E393AX",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "comfast cf-e393ax",
+        "comfast,cf-e393ax"
+      ]
+    },
+    {
+      "id": "comfast_cf_wa933",
+      "asset": "comfast_cf_wa933.json",
+      "title": "COMFAST CF-WA933",
+      "short": "COMFAST CF-WA933",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "comfast cf-wa933",
+        "comfast,cf-wa933",
+        "cf-wa933",
+        "comfast,cf-wa933-ubi"
+      ]
+    },
+    {
+      "id": "comfast_cf_xr186",
+      "asset": "comfast_cf_xr186.json",
+      "title": "COMFAST CF-XR186",
+      "short": "COMFAST CF-XR186",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "comfast cf-xr186",
+        "comfast,cf-xr186",
+        "cf-xr186"
+      ]
+    },
+    {
+      "id": "crisis_innovation_lab_meshpoint_one",
+      "asset": "crisis_innovation_lab_meshpoint_one.json",
+      "title": "Crisis Innovation Lab MeshPoint.One",
+      "short": "MeshPoint.One",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4018",
+      "match_keywords": [
+        "crisis innovation lab meshpoint.one",
+        "cilab,meshpoint-one"
+      ]
+    },
+    {
+      "id": "cudy_p2_v1",
+      "asset": "cudy_p2_v1.json",
+      "title": "Cudy P2 v1",
+      "short": "Cudy P2 v1",
+      "category": "cpe5g",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "cudy p2 v1",
+        "cudy,p2-v1"
+      ]
+    },
+    {
+      "id": "d_link_eagle_pro_ai_r32_a1",
+      "asset": "d_link_eagle_pro_ai_r32_a1.json",
+      "title": "D-Link EAGLE PRO AI R32 A1",
+      "short": "D-Link EAGLE PRO AI R3",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622BV",
+      "match_keywords": [
+        "d-link eagle pro ai r32 a1",
+        "dlink,eagle-pro-ai-r32-a1"
+      ]
+    },
+    {
+      "id": "dynalink_dl_wrx36",
+      "asset": "dynalink_dl_wrx36.json",
+      "title": "Dynalink DL-WRX36",
+      "short": "Dynalink DL-WRX36",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8072",
+      "match_keywords": [
+        "dynalink dl-wrx36",
+        "dynalink,dl-wrx36"
+      ]
+    },
+    {
+      "id": "edgecore_eap102",
+      "asset": "edgecore_eap102.json",
+      "title": "Edgecore EAP102",
+      "short": "Edgecore EAP102",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ8071",
+      "match_keywords": [
+        "edgecore eap102",
+        "edgecore,eap102"
+      ]
+    },
+    {
+      "id": "edgecore_ecw5211",
+      "asset": "edgecore_ecw5211.json",
+      "title": "Edgecore ECW5211",
+      "short": "Edgecore ECW5211",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4018",
+      "match_keywords": [
+        "edgecore ecw5211",
+        "edgecore,ecw5211"
+      ]
+    },
+    {
+      "id": "edimax_cax1800",
+      "asset": "edimax_cax1800.json",
+      "title": "Edimax CAX1800",
+      "short": "Edimax CAX1800",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8070",
+      "match_keywords": [
+        "edimax cax1800",
+        "edimax,cax1800"
+      ]
+    },
+    {
+      "id": "elecom_wrc_2533gent",
+      "asset": "elecom_wrc_2533gent.json",
+      "title": "Elecom WRC-2533GENT",
+      "short": "Elecom WRC-2533GENT",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622BV",
+      "match_keywords": [
+        "elecom wrc-2533gent",
+        "elecom,wrc-2533gent"
+      ]
+    },
+    {
+      "id": "elecom_wrc_x3200gst3",
+      "asset": "elecom_wrc_x3200gst3.json",
+      "title": "Elecom WRC-X3200GST3",
+      "short": "Elecom WRC-X3200GST3",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622BV",
+      "match_keywords": [
+        "elecom wrc-x3200gst3",
+        "elecom,wrc-x3200gst3"
+      ]
+    },
+    {
+      "id": "elecom_wrc_x6000qs",
+      "asset": "elecom_wrc_x6000qs.json",
+      "title": "Elecom WRC-X6000QS",
+      "short": "Elecom WRC-X6000QS",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "elecom wrc-x6000qs",
+        "elecom,wrc-x6000qs"
+      ]
+    },
+    {
+      "id": "firefly_station_p2",
+      "asset": "firefly_station_p2.json",
+      "title": "Firefly Station P2",
+      "short": "Firefly Station P2",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "firefly station p2",
+        "firefly,rk3568-roc-pc"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopc_t4",
+      "asset": "friendlyarm_nanopc_t4.json",
+      "title": "FriendlyARM NanoPC T4",
+      "short": "NanoPC T4",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3399",
+      "match_keywords": [
+        "friendlyarm nanopc t4",
+        "friendlyarm,nanopc-t4"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopc_t6",
+      "asset": "friendlyarm_nanopc_t6.json",
+      "title": "FriendlyARM NanoPC T6",
+      "short": "NanoPC T6",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3588",
+      "match_keywords": [
+        "friendlyarm nanopc t6",
+        "friendlyarm,nanopc-t6"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_m5",
+      "asset": "friendlyarm_nanopi_m5.json",
+      "title": "FriendlyARM NanoPi M5",
+      "short": "NanoPi M5",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3576",
+      "match_keywords": [
+        "friendlyarm nanopi m5",
+        "friendlyarm,nanopi-m5"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_r28s",
+      "asset": "friendlyarm_nanopi_r28s.json",
+      "title": "FriendlyARM NanoPi R28S",
+      "short": "NanoPi R28S",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3528",
+      "match_keywords": [
+        "friendlyarm nanopi r28s",
+        "friendlyarm,nanopi-r28s"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_r2c",
+      "asset": "friendlyarm_nanopi_r2c.json",
+      "title": "FriendlyARM NanoPi R2C",
+      "short": "NanoPi R2C",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3328",
+      "match_keywords": [
+        "friendlyarm nanopi r2c",
+        "friendlyarm,nanopi-r2c"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_r2s",
+      "asset": "friendlyarm_nanopi_r2s.json",
+      "title": "FriendlyARM NanoPi R2S",
+      "short": "NanoPi R2S",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3328",
+      "match_keywords": [
+        "friendlyarm nanopi r2s",
+        "friendlyarm,nanopi-r2s"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_r3s",
+      "asset": "friendlyarm_nanopi_r3s.json",
+      "title": "FriendlyARM NanoPi R3S",
+      "short": "NanoPi R3S",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3566",
+      "match_keywords": [
+        "friendlyarm nanopi r3s",
+        "friendlyarm,nanopi-r3s"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_r5c",
+      "asset": "friendlyarm_nanopi_r5c.json",
+      "title": "FriendlyARM NanoPi R5C",
+      "short": "NanoPi R5C",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "friendlyarm nanopi r5c",
+        "friendlyarm,nanopi-r5c"
+      ]
+    },
+    {
+      "id": "friendlyarm_nanopi_r76s",
+      "asset": "friendlyarm_nanopi_r76s.json",
+      "title": "FriendlyARM NanoPi R76S",
+      "short": "NanoPi R76S",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3576",
+      "match_keywords": [
+        "friendlyarm nanopi r76s",
+        "friendlyarm,nanopi-r76s"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_ap1300",
+      "asset": "gl_inet_gl_ap1300.json",
+      "title": "GL.iNet GL-AP1300",
+      "short": "GL.iNet GL-AP1300",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4018",
+      "match_keywords": [
+        "gl.inet gl-ap1300",
+        "glinet,gl-ap1300"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_b3000",
+      "asset": "gl_inet_gl_b3000.json",
+      "title": "GL.iNet GL-B3000",
+      "short": "GL.iNet GL-B3000",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "gl.inet gl-b3000",
+        "glinet,gl-b3000",
+        "b3000"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_be10000",
+      "asset": "gl_inet_gl_be10000.json",
+      "title": "GL.iNet GL-BE10000",
+      "short": "GL.iNet GL-BE10000",
+      "category": "mesh",
+      "chipset": "MediaTek MT7987A",
+      "match_keywords": [
+        "gl.inet gl-be10000",
+        "glinet,gl-be10000",
+        "glinet,gl-be10000-ubootmod"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_be14000",
+      "asset": "gl_inet_gl_be14000.json",
+      "title": "GL.iNet GL-BE14000",
+      "short": "GL.iNet GL-BE14000",
+      "category": "mesh",
+      "chipset": "MediaTek MT7988A",
+      "match_keywords": [
+        "gl.inet gl-be14000",
+        "glinet,gl-be14000"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_be6500",
+      "asset": "gl_inet_gl_be6500.json",
+      "title": "GL.iNet GL-BE6500",
+      "short": "GL.iNet GL-BE6500",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5332",
+      "match_keywords": [
+        "gl.inet gl-be6500",
+        "glinet,gl-be6500",
+        "gl.inet,gl-be6500"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_x2000",
+      "asset": "gl_inet_gl_x2000.json",
+      "title": "GL.iNet GL-X2000",
+      "short": "GL.iNet GL-X2000",
+      "category": "cpe5g",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "gl.inet gl-x2000",
+        "glinet,gl-x2000",
+        "x2000"
+      ]
+    },
+    {
+      "id": "h3c_magic_bx54_eu",
+      "asset": "h3c_magic_bx54_eu.json",
+      "title": "H3C Magic BX54 EU",
+      "short": "H3C Magic BX54 EU",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "h3c magic bx54 eu",
+        "h3c,magic-bx54-eu"
+      ]
+    },
+    {
+      "id": "h3c_magic_nx30",
+      "asset": "h3c_magic_nx30.json",
+      "title": "H3C Magic NX30",
+      "short": "H3C Magic NX30",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "h3c magic nx30",
+        "h3c,magic-nx30"
+      ]
+    },
+    {
+      "id": "h3c_magic_rc3000_v1",
+      "asset": "h3c_magic_rc3000_v1.json",
+      "title": "H3C Magic RC3000 v1",
+      "short": "H3C Magic RC3000 v1",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "h3c magic rc3000 v1",
+        "h3c,magic-rc3000-v1"
+      ]
+    },
+    {
+      "id": "hinlink_h28k",
+      "asset": "hinlink_h28k.json",
+      "title": "HINLINK H28K",
+      "short": "HINLINK H28K",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3528",
+      "match_keywords": [
+        "hinlink h28k",
+        "hinlink,h28k"
+      ]
+    },
+    {
+      "id": "hinlink_h66k",
+      "asset": "hinlink_h66k.json",
+      "title": "HINLINK H66K",
+      "short": "HINLINK H66K",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "hinlink h66k",
+        "hinlink,h66k"
+      ]
+    },
+    {
+      "id": "hisense_5g_cpe",
+      "asset": "hisense_5g_cpe.json",
+      "title": "HISENSE 5G-CPE",
+      "short": "HISENSE 5G-CPE",
+      "category": "cpe5g",
+      "chipset": "Qualcomm IPQ8074",
+      "match_keywords": [
+        "hisense 5g-cpe",
+        "hisense,5g-cpe"
+      ]
+    },
+    {
+      "id": "hiwifi_hc5962",
+      "asset": "hiwifi_hc5962.json",
+      "title": "HiWiFi HC5962",
+      "short": "HiWiFi HC5962",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "hiwifi hc5962",
+        "hiwifi,hc5962"
+      ]
+    },
+    {
+      "id": "i_o_data_wn_dax3000gr",
+      "asset": "i_o_data_wn_dax3000gr.json",
+      "title": "I-O DATA WN-DAX3000GR",
+      "short": "I-O DATA WN-DAX3000GR",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "i-o data wn-dax3000gr",
+        "iodata,wn-dax3000gr"
+      ]
+    },
+    {
+      "id": "inseego_fg2000",
+      "asset": "inseego_fg2000.json",
+      "title": "Inseego FG2000",
+      "short": "Inseego FG2000",
+      "category": "cpe5g",
+      "chipset": "Qualcomm IPQ8072",
+      "match_keywords": [
+        "inseego fg2000",
+        "inseego,fg2000"
+      ]
+    },
+    {
+      "id": "jdcloud_be6500",
+      "asset": "jdcloud_be6500.json",
+      "title": "JDCloud BE6500",
+      "short": "JDCloud BE6500",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5332",
+      "match_keywords": [
+        "jdcloud be6500",
+        "jdcloud,re-cs-06"
+      ]
+    },
+    {
+      "id": "jdcloud_er2",
+      "asset": "jdcloud_er2.json",
+      "title": "JDCloud ER2",
+      "short": "JDCloud ER2",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5322",
+      "match_keywords": [
+        "jdcloud er2",
+        "jdcloud,re-cs-08"
+      ]
+    },
+    {
+      "id": "keenetic_buddy_6_kn_3411",
+      "asset": "keenetic_buddy_6_kn_3411.json",
+      "title": "Keenetic Buddy 6 KN-3411",
+      "short": "Keenetic Buddy 6 KN-34",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "keenetic buddy 6 kn-3411",
+        "keenetic,kn-3411"
+      ]
+    },
+    {
+      "id": "keenetic_kn_1012",
+      "asset": "keenetic_kn_1012.json",
+      "title": "Keenetic KN-1012",
+      "short": "Keenetic KN-1012",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "keenetic kn-1012",
+        "keenetic,kn-1012"
+      ]
+    },
+    {
+      "id": "kt_ar06_012h",
+      "asset": "kt_ar06_012h.json",
+      "title": "KT AR06-012H",
+      "short": "KT AR06-012H",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6000",
+      "match_keywords": [
+        "kt ar06-012h",
+        "kt,ar06-012h"
+      ]
+    },
+    {
+      "id": "lg_gapd_7500",
+      "asset": "lg_gapd_7500.json",
+      "title": "LG GAPD-7500",
+      "short": "LG GAPD-7500",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6000",
+      "match_keywords": [
+        "lg gapd-7500",
+        "lg,gapd-7500"
+      ]
+    },
+    {
+      "id": "linksys_homewrk",
+      "asset": "linksys_homewrk.json",
+      "title": "Linksys HomeWRK",
+      "short": "Linksys HomeWRK",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8174",
+      "match_keywords": [
+        "linksys homewrk",
+        "linksys,homewrk"
+      ]
+    },
+    {
+      "id": "linksys_ln6001",
+      "asset": "linksys_ln6001.json",
+      "title": "Linksys LN6001",
+      "short": "Linksys LN6001",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ9554",
+      "match_keywords": [
+        "linksys ln6001",
+        "linksys,ln6001"
+      ]
+    },
+    {
+      "id": "linksys_mr2000",
+      "asset": "linksys_mr2000.json",
+      "title": "Linksys MR2000",
+      "short": "Linksys MR2000",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "linksys mr2000",
+        "linksys,mr2000"
+      ]
+    },
+    {
+      "id": "linksys_mr6350",
+      "asset": "linksys_mr6350.json",
+      "title": "Linksys MR6350",
+      "short": "Linksys MR6350",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "linksys mr6350",
+        "linksys,mr6350"
+      ]
+    },
+    {
+      "id": "linksys_mr7500",
+      "asset": "linksys_mr7500.json",
+      "title": "Linksys MR7500",
+      "short": "Linksys MR7500",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6018",
+      "match_keywords": [
+        "linksys mr7500",
+        "linksys,mr7500"
+      ]
+    },
+    {
+      "id": "linksys_mx6200",
+      "asset": "linksys_mx6200.json",
+      "title": "Linksys MX6200",
+      "short": "Linksys MX6200",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "linksys mx6200",
+        "linksys,mx6200"
+      ]
+    },
+    {
+      "id": "linksys_mx8500",
+      "asset": "linksys_mx8500.json",
+      "title": "Linksys MX8500",
+      "short": "Linksys MX8500",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8072",
+      "match_keywords": [
+        "linksys mx8500",
+        "linksys,mx8500"
+      ]
+    },
+    {
+      "id": "lunzn_fastrhino_r66s",
+      "asset": "lunzn_fastrhino_r66s.json",
+      "title": "Lunzn FastRhino R66S",
+      "short": "Lunzn FastRhino R66S",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "lunzn fastrhino r66s",
+        "lunzn,fastrhino-r66s"
+      ]
+    },
+    {
+      "id": "lunzn_fastrhino_r68s",
+      "asset": "lunzn_fastrhino_r68s.json",
+      "title": "Lunzn FastRhino R68S",
+      "short": "Lunzn FastRhino R68S",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "lunzn fastrhino r68s",
+        "lunzn,fastrhino-r68s"
+      ]
+    },
+    {
+      "id": "lyt_t68m",
+      "asset": "lyt_t68m.json",
+      "title": "LYT T68M",
+      "short": "LYT T68M",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "lyt t68m",
+        "lyt,t68m"
+      ]
+    },
+    {
+      "id": "mercusys_mr85x",
+      "asset": "mercusys_mr85x.json",
+      "title": "Mercusys MR85X",
+      "short": "Mercusys MR85X",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "mercusys mr85x",
+        "mercusys,mr85x",
+        "mercusys,mr85x-ubi"
+      ]
+    },
+    {
+      "id": "netgear_r6850",
+      "asset": "netgear_r6850.json",
+      "title": "Netgear R6850",
+      "short": "Netgear R6850",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "netgear r6850",
+        "netgear,r6850"
+      ]
+    },
+    {
+      "id": "netgear_rax120v2",
+      "asset": "netgear_rax120v2.json",
+      "title": "Netgear RAX120v2",
+      "short": "Netgear RAX120v2",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8074",
+      "match_keywords": [
+        "netgear rax120v2",
+        "netgear,rax120v2"
+      ]
+    },
+    {
+      "id": "netgear_rbr350",
+      "asset": "netgear_rbr350.json",
+      "title": "Netgear RBR350",
+      "short": "Netgear RBR350",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6018",
+      "match_keywords": [
+        "netgear rbr350",
+        "netgear,rbr350"
+      ]
+    },
+    {
+      "id": "netgear_wax610",
+      "asset": "netgear_wax610.json",
+      "title": "Netgear WAX610",
+      "short": "Netgear WAX610",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ6010",
+      "match_keywords": [
+        "netgear wax610",
+        "netgear,wax610"
+      ]
+    },
+    {
+      "id": "netgear_wax610y",
+      "asset": "netgear_wax610y.json",
+      "title": "Netgear WAX610Y",
+      "short": "Netgear WAX610Y",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ6010",
+      "match_keywords": [
+        "netgear wax610y",
+        "netgear,wax610y"
+      ]
+    },
+    {
+      "id": "netgear_wax620",
+      "asset": "netgear_wax620.json",
+      "title": "Netgear WAX620",
+      "short": "Netgear WAX620",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ8072",
+      "match_keywords": [
+        "netgear wax620",
+        "netgear,wax620"
+      ]
+    },
+    {
+      "id": "netgear_wax630",
+      "asset": "netgear_wax630.json",
+      "title": "Netgear WAX630",
+      "short": "Netgear WAX630",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ8074",
+      "match_keywords": [
+        "netgear wax630",
+        "netgear,wax630"
+      ]
+    },
+    {
+      "id": "nradio_c8_668gl",
+      "asset": "nradio_c8_668gl.json",
+      "title": "NRadio C8-668GL",
+      "short": "NRadio C8-668GL",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "nradio c8-668gl",
+        "nradio,c8-668gl"
+      ]
+    },
+    {
+      "id": "p_w_r619ac_64m",
+      "asset": "p_w_r619ac_64m.json",
+      "title": "P&W R619AC 64M",
+      "short": "P&W R619AC 64M",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4019",
+      "match_keywords": [
+        "p&w r619ac 64m",
+        "p2w,r619ac-64m"
+      ]
+    },
+    {
+      "id": "radxa_e20c",
+      "asset": "radxa_e20c.json",
+      "title": "Radxa E20C",
+      "short": "Radxa E20C",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3528",
+      "match_keywords": [
+        "radxa e20c",
+        "radxa,e20c"
+      ]
+    },
+    {
+      "id": "radxa_e25",
+      "asset": "radxa_e25.json",
+      "title": "Radxa E25",
+      "short": "Radxa E25",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3568",
+      "match_keywords": [
+        "radxa e25",
+        "radxa,e25"
+      ]
+    },
+    {
+      "id": "radxa_e52c",
+      "asset": "radxa_e52c.json",
+      "title": "Radxa E52C",
+      "short": "Radxa E52C",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3588",
+      "match_keywords": [
+        "radxa e52c",
+        "radxa,e52c"
+      ]
+    },
+    {
+      "id": "radxa_rock_5b",
+      "asset": "radxa_rock_5b.json",
+      "title": "Radxa ROCK 5B",
+      "short": "Radxa ROCK 5B",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3588",
+      "match_keywords": [
+        "radxa rock 5b",
+        "radxa,rock-5b"
+      ]
+    },
+    {
+      "id": "star_sg350h",
+      "asset": "star_sg350h.json",
+      "title": "STAR SG350H",
+      "short": "STAR SG350H",
+      "category": "isp",
+      "chipset": "",
+      "match_keywords": [
+        "star sg350h",
+        "star,sg350h",
+        "zte,sg351-sg350-v1.1",
+        "zte,zxslc-sg351-sg350-v1_1"
+      ]
+    },
+    {
+      "id": "xiaomi_be10000_pro",
+      "asset": "xiaomi_be10000_pro.json",
+      "title": "Xiaomi BE10000 Pro",
+      "short": "Xiaomi BE10000 Pro",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ9574",
+      "match_keywords": [
+        "xiaomi be10000 pro",
+        "xiaomi,be10000-pro"
+      ]
+    },
+    {
+      "id": "xiaomi_be7000_pro",
+      "asset": "xiaomi_be7000_pro.json",
+      "title": "Xiaomi BE7000 Pro",
+      "short": "Xiaomi BE7000 Pro",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ9574",
+      "match_keywords": [
+        "xiaomi be7000 pro",
+        "xiaomi,be7000-pro"
+      ]
+    },
+    {
+      "id": "xiaomi_mi_router_3g",
+      "asset": "xiaomi_mi_router_3g.json",
+      "title": "Xiaomi Mi Router 3G",
+      "short": "Xiaomi Mi Router 3G",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "xiaomi mi router 3g",
+        "xiaomi,mi-router-3g",
+        "mir3g",
+        "xiaomi,mir3g"
+      ]
+    },
+    {
+      "id": "xiaomi_mi_router_4",
+      "asset": "xiaomi_mi_router_4.json",
+      "title": "Xiaomi Mi Router 4",
+      "short": "Xiaomi Mi Router 4",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "xiaomi mi router 4",
+        "xiaomi,mi-router-4"
+      ]
+    },
+    {
+      "id": "xiaomi_redmi_ax3000_m81",
+      "asset": "xiaomi_redmi_ax3000_m81.json",
+      "title": "Xiaomi Redmi AX3000 M81",
+      "short": "Xiaomi Redmi AX3000 M8",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "xiaomi redmi ax3000 m81",
+        "xiaomi,redmi-ax3000-ubootmod"
+      ]
+    },
+    {
+      "id": "xiaomi_redmi_router_ac2100",
+      "asset": "xiaomi_redmi_router_ac2100.json",
+      "title": "Xiaomi Redmi Router AC2100",
+      "short": "Xiaomi Redmi Router AC",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "xiaomi redmi router ac2100",
+        "xiaomi,redmi-router-ac2100"
+      ]
+    },
+    {
+      "id": "xunlong_orange_pi_5_plus",
+      "asset": "xunlong_orange_pi_5_plus.json",
+      "title": "Xunlong Orange Pi 5 Plus",
+      "short": "Xunlong Orange Pi 5 Pl",
+      "category": "enterprise",
+      "chipset": "Rockchip RK3588",
+      "match_keywords": [
+        "xunlong orange pi 5 plus",
+        "xunlong,orangepi-5-plus"
+      ]
+    },
+    {
+      "id": "zbtlink_zbt_wg3526_16m",
+      "asset": "zbtlink_zbt_wg3526_16m.json",
+      "title": "Zbtlink ZBT-WG3526 16M",
+      "short": "Zbtlink ZBT-WG3526 16M",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "zbtlink zbt-wg3526 16m",
+        "zbtlink,zbt-wg3526-16m",
+        "zbt-wg3526",
+        "zbt-wg3526-16m"
+      ]
+    },
+    {
+      "id": "zbtlink_zbt_z8102ax",
+      "asset": "zbtlink_zbt_z8102ax.json",
+      "title": "Zbtlink ZBT-Z8102AX",
+      "short": "Zbtlink ZBT-Z8102AX",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "zbtlink zbt-z8102ax",
+        "zbtlink,zbt-z8102ax"
+      ]
+    },
+    {
+      "id": "zbtlink_zbt_z8103ax",
+      "asset": "zbtlink_zbt_z8103ax.json",
+      "title": "Zbtlink ZBT-Z8103AX",
+      "short": "Zbtlink ZBT-Z8103AX",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "zbtlink zbt-z8103ax",
+        "zbtlink,zbt-z8103ax"
+      ]
+    },
+    {
+      "id": "zte_t5400",
+      "asset": "zte_t5400.json",
+      "title": "ZTE T5400",
+      "short": "ZTE T5400",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "zte t5400",
+        "zte,t5400"
+      ]
+    },
+    {
+      "id": "zte_zxhn_f7005mv3",
+      "asset": "zte_zxhn_f7005mv3.json",
+      "title": "ZTE ZXHN F7005MV3",
+      "short": "ZTE ZXHN F7005MV3",
+      "category": "isp",
+      "chipset": "",
+      "match_keywords": [
+        "zte zxhn f7005mv3",
+        "zte,f7005mv3",
+        "zte,zxhn-f7005mv3"
+      ]
+    },
+    {
+      "id": "zte_zxhn_f7015tv3",
+      "asset": "zte_zxhn_f7015tv3.json",
+      "title": "ZTE ZXHN F7015TV3",
+      "short": "ZTE ZXHN F7015TV3",
+      "category": "isp",
+      "chipset": "",
+      "match_keywords": [
+        "zte zxhn f7015tv3",
+        "zte,f7015tv3",
+        "zte,zxhn-f7015tv3"
+      ]
+    },
+    {
+      "id": "zte_zxhn_f7615mv3",
+      "asset": "zte_zxhn_f7615mv3.json",
+      "title": "ZTE ZXHN F7615MV3",
+      "short": "ZTE ZXHN F7615MV3",
+      "category": "isp",
+      "chipset": "",
+      "match_keywords": [
+        "zte zxhn f7615mv3",
+        "zte,f7615mv3",
+        "zte,zxhn-f7615mv3"
+      ]
+    },
+    {
+      "id": "zte_zxhn_f7615mv30",
+      "asset": "zte_zxhn_f7615mv30.json",
+      "title": "ZTE ZXHN F7615MV30",
+      "short": "ZTE ZXHN F7615MV30",
+      "category": "isp",
+      "chipset": "",
+      "match_keywords": [
+        "zte zxhn f7615mv30",
+        "zte,f7615mv30",
+        "zte,zxhn-f7615mv30"
+      ]
+    },
+    {
+      "id": "zte_zxhn_hx5_fm1pro",
+      "asset": "zte_zxhn_hx5_fm1pro.json",
+      "title": "ZTE ZXHN HX5-FM1Pro",
+      "short": "ZTE ZXHN HX5-FM1Pro",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "zte zxhn hx5-fm1pro",
+        "zte,hx5-fm1pro"
+      ]
+    },
+    {
+      "id": "zyxel_ex5601_t0",
+      "asset": "zyxel_ex5601_t0.json",
+      "title": "Zyxel EX5601-T0",
+      "short": "Zyxel EX5601-T0",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "zyxel ex5601-t0",
+        "zyxel,ex5601-t0-ubootmod",
+        "zyxel,ex5601-t0-stock"
+      ]
+    },
+    {
+      "id": "zyxel_nwa50ax_pro",
+      "asset": "zyxel_nwa50ax_pro.json",
+      "title": "Zyxel NWA50AX Pro",
+      "short": "Zyxel NWA50AX Pro",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "zyxel nwa50ax pro",
+        "zyxel,nwa50ax-pro"
+      ]
     }
   ],
   "count": 215

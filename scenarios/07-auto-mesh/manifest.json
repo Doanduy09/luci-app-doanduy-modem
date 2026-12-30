@@ -64,8 +64,133 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/8devices_habanero_dvk.json",
+      "router": "/www/luci-static/resources/doanduy/routers/8devices_habanero_dvk.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/9tripod_x3568_v4.json",
+      "router": "/www/luci-static/resources/doanduy/routers/9tripod_x3568_v4.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/abt_asr3000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/abt_asr3000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/acer_connect_vero_w6m.json",
+      "router": "/www/luci-static/resources/doanduy/routers/acer_connect_vero_w6m.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/acer_predator_connect_w6.json",
+      "router": "/www/luci-static/resources/doanduy/routers/acer_predator_connect_w6.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/acer_predator_connect_w6d.json",
+      "router": "/www/luci-static/resources/doanduy/routers/acer_predator_connect_w6d.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/acer_predator_connect_w6x.json",
+      "router": "/www/luci-static/resources/doanduy/routers/acer_predator_connect_w6x.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/adtran_sdg_8612.json",
+      "router": "/www/luci-static/resources/doanduy/routers/adtran_sdg_8612.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/adtran_sdg_8632.json",
+      "router": "/www/luci-static/resources/doanduy/routers/adtran_sdg_8632.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/adtran_sdg_8733.json",
+      "router": "/www/luci-static/resources/doanduy/routers/adtran_sdg_8733.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aigo_ags21.json",
+      "router": "/www/luci-static/resources/doanduy/routers/aigo_ags21.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/airoha_en7523_ax3000_router.json",
+      "router": "/www/luci-static/resources/doanduy/routers/airoha_en7523_ax3000_router.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/airpi_ap3000m.json",
+      "router": "/www/luci-static/resources/doanduy/routers/airpi_ap3000m.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/airtel_airfiber_aap4221zy.json",
+      "router": "/www/luci-static/resources/doanduy/routers/airtel_airfiber_aap4221zy.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/alfa_network_ap120c_ax.json",
+      "router": "/www/luci-static/resources/doanduy/routers/alfa_network_ap120c_ax.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aliyun_ap8220.json",
+      "router": "/www/luci-static/resources/doanduy/routers/aliyun_ap8220.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/amped_wireless_ally_r1900k.json",
+      "router": "/www/luci-static/resources/doanduy/routers/amped_wireless_ally_r1900k.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/android_5g_usb.json",
       "router": "/www/luci-static/resources/doanduy/routers/android_5g_usb.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/anysafe_e1.json",
+      "router": "/www/luci-static/resources/doanduy/routers/anysafe_e1.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/arcadyan_aw1000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/arcadyan_aw1000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/arcadyan_mozart.json",
+      "router": "/www/luci-static/resources/doanduy/routers/arcadyan_mozart.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/ariaboard_photonicat.json",
+      "router": "/www/luci-static/resources/doanduy/routers/ariaboard_photonicat.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/armsom_sige7.json",
+      "router": "/www/luci-static/resources/doanduy/routers/armsom_sige7.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aruba_ap_303.json",
+      "router": "/www/luci-static/resources/doanduy/routers/aruba_ap_303.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/aruba_ap_365.json",
+      "router": "/www/luci-static/resources/doanduy/routers/aruba_ap_365.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_4g_ax56.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_4g_ax56.json",
       "mode": "644"
     },
     {
@@ -89,8 +214,23 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_lyra_map_ac2200.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_lyra_map_ac2200.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_lyra_mini_map_ac1300.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_lyra_mini_map_ac1300.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rog_ax6000.json",
       "router": "/www/luci-static/resources/doanduy/routers/asus_rog_ax6000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ac42u.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ac42u.json",
       "mode": "644"
     },
     {
@@ -101,6 +241,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ac68u.json",
       "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ac68u.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ac85p.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ac85p.json",
       "mode": "644"
     },
     {
@@ -119,13 +264,28 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ax52.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ax52.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ax53u.json",
       "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ax53u.json",
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ax54.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ax54.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ax57.json",
       "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ax57.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_rt_ax57m.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_rt_ax57m.json",
       "mode": "644"
     },
     {
@@ -194,6 +354,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_tuf_ax4200q.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_tuf_ax4200q.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_tuf_ax5400.json",
       "router": "/www/luci-static/resources/doanduy/routers/asus_tuf_ax5400.json",
       "mode": "644"
@@ -206,6 +371,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_tuf_be3600.json",
       "router": "/www/luci-static/resources/doanduy/routers/asus_tuf_be3600.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/asus_zenwifi_bt8.json",
+      "router": "/www/luci-static/resources/doanduy/routers/asus_zenwifi_bt8.json",
       "mode": "644"
     },
     {
@@ -224,6 +394,31 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/avm_fritz_box_4040.json",
+      "router": "/www/luci-static/resources/doanduy/routers/avm_fritz_box_4040.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/avm_fritz_box_4050.json",
+      "router": "/www/luci-static/resources/doanduy/routers/avm_fritz_box_4050.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/avm_fritz_box_7530.json",
+      "router": "/www/luci-static/resources/doanduy/routers/avm_fritz_box_7530.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/avm_fritz_repeater_3000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/avm_fritz_repeater_3000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/banana_pi_bpi_r4_lite.json",
+      "router": "/www/luci-static/resources/doanduy/routers/banana_pi_bpi_r4_lite.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bananapi_bpir3.json",
       "router": "/www/luci-static/resources/doanduy/routers/bananapi_bpir3.json",
       "mode": "644"
@@ -234,13 +429,128 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/bazis_ax3000wm.json",
+      "router": "/www/luci-static/resources/doanduy/routers/bazis_ax3000wm.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/beeline_smartbox_pro.json",
+      "router": "/www/luci-static/resources/doanduy/routers/beeline_smartbox_pro.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/beeline_smartbox_turbo.json",
+      "router": "/www/luci-static/resources/doanduy/routers/beeline_smartbox_turbo.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wsr_2533dhp2.json",
+      "router": "/www/luci-static/resources/doanduy/routers/buffalo_wsr_2533dhp2.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wsr_3000ax4p.json",
+      "router": "/www/luci-static/resources/doanduy/routers/buffalo_wsr_3000ax4p.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wsr_3200ax4s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/buffalo_wsr_3200ax4s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wsr_6000ax8.json",
+      "router": "/www/luci-static/resources/doanduy/routers/buffalo_wsr_6000ax8.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wtr_m2133hp.json",
+      "router": "/www/luci-static/resources/doanduy/routers/buffalo_wtr_m2133hp.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/buffalo_wxr_5950ax12.json",
       "router": "/www/luci-static/resources/doanduy/routers/buffalo_wxr_5950ax12.json",
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cambium_networks_xe3_4.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cambium_networks_xe3_4.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cell_c_rtl30vw.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cell_c_rtl30vw.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cetron_ct3003.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cetron_ct3003.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cisco_meraki_gx20.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cisco_meraki_gx20.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cisco_meraki_mr33.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cisco_meraki_mr33.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmcc_a10.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cmcc_a10.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmcc_pz_l8.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cmcc_pz_l8.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmcc_rax3000m.json",
       "router": "/www/luci-static/resources/doanduy/routers/cmcc_rax3000m.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmcc_rax3000me.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cmcc_rax3000me.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmcc_rm2_6.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cmcc_rm2_6.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmcc_xr30.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cmcc_xr30.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cmiot_ax18.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cmiot_ax18.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/comfast_cf_e393ax.json",
+      "router": "/www/luci-static/resources/doanduy/routers/comfast_cf_e393ax.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/comfast_cf_wa933.json",
+      "router": "/www/luci-static/resources/doanduy/routers/comfast_cf_wa933.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/comfast_cf_xr186.json",
+      "router": "/www/luci-static/resources/doanduy/routers/comfast_cf_xr186.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/crisis_innovation_lab_meshpoint_one.json",
+      "router": "/www/luci-static/resources/doanduy/routers/crisis_innovation_lab_meshpoint_one.json",
       "mode": "644"
     },
     {
@@ -251,6 +561,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_m3000.json",
       "router": "/www/luci-static/resources/doanduy/routers/cudy_m3000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_p2_v1.json",
+      "router": "/www/luci-static/resources/doanduy/routers/cudy_p2_v1.json",
       "mode": "644"
     },
     {
@@ -266,6 +581,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/cudy_x6.json",
       "router": "/www/luci-static/resources/doanduy/routers/cudy_x6.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/d_link_eagle_pro_ai_r32_a1.json",
+      "router": "/www/luci-static/resources/doanduy/routers/d_link_eagle_pro_ai_r32_a1.json",
       "mode": "644"
     },
     {
@@ -299,8 +619,123 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/dynalink_dl_wrx36.json",
+      "router": "/www/luci-static/resources/doanduy/routers/dynalink_dl_wrx36.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/edgecore_eap102.json",
+      "router": "/www/luci-static/resources/doanduy/routers/edgecore_eap102.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/edgecore_ecw5211.json",
+      "router": "/www/luci-static/resources/doanduy/routers/edgecore_ecw5211.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/edimax_cax1800.json",
+      "router": "/www/luci-static/resources/doanduy/routers/edimax_cax1800.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/elecom_wrc_2533gent.json",
+      "router": "/www/luci-static/resources/doanduy/routers/elecom_wrc_2533gent.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/elecom_wrc_x3200gst3.json",
+      "router": "/www/luci-static/resources/doanduy/routers/elecom_wrc_x3200gst3.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/elecom_wrc_x6000qs.json",
+      "router": "/www/luci-static/resources/doanduy/routers/elecom_wrc_x6000qs.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/firefly_station_p2.json",
+      "router": "/www/luci-static/resources/doanduy/routers/firefly_station_p2.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/fpt_ax3000.json",
       "router": "/www/luci-static/resources/doanduy/routers/fpt_ax3000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopc_t4.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopc_t4.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopc_t6.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopc_t6.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_m5.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_m5.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r28s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r28s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r2c.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r2c.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r2s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r2s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r3s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r3s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r5c.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r5c.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r76s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/friendlyarm_nanopi_r76s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/gl_inet_gl_ap1300.json",
+      "router": "/www/luci-static/resources/doanduy/routers/gl_inet_gl_ap1300.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/gl_inet_gl_b3000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/gl_inet_gl_b3000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/gl_inet_gl_be10000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/gl_inet_gl_be10000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/gl_inet_gl_be14000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/gl_inet_gl_be14000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/gl_inet_gl_be6500.json",
+      "router": "/www/luci-static/resources/doanduy/routers/gl_inet_gl_be6500.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/gl_inet_gl_x2000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/gl_inet_gl_x2000.json",
       "mode": "644"
     },
     {
@@ -369,6 +804,21 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/h3c_magic_bx54_eu.json",
+      "router": "/www/luci-static/resources/doanduy/routers/h3c_magic_bx54_eu.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/h3c_magic_nx30.json",
+      "router": "/www/luci-static/resources/doanduy/routers/h3c_magic_nx30.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/h3c_magic_rc3000_v1.json",
+      "router": "/www/luci-static/resources/doanduy/routers/h3c_magic_rc3000_v1.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/h3c_nx30_pro.json",
       "router": "/www/luci-static/resources/doanduy/routers/h3c_nx30_pro.json",
       "mode": "644"
@@ -376,6 +826,26 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/h3c_nx54.json",
       "router": "/www/luci-static/resources/doanduy/routers/h3c_nx54.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/hinlink_h28k.json",
+      "router": "/www/luci-static/resources/doanduy/routers/hinlink_h28k.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/hinlink_h66k.json",
+      "router": "/www/luci-static/resources/doanduy/routers/hinlink_h66k.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/hisense_5g_cpe.json",
+      "router": "/www/luci-static/resources/doanduy/routers/hisense_5g_cpe.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/hiwifi_hc5962.json",
+      "router": "/www/luci-static/resources/doanduy/routers/hiwifi_hc5962.json",
       "mode": "644"
     },
     {
@@ -419,6 +889,16 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/i_o_data_wn_dax3000gr.json",
+      "router": "/www/luci-static/resources/doanduy/routers/i_o_data_wn_dax3000gr.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/inseego_fg2000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/inseego_fg2000.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/jcg_q20.json",
       "router": "/www/luci-static/resources/doanduy/routers/jcg_q20.json",
       "mode": "644"
@@ -439,8 +919,38 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/jdcloud_be6500.json",
+      "router": "/www/luci-static/resources/doanduy/routers/jdcloud_be6500.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/jdcloud_er2.json",
+      "router": "/www/luci-static/resources/doanduy/routers/jdcloud_er2.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/jdcloud_luban.json",
       "router": "/www/luci-static/resources/doanduy/routers/jdcloud_luban.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/keenetic_buddy_6_kn_3411.json",
+      "router": "/www/luci-static/resources/doanduy/routers/keenetic_buddy_6_kn_3411.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/keenetic_kn_1012.json",
+      "router": "/www/luci-static/resources/doanduy/routers/keenetic_kn_1012.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/kt_ar06_012h.json",
+      "router": "/www/luci-static/resources/doanduy/routers/kt_ar06_012h.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/lg_gapd_7500.json",
+      "router": "/www/luci-static/resources/doanduy/routers/lg_gapd_7500.json",
       "mode": "644"
     },
     {
@@ -454,8 +964,33 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_homewrk.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_homewrk.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_ln6001.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_ln6001.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_mr2000.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_mr2000.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_mr6350.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_mr6350.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_mr7350.json",
       "router": "/www/luci-static/resources/doanduy/routers/linksys_mr7350.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_mr7500.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_mr7500.json",
       "mode": "644"
     },
     {
@@ -484,6 +1019,16 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_mx6200.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_mx6200.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_mx8500.json",
+      "router": "/www/luci-static/resources/doanduy/routers/linksys_mx8500.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/linksys_wrt1900acs.json",
       "router": "/www/luci-static/resources/doanduy/routers/linksys_wrt1900acs.json",
       "mode": "644"
@@ -499,8 +1044,28 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/lunzn_fastrhino_r66s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/lunzn_fastrhino_r66s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/lunzn_fastrhino_r68s.json",
+      "router": "/www/luci-static/resources/doanduy/routers/lunzn_fastrhino_r68s.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/lyt_t68m.json",
+      "router": "/www/luci-static/resources/doanduy/routers/lyt_t68m.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/mercusys_mr80x.json",
       "router": "/www/luci-static/resources/doanduy/routers/mercusys_mr80x.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/mercusys_mr85x.json",
+      "router": "/www/luci-static/resources/doanduy/routers/mercusys_mr85x.json",
       "mode": "644"
     },
     {
@@ -574,6 +1139,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_r6850.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_r6850.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_r7000.json",
       "router": "/www/luci-static/resources/doanduy/routers/netgear_r7000.json",
       "mode": "644"
@@ -586,6 +1156,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_rax120.json",
       "router": "/www/luci-static/resources/doanduy/routers/netgear_rax120.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_rax120v2.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_rax120v2.json",
       "mode": "644"
     },
     {
@@ -609,6 +1184,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_rbr350.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_rbr350.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax202.json",
       "router": "/www/luci-static/resources/doanduy/routers/netgear_wax202.json",
       "mode": "644"
@@ -624,6 +1204,26 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax610.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_wax610.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax610y.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_wax610y.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax620.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_wax620.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/netgear_wax630.json",
+      "router": "/www/luci-static/resources/doanduy/routers/netgear_wax630.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/nokia_fastmile_5g.json",
       "router": "/www/luci-static/resources/doanduy/routers/nokia_fastmile_5g.json",
       "mode": "644"
@@ -634,6 +1234,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/nradio_c8_668gl.json",
+      "router": "/www/luci-static/resources/doanduy/routers/nradio_c8_668gl.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/oppo_5g_cpe_t1a.json",
       "router": "/www/luci-static/resources/doanduy/routers/oppo_5g_cpe_t1a.json",
       "mode": "644"
@@ -641,6 +1246,31 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/orangepi_r1_plus.json",
       "router": "/www/luci-static/resources/doanduy/routers/orangepi_r1_plus.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/p_w_r619ac_64m.json",
+      "router": "/www/luci-static/resources/doanduy/routers/p_w_r619ac_64m.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/radxa_e20c.json",
+      "router": "/www/luci-static/resources/doanduy/routers/radxa_e20c.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/radxa_e25.json",
+      "router": "/www/luci-static/resources/doanduy/routers/radxa_e25.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/radxa_e52c.json",
+      "router": "/www/luci-static/resources/doanduy/routers/radxa_e52c.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/radxa_rock_5b.json",
+      "router": "/www/luci-static/resources/doanduy/routers/radxa_rock_5b.json",
       "mode": "644"
     },
     {
@@ -696,6 +1326,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/sierra_em9190_box.json",
       "router": "/www/luci-static/resources/doanduy/routers/sierra_em9190_box.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/star_sg350h.json",
+      "router": "/www/luci-static/resources/doanduy/routers/star_sg350h.json",
       "mode": "644"
     },
     {
@@ -1039,6 +1674,11 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_be10000_pro.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xiaomi_be10000_pro.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_be3600.json",
       "router": "/www/luci-static/resources/doanduy/routers/xiaomi_be3600.json",
       "mode": "644"
@@ -1054,13 +1694,58 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_be7000_pro.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xiaomi_be7000_pro.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_cr6608.json",
       "router": "/www/luci-static/resources/doanduy/routers/xiaomi_cr6608.json",
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_mi_router_3g.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xiaomi_mi_router_3g.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_mi_router_4.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xiaomi_mi_router_4.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_redmi_ax3000_m81.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xiaomi_redmi_ax3000_m81.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_redmi_router_ac2100.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xiaomi_redmi_router_ac2100.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xiaomi_wr30u.json",
       "router": "/www/luci-static/resources/doanduy/routers/xiaomi_wr30u.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/xunlong_orange_pi_5_plus.json",
+      "router": "/www/luci-static/resources/doanduy/routers/xunlong_orange_pi_5_plus.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zbtlink_zbt_wg3526_16m.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zbtlink_zbt_wg3526_16m.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zbtlink_zbt_z8102ax.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zbtlink_zbt_z8102ax.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zbtlink_zbt_z8103ax.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zbtlink_zbt_z8103ax.json",
       "mode": "644"
     },
     {
@@ -1119,6 +1804,41 @@
       "mode": "644"
     },
     {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_t5400.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zte_t5400.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_zxhn_f7005mv3.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zte_zxhn_f7005mv3.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_zxhn_f7015tv3.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zte_zxhn_f7015tv3.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_zxhn_f7615mv3.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zte_zxhn_f7615mv3.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_zxhn_f7615mv30.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zte_zxhn_f7615mv30.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zte_zxhn_hx5_fm1pro.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zte_zxhn_hx5_fm1pro.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_ex5601_t0.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zyxel_ex5601_t0.json",
+      "mode": "644"
+    },
+    {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nbg7815.json",
       "router": "/www/luci-static/resources/doanduy/routers/zyxel_nbg7815.json",
       "mode": "644"
@@ -1136,6 +1856,11 @@
     {
       "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa50ax.json",
       "router": "/www/luci-static/resources/doanduy/routers/zyxel_nwa50ax.json",
+      "mode": "644"
+    },
+    {
+      "repo": "luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/routers/zyxel_nwa50ax_pro.json",
+      "router": "/www/luci-static/resources/doanduy/routers/zyxel_nwa50ax_pro.json",
       "mode": "644"
     }
   ]
