@@ -304,7 +304,7 @@ end
 local function catalog_has_id(target_id)
 	if not valid_slug(target_id) then return false end
 	if not is_regular_file(MANIFEST_FILE) then return false end
-	local raw = read_file_bounded(MANIFEST_FILE, 262144)
+	local raw = read_file_bounded(MANIFEST_FILE, 524288)
 	if not raw then return false end
 	local doc = cjson.decode(raw)
 	if type(doc) ~= "table" or type(doc.devices) ~= "table" then return false end

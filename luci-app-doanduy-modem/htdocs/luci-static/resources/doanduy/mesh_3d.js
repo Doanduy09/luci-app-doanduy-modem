@@ -4,13 +4,13 @@
 'require doanduy.mesh_router_matcher as matcher';
 'require doanduy.mesh_cutout as cutout';
 
-var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r256';
+var MANIFEST_URL = '/luci-static/resources/doanduy/routers/manifest.json?v=r260';
 var SAFE_DATAURL_RX = /^data:image\/(webp|png);base64,[A-Za-z0-9+/=]+$/;
 var SAFE_HTTP_URL_RX = /^https?:\/\/[0-9A-Za-z.:\[\]-]+$/;
 var MAX_FLOOR_DEPTH = 6;
 var MAX_CONCURRENT_LOADS = 3;
 var GALLERY_PAGE_SIZE = 16;
-var ZOOM_STEPS = [0.75, 0.85, 1.0, 1.15, 1.25];
+var ZOOM_STEPS = [0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 1.0, 1.15, 1.25];
 var DETAILS_CACHE_MS = 10000;
 
 function ensureStyles() {
@@ -51,6 +51,13 @@ function ensureStyles() {
 		'  font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 8px; cursor: pointer;',
 		'}',
 		'.dd-m3d-ctrl-btn:hover { border-color: rgba(56, 189, 248, 0.7); background: rgba(30, 58, 138, 0.45); }',
+		'.dd-m3d-ctrl-btn.is-active { border-color: #38bdf8; background: rgba(14, 116, 144, 0.55); color: #e0f2fe; }',
+		'@media (max-width: 640px) {',
+		'  .dd-m3d-root { padding: 10px 8px 16px; border-radius: 12px; }',
+		'  .dd-m3d-hud-bar { gap: 6px; font-size: 10px; }',
+		'  .dd-m3d-legend { gap: 6px; font-size: 9.5px; }',
+		'  .dd-m3d-ctrl-btn { padding: 3px 6px; font-size: 10px; }',
+		'}',
 		'.dd-m3d-legend { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; font-size: 10.5px; color: #94a3b8; margin-bottom: 6px; }',
 		'.dd-m3d-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }',
 		'.dd-m3d-scroller { position: relative; width: 100%; overflow-x: auto; overflow-y: hidden; padding: 8px 0 10px; }',
@@ -530,6 +537,10 @@ function createController(opts) {
 	var resizeObserver = null;
 	var reducedMotion = false;
 	var zoomScale = 1.0;
+	var autoFitZoom = true;
+	var maxRowNodes = 1;
+	var lastObsW = 0;
+	var lastObsH = 0;
 	var sceneNatW = 680;
 	var sceneNatH = 300;
 	var isFsFallback = false;
@@ -561,7 +572,7 @@ function createController(opts) {
 	var btnZoomOut = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Thu nhỏ', click: function() { stepZoom(-1); } }, '−');
 	var lblZoom = E('span', { style: 'font-size:10.5px;font-weight:800;min-width:36px;text-align:center;color:#e2e8f0;' }, '100%');
 	var btnZoomIn = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Phóng to', click: function() { stepZoom(1); } }, '+');
-	var btnZoomFit = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Vừa khung màn hình', click: function() { fitZoom(); } }, 'Vừa khung');
+	var btnZoomFit = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn is-active', title: 'Tự động co giãn vừa khung màn hình', click: function() { autoFitZoom = true; syncAutoFitBtnUi(); fitZoom(); } }, 'Auto vừa khung');
 	var btnFullscreen = E('button', { type: 'button', class: 'dd-m3d-ctrl-btn', title: 'Toàn màn hình NOC', click: function() { toggleFullscreen(); } }, '⛶');
 
 	var canvasEl = E('canvas', { class: 'dd-m3d-canvas' });
@@ -594,8 +605,12 @@ function createController(opts) {
 		while (el && el.firstChild) el.removeChild(el.firstChild);
 	}
 
-	function applyZoom(scale) {
-		zoomScale = Math.max(0.75, Math.min(1.25, Number(scale || 1)));
+	function syncAutoFitBtnUi() {
+		btnZoomFit.className = 'dd-m3d-ctrl-btn' + (autoFitZoom ? ' is-active' : '');
+	}
+
+	function applyZoomInternal(scale) {
+		zoomScale = Math.max(0.35, Math.min(1.25, Number(scale || 1)));
 		lblZoom.textContent = Math.round(zoomScale * 100) + '%';
 		sceneEl.style.width = sceneNatW + 'px';
 		sceneEl.style.transform = zoomScale === 1 ? '' : ('scale(' + zoomScale + ')');
@@ -604,23 +619,48 @@ function createController(opts) {
 		if (active && !destroyed) recomputeEdgesAndSize();
 	}
 
+	function applyZoom(scale) {
+		autoFitZoom = false;
+		syncAutoFitBtnUi();
+		applyZoomInternal(scale);
+	}
+
 	function stepZoom(dir) {
-		var curIdx = 2;
+		autoFitZoom = false;
+		syncAutoFitBtnUi();
+		var curIdx = 6;
 		var minDiff = 99;
 		for (var i = 0; i < ZOOM_STEPS.length; i++) {
 			var d = Math.abs(ZOOM_STEPS[i] - zoomScale);
 			if (d < minDiff) { minDiff = d; curIdx = i; }
 		}
 		var nextIdx = Math.max(0, Math.min(ZOOM_STEPS.length - 1, curIdx + dir));
-		applyZoom(ZOOM_STEPS[nextIdx]);
+		applyZoomInternal(ZOOM_STEPS[nextIdx]);
 	}
 
 	function fitZoom() {
-		var avail = (scrollerEl.clientWidth || 720) - 12;
-		if (sceneNatW > 0 && avail > 100) {
-			var fit = Math.max(0.75, Math.min(1.15, Math.floor((avail / sceneNatW) * 20) / 20));
-			applyZoom(fit);
+		var topoW = Math.max(520, maxRowNodes * 218 + 40);
+		var availW = Math.max(240, (scrollerEl.clientWidth || 720) - 16);
+		if (availW >= topoW) {
+			sceneNatW = Math.max(680, Math.round(availW - 12));
+		} else {
+			sceneNatW = Math.max(680, topoW);
 		}
+		sceneEl.style.minWidth = sceneNatW + 'px';
+		sceneEl.style.width = sceneNatW + 'px';
+		var natH = Math.max(220, sceneEl.offsetHeight || sceneNatH || 300);
+		var scaleW = availW / sceneNatW;
+		var scaleH = 1.15;
+		if (typeof window !== 'undefined' && Number(window.innerHeight) > 240) {
+			var vh = Number(window.innerHeight);
+			var scRect = scrollerEl.getBoundingClientRect ? scrollerEl.getBoundingClientRect() : null;
+			var topUsed = (scRect && typeof scRect.top === 'number' && scRect.top >= 0 && scRect.top < vh * 0.65) ? scRect.top : 130;
+			var bottomReserve = selectedIp ? 220 : 115;
+			var availH = Math.max(220, vh - topUsed - bottomReserve);
+			scaleH = availH / natH;
+		}
+		var fit = Math.max(0.35, Math.min(1.15, Math.round(Math.min(scaleW, scaleH, 1.15) * 100) / 100));
+		applyZoomInternal(fit);
 	}
 
 	function toggleFullscreen() {
@@ -664,7 +704,10 @@ function createController(opts) {
 		} else if (!isFsFallback) {
 			btnFullscreen.textContent = '⛶';
 		}
-		if (active && !destroyed) recomputeEdgesAndSize();
+		if (active && !destroyed) {
+			if (autoFitZoom) fitZoom();
+			else recomputeEdgesAndSize();
+		}
 	}
 
 	function applyImageToNode(ip, dataUrl, isCustomOrPin, slug, expectedGen, priority) {
@@ -1827,6 +1870,7 @@ function createController(opts) {
 		}
 		if (selectedIp) syncOpenInspectorLive();
 
+		maxRowNodes = maxRow;
 		var availW = (scrollerEl && scrollerEl.clientWidth) ? (scrollerEl.clientWidth - 28) : 680;
 		sceneNatW = Math.max(680, maxRow * 218 + 40, availW);
 		sceneEl.style.minWidth = sceneNatW + 'px';
@@ -1836,17 +1880,20 @@ function createController(opts) {
 			layoutRafId = requestAnimationFrame(function() {
 				layoutRafId = 0;
 				if (!active || destroyed) return;
-				recomputeEdgesAndSize();
+				if (autoFitZoom) fitZoom();
+				else recomputeEdgesAndSize();
 				ensureLoop();
 			});
 		} else {
-			recomputeEdgesAndSize();
+			if (autoFitZoom) fitZoom();
+			else recomputeEdgesAndSize();
 		}
 	}
 
 	function onVisChange() {
 		if (canAnimate()) {
-			recomputeEdgesAndSize();
+			if (autoFitZoom) fitZoom();
+			else recomputeEdgesAndSize();
 			ensureLoop();
 		} else {
 			stopLoop();
@@ -1855,7 +1902,6 @@ function createController(opts) {
 
 	function notifyResize() {
 		if (!active || destroyed) return;
-		var aw = (scrollerEl && scrollerEl.clientWidth) ? (scrollerEl.clientWidth - 28) : 680;
 		var maxR = 1;
 		if (lastState) {
 			var tp = normalizeTopology(lastState, lastVitals);
@@ -1863,10 +1909,16 @@ function createController(opts) {
 				if (tp.floors[i].length > maxR) maxR = tp.floors[i].length;
 			}
 		}
-		sceneNatW = Math.max(680, maxR * 218 + 40, aw);
-		sceneEl.style.minWidth = sceneNatW + 'px';
-		sceneEl.style.width = sceneNatW + 'px';
-		applyZoom(zoomScale);
+		maxRowNodes = maxR;
+		if (autoFitZoom) {
+			fitZoom();
+		} else {
+			var aw = (scrollerEl && scrollerEl.clientWidth) ? (scrollerEl.clientWidth - 28) : 680;
+			sceneNatW = Math.max(680, maxR * 218 + 40, aw);
+			sceneEl.style.minWidth = sceneNatW + 'px';
+			sceneEl.style.width = sceneNatW + 'px';
+			applyZoomInternal(zoomScale);
+		}
 	}
 
 	function onWindowResize() {
@@ -1884,9 +1936,18 @@ function createController(opts) {
 	if (typeof ResizeObserver !== 'undefined') {
 		try {
 			resizeObserver = new ResizeObserver(function() {
-				if (active && !destroyed) recomputeEdgesAndSize();
+				if (!active || destroyed) return;
+				var cw = scrollerEl ? Number(scrollerEl.clientWidth || 0) : 0;
+				var ch = sceneEl ? Number(sceneEl.offsetHeight || 0) : 0;
+				if (Math.abs(cw - lastObsW) >= 2 || Math.abs(ch - lastObsH) >= 2) {
+					lastObsW = cw;
+					lastObsH = ch;
+					if (autoFitZoom) fitZoom();
+					else recomputeEdgesAndSize();
+				}
 			});
 			resizeObserver.observe(sceneEl);
+			resizeObserver.observe(scrollerEl);
 		} catch (e) {}
 	}
 
@@ -1934,6 +1995,9 @@ function createController(opts) {
 		openInspector: openInspector,
 		closeInspector: closeInspector,
 		applyZoom: applyZoom,
+		fitZoom: function() { autoFitZoom = true; syncAutoFitBtnUi(); fitZoom(); },
+		isAutoFit: function() { return autoFitZoom; },
+		getZoomScale: function() { return zoomScale; },
 		notifyResize: notifyResize,
 		toggleFullscreen: toggleFullscreen,
 		getEdgeGeoms: function() { return edgeGeoms.slice(); },

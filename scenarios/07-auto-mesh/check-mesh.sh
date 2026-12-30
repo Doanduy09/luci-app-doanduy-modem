@@ -7291,11 +7291,12 @@ const routersDir = path.join(resDir, 'routers');
 const manifestPath = path.join(routersDir, 'manifest.json');
 const manifestRaw = fs.readFileSync(manifestPath);
 assert.equal(manifestRaw.includes(0x0d), false, 'CR byte found in manifest.json');
-assert.ok(manifestRaw.length <= 240 * 1024, 'manifest.json must stay < 262144B Lua cap: ' + manifestRaw.length);
+assert.ok(manifestRaw.length <= 260 * 1024, 'manifest.json must stay well below 524288B Lua cap: ' + manifestRaw.length);
 const manifest = JSON.parse(manifestRaw.toString('utf8'));
 
-// 4.1 Verify all 340..400 WebP ASCII LF JSON assets + unique SHA256 + budgets
-assert.ok(manifest.devices.length >= 340 && manifest.devices.length <= 400, 'Expected 340..400 devices in manifest.json, got ' + manifest.devices.length);
+// 4.1 Verify all 450..500 WebP ASCII LF JSON assets + unique SHA256 + budgets
+assert.ok(manifest.devices.length >= 450 && manifest.devices.length <= 500, 'Expected 450..500 devices in manifest.json, got ' + manifest.devices.length);
+assert.equal(manifest.count, manifest.devices.length, 'manifest.count must match manifest.devices.length');
 let totalBytes = 0;
 let rawWebpBytes = 0;
 const kwMap = new Map();
@@ -7330,8 +7331,8 @@ for (const dev of manifest.devices) {
     kwMap.set(kl, dev.id);
   }
 }
-assert.ok(rawWebpBytes <= 2400 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
-assert.ok(totalBytes <= 3300 * 1024, 'ASCII JSON total too large: ' + totalBytes);
+assert.ok(rawWebpBytes <= 3200 * 1024, 'Raw WebP total too large: ' + rawWebpBytes);
+assert.ok(totalBytes <= 4400 * 1024, 'ASCII JSON total too large: ' + totalBytes);
 
 // Helper to load LuCI baseclass module in Node VM
 function loadLuciMod(relPath, deps) {
@@ -7769,11 +7770,22 @@ for (const sz of [1, 6, 12, 32]) {
   const rapidThumbs = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-gal-thumb'));
   assert.ok(rapidThumbs.length >= 1 && rapidThumbs.some((t) => String(t.src || '').startsWith('data:image/webp;base64,')), 'Queued thumbnail reused by rapid search must still load valid src');
 
-  // Zoom-invariant scene-space Bezier endpoints (75%, 100%, 125%) + Fullscreen ESC fallback
+  // Zoom-invariant scene-space Bezier endpoints (75%, 100%, 125%) + Auto Vừa Khung + Fullscreen ESC fallback
+  assert.equal(fullCtrl.isAutoFit(), true, '3D Auto Vừa Khung must be enabled by default');
   const yAt = (z) => { fullCtrl.applyZoom(z); const g = fullCtrl.getEdgeGeoms()[0]; return [Math.round(g.y1), Math.round(g.y2)]; };
   const y100 = yAt(1.0), y75 = yAt(0.75), y125 = yAt(1.25);
+  assert.equal(fullCtrl.isAutoFit(), false, 'Manual applyZoom must disable auto-fit mode');
   assert.deepEqual(y75, y100, 'Zoom 75% Bezier endpoints must match 100%');
   assert.deepEqual(y125, y100, 'Zoom 125% Bezier endpoints must match 100%');
+  fullCtrl.fitZoom();
+  assert.equal(fullCtrl.isAutoFit(), true, 'Calling fitZoom() must re-enable auto-fit mode');
+  const scrollerNarrow = findAll(fullCtrl.element, (e) => hasCls(e, 'dd-m3d-scroller'))[0];
+  const origScW = scrollerNarrow.clientWidth;
+  scrollerNarrow.clientWidth = 360;
+  fullCtrl.fitZoom();
+  assert.ok(fullCtrl.getZoomScale() < 0.75 && fullCtrl.getZoomScale() >= 0.35, 'Narrow 360px 3D viewport must auto-scale below 75%, got ' + fullCtrl.getZoomScale());
+  scrollerNarrow.clientWidth = origScW;
+  fullCtrl.fitZoom();
   fullCtrl.toggleFullscreen();
   assert.ok(fullCtrl.element.className.includes('is-fs-fallback'), 'Fullscreen fallback class must toggle on');
   for (const fn of (docListeners.keydown || [])) fn({ key: 'Escape' });
@@ -7875,6 +7887,7 @@ for (const sz of [1, 6, 12, 32]) {
   // 4.4e 2D tab_mesh.js regression: zero-fabrication missing IP + responsive auto-fullscreen + balanced Exit / ESC + immediate hide/unmount cleanup
   const tabBodyClasses = new Set();
   const tabDocListeners = Object.create(null);
+  const tabWinListeners = Object.create(null);
   let tabInDom = true;
   const tabBody = Object.assign(makeEl('body'), {
     contains: () => tabInDom,
@@ -7884,6 +7897,11 @@ for (const sz of [1, 6, 12, 32]) {
     hidden: false, head: makeEl('head'), body: tabBody, getElementById: () => null, createElement: makeEl,
     addEventListener: (ev, fn) => { (tabDocListeners[ev] = tabDocListeners[ev] || []).push(fn); },
     removeEventListener: (ev, fn) => { if (tabDocListeners[ev]) tabDocListeners[ev] = tabDocListeners[ev].filter((f) => f !== fn); },
+  };
+  const tabWin = {
+    innerWidth: 420, innerHeight: 680,
+    addEventListener: (ev, fn) => { (tabWinListeners[ev] = tabWinListeners[ev] || []).push(fn); },
+    removeEventListener: (ev, fn) => { if (tabWinListeners[ev]) tabWinListeners[ev] = tabWinListeners[ev].filter((f) => f !== fn); },
   };
   let mockStatusPayload = { success: true, role: 'controller', local_ip: '', master_ip: '', board_model: 'JDCloud RE-SS-01', peers: [] };
   const tabIntervals = [];
@@ -7909,7 +7927,7 @@ for (const sz of [1, 6, 12, 32]) {
     ui: { addNotification: () => {} },
     E: makeEl,
     document: tabDoc,
-    window: { addEventListener: () => {}, removeEventListener: () => {} },
+    window: tabWin,
     MutationObserver: MockMutationObserver,
     confirm: () => true,
     setInterval: (fn) => { tabIntervals.push(fn); return tabIntervals.length; },
@@ -7943,6 +7961,23 @@ for (const sz of [1, 6, 12, 32]) {
   for (const fn of (tabDocListeners.keydown || [])) fn({ key: 'Escape' });
   assert.ok(!hasCls(meshShell, 'is-fullscreen'), 'ESC must exit Mesh fullscreen');
   assert.ok(!tabBodyClasses.has('dd-mesh-fs-lock'), 'ESC exit must unlock body scroll');
+  // 2D Auto Vừa Khung scaling test (wide tree inside narrow 420x680 viewport)
+  const btn2dAuto = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-2d-zbtn') && textOf(e).includes('Auto vừa khung'))[0];
+  assert.ok(btn2dAuto && hasCls(btn2dAuto, 'is-active'), '2D Auto vừa khung button must be active by default');
+  const treeStage2d = findAll(tabPane, (e) => hasCls(e, 'dd-tree-stage'))[0];
+  const treeEl2d = findAll(tabPane, (e) => hasCls(e, 'dd-tree'))[0];
+  treeStage2d.clientWidth = 420;
+  treeEl2d.scrollWidth = 1200;
+  treeEl2d.scrollHeight = 760;
+  btn2dAuto.attrs.click();
+  const tfMatch = String(treeEl2d.style.transform || '').match(/scale\(([\d.]+)\)/);
+  assert.ok(tfMatch && Number(tfMatch[1]) < 0.5 && Number(tfMatch[1]) >= 0.35, 'Wide 2D tree in 420x680 viewport must auto-scale < 0.5, got ' + treeEl2d.style.transform);
+  const btn2dMinus = findAll(tabPane, (e) => hasCls(e, 'dd-mesh-2d-zbtn') && textOf(e) === '−')[0];
+  btn2dMinus.attrs.click();
+  assert.ok(!hasCls(btn2dAuto, 'is-active'), 'Manual 2D zoom must disable auto-fit highlight');
+  btn2dAuto.attrs.click();
+  assert.ok(hasCls(btn2dAuto, 'is-active'), 'Clicking 2D Auto vừa khung must restore auto-fit');
+
   // Immediate hide cleanup (without waiting for 5s poll timer)
   await tabPane._onShow();
   findAll(tabPane, (e) => e.tag === 'button' && textOf(e).includes('3D Thực Tế'))[0].attrs.click();
@@ -7965,6 +8000,7 @@ for (const sz of [1, 6, 12, 32]) {
   assert.equal(m3dDestroyed, true, 'Unmounting Mesh tab must immediately destroy 3D controller');
   assert.equal(clearedIntervals.length, 1, 'Unmounting Mesh tab must clear poll interval immediately');
   assert.equal((tabDocListeners.keydown || []).length, 0, 'Unmounting Mesh tab must remove keydown listener immediately');
+  assert.equal((tabWinListeners.resize || []).length, 0, 'Unmounting Mesh tab must remove window resize listener immediately');
   assert.equal(styleObs.disconnected && mountObs.disconnected, true, 'Both observers must disconnect on cleanup');
 })().catch((e) => { console.error(e); process.exit(1); });
 

@@ -4609,7 +4609,1249 @@
         "zyxel nwa50ax pro",
         "zyxel,nwa50ax-pro"
       ]
+    },
+    {
+      "id": "adtran_sdg_8712",
+      "asset": "adtran_sdg_8712.json",
+      "title": "Adtran SDG-8712",
+      "short": "Adtran SDG-8712",
+      "category": "mesh",
+      "chipset": "MediaTek MT7987A",
+      "match_keywords": [
+        "adtran sdg-8712",
+        "smartrg,sdg-8712"
+      ]
+    },
+    {
+      "id": "adtran_sdg_8732",
+      "asset": "adtran_sdg_8732.json",
+      "title": "Adtran SDG-8732",
+      "short": "Adtran SDG-8732",
+      "category": "mesh",
+      "chipset": "MediaTek MT7987A",
+      "match_keywords": [
+        "adtran sdg-8732",
+        "smartrg,sdg-8732"
+      ]
+    },
+    {
+      "id": "aruba_ap_303h",
+      "asset": "aruba_ap_303h.json",
+      "title": "Aruba AP-303H",
+      "short": "Aruba AP-303H",
+      "category": "enterprise",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "aruba ap-303h",
+        "aruba,ap-303h"
+      ]
+    },
+    {
+      "id": "asiarf_ap7986_003",
+      "asset": "asiarf_ap7986_003.json",
+      "title": "AsiaRF AP7986 003",
+      "short": "AsiaRF AP7986 003",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "asiarf ap7986 003",
+        "asiarf,ap7986-003"
+      ]
+    },
+    {
+      "id": "asus_rt_ac65p",
+      "asset": "asus_rt_ac65p.json",
+      "title": "ASUS RT-AC65P",
+      "short": "ASUS RT-AC65P",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "asus rt-ac65p",
+        "asus,rt-ac65p"
+      ]
+    },
+    {
+      "id": "asus_rt_ax3000s",
+      "asset": "asus_rt_ax3000s.json",
+      "title": "ASUS RT-AX3000S",
+      "short": "ASUS RT-AX3000S",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "asus rt-ax3000s"
+      ]
+    },
+    {
+      "id": "asus_rt_ax52_pro",
+      "asset": "asus_rt_ax52_pro.json",
+      "title": "ASUS RT-AX52 Pro",
+      "short": "ASUS RT-AX52 Pro",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "asus rt-ax52 pro"
+      ]
+    },
+    {
+      "id": "avm_fritz_box_5690_pro",
+      "asset": "avm_fritz_box_5690_pro.json",
+      "title": "AVM FRITZ!Box 5690 Pro",
+      "short": "FRITZ!Box 5690 Pro",
+      "category": "flagship",
+      "chipset": "",
+      "match_keywords": [
+        "avm fritz!box 5690 pro"
+      ]
+    },
+    {
+      "id": "avm_fritz_box_7590_ax",
+      "asset": "avm_fritz_box_7590_ax.json",
+      "title": "AVM FRITZ!Box 7590 AX",
+      "short": "FRITZ!Box 7590 AX",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "avm fritz!box 7590 ax"
+      ]
+    },
+    {
+      "id": "avm_fritz_repeater_6000",
+      "asset": "avm_fritz_repeater_6000.json",
+      "title": "AVM FRITZ!Repeater 6000",
+      "short": "FRITZ!Repeater 6000",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "avm fritz!repeater 6000"
+      ]
+    },
+    {
+      "id": "beeline_smartbox_flash",
+      "asset": "beeline_smartbox_flash.json",
+      "title": "Beeline SmartBox Flash",
+      "short": "Beeline SmartBox Flash",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "beeline smartbox flash",
+        "beeline,smartbox-flash"
+      ]
+    },
+    {
+      "id": "belkin_f7d4301_play_max",
+      "asset": "belkin_f7d4301_play_max.json",
+      "title": "Belkin F7D4301 (Play Max)",
+      "short": "Belkin F7D4301 (Play M",
+      "category": "mesh",
+      "chipset": "Broadcom BCM4718",
+      "match_keywords": [
+        "belkin f7d4301 (play max)"
+      ]
+    },
+    {
+      "id": "belkin_f7d4302_play",
+      "asset": "belkin_f7d4302_play.json",
+      "title": "Belkin F7D4302 (Play)",
+      "short": "Belkin F7D4302 (Play)",
+      "category": "mesh",
+      "chipset": "Broadcom BCM4718",
+      "match_keywords": [
+        "belkin f7d4302 (play)"
+      ]
+    },
+    {
+      "id": "belkin_f9j1108",
+      "asset": "belkin_f9j1108.json",
+      "title": "Belkin F9J1108",
+      "short": "Belkin F9J1108",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros QCA9558",
+      "match_keywords": [
+        "belkin f9j1108"
+      ]
+    },
+    {
+      "id": "buffalo_wsr_2533dhpl2",
+      "asset": "buffalo_wsr_2533dhpl2.json",
+      "title": "Buffalo WSR-2533DHPL2",
+      "short": "Buffalo WSR-2533DHPL2",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "buffalo wsr-2533dhpl2",
+        "buffalo,wsr-2533dhpl2"
+      ]
+    },
+    {
+      "id": "cisco_meraki_mr70",
+      "asset": "cisco_meraki_mr70.json",
+      "title": "Cisco Meraki MR70",
+      "short": "Meraki MR70",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "cisco meraki mr70",
+        "meraki,mr70"
+      ]
+    },
+    {
+      "id": "cisco_meraki_mr74",
+      "asset": "cisco_meraki_mr74.json",
+      "title": "Cisco Meraki MR74",
+      "short": "Meraki MR74",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "cisco meraki mr74",
+        "meraki,mr74"
+      ]
+    },
+    {
+      "id": "cisco_meraki_z3",
+      "asset": "cisco_meraki_z3.json",
+      "title": "Cisco Meraki Z3",
+      "short": "Meraki Z3",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros IPQ4029",
+      "match_keywords": [
+        "cisco meraki z3",
+        "meraki,z3"
+      ]
+    },
+    {
+      "id": "cudy_ap3000_outdoor",
+      "asset": "cudy_ap3000_outdoor.json",
+      "title": "Cudy AP3000 Outdoor",
+      "short": "Cudy AP3000 Outdoor",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "cudy ap3000 outdoor"
+      ]
+    },
+    {
+      "id": "cudy_p2",
+      "asset": "cudy_p2.json",
+      "title": "Cudy P2",
+      "short": "Cudy P2",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981",
+      "match_keywords": [
+        "cudy p2"
+      ]
+    },
+    {
+      "id": "cudy_re3000",
+      "asset": "cudy_re3000.json",
+      "title": "Cudy RE3000",
+      "short": "Cudy RE3000",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "cudy re3000"
+      ]
+    },
+    {
+      "id": "cudy_wbr3000uax",
+      "asset": "cudy_wbr3000uax.json",
+      "title": "Cudy WBR3000UAX",
+      "short": "Cudy WBR3000UAX",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "cudy wbr3000uax"
+      ]
+    },
+    {
+      "id": "cudy_wr3000s",
+      "asset": "cudy_wr3000s.json",
+      "title": "Cudy WR3000S",
+      "short": "Cudy WR3000S",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "cudy wr3000s"
+      ]
+    },
+    {
+      "id": "d_link_aquila_pro_ai_m30",
+      "asset": "d_link_aquila_pro_ai_m30.json",
+      "title": "D-Link AQUILA PRO AI M30",
+      "short": "D-Link AQUILA PRO AI M",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "d-link aquila pro ai m30"
+      ]
+    },
+    {
+      "id": "d_link_dir_x1550",
+      "asset": "d_link_dir_x1550.json",
+      "title": "D-Link DIR-X1550",
+      "short": "D-Link DIR-X1550",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "d-link dir-x1550"
+      ]
+    },
+    {
+      "id": "d_link_dwr_978_5g_cpe",
+      "asset": "d_link_dwr_978_5g_cpe.json",
+      "title": "D-Link DWR-978 5G CPE",
+      "short": "D-Link DWR-978 5G CPE",
+      "category": "cpe5g",
+      "chipset": "",
+      "match_keywords": [
+        "d-link dwr-978 5g cpe"
+      ]
+    },
+    {
+      "id": "d_link_eagle_pro_ai_r15",
+      "asset": "d_link_eagle_pro_ai_r15.json",
+      "title": "D-Link EAGLE PRO AI R15",
+      "short": "D-Link EAGLE PRO AI R1",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "d-link eagle pro ai r15"
+      ]
+    },
+    {
+      "id": "elecom_wmc_x1800gst",
+      "asset": "elecom_wmc_x1800gst.json",
+      "title": "ELECOM WMC-X1800GST",
+      "short": "ELECOM WMC-X1800GST",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621A",
+      "match_keywords": [
+        "elecom wmc-x1800gst"
+      ]
+    },
+    {
+      "id": "elecom_wrc_g01",
+      "asset": "elecom_wrc_g01.json",
+      "title": "ELECOM WRC-G01",
+      "short": "ELECOM WRC-G01",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622",
+      "match_keywords": [
+        "elecom wrc-g01"
+      ]
+    },
+    {
+      "id": "elecom_wrc_x1800gs",
+      "asset": "elecom_wrc_x1800gs.json",
+      "title": "ELECOM WRC-X1800GS",
+      "short": "ELECOM WRC-X1800GS",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621A",
+      "match_keywords": [
+        "elecom wrc-x1800gs"
+      ]
+    },
+    {
+      "id": "elecom_wrc_x3000gs2",
+      "asset": "elecom_wrc_x3000gs2.json",
+      "title": "ELECOM WRC-X3000GS2",
+      "short": "ELECOM WRC-X3000GS2",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "elecom wrc-x3000gs2"
+      ]
+    },
+    {
+      "id": "elecom_wrc_x3000gs3",
+      "asset": "elecom_wrc_x3000gs3.json",
+      "title": "ELECOM WRC-X3000GS3",
+      "short": "ELECOM WRC-X3000GS3",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "elecom wrc-x3000gs3"
+      ]
+    },
+    {
+      "id": "gl_inet_gl_mt3600be_beryl_7",
+      "asset": "gl_inet_gl_mt3600be_beryl_7.json",
+      "title": "GL.iNet GL-MT3600BE (Beryl 7)",
+      "short": "GL-MT3600BE (Beryl 7)",
+      "category": "mesh",
+      "chipset": "MediaTek MT7987AV",
+      "match_keywords": [
+        "gl.inet gl-mt3600be (beryl 7)"
+      ]
+    },
+    {
+      "id": "gl_inet_spitz_gl_x750",
+      "asset": "gl_inet_spitz_gl_x750.json",
+      "title": "GL.iNet Spitz (GL-X750)",
+      "short": "Spitz (GL-X750)",
+      "category": "cpe5g",
+      "chipset": "",
+      "match_keywords": [
+        "gl.inet spitz (gl-x750)"
+      ]
+    },
+    {
+      "id": "google_nest_wifi_pro",
+      "asset": "google_nest_wifi_pro.json",
+      "title": "Google Nest Wifi Pro",
+      "short": "Google Nest Wifi Pro",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "google nest wifi pro"
+      ]
+    },
+    {
+      "id": "h3c_tx1801_plus",
+      "asset": "h3c_tx1801_plus.json",
+      "title": "H3C TX1801 Plus",
+      "short": "H3C TX1801 Plus",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "h3c tx1801 plus"
+      ]
+    },
+    {
+      "id": "huawei_b315s_936_4g_lte",
+      "asset": "huawei_b315s_936_4g_lte.json",
+      "title": "Huawei B315s-936 4G LTE",
+      "short": "Huawei B315s-936 4G LT",
+      "category": "cpe5g",
+      "chipset": "",
+      "match_keywords": [
+        "huawei b315s-936 4g lte"
+      ]
+    },
+    {
+      "id": "huawei_b525s_23a_4g",
+      "asset": "huawei_b525s_23a_4g.json",
+      "title": "Huawei B525s-23a 4G+",
+      "short": "Huawei B525s-23a 4G+",
+      "category": "cpe5g",
+      "chipset": "",
+      "match_keywords": [
+        "huawei b525s-23a 4g+"
+      ]
+    },
+    {
+      "id": "huawei_b618s_22d_4g",
+      "asset": "huawei_b618s_22d_4g.json",
+      "title": "Huawei B618s-22d 4G+",
+      "short": "Huawei B618s-22d 4G+",
+      "category": "cpe5g",
+      "chipset": "",
+      "match_keywords": [
+        "huawei b618s-22d 4g+"
+      ]
+    },
+    {
+      "id": "keenetic_hopper_kn_3810",
+      "asset": "keenetic_hopper_kn_3810.json",
+      "title": "Keenetic Hopper KN-3810",
+      "short": "Keenetic Hopper KN-381",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "keenetic hopper kn-3810"
+      ]
+    },
+    {
+      "id": "keenetic_kap_630_orbiter_6",
+      "asset": "keenetic_kap_630_orbiter_6.json",
+      "title": "Keenetic KAP-630 (Orbiter 6)",
+      "short": "Keenetic KAP-630 (Orbi",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7981",
+      "match_keywords": [
+        "keenetic kap-630 (orbiter 6)"
+      ]
+    },
+    {
+      "id": "linksys_e7350",
+      "asset": "linksys_e7350.json",
+      "title": "Linksys E7350",
+      "short": "Linksys E7350",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "linksys e7350"
+      ]
+    },
+    {
+      "id": "linksys_mr7320",
+      "asset": "linksys_mr7320.json",
+      "title": "Linksys MR7320",
+      "short": "Linksys MR7320",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6028",
+      "match_keywords": [
+        "linksys mr7320"
+      ]
+    },
+    {
+      "id": "linksys_mr7340",
+      "asset": "linksys_mr7340.json",
+      "title": "Linksys MR7340",
+      "short": "Linksys MR7340",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6028",
+      "match_keywords": [
+        "linksys mr7340"
+      ]
+    },
+    {
+      "id": "linksys_mx4000",
+      "asset": "linksys_mx4000.json",
+      "title": "Linksys MX4000",
+      "short": "Linksys MX4000",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8174",
+      "match_keywords": [
+        "linksys mx4000"
+      ]
+    },
+    {
+      "id": "linksys_mx55ec",
+      "asset": "linksys_mx55ec.json",
+      "title": "Linksys MX55EC",
+      "short": "Linksys MX55EC",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "linksys mx55ec"
+      ]
+    },
+    {
+      "id": "linksys_mx55wh",
+      "asset": "linksys_mx55wh.json",
+      "title": "Linksys MX55WH",
+      "short": "Linksys MX55WH",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "linksys mx55wh"
+      ]
+    },
+    {
+      "id": "linksys_velop_pro_7",
+      "asset": "linksys_velop_pro_7.json",
+      "title": "Linksys Velop Pro 7",
+      "short": "Linksys Velop Pro 7",
+      "category": "flagship",
+      "chipset": "",
+      "match_keywords": [
+        "linksys velop pro 7"
+      ]
+    },
+    {
+      "id": "mercusys_mr47be",
+      "asset": "mercusys_mr47be.json",
+      "title": "MercuSYS MR47BE",
+      "short": "MercuSYS MR47BE",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5322 (IPQ5332 family)",
+      "match_keywords": [
+        "mercusys mr47be"
+      ]
+    },
+    {
+      "id": "mikrotik_chateau_pro_ax",
+      "asset": "mikrotik_chateau_pro_ax.json",
+      "title": "MikroTik Chateau PRO ax",
+      "short": "MikroTik Chateau PRO a",
+      "category": "flagship",
+      "chipset": "",
+      "match_keywords": [
+        "mikrotik chateau pro ax"
+      ]
+    },
+    {
+      "id": "mikrotik_hap_ax_lite",
+      "asset": "mikrotik_hap_ax_lite.json",
+      "title": "MikroTik hAP ax lite",
+      "short": "MikroTik hAP ax lite",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "mikrotik hap ax lite"
+      ]
+    },
+    {
+      "id": "mikrotik_l009uigs_2haxd",
+      "asset": "mikrotik_l009uigs_2haxd.json",
+      "title": "MikroTik L009UiGS-2HaxD",
+      "short": "MikroTik L009UiGS-2Hax",
+      "category": "enterprise",
+      "chipset": "",
+      "match_keywords": [
+        "mikrotik l009uigs-2haxd"
+      ]
+    },
+    {
+      "id": "netgear_nighthawk_raxe300",
+      "asset": "netgear_nighthawk_raxe300.json",
+      "title": "Netgear Nighthawk RAXE300",
+      "short": "Netgear Nighthawk RAXE",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "netgear nighthawk raxe300"
+      ]
+    },
+    {
+      "id": "netgear_nighthawk_rs300",
+      "asset": "netgear_nighthawk_rs300.json",
+      "title": "Netgear Nighthawk RS300",
+      "short": "Netgear Nighthawk RS30",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "netgear nighthawk rs300"
+      ]
+    },
+    {
+      "id": "netgear_nighthawk_rs700s",
+      "asset": "netgear_nighthawk_rs700s.json",
+      "title": "Netgear Nighthawk RS700S",
+      "short": "Netgear Nighthawk RS70",
+      "category": "flagship",
+      "chipset": "",
+      "match_keywords": [
+        "netgear nighthawk rs700s"
+      ]
+    },
+    {
+      "id": "netgear_rbs350",
+      "asset": "netgear_rbs350.json",
+      "title": "NETGEAR RBS350",
+      "short": "NETGEAR RBS350",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ6018",
+      "match_keywords": [
+        "netgear rbs350"
+      ]
+    },
+    {
+      "id": "netgear_rbs750",
+      "asset": "netgear_rbs750.json",
+      "title": "NETGEAR RBS750",
+      "short": "NETGEAR RBS750",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8074",
+      "match_keywords": [
+        "netgear rbs750"
+      ]
+    },
+    {
+      "id": "nokia_valyrian",
+      "asset": "nokia_valyrian.json",
+      "title": "Nokia Valyrian",
+      "short": "Nokia Valyrian",
+      "category": "mesh",
+      "chipset": "Airoha AN7581",
+      "match_keywords": [
+        "nokia valyrian"
+      ]
+    },
+    {
+      "id": "ruijie_reyee_rg_rap2260",
+      "asset": "ruijie_reyee_rg_rap2260.json",
+      "title": "Ruijie Reyee RG-RAP2260",
+      "short": "Ruijie Reyee RG-RAP226",
+      "category": "enterprise",
+      "chipset": "",
+      "match_keywords": [
+        "ruijie reyee rg-rap2260"
+      ]
+    },
+    {
+      "id": "synology_wrx560",
+      "asset": "synology_wrx560.json",
+      "title": "Synology WRX560",
+      "short": "Synology WRX560",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "synology wrx560"
+      ]
+    },
+    {
+      "id": "tenda_be12_pro",
+      "asset": "tenda_be12_pro.json",
+      "title": "Tenda BE12 Pro",
+      "short": "Tenda BE12 Pro",
+      "category": "mesh",
+      "chipset": "MediaTek MT7987AV",
+      "match_keywords": [
+        "tenda be12 pro"
+      ]
+    },
+    {
+      "id": "tenda_tx27_pro",
+      "asset": "tenda_tx27_pro.json",
+      "title": "Tenda TX27 Pro",
+      "short": "Tenda TX27 Pro",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "tenda tx27 pro"
+      ]
+    },
+    {
+      "id": "totolink_be3",
+      "asset": "totolink_be3.json",
+      "title": "TOTOLINK BE3",
+      "short": "TOTOLINK BE3",
+      "category": "mesh",
+      "chipset": "Airoha AN7563PT",
+      "match_keywords": [
+        "totolink be3"
+      ]
+    },
+    {
+      "id": "totolink_be3600r",
+      "asset": "totolink_be3600r.json",
+      "title": "TOTOLINK BE3600R",
+      "short": "TOTOLINK BE3600R",
+      "category": "mesh",
+      "chipset": "Airoha AN7563PT",
+      "match_keywords": [
+        "totolink be3600r"
+      ]
+    },
+    {
+      "id": "totolink_be5",
+      "asset": "totolink_be5.json",
+      "title": "TOTOLINK BE5",
+      "short": "TOTOLINK BE5",
+      "category": "mesh",
+      "chipset": "Airoha AN7563PT",
+      "match_keywords": [
+        "totolink be5"
+      ]
+    },
+    {
+      "id": "totolink_be5100r",
+      "asset": "totolink_be5100r.json",
+      "title": "TOTOLINK BE5100R",
+      "short": "TOTOLINK BE5100R",
+      "category": "mesh",
+      "chipset": "Airoha AN7563PT",
+      "match_keywords": [
+        "totolink be5100r"
+      ]
+    },
+    {
+      "id": "totolink_x2000r",
+      "asset": "totolink_x2000r.json",
+      "title": "TOTOLINK X2000R",
+      "short": "TOTOLINK X2000R",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "totolink x2000r"
+      ]
+    },
+    {
+      "id": "totolink_x30",
+      "asset": "totolink_x30.json",
+      "title": "TOTOLINK X30",
+      "short": "TOTOLINK X30",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "totolink x30"
+      ]
+    },
+    {
+      "id": "totolink_x30_se",
+      "asset": "totolink_x30_se.json",
+      "title": "TOTOLINK X30 SE",
+      "short": "TOTOLINK X30 SE",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "totolink x30 se"
+      ]
+    },
+    {
+      "id": "totolink_x8000ru",
+      "asset": "totolink_x8000ru.json",
+      "title": "TOTOLINK X8000RU",
+      "short": "TOTOLINK X8000RU",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "totolink x8000ru"
+      ]
+    },
+    {
+      "id": "tp_link_archer_ax1500",
+      "asset": "tp_link_archer_ax1500.json",
+      "title": "TP-Link Archer AX1500",
+      "short": "Archer AX1500",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link archer ax1500"
+      ]
+    },
+    {
+      "id": "tp_link_archer_be700",
+      "asset": "tp_link_archer_be700.json",
+      "title": "TP-Link Archer BE700",
+      "short": "Archer BE700",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link archer be700"
+      ]
+    },
+    {
+      "id": "tp_link_archer_be950",
+      "asset": "tp_link_archer_be950.json",
+      "title": "TP-Link Archer BE950",
+      "short": "Archer BE950",
+      "category": "flagship",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link archer be950"
+      ]
+    },
+    {
+      "id": "tp_link_archer_nx200_5g",
+      "asset": "tp_link_archer_nx200_5g.json",
+      "title": "TP-Link Archer NX200 5G",
+      "short": "Archer NX200 5G",
+      "category": "cpe5g",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link archer nx200 5g"
+      ]
+    },
+    {
+      "id": "tp_link_ax80",
+      "asset": "tp_link_ax80.json",
+      "title": "TP-Link AX80",
+      "short": "AX80",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link ax80"
+      ]
+    },
+    {
+      "id": "tp_link_be450",
+      "asset": "tp_link_be450.json",
+      "title": "TP-Link BE450",
+      "short": "BE450",
+      "category": "mesh",
+      "chipset": "MediaTek MT7988D",
+      "match_keywords": [
+        "tp-link be450"
+      ]
+    },
+    {
+      "id": "tp_link_deco_x80_5g",
+      "asset": "tp_link_deco_x80_5g.json",
+      "title": "TP-Link Deco X80-5G",
+      "short": "Deco X80-5G",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8074A",
+      "match_keywords": [
+        "tp-link deco x80-5g"
+      ]
+    },
+    {
+      "id": "tp_link_eap615_wall",
+      "asset": "tp_link_eap615_wall.json",
+      "title": "TP-Link EAP615-Wall",
+      "short": "EAP615-Wall",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "tp-link eap615-wall"
+      ]
+    },
+    {
+      "id": "tp_link_eap625_outdoor_hd",
+      "asset": "tp_link_eap625_outdoor_hd.json",
+      "title": "TP-Link EAP625-Outdoor HD",
+      "short": "EAP625-Outdoor HD",
+      "category": "enterprise",
+      "chipset": "Qualcomm IPQ6000",
+      "match_keywords": [
+        "tp-link eap625-outdoor hd"
+      ]
+    },
+    {
+      "id": "tp_link_er706w",
+      "asset": "tp_link_er706w.json",
+      "title": "TP-Link ER706W",
+      "short": "ER706W",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "tp-link er706w"
+      ]
+    },
+    {
+      "id": "tp_link_ex220",
+      "asset": "tp_link_ex220.json",
+      "title": "TP-Link EX220",
+      "short": "EX220",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621DAT",
+      "match_keywords": [
+        "tp-link ex220"
+      ]
+    },
+    {
+      "id": "tp_link_festa_f65",
+      "asset": "tp_link_festa_f65.json",
+      "title": "TP-Link Festa F65",
+      "short": "Festa F65",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "tp-link festa f65"
+      ]
+    },
+    {
+      "id": "tp_link_fr365",
+      "asset": "tp_link_fr365.json",
+      "title": "TP-Link FR365",
+      "short": "FR365",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "tp-link fr365"
+      ]
+    },
+    {
+      "id": "tp_link_m7350_4g_mifi",
+      "asset": "tp_link_m7350_4g_mifi.json",
+      "title": "TP-Link M7350 4G MiFi",
+      "short": "M7350 4G MiFi",
+      "category": "mobile5g",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link m7350 4g mifi"
+      ]
+    },
+    {
+      "id": "tp_link_omada_eap783",
+      "asset": "tp_link_omada_eap783.json",
+      "title": "TP-Link Omada EAP783",
+      "short": "Omada EAP783",
+      "category": "enterprise",
+      "chipset": "",
+      "match_keywords": [
+        "tp-link omada eap783"
+      ]
+    },
+    {
+      "id": "tp_link_tl_7dr7250",
+      "asset": "tp_link_tl_7dr7250.json",
+      "title": "TP-Link TL-7DR7250",
+      "short": "TL-7DR7250",
+      "category": "mesh",
+      "chipset": "MediaTek MT7988D",
+      "match_keywords": [
+        "tp-link tl-7dr7250"
+      ]
+    },
+    {
+      "id": "tp_link_tl_xtr8488",
+      "asset": "tp_link_tl_xtr8488.json",
+      "title": "TP-Link TL-XTR8488",
+      "short": "TL-XTR8488",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986AV",
+      "match_keywords": [
+        "tp-link tl-xtr8488"
+      ]
+    },
+    {
+      "id": "tp_link_xx230v",
+      "asset": "tp_link_xx230v.json",
+      "title": "TP-Link xx230v",
+      "short": "xx230v",
+      "category": "mesh",
+      "chipset": "Airoha EN7529CT",
+      "match_keywords": [
+        "tp-link xx230v"
+      ]
+    },
+    {
+      "id": "ubiquiti_aircube_ac",
+      "asset": "ubiquiti_aircube_ac.json",
+      "title": "Ubiquiti airCube AC",
+      "short": "Ubiquiti airCube AC",
+      "category": "mesh",
+      "chipset": "Atheros AR9342",
+      "match_keywords": [
+        "ubiquiti aircube ac"
+      ]
+    },
+    {
+      "id": "ubiquiti_litebeam_m5",
+      "asset": "ubiquiti_litebeam_m5.json",
+      "title": "Ubiquiti LiteBeam M5",
+      "short": "Ubiquiti LiteBeam M5",
+      "category": "mesh",
+      "chipset": "Atheros AR9342",
+      "match_keywords": [
+        "ubiquiti litebeam m5"
+      ]
+    },
+    {
+      "id": "ubiquiti_nanobeam_5ac_19",
+      "asset": "ubiquiti_nanobeam_5ac_19.json",
+      "title": "Ubiquiti NanoBeam 5AC 19",
+      "short": "Ubiquiti NanoBeam 5AC",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros QCA9558",
+      "match_keywords": [
+        "ubiquiti nanobeam 5ac 19"
+      ]
+    },
+    {
+      "id": "ubiquiti_nanobeam_5ac_gen_2",
+      "asset": "ubiquiti_nanobeam_5ac_gen_2.json",
+      "title": "Ubiquiti NanoBeam 5AC Gen 2",
+      "short": "Ubiquiti NanoBeam 5AC",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "ubiquiti nanobeam 5ac gen 2"
+      ]
+    },
+    {
+      "id": "ubiquiti_nanobeam_m5",
+      "asset": "ubiquiti_nanobeam_m5.json",
+      "title": "Ubiquiti NanoBeam M5",
+      "short": "Ubiquiti NanoBeam M5",
+      "category": "mesh",
+      "chipset": "Atheros AR9342",
+      "match_keywords": [
+        "ubiquiti nanobeam m5"
+      ]
+    },
+    {
+      "id": "ubiquiti_powerbeam_5ac_500",
+      "asset": "ubiquiti_powerbeam_5ac_500.json",
+      "title": "Ubiquiti PowerBeam 5AC 500",
+      "short": "Ubiquiti PowerBeam 5AC",
+      "category": "mesh",
+      "chipset": "Qualcomm Atheros QCA9558",
+      "match_keywords": [
+        "ubiquiti powerbeam 5ac 500"
+      ]
+    },
+    {
+      "id": "ubiquiti_powerbeam_5ac_gen2",
+      "asset": "ubiquiti_powerbeam_5ac_gen2.json",
+      "title": "Ubiquiti PowerBeam 5AC Gen2",
+      "short": "Ubiquiti PowerBeam 5AC",
+      "category": "mesh",
+      "chipset": "Atheros AR9342 rev 2",
+      "match_keywords": [
+        "ubiquiti powerbeam 5ac gen2"
+      ]
+    },
+    {
+      "id": "ubiquiti_powerbeam_m5_300",
+      "asset": "ubiquiti_powerbeam_m5_300.json",
+      "title": "Ubiquiti PowerBeam M5-300",
+      "short": "Ubiquiti PowerBeam M5-",
+      "category": "mesh",
+      "chipset": "Atheros AR9342",
+      "match_keywords": [
+        "ubiquiti powerbeam m5-300"
+      ]
+    },
+    {
+      "id": "ubiquiti_unifi_6_plus",
+      "asset": "ubiquiti_unifi_6_plus.json",
+      "title": "Ubiquiti UniFi 6 Plus",
+      "short": "UniFi 6 Plus",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981A",
+      "match_keywords": [
+        "ubiquiti unifi 6 plus"
+      ]
+    },
+    {
+      "id": "ubiquiti_unifi_u6_mesh",
+      "asset": "ubiquiti_unifi_u6_mesh.json",
+      "title": "Ubiquiti UniFi U6 Mesh",
+      "short": "UniFi U6 Mesh",
+      "category": "enterprise",
+      "chipset": "",
+      "match_keywords": [
+        "ubiquiti unifi u6 mesh"
+      ]
+    },
+    {
+      "id": "wavlink_wl_wn536ax6",
+      "asset": "wavlink_wl_wn536ax6.json",
+      "title": "WAVLINK WL-WN536AX6",
+      "short": "WAVLINK WL-WN536AX6",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986AV",
+      "match_keywords": [
+        "wavlink wl-wn536ax6"
+      ]
+    },
+    {
+      "id": "wavlink_wl_wn573hx1",
+      "asset": "wavlink_wl_wn573hx1.json",
+      "title": "WAVLINK WL-WN573HX1",
+      "short": "WAVLINK WL-WN573HX1",
+      "category": "mesh",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "wavlink wl-wn573hx1"
+      ]
+    },
+    {
+      "id": "wavlink_wl_wn573hx3",
+      "asset": "wavlink_wl_wn573hx3.json",
+      "title": "WAVLINK WL-WN573HX3",
+      "short": "WAVLINK WL-WN573HX3",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981BA",
+      "match_keywords": [
+        "wavlink wl-wn573hx3"
+      ]
+    },
+    {
+      "id": "wavlink_wl_wn586x3",
+      "asset": "wavlink_wl_wn586x3.json",
+      "title": "WAVLINK WL-WN586X3",
+      "short": "WAVLINK WL-WN586X3",
+      "category": "mesh",
+      "chipset": "",
+      "match_keywords": [
+        "wavlink wl-wn586x3"
+      ]
+    },
+    {
+      "id": "wavlink_wl_wnt100x3",
+      "asset": "wavlink_wl_wnt100x3.json",
+      "title": "WAVLINK WL-WNT100X3",
+      "short": "WAVLINK WL-WNT100X3",
+      "category": "mesh",
+      "chipset": "MediaTek MT7981B",
+      "match_keywords": [
+        "wavlink wl-wnt100x3"
+      ]
+    },
+    {
+      "id": "xiaomi_ax3200",
+      "asset": "xiaomi_ax3200.json",
+      "title": "Xiaomi AX3200",
+      "short": "Xiaomi AX3200",
+      "category": "mesh",
+      "chipset": "MediaTek MT7622B",
+      "match_keywords": [
+        "xiaomi ax3200"
+      ]
+    },
+    {
+      "id": "xiaomi_mi_aiot_router_ax3600",
+      "asset": "xiaomi_mi_aiot_router_ax3600.json",
+      "title": "Xiaomi Mi AIoT Router AX3600",
+      "short": "Xiaomi Mi AIoT Router",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ8071A",
+      "match_keywords": [
+        "xiaomi mi aiot router ax3600"
+      ]
+    },
+    {
+      "id": "zte_zxhn_g7615v2",
+      "asset": "zte_zxhn_g7615v2.json",
+      "title": "ZTE ZXHN G7615V2",
+      "short": "ZTE ZXHN G7615V2",
+      "category": "isp",
+      "chipset": "",
+      "match_keywords": [
+        "zte zxhn g7615v2"
+      ]
+    },
+    {
+      "id": "zyxel_ex5700_telenor",
+      "asset": "zyxel_ex5700_telenor.json",
+      "title": "ZyXEL EX5700 (Telenor)",
+      "short": "ZyXEL EX5700 (Telenor)",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986AV",
+      "match_keywords": [
+        "zyxel ex5700 (telenor)"
+      ]
+    },
+    {
+      "id": "zyxel_nwa130be",
+      "asset": "zyxel_nwa130be.json",
+      "title": "Zyxel NWA130BE",
+      "short": "Zyxel NWA130BE",
+      "category": "enterprise",
+      "chipset": "",
+      "match_keywords": [
+        "zyxel nwa130be"
+      ]
+    },
+    {
+      "id": "zyxel_nwa55axe",
+      "asset": "zyxel_nwa55axe.json",
+      "title": "ZyXEL NWA55AXE",
+      "short": "ZyXEL NWA55AXE",
+      "category": "enterprise",
+      "chipset": "MediaTek MT7621AT",
+      "match_keywords": [
+        "zyxel nwa55axe"
+      ]
+    },
+    {
+      "id": "zyxel_scr50axe",
+      "asset": "zyxel_scr50axe.json",
+      "title": "ZyXEL SCR50AXE",
+      "short": "ZyXEL SCR50AXE",
+      "category": "mesh",
+      "chipset": "Qualcomm IPQ5018",
+      "match_keywords": [
+        "zyxel scr50axe"
+      ]
+    },
+    {
+      "id": "zyxel_t_56",
+      "asset": "zyxel_t_56.json",
+      "title": "ZyXEL T-56",
+      "short": "ZyXEL T-56",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986A",
+      "match_keywords": [
+        "zyxel t-56"
+      ]
+    },
+    {
+      "id": "zyxel_wx5600_t0",
+      "asset": "zyxel_wx5600_t0.json",
+      "title": "ZyXEL WX5600-T0",
+      "short": "ZyXEL WX5600-T0",
+      "category": "mesh",
+      "chipset": "MediaTek MT7986B",
+      "match_keywords": [
+        "zyxel wx5600-t0"
+      ]
     }
   ],
-  "count": 215
+  "count": 472
 }

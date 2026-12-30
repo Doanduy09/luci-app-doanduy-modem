@@ -49,7 +49,13 @@ function ensureTreeStyles() {
         '  border: 2px solid #06b6d4; pointer-events: none; animation: ddRadar 2.1s infinite ease-out 1.05s;',
         '}',
         // CSS Sơ đồ cây phân tầng tự động (Chính ở giữa trên -> Các Phụ cùng cấp nằm ngang chung 1 tầng -> Phụ mesh Phụ nằm ở tầng dưới)
-        '.dd-tree-stage { display: flex; justify-content: center; padding: 28px 12px 24px; overflow-x: auto; }',
+        '.dd-tree-stage { display: flex; justify-content: flex-start; align-items: flex-start; padding: 18px 10px 18px; overflow: auto; position: relative; }',
+        '.dd-tree-zoomwrap { position: relative; margin: 0 auto; flex: 0 0 auto; }',
+        '.dd-tree { display: inline-block; transform-origin: top left; }',
+        '.dd-mesh-2d-zoom { display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border-radius: 999px; background: #f1f5f9; border: 1px solid #cbd5e1; }',
+        '.dd-mesh-2d-zbtn { border: 1px solid transparent; background: transparent; color: #334155; font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 999px; cursor: pointer; white-space: nowrap; }',
+        '.dd-mesh-2d-zbtn:hover { background: #e2e8f0; }',
+        '.dd-mesh-2d-zbtn.is-active { background: #2563eb; color: #ffffff; }',
         '.dd-tree ul { padding-top: 26px; position: relative; display: flex; justify-content: center; margin: 0; padding-left: 0; list-style: none; }',
         '.dd-tree li { display: flex; flex-direction: column; align-items: center; text-align: center; list-style-type: none; position: relative; padding: 26px 18px 0 18px; }',
         '.dd-tree > ul { padding-top: 0; }',
@@ -376,6 +382,88 @@ return baseclass.extend({
         var mesh3dStage = E('div', { style: 'display: none; margin-top: 12px;' });
         var viewMode = '2d';
         var mesh3dCtrl = null;
+        var autoFit2d = true;
+        var scale2d = 1.0;
+        var ZOOM_2D_STEPS = [0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 1.0, 1.15, 1.25];
+        var lastStageW = 0;
+        var lastWinH = 0;
+
+        function update2dZoomUi() {
+            lbl2dZoom.textContent = Math.round(scale2d * 100) + '%';
+            btn2dAuto.className = 'dd-mesh-2d-zbtn' + (autoFit2d ? ' is-active' : '');
+        }
+
+        function apply2dZoom(nextScale, isManual) {
+            if (isManual) autoFit2d = false;
+            scale2d = Math.max(0.35, Math.min(1.25, Number(nextScale || 1)));
+            var wrapEl = (typeof treeStage.querySelector === 'function') ? treeStage.querySelector('.dd-tree-zoomwrap') : null;
+            var treeEl = (typeof treeStage.querySelector === 'function') ? treeStage.querySelector('.dd-tree') : null;
+            if (!wrapEl && treeStage.firstChild) wrapEl = treeStage.firstChild;
+            if (!treeEl && wrapEl && wrapEl.firstChild) treeEl = wrapEl.firstChild;
+            if (treeEl) {
+                var natW = Number(treeEl.scrollWidth || treeEl.offsetWidth || 0);
+                var natH = Number(treeEl.scrollHeight || treeEl.offsetHeight || 0);
+                treeEl.style.transform = (scale2d === 1) ? '' : ('scale(' + scale2d + ')');
+                if (wrapEl) {
+                    if (natW > 0) wrapEl.style.width = Math.round(natW * scale2d) + 'px';
+                    if (natH > 0) wrapEl.style.height = Math.round(natH * scale2d) + 'px';
+                }
+            }
+            update2dZoomUi();
+        }
+
+        function fit2dTree() {
+            if (viewMode !== '2d' || pane.style.display === 'none') return;
+            var wrapEl = (typeof treeStage.querySelector === 'function') ? treeStage.querySelector('.dd-tree-zoomwrap') : null;
+            var treeEl = (typeof treeStage.querySelector === 'function') ? treeStage.querySelector('.dd-tree') : null;
+            if (!wrapEl && treeStage.firstChild) wrapEl = treeStage.firstChild;
+            if (!treeEl && wrapEl && wrapEl.firstChild) treeEl = wrapEl.firstChild;
+            if (!treeEl) return;
+            var natW = Number(treeEl.scrollWidth || treeEl.offsetWidth || 0);
+            var natH = Number(treeEl.scrollHeight || treeEl.offsetHeight || 0);
+            if (!autoFit2d) {
+                apply2dZoom(scale2d, false);
+                return;
+            }
+            var availW = Math.max(240, Number(treeStage.clientWidth || (typeof window !== 'undefined' && window.innerWidth) || 960) - 20);
+            var vh = (typeof window !== 'undefined' && Number(window.innerHeight) > 260) ? Number(window.innerHeight) : 0;
+            var stRect = (vh && treeStage.getBoundingClientRect) ? treeStage.getBoundingClientRect() : null;
+            var topUsed = (stRect && typeof stRect.top === 'number' && stRect.top >= 0 && stRect.top < vh * 0.6) ? stRect.top : 74;
+            var availH = vh ? Math.max(200, vh - topUsed - (isMeshFullscreen ? 140 : 40)) : 0;
+            var sW = natW > 0 ? (availW / natW) : 1;
+            var sH = (availH > 0 && natH > 0) ? (availH / natH) : 1.15;
+            var fit = Math.max(0.35, Math.min(1.15, Math.round(Math.min(sW, sH, 1.15) * 100) / 100));
+            apply2dZoom(fit, false);
+        }
+
+        function scheduleFit2dTree() {
+            if (typeof requestAnimationFrame === 'function') {
+                requestAnimationFrame(function() { fit2dTree(); });
+            } else {
+                fit2dTree();
+            }
+        }
+
+        function step2dZoom(dir) {
+            var curIdx = 6;
+            var minDiff = 99;
+            for (var i = 0; i < ZOOM_2D_STEPS.length; i++) {
+                var d = Math.abs(ZOOM_2D_STEPS[i] - scale2d);
+                if (d < minDiff) { minDiff = d; curIdx = i; }
+            }
+            var nextIdx = Math.max(0, Math.min(ZOOM_2D_STEPS.length - 1, curIdx + dir));
+            apply2dZoom(ZOOM_2D_STEPS[nextIdx], true);
+        }
+
+        var btn2dOut = E('button', { type: 'button', class: 'dd-mesh-2d-zbtn', title: 'Thu nhỏ sơ đồ 2D', click: function() { step2dZoom(-1); } }, '−');
+        var lbl2dZoom = E('span', { style: 'font-size:10.5px;font-weight:800;min-width:34px;text-align:center;color:#334155;' }, '100%');
+        var btn2dIn = E('button', { type: 'button', class: 'dd-mesh-2d-zbtn', title: 'Phóng to sơ đồ 2D', click: function() { step2dZoom(1); } }, '+');
+        var btn2dAuto = E('button', {
+            type: 'button', class: 'dd-mesh-2d-zbtn is-active',
+            title: 'Tự động co giãn sơ đồ 2D vừa khung mọi màn hình',
+            click: function() { autoFit2d = true; fit2dTree(); }
+        }, 'Auto vừa khung');
+        var zoom2dWrap = E('div', { class: 'dd-mesh-2d-zoom' }, [btn2dOut, lbl2dZoom, btn2dIn, btn2dAuto]);
 
         function updateViewToggleUi() {
             var is3d = (viewMode === '3d');
@@ -383,6 +471,7 @@ return baseclass.extend({
             btnView2d.style.color      = !is3d ? '#ffffff' : '#475569';
             btnView3d.style.background = is3d ? '#0e7490' : 'transparent';
             btnView3d.style.color      = is3d ? '#ffffff' : '#475569';
+            zoom2dWrap.style.display   = !is3d ? 'inline-flex' : 'none';
         }
 
         function switchViewMode(mode) {
@@ -415,6 +504,7 @@ return baseclass.extend({
                 mesh3dStage.style.display = 'none';
                 treeStage.style.display = '';
                 if (mesh3dCtrl) mesh3dCtrl.setActive(false);
+                scheduleFit2dTree();
             }
         }
 
@@ -1218,7 +1308,8 @@ return baseclass.extend({
                         ])
                     ])
                 ]);
-                treeStage.appendChild(singleTree);
+                treeStage.appendChild(E('div', { class: 'dd-tree-zoomwrap' }, [singleTree]));
+                scheduleFit2dTree();
                 if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
                 return;
             }
@@ -1292,7 +1383,8 @@ return baseclass.extend({
                 ])
             ]);
 
-            treeStage.appendChild(rootTree);
+            treeStage.appendChild(E('div', { class: 'dd-tree-zoomwrap' }, [rootTree]));
+            scheduleFit2dTree();
             if (viewMode === '3d' && mesh3dCtrl) mesh3dCtrl.update(st, fleetVitals);
         }
 
@@ -1344,6 +1436,7 @@ return baseclass.extend({
                     ]),
                     E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-end;' }, [
                         viewToggleWrap,
+                        zoom2dWrap,
                         selRoleMode,
                         btnApplyRole,
                         btnOn,
@@ -1383,6 +1476,7 @@ return baseclass.extend({
                 ? 'Thu gọn về khung tab bình thường (Phím tắt: ESC)'
                 : 'Phóng toàn màn hình không gian Mesh';
             syncBodyScrollLock();
+            if (viewMode === '2d') scheduleFit2dTree();
             if (mesh3dCtrl && typeof mesh3dCtrl.notifyResize === 'function') {
                 if (typeof requestAnimationFrame === 'function') {
                     requestAnimationFrame(function() { mesh3dCtrl.notifyResize(); });
@@ -1408,8 +1502,16 @@ return baseclass.extend({
             setMeshFullscreen(false);
         }
 
+        function onMeshWindowResize() {
+            if (meshDestroyed || pane.style.display === 'none') return;
+            if (viewMode === '2d') scheduleFit2dTree();
+        }
+
         if (typeof document !== 'undefined' && document.addEventListener) {
             document.addEventListener('keydown', onMeshKeyDown, true);
+        }
+        if (typeof window !== 'undefined' && window.addEventListener) {
+            window.addEventListener('resize', onMeshWindowResize);
         }
 
         var meshMountedOnce = false;
@@ -1417,6 +1519,7 @@ return baseclass.extend({
         var meshDestroyed = false;
         var styleObserver = null;
         var mountObserver = null;
+        var treeResizeObserver = null;
         var meshPollTimer = 0;
 
         function handleVisibilityChange() {
@@ -1424,8 +1527,11 @@ return baseclass.extend({
             syncBodyScrollLock();
             if (pane.style.display === 'none') {
                 if (mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') mesh3dCtrl.setActive(false);
-            } else if (viewMode === '3d' && mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') {
-                mesh3dCtrl.setActive(true);
+            } else {
+                if (viewMode === '2d') scheduleFit2dTree();
+                if (viewMode === '3d' && mesh3dCtrl && typeof mesh3dCtrl.setActive === 'function') {
+                    mesh3dCtrl.setActive(true);
+                }
             }
         }
 
@@ -1444,8 +1550,15 @@ return baseclass.extend({
                 try { mountObserver.disconnect(); } catch (e) {}
                 mountObserver = null;
             }
+            if (treeResizeObserver) {
+                try { treeResizeObserver.disconnect(); } catch (e) {}
+                treeResizeObserver = null;
+            }
             if (typeof document !== 'undefined' && document.removeEventListener) {
                 document.removeEventListener('keydown', onMeshKeyDown, true);
+            }
+            if (typeof window !== 'undefined' && window.removeEventListener) {
+                window.removeEventListener('resize', onMeshWindowResize);
             }
             isMeshFullscreen = false;
             syncBodyScrollLock();
@@ -1468,6 +1581,21 @@ return baseclass.extend({
                         }
                     });
                     mountObserver.observe(document.body, { childList: true, subtree: true });
+                } catch (e) {}
+            }
+            if (!treeResizeObserver && typeof ResizeObserver !== 'undefined') {
+                try {
+                    treeResizeObserver = new ResizeObserver(function() {
+                        if (meshDestroyed || pane.style.display === 'none' || viewMode !== '2d') return;
+                        var cw = Number(treeStage.clientWidth || 0);
+                        var vh = (typeof window !== 'undefined' && Number(window.innerHeight || 0)) || 0;
+                        if (Math.abs(cw - lastStageW) >= 2 || Math.abs(vh - lastWinH) >= 2) {
+                            lastStageW = cw;
+                            lastWinH = vh;
+                            scheduleFit2dTree();
+                        }
+                    });
+                    treeResizeObserver.observe(treeStage);
                 } catch (e) {}
             }
         }
