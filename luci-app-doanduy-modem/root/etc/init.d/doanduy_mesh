@@ -21,6 +21,7 @@ ensure_mesh_buttons() {
 }
 
 start_service() {
+	[ -x /usr/lib/doanduy_pkg_hooks.sh ] && /usr/lib/doanduy_pkg_hooks.sh sync_luci_cache >/dev/null 2>&1 || true
 	if [ -x /etc/init.d/r1_lan_tunnel ] && /etc/init.d/r1_lan_tunnel enabled 2>/dev/null; then
 		local _r1_ip _lan_ip
 		_r1_ip=$(uci -q get network.r1backhaul.ipaddr 2>/dev/null || true)

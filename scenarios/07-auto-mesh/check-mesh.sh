@@ -2952,20 +2952,233 @@ fi
 	<script src="{{ resource }}/cbi.js?v={{ version.luciversion }}"></script>
 	<script src="{{ resource }}/luci.js?v={{ version.luciversion }}"></script>
 EOF_ARG
-  DOANDUY_ARGON_HEAD_UT="$_ar/head.ut" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  mkdir -p "$_ar/cache/luci-modulecache"
+  DOANDUY_ARGON_HEAD_UT="$_ar/head.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
   grep -qF 'luci.js?v={{ version.luciversion }}{{ pkgs_update_time ? '\''-'\'' + pkgs_update_time : '\'''\'' }}"' "$_ar/head.ut" || { echo "r236 ARGON FAIL: luci.js not patched" >&2; exit 1; }
   _h1=$(sha256sum "$_ar/head.ut" | awk '{print $1}')
-  DOANDUY_ARGON_HEAD_UT="$_ar/head.ut" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  DOANDUY_ARGON_HEAD_UT="$_ar/head.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
   _h2=$(sha256sum "$_ar/head.ut" | awk '{print $1}')
   [ "$_h1" = "$_h2" ] || { echo "r236 ARGON FAIL: not idempotent!" >&2; exit 1; }
   # Non-matching template MUST remain untouched
   printf '<script src="{{ resource }}/other.js?v=1"></script>\n' > "$_ar/other.ut"
   _o1=$(sha256sum "$_ar/other.ut" | awk '{print $1}')
-  DOANDUY_ARGON_HEAD_UT="$_ar/other.ut" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  DOANDUY_ARGON_HEAD_UT="$_ar/other.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
   _o2=$(sha256sum "$_ar/other.ut" | awk '{print $1}')
   [ "$_o1" = "$_o2" ] || { echo "r236 ARGON FAIL: modified unexpected template!" >&2; exit 1; }
+  # r267: Zero-FOUC no-password CSS sync/unsync, pkgs_update_time independence, malformed/symlink/RO safety & cache isolation
+  mkdir -p "$_ar/cache/luci-modulecache"
+  printf 'x\n' > "$_ar/cache/luci-indexcache.old"
+  printf 'y\n' > "$_ar/cache/luci-modulecache/m.uc"
+  cat > "$_ar/head_np.ut" << 'EOF_NP1'
+	<script src="{{ resource }}/cbi.js?v={{ version.luciversion }}{{ pkgs_update_time ? '-' + pkgs_update_time : '' }}"></script>
+	<script src="{{ resource }}/luci.js?v={{ version.luciversion }}{{ pkgs_update_time ? '-' + pkgs_update_time : '' }}"></script>
+</head>
+EOF_NP1
+  _np_orig=$(sha256sum "$_ar/head_np.ut" | awk '{print $1}')
+  printf '<head></head></head>\n' > "$_ar/double_head.ut"
+  _dh_orig=$(sha256sum "$_ar/double_head.ut" | awk '{print $1}')
+  printf '<html><head></head></html>\n' > "$_ar/sym_tgt.ut"
+  _st_orig=$(sha256sum "$_ar/sym_tgt.ut" | awk '{print $1}')
+  ln -s "$_ar/sym_tgt.ut" "$_ar/sym_head.ut"
+  printf '<html><head></head></html>' > "$_ar/no_eol.ut"
+  _ne_orig=$(sha256sum "$_ar/no_eol.ut" | awk '{print $1}')
+  printf '<html><head></head></html>\n' > "$_ar/ro_head.ut"
+  chmod 444 "$_ar/ro_head.ut"
+  _ro_orig=$(sha256sum "$_ar/ro_head.ut" | awk '{print $1}')
+  DOANDUY_LUCI_THEME_TEMPLATES="$_ar/head_np.ut:$_ar/other.ut:$_ar/double_head.ut:$_ar/sym_head.ut:$_ar/no_eol.ut:$_ar/ro_head.ut" \
+    DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" \
+    busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  grep -qF '<!-- dd-hide-nopasswd-v1 -->' "$_ar/head_np.ut" || { echo "r267 FAIL: head_np.ut missing nopasswd CSS" >&2; exit 1; }
+  grep -qF 'pkgs_update_time' "$_ar/head_np.ut" || { echo "r267 FAIL: pkgs_update_time lost" >&2; exit 1; }
+  grep -qF '<!-- dd-hide-nopasswd-v1 -->' "$_ar/no_eol.ut" || { echo "r267 FAIL: no_eol.ut missing nopasswd CSS" >&2; exit 1; }
+  [ ! -e "$_ar/cache/luci-indexcache.old" ] || { echo "r267 FAIL: indexcache not cleared" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/other.ut" | awk '{print $1}')" = "$_o1" ] || { echo "r267 FAIL: other.ut modified" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/double_head.ut" | awk '{print $1}')" = "$_dh_orig" ] || { echo "r267 FAIL: double_head.ut modified" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/sym_tgt.ut" | awk '{print $1}')" = "$_st_orig" ] || { echo "r267 FAIL: symlink target modified" >&2; exit 1; }
+  [ "$(id -u)" = "0" ] || [ "$(sha256sum "$_ar/ro_head.ut" | awk '{print $1}')" = "$_ro_orig" ] || { echo "r267 FAIL: read-only template modified" >&2; exit 1; }
+  chmod 644 "$_ar/ro_head.ut"
+  _np_s1=$(sha256sum "$_ar/head_np.ut" | awk '{print $1}')
+  DOANDUY_LUCI_THEME_TEMPLATES="$_ar/head_np.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" \
+    busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  [ "$(sha256sum "$_ar/head_np.ut" | awk '{print $1}')" = "$_np_s1" ] || { echo "r267 FAIL: sync_luci_cache not idempotent" >&2; exit 1; }
+  DOANDUY_LUCI_THEME_TEMPLATES="$_ar/head_np.ut:$_ar/no_eol.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" \
+    busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh unsync_luci_cache
+  [ "$(sha256sum "$_ar/head_np.ut" | awk '{print $1}')" = "$_np_orig" ] || { echo "r267 FAIL: head_np.ut uninstall not byte-identical" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/no_eol.ut" | awk '{print $1}')" = "$_ne_orig" ] || { echo "r267 FAIL: no_eol.ut uninstall not byte-identical" >&2; exit 1; }
   rm -rf "$_ar"
 )
+if command -v node >/dev/null 2>&1; then
+  node - "$preload_js" << 'NODEEOF_R267'
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+
+function mkEl(tag, opts = {}) {
+  const classes = new Set((opts.cls || '').split(/\s+/).filter(Boolean));
+  const attrs = Object.assign({}, opts.attrs || {});
+  const el = {
+    tagName: tag.toUpperCase(),
+    id: opts.id || '',
+    textContent: opts.text || '',
+    children: [],
+    parentNode: null,
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    appendChild: (ch) => { ch.parentNode = el; el.children.push(ch); return ch; },
+    closest: (sel) => {
+      const wants = sel.split(',').map((s) => s.trim());
+      let cur = el;
+      while (cur) {
+        for (const w of wants) {
+          if (w === '#view' && cur.id === 'view') return cur;
+          if (w === 'noscript' && cur.tagName === 'NOSCRIPT') return cur;
+          if (w === '[role="dialog"]' && cur.getAttribute('role') === 'dialog') return cur;
+          if (w.startsWith('.') && cur.classList.contains(w.slice(1))) return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      const out = [];
+      const walk = (n) => {
+        for (const ch of n.children) {
+          if (sel === 'a' && ch.tagName === 'A') out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(el);
+      return out;
+    },
+    querySelector: (sel) => {
+      const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+      let hit = null;
+      const walk = (n) => {
+        for (const ch of n.children) {
+          if (tags.includes(ch.tagName)) { hit = ch; return; }
+          walk(ch);
+          if (hit) return;
+        }
+      };
+      walk(el);
+      return hit;
+    },
+  };
+  return el;
+}
+
+function mkAlert({ cls = 'alert-message error', role = null, h4 = '', links = [], rightBtnHref = null, hasForm = false, parent = null }) {
+  const attrs = role ? { role } : {};
+  const a = mkEl('div', { cls, attrs });
+  if (h4) a.appendChild(mkEl('h4', { text: h4 }));
+  for (const href of links) a.appendChild(mkEl('a', { attrs: { href } }));
+  if (rightBtnHref) {
+    const r = mkEl('div', { cls: 'right' });
+    r.appendChild(mkEl('a', { cls: 'btn', attrs: { href: rightBtnHref } }));
+    a.appendChild(r);
+  }
+  if (hasForm) a.appendChild(mkEl('input'));
+  if (parent) parent.appendChild(a);
+  return a;
+}
+
+function runPreload({ path, search = '', preStyle = false }) {
+  const html = mkEl('html');
+  const head = mkEl('head');
+  const body = mkEl('body');
+  const mc = mkEl('div', { id: 'maincontent' });
+  const cont = mkEl('div', { cls: 'container' });
+  const hdr = mkEl('header');
+  const fill = mkEl('div', { cls: 'fill' });
+  const hCont = mkEl('div', { cls: 'container' });
+  const view = mkEl('div', { id: 'view' });
+  const nos = mkEl('noscript');
+  html.appendChild(head);
+  html.appendChild(body);
+  body.appendChild(hdr);
+  hdr.appendChild(fill);
+  fill.appendChild(hCont);
+  body.appendChild(mc);
+  mc.appendChild(cont);
+  cont.appendChild(view);
+  cont.appendChild(nos);
+  if (preStyle) head.appendChild(mkEl('style', { id: 'dd-hide-nopasswd-css' }));
+
+  const posArgon = mkAlert({ cls: 'alert-message error', h4: 'Chưa được cài đặt mật khẩu!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: cont });
+  const posBoot = mkAlert({ cls: 'alert-message warning', h4: 'No password set!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: mc });
+  const posViNoLink = mkAlert({ cls: 'alert-message error', h4: 'Chưa được cài đặt mật khẩu!', parent: cont });
+  const posEnNoLink = mkAlert({ cls: 'alert-message warning', h4: '  No   password set! ', parent: hCont });
+
+  const negFlash = mkAlert({ cls: 'alert-message warning', h4: 'System running in recovery (initramfs) mode.', rightBtnHref: '/cgi-bin/luci/admin/system/flash', parent: mc });
+  const negSsh = mkAlert({ cls: 'alert-message warning', h4: 'SSH keys', rightBtnHref: '/cgi-bin/luci/admin/system/admin/sshkeys', parent: cont });
+  const negMixed = mkAlert({ cls: 'alert-message warning', h4: 'No password set!', links: ['/cgi-bin/luci/admin/system/flash'], rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: cont });
+  const negConflictNoBtn = mkAlert({ cls: 'alert-message warning', h4: 'No password set!', links: ['/cgi-bin/luci/admin/system/flash'], parent: cont });
+  const negFade = mkAlert({ cls: 'alert-message fade-in', h4: 'No password set!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: mc });
+  const negModal = mkAlert({ cls: 'alert-message modal', h4: 'No password set!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: mc });
+  const negDialog = mkAlert({ cls: 'alert-message error', role: 'dialog', h4: 'No password set!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: mc });
+  const negForm = mkAlert({ cls: 'alert-message error', h4: 'No password set!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', hasForm: true, parent: cont });
+  const negView = mkAlert({ cls: 'alert-message error', h4: 'No password set!', rightBtnHref: '/cgi-bin/luci/admin/system/admin', parent: view });
+  const negNos = mkAlert({ cls: 'alert-message error', h4: 'No password set!', parent: nos });
+
+  const required = [];
+  const doc = {
+    readyState: 'complete',
+    documentElement: html,
+    head,
+    body,
+    getElementById: (id) => {
+      let hit = null;
+      const walk = (n) => { if (n.id === id) { hit = n; return; } for (const ch of n.children) { walk(ch); if (hit) return; } };
+      walk(html);
+      return hit;
+    },
+    querySelectorAll: (sel) => (sel === 'header > .fill > .container' ? [hCont] : []),
+    createElement: (tag) => mkEl(tag),
+    addEventListener: () => {},
+  };
+  const win = {
+    location: { search },
+    L: {
+      env: { requestpath: path.split('/') },
+      require: (m) => { required.push(m); return Promise.resolve(); },
+    },
+  };
+  const modSrc = src.replace(/return baseclass\.extend\(/, 'globalThis.__DD_PRELOAD = (');
+  const ctx = { window: win, document: doc, L: win.L, Promise, console, globalThis: {} };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(modSrc.replace(/\}\);\s*$/, '});'), ctx);
+  ctx.__DD_PRELOAD.__init__();
+  return {
+    html, head, required,
+    pos: { posArgon, posBoot, posViNoLink, posEnNoLink },
+    neg: { negFlash, negSsh, negMixed, negConflictNoBtn, negFade, negModal, negDialog, negForm, negView, negNos },
+  };
+}
+
+for (const route of ['admin/status/overview', 'admin/modem/control', 'admin/system/admin', 'admin/network/network']) {
+  const r = runPreload({ path: route });
+  assert.equal(r.html.classList.contains('dd-show-nopasswd'), false);
+  const st = r.head.children.find((c) => c.id === 'dd-hide-nopasswd-css');
+  assert.ok(st && st.textContent.includes('html:not(.dd-show-nopasswd) .dd-nopasswd-alert-hidden'), route + ' missing Rule 1');
+  assert.ok(st.textContent.includes(':not([role="dialog"])'), route + ' missing role=dialog exclusion');
+  assert.ok(st.textContent.includes(':not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *)'), route + ' missing ancestor exclusion');
+  assert.ok(st.textContent.includes('a:not([href$="/admin/system/admin"])'), route + ' missing conflicting link exclusion');
+  for (const [k, el] of Object.entries(r.pos)) assert.equal(el.classList.contains('dd-nopasswd-alert-hidden'), true, route + ' should hide ' + k);
+  for (const [k, el] of Object.entries(r.neg)) assert.equal(el.classList.contains('dd-nopasswd-alert-hidden'), false, route + ' must NOT hide ' + k);
+  if (route === 'admin/network/network') assert.deepEqual(r.required, ['doanduy.net_ifaces_clean']);
+  else assert.deepEqual(r.required, [], route + ' must not load net_ifaces_clean');
+}
+const ov = runPreload({ path: 'admin/modem/control', search: '?show_nopasswd=1', preStyle: true });
+assert.equal(ov.html.classList.contains('dd-show-nopasswd'), true, 'show_nopasswd=1 must override pre-existing <head> style');
+assert.equal(ov.head.children.filter((c) => c.id === 'dd-hide-nopasswd-css').length, 1, 'must not duplicate <style id="dd-hide-nopasswd-css">');
+console.log('[PASS] r267 global LuCI preload no-password banner checks passed.');
+NODEEOF_R267
+fi
 
 # r238: hidden backhaul AP migration, directed discovery, explicit Pair-only & fail-closed yield helper
 grep -q 'set mesh_backhaul_ap.hidden=1' "$auto_mesh"

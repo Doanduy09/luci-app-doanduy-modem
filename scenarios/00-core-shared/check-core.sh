@@ -669,4 +669,18 @@ NR5G band: n78  NR5G bw: 100 MHz' | dd_ca_carriers_to_json)
 	rm -rf "$_t35"
 )
 
+# r267: Isolated DOANDUY_LUCI_THEME_TEMPLATES sync/unsync round-trip & cache root isolation
+_t67=$(mktemp -d "${TMPDIR:-/tmp}/dd_core_r267.XXXXXX")
+mkdir -p "$_t67/cache/luci-modulecache"
+printf 'stale\n' > "$_t67/cache/luci-indexcache.1"
+printf 'mod\n' > "$_t67/cache/luci-modulecache/x.uc"
+printf '<!DOCTYPE html><html><head><title>t</title>\n</head><body></body></html>\n' > "$_t67/header.ut"
+_h67_orig=$(sha256sum "$_t67/header.ut" | awk '{print $1}')
+DOANDUY_LUCI_THEME_TEMPLATES="$_t67/header.ut" DOANDUY_LUCI_CACHE_ROOT="$_t67/cache" sh luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+grep -qF '<!-- dd-hide-nopasswd-v1 -->' "$_t67/header.ut" || { echo "r267 CORE FAIL: missing marker" >&2; rm -rf "$_t67"; exit 1; }
+[ ! -e "$_t67/cache/luci-indexcache.1" ] || { echo "r267 CORE FAIL: cache not cleared" >&2; rm -rf "$_t67"; exit 1; }
+DOANDUY_LUCI_THEME_TEMPLATES="$_t67/header.ut" DOANDUY_LUCI_CACHE_ROOT="$_t67/cache" sh luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh unsync_luci_cache
+[ "$(sha256sum "$_t67/header.ut" | awk '{print $1}')" = "$_h67_orig" ] || { echo "r267 CORE FAIL: uninstall round-trip mismatch" >&2; rm -rf "$_t67"; exit 1; }
+rm -rf "$_t67"
+
 echo "[PASS] r217 00-core-shared + r224 T01/T05/T06 + r225 T13/T14 + r229/r230 CA/GNSS/Quota/Rebind unit tests passed."

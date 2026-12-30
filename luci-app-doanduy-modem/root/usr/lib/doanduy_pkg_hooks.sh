@@ -565,7 +565,7 @@ do_postinst() {
 			logger -t luci-app-doanduy-modem -p daemon.err "postinst: uci-defaults 99-luci-app-doanduy-modem failed" 2>/dev/null || true
 		fi
 	fi
-	_dd_sync_argon_head_cache || true
+	_dd_sync_luci_caches || true
 	rm -f /www/luci-static/resources/doanduy/*.js.gz /www/luci-static/resources/preload/doanduy_net_ifaces_clean.js.gz /www/luci-static/resources/view/modem/*.js.gz /www/luci-static/resources/view/status/include/*.js.gz /www/luci-static/resources/protocol/*.js.gz 2>/dev/null || true
 	rm -f /www/cgi-bin/sim_manager /usr/bin/wwan_smart_dialer.sh /tmp/luci-indexcache* 2>/dev/null || true
 	# Retire legacy sysfixtine/all monolith installer so reboots NEVER overwrite packaged files back to legacy snapshots.
@@ -1395,11 +1395,48 @@ do_prerm() {
 		return 1
 	fi
 
+	_dd_unsync_luci_nopasswd_css || true
 	rm -f "$DD_PRERM_CLEANUP" "${DD_RUN_DIR}/prerm_dnsmasq_pending" /tmp/dd_prerm_cleanup.sh /etc/doanduy_mwan_banking_paths /etc/config/doanduy_*.apk-new /etc/config/doanduy_*-opkg 2>/dev/null || true
 	return 0
 }
 
+_DD_NOPASSWD_MARKER='<!-- dd-hide-nopasswd-v1 -->'
+_DD_NOPASSWD_LINE='<!-- dd-hide-nopasswd-v1 --><style id="dd-hide-nopasswd-css">html:not(.dd-show-nopasswd) .dd-nopasswd-alert-hidden{display:none !important;}html:not(.dd-show-nopasswd) #maincontent > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) #maincontent > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) header > .fill > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))){display:none !important;}</style>'
+
+_dd_clear_luci_caches() {
+	local _croot="${DOANDUY_LUCI_CACHE_ROOT:-/tmp}"
+	[ -n "$_croot" ] || _croot="/tmp"
+	rm -rf "${_croot}"/luci-indexcache* "${_croot}"/luci-modulecache/* 2>/dev/null || true
+}
+
+_dd_luci_theme_template_list() {
+	if [ -n "${DOANDUY_LUCI_THEME_TEMPLATES:-}" ]; then
+		printf '%s\n' "$DOANDUY_LUCI_THEME_TEMPLATES" | tr ':\t ' '\n\n\n' | sed '/^$/d'
+		return 0
+	fi
+	if [ -n "${DOANDUY_ARGON_HEAD_UT:-}" ]; then
+		printf '%s\n' "$DOANDUY_ARGON_HEAD_UT"
+		return 0
+	fi
+	printf '%s\n' \
+		/usr/share/ucode/luci/template/themes/argon/head.ut \
+		/usr/share/ucode/luci/template/themes/argon/header.ut \
+		/usr/lib/lua/luci/view/themes/argon/header.htm \
+		/usr/share/ucode/luci/template/themes/bootstrap/header.ut \
+		/usr/lib/lua/luci/view/themes/bootstrap/header.htm \
+		/usr/share/ucode/luci/template/themes/material/header.ut \
+		/usr/lib/lua/luci/view/themes/material/header.htm
+}
+
+_dd_count_close_head() {
+	awk 'BEGIN{c=0} {s=tolower($0); while((i=index(s,"</head>"))>0){c++; s=substr(s,i+7)}} END{print c}' "$1" 2>/dev/null || printf '0\n'
+}
+
 _dd_sync_argon_head_cache() {
+	# Isolate fixture tests when DOANDUY_LUCI_THEME_TEMPLATES is set without DOANDUY_ARGON_HEAD_UT.
+	if [ -n "${DOANDUY_LUCI_THEME_TEMPLATES:-}" ] && [ -z "${DOANDUY_ARGON_HEAD_UT:-}" ]; then
+		return 0
+	fi
 	local _af="${DOANDUY_ARGON_HEAD_UT:-/usr/share/ucode/luci/template/themes/argon/head.ut}" _tmp=""
 	[ -f "$_af" ] && [ ! -L "$_af" ] || return 0
 	grep -q 'pkgs_update_time' "$_af" 2>/dev/null && return 0
@@ -1415,7 +1452,142 @@ _dd_sync_argon_head_cache() {
 	fi
 	chmod 644 "$_tmp" 2>/dev/null || true
 	mv -f "$_tmp" "$_af" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null || true; return 1; }
-	rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+	_dd_clear_luci_caches
+	return 0
+}
+
+_dd_sync_luci_nopasswd_css() {
+	case "$_DD_NOPASSWD_LINE" in
+		*'{{'*|*'{%'*|*'{#'*|*'<%'*) return 1 ;;
+	esac
+	local _changed=0 _tf="" _tdir="" _hcnt=0 _tmp="" _orig_mode="" _orig_ug="" _tmp_ug="" _no_eol=0 _mcnt=0
+	for _tf in $(_dd_luci_theme_template_list); do
+		[ -f "$_tf" ] && [ ! -L "$_tf" ] || continue
+		_tdir=$(dirname "$_tf")
+		[ -w "$_tf" ] && [ -w "$_tdir" ] || continue
+		grep -qF "$_DD_NOPASSWD_MARKER" "$_tf" 2>/dev/null && continue
+		_hcnt=$(_dd_count_close_head "$_tf")
+		[ "$_hcnt" = "1" ] || continue
+		_no_eol=0
+		if [ -s "$_tf" ] && [ "$(tail -c 1 "$_tf" 2>/dev/null | wc -l | tr -dc '0-9')" = "0" ]; then
+			_no_eol=1
+		fi
+		_tmp=$(mktemp "${_tf}.ddnp.XXXXXX" 2>/dev/null || true)
+		[ -n "$_tmp" ] && [ -f "$_tmp" ] || continue
+		_orig_mode=""
+		_orig_ug=""
+		if command -v stat >/dev/null 2>&1; then
+			_orig_mode=$(stat -c '%a' "$_tf" 2>/dev/null || true)
+			_orig_ug=$(stat -c '%u:%g' "$_tf" 2>/dev/null || true)
+		fi
+		if ! awk -v ins="$_DD_NOPASSWD_LINE" -v noeol="$_no_eol" '
+			BEGIN { done=0; n=0 }
+			{ lines[++n] = $0 }
+			END {
+				for (i = 1; i <= n; i++) {
+					if (done == 0 && index(tolower(lines[i]), "</head>") > 0) {
+						print ins
+						done = 1
+					}
+					if (i == n && noeol == 1)
+						printf "%s", lines[i]
+					else
+						print lines[i]
+				}
+			}
+		' "$_tf" > "$_tmp" 2>/dev/null; then
+			rm -f "$_tmp" 2>/dev/null || true
+			continue
+		fi
+		_mcnt=$(grep -cF "$_DD_NOPASSWD_MARKER" "$_tmp" 2>/dev/null || printf '0')
+		if [ ! -s "$_tmp" ] || [ "$_mcnt" != "1" ] || [ "$(_dd_count_close_head "$_tmp")" != "1" ]; then
+			rm -f "$_tmp" 2>/dev/null || true
+			continue
+		fi
+		if [ -n "$_orig_mode" ] && ! chmod "$_orig_mode" "$_tmp" 2>/dev/null; then
+			rm -f "$_tmp" 2>/dev/null || true
+			continue
+		fi
+		if [ -n "$_orig_ug" ]; then
+			_tmp_ug=$(stat -c '%u:%g' "$_tmp" 2>/dev/null || true)
+			if [ "$_tmp_ug" != "$_orig_ug" ] && ! chown "$_orig_ug" "$_tmp" 2>/dev/null; then
+				rm -f "$_tmp" 2>/dev/null || true
+				continue
+			fi
+		fi
+		if mv -f "$_tmp" "$_tf" 2>/dev/null; then
+			_changed=1
+		else
+			rm -f "$_tmp" 2>/dev/null || true
+		fi
+	done
+	[ "$_changed" = "1" ] && _dd_clear_luci_caches
+	return 0
+}
+
+_dd_unsync_luci_nopasswd_css() {
+	local _changed=0 _tf="" _tdir="" _tmp="" _orig_mode="" _orig_ug="" _tmp_ug="" _no_eol=0 _hcnt=0
+	for _tf in $(_dd_luci_theme_template_list); do
+		[ -f "$_tf" ] && [ ! -L "$_tf" ] || continue
+		_tdir=$(dirname "$_tf")
+		[ -w "$_tf" ] && [ -w "$_tdir" ] || continue
+		grep -qF "$_DD_NOPASSWD_MARKER" "$_tf" 2>/dev/null || continue
+		_no_eol=0
+		if [ -s "$_tf" ] && [ "$(tail -c 1 "$_tf" 2>/dev/null | wc -l | tr -dc '0-9')" = "0" ]; then
+			_no_eol=1
+		fi
+		_tmp=$(mktemp "${_tf}.ddnpu.XXXXXX" 2>/dev/null || true)
+		[ -n "$_tmp" ] && [ -f "$_tmp" ] || continue
+		_orig_mode=""
+		_orig_ug=""
+		if command -v stat >/dev/null 2>&1; then
+			_orig_mode=$(stat -c '%a' "$_tf" 2>/dev/null || true)
+			_orig_ug=$(stat -c '%u:%g' "$_tf" 2>/dev/null || true)
+		fi
+		if ! awk -v ins="$_DD_NOPASSWD_LINE" -v noeol="$_no_eol" '
+			BEGIN { n=0 }
+			{ if ($0 != ins) lines[++n] = $0 }
+			END {
+				for (i = 1; i <= n; i++) {
+					if (i == n && noeol == 1)
+						printf "%s", lines[i]
+					else
+						print lines[i]
+				}
+			}
+		' "$_tf" > "$_tmp" 2>/dev/null; then
+			rm -f "$_tmp" 2>/dev/null || true
+			continue
+		fi
+		_hcnt=$(_dd_count_close_head "$_tmp")
+		if [ "$_hcnt" -lt 1 ] || grep -qF "$_DD_NOPASSWD_MARKER" "$_tmp" 2>/dev/null; then
+			rm -f "$_tmp" 2>/dev/null || true
+			continue
+		fi
+		if [ -n "$_orig_mode" ] && ! chmod "$_orig_mode" "$_tmp" 2>/dev/null; then
+			rm -f "$_tmp" 2>/dev/null || true
+			continue
+		fi
+		if [ -n "$_orig_ug" ]; then
+			_tmp_ug=$(stat -c '%u:%g' "$_tmp" 2>/dev/null || true)
+			if [ "$_tmp_ug" != "$_orig_ug" ] && ! chown "$_orig_ug" "$_tmp" 2>/dev/null; then
+				rm -f "$_tmp" 2>/dev/null || true
+				continue
+			fi
+		fi
+		if mv -f "$_tmp" "$_tf" 2>/dev/null; then
+			_changed=1
+		else
+			rm -f "$_tmp" 2>/dev/null || true
+		fi
+	done
+	[ "$_changed" = "1" ] && _dd_clear_luci_caches
+	return 0
+}
+
+_dd_sync_luci_caches() {
+	_dd_sync_argon_head_cache || true
+	_dd_sync_luci_nopasswd_css || true
 	return 0
 }
 
@@ -1424,10 +1596,11 @@ case "${1:-}" in
 	prerm) shift; do_prerm "$@" ;;
 	enqueue_rpcd) do_enqueue_rpcd ;;
 	refresh_rpcd) do_refresh_rpcd ;;
-	sync_luci_cache) _dd_sync_argon_head_cache ;;
+	sync_luci_cache) _dd_sync_luci_caches ;;
+	unsync_luci_cache) _dd_unsync_luci_nopasswd_css ;;
 	worker) do_worker ;;
 	*)
-		echo "Usage: $0 {postinst|prerm|enqueue_rpcd|refresh_rpcd|sync_luci_cache|worker}" >&2
+		echo "Usage: $0 {postinst|prerm|enqueue_rpcd|refresh_rpcd|sync_luci_cache|unsync_luci_cache|worker}" >&2
 		exit 1
 		;;
 esac
