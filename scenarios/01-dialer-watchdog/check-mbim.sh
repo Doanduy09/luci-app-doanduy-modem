@@ -905,4 +905,192 @@ EOF_USBSIG
     rm -rf "$_ov_dir"
 )
 
+# S01-b4: Same-name MBIM netdev ifindex / CTRL_DEV generation replacement (3-state rc=0/1/2, ownership check, single netifd down event)
+(
+    IFNAME="wwan0"
+    _if_dir=$(mktemp -d)
+    trap 'rm -rf "$_if_dir"' EXIT
+    export DOANDUY_SYS_NET="$_if_dir/sysnet"
+    _sf_b4="$_if_dir/mbim_state"
+    _close_log="$_if_dir/close.log"
+    _reexec_log="$_if_dir/reexec.log"
+    _down_log="$_if_dir/down.log"
+    _persist_log="$_if_dir/persist.log"
+    _umbim_calls="$_if_dir/umbim.log"
+    _run_b4_case() {
+        local mode="$1" CTRL_DEV="/dev/null" _slp_n=0 _tag_n=0
+        : > "$_close_log"; : > "$_reexec_log"; : > "$_down_log"; : > "$_persist_log"; : > "$_umbim_calls"; : > "$_if_dir/unk_persist.log"; : > "$_if_dir/unk_umbim.log"
+        rm -rf "$DOANDUY_SYS_NET/$IFNAME" "$_if_dir/post_conn" "$_if_dir/tick2" "$_if_dir/recovered" "$_if_dir/in_loop" "$_if_dir/tag_n"
+        mkdir -p "$DOANDUY_SYS_NET/$IFNAME/statistics"
+        printf '11\n' > "$DOANDUY_SYS_NET/$IFNAME/ifindex"
+        printf '0\n' > "$DOANDUY_SYS_NET/$IFNAME/statistics/rx_bytes"
+        printf 'active|10|%s|boot|v3:b=1;g=1\n' "$CTRL_DEV" > "$_sf_b4"
+        STOP_REQ=0
+        pdptype="ipv4v6"
+        apn="internet"
+        auth="none"
+        username=""
+        password=""
+        interface="duydoan_5g"
+        MODEM_VENDOR="quectel"; MODEM_PLATFORM="qualcomm"
+        ensure_modem_radio_online() { return 0; }
+        mbim_reconcile_unresolved_session() { return 0; }
+        dd_sim_pin_slot_inhibited() { return 1; }
+        ping() { return 0; }
+        mbim_session_file() { printf '%s' "$_sf_b4"; }
+        dialer_qmi_gen_tag() {
+            if [ ! -f "$_if_dir/post_conn" ]; then
+                echo "v3:b=1;g=1"
+                return 0
+            fi
+            case "$mode" in
+                gen_changed|ifidx_and_gen)
+                    echo "v3:b=1;g=2" ;;
+                gen_changed_new_sf)
+                    if [ -f "$_if_dir/in_loop" ]; then
+                        printf 'active|3|%s|boot|v3:b=1;g=2\n' "$CTRL_DEV" > "$_sf_b4"
+                        echo "v3:b=1;g=2"
+                    else
+                        : > "$_if_dir/in_loop" "$_if_dir/tag_n"
+                        echo "v3:b=1;g=1"
+                    fi ;;
+                gen_transient_unk)
+                    local _tn=0
+                    [ -r "$_if_dir/tag_n" ] && _tn=$(cat "$_if_dir/tag_n")
+                    _tn=$((_tn + 1))
+                    printf '%s' "$_tn" > "$_if_dir/tag_n"
+                    if [ "$_tn" -le 2 ]; then
+                        echo ""
+                    else
+                        : > "$_if_dir/recovered"
+                        echo "v3:b=1;g=1"
+                    fi ;;
+                gen_persistent_unk)
+                    echo "" ;;
+                *)
+                    echo "v3:b=1;g=1" ;;
+            esac
+        }
+        dialer_qmi_gen_matches() {
+            local a="${1:-}" b="${2:-}"
+            [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "unknown" ] && [ "$b" != "unknown" ] || return 2
+            [ "$a" = "$b" ] && return 0 || return 1
+        }
+        _mbim_tag_is_strong() { [ -n "$1" ] && [ "$1" != "unknown" ]; }
+        mbim_persist_session() {
+            local pst="$1" ptid="$2" pgen="${3:-${MBIM_SESSION_GEN:-}}"
+            [ -f "$_if_dir/tag_n" ] && [ ! -f "$_if_dir/recovered" ] && printf '%s|%s\n' "$pst" "$pgen" >> "$_if_dir/unk_persist.log"
+            printf '%s|%s|%s\n' "$pst" "$ptid" "$pgen" >> "$_persist_log"
+            printf '%s|%s|%s|boot|%s\n' "$pst" "$ptid" "$CTRL_DEV" "$pgen" > "$_sf_b4"
+            return 0
+        }
+        mbim_next_close_tid() { echo $(( ${1:-0} + 1 )); }
+        _mbim_disconnect_once() { echo "DISCONNECT" >> "$_umbim_calls"; return 0; }
+        if [ "$mode" = "gen_persistent_unk" ]; then
+            # Use real mbim_close_session to prove rc=2 persists session_unresolved without deleting or calling disconnect
+            unset -f mbim_close_session 2>/dev/null || true
+            eval "$(awk '/^mbim_close_session\(\)/,/^}/' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh)"
+        else
+            mbim_close_session() { printf '%s\n' "$1" >> "$_close_log"; return 0; }
+        fi
+        reexec_on_vanish() {
+            printf '%s\n' "${1:-}" >> "$_reexec_log"
+            mark_last_ip_dropped 2>/dev/null || true
+            proto_init_update "$IFNAME" 0
+            proto_send_update "$interface"
+            return 0
+        }
+        detach_bridge_master() { return 0; }
+        clamp_mtu() { return 0; }
+        mark_last_ip_dropped() { return 0; }
+        proto_init_update() { return 0; }
+        proto_send_update() { printf '%s\n' "$1" >> "$_down_log"; return 0; }
+        publish_umbim_config() {
+            UMBIM_LAST_V4="10.0.0.2"; UMBIM_LAST_V6=""
+            : > "$_if_dir/post_conn"
+            case "$mode" in
+                ifidx_only|ifidx_and_gen) printf '42\n' > "$DOANDUY_SYS_NET/$IFNAME/ifindex" ;;
+                vanish) rm -rf "$DOANDUY_SYS_NET/$IFNAME" ;;
+                stop_req) STOP_REQ=1 ;;
+            esac
+            return 0
+        }
+        mbim_run_to() {
+            shift
+            [ -f "$_if_dir/tag_n" ] && [ ! -f "$_if_dir/recovered" ] && printf '%s\n' "$*" >> "$_if_dir/unk_umbim.log"
+            printf '%s\n' "$*" >> "$_umbim_calls"
+            case "$*" in
+                *config*) printf 'ipv4address: 10.0.0.2/30\nipv4gateway: 10.0.0.1\n' ;;
+            esac
+            return 0
+        }
+        sleep() {
+            _slp_n=$((_slp_n + 1))
+            if [ "$mode" = "unchanged" ]; then
+                touch "$_if_dir/tick2"
+                STOP_REQ=1
+            elif [ "$mode" = "gen_transient_unk" ] && [ -f "$_if_dir/recovered" ]; then
+                STOP_REQ=1
+            elif [ "$_slp_n" -ge 10 ]; then
+                STOP_REQ=1
+            fi
+            return 0
+        }
+        ip() { case "${1:-}" in link) return 0 ;; esac; echo "inet 10.0.0.2/30"; }
+        logger() { return 0; }
+        smart_record_golden_apn() { return 0; }
+        run_native_mbim
+    }
+    # 1) gen_changed: owned g=1 session deleted, close skipped, force_redetect, single down event
+    _run_b4_case "gen_changed"
+    [ ! -s "$_close_log" ]
+    [ "$(cat "$_reexec_log")" = "force_redetect" ]
+    [ ! -e "$_sf_b4" ]
+    [ "$(wc -l < "$_down_log")" -eq 1 ]
+    # 2) gen_changed_new_sf: newer g=2 session file preserved untouched, close skipped, single down event
+    _run_b4_case "gen_changed_new_sf"
+    [ ! -s "$_close_log" ]
+    [ "$(cat "$_reexec_log")" = "force_redetect" ]
+    grep -q 'v3:b=1;g=2' "$_sf_b4"
+    [ "$(wc -l < "$_down_log")" -eq 1 ]
+    # 3) ifidx_only: unchanged modem gen calls mbim_close_session, triggers force_redetect, single down event
+    _run_b4_case "ifidx_only"
+    [ -s "$_close_log" ]
+    [ "$(cat "$_reexec_log")" = "force_redetect" ]
+    [ "$(wc -l < "$_down_log")" -eq 1 ]
+    # 4) ifidx_and_gen: both replaced -> skip close, delete owned g=1 session, force_redetect, single down event
+    _run_b4_case "ifidx_and_gen"
+    [ ! -s "$_close_log" ]
+    [ "$(cat "$_reexec_log")" = "force_redetect" ]
+    [ ! -e "$_sf_b4" ]
+    [ "$(wc -l < "$_down_log")" -eq 1 ]
+    # 5) gen_transient_unk: 2 ticks rc=2 then recovers -> no disconnect, no redetect, no config/persist during rc=2, session intact
+    _run_b4_case "gen_transient_unk"
+    [ -f "$_if_dir/recovered" ]
+    [ ! -s "$_reexec_log" ]
+    [ ! -s "$_if_dir/unk_persist.log" ]
+    [ ! -s "$_if_dir/unk_umbim.log" ]
+    [ -e "$_sf_b4" ]
+    # 6) gen_persistent_unk: 3 ticks rc=2 -> real mbim_close_session writes session_unresolved without deleting or umbim disconnect, single down event
+    _run_b4_case "gen_persistent_unk"
+    [ "$(cat "$_reexec_log")" = "force_redetect" ]
+    grep -q '^session_unresolved|' "$_sf_b4"
+    ! grep -q '^DISCONNECT$' "$_umbim_calls"
+    [ "$(wc -l < "$_down_log")" -eq 1 ]
+    # 7) unchanged: survives normally
+    _run_b4_case "unchanged"
+    [ -f "$_if_dir/tick2" ]
+    [ ! -s "$_reexec_log" ]
+    # 8) vanish: normal vanish path calls close, no force_redetect, single down event
+    _run_b4_case "vanish"
+    [ -s "$_close_log" ]
+    [ ! -s "$_reexec_log" ]
+    [ "$(wc -l < "$_down_log")" -eq 1 ]
+    # 9) stop_req: normal shutdown (no close, no force_redetect, zero down events)
+    _run_b4_case "stop_req"
+    [ ! -s "$_close_log" ]
+    [ ! -s "$_reexec_log" ]
+    [ "$(wc -l < "$_down_log")" -eq 0 ]
+)
+
 printf 'MBIM checks passed. Startup caps failure, disconnect/USB/baseband recovery, fe80:: filter, FIFO timeout, stale-IP reconcile, pin2 tolerance, subscriber retry and delayed IP.\n'

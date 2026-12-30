@@ -5344,6 +5344,8 @@ run_native_mbim() {
         esac
     fi
     ok=0
+    local _init_ifidx="" _cur_ifidx="" _cur_mgen="" _force_redetect=0 _ctrl_gen_replaced=0 _gen_unk_ticks=0
+    _init_ifidx=$(cat "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME/ifindex" 2>/dev/null | tr -cd '0-9' || true)
     MBIM_SESSION_GEN=$(dialer_qmi_gen_tag "$CTRL_DEV")
     _mbim_tag_is_strong "$MBIM_SESSION_GEN" || { mbim_setup_failed gen_tag 1; return 1; }
     for _cand_pdp in $pdp_candidates; do
@@ -5425,8 +5427,49 @@ run_native_mbim() {
         ip|ipv4) want_v6=0 ;;
         ipv6)    want_v4=0 ;;
     esac
-    _ka_prev_rx=$(cat "/sys/class/net/$IFNAME/statistics/rx_bytes" 2>/dev/null || echo 0)
-    while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "/sys/class/net/$IFNAME" ]; do
+    _ka_prev_rx=$(cat "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME/statistics/rx_bytes" 2>/dev/null || echo 0)
+    while [ "$STOP_REQ" = "0" ] && [ -c "$CTRL_DEV" ] && [ -d "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME" ]; do
+        if [ -n "${MBIM_SESSION_GEN:-}" ]; then
+            local _mgen_rc=0
+            _cur_mgen=$(dialer_qmi_gen_tag "$CTRL_DEV")
+            dialer_qmi_gen_matches "$MBIM_SESSION_GEN" "$_cur_mgen" || _mgen_rc=$?
+            if [ "$_mgen_rc" -eq 1 ]; then
+                _ctrl_gen_replaced=1
+                _force_redetect=1
+                logger -t duydoan5g "MBIM control device $CTRL_DEV generation changed; redetecting modem"
+                break
+            elif [ "$_mgen_rc" -ne 0 ]; then
+                _gen_unk_ticks=$((_gen_unk_ticks + 1))
+                if [ "$_gen_unk_ticks" -ge 3 ]; then
+                    _force_redetect=1
+                    logger -t duydoan5g "MBIM control device $CTRL_DEV generation unreadable (${_gen_unk_ticks} ticks); persisting unresolved session and redetecting"
+                    break
+                fi
+                sleep 1
+                continue
+            else
+                _gen_unk_ticks=0
+            fi
+        fi
+        if [ -n "$_init_ifidx" ]; then
+            _cur_ifidx=$(cat "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME/ifindex" 2>/dev/null | tr -cd '0-9' || true)
+            if [ -z "$_cur_ifidx" ]; then
+                sleep 1
+                [ "$STOP_REQ" = "0" ] && [ -d "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME" ] || break
+                _cur_ifidx=$(cat "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME/ifindex" 2>/dev/null | tr -cd '0-9' || true)
+            fi
+            if [ -n "$_cur_ifidx" ] && [ "$_cur_ifidx" != "$_init_ifidx" ]; then
+                if [ -n "${MBIM_SESSION_GEN:-}" ]; then
+                    local _if_mgen_rc=0
+                    _cur_mgen=$(dialer_qmi_gen_tag "$CTRL_DEV")
+                    dialer_qmi_gen_matches "$MBIM_SESSION_GEN" "$_cur_mgen" || _if_mgen_rc=$?
+                    [ "$_if_mgen_rc" -eq 1 ] && _ctrl_gen_replaced=1
+                fi
+                _force_redetect=1
+                logger -t duydoan5g "MBIM netdev $IFNAME re-enumerated (ifindex $_init_ifidx -> $_cur_ifidx); redetecting modem"
+                break
+            fi
+        fi
         clamp_mtu
         local live4 live6 has_any=0
         live4=$(ip -4 addr show dev "$IFNAME" 2>/dev/null | awk '/inet /{print $2; exit}')
@@ -5547,19 +5590,39 @@ run_native_mbim() {
         fi
         sleep 5
     done
-    if [ "$STOP_REQ" = "0" ]; then
-        mark_last_ip_dropped 2>/dev/null || true
-        mbim_close_session "$UMBIM_TID" || true
-        proto_init_update "$IFNAME" 0
-        proto_send_update "$interface"
-    fi
     UMBIM_ACTIVE=0
+    if [ "$STOP_REQ" = "0" ]; then
+        local _sf="" _st="" _st_tid="" _st_dev="" _st_bid="" _st_gen="" _sf_own_rc=0
+        _sf=$(mbim_session_file "$CTRL_DEV")
+        if [ -r "$_sf" ]; then
+            IFS='|' read -r _st _st_tid _st_dev _st_bid _st_gen < "$_sf" 2>/dev/null || true
+            if [ -n "${MBIM_SESSION_GEN:-}" ] && [ -n "$_st_gen" ]; then
+                dialer_qmi_gen_matches "$MBIM_SESSION_GEN" "$_st_gen" || _sf_own_rc=$?
+            else
+                _sf_own_rc=2
+            fi
+        fi
+        if [ "$_sf_own_rc" -eq 1 ]; then
+            : # Newer generation already owns session record; never close or delete it
+        elif [ "$_ctrl_gen_replaced" -eq 1 ]; then
+            [ "$_sf_own_rc" -eq 0 ] && [ -r "$_sf" ] && rm -f "$_sf" 2>/dev/null || true
+        else
+            mbim_close_session "$UMBIM_TID" || true
+        fi
+        if [ "$_force_redetect" -eq 1 ]; then
+            reexec_on_vanish "force_redetect"
+        else
+            mark_last_ip_dropped 2>/dev/null || true
+            proto_init_update "$IFNAME" 0
+            proto_send_update "$interface"
+        fi
+    fi
     return 0
 }
 
 reexec_on_vanish() {
     [ "$STOP_REQ" = "0" ] || return 0
-    if [ -d "/sys/class/net/$IFNAME" ] && { [ -z "$CTRL_DEV" ] || [ -c "$CTRL_DEV" ]; }; then
+    if [ "${1:-}" != "force_redetect" ] && [ -d "${DOANDUY_SYS_NET:-/sys/class/net}/$IFNAME" ] && { [ -z "$CTRL_DEV" ] || [ -c "$CTRL_DEV" ]; }; then
         return 0
     fi
     mark_last_ip_dropped 2>/dev/null || true
