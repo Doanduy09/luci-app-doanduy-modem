@@ -305,14 +305,28 @@ doanduy_reconcile_mtk_hnat() {
 	mkdir -p "$_dir" "$(dirname "$_l1")" "$(dirname "$_l2")" 2>/dev/null || true
 
 	(
+		_flk_wait() {
+			local _fd="$1" _i=0 _max=5 _use_us=0
+			command -v flock >/dev/null 2>&1 || return 0
+			if command -v usleep >/dev/null 2>&1; then
+				_use_us=1
+				_max=25
+			fi
+			while ! flock -x -n "$_fd" 2>/dev/null; do
+				_i=$((_i + 1))
+				[ "$_i" -ge "$_max" ] && return 75
+				if [ "$_use_us" = "1" ]; then
+					usleep 200000 2>/dev/null || sleep 1
+				else
+					sleep 1
+				fi
+			done
+			return 0
+		}
 		exec 5>"$_l1" || exit 75
-		if command -v flock >/dev/null 2>&1; then
-			flock -x -w 5 5 2>/dev/null || exit 75
-		fi
+		_flk_wait 5 || exit 75
 		exec 6>"$_l2" || exit 75
-		if command -v flock >/dev/null 2>&1; then
-			flock -x -w 5 6 2>/dev/null || exit 75
-		fi
+		_flk_wait 6 || exit 75
 
 		# 1) Apply explicit caller reason update
 		case "$_reason" in
