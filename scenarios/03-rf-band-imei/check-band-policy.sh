@@ -807,4 +807,14 @@ _r35_blk=$(grep -n '_at_norm' luci-app-doanduy-modem/root/usr/libexec/rpcd/doand
 printf 'AT+QCFG="USBNET",1' | grep -Eq '(\+QCFG="USBNET",|\+QNVW|\+CSIM)' || { echo "r235 FAIL: write QCFG not blocked" >&2; exit 1; }
 if printf 'AT+QCFG="USBNET"' | grep -Eq '(\+QCFG="USBNET",|\+QNVW|\+CSIM)'; then echo "r235 FAIL: read-only QCFG falsely blocked" >&2; exit 1; fi
 
+# RM502Q-GL firmware alias: AT+QNWPREFCFG="rat_acq_order" returns +QNWPREFCFG: "rat_order_pref",...
+send_at_direct() {
+    case "$2" in
+        'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE') printf 'OK\r\n' ;;
+        'AT+QNWPREFCFG="rat_acq_order"') printf '+QNWPREFCFG: "rat_order_pref",NR5G:LTE\r\nOK\r\n' ;;
+    esac
+}
+set_quectel_verified /dev/test rat_acq_order "NR5G:LTE" || { echo "FAIL: set_quectel_verified rejected rat_order_pref alias!" >&2; exit 1; }
+[ "$(read_quectel_field_value '+QNWPREFCFG: "rat_order_pref",NR5G:LTE:WCDMA' rat_acq_order)" = "NR5G:LTE:WCDMA" ] || { echo "FAIL: read_quectel_field_value missed rat_order_pref!" >&2; exit 1; }
+
 echo 'Band policy passed readback, idempotence, failed update rollback, BusyBox flock, QENG NR5G, AT-echo safety, missing-policy, QMI parent check, immutable hardware IMEI backup/restore, Sierra !OPENLOCK/ECDSA, sendAT, XMM ttyACM2/getCellInfo/AT+XACT, card-bound WWAN/ATI, and r224/r225 T07-T08/T15-T16 tests.'

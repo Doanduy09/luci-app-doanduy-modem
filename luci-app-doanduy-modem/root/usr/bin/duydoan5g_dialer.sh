@@ -2184,7 +2184,7 @@ ensure_5g_priority_rat() {
                     safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' >/dev/null
                     logger -t duydoan5g "$MODEM_VENDOR mode_pref -> LTE:NR5G on $AT_PORT"
                 fi
-                acq=$(safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="rat_acq_order"' | tr -d '\r' | grep -i '"rat_acq_order"' | head -n 1)
+                acq=$(safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="rat_acq_order"' | tr -d '\r' | grep -iE '"rat_(acq_order|order_pref)"' | head -n 1)
                 if [ -n "$acq" ] && printf '%s' "$acq" | grep -q 'NR5G' && ! printf '%s' "$acq" | grep -qE ',[[:space:]]*"?NR5G'; then
                     safe_at_once "$AT_PORT" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' >/dev/null
                 fi
@@ -2352,6 +2352,7 @@ pre_dial_prepare() {
                 detect_modem_profile
                 write_modem_meta
                 async_populate_modem_meta
+                [ -c "${AT_PORT:-}" ] && ensure_5g_priority_rat
                 return 0
                 ;;
         esac

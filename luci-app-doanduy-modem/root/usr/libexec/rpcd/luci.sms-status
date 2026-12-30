@@ -1106,8 +1106,11 @@ set_quectel_verified() {
     printf '%s\n' "$reply" | grep -qx 'OK' || return 1
     current=$(send_at_direct "$port" "AT+QNWPREFCFG=\"$field\"")
     case "$field" in
-        mode_pref|rat_acq_order|nr5g_disable_mode)
+        mode_pref|nr5g_disable_mode)
             printf '%s\n' "$current" | tr -d '\r' | grep -Fqx "+QNWPREFCFG: \"$field\",$desired"
+            ;;
+        rat_acq_order)
+            printf '%s\n' "$current" | tr -d '\r' | awk -F, -v d="$desired" '($1 == "+QNWPREFCFG: \"rat_acq_order\"" || $1 == "+QNWPREFCFG: \"rat_order_pref\"") && NF == 2 && $2 == d { ok = 1 } END { exit(ok ? 0 : 1) }'
             ;;
         *)
             norm_des=$(printf '%s' "$desired" | tr ':' '\n' | sort -nu | awk 'NF {printf "%s%s", sep, $0; sep=":"} END {if (sep != "") print ""}')
@@ -1119,8 +1122,11 @@ set_quectel_verified() {
 read_quectel_field_value() {
     local resp="$1" field="$2"
     case "$field" in
-        mode_pref|rat_acq_order|nr5g_disable_mode)
+        mode_pref|nr5g_disable_mode)
             printf '%s\n' "$resp" | tr -d '\r' | awk -F, -v f="\"$field\"" '$1 == "+QNWPREFCFG: " f && NF == 2 {print $2; exit}'
+            ;;
+        rat_acq_order)
+            printf '%s\n' "$resp" | tr -d '\r' | awk -F, '($1 == "+QNWPREFCFG: \"rat_acq_order\"" || $1 == "+QNWPREFCFG: \"rat_order_pref\"") && NF == 2 {print $2; exit}'
             ;;
         *)
             read_quectel_band_mask "$resp" "$field"

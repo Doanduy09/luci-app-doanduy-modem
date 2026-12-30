@@ -135,8 +135,8 @@
       "title": "Nhóm 01: Trình Quay Số 5G Thông Minh (USB & PCIe) & Watchdog Tự Phục Hồi",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-27T17:20:10.620Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2026-12-30T03:48:01.812Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/01-dialer-watchdog/check-dialer.sh",
         "sh scenarios/01-dialer-watchdog/check-ip-loss.sh",
@@ -158,7 +158,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh": {
-          "sha256": "c3f617f5fe72d96ce7243874cae6a9ad3a09eee50ad651b4671f93141c2d4af0",
+          "sha256": "f232a7b83f061e8a5b858c4137e3a16d4a950bc77fac50de455cad6bd0b2846b",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/modem_lock_run": {
@@ -170,7 +170,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/bin/smart_modem_watchdog.sh": {
-          "sha256": "6ad8e093d0faa8df9a7ac7dccbddfc23a837538c84f63560a49019df9b5b1cc2",
+          "sha256": "eaf776de715d80c60ab93e4049248aa6a4f76361bb2453dea94941ce35855f8b",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/README.md": {
@@ -190,7 +190,7 @@
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-watchdog.sh": {
-          "sha256": "61471d0404c507d52a165923ea0f0de20c2d24af3685f4e6c89bfa326c193d48",
+          "sha256": "2b831f04d7f734328b04e92cbf2018084cb3e0835598c8a0418536f892ff8d11",
           "mode": "100755"
         },
         "scenarios/01-dialer-watchdog/check-wwan.sh": {
@@ -215,8 +215,8 @@
       "title": "Nhóm 02: Quản Lý SIM, Lịch Gia Hạn Tự Động & Hộp Thư SMS (USB & PCIe)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T05:17:12.493Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2026-12-30T03:48:01.896Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/02-sim-sms/check-sim-schedule.sh",
         "sh scenarios/02-sim-sms/check-sms.sh"
@@ -247,7 +247,7 @@
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/libexec/rpcd/luci.sms-status": {
-          "sha256": "38cd6d055392199a59571cb9081b3decefc4d9b0dd19732e0042b915e4fac152",
+          "sha256": "a013560d68c298b34ec4ba8d8e4d95bf39863f45810a99afa61805edbec4fbd9",
           "mode": "100755"
         },
         "scenarios/02-sim-sms/README.md": {
@@ -280,8 +280,8 @@
       "title": "Nhóm 03: Modem 5G, Khóa Băng Tần, Khóa Trạm BTS, IMEI Luhn & TTL",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-28T05:17:12.493Z",
-      "verified_on": "executed-checks",
+      "verified_at": "2026-12-30T03:48:20.990Z",
+      "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/03-rf-band-imei/check-band-policy.sh",
         "sh scenarios/03-rf-band-imei/check-carrier-status.sh"
@@ -324,7 +324,7 @@
           "mode": "100644"
         },
         "scenarios/03-rf-band-imei/check-band-policy.sh": {
-          "sha256": "55d23b2862b330de25105ac6fd2f77c7d3b95a37636446e82b6f9dc6cbeee8d7",
+          "sha256": "75e711e72251864ce10d8ed792ef93b66f7b8f8028811ad54130ede4c4573b42",
           "mode": "100755"
         },
         "scenarios/03-rf-band-imei/check-carrier-status.sh": {

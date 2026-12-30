@@ -188,6 +188,99 @@ grep -qx 'AT!SELACQ=NR5G,LTE' "$fixture/at_calls"
 rm -f "$fixture/band_cfg"
 
 
+# Case D3: Dialer cm_mbim fast-path calls ensure_5g_priority_rat
+awk '/cm_usb\|cm_qmi\|cm_mbim\|mtk_pcie\)/,/return 0/' luci-app-doanduy-modem/root/usr/bin/duydoan5g_dialer.sh | grep -q 'ensure_5g_priority_rat'
+
+# Case D4: Sierra SELRAT=0F wedged on 4G under sustained traffic (>=512KiB across polls) triggers bearer-serialized Stage B COPS=0 + 1800s cooldown; teardown timeout aborts without AT/CFUN!
+cat > "$fixture/meta" << 'EOF'
+META_MODE='cm_mbim'
+META_VENDOR='sierra'
+EOF
+STUCK_4G_STREAK=0; STUCK_4G_ACTIVE_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; NR_BOOT_HYGIENE_DONE=1; LAST_5G_WAN_BYTES=1000000; MOCK_NOW=5000; rm -f "$fixture/sb_ok"; MOCK_TD_OK=1; MOCK_BAD_ID=0
+echo 1000000 > "$fixture/wwan0/statistics/rx_bytes"; echo 0 > "$fixture/wwan0/statistics/tx_bytes"
+ubus() {
+    echo "ubus:$*" >> "$fixture/sb_calls"
+    [ "$1" = "call" ] && [ "$3" = "status" ] && { printf '{"up":true,"autostart":true,"l3_device":"wwan0"}
+'; return 0; }
+    return 0
+}
+mkdir -p "$fixture/wwan0/device"
+wd_resolve_port_sysfs() { [ "${MOCK_BAD_ID:-0}" = "1" ] && echo "/sys/other" || echo "/sys/usb2-1"; }
+wwan_physical_node() { [ "$1" = "/sys/other" ] && echo "/sys/other-slot" || echo "/sys/usb2-1"; }
+wwan_card_identity() { echo "usb:1199:90d3:sn=test"; }
+wd_card_ids_compatible() { [ "$1" = "$2" ]; }
+wwan_bound_port() { echo "$fixture/at_tty"; }
+wait_wwan_teardown() { [ "$MOCK_TD_OK" = "1" ]; }
+wd_restore_intended_up() { echo "restore_up:$*" >> "$fixture/sb_calls"; return 0; }
+wait_recovery_online() { return 0; }
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        "AT!GSTATUS?") [ -f "$fixture/sb_ok" ] && echo "System mode: ENDC" || echo "System mode: LTE" ;;
+        "AT!SELRAT=?") printf '00, Automatic\n04, LTE Only\n05, NR5G Only\n0F, LTE and NR5G only\nOK\n' ;;
+        "AT!SELRAT?") echo "!SELRAT: 0F, LTE and NR5G only" ;;
+        "AT+COPS=0") : > "$fixture/sb_ok"; echo "OK" ;;
+    esac
+}
+: > "$fixture/at_calls"; : > "$fixture/sb_calls"
+monitor_5g_recovery
+echo 2000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 3000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 4000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 5000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+grep -qx 'AT+COPS=0' "$fixture/at_calls"
+grep -q 'ubus:call network.interface..* down' "$fixture/sb_calls"
+grep -q 'restore_up:' "$fixture/sb_calls"
+[ "$NR_NEXT_TRY_TS" -eq 6800 ]
+[ "$NR_RETRY_CNT" -eq 0 ]
+
+# Teardown timeout MUST abort cleanly WITHOUT AT+COPS=0 or AT+CFUN=4!
+STUCK_4G_STREAK=0; STUCK_4G_ACTIVE_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; LAST_5G_WAN_BYTES=1000000; MOCK_NOW=9000; rm -f "$fixture/sb_ok"; MOCK_TD_OK=0; MOCK_BAD_ID=0
+echo 1000000 > "$fixture/wwan0/statistics/rx_bytes"
+: > "$fixture/at_calls"; : > "$fixture/sb_calls"
+monitor_5g_recovery
+echo 2000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 3000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 4000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 5000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+{ _ng_rc=0; grep -qE 'AT\+COPS=0|AT\+CFUN=4' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: Stage B sent AT despite teardown timeout!" >&2; exit 1; }; }
+grep -q 'restore_up:' "$fixture/sb_calls"
+[ "$NR_RETRY_CNT" -eq 1 ]
+echo 0 > "$fixture/wwan0/statistics/rx_bytes"; LAST_5G_WAN_BYTES=0; NR_BOOT_HYGIENE_DONE=0
+# Mismatched AT port sysfs MUST abort WITHOUT sending AT+COPS=0 or AT+CFUN=4!
+STUCK_4G_STREAK=0; STUCK_4G_ACTIVE_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; LAST_5G_WAN_BYTES=1000000; MOCK_NOW=12000; MOCK_TD_OK=1; MOCK_BAD_ID=1
+echo 1000000 > "$fixture/wwan0/statistics/rx_bytes"; : > "$fixture/at_calls"; : > "$fixture/sb_calls"
+monitor_5g_recovery
+echo 2000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 3000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 4000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+echo 5000000 > "$fixture/wwan0/statistics/rx_bytes"; monitor_5g_recovery
+{ _ng_rc=0; grep -qE 'AT\+COPS=0|AT\+CFUN=4' "$fixture/at_calls" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: Stage B sent AT on mismatched card identity!" >&2; exit 1; }; }
+MOCK_BAD_ID=0
+unset -f ubus wd_resolve_port_sysfs wwan_physical_node wwan_card_identity wd_card_ids_compatible wwan_bound_port wait_wwan_teardown wd_restore_intended_up wait_recovery_online
+
+# Case E2: Quectel RM502Q-GL returns "rat_order_pref" for AT+QNWPREFCFG="rat_acq_order"
+cat > "$fixture/meta" << 'EOF'
+META_MODE='cm_mbim'
+META_VENDOR='quectel'
+META_PLATFORM='qualcomm'
+EOF
+STUCK_4G_STREAK=0; NR_RETRY_CNT=0; NR_NEXT_TRY_TS=0; MOCK_NOW=2800; MOCK_Q_OK=0
+: > "$fixture/at_calls"
+wd_at_cmd() {
+    echo "$2" >> "$fixture/at_calls"
+    case "$2" in
+        'AT+QENG="servingcell"') [ "$MOCK_Q_OK" = "1" ] && echo '+QENG: "NR5G-NSA",...' || echo '+QENG: "servingcell","NOCONN","LTE","FDD",452,04,...' ;;
+        'AT+QNWPREFCFG="mode_pref"') echo '+QNWPREFCFG: "mode_pref",AUTO' ;;
+        'AT+QNWPREFCFG="nr5g_disable_mode"') echo '+QNWPREFCFG: "nr5g_disable_mode",0' ;;
+        'AT+QNWPREFCFG="rat_acq_order"') echo '+QNWPREFCFG: "rat_order_pref",LTE:NR5G:WCDMA' ;;
+        'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE') MOCK_Q_OK=1; echo "OK" ;;
+    esac
+}
+monitor_5g_recovery
+monitor_5g_recovery
+grep -qx 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' "$fixture/at_calls"
+
 # Case E: Quectel stuck in LTE/AUTO restores mode_pref + rat_acq_order in Stage A (0s drop)
 cat > "$fixture/meta" << 'EOF'
 META_MODE='cm_qmi'

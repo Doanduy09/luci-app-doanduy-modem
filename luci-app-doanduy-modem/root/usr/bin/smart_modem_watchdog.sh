@@ -3524,7 +3524,7 @@ enforce_5g_priority_stage_a() {
                     wd_at_cmd "$port" 'AT+QNWPREFCFG="mode_pref",LTE:NR5G' 3 >/dev/null 2>&1
                     touched=1
                 fi
-                acq=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order"' 3 2>/dev/null | tr -d '\r' | grep -i '"rat_acq_order"' | head -n 1)
+                acq=$(wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order"' 3 2>/dev/null | tr -d '\r' | grep -iE '"rat_(acq_order|order_pref)"' | head -n 1)
                 if [ -n "$acq" ] && printf '%s' "$acq" | grep -q 'NR5G' && ! printf '%s' "$acq" | grep -qE ',[[:space:]]*"?NR5G'; then
                     wd_at_cmd "$port" 'AT+QNWPREFCFG="rat_acq_order",NR5G:LTE' 3 >/dev/null 2>&1
                     touched=1
@@ -3585,6 +3585,168 @@ modem_link_is_idle() {
     tx2=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || echo 0)
     delta=$(( (rx2 - rx1) + (tx2 - tx1) ))
     [ "$delta" -le 102400 ]
+}
+
+wd_read_wan_total_bytes() {
+    local _if="$1" _dev="" _rx=0 _tx=0
+    _dev=$(get_smart_device "$_if" 2>/dev/null || true)
+    [ -n "$_dev" ] && [ -r "/sys/class/net/${_dev}/statistics/rx_bytes" ] && [ -r "/sys/class/net/${_dev}/statistics/tx_bytes" ] || return 1
+    _rx=$(tr -cd '0-9' < "/sys/class/net/${_dev}/statistics/rx_bytes" 2>/dev/null || echo 0)
+    _tx=$(tr -cd '0-9' < "/sys/class/net/${_dev}/statistics/tx_bytes" 2>/dev/null || echo 0)
+    [ -n "$_rx" ] && [ -n "$_tx" ] || return 1
+    printf '%s\n' "$(( _rx + _tx ))"
+}
+
+enforce_5g_reattach_stage_b() {
+    local _if="$1" _port="$2" _vendor="$3" _rcnt="${4:-0}"
+    if command -v wd_sms_renew_busy >/dev/null 2>&1; then
+        wd_sms_renew_busy && return 1
+    elif [ -f /tmp/sms_sending.lock ]; then
+        return 1
+    fi
+    local _ld="${WD_LOCK_DIR:-/var/lock}" _st_pre="" _dev_pre="" _node_pre="" _cid_pre="" _slot_pre="" _skey="" _ctrl_pre="" _psys="" _rec_lk="" _slot_lk="" _need_td=0
+    _st_pre=$(ubus call "network.interface.${_if}" status 2>/dev/null || true)
+    command -v watchdog_interface_enabled >/dev/null 2>&1 && { watchdog_interface_enabled "$_if" "$_st_pre" || return 1; }
+    _dev_pre=$(printf '%s' "$_st_pre" | jsonfilter -e '@.l3_device' 2>/dev/null || true)
+    [ -z "$_dev_pre" ] && _dev_pre=$(get_smart_device "$_if" 2>/dev/null || true)
+    if [ -n "$_dev_pre" ] && [ -e "/sys/class/net/${_dev_pre}/device" ] && command -v wwan_physical_node >/dev/null 2>&1; then
+        _node_pre=$(wwan_physical_node "/sys/class/net/${_dev_pre}/device" 2>/dev/null || true)
+    fi
+    [ -n "$_node_pre" ] && command -v wwan_card_identity >/dev/null 2>&1 && _cid_pre=$(wwan_card_identity "$_node_pre" 2>/dev/null || true)
+    command -v wd_resolve_iface_slot >/dev/null 2>&1 && _slot_pre=$(wd_resolve_iface_slot "$_if" "$_dev_pre" "$_node_pre" 2>/dev/null || true)
+    command -v wd_slot_key >/dev/null 2>&1 && _skey=$(wd_slot_key "$_if" "$_slot_pre" 2>/dev/null || true)
+    [ -z "$_skey" ] && _skey=$(printf '%s' "$_if" | tr -cd 'A-Za-z0-9._-')
+    command -v read_live_iface_meta_field >/dev/null 2>&1 && _ctrl_pre=$(read_live_iface_meta_field "$_if" META_CTRL_DEV "$_slot_pre" 2>/dev/null || true)
+    [ -n "$_port" ] && command -v wd_resolve_port_sysfs >/dev/null 2>&1 && _psys=$(wd_resolve_port_sysfs "$_port" 2>/dev/null || true)
+    mkdir -p "$_ld" 2>/dev/null || true
+    _rec_lk="${_ld}/duydoan5g_recovery_${_skey}.lock"
+    _slot_lk="${_ld}/duydoan5g-${_slot_pre}.lock"
+
+    (
+        { command exec 8>&-; } 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            flock -s -n 4 2>/dev/null || exit 1
+            flock -x -n 5 2>/dev/null || exit 1
+        fi
+        [ -f /tmp/sms_sending.lock ] && exit 1
+        command -v wd_sms_pending_tx_active >/dev/null 2>&1 && wd_sms_pending_tx_active && exit 1
+        local _st_in=""
+        _st_in=$(ubus call "network.interface.${_if}" status 2>/dev/null || true)
+        command -v watchdog_interface_enabled >/dev/null 2>&1 && { watchdog_interface_enabled "$_if" "$_st_in" || exit 1; }
+        [ -n "$_node_pre" ] && [ -n "$_cid_pre" ] && command -v wd_profile_matches_card >/dev/null 2>&1 && { wd_profile_matches_card "$_if" "$_node_pre" "$_cid_pre" "$_st_in" || exit 1; }
+
+        command -v wd_prepare_teardown_marker >/dev/null 2>&1 && _need_td=$(wd_prepare_teardown_marker "$_if" "$_st_in")
+        command -v wd_t3_write_state >/dev/null 2>&1 && { wd_t3_write_state "$_if" "down_done" "$_slot_pre" "$_node_pre" "$_cid_pre" "$_port" "$_psys" || exit 1; }
+        if command -v ubus >/dev/null 2>&1; then
+            if ! ubus call "network.interface.${_if}" down >/dev/null 2>&1 4>&- 5>&- && ! ifdown "$_if" >/dev/null 2>&1 4>&- 5>&-; then
+                command -v wd_t3_clear_state >/dev/null 2>&1 && wd_t3_clear_state "$_if"
+                exit 1
+            fi
+        elif command -v ifdown >/dev/null 2>&1; then
+            if ! ifdown "$_if" >/dev/null 2>&1 4>&- 5>&-; then
+                command -v wd_t3_clear_state >/dev/null 2>&1 && wd_t3_clear_state "$_if"
+                exit 1
+            fi
+        fi
+        _sb_abort_restore() {
+            { command exec 6>&-; } 2>/dev/null || true
+            command -v wd_t3_write_state >/dev/null 2>&1 && wd_t3_write_state "$_if" "up_pending" "$_slot_pre" "$_node_pre" "$_cid_pre" "$_port" "$_psys" || true
+            command -v wd_restore_intended_up >/dev/null 2>&1 && wd_restore_intended_up "$_if" 1 || true
+            exit 1
+        }
+        if ! wait_wwan_teardown "$_if" "$_slot_pre" "${WD_TEARDOWN_WAIT:-12}" "$_ctrl_pre" "$_dev_pre" "$_need_td"; then
+            logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=teardown_timeout"
+            _sb_abort_restore
+        fi
+        if [ -n "$_slot_pre" ] && command -v flock >/dev/null 2>&1; then
+            { command exec 6>>"$_slot_lk"; } 2>/dev/null || _sb_abort_restore
+            if ! flock -x -n 6 2>/dev/null; then
+                logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=slot_lock_raced"
+                _sb_abort_restore
+            fi
+        fi
+        local _at_lk="" _at_rc=0
+        if command -v _wd_at_lock_for_port >/dev/null 2>&1; then
+            _at_lk=$(WWAN_LOCK_DIR="$_ld" _wd_at_lock_for_port "$_port")
+        elif command -v dd_at_lock_file_for_port >/dev/null 2>&1; then
+            _at_lk=$(WWAN_LOCK_DIR="$_ld" dd_at_lock_file_for_port "$_port")
+        else
+            _at_lk="${_ld}/modem_at.lock"
+        fi
+        # Fail-closed: require verified non-empty card identity + physical node + port sysfs before touching AT/CFUN!
+        if [ -z "$_node_pre" ] || [ -z "$_cid_pre" ] || [ -z "$_psys" ]; then
+            logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=identity_incomplete"
+            _sb_abort_restore
+        fi
+        (
+            { command exec 4>&- 5>&- 6>&-; } 2>/dev/null || true
+            local _lf=0 _cf_ok=0 _cf_try=0 _cf_chk="" _p_node=""
+            command -v flock >/dev/null 2>&1 || exit 1
+            { command exec 9>>"$_at_lk"; } 2>/dev/null || exit 1
+            while ! flock -x -n 9 2>/dev/null; do
+                _lf=$((_lf + 1))
+                [ "$_lf" -ge 10 ] && exit 1
+                sleep 1
+            done
+            export _MODEM_AT_LOCKED=1
+            [ "$(wd_resolve_port_sysfs "$_port" 2>/dev/null || true)" = "$_psys" ] || exit 79
+            _p_node=$(wwan_physical_node "$_psys" 2>/dev/null || true)
+            [ -n "$_p_node" ] && [ "$_p_node" = "$_node_pre" ] || exit 79
+            wd_card_ids_compatible "$_cid_pre" "$(wwan_card_identity "$_node_pre" 2>/dev/null || true)" || exit 79
+            if command -v wwan_bound_port >/dev/null 2>&1; then
+                [ "$(wwan_bound_port "$_if" "$_node_pre" 2>/dev/null || true)" = "$_port" ] || exit 79
+            fi
+            if [ "${_rcnt:-0}" -ge 1 ] && command -v wd_power_budget_allow >/dev/null 2>&1 && wd_power_budget_allow "$_if" soft; then
+                wd_at_cmd "$_port" "AT+CFUN=4" 4 "$_psys" >/dev/null 2>&1 || true
+                wd_power_budget_charge "$_if" "" soft >/dev/null 2>&1 || true
+                sleep "${WATCHDOG_5G_CFUN_WAIT:-2}"
+                while [ "$_cf_try" -lt 3 ]; do
+                    _cf_try=$((_cf_try + 1))
+                    wd_at_cmd "$_port" "AT+CFUN=1" 4 "$_psys" >/dev/null 2>&1 || true
+                    sleep "${WATCHDOG_5G_CFUN_WAIT:-2}"
+                    _cf_chk=$(wd_at_cmd "$_port" "AT+CFUN?" 3 "$_psys" 2>/dev/null || true)
+                    if printf '%s\n' "$_cf_chk" | grep -qE '\+CFUN:[[:space:]]*1([^0-9]|$)'; then
+                        _cf_ok=1
+                        break
+                    fi
+                done
+                if [ "$_cf_ok" -ne 1 ]; then
+                    logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=cfun1_failed"
+                    exit 78
+                fi
+            fi
+            wd_at_cmd "$_port" "AT+COPS=0" 5 "$_psys" >/dev/null 2>&1 || true
+        ) || _at_rc=$?
+        if [ "$_at_rc" -eq 78 ]; then
+            { command exec 6>&-; } 2>/dev/null || true
+            command -v wd_t3_write_state >/dev/null 2>&1 && wd_t3_write_state "$_if" "cfun_retry" "$_slot_pre" "$_node_pre" "$_cid_pre" "$_port" "$_psys" || true
+            command -v wd_restore_intended_up >/dev/null 2>&1 && wd_restore_intended_up "$_if" 1 || true
+            exit 1
+        elif [ "$_at_rc" -eq 79 ]; then
+            logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=card_identity_mismatch"
+            _sb_abort_restore
+        fi
+        { command exec 6>&-; } 2>/dev/null || true
+        command -v wd_t3_write_state >/dev/null 2>&1 && wd_t3_write_state "$_if" "up_pending" "$_slot_pre" "$_node_pre" "$_cid_pre" "$_port" "$_psys" || true
+        if command -v wd_restore_intended_up >/dev/null 2>&1; then
+            wd_restore_intended_up "$_if" 1 || exit 1
+        elif command -v ubus >/dev/null 2>&1; then
+            ubus call "network.interface.${_if}" up >/dev/null 2>&1 4>&- 5>&- || ifup "$_if" >/dev/null 2>&1 4>&- 5>&- || exit 1
+        fi
+    ) 4>>"${_ld}/doanduy_sms_renew.lock" 5>>"$_rec_lk" || return 1
+
+    if command -v wait_recovery_online >/dev/null 2>&1; then
+        wait_recovery_online 25 "$_if" || logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=online_wait_timeout"
+    fi
+    sleep "${WATCHDOG_5G_WAIT:-5}"
+    if [ "$(probe_modem_rat_state "$_port" "$_vendor")" = "5g" ]; then
+        echo "$(date): [5G Recovery] Stage B làm mới phiên EN-DC ($vendor) -> Đã bắt lại sóng 5G!" >> "$LOG_FILE"
+        logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=5g_restored"
+        return 0
+    fi
+    echo "$(date): [5G Recovery] Stage B làm mới phiên EN-DC ($vendor) -> Đã online lại nhưng trạm vẫn giữ 4G LTE." >> "$LOG_FILE"
+    logger -t doanduy-watchdog "iface=$_if vendor=$_vendor action=5g_stage_b result=lte_persists"
+    return 2
 }
 
 monitor_5g_recovery() {
@@ -3700,11 +3862,27 @@ monitor_5g_recovery() {
 
     if [ "$rat" = "5g" ]; then
         touch "$seen_tmp" 2>/dev/null || true
+        if [ "${NR_BOOT_HYGIENE_DONE:-0}" != "1" ]; then
+            local _bh_ld="${WD_LOCK_DIR:-/var/lock}" _bh_locked=0
+            mkdir -p "$_bh_ld" 2>/dev/null || true
+            if ! command -v flock >/dev/null 2>&1 || { { command exec 4>>"${_bh_ld}/doanduy_sms_renew.lock"; } 2>/dev/null && _bh_locked=1 && flock -s -n 4 2>/dev/null; }; then
+                enforce_5g_priority_stage_a "$port" "$vendor" "$platform" "$band_cfg" "$band_tmp" 4>&- >/dev/null 2>&1 || true
+                NR_BOOT_HYGIENE_DONE=1
+            fi
+            [ "$_bh_locked" = "1" ] && { command exec 4>&-; } 2>/dev/null || true
+        fi
         STUCK_4G_STREAK=0
+        STUCK_4G_ACTIVE_STREAK=0
+        LAST_5G_WAN_BYTES=0
+        NR_RETRY_CNT=0
         return 0
     fi
 
-    [ "$rat" = "4g" ] || return 0
+    if [ "$rat" != "4g" ]; then
+        STUCK_4G_ACTIVE_STREAK=0
+        LAST_5G_WAN_BYTES=0
+        return 0
+    fi
 
     # Chi can thiep Stage A (0s ngat ket noi, sua RAT bi ve AUTO/4G) neu tram ho tro 5G/EN-DC
     local has_5g_cap=0
@@ -3721,12 +3899,19 @@ monitor_5g_recovery() {
     fi
     if [ "$has_5g_cap" = "0" ]; then
         STUCK_4G_STREAK=0
+        STUCK_4G_ACTIVE_STREAK=0
+        LAST_5G_WAN_BYTES=0
         return 0
     fi
 
+    if [ "$cur_ts" -lt "${NR_NEXT_TRY_TS:-0}" ]; then
+        STUCK_4G_STREAK=0
+        STUCK_4G_ACTIVE_STREAK=0
+        LAST_5G_WAN_BYTES=0
+        return 0
+    fi
     STUCK_4G_STREAK=$(( ${STUCK_4G_STREAK:-0} + 1 ))
     [ "$STUCK_4G_STREAK" -lt 2 ] && return 0
-    [ "$cur_ts" -lt "${NR_NEXT_TRY_TS:-0}" ] && return 0
 
     # Stage A ONLY (0s drop) — hold shared renewal guard FD 4 so Stage A NEVER interleaves with daily_vip_renew.sh!
     local _st_ld="${WD_LOCK_DIR:-/var/lock}" _sa_locked=0 _sa_rc=1
@@ -3761,8 +3946,41 @@ monitor_5g_recovery() {
         fi
     fi
 
-    # Cau hinh RAT da dung 5G+4G (vi du Sierra SELRAT=0F / Fibocom GTACT=17): LTE luc ranh la EN-DC idle binh thuong -> khong tat RF!
+    NR_BOOT_HYGIENE_DONE=1
+    # Cau hinh RAT da dung 5G+4G: chi chay Stage B khi luu luong WAN lien tuc vuot nguong (tranh ngat trong EN-DC idle SCG release)!
+    local _cur_bytes="" _prev_bytes="${LAST_5G_WAN_BYTES:-0}" _min_bytes="${WATCHDOG_5G_ACTIVE_MIN_BYTES:-524288}" _sb_streak="${WATCHDOG_5G_STAGE_B_STREAK:-3}" _sb_rc=1 _cd=1800
+    _cur_bytes=$(wd_read_wan_total_bytes "$iface" 2>/dev/null || true)
+    case "$_cur_bytes" in ''|*[!0-9]*) _cur_bytes="" ;; esac
+    case "$_prev_bytes" in ''|*[!0-9]*) _prev_bytes=0 ;; esac
+    if [ -z "$_cur_bytes" ] || [ "$_prev_bytes" -eq 0 ] || [ "$_cur_bytes" -lt "$_prev_bytes" ] || [ $(( _cur_bytes - _prev_bytes )) -lt "$_min_bytes" ]; then
+        [ -n "$_cur_bytes" ] && LAST_5G_WAN_BYTES="$_cur_bytes" || LAST_5G_WAN_BYTES=0
+        STUCK_4G_ACTIVE_STREAK=0
+        STUCK_4G_STREAK=1
+        return 0
+    fi
+    LAST_5G_WAN_BYTES="$_cur_bytes"
+    STUCK_4G_ACTIVE_STREAK=$(( ${STUCK_4G_ACTIVE_STREAK:-0} + 1 ))
+    [ "$STUCK_4G_ACTIVE_STREAK" -lt "$_sb_streak" ] && return 0
+    if [ "$STUCK_4G_ACTIVE_STREAK" -lt $(( _sb_streak + 2 )) ] && ! modem_link_is_idle "${_m_dev:-$(get_smart_device "$iface" 2>/dev/null || true)}"; then
+        return 0
+    fi
+    case "${NR_RETRY_CNT:-0}" in
+        0) _cd=1800 ;;
+        1) _cd=3600 ;;
+        *) _cd=7200 ;;
+    esac
+    NR_NEXT_TRY_TS=$(( cur_ts + _cd ))
+    _sb_rc=0
+    enforce_5g_reattach_stage_b "$iface" "$port" "$vendor" "${NR_RETRY_CNT:-0}" || _sb_rc=$?
     STUCK_4G_STREAK=0
+    STUCK_4G_ACTIVE_STREAK=0
+    LAST_5G_WAN_BYTES=0
+    if [ "$_sb_rc" -eq 0 ]; then
+        touch "$seen_tmp" 2>/dev/null || true
+        NR_RETRY_CNT=0
+    else
+        NR_RETRY_CNT=$(( ${NR_RETRY_CNT:-0} + 1 ))
+    fi
     return 0
 }
 
@@ -3787,6 +4005,9 @@ load_iface_wd_state() {
     STUCK_4G_STREAK=0
     NR_RETRY_CNT=0
     NR_NEXT_TRY_TS=0
+    NR_BOOT_HYGIENE_DONE=0
+    LAST_5G_WAN_BYTES=0
+    STUCK_4G_ACTIVE_STREAK=0
     [ -r "$sf" ] || return 0
     while IFS='=' read -r k v; do
         case "$v" in ''|*[!0-9]*) v=0 ;; esac
@@ -3799,6 +4020,9 @@ load_iface_wd_state() {
             STUCK_4G_STREAK) STUCK_4G_STREAK="$v" ;;
             NR_RETRY_CNT) NR_RETRY_CNT="$v" ;;
             NR_NEXT_TRY_TS) NR_NEXT_TRY_TS="$v" ;;
+            NR_BOOT_HYGIENE_DONE) NR_BOOT_HYGIENE_DONE="$v" ;;
+            LAST_5G_WAN_BYTES) LAST_5G_WAN_BYTES="$v" ;;
+            STUCK_4G_ACTIVE_STREAK) STUCK_4G_ACTIVE_STREAK="$v" ;;
         esac
     done < "$sf"
 }
@@ -3806,9 +4030,10 @@ load_iface_wd_state() {
 save_iface_wd_state() {
     local iface="$1" sf="${WD_STATE_DIR}/iface_${1}" _payload=""
     [ -d "$WD_STATE_DIR" ] && [ ! -L "$WD_STATE_DIR" ] && [ -O "$WD_STATE_DIR" ] || return 1
-    _payload=$(printf 'FAIL_STREAK=%s\nSILENT_FREEZE_CNT=%s\nLAST_RECOVER_TS=%s\nHEALTHY_STREAK=%s\nLAST_5G_CHECK_TS=%s\nSTUCK_4G_STREAK=%s\nNR_RETRY_CNT=%s\nNR_NEXT_TRY_TS=%s' \
+    _payload=$(printf 'FAIL_STREAK=%s\nSILENT_FREEZE_CNT=%s\nLAST_RECOVER_TS=%s\nHEALTHY_STREAK=%s\nLAST_5G_CHECK_TS=%s\nSTUCK_4G_STREAK=%s\nNR_RETRY_CNT=%s\nNR_NEXT_TRY_TS=%s\nNR_BOOT_HYGIENE_DONE=%s\nLAST_5G_WAN_BYTES=%s\nSTUCK_4G_ACTIVE_STREAK=%s' \
         "${FAIL_STREAK:-0}" "${SILENT_FREEZE_CNT:-0}" "${LAST_RECOVER_TS:-0}" "${HEALTHY_STREAK:-0}" \
-        "${LAST_5G_CHECK_TS:-0}" "${STUCK_4G_STREAK:-0}" "${NR_RETRY_CNT:-0}" "${NR_NEXT_TRY_TS:-0}")
+        "${LAST_5G_CHECK_TS:-0}" "${STUCK_4G_STREAK:-0}" "${NR_RETRY_CNT:-0}" "${NR_NEXT_TRY_TS:-0}" \
+        "${NR_BOOT_HYGIENE_DONE:-0}" "${LAST_5G_WAN_BYTES:-0}" "${STUCK_4G_ACTIVE_STREAK:-0}")
     wd_write_tmp_safe "$sf" "$_payload" >/dev/null 2>&1 || true
 }
 
