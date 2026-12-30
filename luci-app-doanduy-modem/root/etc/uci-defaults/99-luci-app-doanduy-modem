@@ -1162,6 +1162,7 @@ EOF_CSW
 	command -v logger >/dev/null 2>&1 && logger -t doanduy-init "Cross-stack Wi-Fi driver mismatch auto-healed (SSID preserved, backup at ${_wbak})" 2>/dev/null || true
 }
 _dd_heal_cross_stack_wifi || true
+[ -r /usr/lib/doanduy_offload.sh ] && ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat ) >/dev/null 2>&1 || true
 
 # 8. Don dep profile mesh cu (v1/default-key) + tang resource revision + tai lai ubus rpcd (tri hoan an toan)
 if [ -f /usr/lib/lua/doanduy/mesh_wifi.lua ] && command -v lua >/dev/null 2>&1; then

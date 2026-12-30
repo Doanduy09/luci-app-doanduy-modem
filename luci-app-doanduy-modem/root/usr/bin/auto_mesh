@@ -5714,6 +5714,12 @@ EOF_BHO
 	fi
 }
 
+_mesh_sync_mtk_hnat_now() {
+	[ -r /usr/lib/doanduy_offload.sh ] || return 0
+	( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat ) >/dev/null 2>&1 || true
+	return 0
+}
+
 _mesh_teardown_l2_tunnels() {
 	local _prefix="${1:-$FLAT_L2_TUN_PREFIX}" _d="" _bn=""
 	[ -n "${DOANDUY_MESH_TEST_SKIP_KERNEL:-}" ] && return 0
@@ -5731,6 +5737,7 @@ _mesh_teardown_l2_tunnels() {
 		nft delete table ip dd_mesh_gre_ecn 2>/dev/null || true
 		nft delete table inet dd_mesh_mss 2>/dev/null || true
 	fi
+	_mesh_sync_mtk_hnat_now
 }
 
 _mesh_apply_tun_rps() {
@@ -7197,11 +7204,14 @@ _mesh_ensure_node_l2_tunnel() {
 				[ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ] || [ ! -f "${FLAT_L2_RESCUE_FLAG:-/tmp/doanduy_mesh_l2_rescue_dhcp}" ] || return 0
 				_mesh_call_gretap_bh_safe "${FLAT_L2_NODE_TUN:-dd_l2_tun}" "$_loc" "$_rem" "$_udev" "$_ldev"
 			}
+			local _gt_rc=0
 			if [ "${MESH_ALLOW_RESCUE_REATTACH:-0}" = "1" ]; then
-				_l2_attach_gretap_locked || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
+				_l2_attach_gretap_locked || { _gt_rc=$?; logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true; }
 			else
-				with_dnsmasq_lock _l2_attach_gretap_locked || logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true
+				with_dnsmasq_lock _l2_attach_gretap_locked || { _gt_rc=$?; logger -t doanduy-mesh "node GRETAP ensure failed ($_loc -> $_rem via $_udev)" 2>/dev/null || true; }
 			fi
+			_mesh_sync_mtk_hnat_now
+			[ "$_gt_rc" -eq 0 ] || true
 			;;
 	esac
 }
@@ -16517,6 +16527,7 @@ EOF_BHRF
 $_bh_arps
 EOF_BHARP
 		wait 2>/dev/null || true
+		_mesh_sync_mtk_hnat_now
 		local _td="" _tbn="" _tsfx="" _toct="" _tmiss=0
 		for _td in /sys/class/net/${FLAT_L2_TUN_PREFIX:-dd_l2_}n*; do
 			[ -e "$_td" ] || continue
@@ -18371,6 +18382,7 @@ reconcile_once() {
 		fi
 		is_epoch_current "$my_epoch" || return 0
 		sync_node_services l2_node
+		_mesh_sync_mtk_hnat_now
 		refresh_status_cache
 		return 0
 	fi
@@ -20402,6 +20414,7 @@ run_daemon() {
 
 handle_l2_boot_cmd() {
 	sync_node_services l2_node || return 1
+	_mesh_sync_mtk_hnat_now
 	refresh_status_cache
 	return 0
 }

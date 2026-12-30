@@ -8929,3 +8929,10 @@ grep -q "value: 'off'" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-s
 grep -q "value: 'auto'" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
 grep -q "ROUTER ĐỘC LẬP (KHÔNG MESH)" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
 echo "[PASS] r260 standalone UI + auto/pair split + MTK HNAT hook assertions"
+
+# r262 Regression: forced-role status labels & H1 lifecycle hooks
+grep -q "Router Chính (Cố định)" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+grep -q "Router Phụ (Cố định)" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy/tab_mesh.js"
+grep -q "_mesh_sync_mtk_hnat_now()" "$auto_mesh"
+grep -q "doanduy_reconcile_mtk_hnat" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem"
+echo "[PASS] r262 forced-role labels + H1 auto_mesh lifecycle hook assertions"

@@ -250,6 +250,29 @@ doanduy_runtime_offload_badge() {
 	esac
 }
 
+# Return 0 only if a wireless netdev path has active UP/carrier evidence.
+_doanduy_wl_netdev_active() {
+	local _np="$1" _fl="" _car="" _op=""
+	[ -d "$_np" ] || return 1
+	if [ -r "${_np}/flags" ]; then
+		_fl=$(tr -d ' \t\r\n' < "${_np}/flags" 2>/dev/null || echo 0)
+		[ $(( ${_fl:-0} & 1 )) -ne 0 ] 2>/dev/null || return 1
+	fi
+	if [ -r "${_np}/carrier" ]; then
+		_car=$(tr -d ' \t\r\n' < "${_np}/carrier" 2>/dev/null || echo "")
+		[ "$_car" = "1" ] && return 0
+		[ "$_car" = "0" ] && return 1
+	fi
+	if [ -r "${_np}/operstate" ]; then
+		_op=$(tr 'A-Z' 'a-z' < "${_np}/operstate" 2>/dev/null | tr -d ' \t\r\n')
+		case "$_op" in
+			up|unknown) return 0 ;;
+			*) return 1 ;;
+		esac
+	fi
+	return 1
+}
+
 # Check whether a live wireless-backed software mesh/donor tunnel (dd_l2_*, dd_bh_*, dd_dw_*) exists.
 doanduy_mesh_has_wireless_tunnel() {
 	local _r _p _d _ul _bp _bpn
@@ -258,10 +281,10 @@ doanduy_mesh_has_wireless_tunnel() {
 		[ -e "$_p" ] || continue
 		_d="${_p##*/}"
 		_ul=""
-		if [ -r "${_r}/sys/class/net/${_d}/iflink" ] && command -v ip >/dev/null 2>&1 && [ -z "$_r" ]; then
-			_ul=$(ip -d link show "$_d" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
-		elif [ -r "${_r}/sys/class/net/${_d}/lower_dev" ]; then
+		if [ -r "${_r}/sys/class/net/${_d}/lower_dev" ]; then
 			_ul=$(tr -d ' \t\r\n' < "${_r}/sys/class/net/${_d}/lower_dev" 2>/dev/null || true)
+		elif [ -r "${_r}/sys/class/net/${_d}/iflink" ] && command -v ip >/dev/null 2>&1 && [ -z "$_r" ]; then
+			_ul=$(ip -d link show "$_d" 2>/dev/null | sed -n 's/.* dev \([A-Za-z0-9_.-]*\).*/\1/p' | head -n1)
 		fi
 		case "$_ul" in
 			apcli*|ra*|rax*|rai*|phy*|wlan*|wl*|sta*|mesh*)
@@ -272,14 +295,17 @@ doanduy_mesh_has_wireless_tunnel() {
 					[ -e "$_bp" ] || continue
 					_bpn="${_bp##*/}"
 					case "$_bpn" in
-						apcli*|ra*|rax*|rai*|phy*|wlan*|wl*|sta*|mesh*) return 0 ;;
+						apcli*|ra*|rax*|rai*|phy*|wlan*|wl*|sta*|mesh*)
+							_doanduy_wl_netdev_active "${_r}/sys/class/net/${_bpn}" && return 0
+							;;
 					esac
 				done
 				[ "$_ul" = "br-meshbh" ] && continue
-				# If no lower_dev hint is readable (e.g. generic gretap over STA), treat any live STA wireless carrier as wireless-backed
+				# If no lower_dev hint is readable, require UP/carrier evidence on STA wireless netdev
 				if [ -z "$_ul" ]; then
 					for _bp in "${_r}/sys/class/net"/apcli* "${_r}/sys/class/net"/phy*-sta*; do
-						[ -e "$_bp" ] && return 0
+						[ -e "$_bp" ] || continue
+						_doanduy_wl_netdev_active "$_bp" && return 0
 					done
 				fi
 				;;
@@ -288,11 +314,23 @@ doanduy_mesh_has_wireless_tunnel() {
 	return 1
 }
 
+# Verify PID in daemon.pid belongs to doanduy_mwan (prevents PID reuse false positives).
+_doanduy_is_live_mwan_pid() {
+	local _r="$1" _pid="$2" _cmd=""
+	case "$_pid" in ''|*[!0-9]*) return 1 ;; esac
+	[ -r "${_r}/proc/${_pid}/cmdline" ] || return 1
+	_cmd=$(tr '\000' ' ' < "${_r}/proc/${_pid}/cmdline" 2>/dev/null || true)
+	case "$_cmd" in
+		*doanduy_mwan*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 # Shared leaf-level MediaTek vendor HNAT hook_toggle reconciler.
 # Lock order (strictly leaf): doanduy_mtk_hnat.lock -> hnat-detect.lock (contends with ucode fs.lock('x')).
-# Never touches rxppd bridge membership (hnat-detect owns rxppd exclusively).
+# Fails closed (exit 75) when flock is missing or busy. Never touches rxppd bridge membership.
 # Usage: doanduy_reconcile_mtk_hnat [mesh_wl_tun|mwan] [1|0]
-# Exit codes: 0 = ok, 2 = ok (hook_toggle state changed), 75 = lock busy (deferred, no unlocked write)
+# Exit codes: 0 = ok, 2 = ok (hook_toggle state changed), 75 = lock/read deferred, 1 = write failed (state retained)
 doanduy_reconcile_mtk_hnat() {
 	local _reason="${1:-}" _want="${2:-}"
 	local _r _hook _dir _l1 _l2 _rc=0
@@ -307,7 +345,8 @@ doanduy_reconcile_mtk_hnat() {
 	(
 		_flk_wait() {
 			local _fd="$1" _i=0 _max=5 _use_us=0
-			command -v flock >/dev/null 2>&1 || return 0
+			# H3: fail closed if flock is absent — never write unlocked!
+			command -v flock >/dev/null 2>&1 || return 75
 			if command -v usleep >/dev/null 2>&1; then
 				_use_us=1
 				_max=25
@@ -339,34 +378,74 @@ doanduy_reconcile_mtk_hnat() {
 				;;
 		esac
 
-		# 2) Crash-safe live validation of stale inhibit markers
-		local _mesh_inh=0 _mwan_inh=0 _tacc_fp="" _mwan_en=""
-		if [ -f "${_dir}/mesh_wl_tun.inhibit" ]; then
-			if [ "${DOANDUY_MTK_HNAT_TRUST_MARKERS:-0}" = "1" ] || doanduy_mesh_has_wireless_tunnel; then
+		# 2) Self-discovering live wireless tunnel state (H1) & runtime MWAN ownership check (M4)
+		local _mesh_inh=0 _mwan_inh=0 _tacc_fp="" _mwan_en="" _mwan_dir="" _mwan_pid_f="" _mwan_st_f="" _mpid="" _st_ts=0 _up_s=0
+		if [ "$_reason" = "mesh_wl_tun" ] && [ "$_want" = "0" ]; then
+			_mesh_inh=0
+		elif [ "${DOANDUY_MTK_HNAT_TRUST_MARKERS:-0}" = "1" ]; then
+			[ -f "${_dir}/mesh_wl_tun.inhibit" ] && _mesh_inh=1
+		else
+			if doanduy_mesh_has_wireless_tunnel; then
+				[ -f "${_dir}/mesh_wl_tun.inhibit" ] || printf '1\n' > "${_dir}/mesh_wl_tun.inhibit" 2>/dev/null || true
 				_mesh_inh=1
 			else
 				rm -f "${_dir}/mesh_wl_tun.inhibit" 2>/dev/null || true
+				_mesh_inh=0
 			fi
 		fi
-		if [ -f "${_dir}/mwan.inhibit" ]; then
+
+		if [ "$_reason" = "mwan" ] && [ "$_want" = "1" ]; then
+			_mwan_inh=1
+		elif [ "$_reason" = "mwan" ] && [ "$_want" = "0" ]; then
+			_mwan_inh=0
+		elif [ -f "${_dir}/mwan.inhibit" ]; then
 			if [ "${DOANDUY_MTK_HNAT_TRUST_MARKERS:-0}" = "1" ]; then
 				_mwan_inh=1
 			else
-				_mwan_en=$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo "")
-				if [ "$_mwan_en" = "1" ]; then
-					_mwan_inh=1
+				_mwan_dir="${DOANDUY_MWAN_RUN_DIR:-${_r}/var/run/doanduy_mwan}"
+				_mwan_pid_f="${_mwan_dir}/daemon.pid"
+				_mwan_st_f="${_mwan_dir}/mtk_hnat_steering"
+				if [ -n "${DOANDUY_MWAN_UCI_ENABLED+x}" ]; then
+					_mwan_en="$DOANDUY_MWAN_UCI_ENABLED"
 				else
+					_mwan_en=$(uci -q get doanduy_mwan.main.enabled 2>/dev/null || echo "")
+				fi
+				if [ "$_mwan_en" != "1" ] || [ ! -f "$_mwan_st_f" ]; then
 					rm -f "${_dir}/mwan.inhibit" 2>/dev/null || true
+					_mwan_inh=0
+				elif [ -f "$_mwan_pid_f" ]; then
+					_mpid=$(tr -cd '0-9' < "$_mwan_pid_f" 2>/dev/null || true)
+					if [ -n "$_mpid" ] && _doanduy_is_live_mwan_pid "$_r" "$_mpid"; then
+						_mwan_inh=1
+					else
+						rm -f "${_dir}/mwan.inhibit" "$_mwan_st_f" 2>/dev/null || true
+						_mwan_inh=0
+					fi
+				else
+					# Transient startup window before daemon.pid is written (<=15s) vs crashed stale marker
+					_st_ts=$(tr -cd '0-9' < "$_mwan_st_f" 2>/dev/null || echo 0)
+					[ -r "${_r}/proc/uptime" ] && read -r _up_s _ < "${_r}/proc/uptime" 2>/dev/null || read -r _up_s _ < /proc/uptime 2>/dev/null || _up_s=0
+					_up_s="${_up_s%%.*}"
+					case "$_up_s" in ''|*[!0-9]*) _up_s=0 ;; esac
+					case "$_st_ts" in ''|*[!0-9]*) _st_ts=0 ;; esac
+					if [ "$_st_ts" -gt 0 ] && [ "$_up_s" -ge "$_st_ts" ] && [ $((_up_s - _st_ts)) -le 15 ]; then
+						_mwan_inh=1
+					else
+						rm -f "${_dir}/mwan.inhibit" "$_mwan_st_f" 2>/dev/null || true
+						_mwan_inh=0
+					fi
 				fi
 			fi
 		fi
 
-		# 3) Read current hook_toggle state (enabled/1 -> 1, disabled/0 -> 0)
-		local _raw="" _cur="0" _changed=0
+		# 3) Strictly parse current hook_toggle state (M3: defer on unreadable/unknown)
+		[ -r "$_hook" ] || exit 75
+		local _raw="" _cur="" _changed=0
 		_raw=$(tr 'A-Z' 'a-z' < "$_hook" 2>/dev/null | tr -d ' \t\r\n')
 		case "$_raw" in
 			*enabled*|1|on|true) _cur="1" ;;
-			*) _cur="0" ;;
+			*disabled*|0|off|false) _cur="0" ;;
+			*) exit 75 ;;
 		esac
 
 		# 4) Respect explicit administrative TurboACC disablement
@@ -381,28 +460,39 @@ doanduy_reconcile_mtk_hnat() {
 				;;
 		esac
 
-		# 5) Reconcile without redundant writes
+		# 5) Reconcile without redundant writes; retain recovery state on write failure (M3)
 		if [ "$_mesh_inh" = "1" ] || [ "$_mwan_inh" = "1" ]; then
 			if [ ! -f "${_dir}/inhibited" ]; then
 				printf '%s\n' "$_cur" > "${_dir}/orig_enabled" 2>/dev/null || true
 				printf '1\n' > "${_dir}/inhibited" 2>/dev/null || true
 			fi
-			if [ "$_cur" = "1" ] && [ -w "$_hook" ]; then
-				printf '0\n' > "$_hook" 2>/dev/null && _changed=1 || true
+			if [ "$_cur" = "1" ]; then
+				if [ -w "$_hook" ] && printf '0\n' > "$_hook" 2>/dev/null; then
+					_changed=1
+				else
+					exit 1
+				fi
 			fi
 		else
 			if [ -f "${_dir}/inhibited" ]; then
 				local _orig="0"
 				_orig=$(tr -cd '01' < "${_dir}/orig_enabled" 2>/dev/null || echo 0)
-				rm -f "${_dir}/inhibited" "${_dir}/orig_enabled" 2>/dev/null || true
-				if [ "$_orig" = "1" ] && [ "$_cur" != "1" ]; then
-					case "$_tacc_fp" in
-						disabled|none|off) ;;
-						*)
-							[ -w "$_hook" ] && printf '1\n' > "$_hook" 2>/dev/null && _changed=1 || true
-							;;
-					esac
-				fi
+				case "$_tacc_fp" in
+					disabled|none|off)
+						rm -f "${_dir}/inhibited" "${_dir}/orig_enabled" 2>/dev/null || true
+						;;
+					*)
+						if [ "$_orig" != "1" ] || [ "$_cur" = "1" ]; then
+							rm -f "${_dir}/inhibited" "${_dir}/orig_enabled" 2>/dev/null || true
+						elif [ -w "$_hook" ] && printf '1\n' > "$_hook" 2>/dev/null; then
+							rm -f "${_dir}/inhibited" "${_dir}/orig_enabled" 2>/dev/null || true
+							_changed=1
+						else
+							# Retain inhibited & orig_enabled so future reconciles retry restore
+							exit 1
+						fi
+						;;
+				esac
 			fi
 		fi
 		[ "$_changed" = "1" ] && exit 2

@@ -1412,9 +1412,11 @@ compute_mwan_offload_target() {
     TARGET_FLOW_REASON="no_flowtable"
     TARGET_ECM=0
     TARGET_ECM_REASON="unknown"
+    TARGET_MTK_HNAT_INHIBIT=0
     if [ -f "${DOANDUY_TTL_NFT_FILE:-/etc/nftables.d/10-custom-ttl.nft}" ] || [ -f "${DOANDUY_TTL_CUSTOM_NFT_FILE:-/etc/nftables.d/99-doanduy-custom-ttl.nft}" ] || [ -f /var/run/doanduy_ecm_ttl_stopped ]; then
         TARGET_FLOW_REASON="custom_ttl"
         TARGET_ECM_REASON="ttl"
+        TARGET_MTK_HNAT_INHIBIT=1
         return 0
     fi
     if { [ -x /etc/init.d/xray_tproxy ] && /etc/init.d/xray_tproxy enabled 2>/dev/null; } || \
@@ -1425,6 +1427,7 @@ compute_mwan_offload_target() {
        [ -f /etc/config/doanduy_pw_snapshot ]; then
         TARGET_FLOW_REASON="tproxy_service"
         TARGET_ECM_REASON="passwall"
+        TARGET_MTK_HNAT_INHIBIT=1
         return 0
     fi
     local _act_wans="${BAL_COUNT:-${UP_COUNT:-}}" _up_w="${UP_COUNT:-}" _bal_w="${BAL_COUNT:-}" _has_dd_dw=0 _dw_d=""
@@ -1434,20 +1437,25 @@ compute_mwan_offload_target() {
     if [ "$_has_dd_dw" = "1" ]; then
         TARGET_FLOW_REASON="mesh_donor_gre"
         TARGET_ECM_REASON="multiwan_donor_gre"
+        TARGET_MTK_HNAT_INHIBIT=1
         return 0
     fi
     if [ -n "$_up_w" ] && [ "${_up_w:-0}" -eq 0 ] 2>/dev/null; then
         TARGET_ECM="hold"
         TARGET_ECM_REASON="no_up_wan"
+        TARGET_MTK_HNAT_INHIBIT="hold"
     elif [ "${_up_w:-0}" -ge 2 ] 2>/dev/null || [ "${_bal_w:-0}" -ge 2 ] 2>/dev/null; then
         TARGET_ECM=0
         TARGET_ECM_REASON="multiwan_steering"
+        TARGET_MTK_HNAT_INHIBIT=1
     elif _mwan_has_pinned_clients; then
         TARGET_ECM=0
         TARGET_ECM_REASON="policy_steering"
+        TARGET_MTK_HNAT_INHIBIT=1
     elif [ -z "$_up_w" ]; then
         TARGET_ECM="hold"
         TARGET_ECM_REASON="topology_pending"
+        TARGET_MTK_HNAT_INHIBIT="hold"
     elif [ "${_up_w:-0}" -eq 1 ] 2>/dev/null && [ "${_bal_w:-1}" -le 1 ] 2>/dev/null; then
         if [ -x /etc/init.d/qca-nss-ecm ] || [ -d /sys/module/ecm ] || [ -d /sys/kernel/debug/ecm ] || [ "${DOANDUY_MWAN_TEST_HAS_ECM:-0}" = "1" ]; then
             TARGET_ECM=1
@@ -1609,8 +1617,40 @@ apply_mwan_rps_tuning() {
                     [ "$_pkt_steer" = "0" ] && continue
                     ;;
                 apcli*|ra*|rax*)
-                    if [ "$_pkt_steer" = "0" ] && [ -r /usr/lib/doanduy_offload.sh ]; then
-                        ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_mtk_hnat ) >/dev/null 2>&1 && continue
+                    if [ "$_pkt_steer" = "0" ] && [ -r /usr/lib/doanduy_offload.sh ] && ( . /usr/lib/doanduy_offload.sh; doanduy_has_active_mtk_hnat ) >/dev/null 2>&1; then
+                        if [ -f "$rps_file" ]; then
+                            _rps_tmp="${rps_file}.tmp.$$"
+                            : > "$_rps_tmp"
+                            while IFS='|' read -r _rq _rorig _rapp; do
+                                [ -n "$_rq" ] || continue
+                                case "$_rq" in
+                                    "${ifpath}/queues/rx-"*"/rps_cpus")
+                                        if [ -w "$_rq" ]; then
+                                            _rcur=$(tr -d ' \r\n' < "$_rq" 2>/dev/null | sed 's/^0*//')
+                                            [ -z "$_rcur" ] && _rcur="0"
+                                            _ran=$(printf '%s' "$_rapp" | sed 's/^0*//')
+                                            [ -z "$_ran" ] && _ran="0"
+                                            if [ "$_rcur" = "$_ran" ]; then
+                                                if ! echo "${_rorig:-0}" > "$_rq" 2>/dev/null; then
+                                                    printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp"
+                                                fi
+                                            fi
+                                        else
+                                            printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp"
+                                        fi
+                                        ;;
+                                    *)
+                                        printf '%s|%s|%s\n' "$_rq" "$_rorig" "$_rapp" >> "$_rps_tmp"
+                                        ;;
+                                esac
+                            done < "$rps_file"
+                            if [ -s "$_rps_tmp" ]; then
+                                mv -f "$_rps_tmp" "$rps_file" 2>/dev/null || rm -f "$_rps_tmp" 2>/dev/null || true
+                            else
+                                rm -f "$_rps_tmp" "$rps_file" 2>/dev/null || true
+                            fi
+                        fi
+                        continue
                     fi
                     ;;
                 usb*|wwan*|rmnet*|phy*-sta*|phy*-ap*|wlan*|wl*) ;;
@@ -1676,23 +1716,22 @@ _mwan_quiesce_ecm() {
 }
 
 _mwan_reconcile_ecm_policy() {
-    local _ecm_tgt="${TARGET_ECM:-hold}" _ecm_sv="" _now_e=0 _solo_t0=0 _hyst="${DOANDUY_ECM_SOLO_HYST_S:-60}" _hnat_rc=0
+    local _ecm_tgt="${TARGET_ECM:-hold}" _mtk_inh="${TARGET_MTK_HNAT_INHIBIT:-hold}" _ecm_sv="" _now_e=0 _solo_t0=0 _hyst="${DOANDUY_ECM_SOLO_HYST_S:-60}" _hnat_rc=0
+    # H2 & M4: reconcile MediaTek HNAT independently of Qualcomm ECM precedence & maintain live mtk_hnat_steering marker
+    if [ -r /usr/lib/doanduy_offload.sh ]; then
+        if [ "$_mtk_inh" = "1" ]; then
+            printf '%s\n' "$(mono_s 2>/dev/null || echo 0)" > "$RUN_DIR/mtk_hnat_steering" 2>/dev/null || true
+            ( . /usr/lib/doanduy_offload.sh; DOANDUY_MWAN_RUN_DIR="$RUN_DIR" doanduy_reconcile_mtk_hnat mwan 1 ) >/dev/null 2>&1 || _hnat_rc=$?
+        elif [ "$_mtk_inh" = "0" ]; then
+            rm -f "$RUN_DIR/mtk_hnat_steering" 2>/dev/null || true
+            ( . /usr/lib/doanduy_offload.sh; DOANDUY_MWAN_RUN_DIR="$RUN_DIR" doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || _hnat_rc=$?
+        fi
+        [ "$_hnat_rc" -eq 2 ] && apply_mwan_rps_tuning "reconcile"
+    fi
     if [ "$_ecm_tgt" = "0" ]; then
         rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
-        if [ -r /usr/lib/doanduy_offload.sh ]; then
-            if [ "${TARGET_ECM_REASON:-}" = "multiwan_steering" ] || [ "${TARGET_ECM_REASON:-}" = "policy_steering" ]; then
-                ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mwan 1 ) >/dev/null 2>&1 || _hnat_rc=$?
-            elif [ "${TARGET_ECM_REASON:-}" = "no_ecm" ]; then
-                ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || _hnat_rc=$?
-            fi
-            [ "$_hnat_rc" -eq 2 ] && apply_mwan_rps_tuning "reconcile"
-        fi
         _mwan_quiesce_ecm
         return 0
-    fi
-    if [ "$_ecm_tgt" = "1" ] && [ -r /usr/lib/doanduy_offload.sh ]; then
-        ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || _hnat_rc=$?
-        [ "$_hnat_rc" -eq 2 ] && apply_mwan_rps_tuning "reconcile"
     fi
     if [ "$_ecm_tgt" != "1" ]; then
         rm -f "$RUN_DIR/ecm_solo_since" 2>/dev/null || true
@@ -1988,8 +2027,9 @@ EOF_FWZ
 }
 
 restore_mwan_system_state() {
+    rm -f "$RUN_DIR/mtk_hnat_steering" 2>/dev/null || true
     if [ -r /usr/lib/doanduy_offload.sh ]; then
-        ( . /usr/lib/doanduy_offload.sh; doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || true
+        ( . /usr/lib/doanduy_offload.sh; DOANDUY_MWAN_RUN_DIR="$RUN_DIR" doanduy_reconcile_mtk_hnat mwan 0 ) >/dev/null 2>&1 || true
     fi
     restore_mwan_rps_tuning
     _restore_mwan_fw_locked() {
@@ -5606,7 +5646,7 @@ update_passive_throughput_and_weights() {
 
         # Stale decay toward hw prior at >=180s interval (never touches idle-below-prior WANs)
         if [ "$peak_mbps" -gt "$prior_mbps" ] && [ "$peak_ts" -gt 0 ] && [ "$now_wt" -ge "$peak_ts" ] && [ $((now_wt - peak_ts)) -ge 180 ]; then
-            peak_mbps=$(awk -v p="$peak_mbps" -v pr="$prior_mbps" 'BEGIN{v=int(p*0.90+0.5); if(v<pr) v=pr; print v}')
+            peak_mbps=$(awk -v p="$peak_mbps" -v pr="$prior_mbps" 'BEGIN{v=int(pr+(p-pr)*0.90+0.5); if(v<pr) v=pr; print v}')
             echo "$peak_mbps" > "$RUN_DIR/wan_${idx}.peak_mbps"
             echo "$now_wt" > "$RUN_DIR/wan_${idx}.peak_ts"
             peak_ts="$now_wt"
@@ -6044,10 +6084,14 @@ EOF_ZS
                         esac
                     fi
                 else
-                    if [ "$_wtun" = "0" ] && [ "$_wcong" = "0" ] && [ ! -f "$RUN_DIR/wan_${_wi}.proxy_suspected" ]; then
-                        _wl_healthy_local=$((_wl_healthy_local + 1))
-                        _wl_min_local_rtt=$(awk -v r="$_wrew" -v m="$_wl_min_local_rtt" 'BEGIN{rv=r+0; mv=m+0; if(rv>0 && rv<900 && rv<mv) printf "%.1f", rv; else printf "%.1f", mv}')
-                    fi
+                    case "$_wwk" in
+                        5g_modem|wired_wan|usb_tether|lte_modem)
+                            if [ "$_wtun" = "0" ] && [ "$_wcong" = "0" ] && [ "$_wcap" -ge 150 ] && [ ! -f "$RUN_DIR/wan_${_wi}.proxy_suspected" ]; then
+                                _wl_healthy_local=$((_wl_healthy_local + 1))
+                                _wl_min_local_rtt=$(awk -v r="$_wrew" -v m="$_wl_min_local_rtt" 'BEGIN{rv=r+0; mv=m+0; if(rv>0 && rv<900 && rv<mv) printf "%.1f", rv; else printf "%.1f", mv}')
+                            fi
+                            ;;
+                    esac
                 fi
                 _wl_meta="${_wl_meta}${_wl_meta:+ }${_wi}:${_wis_wl}:${_wis_sh}:${_wrew:-0}:${_wcap}:${_wcong}:${_wtun}"
             done < "$raw_wt_file"
@@ -6131,16 +6175,12 @@ EOF_ZS
                         sh_target = hi_cnt
                         for (i = 1; i <= keep_sh; i++) nwt[sh_idx[i]] = 1
                     } else {
-                        # Aggregate shared-radio ceiling = 4/20 (20%); reduce proportionally only if above cap or high-RTT present
+                        # M2: strict aggregate ceiling <= 4/20 (never boost above proportional raw share!)
                         sh_budget = 4
-                        need_cap = (hi_cnt > 0) || (raw_sh_sum * B > (raw_sh_sum + loc_sum) * sh_budget)
-                        if (!need_cap) {
-                            sh_target = int((raw_sh_sum * B) / (raw_sh_sum + loc_sum) + 0.5)
-                            if (sh_target < keep_sh) sh_target = keep_sh
-                            if (sh_target > sh_budget) sh_target = sh_budget
-                        } else {
-                            sh_target = sh_budget
-                        }
+                        prop_sh = int((raw_sh_sum * B) / (raw_sh_sum + loc_sum) + 0.5)
+                        if (prop_sh < keep_sh) prop_sh = keep_sh
+                        if (prop_sh > sh_budget) prop_sh = sh_budget
+                        sh_target = prop_sh
                         for (i = 1; i <= keep_sh; i++) {
                             ri = sh_idx[i]; id = ids[ri]
                             if (hi_rtt[id] == 1) nwt[ri] = 1
@@ -6170,6 +6210,17 @@ EOF_ZS
                             nwt[best]++
                             frac[best] = -1e9
                             left_n--
+                        }
+                        while (left_n < 0) {
+                            best = -1; bw = 0
+                            for (i = 1; i <= keep_sh; i++) {
+                                ri = sh_idx[i]; id = ids[ri]
+                                if (hi_rtt[id] == 1) continue
+                                if (nwt[ri] > 1 && nwt[ri] > bw) { bw = nwt[ri]; best = ri }
+                            }
+                            if (best < 0) break
+                            nwt[best]--
+                            left_n++
                         }
                         actual_sh = 0
                         for (i = 1; i <= keep_sh; i++) actual_sh += nwt[sh_idx[i]]

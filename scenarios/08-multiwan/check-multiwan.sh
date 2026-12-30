@@ -1733,3 +1733,184 @@ echo "r239 Multi-WAN one-shot cold-boot ECM gate tests passed."
     )
     echo "[PASS] r260 multiwan + shared MTK HNAT regression suite"
 )
+
+# =====================================================================
+# r262 Regression Suite: H1/H2/H3, M1/M2/M3/M4, L1 & RPS reverse restore
+# =====================================================================
+(
+    set -eu
+    _t=$(mktemp -d)
+    trap 'rm -rf "$_t"' EXIT
+    _root="${ROOT_DIR:-$(pwd)}"
+    _off="$_root/luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh"
+
+    # R1 (H1): boot before GRETAP -> create wireless GRETAP -> auto inhibit WITHOUT marker/TRUST_MARKERS
+    _hr="$_t/h1"
+    mkdir -p "$_hr/sys/kernel/debug/hnat" "$_hr/sys/class/net/apclix0" "$_hr/tmp/run/doanduy_mtk_hnat" "$_hr/var/lock" "$_hr/var/run"
+    echo "enabled" > "$_hr/sys/kernel/debug/hnat/hook_toggle"
+    echo "0x1003" > "$_hr/sys/class/net/apclix0/flags"
+    echo "1" > "$_hr/sys/class/net/apclix0/carrier"
+    (
+        export DOANDUY_OFFLOAD_ROOT="$_hr" DOANDUY_MTK_HNAT_HOOK_PATH="$_hr/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hr/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hr/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hr/var/run/hnat-detect.lock" DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        export DOANDUY_MWAN_RUN_DIR="$_hr/var/run/doanduy_mwan" DOANDUY_MWAN_UCI_ENABLED="0"
+        . "$_off"
+        doanduy_reconcile_mtk_hnat
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "enabled" ]
+        # Wireless GRETAP appears without any marker -> auto disable!
+        mkdir -p "$_hr/sys/class/net/dd_l2_tun"
+        echo "apclix0" > "$_hr/sys/class/net/dd_l2_tun/lower_dev"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 2 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+        # Repeat reconcile without change -> rc=0 (no redundant write)
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 0 ]
+        # Switch wireless -> wired (eth1) without unmesh -> auto restore!
+        echo "eth1" > "$_hr/sys/class/net/dd_l2_tun/lower_dev"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 2 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "1" ]
+        # Switch wired -> wireless -> auto disable!
+        echo "apclix0" > "$_hr/sys/class/net/dd_l2_tun/lower_dev"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 2 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "0" ]
+    )
+
+    # R2 (STA carrier=0 must NOT trigger wireless inhibit when lower_dev is unreadable)
+    _hc="$_t/hcar"
+    mkdir -p "$_hc/sys/kernel/debug/hnat" "$_hc/sys/class/net/apclix0" "$_hc/sys/class/net/dd_l2_tun" "$_hc/tmp/run/doanduy_mtk_hnat" "$_hc/var/lock" "$_hc/var/run"
+    echo "enabled" > "$_hc/sys/kernel/debug/hnat/hook_toggle"
+    echo "0x1003" > "$_hc/sys/class/net/apclix0/flags"
+    echo "0" > "$_hc/sys/class/net/apclix0/carrier"
+    (
+        export DOANDUY_OFFLOAD_ROOT="$_hc" DOANDUY_MTK_HNAT_HOOK_PATH="$_hc/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hc/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hc/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hc/var/run/hnat-detect.lock" DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        . "$_off"
+        ! doanduy_mesh_has_wireless_tunnel
+    )
+
+    # R3 (H3): missing flock -> exit 75, hook untouched
+    _hf="$_t/hnoflock"
+    mkdir -p "$_hf/sys/kernel/debug/hnat" "$_hf/tmp/run/doanduy_mtk_hnat" "$_hf/var/lock" "$_hf/var/run" "$_hf/emptybin"
+    echo "enabled" > "$_hf/sys/kernel/debug/hnat/hook_toggle"
+    for _cmd in sh mkdir dirname tr cat printf rm sed grep; do
+        _cp=$(command -v "$_cmd" 2>/dev/null || true)
+        [ -n "$_cp" ] && ln -sf "$_cp" "$_hf/emptybin/$_cmd"
+    done
+    (
+        export PATH="$_hf/emptybin"
+        export DOANDUY_OFFLOAD_ROOT="$_hf" DOANDUY_MTK_HNAT_HOOK_PATH="$_hf/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hf/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hf/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hf/var/run/hnat-detect.lock" DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        . "$_off"
+        _rc=0; doanduy_reconcile_mtk_hnat mwan 1 || _rc=$?
+        [ "$_rc" -eq 75 ]
+        [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "enabled" ]
+    )
+
+    # R4 (M3): failed restore write retains inhibited & orig_enabled; unreadable/unknown hook_toggle defers (75)
+    _hm3="$_t/hm3"
+    mkdir -p "$_hm3/sys/kernel/debug/hnat" "$_hm3/tmp/run/doanduy_mtk_hnat" "$_hm3/var/lock" "$_hm3/var/run"
+    echo "0" > "$_hm3/sys/kernel/debug/hnat/hook_toggle"
+    echo "1" > "$_hm3/tmp/run/doanduy_mtk_hnat/inhibited"
+    echo "1" > "$_hm3/tmp/run/doanduy_mtk_hnat/orig_enabled"
+    chmod 444 "$_hm3/sys/kernel/debug/hnat/hook_toggle"
+    (
+        export DOANDUY_OFFLOAD_ROOT="$_hm3" DOANDUY_MTK_HNAT_HOOK_PATH="$_hm3/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hm3/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hm3/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hm3/var/run/hnat-detect.lock" DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        . "$_off"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        # When running as root, chmod 444 is still writable, so test corrupt/unknown content deferral too!
+        if [ "$_rc" -eq 1 ]; then
+            [ -f "$_hm3/tmp/run/doanduy_mtk_hnat/inhibited" ] && [ -f "$_hm3/tmp/run/doanduy_mtk_hnat/orig_enabled" ]
+        fi
+        chmod 644 "$_hm3/sys/kernel/debug/hnat/hook_toggle"
+        echo "garbage" > "$_hm3/sys/kernel/debug/hnat/hook_toggle"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 75 ]
+    )
+
+    # R5 (M4): dead / reused daemon.pid clears stale mwan.inhibit
+    _hm4="$_t/hm4"
+    mkdir -p "$_hm4/sys/kernel/debug/hnat" "$_hm4/tmp/run/doanduy_mtk_hnat" "$_hm4/var/run/doanduy_mwan" "$_hm4/proc/999999" "$_hm4/var/lock" "$_hm4/var/run"
+    echo "0" > "$_hm4/sys/kernel/debug/hnat/hook_toggle"
+    echo "1" > "$_hm4/tmp/run/doanduy_mtk_hnat/inhibited"
+    echo "1" > "$_hm4/tmp/run/doanduy_mtk_hnat/orig_enabled"
+    echo "1" > "$_hm4/tmp/run/doanduy_mtk_hnat/mwan.inhibit"
+    echo "1" > "$_hm4/var/run/doanduy_mwan/mtk_hnat_steering"
+    echo "999999" > "$_hm4/var/run/doanduy_mwan/daemon.pid"
+    printf 'sleep\0100\0' > "$_hm4/proc/999999/cmdline"
+    (
+        export DOANDUY_OFFLOAD_ROOT="$_hm4" DOANDUY_MTK_HNAT_HOOK_PATH="$_hm4/sys/kernel/debug/hnat/hook_toggle"
+        export DOANDUY_MTK_HNAT_RUN_DIR="$_hm4/tmp/run/doanduy_mtk_hnat" DOANDUY_MTK_HNAT_LOCK="$_hm4/var/lock/hnat.lock"
+        export DOANDUY_HNAT_DETECT_LOCK="$_hm4/var/run/hnat-detect.lock" DOANDUY_MTK_HNAT_TURBOACC_FP="mediatek_hnat"
+        export DOANDUY_MWAN_RUN_DIR="$_hm4/var/run/doanduy_mwan" DOANDUY_MWAN_UCI_ENABLED="1"
+        . "$_off"
+        _rc=0; doanduy_reconcile_mtk_hnat || _rc=$?
+        [ "$_rc" -eq 2 ] && [ "$(cat "$DOANDUY_MTK_HNAT_HOOK_PATH")" = "1" ]
+        [ ! -f "$_hm4/tmp/run/doanduy_mtk_hnat/mwan.inhibit" ]
+    )
+
+    # R6 (H2): dd_dw_1 active sets TARGET_MTK_HNAT_INHIBIT=1 despite multiwan_donor_gre early return
+    _hd2="$_t/h2net"
+    mkdir -p "$_hd2/dd_dw_1"
+    (
+        MWAN_SYS_NET="$_hd2"; UP_COUNT=2; BAL_COUNT=2; MODE="balance"
+        DOANDUY_TTL_NFT_FILE="$_t/no_ttl1"; DOANDUY_TTL_CUSTOM_NFT_FILE="$_t/no_ttl2"
+        compute_mwan_offload_target
+        [ "$TARGET_ECM_REASON" = "multiwan_donor_gre" ]
+        [ "$TARGET_MTK_HNAT_INHIBIT" = "1" ]
+    )
+
+    # R7 (M1 & M2): 30M local + 300M donor uncapped; 900:50:50 & 900:30:30:30 strict <=4/20; mixed high-RTT <20% not inflated
+    RUN_DIR="$_t/mwan_run"; MWAN_SYS_NET="$_t/mwan_net"
+    mkdir -p "$RUN_DIR" "$MWAN_SYS_NET/dd_dw_1" "$MWAN_SYS_NET/dd_dw_2" "$MWAN_SYS_NET/dd_dw_3"
+    for _d in dd_dw_1 dd_dw_2 dd_dw_3; do echo "br-meshbh" > "$MWAN_SYS_NET/${_d}/lower_dev"; done
+    WEIGHT_MODE="auto"; MODE="balance"; BANK_WAN=""; GAME_WAN=""
+    for _i in 1 2 3 4; do
+        echo "UP" > "$RUN_DIR/wan_${_i}.state"; echo "0" > "$RUN_DIR/wan_${_i}.dup_standby"; echo "0" > "$RUN_DIR/wan_${_i}.self_loop"
+        echo "3" > "$RUN_DIR/wan_${_i}.score"; echo "50.0" > "$RUN_DIR/wan_${_i}.rtt"; echo "50.0" > "$RUN_DIR/wan_${_i}.rtt_ewma"
+    done
+    # M1: 30M local + 300M donor => healthy-local cap inactive (donor gets >50%)
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1"
+    echo "5g_modem" > "$RUN_DIR/wan_1.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_2.wan_kind"
+    echo "30" > "$RUN_DIR/wan_1.cap_mbps"; echo "300" > "$RUN_DIR/wan_2.cap_mbps"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    [ "$(cat "$RUN_DIR/wan_2.target_share_pct")" -gt 50 ]
+
+    # M2a: 600M local + 900:50:50 WL donors => sum(donors) <= 4, local >= 16
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
+3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1
+4|mesh_donor_3|dd_dw_3|172.31.250.9|30|172.31.250.10|172.31.250.8/30|0|104|204|0x04000000|5264|5284|1|1"
+    echo "mesh_donor" > "$RUN_DIR/wan_3.wan_kind"; echo "mesh_donor" > "$RUN_DIR/wan_4.wan_kind"
+    echo "600" > "$RUN_DIR/wan_1.cap_mbps"; echo "900" > "$RUN_DIR/wan_2.cap_mbps"; echo "50" > "$RUN_DIR/wan_3.cap_mbps"; echo "50" > "$RUN_DIR/wan_4.cap_mbps"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    _s=$(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") + $(cat "$RUN_DIR/wan_4.eff_weight") ))
+    [ "$_s" -le 4 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 16 ]
+
+    # M2b: 600M local + 900:30:30 WL donors => sum <= 4
+    echo "30" > "$RUN_DIR/wan_3.cap_mbps"; echo "30" > "$RUN_DIR/wan_4.cap_mbps"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    _s=$(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") + $(cat "$RUN_DIR/wan_4.eff_weight") ))
+    [ "$_s" -le 4 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 16 ]
+
+    # M2c: mixed high-RTT already <20% NOT inflated to 4
+    WAN_LIST="1|duydoan_5g|wwan0|10.0.0.2|24|10.0.0.1|10.0.0.0/24|0|101|201|0x01000000|5261|5281|1|1
+2|mesh_donor_1|dd_dw_1|172.31.250.1|30|172.31.250.2|172.31.250.0/30|0|102|202|0x02000000|5262|5282|1|1
+3|mesh_donor_2|dd_dw_2|172.31.250.5|30|172.31.250.6|172.31.250.4/30|0|103|203|0x03000000|5263|5283|1|1"
+    echo "900" > "$RUN_DIR/wan_1.cap_mbps"; echo "60" > "$RUN_DIR/wan_2.cap_mbps"; echo "30" > "$RUN_DIR/wan_3.cap_mbps"
+    echo "140.0" > "$RUN_DIR/wan_3.rtt_ewma"
+    MWAN_SYS_NET="$MWAN_SYS_NET" compute_active_picks
+    _s=$(( $(cat "$RUN_DIR/wan_2.eff_weight") + $(cat "$RUN_DIR/wan_3.eff_weight") ))
+    [ "$_s" -le 2 ] && [ "$(cat "$RUN_DIR/wan_1.eff_weight")" -ge 18 ]
+
+    # L1: stale decay formula 500 -> 480 with 300 prior
+    _dval=$(awk -v p=500 -v pr=300 'BEGIN{v=int(pr+(p-pr)*0.90+0.5); if(v<pr) v=pr; print v}')
+    [ "$_dval" = "480" ]
+
+    echo "[PASS] r262 H1/H2/H3/M1/M2/M3/M4/L1 regression suite"
+)

@@ -1361,11 +1361,11 @@ return baseclass.extend({
                 statusPill.style.background = '#dbeafe';
                 statusPill.style.color = '#1d4ed8';
             } else if (role === 'controller' && peers.length > 0) {
-                statusPill.textContent = '🟢 Tự động Mesh — Đang kết nối ' + peers.length + ' Router Phụ';
+                statusPill.textContent = (st.cfg_mode === 'controller' ? '👑 Router Chính (Cố định) — ' : '🟢 Tự động Mesh — ') + 'Đang kết nối ' + peers.length + ' Router Phụ';
                 statusPill.style.background = '#dcfce7';
                 statusPill.style.color = '#15803d';
             } else if (role === 'node' && peers.length > 0) {
-                statusPill.textContent = '🟢 Tự động Mesh — Đã kết nối Router Chính';
+                statusPill.textContent = (st.cfg_mode === 'node' ? '📡 Router Phụ (Cố định) — ' : '🟢 Tự động Mesh — ') + 'Đã kết nối Router Chính';
                 statusPill.style.background = '#dcfce7';
                 statusPill.style.color = '#15803d';
             } else if (isR1Tunnel) {
