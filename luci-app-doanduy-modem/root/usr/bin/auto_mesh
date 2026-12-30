@@ -19738,12 +19738,13 @@ handle_pair_cmd() {
 		refresh_status_cache
 		return 1
 	fi
-	local prev_role _pops="" _cur_auth=0
+	local prev_role _pops="" _cur_auth=0 _cur_cfg_mode=""
 	ensure_mesh_uci
 	prev_role=$(get_active_role)
+	_cur_cfg_mode=$(_mesh_uci_get_committed "$MESH_UCI" "mesh.mode" 2>/dev/null | tr -cd 'a-z_' || true)
 	_pops=$(mktemp /tmp/dd_mesh_pair.XXXXXX 2>/dev/null || true)
 	[ -n "$_pops" ] && [ -f "$_pops" ] || return 1
-	if [ "$prev_role" = "node" ] && [ -f "$HAD_PEER_FILE" ] && [ ! -f "$LOST_TS_FILE" ]; then
+	if [ "$_cur_cfg_mode" = "controller" ] || { [ "$prev_role" = "node" ] && [ -f "$HAD_PEER_FILE" ] && [ ! -f "$LOST_TS_FILE" ]; }; then
 		printf 'set mesh.enabled=1\n' > "$_pops"
 	else
 		printf 'set mesh.enabled=1\nset mesh.mode=auto\n' > "$_pops"

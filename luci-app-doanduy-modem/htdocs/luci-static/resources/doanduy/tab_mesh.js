@@ -102,8 +102,39 @@ function ensureTreeStyles() {
         '.dd-mesh-workspace { width: 100%; max-width: 1720px; margin: 0 auto; display: flex; flex-direction: column; flex: 1 1 auto; }',
         '.dd-mesh-topbar {',
         '  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;',
-        '  gap: 10px; padding-bottom: 12px; border-bottom: 1px solid #e2e8f0;',
+        '  gap: 8px; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0;',
         '}',
+        '.dd-mesh-tb-left, .dd-mesh-tb-right {',
+        '  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0;',
+        '}',
+        '.dd-mesh-tb-right { justify-content: flex-end; margin-left: auto; }',
+        '.dd-mesh-dev-chip {',
+        '  display: inline-flex; align-items: center; gap: 4px;',
+        '  padding: 4px 10px; border-radius: 999px;',
+        '  background: #0f172a; color: #f8fafc; border: 1px solid #334155;',
+        '  font-size: 11.5px; font-weight: 800; white-space: nowrap;',
+        '  max-width: 320px; overflow: hidden; text-overflow: ellipsis;',
+        '}',
+        '.dd-mesh-dev-chip.is-master { background: #1e3a8a; border-color: #2563eb; }',
+        '.dd-mesh-dev-ip { color: #38bdf8; font-family: Consolas, "Cascadia Mono", monospace; font-weight: 700; }',
+        '.dd-mesh-dev-chip.is-master .dd-mesh-dev-ip { color: #bae6fd; }',
+        'select.dd-mesh-role-select {',
+        '  width: auto !important; min-width: 0 !important; max-width: 100%;',
+        '  height: auto !important; line-height: 1.25 !important;',
+        '  padding: 5px 10px !important; margin: 0 !important;',
+        '  border: 1px solid #cbd5e1 !important; border-radius: 999px !important;',
+        '  font-size: 11.5px !important; font-weight: 700 !important;',
+        '  background: #ffffff !important; color: #0f172a !important;',
+        '  appearance: auto !important; -webkit-appearance: menulist !important;',
+        '  cursor: pointer;',
+        '}',
+        'a.dd-mesh-go-master {',
+        '  display: none; align-items: center; gap: 4px;',
+        '  padding: 5px 11px; border-radius: 999px;',
+        '  background: #eff6ff; color: #1d4ed8 !important; border: 1px solid #93c5fd;',
+        '  font-size: 11.5px; font-weight: 800; white-space: nowrap; text-decoration: none !important;',
+        '}',
+        'a.dd-mesh-go-master:hover { background: #dbeafe; border-color: #60a5fa; }',
         '.dd-mesh-pane-shell.is-fullscreen .dd-mesh-topbar {',
         '  position: sticky; top: 0; z-index: 30; margin: 0 0 12px; padding: 10px 14px;',
         '  border: 1px solid #cbd5e1; border-radius: 14px;',
@@ -349,45 +380,61 @@ return baseclass.extend({
         }, '⏳');
 
         var committedMode = 'auto';
+        var latestIsR1Tunnel = false;
         var btnOnAction = 'auto';
         var btnOn = E('button', {
             class: 'btn cbi-button cbi-button-apply',
-            style: 'font-weight: 900; padding: 6px 16px; border-radius: 999px; font-size: 12.5px;',
+            style: 'font-weight: 800; padding: 5px 13px; border-radius: 999px; font-size: 11.5px; color: #ffffff; white-space: nowrap;',
             click: function() {
                 toggleMesh(btnOnAction || 'auto');
             }
         }, '🟢 Bật Auto-Mesh');
 
-        var btnOff = E('button', {
-            class: 'btn cbi-button cbi-button-reset',
-            style: 'font-weight: 900; padding: 6px 16px; border-radius: 999px; font-size: 12.5px;',
-            click: function() { toggleMesh('off'); }
-        }, '🚫 Tắt Mesh (Độc lập)');
+        var btnGoMaster = E('a', {
+            class: 'dd-mesh-go-master',
+            href: '#',
+            target: '_blank',
+            rel: 'noopener noreferrer'
+        }, ['↗ Router Chính']);
+
+        var devModelSpan = E('span', {}, ['Router']);
+        var devSepSpan = E('span', { style: 'display: none; opacity: 0.65;' }, ['·']);
+        var devIpSpan = E('span', { class: 'dd-mesh-dev-ip', style: 'display: none;' }, ['']);
+        var devChip = E('span', {
+            class: 'dd-mesh-dev-chip',
+            title: 'Thiết bị đang mở trình duyệt'
+        }, [devModelSpan, devSepSpan, devIpSpan]);
 
         var roleDirty = false;
         var pendingOpId = null;
+        var modeOpInFlight = false;
 
         var selRoleMode = E('select', {
+            class: 'dd-mesh-role-select',
             title: 'Chọn chế độ Mesh (Mặc định: Tự động Mesh)',
-            style: 'padding: 5px 10px; border: 1px solid #cbd5e1; border-radius: 999px; font-size: 12px; font-weight: 700; background: #fff; color: #0f172a;',
-            change: function() { roleDirty = true; }
+            change: function() { syncRoleApplyUi(); }
         }, [
-            E('option', { value: 'auto' }, '🔄 Tự động Mesh (Mặc định)'),
+            E('option', { value: 'auto' }, '🔄 Tự động Mesh'),
             E('option', { value: 'controller' }, '👑 Ép Router Chính'),
             E('option', { value: 'node' }, '📡 Ép Router Phụ'),
-            E('option', { value: 'off' }, '🚫 Không dùng Mesh (Router Độc lập)')
+            E('option', { value: 'off' }, '🚫 Không dùng Mesh (Độc lập)')
         ]);
 
         var topoPill = E('span', {
-            style: 'display: none; font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc;'
+            style: 'display: none; font-size: 11px; font-weight: 800; padding: 4px 9px; border-radius: 999px; background: #ecfeff; color: #0e7490; border: 1px solid #a5f3fc; white-space: nowrap;'
         }, '');
 
         var btnApplyRole = E('button', {
             type: 'button',
             class: 'btn cbi-button',
-            style: 'font-weight: 800; padding: 5px 12px; border-radius: 999px; font-size: 12px; border: 1px solid #94a3b8; background: #f8fafc; color: #0f172a;',
+            style: 'display: none; align-items: center; font-weight: 800; padding: 5px 12px; border-radius: 999px; font-size: 11.5px; border: 1px solid #1d4ed8; background: #2563eb; color: #ffffff; white-space: nowrap;',
             click: function() { toggleMesh(selRoleMode.value || 'auto'); }
         }, 'Áp dụng');
+
+        function syncRoleApplyUi() {
+            roleDirty = (selRoleMode.value !== committedMode);
+            btnApplyRole.style.display = (roleDirty && !latestIsR1Tunnel) ? 'inline-flex' : 'none';
+        }
 
         var treeStage = E('div', { class: 'dd-tree-stage', style: 'display: none;' }, '');
         var mesh3dStage = E('div', { style: 'display: block; margin-top: 12px;' });
@@ -606,15 +653,17 @@ return baseclass.extend({
 
         var btnView2d = E('button', {
             type: 'button',
-            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: transparent; color: #475569;',
+            title: 'Sơ đồ 2D Cây',
+            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: transparent; color: #475569; white-space: nowrap;',
             click: function() { switchViewMode('2d'); }
-        }, '🌿 2D Cây');
+        }, '🌿 2D');
 
         var btnView3d = E('button', {
             type: 'button',
-            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: #0e7490; color: #ffffff;',
+            title: 'Sơ đồ 3D Thực Tế',
+            style: 'border: 0; border-radius: 999px; padding: 4px 10px; font-size: 11.5px; font-weight: 800; cursor: pointer; background: #0e7490; color: #ffffff; white-space: nowrap;',
             click: function() { switchViewMode('3d'); }
-        }, '🧊 3D Thực Tế');
+        }, '🧊 3D');
 
         var viewToggleWrap = E('div', {
             style: 'display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 999px; background: #e2e8f0; border: 1px solid #cbd5e1;'
@@ -1164,34 +1213,41 @@ return baseclass.extend({
         }
 
         function toggleMesh(action) {
+            if (modeOpInFlight || pendingOpId) return;
             var isOff = (action === 'unmesh' || action === 'off' || action === 'standalone');
             var isOn = !isOff;
             if (isOff && latestState) {
                 var curPeers = Array.isArray(latestState.peers) ? latestState.peers : [];
                 var curRole = latestState.role || '';
                 if (curPeers.length > 0 || curRole === 'node' || latestState.svc_mode === 'l2_node') {
-                    var okOff = window.confirm('Tắt Auto-Mesh sẽ ngắt liên kết Mesh và chuyển thiết bị này về chế độ Router Độc lập (không Mesh). Anh có chắc chắn muốn tắt Mesh không?');
+                    var confirmMsg = (curRole === 'node' || latestState.svc_mode === 'l2_node')
+                        ? 'Cảnh báo: Thiết bị này đang là Router Phụ. Tắt Auto-Mesh sẽ ngắt kết nối khỏi cụm và có thể làm mất truy cập từ xa vào IP hiện tại của máy phụ. Anh có chắc chắn muốn tắt Mesh không?'
+                        : 'Tắt Auto-Mesh sẽ ngắt liên kết Mesh và chuyển thiết bị này về chế độ Router Độc lập (không Mesh). Anh có chắc chắn muốn tắt Mesh không?';
+                    var okOff = window.confirm(confirmMsg);
                     if (!okOff) {
                         selRoleMode.value = committedMode;
-                        roleDirty = false;
+                        syncRoleApplyUi();
                         return;
                     }
                 }
             }
             pendingOpId = null;
+            modeOpInFlight = true;
             opErrorBanner.style.display = 'none';
             opErrorBanner.textContent = '';
+            selRoleMode.disabled = true;
             btnOn.disabled = true;
-            btnOff.disabled = true;
             btnApplyRole.disabled = true;
             statusPill.textContent = isOff ? '⏳ Đang tắt Mesh (chuyển Router độc lập)...' : (action === 'controller' ? '⏳ Đang chuyển sang Router Chính...' : (action === 'node' ? '⏳ Đang chuyển sang Router Phụ...' : (action === 'pair' ? '⏳ Đang mở cửa sổ ghép thêm Router (3p)...' : '⏳ Đang bật chế độ Auto-Mesh...')));
             statusPill.style.background = '#e0f2fe';
             statusPill.style.color = '#0369a1';
 
             function finish() {
-                btnOn.disabled = false;
-                btnOff.disabled = false;
-                btnApplyRole.disabled = false;
+                modeOpInFlight = false;
+                var lockNow = !!(pendingOpId || latestIsR1Tunnel);
+                selRoleMode.disabled = lockNow;
+                btnOn.disabled = lockNow;
+                btnApplyRole.disabled = lockNow;
             }
 
             function showOpError(msg) {
@@ -1315,6 +1371,9 @@ return baseclass.extend({
             var isSearching = !!st.searching;
             var isAutoIdle  = !!st.auto_idle;
             var isR1Tunnel  = !!st.r1_lan_tunnel_active;
+            latestIsR1Tunnel = isR1Tunnel;
+            var rawLocalIp  = isValidIpv4(st.local_ip) ? String(st.local_ip).trim() : '';
+            var rawMasterIp = isValidIpv4(st.master_ip) ? String(st.master_ip).trim() : '';
             var remSec      = Number(st.search_remaining) || 0;
             var remTxt      = remSec > 0 ? (' (' + Math.floor(remSec / 60) + 'p' + (remSec % 60 < 10 ? '0' : '') + (remSec % 60) + 's)') : '';
             var hasExplicitCfgEn = (st.cfg_enabled !== undefined && st.cfg_enabled !== null);
@@ -1326,29 +1385,79 @@ return baseclass.extend({
             var isEnabled  = (cfgEnabled && !isAutoIdle && role !== 'standalone') || isR1Tunnel;
             committedMode  = !cfgEnabled ? 'off' : ((st.cfg_mode === 'controller' || st.cfg_mode === 'node') ? st.cfg_mode : 'auto');
 
+            // Identity badge (model + validated IPv4 only — never fabricate IP)
+            var localVitals = rawLocalIp ? (fleetVitals[rawLocalIp] || null) : null;
+            var isGenericFn = (matcher && typeof matcher.isGenericOrEmptyLabel === 'function') ? matcher.isGenericOrEmptyLabel : function(s) { return !s; };
+            var devLabel = (!isGenericFn(st.board_model) ? st.board_model : '')
+                || (localVitals && !isGenericFn(localVitals.board_model) ? localVitals.board_model : '')
+                || st.local_name || 'Router';
+            devChip.className = 'dd-mesh-dev-chip' + (role === 'controller' ? ' is-master' : '');
+            devModelSpan.textContent = (role === 'controller' ? '👑 ' : '📍 ') + devLabel;
+            if (rawLocalIp) {
+                devSepSpan.style.display = 'inline';
+                devIpSpan.style.display = 'inline';
+                devIpSpan.textContent = rawLocalIp;
+                devChip.title = devLabel + ' · ' + rawLocalIp;
+            } else {
+                devSepSpan.style.display = 'none';
+                devIpSpan.style.display = 'none';
+                devIpSpan.textContent = '';
+                devChip.title = devLabel;
+            }
+
             r1TunnelBanner.style.display = isR1Tunnel ? 'block' : 'none';
             if (isEnabled && !isAutoIdle && !isR1Tunnel) {
                 var isL2Active = (st.svc_mode === 'l2_node') || (role === 'controller' && (st.topology || 'auto') !== 'l3_bonded');
+                var rawSubnet = (typeof st.lan_subnet === 'string' && /^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(st.lan_subnet.trim())) ? st.lan_subnet.trim() : '';
                 topoPill.style.display = 'inline-block';
-                topoPill.textContent = isL2Active ? '🌐 1 Mạng Phẳng 192.168.1.x' : '🔀 Mạng Riêng L3';
+                topoPill.textContent = isL2Active ? (rawSubnet ? ('🌐 Mạng phẳng ' + rawSubnet) : '🌐 Mạng phẳng L2') : '🔀 Mạng riêng L3';
                 topoPill.style.background = isL2Active ? '#ecfeff' : '#fef3c7';
                 topoPill.style.color = isL2Active ? '#0e7490' : '#b45309';
                 topoPill.style.borderColor = isL2Active ? '#a5f3fc' : '#fcd34d';
             } else {
                 topoPill.style.display = 'none';
             }
-            if (!cfgEnabled && !isR1Tunnel) {
+
+            var controlsLocked = !!(modeOpInFlight || pendingOpId || isR1Tunnel);
+            selRoleMode.disabled = controlsLocked;
+            btnApplyRole.disabled = controlsLocked;
+            btnOn.disabled = controlsLocked;
+
+            if (isR1Tunnel) {
+                btnOn.style.display = 'none';
+                btnGoMaster.style.display = 'none';
+            } else if (!cfgEnabled) {
                 btnOnAction = 'auto';
                 btnOn.textContent = '🟢 Bật Auto-Mesh';
-                btnOff.style.display = 'none';
-            } else {
+                btnOn.style.display = '';
+                btnGoMaster.style.display = 'none';
+            } else if (role === 'controller') {
                 btnOnAction = 'pair';
-                btnOn.textContent = (peers.length > 0 && isEnabled) ? '➕ Ghép thêm Router (3p)' : '➕ Ghép Mesh (3p)';
-                btnOff.style.display = '';
-                btnOff.style.opacity = isR1Tunnel ? '0.6' : '1';
+                btnOn.textContent = (peers.length > 0 && isEnabled) ? '+ Ghép thêm Router (3p)' : '+ Ghép Mesh (3p)';
+                btnOn.style.display = '';
+                btnGoMaster.style.display = 'none';
+            } else if (role === 'node') {
+                btnOn.style.display = 'none';
+                if (peers.length > 0 && !isSearching && rawMasterIp && rawMasterIp !== rawLocalIp) {
+                    var goProto = (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:') ? 'https:' : 'http:';
+                    btnGoMaster.href = goProto + '//' + rawMasterIp + '/cgi-bin/luci/admin/modem/control';
+                    btnGoMaster.title = 'Mở trang quản trị Router Chính (' + rawMasterIp + ')';
+                    btnGoMaster.style.display = 'inline-flex';
+                } else {
+                    btnGoMaster.style.display = 'none';
+                }
+            } else {
+                btnGoMaster.style.display = 'none';
+                if (isAutoIdle) {
+                    btnOnAction = 'pair';
+                    btnOn.textContent = '+ Ghép Mesh (3p)';
+                    btnOn.style.display = '';
+                } else {
+                    btnOn.style.display = 'none';
+                }
             }
 
-            if (pendingOpId) {
+            if (pendingOpId || modeOpInFlight) {
                 statusPill.textContent = '⏳ Đang áp dụng thay đổi Mesh...';
                 statusPill.style.background = '#e0f2fe';
                 statusPill.style.color = '#0369a1';
@@ -1412,9 +1521,10 @@ return baseclass.extend({
             }
             renderWifiSummary(w);
             customNodeWarn.style.display = (role === 'node' && wMode === 'custom') ? 'block' : 'none';
-            if (!roleDirty && !pendingOpId) {
+            if (!roleDirty && !pendingOpId && !modeOpInFlight) {
                 selRoleMode.value = committedMode;
             }
+            syncRoleApplyUi();
 
             if (!formDirty) {
                 uiSyncMode = wMode;
@@ -1433,8 +1543,6 @@ return baseclass.extend({
             }
             updateWifiPanelVisibility();
 
-            var rawLocalIp = isValidIpv4(st.local_ip) ? String(st.local_ip).trim() : '';
-            var rawMasterIp = isValidIpv4(st.master_ip) ? String(st.master_ip).trim() : '';
             var currentIp = rawLocalIp || '__local__';
             var masterIp  = rawMasterIp || (role === 'node' ? '__master__' : currentIp);
 
@@ -1652,18 +1760,18 @@ return baseclass.extend({
         }, '⛶ Toàn màn hình');
 
         var topbarEl = E('div', { class: 'dd-mesh-topbar' }, [
-            E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 10px;' }, [
-                E('span', { style: 'font-weight: 900; font-size: 15.5px; color: #0f172a;' }, '🌐 Auto-Mesh'),
+            E('div', { class: 'dd-mesh-tb-left' }, [
+                devChip,
                 statusPill,
                 topoPill
             ]),
-            E('div', { style: 'display: flex; align-items: center; flex-wrap: wrap; gap: 6px; justify-content: flex-end;' }, [
+            E('div', { class: 'dd-mesh-tb-right' }, [
                 viewToggleWrap,
                 zoom2dWrap,
                 selRoleMode,
                 btnApplyRole,
                 btnOn,
-                btnOff,
+                btnGoMaster,
                 btnExitFs
             ])
         ]);
@@ -1920,10 +2028,10 @@ return baseclass.extend({
             }
         }, 5000);
 
-        pane._onShow = function() {
+        pane._onShow = function(opts) {
             if (document.body.contains(pane)) meshMountedOnce = true;
             ensureObservers();
-            setMeshFullscreen(true);
+            setMeshFullscreen(!(opts && opts.inlineDefault));
             applyViewModeLayout(true);
             refreshVitalsOnDemand(true);
             return refreshMesh();

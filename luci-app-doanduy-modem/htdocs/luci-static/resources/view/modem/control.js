@@ -1,4 +1,4 @@
-// [VERIFIED-GOLDEN: part4-luci-view-modem-control-shell-v250 | 2026-11-26 | DO NOT MODIFY UNLESS TARGETED]
+// [VERIFIED-GOLDEN: part4-luci-view-modem-control-shell-v250 | 2026-12-30 | DO NOT MODIFY UNLESS TARGETED]
 // Modular Master Shell for DOANDUY 5G Modem, SMS, RF, AI Sentinel & SmartHome Suite
 // Tab Modules: doanduy/tab_sms.js | doanduy/tab_modem.js | doanduy/tab_sentinel.js | doanduy/smarthome.js
 'use strict';
@@ -77,7 +77,28 @@ return view.extend({
             document.head.appendChild(st);
         }
 
-        var currentMainTab = 'modem_sim';
+        function hasValidIccidVal(v) {
+            return typeof v === 'string' && (/[0-9]{6}/.test(v) || /\*{3}/.test(v));
+        }
+        var hasLocalModem = !!(
+            smsRes._timed_out || smsRes._load_error ||
+            portsData._timed_out || portsData._load_error ||
+            simMgrData._timed_out || simMgrData._load_error ||
+            activePort !== missingPort ||
+            smsRes.sim_detected === true ||
+            Number(smsRes.sim_detected) === 1 ||
+            hasValidIccidVal(smsRes.iccid) ||
+            hasValidIccidVal(smsRes.inbox_data && smsRes.inbox_data.iccid) ||
+            hasValidIccidVal(simMgrData.active_iccid) ||
+            hasValidIccidVal(simMgrData.masked_iccid) ||
+            (Array.isArray(portsData.ports) && portsData.ports.length > 0) ||
+            (Array.isArray(portsData.available_ports) && portsData.available_ports.length > 0) ||
+            (Array.isArray(portsData.ports_meta) && portsData.ports_meta.length > 0) ||
+            (Array.isArray(portsData.modems) && portsData.modems.length > 0) ||
+            (portsData.lsusb_wwan && portsData.lsusb_wwan.detected === true)
+        );
+        var initialTab = hasLocalModem ? 'modem_sim' : 'mesh';
+        var currentMainTab = initialTab;
         var currentSubTab = 'sms';
         var subBtnSms = null;
         var subBtnRf = null;
@@ -198,7 +219,7 @@ return view.extend({
 
         var mergedModemSimPane = E('div', {
             class: 'cbi-section',
-            style: 'display: block; padding: 18px 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;'
+            style: 'display: ' + (initialTab === 'modem_sim' ? 'block' : 'none') + '; padding: 18px 20px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0;'
         }, [
             E('div', { style: 'display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 12px; margin-bottom: 14px;' }, [
                 E('h3', { style: 'margin: 0; font-size: 17.5px; font-weight: 800; color: #1e293b;' }, '📶 Quản Lý SIM, SMS & Modem 5G'),
@@ -234,12 +255,22 @@ return view.extend({
             ota:       tabOta.renderPane(sharedCtx)
         };
 
-        function switchSubTab(targetKey) {
+        var tabBtnEls = {};
+        var otaBadgeDot = E('span', {
+            style: 'width: 6px; height: 6px; border-radius: 50%; background: #ffffff; display: inline-block;'
+        });
+        var otaBadgeTxt = E('span', {}, ['1 mới']);
+        var otaBadgeEl = E('span', {
+            id: 'dd-ota-tab-badge',
+            style: 'display: none; align-items: center; gap: 4px; margin-left: 3px; padding: 1.5px 7px; border-radius: 999px; background: #f59e0b; color: #ffffff; font-size: 10.5px; font-weight: 800; line-height: 1.3; box-shadow: 0 1px 3px rgba(245,158,11,0.45);'
+        }, [otaBadgeDot, otaBadgeTxt]);
+
+        function switchSubTab(targetKey, opts) {
             if (targetKey === 'sms') { switchModemSubTab('sms'); return; }
             if (targetKey === 'modem') { switchModemSubTab('rf'); return; }
             currentMainTab = targetKey;
             tabButtons.forEach(function(b) {
-                var btnEl = document.getElementById(b.id);
+                var btnEl = tabBtnEls[b.key] || (typeof document !== 'undefined' && document.getElementById ? document.getElementById(b.id) : null);
                 var paneEl = tabPanes[b.key];
                 if (btnEl && paneEl) {
                     var act = (b.key === targetKey);
@@ -248,48 +279,58 @@ return view.extend({
                     btnEl.style.borderColor = act ? '#2563eb' : '#cbd5e1';
                     paneEl.style.display    = act ? 'block' : 'none';
                     if (act && typeof paneEl._onShow === 'function') {
-                        try { paneEl._onShow(); } catch (e) {}
+                        try { paneEl._onShow(opts); } catch (e) {}
                     }
                 }
             });
         }
 
         var navBar = E('div', {
-            style: 'display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 2px solid #e2e8f0;'
+            style: 'display: flex; gap: 7px; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1.5px solid #e2e8f0;'
         });
 
-        tabButtons.forEach(function(b, idx) {
-            var isFirst = (idx === 0);
-            var btn = E('button', {
+        tabButtons.forEach(function(b) {
+            var isInit = (b.key === initialTab);
+            var btnAttrs = {
                 id: b.id,
                 class: 'btn',
-                style: 'display: flex; align-items: center; gap: 6px; padding: 9px 18px; font-weight: 750; font-size: 13.5px; border-radius: 8px; border: 1.5px solid ' + (isFirst ? '#2563eb' : '#cbd5e1') + '; cursor: pointer; transition: all 0.2s; background: ' + (isFirst ? '#2563eb' : '#ffffff') + '; color: ' + (isFirst ? '#ffffff' : '#334155') + ';',
+                style: 'display: flex; align-items: center; gap: 6px; padding: 7px 14px; font-weight: 750; font-size: 13px; border-radius: 8px; border: 1.5px solid ' + (isInit ? '#2563eb' : '#cbd5e1') + '; cursor: pointer; transition: all 0.2s; background: ' + (isInit ? '#2563eb' : '#ffffff') + '; color: ' + (isInit ? '#ffffff' : '#334155') + ';',
                 click: function() { switchSubTab(b.key); }
-            }, [ E('span', { style: 'font-size: 16px;' }, [ b.icon ]), b.title ]);
+            };
+            var btn = (b.key === 'ota')
+                ? E('button', btnAttrs, [ E('span', { style: 'font-size: 15px;' }, [ b.icon ]), b.title, otaBadgeEl ])
+                : E('button', btnAttrs, [ E('span', { style: 'font-size: 15px;' }, [ b.icon ]), b.title ]);
+            tabBtnEls[b.key] = btn;
             navBar.appendChild(btn);
         });
 
-        var banner = E('div');
+        if (tabPanes.mesh && tabPanes.mesh.style) {
+            tabPanes.mesh.style.display = (initialTab === 'mesh') ? 'block' : 'none';
+        }
+
         function showUpdate(otaStatus) {
             var otaState = otaStatus && otaStatus.state || {};
             var hasAppUpd = !!(otaState.app && otaState.app.update_available);
             var hasRomUpd = !!(otaState.rom && otaState.rom.update_available);
-            var otaTopBanner = (hasAppUpd || hasRomUpd) ? E('div', {
-                style: 'margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid #f59e0b; background: #fffbeb; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;'
-            }, [
-                E('span', { style: 'font-weight: 700; color: #92400e; font-size: 13px;' }, [
-                    '🔔 Có bản cập nhật mới: ' + [hasAppUpd ? ('App ' + otaState.app.latest) : '', hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''].filter(Boolean).join(' • ')
-                ]),
-                E('button', {
-                    class: 'btn cbi-button-apply',
-                    click: function() { switchSubTab('ota'); }
-                }, '🔄 Mở trang Cập Nhật OTA')
-            ]) : E('span');
-            banner.appendChild(otaTopBanner);
+            var updCount = (hasAppUpd ? 1 : 0) + (hasRomUpd ? 1 : 0);
+            if (updCount > 0) {
+                var updParts = [
+                    hasAppUpd ? ('App ' + otaState.app.latest) : '',
+                    hasRomUpd ? ('ROM ' + otaState.rom.latest_version) : ''
+                ].filter(Boolean);
+                var updTip = 'Có bản cập nhật mới: ' + updParts.join(' • ');
+                otaBadgeTxt.textContent = updCount + ' mới';
+                otaBadgeEl.style.display = 'inline-flex';
+                otaBadgeEl.title = updTip;
+                if (tabBtnEls.ota) tabBtnEls.ota.title = updTip;
+            } else {
+                otaBadgeEl.style.display = 'none';
+                otaBadgeEl.title = '';
+                if (tabBtnEls.ota) tabBtnEls.ota.title = '';
+            }
         }
 
-        var root = E('div', { class: 'cbi-map', style: 'padding: 10px 0;' }, [
-            banner,
+        var root = E('div', { class: 'cbi-map', style: 'padding: 4px 0 10px;' }, [
             navBar,
             tabPanes.modem_sim,
             tabPanes.mwan,
@@ -301,7 +342,10 @@ return view.extend({
         // Start after render so LuCI cannot batch these with the initial SMS requests.
         setTimeout(function() {
             if (!root.isConnected) return;
-            loadRf();
+            if (!hasLocalModem && currentMainTab === 'mesh' && tabPanes.mesh && typeof tabPanes.mesh._onShow === 'function') {
+                try { tabPanes.mesh._onShow({ inlineDefault: true }); } catch (e) {}
+            }
+            if (hasLocalModem) loadRf();
             withTimeout(Promise.resolve().then(callOtaStatus), 3500, {}).then(function(status) {
                 if (root.isConnected) showUpdate(status);
             });

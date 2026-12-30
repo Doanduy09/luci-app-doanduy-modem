@@ -16,8 +16,15 @@ async function simulate(slow, delay, mode = 'manual') {
         return token;
     }
     function E(tag, attrs = {}, children = []) {
+        const style = {};
+        if (typeof attrs?.style === 'string') {
+            for (const pair of attrs.style.split(';')) {
+                const i = pair.indexOf(':');
+                if (i > 0) style[pair.slice(0, i).trim().replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = pair.slice(i + 1).trim();
+            }
+        }
         const node = {
-            tag, style: {}, isConnected: true, children: [].concat(children),
+            tag, style, isConnected: true, children: [].concat(children),
             click: attrs?.click,
             appendChild(child) { this.children.push(child); return child; },
             replaceChildren(...items) { this.children = items; },
@@ -30,7 +37,11 @@ async function simulate(slow, delay, mode = 'manual') {
             const key = object + '.' + method;
             calls.set(key, (calls.get(key) || 0) + 1);
             const result = {
-                'luci.sms-status.getAvailablePorts': { current_port: mode === 'missing' ? '' : '/dev/ttyUSB0' },
+                'luci.sms-status.getAvailablePorts': mode === 'wifi_only'
+                    ? { current_port: '', ports: [], available_ports: [], modems: [], lsusb_wwan: { detected: false } }
+                    : mode === 'missing'
+                        ? { current_port: '', lsusb_wwan: { detected: true } }
+                        : { current_port: '/dev/ttyUSB0' },
                 'doanduy.rf.getStatus': { imei: 'mock', at_probe_ok: true, at_port: '/dev/ttyUSB1' },
                 'doanduy.ota.status': { state: { app: { update_available: true, latest: 'test-update' } } },
             }[key] || {};
@@ -53,10 +64,15 @@ async function simulate(slow, delay, mode = 'manual') {
         root = view.render(data);
         assert.equal(calls.size, 3);
         firstPaint = now;
+        if (mode === 'wifi_only') {
+            assert.equal(root.children[3].style.display, 'block');
+            assert.equal(root.children[1].style.display, 'none');
+        }
         if (mode === 'manual') ctx.setActivePort('/dev/ttyUSB9');
         schedule(() => {
-            assert.equal(calls.size, 5);
+            assert.equal(calls.size, mode === 'wifi_only' ? 4 : 5);
             assert.equal(calls.has('doanduy.vault.get'), false);
+            assert.equal(calls.has('doanduy.rf.getStatus'), mode !== 'wifi_only');
             ctx.switchModemSubTab('rf');
             ctx.switchModemSubTab('rf');
             ids.get('tab-btn-sentinel').click();
@@ -79,7 +95,7 @@ async function simulate(slow, delay, mode = 'manual') {
     assert.ok(root);
     const left = mode === 'leave';
     assert.equal(ctx.getActivePort(), mode === 'manual' ? '/dev/ttyUSB9' :
-        mode === 'missing' ? '/dev/ttyUSB1' : '/dev/ttyUSB0');
+        (mode === 'missing' || mode === 'wifi_only') ? '/dev/ttyUSB1' : '/dev/ttyUSB0');
     assert.equal(modem, left ? 0 : 1);
     assert.equal(sentinel, left || slow === 'doanduy.vault.get' ? 0 : 1);
     assert.equal(calls.size, 7);
@@ -94,6 +110,7 @@ async function simulate(slow, delay, mode = 'manual') {
 for (const [key, delay, mode] of [
     ['normal', 100, 'known'],
     ['normal', 100, 'missing'],
+    ['normal', 100, 'wifi_only'],
     ['normal', 100, 'leave'],
     ['doanduy.ota.status', Infinity],
     ['doanduy.ota.status', 2200],

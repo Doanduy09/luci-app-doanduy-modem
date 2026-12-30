@@ -8264,8 +8264,8 @@ for (const sz of [1, 6, 12, 32]) {
   assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Fullscreen Mesh must lock background scroll');
   const exitBtn = findAll(meshShell, (e) => hasCls(e, 'dd-mesh-btn-fs'))[0];
   assert.ok(exitBtn && textOf(exitBtn).includes('Thoát toàn màn hình'), 'Fullscreen Mesh must display Exit button');
-  // R261-02: Switch explicitly to 2D Cây and confirm status refresh stays on 2D
-  findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('2D Cây'))[0].attrs.click();
+  // R261-02: Switch explicitly to 2D and confirm status refresh stays on 2D
+  findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('🌿 2D'))[0].attrs.click();
   assert.equal(m3dActiveEvents[m3dActiveEvents.length - 1], false, 'Switching to 2D must deactivate 3D controller');
   const tree2dText = textOf(meshShell);
   assert.ok(tree2dText.includes('JDCloud RE-SS-01') && tree2dText.includes('—'), '2D missing IP must render —');
@@ -8320,7 +8320,7 @@ for (const sz of [1, 6, 12, 32]) {
 
   // R261-05: Immediate hide & unmount cleanup while portaled (no orphan shell, lock, listeners or observers)
   await tabPane._onShow();
-  findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('3D Thực Tế'))[0].attrs.click();
+  findAll(meshShell, (e) => e.tag === 'button' && textOf(e).includes('🧊 3D'))[0].attrs.click();
   assert.equal(meshShell.parentNode, tabBody, 'Re-opened fullscreen shell must portal to body');
   assert.ok(tabBodyClasses.has('dd-mesh-fs-lock'), 'Re-opening Mesh must lock scroll');
   const styleObs = mockObservers.find((o) => o.target === tabPane);
@@ -9179,3 +9179,364 @@ grep -q "Router Phụ (Cố định)" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-mode
 grep -q "_mesh_sync_mtk_hnat_now()" "$auto_mesh"
 grep -q "doanduy_reconcile_mtk_hnat" "${ROOT_DIR:-$(pwd)}/luci-app-doanduy-modem/root/etc/uci-defaults/99-luci-app-doanduy-modem"
 echo "[PASS] r262 forced-role labels + H1 auto_mesh lifecycle hook assertions"
+
+# r268 Regression: pinned controller pair preservation + 1-row role-aware topbar + OTA tab badge & smart default tab
+(
+	set -eu
+	_r268_dir=$(mktemp -d "${TMPDIR:-/tmp}/dd_r268.XXXXXX")
+	trap 'rm -rf "$_r268_dir"' EXIT INT TERM
+	sed -n '/^handle_pair_cmd() {$/,/^handle_controller_cmd() {$/p' "$auto_mesh" | sed '$d' > "$_r268_dir/fn_pair.sh"
+	. "$_r268_dir/fn_pair.sh"
+	IDLE_FLAG_FILE="$_r268_dir/idle"
+	HAD_PEER_FILE="$_r268_dir/had_peer"
+	SCAN_MISS_FILE="$_r268_dir/miss"
+	NUDGE_DONE_FILE="$_r268_dir/nudge"
+	LOST_TS_FILE="$_r268_dir/lost"
+	PAIR_WINDOW_SEC=600
+	MESH_UCI="doanduy_mesh"
+	ensure_mesh_uci() { :; }
+	is_r1_lan_tunnel_active() { return 1; }
+	get_active_role() { echo controller; }
+	_mesh_uci_get_committed() {
+		[ "$2" = "mesh.mode" ] && echo controller && return 0
+		return 1
+	}
+	_mesh_uci_apply_isolated() {
+		cp "$2" "$_r268_dir/pair_ops"
+		return 0
+	}
+	start_pairing_window() { :; }
+	write_instant_status_cache() { :; }
+	log_mesh() { :; }
+	reconcile_once() { :; }
+	handle_pair_cmd
+	grep -qx 'set mesh.enabled=1' "$_r268_dir/pair_ops"
+	{ _ng_rc=0; grep -q 'set mesh.mode=auto' "$_r268_dir/pair_ops" || _ng_rc=$?; [ "$_ng_rc" -eq 1 ] || { echo "FAIL: pinned controller pair overwrote mode to auto" >&2; exit 1; }; }
+)
+if command -v node >/dev/null 2>&1; then
+	node - "${ROOT_DIR:-$(pwd)}" << 'EOF'
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+
+const rootDir = process.argv[2];
+const resDir = path.join(rootDir, 'luci-app-doanduy-modem/htdocs/luci-static/resources/doanduy');
+const viewFile = path.join(rootDir, 'luci-app-doanduy-modem/htdocs/luci-static/resources/view/modem/control.js');
+
+function makeEl(tag, attrs, children) {
+  const el = {
+    tag: String(tag || 'div').toLowerCase(),
+    attrs: attrs || {},
+    children: [],
+    style: {},
+    className: (attrs && attrs.class) || '',
+    id: (attrs && attrs.id) || '',
+    value: (attrs && attrs.value !== undefined) ? String(attrs.value) : '',
+    disabled: false,
+    title: (attrs && attrs.title) || '',
+    href: (attrs && attrs.href) || '',
+    listeners: {},
+    parentNode: null,
+    isConnected: true,
+    _text: null,
+    classList: {
+      toggle(c, on) {
+        const s = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
+        if (on) s.add(c); else s.delete(c);
+        el.className = Array.from(s).join(' ');
+      },
+      contains(c) { return String(el.className || '').split(/\s+/).includes(c); }
+    },
+    addEventListener(ev, fn) { (el.listeners[ev] = el.listeners[ev] || []).push(fn); },
+    removeEventListener(ev, fn) {
+      el.listeners[ev] = (el.listeners[ev] || []).filter((f) => f !== fn);
+    },
+    appendChild(ch) {
+      if (ch == null) return ch;
+      if (typeof ch !== 'object') { el.children.push(String(ch)); return ch; }
+      if (ch.parentNode && ch.parentNode.removeChild) ch.parentNode.removeChild(ch);
+      ch.parentNode = el;
+      el.children.push(ch);
+      return ch;
+    },
+    insertBefore(ch, ref) {
+      if (ch.parentNode && ch.parentNode.removeChild) ch.parentNode.removeChild(ch);
+      ch.parentNode = el;
+      const i = el.children.indexOf(ref);
+      if (i >= 0) el.children.splice(i, 0, ch); else el.children.push(ch);
+      return ch;
+    },
+    removeChild(ch) {
+      const i = el.children.indexOf(ch);
+      if (i >= 0) { el.children.splice(i, 1); ch.parentNode = null; }
+    },
+    replaceChildren(...kids) { el.children = []; kids.forEach((k) => el.appendChild(k)); },
+    contains(t) {
+      if (t === el) return true;
+      return el.children.some((c) => typeof c === 'object' && c && c.contains && c.contains(t));
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    get firstChild() { return el.children[0] || null; },
+    set textContent(v) { el._text = String(v); el.children = [String(v)]; },
+    get textContent() {
+      if (el._text !== null && el.children.length <= 1) return el._text;
+      return el.children.map((c) => typeof c === 'string' ? c : (c && c.textContent || '')).join('');
+    },
+    setAttribute(k, v) { el.attrs[k] = v; if (k === 'id') el.id = v; if (k === 'href') el.href = v; },
+    getAttribute(k) { return el.attrs[k]; }
+  };
+  if (attrs && attrs.style) {
+    String(attrs.style).split(';').forEach((pair) => {
+      const idx = pair.indexOf(':');
+      if (idx > 0) {
+        const k = pair.slice(0, idx).trim().replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+        el.style[k] = pair.slice(idx + 1).trim();
+      }
+    });
+  }
+  const kids = Array.isArray(children) ? children : (children !== undefined ? [children] : []);
+  kids.forEach((k) => el.appendChild(k));
+  if (el.tag === 'select' && !el.value) {
+    const opt = el.children.find((c) => c && c.tag === 'option');
+    if (opt) el.value = opt.value;
+  }
+  return el;
+}
+
+function findAll(node, pred, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (pred(node)) out.push(node);
+  for (const c of (node.children || [])) findAll(c, pred, out);
+  return out;
+}
+function hasCls(el, c) { return String(el && el.className || '').split(/\s+/).includes(c); }
+function txt(el) { return el ? String(el.textContent || '') : ''; }
+
+function loadMod(filePath, env) {
+  const code = fs.readFileSync(filePath, 'utf8');
+  const deps = [];
+  code.replace(/^'require\s+([^']+)'\s*;/gm, (_, d) => { deps.push(d.trim()); return ''; });
+  const reqMap = {
+    baseclass: { extend: (o) => o },
+    view: { extend: (o) => o },
+    matcher: env.matcher,
+    mesh3d: env.mesh3d,
+    rpc: env.rpc,
+    ui: env.ui,
+    tabSms: env.tabSms,
+    tabModem: env.tabModem,
+    tabSentinel: env.tabSentinel,
+    smarthome: env.smarthome,
+    tabMesh: env.tabMesh,
+    tabMwan: env.tabMwan,
+    tabOta: env.tabOta,
+  };
+  const body = code.replace(/^'require\s+[^']+'\s*;/gm, '');
+  const vars = [];
+  for (const d of deps) {
+    const m = d.match(/\bas\s+(\w+)$/);
+    vars.push(m ? m[1] : d.split('.').pop());
+  }
+  const fn = new Function('E', 'document', 'window', 'MutationObserver', 'confirm', 'setInterval', 'clearInterval', 'setTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'fetch', '_', ...vars, body);
+  return fn(
+    env.E, env.document, env.window, env.MutationObserver, env.confirm || (() => true),
+    env.setInterval || (() => 1), env.clearInterval || (() => {}), env.setTimeout || ((f) => { f(); return 0; }),
+    env.requestAnimationFrame || ((f) => { f(); return 0; }), env.cancelAnimationFrame || (() => {}),
+    env.fetch || (() => Promise.resolve({ ok: true, json: () => Promise.resolve({}) })),
+    (s) => s,
+    ...vars.map((v) => reqMap[v])
+  );
+}
+
+(async () => {
+  // Part A: tab_mesh.js r268 topbar & role-aware matrix
+  const body = makeEl('body');
+  const doc = {
+    hidden: false, head: makeEl('head'), body,
+    getElementById: () => null, createElement: makeEl,
+    addEventListener: () => {}, removeEventListener: () => {}
+  };
+  const win = { innerHeight: 900, location: { protocol: 'http:' }, addEventListener: () => {}, removeEventListener: () => {}, confirm: () => true };
+  let curStatus = {};
+  const matcher = loadMod(path.join(resDir, 'mesh_router_matcher.js'), { E: makeEl, document: doc, window: win });
+  const tabMeshMod = loadMod(path.join(resDir, 'tab_mesh.js'), {
+    matcher,
+    mesh3d: { createController: () => ({ setActive() {}, update() {}, notifyResize() {}, syncOuterFullscreenUi() {}, destroy() {} }) },
+    rpc: { declare: (d) => () => d.method === 'status' ? Promise.resolve(curStatus) : Promise.resolve({ nodes: [] }) },
+    ui: { addNotification: () => {} },
+    E: makeEl, document: doc, window: win,
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 0
+  });
+  const pane = tabMeshMod.renderPane({});
+  body.appendChild(pane);
+  pane.style.display = 'block';
+
+  // 1) inlineDefault keeps non-fullscreen; normal show enters fullscreen
+  curStatus = {
+    success: true, enabled: true, cfg_enabled: true, cfg_mode: 'auto', role: 'node',
+    local_ip: '192.168.1.14', master_ip: '192.168.1.1', board_model: 'ASUS TUF-AX6000',
+    svc_mode: 'l2_node', peers: [{ ip: '192.168.1.1', parent_ip: '192.168.1.1', model: 'JDCloud RE-CS-02' }]
+  };
+  await pane._onShow({ inlineDefault: true });
+  let shell = findAll(body, (e) => hasCls(e, 'dd-mesh-pane-shell'))[0];
+  assert.ok(!hasCls(shell, 'is-fullscreen'), 'inlineDefault must NOT enter fullscreen');
+  let topbar = findAll(shell, (e) => hasCls(e, 'dd-mesh-topbar'))[0];
+  assert.equal(findAll(topbar, (e) => e.tag === 'button' && txt(e).includes('Tắt Mesh')).length, 0, 'Duplicate red Tắt Mesh button must be removed from topbar');
+  const devChip = findAll(topbar, (e) => hasCls(e, 'dd-mesh-dev-chip'))[0];
+  assert.ok(txt(devChip).includes('ASUS TUF-AX6000') && txt(devChip).includes('192.168.1.14'), 'Node devChip must show model + IP');
+  assert.ok(!txt(topbar).includes('192.168.1.x'), 'topoPill must not hardcode 192.168.1.x');
+  assert.ok(txt(topbar).includes('Mạng phẳng L2'), 'topoPill must show Mạng phẳng L2 when lan_subnet absent');
+  const btnOn = findAll(topbar, (e) => e.tag === 'button' && hasCls(e, 'cbi-button-apply'))[0];
+  const btnGoMaster = findAll(topbar, (e) => e.tag === 'a' && hasCls(e, 'dd-mesh-go-master'))[0];
+  const selRole = findAll(topbar, (e) => e.tag === 'select' && hasCls(e, 'dd-mesh-role-select'))[0];
+  const btnApply = findAll(topbar, (e) => e.tag === 'button' && txt(e).trim() === 'Áp dụng')[0];
+  assert.equal(btnOn.style.display, 'none', 'Connected Node must hide Ghép thêm Router');
+  assert.equal(btnGoMaster.style.display, 'inline-flex', 'Connected Node must show Router Chính link');
+  assert.equal(btnGoMaster.href, 'http://192.168.1.1/cgi-bin/luci/admin/modem/control');
+  assert.equal(btnApply.style.display, 'none', 'Áp dụng must be hidden when unchanged');
+  selRole.value = 'off';
+  selRole.attrs.change();
+  assert.equal(btnApply.style.display, 'inline-flex', 'Áp dụng must appear when dropdown changes');
+  selRole.value = 'auto';
+  selRole.attrs.change();
+  assert.equal(btnApply.style.display, 'none', 'Áp dụng must hide again when reset to committed mode');
+
+  // 2) Normal show enters fullscreen + Controller shows + Ghép thêm Router (3p)
+  curStatus = {
+    success: true, enabled: true, cfg_enabled: true, cfg_mode: 'controller', role: 'controller',
+    local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-CS-02',
+    peers: [{ ip: '192.168.1.14', parent_ip: '192.168.1.1', model: 'ASUS TUF-AX6000' }]
+  };
+  await pane._onShow();
+  assert.ok(hasCls(shell, 'is-fullscreen'), 'Manual _onShow must enter fullscreen');
+  assert.ok(hasCls(devChip, 'is-master') && txt(devChip).includes('👑'), 'Controller devChip must have master crown styling');
+  assert.notEqual(btnOn.style.display, 'none', 'Controller must show Ghép thêm Router');
+  assert.ok(txt(btnOn).includes('+ Ghép thêm Router (3p)'), 'Controller pair button must use crisp ASCII +');
+  assert.equal(btnGoMaster.style.display, 'none', 'Controller must hide Router Chính link');
+
+  // 3) Disconnected node hides both btnOn & btnGoMaster; missing IP shows no fake IP
+  curStatus = { success: true, enabled: true, cfg_enabled: true, cfg_mode: 'auto', role: 'node', local_ip: '', master_ip: '192.168.1.1', board_model: 'ASUS TUF-AX4200', peers: [] };
+  await pane._onShow();
+  assert.equal(btnOn.style.display, 'none', 'Disconnected Node must hide pair button');
+  assert.equal(btnGoMaster.style.display, 'none', 'Disconnected Node must hide Router Chính link');
+  assert.ok(!txt(devChip).includes('192.168.'), 'Missing local_ip must not leak fake IP in devChip');
+
+  // 4) r1_lan_tunnel locks controls and hides action buttons
+  curStatus = { success: true, enabled: true, cfg_enabled: true, cfg_mode: 'auto', role: 'node', r1_lan_tunnel_active: true, local_ip: '192.168.1.14', master_ip: '192.168.1.1', board_model: 'ASUS TUF-AX6000', peers: [{ ip: '192.168.1.1' }] };
+  await pane._onShow();
+  assert.equal(selRole.disabled, true, 'r1_lan_tunnel must disable role dropdown');
+  assert.equal(btnOn.style.display, 'none', 'r1_lan_tunnel must hide pair button');
+  assert.equal(btnGoMaster.style.display, 'none', 'r1_lan_tunnel must hide Router Chính link');
+  assert.equal(btnApply.style.display, 'none', 'r1_lan_tunnel must hide Apply button');
+
+  // 5) modeOpInFlight locks controls across status refresh until callMeshSetMode resolves
+  let resolveSetMode;
+  let setModeCalls = 0;
+  const inflightMod = loadMod(path.join(resDir, 'tab_mesh.js'), {
+    matcher,
+    mesh3d: { createController: () => ({ setActive() {}, update() {}, notifyResize() {}, syncOuterFullscreenUi() {}, destroy() {} }) },
+    rpc: {
+      declare: (d) => () => {
+        if (d.method === 'status') return Promise.resolve({ success: true, enabled: true, cfg_enabled: true, cfg_mode: 'controller', role: 'controller', local_ip: '192.168.1.1', master_ip: '192.168.1.1', board_model: 'JDCloud RE-CS-02', peers: [] });
+        if (d.method === 'setMode') { setModeCalls++; return new Promise((r) => { resolveSetMode = r; }); }
+        return Promise.resolve({ nodes: [] });
+      }
+    },
+    ui: { addNotification: () => {} },
+    E: makeEl, document: doc, window: win,
+    MutationObserver: class { observe() {} disconnect() {} },
+    setInterval: () => 1, clearInterval: () => {}, setTimeout: () => 0
+  });
+  const ifPane = inflightMod.renderPane({});
+  body.appendChild(ifPane);
+  ifPane.style.display = 'block';
+  await ifPane._onShow();
+  const ifTop = findAll(ifPane.parentNode, (e) => hasCls(e, 'dd-mesh-topbar'))[findAll(ifPane.parentNode, (e) => hasCls(e, 'dd-mesh-topbar')).length - 1];
+  const ifBtnOn = findAll(ifTop, (e) => e.tag === 'button' && hasCls(e, 'cbi-button-apply'))[0];
+  const ifSel = findAll(ifTop, (e) => e.tag === 'select' && hasCls(e, 'dd-mesh-role-select'))[0];
+  ifBtnOn.attrs.click();
+  ifBtnOn.attrs.click(); // duplicate click while in-flight must be ignored
+  assert.equal(setModeCalls, 1, 'modeOpInFlight must block duplicate setMode calls');
+  await ifPane._onShow(); // intervening poll refresh
+  assert.equal(ifSel.disabled, true, 'Intervening status refresh must NOT unlock controls during modeOpInFlight');
+  assert.equal(ifBtnOn.disabled, true, 'Intervening status refresh must NOT unlock pair button during modeOpInFlight');
+  resolveSetMode({ success: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ifSel.disabled, false, 'Controls must unlock once setMode resolves');
+
+  // Part B: control.js smart default tab + OTA badge
+  const makeCtrlEnv = (otaResp) => {
+    let meshShowOpts = [];
+    const byId = {};
+    const cDoc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      createElement: makeEl,
+      getElementById: (id) => byId[id] || null
+    };
+    const origMakeEl = (t, a, c) => {
+      const e = makeEl(t, a, c);
+      if (e.id) byId[e.id] = e;
+      return e;
+    };
+    const mkPane = (tag) => {
+      const el = origMakeEl('div', { id: 'pane-' + tag });
+      el._onShow = (o) => { if (tag === 'mesh') meshShowOpts.push(o); };
+      return el;
+    };
+    const mod = loadMod(viewFile, {
+      E: origMakeEl, document: cDoc, window: win,
+      rpc: { declare: (d) => () => d.method === 'status' ? Promise.resolve(otaResp) : Promise.resolve({}) },
+      tabSms: { renderPane: () => mkPane('sms') },
+      tabModem: { renderPane: () => mkPane('modem') },
+      tabSentinel: { renderPane: () => mkPane('sentinel') },
+      smarthome: { renderPane: () => mkPane('smarthome') },
+      tabMesh: { renderPane: () => mkPane('mesh') },
+      tabMwan: { renderPane: () => mkPane('mwan') },
+      tabOta: { renderPane: () => mkPane('ota') },
+      setTimeout: (fn, ms) => { if (!ms) fn(); return 0; }
+    });
+    return { mod, byId, meshShowOpts };
+  };
+
+  // Pure Wi-Fi router -> defaults to inline mesh; clicking tab triggers fullscreen (_onShow without inlineDefault)
+  const wifiEnv = makeCtrlEnv({ state: { app: { update_available: true, latest: '2.9.0-r268' }, rom: { update_available: true, latest_version: 'ROM-NEW' } } });
+  const wifiRoot = wifiEnv.mod.render([{}, { current_port: '', ports: [], available_ports: [], ports_meta: [], modems: [], lsusb_wwan: { detected: false } }, {}]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(wifiEnv.byId['pane-mesh'].style.display, 'block', 'Pure Wi-Fi router must default to mesh tab');
+  assert.deepStrictEqual(wifiEnv.meshShowOpts[0], { inlineDefault: true }, 'Default mesh tab must open inline');
+  wifiEnv.byId['tab-btn-mesh'].attrs.click();
+  assert.equal(wifiEnv.meshShowOpts[1], undefined, 'Clicking mesh tab must call _onShow() without inlineDefault');
+  assert.equal(wifiEnv.byId['dd-ota-tab-badge'].style.display, 'inline-flex', 'OTA badge must display when updates exist');
+  assert.equal(txt(wifiEnv.byId['dd-ota-tab-badge']), '2 mới', 'OTA badge must count App + ROM updates');
+  assert.ok(!txt(wifiRoot).includes('Mở trang Cập Nhật OTA'), 'Old full-width yellow OTA banner must be removed');
+
+  // Modem router -> keeps modem_sim default
+  const modEnv = makeCtrlEnv({ state: { app: { update_available: false }, rom: { update_available: false } } });
+  modEnv.mod.render([{}, { current_port: '/dev/ttyUSB0', ports: ['/dev/ttyUSB0'], available_ports: ['/dev/ttyUSB0'], modems: [{ iface: 'duydoan_5g' }], lsusb_wwan: { detected: true } }, {}]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(modEnv.byId['pane-mesh'].style.display, 'none', 'Modem router must keep modem_sim default');
+  assert.equal(modEnv.byId['dd-ota-tab-badge'].style.display, 'none', 'OTA badge must stay hidden when up to date');
+
+  // Numeric sim_detected: 1 and inbox_data.iccid must keep modem_sim default
+  const numSimEnv = makeCtrlEnv({});
+  numSimEnv.mod.render([{ sim_detected: 1 }, { current_port: '', ports: [], available_ports: [], modems: [], lsusb_wwan: { detected: false } }, {}]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(numSimEnv.byId['pane-mesh'].style.display, 'none', 'Numeric sim_detected=1 must keep modem_sim default');
+  const inboxIccidEnv = makeCtrlEnv({});
+  inboxIccidEnv.mod.render([{ inbox_data: { iccid: '8984041234567890' } }, { current_port: '', ports: [], available_ports: [], modems: [], lsusb_wwan: { detected: false } }, {}]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(inboxIccidEnv.byId['pane-mesh'].style.display, 'none', 'smsRes.inbox_data.iccid must keep modem_sim default');
+
+  // Timeout RPC -> fails safe to modem_sim default
+  const toEnv = makeCtrlEnv({});
+  toEnv.mod.render([{ _timed_out: true }, { current_port: '', ports: [], available_ports: [], modems: [], lsusb_wwan: { detected: false } }, {}]);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(toEnv.byId['pane-mesh'].style.display, 'none', 'Timed-out RPC must fail safe to modem_sim');
+
+  console.log('[PASS] r268 UI topbar + role matrix + OTA tab badge + smart default tab assertions');
+})().catch((e) => { console.error(e); process.exit(1); });
+EOF
+fi
