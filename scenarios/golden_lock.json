@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T11:46:17.951Z",
+      "verified_at": "2026-12-30T13:02:04.488Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -94,7 +94,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
-          "sha256": "6e0afdc8c153a60da841bb58babaaafa2a0c4f418570f367548c422ae58ac9e5",
+          "sha256": "0ea80448af5be3f41c6d41dbb400508495c75658d12e682f1621ab5a8f281db5",
           "mode": "100755"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_uci_tx.sh": {
@@ -126,7 +126,7 @@
           "mode": "100644"
         },
         "scenarios/00-core-shared/check-core.sh": {
-          "sha256": "287a30265cf89323fefbcef061809a7a68ab37129abc108f031c5de461776db1",
+          "sha256": "880ce5e9d24f2b03b1a2cffbd13b0597dff4bb961f3e593339d5ef750457996d",
           "mode": "100755"
         },
         "scenarios/00-core-shared/manifest.json": {
@@ -581,7 +581,7 @@
       "title": "Nhóm 07: Auto-Mesh Đa Chip Tự Động (Chính 192.168.1.1 <-> Phụ 192.168.1.10)",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T11:46:18.337Z",
+      "verified_at": "2026-12-30T13:02:04.693Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/07-auto-mesh/check-mesh.sh"
@@ -2500,7 +2500,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/htdocs/luci-static/resources/preload/doanduy_net_ifaces_clean.js": {
-          "sha256": "4dd186325f8046e4d9b19cfdffeb95f559747d17d38207a7b8df34d9ad2b7eb7",
+          "sha256": "0d29068af2f1462a3248ce050b0829da8e0b86f52c948989098e2b93f302b17e",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/etc/init.d/doanduy_mesh": {
@@ -2528,7 +2528,7 @@
           "mode": "100644"
         },
         "scenarios/07-auto-mesh/check-mesh.sh": {
-          "sha256": "1e651de56e571c1ae3c52e21e4d6e2d949a5480d0e1a32b3510cbddb4041487c",
+          "sha256": "1d1359cf6274250c27f1181b327d831a74469208561db902e110d19f7dea3425",
           "mode": "100755"
         },
         "scenarios/07-auto-mesh/manifest.json": {

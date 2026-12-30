@@ -4,13 +4,37 @@
 (function() {
 	var STYLE_ID = 'dd-hide-nopasswd-css';
 	var SHOW_CLS = 'dd-show-nopasswd';
+	var SHOW_TOP_CLS = 'dd-show-topchrome';
 	var HIDE_CLS = 'dd-nopasswd-alert-hidden';
-	// Two separate rules so legacy browsers without :has() still parse Rule 1 cleanly.
+	// Separate rules so legacy browsers without :has() still parse Rule 1 and top-chrome rules cleanly.
 	var RULE_FALLBACK = 'html:not(.dd-show-nopasswd) .dd-nopasswd-alert-hidden{display:none !important;}';
 	var RULE_HAS =
 		'html:not(.dd-show-nopasswd) #maincontent > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))' +
 		'),html:not(.dd-show-nopasswd) #maincontent > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))' +
 		'),html:not(.dd-show-nopasswd) header > .fill > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))){display:none !important;}';
+	var RULE_TOPCHROME =
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary{background:transparent !important;background-color:transparent !important;box-shadow:none !important;border:0 !important;}' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary::after,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #argon-appearance{display:none !important;content:none !important;}' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > #maincontent{margin-top:0 !important;}' +
+		'@media screen and (min-width:769px){' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .fill{padding:0.25rem 0 0 !important;}' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .fill > .container{min-height:0 !important;}' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators > [data-indicator="poll-status"],html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #xhr_poll_status{display:none !important;}' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > #maincontent > .container{padding-top:0.75rem !important;}' +
+		'@supports selector(:has(*)){' +
+		'html:not(.dd-show-topchrome):not(.dd-show-nopasswd) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary:not(:has(#indicators > :not([data-indicator="poll-status"]),.pull-right > :not(#xhr_poll_status),.fill > .container > .alert-message:not(.dd-nopasswd-alert-hidden))){display:none !important;}' +
+		'html.dd-show-nopasswd:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary:not(:has(#indicators > :not([data-indicator="poll-status"]),.pull-right > :not(#xhr_poll_status),.fill > .container > .alert-message)){display:none !important;}' +
+		'}' +
+		'}' +
+		'@media screen and (max-width:768px){' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .fill{padding:0.4rem 0 !important;}' +
+		'html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators span[data-style="inactive"]{color:var(--text-strong,#1e293b) !important;}' +
+		'html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand,html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators span[data-style="inactive"],html:not(.dd-show-topchrome) body.dark:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html:not(.dd-show-topchrome) body.dark:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html:not(.dd-show-topchrome) body.dark:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand{color:var(--text-strong,#e2e8f0) !important;}' +
+		'}' +
+		'@media screen and (max-width:768px) and (prefers-color-scheme:dark){' +
+		'html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand,html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators span[data-style="inactive"]{color:var(--text-strong,#e2e8f0) !important;}' +
+		'}';
+	var FULL_CSS = RULE_FALLBACK + RULE_HAS + RULE_TOPCHROME;
 	var EXACT_HEADINGS = {
 		'no password set!': true,
 		'chưa được cài đặt mật khẩu!': true,
@@ -31,6 +55,14 @@
 		try {
 			if (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string')
 				return /(?:^|[?&])show_nopasswd=1(?:&|$)/.test(window.location.search);
+		} catch (e) {}
+		return false;
+	}
+
+	function wantShowTopChrome() {
+		try {
+			if (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string')
+				return /(?:^|[?&])show_(?:header|topchrome)=1(?:&|$)/.test(window.location.search);
 		} catch (e) {}
 		return false;
 	}
@@ -163,21 +195,31 @@
 	function installNoPasswdGuard() {
 		if (typeof document === 'undefined' || !document.documentElement)
 			return;
-		// Apply ?show_nopasswd=1 override FIRST before checking existing <style id="dd-hide-nopasswd-css">
+		// Apply independent URL overrides FIRST before checking/updating <style id="dd-hide-nopasswd-css">
 		var show = wantShowNoPasswd();
+		var showTop = wantShowTopChrome();
 		if (document.documentElement.classList) {
 			if (show)
 				document.documentElement.classList.add(SHOW_CLS);
 			else
 				document.documentElement.classList.remove(SHOW_CLS);
+			if (showTop)
+				document.documentElement.classList.add(SHOW_TOP_CLS);
+			else
+				document.documentElement.classList.remove(SHOW_TOP_CLS);
 		}
-		if (typeof document.getElementById === 'function' && !document.getElementById(STYLE_ID)) {
-			var host = document.head || document.documentElement;
-			if (host && typeof document.createElement === 'function' && typeof host.appendChild === 'function') {
-				var st = document.createElement('style');
-				st.id = STYLE_ID;
-				st.textContent = RULE_FALLBACK + RULE_HAS;
-				host.appendChild(st);
+		if (typeof document.getElementById === 'function') {
+			var existing = document.getElementById(STYLE_ID);
+			if (!existing) {
+				var host = document.head || document.documentElement;
+				if (host && typeof document.createElement === 'function' && typeof host.appendChild === 'function') {
+					var st = document.createElement('style');
+					st.id = STYLE_ID;
+					st.textContent = FULL_CSS;
+					host.appendChild(st);
+				}
+			} else if (existing.textContent !== FULL_CSS) {
+				existing.textContent = FULL_CSS;
 			}
 		}
 		classifyNoPasswdAlerts();

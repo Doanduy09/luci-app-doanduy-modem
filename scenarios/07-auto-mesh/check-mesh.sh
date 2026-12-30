@@ -2988,9 +2988,9 @@ EOF_NP1
   DOANDUY_LUCI_THEME_TEMPLATES="$_ar/head_np.ut:$_ar/other.ut:$_ar/double_head.ut:$_ar/sym_head.ut:$_ar/no_eol.ut:$_ar/ro_head.ut" \
     DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" \
     busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
-  grep -qF '<!-- dd-hide-nopasswd-v1 -->' "$_ar/head_np.ut" || { echo "r267 FAIL: head_np.ut missing nopasswd CSS" >&2; exit 1; }
+  grep -qF '<!-- dd-hide-nopasswd-v2 -->' "$_ar/head_np.ut" || { echo "r267 FAIL: head_np.ut missing nopasswd v2 CSS" >&2; exit 1; }
   grep -qF 'pkgs_update_time' "$_ar/head_np.ut" || { echo "r267 FAIL: pkgs_update_time lost" >&2; exit 1; }
-  grep -qF '<!-- dd-hide-nopasswd-v1 -->' "$_ar/no_eol.ut" || { echo "r267 FAIL: no_eol.ut missing nopasswd CSS" >&2; exit 1; }
+  grep -qF '<!-- dd-hide-nopasswd-v2 -->' "$_ar/no_eol.ut" || { echo "r267 FAIL: no_eol.ut missing nopasswd v2 CSS" >&2; exit 1; }
   [ ! -e "$_ar/cache/luci-indexcache.old" ] || { echo "r267 FAIL: indexcache not cleared" >&2; exit 1; }
   [ "$(sha256sum "$_ar/other.ut" | awk '{print $1}')" = "$_o1" ] || { echo "r267 FAIL: other.ut modified" >&2; exit 1; }
   [ "$(sha256sum "$_ar/double_head.ut" | awk '{print $1}')" = "$_dh_orig" ] || { echo "r267 FAIL: double_head.ut modified" >&2; exit 1; }
@@ -3005,6 +3005,26 @@ EOF_NP1
     busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh unsync_luci_cache
   [ "$(sha256sum "$_ar/head_np.ut" | awk '{print $1}')" = "$_np_orig" ] || { echo "r267 FAIL: head_np.ut uninstall not byte-identical" >&2; exit 1; }
   [ "$(sha256sum "$_ar/no_eol.ut" | awk '{print $1}')" = "$_ne_orig" ] || { echo "r267 FAIL: no_eol.ut uninstall not byte-identical" >&2; exit 1; }
+  # v2 strict migration: v1 -> v2 -> unsync restores byte-for-byte original; malformed/duplicate markers rejected untouched
+  _v1_exact=$(sed -n "s/^_DD_NOPASSWD_LINE_V1='\\(.*\\)'$/\\1/p" luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh)
+  printf '<html><head>\n%s\n</head></html>\n' "$_v1_exact" > "$_ar/mig_v1.ut"
+  printf '<html><head>\n</head></html>\n' > "$_ar/mig_base.ut"
+  _mig_base_sha=$(sha256sum "$_ar/mig_base.ut" | awk '{print $1}')
+  printf '<html><head>\n<!-- dd-hide-nopasswd-v1 -->custom\n</head></html>\n' > "$_ar/bad_mark.ut"
+  _bad_sha=$(sha256sum "$_ar/bad_mark.ut" | awk '{print $1}')
+  printf '<html><head>\n%s\n%s\n</head></html>\n' "$_v1_exact" "$_v1_exact" > "$_ar/dup_mark.ut"
+  _dup_sha=$(sha256sum "$_ar/dup_mark.ut" | awk '{print $1}')
+  DOANDUY_LUCI_THEME_TEMPLATES="$_ar/mig_v1.ut:$_ar/bad_mark.ut:$_ar/dup_mark.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" \
+    busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh sync_luci_cache
+  grep -qF '<!-- dd-hide-nopasswd-v2 -->' "$_ar/mig_v1.ut" || { echo "r267-v2 FAIL: v1 did not upgrade to v2" >&2; exit 1; }
+  ! grep -qF '<!-- dd-hide-nopasswd-v1 -->' "$_ar/mig_v1.ut" || { echo "r267-v2 FAIL: stale v1 remained" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/bad_mark.ut" | awk '{print $1}')" = "$_bad_sha" ] || { echo "r267-v2 FAIL: malformed marker mutated" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/dup_mark.ut" | awk '{print $1}')" = "$_dup_sha" ] || { echo "r267-v2 FAIL: duplicate marker mutated" >&2; exit 1; }
+  DOANDUY_LUCI_THEME_TEMPLATES="$_ar/mig_v1.ut:$_ar/bad_mark.ut:$_ar/dup_mark.ut" DOANDUY_LUCI_CACHE_ROOT="$_ar/cache" \
+    busybox ash luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh unsync_luci_cache
+  [ "$(sha256sum "$_ar/mig_v1.ut" | awk '{print $1}')" = "$_mig_base_sha" ] || { echo "r267-v2 FAIL: v1->v2->unsync not byte-identical" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/bad_mark.ut" | awk '{print $1}')" = "$_bad_sha" ] || { echo "r267-v2 FAIL: malformed marker mutated on unsync" >&2; exit 1; }
+  [ "$(sha256sum "$_ar/dup_mark.ut" | awk '{print $1}')" = "$_dup_sha" ] || { echo "r267-v2 FAIL: duplicate marker mutated on unsync" >&2; exit 1; }
   rm -rf "$_ar"
 )
 if command -v node >/dev/null 2>&1; then
@@ -3175,8 +3195,18 @@ for (const route of ['admin/status/overview', 'admin/modem/control', 'admin/syst
 }
 const ov = runPreload({ path: 'admin/modem/control', search: '?show_nopasswd=1', preStyle: true });
 assert.equal(ov.html.classList.contains('dd-show-nopasswd'), true, 'show_nopasswd=1 must override pre-existing <head> style');
+assert.equal(ov.html.classList.contains('dd-show-topchrome'), false, 'show_nopasswd=1 must NOT flip dd-show-topchrome');
 assert.equal(ov.head.children.filter((c) => c.id === 'dd-hide-nopasswd-css').length, 1, 'must not duplicate <style id="dd-hide-nopasswd-css">');
-console.log('[PASS] r267 global LuCI preload no-password banner checks passed.');
+assert.ok(ov.head.children.find((c) => c.id === 'dd-hide-nopasswd-css').textContent.includes('dd-show-topchrome'), 'pre-existing v1 <style> must upgrade in place to v2');
+for (const q of ['?show_header=1', '?show_topchrome=1']) {
+  const oh = runPreload({ path: 'admin/modem/control', search: q, preStyle: true });
+  assert.equal(oh.html.classList.contains('dd-show-topchrome'), true, q + ' must set dd-show-topchrome');
+  assert.equal(oh.html.classList.contains('dd-show-nopasswd'), false, q + ' must NOT set dd-show-nopasswd');
+}
+const ob = runPreload({ path: 'admin/modem/control', search: '?show_header=1&show_nopasswd=1', preStyle: true });
+assert.equal(ob.html.classList.contains('dd-show-topchrome'), true);
+assert.equal(ob.html.classList.contains('dd-show-nopasswd'), true);
+console.log('[PASS] r267 global LuCI preload no-password banner & Argon top-chrome checks passed.');
 NODEEOF_R267
 fi
 

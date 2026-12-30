@@ -1400,8 +1400,22 @@ do_prerm() {
 	return 0
 }
 
-_DD_NOPASSWD_MARKER='<!-- dd-hide-nopasswd-v1 -->'
-_DD_NOPASSWD_LINE='<!-- dd-hide-nopasswd-v1 --><style id="dd-hide-nopasswd-css">html:not(.dd-show-nopasswd) .dd-nopasswd-alert-hidden{display:none !important;}html:not(.dd-show-nopasswd) #maincontent > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) #maincontent > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) header > .fill > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))){display:none !important;}</style>'
+_DD_NOPASSWD_PREFIX='<!-- dd-hide-nopasswd-'
+_DD_NOPASSWD_MARKER='<!-- dd-hide-nopasswd-v2 -->'
+_DD_NOPASSWD_LINE_V1='<!-- dd-hide-nopasswd-v1 --><style id="dd-hide-nopasswd-css">html:not(.dd-show-nopasswd) .dd-nopasswd-alert-hidden{display:none !important;}html:not(.dd-show-nopasswd) #maincontent > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) #maincontent > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) header > .fill > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))){display:none !important;}</style>'
+_DD_NOPASSWD_LINE='<!-- dd-hide-nopasswd-v2 --><style id="dd-hide-nopasswd-css">html:not(.dd-show-nopasswd) .dd-nopasswd-alert-hidden{display:none !important;}html:not(.dd-show-nopasswd) #maincontent > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) #maincontent > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))),html:not(.dd-show-nopasswd) header > .fill > .container > .alert-message:not(.modal):not(.fade-in):not([role="dialog"]):not(:is(#view,noscript,.modal,.cbi-modal,[role="dialog"]) *):has(> .right > a.btn[href$="/admin/system/admin"]):not(:has(form,input,select,textarea,a:not([href$="/admin/system/admin"]))){display:none !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary{background:transparent !important;background-color:transparent !important;box-shadow:none !important;border:0 !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary::after,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #argon-appearance{display:none !important;content:none !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > #maincontent{margin-top:0 !important;}@media screen and (min-width:769px){html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .fill{padding:0.25rem 0 0 !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .fill > .container{min-height:0 !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators > [data-indicator="poll-status"],html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #xhr_poll_status{display:none !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > #maincontent > .container{padding-top:0.75rem !important;}@supports selector(:has(*)){html:not(.dd-show-topchrome):not(.dd-show-nopasswd) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary:not(:has(#indicators > :not([data-indicator="poll-status"]),.pull-right > :not(#xhr_poll_status),.fill > .container > .alert-message:not(.dd-nopasswd-alert-hidden))){display:none !important;}html.dd-show-nopasswd:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary:not(:has(#indicators > :not([data-indicator="poll-status"]),.pull-right > :not(#xhr_poll_status),.fill > .container > .alert-message)){display:none !important;}}}@media screen and (max-width:768px){html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .fill{padding:0.4rem 0 !important;}html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand,html:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators span[data-style="inactive"]{color:var(--text-strong,#1e293b) !important;}html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand,html[data-argon-mode="dark"]:not(.dd-show-topchrome) body:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators span[data-style="inactive"],html:not(.dd-show-topchrome) body.dark:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html:not(.dd-show-topchrome) body.dark:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html:not(.dd-show-topchrome) body.dark:not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand{color:var(--text-strong,#e2e8f0) !important;}}@media screen and (max-width:768px) and (prefers-color-scheme:dark){html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary,html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .showSide,html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary .brand,html:not([data-argon-mode="light"]):not(.dd-show-topchrome) body:not(.light):not(.node-main-login) .main > .main-left + .main-right > header.bg-primary #indicators span[data-style="inactive"]{color:var(--text-strong,#e2e8f0) !important;}}</style>'
+
+_dd_marker_counts() {
+	awk -v pfx="$_DD_NOPASSWD_PREFIX" -v v1="$_DD_NOPASSWD_LINE_V1" -v v2="$_DD_NOPASSWD_LINE" '
+		BEGIN { any=0; c1=0; c2=0 }
+		{
+			if (index($0, pfx) > 0) any++
+			if ($0 == v1) c1++
+			if ($0 == v2) c2++
+		}
+		END { printf "%d %d %d\n", any, c1, c2 }
+	' "$1" 2>/dev/null || printf '0 0 0\n'
+}
 
 _dd_clear_luci_caches() {
 	local _croot="${DOANDUY_LUCI_CACHE_ROOT:-/tmp}"
@@ -1460,12 +1474,18 @@ _dd_sync_luci_nopasswd_css() {
 	case "$_DD_NOPASSWD_LINE" in
 		*'{{'*|*'{%'*|*'{#'*|*'<%'*) return 1 ;;
 	esac
-	local _changed=0 _tf="" _tdir="" _hcnt=0 _tmp="" _orig_mode="" _orig_ug="" _tmp_ug="" _no_eol=0 _mcnt=0
+	local _changed=0 _tf="" _tdir="" _hcnt=0 _tmp="" _orig_mode="" _orig_ug="" _tmp_ug="" _no_eol=0 _mc_any=0 _mc_v1=0 _mc_v2=0 _out_any=0 _out_v1=0 _out_v2=0
 	for _tf in $(_dd_luci_theme_template_list); do
 		[ -f "$_tf" ] && [ ! -L "$_tf" ] || continue
 		_tdir=$(dirname "$_tf")
 		[ -w "$_tf" ] && [ -w "$_tdir" ] || continue
-		grep -qF "$_DD_NOPASSWD_MARKER" "$_tf" 2>/dev/null && continue
+		read -r _mc_any _mc_v1 _mc_v2 << EOF_MC
+$(_dd_marker_counts "$_tf")
+EOF_MC
+		# Already cleanly on v2 -> skip with zero writes.
+		[ "$_mc_any" = "1" ] && [ "$_mc_v2" = "1" ] && continue
+		# Reject duplicate, edited, or mixed markers without touching the template.
+		[ "$_mc_any" = "0" ] || { [ "$_mc_any" = "1" ] && [ "$_mc_v1" = "1" ]; } || continue
 		_hcnt=$(_dd_count_close_head "$_tf")
 		[ "$_hcnt" = "1" ] || continue
 		_no_eol=0
@@ -1480,12 +1500,18 @@ _dd_sync_luci_nopasswd_css() {
 			_orig_mode=$(stat -c '%a' "$_tf" 2>/dev/null || true)
 			_orig_ug=$(stat -c '%u:%g' "$_tf" 2>/dev/null || true)
 		fi
-		if ! awk -v ins="$_DD_NOPASSWD_LINE" -v noeol="$_no_eol" '
+		if ! awk -v v1="$_DD_NOPASSWD_LINE_V1" -v ins="$_DD_NOPASSWD_LINE" -v replace_v1="$_mc_v1" -v noeol="$_no_eol" '
 			BEGIN { done=0; n=0 }
 			{ lines[++n] = $0 }
 			END {
 				for (i = 1; i <= n; i++) {
-					if (done == 0 && index(tolower(lines[i]), "</head>") > 0) {
+					if (replace_v1 == 1) {
+						if (done == 0 && lines[i] == v1) {
+							print ins
+							done = 1
+							continue
+						}
+					} else if (done == 0 && index(tolower(lines[i]), "</head>") > 0) {
 						print ins
 						done = 1
 					}
@@ -1499,8 +1525,10 @@ _dd_sync_luci_nopasswd_css() {
 			rm -f "$_tmp" 2>/dev/null || true
 			continue
 		fi
-		_mcnt=$(grep -cF "$_DD_NOPASSWD_MARKER" "$_tmp" 2>/dev/null || printf '0')
-		if [ ! -s "$_tmp" ] || [ "$_mcnt" != "1" ] || [ "$(_dd_count_close_head "$_tmp")" != "1" ]; then
+		read -r _out_any _out_v1 _out_v2 << EOF_OMC
+$(_dd_marker_counts "$_tmp")
+EOF_OMC
+		if [ ! -s "$_tmp" ] || [ "$_out_any" != "1" ] || [ "$_out_v1" != "0" ] || [ "$_out_v2" != "1" ] || [ "$(_dd_count_close_head "$_tmp")" != "1" ]; then
 			rm -f "$_tmp" 2>/dev/null || true
 			continue
 		fi
@@ -1526,12 +1554,17 @@ _dd_sync_luci_nopasswd_css() {
 }
 
 _dd_unsync_luci_nopasswd_css() {
-	local _changed=0 _tf="" _tdir="" _tmp="" _orig_mode="" _orig_ug="" _tmp_ug="" _no_eol=0 _hcnt=0
+	local _changed=0 _tf="" _tdir="" _tmp="" _orig_mode="" _orig_ug="" _tmp_ug="" _no_eol=0 _hcnt=0 _mc_any=0 _mc_v1=0 _mc_v2=0 _out_any=0
 	for _tf in $(_dd_luci_theme_template_list); do
 		[ -f "$_tf" ] && [ ! -L "$_tf" ] || continue
 		_tdir=$(dirname "$_tf")
 		[ -w "$_tf" ] && [ -w "$_tdir" ] || continue
-		grep -qF "$_DD_NOPASSWD_MARKER" "$_tf" 2>/dev/null || continue
+		read -r _mc_any _mc_v1 _mc_v2 << EOF_UMC
+$(_dd_marker_counts "$_tf")
+EOF_UMC
+		[ "$_mc_any" = "0" ] && continue
+		# Require exactly one unmodified owned v1 or v2 line; reject malformed/duplicate/mixed markers.
+		[ "$_mc_any" = "1" ] && { [ "$_mc_v1" = "1" ] || [ "$_mc_v2" = "1" ]; } || continue
 		_no_eol=0
 		if [ -s "$_tf" ] && [ "$(tail -c 1 "$_tf" 2>/dev/null | wc -l | tr -dc '0-9')" = "0" ]; then
 			_no_eol=1
@@ -1544,9 +1577,9 @@ _dd_unsync_luci_nopasswd_css() {
 			_orig_mode=$(stat -c '%a' "$_tf" 2>/dev/null || true)
 			_orig_ug=$(stat -c '%u:%g' "$_tf" 2>/dev/null || true)
 		fi
-		if ! awk -v ins="$_DD_NOPASSWD_LINE" -v noeol="$_no_eol" '
+		if ! awk -v v1="$_DD_NOPASSWD_LINE_V1" -v v2="$_DD_NOPASSWD_LINE" -v noeol="$_no_eol" '
 			BEGIN { n=0 }
-			{ if ($0 != ins) lines[++n] = $0 }
+			{ if ($0 != v1 && $0 != v2) lines[++n] = $0 }
 			END {
 				for (i = 1; i <= n; i++) {
 					if (i == n && noeol == 1)
@@ -1560,7 +1593,10 @@ _dd_unsync_luci_nopasswd_css() {
 			continue
 		fi
 		_hcnt=$(_dd_count_close_head "$_tmp")
-		if [ "$_hcnt" -lt 1 ] || grep -qF "$_DD_NOPASSWD_MARKER" "$_tmp" 2>/dev/null; then
+		read -r _out_any _ _ << EOF_UOMC
+$(_dd_marker_counts "$_tmp")
+EOF_UOMC
+		if [ "$_hcnt" -lt 1 ] || [ "$_out_any" != "0" ]; then
 			rm -f "$_tmp" 2>/dev/null || true
 			continue
 		fi
