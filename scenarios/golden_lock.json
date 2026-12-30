@@ -15,7 +15,7 @@
       "title": "Nhóm 00: Thư Viện Lõi Dùng Chung, Hotplug, Nút Cứng, CGI Mesh & Kiểm Soát Truy Cập",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T10:36:13.629Z",
+      "verified_at": "2026-12-30T10:38:09.048Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/00-core-shared/check-core.sh"
@@ -90,7 +90,7 @@
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_offload.sh": {
-          "sha256": "8c2ea07e84f1a636ede8fde8ca9aadac479dfae0be32ec96d7523eef079605e3",
+          "sha256": "947b953dec52efb04ac6698f8aa64a3db1a24552c8804965afd8d1586a511f31",
           "mode": "100644"
         },
         "luci-app-doanduy-modem/root/usr/lib/doanduy_pkg_hooks.sh": {
@@ -2541,7 +2541,7 @@
       "title": "Nhóm 08: Multi-WAN Gộp Băng Thông Tự Động & Auto-Shift Tránh Trùng IP LAN",
       "status": "FROZEN",
       "reason": null,
-      "verified_at": "2026-12-30T10:36:13.873Z",
+      "verified_at": "2026-12-30T10:38:09.134Z",
       "verified_on": "manual-verified",
       "checks": [
         "sh scenarios/08-multiwan/check-multiwan.sh"
@@ -2596,7 +2596,7 @@
           "mode": "100644"
         },
         "scenarios/08-multiwan/check-multiwan.sh": {
-          "sha256": "46d6b5482b8efd51a10ff6fa3f09201ccc489662572c4112b78d12a6e0a3704f",
+          "sha256": "9b544242182e23b735a14f252f62fd813a090e95a00ba0eca74fccfe6f97b0b5",
           "mode": "100755"
         },
         "scenarios/08-multiwan/manifest.json": {

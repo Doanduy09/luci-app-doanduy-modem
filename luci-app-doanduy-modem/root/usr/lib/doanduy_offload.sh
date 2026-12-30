@@ -466,8 +466,13 @@ doanduy_reconcile_mtk_hnat() {
 		# 5) Reconcile without redundant writes; retain recovery state on write failure (M3)
 		if [ "$_mesh_inh" = "1" ] || [ "$_mwan_inh" = "1" ]; then
 			if [ ! -f "${_dir}/inhibited" ]; then
-				# Require durable snapshot before disabling an originally enabled hook
-				if ! printf '%s\n' "$_cur" > "${_dir}/orig_enabled" 2>/dev/null || ! printf '1\n' > "${_dir}/inhibited" 2>/dev/null; then
+				# Require durable atomic snapshot before disabling an originally enabled hook
+				_oe_tmp="${_dir}/orig_enabled.tmp.$$"
+				_in_tmp="${_dir}/inhibited.tmp.$$"
+				if printf '%s\n' "$_cur" > "$_oe_tmp" 2>/dev/null && mv -f "$_oe_tmp" "${_dir}/orig_enabled" 2>/dev/null && printf '1\n' > "$_in_tmp" 2>/dev/null && mv -f "$_in_tmp" "${_dir}/inhibited" 2>/dev/null; then
+					:
+				else
+					rm -f "$_oe_tmp" "$_in_tmp" "${_dir}/inhibited" 2>/dev/null || true
 					[ "$_cur" = "1" ] && exit 1
 				fi
 			fi
